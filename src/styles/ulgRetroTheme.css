@@ -336,10 +336,11 @@ html[data-ulg-retro="1"][data-ulg-lab="universes"] .uv-dot {
   border-radius: 1px;
 }
 
-/* ===== RETRO OVERRIDES FOR ELEMENTS, ORGANIC & BIO LABS ===== */
+/* ===== RETRO OVERRIDES FOR ELEMENTS, ORGANIC, BIO & DYNAMICS LABS ===== */
 html[data-ulg-retro="1"][data-ulg-lab="elements"],
 html[data-ulg-retro="1"][data-ulg-lab="organic"],
-html[data-ulg-retro="1"][data-ulg-lab="life"] {
+html[data-ulg-retro="1"][data-ulg-lab="life"],
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"] {
   --bg: var(--ulg-retro-bg);
   --panel: var(--ulg-retro-surface);
   --card: var(--ulg-retro-surface-strong);
@@ -351,7 +352,8 @@ html[data-ulg-retro="1"][data-ulg-lab="life"] {
 
 html[data-ulg-retro="1"][data-ulg-lab="elements"] header,
 html[data-ulg-retro="1"][data-ulg-lab="organic"] header,
-html[data-ulg-retro="1"][data-ulg-lab="life"] header {
+html[data-ulg-retro="1"][data-ulg-lab="life"] header,
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header {
   background: var(--ulg-retro-surface-strong);
   border-bottom: 1px solid var(--ulg-retro-border-hi);
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.7);
@@ -359,7 +361,8 @@ html[data-ulg-retro="1"][data-ulg-lab="life"] header {
 
 html[data-ulg-retro="1"][data-ulg-lab="elements"] header h1,
 html[data-ulg-retro="1"][data-ulg-lab="organic"] header h1,
-html[data-ulg-retro="1"][data-ulg-lab="life"] header h1 {
+html[data-ulg-retro="1"][data-ulg-lab="life"] header h1,
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header h1 {
   font-family: var(--ulg-retro-font-mono);
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -428,6 +431,7 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] body {
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] header,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .panel,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .sidebar,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .right-dock,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-pane,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-card,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .dock,
@@ -485,6 +489,7 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] code {
 
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .specimen-pill .pill-tag,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stat-chip b,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .card h3,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-head span:first-child,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .acc-header .acc-sub {
   color: var(--ulg-retro-accent) !important;
@@ -493,10 +498,17 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .acc-header .acc-sub {
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .muted,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stat-lbl,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-btn small,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-hdr small,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .ctrl-head,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] #dyn-preset-desc,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-sub,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .hud-sub,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .kv span:first-child {
   color: var(--ulg-retro-muted) !important;
+}
+
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-btn.active small {
+  color: var(--ulg-retro-on-accent, #ffffff) !important;
 }
 
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] #canvas-reset-view-btn,
@@ -505,10 +517,18 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .dock-reopen-tab,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .sm-btn,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .el-cell,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .xeno-world-btn,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-chip,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stage-hint,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .help-card,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .exo-shader-card {
   background-color: var(--ulg-retro-surface-strong) !important;
   color: var(--ulg-retro-text) !important;
   border-color: var(--ulg-retro-border) !important;
+}
+
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .kv b,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-hdr strong {
+  color: var(--ulg-retro-text) !important;
 }
 
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-canvas {

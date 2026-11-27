@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070d14" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d14'/%3E%3Crect x='14' y='16' width='18' height='18' rx='2' fill='none' stroke='%2356f0b8' stroke-width='3.5'/%3E%3Ccircle cx='44' cy='42' r='11' fill='none' stroke='%2356c2ff' stroke-width='3.5'/%3E%3C/svg%3E" />
+    <title>ULG — Material Dynamics Toychest (Particle Rigid DLM + Localized SPH + PBR)</title>
+    <style>
+      :root {
+        --bg: #070d14;
+        --panel: rgba(10, 17, 28, 0.96);
+        --card: rgba(16, 26, 42, 0.86);
+        --border: rgba(86, 240, 184, 0.24);
+        --accent: #56f0b8;
+        --cyan: #56c2ff;
+        --amber: #f59e0b;
+        --text: #e6f4f0;
+        --muted: #8fb2aa;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0; padding: 0; height: 100%; width: 100%;
+        background: var(--bg); color: var(--text);
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      .shell {
+        display: grid;
+        grid-template-columns: 304px 1fr 296px;
+        grid-template-rows: 44px 1fr;
+        height: 100dvh; width: 100vw; max-width: 100vw; overflow: hidden;
+      }
+      header {
+        grid-column: 1 / -1;
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 0 12px; background: #09111c; border-bottom: 1px solid var(--border);
+        gap: 8px; min-width: 0; overflow: hidden; z-index: 40;
+      }
+      .hdr-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
+      header h1 { font-size: 12.5px; font-weight: 800; margin: 0; letter-spacing: 0.06em; color: var(--accent); white-space: nowrap; }
+      .specimen-pill {
+        display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+        border-radius: 999px; border: 1px solid var(--border);
+        background: rgba(86, 240, 184, 0.08); font-size: 11px; font-weight: 600;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .specimen-pill .pill-tag {
+        font-family: ui-monospace, monospace; font-size: 9.5px; padding: 1px 6px;
+        border-radius: 999px; background: rgba(86, 194, 255, 0.22); color: #bae6fd;
+      }
+      .hdr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .hdr-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        background: rgba(86, 240, 184, 0.10); border: 1px solid var(--border);
+        color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 700;
+        cursor: pointer; min-height: 29px; white-space: nowrap; text-decoration: none;
+      }
+      .hdr-btn:hover { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
+      .hdr-btn.mobile-only { display: none; }
+
+      .sidebar, .right-dock {
+        background: var(--panel); padding: 9px; overflow-y: auto;
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .sidebar { border-right: 1px solid var(--border); }
+      .right-dock { border-left: 1px solid var(--border); }
+
+      .card {
+        background: var(--card); border: 1px solid var(--border);
+        border-radius: 8px; padding: 8px 9px; font-size: 11px;
+        display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+      }
+      .card h3 {
+        margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.06em;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      .mode-btn {
+        width: 100%; background: rgba(255,255,255,0.03); border: 1px solid transparent;
+        color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 11px;
+        cursor: pointer; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .mode-btn:hover { background: rgba(86,240,184,0.12); border-color: var(--border); }
+      .mode-btn.active { background: rgba(86,240,184,0.22); border-color: var(--accent); font-weight: 700; }
+      .mode-btn small { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted); }
+      .mode-btn.active small { color: var(--accent); }
+
+      .ctrl-row { display: flex; flex-direction: column; gap: 3px; }
+      .ctrl-head { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
+      .ctrl-head b { color: var(--text); font-family: ui-monospace, monospace; }
+      input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+      select, input[type="number"] {
+        width: 100%; background: rgba(7, 13, 20, 0.88); color: var(--text);
+        border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font-size: 11px;
+      }
+      .chk-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text); cursor: pointer; }
+      .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+      .btn-row .hdr-btn { flex: 1; min-width: 0; }
+
+      .mat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+      .mat-chip {
+        display: inline-flex; align-items: center; gap: 4px; padding: 4px 5px;
+        border-radius: 5px; border: 1px solid var(--border); background: rgba(255,255,255,0.03);
+        color: var(--text); font-family: ui-monospace, monospace; font-size: 10px; font-weight: 700; cursor: pointer;
+      }
+      .mat-chip .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.35); }
+      .mat-chip.active { background: rgba(86,240,184,0.22); border-color: var(--accent); }
+
+      .mat-hdr { display: flex; align-items: center; gap: 8px; }
+      .mat-swatch { width: 22px; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.35); flex-shrink: 0; }
+      .mat-hdr strong { display: block; font-size: 11.5px; }
+      .mat-hdr small { display: block; font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace; }
+
+      .kv-grid { display: flex; flex-direction: column; gap: 4px; }
+      .kv { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; gap: 8px; }
+      .kv span { color: var(--muted); }
+      .kv b { color: var(--text); font-family: ui-monospace, monospace; text-align: right; }
+
+      .stage { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+      #dyn-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+      .hud-overlay {
+        position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px;
+        pointer-events: none; z-index: 10; max-width: calc(100% - 20px);
+      }
+      .stat-chip {
+        background: rgba(7, 13, 20, 0.78); border: 1px solid var(--border);
+        border-radius: 6px; padding: 3px 8px; font-family: ui-monospace, monospace; font-size: 10.5px;
+        color: var(--text); backdrop-filter: blur(4px);
+      }
+      .stat-chip[data-active="1"] { border-color: #38bdf8; color: #7dd3fc; background: rgba(8, 34, 54, 0.85); }
+      .stage-hint {
+        position: absolute; bottom: 10px; left: 10px; pointer-events: none;
+        background: rgba(7, 13, 20, 0.72); border: 1px solid var(--border); border-radius: 6px;
+        padding: 4px 9px; font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace;
+      }
+      .error-banner {
+        position: absolute; inset: 24px; margin: auto; max-width: 480px; height: fit-content;
+        background: rgba(24, 10, 14, 0.94); border: 1px solid #f43f5e; border-radius: 10px;
+        padding: 16px; color: #fecdd3; font-size: 12.5px; text-align: center; z-index: 30;
+      }
+      .help-modal {
+        position: fixed; inset: 0; background: rgba(4, 8, 14, 0.76); z-index: 60;
+        display: flex; align-items: center; justify-content: center; padding: 16px;
+      }
+      .help-modal[hidden] { display: none; }
+      .help-card {
+        background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+        max-width: 560px; width: 100%; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+        font-size: 12px; line-height: 1.5;
+      }
+      .help-card h2 { margin: 0; font-size: 14px; color: var(--accent); }
+      .help-card p { margin: 0; color: var(--text); }
+
+      @media (max-width: 1020px) {
+        .shell { grid-template-columns: 1fr; }
+        header { padding: 0 8px; gap: 5px; }
+        header h1 { font-size: 11px; letter-spacing: 0.03em; }
+        .hdr-actions { gap: 4px; }
+        .hdr-btn { padding: 4px 7px; font-size: 10.5px; min-height: 28px; }
+        .hdr-btn.mobile-only { display: inline-flex; }
+        .hdr-btn.desktop-only { display: none !important; }
+        .specimen-pill { display: none; }
+        .sidebar, .right-dock {
+          position: fixed; top: 44px; bottom: 0; width: min(310px, 88vw); z-index: 35;
+          transition: transform 0.16s ease;
+        }
+        .sidebar { left: 0; transform: translateX(-104%); }
+        .right-dock { right: 0; transform: translateX(104%); }
+        .shell.mobile-controls-open .sidebar { transform: translateX(0); }
+        .shell.mobile-right-open .right-dock { transform: translateX(0); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="dyn-shell" class="shell">
+      <header>
+        <div class="hdr-left">
+          <h1>◫ ULG DYNAMICS</h1>
+          <div id="dyn-preset-pill" class="specimen-pill">Toychest Mix <span class="pill-tag">PBR + RIGID</span></div>
+        </div>
+        <div class="hdr-actions">
+          <button id="btn-mobile-controls" class="hdr-btn mobile-only" type="button">☰ Ctrl</button>
+          <button id="btn-mobile-telemetry" class="hdr-btn mobile-only" type="button">◉ Data</button>
+          <button id="btn-pause" class="hdr-btn" type="button">⏸ Pause</button>
+          <button id="btn-step" class="hdr-btn desktop-only" type="button">⏭ Step</button>
+          <button id="btn-reset" class="hdr-btn" type="button">↺ Reset</button>
+          <button id="btn-help" class="hdr-btn desktop-only" type="button" title="About ULG Dynamics Physics">?</button>
+          <a class="hdr-btn desktop-only ulg-hide-when-embedded" href="./desktop.html" title="Open ExoWebTUI Desktop">▣ Desktop</a>
+          <a class="hdr-btn desktop-only" href="./index.html?studio=1" title="Open Continuum MLS-MPM Studio">◈ Studio ↗</a>
+        </div>
+      </header>
+
+      <aside class="sidebar" aria-label="Dynamics Controls">
+        <div class="card">
+          <h3>Presets (Emergent Physics)</h3>
+          <div id="dyn-preset-list" style="display:flex;flex-direction:column;gap:4px;"></div>
+          <p id="dyn-preset-desc" style="margin:2px 0 0;font-size:10.5px;color:var(--muted);line-height:1.4;"></p>
+        </div>
+
+        <div class="card">
+          <h3>Toychest Generator</h3>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Object Count</span><b id="val-count">96</b></div>
+            <input id="ctrl-count" type="range" min="16" max="320" step="8" value="96" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Particles / Side</span><b id="val-res">2³</b></div>
+            <input id="ctrl-res" type="range" min="1" max="3" step="1" value="2" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Compound Shape</span></div>
+            <select id="ctrl-shape">
+              <option value="Mix">Mix (Box + Cyl + Sphere + Tetris)</option>
+              <option value="Box">Boxes</option>
+              <option value="Cylinder">Cylinders</option>
+              <option value="Sphere">Spheres</option>
+              <option value="Tetris">3D Tetris Polyominoes</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Material Assignment</span></div>
+            <select id="ctrl-mat-mode">
+              <option value="preset-mix">Preset Multi-Material Mix</option>
+              <option value="selected-only">All Selected Material</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Render Visualization</span></div>
+            <select id="ctrl-render-mode">
+              <option value="0">Physical PBR + Smooth Fluid Refraction</option>
+              <option value="1">Thermal Field (Temperature K)</option>
+              <option value="2">Phase / Localized SPH Regime Map</option>
+              <option value="3">Raw GPU Particles (PBR Impostors)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Thermal &amp; Kinetic Actuator</h3>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Floor Plate Temp</span><b id="val-floor-temp">293 K</b></div>
+            <input id="ctrl-floor-temp" type="range" min="100" max="2200" step="10" value="293" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Actuator Sphere Temp</span><b id="val-sphere-temp">340 K</b></div>
+            <input id="ctrl-sphere-temp" type="range" min="80" max="2400" step="10" value="340" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Sphere Radius</span><b id="val-sphere-rad">2.1 m</b></div>
+            <input id="ctrl-sphere-rad" type="range" min="0" max="4.5" step="0.1" value="2.1" />
+          </div>
+          <label class="chk-row"><span>Oscillate Wrecking Sphere</span><input id="ctrl-oscillate" type="checkbox" checked /></label>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Gravity Y</span><b id="val-gravity">-9.8 m/s²</b></div>
+            <input id="ctrl-gravity" type="range" min="-24" max="6" step="0.2" value="-9.81" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Thermal Conduction Gain</span><b id="val-thermal">14×</b></div>
+            <input id="ctrl-thermal" type="range" min="1" max="60" step="1" value="14" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Impact Fracture Gain</span><b id="val-fracture">1.0×</b></div>
+            <input id="ctrl-fracture" type="range" min="0" max="4" step="0.1" value="1.0" />
+          </div>
+          <div class="btn-row">
+            <button id="btn-heat-blast" class="hdr-btn" type="button">🔥 Forge Heat</button>
+            <button id="btn-cryo-blast" class="hdr-btn" type="button">❄ Cryo Quench</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <canvas id="dyn-canvas"></canvas>
+        <div class="hud-overlay">
+          <div class="stat-chip">FPS <b id="hud-fps">60</b></div>
+          <div class="stat-chip">Bodies <b id="hud-bodies">0</b></div>
+          <div class="stat-chip">Particles <b id="hud-particles">0</b></div>
+          <div id="hud-sph-status" class="stat-chip" data-active="0">SPH DORMANT (0)</div>
+        </div>
+        <div class="stage-hint">Drag: Orbit · Wheel: Zoom · Right-Drag: Pan · Shift+Drag: Move Thermal Sphere</div>
+        <div id="dyn-error" class="error-banner" hidden></div>
+      </main>
+
+      <aside class="right-dock" aria-label="Material Physics and Telemetry">
+        <div class="card">
+          <h3>Live GPU Regime Telemetry</h3>
+          <div class="kv-grid">
+            <div class="kv"><span>Coherent Rigid Particles</span><b id="hud-rigid">0</b></div>
+            <div class="kv"><span>Localized SPH Liquid</span><b id="hud-sph">0</b></div>
+            <div class="kv"><span>Brittle Fractured Shards</span><b id="hud-frac">0</b></div>
+            <div class="kv"><span>Boiling Vapor Plume</span><b id="hud-vapor">0</b></div>
+            <div class="kv"><span>Mean Temperature</span><b id="hud-temp">293 K</b></div>
+            <div class="kv"><span>Total Kinetic Energy</span><b id="hud-ke">0 kJ</b></div>
+          </div>
+          <button id="btn-reset-cam" class="hdr-btn" type="button">⌖ Reset Camera</button>
+        </div>
+
+        <div class="card">
+          <h3>ULG Gate 1–2 Material Bank</h3>
+          <div id="dyn-mat-grid" class="mat-grid"></div>
+          <div class="ctrl-row" style="margin-top:4px;">
+            <div class="ctrl-head"><span>Any Periodic Element (Z = 1..118)</span></div>
+            <input id="ctrl-z-picker" type="number" min="1" max="118" value="26" />
+          </div>
+          <button id="btn-drop-selected" class="hdr-btn" type="button">⬇ Spawn Toychest With Selected Material</button>
+        </div>
+
+        <div class="card">
+          <h3>Derived Physical &amp; Optical Closure</h3>
+          <div id="dyn-mat-inspect"></div>
+        </div>
+
+        <div class="card">
+          <h3>Other ULG Labs</h3>
+          <div class="btn-row">
+            <a class="hdr-btn" href="./universes.html">✦ Universes</a>
+            <a class="hdr-btn" href="./elements-lab.html">⚛ Elements</a>
+            <a class="hdr-btn" href="./organic-lab.html">⬡ Organic</a>
+            <a class="hdr-btn" href="./life-lab.html">🧬 Bio Lab</a>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="dyn-help-modal" class="help-modal" hidden>
+      <div class="help-card">
+        <h2>ULG Material Dynamics Toychest — First-Principles GPU Engine</h2>
+        <p>Every compound shape (Boxes, Cylinders, Spheres, and 3D Tetris polyominoes) is assembled from real GPU contact particles whose mass, principal inertia tensor, elastic modulus (E, K, G), Pugh ductility ratio (K/G), melting/boiling coexistence (Tₘ, T_b, ΔH_fus), thermal conductivity (k), viscosity (η), surface tension (γ), and Cook-Torrance GGX + complex (n, k) Fresnel PBR optics are derived directly from ULG's Gate 1–2 material physics banks.</p>
+        <p><strong>Localized SPH Activation:</strong> Rigid bodies integrate via Dullweber–Leimkuhler–McLachlan (1997) 5-stage symplectic principal-axis free rotation inside an overflow-free Blelloch-scan CSR spatial directory. When local Fourier heating crosses Tₘ + latent heat, surface particles smoothly transition into localized Weakly-Compressible SPH liquid with two-way Akinci Archimedes buoyancy and bilateral-smoothed Snell-refracting fluid surfaces. When contact impact stress exceeds a brittle material's Pugh-derived toughness, blocks shatter into granular shards.</p>
+        <div class="btn-row">
+          <button id="btn-help-close" class="hdr-btn" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/demos/ulgDynamicsDemo.js"></script>
+  </body>
+</html>

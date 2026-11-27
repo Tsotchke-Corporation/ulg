@@ -52,6 +52,16 @@ export const ULG_DESKTOP_APPS = Object.freeze([
     defaultRect: { x: 0.08, y: 0.06, w: 0.68, h: 0.82 }
   },
   {
+    id: 'dynamics',
+    shortLabel: 'Dynamics',
+    title: 'Material Dynamics Toychest (Rigid + SPH)',
+    icon: '◫',
+    scale: '10⁻² → 10⁺¹ m',
+    desc: 'Particle-based DLM rigid composites with real Gate 1-2 materials, PBR + smooth localized SPH melting, buoyancy & brittle fracture.',
+    src: './dynamics.html?embedded=exowebtui',
+    defaultRect: { x: 0.11, y: 0.07, w: 0.72, h: 0.84 }
+  },
+  {
     id: 'elements',
     shortLabel: 'Elements',
     title: 'Material Physics Lab (Z=1..118)',

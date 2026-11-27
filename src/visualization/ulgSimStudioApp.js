@@ -281,7 +281,8 @@ export function mountUlgSimStudioApp({
 
         <div class="ulg-landing-lab-grid">
           <a id="ulg-empty-universes-link" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" href="./universes.html" style="text-decoration:none;">✦ Astrophysics · ULG Universes (40-OOM Cosmos) ↗</a>
-          <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" type="button">◈ Mesoscale Continuum Solver (MLS-MPM Studio)</button>
+          <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-subtle" type="button">◈ Mesoscale Continuum Solver (MLS-MPM)</button>
+          <a id="ulg-empty-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Material Dynamics Toychest ↗</a>
           <a id="ulg-empty-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">⚛ Material Physics Lab ↗</a>
           <a id="ulg-empty-organic-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">⬡ Organic Chemistry Lab ↗</a>
           <a id="ulg-empty-life-link" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" href="./life-lab.html" style="text-decoration:none;">🧬 Emergent Biology &amp; Biophysics Lab ↗</a>
@@ -363,6 +364,7 @@ export function mountUlgSimStudioApp({
             <button id="ulg-stop-btn" class="ulg-btn ulg-btn-subtle ulg-btn-danger" type="button" hidden>Unload</button>
             <button id="ulg-diagnostics-toggle" class="ulg-btn ulg-btn-subtle" type="button" aria-expanded="false">Diagnostics</button>
             <a id="ulg-elements-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">Material Physics Lab ↗</a>
+            <a id="ulg-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">Material Dynamics Toychest ↗</a>
             <a id="ulg-universes-link" class="ulg-btn ulg-btn-subtle" href="./universes.html" style="text-decoration:none;">Astrophysics · ULG Universes ↗</a>
             <a id="ulg-organic-lab-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">Organic Chemistry Lab ↗</a>
             <a id="ulg-life-lab-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">Emergent Biology Lab ↗</a>

@@ -9,6 +9,7 @@ const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'desktop.html',
+  'dynamics.html',
   'elements-lab.html',
   'organic-lab.html',
   'life-lab.html',

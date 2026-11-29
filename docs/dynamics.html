@@ -135,19 +135,25 @@
         padding: 4px 9px; font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace;
         width: fit-content; max-width: calc(100% - 156px);
       }
-      .stage-zoom-controls {
+      .stage-light-controls {
         position: absolute; right: 10px; bottom: 10px; z-index: 15;
-        display: flex; align-items: center; gap: 5px;
+        display: flex; align-items: center;
       }
-      .stage-zoom-btn {
-        width: 36px; height: 36px; border-radius: 7px;
-        background: rgba(7, 13, 20, 0.84); border: 1px solid var(--border);
-        color: var(--text); font-size: 17px; font-weight: 800; line-height: 1;
-        display: inline-flex; align-items: center; justify-content: center;
+      .stage-light-btn {
+        height: 36px; padding: 0 12px; border-radius: 7px;
+        background: rgba(7, 13, 20, 0.86); border: 1px solid var(--accent);
+        color: var(--text); font-size: 11.5px; font-weight: 800; line-height: 1;
+        letter-spacing: 0.02em; white-space: nowrap;
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
         cursor: pointer; user-select: none; touch-action: manipulation;
         backdrop-filter: blur(4px);
       }
-      .stage-zoom-btn:hover, .stage-zoom-btn:active {
+      .stage-light-btn[data-on="0"] {
+        border-color: rgba(245, 158, 11, 0.72);
+        background: rgba(24, 14, 6, 0.88);
+        color: #fde68a;
+      }
+      .stage-light-btn:hover, .stage-light-btn:active {
         background: rgba(86, 240, 184, 0.24); border-color: var(--accent);
       }
       .error-banner {
@@ -187,7 +193,7 @@
         .shell.mobile-right-open .right-dock { transform: translateX(0); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/dynamics-picncp-U.js"></script>
+    <script type="module" crossorigin src="./assets/dynamics-C-5aPm4M.js"></script>
   </head>
   <body>
     <div id="dyn-shell" class="shell">
@@ -258,6 +264,7 @@
               <option value="3">Raw GPU Particles (PBR Impostors)</option>
             </select>
           </div>
+          <label class="chk-row" title="Toggle overhead studio key/fill/rim lighting OFF to view pure Planck blackbody point-light illumination from the hot actuator sphere & molten materials"><span>💡 Studio Main Light</span><input id="ctrl-main-light" type="checkbox" checked /></label>
           <label class="chk-row" style="margin-top:2px;"><span>💧 Immerse in Water Bath (H₂O SPH)</span><input id="ctrl-water-bath" type="checkbox" checked /></label>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">12 layers</b></div>
@@ -293,8 +300,8 @@
             <input id="ctrl-gravity" type="range" min="-24" max="6" step="0.2" value="-9.81" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Thermal Conduction Gain</span><b id="val-thermal">14×</b></div>
-            <input id="ctrl-thermal" type="range" min="1" max="60" step="1" value="14" />
+            <div class="ctrl-head"><span>Thermal Conduction Gain</span><b id="val-thermal">60×</b></div>
+            <input id="ctrl-thermal" type="range" min="1" max="120" step="1" value="60" />
           </div>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Impact Fracture Gain</span><b id="val-fracture">1.0×</b></div>
@@ -321,10 +328,8 @@
           <div id="hud-rxn-chip" class="stat-chip" data-active="0">RXN <b id="hud-rxn-badge">0</b></div>
         </div>
         <div class="stage-hint">Drag: Orbit · Pinch/Wheel: Zoom · 2-Finger/Right-Drag: Pan · Shift+Drag: Sphere</div>
-        <div class="stage-zoom-controls" aria-label="Camera Zoom Controls">
-          <button id="btn-zoom-out" class="stage-zoom-btn" type="button" title="Zoom Out (-)" aria-label="Zoom Out">−</button>
-          <button id="btn-zoom-in" class="stage-zoom-btn" type="button" title="Zoom In (+)" aria-label="Zoom In">+</button>
-          <button id="btn-zoom-reset" class="stage-zoom-btn" type="button" title="Reset Camera" aria-label="Reset Camera">⌖</button>
+        <div class="stage-light-controls" aria-label="Studio Main Light Toggle">
+          <button id="btn-stage-main-light" class="stage-light-btn" type="button" data-on="1" aria-pressed="true" title="Toggle Studio Main Light ON/OFF (Shortcut: L)">💡 Light ON</button>
         </div>
         <div id="dyn-error" class="error-banner" hidden></div>
       </main>

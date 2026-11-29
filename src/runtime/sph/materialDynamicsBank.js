@@ -12,9 +12,12 @@
 // metallic, roughness, ior, transmission) field is computed directly from ULG's
 // Gate 1-2 banks and packed into a GPU storage-buffer Material LUT!
 
-import elementsBank from '../../../data/material-properties/elements.json' with { type: 'json' };
-import compoundsBank from '../../../data/material-properties/compounds.json' with { type: 'json' };
-import foundationAtlasBank from '../../../data/material-properties/foundation-polytope-atlas.json' with { type: 'json' };
+import {
+  getCompoundBankRecord,
+  getCompoundBundleFromAtlas,
+  getElementRecordFromBank,
+  resolveSolventThermodynamics
+} from '../material/canonicalMaterialLookup.js';
 import {
   resolveCompoundPbrOptics,
   resolveElementPbrOptics,
@@ -45,34 +48,6 @@ export const MAX_DYNAMICS_MATERIALS = 48;
 //   [5]: vec4(ior, transmission, restitution, friction_mu)
 export const DYNAMICS_MAT_STRIDE_FLOATS = 24;
 export const DYNAMICS_MAT_STRIDE_BYTES = 96;
-
-const ELEMENTS_BY_Z = new Map();
-const ELEMENTS_BY_SYMBOL = new Map();
-for (const rec of (elementsBank?.records || [])) {
-  const z = Math.trunc(Number(rec?.atomicNumber));
-  if (z >= 1 && z <= 118) {
-    ELEMENTS_BY_Z.set(z, rec);
-    if (rec.symbol) ELEMENTS_BY_SYMBOL.set(String(rec.symbol).toLowerCase(), rec);
-  }
-}
-
-const ATLAS_ELEMENTS_BY_Z = new Map();
-for (const rec of (foundationAtlasBank?.elements || [])) {
-  const z = Math.trunc(Number(rec?.atomicNumber));
-  if (z >= 1 && z <= 118) ATLAS_ELEMENTS_BY_Z.set(z, rec);
-}
-
-const COMPOUNDS_BY_KEY = new Map();
-for (const rec of (compoundsBank?.records || [])) {
-  if (rec?.key) COMPOUNDS_BY_KEY.set(String(rec.key).trim().toLowerCase(), rec);
-  if (rec?.formula) COMPOUNDS_BY_KEY.set(String(rec.formula).trim().toLowerCase(), rec);
-}
-
-const ATLAS_COMPOUNDS_BY_KEY = new Map();
-for (const rec of (foundationAtlasBank?.compounds || [])) {
-  if (rec?.formula) ATLAS_COMPOUNDS_BY_KEY.set(String(rec.formula).trim().toLowerCase(), rec);
-  if (rec?.materialKey) ATLAS_COMPOUNDS_BY_KEY.set(String(rec.materialKey).trim().toLowerCase(), rec);
-}
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
@@ -126,19 +101,29 @@ export function resolveDynamicsMaterial(keyOrZ) {
   if (RESOLVED_CACHE.has(cacheKey)) return RESOLVED_CACHE.get(cacheKey);
 
   let z = Math.trunc(Number(keyOrZ));
-  if (!(z >= 1 && z <= 118) && typeof keyOrZ === 'string') {
+  const compAtlasPre = !(z >= 1 && z <= 118) && typeof keyOrZ === 'string'
+    ? getCompoundBundleFromAtlas(keyOrZ)
+    : null;
+  const compBankPre = !(z >= 1 && z <= 118) && typeof keyOrZ === 'string'
+    ? getCompoundBankRecord(keyOrZ)
+    : null;
+
+  let elemLookup = null;
+  if (z >= 1 && z <= 118) {
+    elemLookup = getElementRecordFromBank(z);
+  } else if (typeof keyOrZ === 'string' && !compAtlasPre && !compBankPre) {
     const clean = keyOrZ.trim();
-    if (!ATLAS_COMPOUNDS_BY_KEY.has(cacheKey) && !COMPOUNDS_BY_KEY.has(cacheKey)) {
-      z = zForSymbol(clean) || ELEMENTS_BY_SYMBOL.get(cacheKey)?.atomicNumber || 0;
-    }
+    elemLookup = getElementRecordFromBank(clean);
+    z = elemLookup?.Z || zForSymbol(clean) || 0;
   }
 
   const isElement = z >= 1 && z <= 118;
-  const elemRec = isElement ? ELEMENTS_BY_Z.get(z) : null;
-  const atlasRec = isElement
-    ? ATLAS_ELEMENTS_BY_Z.get(z)
-    : ATLAS_COMPOUNDS_BY_KEY.get(cacheKey);
-  const compRec = !isElement ? COMPOUNDS_BY_KEY.get(cacheKey) : null;
+  const elemRec = isElement ? (elemLookup?.bank || null) : null;
+  const atlasRec = isElement ? (elemLookup?.atlas || null) : compAtlasPre;
+  const compRec = !isElement ? compBankPre : null;
+  const solventRef = !isElement && ['h2o', 'ch4', 'nh3', 'co2', 'h2so4'].includes(cacheKey)
+    ? resolveSolventThermodynamics(cacheKey, 298.15)
+    : null;
 
   const symbol = isElement ? (symbolForZ(z) || elemRec?.symbol || `Z${z}`) : (atlasRec?.formula || compRec?.formula || String(keyOrZ));
   const name = isElement
@@ -175,8 +160,9 @@ export function resolveDynamicsMaterial(keyOrZ) {
     let totalVol = 0;
     let totalAtoms = 0;
     for (const el of parsedFormula.elements) {
-      const eRec = ELEMENTS_BY_Z.get(el.Z);
-      const aRec = ATLAS_ELEMENTS_BY_Z.get(el.Z);
+      const elPair = getElementRecordFromBank(el.Z);
+      const eRec = elPair?.bank || null;
+      const aRec = elPair?.atlas || null;
       const rhoEl = positiveNum(eRec?.phases?.find((p) => p.name === 'solid')?.densityKgPerM3, aRec?.mechanical?.densityKgPerM3, 1800);
       const mAtom = formulaMolarMassKgPerMol({ [el.Z]: 1 });
       totalMass += el.count * mAtom;
@@ -195,12 +181,12 @@ export function resolveDynamicsMaterial(keyOrZ) {
 
   // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas
   const rhoSolid = clamp(
-    positiveNum(solidPhase?.densityKgPerM3, mech?.densityKgPerM3, liquidPhase?.densityKgPerM3, formulaDensityFallback),
+    positiveNum(solidPhase?.densityKgPerM3, mech?.densityKgPerM3, liquidPhase?.densityKgPerM3, solventRef?.densityKgM3, formulaDensityFallback),
     80,
     25000
   );
   const rhoLiquid = clamp(
-    positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, rhoSolid * 0.90),
+    positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, solventRef?.densityKgM3, rhoSolid * 0.90),
     60,
     24000
   );
@@ -230,17 +216,17 @@ export function resolveDynamicsMaterial(keyOrZ) {
 
   // 3. Thermodynamics & Phase Coexistence (K, J/(kg K), W/(m K), J/kg, Pa*s, N/m)
   const meltTempK = clamp(
-    positiveNum(meltTrans?.temperatureK, thermo?.meltingPointK, formulaMeltFallback),
+    positiveNum(meltTrans?.temperatureK, thermo?.meltingPointK, solventRef?.tMeltK, formulaMeltFallback),
     14,
     4200
   );
   const boilTempK = clamp(
-    Math.max(meltTempK + 6, positiveNum(boilTrans?.temperatureK, thermo?.boilingPointK, meltTempK * 1.9)),
+    Math.max(meltTempK + 6, positiveNum(boilTrans?.temperatureK, thermo?.boilingPointK, solventRef?.tBoilK, meltTempK * 1.9)),
     meltTempK + 6,
     7000
   );
   const cpJKgK = clamp(
-    positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, liquidPhase?.heatCapacityJPerKgK, formulaCpFallback),
+    positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, liquidPhase?.heatCapacityJPerKgK, solventRef?.cpJPerKgK, formulaCpFallback),
     100,
     15000
   );
@@ -255,7 +241,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
     2.5e6
   );
   const viscLiquidPaS = clamp(
-    positiveNum(liquidPhase?.dynamicViscosityPaS, thermo?.dynamicViscosityLiquidPaS, 0.0012),
+    positiveNum(liquidPhase?.dynamicViscosityPaS, thermo?.dynamicViscosityLiquidPaS, solventRef?.viscosityPaS, 0.0012),
     1e-4,
     1.0
   );

@@ -346,8 +346,10 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         alkaliVaporCount: alkaliTel.vaporCount,
         alkaliAvgTempK: alkaliTel.avgTempK,
         thermColdRxnCount: thermColdTel.reactionEventCount,
+        thermColdHotLightTempK: thermColdTel.hotLightTempK,
         thermHotRxnCount: thermHotTel.reactionEventCount,
         thermHotAvgTempK: thermHotTel.avgTempK,
+        thermHotLightTempK: thermHotTel.hotLightTempK,
         hotCeilRes,
         coldCeilRes
       };
@@ -368,7 +370,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(gpuProof.alkaliRxnCount > 0, `Ambient Na + H2O must react exothermically on GPU (got rxn=${gpuProof.alkaliRxnCount})`);
     assert.ok(gpuProof.alkaliVaporCount > 0, `Na + H2O must evolve rising H2 gas plumes (got vapor=${gpuProof.alkaliVaporCount})`);
     assert.equal(gpuProof.thermColdRxnCount, 0, `Thermite Al + Fe2O3 must stay strictly inert at 295 K (got ${gpuProof.thermColdRxnCount})`);
+    assert.equal(gpuProof.thermColdHotLightTempK, 0, `Cold Al + Fe2O3 must NOT emit a glowing-material point light (got ${gpuProof.thermColdHotLightTempK} K)`);
     assert.ok(gpuProof.thermHotRxnCount > 0 && gpuProof.thermHotAvgTempK > 1100, `Heated Thermite Al + Fe2O3 must ignite exothermically (rxn=${gpuProof.thermHotRxnCount}, T=${gpuProof.thermHotAvgTempK?.toFixed?.(0)} K)`);
+    assert.ok(gpuProof.thermHotLightTempK > 1000, `Ignited molten Thermite must emit a live GPU glowing-material point light (got ${gpuProof.thermHotLightTempK?.toFixed?.(0)} K)`);
     assert.ok(gpuProof.hotCeilRes.vapor > 0 && gpuProof.hotCeilRes.liquid === 0, `Hot 540 K ceiling must keep H2O steam as vapor (got ${JSON.stringify(gpuProof.hotCeilRes)})`);
     assert.ok(gpuProof.coldCeilRes.liquid > 0 && gpuProof.coldCeilRes.meanVy < 0, `Cold 180 K ceiling must condense H2O steam back into falling liquid rain (got ${JSON.stringify(gpuProof.coldCeilRes)})`);
 
@@ -396,6 +400,8 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       return { state: window.__ulgDynamicsDemo.getState(), tel0, tel1, png0Len: png0.length, png1Len: png1.length, changed: png0 !== png1 };
     });
     assert.equal(s0.state.moduleRegistered, true);
+    assert.ok(s0.state.closureCount >= 3, `Expected >= 3 ClosureRegistry entries (got ${s0.state.closureCount})`);
+    assert.ok(s0.state.closureIds.includes('sph-phase-incandescence-radiation-closure'), 'Radiation closure must be registered on ClosureRegistry');
     assert.deepEqual(s0.state.gpuErrors, []);
     assert.equal(s0.state.params.objectCount, 336, 'Default Toychest Mix must boot with 336 bodies');
     assert.equal(s0.state.params.waterBath, true, 'Default Toychest Mix must boot immersed in Water Bath');
@@ -404,9 +410,48 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(s0.state.params.waterBathChemical, true, 'Default Toychest Mix must enable Water Chemical Reactivity');
     assert.equal(s0.state.params.sphereTempK, 1090, 'Default Toychest Mix must boot with 1090 K glowing sphere');
     assert.equal(s0.state.params.ceilingTempK, 180, 'Default Toychest Mix must boot with cold 180 K condenser ceiling');
+    assert.equal(s0.state.params.thermalGain, 60, 'Default Thermal Conduction Gain must be 60x (50% of 120x max)');
     assert.ok(s0.png0Len > 5000 && s0.png1Len > 5000, 'WebGPU canvas must render real non-blank imagery');
     assert.equal(s0.changed, true, 'Sequential frames must visibly advance physics');
     await saveShot('01-toychest-mix');
+
+    // Dark-Lab Mode: Click the dedicated lower-right on-screen Studio Light toggle button (#btn-stage-main-light)
+    // -> verify glowing sphere radiates physical Planck blackbody point-light illumination with zero GPU errors!
+    const darkLab = await page.evaluate(async () => {
+      const btn = document.getElementById('btn-stage-main-light');
+      const hadZoomBtns = Boolean(document.getElementById('btn-zoom-in') || document.getElementById('btn-zoom-out'));
+      const thermalMax = Number(document.getElementById('ctrl-thermal')?.max || 0);
+      btn?.click();
+      window.__ulgDynamicsDemo.setParams({ sphereTempK: 1450 });
+      await window.__ulgDynamicsDemo.stepOnce(6);
+      const pngDark = window.__ulgDynamicsDemo.capturePng();
+      const st = window.__ulgDynamicsDemo.getState();
+      const btnOffState = btn?.dataset?.on;
+      btn?.click();
+      const btnOnAgain = window.__ulgDynamicsDemo.getState().params.mainLight;
+      return {
+        pngDarkLen: pngDark.length,
+        mainLightWas: st.params.mainLight,
+        btnOffState,
+        btnOnAgain,
+        hadZoomBtns,
+        thermalMax,
+        gpuErrors: st.gpuErrors
+      };
+    });
+    assert.deepEqual(darkLab.gpuErrors, []);
+    assert.equal(darkLab.hadZoomBtns, false, 'Old stage zoom buttons must be replaced by the lower-right light toggle');
+    assert.equal(darkLab.thermalMax, 120, 'Thermal Conduction Gain slider max must be 120 (2x previous max)');
+    assert.equal(darkLab.mainLightWas, false);
+    assert.equal(darkLab.btnOffState, '0');
+    assert.equal(darkLab.btnOnAgain, true);
+    assert.ok(darkLab.pngDarkLen > 4000, 'Dark-lab sphere point-light mode must render real illuminated imagery');
+    await page.evaluate(async () => {
+      window.__ulgDynamicsDemo.setParams({ mainLight: false, sphereTempK: 1450 });
+      await window.__ulgDynamicsDemo.stepOnce(2);
+    });
+    await saveShot('11-dark-lab-sphere-point-light');
+    await page.evaluate(() => window.__ulgDynamicsDemo.setParams({ mainLight: true }));
 
     // Toggle Water Bath Immersion ON for Toychest Mix -> prove independent Water Thermodynamic
     // Coupling (OFF = isothermal vs ON = convective boiling) AND Water Chemical Reactivity
@@ -531,6 +576,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         spawnMaterialMode: 'selected-only',
         selectedMaterial: 'Cs',
         renderMode: 1,
+        mainLight: false,
         waterBath: true,
         waterBathLayers: 9,
         waterBathThermal: true,
@@ -569,6 +615,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(restored.state.params.spawnMaterialMode, 'selected-only');
     assert.equal(restored.state.params.selectedMaterial, 'Cs');
     assert.equal(restored.state.params.renderMode, 1);
+    assert.equal(restored.state.params.mainLight, false);
     assert.equal(restored.state.params.waterBath, true);
     assert.equal(restored.state.params.waterBathLayers, 9);
     assert.equal(restored.state.params.waterBathThermal, true);
@@ -593,12 +640,12 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     const mobCheck = await mobPage.evaluate(async () => {
       await window.__ulgDynamicsDemo.stepOnce(8);
       const d0 = window.__ulgDynamicsDemo.getState().cameraDist;
-      // 1. Tap on-screen '+' Zoom In and '-' Zoom Out buttons
-      document.getElementById('btn-zoom-in')?.click();
-      const dBtnIn = window.__ulgDynamicsDemo.getState().cameraDist;
-      document.getElementById('btn-zoom-out')?.click();
-      document.getElementById('btn-zoom-out')?.click();
-      const dBtnOut = window.__ulgDynamicsDemo.getState().cameraDist;
+      // 1. Tap dedicated lower-right Studio Light toggle button on mobile
+      const lightBtn = document.getElementById('btn-stage-main-light');
+      lightBtn?.click();
+      const lightAfterOff = window.__ulgDynamicsDemo.getState().params.mainLight;
+      lightBtn?.click();
+      const lightAfterOn = window.__ulgDynamicsDemo.getState().params.mainLight;
 
       // 2. Simulate two-finger touch pinch-apart (zoom in) on the WebGPU canvas
       const cv = document.getElementById('dyn-canvas');
@@ -610,14 +657,14 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, clientX: 290, clientY: 400, pointerType: 'touch', bubbles: true }));
       const dPinchIn = window.__ulgDynamicsDemo.getState().cameraDist;
 
-      const clippedButtons = [...document.querySelectorAll('header button, header a, .stage-zoom-btn')]
+      const clippedButtons = [...document.querySelectorAll('header button, header a, .stage-light-btn')]
         .filter((el) => el.offsetParent !== null)
         .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
         .map((el) => el.textContent?.trim());
       return {
         overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
         clippedButtons,
-        d0, dBtnIn, dBtnOut, dPinchIn,
+        d0, dPinchIn, lightAfterOff, lightAfterOn,
         gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors
       };
     });
@@ -627,9 +674,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.deepEqual(mobErrors, []);
     assert.equal(mobCheck.overflowPx, 0, `Mobile 390x844 overflowPx=${mobCheck.overflowPx}`);
     assert.deepEqual(mobCheck.clippedButtons, [], `Mobile clipped buttons: ${mobCheck.clippedButtons.join(', ')}`);
-    assert.ok(mobCheck.dBtnIn < mobCheck.d0 * 0.9, `Mobile '+' zoom-in button failed: ${mobCheck.dBtnIn} vs ${mobCheck.d0}`);
-    assert.ok(mobCheck.dBtnOut > mobCheck.dBtnIn * 1.2, `Mobile '-' zoom-out button failed: ${mobCheck.dBtnOut} vs ${mobCheck.dBtnIn}`);
-    assert.ok(mobCheck.dPinchIn < mobCheck.dBtnOut * 0.85, `Mobile two-finger pinch-zoom failed: ${mobCheck.dPinchIn} vs ${mobCheck.dBtnOut}`);
+    assert.equal(mobCheck.lightAfterOff, false, 'Mobile lower-right Studio Light button must toggle light OFF');
+    assert.equal(mobCheck.lightAfterOn, true, 'Mobile lower-right Studio Light button must toggle light back ON');
+    assert.ok(mobCheck.dPinchIn < mobCheck.d0 * 0.85, `Mobile two-finger pinch-zoom failed: ${mobCheck.dPinchIn} vs ${mobCheck.d0}`);
     assert.deepEqual(mobCheck.gpuErrors, []);
 
     await mobCtx.close();

@@ -121,4 +121,88 @@ fn ulg_pbr_env_hemi(
   let spec_atten = 1.0 - clamp(roughness, 0.04, 1.0) * 0.42;
   return k_d * albedo_lin * env_blur + F_env * env_spec * spec_atten;
 }
+
+// First-principles Planck blackbody spectral radiance B(lambda, T) integrated at sRGB
+// primary wavelengths (615 nm, 540 nm, 455 nm) with D65 white balance (6500 K -> white),
+// gated smoothly at the ~760 K Draper point! Shared across all ULG WebGPU renderers.
+fn ulg_planck_emission_lin(temp_k: f32) -> vec3<f32> {
+  if (temp_k <= 760.0) { return vec3<f32>(0.0); }
+  let t_clamped = clamp(temp_k, 760.0, 6500.0);
+  // Exact radiation constant c2 = h*c/k_B = 14387.769 um*K
+  let c2 = 14387.769;
+  let lam = vec3<f32>(0.615, 0.540, 0.455);
+  let lam5 = lam * lam * lam * lam * lam;
+  let ex = min(vec3<f32>(70.0), vec3<f32>(c2) / (lam * t_clamped));
+  let b_raw = vec3<f32>(1.0) / (lam5 * max(vec3<f32>(1e-6), exp(ex) - vec3<f32>(1.0)));
+  // D65 daylight white-balance reference at 6500 K: B(lam, 6500 K) normalized to max channel
+  let ex65 = vec3<f32>(c2) / (lam * 6500.0);
+  let b65 = vec3<f32>(1.0) / (lam5 * (exp(ex65) - vec3<f32>(1.0)));
+  let wb_ref = b65 / max(1e-12, max(b65.r, max(b65.g, b65.b)));
+  let wb = b_raw / max(vec3<f32>(1e-12), wb_ref);
+  let max_c = max(1e-20, max(wb.r, max(wb.g, wb.b)));
+  let chrom = wb / max_c;
+  let ramp = smoothstep(760.0, 1140.0, t_clamped);
+  let sb = pow(t_clamped / 1200.0, 3.2);
+  return chrom * (ramp * sb * 1.45);
+}
+
+// Kirchhoff's Law of Thermal Radiation: visible emissivity scales with visible absorptivity (1 - transmission).
+// Opaque metals & ceramics (trans = 0) radiate full Planck incandescence; transparent wide-bandgap
+// dielectrics (H2O, condensing rain, aqueous salts, crystal glass) emit near-zero visible glow!
+fn ulg_kirchhoff_emissivity(transmission: f32) -> f32 {
+  return pow(clamp(1.0 - transmission, 0.0, 1.0), 3.0);
+}
+
+fn ulg_thermal_emission_lin(temp_k: f32, transmission: f32) -> vec3<f32> {
+  return ulg_planck_emission_lin(temp_k) * ulg_kirchhoff_emissivity(transmission);
+}
+
+// Physical glowing-body blackbody point light evaluator (Cook-Torrance GGX + surface-area luminosity
+// + inverse-square distance attenuation + translucent dielectric subsurface wrap).
+fn ulg_pbr_blackbody_point_light(
+  world_pos: vec3<f32>,
+  n: vec3<f32>,
+  v: vec3<f32>,
+  light_pos: vec3<f32>,
+  light_radius: f32,
+  light_temp_k: f32,
+  albedo_lin: vec3<f32>,
+  f0_rgb: vec3<f32>,
+  metallic: f32,
+  roughness: f32,
+  transmission: f32
+) -> vec3<f32> {
+  if (light_radius <= 0.0 || light_temp_k <= 760.0) { return vec3<f32>(0.0); }
+  let em_rad = ulg_planck_emission_lin(light_temp_k);
+  let to_l = light_pos - world_pos;
+  let dist_c = length(to_l);
+  let d_eff = max(0.25, dist_c - light_radius * 0.65);
+  let l_dir = to_l / max(1e-4, dist_c);
+  let r_norm = light_radius / 1.6;
+  let area_scale = clamp(r_norm * r_norm, 0.25, 3.6);
+  let point_atten = (14.5 * area_scale) / (1.0 + 0.28 * d_eff * d_eff);
+  let rad = em_rad * point_atten;
+  var contrib = ulg_pbr_direct(n, v, l_dir, albedo_lin, f0_rgb, metallic, roughness, rad);
+  if (transmission > 0.05) {
+    let wrap = clamp(dot(n, l_dir) * 0.45 + 0.55, 0.0, 1.0);
+    contrib = contrib + albedo_lin * transmission * rad * wrap * 0.14;
+  }
+  return contrib;
+}
+
+// Inverse-square volumetric Mie scattering of glowing-body Planck point light in steam/plumes/nebulae.
+fn ulg_volumetric_blackbody_scatter(
+  world_pos: vec3<f32>,
+  light_pos: vec3<f32>,
+  light_radius: f32,
+  light_temp_k: f32,
+  scatter_albedo: vec3<f32>
+) -> vec3<f32> {
+  if (light_radius <= 0.0 || light_temp_k <= 760.0) { return vec3<f32>(0.0); }
+  let d_eff = max(0.35, length(light_pos - world_pos) - light_radius * 0.5);
+  let r_norm = light_radius / 1.6;
+  let area_s = clamp(r_norm * r_norm, 0.25, 3.6);
+  let sp_rad = ulg_planck_emission_lin(light_temp_k) * ((3.6 * area_s) / (1.0 + 0.22 * d_eff * d_eff));
+  return scatter_albedo * sp_rad;
+}
 `;

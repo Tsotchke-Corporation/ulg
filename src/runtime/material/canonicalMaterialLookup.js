@@ -89,9 +89,22 @@ const HYDRATED_POLYTOPE_CACHE = new Map();
  * Look up a Gate 2 persisted compound material bundle from `foundation-polytope-atlas.json`.
  */
 export function getCompoundBundleFromAtlas(formula) {
+  const raw = String(formula || '').trim().toLowerCase();
+  if (raw && ATLAS_COMPOUNDS_BY_KEY.has(raw)) return ATLAS_COMPOUNDS_BY_KEY.get(raw);
   const norm = normalizeChemicalFormula(formula).toLowerCase();
   if (!norm) return null;
   return ATLAS_COMPOUNDS_BY_KEY.get(norm) || null;
+}
+
+/**
+ * Look up a Gate 2 compound coexistence record from `compounds.json`.
+ */
+export function getCompoundBankRecord(formula) {
+  const raw = String(formula || '').trim().toLowerCase();
+  if (raw && COMPOUNDS_BANK_BY_KEY.has(raw)) return COMPOUNDS_BANK_BY_KEY.get(raw);
+  const norm = normalizeChemicalFormula(formula).toLowerCase();
+  if (!norm) return null;
+  return COMPOUNDS_BANK_BY_KEY.get(norm) || null;
 }
 
 /**

@@ -274,6 +274,7 @@ struct RenderUniforms {
   sky_zen_lin: vec4<f32>,
   sky_hor_lin: vec4<f32>,
   ground_lin: vec4<f32>,
+  hot_mat_light: vec4<f32>,   // xyz = live GPU glowing-material emission centroid, w = effective radiating temp_k
 };
 
 struct MaterialRow {
@@ -317,19 +318,6 @@ fn quat_mul_r(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
 fn quat_rot_r(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
-}
-
-// Physical Planck blackbody incandescence in linear HDR light space (0 below 780 K)
-fn ulg_planck_emission_lin(temp_k: f32) -> vec3<f32> {
-  let ramp = smoothstep(780.0, 1450.0, temp_k);
-  if (ramp <= 0.0001) { return vec3<f32>(0.0); }
-  let t_norm = clamp((temp_k - 780.0) / 1800.0, 0.0, 1.0);
-  // Blackbody locus: deep cherry -> glowing orange -> incandescent gold-white
-  let r = 1.0;
-  let g = clamp(pow(t_norm, 1.35) * 0.92, 0.02, 0.95);
-  let b = clamp(pow(max(0.0, t_norm - 0.32) / 0.68, 2.0) * 0.85, 0.0, 0.90);
-  let power = ramp * (0.65 + 3.2 * t_norm * t_norm);
-  return vec3<f32>(r, g, b) * power;
 }
 
 // Scientific inferno/plasma thermal diagnostic colormap (only for Thermal View mode == 1)
@@ -386,52 +374,61 @@ fn shade_studio_pbr(
   let l_key = normalize(u.light_dir_amb.xyz);
   let l_fill = normalize(vec3<f32>(-0.72, 0.48, -0.50));
   let l_rim = normalize(vec3<f32>(0.22, 0.55, -0.80));
+  let main_l = clamp(u.sky_zen_lin.w, 0.0, 1.0);
 
-  let key_rad = vec3<f32>(3.35, 3.22, 3.04) * (0.24 + 0.76 * shadow);
-  let fill_rad = vec3<f32>(1.05, 1.18, 1.38);
-  let rim_rad = vec3<f32>(1.35, 1.42, 1.56);
+  let key_rad = vec3<f32>(3.35, 3.22, 3.04) * (0.24 + 0.76 * shadow) * main_l;
+  let fill_rad = vec3<f32>(1.05, 1.18, 1.38) * main_l;
+  let rim_rad = vec3<f32>(1.35, 1.42, 1.56) * main_l;
 
   var col = ulg_pbr_direct(n, v, l_key, albedo_lin, f0_rgb, metallic, roughness, key_rad);
   col = col + ulg_pbr_direct(n, v, l_fill, albedo_lin, f0_rgb, metallic, roughness, fill_rad);
   col = col + ulg_pbr_direct(n, v, l_rim, albedo_lin, f0_rgb, metallic, roughness, rim_rad);
 
-  // Overhead studio softbox IBL (balanced rich studio reflections so Gold/Copper/Steel shine with deep contrast!)
+  // Overhead studio softbox IBL (dims cleanly to ultra-subtle dark-room silhouette when main light is OFF!)
   let is_light = u.light_dir_amb.w > 0.5;
   let ibl_zen = select(vec3<f32>(0.24, 0.30, 0.42), vec3<f32>(0.76, 0.82, 0.90), is_light);
   let ibl_hor = select(vec3<f32>(0.36, 0.38, 0.44), vec3<f32>(0.94, 0.92, 0.86), is_light);
   let ibl_gnd = select(vec3<f32>(0.09, 0.11, 0.14), vec3<f32>(0.50, 0.48, 0.44), is_light);
-  let ibl_boost = mix(0.62, 0.96, metallic);
+  let ibl_boost = mix(0.62, 0.96, metallic) * mix(0.035, 1.0, main_l);
   col = col + ulg_pbr_env_hemi(
     n, v, albedo_lin, f0_rgb, metallic, roughness,
     ibl_zen, ibl_hor, ibl_gnd
   ) * ibl_boost * (0.64 + 0.36 * shadow);
 
-  // Subtle translucent crystal/ice internal scatter glow for wide-bandgap dielectrics
-  if (transmission > 0.05) {
+  // Subtle translucent crystal/ice internal scatter glow for wide-bandgap dielectrics (scales with main light!)
+  if (transmission > 0.05 && main_l > 0.01) {
     let ndv = max(0.0, dot(n, v));
     let back_scatter = pow(clamp(dot(-l_key, v) * 0.5 + 0.5, 0.0, 1.0), 2.5);
     let rim_glaze = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0);
-    col = col + albedo_lin * transmission * (0.28 * back_scatter + 0.44 * rim_glaze);
+    col = col + albedo_lin * transmission * (0.28 * back_scatter + 0.44 * rim_glaze) * main_l;
   }
 
-  // Real floor/sphere incandescent warm bounce when heater is glowing
-  if (u.sphere_thermo.y > 780.0) {
-    let floor_glow = ulg_planck_emission_lin(u.sphere_thermo.y) * 0.55;
+  // Real floor incandescent bounce when heater plate exceeds Draper point
+  if (u.sphere_thermo.y > 760.0) {
+    let floor_glow = ulg_planck_emission_lin(u.sphere_thermo.y) * 0.65;
     let h_floor = max(0.0, world_pos.y - u.box_min.y);
-    let atten = 0.28 / (1.0 + h_floor * h_floor * 0.32);
+    let atten = 0.38 / (1.0 + h_floor * h_floor * 0.25);
     let down_w = max(0.0, -n.y * 0.5 + 0.5);
     col = col + floor_glow * mix(albedo_lin, f0_rgb, metallic) * atten * down_w;
   }
-  if (u.sphere_pos_r.w > 0.0 && u.sphere_thermo.x > 780.0) {
-    let sp_glow = ulg_planck_emission_lin(u.sphere_thermo.x);
-    let to_sp = u.sphere_pos_r.xyz - world_pos;
-    let d_sp = max(0.2, length(to_sp) - u.sphere_pos_r.w);
-    let l_sp = normalize(to_sp);
-    col = col + ulg_pbr_direct(n, v, l_sp, albedo_lin, f0_rgb, metallic, roughness, sp_glow * (1.2 / (1.0 + d_sp * d_sp * 0.45)));
+
+  // True Physical Blackbody Point Light Sources via shared ULG_MATERIAL_PBR_WGSL:
+  //   1. Glowing Thermal/Reaction Actuator Sphere
+  //   2. Live GPU-reduced Glowing-Material Emission Centroid (molten metals / Thermite iron pools!)
+  col = col + ulg_pbr_blackbody_point_light(
+    world_pos, n, v, u.sphere_pos_r.xyz, u.sphere_pos_r.w, u.sphere_thermo.x,
+    albedo_lin, f0_rgb, metallic, roughness, transmission
+  );
+  if (u.hot_mat_light.w > 760.0) {
+    col = col + ulg_pbr_blackbody_point_light(
+      world_pos, n, v, u.hot_mat_light.xyz, 1.45, u.hot_mat_light.w,
+      albedo_lin, f0_rgb, metallic, roughness, transmission
+    ) * 0.72;
   }
 
-  // Live Planck blackbody thermal incandescence on hot bodies!
-  col = col + ulg_planck_emission_lin(temp_k);
+  // Kirchhoff's Law of Thermal Radiation via shared ulg_thermal_emission_lin (ULG_MATERIAL_PBR_WGSL):
+  // Opaque metals & ceramics radiate full Planck incandescence; transparent dielectrics emit near-zero visible glow!
+  col = col + ulg_thermal_emission_lin(temp_k, transmission);
   return col;
 }
 `;
@@ -860,6 +857,7 @@ struct VaporOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) temp_k: f32,
+  @location(2) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -874,6 +872,7 @@ fn vs_vapor(
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.uv = vec2<f32>(0.0);
     out.temp_k = 293.15;
+    out.world_pos = vec3<f32>(0.0);
     return out;
   }
   var corners = array<vec2<f32>, 6>(
@@ -886,6 +885,7 @@ fn vs_vapor(
   out.pos = u.proj * vec4<f32>(vc + vec3<f32>(c * r, 0.0), 1.0);
   out.uv = c;
   out.temp_k = wp.thermo.x;
+  out.world_pos = wp.pos_r.xyz;
   return out;
 }
 
@@ -895,14 +895,22 @@ fn fs_vapor(in: VaporOut) -> @location(0) vec4<f32> {
   if (r2 > 1.0) { discard; }
   let soft = pow(max(0.0, 1.0 - r2), 2.2);
   let is_light = u.light_dir_amb.w > 0.5;
-  // Transparent steam / H2 mist has near-zero continuum emissivity below 1,650 K:
-  // render crisp misty white-blue condensation plumes (never peach/orange blackbody fog!)
-  // and reserve faint incandescent spark core strictly for extreme >1,650 K reaction flashes.
+  let main_l = clamp(u.sky_zen_lin.w, 0.0, 1.0);
+  // Transparent steam / H2 mist lit physically by Studio Main Light + Glowing Blackbody Point Lights!
   let base_plume = select(vec3<f32>(0.76, 0.88, 0.98), vec3<f32>(0.50, 0.65, 0.82), is_light);
-  let hot_flash = clamp((in.temp_k - 1650.0) / 1400.0, 0.0, 1.0);
-  let spark = ulg_planck_emission_lin(in.temp_k) * hot_flash * 0.28;
+  var lit_plume = base_plume * mix(0.035, 1.0, main_l);
+  lit_plume = lit_plume + ulg_volumetric_blackbody_scatter(
+    in.world_pos, u.sphere_pos_r.xyz, u.sphere_pos_r.w, u.sphere_thermo.x, base_plume
+  );
+  if (u.hot_mat_light.w > 760.0) {
+    lit_plume = lit_plume + ulg_volumetric_blackbody_scatter(
+      in.world_pos, u.hot_mat_light.xyz, 1.45, u.hot_mat_light.w, base_plume
+    ) * 0.72;
+  }
+  let hot_flash = clamp((in.temp_k - 1850.0) / 1400.0, 0.0, 1.0);
+  let spark = ulg_planck_emission_lin(in.temp_k) * hot_flash * 0.22;
   let alpha = clamp(soft * select(0.18, 0.15, is_light), 0.0, 0.32);
-  return vec4<f32>((base_plume + spark) * alpha, alpha);
+  return vec4<f32>((lit_plume + spark) * alpha, alpha);
 }
 `;
 
@@ -1195,9 +1203,9 @@ fn fs_comp(in: CompOut) -> @location(0) vec4<f32> {
   let valid_refr = refr_solid_z >= fluid_clip_z - 0.0005;
   let refr_bg = select(base_hdr, textureLoad(scene_color_tex, refr_px, 0).rgb, valid_refr);
 
-  // 2. Beer-Lambert spectral transmission through liquid thickness (crystal-clear H2O / molten glass)
-  let absorb_coeff = (vec3<f32>(1.0) - clamp(alb_lin, vec3<f32>(0.10), vec3<f32>(0.98))) * 0.72;
-  let transmittance = exp(-absorb_coeff * clamp(thickness * 0.45, 0.04, 2.8));
+  // 2. Beer-Lambert spectral transmission through liquid thickness (crystal-clear blue H2O / molten glass)
+  let absorb_coeff = (vec3<f32>(1.0) - clamp(alb_lin, vec3<f32>(0.08), vec3<f32>(0.96))) * 1.15;
+  let transmittance = exp(-absorb_coeff * clamp(thickness * 0.55, 0.08, 3.2));
   let refracted_col = refr_bg * transmittance;
 
   // 3. Pure specular GGX + Fresnel studio reflection (albedo=0 => ZERO milky diffuse clay on clear water!)
@@ -1207,18 +1215,28 @@ fn fs_comp(in: CompOut) -> @location(0) vec4<f32> {
   let pure_spec_refl = shade_studio_pbr(
     n_world, v_world, p_world, vec3<f32>(0.0), f0_rgb, metallic, liquid_rough, 0.0, 293.0, 1.0, u
   );
-  // Full opaque liquid PBR (for molten metals like Sn, Pb, Na, Al, Au with metallic -> 1, trans -> 0)
+  // Pass real trans into opaque_liquid so Kirchhoff's Law suppresses orange blackbody bleed on transparent dielectrics!
   let opaque_liquid = shade_studio_pbr(
-    n_world, v_world, p_world, alb_lin, f0_rgb, metallic, liquid_rough, 0.0, temp_k, shadow, u
+    n_world, v_world, p_world, alb_lin, f0_rgb, metallic, liquid_rough, trans, temp_k, shadow, u
   );
   let ndv = max(1e-4, dot(n_world, v_world));
   let F = ulg_fresnel_schlick(ndv, f0_rgb);
 
   // Exact Fresnel energy split:
-  //   - Dielectric transparent liquids (H2O, condensing rain, molten glass): refracted background * (1-F) + crisp Fresnel + subtle cool droplet tint!
-  //   - Molten metals (Sn, Pb, Na, Al, Au): 100% complex-Fresnel liquid metal mirror + Planck glow!
-  let dielec_weight = clamp(trans * (1.0 - metallic), 0.0, 0.98);
-  let water_scatter = alb_lin * (0.045 + (1.0 - transmittance.r) * 0.14) * (0.55 + 0.45 * shadow);
+  //   - Dielectric transparent liquids (H2O, condensing rain, aqueous solutions): 100% clear blue refracted fluid + crisp Fresnel!
+  //   - Molten metals (Sn, Pb, Na, Al, Fe, Au): 100% complex-Fresnel liquid metal mirror + full Planck blackbody glow!
+  let main_l = clamp(u.sky_zen_lin.w, 0.0, 1.0);
+  let dielec_weight = smoothstep(0.15, 0.68, trans * (1.0 - metallic));
+  let rim_blue = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.2);
+  var water_scatter = alb_lin * (0.08 + (1.0 - transmittance.r) * 0.22 + rim_blue * 0.14) * (0.55 + 0.45 * shadow) * mix(0.06, 1.0, main_l);
+  water_scatter = water_scatter + ulg_volumetric_blackbody_scatter(
+    p_world, u.sphere_pos_r.xyz, u.sphere_pos_r.w, u.sphere_thermo.x, alb_lin
+  ) * 0.16;
+  if (u.hot_mat_light.w > 760.0) {
+    water_scatter = water_scatter + ulg_volumetric_blackbody_scatter(
+      p_world, u.hot_mat_light.xyz, 1.45, u.hot_mat_light.w, alb_lin
+    ) * 0.12;
+  }
   let clear_fluid_hdr = refracted_col * (vec3<f32>(1.0) - F) + pure_spec_refl + water_scatter;
   let final_hdr = mix(opaque_liquid, clear_fluid_hdr, dielec_weight);
 
@@ -1236,7 +1254,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
 
   const uniformBuf = device.createBuffer({
     label: 'ulg-dyn-render-uniforms',
-    size: 544, // 6*64 (384) + 9*16 (144) = 528 -> 544 aligned
+    size: 544, // 6*64 (384) + 10*16 (160) = 544 bytes exact
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
   const blurHUniformBuf = device.createBuffer({
@@ -1652,6 +1670,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     cameraTarget = [0, 2.5, 0],
     renderMode = 0,
     isLightTheme = false,
+    mainLight = true,
     particleScale = 1.0,
     timeSec = 0
   } = {}) {
@@ -1679,9 +1698,15 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     const lightProj = mat4Ortho(-shHalf, shHalf, -shHalf, shHalf, 2.0, Math.max(62.0, lightDist * 2.5));
     const lightVp = mat4Mul(lightProj, lightView);
 
-    const skyZen = isLightTheme ? [0.68, 0.74, 0.80] : [0.028, 0.052, 0.095];
-    const skyHor = isLightTheme ? [0.88, 0.86, 0.80] : [0.082, 0.125, 0.190];
-    const ground = isLightTheme ? [0.58, 0.55, 0.50] : [0.032, 0.042, 0.056];
+    const skyZen = mainLight
+      ? (isLightTheme ? [0.68, 0.74, 0.80] : [0.028, 0.052, 0.095])
+      : [0.004, 0.006, 0.012];
+    const skyHor = mainLight
+      ? (isLightTheme ? [0.88, 0.86, 0.80] : [0.082, 0.125, 0.190])
+      : [0.008, 0.012, 0.020];
+    const ground = mainLight
+      ? (isLightTheme ? [0.58, 0.55, 0.50] : [0.032, 0.042, 0.056])
+      : [0.003, 0.004, 0.007];
 
     const uF32 = new Float32Array(136);
     uF32.set(viewProj, 0);
@@ -1696,9 +1721,12 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     uF32.set([st.sphereTempK, st.floorTempK, timeSec, particleScale], 108);
     uF32.set([st.boxMin[0], st.boxMin[1], st.boxMin[2], texW], 112);
     uF32.set([st.boxMax[0], st.boxMax[1], st.boxMax[2], texH], 116);
-    uF32.set([skyZen[0], skyZen[1], skyZen[2], 1.0], 120);
+    uF32.set([skyZen[0], skyZen[1], skyZen[2], mainLight ? 1.0 : 0.0], 120);
     uF32.set([skyHor[0], skyHor[1], skyHor[2], 1.0], 124);
     uF32.set([ground[0], ground[1], ground[2], 1.0], 128);
+    const hotPos = Array.isArray(st.hotLightPos) ? st.hotLightPos : [0, 0, 0];
+    const hotTempK = Number(st.hotLightTempK) || 0.0;
+    uF32.set([hotPos[0], hotPos[1], hotPos[2], hotTempK], 132);
     device.queue.writeBuffer(uniformBuf, 0, uF32);
 
     const enc = device.createCommandEncoder({ label: 'ulg-dyn-render' });

@@ -13,6 +13,7 @@ import {
   HYBRID_RIGID_SPH_LAW_ADAPTER,
   buildHybridDynamicsBuffers,
   buildToychestShapeParticles,
+  registerHybridDynamicsClosures,
   registerHybridRigidSphDynamicsModule
 } from '../src/runtime/sph/hybridRigidSphDynamicsGpu.js';
 import {
@@ -21,6 +22,8 @@ import {
   serializeDynamicsUrlParams
 } from '../src/demos/ulgDynamicsUrlParams.js';
 import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
+import { ClosureRegistry } from '../src/runtime/ClosureRegistry.js';
+import { ULG_MATERIAL_PBR_WGSL } from '../src/visualization/ulgMaterialPbrWgsl.js';
 
 test('Material Dynamics Bank dogfoods Gate 1-2 densities, melting ladder, Pugh ductility & complex PBR optics across all 118 elements', () => {
   const h2o = resolveDynamicsMaterial('H2O');
@@ -208,6 +211,7 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
     spawnMaterialMode: 'selected-only',
     selectedMaterial: 'Cs',
     renderMode: 2,
+    mainLight: false,
     waterBath: true,
     waterBathLayers: 10,
     waterBathThermal: true,
@@ -234,7 +238,9 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(sp.get('bathThermo'), '1');
   assert.equal(sp.get('bathChem'), '1');
   assert.equal(sp.get('ceilT'), '260');
+  assert.equal(sp.get('light'), '0');
   assert.equal(base.ceilingTempK, 180);
+  assert.equal(base.mainLight, true);
 
   const restored = parseDynamicsUrlParams(qs, base, { maxBodyCount: 3200 });
   assert.deepEqual(restored, custom);
@@ -257,12 +263,65 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(bathBuilt.localPartData[4], -2);
   assert.equal(bathBuilt.localPartData[8 + 4], -1);
 
-  // Out-of-range/malformed URL values clamp safely
-  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=invalid&floorT=99999&grav=-999&shape=Evil', base, { maxBodyCount: 3200 });
+  // Out-of-range/malformed URL values clamp safely (incl. 2x raised thermalGain max=120)
+  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=invalid&floorT=99999&grav=-999&therm=999&shape=Evil', base, { maxBodyCount: 3200 });
   assert.equal(clamped.objectCount, 3200);
   assert.equal(clamped.resolution, 3);
   assert.equal(clamped.waterBath, false);
   assert.equal(clamped.floorTempK, 2200);
   assert.equal(clamped.gravityY, -24);
+  assert.equal(clamped.thermalGain, 120);
   assert.equal(clamped.spawnShape, 'Box');
+});
+
+test('Strict ULG Dogfooding & Backfeed Audit: shared PBR thermal/point-light WGSL, canonicalMaterialLookup & ClosureRegistry', async () => {
+  // 1. Planck blackbody spectrum, Kirchhoff emissivity & glowing-body point lights live in shared ULG_MATERIAL_PBR_WGSL
+  for (const fnName of [
+    'fn ulg_planck_emission_lin(',
+    'fn ulg_kirchhoff_emissivity(',
+    'fn ulg_thermal_emission_lin(',
+    'fn ulg_pbr_blackbody_point_light(',
+    'fn ulg_volumetric_blackbody_scatter('
+  ]) {
+    assert.ok(ULG_MATERIAL_PBR_WGSL.includes(fnName), `ULG_MATERIAL_PBR_WGSL must backfeed ${fnName}`);
+  }
+
+  // 2. ulgDynamicsRenderer.js consumes shared ULG_MATERIAL_PBR_WGSL with ZERO duplicate ulg_planck_emission_lin
+  const rendererSrc = fs.readFileSync(new URL('../src/demos/ulgDynamicsRenderer.js', import.meta.url), 'utf8');
+  assert.equal(rendererSrc.includes('fn ulg_planck_emission_lin('), false, 'ulgDynamicsRenderer.js must NOT duplicate fn ulg_planck_emission_lin');
+  assert.ok(rendererSrc.includes('ulg_pbr_blackbody_point_light('), 'ulgDynamicsRenderer.js must call shared ulg_pbr_blackbody_point_light');
+  assert.ok(rendererSrc.includes('ulg_thermal_emission_lin('), 'ulgDynamicsRenderer.js must call shared ulg_thermal_emission_lin');
+  assert.ok(rendererSrc.includes('hot_mat_light'), 'ulgDynamicsRenderer.js must evaluate live glowing-material point light');
+
+  // 3. Elements Lab Tab 5 Atomic MD also consumes backfed ulg_thermal_emission_lin
+  const elementsRendererSrc = fs.readFileSync(new URL('../src/demos/elementsLabWebGpuRenderer.js', import.meta.url), 'utf8');
+  assert.ok(elementsRendererSrc.includes('ulg_thermal_emission_lin('), 'elementsLabWebGpuRenderer.js must consume backfed ulg_thermal_emission_lin');
+
+  // 4. materialDynamicsBank.js dogfoods canonicalMaterialLookup.js with ZERO direct JSON bank imports
+  const bankSrc = fs.readFileSync(new URL('../src/runtime/sph/materialDynamicsBank.js', import.meta.url), 'utf8');
+  assert.ok(bankSrc.includes("from '../material/canonicalMaterialLookup.js'"), 'materialDynamicsBank.js must import from canonicalMaterialLookup.js');
+  assert.equal(/import\s+\w+\s+from\s+['"][^'"]+\.json['"]/.test(bankSrc), false, 'materialDynamicsBank.js must NOT duplicate raw JSON bank imports');
+
+  // 5. ClosureRegistry registers radiation + material bank + Arrhenius reaction closures cleanly (honest scientificValidation: false)
+  const store = new Map();
+  let seq = 0;
+  const registry = new ClosureRegistry({
+    artifactCache: {
+      async put(art) { seq += 1; const uri = `mem://c/${seq}`; store.set(uri, art); return { uri }; },
+      async get(ref) { return store.get(ref?.uri) || null; }
+    }
+  });
+  const { materialTable, reactionTable } = buildDynamicsMaterialAndReactionTables(['Na', 'H2O', 'Al', 'Fe2O3']);
+  const regRes = await registerHybridDynamicsClosures(registry, { materialTable, reactionTable });
+  assert.equal(regRes.count, 3);
+  assert.ok(regRes.closureIds.includes('sph-phase-incandescence-radiation-closure'));
+  assert.ok(regRes.closureIds.includes('hybrid-dynamics-material-bank-closure'));
+  assert.ok(regRes.closureIds.includes('hybrid-dynamics-arrhenius-reaction-closure'));
+  assert.equal(registry.list().length, 3);
+  for (const art of store.values()) {
+    assert.equal(art.validation?.scientificValidation, false);
+  }
+  // Idempotent re-registration must NOT bloat the registry
+  await registerHybridDynamicsClosures(registry, { materialTable, reactionTable });
+  assert.equal(registry.list().length, 3);
 });

@@ -23,8 +23,10 @@ import {
   TETRIS_TYPES,
   buildToychestShapeParticles,
   createHybridRigidSphSessionWebGpu,
+  registerHybridDynamicsClosures,
   registerHybridRigidSphDynamicsModule
 } from '../runtime/sph/hybridRigidSphDynamicsGpu.js';
+import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
 import { createUlgDynamicsRenderer } from './ulgDynamicsRenderer.js';
 import {
   DYNAMICS_DEFAULT_SEED,
@@ -58,7 +60,7 @@ export const DYNAMICS_PRESETS = Object.freeze([
     ampX: 3.4, ampY: 1.4, ampZ: 3.4,
     gravityY: -9.81,
     boxHalfX: 6.2, boxHeight: 15.0, boxHalfZ: 6.2,
-    thermalGain: 14.0,
+    thermalGain: 60.0,
     fractureGain: 0.22,
     reactionGain: 0.0,
     initialFluidPool: true,
@@ -310,9 +312,27 @@ export async function mountUlgDynamicsDemo() {
     console.error('[ulg-dynamics] WebGPU error:', e.error);
   });
 
-  // Register our canonical hybrid dynamics module on ULG's SimulationModuleRegistry
+  // Register our canonical hybrid dynamics module & validity-bounded closures on ULG's registries
   const moduleRegistry = createSimulationModuleRegistry();
   registerHybridRigidSphDynamicsModule(moduleRegistry);
+
+  const closureStore = new Map();
+  let closureSeq = 0;
+  const closureRegistry = new ClosureRegistry({
+    artifactCache: {
+      async put(artifact) {
+        closureSeq += 1;
+        const uri = `ulg-dynamics://closure/${artifact.closureId || 'item'}#${closureSeq}`;
+        closureStore.set(uri, artifact);
+        return { uri, hash: artifact.inputHash || String(closureSeq) };
+      },
+      async get(ref) {
+        return closureStore.get(ref?.uri) || null;
+      }
+    }
+  });
+  let registeredClosureIds = [];
+  let pendingClosureSync = Promise.resolve();
 
   const renderer = createUlgDynamicsRenderer(device, canvas, format);
 
@@ -367,6 +387,7 @@ export async function mountUlgDynamicsDemo() {
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
     renderMode: hydrated.renderMode, // 0=Physical PBR, 1=Thermal (K), 2=Phase/SPH Map, 3=Raw Particles
+    mainLight: hydrated.mainLight,
     paused: hydrated.paused,
     seed: hydrated.seed ?? DYNAMICS_DEFAULT_SEED
   };
@@ -701,6 +722,12 @@ export async function mountUlgDynamicsDemo() {
       frameCameraForArena();
     }
     renderer.bindSession(session, currentSpecs);
+    pendingClosureSync = registerHybridDynamicsClosures(closureRegistry, {
+      materialTable,
+      reactionTable
+    }).then((res) => {
+      registeredClosureIds = [...(res?.closureIds || [])];
+    }).catch(() => {});
     updateTelemetryUi(session.getTelemetry());
     updateMaterialInspector(params.selectedMaterial);
     updateReactionsInspector();
@@ -852,6 +879,14 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-fracture', params.fractureGain, 'val-fracture', (v) => `${Number(v).toFixed(1)}×`);
     bindVal('ctrl-rxn-gain', params.reactionGain, 'val-rxn-gain', (v) => `${Number(v).toFixed(1)}×`);
     bindVal('ctrl-water-depth', params.waterBathLayers, 'val-water-depth', (v) => `${Math.round(v)} layers`);
+    const mlCb = document.getElementById('ctrl-main-light');
+    if (mlCb) mlCb.checked = params.mainLight;
+    const mlBtn = document.getElementById('btn-stage-main-light');
+    if (mlBtn) {
+      mlBtn.dataset.on = params.mainLight ? '1' : '0';
+      mlBtn.setAttribute('aria-pressed', params.mainLight ? 'true' : 'false');
+      mlBtn.textContent = params.mainLight ? '💡 Light ON' : '🌙 Light OFF';
+    }
     const wbCb = document.getElementById('ctrl-water-bath');
     if (wbCb) wbCb.checked = params.waterBath;
     const wbThCb = document.getElementById('ctrl-water-thermo');
@@ -882,6 +917,7 @@ export async function mountUlgDynamicsDemo() {
     params.spawnShape = base.spawnShape;
     params.spawnMaterialMode = base.spawnMaterialMode;
     params.renderMode = base.renderMode;
+    params.mainLight = base.mainLight;
     params.floorTempK = base.floorTempK;
     params.ceilingTempK = base.ceilingTempK;
     params.ambientTempK = p.ambientTempK;
@@ -933,6 +969,14 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; syncUrlFromParams(); rebuildWorld(); });
     on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; syncUrlFromParams(); rebuildWorld(); });
     on('ctrl-render-mode', 'change', (e) => { params.renderMode = Number(e.target.value) || 0; syncUrlFromParams(); });
+    on('ctrl-main-light', 'change', (e) => {
+      params.mainLight = Boolean(e.target.checked);
+      syncSlidersFromParams();
+    });
+    on('btn-stage-main-light', 'click', () => {
+      params.mainLight = !params.mainLight;
+      syncSlidersFromParams();
+    });
     on('ctrl-water-bath', 'change', (e) => {
       params.waterBath = Boolean(e.target.checked);
       syncSlidersFromParams();
@@ -1041,44 +1085,14 @@ export async function mountUlgDynamicsDemo() {
       cam.dist = clampCamDist(cam.dist * factor);
     };
 
-    // On-screen touch-friendly Zoom In / Zoom Out / Reset buttons (tap + press-and-hold for mobile!)
-    const bindHoldZoom = (id, tapFactor, holdFactorPerTick) => {
-      const btn = document.getElementById(id);
-      if (!btn) return;
-      let holdTimer = null;
-      let didHold = false;
-      const stopHold = () => {
-        if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
-      };
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        didHold = false;
-        stopHold();
-        holdTimer = setInterval(() => {
-          didHold = true;
-          applyZoomFactor(holdFactorPerTick);
-        }, 32);
-        try { btn.setPointerCapture?.(e.pointerId); } catch {}
-      });
-      btn.addEventListener('pointerup', () => {
-        stopHold();
-        if (!didHold) applyZoomFactor(tapFactor);
-      });
-      btn.addEventListener('pointercancel', stopHold);
-      btn.addEventListener('pointerleave', stopHold);
-      btn.addEventListener('click', (e) => {
-        // Support keyboard / programmatic .click() activation
-        if (e.detail === 0) applyZoomFactor(tapFactor);
-      });
-    };
-    bindHoldZoom('btn-zoom-in', 0.80, 0.955);
-    bindHoldZoom('btn-zoom-out', 1.25, 1.047);
-    on('btn-zoom-reset', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; frameCameraForArena(); });
-
     window.addEventListener('keydown', (e) => {
       if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
       if (e.key === '+' || e.key === '=') applyZoomFactor(0.84);
       else if (e.key === '-' || e.key === '_') applyZoomFactor(1.19);
+      else if (e.key === 'l' || e.key === 'L') {
+        params.mainLight = !params.mainLight;
+        syncSlidersFromParams();
+      }
     });
 
     // Multi-Touch 3D Orbit + Two-Finger Pinch-to-Zoom & Pan + Mouse Wheel + Shift-Drag Wrecking Sphere
@@ -1262,6 +1276,7 @@ export async function mountUlgDynamicsDemo() {
       cameraTarget: cam.target,
       renderMode: params.renderMode,
       isLightTheme: isLightThemeNow(),
+      mainLight: params.mainLight,
       particleScale: 1.0,
       timeSec: simClock
     });
@@ -1287,6 +1302,7 @@ export async function mountUlgDynamicsDemo() {
         cameraTarget: cam.target,
         renderMode: params.renderMode,
         isLightTheme: isLightThemeNow(),
+        mainLight: params.mainLight,
         particleScale: 1.0,
         timeSec: simClock
       });
@@ -1298,6 +1314,7 @@ export async function mountUlgDynamicsDemo() {
   renderMaterialPalette();
   syncSlidersFromParams();
   rebuildWorld();
+  await pendingClosureSync;
   rafId = requestAnimationFrame(loop);
 
   const api = Object.freeze({
@@ -1311,7 +1328,9 @@ export async function mountUlgDynamicsDemo() {
       arena: { ...activeArena },
       cameraDist: cam.dist,
       discoveredReactions: activeReactions,
-      moduleRegistered: moduleRegistry.hasModule('hybrid-rigid-sph-dynamics@1')
+      moduleRegistered: moduleRegistry.hasModule('hybrid-rigid-sph-dynamics@1'),
+      closureCount: closureRegistry.list().length,
+      closureIds: [...registeredClosureIds]
     }),
     getTelemetry: () => session?.getTelemetry() || null,
     zoomBy: (factor) => {
@@ -1352,6 +1371,7 @@ export async function mountUlgDynamicsDemo() {
           cameraTarget: cam.target,
           renderMode: params.renderMode,
           isLightTheme: isLightThemeNow(),
+          mainLight: params.mainLight,
           particleScale: 1.0,
           timeSec: simClock
         });

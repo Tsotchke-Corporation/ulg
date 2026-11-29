@@ -10,7 +10,7 @@
 // NOT been produced -- so intrinsic color stays a labeled placeholder. Validation flags stay
 // false: this is a physical derivation, not a closure validated against a measured reference.
 
-import { createMaterialClosureArtifact } from '../../../ulg-gpu-abi/src/index.js';
+import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
 
 const PLANCK_C2_M_K = 1.438777e-2; // hc/k (m*K); the 2hc^2 prefactor cancels under normalization.
 
@@ -121,27 +121,47 @@ export function particleDisplayColor({ material, temperatureK, phase }) {
  * The radiation closure artifact wrapping the Planck->CIE->sRGB glow derivation.
  */
 export function createRadiationClosure() {
-  return createMaterialClosureArtifact({
+  const validityDomain = { temperatureK: [INCANDESCENCE_THRESHOLD_K, 6500] };
+  const properties = {
+    method: 'planck-spectral-radiance -> CIE-1931 (Wyman 2013 fit) + WGSL ulg_planck_emission_lin + Kirchhoff emissivity',
+    spectrumNm: [380, 780],
+    stepNm: 5,
+    incandescenceThresholdK: INCANDESCENCE_THRESHOLD_K,
+    wgslLibrary: 'src/visualization/ulgMaterialPbrWgsl.js',
+    wgslFunctions: [
+      'ulg_planck_emission_lin',
+      'ulg_kirchhoff_emissivity',
+      'ulg_thermal_emission_lin',
+      'ulg_pbr_blackbody_point_light',
+      'ulg_volumetric_blackbody_scatter'
+    ],
+    note: 'Emission/glow + glowing-material point light radiance only; intrinsic reflectance color requires the optical closure.'
+  };
+  const base = createMaterialClosureArtifact({
     closureFamily: 'radiation',
     closureId: 'sph-phase-incandescence-radiation-closure',
     material: 'blackbody',
-    producer: { service: 'ulg-runtime', toolchain: 'planck-cie1931-srgb', commit: null },
-    validityDomain: { temperatureK: [INCANDESCENCE_THRESHOLD_K, 6000] },
+    producer: { service: 'ulg-runtime', toolchain: 'planck-cie1931-srgb+kirchhoff-wgsl', commit: null },
+    validityDomain,
     units: { temperature: 'K', color: 'sRGB-0-1' },
-    properties: {
-      method: 'planck-spectral-radiance -> CIE-1931 (Wyman 2013 fit) -> linear-sRGB(D65) -> sRGB-gamma',
-      spectrumNm: [380, 780],
-      stepNm: 5,
-      incandescenceThresholdK: INCANDESCENCE_THRESHOLD_K,
-      note: 'Emission/glow only; intrinsic reflectance color requires the optical closure (pending).'
-    },
+    properties,
     derivatives: false,
     provenance: {
       source: 'first-principles-planck-radiation',
       notes: [
-        'Physically derived blackbody glow color; not demo-tuned.',
-        'Intrinsic material color still pending optical-response microphysics.'
+        'Physically derived blackbody glow & point-light emission spectrum; not demo-tuned.',
+        'Shared across ULG WebGPU renderers via ULG_MATERIAL_PBR_WGSL.'
       ]
     }
   });
+  const inputHash = hashPayload({ closureId: base.closureId, material: 'blackbody', family: 'radiation' });
+  const methodHash = hashPayload({ properties });
+  return {
+    ...base,
+    inputHash,
+    methodHash,
+    execution: { mode: 'planck-kirchhoff-radiation-closure', backend: 'webgpu-wgsl+host' },
+    validity: { temperatureK: validityDomain.temperatureK },
+    provenance: { ...base.provenance, inputHash, methodHash }
+  };
 }

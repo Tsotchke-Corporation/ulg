@@ -33,11 +33,15 @@ import {
 } from './particleRigidDynamicsGpu.js';
 import {
   DYNAMICS_MAT_STRIDE_FLOATS,
+  ULG_DYNAMICS_MATERIAL_BANK_SCHEMA,
+  ULG_DYNAMICS_REACTION_LUT_SCHEMA,
   buildDynamicsMaterialAndReactionTables,
   buildDynamicsMaterialGpuTable,
   resolveDynamicsMaterial
 } from './materialDynamicsBank.js';
+import { createRadiationClosure } from '../material/radiationClosure.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
 
 export const ULG_HYBRID_RIGID_SPH_SCHEMA = 'peercompute.ulg.hybrid-rigid-sph-dynamics-gpu.v1';
 
@@ -1717,7 +1721,7 @@ fn integrate_rigid_bodies(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// ---- Stage 9: Parallel 64-Thread Telemetry Reduction ----
+// ---- Stage 9: Parallel 64-Thread Telemetry & Glowing-Material Emission Light Reduction ----
 const TELEMETRY_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
@@ -1727,6 +1731,7 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
 @group(0) @binding(4) var<storage, read> active_counters: array<u32>;
 @group(0) @binding(5) var<storage, read_write> telemetry: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> materials: array<MaterialRow>;
 
 var<workgroup> wg_ke: array<f32, 64>;
 var<workgroup> wg_t: array<f32, 64>;
@@ -1734,6 +1739,11 @@ var<workgroup> wg_intact: array<f32, 64>;
 var<workgroup> wg_px: array<f32, 64>;
 var<workgroup> wg_py: array<f32, 64>;
 var<workgroup> wg_pz: array<f32, 64>;
+var<workgroup> wg_hx: array<f32, 64>;
+var<workgroup> wg_hy: array<f32, 64>;
+var<workgroup> wg_hz: array<f32, 64>;
+var<workgroup> wg_hw: array<f32, 64>;
+var<workgroup> wg_ht: array<f32, 64>;
 
 @compute @workgroup_size(64)
 fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -1742,6 +1752,8 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
   var t_acc = 0.0;
   var intact_b = 0.0;
   var px = 0.0; var py = 0.0; var pz = 0.0;
+  var hx = 0.0; var hy = 0.0; var hz = 0.0;
+  var hw = 0.0; var ht = 0.0;
 
   var b = tid;
   loop {
@@ -1760,12 +1772,29 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
   loop {
     if (p >= params.particle_count) { break; }
     let wp = world_parts[p];
-    t_acc = t_acc + wp.thermo.x;
+    let lp = local_parts[p];
+    let T_p = wp.thermo.x;
+    t_acc = t_acc + T_p;
     if (u32(round(wp.thermo.w)) != 0u) {
-      let m = local_parts[p].pmeta.y;
+      let m = lp.pmeta.y;
       let v = wp.vel_b.xyz;
       ke = ke + 0.5 * m * dot(v, v);
       px = px + m * v.x; py = py + m * v.y; pz = pz + m * v.z;
+    }
+    // Kirchhoff-weighted glowing-material point light centroid (opaque emitters above 760 K Draper point!)
+    if (T_p > 760.0) {
+      let mid = min(u32(round(lp.pmeta.z)), params.mat_count - 1u);
+      let trans_p = materials[mid].surf.y;
+      let eps_vis = pow(clamp(1.0 - trans_p, 0.0, 1.0), 3.0);
+      if (eps_vis > 0.12) {
+        let dt_draper = T_p - 760.0;
+        let w_em = eps_vis * dt_draper * dt_draper;
+        hx = hx + wp.pos_r.x * w_em;
+        hy = hy + wp.pos_r.y * w_em;
+        hz = hz + wp.pos_r.z * w_em;
+        hw = hw + w_em;
+        ht = ht + T_p * w_em;
+      }
     }
     p = p + 64u;
   }
@@ -1774,6 +1803,8 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
   wg_t[tid] = t_acc;
   wg_intact[tid] = intact_b;
   wg_px[tid] = px; wg_py[tid] = py; wg_pz[tid] = pz;
+  wg_hx[tid] = hx; wg_hy[tid] = hy; wg_hz[tid] = hz;
+  wg_hw[tid] = hw; wg_ht[tid] = ht;
   workgroupBarrier();
 
   var s = 32u;
@@ -1786,6 +1817,11 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
       wg_px[tid] += wg_px[tid + s];
       wg_py[tid] += wg_py[tid + s];
       wg_pz[tid] += wg_pz[tid + s];
+      wg_hx[tid] += wg_hx[tid + s];
+      wg_hy[tid] += wg_hy[tid + s];
+      wg_hz[tid] += wg_hz[tid + s];
+      wg_hw[tid] += wg_hw[tid + s];
+      wg_ht[tid] += wg_ht[tid + s];
     }
     workgroupBarrier();
     s = s >> 1u;
@@ -1801,6 +1837,12 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
       f32(active_counters[3])  // boiling vapor count
     );
     telemetry[2] = vec4<f32>(wg_px[0], wg_py[0], wg_pz[0], f32(active_counters[5]));
+    if (wg_hw[0] > 1e-4) {
+      let inv_w = 1.0 / wg_hw[0];
+      telemetry[3] = vec4<f32>(wg_hx[0] * inv_w, wg_hy[0] * inv_w, wg_hz[0] * inv_w, wg_ht[0] * inv_w);
+    } else {
+      telemetry[3] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
   }
 }
 `;
@@ -2056,7 +2098,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const telPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-telemetry.v3',
+    cacheKey: 'ulg-hybrid-telemetry.v4',
     label: `${label}-telemetry`,
     code: TELEMETRY_WGSL,
     entryPoint: 'reduce_telemetry',
@@ -2066,7 +2108,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'storage')
+      computeBufferBinding(5, 'storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
 
@@ -2088,8 +2131,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
   const sphStateBuf = device.createBuffer({ label: `${label}-sph-state`, size: safeSize(particleCount * 16, 16), usage: GPU_BUF.STORAGE });
   const partWrenchBuf = device.createBuffer({ label: `${label}-part-wrench`, size: safeSize(particleCount * 48, 48), usage: GPU_BUF.STORAGE });
   const activeCntBuf = device.createBuffer({ label: `${label}-active-cnt`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
-  const telBuf = device.createBuffer({ label: `${label}-tel`, size: 48, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
-  const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 48, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+  const telBuf = device.createBuffer({ label: `${label}-tel`, size: 64, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
+  const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 64, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
   let bodiesReadBuf = null;
   let worldReadBuf = null;
   let localReadBuf = null;
@@ -2200,7 +2243,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 2, resource: { buffer: localPartBuf } },
       { binding: 3, resource: { buffer: worldPartBuf } },
       { binding: 4, resource: { buffer: activeCntBuf } },
-      { binding: 5, resource: { buffer: telBuf } }
+      { binding: 5, resource: { buffer: telBuf } },
+      { binding: 6, resource: { buffer: matLutBuf } }
     ]
   });
 
@@ -2227,6 +2271,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
     kineticEnergy: 0,
     avgTempK: 293.15,
     linearMomentum: Object.freeze([0, 0, 0]),
+    hotLightPos: Object.freeze([0, 0, 0]),
+    hotLightTempK: 0,
     cellCount,
     accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
     scientificValidation: false
@@ -2391,7 +2437,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     const doTel = readTelemetry && !telMapInFlight && telReadBuf.mapState === 'unmapped';
     if (doTel) {
       telMapInFlight = true;
-      enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 48);
+      enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 64);
     }
     device.queue.submit([enc.finish()]);
 
@@ -2399,7 +2445,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       try {
         await telReadBuf.mapAsync(GPU_BUF.MAP_READ);
         if (!disposed) {
-          const f = new Float32Array(telReadBuf.getMappedRange(0, 48));
+          const f = new Float32Array(telReadBuf.getMappedRange(0, 64));
           lastTelemetry = Object.freeze({
             schema: ULG_HYBRID_RIGID_SPH_SCHEMA,
             stepIndex,
@@ -2415,6 +2461,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
             kineticEnergy: f[0],
             avgTempK: f[1],
             linearMomentum: Object.freeze([f[8], f[9], f[10]]),
+            hotLightPos: Object.freeze([f[12], f[13], f[14]]),
+            hotLightTempK: f[15],
             cellCount,
             accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
             scientificValidation: false
@@ -2480,7 +2528,11 @@ export function createHybridRigidSphSessionWebGpu(device, {
     get maxParticleRadius() { return rMax; },
     get stepIndex() { return stepIndex; },
     get simTime() { return simTime; },
-    getStateParams: () => ({ ...state }),
+    getStateParams: () => ({
+      ...state,
+      hotLightPos: lastTelemetry.hotLightPos,
+      hotLightTempK: lastTelemetry.hotLightTempK
+    }),
     getResidentBodiesBuffer: () => bodiesBuf,
     getResidentLocalParticlesBuffer: () => localPartBuf,
     getResidentWorldParticlesBuffer: () => worldPartBuf,
@@ -2550,5 +2602,114 @@ export function registerHybridRigidSphDynamicsModule(registry) {
         provenance: { ...capsule.provenance, methodHash: capsule.methodHash, inputHash: capsule.inputHash }
       });
     }
+  });
+}
+
+/**
+ * Register ULG Material Dynamics' validity-bounded closures on ULG's canonical `ClosureRegistry`:
+ *   1. `sph-phase-incandescence-radiation-closure` (Planck + Kirchhoff + glowing-material point light)
+ *   2. `hybrid-dynamics-material-bank-closure` (Gate 1-2 material LUT via `canonicalMaterialLookup`)
+ *   3. `hybrid-dynamics-arrhenius-reaction-closure` (Gate 2 Arrhenius reaction LUT)
+ */
+export async function registerHybridDynamicsClosures(closureRegistry, {
+  materialTable = null,
+  reactionTable = null
+} = {}) {
+  if (!closureRegistry || typeof closureRegistry.store !== 'function') {
+    return Object.freeze({ refs: [], closureIds: [], count: 0 });
+  }
+
+  const matKeys = Array.isArray(materialTable?.materials)
+    ? materialTable.materials.map((m) => m.key)
+    : [];
+  const rxnEqs = Array.isArray(reactionTable?.reactions)
+    ? reactionTable.reactions.map((r) => r.equation)
+    : [];
+
+  const radiationClosure = createRadiationClosure();
+
+  const matValidity = { temperatureK: [20, 5500] };
+  const matProps = {
+    bankSchema: ULG_DYNAMICS_MATERIAL_BANK_SCHEMA,
+    materialCount: matKeys.length,
+    materialKeys: matKeys,
+    lookupSource: 'canonicalMaterialLookup+materialPbrOpticsBridge'
+  };
+  const matBase = createMaterialClosureArtifact({
+    closureFamily: 'material',
+    closureId: 'hybrid-dynamics-material-bank-closure',
+    material: matKeys.join(',') || 'multi-material',
+    producer: { service: 'ulg-runtime', toolchain: 'gate1-gate2-canonical-material-lookup', commit: null },
+    validityDomain: matValidity,
+    units: { density: 'kg/m3', modulus: 'Pa', temperature: 'K', thermalConductivity: 'W/(m*K)' },
+    properties: matProps,
+    derivatives: false,
+    provenance: {
+      source: 'canonical-material-lookup',
+      notes: ['Derived from ULG Gate 1-2 banks via canonicalMaterialLookup.js + materialPbrOpticsBridge.js.']
+    }
+  });
+  const matInputHash = hashPayload({ closureId: matBase.closureId, materialKeys: matKeys });
+  const matMethodHash = hashPayload({ bankSchema: ULG_DYNAMICS_MATERIAL_BANK_SCHEMA });
+  const materialBankClosure = {
+    ...matBase,
+    inputHash: matInputHash,
+    methodHash: matMethodHash,
+    execution: { mode: 'webgpu-material-lut-closure', backend: 'webgpu-hybrid-rigid-sph' },
+    validity: { temperatureK: matValidity.temperatureK },
+    provenance: { ...matBase.provenance, inputHash: matInputHash, methodHash: matMethodHash }
+  };
+
+  const rxnValidity = { temperatureK: [20, 5500] };
+  const rxnProps = {
+    lutSchema: ULG_DYNAMICS_REACTION_LUT_SCHEMA,
+    reactionCount: rxnEqs.length,
+    equations: rxnEqs,
+    discoverySource: 'discoverReactionCandidates+standardReactionEnthalpyReference'
+  };
+  const rxnBase = createMaterialClosureArtifact({
+    closureFamily: 'phase-equilibrium',
+    closureId: 'hybrid-dynamics-arrhenius-reaction-closure',
+    material: matKeys.slice(0, 8).join(',') || 'reactive-mix',
+    producer: { service: 'ulg-runtime', toolchain: 'gate2-arrhenius-reaction-lut', commit: null },
+    validityDomain: rxnValidity,
+    units: { activationTemp: 'K', specificExotherm: 'J/kg' },
+    properties: rxnProps,
+    derivatives: false,
+    provenance: {
+      source: 'gate2-reaction-discovery',
+      notes: ['Compiled into N x N GPU Arrhenius reaction matrix evaluated by evaluate_chemical_reactions.']
+    }
+  });
+  const rxnInputHash = hashPayload({ closureId: rxnBase.closureId, equations: rxnEqs });
+  const rxnMethodHash = hashPayload({ lutSchema: ULG_DYNAMICS_REACTION_LUT_SCHEMA });
+  const reactionClosure = {
+    ...rxnBase,
+    inputHash: rxnInputHash,
+    methodHash: rxnMethodHash,
+    execution: { mode: 'webgpu-arrhenius-reaction-closure', backend: 'webgpu-hybrid-rigid-sph' },
+    validity: { temperatureK: rxnValidity.temperatureK },
+    provenance: { ...rxnBase.provenance, inputHash: rxnInputHash, methodHash: rxnMethodHash }
+  };
+
+  const artifacts = [radiationClosure, materialBankClosure, reactionClosure];
+  const existingKeys = new Set(
+    (closureRegistry.list?.() || []).map((r) => `${r.closureKind}|${r.inputHash}|${r.methodHash}`)
+  );
+  const refs = [];
+  const closureIds = [];
+  for (const art of artifacts) {
+    closureIds.push(art.closureId);
+    const sig = `${art.closureKind}|${art.inputHash}|${art.methodHash}`;
+    if (!existingKeys.has(sig)) {
+      const ref = await closureRegistry.store(art);
+      refs.push(ref);
+      existingKeys.add(sig);
+    }
+  }
+  return Object.freeze({
+    refs: Object.freeze(refs),
+    closureIds: Object.freeze(closureIds),
+    count: closureIds.length
   });
 }

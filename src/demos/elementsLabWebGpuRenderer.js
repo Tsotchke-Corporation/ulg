@@ -366,6 +366,7 @@ struct VsOut {
   @location(2) view_z: f32,
   @location(3) view_rad: f32,
   @location(4) glow: f32,
+  @location(5) temp_k: f32,
 };
 
 struct FsOut {
@@ -417,6 +418,8 @@ fn vs_atom(
   let cmode = u32(round(u.render_cfg.x));
   var col = u.base_tint.rgb;
   var glow = 0.0;
+  let m_u_all = max(1.0, vel4.w);
+  let t_atom_k_live = (m_u_all * dot(vel4.xyz, vel4.xyz)) / (3.0 * 8.617333262e-5);
 
   if (cmode == 1u) {
     // Emergent Structural Phase / First-Shell Coordination z_i / Z_ideal from GPU pos.w!
@@ -473,6 +476,7 @@ fn vs_atom(
   out.view_z = view.z;
   out.view_rad = rad;
   out.glow = glow;
+  out.temp_k = t_atom_k_live;
   return out;
 }
 
@@ -505,7 +509,10 @@ fn fs_atom(in: VsOut) -> FsOut {
   );
   let ao = 0.82 + 0.18 * nz;
   let fog = clamp(1.0 - max(0.0, in.view_z - 3.6) * 0.10, 0.58, 1.0);
-  let hdr = ((direct_key + direct_fill + direct_rim + env_ibl) * ao + albedo_lin * (in.glow * 0.65)) * fog;
+  // Dogfood canonical ULG Planck + Kirchhoff thermal incandescence on hot MD atoms (> 760 K Draper point)!
+  let trans_est = select(0.0, clamp((1.0 - metallic) * 0.65, 0.0, 0.65), u.pbr_rgh_ior.y > 1.15);
+  let planck_glow = ulg_thermal_emission_lin(in.temp_k, trans_est) * 0.35;
+  let hdr = ((direct_key + direct_fill + direct_rim + env_ibl) * ao + albedo_lin * (in.glow * 0.65) + planck_glow) * fog;
   let mapped = ulg_aces_filmic(hdr * 1.08);
   let srgb = ulg_linear_to_srgb(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)));
 

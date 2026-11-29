@@ -20,6 +20,7 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'matMode',
   'mat',
   'view',
+  'light',
   'bath',
   'bathDepth',
   'bathThermo',
@@ -79,6 +80,7 @@ export function buildPresetBaselineParams(preset, { maxBodyCount = 3200, isMobil
     selectedMaterial: preset.materials?.[0] || 'H2O',
     spawnMaterialMode: 'preset-mix',
     renderMode: 0,
+    mainLight: true,
     waterBath: Boolean(preset.initialFluidPool),
     waterBathLayers: isMobile ? Math.min(8, preset.poolLayers || 8) : (preset.poolLayers || 8),
     waterBathThermal: Boolean(preset.waterBathThermal),
@@ -129,6 +131,7 @@ export function parseDynamicsUrlParams(
     }
   }
   if (sp.has('view')) out.renderMode = clampInt(sp.get('view'), 0, 3, out.renderMode);
+  if (sp.has('light')) out.mainLight = parseBool(sp.get('light'), out.mainLight);
   if (sp.has('bath')) out.waterBath = parseBool(sp.get('bath'), out.waterBath);
   if (sp.has('bathDepth')) out.waterBathLayers = clampInt(sp.get('bathDepth'), 3, 12, out.waterBathLayers);
   if (sp.has('bathThermo')) out.waterBathThermal = parseBool(sp.get('bathThermo'), out.waterBathThermal);
@@ -140,7 +143,7 @@ export function parseDynamicsUrlParams(
   if (sp.has('sphereR')) out.sphereRadius = clampNum(sp.get('sphereR'), 0, 4.5, out.sphereRadius);
   if (sp.has('osc')) out.oscillate = parseBool(sp.get('osc'), out.oscillate);
   if (sp.has('grav')) out.gravityY = clampNum(sp.get('grav'), -24, 6, out.gravityY);
-  if (sp.has('therm')) out.thermalGain = clampNum(sp.get('therm'), 1, 60, out.thermalGain);
+  if (sp.has('therm')) out.thermalGain = clampNum(sp.get('therm'), 1, 120, out.thermalGain);
   if (sp.has('frac')) out.fractureGain = clampNum(sp.get('frac'), 0, 4, out.fractureGain);
   if (sp.has('rxn')) out.reactionGain = clampNum(sp.get('rxn'), 0, 3, out.reactionGain);
   if (sp.has('paused')) out.paused = parseBool(sp.get('paused'), out.paused);
@@ -180,6 +183,9 @@ export function serializeDynamicsUrlParams(params, baseline, existingSearch = ''
   }
   if (Math.trunc(params.renderMode) !== Math.trunc(baseline.renderMode)) {
     sp.set('view', String(Math.trunc(params.renderMode)));
+  }
+  if (Boolean(params.mainLight) !== Boolean(baseline.mainLight)) {
+    sp.set('light', params.mainLight ? '1' : '0');
   }
   if (Boolean(params.waterBath) !== Boolean(baseline.waterBath)) {
     sp.set('bath', params.waterBath ? '1' : '0');

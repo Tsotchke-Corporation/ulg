@@ -421,6 +421,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const btn = document.getElementById('btn-stage-main-light');
       const hadZoomBtns = Boolean(document.getElementById('btn-zoom-in') || document.getElementById('btn-zoom-out'));
       const thermalMax = Number(document.getElementById('ctrl-thermal')?.max || 0);
+      const waterDepthMax = Number(document.getElementById('ctrl-water-depth')?.max || 0);
       btn?.click();
       window.__ulgDynamicsDemo.setParams({ sphereTempK: 1450 });
       await window.__ulgDynamicsDemo.stepOnce(6);
@@ -436,12 +437,14 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         btnOnAgain,
         hadZoomBtns,
         thermalMax,
+        waterDepthMax,
         gpuErrors: st.gpuErrors
       };
     });
     assert.deepEqual(darkLab.gpuErrors, []);
     assert.equal(darkLab.hadZoomBtns, false, 'Old stage zoom buttons must be replaced by the lower-right light toggle');
     assert.equal(darkLab.thermalMax, 120, 'Thermal Conduction Gain slider max must be 120 (2x previous max)');
+    assert.equal(darkLab.waterDepthMax, 24, 'Water Bath Fill Depth slider max must be 24 layers (2x previous max)');
     assert.equal(darkLab.mainLightWas, false);
     assert.equal(darkLab.btnOffState, '0');
     assert.equal(darkLab.btnOnAgain, true);
@@ -475,15 +478,20 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       // 3. Live toggle Water Thermodynamic Coupling ON on hot floor -> water bath boils into rising steam!
       window.__ulgDynamicsDemo.setParams({ waterBathThermal: true });
       const telThermoOn = await window.__ulgDynamicsDemo.stepOnce(44);
+      // 4. Verify doubled 24-layer max depth genuinely scales live water bath volume (~2x 12-layer cap)!
+      window.__ulgDynamicsDemo.setParams({ waterBathLayers: 24, waterBathThermal: false, waterBathChemical: false });
+      const tel24 = await window.__ulgDynamicsDemo.stepOnce(6);
       return {
         telOff,
         telChemOn,
         telThermoOn,
+        tel24,
         gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors
       };
     });
     assert.deepEqual(bathOut.gpuErrors, []);
     assert.ok(bathOut.telOff.sphLiquidCount > 400, `Water Bath immersion must spawn >400 live H2O SPH particles (got ${bathOut.telOff.sphLiquidCount})`);
+    assert.ok(bathOut.tel24.sphLiquidCount > 5200, `24-layer deep water bath must genuinely scale beyond old 4,800 cap (got ${bathOut.tel24.sphLiquidCount})`);
     assert.equal(bathOut.telOff.reactionEventCount, 0, `With waterBathChemical=false & reactionGain=0, bath must NOT chemically react (got ${bathOut.telOff.reactionEventCount})`);
     assert.ok(bathOut.telChemOn.reactionEventCount > 0, `Enabling waterBathChemical=true on Toychest Mix (Na/K/Ca in H2O) must trigger live GPU chemical reactions (got ${bathOut.telChemOn.reactionEventCount})`);
     assert.ok(bathOut.telThermoOn.vaporCount > bathOut.telOff.vaporCount, `Enabling waterBathThermal=true on 1,650 K floor must boil water bath into rising steam (thermoOn=${bathOut.telThermoOn.vaporCount} vs off=${bathOut.telOff.vaporCount})`);

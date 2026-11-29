@@ -567,8 +567,9 @@ export async function mountUlgDynamicsDemo() {
     if (params.waterBath) {
       const hx = Math.max(2.2, arena.halfX - 0.45);
       const hz = Math.max(2.2, arena.halfZ - 0.45);
-      const poolLayers = Math.max(2, Math.min(12, Math.trunc(Number(params.waterBathLayers) || 8)));
-      const poolCap = hardwareCaps.tier === 'mobile' ? 1800 : 4800;
+      const poolLayers = Math.max(2, Math.min(24, Math.trunc(Number(params.waterBathLayers) || 8)));
+      const basePoolCap = hardwareCaps.tier === 'mobile' ? 1800 : 4800;
+      const poolCap = Math.round(basePoolCap * Math.max(1, poolLayers / 12));
 
       // Keep uniform lush water bath particles inside the fixed container
       const basePoolR = params.particleRadius;
@@ -983,7 +984,7 @@ export async function mountUlgDynamicsDemo() {
       rebuildWorld();
     });
     on('ctrl-water-depth', 'change', (e) => {
-      params.waterBathLayers = Math.max(3, Math.min(12, Math.trunc(Number(e.target.value) || 8)));
+      params.waterBathLayers = Math.max(3, Math.min(24, Math.trunc(Number(e.target.value) || 8)));
       if (!params.waterBath) params.waterBath = true;
       syncSlidersFromParams();
       rebuildWorld();

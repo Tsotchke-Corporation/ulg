@@ -133,7 +133,7 @@ export function parseDynamicsUrlParams(
   if (sp.has('view')) out.renderMode = clampInt(sp.get('view'), 0, 3, out.renderMode);
   if (sp.has('light')) out.mainLight = parseBool(sp.get('light'), out.mainLight);
   if (sp.has('bath')) out.waterBath = parseBool(sp.get('bath'), out.waterBath);
-  if (sp.has('bathDepth')) out.waterBathLayers = clampInt(sp.get('bathDepth'), 3, 12, out.waterBathLayers);
+  if (sp.has('bathDepth')) out.waterBathLayers = clampInt(sp.get('bathDepth'), 3, 24, out.waterBathLayers);
   if (sp.has('bathThermo')) out.waterBathThermal = parseBool(sp.get('bathThermo'), out.waterBathThermal);
   if (sp.has('bathChem')) out.waterBathChemical = parseBool(sp.get('bathChem'), out.waterBathChemical);
   if (!sp.has('bath') && (out.waterBathThermal || out.waterBathChemical)) out.waterBath = true;

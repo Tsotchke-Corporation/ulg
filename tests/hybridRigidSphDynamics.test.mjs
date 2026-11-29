@@ -263,15 +263,18 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(bathBuilt.localPartData[4], -2);
   assert.equal(bathBuilt.localPartData[8 + 4], -1);
 
-  // Out-of-range/malformed URL values clamp safely (incl. 2x raised thermalGain max=120)
-  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=invalid&floorT=99999&grav=-999&therm=999&shape=Evil', base, { maxBodyCount: 3200 });
+  // Out-of-range/malformed URL values clamp safely (incl. 2x raised thermalGain max=120 & bathDepth max=24)
+  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=1&bathDepth=99&floorT=99999&grav=-999&therm=999&shape=Evil', base, { maxBodyCount: 3200 });
   assert.equal(clamped.objectCount, 3200);
   assert.equal(clamped.resolution, 3);
-  assert.equal(clamped.waterBath, false);
+  assert.equal(clamped.waterBath, true);
+  assert.equal(clamped.waterBathLayers, 24);
   assert.equal(clamped.floorTempK, 2200);
   assert.equal(clamped.gravityY, -24);
   assert.equal(clamped.thermalGain, 120);
   assert.equal(clamped.spawnShape, 'Box');
+  const invalidBath = parseDynamicsUrlParams('?bath=invalid', base, { maxBodyCount: 3200 });
+  assert.equal(invalidBath.waterBath, false);
 });
 
 test('Strict ULG Dogfooding & Backfeed Audit: shared PBR thermal/point-light WGSL, canonicalMaterialLookup & ClosureRegistry', async () => {

@@ -26,6 +26,12 @@ import {
   registerHybridRigidSphDynamicsModule
 } from '../runtime/sph/hybridRigidSphDynamicsGpu.js';
 import { createUlgDynamicsRenderer } from './ulgDynamicsRenderer.js';
+import {
+  DYNAMICS_DEFAULT_SEED,
+  buildPresetBaselineParams,
+  parseDynamicsUrlParams,
+  serializeDynamicsUrlParams
+} from './ulgDynamicsUrlParams.js';
 import { createSimulationModuleRegistry } from '../runtime/simulationModuleRegistry.js';
 import {
   normalizeWheelDeltaY,
@@ -309,37 +315,60 @@ export async function mountUlgDynamicsDemo() {
     cam.target[2] + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw)
   ];
 
-  // Mutable interactive demo parameters
+  // Mutable interactive demo parameters (hydrated from URL search params over active preset baseline!)
   const activePreset = presetById(initialPresetId);
+  const isMobileTier = hardwareCaps.tier === 'mobile';
+  const baselineForPreset = (p) => buildPresetBaselineParams(p, { maxBodyCount, isMobile: isMobileTier });
+  const initialBaseline = baselineForPreset(activePreset);
+  const hydrated = parseDynamicsUrlParams(urlParams, initialBaseline, {
+    maxBodyCount,
+    resolveMaterialKey: (raw) => resolveDynamicsMaterial(raw).key
+  });
   const params = {
     presetId: activePreset.id,
-    objectCount: Math.min(maxBodyCount, activePreset.objectCount),
-    resolution: hardwareCaps.tier === 'mobile' ? 1 : activePreset.resolution,
-    spawnShape: activePreset.shape,
-    selectedMaterial: 'H2O',
-    spawnMaterialMode: 'preset-mix', // 'preset-mix' | 'selected-only'
+    objectCount: hydrated.objectCount,
+    resolution: hydrated.resolution,
+    spawnShape: hydrated.spawnShape,
+    selectedMaterial: hydrated.selectedMaterial,
+    spawnMaterialMode: hydrated.spawnMaterialMode, // 'preset-mix' | 'selected-only'
     particleRadius: 0.175,
-    gravityY: activePreset.gravityY,
-    floorTempK: activePreset.floorTempK,
+    gravityY: hydrated.gravityY,
+    floorTempK: hydrated.floorTempK,
     ambientTempK: activePreset.ambientTempK,
-    sphereTempK: activePreset.sphereTempK,
-    sphereRadius: activePreset.sphereRadius,
-    oscillate: activePreset.oscillate,
+    sphereTempK: hydrated.sphereTempK,
+    sphereRadius: hydrated.sphereRadius,
+    oscillate: hydrated.oscillate,
     ampX: activePreset.ampX,
     ampY: activePreset.ampY,
     ampZ: activePreset.ampZ,
-    thermalGain: activePreset.thermalGain,
-    fractureGain: activePreset.fractureGain,
-    reactionGain: Number(activePreset.reactionGain) || 0.0,
-    waterBath: Boolean(activePreset.initialFluidPool),
-    waterBathLayers: hardwareCaps.tier === 'mobile' ? 5 : 8,
+    thermalGain: hydrated.thermalGain,
+    fractureGain: hydrated.fractureGain,
+    reactionGain: hydrated.reactionGain,
+    waterBath: hydrated.waterBath,
+    waterBathLayers: hydrated.waterBathLayers,
     boxHalfX: activePreset.boxHalfX,
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
-    renderMode: 0, // 0=Physical PBR, 1=Thermal (K), 2=Phase/SPH Map, 3=Raw Particles
-    paused: false,
-    seed: 20261127
+    renderMode: hydrated.renderMode, // 0=Physical PBR, 1=Thermal (K), 2=Phase/SPH Map, 3=Raw Particles
+    paused: hydrated.paused,
+    seed: hydrated.seed ?? DYNAMICS_DEFAULT_SEED
   };
+
+  function syncUrlFromParams() {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return '';
+    try {
+      const base = baselineForPreset(presetById(params.presetId));
+      const nextSearch = serializeDynamicsUrlParams(params, base, window.location.search);
+      const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash || ''}`;
+      const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
+      if (nextUrl !== curUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+      return nextSearch;
+    } catch {
+      return window.location.search || '';
+    }
+  }
 
   let session = null;
   let currentSpecs = [];
@@ -671,8 +700,12 @@ export async function mountUlgDynamicsDemo() {
   }
 
   function updateMaterialInspector(key) {
-    if (!matInspectEl) return;
     const m = resolveDynamicsMaterial(key);
+    const zPicker = document.getElementById('ctrl-z-picker');
+    if (zPicker && Number.isFinite(m.atomicNumber) && m.atomicNumber >= 1 && m.atomicNumber <= 118) {
+      zPicker.value = String(m.atomicNumber);
+    }
+    if (!matInspectEl) return;
     const swatchRgb = m.albedoLinear.map((c) => Math.round(Math.pow(Math.max(0, Math.min(1, c)), 1 / 2.2) * 255));
     const f0Rgb = m.f0Rgb.map((c) => Math.round(Math.pow(Math.max(0, Math.min(1, c)), 1 / 2.2) * 255));
     const showCol = m.metallic > 0.45 ? f0Rgb : swatchRgb;
@@ -755,6 +788,7 @@ export async function mountUlgDynamicsDemo() {
         params.selectedMaterial = item.key;
         updateMaterialInspector(item.key);
         renderMaterialPalette();
+        syncUrlFromParams();
         if (params.spawnMaterialMode === 'selected-only') rebuildWorld();
       });
       matGridEl.appendChild(btn);
@@ -793,32 +827,37 @@ export async function mountUlgDynamicsDemo() {
     if (pill) pill.innerHTML = `${p.name} <span class="pill-tag">${p.tag}</span>`;
     const descEl = document.getElementById('dyn-preset-desc');
     if (descEl) descEl.textContent = p.summary;
+    syncUrlFromParams();
   }
 
   function applyPreset(presetId) {
     const p = presetById(presetId);
+    const base = baselineForPreset(p);
     params.presetId = p.id;
-    params.objectCount = Math.min(maxBodyCount, p.objectCount);
-    params.resolution = hardwareCaps.tier === 'mobile' ? 1 : p.resolution;
-    params.spawnShape = p.shape;
-    params.floorTempK = p.floorTempK;
+    params.objectCount = base.objectCount;
+    params.resolution = base.resolution;
+    params.spawnShape = base.spawnShape;
+    params.spawnMaterialMode = base.spawnMaterialMode;
+    params.renderMode = base.renderMode;
+    params.floorTempK = base.floorTempK;
     params.ambientTempK = p.ambientTempK;
-    params.sphereTempK = p.sphereTempK;
-    params.sphereRadius = p.sphereRadius;
-    params.oscillate = p.oscillate;
+    params.sphereTempK = base.sphereTempK;
+    params.sphereRadius = base.sphereRadius;
+    params.oscillate = base.oscillate;
     params.ampX = p.ampX;
     params.ampY = p.ampY;
     params.ampZ = p.ampZ;
-    params.gravityY = p.gravityY;
+    params.gravityY = base.gravityY;
     params.boxHalfX = p.boxHalfX;
     params.boxHeight = p.boxHeight;
     params.boxHalfZ = p.boxHalfZ;
-    params.thermalGain = p.thermalGain;
-    params.fractureGain = p.fractureGain;
-    params.reactionGain = Number(p.reactionGain) || 0.0;
-    params.waterBath = Boolean(p.initialFluidPool);
-    params.waterBathLayers = hardwareCaps.tier === 'mobile' ? 5 : (p.poolLayers || 8);
-    params.selectedMaterial = p.materials[0] || 'Fe';
+    params.thermalGain = base.thermalGain;
+    params.fractureGain = base.fractureGain;
+    params.reactionGain = base.reactionGain;
+    params.waterBath = base.waterBath;
+    params.waterBathLayers = base.waterBathLayers;
+    params.selectedMaterial = base.selectedMaterial;
+    params.seed = base.seed;
     renderPresetButtons();
     renderMaterialPalette();
     syncSlidersFromParams();
@@ -845,9 +884,9 @@ export async function mountUlgDynamicsDemo() {
       });
     }
     on('ctrl-res', 'change', (e) => { params.resolution = Math.max(1, Math.min(3, Number(e.target.value) || 2)); syncSlidersFromParams(); rebuildWorld(); });
-    on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; rebuildWorld(); });
-    on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; rebuildWorld(); });
-    on('ctrl-render-mode', 'change', (e) => { params.renderMode = Number(e.target.value) || 0; });
+    on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; syncUrlFromParams(); rebuildWorld(); });
+    on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; syncUrlFromParams(); rebuildWorld(); });
+    on('ctrl-render-mode', 'change', (e) => { params.renderMode = Number(e.target.value) || 0; syncUrlFromParams(); });
     on('ctrl-water-bath', 'change', (e) => {
       params.waterBath = Boolean(e.target.checked);
       syncSlidersFromParams();
@@ -866,20 +905,41 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-thermal', 'input', (e) => { params.thermalGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-fracture', 'input', (e) => { params.fractureGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-rxn-gain', 'input', (e) => { params.reactionGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
-    on('ctrl-oscillate', 'change', (e) => { params.oscillate = Boolean(e.target.checked); });
+    on('ctrl-oscillate', 'change', (e) => { params.oscillate = Boolean(e.target.checked); syncUrlFromParams(); });
     on('ctrl-z-picker', 'change', (e) => {
       const z = Math.max(1, Math.min(118, Math.trunc(Number(e.target.value) || 26)));
       const mat = resolveDynamicsMaterial(z);
       params.selectedMaterial = mat.key;
       updateMaterialInspector(mat.key);
       renderMaterialPalette();
+      syncUrlFromParams();
       if (params.spawnMaterialMode === 'selected-only') rebuildWorld();
     });
 
     on('btn-pause', 'click', () => { params.paused = !params.paused; syncSlidersFromParams(); });
     on('btn-step', 'click', () => { params.paused = true; syncSlidersFromParams(); void stepOneFrame(1 / 60, true); });
-    on('btn-reset', 'click', () => { params.seed = (params.seed + 7919) >>> 0; rebuildWorld(); });
+    on('btn-reset', 'click', () => { params.seed = (params.seed + 7919) >>> 0; syncUrlFromParams(); rebuildWorld(); });
     on('btn-reset-cam', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; frameCameraForArena(); });
+    const copyConfigUrl = async (btnId) => {
+      syncUrlFromParams();
+      const url = window.location.href;
+      const btn = document.getElementById(btnId);
+      const prev = btn?.textContent || '';
+      try {
+        await navigator.clipboard?.writeText?.(url);
+        if (btn) {
+          btn.textContent = '✓ Copied';
+          setTimeout(() => { if (btn) btn.textContent = prev; }, 1400);
+        }
+      } catch {
+        if (btn) {
+          btn.textContent = '✓ URL Ready';
+          setTimeout(() => { if (btn) btn.textContent = prev; }, 1400);
+        }
+      }
+    };
+    on('btn-share-link', 'click', () => { void copyConfigUrl('btn-share-link'); });
+    on('btn-copy-url', 'click', () => { void copyConfigUrl('btn-copy-url'); });
     on('btn-drop-selected', 'click', () => {
       params.spawnMaterialMode = 'selected-only';
       syncSlidersFromParams();
@@ -1050,9 +1110,12 @@ export async function mountUlgDynamicsDemo() {
         cam.target[2] -= rightZ * dx * panScale;
         cam.target[1] = Math.max(0.5, Math.min(activeArena.height, cam.target[1] + dy * panScale));
       } else if (dragMode === 'sphere') {
-        params.oscillate = false;
-        const oscCb = document.getElementById('ctrl-oscillate');
-        if (oscCb) oscCb.checked = false;
+        if (params.oscillate) {
+          params.oscillate = false;
+          const oscCb = document.getElementById('ctrl-oscillate');
+          if (oscCb) oscCb.checked = false;
+          syncUrlFromParams();
+        }
         const rightX = Math.cos(cam.yaw);
         const rightZ = -Math.sin(cam.yaw);
         manualSpherePos[0] = Math.max(-activeArena.halfX, Math.min(activeArena.halfX, manualSpherePos[0] + rightX * dx * 0.04));
@@ -1202,9 +1265,13 @@ export async function mountUlgDynamicsDemo() {
         patch.resolution !== undefined ||
         patch.spawnShape !== undefined ||
         patch.spawnMaterialMode !== undefined ||
+        patch.selectedMaterial !== undefined ||
         patch.waterBath !== undefined ||
-        patch.waterBathLayers !== undefined
+        patch.waterBathLayers !== undefined ||
+        patch.seed !== undefined
       ) {
+        updateMaterialInspector(params.selectedMaterial);
+        renderMaterialPalette();
         rebuildWorld();
       }
       return api.getState();

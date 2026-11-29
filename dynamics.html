@@ -201,6 +201,7 @@
           <button id="btn-pause" class="hdr-btn" type="button">⏸ Pause</button>
           <button id="btn-step" class="hdr-btn desktop-only" type="button">⏭ Step</button>
           <button id="btn-reset" class="hdr-btn" type="button">↺ Reset</button>
+          <button id="btn-share-link" class="hdr-btn desktop-only" type="button" title="Copy shareable configuration URL">🔗 Link</button>
           <button id="btn-help" class="hdr-btn desktop-only" type="button" title="About ULG Dynamics Physics">?</button>
           <a class="hdr-btn desktop-only ulg-hide-when-embedded" href="./desktop.html" title="Open ExoWebTUI Desktop">▣ Desktop</a>
           <a class="hdr-btn desktop-only" href="./index.html?studio=1" title="Open Continuum MLS-MPM Studio">◈ Studio ↗</a>
@@ -331,7 +332,10 @@
             <div class="kv"><span>Mean Temperature</span><b id="hud-temp">293 K</b></div>
             <div class="kv"><span>Total Kinetic Energy</span><b id="hud-ke">0 kJ</b></div>
           </div>
-          <button id="btn-reset-cam" class="hdr-btn" type="button">⌖ Reset Camera</button>
+          <div class="btn-row">
+            <button id="btn-reset-cam" class="hdr-btn" type="button">⌖ Reset Camera</button>
+            <button id="btn-copy-url" class="hdr-btn" type="button">🔗 Copy Link</button>
+          </div>
         </div>
 
         <div class="card">

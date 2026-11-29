@@ -15,6 +15,11 @@ import {
   buildToychestShapeParticles,
   registerHybridRigidSphDynamicsModule
 } from '../src/runtime/sph/hybridRigidSphDynamicsGpu.js';
+import {
+  buildPresetBaselineParams,
+  parseDynamicsUrlParams,
+  serializeDynamicsUrlParams
+} from '../src/demos/ulgDynamicsUrlParams.js';
 import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
 
 test('Material Dynamics Bank dogfoods Gate 1-2 densities, melting ladder, Pugh ductility & complex PBR optics across all 118 elements', () => {
@@ -169,4 +174,70 @@ test('Gate 2 pairwise chemical reaction LUT dogfoods canonical ULG reaction disc
   assert.equal(cell(idxAu, idxH2O).prod, -1);
   assert.equal(cell(idxFe, idxH2O).prod, -1);
   assert.equal(cell(idxFe, idxAu).prod, -1);
+});
+
+test('Dynamics URL parameter persistence round-trips all controls, emits clean diffs & preserves unrelated query params', () => {
+  const preset = {
+    id: 'thermite-ignition',
+    objectCount: 84,
+    resolution: 2,
+    shape: 'Box',
+    materials: ['Al', 'Fe2O3'],
+    initialFluidPool: false,
+    floorTempK: 480,
+    sphereTempK: 1950,
+    sphereRadius: 2.2,
+    oscillate: true,
+    gravityY: -9.81,
+    thermalGain: 48,
+    fractureGain: 0.25,
+    reactionGain: 2.2
+  };
+  const base = buildPresetBaselineParams(preset, { maxBodyCount: 3200, isMobile: false });
+
+  // Unmodified baseline emits ONLY preset (+ preserves unrelated params like theme & embedded)
+  const cleanQs = serializeDynamicsUrlParams(base, base, '?theme=paper&embedded=exowebtui');
+  assert.equal(cleanQs, '?theme=paper&embedded=exowebtui&preset=thermite-ignition');
+
+  // Customized config round-trips every control accurately
+  const custom = {
+    ...base,
+    objectCount: 640,
+    resolution: 3,
+    spawnShape: 'Tetris',
+    spawnMaterialMode: 'selected-only',
+    selectedMaterial: 'Cs',
+    renderMode: 2,
+    waterBath: true,
+    waterBathLayers: 10,
+    floorTempK: 1200,
+    sphereTempK: 140,
+    sphereRadius: 3.1,
+    oscillate: false,
+    gravityY: -3.72,
+    thermalGain: 22,
+    fractureGain: 1.8,
+    reactionGain: 2.6,
+    paused: true,
+    seed: 98765
+  };
+  const qs = serializeDynamicsUrlParams(custom, base, '?theme=paper');
+  const sp = new URLSearchParams(qs);
+  assert.equal(sp.get('theme'), 'paper');
+  assert.equal(sp.get('preset'), 'thermite-ignition');
+  assert.equal(sp.get('count'), '640');
+  assert.equal(sp.get('bath'), '1');
+  assert.equal(sp.get('bathDepth'), '10');
+
+  const restored = parseDynamicsUrlParams(qs, base, { maxBodyCount: 3200 });
+  assert.deepEqual(restored, custom);
+
+  // Out-of-range/malformed URL values clamp safely
+  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=invalid&floorT=99999&grav=-999&shape=Evil', base, { maxBodyCount: 3200 });
+  assert.equal(clamped.objectCount, 3200);
+  assert.equal(clamped.resolution, 3);
+  assert.equal(clamped.waterBath, false);
+  assert.equal(clamped.floorTempK, 2200);
+  assert.equal(clamped.gravityY, -24);
+  assert.equal(clamped.spawnShape, 'Box');
 });

@@ -393,11 +393,66 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(Number.isFinite(megaUi.tel.kineticEnergy) && megaUi.tel.kineticEnergy > 0, '3200-body swarm must have finite active kinetic energy');
     await saveShot('09-mega-3200-bodies');
 
-    // Paper Light Theme check
+    // Paper Light Theme + Live URL Parameter Persistence Round-Trip Proof!
     await page.goto(`${BASE_URL}dynamics.html?theme=paper&preset=buoyancy-tank`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgDynamicsDemo), { timeout: 30_000 });
     await page.evaluate(() => window.__ulgDynamicsDemo.stepOnce(14));
     await saveShot('05-paper-light-theme');
+
+    const persistedUrl = await page.evaluate(() => {
+      window.__ulgDynamicsDemo.setPreset('thermite-ignition');
+      window.__ulgDynamicsDemo.setParams({
+        objectCount: 128,
+        resolution: 1,
+        spawnShape: 'Cylinder',
+        spawnMaterialMode: 'selected-only',
+        selectedMaterial: 'Cs',
+        renderMode: 1,
+        waterBath: true,
+        waterBathLayers: 9,
+        floorTempK: 1120,
+        sphereTempK: 150,
+        sphereRadius: 1.7,
+        oscillate: false,
+        gravityY: -4.2,
+        thermalGain: 25,
+        fractureGain: 1.5,
+        reactionGain: 2.4
+      });
+      return window.location.href;
+    });
+    assert.ok(persistedUrl.includes('theme=paper'), `URL must preserve unrelated theme=paper param: ${persistedUrl}`);
+    assert.ok(persistedUrl.includes('preset=thermite-ignition') && persistedUrl.includes('count=128') && persistedUrl.includes('bath=1'), `URL must persist control overrides: ${persistedUrl}`);
+
+    // Reload a fresh page at the exact shared URL and verify EVERY setting restores 1:1!
+    await page.goto(persistedUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgDynamicsDemo && window.__ulgDynamicsDemo.getState?.().telemetry), { timeout: 30_000 });
+    const restored = await page.evaluate(async () => {
+      const tel = await window.__ulgDynamicsDemo.stepOnce(6);
+      return {
+        state: window.__ulgDynamicsDemo.getState(),
+        tel,
+        themeMode: document.documentElement.getAttribute('data-ulg-theme-mode')
+      };
+    });
+    assert.equal(restored.themeMode, 'light', 'Preserved theme=paper must restore Paper Light Theme');
+    assert.equal(restored.state.presetId, 'thermite-ignition');
+    assert.equal(restored.state.params.objectCount, 128);
+    assert.equal(restored.state.params.resolution, 1);
+    assert.equal(restored.state.params.spawnShape, 'Cylinder');
+    assert.equal(restored.state.params.spawnMaterialMode, 'selected-only');
+    assert.equal(restored.state.params.selectedMaterial, 'Cs');
+    assert.equal(restored.state.params.renderMode, 1);
+    assert.equal(restored.state.params.waterBath, true);
+    assert.equal(restored.state.params.waterBathLayers, 9);
+    assert.equal(restored.state.params.floorTempK, 1120);
+    assert.equal(restored.state.params.sphereTempK, 150);
+    assert.equal(restored.state.params.oscillate, false);
+    assert.ok(Math.abs(restored.state.params.gravityY - (-4.2)) < 0.05);
+    assert.ok(Math.abs(restored.state.params.reactionGain - 2.4) < 0.05);
+    assert.equal(restored.tel.bodyCount, 128);
+    assert.ok(restored.tel.sphLiquidCount > 300, `Restored bath=1 URL must boot with live water bath (got ${restored.tel.sphLiquidCount})`);
+    assert.deepEqual(restored.state.gpuErrors, []);
 
     // Mobile 390x844 overflow check
     const mobCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });

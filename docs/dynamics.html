@@ -187,7 +187,7 @@
         .shell.mobile-right-open .right-dock { transform: translateX(0); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/dynamics-0fOGkuz4.js"></script>
+    <script type="module" crossorigin src="./assets/dynamics-CYW8oQtw.js"></script>
   </head>
   <body>
     <div id="dyn-shell" class="shell">
@@ -219,8 +219,8 @@
         <div class="card">
           <h3>Toychest Generator</h3>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Object Count (up to 3,200)</span><b id="val-count">96</b></div>
-            <input id="ctrl-count" type="range" min="16" max="3200" step="16" value="96" />
+            <div class="ctrl-head"><span>Object Count (up to 3,200)</span><b id="val-count">336</b></div>
+            <input id="ctrl-count" type="range" min="16" max="3200" step="16" value="336" />
             <div class="btn-row" style="margin-top:2px;">
               <button class="hdr-btn count-quick" data-count="96" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">96</button>
               <button class="hdr-btn count-quick" data-count="512" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">512</button>
@@ -258,10 +258,14 @@
               <option value="3">Raw GPU Particles (PBR Impostors)</option>
             </select>
           </div>
-          <label class="chk-row" style="margin-top:2px;"><span>💧 Immerse in Water Bath (H₂O SPH)</span><input id="ctrl-water-bath" type="checkbox" /></label>
+          <label class="chk-row" style="margin-top:2px;"><span>💧 Immerse in Water Bath (H₂O SPH)</span><input id="ctrl-water-bath" type="checkbox" checked /></label>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">8 layers</b></div>
-            <input id="ctrl-water-depth" type="range" min="3" max="12" step="1" value="8" />
+            <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">12 layers</b></div>
+            <input id="ctrl-water-depth" type="range" min="3" max="12" step="1" value="12" />
+          </div>
+          <div id="water-bath-subopts" style="display:flex;flex-direction:column;gap:4px;padding-left:10px;border-left:2px solid var(--border);margin-top:2px;">
+            <label class="chk-row" title="Couple water bath thermodynamics: convective quenching, boiling into rising steam (>373 K), condensing at the cold ceiling & freezing into solid ice (<273 K)"><span>🔥 Water Thermodynamic Coupling</span><input id="ctrl-water-thermo" type="checkbox" checked /></label>
+            <label class="chk-row" title="Enable Gate 2 aqueous chemical reactions between the H₂O bath and submerged reactive metals (Na, K, Cs, Li, Ca → MOH + H₂↑)"><span>⚗ Water Chemical Reactivity</span><input id="ctrl-water-chem" type="checkbox" checked /></label>
           </div>
         </div>
 
@@ -272,8 +276,12 @@
             <input id="ctrl-floor-temp" type="range" min="100" max="2200" step="10" value="293" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Actuator Sphere Temp</span><b id="val-sphere-temp">340 K</b></div>
-            <input id="ctrl-sphere-temp" type="range" min="80" max="2400" step="10" value="340" />
+            <div class="ctrl-head"><span>Ceiling Condenser Temp</span><b id="val-ceil-temp">180 K</b></div>
+            <input id="ctrl-ceil-temp" type="range" min="80" max="1200" step="10" value="180" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Actuator Sphere Temp</span><b id="val-sphere-temp">1090 K</b></div>
+            <input id="ctrl-sphere-temp" type="range" min="80" max="2400" step="10" value="1090" />
           </div>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Sphere Radius</span><b id="val-sphere-rad">2.1 m</b></div>

@@ -881,7 +881,7 @@ fn vs_vapor(
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
   let c = corners[vid];
-  let r = wp.pos_r.w * 2.15 * u.sphere_thermo.w;
+  let r = wp.pos_r.w * 1.65 * u.sphere_thermo.w;
   let vc = (u.view * vec4<f32>(wp.pos_r.xyz, 1.0)).xyz;
   out.pos = u.proj * vec4<f32>(vc + vec3<f32>(c * r, 0.0), 1.0);
   out.uv = c;
@@ -893,13 +893,16 @@ fn vs_vapor(
 fn fs_vapor(in: VaporOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
   if (r2 > 1.0) { discard; }
-  let soft = pow(max(0.0, 1.0 - r2), 2.0);
+  let soft = pow(max(0.0, 1.0 - r2), 2.2);
   let is_light = u.light_dir_amb.w > 0.5;
-  let base_plume = select(vec3<f32>(0.62, 0.80, 0.96), vec3<f32>(0.42, 0.56, 0.72), is_light);
-  // Hot reaction gas plumes (e.g. Na+H2O H2 sparks / thermite vapor) glow with live Planck incandescence!
-  let spark = ulg_planck_emission_lin(in.temp_k) * 0.85;
-  let alpha = clamp(soft * select(0.42, 0.34, is_light), 0.0, 0.72);
-  return vec4<f32>((base_plume * 0.95 + spark) * alpha, alpha);
+  // Transparent steam / H2 mist has near-zero continuum emissivity below 1,650 K:
+  // render crisp misty white-blue condensation plumes (never peach/orange blackbody fog!)
+  // and reserve faint incandescent spark core strictly for extreme >1,650 K reaction flashes.
+  let base_plume = select(vec3<f32>(0.76, 0.88, 0.98), vec3<f32>(0.50, 0.65, 0.82), is_light);
+  let hot_flash = clamp((in.temp_k - 1650.0) / 1400.0, 0.0, 1.0);
+  let spark = ulg_planck_emission_lin(in.temp_k) * hot_flash * 0.28;
+  let alpha = clamp(soft * select(0.18, 0.15, is_light), 0.0, 0.32);
+  return vec4<f32>((base_plume + spark) * alpha, alpha);
 }
 `;
 
@@ -912,6 +915,7 @@ ${RENDER_SHARED_WGSL}
 @group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
 @group(0) @binding(4) var solid_depth_tex: texture_depth_2d;
+@group(0) @binding(5) var front_fluid_depth_tex: texture_2d<f32>;
 
 struct FluidVsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1003,7 +1007,12 @@ fn fs_fluid_thick(in: FluidVsOut) -> ThickSplatOut {
 
   let mat = materials[in.mat_id];
   let thick = 2.0 * nz * in.radius;
-  let w = nz * nz + 0.05;
+  // Isolate front-surface fluid optical properties (albedo, metallic, temp, IOR, transmission)
+  // so foreground clear condensing water raindrops never inherit glowing molten droplets behind them!
+  let front_lin_z = textureLoad(front_fluid_depth_tex, px, 0).r;
+  let dz_front = max(0.0, (-p_view.z) - front_lin_z);
+  let front_w = exp(-dz_front / max(0.22, in.radius * 1.35));
+  let w = (nz * nz + 0.05) * max(0.002, front_w);
   var out: ThickSplatOut;
   out.thick_meta = vec4<f32>(thick, in.temp_k * w, mat.albedo.w * w, w);
   out.opt_alb = vec4<f32>(mat.albedo.xyz * w, mat.surf.x * w);
@@ -1192,9 +1201,11 @@ fn fs_comp(in: CompOut) -> @location(0) vec4<f32> {
   let refracted_col = refr_bg * transmittance;
 
   // 3. Pure specular GGX + Fresnel studio reflection (albedo=0 => ZERO milky diffuse clay on clear water!)
-  let liquid_rough = mix(0.035, 0.095, metallic);
+  // Clear transparent dielectrics (H2O, condensing rain) have near-zero continuum blackbody glow -> pass 293 K
+  // to pure_spec_refl while opaque molten metals keep full live Planck incandescence via opaque_liquid!
+  let liquid_rough = mix(0.032, 0.095, metallic);
   let pure_spec_refl = shade_studio_pbr(
-    n_world, v_world, p_world, vec3<f32>(0.0), f0_rgb, metallic, liquid_rough, 0.0, temp_k, 1.0, u
+    n_world, v_world, p_world, vec3<f32>(0.0), f0_rgb, metallic, liquid_rough, 0.0, 293.0, 1.0, u
   );
   // Full opaque liquid PBR (for molten metals like Sn, Pb, Na, Al, Au with metallic -> 1, trans -> 0)
   let opaque_liquid = shade_studio_pbr(
@@ -1204,10 +1215,11 @@ fn fs_comp(in: CompOut) -> @location(0) vec4<f32> {
   let F = ulg_fresnel_schlick(ndv, f0_rgb);
 
   // Exact Fresnel energy split:
-  //   - Dielectric transparent liquids (H2O, molten SiO2): refracted background * (1-F) + crisp mirror/GGX Fresnel reflection!
+  //   - Dielectric transparent liquids (H2O, condensing rain, molten glass): refracted background * (1-F) + crisp Fresnel + subtle cool droplet tint!
   //   - Molten metals (Sn, Pb, Na, Al, Au): 100% complex-Fresnel liquid metal mirror + Planck glow!
   let dielec_weight = clamp(trans * (1.0 - metallic), 0.0, 0.98);
-  let clear_fluid_hdr = refracted_col * (vec3<f32>(1.0) - F) + pure_spec_refl + alb_lin * (1.0 - transmittance.r) * 0.06;
+  let water_scatter = alb_lin * (0.045 + (1.0 - transmittance.r) * 0.14) * (0.55 + 0.45 * shadow);
+  let clear_fluid_hdr = refracted_col * (vec3<f32>(1.0) - F) + pure_spec_refl + water_scatter;
   let final_hdr = mix(opaque_liquid, clear_fluid_hdr, dielec_weight);
 
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(final_hdr)), 1.0);
@@ -1549,7 +1561,8 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
         { binding: 1, resource: { buffer: matBuf } },
         { binding: 2, resource: { buffer: localBuf } },
         { binding: 3, resource: { buffer: worldBuf } },
-        { binding: 4, resource: sceneDepthTex.createView() }
+        { binding: 4, resource: sceneDepthTex.createView() },
+        { binding: 5, resource: fluidDepthTex.createView() }
       ]
     });
   }

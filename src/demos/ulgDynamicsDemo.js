@@ -319,9 +319,9 @@ export async function mountUlgDynamicsDemo() {
   // Orbit Camera + Interactive Shift-Drag Thermal Sphere Control
   const cam = {
     yaw: 0.62,
-    pitch: 0.42,
-    dist: 17.5,
-    target: [0, 3.0, 0]
+    pitch: 0.36,
+    dist: 24.5,
+    target: [0, 4.6, 0]
   };
   const getCameraPos = () => [
     cam.target[0] + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw),
@@ -622,8 +622,8 @@ export async function mountUlgDynamicsDemo() {
 
   function frameCameraForArena() {
     const scale = Math.max(1.0, activeArena.halfX / 6.2);
-    cam.dist = Math.min(92.0, 17.5 * scale);
-    cam.target = [0, Math.min(14.0, 3.0 * scale), 0];
+    cam.dist = Math.min(92.0, 24.5 * scale);
+    cam.target = [0, Math.min(14.0, 4.6 * scale), 0];
   }
 
   function updateReactionsInspector() {
@@ -982,7 +982,7 @@ export async function mountUlgDynamicsDemo() {
     on('btn-pause', 'click', () => { params.paused = !params.paused; syncSlidersFromParams(); });
     on('btn-step', 'click', () => { params.paused = true; syncSlidersFromParams(); void stepOneFrame(1 / 60, true); });
     on('btn-reset', 'click', () => { params.seed = (params.seed + 7919) >>> 0; syncUrlFromParams(); rebuildWorld(); });
-    on('btn-reset-cam', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; frameCameraForArena(); });
+    on('btn-reset-cam', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.36; frameCameraForArena(); });
     const copyConfigUrl = async (btnId) => {
       syncUrlFromParams();
       const url = window.location.href;

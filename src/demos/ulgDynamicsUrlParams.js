@@ -25,6 +25,7 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'bathThermo',
   'bathChem',
   'floorT',
+  'ceilT',
   'sphereT',
   'sphereR',
   'osc',
@@ -79,10 +80,11 @@ export function buildPresetBaselineParams(preset, { maxBodyCount = 3200, isMobil
     spawnMaterialMode: 'preset-mix',
     renderMode: 0,
     waterBath: Boolean(preset.initialFluidPool),
-    waterBathLayers: isMobile ? 5 : (preset.poolLayers || 8),
+    waterBathLayers: isMobile ? Math.min(8, preset.poolLayers || 8) : (preset.poolLayers || 8),
     waterBathThermal: Boolean(preset.waterBathThermal),
     waterBathChemical: Boolean(preset.waterBathChemical),
     floorTempK: preset.floorTempK,
+    ceilingTempK: Number.isFinite(Number(preset.ceilingTempK)) ? Number(preset.ceilingTempK) : 180,
     sphereTempK: preset.sphereTempK,
     sphereRadius: preset.sphereRadius,
     oscillate: Boolean(preset.oscillate),
@@ -133,6 +135,7 @@ export function parseDynamicsUrlParams(
   if (sp.has('bathChem')) out.waterBathChemical = parseBool(sp.get('bathChem'), out.waterBathChemical);
   if (!sp.has('bath') && (out.waterBathThermal || out.waterBathChemical)) out.waterBath = true;
   if (sp.has('floorT')) out.floorTempK = clampNum(sp.get('floorT'), 100, 2200, out.floorTempK);
+  if (sp.has('ceilT')) out.ceilingTempK = clampNum(sp.get('ceilT'), 80, 1200, out.ceilingTempK);
   if (sp.has('sphereT')) out.sphereTempK = clampNum(sp.get('sphereT'), 80, 2400, out.sphereTempK);
   if (sp.has('sphereR')) out.sphereRadius = clampNum(sp.get('sphereR'), 0, 4.5, out.sphereRadius);
   if (sp.has('osc')) out.oscillate = parseBool(sp.get('osc'), out.oscillate);
@@ -192,6 +195,9 @@ export function serializeDynamicsUrlParams(params, baseline, existingSearch = ''
   }
   if (!approxEq(params.floorTempK, baseline.floorTempK, 0.5)) {
     sp.set('floorT', fmtCompact(params.floorTempK, 0));
+  }
+  if (!approxEq(params.ceilingTempK, baseline.ceilingTempK, 0.5)) {
+    sp.set('ceilT', fmtCompact(params.ceilingTempK, 0));
   }
   if (!approxEq(params.sphereTempK, baseline.sphereTempK, 0.5)) {
     sp.set('sphereT', fmtCompact(params.sphereTempK, 0));

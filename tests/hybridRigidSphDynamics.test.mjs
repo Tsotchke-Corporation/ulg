@@ -213,6 +213,7 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
     waterBathThermal: true,
     waterBathChemical: true,
     floorTempK: 1200,
+    ceilingTempK: 260,
     sphereTempK: 140,
     sphereRadius: 3.1,
     oscillate: false,
@@ -232,6 +233,8 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(sp.get('bathDepth'), '10');
   assert.equal(sp.get('bathThermo'), '1');
   assert.equal(sp.get('bathChem'), '1');
+  assert.equal(sp.get('ceilT'), '260');
+  assert.equal(base.ceilingTempK, 180);
 
   const restored = parseDynamicsUrlParams(qs, base, { maxBodyCount: 3200 });
   assert.deepEqual(restored, custom);

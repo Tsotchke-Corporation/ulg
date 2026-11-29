@@ -42,16 +42,17 @@ export const DYNAMICS_PRESETS = Object.freeze([
   {
     id: 'toychest-mix',
     name: 'Toychest Mix (Multi-Material)',
-    tag: 'PBR + RIGID',
-    summary: 'Boxes, Cylinders, Spheres & 3D Tetris pieces made of real Gate 1-2 buoyant floaters (Lithium 534, Potassium 862, Ice 917, Sodium 968 kg/m³) & dense sinkers (Calcium, Al, Glass, Salt, Tin, Iron, Copper, Gold) tumbled by an interactive actuator sphere.',
+    tag: 'WATER + RXN',
+    summary: '336 Gate 1-2 buoyant floaters (Li, K, Ice, Na) & dense metals (Ca, Fe, Au, Cu, Al, SiO₂, Sn, NaCl) immersed in a 12-layer thermodynamic & reactive H₂O bath stirred by a 1,090 K glowing sphere — steam boils up, condenses on the cold 180 K ceiling & rains back down!',
     materials: ['Li', 'H2O', 'K', 'Na', 'Ca', 'Fe', 'Au', 'Cu', 'Al', 'SiO2', 'Sn', 'NaCl'],
     shape: 'Mix',
-    objectCount: 96,
+    objectCount: 336,
     resolution: 2,
     initTempK: 262,
     floorTempK: 293,
+    ceilingTempK: 180,
     ambientTempK: 293,
-    sphereTempK: 340,
+    sphereTempK: 1090,
     sphereRadius: 2.1,
     oscillate: true,
     ampX: 3.4, ampY: 1.4, ampZ: 3.4,
@@ -60,9 +61,12 @@ export const DYNAMICS_PRESETS = Object.freeze([
     thermalGain: 14.0,
     fractureGain: 0.22,
     reactionGain: 0.0,
-    initialFluidPool: false,
-    waterBathThermal: false,
-    waterBathChemical: false
+    initialFluidPool: true,
+    poolLayers: 12,
+    poolMaterial: 'H2O',
+    poolTempK: 295,
+    waterBathThermal: true,
+    waterBathChemical: true
   },
   {
     id: 'alkali-water-rxn',
@@ -344,6 +348,7 @@ export async function mountUlgDynamicsDemo() {
     particleRadius: 0.175,
     gravityY: hydrated.gravityY,
     floorTempK: hydrated.floorTempK,
+    ceilingTempK: hydrated.ceilingTempK,
     ambientTempK: activePreset.ambientTempK,
     sphereTempK: hydrated.sphereTempK,
     sphereRadius: hydrated.sphereRadius,
@@ -639,12 +644,14 @@ export async function mountUlgDynamicsDemo() {
       el.innerHTML = '<div>No exothermic pairs in current material set.</div>';
       return;
     }
-    const hintHtml = (params.waterBath && params.waterBathChemical && !relevant.some((rx) => rx.leftKey.toLowerCase() === 'h2o' || rx.rightKey.toLowerCase() === 'h2o'))
-      ? '<div style="padding:4px 6px;border:1px dashed var(--accent);border-radius:4px;color:var(--text);">Water Chemistry ON — current solids are water-inert. Pick <b>Na</b>, <b>Cs</b>, <b>K</b> (Z=19), <b>Li</b> (Z=3) or <b>Ca</b> (Z=20) to react!</div>'
+    const preset = presetById(params.presetId);
+    const bathKey = String(preset.initialFluidPool && preset.poolMaterial ? preset.poolMaterial : 'H2O').toLowerCase();
+    const hintHtml = (params.waterBath && params.waterBathChemical && !relevant.some((rx) => rx.leftKey.toLowerCase() === bathKey || rx.rightKey.toLowerCase() === bathKey))
+      ? '<div style="padding:4px 6px;border:1px dashed var(--accent);border-radius:4px;color:var(--text);">Water Chemistry ON — current solids are water-inert. Pick <b>Li</b>, <b>K</b>, <b>Na</b>, <b>Cs</b> or <b>Ca</b> to react!</div>'
       : '';
     el.innerHTML = hintHtml + list.slice(0, 8).map((rx) => {
-      const involvesWater = rx.leftKey.toLowerCase() === 'h2o' || rx.rightKey.toLowerCase() === 'h2o';
-      const bathDriven = involvesWater && params.waterBath;
+      const involvesBathMat = rx.leftKey.toLowerCase() === bathKey || rx.rightKey.toLowerCase() === bathKey;
+      const bathDriven = involvesBathMat && params.waterBath;
       const enabled = bathDriven ? Boolean(params.waterBathChemical) : (params.reactionGain > 0);
       const statusLabel = bathDriven
         ? (params.waterBathChemical ? 'ACTIVE (WATER BATH)' : 'OFF (Water Chem OFF)')
@@ -679,6 +686,7 @@ export async function mountUlgDynamicsDemo() {
       enableBoxBounds: true,
       gravity: [0, params.gravityY, 0],
       floorTempK: params.floorTempK,
+      ceilingTempK: params.ceilingTempK,
       ambientTempK: params.ambientTempK,
       spherePos: manualSpherePos,
       sphereRadius: params.sphereRadius,
@@ -705,6 +713,7 @@ export async function mountUlgDynamicsDemo() {
       boxMin: [-activeArena.halfX, 0.0, -activeArena.halfZ],
       boxMax: [activeArena.halfX, activeArena.height, activeArena.halfZ],
       floorTempK: params.floorTempK,
+      ceilingTempK: params.ceilingTempK,
       ambientTempK: params.ambientTempK,
       sphereRadius: params.sphereRadius,
       sphereTempK: params.sphereTempK,
@@ -835,6 +844,7 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-mat-mode', params.spawnMaterialMode);
     bindVal('ctrl-render-mode', params.renderMode);
     bindVal('ctrl-floor-temp', params.floorTempK, 'val-floor-temp', (v) => `${Math.round(v)} K`);
+    bindVal('ctrl-ceil-temp', params.ceilingTempK, 'val-ceil-temp', (v) => `${Math.round(v)} K`);
     bindVal('ctrl-sphere-temp', params.sphereTempK, 'val-sphere-temp', (v) => `${Math.round(v)} K`);
     bindVal('ctrl-sphere-rad', params.sphereRadius, 'val-sphere-rad', (v) => `${Number(v).toFixed(1)} m`);
     bindVal('ctrl-gravity', params.gravityY, 'val-gravity', (v) => `${Number(v).toFixed(1)} m/s²`);
@@ -873,6 +883,7 @@ export async function mountUlgDynamicsDemo() {
     params.spawnMaterialMode = base.spawnMaterialMode;
     params.renderMode = base.renderMode;
     params.floorTempK = base.floorTempK;
+    params.ceilingTempK = base.ceilingTempK;
     params.ambientTempK = p.ambientTempK;
     params.sphereTempK = base.sphereTempK;
     params.sphereRadius = base.sphereRadius;
@@ -950,6 +961,7 @@ export async function mountUlgDynamicsDemo() {
       else syncRuntimeKnobs();
     });
     on('ctrl-floor-temp', 'input', (e) => { params.floorTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
+    on('ctrl-ceil-temp', 'input', (e) => { params.ceilingTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-sphere-temp', 'input', (e) => { params.sphereTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-sphere-rad', 'input', (e) => { params.sphereRadius = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-gravity', 'input', (e) => { params.gravityY = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });

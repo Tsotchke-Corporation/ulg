@@ -50,6 +50,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const { buildDynamicsMaterialAndReactionTables, buildDynamicsMaterialGpuTable } = await import('/src/runtime/sph/materialDynamicsBank.js');
       const {
         PARTICLE_REGIME_SPH_LIQUID,
+        PARTICLE_REGIME_VAPOR,
         buildToychestShapeParticles,
         createHybridRigidSphSessionWebGpu
       } = await import('/src/runtime/sph/hybridRigidSphDynamicsGpu.js');
@@ -276,6 +277,51 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       }
       thermSess.dispose();
 
+      // 6. Cold Condenser Ceiling -> Steam Condenses & Rains Back Down!
+      const steamCloud = [];
+      for (let ix = -1; ix <= 1; ix += 1) {
+        for (let iz = -1; iz <= 1; iz += 1) {
+          steamCloud.push({
+            position: [ix * 0.45, 3.2, iz * 0.45],
+            velocity: [0, 0.8, 0],
+            radius: 0.16,
+            materialKey: 'H2O',
+            temperatureK: 395,
+            regime: PARTICLE_REGIME_VAPOR,
+            isBath: true
+          });
+        }
+      }
+      const runCeilingTest = async (ceilingTempK) => {
+        const s = createHybridRigidSphSessionWebGpu(device, {
+          materialTable: matTable,
+          freeFluidParticles: steamCloud,
+          rigidBodySpecs: [],
+          boxMin: [-2, 0, -2],
+          boxMax: [2, 4.0, 2],
+          sphereRadius: 0,
+          floorTempK: 300,
+          ceilingTempK,
+          ambientTempK: 300,
+          thermalGain: 28,
+          waterBathThermal: true,
+          waterBathChemical: false,
+          fractureGain: 0
+        });
+        let tel = null;
+        for (let i = 0; i < 48; i += 1) {
+          tel = await s.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 47 });
+        }
+        const snap = await s.readSnapshot();
+        let meanVy = 0;
+        for (let i = 0; i < steamCloud.length; i += 1) meanVy += snap.worldParticles[i * 12 + 5];
+        meanVy /= steamCloud.length;
+        s.dispose();
+        return { vapor: tel.vaporCount, liquid: tel.sphLiquidCount, meanVy };
+      };
+      const hotCeilRes = await runCeilingTest(540);
+      const coldCeilRes = await runCeilingTest(180);
+
       device.destroy();
 
       return {
@@ -301,7 +347,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         alkaliAvgTempK: alkaliTel.avgTempK,
         thermColdRxnCount: thermColdTel.reactionEventCount,
         thermHotRxnCount: thermHotTel.reactionEventCount,
-        thermHotAvgTempK: thermHotTel.avgTempK
+        thermHotAvgTempK: thermHotTel.avgTempK,
+        hotCeilRes,
+        coldCeilRes
       };
     });
 
@@ -321,6 +369,8 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(gpuProof.alkaliVaporCount > 0, `Na + H2O must evolve rising H2 gas plumes (got vapor=${gpuProof.alkaliVaporCount})`);
     assert.equal(gpuProof.thermColdRxnCount, 0, `Thermite Al + Fe2O3 must stay strictly inert at 295 K (got ${gpuProof.thermColdRxnCount})`);
     assert.ok(gpuProof.thermHotRxnCount > 0 && gpuProof.thermHotAvgTempK > 1100, `Heated Thermite Al + Fe2O3 must ignite exothermically (rxn=${gpuProof.thermHotRxnCount}, T=${gpuProof.thermHotAvgTempK?.toFixed?.(0)} K)`);
+    assert.ok(gpuProof.hotCeilRes.vapor > 0 && gpuProof.hotCeilRes.liquid === 0, `Hot 540 K ceiling must keep H2O steam as vapor (got ${JSON.stringify(gpuProof.hotCeilRes)})`);
+    assert.ok(gpuProof.coldCeilRes.liquid > 0 && gpuProof.coldCeilRes.meanVy < 0, `Cold 180 K ceiling must condense H2O steam back into falling liquid rain (got ${JSON.stringify(gpuProof.coldCeilRes)})`);
 
     // ---- Part 5: Live `dynamics.html` Multi-Preset, Theme, Motion & Mobile Audit ----
     const uiErrors = [];
@@ -347,6 +397,13 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     });
     assert.equal(s0.state.moduleRegistered, true);
     assert.deepEqual(s0.state.gpuErrors, []);
+    assert.equal(s0.state.params.objectCount, 336, 'Default Toychest Mix must boot with 336 bodies');
+    assert.equal(s0.state.params.waterBath, true, 'Default Toychest Mix must boot immersed in Water Bath');
+    assert.equal(s0.state.params.waterBathLayers, 12, 'Default Toychest Mix must boot with 12-layer deep bath');
+    assert.equal(s0.state.params.waterBathThermal, true, 'Default Toychest Mix must enable Water Thermodynamic Coupling');
+    assert.equal(s0.state.params.waterBathChemical, true, 'Default Toychest Mix must enable Water Chemical Reactivity');
+    assert.equal(s0.state.params.sphereTempK, 1090, 'Default Toychest Mix must boot with 1090 K glowing sphere');
+    assert.equal(s0.state.params.ceilingTempK, 180, 'Default Toychest Mix must boot with cold 180 K condenser ceiling');
     assert.ok(s0.png0Len > 5000 && s0.png1Len > 5000, 'WebGPU canvas must render real non-blank imagery');
     assert.equal(s0.changed, true, 'Sequential frames must visibly advance physics');
     await saveShot('01-toychest-mix');
@@ -479,6 +536,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         waterBathThermal: true,
         waterBathChemical: true,
         floorTempK: 1120,
+        ceilingTempK: 240,
         sphereTempK: 150,
         sphereRadius: 1.7,
         oscillate: false,
@@ -516,6 +574,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(restored.state.params.waterBathThermal, true);
     assert.equal(restored.state.params.waterBathChemical, true);
     assert.equal(restored.state.params.floorTempK, 1120);
+    assert.equal(restored.state.params.ceilingTempK, 240);
     assert.equal(restored.state.params.sphereTempK, 150);
     assert.equal(restored.state.params.oscillate, false);
     assert.ok(Math.abs(restored.state.params.gravityY - (-4.2)) < 0.05);

@@ -415,7 +415,7 @@ export function buildHybridDynamicsBuffers({
     worldPartData[wo + 6] = Number(fp.velocity?.[2]) || 0;
     worldPartData[wo + 7] = -1;
     worldPartData[wo + 8] = tempK;
-    worldPartData[wo + 9] = regime === PARTICLE_REGIME_SPH_LIQUID ? 1.0 : 0.0;
+    worldPartData[wo + 9] = regime === PARTICLE_REGIME_VAPOR ? 2.0 : (regime === PARTICLE_REGIME_SPH_LIQUID ? 1.0 : 0.0);
     worldPartData[wo + 10] = 0.0;
     worldPartData[wo + 11] = regime;
   }
@@ -465,7 +465,7 @@ struct HybridParams {
   sphere_pos_r: vec4<f32>,    // xyz = wrecking sphere world pos, w = sphere radius (<=0 disables)
   sphere_vel_t: vec4<f32>,    // xyz = wrecking sphere velocity, w = sphere temperature K
   env_thermo: vec4<f32>,      // x = floor temp K, y = ambient temp K, z = floor_heat_gain, w = general_rxn_gain
-  bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = reserved
+  bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = ceiling_temp_k
 };
 
 struct MaterialRow {
@@ -1226,7 +1226,8 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mu_wall = mat_i.surf.w;
 
     // Floor thermal conduction when particle rests within 1.8*r of floor y = bmin.y,
-    // plus convective / radiative heat exchange with heated/cryogenic laboratory plate!
+    // plus convective / radiative heat exchange with heated/cryogenic laboratory plate,
+    // AND cold condenser ceiling plate at y = bmax.y so rising steam condenses and rains back down!
     if (thermo_active_i) {
       let floor_gap = max(0.0, pi.y - (bmin.y + ri));
       let T_floor = params.env_thermo.x;
@@ -1239,6 +1240,20 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (floor_gap < 3.5) {
         let rad_view = 1.0 / (1.0 + floor_gap * floor_gap * 0.65);
         heat_power_w = heat_power_w + 22.0 * (PI_F * ri * ri) * (T_floor - Ti) * rad_view * select(1.0, 2.2, is_bath_i);
+      }
+
+      // Cold condenser ceiling plate at y = bmax.y (Nusselt film condensation for rising vapor reg == 3u!)
+      let T_ceil = params.bath_flags.w;
+      let ceil_gap = max(0.0, (bmax.y - ri) - pi.y);
+      if (ceil_gap < ri * 3.0) {
+        let c_prox = clamp(1.0 - ceil_gap / max(0.05, ri * 3.0), 0.0, 1.0);
+        let k_cl = max(24.0, k_cond_i);
+        let cl_conv = select(1.0, max(5.5, bath_nu) * 2.4, reg_i == 3u);
+        heat_power_w = heat_power_w + k_cl * (PI_F * ri * ri) * (T_ceil - Ti) / max(0.05, ri) * c_prox * params.env_thermo.z * cl_conv;
+      }
+      if (ceil_gap < 4.0) {
+        let ceil_view = 1.0 / (1.0 + ceil_gap * ceil_gap * 0.45);
+        heat_power_w = heat_power_w + 42.0 * (PI_F * ri * ri) * (T_ceil - Ti) * ceil_view * select(1.0, 3.6, reg_i == 3u);
       }
     }
 
@@ -1570,6 +1585,12 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
       reg = 2u; // Solid granular reaction product (slag/salt) detaches cleanly!
     }
+  } else if (reg == 3u) {
+    // Rising vapor condenses on the cold condenser ceiling back into falling liquid SPH rain droplets!
+    if (melt <= 1.65) {
+      reg = 1u;
+      wp.vel_b = vec4<f32>(wp.vel_b.x * 0.5, min(wp.vel_b.y, -0.5), wp.vel_b.z * 0.5, -1.0);
+    }
   } else if (melt >= 1.98) {
     reg = 3u; // Boiling vapor plume after absorbing full Trouton vaporization enthalpy!
     wp.vel_b.w = -1.0;
@@ -1578,9 +1599,6 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
     wp.vel_b.w = -1.0;
   } else if (reg == 1u && melt <= 0.05) {
     reg = 2u; // Re-solidified frozen grain
-    wp.vel_b.w = -1.0;
-  } else if (reg == 3u && melt < 1.90) {
-    reg = 1u; // Condensed back to liquid SPH
     wp.vel_b.w = -1.0;
   } else if (reg == 0u && dmg >= 1.0) {
     reg = 2u; // Brittle shattered solid fragment!
@@ -1813,6 +1831,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   dragLinear = 0.08,
   maxSpeed = 36.0,
   floorTempK = 293.15,
+  ceilingTempK = 180.0,
   ambientTempK = 293.15,
   floorHeatGain = 2.6,
   spherePos = [0, 2.2, 0],
@@ -1884,6 +1903,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     dragLinear,
     maxSpeed,
     floorTempK,
+    ceilingTempK,
     ambientTempK,
     floorHeatGain,
     spherePos: [...spherePos],
@@ -1977,7 +1997,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v5',
+    cacheKey: 'ulg-hybrid-coupled-forces.v6',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2021,7 +2041,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'read-only-storage')
   ];
   const updatePartsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-update-parts.v3',
+    cacheKey: 'ulg-hybrid-update-parts.v4',
     label: `${label}-update-parts`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'update_particles_and_phase',
@@ -2249,7 +2269,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       state.spherePos[0], state.spherePos[1], state.spherePos[2], state.sphereRadius,
       state.sphereVel[0], state.sphereVel[1], state.sphereVel[2], state.sphereTempK,
       state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0,
-      state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, 0.0
+      state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, state.ceilingTempK
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -2273,6 +2293,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     if (Number.isFinite(Number(patch.bathConvectionNu))) state.bathConvectionNu = Math.max(1.0, Number(patch.bathConvectionNu));
     if (Number.isFinite(Number(patch.dragLinear))) state.dragLinear = Number(patch.dragLinear);
     if (Number.isFinite(Number(patch.floorTempK))) state.floorTempK = Number(patch.floorTempK);
+    if (Number.isFinite(Number(patch.ceilingTempK))) state.ceilingTempK = Number(patch.ceilingTempK);
     if (Number.isFinite(Number(patch.ambientTempK))) state.ambientTempK = Number(patch.ambientTempK);
     if (Number.isFinite(Number(patch.floorHeatGain))) state.floorHeatGain = Number(patch.floorHeatGain);
     if (Number.isFinite(Number(patch.sphereRadius))) state.sphereRadius = Number(patch.sphereRadius);

@@ -22,6 +22,8 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'view',
   'bath',
   'bathDepth',
+  'bathThermo',
+  'bathChem',
   'floorT',
   'sphereT',
   'sphereR',
@@ -78,6 +80,8 @@ export function buildPresetBaselineParams(preset, { maxBodyCount = 3200, isMobil
     renderMode: 0,
     waterBath: Boolean(preset.initialFluidPool),
     waterBathLayers: isMobile ? 5 : (preset.poolLayers || 8),
+    waterBathThermal: Boolean(preset.waterBathThermal),
+    waterBathChemical: Boolean(preset.waterBathChemical),
     floorTempK: preset.floorTempK,
     sphereTempK: preset.sphereTempK,
     sphereRadius: preset.sphereRadius,
@@ -125,6 +129,9 @@ export function parseDynamicsUrlParams(
   if (sp.has('view')) out.renderMode = clampInt(sp.get('view'), 0, 3, out.renderMode);
   if (sp.has('bath')) out.waterBath = parseBool(sp.get('bath'), out.waterBath);
   if (sp.has('bathDepth')) out.waterBathLayers = clampInt(sp.get('bathDepth'), 3, 12, out.waterBathLayers);
+  if (sp.has('bathThermo')) out.waterBathThermal = parseBool(sp.get('bathThermo'), out.waterBathThermal);
+  if (sp.has('bathChem')) out.waterBathChemical = parseBool(sp.get('bathChem'), out.waterBathChemical);
+  if (!sp.has('bath') && (out.waterBathThermal || out.waterBathChemical)) out.waterBath = true;
   if (sp.has('floorT')) out.floorTempK = clampNum(sp.get('floorT'), 100, 2200, out.floorTempK);
   if (sp.has('sphereT')) out.sphereTempK = clampNum(sp.get('sphereT'), 80, 2400, out.sphereTempK);
   if (sp.has('sphereR')) out.sphereRadius = clampNum(sp.get('sphereR'), 0, 4.5, out.sphereRadius);
@@ -176,6 +183,12 @@ export function serializeDynamicsUrlParams(params, baseline, existingSearch = ''
   }
   if (params.waterBath && Math.trunc(params.waterBathLayers) !== Math.trunc(baseline.waterBathLayers)) {
     sp.set('bathDepth', String(Math.trunc(params.waterBathLayers)));
+  }
+  if (Boolean(params.waterBathThermal) !== Boolean(baseline.waterBathThermal)) {
+    sp.set('bathThermo', params.waterBathThermal ? '1' : '0');
+  }
+  if (Boolean(params.waterBathChemical) !== Boolean(baseline.waterBathChemical)) {
+    sp.set('bathChem', params.waterBathChemical ? '1' : '0');
   }
   if (!approxEq(params.floorTempK, baseline.floorTempK, 0.5)) {
     sp.set('floorT', fmtCompact(params.floorTempK, 0));

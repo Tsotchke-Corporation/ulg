@@ -43,8 +43,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     id: 'toychest-mix',
     name: 'Toychest Mix (Multi-Material)',
     tag: 'PBR + RIGID',
-    summary: 'Boxes, Cylinders, Spheres & 3D Tetris pieces made of real Gate 1-2 Iron, Gold, Copper, Aluminum, Ice, Silica Glass, Tin & Salt tumbled by an interactive actuator sphere.',
-    materials: ['Fe', 'Au', 'Cu', 'Al', 'H2O', 'SiO2', 'Sn', 'NaCl'],
+    summary: 'Boxes, Cylinders, Spheres & 3D Tetris pieces made of real Gate 1-2 buoyant floaters (Lithium 534, Potassium 862, Ice 917, Sodium 968 kg/m³) & dense sinkers (Calcium, Al, Glass, Salt, Tin, Iron, Copper, Gold) tumbled by an interactive actuator sphere.',
+    materials: ['Li', 'H2O', 'K', 'Na', 'Ca', 'Fe', 'Au', 'Cu', 'Al', 'SiO2', 'Sn', 'NaCl'],
     shape: 'Mix',
     objectCount: 96,
     resolution: 2,
@@ -60,7 +60,9 @@ export const DYNAMICS_PRESETS = Object.freeze([
     thermalGain: 14.0,
     fractureGain: 0.22,
     reactionGain: 0.0,
-    initialFluidPool: false
+    initialFluidPool: false,
+    waterBathThermal: false,
+    waterBathChemical: false
   },
   {
     id: 'alkali-water-rxn',
@@ -84,6 +86,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     fractureGain: 0.35,
     reactionGain: 1.5,
     initialFluidPool: true,
+    waterBathThermal: true,
+    waterBathChemical: true,
     poolMaterial: 'H2O',
     poolTempK: 296
   },
@@ -114,8 +118,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     id: 'mega-toychest-1k',
     name: 'Mega Swarm (1,200 Bodies)',
     tag: '10× SCALE',
-    summary: 'High-density 10× GPU scaling showcase: 1,200 multi-material Gate 1–2 rigid shapes (crank slider up to 3,200!) densely packed inside the fixed laboratory container with exact Blelloch-scan CSR & instanced PBR.',
-    materials: ['Fe', 'Au', 'Cu', 'Al', 'H2O', 'SiO2', 'Sn', 'NaCl'],
+    summary: 'High-density 10× GPU scaling showcase: 1,200 multi-material Gate 1–2 rigid shapes (incl. buoyant Li, K, Ice, Na & reactive Ca — crank slider up to 3,200!) densely packed inside the fixed laboratory container with exact Blelloch-scan CSR & instanced PBR.',
+    materials: ['Li', 'H2O', 'K', 'Na', 'Ca', 'Fe', 'Au', 'Cu', 'Al', 'SiO2', 'Sn', 'NaCl'],
     shape: 'Mix',
     objectCount: 1200,
     resolution: 1,
@@ -131,7 +135,9 @@ export const DYNAMICS_PRESETS = Object.freeze([
     thermalGain: 10.0,
     fractureGain: 0.2,
     reactionGain: 0.0,
-    initialFluidPool: false
+    initialFluidPool: false,
+    waterBathThermal: false,
+    waterBathChemical: false
   },
   {
     id: 'thermal-forge',
@@ -181,8 +187,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     id: 'buoyancy-tank',
     name: 'Localized SPH Buoyancy Tank',
     tag: 'ARCHIMEDES',
-    summary: 'Real localized H₂O SPH liquid pool (1,000 kg/m³) with two-way Akinci buoyancy: Ice (917) & Sodium (968) float on the refracting water while Al (2,700), Fe (7,874) & Au (19,300) sink!',
-    materials: ['H2O', 'Na', 'Al', 'Cu', 'Fe', 'Au'],
+    summary: 'Real localized H₂O SPH liquid pool (1,000 kg/m³) with exact Akinci buoyancy & displacement: Lithium (534), Potassium (862), Ice (917) & Sodium (968) bob and float while Calcium (1,550), Al (2,700), Fe (7,874) & Au (19,300) plunge and displace water!',
+    materials: ['Li', 'H2O', 'K', 'Na', 'Ca', 'Al', 'Cu', 'Fe', 'Au'],
     shape: 'Box',
     objectCount: 36,
     resolution: 2,
@@ -198,6 +204,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     thermalGain: 6.0,
     fractureGain: 0.5,
     initialFluidPool: true,
+    waterBathThermal: false,
+    waterBathChemical: false,
     poolMaterial: 'H2O',
     poolTempK: 295
   },
@@ -222,6 +230,8 @@ export const DYNAMICS_PRESETS = Object.freeze([
     thermalGain: 32.0,
     fractureGain: 0.6,
     initialFluidPool: true,
+    waterBathThermal: true,
+    waterBathChemical: false,
     poolMaterial: 'H2O',
     poolTempK: 305,
     secondPoolMaterial: 'Sn',
@@ -346,6 +356,8 @@ export async function mountUlgDynamicsDemo() {
     reactionGain: hydrated.reactionGain,
     waterBath: hydrated.waterBath,
     waterBathLayers: hydrated.waterBathLayers,
+    waterBathThermal: hydrated.waterBathThermal,
+    waterBathChemical: hydrated.waterBathChemical,
     boxHalfX: activePreset.boxHalfX,
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
@@ -537,7 +549,7 @@ export async function mountUlgDynamicsDemo() {
       const estCols = ((2 * hx) / (basePoolR * 1.98)) * ((2 * hz) / (basePoolR * 1.98)) * poolLayers;
       const scaleSpacing = estCols > poolCap * 1.15 ? Math.cbrt(estCols / (poolCap * 1.05)) : 1.0;
       const poolR = Math.min(0.32, basePoolR * scaleSpacing);
-      const spacing = poolR * 1.96;
+      const spacing = poolR * 2.02;
 
       const poolMat1 = preset.initialFluidPool && preset.poolMaterial ? preset.poolMaterial : 'H2O';
       const poolT1 = preset.initialFluidPool && preset.poolTempK != null ? preset.poolTempK : 295;
@@ -549,7 +561,7 @@ export async function mountUlgDynamicsDemo() {
           const dx = wx - sphereInitPos[0];
           const dy = wy - sphereInitPos[1];
           const dz = wz - sphereInitPos[2];
-          const sr = params.sphereRadius + poolR * 1.05;
+          const sr = params.sphereRadius + poolR * 1.28;
           if (dx * dx + dy * dy + dz * dz < sr * sr) return true;
         }
         const bx = Math.floor(wx / cavityCell);
@@ -565,7 +577,7 @@ export async function mountUlgDynamicsDemo() {
                 const dx = wx - b.x;
                 const dy = wy - b.y;
                 const dz = wz - b.z;
-                const rr = b.r + poolR * 0.82;
+                const rr = b.r + poolR * 1.15;
                 if (dx * dx + dy * dy + dz * dz < rr * rr) return true;
               }
             }
@@ -592,7 +604,8 @@ export async function mountUlgDynamicsDemo() {
               radius: poolR,
               materialKey: useSecond ? poolMat2 : poolMat1,
               temperatureK: useSecond ? poolT2 : poolT1,
-              regime: PARTICLE_REGIME_SPH_LIQUID
+              regime: PARTICLE_REGIME_SPH_LIQUID,
+              isBath: !useSecond
             });
           }
         }
@@ -626,13 +639,23 @@ export async function mountUlgDynamicsDemo() {
       el.innerHTML = '<div>No exothermic pairs in current material set.</div>';
       return;
     }
-    const enabled = params.reactionGain > 0;
-    el.innerHTML = list.slice(0, 8).map((rx) => `
+    const hintHtml = (params.waterBath && params.waterBathChemical && !relevant.some((rx) => rx.leftKey.toLowerCase() === 'h2o' || rx.rightKey.toLowerCase() === 'h2o'))
+      ? '<div style="padding:4px 6px;border:1px dashed var(--accent);border-radius:4px;color:var(--text);">Water Chemistry ON — current solids are water-inert. Pick <b>Na</b>, <b>Cs</b>, <b>K</b> (Z=19), <b>Li</b> (Z=3) or <b>Ca</b> (Z=20) to react!</div>'
+      : '';
+    el.innerHTML = hintHtml + list.slice(0, 8).map((rx) => {
+      const involvesWater = rx.leftKey.toLowerCase() === 'h2o' || rx.rightKey.toLowerCase() === 'h2o';
+      const bathDriven = involvesWater && params.waterBath;
+      const enabled = bathDriven ? Boolean(params.waterBathChemical) : (params.reactionGain > 0);
+      const statusLabel = bathDriven
+        ? (params.waterBathChemical ? 'ACTIVE (WATER BATH)' : 'OFF (Water Chem OFF)')
+        : (params.reactionGain > 0 ? 'ACTIVE' : 'OFF (gain=0)');
+      return `
       <div style="padding:4px 6px;border:1px solid var(--border);border-radius:4px;opacity:${enabled ? '1' : '0.62'};">
         <div style="color:var(--text);font-weight:700;">${rx.equation}</div>
-        <div>T_ign ≥ ${rx.activationTempK} K · ΔH = ${rx.enthalpyKJPerEq} kJ · ${enabled ? 'ACTIVE' : 'OFF (gain=0)'}</div>
+        <div>T_ign ≥ ${rx.activationTempK} K · ΔH = ${rx.enthalpyKJPerEq} kJ · ${statusLabel}</div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 
   function rebuildWorld() {
@@ -662,7 +685,9 @@ export async function mountUlgDynamicsDemo() {
       sphereTempK: params.sphereTempK,
       thermalGain: params.thermalGain,
       fractureGain: params.fractureGain,
-      reactionGain: params.reactionGain
+      reactionGain: params.reactionGain,
+      waterBathThermal: params.waterBathThermal,
+      waterBathChemical: params.waterBathChemical
     });
     if (Math.abs(activeArena.halfX - prevHalfX) > 2.0) {
       frameCameraForArena();
@@ -685,7 +710,9 @@ export async function mountUlgDynamicsDemo() {
       sphereTempK: params.sphereTempK,
       thermalGain: params.thermalGain,
       fractureGain: params.fractureGain,
-      reactionGain: params.reactionGain
+      reactionGain: params.reactionGain,
+      waterBathThermal: params.waterBathThermal,
+      waterBathChemical: params.waterBathChemical
     });
     updateReactionsInspector();
   }
@@ -817,6 +844,12 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-water-depth', params.waterBathLayers, 'val-water-depth', (v) => `${Math.round(v)} layers`);
     const wbCb = document.getElementById('ctrl-water-bath');
     if (wbCb) wbCb.checked = params.waterBath;
+    const wbThCb = document.getElementById('ctrl-water-thermo');
+    if (wbThCb) wbThCb.checked = params.waterBathThermal;
+    const wbChCb = document.getElementById('ctrl-water-chem');
+    if (wbChCb) wbChCb.checked = params.waterBathChemical;
+    const wbSub = document.getElementById('water-bath-subopts');
+    if (wbSub) wbSub.style.opacity = params.waterBath ? '1' : '0.62';
     const oscCb = document.getElementById('ctrl-oscillate');
     if (oscCb) oscCb.checked = params.oscillate;
     const pauseBtn = document.getElementById('btn-pause');
@@ -856,6 +889,8 @@ export async function mountUlgDynamicsDemo() {
     params.reactionGain = base.reactionGain;
     params.waterBath = base.waterBath;
     params.waterBathLayers = base.waterBathLayers;
+    params.waterBathThermal = base.waterBathThermal;
+    params.waterBathChemical = base.waterBathChemical;
     params.selectedMaterial = base.selectedMaterial;
     params.seed = base.seed;
     renderPresetButtons();
@@ -897,6 +932,22 @@ export async function mountUlgDynamicsDemo() {
       if (!params.waterBath) params.waterBath = true;
       syncSlidersFromParams();
       rebuildWorld();
+    });
+    on('ctrl-water-thermo', 'change', (e) => {
+      params.waterBathThermal = Boolean(e.target.checked);
+      const needsBathSpawn = params.waterBathThermal && !params.waterBath;
+      if (needsBathSpawn) params.waterBath = true;
+      syncSlidersFromParams();
+      if (needsBathSpawn) rebuildWorld();
+      else syncRuntimeKnobs();
+    });
+    on('ctrl-water-chem', 'change', (e) => {
+      params.waterBathChemical = Boolean(e.target.checked);
+      const needsBathSpawn = params.waterBathChemical && !params.waterBath;
+      if (needsBathSpawn) params.waterBath = true;
+      syncSlidersFromParams();
+      if (needsBathSpawn) rebuildWorld();
+      else syncRuntimeKnobs();
     });
     on('ctrl-floor-temp', 'input', (e) => { params.floorTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-sphere-temp', 'input', (e) => { params.sphereTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });

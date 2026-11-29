@@ -210,6 +210,8 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
     renderMode: 2,
     waterBath: true,
     waterBathLayers: 10,
+    waterBathThermal: true,
+    waterBathChemical: true,
     floorTempK: 1200,
     sphereTempK: 140,
     sphereRadius: 3.1,
@@ -228,9 +230,29 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(sp.get('count'), '640');
   assert.equal(sp.get('bath'), '1');
   assert.equal(sp.get('bathDepth'), '10');
+  assert.equal(sp.get('bathThermo'), '1');
+  assert.equal(sp.get('bathChem'), '1');
 
   const restored = parseDynamicsUrlParams(qs, base, { maxBodyCount: 3200 });
   assert.deepEqual(restored, custom);
+
+  // Shorthand ?bathChem=1 auto-enables waterBath when bath isn't explicitly set to 0
+  const autoBath = parseDynamicsUrlParams('?bathChem=1', base, { maxBodyCount: 3200 });
+  assert.equal(autoBath.waterBath, true);
+  assert.equal(autoBath.waterBathChemical, true);
+  const explicitNoBath = parseDynamicsUrlParams('?bath=0&bathChem=1', base, { maxBodyCount: 3200 });
+  assert.equal(explicitNoBath.waterBath, false);
+
+  // Bath fluid particles tag pmeta.x = -2 cleanly (zero material-name checks in WGSL!)
+  const bathBuilt = buildHybridDynamicsBuffers({
+    rigidBodySpecs: [],
+    freeFluidParticles: [
+      { position: [0, 1, 0], radius: 0.15, materialKey: 'H2O', isBath: true },
+      { position: [1, 1, 0], radius: 0.15, materialKey: 'Sn', isBath: false }
+    ]
+  });
+  assert.equal(bathBuilt.localPartData[4], -2);
+  assert.equal(bathBuilt.localPartData[8 + 4], -1);
 
   // Out-of-range/malformed URL values clamp safely
   const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=invalid&floorT=99999&grav=-999&shape=Evil', base, { maxBodyCount: 3200 });

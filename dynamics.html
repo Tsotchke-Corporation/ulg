@@ -262,6 +262,10 @@
             <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">8 layers</b></div>
             <input id="ctrl-water-depth" type="range" min="3" max="12" step="1" value="8" />
           </div>
+          <div id="water-bath-subopts" style="display:flex;flex-direction:column;gap:4px;padding-left:10px;border-left:2px solid var(--border);margin-top:2px;">
+            <label class="chk-row" title="Couple water bath thermodynamics: convective quenching, boiling into rising steam (>373 K), and freezing into solid ice (<273 K)"><span>🔥 Water Thermodynamic Coupling</span><input id="ctrl-water-thermo" type="checkbox" /></label>
+            <label class="chk-row" title="Enable Gate 2 aqueous chemical reactions between the H₂O bath and submerged reactive metals (Na, K, Cs, Li, Ca → MOH + H₂↑)"><span>⚗ Water Chemical Reactivity</span><input id="ctrl-water-chem" type="checkbox" /></label>
+          </div>
         </div>
 
         <div class="card">

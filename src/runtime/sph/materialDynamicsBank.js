@@ -93,11 +93,15 @@ function positiveNum(...vals) {
  */
 export const CURATED_DYNAMICS_MATERIALS = Object.freeze([
   Object.freeze({ key: 'H2O', label: 'Ice / Water (H₂O)', family: 'compound', category: 'volatile' }),
+  Object.freeze({ key: 'Li', label: 'Lithium (Li · Floats)', family: 'element', Z: 3, category: 'light-metal' }),
+  Object.freeze({ key: 'K', label: 'Potassium (K · Floats)', family: 'element', Z: 19, category: 'low-melt-metal' }),
+  Object.freeze({ key: 'Na', label: 'Sodium (Na · Floats)', family: 'element', Z: 11, category: 'low-melt-metal' }),
+  Object.freeze({ key: 'Cs', label: 'Cesium (Cs)', family: 'element', Z: 55, category: 'low-melt-metal' }),
+  Object.freeze({ key: 'Ca', label: 'Calcium (Ca)', family: 'element', Z: 20, category: 'light-metal' }),
+  Object.freeze({ key: 'Mg', label: 'Magnesium (Mg)', family: 'element', Z: 12, category: 'light-metal' }),
   Object.freeze({ key: 'SiO2', label: 'Silica Glass (SiO₂)', family: 'compound', category: 'brittle-ceramic' }),
   Object.freeze({ key: 'NaCl', label: 'Halite Salt (NaCl)', family: 'compound', category: 'ionic-crystal' }),
   Object.freeze({ key: 'Al2O3', label: 'Corundum (Al₂O₃)', family: 'compound', category: 'brittle-ceramic' }),
-  Object.freeze({ key: 'Cs', label: 'Cesium (Cs)', family: 'element', Z: 55, category: 'low-melt-metal' }),
-  Object.freeze({ key: 'Na', label: 'Sodium (Na)', family: 'element', Z: 11, category: 'low-melt-metal' }),
   Object.freeze({ key: 'Sn', label: 'Tin (Sn)', family: 'element', Z: 50, category: 'low-melt-metal' }),
   Object.freeze({ key: 'Pb', label: 'Lead (Pb)', family: 'element', Z: 82, category: 'dense-metal' }),
   Object.freeze({ key: 'Al', label: 'Aluminum (Al)', family: 'element', Z: 13, category: 'light-metal' }),

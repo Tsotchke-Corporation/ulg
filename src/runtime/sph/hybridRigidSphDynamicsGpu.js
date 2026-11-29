@@ -148,7 +148,7 @@ export function buildToychestShapeParticles({
     : resolveDynamicsMaterial(material || 'Fe');
   const N = Math.max(1, Math.min(4, Math.trunc(Number(resolution) || 2)));
   const r = Math.max(0.03, Number(particleRadius) || 0.14);
-  const restVol = Math.pow(2.0 * r, 3) * 0.92;
+  const restVol = Math.pow(2.0 * r, 3) * 0.96;
   const pMass = mat.rhoSolid * restVol;
   const particles = [];
   let renderScale = N * r;
@@ -351,7 +351,7 @@ export function buildHybridDynamicsBuffers({
       const idx = pOff + k;
       const r = canonicalRigid.localPosBufData[idx * 4 + 3];
       const m = canonicalRigid.localMetaBufData[idx * 4 + 1];
-      const restVol = Number(spec.particles?.[k]?.restVol) || (Math.pow(2.0 * r, 3) * 0.92);
+      const restVol = Number(spec.particles?.[k]?.restVol) || (Math.pow(2.0 * r, 3) * 0.96);
       const lo = idx * HYBRID_LOCAL_PART_STRIDE_FLOATS;
       localPartData[lo + 0] = canonicalRigid.localPosBufData[idx * 4 + 0];
       localPartData[lo + 1] = canonicalRigid.localPosBufData[idx * 4 + 1];
@@ -387,7 +387,7 @@ export function buildHybridDynamicsBuffers({
     const mat = matTable.materials[matIdx];
     const r = Math.max(0.03, Number(fp.radius) || 0.14);
     if (r > maxRadius) maxRadius = r;
-    const restVol = Number(fp.restVol) || (Math.pow(2.0 * r, 3) * 0.92);
+    const restVol = Number(fp.restVol) || (Math.pow(2.0 * r, 3) * 0.96);
     const regime = Number.isFinite(Number(fp.regime)) ? Number(fp.regime) : PARTICLE_REGIME_SPH_LIQUID;
     const rho = regime === PARTICLE_REGIME_SPH_LIQUID ? mat.rhoLiquid : mat.rhoSolid;
     const mass = Number(fp.mass) || (rho * restVol);
@@ -400,7 +400,7 @@ export function buildHybridDynamicsBuffers({
     localPartData[lo + 1] = 0;
     localPartData[lo + 2] = 0;
     localPartData[lo + 3] = r;
-    localPartData[lo + 4] = -1; // No parent rigid body
+    localPartData[lo + 4] = fp.isBath ? -2.0 : -1.0; // -2 = bath fluid particle, -1 = free non-bath particle
     localPartData[lo + 5] = mass;
     localPartData[lo + 6] = matIdx;
     localPartData[lo + 7] = restVol;
@@ -464,7 +464,8 @@ struct HybridParams {
   grid_origin_inv: vec4<f32>, // xyz = grid min corner, w = inv_cell_size
   sphere_pos_r: vec4<f32>,    // xyz = wrecking sphere world pos, w = sphere radius (<=0 disables)
   sphere_vel_t: vec4<f32>,    // xyz = wrecking sphere velocity, w = sphere temperature K
-  env_thermo: vec4<f32>,      // x = floor temp K, y = ambient temp K, z = floor_heat_gain, w = active_flags
+  env_thermo: vec4<f32>,      // x = floor temp K, y = ambient temp K, z = floor_heat_gain, w = general_rxn_gain
+  bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = reserved
 };
 
 struct MaterialRow {
@@ -853,13 +854,23 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
           let w = poly6_c * diff * diff * diff;
           let lp_j = local_parts[j];
           let reg_j = u32(round(world_parts[j].thermo.w));
-          // Akinci (2012) rigid-boundary virtual mass contribution psi_j = rho0_i * V_j
-          // so solid walls/bodies exert true hydrostatic Archimedes buoyancy without density drop!
-          let m_eff = select(rho0 * lp_j.pmeta.w, lp_j.pmeta.y, reg_j == 1u || reg_j == 3u);
+          // Akinci (2012) rigid-boundary virtual mass contribution psi_j = rho0_i * V_j * 1.05
+          // (smooth boundary completeness so solids exert crisp volume displacement & exact buoyancy without spray!)
+          let m_eff = select(rho0 * lp_j.pmeta.w * 1.05, lp_j.pmeta.y, reg_j == 1u || reg_j == 3u);
           rho = rho + m_eff * w;
           n_cnt = n_cnt + 1.0;
         }
       }
+    }
+  }
+
+  // Analytical boundary volume displacement from the moving Actuator / Wrecking Sphere -> smooth bow wave & wake!
+  let sp_r = params.sphere_pos_r.w;
+  if (sp_r > 0.0) {
+    let d_surf = length(pi - params.sphere_pos_r.xyz) - sp_r;
+    if (d_surf < h) {
+      let q_s = clamp(1.0 - max(0.0, d_surf) / max(1e-4, h), 0.0, 1.0);
+      rho = rho + rho0 * 0.52 * q_s * q_s * q_s;
     }
   }
 
@@ -947,6 +958,10 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cc = cell_coords_for_pos(pi, params);
   let omega_n = params.contact_omega;
   let k_cond_i = mat_i.thermo.w;
+  let is_bath_i = (lp_i.pmeta.x < -1.5);
+  let bath_thermo_on = (params.bath_flags.x > 0.5);
+  let bath_nu = max(1.0, params.bath_flags.z);
+  let thermo_active_i = (!is_bath_i) || bath_thermo_on;
 
   for (var dz = -1; dz <= 1; dz = dz + 1) {
     let nz = cc.z + dz;
@@ -982,13 +997,17 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           let lp_j = local_parts[j];
           let mat_j = materials[min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u)];
           let Tj = wp_j.thermo.x;
+          let is_bath_j = (lp_j.pmeta.x < -1.5);
+          let thermo_pair_ok = thermo_active_i && ((!is_bath_j) || bath_thermo_on);
 
-          // 1. Fourier heat conduction across contacting / close neighbors (including intra-body!)
-          if (dist < r_sum * 1.38) {
+          // 1. Fourier + convective Nusselt heat conduction across contacting / close neighbors
+          if (thermo_pair_ok && dist < r_sum * 1.38) {
             let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
             let area_eff = PI_F * ri * ri;
             let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
-            heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w;
+            let v_rel_th = length(vi - wp_j.vel_b.xyz);
+            let conv_mult = select(1.0, bath_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
+            heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
           }
 
           if (same_rigid_body) { continue; }
@@ -1010,7 +1029,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // Physical dynamic viscosity Laplacian + Andrade sub-melting thickening when cooling near T_m!
             let cool_factor = clamp((mat_i.thermo.x - Ti) / 35.0, 0.0, 1.0);
-            let mu_eff = (0.5 * (mat_i.phase.y + mat_j.phase.y) * 18.0 + 0.045 + 0.85 * cool_factor) * params.box_min.w;
+            let mu_eff = (0.5 * (mat_i.phase.y + mat_j.phase.y) * 20.0 + 0.09 + 0.90 * cool_factor) * params.box_min.w;
             let lap_w = visc_lap_c * q;
             let f_visc = mi * mj * (mu_eff / (rho_i * rho_j)) * (wp_j.vel_b.xyz - vi) * lap_w;
 
@@ -1022,7 +1041,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               pow(max(0.0, 1.0 - u), 3.0) * pow(u, 3.0),
               u > 0.5
             );
-            let f_coh = -gamma_pair * mi * 14.0 * clamp(coh_k, -0.02, 0.04) * n;
+            let f_coh = -gamma_pair * mi * 22.0 * clamp(coh_k, -0.012, 0.045) * n;
 
             // Mild core separation preventing complete overlap under heavy compression
             var f_core = vec3<f32>(0.0);
@@ -1034,43 +1053,50 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
           }
 
-          // 3. TWO-WAY FLUID <-> SOLID COUPLING (Exact Akinci 2012 Eq. 6 Archimedes Buoyancy + Drag!)
+          // 3. TWO-WAY FLUID <-> SOLID COUPLING (Exact Akinci 2012 Eq. 6 Symmetric 2*P/rho^2 Buoyancy + Critically-Damped Displacement!)
           if (is_fluid_i && !is_fluid_j) {
-            // Fluid particle i pushed by rigid/granular solid particle j
+            // Fluid particle i displaced cleanly out of solid j's volume (critically damped -> zero elastic spray!)
             let q = h - dist;
-            let psi_j = mat_i.mech.y * Vj; // virtual fluid mass of solid volume Vj -> exact Archimedes buoyancy!
+            let psi_j = mat_i.mech.y * Vj;
             let grad_w_mag = spiky_grad_c * q * q;
-            let f_p = -mi * psi_j * (p_i / (rho_i * rho_i)) * grad_w_mag * n;
+            let f_p = -mi * psi_j * (2.0 * p_i / (rho_i * rho_i)) * grad_w_mag * n;
             var f_rep = vec3<f32>(0.0);
-            if (dist < r_sum) {
-              let ov = r_sum - dist;
+            let r_excl = r_sum * 1.06;
+            if (dist < r_excl) {
+              let ov = min(r_excl - dist, 0.65 * r_sum);
+              let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
+              let k_sf = m_eff_sf * omega_n * omega_n * 0.95;
+              let c_sf = 2.0 * sqrt(max(1e-6, k_sf * m_eff_sf));
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
-              let f_n = mi * omega_n * omega_n * 0.65 * ov + select(0.0, -mi * omega_n * 0.75 * vn, vn < 0.0);
-              let f_d = -(v_rel - vn * n) * (mi * 4.0);
-              f_rep = max(0.0, f_n) * n + f_d;
+              let f_n = max(0.0, k_sf * ov - c_sf * vn);
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * 4.8);
+              f_rep = f_n * n + f_d;
             }
             f_sum = f_sum + f_p + f_rep;
             continue;
           }
           if (!is_fluid_i && is_fluid_j) {
-            // Solid particle i receives EXACT EQUAL-AND-OPPOSITE reaction force + buoyancy + torque from fluid particle j!
+            // Solid particle i receives EXACT EQUAL-AND-OPPOSITE reaction force + Archimedes buoyancy + hydrodynamic torque!
             let sph_j = sph_state[j];
             let rho_j = max(100.0, select(mat_j.mech.y, sph_j.x, sph_j.x > 10.0));
             let p_j = sph_j.y;
             let q = h - dist;
             let psi_i = mat_j.mech.y * Vi;
             let grad_w_mag = spiky_grad_c * q * q;
-            // Exact Akinci (2012) Eq. (6): n points j->i, grad_w_mag < 0 => pushes solid along +n = +rho_f V_i g!
-            let f_p = -mj * psi_i * (p_j / (rho_j * rho_j)) * grad_w_mag * n;
+            let f_p = -mj * psi_i * (2.0 * p_j / (rho_j * rho_j)) * grad_w_mag * n;
             var f_rep = vec3<f32>(0.0);
-            if (dist < r_sum) {
-              let ov = r_sum - dist;
+            let r_excl = r_sum * 1.06;
+            if (dist < r_excl) {
+              let ov = min(r_excl - dist, 0.65 * r_sum);
+              let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
+              let k_sf = m_eff_sf * omega_n * omega_n * 0.95;
+              let c_sf = 2.0 * sqrt(max(1e-6, k_sf * m_eff_sf));
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
-              let f_n = mj * omega_n * omega_n * 0.65 * ov + select(0.0, -mj * omega_n * 0.75 * vn, vn < 0.0);
-              let f_d = -(v_rel - vn * n) * (mj * 4.0);
-              f_rep = max(0.0, f_n) * n + f_d;
+              let f_n = max(0.0, k_sf * ov - c_sf * vn);
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * 4.8);
+              f_rep = f_n * n + f_d;
             }
             let f_fluid = f_p + f_rep;
             f_sum = f_sum + f_fluid;
@@ -1145,21 +1171,41 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (d_s > 1e-5 && d_s < touch_r + ri * 0.85) {
       let n_s = dp_s / d_s;
       let T_sphere = params.sphere_vel_t.w;
-      // Direct thermal conduction + close-range radiative heating from the sphere
-      let prox = clamp(1.0 - max(0.0, d_s - touch_r) / max(0.05, ri * 0.85), 0.0, 1.0);
-      let k_sp = max(25.0, k_cond_i);
-      heat_power_w = heat_power_w + k_sp * (PI_F * ri * ri) * (T_sphere - Ti) / max(0.06, ri) * prox * 2.4;
+      // Direct thermal conduction + convective boundary-layer heating from the sphere
+      if (thermo_active_i) {
+        let prox = clamp(1.0 - max(0.0, d_s - touch_r) / max(0.05, ri * 0.85), 0.0, 1.0);
+        let k_sp = max(25.0, k_cond_i);
+        let sp_conv = select(1.0, bath_nu * 0.65, is_bath_i);
+        heat_power_w = heat_power_w + k_sp * (PI_F * ri * ri) * (T_sphere - Ti) / max(0.06, ri) * prox * 2.4 * sp_conv;
+      }
 
-      if (d_s < touch_r) {
-        let ov = min(touch_r - d_s, 0.75 * ri);
+      let touch_eff = select(touch_r, sp_r + ri * 1.06, reg_i == 1u);
+      if (d_s < touch_eff) {
+        let ov = min(touch_eff - d_s, 0.72 * ri);
         let v_rel = (vi + cross(omega_i, -ri * n_s)) - params.sphere_vel_t.xyz;
         let vn = dot(v_rel, n_s);
-        let k_w = mi * omega_n * omega_n * clamp(mat_i.mech.z, 0.5, 2.2) * 1.25;
-        let c_w = 2.0 * zeta_from_restitution(mat_i.surf.z) * sqrt(max(1e-6, k_w * mi));
-        let f_n = max(0.0, k_w * ov + select(0.0, -c_w * vn, vn < 0.0));
+        let k_w = select(
+          mi * omega_n * omega_n * clamp(mat_i.mech.z, 0.5, 2.2) * 1.25,
+          mi * omega_n * omega_n * 1.15,
+          reg_i == 1u
+        );
+        let c_w = select(
+          2.0 * zeta_from_restitution(mat_i.surf.z) * sqrt(max(1e-6, k_w * mi)),
+          2.0 * sqrt(max(1e-6, k_w * mi)),
+          reg_i == 1u
+        );
+        let f_n = select(
+          max(0.0, k_w * ov + select(0.0, -c_w * vn, vn < 0.0)),
+          max(0.0, k_w * ov - c_w * vn),
+          reg_i == 1u
+        );
         let vt = v_rel - vn * n_s;
         let vtm = length(vt);
-        let f_t = select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mat_i.surf.w * f_n, c_w * 1.4 * vtm), vtm > 1e-5);
+        let f_t = select(
+          select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mat_i.surf.w * f_n, c_w * 1.4 * vtm), vtm > 1e-5),
+          -vt * (mi * 4.2),
+          reg_i == 1u
+        );
         let f_sp = f_n * n_s + f_t;
         f_sum = f_sum + f_sp;
         if (is_rigid_i) {
@@ -1180,17 +1226,20 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mu_wall = mat_i.surf.w;
 
     // Floor thermal conduction when particle rests within 1.8*r of floor y = bmin.y,
-    // plus radiative heat exchange with heated/cryogenic laboratory plate!
-    let floor_gap = max(0.0, pi.y - (bmin.y + ri));
-    let T_floor = params.env_thermo.x;
-    if (floor_gap < ri * 1.8) {
-      let f_prox = clamp(1.0 - floor_gap / max(0.04, ri * 1.8), 0.0, 1.0);
-      let k_fl = max(18.0, k_cond_i);
-      heat_power_w = heat_power_w + k_fl * (PI_F * ri * ri) * (T_floor - Ti) / max(0.05, ri) * f_prox * params.env_thermo.z;
-    }
-    if (floor_gap < 3.5) {
-      let rad_view = 1.0 / (1.0 + floor_gap * floor_gap * 0.65);
-      heat_power_w = heat_power_w + 22.0 * (PI_F * ri * ri) * (T_floor - Ti) * rad_view;
+    // plus convective / radiative heat exchange with heated/cryogenic laboratory plate!
+    if (thermo_active_i) {
+      let floor_gap = max(0.0, pi.y - (bmin.y + ri));
+      let T_floor = params.env_thermo.x;
+      let fl_conv = select(1.0, bath_nu * 0.55, is_bath_i);
+      if (floor_gap < ri * 1.8) {
+        let f_prox = clamp(1.0 - floor_gap / max(0.04, ri * 1.8), 0.0, 1.0);
+        let k_fl = max(18.0, k_cond_i);
+        heat_power_w = heat_power_w + k_fl * (PI_F * ri * ri) * (T_floor - Ti) / max(0.05, ri) * f_prox * params.env_thermo.z * fl_conv;
+      }
+      if (floor_gap < 3.5) {
+        let rad_view = 1.0 / (1.0 + floor_gap * floor_gap * 0.65);
+        heat_power_w = heat_power_w + 22.0 * (PI_F * ri * ri) * (T_floor - Ti) * rad_view * select(1.0, 2.2, is_bath_i);
+      }
     }
 
     for (var ax = 0u; ax < 3u; ax = ax + 1u) {
@@ -1231,13 +1280,15 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Gentle ambient convective relaxation toward env_thermo.y (ambient room air)
-  let T_amb = params.env_thermo.y;
-  heat_power_w = heat_power_w + 1.8 * (PI_F * ri * ri) * (T_amb - Ti);
+  if (thermo_active_i) {
+    let T_amb = params.env_thermo.y;
+    heat_power_w = heat_power_w + 1.8 * (PI_F * ri * ri) * (T_amb - Ti);
+  }
 
   // Convert heat power (W) -> temperature / enthalpy step dT = (P * dt / (m * C_p)) * thermal_gain * tabletop_fourier_scale
   // (Tabletop 10 cm/unit laboratory specimen scale: Fourier diffusivity k/(rho*C_p*L^2) scales as 1/L^2!)
   let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
-  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * 24.0, -65.0, 65.0);
+  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * 26.2, -65.0, 65.0);
 
   part_wrench[i].force_dt = vec4<f32>(f_sum, dT);
   part_wrench[i].torque_str = vec4<f32>(t_sum, peak_stress);
@@ -1272,11 +1323,13 @@ fn rxn_hash01(a: u32, b: u32, s: u32) -> f32 {
 fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= params.particle_count) { return; }
-  let rxn_gain = params.env_thermo.w;
-  if (rxn_gain <= 0.0001) { return; }
+  let general_rxn_gain = params.env_thermo.w;
+  let bath_rxn_gain = params.bath_flags.y;
+  if (general_rxn_gain <= 0.0001 && bath_rxn_gain <= 0.0001) { return; }
 
   let wp_i = world_parts[i];
   let lp_i = local_parts[i];
+  let is_bath_i = (lp_i.pmeta.x < -1.5);
   let mi_id = min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u);
   let mi = max(1e-4, lp_i.pmeta.y);
   let mat_i = materials[mi_id];
@@ -1305,7 +1358,11 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = start; s < end; s = s + 1u) {
           let j = sorted_indices[s];
           if (j == i) { continue; }
-          let mj_id = min(u32(round(local_parts[j].pmeta.z)), params.mat_count - 1u);
+          let lp_j = local_parts[j];
+          let is_bath_j = (lp_j.pmeta.x < -1.5);
+          let pair_rxn_gain = select(general_rxn_gain, bath_rxn_gain, is_bath_i || is_bath_j);
+          if (pair_rxn_gain <= 0.0001) { continue; }
+          let mj_id = min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u);
           let rxn = reaction_lut[mi_id * params.mat_count + mj_id];
           if (rxn.x < -0.5) { continue; }
 
@@ -1323,7 +1380,7 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
 
           let arrh = clamp((T_iface - T_act * 0.86) / max(35.0, T_act * 0.18), 0.0, 1.0);
           let rate_k = rxn.w;
-          let p_react = clamp(arrh * rate_k * rxn_gain * params.dt * 22.0, 0.0, 0.92);
+          let p_react = clamp(arrh * rate_k * pair_rxn_gain * params.dt * 22.0, 0.0, 0.92);
           if (rxn_hash01(i, j, params.step_index) < p_react) {
             let dist = sqrt(dist2);
             let n = dp / dist;
@@ -1382,10 +1439,15 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pw = part_wrench[i];
 
   var mat_idx = min(u32(round(lp.pmeta.z)), params.mat_count - 1u);
-  var dT = pw.force_dt.w;
+  let is_bath = (lp.pmeta.x < -1.5);
+  let bath_thermo_on = (params.bath_flags.x > 0.5);
+  var dT = select(pw.force_dt.w, 0.0, is_bath && !bath_thermo_on);
   var reacted = false;
   if (pw.rxn_out.w > 0.5 && pw.rxn_out.x >= 0.0) {
     let next_mat = min(u32(round(pw.rxn_out.x)), params.mat_count - 1u);
+    if (is_bath) {
+      lp.pmeta.x = -1.0; // Reacted bath product (e.g. H2 gas) detaches from bath thermal/chem tag
+    }
     lp.pmeta.z = f32(next_mat);
     local_parts[i] = lp;
     mat_idx = next_mat;
@@ -1739,12 +1801,15 @@ export function createHybridRigidSphSessionWebGpu(device, {
   enableBoxBounds = true,
   gravity = [0, -9.81, 0],
   contactOmega = 62.0,
-  sphSoundSpeed = 20.0,
+  sphSoundSpeed = 22.0,
   sphViscScale = 1.0,
   sphTensionScale = 1.0,
   thermalGain = 12.0,
   fractureGain = 1.0,
   reactionGain = 0.0,
+  waterBathThermal = true,
+  waterBathChemical = null,
+  bathConvectionNu = 6.5,
   dragLinear = 0.08,
   maxSpeed = 36.0,
   floorTempK = 293.15,
@@ -1813,6 +1878,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
     thermalGain,
     fractureGain,
     reactionGain,
+    waterBathThermal: Boolean(waterBathThermal),
+    waterBathChemical: waterBathChemical === null || waterBathChemical === undefined ? null : Boolean(waterBathChemical),
+    bathConvectionNu: Math.max(1.0, Number(bathConvectionNu) || 6.5),
     dragLinear,
     maxSpeed,
     floorTempK,
@@ -1835,14 +1903,14 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'storage')
   ];
   const clearPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-clear-cells.v2',
+    cacheKey: 'ulg-hybrid-clear-cells.v3',
     label: `${label}-clear-cells`,
     code: CLEAR_AND_SCATTER_WGSL,
     entryPoint: 'clear_cells',
     bindings: clearScatterBindings
   });
   const scatterPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scatter-count.v1',
+    cacheKey: 'ulg-hybrid-scatter-count.v3',
     label: `${label}-scatter-count`,
     code: CLEAR_AND_SCATTER_WGSL,
     entryPoint: 'scatter_and_count',
@@ -1857,21 +1925,21 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(4, 'storage')
   ];
   const scanLocalPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-local.v1',
+    cacheKey: 'ulg-hybrid-scan-local.v3',
     label: `${label}-scan-local`,
     code: CSR_BLELLOCH_SCAN_WGSL,
     entryPoint: 'scan_cells_local',
     bindings: scanBindings
   });
   const scanBlocksPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-blocks.v1',
+    cacheKey: 'ulg-hybrid-scan-blocks.v3',
     label: `${label}-scan-blocks`,
     code: CSR_BLELLOCH_SCAN_WGSL,
     entryPoint: 'scan_block_sums',
     bindings: scanBindings
   });
   const scanAddPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-add.v1',
+    cacheKey: 'ulg-hybrid-scan-add.v3',
     label: `${label}-scan-add`,
     code: CSR_BLELLOCH_SCAN_WGSL,
     entryPoint: 'scan_cells_add',
@@ -1879,7 +1947,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const binPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-bin-csr.v1',
+    cacheKey: 'ulg-hybrid-bin-csr.v3',
     label: `${label}-bin-csr`,
     code: BIN_CSR_WGSL,
     entryPoint: 'bin_particles_csr',
@@ -1892,7 +1960,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const sphDensPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-sph-dens.v1',
+    cacheKey: 'ulg-hybrid-sph-dens.v4',
     label: `${label}-sph-dens`,
     code: SPH_DENSITY_WGSL,
     entryPoint: 'sph_density_pressure',
@@ -1909,7 +1977,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v2',
+    cacheKey: 'ulg-hybrid-coupled-forces.v5',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -1927,7 +1995,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const rxnPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-chem-rxn.v1',
+    cacheKey: 'ulg-hybrid-chem-rxn.v3',
     label: `${label}-chem-rxn`,
     code: CHEMICAL_REACTIONS_WGSL,
     entryPoint: 'evaluate_chemical_reactions',
@@ -1953,14 +2021,14 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'read-only-storage')
   ];
   const updatePartsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-update-parts.v2',
+    cacheKey: 'ulg-hybrid-update-parts.v3',
     label: `${label}-update-parts`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'update_particles_and_phase',
     bindings: intBindings
   });
   const intBodiesPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-integrate-bodies.v2',
+    cacheKey: 'ulg-hybrid-integrate-bodies.v3',
     label: `${label}-integrate-bodies`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'integrate_rigid_bodies',
@@ -1968,7 +2036,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const telPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-telemetry.v2',
+    cacheKey: 'ulg-hybrid-telemetry.v3',
     label: `${label}-telemetry`,
     code: TELEMETRY_WGSL,
     entryPoint: 'reduce_telemetry',
@@ -2144,6 +2212,12 @@ export function createHybridRigidSphSessionWebGpu(device, {
     scientificValidation: false
   });
 
+  function resolvedBathChemGain() {
+    if (resolvedRxnTable.reactionCount <= 0) return 0.0;
+    if (state.waterBathChemical === null) return state.reactionGain;
+    return state.waterBathChemical ? Math.max(1.5, state.reactionGain) : 0.0;
+  }
+
   function writeParams(dt) {
     const ab = new ArrayBuffer(256);
     new Uint32Array(ab, 0, 8).set([
@@ -2156,7 +2230,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       matCount,
       stepIndex
     ]);
-    new Float32Array(ab, 32, 36).set([
+    const bathChemGain = resolvedBathChemGain();
+    new Float32Array(ab, 32, 40).set([
       dt,
       state.contactOmega,
       sphH,
@@ -2173,7 +2248,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       gridOrigin[0], gridOrigin[1], gridOrigin[2], 1.0 / cellSize,
       state.spherePos[0], state.spherePos[1], state.spherePos[2], state.sphereRadius,
       state.sphereVel[0], state.sphereVel[1], state.sphereVel[2], state.sphereTempK,
-      state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0
+      state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0,
+      state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -2190,6 +2266,11 @@ export function createHybridRigidSphSessionWebGpu(device, {
     if (Number.isFinite(Number(patch.thermalGain))) state.thermalGain = Number(patch.thermalGain);
     if (Number.isFinite(Number(patch.fractureGain))) state.fractureGain = Number(patch.fractureGain);
     if (Number.isFinite(Number(patch.reactionGain))) state.reactionGain = Number(patch.reactionGain);
+    if (patch.waterBathThermal !== undefined) state.waterBathThermal = Boolean(patch.waterBathThermal);
+    if (patch.waterBathChemical !== undefined) {
+      state.waterBathChemical = patch.waterBathChemical === null ? null : Boolean(patch.waterBathChemical);
+    }
+    if (Number.isFinite(Number(patch.bathConvectionNu))) state.bathConvectionNu = Math.max(1.0, Number(patch.bathConvectionNu));
     if (Number.isFinite(Number(patch.dragLinear))) state.dragLinear = Number(patch.dragLinear);
     if (Number.isFinite(Number(patch.floorTempK))) state.floorTempK = Number(patch.floorTempK);
     if (Number.isFinite(Number(patch.ambientTempK))) state.ambientTempK = Number(patch.ambientTempK);
@@ -2254,8 +2335,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       pass.setPipeline(forcePipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
 
-      // 6b. Canonical Gate 2 Pairwise Arrhenius Chemical Reactions (0 work when reactionGain == 0 or no pairs!)
-      if (resolvedRxnTable.reactionCount > 0 && state.reactionGain > 0) {
+      // 6b. Canonical Gate 2 Pairwise Arrhenius Chemical Reactions (0 work when both general & bath chemistry are off!)
+      if (resolvedRxnTable.reactionCount > 0 && (state.reactionGain > 0 || resolvedBathChemGain() > 0)) {
         pass.setBindGroup(0, bgRxn);
         pass.setPipeline(rxnPipe.pipeline);
         pass.dispatchWorkgroups(wgPart);

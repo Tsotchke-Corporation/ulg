@@ -54,7 +54,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         createHybridRigidSphSessionWebGpu
       } = await import('/src/runtime/sph/hybridRigidSphDynamicsGpu.js');
 
-      const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'SiO2', 'Au', 'Sn']);
+      const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'SiO2', 'Au', 'Sn', 'Li']);
       const rxnTables = buildDynamicsMaterialAndReactionTables(['Na', 'Cs', 'H2O', 'Al', 'Fe2O3', 'Fe', 'Au']);
 
       // 1. Translation Invariance (+25, +12, -19 shift)
@@ -142,38 +142,73 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const goldIntactFrac = fracSnap.bodies[32 + 25];
       fracSess.dispose();
 
-      // 4. Two-Way Akinci Archimedes Buoyancy (H2O Ice floats above sunken Au in localized SPH Water!)
+      // 4. Two-Way Akinci Archimedes Buoyancy + Real Water Volume Displacement!
+      //    (Li 534 kg/m³ floats highest, H2O Ice 917 kg/m³ floats above sunken Au 19,300 kg/m³,
+      //     AND plunging solids genuinely displace water particles upward!)
       const freePool = [];
       const pr = 0.17;
       for (let ly = 0; ly < 5; ly += 1) {
         for (let x = -2.2; x <= 2.2; x += pr * 1.95) {
           for (let z = -2.2; z <= 2.2; z += pr * 1.95) {
-            freePool.push({ position: [x, 0.2 + ly * pr * 1.95, z], radius: pr, materialKey: 'H2O', temperatureK: 293, regime: PARTICLE_REGIME_SPH_LIQUID });
+            freePool.push({ position: [x, 0.2 + ly * pr * 1.95, z], radius: pr, materialKey: 'H2O', temperatureK: 293, regime: PARTICLE_REGIME_SPH_LIQUID, isBath: true });
           }
         }
       }
+      // Baseline empty water pool mean height
+      const emptyWaterSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        freeFluidParticles: freePool,
+        rigidBodySpecs: [],
+        boxMin: [-2.6, 0, -2.6],
+        boxMax: [2.6, 8, 2.6],
+        sphereRadius: 0,
+        floorTempK: 293,
+        waterBathThermal: false,
+        waterBathChemical: false,
+        fractureGain: 0
+      });
+      for (let i = 0; i < 36; i += 1) {
+        await emptyWaterSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
+      }
+      const emptySnap = await emptyWaterSess.readSnapshot();
+      let emptyWaterY = 0;
+      for (let i = 0; i < freePool.length; i += 1) emptyWaterY += emptySnap.worldParticles[i * 12 + 1];
+      emptyWaterY /= Math.max(1, freePool.length);
+      emptyWaterSess.dispose();
+
+      const liB = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: pr, material: 'Li' });
       const iceB = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: pr, material: 'H2O' });
       const goldB = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: pr, material: 'Au' });
       const buoySess = createHybridRigidSphSessionWebGpu(device, {
         materialTable: matTable,
         freeFluidParticles: freePool,
         rigidBodySpecs: [
-          { position: [-0.9, 1.4, 0], materialKey: 'H2O', shape: 'Box', renderScale: iceB.renderScale, temperatureK: 255, particles: iceB.particles },
-          { position: [0.9, 1.4, 0], materialKey: 'Au', shape: 'Box', renderScale: goldB.renderScale, temperatureK: 293, particles: goldB.particles }
+          { position: [-1.1, 1.4, -0.7], materialKey: 'Li', shape: 'Box', renderScale: liB.renderScale, temperatureK: 293, particles: liB.particles },
+          { position: [-0.9, 1.4, 0.9], materialKey: 'H2O', shape: 'Box', renderScale: iceB.renderScale, temperatureK: 255, particles: iceB.particles },
+          { position: [0.9, 1.4, -0.6], materialKey: 'Au', shape: 'Box', renderScale: goldB.renderScale, temperatureK: 293, particles: goldB.particles },
+          { position: [0.9, 1.4, 0.6], materialKey: 'Au', shape: 'Box', renderScale: goldB.renderScale, temperatureK: 293, particles: goldB.particles },
+          { position: [0.0, 1.4, 0.0], materialKey: 'Au', shape: 'Box', renderScale: goldB.renderScale, temperatureK: 293, particles: goldB.particles }
         ],
         boxMin: [-2.6, 0, -2.6],
         boxMax: [2.6, 8, 2.6],
         sphereRadius: 0,
         floorTempK: 280,
         thermalGain: 0.2,
+        waterBathThermal: false,
+        waterBathChemical: false,
         fractureGain: 0
       });
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 44; i += 1) {
         await buoySess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
       }
       const buoySnap = await buoySess.readSnapshot();
-      const iceY = buoySnap.bodies[1];
-      const goldY = buoySnap.bodies[32 + 1];
+      const liY = buoySnap.bodies[1];
+      const iceY = buoySnap.bodies[32 + 1];
+      const goldY = buoySnap.bodies[64 + 1];
+      const rigidOffset = 5 * 8; // 5 bodies * 2^3 particles
+      let displacedWaterY = 0;
+      for (let i = 0; i < freePool.length; i += 1) displacedWaterY += buoySnap.worldParticles[(rigidOffset + i) * 12 + 1];
+      displacedWaterY /= Math.max(1, freePool.length);
       buoySess.dispose();
 
       // 5. Gate 2 GPU Chemical Reactions: (a) Alkali Na + H2O ignites at ambient -> NaOH + H2 gas;
@@ -256,8 +291,11 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         fracCount: fracTel.fracturedCount,
         glassIntactFrac,
         goldIntactFrac,
+        liY,
         iceY,
         goldY,
+        emptyWaterY,
+        displacedWaterY,
         alkaliRxnCount: alkaliTel.reactionEventCount,
         alkaliVaporCount: alkaliTel.vaporCount,
         alkaliAvgTempK: alkaliTel.avgTempK,
@@ -276,7 +314,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(gpuProof.hotSphCount > 0, `Hot forge floor must melt H2O into localized SPH (got sph=${gpuProof.hotSphCount}, vapor=${gpuProof.hotVaporCount}, rigid=${gpuProof.hotRigidCount}, avgT=${gpuProof.hotAvgTempK?.toFixed?.(1)})`);
     assert.ok(gpuProof.hotRigidCount > 0, `Refractory Fe must stay rigid solid while H2O melts (got ${gpuProof.hotRigidCount})`);
     assert.ok(gpuProof.fracCount > 0 && gpuProof.glassIntactFrac < gpuProof.goldIntactFrac, `Brittle SiO2 (${gpuProof.glassIntactFrac}) must shatter more than ductile Au (${gpuProof.goldIntactFrac})`);
+    assert.ok(gpuProof.liY > gpuProof.goldY + 0.45, `Buoyant Li (534 kg/m³, y=${gpuProof.liY.toFixed(2)}) must float high above sunken Au (y=${gpuProof.goldY.toFixed(2)})!`);
     assert.ok(gpuProof.iceY > gpuProof.goldY + 0.25, `H2O ice (y=${gpuProof.iceY.toFixed(2)}) must float higher than sunken Au (y=${gpuProof.goldY.toFixed(2)}) in localized SPH water!`);
+    assert.ok(gpuProof.displacedWaterY > gpuProof.emptyWaterY + 0.03, `Submerged solids must visibly displace water upward (withSolids=${gpuProof.displacedWaterY.toFixed(3)} vs empty=${gpuProof.emptyWaterY.toFixed(3)})!`);
     assert.ok(gpuProof.alkaliRxnCount > 0, `Ambient Na + H2O must react exothermically on GPU (got rxn=${gpuProof.alkaliRxnCount})`);
     assert.ok(gpuProof.alkaliVaporCount > 0, `Na + H2O must evolve rising H2 gas plumes (got vapor=${gpuProof.alkaliVaporCount})`);
     assert.equal(gpuProof.thermColdRxnCount, 0, `Thermite Al + Fe2O3 must stay strictly inert at 295 K (got ${gpuProof.thermColdRxnCount})`);
@@ -311,14 +351,40 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(s0.changed, true, 'Sequential frames must visibly advance physics');
     await saveShot('01-toychest-mix');
 
-    // Toggle Water Bath Immersion ON for Toychest Mix -> everything immersed in a live H2O SPH bath!
+    // Toggle Water Bath Immersion ON for Toychest Mix -> prove independent Water Thermodynamic
+    // Coupling (OFF = isothermal vs ON = convective boiling) AND Water Chemical Reactivity
+    // (OFF = Na/K/Ca float inertly vs ON = live GPU 2M + 2H2O -> 2MOH + H2↑ with reactionGain=0)!
     const bathOut = await page.evaluate(async () => {
-      window.__ulgDynamicsDemo.setParams({ waterBath: true, waterBathLayers: 8 });
-      const tel = await window.__ulgDynamicsDemo.stepOnce(24);
-      return { tel, gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors };
+      // 1. Isothermal + Chemically Inert Water Bath on a hot 1,650 K floor
+      window.__ulgDynamicsDemo.setParams({
+        waterBath: true,
+        waterBathLayers: 8,
+        waterBathThermal: false,
+        waterBathChemical: false,
+        reactionGain: 0,
+        floorTempK: 1650,
+        sphereTempK: 1750,
+        thermalGain: 35
+      });
+      const telOff = await window.__ulgDynamicsDemo.stepOnce(24);
+      // 2. Live toggle Water Chemical Reactivity ON (still reactionGain=0!) -> Na/K/Ca in Toychest Mix react!
+      window.__ulgDynamicsDemo.setParams({ waterBathChemical: true });
+      const telChemOn = await window.__ulgDynamicsDemo.stepOnce(30);
+      // 3. Live toggle Water Thermodynamic Coupling ON on hot floor -> water bath boils into rising steam!
+      window.__ulgDynamicsDemo.setParams({ waterBathThermal: true });
+      const telThermoOn = await window.__ulgDynamicsDemo.stepOnce(44);
+      return {
+        telOff,
+        telChemOn,
+        telThermoOn,
+        gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors
+      };
     });
     assert.deepEqual(bathOut.gpuErrors, []);
-    assert.ok(bathOut.tel.sphLiquidCount > 400, `Water Bath immersion must spawn >400 live H2O SPH particles (got ${bathOut.tel.sphLiquidCount})`);
+    assert.ok(bathOut.telOff.sphLiquidCount > 400, `Water Bath immersion must spawn >400 live H2O SPH particles (got ${bathOut.telOff.sphLiquidCount})`);
+    assert.equal(bathOut.telOff.reactionEventCount, 0, `With waterBathChemical=false & reactionGain=0, bath must NOT chemically react (got ${bathOut.telOff.reactionEventCount})`);
+    assert.ok(bathOut.telChemOn.reactionEventCount > 0, `Enabling waterBathChemical=true on Toychest Mix (Na/K/Ca in H2O) must trigger live GPU chemical reactions (got ${bathOut.telChemOn.reactionEventCount})`);
+    assert.ok(bathOut.telThermoOn.vaporCount > bathOut.telOff.vaporCount, `Enabling waterBathThermal=true on 1,650 K floor must boil water bath into rising steam (thermoOn=${bathOut.telThermoOn.vaporCount} vs off=${bathOut.telOff.vaporCount})`);
     await saveShot('10-toychest-water-bath');
 
     // Thermal Forge Melt -> verify localized SPH activates live in UI!
@@ -410,6 +476,8 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         renderMode: 1,
         waterBath: true,
         waterBathLayers: 9,
+        waterBathThermal: true,
+        waterBathChemical: true,
         floorTempK: 1120,
         sphereTempK: 150,
         sphereRadius: 1.7,
@@ -422,7 +490,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       return window.location.href;
     });
     assert.ok(persistedUrl.includes('theme=paper'), `URL must preserve unrelated theme=paper param: ${persistedUrl}`);
-    assert.ok(persistedUrl.includes('preset=thermite-ignition') && persistedUrl.includes('count=128') && persistedUrl.includes('bath=1'), `URL must persist control overrides: ${persistedUrl}`);
+    assert.ok(persistedUrl.includes('preset=thermite-ignition') && persistedUrl.includes('count=128') && persistedUrl.includes('bath=1') && persistedUrl.includes('bathThermo=1') && persistedUrl.includes('bathChem=1'), `URL must persist control overrides: ${persistedUrl}`);
 
     // Reload a fresh page at the exact shared URL and verify EVERY setting restores 1:1!
     await page.goto(persistedUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -445,6 +513,8 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(restored.state.params.renderMode, 1);
     assert.equal(restored.state.params.waterBath, true);
     assert.equal(restored.state.params.waterBathLayers, 9);
+    assert.equal(restored.state.params.waterBathThermal, true);
+    assert.equal(restored.state.params.waterBathChemical, true);
     assert.equal(restored.state.params.floorTempK, 1120);
     assert.equal(restored.state.params.sphereTempK, 150);
     assert.equal(restored.state.params.oscillate, false);

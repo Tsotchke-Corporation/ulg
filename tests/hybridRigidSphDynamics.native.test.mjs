@@ -311,6 +311,16 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(s0.changed, true, 'Sequential frames must visibly advance physics');
     await saveShot('01-toychest-mix');
 
+    // Toggle Water Bath Immersion ON for Toychest Mix -> everything immersed in a live H2O SPH bath!
+    const bathOut = await page.evaluate(async () => {
+      window.__ulgDynamicsDemo.setParams({ waterBath: true, waterBathLayers: 8 });
+      const tel = await window.__ulgDynamicsDemo.stepOnce(24);
+      return { tel, gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors };
+    });
+    assert.deepEqual(bathOut.gpuErrors, []);
+    assert.ok(bathOut.tel.sphLiquidCount > 400, `Water Bath immersion must spawn >400 live H2O SPH particles (got ${bathOut.tel.sphLiquidCount})`);
+    await saveShot('10-toychest-water-bath');
+
     // Thermal Forge Melt -> verify localized SPH activates live in UI!
     const forgeOut = await page.evaluate(async () => {
       window.__ulgDynamicsDemo.setPreset('thermal-forge');

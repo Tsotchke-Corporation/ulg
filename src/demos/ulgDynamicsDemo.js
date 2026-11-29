@@ -331,6 +331,8 @@ export async function mountUlgDynamicsDemo() {
     thermalGain: activePreset.thermalGain,
     fractureGain: activePreset.fractureGain,
     reactionGain: Number(activePreset.reactionGain) || 0.0,
+    waterBath: Boolean(activePreset.initialFluidPool),
+    waterBathLayers: hardwareCaps.tier === 'mobile' ? 5 : 8,
     boxHalfX: activePreset.boxHalfX,
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
@@ -375,6 +377,7 @@ export async function mountUlgDynamicsDemo() {
     const allKeys = [...new Set([
       ...CURATED_DYNAMICS_MATERIALS.map((m) => m.key),
       ...preset.materials,
+      ...(params.waterBath ? ['H2O'] : []),
       ...(preset.poolMaterial ? [preset.poolMaterial] : []),
       ...(preset.secondPoolMaterial ? [preset.secondPoolMaterial] : []),
       params.selectedMaterial
@@ -392,46 +395,11 @@ export async function mountUlgDynamicsDemo() {
     const rigidBodySpecs = [];
     const freeFluidParticles = [];
 
-    // Optional initial localized SPH liquid pool (e.g., Buoyancy Tank, Alkali+Water, or Cryo Quench)
-    let minSpawnY = 1.4;
-    if (preset.initialFluidPool) {
-      const poolR = r;
-      const spacing = poolR * 1.98;
-      const hx = Math.max(2.2, arena.halfX - 0.65);
-      const hz = Math.max(2.2, arena.halfZ - 0.65);
-      const poolLayers = hardwareCaps.tier === 'mobile' ? 4 : 6;
-      const poolCap = hardwareCaps.tier === 'mobile' ? 1400 : 3200;
-      const poolMat1 = preset.poolMaterial || 'H2O';
-      const poolT1 = preset.poolTempK ?? 295;
-      const poolMat2 = preset.secondPoolMaterial || null;
-      const poolT2 = preset.secondPoolTempK ?? 640;
-
-      for (let ly = 0; ly < poolLayers; ly += 1) {
-        const y = poolR + 0.1 + ly * spacing;
-        for (let x = -hx + poolR; x <= hx - poolR; x += spacing) {
-          for (let z = -hz + poolR; z <= hz - poolR; z += spacing) {
-            if (freeFluidParticles.length >= poolCap) break;
-            const useSecond = Boolean(poolMat2) && x > 0.2 && ly >= 2;
-            freeFluidParticles.push({
-              position: [
-                x + (rand() - 0.5) * 0.04,
-                y + (rand() - 0.5) * 0.02,
-                z + (rand() - 0.5) * 0.04
-              ],
-              velocity: [0, 0, 0],
-              radius: poolR,
-              materialKey: useSecond ? poolMat2 : poolMat1,
-              temperatureK: useSecond ? poolT2 : poolT1,
-              regime: PARTICLE_REGIME_SPH_LIQUID
-            });
-          }
-        }
-      }
-      minSpawnY = poolLayers * spacing + 0.9;
-    }
-
-    // Build Toychest compound rigid objects on a non-overlapping jittered 3D lattice so
-    // even 3,200 bodies spawn cleanly without initial interpenetration explosions!
+    // 1. Build Toychest compound rigid objects FIRST on a non-overlapping jittered 3D lattice.
+    //    When `params.waterBath` is enabled, rigid bodies start down inside the tank (y >= 0.85)
+    //    so everything is genuinely immersed underwater, and the water bath carves exact zero-overlap
+    //    voids around every submerged body and the actuator sphere!
+    const minSpawnY = params.waterBath ? 0.85 : 1.4;
     const hasTetris = params.spawnShape === 'Mix' || params.spawnShape === 'Tetris';
     const bodySpan = Math.max(2 * r * N * (hasTetris ? 2.15 : 1.32), 0.55);
     const margin = Math.max(0.8, bodySpan * 0.65);
@@ -463,6 +431,12 @@ export async function mountUlgDynamicsDemo() {
       return built;
     };
 
+    // O(1) spatial hash of spawned body bounding spheres for exact zero-overlap underwater cavity carving
+    const cavityCell = Math.max(1.5, bodySpan * 1.2);
+    const bodyBuckets = new Map();
+    const bucketKey = (ix, iy, iz) => `${ix},${iy},${iz}`;
+    const sphereInitPos = [0, Math.max(params.sphereRadius + 0.35, 2.2), 0];
+
     for (let i = 0; i < params.objectCount; i += 1) {
       let shape = params.spawnShape;
       if (shape === 'Mix') {
@@ -490,6 +464,7 @@ export async function mountUlgDynamicsDemo() {
       const py = minSpawnY + (layer + 0.5) * stepY + jitterY;
 
       const vy0 = params.presetId === 'brittle-impact' ? -(3.5 + rand() * 3.5) : (rand() - 0.5) * 0.6;
+      const boundR = shape.startsWith('Tetris_') ? builtShape.renderScale * 1.15 : builtShape.renderScale * 1.22;
       rigidBodySpecs.push({
         position: [px, py, pz],
         quaternion: randomUnitQuat(rand),
@@ -502,6 +477,88 @@ export async function mountUlgDynamicsDemo() {
         temperatureK: preset.initTempK,
         particles: builtShape.particles
       });
+
+      if (params.waterBath) {
+        const bx = Math.floor(px / cavityCell);
+        const by = Math.floor(py / cavityCell);
+        const bz = Math.floor(pz / cavityCell);
+        const bk = bucketKey(bx, by, bz);
+        if (!bodyBuckets.has(bk)) bodyBuckets.set(bk, []);
+        bodyBuckets.get(bk).push({ x: px, y: py, z: pz, r: boundR });
+      }
+    }
+
+    // 2. Water Bath Immersion (localized H2O SPH filling the tank around & above submerged bodies!)
+    if (params.waterBath) {
+      const hx = Math.max(2.2, arena.halfX - 0.45);
+      const hz = Math.max(2.2, arena.halfZ - 0.45);
+      const poolLayers = Math.max(2, Math.min(12, Math.trunc(Number(params.waterBathLayers) || 8)));
+      const poolCap = hardwareCaps.tier === 'mobile' ? 1800 : 4800;
+
+      // Adapt fluid spacing smoothly on giant 10x arenas so the bath covers the whole footprint cleanly
+      const estCols = ((2 * hx) / (r * 1.98)) * ((2 * hz) / (r * 1.98)) * poolLayers;
+      const scaleSpacing = estCols > poolCap * 1.15 ? Math.cbrt(estCols / (poolCap * 1.05)) : 1.0;
+      const poolR = Math.min(0.42, r * scaleSpacing);
+      const spacing = poolR * 1.96;
+
+      const poolMat1 = preset.initialFluidPool && preset.poolMaterial ? preset.poolMaterial : 'H2O';
+      const poolT1 = preset.initialFluidPool && preset.poolTempK != null ? preset.poolTempK : 295;
+      const poolMat2 = preset.initialFluidPool && preset.secondPoolMaterial ? preset.secondPoolMaterial : null;
+      const poolT2 = preset.initialFluidPool && preset.secondPoolTempK != null ? preset.secondPoolTempK : 640;
+
+      const overlapsSolid = (wx, wy, wz) => {
+        if (params.sphereRadius > 0) {
+          const dx = wx - sphereInitPos[0];
+          const dy = wy - sphereInitPos[1];
+          const dz = wz - sphereInitPos[2];
+          const sr = params.sphereRadius + poolR * 1.05;
+          if (dx * dx + dy * dy + dz * dz < sr * sr) return true;
+        }
+        const bx = Math.floor(wx / cavityCell);
+        const by = Math.floor(wy / cavityCell);
+        const bz = Math.floor(wz / cavityCell);
+        for (let oz = -1; oz <= 1; oz += 1) {
+          for (let oy = -1; oy <= 1; oy += 1) {
+            for (let ox = -1; ox <= 1; ox += 1) {
+              const list = bodyBuckets.get(bucketKey(bx + ox, by + oy, bz + oz));
+              if (!list) continue;
+              for (let k = 0; k < list.length; k += 1) {
+                const b = list[k];
+                const dx = wx - b.x;
+                const dy = wy - b.y;
+                const dz = wz - b.z;
+                const rr = b.r + poolR * 0.82;
+                if (dx * dx + dy * dy + dz * dz < rr * rr) return true;
+              }
+            }
+          }
+        }
+        return false;
+      };
+
+      for (let ly = 0; ly < poolLayers; ly += 1) {
+        const y = poolR + 0.08 + ly * spacing;
+        if (y > activeArena.height - poolR) break;
+        for (let x = -hx + poolR; x <= hx - poolR; x += spacing) {
+          for (let z = -hz + poolR; z <= hz - poolR; z += spacing) {
+            if (freeFluidParticles.length >= poolCap) break;
+            if (overlapsSolid(x, y, z)) continue;
+            const useSecond = Boolean(poolMat2) && x > 0.2 && ly >= 2;
+            freeFluidParticles.push({
+              position: [
+                x + (rand() - 0.5) * 0.04,
+                y + (rand() - 0.5) * 0.02,
+                z + (rand() - 0.5) * 0.04
+              ],
+              velocity: [0, 0, 0],
+              radius: poolR,
+              materialKey: useSecond ? poolMat2 : poolMat1,
+              temperatureK: useSecond ? poolT2 : poolT1,
+              regime: PARTICLE_REGIME_SPH_LIQUID
+            });
+          }
+        }
+      }
     }
 
     return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles };
@@ -520,6 +577,7 @@ export async function mountUlgDynamicsDemo() {
       const preset = presetById(params.presetId);
       const activeSet = new Set([
         ...(params.spawnMaterialMode === 'selected-only' ? [params.selectedMaterial] : preset.materials),
+        ...(params.waterBath ? ['H2O'] : []),
         ...(preset.poolMaterial ? [preset.poolMaterial] : []),
         ...(preset.secondPoolMaterial ? [preset.secondPoolMaterial] : [])
       ].map((s) => String(s).toLowerCase()));
@@ -713,6 +771,9 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-thermal', params.thermalGain, 'val-thermal', (v) => `${Number(v).toFixed(0)}×`);
     bindVal('ctrl-fracture', params.fractureGain, 'val-fracture', (v) => `${Number(v).toFixed(1)}×`);
     bindVal('ctrl-rxn-gain', params.reactionGain, 'val-rxn-gain', (v) => `${Number(v).toFixed(1)}×`);
+    bindVal('ctrl-water-depth', params.waterBathLayers, 'val-water-depth', (v) => `${Math.round(v)} layers`);
+    const wbCb = document.getElementById('ctrl-water-bath');
+    if (wbCb) wbCb.checked = params.waterBath;
     const oscCb = document.getElementById('ctrl-oscillate');
     if (oscCb) oscCb.checked = params.oscillate;
     const pauseBtn = document.getElementById('btn-pause');
@@ -746,6 +807,8 @@ export async function mountUlgDynamicsDemo() {
     params.thermalGain = p.thermalGain;
     params.fractureGain = p.fractureGain;
     params.reactionGain = Number(p.reactionGain) || 0.0;
+    params.waterBath = Boolean(p.initialFluidPool);
+    params.waterBathLayers = hardwareCaps.tier === 'mobile' ? 5 : (p.poolLayers || 8);
     params.selectedMaterial = p.materials[0] || 'Fe';
     renderPresetButtons();
     renderMaterialPalette();
@@ -776,6 +839,17 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; rebuildWorld(); });
     on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; rebuildWorld(); });
     on('ctrl-render-mode', 'change', (e) => { params.renderMode = Number(e.target.value) || 0; });
+    on('ctrl-water-bath', 'change', (e) => {
+      params.waterBath = Boolean(e.target.checked);
+      syncSlidersFromParams();
+      rebuildWorld();
+    });
+    on('ctrl-water-depth', 'change', (e) => {
+      params.waterBathLayers = Math.max(3, Math.min(12, Math.trunc(Number(e.target.value) || 8)));
+      if (!params.waterBath) params.waterBath = true;
+      syncSlidersFromParams();
+      rebuildWorld();
+    });
     on('ctrl-floor-temp', 'input', (e) => { params.floorTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-sphere-temp', 'input', (e) => { params.sphereTempK = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-sphere-rad', 'input', (e) => { params.sphereRadius = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
@@ -1113,7 +1187,14 @@ export async function mountUlgDynamicsDemo() {
       Object.assign(params, patch);
       syncSlidersFromParams();
       syncRuntimeKnobs();
-      if (patch.objectCount || patch.resolution || patch.spawnShape || patch.spawnMaterialMode) {
+      if (
+        patch.objectCount !== undefined ||
+        patch.resolution !== undefined ||
+        patch.spawnShape !== undefined ||
+        patch.spawnMaterialMode !== undefined ||
+        patch.waterBath !== undefined ||
+        patch.waterBathLayers !== undefined
+      ) {
         rebuildWorld();
       }
       return api.getState();

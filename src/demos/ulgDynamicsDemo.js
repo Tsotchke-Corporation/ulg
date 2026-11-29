@@ -45,26 +45,26 @@ export const DYNAMICS_PRESETS = Object.freeze([
     id: 'toychest-mix',
     name: 'Toychest Mix (Multi-Material)',
     tag: 'WATER + RXN',
-    summary: '336 Gate 1-2 buoyant floaters (Li, K, Ice, Na) & dense metals (Ca, Fe, Au, Cu, Al, SiO₂, Sn, NaCl) immersed in a 12-layer thermodynamic & reactive H₂O bath stirred by a 1,090 K glowing sphere — steam boils up, condenses on the cold 180 K ceiling & rains back down!',
+    summary: '512 Gate 1-2 buoyant floaters (Li, K, Ice, Na) & dense metals (Ca, Fe, Au, Cu, Al, SiO₂, Sn, NaCl) immersed in a 24-layer thermodynamic & reactive H₂O bath stirred by a 960 K glowing sphere — steam expands into billowing clouds, condenses on the cold 180 K ceiling & rains back down!',
     materials: ['Li', 'H2O', 'K', 'Na', 'Ca', 'Fe', 'Au', 'Cu', 'Al', 'SiO2', 'Sn', 'NaCl'],
     shape: 'Mix',
-    objectCount: 336,
+    objectCount: 512,
     resolution: 2,
     initTempK: 262,
     floorTempK: 293,
     ceilingTempK: 180,
     ambientTempK: 293,
-    sphereTempK: 1090,
+    sphereTempK: 960,
     sphereRadius: 2.1,
     oscillate: true,
     ampX: 3.4, ampY: 1.4, ampZ: 3.4,
     gravityY: -9.81,
     boxHalfX: 6.2, boxHeight: 15.0, boxHalfZ: 6.2,
     thermalGain: 60.0,
-    fractureGain: 0.22,
-    reactionGain: 0.0,
+    fractureGain: 0.5,
+    reactionGain: 1.0,
     initialFluidPool: true,
-    poolLayers: 12,
+    poolLayers: 24,
     poolMaterial: 'H2O',
     poolTempK: 295,
     waterBathThermal: true,
@@ -245,7 +245,7 @@ export const DYNAMICS_PRESETS = Object.freeze([
   }
 ]);
 
-function makePrng(seed = 20261127) {
+function makePrng(seed = DYNAMICS_DEFAULT_SEED) {
   let s = (seed >>> 0) || 1;
   return () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;

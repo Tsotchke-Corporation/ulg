@@ -224,8 +224,8 @@
         <div class="card">
           <h3>Toychest Generator</h3>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Object Count (up to 3,200)</span><b id="val-count">336</b></div>
-            <input id="ctrl-count" type="range" min="16" max="3200" step="16" value="336" />
+            <div class="ctrl-head"><span>Object Count (up to 3,200)</span><b id="val-count">512</b></div>
+            <input id="ctrl-count" type="range" min="16" max="3200" step="16" value="512" />
             <div class="btn-row" style="margin-top:2px;">
               <button class="hdr-btn count-quick" data-count="96" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">96</button>
               <button class="hdr-btn count-quick" data-count="512" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">512</button>
@@ -266,8 +266,8 @@
           <label class="chk-row" title="Toggle overhead studio key/fill/rim lighting OFF to view pure Planck blackbody point-light illumination from the hot actuator sphere & molten materials"><span>💡 Studio Main Light</span><input id="ctrl-main-light" type="checkbox" checked /></label>
           <label class="chk-row" style="margin-top:2px;"><span>💧 Immerse in Water Bath (H₂O SPH)</span><input id="ctrl-water-bath" type="checkbox" checked /></label>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">12 layers</b></div>
-            <input id="ctrl-water-depth" type="range" min="3" max="24" step="1" value="12" />
+            <div class="ctrl-head"><span>Water Bath Fill Depth</span><b id="val-water-depth">24 layers</b></div>
+            <input id="ctrl-water-depth" type="range" min="3" max="24" step="1" value="24" />
           </div>
           <div id="water-bath-subopts" style="display:flex;flex-direction:column;gap:4px;padding-left:10px;border-left:2px solid var(--border);margin-top:2px;">
             <label class="chk-row" title="Couple water bath thermodynamics: convective quenching, boiling into rising steam (>373 K), condensing at the cold ceiling & freezing into solid ice (<273 K)"><span>🔥 Water Thermodynamic Coupling</span><input id="ctrl-water-thermo" type="checkbox" checked /></label>
@@ -286,8 +286,8 @@
             <input id="ctrl-ceil-temp" type="range" min="80" max="1200" step="10" value="180" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Actuator Sphere Temp</span><b id="val-sphere-temp">1090 K</b></div>
-            <input id="ctrl-sphere-temp" type="range" min="80" max="2400" step="10" value="1090" />
+            <div class="ctrl-head"><span>Actuator Sphere Temp</span><b id="val-sphere-temp">960 K</b></div>
+            <input id="ctrl-sphere-temp" type="range" min="80" max="2400" step="10" value="960" />
           </div>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Sphere Radius</span><b id="val-sphere-rad">2.1 m</b></div>
@@ -303,12 +303,12 @@
             <input id="ctrl-thermal" type="range" min="1" max="120" step="1" value="60" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Impact Fracture Gain</span><b id="val-fracture">1.0×</b></div>
-            <input id="ctrl-fracture" type="range" min="0" max="4" step="0.1" value="1.0" />
+            <div class="ctrl-head"><span>Impact Fracture Gain</span><b id="val-fracture">0.5×</b></div>
+            <input id="ctrl-fracture" type="range" min="0" max="4" step="0.1" value="0.5" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Chemical Reactions (Gate 2)</span><b id="val-rxn-gain">0.0×</b></div>
-            <input id="ctrl-rxn-gain" type="range" min="0" max="3" step="0.1" value="0.0" />
+            <div class="ctrl-head"><span>Chemical Reactions (Gate 2)</span><b id="val-rxn-gain">1.0×</b></div>
+            <input id="ctrl-rxn-gain" type="range" min="0" max="3" step="0.1" value="1.0" />
           </div>
           <div class="btn-row">
             <button id="btn-heat-blast" class="hdr-btn" type="button">🔥 Forge Heat</button>

@@ -7,7 +7,7 @@
 //   2. Preserving all unrelated params (`theme`, `embedded`, `crt`, `cap*`, etc.)
 //   3. Strictly validating and clamping every numeric/enum/boolean parameter!
 
-export const DYNAMICS_DEFAULT_SEED = 20261127;
+export const DYNAMICS_DEFAULT_SEED = 20284884;
 
 const VALID_SHAPES = new Set(['Mix', 'Box', 'Cylinder', 'Sphere', 'Tetris']);
 const VALID_MAT_MODES = new Set(['preset-mix', 'selected-only']);

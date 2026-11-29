@@ -108,7 +108,7 @@ export const DYNAMICS_PRESETS = Object.freeze([
     id: 'mega-toychest-1k',
     name: 'Mega Swarm (1,200 Bodies)',
     tag: '10× SCALE',
-    summary: 'High-density 10× GPU scaling showcase: 1,200 multi-material Gate 1–2 rigid shapes (crank slider up to 3,200!) running inside the exact Blelloch-scan CSR spatial directory with zero-copy instanced PBR.',
+    summary: 'High-density 10× GPU scaling showcase: 1,200 multi-material Gate 1–2 rigid shapes (crank slider up to 3,200!) densely packed inside the fixed laboratory container with exact Blelloch-scan CSR & instanced PBR.',
     materials: ['Fe', 'Au', 'Cu', 'Al', 'H2O', 'SiO2', 'Sn', 'NaCl'],
     shape: 'Mix',
     objectCount: 1200,
@@ -117,11 +117,11 @@ export const DYNAMICS_PRESETS = Object.freeze([
     floorTempK: 293,
     ambientTempK: 293,
     sphereTempK: 340,
-    sphereRadius: 3.4,
+    sphereRadius: 2.1,
     oscillate: true,
-    ampX: 6.2, ampY: 2.2, ampZ: 6.2,
+    ampX: 3.4, ampY: 1.4, ampZ: 3.4,
     gravityY: -9.81,
-    boxHalfX: 11.5, boxHeight: 28.0, boxHalfZ: 11.5,
+    boxHalfX: 6.2, boxHeight: 15.0, boxHalfZ: 6.2,
     thermalGain: 10.0,
     fractureGain: 0.2,
     reactionGain: 0.0,
@@ -361,14 +361,9 @@ export async function mountUlgDynamicsDemo() {
   const isLightThemeNow = () => document.documentElement.getAttribute('data-ulg-theme-mode') === 'light';
 
   function computeEffectiveArena() {
-    // Smoothly expand arena footprint when cranking body count up to 3,200 (10x scale!)
-    const volScale = params.objectCount > 140
-      ? Math.pow(params.objectCount / 115, 1 / 3) * (params.resolution >= 2 ? 1.18 : 1.0)
-      : 1.0;
-    const halfX = Math.max(params.boxHalfX, Math.min(24.0, 5.8 * volScale));
-    const halfZ = Math.max(params.boxHalfZ, Math.min(24.0, 5.8 * volScale));
-    const height = Math.max(params.boxHeight, Math.min(52.0, 15.0 * volScale));
-    return { halfX, height, halfZ };
+    // Container dimensions stay strictly fixed — increasing body count or particles/side
+    // NEVER expands the laboratory container!
+    return { halfX: params.boxHalfX, height: params.boxHeight, halfZ: params.boxHalfZ };
   }
 
   function buildSceneSpecsFromParams() {
@@ -388,33 +383,46 @@ export async function mountUlgDynamicsDemo() {
       ? [params.selectedMaterial]
       : preset.materials;
 
-    const r = params.particleRadius;
     const N = params.resolution;
     const arena = computeEffectiveArena();
     activeArena = arena;
     const rigidBodySpecs = [];
     const freeFluidParticles = [];
 
-    // 1. Build Toychest compound rigid objects FIRST on a non-overlapping jittered 3D lattice.
-    //    When `params.waterBath` is enabled, rigid bodies start down inside the tank (y >= 0.85)
-    //    so everything is genuinely immersed underwater, and the water bath carves exact zero-overlap
-    //    voids around every submerged body and the actuator sphere!
-    const minSpawnY = params.waterBath ? 0.85 : 1.4;
+    // 1. Keep container strictly fixed: subdivide particles/side within consistent block size,
+    //    and smoothly pack finer objects when objectCount ramps up toward 3,200 so every body
+    //    fits cleanly inside the fixed container without overlap or container growth!
+    const minSpawnY = params.waterBath ? 0.65 : 1.0;
     const hasTetris = params.spawnShape === 'Mix' || params.spawnShape === 'Tetris';
-    const bodySpan = Math.max(2 * r * N * (hasTetris ? 2.15 : 1.32), 0.55);
-    const margin = Math.max(0.8, bodySpan * 0.65);
+    const shapeSpanFactor = hasTetris ? 2.15 : 1.32;
+    // Keep physical block size steady across N=1..3 (N=2 matches base particleRadius=0.175)
+    let r = Math.max(0.09, Math.min(0.24, params.particleRadius * (2.0 / Math.max(1, N))));
+    let desiredSpan = Math.max(2 * r * N * shapeSpanFactor, 0.36);
+
+    const baseMargin = 0.45;
+    const availW = Math.max(2.0, 2 * (arena.halfX - baseMargin));
+    const availD = Math.max(2.0, 2 * (arena.halfZ - baseMargin));
+    const availH = Math.max(2.0, arena.height - minSpawnY - baseMargin);
+    const maxCellStride = Math.cbrt((availW * availD * availH * 0.78) / Math.max(1, params.objectCount));
+    if (desiredSpan > maxCellStride) {
+      const shrink = maxCellStride / desiredSpan;
+      r = Math.max(0.036, r * shrink);
+      desiredSpan = Math.max(2 * r * N * shapeSpanFactor, maxCellStride * 0.96);
+    }
+
+    const bodySpan = desiredSpan;
+    const margin = Math.max(0.25, Math.min(0.75, bodySpan * 0.55));
     const usableX = Math.max(2.0, 2 * (arena.halfX - margin));
     const usableZ = Math.max(2.0, 2 * (arena.halfZ - margin));
+    const usableH = Math.max(2.0, arena.height - minSpawnY - margin);
     const colsX = Math.max(2, Math.floor(usableX / bodySpan));
     const colsZ = Math.max(2, Math.floor(usableZ / bodySpan));
     const perLayer = colsX * colsZ;
     const stepX = usableX / colsX;
     const stepZ = usableZ / colsZ;
-    const neededLayers = Math.ceil(params.objectCount / perLayer);
-    const maxAvailH = Math.max(bodySpan * neededLayers + 2.0, arena.height - minSpawnY - margin);
-    const effHeight = Math.max(arena.height, minSpawnY + neededLayers * bodySpan + margin + 1.5);
-    activeArena = { halfX: arena.halfX, height: effHeight, halfZ: arena.halfZ };
-    const stepY = Math.max(bodySpan, Math.min(bodySpan * 1.18, maxAvailH / Math.max(1, neededLayers)));
+    const neededLayers = Math.max(1, Math.ceil(params.objectCount / perLayer));
+    // Strictly keep every layer inside the fixed container height [minSpawnY, arena.height - margin]!
+    const stepY = Math.min(bodySpan * 1.12, usableH / neededLayers);
 
     // Pre-cache particle clouds per (shape, material) for instantaneous 3,200-body spawn!
     const shapeCache = new Map();
@@ -495,10 +503,11 @@ export async function mountUlgDynamicsDemo() {
       const poolLayers = Math.max(2, Math.min(12, Math.trunc(Number(params.waterBathLayers) || 8)));
       const poolCap = hardwareCaps.tier === 'mobile' ? 1800 : 4800;
 
-      // Adapt fluid spacing smoothly on giant 10x arenas so the bath covers the whole footprint cleanly
-      const estCols = ((2 * hx) / (r * 1.98)) * ((2 * hz) / (r * 1.98)) * poolLayers;
+      // Keep uniform lush water bath particles inside the fixed container
+      const basePoolR = params.particleRadius;
+      const estCols = ((2 * hx) / (basePoolR * 1.98)) * ((2 * hz) / (basePoolR * 1.98)) * poolLayers;
       const scaleSpacing = estCols > poolCap * 1.15 ? Math.cbrt(estCols / (poolCap * 1.05)) : 1.0;
-      const poolR = Math.min(0.42, r * scaleSpacing);
+      const poolR = Math.min(0.32, basePoolR * scaleSpacing);
       const spacing = poolR * 1.96;
 
       const poolMat1 = preset.initialFluidPool && preset.poolMaterial ? preset.poolMaterial : 'H2O';
@@ -1173,6 +1182,7 @@ export async function mountUlgDynamicsDemo() {
       gpuErrors: [...gpuErrors],
       hardwareTier: hardwareCaps.tier,
       maxBodyCount,
+      arena: { ...activeArena },
       cameraDist: cam.dist,
       discoveredReactions: activeReactions,
       moduleRegistered: moduleRegistry.hasModule('hybrid-rigid-sph-dynamics@1')

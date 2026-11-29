@@ -371,14 +371,24 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(thermUi.tel.reactionEventCount > 0, `thermite-ignition must ignite Al+Fe2O3 on GPU (got ${thermUi.tel.reactionEventCount})`);
     await saveShot('08-thermite-ignition');
 
-    // 10x Max Body Count Stress Proof: 3,200 live rigid bodies!
+    // 10x Max Body Count Stress Proof: 3,200 live rigid bodies inside the EXACT SAME FIXED container!
     const megaUi = await page.evaluate(async () => {
-      window.__ulgDynamicsDemo.setPreset('mega-toychest-1k');
+      window.__ulgDynamicsDemo.setPreset('toychest-mix');
+      const baseArena = window.__ulgDynamicsDemo.getState().arena;
       window.__ulgDynamicsDemo.setParams({ objectCount: 3200, resolution: 1 });
+      const arena3200 = window.__ulgDynamicsDemo.getState().arena;
       const tel = await window.__ulgDynamicsDemo.stepOnce(14);
-      return { tel, state: window.__ulgDynamicsDemo.getState() };
+      // Also verify raising particles/side to 3 does NOT enlarge the container!
+      window.__ulgDynamicsDemo.setParams({ objectCount: 64, resolution: 3 });
+      const arenaRes3 = window.__ulgDynamicsDemo.getState().arena;
+      // Switch back to 3200 for visual screenshot audit
+      window.__ulgDynamicsDemo.setParams({ objectCount: 3200, resolution: 1 });
+      const telShot = await window.__ulgDynamicsDemo.stepOnce(14);
+      return { tel, telShot, baseArena, arena3200, arenaRes3, state: window.__ulgDynamicsDemo.getState() };
     });
     assert.deepEqual(megaUi.state.gpuErrors, []);
+    assert.deepEqual(megaUi.arena3200, megaUi.baseArena, `Increasing bodies to 3200 must NOT enlarge container: ${JSON.stringify(megaUi.arena3200)} vs ${JSON.stringify(megaUi.baseArena)}`);
+    assert.deepEqual(megaUi.arenaRes3, megaUi.baseArena, `Increasing particles/side to 3 must NOT enlarge container: ${JSON.stringify(megaUi.arenaRes3)} vs ${JSON.stringify(megaUi.baseArena)}`);
     assert.equal(megaUi.tel.bodyCount, 3200, `Expected 3200 rigid bodies, got ${megaUi.tel.bodyCount}`);
     assert.ok(Number.isFinite(megaUi.tel.kineticEnergy) && megaUi.tel.kineticEnergy > 0, '3200-body swarm must have finite active kinetic energy');
     await saveShot('09-mega-3200-bodies');

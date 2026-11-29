@@ -14,7 +14,7 @@ import {
 import { initUlgExoWebTuiBridge } from './ulgExoWebTuiBridge.js';
 import {
   CURATED_DYNAMICS_MATERIALS,
-  buildDynamicsMaterialGpuTable,
+  buildDynamicsMaterialAndReactionTables,
   resolveDynamicsMaterial
 } from '../runtime/sph/materialDynamicsBank.js';
 import {
@@ -53,6 +53,78 @@ export const DYNAMICS_PRESETS = Object.freeze([
     boxHalfX: 6.2, boxHeight: 15.0, boxHalfZ: 6.2,
     thermalGain: 14.0,
     fractureGain: 0.22,
+    reactionGain: 0.0,
+    initialFluidPool: false
+  },
+  {
+    id: 'alkali-water-rxn',
+    name: 'Alkali + Water Reaction (Na/Cs + H₂O)',
+    tag: 'RXN + SPH',
+    summary: 'Gate 2 chemistry live on GPU: Sodium (Na) & Cesium (Cs) ignite on contact with the H₂O SPH pool (2 M + 2 H₂O → 2 MOH + H₂), releasing exothermic heat, rising H₂ gas plumes & molten hydroxide while Fe & Au stay inert!',
+    materials: ['Na', 'Cs', 'Fe', 'Au'],
+    shape: 'Box',
+    objectCount: 44,
+    resolution: 2,
+    initTempK: 295,
+    floorTempK: 295,
+    ambientTempK: 295,
+    sphereTempK: 295,
+    sphereRadius: 1.5,
+    oscillate: true,
+    ampX: 3.0, ampY: 0.6, ampZ: 2.2,
+    gravityY: -9.81,
+    boxHalfX: 5.4, boxHeight: 14.0, boxHalfZ: 5.4,
+    thermalGain: 16.0,
+    fractureGain: 0.35,
+    reactionGain: 1.5,
+    initialFluidPool: true,
+    poolMaterial: 'H2O',
+    poolTempK: 296
+  },
+  {
+    id: 'thermite-ignition',
+    name: 'Thermite Ignition (Al + Fe₂O₃)',
+    tag: 'THERMITE',
+    summary: 'Aluminum (Al) & Hematite (Fe₂O₃) sit safely inert below 860 K until the 1,950 K actuator sphere sweeps through — triggering 2 Al + Fe₂O₃ → Al₂O₃ + 2 Fe and pouring blazing molten Iron SPH!',
+    materials: ['Al', 'Fe2O3', 'Al', 'Fe2O3', 'W'],
+    shape: 'Box',
+    objectCount: 84,
+    resolution: 2,
+    initTempK: 420,
+    floorTempK: 480,
+    ambientTempK: 360,
+    sphereTempK: 1950,
+    sphereRadius: 2.2,
+    oscillate: true,
+    ampX: 2.8, ampY: 0.7, ampZ: 2.8,
+    gravityY: -9.81,
+    boxHalfX: 5.0, boxHeight: 14.0, boxHalfZ: 5.0,
+    thermalGain: 48.0,
+    fractureGain: 0.25,
+    reactionGain: 2.2,
+    initialFluidPool: false
+  },
+  {
+    id: 'mega-toychest-1k',
+    name: 'Mega Swarm (1,200 Bodies)',
+    tag: '10× SCALE',
+    summary: 'High-density 10× GPU scaling showcase: 1,200 multi-material Gate 1–2 rigid shapes (crank slider up to 3,200!) running inside the exact Blelloch-scan CSR spatial directory with zero-copy instanced PBR.',
+    materials: ['Fe', 'Au', 'Cu', 'Al', 'H2O', 'SiO2', 'Sn', 'NaCl'],
+    shape: 'Mix',
+    objectCount: 1200,
+    resolution: 1,
+    initTempK: 262,
+    floorTempK: 293,
+    ambientTempK: 293,
+    sphereTempK: 340,
+    sphereRadius: 3.4,
+    oscillate: true,
+    ampX: 6.2, ampY: 2.2, ampZ: 6.2,
+    gravityY: -9.81,
+    boxHalfX: 11.5, boxHeight: 28.0, boxHalfZ: 11.5,
+    thermalGain: 10.0,
+    fractureGain: 0.2,
+    reactionGain: 0.0,
     initialFluidPool: false
   },
   {
@@ -191,12 +263,13 @@ export async function mountUlgDynamicsDemo() {
     name: 'ulg-dynamics-toychest',
     baseCount: hardwareCaps.tier === 'mobile' ? 48 : 112,
     minCount: 24,
-    maxCount: 360,
-    multiple: 8,
+    maxCount: 3600,
+    multiple: 16,
     strideBytes: 256,
     buffersCount: 4,
-    memoryFraction: 0.25
+    memoryFraction: 0.35
   }, { capabilities: hardwareCaps, overrides: capOverrides });
+  const maxBodyCount = hardwareCaps.tier === 'mobile' ? 1200 : 3200;
 
   let device = null;
   let format = 'bgra8unorm';
@@ -240,7 +313,7 @@ export async function mountUlgDynamicsDemo() {
   const activePreset = presetById(initialPresetId);
   const params = {
     presetId: activePreset.id,
-    objectCount: Math.min(workloadCap.count, activePreset.objectCount),
+    objectCount: Math.min(maxBodyCount, activePreset.objectCount),
     resolution: hardwareCaps.tier === 'mobile' ? 1 : activePreset.resolution,
     spawnShape: activePreset.shape,
     selectedMaterial: 'H2O',
@@ -257,6 +330,7 @@ export async function mountUlgDynamicsDemo() {
     ampZ: activePreset.ampZ,
     thermalGain: activePreset.thermalGain,
     fractureGain: activePreset.fractureGain,
+    reactionGain: Number(activePreset.reactionGain) || 0.0,
     boxHalfX: activePreset.boxHalfX,
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
@@ -267,6 +341,8 @@ export async function mountUlgDynamicsDemo() {
 
   let session = null;
   let currentSpecs = [];
+  let activeArena = { halfX: params.boxHalfX, height: params.boxHeight, halfZ: params.boxHalfZ };
+  let activeReactions = [];
   let simClock = 0;
   let dragging = false;
   let dragMode = 'orbit'; // 'orbit' | 'pan' | 'sphere'
@@ -282,32 +358,49 @@ export async function mountUlgDynamicsDemo() {
 
   const isLightThemeNow = () => document.documentElement.getAttribute('data-ulg-theme-mode') === 'light';
 
+  function computeEffectiveArena() {
+    // Smoothly expand arena footprint when cranking body count up to 3,200 (10x scale!)
+    const volScale = params.objectCount > 140
+      ? Math.pow(params.objectCount / 115, 1 / 3) * (params.resolution >= 2 ? 1.18 : 1.0)
+      : 1.0;
+    const halfX = Math.max(params.boxHalfX, Math.min(24.0, 5.8 * volScale));
+    const halfZ = Math.max(params.boxHalfZ, Math.min(24.0, 5.8 * volScale));
+    const height = Math.max(params.boxHeight, Math.min(52.0, 15.0 * volScale));
+    return { halfX, height, halfZ };
+  }
+
   function buildSceneSpecsFromParams() {
     const preset = presetById(params.presetId);
     const rand = makePrng(params.seed);
     const allKeys = [...new Set([
       ...CURATED_DYNAMICS_MATERIALS.map((m) => m.key),
       ...preset.materials,
+      ...(preset.poolMaterial ? [preset.poolMaterial] : []),
+      ...(preset.secondPoolMaterial ? [preset.secondPoolMaterial] : []),
       params.selectedMaterial
     ])];
-    const materialTable = buildDynamicsMaterialGpuTable(allKeys);
+    const { materialTable, reactionTable } = buildDynamicsMaterialAndReactionTables(allKeys);
+    activeReactions = reactionTable.reactions;
     const palette = params.spawnMaterialMode === 'selected-only'
       ? [params.selectedMaterial]
       : preset.materials;
 
     const r = params.particleRadius;
     const N = params.resolution;
+    const arena = computeEffectiveArena();
+    activeArena = arena;
     const rigidBodySpecs = [];
     const freeFluidParticles = [];
 
-    // Optional initial localized SPH liquid pool (e.g., Buoyancy Tank or Cryo Quench)
+    // Optional initial localized SPH liquid pool (e.g., Buoyancy Tank, Alkali+Water, or Cryo Quench)
     let minSpawnY = 1.4;
     if (preset.initialFluidPool) {
       const poolR = r;
       const spacing = poolR * 1.98;
-      const hx = Math.max(2.2, params.boxHalfX - 0.65);
-      const hz = Math.max(2.2, params.boxHalfZ - 0.65);
+      const hx = Math.max(2.2, arena.halfX - 0.65);
+      const hz = Math.max(2.2, arena.halfZ - 0.65);
       const poolLayers = hardwareCaps.tier === 'mobile' ? 4 : 6;
+      const poolCap = hardwareCaps.tier === 'mobile' ? 1400 : 3200;
       const poolMat1 = preset.poolMaterial || 'H2O';
       const poolT1 = preset.poolTempK ?? 295;
       const poolMat2 = preset.secondPoolMaterial || null;
@@ -317,7 +410,7 @@ export async function mountUlgDynamicsDemo() {
         const y = poolR + 0.1 + ly * spacing;
         for (let x = -hx + poolR; x <= hx - poolR; x += spacing) {
           for (let z = -hz + poolR; z <= hz - poolR; z += spacing) {
-            if (freeFluidParticles.length >= 2200) break;
+            if (freeFluidParticles.length >= poolCap) break;
             const useSecond = Boolean(poolMat2) && x > 0.2 && ly >= 2;
             freeFluidParticles.push({
               position: [
@@ -334,39 +427,68 @@ export async function mountUlgDynamicsDemo() {
           }
         }
       }
-      minSpawnY = poolLayers * spacing + 1.2;
+      minSpawnY = poolLayers * spacing + 0.9;
     }
 
-    // Build Toychest compound rigid objects (Boxes, Cylinders, Spheres, 3D Tetris polyominoes)
-    const spawnRad = Math.max(1.8, Math.min(params.boxHalfX, params.boxHalfZ) - 1.2);
-    const vStep = Math.max(0.28, N * 2 * r * 0.42);
+    // Build Toychest compound rigid objects on a non-overlapping jittered 3D lattice so
+    // even 3,200 bodies spawn cleanly without initial interpenetration explosions!
+    const hasTetris = params.spawnShape === 'Mix' || params.spawnShape === 'Tetris';
+    const bodySpan = Math.max(2 * r * N * (hasTetris ? 2.15 : 1.32), 0.55);
+    const margin = Math.max(0.8, bodySpan * 0.65);
+    const usableX = Math.max(2.0, 2 * (arena.halfX - margin));
+    const usableZ = Math.max(2.0, 2 * (arena.halfZ - margin));
+    const colsX = Math.max(2, Math.floor(usableX / bodySpan));
+    const colsZ = Math.max(2, Math.floor(usableZ / bodySpan));
+    const perLayer = colsX * colsZ;
+    const stepX = usableX / colsX;
+    const stepZ = usableZ / colsZ;
+    const neededLayers = Math.ceil(params.objectCount / perLayer);
+    const maxAvailH = Math.max(bodySpan * neededLayers + 2.0, arena.height - minSpawnY - margin);
+    const effHeight = Math.max(arena.height, minSpawnY + neededLayers * bodySpan + margin + 1.5);
+    activeArena = { halfX: arena.halfX, height: effHeight, halfZ: arena.halfZ };
+    const stepY = Math.max(bodySpan, Math.min(bodySpan * 1.18, maxAvailH / Math.max(1, neededLayers)));
+
+    // Pre-cache particle clouds per (shape, material) for instantaneous 3,200-body spawn!
+    const shapeCache = new Map();
+    const getShapeSpec = (shape, matKey) => {
+      const ck = `${shape}|${matKey}|${N}|${r}`;
+      if (shapeCache.has(ck)) return shapeCache.get(ck);
+      const built = buildToychestShapeParticles({
+        shape,
+        resolution: N,
+        particleRadius: r,
+        material: resolveDynamicsMaterial(matKey)
+      });
+      shapeCache.set(ck, built);
+      return built;
+    };
+
     for (let i = 0; i < params.objectCount; i += 1) {
       let shape = params.spawnShape;
       if (shape === 'Mix') {
         const u = rand();
-        if (u < 0.28) shape = 'Box';
-        else if (u < 0.52) shape = 'Cylinder';
-        else if (u < 0.72) shape = 'Sphere';
+        if (u < 0.30) shape = 'Box';
+        else if (u < 0.56) shape = 'Cylinder';
+        else if (u < 0.78) shape = 'Sphere';
         else shape = `Tetris_${TETRIS_TYPES[Math.floor(rand() * TETRIS_TYPES.length)]}`;
       } else if (shape === 'Tetris') {
         shape = `Tetris_${TETRIS_TYPES[Math.floor(rand() * TETRIS_TYPES.length)]}`;
       }
       const matKey = palette[i % palette.length];
-      const mat = resolveDynamicsMaterial(matKey);
-      const builtShape = buildToychestShapeParticles({
-        shape,
-        resolution: N,
-        particleRadius: r,
-        material: mat
-      });
+      const builtShape = getShapeSpec(shape, matKey);
 
-      const ang = rand() * Math.PI * 2;
-      const rad = Math.sqrt(rand()) * spawnRad;
-      const px = Math.cos(ang) * rad;
-      const pz = Math.sin(ang) * rad;
-      const py = Math.min(params.boxHeight - 1.2, minSpawnY + (i % 24) * vStep + Math.floor(i / 24) * 0.35);
+      const layer = Math.floor(i / perLayer);
+      const inLayer = i % perLayer;
+      const gx = inLayer % colsX;
+      const gz = Math.floor(inLayer / colsX);
+      const jitterX = (rand() - 0.5) * Math.min(0.28, stepX * 0.22);
+      const jitterZ = (rand() - 0.5) * Math.min(0.28, stepZ * 0.22);
+      const jitterY = (rand() - 0.5) * Math.min(0.18, stepY * 0.14);
 
-      // Brittle impact preset drops objects with crisp initial downward speed for immediate shattering contrast
+      const px = -arena.halfX + margin + (gx + 0.5) * stepX + jitterX;
+      const pz = -arena.halfZ + margin + (gz + 0.5) * stepZ + jitterZ;
+      const py = minSpawnY + (layer + 0.5) * stepY + jitterY;
+
       const vy0 = params.presetId === 'brittle-impact' ? -(3.5 + rand() * 3.5) : (rand() - 0.5) * 0.6;
       rigidBodySpecs.push({
         position: [px, py, pz],
@@ -382,7 +504,39 @@ export async function mountUlgDynamicsDemo() {
       });
     }
 
-    return { materialTable, rigidBodySpecs, freeFluidParticles };
+    return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles };
+  }
+
+  function frameCameraForArena() {
+    const scale = Math.max(1.0, activeArena.halfX / 6.2);
+    cam.dist = Math.min(92.0, 17.5 * scale);
+    cam.target = [0, Math.min(14.0, 3.0 * scale), 0];
+  }
+
+  function updateReactionsInspector() {
+    const el = document.getElementById('dyn-rxn-list');
+    if (!el) return;
+    const relevant = activeReactions.filter((rx) => {
+      const preset = presetById(params.presetId);
+      const activeSet = new Set([
+        ...(params.spawnMaterialMode === 'selected-only' ? [params.selectedMaterial] : preset.materials),
+        ...(preset.poolMaterial ? [preset.poolMaterial] : []),
+        ...(preset.secondPoolMaterial ? [preset.secondPoolMaterial] : [])
+      ].map((s) => String(s).toLowerCase()));
+      return activeSet.has(rx.leftKey.toLowerCase()) && activeSet.has(rx.rightKey.toLowerCase());
+    });
+    const list = relevant.length ? relevant : activeReactions.slice(0, 6);
+    if (!list.length) {
+      el.innerHTML = '<div>No exothermic pairs in current material set.</div>';
+      return;
+    }
+    const enabled = params.reactionGain > 0;
+    el.innerHTML = list.slice(0, 8).map((rx) => `
+      <div style="padding:4px 6px;border:1px solid var(--border);border-radius:4px;opacity:${enabled ? '1' : '0.62'};">
+        <div style="color:var(--text);font-weight:700;">${rx.equation}</div>
+        <div>T_ign ≥ ${rx.activationTempK} K · ΔH = ${rx.enthalpyKJPerEq} kJ · ${enabled ? 'ACTIVE' : 'OFF (gain=0)'}</div>
+      </div>
+    `).join('');
   }
 
   function rebuildWorld() {
@@ -390,7 +544,8 @@ export async function mountUlgDynamicsDemo() {
       session.dispose();
       session = null;
     }
-    const { materialTable, rigidBodySpecs, freeFluidParticles } = buildSceneSpecsFromParams();
+    const prevHalfX = activeArena.halfX;
+    const { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles } = buildSceneSpecsFromParams();
     currentSpecs = rigidBodySpecs;
     simClock = 0;
     manualSpherePos = [0, Math.max(params.sphereRadius + 0.35, 2.2), 0];
@@ -399,8 +554,9 @@ export async function mountUlgDynamicsDemo() {
       rigidBodySpecs,
       freeFluidParticles,
       materialTable,
-      boxMin: [-params.boxHalfX, 0.0, -params.boxHalfZ],
-      boxMax: [params.boxHalfX, params.boxHeight, params.boxHalfZ],
+      reactionTable,
+      boxMin: [-activeArena.halfX, 0.0, -activeArena.halfZ],
+      boxMax: [activeArena.halfX, activeArena.height, activeArena.halfZ],
       enableBoxBounds: true,
       gravity: [0, params.gravityY, 0],
       floorTempK: params.floorTempK,
@@ -409,26 +565,33 @@ export async function mountUlgDynamicsDemo() {
       sphereRadius: params.sphereRadius,
       sphereTempK: params.sphereTempK,
       thermalGain: params.thermalGain,
-      fractureGain: params.fractureGain
+      fractureGain: params.fractureGain,
+      reactionGain: params.reactionGain
     });
+    if (Math.abs(activeArena.halfX - prevHalfX) > 2.0) {
+      frameCameraForArena();
+    }
     renderer.bindSession(session, currentSpecs);
     updateTelemetryUi(session.getTelemetry());
     updateMaterialInspector(params.selectedMaterial);
+    updateReactionsInspector();
   }
 
   function syncRuntimeKnobs() {
     if (!session) return;
     session.setRuntimeParams({
       gravity: [0, params.gravityY, 0],
-      boxMin: [-params.boxHalfX, 0.0, -params.boxHalfZ],
-      boxMax: [params.boxHalfX, params.boxHeight, params.boxHalfZ],
+      boxMin: [-activeArena.halfX, 0.0, -activeArena.halfZ],
+      boxMax: [activeArena.halfX, activeArena.height, activeArena.halfZ],
       floorTempK: params.floorTempK,
       ambientTempK: params.ambientTempK,
       sphereRadius: params.sphereRadius,
       sphereTempK: params.sphereTempK,
       thermalGain: params.thermalGain,
-      fractureGain: params.fractureGain
+      fractureGain: params.fractureGain,
+      reactionGain: params.reactionGain
     });
+    updateReactionsInspector();
   }
 
   // ---- UI Rendering & Sync ----
@@ -478,6 +641,8 @@ export async function mountUlgDynamicsDemo() {
     set('hud-sph', `${tel.sphLiquidCount}`);
     set('hud-frac', `${tel.fracturedCount}`);
     set('hud-vapor', `${tel.vaporCount}`);
+    set('hud-rxn', `${tel.reactionEventCount || 0}`);
+    set('hud-rxn-badge', `${tel.reactionEventCount || 0}`);
     set('hud-temp', `${Math.round(tel.avgTempK)} K`);
     set('hud-ke', tel.kineticEnergy >= 1e6 ? `${(tel.kineticEnergy / 1e6).toFixed(2)} MJ` : `${(tel.kineticEnergy / 1e3).toFixed(1)} kJ`);
 
@@ -486,6 +651,10 @@ export async function mountUlgDynamicsDemo() {
       const active = tel.sphLiquidCount > 0 || tel.vaporCount > 0;
       sphPill.textContent = active ? `SPH ACTIVE (${tel.sphLiquidCount})` : 'SPH DORMANT (0)';
       sphPill.dataset.active = active ? '1' : '0';
+    }
+    const rxnChip = document.getElementById('hud-rxn-chip');
+    if (rxnChip) {
+      rxnChip.dataset.active = (tel.reactionEventCount || 0) > 0 ? '1' : '0';
     }
   }
 
@@ -543,6 +712,7 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-gravity', params.gravityY, 'val-gravity', (v) => `${Number(v).toFixed(1)} m/s²`);
     bindVal('ctrl-thermal', params.thermalGain, 'val-thermal', (v) => `${Number(v).toFixed(0)}×`);
     bindVal('ctrl-fracture', params.fractureGain, 'val-fracture', (v) => `${Number(v).toFixed(1)}×`);
+    bindVal('ctrl-rxn-gain', params.reactionGain, 'val-rxn-gain', (v) => `${Number(v).toFixed(1)}×`);
     const oscCb = document.getElementById('ctrl-oscillate');
     if (oscCb) oscCb.checked = params.oscillate;
     const pauseBtn = document.getElementById('btn-pause');
@@ -558,7 +728,7 @@ export async function mountUlgDynamicsDemo() {
   function applyPreset(presetId) {
     const p = presetById(presetId);
     params.presetId = p.id;
-    params.objectCount = Math.min(workloadCap.count, p.objectCount);
+    params.objectCount = Math.min(maxBodyCount, p.objectCount);
     params.resolution = hardwareCaps.tier === 'mobile' ? 1 : p.resolution;
     params.spawnShape = p.shape;
     params.floorTempK = p.floorTempK;
@@ -575,6 +745,7 @@ export async function mountUlgDynamicsDemo() {
     params.boxHalfZ = p.boxHalfZ;
     params.thermalGain = p.thermalGain;
     params.fractureGain = p.fractureGain;
+    params.reactionGain = Number(p.reactionGain) || 0.0;
     params.selectedMaterial = p.materials[0] || 'Fe';
     renderPresetButtons();
     renderMaterialPalette();
@@ -586,7 +757,21 @@ export async function mountUlgDynamicsDemo() {
 
   function bindControlEvents() {
     const on = (id, ev, fn) => document.getElementById(id)?.addEventListener(ev, fn);
-    on('ctrl-count', 'change', (e) => { params.objectCount = Math.max(8, Math.min(360, Number(e.target.value) || 64)); syncSlidersFromParams(); rebuildWorld(); });
+    const setCountAndRebuild = (val) => {
+      params.objectCount = Math.max(8, Math.min(maxBodyCount, Math.trunc(Number(val) || 96)));
+      // Keep 3,200-body swarms silky-smooth automatically if user picks >1,000 bodies at high resolution
+      if (params.objectCount >= 1000 && params.resolution >= 3) params.resolution = 1;
+      syncSlidersFromParams();
+      rebuildWorld();
+    };
+    on('ctrl-count', 'change', (e) => setCountAndRebuild(e.target.value));
+    for (const qBtn of document.querySelectorAll('.count-quick')) {
+      qBtn.addEventListener('click', () => {
+        const cnt = Number(qBtn.dataset.count) || 96;
+        if (cnt >= 1000 && params.resolution > 1) params.resolution = 1;
+        setCountAndRebuild(cnt);
+      });
+    }
     on('ctrl-res', 'change', (e) => { params.resolution = Math.max(1, Math.min(3, Number(e.target.value) || 2)); syncSlidersFromParams(); rebuildWorld(); });
     on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; rebuildWorld(); });
     on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; rebuildWorld(); });
@@ -597,6 +782,7 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-gravity', 'input', (e) => { params.gravityY = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-thermal', 'input', (e) => { params.thermalGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-fracture', 'input', (e) => { params.fractureGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
+    on('ctrl-rxn-gain', 'input', (e) => { params.reactionGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-oscillate', 'change', (e) => { params.oscillate = Boolean(e.target.checked); });
     on('ctrl-z-picker', 'change', (e) => {
       const z = Math.max(1, Math.min(118, Math.trunc(Number(e.target.value) || 26)));
@@ -610,7 +796,7 @@ export async function mountUlgDynamicsDemo() {
     on('btn-pause', 'click', () => { params.paused = !params.paused; syncSlidersFromParams(); });
     on('btn-step', 'click', () => { params.paused = true; syncSlidersFromParams(); void stepOneFrame(1 / 60, true); });
     on('btn-reset', 'click', () => { params.seed = (params.seed + 7919) >>> 0; rebuildWorld(); });
-    on('btn-reset-cam', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; cam.dist = 17.5; cam.target = [0, 3.0, 0]; });
+    on('btn-reset-cam', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; frameCameraForArena(); });
     on('btn-drop-selected', 'click', () => {
       params.spawnMaterialMode = 'selected-only';
       syncSlidersFromParams();
@@ -644,18 +830,128 @@ export async function mountUlgDynamicsDemo() {
       if (dlg) dlg.hidden = true;
     });
 
-    // 3D Orbit + Pan + Shift-Drag Wrecking Sphere
+    const clampCamDist = (d) => Math.max(2.8, Math.min(115.0, d));
+    const applyZoomFactor = (factor) => {
+      cam.dist = clampCamDist(cam.dist * factor);
+    };
+
+    // On-screen touch-friendly Zoom In / Zoom Out / Reset buttons (tap + press-and-hold for mobile!)
+    const bindHoldZoom = (id, tapFactor, holdFactorPerTick) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      let holdTimer = null;
+      let didHold = false;
+      const stopHold = () => {
+        if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        didHold = false;
+        stopHold();
+        holdTimer = setInterval(() => {
+          didHold = true;
+          applyZoomFactor(holdFactorPerTick);
+        }, 32);
+        try { btn.setPointerCapture?.(e.pointerId); } catch {}
+      });
+      btn.addEventListener('pointerup', () => {
+        stopHold();
+        if (!didHold) applyZoomFactor(tapFactor);
+      });
+      btn.addEventListener('pointercancel', stopHold);
+      btn.addEventListener('pointerleave', stopHold);
+      btn.addEventListener('click', (e) => {
+        // Support keyboard / programmatic .click() activation
+        if (e.detail === 0) applyZoomFactor(tapFactor);
+      });
+    };
+    bindHoldZoom('btn-zoom-in', 0.80, 0.955);
+    bindHoldZoom('btn-zoom-out', 1.25, 1.047);
+    on('btn-zoom-reset', 'click', () => { cam.yaw = 0.62; cam.pitch = 0.42; frameCameraForArena(); });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+      if (e.key === '+' || e.key === '=') applyZoomFactor(0.84);
+      else if (e.key === '-' || e.key === '_') applyZoomFactor(1.19);
+    });
+
+    // Multi-Touch 3D Orbit + Two-Finger Pinch-to-Zoom & Pan + Mouse Wheel + Shift-Drag Wrecking Sphere
+    const activePointers = new Map();
+    let prevPinchDist = 0;
+    let prevPinchMidX = 0;
+    let prevPinchMidY = 0;
+
+    const readPinchMetrics = () => {
+      const pts = [...activePointers.values()];
+      if (pts.length < 2) return null;
+      const a = pts[0];
+      const b = pts[1];
+      return {
+        dist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
+        midX: 0.5 * (a.x + b.x),
+        midY: 0.5 * (a.y + b.y)
+      };
+    };
+
+    // Suppress mobile browser page pinch-zoom on the 3D WebGPU stage
+    canvas.addEventListener('touchstart', (e) => {
+      if (e.touches.length >= 2) e.preventDefault();
+    }, { passive: false });
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+    }, { passive: false });
+
     canvas.addEventListener('pointerdown', (e) => {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { canvas.setPointerCapture?.(e.pointerId); } catch {}
+      if (activePointers.size >= 2) {
+        const pm = readPinchMetrics();
+        if (pm) {
+          prevPinchDist = pm.dist;
+          prevPinchMidX = pm.midX;
+          prevPinchMidY = pm.midY;
+        }
+        dragging = true;
+        dragMode = 'pinch';
+        return;
+      }
       dragging = true;
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
       if (e.shiftKey) dragMode = 'sphere';
       else if (e.button === 2 || e.altKey) dragMode = 'pan';
       else dragMode = 'orbit';
-      canvas.setPointerCapture?.(e.pointerId);
     });
+
     canvas.addEventListener('pointermove', (e) => {
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
       if (!dragging) return;
+
+      if (activePointers.size >= 2) {
+        const pm = readPinchMetrics();
+        if (pm) {
+          if (prevPinchDist > 0) {
+            // Pinch apart -> pm.dist grows -> zoom IN (cam.dist shrinks)!
+            const ratio = prevPinchDist / pm.dist;
+            applyZoomFactor(Math.max(0.75, Math.min(1.33, ratio)));
+          }
+          const mdx = pm.midX - prevPinchMidX;
+          const mdy = pm.midY - prevPinchMidY;
+          const panScale = 0.0014 * cam.dist;
+          const rightX = Math.cos(cam.yaw);
+          const rightZ = -Math.sin(cam.yaw);
+          cam.target[0] -= rightX * mdx * panScale;
+          cam.target[2] -= rightZ * mdx * panScale;
+          cam.target[1] = Math.max(0.5, Math.min(activeArena.height, cam.target[1] + mdy * panScale));
+          prevPinchDist = pm.dist;
+          prevPinchMidX = pm.midX;
+          prevPinchMidY = pm.midY;
+        }
+        return;
+      }
+
       const dx = e.clientX - lastPtrX;
       const dy = e.clientY - lastPtrY;
       lastPtrX = e.clientX;
@@ -664,30 +960,55 @@ export async function mountUlgDynamicsDemo() {
         cam.yaw -= dx * 0.007;
         cam.pitch = Math.max(0.06, Math.min(1.48, cam.pitch + dy * 0.007));
       } else if (dragMode === 'pan') {
+        const panScale = 0.0014 * cam.dist;
         const rightX = Math.cos(cam.yaw);
         const rightZ = -Math.sin(cam.yaw);
-        cam.target[0] -= rightX * dx * 0.025;
-        cam.target[2] -= rightZ * dx * 0.025;
-        cam.target[1] = Math.max(0.5, Math.min(14, cam.target[1] + dy * 0.025));
+        cam.target[0] -= rightX * dx * panScale;
+        cam.target[2] -= rightZ * dx * panScale;
+        cam.target[1] = Math.max(0.5, Math.min(activeArena.height, cam.target[1] + dy * panScale));
       } else if (dragMode === 'sphere') {
         params.oscillate = false;
         const oscCb = document.getElementById('ctrl-oscillate');
         if (oscCb) oscCb.checked = false;
         const rightX = Math.cos(cam.yaw);
         const rightZ = -Math.sin(cam.yaw);
-        manualSpherePos[0] = Math.max(-params.boxHalfX, Math.min(params.boxHalfX, manualSpherePos[0] + rightX * dx * 0.04));
-        manualSpherePos[2] = Math.max(-params.boxHalfZ, Math.min(params.boxHalfZ, manualSpherePos[2] + rightZ * dx * 0.04));
-        manualSpherePos[1] = Math.max(params.sphereRadius * 0.6, Math.min(params.boxHeight - 1, manualSpherePos[1] - dy * 0.04));
+        manualSpherePos[0] = Math.max(-activeArena.halfX, Math.min(activeArena.halfX, manualSpherePos[0] + rightX * dx * 0.04));
+        manualSpherePos[2] = Math.max(-activeArena.halfZ, Math.min(activeArena.halfZ, manualSpherePos[2] + rightZ * dx * 0.04));
+        manualSpherePos[1] = Math.max(params.sphereRadius * 0.6, Math.min(activeArena.height - 1, manualSpherePos[1] - dy * 0.04));
       }
     });
-    const endDrag = () => { dragging = false; };
+
+    const endDrag = (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size >= 2) {
+        const pm = readPinchMetrics();
+        if (pm) {
+          prevPinchDist = pm.dist;
+          prevPinchMidX = pm.midX;
+          prevPinchMidY = pm.midY;
+        }
+        return;
+      }
+      prevPinchDist = 0;
+      if (activePointers.size === 1) {
+        // Re-anchor remaining finger cleanly so camera never snaps on finger lift
+        const [rem] = activePointers.values();
+        lastPtrX = rem.x;
+        lastPtrY = rem.y;
+        dragMode = 'orbit';
+        dragging = true;
+      } else {
+        dragging = false;
+      }
+    };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('lostpointercapture', endDrag);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       const dy = normalizeWheelDeltaY(e);
-      cam.dist = Math.max(5.5, Math.min(48.0, cam.dist * Math.exp(dy * 0.0012)));
+      applyZoomFactor(Math.exp(dy * 0.0012));
     }, { passive: false });
   }
 
@@ -718,7 +1039,12 @@ export async function mountUlgDynamicsDemo() {
 
     telTick += 1;
     const readTel = forceTel || (telTick % 6 === 0);
-    const tel = await session.step({ dt: 1 / 240, substeps: 4, readTelemetry: readTel });
+    const heavySwarm = session.particleCount > 18_000;
+    const tel = await session.step({
+      dt: heavySwarm ? 1 / 180 : 1 / 240,
+      substeps: heavySwarm ? 3 : 4,
+      readTelemetry: readTel
+    });
     if (readTel) updateTelemetryUi(tel);
 
     resizeCanvas();
@@ -772,9 +1098,16 @@ export async function mountUlgDynamicsDemo() {
       telemetry: session?.getTelemetry() || null,
       gpuErrors: [...gpuErrors],
       hardwareTier: hardwareCaps.tier,
+      maxBodyCount,
+      cameraDist: cam.dist,
+      discoveredReactions: activeReactions,
       moduleRegistered: moduleRegistry.hasModule('hybrid-rigid-sph-dynamics@1')
     }),
     getTelemetry: () => session?.getTelemetry() || null,
+    zoomBy: (factor) => {
+      cam.dist = Math.max(2.8, Math.min(115.0, cam.dist * Number(factor || 1)));
+      return cam.dist;
+    },
     setPreset: (id) => { applyPreset(id); return api.getState(); },
     setParams: (patch = {}) => {
       Object.assign(params, patch);

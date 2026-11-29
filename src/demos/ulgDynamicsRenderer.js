@@ -602,9 +602,10 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     col = col + ulg_planck_emission_lin(T_floor) * hearth * 0.48;
   }
 
-  // Smooth distance fade into studio horizon
+  // Smooth distance fade into studio horizon (scales dynamically with 10x arena footprint!)
   let dist = length(wp.xz - 0.5 * (u.box_min.xz + u.box_max.xz));
-  let fade = 1.0 - smoothstep(11.0, 26.0, dist);
+  let box_r = max(11.0, length(0.5 * (u.box_max.xz - u.box_min.xz)) * 1.45);
+  let fade = 1.0 - smoothstep(box_r, box_r * 2.25, dist);
   col = mix(u.ground_lin.xyz * 0.75, col, fade);
   return vec4<f32>(col, 1.0);
 }
@@ -845,6 +846,60 @@ fn fs_part_impostor(in: PartOut) -> FragOut {
   out.color = vec4<f32>(col, 1.0);
   out.depth = frag_z;
   return out;
+}
+`;
+
+// ---- Pass 2d: Translucent Volumetric Vapor / Reactive Gas Plumes (reg == 3: H2, Steam, CO2) ----
+const VAPOR_PLUME_WGSL = /* wgsl */ `
+${RENDER_SHARED_WGSL}
+
+@group(0) @binding(0) var<uniform> u: RenderUniforms;
+@group(0) @binding(1) var<storage, read> world_parts: array<WorldPart>;
+
+struct VaporOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) temp_k: f32,
+};
+
+@vertex
+fn vs_vapor(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) inst: u32
+) -> VaporOut {
+  var out: VaporOut;
+  let wp = world_parts[inst];
+  let reg = u32(round(wp.thermo.w));
+  if (reg != 3u) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.temp_k = 293.15;
+    return out;
+  }
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let c = corners[vid];
+  let r = wp.pos_r.w * 2.15 * u.sphere_thermo.w;
+  let vc = (u.view * vec4<f32>(wp.pos_r.xyz, 1.0)).xyz;
+  out.pos = u.proj * vec4<f32>(vc + vec3<f32>(c * r, 0.0), 1.0);
+  out.uv = c;
+  out.temp_k = wp.thermo.x;
+  return out;
+}
+
+@fragment
+fn fs_vapor(in: VaporOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let soft = pow(max(0.0, 1.0 - r2), 2.0);
+  let is_light = u.light_dir_amb.w > 0.5;
+  let base_plume = select(vec3<f32>(0.62, 0.80, 0.96), vec3<f32>(0.42, 0.56, 0.72), is_light);
+  // Hot reaction gas plumes (e.g. Na+H2O H2 sparks / thermite vapor) glow with live Planck incandescence!
+  let spark = ulg_planck_emission_lin(in.temp_k) * 0.85;
+  let alpha = clamp(soft * select(0.42, 0.34, is_light), 0.0, 0.72);
+  return vec4<f32>((base_plume * 0.95 + spark) * alpha, alpha);
 }
 `;
 
@@ -1240,6 +1295,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   const studioEnvMod = device.createShaderModule({ label: 'ulg-dyn-studio-env', code: STUDIO_ENV_WGSL });
   const solidPbrMod = device.createShaderModule({ label: 'ulg-dyn-solid-pbr', code: SOLID_MESH_PBR_WGSL });
   const partImpMod = device.createShaderModule({ label: 'ulg-dyn-part-imp', code: PARTICLE_IMPOSTOR_PBR_WGSL });
+  const vaporMod = device.createShaderModule({ label: 'ulg-dyn-vapor', code: VAPOR_PLUME_WGSL });
   const fluidSplatMod = device.createShaderModule({ label: 'ulg-dyn-fluid-splat', code: FLUID_SPLAT_WGSL });
   const fluidBlurMod = device.createShaderModule({ label: 'ulg-dyn-fluid-blur', code: FLUID_BILATERAL_WGSL });
   const fluidCompMod = device.createShaderModule({ label: 'ulg-dyn-fluid-comp', code: FLUID_COMPOSITE_WGSL });
@@ -1307,6 +1363,24 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     fragment: { module: partImpMod, entryPoint: 'fs_part_impostor', targets: [{ format: 'rgba16float' }] },
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+  const vaporPipe = device.createRenderPipeline({
+    label: 'ulg-dyn-pipe-vapor',
+    layout: 'auto',
+    vertex: { module: vaporMod, entryPoint: 'vs_vapor' },
+    fragment: {
+      module: vaporMod,
+      entryPoint: 'fs_vapor',
+      targets: [{
+        format: 'rgba16float',
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }
   });
 
   const fluidDepthPipe = device.createRenderPipeline({
@@ -1380,6 +1454,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   let shapeDraws = []; // { shapeId, idxBuf, count, bgShadow, bgRigid }
   let bgShadowPart = null;
   let bgPartImp = null;
+  let bgVapor = null;
   let bgFluidDepth = null;
   let bgFluidThick = null;
   let bgBlurH = null;
@@ -1548,6 +1623,13 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
         { binding: 4, resource: shadowView }
       ]
     });
+    bgVapor = device.createBindGroup({
+      layout: vaporPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: worldBuf } }
+      ]
+    });
     rebuildSizeTargets(canvas.width, canvas.height);
     rebuildFluidSessionBindGroups();
   }
@@ -1565,7 +1647,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
 
     const aspect = Math.max(0.2, canvas.width / Math.max(1, canvas.height));
     const view = mat4LookAt(cameraPos, cameraTarget, [0, 1, 0]);
-    const proj = mat4Perspective((44 * Math.PI) / 180, aspect, 0.15, 240.0);
+    const proj = mat4Perspective((44 * Math.PI) / 180, aspect, 0.15, 480.0);
     const viewProj = mat4Mul(proj, view);
     const invProj = mat4Invert(proj);
     const invView = mat4Invert(view);
@@ -1577,10 +1659,11 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     const lightDir = [0.46, 0.80, 0.38];
     const ldLen = Math.hypot(...lightDir);
     const lNorm = lightDir.map((v) => v / ldLen);
-    const lightEye = [boxCx + lNorm[0] * 26, boxCy + lNorm[1] * 26, boxCz + lNorm[2] * 26];
+    const shHalf = Math.max(11.0, Math.max(st.boxMax[0] - st.boxMin[0], st.boxMax[2] - st.boxMin[2]) * 0.95);
+    const lightDist = Math.max(26.0, shHalf * 2.35);
+    const lightEye = [boxCx + lNorm[0] * lightDist, boxCy + lNorm[1] * lightDist, boxCz + lNorm[2] * lightDist];
     const lightView = mat4LookAt(lightEye, [boxCx, Math.max(1.5, st.boxMin[1] + 2.0), boxCz], [0, 1, 0]);
-    const shHalf = Math.max(11.0, (st.boxMax[0] - st.boxMin[0]) * 0.95);
-    const lightProj = mat4Ortho(-shHalf, shHalf, -shHalf, shHalf, 2.0, 62.0);
+    const lightProj = mat4Ortho(-shHalf, shHalf, -shHalf, shHalf, 2.0, Math.max(62.0, lightDist * 2.5));
     const lightVp = mat4Mul(lightProj, lightView);
 
     const skyZen = isLightTheme ? [0.68, 0.74, 0.80] : [0.028, 0.052, 0.095];
@@ -1697,6 +1780,12 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       if (boundSession.particleCount > 0 && bgPartImp) {
         pass.setPipeline(partImpPipe);
         pass.setBindGroup(0, bgPartImp);
+        pass.draw(6, boundSession.particleCount);
+      }
+      // Rising translucent gas / vapor plumes (reg==3: H2 reaction plumes, steam, CO2)
+      if (boundSession.particleCount > 0 && bgVapor) {
+        pass.setPipeline(vaporPipe);
+        pass.setBindGroup(0, bgVapor);
         pass.draw(6, boundSession.particleCount);
       }
       pass.end();

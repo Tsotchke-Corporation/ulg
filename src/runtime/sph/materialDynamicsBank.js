@@ -24,9 +24,17 @@ import {
   symbolForZ,
   zForSymbol
 } from '../electronicStructure/periodicTable.js';
+import {
+  describeChemicalFormula,
+  formulaMolarMassKgPerMol
+} from '../chemistry/formula.js';
+import { discoverReactionCandidates } from '../chemistry/reactionCandidates.js';
+import { standardReactionEnthalpyReference } from '../chemistry/standardFormationEnthalpy.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 
 export const ULG_DYNAMICS_MATERIAL_BANK_SCHEMA = 'peercompute.ulg.dynamics-material-bank.v1';
+export const ULG_DYNAMICS_REACTION_LUT_SCHEMA = 'peercompute.ulg.dynamics-reaction-lut.v1';
+export const MAX_DYNAMICS_MATERIALS = 48;
 
 // GPU Material LUT stride: 6 vec4<f32> = 24 floats = 96 bytes per material slot!
 //   [0]: vec4(rho_solid, rho_liquid, youngs_eff_norm, pugh_ratio)
@@ -142,14 +150,53 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const thermo = atlasRec?.thermodynamic || null;
   const em = atlasRec?.electromagnetic || null;
 
+  // Formula-level stoichiometry fallback strictly from Gate 1 elements for synthesized reaction
+  // products not yet listed in `compounds.json`/`foundation-polytope-atlas.json` (e.g. CsOH, KOH, Ca(OH)2, AlCl3).
+  let parsedFormula = null;
+  if (!isElement && !solidPhase && !mech) {
+    try {
+      parsedFormula = describeChemicalFormula(symbol);
+    } catch {
+      parsedFormula = null;
+    }
+  }
+  const hasHydroxide = Boolean(parsedFormula && parsedFormula.atomCounts?.[1] && parsedFormula.atomCounts?.[8] && parsedFormula.elementCount >= 3);
+  const hasHalogen = Boolean(parsedFormula && [9, 17, 35, 53].some((hz) => parsedFormula.atomCounts?.[hz]));
+  const hasOxygen = Boolean(parsedFormula && parsedFormula.atomCounts?.[8]);
+  let formulaDensityFallback = 2500;
+  let formulaMeltFallback = 900;
+  let formulaCpFallback = 650;
+  if (parsedFormula && parsedFormula.elements?.length) {
+    let totalMass = 0;
+    let totalVol = 0;
+    let totalAtoms = 0;
+    for (const el of parsedFormula.elements) {
+      const eRec = ELEMENTS_BY_Z.get(el.Z);
+      const aRec = ATLAS_ELEMENTS_BY_Z.get(el.Z);
+      const rhoEl = positiveNum(eRec?.phases?.find((p) => p.name === 'solid')?.densityKgPerM3, aRec?.mechanical?.densityKgPerM3, 1800);
+      const mAtom = formulaMolarMassKgPerMol({ [el.Z]: 1 });
+      totalMass += el.count * mAtom;
+      totalVol += el.count * (mAtom / Math.max(400, rhoEl));
+      totalAtoms += el.count;
+    }
+    if (totalMass > 0 && totalVol > 0) {
+      formulaDensityFallback = clamp((totalMass / totalVol) * (hasHydroxide ? 1.25 : 1.35), 900, 9500);
+      // Dulong-Petit molar heat capacity 3 * R * n_atoms / M_mol
+      formulaCpFallback = clamp((3 * 8.31446 * totalAtoms) / totalMass, 220, 2600);
+    }
+    if (hasHydroxide) formulaMeltFallback = 610;
+    else if (hasHalogen) formulaMeltFallback = 980;
+    else if (hasOxygen) formulaMeltFallback = 1950;
+  }
+
   // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas
   const rhoSolid = clamp(
-    positiveNum(solidPhase?.densityKgPerM3, mech?.densityKgPerM3, liquidPhase?.densityKgPerM3, 2500),
+    positiveNum(solidPhase?.densityKgPerM3, mech?.densityKgPerM3, liquidPhase?.densityKgPerM3, formulaDensityFallback),
     80,
     25000
   );
   const rhoLiquid = clamp(
-    positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, rhoSolid * 0.92),
+    positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, rhoSolid * 0.90),
     60,
     24000
   );
@@ -157,7 +204,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
   // 2. Elastic moduli (Pa) -> Young's modulus E = 9KG/(3K+G) & Pugh ductility ratio K/G!
   //    Using Gate 1-2 DFT/atlas moduli primarily, falling back to bank solid phase moduli.
   const bulkModulusPa = clamp(
-    positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, 2.5e10),
+    positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, hasHydroxide ? 1.8e10 : 2.8e10),
     1e8,
     6e11
   );
@@ -174,28 +221,24 @@ export function resolveDynamicsMaterial(keyOrZ) {
     0.05,
     0.48
   );
-  // Pugh (1954) ductility criterion: K/G > 1.75 => ductile (metals), K/G < 1.75 => brittle (ceramics/glass/ice/covalent)!
-  // Note: DFT isotropic Voigt approximations sometimes report uniform K/G ~ 2.0 on ionic/covalent crystals, so
-  // we combine Gate 1-2 electronic metallicity (`em.isMetal`) and `bulkModulusPa / shearModulusPa` physically:
-  // metallic free-electron screening lowers Peierls dislocation barriers (ductile), while directional covalent/ionic/H-bonds raise them (brittle).
   const rawPugh = bulkModulusPa / Math.max(1e6, shearModulusPa);
-  const cohesiveEv = clamp(positiveNum(mech?.cohesiveEnergyEv, 3.2), 0.1, 20.0);
+  const cohesiveEv = clamp(positiveNum(mech?.cohesiveEnergyEv, hasHydroxide ? 2.8 : 3.2), 0.1, 20.0);
 
   // 3. Thermodynamics & Phase Coexistence (K, J/(kg K), W/(m K), J/kg, Pa*s, N/m)
   const meltTempK = clamp(
-    positiveNum(meltTrans?.temperatureK, thermo?.meltingPointK, 900),
+    positiveNum(meltTrans?.temperatureK, thermo?.meltingPointK, formulaMeltFallback),
     14,
     4200
   );
   const boilTempK = clamp(
-    Math.max(meltTempK + 40, positiveNum(boilTrans?.temperatureK, thermo?.boilingPointK, meltTempK * 1.9)),
-    meltTempK + 40,
+    Math.max(meltTempK + 6, positiveNum(boilTrans?.temperatureK, thermo?.boilingPointK, meltTempK * 1.9)),
+    meltTempK + 6,
     7000
   );
   const cpJKgK = clamp(
-    positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, 500),
+    positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, liquidPhase?.heatCapacityJPerKgK, formulaCpFallback),
     100,
-    6000
+    15000
   );
   const thermalCondWMK = clamp(
     positiveNum(solidPhase?.thermalConductivityWPerMK, thermo?.thermalConductivityWPerMK, liquidPhase?.thermalConductivityWPerMK, 8.0),
@@ -384,5 +427,167 @@ export function buildDynamicsMaterialGpuTable(materialKeys = CURATED_DYNAMICS_MA
     materials: Object.freeze(materials),
     indexByKey,
     data
+  });
+}
+
+function classifyReactionActivation(cand) {
+  const fam = cand?.familyId || '';
+  if (fam === 'active-metal-water-hydroxide') {
+    return { activationTempK: 235, rateScale: 2.8, impulseScale: 1.35 };
+  }
+  if (fam === 'metal-oxide-redox-displacement') {
+    // Thermite / aluminothermic redox: inert at room temp, self-sustaining wave once ignited past ~860 K!
+    return { activationTempK: 860, rateScale: 3.4, impulseScale: 0.72 };
+  }
+  if (fam === 'binary-ionic-synthesis') {
+    const hasHalogen = (cand.reactants || []).some((r) => [9, 17, 35, 53].some((hz) => r.atomCounts?.[hz]));
+    return hasHalogen
+      ? { activationTempK: 255, rateScale: 2.6, impulseScale: 1.1 }
+      : { activationTempK: 680, rateScale: 2.0, impulseScale: 0.6 };
+  }
+  if (fam === 'acid-base-neutralization' || fam === 'metal-acid-displacement') {
+    return { activationTempK: 245, rateScale: 2.5, impulseScale: 0.95 };
+  }
+  return { activationTempK: 720, rateScale: 2.1, impulseScale: 0.85 };
+}
+
+function normalizedKeyForTerm(formula) {
+  return String(formula || '').trim().toLowerCase();
+}
+
+/**
+ * Dogfood ULG's canonical Gate 2 chemical reaction discovery (`discoverReactionCandidates`
+ * + `standardReactionEnthalpyReference`) across every pair of materials in `seedKeys`,
+ * auto-appending any newly synthesized product materials (e.g., `NaOH`, `CsOH`, `H2`,
+ * `Al2O3`, `Fe`, `MgO`, `NaCl`, `FeO`, `CO2`) into the GPU Material LUT and compiling a
+ * directional N x N GPU Reaction Matrix (`vec4<f32>` per `(mat_i, mat_j)` cell):
+ *   x = product_mat_idx (-1 if non-reactive)
+ *   y = activation_temp_k (Arrhenius ignition threshold K)
+ *   z = specific_exotherm_j_per_kg (J/kg released into enthalpy!)
+ *   w = rate_and_impulse_scale
+ */
+export function buildDynamicsMaterialAndReactionTables(
+  seedKeys = CURATED_DYNAMICS_MATERIALS.map((m) => m.key)
+) {
+  const baseKeys = Array.isArray(seedKeys) && seedKeys.length > 0 ? seedKeys : ['Fe', 'H2O'];
+  const uniqueList = [];
+  const seenKeys = new Set();
+  const addKey = (k) => {
+    const raw = typeof k === 'object' && k?.key ? k.key : String(k ?? '').trim();
+    if (!raw) return;
+    const mat = resolveDynamicsMaterial(raw);
+    const norm = mat.key.toLowerCase();
+    if (seenKeys.has(norm) || uniqueList.length >= MAX_DYNAMICS_MATERIALS) return;
+    seenKeys.add(norm);
+    uniqueList.push(mat.key);
+  };
+  for (const k of baseKeys) addKey(k);
+
+  // Discover canonical balanced reactions for all unordered seed pairs and collect product materials
+  const discoveredPairs = [];
+  const seedCount = uniqueList.length;
+  for (let i = 0; i < seedCount; i += 1) {
+    for (let j = i + 1; j < seedCount; j += 1) {
+      const keyA = uniqueList[i];
+      const keyB = uniqueList[j];
+      let res = null;
+      try {
+        res = discoverReactionCandidates(keyA, keyB);
+      } catch {
+        res = null;
+      }
+      const cand = res?.candidates?.[0] || null;
+      if (!cand || !cand.atomBalance?.balanced) continue;
+
+      const ref = standardReactionEnthalpyReference(cand);
+      const enthalpyJ = Number.isFinite(ref?.reactionEnthalpyJPerBalancedEquation)
+        ? ref.reactionEnthalpyJPerBalancedEquation
+        : Number(cand.energetics?.reactionEnthalpyJPerBalancedEquation);
+      // Only exothermic reactions (Delta H < 0) spontaneously drive thermal/SPH cascades
+      if (!(enthalpyJ < -1e4)) continue;
+
+      for (const prod of (cand.products || [])) {
+        if (prod?.formula) addKey(prod.formula);
+      }
+      discoveredPairs.push({ keyA, keyB, cand, ref, enthalpyJ });
+    }
+  }
+
+  const materialTable = buildDynamicsMaterialGpuTable(uniqueList);
+  const N = materialTable.count;
+  const data = new Float32Array(Math.max(1, N * N) * 4);
+  for (let idx = 0; idx < N * N; idx += 1) {
+    data[idx * 4 + 0] = -1.0; // Non-reactive sentinel
+    data[idx * 4 + 1] = 99999.0;
+    data[idx * 4 + 2] = 0.0;
+    data[idx * 4 + 3] = 0.0;
+  }
+
+  const reactions = [];
+  for (const item of discoveredPairs) {
+    const idxA = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyA));
+    const idxB = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyB));
+    if (idxA === undefined || idxB === undefined || idxA === idxB) continue;
+
+    const prods = item.cand.products || [];
+    if (!prods.length) continue;
+    const p0Idx = materialTable.indexByKey.get(normalizedKeyForTerm(prods[0].formula));
+    const p1Idx = prods[1]
+      ? materialTable.indexByKey.get(normalizedKeyForTerm(prods[1].formula))
+      : p0Idx;
+    if (p0Idx === undefined || p1Idx === undefined) continue;
+
+    // Match reactant order in `cand.reactants` so reductant (r0) -> p0 (oxide/hydroxide/salt)
+    // and oxidizer/water (r1) -> p1 (H2 gas / reduced metal)!
+    const r0Key = normalizedKeyForTerm(item.cand.reactants?.[0]?.formula);
+    const aIsR0 = r0Key === normalizedKeyForTerm(item.keyA);
+    const prodForA = aIsR0 ? p0Idx : p1Idx;
+    const prodForB = aIsR0 ? p1Idx : p0Idx;
+
+    // Exact reactant side molar mass -> specific exothermic enthalpy (J/kg of reactants)!
+    let reactantMassKg = 0;
+    for (const r of (item.cand.reactants || [])) {
+      reactantMassKg += (Number(r.coefficient) || 1) * formulaMolarMassKgPerMol(r.atomCounts || {});
+    }
+    const specificExothermJKg = clamp(
+      Math.abs(item.enthalpyJ) / Math.max(0.005, reactantMassKg),
+      1.8e5,
+      1.4e7
+    );
+    const kin = classifyReactionActivation(item.cand);
+
+    const writeCell = (ri, rj, prodIdx) => {
+      const o = (ri * N + rj) * 4;
+      data[o + 0] = prodIdx;
+      data[o + 1] = kin.activationTempK;
+      data[o + 2] = specificExothermJKg;
+      data[o + 3] = kin.rateScale + kin.impulseScale * 0.01; // rate in integer/tenths; impulse encoded smoothly
+    };
+    writeCell(idxA, idxB, prodForA);
+    writeCell(idxB, idxA, prodForB);
+
+    reactions.push(Object.freeze({
+      equation: item.cand.equation,
+      familyId: item.cand.familyId,
+      leftKey: item.keyA,
+      rightKey: item.keyB,
+      productForLeft: materialTable.materials[prodForA].key,
+      productForRight: materialTable.materials[prodForB].key,
+      activationTempK: kin.activationTempK,
+      enthalpyKJPerEq: Number((item.enthalpyJ / 1e3).toFixed(1)),
+      specificExothermKJPerKg: Number((specificExothermJKg / 1e3).toFixed(0)),
+      energeticsSource: item.ref ? 'nist-janaf-standard-enthalpy' : 'ulg-reaction-candidates-stoichiometric'
+    }));
+  }
+
+  return Object.freeze({
+    materialTable,
+    reactionTable: Object.freeze({
+      schema: ULG_DYNAMICS_REACTION_LUT_SCHEMA,
+      matCount: N,
+      reactionCount: reactions.length,
+      reactions: Object.freeze(reactions),
+      data
+    })
   });
 }

@@ -130,9 +130,25 @@
       }
       .stat-chip[data-active="1"] { border-color: #38bdf8; color: #7dd3fc; background: rgba(8, 34, 54, 0.85); }
       .stage-hint {
-        position: absolute; bottom: 10px; left: 10px; pointer-events: none;
+        position: absolute; bottom: 10px; left: 10px; right: 148px; pointer-events: none;
         background: rgba(7, 13, 20, 0.72); border: 1px solid var(--border); border-radius: 6px;
         padding: 4px 9px; font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace;
+        width: fit-content; max-width: calc(100% - 156px);
+      }
+      .stage-zoom-controls {
+        position: absolute; right: 10px; bottom: 10px; z-index: 15;
+        display: flex; align-items: center; gap: 5px;
+      }
+      .stage-zoom-btn {
+        width: 36px; height: 36px; border-radius: 7px;
+        background: rgba(7, 13, 20, 0.84); border: 1px solid var(--border);
+        color: var(--text); font-size: 17px; font-weight: 800; line-height: 1;
+        display: inline-flex; align-items: center; justify-content: center;
+        cursor: pointer; user-select: none; touch-action: manipulation;
+        backdrop-filter: blur(4px);
+      }
+      .stage-zoom-btn:hover, .stage-zoom-btn:active {
+        background: rgba(86, 240, 184, 0.24); border-color: var(--accent);
       }
       .error-banner {
         position: absolute; inset: 24px; margin: auto; max-width: 480px; height: fit-content;
@@ -201,8 +217,14 @@
         <div class="card">
           <h3>Toychest Generator</h3>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Object Count</span><b id="val-count">96</b></div>
-            <input id="ctrl-count" type="range" min="16" max="320" step="8" value="96" />
+            <div class="ctrl-head"><span>Object Count (up to 3,200)</span><b id="val-count">96</b></div>
+            <input id="ctrl-count" type="range" min="16" max="3200" step="16" value="96" />
+            <div class="btn-row" style="margin-top:2px;">
+              <button class="hdr-btn count-quick" data-count="96" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">96</button>
+              <button class="hdr-btn count-quick" data-count="512" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">512</button>
+              <button class="hdr-btn count-quick" data-count="1200" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">1.2K</button>
+              <button class="hdr-btn count-quick" data-count="3200" type="button" style="min-height:22px;padding:2px 4px;font-size:10px;">3.2K</button>
+            </div>
           </div>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Particles / Side</span><b id="val-res">2³</b></div>
@@ -263,6 +285,10 @@
             <div class="ctrl-head"><span>Impact Fracture Gain</span><b id="val-fracture">1.0×</b></div>
             <input id="ctrl-fracture" type="range" min="0" max="4" step="0.1" value="1.0" />
           </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Chemical Reactions (Gate 2)</span><b id="val-rxn-gain">0.0×</b></div>
+            <input id="ctrl-rxn-gain" type="range" min="0" max="3" step="0.1" value="0.0" />
+          </div>
           <div class="btn-row">
             <button id="btn-heat-blast" class="hdr-btn" type="button">🔥 Forge Heat</button>
             <button id="btn-cryo-blast" class="hdr-btn" type="button">❄ Cryo Quench</button>
@@ -277,8 +303,14 @@
           <div class="stat-chip">Bodies <b id="hud-bodies">0</b></div>
           <div class="stat-chip">Particles <b id="hud-particles">0</b></div>
           <div id="hud-sph-status" class="stat-chip" data-active="0">SPH DORMANT (0)</div>
+          <div id="hud-rxn-chip" class="stat-chip" data-active="0">RXN <b id="hud-rxn-badge">0</b></div>
         </div>
-        <div class="stage-hint">Drag: Orbit · Wheel: Zoom · Right-Drag: Pan · Shift+Drag: Move Thermal Sphere</div>
+        <div class="stage-hint">Drag: Orbit · Pinch/Wheel: Zoom · 2-Finger/Right-Drag: Pan · Shift+Drag: Sphere</div>
+        <div class="stage-zoom-controls" aria-label="Camera Zoom Controls">
+          <button id="btn-zoom-out" class="stage-zoom-btn" type="button" title="Zoom Out (-)" aria-label="Zoom Out">−</button>
+          <button id="btn-zoom-in" class="stage-zoom-btn" type="button" title="Zoom In (+)" aria-label="Zoom In">+</button>
+          <button id="btn-zoom-reset" class="stage-zoom-btn" type="button" title="Reset Camera" aria-label="Reset Camera">⌖</button>
+        </div>
         <div id="dyn-error" class="error-banner" hidden></div>
       </main>
 
@@ -289,7 +321,8 @@
             <div class="kv"><span>Coherent Rigid Particles</span><b id="hud-rigid">0</b></div>
             <div class="kv"><span>Localized SPH Liquid</span><b id="hud-sph">0</b></div>
             <div class="kv"><span>Brittle Fractured Shards</span><b id="hud-frac">0</b></div>
-            <div class="kv"><span>Boiling Vapor Plume</span><b id="hud-vapor">0</b></div>
+            <div class="kv"><span>Boiling / Gas Plumes</span><b id="hud-vapor">0</b></div>
+            <div class="kv"><span>Chemical Reactions</span><b id="hud-rxn">0</b></div>
             <div class="kv"><span>Mean Temperature</span><b id="hud-temp">293 K</b></div>
             <div class="kv"><span>Total Kinetic Energy</span><b id="hud-ke">0 kJ</b></div>
           </div>
@@ -309,6 +342,11 @@
         <div class="card">
           <h3>Derived Physical &amp; Optical Closure</h3>
           <div id="dyn-mat-inspect"></div>
+        </div>
+
+        <div class="card">
+          <h3>Active Gate 2 Chemical Pathways</h3>
+          <div id="dyn-rxn-list" style="display:flex;flex-direction:column;gap:4px;font-family:ui-monospace,monospace;font-size:10px;color:var(--muted);"></div>
         </div>
 
         <div class="card">

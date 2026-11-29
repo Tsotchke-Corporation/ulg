@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   CURATED_DYNAMICS_MATERIALS,
   DYNAMICS_MAT_STRIDE_FLOATS,
+  buildDynamicsMaterialAndReactionTables,
   buildDynamicsMaterialGpuTable,
   resolveDynamicsMaterial
 } from '../src/runtime/sph/materialDynamicsBank.js';
@@ -126,4 +127,46 @@ test('Zero-hack Star Spec & Apple Metal/Safari WGSL safety audit on Hybrid Dynam
   assert.ok(rendererSrc.includes('ULG_MATERIAL_PBR_WGSL'), 'renderer must dogfood canonical ULG_MATERIAL_PBR_WGSL');
   assert.ok(rendererSrc.includes('ulg_aces_filmic'), 'renderer must apply canonical ACES filmic tonemapping');
   assert.ok(rendererSrc.includes('valid_refr'), 'fluid composite must enforce foreground depth-rejection');
+});
+
+test('Gate 2 pairwise chemical reaction LUT dogfoods canonical ULG reaction discovery (alkali+water, thermite, inert exclusions)', () => {
+  const { materialTable, reactionTable } = buildDynamicsMaterialAndReactionTables(['Na', 'Cs', 'H2O', 'Al', 'Fe2O3', 'Fe', 'Au']);
+  assert.ok(reactionTable.reactionCount >= 3, `Expected >= 3 exothermic reactions, got ${reactionTable.reactionCount}`);
+
+  // Auto-synthesized products must be appended into materialTable cleanly
+  const idxNa = materialTable.indexByKey.get('na');
+  const idxH2O = materialTable.indexByKey.get('h2o');
+  const idxNaOH = materialTable.indexByKey.get('naoh');
+  const idxH2 = materialTable.indexByKey.get('h2');
+  const idxAl = materialTable.indexByKey.get('al');
+  const idxFe2O3 = materialTable.indexByKey.get('fe2o3');
+  const idxAl2O3 = materialTable.indexByKey.get('al2o3');
+  const idxFe = materialTable.indexByKey.get('fe');
+  const idxAu = materialTable.indexByKey.get('au');
+  assert.ok(idxNaOH !== undefined && idxH2 !== undefined && idxAl2O3 !== undefined, 'Products NaOH, H2, Al2O3 must be auto-registered');
+
+  const N = materialTable.count;
+  const cell = (a, b) => {
+    const o = (a * N + b) * 4;
+    return { prod: reactionTable.data[o], tAct: reactionTable.data[o + 1], exotherm: reactionTable.data[o + 2], rate: reactionTable.data[o + 3] };
+  };
+
+  // Na + H2O -> NaOH + H2 (ambient ignition <= 260 K)
+  const naWater = cell(idxNa, idxH2O);
+  const waterNa = cell(idxH2O, idxNa);
+  assert.equal(naWater.prod, idxNaOH);
+  assert.equal(waterNa.prod, idxH2);
+  assert.ok(naWater.tAct <= 260 && naWater.exotherm > 1e6);
+
+  // Thermite 2 Al + Fe2O3 -> Al2O3 + 2 Fe (high Arrhenius barrier >= 800 K!)
+  const alOx = cell(idxAl, idxFe2O3);
+  const oxAl = cell(idxFe2O3, idxAl);
+  assert.equal(alOx.prod, idxAl2O3);
+  assert.equal(oxAl.prod, idxFe);
+  assert.ok(alOx.tAct >= 800 && alOx.exotherm > 2e6);
+
+  // Inert pairs MUST NOT react!
+  assert.equal(cell(idxAu, idxH2O).prod, -1);
+  assert.equal(cell(idxFe, idxH2O).prod, -1);
+  assert.equal(cell(idxFe, idxAu).prod, -1);
 });

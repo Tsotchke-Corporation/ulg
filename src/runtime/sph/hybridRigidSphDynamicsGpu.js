@@ -33,6 +33,7 @@ import {
 } from './particleRigidDynamicsGpu.js';
 import {
   DYNAMICS_MAT_STRIDE_FLOATS,
+  buildDynamicsMaterialAndReactionTables,
   buildDynamicsMaterialGpuTable,
   resolveDynamicsMaterial
 } from './materialDynamicsBank.js';
@@ -127,7 +128,8 @@ export const HYBRID_RIGID_SPH_LAW_ADAPTER = Object.freeze({
     'hertz-mindlin-reduced-mass-coulomb-contact',
     'localized-wcsph-poly6-spiky-akinci-buoyancy',
     'fourier-heat-conduction-latent-melting',
-    'pugh-ductility-brittle-fracture'
+    'pugh-ductility-brittle-fracture',
+    'gate2-arrhenius-exothermic-chemical-reactions'
   ])
 });
 
@@ -499,6 +501,7 @@ struct WorldPart {
 struct PartWrench {
   force_dt: vec4<f32>,   // xyz = total force (N), w = dT (K) thermal increment
   torque_str: vec4<f32>, // xyz = body contact torque (N*m), w = peak impact stress norm
+  rxn_out: vec4<f32>,    // x = next_mat_id (-1 if unchanged), y = exothermic rxn_dT (K), z = impulse flag, w = reacted (0 or 1)
 };
 
 const PI_F: f32 = 3.14159265359;
@@ -586,7 +589,8 @@ fn clear_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (c < params.cell_count + 1u) {
     atomicStore(&cell_counts[c], 0u);
   }
-  if (c < 8u) {
+  if (c < 5u) {
+    // Clear per-substep regime counts [0..3] and step reaction count [4]; preserve [5] cumulative reaction count!
     atomicStore(&active_counters[c], 0u);
   }
 }
@@ -1237,17 +1241,134 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   part_wrench[i].force_dt = vec4<f32>(f_sum, dT);
   part_wrench[i].torque_str = vec4<f32>(t_sum, peak_stress);
+  part_wrench[i].rxn_out = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
 }
 `;
 
-// ---- Stage 7 & 8: Phase/Fracture Update + Free Particle Integration + DLM Rigid Integration ----
+// ---- Stage 6b: Canonical Gate 2 Pairwise Arrhenius Chemical Reactions (<= 8 Storage Buffers!) ----
+// Dormant early-out when `params.env_thermo.w <= 0.0`. Reads directional N x N `reaction_lut`
+// compiled from ULG's canonical `discoverReactionCandidates` + `standardReactionEnthalpyReference`!
+const CHEMICAL_REACTIONS_WGSL = /* wgsl */ `
+${HYBRID_SHARED_STRUCTS_WGSL}
+
+@group(0) @binding(0) var<uniform> params: HybridParams;
+@group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
+@group(0) @binding(2) var<storage, read> reaction_lut: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> local_parts: array<LocalPart>;
+@group(0) @binding(4) var<storage, read> world_parts: array<WorldPart>;
+@group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
+@group(0) @binding(6) var<storage, read> sorted_indices: array<u32>;
+@group(0) @binding(7) var<storage, read_write> part_wrench: array<PartWrench>;
+@group(0) @binding(8) var<storage, read_write> active_counters: array<atomic<u32>>;
+
+fn rxn_hash01(a: u32, b: u32, s: u32) -> f32 {
+  var h = a * 747796405u + b * 2891336453u + s * 1664525u + 1013904223u;
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  h = (h >> 22u) ^ h;
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
+@compute @workgroup_size(64)
+fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= params.particle_count) { return; }
+  let rxn_gain = params.env_thermo.w;
+  if (rxn_gain <= 0.0001) { return; }
+
+  let wp_i = world_parts[i];
+  let lp_i = local_parts[i];
+  let mi_id = min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u);
+  let mi = max(1e-4, lp_i.pmeta.y);
+  let mat_i = materials[mi_id];
+  let pi = wp_i.pos_r.xyz;
+  let ri = wp_i.pos_r.w;
+  let Ti = wp_i.thermo.x;
+  let cc = cell_coords_for_pos(pi, params);
+
+  var triggered = false;
+  var chosen_mat = -1.0;
+  var chosen_dT = 0.0;
+  var recoil_f = vec3<f32>(0.0);
+
+  for (var dz = -1; dz <= 1 && !triggered; dz = dz + 1) {
+    let nz = cc.z + dz;
+    if (nz < 0 || nz >= i32(params.grid_z)) { continue; }
+    for (var dy = -1; dy <= 1 && !triggered; dy = dy + 1) {
+      let ny = cc.y + dy;
+      if (ny < 0 || ny >= i32(params.grid_y)) { continue; }
+      for (var dx = -1; dx <= 1 && !triggered; dx = dx + 1) {
+        let nx = cc.x + dx;
+        if (nx < 0 || nx >= i32(params.grid_x)) { continue; }
+        let cid = cell_linear_idx(vec3<i32>(nx, ny, nz), params);
+        let start = cell_offsets[cid];
+        let end = cell_offsets[cid + 1u];
+        for (var s = start; s < end; s = s + 1u) {
+          let j = sorted_indices[s];
+          if (j == i) { continue; }
+          let mj_id = min(u32(round(local_parts[j].pmeta.z)), params.mat_count - 1u);
+          let rxn = reaction_lut[mi_id * params.mat_count + mj_id];
+          if (rxn.x < -0.5) { continue; }
+
+          let wp_j = world_parts[j];
+          let dp = pi - wp_j.pos_r.xyz;
+          let dist2 = dot(dp, dp);
+          let r_contact = (ri + wp_j.pos_r.w) * 1.34;
+          if (dist2 > r_contact * r_contact || dist2 < 1e-10) { continue; }
+
+          let T_act = rxn.y;
+          let Tj = wp_j.thermo.x;
+          let T_iface = max(Ti, Tj) + 0.15 * abs(Ti - Tj);
+          // Strict Arrhenius ignition gate (e.g., Thermite stays inert at 293 K until heated past ~860 K!)
+          if (T_iface < T_act * 0.88) { continue; }
+
+          let arrh = clamp((T_iface - T_act * 0.86) / max(35.0, T_act * 0.18), 0.0, 1.0);
+          let rate_k = rxn.w;
+          let p_react = clamp(arrh * rate_k * rxn_gain * params.dt * 22.0, 0.0, 0.92);
+          if (rxn_hash01(i, j, params.step_index) < p_react) {
+            let dist = sqrt(dist2);
+            let n = dp / dist;
+            chosen_mat = rxn.x;
+            let prod_mat = materials[min(u32(round(rxn.x)), params.mat_count - 1u)];
+            // Exothermic enthalpy release Delta H_rxn / C_p -> local temperature surge!
+            chosen_dT = clamp((rxn.z / max(220.0, mat_i.thermo.z)) * 0.62, 140.0, 2850.0);
+            // Physical gas-generation vs condensed-phase recoil:
+            // Reactions evolving low-boiling gas (e.g., H2 T_b=20 K, CO2) drive vigorous expansion recoil,
+            // while gasless condensed redox (e.g., Thermite Al+Fe2O3 -> Al2O3 + molten Fe) stays in contact and propagates!
+            let partner_rxn = reaction_lut[mj_id * params.mat_count + mi_id];
+            let partner_prod_tb = select(9999.0, materials[min(u32(round(partner_rxn.x)), params.mat_count - 1u)].thermo.y, partner_rxn.x >= 0.0);
+            let gas_evolving = (prod_mat.thermo.y < 600.0) || (partner_prod_tb < 600.0);
+            let imp_mag = select(
+              mi * 2.2,
+              mi * clamp(sqrt(rxn.z * 1e-4) * 28.0, 14.0, 180.0),
+              gas_evolving
+            );
+            recoil_f = n * imp_mag;
+            triggered = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (triggered) {
+    let pw = part_wrench[i];
+    part_wrench[i].force_dt = vec4<f32>(pw.force_dt.xyz + recoil_f, pw.force_dt.w);
+    part_wrench[i].rxn_out = vec4<f32>(chosen_mat, chosen_dT, 1.0, 1.0);
+    atomicAdd(&active_counters[4], 1u);
+    atomicAdd(&active_counters[5], 1u);
+  }
+}
+`;
+
+// ---- Stage 7 & 8: Phase/Fracture/Chemistry Update + Free Particle Integration + DLM Rigid Integration ----
 const INTEGRATE_AND_PHASE_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
 @group(0) @binding(0) var<uniform> params: HybridParams;
 @group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
 @group(0) @binding(2) var<storage, read_write> bodies: array<HybridBody>;
-@group(0) @binding(3) var<storage, read> local_parts: array<LocalPart>;
+@group(0) @binding(3) var<storage, read_write> local_parts: array<LocalPart>;
 @group(0) @binding(4) var<storage, read_write> world_parts: array<WorldPart>;
 @group(0) @binding(5) var<storage, read> part_wrench: array<PartWrench>;
 
@@ -1257,9 +1378,21 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (i >= params.particle_count) { return; }
 
   var wp = world_parts[i];
-  let lp = local_parts[i];
+  var lp = local_parts[i];
   let pw = part_wrench[i];
-  let mat = materials[min(u32(round(lp.pmeta.z)), params.mat_count - 1u)];
+
+  var mat_idx = min(u32(round(lp.pmeta.z)), params.mat_count - 1u);
+  var dT = pw.force_dt.w;
+  var reacted = false;
+  if (pw.rxn_out.w > 0.5 && pw.rxn_out.x >= 0.0) {
+    let next_mat = min(u32(round(pw.rxn_out.x)), params.mat_count - 1u);
+    lp.pmeta.z = f32(next_mat);
+    local_parts[i] = lp;
+    mat_idx = next_mat;
+    dT = dT + pw.rxn_out.y;
+    reacted = true;
+  }
+  let mat = materials[mat_idx];
 
   let Tm = mat.thermo.x;
   let Tb = mat.thermo.y;
@@ -1273,7 +1406,6 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   var melt = wp.thermo.y; // [0..1] fusion solid->liquid, [1..2] vaporization liquid->vapor
   var dmg = wp.thermo.z;
   var reg = u32(round(wp.thermo.w));
-  let dT = pw.force_dt.w;
 
   // 1. Exact Two-Plateau Enthalpy-Method Melting, Boiling, Condensation & Freezing!
   //    Holds T isothermally at T_m while absorbing/releasing dH_fus, and at T_b while absorbing/releasing dH_vap!
@@ -1365,7 +1497,18 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 3. Regime State Transitions (ZERO material-name checks!)
-  if (melt >= 1.98) {
+  if (reacted) {
+    wp.vel_b.w = -1.0;
+    if (T >= Tb || melt >= 1.92) {
+      melt = 2.0;
+      reg = 3u; // Exothermic gas product (e.g., H2 bubbles / CO2) rises buoyantly!
+    } else if (T >= Tm || melt >= 0.85) {
+      melt = max(melt, 1.0);
+      reg = 1u; // Exothermic molten product enters localized SPH liquid!
+    } else {
+      reg = 2u; // Solid granular reaction product (slag/salt) detaches cleanly!
+    }
+  } else if (melt >= 1.98) {
     reg = 3u; // Boiling vapor plume after absorbing full Trouton vaporization enthalpy!
     wp.vel_b.w = -1.0;
   } else if (melt >= 0.95) {
@@ -1577,7 +1720,7 @@ fn reduce_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
       f32(active_counters[2]), // brittle fractured solid count
       f32(active_counters[3])  // boiling vapor count
     );
-    telemetry[2] = vec4<f32>(wg_px[0], wg_py[0], wg_pz[0], 0.0);
+    telemetry[2] = vec4<f32>(wg_px[0], wg_py[0], wg_pz[0], f32(active_counters[5]));
   }
 }
 `;
@@ -1590,6 +1733,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   rigidBodySpecs = [],
   freeFluidParticles = [],
   materialTable = null,
+  reactionTable = null,
   boxMin = [-6.5, 0.0, -6.5],
   boxMax = [6.5, 16.0, 6.5],
   enableBoxBounds = true,
@@ -1600,6 +1744,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   sphTensionScale = 1.0,
   thermalGain = 12.0,
   fractureGain = 1.0,
+  reactionGain = 0.0,
   dragLinear = 0.08,
   maxSpeed = 36.0,
   floorTempK = 293.15,
@@ -1614,14 +1759,30 @@ export function createHybridRigidSphSessionWebGpu(device, {
     throw new TypeError('createHybridRigidSphSessionWebGpu requires a live WebGPU GPUDevice');
   }
 
-  const built = buildHybridDynamicsBuffers({ rigidBodySpecs, freeFluidParticles, materialTable });
+  let resolvedMatTable = materialTable;
+  let resolvedRxnTable = reactionTable;
+  if (!resolvedMatTable && !resolvedRxnTable) {
+    const tables = buildDynamicsMaterialAndReactionTables();
+    resolvedMatTable = tables.materialTable;
+    resolvedRxnTable = tables.reactionTable;
+  } else if (resolvedMatTable && !resolvedRxnTable) {
+    const nMat = resolvedMatTable.count;
+    const emptyData = new Float32Array(Math.max(1, nMat * nMat) * 4);
+    for (let k = 0; k < nMat * nMat; k += 1) {
+      emptyData[k * 4 + 0] = -1.0;
+      emptyData[k * 4 + 1] = 99999.0;
+    }
+    resolvedRxnTable = { matCount: nMat, reactionCount: 0, reactions: [], data: emptyData };
+  }
+
+  const built = buildHybridDynamicsBuffers({ rigidBodySpecs, freeFluidParticles, materialTable: resolvedMatTable });
   const bodyCount = built.bodyCount;
   const particleCount = built.particleCount;
   const matCount = built.materialTable.count;
   const rMax = built.maxParticleRadius;
   const sphH = Math.max(0.14, rMax * 3.15);
 
-  // Domain-relative CSR spatial grid (capped cleanly <= 65,536 cells -> fits 2-level Blelloch scan!)
+  // Domain-relative CSR spatial grid (capped cleanly <= 131,072 cells -> fits 256 blocks <= 512 2-level Blelloch scan!)
   const spanX = Math.max(1.0, (boxMax[0] - boxMin[0]) + sphH * 2.0);
   const spanY = Math.max(1.0, (boxMax[1] - boxMin[1]) + sphH * 2.0);
   const spanZ = Math.max(1.0, (boxMax[2] - boxMin[2]) + sphH * 2.0);
@@ -1629,8 +1790,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
   let gridX = Math.max(4, Math.ceil(spanX / cellSize));
   let gridY = Math.max(4, Math.ceil(spanY / cellSize));
   let gridZ = Math.max(4, Math.ceil(spanZ / cellSize));
-  while (gridX * gridY * gridZ > 64_000) {
-    cellSize *= 1.15;
+  while (gridX * gridY * gridZ > 130_000) {
+    cellSize *= 1.12;
     gridX = Math.max(4, Math.ceil(spanX / cellSize));
     gridY = Math.max(4, Math.ceil(spanY / cellSize));
     gridZ = Math.max(4, Math.ceil(spanZ / cellSize));
@@ -1651,6 +1812,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     sphTensionScale,
     thermalGain,
     fractureGain,
+    reactionGain,
     dragLinear,
     maxSpeed,
     floorTempK,
@@ -1673,7 +1835,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'storage')
   ];
   const clearPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-clear-cells.v1',
+    cacheKey: 'ulg-hybrid-clear-cells.v2',
     label: `${label}-clear-cells`,
     code: CLEAR_AND_SCATTER_WGSL,
     entryPoint: 'clear_cells',
@@ -1747,7 +1909,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v1',
+    cacheKey: 'ulg-hybrid-coupled-forces.v2',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -1764,23 +1926,41 @@ export function createHybridRigidSphSessionWebGpu(device, {
     ]
   });
 
+  const rxnPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-hybrid-chem-rxn.v1',
+    label: `${label}-chem-rxn`,
+    code: CHEMICAL_REACTIONS_WGSL,
+    entryPoint: 'evaluate_chemical_reactions',
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'read-only-storage'),
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage'),
+      computeBufferBinding(7, 'storage'),
+      computeBufferBinding(8, 'storage')
+    ]
+  });
+
   const intBindings = [
     computeBufferBinding(0, 'uniform'),
     computeBufferBinding(1, 'read-only-storage'),
     computeBufferBinding(2, 'storage'),
-    computeBufferBinding(3, 'read-only-storage'),
+    computeBufferBinding(3, 'storage'),
     computeBufferBinding(4, 'storage'),
     computeBufferBinding(5, 'read-only-storage')
   ];
   const updatePartsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-update-parts.v1',
+    cacheKey: 'ulg-hybrid-update-parts.v2',
     label: `${label}-update-parts`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'update_particles_and_phase',
     bindings: intBindings
   });
   const intBodiesPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-integrate-bodies.v1',
+    cacheKey: 'ulg-hybrid-integrate-bodies.v2',
     label: `${label}-integrate-bodies`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'integrate_rigid_bodies',
@@ -1788,7 +1968,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const telPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-telemetry.v1',
+    cacheKey: 'ulg-hybrid-telemetry.v2',
     label: `${label}-telemetry`,
     code: TELEMETRY_WGSL,
     entryPoint: 'reduce_telemetry',
@@ -1802,29 +1982,36 @@ export function createHybridRigidSphSessionWebGpu(device, {
     ]
   });
 
-  // Allocate GPU buffers (clamped safely; zero per-step buffer churn!)
+  // Allocate GPU buffers (strictly clamped against device.limits.maxStorageBufferBindingSize; zero per-step churn!)
+  const maxBindBytes = Math.max(16 * 1024 * 1024, Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024);
+  const safeSize = (bytes, minBytes) => Math.min(maxBindBytes, Math.max(minBytes, bytes));
+
   const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const matLutBuf = device.createBuffer({ label: `${label}-mat-lut`, size: Math.max(96, built.materialTable.data.byteLength), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
-  const bodiesBuf = device.createBuffer({ label: `${label}-bodies`, size: Math.max(128, built.bodiesData.byteLength), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
-  const localPartBuf = device.createBuffer({ label: `${label}-local-parts`, size: Math.max(32, built.localPartData.byteLength), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
-  const worldPartBuf = device.createBuffer({ label: `${label}-world-parts`, size: Math.max(48, built.worldPartData.byteLength), usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
-  const cellCountBuf = device.createBuffer({ label: `${label}-cell-counts`, size: (cellCount + 1) * 4, usage: GPU_BUF.STORAGE });
-  const cellOffsetBuf = device.createBuffer({ label: `${label}-cell-offsets`, size: (cellCount + 1) * 4, usage: GPU_BUF.STORAGE });
-  const cellCursorBuf = device.createBuffer({ label: `${label}-cell-cursors`, size: (cellCount + 1) * 4, usage: GPU_BUF.STORAGE });
+  const matLutBuf = device.createBuffer({ label: `${label}-mat-lut`, size: safeSize(built.materialTable.data.byteLength, 96), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  const rxnLutBuf = device.createBuffer({ label: `${label}-rxn-lut`, size: safeSize(resolvedRxnTable.data.byteLength, 16), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  const bodiesBuf = device.createBuffer({ label: `${label}-bodies`, size: safeSize(built.bodiesData.byteLength, 128), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  const localPartBuf = device.createBuffer({ label: `${label}-local-parts`, size: safeSize(built.localPartData.byteLength, 32), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  const worldPartBuf = device.createBuffer({ label: `${label}-world-parts`, size: safeSize(built.worldPartData.byteLength, 48), usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  const cellCountBuf = device.createBuffer({ label: `${label}-cell-counts`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
+  const cellOffsetBuf = device.createBuffer({ label: `${label}-cell-offsets`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
+  const cellCursorBuf = device.createBuffer({ label: `${label}-cell-cursors`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
   const blockSumsBuf = device.createBuffer({ label: `${label}-block-sums`, size: Math.max(2048, scanBlocks * 4), usage: GPU_BUF.STORAGE });
-  const sortedIdxBuf = device.createBuffer({ label: `${label}-sorted-idx`, size: Math.max(16, particleCount * 4), usage: GPU_BUF.STORAGE });
-  const sphStateBuf = device.createBuffer({ label: `${label}-sph-state`, size: Math.max(16, particleCount * 16), usage: GPU_BUF.STORAGE });
-  const partWrenchBuf = device.createBuffer({ label: `${label}-part-wrench`, size: Math.max(32, particleCount * 32), usage: GPU_BUF.STORAGE });
-  const activeCntBuf = device.createBuffer({ label: `${label}-active-cnt`, size: 32, usage: GPU_BUF.STORAGE });
+  const sortedIdxBuf = device.createBuffer({ label: `${label}-sorted-idx`, size: safeSize(particleCount * 4, 16), usage: GPU_BUF.STORAGE });
+  const sphStateBuf = device.createBuffer({ label: `${label}-sph-state`, size: safeSize(particleCount * 16, 16), usage: GPU_BUF.STORAGE });
+  const partWrenchBuf = device.createBuffer({ label: `${label}-part-wrench`, size: safeSize(particleCount * 48, 48), usage: GPU_BUF.STORAGE });
+  const activeCntBuf = device.createBuffer({ label: `${label}-active-cnt`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
   const telBuf = device.createBuffer({ label: `${label}-tel`, size: 48, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
   const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 48, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
-  const bodiesReadBuf = device.createBuffer({ label: `${label}-bodies-read`, size: Math.max(128, built.bodiesData.byteLength), usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
-  const worldReadBuf = device.createBuffer({ label: `${label}-world-read`, size: Math.max(48, built.worldPartData.byteLength), usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+  let bodiesReadBuf = null;
+  let worldReadBuf = null;
+  let localReadBuf = null;
 
   device.queue.writeBuffer(matLutBuf, 0, built.materialTable.data);
+  device.queue.writeBuffer(rxnLutBuf, 0, resolvedRxnTable.data);
   device.queue.writeBuffer(bodiesBuf, 0, built.bodiesData);
   device.queue.writeBuffer(localPartBuf, 0, built.localPartData);
   device.queue.writeBuffer(worldPartBuf, 0, built.worldPartData);
+  device.queue.writeBuffer(activeCntBuf, 0, new Uint32Array(8));
 
   // Pre-build static bind groups once (ZERO per-step bind-group allocation churn!)
   const bgClearScatter = createCachedExplicitBindGroup(device, {
@@ -1889,6 +2076,21 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 8, resource: { buffer: partWrenchBuf } }
     ]
   });
+  const bgRxn = createCachedExplicitBindGroup(device, {
+    layout: rxnPipe.bindGroupLayout,
+    label: `${label}-bg-rxn`,
+    entries: [
+      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 1, resource: { buffer: matLutBuf } },
+      { binding: 2, resource: { buffer: rxnLutBuf } },
+      { binding: 3, resource: { buffer: localPartBuf } },
+      { binding: 4, resource: { buffer: worldPartBuf } },
+      { binding: 5, resource: { buffer: cellOffsetBuf } },
+      { binding: 6, resource: { buffer: sortedIdxBuf } },
+      { binding: 7, resource: { buffer: partWrenchBuf } },
+      { binding: 8, resource: { buffer: activeCntBuf } }
+    ]
+  });
   const bgIntegrate = createCachedExplicitBindGroup(device, {
     layout: updatePartsPipe.bindGroupLayout,
     label: `${label}-bg-int`,
@@ -1933,6 +2135,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     sphLiquidCount: built.freeParticleCount,
     fracturedCount: 0,
     vaporCount: 0,
+    reactionEventCount: 0,
     kineticEnergy: 0,
     avgTempK: 293.15,
     linearMomentum: Object.freeze([0, 0, 0]),
@@ -1970,7 +2173,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       gridOrigin[0], gridOrigin[1], gridOrigin[2], 1.0 / cellSize,
       state.spherePos[0], state.spherePos[1], state.spherePos[2], state.sphereRadius,
       state.sphereVel[0], state.sphereVel[1], state.sphereVel[2], state.sphereTempK,
-      state.floorTempK, state.ambientTempK, state.floorHeatGain, 0.0
+      state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -1986,6 +2189,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     if (Number.isFinite(Number(patch.sphTensionScale))) state.sphTensionScale = Number(patch.sphTensionScale);
     if (Number.isFinite(Number(patch.thermalGain))) state.thermalGain = Number(patch.thermalGain);
     if (Number.isFinite(Number(patch.fractureGain))) state.fractureGain = Number(patch.fractureGain);
+    if (Number.isFinite(Number(patch.reactionGain))) state.reactionGain = Number(patch.reactionGain);
     if (Number.isFinite(Number(patch.dragLinear))) state.dragLinear = Number(patch.dragLinear);
     if (Number.isFinite(Number(patch.floorTempK))) state.floorTempK = Number(patch.floorTempK);
     if (Number.isFinite(Number(patch.ambientTempK))) state.ambientTempK = Number(patch.ambientTempK);
@@ -2050,7 +2254,14 @@ export function createHybridRigidSphSessionWebGpu(device, {
       pass.setPipeline(forcePipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
 
-      // 7-8. Update particle enthalpy/phase/fracture + free advection -> DLM rigid body integration
+      // 6b. Canonical Gate 2 Pairwise Arrhenius Chemical Reactions (0 work when reactionGain == 0 or no pairs!)
+      if (resolvedRxnTable.reactionCount > 0 && state.reactionGain > 0) {
+        pass.setBindGroup(0, bgRxn);
+        pass.setPipeline(rxnPipe.pipeline);
+        pass.dispatchWorkgroups(wgPart);
+      }
+
+      // 7-8. Update particle chemistry/enthalpy/phase/fracture + free advection -> DLM rigid body integration
       pass.setBindGroup(0, bgIntegrate);
       pass.setPipeline(updatePartsPipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
@@ -2098,6 +2309,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
             sphLiquidCount: Math.round(f[5]),
             fracturedCount: Math.round(f[6]),
             vaporCount: Math.round(f[7]),
+            reactionEventCount: Math.round(f[11]),
             kineticEnergy: f[0],
             avgTempK: f[1],
             linearMomentum: Object.freeze([f[8], f[9], f[10]]),
@@ -2118,32 +2330,41 @@ export function createHybridRigidSphSessionWebGpu(device, {
 
   async function readSnapshot() {
     if (disposed || particleCount === 0) {
-      return { bodies: new Float32Array(0), worldParticles: new Float32Array(0) };
+      return { bodies: new Float32Array(0), worldParticles: new Float32Array(0), localParticles: new Float32Array(0) };
+    }
+    if (!bodiesReadBuf) {
+      bodiesReadBuf = device.createBuffer({ label: `${label}-bodies-read`, size: safeSize(built.bodiesData.byteLength, 128), usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+      worldReadBuf = device.createBuffer({ label: `${label}-world-read`, size: safeSize(built.worldPartData.byteLength, 48), usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+      localReadBuf = device.createBuffer({ label: `${label}-local-read`, size: safeSize(built.localPartData.byteLength, 32), usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
     }
     const enc = device.createCommandEncoder({ label: `${label}-snapshot` });
     enc.copyBufferToBuffer(bodiesBuf, 0, bodiesReadBuf, 0, built.bodiesData.byteLength);
     enc.copyBufferToBuffer(worldPartBuf, 0, worldReadBuf, 0, built.worldPartData.byteLength);
+    enc.copyBufferToBuffer(localPartBuf, 0, localReadBuf, 0, built.localPartData.byteLength);
     device.queue.submit([enc.finish()]);
     await Promise.all([
       bodiesReadBuf.mapAsync(GPU_BUF.MAP_READ),
-      worldReadBuf.mapAsync(GPU_BUF.MAP_READ)
+      worldReadBuf.mapAsync(GPU_BUF.MAP_READ),
+      localReadBuf.mapAsync(GPU_BUF.MAP_READ)
     ]);
     const bodies = new Float32Array(bodiesReadBuf.getMappedRange().slice(0));
     const worldParticles = new Float32Array(worldReadBuf.getMappedRange().slice(0));
+    const localParticles = new Float32Array(localReadBuf.getMappedRange().slice(0));
     try { bodiesReadBuf.unmap(); } catch {}
     try { worldReadBuf.unmap(); } catch {}
-    return { bodies, worldParticles };
+    try { localReadBuf.unmap(); } catch {}
+    return { bodies, worldParticles, localParticles };
   }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
     for (const b of [
-      paramsBuf, matLutBuf, bodiesBuf, localPartBuf, worldPartBuf,
+      paramsBuf, matLutBuf, rxnLutBuf, bodiesBuf, localPartBuf, worldPartBuf,
       cellCountBuf, cellOffsetBuf, cellCursorBuf, blockSumsBuf, sortedIdxBuf,
-      sphStateBuf, partWrenchBuf, activeCntBuf, telBuf, telReadBuf, bodiesReadBuf, worldReadBuf
+      sphStateBuf, partWrenchBuf, activeCntBuf, telBuf, telReadBuf, bodiesReadBuf, worldReadBuf, localReadBuf
     ]) {
-      try { b.destroy(); } catch {}
+      try { b?.destroy(); } catch {}
     }
   }
 
@@ -2153,6 +2374,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     get bodyCount() { return bodyCount; },
     get particleCount() { return particleCount; },
     get materialTable() { return built.materialTable; },
+    get reactionTable() { return resolvedRxnTable; },
     get maxParticleRadius() { return rMax; },
     get stepIndex() { return stepIndex; },
     get simTime() { return simTime; },

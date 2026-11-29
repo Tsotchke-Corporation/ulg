@@ -47,7 +47,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const gpuErrors = [];
       device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
 
-      const { buildDynamicsMaterialGpuTable } = await import('/src/runtime/sph/materialDynamicsBank.js');
+      const { buildDynamicsMaterialAndReactionTables, buildDynamicsMaterialGpuTable } = await import('/src/runtime/sph/materialDynamicsBank.js');
       const {
         PARTICLE_REGIME_SPH_LIQUID,
         buildToychestShapeParticles,
@@ -55,6 +55,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       } = await import('/src/runtime/sph/hybridRigidSphDynamicsGpu.js');
 
       const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'SiO2', 'Au', 'Sn']);
+      const rxnTables = buildDynamicsMaterialAndReactionTables(['Na', 'Cs', 'H2O', 'Al', 'Fe2O3', 'Fe', 'Au']);
 
       // 1. Translation Invariance (+25, +12, -19 shift)
       const shift = [25.0, 12.0, -19.0];
@@ -174,6 +175,72 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const iceY = buoySnap.bodies[1];
       const goldY = buoySnap.bodies[32 + 1];
       buoySess.dispose();
+
+      // 5. Gate 2 GPU Chemical Reactions: (a) Alkali Na + H2O ignites at ambient -> NaOH + H2 gas;
+      //    (b) Thermite Al + Fe2O3 stays strictly inert at 295 K, then ignites past 860 K -> molten Fe + Al2O3!
+      const rxnPool = [];
+      for (let ly = 0; ly < 3; ly += 1) {
+        for (let x = -1.4; x <= 1.4; x += 0.34) {
+          for (let z = -1.4; z <= 1.4; z += 0.34) {
+            rxnPool.push({ position: [x, 0.2 + ly * 0.34, z], radius: 0.17, materialKey: 'H2O', temperatureK: 296, regime: PARTICLE_REGIME_SPH_LIQUID });
+          }
+        }
+      }
+      const naBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: 'Na' });
+      const auBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: 'Au' });
+      const alkaliSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: rxnTables.materialTable,
+        reactionTable: rxnTables.reactionTable,
+        freeFluidParticles: rxnPool,
+        rigidBodySpecs: [
+          { position: [-0.4, 0.9, 0], materialKey: 'Na', shape: 'Box', renderScale: naBox.renderScale, temperatureK: 296, particles: naBox.particles },
+          { position: [0.6, 0.9, 0], materialKey: 'Au', shape: 'Box', renderScale: auBox.renderScale, temperatureK: 296, particles: auBox.particles }
+        ],
+        boxMin: [-2.2, 0, -2.2],
+        boxMax: [2.2, 8, 2.2],
+        sphereRadius: 0,
+        floorTempK: 296,
+        ambientTempK: 296,
+        thermalGain: 12,
+        reactionGain: 1.6,
+        fractureGain: 0
+      });
+      let alkaliTel = null;
+      for (let i = 0; i < 36; i += 1) {
+        alkaliTel = await alkaliSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 35 });
+      }
+      alkaliSess.dispose();
+
+      // 5b. Thermite Al + Fe2O3 Arrhenius barrier test (inert at 295 K -> self-sustaining cascade at 1550 K!)
+      const alBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: 'Al' });
+      const oxBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: 'Fe2O3' });
+      const thermSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: rxnTables.materialTable,
+        reactionTable: rxnTables.reactionTable,
+        rigidBodySpecs: [
+          { position: [0.0, 0.36, 0], materialKey: 'Al', shape: 'Box', renderScale: alBox.renderScale, temperatureK: 295, particles: alBox.particles },
+          { position: [0.0, 1.06, 0], materialKey: 'Fe2O3', shape: 'Box', renderScale: oxBox.renderScale, temperatureK: 295, particles: oxBox.particles }
+        ],
+        boxMin: [-1.2, 0, -1.2],
+        boxMax: [1.2, 8, 1.2],
+        sphereRadius: 0,
+        floorTempK: 295,
+        ambientTempK: 295,
+        thermalGain: 28,
+        reactionGain: 2.2,
+        fractureGain: 0
+      });
+      let thermColdTel = null;
+      for (let i = 0; i < 16; i += 1) {
+        thermColdTel = await thermSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 15 });
+      }
+      thermSess.setRuntimeParams({ floorTempK: 1550, ambientTempK: 950, thermalGain: 48 });
+      let thermHotTel = null;
+      for (let i = 0; i < 55; i += 1) {
+        thermHotTel = await thermSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 54 });
+      }
+      thermSess.dispose();
+
       device.destroy();
 
       return {
@@ -190,7 +257,13 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         glassIntactFrac,
         goldIntactFrac,
         iceY,
-        goldY
+        goldY,
+        alkaliRxnCount: alkaliTel.reactionEventCount,
+        alkaliVaporCount: alkaliTel.vaporCount,
+        alkaliAvgTempK: alkaliTel.avgTempK,
+        thermColdRxnCount: thermColdTel.reactionEventCount,
+        thermHotRxnCount: thermHotTel.reactionEventCount,
+        thermHotAvgTempK: thermHotTel.avgTempK
       };
     });
 
@@ -204,6 +277,10 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(gpuProof.hotRigidCount > 0, `Refractory Fe must stay rigid solid while H2O melts (got ${gpuProof.hotRigidCount})`);
     assert.ok(gpuProof.fracCount > 0 && gpuProof.glassIntactFrac < gpuProof.goldIntactFrac, `Brittle SiO2 (${gpuProof.glassIntactFrac}) must shatter more than ductile Au (${gpuProof.goldIntactFrac})`);
     assert.ok(gpuProof.iceY > gpuProof.goldY + 0.25, `H2O ice (y=${gpuProof.iceY.toFixed(2)}) must float higher than sunken Au (y=${gpuProof.goldY.toFixed(2)}) in localized SPH water!`);
+    assert.ok(gpuProof.alkaliRxnCount > 0, `Ambient Na + H2O must react exothermically on GPU (got rxn=${gpuProof.alkaliRxnCount})`);
+    assert.ok(gpuProof.alkaliVaporCount > 0, `Na + H2O must evolve rising H2 gas plumes (got vapor=${gpuProof.alkaliVaporCount})`);
+    assert.equal(gpuProof.thermColdRxnCount, 0, `Thermite Al + Fe2O3 must stay strictly inert at 295 K (got ${gpuProof.thermColdRxnCount})`);
+    assert.ok(gpuProof.thermHotRxnCount > 0 && gpuProof.thermHotAvgTempK > 1100, `Heated Thermite Al + Fe2O3 must ignite exothermically (rxn=${gpuProof.thermHotRxnCount}, T=${gpuProof.thermHotAvgTempK?.toFixed?.(0)} K)`);
 
     // ---- Part 5: Live `dynamics.html` Multi-Preset, Theme, Motion & Mobile Audit ----
     const uiErrors = [];
@@ -264,6 +341,38 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(buoyOut.tel.sphLiquidCount > 100, `buoyancy-tank must run live SPH pool (got ${buoyOut.tel.sphLiquidCount})`);
     await saveShot('04-buoyancy-tank');
 
+    // Alkali + Water Chemical Reaction live UI showcase
+    const alkaliUi = await page.evaluate(async () => {
+      window.__ulgDynamicsDemo.setPreset('alkali-water-rxn');
+      const tel = await window.__ulgDynamicsDemo.stepOnce(44);
+      return { tel, gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors };
+    });
+    assert.deepEqual(alkaliUi.gpuErrors, []);
+    assert.ok(alkaliUi.tel.reactionEventCount > 0, `alkali-water-rxn must trigger live GPU chemical reactions (got ${alkaliUi.tel.reactionEventCount})`);
+    await saveShot('07-alkali-water-rxn');
+
+    // Thermite Ignition live UI showcase
+    const thermUi = await page.evaluate(async () => {
+      window.__ulgDynamicsDemo.setPreset('thermite-ignition');
+      const tel = await window.__ulgDynamicsDemo.stepOnce(58);
+      return { tel, gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors };
+    });
+    assert.deepEqual(thermUi.gpuErrors, []);
+    assert.ok(thermUi.tel.reactionEventCount > 0, `thermite-ignition must ignite Al+Fe2O3 on GPU (got ${thermUi.tel.reactionEventCount})`);
+    await saveShot('08-thermite-ignition');
+
+    // 10x Max Body Count Stress Proof: 3,200 live rigid bodies!
+    const megaUi = await page.evaluate(async () => {
+      window.__ulgDynamicsDemo.setPreset('mega-toychest-1k');
+      window.__ulgDynamicsDemo.setParams({ objectCount: 3200, resolution: 1 });
+      const tel = await window.__ulgDynamicsDemo.stepOnce(14);
+      return { tel, state: window.__ulgDynamicsDemo.getState() };
+    });
+    assert.deepEqual(megaUi.state.gpuErrors, []);
+    assert.equal(megaUi.tel.bodyCount, 3200, `Expected 3200 rigid bodies, got ${megaUi.tel.bodyCount}`);
+    assert.ok(Number.isFinite(megaUi.tel.kineticEnergy) && megaUi.tel.kineticEnergy > 0, '3200-body swarm must have finite active kinetic energy');
+    await saveShot('09-mega-3200-bodies');
+
     // Paper Light Theme check
     await page.goto(`${BASE_URL}dynamics.html?theme=paper&preset=buoyancy-tank`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgDynamicsDemo), { timeout: 30_000 });
@@ -279,13 +388,32 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     await mobPage.waitForFunction(() => Boolean(window.__ulgDynamicsDemo), { timeout: 30_000 });
     const mobCheck = await mobPage.evaluate(async () => {
       await window.__ulgDynamicsDemo.stepOnce(8);
-      const clippedButtons = [...document.querySelectorAll('header button, header a')]
+      const d0 = window.__ulgDynamicsDemo.getState().cameraDist;
+      // 1. Tap on-screen '+' Zoom In and '-' Zoom Out buttons
+      document.getElementById('btn-zoom-in')?.click();
+      const dBtnIn = window.__ulgDynamicsDemo.getState().cameraDist;
+      document.getElementById('btn-zoom-out')?.click();
+      document.getElementById('btn-zoom-out')?.click();
+      const dBtnOut = window.__ulgDynamicsDemo.getState().cameraDist;
+
+      // 2. Simulate two-finger touch pinch-apart (zoom in) on the WebGPU canvas
+      const cv = document.getElementById('dyn-canvas');
+      cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, clientX: 150, clientY: 400, pointerType: 'touch', bubbles: true }));
+      cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, clientX: 240, clientY: 400, pointerType: 'touch', bubbles: true }));
+      cv.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, clientX: 100, clientY: 400, pointerType: 'touch', bubbles: true }));
+      cv.dispatchEvent(new PointerEvent('pointermove', { pointerId: 12, clientX: 290, clientY: 400, pointerType: 'touch', bubbles: true }));
+      cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, clientX: 100, clientY: 400, pointerType: 'touch', bubbles: true }));
+      cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, clientX: 290, clientY: 400, pointerType: 'touch', bubbles: true }));
+      const dPinchIn = window.__ulgDynamicsDemo.getState().cameraDist;
+
+      const clippedButtons = [...document.querySelectorAll('header button, header a, .stage-zoom-btn')]
         .filter((el) => el.offsetParent !== null)
         .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
         .map((el) => el.textContent?.trim());
       return {
         overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
         clippedButtons,
+        d0, dBtnIn, dBtnOut, dPinchIn,
         gpuErrors: window.__ulgDynamicsDemo.getState().gpuErrors
       };
     });
@@ -294,7 +422,10 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.deepEqual(uiErrors, []);
     assert.deepEqual(mobErrors, []);
     assert.equal(mobCheck.overflowPx, 0, `Mobile 390x844 overflowPx=${mobCheck.overflowPx}`);
-    assert.deepEqual(mobCheck.clippedButtons, [], `Mobile header clipped buttons: ${mobCheck.clippedButtons.join(', ')}`);
+    assert.deepEqual(mobCheck.clippedButtons, [], `Mobile clipped buttons: ${mobCheck.clippedButtons.join(', ')}`);
+    assert.ok(mobCheck.dBtnIn < mobCheck.d0 * 0.9, `Mobile '+' zoom-in button failed: ${mobCheck.dBtnIn} vs ${mobCheck.d0}`);
+    assert.ok(mobCheck.dBtnOut > mobCheck.dBtnIn * 1.2, `Mobile '-' zoom-out button failed: ${mobCheck.dBtnOut} vs ${mobCheck.dBtnIn}`);
+    assert.ok(mobCheck.dPinchIn < mobCheck.dBtnOut * 0.85, `Mobile two-finger pinch-zoom failed: ${mobCheck.dPinchIn} vs ${mobCheck.dBtnOut}`);
     assert.deepEqual(mobCheck.gpuErrors, []);
 
     await mobCtx.close();

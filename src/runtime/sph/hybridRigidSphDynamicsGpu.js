@@ -2537,6 +2537,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     getResidentLocalParticlesBuffer: () => localPartBuf,
     getResidentWorldParticlesBuffer: () => worldPartBuf,
     getResidentMaterialLutBuffer: () => matLutBuf,
+    getResidentSphStateBuffer: () => sphStateBuf,
     getTelemetry: () => lastTelemetry,
     setRuntimeParams,
     readSnapshot,

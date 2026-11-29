@@ -116,6 +116,55 @@ function createCylinderGeometry(segments = 20) {
   return { vertices: new Float32Array(verts), indices: new Uint16Array(idx) };
 }
 
+// Irregular faceted 20-triangle angular crystal/metal cleavage shard geometry
+// with exact flat per-face normals so shattered fragments catch crisp PBR
+// highlights and complex (n, k) metallic/dielectric reflections matching parent shapes!
+function createFacetedShardGeometry() {
+  const t = (1 + Math.sqrt(5)) * 0.5;
+  const raw = [
+    [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+    [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+    [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]
+  ].map(([x, y, z], i) => {
+    const len = Math.hypot(x, y, z) || 1;
+    // Deterministic cleavage-plane facet asymmetry (jagged rock/crystal chunk, not a round marble!)
+    const s = 0.84 + 0.34 * ((Math.sin(i * 4.17 + 0.7) * 0.5 + 0.5));
+    return [(x / len) * s * 1.12, (y / len) * s * 0.92, (z / len) * s * 1.06];
+  });
+  const faces = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]
+  ];
+  const verts = [];
+  const idx = [];
+  for (let f = 0; f < faces.length; f += 1) {
+    const [ia, ib, ic] = faces[f];
+    const a = raw[ia];
+    let b = raw[ib];
+    let c = raw[ic];
+    const ux = b[0] - a[0]; const uy = b[1] - a[1]; const uz = b[2] - a[2];
+    const vx = c[0] - a[0]; const vy = c[1] - a[1]; const vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    // Guarantee strict outward-facing CCW winding for every facet
+    if (nx * (a[0] + b[0] + c[0]) + ny * (a[1] + b[1] + c[1]) + nz * (a[2] + b[2] + c[2]) < 0) {
+      const tmp = b; b = c; c = tmp;
+      nx = -nx; ny = -ny; nz = -nz;
+    }
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    const base = f * 3;
+    verts.push(a[0], a[1], a[2], nx, ny, nz);
+    verts.push(b[0], b[1], b[2], nx, ny, nz);
+    verts.push(c[0], c[1], c[2], nx, ny, nz);
+    idx.push(base, base + 1, base + 2);
+  }
+  return { vertices: new Float32Array(verts), indices: new Uint16Array(idx) };
+}
+
 function createTetrisGeometry(type) {
   const offsets = getTetrisBlockOffsets(type);
   const base = createBeveledBoxGeometry();
@@ -734,7 +783,114 @@ fn fs_wrecking_sphere(in: MeshOut) -> @location(0) vec4<f32> {
 }
 `;
 
-// ---- Pass 2c: Ray-Sphere PBR Impostors (Fractured Shards & Particle View Mode) ----
+// ---- Pass 2b2: Faceted 3D Shattered Solid Shards (reg == 2) — Identical Parent PBR Optics! ----
+const SHARD_MESH_PBR_WGSL = /* wgsl */ `
+${RENDER_SHARED_WGSL}
+
+@group(0) @binding(0) var<uniform> u: RenderUniforms;
+@group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
+@group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
+@group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
+@group(0) @binding(4) var shadow_tex: texture_depth_2d;
+
+struct ShardOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_n: vec3<f32>,
+  @location(2) @interpolate(flat) mat_id: u32,
+  @location(3) temp_k: f32,
+};
+
+fn shard_hash(n: u32) -> f32 {
+  var h = n * 747796405u + 2891336453u;
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  h = (h >> 22u) ^ h;
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
+fn axis_angle_quat(axis: vec3<f32>, angle: f32) -> vec4<f32> {
+  let half_a = angle * 0.5;
+  return vec4<f32>(axis * sin(half_a), cos(half_a));
+}
+
+@vertex
+fn vs_shard_mesh(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) inst: u32
+) -> ShardOut {
+  var out: ShardOut;
+  let wp = world_parts[inst];
+  let reg = u32(round(wp.thermo.w));
+  let mode = u32(round(u.cam_pos_mode.w));
+  if (reg != 2u || mode > 2u) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.world_pos = vec3<f32>(0.0);
+    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
+    out.mat_id = 0u;
+    out.temp_k = 293.15;
+    return out;
+  }
+
+  let h0 = shard_hash(inst * 3u + 11u);
+  let h1 = shard_hash(inst * 3u + 53u);
+  let h2 = shard_hash(inst * 3u + 97u);
+
+  // Per-shard deterministic crystal/chunk aspect ratio & kinematic rolling tumble (zero rest jitter!)
+  let aspect = vec3<f32>(0.80 + 0.42 * h0, 0.72 + 0.44 * h1, 0.80 + 0.42 * h2);
+  let base_axis = normalize(vec3<f32>(h0 - 0.5, h1 - 0.5, h2 - 0.5) + vec3<f32>(0.01, 0.02, 0.03));
+  let q_base = axis_angle_quat(base_axis, h2 * 6.2831853);
+  // Rolling angle advances purely from physical spatial displacement (p / r), stopping cleanly at rest!
+  let roll_ang = (wp.pos_r.x + wp.pos_r.z * 0.7 - wp.pos_r.y * 0.5) / max(0.08, wp.pos_r.w);
+  let roll_axis = normalize(vec3<f32>(h1 - 0.5, 0.35, 0.5 - h0));
+  let q_vis = quat_mul_r(axis_angle_quat(roll_axis, roll_ang * 0.55), q_base);
+
+  let r = wp.pos_r.w * u.sphere_thermo.w * 0.96;
+  let p_local = local_pos * aspect * r;
+  let n_local = normalize(local_n / aspect);
+  let p_world = wp.pos_r.xyz + quat_rot_r(q_vis, p_local);
+  let n_world = normalize(quat_rot_r(q_vis, n_local));
+
+  out.pos = u.view_proj * vec4<f32>(p_world, 1.0);
+  out.world_pos = p_world;
+  out.world_n = n_world;
+  out.mat_id = u32(round(local_parts[inst].pmeta.z));
+  out.temp_k = wp.thermo.x;
+  return out;
+}
+
+@fragment
+fn fs_shard_mesh(in: ShardOut) -> @location(0) vec4<f32> {
+  // Identical Gate 1-2 PBR optics & lighting path as intact parent rigid bodies (fs_rigid_mesh)!
+  let mat = materials[in.mat_id];
+  let n = normalize(in.world_n);
+  let v = normalize(u.cam_pos_mode.xyz - in.world_pos);
+  let mode = u32(round(u.cam_pos_mode.w));
+
+  var alb = mat.albedo.xyz;
+  var f0 = mat.optics.xyz;
+  var met = mat.albedo.w;
+  var rough = mat.optics.w;
+  var trans = mat.surf.y;
+
+  if (mode == 1u) {
+    alb = thermal_colormap_lin(in.temp_k);
+    f0 = vec3<f32>(0.04); met = 0.0; rough = 0.35; trans = 0.0;
+  } else if (mode == 2u) {
+    alb = vec3<f32>(0.92, 0.44, 0.08);
+    f0 = vec3<f32>(0.05); met = 0.1; rough = 0.35; trans = 0.0;
+  }
+
+  let shadow = sample_shadow_pcf(shadow_tex, u.light_vp, in.world_pos, n, normalize(u.light_dir_amb.xyz));
+  let col = shade_studio_pbr(
+    n, v, in.world_pos, alb, f0, met, rough, trans,
+    select(in.temp_k, 293.0, mode == 1u || mode == 2u), shadow, u
+  );
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+// ---- Pass 2c: Ray-Sphere PBR Impostors (Raw Particle View Mode == 3) ----
 const PARTICLE_IMPOSTOR_PBR_WGSL = /* wgsl */ `
 ${RENDER_SHARED_WGSL}
 
@@ -763,9 +919,9 @@ fn vs_part_impostor(
   let wp = world_parts[inst];
   let reg = u32(round(wp.thermo.w));
   let mode = u32(round(u.cam_pos_mode.w));
-  // Render fractured solid shards (reg==2) ALWAYS; render rigid/fluid particles ONLY in Particle Mode (mode==3)!
-  // (Liquid SPH particles reg==1 render via the smooth bilateral fluid surface pass in modes 0,1,2!)
-  let visible = (mode == 3u && reg != 3u) || (mode != 3u && reg == 2u);
+  // Raw Particle View (mode == 3) renders all non-vapor particles as PBR spheres;
+  // fractured shards (reg == 2) in modes 0/1/2 render as real faceted 3D PBR meshes via shardMeshPipe!
+  let visible = (mode == 3u && reg != 3u);
   if (!visible) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.uv = vec2<f32>(0.0);
@@ -847,18 +1003,32 @@ fn fs_part_impostor(in: PartOut) -> FragOut {
 `;
 
 // ---- Pass 2d: Translucent Volumetric Vapor / Reactive Gas Plumes (reg == 3: H2, Steam, CO2) ----
+// Physical Ideal-Gas Liquid->Vapor Volume Expansion: V_vap/V_liq = rho_liq / rho_vap (~160x..1600x in 3D volume => ~5.5x..8.5x radius!)
+// with Beer-Lambert optical mass conservation (alpha scales down as the cloud expands and contracts back during ceiling condensation!)
 const VAPOR_PLUME_WGSL = /* wgsl */ `
 ${RENDER_SHARED_WGSL}
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
 @group(0) @binding(1) var<storage, read> world_parts: array<WorldPart>;
+@group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
+@group(0) @binding(3) var<storage, read> materials: array<MaterialRow>;
 
 struct VaporOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) temp_k: f32,
-  @location(2) world_pos: vec3<f32>,
+  @location(1) wisp_uv: vec2<f32>,
+  @location(2) temp_k: f32,
+  @location(3) world_pos: vec3<f32>,
+  @location(4) seed: f32,
+  @location(5) rad_ratio: f32,
 };
+
+fn vapor_hash(n: u32) -> f32 {
+  var h = n * 747796405u + 2891336453u;
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  h = (h >> 22u) ^ h;
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
 
 @vertex
 fn vs_vapor(
@@ -871,8 +1041,11 @@ fn vs_vapor(
   if (reg != 3u) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.uv = vec2<f32>(0.0);
+    out.wisp_uv = vec2<f32>(0.0);
     out.temp_k = 293.15;
     out.world_pos = vec3<f32>(0.0);
+    out.seed = 0.0;
+    out.rad_ratio = 1.0;
     return out;
   }
   var corners = array<vec2<f32>, 6>(
@@ -880,20 +1053,57 @@ fn vs_vapor(
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
   let c = corners[vid];
-  let r = wp.pos_r.w * 1.65 * u.sphere_thermo.w;
+  let h0 = vapor_hash(inst * 2u + 1u);
+  let h1 = vapor_hash(inst * 2u + 7919u);
+
+  // First-principles Ideal-Gas Liquid->Vapor 3D Volumetric Expansion:
+  //   V_vap / V_liq = rho_liq / rho_gas(T, 1 atm) (~160x..1600x volume => r_vap / r_liq = (V_vap / V_liq)^(1/3) ~ 5.4x..8.5x!)
+  //   Smoothly contracts as the vapor cools toward condensation (melt: 2.0 -> 1.65) on the cold ceiling!
+  let mat_id = u32(round(local_parts[inst].pmeta.z));
+  let rho_liq = max(50.0, materials[mat_id].mech.y);
+  let rho_gas = max(0.12, 220.0 / max(180.0, wp.thermo.x));
+  let vol_ratio = clamp(rho_liq / rho_gas, 125.0, 1800.0);
+  let full_rad_ratio = clamp(pow(vol_ratio, 0.333333) * 0.68, 4.6, 8.2);
+  let cond_frac = smoothstep(1.62, 1.96, wp.thermo.y);
+  let rad_ratio = mix(2.2, full_rad_ratio, cond_frac) * (0.84 + 0.32 * h0);
+  let r_phys = min(wp.pos_r.w, 0.21);
+  let r = min(1.75, r_phys * rad_ratio) * u.sphere_thermo.w;
+
+  // Subtle physical plume elongation along the parcel's live view-space velocity vector
+  let v_view = (u.view * vec4<f32>(wp.vel_b.xyz, 0.0)).xy;
+  let v_len = length(v_view);
+  var offset_v = c * r;
+  if (v_len > 0.25) {
+    let v_dir = v_view / v_len;
+    let stretch = clamp(v_len * 0.045, 0.0, 0.28);
+    offset_v = offset_v + v_dir * (dot(offset_v, v_dir) * stretch);
+  }
   let vc = (u.view * vec4<f32>(wp.pos_r.xyz, 1.0)).xyz;
-  out.pos = u.proj * vec4<f32>(vc + vec3<f32>(c * r, 0.0), 1.0);
+  out.pos = u.proj * vec4<f32>(vc + vec3<f32>(offset_v, 0.0), 1.0);
   out.uv = c;
+  let ang = h1 * 6.2831853;
+  let ca = cos(ang);
+  let sa = sin(ang);
+  out.wisp_uv = vec2<f32>(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
   out.temp_k = wp.thermo.x;
   out.world_pos = wp.pos_r.xyz;
+  out.seed = h0;
+  out.rad_ratio = rad_ratio;
   return out;
 }
 
 @fragment
 fn fs_vapor(in: VaporOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
-  if (r2 > 1.0) { discard; }
-  let soft = pow(max(0.0, 1.0 - r2), 2.2);
+  if (r2 >= 1.0) { discard; }
+  // Wide soft Gaussian cloud + C1-zero outer boundary + 2-octave rotated curl breakup -> continuous billowing steam!
+  let one_m = max(0.0, 1.0 - r2);
+  let gauss = exp(-2.5 * r2) * (one_m * one_m);
+  let p = in.wisp_uv * 2.35;
+  let w1 = 0.5 + 0.5 * sin(p.x * 1.65 + cos(p.y * 1.85 + in.seed * 6.28318));
+  let w2 = 0.5 + 0.5 * cos(p.y * 2.20 - sin(p.x * 2.05 - in.seed * 4.71239));
+  let wisp = mix(0.45, 1.18, 0.62 * w1 + 0.38 * w2);
+  let soft = clamp(gauss * wisp, 0.0, 1.0);
   let is_light = u.light_dir_amb.w > 0.5;
   let main_l = clamp(u.sky_zen_lin.w, 0.0, 1.0);
   // Transparent steam / H2 mist lit physically by Studio Main Light + Glowing Blackbody Point Lights!
@@ -909,7 +1119,9 @@ fn fs_vapor(in: VaporOut) -> @location(0) vec4<f32> {
   }
   let hot_flash = clamp((in.temp_k - 1850.0) / 1400.0, 0.0, 1.0);
   let spark = ulg_planck_emission_lin(in.temp_k) * hot_flash * 0.22;
-  let alpha = clamp(soft * select(0.18, 0.15, is_light), 0.0, 0.32);
+  // Optical mass conservation: larger expanded steam clouds spread the same H2O mass thinner (~1 / rad_ratio)!
+  let mass_atten = clamp(3.6 / max(2.2, in.rad_ratio), 0.32, 1.25);
+  let alpha = clamp(soft * select(0.052, 0.045, is_light) * mass_atten, 0.0, 0.085);
   return vec4<f32>((lit_plume + spark) * alpha, alpha);
 }
 `;
@@ -924,6 +1136,7 @@ ${RENDER_SHARED_WGSL}
 @group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
 @group(0) @binding(4) var solid_depth_tex: texture_depth_2d;
 @group(0) @binding(5) var front_fluid_depth_tex: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> sph_state: array<vec4<f32>>;
 
 struct FluidVsOut {
   @builtin(position) pos: vec4<f32>,
@@ -957,14 +1170,21 @@ fn vs_fluid_splat(
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
   let c = corners[vid];
-  // 1.62x overlap radius + 2-pass narrow-range bilateral depth smoothing yields a glass-smooth continuous liquid surface!
-  let r = wp.pos_r.w * 1.62 * u.sphere_thermo.w;
+  let mat_id = u32(round(local_parts[inst].pmeta.z));
+  let rho_rest = max(100.0, materials[mat_id].mech.y);
+  let rho_live = sph_state[inst].x;
+  // Density-adaptive fluid splat radius:
+  //   - Dense connected liquid pool (rho ~ rho_rest): 1.54x overlap for a glass-smooth continuous surface
+  //   - Isolated airborne condensing raindrop / splash droplet (low rho): crisp 0.48x physical droplet radius!
+  let rho_ratio = select(0.0, rho_live / rho_rest, rho_live > 1.0);
+  let r_scale = mix(0.48, 1.54, smoothstep(0.18, 0.72, rho_ratio));
+  let r = wp.pos_r.w * r_scale * u.sphere_thermo.w;
   let vc = (u.view * vec4<f32>(wp.pos_r.xyz, 1.0)).xyz;
   out.pos = u.proj * vec4<f32>(vc + vec3<f32>(c * r, 0.0), 1.0);
   out.uv = c;
   out.view_center = vc;
   out.radius = r;
-  out.mat_id = u32(round(local_parts[inst].pmeta.z));
+  out.mat_id = mat_id;
   out.temp_k = wp.thermo.x;
   return out;
 }
@@ -1267,8 +1487,8 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     size: 16,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
-  device.queue.writeBuffer(blurHUniformBuf, 0, new Float32Array([1, 0, 11, 0.90]));
-  device.queue.writeBuffer(blurVUniformBuf, 0, new Float32Array([0, 1, 11, 0.90]));
+  device.queue.writeBuffer(blurHUniformBuf, 0, new Float32Array([1, 0, 8, 0.45]));
+  device.queue.writeBuffer(blurVUniformBuf, 0, new Float32Array([0, 1, 8, 0.45]));
 
   // Upload all 10 unit shape geometries once
   const shapeGeos = new Map();
@@ -1290,6 +1510,12 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   const hiSphereIb = device.createBuffer({ label: 'ulg-dyn-hisp-ib', size: Math.ceil(hiSphereGeo.indices.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(hiSphereVb, 0, hiSphereGeo.vertices);
   device.queue.writeBuffer(hiSphereIb, 0, hiSphereGeo.indices);
+
+  const shardGeo = createFacetedShardGeometry();
+  const shardVb = device.createBuffer({ label: 'ulg-dyn-shard-vb', size: shardGeo.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const shardIb = device.createBuffer({ label: 'ulg-dyn-shard-ib', size: Math.ceil(shardGeo.indices.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(shardVb, 0, shardGeo.vertices);
+  device.queue.writeBuffer(shardIb, 0, shardGeo.indices);
 
   // Shadow depth texture (1024x1024 depth32float)
   const shadowTex = device.createTexture({
@@ -1324,6 +1550,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   const shadowPartMod = device.createShaderModule({ label: 'ulg-dyn-shadow-part', code: SHADOW_PARTICLE_WGSL });
   const studioEnvMod = device.createShaderModule({ label: 'ulg-dyn-studio-env', code: STUDIO_ENV_WGSL });
   const solidPbrMod = device.createShaderModule({ label: 'ulg-dyn-solid-pbr', code: SOLID_MESH_PBR_WGSL });
+  const shardMeshMod = device.createShaderModule({ label: 'ulg-dyn-shard-mesh', code: SHARD_MESH_PBR_WGSL });
   const partImpMod = device.createShaderModule({ label: 'ulg-dyn-part-imp', code: PARTICLE_IMPOSTOR_PBR_WGSL });
   const vaporMod = device.createShaderModule({ label: 'ulg-dyn-vapor', code: VAPOR_PLUME_WGSL });
   const fluidSplatMod = device.createShaderModule({ label: 'ulg-dyn-fluid-splat', code: FLUID_SPLAT_WGSL });
@@ -1382,6 +1609,14 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     layout: 'auto',
     vertex: { module: solidPbrMod, entryPoint: 'vs_wrecking_sphere', buffers: vtxPosNormLayout },
     fragment: { module: solidPbrMod, entryPoint: 'fs_wrecking_sphere', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+  const shardMeshPipe = device.createRenderPipeline({
+    label: 'ulg-dyn-pipe-shard-mesh',
+    layout: 'auto',
+    vertex: { module: shardMeshMod, entryPoint: 'vs_shard_mesh', buffers: vtxPosNormLayout },
+    fragment: { module: shardMeshMod, entryPoint: 'fs_shard_mesh', targets: [{ format: 'rgba16float' }] },
     primitive: { topology: 'triangle-list', cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
   });
@@ -1483,6 +1718,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   let boundSession = null;
   let shapeDraws = []; // { shapeId, idxBuf, count, bgShadow, bgRigid }
   let bgShadowPart = null;
+  let bgShardMesh = null;
   let bgPartImp = null;
   let bgVapor = null;
   let bgFluidDepth = null;
@@ -1563,13 +1799,16 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     const matBuf = boundSession.getResidentMaterialLutBuffer();
     const localBuf = boundSession.getResidentLocalParticlesBuffer();
     const worldBuf = boundSession.getResidentWorldParticlesBuffer();
+    const sphStateBuf = boundSession.getResidentSphStateBuffer();
     bgFluidDepth = device.createBindGroup({
       layout: fluidDepthPipe.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: matBuf } },
         { binding: 2, resource: { buffer: localBuf } },
         { binding: 3, resource: { buffer: worldBuf } },
-        { binding: 4, resource: sceneDepthTex.createView() }
+        { binding: 4, resource: sceneDepthTex.createView() },
+        { binding: 6, resource: { buffer: sphStateBuf } }
       ]
     });
     bgFluidThick = device.createBindGroup({
@@ -1580,7 +1819,8 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
         { binding: 2, resource: { buffer: localBuf } },
         { binding: 3, resource: { buffer: worldBuf } },
         { binding: 4, resource: sceneDepthTex.createView() },
-        { binding: 5, resource: fluidDepthTex.createView() }
+        { binding: 5, resource: fluidDepthTex.createView() },
+        { binding: 6, resource: { buffer: sphStateBuf } }
       ]
     });
   }
@@ -1644,6 +1884,16 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
         { binding: 1, resource: { buffer: worldBuf } }
       ]
     });
+    bgShardMesh = device.createBindGroup({
+      layout: shardMeshPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: matBuf } },
+        { binding: 2, resource: { buffer: localBuf } },
+        { binding: 3, resource: { buffer: worldBuf } },
+        { binding: 4, resource: shadowView }
+      ]
+    });
     bgPartImp = device.createBindGroup({
       layout: partImpPipe.getBindGroupLayout(0),
       entries: [
@@ -1658,7 +1908,9 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       layout: vaporPipe.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
-        { binding: 1, resource: { buffer: worldBuf } }
+        { binding: 1, resource: { buffer: worldBuf } },
+        { binding: 2, resource: { buffer: localBuf } },
+        { binding: 3, resource: { buffer: matBuf } }
       ]
     });
     rebuildSizeTargets(canvas.width, canvas.height);
@@ -1817,8 +2069,16 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
         pass.setIndexBuffer(hiSphereIb, 'uint16');
         pass.drawIndexed(hiSphereGeo.indices.length, 1);
       }
-      // Fractured granular shards (reg==2) & Particle View impostors
-      if (boundSession.particleCount > 0 && bgPartImp) {
+      // Faceted 3D shattered solid shards (reg==2) inheriting exact parent Gate 1-2 PBR optics!
+      if (renderMode !== 3 && boundSession.particleCount > 0 && bgShardMesh) {
+        pass.setPipeline(shardMeshPipe);
+        pass.setBindGroup(0, bgShardMesh);
+        pass.setVertexBuffer(0, shardVb);
+        pass.setIndexBuffer(shardIb, 'uint16');
+        pass.drawIndexed(shardGeo.indices.length, boundSession.particleCount);
+      }
+      // Raw Particle View impostors (mode==3 only)
+      if (renderMode === 3 && boundSession.particleCount > 0 && bgPartImp) {
         pass.setPipeline(partImpPipe);
         pass.setBindGroup(0, bgPartImp);
         pass.draw(6, boundSession.particleCount);
@@ -1920,7 +2180,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     for (const d of shapeDraws) { try { d.idxBuf.destroy(); } catch {} }
     shapeDraws = [];
     for (const g of shapeGeos.values()) { try { g.vb.destroy(); g.ib.destroy(); } catch {} }
-    for (const b of [uniformBuf, blurHUniformBuf, blurVUniformBuf, hiSphereVb, hiSphereIb]) {
+    for (const b of [uniformBuf, blurHUniformBuf, blurVUniformBuf, hiSphereVb, hiSphereIb, shardVb, shardIb]) {
       try { b.destroy(); } catch {}
     }
     for (const t of [shadowTex, sceneColorTex, sceneDepthTex, fluidDepthTex, fluidDepthHwTex, fluidBlurTmpTex, fluidDepthSmoothTex, fluidThickTex, fluidAlbTex, fluidF0Tex]) {

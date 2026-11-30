@@ -66,8 +66,17 @@ function parseIsotopeSuffixFromEl(raw) {
   return m ? Math.trunc(Number(m[1])) : null;
 }
 
+const SUBSCRIPT_DIGITS = Object.freeze({
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9'
+});
+
+function normalizeFormulaSubscripts(raw) {
+  return String(raw || '').replace(/[₀-₉]/g, (ch) => SUBSCRIPT_DIGITS[ch] || ch);
+}
+
 function sanitizeFormulaToken(raw) {
-  const s = String(raw || '').trim();
+  const s = normalizeFormulaSubscripts(raw).trim();
   if (!s || s.length > 48) return null;
   if (!/^[A-Za-z0-9()[\]\s+\-.,]+$/.test(s)) return null;
   return s.replace(/\s+/g, '');
@@ -105,8 +114,14 @@ export function parseElementsLabUrlState(search = '') {
     specimenKind = 'reaction';
     reactants = reactPair;
   } else if (compoundRaw) {
-    specimenKind = 'compound';
-    formula = compoundRaw;
+    const bareElZ = !/\d/.test(compoundRaw) ? SYMBOL_TO_Z.get(compoundRaw.toLowerCase()) : null;
+    if (bareElZ != null) {
+      specimenKind = 'element';
+      Z = bareElZ;
+    } else {
+      specimenKind = 'compound';
+      formula = compoundRaw;
+    }
   } else {
     specimenKind = 'element';
     const rawA = params.get('a');
@@ -175,7 +190,7 @@ export function parseElementsLabUrlState(search = '') {
   const fissionBeta2 = b2Raw != null && Number.isFinite(Number(b2Raw))
     ? Math.max(0, Math.min(1.35, Number(b2Raw)))
     : null;
-  const tRaw = params.get('T') ?? params.get('temp');
+  const tRaw = params.get('T') ?? params.get('temp') ?? params.get('tempK');
   const tempK = tRaw != null && Number.isFinite(Number(tRaw))
     ? Math.max(0.5, Math.min(12000, Number(tRaw)))
     : null;

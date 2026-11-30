@@ -364,6 +364,8 @@ export async function mountUlgDynamicsDemo() {
     resolution: hydrated.resolution,
     spawnShape: hydrated.spawnShape,
     selectedMaterial: hydrated.selectedMaterial,
+    customMaterials: Array.isArray(hydrated.customMaterials) ? [...hydrated.customMaterials] : [],
+    sourceLabel: hydrated.sourceLabel || '',
     spawnMaterialMode: hydrated.spawnMaterialMode, // 'preset-mix' | 'selected-only'
     particleRadius: 0.175,
     gravityY: hydrated.gravityY,
@@ -439,6 +441,7 @@ export async function mountUlgDynamicsDemo() {
     const allKeys = [...new Set([
       ...CURATED_DYNAMICS_MATERIALS.map((m) => m.key),
       ...preset.materials,
+      ...(Array.isArray(params.customMaterials) ? params.customMaterials : []),
       ...(params.waterBath ? ['H2O'] : []),
       ...(preset.poolMaterial ? [preset.poolMaterial] : []),
       ...(preset.secondPoolMaterial ? [preset.secondPoolMaterial] : []),
@@ -448,7 +451,9 @@ export async function mountUlgDynamicsDemo() {
     activeReactions = reactionTable.reactions;
     const palette = params.spawnMaterialMode === 'selected-only'
       ? [params.selectedMaterial]
-      : preset.materials;
+      : (Array.isArray(params.customMaterials) && params.customMaterials.length > 0
+        ? params.customMaterials
+        : preset.materials);
 
     const N = params.resolution;
     const arena = computeEffectiveArena();
@@ -839,7 +844,12 @@ export async function mountUlgDynamicsDemo() {
   function renderMaterialPalette() {
     if (!matGridEl) return;
     matGridEl.innerHTML = '';
-    for (const item of CURATED_DYNAMICS_MATERIALS) {
+    const curatedKeySet = new Set(CURATED_DYNAMICS_MATERIALS.map((item) => item.key));
+    const extraCustom = (Array.isArray(params.customMaterials) ? params.customMaterials : [])
+      .filter((k) => k && !curatedKeySet.has(k))
+      .map((k) => ({ key: k, label: `${k} (Sampled)` }));
+    const paletteEntries = [...extraCustom, ...CURATED_DYNAMICS_MATERIALS];
+    for (const item of paletteEntries) {
       const m = resolveDynamicsMaterial(item.key);
       const sw = (m.metallic > 0.45 ? m.f0Rgb : m.albedoLinear)
         .map((c) => Math.round(Math.pow(Math.max(0, Math.min(1, c)), 1 / 2.2) * 255));
@@ -903,9 +913,23 @@ export async function mountUlgDynamicsDemo() {
 
     const pill = document.getElementById('dyn-preset-pill');
     const p = presetById(params.presetId);
-    if (pill) pill.innerHTML = `${p.name} <span class="pill-tag">${p.tag}</span>`;
+    const hasSampleMix = Array.isArray(params.customMaterials) && params.customMaterials.length > 0;
+    if (pill) {
+      pill.textContent = '';
+      const labelTxt = hasSampleMix ? (params.sourceLabel || 'Universes Sample') : p.name;
+      const tagTxt = hasSampleMix ? params.customMaterials.slice(0, 4).join(' · ') : p.tag;
+      pill.appendChild(document.createTextNode(`${labelTxt} `));
+      const tagSpan = document.createElement('span');
+      tagSpan.className = 'pill-tag';
+      tagSpan.textContent = tagTxt;
+      pill.appendChild(tagSpan);
+    }
     const descEl = document.getElementById('dyn-preset-desc');
-    if (descEl) descEl.textContent = p.summary;
+    if (descEl) {
+      descEl.textContent = hasSampleMix
+        ? `Sampled from ${params.sourceLabel || 'ULG Universes'} — simulating ${params.customMaterials.join(', ')} at T=${Math.round(params.floorTempK)} K, g=${Math.abs(params.gravityY).toFixed(2)} m/s² with live Gate 1–2 PBR, SPH melting/boiling, Pugh fracture & GPU reactions.`
+        : p.summary;
+    }
     syncUrlFromParams();
   }
 
@@ -913,6 +937,8 @@ export async function mountUlgDynamicsDemo() {
     const p = presetById(presetId);
     const base = baselineForPreset(p);
     params.presetId = p.id;
+    params.customMaterials = [];
+    params.sourceLabel = '';
     params.objectCount = base.objectCount;
     params.resolution = base.resolution;
     params.spawnShape = base.spawnShape;

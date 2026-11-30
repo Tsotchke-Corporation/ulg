@@ -97,7 +97,8 @@ import {
   deriveFluidElectrodynamicsState
 } from '../runtime/astrophysics/planetaryAtmosphereElectricGpu.js';
 import {
-  createPlanetarySurfaceSessionWebGpu
+  createPlanetarySurfaceSessionWebGpu,
+  deriveSurfaceEnvironmentState
 } from '../runtime/astrophysics/planetarySurfaceVehiclesGpu.js';
 import {
   buildCraterTileKey,
@@ -2653,6 +2654,36 @@ export function createUlgUniversesPhysics(device, {
       starKey: `${activeStarSite.starIndex}_0_${activeStarSite.forceExoticStage || ''}`
     });
     await rootLineageCache.set(nebCacheKey, fullDisk, { persist: true, broadcast: true });
+    if (meta.keepSolReference) {
+      useSolReference = true;
+      const catSol = REAL_SOLAR_SYSTEM_CATALOG;
+      focusedSolarBodyIndex = Math.max(1, catSol.findIndex((b) => b.id === 'earth'));
+      planetaryBodyIndex = focusedSolarBodyIndex;
+      if (solarEngine) { solarEngine.dispose(); solarEngine = null; }
+      solarEngine = createSolarSystemNBodyEngineWebGpu(device, {
+        catalog: catSol,
+        asteroidCount: quality.solarAsteroids,
+        seed: activeSeed,
+        label: 'ulg-universes-sol-crystallized'
+      });
+      await solarEngine.step({ dtSubYr: 0.000035, substeps: 4, readMassive: true });
+      solarConservation0 = solarEngine.computeConservationDiagnostics();
+      solarConservation = solarConservation0;
+      planetaryResult = null;
+      solarMode = 'nbody';
+      nebularSettleBlend = 1.0;
+      if (activeGenesisStage?.stage === 'l2-nebular-coalescence') activeGenesisStage = null;
+      lastGenesisEvent = Object.freeze({
+        kind: 'genesis-complete',
+        level: 2,
+        stage: 'l2-nebular-coalescence',
+        label: 'Sol Solar Nebula',
+        detail: `${catSol.filter((b) => !b.isStar).length} Solar System worlds coalesced`,
+        source: 'live-gpu',
+        timestampMs: Date.now()
+      });
+      return { systemName: 'Sol System', catalog: catSol, planetCount: catSol.filter((b) => !b.isStar).length };
+    }
     useSolReference = false;
     activeCausalSystem = synthesizeNebularPlanetarySystem(starSys, {
       seedOverride: activeSeed,
@@ -2784,9 +2815,121 @@ export function createUlgUniversesPhysics(device, {
     }
   }
 
+  async function waitWhileBusy(maxPolls = 120) {
+    let guard = 0;
+    while (busy && guard < maxPolls) {
+      guard += 1;
+      await new Promise((r) => setTimeout(r, 4));
+    }
+  }
+
   async function triggerGalaxyCoalescence({ seedOverride = null } = {}) {
-    await initGalaxy({ galaxyEnvOverride: activeGalaxyEnv, seedOverride, observeLive: true, bypassCache: true });
-    return activeGalaxyEnv;
+    await waitWhileBusy();
+    busy = true;
+    try {
+      await initGalaxy({ galaxyEnvOverride: activeGalaxyEnv, seedOverride, observeLive: true, bypassCache: true });
+      return activeGalaxyEnv;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function triggerSolarCoalescence({ seedOverride = null } = {}) {
+    await waitWhileBusy();
+    busy = true;
+    try {
+      if (!useSolReference) {
+        await initSolarSystem({ seedOverride, observeLive: true, bypassCache: true });
+        return getActiveGenesisPublicState();
+      }
+      // In Sol Reference mode, still run the live WebGPU protoplanetary disk coalescence on screen
+      // and transition smoothly back into the Sol N-body catalog with XUV disk clearing when finished!
+      if (protoplanetarySession) { protoplanetarySession.dispose(); protoplanetarySession = null; }
+      if (nebularCoalescenceSession) { nebularCoalescenceSession.dispose(); nebularCoalescenceSession = null; }
+      const activeSeed = ((seedOverride ?? universeSeed) + 409) >>> 0;
+      const w = getWorkloads();
+      const nextCoalesce = createNebularSystemCoalescenceSessionWebGpu(device, {
+        starMassSolar: 1.0,
+        starLuminositySolar: 1.0,
+        metallicitySolar: 1.0,
+        cToO: 0.55,
+        gasFraction: 0.24,
+        rMinStableAu: 0.12,
+        rMaxStableAu: 32.0,
+        parcelCount: w.nebularParcels,
+        radialBins: w.nebularRadialBins,
+        enableGasDrag: protoplanetaryGasDrag,
+        seed: (activeSeed ^ 0x501c0a) >>> 0,
+        label: 'ulg-universes-sol-nebular-live'
+      });
+      nebularCoalescenceTelemetry = await nextCoalesce.step({
+        dt: 0.024,
+        substeps: 32,
+        gravityCadence: w.l2GravityCadence || 4,
+        readTelemetry: true,
+        readAnnuli: true
+      });
+      nebularCoalescenceSession = nextCoalesce;
+      solarMode = 'formation';
+      nebularSettleBlend = 0.0;
+      activeGenesisStage = {
+        level: 2,
+        stage: 'l2-nebular-coalescence',
+        title: `Coalescing Solar Nebula (SS Multipole · ${activeCapabilityProfile.tier.toUpperCase()})`,
+        entityName: 'Sol (G2V · 1.00 L☉)',
+        detail: `Collapsing protoplanetary disk (${w.nebularParcels.toLocaleString()} parcels · Snow Line ${nextCoalesce.snowLineAu.toFixed(2)} AU) — density waves forming`,
+        step: nextCoalesce.stepIndex,
+        targetSteps: w.l2TargetSteps,
+        progress: Math.min(1, nextCoalesce.stepIndex / Math.max(1, w.l2TargetSteps)),
+        cacheKey: 'sol-reference-nebular-live',
+        skipLabel: '⏩ Fast-Forward SPH Settling',
+        startedMs: Date.now(),
+        _meta: { keepSolReference: true, activeSeed }
+      };
+      return getActiveGenesisPublicState();
+    } finally {
+      busy = false;
+    }
+  }
+
+  function findBestLivingWorldIndex() {
+    const cat = getActiveSystemCatalog();
+    if (!Array.isArray(cat) || cat.length <= 1) return -1;
+    const earthIdx = cat.findIndex((b) => !b.isStar && b.id === 'earth');
+    if (earthIdx > 0) return earthIdx;
+    let bestIdx = -1;
+    let bestScore = -1e9;
+    for (let i = 1; i < cat.length; i += 1) {
+      const sp = cat[i];
+      if (!sp || sp.isStar) continue;
+      let score = 0;
+      const rKm = Number(sp.radiusKm) || 6371;
+      const isSolid = rKm >= 800 && rKm < 15500;
+      try {
+        const envProbe = deriveSurfaceEnvironmentState(sp, { seed: (universeSeed + i * 97) >>> 0 });
+        const xeno = envProbe.xenobiology;
+        const viab = Number(xeno?.biosphereViability) || 0;
+        const faunaCnt = Array.isArray(xeno?.species)
+          ? xeno.species.filter((s) => s.kingdom === 'fauna').length
+          : 0;
+        const spCnt = Array.isArray(xeno?.species) ? xeno.species.length : 0;
+        const hasSurfaceBio = envProbe.hasSolidCrust && !envProbe.isMagmaOcean && viab >= 0.22 && spCnt > 0;
+        const hasCloudBio = !envProbe.hasSolidCrust && xeno?.solvent === 'H2-He-cloud' && spCnt > 0;
+        if (hasSurfaceBio) score += 200 + viab * 100 + faunaCnt * 25;
+        else if (hasCloudBio) score += 90 + viab * 60 + faunaCnt * 20;
+        if (envProbe.hasLiquidOcean) score += 30;
+        if (envProbe.isMagmaOcean) score -= 40;
+      } catch {
+        // Fallback geometric heuristic if environment derivation fails
+      }
+      if (isSolid) score += 15;
+      if ((Number(sp.civTechK) || 0) > 0) score += 12;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx > 0 ? bestIdx : getDefaultPlanetIndex(cat);
   }
 
   // ---- L3 MHD Mode: 3D Self-Gravitating Resistive MHD Nebular Collapse & Bipolar Jets ----
@@ -3623,44 +3766,53 @@ export function createUlgUniversesPhysics(device, {
     return planetaryGenesisLiveForm;
   }
 
-  async function triggerPlanetSphGenesisReplay() {
-    if (!planetaryGenesisSphSession) {
-      await initPlanetaryInterior({ bodyIndex: planetaryBodyIndex, observeLive: true, bypassCache: true });
+  async function triggerPlanetSphGenesisReplay({ bodyIndex = planetaryBodyIndex } = {}) {
+    await waitWhileBusy();
+    busy = true;
+    try {
+      const cat = getActiveSystemCatalog();
+      const targetIdx = Math.max(0, Math.min(cat.length - 1, Math.trunc(Number(bodyIndex) ?? planetaryBodyIndex)));
+      if (!planetaryGenesisSphSession || planetaryBodyIndex !== targetIdx) {
+        planetaryMode = 'standard';
+        await initPlanetaryInterior({ bodyIndex: targetIdx, observeLive: true, bypassCache: true });
+        return planetaryGenesisSphTelemetry;
+      }
+      planetaryMode = 'standard';
+      const w = getWorkloads();
+      const spec = cat[planetaryBodyIndex] || REAL_SOLAR_SYSTEM_CATALOG[3];
+      const sphCacheKey = buildPlanetSphCacheKey(
+        spec,
+        planetaryBodyIndex,
+        `${planetaryGenesisSphSession.mapWidth}x${planetaryGenesisSphSession.mapHeight}x${planetaryGenesisSphSession.gridN}`
+      );
+      planetaryGenesisSphSession.resetToProtoplanet();
+      planetaryGenesisLiveForm = true;
+      planetaryCoolingHeat = 1.0;
+      planetaryGenesisSphTelemetry = await planetaryGenesisSphSession.step({
+        dt: 0.028,
+        substeps: 12,
+        updateSurfaceMap: true,
+        erosionPasses: 4,
+        readTelemetry: true
+      });
+      activeGenesisStage = {
+        level: 4,
+        stage: 'l4-planetary-sph',
+        title: `Differentiating World via 3D SPH + SS Multipole (${activeCapabilityProfile.tier.toUpperCase()})`,
+        entityName: spec?.name || `World #${planetaryBodyIndex}`,
+        detail: `Age ${Math.round(planetaryGenesisSphTelemetry?.geoTimeMyr || 0)} Myr · Core r=${(planetaryGenesisSphTelemetry?.coreMeanR || 0.5).toFixed(2)} · Crust r=${(planetaryGenesisSphTelemetry?.felsicMeanR || 0.7).toFixed(2)} · ${planetaryGenesisSphSession.parcelCount.toLocaleString()} SPH`,
+        step: planetaryGenesisSphSession.stepIndex,
+        targetSteps: w.l4TargetSteps,
+        progress: Math.min(1, planetaryGenesisSphSession.stepIndex / Math.max(1, w.l4TargetSteps)),
+        cacheKey: sphCacheKey,
+        skipLabel: '⏩ Finish Formation',
+        startedMs: Date.now(),
+        _meta: { sphCacheKey, bodyIndex: planetaryBodyIndex, specName: spec?.name || `World #${planetaryBodyIndex}` }
+      };
       return planetaryGenesisSphTelemetry;
+    } finally {
+      busy = false;
     }
-    const w = getWorkloads();
-    const cat = getActiveSystemCatalog();
-    const spec = cat[planetaryBodyIndex] || REAL_SOLAR_SYSTEM_CATALOG[3];
-    const sphCacheKey = buildPlanetSphCacheKey(
-      spec,
-      planetaryBodyIndex,
-      `${planetaryGenesisSphSession.mapWidth}x${planetaryGenesisSphSession.mapHeight}x${planetaryGenesisSphSession.gridN}`
-    );
-    planetaryGenesisSphSession.resetToProtoplanet();
-    planetaryGenesisLiveForm = true;
-    planetaryCoolingHeat = 1.0;
-    planetaryGenesisSphTelemetry = await planetaryGenesisSphSession.step({
-      dt: 0.028,
-      substeps: 12,
-      updateSurfaceMap: true,
-      erosionPasses: 4,
-      readTelemetry: true
-    });
-    activeGenesisStage = {
-      level: 4,
-      stage: 'l4-planetary-sph',
-      title: `Differentiating World via 3D SPH + SS Multipole (${activeCapabilityProfile.tier.toUpperCase()})`,
-      entityName: spec?.name || `World #${planetaryBodyIndex}`,
-      detail: `Age ${Math.round(planetaryGenesisSphTelemetry?.geoTimeMyr || 0)} Myr · Core r=${(planetaryGenesisSphTelemetry?.coreMeanR || 0.5).toFixed(2)} · Crust r=${(planetaryGenesisSphTelemetry?.felsicMeanR || 0.7).toFixed(2)} · ${planetaryGenesisSphSession.parcelCount.toLocaleString()} SPH`,
-      step: planetaryGenesisSphSession.stepIndex,
-      targetSteps: w.l4TargetSteps,
-      progress: Math.min(1, planetaryGenesisSphSession.stepIndex / Math.max(1, w.l4TargetSteps)),
-      cacheKey: sphCacheKey,
-      skipLabel: '⏩ Finish Formation',
-      startedMs: Date.now(),
-      _meta: { sphCacheKey, bodyIndex: planetaryBodyIndex, specName: spec?.name || `World #${planetaryBodyIndex}` }
-    };
-    return planetaryGenesisSphTelemetry;
   }
 
   const compoundMdCache = new Map();
@@ -4720,14 +4872,22 @@ export function createUlgUniversesPhysics(device, {
     protoplanetaryGasDrag = Boolean(enabled);
     protoplanetarySession?.setEnableGasDrag?.(protoplanetaryGasDrag);
   }
-  async function setStellarMode(mode) {
+  async function setStellarMode(mode, { reset = false } = {}) {
     const valid = [
       'fusion', 'nebular-mhd', 'h2-pillars', 'planetary-nebula', 'snr-pwn',
       'reflection-nebula', 'wr-bubble', 'pulsar', 'magnetar', 'white-dwarf-tov', 'black-hole'
     ];
     stellarMode = valid.includes(mode) ? mode : 'fusion';
     if (stellarMode === 'nebular-mhd') {
-      if (!nebulaMhdSession) await initNebularMhd();
+      if (reset || !nebulaMhdSession) {
+        await waitWhileBusy();
+        busy = true;
+        try {
+          await initNebularMhd();
+        } finally {
+          busy = false;
+        }
+      }
     } else if (['h2-pillars', 'planetary-nebula', 'snr-pwn', 'reflection-nebula', 'wr-bubble'].includes(stellarMode)) {
       if (!radWindL3Session || radWindL3Mode !== stellarMode) await initRadiativeWindL3(stellarMode);
     } else if (stellarMode === 'pulsar' || stellarMode === 'magnetar') {
@@ -5428,7 +5588,10 @@ export function createUlgUniversesPhysics(device, {
         }];
       }
       if (solarMode === 'formation') {
-        const st0 = activeCausalSystem?.catalog?.[0] || activeCausalSystem?.starSystem?.stars?.[0] || null;
+        const st0 = useSolReference
+          ? REAL_SOLAR_SYSTEM_CATALOG[0]
+          : (activeCausalSystem?.catalog?.[0] || activeCausalSystem?.starSystem?.stars?.[0] || null);
+        const sysTitle = useSolReference ? 'Sol System' : (activeCausalSystem?.systemName || 'Proto-System');
         const snowAu = nebularCoalescenceSession?.snowLineAu || protoplanetarySession?.snowLineAu || 2.71;
         const nProto = nebularCoalescenceSession?.getCoalescedDisk?.()?.bodies?.length || 0;
         const nParcels = nebularCoalescenceSession?.parcelCount || protoplanetarySession?.pebbleCount || 3072;
@@ -5439,7 +5602,7 @@ export function createUlgUniversesPhysics(device, {
         return [{
           id: 'l2-nebular-formation',
           level: 2,
-          name: `${activeCausalSystem?.systemName || 'Proto-System'} · Nebular Coalescence`,
+          name: `${sysTitle} · Nebular Coalescence`,
           subtitle: `Live WebGPU Disk (${nParcels.toLocaleString()} parcels) · Snow Line ${snowAu.toFixed(2)} AU · ${nebPhaseTxt}`,
           pos: [0, 0, 0],
           radius: 1.5,
@@ -5904,6 +6067,8 @@ export function createUlgUniversesPhysics(device, {
     triggerPlanetSphGenesisReplay,
     crystallizeCoalescedSystem,
     triggerGalaxyCoalescence,
+    triggerSolarCoalescence,
+    findBestLivingWorldIndex,
     finalizeActiveGenesis,
     getRootLineageCacheStats: () => rootLineageCache.getStats(),
     getSphGeologySnapshot: () => planetaryGenesisSphSession?.getCachedGeologySnapshot?.() || null,

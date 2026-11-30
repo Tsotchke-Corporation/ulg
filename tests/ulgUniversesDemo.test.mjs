@@ -17,7 +17,18 @@ import {
   createRealisticSpiralGalaxyBodies,
   mulberry32
 } from '../src/demos/ulgUniversesPhysics.js';
-import { resolvePrimaryLevelFromSpan } from '../src/demos/ulgUniversesDemo.js';
+import {
+  buildMaterialDynamicsUrl,
+  buildMaterialPhysicsLabUrl,
+  normalizeFormulaForUrl,
+  resolvePrimaryLevelFromSpan
+} from '../src/demos/ulgUniversesDemo.js';
+import { parseElementsLabUrlState } from '../src/demos/elementsLabUrlState.js';
+import {
+  buildPresetBaselineParams,
+  parseDynamicsUrlParams,
+  serializeDynamicsUrlParams
+} from '../src/demos/ulgDynamicsUrlParams.js';
 import {
   AU_METERS,
   G_AU_SOLAR_YR,
@@ -182,4 +193,117 @@ test('createRealisticSpiralGalaxyBodies builds emergent dark-matter halo + bulge
   const lines = buildEmissionLinesForContext(1, { tempK: 9500 }, null);
   assert.ok(lines.length >= 6);
   assert.ok(lines.every((ln) => ln.wavelengthNm >= 380 && ln.wavelengthNm <= 740 && ln.intensity > 0));
+});
+
+test('Guided 40-OOM Tour runs live GPU SPH/coalescence at every eligible scale and flies UFO to tractor-abduct surface creatures', () => {
+  const demoSrc = fs.readFileSync(path.join(ROOT, 'src/demos/ulgUniversesDemo.js'), 'utf8');
+  const physSrc = fs.readFileSync(path.join(ROOT, 'src/demos/ulgUniversesPhysics.js'), 'utf8');
+
+  // Physics exposes thread-safe live coalescence triggers for L1, L2 (Sol + procedural), L3 MHD, L4 SPH, and living-world lookup
+  assert.ok(physSrc.includes('async function triggerGalaxyCoalescence('), 'L1 galaxy coalescence trigger required');
+  assert.ok(physSrc.includes('async function triggerSolarCoalescence('), 'L2 solar nebula coalescence trigger required');
+  assert.ok(physSrc.includes('keepSolReference: true'), 'L2 coalescence must run live in Sol Reference mode too');
+  assert.ok(physSrc.includes('function findBestLivingWorldIndex()'), 'Best living-world biosphere selector required');
+  assert.ok(physSrc.includes('async function triggerPlanetSphGenesisReplay('), 'L4 3D SPH planetary genesis trigger required');
+
+  // Tour defines every coalescence/SPH stop in descending scale order leading straight into surface abduction
+  for (const marker of [
+    "coalesceStage: 'l1-galaxy-collapse'",
+    "coalesceStage: 'l2-nebular-coalescence'",
+    "id: 'protostar-mhd'",
+    "coalesceStage: 'l4-planetary-sph'",
+    'abductCount: 3',
+    'function pickSunlitLivingLandingSite(',
+    'function stepTourSurfaceAbduction(',
+    'function isTourWaitingForCoalescence('
+  ]) {
+    assert.ok(demoSrc.includes(marker), `Tour missing required coalescence/abduction wiring: ${marker}`);
+  }
+
+  // Ensure terrestrial-world comes immediately before planetary-surface so the tour lands on the exact world it just coalesced
+  const iTerr = demoSrc.indexOf("id: 'terrestrial-world'");
+  const iSurf = demoSrc.indexOf("id: 'planetary-surface'");
+  const iComet = demoSrc.indexOf("id: 'active-comet'");
+  assert.ok(iComet > 0 && iTerr > iComet && iSurf > iTerr, 'Tour must visit active-comet -> terrestrial-world (SPH) -> planetary-surface directly');
+
+  // Ensure stepTourSurfaceAbduction steers the UFO via real physics controls + real Tractor Beam (never fake abductOrganismById shortcut!)
+  const abStart = demoSrc.indexOf('function stepTourSurfaceAbduction(');
+  const abEnd = demoSrc.indexOf('function stepTour(', abStart);
+  const abBody = demoSrc.slice(abStart, abEnd);
+  assert.ok(abBody.includes('physics.setSurfaceControls('), 'Tour must steer UFO through live vehicle physics');
+  assert.ok(abBody.includes('physics.setSurfaceTractorBeam('), 'Tour must engage real glowing tractor beam');
+  assert.equal(abBody.includes('abductOrganismById'), false, 'Tour must never fake abduction via abductOrganismById shortcut');
+});
+
+test('Material Physics Lab & Material Dynamics molecule handoff URLs round-trip formulas (incl. Unicode subscripts) into full GPU backfeed', () => {
+  assert.equal(normalizeFormulaForUrl('H₂O'), 'H2O');
+  assert.equal(normalizeFormulaForUrl('SiO₂'), 'SiO2');
+  assert.equal(normalizeFormulaForUrl('Fe₂O₃'), 'Fe2O3');
+  assert.equal(normalizeFormulaForUrl('H₂SO₄'), 'H2SO4');
+
+  // Material Physics Lab (`elements-lab.html?formula=...`) triggers 6-tab Recursive Compound Backfeed
+  const h2oUrl = buildMaterialPhysicsLabUrl({ formula: 'H₂O', Z: 8, tempK: 288 });
+  assert.ok(h2oUrl.startsWith('./elements-lab.html?'));
+  const h2oParsed = parseElementsLabUrlState(h2oUrl.split('?')[1]);
+  assert.equal(h2oParsed.specimenKind, 'compound');
+  assert.equal(h2oParsed.formula, 'H2O');
+  assert.equal(h2oParsed.tab, 'compound');
+  assert.equal(h2oParsed.tempK, 288);
+
+  // Unicode subscript formula directly in URL query string parses cleanly
+  const rawUnicodeParsed = parseElementsLabUrlState('?formula=SiO₂&tab=md&tempK=410');
+  assert.equal(rawUnicodeParsed.specimenKind, 'compound');
+  assert.equal(rawUnicodeParsed.formula, 'SiO2');
+  assert.equal(rawUnicodeParsed.tab, 'md');
+  assert.equal(rawUnicodeParsed.tempK, 410);
+
+  // Bare single-atom symbol via ?formula=Fe routes cleanly to element Z=26 (while H2 stays molecular compound)
+  const feParsed = parseElementsLabUrlState('?formula=Fe');
+  assert.equal(feParsed.specimenKind, 'element');
+  assert.equal(feParsed.Z, 26);
+  const h2Parsed = parseElementsLabUrlState('?formula=H2');
+  assert.equal(h2Parsed.specimenKind, 'compound');
+  assert.equal(h2Parsed.formula, 'H2');
+
+  // Material Dynamics (`dynamics.html?mats=...&floorT=...&grav=...&source=...`) round-trips planetary molecule samples
+  const dynUrl = buildMaterialDynamicsUrl({
+    primaryFormula: 'SiO₂',
+    formulas: [{ formula: 'SiO₂' }, { formula: 'H₂O' }, { formula: 'Fe₂O₃' }, { formula: 'NaCl' }],
+    tempK: 292,
+    gravityMS2: 9.81,
+    hasWaterOcean: true,
+    worldName: 'Earth',
+    locationTag: 'Coastal Soil'
+  });
+  assert.ok(dynUrl.startsWith('./dynamics.html?'));
+  const baseline = buildPresetBaselineParams({
+    id: 'toychest-mix',
+    objectCount: 512,
+    resolution: 2,
+    shape: 'Mix',
+    materials: ['H2O', 'Li'],
+    initialFluidPool: true,
+    poolLayers: 24,
+    waterBathThermal: true,
+    waterBathChemical: true,
+    floorTempK: 295,
+    ceilingTempK: 180,
+    sphereTempK: 960,
+    sphereRadius: 1.35,
+    oscillate: true,
+    gravityY: -9.81,
+    thermalGain: 28,
+    fractureGain: 0.5,
+    reactionGain: 1
+  });
+  const dynParsed = parseDynamicsUrlParams(dynUrl.split('?')[1], baseline);
+  assert.deepEqual(dynParsed.customMaterials, ['SiO2', 'H2O', 'Fe2O3', 'NaCl']);
+  assert.equal(dynParsed.selectedMaterial, 'SiO2');
+  assert.equal(dynParsed.floorTempK, 292);
+  assert.equal(dynParsed.gravityY, -9.81);
+  assert.equal(dynParsed.waterBath, true);
+  assert.equal(dynParsed.sourceLabel, 'Earth · Coastal Soil');
+  const reSerialized = serializeDynamicsUrlParams(dynParsed, baseline);
+  assert.ok(reSerialized.includes('mats=SiO2%2CH2O%2CFe2O3%2CNaCl'));
+  assert.ok(reSerialized.includes('source=Earth'));
 });

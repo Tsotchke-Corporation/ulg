@@ -70,7 +70,119 @@ import {
 } from '../runtime/astrophysics/peercomputeSimulationScaler.js';
 import { createUfoFlightController } from './ufoFlightController.js';
 import { buildLifeLabXenobiologyUrl } from '../runtime/biology/xenobiologySynthesizer.js';
+import { symbolForZ } from '../runtime/electronicStructure/periodicTable.js';
 import { resolvePeerIceConfigFromSearch } from '../services/peerIceConfig.js';
+
+const FORMULA_SUBSCRIPTS = Object.freeze({
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9'
+});
+
+export function normalizeFormulaForUrl(raw) {
+  const s = String(raw || '')
+    .replace(/[₀-₉]/g, (ch) => FORMULA_SUBSCRIPTS[ch] || ch)
+    .replace(/\s+/g, '')
+    .trim();
+  if (!s || s.length > 48 || !/^[A-Za-z0-9()[\]+-]+$/.test(s)) return '';
+  return s;
+}
+
+/**
+ * Build a direct URL into ULG Material Physics Lab (`elements-lab.html`) that loads
+ * a discovered molecule via `?formula=...` and automatically runs the full 6-tab
+ * Recursive Compound Backfeed (or loads a single element/isotope when atomic).
+ */
+export function buildMaterialPhysicsLabUrl({
+  formula = null,
+  Z = null,
+  A = null,
+  tab = null,
+  view = null,
+  tempK = null
+} = {}) {
+  const sp = new URLSearchParams();
+  const cleanFormula = normalizeFormulaForUrl(formula);
+  const hasStoichDigits = /\d/.test(cleanFormula);
+  const zNum = Math.trunc(Number(Z));
+  if (cleanFormula && hasStoichDigits) {
+    sp.set('formula', cleanFormula);
+    sp.set('tab', tab || 'compound');
+  } else if (cleanFormula && /^[A-Z][a-z]?$/.test(cleanFormula)) {
+    sp.set('el', cleanFormula);
+    if (tab) sp.set('tab', tab);
+  } else if (Number.isFinite(zNum) && zNum >= 1 && zNum <= 118) {
+    sp.set('z', String(zNum));
+    if (Number.isFinite(Number(A)) && Number(A) >= zNum) sp.set('a', String(Math.trunc(Number(A))));
+    if (tab) sp.set('tab', tab);
+  } else if (cleanFormula) {
+    sp.set('formula', cleanFormula);
+    sp.set('tab', tab || 'compound');
+  } else {
+    sp.set('z', '26');
+  }
+  if (view) sp.set('view', String(view));
+  if (Number.isFinite(Number(tempK)) && Number(tempK) > 0) {
+    sp.set('T', String(Math.max(1, Math.min(12000, Math.round(Number(tempK))))));
+  }
+  return `./elements-lab.html?${sp.toString()}`;
+}
+
+/**
+ * Build a direct URL into ULG Material Dynamics (`dynamics.html`) pre-loaded with
+ * the discovered planetary molecule mixture, surface temperature, and local gravity.
+ */
+export function buildMaterialDynamicsUrl({
+  formulas = [],
+  primaryFormula = null,
+  Z = null,
+  tempK = null,
+  gravityMS2 = null,
+  hasWaterOcean = false,
+  worldName = null,
+  locationTag = null
+} = {}) {
+  const sp = new URLSearchParams();
+  const uniq = [];
+  const pushTok = (raw) => {
+    const clean = normalizeFormulaForUrl(raw);
+    if (clean && !uniq.includes(clean)) uniq.push(clean);
+  };
+  if (primaryFormula) pushTok(primaryFormula);
+  if (Array.isArray(formulas)) {
+    for (const f of formulas) pushTok(typeof f === 'string' ? f : f?.formula);
+  }
+  const zNum = Math.trunc(Number(Z));
+  if (uniq.length === 0 && Number.isFinite(zNum) && zNum >= 1 && zNum <= 118) {
+    pushTok(symbolForZ(zNum));
+  }
+  if (uniq.length === 0) pushTok('SiO2');
+  const mats = uniq.slice(0, 6);
+  sp.set('preset', 'toychest-mix');
+  sp.set('mats', mats.join(','));
+  sp.set('mat', mats[0]);
+  sp.set('matMode', mats.length === 1 ? 'selected-only' : 'preset-mix');
+  sp.set('count', '256');
+  const tClamped = Number.isFinite(Number(tempK))
+    ? Math.max(100, Math.min(2200, Math.round(Number(tempK))))
+    : 295;
+  sp.set('floorT', String(tClamped));
+  const gMag = Number.isFinite(Number(gravityMS2))
+    ? Math.max(0.4, Math.min(24.0, Math.abs(Number(gravityMS2))))
+    : 9.81;
+  sp.set('grav', (-gMag).toFixed(2));
+  const includeWaterBath = Boolean(hasWaterOcean || (mats.includes('H2O') && tClamped >= 230 && tClamped <= 430));
+  sp.set('bath', includeWaterBath ? '1' : '0');
+  if (includeWaterBath) {
+    sp.set('bathThermo', '1');
+    sp.set('bathChem', '1');
+  }
+  sp.set('rxn', '1');
+  const srcParts = [worldName, locationTag].filter((x) => typeof x === 'string' && x.trim().length > 0);
+  if (srcParts.length > 0) {
+    sp.set('source', srcParts.join(' · ').slice(0, 64));
+  }
+  return `./dynamics.html?${sp.toString()}`;
+}
 
 // ---- Pure Linear Algebra for Column-Major WebGPU [0, 1] Perspective Camera ----
 function vec3Sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
@@ -534,6 +646,8 @@ export async function mountUlgUniversesDemo() {
   const kardashevBadge = document.getElementById('uv-kardashev-badge');
   const surfaceSampleBtn = document.getElementById('uv-surf-sample-btn');
   const surfaceTimewarpBtn = document.getElementById('uv-surf-timewarp-btn');
+  const surfaceMatLabBtn = document.getElementById('uv-surf-matlab-btn');
+  const surfaceDynamicsBtn = document.getElementById('uv-surf-dynamics-btn');
   const surfaceXenoBtn = document.getElementById('uv-surf-xeno-btn');
   const surfaceJumpBtn = document.getElementById('uv-surf-jump-btn');
   const surfaceDescendBtn = document.getElementById('uv-surf-descend-btn');
@@ -1181,8 +1295,20 @@ export async function mountUlgUniversesDemo() {
     travelStartSpan: UNIVERSES_SCALES[0].log10SpanM,
     dwellElapsedSec: 0,
     genesisWaitSec: 0,
+    coalescenceTriggered: false,
+    coalescenceDone: false,
+    wantCoalescence: true,
+    mhdStartStep: 0,
+    managedStellarMode: false,
     surfaceReady: false,
     surfaceEntering: false,
+    abductionStartCount: 0,
+    abductionTargetCount: null,
+    abductionTargetOrgId: null,
+    abductionTargetName: null,
+    abductionElapsedSec: 0,
+    abductionPostHoldSec: 0,
+    managedSurfaceTractor: false,
     cutawayEngaged: false,
     managedCutaway: false,
     pendingPrep: false,
@@ -1607,22 +1733,46 @@ export async function mountUlgUniversesDemo() {
         cargoSamplesEl.innerHTML = '<div class="uv-cargo-item-sub">No material samples collected yet. Press <strong>G</strong> on any surface, asteroid, comet, or cloud deck to sample.</div>';
       } else {
         cargoSamplesEl.innerHTML = collectedMaterialSamples.map((sm, i) => {
-          const z0 = Number(sm.primaryZ) || Number(sm.elements?.[0]) || 14;
-          const formula = sm.formula || sm.shortLabel || sm.name;
+          const z0 = Number(sm.primaryZ) || Number(sm.elements?.[0]?.Z ?? sm.elements?.[0]) || 14;
+          const compList = Array.isArray(sm.compounds) ? sm.compounds : [];
+          const primaryFormula = sm.formula || compList[0]?.formula || symbolForZ(z0);
+          const matLabHref = buildMaterialPhysicsLabUrl({
+            formula: primaryFormula,
+            Z: z0,
+            tab: /\d/.test(normalizeFormulaForUrl(primaryFormula)) ? 'compound' : 'md',
+            tempK: sm.tempK
+          });
+          const dynamicsHref = buildMaterialDynamicsUrl({
+            primaryFormula,
+            formulas: compList,
+            Z: z0,
+            tempK: sm.tempK,
+            gravityMS2: sm.gravityMS2,
+            hasWaterOcean: Boolean(sm.hasWaterOcean || /ocean|sea|lake/i.test(String(sm.locationTag || sm.name || ''))),
+            worldName: sm.worldName,
+            locationTag: sm.locationTag
+          });
           return `
             <div class="uv-cargo-item">
               <div class="uv-cargo-item-head">
                 <span>🧪 ${sm.name || sm.shortLabel}</span>
-                <span style="font-family:var(--mono);font-size:9.5px;color:#7dd3fc;">${formula}</span>
+                <span style="font-family:var(--mono);font-size:9.5px;color:#7dd3fc;">${primaryFormula}</span>
               </div>
               <div class="uv-cargo-item-sub">${sm.worldName || 'World'} · ${sm.locationTag || 'Surface'} · ${Math.round(Number(sm.tempK) || 288)} K</div>
               <div class="uv-cargo-item-actions">
-                <a href="./elements-lab.html?z=${z0}" target="_blank" rel="noopener">⚛️ Elements Lab (Z=${z0}) ↗</a>
-                <a href="./organic-lab.html" target="_blank" rel="noopener">🧫 Organic Lab ↗</a>
+                <a href="${matLabHref}" data-sibling-lab="1" target="_blank" rel="noopener" title="Load ${primaryFormula} into Material Physics Lab &amp; run full 6-tab Recursive Compound Backfeed">⚛️ Material Lab (${primaryFormula}) ↗</a>
+                <a href="${dynamicsHref}" data-sibling-lab="1" target="_blank" rel="noopener" title="Simulate ${primaryFormula} rigid/SPH/thermal/chemical dynamics in ULG Material Dynamics">🧱 Dynamics ↗</a>
+                <a href="./organic-lab.html" data-sibling-lab="1" target="_blank" rel="noopener">🧫 Organic Lab ↗</a>
                 <button type="button" data-inspect-sample="${i}">🔬 L5 Lattice</button>
               </div>
             </div>`;
         }).join('');
+        cargoSamplesEl.querySelectorAll('a[data-sibling-lab]').forEach((a) => {
+          a.addEventListener('click', (ev) => {
+            const href = a.getAttribute('href');
+            if (href && exoBridge.openSiblingLab(href)) ev.preventDefault();
+          });
+        });
         cargoSamplesEl.querySelectorAll('[data-inspect-sample]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const idx = Number(btn.getAttribute('data-inspect-sample'));
@@ -2593,7 +2743,9 @@ export async function mountUlgUniversesDemo() {
     };
     const sample = {
       ...sess.getLocalSample(),
-      worldName
+      worldName,
+      gravityMS2: sess.env?.gravityMS2 ?? 9.81,
+      hasWaterOcean: Boolean(sess.env?.hasLiquidOcean && String(sess.xenobiology?.solvent || '').includes('H2O'))
     };
     if (!collectedMaterialSamples.some((s) => s.id === sample.id && s.worldName === sample.worldName)) {
       collectedMaterialSamples.unshift(sample);
@@ -2942,6 +3094,40 @@ export async function mountUlgUniversesDemo() {
       surfaceTimewarpBtn.textContent = `⏩ ${formatSurfaceTimeWarp(tw)}`;
       surfaceTimewarpBtn.classList.toggle('active', tw > 1.5);
     }
+    if (surfaceMatLabBtn || surfaceDynamicsBtn) {
+      const sampleNow = tel.localSample || sess.getLocalSample?.();
+      const compList = Array.isArray(sampleNow?.compounds) ? sampleNow.compounds : [];
+      const primaryFormula = sampleNow?.formula || compList[0]?.formula || symbolForZ(sampleNow?.primaryZ || 14);
+      const tNow = sampleNow?.tempK ?? cl?.surfaceTempK ?? env.tempK;
+      const matLabHref = buildMaterialPhysicsLabUrl({
+        formula: primaryFormula,
+        Z: sampleNow?.primaryZ || 14,
+        tab: /\d/.test(normalizeFormulaForUrl(primaryFormula)) ? 'compound' : 'md',
+        tempK: tNow
+      });
+      const dynHref = buildMaterialDynamicsUrl({
+        primaryFormula,
+        formulas: compList,
+        Z: sampleNow?.primaryZ || 14,
+        tempK: tNow,
+        gravityMS2: env.gravityMS2,
+        hasWaterOcean: Boolean(env.hasLiquidOcean && /H2O/i.test(String(sess.xenobiology?.solvent || primaryFormula))),
+        worldName,
+        locationTag: sampleNow?.locationTag || sampleNow?.shortLabel || ''
+      });
+      if (surfaceMatLabBtn) {
+        surfaceMatLabBtn.href = matLabHref;
+        surfaceMatLabBtn.style.display = 'inline-flex';
+        surfaceMatLabBtn.textContent = `⚛️ MAT LAB: ${primaryFormula} ↗`;
+        surfaceMatLabBtn.title = `Load ${primaryFormula} into Material Physics Lab & run full 6-tab Recursive Compound Backfeed`;
+      }
+      if (surfaceDynamicsBtn) {
+        surfaceDynamicsBtn.href = dynHref;
+        surfaceDynamicsBtn.style.display = 'inline-flex';
+        surfaceDynamicsBtn.textContent = `🧱 DYNAMICS: ${primaryFormula} ↗`;
+        surfaceDynamicsBtn.title = `Simulate ${primaryFormula} rigid/SPH/thermal/chemical dynamics at ${Math.round(tNow || 288)} K, g=${env.gravityMS2.toFixed(2)} m/s²`;
+      }
+    }
     if (surfaceXenoBtn) {
       const xp = sess.xenobiology;
       const latestSpec = abductedSpecimens.length ? abductedSpecimens[abductedSpecimens.length - 1] : null;
@@ -3142,7 +3328,7 @@ export async function mountUlgUniversesDemo() {
     renderNow(performance.now());
   }
 
-  // ---- Physics-Aware 40-OOM Guided Tour Controller (`U8`) ----
+  // ---- Physics-Aware 40-OOM Guided Tour Controller (`U8` · Coalescence-First SPH + Creature Abduction) ----
   function resolveTourBodyForRole(role) {
     const cat = physics.getActiveSystemCatalog();
     if (!Array.isArray(cat) || cat.length === 0) return -1;
@@ -3154,6 +3340,10 @@ export async function mountUlgUniversesDemo() {
       return cat.findIndex((b) => !b.isStar && (Number(b.radiusKm) || 0) >= 18000);
     }
     if (role === 'terrestrial') {
+      const bestLiving = typeof physics.findBestLivingWorldIndex === 'function'
+        ? physics.findBestLivingWorldIndex()
+        : -1;
+      if (bestLiving > 0 && cat[bestLiving] && !cat[bestLiving].isStar) return bestLiving;
       const earth = cat.findIndex((b) => !b.isStar && b.id === 'earth');
       if (earth > 0) return earth;
       const defIdx = physics.getDefaultPlanetIndex(cat);
@@ -3174,13 +3364,90 @@ export async function mountUlgUniversesDemo() {
     return 0;
   }
 
+  function pickSunlitLivingLandingSite(bodyIndex) {
+    const cat = physics.getActiveSystemCatalog();
+    const spec = bodyIndex > 0 ? cat[bodyIndex] : null;
+    if (!spec || spec.isStar) return null;
+    const sphSnap = physics.getSphGeologySnapshot?.() || null;
+    let lightDir = (lastL4GlobeMeta && lastL4GlobeMeta.bodyIndex === bodyIndex && Array.isArray(lastL4GlobeMeta.lightDir))
+      ? lastL4GlobeMeta.lightDir
+      : null;
+    if (!lightDir && physics.solarEngine && bodyIndex > 0) {
+      const fSt = physics.solarEngine.getMassiveBodyState64(bodyIndex);
+      const sSt = physics.solarEngine.getMassiveBodyState64(0);
+      lightDir = vec3Norm([sSt.posAu[0] - fSt.posAu[0], sSt.posAu[1] - fSt.posAu[1], sSt.posAu[2] - fSt.posAu[2]]);
+    }
+    if (!lightDir) lightDir = vec3Norm([0.65, 0.25, 0.70]);
+    const seedFloat = (lastL4GlobeMeta && lastL4GlobeMeta.bodyIndex === bodyIndex && Number.isFinite(lastL4GlobeMeta.seedFloat))
+      ? lastL4GlobeMeta.seedFloat
+      : (((physics.seed % 997) * 0.13) + 1.7);
+
+    // Sample 24 sunlit mid-latitude points on the live SPH / orbital globe and pick a bright continental/coastal
+    // habitat so the UFO lands right above thriving flora & roaming fauna instead of deep ocean or dark night!
+    const noonLon = Math.atan2(lightDir[2], lightDir[0]);
+    const latChoicesDeg = [-32, -16, 0, 16, 30, 40];
+    const dLonChoicesDeg = [-45, -18, 12, 38];
+    let bestSample = null;
+    let bestScore = -1e9;
+    for (const latD of latChoicesDeg) {
+      const latR = latD * (Math.PI / 180);
+      const cLat = Math.cos(latR);
+      const sLat = Math.sin(latR);
+      for (const dLonD of dLonChoicesDeg) {
+        const lonR = noonLon + dLonD * (Math.PI / 180);
+        const nCand = [cLat * Math.cos(lonR), sLat, cLat * Math.sin(lonR)];
+        const sample = sampleOrbitalBodySurfaceAtNormal(nCand, spec, seedFloat, lightDir, sphSnap);
+        let sc = (sample.sunDot || 0) * 32.0;
+        if (!sample.isOcean && !sample.isPolarIce) sc += 125.0;
+        if (sample.isLush) sc += 38.0;
+        if (sample.isCoast) sc += 24.0;
+        if (sample.isMountain) sc -= 8.0;
+        if (sample.isOcean) sc -= 85.0;
+        if (sample.isPolarIce) sc -= 55.0;
+        if (sample.isNightSide) sc -= 140.0;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestSample = sample;
+        }
+      }
+    }
+    if (!bestSample) return null;
+    return Object.freeze({
+      ...bestSample,
+      bodyIndex,
+      bodyId: spec.id
+    });
+  }
+
+  function releaseTourSurfaceAutopilot() {
+    physics.setSurfaceControls({
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+      jump: false,
+      down: false,
+      turbo: false,
+      yawLeft: false,
+      yawRight: false,
+      moveX: 0,
+      moveY: 0
+    });
+    if (tourState.managedSurfaceTractor) {
+      tourState.managedSurfaceTractor = false;
+      spaceTractorOn = false;
+      physics.setSurfaceTractorBeam(false);
+      syncWeaponControlsUi();
+    }
+  }
+
   function buildTourStops() {
     const base = [
       {
         id: 'cosmic-web',
         level: 0,
         targetSpan: UNIVERSES_SCALES[0].log10SpanM,
-        dwellSec: 6.5,
+        dwellSec: 5.5,
         pitch: 0.34,
         yawRate: 0.14,
         label: 'L0 · 93 Gly',
@@ -3191,33 +3458,49 @@ export async function mountUlgUniversesDemo() {
         id: 'spiral-galaxy',
         level: 1,
         targetSpan: 20.55,
-        dwellSec: 7.5,
+        dwellSec: 3.5,
+        coalesceStage: 'l1-galaxy-collapse',
         pitch: 0.56,
         yawRate: 0.16,
-        label: 'L1 · Galaxy',
-        title: 'Spiral Galaxy & α–ω Dynamo',
-        caption: 'Canonical SS multipole gravity, NFW dark-matter halo, and emergent 3D galactic MHD dynamo.'
+        label: 'L1 · Galaxy SPH',
+        title: 'Protogalactic Collapse & α–ω Dynamo',
+        caption: 'Live GPU protogalactic halo collapsing via SS multipole gravity + compressible SPH ISM into a spiral galaxy.'
       },
       {
         id: 'star-system',
         level: 2,
         targetSpan: 12.75,
-        dwellSec: 8.0,
+        dwellSec: 4.0,
+        coalesceStage: 'l2-nebular-coalescence',
         pitch: 0.52,
         yawRate: 0.14,
-        label: 'L2 · System',
-        title: 'Star System & Protoplanetary Disk',
-        caption: 'Symplectic N-body orbits with per-body radial starlight, moons, and live GPU nebular coalescence.'
+        label: 'L2 · Nebula SPH',
+        title: 'Protoplanetary Disk Coalescence',
+        caption: 'Live WebGPU nebular coalescence condensing Fe, SiO₂, C & H₂O across the snow line into orbiting worlds.'
+      },
+      {
+        id: 'protostar-mhd',
+        level: 3,
+        targetSpan: 9.85,
+        dwellSec: 6.5,
+        stellarMode: 'nebular-mhd',
+        mhdMinSteps: 40,
+        pitch: 0.34,
+        yawRate: 0.18,
+        label: 'L3 · Protostar MHD',
+        title: '3D Resistive MHD Collapse & Bipolar Jets',
+        caption: 'Self-gravitating magnetized molecular cloud winding helical B-field towers and magnetocentrifugal jets.'
       },
       {
         id: 'stellar-core',
         level: 3,
         targetSpan: 9.22,
-        dwellSec: 7.5,
+        dwellSec: 7.0,
+        stellarMode: 'fusion',
+        cutawayAtSec: 3.1,
         pitch: 0.28,
         yawRate: 0.20,
-        cutawayAtSec: 3.1,
-        label: 'L3 · Star',
+        label: 'L3 · Star MPM',
         title: 'Thermonuclear Stellar Fusion Core',
         caption: 'Live 32³ MLS-MPM volumetric star — engaging 3D octant cutaway to reveal pp/CNO nuclear fusion.'
       },
@@ -3225,7 +3508,7 @@ export async function mountUlgUniversesDemo() {
         id: 'ringed-giant',
         level: 4,
         role: 'ringed',
-        dwellSec: 6.5,
+        dwellSec: 5.5,
         pitch: 0.28,
         yawRate: 0.17,
         label: 'L4 · Giant',
@@ -3233,21 +3516,10 @@ export async function mountUlgUniversesDemo() {
         caption: 'Oblate planet-on-ring umbra, ring-on-planet shadows, and icy back-scattering ring photometry.'
       },
       {
-        id: 'terrestrial-world',
-        level: 4,
-        role: 'terrestrial',
-        dwellSec: 8.0,
-        pitch: 0.24,
-        yawRate: 0.18,
-        label: 'L4 · World',
-        title: 'Living Terrestrial World & Geodynamo',
-        caption: '3D SPH planetary geology, bimodal oceans, Rayleigh–Mie atmosphere, and live 3D Geodynamo field lines.'
-      },
-      {
         id: 'active-comet',
         level: 4,
         role: 'comet',
-        dwellSec: 6.5,
+        dwellSec: 5.5,
         pitch: 0.22,
         yawRate: 0.20,
         label: 'L4 · Comet',
@@ -3255,25 +3527,39 @@ export async function mountUlgUniversesDemo() {
         caption: 'Bilobed 3D SPH nucleus sublimating a straight CO⁺ ion tail and curved Keplerian dust syndyne.'
       },
       {
+        id: 'terrestrial-world',
+        level: 4,
+        role: 'terrestrial',
+        dwellSec: 3.5,
+        coalesceStage: 'l4-planetary-sph',
+        pitch: 0.24,
+        yawRate: 0.18,
+        label: 'L4 · Planet SPH',
+        title: '3D SPH Planetary Coalescence & Geodynamo',
+        caption: 'Live 10,240-parcel 3D GPU SPH iron catastrophe, magma ocean cooling, bimodal oceans & 3D Geodynamo.'
+      },
+      {
         id: 'planetary-surface',
         level: 4,
         surface: true,
         role: 'terrestrial',
-        dwellSec: 7.5,
+        dwellSec: 18.0,
+        abductCount: 3,
+        maxAbductionSec: 34.0,
         pitch: 0.14,
         yawRate: 0.18,
-        label: 'L4 · Surface',
-        title: 'Landed Surface, CFD Clouds & Biosphere',
-        caption: '1:1 orbital-to-surface SPH mountain relief, 3D CFD atmospheric clouds, oceans, and roaming alien fauna.'
+        label: 'L4 · Surface UFO',
+        title: 'Landed Surface & Tractor-Beam Abduction',
+        caption: '1:1 SPH relief, 3D CFD clouds & alien biosphere — flying UFO overhead to abduct living creatures.'
       },
       {
         id: 'crystal-lattice',
         level: 5,
         targetSpan: -8.40,
-        dwellSec: 6.5,
+        dwellSec: 5.5,
         pitch: 0.40,
         yawRate: 0.22,
-        label: 'L5 · Crystal',
+        label: 'L5 · Crystal MD',
         title: 'Solid-State Crystal Lattice (WebGPU MD)',
         caption: 'Real-time WebGPU Velocity-Verlet atomic lattice dynamics sampled from planetary crust matter.'
       },
@@ -3281,10 +3567,10 @@ export async function mountUlgUniversesDemo() {
         id: 'atomic-orbital',
         level: 6,
         targetSpan: -10.30,
-        dwellSec: 5.5,
+        dwellSec: 5.0,
         pitch: 0.32,
         yawRate: 0.24,
-        label: 'L6 · Atom',
+        label: 'L6 · Atom QM',
         title: 'Relativistic Dirac–KS Atomic Orbital',
         caption: 'Self-consistent GPU quantum electron probability cloud, radial nodes, and spin-orbit structure.'
       },
@@ -3292,7 +3578,7 @@ export async function mountUlgUniversesDemo() {
         id: 'atomic-nucleus',
         level: 7,
         targetSpan: -14.20,
-        dwellSec: 6.0,
+        dwellSec: 5.5,
         pitch: 0.36,
         yawRate: 0.26,
         label: 'L7 · Nucleus',
@@ -3308,23 +3594,71 @@ export async function mountUlgUniversesDemo() {
     return tourState.stops[Math.max(0, Math.min(tourState.stops.length - 1, tourState.stopIndex))] || null;
   }
 
+  function isTourWaitingForCoalescence(stop) {
+    if (!stop || tourState.phase !== 'dwell') return false;
+    if (tourState.pendingPrep) return true;
+    const activeGen = physics.activeGenesisStage;
+    if (stop.coalesceStage && activeGen?.stage === stop.coalesceStage && tourState.genesisWaitSec < 95.0) {
+      return true;
+    }
+    if (stop.id === 'terrestrial-world' && tourState.wantCoalescence
+      && (physics.planetaryCoolingHeat || 0) > 0.14 && tourState.genesisWaitSec < 110.0) {
+      return true;
+    }
+    if (stop.id === 'protostar-mhd' && tourState.wantCoalescence && physics.nebulaMhdSession) {
+      const mhdDoneSteps = (physics.nebulaMhdSession.stepIndex || 0) - tourState.mhdStartStep;
+      if (mhdDoneSteps < (stop.mhdMinSteps || 40) && tourState.genesisWaitSec < 22.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function computeTourStopProgress(stop) {
     if (!stop) return 0;
     if (stop.surface) {
       if (tourState.surfaceEntering || !tourState.surfaceReady) return 0.12;
+      const targetCnt = tourState.abductionTargetCount ?? (stop.abductCount || 3);
+      if (targetCnt > 0) {
+        const abSoFar = Math.max(0, abductedSpecimens.length - tourState.abductionStartCount);
+        const abFrac = Math.min(1, abSoFar / targetCnt);
+        const postFrac = abSoFar >= targetCnt ? Math.min(1, tourState.abductionPostHoldSec / 2.2) : 0;
+        return Math.max(0.12, Math.min(1, 0.12 + 0.78 * abFrac + 0.10 * postFrac));
+      }
       return Math.max(0.12, Math.min(1, 0.12 + 0.88 * (tourState.dwellElapsedSec / Math.max(1, stop.dwellSec))));
     }
     if (tourState.phase === 'travel') {
       const target = stop.resolvedTargetSpan ?? stop.targetSpan ?? log10ViewSpanM;
       const totalDist = Math.max(0.25, Math.abs(target - tourState.travelStartSpan));
       const frac = 1.0 - Math.min(1.0, Math.abs(target - log10ViewSpanM) / totalDist);
-      return Math.max(0.03, Math.min(0.32, frac * 0.32));
+      return Math.max(0.03, Math.min(0.22, frac * 0.22));
     }
-    return Math.max(0.32, Math.min(1, 0.32 + 0.68 * (tourState.dwellElapsedSec / Math.max(1, stop.dwellSec))));
+    if (stop.coalesceStage) {
+      const activeGen = physics.activeGenesisStage;
+      if (activeGen?.stage === stop.coalesceStage) {
+        const gp = Math.max(0, Math.min(1, Number(activeGen.progress) || 0));
+        return Math.max(0.22, Math.min(0.84, 0.22 + 0.62 * gp));
+      }
+      if (stop.id === 'terrestrial-world' && tourState.wantCoalescence && (physics.planetaryCoolingHeat || 0) > 0.14) {
+        const coolFrac = Math.max(0, Math.min(1, (0.52 - (physics.planetaryCoolingHeat || 0)) / 0.38));
+        return Math.max(0.84, Math.min(0.92, 0.84 + 0.08 * coolFrac));
+      }
+      return Math.max(0.84, Math.min(1, 0.84 + 0.16 * (tourState.dwellElapsedSec / Math.max(1, stop.dwellSec))));
+    }
+    if (stop.id === 'protostar-mhd' && physics.nebulaMhdSession && tourState.wantCoalescence) {
+      const mhdDoneSteps = Math.max(0, (physics.nebulaMhdSession.stepIndex || 0) - tourState.mhdStartStep);
+      const mhdFrac = Math.min(1, mhdDoneSteps / Math.max(1, stop.mhdMinSteps || 40));
+      const dwFrac = Math.min(1, tourState.dwellElapsedSec / Math.max(1, stop.dwellSec));
+      return Math.max(0.22, Math.min(1, 0.22 + 0.78 * Math.min(mhdFrac, dwFrac)));
+    }
+    return Math.max(0.22, Math.min(1, 0.22 + 0.78 * (tourState.dwellElapsedSec / Math.max(1, stop.dwellSec))));
   }
 
   function getTourSnapshot() {
     const stop = getActiveTourStop();
+    const abductedInStop = stop?.surface
+      ? Math.max(0, abductedSpecimens.length - tourState.abductionStartCount)
+      : 0;
     return {
       active: tourState.active,
       paused: tourState.paused,
@@ -3338,6 +3672,12 @@ export async function mountUlgUniversesDemo() {
       surface: Boolean(stop?.surface),
       progress: Number(computeTourStopProgress(stop).toFixed(3)),
       cutawayActive: Boolean(physics.stellarCutaway),
+      coalesceStage: stop?.coalesceStage ?? null,
+      coalescenceTriggered: Boolean(tourState.coalescenceTriggered),
+      waitingForCoalescence: isTourWaitingForCoalescence(stop),
+      abductedInStop,
+      abductionTargetCount: stop?.surface ? (tourState.abductionTargetCount ?? (stop.abductCount || 3)) : 0,
+      abductionTargetName: stop?.surface ? tourState.abductionTargetName : null,
       stops: tourState.stops.map((s) => s.id)
     };
   }
@@ -3366,18 +3706,36 @@ export async function mountUlgUniversesDemo() {
     if (tourState.paused) {
       caption = `Tour paused · ${caption}`;
     } else if (stop.surface && tourState.surfaceEntering) {
-      caption = `Descending onto ${stop.resolvedBodyName || 'world'} live 1:1 SPH surface…`;
+      caption = `Descending onto ${stop.resolvedBodyName || 'world'} sunlit 1:1 SPH biosphere…`;
+    } else if (stop.surface && tourState.surfaceReady) {
+      const targetCnt = tourState.abductionTargetCount ?? (stop.abductCount || 3);
+      const abSoFar = Math.max(0, abductedSpecimens.length - tourState.abductionStartCount);
+      if (targetCnt > 0 && abSoFar >= targetCnt) {
+        caption = `🧬 Abducted ${abSoFar}/${targetCnt} creatures into UFO Cargo Bay — ascending to L5 Crystal Lattice…`;
+      } else if (targetCnt > 0) {
+        const tgtLbl = tourState.abductionTargetName || 'living creature';
+        caption = spaceTractorOn
+          ? `🛸 Tractor Beam locked on ${tgtLbl} — abducting (${abSoFar}/${targetCnt})…`
+          : `🛸 Flying UFO toward ${tgtLbl} for abduction (${abSoFar}/${targetCnt})…`;
+      } else {
+        caption = `🛸 Surveying ${stop.resolvedBodyName || 'world'} 1:1 SPH geology & atmosphere…`;
+      }
     } else if (tourState.phase === 'travel') {
       const target = stop.resolvedTargetSpan ?? stop.targetSpan ?? log10ViewSpanM;
       const dir = target > log10ViewSpanM ? 'Pulling out' : 'Gliding inward';
       caption = `${dir} across ${formatPhysicalSpan(log10ViewSpanM)} → ${title}…`;
     } else if (physics.activeGenesisStage) {
       const pct = Math.round(Math.max(0, Math.min(1, physics.activeGenesisStage.progress || 0)) * 100);
-      caption = `Holding for live WebGPU genesis (${pct}%) — ${physics.activeGenesisStage.title}`;
+      caption = `Coalescing live GPU SPH (${pct}%) — ${physics.activeGenesisStage.detail || physics.activeGenesisStage.title}`;
+    } else if (stop.id === 'protostar-mhd' && physics.nebulaMhdSession) {
+      const mhdDone = Math.max(0, (physics.nebulaMhdSession.stepIndex || 0) - tourState.mhdStartStep);
+      const mhdPct = Math.round(Math.min(1, mhdDone / Math.max(1, stop.mhdMinSteps || 40)) * 100);
+      caption = `3D Resistive MHD cloud collapsing (${mhdPct}%) — helical B-field towers & bipolar jets launching…`;
     } else if (stop.id === 'stellar-core' && tourState.cutawayEngaged) {
       caption = '3D Octant Cutaway active — live pp/CNO thermonuclear fusion core & magnetic dynamo.';
-    } else if (stop.id === 'terrestrial-world' && (physics.planetaryCoolingHeat || 0) > 0.16) {
-      caption = 'Watching molten 3D SPH protoplanet cool naturally into crust fissures & oceans…';
+    } else if (stop.id === 'terrestrial-world' && (physics.planetaryCoolingHeat || 0) > 0.14) {
+      const coolPct = Math.round(Math.max(0, Math.min(1, (0.52 - (physics.planetaryCoolingHeat || 0)) / 0.38)) * 100);
+      caption = `Cooling differentiated SPH magma ocean (${coolPct}%) into solid crust, oceans & 3D Geodynamo…`;
     }
     const pct = Math.round(computeTourStopProgress(stop) * 100);
     const key = `${badge}|${title}|${caption}|${tourState.paused ? 1 : 0}`;
@@ -3403,7 +3761,16 @@ export async function mountUlgUniversesDemo() {
     tourState.surfaceEntering = false;
     tourState.surfaceReady = false;
     tourState.pendingPrep = false;
+    tourState.coalescenceTriggered = false;
+    tourState.coalescenceDone = false;
+    tourState.abductionTargetOrgId = null;
+    tourState.abductionTargetName = null;
     tourState.targetYaw = null;
+    releaseTourSurfaceAutopilot();
+    if (tourState.managedStellarMode) {
+      tourState.managedStellarMode = false;
+      userExplicitStellarOverride = false;
+    }
     if (tourState.managedCutaway) {
       tourState.managedCutaway = false;
       tourState.cutawayEngaged = false;
@@ -3418,7 +3785,40 @@ export async function mountUlgUniversesDemo() {
     if (wasActive) renderNow(performance.now());
   }
 
-  function enterTourStop(index, { direction = 1, instant = false } = {}) {
+  function triggerTourCoalescenceForStop(stop, token) {
+    if (!stop || !stop.coalesceStage || !tourState.wantCoalescence || tourState.coalescenceTriggered) return null;
+    tourState.coalescenceTriggered = true;
+    // If the exact live coalescence stage is already actively running (e.g. kicked off on approach), watch it finish!
+    if (physics.activeGenesisStage?.stage === stop.coalesceStage) {
+      syncGenesisHud();
+      syncTourHud();
+      return null;
+    }
+    tourState.pendingPrep = true;
+    const p = (async () => {
+      if (stop.coalesceStage === 'l1-galaxy-collapse') {
+        await physics.triggerGalaxyCoalescence();
+      } else if (stop.coalesceStage === 'l2-nebular-coalescence') {
+        await physics.triggerSolarCoalescence();
+      } else if (stop.coalesceStage === 'l4-planetary-sph') {
+        const bIdx = stop.resolvedBodyIndex > 0 ? stop.resolvedBodyIndex : resolveTourBodyForRole('terrestrial');
+        if (bIdx > 0) {
+          physics.setFocusedSolarBody(bIdx);
+          await physics.triggerPlanetSphGenesisReplay({ bodyIndex: bIdx });
+        }
+      }
+      if (token !== tourState.runToken || !tourState.active) return;
+      selectDefaultTarget();
+      renderScaleControls();
+      syncGenesisHud();
+      syncTourHud();
+    })().finally(() => {
+      if (token === tourState.runToken) tourState.pendingPrep = false;
+    });
+    return p;
+  }
+
+  function enterTourStop(index, { direction = 1, instant = false, triggerCoalescence = null } = {}) {
     if (!tourState.active || tourState.stops.length === 0) return null;
     const n = tourState.stops.length;
     let idx = ((index % n) + n) % n;
@@ -3439,13 +3839,30 @@ export async function mountUlgUniversesDemo() {
     tourState.travelStartSpan = log10ViewSpanM;
     tourState.dwellElapsedSec = 0;
     tourState.genesisWaitSec = 0;
+    tourState.coalescenceTriggered = false;
+    tourState.coalescenceDone = false;
+    tourState.wantCoalescence = triggerCoalescence != null ? Boolean(triggerCoalescence) : !instant;
+    tourState.mhdStartStep = 0;
     tourState.surfaceReady = false;
     tourState.surfaceEntering = false;
+    tourState.abductionStartCount = abductedSpecimens.length;
+    tourState.abductionTargetCount = null;
+    tourState.abductionTargetOrgId = null;
+    tourState.abductionTargetName = null;
+    tourState.abductionElapsedSec = 0;
+    tourState.abductionPostHoldSec = 0;
     tourState.cutawayEngaged = false;
     tourState.pendingPrep = false;
     tourState.targetYaw = null;
     flyTargetLog10 = null;
 
+    if (!stop.surface) {
+      releaseTourSurfaceAutopilot();
+    }
+    if (tourState.managedStellarMode && stop.id !== 'protostar-mhd') {
+      tourState.managedStellarMode = false;
+      userExplicitStellarOverride = false;
+    }
     if (tourState.managedCutaway && stop.id !== 'stellar-core') {
       tourState.managedCutaway = false;
       if (physics.stellarCutaway) {
@@ -3465,17 +3882,74 @@ export async function mountUlgUniversesDemo() {
     stop.resolvedCaption = stop.caption;
     stop.resolvedTargetSpan = stop.targetSpan ?? log10ViewSpanM;
 
+    if (stop.id === 'protostar-mhd') {
+      userExplicitStellarOverride = true;
+      tourState.managedStellarMode = true;
+      physics.setFocusedSolarBody(0);
+      const starSpec = cat[0] || null;
+      const starName = starSpec?.name || 'Host Star';
+      stop.resolvedBodyIndex = 0;
+      stop.resolvedBodyName = starName;
+      stop.resolvedTitle = `${starName} — Protostellar MHD Collapse`;
+      if (starSpec) {
+        stop.resolvedTargetSpan = Math.max(8.8, Math.min(10.8, idealBodyFramingLog10Span(starSpec) + 0.08));
+      }
+      tourState.pendingPrep = true;
+      const mhdPromise = physics.setStellarMode('nebular-mhd', { reset: tourState.wantCoalescence }).then(() => {
+        if (token !== tourState.runToken || !tourState.active) return;
+        tourState.mhdStartStep = physics.nebulaMhdSession?.stepIndex || 0;
+        renderScaleControls();
+      }).finally(() => {
+        if (token === tourState.runToken) tourState.pendingPrep = false;
+      });
+      if (instant) {
+        return mhdPromise.then(async () => {
+          if (token !== tourState.runToken || !tourState.active) return;
+          log10ViewSpanM = stop.resolvedTargetSpan;
+          camState.pitch = stop.pitch;
+          await warmVisibleLevels(log10ViewSpanM);
+          tourState.phase = 'dwell';
+          tourState.dwellElapsedSec = 0;
+          syncTourHud();
+        });
+      }
+      syncTourHud();
+      return mhdPromise;
+    }
     if (stop.id === 'stellar-core') {
       userExplicitStellarOverride = false;
       physics.setFocusedSolarBody(0);
-      const starName = cat[0]?.name || 'Host Star';
+      const starSpec = cat[0] || null;
+      const starName = starSpec?.name || 'Host Star';
       stop.resolvedBodyIndex = 0;
       stop.resolvedBodyName = starName;
       stop.resolvedTitle = `${starName} — Stellar Fusion Core`;
+      if (starSpec) {
+        stop.resolvedTargetSpan = Math.max(8.2, Math.min(11.0, idealBodyFramingLog10Span(starSpec) - 0.16));
+      }
       tourState.pendingPrep = true;
-      void physics.syncStellarRegimeForStar(null, { initializeNow: true }).finally(() => {
+      const starPromise = (async () => {
+        if (physics.stellarMode !== 'fusion') {
+          await physics.setStellarMode('fusion');
+        }
+        await physics.syncStellarRegimeForStar(null, { initializeNow: true });
+        if (token === tourState.runToken && tourState.active) renderScaleControls();
+      })().finally(() => {
         if (token === tourState.runToken) tourState.pendingPrep = false;
       });
+      if (instant) {
+        return starPromise.then(async () => {
+          if (token !== tourState.runToken || !tourState.active) return;
+          log10ViewSpanM = stop.resolvedTargetSpan;
+          camState.pitch = stop.pitch;
+          await warmVisibleLevels(log10ViewSpanM);
+          tourState.phase = 'dwell';
+          tourState.dwellElapsedSec = 0;
+          syncTourHud();
+        });
+      }
+      syncTourHud();
+      return starPromise;
     } else if (stop.role) {
       const bIdx = resolveTourBodyForRole(stop.role);
       const spec = bIdx > 0 ? cat[bIdx] : null;
@@ -3484,15 +3958,30 @@ export async function mountUlgUniversesDemo() {
       if (spec) {
         stop.resolvedTargetSpan = idealPlanetaryFramingLog10Span(spec);
         if (stop.id === 'ringed-giant') stop.resolvedTitle = `${spec.name} — Ringed Giant & Shadows`;
-        else if (stop.id === 'terrestrial-world') stop.resolvedTitle = `${spec.name} — Living World & Geodynamo`;
+        else if (stop.id === 'terrestrial-world') stop.resolvedTitle = `${spec.name} — 3D SPH Coalescence & Geodynamo`;
         else if (stop.id === 'active-comet') stop.resolvedTitle = `${spec.name} — Anti-Solar Dual Tails`;
-        else if (stop.id === 'planetary-surface') stop.resolvedTitle = `${spec.name} Surface — SPH Relief & Biosphere`;
+        else if (stop.id === 'planetary-surface') stop.resolvedTitle = `${spec.name} Surface — UFO Creature Abduction`;
       }
       if (stop.surface) {
         tourState.surfaceEntering = true;
         tourState.pendingPrep = true;
-        const enterPromise = enterSurfaceViewUi({ bodyIndex: bIdx, keepTour: true }).then(() => {
+        const landingSite = pickSunlitLivingLandingSite(bIdx);
+        const enterPromise = enterSurfaceViewUi({
+          bodyIndex: bIdx,
+          landingSite,
+          initialVehicle: 'ufo',
+          keepTour: true
+        }).then(() => {
           if (token !== tourState.runToken || !tourState.active) return;
+          if (physics.surfaceSession) {
+            if (physics.surfaceSession.activeVehicle !== 'ufo') physics.setSurfaceVehicle('ufo');
+            if (physics.surfaceSession.cameraMode !== 'third-person') physics.setSurfaceCameraMode('third-person');
+            const aliveInit = (physics.surfaceSession.getOrganisms?.() || []).filter((o) => !o.abducted);
+            tourState.abductionTargetCount = Math.min(stop.abductCount || 3, aliveInit.length);
+          } else {
+            tourState.abductionTargetCount = 0;
+          }
+          tourState.abductionStartCount = abductedSpecimens.length;
           tourState.surfaceEntering = false;
           tourState.surfaceReady = true;
           tourState.pendingPrep = false;
@@ -3514,7 +4003,13 @@ export async function mountUlgUniversesDemo() {
           await physics.ensureLevelInitialized(2);
           if (token !== tourState.runToken || !tourState.active) return;
           physics.setFocusedSolarBody(bIdx);
-          await physics.initPlanetaryInterior({ bodyIndex: bIdx, observeLive: true });
+          const wantFreshSph = Boolean(stop.coalesceStage === 'l4-planetary-sph' && tourState.wantCoalescence);
+          if (wantFreshSph) {
+            await physics.triggerPlanetSphGenesisReplay({ bodyIndex: bIdx });
+            tourState.coalescenceTriggered = true;
+          } else {
+            await physics.initPlanetaryInterior({ bodyIndex: bIdx, observeLive: true });
+          }
           if (token !== tourState.runToken || !tourState.active) return;
           if (physics.solarEngine && bIdx > 0) {
             const fSt = physics.solarEngine.getMassiveBodyState64(bIdx);
@@ -3522,6 +4017,8 @@ export async function mountUlgUniversesDemo() {
             const sunYaw = Math.atan2(sSt.posAu[0] - fSt.posAu[0], sSt.posAu[2] - fSt.posAu[2]);
             tourState.targetYaw = sunYaw - 0.92;
           }
+          renderScaleControls();
+          syncGenesisHud();
         })().finally(() => {
           if (token === tourState.runToken) tourState.pendingPrep = false;
         });
@@ -3549,7 +4046,10 @@ export async function mountUlgUniversesDemo() {
       camState.pitch = stop.pitch;
       tourState.phase = 'dwell';
       tourState.dwellElapsedSec = 0;
-      const p = warmVisibleLevels(log10ViewSpanM).then(() => {
+      const p = warmVisibleLevels(log10ViewSpanM).then(async () => {
+        if (token !== tourState.runToken || !tourState.active) return;
+        const cp = triggerTourCoalescenceForStop(stop, token);
+        if (cp && typeof cp.then === 'function') await cp;
         if (token !== tourState.runToken || !tourState.active) return;
         tourState.pendingPrep = false;
         syncTourHud();
@@ -3595,16 +4095,23 @@ export async function mountUlgUniversesDemo() {
   function toggleTourPause() {
     if (!tourState.active) return getTourSnapshot();
     tourState.paused = !tourState.paused;
+    if (tourState.paused && physics.surfaceActive) {
+      physics.setSurfaceControls({
+        forward: false, backward: false, left: false, right: false,
+        jump: false, down: false, turbo: false, yawLeft: false, yawRight: false,
+        moveX: 0, moveY: 0
+      });
+    }
     syncTourHud();
     return getTourSnapshot();
   }
 
-  async function goToTourStop(indexOrId, { instant = false } = {}) {
+  async function goToTourStop(indexOrId, { instant = false, triggerCoalescence = null } = {}) {
     if (!tourState.active) startTour(0);
     let idx = Number.isInteger(indexOrId) ? indexOrId : tourState.stops.findIndex((s) => s.id === String(indexOrId));
     if (idx < 0) idx = 0;
     tourState.paused = false;
-    const p = enterTourStop(idx, { direction: 1, instant });
+    const p = enterTourStop(idx, { direction: 1, instant, triggerCoalescence });
     if (p && typeof p.then === 'function') await p;
     if (instant) {
       const nextLvl = resolvePrimaryLevelFromSpan(log10ViewSpanM, {
@@ -3622,6 +4129,111 @@ export async function mountUlgUniversesDemo() {
     }
     syncTourHud();
     return getTourSnapshot();
+  }
+
+  function stepTourSurfaceAbduction(dtSec, stop) {
+    const sess = physics.surfaceSession;
+    if (!sess) return;
+    if (sess.activeVehicle !== 'ufo') physics.setSurfaceVehicle('ufo');
+    if (sess.cameraMode !== 'third-person') physics.setSurfaceCameraMode('third-person');
+
+    const alive = (sess.getOrganisms?.() || []).filter((o) => !o.abducted && Array.isArray(o.pos));
+    if (tourState.abductionTargetCount == null) {
+      tourState.abductionTargetCount = Math.min(stop.abductCount || 3, alive.length);
+    }
+    const targetCnt = tourState.abductionTargetCount;
+    const abductedSoFar = Math.max(0, abductedSpecimens.length - tourState.abductionStartCount);
+    tourState.abductionElapsedSec += dtSec;
+
+    const maxSec = stop.maxAbductionSec || 34.0;
+    if (targetCnt > 0 && abductedSoFar < targetCnt && alive.length > 0 && tourState.abductionElapsedSec < maxSec) {
+      const ck = sess.getCheckpoint?.() || null;
+      const ufoPos = ck?.ufoPos || physics.surfaceTelemetry?.ufoPos || [0, 26, 0];
+      const ufoYaw = Number.isFinite(ck?.ufoYaw) ? ck.ufoYaw : (physics.surfaceTelemetry?.ufoYaw || 0);
+
+      // Keep tracking the currently targeted creature until abducted; otherwise lock nearest prioritizing fauna!
+      let targetOrg = tourState.abductionTargetOrgId
+        ? alive.find((o) => o.id === tourState.abductionTargetOrgId)
+        : null;
+      if (!targetOrg) {
+        let bestSc = 1e9;
+        for (const o of alive) {
+          const hd = Math.hypot(o.pos[0] - ufoPos[0], o.pos[2] - ufoPos[2]);
+          const kindWeight = o.kingdom === 'fauna' ? 0.55 : (o.kingdom === 'fungi' ? 0.85 : 1.05);
+          const sc = hd * kindWeight;
+          if (sc < bestSc) {
+            bestSc = sc;
+            targetOrg = o;
+          }
+        }
+      }
+      if (targetOrg) {
+        tourState.abductionTargetOrgId = targetOrg.id;
+        tourState.abductionTargetName = targetOrg.speciesRecord?.commonName
+          || targetOrg.speciesRecord?.speciesName
+          || targetOrg.name
+          || (targetOrg.kingdom === 'fauna' ? 'Alien Fauna' : 'Alien Organism');
+
+        const dx = targetOrg.pos[0] - ufoPos[0];
+        const dz = targetOrg.pos[2] - ufoPos[2];
+        const distXZ = Math.hypot(dx, dz);
+        if (distXZ > 2.5) {
+          const desiredYaw = Math.atan2(dx, dz);
+          const dYaw = Math.atan2(Math.sin(desiredYaw - ufoYaw), Math.cos(desiredYaw - ufoYaw));
+          const maxTurn = 2.6 * dtSec;
+          physics.addSurfaceLookDelta(Math.max(-maxTurn, Math.min(maxTurn, dYaw)), 0);
+        } else {
+          physics.addSurfaceLookDelta(dtSec * 0.24, 0);
+        }
+
+        // Transform world XZ displacement into UFO's exact local (fwd, right) thrust basis!
+        const sy = Math.sin(ufoYaw);
+        const cy = Math.cos(ufoYaw);
+        const localFwd = dx * sy + dz * cy;
+        const localRight = dx * (-cy) + dz * sy;
+        const gain = distXZ > 14.0 ? 14.0 : 8.5;
+        const moveY = Math.max(-1, Math.min(1, localFwd / gain));
+        const moveX = Math.max(-1, Math.min(1, localRight / gain));
+        const desiredY = targetOrg.pos[1] + 13.5;
+        const dy = desiredY - ufoPos[1];
+        physics.setSurfaceControls({
+          forward: false,
+          backward: false,
+          left: false,
+          right: false,
+          yawLeft: false,
+          yawRight: false,
+          moveX,
+          moveY,
+          jump: dy > 2.0,
+          down: dy < -2.4,
+          turbo: distXZ > 36.0
+        });
+
+        const wantBeam = distXZ < 28.0 || Boolean(targetOrg.abducting);
+        if (wantBeam !== spaceTractorOn || (wantBeam && !tourState.managedSurfaceTractor)) {
+          spaceTractorOn = wantBeam;
+          physics.setSurfaceTractorBeam(wantBeam);
+          tourState.managedSurfaceTractor = wantBeam;
+          syncWeaponControlsUi();
+        }
+      }
+      tourState.dwellElapsedSec = Math.min(
+        stop.dwellSec * 0.86,
+        stop.dwellSec * 0.86 * (abductedSoFar / Math.max(1, targetCnt))
+      );
+      return;
+    }
+
+    // Done abducting (or sterile world / safety ceiling reached): release controls & tractor beam, hold briefly, then lift off!
+    releaseTourSurfaceAutopilot();
+    physics.addSurfaceLookDelta(dtSec * (stop.yawRate || 0.20), 0);
+    tourState.abductionPostHoldSec += dtSec;
+    tourState.dwellElapsedSec += dtSec;
+    const holdTarget = targetCnt > 0 ? 2.2 : 5.5;
+    if (tourState.abductionPostHoldSec >= holdTarget) {
+      void enterTourStop(tourState.stopIndex + 1, { direction: 1, instant: false });
+    }
   }
 
   function stepTour(dtSec) {
@@ -3645,11 +4257,7 @@ export async function mountUlgUniversesDemo() {
 
     if (stop.surface) {
       if (tourState.surfaceReady && physics.surfaceActive) {
-        physics.addSurfaceLookDelta(dtSec * (stop.yawRate || 0.18), 0);
-        tourState.dwellElapsedSec += dtSec;
-        if (tourState.dwellElapsedSec >= stop.dwellSec) {
-          void enterTourStop(tourState.stopIndex + 1, { direction: 1, instant: false });
-        }
+        stepTourSurfaceAbduction(dtSec, stop);
       }
       syncTourHud();
       return;
@@ -3680,6 +4288,9 @@ export async function mountUlgUniversesDemo() {
         tourState.phase = 'dwell';
         tourState.dwellElapsedSec = 0;
         tourState.genesisWaitSec = 0;
+        if (stop.coalesceStage && tourState.wantCoalescence && !tourState.coalescenceTriggered) {
+          void triggerTourCoalescenceForStop(stop, tourState.runToken);
+        }
       }
     } else {
       camState.pitch += (stop.pitch - camState.pitch) * camEase;
@@ -3692,13 +4303,26 @@ export async function mountUlgUniversesDemo() {
         renderScaleControls();
       }
 
+      // Hold until live GPU coalescence / SPH differentiation & cooling finish completely (never cut off mid-sim!)
       const activeGen = physics.activeGenesisStage;
-      const coolingHold = stop.id === 'terrestrial-world'
-        && (physics.planetaryCoolingHeat || 0) > 0.16
-        && tourState.genesisWaitSec < 5.0;
-      if ((activeGen && tourState.genesisWaitSec < 18.0) || coolingHold) {
+      if (stop.coalesceStage && tourState.coalescenceTriggered && !tourState.coalescenceDone
+        && !tourState.pendingPrep && activeGen?.stage !== stop.coalesceStage) {
+        tourState.coalescenceDone = true;
+        // Once L2 protoplanetary disk crystallizes into planets, rebuild downstream stops for the newly formed catalog!
+        if (stop.coalesceStage === 'l2-nebular-coalescence') {
+          const rebuilt = buildTourStops();
+          const curIdx = rebuilt.findIndex((s) => s.id === stop.id);
+          if (curIdx >= 0) {
+            tourState.stops = rebuilt;
+            tourState.stopIndex = curIdx;
+          }
+          selectDefaultTarget();
+          syncScaleChrome();
+        }
+      }
+
+      if (isTourWaitingForCoalescence(stop)) {
         tourState.genesisWaitSec += dtSec;
-        tourState.dwellElapsedSec = Math.min(stop.dwellSec * 0.85, tourState.dwellElapsedSec + dtSec * 0.15);
       } else {
         tourState.dwellElapsedSec += dtSec;
       }
@@ -3728,6 +4352,12 @@ export async function mountUlgUniversesDemo() {
   surfaceSampleBtn?.addEventListener('click', () => {
     void sampleLocalSurfaceAndDiveToLattice();
   });
+  for (const labAnchor of [surfaceMatLabBtn, surfaceDynamicsBtn, surfaceXenoBtn]) {
+    labAnchor?.addEventListener('click', (ev) => {
+      const href = labAnchor.getAttribute('href');
+      if (href && exoBridge.openSiblingLab(href)) ev.preventDefault();
+    });
+  }
   surfaceJumpBtn?.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     physics.setSurfaceControls({ jump: true });
@@ -5689,6 +6319,28 @@ export async function mountUlgUniversesDemo() {
     const backBtnHtml = savedSurfaceCheckpoint
       ? `<button class="uv-chip active" id="uv-back-to-surface-btn" data-return-surface="1" type="button" style="border-color:rgba(52,211,153,0.75);background:rgba(16,185,129,0.28);color:#ecfdf5;" title="Return directly to your parked ${savedSurfaceCheckpoint.vehicleLabel} on ${savedSurfaceCheckpoint.worldName}">↩ Back to ${savedSurfaceCheckpoint.vehicleLabel}</button>`
       : '';
+    const activeCompFormula = (currentLevel === 6 && physics.quantumMode === 'molecule')
+      ? (physics.MOLECULE_SPECS?.[physics.quantumMoleculeKey]?.formula || sm.compounds?.[0]?.formula || sm.formula)
+      : (sm.compounds?.[0]?.formula || sm.formula || symbolForZ(physics.mdElementZ || sm.primaryZ || 14));
+    const matLabHref = buildMaterialPhysicsLabUrl({
+      formula: (currentLevel === 6 && physics.quantumMode === 'atom') ? null : activeCompFormula,
+      Z: currentLevel === 7 ? physics.nuclearZ : (currentLevel === 6 ? physics.quantumZ : (physics.mdElementZ || sm.primaryZ || 14)),
+      tab: currentLevel === 7 ? 'nuclear' : (currentLevel === 6 && physics.quantumMode === 'atom' ? 'atomic' : (currentLevel === 5 ? 'md' : 'compound')),
+      tempK: sm.tempK
+    });
+    const dynamicsHref = buildMaterialDynamicsUrl({
+      primaryFormula: activeCompFormula,
+      formulas: sm.compounds || [],
+      Z: physics.mdElementZ || sm.primaryZ || 14,
+      tempK: sm.tempK,
+      gravityMS2: sm.gravityMS2,
+      hasWaterOcean: Boolean(sm.hasWaterOcean),
+      worldName: sm.worldName,
+      locationTag: sm.locationTag
+    });
+    const matLabChipLbl = (currentLevel === 6 && physics.quantumMode === 'atom') || currentLevel === 7
+      ? `⚛️ Material Lab (${symbolForZ(currentLevel === 7 ? physics.nuclearZ : physics.quantumZ)}) ↗`
+      : `⚛️ Material Lab (${activeCompFormula}) ↗`;
     sampleStripEl.innerHTML = `
       <div class="uv-sample-head">
         <span>🔬 ${sm.worldName} · ${sm.shortLabel}</span>
@@ -5702,8 +6354,17 @@ export async function mountUlgUniversesDemo() {
         <button class="uv-chip ${currentLevel === 6 && physics.quantumMode === 'molecule' ? 'active' : ''}" data-sample-step="6m" type="button">L6 Compound</button>
         <button class="uv-chip ${currentLevel === 6 && physics.quantumMode === 'atom' ? 'active' : ''}" data-sample-step="6a" type="button">L6 Element</button>
         <button class="uv-chip ${currentLevel === 7 ? 'active' : ''}" data-sample-step="7" type="button">L7 Nucleus</button>
-        ${sm.xenoUrl ? `<a class="uv-chip" href="${sm.xenoUrl}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;border-color:rgba(167,139,250,0.65);color:#ddd6fe;" title="Synthesize native alien membranes &amp; biopolymers for this world in Life Lab">🧬 Bio Lab ↗</a>` : ''}
+        <a class="uv-chip" data-sibling-lab="1" href="${matLabHref}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;border-color:rgba(96,165,250,0.7);color:#bfdbfe;" title="Load ${activeCompFormula} into Material Physics Lab &amp; run full 6-tab Recursive Compound Backfeed">${matLabChipLbl}</a>
+        <a class="uv-chip" data-sibling-lab="1" href="${dynamicsHref}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;border-color:rgba(251,191,36,0.7);color:#fde68a;" title="Simulate ${activeCompFormula} rigid/SPH/thermal/chemical dynamics in ULG Material Dynamics">🧱 Dynamics ↗</a>
+        <a class="uv-chip" data-sibling-lab="1" href="./organic-lab.html" target="_blank" rel="noopener noreferrer" style="text-decoration:none;border-color:rgba(52,211,153,0.65);color:#a7f3d0;" title="Open Organic Chemistry Lab">🧫 Chem Lab ↗</a>
+        ${sm.xenoUrl ? `<a class="uv-chip" data-sibling-lab="1" href="${sm.xenoUrl}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;border-color:rgba(167,139,250,0.65);color:#ddd6fe;" title="Synthesize native alien membranes &amp; biopolymers for this world in Life Lab">🧬 Bio Lab ↗</a>` : ''}
       </div>`;
+    for (const a of sampleStripEl.querySelectorAll('a[data-sibling-lab]')) {
+      a.addEventListener('click', (ev) => {
+        const href = a.getAttribute('href');
+        if (href && exoBridge.openSiblingLab(href)) ev.preventDefault();
+      });
+    }
     sampleStripEl.querySelector('[data-return-surface]')?.addEventListener('click', () => {
       void returnToSavedSurface();
     });
@@ -6104,7 +6765,28 @@ export async function mountUlgUniversesDemo() {
       chips.push({ text: `g=${env.gravityMS2.toFixed(2)} m/s²`, cls: '' });
       chips.push({ text: `${Math.round(tel.tempK ?? env.tempK)} K`, cls: '' });
       if (liveOrgs > 0) chips.push({ text: `🧬 ${liveOrgs} Organisms`, cls: 'bio' });
+      const localSm = tel.localSample || s.getLocalSample?.();
+      const surfCompList = Array.isArray(localSm?.compounds) ? localSm.compounds : [];
+      const surfFormula = localSm?.formula || surfCompList[0]?.formula || symbolForZ(localSm?.primaryZ || 14);
+      const surfMatLabHref = buildMaterialPhysicsLabUrl({
+        formula: surfFormula,
+        Z: localSm?.primaryZ || 14,
+        tab: /\d/.test(normalizeFormulaForUrl(surfFormula)) ? 'compound' : 'md',
+        tempK: localSm?.tempK ?? tel.tempK ?? env.tempK
+      });
+      const surfDynHref = buildMaterialDynamicsUrl({
+        primaryFormula: surfFormula,
+        formulas: surfCompList,
+        Z: localSm?.primaryZ || 14,
+        tempK: localSm?.tempK ?? tel.tempK ?? env.tempK,
+        gravityMS2: env.gravityMS2,
+        hasWaterOcean: Boolean(env.hasLiquidOcean && /H2O/i.test(String(s.xenobiology?.solvent || surfFormula))),
+        worldName,
+        locationTag: localSm?.locationTag || localSm?.shortLabel || ''
+      });
       actions.push({ id: 'surf-sample', label: '🔬 Sample → L5', cls: 'primary', onClick: () => { void sampleLocalSurfaceAndDiveToLattice(); } });
+      actions.push({ id: 'surf-mat-lab', label: `⚛️ Material Lab (${surfFormula}) ↗`, href: surfMatLabHref, cls: '' });
+      actions.push({ id: 'surf-dynamics', label: '🧱 Dynamics ↗', href: surfDynHref, cls: '' });
       actions.push({ id: 'surf-orbit', label: '🚀 Orbit', cls: '', onClick: () => exitSurfaceViewUi() });
       primaryLabel = '🔬 Sample';
       primaryAction = () => { void sampleLocalSurfaceAndDiveToLattice(); };
@@ -6128,7 +6810,7 @@ export async function mountUlgUniversesDemo() {
       const pFrac = physics.activeGenesisStage?.stage === 'l2-nebular-coalescence' ? (physics.activeGenesisStage.progress || 0) : 1.0;
       const nClumps = nebSess?.getCoalescedDisk?.()?.bodies?.length || 0;
       badge = '🌌 LIVE GPU NEBULAR COALESCENCE';
-      headline = `${physics.activeCausalSystem?.systemName || 'Proto-System'} Disk`;
+      headline = `${physics.useSolReference ? 'Sol Solar Nebula' : (physics.activeCausalSystem?.systemName || 'Proto-System')} Disk`;
       sub = pFrac < 0.28
         ? `Spiral density waves collapsing under SS 3D multipole gravity (planets not yet settled — let SPH run)`
         : `Condensing ${nClumps} unstable proto-clumps across ${(nebSess?.snowLineAu || 2.71).toFixed(2)} AU snow line (settling into orbits)`;
@@ -6283,7 +6965,29 @@ export async function mountUlgUniversesDemo() {
       headline = target?.name || UNIVERSES_SCALES[currentLevel].name;
       sub = target?.subtitle || 'Live Gate 1 first-principles WebGPU quantum & MD simulation';
       const activeZ = currentLevel === 5 ? physics.mdElementZ : (currentLevel === 6 ? physics.quantumZ : physics.nuclearZ);
-      chips.push({ text: `Z = ${activeZ}`, cls: 'gold' });
+      const smCur = physics.activeSampledMaterial;
+      const isMolL6 = currentLevel === 6 && physics.quantumMode === 'molecule';
+      const activeMolFormula = isMolL6
+        ? (physics.MOLECULE_SPECS?.[physics.quantumMoleculeKey]?.formula || smCur?.compounds?.[0]?.formula || 'H2O')
+        : (currentLevel === 5 ? (smCur?.formula || smCur?.compounds?.[0]?.formula || symbolForZ(activeZ)) : symbolForZ(activeZ));
+      const matLabHref = buildMaterialPhysicsLabUrl({
+        formula: (isMolL6 || (currentLevel === 5 && /\d/.test(normalizeFormulaForUrl(activeMolFormula)))) ? activeMolFormula : null,
+        Z: activeZ,
+        A: currentLevel === 7 ? physics.nuclearA : null,
+        tab: currentLevel === 7 ? 'nuclear' : (isMolL6 ? 'compound' : (currentLevel === 6 ? 'atomic' : 'md')),
+        tempK: currentLevel === 5 ? (physics.mdTempK || smCur?.tempK) : smCur?.tempK
+      });
+      const dynHref = buildMaterialDynamicsUrl({
+        primaryFormula: activeMolFormula,
+        formulas: smCur?.compounds || [activeMolFormula],
+        Z: activeZ,
+        tempK: currentLevel === 5 ? (physics.mdTempK || smCur?.tempK) : smCur?.tempK,
+        gravityMS2: smCur?.gravityMS2,
+        hasWaterOcean: Boolean(smCur?.hasWaterOcean),
+        worldName: smCur?.worldName || pathHistory[4] || 'ULG Universes',
+        locationTag: smCur?.locationTag || (isMolL6 ? 'RHF Molecule' : `L${currentLevel}`)
+      });
+      chips.push({ text: isMolL6 ? `Molecule: ${activeMolFormula}` : `Z = ${activeZ}`, cls: 'gold' });
       if (savedSurfaceCheckpoint) {
         actions.push({ id: 'back-surf', label: '↩ Back to Rover/UFO', cls: 'bio-cta', onClick: () => { void returnToSavedSurfaceUi(); } });
         primaryLabel = '↩ Surface';
@@ -6291,12 +6995,15 @@ export async function mountUlgUniversesDemo() {
       }
       if (currentLevel < 7) {
         actions.push({ id: 'dive-q', label: currentLevel === 5 ? '⚛️ Atom (L6)' : '☢️ Nucleus (L7)', cls: 'primary', onClick: () => { void initiateHyperdrive(); } });
+        actions.push({ id: 'open-elem-lab', label: `⚛️ Material Lab (${activeMolFormula}) ↗`, href: matLabHref, cls: '' });
+        actions.push({ id: 'open-dynamics-lab', label: '🧱 Dynamics ↗', href: dynHref, cls: '' });
         if (!savedSurfaceCheckpoint) {
           primaryLabel = currentLevel === 5 ? '⚛️ Atom' : '☢️ Nucleus';
           primaryAction = () => { void initiateHyperdrive(); };
         }
       } else {
-        actions.push({ id: 'open-elem-lab', label: '⚛️ Elements Lab ↗', href: `./elements-lab.html?z=${activeZ}`, cls: 'primary' });
+        actions.push({ id: 'open-elem-lab', label: `⚛️ Material Lab (${symbolForZ(activeZ)}) ↗`, href: matLabHref, cls: 'primary' });
+        actions.push({ id: 'open-dynamics-lab', label: '🧱 Dynamics ↗', href: dynHref, cls: '' });
         if (!savedSurfaceCheckpoint) {
           primaryLabel = '↑ Orbit';
           primaryAction = () => returnToOrbit();
@@ -6371,6 +7078,8 @@ export async function mountUlgUniversesDemo() {
     const act = (contextSpotlightEl._spotlightActions || []).find((a) => a.id === actId);
     if (act && typeof act.onClick === 'function') {
       act.onClick();
+    } else if (act?.href && exoBridge.openSiblingLab(act.href)) {
+      e.preventDefault();
     }
   });
 
@@ -9676,6 +10385,14 @@ export async function mountUlgUniversesDemo() {
       syncGenesisHud();
       renderNow(performance.now());
       return env;
+    },
+    async triggerSolarCoalescence() {
+      const stage = await physics.triggerSolarCoalescence();
+      selectDefaultTarget();
+      renderScaleControls();
+      syncGenesisHud();
+      renderNow(performance.now());
+      return stage;
     },
     async finalizeActiveGenesis() {
       return finalizeActiveGenesisUi();

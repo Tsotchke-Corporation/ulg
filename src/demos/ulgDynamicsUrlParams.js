@@ -19,6 +19,8 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'shape',
   'matMode',
   'mat',
+  'mats',
+  'source',
   'view',
   'light',
   'bath',
@@ -37,6 +39,15 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'paused',
   'seed'
 ]);
+
+const SUBSCRIPT_DIGITS = Object.freeze({
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9'
+});
+
+function normalizeMaterialToken(raw) {
+  return String(raw || '').replace(/[₀-₉]/g, (ch) => SUBSCRIPT_DIGITS[ch] || ch).trim();
+}
 
 function clampNum(raw, lo, hi, fallback) {
   if (raw === null || raw === undefined || raw === '') return fallback;
@@ -78,6 +89,8 @@ export function buildPresetBaselineParams(preset, { maxBodyCount = 3200, isMobil
     resolution: isMobile ? 1 : preset.resolution,
     spawnShape: preset.shape,
     selectedMaterial: preset.materials?.[0] || 'H2O',
+    customMaterials: [],
+    sourceLabel: '',
     spawnMaterialMode: 'preset-mix',
     renderMode: 0,
     mainLight: true,
@@ -122,12 +135,35 @@ export function parseDynamicsUrlParams(
     const mm = String(sp.get('matMode') || '').trim();
     if (VALID_MAT_MODES.has(mm)) out.spawnMaterialMode = mm;
   }
-  if (sp.has('mat')) {
-    const rawMat = String(sp.get('mat') || '').trim();
+  if (sp.has('mats')) {
+    const rawList = String(sp.get('mats') || '')
+      .split(',')
+      .map((tok) => normalizeMaterialToken(tok))
+      .filter((tok) => tok && /^[A-Za-z0-9()[\]+-]+$/.test(tok))
+      .slice(0, 8);
+    const resolvedList = [];
+    for (const tok of rawList) {
+      const k = typeof resolveMaterialKey === 'function' ? resolveMaterialKey(tok) : tok;
+      if (k && !resolvedList.includes(k)) resolvedList.push(k);
+    }
+    if (resolvedList.length > 0) {
+      out.customMaterials = resolvedList;
+      if (!sp.has('mat')) out.selectedMaterial = resolvedList[0];
+    }
+  }
+  if (sp.has('source')) {
+    out.sourceLabel = String(sp.get('source') || '').trim().slice(0, 64);
+  }
+  if (sp.has('mat') || sp.has('formula')) {
+    const rawMat = normalizeMaterialToken(sp.get('mat') || sp.get('formula'));
     if (rawMat) {
       out.selectedMaterial = typeof resolveMaterialKey === 'function'
         ? (resolveMaterialKey(rawMat) || out.selectedMaterial)
         : rawMat;
+      if (!out.customMaterials?.length && sp.has('formula')) {
+        out.customMaterials = [out.selectedMaterial];
+        if (!sp.has('matMode')) out.spawnMaterialMode = 'selected-only';
+      }
     }
   }
   if (sp.has('view')) out.renderMode = clampInt(sp.get('view'), 0, 3, out.renderMode);
@@ -177,6 +213,12 @@ export function serializeDynamicsUrlParams(params, baseline, existingSearch = ''
   }
   if (params.spawnMaterialMode !== baseline.spawnMaterialMode) {
     sp.set('matMode', String(params.spawnMaterialMode));
+  }
+  if (Array.isArray(params.customMaterials) && params.customMaterials.length > 0) {
+    sp.set('mats', params.customMaterials.join(','));
+  }
+  if (params.sourceLabel) {
+    sp.set('source', String(params.sourceLabel).slice(0, 64));
   }
   if (String(params.selectedMaterial || '').toLowerCase() !== String(baseline.selectedMaterial || '').toLowerCase()) {
     sp.set('mat', String(params.selectedMaterial));

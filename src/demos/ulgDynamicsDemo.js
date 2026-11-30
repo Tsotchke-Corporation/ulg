@@ -1365,6 +1365,8 @@ export async function mountUlgDynamicsDemo() {
       }
       return session?.getTelemetry() || null;
     },
+    readSnapshot: () => session?.readSnapshot?.() || null,
+    getMaterialTable: () => session?.materialTable || null,
     capturePng: () => {
       if (session) {
         renderer.render({

@@ -10,9 +10,11 @@
 
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
+import { createFacetedShardGeometry } from '../visualization/ulgFacetedShardGeometry.js';
 
 const GPU_BUF = Object.freeze({
   COPY_DST: 0x0008,
+  INDEX: 0x0010,
   VERTEX: 0x0020,
   UNIFORM: 0x0040,
   STORAGE: 0x0080
@@ -38,6 +40,7 @@ struct CameraUniforms {
   star_light: vec4<f32>, // rgb = linear host-star light spectrum, w = perceptual inverse-square irradiance gain [0.14..1.85]
   sph_geo: vec4<f32>,    // x = sphGeoW (0=inactive), y = sphGeoH, z = sphGeoSphereIdx, w = seaLevelNorm
   surf_pbr: vec4<f32>,   // x = terrainMetallic, y = terrainRoughness, z = oceanIor, w = crustIor (derived by ULG material layer!)
+  hot_light: vec4<f32>,  // xyz = live glowing hotspot world pos (lava/crater/laser/rocket/molten core), w = tempK (<= 760 inactive)
 };
 
 // Unified Reversed Logarithmic Depth Buffer [0.1 m .. 10^14 m (~668 AU)]!
@@ -294,8 +297,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let day_f = smoothstep(-0.12, 0.24, sun_elev) * eclipse_f;
   let twi_d = (sun_elev - 0.02) / 0.14;
   let sunset_w = exp(-(twi_d * twi_d)) * opt_depth * eclipse_f;
-  let night_zen = vec3<f32>(0.004, 0.008, 0.022);
-  let night_hor = vec3<f32>(0.014, 0.022, 0.044);
+  let night_zen = vec3<f32>(0.0005, 0.0010, 0.0028);
+  let night_hor = vec3<f32>(0.0016, 0.0028, 0.0062);
   let sky_zen = mix(night_zen, sky_zen_day * sky_star_tint * sky_star_gain, day_f) + vec3<f32>(0.18, 0.10, 0.24) * sky_star_tint * sunset_w * 0.45 * sky_star_gain;
   let sky_hor = mix(night_hor, sky_hor_day * sky_star_tint * sky_star_gain, day_f) + vec3<f32>(0.96, 0.40, 0.14) * sky_star_tint * sunset_w * 0.82 * sky_star_gain;
 
@@ -543,7 +546,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let sky_gain = select(clamp(0.26 + 0.74 * star_flux, 0.22, 1.40), 1.0, skip_fog);
   let hemi_up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
   let amb_sky_day = mix(sky_hor_lin * 0.48 + vec3<f32>(0.010, 0.012, 0.018), sky_zen_lin * 0.62 + vec3<f32>(0.012, 0.016, 0.024), hemi_up) * mix(vec3<f32>(1.0), star_rgb, 0.55) * sky_gain;
-  let amb_sky_night = mix(vec3<f32>(0.0010, 0.0016, 0.0036), vec3<f32>(0.0032, 0.0052, 0.0110), opt_depth);
+  let amb_sky_night = mix(vec3<f32>(0.0005, 0.0009, 0.0022), vec3<f32>(0.0014, 0.0024, 0.0052), opt_depth);
   let amb_sky = select(mix(amb_sky_night, amb_sky_day, sun_day), vec3<f32>(0.08, 0.10, 0.14), skip_fog);
   let amb_gain = select(mix(0.22, 0.58, opt_depth * sun_day + 0.15), 0.45, skip_fog);
   let sun_tint = mix(
@@ -552,11 +555,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     sunset_w * 0.68
   ) * surf_star_l;
 
-  // Subtle emerald-cyan UFO ventral landing pool on pitch-black night sides so terrain stays navigable in true darkness!
-  let night_pool = select(exp(-dist * dist / (110.0 * 110.0)) * (1.0 - sun_day) * 0.14, 0.0, skip_fog || tag > 3.5);
+  // Subtle emerald-cyan UFO ventral landing pool on pitch-black night sides so terrain right beneath craft stays navigable!
+  let night_pool = select(exp(-dist * dist / (68.0 * 68.0)) * (1.0 - sun_day) * 0.085, 0.0, skip_fog || tag > 3.5);
   let sun_rad = sun_tint * (3.15 * sun_day);
-  let env_zen = select(mix(vec3<f32>(0.0012, 0.0020, 0.0042), sky_zen_lin * 0.72 * sky_gain, sun_day), vec3<f32>(0.09, 0.14, 0.22), skip_fog);
-  let env_hor = select(mix(vec3<f32>(0.0024, 0.0038, 0.0072), sky_hor_lin * 0.64 * sky_gain, sun_day), vec3<f32>(0.05, 0.07, 0.11), skip_fog);
+  let env_zen = select(mix(vec3<f32>(0.0006, 0.0010, 0.0024), sky_zen_lin * 0.72 * sky_gain, sun_day), vec3<f32>(0.09, 0.14, 0.22), skip_fog);
+  let env_hor = select(mix(vec3<f32>(0.0012, 0.0020, 0.0042), sky_hor_lin * 0.64 * sky_gain, sun_day), vec3<f32>(0.05, 0.07, 0.11), skip_fog);
   let env_gnd = amb_sky * (amb_gain * 0.55);
   var lit = vec3<f32>(0.0);
 
@@ -579,13 +582,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let foam_wave = clamp(emissive, 0.0, 1.0);
     let foam = clamp(smoothstep(0.68, 0.92, foam_n + sin(ph1) * 0.14) * 0.16 + foam_wave * 0.55, 0.0, 0.85);
     let foam_col = ulg_srgb_to_linear(mix(in.albedo * 1.65, vec3<f32>(0.90, 0.96, 1.0), 0.72));
-    lit = water_pbr + foam_col * foam * (0.20 + 0.90 * ndl * sun_day) + base_lin * vec3<f32>(0.12, 0.84, 0.52) * night_pool;
+    lit = water_pbr + foam_col * foam * (0.03 + 0.95 * ndl * sun_day) + base_lin * vec3<f32>(0.12, 0.84, 0.52) * night_pool;
+    if (cam.hot_light.w > 760.0) {
+      lit = lit + ulg_pbr_blackbody_point_light(in.world_pos, nw, v, cam.hot_light.xyz, 4.5, cam.hot_light.w, base_lin, f0_w, 0.0, 0.09, 0.35) * 1.15;
+    }
   } else if (tag > 3.5) {
-    // Metallic Rover, Drone, & UFO hardware: Cook-Torrance GGX + ULG Ti/Fe conductor Fresnel PBR!
+    // Metallic Rover, Drone, Fe-Ni Boulders/Shards & UFO hardware: Cook-Torrance GGX + ULG Ti/Fe conductor Fresnel PBR!
     let f0_alloy = clamp(mix(vec3<f32>(0.58, 0.56, 0.54), base_lin * 1.15, 0.65), vec3<f32>(0.24), vec3<f32>(0.96));
-    let sun_hw = sun_tint * (2.85 * (0.30 + 0.70 * sun_day));
+    let sun_hw = sun_tint * (2.85 * (0.03 + 0.97 * sun_day));
     lit = ulg_pbr_direct(n, v, sun_dir, base_lin, f0_alloy, 0.86, 0.24, sun_hw)
       + ulg_pbr_env_hemi(n, v, base_lin, f0_alloy, 0.86, 0.24, env_zen * 1.45, env_hor * 1.25, env_gnd * 0.85);
+    if (cam.hot_light.w > 760.0) {
+      lit = lit + ulg_pbr_blackbody_point_light(in.world_pos, n, v, cam.hot_light.xyz, 4.5, cam.hot_light.w, base_lin, f0_alloy, 0.86, 0.24, 0.0) * 1.35;
+    }
   } else {
     // Mineral rock/basalt, exposed Fe-Ni metallic asteroid cores & crystalline snow/ice slopes: ULG Material-Physics GGX PBR!
     let is_ice_snow = tag > 0.5 && tag < 1.5;
@@ -599,9 +608,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       + ulg_pbr_env_hemi(n, v, base_lin, f0_t, met_t, rough_t, env_zen, env_hor, env_gnd)
       + base_lin * (amb_sky * amb_gain * 0.35 + vec3<f32>(0.12, 0.84, 0.52) * night_pool)
       + sun_tint * snow_sparkle;
+    if (cam.hot_light.w > 760.0) {
+      lit = lit + ulg_pbr_blackbody_point_light(in.world_pos, n, v, cam.hot_light.xyz, 4.5, cam.hot_light.w, base_lin, f0_t, met_t, rough_t, select(0.0, 0.55, is_ice_snow)) * 1.35;
+    }
   }
 
-  // Per-pixel volcanic basalt-fissure glow enhancement on Magma Ocean worlds (zero blocky vertex borders!)
+  // Per-pixel volcanic basalt-fissure Planck blackbody glow on Magma Ocean worlds (zero hardcoded orange ramps!)
   var emiss_eff = select(emissive, 0.0, tag > 1.5 && tag < 2.5);
   var emiss_col = ulg_srgb_to_linear(in.albedo);
   if (!skip_fog && cam.extra2.w > 0.5 && tag < 3.5) {
@@ -609,10 +621,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let f2 = surf_noise(in.world_pos.xz * 1.15 - vec2<f32>(7.4, 2.8));
     let vein = 1.0 - smoothstep(0.03, 0.16, abs((f1 * 0.7 + f2 * 0.3) - 0.5));
     let molten = clamp(emissive * (0.65 + 0.55 * f2) + vein * 1.15, 0.0, 2.2);
-    emiss_eff = molten;
-    emiss_col = ulg_srgb_to_linear(mix(vec3<f32>(1.0, 0.24, 0.03), vec3<f32>(1.0, 0.86, 0.32), clamp(molten * 0.62, 0.0, 1.0)));
+    let magma_temp_k = 980.0 + molten * 620.0;
+    let planck_magma = ulg_planck_emission_lin(magma_temp_k);
+    lit = lit + planck_magma * clamp(molten * 0.85, 0.0, 2.2);
+  } else {
+    lit = lit + emiss_col * emiss_eff * 1.35;
   }
-  lit = lit + emiss_col * emiss_eff * 1.35;
 
   var final_col = lit;
   if (!skip_fog) {
@@ -769,7 +783,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let sky_zen_fl = ulg_srgb_to_linear(sky_zen);
   let sky_hor_fl = ulg_srgb_to_linear(sky_hor);
   let amb_day = mix(sky_hor_fl * 0.42 + vec3<f32>(0.012), sky_zen_fl * 0.54 + vec3<f32>(0.016), clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * mix(vec3<f32>(1.0), star_rgb_f, 0.55) * clamp(0.26 + 0.74 * star_flux_f, 0.22, 1.40);
-  let amb = mix(vec3<f32>(0.003, 0.005, 0.012), amb_day, sun_day);
+  let amb = mix(vec3<f32>(0.0008, 0.0014, 0.0032), amb_day, sun_day);
   let sun_tint = mix(vec3<f32>(1.06, 1.02, 0.94), vec3<f32>(1.30, 0.34, 0.06), sunset_w * 0.65) * star_rgb_f * star_flux_f;
   // Cook-Torrance GGX PBR in linear light space: organic cuticle/foliage (IOR=1.42) + subsurface wrap vs metallic settlements (kind>5.5)!
   let is_settle = kind_id > 5.5;
@@ -780,6 +794,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   var col = ulg_pbr_direct(n, v_f, sun_dir, base_lin_f, f0_f, met_f, rgh_f, sun_tint * (3.05 * sun_day))
     + ulg_pbr_env_hemi(n, v_f, base_lin_f, f0_f, met_f, rgh_f, amb * 0.95, amb * 0.70, amb * 0.32)
     + sss_f + base_lin_f * emiss;
+  if (cam.hot_light.w > 760.0) {
+    col = col + ulg_pbr_blackbody_point_light(in.world_pos, n, v_f, cam.hot_light.xyz, 4.5, cam.hot_light.w, base_lin_f, f0_f, met_f, rgh_f, select(0.30, 0.0, is_settle || part_id < 0.5)) * 1.30;
+  }
 
   let dist = length(cam.cam_pos.xyz - in.world_pos);
   let horiz_dist = length(in.world_pos.xz - cam.cam_pos.xz);
@@ -867,6 +884,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 const PARTICLE_CLOUD_WGSL = /* wgsl */ `
 ${CAMERA_WGSL}
 ${EM_SENSOR_WGSL}
+${ULG_MATERIAL_PBR_WGSL}
 
 @group(0) @binding(0) var<uniform> cam: CameraUniforms;
 @group(0) @binding(1) var<storage, read> raw_f32: array<f32>;
@@ -875,9 +893,10 @@ struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) color: vec4<f32>,
   @location(1) uv: vec2<f32>,
-  @location(2) shape: f32, // 0 = crisp glowing star/spark, 1 = soft volumetric 3D cloud billow, 2 = CFD flow streak
+  @location(2) shape: f32, // 0 = crisp star/spark, 1 = sculpted cloud, 2 = CFD flow streak, 3 = diffraction star, 4 = Ideal-Gas curl volumetric wisp
   @location(3) em_sig: vec4<f32>, // x = tempK, y = uv_aur, z = xray_synch, w = radio_hi
   @location(4) em_gam: f32,       // gamma-ray pulse / 511 keV emission
+  @location(5) wpos_seed: vec4<f32>, // xyz = world pos, w = deterministic wisp rotation seed
 };
 
 // Exact 32-bit Murmur3 integer avalanche hash -> full 24-bit uniform [0, 1) (ZERO f32 sin() mantissa collapse!)
@@ -1488,8 +1507,8 @@ fn vs_main(
         pt_size = pt_size_base * (0.55 + 0.55 * min(1.2, tot));
         streak_len = clamp(pt_size * (4.5 + v8_mag * 1.4), pt_size * 3.5, pt_size * 10.0);
       } else {
-        shape = 1.0;
-        pt_size = pt_size_base * 1.1;
+        shape = 4.0;
+        pt_size = pt_size_base * 1.65;
       }
       alpha = alpha_gain * nuc_clear * clamp(0.14 + 0.34 * min(1.4, tot), 0.03, 0.65);
     } else if (sp_tag > 3.5) {
@@ -1526,21 +1545,27 @@ fn vs_main(
     let intact = raw_f32[o + 7u];
     let t_norm = clamp(raw_f32[o + 8u], 0.0, 2.0);
     let role = raw_f32[o + 10u];
+    let shards_active = cam.extra2.w > 0.5;
     if (role > 1.5 && role < 2.5) {
-      // Cryovolcanic icy water-vapor plume crystals
-      col = vec3<f32>(0.68, 0.92, 1.0) * (0.85 + 0.45 * t_norm);
-      pt_size = pt_size_base * 0.85;
-      alpha = alpha_gain * 0.58;
+      // Cryovolcanic icy water-vapor plume wisps (curl-broken Gaussian Ideal-Gas expansion!)
+      col = vec3<f32>(0.76, 0.94, 1.0) * (0.85 + 0.38 * t_norm);
+      pt_size = pt_size_base * 1.48;
+      alpha = alpha_gain * 0.44;
+      shape = 4.0;
     } else if (t_norm > 0.72) {
-      // Incandescent molten silicate Giant-Impact / Red-Giant engulfment debris
-      col = mix(vec3<f32>(0.96, 0.34, 0.10), vec3<f32>(1.0, 0.88, 0.48), clamp((t_norm - 0.72) * 1.1, 0.0, 1.0));
+      // Incandescent molten silicate/Fe Giant-Impact, Red-Giant & Shatter vapor glow via shared ULG Planck blackbody!
+      let temp_k9 = 880.0 + (t_norm - 0.55) * 2400.0;
+      let em_lin9 = ulg_planck_emission_lin(temp_k9);
+      let em_peak9 = max(0.01, max(em_lin9.r, max(em_lin9.g, em_lin9.b)));
+      let em_srgb9 = pow(clamp(em_lin9 / em_peak9, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+      col = em_srgb9 * clamp(0.85 + length(em_lin9) * 0.32, 0.85, 1.95);
       pt_size = pt_size_base * (0.78 + 0.45 * min(1.2, t_norm));
-      alpha = alpha_gain * 0.72;
+      alpha = alpha_gain * select(0.72, 0.14, shards_active);
     } else {
-      // Icy/rocky Roche ring & rubble-pile particles
+      // Fine icy/rocky Roche ring & rubble dust halo (subdued when faceted 3D PBR shards render!)
       col = mix(vec3<f32>(0.88, 0.80, 0.66), vec3<f32>(0.76, 0.88, 1.0), select(0.25, 0.75, intact > 0.5));
       pt_size = pt_size_base * select(0.65, 0.95, intact > 0.5);
-      alpha = alpha_gain * 0.64;
+      alpha = alpha_gain * select(0.64, 0.18, shards_active);
     }
   } else if (mode == 10u) {
     // Mode 10: Cosmological Baryon & Radiation (CMB ΔT/T Shell, Reionization H II Bubbles, & Galaxy Cluster X-Ray ICM + DM!)
@@ -1616,39 +1641,60 @@ fn vs_main(
     let sz = max(0.10, raw_f32[o + 12u]);
     let life_f = clamp(age / max_life, 0.0, 1.0);
     let fade = (1.0 - life_f) * smoothstep(0.0, 0.08, life_f + 0.04);
+    let raw_temp11 = raw_f32[o + 13u];
+    // Physical day/twilight/night solar lighting on overhead 3D clouds, regolith dust, steam & CFD streamlines
+    // (golden-crimson blush at sunset/sunrise, deep starlit darkness at midnight — zero glowing white clouds at night!)
+    let has_sun11 = cam.extra2.w > 0.5;
+    let sun_el11 = cam.extra2.x;
+    let ecl11 = clamp(cam.extra2.y, 0.06, 1.0);
+    let opt11 = clamp(cam.extra2.z, 0.0, 1.0);
+    let day_c11 = select(1.0, smoothstep(-0.12, 0.22, sun_el11) * ecl11, has_sun11);
+    let twi_c11 = (sun_el11 - 0.02) / 0.14;
+    let sun_twi11 = select(0.0, exp(-(twi_c11 * twi_c11)) * opt11 * ecl11, has_sun11);
+    let cloud_tint11 = mix(
+      vec3<f32>(0.18, 0.24, 0.36),
+      mix(vec3<f32>(1.0), vec3<f32>(1.28, 0.54, 0.22), sun_twi11 * 0.72),
+      day_c11
+    );
+    let cloud_alpha11 = mix(0.22, 1.0, day_c11);
     if (role < 0.5) {
-      // Blazing jump-rocket exhaust: cyan-white hot Mach diamond core -> incandescent orange tail!
-      let flame_c = mix(vec3<f32>(0.90, 0.96, 1.0), vec3<f32>(1.0, 0.40, 0.06), clamp(life_f * 2.1, 0.0, 1.0));
-      col = flame_c * (2.1 - 0.9 * life_f);
+      // Jump-rocket Mach core & hot MPM impact ejecta driven by shared ULG Planck blackbody spectrum!
+      let t_flame = select(mix(4200.0, 1180.0, clamp(life_f * 1.55, 0.0, 1.0)), max(950.0, raw_temp11), raw_temp11 > 100.0);
+      let em_l11 = ulg_planck_emission_lin(t_flame);
+      let em_p11 = max(0.01, max(em_l11.r, max(em_l11.g, em_l11.b)));
+      let flame_srgb = pow(clamp(em_l11 / em_p11, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+      col = flame_srgb * (1.85 - 0.75 * life_f);
       pt_size = pt_size_base * sz * (0.72 + 1.15 * life_f);
       alpha = alpha_gain * fade * 0.36;
     } else if (role < 1.5) {
-      // Sunlit ballistic regolith / dust plume (gentle additive weight so dust never blows out to pure white!)
-      col = base_rgb * (0.48 + 0.22 * (1.0 - life_f));
+      // Sunlit ballistic regolith / dust plume (darkens naturally at night!)
+      col = base_rgb * (0.48 + 0.22 * (1.0 - life_f)) * cloud_tint11;
       pt_size = pt_size_base * sz * (0.48 + 0.92 * life_f);
-      alpha = alpha_gain * fade * 0.052;
+      alpha = alpha_gain * fade * 0.052 * cloud_alpha11;
     } else if (role < 2.5) {
-      // Subtle drone rotor downwash dust ring & fine wind-blown atmospheric motes!
-      col = base_rgb * 0.52;
-      pt_size = pt_size_base * sz * (0.42 + 0.55 * life_f);
-      alpha = alpha_gain * fade * 0.068;
+      // Ideal-Gas steam/vapor plumes (from ocean & sea-ice boiling) & rotor downwash wispy clouds!
+      // Scatters nearby glowing Planck hot_light at night via ulg_volumetric_blackbody_scatter in fs_main!
+      col = base_rgb * (0.74 + 0.18 * (1.0 - life_f)) * mix(vec3<f32>(0.24, 0.30, 0.42), cloud_tint11, 0.85);
+      pt_size = pt_size_base * sz * (0.68 + 1.18 * life_f);
+      alpha = alpha_gain * fade * 0.11 * mix(0.45, 1.0, day_c11);
+      shape = 4.0;
     } else if (role < 3.5) {
-      // 3D Volumetric Atmospheric CFD Cloud Strata Bank (sculpted sunlit overhead cumulus/NH3/NH4SH billows — never additive whiteout!)
+      // 3D Volumetric Atmospheric CFD Cloud Strata Bank (golden-crimson at sunset, dark starlit clouds at midnight!)
       let puff_fade = sin(clamp(life_f, 0.0, 1.0) * 3.1415926);
       let d_cam = length(p_world - cam.cam_pos.xyz);
       let near_fade = smoothstep(22.0, 62.0, d_cam);
-      col = base_rgb * 0.68;
+      col = base_rgb * 0.68 * cloud_tint11;
       pt_size = pt_size_base * sz * 1.48 * (0.85 + 0.25 * puff_fade);
-      alpha = alpha_gain * is_live * (0.35 + 0.45 * puff_fade) * near_fade * 0.078;
+      alpha = alpha_gain * is_live * (0.35 + 0.45 * puff_fade) * near_fade * 0.078 * cloud_alpha11;
       shape = 1.0;
     } else {
       // Sleek Translucent Velocity-Aligned 3D CFD Flow Ribbon / Eddy Streamline!
       let s_fade = sin(clamp(life_f, 0.0, 1.0) * 3.1415926);
       let v_raw = vec3<f32>(raw_f32[o + 4u], raw_f32[o + 5u], raw_f32[o + 6u]);
       let v_mag = length(v_raw);
-      col = base_rgb * 0.96;
+      col = base_rgb * 0.96 * mix(vec3<f32>(0.34, 0.44, 0.62), cloud_tint11, 0.72);
       pt_size = pt_size_base * max(0.24, sz * 0.36);
-      alpha = alpha_gain * is_live * (0.32 + 0.68 * s_fade) * 0.34;
+      alpha = alpha_gain * is_live * (0.32 + 0.68 * s_fade) * 0.34 * mix(0.40, 1.0, day_c11);
       if (v_mag > 0.12) {
         streak_axis = v_raw / v_mag;
         streak_len = clamp(v_mag * 0.28, 1.1, 4.2);
@@ -1667,9 +1713,10 @@ fn vs_main(
       + side * (uv.y * pt_size * 0.42);
   } else {
     // Clamp non-sky particle billboard radius vs camera distance so a star passing right past the lens
-    // never explodes into a screen-filling blob!
+    // never explodes into a screen-filling blob; allow soft volumetric clouds (shape 1 & 4) generous expansion!
     let d_cam_p = length(p_world - cam.cam_pos.xyz);
-    let safe_pt_sz = select(min(pt_size, max(0.015, d_cam_p * 0.085)), pt_size, world_scale < 0.0 || (shape > 0.5 && shape < 1.5));
+    let max_rad_p = select(max(0.015, d_cam_p * 0.085), max(0.05, d_cam_p * 0.42), shape > 3.5);
+    let safe_pt_sz = select(min(pt_size, max_rad_p), pt_size, world_scale < 0.0 || (shape > 0.5 && shape < 1.5));
     world_corner = p_world
       + cam.cam_right.xyz * (uv.x * safe_pt_sz)
       + cam.cam_up.xyz * (uv.y * safe_pt_sz);
@@ -1686,6 +1733,7 @@ fn vs_main(
   out.color = vec4<f32>(col, alpha);
   out.uv = uv;
   out.shape = shape;
+  out.wpos_seed = vec4<f32>(p_world, gal_star_hash(iid ^ 0x243f6a88u));
   // Physical EM spectral signature per cosmological/astrophysical particle layout!
   var em_t = 3200.0;
   var em_uv = 0.0;
@@ -1793,7 +1841,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (r2 > 1.0) { discard; }
   var w: f32;
   var rgb = in.color.rgb;
-  if (in.shape > 2.5) {
+  if (in.shape > 3.5) {
+    // Soft Ideal-Gas curl-broken Gaussian volumetric cloud wisp (steam, comet coma, cryovolcanic plumes!)
+    let ang_w = in.wpos_seed.w * 6.2831853;
+    let cw = cos(ang_w);
+    let sw = sin(ang_w);
+    let ruv = vec2<f32>(in.uv.x * cw - in.uv.y * sw, in.uv.x * sw + in.uv.y * cw);
+    let wisp1 = 0.72 + 0.28 * sin(ruv.x * 3.1 + ruv.y * 2.4 + in.wpos_seed.w * 11.3);
+    let wisp2 = 0.78 + 0.22 * cos(ruv.y * 5.2 - ruv.x * 4.1 - in.wpos_seed.w * 7.1);
+    let env_g = exp(-2.5 * r2) * (1.0 - r2) * (1.0 - r2);
+    w = env_g * wisp1 * wisp2 * 1.08;
+  } else if (in.shape > 2.5) {
     // Crisp 4-point Hubble/JWST optical diffraction spikes around blazing O/B supergiants & embedded IR protostars!
     let core_s = exp(-28.0 * r2) * 1.35;
     let sp_x = exp(-abs(in.uv.y) * 26.0) * exp(-abs(in.uv.x) * 2.8) * 0.62;
@@ -1819,8 +1877,187 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     w = core + halo;
   }
   rgb = em_sensor_map_rgb(rgb, in.em_sig.x, in.em_sig.y, in.em_sig.z, in.em_sig.w, in.em_gam);
-  let rgb_lin = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  var rgb_lin = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  if (in.shape > 3.5 && cam.hot_light.w > 760.0 && cam.em_sensor.z < 0.5) {
+    rgb_lin = rgb_lin + ulg_volumetric_blackbody_scatter(in.wpos_seed.xyz, cam.hot_light.xyz, 4.5, cam.hot_light.w, max(vec3<f32>(0.18), rgb_lin));
+  }
   return vec4<f32>(rgb_lin * w * in.color.a, in.color.a * w);
+}
+`;
+
+// Zero-Copy Instanced 3D Faceted PBR Orbital Debris Shader (Roche Rings, Giant Moon-Forming Impact,
+// Catastrophic Planet Shatter, & Red-Giant Engulfment).
+// Dogfoods ULG's shared createFacetedShardGeometry() + ULG_MATERIAL_PBR_WGSL (Cook-Torrance GGX +
+// stratified Fe-Ni core / silicate mantle / icy crust optics + Planck blackbody core point-light)!
+const ORBITAL_SHARD_PBR_WGSL = /* wgsl */ `
+${CAMERA_WGSL}
+${EM_SENSOR_WGSL}
+${ULG_MATERIAL_PBR_WGSL}
+
+@group(0) @binding(0) var<uniform> cam: CameraUniforms;
+@group(0) @binding(1) var<storage, read> raw_f32: array<f32>;
+
+struct VsIn {
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_norm: vec3<f32>,
+};
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_norm: vec3<f32>,
+  @location(2) albedo_srgb: vec3<f32>,
+  @location(3) pbr_params: vec4<f32>, // x=metallic, y=roughness, z=transmission, w=ior
+  @location(4) temp_k: f32,
+};
+
+fn orb_hash_u32(v_in: u32) -> f32 {
+  var x = v_in;
+  x = (x ^ (x >> 16u)) * 0x7feb352du;
+  x = (x ^ (x >> 15u)) * 0x846ca68bu;
+  x = x ^ (x >> 16u);
+  return f32(x & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn orb_rot_axis(v: vec3<f32>, axis: vec3<f32>, ang: f32) -> vec3<f32> {
+  let c = cos(ang);
+  let s = sin(ang);
+  return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0 - c));
+}
+
+@vertex
+fn vs_main(v: VsIn, @builtin(instance_index) iid: u32) -> VsOut {
+  var out: VsOut;
+  let o = iid * 16u;
+  let is_live = raw_f32[o + 15u];
+  let role = raw_f32[o + 10u];
+  if (is_live < 0.5 || (role > 1.5 && role < 2.5)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.world_pos = vec3<f32>(0.0);
+    out.world_norm = vec3<f32>(0.0, 1.0, 0.0);
+    out.albedo_srgb = vec3<f32>(0.0);
+    out.pbr_params = vec4<f32>(0.0, 0.7, 0.0, 1.5);
+    out.temp_k = 200.0;
+    return out;
+  }
+
+  let world_scale = cam.extra0.y;
+  let pt_size_base = cam.extra0.z;
+  let mode_code = u32(round(max(0.0, cam.extra1.w)));
+  let raw_p = vec3<f32>(raw_f32[o], raw_f32[o + 1u], raw_f32[o + 2u]);
+  let vel = vec3<f32>(raw_f32[o + 4u], raw_f32[o + 5u], raw_f32[o + 6u]);
+  let intact = raw_f32[o + 7u];
+  let t_norm = clamp(raw_f32[o + 8u], 0.0, 2.2);
+  let seed = raw_f32[o + 12u];
+  let phi0 = raw_f32[o + 14u];
+
+  let p_center = (raw_p - cam.extra1.xyz) * world_scale;
+  let d_cam = length(p_center - cam.cam_pos.xyz);
+
+  // Deterministic 3D rigid tumbling spin driven by orbital velocity + particle seed
+  let h0 = orb_hash_u32(iid ^ 0x9e3779b9u);
+  let h1 = orb_hash_u32(iid ^ 0x517cc1b7u);
+  let h2 = orb_hash_u32(iid ^ 0x243f6a88u);
+  let ax = normalize(vec3<f32>(h0 - 0.5, h1 - 0.5, h2 - 0.5) + vec3<f32>(0.01, 0.02, 0.01));
+  let spin_rate = 0.45 + 1.35 * h0 + 0.12 * min(6.0, length(vel));
+  let spin_ang = phi0 + cam.cam_pos.w * spin_rate;
+
+  // Angular cleavage aspect stretch (flat rocky slabs, crystalline ice splinters, Fe-Ni chunks)
+  let aspect_s = vec3<f32>(0.72 + 0.58 * h0, 0.58 + 0.52 * h1, 0.70 + 0.56 * h2);
+  let base_rad = pt_size_base * (0.48 + 0.72 * h2 + 0.34 * intact);
+  let safe_rad = min(base_rad, max(0.012, d_cam * 0.048));
+  let lp_rot = orb_rot_axis(v.local_pos * aspect_s, ax, spin_ang);
+  let ln_rot = normalize(orb_rot_axis(v.local_norm / aspect_s, ax, spin_ang));
+  let wp = p_center + lp_rot * safe_rad;
+
+  // Physical stratified planetary/moon material optics (Fe-Ni core, olivine/basalt mantle, icy/silicate crust)
+  var albedo = vec3<f32>(0.62, 0.57, 0.50);
+  var met = 0.04;
+  var rgh = 0.68;
+  var trans = 0.0;
+  var ior = 1.52;
+  if (mode_code == 0u) {
+    // Roche disruption rings & cohesive rubble pile: icy moon crust + dusty silicate interior boulders
+    let is_ice_chunk = (intact > 0.5 && seed > 0.35) || (seed > 0.52);
+    if (is_ice_chunk) {
+      albedo = mix(vec3<f32>(0.72, 0.84, 0.95), vec3<f32>(0.88, 0.93, 0.98), h1);
+      met = 0.0;
+      rgh = 0.28 + 0.16 * h0;
+      trans = 0.42;
+      ior = 1.31;
+    } else {
+      albedo = mix(vec3<f32>(0.48, 0.42, 0.36), vec3<f32>(0.68, 0.61, 0.52), h1);
+      met = 0.08;
+      rgh = 0.72;
+      trans = 0.0;
+      ior = 1.54;
+    }
+  } else {
+    // Giant Moon-Forming Impact, Red-Giant Engulfment, & Catastrophic Shatter: stratified planet shells!
+    if (seed < 0.22 || t_norm > 1.78) {
+      // Metallic Fe-Ni planetary core fragments
+      albedo = mix(vec3<f32>(0.58, 0.55, 0.52), vec3<f32>(0.74, 0.70, 0.66), h0);
+      met = 0.90;
+      rgh = 0.24 + 0.12 * h1;
+      trans = 0.0;
+      ior = 2.4;
+    } else if (seed < 0.74) {
+      // Olivine / basalt silicate mantle chunks
+      albedo = mix(vec3<f32>(0.34, 0.28, 0.24), vec3<f32>(0.54, 0.45, 0.37), h1);
+      met = 0.04;
+      rgh = 0.74;
+      trans = 0.0;
+      ior = 1.58;
+    } else {
+      // Lighter feldspathic / volatile outer crust shards
+      albedo = mix(vec3<f32>(0.64, 0.61, 0.57), vec3<f32>(0.78, 0.82, 0.86), h2);
+      met = 0.02;
+      rgh = 0.52;
+      trans = 0.14;
+      ior = 1.48;
+    }
+  }
+  let temp_k = select(210.0 + t_norm * 420.0, 680.0 + (t_norm - 0.55) * 1650.0, t_norm > 0.55);
+
+  out.pos = apply_log_depth_vs(cam.view_proj * vec4<f32>(wp, 1.0), cam.em_aux.w);
+  out.world_pos = wp;
+  out.world_norm = ln_rot;
+  out.albedo_srgb = albedo;
+  out.pbr_params = vec4<f32>(met, rgh, trans, ior);
+  out.temp_k = temp_k;
+  return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let n = normalize(in.world_norm);
+  let v = normalize(cam.cam_pos.xyz - in.world_pos);
+  let sun_dir = normalize(cam.extra2.xyz + vec3<f32>(0.0001, 0.0002, 0.0001));
+  let star_rgb = cam.star_light.rgb * clamp(cam.star_light.w, 0.25, 1.85);
+
+  let albedo_lin = ulg_srgb_to_linear(in.albedo_srgb);
+  let met = clamp(in.pbr_params.x, 0.0, 0.96);
+  let rgh = clamp(in.pbr_params.y, 0.10, 0.95);
+  let trans = clamp(in.pbr_params.z, 0.0, 0.85);
+  let ior = max(1.05, in.pbr_params.w);
+  let f0_rgb = mix(vec3<f32>(ulg_dielectric_f0(ior)), clamp(albedo_lin * 1.12, vec3<f32>(0.24), vec3<f32>(0.96)), met);
+
+  var col = ulg_pbr_direct(n, v, sun_dir, albedo_lin, f0_rgb, met, rgh, star_rgb * 3.15)
+    + ulg_pbr_env_hemi(
+      n, v, albedo_lin, f0_rgb, met, rgh,
+      vec3<f32>(0.024, 0.032, 0.054) * star_rgb,
+      vec3<f32>(0.016, 0.020, 0.032) * star_rgb,
+      vec3<f32>(0.008, 0.009, 0.014)
+    );
+  // Live central molten core / star Planck blackbody point illumination!
+  if (cam.hot_light.w > 760.0) {
+    let core_rad = max(0.35, cam.extra0.y * 1.15);
+    col = col + ulg_pbr_blackbody_point_light(in.world_pos, n, v, cam.hot_light.xyz, core_rad, cam.hot_light.w, albedo_lin, f0_rgb, met, rgh, trans) * 1.65;
+  }
+  // Kirchhoff-weighted self-incandescence on hot molten core/mantle shards!
+  col = col + ulg_thermal_emission_lin(in.temp_k, trans) * 1.15;
+  col = em_sensor_map_rgb(col, in.temp_k, smoothstep(1400.0, 3200.0, in.temp_k) * 0.45, 0.0, 0.0, 0.0);
+  return vec4<f32>(col, 1.0);
 }
 `;
 
@@ -2984,6 +3221,7 @@ struct VsOut {
   @location(2) world_quad: vec3<f32>,
   @location(3) tint: vec3<f32>,
   @location(4) alpha_fade: f32,
+  @location(5) temp_k: f32,
 };
 
 struct FsOut {
@@ -3015,15 +3253,15 @@ fn vs_main(
   // on frame 0 before first neighbor build raw_coord can be 0; treat 0 as crystal base color!
   let coord_frac = select(clamp(raw_coord, 0.0, 1.2), 1.0, raw_coord < 0.01);
   let speed = length(v_raw.xyz);
-  let heat = clamp(speed * 1.4, 0.0, 1.0);
+  // Live per-atom kinetic temperature scaled around thermostat ambient T (matching Elements Lab Tab 5 MD!)
+  let t_atom_k = max(50.0, cam.em_aux.x) * clamp(0.65 + speed * 0.85, 0.65, 2.4);
 
-  // True Gate 1 optical reflectance for solid crystals; warm amber glow on melted low-coord atoms
+  // True Gate 1 optical reflectance for crystals & melts (zero hardcoded orange — thermal glow comes from Planck!)
   let base_rgb = cam.extra1.rgb;
-  let liq_rgb = mix(base_rgb, vec3<f32>(1.0, 0.56, 0.20), 0.52);
-  let vap_rgb = mix(base_rgb, vec3<f32>(0.42, 0.84, 1.0), 0.55);
+  let liq_rgb = base_rgb * 0.88;
+  let vap_rgb = mix(base_rgb, vec3<f32>(0.68, 0.84, 0.96), 0.32);
   var tint = mix(vap_rgb, liq_rgb, smoothstep(0.08, 0.35, coord_frac));
   tint = mix(tint, base_rgb, smoothstep(0.35, 0.72, coord_frac));
-  tint = mix(tint, vec3<f32>(1.0, 0.82, 0.48), heat * 0.22);
 
   let to_cam = normalize(cam.cam_pos.xyz - center);
   let right = normalize(cross(cam.cam_up.xyz, to_cam));
@@ -3037,6 +3275,7 @@ fn vs_main(
   out.world_quad = world_quad;
   out.tint = tint;
   out.alpha_fade = alpha_fade;
+  out.temp_k = t_atom_k;
   return out;
 }
 
@@ -3071,8 +3310,10 @@ fn fs_main(in: VsOut) -> FsOut {
     n, view, albedo_lin, f0_eff, metallic, roughness,
     vec3<f32>(0.28, 0.38, 0.54), vec3<f32>(0.14, 0.20, 0.28), vec3<f32>(0.05, 0.07, 0.10)
   );
-  var col = (direct + env) * cav_ao;
-  col = em_sensor_map_rgb(col, max(50.0, cam.em_aux.x), 0.0, 0.0, 0.0, 0.0);
+  // Kirchhoff-weighted per-atom Planck blackbody incandescence (matches Elements Lab Tab 5 MD!)
+  let trans_est = (1.0 - metallic) * (1.0 - smoothstep(0.02, 0.08, max(f0_mat.r, max(f0_mat.g, f0_mat.b)))) * 0.65;
+  var col = (direct + env) * cav_ao + ulg_thermal_emission_lin(in.temp_k, trans_est) * 0.85;
+  col = em_sensor_map_rgb(col, in.temp_k, 0.0, 0.0, 0.0, 0.0);
   let clip = cam.view_proj * vec4<f32>(in.center + p_hit, 1.0);
   var out: FsOut;
   out.color = vec4<f32>(col * in.alpha_fade, in.alpha_fade);
@@ -3984,18 +4225,18 @@ export function createUlgUniversesRenderer(device, canvas) {
   let bloomTexB = null;
   let bloomViewB = null;
 
-  // Dedicated 256-byte CameraUniforms buffers (incl. EM Sensor, Host Starlight Spectrum, SPH Geology, Surface PBR & Space-Mesh!)
-  const camBuf = device.createBuffer({ label: 'uv-cam-base', size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  // Dedicated 272-byte CameraUniforms buffers (incl. EM Sensor, Host Starlight Spectrum, SPH Geology, Surface PBR, Space-Mesh & Live Planck Hot-Light!)
+  const camBuf = device.createBuffer({ label: 'uv-cam-base', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const MAX_CLOUD_SLOTS = 8;
   const cloudCamBufs = Array.from({ length: MAX_CLOUD_SLOTS }, (_, idx) => device.createBuffer({
     label: `uv-cam-cloud-${idx}`,
-    size: 256,
+    size: 272,
     usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   }));
-  const auxCamBuf = device.createBuffer({ label: 'uv-cam-aux', size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const astroVolCamBuf = device.createBuffer({ label: 'uv-cam-astro-vol', size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const floraCamBuf = device.createBuffer({ label: 'uv-cam-flora', size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const spaceMeshCamBuf = device.createBuffer({ label: 'uv-cam-space-mesh', size: 256, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const auxCamBuf = device.createBuffer({ label: 'uv-cam-aux', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const astroVolCamBuf = device.createBuffer({ label: 'uv-cam-astro-vol', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const floraCamBuf = device.createBuffer({ label: 'uv-cam-flora', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const spaceMeshCamBuf = device.createBuffer({ label: 'uv-cam-space-mesh', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const postUniformBuf = device.createBuffer({ label: 'uv-post-uniform', size: 64, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const bloomExtractUniformBuf = device.createBuffer({ label: 'uv-bloom-extract-u', size: 16, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const bloomBlurUniformBuf = device.createBuffer({ label: 'uv-bloom-blur-u', size: 16, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
@@ -4191,6 +4432,45 @@ export function createUlgUniversesRenderer(device, canvas) {
     },
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' }
+  });
+
+  // Shared canonical 20-triangle angular cleavage shard geometry for zero-copy 3D PBR orbital debris!
+  const orbitalShardGeom = createFacetedShardGeometry();
+  const orbitalShardVertBuf = device.createBuffer({
+    label: 'uv-orbital-shard-verts',
+    size: orbitalShardGeom.vertices.byteLength,
+    usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST
+  });
+  device.queue.writeBuffer(orbitalShardVertBuf, 0, orbitalShardGeom.vertices);
+  const orbitalShardIdxBuf = device.createBuffer({
+    label: 'uv-orbital-shard-idx',
+    size: Math.ceil(orbitalShardGeom.indices.byteLength / 4) * 4,
+    usage: GPU_BUF.INDEX | GPU_BUF.COPY_DST
+  });
+  device.queue.writeBuffer(orbitalShardIdxBuf, 0, orbitalShardGeom.indices);
+  const orbitalShardIdxCount = orbitalShardGeom.indices.length;
+  const orbitalShardMod = mkMod('uv-orbital-shard-pbr', ORBITAL_SHARD_PBR_WGSL);
+  const orbitalShardPipe = device.createRenderPipeline({
+    label: 'uv-orbital-shard-pbr-pipe',
+    layout: 'auto',
+    vertex: {
+      module: orbitalShardMod,
+      entryPoint: 'vs_main',
+      buffers: [{
+        arrayStride: 24,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }
+        ]
+      }]
+    },
+    fragment: {
+      module: orbitalShardMod,
+      entryPoint: 'fs_main',
+      targets: [{ format: sceneFormat }]
+    },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'greater-equal' }
   });
 
   const sphereMod = mkMod('uv-lit-sphere', LIT_SPHERE_WGSL);
@@ -4405,7 +4685,25 @@ export function createUlgUniversesRenderer(device, canvas) {
 
   const cloudBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
   const backdropCloudBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
+  const orbitalShardBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
   const mdBgCache = new WeakMap();
+
+  function getOrbitalShardBindGroup(buf, slot) {
+    const cache = orbitalShardBgCaches[slot];
+    const uBuf = cloudCamBufs[slot];
+    let bg = cache.get(buf);
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: orbitalShardPipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uBuf } },
+          { binding: 1, resource: { buffer: buf } }
+        ]
+      });
+      cache.set(buf, bg);
+    }
+    return bg;
+  }
 
   function getCloudBindGroup(buf, slot, isBackdrop = false) {
     const cache = (isBackdrop ? backdropCloudBgCaches : cloudBgCaches)[slot];
@@ -4532,13 +4830,13 @@ export function createUlgUniversesRenderer(device, canvas) {
     device.queue.writeBuffer(nuclearVolBuf, 0, volumeData);
   }
 
-  const camData = new Float32Array(64);
+  const camData = new Float32Array(68);
   const postData = new Float32Array(16);
   const sphereStaging = new Float32Array(MAX_SPHERES * 28);
   const diskStaging = new Float32Array(MAX_DISKS * 16);
   const lineStaging = new Float32Array(MAX_LINE_VERTS * 7);
 
-  function writeCam(targetBuf, camera, extra0, extra1, extra2, emSensorVec = null, emAuxVec = null, starLightVec = null, sphGeoVec = null, surfPbrVec = null) {
+  function writeCam(targetBuf, camera, extra0, extra1, extra2, emSensorVec = null, emAuxVec = null, starLightVec = null, sphGeoVec = null, surfPbrVec = null, hotLightVec = null) {
     camData.set(camera.viewProj, 0);
     camData.set([camera.pos[0], camera.pos[1], camera.pos[2], camera.timeSec || 0], 16);
     camData.set([camera.right[0], camera.right[1], camera.right[2], camera.aspect], 20);
@@ -4552,6 +4850,7 @@ export function createUlgUniversesRenderer(device, canvas) {
     camData.set(starLightVec || [1.0, 0.97, 0.92, 1.0], 52);
     camData.set(sphGeoVec || [0, 0, -1, -1.5], 56);
     camData.set(surfPbrVec || [0.0, 0.0, 1.333, 1.52], 60);
+    camData.set(hotLightVec || [0.0, 0.0, 0.0, 0.0], 64);
     device.queue.writeBuffer(targetBuf, 0, camData);
   }
 
@@ -4745,18 +5044,47 @@ export function createUlgUniversesRenderer(device, canvas) {
       starLightVec
     );
 
+    const isOrbitalShardCloud = (c) => (
+      !c.isBackdrop
+      && c.mode === 9
+      && c.enableShards !== false
+      && c.shardModeCode !== 2
+      && c.shardModeCode !== 5
+    );
+    const surfHotLight = (Array.isArray(surfaceScene?.hotLight) && surfaceScene.hotLight.length >= 4)
+      ? [
+        Number(surfaceScene.hotLight[0]) || 0.0,
+        Number(surfaceScene.hotLight[1]) || 0.0,
+        Number(surfaceScene.hotLight[2]) || 0.0,
+        Number(surfaceScene.hotLight[3]) || 0.0
+      ]
+      : [0.0, 0.0, 0.0, 0.0];
+
     for (let slot = 0; slot < activeClouds.length; slot += 1) {
       const c = activeClouds[slot];
       const uBuf = cloudCamBufs[slot];
+      const useShards = isOrbitalShardCloud(c);
+      const ex1 = useShards
+        ? [c.extra1?.[0] || 0, c.extra1?.[1] || 0, c.extra1?.[2] || 0, Number(c.shardModeCode) || 0]
+        : (c.extra1 || [...(c.colorPos || [0, 0, 0]), 0]);
+      const ex2 = useShards
+        ? [lightDir[0], lightDir[1], lightDir[2], 1.0]
+        : (c.extra2 || [...(c.colorNeg || [0, 0, 0]), 0]);
+      const cloudHotLight = (Array.isArray(c.hotLight) && c.hotLight.length >= 4)
+        ? [Number(c.hotLight[0]) || 0, Number(c.hotLight[1]) || 0, Number(c.hotLight[2]) || 0, Number(c.hotLight[3]) || 0]
+        : (c.mode === 11 ? surfHotLight : null);
       writeCam(
         uBuf,
         camera,
         [c.mode, c.worldScale, c.pointSize, c.alphaGain],
-        c.extra1 || [...(c.colorPos || [0, 0, 0]), 0],
-        c.extra2 || [...(c.colorNeg || [0, 0, 0]), 0],
+        ex1,
+        ex2,
         emSensorVec,
         baseEmAux,
-        starLightVec
+        starLightVec,
+        null,
+        null,
+        cloudHotLight
       );
     }
 
@@ -4786,7 +5114,8 @@ export function createUlgUniversesRenderer(device, canvas) {
         baseEmAux,
         starLightVec,
         surfAuroraVec,
-        surfPbrVec
+        surfPbrVec,
+        surfHotLight
       );
       const fp = surfaceScene.focusPos || camera.pos;
       writeCam(
@@ -4797,7 +5126,10 @@ export function createUlgUniversesRenderer(device, canvas) {
         [env.skyHorizonRgb[0], env.skyHorizonRgb[1], env.skyHorizonRgb[2], fp[0] || 0],
         emSensorVec,
         [baseEmAux[0], baseEmAux[1], fp[2] || 0, baseEmAux[3]],
-        starLightVec
+        starLightVec,
+        null,
+        null,
+        surfHotLight
       );
     } else if (mdCloud && mdCloud.positionsBuffer && mdCloud.velocitiesBuffer && mdCloud.count > 0) {
       const pbr = mdCloud.pbrOptics || null;
@@ -4983,6 +5315,17 @@ export function createUlgUniversesRenderer(device, canvas) {
         pass.draw(cosmicOpaqueCount, 1, 0, 0);
       }
 
+      // Opaque zero-copy 3D faceted PBR orbital debris shards (Roche rings, Giant Impact, Catastrophic Shatter, Red Giant)
+      for (let slot = 0; slot < activeClouds.length; slot += 1) {
+        const c = activeClouds[slot];
+        if (!isOrbitalShardCloud(c)) continue;
+        pass.setPipeline(orbitalShardPipe);
+        pass.setBindGroup(0, getOrbitalShardBindGroup(c.buffer, slot));
+        pass.setVertexBuffer(0, orbitalShardVertBuf);
+        pass.setIndexBuffer(orbitalShardIdxBuf, 'uint16');
+        pass.drawIndexed(orbitalShardIdxCount, c.count, 0, 0, 0);
+      }
+
       for (let slot = 0; slot < activeClouds.length; slot += 1) {
         const c = activeClouds[slot];
         if (c.isBackdrop) continue;
@@ -5070,8 +5413,9 @@ export function createUlgUniversesRenderer(device, canvas) {
     bloomTexA?.destroy();
     bloomTexB?.destroy();
     for (const b of [
-      camBuf, ...cloudCamBufs, auxCamBuf, astroVolCamBuf, spaceMeshCamBuf, postUniformBuf,
+      camBuf, ...cloudCamBufs, auxCamBuf, astroVolCamBuf, floraCamBuf, spaceMeshCamBuf, postUniformBuf,
       bloomExtractUniformBuf, bloomBlurUniformBuf,
+      orbitalShardVertBuf, orbitalShardIdxBuf,
       sphereBuf, dummyAtmoBuf, dummySphGeoBuf, diskBuf, lineBuf, cosmicMeshBuf, cosmicFxBuf, nuclearVolBuf
     ]) {
       try { b.destroy(); } catch {}

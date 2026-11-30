@@ -8,7 +8,8 @@ import test from 'node:test';
 import {
   buildLiveSurfaceCelestialSky,
   buildOrbitalCfdStreamlines,
-  evaluateSolarEclipseOccultation
+  evaluateSolarEclipseOccultation,
+  sampleOrbitalBodySurfaceAtNormal
 } from '../src/runtime/astrophysics/surfaceCelestialSkyAndSeasons.js';
 import {
   deriveAtmosphereParamsFromBody
@@ -260,4 +261,61 @@ test('P4 & P3 Structural Invariants: Reversed-Z, Bit-Exact EM Bypass, 3-vec4 CFD
   assert.match(rendererSrc, /fn eval_filament_aurora/);
   assert.match(atmoSrc, /cfd_flow:\s*vec4<f32>/);
   assert.ok(!atmoSrc.includes('sin(lon * 6.0) * cos(lon * 4.0)'), 'Coarse beaded aurora pattern must stay retired');
+});
+
+test('Day/Night Cycle & Dark-Side Landing Fidelity: Earth dark-side, sunset/sunrise handedness, planet-locked moons & star-locked eyeball worlds', () => {
+  const earthIdx = REAL_SOLAR_SYSTEM_CATALOG.findIndex((b) => b.id === 'earth');
+  const moonIdx = REAL_SOLAR_SYSTEM_CATALOG.findIndex((b) => b.id === 'moon');
+  const earthSpec = REAL_SOLAR_SYSTEM_CATALOG[earthIdx];
+  const moonSpec = REAL_SOLAR_SYSTEM_CATALOG[moonIdx];
+  const engine = makeMockSolarEngine(REAL_SOLAR_SYSTEM_CATALOG, {
+    0: [0, 0, 0],
+    [earthIdx]: [1.0, 0, 0],
+    [moonIdx]: [1.0, 0, 0.00257]
+  });
+  const earthEnv = deriveSurfaceEnvironmentState(earthSpec);
+  const moonEnv = deriveSurfaceEnvironmentState(moonSpec);
+
+  // 1. Landing on Earth's dark side (anti-solar normal [-1, 0, 0] wrt lightDir [1, 0, 0]) -> pitch-black midnight!
+  const darkSite = sampleOrbitalBodySurfaceAtNormal([-1, 0, 0], earthSpec, 7.81, [1, 0, 0]);
+  assert.equal(darkSite.isNightSide, true);
+  const darkSky = buildLiveSurfaceCelestialSky({
+    solarEngine: engine,
+    catalog: REAL_SOLAR_SYSTEM_CATALOG,
+    focusIdx: earthIdx,
+    env: earthEnv,
+    surfaceSimSec: 0,
+    landingSite: darkSite
+  });
+  assert.ok(darkSky.primarySunElevDeg < -55, `Dark-side Earth landing must start deep below horizon (got ${darkSky.primarySunElevDeg} deg)`);
+  assert.equal(darkSky.climate.isNightSide, true, 'Dark-side landing must report isNightSide=true');
+
+  // 2. Exact East/West handedness: east of noon (0, 0, -1) is 18:00 sunset (sun drops below horizon as planet spins);
+  //    west of noon (0, 0, +1) is 06:00 sunrise (sun rises above horizon as planet spins)!
+  const sunsetSite = sampleOrbitalBodySurfaceAtNormal([0, 0, -1], earthSpec, 7.81, [1, 0, 0]);
+  const sunsetT0 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 0, landingSite: sunsetSite });
+  const sunsetT2 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 2 * 3600, landingSite: sunsetSite });
+  assert.ok(Math.abs(sunsetT0.climate.localHour - 18.0) < 1.5, `East-of-noon landing must be ~18:00 sunset (got ${sunsetT0.climate.localHour})`);
+  assert.ok(sunsetT2.primarySunElevDeg < sunsetT0.primarySunElevDeg - 15, `2h after sunset sun must drop into night (${sunsetT0.primarySunElevDeg} -> ${sunsetT2.primarySunElevDeg})`);
+
+  const sunriseSite = sampleOrbitalBodySurfaceAtNormal([0, 0, 1], earthSpec, 7.81, [1, 0, 0]);
+  const sunriseT0 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 0, landingSite: sunriseSite });
+  const sunriseT2 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 2 * 3600, landingSite: sunriseSite });
+  assert.ok(Math.abs(sunriseT0.climate.localHour - 6.0) < 1.5, `West-of-noon landing must be ~06:00 sunrise (got ${sunriseT0.climate.localHour})`);
+  assert.ok(sunriseT2.primarySunElevDeg > sunriseT0.primarySunElevDeg + 15, `2h after sunrise sun must climb into day (${sunriseT0.primarySunElevDeg} -> ${sunriseT2.primarySunElevDeg})`);
+
+  // 3. Planet-locked Moon (parent > 0, tidallyLocked: true): dark-side landing starts in true night AND still rotates wrt Sun!
+  const moonDarkSite = sampleOrbitalBodySurfaceAtNormal([-1, 0, 0], moonSpec, 9.1, [1, 0, 0]);
+  const moonT0 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: moonIdx, env: moonEnv, surfaceSimSec: 0, landingSite: moonDarkSite });
+  const moonHalfMonth = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: moonIdx, env: moonEnv, surfaceSimSec: (moonSpec.rotationPeriodHr * 0.5) * 3600, landingSite: moonDarkSite });
+  assert.ok(moonT0.primarySunElevDeg < -50 && moonT0.climate.isNightSide === true, `Dark-side Moon landing must start in night (got ${moonT0.primarySunElevDeg} deg)`);
+  assert.ok(moonHalfMonth.primarySunElevDeg > 50 && moonHalfMonth.climate.isNightSide === false, `Half a lunar day later Moon must rotate into full sunlight (got ${moonHalfMonth.primarySunElevDeg} deg)`);
+
+  // 4. Star-locked eyeball planet (parent === 0, tidallyLocked: true): dark-side landing stays in eternal night as time advances!
+  const eyeballCatalog = REAL_SOLAR_SYSTEM_CATALOG.map((b, i) => (i === earthIdx ? { ...b, tidallyLocked: true, parent: 0 } : b));
+  const eyeEnv = deriveSurfaceEnvironmentState(eyeballCatalog[earthIdx], { planetaryMode: 'eyeball-locked' });
+  const eyeDark0 = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: eyeballCatalog, focusIdx: earthIdx, env: eyeEnv, surfaceSimSec: 0, landingSite: darkSite });
+  const eyeDark12h = buildLiveSurfaceCelestialSky({ solarEngine: engine, catalog: eyeballCatalog, focusIdx: earthIdx, env: eyeEnv, surfaceSimSec: 12 * 3600, landingSite: darkSite });
+  assert.ok(eyeDark0.primarySunElevDeg < -50 && eyeDark12h.primarySunElevDeg < -50,
+    `Star-locked eyeball dark side must stay in perpetual night (${eyeDark0.primarySunElevDeg}, ${eyeDark12h.primarySunElevDeg})`);
 });

@@ -32,6 +32,7 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
 
 export const ULG_TIDAL_ROCHE_SCHEMA = 'ulg.astrophysics.tidal-roche-disruption-webgpu.v1';
 
@@ -427,7 +428,8 @@ export function createTidalRocheDisruptionSessionWebGpu(device, {
   rHostSim = 1.35,
   rRocheSim = 3.6,
   gmHost = 24.0,
-  cohesionStrength = 0.65,
+  cohesionStrength = null,
+  bodyMaterialKey = null,
   selfGravK = 0.55,
   tidalHeatDrive = 1.0, // Set 0 for e=0 null test -> 0 cryovolcanic plumes!
   shepherdGm = 0.55,
@@ -441,6 +443,12 @@ export function createTidalRocheDisruptionSessionWebGpu(device, {
   }
   const modeMap = { 'roche-rings': 0, 'giant-impact': 1, 'cryo-plumes': 2, 'red-giant-engulf': 3, 'catastrophic-shatter': 4, tde: 5 };
   const modeCode = modeMap[mode] ?? 0;
+  // Anchor cohesive tidal rupture threshold to ULG Gate 1-2 material Pugh / fracture strength!
+  const defaultMatKey = bodyMaterialKey || (modeCode === 0 || modeCode === 2 ? 'H2O' : (modeCode === 4 ? 'SiO2' : 'SiO2'));
+  const bodyMaterial = resolveDynamicsMaterial(defaultMatKey);
+  const resolvedCohesionStrength = Number.isFinite(Number(cohesionStrength)) && cohesionStrength !== null
+    ? Number(cohesionStrength)
+    : Math.max(0.18, Math.min(2.4, 0.58 * (Number(bodyMaterial.fractureStressNorm) || 1.0)));
   const n = Math.max(256, Math.min(32768, Math.trunc(particleCount)));
   const rand = mulberry32(seed);
   const ox = Number(centerOffset?.[0]) || 0;
@@ -678,7 +686,7 @@ export function createTidalRocheDisruptionSessionWebGpu(device, {
     new Uint32Array(ab, 0, 4).set([n, modeCode, stepIndex, 0]);
     new Float32Array(ab, 16, 20).set([
       dtSafe, gmHost, rHostSim, rRocheSim,
-      cohesionStrength, selfGravK, tidalHeatDrive, modeCode === 3 ? 0.35 : 0.0,
+      resolvedCohesionStrength, selfGravK, tidalHeatDrive, modeCode === 3 ? 0.35 : 0.0,
       shPos[0], shPos[1], shPos[2], modeCode === 0 ? shepherdGm : 0.0,
       clusterPos[0], clusterPos[1], clusterPos[2], clusterR,
       ox, oy, oz, 0
@@ -799,6 +807,15 @@ export function createTidalRocheDisruptionSessionWebGpu(device, {
     return out;
   }
 
+  function getHotCoreLight(worldScale = 1.0) {
+    // Live Planck blackbody point-light from blazing molten core / shattered mantle / Red Giant / TDE shock!
+    if (modeCode === 1) return [ox * worldScale, oy * worldScale, oz * worldScale, 2550.0];
+    if (modeCode === 3) return [ox * worldScale, oy * worldScale, oz * worldScale, 3200.0];
+    if (modeCode === 4) return [ox * worldScale, oy * worldScale, oz * worldScale, 2900.0];
+    if (modeCode === 5) return [ox * worldScale, oy * worldScale, oz * worldScale, 8200.0];
+    return [0, 0, 0, 0];
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -811,10 +828,14 @@ export function createTidalRocheDisruptionSessionWebGpu(device, {
     schema: ULG_TIDAL_ROCHE_SCHEMA,
     lawAdapter: TIDAL_ROCHE_LAW_ADAPTER,
     get mode() { return mode; },
+    get modeCode() { return modeCode; },
+    get bodyMaterial() { return bodyMaterial; },
+    get cohesionStrength() { return resolvedCohesionStrength; },
     get particleCount() { return n; },
     get stepIndex() { return stepIndex; },
     getResidentParticlesBuffer: () => partsBuf,
     getRenderSpheres,
+    getHotCoreLight,
     getTelemetry: () => lastTelemetry,
     step,
     dispose

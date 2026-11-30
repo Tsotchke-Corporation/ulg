@@ -1709,7 +1709,7 @@ export function createUlgUniversesPhysics(device, {
   let surfaceLandingSite = null;
   let surfaceSession = null;
   let surfaceTelemetry = null;
-  let surfaceTimeWarp = 1.0;
+  let surfaceTimeWarp = 360.0;
   let surfaceSimSec = 0.0;
   let surfaceClimate = null;
   let surfaceCraterTileKey = null;
@@ -2957,6 +2957,17 @@ export function createUlgUniversesPhysics(device, {
     radWindL2Session = next;
   }
 
+  function resolveTidalBodyMaterialKey(spec, mode) {
+    if (mode === 'roche-rings' && (!spec || spec.isStar || spec.kind === 2)) return 'H2O';
+    if (spec?.kind === 3 || spec?.isComet || ((Number(spec?.tempK) || 300) < 185 && (Number(spec?.volatileMassFrac) || 0) >= 0.08)) {
+      return 'H2O';
+    }
+    if ((Number(spec?.rCore) || 0) >= 0.65 || (Number(spec?.surfZ) || 0) === 26) {
+      return 'Fe';
+    }
+    return 'SiO2';
+  }
+
   // ---- L2 Wave-2 Tidal Regimes: Roche-Limit Ring Disruption & Shepherd Moon, Giant Impact, Red-Giant Engulfment ----
   async function initTidalRocheL2(mode = 'roche-rings') {
     const prev = tidalRocheSession;
@@ -2964,13 +2975,15 @@ export function createUlgUniversesPhysics(device, {
     if (prev) prev.dispose();
     tidalRocheMode = mode;
     const apiMode = mode === 'red-giant' ? 'red-giant-engulf' : mode;
+    const focusedSpec = getActiveSystemCatalog()[focusedSolarBodyIndex] || null;
+    const bodyMaterialKey = resolveTidalBodyMaterialKey(focusedSpec, mode);
     const next = createTidalRocheDisruptionSessionWebGpu(device, {
       mode: apiMode,
+      bodyMaterialKey,
       orbitRadiusSim: mode === 'roche-rings' ? 2.35 : (mode === 'tde' ? 3.2 : 2.8),
       rHostSim: mode === 'red-giant' ? 1.85 : (mode === 'tde' ? 1.05 : (mode === 'giant-impact' ? 1.48 : 1.38)),
       rRocheSim: mode === 'tde' ? 5.2 : 3.65,
       gmHost: mode === 'tde' ? 38.0 : 24.0,
-      cohesionStrength: 0.55,
       tidalHeatDrive: mode === 'tde' ? 1.85 : 1.25,
       shepherdGm: 0.72,
       particleCount: quality.id === 'low' ? 3072 : 5120,
@@ -3022,8 +3035,11 @@ export function createUlgUniversesPhysics(device, {
     shatterOriginBodyName = bodySpec?.name || getActiveSystemCatalog()[focusedSolarBodyIndex]?.name || 'Target Body';
     solarMode = 'catastrophic-shatter';
     tidalRocheMode = 'catastrophic-shatter';
+    const targetSpec = bodySpec || getActiveSystemCatalog()[focusedSolarBodyIndex] || null;
+    const bodyMaterialKey = resolveTidalBodyMaterialKey(targetSpec, 'catastrophic-shatter');
     const next = createTidalRocheDisruptionSessionWebGpu(device, {
       mode: 'catastrophic-shatter',
+      bodyMaterialKey,
       orbitRadiusSim: 2.2,
       rHostSim: 1.0,
       rRocheSim: 2.2,
@@ -4929,6 +4945,10 @@ export function createUlgUniversesPhysics(device, {
     surfaceCraterDirty = false;
 
     surfaceLandingSite = landingSite || null;
+    if (!restoreCheckpoint) {
+      // Align touchdown local solar time 1:1 with the orbital hemisphere where you landed!
+      surfaceSimSec = 0.0;
+    }
     // Seamless Orbit <-> Surface SPH Geology Patch Extraction!
     // Crop the exact (latDeg, lonDeg) touchdown zone from this body's live 3D GPU SPH geology buffer
     // (or run a fast 1-submit SPH genesis burst for visited custom minor asteroids/comets!)

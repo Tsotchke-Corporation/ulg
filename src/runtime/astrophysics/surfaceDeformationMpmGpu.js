@@ -22,6 +22,8 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
 
 export const SURFACE_DEFORMATION_MPM_LAW_ADAPTER = Object.freeze({
   id: 'surface-deformation-mpm',
@@ -104,6 +106,8 @@ const MPM_GY = 24;
 const MPM_GZ = 32;
 const MPM_MAX_POINTS = 2048;
 const MAX_BOULDERS = 64;
+const MAX_SHATTER_SHARDS = 128;
+const MAX_SKIN_SLOTS = MAX_BOULDERS + MAX_SHATTER_SHARDS;
 export const MAX_CRATER_STAMPS = 512;
 
 export function worldXZToDeformChunkCoord(x, z, chunkSizeM = DEFORM_CHUNK_SIZE_M) {
@@ -246,6 +250,8 @@ function hashU32(n) {
 //    + Dormant-Zero 32x24x32 Active-Zone MLS-MPM Blast & Crater-Slump Kernel
 // =========================================================================
 export const surfaceDeformationMpmWgsl = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+
 struct DeformParams {
   grid_n: u32,
   stamp_kind: u32,       // 0 = cool/diffuse only, 1 = crater/blast, 2 = laser spot heat/melt, 3 = antimatter mega-crater
@@ -342,12 +348,14 @@ fn update_surface_deform_field(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 2. Stefan-Boltzmann T^4 radiative cooling back toward planetary ambient temperature
+  //    + physical re-freezing of melted cryo / winter sea-ice polynyas once T drops below 273.15 K!
   if (cell.y > dp.ambient_temp_k + 0.5) {
     let t_norm = clamp((cell.y - dp.ambient_temp_k) / 2000.0, 0.0, 8.0);
     let cool = (18.0 + 420.0 * t_norm * t_norm) * dp.dt;
     cell.y = max(dp.ambient_temp_k, cell.y - cool);
   }
-  cell.z = max(0.0, cell.z - dp.dt * 0.015);
+  let freeze_rate = select(0.015, 0.055, cell.y < 273.15);
+  cell.z = max(0.0, cell.z - dp.dt * freeze_rate);
   deform_field[idx] = cell;
 }
 
@@ -514,13 +522,23 @@ fn g2p_mpm_ejecta(@builtin(global_invocation_id) gid: vec3<u32>) {
     vel.z = vel.z * 0.72;
   }
 
-  // Radiative cooling shifts incandescent lava/plasma particles -> glowing ember -> dark basalt dust!
+  // Radiative cooling shifts incandescent lava/plasma via exact shared ULG Planck blackbody spectrum!
   let temp_k = max(dp.ambient_temp_k, pt.meta0.y - (320.0 + pt.meta0.y * 0.22) * dp.dt);
   if (role < 0.5) {
-    let glow = clamp((temp_k - 900.0) / 2600.0, 0.0, 1.0);
-    pt.col_life.x = mix(0.42, 1.0, glow);
-    pt.col_life.y = mix(0.24, 0.86, glow * glow);
-    pt.col_life.z = mix(0.20, 0.52, glow * glow * glow);
+    let em_lin = ulg_planck_emission_lin(temp_k);
+    let em_mag = length(em_lin);
+    if (em_mag > 0.02) {
+      let em_norm = em_lin / max(0.001, max(em_lin.r, max(em_lin.g, em_lin.b)));
+      let em_srgb = pow(clamp(em_norm, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+      let blend_w = clamp(em_mag * 0.65, 0.0, 1.0);
+      pt.col_life.x = mix(0.28, em_srgb.x, blend_w);
+      pt.col_life.y = mix(0.24, em_srgb.y, blend_w);
+      pt.col_life.z = mix(0.22, em_srgb.z, blend_w);
+    } else {
+      pt.col_life.x = 0.28;
+      pt.col_life.y = 0.25;
+      pt.col_life.z = 0.24;
+    }
   }
   pt.pos_role = vec4<f32>(pos, role);
   pt.vel_age = vec4<f32>(vel, age);
@@ -598,6 +616,8 @@ fn replay_crater_stamps(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 const BOULDER_SKIN_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+
 struct SkinParams {
   boulder_count: u32,
   tri_count: u32,
@@ -614,6 +634,7 @@ struct BoulderPose {
   quat: vec4<f32>,          // unit SE(3) DLM quaternion (qx, qy, qz, qw)
   stretch_temp: vec4<f32>,  // sx, sy, sz, tempK
   col_emiss: vec4<f32>,     // r, g, b, emiss
+  mat_pbr: vec4<f32>,       // x = surfaceMeshTag (0=rock, 1=ice/snow, 4=metal), y = transmission, z = metallic, w = roughness
 };
 
 struct SurfaceVert {
@@ -679,13 +700,23 @@ fn skin_boulder_meshes(@builtin(global_invocation_id) gid: vec3<u32>) {
   let face_c = (p0 + p1 + p2) * (1.0 / 3.0) - center;
   if (dot(nrm, face_c) < 0.0) { nrm = -nrm; }
 
-  let hot = clamp((b.stretch_temp.w - 750.0) / 1600.0, 0.0, 1.0);
-  let rgb = mix(b.col_emiss.rgb, vec3<f32>(1.0, 0.36 + 0.52 * hot, 0.14 * hot), hot);
-  let emiss = select(b.col_emiss.w, hot * 1.65, hot > 0.02);
+  // Kirchhoff-weighted Planck blackbody incandescence (zero glowing orange on transparent ice!)
+  let em_lin = ulg_thermal_emission_lin(b.stretch_temp.w, b.mat_pbr.y);
+  let em_mag = length(em_lin);
+  var rgb = b.col_emiss.rgb;
+  var emiss = b.col_emiss.w;
+  if (em_mag > 0.02) {
+    let em_norm = em_lin / max(0.001, max(em_lin.r, max(em_lin.g, em_lin.b)));
+    let em_srgb = pow(clamp(em_norm, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    let blend_w = clamp(em_mag * 0.55, 0.0, 0.94);
+    rgb = mix(rgb, em_srgb, blend_w);
+    emiss = max(emiss, clamp(em_mag * 0.65, 0.0, 2.4));
+  }
+  let pbr_tag = b.mat_pbr.x;
 
-  out_verts[v_base + 0u] = SurfaceVert(vec4<f32>(p0, b.pos_r.y), vec4<f32>(nrm, 0.0), vec4<f32>(rgb, emiss));
-  out_verts[v_base + 1u] = SurfaceVert(vec4<f32>(p1, b.pos_r.y), vec4<f32>(nrm, 0.0), vec4<f32>(rgb, emiss));
-  out_verts[v_base + 2u] = SurfaceVert(vec4<f32>(p2, b.pos_r.y), vec4<f32>(nrm, 0.0), vec4<f32>(rgb, emiss));
+  out_verts[v_base + 0u] = SurfaceVert(vec4<f32>(p0, b.pos_r.y), vec4<f32>(nrm, pbr_tag), vec4<f32>(rgb, emiss));
+  out_verts[v_base + 1u] = SurfaceVert(vec4<f32>(p1, b.pos_r.y), vec4<f32>(nrm, pbr_tag), vec4<f32>(rgb, emiss));
+  out_verts[v_base + 2u] = SurfaceVert(vec4<f32>(p2, b.pos_r.y), vec4<f32>(nrm, pbr_tag), vec4<f32>(rgb, emiss));
 }
 `;
 
@@ -792,8 +823,8 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     size: 80,
     usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   });
-  const maxBoulderVerts = MAX_BOULDERS * ICO_FACES.length * 3;
-  // GPU-skinned boulder vertex buffer (`STORAGE | VERTEX` — 0 CPU vertex rebuilds!)
+  const maxBoulderVerts = MAX_SKIN_SLOTS * ICO_FACES.length * 3;
+  // GPU-skinned boulder + shattered PBR shard vertex buffer (`STORAGE | VERTEX` — 0 CPU vertex rebuilds!)
   const boulderVertBuf = device.createBuffer({
     label: `${label}-boulders`,
     size: maxBoulderVerts * 48,
@@ -801,10 +832,10 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
   });
   const boulderPosesBuf = device.createBuffer({
     label: `${label}-boulder-poses`,
-    size: MAX_BOULDERS * 64,
+    size: MAX_SKIN_SLOTS * 80,
     usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST
   });
-  const boulderPoseStaging = new Float32Array(MAX_BOULDERS * 16);
+  const boulderPoseStaging = new Float32Array(MAX_SKIN_SLOTS * 20);
   const skinParamsBuf = device.createBuffer({
     label: `${label}-skin-params`,
     size: 32,
@@ -829,7 +860,7 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
   device.queue.writeBuffer(boulderTemplateBuf, 0, tmplData);
 
   const skinPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-surface-boulder-skin-dlm.v1',
+    cacheKey: 'ulg-surface-boulder-skin-dlm.v2',
     label: `${label}-skin`,
     code: BOULDER_SKIN_WGSL,
     entryPoint: 'skin_boulder_meshes',
@@ -890,7 +921,7 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     computeBufferBinding(3, 'storage')
   ];
   const mkPipe = (ep) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-surface-deform-mpm-${ep}.v1`,
+    cacheKey: `ulg-surface-deform-mpm-${ep}.v2`,
     label: `${label}-${ep}`,
     code: surfaceDeformationMpmWgsl,
     entryPoint: ep,
@@ -1016,34 +1047,60 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     return normalize3([hL - hR, 2.0 * eps, hD - hU]);
   }
 
-  // Spawn 64 varied multi-scale rigid-body boulders on solid-crust worlds!
+  // Spawn 64 varied multi-scale rigid-body boulders driven by ULG Gate 1-2 `resolveDynamicsMaterial(...)`!
+  // Plus a 128-slot ring pool of faceted 3D angular PBR shattered shards carrying exact parent optics!
   const boulders = [];
+  const shatterShards = [];
+  let shardCursor = 0;
+  let totalShardsSpawned = 0;
+  const activeHotSpots = []; // Live Stefan-Boltzmann decaying thermal hotspots for dynamic Planck point-lighting!
   const primaryCol = env?.crustPrimaryRgb || [0.58, 0.42, 0.34];
   const secondaryCol = env?.crustSecondaryRgb || [0.76, 0.62, 0.52];
+  const resolveWorldBoulderMat = (hSel) => {
+    if (env?.isCryoMoon || env?.isComet || ambT < 180) return resolveDynamicsMaterial('H2O');
+    if (env?.isMetallicAsteroid || (Number(env?.pbrOptics?.metallic) || 0) > 0.55) {
+      return resolveDynamicsMaterial(hSel > 0.25 ? 'Fe' : 'SiO2');
+    }
+    if (env?.isMagmaOcean) return resolveDynamicsMaterial(hSel > 0.45 ? 'Fe2O3' : 'SiO2');
+    return resolveDynamicsMaterial(hSel > 0.72 ? 'Fe2O3' : (hSel > 0.32 ? 'SiO2' : 'Al2O3'));
+  };
+  const pbrTagForMat = (mat) => {
+    if (mat.key === 'H2O' || mat.transmission > 0.55) return 1.0; // Ice / translucent crystalline Fresnel
+    if (mat.metallic > 0.55) return 4.0;                         // Fe-Ni metallic conductor GGX PBR
+    return 0.0;                                                  // Mineral silicate / oxide crust GGX PBR
+  };
+
   if (env?.hasSolidCrust) {
     for (let i = 0; i < MAX_BOULDERS; i += 1) {
       const h1 = hashU32(seed + i * 197 + 11);
       const h2 = hashU32(seed + i * 353 + 29);
       const h3 = hashU32(seed + i * 571 + 47);
       const h4 = hashU32(seed + i * 739 + 61);
-      // Place ring of interesting rocks near landing site (18..260 m) avoiding exact spawn origin
+      // Place ring of varied rocks outside the 34 m spawn & chase-camera clearance zone (34..270 m)
       const ang = h1 * Math.PI * 2;
-      const dist = 20.0 + Math.pow(h2, 0.72) * 245.0;
+      const dist = 34.0 + Math.pow(h2, 0.72) * 236.0;
       const bx = Math.cos(ang) * dist;
       const bz = Math.sin(ang) * dist;
       const gy = evaluateGroundHeight(bx, bz);
       // Skip deeply submerged ocean trenches
       if (env.hasLiquidOcean && gy < (env.seaLevelM ?? -100) - 4.0) continue;
+      const mat = resolveWorldBoulderMat(h4);
       const radius = 0.95 + Math.pow(h3, 2.0) * 6.8; // 0.95 m cobbles up to 7.75 m monoliths!
       const stretch = [0.78 + h4 * 0.45, 0.62 + hashU32(seed + i * 811) * 0.48, 0.76 + hashU32(seed + i * 919) * 0.46];
       const vJitters = ICO_VERTS.map((_, vi) => 0.78 + hashU32(seed + i * 1009 + vi * 37) * 0.44);
-      const density = env.isCryoMoon ? 940 : (2400 + h4 * 1200);
+      // True Gate 1-2 solid density & Pugh K/G fracture resistance from materialDynamicsBank!
+      const density = Math.max(500, Number(mat.rhoSolid) || 2650);
       const mass = Math.max(400, density * (4 / 3) * Math.PI * radius * radius * radius);
       const tint = 0.82 + 0.36 * h4;
+      const matSrgb = [
+        Math.pow(clamp(mat.albedoLinear?.[0] ?? 0.35, 0.02, 1.0), 1 / 2.2),
+        Math.pow(clamp(mat.albedoLinear?.[1] ?? 0.32, 0.02, 1.0), 1 / 2.2),
+        Math.pow(clamp(mat.albedoLinear?.[2] ?? 0.30, 0.02, 1.0), 1 / 2.2)
+      ];
       const col = [
-        clamp((primaryCol[0] * 0.58 + secondaryCol[0] * 0.42) * tint, 0.24, 0.96),
-        clamp((primaryCol[1] * 0.58 + secondaryCol[1] * 0.42) * tint, 0.20, 0.96),
-        clamp((primaryCol[2] * 0.58 + secondaryCol[2] * 0.42) * tint, 0.18, 0.96)
+        clamp((primaryCol[0] * 0.42 + secondaryCol[0] * 0.28 + matSrgb[0] * 0.30) * tint, 0.20, 0.96),
+        clamp((primaryCol[1] * 0.42 + secondaryCol[1] * 0.28 + matSrgb[1] * 0.30) * tint, 0.18, 0.96),
+        clamp((primaryCol[2] * 0.42 + secondaryCol[2] * 0.28 + matSrgb[2] * 0.30) * tint, 0.16, 0.96)
       ];
       const sx = radius * stretch[0];
       const sy = radius * stretch[1];
@@ -1059,6 +1116,16 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
       boulders.push({
         id: i,
         alive: true,
+        materialKey: mat.key,
+        density,
+        meltTempK: mat.meltTempK,
+        boilTempK: mat.boilTempK,
+        pughRatio: mat.pughRatio,
+        fractureStressNorm: mat.fractureStressNorm,
+        pbrTag: pbrTagForMat(mat),
+        transmission: mat.transmission,
+        metallic: mat.metallic,
+        roughness: mat.roughness,
         pos: [bx, gy + radius * stretch[1] * 0.72, bz],
         vel: [0, 0, 0],
         quat: initQ,
@@ -1070,10 +1137,147 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
         mass,
         baseCol: col,
         tempK: ambT,
-        hp: 1.0,
+        hp: clamp(mat.fractureStressNorm, 0.55, 2.2),
         captured: false
       });
     }
+  }
+
+  function spawnFacetedShards({
+    center = [0, 0, 0],
+    parentVel = [0, 0, 0],
+    parentRadius = 2.5,
+    baseCol = [0.65, 0.58, 0.50],
+    pbrTag = 0.0,
+    transmission = 0.0,
+    metallic = 0.0,
+    roughness = 0.72,
+    density = 2650,
+    tempK = ambT,
+    meltTempK = 1500,
+    count = 10,
+    speedMS = 18.0
+  } = {}) {
+    const nAdd = Math.max(2, Math.min(24, Math.trunc(count)));
+    for (let k = 0; k < nAdd; k += 1) {
+      const s0 = hashU32(stepIdx * 733 + totalShardsSpawned * 131 + k * 53 + 7);
+      const s1 = hashU32(stepIdx * 733 + totalShardsSpawned * 263 + k * 89 + 19);
+      const s2 = hashU32(stepIdx * 733 + totalShardsSpawned * 419 + k * 127 + 31);
+      const theta = s0 * Math.PI * 2;
+      const elev = 0.25 + s1 * 0.85;
+      const spd = speedMS * (0.40 + 0.75 * s2);
+      const r = clamp(parentRadius * (0.20 + 0.22 * s1), 0.28, 2.2);
+      const stretch = [0.65 + s0 * 0.75, 0.52 + s1 * 0.65, 0.68 + s2 * 0.72];
+      const m = Math.max(30, density * (4 / 3) * Math.PI * r * r * r);
+      const sx = r * stretch[0]; const sy = r * stretch[1]; const sz = r * stretch[2];
+      const inertia = [
+        Math.max(1, 0.2 * m * (sy * sy + sz * sz)),
+        Math.max(1, 0.2 * m * (sx * sx + sz * sz)),
+        Math.max(1, 0.2 * m * (sx * sx + sy * sy))
+      ];
+      const shard = {
+        id: MAX_BOULDERS + shardCursor,
+        alive: true,
+        age: 0,
+        maxAge: 28.0 + s0 * 14.0,
+        pbrTag,
+        transmission,
+        metallic,
+        roughness,
+        density,
+        meltTempK,
+        pos: [
+          center[0] + Math.cos(theta) * parentRadius * 0.45 * s2,
+          center[1] + 0.35 + s1 * parentRadius * 0.5,
+          center[2] + Math.sin(theta) * parentRadius * 0.45 * s2
+        ],
+        vel: [
+          parentVel[0] + Math.cos(theta) * spd * Math.cos(elev),
+          parentVel[1] + spd * Math.sin(elev) + 3.2,
+          parentVel[2] + Math.sin(theta) * spd * Math.cos(elev)
+        ],
+        quat: quatNorm([s0 - 0.5, s1 - 0.5, s2 - 0.5, 0.75 + s0 * 0.4]),
+        angMom: [
+          (s0 - 0.5) * 9.5 * inertia[0],
+          (s1 - 0.5) * 9.5 * inertia[1],
+          (s2 - 0.5) * 9.5 * inertia[2]
+        ],
+        inertia,
+        radius: r,
+        stretch,
+        mass: m,
+        baseCol: [baseCol[0], baseCol[1], baseCol[2]],
+        tempK
+      };
+      if (shatterShards.length < MAX_SHATTER_SHARDS) {
+        shatterShards.push(shard);
+      } else {
+        shatterShards[shardCursor] = shard;
+      }
+      shardCursor = (shardCursor + 1) % MAX_SHATTER_SHARDS;
+      totalShardsSpawned += 1;
+    }
+  }
+
+  function spawnFrozenSplashShards({
+    center = [0, 0, 0],
+    radiusM = 5.0,
+    speedMS = 14.0,
+    count = 8
+  } = {}) {
+    const iceMat = resolveDynamicsMaterial('H2O');
+    spawnFacetedShards({
+      center,
+      parentRadius: Math.max(1.2, Math.min(3.2, radiusM * 0.32)),
+      baseCol: [0.80, 0.90, 0.98],
+      pbrTag: 1.0,
+      transmission: iceMat.transmission,
+      metallic: 0.0,
+      roughness: iceMat.roughness,
+      density: iceMat.rhoSolid,
+      tempK: Math.min(265, ambT),
+      meltTempK: iceMat.meltTempK,
+      count,
+      speedMS
+    });
+  }
+
+  function recordHotSpot(pos, tempK, radiusM) {
+    if (!(tempK > 760)) return;
+    activeHotSpots.push({
+      pos: [Number(pos[0]) || 0, Number(pos[1]) || 0, Number(pos[2]) || 0],
+      tempK: clamp(Number(tempK) || ambT, ambT, 12000),
+      radiusM: clamp(Number(radiusM) || 6.0, 1.5, 45.0)
+    });
+    if (activeHotSpots.length > 16) activeHotSpots.shift();
+  }
+
+  function getHotSpotLight() {
+    let bestPos = null;
+    let bestTemp = 0;
+    let bestRad = 0;
+    let bestScore = 0;
+    for (const hs of activeHotSpots) {
+      if (hs.tempK <= 760) continue;
+      const sc = (hs.tempK - 760) * Math.sqrt(hs.radiusM);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestPos = hs.pos;
+        bestTemp = hs.tempK;
+        bestRad = hs.radiusM;
+      }
+    }
+    for (const b of boulders) {
+      if (!b.alive || b.tempK <= 760 || b.transmission > 0.55) continue;
+      const sc = (b.tempK - 760) * Math.sqrt(b.radius * 1.5);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestPos = b.pos;
+        bestTemp = b.tempK;
+        bestRad = b.radius * 1.5;
+      }
+    }
+    return bestPos ? { pos: [bestPos[0], bestPos[1], bestPos[2]], tempK: bestTemp, radiusM: bestRad } : null;
   }
 
   function injectMpmBurst({
@@ -1149,6 +1353,9 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
       char
     };
     deformDirtyTimerS = Math.max(deformDirtyTimerS, 14.0);
+    if (tempK > 760) {
+      recordHotSpot([pos[0], pos[1] + 1.5, pos[2]], tempK, radiusM);
+    }
     if (kind === 1 || kind === 3 || depthM > 0.08) {
       const rec = {
         kind,
@@ -1193,7 +1400,9 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
           b.angMom[2] += (hashU32(b.id + stepIdx + 7) - 0.5) * dv * 0.42 * b.inertia[2];
         }
         b.tempK = Math.min(9000, b.tempK + (tempK - ambT) * falloff * (kind === 2 ? 0.16 : 0.75));
-        const dmg = kind === 3 ? falloff * 1.4 : (kind === 1 ? falloff * 0.65 : falloff * 0.08);
+        // Pugh ductility scaling: low-Pugh brittle ice/silicates fracture readily; high-Pugh ductile Fe resists shatter!
+        const brittleness = clamp(1.15 / Math.max(0.45, b.fractureStressNorm || 1.0), 0.45, 2.2);
+        const dmg = (kind === 3 ? falloff * 1.4 : (kind === 1 ? falloff * 0.65 : falloff * 0.08)) * brittleness;
         b.hp -= dmg;
         if (b.hp <= 0) {
           b.alive = false;
@@ -1202,14 +1411,31 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
           harvested.metals += b.radius * 5.0;
           harvested.volatiles += env?.isCryoMoon ? b.radius * 12.0 : b.radius * 2.5;
           harvested.exotics += kind === 3 ? b.radius * 1.5 : b.radius * 0.4;
+          // Spawn real faceted 3D angular PBR shards carrying 100% parent material & PBR optics!
+          spawnFacetedShards({
+            center: b.pos,
+            parentVel: b.vel,
+            parentRadius: b.radius,
+            baseCol: b.baseCol,
+            pbrTag: b.pbrTag,
+            transmission: b.transmission,
+            metallic: b.metallic,
+            roughness: b.roughness,
+            density: b.density,
+            tempK: b.tempK,
+            meltTempK: b.meltTempK,
+            count: Math.max(6, Math.min(12, Math.round(6 + b.radius * 0.9))),
+            speedMS: kind === 3 ? 28.0 : 18.0
+          });
+          const isVolatileIce = b.materialKey === 'H2O' || b.transmission > 0.55;
           injectMpmBurst({
             center: b.pos,
             radiusM: b.radius * 1.4,
             speedMS: 22.0,
-            tempK: Math.max(1800, b.tempK),
-            rgb: b.tempK > 1200 ? [1.0, 0.56, 0.16] : b.baseCol,
-            role: b.tempK > 1200 ? 0.0 : 1.0,
-            count: 64,
+            tempK: isVolatileIce ? Math.min(620, Math.max(380, b.tempK)) : Math.max(1400, b.tempK),
+            rgb: isVolatileIce ? [0.84, 0.94, 1.0] : b.baseCol,
+            role: isVolatileIce ? 2.0 : (b.tempK > 1100 ? 0.0 : 1.0),
+            count: 56,
             lifeS: 4.0
           });
         }
@@ -1310,6 +1536,49 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
       }
     }
 
+    // Radiatively cool active surface thermal hotspots matching deform_field Stefan-Boltzmann T^4 decay!
+    for (let i = activeHotSpots.length - 1; i >= 0; i -= 1) {
+      const hs = activeHotSpots[i];
+      const tNorm = clamp((hs.tempK - ambT) / 2000.0, 0.0, 8.0);
+      hs.tempK = Math.max(ambT, hs.tempK - (18.0 + 420.0 * tNorm * tNorm) * dt);
+      if (hs.tempK <= 765.0) activeHotSpots.splice(i, 1);
+    }
+
+    // Step faceted 3D shattered PBR shards (SE(3) DLM tumble, gravity, terrain bounce & radiative cooling!)
+    for (let i = 0; i < shatterShards.length; i += 1) {
+      const sh = shatterShards[i];
+      if (!sh.alive) continue;
+      sh.age += dt;
+      if (sh.age >= sh.maxAge) { sh.alive = false; continue; }
+      sh.vel[1] -= g * dt;
+      sh.pos[0] += sh.vel[0] * dt;
+      sh.pos[1] += sh.vel[1] * dt;
+      sh.pos[2] += sh.vel[2] * dt;
+      dlmFreeRotateBody(sh, dt);
+      const gyS = evaluateGroundHeight(sh.pos[0], sh.pos[2]);
+      const effRS = sh.radius * sh.stretch[1] * 0.72;
+      if (sh.pos[1] - effRS < gyS) {
+        sh.pos[1] = gyS + effRS;
+        const nrmS = evaluateGroundNormal(sh.pos[0], sh.pos[2]);
+        const vnS = sh.vel[0] * nrmS[0] + sh.vel[1] * nrmS[1] + sh.vel[2] * nrmS[2];
+        if (vnS < 0) {
+          const restS = Math.abs(vnS) > 2.2 ? 0.28 : 0.0;
+          sh.vel[0] -= (1 + restS) * vnS * nrmS[0];
+          sh.vel[1] -= (1 + restS) * vnS * nrmS[1];
+          sh.vel[2] -= (1 + restS) * vnS * nrmS[2];
+        }
+        const fricS = Math.max(0, 1.0 - 3.2 * dt);
+        sh.vel[0] *= fricS;
+        sh.vel[2] *= fricS;
+        sh.angMom[0] *= fricS;
+        sh.angMom[1] *= fricS;
+        sh.angMom[2] *= fricS;
+      }
+      if (sh.tempK > ambT + 1.0) {
+        sh.tempK = Math.max(ambT, sh.tempK - (42 + (sh.tempK - ambT) * 0.22) * dt);
+      }
+    }
+
     // Pairwise rigid boulder-boulder elastic collision response!
     for (let i = 0; i < boulders.length; i += 1) {
       const a = boulders[i];
@@ -1346,39 +1615,49 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
       }
     }
 
-    // Upload compact 64-byte SE(3) DLM Quaternion Pose per Boulder (4 KB total) -> GPU `skin_boulder_meshes`!
+    // Upload compact 80-byte SE(3) DLM Quaternion Pose per Boulder + Shattered Shard (<= 15 KB total) -> GPU `skin_boulder_meshes`!
     // Zero CPU per-vertex mesh rebuilding!
     lastSkinRefX = refX;
     lastSkinRefZ = refZ;
     lastSkinCurvInv2R = curvInv2R;
-    boulderPoseStaging.fill(0);
-    for (let i = 0; i < boulders.length; i += 1) {
-      const b = boulders[i];
-      const o = i * 16;
-      if (!b.alive) {
+    const totalSlots = Math.min(MAX_SKIN_SLOTS, boulders.length + shatterShards.length);
+    boulderPoseStaging.fill(0, 0, totalSlots * 20);
+    const writePoseSlot = (slotIdx, item, emissVal) => {
+      const o = slotIdx * 20;
+      if (!item || !item.alive) {
         boulderPoseStaging[o + 3] = 0.0; // radius <= 0 => culled on GPU!
-        continue;
+        return;
       }
-      boulderPoseStaging[o + 0] = b.pos[0];
-      boulderPoseStaging[o + 1] = b.pos[1];
-      boulderPoseStaging[o + 2] = b.pos[2];
-      boulderPoseStaging[o + 3] = b.radius;
-      boulderPoseStaging[o + 4] = b.quat[0];
-      boulderPoseStaging[o + 5] = b.quat[1];
-      boulderPoseStaging[o + 6] = b.quat[2];
-      boulderPoseStaging[o + 7] = b.quat[3];
-      boulderPoseStaging[o + 8] = b.stretch[0];
-      boulderPoseStaging[o + 9] = b.stretch[1];
-      boulderPoseStaging[o + 10] = b.stretch[2];
-      boulderPoseStaging[o + 11] = b.tempK;
-      boulderPoseStaging[o + 12] = b.baseCol[0];
-      boulderPoseStaging[o + 13] = b.baseCol[1];
-      boulderPoseStaging[o + 14] = b.baseCol[2];
-      boulderPoseStaging[o + 15] = b.captured ? 0.28 : 0.0;
+      boulderPoseStaging[o + 0] = item.pos[0];
+      boulderPoseStaging[o + 1] = item.pos[1];
+      boulderPoseStaging[o + 2] = item.pos[2];
+      boulderPoseStaging[o + 3] = item.radius;
+      boulderPoseStaging[o + 4] = item.quat[0];
+      boulderPoseStaging[o + 5] = item.quat[1];
+      boulderPoseStaging[o + 6] = item.quat[2];
+      boulderPoseStaging[o + 7] = item.quat[3];
+      boulderPoseStaging[o + 8] = item.stretch[0];
+      boulderPoseStaging[o + 9] = item.stretch[1];
+      boulderPoseStaging[o + 10] = item.stretch[2];
+      boulderPoseStaging[o + 11] = item.tempK;
+      boulderPoseStaging[o + 12] = item.baseCol[0];
+      boulderPoseStaging[o + 13] = item.baseCol[1];
+      boulderPoseStaging[o + 14] = item.baseCol[2];
+      boulderPoseStaging[o + 15] = emissVal;
+      boulderPoseStaging[o + 16] = item.pbrTag ?? 0.0;
+      boulderPoseStaging[o + 17] = item.transmission ?? 0.0;
+      boulderPoseStaging[o + 18] = item.metallic ?? 0.0;
+      boulderPoseStaging[o + 19] = item.roughness ?? 0.72;
+    };
+    for (let i = 0; i < boulders.length; i += 1) {
+      writePoseSlot(i, boulders[i], boulders[i].captured ? 0.28 : 0.0);
     }
-    boulderVertCount = Math.min(maxBoulderVerts, boulders.length * ICO_FACES.length * 3);
-    if (boulders.length > 0) {
-      device.queue.writeBuffer(boulderPosesBuf, 0, boulderPoseStaging.subarray(0, boulders.length * 16));
+    for (let k = 0; k < shatterShards.length && (boulders.length + k) < MAX_SKIN_SLOTS; k += 1) {
+      writePoseSlot(boulders.length + k, shatterShards[k], 0.0);
+    }
+    boulderVertCount = Math.min(maxBoulderVerts, totalSlots * ICO_FACES.length * 3);
+    if (totalSlots > 0) {
+      device.queue.writeBuffer(boulderPosesBuf, 0, boulderPoseStaging.subarray(0, totalSlots * 20));
     }
     return { capturedCount, harvested };
   }
@@ -1408,16 +1687,17 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     if (disposed) return;
     stepIdx += 1;
 
-    // 1. GPU Quaternion Boulder Mesh Skinning (runs directly on GPU from 4 KB pose buffer; 0 CPU vertices!)
-    if (boulders.length > 0) {
+    // 1. GPU Quaternion Boulder + Shattered Shard Mesh Skinning (runs directly on GPU; 0 CPU vertices!)
+    const activeSkinSlots = Math.min(MAX_SKIN_SLOTS, boulders.length + shatterShards.length);
+    if (activeSkinSlots > 0) {
       const sAb = new ArrayBuffer(32);
-      new Uint32Array(sAb, 0, 4).set([boulders.length, ICO_FACES.length, 0, 0]);
+      new Uint32Array(sAb, 0, 4).set([activeSkinSlots, ICO_FACES.length, 0, 0]);
       new Float32Array(sAb, 16, 4).set([lastSkinRefX, lastSkinRefZ, lastSkinCurvInv2R, 0]);
       device.queue.writeBuffer(skinParamsBuf, 0, sAb);
       const spPass = enc.beginComputePass({ label: `${label}-boulder-skin-pass` });
       spPass.setPipeline(skinPipe.pipeline);
       spPass.setBindGroup(0, skinBg);
-      spPass.dispatchWorkgroups(Math.ceil((boulders.length * ICO_FACES.length) / 64));
+      spPass.dispatchWorkgroups(Math.ceil((activeSkinSlots * ICO_FACES.length) / 64));
       spPass.end();
     }
 
@@ -1504,8 +1784,14 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     get totalCratersCarved() { return totalCratersCarved; },
     get craterReplayCount() { return craterReplayCount; },
     get totalBouldersShattered() { return totalBouldersShattered; },
+    get activeShardCount() { return shatterShards.filter((s) => s.alive).length; },
+    get totalShardsSpawned() { return totalShardsSpawned; },
     get totalMpmDispatches() { return totalMpmDispatches; },
     get boulders() { return boulders; },
+    get shatterShards() { return shatterShards; },
+    getHotSpotLight,
+    spawnFacetedShards,
+    spawnFrozenSplashShards,
     getCraterStamps: () => craterStamps.map((s) => ({ ...s })),
     applyRemoteCraterStamp,
     evaluateDeformationOffset,

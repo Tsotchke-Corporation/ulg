@@ -322,6 +322,139 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       const hotCeilRes = await runCeilingTest(540);
       const coldCeilRes = await runCeilingTest(180);
 
+      // 7. General-Law Phase-Change Buoyancy Proof (ZERO material-name checks!):
+      //    (a) Liquid H2O frozen into solid ice (1u -> 2u) expands +9.05% volume (1000 -> 917 kg/m^3)
+      //        and FLOATS UP through liquid H2O to the top of the pool (frozenIceY > liquidWaterY)!
+      //    (b) Liquid Sn frozen into solid Sn (1u -> 2u) contracts -3.8% volume (6990 -> 7265 kg/m^3)
+      //        and SINKS DOWN through molten Sn (frozenSnY < liquidSnY)!
+      const freezeWaterPool = [];
+      const fpr = 0.16;
+      const fsp = fpr * 2.02;
+      for (let ly = 0; ly < 6; ly += 1) {
+        for (let ix = -4; ix <= 4; ix += 1) {
+          for (let iz = -4; iz <= 4; iz += 1) {
+            freezeWaterPool.push({
+              position: [ix * fsp, fpr + 0.08 + ly * fsp, iz * fsp],
+              radius: fpr,
+              materialKey: 'H2O',
+              // Layer 1 starts supercooled so it freezes 1u -> 2u INSIDE the pool and must float UP!
+              temperatureK: ly === 1 && Math.abs(ix) <= 1 && Math.abs(iz) <= 1 ? 110 : 284,
+              regime: PARTICLE_REGIME_SPH_LIQUID,
+              isBath: true
+            });
+          }
+        }
+      }
+      const freezeIceSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        freeFluidParticles: freezeWaterPool,
+        rigidBodySpecs: [],
+        boxMin: [-1.52, 0, -1.52],
+        boxMax: [1.52, 6.0, 1.52],
+        sphereRadius: 0,
+        floorTempK: 280,
+        ambientTempK: 280,
+        thermalGain: 16.0,
+        waterBathThermal: true,
+        waterBathChemical: false,
+        fractureGain: 0
+      });
+      // Phase A: let supercooled interior H2O freeze into reg == 2u via latent heat removal
+      for (let i = 0; i < 6; i += 1) {
+        await freezeIceSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
+      }
+      // Phase B: slow heat exchange so newly frozen ice stays frozen while Archimedes buoyancy lifts it to the surface!
+      freezeIceSess.setRuntimeParams({ thermalGain: 0.02, floorTempK: 278, ambientTempK: 278 });
+      const iceStartSnap = await freezeIceSess.readSnapshot();
+      let frozenIceInitY = 0; let frozenIceInitCnt = 0;
+      for (let i = 0; i < freezeWaterPool.length; i += 1) {
+        if (Math.round(iceStartSnap.worldParticles[i * 12 + 11]) === 2) {
+          frozenIceInitY += iceStartSnap.worldParticles[i * 12 + 1];
+          frozenIceInitCnt += 1;
+        }
+      }
+      frozenIceInitY /= Math.max(1, frozenIceInitCnt);
+      for (let i = 0; i < 300; i += 1) {
+        await freezeIceSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
+      }
+      const iceFreezeSnap = await freezeIceSess.readSnapshot();
+      let frozenIceCnt = 0; let frozenIceY = 0; let frozenIceVol = 0;
+      let liqWaterCnt = 0; let liqWaterY = 0; let liqWaterVol = 0;
+      for (let i = 0; i < freezeWaterPool.length; i += 1) {
+        const reg = Math.round(iceFreezeSnap.worldParticles[i * 12 + 11]);
+        const py = iceFreezeSnap.worldParticles[i * 12 + 1];
+        const vol = iceFreezeSnap.localParticles[i * 8 + 7];
+        if (reg === 2) { frozenIceCnt += 1; frozenIceY += py; frozenIceVol += vol; }
+        else if (reg === 1) { liqWaterCnt += 1; liqWaterY += py; liqWaterVol += vol; }
+      }
+      frozenIceY /= Math.max(1, frozenIceCnt);
+      frozenIceVol /= Math.max(1, frozenIceCnt);
+      liqWaterY /= Math.max(1, liqWaterCnt);
+      liqWaterVol /= Math.max(1, liqWaterCnt);
+      freezeIceSess.dispose();
+
+      // Contrasting normal-metal control: top-frozen Sn (7265 kg/m^3) MUST contract and SINK in molten Sn (6990 kg/m^3)!
+      const freezeSnPool = [];
+      for (let ly = 0; ly < 6; ly += 1) {
+        for (let ix = -4; ix <= 4; ix += 1) {
+          for (let iz = -4; iz <= 4; iz += 1) {
+            freezeSnPool.push({
+              position: [ix * fsp, fpr + 0.08 + ly * fsp, iz * fsp],
+              radius: fpr,
+              materialKey: 'Sn',
+              temperatureK: ly === 4 && Math.abs(ix) <= 1 && Math.abs(iz) <= 1 ? 160 : 540,
+              regime: PARTICLE_REGIME_SPH_LIQUID,
+              isBath: true
+            });
+          }
+        }
+      }
+      const freezeSnSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        freeFluidParticles: freezeSnPool,
+        rigidBodySpecs: [],
+        boxMin: [-1.52, 0, -1.52],
+        boxMax: [1.52, 6.0, 1.52],
+        sphereRadius: 0,
+        floorTempK: 535,
+        ambientTempK: 535,
+        thermalGain: 16.0,
+        waterBathThermal: true,
+        waterBathChemical: false,
+        fractureGain: 0
+      });
+      for (let i = 0; i < 6; i += 1) {
+        await freezeSnSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
+      }
+      freezeSnSess.setRuntimeParams({ thermalGain: 0.02, floorTempK: 530, ambientTempK: 530 });
+      const snStartSnap = await freezeSnSess.readSnapshot();
+      let frozenSnInitY = 0; let frozenSnInitCnt = 0;
+      for (let i = 0; i < freezeSnPool.length; i += 1) {
+        if (Math.round(snStartSnap.worldParticles[i * 12 + 11]) === 2) {
+          frozenSnInitY += snStartSnap.worldParticles[i * 12 + 1];
+          frozenSnInitCnt += 1;
+        }
+      }
+      frozenSnInitY /= Math.max(1, frozenSnInitCnt);
+      for (let i = 0; i < 300; i += 1) {
+        await freezeSnSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
+      }
+      const snFreezeSnap = await freezeSnSess.readSnapshot();
+      let frozenSnCnt = 0; let frozenSnY = 0; let frozenSnVol = 0;
+      let liqSnCnt = 0; let liqSnY = 0; let liqSnVol = 0;
+      for (let i = 0; i < freezeSnPool.length; i += 1) {
+        const reg = Math.round(snFreezeSnap.worldParticles[i * 12 + 11]);
+        const py = snFreezeSnap.worldParticles[i * 12 + 1];
+        const vol = snFreezeSnap.localParticles[i * 8 + 7];
+        if (reg === 2) { frozenSnCnt += 1; frozenSnY += py; frozenSnVol += vol; }
+        else if (reg === 1) { liqSnCnt += 1; liqSnY += py; liqSnVol += vol; }
+      }
+      frozenSnY /= Math.max(1, frozenSnCnt);
+      frozenSnVol /= Math.max(1, frozenSnCnt);
+      liqSnY /= Math.max(1, liqSnCnt);
+      liqSnVol /= Math.max(1, liqSnCnt);
+      freezeSnSess.dispose();
+
       device.destroy();
 
       return {
@@ -351,7 +484,21 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         thermHotAvgTempK: thermHotTel.avgTempK,
         thermHotLightTempK: thermHotTel.hotLightTempK,
         hotCeilRes,
-        coldCeilRes
+        coldCeilRes,
+        frozenIceCnt,
+        frozenIceInitY,
+        frozenIceY,
+        frozenIceVol,
+        liqWaterCnt,
+        liqWaterY,
+        liqWaterVol,
+        frozenSnCnt,
+        frozenSnInitY,
+        frozenSnY,
+        frozenSnVol,
+        liqSnCnt,
+        liqSnY,
+        liqSnVol
       };
     });
 
@@ -375,6 +522,24 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(gpuProof.thermHotLightTempK > 1000, `Ignited molten Thermite must emit a live GPU glowing-material point light (got ${gpuProof.thermHotLightTempK?.toFixed?.(0)} K)`);
     assert.ok(gpuProof.hotCeilRes.vapor > 0 && gpuProof.hotCeilRes.liquid === 0, `Hot 540 K ceiling must keep H2O steam as vapor (got ${JSON.stringify(gpuProof.hotCeilRes)})`);
     assert.ok(gpuProof.coldCeilRes.liquid > 0 && gpuProof.coldCeilRes.meanVy < 0, `Cold 180 K ceiling must condense H2O steam back into falling liquid rain (got ${JSON.stringify(gpuProof.coldCeilRes)})`);
+    assert.ok(gpuProof.frozenIceCnt >= 8 && gpuProof.liqWaterCnt >= 50, `Expected frozen ice & liquid water grains (ice=${gpuProof.frozenIceCnt}, liq=${gpuProof.liqWaterCnt})`);
+    assert.ok(
+      gpuProof.frozenIceVol > gpuProof.liqWaterVol * 1.07,
+      `Frozen H2O ice must expand ~+9.1% in mass-conserving phase volume (iceV=${gpuProof.frozenIceVol.toFixed(4)} vs liqV=${gpuProof.liqWaterVol.toFixed(4)})`
+    );
+    assert.ok(
+      gpuProof.frozenIceY > gpuProof.liqWaterY + 0.18 && gpuProof.frozenIceY > gpuProof.frozenIceInitY + 0.30,
+      `Frozen H2O ice (started at y=${gpuProof.frozenIceInitY.toFixed(3)}, final y=${gpuProof.frozenIceY.toFixed(3)}) must buoyantly float ABOVE liquid water mean (y=${gpuProof.liqWaterY.toFixed(3)})!`
+    );
+    assert.ok(gpuProof.frozenSnCnt >= 8 && gpuProof.liqSnCnt >= 50, `Expected frozen Sn & molten Sn grains (solidSn=${gpuProof.frozenSnCnt}, liqSn=${gpuProof.liqSnCnt})`);
+    assert.ok(
+      gpuProof.frozenSnVol < gpuProof.liqSnVol * 0.98,
+      `Frozen Sn must contract ~-3.8% in mass-conserving phase volume (solidV=${gpuProof.frozenSnVol.toFixed(4)} vs liqV=${gpuProof.liqSnVol.toFixed(4)})`
+    );
+    assert.ok(
+      gpuProof.frozenSnY < gpuProof.frozenSnInitY - 0.35 && gpuProof.frozenSnY < gpuProof.frozenIceY - 0.15,
+      `Frozen Sn (started at top y=${gpuProof.frozenSnInitY.toFixed(3)}, final y=${gpuProof.frozenSnY.toFixed(3)}) must SINK cleanly relative to molten Sn & floating H2O ice (iceY=${gpuProof.frozenIceY.toFixed(3)})!`
+    );
 
     // ---- Part 5: Live `dynamics.html` Multi-Preset, Theme, Motion & Mobile Audit ----
     const uiErrors = [];

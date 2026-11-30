@@ -810,22 +810,21 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= params.particle_count) { return; }
 
-  // Scale-adaptive dormancy: 0 fluid/vapor work when no continuum particles exist!
-  if (active_counters[1] == 0u && active_counters[3] == 0u) {
+  // Scale-adaptive dormancy: 0 fluid pressure work when no liquid continuum particles exist!
+  if (active_counters[1] == 0u) {
     sph_state[i] = vec4<f32>(0.0);
     return;
   }
 
   let wp_i = world_parts[i];
   let reg_i = u32(round(wp_i.thermo.w));
-  if (reg_i != 1u && reg_i != 3u) {
+  if (reg_i == 3u) {
     sph_state[i] = vec4<f32>(0.0);
     return;
   }
 
   let lp_i = local_parts[i];
   let mat_i = materials[min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u)];
-  let rho0 = max(100.0, mat_i.mech.y); // Gate 1-2 liquid density rho_liquid!
   let h = params.sph_h;
   let h2 = h * h;
   let h9 = h2 * h2 * h2 * h2 * h;
@@ -834,7 +833,9 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pi = wp_i.pos_r.xyz;
   let cc = cell_coords_for_pos(pi, params);
 
-  var rho = 0.0;
+  var sigma = 0.0;
+  var w_liq_vol = 0.0;
+  var w_sol_vol = 0.0;
   var n_cnt = 0.0;
 
   for (var dz = -1; dz <= 1; dz = dz + 1) {
@@ -851,21 +852,40 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
         let end = cell_offsets[cid + 1u];
         for (var s = start; s < end; s = s + 1u) {
           let j = sorted_indices[s];
-          let d = pi - world_parts[j].pos_r.xyz;
+          let wp_j = world_parts[j];
+          let reg_j = u32(round(wp_j.thermo.w));
+          if (reg_j == 3u) { continue; } // Vapor does not pressurize liquid hydrostatic density!
+          let d = pi - wp_j.pos_r.xyz;
           let r2 = dot(d, d);
           if (r2 >= h2) { continue; }
           let diff = h2 - r2;
           let w = poly6_c * diff * diff * diff;
           let lp_j = local_parts[j];
-          let reg_j = u32(round(world_parts[j].thermo.w));
-          // Akinci (2012) rigid-boundary virtual mass contribution psi_j = rho0_i * V_j * 1.05
-          // (smooth boundary completeness so solids exert crisp volume displacement & exact buoyancy without spray!)
-          let m_eff = select(rho0 * lp_j.pmeta.w * 1.05, lp_j.pmeta.y, reg_j == 1u || reg_j == 3u);
-          rho = rho + m_eff * w;
+          let vj_w = lp_j.pmeta.w * w;
+          sigma = sigma + vj_w;
+          if (reg_j == 1u) {
+            w_liq_vol = w_liq_vol + vj_w;
+          } else if (j != i) {
+            w_sol_vol = w_sol_vol + vj_w;
+          }
           n_cnt = n_cnt + 1.0;
         }
       }
     }
+  }
+
+  // For SOLID particles (reg == 0u rigid or 2u frozen/shattered): store exact local liquid submersion
+  // fraction sub_frac in sph_state.y and total liquid kernel volume w_liq_vol in sph_state.z
+  // so coupled forces distribute EXACT momentum-conserving Archimedes buoyancy across liquid neighbors!
+  if (reg_i != 1u) {
+    if (w_liq_vol <= 1e-7) {
+      sph_state[i] = vec4<f32>(0.0);
+      return;
+    }
+    let w_avail = max(0.08, 0.26 - w_sol_vol * 0.50);
+    let sub_frac = clamp(w_liq_vol / w_avail, 0.0, 1.0);
+    sph_state[i] = vec4<f32>(0.0, sub_frac, w_liq_vol, n_cnt);
+    return;
   }
 
   // Analytical boundary volume displacement from the moving Actuator / Wrecking Sphere -> smooth bow wave & wake!
@@ -874,17 +894,18 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d_surf = length(pi - params.sphere_pos_r.xyz) - sp_r;
     if (d_surf < h) {
       let q_s = clamp(1.0 - max(0.0, d_surf) / max(1e-4, h), 0.0, 1.0);
-      rho = rho + rho0 * 0.52 * q_s * q_s * q_s;
+      sigma = sigma + 0.50 * q_s * q_s * q_s;
     }
   }
 
-  let rho_safe = max(rho, rho0 * 0.5);
-  let ratio = clamp(rho_safe / rho0, 0.5, 2.2);
-  // Weakly-Compressible Tait EOS (gamma = 3, strictly non-negative -> zero tensile gnocchi clumping!)
-  let c_s = params.sph_c_sound * sqrt(clamp(mat_i.mech.z, 0.45, 2.2));
+  let rho0 = max(100.0, mat_i.mech.y);
+  let rho_raw = rho0 * sigma;
+  let ratio = clamp(sigma, 0.5, 2.2);
+  // Calm, CFL-stable Weakly-Compressible Tait EOS (gamma = 3, strictly non-negative -> zero tensile clumping!)
+  let c_s = params.sph_c_sound * sqrt(clamp(mat_i.mech.z, 0.45, 1.45));
   let B = (rho0 * c_s * c_s) / 3.0;
   let pressure = max(0.0, B * (ratio * ratio * ratio - 1.0));
-  sph_state[i] = vec4<f32>(rho_safe, pressure, n_cnt, 0.0);
+  sph_state[i] = vec4<f32>(rho_raw, pressure, n_cnt, rho0);
 }
 `;
 
@@ -948,10 +969,11 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h = params.sph_h;
   let h2 = h * h;
   let h6 = h2 * h2 * h2;
+  let h9 = h6 * h2 * h;
+  let poly6_c = 315.0 / (64.0 * PI_F * max(1e-9, h9));
   let spiky_grad_c = -45.0 / (PI_F * max(1e-9, h6));
   let visc_lap_c = 45.0 / (PI_F * max(1e-9, h6));
   let sph_i = sph_state[i];
-  let rho_i = max(100.0, select(mat_i.mech.y, sph_i.x, sph_i.x > 10.0));
   let p_i = sph_i.y;
 
   var f_sum = vec3<f32>(0.0);
@@ -1020,22 +1042,22 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           let Vj = max(1e-6, lp_j.pmeta.w);
           let is_fluid_i = (reg_i == 1u);
           let is_fluid_j = (reg_j == 1u);
+          let is_solid_i = (reg_i == 0u || reg_i == 2u);
+          let is_solid_j = (reg_j == 0u || reg_j == 2u);
 
-          // 2. LOCALIZED SPH FLUID <-> FLUID
+          // 2. LOCALIZED MULTIPHASE SPH FLUID <-> FLUID (Symmetric Hu-Adams Volume Form -> exact Newton's 3rd Law across all densities!)
           if (is_fluid_i && is_fluid_j) {
             let sph_j = sph_state[j];
-            let rho_j = max(100.0, select(mat_j.mech.y, sph_j.x, sph_j.x > 10.0));
             let p_j = sph_j.y;
             let q = h - dist;
-            // Symmetric Spiky pressure force: -m_i * m_j * (P_i/rho_i^2 + P_j/rho_j^2) * gradW
             let grad_w_mag = spiky_grad_c * q * q; // negative
-            let f_press = -mi * mj * (p_i / (rho_i * rho_i) + p_j / (rho_j * rho_j)) * grad_w_mag * n;
+            let f_press = -Vi * Vj * (p_i + p_j) * grad_w_mag * n;
 
             // Physical dynamic viscosity Laplacian + Andrade sub-melting thickening when cooling near T_m!
             let cool_factor = clamp((mat_i.thermo.x - Ti) / 35.0, 0.0, 1.0);
             let mu_eff = (0.5 * (mat_i.phase.y + mat_j.phase.y) * 20.0 + 0.09 + 0.90 * cool_factor) * params.box_min.w;
             let lap_w = visc_lap_c * q;
-            let f_visc = mi * mj * (mu_eff / (rho_i * rho_j)) * (wp_j.vel_b.xyz - vi) * lap_w;
+            let f_visc = Vi * Vj * mu_eff * (wp_j.vel_b.xyz - vi) * lap_w;
 
             // Akinci (2013) surface tension cohesion scaled by real Gate 1-2 gamma_surf (N/m)!
             let gamma_pair = 0.5 * (mat_i.phase.z + mat_j.phase.z) * params.box_max.w;
@@ -1045,7 +1067,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               pow(max(0.0, 1.0 - u), 3.0) * pow(u, 3.0),
               u > 0.5
             );
-            let f_coh = -gamma_pair * mi * 22.0 * clamp(coh_k, -0.012, 0.045) * n;
+            let f_coh = -gamma_pair * mi * 10.0 * clamp(coh_k, -0.012, 0.045) * n;
 
             // Mild core separation preventing complete overlap under heavy compression
             var f_core = vec3<f32>(0.0);
@@ -1057,52 +1079,74 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
           }
 
-          // 3. TWO-WAY FLUID <-> SOLID COUPLING (Exact Akinci 2012 Eq. 6 Symmetric 2*P/rho^2 Buoyancy + Critically-Damped Displacement!)
-          if (is_fluid_i && !is_fluid_j) {
-            // Fluid particle i displaced cleanly out of solid j's volume (critically damped -> zero elastic spray!)
+          // 3. TWO-WAY FLUID <-> SOLID COUPLING (Exact Momentum-Conserving Archimedes Buoyancy + Critically-Damped Volume Displacement!)
+          //    - Exact Newton's 3rd Law pair exchange: F_ij == -F_ji for EVERY solid/fluid pair!
+          //    - Zero floor suction cup, zero free-surface half-buoyancy, exact 1.000x rho_fluid * V_solid * (-g)
+          //      for ALL materials & phases (Li 534, K 862, rigid & newly frozen H2O Ice 917, Na 968 float;
+          //      Ca 1550, Al 2700, Fe 7874, Au 19300, and frozen Sn 7265 in molten Sn 6990 sink cleanly)!
+          if (is_fluid_i && is_solid_j) {
+            let sph_j = sph_state[j];
+            let sub_j = sph_j.y;
+            let w_liq_j = sph_j.z;
             let q = h - dist;
-            let psi_j = mat_i.mech.y * Vj;
-            let grad_w_mag = spiky_grad_c * q * q;
-            let f_p = -mi * psi_j * (2.0 * p_i / (rho_i * rho_i)) * grad_w_mag * n;
+            let diff_p6 = h2 - dist2;
+            let w_ij = poly6_c * diff_p6 * diff_p6 * diff_p6;
+            // Equal-and-opposite Archimedes reaction pulling displaced fluid DOWN underneath buoyant solids!
+            var f_arch_react = vec3<f32>(0.0);
+            if (sub_j > 0.0 && w_liq_j > 1e-7) {
+              let share_ij = clamp((Vi * w_ij) / w_liq_j, 0.0, 1.0);
+              f_arch_react = params.gravity.xyz * (sub_j * mat_i.mech.y * Vj * share_ij);
+            }
+            let mu_sf = (mat_i.phase.y * 20.0 + 0.08) * params.box_min.w;
+            let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
             var f_rep = vec3<f32>(0.0);
-            let r_excl = r_sum * 1.06;
+            // Smooth fluid-scale volume exclusion (1.02 for rigid bodies; 0.88 with low hydrodynamic slip damping for free frozen/shattered grains
+            // so BOTH small-Δρ/ρ buoyant H2O ice (-8.3%) floats cleanly to the surface AND dense frozen Sn (+3.9%) sinks cleanly through molten Sn!)
+            let is_free_sol_j = reg_j == 2u;
+            let r_excl = r_sum * select(1.02, 0.88, is_free_sol_j);
             if (dist < r_excl) {
               let ov = min(r_excl - dist, 0.65 * r_sum);
               let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
-              let k_sf = m_eff_sf * omega_n * omega_n * 0.95;
-              let c_sf = 2.0 * sqrt(max(1e-6, k_sf * m_eff_sf));
+              let k_sf = m_eff_sf * omega_n * omega_n * select(0.75, 0.18, is_free_sol_j);
+              let c_sf = select(0.95, 0.14, is_free_sol_j) * sqrt(max(1e-6, k_sf * m_eff_sf));
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
               let f_n = max(0.0, k_sf * ov - c_sf * vn);
-              let f_d = -(v_rel - vn * n) * (m_eff_sf * 4.8);
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_j));
               f_rep = f_n * n + f_d;
             }
-            f_sum = f_sum + f_p + f_rep;
+            f_sum = f_sum + f_arch_react + f_v + f_rep;
             continue;
           }
-          if (!is_fluid_i && is_fluid_j) {
-            // Solid particle i receives EXACT EQUAL-AND-OPPOSITE reaction force + Archimedes buoyancy + hydrodynamic torque!
-            let sph_j = sph_state[j];
-            let rho_j = max(100.0, select(mat_j.mech.y, sph_j.x, sph_j.x > 10.0));
-            let p_j = sph_j.y;
+          if (is_solid_i && is_fluid_j) {
+            let sub_i = sph_i.y;
+            let w_liq_i = sph_i.z;
             let q = h - dist;
-            let psi_i = mat_j.mech.y * Vi;
-            let grad_w_mag = spiky_grad_c * q * q;
-            let f_p = -mj * psi_i * (2.0 * p_j / (rho_j * rho_j)) * grad_w_mag * n;
+            let diff_p6 = h2 - dist2;
+            let w_ij = poly6_c * diff_p6 * diff_p6 * diff_p6;
+            // Exact Archimedes upward buoyancy F = -sub_i * rho_fluid * V_solid * g distributed over liquid neighbors!
+            var f_arch = vec3<f32>(0.0);
+            if (sub_i > 0.0 && w_liq_i > 1e-7) {
+              let share_ij = clamp((Vj * w_ij) / w_liq_i, 0.0, 1.0);
+              f_arch = -params.gravity.xyz * (sub_i * mat_j.mech.y * Vi * share_ij);
+            }
+            let mu_sf = (mat_j.phase.y * 20.0 + 0.08) * params.box_min.w;
+            let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
             var f_rep = vec3<f32>(0.0);
-            let r_excl = r_sum * 1.06;
+            let is_free_sol_i = reg_i == 2u;
+            let r_excl = r_sum * select(1.02, 0.88, is_free_sol_i);
             if (dist < r_excl) {
               let ov = min(r_excl - dist, 0.65 * r_sum);
               let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
-              let k_sf = m_eff_sf * omega_n * omega_n * 0.95;
-              let c_sf = 2.0 * sqrt(max(1e-6, k_sf * m_eff_sf));
+              let k_sf = m_eff_sf * omega_n * omega_n * select(0.75, 0.18, is_free_sol_i);
+              let c_sf = select(0.95, 0.14, is_free_sol_i) * sqrt(max(1e-6, k_sf * m_eff_sf));
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
               let f_n = max(0.0, k_sf * ov - c_sf * vn);
-              let f_d = -(v_rel - vn * n) * (m_eff_sf * 4.8);
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_i));
               f_rep = f_n * n + f_d;
             }
-            let f_fluid = f_p + f_rep;
+            let f_fluid = f_arch + f_v + f_rep;
             f_sum = f_sum + f_fluid;
             if (is_rigid_i) {
               t_sum = t_sum + cross(lever_i - ri * n, f_fluid);
@@ -1570,6 +1614,13 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   T = clamp(T, 20.0, 5500.0);
+  // Physical undercooling recalescence: any supercooled liquid (T < Tm, melt > 0) converts sensible
+  // undercooling into latent fusion crystallization so liquid cannot stay spuriously unfrozen below T_m!
+  if (melt > 0.0 && melt <= 1.0 && T < Tm - 0.5) {
+    let dm_rec = min(melt, (Tm - T) / dT_latent);
+    melt = melt - dm_rec;
+    T = T + dm_rec * dT_latent;
+  }
 
   // 2. Pugh-Ratio Brittle Impact Fracture Accumulation (strictly from material fracture_stress_norm!)
   let stress = pw.torque_str.w;
@@ -1578,6 +1629,7 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 3. Regime State Transitions (ZERO material-name checks!)
+  let reg_prev = reg;
   if (reacted) {
     wp.vel_b.w = -1.0;
     if (T >= Tb || melt >= 1.92) {
@@ -1607,6 +1659,20 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else if (reg == 0u && dmg >= 1.0) {
     reg = 2u; // Brittle shattered solid fragment!
     wp.vel_b.w = -1.0;
+  }
+
+  // Exact Mass-Conserving Phase-Change Volume Expansion / Contraction (general for ALL Gate 1-2 materials!):
+  //   V_phase = mass / rho_phase -> e.g. H2O expands +9.05% upon freezing (1000 -> 917 kg/m^3 -> floats!),
+  //   while metals like Sn contract -3.8% upon freezing (6990 -> 7265 kg/m^3 -> sinks!)
+  if (reg != reg_prev || reacted) {
+    let rho_phase = select(mat.mech.x, mat.mech.y, reg == 1u || reg == 3u);
+    let r_init = max(0.03, lp.lpos_r.w);
+    let V_ref = (2.0 * r_init) * (2.0 * r_init) * (2.0 * r_init) * 0.96;
+    let V_new = clamp(lp.pmeta.y / max(50.0, rho_phase), V_ref * 0.45, V_ref * 1.65);
+    lp.pmeta.w = V_new;
+    local_parts[i] = lp;
+    let r_new = clamp(r_init * pow(V_new / max(1e-6, V_ref), 0.3333333), 0.03, r_init * 1.15);
+    wp.pos_r.w = r_new;
   }
 
   // 4. Advect Free Particles (Localized SPH Liquid, Fractured Debris, or Vapor!)
@@ -1674,8 +1740,19 @@ fn integrate_rigid_bodies(@builtin(global_invocation_id) gid: vec3<u32>) {
       let idx = p_off + k;
       var wp = world_parts[idx];
       if (u32(round(wp.thermo.w)) == 0u) {
-        wp.thermo.w = select(2.0, 1.0, wp.thermo.y >= 0.45);
+        let next_reg = select(2u, 1u, wp.thermo.y >= 0.45);
+        wp.thermo.w = f32(next_reg);
         wp.vel_b.w = -1.0;
+        if (next_reg == 1u) {
+          var lp_k = local_parts[idx];
+          let mat_k = materials[min(u32(round(lp_k.pmeta.z)), params.mat_count - 1u)];
+          let r_init_k = max(0.03, lp_k.lpos_r.w);
+          let V_ref_k = (2.0 * r_init_k) * (2.0 * r_init_k) * (2.0 * r_init_k) * 0.96;
+          let V_new_k = clamp(lp_k.pmeta.y / max(50.0, mat_k.mech.y), V_ref_k * 0.45, V_ref_k * 1.65);
+          lp_k.pmeta.w = V_new_k;
+          local_parts[idx] = lp_k;
+          wp.pos_r.w = clamp(r_init_k * pow(V_new_k / max(1e-6, V_ref_k), 0.3333333), 0.03, r_init_k * 1.15);
+        }
         world_parts[idx] = wp;
       }
     }
@@ -2022,7 +2099,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const sphDensPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-sph-dens.v4',
+    cacheKey: 'ulg-hybrid-sph-dens.v12',
     label: `${label}-sph-dens`,
     code: SPH_DENSITY_WGSL,
     entryPoint: 'sph_density_pressure',
@@ -2039,7 +2116,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v6',
+    cacheKey: 'ulg-hybrid-coupled-forces.v13',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2083,14 +2160,14 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'read-only-storage')
   ];
   const updatePartsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-update-parts.v4',
+    cacheKey: 'ulg-hybrid-update-parts.v5',
     label: `${label}-update-parts`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'update_particles_and_phase',
     bindings: intBindings
   });
   const intBodiesPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-integrate-bodies.v3',
+    cacheKey: 'ulg-hybrid-integrate-bodies.v4',
     label: `${label}-integrate-bodies`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'integrate_rigid_bodies',

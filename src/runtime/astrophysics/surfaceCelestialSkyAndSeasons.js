@@ -115,7 +115,16 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
   let solarLonOffsetRad = null;
   if (Array.isArray(lightDir) && lightDir.length === 3) {
     const ld = norm3(lightDir);
-    solarLonOffsetRad = Math.atan2(n[2], n[0]) - Math.atan2(ld[2], ld[0]);
+    // Exact right-handed equatorial solar hour-angle matching buildSurfaceTangentBasis (pole = +Y, east = cross(+Y, mer)):
+    //   0 = subsolar noon, +pi/2 = 18:00 sunset (east of noon), pi = 00:00 dark-side midnight, -pi/2 = 06:00 sunrise!
+    const hLen = Math.hypot(ld[0], ld[2]);
+    const subEqX = hLen > 1e-4 ? ld[0] / hLen : 1.0;
+    const subEqZ = hLen > 1e-4 ? ld[2] / hLen : 0.0;
+    const eastX = subEqZ;
+    const eastZ = -subEqX;
+    const nSub = n[0] * subEqX + n[2] * subEqZ;
+    const nEast = n[0] * eastX + n[2] * eastZ;
+    solarLonOffsetRad = Math.atan2(nEast, nSub);
   }
 
   let isOcean = false;
@@ -539,6 +548,9 @@ export function buildLiveSurfaceCelestialSky({
   const dLonRad = posForNav[0] / (effNavRadiusM * cosLatSafe);
 
   // Physical spin phase from rotationPeriodHr + chosen orbital landing longitude + spherical flight longitude!
+  // Only planets tidally locked to their HOST STAR (parent === 0 || eyeball mode) have a fixed solar longitude;
+  // moons tidally locked to a parent planet (parent > 0: Moon, Europa, Io, Titan, Enceladus) still rotate wrt the Sun!
+  const isStarLocked = Boolean(env.isEyeball || (focusSpec.tidallyLocked && !(focusSpec.parent > 0)));
   const rotHr = Number(focusSpec.rotationPeriodHr) || 24.0;
   const omegaSpin = (2 * Math.PI) / (Math.abs(rotHr) * 3600.0) * (rotHr < 0 ? -1 : 1);
   const baseBasis0 = buildSurfaceTangentBasis({
@@ -546,16 +558,18 @@ export function buildLiveSurfaceCelestialSky({
     spinAxisLonDeg: Number(focusSpec.spinAxisLonDeg) || 90.0,
     observerLatDeg: effLatDeg,
     spinAngleRad: 0.0,
-    tidallyLocked: Boolean(focusSpec.tidallyLocked),
+    tidallyLocked: isStarLocked,
     toPrimaryStarUnit: toStar0Unit
   });
   const sEqA = dot3(toStar0Unit, baseBasis0.eqA);
   const sEqB = dot3(toStar0Unit, baseBasis0.eqB);
+  const defaultSolarOffset = isStarLocked ? 0.35 : -0.52;
   const chosenSolarOffset = Number.isFinite(Number(landingSite?.solarLonOffsetRad))
     ? Number(landingSite.solarLonOffsetRad)
-    : -0.52;
-  const baseMeridOffset = focusSpec.tidallyLocked ? 0.35 : (Math.atan2(sEqB, sEqA) + chosenSolarOffset);
-  const spinAngleRad = focusSpec.tidallyLocked
+    : defaultSolarOffset;
+  const lamSun = isStarLocked ? 0.0 : Math.atan2(sEqB, sEqA);
+  const baseMeridOffset = lamSun + chosenSolarOffset;
+  const spinAngleRad = isStarLocked
     ? (baseMeridOffset + dLonRad)
     : (baseMeridOffset + omegaSpin * surfaceSimSec + dLonRad);
 
@@ -564,7 +578,7 @@ export function buildLiveSurfaceCelestialSky({
     spinAxisLonDeg: Number(focusSpec.spinAxisLonDeg) || 90.0,
     observerLatDeg: effLatDeg,
     spinAngleRad,
-    tidallyLocked: Boolean(focusSpec.tidallyLocked),
+    tidallyLocked: isStarLocked,
     toPrimaryStarUnit: toStar0Unit
   });
 

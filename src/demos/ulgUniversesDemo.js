@@ -781,13 +781,14 @@ export async function mountUlgUniversesDemo() {
   }
   syncEmSensorUi();
 
-  const SURFACE_TIMEWARP_STEPS = [1, 1e3, 1e5, 1e6, 1e7];
+  const SURFACE_TIMEWARP_STEPS = [1, 360, 1800, 1e4, 1e5, 1e7];
   function formatSurfaceTimeWarp(w) {
     if (w >= 1e7) return '10⁷× SEASONS';
-    if (w >= 1e6) return '10⁶× SKY';
     if (w >= 1e5) return '10⁵× SKY';
-    if (w >= 1e3) return '10³× SKY';
-    return '1× SKY';
+    if (w >= 1e4) return '10⁴× SKY';
+    if (w >= 1800) return '1800× FAST';
+    if (w >= 300) return '360× DAY';
+    return '1× REAL';
   }
   surfaceTimewarpBtn?.addEventListener('click', () => {
     const cur = physics.surfaceTimeWarp || 1;
@@ -3067,10 +3068,34 @@ export async function mountUlgUniversesDemo() {
         ufoYaw: ang + Math.PI
       };
     }
-    const effectiveLandingSite = landingSite
+    let effectiveLandingSite = landingSite
       || (selectedLandingSite && !customBodySpec && (selectedLandingSite.bodyIndex === idx || selectedLandingSite.bodyId === idx)
         ? selectedLandingSite
         : null);
+    // When diving/zooming straight into a planet or clicking Land from orbit without a clicked pin,
+    // sample the exact camera-facing hemisphere (day, twilight, OR pitch-black dark side!) so you
+    // touch down on the exact side of the globe you approached!
+    if (!effectiveLandingSite && !customBodySpec && !restoreCheckpoint && lastL4GlobeMeta && lastL4CamMeta
+      && (lastL4GlobeMeta.bodyIndex === idx || lastL4GlobeMeta.spec?.id === idx)) {
+      const nCam = vec3Norm([
+        lastL4CamMeta.pos[0] - lastL4GlobeMeta.center[0],
+        lastL4CamMeta.pos[1] - lastL4GlobeMeta.center[1],
+        lastL4CamMeta.pos[2] - lastL4GlobeMeta.center[2]
+      ]);
+      const sphSnap = physics.getSphGeologySnapshot?.() || null;
+      const autoSample = sampleOrbitalBodySurfaceAtNormal(
+        nCam,
+        lastL4GlobeMeta.spec,
+        lastL4GlobeMeta.seedFloat,
+        lastL4GlobeMeta.lightDir,
+        sphSnap
+      );
+      effectiveLandingSite = Object.freeze({
+        ...autoSample,
+        bodyIndex: lastL4GlobeMeta.bodyIndex,
+        bodyId: lastL4GlobeMeta.spec?.id
+      });
+    }
     await physics.enterSurfaceView({
       bodyIndex: idx,
       customBodySpec,
@@ -6949,6 +6974,8 @@ export async function mountUlgUniversesDemo() {
           buffer: physics.tidalRocheSession.getResidentParticlesBuffer(),
           count: physics.tidalRocheSession.particleCount,
           mode: 9,
+          shardModeCode: physics.tidalRocheSession.modeCode,
+          hotLight: physics.tidalRocheSession.getHotCoreLight?.(tScale) || [0, 0, 0, 0],
           worldScale: tScale,
           pointSize: Math.max(0.045, Math.min(0.14, 0.078 * tScale)),
           alphaGain: 0.28 * wT,
@@ -7317,6 +7344,8 @@ export async function mountUlgUniversesDemo() {
               buffer: physics.cryoPlumeSession.getResidentParticlesBuffer(),
               count: physics.cryoPlumeSession.particleCount,
               mode: 9,
+              shardModeCode: 2,
+              enableShards: false,
               worldScale: pScale,
               pointSize: Math.max(0.05, 0.085 * pScale),
               alphaGain: 0.34 * wSolar,
@@ -7965,14 +7994,23 @@ export async function mountUlgUniversesDemo() {
           extra1: [starGalPos[0], starGalPos[1], starGalPos[2], 0]
         });
       }
+      const surfHotLight = s.getActiveHotLight?.() || [0, 0, 0, 0];
+      const surfCloudLightMeta = [
+        surfLightDir[1],
+        skyData.climate.eclipseFactor ?? 1.0,
+        skyEnv.skyOpticalDepth ?? 0.0,
+        1.0
+      ];
       surfaceClouds.push({
         buffer: s.getResidentPlumesBuffer(),
         count: s.particleCount,
         mode: 11,
+        hotLight: surfHotLight,
         worldScale: 1.0,
         pointSize: 0.85,
         alphaGain: 0.92,
-        extra1: [pose.focusPos[0], 0, pose.focusPos[2], s.env.hasSolidCrust ? (1.0 / (2.0 * s.env.tinyPlanetCurvatureRadiusM)) : 0.0]
+        extra1: [pose.focusPos[0], 0, pose.focusPos[2], s.env.hasSolidCrust ? (1.0 / (2.0 * s.env.tinyPlanetCurvatureRadiusM)) : 0.0],
+        extra2: surfCloudLightMeta
       });
       // Active-Zone Dormant-Zero GPU MLS-MPM Blast / Crater-Slump / Molten Ejecta Cloud (0 overhead when idle!)
       const mpmBuf = s.getResidentMpmPointsBuffer?.();
@@ -7981,10 +8019,12 @@ export async function mountUlgUniversesDemo() {
           buffer: mpmBuf,
           count: s.mpmPointCount,
           mode: 11,
+          hotLight: surfHotLight,
           worldScale: 1.0,
           pointSize: 1.45,
           alphaGain: 1.0,
-          extra1: [pose.focusPos[0], 0, pose.focusPos[2], s.env.hasSolidCrust ? (1.0 / (2.0 * s.env.tinyPlanetCurvatureRadiusM)) : 0.0]
+          extra1: [pose.focusPos[0], 0, pose.focusPos[2], s.env.hasSolidCrust ? (1.0 / (2.0 * s.env.tinyPlanetCurvatureRadiusM)) : 0.0],
+          extra2: surfCloudLightMeta
         });
       }
       const cfdMotesBuf = s.getResidentCfdMotesBuffer?.();
@@ -7993,10 +8033,12 @@ export async function mountUlgUniversesDemo() {
           buffer: cfdMotesBuf,
           count: s.cfdMoteCount,
           mode: 11,
+          hotLight: surfHotLight,
           worldScale: 1.0,
           pointSize: s.env.hasSolidCrust ? 0.95 : 1.05,
           alphaGain: 1.0,
-          extra1: [pose.focusPos[0], 0, pose.focusPos[2], 0.0]
+          extra1: [pose.focusPos[0], 0, pose.focusPos[2], 0.0],
+          extra2: surfCloudLightMeta
         });
       }
 
@@ -8072,7 +8114,8 @@ export async function mountUlgUniversesDemo() {
           eclipseFactor: skyData.climate.eclipseFactor,
           auroraStrength: surfaceAuroraStrength,
           observerLatRad: (surfLatDeg * Math.PI) / 180.0,
-          dynamoMicroT: liveDipoleUt
+          dynamoMicroT: liveDipoleUt,
+          hotLight: surfHotLight
         },
         particleClouds: surfaceClouds,
         stereoSbs: !xrEyeView && xrBridge.isStereoPreview,

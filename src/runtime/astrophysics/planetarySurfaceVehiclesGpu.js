@@ -31,6 +31,7 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
 import { deriveFluidElectrodynamicsState } from './planetaryAtmosphereElectricGpu.js';
 import {
   resolvePlanetarySurfacePbrOptics,
@@ -1018,6 +1019,8 @@ export function sampleLocalPlanetaryMaterial(env, vehiclePos = [0, 0, 0], {
 // WebGPU Compute Kernels: 129x129 Dynamic Terrain Mesh + 2,048 Plume Particles
 // =========================================================================
 export const planetarySurfaceWgsl = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+
 struct SurfaceParams {
   grid_n: u32,           // 129
   particle_count: u32,   // 2048
@@ -1390,21 +1393,26 @@ fn generate_surface_terrain_mesh(@builtin(global_invocation_id) gid: vec3<u32>) 
     tag = select(select(0.0, 2.0, river > 0.72 && ice_cover < 0.72), 1.0, snow > 0.42);
   }
 
-  // Persistent GPU Laser/Missile/Antimatter Thermal Glow, Vitrified Melt & Scorched Crater Rim!
+  // Persistent GPU Laser/Missile/Antimatter Thermal Glow, Vitrified Melt, Sea-Ice Polynya Thaw/Refreeze & Scorched Crater Rim!
   if (is_solid && !is_outer) {
     let def_v = sample_deform_field(wx, wz);
     let char_f = clamp(def_v.w, 0.0, 1.0);
     let melt_f = clamp(def_v.z, 0.0, 1.0);
     let glow_f = clamp((def_v.y - 820.0) / 1800.0, 0.0, 1.0);
-    col = mix(col, vec3<f32>(0.11, 0.10, 0.12), char_f * 0.72);
-    if (is_cryo && melt_f > 0.08) {
-      // Melted ice turns into shimmering liquid water pool!
-      col = mix(col, vec3<f32>(0.08, 0.36, 0.66), melt_f * 0.85);
-      tag = select(tag, 2.0, melt_f > 0.32);
+    let is_frozen_surface = is_cryo || (is_ocean && ice_cover >= 0.72) || (tag > 0.5 && tag < 1.5);
+    col = mix(col, vec3<f32>(0.11, 0.10, 0.12), char_f * select(0.72, 0.28, is_frozen_surface));
+    if (is_frozen_surface && melt_f > 0.08) {
+      // Melted cryo crust, winter sea ice, or snowpack turns into a shimmering open-water polynya
+      // and re-freezes back to solid ice automatically as deform_field cools below 273.15 K!
+      let polynya_col = select(vec3<f32>(0.08, 0.36, 0.66), params.ocean_rgb_ice.rgb * 1.35 + vec3<f32>(0.02, 0.10, 0.14), is_ocean);
+      col = mix(col, polynya_col, clamp(melt_f * 0.90, 0.0, 1.0));
+      tag = select(tag, 2.0, melt_f > 0.28);
     } else if (glow_f > 0.02) {
-      let lava_col = mix(vec3<f32>(1.0, 0.28, 0.04), vec3<f32>(1.0, 0.92, 0.56), glow_f);
-      col = mix(col, lava_col, clamp(glow_f * 0.92 + melt_f * 0.25, 0.0, 1.0));
-      emiss = max(emiss, glow_f * 2.25);
+      let planck_lin = ulg_planck_emission_lin(def_v.y);
+      let p_peak = max(0.001, max(planck_lin.r, max(planck_lin.g, planck_lin.b)));
+      let planck_srgb = pow(clamp(planck_lin / p_peak, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+      col = mix(col, planck_srgb, clamp(glow_f * 0.92 + melt_f * 0.25, 0.0, 1.0));
+      emiss = max(emiss, clamp(length(planck_lin) * 0.45 + glow_f * 1.45, 0.0, 2.8));
       tag = select(tag, 3.0, glow_f > 0.28);
     }
   }
@@ -2017,7 +2025,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     computeBufferBinding(6, 'read-only-storage')
   ];
   const mkPipe = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-planetary-surface-${entryPoint}.v6-sph-geology`,
+    cacheKey: `ulg-planetary-surface-${entryPoint}.v7-planck-polynya`,
     label: `${label}-${entryPoint}`,
     code: planetarySurfaceWgsl,
     entryPoint,
@@ -2168,6 +2176,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   let weaponFiring = false;
   let weaponAimWorldPos = null;
   let laserSpotTempK = env.tempK;
+  let lastActiveHotLight = [0, 0, 0, 0];
   let lastWeaponReaction = null;
   let antimatterFlash = 0;
   const bodyBindingEnergyJ = computeBodyBindingEnergyJ(bodySpec);
@@ -3313,6 +3322,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         if (deliveredWeaponEnergyJ >= 0.85 * bodyBindingEnergyJ) {
           shatterTriggered = true;
         }
+        const hitWaterOrIce = (env.hasLiquidOcean && evaluatePlanetaryCrustElevation(hitPos[0], hitPos[2], env) <= env.seaLevelM + 1.0)
+          || env.isCryoMoon
+          || (liveSeaIceFrac >= 0.72 && env.hasLiquidOcean);
         if (env.hasLiquidOcean && evaluatePlanetaryCrustElevation(hitPos[0], hitPos[2], env) <= env.seaLevelM + 1.0) {
           oceanWaveGpu.queueSplashImpulse(hitPos[0], hitPos[2], -1.8, 22.0);
         }
@@ -3322,13 +3334,35 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
           radiusM: 14.5,
           depthM: 5.2,
           tempK: 2850,
-          melt: 0.78,
+          melt: hitWaterOrIce ? 0.98 : 0.78,
           char: 0.92,
           blastImpulse: 185000,
           ejectaCount: 220,
           ejectaRgb: [1.0, 0.56, 0.16],
           ejectaRole: 0.0
         });
+        if (hitWaterOrIce) {
+          // Flash-boiling volumetric steam plume over ocean / thawed sea-ice polynya!
+          deformMpm.injectMpmBurst({
+            center: [hitPos[0], hitPos[1] + 1.2, hitPos[2]],
+            radiusM: 11.5,
+            speedMS: 18.0,
+            tempK: 480,
+            rgb: [0.84, 0.94, 1.0],
+            role: 2.0,
+            count: 96,
+            lifeS: 5.8
+          });
+          if ((climate?.surfaceTempK ?? env.tempK) < 273.15) {
+            // Splashed water freezes into flying faceted 3D ice shards on freezing/winter worlds!
+            deformMpm.spawnFrozenSplashShards({
+              center: [hitPos[0], hitPos[1] + 1.0, hitPos[2]],
+              radiusM: 10.0,
+              speedMS: 16.0,
+              count: 10
+            });
+          }
+        }
         const oreMul = env.isMetallicAsteroid ? 4.0 : (env.isComet ? 2.5 : 1.0);
         pendingHarvest.silicates += (harv.silicates + 10) * oreMul;
         pendingHarvest.metals += (harv.metals + 6) * oreMul;
@@ -3432,18 +3466,21 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
           pendingPeerHits.push({ targetPeerId: hitRemote.peerId, weapon: 'laser', damage: 14 * dtSafe * 6, wavelengthNm: res.em.wavelengthNm });
         }
         const isVaporOrPlasma = res.phaseState === 'Vaporizing' || res.phaseState === 'Ionized Plasma' || res.phaseState === 'Coulomb Plasma';
+        const laserHitWaterOrIce = res.materialFormula === 'H₂O'
+          || env.isCryoMoon
+          || (env.hasLiquidOcean && evaluatePlanetaryCrustElevation(targetPos[0], targetPos[2], env) <= env.seaLevelM + 1.0);
         const harv = deformMpm.applyBlastOrHeatStamp({
           kind: 2,
           pos: targetPos,
           radiusM: 6.8,
           depthM: res.ablationRateMPerS * dtSafe * 2.2,
           tempK: res.nextTempK,
-          melt: res.meltDelta,
+          melt: laserHitWaterOrIce ? Math.max(res.meltDelta, 0.24) : res.meltDelta,
           char: res.nextTempK > 700 ? 0.22 : 0.02,
           blastImpulse: isVaporOrPlasma ? 16000 : 0,
-          ejectaCount: isVaporOrPlasma && (stepIndex % 2 === 0) ? 48 : 0,
-          ejectaRgb: res.materialFormula === 'H₂O' ? [0.82, 0.94, 1.0] : res.em.rgb,
-          ejectaRole: res.materialFormula === 'H₂O' ? 2.0 : 0.0
+          ejectaCount: (isVaporOrPlasma || (laserHitWaterOrIce && res.nextTempK > 373)) && (stepIndex % 2 === 0) ? 48 : 0,
+          ejectaRgb: laserHitWaterOrIce ? [0.84, 0.94, 1.0] : res.em.rgb,
+          ejectaRole: laserHitWaterOrIce ? 2.0 : 0.0
         });
         pendingHarvest.silicates += harv.silicates + (isVaporOrPlasma ? 0.6 : 0);
         pendingHarvest.volatiles += harv.volatiles + (res.materialFormula === 'H₂O' ? 1.2 : 0);
@@ -3452,6 +3489,38 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       }
     } else {
       laserSpotTempK = Math.max(env.tempK, laserSpotTempK - (laserSpotTempK - env.tempK) * dtSafe * 1.4);
+    }
+
+    // Compute live hottest Planck blackbody point-light emitter on the planetary surface
+    // (active laser/antimatter spot, decaying glowing crater/molten boulder, rover rocket exhaust, or magma fissure!)
+    {
+      let hlPos = null;
+      let hlTemp = 0;
+      const defHot = deformMpm.getHotSpotLight?.();
+      if (defHot && defHot.tempK > 760) {
+        hlPos = defHot.pos;
+        hlTemp = defHot.tempK;
+      }
+      if (activeBeam && activeBeam.targetPos && (activeBeam.isAntimatter || laserSpotTempK > hlTemp)) {
+        hlPos = [activeBeam.targetPos[0], activeBeam.targetPos[1] + 1.4, activeBeam.targetPos[2]];
+        hlTemp = activeBeam.isAntimatter ? 4800.0 : Math.max(laserSpotTempK, hlTemp);
+      }
+      if (rover.rocketThrottle > 0.05 && 2350.0 > hlTemp) {
+        hlPos = [rover.pos[0], rover.pos[1] + 0.6, rover.pos[2]];
+        hlTemp = 2350.0;
+      }
+      if (!hlPos && env.isMagmaOcean) {
+        hlPos = [focus[0], Math.max(env.seaLevelM + 1.5, focus[1] - 5.0), focus[2]];
+        hlTemp = 1520.0;
+      }
+      if (hlPos && hlTemp > 760) {
+        const dxH = hlPos[0] - focus[0];
+        const dzH = hlPos[2] - focus[2];
+        const yCurvH = hlPos[1] - (dxH * dxH + dzH * dzH) * curvInv2R;
+        lastActiveHotLight = [hlPos[0], yCurvH, hlPos[2], hlTemp];
+      } else {
+        lastActiveHotLight = [0, 0, 0, 0];
+      }
     }
 
     // Upload articulated Rover + Drone + Iconic 60-ft Emerald-Dome UFO + Yellow Tractor Beam + 360° Rim Weapons!
@@ -3737,6 +3806,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     get vehicleVertCount() { return vehicleVertCount; },
     get fxVertCount() { return fxVertCount; },
     get boulderVertCount() { return deformMpm.boulderVertCount; },
+    get activeShardCount() { return deformMpm.activeShardCount; },
+    get totalShardsSpawned() { return deformMpm.totalShardsSpawned; },
+    getActiveHotLight: () => lastActiveHotLight,
     get mpmPointCount() { return deformMpm.mpmActive ? deformMpm.mpmPointCount : 0; },
     get floraInstanceCount() { return floraGpu.activeInstanceCount; },
     get floraTemplateVertCount() { return floraGpu.templateVertCount; },

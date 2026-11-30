@@ -24,6 +24,10 @@ import {
 import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
 import { ClosureRegistry } from '../src/runtime/ClosureRegistry.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../src/visualization/ulgMaterialPbrWgsl.js';
+import {
+  ULG_FACETED_SHARD_SCHEMA,
+  createFacetedShardGeometry
+} from '../src/visualization/ulgFacetedShardGeometry.js';
 
 test('Material Dynamics Bank dogfoods Gate 1-2 densities, melting ladder, Pugh ductility & complex PBR optics across all 118 elements', () => {
   const h2o = resolveDynamicsMaterial('H2O');
@@ -327,4 +331,69 @@ test('Strict ULG Dogfooding & Backfeed Audit: shared PBR thermal/point-light WGS
   // Idempotent re-registration must NOT bloat the registry
   await registerHybridDynamicsClosures(registry, { materialTable, reactionTable });
   assert.equal(registry.list().length, 3);
+});
+
+test('Astrophysics Material Dynamics Backfeed & Shared Faceted Shard Geometry Dogfooding Audit', () => {
+  // 1. Canonical shared 20-triangle angular cleavage shard geometry has exact outward CCW unit normals
+  assert.equal(ULG_FACETED_SHARD_SCHEMA, 'peercompute.ulg.faceted-shard-geometry.v1');
+  const shard = createFacetedShardGeometry();
+  assert.equal(shard.triangleCount, 20);
+  assert.equal(shard.vertexCount, 60);
+  assert.equal(shard.vertices.length, 60 * 6);
+  assert.equal(shard.indices.length, 60);
+  for (let f = 0; f < 20; f += 1) {
+    const o = f * 3 * 6;
+    const cx = (shard.vertices[o + 0] + shard.vertices[o + 6] + shard.vertices[o + 12]) / 3;
+    const cy = (shard.vertices[o + 1] + shard.vertices[o + 7] + shard.vertices[o + 13]) / 3;
+    const cz = (shard.vertices[o + 2] + shard.vertices[o + 8] + shard.vertices[o + 14]) / 3;
+    const nx = shard.vertices[o + 3];
+    const ny = shard.vertices[o + 4];
+    const nz = shard.vertices[o + 5];
+    const nLen = Math.hypot(nx, ny, nz);
+    assert.ok(Math.abs(nLen - 1.0) < 1e-4, `Facet ${f} normal must be unit length, got ${nLen}`);
+    assert.ok(cx * nx + cy * ny + cz * nz > 0, `Facet ${f} normal must face strictly outward`);
+  }
+
+  // 2. Both ulgDynamicsRenderer.js and ulgUniversesRenderer.js import canonical createFacetedShardGeometry (zero local duplicate!)
+  const dynRendererSrc = fs.readFileSync(new URL('../src/demos/ulgDynamicsRenderer.js', import.meta.url), 'utf8');
+  const uniRendererSrc = fs.readFileSync(new URL('../src/demos/ulgUniversesRenderer.js', import.meta.url), 'utf8');
+  assert.ok(dynRendererSrc.includes("from '../visualization/ulgFacetedShardGeometry.js'"));
+  assert.equal(/function\s+createFacetedShardGeometry\b/.test(dynRendererSrc), false, 'ulgDynamicsRenderer must not duplicate createFacetedShardGeometry');
+  assert.ok(uniRendererSrc.includes("from '../visualization/ulgFacetedShardGeometry.js'"));
+
+  // 3. L4 Landed Surface MPM + Vehicles & L2 Tidal Roche consume canonical Gate 1-2 resolveDynamicsMaterial + Planck optics + sea-ice polynyas
+  const deformSrc = fs.readFileSync(new URL('../src/runtime/astrophysics/surfaceDeformationMpmGpu.js', import.meta.url), 'utf8');
+  const vehiclesSrc = fs.readFileSync(new URL('../src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js', import.meta.url), 'utf8');
+  const rocheSrc = fs.readFileSync(new URL('../src/runtime/astrophysics/tidalRocheDisruptionGpu.js', import.meta.url), 'utf8');
+  const physSrc = fs.readFileSync(new URL('../src/demos/ulgUniversesPhysics.js', import.meta.url), 'utf8');
+  const demoSrc = fs.readFileSync(new URL('../src/demos/ulgUniversesDemo.js', import.meta.url), 'utf8');
+
+  assert.ok(deformSrc.includes("from '../sph/materialDynamicsBank.js'"), 'surfaceDeformationMpmGpu must consume materialDynamicsBank');
+  assert.ok(deformSrc.includes('ulg_planck_emission_lin('), 'surfaceDeformationMpmGpu must use shared Planck emission');
+  assert.ok(deformSrc.includes('spawnFrozenSplashShards'), 'surfaceDeformationMpmGpu must expose frozen splash shards');
+  assert.ok(vehiclesSrc.includes('ULG_MATERIAL_PBR_WGSL'), 'planetarySurfaceVehiclesGpu must inject ULG_MATERIAL_PBR_WGSL');
+  assert.ok(vehiclesSrc.includes('is_frozen_surface'), 'planetarySurfaceVehiclesGpu must thaw & refreeze winter sea-ice polynyas');
+  assert.ok(vehiclesSrc.includes('getActiveHotLight'), 'planetarySurfaceVehiclesGpu must export live Planck hot light');
+  assert.ok(rocheSrc.includes("from '../sph/materialDynamicsBank.js'"), 'tidalRocheDisruptionGpu must anchor cohesion to materialDynamicsBank');
+  assert.ok(rocheSrc.includes('getHotCoreLight'), 'tidalRocheDisruptionGpu must export live glowing core light');
+  assert.ok(physSrc.includes('bodyMaterialKey'), 'ulgUniversesPhysics must pass bodyMaterialKey into Roche / Shatter sessions');
+  assert.ok(demoSrc.includes('getActiveHotLight') && demoSrc.includes('getHotCoreLight'), 'ulgUniversesDemo must wire live surface & orbital Planck hot lights');
+
+  // 4. ulgUniversesRenderer.js ships ORBITAL_SHARD_PBR_WGSL, Planck hot_light, Ideal-Gas curl volumetric wisps & live per-atom MD Planck glow
+  assert.ok(uniRendererSrc.includes('const ORBITAL_SHARD_PBR_WGSL'), 'ulgUniversesRenderer must define ORBITAL_SHARD_PBR_WGSL');
+  assert.ok(uniRendererSrc.includes('orbitalShardPipe'), 'ulgUniversesRenderer must create orbitalShardPipe');
+  assert.ok(uniRendererSrc.includes('hot_light: vec4<f32>'), 'CameraUniforms must include hot_light');
+  assert.ok(uniRendererSrc.includes('ulg_pbr_blackbody_point_light('), 'ulgUniversesRenderer must evaluate dynamic Planck point lights');
+  assert.ok(uniRendererSrc.includes('ulg_volumetric_blackbody_scatter('), 'PARTICLE_CLOUD_WGSL must scatter Planck light in volumetric wisps');
+  const mdIdx = uniRendererSrc.indexOf('const MD_SPHERE_WGSL');
+  const diskIdx = uniRendererSrc.indexOf('const DISK_WGSL');
+  assert.ok(mdIdx > 0 && diskIdx > mdIdx);
+  const mdSlice = uniRendererSrc.slice(mdIdx, diskIdx);
+  assert.ok(mdSlice.includes('ulg_thermal_emission_lin('), 'MD_SPHERE_WGSL must compute Kirchhoff-weighted Planck glow');
+  assert.equal(mdSlice.includes('vec3<f32>(1.0, 0.56, 0.20)'), false, 'MD_SPHERE_WGSL must not hardcode amber melted-atom tint');
+
+  // 5. Dynamics hybridRigidSphDynamicsGpu.js preserves mass-conserving freeze expansion & calm WCSPH (no acoustic wall bounce)
+  const hybridSrc = fs.readFileSync(new URL('../src/runtime/sph/hybridRigidSphDynamicsGpu.js', import.meta.url), 'utf8');
+  assert.equal(hybridSrc.includes('poly6_halfspace_sigma'), false, 'hybridRigidSphDynamicsGpu must not re-introduce CFL-unstable wall bounce');
+  assert.ok(hybridSrc.includes('sub_frac'), 'hybridRigidSphDynamicsGpu must compute calibrated solid submersion fraction');
 });

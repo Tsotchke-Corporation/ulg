@@ -458,6 +458,163 @@ export const sphThermalStepWgsl = createCanonicalThermalProposalApplyWgsl(
   sphThermalStepLegacyWgsl
 );
 
+function rewriteWgslArrayReads(source, arrayName, helperName) {
+  const token = `${arrayName}[`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < source.length) {
+    const idx = source.indexOf(token, cursor);
+    if (idx < 0) {
+      out += source.slice(cursor);
+      break;
+    }
+    const prev = idx > 0 ? source[idx - 1] : '';
+    if (/[A-Za-z0-9_]/.test(prev)) {
+      out += source.slice(cursor, idx + token.length);
+      cursor = idx + token.length;
+      continue;
+    }
+    let depth = 1;
+    let scan = idx + token.length;
+    while (scan < source.length && depth > 0) {
+      const ch = source[scan];
+      if (ch === '[') depth += 1;
+      else if (ch === ']') depth -= 1;
+      scan += 1;
+    }
+    if (depth !== 0) {
+      throw new Error(`Unbalanced bracket while packing ${arrayName} in compact thermal WGSL`);
+    }
+    const innerExpr = source.slice(idx + token.length, scan - 1);
+    out += source.slice(cursor, idx);
+    out += `${helperName}(${innerExpr})`;
+    cursor = scan;
+  }
+  return out;
+}
+
+const compactThermalWgslCache = new Map();
+function createCompactThermalStepWgsl(baseWgsl) {
+  let cached = compactThermalWgslCache.get(baseWgsl);
+  if (cached) return cached;
+  let code = baseWgsl;
+  const compactHeader = `struct CompactThermalTables {
+  rec_off: u32,
+  rec_len: u32,
+  resp_off: u32,
+  resp_len: u32,
+  node_off: u32,
+  node_len: u32,
+  samp_off: u32,
+  samp_len: u32,
+  warm_off: u32,
+  warm_len: u32,
+  cond_off: u32,
+  cond_len: u32,
+};
+@group(0) @binding(2) var<storage, read> packed_thermal_tables: array<vec4<f32>>;
+@group(0) @binding(9) var<uniform> compact_tables: CompactThermalTables;
+fn ct_rec(idx: u32) -> vec4<f32> { return packed_thermal_tables[compact_tables.rec_off + idx]; }
+fn ct_resp(idx: u32) -> vec4<f32> { return packed_thermal_tables[compact_tables.resp_off + idx]; }
+fn ct_node(idx: u32) -> vec4<f32> { return packed_thermal_tables[compact_tables.node_off + idx]; }
+fn ct_samp(idx: u32) -> vec4<f32> { return packed_thermal_tables[compact_tables.samp_off + idx]; }
+fn ct_warm(idx: u32) -> vec4<f32> { return packed_thermal_tables[compact_tables.warm_off + idx]; }
+fn ct_cond(idx: u32) -> f32 {
+  let v = packed_thermal_tables[compact_tables.cond_off + (idx >> 2u)];
+  let lane = idx & 3u;
+  if (lane == 0u) { return v.x; }
+  if (lane == 1u) { return v.y; }
+  if (lane == 2u) { return v.z; }
+  return v.w;
+}`;
+  code = replaceThermalWgslSection(
+    code,
+    '@group(0) @binding(2) var<storage, read> phase_response_records: array<vec4<f32>>;',
+    compactHeader,
+    'compact8 thermal tables header'
+  );
+  for (const decl of [
+    '@group(0) @binding(3) var<storage, read> phase_responses: array<vec4<f32>>;\n',
+    '@group(0) @binding(4) var<storage, read> thermal_graph_nodes: array<vec4<f32>>;\n',
+    '@group(0) @binding(5) var<storage, read> thermal_graph_samples: array<vec4<f32>>;\n',
+    '@group(0) @binding(9) var<storage, read> material_bank_warm_input_rows: array<vec4<f32>>;\n',
+    '@group(0) @binding(13) var<storage, read> response_thermal_conductivities: array<f32>;\n'
+  ]) {
+    code = replaceThermalWgslSection(code, decl, '', `compact8 remove ${decl.slice(0, 32)}`);
+  }
+  const tableSpecs = [
+    ['phase_response_records', 'ct_rec', 'rec_len'],
+    ['phase_responses', 'ct_resp', 'resp_len'],
+    ['thermal_graph_nodes', 'ct_node', 'node_len'],
+    ['thermal_graph_samples', 'ct_samp', 'samp_len'],
+    ['material_bank_warm_input_rows', 'ct_warm', 'warm_len'],
+    ['response_thermal_conductivities', 'ct_cond', 'cond_len']
+  ];
+  for (const [name, helper, lenField] of tableSpecs) {
+    code = code.replaceAll(`arrayLength(&${name})`, `compact_tables.${lenField}`);
+    code = rewriteWgslArrayReads(code, name, helper);
+  }
+  compactThermalWgslCache.set(baseWgsl, code);
+  return code;
+}
+
+function ensureCompactThermalTablesUpload(device, responseGraphUpload) {
+  if (
+    responseGraphUpload?.compactPackedTablesBuffer
+    && responseGraphUpload?.compactTablesUniformBuffer
+    && responseGraphUpload.compactPackedTablesDevice === device
+  ) {
+    return {
+      packedBuffer: responseGraphUpload.compactPackedTablesBuffer,
+      uniformBuffer: responseGraphUpload.compactTablesUniformBuffer
+    };
+  }
+  const records = responseGraphUpload?.thermalPhaseResponseTable?.records ?? new Float32Array(4);
+  const responses = responseGraphUpload?.thermalPhaseResponseTable?.responses ?? new Float32Array(4);
+  const nodes = responseGraphUpload?.thermalClosureGraphBank?.nodeRows ?? new Float32Array(4);
+  const samples = responseGraphUpload?.thermalClosureGraphBank?.sampleRows ?? new Float32Array(4);
+  const conductivities = responseGraphUpload?.thermalPhaseResponseTable?.responseThermalConductivities ?? new Float32Array(1);
+  const toVec4Count = (arr) => Math.max(1, Math.ceil((arr?.length || 0) / 4));
+  const recLen = toVec4Count(records);
+  const respLen = toVec4Count(responses);
+  const nodeLen = toVec4Count(nodes);
+  const sampLen = toVec4Count(samples);
+  const warmLen = 1;
+  const condVec4Count = toVec4Count(conductivities);
+  const condLen = Math.max(1, conductivities?.length || 0);
+  const recOff = 0;
+  const respOff = recOff + recLen;
+  const nodeOff = respOff + respLen;
+  const sampOff = nodeOff + nodeLen;
+  const warmOff = sampOff + sampLen;
+  const condOff = warmOff + warmLen;
+  const totalVec4 = condOff + condVec4Count;
+  const packed = new Float32Array(totalVec4 * 4);
+  packed.set(records, recOff * 4);
+  packed.set(responses, respOff * 4);
+  packed.set(nodes, nodeOff * 4);
+  packed.set(samples, sampOff * 4);
+  packed.set(conductivities, condOff * 4);
+  const packedBuffer = writeStorageBuffer(device, 'ulg-sph-thermal-compact-packed-tables', packed);
+  const offsets = new Uint32Array([
+    recOff, recLen, respOff, respLen,
+    nodeOff, nodeLen, sampOff, sampLen,
+    warmOff, warmLen, condOff, condLen
+  ]);
+  const uniformBuffer = tagWebGpuBufferDevice(device.createBuffer({
+    label: 'ulg-sph-thermal-compact-tables-uniform',
+    size: offsets.byteLength,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  }), device);
+  device.queue.writeBuffer(uniformBuffer, 0, offsets);
+  if (responseGraphUpload && typeof responseGraphUpload === 'object') {
+    responseGraphUpload.compactPackedTablesBuffer = packedBuffer;
+    responseGraphUpload.compactTablesUniformBuffer = uniformBuffer;
+    responseGraphUpload.compactPackedTablesDevice = device;
+  }
+  return { packedBuffer, uniformBuffer };
+}
+
 function appendSphA3ThermalRadiationWgsl(baseWgsl) {
   let code = replaceThermalWgslSection(
     baseWgsl,
@@ -3455,6 +3612,8 @@ export function destroySphThermalResponseGraphBuffers(buffers) {
   }
   if (buffers.ownsGraphNodeBuffer !== false) buffers.graphNodeBuffer?.destroy?.();
   if (buffers.ownsGraphSampleBuffer !== false) buffers.graphSampleBuffer?.destroy?.();
+  buffers.compactPackedTablesBuffer?.destroy?.();
+  buffers.compactTablesUniformBuffer?.destroy?.();
   buffers.destroyed = true;
 }
 
@@ -4055,7 +4214,15 @@ function createSphThermalStepWebGpuEncoderStageImpl({
   const responseBuffer = responseGraphUpload.responseBuffer;
   const graphNodeBuffer = responseGraphUpload.graphNodeBuffer;
   const graphSampleBuffer = responseGraphUpload.graphSampleBuffer;
-  const classicThermalProposalStage = spatialCanonicalThermalProposal
+  const proposalLedgerWordsEarly = Number(schroederSpatialThermalProposal?.exactEnergyLedgerWords ?? 0);
+  const maxThermalStorageSlotsEarly = Number(device?.limits?.maxStorageBuffersPerShaderStage ?? 0);
+  const compactThermalModeEarly = Boolean(
+    maxThermalStorageSlotsEarly > 0
+    && maxThermalStorageSlotsEarly < 12
+    && !exactQuantities
+    && proposalLedgerWordsEarly === 0
+  );
+  const classicThermalProposalStage = (spatialCanonicalThermalProposal || compactThermalModeEarly)
     ? null
     : createClassicThermalProposalWebGpuEncoderStage({
       device,
@@ -4102,17 +4269,19 @@ function createSphThermalStepWebGpuEncoderStageImpl({
         matchedTimeStateBuffer: thermalProposalStateBuffer,
         matchedTimeThermoBuffer: thermalProposalThermoBuffer
       })
-    : Object.freeze({
-      proposalMode: 'classic-lookup-neutral-v2',
-      proposal: classicThermalProposalStage,
-      proposalBuffer: classicThermalProposalStage.proposalBuffer,
-      execution: classicThermalProposalStage.execution,
-      particleCount: sphParticleState.particleCount,
-      activeProposalByteLength:
-        classicThermalProposalStage.activeProposalByteLength,
-      consumerReceipts: null,
-      consumerAuthentications: null
-    });
+    : (classicThermalProposalStage
+      ? Object.freeze({
+          proposalMode: 'classic-lookup-neutral-v2',
+          proposal: classicThermalProposalStage,
+          proposalBuffer: classicThermalProposalStage.proposalBuffer,
+          execution: classicThermalProposalStage.execution,
+          particleCount: sphParticleState.particleCount,
+          activeProposalByteLength:
+            classicThermalProposalStage.activeProposalByteLength,
+          consumerReceipts: null,
+          consumerAuthentications: null
+        })
+      : null);
   const materialBankWarmInputBinding = resolveMaterialBankWarmInputShaderBinding(device, {
     sphParticleState,
     sphParticleUpload
@@ -4210,7 +4379,13 @@ function createSphThermalStepWebGpuEncoderStageImpl({
     ? getSphThermalRegionalRadiativeFluxBinding(device)
     : null;
   const maxThermalStorageSlots = Number(device?.limits?.maxStorageBuffersPerShaderStage ?? 0);
-  const baseThermalStorageSlots = 11
+  const compactThermalMode = Boolean(
+    maxThermalStorageSlots > 0
+    && maxThermalStorageSlots < 12
+    && !exactQuantities
+    && !exactEnergyLedger
+  );
+  const baseThermalStorageSlots = (compactThermalMode ? 6 : 11)
     + (exactEnergyLedger ? 1 : 0)
     + (finiteWallState ? 1 : 0);
   const a3RadiativeFluxEnabled = Boolean(
@@ -4295,7 +4470,7 @@ function createSphThermalStepWebGpuEncoderStageImpl({
   if (exactEnergyOutput) {
     registerSetupFailureCleanup(() => releaseOrDestroyQueueOrderedPooledBuffer(exactEnergyOutput, { allowPool: false }));
   }
-  const spatialInputBuffer = canonicalThermalProposal.proposalBuffer;
+  const spatialInputBuffer = canonicalThermalProposal?.proposalBuffer ?? neighborBins?.binsBuffer ?? null;
   const spatialInputBound = Boolean(spatialInputBuffer);
   // Binding 10 must always be present in the layout; a tiny placeholder
   // satisfies it when the exhaustive fallback runs (bins_enabled=0).
@@ -4334,58 +4509,90 @@ function createSphThermalStepWebGpuEncoderStageImpl({
       : finiteWallState
         ? sphThermalStepFiniteWallWgsl
         : sphThermalStepWgsl;
-  const thermalCode = a3RadiativeFluxEnabled
+  const rawThermalCode = a3RadiativeFluxEnabled
     ? appendSphA3ThermalRadiationWgsl(baseThermalCode)
     : baseThermalCode;
+  const thermalCode = compactThermalMode
+    ? createCompactThermalStepWgsl(rawThermalCode)
+    : rawThermalCode;
+  const compactTables = compactThermalMode
+    ? ensureCompactThermalTablesUpload(device, responseGraphUpload)
+    : null;
   const { pipeline, bindGroupLayout } = createCachedExplicitComputePipeline(device, {
-    // v2/v8: honest conduction-limited walls read binding 13; optional A3 radiative flux reads binding 15.
+    // v2/v8: honest conduction-limited walls read binding 13; compact8 packs 6 static read-only tables into binding 2.
     cacheKey: `${exactQuantities ? 'ulg-sph-thermal-step-exact-quantity.v2'
       : exactEnergyLedger ? `ulg-sph-thermal-step-exact-energy.v4-wall-${Boolean(exactFiniteWall)}`
-        : finiteWallState ? 'ulg-sph-thermal-step-finite-wall.v3' : 'ulg-sph-thermal-step.v8'}${a3RadiativeFluxEnabled ? '-a3rad.v1' : ''}`,
-    label: 'ulg-sph-thermal-step',
+        : finiteWallState ? 'ulg-sph-thermal-step-finite-wall.v3' : 'ulg-sph-thermal-step.v8'}${a3RadiativeFluxEnabled ? '-a3rad.v1' : ''}${compactThermalMode ? '-compact8.v1' : ''}`,
+    label: compactThermalMode ? 'ulg-sph-thermal-step-compact8' : 'ulg-sph-thermal-step',
     code: thermalCode,
     entryPoint: 'main',
-    bindings: [
-      computeBufferBinding(0, 'read-only-storage'),
-      computeBufferBinding(1, 'read-only-storage'),
-      computeBufferBinding(2, 'read-only-storage'),
-      computeBufferBinding(3, 'read-only-storage'),
-      computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'read-only-storage'),
-      computeBufferBinding(6, 'storage'),
-      computeBufferBinding(7, 'storage'),
-      computeBufferBinding(8, 'uniform'),
-      computeBufferBinding(9, 'read-only-storage'),
-      computeBufferBinding(10, 'read-only-storage'),
-      ...(exactQuantities ? [computeBufferBinding(11, 'storage'), computeBufferBinding(12, 'storage')] : []),
-      ...(exactEnergyLedger ? [computeBufferBinding(11, 'storage')] : []),
-      computeBufferBinding(13, 'read-only-storage'),
-      ...(finiteWallState ? [computeBufferBinding(14, 'storage')] : []),
-      ...(a3RadiativeFluxEnabled ? [computeBufferBinding(15, 'read-only-storage')] : [])
-    ]
+    bindings: compactThermalMode
+      ? [
+          computeBufferBinding(0, 'read-only-storage'),
+          computeBufferBinding(1, 'read-only-storage'),
+          computeBufferBinding(2, 'read-only-storage'),
+          computeBufferBinding(6, 'storage'),
+          computeBufferBinding(7, 'storage'),
+          computeBufferBinding(8, 'uniform'),
+          computeBufferBinding(9, 'uniform'),
+          computeBufferBinding(10, 'read-only-storage'),
+          ...(finiteWallState ? [computeBufferBinding(14, 'storage')] : []),
+          ...(a3RadiativeFluxEnabled ? [computeBufferBinding(15, 'read-only-storage')] : [])
+        ]
+      : [
+          computeBufferBinding(0, 'read-only-storage'),
+          computeBufferBinding(1, 'read-only-storage'),
+          computeBufferBinding(2, 'read-only-storage'),
+          computeBufferBinding(3, 'read-only-storage'),
+          computeBufferBinding(4, 'read-only-storage'),
+          computeBufferBinding(5, 'read-only-storage'),
+          computeBufferBinding(6, 'storage'),
+          computeBufferBinding(7, 'storage'),
+          computeBufferBinding(8, 'uniform'),
+          computeBufferBinding(9, 'read-only-storage'),
+          computeBufferBinding(10, 'read-only-storage'),
+          ...(exactQuantities ? [computeBufferBinding(11, 'storage'), computeBufferBinding(12, 'storage')] : []),
+          ...(exactEnergyLedger ? [computeBufferBinding(11, 'storage')] : []),
+          computeBufferBinding(13, 'read-only-storage'),
+          ...(finiteWallState ? [computeBufferBinding(14, 'storage')] : []),
+          ...(a3RadiativeFluxEnabled ? [computeBufferBinding(15, 'read-only-storage')] : [])
+        ]
   });
   const bindGroup = createCachedExplicitBindGroup(device, {
-    label: 'ulg-sph-thermal-step-bind-group',
+    label: compactThermalMode ? 'ulg-sph-thermal-step-compact8-bind-group' : 'ulg-sph-thermal-step-bind-group',
     layout: bindGroupLayout,
-    entries: [
-      { binding: 0, resource: { buffer: stateBuffer } },
-      { binding: 1, resource: { buffer: thermoBuffer } },
-      { binding: 2, resource: { buffer: responseRecordBuffer } },
-      { binding: 3, resource: { buffer: responseBuffer } },
-      { binding: 4, resource: { buffer: graphNodeBuffer } },
-      { binding: 5, resource: { buffer: graphSampleBuffer } },
-      { binding: 6, resource: { buffer: outStateBuffer } },
-      { binding: 7, resource: { buffer: outThermoBuffer } },
-      { binding: 8, resource: { buffer: paramsBuffer } },
-      { binding: 9, resource: { buffer: materialBankWarmInputBinding.buffer } },
-      { binding: 10, resource: { buffer: spatialInputBound ? spatialInputBuffer : binPlaceholderBuffer } },
-      ...(exactQuantities ? [{ binding: 11, resource: { buffer: exactQuantities.updates } },
-        { binding: 12, resource: { buffer: exactQuantities.validationBuffer } }] : []),
-      ...(exactEnergyOutput ? [{ binding: 11, resource: { buffer: exactEnergyOutput } }] : []),
-      { binding: 13, resource: { buffer: responseGraphUpload.responseThermalConductivityBuffer } },
-      ...(finiteWallState ? [{ binding: 14, resource: { buffer: exactFiniteWall?.packets ?? finiteWallState.buffer } }] : []),
-      ...(a3RadiativeFluxEnabled ? [{ binding: 15, resource: { buffer: a3RadiativeFluxBinding.radiativeFluxBuffer } }] : [])
-    ]
+    entries: compactThermalMode
+      ? [
+          { binding: 0, resource: { buffer: stateBuffer } },
+          { binding: 1, resource: { buffer: thermoBuffer } },
+          { binding: 2, resource: { buffer: compactTables.packedBuffer } },
+          { binding: 6, resource: { buffer: outStateBuffer } },
+          { binding: 7, resource: { buffer: outThermoBuffer } },
+          { binding: 8, resource: { buffer: paramsBuffer } },
+          { binding: 9, resource: { buffer: compactTables.uniformBuffer } },
+          { binding: 10, resource: { buffer: spatialInputBound ? spatialInputBuffer : binPlaceholderBuffer } },
+          ...(finiteWallState ? [{ binding: 14, resource: { buffer: exactFiniteWall?.packets ?? finiteWallState.buffer } }] : []),
+          ...(a3RadiativeFluxEnabled ? [{ binding: 15, resource: { buffer: a3RadiativeFluxBinding.radiativeFluxBuffer } }] : [])
+        ]
+      : [
+          { binding: 0, resource: { buffer: stateBuffer } },
+          { binding: 1, resource: { buffer: thermoBuffer } },
+          { binding: 2, resource: { buffer: responseRecordBuffer } },
+          { binding: 3, resource: { buffer: responseBuffer } },
+          { binding: 4, resource: { buffer: graphNodeBuffer } },
+          { binding: 5, resource: { buffer: graphSampleBuffer } },
+          { binding: 6, resource: { buffer: outStateBuffer } },
+          { binding: 7, resource: { buffer: outThermoBuffer } },
+          { binding: 8, resource: { buffer: paramsBuffer } },
+          { binding: 9, resource: { buffer: materialBankWarmInputBinding.buffer } },
+          { binding: 10, resource: { buffer: spatialInputBound ? spatialInputBuffer : binPlaceholderBuffer } },
+          ...(exactQuantities ? [{ binding: 11, resource: { buffer: exactQuantities.updates } },
+            { binding: 12, resource: { buffer: exactQuantities.validationBuffer } }] : []),
+          ...(exactEnergyOutput ? [{ binding: 11, resource: { buffer: exactEnergyOutput } }] : []),
+          { binding: 13, resource: { buffer: responseGraphUpload.responseThermalConductivityBuffer } },
+          ...(finiteWallState ? [{ binding: 14, resource: { buffer: exactFiniteWall?.packets ?? finiteWallState.buffer } }] : []),
+          ...(a3RadiativeFluxEnabled ? [{ binding: 15, resource: { buffer: a3RadiativeFluxBinding.radiativeFluxBuffer } }] : [])
+        ]
   });
   if (a3RadiativeFluxEnabled) {
     noteSphThermalRegionalPhysicsConsumption(device);
@@ -4631,9 +4838,11 @@ function createSphThermalStepWebGpuEncoderStageImpl({
     boxDimsM: dims,
     neighborLookupMode: spatialCanonicalThermalProposal
       ? 'canonical-schroeder-spatial-thermal-proposals'
-      : (classicThermalProposalStage.normalLookupBinned
-        ? 'canonical-post-separation-binned-thermal-proposals'
-        : 'canonical-diagnosed-exhaustive-thermal-proposals'),
+      : (classicThermalProposalStage
+        ? (classicThermalProposalStage.normalLookupBinned
+            ? 'canonical-post-separation-binned-thermal-proposals'
+            : 'canonical-diagnosed-exhaustive-thermal-proposals')
+        : 'compact-8-gpu-neighbor-bins'),
     legacyPrivateSpatialBuildCount: 0,
     legacyExhaustiveTraversalCount: 0,
     canonicalThermalProposal,

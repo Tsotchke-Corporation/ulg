@@ -1988,13 +1988,13 @@ export async function mountSphPhaseDemoOverlay({
   })();
   // G2 integer energy ledger (g2-integer-ledger-proposal.md): the scene
   // declares exact mass and energy from its original cold state.
-  const initialExactEnergyLedger = String(
+  let initialExactEnergyLedger = String(
     initialHash.get('exactEnergyLedger')
     ?? initialQuery.get('exactEnergyLedger')
     ?? initialScenarioRuntime.exactEnergyLedger
     ?? ''
   ) === '1';
-  const initialDynamicHierarchyLod = String(
+  let initialDynamicHierarchyLod = String(
     initialHash.get('dynamicHierarchyLod')
     ?? initialQuery.get('dynamicHierarchyLod')
     ?? initialScenarioRuntime.dynamicHierarchyLod
@@ -2028,7 +2028,7 @@ export async function mountSphPhaseDemoOverlay({
   // Schroeder scenes; thermalPotential=0 restores the direct-graph-only route.
   const initialThermalPotentialRaw = String(initialHash.get('thermalPotential')
     ?? initialQuery.get('thermalPotential') ?? initialScenarioRuntime.thermalPotential ?? '1');
-  const initialThermalPotential = initialThermalPotentialRaw !== '0' && initialThermalPotentialRaw !== 'false';
+  let initialThermalPotential = initialThermalPotentialRaw !== '0' && initialThermalPotentialRaw !== 'false';
   // G3 / A5 coherent rigid solids, on by default where physically admitted;
   // rigidSolids=0 restores continuum-only solids.
   const initialRigidSolidsRaw = String(initialHash.get('rigidSolids')
@@ -2203,7 +2203,7 @@ export async function mountSphPhaseDemoOverlay({
     peerSchroederSimulationPolicy,
     ['enabled', 'schroederSimulation', 'sameLevelSimulation']
   );
-  const initialSchroederSimulationEnabled = booleanUrlParam(
+  let initialSchroederSimulationEnabled = booleanUrlParam(
     initialSchroederSimulationUrlValue
       ?? initialSchroederSimulationPolicyValue
       ?? initialScenarioRuntime.ss,
@@ -2441,7 +2441,7 @@ export async function mountSphPhaseDemoOverlay({
         ['portableSummaryPeerComputeUseCase', 'useCase', 'peerComputeUseCase']
       )
     ) || 'scene-native-schroeder-render-lod';
-  const initialSchroederSimulationConfig = Object.freeze({
+  let initialSchroederSimulationConfig = Object.freeze({
     schema: 'peercompute.ulg.sph-demo-schroeder-simulation-config.v0',
     enabled: initialSchroederSimulationEnabled,
     contactSolverEnabled: initialContactSolverEnabled,
@@ -2898,7 +2898,7 @@ export async function mountSphPhaseDemoOverlay({
           navigatorRef: globalThis.navigator
         })
       : null;
-  const initialWorkerOwnedResidentLaneReady = Boolean(
+  let initialWorkerOwnedResidentLaneReady = Boolean(
     workerOwnedResidentLaneModeRequested
     && initialSchroederSimulationEnabled
     && workerOwnedResidentLaneCapabilityProbe?.status
@@ -2917,11 +2917,11 @@ export async function mountSphPhaseDemoOverlay({
     capabilityProbeReason: workerOwnedResidentLaneCapabilityProbe?.reason ?? null,
     updatedAtMs: performance.now()
   };
-  const initialPeerComputeRenderOwnershipPolicy = resolvePeerComputeRenderOwnershipPolicy({
+  let initialPeerComputeRenderOwnershipPolicy = resolvePeerComputeRenderOwnershipPolicy({
     ...initialRenderOwnershipPolicyOptions,
     workerOwnedResidentProducerReady: initialWorkerOwnedResidentLaneReady,
   });
-  const workerOffscreenPresentationEnabled = Boolean(
+  let workerOffscreenPresentationEnabled = Boolean(
     initialPeerComputeRenderOwnershipPolicy.workerOffscreenPresentationRequested
   );
   overlay.__sphPeerComputeRenderOwnershipPolicy = initialPeerComputeRenderOwnershipPolicy;
@@ -3062,6 +3062,54 @@ export async function mountSphPhaseDemoOverlay({
       }
       overlay.__sphResidentParticleBridgeStartupPreflight =
         residentParticleBridgeStartupPreflight;
+    }
+    const compactStorageProfileActive = Boolean(
+      initialRendererWebGpuDeviceResult?.storageBindingTier === 'compact-8'
+      || nativeWebGpuStartupPreflight?.storageBindingTier === 'compact-8'
+      || residentParticleBridgeStartupPreflight?.storageBindingTier === 'compact-8'
+    );
+    overlay.__sphCompactStorageProfileActive = compactStorageProfileActive;
+    if (compactStorageProfileActive) {
+      // Compact 8-slot mobile GPU (e.g. Pixel 9 Pro ARM Mali-G715): route off
+      // 11..21-slot desktop spatial-epoch proposal prepasses while preserving
+      // full MLS-MPM, rigid solids, packed 6-slot thermal conduction/phase change,
+      // implicit pressure, surface tension, and native WebGPU marching-cubes isosurfaces.
+      initialExactEnergyLedger = false;
+      initialDynamicHierarchyLod = false;
+      initialThermalPotential = false;
+      initialSchroederSimulationEnabled = false;
+      initialSchroederSimulationConfig = Object.freeze({
+        ...initialSchroederSimulationConfig,
+        enabled: false,
+        enableTwoLevelMechanics: false,
+        enableLevelChainMechanics: false,
+        enableMechanicsFieldPairV2: false,
+        enablePhaseSlotRefinement: false,
+        enableLiquidPhaseSlotRefinement: false,
+        enableParticleStorageMaterialization: false,
+        source: 'compact-8-mobile-gpu-adaptation'
+      });
+      overlay.__sphSchroederSimulationConfig = initialSchroederSimulationConfig;
+      initialWorkerOwnedResidentLaneReady = false;
+      overlay.__sphWorkerOwnedResidentLaneAdmission = {
+        ...overlay.__sphWorkerOwnedResidentLaneAdmission,
+        ready: false,
+        schroederSimulationRequested: false,
+        compactStorageProfileActive: true,
+        updatedAtMs: performance.now()
+      };
+      initialPeerComputeRenderOwnershipPolicy = resolvePeerComputeRenderOwnershipPolicy({
+        ...initialRenderOwnershipPolicyOptions,
+        requestedMode: ULG_PEERCOMPUTE_RENDER_OWNERSHIP_MODES.MAIN_THREAD_RENDERER,
+        workerOffscreenPresentationRequested: false,
+        workerOffscreenPresentationExplicitlyDisabled: true,
+        presentationWorkerResidentStagesRequested: false,
+        workerOwnedResidentProducerReady: false
+      });
+      workerOffscreenPresentationEnabled = Boolean(
+        initialPeerComputeRenderOwnershipPolicy.workerOffscreenPresentationRequested
+      );
+      overlay.__sphPeerComputeRenderOwnershipPolicy = initialPeerComputeRenderOwnershipPolicy;
     }
   }
   initialSimulationRuntimePrerequisite ||= resolveSphSimulationRuntimePrerequisite({
@@ -13191,6 +13239,11 @@ export async function mountSphPhaseDemoOverlay({
     getTelemetrySnapshot() {
       const lane = overlay.__mlsMpmResidentSteps?.workerOwnedResidentLane || null;
       const offscreen = scene?.getWorkerOffscreenPresentation?.() || null;
+      const mainDisplay = scene?.scene?.userData?.sphMainThreadSurfaceDrawDisplayOwnership || null;
+      const candidateScheduler = scene?.scene?.userData?.sphNativeSurfaceCandidateValidationScheduler || null;
+      const residentSurfaceDraw = scene?.getSphResidentSurfaceDraw?.() || overlay.__sphResidentSurfaceDraw || null;
+      const postStepGate = overlay.__sphResidentPostStepPresentationGate || null;
+      const residentRenderState = scene?.getSphResidentRenderState?.() || overlay.__sphResidentRenderState || null;
       const authHost = overlay.__sphPeerComputeResidentAuthorityHost || null;
       const autoSchedule = overlay.__mlsMpmResidentAutoSchedule || null;
       const startupGate = overlay.__sphResidentStartupPresentationGate || null;
@@ -13203,6 +13256,16 @@ export async function mountSphPhaseDemoOverlay({
         && offscreen?.displayCanvasVisible === true
         && workerFrameSerial >= 1
       );
+      const mainNativePublishedFrames = Number(candidateScheduler?.published || 0);
+      const mainNativeVisualReady = Boolean(
+        mainDisplay?.displayOwner === 'main-native'
+        && mainDisplay?.committedNativeSurfacePresentationAvailable === true
+        && (
+          mainNativePublishedFrames >= 1
+          || postStepGate?.postStepPresentationAdmitted === true
+          || residentSurfaceDraw?.surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted === true
+        )
+      );
       const initialVisualReady = Boolean(
         interactiveSimulationStateReady
         && rebuildStatus === 'complete'
@@ -13212,10 +13275,11 @@ export async function mountSphPhaseDemoOverlay({
           autoSchedule?.status === 'resident-initial-visual-refresh-complete'
           || autoSchedule?.status === 'resident-auto-schedule-enabled-after-initial-visual-refresh'
           || workerVisualReady
+          || mainNativeVisualReady
         )
       );
       const visualUpdatesReady = Boolean(
-        workerVisualReady
+        (workerVisualReady || mainNativeVisualReady)
         && !pendingPreviewActive
         && startupGate?.active !== true
       );
@@ -13228,6 +13292,21 @@ export async function mountSphPhaseDemoOverlay({
       const blockedReason = simulationRuntimeBlocked()
         ? simulationRuntimeAdmission.reason
         : (terminalExecutionError ? overlay.__mlsMpmResidentStepsError : null);
+      const residentStepCount = Number(
+        lane?.laneCompletedStepTotal
+        ?? residentRenderState?.surfaceDrawSourceResidentNextStep
+        ?? scene?.getMlsMpmResidentStep?.()?.particlePingPong?.nextStep
+        ?? overlay.__mlsMpmResidentStep?.particlePingPong?.nextStep
+        ?? overlay.__mlsMpmResidentSteps?.nextSphParticleState?.step
+        ?? driver?.demo?.state?.step
+        ?? 0
+      ) || 0;
+      const residentSimTimeS = Number(
+        lane?.laneSimTimeS
+        ?? currentSimulationTimeS()
+        ?? driver?.demo?.state?.time
+        ?? 0
+      ) || 0;
       return {
         playing,
         ready: interactiveSimulationStateReady,
@@ -13239,17 +13318,19 @@ export async function mountSphPhaseDemoOverlay({
         startupGateActive: startupGate?.active === true,
         pendingPreviewActive,
         workerReady: offscreen?.workerReady === true,
-        displayOwner: offscreen?.displayOwner || null,
-        displayCanvasVisible: offscreen?.displayCanvasVisible === true,
+        displayOwner: mainDisplay?.displayOwner || offscreen?.displayOwner || null,
+        displayCanvasVisible: offscreen?.displayCanvasVisible === true || mainNativeVisualReady,
         workerFrameSerial,
         workerVisualReady,
+        mainNativeVisualReady,
+        mainNativePublishedFrames,
         initialVisualReady,
         visualUpdatesReady,
         presentedStatesPerSecond: overlay.__sphFrameCounters?.presentedStatesPerSecond ?? null,
         fpsText: fpsEl?.textContent || '',
         statusText: statusEl?.textContent || '',
-        simTimeS: Number(lane?.laneSimTimeS) || Number(driver?.demo?.state?.time) || 0,
-        stepCount: Number(lane?.laneCompletedStepTotal) || Number(driver?.demo?.state?.step) || 0
+        simTimeS: residentSimTimeS,
+        stepCount: residentStepCount
       };
     },
     isVisualReady() {

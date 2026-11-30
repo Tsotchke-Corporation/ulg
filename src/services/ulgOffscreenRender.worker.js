@@ -5652,15 +5652,28 @@ async function initPresentation(data) {
     });
     return;
   }
-  device = await adapter.requestDevice(
-    // timestamp-query is negotiated whenever the adapter offers it: the
-    // feature itself is free, and the resident stages that share this
-    // device can only place diagnostic pass timestamps when it was granted
-    // at acquisition (the device is a session singleton).
-    webGpuDeviceDescriptorForResidentSph(adapter, {
-      timestampProfilingRequested: true
-    })
-  );
+  const residentDescriptor = webGpuDeviceDescriptorForResidentSph(adapter, {
+    timestampProfilingRequested: true
+  });
+  try {
+    device = await adapter.requestDevice(
+      // timestamp-query is negotiated whenever the adapter offers it: the
+      // feature itself is free, and the resident stages that share this
+      // device can only place diagnostic pass timestamps when it was granted
+      // at acquisition (the device is a session singleton).
+      residentDescriptor
+    );
+  } catch (error) {
+    if (residentDescriptor?.requiredLimits) {
+      const fallbackDescriptor = { ...residentDescriptor };
+      delete fallbackDescriptor.requiredLimits;
+      device = await adapter.requestDevice(
+        Object.keys(fallbackDescriptor).length > 0 ? fallbackDescriptor : undefined
+      );
+    } else {
+      throw error;
+    }
+  }
   attachWebGpuUncapturedErrorTelemetry(device, { label: 'offscreen-render-worker' });
   format = gpu.getPreferredCanvasFormat();
   const initialCanvasConfiguration = desiredCanvasConfiguration || data;

@@ -883,19 +883,33 @@ test('native startup keeps invalid fallback input on the CPU/WebGL-visible path'
   assert.equal(result.surfaceDrawMode, 'auto');
 });
 
-test('native startup rejects a device below the canonical SS storage-binding limit', () => {
-  const result = resolveSphNativeWebGpuStartupPreflight({
+test('native startup rejects a device below the compact 8-slot storage-binding minimum and admits 8-slot mobile GPUs in compact-8 tier', () => {
+  const rejected = resolveSphNativeWebGpuStartupPreflight({
     requestedRendererBackend: 'native-webgpu',
     requestedSurfaceDrawMode: 'native-webgpu-surface-consumer',
     deviceResult: {
       status: 'webgpu-device-ready',
+      device: { limits: { maxStorageBuffersPerShaderStage: 6 } },
+      adapterLimits: { maxStorageBuffersPerShaderStage: 6 }
+    }
+  });
+  assert.equal(rejected.fallbackApplied, true);
+  assert.equal(rejected.rendererBackend, 'webgl');
+  assert.match(rejected.reason, /requires at least 8 storage buffers/);
+
+  const compactAdmitted = resolveSphNativeWebGpuStartupPreflight({
+    requestedRendererBackend: 'native-webgpu',
+    requestedSurfaceDrawMode: 'native-webgpu-surface-consumer',
+    deviceResult: {
+      status: 'webgpu-device-ready',
+      reason: 'device acquired',
       device: { limits: { maxStorageBuffersPerShaderStage: 8 } },
       adapterLimits: { maxStorageBuffersPerShaderStage: 8 }
     }
   });
-  assert.equal(result.fallbackApplied, true);
-  assert.equal(result.rendererBackend, 'webgl');
-  assert.match(result.reason, /requires 12 storage buffers/);
+  assert.equal(compactAdmitted.ready, true);
+  assert.equal(compactAdmitted.fallbackApplied, false);
+  assert.equal(compactAdmitted.storageBindingTier, 'compact-8');
 });
 
 test('native startup keeps the native surface consumer with an admitted resident device', () => {

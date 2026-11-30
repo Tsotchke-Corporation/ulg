@@ -111,7 +111,11 @@ import {
   resolveMaterialSpec
 } from '../runtime/material/materialDerivation.js';
 import { requestOpticalGpuDevice } from '../runtime/material/opticalGpuBuffers.js';
-import { RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE } from '../runtime/webgpuDeviceLimits.js';
+import {
+  RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE,
+  RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE,
+  classifyResidentSphStorageBindingTier
+} from '../runtime/webgpuDeviceLimits.js';
 import { materialDerivationSummary } from '../runtime/material/propertyProvenance.js';
 import { MOLECULAR_ELECTRONIC_BANDS_BANK } from '../runtime/material/referenceBankAnchoring.js';
 
@@ -1623,18 +1627,23 @@ export function resolveSphNativeWebGpuStartupPreflight({
   const storageLimitReady = Boolean(
     Number.isFinite(maxStorageBuffersPerShaderStage)
     && maxStorageBuffersPerShaderStage
-      >= RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+      >= RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
+  );
+  const storageBindingTier = classifyResidentSphStorageBindingTier(
+    maxStorageBuffersPerShaderStage
   );
   const ready = Boolean(device && storageLimitReady);
   const blockedReason = !device
     ? (deviceResult?.reason || 'resident WebGPU device acquisition failed')
-    : `resident WebGPU requires ${RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; device exposes ${maxStorageBuffersPerShaderStage || 0}`;
+    : `resident WebGPU requires at least ${RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; device exposes ${maxStorageBuffersPerShaderStage || 0}`;
   return Object.freeze({
     status: ready
       ? 'native-webgpu-startup-preflight-ready'
       : 'native-webgpu-startup-preflight-visible-fallback',
     reason: ready
-      ? 'resident WebGPU adapter, device, and shader-stage storage limit are ready'
+      ? (storageBindingTier === 'compact-8'
+        ? `resident WebGPU ready in compact ${maxStorageBuffersPerShaderStage}-slot mobile shader mode`
+        : 'resident WebGPU adapter, device, and shader-stage storage limit are ready')
       : blockedReason,
     nativeRequested: true,
     ready,
@@ -1650,7 +1659,10 @@ export function resolveSphNativeWebGpuStartupPreflight({
       Number.isFinite(maxStorageBuffersPerShaderStage)
         ? maxStorageBuffersPerShaderStage
         : null,
+    storageBindingTier,
     requiredStorageBuffersPerShaderStage:
+      RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE,
+    preferredStorageBuffersPerShaderStage:
       RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
   });
 }
@@ -1677,7 +1689,7 @@ export function resolveSphResidentParticleBridgeStartupPreflight({
       surfaceDrawMode,
       maxStorageBuffersPerShaderStage: null,
       requiredStorageBuffersPerShaderStage:
-        RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+        RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
     });
   }
   const device = deviceResult?.device || null;
@@ -1689,7 +1701,7 @@ export function resolveSphResidentParticleBridgeStartupPreflight({
     device
     && Number.isFinite(maxStorageBuffersPerShaderStage)
     && maxStorageBuffersPerShaderStage
-      >= RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+      >= RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
   );
   return Object.freeze({
     status: ready
@@ -1698,7 +1710,7 @@ export function resolveSphResidentParticleBridgeStartupPreflight({
     reason: ready
       ? 'resident WebGPU device is ready for the render-row particle bridge'
       : (deviceResult?.reason
-        || `resident WebGPU requires ${RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; device exposes ${maxStorageBuffersPerShaderStage || 0}`),
+        || `resident WebGPU requires at least ${RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; device exposes ${maxStorageBuffersPerShaderStage || 0}`),
     bridgeRequested: true,
     ready,
     fallbackApplied: !ready,
@@ -1712,8 +1724,11 @@ export function resolveSphResidentParticleBridgeStartupPreflight({
       Number.isFinite(maxStorageBuffersPerShaderStage)
         ? maxStorageBuffersPerShaderStage
         : null,
+    storageBindingTier: classifyResidentSphStorageBindingTier(
+      maxStorageBuffersPerShaderStage
+    ),
     requiredStorageBuffersPerShaderStage:
-      RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+      RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
   });
 }
 

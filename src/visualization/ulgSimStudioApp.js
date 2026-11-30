@@ -50,6 +50,11 @@ import {
 } from '../runtime/sph/sphNuclearCherenkovBridge.js';
 import { createLawIrWorkbenchController } from './ulgLawIrWorkbenchModal.js';
 import { openMaterialDynamicsFromContinuum } from '../runtime/sph/dynamicsContinuumBridge.js';
+import {
+  adaptStudioLaunchParamsForCapabilities,
+  probeUlgCapabilities,
+  runUlgCapabilityBenchmark
+} from '../runtime/ulgPeerComputeCapabilities.js';
 
 export {
   buildBlankCustomConfig,
@@ -241,6 +246,22 @@ export function mountUlgSimStudioApp({
   let miniHudPinned = true;
   let pendingLocalBgFile = null;
   let diagnosticsPollTimer = null;
+  let capabilityProfile = null;
+  let capabilityBenchmarkRunning = false;
+
+  const capabilityPanelHtml = `
+    <div id="ulg-peercompute-cap-panel" class="ulg-cap-panel" data-tier="probing" aria-live="polite">
+      <div class="ulg-cap-head">
+        <span class="ulg-cap-title">⚡ PEERCOMPUTE CAPABILITIES</span>
+        <span id="ulg-cap-badge" class="ulg-cap-badge">PROBING HARDWARE…</span>
+      </div>
+      <div id="ulg-cap-metrics" class="ulg-cap-metrics">Inspecting WebGPU adapter limits, CPU cores, and WASM SIMD (0 GPU buffers allocated)…</div>
+      <div id="ulg-cap-note" class="ulg-cap-note" hidden></div>
+      <div class="ulg-cap-actions">
+        <button id="ulg-cap-bench-btn" class="ulg-btn ulg-btn-subtle ulg-btn-sm" type="button">⚡ Benchmark Hardware</button>
+      </div>
+    </div>
+  `;
 
   const root = document.createElement('div');
   root.id = 'ulg-sim-studio';
@@ -250,11 +271,12 @@ export function mountUlgSimStudioApp({
       <div class="ulg-empty-card">
         <div class="ulg-empty-topbar">
           <span>▣ ULG // CONTINUUM STUDIO (MLS-MPM)</span>
-          <span>WEBGPU READY</span>
+          <span id="ulg-empty-webgpu-tag">PROBING WEBGPU…</span>
         </div>
         <p class="ulg-empty-eyebrow">MESOSCALE CONTINUUM SOLVER · SCHROEDER SCALE ATLAS</p>
         <h1 class="ulg-empty-title">Simulation ready</h1>
         <p class="ulg-empty-copy">Nothing is allocated yet. Open the Mesoscale Continuum Solver (MLS-MPM) to launch a real-time preset or assemble custom physical bodies with exact 2^-149 conservation ledgers.</p>
+        ${capabilityPanelHtml}
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
           <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-primary" type="button">[ ▶ Mesoscale Continuum Solver (MLS-MPM) ]</button>
           <a id="ulg-launch-exowebtui-btn" class="ulg-btn ulg-btn-subtle ulg-hide-when-embedded" href="./desktop.html" style="text-decoration:none;">▣ Open in ExoWebTUI Desktop</a>
@@ -265,11 +287,12 @@ export function mountUlgSimStudioApp({
       <div class="ulg-empty-card">
         <div class="ulg-empty-topbar">
           <span>⏻ ULG // UNIVERSAL LAW GRAPH v1.0</span>
-          <span>10⁻¹⁵m → 10⁺²⁵m</span>
+          <span id="ulg-empty-webgpu-tag">10⁻¹⁵m → 10⁺²⁵m</span>
         </div>
         <p class="ulg-empty-eyebrow">FIRST-PRINCIPLES BROWSER-NATIVE WEBGPU PHYSICS ENGINE</p>
         <h1 class="ulg-empty-title">Launch inside ExoWebTUI Desktop?</h1>
         <p class="ulg-empty-copy">Zero GPU buffers are allocated until you choose a mode. Run every ULG lab simultaneously inside one multi-window retro workstation desktop, or boot directly into a standalone lab.</p>
+        ${capabilityPanelHtml}
 
         <div class="ulg-exowebtui-prompt-box">
           <p class="ulg-exowebtui-prompt-q">❯ Would you like to launch ULG within the ExoWebTUI Desktop Interface?</p>
@@ -416,8 +439,87 @@ export function mountUlgSimStudioApp({
   const diagnosticsSummaryEl = root.querySelector('#ulg-diagnostics-summary');
   const diagnosticsPreEl = root.querySelector('#ulg-diagnostics-pre');
   const pinHudToggle = root.querySelector('#ulg-pin-hud-toggle');
+  const capPanelEl = root.querySelector('#ulg-peercompute-cap-panel');
+  const capBadgeEl = root.querySelector('#ulg-cap-badge');
+  const capMetricsEl = root.querySelector('#ulg-cap-metrics');
+  const capNoteEl = root.querySelector('#ulg-cap-note');
+  const capBenchBtn = root.querySelector('#ulg-cap-bench-btn');
+  const emptyWebGpuTagEl = root.querySelector('#ulg-empty-webgpu-tag');
   pinHudToggle.checked = miniHudPinned;
   autoplayToggle.checked = autoPlayWhenReady;
+
+  function renderCapabilityPanel(profile) {
+    if (!capPanelEl || !capBadgeEl || !capMetricsEl || !capNoteEl) return;
+    if (!profile) return;
+    const gpu = profile.webgpu || {};
+    const tierState = !gpu.available || profile.blockers?.length > 0
+      ? 'blocked'
+      : (profile.compactMobileGpuMode ? 'compact-8' : 'full');
+    capPanelEl.dataset.tier = tierState;
+    capBadgeEl.textContent = profile.summaryBadge;
+    if (emptyWebGpuTagEl && isDirectStudioEntry) {
+      emptyWebGpuTagEl.textContent = tierState === 'blocked'
+        ? 'WEBGPU BLOCKED'
+        : (tierState === 'compact-8' ? 'COMPACT-8 MOBILE' : 'WEBGPU READY');
+    }
+    const items = [
+      `GPU: ${gpu.adapterName || 'Unavailable'}`,
+      gpu.available
+        ? `Storage: ${gpu.maxStorageBuffersPerShaderStage ?? '?'} slots/stage (${gpu.storageBindingTier})`
+        : `Status: ${gpu.status || 'unavailable'}`,
+      gpu.maxStorageBufferBindingSizeMB
+        ? `Max Binding: ${gpu.maxStorageBufferBindingSizeMB} MB (MC ${profile.recommendedMarchingCubesVertexBudgetMB} MB)`
+        : null,
+      profile.cpuCores ? `CPU: ${profile.cpuCores} threads` : null,
+      `WASM: ${profile.wasm?.simd ? 'SIMD' : 'base'}${profile.wasm?.threads ? '+SAB' : ''}`,
+      profile.benchmark
+        ? `Score: ${profile.benchmark.performanceClass?.toUpperCase() || 'OK'} (${Math.round(profile.benchmark.overallScore ?? 0)})`
+        : null
+    ].filter(Boolean);
+    capMetricsEl.textContent = items.join(' · ');
+    const noteText = profile.blockers?.[0] || profile.advisories?.[0] || '';
+    if (noteText) {
+      capNoteEl.hidden = false;
+      capNoteEl.dataset.severity = profile.blockers?.length > 0 ? 'error' : 'advisory';
+      capNoteEl.textContent = noteText;
+    } else {
+      capNoteEl.hidden = true;
+      capNoteEl.textContent = '';
+    }
+    if (capBenchBtn) {
+      capBenchBtn.disabled = capabilityBenchmarkRunning || !gpu.available;
+      capBenchBtn.textContent = capabilityBenchmarkRunning
+        ? '⚡ Benchmarking…'
+        : (profile.benchmark ? '⚡ Re-Benchmark Hardware' : '⚡ Benchmark Hardware');
+    }
+  }
+
+  async function refreshPeerComputeCapabilities({ force = false } = {}) {
+    try {
+      capabilityProfile = await probeUlgCapabilities({ force });
+      renderCapabilityPanel(capabilityProfile);
+      if (diagnosticsOpen) updateChromeAndStatus();
+      return capabilityProfile;
+    } catch {
+      return null;
+    }
+  }
+
+  if (capBenchBtn) {
+    capBenchBtn.addEventListener('click', async () => {
+      if (capabilityBenchmarkRunning) return;
+      capabilityBenchmarkRunning = true;
+      renderCapabilityPanel(capabilityProfile);
+      try {
+        capabilityProfile = await runUlgCapabilityBenchmark({ force: true });
+      } finally {
+        capabilityBenchmarkRunning = false;
+        renderCapabilityPanel(capabilityProfile);
+        if (diagnosticsOpen) updateChromeAndStatus();
+      }
+    });
+  }
+  void refreshPeerComputeCapabilities();
 
   const tabButtons = [...root.querySelectorAll('.ulg-tab-btn')];
   const tabPanels = Object.fromEntries(
@@ -572,7 +674,7 @@ export function mountUlgSimStudioApp({
     }
     if (!miniHudEl.hidden && snap) {
       const label = activePresetLabel || 'Custom';
-      if (snap.playing && !snap.workerVisualReady && snap.stepCount === 0) {
+      if (snap.playing && !snap.workerVisualReady && !snap.mainNativeVisualReady && snap.stepCount === 0) {
         miniHudEl.textContent = `${label} · compiling WebGPU shaders…`;
       } else {
         const stateTag = snap.playing ? '▶' : '❚❚';
@@ -586,13 +688,16 @@ export function mountUlgSimStudioApp({
     }
 
     if (diagnosticsOpen) {
+      const capLine = capabilityProfile
+        ? `PeerCompute capabilities: ${capabilityProfile.summaryBadge} | adapter=${capabilityProfile.webgpu?.adapterName || 'n/a'} | mcBudget=${capabilityProfile.recommendedMarchingCubesVertexBudgetMB}MB | dpr=${capabilityProfile.recommendedPixelRatio} | preset=${capabilityProfile.qualityPreset}`
+        : 'PeerCompute capabilities: probing…';
       if (!snap) {
         diagnosticsSummaryEl.textContent = 'No simulation allocated (0 GPU buffers, 0 particles).';
-        diagnosticsPreEl.textContent = '';
+        diagnosticsPreEl.textContent = capLine;
       } else {
         diagnosticsSummaryEl.textContent = snap.fpsText
           || `sim t=${snap.simTimeS.toFixed(3)}s · steps=${snap.stepCount} · rebuild=${snap.rebuildStatus || 'ready'}`;
-        const archLines = [];
+        const archLines = [capLine];
         const a2 = globalThis.__ulgA2IncrementalSpatialStatus;
         if (a2) {
           archLines.push(`A2 incremental CSR: hits=${a2.incrementalHits ?? 0} full=${a2.fullRadixBuilds ?? 0} mode=${a2.lastMode ?? 'n/a'}`);
@@ -1936,7 +2041,11 @@ export function mountUlgSimStudioApp({
 
     const snapshot = structuredClone(stagedConfig);
     const sig = configSignature(snapshot);
-    const launchParams = buildLaunchParamsFromStagedConfig(snapshot);
+    const activeCapabilities = capabilityProfile ?? (await refreshPeerComputeCapabilities());
+    const launchParams = adaptStudioLaunchParamsForCapabilities(
+      buildLaunchParamsFromStagedConfig(snapshot),
+      activeCapabilities
+    );
     if (typeof window !== 'undefined') {
       const urlSearch = new URLSearchParams(window.location.search || '');
       const urlHash = new URLSearchParams(
@@ -2166,6 +2275,13 @@ export function mountUlgSimStudioApp({
     isAllocated: () => Boolean(activeSession),
     getActiveSession: () => activeSession,
     getTelemetry: () => activeSession?.getTelemetrySnapshot?.() || null,
+    getCapabilities: () => capabilityProfile,
+    refreshCapabilities: (opts) => refreshPeerComputeCapabilities(opts),
+    runCapabilityBenchmark: (opts) => runUlgCapabilityBenchmark(opts).then((p) => {
+      capabilityProfile = p;
+      renderCapabilityPanel(p);
+      return p;
+    }),
     dispose() {
       window.clearInterval(diagnosticsPollTimer);
       unloadActiveSimulation();

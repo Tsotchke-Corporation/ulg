@@ -1162,6 +1162,23 @@ fn ip_pack_regional_members(@builtin(global_invocation_id) id: vec3<u32>) {
 
 const pipelineCache = new WeakMap();
 
+const ENTRY_BINDING_INDICES = Object.freeze({
+  ip_particle_apply: Object.freeze([0, 4, 6, 8, 10, 11]),
+  ip_clear_iteration: Object.freeze([0, 6, 10]),
+  ip_particle_kv_max: Object.freeze([0, 1, 2, 3, 10, 11, 12]),
+  ip_reduce_scale: Object.freeze([0, 10, 11]),
+  ip_scatter_particles: Object.freeze([0, 1, 10, 11]),
+  ip_build_diag: Object.freeze([0, 4, 5, 6, 10]),
+  ip_cg_init: Object.freeze([0, 4, 5, 6, 7, 8, 10, 11]),
+  ip_reduce_rz: Object.freeze([0, 10, 11]),
+  ip_cg_apply: Object.freeze([0, 4, 6, 8, 9, 10, 11]),
+  ip_reduce_alpha: Object.freeze([0, 10, 11]),
+  ip_cg_update_xr: Object.freeze([0, 4, 5, 7, 8, 9, 10, 11]),
+  ip_reduce_beta: Object.freeze([0, 10, 11]),
+  ip_cg_update_p: Object.freeze([0, 5, 7, 8, 10, 11]),
+  ip_reduce_pscale: Object.freeze([0, 10, 11])
+});
+
 function implicitPressurePipelines(device) {
   const keyDevice = unwrapWebGpuCacheDevice(device);
   let cached = pipelineCache.get(keyDevice);
@@ -1185,22 +1202,36 @@ function implicitPressurePipelines(device) {
     layoutEntries.filter((e) => declaredBindingSet.has(e.binding)),
     { uniformBindings: [0] }
   );
-  const layout = keyDevice.createBindGroupLayout({
-    label: 'ulg-sph-implicit-pressure-layout',
-    entries: layoutEntries
-  });
-  const pipelineLayout = keyDevice.createPipelineLayout({ bindGroupLayouts: [layout] });
-  const pipelines = Object.fromEntries(ENTRY_POINTS.map((entryPoint) => [entryPoint, keyDevice.createComputePipeline({
-    label: `ulg-sph-implicit-pressure-${entryPoint}`,
-    layout: pipelineLayout,
-    compute: { module, entryPoint }
-  })]));
+  // Per-entry-point minimal bindGroupLayouts keep every CG kernel <= 7 storage buffers
+  // (8-slot mobile WebGPU native, e.g. Pixel 9 Pro ARM Mali-G715) with zero extra passes!
+  const layoutByMask = new Map();
+  const entryLayouts = {};
+  const pipelines = {};
+  for (const entryPoint of ENTRY_POINTS) {
+    const indices = ENTRY_BINDING_INDICES[entryPoint];
+    const maskKey = indices.join(',');
+    let layout = layoutByMask.get(maskKey);
+    if (!layout) {
+      layout = keyDevice.createBindGroupLayout({
+        label: `ulg-sph-implicit-pressure-layout-${maskKey}`,
+        entries: indices.map((b) => layoutEntries[b])
+      });
+      layoutByMask.set(maskKey, layout);
+    }
+    entryLayouts[entryPoint] = layout;
+    pipelines[entryPoint] = keyDevice.createComputePipeline({
+      label: `ulg-sph-implicit-pressure-${entryPoint}`,
+      layout: keyDevice.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: { module, entryPoint }
+    });
+  }
   const stiffnessTable = keyDevice.createBuffer({ label: 'ulg-sph-implicit-pressure-response-table',
     size: SPH_IMPLICIT_PRESSURE_STIFFNESS_TABLE.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   keyDevice.queue.writeBuffer(stiffnessTable, 0, SPH_IMPLICIT_PRESSURE_STIFFNESS_TABLE.data);
   cached = {
     module,
-    layout,
+    layout: entryLayouts.ip_cg_init,
+    entryLayouts,
     pipelines,
     workspaces: [],
     stiffnessTable,
@@ -1501,28 +1532,37 @@ export function encodeSphImplicitPressureSolve(device, encoder, {
     ? regionalClosureLaneBindings(cache.regionalLane).tableBuffer
     : null;
   const activeStiffnessTable = options.stiffnessTableBuffer ?? activeA3Table ?? cache.stiffnessTable;
-  const bindGroup = (source) => createCachedExplicitBindGroup(device, {
-    label: `ulg-sph-implicit-pressure-group-${source}`,
-    layout: cache.layout,
-    entries: [
-      { binding: 0, resource: { buffer: workspace.params[source] } },
-      { binding: 1, resource: { buffer: stateBuffer } },
-      { binding: 2, resource: { buffer: thermoBuffer } },
-      { binding: 3, resource: { buffer: mechanicsBuffer } },
-      { binding: 4, resource: { buffer: gridBuffer } },
-      { binding: 5, resource: { buffer: workspace.cgDiag } },
-      { binding: 6, resource: { buffer: workspace.iterAcc } },
-      { binding: 7, resource: { buffer: workspace.cgR } },
-      { binding: 8, resource: { buffer: workspace.cgP } },
-      { binding: 9, resource: { buffer: workspace.cgQ } },
-      { binding: 10, resource: { buffer: workspace.scalars } },
-      { binding: 11, resource: { buffer: workspace.partials } },
-      { binding: 12, resource: { buffer: activeStiffnessTable } }
-    ]
-  });
-  const fromVelocity = bindGroup(0);
-  const fromDirection = bindGroup(1);
-  const forDiagonal = bindGroup(2);
+  const allBuffersForSource = (source) => [
+    workspace.params[source],
+    stateBuffer,
+    thermoBuffer,
+    mechanicsBuffer,
+    gridBuffer,
+    workspace.cgDiag,
+    workspace.iterAcc,
+    workspace.cgR,
+    workspace.cgP,
+    workspace.cgQ,
+    workspace.scalars,
+    workspace.partials,
+    activeStiffnessTable
+  ];
+  const groupCache = new Map();
+  const bindGroupFor = (entryPoint, source = 0) => {
+    const indices = ENTRY_BINDING_INDICES[entryPoint];
+    const key = `${source}:${indices.join(',')}`;
+    let bg = groupCache.get(key);
+    if (!bg) {
+      const buffers = allBuffersForSource(source);
+      bg = createCachedExplicitBindGroup(device, {
+        label: `ulg-sph-implicit-pressure-group-${entryPoint}-${source}`,
+        layout: cache.entryLayouts[entryPoint],
+        entries: indices.map((binding) => ({ binding, resource: { buffer: buffers[binding] } }))
+      });
+      groupCache.set(key, bg);
+    }
+    return bg;
+  };
   const nodeGroups = Math.max(1, Math.ceil(gridSpec.gridNodeCount / 128));
   const particleGroups = Math.max(1, Math.ceil(particleCount / 128));
   // Keep all CG dispatches in a single compute pass by default so pass-census
@@ -1535,37 +1575,37 @@ export function encodeSphImplicitPressureSolve(device, encoder, {
   let pass = splitPasses ? null
     : encoder.beginComputePass({ label: 'ulg-sph-implicit-pressure', ...(timestampPassExtras ?? {}) });
   let dispatches = 0;
-  const run = (entryPoint, groups, group = fromVelocity) => {
+  const run = (entryPoint, groups, source = 0) => {
     if (splitPasses) pass = encoder.beginComputePass({ label: `ulg-sph-implicit-pressure-${entryPoint}` });
     pass.setPipeline(cache.pipelines[entryPoint]);
-    pass.setBindGroup(0, group);
+    pass.setBindGroup(0, bindGroupFor(entryPoint, source));
     pass.dispatchWorkgroups(groups);
     if (splitPasses) pass.end();
     dispatches += 1;
   };
   // The accumulator is cleared once; the diagonal build (when jacobi), init and
   // apply read-and-clear every occupied node.
-  run('ip_clear_iteration', nodeGroups);
-  run('ip_particle_kv_max', particleGroups);
-  run('ip_reduce_scale', 1);
-  run('ip_scatter_particles', particleGroups);
+  run('ip_clear_iteration', nodeGroups, 0);
+  run('ip_particle_kv_max', particleGroups, 0);
+  run('ip_reduce_scale', 1, 0);
+  run('ip_scatter_particles', particleGroups, 0);
   if (jacobi) {
-    run('ip_particle_apply', particleGroups, forDiagonal);
-    run('ip_build_diag', nodeGroups);
+    run('ip_particle_apply', particleGroups, 2);
+    run('ip_build_diag', nodeGroups, 0);
   }
-  run('ip_particle_apply', particleGroups, fromVelocity);
-  run('ip_cg_init', nodeGroups);
-  run('ip_reduce_rz', 1);
+  run('ip_particle_apply', particleGroups, 0);
+  run('ip_cg_init', nodeGroups, 0);
+  run('ip_reduce_rz', 1, 0);
   for (let k = 0; k < options.iterations; k += 1) {
-    run('ip_particle_apply', particleGroups, fromDirection);
-    run('ip_cg_apply', nodeGroups);
-    run('ip_reduce_alpha', 1);
-    run('ip_cg_update_xr', nodeGroups);
-    run('ip_reduce_beta', 1);
+    run('ip_particle_apply', particleGroups, 1);
+    run('ip_cg_apply', nodeGroups, 0);
+    run('ip_reduce_alpha', 1, 0);
+    run('ip_cg_update_xr', nodeGroups, 0);
+    run('ip_reduce_beta', 1, 0);
     if (k + 1 < options.iterations) {
       // ip_cg_update_p publishes exact global max|p| via atomicMax(&scalars[12]),
       // eliminating the separate ip_reduce_pscale dispatch on every CG iteration.
-      run('ip_cg_update_p', nodeGroups);
+      run('ip_cg_update_p', nodeGroups, 0);
     }
   }
   if (!splitPasses) pass.end();

@@ -177,6 +177,9 @@ fn reset_ledger_ss(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&fluid_dv[id.x * 4u + 3u], 0);
   }
   if (id.x == 0u) {
+    let summary_base = params.counts.z * ROWS * ${COUNTER_WORDS_PER_ROW}u;
+    atomicStore(&impulse_counters[summary_base + 0u], 0u);
+    atomicStore(&impulse_counters[summary_base + 1u], 0u);
     atomicStore(&contact_ledger[0], 0u);
     atomicStore(&contact_ledger[2], 0u);
   }
@@ -318,8 +321,9 @@ fn contact_members_ss(@builtin(global_invocation_id) id: vec3<u32>) {
     }
   }
 
-  if (contacts > 0u) { atomicAdd(&contact_ledger[0], contacts); }
-  if (error != 0u) { atomicOr(&contact_ledger[1], error); }
+  let summary_base = params.counts.z * ROWS * ${COUNTER_WORDS_PER_ROW}u;
+  if (contacts > 0u) { atomicAdd(&impulse_counters[summary_base + 0u], contacts); }
+  if (error != 0u) { atomicOr(&impulse_counters[summary_base + 1u], error); }
 }
 
 @compute @workgroup_size(64)
@@ -340,6 +344,13 @@ fn apply_fluid_dv_ss(@builtin(global_invocation_id) id: vec3<u32>) {
 fn apply_impulses(@builtin(global_invocation_id) id: vec3<u32>) {
   let body = id.x;
   if (body >= params.counts.z) { return; }
+  if (body == 0u) {
+    let summary_base = params.counts.z * ROWS * ${COUNTER_WORDS_PER_ROW}u;
+    let total_contacts = atomicExchange(&impulse_counters[summary_base + 0u], 0u);
+    let total_error = atomicExchange(&impulse_counters[summary_base + 1u], 0u);
+    if (total_contacts > 0u) { atomicAdd(&contact_ledger[0], total_contacts); }
+    if (total_error != 0u) { atomicOr(&contact_ledger[1], total_error); }
+  }
   var sums = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   for (var k = 0u; k < ROWS; k++) {
     let total = fc_drain(body * ROWS + k);
@@ -356,14 +367,22 @@ fn apply_impulses(@builtin(global_invocation_id) id: vec3<u32>) {
 
 export const schroederSolidFluidContactWgsl = schroederSolidFluidContactSsWgsl;
 
-/** Canonical SS solid-fluid contact stage (zero private spatial hash). */
+/** Canonical SS solid-fluid contact stage (zero private spatial hash, <= 8 storage buffers/stage). */
 export function createSchroederSolidFluidContactStage({ device, memberCount, bodyCount, memberBuffer, memberWorldBuffer,
   frameBuffer, memberRadiusM, law = SCHROEDER_SOLID_FLUID_CONTACT_LAW } = {}) {
-  const ssBindings = ['uniform', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage',
-    'storage', 'storage', 'read-only-storage', 'storage'].map((type, binding) => computeBufferBinding(binding, type));
-  const ssPipelines = Object.fromEntries(['reset_ledger_ss', 'count_contacts_ss', 'contact_members_ss', 'apply_fluid_dv_ss', 'apply_impulses'].map((entryPoint) =>
-    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-contact-ss-${entryPoint}.v4`,
-      label: `ulg-solid-fluid-contact-ss-${entryPoint}`, code: schroederSolidFluidContactSsWgsl, entryPoint, bindings: ssBindings })]));
+  const ssBindingTypes = ['uniform', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage',
+    'storage', 'storage', 'read-only-storage', 'storage'];
+  const ssEntryBindingIndices = {
+    reset_ledger_ss: [0, 6, 7, 9],
+    count_contacts_ss: [0, 1, 2, 4, 5, 8, 9],
+    contact_members_ss: [0, 1, 2, 3, 4, 5, 6, 8, 9],
+    apply_fluid_dv_ss: [0, 4, 9],
+    apply_impulses: [0, 3, 6, 7]
+  };
+  const ssPipelines = Object.fromEntries(Object.entries(ssEntryBindingIndices).map(([entryPoint, indices]) =>
+    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-contact-ss-${entryPoint}.v5`,
+      label: `ulg-solid-fluid-contact-ss-${entryPoint}`, code: schroederSolidFluidContactSsWgsl, entryPoint,
+      bindings: indices.map((binding) => computeBufferBinding(binding, ssBindingTypes[binding])) })]));
   const counters = device.createBuffer({ label: 'ulg-solid-fluid-contact-counters',
     size: (bodyCount * 6 * COUNTER_WORDS_PER_ROW + 4) * 4, usage: GPU_BUFFER_USAGE.STORAGE });
   const ledgerBuffer = device.createBuffer({ label: 'ulg-solid-fluid-contact-ledger', size: 16,
@@ -417,14 +436,9 @@ export function createSchroederSolidFluidContactStage({ device, memberCount, bod
         f.set([useSs ? Number(fluidBaseGridSpacingM) : 0, Number(fluidChartId) || 0, Number(fluidMinLevel) || 0, Number(fluidMaxLevel) || 0], 12);
         device.queue.writeBuffer(params, 0, words);
       }
-      const group = createCachedExplicitBindGroup(device, {
-        label: 'ulg-solid-fluid-contact-ss-bg',
-        layout: ssPipelines.contact_members_ss.bindGroupLayout,
-        entries: [params, memberWorldBuffer, memberBuffer, frameBuffer, fluidStateBuffer, fluidThermoBuffer, counters,
-          ledgerBuffer, boundFluidDir, dvBuf].map((buffer, binding) => ({ binding, resource: { buffer } }))
-      });
+      const allBuffers = [params, memberWorldBuffer, memberBuffer, frameBuffer, fluidStateBuffer, fluidThermoBuffer, counters,
+        ledgerBuffer, boundFluidDir, dvBuf];
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-solid-fluid-contact-ss' });
-      pass.setBindGroup(0, group);
       for (const [entryPoint, count] of [
         ['reset_ledger_ss', Math.max(1, particleCount)],
         ['count_contacts_ss', memberCount],
@@ -432,7 +446,13 @@ export function createSchroederSolidFluidContactStage({ device, memberCount, bod
         ['apply_fluid_dv_ss', particleCount],
         ['apply_impulses', bodyCount]
       ]) {
+        const group = createCachedExplicitBindGroup(device, {
+          label: `ulg-solid-fluid-contact-ss-bg-${entryPoint}`,
+          layout: ssPipelines[entryPoint].bindGroupLayout,
+          entries: ssEntryBindingIndices[entryPoint].map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+        });
         pass.setPipeline(ssPipelines[entryPoint].pipeline);
+        pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(count / 64));
       }
       if (!sharedPass) pass.end();

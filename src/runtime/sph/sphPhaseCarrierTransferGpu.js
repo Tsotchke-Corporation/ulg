@@ -1422,6 +1422,20 @@ fn apply_transfer(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 `;
 
+const sphPhaseCarrierTransferCompact8Wgsl = (() => {
+  const fnStart = sphPhaseCarrierTransferWgsl.indexOf('fn skin_front_conversion(source_index: u32) -> FrontConversion {');
+  const nextFn = sphPhaseCarrierTransferWgsl.indexOf('\nfn ', fnStart + 10);
+  if (fnStart < 0 || nextFn < 0) {
+    throw new Error('Unable to build compact-8 phase carrier transfer WGSL');
+  }
+  const strippedFn = sphPhaseCarrierTransferWgsl.slice(0, fnStart)
+    + 'fn skin_front_conversion(source_index: u32) -> FrontConversion {\n'
+    + '  return FrontConversion(0u, 0u, 0u, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0));\n'
+    + '}'
+    + sphPhaseCarrierTransferWgsl.slice(nextFn);
+  return strippedFn.replace('@group(0) @binding(9) var<storage, read> interface_front: array<u32>;\n', '');
+})();
+
 const sphPhaseCarrierTransferDormancyWgsl = sphPhaseCarrierTransferWgsl
   .replace(
     '@group(0) @binding(9) var<storage, read> interface_front: array<u32>;',
@@ -1578,8 +1592,16 @@ export function createSphPhaseCarrierTransferWebGpuEncoderStage({
     interfacePhaseFront,
     device
   );
+  const maxPhaseStorageSlots = Number(device?.limits?.maxStorageBuffersPerShaderStage ?? 0);
+  const compact8PhaseTransferMode = Boolean(
+    maxPhaseStorageSlots > 0
+    && maxPhaseStorageSlots < 10
+    && !resolvedInterfaceFront?.buffer
+  );
   const phaseDormancyEpsilonK = (
-    phaseDormancy && Number.isFinite(Number(phaseDormancy.epsilonK)) && Number(phaseDormancy.epsilonK) >= 0
+    !compact8PhaseTransferMode
+    && (maxPhaseStorageSlots === 0 || maxPhaseStorageSlots >= 10)
+    && phaseDormancy && Number.isFinite(Number(phaseDormancy.epsilonK)) && Number(phaseDormancy.epsilonK) >= 0
   ) ? Number(phaseDormancy.epsilonK) : null;
   const phaseDormancyStage = phaseDormancyEpsilonK != null
     ? acquirePooledPhaseDormancyStage({
@@ -1781,13 +1803,17 @@ export function createSphPhaseCarrierTransferWebGpuEncoderStage({
         computeBufferBinding(6, 'storage'),
         computeBufferBinding(7, 'storage'),
         computeBufferBinding(8, 'uniform'),
-        computeBufferBinding(9, 'read-only-storage'),
+        ...(compact8PhaseTransferMode ? [] : [computeBufferBinding(9, 'read-only-storage')]),
         ...(phaseDormancyStage ? [computeBufferBinding(10, 'read-only-storage')] : [])
       ];
-      const activeWgsl = phaseDormancyStage
-        ? sphPhaseCarrierTransferDormancyWgsl
-        : sphPhaseCarrierTransferWgsl;
-      const cacheSuffix = phaseDormancyStage ? '.g4phase1' : '';
+      const activeWgsl = compact8PhaseTransferMode
+        ? sphPhaseCarrierTransferCompact8Wgsl
+        : (phaseDormancyStage
+            ? sphPhaseCarrierTransferDormancyWgsl
+            : sphPhaseCarrierTransferWgsl);
+      const cacheSuffix = compact8PhaseTransferMode
+        ? '.compact8'
+        : (phaseDormancyStage ? '.g4phase1' : '');
       const preflightPipeline = createCachedExplicitComputePipeline(device, {
         cacheKey: `ulg-sph-phase-carrier-transfer.v4.preflight${cacheSuffix}`,
         label: 'ulg-sph-phase-carrier-transfer-preflight',
@@ -1812,13 +1838,15 @@ export function createSphPhaseCarrierTransferWebGpuEncoderStage({
         { binding: 6, resource: { buffer: outMechanicsBuffer } },
         { binding: 7, resource: { buffer: evidenceBuffer } },
         { binding: 8, resource: { buffer: paramsBuffer } },
-        {
-          binding: 9,
-          resource: {
-            buffer: resolvedInterfaceFront?.buffer
-              || interfaceFrontDummyBuffer(device)
-          }
-        },
+        ...(compact8PhaseTransferMode
+          ? []
+          : [{
+              binding: 9,
+              resource: {
+                buffer: resolvedInterfaceFront?.buffer
+                  || interfaceFrontDummyBuffer(device)
+              }
+            }]),
         ...(phaseDormancyStage
           ? [{ binding: 10, resource: { buffer: phaseDormancyStage.dormantBuffer } }]
           : [])

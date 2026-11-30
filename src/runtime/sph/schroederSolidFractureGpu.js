@@ -299,35 +299,36 @@ export function createSchroederSolidFractureStage({
     initialBodyCount,
     Math.min(maxBodyCapacity, frameCapacity, latticeCapacity)
   );
-  const bindings = [
-    computeBufferBinding(0, 'uniform'),
-    computeBufferBinding(1, 'storage'),
-    computeBufferBinding(2, 'storage'),
-    computeBufferBinding(3, 'read-only-storage'),
-    computeBufferBinding(4, 'storage'),
-    computeBufferBinding(5, 'storage'),
-    computeBufferBinding(6, 'storage'),
-    computeBufferBinding(7, 'storage'),
-    computeBufferBinding(8, 'read-only-storage'),
-    computeBufferBinding(9, 'storage')
+  const bindingTypes = [
+    'uniform',
+    'storage',
+    'storage',
+    'read-only-storage',
+    'storage',
+    'storage',
+    'storage',
+    'storage',
+    'read-only-storage',
+    'storage'
   ];
-  const entryNames = [
-    'cleave_overstressed_bonds',
-    'init_components',
-    'propagate_components',
-    'elect_primary_roots',
-    'allocate_split_bodies',
-    'remap_members_and_proxies'
-  ];
+  // Minimal per-entry-point binding subsets keep every SOL-5 fracture pass <= 6 storage buffers.
+  const entryBindingIndices = {
+    cleave_overstressed_bonds: [0, 1, 2, 5, 6, 8, 9],
+    init_components: [0, 2, 5, 7, 9],
+    propagate_components: [0, 2, 5, 9],
+    elect_primary_roots: [0, 2, 9],
+    allocate_split_bodies: [0, 1, 2, 6, 9],
+    remap_members_and_proxies: [0, 2, 4, 9]
+  };
   const pipelines = Object.fromEntries(
-    entryNames.map((entryPoint) => [
+    Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [
       entryPoint,
       createCachedExplicitComputePipeline(device, {
-        cacheKey: `ulg-sol5-fracture-${entryPoint}.v2`,
+        cacheKey: `ulg-sol5-fracture-${entryPoint}.v3`,
         label: `ulg-sol5-fracture-${entryPoint}`,
         code: schroederSolidFractureWgsl,
         entryPoint,
-        bindings
+        bindings: indices.map((binding) => computeBufferBinding(binding, bindingTypes[binding]))
       })
     ])
   );
@@ -371,21 +372,27 @@ export function createSchroederSolidFractureStage({
     ? null
     : device.createBuffer({ size: Math.max(16, memberCount * 16), usage: GPU_BUFFER_USAGE.STORAGE });
 
-  const bindGroup = device.createBindGroup({
-    layout: pipelines.cleave_overstressed_bonds.bindGroupLayout,
-    entries: [
-      paramsBuffer,
-      frameBuffer,
-      memberBuffer,
-      memberWorldBuffer,
-      proxyBuffer ?? proxyPlaceholder,
-      neighborBuffer,
-      latticeBuffer,
-      thermoBuffer ?? thermoPlaceholder,
-      memberLoadBuffer,
-      topoStateBuffer
-    ].map((buffer, binding) => ({ binding, resource: { buffer } }))
-  });
+  const allBuffers = [
+    paramsBuffer,
+    frameBuffer,
+    memberBuffer,
+    memberWorldBuffer,
+    proxyBuffer ?? proxyPlaceholder,
+    neighborBuffer,
+    latticeBuffer,
+    thermoBuffer ?? thermoPlaceholder,
+    memberLoadBuffer,
+    topoStateBuffer
+  ];
+  const bindGroups = Object.fromEntries(
+    Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [
+      entryPoint,
+      device.createBindGroup({
+        layout: pipelines[entryPoint].bindGroupLayout,
+        entries: indices.map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+      })
+    ])
+  );
 
   let loadsActive = false;
 
@@ -411,24 +418,29 @@ export function createSchroederSolidFractureStage({
         device.queue.writeBuffer(paramsBuffer, 0, raw);
       }
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-sol5-fracture' });
-      pass.setBindGroup(0, bindGroup);
       const mGroups = Math.ceil(memberCount / 64);
       const maxInitGroups = Math.ceil(Math.max(memberCount, safeMaxBodyCapacity) / 64);
       const remapGroups = Math.ceil(Math.max(memberCount, proxyCount, 1) / 64);
 
       pass.setPipeline(pipelines.cleave_overstressed_bonds.pipeline);
+      pass.setBindGroup(0, bindGroups.cleave_overstressed_bonds);
       pass.dispatchWorkgroups(mGroups);
       pass.setPipeline(pipelines.init_components.pipeline);
+      pass.setBindGroup(0, bindGroups.init_components);
       pass.dispatchWorkgroups(maxInitGroups);
       pass.setPipeline(pipelines.propagate_components.pipeline);
+      pass.setBindGroup(0, bindGroups.propagate_components);
       for (let r = 0; r < propagationRounds; r += 1) {
         pass.dispatchWorkgroups(mGroups);
       }
       pass.setPipeline(pipelines.elect_primary_roots.pipeline);
+      pass.setBindGroup(0, bindGroups.elect_primary_roots);
       pass.dispatchWorkgroups(mGroups);
       pass.setPipeline(pipelines.allocate_split_bodies.pipeline);
+      pass.setBindGroup(0, bindGroups.allocate_split_bodies);
       pass.dispatchWorkgroups(mGroups);
       pass.setPipeline(pipelines.remap_members_and_proxies.pipeline);
+      pass.setBindGroup(0, bindGroups.remap_members_and_proxies);
       pass.dispatchWorkgroups(remapGroups);
       if (!sharedPass) pass.end();
       return true;

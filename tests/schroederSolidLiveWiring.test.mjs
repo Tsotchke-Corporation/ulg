@@ -111,5 +111,10 @@ test('Gate 3 B2: unified SS solid wiring passes raw generation on mechanics-only
   assert.equal(contactWgsl.includes('halo_needed > 6i && level < max_level'), false, 'solid-fluid contact must not silently skip fine SS levels');
   assert.equal(thermalWgsl.includes('halo_needed > 6i && level < max_level'), false, 'solid-fluid thermal must not silently skip fine SS levels');
   assert.equal(contactWgsl.includes('if (halo_needed > 8i) { error |= 2u; }'), true, 'solid-fluid contact must flag SS halo overflow explicitly');
-  assert.equal(thermalWgsl.includes('if (halo_needed > 8i) { atomicOr(&coupling_ledger[2], 4); }'), true, 'solid-fluid thermal must flag SS halo overflow explicitly');
+  assert.equal(
+    thermalWgsl.includes('if (halo_needed > 8i) { atomicOr(&fluid_heat[params.counts.y + 2u], 4); }')
+      && thermalWgsl.includes('if (e_tot != 0) { atomicOr(&coupling_ledger[2], e_tot); }'),
+    true,
+    'solid-fluid thermal must flag SS halo overflow explicitly into coupling_ledger[2]'
+  );
 });

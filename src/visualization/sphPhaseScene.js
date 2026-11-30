@@ -338,6 +338,11 @@ import {
   SPH_RESIDENT_SURFACE_DRAW_COMPACT_POSITION_WGSL,
   SPH_RESIDENT_SURFACE_DRAW_OVERLAY_WGSL
 } from './nativeSurfaceMaterialWgsl.js';
+import {
+  ULG_NATIVE_SURFACE_TEMPERATURE_ROWS_SCHEMA,
+  ULG_NATIVE_SURFACE_TEMPERATURE_LAYOUT_NAME,
+  encodeNativeSurfaceTemperatureRowsWebGpu
+} from './nativeSurfaceTemperatureWgsl.js';
 
 export {
   SPH_NATIVE_WEBGPU_BACKGROUND_WGSL,
@@ -13195,12 +13200,22 @@ fn main(
     // that state stable, then stage an exact snapshot of it.
     const backgroundStateStable = backgroundUrl
       ? Boolean(
-        bridge?.backgroundImageTexture
-        && bridge?.backgroundImageTextureUrl === backgroundUrl
-        && !bridge?.envMapPendingUrl
-        && (
-          bridge?.envMapUrl === backgroundUrl
-          || bridge?.envMapFailedUrl === backgroundUrl
+        (
+          bridge?.backgroundImageTexture
+          && bridge?.backgroundImageTextureUrl === backgroundUrl
+          && !bridge?.envMapPendingUrl
+          && (
+            bridge?.envMapUrl === backgroundUrl
+            || bridge?.envMapFailedUrl === backgroundUrl
+          )
+        )
+        || (
+          !diagnosticPixelProofEnabled
+          && (
+            !sphResidentSurfaceDrawRenderBridge
+            || bridge?.backgroundImageFailedUrl === backgroundUrl
+            || (!bridge?.backgroundImageTexture && !bridge?.envMapPendingUrl)
+          )
         )
       )
       : Boolean(
@@ -19701,7 +19716,9 @@ fn main(
           nativeSurfaceValidationCadence.offscreenValidationNeeded;
         bridge.nativeSurfaceOffscreenValidationSkippedReason =
           nativeSurfaceValidationCadence.offscreenValidationSkippedReason;
-        ensureSphResidentSurfaceEnvMap(bridge);
+        if (!stageOnly) {
+          ensureSphResidentSurfaceEnvMap(bridge);
+        }
         if (stageOnly && typeof onStageInputsFrozen === 'function') {
           const snapshot = onStageInputsFrozen({
             bridge,
@@ -28325,13 +28342,31 @@ fn main(
 
   function createRenderFieldSurfaceTableForBatches(batches, {
     maxResolution = RESIDENT_RENDER_FIELD_MAX_RESOLUTION,
-    minResolution = null
+    minResolution = null,
+    maxStorageBufferBindingSize = null
   } = {}) {
-    const resolvedMaxResolution = Math.max(2, Math.round(Number(maxResolution) || RESIDENT_RENDER_FIELD_MAX_RESOLUTION));
+    const activeStorageLimit = Number(
+      maxStorageBufferBindingSize
+      ?? globalThis.__ulgActiveWebGpuLimits?.maxStorageBufferBindingSize
+      ?? globalThis.__ulgPeerComputeCapabilities?.webgpu?.maxStorageBufferBindingSizeBytes
+      ?? 0
+    );
+    const batchCount = Math.max(1, Array.isArray(batches) ? batches.length : 1);
+    const accumBytesPerCell = 15 * Uint32Array.BYTES_PER_ELEMENT;
+    const storageLimitMaxResolution = Number.isFinite(activeStorageLimit) && activeStorageLimit >= accumBytesPerCell * 8
+      ? Math.max(2, Math.floor(Math.cbrt(Math.max(8, Math.floor((activeStorageLimit * 0.85) / accumBytesPerCell / batchCount)))))
+      : RESIDENT_RENDER_FIELD_MAX_RESOLUTION;
+    const resolvedMaxResolution = Math.max(
+      2,
+      Math.min(
+        Math.round(Number(maxResolution) || RESIDENT_RENDER_FIELD_MAX_RESOLUTION),
+        storageLimitMaxResolution
+      )
+    );
     // GPU-resident marching cubes can afford far denser fields than the
     // legacy CPU-tuned SURFACE_CONFIG resolutions; callers with a memory
     // budget pass it as a floor so the field actually uses the budget.
-    const resolvedMinResolution = Math.max(0, Math.round(Number(minResolution) || 0));
+    const resolvedMinResolution = Math.max(0, Math.min(Math.round(Number(minResolution) || 0), resolvedMaxResolution));
     const descriptors = batches.map((batch) => {
       const baseConfig = surfaceConfigForDescriptor(batch.renderKey, batch.phase);
       const config = adaptiveCpuSurfaceConfig(baseConfig, batch.count);
@@ -33684,16 +33719,26 @@ fn main(
         device?.limits?.maxStorageBufferBindingSize
         ?? deviceResult?.device?.limits?.maxStorageBufferBindingSize
       );
+      const capabilityMcBudget = Number(
+        globalThis.__ulgPeerComputeCapabilities?.recommendedMarchingCubesVertexBudgetBytes
+      );
       const rawRequestedNativeMcBudget = Math.max(
         SPH_GPU_RENDER_SURFACE_VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT,
         Math.round(
           Number(nativeMarchingCubesMaxVertexRowsBufferByteLength)
+          || (Number.isFinite(capabilityMcBudget) && capabilityMcBudget > 0 ? capabilityMcBudget : 0)
           || SPH_NATIVE_MARCHING_CUBES_VERTEX_ROWS_BYTE_BUDGET_DEFAULT
         )
       );
+      const mobileConservativeCap =
+        Number.isFinite(activeDeviceStorageLimit)
+        && activeDeviceStorageLimit > 0
+        && activeDeviceStorageLimit <= 134_217_728
+          ? Math.floor(activeDeviceStorageLimit * 0.5)
+          : activeDeviceStorageLimit;
       const requestedNativeMarchingCubesMaxVertexRowsBufferByteLength =
-        Number.isFinite(activeDeviceStorageLimit) && activeDeviceStorageLimit > 0
-          ? Math.min(rawRequestedNativeMcBudget, Math.floor(activeDeviceStorageLimit))
+        Number.isFinite(mobileConservativeCap) && mobileConservativeCap > 0
+          ? Math.min(rawRequestedNativeMcBudget, Math.floor(mobileConservativeCap))
           : rawRequestedNativeMcBudget;
       const requestedNativeMarchingCubesMaxResolution = Math.max(
         2,
@@ -34006,13 +34051,15 @@ fn main(
       const nativeMarchingCubesSurfaceTableMaxResolution = useNativeMarchingCubesSurfaceTableBudget
         ? nativeMarchingCubesRenderFieldResolutionForVertexRowsBudget(fieldBatches.length, {
           maxVertexRowsBufferByteLength: requestedNativeMarchingCubesMaxVertexRowsBufferByteLength,
+          maxStorageBufferBindingSize: activeDeviceStorageLimit,
           maxResolution: requestedNativeMarchingCubesMaxResolution,
           vertexRowsBudgetEnforcedByExtraction: true
         })
         : null;
       const nativeMarchingCubesVertexRowsBudget = useNativeMarchingCubesSurfaceTableBudget
         ? nativeMarchingCubesVertexRowsBudgetPerSurface(fieldBatches.length, {
-          maxVertexRowsBufferByteLength: requestedNativeMarchingCubesMaxVertexRowsBufferByteLength
+          maxVertexRowsBufferByteLength: requestedNativeMarchingCubesMaxVertexRowsBufferByteLength,
+          maxStorageBufferBindingSize: activeDeviceStorageLimit
         })
         : 0;
       const residentBudgetedSurfaceTable = useNativeMarchingCubesSurfaceTableBudget
@@ -34298,15 +34345,15 @@ fn main(
           'stale-resident-render-refresh-after-render-field-build'
         );
         if (
-          sphParticleState?.rigidBodies?.bodies?.length > 0
+          nextSphParticleState?.rigidBodies?.bodies?.length > 0
           && renderFieldExecution?.fieldRowsBuffer
           && resolvedDeviceResult?.device
-          && sphGpuParticleUpload?.identityBuffer
+          && (nextSphUpload?.identityBuffer || sphGpuParticleUpload?.identityBuffer)
         ) {
           try {
             const t0SolidFamily = ensureSchroederSolidRigidFamilyForUpload(
-              sphGpuParticleUpload,
-              sphParticleState.rigidBodies,
+              nextSphUpload || sphGpuParticleUpload,
+              nextSphParticleState.rigidBodies,
               resolvedDeviceResult.device
             );
             if (t0SolidFamily) {
@@ -38937,26 +38984,41 @@ fn main(
         materialProperties: currentMaterialProperties,
         reactionTable: sphReactionTable
       });
+      const workerActiveStorageLimit = Number(
+        globalThis.__ulgActiveWebGpuLimits?.maxStorageBufferBindingSize
+        ?? globalThis.__ulgPeerComputeCapabilities?.webgpu?.maxStorageBufferBindingSizeBytes
+        ?? 0
+      );
       workerOwnedIsosurfaceSurfaceTable =
         workerOwnedIsosurfaceBatches.length > 0
           ? createRenderFieldSurfaceTableForBatches(
               workerOwnedIsosurfaceBatches,
               {
                 maxResolution: SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION,
-                minResolution: SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION
+                minResolution: SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION,
+                maxStorageBufferBindingSize: workerActiveStorageLimit || null
               }
             )
           : null;
+      const effectiveWorkerFieldRes = workerOwnedIsosurfaceSurfaceTable?.descriptors?.[0]?.resolution
+        ?? SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION;
+      const workerMcBudgetBytes = Number(
+        globalThis.__ulgPeerComputeCapabilities?.recommendedMarchingCubesVertexBudgetBytes
+      ) || undefined;
       workerOwnedIsosurfaceBudget = workerOwnedIsosurfaceSurfaceTable
         ? Math.max(
             3,
             Math.floor(
               Math.min(
                 nativeMarchingCubesVertexRowsBudgetPerSurface(
-                  workerOwnedIsosurfaceSurfaceTable.surfaceCount
+                  workerOwnedIsosurfaceSurfaceTable.surfaceCount,
+                  {
+                    ...(workerMcBudgetBytes ? { maxVertexRowsBufferByteLength: workerMcBudgetBytes } : {}),
+                    maxStorageBufferBindingSize: workerActiveStorageLimit || null
+                  }
                 ),
                 SPH_NATIVE_MARCHING_CUBES_MAX_VERTICES_PER_VOXEL
-                  * (SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION - 1) ** 3
+                  * (effectiveWorkerFieldRes - 1) ** 3
               ) / 3
             ) * 3
           )

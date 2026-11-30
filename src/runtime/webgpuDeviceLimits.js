@@ -1,9 +1,10 @@
 const DEFAULT_STORAGE_BUFFERS_PER_STAGE = 8;
-// The canonical contact-energy solver binds twelve storage buffers in one
-// shader stage; the live G6 thermal-potential derived prepass binds fifteen.
-// Require twelve as the hard floor and request up to sixteen whenever the
-// adapter exposes it so live closures activate without rejecting 12-slot
-// fallback adapters.
+// WebGPU baseline spec floor (e.g. ARM Mali-G715 on Pixel 9 Pro / Android Chrome,
+// mobile Adreno, and compact Metal adapters expose 8..10 storage buffers per stage).
+// ULG's compact 8-slot shader path runs full physics natively on >= 8 slots, while
+// >= 12-slot desktop/workstation adapters unlock the full 12..16-slot canonical
+// exact-ledger & derived thermal-potential prepass.
+export const RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE = DEFAULT_STORAGE_BUFFERS_PER_STAGE;
 export const RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE = 12;
 export const RESIDENT_SPH_PREFERRED_STORAGE_BUFFERS_PER_STAGE = 16;
 const DEFAULT_WEBGPU_MAX_BUFFER_SIZE = 256 * 1024 * 1024;
@@ -16,17 +17,26 @@ function finitePositiveLimit(value) {
   return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
+export function classifyResidentSphStorageBindingTier(maxStorageBuffersPerShaderStage = 0) {
+  const slots = finitePositiveLimit(maxStorageBuffersPerShaderStage);
+  if (slots >= RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE) return 'canonical-12+';
+  if (slots >= RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE) return 'compact-8';
+  return 'blocked';
+}
+
 export function residentSphWebGpuLimitsForAdapter(adapterOrLimits = null) {
   const limits = adapterOrLimits?.limits || adapterOrLimits || {};
   const adapterStorageLimit = finitePositiveLimit(limits.maxStorageBuffersPerShaderStage);
   const adapterMaxBufferSize = finitePositiveLimit(limits.maxBufferSize);
   const adapterMaxStorageBufferBindingSize = finitePositiveLimit(limits.maxStorageBufferBindingSize);
-  const requestedStorageBuffersPerStage = adapterStorageLimit > RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+  // Never request a storage-buffer limit higher than what a real adapter exposes
+  // (Pixel 9 Pro Mali-G715 & mobile Android WebGPU adapters commonly expose 8..10).
+  // Keep 12 as the synthetic fallback when a test stub omits adapter.limits.
+  const requestedStorageBuffersPerStage = adapterStorageLimit >= RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
     ? Math.min(adapterStorageLimit, RESIDENT_SPH_PREFERRED_STORAGE_BUFFERS_PER_STAGE)
-    : Math.max(
-        DEFAULT_STORAGE_BUFFERS_PER_STAGE,
-        RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
-      );
+    : (adapterStorageLimit > 0
+      ? adapterStorageLimit
+      : RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE);
   const requiredLimits = {
     maxStorageBuffersPerShaderStage: requestedStorageBuffersPerStage
   };
@@ -39,8 +49,10 @@ export function residentSphWebGpuLimitsForAdapter(adapterOrLimits = null) {
       WEBGPU_MAX_BUFFER_SIZE_CEILING
     );
   }
+  const effectiveSlots = adapterStorageLimit || requestedStorageBuffersPerStage;
   return {
     requiredLimits,
+    storageBindingTier: classifyResidentSphStorageBindingTier(effectiveSlots),
     adapterLimits: {
       maxStorageBuffersPerShaderStage: adapterStorageLimit || null,
       maxBufferSize: adapterMaxBufferSize || null,

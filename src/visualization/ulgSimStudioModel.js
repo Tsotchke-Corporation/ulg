@@ -1134,7 +1134,8 @@ export function deriveSimulationLoadingStatus(telemetry = null, {
     };
   }
 
-  if (!telemetry.ready || telemetry.authorityHostStatus === 'initializing' || !telemetry.workerReady) {
+  const mainNativeActive = telemetry.displayOwner === 'main-native' || telemetry.mainNativeVisualReady === true;
+  if (!telemetry.ready || telemetry.authorityHostStatus === 'initializing' || (!telemetry.workerReady && !mainNativeActive)) {
     const sub = Math.min(68, 48 + (elapsedMs / 260));
     return {
       ready: false,
@@ -1145,7 +1146,7 @@ export function deriveSimulationLoadingStatus(telemetry = null, {
     };
   }
 
-  if (!telemetry.workerVisualReady) {
+  if (!telemetry.workerVisualReady && !telemetry.mainNativeVisualReady) {
     const sub = Math.min(95, 72 + Math.min(23, (elapsedMs / 650)));
     return {
       ready: false,

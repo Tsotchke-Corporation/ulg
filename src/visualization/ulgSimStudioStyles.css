@@ -106,10 +106,104 @@ body {
 }
 
 .ulg-empty-copy {
-  margin: 0 0 20px;
+  margin: 0 0 16px;
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--ulg-text-muted);
+}
+
+/* PeerCompute Hardware & WebGPU Capabilities Panel on Launcher & Studio */
+.ulg-cap-panel {
+  margin: 0 0 16px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--ulg-border);
+  background: var(--ulg-surface-soft);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ulg-cap-panel[data-tier="compact-8"] {
+  border-color: rgba(247, 200, 106, 0.48);
+}
+
+.ulg-cap-panel[data-tier="blocked"] {
+  border-color: rgba(255, 122, 138, 0.55);
+}
+
+.ulg-cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ulg-cap-title {
+  font-family: var(--ulg-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--ulg-cyan);
+}
+
+.ulg-cap-badge {
+  font-family: var(--ulg-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ulg-border-strong);
+  background: var(--ulg-accent-dim);
+  color: var(--ulg-accent);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ulg-cap-panel[data-tier="compact-8"] .ulg-cap-badge {
+  color: var(--ulg-amber);
+  border-color: rgba(247, 200, 106, 0.55);
+  background: rgba(247, 200, 106, 0.12);
+}
+
+.ulg-cap-panel[data-tier="blocked"] .ulg-cap-badge {
+  color: var(--ulg-danger);
+  border-color: rgba(255, 122, 138, 0.6);
+  background: rgba(255, 122, 138, 0.14);
+}
+
+.ulg-cap-metrics {
+  font-family: var(--ulg-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ulg-text);
+  overflow-wrap: anywhere;
+}
+
+.ulg-cap-note {
+  font-family: var(--ulg-font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ulg-amber);
+  overflow-wrap: anywhere;
+}
+
+.ulg-cap-note[data-severity="error"] {
+  color: var(--ulg-danger);
+}
+
+.ulg-cap-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* Single top-right hamburger launcher */

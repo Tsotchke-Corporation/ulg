@@ -944,20 +944,40 @@ export function createSchroederSolidRigidStage({ device, bodyCount, memberCount,
     throw new TypeError('The rigid stage needs bodies, members and their buffers');
   }
   if (proxyCount > 0 && !proxyBuffer) throw new TypeError('Contact proxies need their buffer');
-  if (!(Number(device.limits?.maxStorageBuffersPerShaderStage) >= 12)) {
-    throw new RangeError('The rigid lane binds 12 storage buffers; request the resident SPH device limits');
+  if (!(Number(device.limits?.maxStorageBuffersPerShaderStage) >= 7)) {
+    throw new RangeError('The rigid lane requires at least 7 storage buffers per compute stage');
   }
   const code = schroederSolidRigidWgsl({ workgroupSize });
-  const bindings = ['uniform', 'storage', 'storage', 'storage', 'storage', 'storage',
-    'storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage']
-    .map((type, binding) => computeBufferBinding(binding, type));
-  const pipelines = Object.fromEntries(['integrate_bodies', 'regenerate_members', 'drain_reductions',
-    'kick_bodies', 'warm_start_proxies', 'contact_proxies', 'clear_body_bounds', 'measure_body_bounds',
-    'warm_start_pairs', 'contact_pairs', 'apply_contact',
-    'drift_bodies',
-    'rebase_prepare', 'rebase_members', 'rebase_proxies', 'rebase_commit']
-    .map(entryPoint => [entryPoint, createCachedExplicitComputePipeline(device, {
-      cacheKey: `ulg-solid-rigid-${entryPoint}-wg${workgroupSize}.v3`, label: `ulg-solid-rigid-${entryPoint}`, code, entryPoint, bindings })]));
+  const bindingTypes = ['uniform', 'storage', 'storage', 'storage', 'storage', 'storage',
+    'storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage'];
+  // Exact minimal per-entry-point binding subsets keep every dispatch <= 6 storage buffers
+  // (8-slot mobile WebGPU native, e.g. Pixel 9 Pro ARM Mali-G715) with zero extra passes.
+  const entryBindingIndices = {
+    integrate_bodies: [0, 1],
+    kick_bodies: [0, 1],
+    warm_start_proxies: [0, 1, 2, 6, 7, 8],
+    contact_proxies: [0, 1, 2, 6, 7, 8],
+    clear_body_bounds: [0, 12],
+    measure_body_bounds: [0, 2, 6, 12],
+    warm_start_pairs: [0, 1, 2, 6, 7, 8, 12],
+    contact_pairs: [0, 1, 2, 6, 7, 8],
+    apply_contact: [0, 1, 8, 9],
+    drift_bodies: [0, 1, 5],
+    regenerate_members: [0, 1, 2, 3, 4],
+    drain_reductions: [0, 4, 5],
+    rebase_prepare: [0, 1, 5, 11],
+    rebase_members: [0, 1, 2, 11],
+    rebase_proxies: [0, 1, 6, 7, 11],
+    rebase_commit: [0, 1, 5, 10, 11]
+  };
+  const pipelines = Object.fromEntries(Object.entries(entryBindingIndices)
+    .map(([entryPoint, indices]) => [entryPoint, createCachedExplicitComputePipeline(device, {
+      cacheKey: `ulg-solid-rigid-${entryPoint}-wg${workgroupSize}.v4`,
+      label: `ulg-solid-rigid-${entryPoint}`,
+      code,
+      entryPoint,
+      bindings: indices.map((binding) => computeBufferBinding(binding, bindingTypes[binding]))
+    })]));
   const params = device.createBuffer({ label: 'ulg-solid-rigid-params', size: 96,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
   const memberWorldBuffer = device.createBuffer({ label: 'ulg-solid-member-world', size: memberCount * 32,
@@ -994,11 +1014,16 @@ export function createSchroederSolidRigidStage({ device, bodyCount, memberCount,
   // Body-body partner reach: proxies closer than the near band plus two steps
   // at this speed are paired at warm start (SOL-2).
   f.set([contactLaw.restitutionThresholdMPerS, contactLaw.pairReachSpeedMPerS ?? 5, 0, 0], 20);
-  const bindGroup = device.createBindGroup({ layout: pipelines.integrate_bodies.bindGroupLayout,
-    entries: [params, frameBuffer, memberBuffer, memberWorldBuffer, counterBuffer, reductionBuffer,
-      proxyBuffer ?? placeholderProxies, proxyStateBuffer, contactCounterBuffer, impulseLedgerBuffer,
-      latticeBuffer ?? ownedLattice, rebaseBuffer, bodyBoundsBuffer]
-      .map((buffer, binding) => ({ binding, resource: { buffer } })) });
+  const allBuffers = [params, frameBuffer, memberBuffer, memberWorldBuffer, counterBuffer, reductionBuffer,
+    proxyBuffer ?? placeholderProxies, proxyStateBuffer, contactCounterBuffer, impulseLedgerBuffer,
+    latticeBuffer ?? ownedLattice, rebaseBuffer, bodyBoundsBuffer];
+  const bindGroups = Object.fromEntries(Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [
+    entryPoint,
+    device.createBindGroup({
+      layout: pipelines[entryPoint].bindGroupLayout,
+      entries: indices.map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+    })
+  ]));
   return Object.freeze({
     memberWorldBuffer, reductionBuffer, counterBuffer, reductionRows: rows, impulseLedgerBuffer, proxyStateBuffer,
     prepare(dtSeconds) {
@@ -1009,9 +1034,9 @@ export function createSchroederSolidRigidStage({ device, bodyCount, memberCount,
       if (!prepared) { f[7] = dtSeconds; device.queue.writeBuffer(params, 0, words); }
       const bodyGroups = Math.ceil(bodyCount / 64);
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-solid-rigid' });
-      pass.setBindGroup(0, bindGroup);
       const dispatch = (entryPoint, groups) => {
         pass.setPipeline(pipelines[entryPoint].pipeline);
+        pass.setBindGroup(0, bindGroups[entryPoint]);
         pass.dispatchWorkgroups(groups);
       };
       if (dtSeconds > 0) {

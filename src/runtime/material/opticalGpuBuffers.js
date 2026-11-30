@@ -14,7 +14,9 @@ import { opticalLookupWgsl } from '../../../ulg-gpu-abi/src/wgsl.js';
 import { zForSymbol } from '../electronicStructure/periodicTable.js';
 import { computeBufferBinding, createExplicitComputePipeline } from '../webgpuComputeLayout.js';
 import {
+  RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE,
   RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE,
+  classifyResidentSphStorageBindingTier,
   residentSphWebGpuLimitsForAdapter,
   attachWebGpuUncapturedErrorTelemetry,
   residentSphWebGpuFeaturesForAdapter,
@@ -850,12 +852,12 @@ export async function requestOpticalGpuDevice(navigatorRef = globalThis.navigato
   if (!adapter) {
     return { status: 'blocked-webgpu-unavailable', reason: 'requestAdapter returned null', device: null };
   }
-  const { requiredLimits, adapterLimits } = residentSphWebGpuLimitsForAdapter(adapter);
+  const { requiredLimits, adapterLimits, storageBindingTier } = residentSphWebGpuLimitsForAdapter(adapter);
   // Browser GPUAdapter objects always expose limits. Some injected/test
   // adapters intentionally implement only requestDevice(); in that case the
   // requested limit is still sent to requestDevice and that authority decides
-  // admission. Only reject early when the adapter positively reports an
-  // under-limit value.
+  // admission. Only reject early when the adapter positively reports a value
+  // below the WebGPU baseline 8-slot compact floor.
   const explicitlyExposedStorageLimit = Number(
     adapter?.limits?.maxStorageBuffersPerShaderStage
   );
@@ -863,13 +865,14 @@ export async function requestOpticalGpuDevice(navigatorRef = globalThis.navigato
     Number.isFinite(explicitlyExposedStorageLimit)
     && explicitlyExposedStorageLimit > 0
     && explicitlyExposedStorageLimit
-      < RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE
+      < RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
   ) {
     return {
       status: 'blocked-webgpu-resident-storage-limit',
-      reason: `resident WebGPU requires ${RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; adapter exposes ${adapterLimits.maxStorageBuffersPerShaderStage || 0}`,
+      reason: `resident WebGPU requires at least ${RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE} storage buffers per shader stage; adapter exposes ${adapterLimits.maxStorageBuffersPerShaderStage || 0}`,
       device: null,
       requiredLimits,
+      storageBindingTier: 'blocked',
       requiredFeatures: [],
       adapterFeatures: [],
       enabledFeatures: [],
@@ -885,16 +888,38 @@ export async function requestOpticalGpuDevice(navigatorRef = globalThis.navigato
   const deviceDescriptor = webGpuDeviceDescriptorForResidentSph(adapter, {
     timestampProfilingRequested
   });
-  const device = await adapter.requestDevice(deviceDescriptor);
+  let device;
+  try {
+    device = await adapter.requestDevice(deviceDescriptor);
+  } catch (error) {
+    // Retry cleanly without optional promoted limits if a mobile driver rejects
+    // a promoted limit key, preserving core WebGPU 8-slot capability.
+    if (deviceDescriptor?.requiredLimits) {
+      const fallbackDesc = { ...deviceDescriptor };
+      delete fallbackDesc.requiredLimits;
+      device = await adapter.requestDevice(Object.keys(fallbackDesc).length > 0 ? fallbackDesc : undefined);
+    } else {
+      throw error;
+    }
+  }
   attachWebGpuUncapturedErrorTelemetry(device, { label: 'optical-resident-sph' });
   if (typeof onDeviceLost === 'function') {
     watchDeviceLost(device, onDeviceLost);
+  }
+  const grantedStorageLimit = Number(
+    device?.limits?.maxStorageBuffersPerShaderStage
+      ?? adapterLimits.maxStorageBuffersPerShaderStage
+      ?? requiredLimits.maxStorageBuffersPerShaderStage
+  );
+  if (device?.limits && typeof globalThis === 'object') {
+    globalThis.__ulgActiveWebGpuLimits = device.limits;
   }
   return {
     status: 'webgpu-device-ready',
     reason: 'device acquired',
     device,
     requiredLimits,
+    storageBindingTier: classifyResidentSphStorageBindingTier(grantedStorageLimit || storageBindingTier),
     requiredFeatures: [...featureEvidence.requiredFeatures],
     adapterFeatures: [...featureEvidence.adapterFeatures],
     enabledFeatures: device?.features

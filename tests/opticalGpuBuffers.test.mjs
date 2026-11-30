@@ -396,17 +396,52 @@ test('requestOpticalGpuDevice asks for the canonical resident SPH storage-buffer
   assert.equal(result.adapterLimits.maxStorageBufferBindingSize, 512 * 1024 * 1024);
 });
 
-test('requestOpticalGpuDevice rejects an adapter below the canonical resident storage-buffer limit', async () => {
+test('requestOpticalGpuDevice admits 8-slot mobile adapters in compact-8 tier and rejects < 8-slot adapters', async () => {
   let requestDeviceCount = 0;
-  const result = await requestOpticalGpuDevice({
+  let requestedDescriptor = null;
+  const compactResult = await requestOpticalGpuDevice({
     gpu: {
       async requestAdapter() {
         return {
           limits: {
-            maxStorageBuffersPerShaderStage: 8
+            maxStorageBuffersPerShaderStage: 8,
+            maxBufferSize: 256 * 1024 * 1024,
+            maxStorageBufferBindingSize: 128 * 1024 * 1024
+          },
+          async requestDevice(descriptor) {
+            requestDeviceCount += 1;
+            requestedDescriptor = descriptor;
+            return {
+              limits: {
+                maxStorageBuffersPerShaderStage: 8,
+                maxBufferSize: 256 * 1024 * 1024,
+                maxStorageBufferBindingSize: 128 * 1024 * 1024
+              },
+              lost: new Promise(() => {})
+            };
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(compactResult.status, 'webgpu-device-ready');
+  assert.equal(compactResult.storageBindingTier, 'compact-8');
+  assert.equal(compactResult.requiredLimits.maxStorageBuffersPerShaderStage, 8);
+  assert.equal(requestedDescriptor?.requiredLimits?.maxStorageBuffersPerShaderStage, 8);
+  assert.equal(compactResult.adapterLimits.maxStorageBuffersPerShaderStage, 8);
+  assert.equal(requestDeviceCount, 1);
+
+  let underMinRequestCount = 0;
+  const blockedResult = await requestOpticalGpuDevice({
+    gpu: {
+      async requestAdapter() {
+        return {
+          limits: {
+            maxStorageBuffersPerShaderStage: 4
           },
           async requestDevice() {
-            requestDeviceCount += 1;
+            underMinRequestCount += 1;
             return { lost: new Promise(() => {}) };
           }
         };
@@ -414,12 +449,12 @@ test('requestOpticalGpuDevice rejects an adapter below the canonical resident st
     }
   });
 
-  assert.equal(result.status, 'blocked-webgpu-resident-storage-limit');
-  assert.match(result.reason, /requires 12 storage buffers/);
-  assert.equal(result.device, null);
-  assert.equal(result.requiredLimits.maxStorageBuffersPerShaderStage, 12);
-  assert.equal(result.adapterLimits.maxStorageBuffersPerShaderStage, 8);
-  assert.equal(requestDeviceCount, 0);
+  assert.equal(blockedResult.status, 'blocked-webgpu-resident-storage-limit');
+  assert.match(blockedResult.reason, /requires at least 8 storage buffers/);
+  assert.equal(blockedResult.device, null);
+  assert.equal(blockedResult.storageBindingTier, 'blocked');
+  assert.equal(blockedResult.adapterLimits.maxStorageBuffersPerShaderStage, 4);
+  assert.equal(underMinRequestCount, 0);
 });
 
 test('requestOpticalGpuDevice asks for adapter-scale resident buffer limits', async () => {

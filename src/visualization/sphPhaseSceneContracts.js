@@ -9757,11 +9757,19 @@ export function nativeMarchingCubesRenderFieldResolutionForVertexRowsBudget(surf
     2,
     Math.round(Number(maxResolution) || RESIDENT_RENDER_FIELD_MAX_RESOLUTION)
   );
+  const sourceLocalAccumBytesPerCell = 15 * Uint32Array.BYTES_PER_ELEMENT;
+  const deviceAccumFieldCellCap = Number.isFinite(deviceStorageLimit)
+    && deviceStorageLimit >= sourceLocalAccumBytesPerCell * 8
+    ? Math.floor((deviceStorageLimit * 0.88) / sourceLocalAccumBytesPerCell)
+    : Infinity;
   const resolvedTotalFieldCellBudget = Math.max(
     8,
-    Math.round(
-      Number(maxTotalFieldCells)
-      || SPH_NATIVE_RENDER_FIELD_TOTAL_CELLS_BUDGET_DEFAULT
+    Math.min(
+      Math.round(
+        Number(maxTotalFieldCells)
+        || SPH_NATIVE_RENDER_FIELD_TOTAL_CELLS_BUDGET_DEFAULT
+      ),
+      deviceAccumFieldCellCap
     )
   );
   const totalFieldCellBudgetResolution = Math.max(

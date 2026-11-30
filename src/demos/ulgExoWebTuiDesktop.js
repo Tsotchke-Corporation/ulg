@@ -29,6 +29,10 @@ import {
   ULG_DESKTOP_SHADER_STORAGE_KEY,
   createUlgDesktopShaderStackController
 } from './ulgDesktopShaderStack.js';
+import {
+  probeUlgCapabilities,
+  runUlgCapabilityBenchmark
+} from '../runtime/ulgPeerComputeCapabilities.js';
 
 export const ULG_DESKTOP_APPS = Object.freeze([
   {
@@ -153,9 +157,36 @@ export function mountUlgExoWebTuiDesktop() {
   const cascadeBtn = document.getElementById('exo-cascade-btn');
   const crtBtn = document.getElementById('exo-crt-btn');
   const degaussBtn = document.getElementById('exo-degauss-btn');
+  const capBtn = document.getElementById('exo-cap-btn');
   const consoleBtn = document.getElementById('exo-console-btn');
   const clockEl = document.getElementById('exo-clock');
   const shaderOverlayEl = document.getElementById('exo-shader-overlay');
+  let capabilityProfile = null;
+  let capabilityBenchRunning = false;
+
+  function syncCapabilityBadge() {
+    if (!capBtn) return;
+    if (!capabilityProfile) {
+      capBtn.textContent = '⚡ GPU:…';
+      return;
+    }
+    const gpu = capabilityProfile.webgpu || {};
+    if (!gpu.available) {
+      capBtn.textContent = '⚠ NO GPU';
+    } else if (capabilityProfile.compactMobileGpuMode) {
+      capBtn.textContent = `⚡ ${gpu.maxStorageBuffersPerShaderStage ?? 8}S·8C`;
+    } else {
+      capBtn.textContent = `⚡ ${gpu.maxStorageBuffersPerShaderStage ?? '?'}S·${gpu.maxStorageBufferBindingSizeMB ?? '?'}M`;
+    }
+    capBtn.title = `PeerCompute Capabilities: ${capabilityProfile.summaryBadge} (${gpu.adapterName || 'n/a'})`;
+  }
+
+  void probeUlgCapabilities().then((profile) => {
+    capabilityProfile = profile;
+    syncCapabilityBadge();
+    renderConsoleWindow();
+  }).catch(() => {});
+  capBtn?.addEventListener('click', () => openLab('console'));
 
   // --- ExoWebTUI Theme & Wallpaper State ---
   let activeThemeSpec = shellThemeById('section9');
@@ -642,7 +673,34 @@ export function mountUlgExoWebTuiDesktop() {
       `;
     }).join('');
 
+    const capHtml = capabilityProfile
+      ? (() => {
+          const gpu = capabilityProfile.webgpu || {};
+          const bench = capabilityProfile.benchmark;
+          const note = capabilityProfile.blockers?.[0] || capabilityProfile.advisories?.[0] || '';
+          return `
+            <div style="color:var(--exo-muted);margin-bottom:6px;line-height:1.5;">
+              Tier: <b style="color:var(--exo-accent);">${capabilityProfile.summaryBadge}</b><br/>
+              Adapter: <b style="color:var(--exo-text);">${gpu.adapterName || 'Unavailable'}</b> ·
+              Profile: <b style="color:var(--exo-text);">${gpu.storageBindingTier || 'blocked'}</b> ·
+              MC Budget: <b style="color:var(--exo-text);">${capabilityProfile.recommendedMarchingCubesVertexBudgetMB} MB</b> ·
+              CPU: <b style="color:var(--exo-text);">${capabilityProfile.cpuCores ?? '?'} cores</b> ·
+              WASM: <b style="color:var(--exo-text);">${capabilityProfile.wasm?.simd ? 'SIMD' : 'base'}${capabilityProfile.wasm?.threads ? '+SAB' : ''}</b>
+              ${bench ? `<br/>Benchmark: <b style="color:var(--exo-accent);">${String(bench.performanceClass || 'ok').toUpperCase()}</b> (score ${Math.round(bench.overallScore ?? 0)})` : ''}
+              ${note ? `<br/><span style="color:var(--exo-accent);">${note}</span>` : ''}
+            </div>
+            <div class="exo-chip-grid">
+              <button type="button" class="exo-bar-btn" data-exo-act="bench-cap" ${capabilityBenchRunning || !gpu.available ? 'disabled' : ''}>${capabilityBenchRunning ? '⚡ Benchmarking…' : '⚡ Benchmark Hardware'}</button>
+            </div>
+          `;
+        })()
+      : '<div style="color:var(--exo-muted);">Probing PeerCompute WebGPU &amp; hardware capabilities…</div>';
+
     el.innerHTML = `
+      <div class="exo-console-sec">
+        <h3>⚡ PEERCOMPUTE HARDWARE &amp; WEBGPU CAPABILITIES</h3>
+        ${capHtml}
+      </div>
       <div class="exo-console-sec">
         <h3>▣ ULG // EXOWEB TUI WORKSPACE</h3>
         <div style="color:var(--exo-muted);margin-bottom:8px;">
@@ -715,6 +773,20 @@ export function mountUlgExoWebTuiDesktop() {
     el.querySelectorAll('[data-exo-act="degauss"]').forEach((btn) => {
       btn.addEventListener('click', () => {
         shaderStack?.degauss();
+      });
+    });
+    el.querySelectorAll('[data-exo-act="bench-cap"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (capabilityBenchRunning) return;
+        capabilityBenchRunning = true;
+        renderConsoleWindow();
+        try {
+          capabilityProfile = await runUlgCapabilityBenchmark({ force: true });
+        } finally {
+          capabilityBenchRunning = false;
+          syncCapabilityBadge();
+          renderConsoleWindow();
+        }
       });
     });
     el.querySelector('[data-exo-act="tile"]')?.addEventListener('click', () => tileAll());

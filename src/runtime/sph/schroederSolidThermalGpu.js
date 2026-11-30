@@ -68,6 +68,19 @@ ${sphFiniteWallEnergyAddWgsl('finite_wall_state')}
 
 const NONE: u32 = 0xffffffffu;
 
+fn solid_pending_wall_energy_add(face: u32, energy_j: f32) {
+  if (face >= 6u || energy_j == 0.0 || energy_j != energy_j) { return; }
+  let word = params.counts.y * ${4 * FORMAT.wordCount}u + 4u + face;
+  if (word >= arrayLength(&heat_counters)) { return; }
+  var prior = atomicLoad(&heat_counters[word]);
+  loop {
+    let next = bitcast<u32>(bitcast<f32>(prior) + energy_j);
+    let exchanged = atomicCompareExchangeWeak(&heat_counters[word], prior, next);
+    if (exchanged.exchanged) { break; }
+    prior = exchanged.old_value;
+  }
+}
+
 // Temperature and liquid fraction of u on the solid / plateau / liquid branches.
 fn caloric(u: f32) -> vec2<f32> {
   if (u <= params.solid.w) {
@@ -142,7 +155,7 @@ fn conduct_members(@builtin(global_invocation_id) id: vec3<u32>) {
     let axis = w / 2u;
     let face_heat = k_i * axis_area(axis) * (temps[w] - state.y) / (0.5 * params.pitch[axis]);
     wall_heat += face_heat;
-    finite_wall_energy_add(w, -params.melt.w * face_heat);
+    solid_pending_wall_energy_add(w, -params.melt.w * face_heat);
   }
   let dt = params.melt.w;
   let boundary_heat = wall_heat + rad_heat;
@@ -170,11 +183,23 @@ fn conduct_members(@builtin(global_invocation_id) id: vec3<u32>) {
   }
 }
 
-// One thread per body: accumulate the drained wall heat into its exact ledger row.
+// One thread per body: accumulate the drained wall heat into its exact ledger row
+// and forward pending finite-wall face energies from heat_counters into finite_wall_state.
 @compute @workgroup_size(64)
 fn drain_wall_heat(@builtin(global_invocation_id) id: vec3<u32>) {
   let body = id.x;
   if (body >= params.counts.y) { return; }
+  if (body == 0u) {
+    let wall_base = params.counts.y * ${4 * FORMAT.wordCount}u + 4u;
+    if (wall_base + 5u < arrayLength(&heat_counters)) {
+      for (var w = 0u; w < 6u; w++) {
+        let bits = atomicExchange(&heat_counters[wall_base + w], 0u);
+        if (bits != 0u) {
+          finite_wall_energy_add(w, bitcast<f32>(bits));
+        }
+      }
+    }
+  }
   let total = wh_drain(body);
   var ledger: ExactMass;
   for (var w = 0u; w < EM_WORDS; w++) { ledger.words[w] = heat_ledger[body * EM_WORDS + w]; }
@@ -221,18 +246,25 @@ export function createSchroederSolidThermalStage({ device, memberCount, bodyCoun
   thermo, neighbors, solidBranch, liquidBranch, meltTemperatureK, solidConductivity, liquidConductivity,
   pitchM, memberRadiusM, slopM = 5e-4, wallTemperaturesK, boxM, neighborBuffer: sharedNeighbors = null,
   finiteWallState = null, ambientTemperatureK = 0, emissivity = 0 } = {}) {
-  const bindings = ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'storage',
-    'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage'].map((type, binding) => computeBufferBinding(binding, type));
-  const pipelines = Object.fromEntries(['conduct_members', 'drain_wall_heat'].map(entryPoint => [entryPoint,
-    createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-thermal-${entryPoint}.v4`,
-      label: `ulg-solid-thermal-${entryPoint}`, code: schroederSolidThermalWgsl, entryPoint, bindings })]));
+  const bindingTypes = ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'storage',
+    'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage'];
+  // Exact minimal per-entry-point subsets keep conduct_members <= 8 storage buffers
+  // and drain_wall_heat <= 3 storage buffers (8-slot mobile WebGPU native!).
+  const entryBindingIndices = {
+    conduct_members: [0, 1, 2, 3, 4, 5, 6, 8, 9],
+    drain_wall_heat: [0, 6, 7, 10]
+  };
+  const pipelines = Object.fromEntries(Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [entryPoint,
+    createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-thermal-${entryPoint}.v5`,
+      label: `ulg-solid-thermal-${entryPoint}`, code: schroederSolidThermalWgsl, entryPoint,
+      bindings: indices.map((binding) => computeBufferBinding(binding, bindingTypes[binding])) })]));
   const storage = (label, data) => { const b = device.createBuffer({ label, size: Math.max(16, data.byteLength),
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST });
     device.queue.writeBuffer(b, 0, data); return b; };
   const thermoA = storage('ulg-solid-member-thermo-a', thermo), thermoB = storage('ulg-solid-member-thermo-b', thermo);
   const neighborBuffer = sharedNeighbors ?? storage('ulg-solid-member-neighbors', neighbors);
   const heatCounters = device.createBuffer({ label: 'ulg-solid-wall-heat-counters',
-    size: (bodyCount * 4 * FORMAT.wordCount + 4) * 4, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC });
+    size: (bodyCount * 4 * FORMAT.wordCount + 12) * 4, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC });
   const heatLedger = device.createBuffer({ label: 'ulg-solid-wall-heat-ledger', size: bodyCount * FORMAT.wordCount * 4,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC });
   const releaseEvents = device.createBuffer({ label: 'ulg-solid-release-events', size: Math.max(1, memberCount) * 48,
@@ -255,10 +287,20 @@ export function createSchroederSolidThermalStage({ device, memberCount, bodyCoun
     Number(emissivity) > 0 ? Math.min(1, Number(emissivity)) : 0], 28);
   const wallPlaceholder = finiteWallState ? null : device.createBuffer({ label: 'ulg-solid-finite-wall-placeholder',
     size: 16, usage: GPU_BUFFER_USAGE.STORAGE });
-  const groupFor = (input, output) => device.createBindGroup({ layout: pipelines.conduct_members.bindGroupLayout,
-    entries: [params, memberBuffer, memberWorldBuffer, input, output, neighborBuffer, heatCounters, heatLedger,
-      releaseEvents, releaseCount, finiteWallState?.buffer ?? wallPlaceholder]
-      .map((buffer, binding) => ({ binding, resource: { buffer } })) });
+  const groupFor = (input, output) => {
+    const allBuffers = [params, memberBuffer, memberWorldBuffer, input, output, neighborBuffer, heatCounters, heatLedger,
+      releaseEvents, releaseCount, finiteWallState?.buffer ?? wallPlaceholder];
+    return {
+      conduct_members: device.createBindGroup({
+        layout: pipelines.conduct_members.bindGroupLayout,
+        entries: entryBindingIndices.conduct_members.map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+      }),
+      drain_wall_heat: device.createBindGroup({
+        layout: pipelines.drain_wall_heat.bindGroupLayout,
+        entries: entryBindingIndices.drain_wall_heat.map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+      })
+    };
+  };
   const groups = [groupFor(thermoA, thermoB), groupFor(thermoB, thermoA)];
   let current = 0;
   return Object.freeze({
@@ -287,9 +329,9 @@ export function createSchroederSolidThermalStage({ device, memberCount, bodyCoun
         }
       }
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-solid-thermal' });
-      pass.setBindGroup(0, groups[current]);
       for (const [entryPoint, count] of [['conduct_members', memberCount], ['drain_wall_heat', bodyCount]]) {
         pass.setPipeline(pipelines[entryPoint].pipeline);
+        pass.setBindGroup(0, groups[current][entryPoint]);
         pass.dispatchWorkgroups(Math.ceil(count / 64));
       }
       if (!sharedPass) pass.end();

@@ -144,7 +144,7 @@ fn couple_member_with_fluid_particle(
   let equalize = delta_t / (inv_c_m + inv_c_p);
   q = clamp(q, -abs(params.geom.w * equalize), abs(params.geom.w * equalize));
   let quanta_f = clamp(round(q / quantum), -Q_MAX, Q_MAX);
-  if (abs(round(q / quantum)) > Q_MAX) { atomicOr(&coupling_ledger[2], 1); }
+  if (abs(round(q / quantum)) > Q_MAX) { atomicOr(&fluid_heat[params.counts.y + 2u], 1); }
   let quanta = i32(quanta_f);
   if (quanta != 0) {
     atomicAdd(&fluid_heat[j], quanta);
@@ -159,6 +159,11 @@ fn reset_ledger_ss(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&fluid_heat[id.x], 0);
   }
   if (id.x == 0u) {
+    if (params.counts.y + 2u < arrayLength(&fluid_heat)) {
+      atomicStore(&fluid_heat[params.counts.y + 0u], 0);
+      atomicStore(&fluid_heat[params.counts.y + 1u], 0);
+      atomicStore(&fluid_heat[params.counts.y + 2u], 0);
+    }
     atomicStore(&coupling_ledger[0], 0);
     atomicStore(&coupling_ledger[1], 0);
     atomicStore(&coupling_ledger[3], 0);
@@ -202,7 +207,7 @@ fn couple_members_ss(@builtin(global_invocation_id) id: vec3<u32>) {
       let level_key = bitcast<u32>(level) ^ 0x80000000u;
       let halo_needed = i32(ceil(max_reach / spacing));
       let halo_r = clamp(halo_needed, 1i, 8i);
-      if (halo_needed > 8i) { atomicOr(&coupling_ledger[2], 4); }
+      if (halo_needed > 8i) { atomicOr(&fluid_heat[params.counts.y + 2u], 4); }
       let base_cell = vec3<i32>(floor(x_m / spacing));
       for (var dz = -halo_r; dz <= halo_r; dz = dz + 1i) {
         for (var dy = -halo_r; dy <= halo_r; dy = dy + 1i) {
@@ -242,13 +247,21 @@ fn couple_members_ss(@builtin(global_invocation_id) id: vec3<u32>) {
   let u = state.x + f32(net_quanta) * quantum / mass_m;
   let c = caloric(u);
   member_thermo[i] = vec4<f32>(u, c.x, c.y, state.w);
-  atomicAdd(&coupling_ledger[0], net_quanta);
-  atomicAdd(&coupling_ledger[1], pairs);
+  atomicAdd(&fluid_heat[params.counts.y + 0u], net_quanta);
+  atomicAdd(&fluid_heat[params.counts.y + 1u], pairs);
 }
 
 @compute @workgroup_size(64)
 fn apply_fluid_heat_ss(@builtin(global_invocation_id) id: vec3<u32>) {
   let j = id.x;
+  if (j == 0u && params.counts.y + 2u < arrayLength(&fluid_heat)) {
+    let q_tot = atomicExchange(&fluid_heat[params.counts.y + 0u], 0);
+    let p_tot = atomicExchange(&fluid_heat[params.counts.y + 1u], 0);
+    let e_tot = atomicExchange(&fluid_heat[params.counts.y + 2u], 0);
+    if (q_tot != 0) { atomicAdd(&coupling_ledger[0], q_tot); }
+    if (p_tot != 0) { atomicAdd(&coupling_ledger[1], p_tot); }
+    if (e_tot != 0) { atomicOr(&coupling_ledger[2], e_tot); }
+  }
   if (j >= params.counts.y || j >= arrayLength(&fluid_heat)) { return; }
   let net_quanta = atomicExchange(&fluid_heat[j], 0);
   if (net_quanta == 0) { return; }
@@ -295,11 +308,17 @@ export function packSchroederSolidFluidTable(rows) {
 export function createSchroederSolidFluidThermalStage({ device, memberCount, memberBuffer, memberWorldBuffer,
   fluidTable, solidBranch, liquidBranch, meltTemperatureK, solidConductivity, liquidConductivity, halfPitchM,
   slopM = 5e-4, quantumJ = SCHROEDER_SOLID_FLUID_THERMAL_QUANTUM_J, limit = SCHROEDER_SOLID_FLUID_THERMAL_LIMIT } = {}) {
-  const ssBindings = ['uniform', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage',
-    'read-only-storage', 'storage', 'storage', 'read-only-storage', 'storage'].map((type, binding) => computeBufferBinding(binding, type));
-  const ssPipelines = Object.fromEntries(['reset_ledger_ss', 'couple_members_ss', 'apply_fluid_heat_ss'].map((entryPoint) =>
-    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-thermal-ss-${entryPoint}.v2`,
-      label: `ulg-solid-fluid-thermal-ss-${entryPoint}`, code: schroederSolidFluidThermalSsWgsl, entryPoint, bindings: ssBindings })]));
+  const ssBindingTypes = ['uniform', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage',
+    'read-only-storage', 'storage', 'storage', 'read-only-storage', 'storage'];
+  const ssEntryBindingIndices = {
+    reset_ledger_ss: [0, 7, 8],
+    couple_members_ss: [0, 1, 2, 3, 4, 5, 6, 7, 9],
+    apply_fluid_heat_ss: [0, 4, 7, 8, 10]
+  };
+  const ssPipelines = Object.fromEntries(Object.entries(ssEntryBindingIndices).map(([entryPoint, indices]) =>
+    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-thermal-ss-${entryPoint}.v3`,
+      label: `ulg-solid-fluid-thermal-ss-${entryPoint}`, code: schroederSolidFluidThermalSsWgsl, entryPoint,
+      bindings: indices.map((binding) => computeBufferBinding(binding, ssBindingTypes[binding])) })]));
   const tableBuffer = device.createBuffer({ label: 'ulg-solid-fluid-thermal-table', size: Math.max(16, fluidTable.byteLength),
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
   device.queue.writeBuffer(tableBuffer, 0, fluidTable);
@@ -312,7 +331,7 @@ export function createSchroederSolidFluidThermalStage({ device, memberCount, mem
     fluidHeatCapacity = needed;
     fluidHeat = device.createBuffer({
       label: 'ulg-solid-fluid-ss-heat',
-      size: needed * 4,
+      size: (needed + 4) * 4,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
     });
     return fluidHeat;
@@ -362,21 +381,21 @@ export function createSchroederSolidFluidThermalStage({ device, memberCount, mem
         f.set([useSs ? Number(fluidBaseGridSpacingM) : 0, Number(fluidChartId) || 0, Number(fluidMinLevel) || 0, Number(fluidMaxLevel) || 0], 20);
         device.queue.writeBuffer(params, 0, words);
       }
-      const group = createCachedExplicitBindGroup(device, {
-        label: 'ulg-solid-fluid-thermal-ss-bg',
-        layout: ssPipelines.couple_members_ss.bindGroupLayout,
-        entries: [params, memberWorldBuffer, memberBuffer, memberThermoBuffer, fluidStateBuffer, fluidThermoBuffer,
-          tableBuffer, fh, ledgerBuffer, boundFluidDir, boundExactEnergy]
-          .map((buffer, binding) => ({ binding, resource: { buffer } }))
-      });
+      const allBuffers = [params, memberWorldBuffer, memberBuffer, memberThermoBuffer, fluidStateBuffer, fluidThermoBuffer,
+        tableBuffer, fh, ledgerBuffer, boundFluidDir, boundExactEnergy];
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-solid-fluid-thermal-ss' });
-      pass.setBindGroup(0, group);
       for (const [entryPoint, count] of [
         ['reset_ledger_ss', Math.max(1, particleCount)],
         ['couple_members_ss', memberCount],
         ['apply_fluid_heat_ss', particleCount]
       ]) {
+        const group = createCachedExplicitBindGroup(device, {
+          label: `ulg-solid-fluid-thermal-ss-bg-${entryPoint}`,
+          layout: ssPipelines[entryPoint].bindGroupLayout,
+          entries: ssEntryBindingIndices[entryPoint].map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+        });
         pass.setPipeline(ssPipelines[entryPoint].pipeline);
+        pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(count / 64));
       }
       if (!sharedPass) pass.end();

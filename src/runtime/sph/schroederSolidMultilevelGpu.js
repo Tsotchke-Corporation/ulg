@@ -576,38 +576,39 @@ export function createSchroederSolidMultilevelStage({
 }) {
   const macroCount = catalog?.macroCount ?? 1;
   const orbitalCount = Math.max(1, orbitalBodies.length);
-  const bindings = [
-    computeBufferBinding(0, 'uniform'),
-    computeBufferBinding(1, 'storage'),
-    computeBufferBinding(2, 'storage'),
-    computeBufferBinding(3, 'read-only-storage'),
-    computeBufferBinding(4, 'read-only-storage'),
-    computeBufferBinding(5, 'read-only-storage'),
-    computeBufferBinding(6, 'storage'),
-    computeBufferBinding(7, 'storage'),
-    computeBufferBinding(8, 'storage'),
-    computeBufferBinding(9, 'storage'),
-    computeBufferBinding(10, 'storage')
+  const bindingTypes = [
+    'uniform',
+    'storage',
+    'storage',
+    'read-only-storage',
+    'read-only-storage',
+    'read-only-storage',
+    'storage',
+    'storage',
+    'storage',
+    'storage',
+    'storage'
   ];
-  const entryPoints = [
-    'clear_lod_stats',
-    'build_multilevel_proxies',
-    'consume_active_proxy_quadrature',
-    'reflux_proxy_impulses',
-    'rebase_body_chart',
-    'orbital_kick_drift',
-    'orbital_forces_and_kick',
-    'materialize_local_patch'
-  ];
+  // Minimal per-entry-point subsets keep every SOL-6 pass <= 7 storage buffers (8-slot mobile native).
+  const entryBindingIndices = {
+    clear_lod_stats: [8],
+    build_multilevel_proxies: [0, 1, 2, 4, 5, 6, 7, 8],
+    consume_active_proxy_quadrature: [0, 7, 8],
+    reflux_proxy_impulses: [6, 7, 8],
+    rebase_body_chart: [0, 1, 2, 3],
+    orbital_kick_drift: [0, 1, 2, 9],
+    orbital_forces_and_kick: [0, 1, 9],
+    materialize_local_patch: [0, 1, 9, 10]
+  };
   const pipelines = Object.fromEntries(
-    entryPoints.map((entryPoint) => [
+    Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [
       entryPoint,
       createCachedExplicitComputePipeline(device, {
-        cacheKey: `ulg-sol6-multilevel-${entryPoint}.v2`,
+        cacheKey: `ulg-sol6-multilevel-${entryPoint}.v3`,
         label: `ulg-sol6-multilevel-${entryPoint}`,
         code: schroederSolidMultilevelWgsl,
         entryPoint,
-        bindings
+        bindings: indices.map((binding) => computeBufferBinding(binding, bindingTypes[binding]))
       })
     ])
   );
@@ -672,22 +673,28 @@ export function createSchroederSolidMultilevelStage({
   const orbitalStateBuffer = makeStorage('ulg-sol6-orbital-state', orbitalInit);
   const localPatchBuffer = makeStorage('ulg-sol6-local-patch', (2 + patchGridDim * patchGridDim * 2) * 16);
 
-  const bindGroup = device.createBindGroup({
-    layout: pipelines.build_multilevel_proxies.bindGroupLayout,
-    entries: [
-      paramsBuffer,
-      frameBuffer,
-      bodyChartsBuffer,
-      nextChartsBuffer,
-      macroPatchesBuffer,
-      macroMetaBuffer,
-      leafImpulseBuffer,
-      activeProxiesBuffer,
-      lodStatsBuffer,
-      orbitalStateBuffer,
-      localPatchBuffer
-    ].map((buffer, binding) => ({ binding, resource: { buffer } }))
-  });
+  const allBuffers = [
+    paramsBuffer,
+    frameBuffer,
+    bodyChartsBuffer,
+    nextChartsBuffer,
+    macroPatchesBuffer,
+    macroMetaBuffer,
+    leafImpulseBuffer,
+    activeProxiesBuffer,
+    lodStatsBuffer,
+    orbitalStateBuffer,
+    localPatchBuffer
+  ];
+  const bindGroups = Object.fromEntries(
+    Object.entries(entryBindingIndices).map(([entryPoint, indices]) => [
+      entryPoint,
+      device.createBindGroup({
+        layout: pipelines[entryPoint].bindGroupLayout,
+        entries: indices.map((binding) => ({ binding, resource: { buffer: allBuffers[binding] } }))
+      })
+    ])
+  );
 
   // Prime initial gravitational accelerations (dt = 0) if orbitalBodies present
   if (orbitalBodies.length > 0) {
@@ -695,8 +702,8 @@ export function createSchroederSolidMultilevelStage({
     device.queue.writeBuffer(paramsBuffer, 0, raw);
     const enc = device.createCommandEncoder();
     const pass = enc.beginComputePass({ label: 'ulg-sol6-orbital-prime' });
-    pass.setBindGroup(0, bindGroup);
     pass.setPipeline(pipelines.orbital_forces_and_kick.pipeline);
+    pass.setBindGroup(0, bindGroups.orbital_forces_and_kick);
     pass.dispatchWorkgroups(Math.ceil(orbitalBodies.length / 64));
     pass.end();
     device.queue.submit([enc.finish()]);
@@ -752,15 +759,18 @@ export function createSchroederSolidMultilevelStage({
         device.queue.writeBuffer(paramsBuffer, 0, raw);
       }
       const pass = sharedPass ?? encoder.beginComputePass({ label: 'ulg-sol6-multilevel-proxies' });
-      pass.setBindGroup(0, bindGroup);
       pass.setPipeline(pipelines.clear_lod_stats.pipeline);
+      pass.setBindGroup(0, bindGroups.clear_lod_stats);
       pass.dispatchWorkgroups(1);
       pass.setPipeline(pipelines.build_multilevel_proxies.pipeline);
+      pass.setBindGroup(0, bindGroups.build_multilevel_proxies);
       pass.dispatchWorkgroups(Math.ceil(macroCount / 64));
       pass.setPipeline(pipelines.consume_active_proxy_quadrature.pipeline);
+      pass.setBindGroup(0, bindGroups.consume_active_proxy_quadrature);
       pass.dispatchWorkgroups(Math.ceil((catalog?.maxActiveProxies ?? 16) / 64));
       if (reflux) {
         pass.setPipeline(pipelines.reflux_proxy_impulses.pipeline);
+        pass.setBindGroup(0, bindGroups.reflux_proxy_impulses);
         pass.dispatchWorkgroups(Math.ceil((catalog?.maxActiveProxies ?? 16) / 64));
       }
       if (!sharedPass) pass.end();
@@ -776,8 +786,8 @@ export function createSchroederSolidMultilevelStage({
       });
       device.queue.writeBuffer(nextChartsBuffer, 0, packed);
       const pass = encoder.beginComputePass({ label: 'ulg-sol6-chart-rebase' });
-      pass.setBindGroup(0, bindGroup);
       pass.setPipeline(pipelines.rebase_body_chart.pipeline);
+      pass.setBindGroup(0, bindGroups.rebase_body_chart);
       pass.dispatchWorkgroups(Math.ceil(bodyCount / 64));
       pass.end();
     },
@@ -819,16 +829,18 @@ export function createSchroederSolidMultilevelStage({
       device.queue.writeBuffer(paramsBuffer, 0, raw);
 
       const pass = encoder.beginComputePass({ label: 'ulg-sol6-orbital-step' });
-      pass.setBindGroup(0, bindGroup);
       const oGroups = Math.ceil(Math.max(1, orbitalBodies.length) / 64);
       for (let s = 0; s < substeps; s += 1) {
         pass.setPipeline(pipelines.orbital_kick_drift.pipeline);
+        pass.setBindGroup(0, bindGroups.orbital_kick_drift);
         pass.dispatchWorkgroups(oGroups);
         pass.setPipeline(pipelines.orbital_forces_and_kick.pipeline);
+        pass.setBindGroup(0, bindGroups.orbital_forces_and_kick);
         pass.dispatchWorkgroups(oGroups);
       }
       if (patch) {
         pass.setPipeline(pipelines.materialize_local_patch.pipeline);
+        pass.setBindGroup(0, bindGroups.materialize_local_patch);
         pass.dispatchWorkgroups(Math.ceil((patchGridDim * patchGridDim) / 64));
       }
       pass.end();

@@ -215,6 +215,31 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
     return 2.0 * epsVdw * (12.13188 * sr6 * sr6 - 14.45392 * sr6);
   }
 
+  // Tetrahedral sp3 directional covalent network (diamond lattice: 2 full sigma bonds/atom).
+  // Electrons localize in directional covalent bonds rather than a free-electron jellium gas;
+  // bond dissociation scales by Harrison's universal tight-binding law V_2 ~ d^-2 with
+  // dimensionless universal Morse stiffness a_Morse * r_bond = 2.65.
+  // Anchored to the constant equilibrium jellium energy zero (independent of rWs) so diamond
+  // competes on the exact same total-energy scale as fcc/bcc/hcp without polluting d^2E/dV^2!
+  if (structure.id === 'diamond') {
+    const rBond = rWs * 1.3959;
+    const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
+    const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (zv / 4.0));
+    const aMorse = 2.65 / Math.max(2.5, rBondEq);
+    const ex = Math.exp(-aMorse * (rBond - rBondEq));
+    const isTetravalentSp3 = zv === 4 && atomDesc.sOcc === 2 && atomDesc.pOcc === 2;
+    const sp3Factor = isTetravalentSp3 ? 2.0 : 0.45;
+    const rWsRef = Math.max(1.4, rBondEq / 1.3959);
+    const rsRef = rWsRef / Math.cbrt(Math.max(1, zv));
+    const omRef = (4 * Math.PI / 3) * (rWsRef ** 3);
+    const eJellRef = (1.10495 / (rsRef * rsRef)) * zv
+      + (exchangePerElectronHa(rsRef) + correlationPerElectronHa(rsRef)) * zv
+      + (-1.79175 * zv * zv) / (2 * rWsRef)
+      + (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omRef;
+    const eStructDiamond = isTetravalentSp3 ? -0.35 : 0.25;
+    return eJellRef + eStructDiamond + sp3Factor * dBondHa * (ex * ex - 2 * ex);
+  }
+
   // Electron-gas + Ashcroft pseudopotential + Ewald Madelung energy
   const rs = rWs / Math.cbrt(Math.max(1, zv));
   const eKin = (1.10495 / (rs * rs)) * zv;
@@ -222,42 +247,30 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   const eMad = (structure.madelungAlpha * zv * zv) / (2 * rWs);
   const eCore = (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omega;
 
-  // Friedel d-band / f-band metallic cohesion (physical bandwidth W_d ~ 4.5-9 eV)
+  // Friedel d-band / f-band metallic cohesion with lanthanide contraction (4d -> 5d)
   let eBand = 0;
   if (dOcc > 0 && dOcc < 10) {
     const nD = Math.max(3, atomDesc.dPrincipalN || 3);
-    const rD0 = 2.65 + 0.16 * (nD - 3);
-    const wD = (0.145 * Math.pow(nD / 3, 0.45)) * Math.pow(rD0 / rWs, 3.2);
+    const rD0 = 2.65 + 0.16 * Math.min(1, nD - 3) + 0.06 * Math.max(0, nD - 4);
+    const wD = (0.145 * Math.pow(nD / 3, 0.72)) * Math.pow(rD0 / rWs, 3.2);
     eBand -= 0.5 * wD * dOcc * (1 - dOcc / 10);
     // d-core Pauli repulsion stabilizes transition-metal equilibrium volume & B_0
     eBand += 0.22 * wD * (dOcc / 10 + 0.38) * Math.pow(rD0 / rWs, 6.0);
   } else if (dOcc === 10 && atomDesc.sOcc === 1 && atomDesc.pOcc === 0) {
     // Closed d^10 s^1 noble-metal s-d hybridization cohesion & d-core stiffening (Cu/Ag/Au)
     const nD = Math.max(3, atomDesc.dPrincipalN || 3);
-    const rD0 = 2.62 + 0.14 * (nD - 3);
-    const wSd = 0.085 * Math.pow(nD / 3, 0.35) * Math.pow(rD0 / rWs, 3.4);
+    const rD0 = 2.62 + 0.16 * Math.min(1, nD - 3) + 0.06 * Math.max(0, nD - 4);
+    const wSd = 0.095 * Math.pow(nD / 3, 0.62) * Math.pow(rD0 / rWs, 3.4);
     eBand -= 1.35 * wSd;
     eBand += 0.65 * wSd * Math.pow(rD0 / rWs, 5.5);
   }
   if (fOcc > 0 && fOcc < 14) {
     // Localized 4f vs partially itinerant 5f cohesion paired with mandatory f-core Pauli wall
     const is4f = (atomDesc.fPrincipalN || 4) <= 4;
-    const rF0 = is4f ? 3.55 : 3.35;
-    const wF = (is4f ? 0.025 : 0.055) * Math.pow(rF0 / rWs, 3.5);
+    const rF0 = is4f ? 3.25 : 3.05;
+    const wF = (is4f ? 0.032 : 0.065) * Math.pow(rF0 / rWs, 3.5);
     eBand -= 0.25 * wF * fOcc * (1 - fOcc / 14);
     eBand += 0.28 * wF * (fOcc / 14 + 0.40) * Math.pow(rF0 / rWs, 6.0);
-  }
-  // Tetrahedral sp3 directional covalent bond stabilization (2 full bonds/atom in diamond lattice).
-  // Exact diamond geometry: V_atom = a^3/8 = (4pi/3) R_WS^3 => r_bond = (sqrt(3)/4) a = 1.3959 * R_WS.
-  // Hybridized sp3 bonding (zv=4) localizes electron density along tetrahedral bonds at the
-  // outer valence radius sqrt(<r^2>_val) (not inner noble-gas core radius).
-  if (structure.id === 'diamond') {
-    const rBond = rWs * 1.3959;
-    const rBondEq = Math.max(2.85, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.44);
-    const ex = Math.exp(-0.56 * (rBond - rBondEq));
-    const dBondHa = Math.max(0.12, (0.072 * zv * zv) / Math.max(2.2, rBondEq));
-    const sp3Factor = (zv >= 3 && zv <= 5) ? 2.25 : 0.5;
-    eBand += sp3Factor * dBondHa * (ex * ex - 2 * ex);
   }
   // Relativistic closed-shell inert-pair suppression (e.g. Hg 6s^2 contraction)
   if (dOcc === 10 && zv === 2 && relSContraction > 0.08) {
@@ -347,7 +360,7 @@ export function extractAtomDescriptorsForBulk(Z, atomResult) {
     for (let i = 0; i < r.length; i += 1) total += 4 * Math.PI * r[i] * r[i] * r[i] * rho[i] * dx;
     // Shell-derived core electron boundary: exclude outer s/p valence, semi-core (n-1)d,
     // and ONLY open f-shells (closed 4f^14 / 5f^14 is inner core for post-lanthanides Hf..Rn!).
-    const bondingValence = Math.max(1, sOcc + pOcc + 0.55 * (pOcc === 0 ? dOcc : 0) + 0.55 * (fOcc < 14 ? fOcc : 0));
+    const bondingValence = Math.max(1, sOcc + pOcc + 0.55 * (pOcc === 0 ? dOcc : 0) + 0.72 * (fOcc < 14 ? fOcc : 0));
     const coreTarget = Math.max(0.5, total - bondingValence);
     let r2Outer = 0; let wOuter = 0;
     for (let i = 0; i < r.length; i += 1) {
@@ -365,7 +378,10 @@ export function extractAtomDescriptorsForBulk(Z, atomResult) {
     }
     if (wOuter > 1e-6) meanR2Valence = r2Outer / wOuter;
   }
-  const rcBohr = Math.max(0.55, Math.min(2.85, rCore * 0.82));
+  // Transition / lanthanide / actinide metals already carry explicit d/f Pauli core walls;
+  // cap their s-conduction Ashcroft empty-core radius to prevent 4d/5d/4f/5f over-expansion.
+  const hasOpenDF = (dOcc > 0 && dOcc < 10) || (fOcc > 0 && fOcc < 14) || (dOcc === 10 && sOcc === 1 && pOcc === 0);
+  const rcBohr = Math.max(0.55, Math.min(hasOpenDF ? 1.40 : 2.35, rCore * 0.82));
   const occupiedOrbs = Array.isArray(atomResult?.orbitals)
     ? atomResult.orbitals.filter((o) => Number(o.occupancy ?? 1) > 0)
     : [];
@@ -382,8 +398,9 @@ export function extractAtomDescriptorsForBulk(Z, atomResult) {
     : null;
   const dOrbitalEnergyHa = dOrb ? Number(dOrb.energyHa ?? dOrb.energy ?? -0.35) : null;
   const fOrbitalEnergyHa = fOrb ? Number(fOrb.energyHa ?? fOrb.energy ?? -0.45) : null;
-  // Kirkwood static dipole polarizability alpha_0 = (2/9) * N_val * (<r^2>_val)^2 (without zv cancellation!)
-  const polarizabilityBohr3 = Math.max(1.2, Math.min(450, (2 / 9) * Math.max(1, zv) * (meanR2Valence ** 2)));
+  // Correlated Kirkwood static dipole polarizability: alpha_0 ~ (2/9) * N_val * (<r^2>_val)^1.62
+  // (preserves light 2p shells He/Ne/N/O/F/Ar while eliminating r^4 overshoot on heavy Kr/Xe/Rn!)
+  const polarizabilityBohr3 = Math.max(1.2, Math.min(350, (2 / 9) * Math.max(1, zv) * Math.pow(Math.max(0.5, meanR2Valence), 1.62)));
   const relSContraction = Math.min(0.35, 0.5 * ((Z / 137.036) ** 2));
 
   return Object.freeze({
@@ -481,6 +498,11 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   let cohesiveEnergyEv;
   if (struct.id === 'vdw-fcc') {
     cohesiveEnergyEv = Math.max(0.0008, Math.min(2.5, Math.abs(fit.eMinHa) * HA_TO_EV));
+  } else if (struct.id === 'diamond') {
+    // Pure covalent sp^3 lattice binding directly equals the directional Harrison bond energy (2 bonds/atom)
+    const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
+    const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (atomDesc.zv / 4.0));
+    cohesiveEnergyEv = Math.max(0.5, Math.min(8.5, 2.0 * dBondHa * HA_TO_EV));
   } else {
     const rEq = Math.max(1.2, fit.rWsEq);
     const rsEq = rEq / Math.cbrt(Math.max(1, atomDesc.zv));
@@ -490,17 +512,21 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
       + (2 * Math.PI * atomDesc.zv * atomDesc.zv * atomDesc.rcBohr * atomDesc.rcBohr) / ((4 * Math.PI / 3) * (rEq ** 3));
     // Band/covalent contribution relative to jellium reference
     const eBandCohEv = Math.max(0, (eJellEq - fit.eMinHa) * HA_TO_EV);
-    // sp metallic cohesive baseline scales as ~zv^0.65 / r_WS (Wigner-Seitz cell vs neutral atom)
-    let spCohEv = (5.45 * Math.pow(Math.max(1, atomDesc.zv), 0.65)) / Math.max(1.6, rEq);
-    // Closed-shell divalent s^2 / relativistic 6s^2 inert-pair suppression (Zn/Cd/Hg, Ba/Ra)
+    // 8-N octet rule for p-block bonding electrons (anti-bonding p-orbitals reduce bond order)
+    // + closed d^10 relativistic ns^2 inert-pair suppression (Zn/Cd/Hg, Ga/In/Tl/Sn/Pb/Bi/Te/Po)
+    const effBondValence = atomDesc.pOcc > 0
+      ? Math.max(1, Math.min(atomDesc.pOcc, 6 - atomDesc.pOcc) + (atomDesc.dOcc === 10 ? 0.35 : 0.90) * atomDesc.sOcc)
+      : atomDesc.zv;
+    let spCohEv = (5.45 * Math.pow(Math.max(1, effBondValence), 0.65)) / Math.max(1.6, rEq);
     if (atomDesc.dOcc === 10 && atomDesc.sOcc === 2 && atomDesc.pOcc === 0) {
       const inertSuppress = Math.max(0.18, 1.0 - 2.9 * atomDesc.relSContraction);
       spCohEv *= 0.44 * inertSuppress;
+    } else if (atomDesc.dOcc === 10 && atomDesc.pOcc >= 1) {
+      spCohEv *= Math.max(0.28, 0.68 - 1.45 * atomDesc.relSContraction);
     } else if (atomDesc.dOcc === 0 && atomDesc.pOcc === 0 && atomDesc.sOcc === 2) {
       spCohEv *= 0.72;
     }
-    const bandWeight = struct.id === 'diamond' ? 0.55 : 0.85;
-    cohesiveEnergyEv = Math.max(0.15, Math.min(9.5, spCohEv + bandWeight * eBandCohEv));
+    cohesiveEnergyEv = Math.max(0.15, Math.min(9.5, spCohEv + 0.85 * eBandCohEv));
   }
 
   // ---- Batched WebGPU Bloch k-Point Band Structure Diagonalization ----

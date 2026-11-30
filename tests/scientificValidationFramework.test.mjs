@@ -25,15 +25,18 @@ test('Cross-Scale Scientific Validation Framework runs strictly offline across a
     assert.equal(report.blocksWorkflow, false);
     assert.equal(report.scientificValidation, false);
 
-    // Must cover all 10 physical & architectural domains from nuclear (10^-15 m) to cosmology (10^+25 m) + Law Graph & SS Tree!
-    assert.equal(report.domains.length, 10);
+    // Must cover all 12 physical & architectural domains from nuclear (10^-15 m) to cosmology (10^+25 m),
+    // Law Graph & SS Tree, Tokamak Fusion MHD, and Continuum Shock EOS & Maxwell EM!
+    assert.equal(report.domains.length, 12);
     for (const d of report.domains) {
       assert.ok(d.evaluated >= 1 || d.domainId === 'atomicMassAndPeriodic', `Domain ${d.domainId} must evaluate live ULG physics`);
     }
-    for (const id of ['relativisticRadiativeTidal', 'xenobiologyAstrobiology', 'lawGraphAndSchroederSs']) {
+    for (const id of ['relativisticRadiativeTidal', 'xenobiologyAstrobiology', 'lawGraphAndSchroederSs', 'tokamakFusionMhd']) {
       const dom = report.domains.find((d) => d.domainId === id);
       assert.ok(dom && dom.agrees === dom.evaluated, `Domain ${id} must pass 100% of first-principles benchmarks (got ${dom?.agrees}/${dom?.evaluated})`);
     }
+    const shockEm = report.domains.find((d) => d.domainId === 'continuumShockAndEm');
+    assert.ok(shockEm && shockEm.agrees >= 8, `Continuum shock EOS & EM domain should pass >= 8/10 benchmarks (got ${shockEm?.agrees}/${shockEm?.evaluated})`);
 
     // Nuclear B/A & LambdaCDM cosmology must agree tightly against AME2020 & Planck 2018!
     const nuc = report.domains.find((d) => d.domainId === 'nuclear');

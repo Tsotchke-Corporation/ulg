@@ -520,15 +520,17 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     const nEff = maxN <= 3 ? maxN : (3.4 + 0.3 * (maxN - 3));
     return Math.max(0.55, Math.min(2.4, (0.385 * nEff * nEff) / Math.pow(zEff, 0.68)));
   };
-  // Helper: shell-stripped Pauling cation vs expanded anion radius (Angstrom)
+  // Helper: shell-stripped Pauling cation (with open d-shell poor-screening contraction) vs expanded anion radius (Angstrom)
   const paulingIonicRadiusA = (Z, formalQ) => {
     const cfg = electronConfiguration(Z);
     const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
     if (formalQ > 0) {
       // Stripped outermost s/p valence shell -> inner (maxN - 1) core contracted by charge +q
+      // Open transition-metal d-shells screen poorly -> stronger core contraction (e.g. Fe3+ ~ 0.72 A)
       const innerN = Math.max(1, maxN - 1);
       const nEff = innerN <= 3 ? innerN : (3.4 + 0.25 * (innerN - 3));
-      const base = 0.275 * nEff * nEff + 0.22;
+      const hasOpenD = cfg.some((s) => s.l === 2 && s.occupancy > 0 && s.occupancy < 10);
+      const base = (0.275 * nEff * nEff + 0.22) * (hasOpenD ? 0.62 : 1.0);
       return Math.max(0.45, Math.min(1.85, base / Math.pow(Math.max(1, formalQ), 0.36)));
     }
     // Expanded closed-shell anion (e.g. O^2- ~ 1.40 A, F^- ~ 1.33 A, Cl^- ~ 1.81 A)
@@ -541,7 +543,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     const { center, ligand } = covalentAx2Network;
     const rBondM = Math.max(
       1.35e-10,
-      (shellRadiusBohr(center.Z) + shellRadiusBohr(ligand.Z)) * BOHR_TO_M * 0.62
+      (shellRadiusBohr(center.Z) + shellRadiusBohr(ligand.Z)) * BOHR_TO_M * 0.66
     );
     // Ideal C9 cristobalite: r_AX = a * sqrt(3) / 8, 8 formula units per cubic cell
     const aCellM = (8.0 * rBondM) / Math.sqrt(3);
@@ -551,15 +553,15 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     latticeConstantA = aCellM * 1e10;
     densityKgPerM3 = Math.max(1200, Math.min(9000, molMassKg / volFormulaM3));
     // Polar-covalent Pauling bond dissociation energy sum over 4 directional A-X bonds
-    const eBondEv = Math.max(2.2, Math.min(5.8, (3.2e-10 / rBondM) * (1.28 + 0.52 * deltaEn)));
-    cohesiveEnergyEv = Math.max(5.5, Math.min(20.0, 2.55 * eBondEv));
+    const eBondEv = Math.max(2.2, Math.min(5.8, (3.2e-10 / rBondM) * (1.22 + 0.48 * deltaEn)));
+    cohesiveEnergyEv = Math.max(5.5, Math.min(20.0, 2.35 * eBondEv));
     // Open corner-sharing tetrahedral framework bulk modulus K_0 ~ 0.14 * E_coh / V_formula
     bulkModulusPa = Math.max(18e9, Math.min(120e9, 0.16 * (cohesiveEnergyEv * EV_TO_J) / volFormulaM3));
     shearModulusPa = 0.72 * bulkModulusPa;
     bandGapEv = Math.max(4.5, Math.min(10.5, 4.2 + 2.6 * deltaEn));
     isMetal = false;
-    debyeTempK = Math.max(260, Math.min(950, 128 * Math.sqrt((bulkModulusPa * 1e-9) / Math.max(0.5, densityKgPerM3 * 1e-3))));
-    meltingPointK = Math.max(1150, Math.min(2600, 155 * cohesiveEnergyEv + 260));
+    debyeTempK = Math.max(260, Math.min(1150, 145 * Math.sqrt((bulkModulusPa * 1e-9) / Math.max(0.5, densityKgPerM3 * 1e-3))));
+    meltingPointK = Math.max(1150, Math.min(2600, 145 * cohesiveEnergyEv + 220));
     boilingPointK = Math.max(meltingPointK * 1.35, meltingPointK + 750);
   } else if (isIonicSolid) {
     // Select optimal canonical ionic crystal prototype matching stoichiometry & Pauling radius ratio!
@@ -649,7 +651,10 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     const dipole = molQm?.dipoleDebye ?? (deltaEn > 0.3 ? 1.4 * deltaEn : 0);
     const hasH = Boolean(counts.H);
     const hasNOF = Boolean(counts.N || counts.O || counts.F);
-    const hBondEv = (hasH && hasNOF) ? 0.21 * Math.min(counts.H, 2 * ((counts.N || 0) + (counts.O || 0) + (counts.F || 0))) : 0;
+    // Exact Pauling H-bond donor-acceptor count: N has 1 lone pair (NH3: min(3,1)=1),
+    // O has 2 lone pairs (H2O: min(2,2)=2), F has 3 lone pairs (HF: min(1,3)=1)!
+    const acceptorLonePairs = (counts.N || 0) * 1 + (counts.O || 0) * 2 + (counts.F || 0) * 3;
+    const hBondEv = (hasH && hasNOF) ? 0.21 * Math.min(counts.H, acceptorLonePairs) : 0;
     // Quantum zero-point vibrational energy scales as omega_vib ~ 1/sqrt(m_H):
     // heavier isotopes (D, T) have lower zero-point vibrational softening -> stronger effective
     // H-bond cohesion and higher melting/boiling points (e.g. D2O > H2O) + smaller ZPE volume!
@@ -659,15 +664,13 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     const vdwEv = 0.012 * Math.pow(naturalMolarMassU, 0.72) + 0.045 * dipole * dipole;
     cohesiveEnergyEv = Math.max(0.01, vdwEv + hBondEv + zpeHShiftEv);
     // Bondi non-bonded vdW envelope (r_vdW = r_cov + 0.85 A) + directional H-bond tetrahedral packing
-    // (CN = 4 open network eta_HB ~ 0.44 vs non-polar molecular packing eta_vdW ~ 0.56)
+    // (CN = 4 open network eta_HB ~ 0.44 vs non-polar molecular packing eta_vdW ~ 0.50 with covalent bond overlap)
+    const stericOverlapFrac = (hasH && hasNOF) ? 0.52 : 0.64;
     const vdwMolVolA3 = species.reduce((acc, sp) => {
       const rVdwA = sp.Z === 1 ? 1.15 : Math.min(2.3, slaterCovRadiusA(sp.Z) + 0.85);
-      // Bond-overlap steric reduction (bonded atoms share ~48% of spherical volume)
-      return acc + (4 * Math.PI / 3) * (rVdwA ** 3) * sp.count * (totalAtoms > 1 ? 0.52 : 1.0);
+      return acc + (4 * Math.PI / 3) * (rVdwA ** 3) * sp.count * (totalAtoms > 1 ? stericOverlapFrac : 1.0);
     }, 0);
-    const packingEta = (hasH && hasNOF)
-      ? 0.44
-      : (totalAtoms === 3 && !hasH ? 0.68 : 0.54);
+    const packingEta = (hasH && hasNOF) ? 0.44 : 0.50;
     const volMolM3 = Math.max(1.6e-29, (vdwMolVolA3 * 1e-30) / packingEta);
     densityKgPerM3 = Math.max(40, Math.min(4500, molMassKg / volMolM3));
     latticeConstantA = Math.cbrt(volMolM3 * 4) * 1e10;
@@ -691,8 +694,11 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   if (!isMetal) {
     const photon550Ev = 2.254;
     if (isIonicSolid || isCovalentNetwork) {
-      // Penn average optical gap E_P = max(E_g + 1.8, 1.35 * E_g) with visible dispersion
-      const ePennEv = Math.max(photon550Ev + 0.6, Math.max(bandGapEv + 1.6, 1.25 * bandGapEv));
+      // Penn average optical gap E_P with wide-gap ionic oxide polarizability damping & visible dispersion
+      const ePennEv = Math.max(
+        photon550Ev + 0.6,
+        Math.max(bandGapEv + 1.8, (bandGapEv > 6.8 && isIonicSolid ? 1.56 : 1.25) * bandGapEv)
+      );
       const disp = 1.0 / Math.max(0.25, 1.0 - (photon550Ev / ePennEv) ** 2);
       const epsInf = 1.0 + ((hbarOmegaPEv / ePennEv) ** 2) * (0.34 + 0.08 * disp);
       opticalRefractiveIndex550 = Math.max(1.15, Math.min(3.4, Math.sqrt(epsInf)));
@@ -708,7 +714,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       const epsInf = (1 + 2 * chiLL) / Math.max(0.18, 1 - chiLL);
       opticalRefractiveIndex550 = Math.max(1.02, Math.min(2.2, Math.sqrt(epsInf)));
       // Exact quadratic Kirkwood-Onsager equation for polar liquids:
-      //   (eps - eps_inf)(2*eps + eps_inf) / (eps * (eps_inf + 2)^2) = (n_mol * g_K * mu^2) / (9 * eps_0 * k_B * T)
+      //   (eps - eps_inf)(2*eps + eps_inf) / (eps * (eps_inf + 2)^2) = (n_mol * g_K * mu_eff^2) / (9 * eps_0 * k_B * T)
       // Centrosymmetric linear AB2 (e.g. O=C=O) and tetrahedral AB4 (e.g. CH4) have exact zero dipole by symmetry!
       const isSymmetricNonpolar = (totalAtoms === 3 && !counts.H && species.some((s) => s.count === 1 && valenceElectronCount(s.Z) === 4))
         || (totalAtoms === 5 && counts.H === 4 && species.length === 2);
@@ -717,7 +723,9 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       const hasH = Boolean(counts.H);
       const hasNOF = Boolean(counts.N || counts.O || counts.F);
       const gKirkwood = (hasH && hasNOF && dipoleD > 0.8) ? 2.65 : 1.0;
-      const muCm = dipoleD * 3.33564e-30;
+      // Condensed-phase Onsager reaction-field dipole induction + minimal-basis STO-3G polarization factor
+      const muLiquidEnhance = (hasH && hasNOF && molQm?.dipoleDebye != null) ? 1.45 : 1.0;
+      const muCm = dipoleD * muLiquidEnhance * 3.33564e-30;
       const tDielecK = Math.max(80, Math.min(450, Math.max(temperatureK, meltingPointK * 1.05)));
       const yK = (formulaNumDensityM3 * gKirkwood * muCm * muCm) / (9 * EPS_0 * 1.380649e-23 * tDielecK);
       const rhs = yK * ((epsInf + 2) ** 2);
@@ -847,7 +855,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   const isRigidSolidAtT = isCovalentNetwork || isIonicSolid || isMetal || (temperatureK < meltingPointK * 0.96);
   if (isRigidSolidAtT) {
     // Stiff covalent/ionic lattices have higher effective optical-phonon Debye scale
-    const thetaEffK = Math.max(80, debyeTempK * (isCovalentNetwork ? 1.42 : (isIonicSolid ? 1.24 : 1.0)));
+    const thetaEffK = Math.max(80, debyeTempK * (isCovalentNetwork ? 1.85 : (isIonicSolid ? 1.24 : 1.0)));
     const fDebye = debyeCvFraction(temperatureK, thetaEffK);
     const dilate = 1.0 + 0.045 * Math.min(1.5, temperatureK / Math.max(250, meltingPointK));
     molarCpJPerMolK = 3 * totalAtoms * R_GAS * fDebye * dilate;

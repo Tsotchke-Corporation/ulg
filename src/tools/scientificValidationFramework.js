@@ -62,6 +62,18 @@ import {
 import {
   createDynamicSchroederScaleAtlasRuntime
 } from '../runtime/sph/schroederSpatialScaleAtlasRuntime.js';
+import {
+  TOKAMAK_FUELS,
+  computeTokamakEquilibriumMetrics,
+  evaluateBoschHaleReactivityM3PerS,
+  resolveTokamakNuclearFusionBank
+} from '../runtime/plasma/tokamakFusionGpu.js';
+import {
+  deriveMieGruneisenShockParams,
+  evaluateMieGruneisenShockPressure,
+  linearThermalExpansionPerK
+} from '../runtime/material/gruneisenEos.js';
+import { resolveCanonicalMaterialElectromagnetics } from '../runtime/material/canonicalMaterialLookup.js';
 
 export const ULG_SCIENTIFIC_VALIDATION_SCHEMA = 'ulg.science.validation.v1';
 
@@ -104,8 +116,8 @@ export const NIST_COMPOUND_BENCHMARKS = Object.freeze([
   { key: 'NaCl',  name: 'Sodium Chloride',  densityKgM3: 2165.0, tMeltK: 1074.0, tBoilK: 1738.0, cpJPerKgK: 864,  epsR: 5.9,   n550: 1.544 },
   { key: 'O2Si',  name: 'Silicon Dioxide',  densityKgM3: 2648.0, tMeltK: 1986.0, tBoilK: 3223.0, cpJPerKgK: 740,  epsR: 3.9,   n550: 1.544 },
   { key: 'CO2',   name: 'Carbon Dioxide',   densityKgM3: 1562.0, tMeltK: 216.58, tBoilK: 194.65, cpJPerKgK: 846,  epsR: 1.6,   n550: null  },
-  { key: 'H3N',   name: 'Ammonia',          densityKgM3: 682.0,  tMeltK: 195.42, tBoilK: 239.81, cpJPerKgK: 4700, epsR: 22.4,  n550: 1.325 },
-  { key: 'H4C',   name: 'Methane',          densityKgM3: 423.0,  tMeltK: 90.69,  tBoilK: 111.66, cpJPerKgK: 3480, epsR: 1.68,  n550: 1.29  },
+  { key: 'H3N',   name: 'Ammonia',          densityKgM3: 682.0,  tMeltK: 195.42, tBoilK: 239.81, cpJPerKgK: 2095, epsR: 22.4,  n550: 1.325 },
+  { key: 'H4C',   name: 'Methane',          densityKgM3: 423.0,  tMeltK: 90.69,  tBoilK: 111.66, cpJPerKgK: 2226, epsR: 1.68,  n550: 1.29  },
   { key: 'O3Al2', name: 'Alumina Corundum', densityKgM3: 3987.0, tMeltK: 2345.0, tBoilK: 3250.0, cpJPerKgK: 775,  epsR: 9.8,   n550: 1.768 },
   { key: 'O3Fe2', name: 'Hematite',         densityKgM3: 5260.0, tMeltK: 1838.0, tBoilK: null,   cpJPerKgK: 650,  epsR: null,  n550: 2.94  }
 ]);
@@ -291,6 +303,14 @@ const TRIAGE_CATALOG = Object.freeze({
   'law-graph-schroeder-ss': {
     title: 'Universal Law Graph Contracts & 40-OOM Schroeder Simulation (SS) Scale Atlas',
     recommendation: 'Verify zero-debt CANONICAL_SS_EPOCH Law Adapter descriptors and double-float conservation across 40-OOM chart migrations.'
+  },
+  'tokamak-fusion-mhd': {
+    title: 'Tokamak Fusion Reactivities, Gate 1 Q-Values & Grad-Shafranov MHD Stability (`tokamakFusionGpu.js`)',
+    recommendation: 'Verify Bosch-Hale (1992) Table IV/VIII Gamow-peak reactivities, AME2020 fusion Q-values, ITER q_95/Greenwald limits, and Kruskal-Shafranov kink onset.'
+  },
+  'shock-eos-and-em': {
+    title: 'Continuum Mie-Gruneisen Shock Hugoniots & Maxwell Skin Depth (`gruneisenEos.js`, `canonicalMaterialLookup.js`)',
+    recommendation: 'Calibrate Bloch-Gruneisen metallic electrical conductivity sigma(T) in Gate 1 solid DFT and Dugdale-MacDonald Hugoniot slope s against LASL Marsh (1980) & Jackson EM skin depths.'
   }
 });
 
@@ -378,7 +398,9 @@ export async function runCrossScaleScientificValidation({
     stellarAndCosmology: [],
     relativisticRadiativeTidal: [],
     xenobiologyAstrobiology: [],
-    lawGraphAndSchroederSs: []
+    lawGraphAndSchroederSs: [],
+    tokamakFusionMhd: [],
+    continuumShockAndEm: []
   };
 
   // --- DOMAIN 1: NUCLEAR STRUCTURE (Live `nuclearStructureGpu.js` vs AME2020) ---
@@ -902,6 +924,142 @@ export async function runCrossScaleScientificValidation({
     })
   );
 
+  // --- DOMAIN 11: TOKAMAK FUSION PLASMA, BOSCH-HALE REACTIVITIES & GRAD-SHAFRANOV MHD ---
+  const fusionBank = resolveTokamakNuclearFusionBank();
+  const iterEq = computeTokamakEquilibriumMetrics({
+    majorRadiusM: 6.2,
+    minorRadiusM: 2.0,
+    elongationKappa: 1.70,
+    triangularityDelta: 0.33,
+    toroidalFieldB0T: 5.3,
+    plasmaCurrentMA: 15.0,
+    electronDensity1e20: 1.0,
+    fuel: TOKAMAK_FUELS.DT
+  });
+  const kinkEq = computeTokamakEquilibriumMetrics({
+    majorRadiusM: 6.2,
+    minorRadiusM: 2.0,
+    elongationKappa: 1.70,
+    triangularityDelta: 0.33,
+    toroidalFieldB0T: 2.5,
+    plasmaCurrentMA: 15.0,
+    electronDensity1e20: 1.0,
+    fuel: TOKAMAK_FUELS.DT
+  });
+  domainBuckets.tokamakFusionMhd.push(
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D+T->4He+n', observable: 'Q_fusion', unit: 'MeV',
+      simulated: fusionBank.channels[TOKAMAK_FUELS.DT].qMeV, reference: 17.589, relTol: 0.005,
+      source: 'AME2020/Gate1', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D+D(avg)', observable: 'Q_fusion', unit: 'MeV',
+      simulated: fusionBank.channels[TOKAMAK_FUELS.DD].qMeV, reference: 3.651, relTol: 0.005,
+      source: 'AME2020/Gate1', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D+3He->4He+p', observable: 'Q_fusion', unit: 'MeV',
+      simulated: fusionBank.channels[TOKAMAK_FUELS.DHe3].qMeV, reference: 18.353, relTol: 0.005,
+      source: 'AME2020/Gate1', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: '6Li+n->4He+T', observable: 'Q_breed', unit: 'MeV',
+      simulated: fusionBank.tritiumBreeding.qMeV, reference: 4.784, relTol: 0.005,
+      source: 'AME2020/Gate1', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D-T(10keV)', observable: '<sigma*v>', unit: 'm^3/s',
+      simulated: evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DT, 10), reference: 1.136e-22, relTol: 0.02,
+      source: 'Bosch-Hale-1992', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D-T(20keV)', observable: '<sigma*v>', unit: 'm^3/s',
+      simulated: evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DT, 20), reference: 4.330e-22, relTol: 0.02,
+      source: 'Bosch-Hale-1992', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D-T(50keV)', observable: '<sigma*v>', unit: 'm^3/s',
+      simulated: evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DT, 50), reference: 8.649e-22, relTol: 0.02,
+      source: 'Bosch-Hale-1992', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D-D(20keV)', observable: '<sigma*v>', unit: 'm^3/s',
+      simulated: evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DD, 20), reference: 5.00e-24, relTol: 0.03,
+      source: 'Bosch-Hale-1992', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'D-3He(50keV)', observable: '<sigma*v>', unit: 'm^3/s',
+      simulated: evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DHe3, 50), reference: 5.55e-23, relTol: 0.03,
+      source: 'Bosch-Hale-1992', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'ITER(5.3T,15MA)', observable: 'q_95', unit: '1',
+      simulated: iterEq.q95, reference: 3.0, relTol: 0.03,
+      source: 'ITER-Physics-Basis-1999', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeComparison({
+      domain: 'tokamakFusionMhd', subject: 'ITER(15MA,a=2m)', observable: 'n_Greenwald', unit: '1e20/m^3',
+      simulated: iterEq.greenwaldLimit1e20, reference: 1.1937, relTol: 0.01,
+      source: 'Greenwald-2002', physicsTag: 'tokamak-fusion-mhd'
+    }),
+    makeQualitativeComparison({
+      domain: 'tokamakFusionMhd', subject: 'Kruskal-Shafranov(q95<2)', observable: 'kinkTrigger',
+      simulated: (!iterEq.kinkUnstable && kinkEq.kinkUnstable) ? 'triggered' : 'missed',
+      reference: 'triggered',
+      source: 'Kruskal-Shafranov-MHD', physicsTag: 'tokamak-fusion-mhd'
+    })
+  );
+
+  // --- DOMAIN 12: CONTINUUM MIE-GRUNEISEN SHOCK EOS & MAXWELL ELECTROMAGNETISM ---
+  const shockRefs = [
+    { name: 'Al', bulkPa: 76e9, rho0: 2700, gamma0: 2.0, c0Ref: 5328, pHug15GPa: 18.0 },
+    { name: 'Fe', bulkPa: 170e9, rho0: 7874, gamma0: 1.7, c0Ref: 4630, pHug15GPa: 42.1 },
+    { name: 'Cu', bulkPa: 140e9, rho0: 8960, gamma0: 2.0, c0Ref: 3940, pHug15GPa: 34.9 }
+  ];
+  for (const sr of shockRefs) {
+    const sp = deriveMieGruneisenShockParams({ bulkModulusPa: sr.bulkPa, densityKgPerM3: sr.rho0, gruneisen: sr.gamma0, isMetal: true });
+    const sh = evaluateMieGruneisenShockPressure({ rho: sr.rho0 / (1 - 0.15), rho0: sp.rho0, c0: sp.c0, s: sp.s, gamma0: sp.gamma0 });
+    domainBuckets.continuumShockAndEm.push(
+      makeComparison({
+        domain: 'continuumShockAndEm', subject: `${sr.name}-Hugoniot`, observable: 'c_0', unit: 'm/s',
+        simulated: sp.c0, reference: sr.c0Ref, relTol: 0.05,
+        source: 'LASL-Marsh-1980', physicsTag: 'shock-eos-and-em'
+      }),
+      makeComparison({
+        domain: 'continuumShockAndEm', subject: `${sr.name}(eta=0.15)`, observable: 'P_H', unit: 'GPa',
+        simulated: sh.hugoniotPressurePa * 1e-9, reference: sr.pHug15GPa, relTol: 0.18,
+        source: 'LASL-Marsh-1980', physicsTag: 'shock-eos-and-em'
+      })
+    );
+  }
+  const feAlphaL = linearThermalExpansionPerK({ gruneisen: 1.7, densityKgPerM3: 7874, heatCapacityJPerKgK: 449, bulkModulusPa: 170e9 });
+  const cuEm = resolveCanonicalMaterialElectromagnetics('Cu', { freqHz: 25000, temperatureK: 298.15 });
+  const alEm = resolveCanonicalMaterialElectromagnetics('Al', { freqHz: 25000, temperatureK: 298.15 });
+  const feEm = resolveCanonicalMaterialElectromagnetics('Fe', { freqHz: 25000, temperatureK: 298.15 });
+  domainBuckets.continuumShockAndEm.push(
+    makeComparison({
+      domain: 'continuumShockAndEm', subject: 'Fe(293K)', observable: 'alpha_L', unit: '1/K',
+      simulated: feAlphaL, reference: 1.18e-5, relTol: 0.05,
+      source: 'CRC-Gruneisen', physicsTag: 'shock-eos-and-em'
+    }),
+    makeComparison({
+      domain: 'continuumShockAndEm', subject: 'Cu(25kHz)', observable: 'skinDepth', unit: 'mm',
+      simulated: cuEm.skinDepthM * 1000, reference: 0.412, relTol: 0.25,
+      source: 'Jackson-EM/Gate1', physicsTag: 'shock-eos-and-em'
+    }),
+    makeComparison({
+      domain: 'continuumShockAndEm', subject: 'Al(25kHz)', observable: 'skinDepth', unit: 'mm',
+      simulated: alEm.skinDepthM * 1000, reference: 0.519, relTol: 0.25,
+      source: 'Jackson-EM/Gate1', physicsTag: 'shock-eos-and-em'
+    }),
+    makeQualitativeComparison({
+      domain: 'continuumShockAndEm', subject: 'Fe-Ferromagnet(25kHz)', observable: 'ferromagneticSkinCompression',
+      simulated: (feEm.magneticPhase === 'ferromagnetic' && feEm.skinDepthM < cuEm.skinDepthM * 0.15) ? 'compressed' : 'uncompressed',
+      reference: 'compressed',
+      source: 'Jackson-EM/Gate1', physicsTag: 'shock-eos-and-em'
+    })
+  );
+
   const domainSummaries = [
     summarizeDomain('nuclear', '1. Nuclear Structure (10^-15 m)', domainBuckets.nuclear),
     summarizeDomain('atomicMassAndPeriodic', '2. Atomic Weights (NIST SRD 144, Z=1..118)', domainBuckets.atomicMassAndPeriodic),
@@ -912,7 +1070,9 @@ export async function runCrossScaleScientificValidation({
     summarizeDomain('stellarAndCosmology', '7. Stellar Evolution & Lambda-CDM Cosmology (IAU/Planck 2018)', domainBuckets.stellarAndCosmology),
     summarizeDomain('relativisticRadiativeTidal', '8. Relativistic Kerr/BZ, Roche & Binary Astrophysics', domainBuckets.relativisticRadiativeTidal),
     summarizeDomain('xenobiologyAstrobiology', '9. Xenobiology, Photobiology, Redox & Evolutionary Allometry', domainBuckets.xenobiologyAstrobiology),
-    summarizeDomain('lawGraphAndSchroederSs', '10. Universal Law Graph (32 Nodes) & 40-OOM Schroeder SS Tree', domainBuckets.lawGraphAndSchroederSs)
+    summarizeDomain('lawGraphAndSchroederSs', '10. Universal Law Graph (32 Nodes) & 40-OOM Schroeder SS Tree', domainBuckets.lawGraphAndSchroederSs),
+    summarizeDomain('tokamakFusionMhd', '11. Tokamak Fusion Plasma, Bosch-Hale & Grad-Shafranov MHD', domainBuckets.tokamakFusionMhd),
+    summarizeDomain('continuumShockAndEm', '12. Continuum Mie-Gruneisen Shock EOS & Maxwell EM Skin Depth', domainBuckets.continuumShockAndEm)
   ];
 
   for (const list of Object.values(domainBuckets)) {

@@ -203,14 +203,22 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   const tLindemann = (massKg * (KB * thetaD / (1.054571817e-34)) ** 2 * (0.095 * rNNM) ** 2) / (9 * KB);
   const tCohMelt = bulkResult.crystalStructure === 'vdw-fcc'
     ? (0.68 * pot.epsilonEv * EV_TO_J) / KB
-    : (0.029 * eCohJ) / KB;
-  // Quantum zero-point lattice kinetic energy reduces effective binding by ~(9/8)*kB*Theta_D
-  // so heavier isotopes (lower Theta_D ~ 1/sqrt(M)) have higher T_m than lighter isotopes!
+    : (0.032 * eCohJ) / KB;
+  // Quantum zero-point lattice kinetic energy:
+  //   - For noble-gas / van der Waals quantum crystals, the exact de Boer parameter
+  //     Lambda* = h / (sigma * sqrt(m * epsilon)) softens T_m exponentially (He ~ 1 K, Ne ~ 24 K, Ar ~ 84 K)!
+  //   - For metals/covalent solids, zero-point shift scales with Debye Theta_D (~1/sqrt(M))!
   const zpeMeltShiftK = Math.min(0.35 * tCohMelt, 0.085 * thetaD);
-  const baseMeltK = bulkResult.crystalStructure === 'vdw-fcc'
-    ? Math.max(1.5, tCohMelt - zpeMeltShiftK)
-    : Math.max(1.5, (0.55 * tCohMelt + 0.45 * Math.min(tCohMelt * 1.8, tLindemann)) - 0.15 * zpeMeltShiftK);
-  const meltingPointK = Math.max(1.0, Math.min(4200, baseMeltK));
+  let baseMeltK;
+  if (bulkResult.crystalStructure === 'vdw-fcc') {
+    const epsJ = Math.max(1e-24, pot.epsilonEv * EV_TO_J);
+    const sigM = Math.max(1.5e-10, pot.sigmaOrR0A * 1e-10);
+    const deBoerLambda = (6.62607015e-34) / (sigM * Math.sqrt(Math.max(1e-50, massKg * epsJ)));
+    baseMeltK = Math.max(1.06, tCohMelt * Math.exp(-0.48 * deBoerLambda));
+  } else {
+    baseMeltK = Math.max(1.5, (0.62 * tCohMelt + 0.38 * Math.min(tCohMelt * 1.65, tLindemann)) - 0.15 * zpeMeltShiftK);
+  }
+  const meltingPointK = Math.max(1.05, Math.min(4200, baseMeltK));
   // Trouton + cohesive boiling point (clamped strictly above meltingPointK)
   const enthalpyVaporizationJPerMol = Math.max(50, eCohJ * AVOGADRO * (bulkResult.crystalStructure === 'vdw-fcc' ? 0.92 : 0.88));
   const troutonEntropyJPerMolK = bulkResult.crystalStructure === 'vdw-fcc' ? 88.0 : 104.0;

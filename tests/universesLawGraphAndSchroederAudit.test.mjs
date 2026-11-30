@@ -212,10 +212,10 @@ test('Phase D4: 40-OOM Schroeder Scale Atlas runtime integrates universes.html L
   assert.ok(physSrc.includes('syncSchroederScaleChart'), 'ulgUniversesPhysics.js must expose syncSchroederScaleChart');
   assert.ok(demoSrc.includes('schroederAtlas:') && demoSrc.includes('activeUniversalLaws:'), 'ulgUniversesDemo.js must expose schroederAtlas & activeUniversalLaws telemetry');
 
-  // Verify 10-domain offline Scientific Validation Framework runs cleanly with 100% pass on Domains 8, 9, 10!
+  // Verify 12-domain offline Scientific Validation Framework runs cleanly with 100% pass on Domains 8, 9, 10, 11!
   const report = await runCrossScaleScientificValidation({ repoRoot: process.cwd() });
-  assert.equal(report.domains.length, 10);
-  for (const id of ['relativisticRadiativeTidal', 'xenobiologyAstrobiology', 'lawGraphAndSchroederSs']) {
+  assert.equal(report.domains.length, 12);
+  for (const id of ['relativisticRadiativeTidal', 'xenobiologyAstrobiology', 'lawGraphAndSchroederSs', 'tokamakFusionMhd']) {
     const d = report.domains.find((x) => x.domainId === id);
     assert.ok(d && d.evaluated >= 6 && d.agrees === d.evaluated, `Domain ${id} failed: ${d?.agrees}/${d?.evaluated}`);
   }

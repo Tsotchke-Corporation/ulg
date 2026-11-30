@@ -231,7 +231,7 @@ export function resolveGasMixtureProperties(speciesOrRegime = {}, tempK = 288) {
         const isIceGiant = T < 105 || radiusM < 3.5e7;
         species = isIceGiant
           ? [{ id: 'H2', moleFrac: 0.818 }, { id: 'He', moleFrac: 0.147 }, { id: 'CH4', moleFrac: 0.023 }, { id: 'H2O', moleFrac: 0.012 }]
-          : [{ id: 'H2', moleFrac: 0.862 }, { id: 'He', moleFrac: 0.132 }, { id: 'CH4', moleFrac: 0.003 }, { id: 'H2O', moleFrac: 0.003 }];
+          : [{ id: 'H2', moleFrac: 0.892 }, { id: 'He', moleFrac: 0.102 }, { id: 'CH4', moleFrac: 0.003 }, { id: 'H2O', moleFrac: 0.003 }];
       } else if (P > 1.5e6) {
         species = [{ id: 'CO2', moleFrac: 0.964 }, { id: 'N2', moleFrac: 0.034 }, { id: 'H2SO4', moleFrac: 0.0016 }, { id: 'H2O', moleFrac: 0.0004 }];
       } else if (T < 130 && P > 3e4) {

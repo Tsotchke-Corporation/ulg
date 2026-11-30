@@ -202,7 +202,7 @@ export function deriveAtmosphericColumnProfile(bodySpec = {}, env = null) {
     const h2oBase = isColdIceGiant ? 0.012 : (isHotGiant ? 0.0015 / Math.max(0.4, coRatio) : 0.0032);
     const nh3Base = isHotGiant ? 0.00005 : (isColdIceGiant ? 0.0004 : 0.00042);
     const h2sBase = isHotGiant ? 0.0001 : 0.00012;
-    const heBase = isColdIceGiant ? 0.145 : 0.132;
+    const heBase = isColdIceGiant ? 0.145 : 0.102;
     const minorSum = heBase + ch4Base + coBase + h2oBase + nh3Base + h2sBase;
     const h2Base = Math.max(0.55, 1.0 - minorSum);
     bulkComposition = [
@@ -271,14 +271,17 @@ export function deriveAtmosphericColumnProfile(bodySpec = {}, env = null) {
   }
 
   // Exact mole-fraction-weighted gas mixture thermodynamics derived from ULG's periodic table!
+  const refTempK = isDeepFluid
+    ? Math.max(55, baseTempK * 1.18) // ~165 K at 1 bar for Jupiter, ~76 K for Uranus/Neptune
+    : baseTempK;
   const gasMix = resolveGasMixtureProperties(
-    bulkComposition.length > 0 ? bulkComposition : { hasSolidCrust, pressurePa: basePressurePa, tempK: baseTempK, radiusM, volatileFrac },
-    baseTempK
+    bulkComposition.length > 0 ? bulkComposition : { hasSolidCrust, pressurePa: basePressurePa, tempK: refTempK, radiusM, volatileFrac },
+    refTempK
   );
   const molarMassKgMol = gasMix.molarMassKgMol;
   const cpJKgK = gasMix.cpJKgK;
   const R_GAS = 8.31446;
-  const scaleHeightKm = (R_GAS * baseTempK) / (molarMassKgMol * gravityMS2 * 1000.0);
+  const scaleHeightKm = (R_GAS * refTempK) / (molarMassKgMol * gravityMS2 * 1000.0);
   const dryLapseKPerKm = (gravityMS2 / cpJKgK) * 1000.0;
 
   // Explorable vertical altitude bounds (km relative to reference 1-bar / surface datum):
@@ -289,9 +292,6 @@ export function deriveAtmosphericColumnProfile(bodySpec = {}, env = null) {
   const maxAltKm = isDeepFluid ? 65.0 : (basePressurePa > 1.5e6 ? 72.0 : 28.0);
   const startAltKm = isDeepFluid ? 14.0 : (basePressurePa > 1.5e6 ? 52.0 : 3.5);
   const refPressureBar = isDeepFluid ? 1.0 : Math.max(1e-5, basePressurePa / 101325.0);
-  const refTempK = isDeepFluid
-    ? Math.max(55, baseTempK * 1.18) // ~165 K at 1 bar for Jupiter, ~76 K for Uranus/Neptune
-    : baseTempK;
 
   // Zonal jet stream scale speed from Coriolis + thermal wind balance (fast rotators = stronger bands!)
   const jetSpeedScaleMS = basePressurePa < 20

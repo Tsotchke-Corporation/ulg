@@ -111,8 +111,11 @@ export function nuclearBindingEnergyMeV(Z, A) {
   const sym = -A_SYM_MEV * ((n - z) * (n - z)) / a;
   const wigner = -A_WIGNER_MEV * Math.abs(n - z) / a;
   let pair = 0;
-  if (z % 2 === 0 && n % 2 === 0) pair = A_PAIR_MEV / Math.sqrt(a);
-  else if (z % 2 === 1 && n % 2 === 1) pair = -A_PAIR_MEV / Math.sqrt(a);
+  // Light A<=10 open 1p3/2 subshell has smaller Cooper-pair phase-space degeneracy (~2.2 MeV),
+  // while A>=12 (starting with closed 1p3/2 3-alpha C-12) follows standard 11.18/sqrt(A).
+  const pairMag = a <= 10 ? Math.min(2.2, A_PAIR_MEV / Math.sqrt(a)) : A_PAIR_MEV / Math.sqrt(a);
+  if (z % 2 === 0 && n % 2 === 0) pair = pairMag;
+  else if (z % 2 === 1 && n % 2 === 1) pair = -pairMag;
   const shell = shellCorrectionMeV(z, n);
   return Math.max(0, vol + surf + coul + sym + wigner + pair + shell);
 }
@@ -231,10 +234,15 @@ export function mostStableMassNumberForZ(Z) {
   const aMax = Math.min(310, Math.ceil(2.75 * z) + 8);
   let bestA = Math.round(2 * z + 0.015 * z ** (5 / 3));
   let bestScore = -Infinity;
+  const bAlpha = nuclearBindingEnergyMeV(2, 4);
   for (let a = aMin; a <= aMax; a += 1) {
     const bSelf = nuclearBindingEnergyMeV(z, a);
     // Reject nucleon drip-line unbound isotopes
     if (a > 2 && (bSelf - nuclearBindingEnergyMeV(z, a - 1) <= 0 || bSelf - nuclearBindingEnergyMeV(z - 1, a - 1) <= 0)) {
+      continue;
+    }
+    // Reject spontaneously alpha-unbound light nuclei (e.g. Be-8 -> 2 He-4)
+    if (z >= 4 && z <= 10 && a >= 6 && (bAlpha + nuclearBindingEnergyMeV(z - 2, a - 4) - bSelf) > 0) {
       continue;
     }
     const ba = bSelf / a;

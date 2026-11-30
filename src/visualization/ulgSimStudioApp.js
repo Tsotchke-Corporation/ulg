@@ -48,6 +48,8 @@ import {
 import {
   supportedIsotopesForMaterial
 } from '../runtime/sph/sphNuclearCherenkovBridge.js';
+import { createLawIrWorkbenchController } from './ulgLawIrWorkbenchModal.js';
+import { openMaterialDynamicsFromContinuum } from '../runtime/sph/dynamicsContinuumBridge.js';
 
 export {
   buildBlankCustomConfig,
@@ -212,7 +214,8 @@ export function mountUlgSimStudioApp({
     || urlParams.get('studio') === '1'
     || isEmbeddedExo
   );
-  initUlgExoWebTuiBridge({ labId: 'studio', title: 'ULG Continuum Studio' });
+  const exoBridge = initUlgExoWebTuiBridge({ labId: 'studio', title: 'ULG Continuum Studio' });
+  const lawIrWorkbench = createLawIrWorkbenchController({ useWorkerBroadcast: true });
 
   const initialUrlParsed = typeof window !== 'undefined'
     ? parseStagedConfigFromUrlSearchParams(window.location.search)
@@ -283,9 +286,10 @@ export function mountUlgSimStudioApp({
           <a id="ulg-empty-universes-link" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" href="./universes.html" style="text-decoration:none;">✦ Astrophysics · ULG Universes (40-OOM Cosmos) ↗</a>
           <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-subtle" type="button">◈ Mesoscale Continuum Solver (MLS-MPM)</button>
           <a id="ulg-empty-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Material Dynamics Toychest ↗</a>
+          <a id="ulg-empty-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./tokamak.html" style="text-decoration:none;">⚡ Tokamak Fusion Reactor (PIC) ↗</a>
           <a id="ulg-empty-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">⚛ Material Physics Lab ↗</a>
           <a id="ulg-empty-organic-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">⬡ Organic Chemistry Lab ↗</a>
-          <a id="ulg-empty-life-link" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" href="./life-lab.html" style="text-decoration:none;">🧬 Emergent Biology &amp; Biophysics Lab ↗</a>
+          <a id="ulg-empty-life-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">🧬 Emergent Biology Lab ↗</a>
         </div>
       </div>
     `;
@@ -312,6 +316,7 @@ export function mountUlgSimStudioApp({
     <div id="ulg-playback-bar" class="ulg-playback-bar" hidden>
       <button id="ulg-play-btn" class="ulg-btn ulg-btn-primary" type="button">Play</button>
       <button id="ulg-step-btn" class="ulg-btn ulg-btn-subtle" type="button">Step</button>
+      <button id="ulg-law-ir-btn" class="ulg-btn ulg-btn-subtle" type="button" title="Open Live Eshkol Law-IR → WGSL Hot-Swap Workbench">λ Law-IR</button>
     </div>
     <button id="ulg-menu-toggle" class="ulg-menu-btn" type="button" aria-label="Open simulation settings" aria-expanded="false" aria-controls="ulg-settings-modal">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -363,8 +368,10 @@ export function mountUlgSimStudioApp({
           <div class="ulg-footer-group">
             <button id="ulg-stop-btn" class="ulg-btn ulg-btn-subtle ulg-btn-danger" type="button" hidden>Unload</button>
             <button id="ulg-diagnostics-toggle" class="ulg-btn ulg-btn-subtle" type="button" aria-expanded="false">Diagnostics</button>
+            <button id="ulg-modal-law-ir-btn" class="ulg-btn ulg-btn-subtle" type="button" title="Author & Hot-Swap Live Eshkol Law-IR Shaders">λ Law-IR Workbench</button>
             <a id="ulg-elements-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">Material Physics Lab ↗</a>
-            <a id="ulg-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">Material Dynamics Toychest ↗</a>
+            <a id="ulg-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Open in Material Dynamics ↗</a>
+            <a id="ulg-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./tokamak.html" style="text-decoration:none;">⚡ Tokamak Fusion ↗</a>
             <a id="ulg-universes-link" class="ulg-btn ulg-btn-subtle" href="./universes.html" style="text-decoration:none;">Astrophysics · ULG Universes ↗</a>
             <a id="ulg-organic-lab-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">Organic Chemistry Lab ↗</a>
             <a id="ulg-life-lab-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">Emergent Biology Lab ↗</a>
@@ -2056,6 +2063,16 @@ export function mountUlgSimStudioApp({
   stepBtn.addEventListener('click', () => {
     activeSession?.step?.();
     updateChromeAndStatus();
+  });
+  root.querySelector('#ulg-law-ir-btn')?.addEventListener('click', () => {
+    lawIrWorkbench.open();
+  });
+  root.querySelector('#ulg-modal-law-ir-btn')?.addEventListener('click', () => {
+    lawIrWorkbench.open();
+  });
+  root.querySelector('#ulg-dynamics-link')?.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    openMaterialDynamicsFromContinuum(stagedConfig, exoBridge);
   });
   stopBtn.addEventListener('click', () => {
     unloadActiveSimulation();

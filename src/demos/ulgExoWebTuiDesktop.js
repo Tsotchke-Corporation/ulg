@@ -62,6 +62,16 @@ export const ULG_DESKTOP_APPS = Object.freeze([
     defaultRect: { x: 0.11, y: 0.07, w: 0.72, h: 0.84 }
   },
   {
+    id: 'tokamak',
+    shortLabel: 'Tokamak',
+    title: 'Tokamak Fusion Reactor (Grad-Shafranov + PIC)',
+    icon: '⚡',
+    scale: '10⁻¹⁵ → 10⁺¹ m',
+    desc: 'First-principles D-T / D-He3 tokamak: Gate 1 nuclear Q-values, Bosch-Hale reactivity, Grad-Shafranov X-point, 3D Boris PIC & glowing W divertor.',
+    src: './tokamak.html?embedded=exowebtui',
+    defaultRect: { x: 0.12, y: 0.07, w: 0.74, h: 0.85 }
+  },
+  {
     id: 'elements',
     shortLabel: 'Elements',
     title: 'Material Physics Lab (Z=1..118)',

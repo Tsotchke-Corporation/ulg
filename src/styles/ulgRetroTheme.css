@@ -501,6 +501,8 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-btn small,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-hdr small,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .ctrl-head,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] #dyn-preset-desc,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] #tok-preset-desc,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .scope-legend,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-sub,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .hud-sub,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .kv span:first-child {
@@ -520,6 +522,7 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .xeno-world-btn,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-chip,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stage-hint,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stage-light-btn,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .zoom-btn,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .help-card,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .exo-shader-card {
   background-color: var(--ulg-retro-surface-strong) !important;
@@ -532,7 +535,8 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-hdr strong {
   color: var(--ulg-retro-text) !important;
 }
 
-html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-canvas {
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-canvas,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .scope-canvas {
   background: var(--ulg-retro-bg) !important;
 }
 

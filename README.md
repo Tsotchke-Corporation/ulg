@@ -1,211 +1,224 @@
-# ULG — First-Principles Multiscale Physics Engine
+# ULG — Universal Law Graph
 
-**ULG** is a browser-native, WebGPU physics engine built from first principles using the **Schroeder Spatial (SS)** method. Instead of scripting canned material constants, fake smoke emitters, or hand-tuned shaders, ULG derives mechanical, thermal, chemical, and optical behavior bottom-up from atomic, electronic, and quantum physics and evolves fluids, coherent solids, phase transitions, and reactive plumes in real time.
+**A first-principles, browser-native WebGPU multiscale physics engine spanning 40 orders of magnitude — from femtometer atomic nuclei (`10⁻¹⁵ m`) to the 93-billion-light-year cosmic web (`10⁺²⁵ m`).**
 
-- **Live Demo (GitHub Pages):** [https://tsotchke-corporation.github.io/ulg/](https://tsotchke-corporation.github.io/ulg/)
-- **Distributed Compute Fabric (PeerCompute):** [https://github.com/MetaverseJS/peercompute](https://github.com/MetaverseJS/peercompute)
-- **Mathematical & AD Closure Compiler (Eshkol):** [https://github.com/tsotchke/eshkol](https://github.com/tsotchke/eshkol)
-- **Quantum Simulation & Reference Engine (Moonlab):** [https://github.com/tsotchke/moonlab](https://github.com/tsotchke/moonlab)
+- **Live WebGPU Suite (GitHub Pages):** [https://tsotchke-corporation.github.io/ulg/](https://tsotchke-corporation.github.io/ulg/)
+- **Multi-Window Workstation Desktop:** [ExoWebTUI Desktop](https://tsotchke-corporation.github.io/ulg/desktop.html) · [Universes (40-OOM)](https://tsotchke-corporation.github.io/ulg/universes.html) · [Material Dynamics](https://tsotchke-corporation.github.io/ulg/dynamics.html) · [Continuum Studio](https://tsotchke-corporation.github.io/ulg/index.html?studio=1) · [Material Physics Lab](https://tsotchke-corporation.github.io/ulg/elements-lab.html) · [Organic Chemistry Lab](https://tsotchke-corporation.github.io/ulg/organic-lab.html) · [Biophysics & Life Lab](https://tsotchke-corporation.github.io/ulg/life-lab.html)
+- **Ecosystem Triad:** [PeerCompute](https://github.com/MetaverseJS/peercompute) (Distributed WebGPU/WebRTC Fabric) · [Eshkol](https://github.com/tsotchke/eshkol) (Compiler-Native Exact AD & Law-IR) · [Moonlab](https://github.com/tsotchke/moonlab) (Browser Quantum Simulator)
 
 ---
 
-## Quick Start
+## What Makes ULG Unique
+
+Most physics engines and scientific visualizers fall into one of two worlds: **game engines** that fake materials with artist-picked constants, hardcoded water/fire presets, and scripted particle sprites, or **single-scale HPC codes** locked to one narrow regime on a Linux cluster.
+
+**ULG is built to bridge both — live in a standard WebGPU browser tab — around five architectural ideas:**
+
+1. **Macroscopic Behavior Is *Activated*, Never Coded Per Material or Preset**
+   There are zero `if (material === 'water')` branches, zero hardcoded CPK/color tables, and zero scripted animations. Gold looks yellow and Mercury is liquid at room temperature because ULG solves relativistic 4-component Dirac–Kohn–Sham electronic structure; sodium explodes in water because stoichiometric reaction discovery derives balanced exothermic pathways; frozen ice floats in liquid water because Gate 2 densities (`917` vs `997 kg/m³`) feed symmetric Archimedes buoyancy; steam condenses into falling raindrops on a cold ceiling because latent vaporization enthalpy governs every parcel; and alien ecosystems evolve distinct body plans and photosynthetic pigments from a planet's integrated 23-band starlight spectrum and solvent thermodynamics.
+2. **One Shared WebGPU Causal Spine Across 40 Orders of Magnitude (`10⁻¹⁵ m → 10⁺²⁵ m`)**
+   Zero infrastructure is thrown away as scale increases. The exact same GPU numerical primitives (`fft3dWebGpu.js` 3D Radix-2 FFT, parallel `SchroederScaleAtlas` multipole gravity, Gate 1–2 material closures, Cook–Torrance GGX complex-`(n, k)` PBR optics, and `peercompute/core.js`) power periodic crystal DFT, continuum fluids, planetary differentiation, stellar fusion, galactic dynamics, and expanding FLRW cosmology.
+3. **Closed Micro → Macro Representative Sub-Simulations & Fail-Closed Polytope Atlases**
+   Instead of pretending to simulate `10⁵⁷` atoms in a star, each scale queries validated WebGPU sub-simulations one rung down and compiles their thermodynamic, mechanical, and optical responses into fail-closed **Convex Polytope Atlases (`A x <= b` + GPU Chebyshev Tier-1 tables)** evaluated inline in WGSL in nanoseconds. Out-of-domain states never extrapolate silently: they trigger regional GPU sampling (Tier 2) or warm Eshkol/Moonlab derivation across PeerCompute (Tier 3) and persist to OPFS/IndexedDB.
+4. **Cross-Lab Causal Backfeed — Take What You Discover Anywhere**
+   ULG's apps are not isolated demos; they form one connected laboratory. Land a flying saucer on an alien planet in **ULG Universes**, sample the soil, ocean, or cloud deck right beneath you, and send that exact molecule formula via URL (`?formula=SiO2`, `?mats=N2,CO2,H2O`) straight into **Material Physics Lab** (which automatically runs full 6-tab Recursive Compound Backfeed across nuclear, orbital, Maxwell FDTD optics, MD, RHF/CI-NEB, and Polytope Atlas) or into **Material Dynamics** at that planet's real surface gravity and temperature — or abduct a roaming alien creature with your Tractor Beam and inspect its 1:1 GPU-baked SDF + 3D Turing skinned mesh alive inside **Bio Lab's Vivarium Aquarium**.
+5. **GPU-Native Execution, Exact Conservation Ledgers & Honest Scientific Posture**
+   Hot state stays resident on the GPU with zero CPU mirror fallbacks and zero serial `@workgroup_size(1)` compute bottlenecks. Conserved carrier mass and `Σ(U − S)` internal energy use exact 9-limb `2^-149` binary-dyadic integer ledgers. Every closure declares its accuracy tier (`tier-1-quantitative`, `tier-2-representative-effective`, `tier-3-theoretical-envelope`) and maintains explicit offline advisory G7 benchmarks (NIST, CODATA, AME2020, PubChem, Materials Project, PREM, Lane–Emden, `P(k)`) tagged `scientificValidation: false` rather than masking reduced browser closures as lab-certified truth.
+
+---
+
+## The Seven Interactive Demo Verticals
+
+| Vertical | Live Route | Scale Span | Flagship Focus |
+| --- | --- | --- | --- |
+| **1. ULG Universes** | [`universes.html`](https://tsotchke-corporation.github.io/ulg/universes.html) | `10⁺²⁵ → 10⁻¹⁵ m` | 40-OOM continuous zoom, coalescence-first SPH Tour, landed UFO/Rover exploration, alien abductions & lab handoffs |
+| **2. Material Dynamics** | [`dynamics.html`](https://tsotchke-corporation.github.io/ulg/dynamics.html) | `10⁻² → 10⁺¹ m` | Up to 3,200 DLM rigid shapes + localized WCSPH melting/freezing/boiling, buoyant floaters, brittle PBR shards & GPU reactions |
+| **3. Continuum Studio** | [`index.html?studio=1`](https://tsotchke-corporation.github.io/ulg/index.html?studio=1) | `10⁻³ → 10⁺² m` | Schroeder Spatial MLS-MPM/APIC, exact `2^-149` ledgers, unified solids, marching-cubes refraction & Cherenkov glow |
+| **4. Material Physics Lab** | [`elements-lab.html`](https://tsotchke-corporation.github.io/ulg/elements-lab.html) | `10⁻¹⁵ → 10⁻⁶ m` | Complete `Z = 1..118` + `(Z, A)` Periodic Table engine, 6 live GPU sims & Recursive Compound Backfeed for any `?formula=` |
+| **5. Organic Chemistry Lab** | [`organic-lab.html`](https://tsotchke-corporation.github.io/ulg/organic-lab.html) | `10⁻¹⁰ → 10⁻⁶ m` | Live GPU Hückel $\pi$-MO clouds, R/S chirality & mirrors, reactive bond-order MD, QEq charges & autocatalytic networks |
+| **6. Biophysics & Life Lab** | [`life-lab.html`](https://tsotchke-corporation.github.io/ulg/life-lab.html) | `10⁻⁹ → 10⁻² m` | 6-stage emergent alien ecosystems, 1:1 Bio-Aquarium for abducted creatures, protocells, folding, evolution & morphogenesis |
+| **7. ExoWebTUI Desktop** | [`desktop.html`](https://tsotchke-corporation.github.io/ulg/desktop.html) | All Scales | Multi-window retro workstation OS hosting all 6 WebGPU apps simultaneously with 5-pass CRT/VHS/Degauss shaders |
+
+---
+
+### 1. ULG Universes — 40-Order-of-Magnitude Continuous Cosmos (`universes.html`)
+
+**Why it's cool**
+Scroll continuously across 40 orders of magnitude — from the 93-billion-light-year Planck CMB horizon and cosmic web filaments into a 98,000-star spiral galaxy, down into a swirling protoplanetary disk condensing into planets, through a magnetized protostar and an octant-cutaway thermonuclear stellar core, into ringed gas giants, dual-tail comets, and differentiating molten worlds. Hit **`▶ Tour`** to watch a fully live **coalescence-first documentary**: every level where a GPU collapse or SPH simulation exists runs from `0% → 100%` before zooming deeper — culminating in Earth differentiating from a molten 3D SPH magma ocean into oceans, continents, and a glowing magnetosphere, then diving straight down to the sunlit coast where a **60-foot UFO physically flies over alien forests, locks its glowing yellow Tractor Beam onto 3 roaming creatures, abducts them into your Cargo Bay**, and ascends back down into atomic crystal lattices, electron orbitals, and femtometer nuclei.
+
+You can also take the helm anytime: fly in 6-DOF UFO mode, land on the bright day side or pitch-black night side of any solid world (with real orbital sunrises, eclipses, and axial-tilt winter/summer snow and sea-ice seasons), blast boulders into spinning PBR shards and carve persistent craters, sweep the **Full-Spectrum EM Sensor** from Gamma rays through JWST Infrared to 21 cm Radio, or press **`G`** to sample the molecules beneath your craft and beam them directly into Material Physics Lab, Material Dynamics, or Bio Lab.
+
+**What it is technically**
+- **L0 Supergalactic Cosmology (`10⁺²²–10⁺²⁵ m`):** Single-submit expanding FLRW comoving 3D-FFT TreePM gravity (`fft3dWebGpu.js` + full-Nyquist Zel'dovich ICs + live GPU `P(k)`), plus cosmological recombination/reionization/cluster-merger regimes and PeerCompute `SpatialTileLeaseBroker` multi-browser WebRTC slab partitioning.
+- **L1 Galactic Dynamics (`10⁺¹⁷–10⁺²² m`):** Parallel `SchroederScaleAtlas` multipole gravity + NFW dark-matter halo + compressible SPH ISM with Gate 1 atomic cooling, symmetric SMBH recoil, 12 equilibrium-calibrated morphologies (Toomre `Q >= 1.5` & Hernquist–NFW Jeans), and live 3D α–ω galactic MHD dynamo streamlines.
+- **L2 Star Systems & Nebular Coalescence (`10⁺¹⁰–10⁺¹⁵ m`):** Double-float (`f32x2`) barycentric symplectic N-body orbits with per-body radial starlight + live GPU protoplanetary disk coalescence (`nebularSystemCoalescenceGpu.js`) across radiative H₂O snow lines (active in both procedural systems and Sol Reference mode), Roche tidal disruption, catastrophic shatter into 3D faceted PBR debris, Kerr blazar jets, and 2.5PN relativistic binary mergers.
+- **L3 Protostars & Stellar Cores (`10⁺⁸–10⁺¹¹ m`):** 3D self-gravitating resistive MHD molecular cloud collapse with helical `J × B` bipolar jets (`nebularMhdCollapseGpu.js`), 32³ MLS-MPM thermonuclear fusion cores driven by Gate 1 Gamow-peak `pp`/`CNO`/`3α` nuclear networks + Lane–Emden polytropes + live 3D dynamo & octant cutaway, plus pulsars, magnetars, GR TOV white dwarfs/neutron stars, and black holes.
+- **L4 Planetary Worlds, Weather & Landed Surfaces (`10⁺⁶ → 10⁰ m`):** Inline WGSL Gate 2 Polytope Atlas hydrostatic interiors (up to `8 TPa` gas giants), 10,240–57,344-parcel 3D GPU SPH planetary differentiation (`Iron Catastrophe → Mantle Convection → LHB → Steam Rainout`) coupled to a live 3D Geodynamo and spherical baroclinic CFD atmosphere with triboelectric lightning and inherited stellar-wind aurorae. Landing extracts a 1:1 local height/geology patch from the live SPH globe into a sparse 9-slot 3×3 chunked deformable terrain + MPM + rigid-boulder + 3D CFD cloud deck + 6-stage GPU alien ecosystem with real celestial sky ephemerides and seasonal freeze/thaw.
+- **L5–L7 Matter Drilldown (`10⁻⁸ → 10⁻¹⁵ m`):** Live WebGPU Velocity-Verlet crystal MD (`L5`), 4-component Dirac–KS atomic orbitals & STO-3G RHF molecules (`L6`), and Woods–Saxon nuclear density + Visscher 1D barrier-tunneling TDSE (`L7`), backed by content-addressed lineage caching (`cosmicLineageRootCache.js`) and 1-click URL handoffs to `elements-lab.html`, `dynamics.html`, `organic-lab.html`, and `life-lab.html`.
+
+---
+
+### 2. ULG Material Dynamics — Hybrid Rigid + Localized SPH + Chemistry (`dynamics.html`)
+
+**Why it's cool**
+Think of it as a tactile first-principles physics sandbox where every block, cylinder, sphere, and Tetris piece is a real periodic-table material. Drop **512 to 3,200 physical objects** made of ice, lithium, sodium, potassium, cesium, silica glass, salt, tin, lead, copper, gold, iron, tungsten, or hematite into a 24-layer translucent water bath heated by a glowing 960 K oscillating sphere beneath a freezing 180 K condenser ceiling. Watch light metals (`Li`, `K`, `Na`) and freezing ice **float buoyantly** while dense metals plunge to the bottom; watch brittle silica glass and halite shatter on impact into tumbling faceted PBR shards while ductile copper and gold deform cleanly; watch alkali metals react violently with the water bath; and watch boiling steam rise in billowing translucent plumes, condense on the icy ceiling, and **rain back down** as falling droplets. Every setting persists cleanly in the URL for one-click sharing — and opening `dynamics.html` from a sampled planet in Universes loads that exact world's discovered molecules at its real gravity and temperature.
+
+**What it is technically**
+- **Canonical Engine (`src/runtime/sph/hybridRigidSphDynamicsGpu.js`, `materialDynamicsBank.js`):** Registered on `SimulationModuleRegistry` as `hybrid-rigid-sph-dynamics@1`. Resolves all 20 curated showcase materials, any `Z = 1..118` element, and arbitrary Gate 2 compounds directly from ULG's Gate 1–2 banks into a packed 96-byte/material GPU Material LUT (density, Young's/shear moduli, Pugh `K/G`, `T_m`, `T_b`, `C_p`, `k`, `ΔH_fus`, `η`, `γ`, complex `(n, k)` Fresnel `F₀`, metallic, roughness, IOR).
+- **Coupled GPU Solvers:** Exact principal-axis inertia + DLM (1997) 5-stage symplectic `SE(3)` rigid rotation; overflow-free 2-level Blelloch-scan CSR spatial hash (`<= 131,072` cells, `<= 8` storage buffers/stage, `0` serial `wg(1)` kernels); dormant-when-idle localized WCSPH activation governed by two-plateau fusion and Trouton vaporization enthalpy; symmetric Akinci (2012) `2P/ρ²` Archimedes buoyancy + critically damped volume displacement; Rice–Thomson / Pugh (`K/G`) brittle impact fracture; cold-ceiling vapor condensation into density-adaptive falling droplets; and an 8-storage-buffer GPU Arrhenius chemical reaction kernel (`evaluate_chemical_reactions`) compiled from Gate 2 `discoverReactionCandidates` + `standardReactionEnthalpyReference`.
+- **Physical WebGPU Renderer (`src/demos/ulgDynamicsRenderer.js`):** Shared `ULG_MATERIAL_PBR_WGSL` (Cook–Torrance GGX + complex `(n, k)` Fresnel + Planck blackbody incandescence + dynamic incandescent point lighting + softbox IBL + 1024×1024 3×3 PCF shadows), faceted 3D PBR shard geometry inheriting parent optics, curl-advected translucent steam/gas plumes, and 2-pass bilateral-smoothed `rg32float` Kirchhoff/Snell-refracting water with foreground depth-rejection and `ulg_aces_filmic` tonemapping.
+
+---
+
+### 3. ULG Continuum Studio — Schroeder Spatial MLS-MPM Engine (`index.html?studio=1`)
+
+**Why it's cool**
+Continuum Studio is ULG's flagship high-accuracy fluid, solid, phase-change, and reactive continuum workbench. Stage any combination of the 118 elements and compounds inside a configurable thermal chamber (with heated/cooled walls, atmosphere, and per-body solid carrier modes) and watch **Iron–Ice Quench** (1850 K molten iron melting coherent rigid ice into rising steam), **Sodium in Water** (exothermic `Na + H₂O → NaOH + H₂` with product creation and reactive plumes), **Cesium + Fluorine** (multi-level halogen-alkali reaction fronts), **Water Cycle** (closed evaporation and ceiling condensation), **Water Dam Break** (real-time free-surface liquid flow), **Liquid Mercury** (relativistic `Z = 80`), or **Cobalt-60 in Water** (nucleon-conserving isotope decay lighting up real blue Frank–Tamm Cherenkov glow) — rendered through smooth real-time 3D marching-cubes liquid/solid isosurfaces with underwater refraction.
+
+**What it is technically**
+- **Schroeder Spatial (`SS`) Hierarchy & MLS-MPM/APIC:** One immutable GPU spatial epoch (`SCHROEDER_SPATIAL_EPOCH_DIRECTORY_ABI`) serving six derived views (mechanics node, exact-near, cross-level, aggregate-far/multipole, solid proxy, render) while keeping physical representation, law activation, contact proxy, dynamic LOD, and render LOD strictly separated. Single-pass incremental GPU CSR migration, linear-time `O(A)` phase-slot dynamic LOD (`1 ↔ 8` refinement/coarsening), unified SS solids (`SOL-0..6`) with live FLIP solid-liquid slip, and 2-level First-Class Air.
+- **Exact Ledgers, Inline Polytopes & Compiled Law-IR:** Exact 9-limb `2^-149` binary-dyadic integer mass & `Σ(U − S)` energy ledgers across melt release, reactions, walls, and cross-level reflux; inline WGSL Tier-1 Gate 2 Polytope Atlas EOS (`eval_polytope_atlas_bank_2d`), live Tier-2 A3 radiative flux coupling, and Tier-3 A6 PeerCompute/Eshkol/Moonlab escalation; declarative Law-IR → WGSL compiler (JS + zero-LLVM C99 Eshkol emitter) + `LawDagEpochScheduler`; packed 7/8-buffer GPU IMEX Thermal PCG.
+- **Decoupled Presentation & Hard GPU Budgets:** Worker-owned `OffscreenCanvas` WebGPU presenter delivering `>= 54 Hz` decoupled latest-committed-state motion (`72–113 Hz` across all 5 active presets) with GPU marching-cubes isosurfaces, 2×2 bilinear foreground-depth-rejected Snell refraction, Cauchy dispersion, volumetric raymarched plumes, and verified Section 3 GPU budgets (`<= 2` submits/substep, `<= 16` indirect dispatches/substep, `0` host waits/substep, `1.2–1.5x` real-time on `water-realtime`).
+
+---
+
+### 4. ULG Material Physics Lab — Periodic Table Engine & 6-Tab Backfeed (`elements-lab.html`)
+
+**Why it's cool**
+Select any of the **118 elements and isotopes** from an interactive IUPAC Periodic Table, type any chemical formula (`H2O`, `SiO2`, `NaCl`, `CH4`, `Fe2O3`, `H2SO4`) — or pass it straight in the URL (`elements-lab.html?formula=SiO2`) — or combine two reactants (`Na + H2O`, `HCl + NaOH`, `CH4 + O2`) in the Chemistry Combiner. With one click on **Backfeed**, ULG derives that molecule from first principles on WebGPU and pipes it simultaneously through **all 6 live 3D quantum-to-continuum simulations**: composite nuclear structure, 3D electron orbitals, 2D Maxwell light scattering & crystal band optics, vibrating atomic MD lattice, molecular orbitals / reaction barriers / IR vibrations, and an interactive 3D pressure-temperature phase polytope! Toggle **Relativistic Dirac–KS ON/OFF** on Gold (`Z = 79`) to watch Gold literally turn silver when relativity is disabled and return to gleaming gold when turned back on.
+
+**What it is technically**
+1. **Nuclear Physics (`10⁻¹⁵ m`):** Full `(Z, A)` binding energy `B(Z, A)` (liquid-drop + Strutinsky shells + pairing), finite nuclear radius `R_nuc(A)`, Woods–Saxon nucleon density volumes, Bateman isotope decay chains, deformed nuclear fission volumes, and symplectic Visscher 1D quantum barrier-tunneling TDSE (`nuclearStructureGpu.js`).
+2. **Relativistic Atomic QM (`10⁻¹⁰ m`):** Full 4-component radial Dirac–Kohn–Sham (`dirac-4comp-gpu+qed`, zero per-SCF host readbacks, exact `(αZ)²` small-component norm & non-perturbative `j = l ± 1/2`), Uehling/Welton QED corrections, GPU ΔSCF ionization energies, and `50K–500K`-point WebGPU volumetric orbital & spin-density clouds (`radialKohnShamWebGpu.js`, `orbitalPointCloudWebGpu.js`).
+3. **Solids, Optics & Spin (`10⁻⁹ m`):** Periodic bulk DFT with spin-polarized Dudarev `DFT+U` and 3D-FFT Tran–Blaha `mBJ` (`periodicBulkDftWebGpu.js`), Kubo–Greenwood + Drude + Pauli-blocking optical dielectric tensors (`electromagneticClosureWebGpu.js`), a live `128×128` symplectic Yee–Taflove 2D Maxwell–ADE-FDTD optical cavity with 20 driven 3D Dirac–KS shells (`photonShellOpticsWebGpu.js`), 3D TD-KS/Optical-Bloch photon wavepackets, Landau–Lifshitz–Gilbert magnetic spin lattices, and Bloch–Grüneisen electron transport.
+4. **WebGPU MD & Phonons (`10⁻⁸ m`):** DFT-fitted Morse/EAM/Stillinger–Weber Velocity-Verlet MD chambers (`elementMdClosureWebGpu.js`) with live temperature control, mechanical strain, acoustic/shear waves, GPU radial distribution function `g(r)`, Lindemann melting detection, and VACF FFT phonon VDOS `g(Ω)`.
+5. **Molecules, Reactions & Recursive Compound Backfeed:** 100% WebGPU RHF, climbing-image NEB transition-state barriers (`climbingImageNEBWebGpu.js`), multi-step Kozuch–Shaik kinetics, geometry optimization & isotopic vibrational modes (`H₂O` vs `D₂O`), 3D reactive collision MD, and `deriveCompoundBundleWebGpu` recursive feedback (`recursiveCompoundPipeline.js`).
+6. **4-Phase Convex Polytope Atlas:** Automated phase-diagram decomposition into convex `A x <= b` half-space polytopes along computed coexistence curves with GPU Chebyshev fits (`polytopeAtlasBuilder.js`), interactive `(T, P)` probe cursor (`Lab 10 GPa` / `Planetary 1 TPa`), and fail-closed content-addressed OPFS/IndexedDB persistent caching (`polytopeAtlasPersistentCache.js`).
+
+---
+
+### 5. ULG Organic Chemistry Lab (`organic-lab.html`)
+
+**Why it's cool**
+Explore organic chemistry as live 3D quantum and dynamic matter instead of static textbook stick diagrams. Inspect realistic biomolecules in Ball-and-Stick, CPK van der Waals, or Licorice views; flip **exact mirror planes** to compare R/S stereoisomers (`L-` vs `D-Alanine`); toggle glowing 3D **Hückel $\pi$-molecular orbital lobes**; click any atoms to measure exact bond lengths, angles, and dihedrals; turn on **live reactive bond-order MD** to watch covalent bonds stretch, vibrate, break, and reform; and run live 3D spatial **Belousov–Zhabotinsky** chemical oscillators, **Frank chiral symmetry breaking**, and **prebiotic RAF autocatalytic networks**.
+
+**What it is technically**
+Pure direct-WebGPU renderer (`chemBioWebGpuRenderer.js`, zero Three.js, 1 submit/frame) driving three canonical Universal Law Graph modules: `organic-molecular-graph-hybridization@1` (all-element electronic configuration, hybridization, exact mirror inversion, GPU Hückel $\pi$-MO eigensolver & volumetric point clouds, QEq electronegativity-equalized partial charges), `reactive-bond-order-md@1` (3D Morse + Lennard-Jones + QEq Langevin dynamics with continuous bond-order transitions), and `acid-base-catalysis-kinetics@1` (pKa protonation equilibrium + GPU reaction-diffusion autocatalytic PDEs).
+
+---
+
+### 6. ULG Biophysics & Emergent Life Lab (`life-lab.html`)
+
+**Why it's cool**
+Ask what life looks like not just on Earth, but across liquid-methane Titan, ammonia oceans, supercritical worlds, and Venusian sulfuric-acid clouds — and watch it assemble itself on your GPU. Simulate amphiphiles spontaneously closing into protocell vesicles, biopolymers folding under physical interactions, error-prone template replication evolving sequences, excitable membranes firing action potentials, and Turing reaction-diffusion patterning living tissues. Best of all, open the **1:1 Specimen Vivarium Aquarium** (either from built-in planetary presets or directly from any creature you abducted with your UFO in **ULG Universes**): watch unique procedural alien animals and plants — zero canned anatomy templates — walk, swim, or glide with GPU-skinned gaits and 3D Turing-patterned skin.
+
+**What it is technically**
+Five WebGPU biophysics engines (`amphiphile-membrane-self-assembly@1`, `biopolymer-folding-catalysis@1`, `template-replication-evolution@1`, `chemiosmotic-bioenergetics-electrophysiology@1`, `reaction-diffusion-active-matter@1`) unified with ULG's 6-stage Emergent Alien Ecosystem architecture:
+`Planetary Habitat Tensor → GPU Phylogenetic Cladogenesis (evolutionaryCladogenesisGpu.js) → Continuous Developmental Genomes (developmentalGenome.js) → WebGPU 3D Implicit SDF + Surface-Nets Skinned Mesh & 3D Turing Integument Baker (organismSdfMorphogenesisGpu.js) → GPU Multi-Trophic Surface Ecosystem (surfaceEcosystemGpu.js) → 1:1 Vivarium Controller`. Genomes serialize compactly into shareable URLs (`buildLifeLabXenobiologyUrl`), guaranteeing bit-consistent 1:1 fidelity between Universes and Bio Lab.
+
+---
+
+### 7. ExoWebTUI Multi-Window Desktop (`desktop.html`)
+
+**Why it's cool**
+Instead of juggling six browser tabs, launch **ExoWebTUI Desktop** to run all six ULG WebGPU simulations inside one draggable, resizable, tileable retro scientific workstation OS — complete with a responsive single-window phone mode. Click any abducted alien or sampled molecule inside Universes and watch Bio Lab, Material Physics Lab, or Material Dynamics open right next to it in the same workspace. Switch between **Section 9**, **Paper Light**, **Amber**, and **Matrix** workstation themes, pick animated cell-canvas wallpapers, and toggle a full 5-pass retro WebGL2 display shader stack (CRT tube curvature, VHS signal artifacts, phosphor persistence, scanlines, and an interactive **`⚡ DEGAUSS`** magnetic coil wobble).
+
+**What it is technically**
+Integrates `@exotui` (`TiledWorkspace`, `WorkbenchWindowHost`, `webPresenter`, `SHELL_THEMES`, `SHELL_BACKGROUND_FIELDS`, and `CANVAS_SHADERS`) via `ulgExoWebTuiDesktop.js`, `ulgDesktopShaderStack.js`, and `ulgExoWebTuiBridge.js`, coordinating cross-frame theme palettes, CRT sync, and query-aware non-reloading sibling lab window launches (`openSiblingLab`) over `postMessage`.
+
+---
+
+## Architecture Under the Hood
+
+### The Four-Engine Triad
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│                   ULG (Browser-Native WebGPU Runtime)                      │
+│  Schroeder Spatial (SS) Scale Atlas (10^-15 -> 10^+25 m) · MLS-MPM / APIC  │
+│  Hybrid DLM Rigid + WCSPH · Gate 1-2 Quantum/DFT/MD/Polytopes · GGX PBR    │
+│  Exact 9-Limb 2^-149 Mass & Energy Ledgers · Declarative Law-IR -> WGSL    │
+└──────────────────────────┬───────────────────────────┬─────────────────────┘
+                           │ Tier-3 closure misses     │ Schedule admission,
+                           │ & Law-IR compilation      │ G5 CAS leases &
+                           ▼                           │ WebRTC P2P tiles
+┌──────────────────────────────────────┐    ┌──────────▼─────────────────────┐
+│  Eshkol (Math & Exact AD Compiler)   │    │  PeerCompute Fabric            │
+│  github.com/tsotchke/eshkol          │    │  github.com/MetaverseJS/       │
+│  • Warm browser WASM VM worker       │    │  peercompute                   │
+│  • Compiler-native exact AD (no FD)  │    │  • Slim peercompute/core.js    │
+│  • Zero-LLVM C99 Law-IR -> WGSL      │    │  • ComputeManager / GPUHub     │
+│  • Multidimensional Chebyshev fits   │    │  • StateManager & G5 CAS       │
+└──────────────────┬───────────────────┘    │  • SpatialTileLeaseBroker      │
+                   │ quantum probes &       │  • RFC 5389 STUN / 5766 TURN   │
+                   │ reference contracts    │    + WebRTC DataChannel mesh   │
+                   ▼                        └──────────┬─────────────────────┘
+┌──────────────────────────────────────┐               │
+│  Moonlab (Quantum Simulator)         │◄──────────────┘
+│  github.com/tsotchke/moonlab         │
+│  • Warm browser WASM/WebGPU worker   │
+│  • State vector, tensor nets, VQE    │
+│  • Quantum spectra & strong-field    │
+│    reference contracts               │
+└──────────────────────────────────────┘
+```
+
+### Two Unifications & Tier 0–3 Closure Economy
+
+- **Unification 1 — Schroeder Spatial (`SS`):** One GPU-resident multiscale hierarchy with active-node compaction and dynamic level refinement, maintaining strict separation across five authorities (physical representation, law query/activation, contact proxy, dynamic LOD, render LOD).
+- **Unification 2 — Tier 0–3 Closures:**
+  - **Tier 0:** Fast bulk continuum/MLS-MPM substrate on quiescent regions.
+  - **Tier 1:** Provenance-bound cached convex polytope Chebyshev surfaces (`A x <= b`) evaluated inline in WGSL.
+  - **Tier 2:** Representative homogeneous-region GPU sampling expanding envelopes before escalation.
+  - **Tier 3:** Warm browser WASM/WebGPU local or PeerCompute-distributed Eshkol AD + Moonlab quantum derivation fenced by G5 CAS reservations and persisted to OPFS/IndexedDB.
+
+### Formal Scale-Ladder & Architecture Status
+
+All **9 of 9** Scale-Ladder and Architecture 1.0 gates (`G5`, `G7`, `Gate 0` Foundation, `Gate 1` Periodic Table `Z = 1..118`, `Gate 2` Reactions & Polytope Atlas, `Gate 3` Continuum Substrate & Hard GPU Budgets, `Gate 4` Decoupled Studio Presentation, `Gate 5` Planetary-to-Supergalactic Cosmology + WebRTC TreePM, and `Gate 6` Architecture 1.0 Law-IR/Parallelism/OPFS Hot-Swap) are formally verified and accepted with zero AI/ONNX bloat in the shipped bundle (`~41 MB` `dist/`, `0` `ort-wasm` assets).
+
+**Honest Scientific Governance:** Every solver and closure exposes explicit accuracy-tier metadata and retains `scientificValidation: false` / `fullPhysicsValidation: false`. Offline G7 comparisons against NIST, CODATA, AME2020, PubChem, Materials Project, PREM, Lane–Emden, and cosmological `P(k)` remain advisory diagnostics rather than hidden runtime admission gates.
+
+---
+
+## Quick Start & URL Deep Links
+
+Requires **Node.js >= 22** and a WebGPU-capable browser (Chrome/Edge 121+, Safari 26+, or Vulkan-enabled Chromium).
 
 ```bash
 npm install
-npm run dev          # Start the local WebGPU Simulation Studio
+npm run dev          # Start local dev server (all 7 apps on Vite)
 npm test             # Run the host verification suite
-npm run build        # Build the production app bundle
-npm run build:pages  # Build and verify the GitHub Pages bundle in docs/
+npm run build        # Build production bundle in dist/
+npm run build:pages  # Build & verify the GitHub Pages bundle in docs/
 ```
 
-Opening the app drops straight into an **empty, zero-allocation viewport** (no workers, GPU buffers, or particles are allocated until you launch). Click the **`☰`** button in the top right (desktop or mobile) to open the Simulation Setup modal:
+### Try Direct Deep Links Right Now
+- **40-OOM Coalescence Tour:** `https://tsotchke-corporation.github.io/ulg/universes.html?sol=1` (click **`▶ Tour`**)
+- **Material Dynamics (512-body 24-layer Water Bath + 960 K Sphere + Fracture + Reactions):**
+  `https://tsotchke-corporation.github.io/ulg/dynamics.html?preset=toychest-mix&count=512&bathDepth=24&sphereT=960&frac=0.5&rxn=1&seed=20284884`
+- **Load Any Molecule Directly Into Material Physics Lab 6-Tab Backfeed:**
+  - Silica (`SiO₂`): `https://tsotchke-corporation.github.io/ulg/elements-lab.html?formula=SiO2`
+  - Water (`H₂O`) Live MD: `https://tsotchke-corporation.github.io/ulg/elements-lab.html?formula=H2O&tab=md&T=290`
+  - Gold (`Z = 79`, relativistic optics): `https://tsotchke-corporation.github.io/ulg/elements-lab.html?el=Au&tab=crystal`
+- **Distributed PeerCompute WAN Stack (STUN/TURN/ICE):**
+  Run `node scripts/peercompute-wan-dev-stack.mjs` (see [`plan/todo/peercompute-wan-runbook.md`](plan/todo/peercompute-wan-runbook.md)).
 
-1. **Choose a preset** or assemble custom material bodies from all 118 elements and compounds in a container whose floor center is locked at `(0, 0, 0)`.
-2. **Stage edits safely** — changing bodies, container size, walls, atmosphere, per-body solid mechanics carrier (`Auto`, `Rigid`, `Deformable SOL-4`, `Continuum`), 2-level First-Class Air, or physical laws never restarts or disturbs a running simulation until you click **Launch / Relaunch**.
-3. **Inspect live physics** rendered through unified GPU marching-cubes isosurfaces, adaptive burst-aligned visual synchronization with damped GPU motion smoothing, and participating-medium volumetric optics, with live architecture diagnostics tucked behind a dedicated toggle.
-
-### Built-In Scenarios & Standalone Demos
-
-| Scenario / Route | Materials | What It Demonstrates |
-| --- | --- | --- |
-| **Iron–Ice Quench** | `Fe` (1850 K) + `H₂O` ice (233 K) | Coherent rigid ice solid rendered via GPU isosurface, thermal conduction, exact-ledger melt release, and rising volumetric steam |
-| **Sodium in Water** | `Na` + `H₂O` in room air | Exothermic alkali-metal reaction (`Na + H₂O -> NaOH + H₂`), product placement, heat release, and reaction smoke/vapor plume |
-| **Cesium + Fluorine** | `Cs` + `F` | Multi-level Schroeder Spatial coupling across an energetic halogen-alkali reaction front |
-| **Water Cycle** | `H₂O` + heated floor / cooled ceiling | Evaporation, buoyancy-driven vapor transport, and condensation in an enclosed thermal gradient |
-| **Water Dam Break** | `H₂O` (4,608 carriers) | High-throughput resident GPU MLS-MPM/APIC free-surface liquid flow with marching-cubes isosurface rendering |
-| **Studio Custom Templates** | `Hg` in `H₂O`, `Co-60` in `H₂O` | Relativistic liquid Mercury (`Z=80`) from PBE + Koelling–Harmon + spin-orbit closures; nucleon-conserving isotope decay thermal deposition + Frank–Tamm Cherenkov glow (`β > 1/n`, `scientificValidation=false`) |
-| **Cosmic ↔ Quantum Demo** (`/cosmic-quantum.html`) | `10⁻¹¹ m` → `10²⁷ m` (`38.8 OOM`) | Continuous logarithmic zoom across 6 Schroeder Scale Atlas charts: WebGPU 3D volumetric KS-DFT orbitals (`Y_lm`), `6-31G(d)` + CI-NEB reaction scrubber + Polytope overlay, live zero-copy 1,024-pt Continuum Micro-SPH + Eshkol A4 Helmholtz surface, Planetary orbits, 32K zero-copy WebGPU Barnes–Hut galaxy, and comoving Cosmic Web with live `?peerRelay=` PeerCompute quorum mesh |
-| **Stellar Genesis Demo** (`/stellar-genesis.html`) | `10¹⁷ m` ↔ `10⁻¹¹ m` (`H₂` → Star → Supernova) | Composes ULG's general preset-free `self-gravitating-hydro@1` WebGPU engine, `ClosureRegistry`-backed 2D `(log ρ, log T)` quantum hydrogen plasma EOS (`solveAtom(1)` KS-PBE `I_H`, `cas22()` `H₂` `D_e` & `γ_eff < 4/3` collapse dips, Fermi–Dirac degeneracy, stiff nuclear-saturation EOS bounce wall), Gamow-window `pp-chain` / `CNO` / `triple-α` + Fe photodisintegration network with exact nucleon conservation, `radiationClosure.js` Planck optics, zero-copy `residentGpuPresenter.js` (`0 B/frame`), and `10⁻¹¹ m` volumetric `H` orbital / Gamow barrier microscope across `1 M☉`, `18 M☉`, and `2.4 M☉` initial clouds |
-
----
-
-## The Triad Architecture: ULG, Eshkol, Moonlab & PeerCompute
-
-ULG is part of a four-piece multiscale scientific computing stack where each engine owns the scale and mathematical primitive it is best suited for:
-
-```text
-  ┌─────────────────────────────────────────────────────────────────────────┐
-  │                      ULG (WebGPU Multiscale Runtime)                    │
-  │  Schroeder Spatial hierarchy · MLS-MPM/APIC · coherent solids (SOL-0..6)│
-  │  exact 2^-149 ledgers · dynamic law dormancy · GPU isosurfaces & optics │
-  └───────────────────────────┬──────────────────────────┬──────────────────┘
-                              │ closure misses &         │ schedule admission,
-                              │ regional response fits   │ G5 CAS leases &
-                              ▼                          │ P2P quorum routing
-  ┌────────────────────────────────────────┐   ┌─────────▼──────────────────┐
-  │  Eshkol (Mathematical & AD Engine)     │   │  PeerCompute Fabric        │
-  │  github.com/tsotchke/eshkol            │   │  github.com/MetaverseJS/   │
-  │  • Warm browser WASM VM worker         │   │  peercompute               │
-  │  • Compiler-native exact AD (no FD)    │   │  • ComputeManager / GPUHub │
-  │  • EOS stiffness dP/dρ & response fits │   │  • StateManager / CAS      │
-  │  • Compiled higher-order closures      │   │  • BroadcastChannel +      │
-  └────────────────────┬───────────────────┘   │    WebRTC DataChannel mesh │
-                       │ quantum pin &         └─────────┬──────────────────┘
-                       │ reference contracts             │
-                       ▼                                 │
-  ┌────────────────────────────────────────┐             │
-  │  Moonlab (Quantum Simulator)           │◄────────────┘
-  │  github.com/tsotchke/moonlab           │
-  │  • Warm browser WASM/WebGPU worker     │
-  │  • State vector, tensor networks, VQE  │
-  │  • Quantum-scale chemistry & spectral  │
-  │    probes + strong-field references    │
-  └────────────────────────────────────────┘
+### Native WebGPU Verification (Headless Vulkan)
+```bash
+# Run individual native Vulkan GPU suites one at a time
+ULG_RUN_NATIVE_WEBGPU=1 node --test --test-concurrency=1 tests/tourCoalescenceAndLabBackfeed.native.test.mjs
+ULG_RUN_NATIVE_WEBGPU=1 node --test --test-concurrency=1 tests/hybridRigidSphDynamics.native.test.mjs
+ULG_RUN_NATIVE_WEBGPU=1 node --test --test-concurrency=1 tests/mobileAndContextUiRevamp.native.test.mjs
 ```
 
-### How Eshkol Powers ULG
-[**Eshkol**](https://github.com/tsotchke/eshkol) is a Scheme-based programming language for mathematical computing where **automatic differentiation is a compiler primitive**, delivering exact derivatives without finite-difference approximation. Inside ULG:
-- **Live Warm WASM Worker (`eshkol-warm-vm.worker.js`):** Stays resident in the browser (and on remote PeerCompute peers) so closure misses resolve without cold VM reloads, with fail-closed S-expression validation and crash/respawn recovery.
-- **Exact-Derivative Closure Derivation:** Drives automatic-differentiation derivations of equation-of-state stiffness (`dP/dρ` cross-checked to `<= 3.6e-16` relative error) that feed ULG's GPU semi-implicit pressure solver (`sphImplicitPressureGpu.js`) and regional response tables.
-- **Higher-Order & Frontier Closure Compilation:** Provides compiled closure bundles and host-import execution boundaries (such as staged magnetar closure handlers via `npm run stage:service-assets`) so new physical regimes compile down to verified closure tables rather than hand-coded JS branches.
-
-### How Moonlab Powers ULG
-[**Moonlab**](https://github.com/tsotchke/moonlab) is a full-stack quantum simulator spanning dense state-vector simulation (up to 32+ qubits), tensor networks, quantum chemistry/VQE with native autograd, and browser WASM/WebGPU bindings. Inside ULG:
-- **Live Warm WebGPU Quantum Worker (`moonlab-warm-webgpu.worker.js`):** Executes quantum closure probes directly on the browser's WebGPU/WASM stack under PeerCompute G5 CAS reservations (`warmClosureMissBridge.js`), with verified complex64 WebGPU parity tracking.
-- **Bottom-of-Scale Quantum Authority & Calibrated References:** Anchors ULG's multiscale ladder at the quantum and extreme-field end—supplying calibrated quantum/relativistic reference contracts (including normalized magnetar reference suites) and providing the live execution backend for future correlated quantum-chemistry and strong-field closure misses.
-- **Peer-Distributed Quorum Execution:** Both Eshkol and Moonlab warm workers plug into ULG's **PeerCompute** derivation peer mesh (`BroadcastChannel`, signaling relay, and WebRTC `RTCDataChannel` P2P) with 2-of-2 quorum validation, epoch fencing, and fail-closed remote debt tracking.
-
 ---
 
-## Core Idea: Physics From First Principles
+## Key Documentation & References
 
-Conventional physics engines treat material behavior as artist-authored metadata: water has hardcoded density `1000`, metal has a hand-picked shader color, and steam is an uncoupled sprite emitter.
-
-ULG replaces hardcoded properties with a **bottom-up closure chain**:
-
-1. **Atomic, Electronic & Quantum Structure** — Starting from atomic number $Z$, electron configuration, and chemical formula, ULG solves radial Kohn-Sham DFT (including spin-polarized LSDA and scalar-relativistic Koelling-Harmon orbitals), molecular Hartree-Fock / all-element electronic models, and Moonlab quantum probes.
-2. **Derived Material & Thermodynamic Closures** — Cohesive energies, equilibrium densities, bulk and shear moduli, Debye heat capacities, Lindemann melting points, Clausius-Clapeyron boiling curves, Gruneisen thermal expansion, Eshkol-AD stiffness responses, and 2-D `(T, P)` Chebyshev gas response tables are derived into bounded GPU closure tables.
-3. **Stoichiometric Chemistry** — Arbitrary contacting periodic-table pairings check atom- and charge-balanced reaction pathways, computing reaction enthalpies, limiting-reagent conversion, bank-anchored product closures, product species creation, and thermal release.
-4. **Derived Optics & Volumetric Rendering** — Metallic reflectance (Drude-Lorentz), thermal incandescence (Planck blackbody integrated to CIE/sRGB), liquid transmission (Beer-Lambert), and vapor/aerosol visibility (Rayleigh/Mie scattering and droplet optical state) are computed from the same physical state that drives mechanics.
-
-When a material or reaction closure is missing or moves outside its valid domain, ULG flags or resolves the miss through its closure derivation pipeline (locally or via Eshkol/Moonlab PeerCompute peers) rather than fabricating unphysical constants.
-
----
-
-## The Schroeder Spatial (SS) Method
-
-Bridging microscopic material structure and macroscopic continuum or astrophysical dynamics requires a discretization that does not waste compute on empty space, uniform interiors, or inactive physics. The **Schroeder Spatial (SS)** method combines four architectural mechanisms in one GPU-resident hierarchy:
-
-1. **Adaptive Multi-Level Spatial Cells (`N`-level hierarchy)**
-   Space is partitioned into nested dyadic spatial levels. High-resolution cells concentrate along phase boundaries, solid-fluid interfaces, and reactive fronts, while quieter or distant volumes coarsen into conservative aggregate nodes that transmit far-field effects without all-to-all pair loops.
-2. **Scale-Adaptive Dynamic Law Activation**
-   Every active spatial node carries bitmasks for physical law families (mechanics, thermal transport, phase change, radiation, chemistry). Dormant cells—such as isothermal bulk water far from a reaction front or boiling threshold—skip inactive kernels cleanly through compacted GPU indirect-dispatch law queues instead of executing redundant work.
-3. **Exact Conservation & Cross-Level Reflux**
-   Mass, momentum, and energy exchanged across grid levels, wall reservoirs, chemical reactions, and rigid-to-fluid melt release are tracked in an exact fixed-point integer ledger (`2^-149` quantum floor). Cross-level restriction, prolongation, and reflux prevent artificial energy drift across resolution boundaries.
-4. **Unified GPU Residence & Presentation**
-   Particle-grid MLS-MPM/APIC mechanics, coherent solid bodies, single-pass incremental GPU spatial CSR indexing, thermal/reaction sidecars, marching-cubes isosurface extraction, and 60 Hz advected participating-medium volumetric raymarching stay GPU-resident on WebGPU inside a decoupled worker-owned presentation lane.
-
----
-
-## Current Implementation Status
-
-ULG is under active engineering development. The table below distinguishes what runs live in the browser today from staged contracts and future physics milestones. A file-level audit of every solver and gap is maintained in [`plan/solver-law-inventory.md`](plan/solver-law-inventory.md).
-
-### Live & Verified Today
-
-| Subsystem | Current Capability |
-| --- | --- |
-| **Electronic, Atomic & Quantum Derivation** | All-electron radial Kohn-Sham DFT (LDA, PBE-GGA, spin-polarized LSDA, Koelling-Harmon scalar-relativistic, spin-orbit $L\cdot S$, plus native WGSL WebGPU Hartree/PBE/SO compute kernels), periodic $k$-point Bloch plane-wave bulk DFT with Birch–Murnaghan 3rd-order EOS & G7 advisory benchmarks, molecular RHF/UHF/MP2/UMP2/`6-31G(d)`/analytic gradients/CI-NEB + multi-reference `CAS(2,2)` & Yamaguchi `PUHF`, all-element ($Z=1..118$) relativistic closures (predicting liquid `Hg` & `Br`), and live warm Eshkol AD + Moonlab WebGPU workers. |
-| **Material, Phase, Nuclear & Optical Closures** | Phase 6 WebGPU-derived Drude–Lorentz + spin-orbit interband + Frank–Tamm Cherenkov CIE-1931/sRGB optical resolver (`opticalResolverWebGpu.js`), nucleon-conserving nuclear decay ledger & Cherenkov bridge (`U-238`, `Co-60`, `Cs-137`, `H-3`), element/compound & QHA closures, A3 regional pressure & thermal/phase closures, A4 6-closure 2-D `(T, P)` Chebyshev gas tables, Beer-Lambert liquid absorption, Planck blackbody incandescence, and Rayleigh/Mie droplet optics. |
-| **Resident WebGPU Mechanics & Multiscale Atlas** | Particle-parallel MLS-MPM/APIC (`P2G` / grid update / `G2P`) with pooled write-through submit bursts, compute-pass coalescing, multi-SM parallel Jacobi contact cleanup, `3..16`-level Schroeder Spatial hierarchy, 40-OOM floating-origin `SchroederScaleAtlas` with cross-chart GPU multipole coupling, zero-copy `residentBufferLease` presenter (`0 B/frame` readback), and 32K+ WebGPU Barnes–Hut N-body + 1,024-pt Continuum Micro-SPH engines. |
-| **Coherent Solids (`SOL-0`–`SOL-6`)** | GPU-binned `SE(3)` coherent rigid solids with solid-solid and solid-fluid wrench coupling, exact-ledger melt release, direct GPU splatting into unified solid isosurfaces, explicit deformable solid surfaces (`SOL-4`), cohesive fracture & refreeze (`SOL-5`), and multilevel proxy/orbital coupling (`SOL-6`) exposed directly in Simulation Studio. |
-| **Thermal, Chemistry & Exact Ledgers** | Energy-conserving pair conduction, finite-heat-capacity and fixed-temperature 6-face walls, graybody thermal radiation, general periodic-table atom/charge-balanced reactive chemistry with product/gas placement, G6 GPU caloric thermal-potential fitting, and a `2^-149` exact mass/energy accounting ledger. |
-| **Schroeder Spatial Hierarchy** | Single-pass GPU incremental spatial CSR migration (`97.8%–99.7%` hit rate across presets, keyed by source family & sort mode), zero-indirect simultaneous multi-level SS cross-transport, 2-level First-Class Air enrollment, and compacted per-node dynamic law activation & dormancy across thermal, phase, radiation, and reaction lanes. |
-| **Unified Rendering, Sync & Standalone Demos** | Worker-owned OffscreenCanvas WebGPU presenter, burst-aligned adaptive visual sync (`6–22+ Hz` committed geometry updates with damped GPU motion smoothing), unified fluid + solid GPU marching-cubes isosurfaces, 60 Hz advected participating-medium steam/smoke raymarching, selectable studio backgrounds, mobile responsiveness, and the standalone 38.8-OOM Cosmic ↔ Quantum demo (`/cosmic-quantum.html`) with WebGPU 3D volumetric orbital raymarching. |
-| **Distributed Triad & Cross-Repo Stack** | Content-addressed closure registry, local PeerCompute HTTP+WebSocket signaling/relay server (`localPeerRelayServer.js`), cross-repo convergence adapters (`crossRepoConvergenceAdapter.js` aligning `eshkols-in-space` 2M-body ABI, `peercompute`, `moonlab`, and `eshkol`), warm browser WASM/WebGPU Eshkol & Moonlab workers under G5 CAS leases, and verified live multi-browser 2-of-2 quorum derivation with disconnect fail-closed & replica recovery. |
-
-### Known Current Limitations
-
-- **Hierarchy depth & astrophysics frontier:** Standalone `SchroederScaleAtlas` supports 3..16 levels and 38.8–41.5 OOM continuous zoom; bridging first-principles quantum hydrogen (`H₂` cooling, Saha ionization, Gamow-window pp-chain fusion) directly to emergent star formation, supernovae, and compact remnants is tracked in [`plan/todo/hydrogen-nebula-to-star-fusion-bridge-plan.md`](plan/todo/hydrogen-nebula-to-star-fusion-bridge-plan.md).
-- **Derivation locality:** Phase 6 WebGPU resolvers now run native WGSL radial Kohn–Sham and optical/Cherenkov kernels on `GPUDevice`, while heavier periodic bulk DFT / `CAS(2,2)` / CI-NEB tasks execute in host/worker JS or across PeerCompute quorum peers; full GPU-native periodic PW-DFT and coupled-cluster kernels remain future work.
-- **Continuum & chemistry depth:** Full capillary surface-tension curvature force, nonequilibrium nucleation/droplet-size kinetics, and stiff/shock Mie-Gruneisen equations of state are still planned.
-- **Scientific validation posture:** All derived closures, periodic bulk DFT fits, multi-reference `CAS(2,2)`/`PUHF` energies, nuclear decay/Cherenkov closures, and cross-repo parity envelopes retain honest `scientificValidation: false` / `fullPhysicsValidation: false` governance flags pending formal G7 benchmark certification.
-- **Frontier physics families:** Full Maxwell electromagnetism, MHD, kinetic PIC plasma, nuclear/isotope transport, and general-relativistic gravity do not yet have full local ULG runtime solvers (Eshkol and Moonlab currently provide readiness probes, calibrated reference artifacts, and staged magnetar closure/handler contracts).
-
----
-
-## Multiscale Architecture: Quantum to Supergalactic Scale
-
-ULG's long-term goal is a single coherent simulation framework spanning **40 orders of magnitude**—from sub-nanometer quantum interactions ($10^{-15}\,\text{m}$) up to supergalactic structure ($10^{25}\,\text{m}$, ~133 dyadic spatial levels)—without rewriting the engine per scale.
-
-The unifying principle is **closure-coupled hierarchical refinement**:
-
-```text
-  Lower Scale (Fine SS Levels / Moonlab Quantum & Eshkol AD Workers / PeerCompute Peers)
-        │
-        │  Derives bounded, conservative closures:
-        │  EOS tables, transport coefficients, reaction rates,
-        │  fracture laws, optical spectra, sub-grid feedback operators
-        ▼
-  Higher Scale (Coarse SS Levels / Continuum, Planetary, Stellar, Cosmological GPU Lanes)
-        │
-        │  Evolves active SS cells with dynamic law masks & exact reflux.
-        │  When a cell exits its closure domain (shock, phase boundary,
-        │  ignition, collapse), it emits a Closure Refresh Request downward
-        │  or spawns finer local SS child levels.
-        ▼
-  PeerCompute Distributed Fabric (https://github.com/MetaverseJS/peercompute)
-        │  Routes closure misses, tile ownership, and heavy sub-scale solves
-        │  across connected WebGPU/WASM browser and native peers.
-```
-
-### Scale Progression
-
-| Scale Regime | Length Scale | Governing Physics & Closures | SS Hierarchy Role | Status |
-| --- | --- | --- | --- | --- |
-| **1. Quantum & Atomic** | $10^{-15}$ – $10^{-9}\,\text{m}$ | Radial/relativistic DFT, molecular SCF/MP2, multireference bond breaking, nuclear & isotope cross-sections, [Moonlab](https://github.com/tsotchke/moonlab) quantum kernels | On-demand closure generator; produces atomic, binding, ionization, and spectral tables | **Active** (DFT/SCF/all-element + live Moonlab WebGPU worker); nuclear & full-Dirac planned |
-| **2. Molecular & Condensed Matter** | $10^{-9}$ – $10^{-4}\,\text{m}$ | Atomistic MD, periodic crystals/phonons, reaction-path transition states, nucleation & aerosol microphysics, [Eshkol](https://github.com/tsotchke/eshkol) AD stiffness & response closures | Supplies continuum EOS, viscosity, thermal conductivity, reaction kinetics, and fracture closures | **Active** (MD/compound/optical closures + live Eshkol AD worker); periodic DFT & NEB planned |
-| **3. Continuum, Solids & Chemistry** | $10^{-4}$ – $10^{3}\,\text{m}$ | MLS-MPM/APIC fluids, coherent rigid & deformable/fracturing solids, phase change, reactive chemistry, volumetric optics, EM coupling | Multi-level GPU-resident SS grid + incremental CSR carriers + exact-ledger reflux + dynamic law dormancy | **Live Engine** (default WebGPU browser demo) |
-| **4. Planetary & Geophysical** | $10^{3}$ – $10^{8}\,\text{m}$ | Body-spanning SS levels with local coordinate rebasing (`SOL-6`), hierarchical multipole self-gravity, planetary-interior shock EOS, atmosphere & MHD | Coarse orbital/planetary cells dynamically refine around impacts, crusts, atmospheres, and plumes | **Prototype** (`SOL-6` proxy/orbital + far-aggregate gravity kernels) |
-| **5. Stellar & Compact Objects** | $10^{8}$ – $10^{12}\,\text{m}$ | Relativistic EOS, spectral radiation transport, kinetic PIC plasma, GRMHD magnetospheres, thermonuclear reaction networks | [Eshkol](https://github.com/tsotchke/eshkol) compiled closure operators + [Moonlab](https://github.com/tsotchke/moonlab) quantum/relativistic references coupled to SS macro cells | **Staged Triad Contracts** (Eshkol/Moonlab magnetar handlers & probes) |
-| **6. Galactic & Supergalactic** | $10^{12}$ – $10^{25}\,\text{m}$ | Deep sparse `N`-level hierarchical gravity (multipole tree / Poisson), cosmological expansion, baryonic gas & dark-matter dynamics, stellar-feedback sub-grid closures | Arbitrary-depth sparse SS hierarchy (~133 dyadic levels) partitioned across [PeerCompute](https://github.com/MetaverseJS/peercompute) peer meshes | **Roadmap** |
-
----
-
-## Roadmap
-
-### Near Term
-- Generalize the live Schroeder Spatial hierarchy from 2 levels to **3+ sparse dyadic levels** with chart-anchored coordinates engineered to scale across 40 orders of magnitude (~133 levels).
-- Accelerate multi-law thermodynamic, mechanics-field, and contact throughput (eliminating redundant radix sorts and per-commit GPU allocations on dense thermal/reactive scenes).
-- Complete GPU-native continuum closures: capillary surface-tension curvature force, resident droplet nucleation/condensation kinetics, and stiff/shock Mie-Gruneisen equations of state.
-
-### Mid Term
-- Add periodic solid-state DFT, analytic molecular gradients, NEB reaction barriers, and deeper Eshkol/Moonlab GPU-accelerated closure synthesis.
-- Enable live planetary-scale (`SOL-6`) scenarios with local floating-origin chart rebasing, hierarchical multipole self-gravity, and PeerCompute multi-peer spatial tile sharing.
-
-### Long Term
-- Couple full Maxwell/MHD, kinetic PIC plasma, spectral radiation transport, and relativistic gravity into the SS dynamic law registry.
-- Scale out peer-to-peer distributed multiscale worlds over [PeerCompute](https://github.com/MetaverseJS/peercompute), allowing simulations to zoom seamlessly from reactive surface chemistry to planetary, stellar, and supergalactic regimes under one conserved spatial hierarchy.
-
----
-
-## Repository & Architecture References
-
-- **Live WebGPU Demo:** [https://tsotchke-corporation.github.io/ulg/](https://tsotchke-corporation.github.io/ulg/)
-- **PeerCompute Distributed Runtime:** [https://github.com/MetaverseJS/peercompute](https://github.com/MetaverseJS/peercompute)
-- **Eshkol Mathematical & AD Compiler:** [https://github.com/tsotchke/eshkol](https://github.com/tsotchke/eshkol)
-- **Moonlab Quantum Simulator:** [https://github.com/tsotchke/moonlab](https://github.com/tsotchke/moonlab)
-- **GPU ABI & Closure Table Contract:** [`ulg-gpu-abi/README.md`](ulg-gpu-abi/README.md)
+- **Active Roadmap & Performance Budgets:** [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md)
+- **Live Milestone & Checkpoint Log:** [`plan/STATUS.md`](plan/STATUS.md)
+- **Architectural Spine & Rules:** [`AGENTS.md`](AGENTS.md)
 - **Detailed Solver & Law Inventory:** [`plan/solver-law-inventory.md`](plan/solver-law-inventory.md)
-- **Service Asset Staging (Moonlab / Eshkol):** run `npm run stage:service-assets` to populate local `public/service-assets/` bundles for Triad worker probes and warm closure handlers.
+- **GPU ABI & Closure Table Contracts:** [`ulg-gpu-abi/README.md`](ulg-gpu-abi/README.md)
+- **PeerCompute Distributed WAN Runbook:** [`plan/todo/peercompute-wan-runbook.md`](plan/todo/peercompute-wan-runbook.md)
+- **Service Asset Staging (Moonlab / Eshkol):** `npm run stage:service-assets`

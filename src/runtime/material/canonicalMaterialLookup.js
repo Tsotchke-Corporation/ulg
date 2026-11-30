@@ -633,3 +633,95 @@ export function deriveRayleighMieSkyRgb({
     skyHorizonRgb: [Number(horSrgb.r.toFixed(4)), Number(horSrgb.g.toFixed(4)), Number(horSrgb.b.toFixed(4))]
   };
 }
+
+const MU0_H_PER_M = 4e-7 * Math.PI;
+const EPS0_F_PER_M = 8.8541878128e-12;
+
+/**
+ * Resolve canonical Gate 1–2 electromagnetic properties (electrical conductivity σ,
+ * static relative permittivity ε_r, magnetic susceptibility χ_m & relative permeability μ_r,
+ * Curie/Néel temperature, and electromagnetic skin depth δ(f)) directly from ULG's
+ * `foundation-polytope-atlas.json` and solvent thermodynamics — zero hardcoded per-material tables!
+ */
+export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, temperatureK = 298.15 } = {}) {
+  const zNum = Math.trunc(Number(keyOrZ));
+  const elemRec = (zNum >= 1 && zNum <= 118)
+    ? getElementRecordFromBank(zNum)
+    : (typeof keyOrZ === 'string' && !/\d/.test(keyOrZ.trim()) ? getElementRecordFromBank(keyOrZ.trim()) : null);
+  const compAtlas = !elemRec && typeof keyOrZ === 'string' ? getCompoundBundleFromAtlas(keyOrZ) : null;
+  const atlasRec = elemRec?.atlas || compAtlas || null;
+  const em = atlasRec?.electromagnetic || null;
+  const key = elemRec?.symbol || compAtlas?.formula || normalizeChemicalFormula(keyOrZ || 'Fe') || 'Fe';
+  const lowKey = key.toLowerCase();
+  const solventRef = !elemRec && ['h2o', 'ch4', 'nh3', 'co2', 'h2so4'].includes(lowKey)
+    ? resolveSolventThermodynamics(lowKey, temperatureK)
+    : null;
+
+  const isMetal = Boolean(em?.isMetal);
+  const tSafe = Math.max(1.0, Number(temperatureK) || 298.15);
+
+  // Bloch–Grüneisen T-scaling for metals (σ(T) ~ σ_300 * 300/T above ~80 K); intrinsic Arrhenius for nonmetals
+  const rawSigma = Number(em?.electricalConductivitySPerM);
+  const baseSigma = Number.isFinite(rawSigma) && rawSigma >= 0
+    ? rawSigma
+    : (isMetal ? 1.0e6 : (solventRef ? 5.0e-5 : 1.0e-8));
+  const sigmaSPerM = isMetal
+    ? clamp(baseSigma * (298.15 / Math.max(40.0, tSafe)), 1.0e3, 2.0e8)
+    : clamp(baseSigma * Math.exp(clamp((tSafe - 298.15) / 600.0, -4.0, 6.0)), 1.0e-12, 1.0e4);
+
+  // Guard null / Infinity staticDielectricConstant for metals in foundation-polytope-atlas.json
+  const rawEps = Number(em?.staticDielectricConstant);
+  const n550 = Number(em?.refractiveIndex550Nm);
+  const opticalEps = Number.isFinite(n550) && n550 >= 1.0 ? n550 * n550 : 2.1;
+  const staticDielectricConstant = isMetal
+    ? Math.max(1.0, opticalEps)
+    : clamp(
+      (Number.isFinite(rawEps) && rawEps >= 1.0 && rawEps < 1e6)
+        ? rawEps
+        : (solventRef?.dielectricEr ?? opticalEps),
+      1.0,
+      250.0
+    );
+
+  const magneticPhase = String(em?.magneticPhase || (isMetal ? 'paramagnetic' : 'diamagnetic'));
+  const rawCurie = Number(em?.curieOrNeelTempK);
+  const curieOrNeelTempK = Number.isFinite(rawCurie) && rawCurie > 0 ? rawCurie : 0;
+  const rawChi = Number(em?.magneticSusceptibilitySi);
+  let chiMag = Number.isFinite(rawChi)
+    ? rawChi
+    : (magneticPhase === 'ferromagnetic' ? 400.0 : (magneticPhase === 'paramagnetic' ? 2.0e-4 : -1.0e-5));
+  // Curie–Weiss transition: ferromagnets lose spontaneous magnetization smoothly above T_C!
+  if (magneticPhase === 'ferromagnetic' && curieOrNeelTempK > 0 && tSafe > curieOrNeelTempK * 0.92) {
+    const excess = Math.max(0.02, (tSafe - curieOrNeelTempK * 0.92) / Math.max(30.0, curieOrNeelTempK * 0.16));
+    chiMag = Math.max(2.0e-4, chiMag / (1.0 + excess * excess * 120.0));
+  }
+  const relativePermeability = Math.max(1e-4, 1.0 + chiMag);
+
+  const fSafe = Math.max(1e-3, Number(freqHz) || 60.0);
+  const omega = 2.0 * Math.PI * fSafe;
+  const mu = MU0_H_PER_M * relativePermeability;
+  const eps = EPS0_F_PER_M * staticDielectricConstant;
+  const lossRatio = sigmaSPerM / Math.max(1e-30, omega * eps);
+  const skinDepthM = sigmaSPerM > 1e-11
+    ? (lossRatio > 1e4
+      ? Math.sqrt(2.0 / Math.max(1e-30, omega * mu * sigmaSPerM))
+      : 1.0 / Math.max(1e-30, omega * Math.sqrt(0.5 * mu * eps * (Math.sqrt(1.0 + lossRatio * lossRatio) - 1.0))))
+    : 1.0e9;
+
+  return Object.freeze({
+    key,
+    isMetal,
+    electricalConductivitySPerM: sigmaSPerM,
+    electricalResistivityOhmM: 1.0 / Math.max(1e-18, sigmaSPerM),
+    staticDielectricConstant,
+    magneticPhase,
+    magneticSusceptibilitySi: chiMag,
+    relativePermeability,
+    curieOrNeelTempK,
+    plasmaEnergyEv: Number.isFinite(Number(em?.plasmaEnergyEv)) ? Number(em.plasmaEnergyEv) : (isMetal ? 8.5 : 0.0),
+    drudeDampingEv: Number.isFinite(Number(em?.drudeDampingEv)) ? Number(em.drudeDampingEv) : (isMetal ? 0.12 : 0.0),
+    superconductingTcK: Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0,
+    skinDepthM: Math.min(1.0e9, Math.max(1.0e-11, skinDepthM)),
+    source: em ? 'gate1-2-polytope-atlas-em' : (solventRef ? 'solvent-onsager-em' : 'first-principles-fallback-em')
+  });
+}

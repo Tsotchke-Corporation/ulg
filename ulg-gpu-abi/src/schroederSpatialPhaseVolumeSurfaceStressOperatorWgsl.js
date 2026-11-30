@@ -200,4 +200,39 @@ fn schroeder_phase_volume_surface_stress_bond(
     1u
   );
 }
+
+/**
+ * Explicit discrete mean curvature kappa = -div(n) across a central bond pair
+ * of smoothed color-field gradients, plus Young-Dupre wall wetting normal projection
+ * enforcing n_eff . n_wall = cos(theta_eq) on solid boundaries.
+ */
+fn schroeder_phase_volume_mean_curvature(
+  left_volume_gradient_m2: vec3<f32>,
+  right_volume_gradient_m2: vec3<f32>,
+  bond_axis: vec3<f32>,
+  bond_distance_m: f32
+) -> f32 {
+  let l_len = length(left_volume_gradient_m2);
+  let r_len = length(right_volume_gradient_m2);
+  if (!(l_len > 1.0e-12) || !(r_len > 1.0e-12) || !(bond_distance_m > 1.0e-9)) {
+    return 0.0;
+  }
+  let n_l = left_volume_gradient_m2 / l_len;
+  let n_r = right_volume_gradient_m2 / r_len;
+  return -dot(n_r - n_l, bond_axis) / bond_distance_m;
+}
+
+fn schroeder_young_dupre_wetting_normal(
+  raw_interface_normal: vec3<f32>,
+  solid_wall_normal: vec3<f32>,
+  cos_contact_angle: f32
+) -> vec3<f32> {
+  let n_w = normalize(solid_wall_normal);
+  let tang = raw_interface_normal - dot(raw_interface_normal, n_w) * n_w;
+  let tang_len = length(tang);
+  let c_th = clamp(cos_contact_angle, -0.98, 0.98);
+  let s_th = sqrt(max(0.0, 1.0 - c_th * c_th));
+  let t_hat = select(vec3<f32>(0.0), tang / max(1.0e-8, tang_len), tang_len > 1.0e-8);
+  return normalize(n_w * c_th + t_hat * s_th);
+}
 `;

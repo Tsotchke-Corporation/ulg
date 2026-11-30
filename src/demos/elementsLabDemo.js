@@ -32,6 +32,14 @@ import {
 } from '../runtime/material/nuclearCherenkovClosure.js';
 import { deriveElementBundleWebGpu } from '../runtime/material/periodicTableEngineWebGpu.js';
 import { derivePbrOpticsFromMaterialBundle } from '../runtime/material/materialPbrOpticsBridge.js';
+import { resolveCanonicalMaterialElectromagnetics } from '../runtime/material/canonicalMaterialLookup.js';
+import {
+  buildInductionCoilSourceGrid,
+  buildMaxwellMaterialVoxelGrid,
+  createMaxwellFdtdBorisPicSessionWebGpu,
+  registerMaxwellFdtdBorisPicClosure,
+  registerMaxwellFdtdBorisPicModule
+} from '../runtime/electromagnetism/maxwellFdtdBorisPicGpu.js';
 import { solveAtomFullWebGpu } from '../runtime/electronicStructure/radialKohnShamWebGpu.js';
 import {
   buildMultiSpeciesCrystalLattice,
@@ -488,6 +496,9 @@ let liveSpinTelemetry = null;
 let liveSpinHistory = [];         // Hysteresis M(B) / M(T) trace
 let liveSpinBusy = false;
 let liveTransportSession = null;  // 3D WebGPU Drude-Boltzmann & BCS Transport
+let liveMaxwell3dSession = null;  // 3D 32³ WebGPU Yee-Taflove Maxwell-FDTD + Boris Lorentz PIC Cavity
+let liveMaxwell3dTelemetry = null;
+let liveMaxwell3dBusy = false;
 let liveTransportTelemetry = null;
 let liveTransportHistory = [];
 let liveTransportBusy = false;
@@ -1058,6 +1069,7 @@ function buildPeriodicTableButtons() {
           uiState.crystalViewMode = sub;
           if (sub === 'spin-llg' && !liveSpinSession) initSpinLatticeForActiveSpecimen();
           if (sub === 'transport' && !liveTransportSession) initElectronTransportForActiveSpecimen();
+          if (sub === 'maxwell-3d' && !liveMaxwell3dSession) initMaxwell3dForActiveSpecimen();
         } else if (tab === 'md') {
           initLiveMdForActiveSpecimen(null, sub, { preserveColorMode: false });
         } else if (tab === 'compound') {
@@ -1183,6 +1195,10 @@ function renderBundleCard(bundle, decayChain = null) {
   const oscTxt = oscList.length
     ? oscList.slice(0, 2).map((o) => `${o.transitionLabel || 'd→p'} ${fmt(o.energyEv, 2)}eV`).join(', ')
     : (bundle.electromagnetic.isMetal ? 'Drude free-e' : `UV gap ${fmt(bundle.electromagnetic.bandGapEv, 2)}eV`);
+  const emSkin = resolveCanonicalMaterialElectromagnetics(bundle.materialKey, { freqHz: 25000, temperatureK: 298.15 });
+  const skinTxt = Number.isFinite(emSkin.skinDepthM) && emSkin.skinDepthM < 1e4
+    ? (emSkin.skinDepthM < 1e-2 ? `${fmt(emSkin.skinDepthM * 1e3, 2)} mm` : `${fmt(emSkin.skinDepthM, 2)} m`)
+    : 'Dielectric (∞)';
   const rows = [
     ['Specimen / Family', `${bundle.materialKey} (${bundle.family})`],
     ['Accuracy Tier', bundle.accuracyTier],
@@ -1194,6 +1210,7 @@ function renderBundleCard(bundle, decayChain = null) {
     ['Crystal / Density', `${bundle.mechanical.crystalStructure} · ${fmt(bundle.mechanical.densityKgPerM3, 0)} kg/m³`],
     ['Moduli / Debye', `K=${fmt(bundle.mechanical.bulkModulusPa * 1e-9, 1)} GPa · Θ_D=${fmt(bundle.mechanical.debyeTemperatureK, 0)} K`],
     ['EM / Band Gap', `${bundle.electromagnetic.isMetal ? `Metal (ω_p=${fmt(bundle.electromagnetic.plasmaEnergyEv, 1)} eV)` : `Gap ${fmt(bundle.electromagnetic.bandGapEv, 2)} eV`} · σ=${fmt(bundle.electromagnetic.electricalConductivitySPerM)} S/m`],
+    ['Skin Depth (25 kHz)', `${skinTxt} · ε_r=${emSkin.isMetal ? 'Drude' : fmt(emSkin.staticDielectricConstant, 2)} · μ_r=${fmt(emSkin.relativePermeability, 2)}`],
     ['Shell Transitions', oscTxt],
     ['Optics (550 nm)', `n=${fmt(bundle.electromagnetic.refractiveIndex550Nm, 2)} · R=${fmt((bundle.electromagnetic.reflectance550Nm ?? 0) * 100, 1)}%`],
     ['Magnetism', `${bundle.electromagnetic.magneticPhase}${bundle.electromagnetic.magneticMomentMuB ? ` (${fmt(bundle.electromagnetic.magneticMomentMuB, 2)} μ_B)` : ''}`],
@@ -1986,6 +2003,68 @@ function initElectronTransportForActiveSpecimen(overrideTempK = null) {
     }).catch(() => {});
     if (currentTab === 'crystal' && uiState.crystalViewMode === 'transport') redrawCurrentTab();
     syncDebugState();
+  }).catch(() => {});
+}
+
+function initMaxwell3dForActiveSpecimen() {
+  if (!gpuDevice) return;
+  if (liveMaxwell3dSession) {
+    try { liveMaxwell3dSession.dispose(); } catch {}
+    liveMaxwell3dSession = null;
+  }
+  liveMaxwell3dTelemetry = null;
+  const b = getActiveBundle();
+  if (!b) return;
+  const N = 32;
+  const matGrid = buildMaxwellMaterialVoxelGrid({
+    nx: N,
+    ny: N,
+    nz: N,
+    spongeWidth: 4,
+    objects: [
+      { shape: 'sphere', center: [N * 0.5, N * 0.5, N * 0.5], radius: 5.5, materialKey: b.materialKey }
+    ]
+  });
+  const srcGrid = buildInductionCoilSourceGrid({
+    nx: N,
+    ny: N,
+    nz: N,
+    radiusCells: 9.5,
+    halfHeightCells: 3.5,
+    amplitude: 2.4,
+    mode: 'coil'
+  });
+  const picParticles = [];
+  const picCount = IS_MOBILE_GPU_PROFILE ? 96 : 256;
+  for (let i = 0; i < picCount; i += 1) {
+    const th = (i / picCount) * Math.PI * 2;
+    const rad = 7.5 + (i % 5) * 0.85;
+    const y = N * 0.5 + (((i * 17) % 11) - 5) * 0.7;
+    picParticles.push({
+      position: [N * 0.5 + Math.cos(th) * rad, y, N * 0.5 + Math.sin(th) * rad],
+      velocity: [-Math.sin(th) * 0.35, 0.04 * Math.cos(th * 3), Math.cos(th) * 0.35],
+      charge: (i % 2 === 0) ? 1.0 : -1.0,
+      mass: 1.0
+    });
+  }
+  registerMaxwellFdtdBorisPicModule(defaultSimulationModuleRegistry);
+  liveMaxwell3dSession = createMaxwellFdtdBorisPicSessionWebGpu(gpuDevice, {
+    nx: N,
+    ny: N,
+    nz: N,
+    materialGridData: matGrid.data,
+    sourceGridData: srcGrid,
+    driveAmp: 2.2,
+    driveOmega: 0.42,
+    extB: [0, 0.65, 0],
+    particles: picParticles,
+    label: `ulg-lab-maxwell3d-${b.materialKey}`
+  });
+  registerMaxwellFdtdBorisPicClosure(labClosureRegistry, { materialKeys: [b.materialKey] }).catch(() => {});
+  liveMaxwell3dSession.step({ substeps: 8, readTelemetry: true }).then((tel) => {
+    liveMaxwell3dTelemetry = tel;
+    if (window.__ulgElementsLabState) window.__ulgElementsLabState.maxwell3dTelemetry = tel;
+    if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d') redrawCurrentTab();
   }).catch(() => {});
 }
 
@@ -3364,6 +3443,19 @@ function renderViewportSync() {
         slabTint: em?.opticalSrgb || [0.82, 0.86, 0.94],
         waveGain: 1.05
       });
+    } else if (uiState.crystalViewMode === 'maxwell-3d') {
+      if (!liveMaxwell3dSession) initMaxwell3dForActiveSpecimen();
+      if (liveMaxwell3dSession) {
+        gpuRenderer.renderVolume3D({
+          gpuVec4Buffer: liveMaxwell3dSession.getResidentEFieldBuffer(),
+          dim: liveMaxwell3dSession.nx,
+          channels: 4,
+          yaw: camYaw,
+          pitch: camPitch,
+          camDist: Math.max(2.1, Math.min(5.0, camDist + 0.15)),
+          tint: em?.opticalSrgb || [0.34, 0.78, 1.0]
+        });
+      }
     } else if (uiState.crystalViewMode === 'spin-llg' && liveSpinSession) {
       gpuRenderer.renderSpinLatticeScene({
         spinsBuffer: liveSpinSession.getActiveSpinsBuffer(),
@@ -3904,6 +3996,16 @@ function redrawCurrentTab() {
         label: 'log10 σ(T) S/m vs T(K)', color: '#34d399',
         vLine: { x: uiState.transportTempK, color: '#facc15', label: `${Math.round(uiState.transportTempK)}K` }
       });
+    } else if (uiState.crystalViewMode === 'maxwell-3d' && b) {
+      const emSkin3 = resolveCanonicalMaterialElectromagnetics(b.materialKey, { freqHz: 25000, temperatureK: 298.15 });
+      const mt = liveMaxwell3dTelemetry;
+      const skinStr = Number.isFinite(emSkin3.skinDepthM) && emSkin3.skinDepthM < 1e4
+        ? `${fmt(emSkin3.skinDepthM * 1e3, 2)} mm`
+        : '∞ (Dielectric)';
+      setHud(
+        `Live WebGPU 3D (32³) Yee Maxwell–FDTD + Relativistic Boris PIC — ${b.materialKey}`,
+        `Skin Depth δ(25 kHz)=${skinStr} · σ=${fmt(emSkin3.electricalConductivitySPerM)} S/m · μ_r=${fmt(emSkin3.relativePermeability, 2)} · U_EM=${fmt(mt?.totalEmEnergy || 0, 2)} · Eddy P_J=${fmt(mt?.joulePowerW || 0, 2)} · ${mt?.particleCount || 256} Boris PIC`
+      );
     } else if ((uiState.crystalViewMode === 'tdks-atom' || uiState.crystalViewMode === 'photon-shell') && b) {
       const chR = tel?.channels?.[0]; const chG = tel?.channels?.[1]; const chB = tel?.channels?.[2]; const chP = tel?.channels?.[3];
       const nLive = chG?.nMeasuredFdtd ?? chP?.nMeasuredFdtd ?? chR?.nMeasuredFdtd;
@@ -4400,6 +4502,15 @@ async function stepActiveSimulationOnce() {
       if (tel) livePhotonTelemetry = tel;
       renderSimControls();
       redrawCurrentTab();
+    } else if (uiState.crystalViewMode === 'maxwell-3d') {
+      uiState.photonPlaying = false;
+      if (!liveMaxwell3dSession) initMaxwell3dForActiveSpecimen();
+      if (liveMaxwell3dSession) {
+        const tel = await liveMaxwell3dSession.step({ substeps: 2, readTelemetry: true });
+        if (tel) liveMaxwell3dTelemetry = tel;
+      }
+      renderSimControls();
+      redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'spin-llg' && liveSpinSession) {
       uiState.spinPlaying = false;
       const tel = await liveSpinSession.stepBatch(1, {
@@ -4566,6 +4677,19 @@ function tickSimulationLoop(nowMs) {
         }).catch(() => {}).finally(() => { livePhotonBusy = false; });
       }
     }
+  }
+
+  // 1a. Live WebGPU 3D Yee-Taflove Maxwell-FDTD + Boris PIC Cavity on Tab 3!
+  if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d' && liveMaxwell3dSession && uiState.photonPlaying && !liveMaxwell3dBusy) {
+    liveMaxwell3dBusy = true;
+    const wantTel = (frameCounter % 6 === 0);
+    liveMaxwell3dSession.step({ substeps: 2, readTelemetry: wantTel }).then((tel) => {
+      if (wantTel && tel) {
+        liveMaxwell3dTelemetry = tel;
+        if (window.__ulgElementsLabState) window.__ulgElementsLabState.maxwell3dTelemetry = tel;
+        if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d') redrawCurrentTab();
+      }
+    }).catch(() => {}).finally(() => { liveMaxwell3dBusy = false; });
   }
 
   // 1b. Live WebGPU 3D Stochastic LLG Spin-Lattice Magnetism on Tab 3! (Scales true GPU dtScale!)
@@ -4832,6 +4956,7 @@ async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumb
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
+  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initNuclearTdseForActiveElement();
 
     const actualA = currentElementRes.bundle.nuclear.A;
@@ -4999,6 +5124,7 @@ async function activateCompoundBackfeed(compoundRes, targetTab = 'crystal') {
   initPhotonShellSessionForActiveSpecimen();
   initSpinLatticeForActiveSpecimen();
   initElectronTransportForActiveSpecimen();
+  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
   initLiveMdForActiveSpecimen();
   renderBundleCard(compoundRes.bundle);
   renderG7Card(compoundRes.bundle, { hasReference: false, note: 'Backfed compound running live across Nuclear, RHF QM, Maxwell Photon–Shell Optics, WebGPU MD & Polytope Atlas.' });
@@ -5079,6 +5205,7 @@ async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchT
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
+  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initLiveMdForActiveSpecimen();
 
     renderBundleCard(currentCompoundRes.bundle);
@@ -5176,6 +5303,7 @@ async function runReactionCombiner(aRaw, bRaw) {
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
+  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initLiveMdForActiveSpecimen();
     currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, primary.bundle, {
       degrees: [4, 3], relativeTolerance: 0.05, maxBisectDepth: 2

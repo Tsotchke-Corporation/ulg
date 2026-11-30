@@ -1576,11 +1576,16 @@ export function createSchroederSpatialEpochGpu(device, {
     };
   });
 
+  // Incremental migration's 2-level Blelloch scan tile ceiling is 512 * 1024 = 524,288 cells;
+  // larger spatial epochs (e.g. dense multi-species air + reaction gas directories) stay on the
+  // trusted radix sort path cleanly instead of throwing inside the optional fast-path encoder.
+  const MAX_INCREMENTAL_MIGRATION_CELL_CAPACITY = 524288;
   const incrementalMigrationSupported = Boolean(
     enableIncrementalMigration === true
     && (resolvedDirectoryAbiVersion === SCHROEDER_SPATIAL_EPOCH_VERSION
       || resolvedDirectoryAbiVersion === SCHROEDER_SPATIAL_EPOCH_V2_VERSION)
     && resolvedArenaCount >= 2
+    && resolvedCellCapacity <= MAX_INCREMENTAL_MIGRATION_CELL_CAPACITY
     && incrementalMigrationEncoderFactory
   );
   let incrementalMigrationEncoder = incrementalMigrationSupported

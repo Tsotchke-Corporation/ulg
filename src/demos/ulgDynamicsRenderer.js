@@ -25,6 +25,7 @@ import {
   TETRIS_TYPES,
   getTetrisBlockOffsets
 } from '../runtime/sph/hybridRigidSphDynamicsGpu.js';
+import { createTorusMesh } from '../runtime/sph/meshToRigidParticles.js';
 
 // ---- Procedural Geometry Builders (Unit-Scale with Clean Outward Normals) ----
 
@@ -276,6 +277,8 @@ struct RenderUniforms {
   sky_hor_lin: vec4<f32>,
   ground_lin: vec4<f32>,
   hot_mat_light: vec4<f32>,   // xyz = live GPU glowing-material emission centroid, w = effective radiating temp_k
+  em_coil_pos_r: vec4<f32>,   // xyz = induction coil world pos, w = coil radius (<=0 hides coil)
+  em_coil_meta: vec4<f32>,    // x = current_a, y = freq_hz, z = unused, w = unused
 };
 
 struct MaterialRow {
@@ -285,6 +288,8 @@ struct MaterialRow {
   albedo: vec4<f32>,
   optics: vec4<f32>,
   surf: vec4<f32>,
+  em_shock: vec4<f32>,
+  plast_eos: vec4<f32>,
 };
 
 struct HybridBody {
@@ -449,7 +454,7 @@ fn vs_shadow_mesh(
 ) -> @builtin(position) vec4<f32> {
   let bi = shape_indices[inst];
   let b = bodies[bi];
-  if (b.pos_m.w <= 0.0 || b.thermo_scale.y <= 0.05 || u.cam_pos_mode.w > 2.5) {
+  if (b.thermo_scale.y <= 0.05 || u.cam_pos_mode.w > 2.5) {
     return vec4<f32>(2.0, 2.0, 2.0, 1.0);
   }
   let q_vis = quat_mul_r(b.quat, b.mesh_q_off);
@@ -637,7 +642,7 @@ fn vs_rigid_mesh(
   var out: MeshOut;
   let bi = shape_indices[inst];
   let b = bodies[bi];
-  if (b.pos_m.w <= 0.0 || b.thermo_scale.y <= 0.05 || u.cam_pos_mode.w > 2.5) {
+  if (b.thermo_scale.y <= 0.05 || u.cam_pos_mode.w > 2.5) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.world_pos = vec3<f32>(0.0);
     out.world_n = vec3<f32>(0.0, 1.0, 0.0);
@@ -731,6 +736,160 @@ fn fs_wrecking_sphere(in: MeshOut) -> @location(0) vec4<f32> {
 
   let shadow = sample_shadow_pcf(shadow_tex, u.light_vp, in.world_pos, n, normalize(u.light_dir_amb.xyz));
   let col = shade_studio_pbr(n, v, in.world_pos, alb, f0, met, rough, 0.0, T_sp, shadow, u);
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+// ---- Pass 2b1: Live 3D PBR Articulated Joint Rods/Pins + Copper EM Induction Coil Rings ----
+const JOINT_AND_COIL_PBR_WGSL = /* wgsl */ `
+${RENDER_SHARED_WGSL}
+
+struct JointRow {
+  ids_type: vec4<f32>,
+  anchor_a: vec4<f32>,
+  anchor_b: vec4<f32>,
+  axis_a: vec4<f32>,
+  axis_b: vec4<f32>,
+  motor_state: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: RenderUniforms;
+@group(0) @binding(1) var<storage, read> bodies: array<HybridBody>;
+@group(0) @binding(2) var<storage, read> joints: array<JointRow>;
+@group(0) @binding(3) var shadow_tex: texture_depth_2d;
+
+struct JointOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_n: vec3<f32>,
+  @location(2) @interpolate(flat) kind: u32,
+  @location(3) drive_level: f32,
+};
+
+@vertex
+fn vs_joint_mesh(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) inst: u32
+) -> JointOut {
+  var out: JointOut;
+  let j = joints[inst];
+  if (j.motor_state.w >= 0.5) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.world_pos = vec3<f32>(0.0);
+    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
+    out.kind = 0u;
+    out.drive_level = 0.0;
+    return out;
+  }
+
+  let ia = i32(round(j.ids_type.x));
+  let ib = i32(round(j.ids_type.y));
+  let jtype = u32(round(j.ids_type.z));
+  let ba = bodies[u32(max(0, ia))];
+  let pa = ba.pos_m.xyz + quat_rot_r(ba.quat, j.anchor_a.xyz);
+  var pb = j.anchor_b.xyz;
+  if (ib >= 0) {
+    let bb = bodies[u32(ib)];
+    pb = bb.pos_m.xyz + quat_rot_r(bb.quat, j.anchor_b.xyz);
+  }
+
+  let diff = pb - pa;
+  let dist = length(diff);
+  let mid = 0.5 * (pa + pb);
+
+  // For hinge/ball/weld where anchors coincide (dist < 0.08), draw a machined shaft pin along axis_a!
+  // For spring/piston/offset links, draw a telescoping cylinder rod connecting pa -> pb!
+  var dir = vec3<f32>(0.0, 1.0, 0.0);
+  var half_len = 0.34;
+  var rad = 0.10;
+  if (dist > 0.08 && (jtype == 2u || jtype == 3u)) {
+    dir = diff / dist;
+    half_len = 0.5 * dist;
+    rad = select(0.085, 0.065, jtype == 3u);
+  } else {
+    dir = normalize(quat_rot_r(ba.quat, j.axis_a.xyz));
+    half_len = select(0.32, 0.44, jtype == 1u);
+    rad = select(0.11, 0.13, jtype == 1u);
+  }
+
+  let ref_v = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(dir.x) > 0.85);
+  let t1 = normalize(cross(dir, ref_v));
+  let t2 = normalize(cross(dir, t1));
+
+  // Cylinder mesh local Y is along shaft axis in [-1, 1], XZ is unit circle
+  let wp = mid + t1 * (local_pos.x * rad) + dir * (local_pos.y * half_len) + t2 * (local_pos.z * rad);
+  let wn = normalize(t1 * local_n.x + dir * local_n.y + t2 * local_n.z);
+
+  out.pos = u.view_proj * vec4<f32>(wp, 1.0);
+  out.world_pos = wp;
+  out.world_n = wn;
+  out.kind = jtype;
+  out.drive_level = clamp(abs(j.motor_state.x) * 0.25 + select(0.0, 0.35, j.motor_state.y > 0.0), 0.0, 1.0);
+  return out;
+}
+
+@fragment
+fn fs_joint_mesh(in: JointOut) -> @location(0) vec4<f32> {
+  let n = normalize(in.world_n);
+  let v = normalize(u.cam_pos_mode.xyz - in.world_pos);
+  // Machined brass/copper for motorized hinges, brushed titanium for sliders, spring steel for springs
+  var alb = vec3<f32>(0.55, 0.58, 0.64);
+  var f0 = vec3<f32>(0.68, 0.70, 0.74);
+  if (in.kind == 1u) {
+    alb = vec3<f32>(0.85, 0.62, 0.24);
+    f0 = vec3<f32>(0.92, 0.72, 0.32);
+  } else if (in.kind == 2u) {
+    alb = vec3<f32>(0.36, 0.66, 0.78);
+    f0 = vec3<f32>(0.56, 0.74, 0.82);
+  } else if (in.kind == 3u) {
+    alb = vec3<f32>(0.78, 0.38, 0.22);
+    f0 = vec3<f32>(0.84, 0.48, 0.32);
+  }
+  let shadow = sample_shadow_pcf(shadow_tex, u.light_vp, in.world_pos, n, normalize(u.light_dir_amb.xyz));
+  let col = shade_studio_pbr(n, v, in.world_pos, alb, f0, 0.90, 0.24, 0.0, 293.0, shadow, u);
+  return vec4<f32>(col, 1.0);
+}
+
+@vertex
+fn vs_em_coil(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) inst: u32
+) -> JointOut {
+  var out: JointOut;
+  let r_coil = u.em_coil_pos_r.w;
+  if (r_coil <= 0.05 || u.em_coil_meta.x <= 0.001) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.world_pos = vec3<f32>(0.0);
+    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
+    out.kind = 9u;
+    out.drive_level = 0.0;
+    return out;
+  }
+  // 4 stacked water-cooled copper induction turns around em_coil_pos_r.xyz!
+  let turn_y = (f32(inst) - 1.5) * (r_coil * 0.28);
+  let wp = u.em_coil_pos_r.xyz + vec3<f32>(local_pos.x * r_coil, local_pos.y * r_coil + turn_y, local_pos.z * r_coil);
+  out.pos = u.view_proj * vec4<f32>(wp, 1.0);
+  out.world_pos = wp;
+  out.world_n = normalize(local_n);
+  out.kind = 9u;
+  out.drive_level = clamp(u.em_coil_meta.x / 1800.0, 0.0, 1.0);
+  return out;
+}
+
+@fragment
+fn fs_em_coil(in: JointOut) -> @location(0) vec4<f32> {
+  let n = normalize(in.world_n);
+  let v = normalize(u.cam_pos_mode.xyz - in.world_pos);
+  // Real copper F0 (Cu Gate 1 optics) + subtle energized RF field pulse along energized turns
+  let alb = vec3<f32>(0.92, 0.44, 0.24);
+  let f0 = vec3<f32>(0.96, 0.64, 0.54);
+  let shadow = sample_shadow_pcf(shadow_tex, u.light_vp, in.world_pos, n, normalize(u.light_dir_amb.xyz));
+  var col = shade_studio_pbr(n, v, in.world_pos, alb, f0, 0.96, 0.20, 0.0, 293.0, shadow, u);
+  let pulse = 0.55 + 0.45 * sin(u.sphere_thermo.z * 7.5 + in.world_pos.y * 2.5);
+  let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.5);
+  col = col + vec3<f32>(0.18, 0.62, 1.15) * (rim * 0.45 * in.drive_level * pulse);
   return vec4<f32>(col, 1.0);
 }
 `;
@@ -1426,7 +1585,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
 
   const uniformBuf = device.createBuffer({
     label: 'ulg-dyn-render-uniforms',
-    size: 544, // 6*64 (384) + 10*16 (160) = 544 bytes exact
+    size: 576, // 6*64 (384) + 12*16 (192) = 576 bytes exact
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
   const blurHUniformBuf = device.createBuffer({
@@ -1442,21 +1601,41 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   device.queue.writeBuffer(blurHUniformBuf, 0, new Float32Array([1, 0, 8, 0.45]));
   device.queue.writeBuffer(blurVUniformBuf, 0, new Float32Array([0, 1, 8, 0.45]));
 
-  // Upload all 10 unit shape geometries once
+  // Upload all 10 unit shape geometries once (+ dynamic custom meshes for arbitrary shapeId >= 10!)
   const shapeGeos = new Map();
-  const uploadGeo = (shapeId, geo) => {
-    const vb = device.createBuffer({ label: `ulg-dyn-vb-${shapeId}`, size: geo.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-    const ib = device.createBuffer({ label: `ulg-dyn-ib-${shapeId}`, size: Math.ceil(geo.indices.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  const customShapeGeos = new Map();
+  const uploadGeoToMap = (map, shapeId, geo) => {
+    const prev = map.get(shapeId);
+    if (prev) {
+      try { prev.vb.destroy(); prev.ib.destroy(); } catch {}
+    }
+    const indexFormat = geo.indexFormat || (geo.indices instanceof Uint32Array ? 'uint32' : 'uint16');
+    const rawIdx = geo.indices;
+    let uploadIdx = rawIdx;
+    if (indexFormat === 'uint16' && rawIdx.length % 2 !== 0) {
+      uploadIdx = new Uint16Array(rawIdx.length + 1);
+      uploadIdx.set(rawIdx);
+      uploadIdx[rawIdx.length] = rawIdx[rawIdx.length - 1] || 0;
+    }
+    const vb = device.createBuffer({ label: `ulg-dyn-vb-${shapeId}`, size: Math.max(24, geo.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    const ib = device.createBuffer({ label: `ulg-dyn-ib-${shapeId}`, size: Math.max(4, Math.ceil(uploadIdx.byteLength / 4) * 4), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(vb, 0, geo.vertices);
-    device.queue.writeBuffer(ib, 0, geo.indices);
-    shapeGeos.set(shapeId, { vb, ib, indexCount: geo.indices.length });
+    device.queue.writeBuffer(ib, 0, uploadIdx);
+    map.set(shapeId, { vb, ib, indexCount: geo.indexCount || rawIdx.length, indexFormat });
   };
+  const uploadGeo = (shapeId, geo) => uploadGeoToMap(shapeGeos, shapeId, geo);
+  const getShapeGeo = (shapeId) => customShapeGeos.get(shapeId) || shapeGeos.get(shapeId);
   uploadGeo(DYNAMICS_SHAPE_IDS.Box, createBeveledBoxGeometry());
   uploadGeo(DYNAMICS_SHAPE_IDS.Cylinder, createCylinderGeometry(20));
   uploadGeo(DYNAMICS_SHAPE_IDS.Sphere, createSphereGeometry(1, 20, 14));
   for (const t of TETRIS_TYPES) {
     uploadGeo(DYNAMICS_SHAPE_IDS[`Tetris_${t}`], createTetrisGeometry(t));
   }
+  const coilTorusGeo = createTorusMesh({ majorRadius: 1.0, minorRadius: 0.085, radialSegs: 28, tubularSegs: 12 });
+  const coilTorusVb = device.createBuffer({ label: 'ulg-dyn-coil-vb', size: coilTorusGeo.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const coilTorusIb = device.createBuffer({ label: 'ulg-dyn-coil-ib', size: Math.ceil(coilTorusGeo.indices.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(coilTorusVb, 0, coilTorusGeo.vertices);
+  device.queue.writeBuffer(coilTorusIb, 0, coilTorusGeo.indices);
   const hiSphereGeo = createSphereGeometry(1, 32, 24);
   const hiSphereVb = device.createBuffer({ label: 'ulg-dyn-hisp-vb', size: hiSphereGeo.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   const hiSphereIb = device.createBuffer({ label: 'ulg-dyn-hisp-ib', size: Math.ceil(hiSphereGeo.indices.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
@@ -1502,6 +1681,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   const shadowPartMod = device.createShaderModule({ label: 'ulg-dyn-shadow-part', code: SHADOW_PARTICLE_WGSL });
   const studioEnvMod = device.createShaderModule({ label: 'ulg-dyn-studio-env', code: STUDIO_ENV_WGSL });
   const solidPbrMod = device.createShaderModule({ label: 'ulg-dyn-solid-pbr', code: SOLID_MESH_PBR_WGSL });
+  const jointCoilMod = device.createShaderModule({ label: 'ulg-dyn-joint-coil', code: JOINT_AND_COIL_PBR_WGSL });
   const shardMeshMod = device.createShaderModule({ label: 'ulg-dyn-shard-mesh', code: SHARD_MESH_PBR_WGSL });
   const partImpMod = device.createShaderModule({ label: 'ulg-dyn-part-imp', code: PARTICLE_IMPOSTOR_PBR_WGSL });
   const vaporMod = device.createShaderModule({ label: 'ulg-dyn-vapor', code: VAPOR_PLUME_WGSL });
@@ -1561,6 +1741,22 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     layout: 'auto',
     vertex: { module: solidPbrMod, entryPoint: 'vs_wrecking_sphere', buffers: vtxPosNormLayout },
     fragment: { module: solidPbrMod, entryPoint: 'fs_wrecking_sphere', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+  const jointMeshPipe = device.createRenderPipeline({
+    label: 'ulg-dyn-pipe-joint',
+    layout: 'auto',
+    vertex: { module: jointCoilMod, entryPoint: 'vs_joint_mesh', buffers: vtxPosNormLayout },
+    fragment: { module: jointCoilMod, entryPoint: 'fs_joint_mesh', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+  const emCoilPipe = device.createRenderPipeline({
+    label: 'ulg-dyn-pipe-em-coil',
+    layout: 'auto',
+    vertex: { module: jointCoilMod, entryPoint: 'vs_em_coil', buffers: vtxPosNormLayout },
+    fragment: { module: jointCoilMod, entryPoint: 'fs_em_coil', targets: [{ format: 'rgba16float' }] },
     primitive: { topology: 'triangle-list', cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
   });
@@ -1665,10 +1861,18 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       { binding: 4, resource: shadowView }
     ]
   });
+  const bgEmCoil = device.createBindGroup({
+    layout: emCoilPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 3, resource: shadowView }
+    ]
+  });
 
   // Session-bound resources
   let boundSession = null;
   let shapeDraws = []; // { shapeId, idxBuf, count, bgShadow, bgRigid }
+  let bgJoints = null;
   let bgShadowPart = null;
   let bgShardMesh = null;
   let bgPartImp = null;
@@ -1781,7 +1985,12 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     for (const d of shapeDraws) {
       try { d.idxBuf.destroy(); } catch {}
     }
+    for (const g of customShapeGeos.values()) {
+      try { g.vb.destroy(); g.ib.destroy(); } catch {}
+    }
+    customShapeGeos.clear();
     shapeDraws = [];
+    bgJoints = null;
     boundSession = session;
     if (!session) return;
 
@@ -1789,13 +1998,29 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     const matBuf = session.getResidentMaterialLutBuffer();
     const localBuf = session.getResidentLocalParticlesBuffer();
     const worldBuf = session.getResidentWorldParticlesBuffer();
+    const jointsBuf = session.getResidentJointsBuffer?.() || null;
+    if (jointsBuf && (session.jointCount || 0) > 0) {
+      bgJoints = device.createBindGroup({
+        layout: jointMeshPipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: bodiesBuf } },
+          { binding: 2, resource: { buffer: jointsBuf } },
+          { binding: 3, resource: shadowView }
+        ]
+      });
+    }
 
-    // Group body indices by shapeId so each shape renders in ONE instanced draw call!
+    // Group body indices by shapeId so each shape (incl. arbitrary custom meshes shapeId >= 10) renders in ONE instanced draw call!
     const byShape = new Map();
     for (let i = 0; i < rigidBodySpecs.length; i += 1) {
-      const sid = Number.isFinite(Number(rigidBodySpecs[i].shapeId))
-        ? Number(rigidBodySpecs[i].shapeId)
-        : (DYNAMICS_SHAPE_IDS[rigidBodySpecs[i].shape] ?? 0);
+      const spec = rigidBodySpecs[i];
+      const sid = Number.isFinite(Number(spec.shapeId))
+        ? Number(spec.shapeId)
+        : (DYNAMICS_SHAPE_IDS[spec.shape] ?? 0);
+      if (spec.customMesh && !customShapeGeos.has(sid)) {
+        uploadGeoToMap(customShapeGeos, sid, spec.customMesh);
+      }
       if (!byShape.has(sid)) byShape.set(sid, []);
       byShape.get(sid).push(i);
     }
@@ -1912,7 +2137,7 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       ? (isLightTheme ? [0.58, 0.55, 0.50] : [0.032, 0.042, 0.056])
       : [0.003, 0.004, 0.007];
 
-    const uF32 = new Float32Array(136);
+    const uF32 = new Float32Array(144);
     uF32.set(viewProj, 0);
     uF32.set(view, 16);
     uF32.set(proj, 32);
@@ -1931,6 +2156,9 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
     const hotPos = Array.isArray(st.hotLightPos) ? st.hotLightPos : [0, 0, 0];
     const hotTempK = Number(st.hotLightTempK) || 0.0;
     uF32.set([hotPos[0], hotPos[1], hotPos[2], hotTempK], 132);
+    const coilPos = Array.isArray(st.emCoilPos) ? st.emCoilPos : [0, 1.8, 0];
+    uF32.set([coilPos[0], coilPos[1], coilPos[2], Number(st.emCoilRadius) || 0.0], 136);
+    uF32.set([Number(st.emCoilCurrentA) || 0.0, Number(st.emFreqHz) || 25000.0, 0.0, 0.0], 140);
     device.queue.writeBuffer(uniformBuf, 0, uF32);
 
     const enc = device.createCommandEncoder({ label: 'ulg-dyn-render' });
@@ -1950,11 +2178,11 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       if (renderMode !== 3) {
         pass.setPipeline(shadowMeshPipe);
         for (const sd of shapeDraws) {
-          const geo = shapeGeos.get(sd.shapeId);
+          const geo = getShapeGeo(sd.shapeId);
           if (!geo || sd.count <= 0) continue;
           pass.setBindGroup(0, sd.bgShadow);
           pass.setVertexBuffer(0, geo.vb);
-          pass.setIndexBuffer(geo.ib, 'uint16');
+          pass.setIndexBuffer(geo.ib, geo.indexFormat || 'uint16');
           pass.drawIndexed(geo.indexCount, sd.count);
         }
       }
@@ -2001,17 +2229,34 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
       pass.setPipeline(floorPipe);
       pass.setBindGroup(0, bgFloor);
       pass.draw(6);
-      // Intact solid PBR shapes
+      // Intact solid PBR shapes (incl. custom voxelized meshes & engineering gears/grippers/crucibles!)
       if (renderMode !== 3) {
         pass.setPipeline(rigidMeshPipe);
         for (const sd of shapeDraws) {
-          const geo = shapeGeos.get(sd.shapeId);
+          const geo = getShapeGeo(sd.shapeId);
           if (!geo || sd.count <= 0) continue;
           pass.setBindGroup(0, sd.bgRigid);
           pass.setVertexBuffer(0, geo.vb);
-          pass.setIndexBuffer(geo.ib, 'uint16');
+          pass.setIndexBuffer(geo.ib, geo.indexFormat || 'uint16');
           pass.drawIndexed(geo.indexCount, sd.count);
         }
+      }
+      // Articulated Joint Pins, Hinge Axles, Slider Pistons & Springs (zero-copy from GPU jointsBuf!)
+      if (renderMode !== 3 && bgJoints && (boundSession.jointCount || 0) > 0) {
+        const cylGeo = shapeGeos.get(DYNAMICS_SHAPE_IDS.Cylinder);
+        pass.setPipeline(jointMeshPipe);
+        pass.setBindGroup(0, bgJoints);
+        pass.setVertexBuffer(0, cylGeo.vb);
+        pass.setIndexBuffer(cylGeo.ib, cylGeo.indexFormat || 'uint16');
+        pass.drawIndexed(cylGeo.indexCount, boundSession.jointCount);
+      }
+      // Energized 3D Copper EM Induction Coil Turns
+      if (st.emCoilRadius > 0.05 && st.emCoilCurrentA > 0.001) {
+        pass.setPipeline(emCoilPipe);
+        pass.setBindGroup(0, bgEmCoil);
+        pass.setVertexBuffer(0, coilTorusVb);
+        pass.setIndexBuffer(coilTorusIb, coilTorusGeo.indexFormat || 'uint16');
+        pass.drawIndexed(coilTorusGeo.indexCount, 4);
       }
       // Thermal/Kinetic Wrecking Sphere
       if (st.sphereRadius > 0) {
@@ -2131,8 +2376,10 @@ export function createUlgDynamicsRenderer(device, canvas, format) {
   function dispose() {
     for (const d of shapeDraws) { try { d.idxBuf.destroy(); } catch {} }
     shapeDraws = [];
+    for (const g of customShapeGeos.values()) { try { g.vb.destroy(); g.ib.destroy(); } catch {} }
+    customShapeGeos.clear();
     for (const g of shapeGeos.values()) { try { g.vb.destroy(); g.ib.destroy(); } catch {} }
-    for (const b of [uniformBuf, blurHUniformBuf, blurVUniformBuf, hiSphereVb, hiSphereIb, shardVb, shardIb]) {
+    for (const b of [uniformBuf, blurHUniformBuf, blurVUniformBuf, hiSphereVb, hiSphereIb, shardVb, shardIb, coilTorusVb, coilTorusIb]) {
       try { b.destroy(); } catch {}
     }
     for (const t of [shadowTex, sceneColorTex, sceneDepthTex, fluidDepthTex, fluidDepthHwTex, fluidBlurTmpTex, fluidDepthSmoothTex, fluidThickTex, fluidAlbTex, fluidF0Tex]) {

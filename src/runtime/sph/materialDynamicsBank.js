@@ -16,8 +16,10 @@ import {
   getCompoundBankRecord,
   getCompoundBundleFromAtlas,
   getElementRecordFromBank,
+  resolveCanonicalMaterialElectromagnetics,
   resolveSolventThermodynamics
 } from '../material/canonicalMaterialLookup.js';
+import { deriveMieGruneisenShockParams } from '../material/gruneisenEos.js';
 import {
   resolveCompoundPbrOptics,
   resolveElementPbrOptics,
@@ -39,15 +41,17 @@ export const ULG_DYNAMICS_MATERIAL_BANK_SCHEMA = 'peercompute.ulg.dynamics-mater
 export const ULG_DYNAMICS_REACTION_LUT_SCHEMA = 'peercompute.ulg.dynamics-reaction-lut.v1';
 export const MAX_DYNAMICS_MATERIALS = 48;
 
-// GPU Material LUT stride: 6 vec4<f32> = 24 floats = 96 bytes per material slot!
+// GPU Material LUT stride: 8 vec4<f32> = 32 floats = 128 bytes per material slot!
 //   [0]: vec4(rho_solid, rho_liquid, youngs_eff_norm, pugh_ratio)
 //   [1]: vec4(melt_temp_k, boil_temp_k, cp_j_kg_k, thermal_cond_w_mk)
 //   [2]: vec4(latent_fus_j_kg, visc_liq_pa_s, surf_tension_n_m, fracture_stress_norm)
 //   [3]: vec4(albedo_lin_r, albedo_lin_g, albedo_lin_b, metallic)
 //   [4]: vec4(f0_r, f0_g, f0_b, roughness)
 //   [5]: vec4(ior, transmission, restitution, friction_mu)
-export const DYNAMICS_MAT_STRIDE_FLOATS = 24;
-export const DYNAMICS_MAT_STRIDE_BYTES = 96;
+//   [6]: vec4(sigma_s_m, chi_mag_eff, curie_temp_k, gruneisen_gamma)
+//   [7]: vec4(yield_stress_norm, hugoniot_s, c0_shock_ms, contact_angle_cos)
+export const DYNAMICS_MAT_STRIDE_FLOATS = 32;
+export const DYNAMICS_MAT_STRIDE_BYTES = 128;
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
@@ -318,6 +322,39 @@ export function resolveDynamicsMaterial(keyOrZ) {
     ];
   }
 
+  // 5. Canonical Gate 1–2 Electromagnetics, Mie–Grüneisen Shock EOS, Elastoplastic Yield & Wetting Angle!
+  const emClosure = resolveCanonicalMaterialElectromagnetics(isElement ? z : symbol, { freqHz: 60, temperatureK: 298.15 });
+  const shockParams = deriveMieGruneisenShockParams({
+    bulkModulusPa,
+    densityKgPerM3: rhoSolid,
+    pughRatio: effectivePugh,
+    isMetal,
+    meltTempK,
+    boilTempK,
+    heatCapacityJPerKgK: cpJKgK
+  });
+  // Von Mises yield threshold (dimensionless normalized for GPU denting/plasticity):
+  // Ductile metals yield smoothly below their brittle cleavage threshold; brittle ceramics cleave before yielding.
+  const yieldStressNorm = clamp(
+    isMetal
+      ? (0.32 * Math.pow(shearModulusPa / 2.5e10, 0.30) * Math.max(0.45, 2.6 - 0.35 * effectivePugh))
+      : (fractureStressNorm * 1.45),
+    0.18,
+    4.5
+  );
+  // Drucker-Prager internal friction coefficient (higher for brittle silicates/ionic granules, low for ductile metals)
+  const druckerPragerMu = clamp(isMetal ? 0.14 : (0.58 - 0.12 * clamp(transmission, 0, 1)), 0.10, 0.72);
+  // Young-Dupré solid-water wetting cos(theta_eq) derived continuously from surface energy & metallicity/polarity
+  // Hydrophilic polar oxides/salts/clean metals -> cos(theta) > 0; covalent nonpolar carbon/wax-like surfaces -> cos(theta) < 0
+  const isNonpolarCovalent = !isMetal && !hasOxygen && !hasHalogen && (z === 6 || lowKeyForWetting(cacheKey));
+  const contactAngleCos = clamp(
+    isNonpolarCovalent
+      ? -0.45
+      : (isMetal ? 0.38 : (0.68 - 0.22 * clamp((ior - 1.33) / 1.5, 0, 1))),
+    -0.85,
+    0.92
+  );
+
   const out = Object.freeze({
     schema: ULG_DYNAMICS_MATERIAL_BANK_SCHEMA,
     key: symbol,
@@ -345,6 +382,19 @@ export function resolveDynamicsMaterial(keyOrZ) {
     surfaceTensionNM,
     youngsEffNorm: Number(youngsEffNorm.toFixed(4)),
     fractureStressNorm: Number(fractureStressNorm.toFixed(4)),
+    yieldStressNorm: Number(yieldStressNorm.toFixed(4)),
+    druckerPragerMu: Number(druckerPragerMu.toFixed(3)),
+    contactAngleCos: Number(contactAngleCos.toFixed(3)),
+    electricalConductivitySPerM: emClosure.electricalConductivitySPerM,
+    staticDielectricConstant: emClosure.staticDielectricConstant,
+    magneticSusceptibilitySi: emClosure.magneticSusceptibilitySi,
+    relativePermeability: emClosure.relativePermeability,
+    magneticPhase: emClosure.magneticPhase,
+    curieOrNeelTempK: emClosure.curieOrNeelTempK,
+    skinDepth60HzM: emClosure.skinDepthM,
+    gruneisenGamma: Number(shockParams.gamma0.toFixed(3)),
+    hugoniotSlopeS: Number(shockParams.s.toFixed(3)),
+    bulkSoundSpeedMS: Number(shockParams.c0.toFixed(1)),
     restitution: Number(restitution.toFixed(3)),
     frictionMu: Number(frictionMu.toFixed(3)),
     albedoLinear: Object.freeze(albedoLinear),
@@ -363,9 +413,13 @@ export function resolveDynamicsMaterial(keyOrZ) {
   return out;
 }
 
+function lowKeyForWetting(k) {
+  return k === 'ch4' || k === 'c' || k === 'si' || k === 's' || k === 'co2';
+}
+
 /**
  * Pack a list of resolved dynamics materials into the GPU Material LUT Float32Array
- * (`DYNAMICS_MAT_STRIDE_FLOATS = 24` floats / 6 vec4s per material slot).
+ * (`DYNAMICS_MAT_STRIDE_FLOATS = 32` floats / 8 vec4s per material slot).
  */
 export function buildDynamicsMaterialGpuTable(materialKeys = CURATED_DYNAMICS_MATERIALS.map((m) => m.key)) {
   const keys = Array.isArray(materialKeys) && materialKeys.length > 0 ? materialKeys : ['Fe', 'H2O'];
@@ -409,6 +463,16 @@ export function buildDynamicsMaterialGpuTable(materialKeys = CURATED_DYNAMICS_MA
     data[o + 21] = m.transmission;
     data[o + 22] = m.restitution;
     data[o + 23] = m.frictionMu;
+    // [6]: sigma_s_m, chi_mag_eff, curie_temp_k, gruneisen_gamma
+    data[o + 24] = m.electricalConductivitySPerM;
+    data[o + 25] = m.magneticSusceptibilitySi;
+    data[o + 26] = m.curieOrNeelTempK;
+    data[o + 27] = m.gruneisenGamma;
+    // [7]: yield_stress_norm, hugoniot_s, c0_shock_ms, contact_angle_cos
+    data[o + 28] = m.yieldStressNorm;
+    data[o + 29] = m.hugoniotSlopeS;
+    data[o + 30] = m.bulkSoundSpeedMS;
+    data[o + 31] = m.contactAngleCos;
   }
 
   return Object.freeze({

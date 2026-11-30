@@ -45,7 +45,10 @@ import {
   normalizeSphImplicitThermalOptions
 } from '../runtime/sph/sphImplicitThermalGpu.js';
 import {
-  getCompiledLawIrLiveStatus
+  ULG_LAW_IR_HOTSWAP_CHANNEL,
+  getCompiledLawIrLiveStatus,
+  revertCompiledLawIrToDefault,
+  validateAndHotSwapCompiledLawIrOnDevice
 } from '../runtime/sph/compiledLawIrLiveRuntime.js';
 import {
   LAW_FALLBACK_POLICY,
@@ -17965,6 +17968,19 @@ function postWorkerError(id, error) {
   });
 }
 
+async function resolveActiveWorkerDeviceForLawIr() {
+  for (const rec of retainedLanes.values()) {
+    if (rec?.workerDevice) return rec.workerDevice;
+  }
+  if (workerDeviceResultPromise) {
+    try {
+      const res = await workerDeviceResultPromise;
+      if (res?.device) return res.device;
+    } catch {}
+  }
+  return null;
+}
+
 if (typeof globalThis.self?.addEventListener === 'function') {
   globalThis.self.addEventListener('message', (event) => {
     const message = event.data || {};
@@ -18012,6 +18028,57 @@ if (typeof globalThis.self?.addEventListener === 'function') {
       // terminal 'resident-schedule-result' with cancelled: true (under the
       // schedule's own id) is the acknowledgement.
       cancelUlgMechanicsResidentStageWorkerSchedule(message.id);
+      return;
+    }
+    if (message.type === 'hot-swap-law-ir') {
+      resolveActiveWorkerDeviceForLawIr().then((dev) => {
+        if (!dev) {
+          globalThis.self.postMessage({ type: 'law-ir-hotswap-result', id: message.id, result: { ok: false, stage: 'worker-device', error: 'Worker WebGPU device not initialized yet' } });
+          return;
+        }
+        return validateAndHotSwapCompiledLawIrOnDevice(dev, message.source, { gamma: message.gamma, dryRunOnly: message.dryRunOnly === true })
+          .then((result) => globalThis.self.postMessage({ type: 'law-ir-hotswap-result', id: message.id, result }));
+      }).catch((err) => globalThis.self.postMessage({ type: 'law-ir-hotswap-result', id: message.id, result: { ok: false, stage: 'worker', error: err?.message || String(err) } }));
+      return;
+    }
+    if (message.type === 'revert-law-ir') {
+      resolveActiveWorkerDeviceForLawIr().then((dev) => {
+        const result = dev ? revertCompiledLawIrToDefault(dev) : { ok: true, reverted: false };
+        globalThis.self.postMessage({ type: 'law-ir-hotswap-result', id: message.id, result });
+      }).catch(() => {});
+      return;
     }
   });
+}
+
+// Live BroadcastChannel bridge so Continuum Studio's Law-IR Workbench can atomically hot-swap
+// the resident worker GPUDevice pipeline with +0 hot-loop submits and +0 hot-loop passes!
+if (typeof globalThis.BroadcastChannel === 'function' && typeof globalThis.process === 'undefined') {
+  try {
+    const lawIrBc = new globalThis.BroadcastChannel(ULG_LAW_IR_HOTSWAP_CHANNEL);
+    if (typeof lawIrBc.unref === 'function') lawIrBc.unref();
+    lawIrBc.addEventListener('message', (ev) => {
+      const msg = ev?.data || {};
+      resolveActiveWorkerDeviceForLawIr().then((dev) => {
+        if (!dev) return;
+        if (msg.type === 'hot-swap-law-ir' && typeof msg.source === 'string') {
+          validateAndHotSwapCompiledLawIrOnDevice(dev, msg.source, {
+            gamma: msg.gamma,
+            dryRunOnly: msg.dryRunOnly === true
+          }).then((result) => {
+            lawIrBc.postMessage({ type: 'law-ir-hotswap-ack', requestId: msg.requestId || null, result, status: getCompiledLawIrLiveStatus(dev) });
+          }).catch((err) => {
+            lawIrBc.postMessage({ type: 'law-ir-hotswap-ack', requestId: msg.requestId || null, result: { ok: false, stage: 'worker', error: err?.message || String(err) } });
+          });
+        } else if (msg.type === 'revert-law-ir') {
+          const result = revertCompiledLawIrToDefault(dev);
+          lawIrBc.postMessage({ type: 'law-ir-hotswap-ack', requestId: msg.requestId || null, result, status: getCompiledLawIrLiveStatus(dev) });
+        } else if (msg.type === 'query-law-ir-status') {
+          lawIrBc.postMessage({ type: 'law-ir-status', requestId: msg.requestId || null, status: getCompiledLawIrLiveStatus(dev) });
+        }
+      }).catch(() => {});
+    });
+  } catch {
+    // Non-browser test environments without BroadcastChannel ignore cleanly
+  }
 }

@@ -366,7 +366,8 @@ function integerLevelOrNull(value) {
 export function resolveSphSurfaceTensionLawAdmission({
   mechanics = null,
   mechanicsLawEnabled = true,
-  schroederSimulationConfig = null
+  schroederSimulationConfig = null,
+  allowFineLevelMultiScale = false
 } = {}) {
   const normalizedMechanics = String(mechanics || '').trim().toLowerCase();
   const selectedLevel = integerLevelOrNull(schroederSimulationConfig?.selectedLevel);
@@ -383,17 +384,25 @@ export function resolveSphSurfaceTensionLawAdmission({
   if (schroederSimulationConfig?.enabled !== true) {
     blockers.push('surface-tension-requires-schroeder-simulation');
   }
-  if (schroederSimulationConfig?.enableTwoLevelMechanics === true) {
-    blockers.push('surface-tension-two-level-route-not-admitted');
-  }
-  if (
-    selectedLevel == null
-    || minLevel == null
-    || maxLevel == null
-    || minLevel !== selectedLevel
-    || maxLevel !== selectedLevel
-  ) {
-    blockers.push('surface-tension-requires-exact-single-level-range');
+  const multiLevelFineAllowed = allowFineLevelMultiScale === true
+    && selectedLevel != null
+    && minLevel != null
+    && maxLevel != null
+    && selectedLevel === minLevel
+    && maxLevel >= minLevel;
+  if (!multiLevelFineAllowed) {
+    if (schroederSimulationConfig?.enableTwoLevelMechanics === true) {
+      blockers.push('surface-tension-two-level-route-not-admitted');
+    }
+    if (
+      selectedLevel == null
+      || minLevel == null
+      || maxLevel == null
+      || minLevel !== selectedLevel
+      || maxLevel !== selectedLevel
+    ) {
+      blockers.push('surface-tension-requires-exact-single-level-range');
+    }
   }
 
   const admitted = blockers.length === 0;
@@ -402,12 +411,14 @@ export function resolveSphSurfaceTensionLawAdmission({
     status: admitted ? 'admitted' : 'blocked',
     admitted,
     reason: admitted
-      ? 'exact-mlsmpm-schroeder-single-level-route'
+      ? (multiLevelFineAllowed && maxLevel > minLevel
+        ? 'exact-mlsmpm-schroeder-fine-level-multiscale-route'
+        : 'exact-mlsmpm-schroeder-single-level-route')
       : blockers[0],
     mechanics: normalizedMechanics || null,
     mechanicsLawEnabled: mechanicsLawEnabled === true,
     schroederSimulationEnabled: schroederSimulationConfig?.enabled === true,
-    levelRole: admitted ? 'single' : null,
+    levelRole: admitted ? (multiLevelFineAllowed && maxLevel > minLevel ? 'fine-level-multiscale' : 'single') : null,
     selectedLevel,
     minLevel,
     maxLevel,

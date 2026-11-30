@@ -9,7 +9,7 @@
 
 export const DYNAMICS_DEFAULT_SEED = 20284884;
 
-const VALID_SHAPES = new Set(['Mix', 'Box', 'Cylinder', 'Sphere', 'Tetris']);
+const VALID_SHAPES = new Set(['Mix', 'Box', 'Cylinder', 'Sphere', 'Tetris', 'Gear', 'Torus', 'Crucible', 'Arch', 'GripperJaw', 'CustomObj']);
 const VALID_MAT_MODES = new Set(['preset-mix', 'selected-only']);
 
 export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([

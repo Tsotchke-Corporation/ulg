@@ -7122,9 +7122,12 @@ export async function mountSphPhaseDemoOverlay({
         residentStepsPerScheduleMax: workerLanePolicyMax,
         workerLaneActive: initialWorkerOwnedResidentLaneReady
       });
+      const twoLevelReactingCadence = Boolean(
+        architectureInputs.schroederTwoLevel?.checked && lawInputs.reactions?.checked
+      );
       const adaptiveFloorSteps = Math.min(
         evidence.effectiveStepCount,
-        lawInputs.reactions?.checked ? 16 : 8
+        twoLevelReactingCadence ? 4 : (lawInputs.reactions?.checked ? 16 : 8)
       );
       const adaptiveStepCount = (
         adaptiveSyncCadenceEnabled

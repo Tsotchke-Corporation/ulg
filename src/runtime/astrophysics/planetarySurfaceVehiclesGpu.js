@@ -43,6 +43,11 @@ import {
   resolveSolventThermodynamics
 } from '../material/canonicalMaterialLookup.js';
 import {
+  deriveMieGruneisenShockParams,
+  evaluateMieGruneisenImpactShock
+} from '../material/gruneisenEos.js';
+import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import {
   createPlanetaryAtmo3dCfdSessionWebGpu,
   evaluateAtmosphericChemistryAtAltitude
 } from './planetaryAtmosphere3dCfdGpu.js';
@@ -3328,15 +3333,47 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         if (env.hasLiquidOcean && evaluatePlanetaryCrustElevation(hitPos[0], hitPos[2], env) <= env.seaLevelM + 1.0) {
           oceanWaveGpu.queueSplashImpulse(hitPos[0], hitPos[2], -1.8, 22.0);
         }
+        // Dogfood canonical Gate 1-2 Mie-Gruneisen Rankine-Hugoniot shock & Housen-Holsapple pi-group crater scaling!
+        const targetMatKey = env.isMetallicAsteroid ? 'Fe' : (hitWaterOrIce ? 'H2O' : 'SiO2');
+        const targetMat = resolveDynamicsMaterial(targetMatKey);
+        const projMat = resolveDynamicsMaterial('W');
+        const impactSpeedMS = Math.max(240, Math.hypot(m.vel[0], m.vel[1], m.vel[2]) * 18.0);
+        const mgShock = evaluateMieGruneisenImpactShock({
+          projectile: deriveMieGruneisenShockParams({
+            bulkModulusPa: projMat.bulkModulusPa,
+            densityKgPerM3: projMat.rhoSolid,
+            pughRatio: projMat.pughRatio,
+            isMetal: true,
+            meltTempK: projMat.meltTempK,
+            boilTempK: projMat.boilTempK,
+            heatCapacityJPerKgK: projMat.cpJKgK
+          }),
+          target: deriveMieGruneisenShockParams({
+            bulkModulusPa: targetMat.bulkModulusPa,
+            densityKgPerM3: targetMat.rhoSolid,
+            pughRatio: targetMat.pughRatio,
+            isMetal: targetMat.isMetal,
+            meltTempK: targetMat.meltTempK,
+            boilTempK: targetMat.boilTempK,
+            heatCapacityJPerKgK: targetMat.cpJKgK
+          }),
+          impactVelocityMS: impactSpeedMS,
+          projectileMassKg: 1850,
+          gravityMS2: Math.max(0.05, env.gravityMS2),
+          ambientTempK: climate?.surfaceTempK ?? env.tempK
+        });
+        const scaledCraterR = Math.max(7.5, Math.min(34.0, mgShock.craterRadiusM));
+        const scaledCraterD = Math.max(2.6, Math.min(11.0, mgShock.craterDepthM));
+        const shockTempK = Math.max(1850, Math.min(5800, mgShock.shockTempK));
         const harv = deformMpm.applyBlastOrHeatStamp({
           kind: 1,
           pos: hitPos,
-          radiusM: 14.5,
-          depthM: 5.2,
-          tempK: 2850,
-          melt: hitWaterOrIce ? 0.98 : 0.78,
+          radiusM: scaledCraterR,
+          depthM: scaledCraterD,
+          tempK: shockTempK,
+          melt: hitWaterOrIce ? 0.98 : Math.min(0.96, 0.55 + mgShock.shockPressureGPa * 0.015),
           char: 0.92,
-          blastImpulse: 185000,
+          blastImpulse: 185000 * (scaledCraterR / 14.5),
           ejectaCount: 220,
           ejectaRgb: [1.0, 0.56, 0.16],
           ejectaRole: 0.0
@@ -3345,7 +3382,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
           // Flash-boiling volumetric steam plume over ocean / thawed sea-ice polynya!
           deformMpm.injectMpmBurst({
             center: [hitPos[0], hitPos[1] + 1.2, hitPos[2]],
-            radiusM: 11.5,
+            radiusM: scaledCraterR * 0.8,
             speedMS: 18.0,
             tempK: 480,
             rgb: [0.84, 0.94, 1.0],
@@ -3357,7 +3394,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
             // Splashed water freezes into flying faceted 3D ice shards on freezing/winter worlds!
             deformMpm.spawnFrozenSplashShards({
               center: [hitPos[0], hitPos[1] + 1.0, hitPos[2]],
-              radiusM: 10.0,
+              radiusM: scaledCraterR * 0.72,
               speedMS: 16.0,
               count: 10
             });
@@ -3370,8 +3407,11 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         pendingHarvest.exotics += harv.exotics;
         lastWeaponReaction = {
           weapon: 'missile',
-          phaseState: shatterTriggered ? 'BINDING ENERGY EXCEEDED' : 'Shock Detonation',
-          reactionOutcome: `Thermobaric impact crater (R=14.5 m · GPU MLS-MPM ejecta + boulder shockwave)`
+          phaseState: shatterTriggered ? 'BINDING ENERGY EXCEEDED' : 'Mie-Grüneisen Shock Detonation',
+          shockPressureGPa: mgShock.shockPressureGPa,
+          shockTempK,
+          craterRadiusM: scaledCraterR,
+          reactionOutcome: `Mie-Grüneisen impact (${targetMatKey} · P_H=${mgShock.shockPressureGPa.toFixed(1)} GPa · T=${Math.round(shockTempK)} K · R=${scaledCraterR.toFixed(1)} m)`
         };
       }
     }

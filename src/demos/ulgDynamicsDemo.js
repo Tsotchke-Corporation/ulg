@@ -26,6 +26,22 @@ import {
   registerHybridDynamicsClosures,
   registerHybridRigidSphDynamicsModule
 } from '../runtime/sph/hybridRigidSphDynamicsGpu.js';
+import {
+  ENGINEERING_SHAPE_IDS,
+  createBeamMesh,
+  createCrucibleMesh,
+  createEngineeringMeshByName,
+  createGearMesh,
+  createGripperJawMesh,
+  parseObjMesh,
+  voxelizeMeshToRigidParticles
+} from '../runtime/sph/meshToRigidParticles.js';
+import {
+  ARTICULATED_JOINT_TYPES,
+  registerArticulatedConstraintsModule
+} from '../runtime/sph/articulatedConstraintsGpu.js';
+import { createLawIrWorkbenchController } from '../visualization/ulgLawIrWorkbenchModal.js';
+import { openContinuumStudioFromDynamics } from '../runtime/sph/dynamicsContinuumBridge.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
 import { createUlgDynamicsRenderer } from './ulgDynamicsRenderer.js';
 import {
@@ -242,6 +258,152 @@ export const DYNAMICS_PRESETS = Object.freeze([
     poolTempK: 305,
     secondPoolMaterial: 'Sn',
     secondPoolTempK: 640
+  },
+  {
+    id: 'robotic-gripper-ice',
+    name: 'Articulated Gripper & Melting Ice',
+    tag: 'JOINTS + MESH',
+    summary: 'Anchored Tungsten gantry + twin motorized GPU Revolute Hinge robotic gripper jaws clamping an H₂O Ice & Tin payload above a heated hollow crucible — watch heat melt the ice into SPH liquid right out of the jaws!',
+    materials: ['W', 'Fe', 'Cu', 'H2O', 'Sn'],
+    shape: 'Box',
+    objectCount: 18,
+    resolution: 2,
+    initTempK: 262,
+    floorTempK: 680,
+    ceilingTempK: 180,
+    ambientTempK: 310,
+    sphereTempK: 620,
+    sphereRadius: 0.0,
+    oscillate: false,
+    ampX: 0, ampY: 0, ampZ: 0,
+    gravityY: -9.81,
+    boxHalfX: 5.2, boxHeight: 12.0, boxHalfZ: 5.2,
+    thermalGain: 42.0,
+    fractureGain: 0.4,
+    reactionGain: 0.0,
+    initialFluidPool: false,
+    motorTargetVel: 2.2,
+    emCoilCurrentA: 0,
+    shockEosGain: 0.0,
+    capillaryWettingGain: 0.6,
+    customRig: 'robotic-gripper'
+  },
+  {
+    id: 'gear-piston-rig',
+    name: 'Driven Gear Train & Piston',
+    tag: 'GEARS + MOTOR',
+    summary: 'Voxelized concave Copper & Steel spur gears driven by GPU Revolute Hinge motors, a Prismatic Slider piston, and a Breakable Weld pendulum striking a multi-material stack!',
+    materials: ['Cu', 'Fe', 'Au', 'SiO2', 'W'],
+    shape: 'Gear',
+    objectCount: 16,
+    resolution: 2,
+    initTempK: 293,
+    floorTempK: 293,
+    ceilingTempK: 180,
+    ambientTempK: 293,
+    sphereTempK: 293,
+    sphereRadius: 0.0,
+    oscillate: false,
+    ampX: 0, ampY: 0, ampZ: 0,
+    gravityY: -9.81,
+    boxHalfX: 5.4, boxHeight: 12.0, boxHalfZ: 5.4,
+    thermalGain: 10.0,
+    fractureGain: 1.0,
+    reactionGain: 0.0,
+    initialFluidPool: false,
+    motorTargetVel: 3.4,
+    emCoilCurrentA: 0,
+    shockEosGain: 0.2,
+    capillaryWettingGain: 0.0,
+    customRig: 'gear-piston'
+  },
+  {
+    id: 'em-induction-forge',
+    name: 'EM Induction Forge & Levitation',
+    tag: 'MAXWELL EM',
+    summary: '25 kHz 1,800 A copper induction coil consuming Gate 1–2 conductivity σ, susceptibility χ & Curie T_C: Copper, Tin & Iron levitate and eddy-heat into glowing molten pools (Fe loses ferromagnetism past T_C = 1,043 K!) while insulating SiO₂ glass stays cold!',
+    materials: ['Cu', 'Sn', 'Fe', 'Al', 'SiO2', 'Au'],
+    shape: 'Mix',
+    objectCount: 48,
+    resolution: 2,
+    initTempK: 295,
+    floorTempK: 293,
+    ceilingTempK: 180,
+    ambientTempK: 293,
+    sphereTempK: 293,
+    sphereRadius: 0.0,
+    oscillate: false,
+    ampX: 0, ampY: 0, ampZ: 0,
+    gravityY: -9.81,
+    boxHalfX: 5.2, boxHeight: 12.0, boxHalfZ: 5.2,
+    thermalGain: 48.0,
+    fractureGain: 0.3,
+    reactionGain: 0.0,
+    initialFluidPool: false,
+    motorTargetVel: 0,
+    emCoilCurrentA: 1850,
+    emCoilRadius: 2.8,
+    emCoilPos: [0, 2.2, 0],
+    shockEosGain: 0.0,
+    capillaryWettingGain: 0.4
+  },
+  {
+    id: 'hypervelocity-shock',
+    name: 'Mie–Grüneisen Impact Shock',
+    tag: 'SHOCK + PLAST',
+    summary: 'High-speed Tungsten (W) penetrators slam into layered ductile Copper/Gold (von Mises yield + Taylor–Quinney plastic heating) & brittle Quartz SiO₂ (Pugh cleave) with stiff Rankine–Hugoniot Mie–Grüneisen shock EOS!',
+    materials: ['W', 'Cu', 'Au', 'SiO2', 'Fe'],
+    shape: 'Box',
+    objectCount: 54,
+    resolution: 2,
+    initTempK: 293,
+    floorTempK: 293,
+    ceilingTempK: 180,
+    ambientTempK: 293,
+    sphereTempK: 293,
+    sphereRadius: 1.6,
+    oscillate: true,
+    ampX: 3.6, ampY: 1.8, ampZ: 3.6,
+    gravityY: -16.0,
+    boxHalfX: 5.6, boxHeight: 16.0, boxHalfZ: 5.6,
+    thermalGain: 36.0,
+    fractureGain: 2.1,
+    reactionGain: 0.0,
+    initialFluidPool: false,
+    motorTargetVel: 0,
+    emCoilCurrentA: 0,
+    shockEosGain: 1.8,
+    capillaryWettingGain: 0.0,
+    customRig: 'hypervelocity-shock'
+  },
+  {
+    id: 'capillary-wetting-beads',
+    name: 'Capillary Wetting & Meniscus',
+    tag: 'CSF + WETTING',
+    summary: 'Curvature-driven CSF surface tension (f = γ κ ∇c) + Young–Dupré wetting angles: H₂O & molten Sn droplets wet hydrophilic Quartz (SiO₂, cos θ > 0) while beading off hydrophobic Graphite (C, cos θ < 0)!',
+    materials: ['SiO2', 'C', 'H2O', 'Sn'],
+    shape: 'Box',
+    objectCount: 12,
+    resolution: 2,
+    initTempK: 295,
+    floorTempK: 295,
+    ceilingTempK: 180,
+    ambientTempK: 295,
+    sphereTempK: 295,
+    sphereRadius: 0.0,
+    oscillate: false,
+    ampX: 0, ampY: 0, ampZ: 0,
+    gravityY: -4.2,
+    boxHalfX: 4.8, boxHeight: 10.0, boxHalfZ: 4.8,
+    thermalGain: 4.0,
+    fractureGain: 0.1,
+    reactionGain: 0.0,
+    initialFluidPool: false,
+    motorTargetVel: 0,
+    emCoilCurrentA: 0,
+    shockEosGain: 0.0,
+    capillaryWettingGain: 1.8,
+    customRig: 'capillary-wetting'
   }
 ]);
 
@@ -312,9 +474,14 @@ export async function mountUlgDynamicsDemo() {
     console.error('[ulg-dynamics] WebGPU error:', e.error);
   });
 
-  // Register our canonical hybrid dynamics module & validity-bounded closures on ULG's registries
+  // Register our canonical hybrid dynamics & articulated constraints modules on ULG's registries
   const moduleRegistry = createSimulationModuleRegistry();
   registerHybridRigidSphDynamicsModule(moduleRegistry);
+  registerArticulatedConstraintsModule(moduleRegistry);
+  const lawIrWorkbench = createLawIrWorkbenchController({
+    getDevice: () => device,
+    useWorkerBroadcast: false
+  });
 
   const closureStore = new Map();
   let closureSeq = 0;
@@ -391,8 +558,16 @@ export async function mountUlgDynamicsDemo() {
     renderMode: hydrated.renderMode, // 0=Physical PBR, 1=Thermal (K), 2=Phase/SPH Map, 3=Raw Particles
     mainLight: hydrated.mainLight,
     paused: hydrated.paused,
-    seed: hydrated.seed ?? DYNAMICS_DEFAULT_SEED
+    seed: hydrated.seed ?? DYNAMICS_DEFAULT_SEED,
+    motorTargetVel: Number(activePreset.motorTargetVel) || 0.0,
+    emCoilCurrentA: Number(activePreset.emCoilCurrentA) || 0.0,
+    emCoilRadius: Number(activePreset.emCoilRadius) || 0.0,
+    emCoilPos: Array.isArray(activePreset.emCoilPos) ? [...activePreset.emCoilPos] : [0, 2.2, 0],
+    shockEosGain: Number(activePreset.shockEosGain) || 0.0,
+    capillaryWettingGain: Number(activePreset.capillaryWettingGain) || 0.0
   };
+  let uploadedCustomObjMesh = null;
+  let activeMotorJointIndices = [];
 
   function syncUrlFromParams() {
     if (typeof window === 'undefined' || !window.history?.replaceState) return '';
@@ -460,6 +635,342 @@ export async function mountUlgDynamicsDemo() {
     activeArena = arena;
     const rigidBodySpecs = [];
     const freeFluidParticles = [];
+    const jointSpecs = [];
+    activeMotorJointIndices = [];
+
+    // Custom engineered showcase rigs (articulated joints, concave meshes, shocks, capillary wetting)
+    if (preset.customRig === 'robotic-gripper') {
+      const rV = 0.14;
+      // 0: Anchored Tungsten overhead gantry crosshead
+      const gantryVox = voxelizeMeshToRigidParticles({
+        mesh: createBeamMesh({ halfExtents: [1.8, 0.24, 0.34] }),
+        particleRadius: rV,
+        material: 'W'
+      });
+      rigidBodySpecs.push({
+        position: [0, 5.4, 0],
+        isStatic: true,
+        materialKey: 'W',
+        shapeId: 20,
+        customMesh: gantryVox.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: gantryVox.particles
+      });
+      // 1 & 2: Left & Right motorized robotic gripper jaws (Fe)
+      const jawLVox = voxelizeMeshToRigidParticles({
+        mesh: createGripperJawMesh({ length: 2.2, width: 0.34, thickness: 0.42, tipHook: 0.65, side: -1 }),
+        particleRadius: rV,
+        material: 'Fe'
+      });
+      const jawRVox = voxelizeMeshToRigidParticles({
+        mesh: createGripperJawMesh({ length: 2.2, width: 0.34, thickness: 0.42, tipHook: 0.65, side: 1 }),
+        particleRadius: rV,
+        material: 'Fe'
+      });
+      const pivotLX = -1.05;
+      const pivotRX = 1.05;
+      const pivotY = 5.1;
+      rigidBodySpecs.push({
+        position: [pivotLX - jawLVox.comOffset[0], pivotY - (1.0 - jawLVox.comOffset[1]), 0],
+        materialKey: 'Fe',
+        shapeId: 21,
+        customMesh: jawLVox.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: jawLVox.particles
+      });
+      rigidBodySpecs.push({
+        position: [pivotRX - jawRVox.comOffset[0], pivotY - (1.0 - jawRVox.comOffset[1]), 0],
+        materialKey: 'Fe',
+        shapeId: 22,
+        customMesh: jawRVox.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: jawRVox.particles
+      });
+      jointSpecs.push({
+        bodyA: 1,
+        bodyB: 0,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [-jawLVox.comOffset[0], 1.0 - jawLVox.comOffset[1], 0],
+        anchorB: [pivotLX, -0.3, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        limitMin: -0.55,
+        limitMax: 0.45,
+        motorTargetVel: params.motorTargetVel,
+        motorMaxTorque: 36000
+      });
+      jointSpecs.push({
+        bodyA: 2,
+        bodyB: 0,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [-jawRVox.comOffset[0], 1.0 - jawRVox.comOffset[1], 0],
+        anchorB: [pivotRX, -0.3, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        limitMin: -0.45,
+        limitMax: 0.55,
+        motorTargetVel: -params.motorTargetVel,
+        motorMaxTorque: 36000
+      });
+      activeMotorJointIndices.push(0, 1);
+
+      // 3: Concave Tungsten Foundry Crucible sitting on heated floor to catch melting ice & tin!
+      const crucVox = voxelizeMeshToRigidParticles({
+        mesh: createCrucibleMesh({ outerRadius: 1.85, wallThickness: 0.30, height: 1.55, segments: 20 }),
+        particleRadius: 0.16,
+        material: 'W'
+      });
+      rigidBodySpecs.push({
+        position: [0, 0.85, 0],
+        isStatic: true,
+        materialKey: 'W',
+        shapeId: 23,
+        customMesh: crucVox.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: params.floorTempK,
+        particles: crucVox.particles
+      });
+
+      // Melting Ice & Tin payload clamped between jaws + extra tumbling blocks
+      const iceBlock = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: 'H2O' });
+      const snBlock = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.16, material: 'Sn' });
+      for (let k = 0; k < 6; k += 1) {
+        const isIce = k % 2 === 0;
+        const blk = isIce ? iceBlock : snBlock;
+        rigidBodySpecs.push({
+          position: [(k % 3 - 1) * 0.48, 3.3 + Math.floor(k / 3) * 0.72, (rand() - 0.5) * 0.35],
+          quaternion: randomUnitQuat(rand),
+          materialKey: isIce ? 'H2O' : 'Sn',
+          shape: 'Box',
+          shapeId: DYNAMICS_SHAPE_IDS.Box,
+          renderScale: blk.renderScale,
+          temperatureK: isIce ? 265 : 440,
+          particles: blk.particles
+        });
+      }
+      return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs };
+    }
+
+    if (preset.customRig === 'gear-piston') {
+      const rV = 0.14;
+      // 0 & 1: Interlocking Cu & Fe motorized spur gears mounted on world Z-hinges!
+      const gearA = voxelizeMeshToRigidParticles({
+        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.92, holeRadius: 0.28, thickness: 0.44 }),
+        particleRadius: rV,
+        material: 'Cu'
+      });
+      const gearB = voxelizeMeshToRigidParticles({
+        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.92, holeRadius: 0.28, thickness: 0.44 }),
+        particleRadius: rV,
+        material: 'Fe'
+      });
+      rigidBodySpecs.push({
+        position: [-1.22, 3.6, 0],
+        materialKey: 'Cu',
+        shapeId: 24,
+        customMesh: gearA.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: gearA.particles
+      });
+      rigidBodySpecs.push({
+        position: [1.22, 3.6, 0],
+        quaternion: [0, 0, Math.sin(Math.PI / 16), Math.cos(Math.PI / 16)],
+        materialKey: 'Fe',
+        shapeId: 25,
+        customMesh: gearB.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: gearB.particles
+      });
+      jointSpecs.push({
+        bodyA: 0,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [0, 0, 0],
+        anchorB: [-1.22, 3.6, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        motorTargetVel: params.motorTargetVel,
+        motorMaxTorque: 85000
+      });
+      jointSpecs.push({
+        bodyA: 1,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [0, 0, 0],
+        anchorB: [1.22, 3.6, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        damping: 0.04
+      });
+      activeMotorJointIndices.push(0);
+
+      // 2: Prismatic Slider Tungsten Piston Oscillating Vertically!
+      const pistonVox = voxelizeMeshToRigidParticles({
+        mesh: createBeamMesh({ halfExtents: [0.55, 0.35, 0.45] }),
+        particleRadius: rV,
+        material: 'W'
+      });
+      rigidBodySpecs.push({
+        position: [3.2, 3.8, 0],
+        materialKey: 'W',
+        shapeId: 26,
+        customMesh: pistonVox.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: pistonVox.particles
+      });
+      jointSpecs.push({
+        bodyA: 2,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.PRISMATIC_SLIDER,
+        anchorA: [0, 0, 0],
+        anchorB: [3.2, 2.2, 0],
+        axisA: [0, 1, 0],
+        axisB: [0, 1, 0],
+        limitMin: -1.1,
+        limitMax: 2.2,
+        motorTargetVel: -1.6,
+        motorMaxForce: 42000
+      });
+
+      // 3: Gold Ball-Socket Pendulum swinging down from overhead
+      const bob = buildToychestShapeParticles({ shape: 'Sphere', resolution: 2, particleRadius: 0.22, material: 'Au' });
+      rigidBodySpecs.push({
+        position: [-3.2, 5.2, 0],
+        velocity: [4.5, 0, 0],
+        materialKey: 'Au',
+        shape: 'Sphere',
+        shapeId: DYNAMICS_SHAPE_IDS.Sphere,
+        renderScale: bob.renderScale,
+        temperatureK: 295,
+        particles: bob.particles
+      });
+      jointSpecs.push({
+        bodyA: 3,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.SPRING_DAMPER,
+        anchorA: [0, 0.35, 0],
+        anchorB: [-3.2, 7.6, 0],
+        restLength: 2.0,
+        stiffness: 18000,
+        damping: 120
+      });
+
+      // Extra blocks dropped onto the gears & under the piston
+      const extraMats = ['Au', 'SiO2', 'Cu', 'Fe'];
+      for (let k = 0; k < 12; k += 1) {
+        const mk = extraMats[k % extraMats.length];
+        const bSpec = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.16, material: mk });
+        rigidBodySpecs.push({
+          position: [-2.0 + (k % 4) * 1.45, 5.8 + Math.floor(k / 4) * 0.95, (rand() - 0.5) * 0.45],
+          quaternion: randomUnitQuat(rand),
+          materialKey: mk,
+          shape: 'Box',
+          shapeId: DYNAMICS_SHAPE_IDS.Box,
+          renderScale: bSpec.renderScale,
+          temperatureK: 295,
+          particles: bSpec.particles
+        });
+      }
+      return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs };
+    }
+
+    if (preset.customRig === 'hypervelocity-shock') {
+      // Target stack: brittle SiO2 & ductile Cu/Au plates hit by high-speed Tungsten (W) penetrators!
+      const matsLayer = ['Cu', 'Au', 'SiO2', 'Fe'];
+      for (let iy = 0; iy < 3; iy += 1) {
+        for (let ix = -2; ix <= 2; ix += 1) {
+          for (let iz = -1; iz <= 1; iz += 1) {
+            const mk = matsLayer[(iy + Math.abs(ix)) % matsLayer.length];
+            const bs = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: mk });
+            rigidBodySpecs.push({
+              position: [ix * 0.78, 0.42 + iy * 0.78, iz * 0.78],
+              materialKey: mk,
+              shape: 'Box',
+              shapeId: DYNAMICS_SHAPE_IDS.Box,
+              renderScale: bs.renderScale,
+              temperatureK: 293,
+              particles: bs.particles
+            });
+          }
+        }
+      }
+      const pen = buildToychestShapeParticles({ shape: 'Sphere', resolution: 2, particleRadius: 0.22, material: 'W' });
+      for (let p = 0; p < 4; p += 1) {
+        rigidBodySpecs.push({
+          position: [-1.5 + p * 1.0, 9.5 + p * 1.4, (p % 2 === 0 ? -0.35 : 0.35)],
+          velocity: [0, -24.0, 0],
+          materialKey: 'W',
+          shape: 'Sphere',
+          shapeId: DYNAMICS_SHAPE_IDS.Sphere,
+          renderScale: pen.renderScale,
+          temperatureK: 320,
+          particles: pen.particles
+        });
+      }
+      return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs };
+    }
+
+    if (preset.customRig === 'capillary-wetting') {
+      // Twin static inclined substrates: Left = Hydrophilic Quartz (SiO2, cos theta > 0), Right = Hydrophobic Graphite (C, cos theta < 0)!
+      const slabL = voxelizeMeshToRigidParticles({
+        mesh: createBeamMesh({ halfExtents: [1.8, 0.26, 1.8] }),
+        particleRadius: 0.16,
+        material: 'SiO2'
+      });
+      const slabR = voxelizeMeshToRigidParticles({
+        mesh: createBeamMesh({ halfExtents: [1.8, 0.26, 1.8] }),
+        particleRadius: 0.16,
+        material: 'C'
+      });
+      rigidBodySpecs.push({
+        position: [-2.1, 0.45, 0],
+        isStatic: true,
+        materialKey: 'SiO2',
+        shapeId: 27,
+        customMesh: slabL.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: slabL.particles
+      });
+      rigidBodySpecs.push({
+        position: [2.1, 0.45, 0],
+        isStatic: true,
+        materialKey: 'C',
+        shapeId: 28,
+        customMesh: slabR.centeredMesh,
+        renderScale: 1.0,
+        temperatureK: 295,
+        particles: slabR.particles
+      });
+      // Seed twin liquid H2O droplets above hydrophilic SiO2 (spreads!) and hydrophobic C (beads!)
+      const dropR = 0.15;
+      const centers = [[-2.1, 1.85, 0], [2.1, 1.85, 0]];
+      for (const c of centers) {
+        for (let ix = -3; ix <= 3; ix += 1) {
+          for (let iy = -3; iy <= 3; iy += 1) {
+            for (let iz = -3; iz <= 3; iz += 1) {
+              if (ix * ix + iy * iy + iz * iz > 9.2) continue;
+              freeFluidParticles.push({
+                position: [c[0] + ix * dropR * 1.9, c[1] + iy * dropR * 1.9, c[2] + iz * dropR * 1.9],
+                velocity: [0, -0.4, 0],
+                radius: dropR,
+                materialKey: 'H2O',
+                temperatureK: 296,
+                regime: PARTICLE_REGIME_SPH_LIQUID,
+                isBath: false
+              });
+            }
+          }
+        }
+      }
+      return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs };
+    }
 
     // 1. Keep container strictly fixed: subdivide particles/side within consistent block size,
     //    and smoothly pack finer objects when objectCount ramps up toward 3,200 so every body
@@ -496,11 +1007,49 @@ export async function mountUlgDynamicsDemo() {
     // Strictly keep every layer inside the fixed container height [minSpawnY, arena.height - margin]!
     const stepY = Math.min(bodySpan * 1.12, usableH / neededLayers);
 
-    // Pre-cache particle clouds per (shape, material) for instantaneous 3,200-body spawn!
+    // Pre-cache particle clouds per (shape, material) for instantaneous 3,200-body spawn
+    // + arbitrary voxelized engineering meshes (Gear, Torus, Crucible, Arch, GripperJaw, CustomObj)!
     const shapeCache = new Map();
     const getShapeSpec = (shape, matKey) => {
       const ck = `${shape}|${matKey}|${N}|${r}`;
       if (shapeCache.has(ck)) return shapeCache.get(ck);
+      if (shape === 'CustomObj' && uploadedCustomObjMesh) {
+        const vox = voxelizeMeshToRigidParticles({
+          mesh: uploadedCustomObjMesh,
+          particleRadius: Math.max(0.11, r * 0.9),
+          material: resolveDynamicsMaterial(matKey),
+          maxParticles: 96
+        });
+        const built = { ...vox, shapeId: 30, customMesh: vox.centeredMesh };
+        shapeCache.set(ck, built);
+        return built;
+      }
+      if (ENGINEERING_SHAPE_IDS[shape] !== undefined) {
+        const meshScale = Math.max(0.45, Math.min(1.0, (N * r) / 0.42));
+        const rawMesh = createEngineeringMeshByName(shape, {
+          outerRadius: 0.95 * meshScale,
+          rootRadius: 0.66 * meshScale,
+          holeRadius: 0.22 * meshScale,
+          thickness: 0.36 * meshScale,
+          majorRadius: 0.72 * meshScale,
+          minorRadius: 0.24 * meshScale,
+          height: 0.95 * meshScale,
+          wallThickness: 0.20 * meshScale,
+          length: 1.35 * meshScale,
+          width: 0.30 * meshScale,
+          innerRadius: 0.56 * meshScale,
+          depth: 0.42 * meshScale
+        });
+        const vox = voxelizeMeshToRigidParticles({
+          mesh: rawMesh,
+          particleRadius: Math.max(0.10, r * 0.92),
+          material: resolveDynamicsMaterial(matKey),
+          maxParticles: 96
+        });
+        const built = { ...vox, shapeId: ENGINEERING_SHAPE_IDS[shape], customMesh: vox.centeredMesh };
+        shapeCache.set(ck, built);
+        return built;
+      }
       const built = buildToychestShapeParticles({
         shape,
         resolution: N,
@@ -552,7 +1101,8 @@ export async function mountUlgDynamicsDemo() {
         angularVelocity: [(rand() - 0.5) * 1.2, (rand() - 0.5) * 1.2, (rand() - 0.5) * 1.2],
         materialKey: matKey,
         shape,
-        shapeId: DYNAMICS_SHAPE_IDS[shape] ?? 0,
+        shapeId: builtShape.shapeId ?? DYNAMICS_SHAPE_IDS[shape] ?? 0,
+        customMesh: builtShape.customMesh || null,
         renderScale: builtShape.renderScale,
         temperatureK: preset.initTempK,
         particles: builtShape.particles
@@ -644,7 +1194,7 @@ export async function mountUlgDynamicsDemo() {
       }
     }
 
-    return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles };
+    return { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs };
   }
 
   function frameCameraForArena() {
@@ -698,7 +1248,7 @@ export async function mountUlgDynamicsDemo() {
       session = null;
     }
     const prevHalfX = activeArena.halfX;
-    const { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles } = buildSceneSpecsFromParams();
+    const { materialTable, reactionTable, rigidBodySpecs, freeFluidParticles, jointSpecs } = buildSceneSpecsFromParams();
     currentSpecs = rigidBodySpecs;
     simClock = 0;
     manualSpherePos = [0, Math.max(params.sphereRadius + 0.35, 2.2), 0];
@@ -706,6 +1256,7 @@ export async function mountUlgDynamicsDemo() {
     session = createHybridRigidSphSessionWebGpu(device, {
       rigidBodySpecs,
       freeFluidParticles,
+      jointSpecs,
       materialTable,
       reactionTable,
       boxMin: [-activeArena.halfX, 0.0, -activeArena.halfZ],
@@ -722,7 +1273,12 @@ export async function mountUlgDynamicsDemo() {
       fractureGain: params.fractureGain,
       reactionGain: params.reactionGain,
       waterBathThermal: params.waterBathThermal,
-      waterBathChemical: params.waterBathChemical
+      waterBathChemical: params.waterBathChemical,
+      shockEosGain: params.shockEosGain,
+      capillaryWettingGain: params.capillaryWettingGain,
+      emCoilCurrentA: params.emCoilCurrentA,
+      emCoilRadius: params.emCoilCurrentA > 0 ? (params.emCoilRadius > 0 ? params.emCoilRadius : 2.8) : 0.0,
+      emCoilPos: params.emCoilPos
     });
     if (Math.abs(activeArena.halfX - prevHalfX) > 2.0) {
       frameCameraForArena();
@@ -754,8 +1310,20 @@ export async function mountUlgDynamicsDemo() {
       fractureGain: params.fractureGain,
       reactionGain: params.reactionGain,
       waterBathThermal: params.waterBathThermal,
-      waterBathChemical: params.waterBathChemical
+      waterBathChemical: params.waterBathChemical,
+      shockEosGain: params.shockEosGain,
+      capillaryWettingGain: params.capillaryWettingGain,
+      emCoilCurrentA: params.emCoilCurrentA,
+      emCoilRadius: params.emCoilCurrentA > 0 ? (params.emCoilRadius > 0 ? params.emCoilRadius : 2.8) : 0.0,
+      emCoilPos: params.emCoilPos
     });
+    if (activeMotorJointIndices.length > 0 && session.setJointMotor) {
+      for (let k = 0; k < activeMotorJointIndices.length; k += 1) {
+        const jIdx = activeMotorJointIndices[k];
+        const sign = (params.presetId === 'robotic-gripper-ice' && k === 1) ? -1 : 1;
+        session.setJointMotor(jIdx, { targetVel: params.motorTargetVel * sign });
+      }
+    }
     updateReactionsInspector();
   }
 
@@ -792,6 +1360,8 @@ export async function mountUlgDynamicsDemo() {
         <div class="kv"><span>Melt Tₘ / Boil T_b</span><b>${Math.round(m.meltTempK)} K / ${Math.round(m.boilTempK)} K</b></div>
         <div class="kv"><span>Latent ΔH_fus / C_p</span><b>${(m.latentHeatFusionJKg / 1e3).toFixed(0)} kJ/kg · ${Math.round(m.cpJKgK)} J/kg·K</b></div>
         <div class="kv"><span>Conductivity k / γ</span><b>${m.thermalCondWMK.toFixed(1)} W/m·K · ${m.surfaceTensionNM.toFixed(2)} N/m</b></div>
+        <div class="kv"><span>EM σ / Curie T_C</span><b>${m.electricalConductivitySPerM >= 100 ? `${(m.electricalConductivitySPerM * 1e-6).toFixed(1)} MS/m` : 'Insulator'} · ${m.curieOrNeelTempK > 0 ? `${Math.round(m.curieOrNeelTempK)} K` : m.magneticPhase}</b></div>
+        <div class="kv"><span>Grüneisen γ / Wetting</span><b>γ₀=${m.gruneisenGamma.toFixed(2)} (s=${m.hugoniotSlopeS.toFixed(2)}) · cos θ=${m.contactAngleCos.toFixed(2)}</b></div>
         <div class="kv"><span>PBR (M / R / IOR)</span><b>${m.metallic.toFixed(2)} / ${m.roughness.toFixed(2)} / n=${m.ior.toFixed(2)}</b></div>
       </div>
     `;
@@ -890,6 +1460,12 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-fracture', params.fractureGain, 'val-fracture', (v) => `${Number(v).toFixed(1)}×`);
     bindVal('ctrl-rxn-gain', params.reactionGain, 'val-rxn-gain', (v) => `${Number(v).toFixed(1)}×`);
     bindVal('ctrl-water-depth', params.waterBathLayers, 'val-water-depth', (v) => `${Math.round(v)} layers`);
+    bindVal('ctrl-motor-vel', params.motorTargetVel, 'val-motor-vel', (v) => `${Number(v).toFixed(1)} rad/s`);
+    bindVal('ctrl-em-coil', params.emCoilCurrentA, 'val-em-coil', (v) => `${Math.round(v)} A`);
+    const shockCb = document.getElementById('ctrl-shock-eos');
+    if (shockCb) shockCb.checked = params.shockEosGain > 0.01;
+    const capCb = document.getElementById('ctrl-cap-wet');
+    if (capCb) capCb.checked = params.capillaryWettingGain > 0.01;
     const mlCb = document.getElementById('ctrl-main-light');
     if (mlCb) mlCb.checked = params.mainLight;
     const mlBtn = document.getElementById('btn-stage-main-light');
@@ -967,6 +1543,12 @@ export async function mountUlgDynamicsDemo() {
     params.waterBathChemical = base.waterBathChemical;
     params.selectedMaterial = base.selectedMaterial;
     params.seed = base.seed;
+    params.motorTargetVel = Number(p.motorTargetVel) || 0.0;
+    params.emCoilCurrentA = Number(p.emCoilCurrentA) || 0.0;
+    params.emCoilRadius = Number(p.emCoilRadius) || 0.0;
+    params.emCoilPos = Array.isArray(p.emCoilPos) ? [...p.emCoilPos] : [0, 2.2, 0];
+    params.shockEosGain = Number(p.shockEosGain) || 0.0;
+    params.capillaryWettingGain = Number(p.capillaryWettingGain) || 0.0;
     renderPresetButtons();
     renderMaterialPalette();
     syncSlidersFromParams();
@@ -1039,6 +1621,42 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-thermal', 'input', (e) => { params.thermalGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-fracture', 'input', (e) => { params.fractureGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
     on('ctrl-rxn-gain', 'input', (e) => { params.reactionGain = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
+    on('ctrl-motor-vel', 'input', (e) => { params.motorTargetVel = Number(e.target.value); syncSlidersFromParams(); syncRuntimeKnobs(); });
+    on('ctrl-em-coil', 'input', (e) => {
+      params.emCoilCurrentA = Number(e.target.value);
+      if (params.emCoilCurrentA > 0 && params.emCoilRadius <= 0) params.emCoilRadius = 2.8;
+      syncSlidersFromParams();
+      syncRuntimeKnobs();
+    });
+    on('ctrl-shock-eos', 'change', (e) => { params.shockEosGain = e.target.checked ? 1.6 : 0.0; syncRuntimeKnobs(); });
+    on('ctrl-cap-wet', 'change', (e) => { params.capillaryWettingGain = e.target.checked ? 1.5 : 0.0; syncRuntimeKnobs(); });
+    on('btn-open-law-ir', 'click', () => { lawIrWorkbench.open(); });
+    on('btn-open-studio', 'click', () => {
+      const p = presetById(params.presetId);
+      openContinuumStudioFromDynamics({
+        ...params,
+        materials: params.spawnMaterialMode === 'selected-only'
+          ? [params.selectedMaterial, 'H2O']
+          : (params.customMaterials.length > 0 ? params.customMaterials : p.materials)
+      }, bridge);
+    });
+    on('ctrl-obj-upload', 'change', async (e) => {
+      const file = e.target?.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        uploadedCustomObjMesh = parseObjMesh(text, { targetRadius: 0.72, smoothNormals: false });
+        params.spawnShape = 'CustomObj';
+        params.objectCount = Math.min(params.objectCount, 36);
+        syncSlidersFromParams();
+        rebuildWorld();
+      } catch (err) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = `OBJ parse error: ${err?.message || err}`;
+        }
+      }
+    });
     on('ctrl-oscillate', 'change', (e) => { params.oscillate = Boolean(e.target.checked); syncUrlFromParams(); });
     on('ctrl-z-picker', 'change', (e) => {
       const z = Math.max(1, Math.min(118, Math.trunc(Number(e.target.value) || 26)));

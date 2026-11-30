@@ -151,6 +151,20 @@ export function buildStagedConfigFromPreset(presetId) {
   }));
 
   const isTier0Water = preset.id === 'water-realtime';
+  // Default-ON 3-level First-Class Air (air3) on atmospheric condensation & smoke presets;
+  // iron-ice-quench retains its canonical 0.5 ms quench benchmark default (opt-in air3 still supported).
+  const defaultAir3Preset = preset.id === 'water-cycle' || preset.id === 'sodium-water';
+  const resolvedEnvMode = controls.environmentMode && controls.environmentMode !== 'vacuum'
+    ? controls.environmentMode
+    : (defaultAir3Preset ? 'air' : SPH_ENVIRONMENT_CONTROL_DEFAULTS.environmentMode);
+  const resolvedAirLevels = resolvedEnvMode === 'air'
+    ? (runtime.schroederLevelChain === '1'
+        ? normalizeAirHierarchyLevels(
+            Number(runtime.schroederMaxLevel ?? 2) - Number(runtime.schroederMinLevel ?? 0) + 1,
+            false
+          )
+        : (runtime.schroederTwoLevel === '1' ? 2 : (defaultAir3Preset ? 3 : 1)))
+    : 1;
   const runtimeOverlay = { ...runtime };
   delete runtimeOverlay.surfaceDraw;
   delete runtimeOverlay.bodies;
@@ -170,21 +184,13 @@ export function buildStagedConfigFromPreset(presetId) {
       zMax: Number(controls.wzmax ?? 293.15)
     },
     environment: {
-      mode: controls.environmentMode || SPH_ENVIRONMENT_CONTROL_DEFAULTS.environmentMode,
+      mode: resolvedEnvMode,
       temperatureK: Number(controls.environmentTemperatureK ?? 293.15),
       pressurePa: Number(controls.environmentPressurePa ?? 101325),
       humidityPercent: Number(controls.environmentHumidityPercent ?? 50),
-      nucleiPerCm3: Number(controls.environmentNucleiPerCm3 ?? 0),
-      twoLevelAir: runtime.schroederTwoLevel === '1'
-        && (controls.environmentMode || SPH_ENVIRONMENT_CONTROL_DEFAULTS.environmentMode) === 'air',
-      airHierarchyLevels: (controls.environmentMode || SPH_ENVIRONMENT_CONTROL_DEFAULTS.environmentMode) === 'air'
-        ? (runtime.schroederLevelChain === '1'
-            ? normalizeAirHierarchyLevels(
-                Number(runtime.schroederMaxLevel ?? 2) - Number(runtime.schroederMinLevel ?? 0) + 1,
-                false
-              )
-            : (runtime.schroederTwoLevel === '1' ? 2 : 1))
-        : 1
+      nucleiPerCm3: Number(controls.environmentNucleiPerCm3 ?? (defaultAir3Preset ? 5000 : 0)),
+      twoLevelAir: runtime.schroederTwoLevel === '1' && resolvedEnvMode === 'air',
+      airHierarchyLevels: resolvedAirLevels
     },
     laws: {
       gravity: controls.lawg !== '0',

@@ -548,6 +548,19 @@ fn packed_pressure(density_kg_per_m3: f32, rest_density_kg_per_m3: f32, sound_sp
   if (density_kg_per_m3 <= 0.0 || rest_density_kg_per_m3 <= 0.0 || sound_speed_m_per_s <= 0.0) {
     return 0.0;
   }
+  if (eos_model_id > 2.5 && eos_model_id < 3.5) {
+    // Stiff Mie-Gruneisen Rankine-Hugoniot shock EOS (U_s = c_0 + s * u_p) with
+    // exact cavitation cutoff (P >= 0) so high-speed impacts stiffen nonlinearly
+    // without bulk tensile clumping!
+    let eta = 1.0 - rest_density_kg_per_m3 / max(density_kg_per_m3, 1.0e-9);
+    if (eta <= 0.0) {
+      return 0.0;
+    }
+    let eta_c = min(eta, 0.42);
+    let hugoniot_s = 1.45;
+    let denom = max(0.18, 1.0 - hugoniot_s * eta_c);
+    return max(0.0, rest_density_kg_per_m3 * sound_speed_m_per_s * sound_speed_m_per_s * eta_c / (denom * denom));
+  }
   if (eos_model_id > 1.5 && eos_model_id < 2.5) {
     // Gas pressure push is capped near a few times the rest density so a
     // just-vaporized particle at condensed packing exerts a bounded,
@@ -2543,6 +2556,75 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
       nf00 = nf00 * scale; nf01 = nf01 * scale; nf02 = nf02 * scale;
       nf10 = nf10 * scale; nf11 = nf11 * scale; nf12 = nf12 * scale;
       nf20 = nf20 * scale; nf21 = nf21 * scale; nf22 = nf22 * scale;
+      // Elastoplastic von Mises (ductile metals K/G >= 1.75) & Drucker-Prager (pressure-dependent brittle/granular)
+      // return mapping directly on symmetric right-stretch S = R^T * F_trial (+0 extra passes / +0 buffers!).
+      let mu_s = row5.w;
+      let lam_s = row6.x;
+      if (mu_s > 0.0) {
+        // 6-step Newton-Schulz polar decomposition F_trial = R * S
+        var r0 = nf00; var r1 = nf01; var r2 = nf02;
+        var r3 = nf10; var r4 = nf11; var r5 = nf12;
+        var r6 = nf20; var r7 = nf21; var r8 = nf22;
+        for (var pit = 0u; pit < 6u; pit = pit + 1u) {
+          let rd = g2p_det3(r0, r1, r2, r3, r4, r5, r6, r7, r8);
+          if (abs(rd) < 1.0e-9) { break; }
+          let id = 1.0 / rd;
+          let t0 = (r4 * r8 - r5 * r7) * id; let t3 = (r2 * r7 - r1 * r8) * id; let t6 = (r1 * r5 - r2 * r4) * id;
+          let t1 = (r5 * r6 - r3 * r8) * id; let t4 = (r0 * r8 - r2 * r6) * id; let t7 = (r2 * r3 - r0 * r5) * id;
+          let t2 = (r3 * r7 - r4 * r6) * id; let t5 = (r1 * r6 - r0 * r7) * id; let t8 = (r0 * r4 - r1 * r3) * id;
+          r0 = 0.5 * (r0 + t0); r1 = 0.5 * (r1 + t1); r2 = 0.5 * (r2 + t2);
+          r3 = 0.5 * (r3 + t3); r4 = 0.5 * (r4 + t4); r5 = 0.5 * (r5 + t5);
+          r6 = 0.5 * (r6 + t6); r7 = 0.5 * (r7 + t7); r8 = 0.5 * (r8 + t8);
+        }
+        // S = R^T * F_trial
+        let s00 = r0 * nf00 + r3 * nf10 + r6 * nf20;
+        let s01 = r0 * nf01 + r3 * nf11 + r6 * nf21;
+        let s02 = r0 * nf02 + r3 * nf12 + r6 * nf22;
+        let s10 = r1 * nf00 + r4 * nf10 + r7 * nf20;
+        let s11 = r1 * nf01 + r4 * nf11 + r7 * nf21;
+        let s12 = r1 * nf02 + r4 * nf12 + r7 * nf22;
+        let s20 = r2 * nf00 + r5 * nf10 + r8 * nf20;
+        let s21 = r2 * nf01 + r5 * nf11 + r8 * nf21;
+        let s22 = r2 * nf02 + r5 * nf12 + r8 * nf22;
+        let mean_s = (s00 + s11 + s22) / 3.0;
+        let d00 = s00 - mean_s; let d11 = s11 - mean_s; let d22 = s22 - mean_s;
+        let dev_sq = d00 * d00 + d11 * d11 + d22 * d22
+          + s01 * s01 + s02 * s02 + s10 * s10 + s12 * s12 + s20 * s20 + s21 * s21;
+        let dev_norm = sqrt(max(dev_sq, 0.0));
+        let k_bulk = max(0.0, lam_s + (2.0 / 3.0) * mu_s);
+        let pugh_kg = k_bulk / max(1.0, mu_s);
+        let p_conf = max(0.0, -k_bulk * 3.0 * (mean_s - 1.0));
+        // Von Mises ductile threshold for K/G >= 1.75; Drucker-Prager pressure cone for K/G < 1.75!
+        let tau_eq = sqrt(1.5) * 2.0 * mu_s * dev_norm;
+        let tau_yield = select(
+          max(0.015 * mu_s, 0.028 * mu_s + 0.42 * p_conf),
+          0.055 * mu_s,
+          pugh_kg >= 1.75
+        );
+        if (tau_eq > tau_yield && dev_norm > 1.0e-8) {
+          let g_ret = clamp(tau_yield / tau_eq, 0.0, 1.0);
+          let rs00 = mean_s + g_ret * d00; let rs01 = g_ret * s01; let rs02 = g_ret * s02;
+          let rs10 = g_ret * s10; let rs11 = mean_s + g_ret * d11; let rs12 = g_ret * s12;
+          let rs20 = g_ret * s20; let rs21 = g_ret * s21; let rs22 = mean_s + g_ret * d22;
+          // Reconstruct F_new = R * S_returned and preserve exact isochoric volume det(F_new) = target_j
+          let cand00 = r0 * rs00 + r1 * rs10 + r2 * rs20;
+          let cand01 = r0 * rs01 + r1 * rs11 + r2 * rs21;
+          let cand02 = r0 * rs02 + r1 * rs12 + r2 * rs22;
+          let cand10 = r3 * rs00 + r4 * rs10 + r5 * rs20;
+          let cand11 = r3 * rs01 + r4 * rs11 + r5 * rs21;
+          let cand12 = r3 * rs02 + r4 * rs12 + r5 * rs22;
+          let cand20 = r6 * rs00 + r7 * rs10 + r8 * rs20;
+          let cand21 = r6 * rs01 + r7 * rs11 + r8 * rs21;
+          let cand22 = r6 * rs02 + r7 * rs12 + r8 * rs22;
+          let ret_j = g2p_det3(cand00, cand01, cand02, cand10, cand11, cand12, cand20, cand21, cand22);
+          if (ret_j > 1.0e-12) {
+            let j_fix = g2p_cubic_root_positive(target_j / ret_j);
+            nf00 = cand00 * j_fix; nf01 = cand01 * j_fix; nf02 = cand02 * j_fix;
+            nf10 = cand10 * j_fix; nf11 = cand11 * j_fix; nf12 = cand12 * j_fix;
+            nf20 = cand20 * j_fix; nf21 = cand21 * j_fix; nf22 = cand22 * j_fix;
+          }
+        }
+      }
     } else {
       let s = g2p_cubic_root_positive(target_j);
       nf00 = s; nf01 = 0.0; nf02 = 0.0;

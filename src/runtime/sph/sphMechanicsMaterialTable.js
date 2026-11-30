@@ -20,7 +20,8 @@ const DEFAULT_MLS_MPM_ARTIFICIAL_VISCOSITY_ALPHA = 0.04;
 export const MLS_MPM_EOS_MODEL_IDS = Object.freeze({
   disabled: 0,
   taitCondensed: 1,
-  gasLinearized: 2
+  gasLinearized: 2,
+  mieGruneisenShock: 3
 });
 export const MLS_MPM_MECHANICS_MATERIAL_STATUS = Object.freeze({
   ready: 1,
@@ -136,7 +137,8 @@ export function mechanicsMaterialPhaseRecord(material, properties, phase, {
   viscosityEnabled = false,
   mlsMpmArtificialViscosityAlpha = DEFAULT_MLS_MPM_ARTIFICIAL_VISCOSITY_ALPHA,
   viscosityLengthM = 0,
-  surfaceTensionEnabled = false
+  surfaceTensionEnabled = false,
+  shockEosEnabled = false
 } = {}) {
   const materialId = stableOpticalMaterialId(material);
   const phaseName = String(phase?.name || '').toLowerCase();
@@ -173,7 +175,9 @@ export function mechanicsMaterialPhaseRecord(material, properties, phase, {
     : 0;
   const eosModelId = gas
     ? MLS_MPM_EOS_MODEL_IDS.gasLinearized
-    : (bulk > 0 ? MLS_MPM_EOS_MODEL_IDS.taitCondensed : MLS_MPM_EOS_MODEL_IDS.disabled);
+    : (bulk > 0
+      ? (shockEosEnabled ? MLS_MPM_EOS_MODEL_IDS.mieGruneisenShock : MLS_MPM_EOS_MODEL_IDS.taitCondensed)
+      : MLS_MPM_EOS_MODEL_IDS.disabled);
   return [
     materialId,
     phaseId,
@@ -199,6 +203,7 @@ export function buildMlsMpmMechanicsMaterialTable(materialProperties = {}, {
   mlsMpmArtificialViscosityAlpha = DEFAULT_MLS_MPM_ARTIFICIAL_VISCOSITY_ALPHA,
   viscosityLengthM = 0,
   surfaceTensionEnabled = false,
+  shockEosEnabled = false,
   materialPropertyBankGpuWarmInputTable = null
 } = {}) {
   const records = [];
@@ -215,7 +220,8 @@ export function buildMlsMpmMechanicsMaterialTable(materialProperties = {}, {
     viscosityEnabled,
     mlsMpmArtificialViscosityAlpha,
     viscosityLengthM,
-    surfaceTensionEnabled
+    surfaceTensionEnabled,
+    shockEosEnabled
   };
   for (const [material, properties] of sortedMaterialEntries(materialProperties)) {
     const materialId = stableOpticalMaterialId(material);

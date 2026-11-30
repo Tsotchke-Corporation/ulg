@@ -238,14 +238,25 @@
             <input id="ctrl-res" type="range" min="1" max="3" step="1" value="2" />
           </div>
           <div class="ctrl-row">
-            <div class="ctrl-head"><span>Compound Shape</span></div>
+            <div class="ctrl-head"><span>Compound Shape / Mesh</span></div>
             <select id="ctrl-shape">
               <option value="Mix">Mix (Box + Cyl + Sphere + Tetris)</option>
               <option value="Box">Boxes</option>
               <option value="Cylinder">Cylinders</option>
               <option value="Sphere">Spheres</option>
               <option value="Tetris">3D Tetris Polyominoes</option>
+              <option value="Gear">⚙ Spur Gear (Voxelized Concave)</option>
+              <option value="Torus">◎ Torus Ring (Voxelized Concave)</option>
+              <option value="Crucible">⚗ Hollow Crucible (Holds Liquid!)</option>
+              <option value="Arch">⌒ Masonry Arch (Concave Span)</option>
+              <option value="GripperJaw">🦾 Robotic Gripper Jaw</option>
             </select>
+          </div>
+          <div class="btn-row" style="margin-top:2px;">
+            <label class="hdr-btn" style="flex:1;justify-content:center;cursor:pointer;" title="Load any Wavefront .obj mesh — automatically voxelizes & COM-aligns onto GPU rigid particles!">
+              📂 Load .OBJ Mesh
+              <input id="ctrl-obj-upload" type="file" accept=".obj,text/plain" style="display:none;" />
+            </label>
           </div>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Material Assignment</span></div>
@@ -315,6 +326,24 @@
             <button id="btn-cryo-blast" class="hdr-btn" type="button">❄ Cryo Quench</button>
           </div>
         </div>
+
+        <div class="card">
+          <h3>High-Impact Physics Controls</h3>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>Articulated Motor Drive</span><b id="val-motor-vel">0.0 rad/s</b></div>
+            <input id="ctrl-motor-vel" type="range" min="-8" max="8" step="0.2" value="0" />
+          </div>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><span>EM Induction Coil (25 kHz)</span><b id="val-em-coil">0 A</b></div>
+            <input id="ctrl-em-coil" type="range" min="0" max="2400" step="50" value="0" />
+          </div>
+          <label class="chk-row" title="Activate Rankine-Hugoniot Mie-Gruneisen shock stiffening & shock heating on high-speed impacts"><span>💥 Mie–Grüneisen Shock EOS</span><input id="ctrl-shock-eos" type="checkbox" /></label>
+          <label class="chk-row" title="Activate CSF curvature surface tension & Young-Dupre hydrophilic/hydrophobic solid wetting angles"><span>💧 Capillary CSF &amp; Wetting</span><input id="ctrl-cap-wet" type="checkbox" /></label>
+          <div class="btn-row" style="margin-top:4px;">
+            <button id="btn-open-law-ir" class="hdr-btn" type="button" title="Open Live Eshkol Law-IR → WGSL Workbench">λ Law-IR</button>
+            <button id="btn-open-studio" class="hdr-btn" type="button" title="Transfer active materials, temperatures & bath into 3-level First-Class Air Continuum Studio">◈ Studio ↗</button>
+          </div>
+        </div>
       </aside>
 
       <main class="stage">
@@ -374,6 +403,7 @@
         <div class="card">
           <h3>Other ULG Labs</h3>
           <div class="btn-row">
+            <a class="hdr-btn" href="./tokamak.html">⚡ Tokamak</a>
             <a class="hdr-btn" href="./universes.html">✦ Universes</a>
             <a class="hdr-btn" href="./elements-lab.html">⚛ Elements</a>
             <a class="hdr-btn" href="./organic-lab.html">⬡ Organic</a>

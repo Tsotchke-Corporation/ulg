@@ -161,14 +161,34 @@ test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegi
   assert.equal(artifact.properties?.schema, ULG_LOCOMOTIVE_242A1_SCHEMA);
 });
 
-test('Star Spec Anti-Cheat: Physics-driven 6-Chamber P-V + XPBD 20-Body Walschaerts Gear (Forward, Reverse, Slip, 0-Bar & Zero Shader Kinematics)', async () => {
+test('Star Spec Anti-Cheat: Physics-driven 2-Way XPBD + 100% GPU Kinetic Steam-Piston Architecture Audit', async () => {
   const fs = await import('node:fs');
   const { createLocomotiveXpbdMechanics } = await import('../src/runtime/steam/locomotiveMechanicsXpbd.js');
+  const { buildCylSteamParticlesBuffer } = await import('../src/runtime/steam/locomotiveSteamXpbdGpu.js');
 
-  // 1. Source audit: vertex shader MUST read physics-solved `mech_bodies` buffer (ZERO scripted trig/Walschaerts solver!)
+  // 1. Source audit: ZERO shader kinematics, ZERO CPU mech step in live GPU session, ZERO analytical crank torque, ZERO fake cylinder teleports!
   const rendSrc = fs.readFileSync(new URL('../src/demos/ulgLocomotiveRenderer.js', import.meta.url), 'utf8');
   assert.ok(rendSrc.includes('var<storage, read> mech_bodies: array<vec4<f32>>'), 'vs_loco must read live XPBD mech_bodies storage buffer');
+  assert.ok(rendSrc.includes('var<storage, read> cyl_parts: array<CylSteamPart>'), 'vs_cyl_steam must render live GPU kinetic cylinder steam particles');
   assert.ok(!rendSrc.includes('solve_walschaerts_pins'), 'vs_loco must NOT compute kinematic Walschaerts animation in shader');
+
+  const locoGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotive242A1Gpu.js', import.meta.url), 'utf8');
+  assert.ok(locoGpuSrc.includes('createLocomotiveSteamXpbdGpuSession'), 'locomotive242A1Gpu must drive drivetrain via 100% GPU kinetic steam + 2-way XPBD');
+  assert.ok(!locoGpuSrc.includes('xpbdMech.step('), 'locomotive242A1Gpu must NOT step mechanics on JS CPU');
+  assert.ok(!locoGpuSrc.includes('writeBuffer(mechBodiesBuf'), 'locomotive242A1Gpu must NOT upload CPU mechBodiesBuf every frame');
+  assert.ok(!locoGpuSrc.includes('if (is_cyl)'), 'LOCO_PARTICLES_COMPUTE_WGSL must NOT teleport fake cylinder steam particles');
+
+  const xpbdCpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveMechanicsXpbd.js', import.meta.url), 'utf8');
+  const xpbdGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveSteamXpbdGpu.js', import.meta.url), 'utf8');
+  assert.ok(!xpbdCpuSrc.includes('fPistonN * leverArmM'), 'locomotiveMechanicsXpbd must use 2-way XPBD rod constraints, NOT analytical fPistonN * leverArmM');
+  assert.ok(!xpbdGpuSrc.includes('fPistonN * leverArmM'), 'locomotiveSteamXpbdGpu must use 2-way XPBD rod constraints, NOT analytical crank torque');
+  assert.ok(!xpbdGpuSrc.includes('@workgroup_size(1)'), 'locomotiveSteamXpbdGpu must have ZERO @workgroup_size(1) serial bottlenecks');
+
+  // Verify kinetic 3D steam particle buffer builder
+  const builtCyl = buildCylSteamParticlesBuffer({ particleCount: 9216, initialBoilerBar: 20.0 });
+  assert.equal(builtCyl.totalCount, 9216);
+  assert.equal(builtCyl.nPerCh, 1536);
+  assert.ok(builtCyl.data.every(Number.isFinite), 'All initial 3D kinetic cylinder steam particles must be finite');
 
   // 2. Express cruise: emergent Chapelon 3,500-5,500 ihp & <0.1 mm XPBD pin-joint residual purely from live 6-chamber P*dV!
   const mCruise = createLocomotiveXpbdMechanics({ initialSpeedMs: 30, initialBoilerBar: 20, initialCutoffFrac: 0.45 });

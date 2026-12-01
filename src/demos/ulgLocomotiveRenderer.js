@@ -352,6 +352,20 @@ export function buildLocomotive242A1Mesh(cutawayFrac = 0.72) {
   // (giving full unobstructed clearance behind cylinder for the 10-link Walschaerts Combination Lever & Union Link!)
   pushCylX(verts, idx, 4.72, 6.12, 0.975, -1.12, 0.44, 0.44, 18, 0, Math.PI * 2, 1, 0.0, true, true);
   pushCylX(verts, idx, 4.72, 6.12, 0.975,  1.12, 0.44, 0.44, 18, shellStart, shellEnd, 1, 0.0, true, false);
+  // Machined rear & front cast cylinder end-cover heads (visible inside cutaway) + rear/front steam port passages!
+  pushCylX(verts, idx, 4.72, 4.82, 0.975,  1.12, 0.43, 0.43, 18, 0, Math.PI * 2, 1, 0.0, true, true);
+  pushCylX(verts, idx, 6.02, 6.12, 0.975,  1.12, 0.43, 0.43, 18, 0, Math.PI * 2, 1, 0.0, true, true);
+  // Vertical Rear & Front Steam Admission/Exhaust Port Ducts linking Willoteaux Valve Chest -> LP Bore + Smokebox Steam Pipe!
+  for (const side of [-1, 1]) {
+    const zCyl = side * 1.12;
+    const zBack = side * 0.96;
+    pushBox(verts, idx, 4.92, 1.32, zBack, 0.055, 0.20, 0.08, 2, 0.0); // Rear steam port duct
+    pushBox(verts, idx, 5.92, 1.32, zBack, 0.055, 0.20, 0.08, 2, 0.0); // Front steam port duct
+    pushBox(verts, idx, 5.42, 1.98, zBack * 0.85, 0.10, 0.34, 0.09, 4, 0.0); // Superheated steam/exhaust saddle duct
+    if (!isCut || side < 0) {
+      pushCylY(verts, idx, 5.42, 1.72, 2.38, zCyl * 0.88, 0.10, 0.11, 10, 1, 0.0, false);
+    }
+  }
   // Willoteaux Double-Ported Valve Chest atop each LP Cylinder (x = 4.78 .. 6.02 m, y = 1.54 m)!
   pushCylX(verts, idx, 4.78, 6.02, 1.54, -1.12, 0.22, 0.22, 14, 0, Math.PI * 2, 1, 0.0, true, true);
   pushCylX(verts, idx, 4.78, 6.02, 1.54,  1.12, 0.22, 0.22, 14, shellStart, shellEnd, 2, 0.0, true, false);
@@ -993,6 +1007,97 @@ struct VsOut {
 }
 `;
 
+// Zero-Copy Live 3D Kinetic Cylinder Steam Particles Shader!
+// Reads directly from `locomotiveSteamXpbdGpu.js`'s resident `cyl_parts` buffer (1 storage buffer <= 8)!
+// Visualizes real 3D steam parcels waiting in the cutaway Willoteaux Steam Chest, pouring through the
+// open valve ports, hammering the moving iron pistons (hot high-P -> cooler expanded cyan-white),
+// and venting upward through the exhaust ports toward the Triple Kylchap blastpipe!
+const LOCO_CYL_STEAM_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${LOCO_RENDER_UNIFORMS_WGSL}
+
+struct CylSteamPart {
+  pos_temp: vec4<f32>,  // xyz = 3D world pos (m), w = live kinetic+internal temp_k
+  vel_eint: vec4<f32>,  // xyz = 3D velocity (m/s), w = internal specific energy
+  pinfo: vec4<f32>,     // x = state (0=chest, 1=in_chamber, 2=exhaust), y = ch_id, z = press_vis, w = mass
+};
+
+@group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
+@group(0) @binding(1) var<storage, read> cyl_parts: array<CylSteamPart>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+};
+
+@vertex fn vs_cyl_steam(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let pt = cyl_parts[iid];
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let st = i32(round(pt.pinfo.x));
+  let temp_k = pt.pos_temp.w;
+  let vis_p = clamp(pt.pinfo.z, 0.0, 1.25);
+  let main_l = clamp(u.lighting.x, 0.0, 1.0);
+  let paper = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+  let dens = clamp(u.cam_right_scale.w, 0.35, 1.15);
+
+  var rad = 0.045;
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+
+  if (st == 0) {
+    // Pressurized superheated steam waiting in cutaway Willoteaux Steam Chest above brass valve spools
+    if (vis_p > 0.03) {
+      rad = 0.046;
+      let hot_c = mix(vec3<f32>(1.05, 0.92, 1.48), vec3<f32>(0.58, 0.50, 0.82), paper);
+      col = mix(hot_c * 0.95, hot_c * 1.24, main_l);
+      alpha = 0.16 * min(1.0, vis_p) * dens;
+    }
+  } else if (st == 1) {
+    // Active 3D kinetic steam parcels colliding with the moving rigid piston inside the cylinder bore!
+    // Color physically encodes live adiabatic temperature & pressure (hot high-P -> cool expanded cyan!)
+    let t_hot = smoothstep(415.0, 635.0, temp_k);
+    let p_hi = smoothstep(0.05, 0.65, vis_p);
+    rad = 0.054 + 0.026 * p_hi;
+    let cool_st = mix(vec3<f32>(0.36, 0.78, 1.12), vec3<f32>(0.22, 0.52, 0.76), paper);
+    let hot_st = mix(vec3<f32>(1.65, 1.32, 0.98), vec3<f32>(0.85, 0.66, 0.44), paper);
+    let base_c = mix(cool_st, hot_st, t_hot);
+    col = mix(base_c * 1.15, base_c * 1.22, main_l);
+    alpha = (0.07 + 0.28 * p_hi) * dens;
+  } else {
+    // Steam parcels physically venting UPWARD out the open exhaust port toward Kylchap blastpipe!
+    if (vis_p > 0.02) {
+      rad = 0.072;
+      let exh_c = mix(vec3<f32>(0.82, 0.96, 1.20), vec3<f32>(0.48, 0.62, 0.74), paper);
+      col = mix(exh_c * 0.80, exh_c * 1.10, main_l);
+      alpha = 0.26 * min(1.0, vis_p) * dens;
+    }
+  }
+
+  let world_pos = pt.pos_temp.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  return out;
+}
+
+@fragment fn fs_cyl_steam(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.004) { discard; }
+  let g = exp(-r2 * 2.8) * (1.0 - r2);
+  let a = in.color_hdr.a * g;
+  return vec4<f32>(in.color_hdr.rgb * a, a);
+}
+`;
+
 // Zero-Copy Live Machine Material Thermal & Hoop-Stress Overlay Shader (1 storage buffer <= 8!)
 const LOCO_MAT_OVERLAY_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
@@ -1189,6 +1294,26 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
   });
 
+  const cylSteamMod = device.createShaderModule({ code: LOCO_CYL_STEAM_WGSL });
+  const cylSteamPipe = device.createRenderPipeline({
+    label: 'loco-cyl-steam-kinetic',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: cylSteamMod, entryPoint: 'vs_cyl_steam' },
+    fragment: {
+      module: cylSteamMod,
+      entryPoint: 'fs_cyl_steam',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
   const matMod = device.createShaderModule({ code: LOCO_MAT_OVERLAY_WGSL });
   const matOverlayPipe = device.createRenderPipeline({
     label: 'loco-mat-overlay',
@@ -1225,6 +1350,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   let locoVbo = null; let locoIbo = null; let locoIndexCount = 0; let locoCutKey = '';
   const mechBgMap = new WeakMap();
   const partBgMap = new WeakMap();
+  const cylSteamBgMap = new WeakMap();
   const coreDynBgMap = new WeakMap();
   const matBgMap = new WeakMap();
 
@@ -1328,6 +1454,22 @@ export function createUlgLocomotiveRenderer(device, canvas) {
       partBgMap.set(pBuf, pBg);
     }
 
+    let cylSteamBg = null;
+    const cylSBuf = session.getResidentCylSteamBuffer?.();
+    if (cylSBuf && session.cylSteamParticleCount > 0) {
+      cylSteamBg = cylSteamBgMap.get(cylSBuf);
+      if (!cylSteamBg) {
+        cylSteamBg = device.createBindGroup({
+          layout: partBgLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: cylSBuf } }
+          ]
+        });
+        cylSteamBgMap.set(cylSBuf, cylSteamBg);
+      }
+    }
+
     let coreDynBg = null;
     const coreWBuf = session.getResidentCoreWorldParticlesBuffer?.();
     const coreLBuf = session.getResidentCoreLocalParticlesBuffer?.();
@@ -1394,6 +1536,12 @@ export function createUlgLocomotiveRenderer(device, canvas) {
       pass1.setPipeline(coreDynPipe);
       pass1.setBindGroup(0, coreDynBg);
       pass1.draw(6, session.coreParticleCount);
+    }
+
+    if (cylSteamBg && session.cylSteamParticleCount > 0) {
+      pass1.setPipeline(cylSteamPipe);
+      pass1.setBindGroup(0, cylSteamBg);
+      pass1.draw(6, session.cylSteamParticleCount);
     }
 
     pass1.setPipeline(partPipe);

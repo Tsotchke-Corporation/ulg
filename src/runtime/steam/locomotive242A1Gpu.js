@@ -38,9 +38,8 @@ import {
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import {
-  LOCO_MECH_BUFFER_BYTES,
-  createLocomotiveXpbdMechanics
-} from './locomotiveMechanicsXpbd.js';
+  createLocomotiveSteamXpbdGpuSession
+} from './locomotiveSteamXpbdGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -714,22 +713,13 @@ export function buildLocomotiveParticlesBuffer({ particleCount = 16384 } = {}) {
       tempK = 300.0;
       life = 0.0;
     } else if (f < 0.94) {
-      // Species 3: Cutaway HP/LP Cylinder Steam + Exterior 6-Beat Kylchap White Steam Plume!
+      // Species 3: Exterior 6-Beat Kylchap White Steam Plume (interior cylinder steam runs in kinetic GPU solver!)
       sp = 3;
-      const isCyl = aux < 0.34;
-      if (isCyl) {
-        const isHp = (i % 3) === 0;
-        x = isHp ? (1.98 + rng() * 0.74) : (4.72 + rng() * 0.86);
-        y = isHp ? (1.15 + (rng() - 0.5) * 0.42) : (0.975 + (rng() - 0.5) * 0.48);
-        z = isHp ? (rng() - 0.5) * 0.42 : (((i % 3) === 2 ? 1.12 : -1.12) + (rng() - 0.5) * 0.42);
-        tempK = isHp ? 650.0 : 500.0;
-      } else {
-        const age = rng();
-        x = 4.45 - age * 16.5;
-        y = 4.40 + age * 4.6;
-        z = (rng() - 0.5) * (0.35 + age * 1.8);
-        tempK = 420.0 - age * 70.0;
-      }
+      const age = rng();
+      x = 4.45 - age * 16.5;
+      y = 4.40 + age * 4.6;
+      z = (rng() - 0.5) * (0.35 + age * 1.8);
+      tempK = 420.0 - age * 70.0;
     } else {
       // Species 4: Wheel-Rail Adhesion Slip & Westinghouse Brake Sparks
       sp = 4;
@@ -1196,48 +1186,32 @@ fn step_loco_particles(
       max_t = t_k;
       pt.pos_t = vec4<f32>(x, y, z, t_k);
     } else if (sp == 3) {
-      // ---- CUTAWAY HP/LP CYLINDER ADMISSION STEAM & EXTERIOR 6-BEAT KYLCHAP STEAM PLUME ----
+      // ---- EXTERIOR 6-BEAT BILLOWING WHITE STEAM PLUME FROM TRIPLE KYLCHAP CHIMNEY ----
+      // (Interior HP/LP cylinder & Willoteaux valve-chest steam runs live in locomotiveSteamXpbdGpu.js!)
       var x = pt.pos_t.x;
       var y = pt.pos_t.y;
       var z = pt.pos_t.z;
       var t_k = pt.pos_t.w;
-      let is_cyl = pt.state.y < 0.34;
       let p_norm = clamp((p_abs - 1.013) / 20.0, 0.0, 1.2);
       let chuff = 0.55 + 0.45 * abs(sin(crank * 3.0));
-
-      if (is_cyl) {
-        // Cutaway Inside HP (x=2.35, z=0) & Twin Outside LP (x=5.42, z=+-1.12) Cylinders!
-        let is_hp = (idx % 3u) == 0u;
-        let phase_c = select(select(-crank, -crank + 1.5708, (idx % 3u) == 2u), -crank + 2.3562, is_hp);
-        let stroke = select(0.76, 0.72, is_hp);
-        let x_center = select(5.42, 2.35, is_hp);
-        let piston_x = x_center + 0.5 * stroke * cos(phase_c);
-        x = mix(x_center - 0.46 * stroke, piston_x, r1);
-        y = select(0.975, 1.15, is_hp) + (r2 - 0.5) * 0.42;
-        z = select(select(-1.12, 1.12, (idx % 3u) == 2u), 0.0, is_hp) + (r3 - 0.5) * 0.40;
-        t_k = select(mix(t_sat, t_sup, 0.45), t_sup, is_hp);
-        pt.state.z = p_norm * reg;
-      } else {
-        // Exterior 6-beat billowing white steam plume from Triple Kylchap chimney!
-        let steam_act = clamp((steam_flow / 4.5) + u.fire.w * 0.35, 0.0, 1.5) * p_norm;
-        let blast_vy = (2.6 + steam_flow * 2.0 * chuff + (r2 - 0.35) * 2.0) * max(0.15, p_norm);
-        let wind_x = -(2.4 + v_train * 0.58);
-        let eddy_z = sin(x * 0.72 + crank * 3.0 + f32(idx % 23u)) * 1.75;
-        x = x + wind_x * dt;
-        y = y + blast_vy * dt * max(0.16, 1.0 - (y - 4.2) / 8.0);
-        z = z + (eddy_z + (r1 - 0.5) * 3.2) * dt;
-        t_k = max(365.0, t_k - 45.0 * dt);
-        if (x < -15.5 || y > 12.2 || y < 4.18) {
-          if (steam_act > 0.05) {
-            x = 4.30 + (r1 - 0.5) * 0.60;
-            y = 4.30 + r2 * 0.22;
-            z = (r3 - 0.5) * 0.34;
-            t_k = 440.0;
-            pt.state.z = steam_act * (0.45 + 0.55 * chuff);
-          } else {
-            y = -50.0;
-            pt.state.z = 0.0;
-          }
+      let steam_act = clamp((steam_flow / 4.5) + u.fire.w * 0.35, 0.0, 1.5) * p_norm;
+      let blast_vy = (2.6 + steam_flow * 2.0 * chuff + (r2 - 0.35) * 2.0) * max(0.15, p_norm);
+      let wind_x = -(2.4 + v_train * 0.58);
+      let eddy_z = sin(x * 0.72 + crank * 3.0 + f32(idx % 23u)) * 1.75;
+      x = x + wind_x * dt;
+      y = y + blast_vy * dt * max(0.16, 1.0 - (y - 4.2) / 8.0);
+      z = z + (eddy_z + (r1 - 0.5) * 3.2) * dt;
+      t_k = max(365.0, t_k - 45.0 * dt);
+      if (x < -15.5 || y > 12.2 || y < 4.18) {
+        if (steam_act > 0.05) {
+          x = 4.30 + (r1 - 0.5) * 0.60;
+          y = 4.30 + r2 * 0.22;
+          z = (r3 - 0.5) * 0.34;
+          t_k = 440.0;
+          pt.state.z = steam_act * (0.45 + 0.55 * chuff);
+        } else {
+          y = -50.0;
+          pt.state.z = 0.0;
         }
       }
       steam_cnt = select(0.0, 1.0, pt.state.z > 0.04);
@@ -1705,19 +1679,19 @@ export function createLocomotive242A1SessionWebGpu(device, {
   const initFireK = Math.max(295.0, Number(initialFireboxTempK) || 300.0);
   const isColdInit = initFireK < 620.0;
 
-  // Live Physics-Driven 6-Chamber Steam P-V + 20-Body XPBD Articulated Linkage Solver + GPU Transform Buffer!
+  // 100% WebGPU Kinetic 3D Steam Particle-Piston + 2-Way Coupled XPBD Slider-Crank & Walschaerts Engine!
+  // ZERO CPU mechanics loop, ZERO analytical crank torque, ZERO per-frame CPU pose writes!
   const initCutoffVal = Math.max(-0.75, Math.min(0.75, Number(hpCutoffFrac) || 0.42));
-  const xpbdMech = createLocomotiveXpbdMechanics({
+  const initSuperheatK = initBar > 2.0 ? (initSatK + 178.0) : (isColdInit ? initFireK : initSatK);
+  const cylSteamCountTarget = Math.max(4608, Math.min(18432, Math.round((particleCount * 0.45) / 384) * 384));
+  const steamXpbdGpu = createLocomotiveSteamXpbdGpuSession(device, {
+    cylParticleCount: cylSteamCountTarget,
     initialSpeedMs: Math.max(-25.0, (Number(initialSpeedKmh) || 0.0) / 3.6),
     initialBoilerBar: initBar,
-    initialCutoffFrac: initCutoffVal
+    initialSuperheatK: initSuperheatK,
+    initialCutoffFrac: initCutoffVal,
+    label: `${label}-steam-xpbd-gpu`
   });
-  const mechBodiesBuf = device.createBuffer({
-    label: `${label}-xpbd-mech-bodies`,
-    size: LOCO_MECH_BUFFER_BYTES,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-  });
-  device.queue.writeBuffer(mechBodiesBuf, 0, xpbdMech.getMechBodiesData());
 
   const state = {
     regulatorFrac: Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0)),
@@ -1789,42 +1763,14 @@ export function createLocomotive242A1SessionWebGpu(device, {
   let disposed = false;
 
   function evolveCoupledEngine(dtS) {
-    // 1. Step 100% Physics-Driven 6-Chamber Compound Steam P-V + XPBD Articulated Rod/Walschaerts Solver!
-    //    ZERO scripted kinematics & ZERO horsepower formula — real Willoteaux piston valve openings admit
-    //    live boiler steam -> adiabatic P*V^1.3 expansion -> Main Rod crank torque -> Wheel-Rail adhesion!
-    const mech = dtS > 0
-      ? xpbdMech.step({
-          dtTotalS: dtS,
-          boilerPressureGaugeBar: state.boilerPressureGaugeBar,
-          superheatTempK: state.superheatTempK,
-          regulatorFrac: state.regulatorFrac,
-          cutoffFrac: state.hpCutoffFrac,
-          brakeFrac: state.brakeFrac,
-          gradePermille: state.trackGradePermille,
-          railWetness: state.wetRails ? 0.92 : 0.0,
-          sandingOn: state.sandingEnabled,
-          trainMassTonnes: state.trainConsistTonnes,
-          locoMassTonnes: (SNCF_242A1_SPECS.locoMassKg + SNCF_242A1_SPECS.tenderMassKg) * 1e-3,
-          adhesiveWeightTonnes: SNCF_242A1_SPECS.adhesiveMassKg * 1e-3
-        })
-      : xpbdMech.getSnapshot();
-    device.queue.writeBuffer(mechBodiesBuf, 0, xpbdMech.getMechBodiesData());
-
-    // Reference P-V indicator scope curves (for 2D HUD diagram display only; all power/motion is 100% from `mech`!)
-    const compRef = evaluateCompound242A1Power({
-      boilerPressureGaugeBar: state.boilerPressureGaugeBar,
-      superheatTempK: state.superheatTempK,
-      regulatorFrac: state.regulatorFrac,
-      hpCutoffFrac: Math.max(0.15, Math.abs(state.hpCutoffFrac)),
-      lpCutoffFrac: Math.max(0.20, Math.abs(state.lpCutoffFrac)),
-      speedMs: Math.abs(mech.trainSpeedMs),
-      crankAngleRad: mech.wheelAngleRad,
-      startingValveOpen: state.startingValveOpen
-    });
+    // 1. Read live 100% GPU-resident 3D Kinetic Steam Particle + 2-Way Coupled XPBD Drivetrain snapshot!
+    //    ZERO CPU mechanics loop, ZERO analytical horsepower/torque formulas, ZERO scripted animations!
+    const mech = steamXpbdGpu.getSnapshot();
 
     const liveSteamFlowKgS = Math.max(0.0, mech.steamUsedKgS);
     const liveIndicatedHP = Math.max(0.0, mech.indicatedHP);
     const liveIndicatedKW = liveIndicatedHP * 0.73549875;
+    const liveExhLpBar = 1.01325 + Math.min(0.55, 0.06 + mech.exhaustSteamKgS * 0.045);
 
     if (dtS > 0) {
       // 2. Triple Kylchap Exhaust Blastpipe Draft (strictly driven by live LP cylinder exhaust mass flow!)
@@ -1975,18 +1921,24 @@ export function createLocomotive242A1SessionWebGpu(device, {
       safetyValveOpen: state.safetyValveOpen,
       crownSheetOverheat: state.crownSheetOverheat,
       thermalEfficiencyPct: state.thermalEfficiencyPct,
-      // 3-Cylinder 6-Chamber P-V Compound Engine & XPBD Multi-Body Train Motion
+      // 3-Cylinder 100% GPU Kinetic Steam Particle + 2-Way Coupled XPBD Multi-Body Drivetrain Telemetry!
+      gpuSteamXpbdActive: true,
+      gpuPistonCollisionCount: mech.gpuPistonCollisionCount,
+      gpuTotalPistonCollisions: mech.gpuTotalPistonCollisions,
+      gpuActiveCylSteamParticles: mech.gpuActiveCylSteamParticles,
+      gpuCylSteamCapacity: mech.gpuCylSteamCapacity,
       pAdmHpBar: mech.hpChamberPeakBar,
       pReceiverBar: mech.receiverPressureBar,
-      pExhLpBar: compRef.pExhLpBar,
-      hpMepBar: compRef.hpMepBar,
-      lpMepBar: compRef.lpMepBar,
-      hpPvLoop: compRef.hpPvLoop,
-      lpPvLoop: compRef.lpPvLoop,
+      pExhLpBar: liveExhLpBar,
+      hpMepBar: mech.hpMepBar,
+      lpMepBar: mech.lpMepBar,
+      hpPvLoop: mech.hpPvLoop,
+      lpPvLoop: mech.lpPvLoop,
       crankTorqueKNm: mech.crankTorqueKNm,
       maxXpbdErrorM: mech.maxXpbdErrorM,
       valveRightDisplacementMm: mech.valveRightDisplacementMm,
       pistonRightForceKN: mech.pistonRightForceKN,
+      rodRightForceKN: mech.rodRightForceKN,
       indicatedTractiveKN: Math.abs(mech.tractiveEffortKN),
       indicatedPowerKW: liveIndicatedKW,
       indicatedHP: liveIndicatedHP,
@@ -2112,6 +2064,24 @@ export function createLocomotive242A1SessionWebGpu(device, {
     pOpen.dispatchWorkgroups(dynWg);
     pOpen.end();
 
+    // Run 100% WebGPU 3D Kinetic Steam Particle-Piston + 2-Way Coupled XPBD Drivetrain Substeps directly in VRAM!
+    const doSteamRead = steamXpbdGpu.encodeStep(enc, {
+      dtTotalS: dtS,
+      boilerPressureGaugeBar: state.boilerPressureGaugeBar,
+      superheatTempK: state.superheatTempK,
+      regulatorFrac: state.regulatorFrac,
+      cutoffFrac: state.hpCutoffFrac,
+      brakeFrac: state.brakeFrac,
+      gradePermille: state.trackGradePermille,
+      railWetness: state.wetRails ? 0.92 : 0.0,
+      sandingOn: state.sandingEnabled,
+      startingValveOpen: state.startingValveOpen,
+      trainMassTonnes: state.trainConsistTonnes,
+      locoMassTonnes: (SNCF_242A1_SPECS.locoMassKg + SNCF_242A1_SPECS.tenderMassKg) * 1e-3,
+      adhesiveWeightTonnes: SNCF_242A1_SPECS.adhesiveMassKg * 1e-3,
+      requestReadback: shouldReadCore
+    });
+
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
     for (let s = 0; s < nSub; s += 1) {
       const p1 = enc.beginComputePass();
@@ -2137,49 +2107,58 @@ export function createLocomotive242A1SessionWebGpu(device, {
     }
     device.queue.submit([enc.finish()]);
 
+    const readPromises = [];
+    if (doSteamRead) {
+      readPromises.push(steamXpbdGpu.finishReadback());
+    }
     if (doRead) {
       readInFlight = true;
-      try {
-        await Promise.all([
-          openCounterReadBuf.mapAsync(GPUMapMode.READ),
-          matWgReadBuf.mapAsync(GPUMapMode.READ)
-        ]);
-        const cRaw = new Uint32Array(openCounterReadBuf.getMappedRange());
-        state.gpuCoalParticleCount = cRaw[0];
-        state.gpuO2ParticleCount = cRaw[1];
-        state.gpuCo2ParticleCount = cRaw[2];
-        state.gpuH2OLiquidCount = cRaw[3];
-        state.gpuH2OVaporCount = cRaw[4];
-        state.gpuCo2FlueExitCount = cRaw[5];
-        state.gpuSteamHarvestedCount = cRaw[6];
-        if (cRaw[7] > 200) state.gpuMaxCoalTempK = cRaw[7];
-        else state.gpuMaxCoalTempK = Math.max(300.0, state.gpuMaxCoalTempK - 25.0 * dtS);
-        if (cRaw[8] > 200) state.gpuMaxCopperFireboxK = cRaw[8];
-        if (cRaw[9] > 200) state.gpuMaxSteelBoilerK = cRaw[9];
-        const h2oTot = cRaw[3] + cRaw[4];
-        if (h2oTot > 0) state.gpuAvgWaterTempK = cRaw[10] / h2oTot;
-        if (cRaw[11] > 200) state.gpuMaxGasTempK = cRaw[11];
-        else state.gpuMaxGasTempK = Math.max(300.0, state.gpuMaxGasTempK - 40.0 * dtS);
-        if (cRaw[13] > 0) state.gpuAvgCopperFireboxK = cRaw[12] / cRaw[13];
-        openCounterReadBuf.unmap();
+      readPromises.push((async () => {
+        try {
+          await Promise.all([
+            openCounterReadBuf.mapAsync(GPUMapMode.READ),
+            matWgReadBuf.mapAsync(GPUMapMode.READ)
+          ]);
+          const cRaw = new Uint32Array(openCounterReadBuf.getMappedRange());
+          state.gpuCoalParticleCount = cRaw[0];
+          state.gpuO2ParticleCount = cRaw[1];
+          state.gpuCo2ParticleCount = cRaw[2];
+          state.gpuH2OLiquidCount = cRaw[3];
+          state.gpuH2OVaporCount = cRaw[4];
+          state.gpuCo2FlueExitCount = cRaw[5];
+          state.gpuSteamHarvestedCount = cRaw[6];
+          if (cRaw[7] > 200) state.gpuMaxCoalTempK = cRaw[7];
+          else state.gpuMaxCoalTempK = Math.max(300.0, state.gpuMaxCoalTempK - 25.0 * dtS);
+          if (cRaw[8] > 200) state.gpuMaxCopperFireboxK = cRaw[8];
+          if (cRaw[9] > 200) state.gpuMaxSteelBoilerK = cRaw[9];
+          const h2oTot = cRaw[3] + cRaw[4];
+          if (h2oTot > 0) state.gpuAvgWaterTempK = cRaw[10] / h2oTot;
+          if (cRaw[11] > 200) state.gpuMaxGasTempK = cRaw[11];
+          else state.gpuMaxGasTempK = Math.max(300.0, state.gpuMaxGasTempK - 40.0 * dtS);
+          if (cRaw[13] > 0) state.gpuAvgCopperFireboxK = cRaw[12] / cRaw[13];
+          openCounterReadBuf.unmap();
 
-        const mRaw = new Float32Array(matWgReadBuf.getMappedRange());
-        let maxStr = 0; let maxBrg = 0;
-        for (let w = 0; w < matWorkgroups; w += 1) {
-          const o = w * 4;
-          maxStr = Math.max(maxStr, mRaw[o + 2]);
-          maxBrg = Math.max(maxBrg, mRaw[o + 3]);
+          const mRaw = new Float32Array(matWgReadBuf.getMappedRange());
+          let maxStr = 0; let maxBrg = 0;
+          for (let w = 0; w < matWorkgroups; w += 1) {
+            const o = w * 4;
+            maxStr = Math.max(maxStr, mRaw[o + 2]);
+            maxBrg = Math.max(maxBrg, mRaw[o + 3]);
+          }
+          matWgReadBuf.unmap();
+
+          state.gpuPeakHoopStressNorm = maxStr;
+          if (maxBrg > 200) state.gpuMaxBronzeBearingK = maxBrg;
+        } catch {
+          try { if (openCounterReadBuf.mapState === 'mapped') openCounterReadBuf.unmap(); } catch {}
+          try { if (matWgReadBuf.mapState === 'mapped') matWgReadBuf.unmap(); } catch {}
+        } finally {
+          readInFlight = false;
         }
-        matWgReadBuf.unmap();
-
-        state.gpuPeakHoopStressNorm = maxStr;
-        if (maxBrg > 200) state.gpuMaxBronzeBearingK = maxBrg;
-      } catch {
-        try { if (openCounterReadBuf.mapState === 'mapped') openCounterReadBuf.unmap(); } catch {}
-        try { if (matWgReadBuf.mapState === 'mapped') matWgReadBuf.unmap(); } catch {}
-      } finally {
-        readInFlight = false;
-      }
+      })());
+    }
+    if (readPromises.length > 0) {
+      await Promise.all(readPromises);
     }
 
     lastTelemetry = evolveCoupledEngine(dtS);
@@ -2190,8 +2169,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
+    try { steamXpbdGpu.dispose(); } catch {}
     for (const b of [
-      openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf, mechBodiesBuf,
+      openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf,
       partBuf, partUniformBuf, partWgBuf,
       matLutBuf, matElemBufA, matElemBufB, matUniformBuf, matWgBuf, matWgReadBuf
     ]) {
@@ -2205,12 +2185,15 @@ export function createLocomotive242A1SessionWebGpu(device, {
     lawAdapter: LOCOMOTIVE_LAW_ADAPTER,
     materialBank,
     dynamicsSession,
+    steamXpbdGpu,
     gate2Indices: gate2.indices,
     get particleCount() { return NParts; },
+    get cylSteamParticleCount() { return steamXpbdGpu.cylParticleCount; },
     get coreParticleCount() { return dynCount; },
     get materialElementCount() { return NMats; },
     getResidentParticlesBuffer: () => partBuf,
-    getResidentMechBodiesBuffer: () => mechBodiesBuf,
+    getResidentCylSteamBuffer: () => steamXpbdGpu.getResidentCylSteamBuffer(),
+    getResidentMechBodiesBuffer: () => steamXpbdGpu.getResidentMechBodiesBuffer(),
     getResidentCoreWorldParticlesBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),
     getResidentCoreLocalParticlesBuffer: () => dynamicsSession.getResidentLocalParticlesBuffer(),
     getResidentCoreMaterialLutBuffer: () => dynamicsSession.getResidentMaterialLutBuffer(),

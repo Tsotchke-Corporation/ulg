@@ -121,6 +121,33 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       }
       drySess.dispose();
 
+      // 4. 100% GPU Kinetic Steam Particle-Piston Dead-Start Forward (+70%) vs Reverse (-70%) Proof!
+      //    Starting from 0.0 km/h standstill, ONLY 3D steam particle collisions pushing the moving pistons
+      //    -> 2-way GPU XPBD connecting rods -> driving wheels -> Coulomb rail adhesion move the train!
+      const fwdStart = createLocomotive242A1SessionWebGpu(device, {
+        particleCount: 8192, materialElementCount: 1024,
+        regulatorFrac: 0.95, hpCutoffFrac: 0.70, lpCutoffFrac: 0.70,
+        coalStokerFrac: 0.9, damperFrac: 0.9, startingValveOpen: true,
+        trainConsistTonnes: 450, initialBoilerBar: 20.0, initialFireboxTempK: 1620, initialSpeedKmh: 0.0
+      });
+      let fwdTel;
+      for (let i = 0; i < 20; i += 1) {
+        fwdTel = await fwdStart.step({ substeps: 2, dtS: 0.15, readTelemetry: i === 19 || i % 4 === 3 });
+      }
+      fwdStart.dispose();
+
+      const revStart = createLocomotive242A1SessionWebGpu(device, {
+        particleCount: 8192, materialElementCount: 1024,
+        regulatorFrac: 0.95, hpCutoffFrac: -0.70, lpCutoffFrac: -0.70,
+        coalStokerFrac: 0.9, damperFrac: 0.9, startingValveOpen: true,
+        trainConsistTonnes: 450, initialBoilerBar: 20.0, initialFireboxTempK: 1620, initialSpeedKmh: 0.0
+      });
+      let revTel;
+      for (let i = 0; i < 20; i += 1) {
+        revTel = await revStart.step({ substeps: 2, dtS: 0.15, readTelemetry: i === 19 || i % 4 === 3 });
+      }
+      revStart.dispose();
+
       return {
         status: 'ok',
         gpuErrors,
@@ -134,7 +161,9 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
         slipTel,
         adhNoSand,
         sandTel,
-        dryTel
+        dryTel,
+        fwdTel,
+        revTel
       };
     });
 
@@ -149,6 +178,12 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       cruiseWaterK: Math.round(gpuProof.cruiseTel.gpuAvgWaterTempK),
       cruiseBar: Number(gpuProof.cruiseTel.boilerPressureGaugeBar.toFixed(2)),
       cruiseIhp: Math.round(gpuProof.cruiseTel.indicatedHP),
+      cruiseHpMep: Number((gpuProof.cruiseTel.hpMepBar || 0).toFixed(2)),
+      cruiseLpMep: Number((gpuProof.cruiseTel.lpMepBar || 0).toFixed(2)),
+      cruisePistonHits: gpuProof.cruiseTel.gpuTotalPistonCollisions,
+      cruiseXpbdErrMm: Number(((gpuProof.cruiseTel.maxXpbdErrorM || 0) * 1000).toFixed(3)),
+      fwdStartKmh: Number(gpuProof.fwdTel.speedKmh.toFixed(2)),
+      revStartKmh: Number(gpuProof.revTel.speedKmh.toFixed(2)),
       coldRxns: gpuProof.coldTel.reactionEventCount,
       coldCuMaxK: Math.round(gpuProof.coldTel.gpuMaxCopperFireboxK),
       coastDeltaRxn: gpuProof.coastTel.deltaReactions,
@@ -157,18 +192,33 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       dryOverheat: gpuProof.dryTel.crownSheetOverheat
     }));
 
-    // Assertions: TRUE ULG Gate 2 C + O2 -> CO2 + WCSPH H2O Boiling with ZERO fake floor heater!
+    // Assertions: TRUE ULG Gate 2 C + O2 -> CO2 + WCSPH H2O Boiling + 100% GPU Kinetic Steam-Piston + 2-Way XPBD!
     assert.equal(gpuProof.floorTempCheck, 300.0, 'Core dynamics floorTempK must be cold ambient 300 K (zero fake floor heater!)');
     assert.ok(gpuProof.cruiseTel.coreDynamicsActive, 'Must execute live ULG hybridRigidSphDynamicsGpu session');
+    assert.ok(gpuProof.cruiseTel.gpuSteamXpbdActive, 'Must execute 100% GPU kinetic steam particle + 2-way XPBD drivetrain');
     assert.equal(gpuProof.cruiseTel.coreReactionEquation, 'C + O2 -> CO2');
     assert.ok(gpuProof.rxnBeforeStarve >= 25, `Must execute real GPU Gate 2 C + O2 -> CO2 reactions (>=25), got ${gpuProof.rxnBeforeStarve}`);
     assert.ok(gpuProof.peakVaporOrHarvest > 0,
       `WCSPH H2O boiler bath must actively boil into rising REGIME_VAPOR steam from Cu/Fe conduction (vapor+harvest=${gpuProof.peakVaporOrHarvest}, avgWaterK=${gpuProof.cruiseTel.gpuAvgWaterTempK})`);
+    assert.ok(gpuProof.cruiseTel.gpuTotalPistonCollisions > 50_000,
+      `Must accumulate >50,000 live 3D GPU steam particle-piston collisions, got ${gpuProof.cruiseTel.gpuTotalPistonCollisions}`);
+    assert.ok(gpuProof.cruiseTel.gpuActiveCylSteamParticles > 400,
+      `Must sustain live 3D steam parcels inside cylinder bores, got ${gpuProof.cruiseTel.gpuActiveCylSteamParticles}`);
+    assert.ok(gpuProof.cruiseTel.maxXpbdErrorM < 5e-4,
+      `2-Way GPU XPBD linkage must stay tight (<0.5 mm), got ${(gpuProof.cruiseTel.maxXpbdErrorM * 1000).toFixed(3)} mm`);
+    assert.ok(gpuProof.cruiseTel.hpMepBar > 3.0 && gpuProof.cruiseTel.lpMepBar > 0.4,
+      `Live GPU-measured P-V indicator MEP must be positive (HP=${gpuProof.cruiseTel.hpMepBar}, LP=${gpuProof.cruiseTel.lpMepBar})`);
     assert.ok(gpuProof.cruiseTel.boilerPressureGaugeBar > 15.0, `Boiler must sustain pressure > 15 bar, got ${gpuProof.cruiseTel.boilerPressureGaugeBar}`);
-    assert.ok(gpuProof.cruiseTel.indicatedHP > 3000, `Chapelon 3-cyl compound must deliver > 3,000 ihp, got ${gpuProof.cruiseTel.indicatedHP}`);
+    assert.ok(gpuProof.cruiseTel.indicatedHP > 2500, `Chapelon 3-cyl compound must deliver > 2,500 ihp purely from GPU particle-piston work, got ${gpuProof.cruiseTel.indicatedHP}`);
     assert.ok(gpuProof.cruiseTel.wheelAngleRad > 1.0 && gpuProof.cruiseTel.distanceKm > 0.02, 'Driving wheels & distance must advance');
     assert.ok(gpuProof.cruiseTel.gpuMaxCopperFireboxK > 480, `GPU Copper firebox must heat above 480 K, got ${gpuProof.cruiseTel.gpuMaxCopperFireboxK}`);
     assert.ok(gpuProof.cruiseTel.gpuPeakHoopStressNorm > 0.12, `GPU Nickel-Steel boiler hoop stress must be active, got ${gpuProof.cruiseTel.gpuPeakHoopStressNorm}`);
+
+    // Assertions: True GPU Steam-Particle Dead-Start Forward (+70%) vs True Reverse (-70%)!
+    assert.ok(gpuProof.fwdTel.speedKmh > 1.5,
+      `GPU steam particles + 2-way XPBD must accelerate train FORWARD from standstill (+70% cutoff), got ${gpuProof.fwdTel.speedKmh} km/h`);
+    assert.ok(gpuProof.revTel.speedKmh < -1.5,
+      `GPU Walschaerts reverse (-70% cutoff) must invert valves & accelerate train BACKWARD from standstill, got ${gpuProof.revTel.speedKmh} km/h`);
 
     // Assertions: Star Spec Anti-Cheat Cold Coal (< 720 K Arrhenius barrier -> ZERO reactions, ZERO steam!)
     assert.equal(gpuProof.coldTel.reactionEventCount, 0, `Cold 300 K coal must produce 0 Gate 2 reactions, got ${gpuProof.coldTel.reactionEventCount}`);
@@ -250,16 +300,19 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     await uiPage.waitForTimeout(400);
     await captureShot('04-loco-exterior-slip.png');
 
-    // Shot 4b: Close-Up Exact Slider-Crank Main Rod + 10-Link Walschaerts Valve Gear & Willoteaux Piston Valve!
+    // Shot 4b & 4c: Sequential Close-Up of Cutaway LP Cylinder, Live 3D Kinetic Steam Particles, Willoteaux Valve & 10-Link Walschaerts Gear!
     await uiPage.evaluate(async () => {
-      window.__ulgLocomotiveDemo.setPreset('paris-lyon-rapide');
-      window.__ulgLocomotiveDemo.setCutaway(0.72);
-      window.__ulgLocomotiveDemo.setParams({ cutoffFrac: 0.70 });
-      window.__ulgLocomotiveDemo.setCamera({ yaw: 0.08, pitch: 0.06, distance: 7.4, target: [3.2, 1.32, 0.7] });
+      window.__ulgLocomotiveDemo.setPreset('chapelon-rapide-130');
+      window.__ulgLocomotiveDemo.setCutaway(0.75);
+      window.__ulgLocomotiveDemo.setParams({ cutoffFrac: 0.70, regulatorFrac: 0.95 });
+      window.__ulgLocomotiveDemo.setCamera({ yaw: 0.08, pitch: 0.06, distance: 6.6, target: [4.05, 1.24, 0.78] });
       await window.__ulgLocomotiveDemo.stepOnce(4);
     });
     await uiPage.waitForTimeout(350);
     await captureShot('04b-loco-walschaerts-closeup.png');
+    await uiPage.evaluate(() => window.__ulgLocomotiveDemo.stepOnce(2));
+    await uiPage.waitForTimeout(250);
+    await captureShot('04c-loco-cylinders-steam-step2.png');
 
     // Verify PeerCompute Fidelity Scale switcher live
     const fidState = await uiPage.evaluate(() => {

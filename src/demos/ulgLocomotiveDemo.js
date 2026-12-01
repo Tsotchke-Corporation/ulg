@@ -335,7 +335,14 @@ export async function bootLocomotiveDemo() {
       coalBtn.type = 'button'; coalBtn.id = 'btn-shovel-coal'; coalBtn.className = 'hdr-btn amber-btn';
       coalBtn.textContent = '⛏ Shovel Coal (+85 kg)';
       coalBtn.addEventListener('click', () => { session.shovelCoalBoost(85); updateTelemetryUi(session.getTelemetry()); });
-      btnRow.appendChild(coalBtn);
+      const cylCamBtn = document.createElement('button');
+      cylCamBtn.type = 'button'; cylCamBtn.id = 'btn-cam-cylinders'; cylCamBtn.className = 'hdr-btn';
+      cylCamBtn.textContent = '🔍 Cylinders & Gear';
+      cylCamBtn.addEventListener('click', () => {
+        if (cutawayFrac < 0.5) cutawayFrac = 0.72;
+        camera.yaw = 0.08; camera.pitch = 0.06; camera.distance = 6.8; camera.target = [3.85, 1.24, 0.75];
+      });
+      btnRow.append(coalBtn, cylCamBtn);
 
       controlsMountEl.append(
         btnRow,
@@ -431,7 +438,8 @@ export async function bootLocomotiveDemo() {
         ['Tractive / Adhesion', `${tel.indicatedTractiveKN.toFixed(1)} kN / ${tel.railAdhesionKN.toFixed(1)} kN max`],
         ['Boiler / Superheat', `${tel.boilerPressureGaugeBar.toFixed(2)} bar · ${Math.round(tel.superheatTempC)} °C (Houlet)`],
         ['3-Cyl Pressures', `HP ${tel.pAdmHpBar.toFixed(1)}b → Rec ${tel.pReceiverBar.toFixed(1)}b → Exh ${tel.pExhLpBar.toFixed(2)}b`],
-        ['XPBD 20-Link Gear', `τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · Valve ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · err ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
+        ['GPU Steam-Piston', `${(tel.gpuActiveCylSteamParticles || 0).toLocaleString()}/${(tel.gpuCylSteamCapacity || 0).toLocaleString()} pts · ${Math.round((tel.gpuPistonCollisionCount || 0) / 1000)}k hits/step`],
+        ['2-Way XPBD Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
         ['ULG Gate 2 C+O₂→CO₂', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
         ['WCSPH Boiler H₂O', `${tel.gpuH2OLiquidCount || 0} liq / ${tel.gpuH2OVaporCount || 0} steam @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K`],

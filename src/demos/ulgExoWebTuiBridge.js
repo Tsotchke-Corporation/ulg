@@ -19,6 +19,7 @@ const LAB_FILE_TO_ID = Object.freeze({
   'dynamics.html': 'dynamics',
   'nuclear-infrastructure.html': 'nuclear',
   'tokamak.html': 'nuclear',
+  'locomotive.html': 'locomotive',
   'elements-lab.html': 'elements',
   'organic-lab.html': 'organic',
   'life-lab.html': 'life',

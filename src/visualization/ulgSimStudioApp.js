@@ -310,6 +310,7 @@ export function mountUlgSimStudioApp({
           <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-subtle" type="button">◈ Mesoscale Continuum Solver (MLS-MPM)</button>
           <a id="ulg-empty-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Material Dynamics Toychest ↗</a>
           <a id="ulg-empty-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./nuclear-infrastructure.html" style="text-decoration:none;">☢ Nuclear Infrastructure ↗</a>
+          <a id="ulg-empty-locomotive-link" class="ulg-btn ulg-btn-subtle" href="./locomotive.html" style="text-decoration:none;">🚂 SNCF 242 A 1 Steam ↗</a>
           <a id="ulg-empty-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">⚛ Material Physics Lab ↗</a>
           <a id="ulg-empty-organic-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">⬡ Organic Chemistry Lab ↗</a>
           <a id="ulg-empty-life-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">🧬 Emergent Biology Lab ↗</a>
@@ -395,6 +396,7 @@ export function mountUlgSimStudioApp({
             <a id="ulg-elements-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">Material Physics Lab ↗</a>
             <a id="ulg-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Open in Material Dynamics ↗</a>
             <a id="ulg-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./nuclear-infrastructure.html" style="text-decoration:none;">☢ Nuclear Infrastructure ↗</a>
+            <a id="ulg-locomotive-link" class="ulg-btn ulg-btn-subtle" href="./locomotive.html" style="text-decoration:none;">🚂 SNCF 242 A 1 Steam ↗</a>
             <a id="ulg-universes-link" class="ulg-btn ulg-btn-subtle" href="./universes.html" style="text-decoration:none;">Astrophysics · ULG Universes ↗</a>
             <a id="ulg-organic-lab-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">Organic Chemistry Lab ↗</a>
             <a id="ulg-life-lab-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">Emergent Biology Lab ↗</a>

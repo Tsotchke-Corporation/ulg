@@ -12,6 +12,7 @@ const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'dynamics.html',
   'nuclear-infrastructure.html',
   'tokamak.html',
+  'locomotive.html',
   'elements-lab.html',
   'organic-lab.html',
   'life-lab.html',

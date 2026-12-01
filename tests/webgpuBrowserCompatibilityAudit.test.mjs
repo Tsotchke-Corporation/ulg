@@ -41,14 +41,19 @@ const AUDITED_WGSL_FILES = [
   'src/runtime/plasma/stellaratorFusionGpu.js',
   'src/runtime/plasma/particleAcceleratorGpu.js',
   'src/runtime/nuclear/thoriumMsrGpu.js',
-  'src/demos/ulgNuclearInfrastructureRenderer.js'
+  'src/runtime/nuclear/infrastructureMachineMaterialsGpu.js',
+  'src/demos/ulgNuclearInfrastructureRenderer.js',
+  'src/runtime/steam/locomotive242A1Gpu.js',
+  'src/demos/ulgLocomotiveRenderer.js'
 ];
 
 const FLAGSHIP_DEMO_CONTROLLERS = [
   'src/demos/ulgUniversesDemo.js',
   'src/demos/organicLabDemo.js',
   'src/demos/lifeLabDemo.js',
-  'src/demos/elementsLabDemo.js'
+  'src/demos/elementsLabDemo.js',
+  'src/demos/ulgNuclearInfrastructureDemo.js',
+  'src/demos/ulgLocomotiveDemo.js'
 ];
 
 test('WGSL Apple Metal / Safari spec audit: zero inverted numeric smoothstep(hi, lo, x) and zero unclamped Fresnel pow(1.0 - ...)', () => {

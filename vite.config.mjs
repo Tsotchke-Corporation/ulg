@@ -539,6 +539,7 @@ export default defineConfig({
         dynamics: fileURLToPath(new URL('./dynamics.html', import.meta.url)),
         nuclearInfrastructure: fileURLToPath(new URL('./nuclear-infrastructure.html', import.meta.url)),
         tokamak: fileURLToPath(new URL('./tokamak.html', import.meta.url)),
+        locomotive: fileURLToPath(new URL('./locomotive.html', import.meta.url)),
         elementsLab: fileURLToPath(new URL('./elements-lab.html', import.meta.url)),
         organicLab: fileURLToPath(new URL('./organic-lab.html', import.meta.url)),
         lifeLab: fileURLToPath(new URL('./life-lab.html', import.meta.url)),

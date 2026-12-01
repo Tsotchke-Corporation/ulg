@@ -37,6 +37,7 @@ const LAB_SPECS = Object.freeze([
   Object.freeze({ id: 'dynamics', label: 'Material Dynamics Toychest', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'nuclear', label: 'Nuclear Infrastructure (Fusion/Fission/Collider)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'tokamak', label: 'Nuclear Infrastructure (Tokamak Alias)', minStorageSlots: 8, supportsCompact8: true }),
+  Object.freeze({ id: 'locomotive', label: 'SNCF 242 A 1 Steam Locomotive (Coal & Steam)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'universes', label: 'ULG Universes (40-OOM)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'elements', label: 'Material Physics Lab', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'organic', label: 'Organic Chemistry Lab', minStorageSlots: 8, supportsCompact8: true }),

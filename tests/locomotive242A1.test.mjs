@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  SNCF_242A1_SPECS,
+  ULG_LOCOMOTIVE_242A1_SCHEMA,
+  buildLocomotiveMaterialElements,
+  buildLocomotiveParticlesBuffer,
+  evaluateCompound242A1Power,
+  evaluateCylinderIndicatorCycle,
+  registerLocomotive242A1Closure,
+  registerLocomotive242A1Module,
+  resolveLocomotiveMaterialBank,
+  waterLatentHeatJPerKg,
+  waterSaturationPressureBar,
+  waterSaturationTempK
+} from '../src/runtime/steam/locomotive242A1Gpu.js';
+import {
+  LOCO_242A1_AXLES,
+  buildLocomotive242A1Mesh
+} from '../src/demos/ulgLocomotiveRenderer.js';
+import { ClosureRegistry } from '../src/runtime/ClosureRegistry.js';
+import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
+
+test('SNCF 242 A 1 historical engineering specifications & Gate 1-2 all-materials bank', () => {
+  assert.ok(SNCF_242A1_SPECS.designation.includes('SNCF 242 A 1'));
+  assert.equal(SNCF_242A1_SPECS.boilerPressureMaxBar, 20.0);
+  assert.equal(SNCF_242A1_SPECS.grateAreaM2, 5.0);
+  assert.equal(SNCF_242A1_SPECS.drivingWheelDiaM, 1.95);
+  assert.equal(SNCF_242A1_SPECS.hpBoreM, 0.60);
+  assert.equal(SNCF_242A1_SPECS.hpStrokeM, 0.72);
+  assert.equal(SNCF_242A1_SPECS.lpBoreM, 0.68);
+  assert.equal(SNCF_242A1_SPECS.lpStrokeM, 0.76);
+  assert.equal(SNCF_242A1_SPECS.locoMassKg, 148_000);
+  assert.equal(SNCF_242A1_SPECS.adhesiveMassKg, 84_000);
+
+  const bank = resolveLocomotiveMaterialBank();
+  assert.equal(bank.length, 6, 'Must resolve all 6 real locomotive materials (Fe, Cu, C, Ni, Sn, H2O)');
+  assert.deepEqual(bank.map((m) => m.symbol), ['Fe', 'Cu', 'C', 'Ni', 'Sn', 'H2O']);
+  for (const row of bank) {
+    assert.ok(Number.isFinite(row.rhoSolid) && row.rhoSolid > 500, `${row.symbol} rhoSolid valid`);
+    assert.ok(Number.isFinite(row.cpJkgK) && row.cpJkgK > 100, `${row.symbol} cpJkgK valid`);
+    assert.ok(Number.isFinite(row.kTherm) && row.kTherm > 0.1, `${row.symbol} kTherm valid`);
+    assert.ok(Number.isFinite(row.meltTempK) && row.meltTempK > 250, `${row.symbol} meltTempK valid`);
+  }
+});
+
+test('IAPWS water/steam saturation thermodynamics match boiling at 1 atm and 20 bar gauge', () => {
+  const t1atm = waterSaturationTempK(1.01325);
+  assert.ok(Math.abs(t1atm - 373.15) < 1.5, `1 atm boiling point must be ~373.15 K, got ${t1atm}`);
+
+  const t20bar = waterSaturationTempK(21.01325);
+  assert.ok(t20bar > 485 && t20bar < 492, `20 bar gauge boiling point must be ~488 K (215 C), got ${t20bar}`);
+
+  const pRoundTrip = waterSaturationPressureBar(t20bar);
+  assert.ok(Math.abs(pRoundTrip - 21.01325) < 0.8, `Saturation pressure inverse must match 21.01 bar, got ${pRoundTrip}`);
+
+  const hFg1 = waterLatentHeatJPerKg(1.01325);
+  const hFg20 = waterLatentHeatJPerKg(21.01325);
+  assert.ok(hFg1 > 2.20e6 && hFg1 < 2.32e6, `1 atm h_fg ~2.26 MJ/kg, got ${hFg1}`);
+  assert.ok(hFg20 < hFg1 && hFg20 > 1.75e6, `20 bar h_fg decreases with pressure toward critical point, got ${hFg20}`);
+});
+
+test('Chapelon 3-cylinder compound indicator diagram produces authentic 3,500-6,000 ihp at 20 bar & drops to 0 when shut off', () => {
+  const ind = evaluateCylinderIndicatorCycle({
+    pAdmissionBar: 19.5,
+    pExhaustBar: 6.0,
+    cutoffFrac: 0.45
+  });
+  assert.ok(ind.mepBar > 6.5 && ind.mepBar < 14.5, `HP MEP at 45% cutoff should be realistic, got ${ind.mepBar}`);
+  assert.equal(ind.pvLoop.length, 48);
+
+  const fullPower = evaluateCompound242A1Power({
+    boilerPressureGaugeBar: 20.0,
+    superheatTempK: 673.15,
+    regulatorFrac: 1.0,
+    hpCutoffFrac: 0.58,
+    lpCutoffFrac: 0.64,
+    speedMs: 100 / 3.6,
+    crankAngleRad: 0.4
+  });
+  assert.ok(fullPower.indicatedHP > 4000 && fullPower.indicatedHP < 7500, `Blaisy-Bas full power must reach Chapelon 5,000+ ihp regime, got ${fullPower.indicatedHP}`);
+  assert.ok(fullPower.steamFlowKgS > 4.0 && fullPower.steamFlowKgS < 18.0, `Realistic steam mass flow, got ${fullPower.steamFlowKgS}`);
+  assert.ok(fullPower.pAdmHpBar > fullPower.pReceiverBar && fullPower.pReceiverBar > fullPower.pExhLpBar);
+
+  const shutOff = evaluateCompound242A1Power({
+    boilerPressureGaugeBar: 20.0,
+    superheatTempK: 673.15,
+    regulatorFrac: 0.0,
+    hpCutoffFrac: 0.50,
+    lpCutoffFrac: 0.50,
+    speedMs: 100 / 3.6
+  });
+  assert.equal(shutOff.indicatedHP, 0, 'Closed regulator must yield zero indicated horsepower');
+  assert.equal(shutOff.steamFlowKgS, 0, 'Closed regulator must yield zero steam flow');
+});
+
+test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & structural element builders', () => {
+  assert.equal(LOCO_242A1_AXLES.length, 12, '4-8-4 locomotive + 4-axle 34 A 1 tender = 12 axles (24 wheels)');
+  const drivers = LOCO_242A1_AXLES.filter((a) => a[3] === 1);
+  assert.equal(drivers.length, 4, 'Must have 4 coupled 1,950 mm driving axles');
+  for (const d of drivers) {
+    assert.equal(d[1], 0.975);
+  }
+
+  const cutMesh = buildLocomotive242A1Mesh(0.72);
+  const fullMesh = buildLocomotive242A1Mesh(0.0);
+  assert.ok(cutMesh.indexCount > 15_000 && cutMesh.vertices.length > 30_000, 'Detailed 3D locomotive + tender + track mesh');
+  assert.ok(fullMesh.indexCount > cutMesh.indexCount, 'Full exterior shell adds starboard running board, cab side & smoke deflector');
+
+  const parts = buildLocomotiveParticlesBuffer({ particleCount: 8192 });
+  assert.equal(parts.length, 8192 * 12);
+  const speciesSeen = new Set();
+  for (let i = 0; i < 8192; i += 1) {
+    speciesSeen.add(Math.round(parts[i * 12 + 7]));
+  }
+  assert.deepEqual([...speciesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4], 'All 5 multiphase populations initialized (coal, flue, water, steam, sparks)');
+
+  const mats = buildLocomotiveMaterialElements({ elementCount: 4096 });
+  assert.equal(mats.elementCount, 4096);
+  const rolesSeen = new Set();
+  for (let i = 0; i < mats.elementCount; i += 1) {
+    rolesSeen.add(Math.round(mats.data[i * 16 + 13]));
+  }
+  assert.deepEqual([...rolesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5], 'All 6 structural material roles built (Cu firebox, Fe boiler, firetubes, Houlet superheater, cylinders, Sn bearings)');
+});
+
+test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegistry', async () => {
+  const modReg = createSimulationModuleRegistry();
+  const desc = registerLocomotive242A1Module(modReg);
+  assert.ok(desc, 'Must register chapelon-242a1-coal-steam-gpu@1');
+  assert.ok(modReg.hasModule('chapelon-242a1-coal-steam-gpu@1'));
+
+  const cacheMap = new Map();
+  let seq = 0;
+  const cloReg = new ClosureRegistry({
+    artifactCache: {
+      async put(a) { seq += 1; const u = `test://loco/${seq}`; cacheMap.set(u, a); return u; },
+      async get(u) { return cacheMap.get(u) ?? null; },
+      async has(u) { return cacheMap.has(u); }
+    }
+  });
+  const stored = await registerLocomotive242A1Closure(cloReg);
+  assert.ok(stored, 'Must store coal-water-steam closure artifact');
+  const artifact = cacheMap.get(stored.artifactUri) || [...cacheMap.values()][0];
+  assert.ok(artifact, 'Artifact must be persisted in cache');
+  assert.equal(artifact.properties?.schema, ULG_LOCOMOTIVE_242A1_SCHEMA);
+});

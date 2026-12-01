@@ -76,6 +76,16 @@ export const ULG_DESKTOP_APPS = Object.freeze([
     defaultRect: { x: 0.12, y: 0.07, w: 0.74, h: 0.85 }
   },
   {
+    id: 'locomotive',
+    shortLabel: '242 A 1',
+    title: 'SNCF 242 A 1 Steam Locomotive (André Chapelon)',
+    icon: '🚂',
+    scale: '10⁻³ → 30 m',
+    desc: '1946 4-8-4 3-cylinder compound super-locomotive: actual burning coal (C+O2→CO2), 20 bar boiling water, 400 °C Houlet superheater, Triple Kylchap & all real materials.',
+    src: './locomotive.html?embedded=exowebtui',
+    defaultRect: { x: 0.13, y: 0.07, w: 0.74, h: 0.85 }
+  },
+  {
     id: 'elements',
     shortLabel: 'Elements',
     title: 'Material Physics Lab (Z=1..118)',

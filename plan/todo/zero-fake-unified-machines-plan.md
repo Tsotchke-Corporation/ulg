@@ -1,0 +1,17 @@
+# Zero-Fake First-Principles Unified Machine Architecture Plan
+
+**Authoritative Execution Plan (2026-12-01, Branch `feat/zero-fake-universal-a3-sc-magnetics-solids`):**
+Unifies ALL 6 mechanical & nuclear infrastructure simulations onto ULG's canonical first-principles GPU architecture with **zero cosmetic dummy machine shells**, **zero mismatched floating FEA cylinders**, **zero analytic magnetic-field crutches**, **zero Biot–Savart rescaling fudges**, and **universal all-property representative sampling** in MLS-MPM + `SOL-0..SOL-6`.
+
+## Architectural Decisions (Approved by `big dog`)
+1. **Unified Substrate (`SOL-0..SOL-6` + MLS-MPM + Implicit Pre-Yield Elasticity + All-Property A3):**
+   - Intact stiff bulk steel/alloy components execute in ULG's coherent solid lane (`SOL-0/SOL-6`) with live 3D heat conduction, 2:1 multilevel fluid-solid contact, and implicit pre-yield elastic stress (avoiding explicit `µs` acoustic CFL stalls on thin `22–60 mm` steel walls).
+   - Active regions crossing `T >= T_melt`, `σ_vM >= σ_y`, or Arrhenius `T >= T_act` seamlessly transition **in place** via `schroederSolidReleaseGpu` (conservation-exact `2^-149` melting), `schroederSolidFractureGpu` (`SOL-5` cohesive fracture & refreezing), `schroederSolidDeformableShapeGpu` (`SOL-4` elasto-plastic `F_p` surfaces), and `sphReactionGpuKernel` (Gate 2 chemical transmutation).
+2. **Stage 0 (Completed on `main` `3b9a790f`):** Removed default-ON floating straight-cylinder FEA drums from Tokamak/Stellarator/LHC and added cutaway clipping to `convexSolidFeaRenderWgsl.js`.
+3. **Stage 1 — Universal All-Property MLS-MPM A3 Representative Sampling (`src/runtime/material/universalMaterialA3SamplerGpu.js`):**
+   - Multi-domain tensor Chebyshev GPU A3 sampler covering **Mechanical** (`K, G, σ_y, η`), **Thermodynamic/Phase** (`c_p, k_th, α_V, h`), **Electromagnetic/Transport** (`σ(T,B)` Bloch–Grüneisen + Matthiessen + Kohler, BCS/WHH/Kim–Anderson `J_c(T,B)`, Curie–Weiss `μ_r(T,B)`, `ε(T)`), and **Chemical/Nuclear** (`k_arr(T)`, `Σ_a, Σ_f, Σ_s`) with strict fail-closed `DIRECT_HETEROGENEOUS` escalation across material/phase/quench/Curie/yield/reaction interfaces.
+4. **Stage 2 — Zero-Fake Superconducting Electrodynamics & 100% Current-Driven 3D Magnetic Fields (`src/runtime/em/superconductingMagneticsGpu.js`):**
+   - Deletes `refFieldT / bsRaw.Bmag` artificial Biot–Savart rescaling, deletes `curr_a = bus_i * (1 - 0.85 * quench_f)` fake shunt, deletes hardcoded 1-line Cu resistivity, and deletes analytic `B` crutches across Tokamak (`TF+PF+CS+plasma+eddy`), Stellarator (`50` authentic 3D Fourier W7-X non-planar coils), and LHC (`cos(θ)` dipoles + `cos(2θ)` FODO quadrupoles + `Nb` BCS RF cavities).
+   - Solves exact nonlinear parallel `SC ∥ Cu` current sharing (`J = J_sc(E) + σ_Cu(T,B) E`), coupled multi-coil Neumann mutual-inductance matrix `L dI/dt + R(t) I = V`, and Faraday conductive vessel eddy currents `J_eddy = σ E_ind` with `32³` 3D FFT Maxwell (`fft3dWebGpu`).
+5. **Stage 3A–3D — Unified `SOL-0..SOL-6` + MLS-MPM Machine Assemblies (`src/runtime/solid/machineSolidAssemblyCompiler.js`):**
+   - Replaces static cosmetic CAD shells across all 6 facilities with live PeerCompute ULG-material solid assemblies rendering themselves directly with Cook-Torrance GGX PBR + real thermal/magnetic/pressure deformation, melting (`W` divertor, `Cu` crown sheet, `FLiBe` Freeze Plug, `UO2` core), cohesive fracture (`SOL-5` coil casings, `Fe97Ni3` boiler, `Zr-2.5%Nb` tubes, Elena shield), and chemical reactions.

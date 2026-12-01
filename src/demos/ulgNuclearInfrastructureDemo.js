@@ -935,12 +935,17 @@ export async function bootNuclearInfrastructureDemo() {
       const eq = sess.getEquilibrium();
       geom = {
         R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta,
-        B0: eq.B0, fieldPeriods: eq.fieldPeriods || 5, axisExcursionM: eq.axisExcursionM || 0
+        B0: eq.B0, Ip: eq.Ip || 15.0, fieldPeriods: eq.fieldPeriods || 5, axisExcursionM: eq.axisExcursionM || 0
       };
       operatorTargetFieldT = Number(eq.B0) || 0.0;
     } else if (fac === 'accelerator') {
       const m = sess.getMetrics();
-      geom = { ringR: m.visualRingRadiusM, pipeR: m.visualPipeRadiusM, dipoleFieldT: m.dipoleFieldT };
+      geom = {
+        ringR: m.visualRingRadiusM,
+        pipeR: m.visualPipeRadiusM,
+        dipoleFieldT: m.dipoleFieldT,
+        quadGradientTM: m.quadGradientTM
+      };
       operatorTargetFieldT = Number(m.dipoleFieldT) || 0.0;
     } else {
       operatorTargetFieldT = 0.0;

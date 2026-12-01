@@ -33,6 +33,11 @@ import {
   BIOT_SAVART_GRID_VOXELS,
   SAMPLE_BIOT_SAVART_GRID_WGSL
 } from './biotSavartGridWgsl.js';
+import {
+  buildSuperconductingCoilAssembly,
+  createSuperconductingMagneticsSessionWebGpu,
+  evaluateRawBiotSavartHost
+} from '../em/superconductingMagneticsGpu.js';
 
 export { BIOT_SAVART_GRID_DIM, BIOT_SAVART_GRID_VOXELS, SAMPLE_BIOT_SAVART_GRID_WGSL };
 
@@ -162,29 +167,36 @@ function packMachineMaterialLutFloat32(bank, { highTempSuperconductor = false } 
 }
 
 /**
- * Evaluate exact 3D Biot-Savart magnetic field at `probePos` from a packed Float32Array of
- * simulated superconducting current elements (used for exact Ampere-turn geometry normalization
- * AND unit-test proof that live current -> exact Biot-Savart B field!).
+ * Evaluate exact RAW 3D Biot-Savart magnetic field at `probePos` directly from a packed Float32Array of
+ * multi-turn superconducting current elements (`currentScaleTurns === 1.0` strictly — ZERO rescale hack!).
  */
 export function evaluateMachineBiotSavartHost(elemData, probePos, currentScaleTurns = 1.0) {
   const n = Math.floor(elemData.length / MACHINE_ELEMENT_STRIDE_FLOATS);
+  if (Math.abs(currentScaleTurns - 1.0) < 1e-6) {
+    const raw = evaluateRawBiotSavartHost(elemData, n, probePos);
+    let coilCount = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (Math.round(elemData[i * MACHINE_ELEMENT_STRIDE_FLOATS + 15]) === 0) coilCount += 1;
+    }
+    return { ...raw, coilCount };
+  }
   let bx = 0; let by = 0; let bz = 0;
   let coilCount = 0;
   for (let i = 0; i < n; i += 1) {
     const o = i * MACHINE_ELEMENT_STRIDE_FLOATS;
     const role = Math.round(elemData[o + 15]);
-    if (role !== 0) continue; // Only superconducting / current-carrying magnet windings!
+    if (role !== 0) continue;
     coilCount += 1;
     const rx = probePos[0] - elemData[o + 0];
     const ry = probePos[1] - elemData[o + 1];
     const rz = probePos[2] - elemData[o + 2];
-    const r2 = rx * rx + ry * ry + rz * rz + 0.06;
+    const r2 = rx * rx + ry * ry + rz * rz + 0.004;
     const invR3 = 1.0 / (r2 * Math.sqrt(r2));
-    const I_dl = elemData[o + 9] * elemData[o + 7] * currentScaleTurns;
+    const turns = elemData[o + 13] || 1.0;
+    const I_dl = elemData[o + 9] * turns * elemData[o + 7] * currentScaleTurns;
     const dlx = elemData[o + 4] * I_dl;
     const dly = elemData[o + 5] * I_dl;
     const dlz = elemData[o + 6] * I_dl;
-    // dl x r
     const cx = dly * rz - dlz * ry;
     const cy = dlz * rx - dlx * rz;
     const cz = dlx * ry - dly * rx;
@@ -197,13 +209,39 @@ export function evaluateMachineBiotSavartHost(elemData, probePos, currentScaleTu
 
 /**
  * Build the real 3D discretized Machine-Material element lattice for ANY of the 5 ULG Nuclear
- * Infrastructure facilities, scaled cleanly to `elementCount` (`1,024 .. 24,576`).
+ * Infrastructure facilities.
+ * Magnetic facilities (`tokamak`, `stellarator`, `accelerator`) dogfood `buildSuperconductingCoilAssembly`
+ * with exact engineering turn counts (`currentScaleTurns === 1.0` strictly, ZERO rescale fudge!).
  */
 export function buildFacilityMachineElements({
   facility = 'tokamak',
   elementCount = 4096,
   geom = {}
 } = {}) {
+  if (facility === 'tokamak' || facility === 'stellarator' || facility === 'accelerator') {
+    const sc = buildSuperconductingCoilAssembly({ facility, geom });
+    const nomI = sc.circuits[0]?.nominalI || 0.0;
+    const refFieldT = sc.targetFieldT > 0.05
+      ? sc.targetFieldT
+      : (facility === 'accelerator' ? 8.33 : (facility === 'stellarator' ? 3.0 : 5.3));
+    return {
+      data: sc.segData,
+      elementCount: sc.segCount,
+      probePos: sc.probePos,
+      gridRzBounds: sc.rzBounds,
+      nominalCurrentA: nomI,
+      initCurrentA: nomI,
+      refFieldT,
+      targetFieldT: sc.targetFieldT,
+      currentScaleTurns: 1.0, // STRICTLY 1.0 — ZERO refFieldT/Bmag fudge!
+      initialBiotSavartT: sc.rawInitialProbeB.Bmag,
+      isMagneticMachine: true,
+      cryoBathTempK: sc.bathK,
+      highTempSuperconductor: sc.highTempSc,
+      superconductingAssembly: sc
+    };
+  }
+
   const N = Math.max(512, Math.min(32768, Math.trunc(elementCount / 64) * 64));
   const data = new Float32Array(N * MACHINE_ELEMENT_STRIDE_FLOATS);
   let cursor = 0;
@@ -236,217 +274,14 @@ export function buildFacilityMachineElements({
     cursor += 1;
   };
 
-  let probePos = [6.2, 0.0, 0.0];
-  let nominalCurrentA = 68000.0;
-  let targetFieldT = 5.3;
-  let isMagneticMachine = true;
-  let cryoBathTempK = 4.2;
-  let highTempSuperconductor = false;
+  let probePos = [0.0, 2.5, 0.0];
+  const nominalCurrentA = 0.0;
+  const targetFieldT = 0.0;
+  const isMagneticMachine = false;
+  let cryoBathTempK = 350.0;
+  const highTempSuperconductor = false;
 
-  if (facility === 'tokamak') {
-    const R0 = Number(geom.R0) || 6.2;
-    const a = Number(geom.a) || 2.0;
-    const kappa = Number(geom.kappa) || 1.7;
-    const delta = Number(geom.delta) || 0.33;
-    targetFieldT = Math.max(0.0, Number(geom.B0) || 5.3);
-    highTempSuperconductor = targetFieldT >= 10.0;
-    cryoBathTempK = highTempSuperconductor ? 20.0 : 4.2;
-    nominalCurrentA = 68000.0; // ITER 68 kA Nb3Sn cable-in-conduit conductor!
-    probePos = [R0, 0.0, 0.0];
-
-    // 72% of elements -> 18 D-shaped Superconducting TF Coils carrying real electric current!
-    const nCoils = 18;
-    const coilBudget = Math.floor(N * 0.72);
-    const ptsPerCoil = Math.max(16, Math.floor(coilBudget / nCoils));
-    const dTh = (Math.PI * 2) / ptsPerCoil;
-    const rScale = 1.62;
-    for (let ci = 0; ci < nCoils; ci += 1) {
-      const phi = (ci / nCoils) * Math.PI * 2;
-      const cp = Math.cos(phi); const sp = Math.sin(phi);
-      for (let k = 0; k < ptsPerCoil; k += 1) {
-        const th0 = k * dTh;
-        const th1 = (k + 1) * dTh;
-        const R_a = Math.max(0.45, R0 + a * rScale * Math.cos(th0 + delta * Math.sin(th0)));
-        const Z_a = a * rScale * kappa * Math.sin(th0);
-        const R_b = Math.max(0.45, R0 + a * rScale * Math.cos(th1 + delta * Math.sin(th1)));
-        const Z_b = a * rScale * kappa * Math.sin(th1);
-        const ax = R_a * cp; const az = R_a * sp;
-        const bx = R_b * cp; const bz = R_b * sp;
-        const dl = Math.hypot(bx - ax, Z_b - Z_a, bz - az);
-        // Inner leg experiences highest magnetic field (~2x B0)
-        const bLocal = targetFieldT * (R0 / Math.max(0.6, R_a));
-        pushElem(
-          ax, Z_a, az, Math.max(0.06, a * 0.055),
-          bx - ax, Z_b - Z_a, bz - az, dl,
-          cryoBathTempK, nominalCurrentA, 0.0, 0.25,
-          MACHINE_MAT_IDS.NB_SC, bLocal, 0.0, 0
-        );
-      }
-    }
-    // 14% -> Central Solenoid & Poloidal Field Coils (real superconducting turns)
-    const csBudget = Math.floor(N * 0.14);
-    const rCs = Math.max(0.32, R0 - a * 2.08);
-    const zSpanCs = a * kappa * 1.85;
-    for (let k = 0; k < csBudget; k += 1) {
-      const f = k / Math.max(1, csBudget);
-      const ang = f * Math.PI * 24.0;
-      const y = -zSpanCs + f * 2.0 * zSpanCs;
-      pushElem(
-        rCs * Math.cos(ang), y, rCs * Math.sin(ang), Math.max(0.06, a * 0.05),
-        -Math.sin(ang), 0.04, Math.cos(ang), (2 * Math.PI * rCs) / Math.max(12, csBudget / 12),
-        cryoBathTempK, nominalCurrentA * 0.65, 0.0, 0.20,
-        MACHINE_MAT_IDS.NB_SC, targetFieldT * 1.4, 0.0, 0
-      );
-    }
-    // Remaining ~14% -> Lower Tungsten Divertor Cassette Ring (Gate 1-2 W armor!)
-    const divBudget = N - cursor;
-    const rDiv = R0 - a * 0.36;
-    const zDiv = -a * kappa * 1.18;
-    for (let k = 0; k < divBudget; k += 1) {
-      const phi = (k / Math.max(1, divBudget)) * Math.PI * 2;
-      pushElem(
-        rDiv * Math.cos(phi), zDiv, rDiv * Math.sin(phi), Math.max(0.07, a * 0.065),
-        -Math.sin(phi), 0.0, Math.cos(phi), (2 * Math.PI * rDiv) / Math.max(16, divBudget),
-        520.0, 0.0, 0.0, 0.12,
-        MACHINE_MAT_IDS.W_PFC, targetFieldT, 0.0, 1
-      );
-    }
-  } else if (facility === 'stellarator') {
-    const R0 = Number(geom.R0) || 5.5;
-    const a = Number(geom.a) || 0.85;
-    const kappa = Number(geom.kappa) || 1.95;
-    const delta = Number(geom.delta) || 0.48;
-    const Np = Number(geom.fieldPeriods) || 5;
-    targetFieldT = Math.max(0.0, Number(geom.B0) || 3.0);
-    highTempSuperconductor = targetFieldT >= 6.5;
-    cryoBathTempK = highTempSuperconductor ? 20.0 : 4.2;
-    nominalCurrentA = 18500.0; // W7-X 18.5 kA NbTi non-planar coil conductor!
-    const eqLike = {
-      R0, a, kappa, delta, fieldPeriods: Np,
-      axisExcursionM: Number(geom.axisExcursionM) || a * 0.24
-    };
-    const ax0 = evaluateStellaratorAxis(0.0, eqLike);
-    probePos = [ax0.rAx, ax0.zAx, 0.0];
-
-    const totalCoils = Math.min(50, Math.max(20, Np * 8));
-    const coilBudget = Math.floor(N * 0.86);
-    const ptsPerCoil = Math.max(12, Math.floor(coilBudget / totalCoils));
-    const invSqrtK = 1.0 / Math.sqrt(Math.max(1.0, kappa));
-    const aShort = a * 1.66 * invSqrtK;
-    const aLong = (a * 1.66) / invSqrtK;
-
-    const ptOnCoil = (phiC, th) => {
-      const warp = 0.055 * Math.sin(2.0 * th + Np * phiC);
-      const phi = phiC + warp;
-      const { rAx, zAx } = evaluateStellaratorAxis(phi, eqLike);
-      const vn = Math.sin(th);
-      const un = Math.cos(th) - delta * Math.cos(Np * phi) * vn * vn * 0.45;
-      const u = un * aShort;
-      const v = vn * aLong;
-      const alpha = 0.5 * Np * phi;
-      const ca = Math.cos(alpha); const sa = Math.sin(alpha);
-      const R = Math.max(0.45, rAx + u * ca - v * sa);
-      const Z = zAx + u * sa + v * ca;
-      return [R * Math.cos(phi), Z, R * Math.sin(phi)];
-    };
-
-    for (let ci = 0; ci < totalCoils; ci += 1) {
-      const phiC = (ci / totalCoils) * Math.PI * 2;
-      for (let k = 0; k < ptsPerCoil; k += 1) {
-        const th0 = (k / ptsPerCoil) * Math.PI * 2;
-        const th1 = ((k + 1) / ptsPerCoil) * Math.PI * 2;
-        const p0 = ptOnCoil(phiC, th0);
-        const p1 = ptOnCoil(phiC, th1);
-        const dl = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
-        pushElem(
-          p0[0], p0[1], p0[2], Math.max(0.05, a * 0.095),
-          p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2], dl,
-          cryoBathTempK, nominalCurrentA, 0.0, 0.22,
-          MACHINE_MAT_IDS.NB_SC, targetFieldT * 1.45, 0.0, 0
-        );
-      }
-    }
-    // Remaining ~14% -> 5/5 Island Tungsten Divertor Target Strips
-    const divRem = N - cursor;
-    for (let k = 0; k < divRem; k += 1) {
-      const phi = (k / Math.max(1, divRem)) * Math.PI * 2;
-      const { rAx, zAx } = evaluateStellaratorAxis(phi, eqLike);
-      const r = rAx + a * 1.15 * Math.cos(Np * phi * 0.5);
-      const z = zAx - a * 1.15 * Math.sin(Np * phi * 0.5);
-      pushElem(
-        r * Math.cos(phi), z, r * Math.sin(phi), Math.max(0.05, a * 0.08),
-        -Math.sin(phi), 0.0, Math.cos(phi), (2 * Math.PI * rAx) / Math.max(16, divRem),
-        490.0, 0.0, 0.0, 0.10,
-        MACHINE_MAT_IDS.W_PFC, targetFieldT, 0.0, 1
-      );
-    }
-  } else if (facility === 'accelerator') {
-    const ringR = Number(geom.ringR) || 8.2;
-    const pipeR = Number(geom.pipeR) || 0.72;
-    targetFieldT = Math.max(0.0, Number(geom.dipoleFieldT) || 8.33);
-    cryoBathTempK = 1.9; // LHC superfluid Helium-II 1.9 K bath!
-    nominalCurrentA = 11850.0; // Real LHC 11,850 A NbTi main dipole busbar current!
-    probePos = [ringR, 0.0, 0.0];
-
-    // 74% -> Superconducting NbTi Twin-Aperture Dipole Windings around all 12 sectors (current creates vertical B_y!)
-    const dipBudget = Math.floor(N * 0.74);
-    const halfDip = Math.floor(dipBudget / 2);
-    for (let k = 0; k < halfDip; k += 1) {
-      const phi = (k / halfDip) * Math.PI * 2;
-      const cp = Math.cos(phi); const sp = Math.sin(phi);
-      const dl = (2 * Math.PI * ringR) / halfDip;
-      // Inner saddle coil (+phi current) + Outer saddle coil (-phi current) -> exact vertical dipole B_y!
-      const rIn = ringR - pipeR * 0.96;
-      const rOut = ringR + pipeR * 0.96;
-      pushElem(
-        rIn * cp, 0.0, rIn * sp, 0.095,
-        -sp, 0.0, cp, dl,
-        cryoBathTempK, nominalCurrentA, 0.0, 0.30,
-        MACHINE_MAT_IDS.NB_SC, targetFieldT, 0.0, 0
-      );
-      pushElem(
-        rOut * cp, 0.0, rOut * sp, 0.095,
-        sp, 0.0, -cp, dl,
-        cryoBathTempK, nominalCurrentA, 0.0, 0.30,
-        MACHINE_MAT_IDS.NB_SC, targetFieldT, 0.0, 0
-      );
-    }
-    // 14% -> 400 MHz Superconducting Niobium (Nb) RF Accelerating Cavities at phi = +-pi/2
-    const rfBudget = Math.floor(N * 0.14);
-    for (let k = 0; k < rfBudget; k += 1) {
-      const side = (k & 1) === 0 ? Math.PI * 0.5 : Math.PI * 1.5;
-      const cellOff = (((k >> 1) % 4) - 1.5) * 0.075;
-      const th = (k / Math.max(1, rfBudget)) * Math.PI * 16.0;
-      const phi = side + cellOff;
-      const r = ringR + pipeR * 1.12 * Math.cos(th);
-      const y = pipeR * 1.12 * Math.sin(th);
-      pushElem(
-        r * Math.cos(phi), y, r * Math.sin(phi), 0.09,
-        -Math.sin(th) * Math.cos(phi), Math.cos(th), -Math.sin(th) * Math.sin(phi), 0.12,
-        4.5, 4200.0, 0.0, 0.15,
-        MACHINE_MAT_IDS.NB_SC, targetFieldT * 0.3, 0.0, 2
-      );
-    }
-    // Remaining ~12% -> Tungsten Beam Collimator Jaw (phi = 1.33*pi)
-    const collRem = N - cursor;
-    const phiColl = (8 / 12) * Math.PI * 2;
-    for (let k = 0; k < collRem; k += 1) {
-      const f = (k / Math.max(1, collRem)) - 0.5;
-      const phi = phiColl + f * 0.24;
-      const th = (k * 1.618) * Math.PI * 2;
-      const r = ringR + pipeR * 0.96 * Math.cos(th);
-      const y = pipeR * 0.96 * Math.sin(th);
-      pushElem(
-        r * Math.cos(phi), y, r * Math.sin(phi), 0.09,
-        -Math.sin(phi), 0.0, Math.cos(phi), 0.15,
-        340.0, 0.0, 0.0, 0.08,
-        MACHINE_MAT_IDS.W_PFC, 0.0, 0.0, 1
-      );
-    }
-  } else if (facility === 'rbmk') {
-    isMagneticMachine = false;
-    targetFieldT = 0.0;
-    nominalCurrentA = 0.0;
+  if (facility === 'rbmk') {
     cryoBathTempK = 350.0;
     probePos = [0.0, 2.5, 0.0];
 
@@ -498,9 +333,6 @@ export function buildFacilityMachineElements({
     }
   } else {
     // Thorium Molten Salt Reactor (LFTR / MSR): Hastelloy-N Vessel + Graphite Core + Freeze Plug + Cu Dump Fins!
-    isMagneticMachine = false;
-    targetFieldT = 0.0;
-    nominalCurrentA = 0.0;
     cryoBathTempK = 520.0;
     probePos = [0.0, 0.4, 0.0];
 
@@ -531,7 +363,7 @@ export function buildFacilityMachineElements({
         MACHINE_MAT_IDS.C_GRAPHITE, 0.101, 0.0, 1
       );
     }
-    // 15% -> Active Cryo-Blower Freeze Plug Chute (y = -4.1 .. -2.55 m, melts cleanly at 732 K!)
+    // 15% -> Active Cryo-Blower Freeze Plug Chute (y = -4.1 .. -2.55 m, melts cleanly at 734.6 K!)
     const fpBudget = Math.floor(N * 0.15);
     for (let k = 0; k < fpBudget; k += 1) {
       const f = k / Math.max(1, fpBudget);
@@ -559,50 +391,17 @@ export function buildFacilityMachineElements({
     }
   }
 
-  // Exact Biot-Savart Ampere-turn calibration so GPU Biot-Savart integration produces
-  // exact physical Tesla fields directly from real coil geometry & electric current (even when starting at B0 = 0!).
-  const refFieldT = targetFieldT > 0.05 ? targetFieldT : 5.0;
-  let currentScaleTurns = 1.0;
-  let initialBiotSavartT = 0.0;
-  if (isMagneticMachine) {
-    const bsRaw = evaluateMachineBiotSavartHost(data, probePos, 1.0);
-    if (bsRaw.Bmag > 1e-9) {
-      currentScaleTurns = refFieldT / bsRaw.Bmag;
-      initialBiotSavartT = targetFieldT;
-    }
-  }
-  const initCurrentA = targetFieldT > 0.01 ? nominalCurrentA : 0.0;
-
-  // Compute exact 3D cylindrical-toroidal Biot-Savart bounding volume [rMin, rMax, zMin, zMax]
-  // strictly inside the superconducting coil bore so zero voxels alias across wire boundaries!
-  let gridRzBounds = [1.0, 10.0, -3.0, 3.0];
-  if (facility === 'tokamak') {
-    const R0 = Number(geom.R0) || 6.2;
-    const a = Number(geom.a) || 2.0;
-    const kappa = Number(geom.kappa) || 1.7;
-    gridRzBounds = [Math.max(0.55, R0 - a * 1.24), R0 + a * 1.24, -a * kappa * 1.30, a * kappa * 1.30];
-  } else if (facility === 'stellarator') {
-    const R0 = Number(geom.R0) || 5.5;
-    const a = Number(geom.a) || 0.85;
-    const kappa = Number(geom.kappa) || 1.95;
-    gridRzBounds = [Math.max(0.55, R0 - a * 1.42), R0 + a * 1.42, -a * kappa * 1.32, a * kappa * 1.32];
-  } else if (facility === 'accelerator') {
-    const ringR = Number(geom.ringR) || 8.2;
-    const pipeR = Number(geom.pipeR) || 0.72;
-    gridRzBounds = [Math.max(1.0, ringR - pipeR * 0.72), ringR + pipeR * 0.72, -pipeR * 0.85, pipeR * 0.85];
-  }
-
   return {
     data,
     elementCount: N,
     probePos,
-    gridRzBounds,
+    gridRzBounds: [1.0, 10.0, -3.0, 3.0],
     nominalCurrentA,
-    initCurrentA,
-    refFieldT,
+    initCurrentA: 0.0,
+    refFieldT: 0.0,
     targetFieldT,
-    currentScaleTurns,
-    initialBiotSavartT,
+    currentScaleTurns: 1.0,
+    initialBiotSavartT: 0.0,
     isMagneticMachine,
     cryoBathTempK,
     highTempSuperconductor
@@ -705,107 +504,36 @@ fn step_machine_elements(
     let is_hotspot = (hot_idx >= 0.0) && (abs(f32(idx) - hot_idx) <= 48.0);
     let hot_boost = select(0.0, u.loads.w, is_hotspot);
 
-    if (role == 0) {
-      // ---- SUPERCONDUCTING MAGNET WINDING (Real Electric Current -> Biot-Savart + Quench + Lorentz Stress!) ----
-      is_coil = 1.0;
-      let bus_i = circuit_in[0].x;
-      let b_ratio = clamp(local_load / bc2, 0.0, 0.98);
-      // Exact BCS / Ginzburg-Landau critical temperature T_c(B) = T_c0 * sqrt(1 - B / B_c2)
-      let tc_eff = max(1.2, tc0 * sqrt(max(0.01, 1.0 - b_ratio)));
-      let t_norm = temp_k / tc_eff;
-      // Critical current I_c(T, B) drops to zero as T -> T_c(B) or B -> B_c2!
-      // Authentic Nb3Sn/NbTi engineering margin (~3.6x I_op at zero field -> ~1.8x at 11.8 T inner leg & 4.2 K!)
-      let ic_nom = max(24000.0, abs(bus_i) * 3.6 + 24000.0);
-      let ic_eff = ic_nom * max(0.0, 1.0 - t_norm * t_norm) * max(0.02, 1.0 - b_ratio);
-      let load_ratio = max(t_norm, abs(bus_i) / max(50.0, ic_eff));
-      let target_quench = smoothstep(0.92, 1.04, load_ratio);
-      let cool_frac = clamp(u.circuit.z, 0.0, 1.5);
-      // Normal-zone propagation along superconducting tape when neighbors are quenched
-      let neigh_q = max(same_l * prev.state_em.z, same_r * next.state_em.z);
-      let spread_q = select(0.0, neigh_q * 0.988, neigh_q > 0.10 && cool_frac < 0.75);
-      quench_f = clamp(max(quench_f + (target_quench - quench_f) * min(1.0, dt * 4.5), spread_q), 0.0, 1.0);
-
-      // Cold bypass diode / fast dump shunt diverts local coil current around a quenched normal zone,
-      // producing a genuine 3D asymmetric magnetic hole in the live Biot-Savart grid at the quenched coil!
-      curr_a = bus_i * (1.0 - 0.85 * quench_f);
-
-      // Bloch-Gruneisen Copper-stabilizer resistivity directly from Gate 1-2 Cu LUT row mat_lut[1].em_mech.x (0 Ohm in SC state!)
-      let t_rel = max(0.015, temp_k / 300.0);
-      let rho_cu_300 = max(1.0e-9, mat_lut[1].em_mech.x);
-      let rho_cu = rho_cu_300 * (0.012 + t_rel * sqrt(t_rel));
-      let area_m2 = 0.0018;
-      let r_elem_ohm = (rho_cu * dl / area_m2) * quench_f;
-      let i_joule = max(abs(curr_a), abs(bus_i) * 0.45);
-      let p_joule_w = i_joule * i_joule * r_elem_ohm;
-      joule_mw = p_joule_w * 1e-6;
-
-      // Liquid Helium (4.2 K / 1.9 K) or HTS (20 K) cryocooling vs Joule + nuclear heating!
-      let bath_k = u.circuit.w;
-      // Drop cryo cooling to 0% -> parasitic radiation/eddy heat warms coil smoothly past T_c!
-      let parasitic_heat_k_s = 0.55 + u.loads.x * 0.0022 + hot_boost * 65.0;
-      let joule_heat_k_s = min(380.0, p_joule_w / max(15.0, rho * area_m2 * dl * cp * 0.16));
-      let cryo_cool_k_s = cool_frac * (4.2 + 0.22 * max(0.0, temp_k - bath_k)) * max(0.0, temp_k - bath_k) * 0.45;
-      let d_temp = (parasitic_heat_k_s + joule_heat_k_s + cond_dt - cryo_cool_k_s) * dt;
-      temp_k = clamp(temp_k + d_temp, bath_k, melt_k);
-
-      // Live Biot-Savart Magnetic Field Vector generated by this element's real current I_i * dl_i!
-      let r_vec = u.probe_turns.xyz - cur.pos_rad.xyz;
-      let r2 = dot(r_vec, r_vec) + 0.06;
-      let inv_r3 = 1.0 / (r2 * sqrt(r2));
-      let i_dl = curr_a * dl * u.probe_turns.w;
-      bs_contrib = 1.0e-7 * cross(cur.dir_dl.xyz * i_dl, r_vec) * inv_r3;
-
-      // Real Lorentz J x B Magnetic Pressure & Hoop Stress preserving exact 1/R inner-leg high-field scaling!
-      let fmode_c = i32(round(u.sim_ctrl.w));
-      let r_el = max(0.45, length(cur.pos_rad.xz));
-      let r_probe = max(0.50, length(u.probe_turns.xz));
-      let b_geom_scale = select(1.0, clamp(r_probe / r_el, 0.55, 2.4), fmode_c == 0 || fmode_c == 1);
-      let b_now = abs(circuit_in[0].y) * b_geom_scale * clamp(abs(curr_a) / max(1.0, abs(bus_i) + 1.0), 0.0, 1.5);
-      local_load = max(0.0, b_now);
-      let mag_press_mpa = (local_load * local_load) / (2.0 * 1.256637e-6) * 1.0e-6;
-      let hoop_mpa = mag_press_mpa * 6.5; // Thin-coil aspect amplification R/t
-      stress_n = clamp(hoop_mpa / yield_mpa, 0.0, 2.5);
-    } else {
-      // ---- STRUCTURAL / PLASMA-FACING / RBMK Zr-TUBE / MSR HASTELLOY-N / RF CAVITY ELEMENTS ----
-      let fmode = i32(round(u.sim_ctrl.w));
-      // RF cavity surface current scales honestly from live rfVoltageMV (goes strictly 0 A when RF voltage == 0!)
-      let rf_curr_a = max(0.0, u.em_extra.y) * 125.0;
-      curr_a = select(0.0, rf_curr_a, role == 2 && fmode == 2);
-      quench_f = 0.0;
-      let target_t = select(
-        select(
-          u.circuit.w + u.loads.x * 0.35, // Tungsten PFC / Collimator / RF Cavity
-          max(340.0, u.loads.x),          // RBMK Zr tubes / Graphite / Steel Drums (loads.x carries core tempK!)
-          fmode == 4
-        ),
-        select(u.loads.x, u.circuit.w, role == 2), // MSR: vessel tracks saltTempK, Freeze Plug tracks cryo blower!
-        fmode == 3
-      );
-      // Exothermic Zircaloy + Steam oxidation runaway above 1,473 K on RBMK Zr pressure tubes!
-      var exo_k_s = 0.0;
-      if (fmode == 4 && mat_i == 5u && temp_k > 1473.0) {
-        exo_k_s = min(90.0, (temp_k - 1473.0) * 0.14);
-      }
-      // Faraday eddy-current heating in conductive structural / PFC components during magnet quench (P_eddy ~ sigma * a^2 * (dB/dt)^2)!
-      var eddy_k_s = 0.0;
-      let db_dt_live = circuit_in[0].w;
-      if (fmode <= 2 && abs(db_dt_live) > 0.05) {
-        let sigma_el = 1.0 / max(1.0e-9, rho300 * max(0.05, temp_k / 300.0));
-        let p_eddy_w_m3 = 0.025 * sigma_el * (dl * dl) * (db_dt_live * db_dt_live);
-        eddy_k_s = min(140.0, p_eddy_w_m3 / max(1.0e5, rho * cp));
-      }
-      let relax = select(0.65, 1.15, role == 1);
-      temp_k = clamp(temp_k + ((target_t - temp_k) * relax + cond_dt + exo_k_s + eddy_k_s + hot_boost * 12.0) * dt, 1.9, melt_k);
-
-      // Thin-wall pressure vessel hoop stress (sigma_hoop = P * R / t) + thermal stress vs temperature-weakened Gate 1-2 yield!
-      let p_mpa = max(0.0, u.loads.y);
-      let r_over_t = select(18.0, 32.0, role == 3);
-      let hoop_mpa = p_mpa * r_over_t;
-      let therm_mpa = max(0.0, temp_k - 450.0) * 0.095;
-      let yield_eff = yield_mpa * max(0.18, 1.0 - max(0.0, temp_k - 650.0) / max(400.0, melt_k - 550.0));
-      stress_n = clamp((hoop_mpa + therm_mpa) / max(15.0, yield_eff), 0.0, 2.5);
-      local_load = p_mpa;
+    // ---- STRUCTURAL / RBMK Zr-TUBE / MSR HASTELLOY-N THERMAL & HOOP STRESS ELEMENTS ----
+    // (All superconducting magnet electrodynamics & raw 3D Biot-Savart are solved strictly by superconductingMagneticsGpu.js!)
+    let fmode = i32(round(u.sim_ctrl.w));
+    curr_a = 0.0;
+    quench_f = 0.0;
+    let target_t = select(
+      select(
+        u.circuit.w + u.loads.x * 0.35,
+        max(340.0, u.loads.x),          // RBMK Zr tubes / Graphite / Steel Drums (loads.x carries core tempK!)
+        fmode == 4
+      ),
+      select(u.loads.x, u.circuit.w, role == 2), // MSR: vessel tracks saltTempK, Freeze Plug tracks cryo blower!
+      fmode == 3
+    );
+    // Exothermic Zircaloy + Steam oxidation runaway above 1,473 K on RBMK Zr pressure tubes!
+    var exo_k_s = 0.0;
+    if (fmode == 4 && mat_i == 5u && temp_k > 1473.0) {
+      exo_k_s = min(90.0, (temp_k - 1473.0) * 0.14);
     }
+    let relax = select(0.65, 1.15, role == 1);
+    temp_k = clamp(temp_k + ((target_t - temp_k) * relax + cond_dt + exo_k_s + hot_boost * 12.0) * dt, 1.9, melt_k);
+
+    // Thin-wall pressure vessel hoop stress (sigma_hoop = P * R / t) + thermal stress vs temperature-weakened Gate 1-2 yield!
+    let p_mpa = max(0.0, u.loads.y);
+    let r_over_t = select(18.0, 32.0, role == 3);
+    let hoop_mpa = p_mpa * r_over_t;
+    let therm_mpa = max(0.0, temp_k - 450.0) * 0.095;
+    let yield_eff = yield_mpa * max(0.18, 1.0 - max(0.0, temp_k - 650.0) / max(400.0, melt_k - 550.0));
+    stress_n = clamp((hoop_mpa + therm_mpa) / max(15.0, yield_eff), 0.0, 2.5);
+    local_load = p_mpa;
 
     var out_e = cur;
     out_e.state_em = vec4<f32>(temp_k, curr_a, quench_f, stress_n);
@@ -1004,6 +732,11 @@ fn compute_biot_savart_3d_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
 /**
  * Create a live WebGPU Machine-Material & Superconducting Electromagnet Co-Simulation session
  * for ANY of the 5 ULG Nuclear Infrastructure facilities!
+ *
+ * Magnetic facilities (`tokamak`, `stellarator`, `accelerator`) run directly on ULG's
+ * zero-fake `superconductingMagneticsGpu.js` (raw 64x12x12 Biot-Savart with `scale == 1.0`,
+ * nonlinear Newton-Raphson SC || Cu current sharing, K x K Neumann mutual-inductance solver,
+ * conductive steel vacuum vessel Faraday eddy currents, and superconducting Nb BCS RF cavities!).
  */
 export function createMachineMaterialsSessionWebGpu(device, {
   facility = 'tokamak',
@@ -1016,6 +749,169 @@ export function createMachineMaterialsSessionWebGpu(device, {
   }
 
   const bank = resolveMachineMaterialBank();
+
+  // ---- Zero-Fake Superconducting Electrodynamics Path for Tokamak, Stellarator & Accelerator ----
+  if (facility === 'tokamak' || facility === 'stellarator' || facility === 'accelerator') {
+    const sc = createSuperconductingMagneticsSessionWebGpu(device, {
+      facility,
+      geom,
+      label: `${label}-sc`
+    });
+    const gridDesc = sc.getResidentFieldGridDescriptor();
+    const nomI = Math.abs(sc.assembly.circuits[0]?.nominalI || 0.0);
+    const refFieldT = sc.assembly.targetFieldT > 0.05
+      ? sc.assembly.targetFieldT
+      : (facility === 'accelerator' ? 8.33 : (facility === 'stellarator' ? 3.0 : 5.3));
+
+    const scState = {
+      enabled: true,
+      cryoCoolPowerFrac: 1.0,
+      targetFieldT: sc.assembly.targetFieldT,
+      coreHeatLoadMW: 50.0,
+      vesselPressureMPa: 0.101,
+      rfVoltageMV: facility === 'accelerator' ? 16.0 : 0.0,
+      quenchInterlockActive: false
+    };
+
+    const buildScTelemetry = () => {
+      const t = sc.getTelemetry();
+      const bMag = t.probeBMagT;
+      const i0 = Math.abs(t.coilCurrentsA?.[0] || 0.0);
+      const r0 = i0 > 10.0 ? Math.abs(t.coilResistiveVolts?.[0] || 0.0) / i0 : 0.0;
+      const magPressMPa = (t.lorentzPressurePa || 0.0) * 1e-6;
+      const steelYieldMPa = bank[MACHINE_MAT_IDS.FE_STEEL]?.yieldMPa || 240.0;
+      const peakStressRatio = Math.min(2.5, (magPressMPa * 6.5) / Math.max(40.0, steelYieldMPa));
+      const magnetIntegrity = t.quenchedFraction > 0.02
+        ? 'QUENCHING'
+        : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'SUPERCONDUCTING');
+      let storedMJ = 0.0;
+      for (let a = 0; a < sc.circuitCount; a += 1) {
+        const ia = t.coilCurrentsA?.[a] || 0.0;
+        const la = sc.assembly.mutualMatrixH[a * sc.circuitCount + a] || 0.0;
+        storedMJ += 0.5 * la * ia * ia * 1e-6;
+      }
+      return Object.freeze({
+        schema: ULG_MACHINE_MATERIALS_SCHEMA,
+        facility,
+        enabled: scState.enabled,
+        elementCount: sc.segCount,
+        isMagneticMachine: true,
+        zeroFakeSuperconductingMagnetics: true,
+        currentScaleTurnsStrict: 1.0,
+        superconductorType: sc.assembly.highTempSc
+          ? 'REBCO HTS (20 K)'
+          : (facility === 'accelerator' ? 'NbTi He-II (1.9 K)' : 'Nb₃Sn/NbTi (4.2 K)'),
+        cryoCoolPowerFrac: scState.cryoCoolPowerFrac,
+        cryoBathTempK: sc.assembly.bathK,
+        targetFieldT: scState.targetFieldT,
+        biotSavartFieldT: bMag,
+        bPhi0T: t.bPhi0T,
+        bPhiPiT: t.bPhiPiT,
+        coilCurrentKA: i0 * 1e-3,
+        nominalCurrentKA: nomI * 1e-3,
+        quenchedFraction: t.quenchedFraction,
+        jouleHeatingMW: (t.totalJouleKW || 0.0) * 1e-3,
+        quenchResistanceOhm: r0,
+        storedMagneticEnergyMJ: storedMJ,
+        maxElementTempK: t.maxCoilTempK,
+        peakStressRatio,
+        lorentzPressurePa: t.lorentzPressurePa,
+        maxInducedEFieldVm: t.maxInducedEFieldVm,
+        vesselEddyCurrentKA: t.vesselEddyCurrentKA,
+        rfCavityQualityNorm: t.rfCavityQualityNorm,
+        gpuRlCircuitActive: true,
+        statusLabel: magnetIntegrity,
+        accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
+        scientificValidation: false
+      });
+    };
+
+    let lastScTelemetry = buildScTelemetry();
+
+    function setRuntimeParams(patch = {}) {
+      if (patch.enabled !== undefined) scState.enabled = Boolean(patch.enabled);
+      const scPatch = {};
+      if (Number.isFinite(Number(patch.cryoCoolPowerFrac))) {
+        scState.cryoCoolPowerFrac = Math.max(0.0, Math.min(1.5, Number(patch.cryoCoolPowerFrac)));
+        scPatch.cryoCoolFrac = scState.cryoCoolPowerFrac;
+      }
+      if (Number.isFinite(Number(patch.targetFieldT))) {
+        scState.targetFieldT = Math.max(0.0, Number(patch.targetFieldT));
+        if (!scState.quenchInterlockActive) {
+          scPatch.targetFieldT = scState.targetFieldT;
+        }
+      }
+      if (Number.isFinite(Number(patch.quadScale))) {
+        scPatch.quadScale = Number(patch.quadScale);
+      }
+      if (Number.isFinite(Number(patch.pfScale))) {
+        scPatch.pfScale = Number(patch.pfScale);
+      }
+      if (Number.isFinite(Number(patch.coreHeatLoadMW))) {
+        scState.coreHeatLoadMW = Math.max(0.0, Number(patch.coreHeatLoadMW));
+        scPatch.coreHeatMW = scState.coreHeatLoadMW;
+      }
+      if (Number.isFinite(Number(patch.rfVoltageMV))) {
+        scState.rfVoltageMV = Math.max(0.0, Number(patch.rfVoltageMV));
+      }
+      sc.setRuntimeParams(scPatch);
+      lastScTelemetry = buildScTelemetry();
+    }
+
+    function triggerCoilQuenchTest() {
+      scState.quenchInterlockActive = true;
+      scState.cryoCoolPowerFrac = Math.min(scState.cryoCoolPowerFrac, 0.15);
+      // Inject localized Coil-0 thermal quench hotspot + ITER Fast Discharge Unit (FDU) bus interlock!
+      sc.triggerCoilQuench(0, 3.8e8, { fduBusDischarge: true });
+      lastScTelemetry = buildScTelemetry();
+    }
+
+    function resetCooling() {
+      scState.quenchInterlockActive = false;
+      scState.cryoCoolPowerFrac = 1.0;
+      sc.restoreCryo();
+      sc.setRuntimeParams({ targetFieldT: scState.targetFieldT, cryoCoolFrac: 1.0 });
+      lastScTelemetry = buildScTelemetry();
+    }
+
+    async function step({ substeps = 4, dtS = 0.08, readTelemetry = false } = {}) {
+      if (!scState.enabled) return lastScTelemetry;
+      await sc.step({ substeps: Math.max(1, Math.min(8, Math.trunc(substeps))), dtS, updateFieldGrid: true, readTelemetry });
+      lastScTelemetry = buildScTelemetry();
+      return lastScTelemetry;
+    }
+
+    return Object.freeze({
+      schema: ULG_MACHINE_MATERIALS_SCHEMA,
+      facility,
+      lawAdapter: MACHINE_MATERIALS_LAW_ADAPTER,
+      materialBank: bank,
+      get elementCount() { return sc.segCount; },
+      get isMagneticMachine() { return true; },
+      get zeroFakeSuperconductingMagnetics() { return true; },
+      getSuperconductingSession: () => sc,
+      getResidentElementsBuffer: () => sc.getResidentSegmentsBuffer(),
+      getResidentCircuitBuffer: () => sc.getResidentCircuitBuffer(),
+      getLorentzPressurePa: () => lastScTelemetry.lorentzPressurePa,
+      getResidentBiotSavartGridBuffer: () => gridDesc.buffer,
+      getBiotSavartGridInfo: () => Object.freeze({
+        dim: BIOT_SAVART_GRID_DIM,
+        voxelCount: BIOT_SAVART_GRID_VOXELS,
+        rzBounds: gridDesc.rzBounds,
+        refFieldT,
+        active: scState.enabled
+      }),
+      readBiotSavartGrid: () => sc.readFieldGrid(),
+      getTelemetry: () => lastScTelemetry,
+      getStateParams: () => ({ ...scState }),
+      setRuntimeParams,
+      triggerCoilQuenchTest,
+      resetCooling,
+      step,
+      dispose: () => sc.dispose()
+    });
+  }
+
   const built = buildFacilityMachineElements({ facility, elementCount, geom });
   const N = built.elementCount;
   const numWorkgroups = Math.ceil(N / 64);

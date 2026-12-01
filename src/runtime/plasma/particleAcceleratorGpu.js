@@ -516,30 +516,30 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gamma_ref = sqrt(1.0 + (ap.v_ref * ap.v_ref) * inv_c2);
   let omega_rev = (ap.v_ref / gamma_ref) / max(1.0, ap.ring_r);
 
-  // 1. Exact Dipoles: centripetal Lorentz bending force (u/gamma) x B_dip = -(u^2 / (gamma*R)) * e_R -> B_dip = +beam_dir * u_ref / R!
-  //    When attached to live 3D GPU Biot-Savart NbTi dipole coils, sample local B_y(R, Z, phi) directly so
-  //    a single quenched dipole sector drops local bending and flings the beam outward into the collimator!
-  var local_dip = ap.dipole_match;
-  if (ap.bs_ctrl.x > 0.5) {
-    let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
-    let bs_ratio = clamp(bs4.y / max(0.05, ap.bs_ctrl.y), 0.0, 1.8);
-    local_dip = min(bs_ratio, ap.dipole_match);
-  }
-  let B_dip_z = beam_dir * (ap.v_ref / max(1.0, ap.ring_r)) * local_dip;
-
-  // 2. Pure Alternating-Gradient FODO Quadrupole Lattice (12 cells around ring, exact div(B) == 0 & curl(B) == 0!):
-  //    B_quad = G(phi) * (dz * e_R + dr * e_Z) — strictly curl-free & divergence-free strong focusing!
-  let cell_phase = sin(12.0 * phi);
-  let G_alt = ap.quad_strength * cell_phase * 1.9;
-  let B_quad_R = beam_dir * G_alt * dz;
-  let B_quad_Z = beam_dir * G_alt * dr;
-
   // 2b. Live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic Magnetic Pinch B_self!
   let bh = max(5.0, ap.bs_ctrl.z);
   let use_self_em = (ap.bs_ctrl.w > 0.5) && (ap.dipole_match > 0.15);
   let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
   let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
-  let B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z) + b_self;
+
+  // 1-2. ZERO-FAKE Stage 2 Magnetic Lattice:
+  //      When attached to live superconducting 8-bar cos(theta) Dipoles + 4-bar cos(2*theta) FODO Quadrupoles,
+  //      sample the COMPLETE 3D vector field B(x) directly from the 64x12x12 raw Biot-Savart grid!
+  //      ZERO analytic B_dip_z and ZERO analytic sin(12*phi) B_quad crutch!
+  //      rigidity_scale = (v_ref / ring_r) / B_ref_T converts physical Tesla -> normalized rigidity units.
+  var B = vec3<f32>(0.0);
+  if (ap.bs_ctrl.x > 0.5) {
+    let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
+    let rigidity_scale = (ap.v_ref / max(1.0, ap.ring_r)) / max(0.05, ap.bs_ctrl.y);
+    B = bs4.xyz * (beam_dir * rigidity_scale) + b_self;
+  } else {
+    let B_dip_z = beam_dir * (ap.v_ref / max(1.0, ap.ring_r)) * ap.dipole_match;
+    let cell_phase = sin(12.0 * phi);
+    let G_alt = ap.quad_strength * cell_phase * 1.9;
+    let B_quad_R = beam_dir * G_alt * dz;
+    let B_quad_Z = beam_dir * G_alt * dr;
+    B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z) + b_self;
+  }
 
   // 3. Oscillating Superconducting RF Accelerating Cavities at phi = +-pi/2 (harmonic h=8, synchronous phase phi_s!)
   //    Zero artificial speed thermostat: longitudinal phase stability emerges directly from E_phi = V_rf * sin(phi_s + h*(dir*phi - omega_rev*t))!
@@ -764,7 +764,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v4',
+    cacheKey: 'ulg-accelerator-pic-fodo.v5',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -913,7 +913,9 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     // share identical physical Courant-Snyder phase advance while G = 0 loses focusing cleanly!
     const k1Real = metrics.rigidityTm > 0.05 ? (state.quadGradientTM / metrics.rigidityTm) : 0.0;
     const quadNorm = state.quadGradientTM > 0.01 ? Math.min(2.2, k1Real / 0.006) : 0.0;
-    const rfNorm = Math.min(3.0, state.rfVoltageMV / 12.0);
+    const rfQNorm = attachedMachine?.getTelemetry?.()?.rfCavityQualityNorm;
+    const rfQuality = Number.isFinite(rfQNorm) ? Math.max(0.0, Math.min(1.0, rfQNorm)) : 1.0;
+    const rfNorm = Math.min(3.0, (state.rfVoltageMV / 12.0) * rfQuality);
     // Synchrotron radiation visibility scales logarithmically from real MeV/turn!
     const syncRate = metrics.syncLossMeVPerTurn > 0.05
       ? Math.min(2.2, 0.25 + Math.log10(1.0 + metrics.syncLossMeVPerTurn) * 0.42)

@@ -402,12 +402,10 @@ fn eval_stel_B(pos: vec3<f32>) -> vec4<f32> {
 
   var B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
   if (sp.bs_ctrl.x > 0.5) {
-    // Live 3D GPU Biot-Savart magnetic field integrated directly from the twisted modular coils!
-    // Replaces analytic toroidal field with real 3D coil B(x) AND modulates the local helical
-    // rotational-transform field by |B_biot| / B0 so a quenched modular coil opens a true local hole!
+    // ZERO-FAKE Stage 2: 100% raw 3D GPU Biot-Savart B(x) integrated directly from the 40 modular coils
+    // + 4 balanced (+I,-I,+I,-I) l=2 superconducting helical windings (I_p == 0, ZERO analytic B_R/B_Z crutch!).
     let bs4 = sample_biot_savart_toroidal(pos, sp.bs_rz);
-    let b_ratio = clamp(bs4.w / max(0.05, sp.bs_ctrl.y), 0.0, 2.2);
-    B_vec = bs4.xyz + (e_R * B_R + e_Z * B_Z) * b_ratio;
+    B_vec = bs4.xyz;
   }
   return vec4<f32>(B_vec, psi_now);
 }
@@ -728,7 +726,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v4',
+    cacheKey: 'ulg-stellarator-pic-boris.v5',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',

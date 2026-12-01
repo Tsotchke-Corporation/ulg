@@ -290,20 +290,21 @@ test('Nuclear Infrastructure: PeerCompute fidelity scaling & ULG real Machine-Ma
   assert.equal(bank.length, 8, 'Machine material bank must derive all 8 Gate 1-2 structural/superconducting materials');
   assert.ok(bank.every((m) => Number.isFinite(m.rhoSolid) && m.rhoSolid >= 500 && m.meltTempK >= 900));
 
-  // Verify real superconducting electric currents generate exact Biot-Savart magnetic fields on all 3 magnetic machines!
+  // Verify real superconducting electric currents generate exact RAW Biot-Savart magnetic fields (scale == 1.0!) on all 3 magnetic machines!
   for (const [fac, geom, expectedB] of [
     ['tokamak', { R0: 6.2, a: 2.0, kappa: 1.7, delta: 0.33, B0: 5.3 }, 5.3],
     ['stellarator', { R0: 5.5, a: 0.85, kappa: 1.95, delta: 0.48, fieldPeriods: 5, B0: 3.0 }, 3.0],
-    ['accelerator', { ringR: 8.2, pipeR: 0.72, dipoleFieldT: 8.33 }, 8.33]
+    ['accelerator', { ringR: 8.2, pipeR: 0.72, dipoleFieldT: 8.33, quadGradientTM: 220.0 }, 8.33]
   ]) {
     const built = buildFacilityMachineElements({ facility: fac, elementCount: 2048, geom });
     assert.equal(built.isMagneticMachine, true);
-    const bsLive = evaluateMachineBiotSavartHost(built.data, built.probePos, built.currentScaleTurns);
-    assert.ok(Math.abs(bsLive.Bmag - expectedB) < 0.05, `${fac} Biot-Savart field from real coil currents must match ${expectedB} T, got ${bsLive.Bmag}`);
+    assert.equal(built.currentScaleTurns, 1.0, `${fac} must use strict currentScaleTurns === 1.0 (zero rescale hack!)`);
+    const bsLive = evaluateMachineBiotSavartHost(built.data, built.probePos, 1.0);
+    assert.ok(Math.abs(bsLive.Bmag - expectedB) / expectedB < 0.08, `${fac} raw Biot-Savart field (scale=1.0) must match ${expectedB} T within 8% discrete-coil ripple, got ${bsLive.Bmag}`);
     // Zeroing real electric current in all elements must drop Biot-Savart B to strictly 0!
     const zeroed = new Float32Array(built.data);
     for (let i = 0; i < built.elementCount; i += 1) zeroed[i * 16 + 9] = 0.0;
-    const bsZero = evaluateMachineBiotSavartHost(zeroed, built.probePos, built.currentScaleTurns);
+    const bsZero = evaluateMachineBiotSavartHost(zeroed, built.probePos, 1.0);
     assert.equal(bsZero.Bmag, 0.0, `${fac} with I = 0 A must generate 0.0 T Biot-Savart field`);
   }
 

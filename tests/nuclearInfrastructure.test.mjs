@@ -1,0 +1,277 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildStellaratorPicParticlesBuffer,
+  computeStellaratorEquilibriumMetrics,
+  evaluateStellaratorB3d,
+  evaluateStellaratorPsi3d,
+  registerStellaratorFusionClosure,
+  registerStellaratorFusionModule
+} from '../src/runtime/plasma/stellaratorFusionGpu.js';
+import {
+  ACCELERATOR_SPECIES,
+  buildAcceleratorPicParticlesBuffer,
+  computeSynchrotronMetrics,
+  registerParticleAcceleratorClosure,
+  registerParticleAcceleratorModule,
+  resolveAcceleratorSpeciesBank
+} from '../src/runtime/plasma/particleAcceleratorGpu.js';
+import {
+  KEEPIN_U235_BETA_TOTAL,
+  buildRbmkDynamicsSceneSpecs,
+  evaluateRbmkReactivity,
+  registerRbmkFissionClosure,
+  registerRbmkFissionModule,
+  resolveRbmkMaterials,
+  resolveRbmkNuclearBank
+} from '../src/runtime/nuclear/rbmkFissionDynamicsGpu.js';
+import {
+  FLIBE_BOIL_TEMP_K,
+  FLIBE_MELT_TEMP_K,
+  FLIBE_PRESSURE_MPA,
+  buildThoriumMsrParticlesBuffer,
+  evaluateThoriumMsrReactivity,
+  registerThoriumMsrClosure,
+  registerThoriumMsrModule,
+  resolveThoriumMsrMaterials,
+  resolveThoriumMsrNuclearBank
+} from '../src/runtime/nuclear/thoriumMsrGpu.js';
+import {
+  buildAcceleratorGuideLinesMesh,
+  buildAcceleratorRingMesh,
+  buildRbmkControlRodsMesh,
+  buildRbmkElenaLidMesh,
+  buildRbmkFacilityCutawayMesh,
+  buildRbmkSteamFlowLinesMesh,
+  buildStellaratorCutawayMesh,
+  buildStellaratorFieldLinesMesh,
+  buildThoriumMsrCutawayMesh
+} from '../src/demos/ulgNuclearInfrastructureRenderer.js';
+import {
+  buildFacilityMachineElements,
+  evaluateMachineBiotSavartHost,
+  registerMachineMaterialsClosure,
+  registerMachineMaterialsModule,
+  resolveMachineMaterialBank
+} from '../src/runtime/nuclear/infrastructureMachineMaterialsGpu.js';
+import {
+  NUCLEAR_FIDELITY_PRESETS,
+  resolveNuclearFidelityConfig
+} from '../src/runtime/ulgPeerComputeCapabilities.js';
+import { ClosureRegistry } from '../src/runtime/ClosureRegistry.js';
+import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
+
+test('Stellarator: exact div(B) = 0 3D helical field, zero plasma current (I_p = 0), QI vs LHD ripple & twisted coil mesh', () => {
+  const w7x = computeStellaratorEquilibriumMetrics({
+    majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5, iotaEdge: 0.96,
+    toroidalFieldB0T: 3.0, effectiveRippleEps: 0.008
+  });
+  const lhd = computeStellaratorEquilibriumMetrics({
+    majorRadiusM: 5.8, minorRadiusM: 0.92, fieldPeriods: 10, iotaEdge: 1.45,
+    toroidalFieldB0T: 3.6, effectiveRippleEps: 0.045
+  });
+  assert.equal(w7x.Ip, 0.0, 'Stellarator must have strictly zero toroidal plasma current');
+  assert.ok(w7x.qiOptimizationFactor > lhd.qiOptimizationFactor * 1.2, 'Quasi-isodynamic W7-X must outperform higher-ripple LHD');
+
+  // Verify exact div(B) = 0 numerically in 3D Cartesian coordinates at multiple non-planar points!
+  const h = 1e-3;
+  for (const [x, y, z] of [[5.6, 0.18, 0.45], [-3.2, -0.22, 4.6], [1.9, 0.31, -5.2]]) {
+    const bxp = evaluateStellaratorB3d(x + h, y, z, w7x);
+    const bxm = evaluateStellaratorB3d(x - h, y, z, w7x);
+    const byp = evaluateStellaratorB3d(x, y + h, z, w7x);
+    const bym = evaluateStellaratorB3d(x, y - h, z, w7x);
+    const bzp = evaluateStellaratorB3d(x, y, z + h, w7x);
+    const bzm = evaluateStellaratorB3d(x, y, z - h, w7x);
+    const b0 = evaluateStellaratorB3d(x, y, z, w7x);
+    const divB = (bxp.Bx - bxm.Bx + byp.By - bym.By + bzp.Bz - bzm.Bz) / (2 * h);
+    const bMag = Math.hypot(b0.Bx, b0.By, b0.Bz);
+    assert.ok(Math.abs(divB) / bMag < 5e-3, `3D Stellarator field must satisfy div(B) ~ 0, got |divB|/|B|=${Math.abs(divB) / bMag}`);
+  }
+
+  // Cross-section rotates between phi=0 (bean) and phi=pi/N_p (triangle)
+  const psi0 = evaluateStellaratorPsi3d(w7x.R0 + w7x.a * 0.6, 0.0, 0.0, w7x);
+  const psiHalf = evaluateStellaratorPsi3d(w7x.R0 + w7x.a * 0.6, Math.PI / w7x.fieldPeriods, 0.0, w7x);
+  assert.notEqual(Math.round(psi0 * 100), Math.round(psiHalf * 100), '3D stellarator flux surface must twist across half field period');
+
+  const mesh = buildStellaratorCutawayMesh(w7x, 250);
+  assert.ok(mesh.vertices.length > 10000 && mesh.indexCount > 6000);
+  const lines = buildStellaratorFieldLinesMesh(w7x);
+  assert.ok(lines.vertexCount > 400);
+  const pic = buildStellaratorPicParticlesBuffer({ particleCount: 512, eq: w7x });
+  assert.equal(pic.length, 512 * 12);
+});
+
+test('Circular Particle Accelerator: exact LHC 7 TeV rigidity, LEP Larmor gamma^4 radiation & Gate 1 Pb-208 heavy ions', () => {
+  const bank = resolveAcceleratorSpeciesBank();
+  assert.equal(bank.pb208.chargeZ, 82);
+  assert.equal(bank.pb208.nucleonsA, 208);
+  assert.ok(bank.pb208.restMassGeV > 192.0 && bank.pb208.restMassGeV < 196.0, `Gate 1 Pb-208 mass ~193.7 GeV, got ${bank.pb208.restMassGeV}`);
+
+  const lhc = computeSynchrotronMetrics({
+    species: ACCELERATOR_SPECIES.PROTON,
+    circumferenceM: 26658.883, bendingRadiusM: 2803.95, dipoleFieldT: 8.33, quadGradientTM: 220.0
+  });
+  // LHC 8.33 T * 2803.95 m -> B*rho = 23,357 T*m -> E_beam = 7.002 TeV, sqrt(s) = 14.0 TeV!
+  assert.ok(lhc.beamEnergyTeV > 6.8 && lhc.beamEnergyTeV < 7.2, `LHC 8.33T proton energy ~7.0 TeV, got ${lhc.beamEnergyTeV}`);
+  assert.ok(lhc.gamma > 7200 && lhc.beta > 0.999999);
+  assert.equal(lhc.fodoStable, true);
+  assert.ok(lhc.luminosityCm2S > 1e33, `LHC luminosity should exceed 1e33 cm^-2 s^-1, got ${lhc.luminosityCm2S}`);
+  assert.ok(lhc.syncLossMeVPerTurn < 0.02, `Protons at 7 TeV radiate only ~6.7 keV/turn, got ${lhc.syncLossMeVPerTurn} MeV`);
+
+  const lep = computeSynchrotronMetrics({
+    species: ACCELERATOR_SPECIES.ELECTRON,
+    circumferenceM: 26658.883, bendingRadiusM: 3096.0, dipoleFieldT: 0.112, quadGradientTM: 3.4, rfVoltageMV: 3500.0
+  });
+  // LEP ~104 GeV electrons (gamma > 200,000) radiate >2,500 MeV/turn via exact Larmor gamma^4!
+  assert.equal(lep.fodoStable, true, 'LEP 3.4 T/m FODO quadrupoles must lock 104 GeV electron beam');
+  assert.ok(lep.beamEnergyGeV > 95 && lep.beamEnergyGeV < 115, `LEP beam ~104 GeV, got ${lep.beamEnergyGeV}`);
+  assert.ok(lep.syncLossMeVPerTurn > 2500, `LEP e- Larmor gamma^4 loss must exceed 2,500 MeV/turn, got ${lep.syncLossMeVPerTurn}`);
+  assert.ok(lep.syncLossMeVPerTurn > lhc.syncLossMeVPerTurn * 1e5, 'Electron synchrotron loss must dwarf proton loss');
+
+  const noQuad = computeSynchrotronMetrics({ species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 0.0 });
+  assert.equal(noQuad.fodoStable, false, 'G = 0 quadrupoles must lose FODO strong focusing');
+
+  const mesh = buildAcceleratorRingMesh({ ringR: lhc.visualRingRadiusM, pipeR: lhc.visualPipeRadiusM, cutawayDeg: 270 });
+  assert.ok(mesh.vertices.length > 8000 && mesh.indexCount > 5000);
+  const guides = buildAcceleratorGuideLinesMesh({ ringR: lhc.visualRingRadiusM, quadGradientTM: 220 });
+  assert.ok(guides.vertexCount > 400);
+  const pic = buildAcceleratorPicParticlesBuffer({ particleCount: 512, metrics: lhc });
+  assert.equal(pic.length, 512 * 12);
+});
+
+test('Chernobyl RBMK Fission + Dynamics Steam Chambers: Gate 1 U-235 Q, positive void coeff, AZ-5 graphite-tip spike & WCSPH specs', () => {
+  const bank = resolveRbmkNuclearBank();
+  assert.ok(bank.qRecoverableMeV >= 185 && bank.qRecoverableMeV <= 212, `Gate 1 U-235 fission Q ~200 MeV, got ${bank.qRecoverableMeV}`);
+  assert.ok(Math.abs(KEEPIN_U235_BETA_TOTAL - 0.0065) < 0.0002);
+
+  const mats = resolveRbmkMaterials();
+  assert.ok(mats.uranium.rhoSolid > 500 && Number.isFinite(mats.uranium.rhoSolid), 'Gate 1-2 Uranium record must resolve cleanly');
+  assert.ok(mats.graphite.meltTempK > 3000, 'Gate 1-2 Carbon/Graphite must be refractory');
+  assert.ok(mats.steel.rhoSolid > 7000, 'Gate 1-2 Iron/Steel Elena shield must be dense (>7,000 kg/m^3)');
+  assert.ok(mats.water.boilTempK > 360 && mats.water.boilTempK < 390, 'Gate 1-2 H2O boiling point ~373 K');
+
+  // Verify POSITIVE void coefficient (alpha_V > 0): higher steam void -> higher reactivity!
+  const lowVoid = evaluateRbmkReactivity({ rodInsertionFrac: 0.45, voidFraction: 0.10, fuelTempK: 900, xenonNorm: 0.5 });
+  const highVoid = evaluateRbmkReactivity({ rodInsertionFrac: 0.45, voidFraction: 0.75, fuelTempK: 900, xenonNorm: 0.5 });
+  assert.ok(highVoid.reactivityDollars > lowVoid.reactivityDollars + 2.5, 'RBMK positive void coefficient must add >+$2.5 across 65% voiding');
+
+  // Verify AZ-5 Graphite displacer tip positive spike when rods were withdrawn (low ORM)!
+  const preAz5 = evaluateRbmkReactivity({ rodInsertionFrac: 0.08, voidFraction: 0.25, fuelTempK: 850, xenonNorm: 1.25, az5ElapsedS: -1 });
+  const duringAz5 = evaluateRbmkReactivity({ rodInsertionFrac: 0.14, voidFraction: 0.35, fuelTempK: 850, xenonNorm: 1.25, az5ElapsedS: 1.8, initialRodInsertionAtAz5: 0.08, graphiteTippedRods: true });
+  const duringAz5Safe = evaluateRbmkReactivity({ rodInsertionFrac: 0.14, voidFraction: 0.35, fuelTempK: 850, xenonNorm: 1.25, az5ElapsedS: 1.8, initialRodInsertionAtAz5: 0.08, graphiteTippedRods: false });
+  assert.ok(duringAz5.rhoGraphiteTip > 0.006, 'AZ-5 graphite tips must inject positive scram reactivity spike');
+  assert.ok(duringAz5.reactivityDollars > preAz5.reactivityDollars + 1.0, 'AZ-5 graphite tip must drive reactivity upward into prompt criticality');
+  assert.equal(duringAz5Safe.rhoGraphiteTip, 0.0, 'Post-1986 retrofitted Boron-only rods must eliminate the AZ-5 graphite-tip positive spike');
+
+  // Verify 3D cutaway Chernobyl RBMK-1000 facility, 21 moving control rods, Elena biological shield & steam flow guides!
+  const rbmkMesh = buildRbmkFacilityCutawayMesh(235);
+  assert.ok(rbmkMesh.vertices.length > 20000 && rbmkMesh.indexCount > 12000, 'Cutaway Chernobyl RBMK facility mesh must contain rich architectural geometry');
+  const rodsMesh = buildRbmkControlRodsMesh();
+  assert.ok(rodsMesh.vertices.length > 6000 && rodsMesh.indexCount > 3000, 'RBMK must build 21 multi-section moving control rods');
+  const elenaMesh = buildRbmkElenaLidMesh(235);
+  assert.ok(elenaMesh.vertices.length > 2000 && elenaMesh.indexCount > 1000, 'RBMK must build Elena checkerboard biological shield mesh');
+  const steamGuides = buildRbmkSteamFlowLinesMesh();
+  assert.ok(steamGuides.vertexCount >= 18, 'RBMK must expose steam/coolant flow circuit guides');
+
+  // Verify canonical Material Dynamics WCSPH + rigid core & Elena lid specs!
+  const specs = buildRbmkDynamicsSceneSpecs({ compactMobile: true });
+  assert.ok(specs.rigidBodySpecs.length >= 35, 'RBMK must contain Graphite, Uranium, Boron & Iron Elena lid rigid bodies');
+  assert.ok(specs.freeFluidParticles.length >= 200, 'RBMK must contain live WCSPH H2O coolant particles');
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'W'));
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'C'));
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'B'));
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'Fe'));
+});
+
+test('Thorium Molten Salt Reactor (LFTR/MSR): Gate 1 Th-232->U-233 Q, atmospheric FLiBe, negative alpha_T & freeze-plug subcriticality', () => {
+  const bank = resolveThoriumMsrNuclearBank();
+  assert.ok(bank.qU233FissionMeV >= 188 && bank.qU233FissionMeV <= 208, `Gate 1 U-233 fission Q ~198 MeV, got ${bank.qU233FissionMeV}`);
+  assert.ok(bank.etaThermal > 2.0, 'U-233 thermal eta must exceed 2.0 to enable Thorium breeding');
+  assert.equal(FLIBE_MELT_TEMP_K, 732.0);
+  assert.equal(FLIBE_BOIL_TEMP_K, 1703.0);
+  assert.ok(FLIBE_PRESSURE_MPA < 0.12, 'MSR operates at atmospheric 1 atm pressure');
+
+  const mats = resolveThoriumMsrMaterials();
+  assert.ok(mats.thorium.rhoSolid > 500 && Number.isFinite(mats.thorium.rhoSolid), 'Gate 1-2 Thorium record must resolve cleanly');
+  assert.ok(mats.hastelloyNi.rhoSolid > 7500, 'Gate 1-2 Nickel alloy vessel');
+
+  // Verify NEGATIVE thermal expansion reactivity coefficient (alpha_T < 0)!
+  const cool = evaluateThoriumMsrReactivity({ saltTempK: 850, refTempK: 923, coreSaltFraction: 1.0 });
+  const hot = evaluateThoriumMsrReactivity({ saltTempK: 1050, refTempK: 923, coreSaltFraction: 1.0 });
+  assert.ok(hot.reactivityPcm < cool.reactivityPcm - 1000, 'MSR alpha_T = -6.8 pcm/K must insert strong negative reactivity on heating');
+
+  // Verify Passive Freeze-Plug Drain forces deep subcriticality!
+  const drained = evaluateThoriumMsrReactivity({ saltTempK: 923, refTempK: 923, coreSaltFraction: 0.25 });
+  assert.equal(drained.inherentlySubcritical, true);
+  assert.ok(drained.kEff < 0.90, `Draining fuel salt into dump tank must drop k_eff < 0.90, got ${drained.kEff}`);
+
+  const mesh = buildThoriumMsrCutawayMesh(240);
+  assert.ok(mesh.vertices.length > 4000 && mesh.indexCount > 2500);
+  const parts = buildThoriumMsrParticlesBuffer({ particleCount: 512 });
+  assert.equal(parts.length, 512 * 12);
+});
+
+test('Nuclear Infrastructure: PeerCompute fidelity scaling & ULG real Machine-Material Biot-Savart superconducting coils', async () => {
+  const mobFid = resolveNuclearFidelityConfig({ compactMobileGpuMode: true, isMobile: true, webgpu: { maxStorageBufferBindingSizeMB: 128 } }, 'auto');
+  const wsFid = resolveNuclearFidelityConfig({ compactMobileGpuMode: false, isMobile: false, nuclearAutoTier: 'workstation', webgpu: { maxStorageBufferBindingSizeMB: 1024 } }, 'auto');
+  const ultraFid = resolveNuclearFidelityConfig({ webgpu: { maxStorageBufferBindingSizeMB: 1024 } }, 'ultra');
+  assert.ok(mobFid.picParticles < wsFid.picParticles && wsFid.picParticles < ultraFid.picParticles, 'PeerCompute capabilities must scale PIC particles cleanly from mobile to ultra');
+  assert.ok(mobFid.machineElements < wsFid.machineElements && wsFid.machineElements < ultraFid.machineElements, 'PeerCompute capabilities must scale GPU machine elements cleanly');
+  assert.equal(NUCLEAR_FIDELITY_PRESETS.ultra.machineElements, 24576);
+
+  const bank = resolveMachineMaterialBank();
+  assert.equal(bank.length, 8, 'Machine material bank must derive all 8 Gate 1-2 structural/superconducting materials');
+  assert.ok(bank.every((m) => Number.isFinite(m.rhoSolid) && m.rhoSolid >= 500 && m.meltTempK >= 900));
+
+  // Verify real superconducting electric currents generate exact Biot-Savart magnetic fields on all 3 magnetic machines!
+  for (const [fac, geom, expectedB] of [
+    ['tokamak', { R0: 6.2, a: 2.0, kappa: 1.7, delta: 0.33, B0: 5.3 }, 5.3],
+    ['stellarator', { R0: 5.5, a: 0.85, kappa: 1.95, delta: 0.48, fieldPeriods: 5, B0: 3.0 }, 3.0],
+    ['accelerator', { ringR: 8.2, pipeR: 0.72, dipoleFieldT: 8.33 }, 8.33]
+  ]) {
+    const built = buildFacilityMachineElements({ facility: fac, elementCount: 2048, geom });
+    assert.equal(built.isMagneticMachine, true);
+    const bsLive = evaluateMachineBiotSavartHost(built.data, built.probePos, built.currentScaleTurns);
+    assert.ok(Math.abs(bsLive.Bmag - expectedB) < 0.05, `${fac} Biot-Savart field from real coil currents must match ${expectedB} T, got ${bsLive.Bmag}`);
+    // Zeroing real electric current in all elements must drop Biot-Savart B to strictly 0!
+    const zeroed = new Float32Array(built.data);
+    for (let i = 0; i < built.elementCount; i += 1) zeroed[i * 16 + 9] = 0.0;
+    const bsZero = evaluateMachineBiotSavartHost(zeroed, built.probePos, built.currentScaleTurns);
+    assert.equal(bsZero.Bmag, 0.0, `${fac} with I = 0 A must generate 0.0 T Biot-Savart field`);
+  }
+
+  for (const fac of ['rbmk', 'msr']) {
+    const built = buildFacilityMachineElements({ facility: fac, elementCount: 2048 });
+    assert.equal(built.elementCount, 2048);
+    assert.equal(built.isMagneticMachine, false);
+  }
+});
+
+test('Nuclear Infrastructure: all 4 new facility modules, machine solver & closures register cleanly on ULG registries', async () => {
+  const modReg = createSimulationModuleRegistry();
+  assert.ok(registerStellaratorFusionModule(modReg));
+  assert.ok(registerParticleAcceleratorModule(modReg));
+  assert.ok(registerRbmkFissionModule(modReg));
+  assert.ok(registerThoriumMsrModule(modReg));
+  assert.ok(registerMachineMaterialsModule(modReg));
+  assert.equal(modReg.hasModule('stellarator-fusion-pic-3d@1'), true);
+  assert.equal(modReg.hasModule('circular-synchrotron-pic@1'), true);
+  assert.equal(modReg.hasModule('rbmk-fission-sph-steam@1'), true);
+  assert.equal(modReg.hasModule('thorium-msr-flibe-gpu@1'), true);
+  assert.equal(modReg.hasModule('nuclear-machine-materials-em-thermal@1'), true);
+
+  const store = new Map();
+  const clReg = new ClosureRegistry({
+    artifactCache: {
+      async put(a) { const u = `test://${a.closureId}`; store.set(u, a); return u; },
+      async get(u) { return store.get(u) ?? null; },
+      async has(u) { return store.has(u); }
+    }
+  });
+  assert.ok(await registerStellaratorFusionClosure(clReg));
+  assert.ok(await registerParticleAcceleratorClosure(clReg));
+  assert.ok(await registerRbmkFissionClosure(clReg));
+  assert.ok(await registerThoriumMsrClosure(clReg));
+  assert.ok(await registerMachineMaterialsClosure(clReg));
+});

@@ -537,6 +537,7 @@ export default defineConfig({
         index: fileURLToPath(new URL('./index.html', import.meta.url)),
         desktop: fileURLToPath(new URL('./desktop.html', import.meta.url)),
         dynamics: fileURLToPath(new URL('./dynamics.html', import.meta.url)),
+        nuclearInfrastructure: fileURLToPath(new URL('./nuclear-infrastructure.html', import.meta.url)),
         tokamak: fileURLToPath(new URL('./tokamak.html', import.meta.url)),
         elementsLab: fileURLToPath(new URL('./elements-lab.html', import.meta.url)),
         organicLab: fileURLToPath(new URL('./organic-lab.html', import.meta.url)),

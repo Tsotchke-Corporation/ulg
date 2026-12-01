@@ -1,0 +1,2071 @@
+// Canonical Unified First-Principles WebGPU Renderer for ULG Nuclear Infrastructure
+// (`src/demos/ulgNuclearInfrastructureRenderer.js`).
+//
+// Renders ALL 5 flagship nuclear & high-energy facilities on one shared WebGPU device & canvas,
+// strictly dogfooding `ULG_MATERIAL_PBR_WGSL` (Cook-Torrance GGX, complex (n,k) Fresnel, Planck
+// blackbody emission, ACES filmic) AND zero-copy resident GPU buffers from ULG's canonical
+// Material Dynamics WCSPH + DLM Rigid engine for the cutaway Chernobyl RBMK-1000 facility:
+//   1. Tokamak Fusion Reactor (cutaway D-vessel, 18 TF coils, CS, PF rings, glowing W divertor, PIC)
+//   2. 3D Helical Stellarator (50 twisted non-planar modular coils, 5/10-fold rotating bean vessel, PIC)
+//   3. Circular Particle Accelerator (24 Dipole cryostats, 24 QF/QD Quadrupoles, Nb RF cavities, 2 IP detectors, beams/jets)
+//   4. Cutaway Chernobyl RBMK-1000 Nuclear Power Plant (concrete vault, graphite stack, 21 moving Boron/Graphite-tip
+//      control rods, tilting "Elena" biological shield, twin horizontal Steam Separator Drums, Main Circulation Pumps,
+//      spinning K-1000 Steam Turbine, overhead bridge crane + live zero-copy Material Dynamics WCSPH water/steam/shards!)
+//   5. Thorium Molten Salt Reactor (cutaway Hastelloy-N vessel, hexagonal Graphite core, HX loop, Freeze Plug & Dump Tank)
+
+import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
+import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
+import {
+  buildHelicalFieldLinesMesh,
+  buildTokamakCutawayMesh
+} from './ulgTokamakRenderer.js';
+import {
+  evaluateStellaratorAxis,
+  evaluateStellaratorB3d
+} from '../runtime/plasma/stellaratorFusionGpu.js';
+import { resolveDynamicsMaterial } from '../runtime/sph/materialDynamicsBank.js';
+
+// ---- Column-Major Matrix Helpers ----
+
+function mat4Perspective(fovyRad, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovyRad * 0.5);
+  const nf = 1.0 / (near - far);
+  const out = new Float32Array(16);
+  out[0] = f / Math.max(0.1, aspect);
+  out[5] = f;
+  out[10] = far * nf;
+  out[11] = -1;
+  out[14] = far * near * nf;
+  return out;
+}
+
+function mat4LookAt(eye, target, up = [0, 1, 0]) {
+  let zx = eye[0] - target[0];
+  let zy = eye[1] - target[1];
+  let zz = eye[2] - target[2];
+  let len = Math.hypot(zx, zy, zz) || 1;
+  zx /= len; zy /= len; zz /= len;
+  let xx = up[1] * zz - up[2] * zy;
+  let xy = up[2] * zx - up[0] * zz;
+  let xz = up[0] * zy - up[1] * zx;
+  len = Math.hypot(xx, xy, xz) || 1;
+  xx /= len; xy /= len; xz /= len;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const out = new Float32Array(16);
+  out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+  out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+  out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+  out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+  out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+  out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+  out[15] = 1;
+  return out;
+}
+
+function mat4Mul(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c += 1) {
+    const b0 = b[c * 4 + 0]; const b1 = b[c * 4 + 1];
+    const b2 = b[c * 4 + 2]; const b3 = b[c * 4 + 3];
+    out[c * 4 + 0] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return out;
+}
+
+// ---- Shared Procedural 3D Geometry Primitives ----
+// Vertex layout: 8 floats = 32 bytes [x, y, z, nx, ny, nz, matTag, heatMask]
+//   matTag 0 = Copper / NbTi Coils (Gate 1-2 Cu)
+//   matTag 1 = Cryostat Steel / Support Frame / Floor
+//   matTag 2 = Beryllium First-Wall / Blanket (Gate 1-2 Be)
+//   matTag 3 = Incandescent Hot Target (Tungsten Divertor / Beam Collimator / MSR Freeze Plug -> live Planck T!)
+//   matTag 4 = Superconducting Dipole Cryostat (CERN Cobalt-Blue Steel)
+//   matTag 5 = Niobium RF Cavity / Hastelloy-N Nickel Alloy Vessel (Gate 1-2 Nb / Ni)
+//   matTag 6 = Nuclear Graphite Moderator Core (Gate 1-2 C)
+
+function pushQuad(verts, idx, p0, p1, p2, p3, matTag, heatMask = 0.0, flip = false) {
+  const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+  let nx = e1y * e2z - e1z * e2y;
+  let ny = e1z * e2x - e1x * e2z;
+  let nz = e1x * e2y - e1y * e2x;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  nx /= nLen; ny /= nLen; nz /= nLen;
+  if (flip) { nx = -nx; ny = -ny; nz = -nz; }
+  const base = verts.length / 8;
+  const pts = [p0, p1, p2, p3];
+  for (let k = 0; k < 4; k += 1) {
+    verts.push(pts[k][0], pts[k][1], pts[k][2], nx, ny, nz, matTag, heatMask);
+  }
+  if (!flip) idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  else idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+}
+
+function pushCylinderZ(verts, idx, cx, cy, cz, r0, r1, y0, y1, segs, phiStart, phiEnd, matTag, heatMask = 0.0, capEnds = true) {
+  for (let s = 0; s < segs; s += 1) {
+    const a0 = phiStart + (s / segs) * (phiEnd - phiStart);
+    const a1 = phiStart + ((s + 1) / segs) * (phiEnd - phiStart);
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const p0 = [cx + r0 * c0, cy + y0, cz + r0 * s0];
+    const p1 = [cx + r0 * c1, cy + y0, cz + r0 * s1];
+    const p2 = [cx + r1 * c1, cy + y1, cz + r1 * s1];
+    const p3 = [cx + r1 * c0, cy + y1, cz + r1 * s0];
+    pushQuad(verts, idx, p0, p1, p2, p3, matTag, heatMask, false);
+    if (capEnds) {
+      pushQuad(verts, idx, [cx, cy + y1, cz], p3, p2, [cx, cy + y1, cz], matTag, heatMask, false);
+      pushQuad(verts, idx, [cx, cy + y0, cz], p1, p0, [cx, cy + y0, cz], matTag, heatMask, false);
+    }
+  }
+}
+
+function pushBox(verts, idx, cx, cy, cz, hx, hy, hz, matTag, heatMask = 0.0) {
+  const x0 = cx - hx, x1 = cx + hx;
+  const y0 = cy - hy, y1 = cy + hy;
+  const z0 = cz - hz, z1 = cz + hz;
+  pushQuad(verts, idx, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], matTag, heatMask);
+  pushQuad(verts, idx, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], matTag, heatMask);
+  pushQuad(verts, idx, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], matTag, heatMask);
+  pushQuad(verts, idx, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], matTag, heatMask);
+  pushQuad(verts, idx, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], matTag, heatMask);
+  pushQuad(verts, idx, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], matTag, heatMask);
+}
+
+// Horizontal cylinder aligned along the Z axis (for Twin Horizontal Steam Separator Drums!)
+function pushCylinderAlongZ(verts, idx, cx, cy, z0, z1, radius, segs, angStart, angEnd, matTag, heatMask = 0.0, capBack = true, capFront = true) {
+  for (let s = 0; s < segs; s += 1) {
+    const a0 = angStart + (s / segs) * (angEnd - angStart);
+    const a1 = angStart + ((s + 1) / segs) * (angEnd - angStart);
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const p0 = [cx + radius * c0, cy + radius * s0, z0];
+    const p1 = [cx + radius * c1, cy + radius * s1, z0];
+    const p2 = [cx + radius * c1, cy + radius * s1, z1];
+    const p3 = [cx + radius * c0, cy + radius * s0, z1];
+    pushQuad(verts, idx, p0, p1, p2, p3, matTag, heatMask, false);
+    if (capBack) {
+      pushQuad(verts, idx, [cx, cy, z0], p1, p0, [cx, cy, z0], matTag, heatMask, false);
+    }
+    if (capFront) {
+      pushQuad(verts, idx, [cx, cy, z1], p3, p2, [cx, cy, z1], matTag, heatMask, false);
+    }
+  }
+}
+
+// Horizontal cylinder aligned along the X axis (for High-Pressure Steam Turbine & Headers!)
+function pushCylinderAlongX(verts, idx, x0, x1, cy, cz, r0, r1, segs, angStart, angEnd, matTag, heatMask = 0.0, capEnds = true) {
+  for (let s = 0; s < segs; s += 1) {
+    const a0 = angStart + (s / segs) * (angEnd - angStart);
+    const a1 = angStart + ((s + 1) / segs) * (angEnd - angStart);
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const p0 = [x0, cy + r0 * c0, cz + r0 * s0];
+    const p1 = [x0, cy + r0 * c1, cz + r0 * s1];
+    const p2 = [x1, cy + r1 * c1, cz + r1 * s1];
+    const p3 = [x1, cy + r1 * c0, cz + r1 * s0];
+    pushQuad(verts, idx, p0, p1, p2, p3, matTag, heatMask, false);
+    if (capEnds) {
+      pushQuad(verts, idx, [x0, cy, cz], p1, p0, [x0, cy, cz], matTag, heatMask, false);
+      pushQuad(verts, idx, [x1, cy, cz], p3, p2, [x1, cy, cz], matTag, heatMask, false);
+    }
+  }
+}
+
+// Arbitrary 3D pipe segment between pA and pB
+function pushPipeSegment(verts, idx, pA, pB, radius, segs, matTag, heatMask = 0.0) {
+  const dx = pB[0] - pA[0], dy = pB[1] - pA[1], dz = pB[2] - pA[2];
+  const len = Math.hypot(dx, dy, dz) || 1e-4;
+  const tx = dx / len, ty = dy / len, tz = dz / len;
+  const ref = Math.abs(ty) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  let ux = ref[1] * tz - ref[2] * ty;
+  let uy = ref[2] * tx - ref[0] * tz;
+  let uz = ref[0] * ty - ref[1] * tx;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen; uy /= uLen; uz /= uLen;
+  const vx = ty * uz - tz * uy;
+  const vy = tz * ux - tx * uz;
+  const vz = tx * uy - ty * ux;
+  for (let s = 0; s < segs; s += 1) {
+    const a0 = (s / segs) * Math.PI * 2;
+    const a1 = ((s + 1) / segs) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const r0x = radius * (ux * c0 + vx * s0), r0y = radius * (uy * c0 + vy * s0), r0z = radius * (uz * c0 + vz * s0);
+    const r1x = radius * (ux * c1 + vx * s1), r1y = radius * (uy * c1 + vy * s1), r1z = radius * (uz * c1 + vz * s1);
+    pushQuad(
+      verts, idx,
+      [pA[0] + r0x, pA[1] + r0y, pA[2] + r0z],
+      [pA[0] + r1x, pA[1] + r1y, pA[2] + r1z],
+      [pB[0] + r1x, pB[1] + r1y, pB[2] + r1z],
+      [pB[0] + r0x, pB[1] + r0y, pB[2] + r0z],
+      matTag, heatMask, false
+    );
+  }
+}
+
+// ---- 2. Procedural 3D Twisted Helical Stellarator Cutaway Vessel & 50 Non-Planar Modular Coils ----
+
+function stellaratorSurfacePoint(eq, phi, theta, radialScale = 1.0) {
+  const { rAx, zAx } = evaluateStellaratorAxis(phi, eq);
+  const invSqrtK = 1.0 / Math.sqrt(Math.max(1.0, eq.kappa));
+  const aShort = eq.a * radialScale * invSqrtK;
+  const aLong = eq.a * radialScale / invSqrtK;
+  const vn = Math.sin(theta);
+  const beanShift = eq.delta * Math.cos(eq.fieldPeriods * phi) * (vn * vn) * 0.45;
+  const un = Math.cos(theta) - beanShift;
+  const u = un * aShort;
+  const v = vn * aLong;
+  const alpha = 0.5 * eq.fieldPeriods * phi;
+  const ca = Math.cos(alpha);
+  const sa = Math.sin(alpha);
+  const R = Math.max(0.45, rAx + u * ca - v * sa);
+  const Z = zAx + u * sa + v * ca;
+  return [R * Math.cos(phi), Z, R * Math.sin(phi)];
+}
+
+export function buildStellaratorCutawayMesh(eq, cutawayDeg = 250) {
+  const verts = [];
+  const idx = [];
+  const cut = Math.max(60, Math.min(360, Number(cutawayDeg) || 250));
+  const arcRad = (cut * Math.PI) / 180;
+  const phiStart = Math.PI * 0.25 + (2 * Math.PI - arcRad) * 0.5;
+  const phiEnd = phiStart + arcRad;
+  const isFull = cut >= 358;
+  const phiSegs = Math.max(48, Math.round((cut / 360) * 110));
+  const polSegs = 28;
+
+  // 1. Twisted 3D Non-Planar Beryllium Vacuum Chamber (inner + outer shells + solid end-caps!)
+  for (let s = 0; s < phiSegs; s += 1) {
+    const ph0 = phiStart + (s / phiSegs) * (phiEnd - phiStart);
+    const ph1 = phiStart + ((s + 1) / phiSegs) * (phiEnd - phiStart);
+    for (let k = 0; k < polSegs; k += 1) {
+      const th0 = (k / polSegs) * Math.PI * 2;
+      const th1 = ((k + 1) / polSegs) * Math.PI * 2;
+      const pi00 = stellaratorSurfacePoint(eq, ph0, th0, 1.24);
+      const pi10 = stellaratorSurfacePoint(eq, ph0, th1, 1.24);
+      const pi11 = stellaratorSurfacePoint(eq, ph1, th1, 1.24);
+      const pi01 = stellaratorSurfacePoint(eq, ph1, th0, 1.24);
+      // 5/5 island divertor heat strips sit near the high-curvature tips (cos(2*th) < -0.6)
+      const isDivStrip = Math.cos(2 * th0) < -0.72;
+      pushQuad(verts, idx, pi00, pi10, pi11, pi01, isDivStrip ? 3 : 2, isDivStrip ? 0.92 : 0.14, true);
+
+      const po00 = stellaratorSurfacePoint(eq, ph0, th0, 1.42);
+      const po10 = stellaratorSurfacePoint(eq, ph0, th1, 1.42);
+      const po11 = stellaratorSurfacePoint(eq, ph1, th1, 1.42);
+      const po01 = stellaratorSurfacePoint(eq, ph1, th0, 1.42);
+      pushQuad(verts, idx, po00, po10, po11, po01, 2, 0.05, false);
+    }
+  }
+  if (!isFull) {
+    for (const [phCap, flipCap] of [[phiStart, false], [phiEnd, true]]) {
+      for (let k = 0; k < polSegs; k += 1) {
+        const th0 = (k / polSegs) * Math.PI * 2;
+        const th1 = ((k + 1) / polSegs) * Math.PI * 2;
+        const pi0 = stellaratorSurfacePoint(eq, phCap, th0, 1.24);
+        const pi1 = stellaratorSurfacePoint(eq, phCap, th1, 1.24);
+        const po0 = stellaratorSurfacePoint(eq, phCap, th0, 1.42);
+        const po1 = stellaratorSurfacePoint(eq, phCap, th1, 1.42);
+        pushQuad(verts, idx, pi0, po0, po1, pi1, 2, 0.20, flipCap);
+      }
+    }
+  }
+
+  // 2. Sculptural Twisted 3D Non-Planar Modular Copper/NbTi Coils (10 coils/period = 50 for W7-X!)
+  //    Each coil warps axially in phi by sin(2*theta - N_p*phi) just like Wendelstein 7-X!
+  const totalCoils = Math.min(60, Math.max(20, eq.fieldPeriods * 8));
+  const coilSegs = 26;
+  const cHalf = Math.max(0.08, eq.a * 0.14);
+  for (let ci = 0; ci < totalCoils; ci += 1) {
+    const phiC = (ci / totalCoils) * Math.PI * 2;
+    const rel = ((phiC - phiStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    if (!isFull && rel > arcRad + 0.05) continue;
+    const dPhiHalf = cHalf / Math.max(1.0, eq.R0);
+    for (let k = 0; k < coilSegs; k += 1) {
+      const th0 = (k / coilSegs) * Math.PI * 2;
+      const th1 = ((k + 1) / coilSegs) * Math.PI * 2;
+      // Authentic 3D non-planar toroidal wobble along each modular coil loop!
+      const warp0 = 0.055 * Math.sin(2.0 * th0 + eq.fieldPeriods * phiC);
+      const warp1 = 0.055 * Math.sin(2.0 * th1 + eq.fieldPeriods * phiC);
+      const i0m = stellaratorSurfacePoint(eq, phiC + warp0 - dPhiHalf, th0, 1.56);
+      const i0p = stellaratorSurfacePoint(eq, phiC + warp0 + dPhiHalf, th0, 1.56);
+      const i1m = stellaratorSurfacePoint(eq, phiC + warp1 - dPhiHalf, th1, 1.56);
+      const i1p = stellaratorSurfacePoint(eq, phiC + warp1 + dPhiHalf, th1, 1.56);
+      const o0m = stellaratorSurfacePoint(eq, phiC + warp0 - dPhiHalf, th0, 1.84);
+      const o0p = stellaratorSurfacePoint(eq, phiC + warp0 + dPhiHalf, th0, 1.84);
+      const o1m = stellaratorSurfacePoint(eq, phiC + warp1 - dPhiHalf, th1, 1.84);
+      const o1p = stellaratorSurfacePoint(eq, phiC + warp1 + dPhiHalf, th1, 1.84);
+      pushQuad(verts, idx, i0p, o0p, o1p, i1p, 0, 0.0, false);
+      pushQuad(verts, idx, i0m, i1m, o1m, o0m, 0, 0.0, false);
+      pushQuad(verts, idx, o0p, o0m, o1m, o1p, 0, 0.0, false);
+      pushQuad(verts, idx, i0m, i0p, i1p, i1m, 0, 0.0, false);
+    }
+  }
+
+  // 3. Open Center Ring & Cryostat Hall Pedestal (NO Central Solenoid — I_p = 0!)
+  const floorY = -(eq.a * Math.sqrt(eq.kappa) * 2.25 + eq.axisExcursionM);
+  const floorR = eq.R0 + eq.a * 2.8;
+  pushCylinderZ(verts, idx, 0, 0, 0, floorR, floorR, floorY - 0.35, floorY, 48, 0, Math.PI * 2, 1, 0.0, true);
+
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint32Array(idx),
+    indexCount: idx.length
+  };
+}
+
+export function buildStellaratorFieldLinesMesh(eq, { lineCount = 8, stepsPerLine = 220 } = {}) {
+  if (!eq || eq.B0 < 0.05) return { vertices: new Float32Array(0), vertexCount: 0 };
+  const verts = [];
+  const ds = Math.max(0.08, eq.a * 0.22);
+  const colors = [
+    [0.35, 0.96, 1.0, 0.56],
+    [0.34, 0.94, 0.72, 0.45],
+    [0.98, 0.55, 0.85, 0.40]
+  ];
+  for (let li = 0; li < lineCount; li += 1) {
+    const col = colors[li % colors.length];
+    const rho = 0.35 + (li % 3) * 0.25;
+    const th0 = (li / lineCount) * Math.PI * 2;
+    const ph0 = (li * 0.9) % (Math.PI * 2);
+    let [x, y, z] = stellaratorSurfacePoint(eq, ph0, th0, rho);
+    for (let s = 0; s < stepsPerLine; s += 1) {
+      const B = evaluateStellaratorB3d(x, y, z, eq);
+      const bLen = Math.hypot(B.Bx, B.By, B.Bz) || 1;
+      const nx = x + (B.Bx / bLen) * ds;
+      const ny = y + (B.By / bLen) * ds;
+      const nz = z + (B.Bz / bLen) * ds;
+      if (Math.hypot(nx, nz) < 0.4 || Math.abs(ny) > eq.a * 4.0) break;
+      verts.push(x, y, z, col[0], col[1], col[2], col[3]);
+      verts.push(nx, ny, nz, col[0], col[1], col[2], col[3]);
+      x = nx; y = ny; z = nz;
+    }
+  }
+  return { vertices: new Float32Array(verts), vertexCount: verts.length / 7 };
+}
+
+// ---- 3. Procedural 3D Circular Particle Accelerator (Dipoles, Quadrupoles, Nb RF Cavities & 2 IP Detectors) ----
+
+function pushRingArcTube(verts, idx, ringR, rInner, rOuter, phi0, phi1, phiSegs, polSegs, matTag, heatMask = 0.0, halfCut = false) {
+  const thMax = halfCut ? Math.PI * 1.38 : Math.PI * 2.0;
+  const thStart = halfCut ? -Math.PI * 0.69 : 0.0;
+  for (let s = 0; s < phiSegs; s += 1) {
+    const p0 = phi0 + (s / phiSegs) * (phi1 - phi0);
+    const p1 = phi0 + ((s + 1) / phiSegs) * (phi1 - phi0);
+    const c0 = Math.cos(p0), s0 = Math.sin(p0);
+    const c1 = Math.cos(p1), s1 = Math.sin(p1);
+    for (let k = 0; k < polSegs; k += 1) {
+      const t0 = thStart + (k / polSegs) * thMax;
+      const t1 = thStart + ((k + 1) / polSegs) * thMax;
+      const rr0 = ringR + rOuter * Math.cos(t0), zz0 = rOuter * Math.sin(t0);
+      const rr1 = ringR + rOuter * Math.cos(t1), zz1 = rOuter * Math.sin(t1);
+      pushQuad(verts, idx, [rr0 * c0, zz0, rr0 * s0], [rr1 * c0, zz1, rr1 * s0], [rr1 * c1, zz1, rr1 * s1], [rr0 * c1, zz0, rr0 * s1], matTag, heatMask, false);
+      if (rInner > 0) {
+        const ri0 = ringR + rInner * Math.cos(t0), zi0 = rInner * Math.sin(t0);
+        const ri1 = ringR + rInner * Math.cos(t1), zi1 = rInner * Math.sin(t1);
+        pushQuad(verts, idx, [ri0 * c0, zi0, ri0 * s0], [ri1 * c0, zi1, ri1 * s0], [ri1 * c1, zi1, ri1 * s1], [ri0 * c1, zi0, ri0 * s1], matTag, heatMask, true);
+      }
+    }
+  }
+}
+
+export function buildAcceleratorRingMesh({ ringR = 8.2, pipeR = 0.72, cutawayDeg = 270 } = {}) {
+  const verts = [];
+  const idx = [];
+  const halfCut = cutawayDeg < 340;
+
+  // 1. Subterranean Accelerator Tunnel Floor Ring (matTag = 1)
+  pushCylinderZ(verts, idx, 0, 0, 0, ringR + 3.8, ringR + 3.8, -2.55, -2.25, 64, 0, Math.PI * 2, 1, 0.0, true);
+
+  // 2. 12 FODO Lattice Sectors around the Ring:
+  //    - Superconducting CERN-Blue Dipole Cryostats (matTag = 4)
+  //    - Copper 4-Pole QF / QD Quadrupole Magnets (matTag = 0)
+  //    - Niobium Multi-Cell RF Cavities at phi = +-pi/2 (matTag = 5)
+  //    - Cutaway ATLAS/CMS Barrel Detectors at IP1 (phi = 0) & IP2 (phi = pi)
+  //    - Tungsten Beam Collimator Jaw at phi = 1.25*pi (matTag = 3, glows on quench!)
+  const nSectors = 12;
+  for (let s = 0; s < nSectors; s += 1) {
+    const phCenter = (s / nSectors) * Math.PI * 2;
+    const isIp = (s === 0 || s === 6);
+    const isRf = (s === 3 || s === 9);
+    const isColl = (s === 8);
+
+    if (isIp) {
+      // Cutaway Barrel Collider Detector (outer muon steel + inner copper calorimeter layers!)
+      pushRingArcTube(verts, idx, ringR, pipeR * 2.15, pipeR * 2.85, phCenter - 0.21, phCenter + 0.21, 8, 22, 1, 0.0, halfCut);
+      pushRingArcTube(verts, idx, ringR, pipeR * 1.45, pipeR * 2.02, phCenter - 0.17, phCenter + 0.17, 6, 20, 0, 0.15, halfCut);
+      continue;
+    }
+    if (isRf) {
+      // 4-cell Niobium (Nb) Superconducting RF Accelerating Cavity Cryomodule!
+      for (let cell = -1.5; cell <= 1.5; cell += 1.0) {
+        const pC = phCenter + cell * 0.075;
+        pushRingArcTube(verts, idx, ringR, pipeR * 0.92, pipeR * 1.58, pC - 0.026, pC + 0.026, 3, 18, 5, 0.25, halfCut);
+      }
+      continue;
+    }
+    if (isColl) {
+      // Tungsten (W) Beam Collimator / Beam Dump Jaw (glows via live collimatorTempK!)
+      pushRingArcTube(verts, idx, ringR, pipeR * 0.88, pipeR * 1.48, phCenter - 0.13, phCenter + 0.13, 5, 16, 3, 1.0, halfCut);
+    } else {
+      // Superconducting Blue Dipole Magnet Cryostat Arc!
+      pushRingArcTube(verts, idx, ringR, pipeR * 0.92, pipeR * 1.46, phCenter - 0.16, phCenter + 0.16, 6, 16, 4, 0.0, halfCut);
+    }
+
+    // Alternating QF / QD Copper Quadrupole Magnet Collars flanking every Dipole!
+    for (const qOff of [-0.22, +0.22]) {
+      const pQ = phCenter + qOff;
+      pushRingArcTube(verts, idx, ringR, pipeR * 0.96, pipeR * 1.62, pQ - 0.028, pQ + 0.028, 2, 12, 0, 0.0, false);
+    }
+  }
+
+  // 3. Support Pedestal Legs holding magnets above tunnel floor
+  for (let s = 0; s < 24; s += 1) {
+    const ph = (s / 24) * Math.PI * 2;
+    const px = ringR * Math.cos(ph);
+    const pz = ringR * Math.sin(ph);
+    pushBox(verts, idx, px, -1.65, pz, 0.22, 0.62, 0.22, 1, 0.0);
+  }
+
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint32Array(idx),
+    indexCount: idx.length
+  };
+}
+
+export function buildAcceleratorGuideLinesMesh({ ringR = 8.2, quadGradientTM = 220.0 } = {}) {
+  const verts = [];
+  const segs = 128;
+  // Nominal closed orbit ring (cyan) + Courant-Snyder FODO beta-envelope wave (emerald)
+  const amp = quadGradientTM > 5.0 ? 0.26 : 0.62;
+  for (let i = 0; i < segs; i += 1) {
+    const p0 = (i / segs) * Math.PI * 2;
+    const p1 = ((i + 1) / segs) * Math.PI * 2;
+    verts.push(ringR * Math.cos(p0), 0, ringR * Math.sin(p0), 0.35, 0.85, 1.0, 0.36);
+    verts.push(ringR * Math.cos(p1), 0, ringR * Math.sin(p1), 0.35, 0.85, 1.0, 0.36);
+
+    const rE0 = ringR + amp * (0.7 + 0.35 * Math.cos(12 * p0));
+    const rE1 = ringR + amp * (0.7 + 0.35 * Math.cos(12 * p1));
+    const zE0 = amp * (0.7 - 0.35 * Math.cos(12 * p0));
+    const zE1 = amp * (0.7 - 0.35 * Math.cos(12 * p1));
+    verts.push(rE0 * Math.cos(p0), zE0, rE0 * Math.sin(p0), 0.34, 0.94, 0.68, 0.30);
+    verts.push(rE1 * Math.cos(p1), zE1, rE1 * Math.sin(p1), 0.34, 0.94, 0.68, 0.30);
+  }
+  return { vertices: new Float32Array(verts), vertexCount: verts.length / 7 };
+}
+
+// ---- 4. Procedural 3D Cutaway Thorium Molten Salt Reactor (Hastelloy-N, Graphite Core, HX Loop, Freeze Plug & Dump Tank) ----
+
+export function buildThoriumMsrCutawayMesh(cutawayDeg = 240) {
+  const verts = [];
+  const idx = [];
+  const cut = Math.max(90, Math.min(360, Number(cutawayDeg) || 240));
+  const arcRad = (cut * Math.PI) / 180;
+  const phiStart = Math.PI * 0.30 + (2 * Math.PI - arcRad) * 0.5;
+  const phiEnd = phiStart + arcRad;
+
+  // 1. Cutaway Outer Hastelloy-N (Ni alloy, matTag = 5) Reactor Vessel & Blanket Wall (r = 3.45 m, y = -2.0 .. +3.2 m)
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.45, 3.45, -2.05, 3.25, 36, phiStart, phiEnd, 5, 0.12, false);
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.30, 3.30, -2.05, 3.25, 36, phiStart, phiEnd, 5, 0.18, false);
+  // Lower conical plenum funneling toward bottom Freeze Plug!
+  pushCylinderZ(verts, idx, 0, 0, 0, 0.55, 3.45, -2.65, -2.05, 32, phiStart, phiEnd, 5, 0.25, false);
+  // Upper gas-sparging off-gas dome
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.45, 1.85, 3.25, 4.15, 32, phiStart, phiEnd, 5, 0.08, false);
+
+  // 2. Cutaway Hexagonal Nuclear Graphite Moderator Columns inside Core (matTag = 6, Gate 1-2 C!)
+  const hexPositions = [
+    [-1.45, -0.85], [-1.45, 0.85], [-0.55, -1.55], [-0.55, 1.55],
+    [0.55, -1.55], [0.55, 1.55], [-0.85, 0.0], [0.0, -0.85]
+  ];
+  for (const [hx, hz] of hexPositions) {
+    pushCylinderZ(verts, idx, hx, 0, hz, 0.32, 0.32, -1.65, 2.35, 6, 0, Math.PI * 2, 6, 0.32, true);
+  }
+
+  // 3. Primary Salt-to-Salt Heat Exchanger Column (x = 5.9 m) + Copper Cooling Fins + Hot/Cold Pipes!
+  pushCylinderZ(verts, idx, 5.9, 0, 0, 1.05, 1.05, -2.15, 2.85, 24, phiStart, phiEnd, 0, 0.15, false);
+  // Hot leg (top) & Cold leg (bottom) Hastelloy-N circulation pipes connecting Core <-> HX
+  for (let s = 0; s < 10; s += 1) {
+    const x0 = 2.6 + s * 0.32;
+    pushBox(verts, idx, x0, 2.45, -0.42, 0.17, 0.32, 0.08, 5, 0.22);
+    pushBox(verts, idx, x0, -1.65, -0.42, 0.17, 0.32, 0.08, 5, 0.10);
+  }
+
+  // 4. Passive Freeze-Plug Drain Chute & Active Blower Collar (matTag = 3 -> glows blazing orange when melted!)
+  pushCylinderZ(verts, idx, 0, 0, 0, 0.56, 0.56, -4.15, -2.55, 20, phiStart, phiEnd, 3, 1.0, false);
+  // Active cooling fins around freeze plug collar
+  for (let fy = -3.6; fy <= -2.8; fy += 0.28) {
+    pushCylinderZ(verts, idx, 0, 0, 0, 0.88, 0.88, fy, fy + 0.08, 20, 0, Math.PI * 2, 3, 0.85, false);
+  }
+
+  // 5. Subcritical Wide Air-Cooled Emergency Dump Tank below Reactor (y = -6.45 .. -4.15, r = 3.85 m)
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.85, 3.85, -6.40, -4.25, 36, phiStart, phiEnd, 1, 0.10, false);
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.85, 3.85, -6.58, -6.40, 36, 0, Math.PI * 2, 1, 0.08, true);
+  // Passive vertical air-cooling radiator fins around dump tank perimeter
+  for (let f = 0; f < 16; f += 1) {
+    const ph = (f / 16) * Math.PI * 2;
+    const rel = ((ph - phiStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    if (cut < 358 && rel > arcRad + 0.05) continue;
+    pushBox(verts, idx, Math.cos(ph) * 4.05, -5.32, Math.sin(ph) * 4.05, 0.14, 1.02, 0.14, 0, 0.05);
+  }
+
+  // Sub-basement reactor vault floor slab
+  pushCylinderZ(verts, idx, 1.2, 0, 0, 8.8, 8.8, -6.85, -6.58, 48, 0, Math.PI * 2, 1, 0.0, true);
+
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint32Array(idx),
+    indexCount: idx.length
+  };
+}
+
+// ---- 5. Procedural 3D Cutaway Chernobyl RBMK-1000 Nuclear Power Plant ----
+// Material tag encoding: `rawTag = baseMatTag + partId * 16`
+//   partId 0 = Static Cutaway Facility (Vault, Graphite Core, Steam Separator Drums, MCPs, Turbine Casing, Crane)
+//   partId 1 = 21 Moving Control Rod Assemblies (Red Servo Cap + Boron Absorber + Graphite Displacer Tip)
+//   partId 2 = Upper Biological Shield ("Elena" / Scheme E 2,000-tonne Checkerboard Lid — lifts & tilts on blowoff!)
+//   partId 3 = K-1000 High-Pressure Steam Turbine Bladed Rotor (spins live from MWe/RPM!)
+
+function appendRbmkControlRods(verts, idx) {
+  // 21 Control Rods arranged across the RBMK-1000 core lattice (visible both inside the cutaway & above Elena!)
+  // Built in FULLY INSERTED reference pose (`rodInsertionFrac = 1.0`, `rod_offset_y = 0`):
+  //   - Bottom Graphite Displacer Tip (`matTag = 7 + 16`): y = 0.18 .. 1.38 m (1.20 m)
+  //   - Telescope Link (`matTag = 1 + 16`):                y = 1.38 .. 1.56 m
+  //   - Dark Boron Carbide Absorber (`matTag = 8 + 16`):   y = 1.56 .. 5.05 m (3.49 m)
+  //   - Upper Steel Drive Shaft (`matTag = 5 + 16`):       y = 5.05 .. 6.18 m
+  //   - High-Visibility Red Servo Cap (`matTag = 9 + 16`): y = 6.18 .. 6.72 m
+  // Vertex shader translates all `partId = 1` vertices vertically by `(1.0 - rodInsertionFrac) * 3.65 m`!
+  const PART_ROD = 16;
+  const rodPositions = [
+    [0.0, 0.0],
+    [-1.12, 0.0], [1.12, 0.0], [0.0, -1.12], [0.0, 1.12],
+    [-0.86, -0.86], [0.86, -0.86], [-0.86, 0.86], [0.86, 0.86],
+    [-2.10, -0.70], [-2.10, 0.70], [2.10, -0.70], [2.10, 0.70],
+    [-0.70, -2.10], [0.70, -2.10], [-0.70, 2.10], [0.70, 2.10],
+    [-1.65, -1.65], [1.65, -1.65], [-1.65, 1.65], [1.65, 1.65]
+  ];
+  for (const [rx, rz] of rodPositions) {
+    // 1. Silver Machined Graphite Displacer Tip (switches visually to dark Boron if graphiteTippedRods = false!)
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.105, 0.105, 0.18, 1.38, 8, 0, Math.PI * 2, 7 + PART_ROD, 0.12, true);
+    // 2. Steel Telescope Coupling
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.068, 0.068, 1.38, 1.56, 6, 0, Math.PI * 2, 1 + PART_ROD, 0.0, false);
+    // 3. Matte Obsidian Boron Carbide (B4C) Neutron Absorber Rod
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.112, 0.112, 1.56, 5.05, 8, 0, Math.PI * 2, 8 + PART_ROD, 0.0, true);
+    // 4. Stainless Steel Upper Drive Rod emerging above Elena deck
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.072, 0.072, 5.05, 6.18, 8, 0, Math.PI * 2, 5 + PART_ROD, 0.0, false);
+    // 5. High-Visibility Soviet Industrial Red/Orange Servo Drive Cap
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.145, 0.120, 6.18, 6.72, 8, 0, Math.PI * 2, 9 + PART_ROD, 0.45, true);
+  }
+}
+
+export function buildRbmkControlRodsMesh() {
+  const verts = [];
+  const idx = [];
+  appendRbmkControlRods(verts, idx);
+  return { vertices: new Float32Array(verts), indices: new Uint32Array(idx), indexCount: idx.length };
+}
+
+function appendRbmkElenaLid(verts, idx, cutawayDeg = 235) {
+  // Iconic 2,000-tonne Upper Biological Shield ("Elena" / Scheme E) disk resting at y = 5.05 .. 5.82 m!
+  // Cutaway front wedge lets you watch control rods pass right through Elena into the glowing boiling core!
+  const PART_ELENA = 32;
+  const cut = Math.max(90, Math.min(360, Number(cutawayDeg) || 235));
+  const isFull = cut >= 356;
+  const lidArc = isFull ? Math.PI * 2 : ((Math.min(340, cut + 20) * Math.PI) / 180);
+  const phiStart = Math.PI * 0.36 + (Math.PI * 2 - lidArc) * 0.5;
+  const phiEnd = phiStart + lidArc;
+
+  // Heavy outer cylindrical rim & core deck
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.88, 3.88, 5.06, 5.78, 36, phiStart, phiEnd, 10 + PART_ELENA, 0.08, true);
+  // Structural brass/copper containment clamping flange ring
+  pushCylinderZ(verts, idx, 0, 0, 0, 4.02, 4.02, 5.20, 5.64, 36, phiStart, phiEnd, 0 + PART_ELENA, 0.05, false);
+
+  // Famous RBMK-1000 square mosaic checkerboard fuel-channel cap blocks atop the Elena deck!
+  for (let gx = -3.0; gx <= 3.01; gx += 0.60) {
+    for (let gz = -3.0; gz <= 3.01; gz += 0.60) {
+      const r = Math.hypot(gx, gz);
+      if (r > 3.32) continue;
+      if (!isFull) {
+        let ang = Math.atan2(gz, gx);
+        if (ang < phiStart) ang += Math.PI * 2;
+        if (ang > phiEnd && ang - Math.PI * 2 < phiStart) continue;
+      }
+      const isAlt = ((Math.round(gx * 2) + Math.round(gz * 2)) & 1) === 0;
+      pushBox(verts, idx, gx, 5.86, gz, 0.24, 0.08, 0.24, (isAlt ? 10 : 5) + PART_ELENA, 0.05);
+    }
+  }
+}
+
+export function buildRbmkElenaLidMesh(cutawayDeg = 235) {
+  const verts = [];
+  const idx = [];
+  appendRbmkElenaLid(verts, idx, cutawayDeg);
+  return { vertices: new Float32Array(verts), indices: new Uint32Array(idx), indexCount: idx.length };
+}
+
+function appendRbmkTurbineRotor(verts, idx) {
+  // High-Pressure K-1000-60/3000 Steam Turbine Rotor centered at (10.2, 4.4, 0.0), spinning around X!
+  const PART_TURB = 48;
+  const tx0 = 8.45;
+  const tx1 = 12.15;
+  const ty = 4.4;
+  // Central forged steel shaft
+  pushCylinderAlongX(verts, idx, tx0 - 0.35, tx1 + 0.55, ty, 0.0, 0.26, 0.26, 12, 0, Math.PI * 2, 5 + PART_TURB, 0.0, true);
+  // 4 Expanding Steam Turbine Bladed Stages (HP -> LP disks + 10 radial copper-bronze blades each!)
+  const stages = [
+    { x: 9.05, rHub: 0.42, rTip: 0.92 },
+    { x: 9.85, rHub: 0.46, rTip: 1.06 },
+    { x: 10.65, rHub: 0.48, rTip: 1.18 },
+    { x: 11.45, rHub: 0.50, rTip: 1.26 }
+  ];
+  for (const st of stages) {
+    pushCylinderAlongX(verts, idx, st.x - 0.14, st.x + 0.14, ty, 0.0, st.rHub, st.rHub, 12, 0, Math.PI * 2, 1 + PART_TURB, 0.0, true);
+    const blades = 10;
+    for (let b = 0; b < blades; b += 1) {
+      const a0 = (b / blades) * Math.PI * 2;
+      const a1 = a0 + 0.16;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const p0 = [st.x - 0.11, ty + st.rHub * c0, st.rHub * s0];
+      const p1 = [st.x + 0.11, ty + st.rHub * c1, st.rHub * s1];
+      const p2 = [st.x + 0.11, ty + st.rTip * c1, st.rTip * s1];
+      const p3 = [st.x - 0.11, ty + st.rTip * c0, st.rTip * s0];
+      pushQuad(verts, idx, p0, p1, p2, p3, 0 + PART_TURB, 0.10, false);
+    }
+  }
+}
+
+export function buildRbmkFacilityCutawayMesh(cutawayDeg = 235) {
+  const verts = [];
+  const idx = [];
+  const cut = Math.max(90, Math.min(360, Number(cutawayDeg) || 235));
+  const arcRad = (cut * Math.PI) / 180;
+  const isFull = cut >= 356;
+  // Open front cutaway centered at +64 deg (+X, +Z) directly facing the default isometric camera!
+  const phiStart = Math.PI * 0.36 + (Math.PI * 2 - arcRad) * 0.5;
+  const phiEnd = phiStart + arcRad;
+
+  // 1. Wide Chernobyl Unit 4 Reactor Building Concrete Foundation Floor Slab (matTag = 1 floor styling)
+  pushBox(verts, idx, 1.8, -0.35, 0.0, 14.2, 0.22, 8.6, 1, 0.0);
+
+  // 2. Thick Cutaway Reinforced-Concrete Biological Shield & Reactor Vault (r = 3.55 .. 4.92 m, y = -0.15 .. 5.10 m)
+  const vSegs = 36;
+  pushCylinderZ(verts, idx, 0, 0, 0, 4.92, 4.92, -0.15, 5.10, vSegs, phiStart, phiEnd, 11, 0.0, false);
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.52, 3.52, -0.15, 5.10, vSegs, phiStart, phiEnd, 1, 0.06, false);
+  // Top & cutaway end-cap walls giving thick concrete shielding mass!
+  for (let s = 0; s < vSegs; s += 1) {
+    const a0 = phiStart + (s / vSegs) * (phiEnd - phiStart);
+    const a1 = phiStart + ((s + 1) / vSegs) * (phiEnd - phiStart);
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    pushQuad(
+      verts, idx,
+      [3.52 * c0, 5.10, 3.52 * s0], [4.92 * c0, 5.10, 4.92 * s0],
+      [4.92 * c1, 5.10, 4.92 * s1], [3.52 * c1, 5.10, 3.52 * s1],
+      11, 0.0, false
+    );
+  }
+  if (!isFull) {
+    for (const [aCap, flipCap] of [[phiStart, false], [phiEnd, true]]) {
+      const ca = Math.cos(aCap), sa = Math.sin(aCap);
+      pushQuad(
+        verts, idx,
+        [3.52 * ca, -0.15, 3.52 * sa], [4.92 * ca, -0.15, 4.92 * sa],
+        [4.92 * ca, 5.10, 4.92 * sa], [3.52 * ca, 5.10, 3.52 * sa],
+        11, 0.0, flipCap
+      );
+    }
+  }
+  // Lower Metal Support Structure ("Scheme OR") steel plenum plate at base of reactor pit
+  pushCylinderZ(verts, idx, 0, 0, 0, 3.60, 3.60, -0.15, 0.16, 28, 0, Math.PI * 2, 1, 0.15, true);
+
+  // 3. Cutaway Stacked Nuclear Graphite (C, matTag = 6) Moderator Columns & Glowing Uranium Fuel Pressure Tubes (matTag = 3)!
+  //    Back/interior blocks fill the cutaway arc so front water/steam & control rods remain crystal clear!
+  for (let gx = -2.4; gx <= 2.41; gx += 0.80) {
+    for (let gz = -2.4; gz <= 2.41; gz += 0.80) {
+      const r = Math.hypot(gx, gz);
+      if (r > 2.95) continue;
+      if (!isFull) {
+        let ang = Math.atan2(gz, gx);
+        if (ang < phiStart) ang += Math.PI * 2;
+        // Cut out front quadrant (+10 deg .. +118 deg) of dense graphite blocks to reveal interior water, fuel & moving rods!
+        if (ang > phiEnd - 0.10 || ang < phiStart + 0.15) continue;
+      }
+      // Stacked Graphite Moderator Brick Column
+      pushBox(verts, idx, gx, 2.38, gz, 0.25, 2.15, 0.25, 6, 0.42);
+      // Central Uranium-235 Fuel Pressure Channel Tube glowing with live fuelTempK!
+      pushCylinderZ(verts, idx, gx, 0, gz, 0.085, 0.085, 0.22, 4.78, 6, 0, Math.PI * 2, 3, 0.72, false);
+    }
+  }
+  // Also expose 6 glowing front-row Uranium fuel pressure tubes inside the cutaway cavity so core fission heat is unmistakable!
+  const frontFuelTubes = [
+    [1.45, 0.38], [1.10, 1.25], [0.38, 1.55], [2.25, 0.95], [1.82, 1.72], [0.95, 2.25]
+  ];
+  for (const [fx, fz] of frontFuelTubes) {
+    pushCylinderZ(verts, idx, fx, 0, fz, 0.088, 0.088, 0.22, 4.72, 6, 0, Math.PI * 2, 3, 0.88, true);
+  }
+
+  // 4. Twin Iconic Horizontal RBMK-1000 Steam Separator Drums (x = -6.0 m & x = +6.0 m, y = 7.35 m, z = -2.6 .. +2.6 m)!
+  for (const side of [-1, 1]) {
+    const dx = side * 6.0;
+    // Heavy stainless-steel pressurized steam separator drum shell (back capped, front cutaway inspection opening!)
+    pushCylinderAlongZ(verts, idx, dx, 7.35, -2.65, 2.65, 1.32, 24, 0, Math.PI * 2, 5, 0.06, true, false);
+    // Thick end-ring flange around the open front inspection window
+    pushCylinderAlongZ(verts, idx, dx, 7.35, 2.52, 2.74, 1.42, 24, 0, Math.PI * 2, 1, 0.0, false, false);
+    // Live pressurized water/steam separation face inside front inspection window (matTag = 13 -> cyan water lower / steam upper!)
+    pushCylinderAlongZ(verts, idx, dx, 7.35, 2.22, 2.30, 1.20, 20, 0, Math.PI * 2, 13, 0.85, false, true);
+    // Structural steel saddle cradles supporting each Steam Separator Drum
+    for (const sz of [-1.8, 1.8]) {
+      pushBox(verts, idx, dx, 5.75, sz, 1.25, 0.35, 0.24, 11, 0.0);
+      pushBox(verts, idx, dx + side * 0.72, 2.85, sz, 0.28, 2.75, 0.28, 11, 0.0);
+    }
+
+    // 3 Curved Steam-Water Riser Pipes arching from Upper Core Ring -> Steam Separator Drum!
+    for (const rz of [-1.45, 0.0, 1.45]) {
+      const p0 = [side * 3.15, 4.88, rz];
+      const p1 = [side * 4.35, 6.42, rz];
+      const p2 = [dx - side * 1.10, 7.25, rz];
+      pushPipeSegment(verts, idx, p0, p1, 0.18, 8, 5, 0.14);
+      pushPipeSegment(verts, idx, p1, p2, 0.18, 8, 5, 0.14);
+    }
+
+    // Vertical Downcomer Pipes dropping from Drum Bottom -> Cobalt-Blue Main Circulation Pumps (MCPs)!
+    for (const dz of [-0.95, 0.95]) {
+      pushPipeSegment(verts, idx, [dx, 6.08, dz], [dx, 1.85, dz], 0.22, 10, 5, 0.0);
+      // Heavy Cobalt-Blue Main Circulation Pump (MCP) Casing + Motor Dome (matTag = 4!)
+      pushCylinderZ(verts, idx, dx, 0, dz, 0.62, 0.62, 0.55, 1.85, 14, 0, Math.PI * 2, 4, 0.0, true);
+      pushCylinderZ(verts, idx, dx, 0, dz, 0.42, 0.42, 1.85, 2.45, 12, 0, Math.PI * 2, 0, 0.0, true);
+      // Cold-Leg Horizontal Return Header feeding back into bottom of Reactor Core Pit!
+      pushPipeSegment(verts, idx, [dx - side * 0.55, 0.92, dz], [side * 3.45, 0.65, dz], 0.24, 10, 5, 0.0);
+    }
+  }
+
+  // 5. High-Pressure Dry Steam Header Piping (bridging Left & Right Drums -> Turbine Hall!)
+  pushPipeSegment(verts, idx, [-6.0, 8.65, -1.6], [-6.0, 9.35, -1.6], 0.26, 10, 5, 0.18);
+  pushPipeSegment(verts, idx, [-6.0, 9.35, -1.6], [6.0, 9.35, -1.6], 0.26, 10, 5, 0.18);
+  pushPipeSegment(verts, idx, [6.0, 8.65, -1.6], [6.0, 9.35, -1.6], 0.26, 10, 5, 0.18);
+  pushPipeSegment(verts, idx, [6.0, 8.65, 0.0], [8.85, 7.65, 0.0], 0.30, 10, 5, 0.22);
+  pushPipeSegment(verts, idx, [8.85, 7.65, 0.0], [9.15, 5.65, 0.0], 0.30, 10, 5, 0.22);
+
+  // 6. Cutaway K-1000 Steam Turbine Hall (x = 8.4 .. 12.2 m, y = 4.4 m) & Condenser Unit (y = 1.25 m)!
+  //    Front-top quadrant left open so the spinning multi-stage bladed Copper/Steel rotor is fully visible!
+  pushCylinderAlongX(verts, idx, 8.45, 12.15, 4.4, 0.0, 1.38, 1.48, 22, Math.PI * 0.56, Math.PI * 2.02, 5, 0.06, false);
+  // Turbine pedestals & AC Generator housing on far right (x = 12.6 .. 14.1 m)
+  pushBox(verts, idx, 10.3, 2.65, -0.75, 2.0, 0.35, 0.85, 11, 0.0);
+  pushCylinderAlongX(verts, idx, 12.45, 14.15, 4.4, 0.0, 1.02, 1.02, 18, 0, Math.PI * 2, 4, 0.0, true);
+  // Steam Condenser Box directly beneath turbine with Copper cooling tube bank + feedwater return line!
+  pushBox(verts, idx, 10.3, 1.15, 0.0, 1.75, 0.92, 1.05, 1, 0.0);
+  for (let cy = 0.65; cy <= 1.65; cy += 0.32) {
+    pushCylinderAlongX(verts, idx, 8.50, 12.10, cy, 1.08, 0.09, 0.09, 8, 0, Math.PI * 2, 0, 0.0, true);
+  }
+  pushPipeSegment(verts, idx, [8.6, 0.95, 0.0], [6.2, 0.95, 0.0], 0.20, 8, 5, 0.0);
+
+  // 7. Reactor Hall Rear Architectural Concrete Columns & Iconic Yellow Overhead Refueling Bridge Crane (y = 10.6 m)!
+  pushBox(verts, idx, -8.35, 5.2, -3.45, 0.52, 5.5, 0.65, 11, 0.0);
+  pushBox(verts, idx, 8.35, 5.2, -3.45, 0.52, 5.5, 0.65, 11, 0.0);
+  pushBox(verts, idx, 0.0, 5.2, -4.65, 8.6, 5.4, 0.28, 11, 0.0);
+  // Yellow/Ochre Overhead Gantry Bridge Crane Girder spanning the Central Hall!
+  pushBox(verts, idx, 0.0, 10.65, -2.85, 8.85, 0.42, 0.46, 12, 0.0);
+  pushBox(verts, idx, -1.8, 11.22, -2.85, 1.05, 0.34, 0.62, 12, 0.0);
+
+  // 8. Append Animated Moving Parts (`partId = 1` Control Rods, `partId = 2` Elena Shield, `partId = 3` Turbine Rotor)!
+  appendRbmkControlRods(verts, idx);
+  appendRbmkElenaLid(verts, idx, cut);
+  appendRbmkTurbineRotor(verts, idx);
+
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint32Array(idx),
+    indexCount: idx.length
+  };
+}
+
+export function buildRbmkSteamFlowLinesMesh() {
+  const verts = [];
+  const pushSeg = (a, b, col) => {
+    verts.push(a[0], a[1], a[2], col[0], col[1], col[2], col[3]);
+    verts.push(b[0], b[1], b[2], col[0], col[1], col[2], col[3]);
+  };
+  const colSteam = [0.95, 0.98, 1.0, 0.58];
+  const colWater = [0.22, 0.80, 1.0, 0.52];
+  const colFeed = [0.34, 0.94, 0.72, 0.46];
+
+  for (const side of [-1, 1]) {
+    const dx = side * 6.0;
+    // Boiling steam-water riser flow upward from core to Twin Steam Separator Drums
+    pushSeg([side * 2.4, 3.8, 0.0], [side * 4.35, 6.42, 0.0], colSteam);
+    pushSeg([side * 4.35, 6.42, 0.0], [dx, 7.35, 0.0], colSteam);
+    // Cooled water downcomer flow down through MCPs back into lower core plenum
+    pushSeg([dx, 6.1, 0.95], [dx, 1.2, 0.95], colWater);
+    pushSeg([dx, 0.95, 0.95], [side * 2.6, 0.65, 0.95], colWater);
+  }
+  // High-pressure dry steam header -> K-1000 Turbine -> Condenser -> Feedwater return
+  pushSeg([-6.0, 9.35, -1.6], [6.0, 9.35, -1.6], colSteam);
+  pushSeg([6.0, 8.65, 0.0], [9.0, 7.65, 0.0], colSteam);
+  pushSeg([9.0, 7.65, 0.0], [9.25, 5.2, 0.0], colSteam);
+  pushSeg([10.3, 3.2, 0.0], [10.3, 1.6, 0.0], colFeed);
+  pushSeg([8.6, 0.95, 0.0], [6.2, 0.95, 0.0], colFeed);
+
+  return { vertices: new Float32Array(verts), vertexCount: verts.length / 7 };
+}
+
+// ---- Unified Shaders (All 5 Facilities + Cutaway PBR Engineering Hardware + Animated RBMK Assemblies) ----
+
+const NUCLEAR_UNIFORMS_WGSL = /* wgsl */ `
+struct NuclearRenderUniforms {
+  view_proj: mat4x4<f32>,
+  cam_pos_time: vec4<f32>,        // xyz = cam pos, w = time_s
+  cam_right_scale: vec4<f32>,     // xyz = camera right, w = particle_radius_m
+  cam_up_light: vec4<f32>,        // xyz = camera up, w = light_mode (0=dark, 1=paper)
+  geom_info: vec4<f32>,           // x = R0/ringR, y = a/pipeR, z = kappa/scale, w = core_temp_or_E
+  hot_state: vec4<f32>,           // x = hot_target_temp_k (divertor/collimator/freezeplug/fuel), y = power_mw, z = glow_amp, w = facility_mode (0=tok,1=stel,2=acc,3=msr,4=rbmk)
+  cu_albedo_rough: vec4<f32>,
+  cu_f0_metal: vec4<f32>,
+  be_albedo_rough: vec4<f32>,
+  be_f0_metal: vec4<f32>,
+  w_albedo_rough: vec4<f32>,
+  w_f0_metal: vec4<f32>,
+  nb_albedo_rough: vec4<f32>,
+  nb_f0_metal: vec4<f32>,
+  rbmk_anim: vec4<f32>,           // x = rod_offset_y, y = elena_disp_y, z = elena_tilt_rad, w = turbine_angle_rad
+  rbmk_state: vec4<f32>,          // x = rod_insertion_frac, y = graphite_tip_enabled, z = steam_pressure_norm, w = void_frac
+  lighting_info: vec4<f32>,       // x = main_lights (1=ON, 0=Lights Out), y = core_light_y (MSR drain tracks salt!), z = sync_glow, w = unused
+};
+`;
+
+const BACKDROP_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_backdrop(@builtin(vertex_index) vid: u32) -> VsOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var out: VsOut;
+  out.pos = vec4<f32>(p[vid], 0.9999, 1.0);
+  out.uv = p[vid] * 0.5 + vec2<f32>(0.5);
+  return out;
+}
+@fragment fn fs_backdrop(in: VsOut) -> @location(0) vec4<f32> {
+  let y = clamp(in.uv.y, 0.0, 1.0);
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let dark_bot = ulg_srgb_to_linear(vec3<f32>(0.022, 0.040, 0.070));
+  let dark_top = ulg_srgb_to_linear(vec3<f32>(0.064, 0.110, 0.172));
+  let paper_bot = ulg_srgb_to_linear(vec3<f32>(0.86, 0.84, 0.79));
+  let paper_top = ulg_srgb_to_linear(vec3<f32>(0.95, 0.935, 0.90));
+  let lit_col = mix(mix(dark_bot, dark_top, smoothstep(0.05, 0.95, y)), mix(paper_bot, paper_top, smoothstep(0.05, 0.95, y)), clamp(u.cam_up_light.w, 0.0, 1.0));
+  let lights_out_col = vec3<f32>(0.0012, 0.0020, 0.0038) * (0.6 + 0.4 * y);
+  let col = mix(lights_out_col, lit_col, main_l);
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+const HARDWARE_PBR_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+
+struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) mat_heat: vec2<f32> };
+struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) world_nrm: vec3<f32>, @location(2) mat_heat: vec2<f32> };
+
+@vertex fn vs_vessel(in: VsIn) -> VsOut {
+  let raw_tag = i32(round(in.mat_heat.x));
+  let part_id = raw_tag / 16;
+  let tag = raw_tag - part_id * 16;
+
+  var pos = in.pos;
+  var nrm = normalize(in.nrm);
+
+  if (part_id == 1) {
+    // 21 Moving RBMK Control Rod Assemblies (vertical translation from live rodInsertionFrac!)
+    pos.y = pos.y + u.rbmk_anim.x;
+  } else if (part_id == 2) {
+    // Upper Biological Shield ("Elena" / Scheme E Disk — lifts & tilts ~72 deg on steam blowoff!)
+    let pivot = vec3<f32>(0.0, 5.42, 0.0);
+    let p = pos - pivot;
+    let tilt = u.rbmk_anim.z;
+    let c = cos(tilt);
+    let s = sin(tilt);
+    pos = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z) + pivot + vec3<f32>(0.0, u.rbmk_anim.y, 0.0);
+    nrm = vec3<f32>(nrm.x * c - nrm.y * s, nrm.x * s + nrm.y * c, nrm.z);
+  } else if (part_id == 3) {
+    // K-1000 High-Pressure Steam Turbine Rotor spinning around X axis at live turbineAngleRad!
+    let pivot = vec3<f32>(10.2, 4.4, 0.0);
+    let p = pos - pivot;
+    let ang = u.rbmk_anim.w;
+    let c = cos(ang);
+    let s = sin(ang);
+    pos = vec3<f32>(p.x, p.y * c - p.z * s, p.y * s + p.z * c) + pivot;
+    nrm = vec3<f32>(nrm.x, nrm.y * c - nrm.z * s, nrm.y * s + nrm.z * c);
+  }
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(pos, 1.0);
+  out.world_pos = pos;
+  out.world_nrm = normalize(nrm);
+  out.mat_heat = vec2<f32>(f32(tag), in.mat_heat.y);
+  return out;
+}
+
+@fragment fn fs_vessel(in: VsOut) -> @location(0) vec4<f32> {
+  let N = normalize(in.world_nrm);
+  let V = normalize(u.cam_pos_time.xyz - in.world_pos);
+  let N_eff = select(-N, N, dot(N, V) >= 0.0);
+  let tag = i32(round(in.mat_heat.x));
+  let heat_mask = clamp(in.mat_heat.y, 0.0, 1.0);
+  let fmode = i32(round(u.hot_state.w));
+
+  var albedo = u.be_albedo_rough.xyz;
+  var f0 = u.be_f0_metal.xyz;
+  var metallic = u.be_f0_metal.w;
+  var roughness = u.be_albedo_rough.w;
+  var emission = vec3<f32>(0.0);
+
+  if (tag == 0) {
+    // Copper / NbTi Coils / Turbine Blades / Condenser Coils (Gate 1-2 Cu!)
+    albedo = u.cu_albedo_rough.xyz;
+    f0 = u.cu_f0_metal.xyz;
+    metallic = u.cu_f0_metal.w;
+    roughness = clamp(u.cu_albedo_rough.w, 0.16, 0.36);
+  } else if (tag == 1) {
+    // Cryostat Steel / Pedestal / Dump Tank Shell / Reactor Hall Floor
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.22, 0.26, 0.32));
+    f0 = vec3<f32>(0.36, 0.40, 0.46);
+    metallic = 0.65;
+    roughness = 0.44;
+    let r_cyl = length(in.world_pos.xz);
+    let ring = smoothstep(0.93, 0.985, abs(sin(r_cyl * 1.9)));
+    let is_floor = (fmode == 4 && in.world_pos.y < -0.05)
+      || (fmode == 3 && in.world_pos.y < -6.54)
+      || (fmode != 3 && fmode != 4 && in.world_pos.y < -2.05);
+    if (is_floor) {
+      albedo = mix(
+        ulg_srgb_to_linear(vec3<f32>(0.055, 0.072, 0.098)),
+        ulg_srgb_to_linear(vec3<f32>(0.18, 0.34, 0.40)),
+        ring * 0.42
+      );
+      f0 = vec3<f32>(0.04, 0.05, 0.06);
+      roughness = 0.78;
+      metallic = 0.10;
+    }
+  } else if (tag == 3) {
+    // Incandescent Target (Tungsten Divertor / Beam Collimator / MSR Freeze Plug / RBMK Fuel Tubes!)
+    albedo = u.w_albedo_rough.xyz;
+    f0 = u.w_f0_metal.xyz;
+    metallic = u.w_f0_metal.w;
+    roughness = clamp(u.w_albedo_rough.w, 0.20, 0.42);
+    if (fmode == 3) {
+      // MSR Freeze Plug: frosty cryo-cyan when frozen (<732 K), blazing molten orange once melted!
+      let melted = smoothstep(715.0, 745.0, u.hot_state.x);
+      let frozen_tint = ulg_srgb_to_linear(vec3<f32>(0.28, 0.76, 0.96));
+      albedo = mix(frozen_tint, albedo, melted);
+      emission = mix(vec3<f32>(0.04, 0.22, 0.42), ulg_thermal_emission_lin(u.hot_state.x + 280.0, 0.0) * 1.9, melted);
+    } else if (fmode == 4) {
+      // RBMK-1000 Uranium Fuel Pressure Tubes: warm cherry glow at 920 K -> blazing white-orange in excursion!
+      let t_hot = mix(520.0, u.hot_state.x + 280.0, heat_mask);
+      emission = ulg_thermal_emission_lin(t_hot, 0.0) * 1.55;
+    } else {
+      let t_hot = mix(420.0, u.hot_state.x, heat_mask);
+      emission = ulg_thermal_emission_lin(t_hot, 0.0) * 1.85;
+    }
+  } else if (tag == 4) {
+    // CERN Cobalt-Blue Superconducting Dipole / RBMK Main Circulation Pump (MCP) & Generator
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.11, 0.34, 0.72));
+    f0 = vec3<f32>(0.06, 0.08, 0.12);
+    metallic = 0.32;
+    roughness = 0.34;
+  } else if (tag == 5) {
+    // Niobium RF Cavities / Hastelloy-N / RBMK Stainless-Steel Steam Separator Drums & Headers
+    albedo = u.nb_albedo_rough.xyz;
+    f0 = u.nb_f0_metal.xyz;
+    metallic = u.nb_f0_metal.w;
+    roughness = clamp(u.nb_albedo_rough.w, 0.18, 0.36);
+    if (fmode == 3) {
+      emission = ulg_thermal_emission_lin(u.geom_info.w * 0.85, 0.0) * heat_mask * 0.45;
+    }
+  } else if (tag == 6) {
+    // Nuclear Graphite (C) Moderator Core Matrix
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.11, 0.12, 0.14));
+    f0 = vec3<f32>(0.12, 0.12, 0.14);
+    metallic = 0.24;
+    roughness = 0.62;
+    emission = ulg_thermal_emission_lin(u.geom_info.w * 0.98 + 160.0, 0.0) * heat_mask * 0.80;
+  } else if (tag == 7) {
+    // RBMK Control Rod Lower Tip: Bright Machined Silver-Graphite Displacer (1986) vs Dark Boron (post-1986 retrofit!)
+    let is_graph_tip = step(0.5, u.rbmk_state.y);
+    let graph_alb = ulg_srgb_to_linear(vec3<f32>(0.62, 0.68, 0.74));
+    let boron_alb = ulg_srgb_to_linear(vec3<f32>(0.06, 0.08, 0.12));
+    albedo = mix(boron_alb, graph_alb, is_graph_tip);
+    f0 = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.38, 0.44, 0.50), is_graph_tip);
+    metallic = mix(0.28, 0.52, is_graph_tip);
+    roughness = mix(0.56, 0.32, is_graph_tip);
+    emission = vec3<f32>(0.08, 0.16, 0.22) * is_graph_tip;
+  } else if (tag == 8) {
+    // RBMK Boron Carbide (B4C) Neutron Absorber Shaft (high-contrast matte obsidian-indigo!)
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.055, 0.075, 0.125));
+    f0 = vec3<f32>(0.10, 0.14, 0.22);
+    metallic = 0.32;
+    roughness = 0.52;
+  } else if (tag == 9) {
+    // RBMK Control Rod Top Servo Drive Cap (Soviet industrial crimson-orange!)
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.86, 0.20, 0.12));
+    f0 = vec3<f32>(0.08, 0.04, 0.04);
+    metallic = 0.18;
+    roughness = 0.38;
+    emission = vec3<f32>(0.24, 0.04, 0.02) * heat_mask;
+  } else if (tag == 10) {
+    // Upper Biological Shield ("Elena" / Scheme E) Checkerboard Steel Deck
+    let chk = step(0.0, sin(in.world_pos.x * 5.2) * sin(in.world_pos.z * 5.2));
+    albedo = mix(
+      ulg_srgb_to_linear(vec3<f32>(0.24, 0.28, 0.34)),
+      ulg_srgb_to_linear(vec3<f32>(0.46, 0.50, 0.54)),
+      chk
+    );
+    f0 = vec3<f32>(0.42, 0.45, 0.48);
+    metallic = 0.72;
+    roughness = 0.36;
+  } else if (tag == 11) {
+    // Chernobyl Reinforced Architectural Concrete Reactor Vault & Biological Shielding
+    let seam = smoothstep(0.92, 0.99, abs(sin(in.world_pos.y * 3.4)));
+    albedo = mix(
+      ulg_srgb_to_linear(vec3<f32>(0.42, 0.41, 0.38)),
+      ulg_srgb_to_linear(vec3<f32>(0.28, 0.27, 0.25)),
+      seam * 0.45
+    );
+    f0 = vec3<f32>(0.04, 0.04, 0.04);
+    metallic = 0.02;
+    roughness = 0.88;
+  } else if (tag == 12) {
+    // Chernobyl Central Hall Overhead Refueling Bridge Crane (industrial safety yellow-ochre!)
+    albedo = ulg_srgb_to_linear(vec3<f32>(0.84, 0.60, 0.10));
+    f0 = vec3<f32>(0.08, 0.07, 0.04);
+    metallic = 0.28;
+    roughness = 0.42;
+  } else if (tag == 13) {
+    // Cutaway Twin Steam Separator Drum Interior: Blue Liquid Water (bottom) / Glowing White Steam (top)!
+    let level_y = 7.25 - clamp(u.rbmk_state.w, 0.0, 0.8) * 0.55;
+    let is_steam = smoothstep(level_y - 0.14, level_y + 0.14, in.world_pos.y);
+    let water_c = ulg_srgb_to_linear(vec3<f32>(0.10, 0.48, 0.88));
+    let steam_c = ulg_srgb_to_linear(vec3<f32>(0.86, 0.94, 0.98));
+    albedo = mix(water_c, steam_c, is_steam);
+    f0 = vec3<f32>(0.06, 0.08, 0.10);
+    metallic = 0.05;
+    roughness = 0.24;
+    let p_glow = clamp(u.rbmk_state.z, 0.15, 1.8);
+    emission = mix(vec3<f32>(0.04, 0.22, 0.42), vec3<f32>(0.45, 0.55, 0.65) * p_glow, is_steam);
+  } else {
+    // Beryllium First-Wall / Blanket tiles
+    let tile_grid = abs(sin(in.world_pos.y * 5.0)) * abs(sin(atan2(in.world_pos.z, in.world_pos.x) * 18.0));
+    albedo = albedo * (0.86 + 0.14 * smoothstep(0.05, 0.22, tile_grid));
+    let wall_t = 380.0 + heat_mask * min(920.0, u.hot_state.y * 1.1);
+    emission = ulg_thermal_emission_lin(wall_t, 0.0) * 0.35;
+  }
+
+  let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0);
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let hall_scale = mix(0.016, 1.0, main_l);
+  let rad_boost = mix(2.25, 1.0, main_l);
+
+  let sky_zen = mix(vec3<f32>(0.22, 0.30, 0.40), vec3<f32>(0.92, 0.90, 0.86), light_mode) * hall_scale;
+  let sky_hor = mix(vec3<f32>(0.11, 0.15, 0.22), vec3<f32>(0.78, 0.76, 0.72), light_mode) * hall_scale;
+  let ground = mix(vec3<f32>(0.04, 0.05, 0.07), vec3<f32>(0.42, 0.40, 0.37), light_mode) * hall_scale;
+
+  let L1 = normalize(vec3<f32>(0.55, 0.78, 0.42));
+  let L2 = normalize(vec3<f32>(-0.68, 0.35, -0.58));
+  let rad1 = mix(vec3<f32>(2.4, 2.35, 2.25), vec3<f32>(2.1, 2.05, 1.98), light_mode) * hall_scale;
+  let rad2 = mix(vec3<f32>(0.75, 1.05, 1.45), vec3<f32>(0.65, 0.72, 0.85), light_mode) * hall_scale;
+
+  var col = ulg_pbr_env_hemi(N_eff, V, albedo, f0, metallic, roughness, sky_zen, sky_hor, ground);
+  col = col + ulg_pbr_direct(N_eff, V, L1, albedo, f0, metallic, roughness, rad1);
+  col = col + ulg_pbr_direct(N_eff, V, L2, albedo, f0, metallic, roughness, rad2);
+
+  // Live Core Radiative Illumination (toroidal ring for Tokamak/Stellarator/Accelerator, core pit for MSR & RBMK!)
+  // When Main Lights are turned OFF (main_l = 0), this live physics-driven emission illuminates the dark chamber directly!
+  let glow_amp = u.hot_state.z * rad_boost;
+  if (fmode == 3) {
+    // Thorium MSR: tracks live molten FLiBe centroid vertically from upper core (+0.4 m) down to Dump Tank (-5.3 m)!
+    let to_core = vec3<f32>(0.0, u.lighting_info.y, 0.0) - in.world_pos;
+    let d_c = max(0.45, length(to_core));
+    let msr_tint = vec3<f32>(1.55, 0.64, 0.20);
+    col = col + ulg_pbr_direct(N_eff, V, to_core / d_c, albedo, f0, metallic, roughness, msr_tint * (glow_amp * 2.3 / (1.0 + d_c * d_c * 0.14)));
+  } else if (fmode == 4) {
+    // Chernobyl RBMK: Cherenkov electric-cyan water glow at nominal power -> fierce nuclear-furnace orange on excursion!
+    let to_core = vec3<f32>(0.0, 2.5, 0.0) - in.world_pos;
+    let d_c = max(0.55, length(to_core));
+    let hot_blend = smoothstep(980.0, 1950.0, u.hot_state.x);
+    let rbmk_tint = mix(vec3<f32>(0.32, 0.86, 1.55), vec3<f32>(2.15, 0.72, 0.18), hot_blend);
+    col = col + ulg_pbr_direct(N_eff, V, to_core / d_c, albedo, f0, metallic, roughness, rbmk_tint * (glow_amp * 2.6 / (1.0 + d_c * d_c * 0.11)));
+  } else {
+    let R_p = max(0.2, length(in.world_pos.xz));
+    let ring_pt = vec3<f32>(in.world_pos.x * (u.geom_info.x / R_p), 0.0, in.world_pos.z * (u.geom_info.x / R_p));
+    let to_ring = ring_pt - in.world_pos;
+    let d_r = max(0.35, length(to_ring));
+    let acc_tint = mix(vec3<f32>(0.45, 0.90, 1.55), vec3<f32>(1.95, 1.25, 0.28), clamp(u.lighting_info.z, 0.0, 1.0));
+    let plasma_tint = select(
+      mix(vec3<f32>(1.25, 0.34, 1.05), vec3<f32>(0.58, 0.86, 1.65), smoothstep(4.0, 22.0, u.geom_info.w)),
+      mix(vec3<f32>(0.24, 1.15, 0.98), vec3<f32>(0.52, 0.82, 1.65), smoothstep(4.0, 18.0, u.geom_info.w)),
+      fmode == 1
+    );
+    let ring_tint = select(plasma_tint, acc_tint, fmode == 2);
+    col = col + ulg_pbr_direct(N_eff, V, to_ring / d_r, albedo, f0, metallic, roughness, ring_tint * (glow_amp * 2.4 / (1.0 + d_r * d_r * 0.22)));
+  }
+
+  col = col + emission * mix(1.32, 1.0, main_l);
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+const FIELD_LINES_WGSL = /* wgsl */ `
+${NUCLEAR_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+struct VsIn { @location(0) pos: vec3<f32>, @location(1) col: vec4<f32> };
+struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_line(in: VsIn) -> VsOut {
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(in.pos, 1.0);
+  out.col = in.col;
+  return out;
+}
+@fragment fn fs_line(in: VsOut) -> @location(0) vec4<f32> {
+  let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0);
+  let c = mix(in.col.rgb, in.col.rgb * 0.45, light_mode);
+  return vec4<f32>(c, in.col.a);
+}
+`;
+
+const PARTICLES_HDR_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct UnifiedParticle {
+  pos_e: vec4<f32>,
+  vel_sp: vec4<f32>,
+  meta_orb: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> particles: array<UnifiedParticle>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+};
+
+@vertex fn vs_part(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let pt = particles[iid];
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let sp = pt.vel_sp.w;
+  let fmode = i32(round(u.hot_state.w));
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+  let base_r = u.cam_right_scale.w;
+
+  var rad = base_r;
+  var col = vec3<f32>(0.65, 0.85, 1.45);
+  var alpha = select(0.055, 0.18, light_mode > 0.5);
+
+  if (fmode == 2) {
+    // Circular Particle Accelerator: CW cyan, CCW magenta, Synchrotron gold cones, IP detector jets!
+    let e_val = pt.pos_e.w;
+    let lost = pt.meta_orb.w;
+    if (sp < 0.5) {
+      col = vec3<f32>(0.32, 0.92, 1.85); // CW beam cyan-white
+      rad = base_r * 0.95;
+      alpha = select(0.085, 0.24, light_mode > 0.5);
+    } else if (sp < 1.5) {
+      col = vec3<f32>(1.75, 0.34, 1.15); // CCW beam magenta-rose
+      rad = base_r * 0.95;
+      alpha = select(0.085, 0.24, light_mode > 0.5);
+    } else if (sp < 2.5) {
+      col = vec3<f32>(2.35, 1.48, 0.26); // Synchrotron radiation tangential photon fan!
+      rad = base_r * 1.95;
+      alpha = select(0.42, 0.56, light_mode > 0.5) * clamp(e_val, 0.0, 1.0);
+    } else {
+      col = vec3<f32>(1.85, 1.65, 0.72); // IP1 / IP2 Colliding-beam dijet shower!
+      rad = base_r * 1.38;
+      alpha = select(0.32, 0.46, light_mode > 0.5) * clamp(e_val, 0.0, 1.0);
+    }
+    if (lost > 0.5) {
+      col = vec3<f32>(2.1, 0.42, 0.12); // Beam loss / collimator impact spark!
+      alpha = select(0.22, 0.36, light_mode > 0.5);
+    }
+  } else if (fmode == 3) {
+    // Thorium Molten Salt Reactor: Planck-glowing FLiBe salt, Th blanket, Cherenkov neutrons, Xe bubbles!
+    let temp_k = pt.pos_e.w;
+    let drained = pt.meta_orb.z;
+    let frozen = pt.meta_orb.w;
+    if (sp < 0.5) {
+      // Primary FLiBe fuel salt: Planck blackbody glow above 732 K, cools to glassy emerald-slate when frozen!
+      let hot_glow = ulg_thermal_emission_lin(temp_k + 340.0, 0.0) * 2.2 + vec3<f32>(0.85, 0.32, 0.08);
+      let solid_salt = vec3<f32>(0.22, 0.58, 0.62);
+      let liq_t = smoothstep(715.0, 760.0, temp_k);
+      col = mix(solid_salt, hot_glow, liq_t);
+      rad = base_r * 1.15;
+      alpha = select(0.095, 0.24, light_mode > 0.5);
+    } else if (sp < 1.5) {
+      // Annular Thorium-232 Fertile Blanket Salt
+      col = vec3<f32>(1.10, 0.52, 0.16);
+      rad = base_r * 1.05;
+      alpha = select(0.052, 0.15, light_mode > 0.5);
+    } else if (sp < 2.5) {
+      // Core Thermal Neutron / Cherenkov Blue-Violet Glow (vanishes automatically when drained!)
+      let flux_vis = clamp(temp_k / 1000.0, 0.0, 1.5);
+      col = vec3<f32>(0.34, 0.72, 2.05);
+      rad = base_r * 1.35;
+      alpha = select(0.24, 0.36, light_mode > 0.5) * flux_vis * (1.0 - drained);
+    } else {
+      // Online Helium-sparged Xe-135 off-gas bubbles
+      col = vec3<f32>(0.34, 1.38, 1.15);
+      rad = base_r * 0.78;
+      alpha = select(0.11, 0.22, light_mode > 0.5) * (1.0 - drained);
+    }
+  } else {
+    // Tokamak (fmode=0) & Stellarator (fmode=1) Burning Plasma PIC!
+    let psi = clamp(pt.meta_orb.x, 0.0, 1.5);
+    let bounces = pt.meta_orb.z;
+    let hit = pt.meta_orb.w;
+    let e_kev = pt.pos_e.w;
+    rad = select(select(base_r * 1.0, base_r * 1.55, sp > 0.5 && sp < 1.5), base_r * 1.45, sp >= 1.5);
+    let edge_balmer = select(vec3<f32>(1.15, 0.16, 0.55), vec3<f32>(0.22, 0.98, 0.80), fmode == 1);
+    let mid_col = select(vec3<f32>(0.68, 0.30, 1.30), vec3<f32>(0.28, 0.72, 1.55), fmode == 1);
+    let hot_core = vec3<f32>(0.55, 0.95, 1.65);
+    let core_t = smoothstep(0.0, 1.0, clamp(e_kev / 18.0, 0.0, 1.0));
+    col = mix(mid_col, hot_core, core_t * (1.0 - smoothstep(0.25, 0.95, psi)));
+    col = mix(col, edge_balmer, smoothstep(0.58, 1.05, psi));
+    if (bounces >= 1.0 && sp < 0.5) { col = mix(col, vec3<f32>(1.05, 0.42, 1.45), 0.32); }
+    if (sp > 0.5 && sp < 1.5) { col = vec3<f32>(1.85, 1.15, 0.25); }
+    else if (sp >= 1.5) { col = vec3<f32>(0.28, 1.55, 0.48); }
+    if (hit > 0.5) { col = vec3<f32>(1.95, 0.42, 0.12); }
+    let base_a = select(0.048, 0.088, fmode == 1);
+    alpha = select(select(base_a, 0.24, sp > 0.5), select(0.18, 0.36, sp > 0.5), light_mode > 0.5);
+  }
+
+  let world_pos = pt.pos_e.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+  let out_rgb = mix(col, col * 0.68, light_mode);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(out_rgb, alpha);
+  return out;
+}
+
+@fragment fn fs_part(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.002) { discard; }
+  let g = exp(-r2 * 3.4);
+  let a = g * in.color_hdr.a;
+  return vec4<f32>(in.color_hdr.rgb * a, a);
+}
+`;
+
+// Zero-Copy LIVE ULG Material Dynamics WCSPH Water + Boiling Steam Plumes + Pugh Shards Shader!
+// Consumes `dynamicsSession.getResidentWorldParticlesBuffer()`, `getResidentLocalParticlesBuffer()`,
+// and `getResidentMaterialLutBuffer()` directly (3 read-only storage buffers <= 8!).
+const RBMK_DYNAMICS_PARTICLES_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct WorldPart {
+  pos_r: vec4<f32>,
+  vel_b: vec4<f32>,
+  thermo: vec4<f32>, // x = tempK, y = meltFrac, z = damage, w = regime (0=rigid, 1=liquid, 2=shard, 3=vapor)
+};
+
+struct LocalPart {
+  lpos_r: vec4<f32>,
+  pmeta: vec4<f32>,  // z = mat_idx
+};
+
+struct MaterialRow {
+  mech: vec4<f32>,
+  thermo: vec4<f32>,
+  phase: vec4<f32>,
+  albedo: vec4<f32>,
+  optics: vec4<f32>,
+  surf: vec4<f32>,
+  em_shock: vec4<f32>,
+  plast_eos: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> world_parts: array<WorldPart>;
+@group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
+@group(0) @binding(3) var<storage, read> materials: array<MaterialRow>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+  @location(2) style: f32,
+};
+
+@vertex fn vs_rbmk_dyn(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let wp = world_parts[iid];
+  let lp = local_parts[iid];
+  let n_mats = max(1u, arrayLength(&materials));
+  let mat_i = min(n_mats - 1u, u32(max(0.0, round(lp.pmeta.z))));
+  let mat = materials[mat_i];
+  let regime = i32(round(wp.thermo.w));
+  let temp_k = wp.thermo.x;
+  let melt_f = wp.thermo.y;
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+  let hot_core_t = smoothstep(980.0, 1950.0, u.hot_state.x);
+
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+
+  var rad = 0.0;
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+  var style = 0.0;
+
+  if (regime == 1) {
+    // WCSPH Boiling Coolant Water (H2O liquid -> vivid Cherenkov electric-cyan glow in Lights-Out mode!)
+    rad = max(0.18, wp.pos_r.w * 1.48);
+    let boil_t = clamp((melt_f - 1.1) / 0.85, 0.0, 1.0);
+    let cool_h2o = vec3<f32>(0.08, 0.44, 0.96);
+    let hot_h2o = vec3<f32>(0.36, 0.92, 1.25);
+    col = mix(cool_h2o, hot_h2o, boil_t);
+    col = mix(col * 1.45 + vec3<f32>(0.08, 0.45, 1.15), mix(col, col * 0.72, light_mode), main_l);
+    alpha = select(0.46, 0.54, light_mode > 0.5);
+    style = 0.0; // Crisp fluid droplet sphere shading
+  } else if (regime == 3) {
+    // WCSPH Rising Steam Plumes (under-lit by live Cherenkov cyan or nuclear-furnace orange in Lights-Out mode!)
+    rad = max(0.32, wp.pos_r.w * 2.55);
+    let superheat = smoothstep(550.0, 1450.0, temp_k);
+    let dark_steam = mix(vec3<f32>(0.88, 0.95, 1.04), vec3<f32>(1.35, 0.88, 0.55), superheat);
+    let paper_steam = mix(vec3<f32>(0.50, 0.62, 0.74), vec3<f32>(0.82, 0.42, 0.22), superheat);
+    let lit_steam = mix(dark_steam, paper_steam, light_mode);
+    let dark_room_steam = mix(vec3<f32>(0.24, 0.78, 1.28), vec3<f32>(1.85, 0.76, 0.28), max(superheat, hot_core_t));
+    col = mix(dark_room_steam, lit_steam, main_l);
+    alpha = select(0.28, 0.34, light_mode > 0.5);
+    style = 1.0; // Soft volumetric Gaussian steam cloud
+  } else if (regime == 2) {
+    // Pugh-Fractured Solid Shards hurled during AZ-5 Steam Explosion!
+    rad = max(0.18, wp.pos_r.w * 1.38);
+    let glow = ulg_thermal_emission_lin(temp_k + 380.0, 0.0) * 2.4;
+    col = mat.albedo.xyz * 0.45 + glow + vec3<f32>(0.55, 0.18, 0.04);
+    alpha = 0.88;
+    style = 0.0;
+  } else {
+    // Submerged Rigid Core Fuel / Blasted Elena Blocks:
+    // Show incandescent glowing core embers (>520 K) OR blasted-upward rigid chunks above Elena (>4.85 m)!
+    let is_blasted = wp.pos_r.y > 4.85;
+    if (is_blasted || temp_k > 540.0) {
+      rad = max(0.16, wp.pos_r.w * select(1.22, 1.38, is_blasted));
+      let planck = ulg_thermal_emission_lin(max(temp_k, u.hot_state.x * 0.92) + 220.0, 0.0) * 1.8;
+      col = select(planck + vec3<f32>(0.35, 0.08, 0.02), mat.albedo.xyz * 0.65 + planck * 1.1, is_blasted);
+      alpha = select(0.24, 0.78, is_blasted);
+      style = select(1.0, 0.0, is_blasted);
+    }
+  }
+
+  let world_pos = wp.pos_r.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  out.style = style;
+  return out;
+}
+
+@fragment fn fs_rbmk_dyn(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.005) { discard; }
+  var col = in.color_hdr.rgb;
+  var a = in.color_hdr.a;
+  if (in.style > 0.5) {
+    // Soft volumetric steam plume falloff
+    let g = exp(-r2 * 2.8) * (1.0 - r2);
+    a = a * g;
+  } else {
+    // Crisp specular sphere shading for water droplets & flying debris shards
+    let nz = sqrt(max(0.0, 1.0 - r2));
+    let n = normalize(vec3<f32>(in.quad_uv.x, in.quad_uv.y, nz));
+    let diff = max(0.25, dot(n, normalize(vec3<f32>(0.45, 0.68, 0.58))));
+    let spec = pow(max(0.0, dot(n, normalize(vec3<f32>(0.25, 0.45, 0.85)))), 18.0) * 0.45;
+    col = col * diff + vec3<f32>(spec);
+    a = a * (1.0 - smoothstep(0.65, 1.0, r2));
+  }
+  return vec4<f32>(col * a, a);
+}
+`;
+
+// Zero-Copy Live 3D Machine-Material Overlay Shader (`MACHINE_ELEMENTS_WGSL`, 1 storage buffer <= 8!):
+// Renders REAL electric currents flowing in superconducting coils (cryo-cyan pulses -> blazing white-orange
+// resistive Copper quench arcs when T > T_c!) + live Zr-tube/Steam-Drum hoop stress & Hastelloy thermal gradients!
+const MACHINE_ELEMENTS_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct MachineElement {
+  pos_rad: vec4<f32>,
+  dir_dl: vec4<f32>,
+  state_em: vec4<f32>,  // x = temp_k, y = current_a, z = quench_frac, w = stress_norm
+  info: vec4<f32>,      // x = mat_idx, y = local_load, z = joule_w, w = role
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> elems: array<MachineElement>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+};
+
+@vertex fn vs_machine(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let e = elems[iid];
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let role = i32(round(e.info.w));
+  let temp_k = e.state_em.x;
+  let curr_a = abs(e.state_em.y);
+  let quench_f = clamp(e.state_em.z, 0.0, 1.0);
+  let stress_n = clamp(e.state_em.w, 0.0, 2.0);
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let elem_scale = clamp(u.lighting_info.w, 0.20, 1.0);
+  let dark_boost = mix(1.45, 1.0, main_l);
+
+  var rad = max(0.05, e.pos_rad.w * 0.92);
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+
+  if (role == 0) {
+    // Superconducting Magnet Winding: sleek live electric current pulse along tangent dir -> blazing quench arc if T > T_c!
+    let curr_norm = clamp(curr_a / 24000.0, 0.0, 1.4);
+    if (curr_norm > 0.01 || quench_f > 0.02) {
+      let phase = dot(e.pos_rad.xyz, e.dir_dl.xyz) * 3.8 - u.cam_pos_time.w * (3.0 + curr_norm * 4.0);
+      let wave = 0.35 + 0.65 * (0.5 + 0.5 * sin(phase));
+      let sc_col = vec3<f32>(0.16, 0.84, 1.55) * wave * clamp(curr_norm, 0.15, 1.1);
+      let quench_col = vec3<f32>(2.85, 1.35, 0.25) + ulg_thermal_emission_lin(temp_k + 850.0, 0.0) * 2.2;
+      col = mix(sc_col, quench_col, quench_f) * dark_boost;
+      rad = rad * mix(0.88, 1.95, quench_f);
+      alpha = mix(0.11 * elem_scale * clamp(curr_norm, 0.0, 1.0), 0.72, quench_f);
+    }
+  } else if (role == 2) {
+    // Superconducting 400 MHz RF Cavity / Thorium MSR Active Freeze Plug
+    let fmode = i32(round(u.hot_state.w));
+    if (fmode == 2) {
+      let rf_p = 0.5 + 0.5 * sin(f32(iid) * 0.4 - u.cam_pos_time.w * 7.5);
+      col = vec3<f32>(0.45, 0.82, 1.75) * (0.45 + 0.55 * rf_p) * dark_boost;
+      alpha = 0.16 * elem_scale;
+    } else {
+      let melted = smoothstep(715.0, 745.0, temp_k);
+      col = mix(vec3<f32>(0.18, 0.82, 1.45), vec3<f32>(2.05, 0.72, 0.16), melted) * dark_boost;
+      alpha = 0.18 * elem_scale;
+    }
+  } else {
+    // Structural / Plasma-Facing / RBMK Zr-Tubes & Steam Drums / MSR Hastelloy Vessel:
+    // Subtle translucent field shimmer at nominal load -> flares amber/crimson ONLY near mechanical yield (>0.65) or >1150 K!
+    let hi_stress = smoothstep(0.65, 1.25, stress_n);
+    let hi_temp = smoothstep(1150.0, 2100.0, temp_k);
+    let planck = ulg_thermal_emission_lin(temp_k, 0.0) * 1.15;
+    let stress_col = mix(vec3<f32>(0.08, 0.45, 0.62), vec3<f32>(2.15, 0.42, 0.12), hi_stress);
+    col = (planck * hi_temp + stress_col * (0.12 + 0.88 * hi_stress)) * dark_boost;
+    alpha = clamp((0.025 + hi_stress * 0.24 + hi_temp * 0.20) * elem_scale, 0.0, 0.48);
+  }
+
+  let world_pos = e.pos_rad.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  return out;
+}
+
+@fragment fn fs_machine(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.005) { discard; }
+  let g = exp(-r2 * 3.8);
+  let a = g * in.color_hdr.a;
+  return vec4<f32>(in.color_hdr.rgb * a, a);
+}
+`;
+
+const TONEMAP_COMPOSITE_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+@group(0) @binding(0) var hdr_tex: texture_2d<f32>;
+@group(0) @binding(1) var hdr_samp: sampler;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_tonemap(@builtin(vertex_index) vid: u32) -> VsOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var out: VsOut;
+  out.pos = vec4<f32>(p[vid], 0.0, 1.0);
+  out.uv = vec2<f32>(p[vid].x * 0.5 + 0.5, 0.5 - p[vid].y * 0.5);
+  return out;
+}
+@fragment fn fs_tonemap(in: VsOut) -> @location(0) vec4<f32> {
+  let hdr = textureSample(hdr_tex, hdr_samp, in.uv).rgb;
+  let mapped = ulg_aces_filmic(hdr * 1.08);
+  return vec4<f32>(ulg_linear_to_srgb(mapped), 1.0);
+}
+`;
+
+export function createUlgNuclearInfrastructureRenderer(device, canvas) {
+  const context = canvas.getContext('webgpu');
+  if (!context) {
+    throw new Error('WebGPU canvas context unavailable for ULG Nuclear Infrastructure renderer');
+  }
+  const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: true });
+
+  const hdrFormat = 'rgba16float';
+  const depthFormat = 'depth24plus';
+
+  // Gate 1-2 derived canonical optics for Cu, Be, W, Nb/Ni
+  const cuM = resolveDynamicsMaterial('Cu');
+  const beM = resolveDynamicsMaterial('Be');
+  const wM = resolveDynamicsMaterial('W');
+  const nbM = resolveDynamicsMaterial('Nb');
+
+  const uniformBuf = device.createBuffer({
+    label: 'nuclear-render-uniforms',
+    size: 320, // 64 + 15*16 = 304 -> 320 B aligned (80 floats!)
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+
+  const bgLayout0 = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }]
+  });
+  const bg0 = device.createBindGroup({
+    layout: bgLayout0,
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }]
+  });
+  const partBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const rbmkDynBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const tonemapBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
+    ]
+  });
+  const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+
+  const backdropMod = device.createShaderModule({ code: BACKDROP_WGSL });
+  const backdropPipe = device.createRenderPipeline({
+    label: 'nuclear-backdrop',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    vertex: { module: backdropMod, entryPoint: 'vs_backdrop' },
+    fragment: { module: backdropMod, entryPoint: 'fs_backdrop', targets: [{ format: hdrFormat }] },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' }
+  });
+
+  const vesselMod = device.createShaderModule({ code: HARDWARE_PBR_WGSL });
+  const vesselPipe = device.createRenderPipeline({
+    label: 'nuclear-vessel-pbr',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    vertex: {
+      module: vesselMod,
+      entryPoint: 'vs_vessel',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32x2' }
+        ]
+      }]
+    },
+    fragment: { module: vesselMod, entryPoint: 'fs_vessel', targets: [{ format: hdrFormat }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' }
+  });
+
+  const linesMod = device.createShaderModule({ code: FIELD_LINES_WGSL });
+  const linesPipe = device.createRenderPipeline({
+    label: 'nuclear-field-lines',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    vertex: {
+      module: linesMod,
+      entryPoint: 'vs_line',
+      buffers: [{
+        arrayStride: 28,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x4' }
+        ]
+      }]
+    },
+    fragment: {
+      module: linesMod,
+      entryPoint: 'fs_line',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'line-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const partMod = device.createShaderModule({ code: PARTICLES_HDR_WGSL });
+  const partPipeAdditive = device.createRenderPipeline({
+    label: 'nuclear-part-add',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: partMod, entryPoint: 'vs_part' },
+    fragment: {
+      module: partMod,
+      entryPoint: 'fs_part',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+  const partPipeAlpha = device.createRenderPipeline({
+    label: 'nuclear-part-alpha',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: partMod, entryPoint: 'vs_part' },
+    fragment: {
+      module: partMod,
+      entryPoint: 'fs_part',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const rbmkDynMod = device.createShaderModule({ code: RBMK_DYNAMICS_PARTICLES_WGSL });
+  const rbmkDynPipe = device.createRenderPipeline({
+    label: 'nuclear-rbmk-dynamics-particles',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [rbmkDynBgLayout] }),
+    vertex: { module: rbmkDynMod, entryPoint: 'vs_rbmk_dyn' },
+    fragment: {
+      module: rbmkDynMod,
+      entryPoint: 'fs_rbmk_dyn',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const machineMod = device.createShaderModule({ code: MACHINE_ELEMENTS_WGSL });
+  const machinePipe = device.createRenderPipeline({
+    label: 'nuclear-machine-materials-overlay',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: machineMod, entryPoint: 'vs_machine' },
+    fragment: {
+      module: machineMod,
+      entryPoint: 'fs_machine',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+
+  const tonemapMod = device.createShaderModule({ code: TONEMAP_COMPOSITE_WGSL });
+  const tonemapPipe = device.createRenderPipeline({
+    label: 'nuclear-tonemap',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [tonemapBgLayout] }),
+    vertex: { module: tonemapMod, entryPoint: 'vs_tonemap' },
+    fragment: { module: tonemapMod, entryPoint: 'fs_tonemap', targets: [{ format }] }
+  });
+
+  let hdrTex = null; let hdrView = null;
+  let depthTex = null; let depthView = null;
+  let tonemapBg = null;
+  let curW = 0; let curH = 0;
+
+  let vesselVbo = null; let vesselIbo = null; let vesselIndexCount = 0; let vesselKey = '';
+  let linesVbo = null; let linesVertCount = 0; let linesKey = '';
+  let cachedPartBuf = null; let cachedPartBg = null;
+  let cachedRbmkDynSess = null; let cachedRbmkDynBg = null;
+  const machineBgMap = new WeakMap();
+  let activeMachineBg = null;
+
+  function ensureRenderTargets(w, h) {
+    if (w === curW && h === curH && hdrTex && depthTex) return;
+    curW = w; curH = h;
+    try { hdrTex?.destroy(); } catch {}
+    try { depthTex?.destroy(); } catch {}
+    hdrTex = device.createTexture({
+      label: 'nuclear-hdr',
+      size: [w, h],
+      format: hdrFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+    });
+    hdrView = hdrTex.createView();
+    depthTex = device.createTexture({
+      label: 'nuclear-depth',
+      size: [w, h],
+      format: depthFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT
+    });
+    depthView = depthTex.createView();
+    tonemapBg = device.createBindGroup({
+      layout: tonemapBgLayout,
+      entries: [
+        { binding: 0, resource: hdrView },
+        { binding: 1, resource: linearSampler }
+      ]
+    });
+  }
+
+  function uploadVessel(key, buildFn) {
+    if (key === vesselKey && vesselVbo && vesselIbo) return;
+    vesselKey = key;
+    const mesh = buildFn();
+    try { vesselVbo?.destroy(); } catch {}
+    try { vesselIbo?.destroy(); } catch {}
+    vesselVbo = device.createBuffer({ label: 'nuclear-vbo', size: Math.max(32, mesh.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    vesselIbo = device.createBuffer({ label: 'nuclear-ibo', size: Math.max(16, mesh.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(vesselVbo, 0, mesh.vertices);
+    device.queue.writeBuffer(vesselIbo, 0, mesh.indices);
+    vesselIndexCount = mesh.indexCount;
+  }
+
+  function uploadLines(key, buildFn) {
+    if (key === linesKey) return;
+    linesKey = key;
+    const mesh = buildFn();
+    try { linesVbo?.destroy(); } catch {}
+    linesVertCount = mesh.vertexCount;
+    if (mesh.vertices.byteLength > 0) {
+      linesVbo = device.createBuffer({ label: 'nuclear-lines-vbo', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(linesVbo, 0, mesh.vertices);
+    } else {
+      linesVbo = null;
+    }
+  }
+
+  const cuAlb = (cuM.albedoLinear || [0.76, 0.30, 0.14]).map(Number);
+  const cuF0 = (cuM.f0Rgb || [0.94, 0.62, 0.54]).map(Number);
+  const beAlb = (beM.albedoLinear || [0.42, 0.46, 0.50]).map((v) => Number(v) * 0.68);
+  const beF0 = (beM.f0Rgb || [0.65, 0.68, 0.72]).map((v) => Number(v) * 0.72);
+  const wAlb = (wM.albedoLinear || [0.36, 0.34, 0.32]).map((v) => Number(v) * 0.58);
+  const wF0 = (wM.f0Rgb || [0.58, 0.56, 0.52]).map((v) => Number(v) * 0.78);
+  const nbAlb = (nbM.albedoLinear || [0.58, 0.60, 0.64]).map((v) => Number(v) * 0.80);
+  const nbF0 = (nbM.f0Rgb || [0.72, 0.74, 0.78]).map((v) => Number(v) * 0.85);
+
+  function render({
+    facility = 'tokamak',
+    session,
+    machineSession = null,
+    showMachineOverlay = true,
+    camera,
+    cutawayDeg = 250,
+    showFieldLines = true,
+    lightMode = false,
+    mainLights = true,
+    timeS = 0
+  }) {
+    if (!session) return;
+
+    const eye = [
+      camera.target[0] + camera.distance * Math.cos(camera.pitch) * Math.sin(camera.yaw),
+      camera.target[1] + camera.distance * Math.sin(camera.pitch),
+      camera.target[2] + camera.distance * Math.cos(camera.pitch) * Math.cos(camera.yaw)
+    ];
+
+    const w = Math.max(64, canvas.width | 0);
+    const h = Math.max(64, canvas.height | 0);
+    ensureRenderTargets(w, h);
+
+    const tel = session.getTelemetry();
+    let fMode = 0;
+    let geomR = 6.2; let geomA = 2.0; let geomK = 1.7; let coreVal = 15.0;
+    let hotTargetK = 520.0; let powerVal = 100.0; let glowAmp = 1.0;
+    let partRad = 0.13;
+    let rbmkAnim = [0, 0, 0, 0];
+    let rbmkState = [0.56, 1.0, 0.5, 0.2];
+    let coreLightY = 0.4;
+    let syncGlow = 0.0;
+
+    if (facility === 'tokamak') {
+      fMode = 0;
+      const eq = session.getEquilibrium();
+      geomR = eq.R0; geomA = eq.a; geomK = eq.kappa; coreVal = tel.coreTempKev;
+      hotTargetK = tel.divertorTempK; powerVal = tel.fusionPowerMW;
+      glowAmp = Math.min(2.2, 0.25 + (tel.coreTempKev / 14.0) * tel.confinementFrac);
+      partRad = Math.max(0.045, eq.a * 0.068);
+      uploadVessel(`tok|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.kappa.toFixed(2)}|${eq.delta.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
+        buildTokamakCutawayMesh({ R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta, cutawayDeg })
+      );
+      if (showFieldLines) {
+        uploadLines(`tok|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.B0.toFixed(2)}|${eq.Ip.toFixed(2)}`, () =>
+          buildHelicalFieldLinesMesh(eq)
+        );
+      }
+    } else if (facility === 'stellarator') {
+      fMode = 1;
+      const eq = session.getEquilibrium();
+      geomR = eq.R0; geomA = eq.a; geomK = eq.kappa; coreVal = tel.coreTempKev;
+      hotTargetK = tel.divertorTempK; powerVal = tel.fusionPowerMW;
+      glowAmp = Math.min(2.2, 0.25 + (tel.coreTempKev / 11.0) * tel.confinementFrac);
+      partRad = Math.max(0.042, eq.a * 0.115);
+      uploadVessel(`stel|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.fieldPeriods}|${eq.kappa.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
+        buildStellaratorCutawayMesh(eq, cutawayDeg)
+      );
+      if (showFieldLines) {
+        uploadLines(`stel|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.fieldPeriods}|${eq.B0.toFixed(2)}|${eq.iotaEdge.toFixed(2)}`, () =>
+          buildStellaratorFieldLinesMesh(eq)
+        );
+      }
+    } else if (facility === 'accelerator') {
+      fMode = 2;
+      const m = session.getMetrics();
+      geomR = m.visualRingRadiusM; geomA = m.visualPipeRadiusM; geomK = 1.0; coreVal = tel.beamEnergyTeV * 3.0;
+      hotTargetK = tel.collimatorTempK; powerVal = tel.storedEnergyMJ;
+      glowAmp = Math.min(2.0, 0.35 + tel.beamSurvivalFrac * 1.15);
+      syncGlow = Math.min(1.0, Math.log10(1.0 + Math.max(0.0, tel.syncLossMeVPerTurn || 0.0)) / 3.2);
+      partRad = 0.085;
+      uploadVessel(`acc|${m.visualRingRadiusM.toFixed(1)}|${Math.round(cutawayDeg)}`, () =>
+        buildAcceleratorRingMesh({ ringR: m.visualRingRadiusM, pipeR: m.visualPipeRadiusM, cutawayDeg })
+      );
+      if (showFieldLines) {
+        uploadLines(`acc|${m.visualRingRadiusM.toFixed(1)}|${Math.round(m.quadGradientTM)}`, () =>
+          buildAcceleratorGuideLinesMesh({ ringR: m.visualRingRadiusM, quadGradientTM: m.quadGradientTM })
+        );
+      }
+    } else if (facility === 'msr') {
+      fMode = 3;
+      geomR = 3.5; geomA = 2.2; geomK = 1.0; coreVal = tel.saltTempK;
+      hotTargetK = tel.freezePlugTempK; powerVal = tel.thermalPowerMW;
+      const coreFrac = Math.max(0.0, Math.min(1.0, Number(tel.coreSaltFraction) ?? 1.0));
+      coreLightY = -5.3 + coreFrac * 5.7; // Salt glow physically descends into bottom Dump Tank during Freeze-Plug drain!
+      glowAmp = Math.min(2.2, 0.45 + (tel.thermalPowerMW / 500.0) * coreFrac * 1.15 + (1.0 - coreFrac) * 0.65);
+      partRad = 0.145;
+      uploadVessel(`msr|${Math.round(cutawayDeg)}`, () => buildThoriumMsrCutawayMesh(cutawayDeg));
+      linesVertCount = 0;
+    } else if (facility === 'rbmk') {
+      fMode = 4;
+      geomR = 11.5; geomA = 4.5; geomK = 1.0; coreVal = tel.graphiteTempK;
+      hotTargetK = tel.fuelTempK; powerVal = tel.thermalPowerMW;
+      glowAmp = Math.min(2.6, 0.35 + (tel.thermalPowerMW / 3200.0) * 1.15);
+      partRad = 0.22;
+      // Live animated transforms:
+      //   x = Control Rod vertical lift `(1 - rodInsertionFrac) * 3.65 m`
+      //   y = Elena Biological Shield upward blast displacement (m)
+      //   z = Elena Biological Shield tilt angle (rad, ~71 deg when blasted askew!)
+      //   w = K-1000 Steam Turbine Rotor spin angle (rad)
+      rbmkAnim = [
+        (1.0 - Math.max(0.0, Math.min(1.0, tel.rodInsertionFrac))) * 3.65,
+        Number(tel.elenaDisplacementY) || 0.0,
+        Number(tel.elenaTiltRad) || 0.0,
+        Number(tel.turbineAngleRad) || 0.0
+      ];
+      rbmkState = [
+        Number(tel.rodInsertionFrac) || 0.0,
+        tel.graphiteTippedRods ? 1.0 : 0.0,
+        Math.max(0.0, (Number(tel.steamPressureMPa) || 0.0) / 7.0),
+        Math.max(0.0, Math.min(1.0, Number(tel.voidFractionEffective) || 0.0))
+      ];
+      uploadVessel(`rbmk|${Math.round(cutawayDeg)}`, () => buildRbmkFacilityCutawayMesh(cutawayDeg));
+      if (showFieldLines) {
+        uploadLines('rbmk|flow-guides', () => buildRbmkSteamFlowLinesMesh());
+      }
+      const dynSess = session.getDynamicsSession();
+      if (dynSess !== cachedRbmkDynSess) {
+        cachedRbmkDynSess = dynSess;
+        cachedRbmkDynBg = device.createBindGroup({
+          layout: rbmkDynBgLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: dynSess.getResidentWorldParticlesBuffer() } },
+            { binding: 2, resource: { buffer: dynSess.getResidentLocalParticlesBuffer() } },
+            { binding: 3, resource: { buffer: dynSess.getResidentMaterialLutBuffer() } }
+          ]
+        });
+      }
+    }
+
+    if (facility !== 'rbmk') {
+      const particlesBuf = session.getResidentParticlesBuffer();
+      if (particlesBuf !== cachedPartBuf) {
+        cachedPartBuf = particlesBuf;
+        cachedPartBg = device.createBindGroup({
+          layout: partBgLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: particlesBuf } }
+          ]
+        });
+      }
+    }
+
+    const view = mat4LookAt(eye, camera.target, [0, 1, 0]);
+    const proj = mat4Perspective((44 * Math.PI) / 180, w / h, 0.15, Math.max(180, geomR * 26));
+    const vp = mat4Mul(proj, view);
+    const camRight = [view[0], view[4], view[8]];
+    const camUp = [view[1], view[5], view[9]];
+
+    const uBuf = new Float32Array(80);
+    uBuf.set(vp, 0);
+    uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
+    uBuf.set([camRight[0], camRight[1], camRight[2], partRad], 20);
+    uBuf.set([camUp[0], camUp[1], camUp[2], lightMode ? 1.0 : 0.0], 24);
+    uBuf.set([geomR, geomA, geomK, coreVal], 28);
+    uBuf.set([hotTargetK, powerVal, glowAmp, fMode], 32);
+    uBuf.set([cuAlb[0], cuAlb[1], cuAlb[2], Number(cuM.roughness) || 0.24], 36);
+    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 40);
+    uBuf.set([beAlb[0], beAlb[1], beAlb[2], Number(beM.roughness) || 0.36], 44);
+    uBuf.set([beF0[0], beF0[1], beF0[2], Number(beM.metallic) || 0.78], 48);
+    uBuf.set([wAlb[0], wAlb[1], wAlb[2], Number(wM.roughness) || 0.32], 52);
+    uBuf.set([wF0[0], wF0[1], wF0[2], Number(wM.metallic) || 0.90], 56);
+    uBuf.set([nbAlb[0], nbAlb[1], nbAlb[2], Number(nbM.roughness) || 0.26], 60);
+    uBuf.set([nbF0[0], nbF0[1], nbF0[2], Number(nbM.metallic) || 0.92], 64);
+    const elemDensityScale = machineSession
+      ? Math.max(0.22, Math.min(1.0, Math.sqrt(2048.0 / Math.max(1024.0, machineSession.elementCount))))
+      : 1.0;
+    uBuf.set(rbmkAnim, 68);
+    uBuf.set(rbmkState, 72);
+    uBuf.set([mainLights ? 1.0 : 0.0, coreLightY, syncGlow, elemDensityScale], 76);
+    device.queue.writeBuffer(uniformBuf, 0, uBuf);
+
+    if (machineSession && showMachineOverlay && typeof machineSession.getResidentElementsBuffer === 'function') {
+      const mBuf = machineSession.getResidentElementsBuffer();
+      activeMachineBg = machineBgMap.get(mBuf) || null;
+      if (!activeMachineBg) {
+        activeMachineBg = device.createBindGroup({
+          layout: partBgLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: mBuf } }
+          ]
+        });
+        machineBgMap.set(mBuf, activeMachineBg);
+      }
+    } else {
+      activeMachineBg = null;
+    }
+
+    const enc = device.createCommandEncoder({ label: `nuclear-render-${facility}` });
+    const pass1 = enc.beginRenderPass({
+      colorAttachments: [{
+        view: hdrView,
+        loadOp: 'clear',
+        storeOp: 'store',
+        clearValue: { r: 0.02, g: 0.04, b: 0.07, a: 1 }
+      }],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 1.0
+      }
+    });
+
+    pass1.setPipeline(backdropPipe);
+    pass1.setBindGroup(0, bg0);
+    pass1.draw(3);
+
+    if (vesselVbo && vesselIbo && vesselIndexCount > 0) {
+      pass1.setPipeline(vesselPipe);
+      pass1.setBindGroup(0, bg0);
+      pass1.setVertexBuffer(0, vesselVbo);
+      pass1.setIndexBuffer(vesselIbo, 'uint32');
+      pass1.drawIndexed(vesselIndexCount);
+    }
+
+    if (showFieldLines && linesVbo && linesVertCount > 0 && fMode !== 3) {
+      pass1.setPipeline(linesPipe);
+      pass1.setBindGroup(0, bg0);
+      pass1.setVertexBuffer(0, linesVbo);
+      pass1.draw(linesVertCount);
+    }
+
+    if (facility === 'rbmk') {
+      if (cachedRbmkDynBg && cachedRbmkDynSess) {
+        pass1.setPipeline(rbmkDynPipe);
+        pass1.setBindGroup(0, cachedRbmkDynBg);
+        pass1.draw(6, cachedRbmkDynSess.particleCount);
+      }
+    } else if (cachedPartBg) {
+      pass1.setPipeline((lightMode && mainLights) ? partPipeAlpha : partPipeAdditive);
+      pass1.setBindGroup(0, cachedPartBg);
+      pass1.draw(6, session.particleCount);
+    }
+
+    if (activeMachineBg && machineSession && showMachineOverlay) {
+      pass1.setPipeline(machinePipe);
+      pass1.setBindGroup(0, activeMachineBg);
+      pass1.draw(6, machineSession.elementCount);
+    }
+    pass1.end();
+
+    const swapView = context.getCurrentTexture().createView();
+    const pass2 = enc.beginRenderPass({
+      colorAttachments: [{
+        view: swapView,
+        loadOp: 'clear',
+        storeOp: 'store',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 }
+      }]
+    });
+    pass2.setPipeline(tonemapPipe);
+    pass2.setBindGroup(0, tonemapBg);
+    pass2.draw(3);
+    pass2.end();
+
+    device.queue.submit([enc.finish()]);
+  }
+
+  function dispose() {
+    for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, linesVbo]) {
+      try { r?.destroy(); } catch {}
+    }
+  }
+
+  return Object.freeze({ render, dispose });
+}

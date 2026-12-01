@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070d14" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d14'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2356f0b8' stroke-width='3.5'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23f59e0b'/%3E%3C/svg%3E" />
+    <title>ULG — Nuclear Infrastructure (Tokamak · Stellarator · Collider · RBMK · Thorium MSR)</title>
+    <style>
+      :root {
+        --bg: #070d14;
+        --panel: rgba(10, 17, 28, 0.96);
+        --card: rgba(16, 26, 42, 0.86);
+        --border: rgba(86, 240, 184, 0.24);
+        --accent: #56f0b8;
+        --cyan: #56c2ff;
+        --amber: #f59e0b;
+        --danger: #f43f5e;
+        --text: #e6f4f0;
+        --muted: #8fb2aa;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0; padding: 0; height: 100%; width: 100%;
+        background: var(--bg); color: var(--text);
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      .shell {
+        display: grid;
+        grid-template-columns: 312px 1fr 316px;
+        grid-template-rows: 44px 1fr;
+        height: 100dvh; width: 100vw; max-width: 100vw; overflow: hidden;
+      }
+      header {
+        grid-column: 1 / -1;
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 0 12px; background: #09111c; border-bottom: 1px solid var(--border);
+        gap: 8px; min-width: 0; overflow: hidden; z-index: 40;
+      }
+      .hdr-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
+      header h1 { font-size: 12.2px; font-weight: 800; margin: 0; letter-spacing: 0.05em; color: var(--accent); white-space: nowrap; }
+      .title-short { display: none; }
+      .specimen-pill {
+        display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+        border-radius: 999px; border: 1px solid var(--border);
+        background: rgba(86, 240, 184, 0.08); font-size: 11px; font-weight: 600;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .specimen-pill .pill-tag {
+        font-family: ui-monospace, monospace; font-size: 9.5px; padding: 1px 6px;
+        border-radius: 999px; background: rgba(244, 114, 182, 0.22); color: #fbcfe8;
+      }
+      .hdr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .hdr-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        background: rgba(86, 240, 184, 0.10); border: 1px solid var(--border);
+        color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 700;
+        cursor: pointer; min-height: 29px; white-space: nowrap; text-decoration: none;
+      }
+      .hdr-btn:hover { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
+      .hdr-btn.danger-btn {
+        background: rgba(244, 63, 94, 0.22); border-color: rgba(244, 63, 94, 0.72); color: #fecdd3;
+      }
+      .hdr-btn.danger-btn:hover { background: rgba(244, 63, 94, 0.38); border-color: #f43f5e; }
+      .hdr-btn.amber-btn {
+        background: rgba(245, 158, 11, 0.20); border-color: rgba(245, 158, 11, 0.65); color: #fde68a;
+      }
+      .hdr-btn.amber-btn:hover { background: rgba(245, 158, 11, 0.34); border-color: #f59e0b; }
+      .hdr-btn.mobile-only { display: none; }
+
+      .sidebar, .right-dock {
+        background: var(--panel); padding: 9px; overflow-y: auto;
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .sidebar { border-right: 1px solid var(--border); }
+      .right-dock { border-left: 1px solid var(--border); }
+
+      .card {
+        background: var(--card); border: 1px solid var(--border);
+        border-radius: 8px; padding: 8px 9px; font-size: 11px;
+        display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+      }
+      .card h3 {
+        margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.06em;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+
+      .facility-grid {
+        display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px;
+      }
+      .fac-btn {
+        background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+        color: var(--text); border-radius: 6px; padding: 6px 6px; font-size: 10.8px; font-weight: 700;
+        cursor: pointer; text-align: left; display: flex; align-items: center; gap: 5px;
+      }
+      .fac-btn:hover { background: rgba(86,240,184,0.14); border-color: var(--accent); }
+      .fac-btn.active { background: rgba(86,240,184,0.24); border-color: var(--accent); color: var(--accent); }
+      .fac-btn.span2 { grid-column: 1 / -1; justify-content: center; }
+
+      .mode-btn {
+        width: 100%; background: rgba(255,255,255,0.03); border: 1px solid transparent;
+        color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 11px;
+        cursor: pointer; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .mode-btn:hover { background: rgba(86,240,184,0.12); border-color: var(--border); }
+      .mode-btn.active { background: rgba(86,240,184,0.22); border-color: var(--accent); font-weight: 700; }
+      .mode-btn small { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
+      .mode-btn.active small { color: var(--accent); }
+
+      .ctrl-row { display: flex; flex-direction: column; gap: 3px; }
+      .ctrl-head { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
+      .ctrl-head b { color: var(--text); font-family: ui-monospace, monospace; }
+      input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+      select {
+        width: 100%; background: rgba(7, 13, 20, 0.88); color: var(--text);
+        border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font-size: 11px;
+      }
+      .chk-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text); cursor: pointer; }
+      .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+      .btn-row .hdr-btn { flex: 1; min-width: 0; }
+
+      .kv-grid { display: flex; flex-direction: column; gap: 4px; }
+      .kv { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; gap: 8px; }
+      .kv span { color: var(--muted); }
+      .kv b { color: var(--text); font-family: ui-monospace, monospace; text-align: right; }
+
+      .scope-canvas {
+        width: 100%; height: 150px; display: block;
+        border: 1px solid var(--border); border-radius: 6px; background: #060c14;
+      }
+      .scope-legend {
+        display: flex; flex-wrap: wrap; gap: 6px; font-size: 9.5px; font-family: ui-monospace, monospace; color: var(--muted);
+      }
+      .lg-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+
+      .stage { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+      #tok-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+      .hud-overlay {
+        position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px;
+        pointer-events: none; z-index: 10; max-width: calc(100% - 20px);
+      }
+      .stat-chip {
+        background: rgba(7, 13, 20, 0.80); border: 1px solid var(--border);
+        border-radius: 6px; padding: 3px 8px; font-family: ui-monospace, monospace; font-size: 10.5px;
+        color: var(--text); backdrop-filter: blur(4px);
+      }
+      .stat-chip[data-state="ignited"] { border-color: #facc15; color: #fef08a; background: rgba(54, 38, 6, 0.88); }
+      .stat-chip[data-state="danger"] { border-color: #f43f5e; color: #fecdd3; background: rgba(62, 12, 24, 0.90); }
+      .stat-chip[data-state="stable"] { border-color: #56f0b8; color: #a7f3d0; background: rgba(6, 36, 32, 0.85); }
+
+      .stage-hint {
+        position: absolute; bottom: 10px; left: 10px; right: 174px; pointer-events: none;
+        background: rgba(7, 13, 20, 0.74); border: 1px solid var(--border); border-radius: 6px;
+        padding: 4px 9px; font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace;
+        width: fit-content; max-width: calc(100% - 182px);
+      }
+      .stage-zoom-controls {
+        position: absolute; right: 10px; bottom: 10px; z-index: 15; display: flex; gap: 4px;
+      }
+      .zoom-btn {
+        width: 34px; height: 34px; border-radius: 7px; border: 1px solid var(--border);
+        background: rgba(7, 13, 20, 0.86); color: var(--text); font-weight: 800; font-size: 15px;
+        cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      }
+      .zoom-btn:hover { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
+      .error-banner {
+        position: absolute; inset: 24px; margin: auto; max-width: 480px; height: fit-content;
+        background: rgba(24, 10, 14, 0.94); border: 1px solid #f43f5e; border-radius: 10px;
+        padding: 16px; color: #fecdd3; font-size: 12.5px; text-align: center; z-index: 30;
+      }
+      .help-modal {
+        position: fixed; inset: 0; background: rgba(4, 8, 14, 0.76); z-index: 60;
+        display: flex; align-items: center; justify-content: center; padding: 16px;
+      }
+      .help-modal[hidden] { display: none; }
+      .help-card {
+        background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+        max-width: 620px; width: 100%; max-height: 88vh; overflow-y: auto;
+        padding: 16px; display: flex; flex-direction: column; gap: 10px;
+        font-size: 12px; line-height: 1.5;
+      }
+      .help-card h2 { margin: 0; font-size: 14px; color: var(--accent); }
+      .help-card p { margin: 0; color: var(--text); }
+
+      @media (max-width: 1020px) {
+        .shell { grid-template-columns: 1fr; }
+        header { padding: 0 8px; gap: 5px; }
+        header h1 { font-size: 11px; letter-spacing: 0.03em; }
+        .title-full { display: none; }
+        .title-short { display: inline; }
+        .hdr-actions { gap: 4px; }
+        .hdr-btn { padding: 4px 7px; font-size: 10.5px; min-height: 28px; }
+        .hdr-btn.mobile-only { display: inline-flex; }
+        .hdr-btn.desktop-only { display: none !important; }
+        .specimen-pill { display: none; }
+        .sidebar, .right-dock {
+          position: fixed; top: 44px; bottom: 0; width: min(318px, 88vw); z-index: 35;
+          transition: transform 0.16s ease;
+        }
+        .sidebar { left: 0; transform: translateX(-104%); }
+        .right-dock { right: 0; transform: translateX(104%); }
+        .shell.mobile-controls-open .sidebar { transform: translateX(0); }
+        .shell.mobile-right-open .right-dock { transform: translateX(0); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tok-shell" class="shell">
+      <header>
+        <div class="hdr-left">
+          <h1><span class="title-full">☢ ULG NUCLEAR INFRASTRUCTURE</span><span class="title-short">☢ ULG NUCLEAR</span></h1>
+          <div id="tok-preset-pill" class="specimen-pill">ITER Q=10 Burning Plasma <span class="pill-tag">D–T · Q≥10</span></div>
+        </div>
+        <div class="hdr-actions">
+          <button id="btn-mobile-controls" class="hdr-btn mobile-only" type="button">☰ Ctrl</button>
+          <button id="btn-mobile-telemetry" class="hdr-btn mobile-only" type="button">◉ Scopes</button>
+          <button id="btn-pause" class="hdr-btn" type="button">⏸ Pause</button>
+          <button id="btn-step" class="hdr-btn desktop-only" type="button">⏭ Step</button>
+          <button id="btn-reset" class="hdr-btn" type="button">↺ Reset</button>
+          <button id="btn-main-lights" class="hdr-btn desktop-only" type="button" title="Toggle reactor hall main lights ON/OFF to inspect pure plasma, Cherenkov, and blackbody self-illumination">💡 Lights: ON</button>
+          <button id="btn-share-link" class="hdr-btn desktop-only" type="button" title="Copy shareable facility URL">🔗 Link</button>
+          <button id="btn-help" class="hdr-btn desktop-only" type="button" title="About ULG Nuclear Infrastructure First-Principles Physics">?</button>
+          <a class="hdr-btn desktop-only ulg-hide-when-embedded" href="./desktop.html" title="Open ExoWebTUI Desktop">▣ Desktop</a>
+          <a class="hdr-btn desktop-only" href="./index.html?studio=1" title="Open Continuum Studio">◈ Studio ↗</a>
+        </div>
+      </header>
+
+      <aside class="sidebar" aria-label="Nuclear Infrastructure Controls">
+        <div class="card">
+          <h3>Nuclear Facilities (5)</h3>
+          <div id="nuc-facility-tabs" class="facility-grid">
+            <button class="fac-btn active" type="button" data-facility="tokamak">⚡ Tokamak</button>
+            <button class="fac-btn" type="button" data-facility="stellarator">🌀 Stellarator</button>
+            <button class="fac-btn" type="button" data-facility="accelerator">◎ Collider</button>
+            <button class="fac-btn" type="button" data-facility="rbmk">☢ RBMK Steam</button>
+            <button class="fac-btn span2" type="button" data-facility="msr">🧂 Thorium Molten Salt (LFTR)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 id="nuc-presets-heading">Facility Regimes</h3>
+          <div id="tok-preset-list" style="display:flex;flex-direction:column;gap:4px;"></div>
+          <p id="tok-preset-desc" style="margin:2px 0 0;font-size:10.5px;color:var(--muted);line-height:1.4;"></p>
+        </div>
+
+        <div class="card">
+          <h3 id="nuc-controls-heading">Live Physics Controls</h3>
+          <div id="nuc-controls-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <div class="card">
+          <h3><span>PeerCompute Scale &amp; Real Machine</span><span id="nuc-cap-badge" style="font-family:ui-monospace,monospace;font-size:9px;color:var(--cyan);">AUTO</span></h3>
+          <div id="nuc-machine-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Other ULG Labs</h3>
+          <div class="btn-row" style="display:grid;grid-template-columns:repeat(2,1fr);gap:5px;">
+            <a class="hdr-btn" href="./dynamics.html">◫ Dynamics</a>
+            <a class="hdr-btn" href="./elements-lab.html">⚛ Elements</a>
+            <a class="hdr-btn" href="./universes.html">✦ Universes</a>
+            <a class="hdr-btn" href="./organic-lab.html">⬡ Organic</a>
+            <a class="hdr-btn" href="./life-lab.html" style="grid-column:1 / -1;">🧬 Bio Lab</a>
+          </div>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <canvas id="tok-canvas"></canvas>
+        <div class="hud-overlay">
+          <div class="stat-chip">FPS <b id="hud-fps">60</b></div>
+          <div class="stat-chip"><span id="hud-lbl-1">P_fus</span> <b id="hud-val-1">0 MW</b></div>
+          <div class="stat-chip"><span id="hud-lbl-2">Q</span> <b id="hud-val-2">0.00</b></div>
+          <div class="stat-chip"><span id="hud-lbl-3">T_i</span> <b id="hud-val-3">15 keV</b></div>
+          <div id="hud-mhd-chip" class="stat-chip" data-state="stable">H-MODE STABLE</div>
+        </div>
+        <div id="nuc-stage-hint" class="stage-hint">Drag: Orbit · Pinch/Wheel: Zoom · Live First-Principles WebGPU Nuclear Infrastructure</div>
+        <div class="stage-zoom-controls">
+          <button id="btn-stage-lights" class="zoom-btn" type="button" aria-label="Toggle main hall lights" title="Turn main lights ON/OFF">💡</button>
+          <button id="btn-zoom-out" class="zoom-btn" type="button" aria-label="Zoom out">−</button>
+          <button id="btn-zoom-in" class="zoom-btn" type="button" aria-label="Zoom in">+</button>
+          <button id="btn-zoom-reset" class="zoom-btn" type="button" aria-label="Reset camera">⌖</button>
+        </div>
+        <div id="tok-error" class="error-banner" hidden></div>
+      </main>
+
+      <aside class="right-dock" aria-label="Facility Diagnostics and Scopes">
+        <div class="card">
+          <h3 id="scope1-title">Poloidal (R, Z) Flux &amp; Live PIC</h3>
+          <canvas id="scope-poloidal" class="scope-canvas" width="286" height="152"></canvas>
+          <div id="scope1-legend" class="scope-legend"></div>
+        </div>
+
+        <div class="card">
+          <h3 id="scope2-title">Lawson Triple Product (n·T·τ_E)</h3>
+          <canvas id="scope-lawson" class="scope-canvas" width="286" height="150"></canvas>
+          <div id="scope2-legend" class="scope-legend"></div>
+        </div>
+
+        <div class="card">
+          <h3 id="kv-title">Live Facility Telemetry</h3>
+          <div id="nuc-kv-grid" class="kv-grid"></div>
+          <div class="btn-row" style="margin-top:2px;">
+            <button id="btn-reset-cam" class="hdr-btn" type="button">⌖ Reset Cam</button>
+            <button id="btn-copy-url" class="hdr-btn" type="button">🔗 Copy Link</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="tok-help-modal" class="help-modal" hidden>
+      <div class="help-card">
+        <h2>ULG Nuclear Infrastructure — 5 First-Principles WebGPU Facilities</h2>
+        <p><strong>1. Tokamak Fusion Reactor:</strong> Exact ∇·B = 0 Grad–Shafranov Solov'ev D-shaped equilibrium + lower X-point divertor + 1/R toroidal mirror banana orbits + Kruskal–Shafranov q_95 &lt; 2 disruption + Gate 1 nuclear Q-values &amp; Bosch–Hale reactivity + incandescent Tungsten divertor.</p>
+        <p><strong>2. 3D Helical Stellarator (W7-X / LHD):</strong> Zero plasma current (I_p = 0 → disruption-free!) with 50 twisted non-planar modular coils generating an exact ∇·B = 0 rotating bean-to-triangle 3D magnetic cage, ISS04 confinement, Sudo density limit, and 1/ν helical-ripple transport.</p>
+        <p><strong>3. Circular Particle Accelerator / Collider:</strong> Relativistic 3D Boris-Pusher PIC in an alternating-gradient FODO quadrupole + dipole lattice with Niobium RF cavities, exact Larmor γ⁴ synchrotron radiation (p⁺ vs e⁻ vs Gate 1 ²⁰⁸Pb⁸²⁺), and counter-rotating IP1/IP2 collision jets.</p>
+        <p><strong>4. Chernobyl-Style RBMK Fission + Dynamics Steam Chambers:</strong> Directly runs ULG's canonical Material Dynamics WCSPH + DLM Rigid engine (H₂O boiling/condensing steam separator chambers + Graphite/Uranium/Boron/Iron "Elena" shield) coupled live to 6-group Keepin delayed neutrons, Xe-135 poisoning, positive void reactivity (α_V &gt; 0), and the AZ-5 graphite-tip prompt-critical steam explosion.</p>
+        <p><strong>5. Thorium Molten Salt Reactor (LFTR / MSR):</strong> Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in atmospheric-pressure FLiBe salt (T_m = 732 K, T_b = 1,703 K) with inherent negative thermal expansion load-following (α_T = −6.8 pcm/K), online He sparging of Xe-135, and passive gravity Freeze-Plug emergency drain into subcritical dump tanks.</p>
+        <div class="btn-row">
+          <button id="btn-help-close" class="hdr-btn" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/demos/ulgNuclearInfrastructureDemo.js"></script>
+  </body>
+</html>

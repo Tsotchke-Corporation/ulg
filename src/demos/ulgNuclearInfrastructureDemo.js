@@ -1,0 +1,1729 @@
+// ULG Nuclear Infrastructure Workstation Controller (`src/demos/ulgNuclearInfrastructureDemo.js`).
+//
+// Unifies all 5 first-principles WebGPU nuclear & high-energy physics facilities inside one
+// cohesive workstation (with dark & Paper Light Theme, mobile responsive drawers, PeerCompute
+// capability-aware particle sizing, ExoWebTUI bridge, and shareable URL state):
+//   1. Tokamak Fusion Reactor (`tokamak`)
+//   2. 3D Helical Stellarator (`stellarator`)
+//   3. Circular Particle Accelerator / Collider (`accelerator`)
+//   4. Chernobyl-Style RBMK-1000 Fission + Live Dynamics WCSPH Steam Chambers (`rbmk`)
+//   5. Thorium Molten Salt Reactor — LFTR / MSR (`msr`)
+
+import '../styles/ulgRetroTheme.css';
+import { initUlgExoWebTuiBridge } from './ulgExoWebTuiBridge.js';
+import {
+  TOKAMAK_FUELS,
+  TOKAMAK_PARTICLE_STRIDE_FLOATS,
+  createTokamakFusionSessionWebGpu,
+  evaluateBoschHaleReactivityM3PerS,
+  evaluateGradShafranovPsi,
+  registerTokamakFusionClosure,
+  registerTokamakFusionModule
+} from '../runtime/plasma/tokamakFusionGpu.js';
+import {
+  STELLARATOR_PARTICLE_STRIDE_FLOATS,
+  createStellaratorFusionSessionWebGpu,
+  evaluateStellaratorPsi3d,
+  registerStellaratorFusionClosure,
+  registerStellaratorFusionModule
+} from '../runtime/plasma/stellaratorFusionGpu.js';
+import {
+  ACCELERATOR_PARTICLE_STRIDE_FLOATS,
+  ACCELERATOR_SPECIES,
+  createParticleAcceleratorSessionWebGpu,
+  registerParticleAcceleratorClosure,
+  registerParticleAcceleratorModule
+} from '../runtime/plasma/particleAcceleratorGpu.js';
+import {
+  createRbmkFissionDynamicsSessionWebGpu,
+  registerRbmkFissionClosure,
+  registerRbmkFissionModule
+} from '../runtime/nuclear/rbmkFissionDynamicsGpu.js';
+import {
+  FLIBE_BOIL_TEMP_K,
+  FLIBE_MELT_TEMP_K,
+  createThoriumMsrSessionWebGpu,
+  registerThoriumMsrClosure,
+  registerThoriumMsrModule
+} from '../runtime/nuclear/thoriumMsrGpu.js';
+import {
+  createMachineMaterialsSessionWebGpu,
+  registerMachineMaterialsClosure,
+  registerMachineMaterialsModule
+} from '../runtime/nuclear/infrastructureMachineMaterialsGpu.js';
+import { createUlgNuclearInfrastructureRenderer } from './ulgNuclearInfrastructureRenderer.js';
+import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
+import { createSimulationModuleRegistry } from '../runtime/simulationModuleRegistry.js';
+import {
+  normalizeWheelDeltaY,
+  requestCompatibleWebGpuDevice
+} from '../runtime/shared/webgpuCompat.js';
+import {
+  probeUlgCapabilities,
+  resolveNuclearFidelityConfig,
+  runUlgCapabilityBenchmark
+} from '../runtime/ulgPeerComputeCapabilities.js';
+
+export const NUCLEAR_FACILITIES = Object.freeze(['tokamak', 'stellarator', 'accelerator', 'rbmk', 'msr']);
+
+export const NUCLEAR_PRESETS = Object.freeze([
+  // ---- 1. Tokamak Fusion Reactor ----
+  {
+    id: 'iter-q10',
+    facility: 'tokamak',
+    name: 'ITER Q=10 Burning Plasma (D–T)',
+    tag: 'D–T · Q≥10',
+    summary: 'Full-scale D–T tokamak (R₀=6.2 m, a=2.0 m, B₀=5.3 T, I_p=15 MA, P_aux=50 MW): q_95 ≈ 3.0 stable H-mode burning plasma generating ~500+ MW fusion power, 3.5 MeV alpha self-heating & ⁶Li tritium breeding (TBR > 1.1).',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
+    toroidalFieldB0T: 5.3, plasmaCurrentMA: 15.0, electronDensity1e20: 1.0, auxHeatingMW: 50.0, initialCoreTempKev: 16.5,
+    allowRespawn: true, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+  },
+  {
+    id: 'sparc-high-field',
+    facility: 'tokamak',
+    name: 'SPARC Compact High-Field (12.2 T)',
+    tag: 'HTS · 12.2 T',
+    summary: 'Compact high-field REBCO tokamak (R₀=1.85 m, a=0.57 m, B₀=12.2 T, I_p=8.7 MA, n_e=3.1×10²⁰ m⁻³): intense B⁴ fusion power density reaches Q > 8 inside a compact 22 m³ chamber.',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 1.85, minorRadiusM: 0.57, elongationKappa: 1.97, triangularityDelta: 0.54,
+    toroidalFieldB0T: 12.2, plasmaCurrentMA: 8.7, electronDensity1e20: 3.1, auxHeatingMW: 11.0, initialCoreTempKev: 15.5,
+    allowRespawn: true, li6EnrichmentFrac: 0.65, cutawayDeg: 250
+  },
+  {
+    id: 'd-he3-aneutronic',
+    facility: 'tokamak',
+    name: 'D–³He Aneutronic High-B Reactor',
+    tag: 'ANEUTRONIC',
+    summary: 'Advanced D + ³He → ⁴He + p (18.35 MeV, 98% charged!) at B₀=14.0 T & T_i ≈ 62 keV: near-zero 14 MeV neutron wall load while synchrotron & Bremsstrahlung challenge confinement.',
+    fuel: TOKAMAK_FUELS.DHe3, majorRadiusM: 5.4, minorRadiusM: 1.7, elongationKappa: 1.80, triangularityDelta: 0.42,
+    toroidalFieldB0T: 14.0, plasmaCurrentMA: 19.0, electronDensity1e20: 1.4, auxHeatingMW: 110.0, initialCoreTempKev: 62.0,
+    allowRespawn: true, li6EnrichmentFrac: 0.30, cutawayDeg: 250
+  },
+  {
+    id: 'disruption-tungsten',
+    facility: 'tokamak',
+    name: 'Kruskal–Shafranov Disruption & W Melt',
+    tag: 'q₉₅ < 2 KINK',
+    summary: 'Overdriven I_p=22.5 MA pushes safety factor q_95 < 2.0, triggering m=2/n=1 MHD kink collapse! Heat flux floods the Gate 1–2 Tungsten (W, T_m=3,695 K) divertor, making it blaze incandescent & sputter W impurities.',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
+    toroidalFieldB0T: 4.2, plasmaCurrentMA: 22.5, electronDensity1e20: 1.45, auxHeatingMW: 95.0, initialCoreTempKev: 14.5,
+    allowRespawn: true, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+  },
+  {
+    id: 'null-field-test',
+    facility: 'tokamak',
+    name: 'Null-Field Ballistic Loss Test (B₀ = 0)',
+    tag: 'PROOF: B=0',
+    summary: 'Star Spec honesty verification: turning off magnetic confinement (B₀=0 T, I_p=0 MA, recycling OFF) causes every Relativistic Boris PIC ion to stream straight out into the first wall — proving zero scripted orbits!',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
+    toroidalFieldB0T: 0.0, plasmaCurrentMA: 0.0, electronDensity1e20: 1.0, auxHeatingMW: 0.0, initialCoreTempKev: 12.0,
+    allowRespawn: false, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+  },
+
+  // ---- 2. 3D Helical Stellarator ----
+  {
+    id: 'w7x-qi-high-iota',
+    facility: 'stellarator',
+    name: 'Wendelstein 7-X Quasi-Isodynamic (N_p=5)',
+    tag: 'I_p=0 · QI',
+    summary: '5-field-period quasi-isodynamic stellarator (50 twisted non-planar coils, ZERO plasma current I_p = 0 MA → disruption-free steady-state!). Low helical ripple ε_eff = 0.8% minimizes neoclassical 1/ν loss.',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
+    fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.4,
+    auxHeatingMW: 26.0, initialCoreTempKev: 8.5, allowRespawn: true, cutawayDeg: 250
+  },
+  {
+    id: 'helias-reactor-dt',
+    facility: 'stellarator',
+    name: 'HELIAS 5-B Burning Stellarator (D–T)',
+    tag: 'IGNITED · I_p=0',
+    summary: 'Reactor-scale 5-period HTS Quasi-Isodynamic stellarator (R₀=7.8 m, a=1.35 m, B₀=7.2 T, I_p=0 MA): ISS04 confinement + Bosch–Hale α-heating achieves steady-state burning plasma with ZERO disruptions!',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 7.8, minorRadiusM: 1.35, elongationKappa: 1.90, triangularityDelta: 0.46,
+    fieldPeriods: 5, iotaEdge: 0.98, toroidalFieldB0T: 7.2, effectiveRippleEps: 0.007, electronDensity1e20: 1.85,
+    auxHeatingMW: 38.0, initialCoreTempKev: 14.5, allowRespawn: true, cutawayDeg: 250
+  },
+  {
+    id: 'lhd-heliotron',
+    facility: 'stellarator',
+    name: 'LHD 10-Period Heliotron (High Shear)',
+    tag: 'N_p=10 · SHEAR',
+    summary: '10-field-period continuous-helical stellarator (N_p=10, ι_edge = 1.45, higher ripple ε_eff = 4.5%): strong magnetic shear and visible helical-mirror particle trapping compare directly against W7-X QI optimization.',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.8, minorRadiusM: 0.92, elongationKappa: 1.75, triangularityDelta: 0.32,
+    fieldPeriods: 10, iotaEdge: 1.45, toroidalFieldB0T: 3.6, effectiveRippleEps: 0.045, electronDensity1e20: 1.2,
+    auxHeatingMW: 32.0, initialCoreTempKev: 7.5, allowRespawn: true, cutawayDeg: 250
+  },
+  {
+    id: 'stellarator-null-field',
+    facility: 'stellarator',
+    name: 'Stellarator Null-Field Proof (B₀ = 0)',
+    tag: 'PROOF: B=0',
+    summary: 'Star Spec verification: setting modular coil field B₀ = 0 T & recycling OFF makes all 3D Boris PIC ions fly straight into the twisted vacuum vessel wall — proving genuine 3D helical Lorentz confinement!',
+    fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
+    fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 0.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.2,
+    auxHeatingMW: 0.0, initialCoreTempKev: 8.0, allowRespawn: false, cutawayDeg: 250
+  },
+
+  // ---- 3. Circular Particle Accelerator / Collider ----
+  {
+    id: 'lhc-pp-13tev',
+    facility: 'accelerator',
+    name: 'LHC 13.6 TeV Proton–Proton Collider',
+    tag: 'p⁺+p⁺ · 8.33 T',
+    summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7 TeV proton bunches (γ ≈ 7,460) collide at IP1 & IP2 inside cutaway barrel detectors with live jet showers!',
+    species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
+    dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
+    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+  },
+  {
+    id: 'lep-electron-sync',
+    facility: 'accelerator',
+    name: 'LEP 104 GeV e⁻/e⁺ Synchrotron Light',
+    tag: 'e⁻+e⁺ · γ⁴ RAD',
+    summary: 'Relativistic electrons & positrons (γ ≈ 203,000!) in the same 27 km ring lose >3,300 MeV/turn via exact Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!), lighting up golden tangential synchrotron light fans!',
+    species: ACCELERATOR_SPECIES.ELECTRON, circumferenceM: 26658.883, bendingRadiusM: 3096.0,
+    dipoleFieldT: 0.112, quadGradientTM: 3.4, rfVoltageMV: 3500.0, dipoleQuenchFrac: 0.0,
+    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+  },
+  {
+    id: 'pb-pb-qgp',
+    facility: 'accelerator',
+    name: '²⁰⁸Pb⁸²⁺ Heavy-Ion QGP Collider',
+    tag: 'Pb–Pb · GATE 1',
+    summary: 'Fully stripped Lead-208 ions (Z=82, A=208 derived from Gate 1 deriveNuclearClosure!) accelerated to 5.5 TeV/nucleon (1.15 PeV total center-of-mass!) creating Quark–Gluon Plasma fireballs at IP1 & IP2.',
+    species: ACCELERATOR_SPECIES.LEAD208, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
+    dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
+    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+  },
+  {
+    id: 'acc-dipole-quench',
+    facility: 'accelerator',
+    name: 'Superconducting Magnet Quench & G=0 Loss',
+    tag: 'QUENCH PROOF',
+    summary: 'Star Spec honesty proof: dropping superconducting Dipole match & Quadrupole focusing (G = 0) destroys Courant–Snyder strong focusing and dumps the relativistic beam straight into the glowing Tungsten collimator!',
+    species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
+    dipoleFieldT: 8.33, quadGradientTM: 0.0, rfVoltageMV: 0.0, dipoleQuenchFrac: 0.78,
+    collidingMode: true, allowRespawn: false, cutawayDeg: 270
+  },
+
+  // ---- 4. Chernobyl-Style RBMK Fission Reactor + Live Dynamics WCSPH Steam Chambers ----
+  {
+    id: 'rbmk-nominal-steam',
+    facility: 'rbmk',
+    name: 'RBMK-1000 Nominal Steam Cycle (3,200 MWth)',
+    tag: 'WCSPH STEAM',
+    summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Material Dynamics WCSPH + DLM Rigid GPU physics! Raise or lower the 21 Boron/Graphite-tip control rods, watch H₂O boil through the Graphite core into the twin horizontal Steam Separator Drums, and drive the spinning 3,000 RPM K-1000 steam turbine.',
+    rodInsertionFrac: 0.64, coolantPumpFlowFrac: 1.0, condenserTempK: 180.0,
+    initialPowerMW: 3200.0, initialXenonNorm: 0.55, initialVoidFrac: 0.18, initialFuelTempK: 920.0,
+    autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
+  },
+  {
+    id: 'rbmk-xenon-pit',
+    facility: 'rbmk',
+    name: 'April 26 Low-Power Xenon-135 Pit (260 MWth)',
+    tag: 'Xe PIT · ORM LOW',
+    summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM, AR OFF). Manually raise/lower rods, trip the Main Circulation Pumps, or press AZ-5 Scram (with 1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
+    rodInsertionFrac: 0.08, coolantPumpFlowFrac: 0.65, condenserTempK: 230.0,
+    initialPowerMW: 260.0, initialXenonNorm: 1.55, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
+    autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
+  },
+  {
+    id: 'rbmk-az5-runaway',
+    facility: 'rbmk',
+    name: 'Chernobyl Unit 4 AZ-5 Steam Excursion',
+    tag: 'AZ-5 · VOID +4.7β',
+    summary: 'AZ-5 drives the 21 graphite-tipped control rods down into the poisoned low-ORM core: silver graphite displacers enter the bottom water column FIRST → +1.7 $ prompt-critical spike → violent GPU WCSPH steam flash → >13 MPa channel rupture blasts the 2,000-tonne "Elena" shield askew!',
+    rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
+    initialPowerMW: 420.0, initialXenonNorm: 1.25, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
+    autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: true, cutawayDeg: 235
+  },
+
+  // ---- 5. Thorium Molten Salt Reactor (LFTR / MSR) ----
+  {
+    id: 'msr-lftr-nominal',
+    facility: 'msr',
+    name: 'LFTR 500 MWth Atmospheric Steady-State',
+    tag: '1 ATM · α_T < 0',
+    summary: 'Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in atmospheric-pressure FLiBe salt (T_m=732 K, T_b=1,703 K): strong negative thermal expansion feedback (−6.8 pcm/K) + continuous He sparging of ¹³⁵Xe yield inherent walk-away stability!',
+    gridLoadDemandMW: 500.0, pumpFlowFrac: 1.0, xeSpargeRate: 0.90, initialSaltTempK: 923.0, initialPowerMW: 500.0,
+    stationBlackout: false, freezePlugMelted: false, cutawayDeg: 240
+  },
+  {
+    id: 'msr-load-follow',
+    facility: 'msr',
+    name: 'Passive Grid Load-Following (Zero Rods!)',
+    tag: 'SELF-STABILIZING',
+    summary: 'Grid load steps up to 780 MWth with ZERO control rods moved: cooler returning HX salt contracts denser in the Graphite core → raises k_eff automatically → fission ramps smoothly to match grid demand!',
+    gridLoadDemandMW: 780.0, pumpFlowFrac: 1.15, xeSpargeRate: 0.92, initialSaltTempK: 910.0, initialPowerMW: 340.0,
+    stationBlackout: false, freezePlugMelted: false, cutawayDeg: 240
+  },
+  {
+    id: 'msr-freeze-plug-blackout',
+    facility: 'msr',
+    name: 'Station Blackout & Passive Freeze-Plug Drain',
+    tag: 'WALK-AWAY SAFE',
+    summary: 'Total loss of power stops pumps & freeze-plug blower: salt heats past 732 K → bottom Freeze Plug melts automatically → glowing FLiBe pours under real gravity into the air-cooled subcritical Dump Tank, extinguishing fission & freezing solid!',
+    gridLoadDemandMW: 500.0, pumpFlowFrac: 0.0, xeSpargeRate: 0.20, initialSaltTempK: 985.0, initialPowerMW: 460.0,
+    stationBlackout: true, freezePlugMelted: false, cutawayDeg: 240
+  }
+]);
+
+export const TOKAMAK_PRESETS = Object.freeze(NUCLEAR_PRESETS.filter((p) => p.facility === 'tokamak'));
+const PRESET_BY_ID = new Map(NUCLEAR_PRESETS.map((p) => [p.id, p]));
+
+const FACILITY_META = Object.freeze({
+  tokamak: {
+    label: 'Tokamak Fusion',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Live GPU 3D Boris PIC Ions + Grad–Shafranov X-Point + Glowing W Divertor',
+    presetsTitle: 'Tokamak Regimes',
+    controlsTitle: 'Magnetic Confinement & Fuel',
+    scope1Title: 'Poloidal (R, Z) Flux & Live PIC',
+    scope2Title: 'Lawson Triple Product (n·T·τ_E)',
+    scope1Legend: [
+      ['#56d8ff', 'Passing'], ['#e879f9', 'Banana'], ['#facc15', '3.5MeV α'], ['#22c55e', 'W Sputter']
+    ],
+    scope2Legend: [['#fb7185', 'D–T Ignition'], ['#38bdf8', 'Q=1 Breakeven'], ['#56f0b8', 'Live Trail']]
+  },
+  stellarator: {
+    label: '3D Helical Stellarator',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 50 Twisted Non-Planar Coils · I_p = 0 Disruption-Free 3D Boris PIC',
+    presetsTitle: 'Stellarator Configurations',
+    controlsTitle: '3D Helical Coils & Ripple',
+    scope1Title: '3D Bean (0°) & Triangle Cross-Section',
+    scope2Title: 'ISS04 Lawson & Sudo Density',
+    scope1Legend: [
+      ['#56d8ff', 'Bean φ=0°'], ['#34d399', 'Tri φ=π/Np'], ['#facc15', 'α'], ['#e879f9', 'Ripple Trap']
+    ],
+    scope2Legend: [['#fb7185', 'D–T Ignition'], ['#38bdf8', 'Q=1 Breakeven'], ['#56f0b8', 'ISS04 Point']]
+  },
+  accelerator: {
+    label: 'Circular Particle Accelerator',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · FODO Strong-Focusing Synchrotron + Nb RF Cavities + IP1/IP2 Jets',
+    presetsTitle: 'Collider & Synchrotron Modes',
+    controlsTitle: 'FODO Lattice, RF & Species',
+    scope1Title: 'Transverse Beam (Δr, Δz) & Aperture',
+    scope2Title: 'Beam Energy & Larmor γ⁴ Sync Loss',
+    scope1Legend: [
+      ['#38bdf8', 'CW Beam'], ['#f472b6', 'CCW Beam'], ['#facc15', 'Sync Light'], ['#fb923c', 'Collimator']
+    ],
+    scope2Legend: [['#38bdf8', 'Survival %'], ['#facc15', 'Sync Loss'], ['#56f0b8', 'RMS Beam']]
+  },
+  rbmk: {
+    label: 'Chernobyl RBMK-1000 Facility',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Cutaway Chernobyl RBMK-1000 · Raise/Lower 21 Boron+Graphite Rods · Twin Steam Drums · Live WCSPH',
+    presetsTitle: 'RBMK-1000 Operating Scenarios',
+    controlsTitle: 'Control Rods, Coolant & AZ-5 Scram',
+    scope1Title: 'Reactivity ($1 Prompt) & GPU SPH Void',
+    scope2Title: 'Thermal Power, Xe-135 & Steam Pressure',
+    scope1Legend: [
+      ['#f43f5e', 'ρ ($)'], ['#38bdf8', 'GPU Void %'], ['#facc15', 'Prompt $1.0']
+    ],
+    scope2Legend: [['#fb923c', 'Power MWth'], ['#a855f7', 'Xe-135'], ['#56f0b8', 'Steam MPa']]
+  },
+  msr: {
+    label: 'Thorium Molten Salt Reactor',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Atmospheric FLiBe Salt Loop + Graphite Core + Passive Gravity Freeze Plug',
+    presetsTitle: 'Thorium LFTR / MSR Scenarios',
+    controlsTitle: 'Grid Load, Sparging & Freeze Plug',
+    scope1Title: 'Negative-α_T Load-Following (T & P)',
+    scope2Title: 'Core Salt vs Dump-Tank Drain & Breeding',
+    scope1Legend: [
+      ['#fb923c', 'T_salt (K)'], ['#56f0b8', 'Power MWth'], ['#38bdf8', '732K Melt']
+    ],
+    scope2Legend: [['#56f0b8', 'Core Salt %'], ['#facc15', 'Drained %'], ['#a855f7', 'k_eff']]
+  }
+});
+
+function isPaperLightMode() {
+  return document.documentElement.getAttribute('data-ulg-theme-mode') === 'light';
+}
+
+function parseUrlOverrides() {
+  const sp = new URLSearchParams(window.location.search);
+  const presetRaw = sp.get('preset');
+  const facRaw = sp.get('facility');
+  let base = presetRaw && PRESET_BY_ID.has(presetRaw) ? PRESET_BY_ID.get(presetRaw) : null;
+  if (!base && facRaw && NUCLEAR_FACILITIES.includes(facRaw)) {
+    base = NUCLEAR_PRESETS.find((p) => p.facility === facRaw);
+  }
+  if (!base) base = NUCLEAR_PRESETS[0];
+
+  const num = (k, fb) => {
+    const raw = sp.get(k);
+    if (raw === null || raw === '') return fb;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : fb;
+  };
+  const cfg = { ...base };
+  if (base.facility === 'tokamak') {
+    const f = sp.get('fuel');
+    if (f && Object.values(TOKAMAK_FUELS).includes(f)) cfg.fuel = f;
+    cfg.toroidalFieldB0T = num('B0', base.toroidalFieldB0T);
+    cfg.plasmaCurrentMA = num('Ip', base.plasmaCurrentMA);
+    cfg.electronDensity1e20 = num('ne', base.electronDensity1e20);
+    cfg.auxHeatingMW = num('Paux', base.auxHeatingMW);
+    if (sp.has('respawn')) cfg.allowRespawn = sp.get('respawn') !== '0';
+  }
+  if (cfg.cutawayDeg !== undefined) {
+    cfg.cutawayDeg = num('cutaway', cfg.cutawayDeg);
+  }
+  if (sp.has('lights')) cfg.mainLights = sp.get('lights') !== '0';
+  if (sp.has('machine')) cfg.simulateMachineMaterials = sp.get('machine') !== '0';
+  if (sp.get('fidelity')) cfg.fidelityScale = sp.get('fidelity');
+  return cfg;
+}
+
+// ---- Live 2D Scopes for ALL 5 Facilities ----
+
+function drawTokamakPoloidalScope(canvas, eq, tel, sample) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const rMin = Math.max(0.15, eq.R0 - eq.a * 1.48);
+  const rMax = eq.R0 + eq.a * 1.48;
+  const zSpan = eq.a * eq.kappa * 1.52;
+  const pad = 16;
+  const mapX = (R) => pad + ((R - rMin) / Math.max(0.1, rMax - rMin)) * (w - pad * 2);
+  const mapY = (Z) => h - pad - ((Z + zSpan) / Math.max(0.1, 2 * zSpan)) * (h - pad * 2);
+
+  ctx.strokeStyle = light ? 'rgba(40,60,80,0.14)' : 'rgba(86,240,184,0.10)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(mapX(eq.R0), pad); ctx.lineTo(mapX(eq.R0), h - pad);
+  ctx.moveTo(pad, mapY(0)); ctx.lineTo(w - pad, mapY(0));
+  ctx.stroke();
+
+  const nx = 38; const ny = 38;
+  const psiGrid = new Float32Array((nx + 1) * (ny + 1));
+  for (let j = 0; j <= ny; j += 1) {
+    const Z = -zSpan + (j / ny) * (2 * zSpan);
+    for (let i = 0; i <= nx; i += 1) {
+      const R = rMin + (i / nx) * (rMax - rMin);
+      psiGrid[j * (nx + 1) + i] = evaluateGradShafranovPsi(R, Z, eq);
+    }
+  }
+  const levels = [
+    { v: 0.25, col: light ? 'rgba(18,94,138,0.45)' : 'rgba(86,194,255,0.42)', lw: 1 },
+    { v: 0.55, col: light ? 'rgba(18,94,138,0.55)' : 'rgba(86,240,184,0.48)', lw: 1 },
+    { v: 0.96, col: light ? 'rgba(180,38,90,0.92)' : 'rgba(244,114,182,0.85)', lw: 1.6 }
+  ];
+  for (const lv of levels) {
+    ctx.strokeStyle = lv.col; ctx.lineWidth = lv.lw; ctx.beginPath();
+    for (let j = 0; j < ny; j += 1) {
+      for (let i = 0; i < nx; i += 1) {
+        const idx = j * (nx + 1) + i;
+        const v00 = psiGrid[idx] - lv.v; const v10 = psiGrid[idx + 1] - lv.v;
+        const v01 = psiGrid[idx + nx + 1] - lv.v; const v11 = psiGrid[idx + nx + 2] - lv.v;
+        const pts = [];
+        const it = (va, vb) => Math.max(0, Math.min(1, va / (va - vb)));
+        if ((v00 < 0) !== (v10 < 0)) pts.push([i + it(v00, v10), j]);
+        if ((v10 < 0) !== (v11 < 0)) pts.push([i + 1, j + it(v10, v11)]);
+        if ((v01 < 0) !== (v11 < 0)) pts.push([i + it(v01, v11), j + 1]);
+        if ((v00 < 0) !== (v01 < 0)) pts.push([i, j + it(v00, v01)]);
+        if (pts.length >= 2) {
+          ctx.moveTo(pad + (pts[0][0] / nx) * (w - pad * 2), h - pad - (pts[0][1] / ny) * (h - pad * 2));
+          ctx.lineTo(pad + (pts[1][0] / nx) * (w - pad * 2), h - pad - (pts[1][1] / ny) * (h - pad * 2));
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  if (sample && sample.length >= TOKAMAK_PARTICLE_STRIDE_FLOATS) {
+    const n = Math.floor(sample.length / TOKAMAK_PARTICLE_STRIDE_FLOATS);
+    for (let i = 0; i < n; i += 1) {
+      const o = i * TOKAMAK_PARTICLE_STRIDE_FLOATS;
+      const px = mapX(Math.hypot(sample[o], sample[o + 2]));
+      const py = mapY(sample[o + 1]);
+      if (px < 2 || px > w - 2 || py < 2 || py > h - 2) continue;
+      const sp = sample[o + 7]; const b = sample[o + 10]; const hit = sample[o + 11];
+      ctx.fillStyle = hit > 0.5 ? '#f97316' : (sp >= 1.5 ? '#22c55e' : (sp > 0.5 ? '#facc15' : (b >= 1 ? '#e879f9' : 'rgba(86,216,255,0.72)')));
+      ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+    }
+  }
+  ctx.fillStyle = light ? '#334155' : '#94a3b8';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.fillText(`HFS`, pad + 2, 11);
+  ctx.fillText(`R₀=${eq.R0.toFixed(1)}m · q₉₅=${tel.q95.toFixed(2)}`, w - 122, 11);
+}
+
+function drawStellaratorPoincareScope(canvas, eq, tel, sample) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const span = eq.a * Math.sqrt(eq.kappa) * 1.95;
+  const pad = 14;
+  const mapX = (R) => pad + ((R - (eq.R0 - span)) / (2 * span)) * (w - pad * 2);
+  const mapY = (Z) => h - pad - ((Z + span) / (2 * span)) * (h - pad * 2);
+
+  // Draw BOTH Bean (phi=0) AND Triangle (phi=pi/N_p) LCFS flux surfaces!
+  const slices = [
+    { phi: 0.0, col: light ? '#0369a1' : '#56d8ff' },
+    { phi: Math.PI / eq.fieldPeriods, col: light ? '#15803d' : '#34d399' }
+  ];
+  const nx = 34; const ny = 34;
+  for (const sl of slices) {
+    const g = new Float32Array((nx + 1) * (ny + 1));
+    for (let j = 0; j <= ny; j += 1) {
+      const Z = -span + (j / ny) * (2 * span);
+      for (let i = 0; i <= nx; i += 1) {
+        const R = (eq.R0 - span) + (i / nx) * (2 * span);
+        g[j * (nx + 1) + i] = evaluateStellaratorPsi3d(R, sl.phi, Z, eq);
+      }
+    }
+    ctx.strokeStyle = sl.col; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let j = 0; j < ny; j += 1) {
+      for (let i = 0; i < nx; i += 1) {
+        const idx = j * (nx + 1) + i;
+        const v00 = g[idx] - 1.0; const v10 = g[idx + 1] - 1.0;
+        const v01 = g[idx + nx + 1] - 1.0; const v11 = g[idx + nx + 2] - 1.0;
+        const pts = [];
+        const it = (va, vb) => Math.max(0, Math.min(1, va / (va - vb)));
+        if ((v00 < 0) !== (v10 < 0)) pts.push([i + it(v00, v10), j]);
+        if ((v10 < 0) !== (v11 < 0)) pts.push([i + 1, j + it(v10, v11)]);
+        if ((v01 < 0) !== (v11 < 0)) pts.push([i + it(v01, v11), j + 1]);
+        if ((v00 < 0) !== (v01 < 0)) pts.push([i, j + it(v00, v01)]);
+        if (pts.length >= 2) {
+          ctx.moveTo(pad + (pts[0][0] / nx) * (w - pad * 2), h - pad - (pts[0][1] / ny) * (h - pad * 2));
+          ctx.lineTo(pad + (pts[1][0] / nx) * (w - pad * 2), h - pad - (pts[1][1] / ny) * (h - pad * 2));
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  if (sample && sample.length >= STELLARATOR_PARTICLE_STRIDE_FLOATS) {
+    const n = Math.floor(sample.length / STELLARATOR_PARTICLE_STRIDE_FLOATS);
+    for (let i = 0; i < n; i += 1) {
+      const o = i * STELLARATOR_PARTICLE_STRIDE_FLOATS;
+      const px = mapX(Math.hypot(sample[o], sample[o + 2]));
+      const py = mapY(sample[o + 1]);
+      if (px < 2 || px > w - 2 || py < 2 || py > h - 2) continue;
+      const sp = sample[o + 7]; const b = sample[o + 10]; const hit = sample[o + 11];
+      ctx.fillStyle = hit > 0.5 ? '#f97316' : (sp > 0.5 ? '#facc15' : (b >= 1 ? '#e879f9' : 'rgba(86,240,184,0.72)'));
+      ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+    }
+  }
+  ctx.fillStyle = light ? '#334155' : '#94a3b8';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.fillText(`N_p=${eq.fieldPeriods} · ι=${eq.iotaEdge.toFixed(2)} · I_p=0 MA`, pad, 11);
+}
+
+function drawLawsonScope(canvas, tel, historyPts) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const padL = 32; const padR = 10; const padT = 14; const padB = 20;
+  const mapX = (tKev) => padL + (Math.max(0, Math.min(2.1, Math.log10(Math.max(1.0, tKev)))) / 2.1) * (w - padL - padR);
+  const mapY = (triple) => h - padB - ((Math.max(19.0, Math.min(23.0, Math.log10(Math.max(1e19, triple)))) - 19.0) / 4.0) * (h - padT - padB);
+
+  ctx.strokeStyle = light ? 'rgba(40,60,80,0.14)' : 'rgba(86,240,184,0.10)';
+  ctx.lineWidth = 1;
+  for (let exp = 19; exp <= 23; exp += 1) {
+    const y = mapY(10 ** exp);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillStyle = light ? '#475569' : '#64748b'; ctx.font = '8.5px ui-monospace, monospace';
+    ctx.fillText(`1e${exp}`, 2, y + 3);
+  }
+  for (const tM of [1, 10, 50, 100]) {
+    const x = mapX(tM);
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
+    ctx.fillStyle = light ? '#475569' : '#64748b';
+    ctx.fillText(`${tM}keV`, x - 11, h - 5);
+  }
+
+  const eAlphaJ = 3.518e6 * 1.602176634e-19;
+  const eTotDTJ = 17.589e6 * 1.602176634e-19;
+  const kevToJ = 1.602176634e-16;
+  const drawCurve = (eDepJ, col, dash) => {
+    ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.setLineDash(dash); ctx.beginPath();
+    let started = false;
+    for (let k = 0; k <= 44; k += 1) {
+      const T = Math.pow(10, 0.35 + (k / 44) * 1.72);
+      const sv = evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DT, T);
+      if (sv <= 1e-30) continue;
+      const x = mapX(T); const y = mapY((12.0 * T * T * kevToJ) / (eDepJ * sv));
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke(); ctx.restore();
+  };
+  drawCurve(eAlphaJ, light ? '#b91c1c' : '#fb7185', []);
+  drawCurve(eTotDTJ, light ? '#0369a1' : '#38bdf8', [4, 3]);
+
+  if (historyPts.length > 1) {
+    ctx.strokeStyle = light ? 'rgba(18,128,72,0.55)' : 'rgba(86,240,184,0.55)';
+    ctx.lineWidth = 1.6; ctx.beginPath();
+    for (let i = 0; i < historyPts.length; i += 1) {
+      const x = mapX(historyPts[i][0]); const y = mapY(historyPts[i][1]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  const ox = mapX(tel.coreTempKev); const oy = mapY(tel.lawsonTriple);
+  ctx.fillStyle = tel.ignited ? '#facc15' : (tel.kinkUnstable ? '#f43f5e' : '#56f0b8');
+  ctx.beginPath(); ctx.arc(ox, oy, 4.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = light ? '#0f172a' : '#ffffff'; ctx.lineWidth = 1.2; ctx.stroke();
+}
+
+function drawAcceleratorBeamScope(canvas, tel, sample) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = w * 0.5; const cy = h * 0.52; const rad = Math.min(w, h) * 0.38;
+  // Beam pipe aperture circle
+  ctx.strokeStyle = light ? '#475569' : '#94a3b8'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = light ? 'rgba(40,60,80,0.16)' : 'rgba(86,240,184,0.12)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx - rad - 10, cy); ctx.lineTo(cx + rad + 10, cy);
+  ctx.moveTo(cx, cy - rad - 10); ctx.lineTo(cx, cy + rad + 10); ctx.stroke();
+
+  if (sample && sample.length >= ACCELERATOR_PARTICLE_STRIDE_FLOATS) {
+    const n = Math.floor(sample.length / ACCELERATOR_PARTICLE_STRIDE_FLOATS);
+    for (let i = 0; i < n; i += 1) {
+      const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
+      const role = sample[o + 7];
+      if (role >= 1.5) continue;
+      const dr = sample[o + 8]; const dz = sample[o + 9]; const lost = sample[o + 11];
+      const px = cx + dr * rad; const py = cy - dz * rad;
+      ctx.fillStyle = lost > 0.5 ? '#fb923c' : (role < 0.5 ? 'rgba(56,189,248,0.8)' : 'rgba(244,114,182,0.8)');
+      ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
+    }
+  }
+  ctx.fillStyle = light ? '#334155' : '#94a3b8'; ctx.font = '9px ui-monospace, monospace';
+  ctx.fillText(`Beam Pipe Aperture (Surv ${(tel.beamSurvivalFrac * 100).toFixed(0)}%)`, 8, 12);
+}
+
+function drawMultiTraceScope(canvas, seriesList, yLabel, thresholdY = null, thresholdLabel = '') {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const padL = 28; const padR = 8; const padT = 16; const padB = 14;
+  ctx.strokeStyle = light ? 'rgba(40,60,80,0.14)' : 'rgba(86,240,184,0.10)';
+  ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k += 1) {
+    const y = padT + (k / 4) * (h - padT - padB);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+  }
+  if (thresholdY !== null) {
+    const ty = h - padB - Math.max(0, Math.min(1, thresholdY)) * (h - padT - padB);
+    ctx.save(); ctx.strokeStyle = '#facc15'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(padL, ty); ctx.lineTo(w - padR, ty); ctx.stroke(); ctx.restore();
+    if (thresholdLabel) {
+      ctx.fillStyle = light ? '#b45309' : '#fde047'; ctx.font = '8.5px ui-monospace, monospace';
+      ctx.fillText(thresholdLabel, w - 72, Math.max(padT + 8, ty - 3));
+    }
+  }
+  for (const s of seriesList) {
+    if (!s.values || s.values.length < 2) continue;
+    ctx.strokeStyle = s.color; ctx.lineWidth = 1.8; ctx.beginPath();
+    for (let i = 0; i < s.values.length; i += 1) {
+      const x = padL + (i / Math.max(1, s.values.length - 1)) * (w - padL - padR);
+      const vn = Math.max(0, Math.min(1, (s.values[i] - s.min) / Math.max(1e-6, s.max - s.min)));
+      const y = h - padB - vn * (h - padT - padB);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = light ? '#334155' : '#94a3b8'; ctx.font = '9px ui-monospace, monospace';
+  ctx.fillText(yLabel, 6, 11);
+}
+
+// ---- Main Workstation Boot ----
+
+export async function bootNuclearInfrastructureDemo() {
+  const exoBridge = initUlgExoWebTuiBridge({
+    labId: 'nuclear',
+    title: 'ULG Nuclear Infrastructure (Fusion · Stellarator · Collider · RBMK · Thorium MSR)'
+  });
+
+  const canvas = document.getElementById('tok-canvas');
+  const scope1Canvas = document.getElementById('scope-poloidal');
+  const scope2Canvas = document.getElementById('scope-lawson');
+  const shellEl = document.getElementById('tok-shell');
+  const errEl = document.getElementById('tok-error');
+
+  const facTabsEl = document.getElementById('nuc-facility-tabs');
+  const presetListEl = document.getElementById('tok-preset-list');
+  const presetDescEl = document.getElementById('tok-preset-desc');
+  const presetPillEl = document.getElementById('tok-preset-pill');
+  const controlsMountEl = document.getElementById('nuc-controls-mount');
+  const machineMountEl = document.getElementById('nuc-machine-mount');
+  const capBadgeEl = document.getElementById('nuc-cap-badge');
+  const kvGridEl = document.getElementById('nuc-kv-grid');
+
+  // Probe PeerCompute hardware capabilities before creating sessions to maximize simulation fidelity!
+  let capProfile = null;
+  try {
+    capProfile = await probeUlgCapabilities();
+  } catch {
+    capProfile = null;
+  }
+
+  let device;
+  try {
+    const gpuCtx = await requestCompatibleWebGpuDevice({ label: 'ulg-nuclear-infrastructure-device' });
+    device = gpuCtx.device;
+  } catch (err) {
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = `WebGPU unavailable: ${err?.message || err}`;
+    }
+    return;
+  }
+
+  // Register ALL 5 facility modules + real Machine-Material WebGPU solver on ULG canonical registries!
+  const modRegistry = createSimulationModuleRegistry();
+  registerTokamakFusionModule(modRegistry);
+  registerStellaratorFusionModule(modRegistry);
+  registerParticleAcceleratorModule(modRegistry);
+  registerRbmkFissionModule(modRegistry);
+  registerThoriumMsrModule(modRegistry);
+  registerMachineMaterialsModule(modRegistry);
+
+  const closureStore = new Map();
+  let closureSeq = 0;
+  const closureRegistry = new ClosureRegistry({
+    artifactCache: {
+      async put(artifact) {
+        closureSeq += 1;
+        const uri = `ulg-nuclear://closure/${artifact.closureId || 'item'}#${closureSeq}`;
+        closureStore.set(uri, artifact);
+        return uri;
+      },
+      async get(uri) { return closureStore.get(uri) ?? null; },
+      async has(uri) { return closureStore.has(uri); }
+    }
+  });
+  await Promise.all([
+    registerTokamakFusionClosure(closureRegistry),
+    registerStellaratorFusionClosure(closureRegistry),
+    registerParticleAcceleratorClosure(closureRegistry),
+    registerRbmkFissionClosure(closureRegistry),
+    registerThoriumMsrClosure(closureRegistry),
+    registerMachineMaterialsClosure(closureRegistry)
+  ]);
+
+  const renderer = createUlgNuclearInfrastructureRenderer(device, canvas);
+  const initialCfg = parseUrlOverrides();
+
+  let activeFacility = initialCfg.facility;
+  let activePresetId = initialCfg.id;
+  let cutawayDeg = initialCfg.cutawayDeg ?? 250;
+  let showFieldLines = true;
+  let mainLights = initialCfg.mainLights !== undefined ? Boolean(initialCfg.mainLights) : true;
+  let fidelityScaleMode = initialCfg.fidelityScale || 'auto';
+  let fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
+  let simulateMachineMaterials = initialCfg.simulateMachineMaterials !== undefined
+    ? Boolean(initialCfg.simulateMachineMaterials)
+    : true;
+  let showMachineOverlay = true;
+  let operatorTargetFieldT = Number(initialCfg.toroidalFieldB0T ?? initialCfg.dipoleFieldT ?? 0);
+  let paused = false;
+  let simElapsedS = 0;
+  let frameCounter = 0;
+  let lastFpsMs = performance.now();
+  let fpsVal = 60;
+  let disposed = false;
+  let latestSample = new Float32Array(0);
+  const historyA = [];
+  const historyB = [];
+  const historyC = [];
+  const lawsonTrail = [];
+
+  const camera = { yaw: 0.78, pitch: 0.42, distance: 26.0, target: [0, -0.35, 0] };
+
+  function fitCameraToPreset(p) {
+    if (p.facility === 'tokamak') {
+      camera.yaw = 0.78; camera.pitch = 0.42;
+      camera.distance = Math.max(8.5, (p.majorRadiusM + p.minorRadiusM * 1.8) * 2.85);
+      camera.target = [0, -0.35, 0];
+    } else if (p.facility === 'stellarator') {
+      camera.yaw = 0.65; camera.pitch = 0.56;
+      camera.distance = Math.max(15.5, (p.majorRadiusM + p.minorRadiusM * 2.2) * 3.18);
+      camera.target = [0, -0.2, 0];
+    } else if (p.facility === 'accelerator') {
+      camera.yaw = 0.72; camera.pitch = 0.58;
+      camera.distance = 27.5;
+      camera.target = [0, -0.4, 0];
+    } else if (p.facility === 'rbmk') {
+      camera.yaw = 0.28; camera.pitch = 0.25;
+      camera.distance = 28.5;
+      camera.target = [1.8, 4.8, 0];
+    } else if (p.facility === 'msr') {
+      camera.yaw = 0.52; camera.pitch = 0.24;
+      camera.distance = 23.0;
+      camera.target = [1.5, -1.5, 0];
+    }
+  }
+
+  function createSessionForConfig(cfg) {
+    const picN = fidelityCfg.picParticles;
+    if (cfg.facility === 'tokamak') {
+      return createTokamakFusionSessionWebGpu(device, { particleCount: picN, ...cfg });
+    }
+    if (cfg.facility === 'stellarator') {
+      return createStellaratorFusionSessionWebGpu(device, { particleCount: picN, ...cfg });
+    }
+    if (cfg.facility === 'accelerator') {
+      return createParticleAcceleratorSessionWebGpu(device, { particleCount: picN, ...cfg });
+    }
+    if (cfg.facility === 'rbmk') {
+      return createRbmkFissionDynamicsSessionWebGpu(device, { compactMobile: fidelityCfg.rbmkCompact, ...cfg });
+    }
+    return createThoriumMsrSessionWebGpu(device, { particleCount: picN, ...cfg });
+  }
+
+  function createMachineSessionForFacility(fac, sess) {
+    let geom = {};
+    if (fac === 'tokamak' || fac === 'stellarator') {
+      const eq = sess.getEquilibrium();
+      geom = {
+        R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta,
+        B0: eq.B0, fieldPeriods: eq.fieldPeriods || 5, axisExcursionM: eq.axisExcursionM || 0
+      };
+      operatorTargetFieldT = Number(eq.B0) || 0.0;
+    } else if (fac === 'accelerator') {
+      const m = sess.getMetrics();
+      geom = { ringR: m.visualRingRadiusM, pipeR: m.visualPipeRadiusM, dipoleFieldT: m.dipoleFieldT };
+      operatorTargetFieldT = Number(m.dipoleFieldT) || 0.0;
+    } else {
+      operatorTargetFieldT = 0.0;
+    }
+    const ms = createMachineMaterialsSessionWebGpu(device, {
+      facility: fac,
+      elementCount: fidelityCfg.machineElements,
+      geom
+    });
+    ms.setRuntimeParams({ enabled: simulateMachineMaterials });
+    return ms;
+  }
+
+  let session = createSessionForConfig(initialCfg);
+  let machineSession = createMachineSessionForFacility(activeFacility, session);
+  fitCameraToPreset(initialCfg);
+
+  function syncUrlState() {
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('facility', activeFacility);
+      u.searchParams.set('preset', activePresetId);
+      if (!mainLights) u.searchParams.set('lights', '0'); else u.searchParams.delete('lights');
+      if (!simulateMachineMaterials) u.searchParams.set('machine', '0'); else u.searchParams.delete('machine');
+      if (fidelityScaleMode !== 'auto') u.searchParams.set('fidelity', fidelityScaleMode); else u.searchParams.delete('fidelity');
+      if (activeFacility === 'tokamak') {
+        const st = session.getStateParams();
+        u.searchParams.set('fuel', st.fuel);
+        u.searchParams.set('B0', st.toroidalFieldB0T.toFixed(1));
+        u.searchParams.set('Ip', st.plasmaCurrentMA.toFixed(1));
+      } else {
+        u.searchParams.delete('fuel'); u.searchParams.delete('B0'); u.searchParams.delete('Ip');
+      }
+      window.history.replaceState(null, '', u.toString());
+    } catch {}
+  }
+
+  // ---- Dynamic Facility Control Builder ----
+
+  function makeSlider(labelText, id, min, max, step, val, fmt, onChange) {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const head = document.createElement('div');
+    head.className = 'ctrl-head';
+    const sp = document.createElement('span'); sp.textContent = labelText;
+    const b = document.createElement('b'); b.id = `val-${id}`; b.textContent = fmt(val);
+    head.append(sp, b);
+    const inp = document.createElement('input');
+    inp.type = 'range'; inp.id = `ctrl-${id}`;
+    inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
+    const handler = () => {
+      const v = Number(inp.value);
+      b.textContent = fmt(v);
+      onChange(v);
+      syncUrlState();
+    };
+    inp.addEventListener('input', handler);
+    inp.addEventListener('change', handler);
+    row.append(head, inp);
+    return row;
+  }
+
+  function makeSelect(labelText, id, options, val, onChange) {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const head = document.createElement('div'); head.className = 'ctrl-head';
+    const sp = document.createElement('span'); sp.textContent = labelText;
+    head.append(sp);
+    const sel = document.createElement('select'); sel.id = `ctrl-${id}`;
+    for (const [ov, ol] of options) {
+      const o = document.createElement('option'); o.value = ov; o.textContent = ol;
+      if (ov === val) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.addEventListener('change', () => { onChange(sel.value); syncUrlState(); });
+    row.append(head, sel);
+    return row;
+  }
+
+  function makeCheckbox(labelText, id, checked, onChange) {
+    const lbl = document.createElement('label');
+    lbl.className = 'chk-row';
+    const sp = document.createElement('span'); sp.textContent = labelText;
+    const inp = document.createElement('input');
+    inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
+    inp.addEventListener('change', () => onChange(Boolean(inp.checked)));
+    lbl.append(sp, inp);
+    return lbl;
+  }
+
+  function rebuildControlsUi() {
+    if (!controlsMountEl) return;
+    controlsMountEl.innerHTML = '';
+    const st = session.getStateParams();
+
+    if (activeFacility === 'tokamak') {
+      controlsMountEl.append(
+        makeSelect('Fusion Fuel Channel (Gate 1 Q)', 'fuel', [
+          ['D-T', 'D + T → ⁴He + n (17.589 MeV)'],
+          ['D-D', 'D + D → ³He+n / T+p (3.651 MeV)'],
+          ['D-He3', 'D + ³He → ⁴He + p (18.353 MeV)']
+        ], st.fuel, (v) => session.setRuntimeParams({ fuel: v })),
+        makeSlider('Toroidal Field B₀', 'b0', 0, 16, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
+          operatorTargetFieldT = v;
+          session.setRuntimeParams({ toroidalFieldB0T: v });
+          machineSession?.setRuntimeParams({ targetFieldT: v });
+        }),
+        makeSlider('Plasma Current I_p', 'ip', 0, 24, 0.5, st.plasmaCurrentMA, (v) => `${v.toFixed(1)} MA`, (v) => session.setRuntimeParams({ plasmaCurrentMA: v })),
+        makeSlider('Electron Density n_e', 'ne', 0.2, 3.5, 0.05, st.electronDensity1e20, (v) => `${v.toFixed(2)}×10²⁰`, (v) => session.setRuntimeParams({ electronDensity1e20: v })),
+        makeSlider('Aux Heating (NBI+ECRH)', 'paux', 0, 150, 2, st.auxHeatingMW, (v) => `${Math.round(v)} MW`, (v) => session.setRuntimeParams({ auxHeatingMW: v })),
+        makeSlider('3D Vessel Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
+        makeCheckbox('Helical Magnetic Field Lines', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
+        makeCheckbox('Edge Gas-Puff / Pellet Refuel', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+      );
+    } else if (activeFacility === 'stellarator') {
+      controlsMountEl.append(
+        makeSelect('Fusion Fuel Channel (Gate 1 Q)', 'fuel', [
+          ['D-T', 'D + T → ⁴He + n (17.589 MeV)'],
+          ['D-D', 'D + D → ³He+n / T+p (3.651 MeV)'],
+          ['D-He3', 'D + ³He → ⁴He + p (18.353 MeV)']
+        ], st.fuel, (v) => session.setRuntimeParams({ fuel: v })),
+        makeSlider('Modular Coil Field B₀', 'b0', 0, 12, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
+          operatorTargetFieldT = v;
+          session.setRuntimeParams({ toroidalFieldB0T: v });
+          machineSession?.setRuntimeParams({ targetFieldT: v });
+        }),
+        makeSlider('Rotational Transform ι_edge', 'iota', 0.35, 1.75, 0.02, st.iotaEdge, (v) => v.toFixed(2), (v) => session.setRuntimeParams({ iotaEdge: v })),
+        makeSlider('Helical Ripple ε_eff', 'ripple', 0.004, 0.10, 0.002, st.effectiveRippleEps, (v) => `${(v * 100).toFixed(1)}%`, (v) => session.setRuntimeParams({ effectiveRippleEps: v })),
+        makeSlider('Aux ECRH Heating', 'paux', 0, 120, 2, st.auxHeatingMW, (v) => `${Math.round(v)} MW`, (v) => session.setRuntimeParams({ auxHeatingMW: v })),
+        makeSlider('3D Twisted Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
+        makeCheckbox('3D Helical Field Lines', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
+        makeCheckbox('Edge Pellet Refueling', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+      );
+    } else if (activeFacility === 'accelerator') {
+      controlsMountEl.append(
+        makeSelect('Beam Particle Species', 'species', [
+          [ACCELERATOR_SPECIES.PROTON, 'Protons (p⁺ + p⁺ · 938 MeV)'],
+          [ACCELERATOR_SPECIES.ELECTRON, 'Electrons / Positrons (e⁻ + e⁺ · γ⁴)'],
+          [ACCELERATOR_SPECIES.LEAD208, 'Lead-208 Ions (²⁰⁸Pb⁸²⁺ · Gate 1)']
+        ], st.species, (v) => session.setRuntimeParams({ species: v })),
+        makeSlider('Superconducting Dipole B', 'bdip', 0, 14, 0.05, st.dipoleFieldT, (v) => `${v.toFixed(2)} T`, (v) => {
+          operatorTargetFieldT = v;
+          session.setRuntimeParams({ dipoleFieldT: v });
+          machineSession?.setRuntimeParams({ targetFieldT: v });
+        }),
+        makeSlider('FODO Quadrupole G (Focus)', 'quad', 0, 360, 5, st.quadGradientTM, (v) => `${Math.round(v)} T/m`, (v) => session.setRuntimeParams({ quadGradientTM: v })),
+        makeSlider('Nb RF Cavity Voltage', 'vrf', 0, 3500, 10, st.rfVoltageMV, (v) => `${Math.round(v)} MV`, (v) => session.setRuntimeParams({ rfVoltageMV: v })),
+        makeSlider('Dipole Magnet Quench', 'quench', 0, 100, 2, Math.round(st.dipoleQuenchFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ dipoleQuenchFrac: v / 100 })),
+        makeCheckbox('Counter-Rotating Collisions (IP1/IP2)', 'collide', st.collidingMode, (v) => session.setRuntimeParams({ collidingMode: v })),
+        makeCheckbox('Closed-Orbit / β-Envelope Guides', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
+        makeCheckbox('SPS Beam Re-Injection', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+      );
+    } else if (activeFacility === 'rbmk') {
+      const rodBtnRow = document.createElement('div'); rodBtnRow.className = 'btn-row';
+      const raiseBtn = document.createElement('button');
+      raiseBtn.type = 'button'; raiseBtn.id = 'btn-rbmk-raise-rods'; raiseBtn.className = 'hdr-btn amber-btn';
+      raiseBtn.textContent = '▲ Raise Rods (−10%)';
+      raiseBtn.addEventListener('click', () => {
+        session.nudgeControlRods(-0.10);
+        updateTelemetryUi(session.getTelemetry());
+      });
+      const lowerBtn = document.createElement('button');
+      lowerBtn.type = 'button'; lowerBtn.id = 'btn-rbmk-lower-rods'; lowerBtn.className = 'hdr-btn';
+      lowerBtn.textContent = '▼ Lower Rods (+10%)';
+      lowerBtn.addEventListener('click', () => {
+        session.nudgeControlRods(+0.10);
+        updateTelemetryUi(session.getTelemetry());
+      });
+      rodBtnRow.append(raiseBtn, lowerBtn);
+
+      const az5Row = document.createElement('div'); az5Row.className = 'btn-row';
+      const az5Btn = document.createElement('button');
+      az5Btn.type = 'button'; az5Btn.id = 'btn-rbmk-az5'; az5Btn.className = 'hdr-btn danger-btn';
+      az5Btn.textContent = '☢ PRESS AZ-5 EMERGENCY SCRAM';
+      az5Btn.addEventListener('click', () => { session.triggerAz5Scram(); updateTelemetryUi(session.getTelemetry()); });
+      az5Row.appendChild(az5Btn);
+
+      controlsMountEl.append(
+        rodBtnRow,
+        az5Row,
+        makeSlider('Boron Control Rod Insertion', 'rods', 0, 100, 1, Math.round(st.rodInsertionFrac * 100), (v) => `${Math.round(v)}%`, (v) => {
+          session.setRuntimeParams({ rodInsertionFrac: v / 100 });
+          const arChk = document.getElementById('ctrl-auto-reg');
+          if (arChk) arChk.checked = false;
+        }),
+        makeCheckbox('Auto Power Regulator (LAC-LAR)', 'auto-reg', st.autoRegulatorEnabled, (v) => session.setRuntimeParams({ autoRegulatorEnabled: v })),
+        makeCheckbox('1986 Graphite-Tipped Rods (vs Retrofit)', 'graphite-tips', st.graphiteTippedRods, (v) => session.setRuntimeParams({ graphiteTippedRods: v })),
+        makeSlider('Main Circulation Pumps (MCP)', 'pumps', 0, 150, 5, Math.round(st.coolantPumpFlowFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ coolantPumpFlowFrac: v / 100 })),
+        makeSlider('Steam Condenser Temp', 'cond', 120, 540, 10, Math.round(st.condenserTempK), (v) => `${Math.round(v)} K`, (v) => session.setRuntimeParams({ condenserTempK: v })),
+        makeSlider('3D Facility Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
+        makeCheckbox('Steam & Coolant Flow Guides', 'field-lines', showFieldLines, (v) => { showFieldLines = v; })
+      );
+    } else if (activeFacility === 'msr') {
+      const btnRow = document.createElement('div'); btnRow.className = 'btn-row';
+      const blkBtn = document.createElement('button');
+      blkBtn.type = 'button'; blkBtn.id = 'btn-msr-blackout'; blkBtn.className = 'hdr-btn amber-btn';
+      blkBtn.textContent = '⚡ Blackout';
+      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); updateTelemetryUi(session.getTelemetry()); });
+      const drainBtn = document.createElement('button');
+      drainBtn.type = 'button'; drainBtn.id = 'btn-msr-drain'; drainBtn.className = 'hdr-btn danger-btn';
+      drainBtn.textContent = '🔥 Melt Freeze Plug';
+      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); updateTelemetryUi(session.getTelemetry()); });
+      btnRow.append(blkBtn, drainBtn);
+
+      controlsMountEl.append(
+        btnRow,
+        makeSlider('Grid Load Demand (HX)', 'gridload', 50, 900, 10, Math.round(st.gridLoadDemandMW), (v) => `${Math.round(v)} MWth`, (v) => session.setRuntimeParams({ gridLoadDemandMW: v })),
+        makeSlider('FLiBe Salt Pump Flow', 'msrpump', 0, 150, 5, Math.round(st.pumpFlowFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ pumpFlowFrac: v / 100 })),
+        makeSlider('Online He ¹³⁵Xe Sparging', 'sparge', 0, 100, 5, Math.round(st.xeSpargeRate * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ xeSpargeRate: v / 100 })),
+        makeSlider('3D Vessel Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; })
+      );
+    }
+    rebuildMachineControlsUi();
+  }
+
+  function rebuildMachineControlsUi() {
+    if (!machineMountEl) return;
+    machineMountEl.innerHTML = '';
+    const mSt = machineSession?.getStateParams?.() || { cryoCoolPowerFrac: 1.0 };
+    const isMag = Boolean(machineSession?.isMagneticMachine);
+    const autoTierLabel = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
+    if (capBadgeEl) {
+      const picK = Math.round(fidelityCfg.picParticles / 1024);
+      const elemK = (fidelityCfg.machineElements / 1024).toFixed(fidelityCfg.machineElements >= 4096 ? 0 : 1);
+      capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase()} · ${picK}k/${elemK}k`;
+    }
+
+    const hwSummary = document.createElement('div');
+    hwSummary.style.cssText = 'font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);line-height:1.35;';
+    hwSummary.textContent = capProfile
+      ? `PeerCompute: ${capProfile.summaryBadge}`
+      : 'PeerCompute: Default WebGPU Profile';
+
+    const scaleSel = makeSelect('PeerCompute Fidelity Scale', 'fidelity-scale', [
+      ['auto', `Auto (PeerCompute: ${autoTierLabel} · ${Math.round(fidelityCfg.picParticles / 1024)}k PIC)`],
+      ['mobile-compact', 'Mobile Compact (8k PIC · 1k Machine)'],
+      ['balanced', 'Balanced (24k PIC · 4k Machine)'],
+      ['workstation', 'Workstation High (48k PIC · 12k Machine)'],
+      ['ultra', 'Ultra Max (96k PIC · 24k Machine)']
+    ], fidelityScaleMode, (v) => {
+      fidelityScaleMode = v;
+      fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
+      applyPreset(activePresetId);
+    });
+
+    const machChk = makeCheckbox('⚡ Simulate Real Machine (ULG GPU)', 'machine-sim', simulateMachineMaterials, (v) => {
+      simulateMachineMaterials = v;
+      machineSession?.setRuntimeParams({ enabled: v });
+      syncUrlState();
+      rebuildMachineControlsUi();
+      updateTelemetryUi(session.getTelemetry());
+    });
+    const ovlChk = makeCheckbox('✦ Current / Quench / Stress Overlay', 'machine-overlay', showMachineOverlay, (v) => {
+      showMachineOverlay = v;
+    });
+
+    machineMountEl.append(hwSummary, scaleSel, machChk, ovlChk);
+
+    if (simulateMachineMaterials && isMag) {
+      machineMountEl.append(
+        makeSlider('Cryo He-4 Magnet Cooling', 'cryo-cool', 0, 150, 5, Math.round(mSt.cryoCoolPowerFrac * 100), (v) => `${Math.round(v)}%`, (v) => {
+          machineSession?.setRuntimeParams({ cryoCoolPowerFrac: v / 100 });
+        })
+      );
+      const qRow = document.createElement('div'); qRow.className = 'btn-row';
+      const qBtn = document.createElement('button');
+      qBtn.type = 'button'; qBtn.id = 'btn-machine-quench'; qBtn.className = 'hdr-btn danger-btn';
+      qBtn.textContent = '⚡ Test Coil Quench';
+      qBtn.addEventListener('click', () => {
+        machineSession?.triggerCoilQuenchTest();
+        rebuildMachineControlsUi();
+        updateTelemetryUi(session.getTelemetry());
+      });
+      const cBtn = document.createElement('button');
+      cBtn.type = 'button'; cBtn.id = 'btn-machine-cool'; cBtn.className = 'hdr-btn';
+      cBtn.textContent = '❄ Restore Cryo';
+      cBtn.addEventListener('click', () => {
+        machineSession?.resetCooling();
+        if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
+          session.setRuntimeParams({ toroidalFieldB0T: operatorTargetFieldT });
+        } else if (activeFacility === 'accelerator') {
+          session.setRuntimeParams({ dipoleFieldT: operatorTargetFieldT, dipoleQuenchFrac: 0.0 });
+        }
+        rebuildMachineControlsUi();
+        updateTelemetryUi(session.getTelemetry());
+      });
+      qRow.append(qBtn, cBtn);
+      machineMountEl.append(qRow);
+    }
+
+    const benchRow = document.createElement('div'); benchRow.className = 'btn-row';
+    const benchBtn = document.createElement('button');
+    benchBtn.type = 'button'; benchBtn.id = 'btn-peercompute-bench'; benchBtn.className = 'hdr-btn';
+    benchBtn.textContent = capProfile?.benchmark?.overallScore
+      ? `⚡ Re-Benchmark (Score ${Math.round(capProfile.benchmark.overallScore)})`
+      : '⚡ Benchmark GPU (PeerCompute)';
+    benchBtn.addEventListener('click', async () => {
+      benchBtn.disabled = true;
+      benchBtn.textContent = 'Benchmarking…';
+      try {
+        capProfile = await runUlgCapabilityBenchmark({ force: true });
+        fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
+        applyPreset(activePresetId);
+      } catch {
+        benchBtn.disabled = false;
+        benchBtn.textContent = '⚡ Benchmark GPU';
+      }
+    });
+    benchRow.appendChild(benchBtn);
+    machineMountEl.append(benchRow);
+  }
+
+  function renderLegendsAndHeaders() {
+    const meta = FACILITY_META[activeFacility];
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setT('nuc-presets-heading', meta.presetsTitle);
+    setT('nuc-controls-heading', meta.controlsTitle);
+    setT('nuc-stage-hint', meta.hint);
+    setT('scope1-title', meta.scope1Title);
+    setT('scope2-title', meta.scope2Title);
+    setT('kv-title', `${meta.label} Telemetry`);
+    const fillLegend = (id, items) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.innerHTML = items.map(([c, t]) => `<span><i class="lg-dot" style="background:${c};"></i>${t}</span>`).join('');
+    };
+    fillLegend('scope1-legend', meta.scope1Legend);
+    fillLegend('scope2-legend', meta.scope2Legend);
+
+    for (const btn of facTabsEl?.querySelectorAll('.fac-btn') || []) {
+      btn.classList.toggle('active', btn.dataset.facility === activeFacility);
+    }
+
+    if (presetListEl) {
+      presetListEl.innerHTML = '';
+      for (const p of NUCLEAR_PRESETS.filter((x) => x.facility === activeFacility)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mode-btn' + (p.id === activePresetId ? ' active' : '');
+        btn.dataset.preset = p.id;
+        btn.innerHTML = `<span>${p.name}</span><small>${p.tag}</small>`;
+        btn.addEventListener('click', () => applyPreset(p.id));
+        presetListEl.appendChild(btn);
+      }
+    }
+    const p = PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0];
+    if (presetDescEl) presetDescEl.textContent = p.summary;
+    if (presetPillEl) presetPillEl.innerHTML = `${p.name} <span class="pill-tag">${p.tag}</span>`;
+  }
+
+  function applyPreset(presetId) {
+    const p = PRESET_BY_ID.get(presetId) || NUCLEAR_PRESETS[0];
+    activeFacility = p.facility;
+    activePresetId = p.id;
+    if (p.cutawayDeg !== undefined) cutawayDeg = p.cutawayDeg;
+    try { session?.dispose(); } catch {}
+    try { machineSession?.dispose(); } catch {}
+    historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
+    latestSample = new Float32Array(0);
+    session = createSessionForConfig(p);
+    machineSession = createMachineSessionForFacility(activeFacility, session);
+    fitCameraToPreset(p);
+    renderLegendsAndHeaders();
+    rebuildControlsUi();
+    syncUrlState();
+    updateTelemetryUi(session.getTelemetry());
+  }
+
+  function setFacility(facId) {
+    if (!NUCLEAR_FACILITIES.includes(facId)) return;
+    const first = NUCLEAR_PRESETS.find((p) => p.facility === facId);
+    if (first) applyPreset(first.id);
+  }
+
+  for (const btn of facTabsEl?.querySelectorAll('.fac-btn') || []) {
+    btn.addEventListener('click', () => setFacility(btn.dataset.facility));
+  }
+
+  // ---- Telemetry & Scope Updater for All 5 Facilities ----
+
+  function setKvRows(rows) {
+    if (!kvGridEl) return;
+    const allRows = [...rows];
+    if (simulateMachineMaterials && machineSession) {
+      const mt = machineSession.getTelemetry();
+      if (mt.isMagneticMachine) {
+        allRows.push(
+          ['ULG Coils (Biot–Savart)', `${mt.biotSavartFieldT.toFixed(2)} T · ${mt.coilCurrentKA.toFixed(1)} kA (${mt.elementCount.toLocaleString()} el)`],
+          ['Magnet State / Quench', `${mt.statusLabel} · ${(mt.quenchedFraction * 100).toFixed(0)}% Q · ${mt.jouleHeatingMW.toFixed(2)} MW J`],
+          ['Peak Hardware T / σ', `${mt.maxElementTempK.toFixed(1)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
+        );
+      } else {
+        allRows.push(
+          ['ULG Machine Materials', `${mt.statusLabel} · ${mt.elementCount.toLocaleString()} GPU elements`],
+          ['Max Wall Temp / Hoop σ', `${Math.round(mt.maxElementTempK)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
+        );
+      }
+    }
+    kvGridEl.innerHTML = allRows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
+  }
+
+  function updateTelemetryUi(tel) {
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setT('hud-fps', String(Math.round(fpsVal)));
+    const chip = document.getElementById('hud-mhd-chip');
+
+    if (activeFacility === 'tokamak') {
+      setT('hud-lbl-1', 'P_fus'); setT('hud-val-1', `${tel.fusionPowerMW.toFixed(1)} MW`);
+      setT('hud-lbl-2', 'Q'); setT('hud-val-2', tel.fusionGainQ.toFixed(2));
+      setT('hud-lbl-3', 'T_i'); setT('hud-val-3', `${tel.coreTempKev.toFixed(1)} keV`);
+      if (chip) {
+        if (tel.B0 < 0.05) { chip.textContent = 'UNCONFINED (B₀=0)'; chip.dataset.state = 'danger'; }
+        else if (tel.kinkUnstable || tel.greenwaldUnstable) { chip.textContent = `MHD DISRUPTION (q₉₅=${tel.q95.toFixed(2)})`; chip.dataset.state = 'danger'; }
+        else if (tel.ignited) { chip.textContent = `🔥 IGNITED (Q=${tel.fusionGainQ.toFixed(1)})`; chip.dataset.state = 'ignited'; }
+        else { chip.textContent = `H-MODE STABLE (q₉₅=${tel.q95.toFixed(2)})`; chip.dataset.state = 'stable'; }
+      }
+      setKvRows([
+        ['Reaction', tel.fuelReactionLabel],
+        ['Gate 1 Q-Value', `${tel.qValueMeV.toFixed(3)} MeV`],
+        ['Fusion Power', `${tel.fusionPowerMW.toFixed(1)} MW (α ${tel.alphaPowerMW.toFixed(1)})`],
+        ['Gain Q / Lawson', `Q=${tel.fusionGainQ.toFixed(2)} · ${(tel.lawsonTriple / 1e21).toFixed(2)}e21`],
+        ['IPB98 τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
+        ['MHD q_95 / n_G', `${tel.q95.toFixed(2)} · n/n_G=${tel.greenwaldFraction.toFixed(2)}`],
+        ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Banana ${(tel.trappedBananaFrac * 100).toFixed(1)}%)`],
+        ['W Divertor (Z=74)', `${Math.round(tel.divertorTempK)} K / ${Math.round(tel.divertorMeltTempK)} K`],
+        ['W Impurity f_W', `${(tel.tungstenImpurityFrac * 1e4).toFixed(2)}×10⁻⁴`],
+        ['⁶Li Tritium TBR', tel.tritiumBreedingRatio > 0 ? `TBR = ${tel.tritiumBreedingRatio.toFixed(2)}` : 'Aneutronic']
+      ]);
+      lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
+      if (lawsonTrail.length > 60) lawsonTrail.shift();
+      drawTokamakPoloidalScope(scope1Canvas, session.getEquilibrium(), tel, latestSample);
+      drawLawsonScope(scope2Canvas, tel, lawsonTrail);
+    } else if (activeFacility === 'stellarator') {
+      setT('hud-lbl-1', 'P_fus'); setT('hud-val-1', `${tel.fusionPowerMW.toFixed(1)} MW`);
+      setT('hud-lbl-2', 'ι_edge'); setT('hud-val-2', `${tel.iotaEdge.toFixed(2)} (I_p=0)`);
+      setT('hud-lbl-3', 'T_i'); setT('hud-val-3', `${tel.coreTempKev.toFixed(1)} keV`);
+      if (chip) {
+        if (tel.B0 < 0.05) { chip.textContent = 'UNCONFINED (B₀=0)'; chip.dataset.state = 'danger'; }
+        else if (tel.ignited) { chip.textContent = `🔥 IGNITED STEADY-STATE`; chip.dataset.state = 'ignited'; }
+        else { chip.textContent = `I_p=0 DISRUPTION-FREE (N_p=${tel.fieldPeriods})`; chip.dataset.state = 'stable'; }
+      }
+      setKvRows([
+        ['Field Periods / Island', `N_p=${tel.fieldPeriods} · ${tel.islandOrder} Divertor`],
+        ['Toroidal Current I_p', `0.00 MA (100% External Coils)`],
+        ['Rotational Transform', `ι_edge=${tel.iotaEdge.toFixed(2)} (ι₂/₃=${tel.iotaTwoThirds.toFixed(2)})`],
+        ['Helical Ripple ε_eff', `${(tel.effectiveRippleEps * 100).toFixed(2)}% (QI f=${tel.qiOptimizationFactor.toFixed(2)})`],
+        ['Fusion Power / Q', `${tel.fusionPowerMW.toFixed(1)} MW · Q=${tel.fusionGainQ.toFixed(2)}`],
+        ['ISS04 τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
+        ['Sudo Density n/n_S', `${tel.sudoFraction.toFixed(2)} (n_S=${tel.sudoLimit1e20.toFixed(2)}e20)`],
+        ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Trap ${(tel.trappedHelicalFrac * 100).toFixed(1)}%)`],
+        ['Island Divertor T', `${Math.round(tel.divertorTempK)} K (${tel.divertorHeatFluxMWm2.toFixed(1)} MW/m²)`]
+      ]);
+      lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
+      if (lawsonTrail.length > 60) lawsonTrail.shift();
+      drawStellaratorPoincareScope(scope1Canvas, session.getEquilibrium(), tel, latestSample);
+      drawLawsonScope(scope2Canvas, tel, lawsonTrail);
+    } else if (activeFacility === 'accelerator') {
+      setT('hud-lbl-1', '√s'); setT('hud-val-1', `${tel.comEnergyTeV >= 1 ? `${tel.comEnergyTeV.toFixed(2)} TeV` : `${(tel.comEnergyTeV * 1e3).toFixed(1)} GeV`}`);
+      setT('hud-lbl-2', 'γ'); setT('hud-val-2', tel.gamma > 1000 ? `${(tel.gamma / 1000).toFixed(1)}k` : tel.gamma.toFixed(1));
+      setT('hud-lbl-3', 'ΔE_sync'); setT('hud-val-3', tel.syncLossMeVPerTurn >= 1 ? `${tel.syncLossMeVPerTurn.toFixed(0)} MeV` : `${(tel.syncLossMeVPerTurn * 1e3).toFixed(2)} keV`);
+      if (chip) {
+        if (!tel.fodoStable || tel.dipoleQuenchFrac > 0.25 || tel.beamSurvivalFrac < 0.45) {
+          chip.textContent = tel.dipoleQuenchFrac > 0.25 ? 'DIPOLE QUENCH / BEAM DUMP' : 'FODO DEFOCUSED';
+          chip.dataset.state = 'danger';
+        } else if (tel.syncLossMeVPerTurn > 100) {
+          chip.textContent = 'SYNCHROTRON γ⁴ RADIATING';
+          chip.dataset.state = 'ignited';
+        } else {
+          chip.textContent = `FODO LOCKED (Q_β=${tel.betatronTuneQ.toFixed(1)})`;
+          chip.dataset.state = 'stable';
+        }
+      }
+      setKvRows([
+        ['Beam Species', tel.speciesLabel],
+        ['Beam Energy / √s', `${tel.beamEnergyTeV >= 1 ? `${tel.beamEnergyTeV.toFixed(2)} TeV` : `${tel.beamEnergyGeV.toFixed(1)} GeV`} · √s=${tel.comEnergyTeV.toFixed(2)} TeV`],
+        ['Lorentz γ / β', `γ = ${Math.round(tel.gamma).toLocaleString()} · β = ${tel.beta.toFixed(6)}`],
+        ['Magnetic Rigidity Bρ', `${tel.rigidityTm.toFixed(1)} T·m (B=${tel.effectiveDipoleT.toFixed(2)} T)`],
+        ['Larmor ΔE / Turn', `${tel.syncLossMeVPerTurn >= 1 ? `${tel.syncLossMeVPerTurn.toFixed(1)} MeV` : `${(tel.syncLossMeVPerTurn * 1e3).toFixed(2)} keV`} (${tel.syncPowerMW.toFixed(2)} MW)`],
+        ['FODO Tune Q_β / G', `Q_β=${tel.betatronTuneQ.toFixed(2)} · G=${tel.quadGradientTM.toFixed(0)} T/m`],
+        ['IP Luminosity ℒ', tel.effectiveLuminosityCm2S > 0 ? `${tel.effectiveLuminosityCm2S.toExponential(2)} cm⁻²s⁻¹` : '0 (No Collisions)'],
+        ['Stored Beam Energy', `${tel.storedEnergyMJ.toFixed(1)} MJ · f_rev=${(tel.fRevHz / 1e3).toFixed(2)} kHz`],
+        ['GPU Beam Survival', `${(tel.beamSurvivalFrac * 100).toFixed(1)}% (Turns ${tel.meanTurns.toFixed(1)})`],
+        ['W Collimator Temp', `${Math.round(tel.collimatorTempK)} K / ${Math.round(tel.collimatorMeltTempK)} K`]
+      ]);
+      historyA.push(tel.beamSurvivalFrac * 100);
+      historyB.push(Math.min(100, Math.log10(1 + tel.syncLossMeVPerTurn) * 28));
+      historyC.push(Math.min(100, tel.rmsEmittanceNorm * 100));
+      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      drawAcceleratorBeamScope(scope1Canvas, tel, latestSample);
+      drawMultiTraceScope(scope2Canvas, [
+        { values: historyA, min: 0, max: 100, color: '#38bdf8' },
+        { values: historyB, min: 0, max: 100, color: '#facc15' },
+        { values: historyC, min: 0, max: 100, color: '#56f0b8' }
+      ], 'Survival % · Log Sync Rad · Emittance');
+    } else if (activeFacility === 'rbmk') {
+      setT('hud-lbl-1', 'P_th'); setT('hud-val-1', `${Math.round(tel.thermalPowerMW)} MWth`);
+      setT('hud-lbl-2', 'ρ'); setT('hud-val-2', `${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)}`);
+      setT('hud-lbl-3', 'Rods'); setT('hud-val-3', `${Math.round(tel.rodInsertionFrac * 100)}% in`);
+      // Keep live slider & AR checkbox synced as AZ-5, LAC-LAR, or ▲/▼ Raise/Lower buttons move the control rods!
+      const rodSlider = document.getElementById('ctrl-rods');
+      const rodValEl = document.getElementById('val-rods');
+      const arChk = document.getElementById('ctrl-auto-reg');
+      const rodPct = Math.round(tel.rodInsertionFrac * 100);
+      if (rodSlider && document.activeElement !== rodSlider) rodSlider.value = String(rodPct);
+      if (rodValEl) rodValEl.textContent = `${rodPct}%${tel.rodsJammed ? ' JAM' : ''}`;
+      if (arChk) arChk.checked = Boolean(tel.autoRegulatorEnabled);
+      if (chip) {
+        if (tel.elenaBlownOff) { chip.textContent = '💥 ELENA LID BLOWOFF / RUPTURE'; chip.dataset.state = 'danger'; }
+        else if (tel.promptCritical) { chip.textContent = `☢ PROMPT CRITICAL (+$${tel.reactivityDollars.toFixed(2)})`; chip.dataset.state = 'danger'; }
+        else if (tel.az5Triggered) { chip.textContent = 'AZ-5 SCRAM INSERTING'; chip.dataset.state = 'ignited'; }
+        else if (!tel.autoRegulatorEnabled) { chip.textContent = `MANUAL RODS (${Math.round(tel.electricalPowerMWe)} MWe)`; chip.dataset.state = 'ignited'; }
+        else { chip.textContent = `STEAM CYCLE (${Math.round(tel.electricalPowerMWe)} MWe)`; chip.dataset.state = 'stable'; }
+      }
+      const elenaDeg = Math.round(((Number(tel.elenaTiltRad) || 0) * 180) / Math.PI);
+      setKvRows([
+        ['Gate 1 Fission Q', `${tel.qValueMeV.toFixed(2)} MeV (${tel.reactionLabel})`],
+        ['Thermal / K-1000 MWe', `${Math.round(tel.thermalPowerMW)} MWth · ${Math.round(tel.electricalPowerMWe)} MWe (${Math.round(tel.turbineRpm || 0)} RPM)`],
+        ['Reactivity ρ ($)', `${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)} (Void +$${tel.rhoVoidDollars.toFixed(2)})`],
+        ['Control Rods (ORM)', `${rodPct}% in (${tel.ormRods}/211 out · ${tel.autoRegulatorEnabled ? 'AR' : 'MAN'})`],
+        ['AZ-5 Graphite Tip', `${tel.graphiteTippedRods ? '1986 Tip' : 'Safe B₄C'} · ${tel.rhoGraphiteTipDollars >= 0 ? '+' : ''}$${tel.rhoGraphiteTipDollars.toFixed(2)}${tel.rodsJammed ? ' JAM!' : ''}`],
+        ['Elena Shield (Scheme E)', tel.elenaBlownOff ? `BLASTED (${elenaDeg}° tilt!)` : 'INTACT (0° seated)'],
+        ['GPU WCSPH Water/Steam', `${tel.sphLiquidCount} Liq · ${tel.vaporCount} Steam (${(tel.voidFractionGpu * 100).toFixed(1)}%)`],
+        ['Steam Drum Pressure', `${tel.steamPressureMPa.toFixed(2)} MPa (Rupture 13.0 MPa)`],
+        ['Fuel / Graphite Temp', `${Math.round(tel.fuelTempK)} K / ${Math.round(tel.graphiteTempK)} K`],
+        ['Xe-135 / Zr–H₂ Shards', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.fracturedCount} Shards`]
+      ]);
+      historyA.push(tel.reactivityDollars);
+      historyB.push(tel.voidFractionEffective * 100);
+      historyC.push(tel.steamPressureMPa);
+      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      drawMultiTraceScope(scope1Canvas, [
+        { values: historyA, min: -2.0, max: 3.0, color: '#f43f5e' },
+        { values: historyB, min: 0, max: 100, color: '#38bdf8' }
+      ], 'Reactivity ($ -2..+3) & GPU Void %', (1.0 - (-2.0)) / 5.0, 'Prompt $1.0');
+      drawMultiTraceScope(scope2Canvas, [
+        { values: historyC, min: 0, max: 16, color: '#56f0b8' },
+        { values: historyB, min: 0, max: 100, color: '#fb923c' }
+      ], 'Steam Pressure (0..16 MPa) & Boiling %', 13.0 / 16.0, '13 MPa Rupture');
+    } else if (activeFacility === 'msr') {
+      setT('hud-lbl-1', 'P_th'); setT('hud-val-1', `${Math.round(tel.thermalPowerMW)} MWth`);
+      setT('hud-lbl-2', 'T_salt'); setT('hud-val-2', `${Math.round(tel.saltTempK)} K`);
+      setT('hud-lbl-3', 'P_atm'); setT('hud-val-3', `${tel.pressureMPa.toFixed(3)} MPa`);
+      if (chip) {
+        if (tel.freezePlugMelted) {
+          chip.textContent = tel.frozenFraction > 0.25 ? '❄ SOLIDIFIED SAFE IN DUMP TANK' : `⬇ FREEZE-PLUG DRAIN (${(tel.drainedFraction * 100).toFixed(0)}%)`;
+          chip.dataset.state = 'ignited';
+        } else if (tel.stationBlackout) {
+          chip.textContent = `⚡ BLACKOUT · PLUG ${Math.round(tel.freezePlugTempK)}/${FLIBE_MELT_TEMP_K}K`;
+          chip.dataset.state = 'danger';
+        } else {
+          chip.textContent = `WALK-AWAY SAFE (α_T=−6.8 pcm/K)`;
+          chip.dataset.state = 'stable';
+        }
+      }
+      setKvRows([
+        ['Breeding Chain', tel.breedingChain],
+        ['Gate 1 ²³³U Fission Q', `${tel.qValueMeV.toFixed(2)} MeV · BR = ${tel.breedingRatio.toFixed(2)}`],
+        ['Thermal / Brayton MWe', `${Math.round(tel.thermalPowerMW)} MWth · ${Math.round(tel.electricalPowerMWe)} MWe`],
+        ['FLiBe Salt Temp / Margin', `${Math.round(tel.saltTempK)} K (${FLIBE_MELT_TEMP_K}–${FLIBE_BOIL_TEMP_K} K)`],
+        ['Operating Pressure', `${tel.pressureMPa.toFixed(3)} MPa (1.0 atm — Zero Steam Boom!)`],
+        ['Reactivity / k_eff', `${tel.reactivityPcm >= 0 ? '+' : ''}${Math.round(tel.reactivityPcm)} pcm · k_eff=${tel.kEff.toFixed(4)}`],
+        ['Freeze Plug (732 K)', `${Math.round(tel.freezePlugTempK)} K ${tel.freezePlugMelted ? '(MELTED → DRAINING)' : '(FROZEN)'}`],
+        ['GPU Core / Dump Salt', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}%`],
+        ['He-Sparged ¹³⁵Xe', `${tel.xenonNorm.toFixed(3)}× (Zero Xenon Pit!)`],
+        ['²³²Th / ²³³Pa / ²³³U', `${Math.round(tel.th232InventoryKg)} / ${tel.pa233InventoryKg.toFixed(1)} / ${Math.round(tel.u233InventoryKg)} kg`]
+      ]);
+      historyA.push(tel.saltTempK);
+      historyB.push(tel.thermalPowerMW);
+      historyC.push(tel.coreSaltFraction * 100);
+      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      drawMultiTraceScope(scope1Canvas, [
+        { values: historyA, min: 550, max: 1300, color: '#fb923c' },
+        { values: historyB, min: 0, max: 950, color: '#56f0b8' }
+      ], 'Salt Temp (550..1300 K) & Power (MWth)', (FLIBE_MELT_TEMP_K - 550) / 750, '732 K Melt');
+      drawMultiTraceScope(scope2Canvas, [
+        { values: historyC, min: 0, max: 100, color: '#56f0b8' },
+        { values: historyC.map((v) => 100 - v), min: 0, max: 100, color: '#facc15' }
+      ], 'GPU Core Salt % vs Subcritical Dump Tank %');
+    }
+  }
+
+  // ---- Header, Modal, Mobile Drawers, Pointer Orbit & Pinch Zoom ----
+
+  const btnPause = document.getElementById('btn-pause');
+  const btnStep = document.getElementById('btn-step');
+  const btnReset = document.getElementById('btn-reset');
+  const btnMainLights = document.getElementById('btn-main-lights');
+  const btnStageLights = document.getElementById('btn-stage-lights');
+  const btnShare = document.getElementById('btn-share-link');
+  const btnCopy = document.getElementById('btn-copy-url');
+  const btnResetCam = document.getElementById('btn-reset-cam');
+  const btnHelp = document.getElementById('btn-help');
+  const helpModal = document.getElementById('tok-help-modal');
+  const btnHelpClose = document.getElementById('btn-help-close');
+  const btnMobCtrl = document.getElementById('btn-mobile-controls');
+  const btnMobData = document.getElementById('btn-mobile-telemetry');
+  const btnZoomIn = document.getElementById('btn-zoom-in');
+  const btnZoomOut = document.getElementById('btn-zoom-out');
+  const btnZoomReset = document.getElementById('btn-zoom-reset');
+
+  function syncLightsUi() {
+    if (btnMainLights) {
+      btnMainLights.textContent = mainLights ? '💡 Lights: ON' : '🌙 Lights: OFF';
+      btnMainLights.classList.toggle('amber-btn', !mainLights);
+    }
+    if (btnStageLights) {
+      btnStageLights.textContent = mainLights ? '💡' : '🌙';
+      btnStageLights.title = mainLights
+        ? 'Main lights ON — click to turn lights out & see pure plasma/core glow'
+        : 'Lights OUT — pure plasma/Cherenkov/blackbody glow (click to restore hall lights)';
+    }
+  }
+  function setMainLights(on) {
+    mainLights = Boolean(on);
+    syncLightsUi();
+    syncUrlState();
+  }
+  btnMainLights?.addEventListener('click', () => setMainLights(!mainLights));
+  btnStageLights?.addEventListener('click', () => setMainLights(!mainLights));
+  syncLightsUi();
+
+  btnPause?.addEventListener('click', () => {
+    paused = !paused;
+    btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
+  });
+
+  async function coupleAndStepMachine(dtMacroS, readTel) {
+    if (!simulateMachineMaterials || !machineSession) return null;
+    const tel = session.getTelemetry();
+    if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
+      machineSession.setRuntimeParams({
+        targetFieldT: operatorTargetFieldT,
+        coreHeatLoadMW: (tel.fusionPowerMW || 0) + (tel.auxHeatingMW || 0)
+      });
+    } else if (activeFacility === 'accelerator') {
+      machineSession.setRuntimeParams({
+        targetFieldT: operatorTargetFieldT,
+        coreHeatLoadMW: (tel.syncPowerMW || 0) + (tel.collimatorTempK || 300) * 0.08
+      });
+    } else if (activeFacility === 'rbmk') {
+      machineSession.setRuntimeParams({
+        coreHeatLoadMW: tel.fuelTempK || 800,
+        vesselPressureMPa: tel.steamPressureMPa || 6.9
+      });
+    } else if (activeFacility === 'msr') {
+      machineSession.setRuntimeParams({
+        coreHeatLoadMW: tel.saltTempK || 920,
+        vesselPressureMPa: tel.pressureMPa || 0.101
+      });
+    }
+
+    const mTel = await machineSession.step({
+      substeps: fidelityCfg.machineSubsteps,
+      dtS: dtMacroS,
+      readTelemetry: readTel
+    });
+
+    // Closed-loop feedback: live GPU Biot-Savart magnetic field generated by the real superconducting
+    // coil currents directly drives the Tokamak / Stellarator / Accelerator field when quenching!
+    if (mTel.isMagneticMachine && mTel.quenchedFraction > 0.03) {
+      if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
+        session.setRuntimeParams({ toroidalFieldB0T: mTel.biotSavartFieldT });
+      } else if (activeFacility === 'accelerator') {
+        const dropFrac = Math.max(0.0, Math.min(1.0, 1.0 - mTel.biotSavartFieldT / Math.max(0.1, operatorTargetFieldT)));
+        session.setRuntimeParams({ dipoleFieldT: mTel.biotSavartFieldT, dipoleQuenchFrac: Math.max(dropFrac, mTel.quenchedFraction) });
+      }
+    }
+    return mTel;
+  }
+
+  async function stepActiveSession(count = 1, readTel = true) {
+    for (let i = 0; i < count; i += 1) {
+      const doRead = readTel && (i === count - 1 || i % 4 === 3);
+      if (activeFacility === 'rbmk') {
+        await coupleAndStepMachine(0.08, doRead);
+        await session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
+      } else if (activeFacility === 'msr') {
+        await coupleAndStepMachine(0.14, doRead);
+        await session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
+      } else {
+        await coupleAndStepMachine(0.08, doRead);
+        await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
+      }
+    }
+    if (typeof session.readParticleSample === 'function') {
+      latestSample = await session.readParticleSample(520);
+    }
+    return session.getTelemetry();
+  }
+
+  btnStep?.addEventListener('click', async () => {
+    paused = true;
+    if (btnPause) btnPause.textContent = '▶ Play';
+    const tel = await stepActiveSession(1, true);
+    updateTelemetryUi(tel);
+  });
+  btnReset?.addEventListener('click', () => applyPreset(activePresetId));
+  const copyShareUrl = () => {
+    syncUrlState();
+    navigator.clipboard?.writeText(window.location.href).catch(() => {});
+  };
+  btnShare?.addEventListener('click', copyShareUrl);
+  btnCopy?.addEventListener('click', copyShareUrl);
+  btnResetCam?.addEventListener('click', () => fitCameraToPreset(PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0]));
+  btnZoomIn?.addEventListener('click', () => { camera.distance = Math.max(4.5, camera.distance * 0.84); });
+  btnZoomOut?.addEventListener('click', () => { camera.distance = Math.min(68, camera.distance * 1.18); });
+  btnZoomReset?.addEventListener('click', () => fitCameraToPreset(PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0]));
+  btnHelp?.addEventListener('click', () => { if (helpModal) helpModal.hidden = false; });
+  btnHelpClose?.addEventListener('click', () => { if (helpModal) helpModal.hidden = true; });
+  btnMobCtrl?.addEventListener('click', () => {
+    shellEl?.classList.remove('mobile-right-open');
+    shellEl?.classList.toggle('mobile-controls-open');
+  });
+  btnMobData?.addEventListener('click', () => {
+    shellEl?.classList.remove('mobile-controls-open');
+    shellEl?.classList.toggle('mobile-right-open');
+  });
+
+  // Pointer Orbit + Two-Finger Pinch Zoom
+  const pointers = new Map();
+  let prevPinchDist = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      prevPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x; const dy = e.clientY - prev.y;
+    prev.x = e.clientX; prev.y = e.clientY;
+    if (pointers.size === 1) {
+      camera.yaw -= dx * 0.0075;
+      camera.pitch = Math.max(-1.25, Math.min(1.25, camera.pitch + dy * 0.0065));
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (prevPinchDist && dist > 10) {
+        camera.distance = Math.max(4.5, Math.min(68, camera.distance * (prevPinchDist / dist)));
+      }
+      prevPinchDist = dist;
+    }
+  });
+  const endPtr = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) prevPinchDist = null;
+  };
+  canvas.addEventListener('pointerup', endPtr);
+  canvas.addEventListener('pointercancel', endPtr);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const dy = normalizeWheelDeltaY(e);
+    camera.distance = Math.max(4.5, Math.min(68, camera.distance * Math.exp(dy * 0.0012)));
+  }, { passive: false });
+
+  function resizeCanvas() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(64, Math.round(rect.width * dpr));
+    const h = Math.max(64, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  renderLegendsAndHeaders();
+  rebuildControlsUi();
+  updateTelemetryUi(session.getTelemetry());
+
+  // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF!
+  let sampleInFlight = false;
+  function tick() {
+    if (disposed) return;
+    resizeCanvas();
+    frameCounter += 1;
+    const now = performance.now();
+    if (now - lastFpsMs >= 500) {
+      fpsVal = (frameCounter * 1000) / (now - lastFpsMs);
+      frameCounter = 0; lastFpsMs = now;
+    }
+
+    if (!paused) {
+      simElapsedS += 0.016;
+      const readTel = (frameCounter % 6) === 0;
+      const dtM = activeFacility === 'msr' ? 0.12 : 0.06;
+      coupleAndStepMachine(dtM, readTel).catch(() => {});
+      const stepPromise = activeFacility === 'rbmk'
+        ? session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.06, readTelemetry: readTel })
+        : (activeFacility === 'msr'
+          ? session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.12, readTelemetry: readTel })
+          : session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: readTel }));
+      if (readTel) {
+        stepPromise.then((tel) => { if (!disposed) updateTelemetryUi(tel); }).catch(() => {});
+      }
+      if ((frameCounter % 12) === 0 && !sampleInFlight && typeof session.readParticleSample === 'function') {
+        sampleInFlight = true;
+        session.readParticleSample(520).then((s) => {
+          if (!disposed) latestSample = s;
+        }).catch(() => {}).finally(() => { sampleInFlight = false; });
+      }
+    }
+
+    renderer.render({
+      facility: activeFacility,
+      session,
+      machineSession: simulateMachineMaterials ? machineSession : null,
+      showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+      camera,
+      cutawayDeg,
+      showFieldLines,
+      lightMode: isPaperLightMode(),
+      mainLights,
+      timeS: simElapsedS
+    });
+    if (!disposed) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  // Unified Automation & Vulkan Verification API (preserved under BOTH __ulgNuclearDemo and __ulgTokamakDemo!)
+  const demoApi = {
+    getState: () => ({
+      facility: activeFacility,
+      presetId: activePresetId,
+      paused,
+      cutawayDeg,
+      showFieldLines,
+      lightMode: isPaperLightMode(),
+      mainLights,
+      fidelityScaleMode,
+      fidelityCfg,
+      simulateMachineMaterials,
+      showMachineOverlay,
+      telemetry: session.getTelemetry(),
+      machineTelemetry: machineSession?.getTelemetry?.() || null,
+      params: session.getStateParams(),
+      camera: { ...camera }
+    }),
+    setFacility: (facId) => { setFacility(facId); return session.getTelemetry(); },
+    setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
+    setMainLights: (on) => { setMainLights(on); return mainLights; },
+    setFidelityScale: (mode) => {
+      fidelityScaleMode = String(mode || 'auto');
+      fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
+      applyPreset(activePresetId);
+      return fidelityCfg;
+    },
+    setMachineSimEnabled: (on) => {
+      simulateMachineMaterials = Boolean(on);
+      machineSession?.setRuntimeParams({ enabled: simulateMachineMaterials });
+      rebuildMachineControlsUi();
+      syncUrlState();
+      return simulateMachineMaterials;
+    },
+    setParams: (patch) => {
+      session.setRuntimeParams(patch);
+      if (patch?.toroidalFieldB0T !== undefined) {
+        operatorTargetFieldT = Number(patch.toroidalFieldB0T);
+        machineSession?.setRuntimeParams({ targetFieldT: operatorTargetFieldT });
+      }
+      if (patch?.dipoleFieldT !== undefined) {
+        operatorTargetFieldT = Number(patch.dipoleFieldT);
+        machineSession?.setRuntimeParams({ targetFieldT: operatorTargetFieldT });
+      }
+      if (patch?.cutawayDeg !== undefined) cutawayDeg = Number(patch.cutawayDeg);
+      if (patch?.showFieldLines !== undefined) showFieldLines = Boolean(patch.showFieldLines);
+      if (patch?.mainLights !== undefined) setMainLights(patch.mainLights);
+      rebuildControlsUi();
+      syncUrlState();
+      return session.getTelemetry();
+    },
+    triggerAction: (action) => {
+      if (action === 'az5' && typeof session.triggerAz5Scram === 'function') session.triggerAz5Scram();
+      if (action === 'raise-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(-0.15);
+      if (action === 'lower-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(+0.15);
+      if (action === 'blackout' && typeof session.triggerStationBlackout === 'function') session.triggerStationBlackout();
+      if (action === 'freeze-plug' && typeof session.triggerFreezePlugDrain === 'function') session.triggerFreezePlugDrain();
+      if (action === 'coil-quench' && machineSession) {
+        machineSession.triggerCoilQuenchTest();
+        rebuildMachineControlsUi();
+      }
+      if (action === 'restore-cryo' && machineSession) {
+        machineSession.resetCooling();
+        rebuildMachineControlsUi();
+      }
+      updateTelemetryUi(session.getTelemetry());
+      return session.getTelemetry();
+    },
+    stepOnce: async (n = 6) => {
+      const tel = await stepActiveSession(n, true);
+      updateTelemetryUi(tel);
+      renderer.render({
+        facility: activeFacility,
+        session,
+        machineSession: simulateMachineMaterials ? machineSession : null,
+        showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+        camera,
+        cutawayDeg,
+        showFieldLines,
+        lightMode: isPaperLightMode(),
+        mainLights,
+        timeS: simElapsedS
+      });
+      return tel;
+    },
+    capturePng: () => canvas.toDataURL('image/png'),
+    dispose: () => {
+      disposed = true;
+      session.dispose();
+      machineSession?.dispose?.();
+      renderer.dispose();
+      exoBridge?.dispose?.();
+    }
+  };
+  window.__ulgNuclearDemo = demoApi;
+  window.__ulgTokamakDemo = demoApi;
+}
+
+if (typeof document !== 'undefined') {
+  bootNuclearInfrastructureDemo();
+}

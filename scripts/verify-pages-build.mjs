@@ -10,6 +10,7 @@ const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'desktop.html',
   'dynamics.html',
+  'nuclear-infrastructure.html',
   'tokamak.html',
   'elements-lab.html',
   'organic-lab.html',

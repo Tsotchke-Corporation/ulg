@@ -1053,21 +1053,35 @@ export function createTokamakFusionSessionWebGpu(device, {
     return lastTelemetry;
   }
 
+  let snapInFlight = false;
+  let lastSnapOut = new Float32Array(0);
   async function readParticleSample(sampleCount = 600) {
-    if (disposed) return new Float32Array(0);
-    const n = Math.min(particleCount, Math.max(16, Math.trunc(sampleCount)));
-    const bytes = n * TOKAMAK_PARTICLE_STRIDE_BYTES;
-    if (!snapReadBuf || snapReadBuf.size < bytes) {
-      try { snapReadBuf?.destroy(); } catch {}
-      snapReadBuf = device.createBuffer({ label: `${label}-snap-read`, size: bytes, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+    if (disposed || snapInFlight || (snapReadBuf && snapReadBuf.mapState !== 'unmapped')) {
+      return lastSnapOut;
     }
-    const enc = device.createCommandEncoder({ label: `${label}-snap` });
-    enc.copyBufferToBuffer(particlesBuf, 0, snapReadBuf, 0, bytes);
-    device.queue.submit([enc.finish()]);
-    await snapReadBuf.mapAsync(GPU_BUF.MAP_READ);
-    const out = new Float32Array(snapReadBuf.getMappedRange(0, bytes).slice(0));
-    try { snapReadBuf.unmap(); } catch {}
-    return out;
+    snapInFlight = true;
+    try {
+      const n = Math.min(particleCount, Math.max(16, Math.trunc(sampleCount)));
+      const bytes = n * TOKAMAK_PARTICLE_STRIDE_BYTES;
+      if (!snapReadBuf || snapReadBuf.size < bytes) {
+        try { snapReadBuf?.destroy(); } catch {}
+        snapReadBuf = device.createBuffer({ label: `${label}-snap-read`, size: bytes, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+      }
+      const enc = device.createCommandEncoder({ label: `${label}-snap` });
+      enc.copyBufferToBuffer(particlesBuf, 0, snapReadBuf, 0, bytes);
+      device.queue.submit([enc.finish()]);
+      await snapReadBuf.mapAsync(GPU_BUF.MAP_READ);
+      if (!disposed) {
+        lastSnapOut = new Float32Array(snapReadBuf.getMappedRange(0, bytes).slice(0));
+      }
+      try { snapReadBuf.unmap(); } catch {}
+      return lastSnapOut;
+    } catch (err) {
+      if (!disposed && err?.name !== 'AbortError') return lastSnapOut;
+      return lastSnapOut;
+    } finally {
+      snapInFlight = false;
+    }
   }
 
   function dispose() {

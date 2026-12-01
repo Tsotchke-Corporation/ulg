@@ -35,7 +35,8 @@ export const ULG_PEERCOMPUTE_CAPABILITY_PROFILE_SCHEMA =
 const LAB_SPECS = Object.freeze([
   Object.freeze({ id: 'studio', label: 'Continuum Studio (MLS-MPM)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'dynamics', label: 'Material Dynamics Toychest', minStorageSlots: 8, supportsCompact8: true }),
-  Object.freeze({ id: 'tokamak', label: 'Tokamak Fusion Reactor (PIC)', minStorageSlots: 8, supportsCompact8: true }),
+  Object.freeze({ id: 'nuclear', label: 'Nuclear Infrastructure (Fusion/Fission/Collider)', minStorageSlots: 8, supportsCompact8: true }),
+  Object.freeze({ id: 'tokamak', label: 'Nuclear Infrastructure (Tokamak Alias)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'universes', label: 'ULG Universes (40-OOM)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'elements', label: 'Material Physics Lab', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'organic', label: 'Organic Chemistry Lab', minStorageSlots: 8, supportsCompact8: true }),
@@ -140,12 +141,27 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
   const tokamakPicSizing = sizeCountWorkload(
     {
       minCount: 4096,
-      baseCount: isMobile ? 8192 : 16384,
-      maxCount: 32768,
+      baseCount: isMobile ? 8192 : (compactMobileGpuMode ? 12288 : 24576),
+      maxCount: compactMobileGpuMode ? 16384 : 98304,
       multiple: 1024,
       strideBytes: 64,
       storageBufferBytesPerItem: 64,
       buffersCount: 2,
+      complexity: 'O(N)',
+      gpuRequired: true
+    },
+    { capabilities: caps, benchmark, overrides }
+  );
+
+  const machineElementSizing = sizeCountWorkload(
+    {
+      minCount: 1024,
+      baseCount: isMobile ? 1024 : (compactMobileGpuMode ? 2048 : 4096),
+      maxCount: compactMobileGpuMode ? 4096 : 24576,
+      multiple: 256,
+      strideBytes: 64,
+      storageBufferBytesPerItem: 64,
+      buffersCount: 3,
       complexity: 'O(N)',
       gpuRequired: true
     },
@@ -162,6 +178,28 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
       ]
     },
     { capabilities: caps, benchmark, overrides }
+  );
+
+  const resolvedQualityId = qualityPreset?.presetId || qualityPreset?.preset?.id || (compactMobileGpuMode ? 'mobile-compact' : 'balanced');
+  const maxBindingMB = formatBytesMB(maxStorageBindingBytes) || 128;
+  const nuclearAutoTier = compactMobileGpuMode || isMobile
+    ? 'mobile-compact'
+    : ((benchmark?.performanceClass === 'high' || resolvedQualityId === 'workstation') && maxBindingMB >= 512 && !webgpu.isFallbackAdapter
+      ? (maxBindingMB >= 1024 && (caps.cpu?.cores ?? 0) >= 8 ? 'ultra' : 'workstation')
+      : (maxBindingMB >= 512 && !webgpu.isFallbackAdapter ? 'workstation' : 'balanced'));
+
+  const recommendedNuclearFidelity = resolveNuclearFidelityConfig(
+    {
+      compactMobileGpuMode,
+      isMobile,
+      tier: String(caps.tier || (isMobile ? 'mobile' : 'laptop')),
+      webgpu: { maxStorageBufferBindingSizeMB: maxBindingMB, available: gpuAvailable },
+      recommendedTokamakParticles: tokamakPicSizing.count,
+      recommendedMachineElements: machineElementSizing.count,
+      qualityPreset: resolvedQualityId,
+      nuclearAutoTier
+    },
+    'auto'
   );
 
   const dpr = recommendPixelRatio(caps, benchmark, overrides);
@@ -254,7 +292,9 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
     recommendedMarchingCubesVertexBudgetMB: recommendedMarchingCubesBudgetMB,
     recommendedDynamicsBodies: dynamicsBodySizing.count,
     recommendedTokamakParticles: tokamakPicSizing.count,
-    qualityPreset: qualityPreset?.presetId || qualityPreset?.preset?.id || (compactMobileGpuMode ? 'mobile-compact' : 'balanced'),
+    recommendedMachineElements: machineElementSizing.count,
+    recommendedNuclearFidelity,
+    qualityPreset: resolvedQualityId,
     benchmark: benchmark
       ? Object.freeze({
           performanceClass: benchmark.performanceClass || null,
@@ -400,6 +440,85 @@ export async function runUlgCapabilityBenchmark({
 
 export function getCachedUlgCapabilityProfile() {
   return cachedProfile;
+}
+
+export const NUCLEAR_FIDELITY_PRESETS = Object.freeze({
+  'mobile-compact': Object.freeze({
+    id: 'mobile-compact',
+    label: 'Mobile Compact',
+    picParticles: 8192,
+    machineElements: 1024,
+    machineSubsteps: 2,
+    rbmkCompact: true,
+    rbmkSphScale: 0.85
+  }),
+  balanced: Object.freeze({
+    id: 'balanced',
+    label: 'Balanced',
+    picParticles: 24576,
+    machineElements: 4096,
+    machineSubsteps: 4,
+    rbmkCompact: false,
+    rbmkSphScale: 1.0
+  }),
+  workstation: Object.freeze({
+    id: 'workstation',
+    label: 'Workstation High',
+    picParticles: 49152,
+    machineElements: 12288,
+    machineSubsteps: 6,
+    rbmkCompact: false,
+    rbmkSphScale: 1.2
+  }),
+  ultra: Object.freeze({
+    id: 'ultra',
+    label: 'Ultra Max',
+    picParticles: 98304,
+    machineElements: 24576,
+    machineSubsteps: 8,
+    rbmkCompact: false,
+    rbmkSphScale: 1.35
+  })
+});
+
+/**
+ * Resolve Nuclear Infrastructure simulation fidelity (PIC particle count, GPU Machine-Material
+ * conductor/vessel element count, and RBMK WCSPH density) from PeerCompute capabilities.
+ */
+export function resolveNuclearFidelityConfig(profile = null, scaleMode = 'auto') {
+  const mode = String(scaleMode || 'auto').toLowerCase();
+  const maxBindMB = Number(profile?.webgpu?.maxStorageBufferBindingSizeMB) || 128;
+  const maxSafeParticles = Math.max(8192, Math.min(98304, Math.floor((maxBindMB * 1024 * 1024 * 0.20) / 64)));
+  const maxSafeElements = Math.max(1024, Math.min(24576, Math.floor((maxBindMB * 1024 * 1024 * 0.12) / 64)));
+
+  if (mode !== 'auto' && NUCLEAR_FIDELITY_PRESETS[mode]) {
+    const p = NUCLEAR_FIDELITY_PRESETS[mode];
+    return Object.freeze({
+      ...p,
+      mode,
+      picParticles: Math.min(p.picParticles, maxSafeParticles),
+      machineElements: Math.min(p.machineElements, maxSafeElements)
+    });
+  }
+
+  const autoTier = profile?.nuclearAutoTier
+    || (profile?.compactMobileGpuMode || profile?.isMobile ? 'mobile-compact' : (maxBindMB >= 512 ? 'workstation' : 'balanced'));
+  const base = NUCLEAR_FIDELITY_PRESETS[autoTier] || NUCLEAR_FIDELITY_PRESETS.balanced;
+  const picCount = Math.max(
+    4096,
+    Math.min(maxSafeParticles, Number(profile?.recommendedTokamakParticles) || base.picParticles)
+  );
+  const elemCount = Math.max(
+    1024,
+    Math.min(maxSafeElements, Math.max(base.machineElements, Number(profile?.recommendedMachineElements) || base.machineElements))
+  );
+  return Object.freeze({
+    ...base,
+    mode: 'auto',
+    autoTier,
+    picParticles: Math.max(base.picParticles, picCount) <= maxSafeParticles ? Math.max(base.picParticles, picCount) : picCount,
+    machineElements: elemCount
+  });
 }
 
 export function resetUlgCapabilityCacheForTests() {

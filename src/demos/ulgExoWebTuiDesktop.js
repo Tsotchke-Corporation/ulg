@@ -66,13 +66,13 @@ export const ULG_DESKTOP_APPS = Object.freeze([
     defaultRect: { x: 0.11, y: 0.07, w: 0.72, h: 0.84 }
   },
   {
-    id: 'tokamak',
-    shortLabel: 'Tokamak',
-    title: 'Tokamak Fusion Reactor (Grad-Shafranov + PIC)',
-    icon: '⚡',
-    scale: '10⁻¹⁵ → 10⁺¹ m',
-    desc: 'First-principles D-T / D-He3 tokamak: Gate 1 nuclear Q-values, Bosch-Hale reactivity, Grad-Shafranov X-point, 3D Boris PIC & glowing W divertor.',
-    src: './tokamak.html?embedded=exowebtui',
+    id: 'nuclear',
+    shortLabel: 'Nuclear',
+    title: 'Nuclear Infrastructure (Fusion · Collider · Fission)',
+    icon: '☢',
+    scale: '10⁻¹⁸ → 10⁺⁴ m',
+    desc: 'First-principles Tokamak, 3D Helical Stellarator, Circular Collider, Chernobyl RBMK WCSPH Steam Chambers & Thorium Molten Salt Reactor.',
+    src: './nuclear-infrastructure.html?embedded=exowebtui',
     defaultRect: { x: 0.12, y: 0.07, w: 0.74, h: 0.85 }
   },
   {
@@ -1188,8 +1188,9 @@ export function mountUlgExoWebTuiDesktop() {
   }
 
   function openLab(id, customHref = null) {
-    const st = winStates.get(id);
-    const app = APP_BY_ID.get(id);
+    const resolvedId = id === 'tokamak' ? 'nuclear' : id;
+    const st = winStates.get(resolvedId);
+    const app = APP_BY_ID.get(resolvedId);
     if (!st || !app) return false;
     if (customHref && app.src) {
       const nextSrc = withEmbeddedParam(customHref);
@@ -1395,7 +1396,7 @@ export function mountUlgExoWebTuiDesktop() {
   }
 
   const initialLabs = openParam
-    ? openParam.split(',').map((s) => s.trim()).filter((id) => APP_BY_ID.has(id))
+    ? openParam.split(',').map((s) => { const t = s.trim(); return t === 'tokamak' ? 'nuclear' : t; }).filter((id) => APP_BY_ID.has(id))
     : ['universes'];
   const toOpen = initialLabs.length > 0 ? initialLabs : ['universes'];
   for (const labId of toOpen) {

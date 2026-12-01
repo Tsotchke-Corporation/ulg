@@ -36,7 +36,12 @@ const AUDITED_WGSL_FILES = [
   'src/runtime/electronicStructure/atomTdks3dWebGpu.js',
   'src/runtime/organic/reactiveBondOrderMdGpu.js',
   'src/runtime/sph/sphNuclearCherenkovGpu.js',
-  'src/runtime/material/opticalResolverWebGpu.js'
+  'src/runtime/material/opticalResolverWebGpu.js',
+  'src/runtime/plasma/tokamakFusionGpu.js',
+  'src/runtime/plasma/stellaratorFusionGpu.js',
+  'src/runtime/plasma/particleAcceleratorGpu.js',
+  'src/runtime/nuclear/thoriumMsrGpu.js',
+  'src/demos/ulgNuclearInfrastructureRenderer.js'
 ];
 
 const FLAGSHIP_DEMO_CONTROLLERS = [

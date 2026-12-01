@@ -677,6 +677,8 @@ struct FeaRenderUniforms {
   viz: vec4<f32>,
   // x = main_lights (0/1), y = light_mode (0/1), z = melt_temp_k, w = stress_scale_boost
   env: vec4<f32>,
+  // x = cutaway_half_rad, y = cutaway_center_rad, z = axis_mode (0=y-vert, 1=x-horiz), w = cutaway_enabled
+  cutaway: vec4<f32>,
 };
 
 struct FeaNode {
@@ -780,6 +782,23 @@ fn vs_fea_mesh(@builtin(vertex_index) vid: u32) -> FeaVsOut {
 
 @fragment
 fn fs_fea_mesh(in: FeaVsOut) -> @location(0) vec4<f32> {
+  // Respect facility cutaway window so the FEA overlay never blocks the front cutaway view!
+  if (u.cutaway.w > 0.5 && u.cutaway.x > 0.01) {
+    let rel = in.world_pos - u.xform.xyz;
+    if (u.cutaway.z < 0.5) {
+      // Vertical Y-axis cylinder cutaway centered at cutaway_center_rad (default +Z = PI/2)
+      let ang = atan2(rel.z, rel.x);
+      var da = ang - u.cutaway.y;
+      da = atan2(sin(da), cos(da));
+      if (abs(da) < u.cutaway.x) { discard; }
+    } else {
+      // Horizontal X-axis boiler cylinder cutaway facing viewer (+Z)
+      let ang = atan2(rel.z, rel.y - 3.05);
+      var da = ang - u.cutaway.y;
+      da = atan2(sin(da), cos(da));
+      if (abs(da) < u.cutaway.x) { discard; }
+    }
+  }
   let v = normalize(u.cam_pos.xyz - in.world_pos);
   var n = normalize(in.world_n);
   if (dot(n, v) < 0.0) { n = -n; }
@@ -824,4 +843,4 @@ fn fs_fea_mesh(in: FeaVsOut) -> @location(0) vec4<f32> {
   let alpha = clamp(u.viz.y + wire * 0.42 + rim * 0.22 + yield_alert * 0.18, 0.12, 0.92);
   return vec4<f32>(col * alpha, alpha);
 }
-`;function Te(e,{hdrFormat:t=`rgba16float`,depthFormat:n=`depth24plus`,label:r=`ulg-fea-mesh-renderer`}={}){if(!e||typeof e.createRenderPipeline!=`function`)throw TypeError(`createConvexSolidFeaRenderer requires a live WebGPU GPUDevice`);let i=e.createBuffer({label:`${r}-u`,size:128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),a=e.createBindGroupLayout({label:`${r}-bgl`,entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),o=e.createShaderModule({label:`${r}-wgsl`,code:we}),s=e.createRenderPipeline({label:`${r}-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[a]}),vertex:{module:o,entryPoint:`vs_fea_mesh`},fragment:{module:o,entryPoint:`fs_fea_mesh`,targets:[{format:t,blend:{color:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`,operation:`add`},alpha:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`,operation:`add`}}}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:n,depthWriteEnabled:!1,depthCompare:`less-equal`}}),c=new WeakMap,l=new Float32Array(32);function u(t){let n=c.get(t.nodeBuf);return n||(n=e.createBindGroup({label:`${r}-bg`,layout:a,entries:[{binding:0,resource:{buffer:i}},{binding:1,resource:{buffer:t.nodeBuf}},{binding:2,resource:{buffer:t.triIdxBuf}},{binding:3,resource:{buffer:t.triTetBuf}},{binding:4,resource:{buffer:t.tetOutBuf}}]}),c.set(t.nodeBuf,n)),n}function d(t,n,{viewProj:r,eye:a,timeS:o=0,offset:c=[0,0,0],scale:d=1,dispExag:f=80,opacity:p=.42,wireGain:m=.72,stressScaleBoost:h=1,mainLights:g=!0,lightMode:_=!1}={}){if(!t||!n||typeof n.getResidentFeaRenderBuffers!=`function`)return!1;let v=n.getResidentFeaRenderBuffers();return!v||!(v.triCount>0)?!1:(l.set(r,0),l[16]=a[0],l[17]=a[1],l[18]=a[2],l[19]=o,l[20]=c[0],l[21]=c[1],l[22]=c[2],l[23]=d,l[24]=f,l[25]=p,l[26]=m,l[27]=v.yieldMPa||250,l[28]=+!!g,l[29]=+!!_,l[30]=v.meltTempK||1700,l[31]=h,e.queue.writeBuffer(i,0,l),t.setPipeline(s),t.setBindGroup(0,u(v)),t.draw(v.triCount*3),!0)}function f(){try{i.destroy()}catch{}}return Object.freeze({drawFeaSession:d,dispose:f})}export{Y as a,z as c,X as i,H as l,Ce as n,V as o,le as r,B as s,Te as t};
+`;function Te(e,{hdrFormat:t=`rgba16float`,depthFormat:n=`depth24plus`,label:r=`ulg-fea-mesh-renderer`}={}){if(!e||typeof e.createRenderPipeline!=`function`)throw TypeError(`createConvexSolidFeaRenderer requires a live WebGPU GPUDevice`);let i=e.createBuffer({label:`${r}-u`,size:144,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),a=e.createBindGroupLayout({label:`${r}-bgl`,entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),o=e.createShaderModule({label:`${r}-wgsl`,code:we}),s=e.createRenderPipeline({label:`${r}-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[a]}),vertex:{module:o,entryPoint:`vs_fea_mesh`},fragment:{module:o,entryPoint:`fs_fea_mesh`,targets:[{format:t,blend:{color:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`,operation:`add`},alpha:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`,operation:`add`}}}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:n,depthWriteEnabled:!1,depthCompare:`less-equal`}}),c=new WeakMap,l=new Float32Array(36);function u(t){let n=c.get(t.nodeBuf);return n||(n=e.createBindGroup({label:`${r}-bg`,layout:a,entries:[{binding:0,resource:{buffer:i}},{binding:1,resource:{buffer:t.nodeBuf}},{binding:2,resource:{buffer:t.triIdxBuf}},{binding:3,resource:{buffer:t.triTetBuf}},{binding:4,resource:{buffer:t.tetOutBuf}}]}),c.set(t.nodeBuf,n)),n}function d(t,n,{viewProj:r,eye:a,timeS:o=0,offset:c=[0,0,0],scale:d=1,dispExag:f=80,opacity:p=.42,wireGain:m=.72,stressScaleBoost:h=1,mainLights:g=!0,lightMode:_=!1,cutawayRad:v=0,cutawayCenterRad:y=Math.PI*.5,cutawayAxis:b=`y`}={}){if(!t||!n||typeof n.getResidentFeaRenderBuffers!=`function`)return!1;let x=n.getResidentFeaRenderBuffers();return!x||!(x.triCount>0)?!1:(l.set(r,0),l[16]=a[0],l[17]=a[1],l[18]=a[2],l[19]=o,l[20]=c[0],l[21]=c[1],l[22]=c[2],l[23]=d,l[24]=f,l[25]=p,l[26]=m,l[27]=x.yieldMPa||250,l[28]=+!!g,l[29]=+!!_,l[30]=x.meltTempK||1700,l[31]=h,l[32]=Math.max(0,v*.5),l[33]=y,l[34]=+(b===`x`),l[35]=+(v>.02),e.queue.writeBuffer(i,0,l),t.setPipeline(s),t.setBindGroup(0,u(x)),t.draw(x.triCount*3),!0)}function f(){try{i.destroy()}catch{}}return Object.freeze({drawFeaSession:d,dispose:f})}export{Y as a,z as c,X as i,H as l,Ce as n,V as o,le as r,B as s,Te as t};

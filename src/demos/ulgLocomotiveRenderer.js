@@ -1584,6 +1584,9 @@ export function createUlgLocomotiveRenderer(device, canvas) {
           dispExag: 140.0,
           opacity: 0.36,
           wireGain: 0.78,
+          cutawayRad: cutawayFrac > 0.05 ? cutawayFrac * Math.PI * 1.15 : 0.0,
+          cutawayCenterRad: Math.PI * 0.5,
+          cutawayAxis: 'x',
           mainLights,
           lightMode
         });

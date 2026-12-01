@@ -2148,6 +2148,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     session,
     machineSession = null,
     showMachineOverlay = true,
+    showFeaStressMesh = false,
     showNeutrons = true,
     camera,
     cutawayDeg = 250,
@@ -2470,16 +2471,13 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       pass1.draw(6, session.particleCount);
     }
 
-    if (showMachineOverlay) {
+    if (showFeaStressMesh && (facility === 'msr' || facility === 'rbmk')) {
       const primaryFea = session.getPrimaryFeaSession?.();
       if (primaryFea) {
+        const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 240.0))) * Math.PI) / 180.0);
         const feaCfg = facility === 'rbmk'
-          ? { offset: [0, 2.2, 0], scale: 8.5, dispExag: 45.0, opacity: 0.44, wireGain: 0.85 }
-          : (facility === 'msr'
-            ? { offset: [0, 0.5, 0], scale: 1.0, dispExag: 110.0, opacity: 0.30, wireGain: 0.72 }
-            : (facility === 'accelerator'
-              ? { offset: [0, 0.0, geomR], scale: 0.45, dispExag: 150.0, opacity: 0.36, wireGain: 0.78 }
-              : { offset: [0, 0, 0], scale: 1.0, dispExag: 120.0, opacity: 0.24, wireGain: 0.65 }));
+          ? { offset: [0, 2.2, 0], scale: 8.5, dispExag: 45.0, opacity: 0.44, wireGain: 0.85, cutawayRad: 0.0, cutawayCenterRad: Math.PI * 0.5 }
+          : { offset: [0, 0.5, 0], scale: 1.0, dispExag: 110.0, opacity: 0.30, wireGain: 0.72, cutawayRad: openCutRad, cutawayCenterRad: Math.PI * 0.30 };
         feaMeshRenderer.drawFeaSession(pass1, primaryFea, {
           viewProj: vp,
           eye,

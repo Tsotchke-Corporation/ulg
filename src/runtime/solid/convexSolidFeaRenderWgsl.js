@@ -25,6 +25,8 @@ struct FeaRenderUniforms {
   viz: vec4<f32>,
   // x = main_lights (0/1), y = light_mode (0/1), z = melt_temp_k, w = stress_scale_boost
   env: vec4<f32>,
+  // x = cutaway_half_rad, y = cutaway_center_rad, z = axis_mode (0=y-vert, 1=x-horiz), w = cutaway_enabled
+  cutaway: vec4<f32>,
 };
 
 struct FeaNode {
@@ -128,6 +130,23 @@ fn vs_fea_mesh(@builtin(vertex_index) vid: u32) -> FeaVsOut {
 
 @fragment
 fn fs_fea_mesh(in: FeaVsOut) -> @location(0) vec4<f32> {
+  // Respect facility cutaway window so the FEA overlay never blocks the front cutaway view!
+  if (u.cutaway.w > 0.5 && u.cutaway.x > 0.01) {
+    let rel = in.world_pos - u.xform.xyz;
+    if (u.cutaway.z < 0.5) {
+      // Vertical Y-axis cylinder cutaway centered at cutaway_center_rad (default +Z = PI/2)
+      let ang = atan2(rel.z, rel.x);
+      var da = ang - u.cutaway.y;
+      da = atan2(sin(da), cos(da));
+      if (abs(da) < u.cutaway.x) { discard; }
+    } else {
+      // Horizontal X-axis boiler cylinder cutaway facing viewer (+Z)
+      let ang = atan2(rel.z, rel.y - 3.05);
+      var da = ang - u.cutaway.y;
+      da = atan2(sin(da), cos(da));
+      if (abs(da) < u.cutaway.x) { discard; }
+    }
+  }
   let v = normalize(u.cam_pos.xyz - in.world_pos);
   var n = normalize(in.world_n);
   if (dot(n, v) < 0.0) { n = -n; }
@@ -189,7 +208,7 @@ export function createConvexSolidFeaRenderer(device, {
 
   const uniformBuf = device.createBuffer({
     label: `${label}-u`,
-    size: 128,
+    size: 144,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -225,7 +244,7 @@ export function createConvexSolidFeaRenderer(device, {
   });
 
   const bgMap = new WeakMap();
-  const uScratch = new Float32Array(32);
+  const uScratch = new Float32Array(36);
 
   function getBindGroup(res) {
     let bg = bgMap.get(res.nodeBuf);
@@ -261,7 +280,10 @@ export function createConvexSolidFeaRenderer(device, {
     wireGain = 0.72,
     stressScaleBoost = 1.0,
     mainLights = true,
-    lightMode = false
+    lightMode = false,
+    cutawayRad = 0.0,
+    cutawayCenterRad = Math.PI * 0.5,
+    cutawayAxis = 'y'
   } = {}) {
     if (!renderPass || !feaSession || typeof feaSession.getResidentFeaRenderBuffers !== 'function') return false;
     const res = feaSession.getResidentFeaRenderBuffers();
@@ -272,6 +294,10 @@ export function createConvexSolidFeaRenderer(device, {
     uScratch[20] = offset[0]; uScratch[21] = offset[1]; uScratch[22] = offset[2]; uScratch[23] = scale;
     uScratch[24] = dispExag; uScratch[25] = opacity; uScratch[26] = wireGain; uScratch[27] = res.yieldMPa || 250.0;
     uScratch[28] = mainLights ? 1.0 : 0.0; uScratch[29] = lightMode ? 1.0 : 0.0; uScratch[30] = res.meltTempK || 1700.0; uScratch[31] = stressScaleBoost;
+    uScratch[32] = Math.max(0.0, cutawayRad * 0.5);
+    uScratch[33] = cutawayCenterRad;
+    uScratch[34] = cutawayAxis === 'x' ? 1.0 : 0.0;
+    uScratch[35] = cutawayRad > 0.02 ? 1.0 : 0.0;
     device.queue.writeBuffer(uniformBuf, 0, uScratch);
 
     renderPass.setPipeline(pipeline);

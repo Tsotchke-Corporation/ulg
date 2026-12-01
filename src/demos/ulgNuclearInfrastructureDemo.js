@@ -868,6 +868,7 @@ export async function bootNuclearInfrastructureDemo() {
     ? Boolean(initialCfg.simulateMachineMaterials)
     : true;
   let showMachineOverlay = true;
+  let showFeaStressMesh = false;
   let operatorTargetFieldT = Number(initialCfg.toroidalFieldB0T ?? initialCfg.dipoleFieldT ?? 0);
   let paused = false;
   let simElapsedS = 0;
@@ -1204,6 +1205,13 @@ export async function bootNuclearInfrastructureDemo() {
     });
 
     machineMountEl.append(hwSummary, scaleSel, machChk, ovlChk);
+
+    if (activeFacility === 'msr' || activeFacility === 'rbmk') {
+      const feaChk = makeCheckbox('✦ 3D Vessel FEA Stress Mesh', 'fea-stress-mesh', showFeaStressMesh, (v) => {
+        showFeaStressMesh = v;
+      });
+      machineMountEl.append(feaChk);
+    }
 
     if (simulateMachineMaterials && isMag) {
       machineMountEl.append(
@@ -1771,6 +1779,7 @@ export async function bootNuclearInfrastructureDemo() {
       session,
       machineSession: simulateMachineMaterials ? machineSession : null,
       showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+      showFeaStressMesh,
       showNeutrons,
       camera,
       cutawayDeg,
@@ -1797,6 +1806,7 @@ export async function bootNuclearInfrastructureDemo() {
       fidelityCfg,
       simulateMachineMaterials,
       showMachineOverlay,
+      showFeaStressMesh,
       telemetry: session.getTelemetry(),
       machineTelemetry: machineSession?.getTelemetry?.() || null,
       params: session.getStateParams(),
@@ -1810,6 +1820,11 @@ export async function bootNuclearInfrastructureDemo() {
       rebuildMachineControlsUi();
       syncUrlState();
       return showMachineOverlay;
+    },
+    setFeaStressMesh: (on) => {
+      showFeaStressMesh = Boolean(on);
+      rebuildMachineControlsUi();
+      return showFeaStressMesh;
     },
     setFidelityScale: (mode) => {
       fidelityScaleMode = String(mode || 'auto');
@@ -1869,6 +1884,7 @@ export async function bootNuclearInfrastructureDemo() {
         session,
         machineSession: simulateMachineMaterials ? machineSession : null,
         showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+        showFeaStressMesh,
         showNeutrons,
         camera,
         cutawayDeg,

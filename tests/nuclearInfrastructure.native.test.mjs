@@ -421,7 +421,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       await uiPage.evaluate(({ id, on, overlay }) => {
         window.__ulgNuclearDemo.setPreset(id);
         window.__ulgNuclearDemo.setMainLights(on);
-        window.__ulgNuclearDemo.setMachineOverlay(overlay);
+        window.__ulgNuclearDemo.setFeaStressMesh(overlay);
       }, { id: presetId, on: lightsOn, overlay: postAction === 'fea-overlay' });
       if (postAction === 'raise-rods') {
         await uiPage.evaluate(() => window.__ulgNuclearDemo.triggerAction('raise-rods'));

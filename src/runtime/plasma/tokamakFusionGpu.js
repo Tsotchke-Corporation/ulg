@@ -21,7 +21,7 @@ import {
 } from '../webgpuComputeLayout.js';
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
-import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -145,11 +145,13 @@ export function resolveTokamakNuclearFusionBank() {
 }
 
 export function resolveTokamakWallMaterials() {
-  const tungsten = resolveDynamicsMaterial('W');
-  const beryllium = resolveDynamicsMaterial('Be');
-  const copper = resolveDynamicsMaterial('Cu');
-  const lithium = resolveDynamicsMaterial('Li');
-  return Object.freeze({ tungsten, beryllium, copper, lithium });
+  const tungsten = resolveUlgEngineeringMaterial('W');
+  const beryllium = resolveUlgEngineeringMaterial('Be');
+  const copper = resolveUlgEngineeringMaterial('Cu');
+  const lithium = resolveUlgEngineeringMaterial('Li');
+  const superconductor = resolveUlgEngineeringMaterial('Nb3Sn');
+  const cryostatSteel = resolveUlgEngineeringMaterial('Fe70Cr19Ni11');
+  return Object.freeze({ tungsten, beryllium, copper, lithium, superconductor, cryostatSteel });
 }
 
 // ---- Bosch-Hale (1992, Nucl. Fusion 32, 611) Gamow-Peak Fusion Reactivity <sigma v>(T_i) in m^3/s ----

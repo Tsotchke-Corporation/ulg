@@ -17,7 +17,21 @@
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
-import { resolveDynamicsMaterial } from '../runtime/sph/materialDynamicsBank.js';
+import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
+
+// Canonical ULG Gate 1-2 engineering material tags mapped 1:1 to locomotive mesh matTag [0..9]
+export const LOCOMOTIVE_PBR_MATERIAL_IDS = Object.freeze([
+  'Cr2O3_enamel',     // 0: SNCF Vert Chatillon Chromium-Oxide Green Enamel (Cr2O3)
+  'Fe3O4',            // 1: Magnetite-Blackened Wrought Iron Smokebox, Frames & Deflectors (Fe3O4/Fe)
+  'Cu70Zn30',         // 2: Hume-Rothery Cartridge Brass Bands, Kylchap Cap & Coachlines (Cu-30%Zn)
+  'Cu',               // 3: OFHC Copper Inner Firebox, Crown Sheet & Nicholson Syphons (Cu)
+  'Fe97Ni3',          // 4: Chapelon Nickel-Steel Boiler Shell, Firetubes, Rods & Rails (Fe-3%Ni-0.5%C)
+  'Fe2O3_enamel',     // 5: Hematite Iron-Oxide Crimson Spoked Driving Wheels & Buffer Beam (Fe2O3)
+  'Firebrick',        // 6: Aluminosilicate Firebox Grate & Firebrick Arch (Al2O3-SiO2-C)
+  'Ballast',          // 7: Crushed Granite/Quartzite Mainline Track Ballast (SiO2-Al2O3-Fe3O4)
+  'CreosoteOak',      // 8: Creosote-Treated Oak Railway Crossties (C6H10O5)
+  'TungstenFilament'  // 9: Incandescent Tungsten Headlamp Lens (W-SiO2)
+]);
 
 // ---- Column-Major Matrix Helpers ----
 
@@ -536,12 +550,9 @@ struct LocoRenderUniforms {
   cam_up_light: vec4<f32>,      // xyz = camera up, w = paper_light_mode (0/1)
   kinematics: vec4<f32>,        // x = wheel_angle_rad, y = distance_m, z = train_speed_ms, w = firebox_temp_k
   lighting: vec4<f32>,          // x = main_lights (1=Day, 0=Night Run), y = boiler_bar, z = elem_density_scale, w = water_level
-  valve_ctrl: vec4<f32>,        // x = cutoff_frac [0..0.75], y = regulator_frac, z = 0, w = 0
-  cu_albedo_rough: vec4<f32>,
-  cu_f0_metal: vec4<f32>,
-  fe_albedo_rough: vec4<f32>,
-  fe_f0_metal: vec4<f32>,
-  axles: array<vec4<f32>, 12>,  // x = axle_x, y = axle_y (radius), z = angular_ratio, w = is_driver
+  valve_ctrl: vec4<f32>,        // x = cutoff_frac [-0.75..0.75], y = regulator_frac, z = 0, w = 0
+  // 10 ULG Gate 1-2 derived engineering PBR materials (2 vec4/tag: [albedo_lin.rgb, rough], [f0.rgb, metal])!
+  mat_pbr: array<vec4<f32>, 20>,
 };
 `;
 
@@ -644,86 +655,47 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
   let main_l = clamp(u.lighting.x, 0.0, 1.0);
   let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0);
 
-  var albedo = ulg_srgb_to_linear(vec3<f32>(0.06, 0.22, 0.13));
-  var f0 = vec3<f32>(0.05, 0.07, 0.05);
-  var metallic = 0.18;
-  var roughness = 0.28;
+  // Strictly consume ULG Gate 1-2 derived PBR palette (u.mat_pbr[tag*2 .. tag*2+1]) — ZERO hardcoded material colors!
+  let m_idx = min(9u, u32(max(0, tag)));
+  let p_alb = u.mat_pbr[m_idx * 2u];
+  let p_f0  = u.mat_pbr[m_idx * 2u + 1u];
+  var albedo = p_alb.xyz;
+  var roughness = clamp(p_alb.w, 0.08, 0.96);
+  var f0 = p_f0.xyz;
+  var metallic = clamp(p_f0.w, 0.0, 0.98);
   var emission = vec3<f32>(0.0);
 
   if (tag == 0) {
-    // SNCF Vert Châtillon Deep Brunswick Green enamel boiler lagging & tender with authentic twin fine gold coachlines on tender/cab!
+    // SNCF Vert Châtillon Cr2O3 Enamel with twin ULG Cartridge Brass (Cu70Zn30, tag 2) coachlines on tender/cab!
     let is_tender_cab = select(0.0, 1.0, in.world_pos.x < -4.92);
     let band1 = 1.0 - smoothstep(0.022, 0.045, abs(in.world_pos.y - 2.38));
     let band2 = 1.0 - smoothstep(0.022, 0.045, abs(in.world_pos.y - 1.56));
     let coachline = is_tender_cab * max(band1, band2);
-    albedo = mix(
-      ulg_srgb_to_linear(vec3<f32>(0.038, 0.185, 0.098)),
-      ulg_srgb_to_linear(vec3<f32>(0.82, 0.62, 0.18)),
-      coachline * 0.85
-    );
-    f0 = vec3<f32>(0.05, 0.06, 0.05);
-    metallic = mix(0.18, 0.75, coachline);
-    roughness = 0.24;
-  } else if (tag == 1) {
-    // Matte-black wrought-iron smokebox, main frames, smoke deflectors & coal bunker
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.055, 0.060, 0.068));
-    f0 = vec3<f32>(0.18, 0.20, 0.22);
-    metallic = 0.45;
-    roughness = 0.46;
-  } else if (tag == 2) {
-    // Polished Brass Boiler Bands, Dome Rim, Kylchap Cap, Safety Valves & 242 A 1 Nameplate
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.88, 0.68, 0.24));
-    f0 = vec3<f32>(0.92, 0.74, 0.34);
-    metallic = 0.94;
-    roughness = 0.18;
+    let brass_alb = u.mat_pbr[4].xyz;
+    let brass_f0 = u.mat_pbr[5].xyz;
+    albedo = mix(albedo, brass_alb, coachline * 0.85);
+    f0 = mix(f0, brass_f0, coachline * 0.85);
+    metallic = mix(metallic, u.mat_pbr[5].w, coachline * 0.85);
   } else if (tag == 3) {
-    // Gate 1-2 Copper (Cu) Inner Firebox, Crown Sheet & Twin Nicholson Thermic Syphons!
-    albedo = u.cu_albedo_rough.xyz;
-    f0 = u.cu_f0_metal.xyz;
-    metallic = u.cu_f0_metal.w;
-    roughness = clamp(u.cu_albedo_rough.w, 0.18, 0.36);
+    // Gate 1-2 OFHC Copper (Cu) Inner Firebox, Crown Sheet & Twin Nicholson Thermic Syphons + Planck thermal emission!
     let cu_t = 380.0 + heat_mask * max(0.0, fire_k - 420.0) * 0.68;
     emission = ulg_thermal_emission_lin(cu_t, 0.0) * 1.15;
   } else if (tag == 4) {
-    // Gate 1-2 Nickel-Steel (Fe) Boiler Shell, Firetubes, Machined Coupling Rods & Steel Rails!
-    albedo = u.fe_albedo_rough.xyz;
-    f0 = u.fe_f0_metal.xyz;
-    metallic = u.fe_f0_metal.w;
-    roughness = clamp(u.fe_albedo_rough.w, 0.18, 0.34);
+    // Gate 1-2 Chapelon Nickel-Steel (Fe97Ni3) Boiler Shell, Firetubes, Machined Rods & Rails!
     if (heat_mask > 0.05) {
       let tube_t = 350.0 + heat_mask * max(0.0, fire_k - 450.0) * 0.48;
       emission = ulg_thermal_emission_lin(tube_t, 0.0) * 0.65;
     }
-  } else if (tag == 5) {
-    // SNCF Crimson-Red Spoked Driving Wheel Centers & Buffer Beams
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.58, 0.085, 0.085));
-    f0 = vec3<f32>(0.06, 0.04, 0.04);
-    metallic = 0.16;
-    roughness = 0.34;
   } else if (tag == 6) {
-    // Glowing Firebox Grate & Firebrick Arch (Planck blackbody glow directly from live coal fireboxTempK!)
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.10, 0.08, 0.07));
-    f0 = vec3<f32>(0.04, 0.04, 0.04);
-    metallic = 0.05;
-    roughness = 0.88;
+    // Glowing Aluminosilicate Firebox Grate & Firebrick Arch (Planck blackbody glow directly from live coal fireboxTempK!)
     emission = ulg_thermal_emission_lin(fire_k * (0.58 + 0.30 * heat_mask), 0.0) * 1.05;
   } else if (tag == 7) {
-    // Crushed Stone Track Ballast
+    // Crushed Granite/Quartzite Track Ballast micro-grain variation
     let grain = abs(sin(in.world_pos.x * 14.0) * sin(in.world_pos.z * 16.0));
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.22, 0.21, 0.19)) * (0.78 + 0.26 * grain);
-    f0 = vec3<f32>(0.03, 0.03, 0.03);
-    metallic = 0.0;
-    roughness = 0.94;
-  } else if (tag == 8) {
-    // Creosote Oak Crossties
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.16, 0.11, 0.075));
-    f0 = vec3<f32>(0.03, 0.03, 0.03);
-    metallic = 0.0;
-    roughness = 0.88;
+    albedo = albedo * (0.78 + 0.26 * grain);
   } else if (tag == 9) {
-    // Twin Warm Golden SNCF Headlamps & Cab Brass Lamp!
-    albedo = vec3<f32>(1.0, 0.90, 0.65);
-    emission = vec3<f32>(3.2, 2.35, 1.05) * mix(1.5, 0.85, main_l);
+    // Incandescent Tungsten (W) Headlamp Filament & Cab Brass Lamp via canonical Planck blackbody emission!
+    emission = ulg_thermal_emission_lin(2650.0, 0.0) * mix(1.65, 0.90, main_l);
   }
 
   let hall_scale = mix(0.018, 1.0, main_l);
@@ -958,14 +930,14 @@ struct VsOut {
       // Static Gate 1-2 Copper Crown Sheet & Nicholson Thermic Syphons (glows incandescent if overheated!)
       rad = wp.pos_r.w * 1.02;
       let cu_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 2.4;
-      col = u.cu_albedo_rough.rgb * mix(0.45, 1.0, main_l) + cu_planck;
+      col = u.mat_pbr[7].rgb * mix(0.45, 1.0, main_l) + cu_planck;
       alpha = 0.62;
       style = 0.0;
     } else if (mat_id == 4u) {
       // Static Gate 1-2 Nickel-Steel 5.37 m Firetubes & Immersion Risers!
       rad = wp.pos_r.w * 0.96;
       let fe_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 1.8;
-      col = u.fe_albedo_rough.rgb * mix(0.42, 0.92, main_l) + fe_planck;
+      col = u.mat_pbr[9].rgb * mix(0.42, 0.92, main_l) + fe_planck;
       alpha = 0.50;
       style = 0.0;
     } else if (mat_id == 5u) {
@@ -1109,13 +1081,13 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   const hdrFormat = 'rgba16float';
   const depthFormat = 'depth24plus';
 
-  const cuM = resolveDynamicsMaterial('Cu');
-  const feM = resolveDynamicsMaterial('Fe');
+  // Pack all 10 ULG Gate 1-2 engineering PBR materials once (20 vec4s = 80 floats = 320 B)!
+  const locoPbrPalette = packUlgMaterialPbrPaletteFloat32(LOCOMOTIVE_PBR_MATERIAL_IDS);
 
-  // Uniform size: 64 (mat4) + 10*16 (vec4s) + 12*16 (axles) = 416 bytes (104 floats, 16-byte aligned!)
+  // Uniform size: 64 (mat4) + 6*16 (vec4s) + 20*16 (mat_pbr) = 480 bytes (120 floats, 16-byte aligned!)
   const uniformBuf = device.createBuffer({
     label: 'loco-render-uniforms',
-    size: 416,
+    size: 480,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -1288,11 +1260,6 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     locoIndexCount = mesh.indexCount;
   }
 
-  const cuAlb = (cuM.albedoLinear || [0.76, 0.30, 0.14]).map(Number);
-  const cuF0 = (cuM.f0Rgb || [0.94, 0.62, 0.54]).map(Number);
-  const feAlb = (feM.albedoLinear || [0.46, 0.48, 0.52]).map((v) => Number(v) * 0.85);
-  const feF0 = (feM.f0Rgb || [0.68, 0.70, 0.74]).map(Number);
-
   function render({
     session,
     camera,
@@ -1324,7 +1291,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     const partDensity = Math.max(0.35, Math.min(1.15, Math.sqrt(12288 / Math.max(4096, session.particleCount))));
     const matDensity = Math.max(0.22, Math.min(1.0, Math.sqrt(2048 / Math.max(1024, session.materialElementCount))));
 
-    const uBuf = new Float32Array(104);
+    const uBuf = new Float32Array(120);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], partDensity], 20);
@@ -1332,13 +1299,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     uBuf.set([tel.wheelAngleRad, tel.distanceKm * 1000.0, tel.speedMs, tel.fireboxTempK], 28);
     uBuf.set([mainLights ? 1.0 : 0.0, tel.boilerPressureGaugeBar, matDensity, tel.boilerWaterLevelFrac], 32);
     uBuf.set([Number(tel.cutoffFrac ?? 0.35), Number(tel.regulatorFrac ?? 0.72), 0.0, 0.0], 36);
-    uBuf.set([cuAlb[0], cuAlb[1], cuAlb[2], Number(cuM.roughness) || 0.24], 40);
-    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 44);
-    uBuf.set([feAlb[0], feAlb[1], feAlb[2], Number(feM.roughness) || 0.26], 48);
-    uBuf.set([feF0[0], feF0[1], feF0[2], Number(feM.metallic) || 0.90], 52);
-    for (let i = 0; i < 12; i += 1) {
-      uBuf.set(LOCO_242A1_AXLES[i], 56 + i * 4);
-    }
+    uBuf.set(locoPbrPalette, 40);
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
     const mechBuf = session.getResidentMechBodiesBuffer();

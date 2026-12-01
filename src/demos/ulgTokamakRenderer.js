@@ -11,6 +11,7 @@
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
+import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
 import { evaluateGradShafranovPsi } from '../runtime/plasma/tokamakFusionGpu.js';
 
 // ---- Lightweight Column-Major Matrix Helpers ----
@@ -353,13 +354,8 @@ struct TokamakRenderUniforms {
   cam_up_light: vec4<f32>,        // xyz = camera up, w = light_mode (0=dark, 1=paper)
   torus_geom: vec4<f32>,          // x = R0, y = a, z = kappa, w = core_temp_kev
   divertor_state: vec4<f32>,      // x = divertor_temp_k, y = fusion_power_mw, z = plasma_glow, w = mhd_amp
-  // Gate 1-2 derived material albedos (linear RGB) & f0_rgb (linear RGB):
-  cu_albedo_rough: vec4<f32>,     // xyz = Cu albedo, w = roughness
-  cu_f0_metal: vec4<f32>,         // xyz = Cu f0, w = metallic
-  be_albedo_rough: vec4<f32>,     // xyz = Be first-wall albedo, w = roughness
-  be_f0_metal: vec4<f32>,         // xyz = Be f0, w = metallic
-  w_albedo_rough: vec4<f32>,      // xyz = W divertor albedo, w = roughness
-  w_f0_metal: vec4<f32>,          // xyz = W f0, w = metallic
+  // 5 ULG Gate 1-2 derived engineering PBR materials (0=Cu, 1=Fe70Cr19Ni11, 2=Be, 3=W, 4=Fe3O4 floor)!
+  mat_pbr: array<vec4<f32>, 10>,
 };
 `;
 
@@ -426,41 +422,30 @@ struct VsOut {
   let tag = i32(round(in.mat_heat.x));
   let heat_mask = clamp(in.mat_heat.y, 0.0, 1.0);
 
-  var albedo = u.be_albedo_rough.xyz;
-  var f0 = u.be_f0_metal.xyz;
-  var metallic = u.be_f0_metal.w;
-  var roughness = u.be_albedo_rough.w;
+  let m_idx = min(3u, u32(max(0, tag)));
+  let p_alb = u.mat_pbr[m_idx * 2u];
+  let p_f0  = u.mat_pbr[m_idx * 2u + 1u];
+  var albedo = p_alb.xyz;
+  var roughness = clamp(p_alb.w, 0.08, 0.96);
+  var f0 = p_f0.xyz;
+  var metallic = clamp(p_f0.w, 0.0, 0.98);
   var emission = vec3<f32>(0.0);
 
-  if (tag == 0) {
-    // Copper / Nb3Sn Toroidal Field Coils (Gate 1-2 derived Cu optics!)
-    albedo = u.cu_albedo_rough.xyz;
-    f0 = u.cu_f0_metal.xyz;
-    metallic = u.cu_f0_metal.w;
-    roughness = clamp(u.cu_albedo_rough.w, 0.16, 0.36);
-  } else if (tag == 1) {
-    // Cryostat Steel / Central Solenoid / PF Rings & Hall Pedestal
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.24, 0.28, 0.34));
-    f0 = vec3<f32>(0.42, 0.45, 0.50);
-    metallic = 0.72;
-    roughness = 0.42;
-    // Subtle concentric metric floor rings on reactor base
+  if (tag == 1) {
+    // Cryostat Austenitic Stainless Steel (Fe70Cr19Ni11) & Magnetite Pedestal Floor (slot 4: Fe3O4)
     let r_cyl = length(in.world_pos.xz);
     if (in.world_pos.y < -u.torus_geom.y * u.torus_geom.z * 1.98) {
       let ring = smoothstep(0.92, 0.98, abs(sin(r_cyl * 2.2)));
-      albedo = mix(albedo * 0.75, ulg_srgb_to_linear(vec3<f32>(0.34, 0.52, 0.56)), ring * 0.38);
+      albedo = mix(u.mat_pbr[8].xyz * 0.65, u.mat_pbr[4].xyz * 0.45, ring * 0.38);
+      f0 = u.mat_pbr[9].xyz * 0.45;
       roughness = 0.58;
       metallic = 0.28;
     }
   } else if (tag == 3) {
     // Lower X-Point Tungsten (W, Z=74) Divertor Cassettes + Canonical Planck Thermal Glow!
-    albedo = u.w_albedo_rough.xyz;
-    f0 = u.w_f0_metal.xyz;
-    metallic = u.w_f0_metal.w;
-    roughness = clamp(u.w_albedo_rough.w, 0.20, 0.42);
     let t_div = mix(420.0, u.divertor_state.x, heat_mask);
     emission = ulg_thermal_emission_lin(t_div, 0.0) * 1.85;
-  } else {
+  } else if (tag == 2) {
     // Beryllium First-Wall & Li-6 Blanket tiles (subtle plasma heat tint inside chamber)
     let tile_grid = abs(sin(in.world_pos.y * 5.0)) * abs(sin(atan2(in.world_pos.z, in.world_pos.x) * 18.0));
     albedo = albedo * (0.86 + 0.14 * smoothstep(0.05, 0.22, tile_grid));
@@ -649,9 +634,17 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
   const hdrFormat = 'rgba16float';
   const depthFormat = 'depth24plus';
 
+  const tokPbrPalette = packUlgMaterialPbrPaletteFloat32([
+    wallMaterials?.copper?.albedoLinear ? wallMaterials.copper : 'Cu',
+    wallMaterials?.cryostatSteel?.albedoLinear ? wallMaterials.cryostatSteel : 'Fe70Cr19Ni11',
+    wallMaterials?.beryllium?.albedoLinear ? wallMaterials.beryllium : 'Be',
+    wallMaterials?.tungsten?.albedoLinear ? wallMaterials.tungsten : 'W',
+    'Fe3O4'
+  ]);
+
   const uniformBuf = device.createBuffer({
     label: 'tokamak-render-uniforms',
-    size: 256, // 16*4 (64) + 11*16 (176) = 240 -> 256 B aligned!
+    size: 320, // 64 (mat4) + 5*16 (vec4s) + 10*16 (mat_pbr) = 304 -> 320 B aligned!
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -892,18 +885,6 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     }
   }
 
-  const cuM = wallMaterials?.copper || {};
-  const beM = wallMaterials?.beryllium || {};
-  const wM = wallMaterials?.tungsten || {};
-
-  // Strictly consume canonical Gate 1-2 linear albedos & complex (n, k) f0Rgb!
-  const cuAlbedo = (cuM.albedoLinear || [0.76, 0.30, 0.14]).map(Number);
-  const cuF0 = (cuM.f0Rgb || [0.94, 0.62, 0.54]).map(Number);
-  const beAlbedo = (beM.albedoLinear || [0.42, 0.46, 0.50]).map((v) => Number(v) * 0.68);
-  const beF0 = (beM.f0Rgb || [0.65, 0.68, 0.72]).map((v) => Number(v) * 0.72);
-  const wAlbedo = (wM.albedoLinear || [0.36, 0.34, 0.32]).map((v) => Number(v) * 0.58);
-  const wF0 = (wM.f0Rgb || [0.58, 0.56, 0.52]).map((v) => Number(v) * 0.78);
-
   function render({
     session,
     camera,
@@ -946,7 +927,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     const camRight = [view[0], view[4], view[8]];
     const camUp = [view[1], view[5], view[9]];
 
-    const uBuf = new Float32Array(64);
+    const uBuf = new Float32Array(80);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], Math.max(0.045, eq.a * 0.068)], 20);
@@ -954,12 +935,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     uBuf.set([eq.R0, eq.a, eq.kappa, tel.coreTempKev], 28);
     const plasmaGlow = Math.min(2.2, 0.25 + (tel.coreTempKev / 14.0) * tel.confinementFrac);
     uBuf.set([tel.divertorTempK, tel.fusionPowerMW, plasmaGlow, tel.mhdPerturbationAmp], 32);
-    uBuf.set([cuAlbedo[0], cuAlbedo[1], cuAlbedo[2], Number(cuM.roughness) || 0.24], 36);
-    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 40);
-    uBuf.set([beAlbedo[0], beAlbedo[1], beAlbedo[2], Number(beM.roughness) || 0.36], 44);
-    uBuf.set([beF0[0], beF0[1], beF0[2], Number(beM.metallic) || 0.78], 48);
-    uBuf.set([wAlbedo[0], wAlbedo[1], wAlbedo[2], Number(wM.roughness) || 0.32], 52);
-    uBuf.set([wF0[0], wF0[1], wF0[2], Number(wM.metallic) || 0.90], 56);
+    uBuf.set(tokPbrPalette, 36);
 
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
 

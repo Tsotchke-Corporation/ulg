@@ -25,9 +25,12 @@
 
 import { deriveNuclearClosure } from './nuclearStructureGpu.js';
 import {
-  buildDynamicsMaterialAndReactionTables,
-  resolveDynamicsMaterial
+  buildDynamicsMaterialAndReactionTables
 } from '../sph/materialDynamicsBank.js';
+import {
+  computeUlgComponentMassAndInertia,
+  resolveUlgEngineeringMaterial
+} from '../material/ulgEngineeringMaterialResolver.js';
 import {
   buildToychestShapeParticles,
   createHybridRigidSphSessionWebGpu
@@ -110,12 +113,16 @@ export function resolveRbmkNuclearBank() {
 
 export function resolveRbmkMaterials() {
   return Object.freeze({
-    graphite: resolveDynamicsMaterial('C'),
-    uranium: resolveDynamicsMaterial('U'),
-    boron: resolveDynamicsMaterial('B'),
-    zirconium: resolveDynamicsMaterial('Zr'),
-    steel: resolveDynamicsMaterial('Fe'),
-    water: resolveDynamicsMaterial('H2O')
+    graphite: resolveUlgEngineeringMaterial('C_graphite'),
+    uraniumFuel: resolveUlgEngineeringMaterial('UO2'),
+    uranium: resolveUlgEngineeringMaterial('U'),
+    boronCarbide: resolveUlgEngineeringMaterial('B4C'),
+    boron: resolveUlgEngineeringMaterial('B'),
+    zircaloy: resolveUlgEngineeringMaterial('Zr97_5Nb2_5'),
+    zirconium: resolveUlgEngineeringMaterial('Zr'),
+    steel: resolveUlgEngineeringMaterial('Fe70Cr19Ni11'),
+    elenaComposite: resolveUlgEngineeringMaterial('SerpentiniteSteel'),
+    water: resolveUlgEngineeringMaterial('H2O')
   });
 }
 
@@ -192,8 +199,14 @@ export function buildRbmkDynamicsSceneSpecs({
   initialWaterTempK = 358.0,
   initialCoreTempK = 660.0
 } = {}) {
-  const matKeys = ['C', 'W', 'B', 'Fe', 'H2O'];
-  const { materialTable, reactionTable } = buildDynamicsMaterialAndReactionTables(matKeys);
+  // Real ULG Gate 1-2 engineering materials — ZERO Tungsten ('W') fuel proxy!
+  const graphiteMat = resolveUlgEngineeringMaterial('C_graphite');
+  const uo2FuelMat = resolveUlgEngineeringMaterial('UO2');
+  const b4cRodMat = resolveUlgEngineeringMaterial('B4C');
+  const steelMat = resolveUlgEngineeringMaterial('Fe70Cr19Ni11');
+  const { materialTable, reactionTable } = buildDynamicsMaterialAndReactionTables([
+    graphiteMat, uo2FuelMat, b4cRodMat, steelMat, 'H2O'
+  ]);
 
   const rigidBodySpecs = [];
   const pRad = compactMobile ? 0.21 : 0.18;
@@ -206,9 +219,10 @@ export function buildRbmkDynamicsSceneSpecs({
       const z = gridCoords[gz];
       const isControl = (gx === 1 && gz === 1) || (gx === 2 && gz === 2) || (gx === 1 && gz === 2) || (gx === 2 && gz === 1);
       const isFuel = ((gx + gz) % 2 === 0) && !isControl;
-      const matKey = isControl ? 'B' : (isFuel ? 'W' : 'C');
+      const matObj = isControl ? b4cRodMat : (isFuel ? uo2FuelMat : graphiteMat);
+      const matKey = matObj.key;
       const shape = isFuel || isControl ? 'Cylinder' : 'Box';
-      const built = buildToychestShapeParticles({ shape, resolution: res, particleRadius: pRad, material: matKey });
+      const built = buildToychestShapeParticles({ shape, resolution: res, particleRadius: pRad, material: matObj });
       for (let tier = 0; tier < 2; tier += 1) {
         rigidBodySpecs.push({
           position: [x, 0.62 + tier * 1.32, z],
@@ -229,12 +243,12 @@ export function buildRbmkDynamicsSceneSpecs({
     [-1.45,  0.00], [0.0,  0.00], [1.45,  0.00],
     [-1.45,  1.45], [0.0,  1.45], [1.45,  1.45]
   ];
-  const lidBuilt = buildToychestShapeParticles({ shape: 'Box', resolution: res, particleRadius: pRad * 1.05, material: 'Fe' });
+  const lidBuilt = buildToychestShapeParticles({ shape: 'Box', resolution: res, particleRadius: pRad * 1.05, material: steelMat });
   for (const [lx, lz] of lidCoords) {
     rigidBodySpecs.push({
       position: [lx, 4.35, lz],
       velocity: [0, 0, 0],
-      materialKey: 'Fe',
+      materialKey: steelMat.key,
       shape: 'Box',
       renderScale: lidBuilt.renderScale,
       initTempK: 390.0,
@@ -401,6 +415,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     initialXenonNorm: state.xenonNorm,
     initialVoidFrac: state.voidFractionEffective,
     initialFuelTempK: state.fuelTempK,
+    qRecoverableMeV: nuclearBank.qRecoverableMeV,
     label: `${label}-3d-core`
   });
 
@@ -601,12 +616,14 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         state.hydrogenKg = Math.min(950.0, state.hydrogenKg + arrh * 18.0 * dtMacroS);
       }
 
-      // 8. REAL NEWTON-EULER RIGID-BODY DYNAMICS FOR 2,000-TONNE "ELENA" SHIELD & 350 KG JUMPING CAPS!
-      //    ZERO Math.sin animation! Forces come strictly from steam overpressure across ruptured channels
-      //    minus real gravity (m*g = 19.62 MN) and hold-down shear bolts (28.0 MN)!
-      const mElenaKg = 2.0e6;   // 2,000 tonnes
+      // 8. REAL NEWTON-EULER RIGID-BODY DYNAMICS FOR ULG-DERIVED "ELENA" SHIELD & 350 KG JUMPING CAPS!
+      //    ZERO Math.sin animation! Mass derived from ULG SerpentiniteSteel (Fe-MgO-SiO2) geometry (R=7.45m, H=3.0m)!
+      const elenaGeom = computeUlgComponentMassAndInertia({
+        shape: 'cylinder', materialId: 'SerpentiniteSteel', radiusM: 7.45, lengthM: 3.0, fillFactor: 0.78, count: 1
+      });
+      const mElenaKg = elenaGeom.massKg; // ~1,967 tonnes derived from ULG SerpentiniteSteel density!
       const rElenaM = 3.88;
-      const iElenaKgM2 = 0.25 * mElenaKg * rElenaM * rElenaM + (1 / 12) * mElenaKg * 0.72 * 0.72; // ~7.6e6 kg*m^2
+      const iElenaKgM2 = 0.25 * mElenaKg * rElenaM * rElenaM + (1 / 12) * mElenaKg * 0.72 * 0.72;
       const boltShearForceN = 28.0e6; // 28 MN hold-down clamping bolts
 
       // Jumping 350 kg Fuel-Channel Biological Shield Caps (Perevozchenko phenomenon above 10.2 MPa!)
@@ -692,7 +709,10 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         ? 0.0
         : Math.max(0.0, (state.thermalPowerMW / 3200.0) * 1550.0 * (0.4 + 0.6 * Math.min(1.2, state.steamPressureMPa / 6.9)));
       const availTurbinePowerW = state.boltsSheared ? 0.0 : state.thermalPowerMW * 1.0e6 * 0.3125 * condVacFactor;
-      const iTurbKgM2 = 18_500.0;
+      const turbRotorComp = computeUlgComponentMassAndInertia({
+        shape: 'cylinder', materialId: 'Fe70Cr19Ni11', radiusM: 1.05, lengthM: 8.6, fillFactor: 0.145, count: 1
+      });
+      const iTurbKgM2 = turbRotorComp.iAxisKgM2; // ~18,500 kg*m^2 derived from ULG Fe70Cr19Ni11 rotor volume!
       const omegaSync = 314.159265; // 3,000 RPM = 50 Hz grid sync!
       const omegaEff = Math.max(35.0, state.turbineOmegaRadS);
       const tauSteam = availTurbinePowerW / omegaEff;

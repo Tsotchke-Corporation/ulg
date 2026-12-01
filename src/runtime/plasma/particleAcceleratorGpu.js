@@ -24,7 +24,7 @@ import {
 } from '../webgpuComputeLayout.js';
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
-import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -116,10 +116,11 @@ export function resolveAcceleratorSpeciesBank() {
 
 export function resolveAcceleratorHardwareMaterials() {
   return Object.freeze({
-    niobium: resolveDynamicsMaterial('Nb'),
-    copper: resolveDynamicsMaterial('Cu'),
-    iron: resolveDynamicsMaterial('Fe'),
-    tungsten: resolveDynamicsMaterial('W')
+    niobium: resolveUlgEngineeringMaterial('Nb'),
+    dipoleSuperconductor: resolveUlgEngineeringMaterial('NbTi'),
+    copper: resolveUlgEngineeringMaterial('Cu'),
+    iron: resolveUlgEngineeringMaterial('Fe70Cr19Ni11'),
+    tungsten: resolveUlgEngineeringMaterial('W')
   });
 }
 

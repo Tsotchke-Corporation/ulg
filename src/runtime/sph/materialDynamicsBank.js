@@ -183,12 +183,16 @@ export function resolveDynamicsMaterial(keyOrZ) {
     else if (hasOxygen) formulaMeltFallback = 1950;
   }
 
-  // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas
-  const rhoSolid = clamp(
-    positiveNum(solidPhase?.densityKgPerM3, mech?.densityKgPerM3, liquidPhase?.densityKgPerM3, solventRef?.densityKgM3, formulaDensityFallback),
-    80,
-    25000
-  );
+  // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas.
+  //    For refractory/transition/actinide elements (e.g. Zr, Nb, Mo, Co, Y, Ba, Th, U) where legacy
+  //    elements.json carried low placeholder solid densities (< 0.45x Gate 1 DFT atlas), prefer Gate 1 DFT!
+  const bankSolidRho = positiveNum(solidPhase?.densityKgPerM3);
+  const atlasSolidRho = positiveNum(mech?.densityKgPerM3);
+  const isLegacyUnboundElem = Boolean(isElement && bankSolidRho && atlasSolidRho && atlasSolidRho > bankSolidRho * 2.2);
+  const reconciledSolidRho = isLegacyUnboundElem
+    ? atlasSolidRho
+    : positiveNum(bankSolidRho, atlasSolidRho, liquidPhase?.densityKgPerM3, solventRef?.densityKgM3, formulaDensityFallback);
+  const rhoSolid = clamp(reconciledSolidRho, 80, 25000);
   const rhoLiquid = clamp(
     positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, solventRef?.densityKgM3, rhoSolid * 0.90),
     60,
@@ -219,16 +223,19 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const cohesiveEv = clamp(positiveNum(mech?.cohesiveEnergyEv, hasHydroxide ? 2.8 : 3.2), 0.1, 20.0);
 
   // 3. Thermodynamics & Phase Coexistence (K, J/(kg K), W/(m K), J/kg, Pa*s, N/m)
-  const meltTempK = clamp(
-    positiveNum(meltTrans?.temperatureK, thermo?.meltingPointK, solventRef?.tMeltK, formulaMeltFallback),
-    14,
-    4200
-  );
-  const boilTempK = clamp(
-    Math.max(meltTempK + 6, positiveNum(boilTrans?.temperatureK, thermo?.boilingPointK, solventRef?.tBoilK, meltTempK * 1.9)),
-    meltTempK + 6,
-    7000
-  );
+  //    Reconcile legacy unbound melting points (e.g. Zr 395 K, Nb 321 K, Mo 322 K, Th 265 K) against Gate 1 DFT!
+  const bankMeltK = positiveNum(meltTrans?.temperatureK);
+  const atlasMeltK = positiveNum(thermo?.meltingPointK);
+  const reconciledMeltK = (isLegacyUnboundElem && atlasMeltK)
+    ? atlasMeltK
+    : positiveNum(bankMeltK, atlasMeltK, solventRef?.tMeltK, formulaMeltFallback);
+  const meltTempK = clamp(reconciledMeltK, 14, 4200);
+  const bankBoilK = positiveNum(boilTrans?.temperatureK);
+  const atlasBoilK = positiveNum(thermo?.boilingPointK);
+  const reconciledBoilK = ((isLegacyUnboundElem || !bankBoilK || bankBoilK <= meltTempK + 6) && atlasBoilK && atlasBoilK > meltTempK + 6)
+    ? atlasBoilK
+    : positiveNum(bankBoilK, atlasBoilK, solventRef?.tBoilK, meltTempK * 1.9);
+  const boilTempK = clamp(Math.max(meltTempK + 6, reconciledBoilK), meltTempK + 6, 7000);
   const cpJKgK = clamp(
     positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, liquidPhase?.heatCapacityJPerKgK, solventRef?.cpJPerKgK, formulaCpFallback),
     100,
@@ -527,6 +534,14 @@ export function buildDynamicsMaterialAndReactionTables(
   const uniqueList = [];
   const seenKeys = new Set();
   const addKey = (k) => {
+    const isPreResolved = Boolean(k && typeof k === 'object' && Number.isFinite(Number(k.rhoSolid)) && k.key);
+    if (isPreResolved) {
+      const norm = String(k.key).trim().toLowerCase();
+      if (seenKeys.has(norm) || uniqueList.length >= MAX_DYNAMICS_MATERIALS) return;
+      seenKeys.add(norm);
+      uniqueList.push(k);
+      return;
+    }
     const raw = typeof k === 'object' && k?.key ? k.key : String(k ?? '').trim();
     if (!raw) return;
     const mat = resolveDynamicsMaterial(raw);
@@ -542,8 +557,8 @@ export function buildDynamicsMaterialAndReactionTables(
   const seedCount = uniqueList.length;
   for (let i = 0; i < seedCount; i += 1) {
     for (let j = i + 1; j < seedCount; j += 1) {
-      const keyA = uniqueList[i];
-      const keyB = uniqueList[j];
+      const keyA = typeof uniqueList[i] === 'object' ? uniqueList[i].key : uniqueList[i];
+      const keyB = typeof uniqueList[j] === 'object' ? uniqueList[j].key : uniqueList[j];
       let res = null;
       try {
         res = discoverReactionCandidates(keyA, keyB);

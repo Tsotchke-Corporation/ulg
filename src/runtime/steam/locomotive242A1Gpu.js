@@ -23,9 +23,14 @@
 //          Coulomb rail adhesion, and Nickel-Steel hoop-stress / Bronze bearing structural solver!
 
 import {
-  buildDynamicsMaterialAndReactionTables,
-  resolveDynamicsMaterial
+  buildDynamicsMaterialAndReactionTables
 } from '../sph/materialDynamicsBank.js';
+import {
+  resolveUlgEngineeringMaterial,
+  resolveUlgSteamThermodynamicConstants
+} from '../material/ulgEngineeringMaterialResolver.js';
+import { ATOMIC_MASS_U } from '../electronicStructure/periodicTable.js';
+import { standardReactionEnthalpyReference } from '../chemistry/standardFormationEnthalpy.js';
 import {
   PARTICLE_REGIME_FRACTURED_SOLID,
   PARTICLE_REGIME_SPH_LIQUID,
@@ -50,7 +55,18 @@ export const LOCO_PARTICLE_STRIDE_BYTES = 48;
 export const LOCO_MATERIAL_STRIDE_FLOATS = 16; // 64 bytes/material element
 export const LOCO_MATERIAL_STRIDE_BYTES = 64;
 
-// Exact Historical SNCF 242 A 1 Engineering Constants (André Chapelon, 1946)
+// Derive coal specific combustion enthalpy directly from ULG Gate 2 C + O2 -> CO2 reaction enthalpy & Carbon molar mass!
+const GATE2_C_O2_REF = standardReactionEnthalpyReference(
+  [{ formula: 'C', coefficient: 1 }, { formula: 'O2', coefficient: 1 }],
+  [{ formula: 'CO2', coefficient: 1 }]
+);
+const CARBON_MOLAR_MASS_KG_MOL = (ATOMIC_MASS_U[5] || 12.011) * 1e-3;
+const DERIVED_COAL_LHV_J_PER_KG = Math.round(
+  (Math.abs(Number(GATE2_C_O2_REF?.enthalpyKjPerMol) || 393.51) * 1e3) / CARBON_MOLAR_MASS_KG_MOL
+);
+const ULG_STEAM_THERMO = resolveUlgSteamThermodynamicConstants();
+
+// Exact Historical SNCF 242 A 1 Engineering Geometry + ULG-Derived Combustion Enthalpy
 export const SNCF_242A1_SPECS = Object.freeze({
   designation: 'SNCF 242 A 1 (Chapelon 1946)',
   whyte: '4-8-4 Northern (242)',
@@ -78,7 +94,7 @@ export const SNCF_242A1_SPECS = Object.freeze({
   leadingWheelDiaM: 0.970,
   trailingWheelDia1M: 0.970,
   trailingWheelDia2M: 1.110,
-  coalLowerHeatingValueJPerKg: 32.8e6, // Bituminous French/Anzin steam coal (C + O2 -> CO2)
+  coalLowerHeatingValueJPerKg: DERIVED_COAL_LHV_J_PER_KG,
   maxDesignSpeedKmh: 158.0,
   serviceSpeedKmh: 130.0,
   peakIndicatedHP: 5500.0
@@ -123,32 +139,44 @@ export const LOCO_MAT_IDS = Object.freeze({
 });
 
 const LOCO_MAT_SPECS = Object.freeze([
-  { id: 0, symbol: 'Fe',  name: 'Nickel-Steel Boiler & Rails', yieldMPa: 490.0 },
-  { id: 1, symbol: 'Cu',  name: 'Copper Firebox & Thermic Syphons', yieldMPa: 240.0 },
-  { id: 2, symbol: 'C',   name: 'Bituminous Coal & Arch', yieldMPa: 110.0 },
-  { id: 3, symbol: 'Ni',  name: 'Alloy Steel Houlet Superheater', yieldMPa: 540.0 },
-  { id: 4, symbol: 'Sn',  name: 'Phosphor-Bronze Axle Bearings', yieldMPa: 290.0 },
-  { id: 5, symbol: 'H2O', name: 'Pressurized Water & Steam', yieldMPa: 1.0 }
+  { id: 0, symbol: 'Fe',  engineeringId: 'Fe97Ni3',        name: 'Nickel-Steel Boiler & Rods (Fe-3%Ni-0.5%C)' },
+  { id: 1, symbol: 'Cu',  engineeringId: 'Cu',             name: 'Copper Firebox & Thermic Syphons (Cu)' },
+  { id: 2, symbol: 'C',   engineeringId: 'C_coal',         name: 'Bituminous Anzin Steam Coal (C)' },
+  { id: 3, symbol: 'Ni',  engineeringId: 'Ni71Mo16Cr7Fe5', name: 'Alloy-Steel Houlet Superheater' },
+  { id: 4, symbol: 'Sn',  engineeringId: 'Cu90Sn10',       name: 'Phosphor-Bronze Axle Bearings (Cu-10%Sn)' },
+  { id: 5, symbol: 'H2O', engineeringId: 'H2O',            name: 'Pressurized Water & Steam (H₂O)' }
 ]);
 
 let cachedLocoMaterialBank = null;
 
 /**
- * Derive all 6 real locomotive material records directly from ULG's canonical Gate 1-2 bank!
+ * Derive all 6 real locomotive engineering alloys & working fluids directly from ULG's canonical
+ * Gate 1-2 homogenized engineering material resolver (`resolveUlgEngineeringMaterial`) —
+ * ZERO hardcoded yieldMPa and ZERO silent property-name fallback typos!
  */
 export function resolveLocomotiveMaterialBank() {
   if (cachedLocoMaterialBank) return cachedLocoMaterialBank;
   const rows = LOCO_MAT_SPECS.map((spec) => {
-    const m = resolveDynamicsMaterial(spec.symbol);
+    const m = resolveUlgEngineeringMaterial(spec.engineeringId);
     return Object.freeze({
       ...spec,
-      rhoSolid: Math.max(500, Number(m?.rhoSolid) || 7850),
-      cpJkgK: Math.max(120, Number(m?.cpJkgK) || 450),
-      kTherm: Math.max(0.5, Number(m?.kTherm) || 55),
-      meltTempK: Math.max(250, Number(m?.meltTempK) || 1800),
-      boilTempK: Math.max(250, Number(m?.boilTempK) || 2800),
-      youngsGPa: Math.max(2, (Number(m?.youngsModulus) || 1.9e11) * 1e-9),
-      albedoLinear: Object.freeze((m?.albedoLinear || [0.35, 0.38, 0.42]).map(Number))
+      formula: m.formula,
+      rhoSolid: m.rhoSolid,
+      cpJKgK: m.cpJKgK,
+      cpJkgK: m.cpJKgK,
+      thermalCondWMK: m.thermalCondWMK,
+      kTherm: m.thermalCondWMK,
+      meltTempK: m.meltTempK,
+      boilTempK: m.boilTempK,
+      youngsModulusPa: m.youngsModulusPa,
+      youngsGPa: m.youngsGPa,
+      yieldMPa: m.yieldMPa,
+      albedoLinear: m.albedoLinear,
+      f0Rgb: m.f0Rgb,
+      metallic: m.metallic,
+      roughness: m.roughness,
+      derivationLaw: m.derivationLaw,
+      source: m.source
     });
   });
   cachedLocoMaterialBank = Object.freeze(rows);
@@ -174,17 +202,20 @@ export function waterSaturationTempK(pAbsBar) {
  * Exact analytical inverse: saturated vapor pressure P_sat(T_k) in bar absolute.
  */
 export function waterSaturationPressureBar(tempK) {
-  const tK = Math.max(293.15, Math.min(613.15, Number(tempK) || 373.15));
+  const tK = Math.max(293.15, Math.min(613.15, Number(tempK) || ULG_STEAM_THERMO.tBoil1AtmK));
   return Math.pow(10, WATER_ANTOINE_A - WATER_ANTOINE_B / (tK + WATER_ANTOINE_C));
 }
 
 /**
- * Latent heat of vaporization h_fg(P_abs_bar) in J/kg (decreases as boiler pressure rises!).
+ * Watson latent heat of vaporization h_fg(P_abs_bar) in J/kg anchored on ULG Gate 2 H2O
+ * `resolveUlgSteamThermodynamicConstants()` (tCritK, tBoil1AtmK, latentHeatVap1AtmJPerKg)!
  */
 export function waterLatentHeatJPerKg(pAbsBar) {
   const tSat = waterSaturationTempK(pAbsBar);
-  const frac = Math.max(0.05, Math.min(1.0, (647.1 - tSat) / (647.1 - 373.15)));
-  return 2.257e6 * Math.pow(frac, 0.38);
+  const tCrit = ULG_STEAM_THERMO.tCritK;
+  const tBoil1 = ULG_STEAM_THERMO.tBoil1AtmK;
+  const frac = Math.max(0.05, Math.min(1.0, (tCrit - tSat) / Math.max(10.0, tCrit - tBoil1)));
+  return ULG_STEAM_THERMO.latentHeatVap1AtmJPerKg * Math.pow(frac, 0.38);
 }
 
 /**
@@ -799,8 +830,8 @@ function packLocoMatLutFloat32(bank) {
     const r = bank[i];
     const o = i * 8;
     out[o + 0] = r.rhoSolid;
-    out[o + 1] = r.cpJkgK;
-    out[o + 2] = r.kTherm;
+    out[o + 1] = r.cpJKgK;
+    out[o + 2] = r.thermalCondWMK;
     out[o + 3] = r.meltTempK;
     out[o + 4] = r.yieldMPa;
     out[o + 5] = r.youngsGPa;

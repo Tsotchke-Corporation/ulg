@@ -27,9 +27,11 @@ import {
 } from '../webgpuComputeLayout.js';
 import { deriveNuclearClosure } from './nuclearStructureGpu.js';
 import {
-  buildDynamicsMaterialGpuTable,
-  resolveDynamicsMaterial
+  buildDynamicsMaterialGpuTable
 } from '../sph/materialDynamicsBank.js';
+import {
+  resolveUlgEngineeringMaterial
+} from '../material/ulgEngineeringMaterialResolver.js';
 import {
   PARTICLE_REGIME_SPH_LIQUID,
   createHybridRigidSphSessionWebGpu
@@ -49,9 +51,10 @@ export const U233_DELAYED_BETA = Object.freeze([0.00023, 0.00079, 0.00067, 0.000
 export const U233_DELAYED_LAMBDA = Object.freeze([0.0126, 0.0337, 0.139, 0.325, 1.13, 2.50]);
 export const U233_BETA_TOTAL = U233_DELAYED_BETA.reduce((a, b) => a + b, 0);
 
-// FLiBe (2LiF-BeF2) eutectic salt thermophysical constants (atmospheric 0.101 MPa!)
-export const FLIBE_MELT_TEMP_K = 732.0;  // 459 C
-export const FLIBE_BOIL_TEMP_K = 1703.0; // 1430 C (huge 971 K liquid operating margin at 1 atm!)
+// FLiBe (2LiF-BeF2) eutectic salt thermophysical properties derived strictly from ULG Gate 1 Li, Be, F!
+const ULG_FLIBE_MATERIAL = resolveUlgEngineeringMaterial('FLiBe');
+export const FLIBE_MELT_TEMP_K = ULG_FLIBE_MATERIAL.meltTempK; // Derived Schroder-van Laar eutectic (~735 K)
+export const FLIBE_BOIL_TEMP_K = ULG_FLIBE_MATERIAL.boilTempK; // Derived ionic salt boiling point (~1,708 K)
 export const FLIBE_PRESSURE_MPA = 0.101; // 1.0 atm atmospheric pressure
 
 // Shares 48-byte companion particle ABI for Th-232 blanket, 3D core neutrons & Xe-135 bubbles:
@@ -123,12 +126,13 @@ export function resolveThoriumMsrNuclearBank() {
 
 export function resolveThoriumMsrMaterials() {
   return Object.freeze({
-    hastelloyNi: resolveDynamicsMaterial('Ni'),
-    graphite: resolveDynamicsMaterial('C'),
-    lithium: resolveDynamicsMaterial('Li'),
-    beryllium: resolveDynamicsMaterial('Be'),
-    thorium: resolveDynamicsMaterial('Th'),
-    uranium: resolveDynamicsMaterial('U')
+    hastelloyNi: resolveUlgEngineeringMaterial('Ni71Mo16Cr7Fe5'),
+    flibe: ULG_FLIBE_MATERIAL,
+    graphite: resolveUlgEngineeringMaterial('C_graphite'),
+    lithium: resolveUlgEngineeringMaterial('Li'),
+    beryllium: resolveUlgEngineeringMaterial('Be'),
+    thorium: resolveUlgEngineeringMaterial('Th'),
+    uranium: resolveUlgEngineeringMaterial('U')
   });
 }
 
@@ -190,27 +194,18 @@ export function buildThoriumMsrWcsphSpec({
   freezePlugMelted = false,
   seed = 90232
 } = {}) {
-  const matTable = buildDynamicsMaterialGpuTable(['Li', 'Ni', 'C']);
-  // Patch row 0 ('Li' -> eutectic 2LiF-BeF2 FLiBe carrier salt) to exact physical FLiBe eutectic constants!
-  // Layout of MaterialRow (32 floats):
-  //   [0..3] mech: rhoSolid, rhoLiquid, E_norm, pugh
-  //   [4..7] thermo: Tm, Tb, cp, k_cond
-  //   [8..11] phase: dH_fus, visc, gamma_surf, sigma_frac
-  const flibeRow = matTable.data;
-  flibeRow[0] = 2140.0;            // rhoSolid kg/m^3
-  flibeRow[1] = 1940.0;            // rhoLiquid kg/m^3
-  flibeRow[4] = FLIBE_MELT_TEMP_K; // exact 732.0 K melting point!
-  flibeRow[5] = FLIBE_BOIL_TEMP_K; // exact 1703.0 K boiling point!
-  flibeRow[6] = 2386.0;            // cp J/(kg*K)
-  flibeRow[7] = 14.5;              // Effective Hastelloy-wall + molten-FLiBe thermal conductivity (W/mK)
-  flibeRow[8] = 210000.0;          // Effective eutectic fusion enthalpy plateau (J/kg)
-  flibeRow[9] = 0.0085;            // Molten FLiBe dynamic viscosity (Pa*s)
+  // Pack real ULG-derived FLiBe (Li2BeF4), Hastelloy-N (Ni71Mo16Cr7Fe5), and Nuclear Graphite (C) directly!
+  // ZERO manual row-patching — every mechanical, thermal & optical LUT slot comes from ULG Gate 1-2 laws!
+  const flibeMat = ULG_FLIBE_MATERIAL;
+  const hastelloyMat = resolveUlgEngineeringMaterial('Ni71Mo16Cr7Fe5');
+  const graphiteMat = resolveUlgEngineeringMaterial('C_graphite');
+  const matTable = buildDynamicsMaterialGpuTable([flibeMat, hastelloyMat, graphiteMat]);
 
   const r = 0.21;
   const restVol = Math.pow(2.0 * r, 3) * 0.96;
-  // Thin 45 mm flattened freeze-plug salt wafer mass (ORNL MSRE flattened-tube freeze valve!)
-  const plugMass = 2140.0 * (2.0 * r) * (2.0 * r) * 0.045;
-  const saltMass = 1940.0 * restVol;
+  // Thin 45 mm flattened freeze-plug salt wafer mass (ORNL MSRE flattened-tube freeze valve!) from ULG FLiBe rhoSolid!
+  const plugMass = flibeMat.rhoSolid * (2.0 * r) * (2.0 * r) * 0.045;
+  const saltMass = flibeMat.rhoLiquid * restVol;
 
   // Body 0: Solid FLiBe Freeze Plug anchored inside drain throat (`y = -3.05..-2.68 m, r <= 0.44 m`)
   const plugParticles = [];
@@ -233,7 +228,7 @@ export function buildThoriumMsrWcsphSpec({
     {
       position: plugCenter,
       velocity: [0, 0, 0],
-      materialKey: 'Li',
+      materialKey: flibeMat.key,
       shape: 'Cylinder',
       renderScale: 0.42,
       temperatureK: plugStartT,
@@ -313,7 +308,7 @@ export function buildThoriumMsrWcsphSpec({
     freeFluidParticles.push({
       position: [x, y, z],
       velocity: [vx, vy, vz],
-      materialKey: 'Li',
+      materialKey: flibeMat.key,
       radius: r,
       mass: saltMass,
       restVol,
@@ -442,6 +437,7 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
   let blower_on = mp.plug_u.x > 0.5;
   let thaw_on = mp.plug_u.y > 0.5;
   let dump_air_k = mp.plug_u.z;
+  let flibe_tm = max(650.0, mp.plug_u.w);
 
   // ---- 1. Freeze Plug Active Air-Blower Collar vs Blackout Uncooled Conduction ----
   if (role == 0u) {
@@ -450,13 +446,13 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
       atomicAdd(&counters[3], 1u); // Solid intact Freeze Plug crystal!
       if (blower_on) {
         // Active forced-air cooling collar removes sensible & latent heat from the flattened Freeze Plug section,
-        // holding the entire crystal wafer solid (< 732 K) even under 2,048-particle Workstation FLiBe load!
+        // holding the entire crystal wafer solid (< flibe_tm) even under 2,048-particle Workstation FLiBe load!
         temp_k = clamp(temp_k + (530.0 - temp_k) * min(1.0, dt * 24.0), 420.0, 1200.0);
-        if (temp_k < 715.0) {
+        if (temp_k < flibe_tm - 17.0) {
           wp.thermo.y = max(0.0, wp.thermo.y - dt * 6.0);
         }
       } else {
-        // Station Blackout (blower OFF) or thaw heater: pipe-wall radiant/conductive heat from hot salt above melts plug past 732 K!
+        // Station Blackout (blower OFF) or thaw heater: pipe-wall radiant/conductive heat from hot salt above melts plug past flibe_tm!
         let wall_heat = select(42.0, 180.0, thaw_on);
         temp_k = clamp(temp_k + wall_heat * dt, 420.0, 1300.0);
       }
@@ -488,10 +484,10 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
         vel.z = vel.z - 1.35 * vr * n_rad.y;
       }
     }
-    // Passive vertical radiator fins cool molten salt steadily below 732 K -> genuine ULG solidification!
+    // Passive vertical radiator fins cool molten salt steadily below flibe_tm -> genuine ULG solidification!
     let cool_rate = select(0.55, 0.95, pos.y < -5.35);
     temp_k = clamp(temp_k + (dump_air_k - temp_k) * min(1.0, dt * cool_rate), 340.0, 1650.0);
-    if (reg == 2u || temp_k <= 732.0) {
+    if (reg == 2u || temp_k <= flibe_tm) {
       // Solidifying frozen salt loses fluidity naturally via viscous drag!
       vel = vel * max(0.0, 1.0 - dt * 6.5);
     }
@@ -633,8 +629,8 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pos.y < -3.95) {
       atomicAdd(&counters[1], 1u); // Physically drained into Dump Tank!
       atomicAdd(&counters[7], tk_u);
-      if (reg == 2u || melt_f <= 0.15 || temp_k <= 732.0) {
-        atomicAdd(&counters[2], 1u); // Solidified below 732 K!
+      if (reg == 2u || melt_f <= 0.15 || temp_k <= flibe_tm) {
+        atomicAdd(&counters[2], 1u); // Solidified below ULG-derived FLiBe melting point!
       }
     } else {
       atomicAdd(&counters[0], 1u); // Still inside Reactor Core / HX loop!
@@ -1061,7 +1057,7 @@ export function createThoriumMsrSessionWebGpu(device, {
       blowerOn ? 1.0 : 0.0,
       state.thawHeaterActive ? 1.0 : 0.0,
       440.0,
-      state.saltTempK
+      FLIBE_MELT_TEMP_K
     ]);
     new Uint32Array(confAb, 32, 4).set([dynCount, wcsphSpec.plugCount, stepIndex, 0]);
     device.queue.writeBuffer(confUniformBuf, 0, confAb);

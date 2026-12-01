@@ -241,7 +241,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'msr',
     name: 'LFTR 500 MWth Atmospheric Steady-State',
     tag: '1 ATM · α_T < 0',
-    summary: 'Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in atmospheric-pressure FLiBe salt (T_m=732 K, T_b=1,703 K): strong negative thermal expansion feedback (−6.8 pcm/K) + continuous He sparging of ¹³⁵Xe yield inherent walk-away stability!',
+    summary: `Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in ULG-derived atmospheric FLiBe salt (T_m=${Math.round(FLIBE_MELT_TEMP_K)} K, T_b=${Math.round(FLIBE_BOIL_TEMP_K)} K): strong negative thermal expansion feedback (−6.8 pcm/K) + continuous He sparging of ¹³⁵Xe yield inherent walk-away stability!`,
     gridLoadDemandMW: 500.0, pumpFlowFrac: 1.0, xeSpargeRate: 0.90, initialSaltTempK: 923.0, initialPowerMW: 500.0,
     stationBlackout: false, freezePlugMelted: false, cutawayDeg: 240
   },
@@ -259,7 +259,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'msr',
     name: 'Station Blackout & Passive Freeze-Plug Drain',
     tag: 'WALK-AWAY SAFE',
-    summary: 'Total loss of power stops pumps & freeze-plug blower: salt heats past 732 K → bottom Freeze Plug melts automatically → glowing FLiBe pours under real gravity into the air-cooled subcritical Dump Tank, extinguishing fission & freezing solid!',
+    summary: `Total loss of power stops pumps & freeze-plug blower: salt heats past ${Math.round(FLIBE_MELT_TEMP_K)} K → bottom Freeze Plug melts automatically → glowing FLiBe pours under real gravity into the air-cooled subcritical Dump Tank, extinguishing fission & freezing solid!`,
     gridLoadDemandMW: 500.0, pumpFlowFrac: 0.0, xeSpargeRate: 0.20, initialSaltTempK: 985.0, initialPowerMW: 460.0,
     stationBlackout: true, freezePlugMelted: false, cutawayDeg: 240
   }
@@ -325,7 +325,7 @@ const FACILITY_META = Object.freeze({
     scope1Title: 'Negative-α_T Load-Following (T & P)',
     scope2Title: 'Core Salt vs Dump-Tank Drain & Breeding',
     scope1Legend: [
-      ['#fb923c', 'T_salt (K)'], ['#56f0b8', 'Power MWth'], ['#38bdf8', '732K Melt']
+      ['#fb923c', 'T_salt (K)'], ['#56f0b8', 'Power MWth'], ['#38bdf8', `${Math.round(FLIBE_MELT_TEMP_K)}K Melt`]
     ],
     scope2Legend: [['#56f0b8', 'Core Salt %'], ['#facc15', 'Drained %'], ['#a855f7', 'k_eff']]
   }
@@ -1518,7 +1518,7 @@ export async function bootNuclearInfrastructureDemo() {
       drawMultiTraceScope(scope1Canvas, [
         { values: historyA, min: 550, max: 1300, color: '#fb923c' },
         { values: historyB, min: 0, max: 950, color: '#56f0b8' }
-      ], 'Salt Temp (550..1300 K) & Power (MWth)', (FLIBE_MELT_TEMP_K - 550) / 750, '732 K Melt');
+      ], 'Salt Temp (550..1300 K) & Power (MWth)', (FLIBE_MELT_TEMP_K - 550) / 750, `${Math.round(FLIBE_MELT_TEMP_K)} K Melt`);
       drawMultiTraceScope(scope2Canvas, [
         { values: historyC, min: 0, max: 100, color: '#56f0b8' },
         { values: historyC.map((v) => 100 - v), min: 0, max: 100, color: '#facc15' }

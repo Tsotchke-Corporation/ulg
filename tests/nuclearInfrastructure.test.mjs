@@ -176,12 +176,13 @@ test('Chernobyl RBMK Fission + Dynamics Steam Chambers: Gate 1 U-235 Q, positive
 
   // Verify canonical Material Dynamics WCSPH + rigid core & Elena lid specs + 3D Spatial Core Grid + Zero Math.sin Elena!
   const specs = buildRbmkDynamicsSceneSpecs({ compactMobile: true });
-  assert.ok(specs.rigidBodySpecs.length >= 35, 'RBMK must contain Graphite, Uranium, Boron & Iron Elena lid rigid bodies');
+  assert.ok(specs.rigidBodySpecs.length >= 35, 'RBMK must contain Graphite, UO2 fuel, B4C rods & Stainless Steel Elena lid rigid bodies');
   assert.ok(specs.freeFluidParticles.length >= 160, 'RBMK must contain live WCSPH H2O coolant particles');
-  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'W'));
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'UO2'), 'RBMK fuel must use real ULG-derived UO2 (zero W proxy!)');
+  assert.ok(!specs.rigidBodySpecs.some((b) => b.materialKey === 'W'), 'RBMK fuel must NOT fall back to Tungsten W proxy');
   assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'C'));
-  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'B'));
-  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'Fe'));
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'B4C'), 'RBMK control rods must use real ULG-derived B4C');
+  assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'Fe70Cr19Ni11'), 'RBMK structural caps must use real ULG-derived Fe70Cr19Ni11 steel');
 });
 
 test('Chernobyl RBMK 3D Spatial Core Grid, 4 Rod Banks & Zero Fake-Animation Source Audit', async () => {
@@ -232,13 +233,15 @@ test('Thorium Molten Salt Reactor (LFTR/MSR): Gate 1 Th-232->U-233 Q, atmospheri
   const bank = resolveThoriumMsrNuclearBank();
   assert.ok(bank.qU233FissionMeV >= 188 && bank.qU233FissionMeV <= 208, `Gate 1 U-233 fission Q ~198 MeV, got ${bank.qU233FissionMeV}`);
   assert.ok(bank.etaThermal > 2.0, 'U-233 thermal eta must exceed 2.0 to enable Thorium breeding');
-  assert.equal(FLIBE_MELT_TEMP_K, 732.0);
-  assert.equal(FLIBE_BOIL_TEMP_K, 1703.0);
+  assert.ok(FLIBE_MELT_TEMP_K > 700 && FLIBE_MELT_TEMP_K < 765, `ULG-derived FLiBe eutectic T_m ~735 K, got ${FLIBE_MELT_TEMP_K}`);
+  assert.ok(FLIBE_BOIL_TEMP_K > 1600 && FLIBE_BOIL_TEMP_K < 1800, `ULG-derived FLiBe T_b ~1708 K, got ${FLIBE_BOIL_TEMP_K}`);
   assert.ok(FLIBE_PRESSURE_MPA < 0.12, 'MSR operates at atmospheric 1 atm pressure');
 
   const mats = resolveThoriumMsrMaterials();
-  assert.ok(mats.thorium.rhoSolid > 500 && Number.isFinite(mats.thorium.rhoSolid), 'Gate 1-2 Thorium record must resolve cleanly');
-  assert.ok(mats.hastelloyNi.rhoSolid > 7500, 'Gate 1-2 Nickel alloy vessel');
+  assert.ok(mats.thorium.rhoSolid > 15000, `Gate 1 DFT Thorium density must be actinide-dense (>15,000 kg/m^3), got ${mats.thorium.rhoSolid}`);
+  assert.ok(mats.uranium.rhoSolid > 15000, `Gate 1 DFT Uranium density must be actinide-dense (>15,000 kg/m^3), got ${mats.uranium.rhoSolid}`);
+  assert.ok(mats.hastelloyNi.rhoSolid > 8500, `ULG Hastelloy-N density must reflect Ni-Mo-Cr-Fe alloy (>8,500 kg/m^3), got ${mats.hastelloyNi.rhoSolid}`);
+  assert.ok(mats.flibe.rhoSolid > 1800 && mats.flibe.rhoSolid < 2300, `ULG FLiBe density ~1,960 kg/m^3, got ${mats.flibe.rhoSolid}`);
 
   // Verify NEGATIVE thermal expansion reactivity coefficient (alpha_T < 0)!
   const cool = evaluateThoriumMsrReactivity({ saltTempK: 850, refTempK: 923, coreSaltFraction: 1.0 });

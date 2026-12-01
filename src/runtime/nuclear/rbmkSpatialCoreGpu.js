@@ -23,7 +23,7 @@
 //     real gravity/centrifugal phase separation inside Twin Horizontal Steam Separator Drums ->
 //     K-1000 Steam Turbine -> Condenser -> return cold-leg headers!
 
-import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
 
 export const RBMK_GRID_NX = 12;
 export const RBMK_GRID_NY = 12;
@@ -855,10 +855,12 @@ export function createRbmkSpatialCoreWebGpu(device, {
   initialXenonNorm = 0.55,
   initialVoidFrac = 0.16,
   initialFuelTempK = 900.0,
+  qRecoverableMeV = 199.4,
   label = 'ulg-rbmk-3d-core'
 } = {}) {
-  const zrMat = resolveDynamicsMaterial('Zr');
-  const zrYieldMPa = Math.max(115.0, Math.min(240.0, (Number(zrMat?.yieldStrength) || 1.55e8) * 1e-6));
+  // Real ULG Gate 1-2 homogenized Zircaloy-2.5%Nb pressure-tube yield stress (ZERO fallback typo!)
+  const zrMat = resolveUlgEngineeringMaterial('Zr97_5Nb2_5');
+  const zrYieldMPa = zrMat.yieldMPa;
 
   const builtCore = buildRbmk3dCoreBuffers({
     initialPowerMW,
@@ -1090,7 +1092,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     cU.set([rrIns, uspIns, arIns, az5Ins], 0);
     cU.set([leftPumpFlow, rightPumpFlow, condenserTempK, graphiteTippedRods ? 1.0 : 0.0], 4);
     cU.set([dtSub, elenaBlownFrac, disasmLeak, simTimeS], 8);
-    cU.set([zrYieldMPa, 200.0, 1.0, 0.068], 12);
+    cU.set([zrYieldMPa, qRecoverableMeV, 1.0, 0.068], 12);
     device.queue.writeBuffer(coreUniformBuf, 0, cU);
 
     const fU = new Float32Array(12);

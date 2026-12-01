@@ -19,7 +19,7 @@
 //   - Strictly workgroup-parallel (`@workgroup_size(64)` double-buffered element update
 //     + parallel workgroup tree reduction, `<= 4` storage buffers per stage, Apple Metal/Safari safe!).
 
-import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
+import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -80,42 +80,55 @@ export const MACHINE_MAT_IDS = Object.freeze({
 });
 
 const MACHINE_MAT_SPECS = Object.freeze([
-  { id: 0, symbol: 'Nb', name: 'Nb₃Sn/NbTi Superconductor', tc0K: 18.0, bc2T: 28.0, yieldMPa: 620.0 },
-  { id: 1, symbol: 'Cu', name: 'OFHC Copper Stabilizer', tc0K: 0.0, bc2T: 0.0, yieldMPa: 240.0 },
-  { id: 2, symbol: 'W',  name: 'Tungsten Armor', tc0K: 0.0, bc2T: 0.0, yieldMPa: 750.0 },
-  { id: 3, symbol: 'Be', name: 'Beryllium First Wall', tc0K: 0.0, bc2T: 0.0, yieldMPa: 310.0 },
-  { id: 4, symbol: 'C',  name: 'Nuclear Graphite', tc0K: 0.0, bc2T: 0.0, yieldMPa: 110.0 },
-  { id: 5, symbol: 'Zr', name: 'Zircaloy-2 Pressure Tube', tc0K: 0.0, bc2T: 0.0, yieldMPa: 380.0 },
-  { id: 6, symbol: 'Fe', name: 'Austenitic Reactor Steel', tc0K: 0.0, bc2T: 0.0, yieldMPa: 480.0 },
-  { id: 7, symbol: 'Ni', name: 'Hastelloy-N Nickel Alloy', tc0K: 0.0, bc2T: 0.0, yieldMPa: 420.0 }
+  { id: 0, symbol: 'Nb', engineeringId: 'Nb3Sn',          name: 'Nb₃Sn / NbTi Superconductor' },
+  { id: 1, symbol: 'Cu', engineeringId: 'Cu',             name: 'OFHC Copper Stabilizer' },
+  { id: 2, symbol: 'W',  engineeringId: 'W',              name: 'Tungsten Armor' },
+  { id: 3, symbol: 'Be', engineeringId: 'Be',             name: 'Beryllium First Wall' },
+  { id: 4, symbol: 'C',  engineeringId: 'C_graphite',     name: 'Nuclear Graphite' },
+  { id: 5, symbol: 'Zr', engineeringId: 'Zr97_5Nb2_5',    name: 'Zircaloy-2.5%Nb Pressure Tube' },
+  { id: 6, symbol: 'Fe', engineeringId: 'Fe70Cr19Ni11',   name: 'Austenitic 304/316 Reactor Steel' },
+  { id: 7, symbol: 'Ni', engineeringId: 'Ni71Mo16Cr7Fe5', name: 'Hastelloy-N Nickel Alloy' }
 ]);
 
 let cachedMachineMaterialBank = null;
 
 /**
  * Resolve all 8 nuclear infrastructure structural & superconducting materials directly
- * from ULG's canonical Gate 1-2 Material Dynamics bank (`resolveDynamicsMaterial`).
+ * from ULG's canonical Gate 1-2 homogenized engineering material resolver (`resolveUlgEngineeringMaterial`).
+ * ZERO hardcoded yieldMPa, tc0K, bc2T, or fallback property typos!
  */
 export function resolveMachineMaterialBank() {
   if (cachedMachineMaterialBank) return cachedMachineMaterialBank;
   const rows = MACHINE_MAT_SPECS.map((spec) => {
-    const m = resolveDynamicsMaterial(spec.symbol);
-    const rho = Math.max(500, Number(m?.rhoSolid) || 7800);
-    const cp = Math.max(120, Number(m?.cpJkgK) || 420);
-    const kTherm = Math.max(5, Number(m?.kTherm) || 65);
-    const meltK = Math.max(900, Number(m?.meltTempK) || 1800);
-    const sigmaS = Math.max(1e4, Number(m?.electricalConductivity) || (spec.symbol === 'Cu' ? 5.9e7 : 4.5e6));
-    const youngsGPa = Math.max(20, (Number(m?.youngsModulus) || 1.6e11) * 1e-9);
-    const albedo = (m?.albedoLinear || [0.45, 0.48, 0.52]).map(Number);
+    const m = resolveUlgEngineeringMaterial(spec.engineeringId);
+    const rho = m.rhoSolid;
+    const cp = m.cpJKgK;
+    const kCond = m.thermalCondWMK;
+    const meltK = m.meltTempK;
+    const sigmaS = m.electricalConductivitySPerM;
+    const youngsGPa = m.youngsGPa;
     return Object.freeze({
       ...spec,
+      formula: m.formula,
       rhoSolid: rho,
+      cpJKgK: cp,
       cpJkgK: cp,
-      kTherm,
+      thermalCondWMK: kCond,
+      kTherm: kCond,
       meltTempK: meltK,
+      electricalConductivitySPerM: sigmaS,
       electricalConductivity: sigmaS,
+      youngsModulusPa: m.youngsModulusPa,
       youngsGPa,
-      albedoLinear: Object.freeze(albedo)
+      yieldMPa: m.yieldMPa,
+      tc0K: m.tc0K,
+      bc2T: m.bc2T,
+      albedoLinear: m.albedoLinear,
+      f0Rgb: m.f0Rgb,
+      metallic: m.metallic,
+      roughness: m.roughness,
+      derivationLaw: m.derivationLaw,
+      source: m.source
     });
   });
   cachedMachineMaterialBank = Object.freeze(rows);
@@ -124,22 +137,23 @@ export function resolveMachineMaterialBank() {
 
 function packMachineMaterialLutFloat32(bank, { highTempSuperconductor = false } = {}) {
   // 8 rows * 8 floats (32 bytes/row):
-  //   row0 = [rho, cp, kTherm, meltK]
+  //   row0 = [rho, cp, thermalCondWMK, meltK]
   //   row1 = [rho300OhmM, tc0K, bc2T, yieldMPa]
+  const htsMat = highTempSuperconductor ? resolveUlgEngineeringMaterial('REBCO') : null;
   const out = new Float32Array(bank.length * 8);
   for (let i = 0; i < bank.length; i += 1) {
     const r = bank[i];
     const o = i * 8;
     const isSc = i === MACHINE_MAT_IDS.NB_SC;
-    // High-field compact tokamaks (>10 T, SPARC/D-He3) use REBCO HTS (T_c=90K, B_c2=45T);
-    // ITER/W7-X/LHC use Nb3Sn/NbTi LTS (T_c=11-18K, B_c2=15-26T)!
-    const tc0 = isSc ? (highTempSuperconductor ? 88.0 : r.tc0K) : 0.0;
-    const bc2 = isSc ? (highTempSuperconductor ? 42.0 : r.bc2T) : 0.0;
+    // High-field compact tokamaks (>10 T, SPARC/D-He3) use ULG-derived REBCO HTS (YBa2Cu3O7);
+    // ITER/W7-X/LHC use ULG-derived Nb3Sn/NbTi LTS!
+    const tc0 = isSc ? (htsMat ? htsMat.tc0K : r.tc0K) : 0.0;
+    const bc2 = isSc ? (htsMat ? htsMat.bc2T : r.bc2T) : 0.0;
     out[o + 0] = r.rhoSolid;
-    out[o + 1] = r.cpJkgK;
-    out[o + 2] = r.kTherm;
+    out[o + 1] = r.cpJKgK;
+    out[o + 2] = r.thermalCondWMK;
     out[o + 3] = r.meltTempK;
-    out[o + 4] = 1.0 / Math.max(1e4, r.electricalConductivity);
+    out[o + 4] = 1.0 / Math.max(1e4, r.electricalConductivitySPerM);
     out[o + 5] = tc0;
     out[o + 6] = bc2;
     out[o + 7] = r.yieldMPa;
@@ -713,9 +727,10 @@ fn step_machine_elements(
       // producing a genuine 3D asymmetric magnetic hole in the live Biot-Savart grid at the quenched coil!
       curr_a = bus_i * (1.0 - 0.85 * quench_f);
 
-      // Bloch-Gruneisen Copper-stabilizer resistivity when quenched (0 Ohm in superconducting state!)
+      // Bloch-Gruneisen Copper-stabilizer resistivity directly from Gate 1-2 Cu LUT row mat_lut[1].em_mech.x (0 Ohm in SC state!)
       let t_rel = max(0.015, temp_k / 300.0);
-      let rho_cu = 1.68e-8 * (0.012 + t_rel * sqrt(t_rel));
+      let rho_cu_300 = max(1.0e-9, mat_lut[1].em_mech.x);
+      let rho_cu = rho_cu_300 * (0.012 + t_rel * sqrt(t_rel));
       let area_m2 = 0.0018;
       let r_elem_ohm = (rho_cu * dl / area_m2) * quench_f;
       let i_joule = max(abs(curr_a), abs(bus_i) * 0.45);

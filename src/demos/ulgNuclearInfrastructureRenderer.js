@@ -23,8 +23,33 @@ import {
   evaluateStellaratorAxis,
   evaluateStellaratorB3d
 } from '../runtime/plasma/stellaratorFusionGpu.js';
-import { resolveDynamicsMaterial } from '../runtime/sph/materialDynamicsBank.js';
+import {
+  packUlgMaterialPbrPaletteFloat32,
+  resolveUlgEngineeringMaterial
+} from '../runtime/material/ulgEngineeringMaterialResolver.js';
 import { RBMK_ROD_BANK_POSITIONS } from '../runtime/nuclear/rbmkSpatialCoreGpu.js';
+import { FLIBE_MELT_TEMP_K } from '../runtime/nuclear/thoriumMsrGpu.js';
+
+// Canonical ULG Gate 1-2 engineering material palette mapped 1:1 to nuclear facility matTags [0..16]!
+export const NUCLEAR_BASE_PBR_MATERIAL_IDS = Object.freeze([
+  'Cu',                // 0: OFHC Copper / Stabilized Magnet Coils / Turbine Blades
+  'Fe70Cr19Ni11',      // 1: Austenitic 304/316 Cryostat Steel / Support Frame
+  'Be',                // 2: Beryllium First Wall / Blanket
+  'W',                 // 3: Hot Target (W in Fusion/Acc, UO2 in RBMK, FLiBe in MSR!)
+  'CoAl2O4_enamel',    // 4: Cobalt-Aluminate CERN Dipole / RBMK MCP & Generator Enamel
+  'Nb',                // 5: Niobium RF Cavity (Nb in Fusion/Acc, Ni71Mo16Cr7Fe5 in MSR, Fe70Cr19Ni11 in RBMK!)
+  'C_graphite',        // 6: Nuclear Graphite Moderator Core Matrix (C)
+  'GraphiteDisplacer', // 7: 1986 Zircaloy-Clad Graphite Displacer Tip (C-Zr)
+  'B4C',               // 8: Boron Carbide Control Rod Absorber Shaft (B4C)
+  'Fe2O3_enamel',      // 9: Hematite Iron-Oxide Control Rod Drive Cap (Fe2O3)
+  'SerpentiniteSteel', // 10: Elena Biological Shield Steel-Serpentinite Deck
+  'Concrete',          // 11: Reinforced Silicate Reactor Concrete Vault
+  'FeOOH_enamel',      // 12: Goethite Yellow-Ochre Bridge Crane Enamel (FeOOH)
+  'H2O',               // 13: Pressurized Liquid Water inside Steam Separator Drums (H2O)
+  'H2O_steam',         // 14: Saturated Mie-Scattered Steam inside Drums (H2O)
+  'Fe3O4',             // 15: Magnetite Dark Reactor Hall Floor Base (Fe3O4)
+  'FLiBe'              // 16: Crystalline Solid FLiBe Freeze Plug (Li2BeF4)
+]);
 
 // ---- Column-Major Matrix Helpers ----
 
@@ -830,21 +855,15 @@ struct NuclearRenderUniforms {
   cam_pos_time: vec4<f32>,        // xyz = cam pos, w = time_s
   cam_right_scale: vec4<f32>,     // xyz = camera right, w = particle_radius_m
   cam_up_light: vec4<f32>,        // xyz = camera up, w = light_mode (0=dark, 1=paper)
-  geom_info: vec4<f32>,           // x = R0/ringR, y = a/pipeR, z = kappa/scale, w = core_temp_or_E
+  geom_info: vec4<f32>,           // x = R0/ringR, y = a/pipeR, z = kappa (or flibe_tm for MSR!), w = core_temp_or_E
   hot_state: vec4<f32>,           // x = hot_target_temp_k (divertor/collimator/freezeplug/fuel), y = power_mw, z = glow_amp, w = facility_mode (0=tok,1=stel,2=acc,3=msr,4=rbmk)
-  cu_albedo_rough: vec4<f32>,
-  cu_f0_metal: vec4<f32>,
-  be_albedo_rough: vec4<f32>,
-  be_f0_metal: vec4<f32>,
-  w_albedo_rough: vec4<f32>,
-  w_f0_metal: vec4<f32>,
-  nb_albedo_rough: vec4<f32>,
-  nb_f0_metal: vec4<f32>,
   rbmk_anim: vec4<f32>,           // x = rr_rod_lift_y, y = elena_disp_y, z = elena_tilt_rad, w = turbine_angle_rad
   rbmk_state: vec4<f32>,          // x = rod_insertion_frac, y = graphite_tip_enabled, z = steam_pressure_norm, w = void_frac
   lighting_info: vec4<f32>,       // x = main_lights (1=ON, 0=Lights Out), y = core_light_y, z = sync_glow, w = elem_density_scale
   rbmk_banks: vec4<f32>,          // x = rr_lift_m, y = usp_bottom_rise_m, z = ar_lift_m, w = az5_lift_m
   rbmk_extra: vec4<f32>,          // x = elena_tilt_axis_rad, y = cap_hop_m, z = show_neutrons (0/1), w = flow_density_scale
+  // 17 ULG Gate 1-2 derived engineering PBR materials (2 vec4/slot: [albedo_lin.rgb, rough], [f0.rgb, metal])!
+  mat_pbr: array<vec4<f32>, 34>,
 };
 `;
 
@@ -957,150 +976,93 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
   let heat_mask = clamp(in.mat_heat.y, 0.0, 1.0);
   let fmode = i32(round(u.hot_state.w));
 
-  var albedo = u.be_albedo_rough.xyz;
-  var f0 = u.be_f0_metal.xyz;
-  var metallic = u.be_f0_metal.w;
-  var roughness = u.be_albedo_rough.w;
+  // Strictly consume ULG Gate 1-2 derived PBR palette (u.mat_pbr[tag*2 .. tag*2+1]) — ZERO hardcoded material colors!
+  let m_idx = min(13u, u32(max(0, tag)));
+  let p_alb = u.mat_pbr[m_idx * 2u];
+  let p_f0  = u.mat_pbr[m_idx * 2u + 1u];
+  var albedo = p_alb.xyz;
+  var roughness = clamp(p_alb.w, 0.08, 0.96);
+  var f0 = p_f0.xyz;
+  var metallic = clamp(p_f0.w, 0.0, 0.98);
   var emission = vec3<f32>(0.0);
 
-  if (tag == 0) {
-    // Copper / NbTi Coils / Turbine Blades / Condenser Coils (Gate 1-2 Cu!)
-    albedo = u.cu_albedo_rough.xyz;
-    f0 = u.cu_f0_metal.xyz;
-    metallic = u.cu_f0_metal.w;
-    roughness = clamp(u.cu_albedo_rough.w, 0.16, 0.36);
-  } else if (tag == 1) {
-    // Cryostat Steel / Pedestal / Dump Tank Shell / Reactor Hall Floor
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.22, 0.26, 0.32));
-    f0 = vec3<f32>(0.36, 0.40, 0.46);
-    metallic = 0.65;
-    roughness = 0.44;
+  if (tag == 1) {
+    // Cryostat Austenitic Stainless Steel (Fe70Cr19Ni11) & Magnetite Reactor Hall Floor (slot 15: Fe3O4 + slot 13 ring accent!)
     let r_cyl = length(in.world_pos.xz);
     let ring = smoothstep(0.93, 0.985, abs(sin(r_cyl * 1.9)));
     let is_floor = (fmode == 4 && in.world_pos.y < -0.05)
       || (fmode == 3 && in.world_pos.y < -6.54)
       || (fmode != 3 && fmode != 4 && in.world_pos.y < -2.05);
     if (is_floor) {
-      albedo = mix(
-        ulg_srgb_to_linear(vec3<f32>(0.055, 0.072, 0.098)),
-        ulg_srgb_to_linear(vec3<f32>(0.18, 0.34, 0.40)),
-        ring * 0.42
-      );
-      f0 = vec3<f32>(0.04, 0.05, 0.06);
+      let floor_alb = u.mat_pbr[30].xyz;
+      let floor_f0 = u.mat_pbr[31].xyz;
+      albedo = mix(floor_alb * 0.45, u.mat_pbr[26].xyz * 0.40, ring * 0.42);
+      f0 = floor_f0 * 0.25;
       roughness = 0.78;
-      metallic = 0.10;
+      metallic = 0.12;
     }
+  } else if (tag == 2) {
+    // Beryllium First-Wall / Blanket tiles (Gate 1 Be)
+    let tile_grid = abs(sin(in.world_pos.y * 5.0)) * abs(sin(atan2(in.world_pos.z, in.world_pos.x) * 18.0));
+    albedo = albedo * (0.86 + 0.14 * smoothstep(0.05, 0.22, tile_grid));
+    let wall_t = 380.0 + heat_mask * min(920.0, u.hot_state.y * 1.1);
+    emission = ulg_thermal_emission_lin(wall_t, 0.0) * 0.35;
   } else if (tag == 3) {
-    // Incandescent Target (Tungsten Divertor / Beam Collimator / MSR Freeze Plug / RBMK Fuel Tubes!)
-    albedo = u.w_albedo_rough.xyz;
-    f0 = u.w_f0_metal.xyz;
-    metallic = u.w_f0_metal.w;
-    roughness = clamp(u.w_albedo_rough.w, 0.20, 0.42);
+    // Hot Target (W Divertor/Collimator, UO2 RBMK Fuel Tubes, or FLiBe Freeze Plug!)
     if (fmode == 3) {
-      // MSR Freeze Plug: frosty cryo-cyan when frozen (<732 K), blazing molten orange once melted!
-      let melted = smoothstep(715.0, 745.0, u.hot_state.x);
-      let frozen_tint = ulg_srgb_to_linear(vec3<f32>(0.28, 0.76, 0.96));
-      albedo = mix(frozen_tint, albedo, melted);
-      emission = mix(vec3<f32>(0.04, 0.22, 0.42), ulg_thermal_emission_lin(u.hot_state.x + 280.0, 0.0) * 1.9, melted);
+      // MSR Freeze Plug: crystalline ULG FLiBe (slot 16) below derived T_m -> blazing Planck melt above T_m!
+      let flibe_tm = max(650.0, u.geom_info.z);
+      let melted = smoothstep(flibe_tm - 17.0, flibe_tm + 13.0, u.hot_state.x);
+      albedo = mix(u.mat_pbr[32].xyz, albedo, melted);
+      f0 = mix(u.mat_pbr[33].xyz, f0, melted);
+      emission = mix(u.mat_pbr[32].xyz * 0.28, ulg_thermal_emission_lin(u.hot_state.x + 280.0, 0.0) * 1.9, melted);
     } else if (fmode == 4) {
-      // RBMK-1000 Uranium Fuel Pressure Tubes: warm cherry glow at 920 K -> blazing white-orange in excursion!
+      // RBMK-1000 Uranium Dioxide (UO2) Fuel Pressure Tubes: live Planck glow from fuelTempK!
       let t_hot = mix(520.0, u.hot_state.x + 280.0, heat_mask);
       emission = ulg_thermal_emission_lin(t_hot, 0.0) * 1.55;
     } else {
       let t_hot = mix(420.0, u.hot_state.x, heat_mask);
       emission = ulg_thermal_emission_lin(t_hot, 0.0) * 1.85;
     }
-  } else if (tag == 4) {
-    // CERN Cobalt-Blue Superconducting Dipole / RBMK Main Circulation Pump (MCP) & Generator
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.11, 0.34, 0.72));
-    f0 = vec3<f32>(0.06, 0.08, 0.12);
-    metallic = 0.32;
-    roughness = 0.34;
   } else if (tag == 5) {
-    // Niobium RF Cavities / Hastelloy-N / RBMK Stainless-Steel Steam Separator Drums & Headers
-    albedo = u.nb_albedo_rough.xyz;
-    f0 = u.nb_f0_metal.xyz;
-    metallic = u.nb_f0_metal.w;
-    roughness = clamp(u.nb_albedo_rough.w, 0.18, 0.36);
+    // Niobium RF Cavities / Hastelloy-N Vessel / RBMK Stainless Steam Drums
     if (fmode == 3) {
       emission = ulg_thermal_emission_lin(u.geom_info.w * 0.85, 0.0) * heat_mask * 0.45;
     }
   } else if (tag == 6) {
-    // Nuclear Graphite (C) Moderator Core Matrix
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.11, 0.12, 0.14));
-    f0 = vec3<f32>(0.12, 0.12, 0.14);
-    metallic = 0.24;
-    roughness = 0.62;
+    // Nuclear Graphite (C) Moderator Core Matrix + live Planck glow
     emission = ulg_thermal_emission_lin(u.geom_info.w * 0.98 + 160.0, 0.0) * heat_mask * 0.80;
   } else if (tag == 7) {
-    // RBMK Control Rod Lower Tip: Bright Machined Silver-Graphite Displacer (1986) vs Dark Boron (post-1986 retrofit!)
+    // RBMK Control Rod Lower Tip: 1986 Zircaloy-Clad Graphite Displacer (slot 7) vs Post-1986 B4C Retrofit (slot 8)!
     let is_graph_tip = step(0.5, u.rbmk_state.y);
-    let graph_alb = ulg_srgb_to_linear(vec3<f32>(0.62, 0.68, 0.74));
-    let boron_alb = ulg_srgb_to_linear(vec3<f32>(0.06, 0.08, 0.12));
-    albedo = mix(boron_alb, graph_alb, is_graph_tip);
-    f0 = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.38, 0.44, 0.50), is_graph_tip);
-    metallic = mix(0.28, 0.52, is_graph_tip);
-    roughness = mix(0.56, 0.32, is_graph_tip);
-    emission = vec3<f32>(0.08, 0.16, 0.22) * is_graph_tip;
-  } else if (tag == 8) {
-    // RBMK Boron Carbide (B4C) Neutron Absorber Shaft (high-contrast matte obsidian-indigo!)
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.055, 0.075, 0.125));
-    f0 = vec3<f32>(0.10, 0.14, 0.22);
-    metallic = 0.32;
-    roughness = 0.52;
+    let b4c_alb = u.mat_pbr[16].xyz;
+    let b4c_f0  = u.mat_pbr[17].xyz;
+    albedo = mix(b4c_alb, albedo, is_graph_tip);
+    f0 = mix(b4c_f0, f0, is_graph_tip);
+    metallic = mix(u.mat_pbr[17].w, metallic, is_graph_tip);
+    roughness = mix(u.mat_pbr[16].w, roughness, is_graph_tip);
+    emission = u.mat_pbr[14].xyz * 0.14 * is_graph_tip;
   } else if (tag == 9) {
-    // RBMK Control Rod Top Servo Drive Cap (Soviet industrial crimson-orange!)
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.86, 0.20, 0.12));
-    f0 = vec3<f32>(0.08, 0.04, 0.04);
-    metallic = 0.18;
-    roughness = 0.38;
-    emission = vec3<f32>(0.24, 0.04, 0.02) * heat_mask;
+    // Hematite Iron-Oxide (Fe2O3) Control Rod Top Servo Drive Cap
+    emission = albedo * 0.35 * heat_mask;
   } else if (tag == 10) {
-    // Upper Biological Shield ("Elena" / Scheme E) Checkerboard Steel Deck
+    // Upper Biological Shield ("Elena" / Scheme E) Checkerboard SerpentiniteSteel (slot 10) & Stainless Steel (slot 1)
     let chk = step(0.0, sin(in.world_pos.x * 5.2) * sin(in.world_pos.z * 5.2));
-    albedo = mix(
-      ulg_srgb_to_linear(vec3<f32>(0.24, 0.28, 0.34)),
-      ulg_srgb_to_linear(vec3<f32>(0.46, 0.50, 0.54)),
-      chk
-    );
-    f0 = vec3<f32>(0.42, 0.45, 0.48);
-    metallic = 0.72;
-    roughness = 0.36;
+    albedo = mix(u.mat_pbr[2].xyz * 0.55, albedo, chk);
+    f0 = mix(u.mat_pbr[3].xyz * 0.72, f0, chk);
   } else if (tag == 11) {
-    // Chernobyl Reinforced Architectural Concrete Reactor Vault & Biological Shielding
+    // Reinforced Silicate Concrete Vault seam relief
     let seam = smoothstep(0.92, 0.99, abs(sin(in.world_pos.y * 3.4)));
-    albedo = mix(
-      ulg_srgb_to_linear(vec3<f32>(0.42, 0.41, 0.38)),
-      ulg_srgb_to_linear(vec3<f32>(0.28, 0.27, 0.25)),
-      seam * 0.45
-    );
-    f0 = vec3<f32>(0.04, 0.04, 0.04);
-    metallic = 0.02;
-    roughness = 0.88;
-  } else if (tag == 12) {
-    // Chernobyl Central Hall Overhead Refueling Bridge Crane (industrial safety yellow-ochre!)
-    albedo = ulg_srgb_to_linear(vec3<f32>(0.84, 0.60, 0.10));
-    f0 = vec3<f32>(0.08, 0.07, 0.04);
-    metallic = 0.28;
-    roughness = 0.42;
+    albedo = albedo * (1.0 - seam * 0.28);
   } else if (tag == 13) {
-    // Cutaway Twin Steam Separator Drum Interior: Blue Liquid Water (bottom) / Glowing White Steam (top)!
+    // Cutaway Twin Steam Separator Drum Interior: Gate 2 Liquid H2O (slot 13) / Mie Steam (slot 14)!
     let level_y = 7.25 - clamp(u.rbmk_state.w, 0.0, 0.8) * 0.55;
     let is_steam = smoothstep(level_y - 0.14, level_y + 0.14, in.world_pos.y);
-    let water_c = ulg_srgb_to_linear(vec3<f32>(0.10, 0.48, 0.88));
-    let steam_c = ulg_srgb_to_linear(vec3<f32>(0.86, 0.94, 0.98));
-    albedo = mix(water_c, steam_c, is_steam);
-    f0 = vec3<f32>(0.06, 0.08, 0.10);
-    metallic = 0.05;
-    roughness = 0.24;
+    albedo = mix(u.mat_pbr[26].xyz, u.mat_pbr[28].xyz, is_steam);
+    f0 = mix(u.mat_pbr[27].xyz, u.mat_pbr[29].xyz, is_steam);
+    roughness = mix(u.mat_pbr[26].w, u.mat_pbr[28].w, is_steam);
     let p_glow = clamp(u.rbmk_state.z, 0.15, 1.8);
-    emission = mix(vec3<f32>(0.04, 0.22, 0.42), vec3<f32>(0.45, 0.55, 0.65) * p_glow, is_steam);
-  } else {
-    // Beryllium First-Wall / Blanket tiles
-    let tile_grid = abs(sin(in.world_pos.y * 5.0)) * abs(sin(atan2(in.world_pos.z, in.world_pos.x) * 18.0));
-    albedo = albedo * (0.86 + 0.14 * smoothstep(0.05, 0.22, tile_grid));
-    let wall_t = 380.0 + heat_mask * min(920.0, u.hot_state.y * 1.1);
-    emission = ulg_thermal_emission_lin(wall_t, 0.0) * 0.35;
+    emission = mix(u.mat_pbr[26].xyz * 0.35, u.mat_pbr[28].xyz * 0.55 * p_glow, is_steam);
   }
 
   let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0);
@@ -1670,10 +1632,11 @@ struct VsOut {
   let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
   let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
 
-  // Molten FLiBe (> 732 K) glows Planck incandescent orange-amber; frozen solid FLiBe (< 732 K) is crystalline emerald-teal!
+  // Molten FLiBe (> flibe_tm) glows Planck incandescent orange-amber; solid FLiBe (< flibe_tm) uses ULG FLiBe crystal albedo!
+  let flibe_tm = max(650.0, u.geom_info.z);
   let hot_glow = ulg_thermal_emission_lin(temp_k + 300.0, 0.0) * 2.1 + vec3<f32>(0.92, 0.34, 0.07);
-  let solid_salt = select(vec3<f32>(0.18, 0.72, 0.78), vec3<f32>(0.24, 0.85, 0.96), reg == 0);
-  let liq_t = select(smoothstep(715.0, 755.0, temp_k), 0.0, reg == 0 || reg == 2);
+  let solid_salt = u.mat_pbr[32].xyz * select(1.15, 1.38, reg == 0);
+  let liq_t = select(smoothstep(flibe_tm - 17.0, flibe_tm + 20.0, temp_k), 0.0, reg == 0 || reg == 2);
   var col = mix(solid_salt, hot_glow, liq_t);
   col = mix(col * 1.25, mix(col, col * 0.72, light_mode), main_l);
 
@@ -1767,7 +1730,8 @@ struct VsOut {
       col = vec3<f32>(0.45, 0.82, 1.75) * (0.45 + 0.55 * rf_p) * dark_boost;
       alpha = 0.16 * elem_scale;
     } else {
-      let melted = smoothstep(715.0, 745.0, temp_k);
+      let flibe_tm = max(650.0, u.geom_info.z);
+      let melted = smoothstep(flibe_tm - 17.0, flibe_tm + 13.0, temp_k);
       col = mix(vec3<f32>(0.18, 0.82, 1.45), vec3<f32>(2.05, 0.72, 0.16), melted) * dark_boost;
       alpha = 0.18 * elem_scale;
     }
@@ -1831,15 +1795,20 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   const hdrFormat = 'rgba16float';
   const depthFormat = 'depth24plus';
 
-  // Gate 1-2 derived canonical optics for Cu, Be, W, Nb/Ni
-  const cuM = resolveDynamicsMaterial('Cu');
-  const beM = resolveDynamicsMaterial('Be');
-  const wM = resolveDynamicsMaterial('W');
-  const nbM = resolveDynamicsMaterial('Nb');
+  // Pre-pack facility-specific ULG Gate 1-2 derived PBR palettes once (17 slots * 2 vec4 = 544 B, ZERO per-frame alloc)!
+  const paletteFusionAcc = packUlgMaterialPbrPaletteFloat32(NUCLEAR_BASE_PBR_MATERIAL_IDS);
+  const rbmkMatIds = [...NUCLEAR_BASE_PBR_MATERIAL_IDS];
+  rbmkMatIds[3] = 'UO2';
+  rbmkMatIds[5] = 'Fe70Cr19Ni11';
+  const paletteRbmk = packUlgMaterialPbrPaletteFloat32(rbmkMatIds);
+  const msrMatIds = [...NUCLEAR_BASE_PBR_MATERIAL_IDS];
+  msrMatIds[3] = 'FLiBe';
+  msrMatIds[5] = 'Ni71Mo16Cr7Fe5';
+  const paletteMsr = packUlgMaterialPbrPaletteFloat32(msrMatIds);
 
   const uniformBuf = device.createBuffer({
     label: 'nuclear-render-uniforms',
-    size: 352, // 64 + 18*16 = 352 B aligned (88 floats!)
+    size: 768, // 64 (mat4) + 10*16 (vec4s) + 34*16 (mat_pbr) = 768 B aligned (192 floats!)
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -2155,15 +2124,6 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     }
   }
 
-  const cuAlb = (cuM.albedoLinear || [0.76, 0.30, 0.14]).map(Number);
-  const cuF0 = (cuM.f0Rgb || [0.94, 0.62, 0.54]).map(Number);
-  const beAlb = (beM.albedoLinear || [0.42, 0.46, 0.50]).map((v) => Number(v) * 0.68);
-  const beF0 = (beM.f0Rgb || [0.65, 0.68, 0.72]).map((v) => Number(v) * 0.72);
-  const wAlb = (wM.albedoLinear || [0.36, 0.34, 0.32]).map((v) => Number(v) * 0.58);
-  const wF0 = (wM.f0Rgb || [0.58, 0.56, 0.52]).map((v) => Number(v) * 0.78);
-  const nbAlb = (nbM.albedoLinear || [0.58, 0.60, 0.64]).map((v) => Number(v) * 0.80);
-  const nbF0 = (nbM.f0Rgb || [0.72, 0.74, 0.78]).map((v) => Number(v) * 0.85);
-
   function render({
     facility = 'tokamak',
     session,
@@ -2255,7 +2215,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       }
     } else if (facility === 'msr') {
       fMode = 3;
-      geomR = 3.5; geomA = 2.2; geomK = 1.0; coreVal = tel.saltTempK;
+      geomR = 3.5; geomA = 2.2; geomK = FLIBE_MELT_TEMP_K; coreVal = tel.saltTempK;
       hotTargetK = tel.freezePlugTempK; powerVal = tel.thermalPowerMW;
       const coreFrac = Math.max(0.0, Math.min(1.0, Number(tel.coreSaltFraction) ?? 1.0));
       coreLightY = -5.3 + coreFrac * 5.7; // Salt glow physically descends into bottom Dump Tank during Freeze-Plug drain!
@@ -2381,29 +2341,24 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     const camRight = [view[0], view[4], view[8]];
     const camUp = [view[1], view[5], view[9]];
 
-    const uBuf = new Float32Array(88);
+    const activePalette = fMode === 4 ? paletteRbmk : (fMode === 3 ? paletteMsr : paletteFusionAcc);
+    const elemDensityScale = machineSession
+      ? Math.max(0.22, Math.min(1.0, Math.sqrt(2048.0 / Math.max(1024.0, machineSession.elementCount))))
+      : 1.0;
+
+    const uBuf = new Float32Array(192);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], partRad], 20);
     uBuf.set([camUp[0], camUp[1], camUp[2], lightMode ? 1.0 : 0.0], 24);
     uBuf.set([geomR, geomA, geomK, coreVal], 28);
     uBuf.set([hotTargetK, powerVal, glowAmp, fMode], 32);
-    uBuf.set([cuAlb[0], cuAlb[1], cuAlb[2], Number(cuM.roughness) || 0.24], 36);
-    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 40);
-    uBuf.set([beAlb[0], beAlb[1], beAlb[2], Number(beM.roughness) || 0.36], 44);
-    uBuf.set([beF0[0], beF0[1], beF0[2], Number(beM.metallic) || 0.78], 48);
-    uBuf.set([wAlb[0], wAlb[1], wAlb[2], Number(wM.roughness) || 0.32], 52);
-    uBuf.set([wF0[0], wF0[1], wF0[2], Number(wM.metallic) || 0.90], 56);
-    uBuf.set([nbAlb[0], nbAlb[1], nbAlb[2], Number(nbM.roughness) || 0.26], 60);
-    uBuf.set([nbF0[0], nbF0[1], nbF0[2], Number(nbM.metallic) || 0.92], 64);
-    const elemDensityScale = machineSession
-      ? Math.max(0.22, Math.min(1.0, Math.sqrt(2048.0 / Math.max(1024.0, machineSession.elementCount))))
-      : 1.0;
-    uBuf.set(rbmkAnim, 68);
-    uBuf.set(rbmkState, 72);
-    uBuf.set([mainLights ? 1.0 : 0.0, coreLightY, syncGlow, elemDensityScale], 76);
-    uBuf.set(rbmkBanks, 80);
-    uBuf.set(rbmkExtra, 84);
+    uBuf.set(rbmkAnim, 36);
+    uBuf.set(rbmkState, 40);
+    uBuf.set([mainLights ? 1.0 : 0.0, coreLightY, syncGlow, elemDensityScale], 44);
+    uBuf.set(rbmkBanks, 48);
+    uBuf.set(rbmkExtra, 52);
+    uBuf.set(activePalette, 56);
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
     if (machineSession && showMachineOverlay && typeof machineSession.getResidentElementsBuffer === 'function') {

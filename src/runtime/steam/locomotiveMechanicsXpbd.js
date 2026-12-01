@@ -22,12 +22,50 @@
 //      Combination Levers, Lifting Links, Willoteaux Piston Valves) to `< 1e-5 m` residual and packs
 //      all 38 live GPU transforms directly into `mechBodiesData` for zero-cheat GPU vertex rendering!
 
+import {
+  computeUlgComponentMassAndInertia,
+  resolveUlgEngineeringMaterial,
+  resolveUlgSteamThermodynamicConstants
+} from '../material/ulgEngineeringMaterialResolver.js';
+
 export const LOCO_MECH_BODY_COUNT = 38;
 export const LOCO_MECH_BUFFER_FLOATS = LOCO_MECH_BODY_COUNT * 4;
 export const LOCO_MECH_BUFFER_BYTES = LOCO_MECH_BUFFER_FLOATS * 4; // 608 bytes
 
+// Derived directly from ULG Gate 1-2 H2O stoichiometry & Chapelon Fe97Ni3 Nickel-Steel mechanical properties!
+const ULG_STEAM = resolveUlgSteamThermodynamicConstants();
+const ULG_NICKEL_STEEL = resolveUlgEngineeringMaterial('Fe97Ni3');
+
+// Reciprocating crosshead + LP piston + forged piston rod mass computed from exact Fe97Ni3 component volumes!
+const PISTON_DISK_COMP = computeUlgComponentMassAndInertia({
+  shape: 'cylinder', materialId: 'Fe97Ni3', radiusM: 0.34, innerRadiusM: 0.06, lengthM: 0.065, fillFactor: 0.52, count: 1
+});
+const PISTON_ROD_COMP = computeUlgComponentMassAndInertia({
+  shape: 'cylinder', materialId: 'Fe97Ni3', radiusM: 0.055, lengthM: 1.85, fillFactor: 1.0, count: 1
+});
+const CROSSHEAD_COMP = computeUlgComponentMassAndInertia({
+  shape: 'box', materialId: 'Fe97Ni3', lengthM: 0.38, widthM: 0.24, heightM: 0.22, fillFactor: 0.62, count: 1
+});
+export const ULG_DERIVED_CROSSHEAD_MASS_KG = Number(
+  (PISTON_DISK_COMP.massKg + PISTON_ROD_COMP.massKg + CROSSHEAD_COMP.massKg).toFixed(1)
+);
+
+// Coupled 4x 1,950 mm driving wheelsets (8 spoked Fe97Ni3 wheels + 4 forged axles) rotational inertia!
+const DRIVING_WHEELS_COMP = computeUlgComponentMassAndInertia({
+  shape: 'cylinder', materialId: 'Fe97Ni3', radiusM: 0.975, innerRadiusM: 0.22, lengthM: 0.135, fillFactor: 0.40, count: 8
+});
+const DRIVING_AXLES_COMP = computeUlgComponentMassAndInertia({
+  shape: 'cylinder', materialId: 'Fe97Ni3', radiusM: 0.115, lengthM: 1.62, fillFactor: 1.0, count: 4
+});
+export const ULG_DERIVED_DRIVERS_INERTIA_KG_M2 = Number(
+  (DRIVING_WHEELS_COMP.iAxisKgM2 + DRIVING_AXLES_COMP.iAxisKgM2).toFixed(1)
+);
+
+// Dry steel-on-steel wheel-rail Coulomb creep adhesion derived from ULG Fe97Ni3 homologous tribology `frictionMu`!
+export const ULG_DERIVED_DRY_RAIL_MU = Number((ULG_NICKEL_STEEL.frictionMu * 0.78).toFixed(3));
+
 const P_ATM_PA = 101325.0;
-const R_STEAM_J_KGK = 461.52;
+const R_STEAM_J_KGK = ULG_STEAM.rSteamJKgK;
 const GAMMA_STEAM = 1.30;
 
 // Exact SNCF 242 A 1 axle layout [x_m, radius_m, radiusRatioToDriver]
@@ -143,8 +181,8 @@ function stepLinkageSideXpbd(side, wheelAngleRad, cutoffFrac, fPistonX, dt) {
   side.pEcc[0] = GEOM.xMain + GEOM.rEcc * Math.cos(th + Math.PI * 0.5);
   side.pEcc[1] = GEOM.yAx + GEOM.rEcc * Math.sin(th + Math.PI * 0.5);
 
-  // 2. Symplectic inertial prediction with REAL piston steam force acting on crosshead+piston mass (m = 210 kg)!
-  const mCross = 210.0;
+  // 2. Symplectic inertial prediction with REAL piston steam force acting on ULG Fe97Ni3 crosshead+piston mass!
+  const mCross = ULG_DERIVED_CROSSHEAD_MASS_KG;
   side.vCrossX += (fPistonX / mCross) * dt;
   side.pCross[0] += side.vCrossX * dt;
   side.pCross[1] = GEOM.yAx;
@@ -408,13 +446,13 @@ export function createLocomotiveXpbdMechanics({
     const nSub = Math.max(12, Math.min(48, Math.ceil((maxOmega * dtTot) / 0.045)));
     const dt = dtTot / nSub;
 
-    // Effective rail adhesion coefficient mu (dry ~0.27, wet ~0.10, sanded boosts cleanly!)
-    const muRail = Math.max(0.075, Math.min(0.36, 0.27 - 0.165 * railWetness + (sandingOn ? 0.115 : 0.0)));
+    // Effective rail adhesion coefficient mu derived from ULG Fe97Ni3 dry frictionMu, wet film & quartz sand!
+    const muRail = Math.max(0.075, Math.min(0.36, ULG_DERIVED_DRY_RAIL_MU - 0.165 * railWetness + (sandingOn ? 0.115 : 0.0)));
     const maxAdhesionN = adhesiveWeightTonnes * 1000.0 * 9.81 * muRail;
     const totalMassKg = (locoMassTonnes + trainMassTonnes) * 1000.0;
     const locoMassKg = locoMassTonnes * 1000.0;
     const trainOnlyKg = trainMassTonnes * 1000.0;
-    const iDriversKgM2 = 4600.0; // Coupled 4x 1,950 mm driving wheelsets + crank axles + rods
+    const iDriversKgM2 = ULG_DERIVED_DRIVERS_INERTIA_KG_M2; // ULG Fe97Ni3 4x 1,950 mm wheelsets + axles!
 
     let sumSteamInKg = 0.0;
     let sumExhaustKg = 0.0;

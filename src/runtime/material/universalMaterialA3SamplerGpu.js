@@ -504,7 +504,7 @@ fn eval_ulg_material_all_props_direct(mat: UniversalMatRow, x: vec3<f32>) -> Uni
     let rho_zero_b = max(1.0e-12, rho_res + rho_ph);
     // Kohler magnetoresistance: Delta_rho / rho_0 ~ (B / (rho_0 * 1e9))^1.6 in cryogenic high-RRR Cu!
     let kohler_x = clamp((b_t * 1.8e-9) / rho_zero_b, 0.0, 18.0);
-    let rho_tot = rho_zero_b * (1.0 + 0.045 * pow(kohler_x, 1.55));
+    let rho_tot = rho_zero_b * (1.0 + select(0.0, 0.045 * pow(max(1.0e-6, kohler_x), 1.55), kohler_x > 1.0e-6));
     sigma_s_m = select(1.0 / max(1.0e-12, rho_tot), 1.0e-4, is_gas);
   } else if (mat_cls == 2) {
     // Ionic eutectic salt (e.g. FLiBe): insulating solid -> conductive Arrhenius ionic melt above T_melt!
@@ -524,7 +524,8 @@ fn eval_ulg_material_all_props_direct(mat: UniversalMatRow, x: vec3<f32>) -> Uni
       let tc_b = tc0 * pow(max(1.0e-5, 1.0 - b_frac), 0.59);
       if (t_k < tc_b) {
         let t_r = t_k / max(0.5, tc_b);
-        jc_ma_m2 = jc0 * pow(max(0.0, 1.0 - t_r * t_r), 1.5) * max(0.0, 1.0 - b_frac);
+        let t_rem = max(0.0, 1.0 - t_r * t_r);
+        jc_ma_m2 = select(0.0, jc0 * pow(max(1.0e-6, t_rem), 1.5) * max(0.0, 1.0 - b_frac), t_rem > 1.0e-6);
       }
     }
   }
@@ -549,7 +550,8 @@ fn eval_ulg_material_all_props_direct(mat: UniversalMatRow, x: vec3<f32>) -> Uni
   var mu_r = mu_r0;
   if (t_curie > 50.0) {
     if (t_k < t_curie) {
-      let m_sat = pow(max(0.0, 1.0 - t_k / t_curie), 0.36);
+      let c_rem = max(1.0e-6, 1.0 - t_k / t_curie);
+      let m_sat = pow(c_rem, 0.36);
       // B-field saturation of ferromagnetic domain alignment: mu_r -> 1 as B >> B_sat (~2 T)
       let b_sat_drop = 1.0 / (1.0 + b_t * b_t * 0.35);
       mu_r = 1.0 + (mu_r0 - 1.0) * m_sat * b_sat_drop;
@@ -1008,10 +1010,19 @@ fn evaluate_a3_members(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (m_idx >= params.member_count) { return; }
   let m = members[m_idx];
   let r = bitcast<u32>(m.ids.x);
+  let ob = m_idx * 4u;
+  if (r >= params.region_count) {
+    // Fail-closed sentinel for unmapped or inactive members: zero properties & source code 3.0 (>= 2.5)!
+    out_props[ob + 0u] = vec4<f32>(0.0);
+    out_props[ob + 1u] = vec4<f32>(0.0);
+    out_props[ob + 2u] = vec4<f32>(0.0);
+    out_props[ob + 3u] = vec4<f32>(0.0);
+    out_meta[m_idx] = vec4<f32>(3.0, f32(r), 0.0, 0.0);
+    return;
+  }
   let mat_id = min(params.mat_count - 1u, bitcast<u32>(m.ids.y));
   let mat = mat_lut[mat_id];
   let reg = a3_member_regime(m);
-  let ob = m_idx * 4u;
 
   var use_lookup = false;
   var is_debt = false;
@@ -1179,20 +1190,29 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
   if (!res0.ok) throw new Error(`G5 reservation rejected: ${res0.reason}`);
   ledger.commit(res0.token, { admissionId: 'universal-a3-init:0' });
 
+  const GPU_BUF = {
+    MAP_READ: globalThis.GPUBufferUsage?.MAP_READ ?? 0x01,
+    COPY_SRC: globalThis.GPUBufferUsage?.COPY_SRC ?? 0x04,
+    COPY_DST: globalThis.GPUBufferUsage?.COPY_DST ?? 0x08,
+    UNIFORM: globalThis.GPUBufferUsage?.UNIFORM ?? 0x40,
+    STORAGE: globalThis.GPUBufferUsage?.STORAGE ?? 0x80
+  };
+  const GPU_MAP_READ = globalThis.GPUMapMode?.READ ?? 0x01;
+
   const uBuf = device.createBuffer({
     label: `${label}-u`,
     size: 48,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   });
   const membersBuf = device.createBuffer({
     label: `${label}-members`,
     size: memCap * 32,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST
   });
   const matBuf = device.createBuffer({
     label: `${label}-mat-lut`,
     size: matTable.data.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST
   });
   device.queue.writeBuffer(matBuf, 0, matTable.data);
 
@@ -1200,38 +1220,38 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
   const controlBuf = device.createBuffer({
     label: `${label}-control`,
     size: controlWords * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST
   });
   const regionStateBuf = device.createBuffer({
     label: `${label}-region-state`,
     size: regCap * A3_UNI_STATE_WORDS * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST
   });
   const coeffTableBuf = device.createBuffer({
     label: `${label}-coeff-table`,
     size: regCap * A3_UNI_REGION_TABLE_VEC4S * 16,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST
   });
   const outPropsBuf = device.createBuffer({
     label: `${label}-out-props`,
     size: memCap * A3_UNI_OUT_VEC4S * 16,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC
   });
   const outMetaBuf = device.createBuffer({
     label: `${label}-out-meta`,
     size: memCap * 16,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC
   });
 
   const counterStageBuf = device.createBuffer({
     label: `${label}-counter-stage`,
     size: A3_UNI_COUNTER_WORDS * 4,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST
   });
   const regionStageBuf = device.createBuffer({
     label: `${label}-region-stage`,
     size: regCap * A3_UNI_STATE_WORDS * 4,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST
   });
 
   const wgsl = buildUniversalA3SamplerWgsl({ regionCapacity: regCap });
@@ -1247,7 +1267,7 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
   ];
 
   const mkPipe = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg.universal-material-a3.v1:${regCap}:${entryPoint}`,
+    cacheKey: `ulg.universal-material-a3.v2:${regCap}:${entryPoint}`,
     label: `${label}-${entryPoint}`,
     code: wgsl,
     entryPoint,
@@ -1264,12 +1284,12 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
   const packUBuf = device.createBuffer({
     label: `${label}-pack-u`,
     size: 48,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   });
   const matMapBuf = device.createBuffer({
     label: `${label}-mat-map`,
     size: 64 * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST
   });
   const defaultMap = new Uint32Array(64);
   for (let i = 0; i < 64; i += 1) defaultMap[i] = Math.min(matTable.count - 1, i);
@@ -1484,8 +1504,8 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
     enc.copyBufferToBuffer(regionStateBuf, 0, regionStageBuf, 0, rc * A3_UNI_STATE_WORDS * 4);
     device.queue.submit([enc.finish()]);
     await Promise.all([
-      counterStageBuf.mapAsync(GPUMapMode.READ),
-      regionStageBuf.mapAsync(GPUMapMode.READ)
+      counterStageBuf.mapAsync(GPU_MAP_READ),
+      regionStageBuf.mapAsync(GPU_MAP_READ)
     ]);
     const c = new Uint32Array(counterStageBuf.getMappedRange()).slice();
     const rs = new Uint32Array(regionStageBuf.getMappedRange()).slice();
@@ -1525,17 +1545,17 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
     const n = Math.min(memCap, Math.max(1, Math.trunc(count)));
     const pStage = device.createBuffer({
       size: n * A3_UNI_OUT_VEC4S * 16,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+      usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST
     });
     const mStage = device.createBuffer({
       size: n * 16,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+      usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST
     });
     const enc = device.createCommandEncoder({ label: `${label}-read-out` });
     enc.copyBufferToBuffer(outPropsBuf, 0, pStage, 0, n * A3_UNI_OUT_VEC4S * 16);
     enc.copyBufferToBuffer(outMetaBuf, 0, mStage, 0, n * 16);
     device.queue.submit([enc.finish()]);
-    await Promise.all([pStage.mapAsync(GPUMapMode.READ), mStage.mapAsync(GPUMapMode.READ)]);
+    await Promise.all([pStage.mapAsync(GPU_MAP_READ), mStage.mapAsync(GPU_MAP_READ)]);
     const props = new Float32Array(pStage.getMappedRange()).slice();
     const meta = new Float32Array(mStage.getMappedRange()).slice();
     pStage.unmap(); mStage.unmap();

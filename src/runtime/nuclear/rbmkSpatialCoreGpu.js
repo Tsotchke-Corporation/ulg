@@ -307,6 +307,7 @@ struct WgCoreSummary {
 @group(0) @binding(3) var<storage, read> cell_info: array<CoreInfo>;
 @group(0) @binding(4) var<storage, read_write> wg_sums: array<WgCoreSummary>;
 @group(0) @binding(5) var<storage, read_write> prec_buf: array<CorePrecursors>;
+@group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // Single-authority 3D Zr-2.5%Nb continuum breach!
 
 var<workgroup> sh_pow: array<vec4<f32>, 64>;
 var<workgroup> sh_st: array<vec4<f32>, 64>;
@@ -367,7 +368,7 @@ fn step_rbmk_3d_core(
 
       var t_fuel = clamp(cur.th.x, 320.0, 3500.0);
       var void_f = clamp(cur.th.y, 0.0, 1.0);
-      var p_chan = clamp(cur.th.z, 0.101, 24.0);
+      var p_chan = clamp(cur.th.z, 0.101, 80.0);
       var rupt = clamp(cur.th.w, 0.0, 1.0);
 
       // ---- 1. Strictly Non-Negative Physical Material Occupancy in Every Control Rod Channel ----
@@ -474,17 +475,18 @@ fn step_rbmk_3d_core(
       // Couple local 3D channel void with live WCSPH vapor void fraction!
       let next_void = clamp(mix(raw_void, max(raw_void, wcsph_void), 0.14), 0.0, 1.0);
 
-      // ---- 5. Per-Channel Steam Pressure & Gate 1-2 Zr-2.5%Nb Temperature-Softened Yield Rupture! ----
-      // Pure hoop-stress vs temperature-softened Zr-2.5%Nb yield strength — ZERO hardcoded pressure/temp bypass!
-      let p_target = 1.0 + 3.8 * min(6.0, (0.50 + local_fiss * q_scale * 0.48) * (0.74 + 0.90 * next_void) / max(0.32, 1.0 - subcool_pen));
+      // ---- 5. Unclamped Per-Channel Steam Pressure & Single-Authority 3D Volumetric Zr-2.5%Nb Breach Feedback! ----
+      // ZERO thin-wall p_chan * 11.0 proxy — rupture tracks LIVE 3D T4 Zr continuum breach & yield ratio!
+      let p_target = 1.0 + 3.8 * min(16.0, (0.50 + local_fiss * q_scale * 0.48) * (0.74 + 0.90 * next_void) / max(0.32, 1.0 - subcool_pen));
       let relief = select(1.0, max(0.08, 1.0 - u.sim.y * 0.90), rupt > 0.25);
-      p_chan = clamp(p_chan + (p_target * relief - p_chan) * min(1.0, dt * 3.2), 0.101, 24.0);
+      p_chan = clamp(p_chan + (p_target * relief - p_chan) * min(1.0, dt * 3.2), 0.101, 80.0);
 
-      let hoop_mpa = p_chan * 11.0; // thin-wall Zr-2.5%Nb tube r/t = 44 mm / 4 mm = 11
-      // Zr-2.5%Nb alpha->beta phase transition & melt softening toward T_m = 1,668 K (780 + 888 K)!
-      let zr_yield_eff = u.mat.x * max(0.14, 1.0 - max(0.0, t_fuel - 780.0) / 888.0);
-      if (hoop_mpa >= zr_yield_eff) {
-        rupt = min(1.0, rupt + dt * 5.0);
+      let fb_ready = arrayLength(&solid_feedback) >= 8u && solid_feedback[6].z > 1.0;
+      let zr_breach_frac = select(0.0, clamp(1.0 - solid_feedback[4].x, 0.0, 1.0), fb_ready);
+      let zr_yr_3d = select(0.0, max(0.0, solid_feedback[7].z), fb_ready);
+      let local_over = (p_chan > 9.5) && (t_fuel > 1180.0 || p_chan > 15.0);
+      if ((zr_breach_frac > 0.01 || zr_yr_3d >= 0.98) && local_over) {
+        rupt = min(1.0, rupt + max(0.5, zr_breach_frac * 4.0 + max(0.0, zr_yr_3d - 0.95) * 4.0) * dt * 4.5);
       }
 
       cells_out[idx] = CoreCell(
@@ -920,6 +922,7 @@ struct WgCoreSummary {
 @group(0) @binding(1) var<storage, read> wg_sums: array<WgCoreSummary>;
 @group(0) @binding(2) var<storage, read_write> turb_acc: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read_write> mech: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D volumetric Zr breach + Baker-Just H2 feedback!
 
 var<workgroup> sh_p: array<vec4<f32>, 64>;
 var<workgroup> sh_s: array<vec4<f32>, 64>;
@@ -1007,7 +1010,7 @@ fn step_rbmk_mech_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let target_p = 1.2 + 5.7 * min(4.0, (spatial_mw / 3200.0) * (0.85 + 0.62 * mean_void) / max(0.25, 1.0 - (cond_t - 180.0) / 550.0));
     let vent_rel = select(1.0, max(0.10, 1.0 - min(1.0, elena_y / 1.8) * 0.88), bolts_sheared);
     let comb_p = max(target_p, max_p_chan * 0.82) * vent_rel;
-    let steam_p = clamp(m3.w + (comb_p - m3.w) * min(1.0, dt * 1.8), 0.101, 24.0);
+    let steam_p = clamp(m3.w + (comb_p - m3.w) * min(1.0, dt * 1.8), 0.101, 80.0);
 
     // 1. Jumping 350 kg Fuel-Channel Biological Shield Caps (Perevozchenko phenomenon > 10.2 MPa!)
     if (!bolts_sheared && steam_p > 10.2) {
@@ -1023,9 +1026,16 @@ fn step_rbmk_mech_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 
     // 2. 1,967-tonne Elena Biological Shield 6-DOF Newton-Euler Integration on GPU!
-    let tube_yielded = (fea_yr >= 0.98) && (steam_p > 9.5 || max_t > 1400.0 || rupt_chans > 0.5);
-    let rupt_frac = clamp(max(rupt_chans / 14.0, select(0.0, clamp((fea_yr - 0.80) * 2.2, 0.32, 1.0), tube_yielded)), 0.0, 1.0);
-    let cav_pa = max(0.0, (steam_p - 0.101) * 1.0e6) * rupt_frac * select(1.0, max(0.0, 1.0 - elena_y / 2.6), bolts_sheared);
+    // 2-Way GPU Feedback from 3D Volumetric Zr-2.5%Nb Pressure-Tube Solids:
+    let zr_breach_m2 = max(0.0, solid_feedback[5].x);
+    let h2_moles_3d = max(0.0, solid_feedback[1].w);
+    let solid_yr = max(0.0, solid_feedback[7].z);
+    let eff_yr = max(fea_yr, solid_yr);
+    let tube_yielded = (eff_yr >= 0.98) && (steam_p > 9.5 || max_t > 1400.0 || rupt_chans > 0.5 || zr_breach_m2 > 0.01);
+    let rupt_frac = clamp(max(max(rupt_chans / 14.0, zr_breach_m2 / 0.35), select(0.0, clamp((eff_yr - 0.80) * 2.2, 0.32, 1.0), tube_yielded)), 0.0, 1.0);
+    let vent_decay = select(1.0, max(0.0, 1.0 - elena_y / 2.6), bolts_sheared);
+    let p_h2_pa = min(1.4e7, h2_moles_3d * 1.6e4) * vent_decay;
+    let cav_pa = (max(0.0, (steam_p - 0.101) * 1.0e6) * rupt_frac + p_h2_pa) * vent_decay;
     let up_force_n = max(gpu_force_n, cav_pa * 38.9 * 0.28);
 
     let left_skew = (left_frac - 0.50) * 2.0;
@@ -1081,7 +1091,7 @@ fn step_rbmk_mech_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let imp_norm = select(0.0, clamp((blade_j_raw / max(1.0, blade_hits)) / 240.0, 0.25, 1.45), blade_hits > 0.5 && !bolts_sheared);
     let tau_steam = select(0.0, (avail_w / om_eff) * mix(1.0, imp_norm, 0.35), !bolts_sheared);
     let om_ratio = om_cur / om_sync;
-    let tau_grid = select(0.0, (avail_w * 0.97 / om_sync) * pow(max(0.0, om_ratio), 1.65), avail_w > 1.0e5);
+    let tau_grid = select(0.0, (avail_w * 0.97 / om_sync) * pow(max(1.0e-5, om_ratio), 1.65), avail_w > 1.0e5);
     let tau_drag = 120.0 * om_cur + 0.55 * om_cur * om_cur;
     let alpha_t = (tau_steam - tau_grid - tau_drag) / i_turb;
     let next_om = clamp(om_cur + alpha_t * dt * 3.5, 0.0, 345.0);
@@ -1231,7 +1241,14 @@ export function createRbmkSpatialCoreWebGpu(device, {
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
-  // Pipelines (strictly <= 5 storage buffers per stage!)
+  const dummySolidFeedbackBuf = device.createBuffer({
+    label: `${label}-dummy-solid-fb`,
+    size: 192,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  let boundSolidFeedbackBuf = dummySolidFeedbackBuf;
+
+  // Pipelines (strictly <= 6 storage buffers per stage!)
   const coreMod = device.createShaderModule({ label: `${label}-core-wgsl`, code: RBMK_3D_CORE_COMPUTE_WGSL });
   const coreBgLayout = device.createBindGroupLayout({
     entries: [
@@ -1240,7 +1257,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const corePipe = device.createComputePipeline({
@@ -1248,28 +1266,20 @@ export function createRbmkSpatialCoreWebGpu(device, {
     layout: device.createPipelineLayout({ bindGroupLayouts: [coreBgLayout] }),
     compute: { module: coreMod, entryPoint: 'step_rbmk_3d_core' }
   });
-  const coreBgAB = device.createBindGroup({
+  const mkCoreBg = (inB, outB, fbBuf) => device.createBindGroup({
     layout: coreBgLayout,
     entries: [
       { binding: 0, resource: { buffer: coreUniformBuf } },
-      { binding: 1, resource: { buffer: cellBufA } },
-      { binding: 2, resource: { buffer: cellBufB } },
+      { binding: 1, resource: { buffer: inB } },
+      { binding: 2, resource: { buffer: outB } },
       { binding: 3, resource: { buffer: infoBuf } },
       { binding: 4, resource: { buffer: coreWgBuf } },
-      { binding: 5, resource: { buffer: precBuf } }
+      { binding: 5, resource: { buffer: precBuf } },
+      { binding: 6, resource: { buffer: fbBuf } }
     ]
   });
-  const coreBgBA = device.createBindGroup({
-    layout: coreBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: coreUniformBuf } },
-      { binding: 1, resource: { buffer: cellBufB } },
-      { binding: 2, resource: { buffer: cellBufA } },
-      { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: coreWgBuf } },
-      { binding: 5, resource: { buffer: precBuf } }
-    ]
-  });
+  let coreBgAB = mkCoreBg(cellBufA, cellBufB, boundSolidFeedbackBuf);
+  let coreBgBA = mkCoreBg(cellBufB, cellBufA, boundSolidFeedbackBuf);
 
   const flowMod = device.createShaderModule({ label: `${label}-flow-wgsl`, code: RBMK_PLANT_FLOW_COMPUTE_WGSL });
   const flowBgLayout = device.createBindGroupLayout({
@@ -1316,7 +1326,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const mechPipe = device.createComputePipeline({
@@ -1324,15 +1335,26 @@ export function createRbmkSpatialCoreWebGpu(device, {
     layout: device.createPipelineLayout({ bindGroupLayouts: [mechBgLayout] }),
     compute: { module: mechMod, entryPoint: 'step_rbmk_mech_gpu' }
   });
-  const mechBg = device.createBindGroup({
+  const mkMechBg = (fbBuf) => device.createBindGroup({
     layout: mechBgLayout,
     entries: [
       { binding: 0, resource: { buffer: mechUniformBuf } },
       { binding: 1, resource: { buffer: coreWgBuf } },
       { binding: 2, resource: { buffer: turbAccumBuf } },
-      { binding: 3, resource: { buffer: rbmkMechBuf } }
+      { binding: 3, resource: { buffer: rbmkMechBuf } },
+      { binding: 4, resource: { buffer: fbBuf } }
     ]
   });
+  let mechBg = mkMechBg(boundSolidFeedbackBuf);
+  function attachMachineSolidFeedback(fbBuf = null) {
+    const next = fbBuf || dummySolidFeedbackBuf;
+    if (next !== boundSolidFeedbackBuf) {
+      boundSolidFeedbackBuf = next;
+      coreBgAB = mkCoreBg(cellBufA, cellBufB, boundSolidFeedbackBuf);
+      coreBgBA = mkCoreBg(cellBufB, cellBufA, boundSolidFeedbackBuf);
+      mechBg = mkMechBg(boundSolidFeedbackBuf);
+    }
+  }
 
   let ping = 0;
   let readInFlight = false;
@@ -1436,7 +1458,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
     feaHotYieldRatio = 0.0,
     substeps = 4,
     dtS = 0.06,
-    readTelemetry = false
+    readTelemetry = false,
+    onBeforeSubmit = null
   } = {}) {
     if (disposed) return summary;
     simTimeS += dtS;
@@ -1487,6 +1510,9 @@ export function createRbmkSpatialCoreWebGpu(device, {
     if (doRead) {
       enc.copyBufferToBuffer(rbmkMechBuf, 0, rbmkMechReadBuf, 0, 96);
       enc.copyBufferToBuffer(ping === 0 ? cellBufA : cellBufB, 0, coreSnapReadBuf, 0, builtCore.state.byteLength);
+    }
+    if (typeof onBeforeSubmit === 'function') {
+      onBeforeSubmit(enc, ping === 0 ? cellBufA : cellBufB);
     }
     device.queue.submit([enc.finish()]);
 
@@ -1547,7 +1573,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     disposed = true;
     for (const b of [
       cellBufA, cellBufB, precBuf, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf,
-      flowBuf, flowUniformBuf, turbAccumBuf, rbmkMechBuf, rbmkMechReadBuf, mechUniformBuf
+      flowBuf, flowUniformBuf, turbAccumBuf, rbmkMechBuf, rbmkMechReadBuf, mechUniformBuf, dummySolidFeedbackBuf
     ]) {
       try { b.destroy(); } catch {}
     }
@@ -1561,6 +1587,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     getResidentCellInfoBuffer: () => infoBuf,
     getResidentFlowParticlesBuffer: () => flowBuf,
     getResidentMechBuffer: () => rbmkMechBuf,
+    attachMachineSolidFeedback,
     getSummary: () => ({ ...summary }),
     getSkalaSnapshot: () => ({
       nx: RBMK_GRID_NX,

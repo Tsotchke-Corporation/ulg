@@ -94,9 +94,11 @@ fn activate_releases(@builtin(global_invocation_id) id: vec3<u32>) {
   fluid_mechanics[row * 8u + 4u] = vec4<f32>(0.0, 0.0, 1.0, mass / params.liquid.y);
 }
 
-// One thread: the events are consumed.
-@compute @workgroup_size(1)
-fn clear_releases() { release_count[0] = 0u; }
+// Parallel workgroup(64) clear (zero serial wg(1) compute bottleneck).
+@compute @workgroup_size(64)
+fn clear_releases(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x == 0u) { release_count[0] = 0u; }
+}
 `;
 
 /** Encode the activation of pending releases into the fluid rows, then clear them. */

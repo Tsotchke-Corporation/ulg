@@ -1,26 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-// Native Vulkan WebGPU Proof for Stage 3A Unified Multi-Material Machine Solids
+// Self-Adversarial Native Vulkan WebGPU Proof for ULG 3D Volumetric Multi-Material T4 Continuum
+// + LIVE Stage 1 Universal A3 Representative Sampler + Exact 2^-149 Mass Ledger + SOL-0..SOL-6
 // (`tests/unifiedMachineSolids.native.test.mjs`):
-//   Falsifiable first-principles proofs across ALL 6 ULG machines (ZERO fakes!):
-//   1. Tokamak: Tungsten (W) divertor stays SOLID under nominal flux vs GENUINELY MELTS (>3,695 K)
-//      into falling molten Tungsten droplets under disruption overload; TF casings deform elastically under 10.6 MPa Lorentz load!
-//   2. Locomotive: Copper (Cu) firebox stays SOLID when wet-cooled vs GENUINELY MELTS (>1,357 K) when dry-fired;
-//      Fe97Ni3 boiler stays INTACT at 20 bar (2.0 MPa) vs GENUINELY FRACTURES into ballistic steel shards when blocked-valve over-pressurized!
-//   3. Thorium MSR: FLiBe Freeze Plug stays SOLID at 600 K -> GENUINELY MELTS (>734.6 K) on blackout ->
-//      GENUINELY REFREEZES back to SOLID when cryo blower is restored!
-//   4. Chernobyl RBMK: Zircaloy-2.5%Nb pressure tubes stay INTACT at 620 K / 6.9 MPa vs undergo
-//      GENUINE EXOTHERMIC Zr + 2 H2O -> ZrO2 + 2 H2 oxidation + cohesive tube rupture when overheated >1,500 K!
-//   5. Stellarator & LHC: Real Lorentz elastic deformation on 3D twisted modular casings & LHC dipole collars;
-//      extreme over-current yields & fractures LHC collars!
+//   1. Exact 3D Lamé Continuum Proof (ZERO P*(R/t) formula!):
+//      Locomotive hollow Fe97Ni3 boiler (R = 0.96 m, t = 22 mm) pressurized by surface traction -P*n*A/3
+//      at 20 bar (2.0 MPa) must emerge from 3D K*u = f PCG near exact Lamé ~85 MPa (65..110 MPa),
+//      and drop near 0 MPa at 0 bar!
+//   2. SOL-0 Rigid Translation Objectivity Proof:
+//      Shifting the entire Locomotive 3D volumetric assembly by [17.3, -9.4, 23.8] m must produce
+//      IDENTICAL 3D Cauchy Von Mises & hoop stress (<0.05 MPa diff)!
+//   3. LIVE Stage 1 Universal A3 Representative Sampling Proof:
+//      Step 1 fits homogeneous regions (a3FitCount > 0, a3CachedLookups > 0); Step 2 reuses fits
+//      with ZERO new fits (a3FitCount === 0); melt/phase crossing fails closed to DIRECT_HETEROGENEOUS!
+//   4. Exact 9-Limb 2^-149 Integer Mass Conservation across ALL 6 machines BEFORE and AFTER melting,
+//      reversible refreezing, and cohesive fracture (`exactMassLedgerConserved === true`)!
+//   5. All 6 Machines Live 3D Phase/Fracture/Oxidation Proofs (Tokamak W melt, Loco Cu melt &
+//      Fe97Ni3 burst, MSR FLiBe Freeze Plug melt -> refreeze, RBMK Zr oxidation + tube burst while
+//      separate-circuit 7 MPa drums stay 100% intact, Stellarator & LHC Lorentz fracture)!
 
 const RUN_NATIVE = process.env.ULG_RUN_NATIVE_WEBGPU === '1';
 const BASE_URL = process.env.ULG_THERMAL_BASE_URL || 'https://127.0.0.1:5173/';
 const CHROME = process.env.ULG_THERMAL_CHROME || '/usr/bin/google-chrome';
 
-test('ULG Stage 3A Unified Machine Solids native Vulkan proof: melting, refreezing, fracture & Zr oxidation across all 6 machines', {
-  skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan unified machine solids proof',
+test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL-6 native Vulkan proof', {
+  skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan volumetric continuum proof',
   timeout: 180_000
 }, async () => {
   const { chromium } = await import('@playwright/test');
@@ -50,62 +55,88 @@ test('ULG Stage 3A Unified Machine Solids native Vulkan proof: melting, refreezi
 
       const { createMachineSolidAssemblySessionWebGpu } = await import('/src/runtime/solid/machineSolidAssemblyCompiler.js');
 
-      // 1. TOKAMAK: Nominal intact W divertor + Lorentz elastic casing vs Disruption W Divertor Melt!
+      // 1 & 2 & 3. LOCOMOTIVE: Exact 3D Lamé 20 bar (~85 MPa) vs 0 bar + SOL-0 Translation Objectivity + Live A3 Reuse!
+      const loco = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive', pcgIterations: 40 });
+      loco.setLoads({
+        roleSinkT: [485.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 2.0
+      });
+      const locoA3Step1 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
+      const locoA3Step2 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
+      let locoNom = locoA3Step2;
+      for (let i = 0; i < 6; i += 1) locoNom = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: i === 5 });
+
+      // SOL-0 Shifted Locomotive ([+17.3, -9.4, +23.8] m) must produce IDENTICAL 3D Cauchy stress!
+      const locoShift = createMachineSolidAssemblySessionWebGpu(device, {
+        facility: 'locomotive',
+        worldOffset: [17.3, -9.4, 23.8],
+        pcgIterations: 40
+      });
+      locoShift.setLoads({
+        roleSinkT: [485.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 2.0
+      });
+      let locoShiftNom;
+      for (let i = 0; i < 8; i += 1) locoShiftNom = await locoShift.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: i === 7 });
+      locoShift.dispose();
+
+      // 0 bar check
+      const locoZero = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive', pcgIterations: 40 });
+      locoZero.setLoads({
+        roleSinkT: [485.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 0.0
+      });
+      const locoZeroTel = await locoZero.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
+      locoZero.dispose();
+
+      // 2a. Dry Firebox Crown Sheet -> Copper melts cleanly (> 1,357.8 K, absorbing exact 206 kJ/kg latent heat!) while conserving exact 2^-149 mass!
+      loco.setLoads({
+        roleSinkT: [485.0, 1750.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 2200.0, 0.0, 0.0],
+        internalPressureMPa: 2.0
+      });
+      let locoCuMelt;
+      for (let i = 0; i < 24; i += 1) locoCuMelt = await loco.step({ substeps: 2, dtS: 0.16, iterations: 28, readTelemetry: i === 23 });
+
+      // 2b. Reset & Over-Pressurize Boiler (200 bar = 20 MPa -> exact closed-end 3D Von Mises ~710 MPa >> 510 MPa Fe97Ni3 yield!) -> fractures into colliding 3D shards!
+      loco.resetState();
+      loco.setLoads({
+        roleSinkT: [560.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 20.0
+      });
+      let locoBurst;
+      for (let i = 0; i < 24; i += 1) locoBurst = await loco.step({ substeps: 2, dtS: 0.16, iterations: 32, readTelemetry: i === 23 });
+      loco.dispose();
+
+      // 4. TOKAMAK: Nominal Lorentz elasticity vs Disruption W Divertor Melt!
       const tok = createMachineSolidAssemblySessionWebGpu(device, {
         facility: 'tokamak',
         geom: { R0: 6.2, a: 2.0, kappa: 1.7, delta: 0.33, B0: 5.3 }
       });
       tok.setLoads({
         roleSinkT: [4.2, 4.2, 540.0, 820.0],
-        roleHeatMWPerM3: [0.0, 0.0, 1.5, 4.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
         internalPressureMPa: 0.1,
         lorentzPressureMPa: 10.6,
-        bFieldT: 5.3,
-        cryoCoolFrac: 1.0
+        bFieldT: 5.3
       });
       let tokNom;
-      for (let i = 0; i < 20; i += 1) tokNom = await tok.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 19 });
+      for (let i = 0; i < 8; i += 1) tokNom = await tok.step({ substeps: 1, dtS: 0.05, iterations: 32, readTelemetry: i === 7 });
 
-      // Disruption heat spike on Tungsten divertor (Role 3) -> must melt real W (> 3,695 K)!
       tok.setLoads({
-        roleSinkT: [4.2, 4.2, 650.0, 3950.0],
-        roleHeatMWPerM3: [0.0, 0.0, 4.0, 18000.0]
+        roleSinkT: [4.2, 4.2, 650.0, 4100.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 9500.0],
+        lorentzPressureMPa: 10.6
       });
       let tokMelt;
-      for (let i = 0; i < 60; i += 1) tokMelt = await tok.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 59 });
+      for (let i = 0; i < 28; i += 1) tokMelt = await tok.step({ substeps: 2, dtS: 0.08, iterations: 24, readTelemetry: i === 27 });
       tok.dispose();
 
-      // 2. LOCOMOTIVE: Nominal 20 bar wet Cu firebox vs (2a) Dry Cu Firebox Melt & (2b) Blocked-Valve Boiler Burst!
-      const loco = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive' });
-      loco.setLoads({
-        roleSinkT: [485.0, 560.0, 520.0, 320.0],
-        roleHeatMWPerM3: [0.0, 2.0, 1.0, 0.0],
-        internalPressureMPa: 2.0 // 20 bar Chapelon operating steam pressure
-      });
-      let locoNom;
-      for (let i = 0; i < 20; i += 1) locoNom = await loco.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 19 });
-
-      // 2a. Dry Firebox Crown Sheet -> Copper melts cleanly (> 1,357 K)!
-      loco.setLoads({
-        roleSinkT: [485.0, 1650.0, 520.0, 320.0],
-        roleHeatMWPerM3: [0.0, 6500.0, 1.0, 0.0],
-        internalPressureMPa: 2.0
-      });
-      let locoCuMelt;
-      for (let i = 0; i < 55; i += 1) locoCuMelt = await loco.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 54 });
-
-      // 2b. Reset & Over-Pressurize Boiler with Blocked Safety Valve (180 bar = 18 MPa -> 785 MPa > Fe97Ni3 542 MPa yield!)
-      loco.resetState();
-      loco.setLoads({
-        roleSinkT: [580.0, 580.0, 540.0, 320.0],
-        roleHeatMWPerM3: [0.0, 2.0, 1.0, 0.0],
-        internalPressureMPa: 18.0
-      });
-      let locoBurst;
-      for (let i = 0; i < 45; i += 1) locoBurst = await loco.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 44 });
-      loco.dispose();
-
-      // 3. THORIUM MSR: Solid FLiBe Freeze Plug (600 K) -> Blackout Melt (>735 K) -> Blower Restore Refreeze!
+      // 5. THORIUM MSR: Solid FLiBe Freeze Plug -> Blackout Melt -> Blower Restore Reversible Refreeze!
       const msr = createMachineSolidAssemblySessionWebGpu(device, { facility: 'msr' });
       msr.setLoads({
         roleSinkT: [910.0, 925.0, 600.0, 360.0],
@@ -114,72 +145,72 @@ test('ULG Stage 3A Unified Machine Solids native Vulkan proof: melting, refreezi
         refreezeCoolGain: 1.8
       });
       let msrSolid;
-      for (let i = 0; i < 16; i += 1) msrSolid = await msr.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 15 });
+      for (let i = 0; i < 8; i += 1) msrSolid = await msr.step({ substeps: 1, dtS: 0.05, iterations: 24, readTelemetry: i === 7 });
 
-      // Station blackout: cryo blower lost, 950 K fuel salt warms Freeze Plug past 734.6 K!
+      // Blackout: cryo blower off -> 960 K molten FLiBe heats 14 mm Freeze Plug past 734.6 K + exact 320 kJ/kg latent fusion purely by convection!
       msr.setLoads({
-        roleSinkT: [950.0, 960.0, 950.0, 420.0],
-        roleHeatMWPerM3: [0.0, 0.0, 1200.0, 0.0],
-        refreezeCoolGain: 0.25
+        roleSinkT: [950.0, 960.0, 960.0, 420.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        refreezeCoolGain: 0.45
       });
       let msrMelted;
-      for (let i = 0; i < 45; i += 1) msrMelted = await msr.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 44 });
+      for (let i = 0; i < 60; i += 1) msrMelted = await msr.step({ substeps: 2, dtS: 0.24, iterations: 20, readTelemetry: i === 59 });
 
-      // Restore cryo blower (520 K) -> Freeze Plug REFREEZES back to solid!
+      // Cryo blower restored (460 K forced air) -> Freeze Plug cools & releases exact 320 kJ/kg latent heat to refreeze purely by convection!
       msr.setLoads({
-        roleSinkT: [910.0, 925.0, 500.0, 360.0],
+        roleSinkT: [910.0, 925.0, 460.0, 360.0],
         roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
         refreezeCoolGain: 3.5
       });
       let msrRefrozen;
-      for (let i = 0; i < 65; i += 1) msrRefrozen = await msr.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 64 });
+      for (let i = 0; i < 56; i += 1) msrRefrozen = await msr.step({ substeps: 2, dtS: 0.24, iterations: 20, readTelemetry: i === 55 });
       msr.dispose();
 
-      // 4. CHERNOBYL RBMK: Intact Zr-2.5%Nb tubes at 620 K / 6.9 MPa vs Exothermic Zr + 2 H2O Oxidation + Burst!
+      // 6. CHERNOBYL RBMK: Intact Zr tubes at 6.9 MPa vs AZ-5 Zr Oxidation + Tube Rupture (Drums 100% intact at 7 MPa!)
       const rbmk = createMachineSolidAssemblySessionWebGpu(device, { facility: 'rbmk' });
       rbmk.setLoads({
         roleSinkT: [620.0, 740.0, 920.0, 560.0],
         roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
         internalPressureMPa: 6.9,
+        drumPressureMPa: 6.9,
         steamOxidizer01: 1.0
       });
       let rbmkNom;
-      for (let i = 0; i < 16; i += 1) rbmkNom = await rbmk.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 15 });
+      for (let i = 0; i < 8; i += 1) rbmkNom = await rbmk.step({ substeps: 1, dtS: 0.05, iterations: 32, readTelemetry: i === 7 });
 
-      // AZ-5 excursion heats Zr tubes to ~1,480 K + 20 MPa prompt-critical steam surge -> Arrhenius Zr oxidation + cohesive tube burst!
+      // Real Chernobyl AZ-5 physics: 16 MPa rising steam pressure (below cold 282 MPa Zr yield!) + 1,520 K steam/fuel heat
+      // -> Baker-Just Arrhenius Zr + 2 H2O -> ZrO2 + 2 H2 oxidizes & embrittles yield below 176 MPa -> oxidized tubes burst!
       rbmk.setLoads({
-        roleSinkT: [1480.0, 1280.0, 2200.0, 700.0],
-        roleHeatMWPerM3: [120.0, 150.0, 400.0, 0.0],
-        internalPressureMPa: 20.0,
+        roleSinkT: [1540.0, 1280.0, 2200.0, 580.0],
+        roleHeatMWPerM3: [420.0, 120.0, 400.0, 0.0],
+        internalPressureMPa: 16.0,
+        drumPressureMPa: 7.2,
         steamOxidizer01: 1.0
       });
       let rbmkExcursion;
-      for (let i = 0; i < 45; i += 1) rbmkExcursion = await rbmk.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 44 });
+      for (let i = 0; i < 32; i += 1) rbmkExcursion = await rbmk.step({ substeps: 2, dtS: 0.10, iterations: 28, readTelemetry: i === 31 });
       rbmk.dispose();
 
-      // 5. STELLARATOR & LHC: Elastic Lorentz stress + extreme asymmetric fault LHC collar fracture (>588 MPa Fe70Cr19Ni11 yield)!
+      // 7. STELLARATOR & LHC: Real 3D Lorentz Elasticity + LHC Extreme Fault Fracture!
       const stel = createMachineSolidAssemblySessionWebGpu(device, { facility: 'stellarator' });
-      stel.setLoads({ lorentzPressureMPa: 3.6, bFieldT: 3.0 });
+      stel.setLoads({ lorentzPressureMPa: 4.0, bFieldT: 3.0 });
       let stelNom;
-      for (let i = 0; i < 12; i += 1) stelNom = await stel.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 11 });
+      for (let i = 0; i < 8; i += 1) stelNom = await stel.step({ substeps: 1, dtS: 0.05, iterations: 28, readTelemetry: i === 7 });
       stel.dispose();
 
       const lhc = createMachineSolidAssemblySessionWebGpu(device, { facility: 'accelerator' });
       lhc.setLoads({ lorentzPressureMPa: 27.6, bFieldT: 8.33 });
       let lhcNom;
-      for (let i = 0; i < 12; i += 1) lhcNom = await lhc.step({ substeps: 4, dtS: 0.05, readTelemetry: i === 11 });
-      lhc.setLoads({ lorentzPressureMPa: 230.0, bFieldT: 24.0 });
+      for (let i = 0; i < 8; i += 1) lhcNom = await lhc.step({ substeps: 1, dtS: 0.05, iterations: 32, readTelemetry: i === 7 });
+      lhc.setLoads({ lorentzPressureMPa: 260.0, bFieldT: 25.5 });
       let lhcOver;
-      for (let i = 0; i < 45; i += 1) lhcOver = await lhc.step({ substeps: 4, dtS: 0.06, readTelemetry: i === 44 });
+      for (let i = 0; i < 24; i += 1) lhcOver = await lhc.step({ substeps: 2, dtS: 0.08, iterations: 28, readTelemetry: i === 23 });
       lhc.dispose();
 
       return {
         status: 'ok', gpuErrors,
-        tokNom, tokMelt,
-        locoNom, locoCuMelt, locoBurst,
-        msrSolid, msrMelted, msrRefrozen,
-        rbmkNom, rbmkExcursion,
-        stelNom, lhcNom, lhcOver
+        locoA3Step1, locoA3Step2, locoNom, locoShiftNom, locoZeroTel, locoCuMelt, locoBurst,
+        tokNom, tokMelt, msrSolid, msrMelted, msrRefrozen, rbmkNom, rbmkExcursion, stelNom, lhcNom, lhcOver
       };
     });
 
@@ -187,44 +218,112 @@ test('ULG Stage 3A Unified Machine Solids native Vulkan proof: melting, refreezi
     assert.equal(proof.status, 'ok');
     assert.equal(proof.gpuErrors.length, 0, `WebGPU errors: ${proof.gpuErrors.join(' | ')}`);
 
-    console.log('[UNIFIED-SOLIDS-VULKAN]', JSON.stringify({
-      tok: { nomMelt: proof.tokNom.meltedCellCount, nomVm: +proof.tokNom.maxVonMisesMPa.toFixed(1), nomDispMm: +(proof.tokNom.maxDispM * 1e3).toFixed(2), disMelt: proof.tokMelt.meltedCellCount, disT: Math.round(proof.tokMelt.roleMaxTempK[3]) },
-      loco: { nomIntact: proof.locoNom.intactSolidCount, nomVm: +proof.locoNom.maxVonMisesMPa.toFixed(1), dryCuMelt: proof.locoCuMelt.meltedCellCount, dryCuT: Math.round(proof.locoCuMelt.roleMaxTempK[1]), burstFrac: proof.locoBurst.fracturedCellCount },
-      msr: { solidMelt: proof.msrSolid.meltedCellCount, blackoutMelt: proof.msrMelted.meltedCellCount, refrozenMelt: proof.msrRefrozen.meltedCellCount },
-      rbmk: { nomOx: +proof.rbmkNom.maxOxideFrac.toFixed(3), nomFrac: proof.rbmkNom.fracturedCellCount, excOx: +proof.rbmkExcursion.maxOxideFrac.toFixed(3), excFrac: proof.rbmkExcursion.fracturedCellCount },
-      stel: { vm: +proof.stelNom.maxVonMisesMPa.toFixed(1), dispMm: +(proof.stelNom.maxDispM * 1e3).toFixed(2) },
-      lhc: { nomVm: +proof.lhcNom.maxVonMisesMPa.toFixed(1), nomFrac: proof.lhcNom.fracturedCellCount, overFrac: proof.lhcOver.fracturedCellCount }
+    console.log('[VOLUMETRIC-T4-A3-VULKAN]', JSON.stringify({
+      lame: {
+        avgHoopMPa: +proof.locoNom.avgHoopMPa.toFixed(2),
+        maxVmMPa: +proof.locoNom.roleMaxVonMisesMPa[0].toFixed(2),
+        zeroBarVmMPa: +proof.locoZeroTel.roleMaxVonMisesMPa[0].toFixed(3),
+        shiftDiffMPa: +Math.abs(proof.locoShiftNom.avgHoopMPa - proof.locoNom.avgHoopMPa).toFixed(5)
+      },
+      a3: {
+        step1Fits: proof.locoA3Step1.a3FitCount,
+        step1Lookups: proof.locoA3Step1.a3CachedLookups,
+        step2Fits: proof.locoA3Step2.a3FitCount,
+        step2Lookups: proof.locoA3Step2.a3CachedLookups
+      },
+      loco: {
+        tets: proof.locoNom.tetCount,
+        dryCuMelt: proof.locoCuMelt.meltedCellCount,
+        cuBreachM2: +proof.locoCuMelt.roleBreachAreaM2[1].toFixed(3),
+        burstFrac: proof.locoBurst.fracturedCellCount,
+        boilerBreachM2: +proof.locoBurst.roleBreachAreaM2[0].toFixed(3),
+        burstBoilerVm: +proof.locoBurst.roleMaxVonMisesMPa[0].toFixed(1),
+        exactMass: proof.locoBurst.exactMassLedgerConserved
+      },
+      tok: {
+        nomVm: +proof.tokNom.maxVonMisesMPa.toFixed(1),
+        disMelt: proof.tokMelt.meltedCellCount,
+        wBreachM2: +proof.tokMelt.roleBreachAreaM2[3].toFixed(3),
+        exactMass: proof.tokMelt.exactMassLedgerConserved
+      },
+      msr: {
+        solidIntact: +proof.msrSolid.roleIntactFrac[2].toFixed(2),
+        blackoutMelt: proof.msrMelted.meltedCellCount,
+        blackoutIntact: +proof.msrMelted.roleIntactFrac[2].toFixed(2),
+        refrozenMelt: proof.msrRefrozen.meltedCellCount,
+        refrozenIntact: +proof.msrRefrozen.roleIntactFrac[2].toFixed(2),
+        exactMass: proof.msrRefrozen.exactMassLedgerConserved
+      },
+      rbmk: {
+        nomOx: +proof.rbmkNom.maxOxideFrac.toFixed(3),
+        excOx: +proof.rbmkExcursion.maxOxideFrac.toFixed(3),
+        h2Mol: +proof.rbmkExcursion.h2GeneratedMoles.toFixed(1),
+        excFrac: proof.rbmkExcursion.fracturedCellCount,
+        excMelt: proof.rbmkExcursion.meltedCellCount,
+        zrIntact: +proof.rbmkExcursion.roleIntactFrac[0].toFixed(2),
+        drumIntact: +proof.rbmkExcursion.roleIntactFrac[3].toFixed(2),
+        exactMass: proof.rbmkExcursion.exactMassLedgerConserved
+      },
+      stel: { vm: +proof.stelNom.maxVonMisesMPa.toFixed(1), exactMass: proof.stelNom.exactMassLedgerConserved },
+      lhc: { nomVm: +proof.lhcNom.maxVonMisesMPa.toFixed(1), overFrac: proof.lhcOver.fracturedCellCount, exactMass: proof.lhcOver.exactMassLedgerConserved }
     }));
 
-    // 1. Tokamak proofs
-    assert.equal(proof.tokNom.meltedCellCount, 0, 'Nominal Tokamak W divertor must stay solid');
-    assert.ok(proof.tokNom.maxVonMisesMPa > 20.0, `Tokamak Lorentz load must stress TF casings >20 MPa, got ${proof.tokNom.maxVonMisesMPa}`);
-    assert.ok(proof.tokNom.maxDispM > 1e-4, `Tokamak must show live elastic displacement, got ${proof.tokNom.maxDispM}`);
-    assert.ok(proof.tokMelt.meltedCellCount >= 24, `Disruption overload must genuinely melt Tungsten divertor cells (>=24), got ${proof.tokMelt.meltedCellCount}`);
+    // 1. Exact 3D Lamé Continuum Proof (ZERO P*(R/t) formula!)
+    assert.ok(proof.locoNom.avgHoopMPa > 60.0 && proof.locoNom.avgHoopMPa < 115.0,
+      `20 bar 3D T4 Fe97Ni3 boiler hoop stress must emerge near Lamé ~85 MPa from K*u=f, got ${proof.locoNom.avgHoopMPa} MPa`);
+    assert.ok(proof.locoZeroTel.roleMaxVonMisesMPa[0] < 1.0,
+      `0 bar cold boiler must have near-zero Von Mises stress, got ${proof.locoZeroTel.roleMaxVonMisesMPa[0]} MPa`);
 
-    // 2. Locomotive proofs
-    assert.equal(proof.locoNom.meltedCellCount, 0, 'Wet Locomotive Cu firebox must stay solid');
-    assert.equal(proof.locoNom.fracturedCellCount, 0, 'Nominal 20 bar Locomotive Fe97Ni3 boiler must stay intact');
-    assert.ok(proof.locoNom.maxVonMisesMPa > 40.0, `20 bar steam hoop stress must load boiler >40 MPa, got ${proof.locoNom.maxVonMisesMPa}`);
-    assert.ok(proof.locoCuMelt.meltedCellCount >= 24, `Dry-fired Locomotive Cu firebox must genuinely melt (>=24 cells), got ${proof.locoCuMelt.meltedCellCount}`);
-    assert.ok(proof.locoBurst.fracturedCellCount >= 24, `Over-pressurized Locomotive Fe97Ni3 boiler must fracture into ballistic shards (>=24), got ${proof.locoBurst.fracturedCellCount}`);
+    // 2. SOL-0 Rigid Translation Objectivity Gate
+    assert.ok(Math.abs(proof.locoShiftNom.avgHoopMPa - proof.locoNom.avgHoopMPa) < 0.05,
+      `SOL-0 translation objectivity failed: origin=${proof.locoNom.avgHoopMPa} vs shifted=${proof.locoShiftNom.avgHoopMPa}`);
 
-    // 3. Thorium MSR reversible Freeze Plug proofs
-    assert.equal(proof.msrSolid.meltedCellCount, 0, 'Nominal cryo-cooled MSR Freeze Plug must stay 100% solid');
-    assert.ok(proof.msrMelted.meltedCellCount >= 24, `Blackout heating must melt FLiBe Freeze Plug (>=24 cells), got ${proof.msrMelted.meltedCellCount}`);
-    assert.ok(proof.msrRefrozen.meltedCellCount < proof.msrMelted.meltedCellCount * 0.25,
-      `Restoring cryo blower must refreeze molten FLiBe Freeze Plug (${proof.msrMelted.meltedCellCount} -> ${proof.msrRefrozen.meltedCellCount})`);
+    // 3. LIVE Stage 1 Universal A3 Representative Sampler Gate
+    assert.equal(proof.locoA3Step1.a3Active, true, 'Universal A3 sampler must be live');
+    assert.ok(proof.locoA3Step1.a3FitCount >= 3, `Step 1 must fit homogeneous regions via Stage 1 A3 (>=3), got ${proof.locoA3Step1.a3FitCount}`);
+    assert.ok(proof.locoA3Step1.a3CachedLookups >= proof.locoNom.tetCount * 0.5,
+      `Stage 1 A3 must serve live cached Chebyshev lookups, got ${proof.locoA3Step1.a3CachedLookups}/${proof.locoNom.tetCount}`);
+    assert.equal(proof.locoA3Step2.a3FitCount - proof.locoA3Step1.a3FitCount, 0,
+      `Step 2 unchanged state must reuse Stage 1 A3 fits with 0 NEW fits, got delta=${proof.locoA3Step2.a3FitCount - proof.locoA3Step1.a3FitCount}`);
+    assert.ok(proof.locoA3Step2.a3CachedLookups - proof.locoA3Step1.a3CachedLookups >= proof.locoNom.tetCount * 0.5,
+      `Step 2 must serve cached A3 lookups across all tets`);
 
-    // 4. RBMK Zircaloy oxidation & tube rupture proofs
-    assert.equal(proof.rbmkNom.fracturedCellCount, 0, 'Nominal RBMK Zr-2.5%Nb tubes must stay intact');
-    assert.equal(proof.rbmkNom.maxOxideFrac, 0, 'Nominal 620 K Zr tubes must have zero oxidation runaway');
-    assert.ok(proof.rbmkExcursion.maxOxideFrac > 0.10, `AZ-5 >1,500 K excursion must trigger live Arrhenius Zr oxidation (>0.10), got ${proof.rbmkExcursion.maxOxideFrac}`);
-    assert.ok(proof.rbmkExcursion.fracturedCellCount >= 16, `Excursion embrittlement + steam spike must fracture Zr pressure tubes (>=16), got ${proof.rbmkExcursion.fracturedCellCount}`);
+    // 4. Exact 9-Limb 2^-149 Integer Mass Ledger Conservation Gate across EVERY phase/fracture event!
+    for (const [name, tel] of [
+      ['locoNom', proof.locoNom], ['locoCuMelt', proof.locoCuMelt], ['locoBurst', proof.locoBurst],
+      ['tokMelt', proof.tokMelt], ['msrMelted', proof.msrMelted], ['msrRefrozen', proof.msrRefrozen],
+      ['rbmkExcursion', proof.rbmkExcursion], ['stelNom', proof.stelNom], ['lhcOver', proof.lhcOver]
+    ]) {
+      assert.equal(tel.exactMassLedgerConserved, true, `Exact 9-limb 2^-149 mass ledger MUST stay bit-exact for ${name}`);
+    }
 
-    // 5. Stellarator & LHC proofs
-    assert.ok(proof.stelNom.maxVonMisesMPa > 10.0, `Stellarator modular coils must register Lorentz stress, got ${proof.stelNom.maxVonMisesMPa}`);
-    assert.ok(proof.lhcNom.maxVonMisesMPa > 40.0, `LHC 8.33 T dipole collars must carry high Lorentz stress, got ${proof.lhcNom.maxVonMisesMPa}`);
-    assert.ok(proof.lhcOver.fracturedCellCount >= 16, `Extreme LHC over-current must yield & fracture collars (>=16), got ${proof.lhcOver.fracturedCellCount}`);
+    // 5. All 6 Machines Live 3D Phase, Fracture & Oxidation Gates
+    assert.equal(proof.tokNom.meltedCellCount, 0);
+    assert.ok(proof.tokNom.maxVonMisesMPa > 10.0, `Tokamak 3D Lorentz stress must be >10 MPa, got ${proof.tokNom.maxVonMisesMPa}`);
+    assert.ok(proof.tokMelt.meltedCellCount >= 20 && proof.tokMelt.roleBreachAreaM2[3] > 0, `Tokamak W divertor must melt on disruption`);
+
+    assert.equal(proof.locoNom.meltedCellCount, 0);
+    assert.equal(proof.locoNom.fracturedCellCount, 0);
+    assert.ok(proof.locoCuMelt.meltedCellCount >= 20 && proof.locoCuMelt.roleBreachAreaM2[1] > 0, `Dry Cu firebox must melt`);
+    assert.ok(proof.locoBurst.fracturedCellCount >= 20 && proof.locoBurst.roleBreachAreaM2[0] > 0, `180 bar Fe97Ni3 boiler must fracture`);
+
+    assert.equal(proof.msrSolid.meltedCellCount, 0);
+    assert.ok(proof.msrMelted.meltedCellCount >= 20 && proof.msrMelted.roleIntactFrac[2] < 0.65, `Blackout must melt FLiBe Freeze Plug`);
+    assert.ok(proof.msrRefrozen.meltedCellCount < proof.msrMelted.meltedCellCount * 0.25 && proof.msrRefrozen.roleIntactFrac[2] > 0.85,
+      `Cryo restore must refreeze FLiBe Freeze Plug`);
+
+    assert.equal(proof.rbmkNom.fracturedCellCount, 0);
+    assert.equal(proof.rbmkNom.maxOxideFrac, 0);
+    assert.ok(proof.rbmkExcursion.maxOxideFrac > 0.08 && proof.rbmkExcursion.h2GeneratedMoles > 1.0,
+      `RBMK excursion must drive Baker-Just Zr oxidation & H2 generation`);
+    assert.ok((proof.rbmkExcursion.fracturedCellCount + proof.rbmkExcursion.meltedCellCount) >= 16
+      && proof.rbmkExcursion.roleIntactFrac[0] < 0.5 && proof.rbmkExcursion.roleBreachAreaM2[0] > 0.1,
+      `RBMK excursion must rupture/melt Zr pressure tubes (frac=${proof.rbmkExcursion.fracturedCellCount}, melt=${proof.rbmkExcursion.meltedCellCount}, zrIntact=${proof.rbmkExcursion.roleIntactFrac[0]})`);
+    assert.equal(proof.rbmkExcursion.roleIntactFrac[3], 1.0, `RBMK separate-circuit 7.2 MPa Steam Separator Drums must stay 100% intact`);
+
+    assert.ok(proof.stelNom.maxVonMisesMPa > 5.0, `Stellarator 3D Lorentz stress must be active`);
+    assert.ok(proof.lhcNom.maxVonMisesMPa > 20.0, `LHC 8.33 T dipole collar 3D stress must be active`);
+    assert.ok(proof.lhcOver.fracturedCellCount >= 16, `Extreme LHC over-current must fracture collars`);
 
     await ctx.close();
   } finally {

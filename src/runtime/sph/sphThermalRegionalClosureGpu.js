@@ -20,11 +20,48 @@ import {
   regionalClosureLaneBindings
 } from '../material/regionalClosureWorkerLane.js';
 import { responseFunctionGpuWgsl } from '../material/responseFunctionGpu.js';
+import { createUniversalMaterialA3SamplerWebGpu } from '../material/universalMaterialA3SamplerGpu.js';
+import { stableOpticalMaterialId } from '../material/opticalGpuBuffers.js';
 
 export const SPH_THERMAL_REGIONAL_CLOSURE_SCHEMA =
   'peercompute.ulg.a3-thermal-regional-closure.v1';
 
 export const SPH_THERMAL_REGIONAL_G4_REGION_COUNT = 8;
+
+// Exact canonical Studio material catalog for Stage 1 Universal A3 (zero modulo-16 alloy hashing!).
+const STUDIO_UNIVERSAL_A3_MATERIAL_IDS = Object.freeze([
+  'H2O', 'Fe', 'Cu', 'Na', 'Cs', 'F', 'Al', 'Si',
+  'Au', 'W', 'C_graphite', 'Fe97Ni3', 'Fe70Cr19Ni11', 'UO2', 'FLiBe', 'Zr97_5Nb2_5'
+]);
+
+function buildStudioSphToUniversalLutU32() {
+  // Exact key-value pairs [stableOpticalMaterialId(alias), universalMatIdx] — unmapped IDs stay sentinel 0xffffffffu!
+  const aliases = [
+    ['h2o', 0], ['water', 0], ['ice', 0], ['steam', 0],
+    ['Fe', 1], ['iron', 1],
+    ['Cu', 2], ['copper', 2],
+    ['Na', 3], ['sodium', 3],
+    ['Cs', 4], ['cesium', 4],
+    ['F', 5], ['f2', 5], ['fluorine', 5],
+    ['Al', 6], ['aluminum', 6],
+    ['Si', 7], ['silicon', 7],
+    ['Au', 8], ['gold', 8],
+    ['W', 9], ['tungsten', 9],
+    ['C', 10], ['graphite', 10], ['c_graphite', 10],
+    ['fe97ni3', 11],
+    ['fe70cr19ni11', 12],
+    ['uo2', 13],
+    ['flibe', 14],
+    ['zr97_5nb2_5', 15], ['Zr', 15]
+  ];
+  const out = new Uint32Array(aliases.length * 2);
+  let k = 0;
+  for (const [name, idx] of aliases) {
+    out[k++] = stableOpticalMaterialId(name) >>> 0;
+    out[k++] = idx >>> 0;
+  }
+  return out;
+}
 
 const THERMAL_REGIONAL_RADIATION_CONSUMER_WGSL = /* wgsl */ `
 ${responseFunctionGpuWgsl('rf_table')}
@@ -41,10 +78,13 @@ struct ConsumerParams {
 @group(0) @binding(1) var<storage, read> members: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> rf_table: array<f32>;
 @group(0) @binding(3) var<storage, read> region_states: array<u32>;
-// Per-particle output: vec4<f32>(net_radiative_flux_W_per_m2, t4_norm, used_a3_fit (1/0), region_id)
+// Per-particle output: [0..member_cap-1] = (net_radiative_flux_W_per_m2, t4_norm, used_a3_fit, fitted_T_K)
+//                      [member_cap..2*member_cap-1] = LIVE Universal A3 (cp_J_kgK, k_th_W_mK, log10_sigma, eps_hagen_rubens)
 @group(0) @binding(4) var<storage, read_write> radiative_flux_out: array<vec4<f32>>;
-// Consumer counters: [a3_fit_hits, direct_fallbacks, skipped, 0]
+// Consumer counters: [a3_fit_hits, direct_fallbacks, skipped, uni_a3_packed_count]
 @group(0) @binding(5) var<storage, read_write> consumer_stats: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read> uni_out_props: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> uni_out_meta: array<vec4<f32>>;
 
 const A3_REGION_STATE_STRIDE: u32 = 8u;
 const A3_REGION_ACTION_LOOKUP: u32 = 3u;
@@ -58,10 +98,13 @@ fn reset_consumer_stats(@builtin(global_invocation_id) id: vec3<u32>) {
 fn consume_thermal_regional_radiation(@builtin(global_invocation_id) id: vec3<u32>) {
   let p = id.x;
   if (p >= consumer_params.particle_count) { return; }
+  let uni_off = consumer_params.pad0;
+  let has_uni_slot = uni_off > 0u && uni_off + p < arrayLength(&radiative_flux_out);
   let m = members[p];
   let region_id = bitcast<u32>(m.w);
   if (region_id >= consumer_params.region_count) {
     radiative_flux_out[p] = vec4<f32>(0.0, 0.0, 0.0, f32(region_id));
+    if (has_uni_slot) { radiative_flux_out[uni_off + p] = vec4<f32>(0.0); }
     atomicAdd(&consumer_stats[2], 1u);
     return;
   }
@@ -95,6 +138,19 @@ fn consume_thermal_regional_radiation(@builtin(global_invocation_id) id: vec3<u3
   // Store fitted temperature m.x in .w so downstream thermal kernels can fail-closed
   // to exact pow4(T) whenever a particle's temperature drifts outside the A3 envelope.
   radiative_flux_out[p] = vec4<f32>(flux, t4_norm, used_fit, m.x);
+  // Publish LIVE Stage 1 Universal All-Property A3 thermo/EM row [cp, k_th, log10_sigma, eps_hagen_rubens]
+  // ONLY for exact LUT-mapped materials (uni_out_meta[p].x < 2.5); zero-sentinel for unmapped materials!
+  if (has_uni_slot && p * 4u + 2u < arrayLength(&uni_out_props) && p < arrayLength(&uni_out_meta)) {
+    let u_meta = uni_out_meta[p];
+    if (u_meta.x < 2.5 && u_meta.y < f32(consumer_params.region_count)) {
+      let u_th = uni_out_props[p * 4u + 1u];
+      let u_em = uni_out_props[p * 4u + 2u];
+      radiative_flux_out[uni_off + p] = vec4<f32>(u_th.x, u_th.y, u_em.x, u_em.w);
+      atomicAdd(&consumer_stats[3], 1u);
+    } else {
+      radiative_flux_out[uni_off + p] = vec4<f32>(0.0);
+    }
+  }
 }
 `;
 
@@ -122,14 +178,20 @@ const THERMAL_REGIONAL_MEMBER_PACK_WGSL = /* wgsl */ `
 struct ThermalPackParams {
   particle_count: u32,
   region_count: u32,
-  pad0: u32,
-  pad1: u32,
+  uni_mat_count: u32,
+  lut_count: u32,
   inv_box_dims: vec4<f32>,
+};
+struct UniA3Member {
+  x_state: vec4<f32>,
+  ids: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> pack_params: ThermalPackParams;
 @group(0) @binding(1) var<storage, read> sph_state: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> sph_thermo: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> members: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> uni_members: array<UniA3Member>;
+@group(0) @binding(5) var<storage, read> sph_mat_lut: array<vec2<u32>>;
 
 @compute @workgroup_size(128)
 fn thermal_pack_regional_members(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -149,9 +211,39 @@ fn thermal_pack_regional_members(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = vec3<u32>(floor(norm * 2.0));
     let region_id = min(pack_params.region_count - 1u, cell.x + cell.y * 2u + cell.z * 4u);
     members[p] = vec4<f32>(temp_k, phase_id, mat_id, bitcast<f32>(region_id));
+    // Exact stableOpticalMaterialId -> Universal A3 material table lookup (ZERO modulo-16 hashing!)
+    let mat_u = u32(max(0.0, mat_id));
+    var uni_idx = 0xffffffffu;
+    let lc = min(pack_params.lut_count, arrayLength(&sph_mat_lut));
+    for (var k = 0u; k < lc; k = k + 1u) {
+      let pair = sph_mat_lut[k];
+      if (pair.x == mat_u) {
+        uni_idx = min(max(1u, pack_params.uni_mat_count) - 1u, pair.y);
+        break;
+      }
+    }
+    if (uni_idx != 0xffffffffu) {
+      // Explicit declared ambient boundary pressure log10(P_amb [Pa]) in pack_params.inv_box_dims.w (default 1 atm = 5.0057)
+      // Note: sph_state[p*2+1].w holds specificInternalEnergyJPerKg (J/kg), NOT pressure!
+      let log10_p = clamp(select(5.005717, pack_params.inv_box_dims.w, pack_params.inv_box_dims.w >= 3.0), 3.0, 11.0);
+      uni_members[p] = UniA3Member(
+        vec4<f32>(clamp(temp_k, 1.8, 12000.0), log10_p, 0.0, 0.0),
+        vec4<f32>(bitcast<f32>(region_id), bitcast<f32>(uni_idx), 0.0, 0.0)
+      );
+    } else {
+      // Unmapped SPH material -> fail-closed sentinel region_count (never corrupts with wrong alloy!)
+      uni_members[p] = UniA3Member(
+        vec4<f32>(300.0, 5.0057, 0.0, 0.0),
+        vec4<f32>(bitcast<f32>(pack_params.region_count), bitcast<f32>(0u), 0.0, 0.0)
+      );
+    }
   } else {
     // region_id == region_count is skipped cleanly without NaN bitcast.
     members[p] = vec4<f32>(300.0, 0.0, 0.0, bitcast<f32>(pack_params.region_count));
+    uni_members[p] = UniA3Member(
+      vec4<f32>(300.0, 5.0057, 0.0, 0.0),
+      vec4<f32>(bitcast<f32>(pack_params.region_count), bitcast<f32>(0u), 0.0, 0.0)
+    );
   }
 }
 `;
@@ -181,7 +273,9 @@ function ensureThermalRegionalCache(device, particleCount) {
         { binding: 0, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 3, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } }
+        { binding: 3, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 4, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } }
       ]
     });
     const packPipeline = keyDevice.createComputePipeline({
@@ -194,6 +288,13 @@ function ensureThermalRegionalCache(device, particleCount) {
       size: 32,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
     });
+    const lutData = buildStudioSphToUniversalLutU32();
+    const sphMatLutBuffer = keyDevice.createBuffer({
+      label: 'ulg-sph-thermal-a3-mat-lut',
+      size: Math.max(16, lutData.byteLength),
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+    });
+    keyDevice.queue.writeBuffer(sphMatLutBuffer, 0, lutData);
     const consumerModule = keyDevice.createShaderModule({
       label: 'ulg-sph-thermal-a3-consumer',
       code: THERMAL_REGIONAL_RADIATION_CONSUMER_WGSL
@@ -206,7 +307,9 @@ function ensureThermalRegionalCache(device, particleCount) {
         { binding: 2, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
-        { binding: 5, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } }
+        { binding: 5, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 7, visibility: GPU_SHADER_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } }
       ]
     });
     const consumerPipelineLayout = keyDevice.createPipelineLayout({ bindGroupLayouts: [consumerLayout] });
@@ -234,6 +337,8 @@ function ensureThermalRegionalCache(device, particleCount) {
       packLayout,
       packPipeline,
       packParamsBuffer,
+      sphMatLutBuffer,
+      sphMatLutCount: lutData.length / 2,
       consumerLayout,
       consumerResetPipeline,
       consumerPipeline,
@@ -243,6 +348,7 @@ function ensureThermalRegionalCache(device, particleCount) {
       membersBuffer: null,
       memberCapacity: 0,
       lane: null,
+      universalA3: null,
       evaluatedSchedules: 0,
       adoptedSchedules: 0,
       consumedSchedules: 0,
@@ -251,8 +357,9 @@ function ensureThermalRegionalCache(device, particleCount) {
     cacheByDevice.set(keyDevice, cache);
   }
   const needed = Math.max(256, 1 << Math.ceil(Math.log2(Math.max(1, particleCount))));
-  if (!cache.lane || cache.memberCapacity < needed) {
+  if (!cache.lane || !cache.universalA3 || cache.memberCapacity < needed) {
     if (cache.lane) destroyRegionalClosureWorkerLane(cache.lane);
+    if (cache.universalA3) { try { cache.universalA3.dispose(); } catch {} }
     cache.membersBuffer?.destroy?.();
     cache.radiativeFluxBuffer?.destroy?.();
     cache.memberCapacity = needed;
@@ -261,9 +368,11 @@ function ensureThermalRegionalCache(device, particleCount) {
       size: needed * 16,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
     });
+    // Double-packed buffer: [0..needed-1] = Stefan-Boltzmann radiative flux,
+    //                       [needed..2*needed-1] = LIVE Stage 1 Universal All-Property A3 [cp, k_th, log10_sigma, eps]!
     cache.radiativeFluxBuffer = keyDevice.createBuffer({
       label: `ulg-sph-thermal-a3-flux-${needed}`,
-      size: needed * 16,
+      size: needed * 2 * 16,
       usage: GPU_BUFFER_USAGE.STORAGE | (globalThis.GPUBufferUsage?.COPY_SRC ?? 0x04)
     });
     cache.lane = createRegionalClosureWorkerLane(keyDevice, {
@@ -280,8 +389,20 @@ function ensureThermalRegionalCache(device, particleCount) {
       heldOutPerAxis: 3,
       safetyFactor: 2
     });
+    cache.universalA3 = createUniversalMaterialA3SamplerWebGpu(keyDevice, {
+      materialIds: STUDIO_UNIVERSAL_A3_MATERIAL_IDS,
+      regionCapacity: SPH_THERMAL_REGIONAL_G4_REGION_COUNT,
+      memberCapacity: needed,
+      label: 'ulg-sph-studio-universal-a3'
+    });
   }
   return cache;
+}
+
+export function getSphThermalRegionalUniversalA3Sampler(device) {
+  if (!device) return null;
+  const cached = cacheByDevice.get(unwrapWebGpuCacheDevice(device));
+  return cached?.universalA3 ?? null;
 }
 
 export function getSphThermalRegionalClosureLane(device) {
@@ -339,9 +460,11 @@ export function destroySphThermalRegionalClosureResources(device) {
   const cached = cacheByDevice.get(keyDevice);
   if (!cached) return false;
   if (cached.lane) destroyRegionalClosureWorkerLane(cached.lane);
+  if (cached.universalA3) { try { cached.universalA3.dispose(); } catch {} }
   cached.membersBuffer?.destroy?.();
   cached.radiativeFluxBuffer?.destroy?.();
   cached.packParamsBuffer?.destroy?.();
+  cached.sphMatLutBuffer?.destroy?.();
   cached.consumerParamsBuffer?.destroy?.();
   cached.consumerStatsBuffer?.destroy?.();
   cacheByDevice.delete(keyDevice);
@@ -351,8 +474,8 @@ export function destroySphThermalRegionalClosureResources(device) {
 /**
  * Consume the active A3 thermal regional closure GPU table (`rf_eval` over
  * `ADOPTED` homogeneous octants with exact `(T/300)^4` fallback for
- * heterogeneous/unadopted octants) into the resident per-particle radiative
- * flux buffer inside the caller's compute pass (0 extra passes).
+ * heterogeneous/unadopted octants) + LIVE Stage 1 Universal All-Property A3 outputs
+ * into the resident per-particle buffer inside the caller's compute pass (0 extra passes).
  */
 export function encodeSphThermalRegionalRadiationConsumer(device, encoder, {
   particleCount,
@@ -362,12 +485,13 @@ export function encodeSphThermalRegionalRadiationConsumer(device, encoder, {
 } = {}) {
   const lane = getSphThermalRegionalClosureLane(device);
   const cache = device ? cacheByDevice.get(unwrapWebGpuCacheDevice(device)) : null;
-  if (!lane || !cache?.membersBuffer || !cache?.radiativeFluxBuffer || !(particleCount > 0)) {
+  if (!lane || !cache?.universalA3 || !cache?.membersBuffer || !cache?.radiativeFluxBuffer || !(particleCount > 0)) {
     return null;
   }
   const bindings = regionalClosureLaneBindings(lane);
   const regionStatesBuf = bindings?.regionStateBuffer ?? bindings?.statesBuffer ?? null;
   if (!bindings?.tableBuffer || !regionStatesBuf) return null;
+  const uniBufs = cache.universalA3.getResidentBuffers();
   const regionCount = SPH_THERMAL_REGIONAL_G4_REGION_COUNT;
   const tAmbNorm = Math.pow(Math.max(1e-3, Number(ambientTemperatureK) || 293.15) / 300.0, 4);
   const sigma300_4 = 5.670374419e-8 * Math.pow(300.0, 4);
@@ -377,6 +501,7 @@ export function encodeSphThermalRegionalRadiationConsumer(device, encoder, {
   const cf = new Float32Array(cBytes);
   cu[0] = particleCount;
   cu[1] = regionCount;
+  cu[2] = cache.memberCapacity;
   cf[4] = tAmbNorm;
   cf[5] = sigma300_4;
   cf[6] = eps;
@@ -392,7 +517,9 @@ export function encodeSphThermalRegionalRadiationConsumer(device, encoder, {
       { binding: 2, resource: { buffer: bindings.tableBuffer } },
       { binding: 3, resource: { buffer: regionStatesBuf } },
       { binding: 4, resource: { buffer: cache.radiativeFluxBuffer } },
-      { binding: 5, resource: { buffer: cache.consumerStatsBuffer } }
+      { binding: 5, resource: { buffer: cache.consumerStatsBuffer } },
+      { binding: 6, resource: { buffer: uniBufs.outPropsBuf } },
+      { binding: 7, resource: { buffer: uniBufs.outMetaBuf } }
     ]
   });
   const activePass = pass ?? encoder.beginComputePass({ label: 'ulg-sph-thermal-a3-consumer-pass' });
@@ -406,20 +533,23 @@ export function encodeSphThermalRegionalRadiationConsumer(device, encoder, {
   return Object.freeze({
     radiativeFluxBuffer: cache.radiativeFluxBuffer,
     consumerStatsBuffer: cache.consumerStatsBuffer,
+    universalPropsBuffer: uniBufs.outPropsBuf,
+    universalMetaBuffer: uniBufs.outMetaBuf,
     consumedSchedules: cache.consumedSchedules
   });
 }
 
 /**
- * Encode one GPU-resident A3 G4-cell thermal/phase regional closure tick
- * (pack + evaluate + G5 CAS schedule-boundary adopt) inside ONE single compute
- * pass with zero host readbacks.
+ * Encode one GPU-resident A3 G4-cell thermal/phase + Stage 1 Universal All-Property
+ * regional closure tick (pack + evaluate + G5 CAS adopt + Universal A3 + consumer)
+ * inside ONE single compute pass with zero host readbacks.
  */
 export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   stateBuffer,
   thermoBuffer,
   particleCount,
   boxDimsM = [1, 1, 1],
+  ambientPressurePa = 101325.0,
   scheduleId = null,
   verify = false
 } = {}) {
@@ -434,6 +564,7 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
     return null;
   }
   const cache = ensureThermalRegionalCache(device, particleCount);
+  const uniBufs = cache.universalA3.getResidentBuffers();
   const regionCount = SPH_THERMAL_REGIONAL_G4_REGION_COUNT;
   const dims = Array.isArray(boxDimsM) && boxDimsM.length === 3
     ? boxDimsM.map((v) => (Number.isFinite(Number(v)) && Number(v) > 1e-9 ? Number(v) : 1))
@@ -443,10 +574,12 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   const f32 = new Float32Array(paramsBytes);
   u32[0] = particleCount;
   u32[1] = regionCount;
+  u32[2] = uniBufs.matTable.count;
+  u32[3] = cache.sphMatLutCount;
   f32[4] = 1 / dims[0];
   f32[5] = 1 / dims[1];
   f32[6] = 1 / dims[2];
-  f32[7] = 0;
+  f32[7] = Math.log10(Math.max(1000.0, Number(ambientPressurePa) || 101325.0));
   device.queue.writeBuffer(cache.packParamsBuffer, 0, paramsBytes);
 
   const packGroup = createCachedExplicitBindGroup(device, {
@@ -456,11 +589,13 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
       { binding: 0, resource: { buffer: cache.packParamsBuffer } },
       { binding: 1, resource: { buffer: stateBuffer } },
       { binding: 2, resource: { buffer: thermoBuffer } },
-      { binding: 3, resource: { buffer: cache.membersBuffer } }
+      { binding: 3, resource: { buffer: cache.membersBuffer } },
+      { binding: 4, resource: { buffer: uniBufs.membersBuf } },
+      { binding: 5, resource: { buffer: cache.sphMatLutBuffer } }
     ]
   });
 
-  // Single compute pass for pack + evaluate + schedule-boundary G5 adopt.
+  // Single compute pass for pack + thermal G4 evaluate/adopt + LIVE Stage 1 Universal A3 + physics consumer!
   const pass = encoder.beginComputePass({ label: 'ulg-sph-thermal-a3-g4-schedule-tick' });
   pass.setPipeline(cache.packPipeline);
   pass.setBindGroup(0, packGroup);
@@ -480,6 +615,16 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
     pass
   });
   cache.adoptedSchedules += 1;
+
+  // LIVE Stage 1 Universal All-Property MLS-MPM A3 Representative Sampler (ALL 16 properties in SAME pass!)
+  cache.universalA3.encodeStep(encoder, {
+    membersBuffer: uniBufs.membersBuf,
+    regionCount,
+    memberCount: particleCount,
+    verify,
+    pass
+  });
+
   const consumed = encodeSphThermalRegionalRadiationConsumer(device, encoder, {
     particleCount,
     pass
@@ -497,7 +642,7 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   const thermalStatus = Object.freeze({
     schema: SPH_THERMAL_REGIONAL_CLOSURE_SCHEMA,
     active: true,
-    closure: 'thermal-radiation-t4-g4-octants',
+    closure: 'thermal-radiation-t4-g4-octants+universal-a3-16prop',
     ordinal: bindings.ordinal,
     regionCount,
     memberCount: particleCount,
@@ -507,6 +652,8 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
     thermalKernelPhysicsConsumerSteps: cache.physicsConsumedSteps,
     liveGpuConsumerActive: Boolean(consumed),
     livePhysicsConsumerActive: cache.physicsConsumedSteps > 0,
+    universalA3Active: true,
+    universalA3MaterialCount: uniBufs.matTable.count,
     externalSourceFingerprint: bindings.externalSourceFingerprint
   });
   globalThis.__ulgA3ThermalRegionalClosureStatus = thermalStatus;
@@ -520,6 +667,9 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
     membersBuffer: cache.membersBuffer,
     radiativeFluxBuffer: consumed?.radiativeFluxBuffer ?? cache.radiativeFluxBuffer,
     consumerStatsBuffer: consumed?.consumerStatsBuffer ?? cache.consumerStatsBuffer,
+    universalPropsBuffer: uniBufs.outPropsBuf,
+    universalMetaBuffer: uniBufs.outMetaBuf,
+    universalControlBuffer: uniBufs.controlBuf,
     bindings,
     status: thermalStatus
   });

@@ -285,6 +285,18 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
         vapor: gpuProof.rbmkNomTel?.vaporCount,
         leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100)
       },
+      rbmkAz5: {
+        mw: Math.round(gpuProof.rbmkAz5Tel?.thermalPowerMW || 0),
+        pMPa: Number((gpuProof.rbmkAz5Tel?.steamPressureMPa || 0).toFixed(2)),
+        tFuelK: Math.round(gpuProof.rbmkAz5Tel?.fuelTempK || 0),
+        ox: Number((gpuProof.rbmkAz5Tel?.machineSolidMaxOxideFrac || 0).toFixed(3)),
+        sf: Number((gpuProof.rbmkAz5Tel?.tubeFeaSafetyFactor || 0).toFixed(2)),
+        solVm: Math.round(gpuProof.rbmkAz5Tel?.machineSolidMaxVonMisesMPa || 0),
+        solFrac: gpuProof.rbmkAz5Tel?.machineSolidFracturedCount || 0,
+        solMelt: gpuProof.rbmkAz5Tel?.machineSolidMeltedCount || 0,
+        rupt: gpuProof.rbmkAz5Tel?.rupturedChannels || 0,
+        blown: gpuProof.rbmkAz5Tel?.elenaBlownOff
+      },
       msrNom: {
         neut3d: gpuProof.msrNomTel?.gpu3dNeutronicsActive,
         wallPts: gpuProof.msrNomTel?.hollowVesselWallParticles,

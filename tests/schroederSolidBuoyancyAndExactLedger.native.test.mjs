@@ -114,15 +114,24 @@ test('native Vulkan SOL-3 buoyancy (float/neutral/sink) and G2 exact-ledger melt
           const bodyVy = framePre[9] / framePre[3];
           // Place the hydrostatic support layer in contact with the bottom face
           // moving upward relative to the post-gravity body so each of the 9
-          // contacts transfers the displaced fluid weight (fluidMass * g * dt).
+          // contacts transfers the displaced fluid weight (fluidMass * g * dt)
+          // under exact Baraff rotational-compliant impulse denominator
+          // (1/m_f + 1/M + (r x n)^T I^{-1} (r x n)).
           const mBody = framePre[3];
-          const mEff = 1 / (1 / fluidMass + 1 / mBody);
-          const vTarget = bodyVy + (fluidMass * g * dt) / mEff;
+          const bodyX = framePre[0];
+          const bodyZ = framePre[2];
+          const invIx = framePre[16] > 1e-12 ? 1 / framePre[16] : 0;
+          const invIz = framePre[18] > 1e-12 ? 1 / framePre[18] : 0;
           let idx = 0;
           for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++) {
             const x = 1 + pitch * (i + 0.5);
             const y = bodyY - 1.5 * pitch - 0.5 * pitch + 0.0001; // exact contact, inside slop so Baumgarte=0
             const z = 1 + pitch * (k + 0.5);
+            const rx = x - bodyX;
+            const rz = z - bodyZ;
+            const rotInv = rz * rz * invIx + rx * rx * invIz;
+            const invMassEff = 1 / fluidMass + 1 / mBody + rotInv;
+            const vTarget = bodyVy + (fluidMass * g * dt) * invMassEff;
             state.set([x, y, z, fluidMass, 0, vTarget, 0, 1e5], idx * 8);
             thermo.set([1, 2, 300, rhoFluid, 0, 1, 0, 0, 0.01, 1, 0, radius], idx * 12);
             idx++;
@@ -130,7 +139,9 @@ test('native Vulkan SOL-3 buoyancy (float/neutral/sink) and G2 exact-ledger melt
           device.queue.writeBuffer(stateBuffer, 0, state);
           device.queue.writeBuffer(thermoBuffer, 0, thermo);
 
-          const pBefore = framePre[9] + nParticles * fluidMass * vTarget;
+          let pFluidBefore = 0;
+          for (let p = 0; p < nParticles; p++) pFluidBefore += fluidMass * state[p * 8 + 5];
+          const pBefore = framePre[9] + pFluidBefore;
           const e2 = device.createCommandEncoder();
           contactStage.encode(e2, dt, { fluidStateBuffer: stateBuffer, fluidThermoBuffer: thermoBuffer, particleCount: nParticles });
           device.queue.submit([e2.finish()]);

@@ -902,10 +902,8 @@ ${ULG_MATERIAL_PBR_WGSL}
 ${NUCLEAR_UNIFORMS_WGSL}
 
 struct SolidCellState {
-  pos_disp: vec4<f32>,
-  vel_melt: vec4<f32>,
-  thermo: vec4<f32>,
-  status: vec4<f32>,
+  s0: vec4<f32>, // x = temp_k, y = melt_h, z = damage_01, w = oxide_f
+  s1: vec4<f32>, // x = regime (0=solid, 1=melted, 2=fractured), y = vm_mpa, z = hoop_mpa, w = strain_norm
 };
 
 @group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
@@ -954,11 +952,7 @@ fn solid_vm_heatmap(t_in: f32) -> vec3<f32> {
       let cid_raw = vert_cell_idx[min(vid, n_idx - 1u)];
       if (cid_raw < n_st) {
         let cs = solid_states[cid_raw];
-        // Apply REAL live GPU elastic/thermal displacement directly to the rendered machine geometry!
-        if (cs.status.x < 0.5) {
-          pos = pos + cs.pos_disp.xyz * u.solid_vis.y;
-        }
-        s_meta = vec4<f32>(cs.thermo.x, cs.status.z, cs.thermo.z, cs.status.x);
+        s_meta = vec4<f32>(cs.s0.x, cs.s1.w, cs.s0.z, cs.s1.x);
       }
     }
   }
@@ -1927,8 +1921,8 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     ]
   });
   const dummyCellIdxBuf = device.createBuffer({ label: 'nuclear-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const dummySolidStateBuf = device.createBuffer({ label: 'nuclear-dummy-solid-state', size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 0]));
+  const dummySolidStateBuf = device.createBuffer({ label: 'nuclear-dummy-solid-state', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([300, 0, 0, 0, 0, 0, 0, 0]));
   const dummySolidSkinBg = device.createBindGroup({
     layout: solidSkinBgLayout,
     entries: [
@@ -2264,22 +2258,23 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       return dummySolidSkinBg;
     }
     const bufs = solidSession.getResidentSolidRenderBuffers();
-    if (!bufs || !bufs.stateBuffer) return dummySolidSkinBg;
+    const stateBuffer = bufs?.tetStateBuf || bufs?.stateBuf || bufs?.stateBuffer;
+    if (!stateBuffer) return dummySolidSkinBg;
     let sub = solidSkinBgCache.get(vesselCellIdxBuf);
     if (!sub) {
       sub = new WeakMap();
       solidSkinBgCache.set(vesselCellIdxBuf, sub);
     }
-    let bg = sub.get(bufs.stateBuffer);
+    let bg = sub.get(stateBuffer);
     if (!bg) {
       bg = device.createBindGroup({
         layout: solidSkinBgLayout,
         entries: [
           { binding: 0, resource: { buffer: vesselCellIdxBuf } },
-          { binding: 1, resource: { buffer: bufs.stateBuffer } }
+          { binding: 1, resource: { buffer: stateBuffer } }
         ]
       });
-      sub.set(bufs.stateBuffer, bg);
+      sub.set(stateBuffer, bg);
     }
     return bg;
   }
@@ -2632,10 +2627,10 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       pass1.draw(6, session.particleCount);
     }
 
-    // Stage 3 Unified Live Machine Solid Debris & Conformed Stress Renderer:
-    // Renders ALL melted molten-metal/FLiBe droplets (regime 1) & fractured ballistic shards (regime 2)
-    // emerging directly from ablated holes in the live-skinned machine solid walls!
-    // (Floating legacy FEA cylinders are 100% RETIRED; conformed Von Mises Stress X-Ray renders inline on the real hardware!)
+    // Direct 3D Volumetric T4 Continuum Mesh + Live Colliding Debris Renderer:
+    // Renders the ACTUAL deformed 3D tetrahedral continuum walls & wireframe directly from GPU nodal
+    // displacements (`nodeBuf` + `triIdxBuf` + `triTetBuf` + `tetStateBuf`) when Stress X-Ray is enabled,
+    // plus ALL detached molten-metal/FLiBe droplets (regime 1) & fractured 3D shards (regime 2) at all times!
     if (solidSession) {
       const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 250.0))) * Math.PI) / 180.0);
       machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
@@ -2644,9 +2639,11 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
         camRight,
         camUp,
         timeS,
-        dispExag: showFeaStressMesh ? 18.0 : 3.0,
-        showStressOverlay: false, // Inline surface stress heatmap is already conformed directly onto the skinned PBR geometry!
-        opacity: 0.72,
+        dispExag: showFeaStressMesh ? 20.0 : 3.0,
+        drawVolumetricMesh: Boolean(showFeaStressMesh),
+        showStressOverlay: Boolean(showFeaStressMesh),
+        wireGain: 0.55,
+        opacity: 0.85,
         radiusScale: 0.95,
         cutawayRad: openCutRad,
         cutawayCenterRad: Math.PI * 0.28,

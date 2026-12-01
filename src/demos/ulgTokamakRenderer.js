@@ -892,6 +892,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     camera,
     cutawayDeg = 250,
     showFieldLines = true,
+    showFeaStressMesh = false,
     lightMode = false,
     timeS = 0
   }) {
@@ -986,7 +987,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
       pass1.draw(6, session.particleCount);
     }
 
-    // 5. Stage 3B Live Melted Tungsten Divertor Droplets & Fractured Shards directly from GPU solid state!
+    // 5. Direct 3D Volumetric T4 Tokamak Mesh (when Stress X-Ray active) + Live Melted W Droplets & Fractured Shards!
     const solidSession = session.getMachineSolidSession?.() || null;
     if (solidSession) {
       const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 250.0))) * Math.PI) / 180.0);
@@ -996,9 +997,11 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
         camRight,
         camUp,
         timeS,
-        dispExag: 3.0,
-        showStressOverlay: false,
-        opacity: 0.72,
+        dispExag: showFeaStressMesh ? 20.0 : 3.0,
+        drawVolumetricMesh: Boolean(showFeaStressMesh),
+        showStressOverlay: Boolean(showFeaStressMesh),
+        wireGain: 0.55,
+        opacity: 0.85,
         radiusScale: 0.95,
         cutawayRad: openCutRad,
         cutawayCenterRad: Math.PI * 0.28,

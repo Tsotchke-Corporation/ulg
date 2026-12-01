@@ -36,8 +36,8 @@ import {
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
-import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import { createRbmkSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
   createRbmkSpatialCoreWebGpu
@@ -489,41 +489,20 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     label: `${label}-sph`
   });
 
-  // Live 3D GPU Tetrahedral FEA on a representative 0.40 m gauge section of the hollow Zr-2.5%Nb RBMK Pressure Tube (r=44mm, t=4mm)!
-  // Well-conditioned 2-layer T4 mesh + telescopic expansion-bellows nominal reference T=555 K (1 compute pass/step!)
-  const pressureTubeSolid = createConvexCylinderSolid({
-    id: 'rbmk-zr-nb-pressure-tube',
-    radius: 0.044,
-    length: 0.40,
-    axis: 'y',
-    segments: 16,
-    materialId: 'Zr97_5Nb2_5',
-    wallThicknessM: 0.004,
-    endWallThicknessM: 0.006,
-    openEnds: false,
-    initialTempK: 558.0
-  });
-  const pressureTubeFea = createConvexSolidFeaSessionWebGpu(device, {
-    solid: pressureTubeSolid,
-    radialLayers: 2,
-    axialDivs: 4,
-    circumferentialDivs: 16,
-    boundaryMode: 'vessel-symmetric',
-    closedEnds: true,
-    refTempK: 555.0,
-    initialTempK: 558.0,
-    pInnerPa: state.steamPressureMPa * 1e6,
-    tInnerK: 558.0,
-    hInnerWM2K: 4200.0,
-    tOuterK: 575.0,
-    hOuterWM2K: 35.0,
-    label: `${label}-tube-fea`
-  });
-  // Live Stage 3C Unified Multi-Material RBMK Machine Solids (16 Zr-2.5%Nb tubes + C graphite + UO2 + Steel drums!)
+  // Single Authoritative 3D Volumetric Multi-Material RBMK-1000 Continuum Solids
+  // (16 Zr-2.5%Nb 4mm pressure tubes + C graphite + UO2 + twin 110mm Steel steam drums — Live Stage 1 A3 + Baker-Just + 2^-149 Mass!)
   const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
     facility: 'rbmk',
+    gpuCoupledMode: true,
     label: `${label}-machine-solids`
   });
+  const solidCoupler = createRbmkSolidCouplerWebGpu(device, {
+    machineSolids,
+    rbmkMechBuf: spatialCore.getResidentMechBuffer(),
+    label: `${label}-solid-coupler`
+  });
+  // Direct 2-Way GPU Feedback: 3D Zr breach area + Baker-Just H2 moles drive GPU Elena biological shield!
+  spatialCore.attachMachineSolidFeedback(machineSolids.getFeedbackBuffer());
 
   // Hoist ULG-derived rigid-body masses & inertias ONCE at init (zero hot-loop allocation!)
   const elenaGeom = computeUlgComponentMassAndInertia({
@@ -642,7 +621,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     state.xenonNorm = Math.max(0.02, Math.min(2.5, spSum.meanXenonNorm || state.xenonNorm));
     state.voidFractionEffective = Math.max(0.0, Math.min(1.0, Math.max(spSum.meanVoidFrac || 0.0, state.voidFractionGpu * 0.65)));
     state.fuelTempK = Math.max(340.0, Math.min(3450.0, spSum.maxFuelTempK || state.fuelTempK));
-    state.steamPressureMPa = Math.max(0.101, Math.min(24.0, spSum.steamPressureMPa || spSum.maxChannelPressureMPa || state.steamPressureMPa));
+    state.steamPressureMPa = Math.max(0.101, Math.min(80.0, spSum.steamPressureMPa || spSum.maxChannelPressureMPa || state.steamPressureMPa));
 
     // Advisory analytical reactivity breakdown for SKALA HUD readout (NOT overriding GPU neutronics!)
     const react = evaluateRbmkReactivity({
@@ -772,7 +751,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       elenaTiltRad: state.elenaTiltRad,
       elenaTiltAxisAngleRad: state.elenaTiltAxisAngleRad,
       capHopHeightM: state.capHopHeightM,
-      hydrogenKg: state.hydrogenKg,
+      hydrogenKg: state.hydrogenKg + (machineSolids.getTelemetry().h2GeneratedMoles || 0) * 0.002016,
       sphLiquidCount: state.sphLiquidCount,
       vaporCount: state.vaporCount,
       fracturedCount: state.fracturedCount,
@@ -783,14 +762,17 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       coreCellCount: spatialCore.cellCount,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       pressureTubeFeaActive: true,
-      tubeFeaMaxVonMisesMPa: pressureTubeFea.getTelemetry().maxVonMisesMPa,
-      tubeFeaSafetyFactor: pressureTubeFea.getTelemetry().safetyFactor,
+      tubeFeaMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      tubeFeaSafetyFactor: machineSolids.getTelemetry().safetyFactor,
       unifiedMachineSolidsActive: true,
       machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
       machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
       machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
       machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
       machineSolidMaxOxideFrac: machineSolids.getTelemetry().maxOxideFrac,
+      machineSolidH2Moles: machineSolids.getTelemetry().h2GeneratedMoles,
+      machineSolidExactMassConserved: machineSolids.getTelemetry().exactMassLedgerConserved,
+      machineSolidA3Active: machineSolids.getTelemetry().a3Active,
       scientificValidation: false
     });
   }
@@ -848,28 +830,15 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
 
   async function step({ substeps = 3, dt = 1 / 200, dtMacroS = 0.08, readTelemetry = false } = {}) {
     if (disposed) return lastTelemetry;
-    const spNow = spatialCore.getSummary();
-    const dryoutBlend = Math.max(0.0, Math.min(1.0, (state.voidFractionEffective - 0.55) / 0.40));
-    const peakFuelNow = Math.max(state.fuelTempK, spNow.maxFuelTempK || 600.0);
-    const tTubeInnerK = Math.min(2400.0, 558.0 + Math.max(0.0, peakFuelNow - 950.0) * (0.12 + 0.48 * dryoutBlend));
-    pressureTubeFea.setLoads({
-      pInnerPa: Math.max(0.0, Math.max(state.steamPressureMPa, spNow.maxChannelPressureMPa || 0) - 0.101) * 1e6,
-      tInnerK: tTubeInnerK
-    });
-    const tubeFeaTel = pressureTubeFea.getTelemetry();
-    const zrMeltK = materials.zircaloy?.meltTempK || 1668.0;
-    const zrYieldRoomMPa = materials.zircaloy?.yieldMPa || 282.2;
-    const tTubeMaxK = Math.max(tubeFeaTel?.maxTempK || 558.0, peakFuelNow * (0.58 + 0.35 * state.voidFractionEffective));
-    const zrYieldHotMPa = zrYieldRoomMPa * Math.max(0.14, 1.0 - Math.max(0.0, tTubeMaxK - 780.0) / Math.max(300.0, zrMeltK - 780.0));
-    const feaHotYieldRatio = (tubeFeaTel?.maxVonMisesMPa || 0) / Math.max(15.0, zrYieldHotMPa);
+    const solidTelPrev = machineSolids.getTelemetry();
+    const feaHotYieldRatio = solidTelPrev?.role0MaxYieldRatio || 0;
     const shouldReadSpatial = readTelemetry || (stepIndex % 2 === 0);
-    const liveRbmkPMPa = Math.min(34.0, Math.max(state.steamPressureMPa, spNow.maxChannelPressureMPa || 6.9));
-    machineSolids.setLoads({
-      roleSinkT: [tTubeInnerK, Math.max(520.0, state.graphiteTempK || 740.0), peakFuelNow, 560.0],
-      roleHeatMWPerM3: [tTubeInnerK > 1350.0 ? 280.0 : 0.0, 0.0, peakFuelNow > 2400.0 ? 900.0 : 0.0, 0.0],
-      internalPressureMPa: liveRbmkPMPa,
-      steamOxidizer01: 1.0
-    });
+
+    // 1. Step WCSPH core + 12x12x12 3D GPU 2-group neutronics + 2-Way 3D Volumetric RBMK Solids
+    //    chained into the SAME CommandEncoder / queue.submit (zero extra submit, zero trigger hacks!)
+    let doSolRead = false;
+    const coolantSinkK = Math.max(480.0, Math.min(620.0, 520.0 + (state.condenserTempK - 180.0) * 0.25));
+    const wetCoolH = 220.0 * Math.max(0.08, 1.0 - state.voidFractionEffective * 0.88);
     const [dynTel, spatialTel] = await Promise.all([
       dynamicsSession.step({
         dt,
@@ -896,11 +865,20 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         feaHotYieldRatio,
         substeps: Math.max(2, Math.min(6, Math.trunc(substeps) + 1)),
         dtS: dtMacroS,
-        readTelemetry: shouldReadSpatial
-      }),
-      pressureTubeFea.step({ iterations: 80, dtThermalS: dtMacroS, readTelemetry: shouldReadSpatial }),
-      machineSolids.step({ substeps: 2, dtS: dtMacroS, readTelemetry: shouldReadSpatial })
+        readTelemetry: shouldReadSpatial,
+        onBeforeSubmit: (enc, liveCellsBuf) => {
+          solidCoupler.encodeDeposit(enc, liveCellsBuf);
+          machineSolids.setLoads({
+            gpuCoupled: true,
+            roleSinkT: [coolantSinkK, 540.0, coolantSinkK + 40.0, 360.0],
+            roleHConv: [wetCoolH, 32.0, wetCoolH * 0.5, 28.0]
+          });
+          doSolRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: shouldReadSpatial });
+        }
+      })
     ]);
+    if (doSolRead) await machineSolids.finishReadback();
+
     stepIndex += 1;
     simTimeS += dtMacroS;
     lastTelemetry = evolveCoupledPhysics(dtMacroS, dynTel, spatialTel);
@@ -912,7 +890,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     disposed = true;
     spatialCore.dispose();
     dynamicsSession.dispose();
-    pressureTubeFea.dispose();
+    solidCoupler.dispose();
     machineSolids.dispose();
   }
 
@@ -924,8 +902,8 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     materials,
     getDynamicsSession: () => dynamicsSession,
     getSpatialCoreSession: () => spatialCore,
-    getPressureTubeFeaSession: () => pressureTubeFea,
-    getPrimaryFeaSession: () => pressureTubeFea,
+    getPressureTubeFeaSession: () => machineSolids,
+    getPrimaryFeaSession: () => machineSolids,
     getMachineSolidSession: () => machineSolids,
     getSkalaSnapshot: () => spatialCore.getSkalaSnapshot(),
     getRigidBodySpecs: () => sceneSpecs.rigidBodySpecs,

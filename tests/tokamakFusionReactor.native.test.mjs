@@ -113,6 +113,16 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER Q=10, B0=0 ballistic 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join(' | ')}`);
     assert.equal(gpuProof.status, 'ok');
     assert.equal(gpuProof.gpuErrors.length, 0, `WebGPU errors: ${gpuProof.gpuErrors.join(' | ')}`);
+    console.log('[TOKAMAK-VULKAN]', JSON.stringify({
+      iterQ: +gpuProof.iterTel.fusionGainQ.toFixed(2),
+      iterDivK: +gpuProof.iterTel.divertorTempK.toFixed(1),
+      iterWImp: +gpuProof.iterTel.tungstenImpurityFrac.toExponential(2),
+      iterMelt: gpuProof.iterTel.machineSolidMeltedCount,
+      disDivK: +gpuProof.disruptTel.divertorTempK.toFixed(1),
+      disWImp: +gpuProof.disruptTel.tungstenImpurityFrac.toExponential(2),
+      disMelt: gpuProof.disruptTel.machineSolidMeltedCount,
+      disQ95: +gpuProof.disruptTel.q95.toFixed(2)
+    }));
 
     // ITER burning plasma assertions
     assert.ok(gpuProof.iterTel.confinementFrac > 0.85, `ITER confinement must be >85%, got ${gpuProof.iterTel.confinementFrac}`);
@@ -150,6 +160,27 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER Q=10, B0=0 ballistic 
     await uiPage.waitForFunction(() => Boolean(window.__ulgTokamakDemo), { timeout: 30_000 });
     await uiPage.evaluate(() => window.__ulgTokamakDemo.stepOnce(12));
     await uiPage.waitForTimeout(800);
+    const iterUiState = await uiPage.evaluate(() => window.__ulgTokamakDemo.getState());
+    console.log('[TOKAMAK-UI-ITER]', JSON.stringify({
+      B0: +(iterUiState.machineTelemetry?.biotSavartFieldT || 0).toFixed(2),
+      quench: +(iterUiState.machineTelemetry?.quenchedFraction || 0).toFixed(3),
+      Q: +(iterUiState.telemetry?.fusionGainQ || 0).toFixed(2),
+      Tkev: +(iterUiState.telemetry?.coreTempKev || 0).toFixed(2),
+      divK: +(iterUiState.telemetry?.divertorTempK || 0).toFixed(1),
+      wImp: +(iterUiState.telemetry?.tungstenImpurityFrac || 0).toExponential(2),
+      frac: iterUiState.telemetry?.machineSolidFracturedCount,
+      melt: iterUiState.telemetry?.machineSolidMeltedCount,
+      roleIntact: iterUiState.telemetry?.machineSolidRoleIntact,
+      roleMaxTempK: iterUiState.telemetry?.machineSolidRoleMaxTempK
+    }));
+    assert.ok((iterUiState.machineTelemetry?.biotSavartFieldT || 0) > 3.5,
+      `Live tokamak.html ITER TF coils MUST stay energized (>3.5 T), got ${iterUiState.machineTelemetry?.biotSavartFieldT}`);
+    assert.ok((iterUiState.machineTelemetry?.quenchedFraction || 0) < 0.05,
+      `Live tokamak.html nominal ITER TF coils must stay superconducting (<5% quench), got ${iterUiState.machineTelemetry?.quenchedFraction}`);
+    assert.ok((iterUiState.telemetry?.fusionGainQ || 0) > 4.0,
+      `Live tokamak.html ITER Q=10 MUST stay burning (Q>4), got Q=${iterUiState.telemetry?.fusionGainQ}, T=${iterUiState.telemetry?.coreTempKev}`);
+    assert.equal(iterUiState.telemetry?.machineSolidFracturedCount, 0,
+      `Live tokamak.html nominal ITER TF coils must have 0 fractures, got ${iterUiState.telemetry?.machineSolidFracturedCount}`);
     const png1 = await uiPage.screenshot(SHOT_DIR ? { path: path.join(SHOT_DIR, '01-tokamak-iter-q10.png') } : {});
     await uiPage.evaluate(() => window.__ulgTokamakDemo.stepOnce(12));
     await uiPage.waitForTimeout(500);

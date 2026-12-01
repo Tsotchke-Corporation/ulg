@@ -226,7 +226,26 @@ test('Chernobyl RBMK 3D Spatial Core Grid, 4 Rod Banks & Zero Fake-Animation Sou
     assert.ok(picSrc.includes('SAMPLE_BIOT_SAVART_GRID_WGSL'), `${rel} must consume live 3D GPU Biot-Savart field grid`);
     assert.ok(picSrc.includes('sample_biot_savart_toroidal'), `${rel} must trilinearly sample toroidal 3D Biot-Savart grid`);
     assert.ok(picSrc.includes('attachBiotSavartGrid'), `${rel} must expose attachBiotSavartGrid(machineSession)`);
+    assert.ok(picSrc.includes('(vel / gamma_p)'), `${rel} must use exact relativistic 4-velocity Boris push (vel / gamma_p)`);
+    assert.ok(picSrc.includes('createConvexSolidFeaSessionWebGpu'), `${rel} must dogfood ULG 3D GPU FEA on its cryostat shell`);
   }
+
+  // Zero-shortcut first-principles audits across all 5 nuclear engines & renderer
+  const rbmkSpatialSrc = fs.readFileSync(new URL('../src/runtime/nuclear/rbmkSpatialCoreGpu.js', import.meta.url), 'utf8');
+  assert.ok(!rbmkSpatialSrc.includes('-0.085'), 'RBMK spatial core must never use unphysical negative absorption cross-section');
+  assert.ok(!rbmkSpatialSrc.includes('p_chan >= 12.6 || t_fuel >= 2150'), 'RBMK tube rupture must use pure hoop vs softened yield, not hardcoded thresholds');
+  assert.ok(rbmkSrc.includes('createConvexSolidFeaSessionWebGpu'), 'RBMK must dogfood 3D GPU FEA on its Zr-2.5%Nb pressure tube');
+  assert.ok(rbmkSrc.includes('waterBathChemical: true'), 'RBMK must enable Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 oxidation chemistry');
+  assert.ok(msrSrc.includes('createConvexSolidFeaSessionWebGpu'), 'Thorium MSR must dogfood 3D GPU FEA on its Hastelloy-N vessel');
+  assert.ok(!msrSrc.includes('sin(mp.time_s * 3.5'), 'Thorium MSR must not use scripted sin(time) Xe bubble wobble');
+  const accSrc = fs.readFileSync(new URL('../src/runtime/plasma/particleAcceleratorGpu.js', import.meta.url), 'utf8');
+  assert.ok(!accSrc.includes('G_focus'), 'Accelerator must use pure div(B)=0, curl(B)=0 FODO quadrupoles without Maxwell-violating G_focus');
+  assert.ok(!accSrc.includes('(ap.v_ref - v_now) * 0.65'), 'Accelerator must use oscillating RF phase stability, not an artificial speed thermostat');
+  const renSrc = fs.readFileSync(new URL('../src/demos/ulgNuclearInfrastructureRenderer.js', import.meta.url), 'utf8');
+  assert.ok(!renSrc.includes('cam_pos_time.w * 18.0'), 'Renderer must not animate RBMK cap hop with sin(time)');
+  assert.ok(!renSrc.includes('cam_pos_time.w * 7.5'), 'Renderer must not animate RF cavities with sin(time)');
+  assert.ok(!renSrc.includes('temp_k + 850.0'), 'Renderer must not add fake +850 K Planck temperature offset to coil quench');
+  assert.ok(!renSrc.includes('temp_k + 340.0'), 'Renderer must not add fake +340 K Planck temperature offset to MSR salt');
 });
 
 test('Thorium Molten Salt Reactor (LFTR/MSR): Gate 1 Th-232->U-233 Q, atmospheric FLiBe, negative alpha_T & freeze-plug subcriticality', () => {

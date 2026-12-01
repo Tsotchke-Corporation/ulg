@@ -42,6 +42,7 @@ import {
   ULG_DERIVED_DRIVERS_INERTIA_KG_M2,
   ULG_DERIVED_DRY_RAIL_MU,
   ULG_DERIVED_HP_CROSSHEAD_MASS_KG,
+  ULG_DERIVED_ROD_ELASTIC_COMPLIANCE,
   ULG_P_ATM_PA,
   ULG_STEAM_R_J_KGK,
   computeExactSliderCrossheadX
@@ -312,12 +313,14 @@ const VALVE_PORT_W_M: f32 = 0.055;
 struct SteamXpbdParams {
   // x = dt_sub, y = dt_total, z = boiler_gauge_bar, w = superheat_temp_k
   time_boiler: vec4<f32>,
-  // x = regulator_frac, y = cutoff_frac, z = brake_frac, w = grade_permille
+  // x = regulator_frac, y = hp_cutoff_frac, z = brake_frac, w = grade_permille
   cab_ctrl: vec4<f32>,
   // x = rail_wetness, y = sanding_on (0/1), z = starting_valve (0/1), w = train_mass_tonnes
   track_ctrl: vec4<f32>,
   // x = loco_mass_tonnes, y = adhesive_mass_tonnes, z = n_sub, w = n_per_chamber
   mass_cfg: vec4<f32>,
+  // x = lp_cutoff_frac, y = rod_elastic_compliance, z = unused, w = unused
+  extra_ctrl: vec4<f32>,
   // x = total_cyl_particles, y = frame_seed, z = frame_reset_flag, w = unused
   counts: vec4<u32>,
 };
@@ -848,7 +851,9 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   let p_boiler_abs = P_ATM_PA + p_boiler_bar * 1e5;
   let t_sup = max(373.15, u.time_boiler.w);
   let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
-  let cut = clamp(u.cab_ctrl.y, -0.75, 0.75);
+  let cut_hp = clamp(u.cab_ctrl.y, -0.75, 0.75);
+  let cut_lp = clamp(u.extra_ctrl.x, -0.75, 0.75);
+  let rod_alpha = max(0.0, u.extra_ctrl.y) * inv_dt2;
   let brk = clamp(u.cab_ctrl.z, 0.0, 1.0);
   let grade_pm = u.cab_ctrl.w;
   let wetness = clamp(u.track_ctrl.x, 0.0, 1.0);
@@ -1015,13 +1020,14 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
           let ty = -r_c * c_th;
           let grad_x = nx;
           let grad_th = -(nx * tx + ny * ty);
-          let w_eff = w_c * grad_x * grad_x + w_wheel * grad_th * grad_th;
-          let d_lam = -C_val / max(1e-12, w_eff);
+          let w_eff = w_c * grad_x * grad_x + w_wheel * grad_th * grad_th + rod_alpha;
+          let d_lam = -(C_val + rod_alpha * rod_lam[c]) / max(1e-12, w_eff);
           rod_lam[c] = rod_lam[c] + d_lam;
           p_cross[c] = p_cross[c] + w_c * grad_x * d_lam;
           d_angle = d_angle + w_wheel * grad_th * d_lam;
           if (p_cross[c] < pin_x + 0.5) { p_cross[c] = pin_x + l_m; }
-          if (it == 15u) { rod_max_err = max(rod_max_err, abs(C_val)); }
+          // Exact XPBD elastic constraint residual |C(x) + alpha_tilde * lambda| (Hooke's law stretch is physical!)
+          if (it == 15u) { rod_max_err = max(rod_max_err, abs(C_val + rod_alpha * rod_lam[c])); }
         }
       }
 
@@ -1140,7 +1146,9 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     let prev_cb_x = xst.cyl_comb[c].z;
 
     let trun = vec2<f32>(TRUN_X, TRUN_Y);
-    let cut_ratio = clamp(cut / 0.75, -1.0, 1.0);
+    // Independent HP vs LP Walschaerts cut-off! LP Cut-Off Trim physically governs cylinders 0 & 1!
+    let cyl_cut = select(cut_lp, cut_hp, c == 2u);
+    let cut_ratio = clamp(cyl_cut / 0.75, -1.0, 1.0);
     let slot_off = -cut_ratio * 0.24;
 
     let cross_rel = xst.cyl_cross[c].x - cyl_x_cross0(c);
@@ -1236,14 +1244,29 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
         hp_mep_sum = hp_mep_sum + (pv_hist[k].y - pv_hist[47u - k].y);
         lp_mep_sum = lp_mep_sum + (pv_hist[48u + k].y - pv_hist[95u - k].y);
       }
-      let hp_mep = select(max(0.0, hp_mep_sum / 24.0), 0.0, reg <= 0.005 || p_boiler_bar <= 0.05);
-      let lp_mep = select(max(0.0, lp_mep_sum / 24.0), 0.0, reg <= 0.005 || p_boiler_bar <= 0.05);
+      let hp_mep = select(abs(hp_mep_sum) / 24.0, 0.0, reg <= 0.005 || p_boiler_bar <= 0.05);
+      let lp_mep = select(abs(lp_mep_sum) / 24.0, 0.0, reg <= 0.005 || p_boiler_bar <= 0.05);
+
+      // Authentic 4-beat LP exhaust blast intensity strictly from LIVE GPU LP exhaust mass flow & LP valve ports!
+      // Zero sin(crank * 3.0) chuff fakes!
+      let lp_valve_open = max(
+        clamp((abs(xst.cyl_valve[0].x) - VALVE_LAP_M) / VALVE_PORT_W_M, 0.0, 1.0),
+        clamp((abs(xst.cyl_valve[1].x) - VALVE_LAP_M) / VALVE_PORT_W_M, 0.0, 1.0)
+      );
+      let lp_blast_norm = select(
+        0.0,
+        clamp((exh_rate / 4.2) * (0.45 + 0.85 * lp_valve_open), 0.0, 1.8),
+        exh_rate > 0.02
+      );
+      // True Coulomb wheel-rail slip power dissipation |F_rail * (v_rim - v_train)| (W -> normalized)!
+      let slip_power_norm = clamp(abs(avg_trac * (v_rim - xst.core0.z)) / 1.8e5, 0.0, 2.0);
 
       xst.core4.y = xst.frame_acc[1].z;
       xst.core4.z = xst.frame_acc[3].z / n_s;
       xst.core4.w = hp_mep;
       xst.core5 = vec4<f32>(lp_mep, xst.frame_acc[3].x, xst.frame_acc[3].y, xst.cyl_valve[0].x);
-      xst.meta_pad[0] = vec4<f32>(cut, reg, p_boiler_bar, max(0.0, (xst.core1.x - P_ATM_PA) * 1e-5));
+      xst.meta_pad[0] = vec4<f32>(cut_hp, reg, p_boiler_bar, max(0.0, (xst.core1.x - P_ATM_PA) * 1e-5));
+      xst.meta_pad[1] = vec4<f32>(lp_blast_norm, slip_power_norm, cut_hp, cut_lp);
       xst.frame_acc[3].w = 0.0; // Signal clean reset on substep 0 of the next frame batch!
     }
   }
@@ -1260,7 +1283,13 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
       out_v = vec4<f32>(shift, 0.0, 1.0, 0.0);
     } else if (lidx >= 2u && lidx <= 13u) {
       let ai = lidx - 2u;
-      let ang = -xst.core0.x * sh_axle_rat[ai];
+      // Driven axles 0..3 roll with coupled XPBD driver angle; unpowered bogie/truck/tender axles 4..11
+      // roll strictly with actual train distance on rail (NEVER spinning wildly during driving-wheel slip)!
+      let ang = select(
+        -xst.core0.w / max(0.25, sh_axle_r[ai]),
+        -xst.core0.x * sh_axle_rat[ai],
+        ai < 4u
+      );
       out_v = vec4<f32>(sh_axle_x[ai], sh_axle_r[ai], cos(ang), sin(ang));
     } else if (lidx == 14u || lidx == 15u) {
       let s = lidx - 14u;
@@ -1388,7 +1417,7 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
 
   const uniformBuf = device.createBuffer({
     label: `${label}-uniform`,
-    size: 80,
+    size: 96,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
   const cylSteamBuf = device.createBuffer({
@@ -1526,6 +1555,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     gpuTotalPistonCollisions: 0,
     gpuActiveCylSteamParticles: Math.round(totalCylParticles * 0.35),
     gpuCylSteamCapacity: totalCylParticles,
+    lpExhaustBlastNorm: 0.0,
+    wheelSlipPowerNorm: 0.0,
     hpMepBar: 0.0,
     lpMepBar: 0.0,
     hpPvLoop: defaultPvLoop(),
@@ -1535,7 +1566,7 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
   let cumulativeCollisions = 0;
 
   /**
-   * Encode all `nSub` coupled 3D Kinetic Steam Particle + 2-Way XPBD substeps into `commandEncoder`!
+   * Encode all `nSub` coupled 3D Kinetic Steam Particle + 2-Way XPBD substeps into ONE compute pass!
    * Returns `true` if GPU telemetry copy was appended (call `finishReadback()` after `queue.submit`).
    */
   function encodeStep(commandEncoder, {
@@ -1544,6 +1575,7 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     superheatTempK = 650.0,
     regulatorFrac = 0.0,
     cutoffFrac = 0.35,
+    lpCutoffFrac = undefined,
     brakeFrac = 0.0,
     gradePermille = 0.0,
     railWetness = 0.0,
@@ -1561,32 +1593,36 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     // Keep crank step <= 0.06 rad AND dt_sub <= 0.0038 s for smooth particle bounces & exact XPBD!
     const nSub = Math.max(16, Math.min(64, Math.max(Math.ceil((maxOmega * dtTot) / 0.055), Math.ceil(dtTot / 0.0036))));
     const dtSub = dtTot / nSub;
+    const hpCut = Math.max(-0.75, Math.min(0.75, Number(cutoffFrac) || 0.0));
+    const lpCut = Number.isFinite(Number(lpCutoffFrac))
+      ? Math.max(-0.75, Math.min(0.75, Number(lpCutoffFrac)))
+      : hpCut;
 
-    const ab = new ArrayBuffer(80);
-    new Float32Array(ab, 0, 16).set([
+    const ab = new ArrayBuffer(96);
+    new Float32Array(ab, 0, 20).set([
       dtSub, dtTot, Math.max(0.0, Number(boilerPressureGaugeBar) || 0.0), Math.max(373.15, Number(superheatTempK) || 620.0),
-      Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0)), Math.max(-0.75, Math.min(0.75, Number(cutoffFrac) || 0.0)),
+      Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0)), hpCut,
       Math.max(0.0, Math.min(1.0, Number(brakeFrac) || 0.0)), Number(gradePermille) || 0.0,
       Math.max(0.0, Math.min(1.0, Number(railWetness) || 0.0)), sandingOn ? 1.0 : 0.0, startingValveOpen ? 1.0 : 0.0,
       Math.max(0.0, Number(trainMassTonnes) || 650.0),
-      Math.max(50.0, Number(locoMassTonnes) || 229.0), Math.max(10.0, Number(adhesiveWeightTonnes) || 84.0), nSub, nPerCh
+      Math.max(50.0, Number(locoMassTonnes) || 229.0), Math.max(10.0, Number(adhesiveWeightTonnes) || 84.0), nSub, nPerCh,
+      lpCut, ULG_DERIVED_ROD_ELASTIC_COMPLIANCE, 0.0, 0.0
     ]);
-    new Uint32Array(ab, 64, 4).set([totalCylParticles, frameCounter, 1, 0]);
+    new Uint32Array(ab, 80, 4).set([totalCylParticles, frameCounter, 1, 0]);
     device.queue.writeBuffer(uniformBuf, 0, ab);
 
+    // Execute ALL nSub kinetic steam + 2-way XPBD dispatches inside ONE compute pass (<= 1 pass/step)!
+    const pass = commandEncoder.beginComputePass();
     for (let s = 0; s < nSub; s += 1) {
-      const pSteam = commandEncoder.beginComputePass();
-      pSteam.setPipeline(steamPipe);
-      pSteam.setBindGroup(0, steamBg);
-      pSteam.dispatchWorkgroups(steamWorkgroups);
-      pSteam.end();
+      pass.setPipeline(steamPipe);
+      pass.setBindGroup(0, steamBg);
+      pass.dispatchWorkgroups(steamWorkgroups);
 
-      const pXpbd = commandEncoder.beginComputePass();
-      pXpbd.setPipeline(xpbdPipe);
-      pXpbd.setBindGroup(0, xpbdBg);
-      pXpbd.dispatchWorkgroups(1);
-      pXpbd.end();
+      pass.setPipeline(xpbdPipe);
+      pass.setBindGroup(0, xpbdBg);
+      pass.dispatchWorkgroups(1);
     }
+    pass.end();
 
     const doRead = requestReadback && !readInFlight
       && stateReadBuf.mapState === 'unmapped'
@@ -1629,6 +1665,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
       const hpPeakBar = st[21];
       const lpPeakBar = st[22];
       const valveRightM = st[23];
+      const lpExhaustBlastNorm = Number.isFinite(st[152]) ? st[152] : 0.0;
+      const wheelSlipPowerNorm = Number.isFinite(st[153]) ? st[153] : 0.0;
       stateReadBuf.unmap();
 
       const pv = new Float32Array(pvReadBuf.getMappedRange());
@@ -1672,6 +1710,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
         gpuTotalPistonCollisions: cumulativeCollisions,
         gpuActiveCylSteamParticles: activeCylSteam,
         gpuCylSteamCapacity: totalCylParticles,
+        lpExhaustBlastNorm,
+        wheelSlipPowerNorm,
         hpMepBar,
         lpMepBar,
         hpPvLoop,

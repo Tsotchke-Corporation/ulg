@@ -441,11 +441,15 @@ export async function bootLocomotiveDemo() {
         ['GPU Steam-Piston', `${(tel.gpuActiveCylSteamParticles || 0).toLocaleString()}/${(tel.gpuCylSteamCapacity || 0).toLocaleString()} pts · ${Math.round((tel.gpuPistonCollisionCount || 0) / 1000)}k hits/step`],
         ['2-Way XPBD Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
-        ['ULG Gate 2 C+O₂→CO₂', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
+        ['ULG Gate 2 Reactions', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
+        ['Flue Exhaust Chem', tel.exhaustComposition?.active
+          ? `CO₂ ${tel.exhaustComposition.co2Pct.toFixed(0)}% · N₂ ${tel.exhaustComposition.n2Pct.toFixed(0)}% · CO ${tel.exhaustComposition.coPct.toFixed(1)}% · SO₂ ${Math.round(tel.exhaustComposition.so2Ppm / 1000)}k · NOx ${Math.round(tel.exhaustComposition.noxPpm / 1000)}k · Soot ${Math.round(tel.exhaustComposition.sootFrac * 100)}%`
+          : 'Idle / Zero Exhaust'],
         ['WCSPH Boiler H₂O', `${tel.gpuH2OLiquidCount || 0} liq / ${tel.gpuH2OVaporCount || 0} steam @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K`],
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],
         ['Cu Firebox / Fe Boiler', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
+        ['Boiler 3D FEA (T4)', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}×`],
         ['Sn Bronze Bearings', `${Math.round(tel.gpuMaxBronzeBearingK)} K · ${tel.materialElementCount.toLocaleString()} GPU elements`]
       ];
       kvGridEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
@@ -561,6 +565,7 @@ export async function bootLocomotiveDemo() {
   rebuildUi();
   updateTelemetryUi(session.getTelemetry());
 
+  let stepInFlight = false;
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -570,11 +575,14 @@ export async function bootLocomotiveDemo() {
       fpsVal = (frameCounter * 1000) / (now - lastFpsMs);
       frameCounter = 0; lastFpsMs = now;
     }
-    if (!paused) {
-      simElapsedS += 0.016;
+    if (!paused && !stepInFlight) {
+      stepInFlight = true;
+      simElapsedS += 0.05;
       const readTel = (frameCounter % 5) === 0;
-      const p = session.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel });
-      if (readTel) p.then((tel) => { if (!disposed) updateTelemetryUi(tel); }).catch(() => {});
+      session.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel })
+        .then((tel) => { if (!disposed && readTel) updateTelemetryUi(tel); })
+        .catch(() => {})
+        .finally(() => { stepInFlight = false; });
     }
     renderer.render({
       session,

@@ -618,6 +618,7 @@ struct MachineUniforms {
   circuit: vec4<f32>,        // x = coil_current_a, y = target_field_t, z = cryo_cool_frac, w = cryo_bath_k
   loads: vec4<f32>,          // x = core_heat_flux_mw, y = pressure_mpa, z = hot_spot_idx (-1 if none), w = hot_spot_mw
   sim_ctrl: vec4<f32>,       // x = dt_s, y = elem_count, z = is_magnetic (0/1), w = facility_mode
+  em_extra: vec4<f32>,       // x = dB_dt_t_per_s (Faraday quench eddy drive), y = rf_voltage_mv, z = 0, w = 0
 };
 
 struct MachineMaterialRow {
@@ -753,17 +754,23 @@ fn step_machine_elements(
       let i_dl = curr_a * dl * u.probe_turns.w;
       bs_contrib = 1.0e-7 * cross(cur.dir_dl.xyz * i_dl, r_vec) * inv_r3;
 
-      // Real Lorentz J x B Magnetic Pressure & Hoop Stress: sigma = (B^2 / (2*mu0)) * (R/t)
-      let b_now = abs(u.circuit.y) * clamp(abs(curr_a) / max(1.0, abs(bus_i) + 1.0), 0.0, 1.5);
+      // Real Lorentz J x B Magnetic Pressure & Hoop Stress preserving exact 1/R inner-leg high-field scaling!
+      let fmode_c = i32(round(u.sim_ctrl.w));
+      let r_el = max(0.45, length(cur.pos_rad.xz));
+      let r_probe = max(0.50, length(u.probe_turns.xz));
+      let b_geom_scale = select(1.0, clamp(r_probe / r_el, 0.55, 2.4), fmode_c == 0 || fmode_c == 1);
+      let b_now = abs(u.circuit.y) * b_geom_scale * clamp(abs(curr_a) / max(1.0, abs(bus_i) + 1.0), 0.0, 1.5);
       local_load = max(0.0, b_now);
       let mag_press_mpa = (local_load * local_load) / (2.0 * 1.256637e-6) * 1.0e-6;
       let hoop_mpa = mag_press_mpa * 6.5; // Thin-coil aspect amplification R/t
       stress_n = clamp(hoop_mpa / yield_mpa, 0.0, 2.5);
     } else {
       // ---- STRUCTURAL / PLASMA-FACING / RBMK Zr-TUBE / MSR HASTELLOY-N / RF CAVITY ELEMENTS ----
-      curr_a = select(0.0, u.circuit.x * 0.25, role == 2 && u.sim_ctrl.z > 0.5);
-      quench_f = 0.0;
       let fmode = i32(round(u.sim_ctrl.w));
+      // RF cavity surface current scales honestly from live rfVoltageMV (goes strictly 0 A when RF voltage == 0!)
+      let rf_curr_a = max(0.0, u.em_extra.y) * 125.0;
+      curr_a = select(0.0, rf_curr_a, role == 2 && fmode == 2);
+      quench_f = 0.0;
       let target_t = select(
         select(
           u.circuit.w + u.loads.x * 0.35, // Tungsten PFC / Collimator / RF Cavity
@@ -778,8 +785,15 @@ fn step_machine_elements(
       if (fmode == 4 && mat_i == 5u && temp_k > 1473.0) {
         exo_k_s = min(90.0, (temp_k - 1473.0) * 0.14);
       }
+      // Faraday eddy-current heating in conductive structural / PFC components during magnet quench (P_eddy ~ sigma * a^2 * (dB/dt)^2)!
+      var eddy_k_s = 0.0;
+      if (fmode <= 2 && abs(u.em_extra.x) > 0.05) {
+        let sigma_el = 1.0 / max(1.0e-9, rho300 * max(0.05, temp_k / 300.0));
+        let p_eddy_w_m3 = 0.025 * sigma_el * (dl * dl) * (u.em_extra.x * u.em_extra.x);
+        eddy_k_s = min(140.0, p_eddy_w_m3 / max(1.0e5, rho * cp));
+      }
       let relax = select(0.65, 1.15, role == 1);
-      temp_k = clamp(temp_k + ((target_t - temp_k) * relax + cond_dt + exo_k_s + hot_boost * 12.0) * dt, 1.9, melt_k);
+      temp_k = clamp(temp_k + ((target_t - temp_k) * relax + cond_dt + exo_k_s + eddy_k_s + hot_boost * 12.0) * dt, 1.9, melt_k);
 
       // Thin-wall pressure vessel hoop stress (sigma_hoop = P * R / t) + thermal stress vs temperature-weakened Gate 1-2 yield!
       let p_mpa = max(0.0, u.loads.y);
@@ -943,7 +957,7 @@ export function createMachineMaterialsSessionWebGpu(device, {
 
   const uniformBuf = device.createBuffer({
     label: `${label}-uniforms`,
-    size: 64, // 4 vec4s = 64 B
+    size: 80, // 5 vec4s = 80 B
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -991,8 +1005,9 @@ export function createMachineMaterialsSessionWebGpu(device, {
     ]
   });
   const gridWorkgroups = Math.ceil(BIOT_SAVART_GRID_VOXELS / 64);
-  // Always keep stride odd so paired inner/outer accelerator dipole windings (even/odd indices) stay 50/50 balanced!
-  const gridElemStride = N <= 1024 ? 1 : (Math.max(1, Math.floor(N / 768)) | 1);
+  // Use stride = 1 for Stellarator so ALL 3D twisted modular coil segments contribute to the Biot-Savart grid!
+  // For other large meshes, keep stride odd so paired inner/outer accelerator dipole windings stay 50/50 balanced.
+  const gridElemStride = (facility === 'stellarator' || N <= 1024) ? 1 : (Math.max(1, Math.floor(N / 768)) | 1);
 
   function writeGridUniforms() {
     const ab = new ArrayBuffer(48);
@@ -1071,7 +1086,9 @@ export function createMachineMaterialsSessionWebGpu(device, {
     hotSpotIdx: -1,
     hotSpotTimerS: 0.0,
     coreHeatLoadMW: 50.0,
-    vesselPressureMPa: facility === 'rbmk' ? 6.9 : 0.101
+    vesselPressureMPa: facility === 'rbmk' ? 6.9 : 0.101,
+    rfVoltageMV: facility === 'accelerator' ? 16.0 : 0.0,
+    dBdtTPerS: 0.0
   };
 
   let pingPong = 0; // 0 -> read A write B; 1 -> read B write A
@@ -1121,6 +1138,9 @@ export function createMachineMaterialsSessionWebGpu(device, {
     }
     if (Number.isFinite(Number(patch.vesselPressureMPa))) {
       state.vesselPressureMPa = Math.max(0.0, Number(patch.vesselPressureMPa));
+    }
+    if (Number.isFinite(Number(patch.rfVoltageMV))) {
+      state.rfVoltageMV = Math.max(0.0, Number(patch.rfVoltageMV));
     }
     lastTelemetry = makeTelemetry();
   }
@@ -1173,11 +1193,12 @@ export function createMachineMaterialsSessionWebGpu(device, {
       if (state.hotSpotTimerS <= 0.0) state.hotSpotIdx = -1;
     }
 
-    const uData = new Float32Array(16);
+    const uData = new Float32Array(20);
     uData.set([built.probePos[0], built.probePos[1], built.probePos[2], built.currentScaleTurns], 0);
     uData.set([state.coilCurrentA, state.targetFieldT, state.cryoCoolPowerFrac, built.cryoBathTempK], 4);
     uData.set([state.coreHeatLoadMW, state.vesselPressureMPa, state.hotSpotIdx, state.hotSpotIdx >= 0 ? 4.5 : 0.0], 8);
     uData.set([dtS / Math.max(1, substeps), N, built.isMagneticMachine ? 1.0 : 0.0, fModeNum], 12);
+    uData.set([state.dBdtTPerS, state.rfVoltageMV, 0.0, 0.0], 16);
     device.queue.writeBuffer(uniformBuf, 0, uData);
 
     const enc = device.createCommandEncoder({ label: `${label}-step` });
@@ -1230,8 +1251,10 @@ export function createMachineMaterialsSessionWebGpu(device, {
         }
         wgReadBuf.unmap();
 
+        const prevB = state.biotSavartFieldT;
         state.biotSavartVec = [bx, by, bz];
         state.biotSavartFieldT = built.isMagneticMachine ? Math.hypot(bx, by, bz) : 0.0;
+        state.dBdtTPerS = built.isMagneticMachine ? Math.min(250.0, Math.abs(state.biotSavartFieldT - prevB) / Math.max(0.01, dtS)) : 0.0;
         state.jouleHeatingMW = totJouleMW;
         state.maxElementTempK = maxTempK;
         state.quenchedFraction = totCoils > 0 ? Math.max(0.0, Math.min(1.0, sumQuench / totCoils)) : 0.0;

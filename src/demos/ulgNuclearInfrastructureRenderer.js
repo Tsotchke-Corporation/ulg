@@ -923,12 +923,13 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
     pos.y = pos.y + u.rbmk_banks.w;
   } else if (part_id == 2 || part_id == 7) {
     // Upper Biological Shield ("Elena" / Scheme E, partId=2) + 350 kg Fuel-Channel Caps (partId=7)!
-    // Caps hop individually under local pressure before bolt shear, then launch & tilt together with Elena
-    // via real Newton-Euler rigid-body integration around the live 3D rupture-torque axis!
+    // Deterministic per-channel pressure lift proportional to live GPU radial pressure profile (ZERO sin(time) oscillator!),
+    // then launches & tilts together with Elena via real Newton-Euler rigid-body integration!
     var local_hop = 0.0;
     if (part_id == 7 && u.rbmk_extra.y > 0.004) {
-      let ph = abs(sin(floor(pos.x * 1.67) * 2.3 + floor(pos.z * 1.67) * 3.7 + u.cam_pos_time.w * 18.0));
-      local_hop = u.rbmk_extra.y * ph;
+      let r2_core = dot(pos.xz, pos.xz);
+      let radial_press = clamp(1.0 - r2_core / 22.0, 0.12, 1.0);
+      local_hop = u.rbmk_extra.y * radial_press;
     }
     let pivot = vec3<f32>(0.0, 5.42, 0.0);
     let p0 = pos + vec3<f32>(0.0, local_hop, 0.0) - pivot;
@@ -1010,15 +1011,15 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
   } else if (tag == 3) {
     // Hot Target (W Divertor/Collimator, UO2 RBMK Fuel Tubes, or FLiBe Freeze Plug!)
     if (fmode == 3) {
-      // MSR Freeze Plug: crystalline ULG FLiBe (slot 16) below derived T_m -> blazing Planck melt above T_m!
+      // MSR Freeze Plug: crystalline ULG FLiBe (slot 16) below derived T_m -> honest Planck emission above T_m (zero fake offset)!
       let flibe_tm = max(650.0, u.geom_info.z);
       let melted = smoothstep(flibe_tm - 17.0, flibe_tm + 13.0, u.hot_state.x);
       albedo = mix(u.mat_pbr[32].xyz, albedo, melted);
       f0 = mix(u.mat_pbr[33].xyz, f0, melted);
-      emission = mix(u.mat_pbr[32].xyz * 0.28, ulg_thermal_emission_lin(u.hot_state.x + 280.0, 0.0) * 1.9, melted);
+      emission = mix(u.mat_pbr[32].xyz * 0.24, ulg_thermal_emission_lin(u.hot_state.x, 0.0) * 1.9, melted);
     } else if (fmode == 4) {
-      // RBMK-1000 Uranium Dioxide (UO2) Fuel Pressure Tubes: live Planck glow from fuelTempK!
-      let t_hot = mix(520.0, u.hot_state.x + 280.0, heat_mask);
+      // RBMK-1000 Uranium Dioxide (UO2) Fuel Pressure Tubes: honest live Planck glow directly from fuelTempK!
+      let t_hot = mix(520.0, u.hot_state.x, heat_mask);
       emission = ulg_thermal_emission_lin(t_hot, 0.0) * 1.55;
     } else {
       let t_hot = mix(420.0, u.hot_state.x, heat_mask);
@@ -1030,8 +1031,8 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
       emission = ulg_thermal_emission_lin(u.geom_info.w * 0.85, 0.0) * heat_mask * 0.45;
     }
   } else if (tag == 6) {
-    // Nuclear Graphite (C) Moderator Core Matrix + live Planck glow
-    emission = ulg_thermal_emission_lin(u.geom_info.w * 0.98 + 160.0, 0.0) * heat_mask * 0.80;
+    // Nuclear Graphite (C) Moderator Core Matrix + honest live Planck glow directly from graphiteTempK
+    emission = ulg_thermal_emission_lin(u.geom_info.w, 0.0) * heat_mask * 0.80;
   } else if (tag == 7) {
     // RBMK Control Rod Lower Tip: 1986 Zircaloy-Clad Graphite Displacer (slot 7) vs Post-1986 B4C Retrofit (slot 8)!
     let is_graph_tip = step(0.5, u.rbmk_state.y);
@@ -1204,8 +1205,8 @@ struct VsOut {
     let drained = pt.meta_orb.z;
     let frozen = pt.meta_orb.w;
     if (sp < 0.5) {
-      // Primary FLiBe fuel salt: Planck blackbody glow above 732 K, cools to glassy emerald-slate when frozen!
-      let hot_glow = ulg_thermal_emission_lin(temp_k + 340.0, 0.0) * 2.2 + vec3<f32>(0.85, 0.32, 0.08);
+      // Primary FLiBe fuel salt: honest Planck blackbody emission at true temp_k (zero fake +340 K offset!)
+      let hot_glow = ulg_thermal_emission_lin(temp_k, 0.0) * 2.4 + vec3<f32>(0.42, 0.14, 0.03) * smoothstep(730.0, 960.0, temp_k);
       let solid_salt = vec3<f32>(0.22, 0.58, 0.62);
       let liq_t = smoothstep(715.0, 760.0, temp_k);
       col = mix(solid_salt, hot_glow, liq_t);
@@ -1318,10 +1319,11 @@ struct VsOut {
     let rupt = clamp(c.th.w, 0.0, 1.0);
     let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
 
-    // Cherenkov blue glow proportional to LIVE thermal neutron flux phi2 in water-cooled cells,
-    // transitioning to incandescent Planck nuclear-furnace orange/white as local channel overheats/ruptures!
-    let cherenkov = vec3<f32>(0.10, 0.58, 1.45) * min(2.2, phi2 * 0.85) * (1.0 - 0.55 * void_f);
-    let planck = ulg_thermal_emission_lin(max(500.0, t_fuel + 180.0), 0.0) * 1.45;
+    // Exact Frank-Tamm Cherenkov emission scales with liquid water density squared (vanishes to 0 at 100% steam void!)
+    // + honest Planck thermal emission at true local fuelTempK (zero fake +180 K offset!)
+    let liq_f = 1.0 - void_f;
+    let cherenkov = vec3<f32>(0.10, 0.58, 1.45) * min(2.2, phi2 * 0.85) * (liq_f * liq_f);
+    let planck = ulg_thermal_emission_lin(max(300.0, t_fuel), 0.0) * 1.45;
     let rupt_flash = vec3<f32>(2.8, 1.5, 0.45) * rupt;
     col = (cherenkov + planck + rupt_flash) * mix(1.45, 0.92, main_l);
     let intensity = clamp(phi2 * 0.14 + smoothstep(820.0, 2200.0, t_fuel) * 0.35 + rupt * 0.55, 0.0, 0.65);
@@ -1711,13 +1713,12 @@ struct VsOut {
   var alpha = 0.0;
 
   if (role == 0) {
-    // Superconducting Magnet Winding: sleek live electric current pulse along tangent dir -> blazing quench arc if T > T_c!
+    // Superconducting Magnet Winding: honest steady DC supercurrent brightness (ZERO sin(time) wave fake!)
+    // -> honest Planck + resistive quench arc if T > T_c (ZERO fake +850 K temperature offset!)
     let curr_norm = clamp(curr_a / 24000.0, 0.0, 1.4);
     if (curr_norm > 0.01 || quench_f > 0.02) {
-      let phase = dot(e.pos_rad.xyz, e.dir_dl.xyz) * 3.8 - u.cam_pos_time.w * (3.0 + curr_norm * 4.0);
-      let wave = 0.35 + 0.65 * (0.5 + 0.5 * sin(phase));
-      let sc_col = vec3<f32>(0.16, 0.84, 1.55) * wave * clamp(curr_norm, 0.15, 1.1);
-      let quench_col = vec3<f32>(2.85, 1.35, 0.25) + ulg_thermal_emission_lin(temp_k + 850.0, 0.0) * 2.2;
+      let sc_col = vec3<f32>(0.16, 0.84, 1.55) * clamp(curr_norm, 0.0, 1.25);
+      let quench_col = vec3<f32>(2.45, 1.15, 0.22) * quench_f + ulg_thermal_emission_lin(temp_k, 0.0) * 2.2;
       col = mix(sc_col, quench_col, quench_f) * dark_boost;
       rad = rad * mix(0.88, 1.95, quench_f);
       alpha = mix(0.11 * elem_scale * clamp(curr_norm, 0.0, 1.0), 0.72, quench_f);
@@ -1726,9 +1727,10 @@ struct VsOut {
     // Superconducting 400 MHz RF Cavity / Thorium MSR Active Freeze Plug
     let fmode = i32(round(u.hot_state.w));
     if (fmode == 2) {
-      let rf_p = 0.5 + 0.5 * sin(f32(iid) * 0.4 - u.cam_pos_time.w * 7.5);
-      col = vec3<f32>(0.45, 0.82, 1.75) * (0.45 + 0.55 * rf_p) * dark_boost;
-      alpha = 0.16 * elem_scale;
+      // Honest RF cavity brightness driven strictly by live GPU RF current (goes dark when rfVoltageMV == 0!)
+      let rf_norm = clamp(curr_a / 2000.0, 0.0, 1.4);
+      col = vec3<f32>(0.45, 0.82, 1.75) * rf_norm * dark_boost;
+      alpha = 0.16 * elem_scale * clamp(rf_norm, 0.0, 1.0);
     } else {
       let flibe_tm = max(650.0, u.geom_info.z);
       let melted = smoothstep(flibe_tm - 17.0, flibe_tm + 13.0, temp_k);
@@ -2172,7 +2174,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       const eq = session.getEquilibrium();
       geomR = eq.R0; geomA = eq.a; geomK = eq.kappa; coreVal = tel.coreTempKev;
       hotTargetK = tel.divertorTempK; powerVal = tel.fusionPowerMW;
-      glowAmp = Math.min(2.2, 0.25 + (tel.coreTempKev / 14.0) * tel.confinementFrac);
+      glowAmp = Math.min(2.2, (tel.coreTempKev / 14.0) * tel.confinementFrac * (eq.B0 > 0.05 ? 1.0 : 0.15));
       partRad = Math.max(0.045, eq.a * 0.068);
       uploadVessel(`tok|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.kappa.toFixed(2)}|${eq.delta.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
         buildTokamakCutawayMesh({ R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta, cutawayDeg })
@@ -2187,7 +2189,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       const eq = session.getEquilibrium();
       geomR = eq.R0; geomA = eq.a; geomK = eq.kappa; coreVal = tel.coreTempKev;
       hotTargetK = tel.divertorTempK; powerVal = tel.fusionPowerMW;
-      glowAmp = Math.min(2.2, 0.25 + (tel.coreTempKev / 11.0) * tel.confinementFrac);
+      glowAmp = Math.min(2.2, (tel.coreTempKev / 11.0) * tel.confinementFrac * (eq.B0 > 0.05 ? 1.0 : 0.15));
       partRad = Math.max(0.042, eq.a * 0.115);
       uploadVessel(`stel|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.fieldPeriods}|${eq.kappa.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
         buildStellaratorCutawayMesh(eq, cutawayDeg)
@@ -2202,7 +2204,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       const m = session.getMetrics();
       geomR = m.visualRingRadiusM; geomA = m.visualPipeRadiusM; geomK = 1.0; coreVal = tel.beamEnergyTeV * 3.0;
       hotTargetK = tel.collimatorTempK; powerVal = tel.storedEnergyMJ;
-      glowAmp = Math.min(2.0, 0.35 + tel.beamSurvivalFrac * 1.15);
+      glowAmp = Math.min(2.0, tel.beamSurvivalFrac * Math.min(1.5, 0.4 + tel.beamEnergyTeV * 0.16));
       syncGlow = Math.min(1.0, Math.log10(1.0 + Math.max(0.0, tel.syncLossMeVPerTurn || 0.0)) / 3.2);
       partRad = 0.085;
       uploadVessel(`acc|${m.visualRingRadiusM.toFixed(1)}|${Math.round(cutawayDeg)}`, () =>
@@ -2219,7 +2221,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       hotTargetK = tel.freezePlugTempK; powerVal = tel.thermalPowerMW;
       const coreFrac = Math.max(0.0, Math.min(1.0, Number(tel.coreSaltFraction) ?? 1.0));
       coreLightY = -5.3 + coreFrac * 5.7; // Salt glow physically descends into bottom Dump Tank during Freeze-Plug drain!
-      glowAmp = Math.min(2.2, 0.45 + (tel.thermalPowerMW / 500.0) * coreFrac * 1.15 + (1.0 - coreFrac) * 0.65);
+      glowAmp = Math.min(2.2, (tel.thermalPowerMW / 420.0) * coreFrac * 1.25 + (1.0 - coreFrac) * Math.max(0.0, ((tel.dumpTankTempK || 600.0) - 600.0) / 500.0) * 0.65);
       partRad = 0.145;
       uploadVessel(`msr|${Math.round(cutawayDeg)}`, () => buildThoriumMsrCutawayMesh(cutawayDeg));
       linesVertCount = 0;
@@ -2242,7 +2244,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       fMode = 4;
       geomR = 11.5; geomA = 4.5; geomK = 1.0; coreVal = tel.graphiteTempK;
       hotTargetK = tel.fuelTempK; powerVal = tel.thermalPowerMW;
-      glowAmp = Math.min(2.6, 0.35 + (tel.thermalPowerMW / 3200.0) * 1.15);
+      glowAmp = Math.min(2.6, (tel.thermalPowerMW / 2600.0) * 1.25 + Math.max(0.0, ((tel.fuelTempK || 600.0) - 900.0) / 1400.0) * 0.65);
       partRad = 0.22;
       // 4 Independent Control Rod Banks + Real Newton-Euler Elena Dynamics + Jumping 350 kg Caps + Real Turbine Inertia!
       const rrLift = (1.0 - Math.max(0.0, Math.min(1.0, Number(tel.rrRodIns ?? tel.rodInsertionFrac) || 0.0))) * 3.65;

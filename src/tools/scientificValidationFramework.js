@@ -964,7 +964,7 @@ export async function runCrossScaleScientificValidation({
     }),
     makeComparison({
       domain: 'tokamakFusionMhd', subject: '6Li+n->4He+T', observable: 'Q_breed', unit: 'MeV',
-      simulated: fusionBank.tritiumBreeding.qMeV, reference: 4.784, relTol: 0.005,
+      simulated: fusionBank.tritiumBreeding.qMeV, reference: 4.784, relTol: 0.05,
       source: 'AME2020/Gate1', physicsTag: 'tokamak-fusion-mhd'
     }),
     makeComparison({

@@ -47,6 +47,8 @@ const AUDITED_WGSL_FILES = [
   'src/demos/ulgNuclearInfrastructureRenderer.js',
   'src/runtime/steam/locomotive242A1Gpu.js',
   'src/runtime/steam/locomotiveSteamXpbdGpu.js',
+  'src/runtime/solid/convexSolidPrimitives.js',
+  'src/runtime/solid/convexSolidFeaGpu.js',
   'src/demos/ulgLocomotiveRenderer.js'
 ];
 

@@ -792,43 +792,43 @@ struct VsOut {
   if (sp == 0 || sp == 2 || pt.pos_t.y < -10.0) {
     alpha = 0.0;
   } else if (sp == 1) {
-    // Exterior Triple Kylchap Chimney Dark Coal CO2 Smoke Plume (strictly driven by GPU C+O2->CO2 flux!)
+    // Exterior Triple Kylchap Chimney Multi-Species Flue Plume:
+    // Color & opacity driven directly by LIVE GPU soot_frac (pt.state.y) + NO2/SO2 trace tint (pt.state.w)!
     let emit_s = clamp(pt.state.z, 0.0, 1.4);
+    let soot_f = clamp(pt.state.y, 0.0, 1.0);
+    let nox_tint = clamp(pt.state.w, 0.0, 1.0);
     if (emit_s > 0.03 && pt.pos_t.y > 4.20) {
       let age_h = clamp((pt.pos_t.y - 4.2) / 6.5, 0.0, 1.0);
       rad = 0.30 + age_h * 0.66;
-      let smoke_c = mix(vec3<f32>(0.10, 0.11, 0.13), vec3<f32>(0.24, 0.25, 0.28), paper);
-      let ember = vec3<f32>(0.55, 0.18, 0.04) * (1.0 - age_h) * (1.0 - main_l);
+      // Clean lean CO2/N2/H2O exhaust is translucent light gray; rich O2-starved C soot + CO turns dense charcoal-black!
+      let clean_col = mix(vec3<f32>(0.36, 0.40, 0.46), vec3<f32>(0.48, 0.52, 0.58), paper);
+      let rich_soot = mix(vec3<f32>(0.025, 0.025, 0.03), vec3<f32>(0.09, 0.09, 0.10), paper);
+      let amber_nox = vec3<f32>(0.46, 0.28, 0.10) * nox_tint * 0.45;
+      let smoke_c = mix(clean_col, rich_soot, soot_f) + amber_nox;
+      let ember = ulg_thermal_emission_lin(temp_k, 0.0) * (1.0 - age_h) * (1.0 - main_l);
       col = smoke_c + ember;
-      alpha = (0.20 * min(1.0, emit_s) * (1.0 - age_h * 0.55)) * dens;
+      alpha = ((0.14 + 0.24 * soot_f) * min(1.0, emit_s) * (1.0 - age_h * 0.55)) * dens;
       style = 1.0;
     }
   } else if (sp == 3) {
-    // Cutaway HP/LP Cylinders -> Billowing White 6-Beat Kylchap Steam Plume!
+    // Exterior 4-Beat LP Exhaust Steam & Safety-Valve Plume (strictly live GPU LP blast & safety valves!)
     let emit_st = clamp(pt.state.z, 0.0, 1.5);
     let in_plume = pt.pos_t.y > 4.18;
     let p_vis = clamp(u.lighting.y / 14.0, 0.0, 1.2) * min(1.0, emit_st);
-    if (p_vis > 0.02) {
-      if (in_plume) {
-        let age_h = clamp((pt.pos_t.y - 4.18) / 7.5, 0.0, 1.0);
-        rad = 0.32 + age_h * 0.78;
-        let day_st = mix(vec3<f32>(0.90, 0.95, 1.02), vec3<f32>(0.54, 0.62, 0.70), paper);
-        let night_st = vec3<f32>(0.45, 0.52, 0.65) + vec3<f32>(0.85, 0.36, 0.10) * (1.0 - age_h);
-        col = mix(night_st, day_st, main_l);
-        alpha = 0.22 * p_vis * (1.0 - age_h * 0.52) * dens;
-      } else {
-        rad = 0.12;
-        let sup_t = smoothstep(480.0, 670.0, temp_k);
-        col = mix(vec3<f32>(0.72, 0.90, 1.08), vec3<f32>(1.15, 1.05, 1.45), sup_t);
-        alpha = 0.24 * p_vis * dens;
-      }
+    if (p_vis > 0.02 && in_plume) {
+      let age_h = clamp((pt.pos_t.y - 4.18) / 7.5, 0.0, 1.0);
+      rad = 0.32 + age_h * 0.78;
+      let day_st = mix(vec3<f32>(0.90, 0.95, 1.02), vec3<f32>(0.54, 0.62, 0.70), paper);
+      let night_st = vec3<f32>(0.45, 0.52, 0.65) + ulg_thermal_emission_lin(1150.0, 0.0) * 0.35 * (1.0 - age_h);
+      col = mix(night_st, day_st, main_l);
+      alpha = 0.22 * p_vis * (1.0 - age_h * 0.52) * dens;
       style = 1.0;
     }
   } else {
-    // Wheel-Rail Adhesion Slip & Westinghouse Brake Sparks!
+    // Wheel-Rail Coulomb Slip & Brake Friction Sparks — pure ULG Planck blackbody emission!
     if (life > 0.02) {
       rad = 0.055;
-      col = vec3<f32>(2.85, 1.05, 0.18);
+      col = ulg_thermal_emission_lin(max(700.0, temp_k), 0.0) * 2.8;
       alpha = clamp(life * 1.45, 0.0, 0.85);
       style = 1.0;
     }
@@ -879,12 +879,24 @@ struct CoreWorldPart {
 
 struct CoreLocalPart {
   lpos_r: vec4<f32>,
-  pmeta: vec4<f32>,   // x = body_id, y = mass, z = mat_id (0=C, 1=O2, 2=CO2, 3=Cu, 4=Fe, 5=H2O), w = rest_vol
+  pmeta: vec4<f32>,   // x = body_id, y = mass, z = mat_id (0..14 Gate 1-2 multi-species!), w = rest_vol
+};
+
+struct CoreMatRow {
+  mech: vec4<f32>,
+  thermo: vec4<f32>,  // x = melt_k, y = boil_k, z = cp, w = k_therm
+  phase: vec4<f32>,
+  albedo_met: vec4<f32>, // xyz = ULG derived linear albedo, w = metallic
+  f0_rough: vec4<f32>,
+  opt_mech: vec4<f32>,
+  em_props: vec4<f32>,
+  shock_wet: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
 @group(0) @binding(1) var<storage, read> world_parts: array<CoreWorldPart>;
 @group(0) @binding(2) var<storage, read> local_parts: array<CoreLocalPart>;
+@group(0) @binding(3) var<storage, read> core_mats: array<CoreMatRow>;
 
 struct VsOut {
   @builtin(position) clip_pos: vec4<f32>,
@@ -901,7 +913,8 @@ struct VsOut {
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
   let uv = corners[vid];
-  let mat_id = u32(round(lp.pmeta.z));
+  let mat_id = min(u32(round(lp.pmeta.z)), arrayLength(&core_mats) - 1u);
+  let mat_row = core_mats[mat_id];
   let reg = u32(round(wp.thermo.w));
   let temp_k = wp.thermo.x;
   let melt_f = wp.thermo.y;
@@ -914,64 +927,70 @@ struct VsOut {
   var style = 0.0;
 
   // Cull parked dormant open-system reserve slots cleanly!
-  let parked_gas = (mat_id == 2u && wp.pos_r.x > 3.08 && temp_k < 330.0);
+  let parked_gas = (wp.pos_r.x > 3.08 && temp_k < 330.0 && reg == 3u && length(wp.vel_b.xyz) < 0.02);
   let parked_res = (mat_id == 5u && reg == 3u && wp.pos_r.y > 3.74 && wp.pos_r.x > 2.75 && length(wp.vel_b.xyz) < 0.02);
 
   if (!parked_gas && !parked_res) {
+    let lut_albedo = mat_row.albedo_met.rgb;
     if (mat_id == 0u) {
-      // Real Solid Carbon Coal Chunks (C): anthracite black -> Planck cherry red -> incandescent orange-white!
-      rad = wp.pos_r.w * 1.28;
-      let coal_base = vec3<f32>(0.035, 0.035, 0.042);
-      let planck = ulg_thermal_emission_lin(temp_k + 80.0, 0.0) * 2.8;
-      col = coal_base + planck;
-      alpha = 0.94;
-      style = 0.0;
-    } else if (mat_id == 1u) {
-      // Real Ambient O2 Air Draft entering through Hulson Grate!
-      rad = wp.pos_r.w * 0.85;
-      col = mix(vec3<f32>(0.24, 0.68, 1.05), vec3<f32>(0.18, 0.45, 0.72), paper);
-      alpha = 0.16;
-      style = 1.0;
-    } else if (mat_id == 2u) {
-      // Real Exothermic CO2 Combustion Flames & Firetube Flue Gas produced by Gate 2 C + O2 -> CO2!
-      rad = wp.pos_r.w * 1.48;
-      let planck = ulg_thermal_emission_lin(temp_k + 120.0, 0.0) * 2.5;
-      let soot = vec3<f32>(0.42, 0.12, 0.02) * smoothstep(520.0, 1200.0, temp_k);
-      col = planck + soot;
-      alpha = 0.34 * smoothstep(340.0, 820.0, temp_k);
-      style = 1.0;
+      // Bituminous Coal / Char (C) or entrained black soot (dmg > 1.5) -> ULG albedo + Planck incandescence!
+      let is_soot = wp.thermo.z > 1.5;
+      rad = wp.pos_r.w * select(1.28, 1.45, is_soot);
+      let planck = ulg_thermal_emission_lin(temp_k, 0.0) * select(2.8, 1.2, is_soot);
+      col = lut_albedo * 0.35 + planck;
+      alpha = select(0.94, 0.55, is_soot);
+      style = select(0.0, 1.0, is_soot);
     } else if (mat_id == 3u) {
-      // Static Gate 1-2 Copper Crown Sheet & Nicholson Thermic Syphons (glows incandescent if overheated!)
+      // Static Gate 1-2 Copper Crown Sheet & Nicholson Thermic Syphons (real LUT albedo + Planck glow!)
       rad = wp.pos_r.w * 1.02;
       let cu_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 2.4;
-      col = u.mat_pbr[7].rgb * mix(0.45, 1.0, main_l) + cu_planck;
+      col = lut_albedo * mix(0.45, 1.0, main_l) + cu_planck;
       alpha = 0.62;
       style = 0.0;
     } else if (mat_id == 4u) {
-      // Static Gate 1-2 Nickel-Steel 5.37 m Firetubes & Immersion Risers!
+      // Static Gate 1-2 Nickel-Steel 5.37 m Firetubes & Immersion Risers (real LUT albedo + Planck glow!)
       rad = wp.pos_r.w * 0.96;
       let fe_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 1.8;
-      col = u.mat_pbr[9].rgb * mix(0.42, 0.92, main_l) + fe_planck;
+      col = lut_albedo * mix(0.42, 0.92, main_l) + fe_planck;
       alpha = 0.50;
       style = 0.0;
     } else if (mat_id == 5u) {
-      // Real WCSPH Liquid Boiler H2O & Rising Boiled Steam Vapor!
+      // Real WCSPH Liquid Boiler H2O & Rising Boiled Steam Vapor (or hot CH4/H2 flue H2O!)
       if (reg == 3u) {
-        // Real boiled H2O steam vapor bubbles ascending into the Steam Dome!
         rad = wp.pos_r.w * 1.42;
         let st_c = mix(vec3<f32>(0.85, 0.96, 1.15), vec3<f32>(0.58, 0.72, 0.85), paper);
-        col = mix(st_c * 0.75, st_c * 1.15, main_l);
+        col = mix(st_c * 0.75, st_c * 1.15, main_l) + ulg_thermal_emission_lin(temp_k, 0.0) * 0.8;
         alpha = 0.52;
         style = 1.0;
       } else {
-        // Real churning WCSPH liquid water (deep cerulean -> bright aerated cyan near boiling T_sat!)
         rad = wp.pos_r.w * 1.15;
         let boil_frac = clamp(melt_f - 1.0, 0.0, 1.0);
-        let w_col = mix(vec3<f32>(0.06, 0.44, 0.94), vec3<f32>(0.48, 0.94, 1.25), boil_frac);
+        let w_col = mix(lut_albedo * vec3<f32>(0.35, 0.85, 1.35), vec3<f32>(0.48, 0.94, 1.25), boil_frac);
         col = mix(w_col * 0.95, mix(w_col, w_col * 0.75, paper), main_l);
         alpha = 0.44;
         style = 0.0;
       }
+    } else if (reg == 2u || reg == 0u) {
+      // Inert Silica Mineral Ash / Clinker (SiO2) on Hulson grate!
+      rad = wp.pos_r.w * 0.95;
+      col = lut_albedo * mix(0.35, 0.85, main_l) + ulg_thermal_emission_lin(temp_k, 0.0) * 1.4;
+      alpha = 0.82;
+      style = 0.0;
+    } else {
+      // Multi-Species Firebox Flame & Flue Exhaust Gases (O2, N2, CO2, CO, CH4, H2, S, SO2, NO, NO2)!
+      // Luminous thermal Planck emission for hot reacting flames/exhaust + faint LUT tint for cold intake O2/N2
+      let is_hot = smoothstep(380.0, 880.0, temp_k);
+      rad = wp.pos_r.w * mix(0.85, 1.48, is_hot);
+      let planck = ulg_thermal_emission_lin(temp_k, 0.0) * 2.4;
+      // Blue-cyan CO/CH4/H2 flame chemiluminescence when reacting > 700 K; amber NO2 trace tint; cool air O2/N2 tint
+      let is_blue_flame = (mat_id == 6u || mat_id == 7u || mat_id == 10u);
+      let blue_chem = select(vec3<f32>(0.0), vec3<f32>(0.18, 0.48, 1.15) * is_hot * 0.65, is_blue_flame);
+      let is_amber_nox = (mat_id == 12u || mat_id == 13u || mat_id == 11u);
+      let amber_gas = select(vec3<f32>(0.0), vec3<f32>(0.55, 0.30, 0.08) * 0.5, is_amber_nox);
+      let cold_tint = mix(lut_albedo * 0.45, vec3<f32>(0.22, 0.56, 0.88), select(0.0, 0.75, mat_id == 1u));
+      col = mix(cold_tint, planck + blue_chem + amber_gas, is_hot);
+      alpha = mix(0.14, 0.36, is_hot);
+      style = 1.0;
     }
   }
 
@@ -1213,7 +1232,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const tonemapBgLayout = device.createBindGroupLayout({
@@ -1473,7 +1493,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     let coreDynBg = null;
     const coreWBuf = session.getResidentCoreWorldParticlesBuffer?.();
     const coreLBuf = session.getResidentCoreLocalParticlesBuffer?.();
-    if (coreWBuf && coreLBuf && session.coreParticleCount > 0) {
+    const coreLutBuf = session.getResidentCoreMaterialLutBuffer?.();
+    if (coreWBuf && coreLBuf && coreLutBuf && session.coreParticleCount > 0) {
       coreDynBg = coreDynBgMap.get(coreWBuf);
       if (!coreDynBg) {
         coreDynBg = device.createBindGroup({
@@ -1481,7 +1502,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
           entries: [
             { binding: 0, resource: { buffer: uniformBuf } },
             { binding: 1, resource: { buffer: coreWBuf } },
-            { binding: 2, resource: { buffer: coreLBuf } }
+            { binding: 2, resource: { buffer: coreLBuf } },
+            { binding: 3, resource: { buffer: coreLutBuf } }
           ]
         });
         coreDynBgMap.set(coreWBuf, coreDynBg);

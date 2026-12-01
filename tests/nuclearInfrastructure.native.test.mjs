@@ -99,6 +99,14 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       accLhc.dispose();
       machAcc.dispose();
 
+      // 2b. Zero-Respawn Pure div(B)=0, curl(B)=0 FODO Strong-Focusing Proof (NO respawn allowed!)
+      const accNoRespawn = createParticleAcceleratorSessionWebGpu(device, {
+        particleCount: 2048, species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 220.0, allowRespawn: false
+      });
+      let accNoRespawnTel;
+      for (let i = 0; i < 24; i += 1) accNoRespawnTel = await accNoRespawn.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: i === 23 });
+      accNoRespawn.dispose();
+
       const accQuench = createParticleAcceleratorSessionWebGpu(device, {
         particleCount: 4096, species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 0.0, dipoleQuenchFrac: 0.85, allowRespawn: false
       });
@@ -218,7 +226,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       return {
         status: 'ok', gpuErrors,
         stelBiotAttached, stelOkTel, stelNullTel,
-        accBiotAttached, accLhcTel, accQuenchTel, accLhcActiveShowers, accQuenchActiveShowers,
+        accBiotAttached, accLhcTel, accNoRespawnTel, accQuenchTel, accLhcActiveShowers, accQuenchActiveShowers,
         rbmkNomTel, rodBeforeRaise, rbmkRaisedTel, rbmkLoweredTel, rbmkAsymTel, uspOutTel, uspInTel, rbmkAz5Tel, rbmkRetroTel,
         msrNomTel, msrDrainTel,
         tokBiotAttached, tokBiotTel,
@@ -231,8 +239,12 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.equal(gpuProof.gpuErrors.length, 0, `WebGPU errors: ${gpuProof.gpuErrors.join(' | ')}`);
     console.log('[nuclear-proof]', JSON.stringify({
       tokBiotConf: Number(gpuProof.tokBiotTel?.confinementFrac?.toFixed(3)),
+      tokFeaVmMPa: Number((gpuProof.tokBiotTel?.cryostatFeaMaxVonMisesMPa || 0).toFixed(2)),
       stelBiotConf: Number(gpuProof.stelOkTel?.confinementFrac?.toFixed(3)),
+      stelFeaVmMPa: Number((gpuProof.stelOkTel?.cryostatFeaMaxVonMisesMPa || 0).toFixed(2)),
       accBiotSurv: Number(gpuProof.accLhcTel?.beamSurvivalFrac?.toFixed(3)),
+      accNoRespawnSurv: Number(gpuProof.accNoRespawnTel?.beamSurvivalFrac?.toFixed(3)),
+      accFeaVmMPa: Number((gpuProof.accLhcTel?.cryostatFeaMaxVonMisesMPa || 0).toFixed(2)),
       accShowers: [gpuProof.accLhcActiveShowers, gpuProof.accQuenchActiveShowers],
       biotHole: {
         b0Pre: Number(gpuProof.bPhi0Before?.toFixed(2)),
@@ -260,15 +272,20 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       }
     }));
 
-    // Stellarator assertions (driven by live 3D GPU Biot-Savart modular coils!)
+    // Stellarator assertions (driven by live 3D GPU Biot-Savart modular coils + Cryostat 3D GPU FEA!)
     assert.equal(gpuProof.stelBiotAttached, true, 'Stellarator PIC must bind live 3D GPU Biot-Savart grid');
     assert.equal(gpuProof.stelOkTel.Ip, 0.0);
     assert.ok(gpuProof.stelOkTel.confinementFrac > 0.85, `Stellarator W7-X Biot-Savart confinement >85%, got ${gpuProof.stelOkTel.confinementFrac}`);
+    assert.equal(gpuProof.stelOkTel.cryostatFeaActive, true, 'Stellarator must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 cryostat');
+    assert.ok(gpuProof.stelOkTel.cryostatFeaMaxVonMisesMPa > 0.1, `Stellarator cryostat FEA Von Mises must be active, got ${gpuProof.stelOkTel.cryostatFeaMaxVonMisesMPa}`);
     assert.ok(gpuProof.stelNullTel.confinementFrac < 0.40, `Stellarator B0=0 must lose confinement, got ${gpuProof.stelNullTel.confinementFrac}`);
 
-    // Accelerator assertions (driven by live 3D GPU Biot-Savart NbTi dipoles + ZERO fake showers when quenched!)
+    // Accelerator assertions (pure div=0/curl=0 FODO + live 3D Biot-Savart dipoles + Cryostat FEA + ZERO fake showers!)
     assert.equal(gpuProof.accBiotAttached, true, 'Accelerator PIC must bind live 3D GPU Biot-Savart grid');
     assert.ok(gpuProof.accLhcTel.beamSurvivalFrac > 0.85, `LHC FODO Biot-Savart beam survival >85%, got ${gpuProof.accLhcTel.beamSurvivalFrac}`);
+    assert.ok(gpuProof.accNoRespawnTel.beamSurvivalFrac > 0.85, `Zero-respawn pure div(B)=0/curl(B)=0 FODO strong focusing must confine >85%, got ${gpuProof.accNoRespawnTel.beamSurvivalFrac}`);
+    assert.equal(gpuProof.accLhcTel.cryostatFeaActive, true, 'Accelerator must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 dipole cryostat');
+    assert.ok(gpuProof.accLhcTel.cryostatFeaMaxVonMisesMPa > 0.1, `Accelerator cryostat FEA Von Mises must be active, got ${gpuProof.accLhcTel.cryostatFeaMaxVonMisesMPa}`);
     assert.ok(gpuProof.accLhcActiveShowers > 5, `Live colliding LHC beams must produce IP detector showers (>5), got ${gpuProof.accLhcActiveShowers}`);
     assert.ok(gpuProof.accQuenchTel.beamSurvivalFrac < 0.35, `Accelerator dipole quench + G=0 must dump beam, got ${gpuProof.accQuenchTel.beamSurvivalFrac}`);
     assert.equal(gpuProof.accQuenchActiveShowers, 0, `Quenched/dumped accelerator must emit ZERO fake IP showers, got ${gpuProof.accQuenchActiveShowers}`);
@@ -279,6 +296,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.equal(gpuProof.rbmkNomTel.elenaBlownOff, false, 'Nominal RBMK steam cycle must stay intact');
     assert.ok(gpuProof.rbmkNomTel.turbineRpm > 2400, `Nominal RBMK K-1000 steam turbine must spin near 3000 RPM (>2400), got ${gpuProof.rbmkNomTel.turbineRpm}`);
     assert.ok(gpuProof.rbmkNomTel.electricalPowerMWe > 650, `Nominal RBMK K-1000 must generate >650 MWe, got ${gpuProof.rbmkNomTel.electricalPowerMWe}`);
+    assert.ok(gpuProof.rbmkNomTel.tubeFeaMaxVonMisesMPa > 10.0, `RBMK Zr-2.5%Nb pressure tube 3D GPU FEA must compute active Von Mises stress (>10 MPa), got ${gpuProof.rbmkNomTel.tubeFeaMaxVonMisesMPa}`);
     assert.ok(gpuProof.rbmkRaisedTel.rodInsertionFrac < gpuProof.rodBeforeRaise - 0.05, 'Raising control rods must reduce insertion fraction');
     assert.equal(gpuProof.rbmkRaisedTel.autoRegulatorEnabled, false, 'Manual control rod adjustment must disengage auto regulator');
     assert.ok(gpuProof.rbmkLoweredTel.rodInsertionFrac > gpuProof.rbmkRaisedTel.rodInsertionFrac + 0.14, 'Lowering control rods must increase insertion fraction');
@@ -294,6 +312,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
 
     // Thorium MSR ULG Core WCSPH + Real 732 K Solid<->Liquid Freeze Plug assertions!
     assert.equal(gpuProof.msrNomTel.coreWcsphActive, true, 'Thorium MSR must run FLiBe salt & Freeze Plug on ULG Core WCSPH');
+    assert.equal(gpuProof.msrNomTel.vesselFeaActive, true, 'Thorium MSR must dogfood live 3D GPU FEA on hollow Hastelloy-N vessel');
+    assert.ok(gpuProof.msrNomTel.vesselFeaMaxVonMisesMPa > 0.1, `Thorium MSR Hastelloy-N vessel FEA Von Mises must be active, got ${gpuProof.msrNomTel.vesselFeaMaxVonMisesMPa}`);
     assert.ok(gpuProof.msrNomTel.pressureMPa < 0.12, 'Thorium MSR runs at 1 atm atmospheric pressure');
     assert.ok(gpuProof.msrNomTel.plugIntactFrac > 0.75, `Nominal cryo blower must keep solid FLiBe Freeze Plug intact (>75%), got ${gpuProof.msrNomTel.plugIntactFrac}`);
     assert.ok(gpuProof.msrNomTel.coreSaltFraction > 0.85, 'Nominal MSR retains fuel salt in core loop');

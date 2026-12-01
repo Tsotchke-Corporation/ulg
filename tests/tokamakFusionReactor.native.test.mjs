@@ -120,6 +120,8 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER Q=10, B0=0 ballistic 
     assert.ok(gpuProof.iterTel.fusionPowerMW > 200, `ITER P_fus must be >200 MW, got ${gpuProof.iterTel.fusionPowerMW}`);
     assert.ok(gpuProof.iterTel.trappedBananaFrac > 0.03, `1/R toroidal mirror must create real banana-orbit bounces, got ${gpuProof.iterTel.trappedBananaFrac}`);
     assert.ok(gpuProof.iterTel.tritiumBreedingRatio > 1.0, `Li-6 blanket TBR must exceed 1.0, got ${gpuProof.iterTel.tritiumBreedingRatio}`);
+    assert.equal(gpuProof.iterTel.cryostatFeaActive, true, 'Tokamak must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 cryostat');
+    assert.ok(gpuProof.iterTel.cryostatFeaMaxVonMisesMPa > 0.1, `Tokamak cryostat FEA Von Mises must be active, got ${gpuProof.iterTel.cryostatFeaMaxVonMisesMPa}`);
 
     // Null-field ballistic crash proof (ZERO scripted orbits!)
     assert.ok(gpuProof.nullTel.confinementFrac < 0.35, `B0=0 plasma must lose confinement, got ${gpuProof.nullTel.confinementFrac}`);

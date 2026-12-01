@@ -126,11 +126,35 @@ test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & struc
   }
   assert.deepEqual([...rolesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5], 'All 6 structural material roles built (Cu firebox, Fe boiler, firetubes, Houlet superheater, cylinders, Sn bearings)');
 
-  // Verify ULG Gate 2 C + O2 -> CO2 + WCSPH boiler spec!
+  // Verify ULG Gate 2 FULL Multi-Species Bituminous Coal Pyrolysis & Complex Exhaust Network!
   const gate2 = buildLocomotiveGate2Tables();
-  assert.equal(gate2.reactionTable.reactionCount, 1, 'Filtered Gate 2 table must preserve canonical C + O2 -> CO2');
-  assert.equal(gate2.reactionTable.reactions[0].equation, 'C + O2 -> CO2');
-  assert.equal(gate2.reactionTable.reactions[0].activationTempK, 720);
+  assert.equal(gate2.reactionTable.reactionCount, 8, 'Gate 2 table must compile all 8 bituminous coal combustion/Boudouard/SO2/NOx pathways');
+  const eqSet = new Set(gate2.reactionTable.reactions.map((r) => r.equation));
+  for (const reqEq of [
+    'C + O2 -> CO2',
+    'C + CO2 -> 2 CO',
+    '2 CO + O2 -> 2 CO2',
+    'CH4 + 2 O2 -> CO2 + 2 H2O',
+    '2 H2 + O2 -> 2 H2O',
+    'S + O2 -> SO2',
+    'N2 + O2 -> 2 NO',
+    '2 NO + O2 -> 2 NO2'
+  ]) {
+    assert.ok(eqSet.has(reqEq), `Gate 2 firebox must include canonical pathway "${reqEq}" (got: ${[...eqSet].join(', ')})`);
+  }
+  // Ensure CO and NO resolve as molecular gases (NOT Cobalt Z=27 or Nobelium Z=102!)
+  const coMat = gate2.materialTable.materials[gate2.indices.CO];
+  const noMat = gate2.materialTable.materials[gate2.indices.NO];
+  const so2Mat = gate2.materialTable.materials[gate2.indices.SO2];
+  assert.ok(coMat.boilTempK < 180 && coMat.meltTempK < 140, `CO must resolve as Carbon Monoxide gas, not Cobalt (Tb=${coMat.boilTempK})`);
+  assert.ok(noMat.boilTempK < 200 && noMat.meltTempK < 160, `NO must resolve as Nitric Oxide gas, not Nobelium (Tb=${noMat.boilTempK})`);
+  assert.ok(so2Mat.boilTempK < 320, `SO2 must resolve as Sulfur Dioxide gas, not ceramic rock (Tb=${so2Mat.boilTempK})`);
+  const cO2Rxn = gate2.reactionTable.reactions.find((r) => r.equation === 'C + O2 -> CO2');
+  assert.equal(cO2Rxn.activationTempK, 720);
+  assert.ok(Math.abs(cO2Rxn.enthalpyKJPerEq - (-393.5)) < 1.0, `C+O2->CO2 must use exact NIST -393.5 kJ/mol (got ${cO2Rxn.enthalpyKJPerEq})`);
+  const boudouardRxn = gate2.reactionTable.reactions.find((r) => r.equation === 'C + CO2 -> 2 CO');
+  assert.equal(boudouardRxn.endothermic, true, 'Boudouard C + CO2 -> 2 CO must be endothermic');
+
   const dynSpec = buildLocomotiveBoilerDynamicsSpec({ initialFireboxTempK: 1520, initialBoilerBar: 19.6 });
   assert.equal(dynSpec.rigidBodySpecs.length, 2, 'Static Copper firebox crown & Nickel-Steel firetubes');
   assert.equal(dynSpec.rigidBodySpecs[0].isStatic, true);
@@ -173,6 +197,8 @@ test('Star Spec Anti-Cheat: Physics-driven 2-Way XPBD + 100% GPU Kinetic Steam-P
   assert.ok(!rendSrc.includes('solve_walschaerts_pins'), 'vs_loco must NOT compute kinematic Walschaerts animation in shader');
 
   const locoGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotive242A1Gpu.js', import.meta.url), 'utf8');
+  assert.ok(!locoGpuSrc.includes('sin(crank * 3.0)'), 'locomotive242A1Gpu must NOT contain sin(crank * 3.0) chuff fake');
+  assert.ok(!locoGpuSrc.includes('ceilingTempK: 530'), 'locomotive242A1Gpu must NOT contain hidden 530 K ceiling heater');
   assert.ok(locoGpuSrc.includes('createLocomotiveSteamXpbdGpuSession'), 'locomotive242A1Gpu must drive drivetrain via 100% GPU kinetic steam + 2-way XPBD');
   assert.ok(!locoGpuSrc.includes('xpbdMech.step('), 'locomotive242A1Gpu must NOT step mechanics on JS CPU');
   assert.ok(!locoGpuSrc.includes('writeBuffer(mechBodiesBuf'), 'locomotive242A1Gpu must NOT upload CPU mechBodiesBuf every frame');

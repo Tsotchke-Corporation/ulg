@@ -933,7 +933,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     uBuf.set([camRight[0], camRight[1], camRight[2], Math.max(0.045, eq.a * 0.068)], 20);
     uBuf.set([camUp[0], camUp[1], camUp[2], lightMode ? 1.0 : 0.0], 24);
     uBuf.set([eq.R0, eq.a, eq.kappa, tel.coreTempKev], 28);
-    const plasmaGlow = Math.min(2.2, 0.25 + (tel.coreTempKev / 14.0) * tel.confinementFrac);
+    const plasmaGlow = Math.min(2.2, (tel.coreTempKev / 14.0) * tel.confinementFrac * (eq.B0 > 0.05 ? 1.0 : 0.15));
     uBuf.set([tel.divertorTempK, tel.fusionPowerMW, plasmaGlow, tel.mhdPerturbationAmp], 32);
     uBuf.set(tokPbrPalette, 36);
 

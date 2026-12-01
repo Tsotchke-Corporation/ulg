@@ -276,13 +276,18 @@ const RBMK_3D_CORE_COMPUTE_WGSL = /* wgsl */ `
 struct RbmkCoreUniforms {
   rods: vec4<f32>,        // x = rr_ins (0..1), y = usp_bottom_ins (0..1), z = ar_ins (0..1), w = az5_ins (0..1)
   pumps: vec4<f32>,       // x = left_mcp_flow, y = right_mcp_flow, z = condenser_temp_k, w = graphite_tips_enabled (0/1)
-  sim: vec4<f32>,         // x = dt_s, y = elena_blown_frac (0..1), z = core_disassembly_leak, w = time_s
+  sim: vec4<f32>,         // x = dt_s, y = elena_blown_frac (0..1), z = core_disassembly_leak, w = wcsph_void_frac (0..1)
   mat: vec4<f32>,         // x = zr_yield_mpa, y = u235_q_mev, z = doppler_coeff, w = void_h2o_abs_worth
 };
 
 struct CoreCell {
-  neut: vec4<f32>,        // x = phi1 (fast), y = phi2 (thermal), z = precursorC, w = xenon135
+  neut: vec4<f32>,        // x = phi1 (fast), y = phi2 (thermal), z = i135_conc, w = xenon135
   th: vec4<f32>,          // x = fuelTempK, y = voidFrac, z = channelPressureMPa, w = ruptureFrac
+};
+
+struct CorePrecursors {
+  // Multi-group Keepin U-235 delayed-neutron precursors (fast/mid/slow groups + total weighted source)
+  grp: vec4<f32>,         // x = C_fast (lam=1.8s^-1), y = C_mid (lam=0.22s^-1), z = C_slow (lam=0.025s^-1), w = unused
 };
 
 struct CoreInfo {
@@ -301,6 +306,7 @@ struct WgCoreSummary {
 @group(0) @binding(2) var<storage, read_write> cells_out: array<CoreCell>;
 @group(0) @binding(3) var<storage, read> cell_info: array<CoreInfo>;
 @group(0) @binding(4) var<storage, read_write> wg_sums: array<WgCoreSummary>;
+@group(0) @binding(5) var<storage, read_write> prec_buf: array<CorePrecursors>;
 
 var<workgroup> sh_pow: array<vec4<f32>, 64>;
 var<workgroup> sh_st: array<vec4<f32>, 64>;
@@ -352,8 +358,9 @@ fn step_rbmk_3d_core(
 
       let phi1 = max(0.0, cur.neut.x);
       let phi2 = max(0.0, cur.neut.y);
-      let prec = max(0.0, cur.neut.z);
+      let i135 = clamp(cur.neut.z, 0.01, 2.8);
       let xe = clamp(cur.neut.w, 0.01, 2.6);
+      let pc = prec_buf[idx].grp;
 
       let sum_nbr1 = xm.x + xp.x + zm.x + zp.x + ym.x + yp.x;
       let sum_nbr2 = xm.y + xp.y + zm.y + zp.y + ym.y + yp.y;
@@ -363,10 +370,10 @@ fn step_rbmk_3d_core(
       var p_chan = clamp(cur.th.z, 0.101, 24.0);
       var rupt = clamp(cur.th.w, 0.0, 1.0);
 
-      // ---- 1. Exact Physical Material Occupancy in Every Control Rod Channel ----
-      // NO hardcoded Math.sin reactivity spike! Reactivity emerges purely from whether
-      // Boron Carbide (B4C), 1986 Graphite Displacer Tip (C), or Liquid Water (H2O)
-      // physically sits at axial slice y_norm!
+      // ---- 1. Strictly Non-Negative Physical Material Occupancy in Every Control Rod Channel ----
+      // ZERO negative absorption cross-sections! Liquid H2O has positive thermal absorption (0.095),
+      // while the 4.5 m 1986 Graphite Displacer Tip has much smaller POSITIVE carbon absorption (0.004)
+      // and higher moderation (0.355) — displacing water with graphite physically lowers positive absorption!
       var sigma_a2_rod = 0.0;
       var sigma_s12_mod = 0.240; // Base Graphite stack thermalization cross-section
       let has_graph_tips = u.pumps.w > 0.5;
@@ -376,17 +383,16 @@ fn step_rbmk_3d_core(
         let bank_ins = select(select(u.rods.x, u.rods.z, kind == 4), u.rods.w, kind == 5);
         let y_boron_bot = 1.0 - bank_ins;
         if (y_norm >= y_boron_bot) {
-          // Inside Boron Carbide (B4C) absorber section -> nearly black to thermal neutrons!
+          // Inside Boron Carbide (B4C) absorber section -> strongly absorbing (positive)
           sigma_a2_rod = 1.150;
           sigma_s12_mod = 0.090;
         } else if (has_graph_tips && y_norm >= (y_boron_bot - 0.56)) {
-          // Inside 1986 4.5 m Graphite Displacer Tip -> displaces absorbing water with moderating graphite!
-          // This single physical fact naturally triggers Chernobyl's bottom-peaked AZ-5 excursion!
-          sigma_a2_rod = -0.085;
-          sigma_s12_mod = 0.360;
+          // Inside 1986 4.5 m Graphite Displacer Tip -> small POSITIVE Carbon absorption (0.004 << H2O 0.115)!
+          sigma_a2_rod = 0.004;
+          sigma_s12_mod = 0.385;
         } else {
-          // Water column sitting below the rod tip -> absorbs thermal neutrons until displaced!
-          sigma_a2_rod = 0.058 * (1.0 - 0.72 * void_f);
+          // Water column sitting below the rod tip -> positive thermal absorption until displaced by graphite!
+          sigma_a2_rod = 0.115 * (1.0 - 0.72 * void_f);
         }
       } else if (kind == 3) {
         // Shortened Bottom-Entry Absorber (USP) rising UP from the bottom floor (y_norm <= usp_ins * 0.58)!
@@ -395,91 +401,93 @@ fn step_rbmk_3d_core(
           sigma_a2_rod = 1.350;
           sigma_s12_mod = 0.085;
         } else {
-          sigma_a2_rod = 0.032 * (1.0 - 0.65 * void_f);
+          sigma_a2_rod = 0.048 * (1.0 - 0.65 * void_f);
         }
       }
 
-      // ---- 2. Authentic RBMK Macroscopic Cross-Sections (Emergent Positive Void + Doppler + Xe-135!) ----
+      // ---- 2. Authentic RBMK Macroscopic Cross-Sections (Emergent Positive Void + Doppler + 2-Stage I135->Xe135!) ----
       let is_fuel = select(0.0, 1.0, kind == 1);
-      // Fast-group Doppler resonance capture increases with sqrt(T_fuel) (negative fuel temp feedback)
       let sigma_a1_doppler = 0.022 + u.mat.z * (sqrt(max(300.0, t_fuel)) - sqrt(900.0)) * 0.0022;
-      // Liquid H2O absorbs thermal neutrons; boiling into steam voids REMOVES that absorption while Graphite still moderates!
       let sigma_a2_h2o = u.mat.w * (1.0 - void_f);
       let sigma_a2_xe = 0.032 * xe * is_fuel;
-      let sigma_a2_base = select(0.028, 0.126, kind == 1);
-      // Core disassembly after Elena blows off increases geometric neutron leakage dramatically!
+      let sigma_a2_base = select(0.024, 0.120, kind == 1);
       let disasm_leak = u.sim.z * (0.04 + 0.09 * rupt);
 
       let sigma_a2 = max(0.015, sigma_a2_base + sigma_a2_h2o + sigma_a2_xe + sigma_a2_rod + disasm_leak);
-      let nu_sigma_f = is_fuel * 0.296 * (1.0 - 0.35 * rupt);
+      let nu_sigma_f = is_fuel * 0.298 * (1.0 - 0.35 * rupt);
 
-      // ---- 3. 2-Group Neutron Diffusion (Real Graphite Diffusion Length L_C ~ 54 cm!) + Delayed Precursors ----
-      // Unconditionally positive & stable Jacobi-implicit 3D Laplacian step!
+      // ---- 3. 2-Group Neutron Diffusion + 3-Band Keepin Delayed Precursors + 2-Stage I-135 -> Xe-135 ----
       let D1 = 0.145;
       let D2 = 0.125;
-      let beta = 0.0065;
-      let lam_d = 0.14; // effective delayed-neutron decay constant (s^-1)
-      let src_ext = is_fuel * 0.0018; // spontaneous U-238 / Am-Be startup neutron source
+      // Keepin U-235 delayed fractions across fast (4..6: 0.00338), mid (2..3: 0.00288), slow (1: 0.00024) -> sum = 0.0065!
+      let b_fast = 0.00338;
+      let b_mid = 0.00288;
+      let b_slow = 0.00024;
+      let beta = b_fast + b_mid + b_slow;
+      let src_ext = is_fuel * 0.0018;
 
+      let delayed_src = nu_sigma_f * (b_fast * pc.x + b_mid * pc.y + b_slow * pc.z);
       let loss1 = sigma_a1_doppler + sigma_s12_mod + disasm_leak;
-      let prod1 = (1.0 - beta) * nu_sigma_f * phi2 + beta * nu_sigma_f * prec + src_ext;
+      let prod1 = (1.0 - beta) * nu_sigma_f * phi2 + delayed_src + src_ext;
       let next_phi1 = clamp((phi1 + dt * 20.0 * (D1 * sum_nbr1 + prod1)) / (1.0 + dt * 20.0 * (loss1 + 6.0 * D1)), 0.0005, 42.0);
 
       let prod2 = sigma_s12_mod * next_phi1;
       let next_phi2 = clamp((phi2 + dt * 26.0 * (D2 * sum_nbr2 + prod2)) / (1.0 + dt * 26.0 * (sigma_a2 + 6.0 * D2)), 0.0005, 42.0);
 
-      let next_prec = clamp((prec + dt * lam_d * next_phi2) / (1.0 + dt * lam_d), 0.0005, 42.0);
+      let next_cf = clamp((pc.x + dt * 1.40 * next_phi2) / (1.0 + dt * 1.40), 0.0005, 42.0);
+      let next_cm = clamp((pc.y + dt * 0.18 * next_phi2) / (1.0 + dt * 0.18), 0.0005, 42.0);
+      let next_cs = clamp((pc.z + dt * 0.0124 * next_phi2) / (1.0 + dt * 0.0124), 0.0005, 42.0);
+      prec_buf[idx].grp = vec4<f32>(next_cf, next_cm, next_cs, 0.0);
 
-      // Spatial I-135 -> Xe-135 neutron poisoning & high-flux burnout!
-      let xe_prod = 0.026 * clamp(phi2, 0.0, 2.2);
+      // True 2-stage spatial I-135 (6.57 h) -> Xe-135 (9.14 h) poisoning & neutron burnout!
+      let next_i135 = clamp(i135 + (0.045 * clamp(phi2, 0.0, 2.5) - 0.045 * i135) * dt, 0.02, 2.8);
+      let xe_prod = 0.028 * next_i135;
       let xe_burn = (0.016 + 0.068 * next_phi2) * xe;
       let next_xe = clamp(xe + (xe_prod - xe_burn) * dt, 0.02, 2.5);
 
-      // ---- 4. Axial Two-Phase Channel Boiling & Independent Left/Right MCP Coolant Loops! ----
+      // ---- 4. Axial Two-Phase Channel Boiling Coupled 2-Way with Live WCSPH Void + Gate 1 Q_fiss! ----
       let pump_flow = max(0.05, select(u.pumps.y, u.pumps.x, info.w < 0.0));
       let cond_t = clamp(u.pumps.z, 120.0, 560.0);
       let t_inlet = 515.0 + max(0.0, cond_t - 180.0) * 0.22;
+      let wcsph_void = clamp(u.sim.w, 0.0, 1.0);
 
-      // Read upstream axial slice (iy - 1) for real upward boiling enthalpy & void advection!
-      var void_below = 0.02;
-      var t_below = t_inlet;
+      var void_below = 0.02 + wcsph_void * 0.18;
       if (iy > 0u) {
         let up = cells_in[cell_idx(ix, iy - 1u, iz)].th;
         void_below = up.y;
-        t_below = up.x;
       }
 
-      // Local fission heat power in this cell (normalized: nominal ~ 1.0)
+      // Wire Gate 1 deriveNuclearClosure Q_fiss (u.mat.y, MeV) directly into volumetric fission heat!
+      let q_scale = clamp(u.mat.y / 200.0, 0.5, 1.5);
       let local_fiss = is_fuel * next_phi2;
-      // Two-phase nucleate boiling heat removal drops sharply during dryout (void_f -> 1)!
       let htc = pump_flow * (1.0 - 0.68 * void_f * void_f);
       let t_cool = mix(t_inlet, 558.0 + p_chan * 4.5, clamp(y_norm * 0.7 + void_f * 0.5, 0.0, 1.0));
-      let heat_in = local_fiss * 420.0;
+      let heat_in = local_fiss * q_scale * 420.0;
       let heat_out = max(0.0, t_fuel - t_cool) * (0.68 * htc + 0.08);
       t_fuel = clamp(t_fuel + (heat_in - heat_out) * dt * 1.35, 340.0, 3450.0);
 
-      // Axial advection of steam void fraction upward through the vertical pressure tube!
-      let boil_gen = max(0.0, (local_fiss * 0.42 + max(0.0, t_fuel - 760.0) * 0.00055) / max(0.14, pump_flow));
+      let boil_gen = max(0.0, (local_fiss * q_scale * 0.42 + max(0.0, t_fuel - 760.0) * 0.00055) / max(0.14, pump_flow));
       let void_adv = mix(void_below, void_f, exp(-dt * (2.6 * pump_flow + 0.4)));
-      // Condenser temperature raises subcooling deficit (hot condenser -> faster flashing!)
       let subcool_pen = max(0.0, (cond_t - 220.0) / 360.0) * 0.28;
-      let next_void = clamp(void_adv + (boil_gen + subcool_pen - 0.14 * pump_flow * (1.0 - y_norm)) * dt * 2.2, 0.0, 1.0);
+      let raw_void = clamp(void_adv + (boil_gen + subcool_pen - 0.14 * pump_flow * (1.0 - y_norm)) * dt * 2.2, 0.0, 1.0);
+      // Couple local 3D channel void with live WCSPH vapor void fraction!
+      let next_void = clamp(mix(raw_void, max(raw_void, wcsph_void), 0.22), 0.0, 1.0);
 
-      // ---- 5. Per-Channel Steam Pressure & Gate 1-2 Zr-2.5%Nb Hoop Stress Rupture! ----
-      // Real thin-wall pressure tube hoop stress: sigma_theta = P * r / t (r = 44 mm, t = 4 mm -> 11 * P)
-      let p_target = 1.2 + 5.8 * min(4.2, (0.35 + local_fiss * 0.72) * (0.65 + 1.35 * next_void) / max(0.28, 1.0 - subcool_pen));
+      // ---- 5. Per-Channel Steam Pressure & Gate 1-2 Zr-2.5%Nb Temperature-Softened Yield Rupture! ----
+      // Pure hoop-stress vs temperature-softened Zr-2.5%Nb yield strength — ZERO hardcoded pressure/temp bypass!
+      let p_target = 1.2 + 5.8 * min(4.2, (0.35 + local_fiss * q_scale * 0.72) * (0.65 + 1.35 * next_void) / max(0.28, 1.0 - subcool_pen));
       let relief = select(1.0, max(0.08, 1.0 - u.sim.y * 0.90), rupt > 0.25);
       p_chan = clamp(p_chan + (p_target * relief - p_chan) * min(1.0, dt * 2.8), 0.101, 24.0);
 
-      // Zr-Nb yield strength softens steeply above 1,050 K (thermal creep + Zr-steam embrittlement!)
-      let hoop_mpa = p_chan * 11.0;
-      let zr_yield_eff = u.mat.x * max(0.24, 1.0 - max(0.0, t_fuel - 950.0) / 1450.0);
-      if (p_chan >= 12.6 || hoop_mpa >= zr_yield_eff * 1.05 || t_fuel >= 2150.0) {
-        rupt = min(1.0, rupt + dt * 3.8);
+      let hoop_mpa = p_chan * 11.0; // thin-wall Zr-2.5%Nb tube r/t = 44 mm / 4 mm = 11
+      // Zr-2.5%Nb alpha->beta phase transition & melt softening toward T_m = 1,668 K (780 + 888 K)!
+      let zr_yield_eff = u.mat.x * max(0.14, 1.0 - max(0.0, t_fuel - 780.0) / 888.0);
+      if (hoop_mpa >= zr_yield_eff) {
+        rupt = min(1.0, rupt + dt * 4.5);
       }
 
       cells_out[idx] = CoreCell(
-        vec4<f32>(next_phi1, next_phi2, next_prec, next_xe),
+        vec4<f32>(next_phi1, next_phi2, next_i135, next_xe),
         vec4<f32>(t_fuel, next_void, p_chan, rupt)
       );
 
@@ -930,7 +938,22 @@ export function createRbmkSpatialCoreWebGpu(device, {
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
-  // Pipelines (strictly <= 4 storage buffers per stage!)
+  const initPrec = new Float32Array(RBMK_GRID_CELLS * 4);
+  for (let i = 0; i < RBMK_GRID_CELLS; i += 1) {
+    const phi0 = builtCore.state[i * 8 + 1] || 0.0;
+    initPrec[i * 4 + 0] = phi0;
+    initPrec[i * 4 + 1] = phi0;
+    initPrec[i * 4 + 2] = phi0;
+    initPrec[i * 4 + 3] = 0.0;
+  }
+  const precBuf = device.createBuffer({
+    label: `${label}-precursors`,
+    size: initPrec.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  device.queue.writeBuffer(precBuf, 0, initPrec);
+
+  // Pipelines (strictly <= 5 storage buffers per stage!)
   const coreMod = device.createShaderModule({ label: `${label}-core-wgsl`, code: RBMK_3D_CORE_COMPUTE_WGSL });
   const coreBgLayout = device.createBindGroupLayout({
     entries: [
@@ -938,7 +961,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const corePipe = device.createComputePipeline({
@@ -953,7 +977,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, resource: { buffer: cellBufA } },
       { binding: 2, resource: { buffer: cellBufB } },
       { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: coreWgBuf } }
+      { binding: 4, resource: { buffer: coreWgBuf } },
+      { binding: 5, resource: { buffer: precBuf } }
     ]
   });
   const coreBgBA = device.createBindGroup({
@@ -963,7 +988,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, resource: { buffer: cellBufB } },
       { binding: 2, resource: { buffer: cellBufA } },
       { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: coreWgBuf } }
+      { binding: 4, resource: { buffer: coreWgBuf } },
+      { binding: 5, resource: { buffer: precBuf } }
     ]
   });
 
@@ -1077,6 +1103,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     graphiteTippedRods = true,
     elenaDisplacementY = 0.0,
     turbineRpmNorm = 1.0,
+    wcsphVoidFrac = 0.0,
     substeps = 4,
     dtS = 0.06,
     readTelemetry = false
@@ -1091,7 +1118,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     const cU = new Float32Array(16);
     cU.set([rrIns, uspIns, arIns, az5Ins], 0);
     cU.set([leftPumpFlow, rightPumpFlow, condenserTempK, graphiteTippedRods ? 1.0 : 0.0], 4);
-    cU.set([dtSub, elenaBlownFrac, disasmLeak, simTimeS], 8);
+    cU.set([dtSub, elenaBlownFrac, disasmLeak, Math.max(0.0, Math.min(1.0, Number(wcsphVoidFrac) || 0.0))], 8);
     cU.set([zrYieldMPa, qRecoverableMeV, 1.0, 0.068], 12);
     device.queue.writeBuffer(coreUniformBuf, 0, cU);
 
@@ -1102,20 +1129,19 @@ export function createRbmkSpatialCoreWebGpu(device, {
     device.queue.writeBuffer(flowUniformBuf, 0, fU);
 
     const enc = device.createCommandEncoder({ label: `${label}-step` });
+    // Consolidate all nSub 3D core & flow dispatches into ONE compute pass!
+    const pass = enc.beginComputePass();
     for (let s = 0; s < nSub; s += 1) {
-      const p1 = enc.beginComputePass();
-      p1.setPipeline(corePipe);
-      p1.setBindGroup(0, ping === 0 ? coreBgAB : coreBgBA);
-      p1.dispatchWorkgroups(coreWorkgroups);
-      p1.end();
+      pass.setPipeline(corePipe);
+      pass.setBindGroup(0, ping === 0 ? coreBgAB : coreBgBA);
+      pass.dispatchWorkgroups(coreWorkgroups);
       ping = 1 - ping;
 
-      const p2 = enc.beginComputePass();
-      p2.setPipeline(flowPipe);
-      p2.setBindGroup(0, ping === 0 ? flowBgA : flowBgB);
-      p2.dispatchWorkgroups(flowWorkgroups);
-      p2.end();
+      pass.setPipeline(flowPipe);
+      pass.setBindGroup(0, ping === 0 ? flowBgA : flowBgB);
+      pass.dispatchWorkgroups(flowWorkgroups);
     }
+    pass.end();
 
     const doRead = readTelemetry && !readInFlight && coreWgReadBuf.mapState === 'unmapped' && coreSnapReadBuf.mapState === 'unmapped';
     if (doRead) {
@@ -1186,7 +1212,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [cellBufA, cellBufB, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf, flowBuf, flowUniformBuf]) {
+    for (const b of [cellBufA, cellBufB, precBuf, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf, flowBuf, flowUniformBuf]) {
       try { b.destroy(); } catch {}
     }
   }

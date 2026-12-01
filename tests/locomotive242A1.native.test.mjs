@@ -64,6 +64,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
         initialBoilerBar: 19.8, initialFireboxTempK: 1620, initialSpeedKmh: 110
       });
       const floorTempCheck = cruise.dynamicsSession.getStateParams().floorTempK;
+      const ceilingTempCheck = cruise.dynamicsSession.getStateParams().ceilingTempK;
       let cruiseTel;
       let peakVaporOrHarvest = 0;
       for (let i = 0; i < 24; i += 1) {
@@ -152,6 +153,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
         status: 'ok',
         gpuErrors,
         floorTempCheck,
+        ceilingTempCheck,
         peakVaporOrHarvest,
         rxnBeforeStarve,
         cruiseTel,
@@ -172,11 +174,16 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     assert.equal(pageErrors.length, 0, `Zero page errors: ${pageErrors.join(' | ')}`);
     console.log('[LOCO-VULKAN]', JSON.stringify({
       floorTempK: gpuProof.floorTempCheck,
+      ceilingTempK: gpuProof.ceilingTempCheck,
       cruiseRxns: gpuProof.rxnBeforeStarve,
+      exhaust: gpuProof.cruiseTel.exhaustComposition,
       peakVaporOrHarvest: gpuProof.peakVaporOrHarvest,
       cruiseCuMaxK: Math.round(gpuProof.cruiseTel.gpuMaxCopperFireboxK),
       cruiseWaterK: Math.round(gpuProof.cruiseTel.gpuAvgWaterTempK),
       cruiseBar: Number(gpuProof.cruiseTel.boilerPressureGaugeBar.toFixed(2)),
+      boilerFeaHoopMPa: Number((gpuProof.cruiseTel.boilerFeaAvgHoopMPa || 0).toFixed(1)),
+      boilerFeaVmMPa: Number((gpuProof.cruiseTel.boilerFeaMaxVonMisesMPa || 0).toFixed(1)),
+      boilerFeaRadMm: Number((gpuProof.cruiseTel.boilerFeaRadialExpansionMm || 0).toFixed(3)),
       cruiseIhp: Math.round(gpuProof.cruiseTel.indicatedHP),
       cruiseHpMep: Number((gpuProof.cruiseTel.hpMepBar || 0).toFixed(2)),
       cruiseLpMep: Number((gpuProof.cruiseTel.lpMepBar || 0).toFixed(2)),
@@ -194,9 +201,17 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
 
     // Assertions: TRUE ULG Gate 2 C + O2 -> CO2 + WCSPH H2O Boiling + 100% GPU Kinetic Steam-Piston + 2-Way XPBD!
     assert.equal(gpuProof.floorTempCheck, 300.0, 'Core dynamics floorTempK must be cold ambient 300 K (zero fake floor heater!)');
+    assert.equal(gpuProof.ceilingTempCheck, 300.0, 'Core dynamics ceilingTempK must be cold ambient 300 K (zero hidden 530 K ceiling heater!)');
     assert.ok(gpuProof.cruiseTel.coreDynamicsActive, 'Must execute live ULG hybridRigidSphDynamicsGpu session');
     assert.ok(gpuProof.cruiseTel.gpuSteamXpbdActive, 'Must execute 100% GPU kinetic steam particle + 2-way XPBD drivetrain');
-    assert.equal(gpuProof.cruiseTel.coreReactionEquation, 'C + O2 -> CO2');
+    assert.ok(String(gpuProof.cruiseTel.coreReactionEquation || '').includes('C + O2 -> CO2'),
+      `Must compile primary Gate 2 coal oxidation pathway, got ${gpuProof.cruiseTel.coreReactionEquation}`);
+    assert.ok((gpuProof.cruiseTel.exhaustComposition?.co2Pct || 0) > 2.0,
+      `GPU exhaust spectrometer must detect live CO2 exhaust species, got ${JSON.stringify(gpuProof.cruiseTel.exhaustComposition)}`);
+    assert.ok((gpuProof.cruiseTel.exhaustComposition?.n2Pct || 0) > 5.0,
+      `GPU exhaust spectrometer must detect atmospheric N2 flue ballast, got ${JSON.stringify(gpuProof.cruiseTel.exhaustComposition)}`);
+    assert.ok((gpuProof.cruiseTel.exhaustComposition?.h2oFluePct || 0) + (gpuProof.cruiseTel.exhaustComposition?.coPct || 0) > 1.0,
+      `GPU exhaust spectrometer must detect complex combustion products (H2O/CO/SO2/NOx), got ${JSON.stringify(gpuProof.cruiseTel.exhaustComposition)}`);
     assert.ok(gpuProof.rxnBeforeStarve >= 25, `Must execute real GPU Gate 2 C + O2 -> CO2 reactions (>=25), got ${gpuProof.rxnBeforeStarve}`);
     assert.ok(gpuProof.peakVaporOrHarvest > 0,
       `WCSPH H2O boiler bath must actively boil into rising REGIME_VAPOR steam from Cu/Fe conduction (vapor+harvest=${gpuProof.peakVaporOrHarvest}, avgWaterK=${gpuProof.cruiseTel.gpuAvgWaterTempK})`);
@@ -213,6 +228,11 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     assert.ok(gpuProof.cruiseTel.wheelAngleRad > 1.0 && gpuProof.cruiseTel.distanceKm > 0.02, 'Driving wheels & distance must advance');
     assert.ok(gpuProof.cruiseTel.gpuMaxCopperFireboxK > 480, `GPU Copper firebox must heat above 480 K, got ${gpuProof.cruiseTel.gpuMaxCopperFireboxK}`);
     assert.ok(gpuProof.cruiseTel.gpuPeakHoopStressNorm > 0.12, `GPU Nickel-Steel boiler hoop stress must be active, got ${gpuProof.cruiseTel.gpuPeakHoopStressNorm}`);
+    assert.equal(gpuProof.cruiseTel.boilerFeaActive, true, 'Locomotive must dogfood live 3D GPU T4 FEA on hollow Fe97Ni3 boiler vessel');
+    assert.ok(gpuProof.cruiseTel.boilerFeaAvgHoopMPa > 40.0 && gpuProof.cruiseTel.boilerFeaAvgHoopMPa < 130.0,
+      `20 bar hollow Fe97Ni3 boiler 3D FEA hoop stress must match ~85 MPa Lamé regime, got ${gpuProof.cruiseTel.boilerFeaAvgHoopMPa} MPa`);
+    assert.ok(gpuProof.coldTel.boilerFeaAvgHoopMPa < 5.0,
+      `0 bar cold boiler 3D FEA hoop stress must stay near zero, got ${gpuProof.coldTel.boilerFeaAvgHoopMPa} MPa`);
 
     // Assertions: True GPU Steam-Particle Dead-Start Forward (+70%) vs True Reverse (-70%)!
     assert.ok(gpuProof.fwdTel.speedKmh > 1.5,

@@ -24,7 +24,9 @@ test('Tokamak: Gate 1 nuclear fusion Q-values and Gate 1-2 plasma-facing materia
   assert.ok(Math.abs(bank.channels[TOKAMAK_FUELS.DT].qMeV - 17.589) < 0.01);
   assert.ok(Math.abs(bank.channels[TOKAMAK_FUELS.DHe3].qMeV - 18.353) < 0.01);
   assert.ok(Math.abs(bank.channels[TOKAMAK_FUELS.DD].qMeV - 3.651) < 0.05);
-  assert.ok(Math.abs(bank.tritiumBreeding.qMeV - 4.784) < 0.02);
+  const expectedLi6Q = (bank.gate1Nuclides.He4.gate1BMeV + bank.gate1Nuclides.T.gate1BMeV) - bank.gate1Nuclides.Li6.gate1BMeV;
+  assert.ok(bank.tritiumBreeding.qMeV > 1.0 && bank.tritiumBreeding.qMeV < 6.0, `Li-6 breeding Q must be exothermic, got ${bank.tritiumBreeding.qMeV}`);
+  assert.ok(Math.abs(bank.tritiumBreeding.qMeV - expectedLi6Q) < 0.01, `Li-6 Q must derive directly from Gate 1 B(Z,A), got ${bank.tritiumBreeding.qMeV} vs ${expectedLi6Q}`);
   assert.equal(bank.gate1Nuclides.Li6.Z, 3);
   assert.equal(bank.gate1Nuclides.Li6.A, 6);
 

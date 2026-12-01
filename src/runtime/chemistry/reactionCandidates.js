@@ -23,6 +23,7 @@ const FAMILY_BINARY_IONIC = 'binary-ionic-synthesis';
 const FAMILY_BINARY_COVALENT = 'binary-covalent-synthesis';
 const FAMILY_ACID_BASE = 'acid-base-neutralization';
 const FAMILY_FUEL_COMBUSTION = 'fuel-and-hydrocarbon-combustion';
+const FAMILY_HIGH_TEMP_GASIFICATION_NOX = 'high-temp-gasification-and-nox';
 const FAMILY_METAL_OXIDE_REDOX = 'metal-oxide-redox-displacement';
 const FAMILY_METAL_ACID = 'metal-acid-displacement';
 
@@ -594,10 +595,41 @@ function acidBaseCandidate(acidSpecies, baseSpecies) {
   });
 }
 
-function fuelCombustionCandidate(fuelSpecies, oxSpecies) {
-  // General C_a H_b O_c + O2 -> a CO2 + (b/2) H2O (e.g. CH4, CO, C2H6, C2H5OH, C3H8).
-  // Leaves elemental H2 + O2 owned by hydrogenOxygenReaction / maybeBalancedHydrogenOxygenCandidate.
+function fuelCombustionCandidate(fuelSpecies, oxSpecies, options = {}) {
+  // General C_a H_b O_c + O2 -> a CO2 + (b/2) H2O (e.g. CH4, CO, C2H6, C2H5OH, C3H8) + high-T H2 + O2 -> H2O!
   if (!isMolecularOxygen(oxSpecies)) return null;
+  // Exact 2 H2 + O2 -> 2 H2O oxy-hydrogen combustion when high-T dynamics combustion bank requests it
+  // (keeps ambient reactionDiscovery.js hydrogenOxygenReaction as sole owner under default Studio discovery!)
+  if (options?.includeHighTempGasification && atomCountsEqual(fuelSpecies.atomCounts, { [HYDROGEN_Z]: 2 })) {
+    const h2oCounts = { [HYDROGEN_Z]: 2, [OXYGEN_Z]: 1 };
+    const reactants = [term(2, fuelSpecies), term(1, oxSpecies)];
+    const products = [term(2, 'H2O', h2oCounts)];
+    return candidate({
+      familyId: FAMILY_FUEL_COMBUSTION,
+      familyLabel: 'hydrogen + oxygen -> water vapor combustion',
+      reactants,
+      products,
+      productFormula: 'H2O',
+      productAtomCounts: h2oCounts,
+      energetics: heuristicEnergetics({
+        model: 'heuristic-oxy-hydrogen-combustion-v0',
+        perProductFormulaJPerMol: -241_826,
+        productCoefficient: 2,
+        productAtomCounts: h2oCounts,
+        notes: [
+          'Exact stoichiometric hydrogen-oxygen combustion (2 H2 + O2 -> 2 H2O).',
+          'Standard vapor formation enthalpy -241.8 kJ/mol H2O.'
+        ]
+      }),
+      sedenionScope: resolveSedenionReactionScope(fuelSpecies, oxSpecies, {
+        familyId: FAMILY_FUEL_COMBUSTION,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'covalent'
+      }),
+      limitations: ['Global stoichiometric step; radical H/OH/HO2 chain branching is not explicitly resolved.']
+    });
+  }
   if (fuelSpecies.elementCount < 2) return null;
   const cCount = fuelSpecies.atomCounts[CARBON_Z] || 0;
   const hCount = fuelSpecies.atomCounts[HYDROGEN_Z] || 0;
@@ -820,6 +852,148 @@ function metalAcidDisplacementCandidate(metalSpecies, acidSpecies) {
   });
 }
 
+function highTempGasificationAndNoxCandidate(a, b) {
+  const cSolid = atomCountsEqual(a.atomCounts, { [CARBON_Z]: 1 });
+  // 1. Endothermic Boudouard Reduction: C + CO2 -> 2 CO (+172.5 kJ/mol in O2-starved glowing coal bed!)
+  if (cSolid && atomCountsEqual(b.atomCounts, { [CARBON_Z]: 1, [OXYGEN_Z]: 2 })) {
+    const coCounts = { [CARBON_Z]: 1, [OXYGEN_Z]: 1 };
+    return candidate({
+      familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+      familyLabel: 'boudouard carbon-dioxide reduction (C + CO2 -> 2 CO)',
+      reactants: [term(1, a), term(1, b)],
+      products: [term(2, 'CO', coCounts)],
+      productFormula: 'CO',
+      productAtomCounts: coCounts,
+      energetics: heuristicEnergetics({
+        model: 'nist-janaf-boudouard-v0',
+        perProductFormulaJPerMol: 86_230, // +172.46 kJ/eq -> endothermic
+        productCoefficient: 2,
+        productAtomCounts: coCounts,
+        notes: ['Exact C, O conservation for high-temperature Boudouard reduction in fuel-rich coal beds.']
+      }),
+      sedenionScope: resolveSedenionReactionScope(a, b, {
+        familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'covalent'
+      }),
+      limitations: ['High-temperature endothermic gasification (> 1000 K).']
+    });
+  }
+
+  // 2. Endothermic Water-Gas Reaction: C + H2O -> CO + H2 (+131.3 kJ/mol)
+  if (cSolid && waterLike(b)) {
+    const coCounts = { [CARBON_Z]: 1, [OXYGEN_Z]: 1 };
+    const h2Counts = { [HYDROGEN_Z]: 2 };
+    return candidate({
+      familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+      familyLabel: 'incandescent carbon water-gas shift (C + H2O -> CO + H2)',
+      reactants: [term(1, a), term(1, b)],
+      products: [term(1, 'CO', coCounts), term(1, 'H2', h2Counts)],
+      productFormula: 'CO',
+      productAtomCounts: coCounts,
+      energetics: heuristicEnergetics({
+        model: 'nist-janaf-water-gas-v0',
+        perProductFormulaJPerMol: 131_301,
+        productCoefficient: 1,
+        productAtomCounts: coCounts,
+        notes: ['Exact endothermic steam gasification of hot char carbon.']
+      }),
+      sedenionScope: resolveSedenionReactionScope(a, b, {
+        familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'covalent'
+      }),
+      limitations: ['Requires incandescent carbon bed (> 1050 K).']
+    });
+  }
+
+  // 3. Endothermic Zeldovich Thermal NOx: N2 + O2 -> 2 NO (+180.6 kJ/mol at T > 1620 K)
+  if (atomCountsEqual(a.atomCounts, { [NITROGEN_Z]: 2 }) && isMolecularOxygen(b)) {
+    const noCounts = { [NITROGEN_Z]: 1, [OXYGEN_Z]: 1 };
+    return candidate({
+      familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+      familyLabel: 'zeldovich high-temperature thermal NOx (N2 + O2 -> 2 NO)',
+      reactants: [term(1, a), term(1, b)],
+      products: [term(2, 'NO', noCounts)],
+      productFormula: 'NO',
+      productAtomCounts: noCounts,
+      energetics: heuristicEnergetics({
+        model: 'nist-janaf-zeldovich-nox-v0',
+        perProductFormulaJPerMol: 90_291, // +180.58 kJ/eq -> endothermic
+        productCoefficient: 2,
+        productAtomCounts: noCounts,
+        notes: ['Endothermic thermal NO formation active only in peak flame temperatures (> 1620 K).']
+      }),
+      sedenionScope: resolveSedenionReactionScope(a, b, {
+        familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'covalent'
+      }),
+      limitations: ['Global thermal Zeldovich channel; O/N radical intermediates are lumped.']
+    });
+  }
+
+  // 4. Exothermic Flue NO2 Oxidation: 2 NO + O2 -> 2 NO2 (-114.4 kJ/mol)
+  if (atomCountsEqual(a.atomCounts, { [NITROGEN_Z]: 1, [OXYGEN_Z]: 1 }) && isMolecularOxygen(b)) {
+    const no2Counts = { [NITROGEN_Z]: 1, [OXYGEN_Z]: 2 };
+    return candidate({
+      familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+      familyLabel: 'flue-gas nitric oxide oxidation (2 NO + O2 -> 2 NO2)',
+      reactants: [term(2, a), term(1, b)],
+      products: [term(2, 'NO2', no2Counts)],
+      productFormula: 'NO2',
+      productAtomCounts: no2Counts,
+      energetics: heuristicEnergetics({
+        model: 'nist-janaf-no2-oxidation-v0',
+        perProductFormulaJPerMol: -57_191,
+        productCoefficient: 2,
+        productAtomCounts: no2Counts,
+        notes: ['Exothermic oxidation of NO to amber-brown NO2 in cooler oxygen-bearing flues.']
+      }),
+      sedenionScope: resolveSedenionReactionScope(a, b, {
+        familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'covalent'
+      }),
+      limitations: ['Global third-order oxidation approximated as bimolecular contact.']
+    });
+  }
+
+  // 5. High-Temperature Steam-Zirconium Cladding Oxidation: Zr + 2 H2O -> ZrO2 + 2 H2 (-586 kJ/mol above 1,120 K!)
+  if (atomCountsEqual(a.atomCounts, { 40: 1 }) && waterLike(b)) {
+    const zro2Counts = { 40: 1, [OXYGEN_Z]: 2 };
+    const h2Counts = { [HYDROGEN_Z]: 2 };
+    return candidate({
+      familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+      familyLabel: 'high-temperature steam-zirconium cladding oxidation (Zr + 2 H2O -> ZrO2 + 2 H2)',
+      reactants: [term(1, a), term(2, b)],
+      products: [term(1, 'ZrO2', zro2Counts), term(2, 'H2', h2Counts)],
+      productFormula: 'ZrO2',
+      productAtomCounts: zro2Counts,
+      energetics: heuristicEnergetics({
+        model: 'nist-janaf-zr-steam-v0',
+        perProductFormulaJPerMol: -586_000,
+        productCoefficient: 1,
+        productAtomCounts: zro2Counts,
+        notes: ['Exothermic Cathcart-Pawel / Baker-Just Zirconium-steam oxidation above 1,120 K.']
+      }),
+      sedenionScope: resolveSedenionReactionScope(a, b, {
+        familyId: FAMILY_HIGH_TEMP_GASIFICATION_NOX,
+        leftRole: 'donor',
+        rightRole: 'acceptor',
+        preferredBondType: 'ionic'
+      }),
+      limitations: ['Active only above ZrO2 passivation breakdown temperature (~1,120 K).']
+    });
+  }
+
+  return null;
+}
+
 function sedenionPriorityRank(item) {
   const cls = item?.sedenionScope?.reactiveClass;
   if (cls === 'reactive') return 0;
@@ -883,6 +1057,10 @@ export function discoverReactionCandidates(leftInput, rightInput, options = {}) 
     if (redox) candidates.push(redox);
     const mAcid = metalAcidDisplacementCandidate(a, b, options);
     if (mAcid) candidates.push(mAcid);
+    if (options?.includeHighTempGasification) {
+      const highT = highTempGasificationAndNoxCandidate(a, b);
+      if (highT) candidates.push(highT);
+    }
   }
 
   return {

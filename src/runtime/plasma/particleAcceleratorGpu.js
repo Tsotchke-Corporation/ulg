@@ -25,6 +25,8 @@ import {
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
+import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
+import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -269,9 +271,9 @@ export function buildAcceleratorPicParticlesBuffer({
 
     const bunchIdx = i % nBunches;
     const phiCenter = (bunchIdx / nBunches) * Math.PI * 2;
-    const phi = phiCenter + randn() * 0.055;
-    const dr = Math.max(-pipeR * 0.45, Math.min(pipeR * 0.45, randn() * pipeR * 0.14));
-    const dz = Math.max(-pipeR * 0.45, Math.min(pipeR * 0.45, randn() * pipeR * 0.14));
+    const phi = phiCenter + randn() * 0.035;
+    const dr = Math.max(-pipeR * 0.32, Math.min(pipeR * 0.32, randn() * pipeR * 0.11));
+    const dz = Math.max(-pipeR * 0.32, Math.min(pipeR * 0.32, randn() * pipeR * 0.11));
 
     const rNow = R + dr;
     const x = rNow * Math.cos(phi);
@@ -280,9 +282,9 @@ export function buildAcceleratorPicParticlesBuffer({
 
     const dir = role === 1.0 ? -1.0 : 1.0;
     const vRef = 14.0;
-    const vx = -Math.sin(phi) * vRef * dir + Math.cos(phi) * randn() * 0.55;
-    const vy = randn() * 0.55;
-    const vz = Math.cos(phi) * vRef * dir + Math.sin(phi) * randn() * 0.55;
+    const vx = -Math.sin(phi) * vRef * dir + Math.cos(phi) * randn() * 0.25;
+    const vy = randn() * 0.25;
+    const vz = Math.cos(phi) * vRef * dir + Math.sin(phi) * randn() * 0.25;
 
     const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
     data[o + 0] = x;
@@ -415,7 +417,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Role 3: Colliding-Beam Interaction Point (IP1 phi=0 & IP2 phi=pi) Detector Jet Showers
-  // Triggered strictly by LIVE confined CW & CCW beam particles actually crossing the interaction point!
+  // Triggered strictly by LIVE confined CW & CCW beam particles actually crossing the interaction point,
+  // emitting 4-momentum-conserving back-to-back dijet pairs curved by the axial detector solenoid B_det!
   if (role >= 2.5) {
     if (ap.colliding_mode == 0u || ap.ip_shower_prob < 0.02) {
       pos = vec3<f32>(ap.ring_r, 0.0, 0.0);
@@ -423,41 +426,52 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       e_vis = 0.0;
       lost = 0.0;
     } else {
+      let pair_id = i & (~1u);
+      let is_mate = (i & 1u) == 1u;
+      let q_sgn = select(1.0, -1.0, is_mate);
+      let use_ip2 = ((pair_id >> 1u) & 1u) == 1u;
+      let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), use_ip2);
+      // Axial 4 T detector solenoid along the beam pipe tangent (+z at IP1, -z at IP2) bends charged tracks!
+      let b_det = select(vec3<f32>(0.0, 0.0, 1.8), vec3<f32>(0.0, 0.0, -1.8), use_ip2);
+      let t_det = (0.5 * ap.dt * q_sgn) * b_det;
+      let s_det = (2.0 / (1.0 + dot(t_det, t_det))) * t_det;
+      let vp_det = vel + cross(vel, t_det);
+      vel = vel + cross(vp_det, s_det);
       pos = pos + vel * ap.dt;
       e_vis = max(0.0, e_vis - ap.dt * 3.2);
-      let use_ip2 = (i & 1u) == 1u;
-      let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), use_ip2);
       if (e_vis <= 0.1 || length(pos - ip_center) > ap.pipe_r * 3.1) {
         let cw_n = max(1u, (ap.particle_count * 44u) / 100u);
         var found_cw = false;
         var found_ccw = false;
         var cw_pos = ip_center;
         var ccw_pos = ip_center;
-        let base_s = i * 1664525u + ap.step_index * 1013904223u;
-        for (var k = 0u; k < 10u; k = k + 1u) {
+        let base_s = pair_id * 1664525u + ap.step_index * 1013904223u;
+        let z_win = ap.pipe_r * 1.45;
+        for (var k = 0u; k < 20u; k = k + 1u) {
           let idx_cw = (base_s + k * 7919u) % cw_n;
           let p_cw = particles[idx_cw];
-          let side_cw = select(p_cw.pos_e.x > ap.ring_r * 0.65, p_cw.pos_e.x < -ap.ring_r * 0.65, use_ip2);
-          if (!found_cw && p_cw.meta_orb.w < 0.5 && side_cw && abs(p_cw.pos_e.z) < ap.ring_r * 0.42) {
+          let side_cw = select(p_cw.pos_e.x > ap.ring_r * 0.80, p_cw.pos_e.x < -ap.ring_r * 0.80, use_ip2);
+          if (!found_cw && p_cw.meta_orb.w < 0.5 && side_cw && abs(p_cw.pos_e.z) < z_win) {
             found_cw = true;
             cw_pos = p_cw.pos_e.xyz;
           }
           let idx_ccw = cw_n + ((base_s + k * 104729u) % cw_n);
           let p_ccw = particles[idx_ccw];
-          let side_ccw = select(p_ccw.pos_e.x > ap.ring_r * 0.65, p_ccw.pos_e.x < -ap.ring_r * 0.65, use_ip2);
-          if (!found_ccw && p_ccw.meta_orb.w < 0.5 && side_ccw && abs(p_ccw.pos_e.z) < ap.ring_r * 0.42) {
+          let side_ccw = select(p_ccw.pos_e.x > ap.ring_r * 0.80, p_ccw.pos_e.x < -ap.ring_r * 0.80, use_ip2);
+          if (!found_ccw && p_ccw.meta_orb.w < 0.5 && side_ccw && abs(p_ccw.pos_e.z) < z_win) {
             found_ccw = true;
             ccw_pos = p_ccw.pos_e.xyz;
           }
         }
-        if (found_cw && found_ccw) {
-          // Genuine CW + CCW crossing inside detector acceptance -> emit back-to-back transverse dijet burst!
+        if (found_cw && found_ccw && length(cw_pos - ccw_pos) < ap.pipe_r * 2.4) {
+          // Genuine CW + CCW crossing inside detector acceptance -> emit strictly back-to-back p1 + p2 = 0 dijet pair!
           pos = 0.5 * (cw_pos + ccw_pos);
-          let th = acc_hash(i + 19u, ap.step_index) * 6.2831853;
-          let cos_p = acc_hash(i + 41u, ap.step_index) * 2.0 - 1.0;
+          let th = acc_hash(pair_id + 19u, ap.step_index) * 6.2831853;
+          let cos_p = acc_hash(pair_id + 41u, ap.step_index) * 2.0 - 1.0;
           let sin_p = sqrt(max(0.0, 1.0 - cos_p * cos_p));
-          let spd = 4.5 + acc_hash(i + 71u, ap.step_index) * 9.5;
-          vel = vec3<f32>(sin_p * cos(th) * spd, sin_p * sin(th) * spd, cos_p * spd * 0.65);
+          let spd = 4.5 + acc_hash(pair_id + 71u, ap.step_index) * 9.5;
+          let jet_p = vec3<f32>(sin_p * cos(th) * spd, sin_p * sin(th) * spd, cos_p * spd * 0.65);
+          vel = q_sgn * jet_p;
           e_vis = clamp(1.2 + ap.ip_shower_prob * 2.2, 0.6, 3.5);
         } else {
           // No live counter-rotating beams crossing at this IP (dumped/quenched) -> zero shower!
@@ -474,7 +488,7 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Beam Particles (Role 0 = CW, Role 1 = CCW): Relativistic 3D Boris-Pusher in Exact FODO Lattice!
+  // Beam Particles (Role 0 = CW, Role 1 = CCW): Relativistic 3D Boris-Pusher in Exact div(B)=0, curl(B)=0 FODO Lattice!
   if (lost > 0.5 && (ap.allow_respawn == 0u || ap.dipole_match < 0.15)) {
     return;
   }
@@ -491,37 +505,39 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let beam_dir = select(1.0, -1.0, role > 0.5);
   let c = max(16.0, ap.c_sim);
   let inv_c2 = 1.0 / (c * c);
-  let v_now = length(vel);
   let gamma_ref = sqrt(1.0 + (ap.v_ref * ap.v_ref) * inv_c2);
+  let omega_rev = (ap.v_ref / gamma_ref) / max(1.0, ap.ring_r);
 
-  // 1. Exact Dipoles: centripetal Lorentz bending force q*(v x B_dip) = -gamma * v^2 / R_ring * e_R!
+  // 1. Exact Dipoles: centripetal Lorentz bending force (u/gamma) x B_dip = -(u^2 / (gamma*R)) * e_R -> B_dip = +beam_dir * u_ref / R!
   //    When attached to live 3D GPU Biot-Savart NbTi dipole coils, sample local B_y(R, Z, phi) directly so
   //    a single quenched dipole sector drops local bending and flings the beam outward into the collimator!
   var local_dip = ap.dipole_match;
   if (ap.bs_ctrl.x > 0.5) {
     let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
-    local_dip = clamp(bs4.y / max(0.05, ap.bs_ctrl.y), 0.0, 1.8) * ap.dipole_match;
+    let bs_ratio = clamp(bs4.y / max(0.05, ap.bs_ctrl.y), 0.0, 1.8);
+    local_dip = min(bs_ratio, ap.dipole_match);
   }
-  let B_dip_z = -beam_dir * (gamma_ref * ap.v_ref / max(1.0, ap.ring_r)) * local_dip;
+  let B_dip_z = beam_dir * (ap.v_ref / max(1.0, ap.ring_r)) * local_dip;
 
-  // 2. Alternating-Gradient FODO Quadrupole Lattice (12 cells around ring, exact div(B) = 0!):
-  //    B_quad = G(phi) * (dz * e_R + dr * e_Z)
-  //    On top of QF/QD alternating gradient, weak sector-edge radial-vertical restoring term keeps
-  //    Courant-Snyder beta-function closed across both transverse planes (zero focusing when quad_strength == 0!).
+  // 2. Pure Alternating-Gradient FODO Quadrupole Lattice (12 cells around ring, exact div(B) == 0 & curl(B) == 0!):
+  //    B_quad = G(phi) * (dz * e_R + dr * e_Z) — strictly curl-free & divergence-free strong focusing!
   let cell_phase = sin(12.0 * phi);
-  let G_alt = ap.quad_strength * cell_phase * 2.4;
-  // Weak focusing index n=0.45 combined with strong-focusing AG ripple (proportional to quad_strength!)
-  let G_focus = ap.quad_strength * 0.95;
-  let B_quad_R = beam_dir * (G_alt * dz + G_focus * dz);
-  let B_quad_Z = beam_dir * (G_alt * dr - G_focus * dr);
+  let G_alt = ap.quad_strength * cell_phase * 1.9;
+  let B_quad_R = beam_dir * G_alt * dz;
+  let B_quad_Z = beam_dir * G_alt * dr;
 
   let B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z);
 
-  // 3. Superconducting RF Accelerating Cavities at phi = +-pi/2 (longitudinal phase stability!)
+  // 3. Oscillating Superconducting RF Accelerating Cavities at phi = +-pi/2 (harmonic h=8, synchronous phase phi_s!)
+  //    Zero artificial speed thermostat: longitudinal phase stability emerges directly from E_phi = V_rf * sin(phi_s + h*(dir*phi - omega_rev*t))!
   let c_phi = cos(phi);
-  let near_rf = exp(-(c_phi * c_phi) * 32.0);
-  let rf_sync = ap.rf_accel_drive * near_rf * clamp((ap.v_ref - v_now) * 0.65 + 0.12 * sin(8.0 * phi - ap.time_s * 14.0), -2.5, 2.5);
-  let E = e_phi * (beam_dir * rf_sync);
+  let near_rf = exp(-(c_phi * c_phi) * 28.0);
+  let rf_amp = ap.rf_accel_drive * 0.48;
+  let sin_phi_s = select(0.0, clamp((ap.sync_rad_rate * 0.56) / max(0.05, rf_amp), 0.0, 0.82), rf_amp > 0.05);
+  let phi_s = asin(sin_phi_s);
+  let rf_phase = 8.0 * (beam_dir * phi - omega_rev * ap.time_s);
+  let e_rf = rf_amp * near_rf * sin(phi_s + rf_phase);
+  let E = e_phi * (beam_dir * e_rf);
 
   // Relativistic 3D Boris-Pusher (q/m = 1 in normalized rigidity units)
   let half_dt = 0.5 * ap.dt;
@@ -533,9 +549,15 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let u_plus = u_minus + cross(u_prime, s_vec);
   vel = u_plus + half_dt * E;
 
-  // Synchrotron radiation damping / recoil proportional to sync_rad_rate
+  // Genuine Landau-Lifshitz Synchrotron Radiation Recoil proportional to |v x B|^2 * gamma^2!
   if (ap.sync_rad_rate > 0.01) {
-    vel = vel * max(0.96, 1.0 - ap.sync_rad_rate * ap.dt * 0.14);
+    let gp0 = sqrt(1.0 + dot(vel, vel) * inv_c2);
+    let v_phys = vel / gp0;
+    let a_lor = cross(v_phys, B);
+    let a2 = dot(a_lor, a_lor);
+    let a_ref = (ap.v_ref * ap.v_ref) / (gamma_ref * max(1.0, ap.ring_r));
+    let damp = min(0.05, ap.sync_rad_rate * 0.0040 * (a2 / max(1e-4, a_ref * a_ref)) * (gp0 * gp0) * ap.dt);
+    vel = vel * (1.0 - damp);
   }
   let v_lim = ap.v_ref * 1.45;
   let vm = length(vel);
@@ -544,7 +566,9 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let prev_phi = phi;
-  pos = pos + vel * ap.dt;
+  // Exact relativistic 4-velocity position push: dx/dt = u / gamma!
+  let gamma_p = sqrt(1.0 + dot(vel, vel) * inv_c2);
+  pos = pos + (vel / gamma_p) * ap.dt;
   let new_phi = atan2(pos.z, pos.x);
   if ((beam_dir > 0.0 && prev_phi < 0.0 && new_phi >= 0.0) || (beam_dir < 0.0 && prev_phi > 0.0 && new_phi <= 0.0)) {
     turns = min(999.0, turns + 1.0);
@@ -577,7 +601,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     lost = 0.0;
   }
 
-  e_vis = clamp(ap.beam_energy_tev * 2.2 + 0.8, 0.5, 20.0);
+  let e_kin_scale = clamp(length(vel) / max(1.0, ap.v_ref), 0.1, 1.5);
+  e_vis = clamp((ap.beam_energy_tev * 2.2 + 0.8) * e_kin_scale, 0.25, 20.0);
   particles[i].pos_e = vec4<f32>(pos, e_vis);
   particles[i].vel_sp = vec4<f32>(vel, role);
   particles[i].meta_orb = vec4<f32>(dr_new / ap.pipe_r, dz_new / ap.pipe_r, turns, lost);
@@ -716,7 +741,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v2',
+    cacheKey: 'ulg-accelerator-pic-fodo.v3',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -769,6 +794,37 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     ]
   });
 
+  // Live 3D GPU Tetrahedral FEA on the hollow Austenitic Stainless Steel (Fe70Cr19Ni11) Dipole Cryostat Vessel!
+  // Strictly dogfoods peercompute.ulg.convex-solid.v1 + convex-solid-fea-gpu@1 (1 compute pass/step!)
+  const cryostatSolid = createConvexCylinderSolid({
+    id: 'accelerator-dipole-cryostat',
+    radius: 0.95,
+    length: 14.3,
+    axis: 'x',
+    segments: 20,
+    materialId: 'Fe70Cr19Ni11',
+    wallThicknessM: 0.025,
+    endWallThicknessM: 0.032,
+    openEnds: false,
+    initialTempK: 295.0
+  });
+  const cryostatFea = createConvexSolidFeaSessionWebGpu(device, {
+    solid: cryostatSolid,
+    radialLayers: 2,
+    axialDivs: 4,
+    circumferentialDivs: 20,
+    boundaryMode: 'vessel-symmetric',
+    closedEnds: true,
+    refTempK: 295.0,
+    initialTempK: 295.0,
+    pInnerPa: 1.013e5 + (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04,
+    tInnerK: 1.9,
+    hInnerWM2K: 65.0,
+    tOuterK: 295.0,
+    hOuterWM2K: 25.0,
+    label: `${label}-cryostat-fea`
+  });
+
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
   let stepIndex = 0;
   let simTimeS = 0;
@@ -798,7 +854,12 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       meanTurns: state.meanTurnsGpu,
       collimatorTempK: state.collimatorTempK,
       collimatorMeltTempK: hardwareMaterials.tungsten.meltTempK,
-      accuracyTier: ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE,
+      cryostatFeaActive: true,
+      cryostatFeaMaxVonMisesMPa: cryostatFea.getTelemetry()?.maxVonMisesMPa || 0,
+      cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
+      cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
+      cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
   }
@@ -887,7 +948,15 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
+    // Step live hollow Fe70Cr19Ni11 Dipole Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
+    const dipPressPa = (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04;
+    cryostatFea.setLoads({
+      pInnerPa: 1.013e5 + dipPressPa,
+      tInnerK: 1.9 + state.dipoleQuenchFrac * 90.0
+    });
+    const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doFeaRead) await cryostatFea.finishReadback();
 
     if (doTel) {
       try {
@@ -944,6 +1013,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { cryostatFea.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }

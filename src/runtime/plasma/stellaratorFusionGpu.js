@@ -31,6 +31,10 @@ import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import {
+  SAMPLE_SELF_EM_GRID_WGSL,
+  createSelfConsistentEmPicSessionWebGpu
+} from './selfConsistentEmPicGpu.js';
+import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
@@ -324,8 +328,12 @@ struct StellaratorParticle {
 @group(0) @binding(0) var<uniform> sp: StellaratorParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<StellaratorParticle>;
 @group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
+${SAMPLE_SELF_EM_GRID_WGSL}
 
 fn stel_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -422,20 +430,25 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let B4 = eval_stel_B(pos);
-  let B = B4.xyz;
   let psi_now = B4.w;
+  let bh = max(4.0, sp.bs_ctrl.z);
+  let use_self_em = (sp.bs_ctrl.w > 0.5) && (sp.b0_t > 0.12);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
+  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
+  let B = B4.xyz + b_self;
 
-  // Pure magnetic confinement (ZERO inductive toroidal E_phi since I_p = 0!)
+  // Pure 3D magnetic confinement + live self-consistent ambipolar E_self (ZERO inductive toroidal E_phi since I_p = 0!)
   let qm_sp = select(1.0, 0.85, species > 0.5 && species < 1.5);
   let qm_half_dt = sp.charge_to_mass * qm_sp * 0.5 * sp.dt;
   let c = max(10.0, sp.c_sim);
   let inv_c2 = 1.0 / (c * c);
 
-  let gamma_m = sqrt(1.0 + dot(vel, vel) * inv_c2);
+  let u_minus = vel + qm_half_dt * e_self;
+  let gamma_m = sqrt(1.0 + dot(u_minus, u_minus) * inv_c2);
   let t_vec = (qm_half_dt / gamma_m) * B;
   let s_vec = (2.0 / (1.0 + dot(t_vec, t_vec))) * t_vec;
-  let u_prime = vel + cross(vel, t_vec);
-  vel = vel + cross(u_prime, s_vec);
+  let u_prime = u_minus + cross(u_minus, t_vec);
+  vel = (u_minus + cross(u_prime, s_vec)) + qm_half_dt * e_self;
 
   let v_mag = length(vel);
   let v_cap = select(16.0, 22.0, species > 0.5 && species < 1.5);
@@ -504,20 +517,29 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     hit_flag = 0.0;
     if (species < 0.5) {
-      // Fuel ion: Coulomb thermalization ONLY inside confined plasma (zero artificial vacuum braking at B0 == 0!)
+      // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel heating (zero vacuum braking at B0 == 0!)
+      let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
       if (sp.b0_t > 0.12) {
-        let target_e = sp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2), 0.08, 1.15);
-        let v_tgt = 2.8 * sqrt(max(0.25, target_e) / 10.0);
         let vm_now = length(vel);
         if (vm_now > 0.05) {
-          vel = vel * mix(1.0, v_tgt / vm_now, 0.03);
+          let nu_c = clamp(ct.x / pow(max(1.0, ct.y), 1.5) * 0.42, 0.0, 0.16);
+          let sc_ang = sqrt(max(0.0, nu_c * sp.dt)) * (stel_hash(i + 157u, sp.step_index * 7u + 3u) - 0.5) * 1.3;
+          let dir_v = vel / vm_now;
+          let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir_v.y) > 0.9);
+          let perp1 = normalize(cross(dir_v, up_ref));
+          let perp2 = cross(dir_v, perp1);
+          let az = stel_hash(i + 283u, sp.step_index * 11u) * 6.2831853;
+          let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
+          let target_e = sp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
+          let v_tgt = 2.8 * sqrt(max(0.25, target_e) / 10.0);
+          vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
         }
       }
       energy = (dot(vel, vel) / (2.8 * 2.8)) * 10.0;
-      if (psi_new < 0.42 && sp.alpha_birth_prob > 0.001 && sp.b0_t > 0.12) {
-        let core_w = max(0.0, 1.0 - psi_new / 0.42);
+      let local_p_fus = select(sp.alpha_birth_prob * 0.022 * max(0.0, 1.0 - psi_new / 0.42), ct.z, use_self_em && ct.z > 0.0);
+      if (psi_new < 0.52 && local_p_fus > 0.0001 && sp.b0_t > 0.12) {
         let r_fus = stel_hash(i + 439u, sp.step_index * 5u + 11u);
-        if (r_fus < sp.alpha_birth_prob * 0.022 * core_w) {
+        if (r_fus < local_p_fus) {
           species = 1.0;
           let pitch_a = stel_hash(i + 641u, sp.step_index) * 2.0 - 1.0;
           let g_a = stel_hash(i + 853u, sp.step_index) * 6.2831853;
@@ -695,15 +717,28 @@ export function createStellaratorFusionSessionWebGpu(device, {
   let snapReadBuf = null;
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
+  // Live 3D FFT Self-Consistent Electromagnetic PIC (Gate 0 fft3dWebGpu — zero net Ohmic current!)
+  const emBoxHalfM = Math.max(7.5, eq.R0 + eq.a * 2.6);
+  const emPic = createSelfConsistentEmPicSessionWebGpu(device, {
+    particlesBuffer: particlesBuf,
+    particleCount,
+    mode: 'fusion',
+    boxHalfM: emBoxHalfM,
+    label: `${label}-em-pic`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v3',
+    cacheKey: 'ulg-stellarator-pic-boris.v4',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
     bindings: [
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'storage'),
-      computeBufferBinding(2, 'read-only-storage')
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -726,7 +761,10 @@ export function createStellaratorFusionSessionWebGpu(device, {
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: particlesBuf } },
-      { binding: 2, resource: { buffer: bBuf } }
+      { binding: 2, resource: { buffer: bBuf } },
+      { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
+      { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -912,6 +950,12 @@ export function createStellaratorFusionSessionWebGpu(device, {
       cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
       cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
       cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      emPicActive: true,
+      emPicFft3dDim: emPic.gridDim,
+      emPicMaxESelf: emPic.getTelemetry().maxESelf,
+      emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
+      emPicGpuFusionPowerMW: emPic.getTelemetry().gpuFusionPowerMW,
+      emPicNetToroidalCurrentProxy: emPic.getTelemetry().netToroidalCurrentProxy,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -944,7 +988,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
       0.0,
       0.0,
       rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, eq.B0, 0.0, 0.0
+      useBiot ? 1.0 : 0.0, eq.B0, emBoxHalfM, 1.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -969,6 +1013,23 @@ export function createStellaratorFusionSessionWebGpu(device, {
     writeParams(safeDt);
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
+    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
+    // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
+    const fuelIdxNow = state.fuel === TOKAMAK_FUELS.DD ? 1 : (state.fuel === TOKAMAK_FUELS.DHe3 ? 2 : 0);
+    const chNow = nuclearBank.channels[state.fuel] || nuclearBank.channels['D-T'];
+    const doEmRead = emPic.encodeSolve(enc, {
+      cSim: 32.0,
+      eLoopDrift: 0.0,
+      chargeSignMode: 0,
+      fuelIdx: fuelIdxNow,
+      ne20: eq.ne20,
+      qFusionMeV: chNow.qMeV,
+      plasmaVolumeM3: eq.plasmaVolumeM3,
+      eScale: 1.2e-4,
+      bScale: 1.6e-4,
+      requestReadback: doTel
+    });
+
     const pass = enc.beginComputePass({ label: `${label}-pass` });
     pass.setPipeline(picPipe.pipeline);
     pass.setBindGroup(0, bgPic);
@@ -982,19 +1043,22 @@ export function createStellaratorFusionSessionWebGpu(device, {
     pass.dispatchWorkgroups(1);
     pass.end();
 
-    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
     if (doTel) {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
     // Step live hollow Fe70Cr19Ni11 Stellarator Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
-    const magPressPa = (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05;
+    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
+    const magPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
+      ? machineLorentzPa
+      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05;
     cryostatFea.setLoads({
       pInnerPa: 1.013e5 + magPressPa,
       tInnerK: 245.0 + Math.min(240.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 65.0)
     });
     const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doEmRead) await emPic.finishReadback();
     if (doFeaRead) await cryostatFea.finishReadback();
 
     if (doTel) {
@@ -1052,6 +1116,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { cryostatFea.dispose(); } catch {}
+    try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
@@ -1067,6 +1132,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
     getEquilibrium: () => eq,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
+    getCryostatFeaSession: () => cryostatFea,
+    getPrimaryFeaSession: () => cryostatFea,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

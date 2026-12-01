@@ -122,6 +122,10 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER Q=10, B0=0 ballistic 
     assert.ok(gpuProof.iterTel.tritiumBreedingRatio > 1.0, `Li-6 blanket TBR must exceed 1.0, got ${gpuProof.iterTel.tritiumBreedingRatio}`);
     assert.equal(gpuProof.iterTel.cryostatFeaActive, true, 'Tokamak must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 cryostat');
     assert.ok(gpuProof.iterTel.cryostatFeaMaxVonMisesMPa > 0.1, `Tokamak cryostat FEA Von Mises must be active, got ${gpuProof.iterTel.cryostatFeaMaxVonMisesMPa}`);
+    assert.equal(gpuProof.iterTel.emPicActive, true, 'Tokamak must execute live 3D FFT self-consistent EM-PIC + cell-local Bosch-Hale fusion');
+    assert.ok(gpuProof.iterTel.emPicMaxESelf > 0, `Tokamak 3D FFT E_self must be > 0, got ${gpuProof.iterTel.emPicMaxESelf}`);
+    assert.ok(gpuProof.iterTel.emPicMaxBSelfT > 0, `Tokamak 3D FFT B_self must be > 0, got ${gpuProof.iterTel.emPicMaxBSelfT}`);
+    assert.ok(gpuProof.iterTel.emPicGpuFusionPowerMW > 0, `Tokamak cell-local GPU Bosch-Hale fusion power must be > 0, got ${gpuProof.iterTel.emPicGpuFusionPowerMW}`);
 
     // Null-field ballistic crash proof (ZERO scripted orbits!)
     assert.ok(gpuProof.nullTel.confinementFrac < 0.35, `B0=0 plasma must lose confinement, got ${gpuProof.nullTel.confinementFrac}`);

@@ -204,6 +204,8 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     assert.equal(gpuProof.ceilingTempCheck, 300.0, 'Core dynamics ceilingTempK must be cold ambient 300 K (zero hidden 530 K ceiling heater!)');
     assert.ok(gpuProof.cruiseTel.coreDynamicsActive, 'Must execute live ULG hybridRigidSphDynamicsGpu session');
     assert.ok(gpuProof.cruiseTel.gpuSteamXpbdActive, 'Must execute 100% GPU kinetic steam particle + 2-way XPBD drivetrain');
+    assert.equal(gpuProof.cruiseTel.gpuBoilerManifoldActive, true, 'Must execute GPU-to-GPU boiler thermodynamic manifold kernel');
+    assert.equal(gpuProof.coldTel.gpuBoilerManifoldActive, true, 'Cold coal run must also execute GPU boiler manifold kernel');
     assert.ok(String(gpuProof.cruiseTel.coreReactionEquation || '').includes('C + O2 -> CO2'),
       `Must compile primary Gate 2 coal oxidation pathway, got ${gpuProof.cruiseTel.coreReactionEquation}`);
     assert.ok((gpuProof.cruiseTel.exhaustComposition?.co2Pct || 0) > 2.0,
@@ -212,6 +214,10 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       `GPU exhaust spectrometer must detect atmospheric N2 flue ballast, got ${JSON.stringify(gpuProof.cruiseTel.exhaustComposition)}`);
     assert.ok((gpuProof.cruiseTel.exhaustComposition?.h2oFluePct || 0) + (gpuProof.cruiseTel.exhaustComposition?.coPct || 0) > 1.0,
       `GPU exhaust spectrometer must detect complex combustion products (H2O/CO/SO2/NOx), got ${JSON.stringify(gpuProof.cruiseTel.exhaustComposition)}`);
+    assert.ok((gpuProof.cruiseTel.exhaustComposition?.noxPpm || 0) + (gpuProof.dryTel.exhaustComposition?.noxPpm || 0) > 0,
+      `High-temperature firebox must produce active Gate 2 Zeldovich NOx (cruise=${gpuProof.cruiseTel.exhaustComposition?.noxPpm}, dry=${gpuProof.dryTel.exhaustComposition?.noxPpm})`);
+    assert.equal(gpuProof.coldTel.exhaustComposition?.noxPpm || 0, 0,
+      `Cold 300 K coal must produce 0 ppm Zeldovich NOx, got ${gpuProof.coldTel.exhaustComposition?.noxPpm}`);
     assert.ok(gpuProof.rxnBeforeStarve >= 25, `Must execute real GPU Gate 2 C + O2 -> CO2 reactions (>=25), got ${gpuProof.rxnBeforeStarve}`);
     assert.ok(gpuProof.peakVaporOrHarvest > 0,
       `WCSPH H2O boiler bath must actively boil into rising REGIME_VAPOR steam from Cu/Fe conduction (vapor+harvest=${gpuProof.peakVaporOrHarvest}, avgWaterK=${gpuProof.cruiseTel.gpuAvgWaterTempK})`);

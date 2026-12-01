@@ -28,6 +28,10 @@ import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMateria
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import {
+  SAMPLE_SELF_EM_GRID_WGSL,
+  createSelfConsistentEmPicSessionWebGpu
+} from './selfConsistentEmPicGpu.js';
+import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
@@ -342,8 +346,12 @@ struct AccParticle {
 @group(0) @binding(0) var<uniform> ap: AccParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<AccParticle>;
 @group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
+${SAMPLE_SELF_EM_GRID_WGSL}
 
 fn acc_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -526,7 +534,12 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let B_quad_R = beam_dir * G_alt * dz;
   let B_quad_Z = beam_dir * G_alt * dr;
 
-  let B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z);
+  // 2b. Live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic Magnetic Pinch B_self!
+  let bh = max(5.0, ap.bs_ctrl.z);
+  let use_self_em = (ap.bs_ctrl.w > 0.5) && (ap.dipole_match > 0.15);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
+  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
+  let B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z) + b_self;
 
   // 3. Oscillating Superconducting RF Accelerating Cavities at phi = +-pi/2 (harmonic h=8, synchronous phase phi_s!)
   //    Zero artificial speed thermostat: longitudinal phase stability emerges directly from E_phi = V_rf * sin(phi_s + h*(dir*phi - omega_rev*t))!
@@ -537,7 +550,7 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let phi_s = asin(sin_phi_s);
   let rf_phase = 8.0 * (beam_dir * phi - omega_rev * ap.time_s);
   let e_rf = rf_amp * near_rf * sin(phi_s + rf_phase);
-  let E = e_phi * (beam_dir * e_rf);
+  let E = e_phi * (beam_dir * e_rf) + e_self;
 
   // Relativistic 3D Boris-Pusher (q/m = 1 in normalized rigidity units)
   let half_dt = 0.5 * ap.dt;
@@ -740,15 +753,28 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   let snapReadBuf = null;
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
+  // Live 3D FFT Self-Consistent Beam Space-Charge & Relativistic Pinch EM-PIC (Gate 0 fft3dWebGpu)!
+  const emBoxHalfM = Math.max(9.5, metrics.visualRingRadiusM + metrics.visualPipeRadiusM * 2.4);
+  const emPic = createSelfConsistentEmPicSessionWebGpu(device, {
+    particlesBuffer: particlesBuf,
+    particleCount,
+    mode: 'accelerator',
+    boxHalfM: emBoxHalfM,
+    label: `${label}-em-pic`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v3',
+    cacheKey: 'ulg-accelerator-pic-fodo.v4',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
     bindings: [
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'storage'),
-      computeBufferBinding(2, 'read-only-storage')
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -771,7 +797,10 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: particlesBuf } },
-      { binding: 2, resource: { buffer: bBuf } }
+      { binding: 2, resource: { buffer: bBuf } },
+      { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
+      { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -859,6 +888,10 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
       cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
       cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      emPicActive: true,
+      emPicFft3dDim: emPic.gridDim,
+      emPicMaxESelf: emPic.getTelemetry().maxESelf,
+      emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -906,7 +939,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       simTimeS,
       metrics.beamEnergyTeV,
       rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, Math.max(0.05, state.dipoleFieldT), 0.0, 0.0
+      useBiot ? 1.0 : 0.0, Math.max(0.05, state.dipoleFieldT), emBoxHalfM, 1.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -930,6 +963,22 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     writeParams(safeDt);
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
+    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
+    // 1. Solve live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic Pinch B_self!
+    //    Scaled physically so relativistic 1/gamma^2 pinch cancellation preserves strong FODO stability!
+    const doEmRead = emPic.encodeSolve(enc, {
+      cSim: 40.0,
+      eLoopDrift: 0.0,
+      chargeSignMode: state.species === 'e-' ? 1 : 0,
+      fuelIdx: 0,
+      ne20: 0.1,
+      qFusionMeV: 0.0,
+      plasmaVolumeM3: 100.0,
+      eScale: 4.5e-5,
+      bScale: 6.0e-5,
+      requestReadback: doTel
+    });
+
     const pass = enc.beginComputePass({ label: `${label}-pass` });
     pass.setPipeline(picPipe.pipeline);
     pass.setBindGroup(0, bgPic);
@@ -943,19 +992,22 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     pass.dispatchWorkgroups(1);
     pass.end();
 
-    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
     if (doTel) {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
     // Step live hollow Fe70Cr19Ni11 Dipole Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
-    const dipPressPa = (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04;
+    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
+    const dipPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
+      ? machineLorentzPa * 0.80
+      : (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04;
     cryostatFea.setLoads({
       pInnerPa: 1.013e5 + dipPressPa,
       tInnerK: 1.9 + state.dipoleQuenchFrac * 90.0
     });
     const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doEmRead) await emPic.finishReadback();
     if (doFeaRead) await cryostatFea.finishReadback();
 
     if (doTel) {
@@ -1014,6 +1066,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { cryostatFea.dispose(); } catch {}
+    try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
@@ -1029,6 +1082,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     getMetrics: () => metrics,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
+    getCryostatFeaSession: () => cryostatFea,
+    getPrimaryFeaSession: () => cryostatFea,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

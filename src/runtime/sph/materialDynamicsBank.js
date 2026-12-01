@@ -545,8 +545,8 @@ function classifyReactionActivation(cand) {
   }
   if (fam === 'high-temp-gasification-and-nox') {
     if (eq.includes('N2') && eq.includes('O2')) {
-      // Thermal Zeldovich NOx requires white-hot firebox (> 1,620 K)
-      return { activationTempK: 1620, rateScale: 0.85, impulseScale: 0.25 };
+      // Thermal Zeldovich NOx: inert in cold/warm fires (< 1,280 K pair mean), ignites in white-hot locomotive/furnace flames
+      return { activationTempK: 1280, rateScale: 0.72, impulseScale: 0.25 };
     }
     if (eq.includes('NO') && eq.includes('NO2')) {
       return { activationTempK: 390, rateScale: 1.6, impulseScale: 0.35 };

@@ -392,6 +392,7 @@ ${SHARED_STEAM_XPBD_STRUCTS_WGSL}
 @group(0) @binding(1) var<storage, read_write> parts: array<CylSteamParticle>;
 @group(0) @binding(2) var<storage, read> xst: XpbdDrivetrainState;
 @group(0) @binding(3) var<storage, read_write> acc: array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read> manifold: array<vec4<f32>>;
 
 // Workgroup reduction scratchpad (64 * 4 * 4 = 1,024 B << 16,384 B!)
 // Because particle slots are grouped contiguously by chamber (multiple of 64/chamber),
@@ -425,8 +426,11 @@ fn step_cyl_steam_kinetic(
   if (idx < total_n) {
     var pt = parts[idx];
     let dt = max(0.0002, u.time_boiler.x);
-    let p_boiler_abs = P_ATM_PA + max(0.0, u.time_boiler.z) * 1e5;
-    let t_sup = max(373.15, u.time_boiler.w);
+    let use_gpu_man = manifold[2].w > 0.5;
+    let p_boiler_g_bar = select(u.time_boiler.z, manifold[0].x, use_gpu_man);
+    let t_sup_live = select(u.time_boiler.w, manifold[0].y, use_gpu_man);
+    let p_boiler_abs = P_ATM_PA + max(0.0, p_boiler_g_bar) * 1e5;
+    let t_sup = max(373.15, t_sup_live);
     let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
     let p_hp_chest = P_ATM_PA + max(0.0, p_boiler_abs - P_ATM_PA) * pow(max(0.0, reg), 0.85);
     let p_rec = max(P_ATM_PA, xst.core1.x);
@@ -1466,13 +1470,22 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
   });
 
+  const defaultManifoldBuf = device.createBuffer({
+    label: `${label}-default-manifold`,
+    size: 48,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  device.queue.writeBuffer(defaultManifoldBuf, 0, new Float32Array(12));
+  let boundManifoldBuf = defaultManifoldBuf;
+
   const steamMod = device.createShaderModule({ label: `${label}-steam-wgsl`, code: CYL_STEAM_KINETIC_WGSL });
   const steamBgLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const steamPipe = device.createComputePipeline({
@@ -1480,15 +1493,32 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     layout: device.createPipelineLayout({ bindGroupLayouts: [steamBgLayout] }),
     compute: { module: steamMod, entryPoint: 'step_cyl_steam_kinetic' }
   });
-  const steamBg = device.createBindGroup({
+  let steamBg = device.createBindGroup({
     layout: steamBgLayout,
     entries: [
       { binding: 0, resource: { buffer: uniformBuf } },
       { binding: 1, resource: { buffer: cylSteamBuf } },
       { binding: 2, resource: { buffer: xpbdStateBuf } },
-      { binding: 3, resource: { buffer: accumBuf } }
+      { binding: 3, resource: { buffer: accumBuf } },
+      { binding: 4, resource: { buffer: boundManifoldBuf } }
     ]
   });
+
+  function attachBoilerManifoldBuffer(buf) {
+    const nextBuf = buf || defaultManifoldBuf;
+    if (nextBuf === boundManifoldBuf) return;
+    boundManifoldBuf = nextBuf;
+    steamBg = device.createBindGroup({
+      layout: steamBgLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: cylSteamBuf } },
+        { binding: 2, resource: { buffer: xpbdStateBuf } },
+        { binding: 3, resource: { buffer: accumBuf } },
+        { binding: 4, resource: { buffer: boundManifoldBuf } }
+      ]
+    });
+  }
 
   const xpbdMod = device.createShaderModule({ label: `${label}-xpbd-wgsl`, code: XPBD_DRIVETRAIN_WGSL });
   const xpbdBgLayout = device.createBindGroupLayout({
@@ -1731,7 +1761,7 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     disposed = true;
     for (const b of [
       uniformBuf, cylSteamBuf, xpbdStateBuf, accumBuf,
-      mechBodiesBuf, pvHistBuf, stateReadBuf, pvReadBuf
+      mechBodiesBuf, pvHistBuf, defaultManifoldBuf, stateReadBuf, pvReadBuf
     ]) {
       try { b.destroy(); } catch {}
     }
@@ -1743,6 +1773,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     getResidentCylSteamBuffer: () => cylSteamBuf,
     getResidentMechBodiesBuffer: () => mechBodiesBuf,
     getResidentXpbdStateBuffer: () => xpbdStateBuf,
+    attachBoilerManifoldBuffer,
+    isBoilerManifoldAttached: () => boundManifoldBuf !== defaultManifoldBuf,
     getSnapshot: () => lastSnap,
     encodeStep,
     finishReadback,

@@ -1805,6 +1805,12 @@ export async function bootNuclearInfrastructureDemo() {
     setFacility: (facId) => { setFacility(facId); return session.getTelemetry(); },
     setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
     setMainLights: (on) => { setMainLights(on); return mainLights; },
+    setMachineOverlay: (on) => {
+      showMachineOverlay = Boolean(on);
+      rebuildMachineControlsUi();
+      syncUrlState();
+      return showMachineOverlay;
+    },
     setFidelityScale: (mode) => {
       fidelityScaleMode = String(mode || 'auto');
       fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);

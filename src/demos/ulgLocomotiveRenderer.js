@@ -18,6 +18,7 @@
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
+import { createConvexSolidFeaRenderer } from '../runtime/solid/convexSolidFeaRenderWgsl.js';
 
 // Canonical ULG Gate 1-2 engineering material tags mapped 1:1 to locomotive mesh matTag [0..9]
 export const LOCOMOTIVE_PBR_MATERIAL_IDS = Object.freeze([
@@ -1361,6 +1362,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     vertex: { module: tonemapMod, entryPoint: 'vs_tonemap' },
     fragment: { module: tonemapMod, entryPoint: 'fs_tonemap', targets: [{ format }] }
   });
+  const feaMeshRenderer = createConvexSolidFeaRenderer(device, { hdrFormat, depthFormat, label: 'loco-boiler-fea-render' });
 
   let hdrTex = null; let hdrView = null;
   let depthTex = null; let depthView = null;
@@ -1571,6 +1573,21 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     pass1.draw(6, session.particleCount);
 
     if (showMaterialOverlay && mBg) {
+      const boilerFea = session.getPrimaryFeaSession?.() || session.getBoilerFeaSession?.();
+      if (boilerFea) {
+        feaMeshRenderer.drawFeaSession(pass1, boilerFea, {
+          viewProj: vp,
+          eye,
+          timeS,
+          offset: [0, 0, 0],
+          scale: 1.0,
+          dispExag: 140.0,
+          opacity: 0.36,
+          wireGain: 0.78,
+          mainLights,
+          lightMode
+        });
+      }
       pass1.setPipeline(matOverlayPipe);
       pass1.setBindGroup(0, mBg);
       pass1.draw(6, session.materialElementCount);
@@ -1595,6 +1612,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   }
 
   function dispose() {
+    try { feaMeshRenderer.dispose(); } catch {}
     for (const r of [uniformBuf, hdrTex, depthTex, locoVbo, locoIbo]) {
       try { r?.destroy(); } catch {}
     }

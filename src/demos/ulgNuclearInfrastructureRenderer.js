@@ -15,6 +15,7 @@
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
+import { createConvexSolidFeaRenderer } from '../runtime/solid/convexSolidFeaRenderWgsl.js';
 import {
   buildHelicalFieldLinesMesh,
   buildTokamakCutawayMesh
@@ -1631,8 +1632,23 @@ struct VsOut {
   let uv = corners[vid];
   let temp_k = wp.thermo.x;
   let reg = i32(round(wp.thermo.w));
+  let body_id = i32(round(wp.vel_b.w));
   let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
   let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+
+  // Body 1 is the PeerCompute hollow Hastelloy-N convex-solid SPH containment wall:
+  // hide front cutaway arc so molten FLiBe + Freeze Plug remain unobstructed; show subtle back-arc thermal shell!
+  if (body_id == 1) {
+    let rear_mask = select(0.0, 0.22, wp.pos_r.z <= 0.10);
+    let wall_col = u.mat_pbr[10].xyz * 0.55 + ulg_thermal_emission_lin(temp_k, 0.0) * 0.45;
+    let rad_w = max(0.14, wp.pos_r.w * 0.88);
+    let wp_w = wp.pos_r.xyz + u.cam_right_scale.xyz * (uv.x * rad_w) + u.cam_up_light.xyz * (uv.y * rad_w);
+    var out_w: VsOut;
+    out_w.clip_pos = u.view_proj * vec4<f32>(wp_w, 1.0);
+    out_w.quad_uv = uv;
+    out_w.color_hdr = vec4<f32>(wall_col, rear_mask);
+    return out_w;
+  }
 
   // Molten FLiBe (> flibe_tm) glows Planck incandescent orange-amber; solid FLiBe (< flibe_tm) uses ULG FLiBe crystal albedo!
   let flibe_tm = max(650.0, u.geom_info.z);
@@ -2055,6 +2071,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     vertex: { module: tonemapMod, entryPoint: 'vs_tonemap' },
     fragment: { module: tonemapMod, entryPoint: 'fs_tonemap', targets: [{ format }] }
   });
+  const feaMeshRenderer = createConvexSolidFeaRenderer(device, { hdrFormat, depthFormat, label: 'nuclear-facility-fea-render' });
 
   let hdrTex = null; let hdrView = null;
   let depthTex = null; let depthView = null;
@@ -2453,6 +2470,26 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       pass1.draw(6, session.particleCount);
     }
 
+    if (showMachineOverlay) {
+      const primaryFea = session.getPrimaryFeaSession?.();
+      if (primaryFea) {
+        const feaCfg = facility === 'rbmk'
+          ? { offset: [0, 2.2, 0], scale: 8.5, dispExag: 45.0, opacity: 0.44, wireGain: 0.85 }
+          : (facility === 'msr'
+            ? { offset: [0, 0.5, 0], scale: 1.0, dispExag: 110.0, opacity: 0.30, wireGain: 0.72 }
+            : (facility === 'accelerator'
+              ? { offset: [0, 0.0, geomR], scale: 0.45, dispExag: 150.0, opacity: 0.36, wireGain: 0.78 }
+              : { offset: [0, 0, 0], scale: 1.0, dispExag: 120.0, opacity: 0.24, wireGain: 0.65 }));
+        feaMeshRenderer.drawFeaSession(pass1, primaryFea, {
+          viewProj: vp,
+          eye,
+          timeS,
+          ...feaCfg,
+          mainLights,
+          lightMode
+        });
+      }
+    }
     if (activeMachineBg && machineSession && showMachineOverlay) {
       pass1.setPipeline(machinePipe);
       pass1.setBindGroup(0, activeMachineBg);
@@ -2478,6 +2515,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   }
 
   function dispose() {
+    try { feaMeshRenderer.dispose(); } catch {}
     for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, linesVbo]) {
       try { r?.destroy(); } catch {}
     }

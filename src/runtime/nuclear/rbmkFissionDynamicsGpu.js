@@ -37,6 +37,7 @@ import {
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
   createRbmkSpatialCoreWebGpu
 } from './rbmkSpatialCoreGpu.js';
@@ -263,6 +264,39 @@ export function buildRbmkDynamicsSceneSpecs({
       renderScale: lidBuilt.renderScale,
       initTempK: 390.0,
       particles: lidBuilt.particles
+    });
+  }
+
+  // Real PeerCompute Hollow Zr-2.5%Nb Pressure-Tube Vault Liner compiled into ULG SPH stack!
+  // Participates directly in GPU Fourier conduction & Gate 2 `Zr + 2 H2O -> ZrO2 + 2 H2` high-T steam oxidation!
+  const zrLinerSolid = createConvexCylinderSolid({
+    id: 'rbmk-zr-nb-sph-liner',
+    radius: 3.12,
+    length: 3.10,
+    axis: 'y',
+    segments: 18,
+    materialId: 'Zr97_5Nb2_5',
+    wallThicknessM: 0.14,
+    openEnds: true,
+    transform: { position: [0.0, 1.85, 0.0] },
+    initialTempK: initialCoreTempK * 0.90
+  });
+  const compiledZr = compileConvexSolidToHybridSphSpec({
+    solid: zrLinerSolid,
+    particleSpacingM: compactMobile ? 0.68 : 0.56
+  });
+  const zrSpec = compiledZr.rigidBodySpecs[0];
+  if (zrSpec && zrSpec.particles.length > 0) {
+    rigidBodySpecs.push({
+      position: zrSpec.position,
+      velocity: [0, 0, 0],
+      materialKey: 'Zr',
+      shape: 'Cylinder',
+      renderScale: 3.12,
+      initTempK: initialCoreTempK * 0.90,
+      isStatic: true,
+      mass: 0,
+      particles: zrSpec.particles
     });
   }
 
@@ -555,15 +589,18 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     // 2. Physical Finite-Speed Rod Drives (RR, USP, AR, AZ-5):
     //    Real RBMK servo motors travel ~0.40 m/s over 7.0 m active core (~17.5 s full stroke!).
     if (dtMacroS > 0 && !state.rodsJammed) {
-      // Real RBMK-1000 scram speed: 18 s full insertion in 1986 vs 12 s upgraded fast-scram post-1986 retrofit!
-      const scramStrokeS = state.graphiteTippedRods ? 18.0 : 11.5;
+      // Real RBMK-1000 scram speeds:
+      //   - 1986 pre-retrofit: slow 18.0 s full insertion (0.39 m/s) with 4.5 m graphite displacer tips!
+      //   - Post-1986 INSAG-7 retrofit: upgraded fast-acting BAZ AZ-5 rods (2.5 s full core stroke) + 6.0 s B4C-only RR/AR!
+      const scramStrokeS = state.graphiteTippedRods ? 18.0 : 6.0;
       const maxServoStep = dtMacroS / scramStrokeS;
       if (state.az5Triggered) {
         state.az5ElapsedS += dtMacroS;
         // All top-entry banks (RR, AR, AZ-5) drop together under gravity + drive motor!
         state.rrRodIns = Math.min(1.0, state.rrRodIns + maxServoStep);
         state.arRodIns = Math.min(1.0, state.arRodIns + maxServoStep * 1.15);
-        state.az5RodIns = Math.min(1.0, state.az5RodIns + maxServoStep * 1.15);
+        const bazStep = state.graphiteTippedRods ? (maxServoStep * 1.15) : (dtMacroS / 2.5);
+        state.az5RodIns = Math.min(1.0, state.az5RodIns + bazStep);
       } else {
         // Manual RR bank tracks operator setpoint smoothly at finite drive speed
         const rrErr = state.rrRodTarget - state.rrRodIns;
@@ -573,38 +610,35 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         state.uspRodIns += Math.sign(uspErr) * Math.min(Math.abs(uspErr), maxServoStep * 2.2);
         // AZ-5 rods stay parked ready at top (0.0) when scram is inactive
         state.az5RodIns = Math.max(0.0, state.az5RodIns - maxServoStep * 2.0);
-        // Automatic Local Power Regulator (LAC-LAR / AR bank) trims AR rods to hold 3,200 MWth when enabled & ORM >= 35%
+        // Automatic Local Power Regulator (LAC-LAR / AR bank) trims AR & RR rods to hold 3,200 MWth
+        // purely from single-authority 3D GPU spatial neutronics power!
         if (
           state.autoRegulatorEnabled &&
           !state.elenaBlownOff &&
           state.rrRodIns >= 0.35 &&
           state.coolantPumpFlowFrac >= 0.70
         ) {
-          const doppler = -1.4e-5 * (state.fuelTempK - 900.0);
-          const critTarget = (0.0468 + 4.75 * KEEPIN_U235_BETA_TOTAL * state.voidFractionEffective + doppler - 0.0400 * state.xenonNorm - 0.0085 * state.uspRodIns) / 0.0500;
-          const pErr = (state.thermalPowerMW - 3200.0) / 3200.0;
-          const desired = Math.max(0.35, Math.min(0.95, critTarget + pErr * 0.22));
-          state.arRodIns += (desired - state.arRodIns) * Math.min(1.0, dtMacroS * 4.5);
-          state.rrRodIns += (desired - state.rrRodIns) * Math.min(1.0, dtMacroS * 3.5);
+          const pErr = Math.max(-1.0, Math.min(2.0, (state.thermalPowerMW - 3200.0) / 3200.0));
+          state.arRodIns = Math.max(0.10, Math.min(0.95, state.arRodIns + pErr * Math.min(0.28, dtMacroS * 3.8)));
+          state.rrRodIns = Math.max(0.35, Math.min(0.92, state.rrRodIns + pErr * Math.min(0.18, dtMacroS * 2.4)));
           state.rrRodTarget = state.rrRodIns;
         }
       }
       state.rodInsertionFrac = Math.max(0.0, Math.min(1.0, state.rrRodIns * 0.72 + state.arRodIns * 0.16 + state.az5RodIns * 0.12));
     }
 
-    // 3. Coupled Effective Void Fraction directly fed from BOTH 3D GPU Spatial Channels AND WCSPH Boiling!
+    // 3. Single-Authority 3D GPU 12x12x12 Neutronics + GPU Kinetic Steam Turbine + GPU Newton-Euler Elena!
+    //    Host point-kinetics, host turbine ODE, and host Elena ODE are RETIRED — GPU `rbmkSpatialCoreGpu`
+    //    is the sole physical authority for power, xenon, void, steam pressure, turbine RPM & Elena ballistics!
     state.coolantPumpFlowFrac = 0.5 * (state.leftPumpFlowFrac + state.rightPumpFlowFrac);
-    const boilingDrive = Math.max(
-      0.0,
-      Math.min(1.0, (state.thermalPowerMW / Math.max(550.0, 4400.0 * Math.max(0.15, state.coolantPumpFlowFrac))) - 0.10)
-    );
-    const spatialVoid = Math.max(0.0, Math.min(1.0, spSum.meanVoidFrac || state.voidFractionGpu));
-    const targetVoid = Math.min(1.0, Math.max(spatialVoid * 0.55 + state.voidFractionGpu * 0.35 + boilingDrive * 0.35, state.voidFractionGpu * 0.75));
-    state.voidFractionEffective += (targetVoid - state.voidFractionEffective) * Math.min(1.0, dtMacroS * 2.4 + 0.02);
+    state.thermalPowerMW = Math.max(4.0, Math.min(36000.0, spSum.spatialPowerMW));
+    state.spatialPowerMW = state.thermalPowerMW;
+    state.xenonNorm = Math.max(0.02, Math.min(2.5, spSum.meanXenonNorm || state.xenonNorm));
+    state.voidFractionEffective = Math.max(0.0, Math.min(1.0, Math.max(spSum.meanVoidFrac || 0.0, state.voidFractionGpu * 0.65)));
+    state.fuelTempK = Math.max(340.0, Math.min(3450.0, spSum.maxFuelTempK || state.fuelTempK));
+    state.steamPressureMPa = Math.max(0.101, Math.min(24.0, spSum.steamPressureMPa || spSum.maxChannelPressureMPa || state.steamPressureMPa));
 
-    // 4. Evaluate Reactivity (combining exact analytical 6-group balance + emergent 3D axial bottom-peaking amplification!)
-    //    When 3D GPU diffusion shows genuine bottom-core peaking (axialPeakRatio > 1.25 during 1986 graphite-tip descent),
-    //    the bottom-peaked spatial flux directly amplifies positive reactivity!
+    // Advisory analytical reactivity breakdown for SKALA HUD readout (NOT overriding GPU neutronics!)
     const react = evaluateRbmkReactivity({
       rodInsertionFrac: state.rodInsertionFrac,
       uspInsertionFrac: state.uspRodIns,
@@ -620,178 +654,40 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       ? Math.max(0.0, Math.min(0.010, (state.axialPeakRatio - 1.15) * 0.0045))
       : 0.0;
 
-    // 5. Stiff-Stable Semi-Implicit 6-Group Keepin Delayed-Neutron Point Kinetics coupled to 3D Core Disassembly!
     if (dtMacroS > 0) {
-      const subN = 10;
-      const h = dtMacroS / subN;
-      const beta = KEEPIN_U235_BETA_TOTAL;
-      const Lam = RBMK_PROMPT_GEN_TIME_S;
-      const disasmFrac = Math.min(1.0, state.elenaDisplacementY / 2.2);
-      for (let s = 0; s < subN; s += 1) {
-        const disasmPenalty = state.boltsSheared ? -0.062 * Math.max(0.25, disasmFrac) : 0.0;
-        const rhoEff = react.rhoTotal + axialBoostDkK + disasmPenalty;
-        let sumLamC = 0.0;
-        for (let g = 0; g < 6; g += 1) sumLamC += KEEPIN_U235_LAMBDA[g] * precursors[g];
-        const alpha = (rhoEff - beta) / Lam;
-        let nextP;
-        if (alpha < -0.5) {
-          nextP = (state.thermalPowerMW + h * (sumLamC + 2.0)) / (1.0 - h * alpha);
-        } else {
-          const clampedGrowth = Math.max(-4.0, Math.min(3.5, alpha * h));
-          nextP = state.thermalPowerMW * Math.exp(clampedGrowth) + h * (sumLamC + 2.0);
-        }
-        state.thermalPowerMW = Math.max(4.0, Math.min(36000.0, nextP));
-        for (let g = 0; g < 6; g += 1) {
-          const lam = KEEPIN_U235_LAMBDA[g];
-          const prod = (KEEPIN_U235_BETA[g] / Lam) * state.thermalPowerMW;
-          precursors[g] = (precursors[g] + h * prod) / (1.0 + h * lam);
-        }
+      // Sync GPU-integrated Elena Newton-Euler ballistics & K-1000 kinetic steam turbine straight from GPU!
+      if (spSum.boltsSheared) {
+        state.boltsSheared = true;
+        state.rodsJammed = true;
+        state.elenaBlownOff = true;
       }
+      state.elenaDisplacementY = spSum.elenaDisplacementY ?? state.elenaDisplacementY;
+      state.elenaVelY = spSum.elenaVelY ?? state.elenaVelY;
+      state.elenaTiltRad = spSum.elenaTiltRad ?? state.elenaTiltRad;
+      state.elenaOmegaRadS = spSum.elenaOmegaRadS ?? state.elenaOmegaRadS;
+      state.elenaTiltAxisAngleRad = spSum.elenaTiltAxisAngleRad ?? state.elenaTiltAxisAngleRad;
+      state.elenaImpactCount = spSum.elenaImpactCount ?? state.elenaImpactCount;
+      state.capHopHeightM = spSum.capHopHeightM ?? state.capHopHeightM;
+      state.capHopVelMs = spSum.capHopVelMs ?? state.capHopVelMs;
 
-      // 5b. Couple live 3D GPU 2-group spatial neutronics power & spatial I135->Xe135 directly into core state!
-      if (spatialTel && Number.isFinite(spatialTel.spatialPowerMW)) {
-        state.thermalPowerMW = state.thermalPowerMW * 0.85 + spatialTel.spatialPowerMW * 0.15;
-      }
-      if (spatialTel && Number.isFinite(spatialTel.meanXenonNorm)) {
-        state.xenonNorm = state.xenonNorm * 0.75 + spatialTel.meanXenonNorm * 0.25;
-      }
+      state.turbineOmegaRadS = spSum.turbineOmegaRadS ?? state.turbineOmegaRadS;
+      state.turbineRpm = spSum.turbineRpm ?? ((state.turbineOmegaRadS * 60.0) / (Math.PI * 2));
+      state.turbineAngleRad = spSum.turbineAngleRad ?? state.turbineAngleRad;
+      state.electricalPowerMWe = spSum.electricalPowerMWe ?? state.electricalPowerMWe;
+      state.steamFlowKgS = state.boltsSheared
+        ? 0.0
+        : Math.max(0.0, (state.thermalPowerMW / 3200.0) * 1550.0 * (0.4 + 0.6 * Math.min(1.2, state.steamPressureMPa / 6.9)));
 
-      // 6. I-135 -> Xe-135 Poisoning Dynamics
-      const pNorm = state.thermalPowerMW / 3200.0;
-      const burnRate = 0.08 * pNorm;
-      state.iodineNorm = Math.max(0.05, Math.min(2.2, state.iodineNorm + (pNorm - state.iodineNorm) * dtMacroS * 0.04));
-      state.xenonNorm = Math.max(0.02, Math.min(2.2, state.xenonNorm + (state.iodineNorm * 0.06 - state.xenonNorm * (0.04 + burnRate)) * dtMacroS));
-
-      // 7. Fuel, Graphite & Steam Separator Drum Pressure Balance + Exothermic Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2!
+      // Graphite moderator lag & Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 hydrogen accounting
+      state.graphiteTempK += ((state.fuelTempK * 0.84) - state.graphiteTempK) * Math.min(1.0, dtMacroS * 0.45);
       const rxnNow = Number(dynTel?.reactionEventCount) || prevGpuRxnCount;
       const dGpuZrRxn = Math.max(0, rxnNow - prevGpuRxnCount);
       prevGpuRxnCount = rxnNow;
-      let zrExoMW = 0.0;
       if (state.fuelTempK > 1120.0 || dGpuZrRxn > 0) {
         const arrh = state.fuelTempK > 1120.0 ? Math.exp(-9000.0 * (1.0 / state.fuelTempK - 1.0 / 1800.0)) : 0.0;
         const dH2Kg = arrh * 18.0 * dtMacroS + dGpuZrRxn * 0.35;
         state.hydrogenKg = Math.min(950.0, state.hydrogenKg + dH2Kg);
-        // Real Zr + 2 H2O -> ZrO2 + 2 H2 exothermic enthalpy (-586 kJ/mol Zr -> 145 MJ/kg H2 generated) feeds back into fuel T!
-        zrExoMW = Math.min(1800.0, (dH2Kg / Math.max(0.02, dtMacroS)) * 145.0);
       }
-      const heatRemovalMW = Math.max(180.0, 3250.0 * Math.max(0.06, state.coolantPumpFlowFrac) * (1.0 - 0.62 * state.voidFractionEffective));
-      const dTFuel = ((state.thermalPowerMW + zrExoMW - heatRemovalMW) / 1450.0) * dtMacroS * 38.0;
-      state.fuelTempK = Math.max(340.0, Math.min(3450.0, Math.max(state.fuelTempK + Math.max(-180, Math.min(480, dTFuel)), spSum.maxFuelTempK * 0.85)));
-      state.graphiteTempK += ((state.fuelTempK * 0.84) - state.graphiteTempK) * Math.min(1.0, dtMacroS * 0.45);
-
-      const targetP = 1.2 + 5.7 * Math.min(4.0, (state.thermalPowerMW / 3200.0) * (0.85 + 0.62 * state.voidFractionEffective) / Math.max(0.25, 1.0 - (state.condenserTempK - 180.0) / 550.0));
-      const cavityVentRelief = state.boltsSheared ? Math.max(0.10, 1.0 - Math.min(1.0, state.elenaDisplacementY / 1.8) * 0.88) : 1.0;
-      const combinedTargetP = Math.max(targetP, (spSum.maxChannelPressureMPa || 0) * 0.82) * cavityVentRelief;
-      state.steamPressureMPa += (combinedTargetP - state.steamPressureMPa) * Math.min(1.0, dtMacroS * 1.8);
-
-      // 8. REAL NEWTON-EULER RIGID-BODY DYNAMICS FOR ULG-DERIVED "ELENA" SHIELD + LIVE 3D FEA TUBE YIELD!
-      // Jumping 350 kg Fuel-Channel Biological Shield Caps (Perevozchenko phenomenon above 10.2 MPa!)
-      if (!state.boltsSheared && state.steamPressureMPa > 10.2) {
-        const capPressureForce = (state.steamPressureMPa - 10.0) * 1.0e6 * 0.0042;
-        const capAccel = (capPressureForce - 350.0 * 9.81) / 350.0;
-        state.capHopVelMs += capAccel * dtMacroS;
-        state.capHopHeightM += state.capHopVelMs * dtMacroS;
-        if (state.capHopHeightM < 0.0) {
-          state.capHopHeightM = 0.0;
-          state.capHopVelMs = Math.abs(state.capHopVelMs) * 0.35;
-        } else if (state.capHopHeightM > 0.42) {
-          state.capHopHeightM = 0.42;
-          state.capHopVelMs = -Math.abs(state.capHopVelMs) * 0.45;
-        }
-      } else {
-        state.capHopHeightM = Math.max(0.0, state.capHopHeightM - dtMacroS * 1.5);
-        state.capHopVelMs = 0.0;
-      }
-
-      // Integrated cavity steam overpressure force on Elena underside driven strictly by ruptured channels + FEA yield!
-      // Evaluate 3D GPU FEA Von Mises stress against temperature-softened Zr-2.5%Nb yield (alpha->beta softening toward 1,668 K!)
-      const tubeFeaTel = pressureTubeFea.getTelemetry();
-      const zrMeltK = materials.zircaloy?.meltTempK || 1668.0;
-      const zrYieldRoomMPa = materials.zircaloy?.yieldMPa || 282.2;
-      const tTubeMaxK = Math.max(tubeFeaTel?.maxTempK || 558.0, state.fuelTempK * (0.58 + 0.35 * state.voidFractionEffective));
-      const zrYieldHotMPa = zrYieldRoomMPa * Math.max(0.14, 1.0 - Math.max(0.0, tTubeMaxK - 780.0) / Math.max(300.0, zrMeltK - 780.0));
-      const hotYieldRatio = (tubeFeaTel?.maxVonMisesMPa || 0) / Math.max(15.0, zrYieldHotMPa);
-      const tubeYielded = hotYieldRatio >= 0.98
-        && (state.steamPressureMPa > 9.5 || state.fuelTempK > 1400.0 || (spSum.rupturedChannels || 0) > 0);
-      const gpuForceN = (spSum.upwardForceMN || 0) * 1.0e6;
-      const ruptureFrac = Math.min(1.0, Math.max(
-        (spSum.rupturedChannels || 0) / 14.0,
-        tubeYielded ? Math.min(1.0, Math.max(0.32, (hotYieldRatio - 0.80) * 2.2)) : 0.0
-      ));
-      const cavitySteamPressurePa = Math.max(0.0, (state.steamPressureMPa - 0.101) * 1.0e6) * ruptureFrac * (state.boltsSheared ? Math.max(0.0, 1.0 - state.elenaDisplacementY / 2.6) : 1.0);
-      // Real A_cavity = 38.9 m^2 under Elena biological shield!
-      const totalUpwardForceN = Math.max(gpuForceN, cavitySteamPressurePa * 38.9 * 0.28);
-
-      // Bolt shear triggers strictly from real upward cavity force exceeding 28 MN hold-down bolt shear limit!
-      if (!state.boltsSheared && totalUpwardForceN > boltShearForceN) {
-        state.boltsSheared = true;
-        state.rodsJammed = true;
-        state.elenaBlownOff = true;
-        const netImpulseForce = Math.max(0.0, totalUpwardForceN - mElenaKg * 9.81);
-        state.elenaVelY = Math.max(state.elenaVelY, (netImpulseForce * 0.34) / mElenaKg);
-        const leftSkew = (state.leftPowerFrac - 0.50) * 2.0;
-        const gpuTauNm = Math.hypot((spSum.torqueXMNm || 0) * 1e6, (spSum.torqueZMNm || 0) * 1e6);
-        const asymArmM = 0.68 + Math.min(1.4, Math.abs(leftSkew) * 2.4);
-        const torqueNm = Math.max(gpuTauNm, netImpulseForce * asymArmM);
-        const dirSign = leftSkew < -0.01 ? -1.0 : 1.0;
-        state.elenaOmegaRadS += dirSign * (torqueNm * 0.24) / iElenaKgM2;
-        if (Math.hypot(spSum.torqueXMNm || 0, spSum.torqueZMNm || 0) > 0.05) {
-          state.elenaTiltAxisAngleRad = Math.atan2(spSum.torqueZMNm, spSum.torqueXMNm);
-        }
-      }
-
-      if (state.boltsSheared) {
-        // Semi-implicit Newton-Euler ballistic integration under real steam thrust + gravity (-9.81 m/s^2) + drag!
-        const thrustN = Math.max(0.0, totalUpwardForceN);
-        const dragN = 0.5 * 1.2 * 45.0 * state.elenaVelY * Math.abs(state.elenaVelY);
-        const accelY = (thrustN - mElenaKg * 9.81 - dragN) / mElenaKg;
-        state.elenaVelY += accelY * dtMacroS;
-        state.elenaDisplacementY += state.elenaVelY * dtMacroS;
-
-        // Rotational integration with aerodynamic damping
-        state.elenaOmegaRadS *= Math.exp(-0.35 * dtMacroS);
-        state.elenaTiltRad = Math.max(-1.42, Math.min(1.42, state.elenaTiltRad + state.elenaOmegaRadS * dtMacroS));
-
-        // Real Rigid Contact with the Concrete Reactor Vault Rim (tilted disk catches on the rim at y_rest = R * sin(|tilt|) * 0.52!)
-        const restHeightM = Math.abs(Math.sin(state.elenaTiltRad)) * rElenaM * 0.54;
-        if (state.elenaDisplacementY <= restHeightM) {
-          state.elenaDisplacementY = restHeightM;
-          if (state.elenaVelY < -0.35) {
-            state.elenaImpactCount += 1;
-            // Concrete rim contact applies restoring impact bounce (e=0.22) + rim-catch rotational kick!
-            state.elenaVelY = -state.elenaVelY * 0.22;
-            state.elenaOmegaRadS *= 0.42;
-          } else {
-            state.elenaVelY = 0.0;
-            state.elenaOmegaRadS *= Math.exp(-3.5 * dtMacroS);
-          }
-        }
-      }
-
-      // 9. REAL K-1000-60/3000 STEAM TURBINE ROTATIONAL INERTIA (I_rotor * d(omega)/dt = tau_steam - tau_gen - b*omega!)
-      //    No fake `rpm = power * 3`! Authentic ~2.9% windage/bearing drag at 3,000 RPM holds nominal ~3,000 RPM / 1,000 MWe,
-      //    and cutting steam lets the 18,500 kg*m^2 rotor coast down realistically under pure rotational inertia!
-      const condVacFactor = Math.max(0.05, Math.min(1.0, (420.0 - state.condenserTempK) / 240.0));
-      state.steamFlowKgS = state.boltsSheared
-        ? 0.0
-        : Math.max(0.0, (state.thermalPowerMW / 3200.0) * 1550.0 * (0.4 + 0.6 * Math.min(1.2, state.steamPressureMPa / 6.9)));
-      const availTurbinePowerW = state.boltsSheared ? 0.0 : state.thermalPowerMW * 1.0e6 * 0.3125 * condVacFactor;
-      const omegaSync = 314.159265; // 3,000 RPM = 50 Hz grid sync!
-      const omegaEff = Math.max(35.0, state.turbineOmegaRadS);
-      const tauSteam = availTurbinePowerW / omegaEff;
-      // Synchronous 50 Hz generator electromagnetic load + realistic bearing/windage friction (~92 kN*m at 3,000 RPM!)
-      const omegaRatio = state.turbineOmegaRadS / omegaSync;
-      const tauGrid = availTurbinePowerW > 1.0e5
-        ? (availTurbinePowerW * 0.97 / omegaSync) * Math.pow(Math.max(0.0, omegaRatio), 1.65)
-        : 0.0;
-      const tauDrag = 120.0 * state.turbineOmegaRadS + 0.55 * state.turbineOmegaRadS * state.turbineOmegaRadS;
-      const tauLoad = tauGrid + tauDrag;
-      const alphaTurb = (tauSteam - tauLoad) / iTurbKgM2;
-      state.turbineOmegaRadS = Math.max(0.0, Math.min(345.0, state.turbineOmegaRadS + alphaTurb * dtMacroS * 3.5));
-      state.turbineRpm = (state.turbineOmegaRadS * 60.0) / (Math.PI * 2);
-      state.electricalPowerMWe = Math.min(1150.0, (state.turbineRpm / 3000.0) * (availTurbinePowerW * 1e-6));
-      // Honest K-1000 shaft angle integrated directly from real turbineOmegaRadS!
-      state.turbineAngleRad = (state.turbineAngleRad + state.turbineOmegaRadS * dtMacroS) % (Math.PI * 200);
       state.totalFissionEnergyGJ += (state.thermalPowerMW * dtMacroS) * 1e-3;
     }
 
@@ -833,7 +729,11 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       leftPumpFlowFrac: state.leftPumpFlowFrac,
       rightPumpFlowFrac: state.rightPumpFlowFrac,
       condenserTempK: state.condenserTempK,
-      // Power, Spatial 3D Tilts & Steam Turbine
+      // Power, Spatial 3D Tilts & Steam Turbine (100% GPU Single-Authority!)
+      gpuSingleAuthorityNeutronics: true,
+      gpuKineticTurbineActive: true,
+      gpuElenaNewtonEulerActive: true,
+      turbineBladeHitsGpu: spSum.turbineBladeHitsGpu || 0,
       thermalPowerMW: state.thermalPowerMW,
       spatialPowerMW: state.spatialPowerMW,
       bottomPowerFrac: state.bottomPowerFrac,
@@ -944,6 +844,13 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       pInnerPa: Math.max(0.0, Math.max(state.steamPressureMPa, spNow.maxChannelPressureMPa || 0) - 0.101) * 1e6,
       tInnerK: tTubeInnerK
     });
+    const tubeFeaTel = pressureTubeFea.getTelemetry();
+    const zrMeltK = materials.zircaloy?.meltTempK || 1668.0;
+    const zrYieldRoomMPa = materials.zircaloy?.yieldMPa || 282.2;
+    const tTubeMaxK = Math.max(tubeFeaTel?.maxTempK || 558.0, peakFuelNow * (0.58 + 0.35 * state.voidFractionEffective));
+    const zrYieldHotMPa = zrYieldRoomMPa * Math.max(0.14, 1.0 - Math.max(0.0, tTubeMaxK - 780.0) / Math.max(300.0, zrMeltK - 780.0));
+    const feaHotYieldRatio = (tubeFeaTel?.maxVonMisesMPa || 0) / Math.max(15.0, zrYieldHotMPa);
+    const shouldReadSpatial = readTelemetry || (stepIndex % 2 === 0);
     const [dynTel, spatialTel] = await Promise.all([
       dynamicsSession.step({
         dt,
@@ -962,11 +869,17 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         elenaDisplacementY: state.elenaDisplacementY,
         turbineRpmNorm: state.turbineRpm / 3000.0,
         wcsphVoidFrac: state.voidFractionGpu,
+        mElenaKg,
+        iElenaKgM2,
+        iTurbKgM2,
+        boltShearForceN,
+        rElenaM,
+        feaHotYieldRatio,
         substeps: Math.max(2, Math.min(6, Math.trunc(substeps) + 1)),
         dtS: dtMacroS,
-        readTelemetry
+        readTelemetry: shouldReadSpatial
       }),
-      pressureTubeFea.step({ iterations: 80, dtThermalS: dtMacroS, readTelemetry })
+      pressureTubeFea.step({ iterations: 80, dtThermalS: dtMacroS, readTelemetry: shouldReadSpatial })
     ]);
     stepIndex += 1;
     simTimeS += dtMacroS;
@@ -990,6 +903,8 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     materials,
     getDynamicsSession: () => dynamicsSession,
     getSpatialCoreSession: () => spatialCore,
+    getPressureTubeFeaSession: () => pressureTubeFea,
+    getPrimaryFeaSession: () => pressureTubeFea,
     getSkalaSnapshot: () => spatialCore.getSkalaSnapshot(),
     getRigidBodySpecs: () => sceneSpecs.rigidBodySpecs,
     get particleCount() { return dynamicsSession.particleCount + spatialCore.flowParticleCount; },

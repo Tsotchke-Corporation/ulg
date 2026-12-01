@@ -488,9 +488,10 @@ export function buildTetrahedralMeshForConvexSolid(solid, {
     }
   }
 
-  // Pack boundary triangles + CSR node->tri incidence
+  // Pack boundary triangles + parent-tet incidence + CSR node->tri incidence
   const triIdxBuf = new Uint32Array(Math.max(1, triCount) * 4);
   const triGeomBuf = new Float32Array(Math.max(1, triCount) * 4);
+  const triTetIdx = new Uint32Array(Math.max(1, triCount));
   let innerTriCount = 0;
   let outerTriCount = 0;
   for (let t = 0; t < triCount; t += 1) {
@@ -498,6 +499,24 @@ export function buildTetrahedralMeshForConvexSolid(solid, {
     nodeTriBuckets[tr.i0].push(t);
     nodeTriBuckets[tr.i1].push(t);
     nodeTriBuckets[tr.i2].push(t);
+
+    // Find the parent tetrahedron containing all 3 vertices of this boundary triangle
+    let parentTet = 0;
+    const cand = nodeTetBuckets[tr.i0];
+    for (let k = 0; k < cand.length; k += 1) {
+      const e = cand[k] >>> 2;
+      const a0 = tetIdxBuf[e * 4 + 0];
+      const a1 = tetIdxBuf[e * 4 + 1];
+      const a2 = tetIdxBuf[e * 4 + 2];
+      const a3 = tetIdxBuf[e * 4 + 3];
+      const has1 = (a0 === tr.i1 || a1 === tr.i1 || a2 === tr.i1 || a3 === tr.i1);
+      const has2 = (a0 === tr.i2 || a1 === tr.i2 || a2 === tr.i2 || a3 === tr.i2);
+      if (has1 && has2) {
+        parentTet = e;
+        break;
+      }
+    }
+    triTetIdx[t] = parentTet;
 
     const p0 = nodesWorld[tr.i0]; const p1 = nodesWorld[tr.i1]; const p2 = nodesWorld[tr.i2];
     const e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
@@ -577,6 +596,7 @@ export function buildTetrahedralMeshForConvexSolid(solid, {
     tetRestBuf,
     triIdxBuf,
     triGeomBuf,
+    triTetIdx,
     nodeTetOffsets,
     nodeTetList,
     nodeTriOffsets,
@@ -1363,6 +1383,9 @@ export function createConvexSolidFeaSessionWebGpu(device, {
   const triGeomBuf = device.createBuffer({ label: `${label}-tri-geom`, size: mesh.triGeomBuf.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(triGeomBuf, 0, mesh.triGeomBuf);
 
+  const triTetBuf = device.createBuffer({ label: `${label}-tri-tet`, size: mesh.triTetIdx.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(triTetBuf, 0, mesh.triTetIdx);
+
   const nodeTriOffBuf = device.createBuffer({ label: `${label}-nb-off`, size: mesh.nodeTriOffsets.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(nodeTriOffBuf, 0, mesh.nodeTriOffsets);
 
@@ -1762,11 +1785,29 @@ export function createConvexSolidFeaSessionWebGpu(device, {
     disposed = true;
     for (const b of [
       uniformBuf, nodeBuf, pcgBuf, tetIdxBuf, tetRestBuf,
-      nodeTetOffBuf, nodeTetListBuf, triIdxBuf, triGeomBuf, nodeTriOffBuf, nodeTriListBuf,
+      nodeTetOffBuf, nodeTetListBuf, triIdxBuf, triGeomBuf, triTetBuf, nodeTriOffBuf, nodeTriListBuf,
       wgDotsBuf, scalarsBuf, tetOutBuf, wgTetBuf, wgNodeBuf, wgTetReadBuf, wgNodeReadBuf
     ]) {
       try { b.destroy(); } catch {}
     }
+  }
+
+  function getResidentFeaRenderBuffers() {
+    return {
+      nodeBuf,
+      triIdxBuf,
+      triGeomBuf,
+      triTetBuf,
+      tetOutBuf,
+      triCount: T,
+      nodeCount: N,
+      tetCount: E,
+      yieldMPa: mat.yieldMPa,
+      meltTempK: mat.meltTempK,
+      solidCenter: solid.transform?.position || [0, 0, 0],
+      materialId: mat.materialId,
+      formula: mat.formula
+    };
   }
 
   return Object.freeze({
@@ -1785,6 +1826,7 @@ export function createConvexSolidFeaSessionWebGpu(device, {
     }),
     getResidentNodesBuffer: () => nodeBuf,
     getResidentTetStressBuffer: () => tetOutBuf,
+    getResidentFeaRenderBuffers,
     getTelemetry: () => lastTel,
     setLoads,
     encodeStep,

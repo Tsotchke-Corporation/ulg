@@ -11,8 +11,8 @@
   [`Gate 4`](../done/gate4-studio-presentation.md), and
   [`Gate 5`](../done/gate5-planetary-to-supergalactic.md)), Section 3 GPU
   budgets, and Gate 6 Architecture 1.0 status.
-- **Completed archive (`plan/done/`):** `37` completed Scale-Ladder / Gate 0–6 /
-  Cross-Layer Dogfooding Audit (Waves D1–D5) / Grand Campaign P1–P5 / Emergent
+- **Completed archive (`plan/done/`):** `38` completed Scale-Ladder / Gate 0–6 /
+  Zero-Fake Unified Machine Architecture (Stages 0–3) / Cross-Layer Dogfooding Audit (Waves D1–D5) / Grand Campaign P1–P5 / Emergent
   Alien Ecosystems (`U12`) / Round-3 Anti-Pigeonhole, LOD & Visible Seasons
   (`U15–U16`) / ExoWebTUI Multi-Window Desktop, Retro UI & Mobile Fixes
   (`U17–U19`) / Full-Stack Scientific Audit (`U1–U14`) / Law-Graph & Schroeder
@@ -30,6 +30,7 @@
   [`mls-mpm-lab-performance-and-physics-overhaul.md`](../done/mls-mpm-lab-performance-and-physics-overhaul.md),
   [`organic-chemistry-and-emergent-biology-plan.md`](../done/organic-chemistry-and-emergent-biology-plan.md),
   [`plan/done/SS/dynamic-hierarchy-lod.md`](../done/SS/dynamic-hierarchy-lod.md),
+  [`zero-fake-unified-machines-plan.md`](../done/zero-fake-unified-machines-plan.md),
   [`periodic-table-polytope-atlas-foundation-plan.md`](../done/periodic-table-polytope-atlas-foundation-plan.md),
   [`a1-realtime-substrate.md`](../done/a1-realtime-substrate.md),
   [`eshkol-higher-order-law-closure-plan.md`](../done/eshkol-higher-order-law-closure-plan.md),
@@ -53,4 +54,3 @@
 | [`first-class-air.md`](first-class-air.md) | Post-1.0 Continuum Stretch | 3-level `air3` verified within Section 3 GPU budgets (`2.28 steps/s`, `1.56 submits/step`, `8.22 passes/step`, `2.60 indirect/step`, `0` errors) + `O(A)` phase-slot split/merge & Chapman–Enskog transport live; optional future stretch: promote multi-level room air to default-ON across all presets and retire the single-level implicit-atmosphere stand-in. |
 | [`a6-remote-derivation.md`](a6-remote-derivation.md) | Post-1.0 Operational (Excluded per User) | Localhost 2-browser WebRTC `RTCDataChannel` proof + slim `peercompute/core.js` + OPFS/PeerCompute hot-swap loop verified; remaining operational stretch: physical 2-machine WAN/NAT/STUN/TURN/ICE validation. |
 | [`distributed-peercompute-network-stack-plan.md`](distributed-peercompute-network-stack-plan.md) & [`peercompute-wan-runbook.md`](peercompute-wan-runbook.md) | Post-1.0 Operational (Single-Host Forced-TURN Verified) | Self-contained RFC 5389 STUN + RFC 5766 TURN UDP relay (`localStunTurnServer.js`), `peerIceConfig.js`, ICE/TURN/policy/role plumbing across Universes & Studio, `scripts/peercompute-wan-dev-stack.mjs`, and 3-browser forced-TURN + 5-failure-mode native proof (`distributedPeerComputeWanStack.native.test.mjs`) verified; remaining operational stretch: physical 2-machine WAN test across two computers. |
-| [`zero-fake-unified-machines-plan.md`](zero-fake-unified-machines-plan.md) | Active Architecture Build (2026-12-01) | Stages 1–3: Universal All-Property MLS-MPM A3 Representative Sampling (`Mech`/`Thermo`/`EM+Conductivity+SC`/`Chem+Nuclear`), 100% Current-Driven Superconducting Electrodynamics & 3D Magnetic Fields (zero analytic `B` crutches or Biot–Savart rescaling), and Unified `SOL-0..SOL-6` + MLS-MPM Simulated Machine Solids replacing all cosmetic shells across all 6 mechanical & nuclear demos. |

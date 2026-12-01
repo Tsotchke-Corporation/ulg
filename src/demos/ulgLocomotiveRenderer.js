@@ -18,7 +18,8 @@
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
-import { createConvexSolidFeaRenderer } from '../runtime/solid/convexSolidFeaRenderWgsl.js';
+import { bindSurfaceMeshToSolidCells } from '../runtime/solid/machineSolidAssemblyCompiler.js';
+import { createMachineSolidRendererWebGpu } from '../runtime/solid/machineSolidRenderWgsl.js';
 
 // Canonical ULG Gate 1-2 engineering material tags mapped 1:1 to locomotive mesh matTag [0..9]
 export const LOCOMOTIVE_PBR_MATERIAL_IDS = Object.freeze([
@@ -565,7 +566,7 @@ struct LocoRenderUniforms {
   cam_up_light: vec4<f32>,      // xyz = camera up, w = paper_light_mode (0/1)
   kinematics: vec4<f32>,        // x = wheel_angle_rad, y = distance_m, z = train_speed_ms, w = firebox_temp_k
   lighting: vec4<f32>,          // x = main_lights (1=Day, 0=Night Run), y = boiler_bar, z = elem_density_scale, w = water_level
-  valve_ctrl: vec4<f32>,        // x = cutoff_frac [-0.75..0.75], y = regulator_frac, z = 0, w = 0
+  valve_ctrl: vec4<f32>,        // x = cutoff_frac [-0.75..0.75], y = regulator_frac, z = stress_overlay_01, w = solid_disp_scale (>0 = live SOL-4 skin!)
   // 10 ULG Gate 1-2 derived engineering PBR materials (2 vec4/tag: [albedo_lin.rgb, rough], [f0.rgb, metal])!
   mat_pbr: array<vec4<f32>, 20>,
 };
@@ -600,13 +601,40 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 const LOCO_PBR_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${LOCO_RENDER_UNIFORMS_WGSL}
+
+struct SolidCellState {
+  pos_disp: vec4<f32>,
+  vel_melt: vec4<f32>,
+  thermo: vec4<f32>,
+  status: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
 // Live GPU Rigid-Body Pose Buffer populated directly by the 6-Chamber Steam P-V + XPBD Multi-Body Physics Solver!
 // ZERO scripted animations & ZERO kinematic trig equations in the vertex shader!
 @group(0) @binding(1) var<storage, read> mech_bodies: array<vec4<f32>>;
+@group(1) @binding(0) var<storage, read> vert_cell_idx: array<u32>;
+@group(1) @binding(1) var<storage, read> solid_states: array<SolidCellState>;
 
 struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tag_heat: vec2<f32> };
-struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) world_nrm: vec3<f32>, @location(2) tag_heat: vec2<f32> };
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_nrm: vec3<f32>,
+  @location(2) tag_heat: vec2<f32>,
+  @location(3) solid_meta: vec4<f32>, // x = temp_k, y = strain_norm, z = damage_01, w = regime
+};
+
+fn loco_vm_heatmap(t_in: f32) -> vec3<f32> {
+  let t = clamp(t_in, 0.0, 1.0);
+  let c0 = vec3<f32>(0.04, 0.30, 0.88);
+  let c1 = vec3<f32>(0.05, 0.82, 0.60);
+  let c2 = vec3<f32>(0.96, 0.82, 0.08);
+  let c3 = vec3<f32>(1.38, 0.14, 0.04);
+  if (t < 0.33) { return mix(c0, c1, t / 0.33); }
+  if (t < 0.67) { return mix(c1, c2, (t - 0.33) / 0.34); }
+  return mix(c2, c3, (t - 0.67) / 0.33);
+}
 
 fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<f32>) -> array<vec3<f32>, 2> {
   let d = b - a;
@@ -618,13 +646,29 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
   return array<vec3<f32>, 2>(vec3<f32>(p2.x, p2.y, p_local.z), vec3<f32>(n2.x, n2.y, n_local.z));
 }
 
-@vertex fn vs_loco(in: VsIn) -> VsOut {
+@vertex fn vs_loco(in: VsIn, @builtin(vertex_index) vid: u32) -> VsOut {
   let raw_tag = i32(round(in.tag_heat.x));
   let part_id = raw_tag / 16;
   let tag = raw_tag - part_id * 16;
 
   var pos = in.pos;
   var nrm = normalize(in.nrm);
+  var s_meta = vec4<f32>(300.0, 0.0, 0.0, 0.0);
+
+  // Stage 3D SOL-4 Live GPU Solid Skinning on Fe97Ni3 Boiler Shell, Cu Firebox & Firetubes!
+  let is_boiler_solid = (part_id == 0) && (tag == 0 || tag == 3 || tag == 4) && (pos.x >= -7.5 && pos.x <= 3.3 && pos.y >= 1.75);
+  if (u.valve_ctrl.w > 0.5 && is_boiler_solid) {
+    let n_idx = max(1u, arrayLength(&vert_cell_idx));
+    let n_st = max(1u, arrayLength(&solid_states));
+    let cid_raw = vert_cell_idx[min(vid, n_idx - 1u)];
+    if (cid_raw < n_st) {
+      let cs = solid_states[cid_raw];
+      if (cs.status.x < 0.5) {
+        pos = pos + cs.pos_disp.xyz * u.valve_ctrl.w;
+      }
+      s_meta = vec4<f32>(cs.thermo.x, cs.status.z, cs.thermo.z, cs.status.x);
+    }
+  }
 
   if (part_id == 1) {
     // Oak crossties scrolling by live physics-integrated train displacement
@@ -657,10 +701,15 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
   out.world_pos = pos;
   out.world_nrm = normalize(nrm);
   out.tag_heat = vec2<f32>(f32(tag), in.tag_heat.y);
+  out.solid_meta = s_meta;
   return out;
 }
 
 @fragment fn fs_loco(in: VsOut) -> @location(0) vec4<f32> {
+  // Real in-place physical melting (dry Cu firebox) or boiler fracture ablation!
+  if (u.valve_ctrl.w > 0.5 && in.solid_meta.w > 0.85) {
+    discard;
+  }
   let N = normalize(in.world_nrm);
   let V = normalize(u.cam_pos_time.xyz - in.world_pos);
   let N_eff = select(-N, N, dot(N, V) >= 0.0);
@@ -743,6 +792,20 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
     let beam_cone = smoothstep(0.45, 0.95, dot(normalize(vec3<f32>(1.0, -0.14, 0.0)), normalize(-to_lamp)));
     let lamp_tint = vec3<f32>(2.4, 1.85, 0.95) * beam_cone * mix(2.6, 0.45, main_l);
     col = col + ulg_pbr_direct(N_eff, V, to_lamp / d_l, albedo, f0, metallic, roughness, lamp_tint / (1.0 + d_l * d_l * 0.045));
+  }
+
+  // Live Stage 3D Per-Cell Boiler/Firebox Thermal Glow & Conformed Inline Von Mises Stress X-Ray!
+  if (u.valve_ctrl.w > 0.5 && (tag == 0 || tag == 3 || tag == 4) && in.world_pos.x >= -7.5 && in.world_pos.x <= 3.3 && in.world_pos.y >= 1.75) {
+    if (in.solid_meta.x > 820.0) {
+      emission = max(emission, ulg_thermal_emission_lin(in.solid_meta.x, 0.0) * 1.45);
+    }
+    let s_gain = clamp(u.valve_ctrl.z, 0.0, 1.0);
+    if (s_gain > 0.01) {
+      let strain_n = clamp(in.solid_meta.y, 0.0, 1.5);
+      let st_col = loco_vm_heatmap(strain_n * 0.85);
+      albedo = mix(albedo, st_col, 0.68 * s_gain);
+      emission = emission + st_col * (0.22 + 0.50 * clamp(strain_n, 0.0, 1.0)) * s_gain;
+    }
   }
 
   col = col + emission * mix(1.35, 1.0, main_l);
@@ -1229,6 +1292,23 @@ export function createUlgLocomotiveRenderer(device, canvas) {
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
+  const solidSkinBgLayout = device.createBindGroupLayout({
+    label: 'loco-solid-skin-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const dummyCellIdxBuf = device.createBuffer({ label: 'loco-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummySolidStateBuf = device.createBuffer({ label: 'loco-dummy-solid-state', size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 0]));
+  const dummySolidSkinBg = device.createBindGroup({
+    layout: solidSkinBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: dummyCellIdxBuf } },
+      { binding: 1, resource: { buffer: dummySolidStateBuf } }
+    ]
+  });
   const coreDynBgLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -1257,7 +1337,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   const locoMod = device.createShaderModule({ code: LOCO_PBR_WGSL });
   const locoPipe = device.createRenderPipeline({
     label: 'loco-pbr',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout, solidSkinBgLayout] }),
     vertex: {
       module: locoMod,
       entryPoint: 'vs_loco',
@@ -1362,19 +1442,21 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     vertex: { module: tonemapMod, entryPoint: 'vs_tonemap' },
     fragment: { module: tonemapMod, entryPoint: 'fs_tonemap', targets: [{ format }] }
   });
-  const feaMeshRenderer = createConvexSolidFeaRenderer(device, { hdrFormat, depthFormat, label: 'loco-boiler-fea-render' });
+  const machineSolidRenderer = createMachineSolidRendererWebGpu(device, { colorFormat: hdrFormat, depthFormat, label: 'loco-machine-solids-render' });
 
   let hdrTex = null; let hdrView = null;
   let depthTex = null; let depthView = null;
   let tonemapBg = null;
   let curW = 0; let curH = 0;
 
-  let locoVbo = null; let locoIbo = null; let locoIndexCount = 0; let locoCutKey = '';
+  let locoVbo = null; let locoIbo = null; let locoCellIdxBuf = null; let locoIndexCount = 0; let locoCutKey = '';
+  let locoVertsCache = null; let locoBoundSolidSession = null;
   const mechBgMap = new WeakMap();
   const partBgMap = new WeakMap();
   const cylSteamBgMap = new WeakMap();
   const coreDynBgMap = new WeakMap();
   const matBgMap = new WeakMap();
+  const solidSkinBgCache = new WeakMap();
 
   function ensureRenderTargets(w, h) {
     if (w === curW && h === curH && hdrTex && depthTex) return;
@@ -1394,18 +1476,63 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     });
   }
 
-  function ensureLocoMesh(cutawayFrac) {
+  const LOCO_ROLE_MAP = { 0: 0, 4: 0, 3: 1 };
+
+  function ensureLocoMesh(cutawayFrac, solidSession = null) {
     const key = String(Math.round(cutawayFrac * 20));
-    if (key === locoCutKey && locoVbo && locoIbo) return;
-    locoCutKey = key;
-    const mesh = buildLocomotive242A1Mesh(cutawayFrac);
-    try { locoVbo?.destroy(); } catch {}
-    try { locoIbo?.destroy(); } catch {}
-    locoVbo = device.createBuffer({ label: 'loco-vbo', size: Math.max(32, mesh.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-    locoIbo = device.createBuffer({ label: 'loco-ibo', size: Math.max(16, mesh.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(locoVbo, 0, mesh.vertices);
-    device.queue.writeBuffer(locoIbo, 0, mesh.indices);
-    locoIndexCount = mesh.indexCount;
+    const meshChanged = key !== locoCutKey || !locoVbo || !locoIbo;
+    if (meshChanged) {
+      locoCutKey = key;
+      const mesh = buildLocomotive242A1Mesh(cutawayFrac);
+      locoVertsCache = mesh.vertices;
+      locoBoundSolidSession = null;
+      try { locoVbo?.destroy(); } catch {}
+      try { locoIbo?.destroy(); } catch {}
+      locoVbo = device.createBuffer({ label: 'loco-vbo', size: Math.max(32, mesh.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      locoIbo = device.createBuffer({ label: 'loco-ibo', size: Math.max(16, mesh.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(locoVbo, 0, mesh.vertices);
+      device.queue.writeBuffer(locoIbo, 0, mesh.indices);
+      locoIndexCount = mesh.indexCount;
+    }
+    if (solidSession && solidSession.assembly && locoVertsCache && (meshChanged || locoBoundSolidSession !== solidSession)) {
+      locoBoundSolidSession = solidSession;
+      const cellMap = bindSurfaceMeshToSolidCells(locoVertsCache, solidSession.assembly, {
+        strideFloats: 8,
+        roleMap: LOCO_ROLE_MAP
+      });
+      try { locoCellIdxBuf?.destroy(); } catch {}
+      locoCellIdxBuf = device.createBuffer({
+        label: 'loco-solid-cell-idx',
+        size: Math.max(16, cellMap.byteLength),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+      });
+      device.queue.writeBuffer(locoCellIdxBuf, 0, cellMap);
+    }
+  }
+
+  function resolveSolidSkinBg(solidSession) {
+    if (!solidSession || !locoCellIdxBuf || typeof solidSession.getResidentSolidRenderBuffers !== 'function') {
+      return dummySolidSkinBg;
+    }
+    const bufs = solidSession.getResidentSolidRenderBuffers();
+    if (!bufs || !bufs.stateBuffer) return dummySolidSkinBg;
+    let sub = solidSkinBgCache.get(locoCellIdxBuf);
+    if (!sub) {
+      sub = new WeakMap();
+      solidSkinBgCache.set(locoCellIdxBuf, sub);
+    }
+    let bg = sub.get(bufs.stateBuffer);
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: solidSkinBgLayout,
+        entries: [
+          { binding: 0, resource: { buffer: locoCellIdxBuf } },
+          { binding: 1, resource: { buffer: bufs.stateBuffer } }
+        ]
+      });
+      sub.set(bufs.stateBuffer, bg);
+    }
+    return bg;
   }
 
   function render({
@@ -1421,7 +1548,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     const w = Math.max(64, canvas.width | 0);
     const h = Math.max(64, canvas.height | 0);
     ensureRenderTargets(w, h);
-    ensureLocoMesh(cutawayFrac);
+    const solidSession = session.getMachineSolidSession?.() || null;
+    ensureLocoMesh(cutawayFrac, solidSession);
 
     const tel = session.getTelemetry();
     const eye = [
@@ -1446,9 +1574,16 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     uBuf.set([camUp[0], camUp[1], camUp[2], lightMode ? 1.0 : 0.0], 24);
     uBuf.set([tel.wheelAngleRad, tel.distanceKm * 1000.0, tel.speedMs, tel.fireboxTempK], 28);
     uBuf.set([mainLights ? 1.0 : 0.0, tel.boilerPressureGaugeBar, matDensity, tel.boilerWaterLevelFrac], 32);
-    uBuf.set([Number(tel.cutoffFrac ?? 0.35), Number(tel.regulatorFrac ?? 0.72), 0.0, 0.0], 36);
+    const hasLiveSolids = Boolean(solidSession && locoCellIdxBuf);
+    uBuf.set([
+      Number(tel.cutoffFrac ?? 0.35),
+      Number(tel.regulatorFrac ?? 0.72),
+      showMaterialOverlay ? 1.0 : 0.0,
+      hasLiveSolids ? (showMaterialOverlay ? 22.0 : 4.0) : 0.0
+    ], 36);
     uBuf.set(locoPbrPalette, 40);
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
+    const activeSolidSkinBg = resolveSolidSkinBg(solidSession);
 
     const mechBuf = session.getResidentMechBodiesBuffer();
     let locoBg = mechBgMap.get(mechBuf);
@@ -1551,6 +1686,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     if (locoVbo && locoIbo && locoIndexCount > 0) {
       pass1.setPipeline(locoPipe);
       pass1.setBindGroup(0, locoBg);
+      pass1.setBindGroup(1, activeSolidSkinBg);
       pass1.setVertexBuffer(0, locoVbo);
       pass1.setIndexBuffer(locoIbo, 'uint32');
       pass1.drawIndexed(locoIndexCount);
@@ -1572,25 +1708,30 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     pass1.setBindGroup(0, pBg);
     pass1.draw(6, session.particleCount);
 
+    // Stage 3D Unified Locomotive Machine Solid Debris Renderer:
+    // Renders dripping molten Cu firebox droplets (regime 1) & burst Fe97Ni3 boiler shards (regime 2)!
+    // (Conformed Von Mises Stress X-Ray renders inline directly on the real boiler & firebox surface!)
+    if (solidSession) {
+      machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
+        viewProj: vp,
+        eye,
+        camRight,
+        camUp,
+        timeS,
+        dispExag: showMaterialOverlay ? 22.0 : 4.0,
+        showStressOverlay: false,
+        opacity: 0.72,
+        radiusScale: 0.90,
+        cutawayRad: cutawayFrac > 0.05 ? cutawayFrac * Math.PI * 1.15 : 0.0,
+        cutawayCenterRad: Math.PI * 0.5,
+        cutawayAxis: 'x',
+        cutawayCenterOffset: 2.95,
+        mainLights,
+        lightMode,
+        paletteFloat32: locoPbrPalette
+      });
+    }
     if (showMaterialOverlay && mBg) {
-      const boilerFea = session.getPrimaryFeaSession?.() || session.getBoilerFeaSession?.();
-      if (boilerFea) {
-        feaMeshRenderer.drawFeaSession(pass1, boilerFea, {
-          viewProj: vp,
-          eye,
-          timeS,
-          offset: [0, 0, 0],
-          scale: 1.0,
-          dispExag: 140.0,
-          opacity: 0.36,
-          wireGain: 0.78,
-          cutawayRad: cutawayFrac > 0.05 ? cutawayFrac * Math.PI * 1.15 : 0.0,
-          cutawayCenterRad: Math.PI * 0.5,
-          cutawayAxis: 'x',
-          mainLights,
-          lightMode
-        });
-      }
       pass1.setPipeline(matOverlayPipe);
       pass1.setBindGroup(0, mBg);
       pass1.draw(6, session.materialElementCount);
@@ -1615,8 +1756,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   }
 
   function dispose() {
-    try { feaMeshRenderer.dispose(); } catch {}
-    for (const r of [uniformBuf, hdrTex, depthTex, locoVbo, locoIbo]) {
+    try { machineSolidRenderer.dispose(); } catch {}
+    for (const r of [uniformBuf, hdrTex, depthTex, locoVbo, locoIbo, locoCellIdxBuf, dummyCellIdxBuf, dummySolidStateBuf]) {
       try { r?.destroy(); } catch {}
     }
   }

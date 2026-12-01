@@ -46,6 +46,7 @@ import {
 import {
   createConvexSolidFeaSessionWebGpu
 } from '../solid/convexSolidFeaGpu.js';
+import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -2083,6 +2084,11 @@ export function createLocomotive242A1SessionWebGpu(device, {
     hOuterWM2K: 4.5, // 50 mm magnesia boiler lagging insulation!
     label: `${label}-boiler-fea`
   });
+  // Live Stage 3D Unified Multi-Material Locomotive Machine Solids (Fe97Ni3 Boiler + Cu Firebox Crown Sheet + Firetubes + Chassis!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'locomotive',
+    label: `${label}-machine-solids`
+  });
 
   const state = {
     regulatorFrac: Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0)),
@@ -2345,6 +2351,12 @@ export function createLocomotive242A1SessionWebGpu(device, {
       boilerFeaAvgHoopMPa: boilerFeaSession.getTelemetry().avgHoopStressMPa,
       boilerFeaRadialExpansionMm: boilerFeaSession.getTelemetry().avgRadialExpansionMm,
       boilerFeaSafetyFactor: boilerFeaSession.getTelemetry().safetyFactor,
+      unifiedMachineSolidsActive: true,
+      machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
+      machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
+      machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
+      machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -2518,6 +2530,21 @@ export function createLocomotive242A1SessionWebGpu(device, {
       dtThermalS: dtS,
       requestReadback: shouldReadCore
     });
+    // Step Unified Stage 3D Locomotive Machine Solids (Fe97Ni3 boiler hoop + Cu firebox melt when dry!) in SAME CommandEncoder!
+    const isDryFirebox = state.boilerWaterLevelFrac < 0.20 && state.gpuMaxCoalTempK > 950.0;
+    const cuSinkT = isDryFirebox
+      ? Math.max(1500.0, state.gpuMaxCoalTempK)
+      : Math.max(tWaterLive, state.gpuAvgCopperFireboxK || state.boilerWaterTempK);
+    machineSolids.setLoads({
+      roleSinkT: [tWaterLive + tFireDelta * 0.15, cuSinkT, tWaterLive + tFireDelta * 0.25, 320.0],
+      roleHeatMWPerM3: [0.0, isDryFirebox ? 4500.0 : 1.5, 1.0, 0.0],
+      internalPressureMPa: Math.max(0.101, state.boilerPressureGaugeBar * 0.1)
+    });
+    const doSolidsRead = machineSolids.encodeStep(enc, {
+      substeps: 2,
+      dtS,
+      requestReadback: shouldReadCore
+    });
 
     const doRead = shouldReadCore && !readInFlight
       && openCounterReadBuf.mapState === 'unmapped'
@@ -2536,6 +2563,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
     }
     if (doFeaRead) {
       readPromises.push(boilerFeaSession.finishReadback());
+    }
+    if (doSolidsRead) {
+      readPromises.push(machineSolids.finishReadback());
     }
     if (doRead) {
       readInFlight = true;
@@ -2628,6 +2658,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
     try { dynamicsSession.dispose(); } catch {}
     try { steamXpbdGpu.dispose(); } catch {}
     try { boilerFeaSession.dispose(); } catch {}
+    try { machineSolids.dispose(); } catch {}
     for (const b of [
       openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf,
       boilerManifoldBuf, boilerManifoldReadBuf, manifoldUniformBuf,
@@ -2649,6 +2680,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
     boilerFeaSession,
     getBoilerFeaSession: () => boilerFeaSession,
     getPrimaryFeaSession: () => boilerFeaSession,
+    getMachineSolidSession: () => machineSolids,
     gate2Indices: gate2.indices,
     get particleCount() { return NParts; },
     get cylSteamParticleCount() { return steamXpbdGpu.cylParticleCount; },

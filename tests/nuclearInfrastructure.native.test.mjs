@@ -312,6 +312,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.ok(gpuProof.stelOkTel.confinementFrac > 0.85, `Stellarator W7-X Biot-Savart confinement >85%, got ${gpuProof.stelOkTel.confinementFrac}`);
     assert.equal(gpuProof.stelOkTel.cryostatFeaActive, true, 'Stellarator must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 cryostat');
     assert.ok(gpuProof.stelOkTel.cryostatFeaMaxVonMisesMPa > 0.1, `Stellarator cryostat FEA Von Mises must be active, got ${gpuProof.stelOkTel.cryostatFeaMaxVonMisesMPa}`);
+    assert.equal(gpuProof.stelOkTel.unifiedMachineSolidsActive, true, 'Stellarator must execute live Stage 3B unified multi-material machine solids');
+    assert.ok(gpuProof.stelOkTel.machineSolidMaxVonMisesMPa > 0.1, `Stellarator unified machine solid Von Mises must be active, got ${gpuProof.stelOkTel.machineSolidMaxVonMisesMPa}`);
     assert.ok(gpuProof.stelNullTel.confinementFrac < 0.40, `Stellarator B0=0 must lose confinement, got ${gpuProof.stelNullTel.confinementFrac}`);
 
     // Accelerator assertions (pure div=0/curl=0 FODO + live 3D Biot-Savart dipoles + 3D FFT Space-Charge EM-PIC + Cryostat FEA + ZERO fake showers!)
@@ -323,6 +325,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.ok(gpuProof.accNoRespawnTel.beamSurvivalFrac > 0.85, `Zero-respawn pure div(B)=0/curl(B)=0 FODO strong focusing must confine >85%, got ${gpuProof.accNoRespawnTel.beamSurvivalFrac}`);
     assert.equal(gpuProof.accLhcTel.cryostatFeaActive, true, 'Accelerator must dogfood live 3D GPU FEA on hollow Fe70Cr19Ni11 dipole cryostat');
     assert.ok(gpuProof.accLhcTel.cryostatFeaMaxVonMisesMPa > 0.1, `Accelerator cryostat FEA Von Mises must be active, got ${gpuProof.accLhcTel.cryostatFeaMaxVonMisesMPa}`);
+    assert.equal(gpuProof.accLhcTel.unifiedMachineSolidsActive, true, 'Accelerator must execute live Stage 3B unified multi-material machine solids');
+    assert.ok(gpuProof.accLhcTel.machineSolidMaxVonMisesMPa > 0.1, `Accelerator unified machine solid Von Mises must be active, got ${gpuProof.accLhcTel.machineSolidMaxVonMisesMPa}`);
     assert.ok(gpuProof.accLhcActiveShowers > 5, `Live colliding LHC beams must produce IP detector showers (>5), got ${gpuProof.accLhcActiveShowers}`);
     assert.ok(gpuProof.accQuenchTel.beamSurvivalFrac < 0.35, `Accelerator dipole quench + G=0 must dump beam, got ${gpuProof.accQuenchTel.beamSurvivalFrac}`);
     assert.equal(gpuProof.accQuenchActiveShowers, 0, `Quenched/dumped accelerator must emit ZERO fake IP showers, got ${gpuProof.accQuenchActiveShowers}`);
@@ -338,6 +342,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.ok(gpuProof.rbmkNomTel.turbineRpm > 2400, `Nominal RBMK K-1000 steam turbine must spin near 3000 RPM (>2400), got ${gpuProof.rbmkNomTel.turbineRpm}`);
     assert.ok(gpuProof.rbmkNomTel.electricalPowerMWe > 650, `Nominal RBMK K-1000 must generate >650 MWe, got ${gpuProof.rbmkNomTel.electricalPowerMWe}`);
     assert.ok(gpuProof.rbmkNomTel.tubeFeaMaxVonMisesMPa > 10.0, `RBMK Zr-2.5%Nb pressure tube 3D GPU FEA must compute active Von Mises stress (>10 MPa), got ${gpuProof.rbmkNomTel.tubeFeaMaxVonMisesMPa}`);
+    assert.equal(gpuProof.rbmkNomTel.unifiedMachineSolidsActive, true, 'RBMK must execute live Stage 3C unified multi-material machine solids');
+    assert.ok(gpuProof.rbmkNomTel.machineSolidMaxVonMisesMPa > 1.0, `RBMK unified machine solid Von Mises must be active, got ${gpuProof.rbmkNomTel.machineSolidMaxVonMisesMPa}`);
     assert.ok(gpuProof.rbmkRaisedTel.rodInsertionFrac < gpuProof.rodBeforeRaise - 0.05, 'Raising control rods must reduce insertion fraction');
     assert.equal(gpuProof.rbmkRaisedTel.autoRegulatorEnabled, false, 'Manual control rod adjustment must disengage auto regulator');
     assert.ok(gpuProof.rbmkLoweredTel.rodInsertionFrac > gpuProof.rbmkRaisedTel.rodInsertionFrac + 0.14, 'Lowering control rods must increase insertion fraction');
@@ -358,6 +364,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.ok(gpuProof.msrNomTel.vesselWallTempKGpu > 400, `Hollow Hastelloy-N SPH wall must conduct GPU heat from molten FLiBe (>400 K), got ${gpuProof.msrNomTel.vesselWallTempKGpu}`);
     assert.equal(gpuProof.msrNomTel.vesselFeaActive, true, 'Thorium MSR must dogfood live 3D GPU FEA on hollow Hastelloy-N vessel');
     assert.ok(gpuProof.msrNomTel.vesselFeaMaxVonMisesMPa > 0.1, `Thorium MSR Hastelloy-N vessel FEA Von Mises must be active, got ${gpuProof.msrNomTel.vesselFeaMaxVonMisesMPa}`);
+    assert.equal(gpuProof.msrNomTel.unifiedMachineSolidsActive, true, 'Thorium MSR must execute live Stage 3C unified multi-material machine solids');
+    assert.ok(gpuProof.msrNomTel.machineSolidMaxVonMisesMPa > 0.01, `Thorium MSR unified machine solid Von Mises must be active, got ${gpuProof.msrNomTel.machineSolidMaxVonMisesMPa}`);
     assert.ok(gpuProof.msrNomTel.pressureMPa < 0.12, 'Thorium MSR runs at 1 atm atmospheric pressure');
     assert.ok(gpuProof.msrNomTel.plugIntactFrac > 0.75, `Nominal cryo blower must keep solid FLiBe Freeze Plug intact (>75%), got ${gpuProof.msrNomTel.plugIntactFrac}`);
     assert.ok(gpuProof.msrNomTel.coreSaltFraction > 0.85, 'Nominal MSR retains fuel salt in core loop');
@@ -372,6 +380,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
     assert.equal(gpuProof.machNomTel.gpuRlCircuitActive, true, 'Superconducting magnet RL circuit must integrate strictly on GPU');
     assert.ok(gpuProof.machNomTel.lorentzPressurePa > 1e5, `Superconducting TF coil magnetic pressure B^2/(2 mu_0) must feed Cryostat FEA, got ${gpuProof.machNomTel.lorentzPressurePa}`);
     assert.equal(gpuProof.tokBiotAttached, true, 'Tokamak PIC must bind live 3D GPU Biot-Savart grid');
+    assert.equal(gpuProof.tokBiotTel.unifiedMachineSolidsActive, true, 'Tokamak must execute live Stage 3B unified multi-material machine solids');
+    assert.ok(gpuProof.tokBiotTel.machineSolidMaxVonMisesMPa > 0.1, `Tokamak unified machine solid Von Mises must be active, got ${gpuProof.tokBiotTel.machineSolidMaxVonMisesMPa}`);
     assert.equal(gpuProof.tokBiotTel.emPicActive, true, 'Tokamak must execute live 3D FFT self-consistent EM-PIC');
     assert.ok(gpuProof.tokBiotTel.emPicMaxESelf > 0, `Tokamak 3D FFT E_self must be active (>0), got ${gpuProof.tokBiotTel.emPicMaxESelf}`);
     assert.ok(gpuProof.tokBiotTel.emPicMaxBSelfT > 0.15, `Tokamak 3D FFT self-consistent B_pol = curl(A) must supply real poloidal confinement (>0.15 T), got ${gpuProof.tokBiotTel.emPicMaxBSelfT}`);

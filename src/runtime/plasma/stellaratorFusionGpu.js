@@ -30,6 +30,7 @@ import {
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
   createSelfConsistentEmPicSessionWebGpu
@@ -725,6 +726,16 @@ export function createStellaratorFusionSessionWebGpu(device, {
     label: `${label}-em-pic`
   });
 
+  // Live Stage 3B Unified Multi-Material Stellarator Machine Solids (20 Modular casings + 3D Twisted Vessel + W Island Divertor!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'stellarator',
+    geom: {
+      R0: eq.R0, a: eq.a, kappa: eq.kappa, fieldPeriods: eq.fieldPeriods,
+      axisExcursionM: eq.axisExcursionM, B0: eq.B0
+    },
+    label: `${label}-machine-solids`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
     cacheKey: 'ulg-stellarator-pic-boris.v5',
     label: `${label}-pic`,
@@ -954,6 +965,12 @@ export function createStellaratorFusionSessionWebGpu(device, {
       emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
       emPicGpuFusionPowerMW: emPic.getTelemetry().gpuFusionPowerMW,
       emPicNetToroidalCurrentProxy: emPic.getTelemetry().netToroidalCurrentProxy,
+      unifiedMachineSolidsActive: true,
+      machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
+      machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
+      machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
+      machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1055,9 +1072,26 @@ export function createStellaratorFusionSessionWebGpu(device, {
       tInnerK: 245.0 + Math.min(240.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 65.0)
     });
     const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
+    // Step Unified Stage 3B Stellarator Machine Solid Assembly in SAME CommandEncoder!
+    const mTel = attachedMachine?.getTelemetry?.();
+    const realMagPressMPa = Number.isFinite(mTel?.lorentzPressurePa)
+      ? mTel.lorentzPressurePa * 1e-6
+      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 1e-6;
+    const cryoT = mTel?.cryoBathTempK ?? (eq.B0 >= 6.5 ? 20.0 : 4.2);
+    const divFlux = lastTelemetry.divertorHeatFluxMWm2 || 0.0;
+    machineSolids.setLoads({
+      roleSinkT: [cryoT, cryoT, 480.0 + (lastTelemetry.neutronWallLoadMWm2 || 0) * 45.0, Math.max(760.0, state.divertorTempK)],
+      roleHeatMWPerM3: [(mTel?.jouleHeatingMW || 0) * 18.0, 0.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 1.0, state.divertorTempK > 2400.0 ? Math.max(4000.0, divFlux * 220.0) : divFlux * 1.2],
+      internalPressureMPa: 0.101,
+      lorentzPressureMPa: realMagPressMPa,
+      bFieldT: eq.B0,
+      cryoCoolFrac: mTel?.cryoCoolPowerFrac ?? 1.0
+    });
+    const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
     if (doEmRead) await emPic.finishReadback();
     if (doFeaRead) await cryostatFea.finishReadback();
+    if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
       try {
@@ -1114,6 +1148,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { cryostatFea.dispose(); } catch {}
+    try { machineSolids.dispose(); } catch {}
     try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
@@ -1132,6 +1167,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     getTelemetry: () => lastTelemetry,
     getCryostatFeaSession: () => cryostatFea,
     getPrimaryFeaSession: () => cryostatFea,
+    getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

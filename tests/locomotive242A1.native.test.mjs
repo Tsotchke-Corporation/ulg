@@ -235,6 +235,9 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     assert.ok(gpuProof.cruiseTel.gpuMaxCopperFireboxK > 480, `GPU Copper firebox must heat above 480 K, got ${gpuProof.cruiseTel.gpuMaxCopperFireboxK}`);
     assert.ok(gpuProof.cruiseTel.gpuPeakHoopStressNorm > 0.12, `GPU Nickel-Steel boiler hoop stress must be active, got ${gpuProof.cruiseTel.gpuPeakHoopStressNorm}`);
     assert.equal(gpuProof.cruiseTel.boilerFeaActive, true, 'Locomotive must dogfood live 3D GPU T4 FEA on hollow Fe97Ni3 boiler vessel');
+    assert.equal(gpuProof.cruiseTel.unifiedMachineSolidsActive, true, 'Locomotive must execute live Stage 3D unified multi-material machine solids');
+    assert.ok(gpuProof.cruiseTel.machineSolidMaxVonMisesMPa > 10.0,
+      `20 bar unified Fe97Ni3 boiler solid Von Mises must be active (>10 MPa), got ${gpuProof.cruiseTel.machineSolidMaxVonMisesMPa} MPa`);
     assert.ok(gpuProof.cruiseTel.boilerFeaAvgHoopMPa > 40.0 && gpuProof.cruiseTel.boilerFeaAvgHoopMPa < 130.0,
       `20 bar hollow Fe97Ni3 boiler 3D FEA hoop stress must match ~85 MPa Lamé regime, got ${gpuProof.cruiseTel.boilerFeaAvgHoopMPa} MPa`);
     assert.ok(gpuProof.coldTel.boilerFeaAvgHoopMPa < 5.0,

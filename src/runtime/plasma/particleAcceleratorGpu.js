@@ -27,6 +27,7 @@ import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
   createSelfConsistentEmPicSessionWebGpu
@@ -763,6 +764,13 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     label: `${label}-em-pic`
   });
 
+  // Live Stage 3B Unified Multi-Material Accelerator Machine Solids (12 Curved Dipole Collars + Nb SRF Cavities + Cu Pipe + W Collimator!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'accelerator',
+    geom: { ringR: metrics.visualRingRadiusM, pipeR: metrics.visualPipeRadiusM },
+    label: `${label}-machine-solids`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
     cacheKey: 'ulg-accelerator-pic-fodo.v5',
     label: `${label}-pic`,
@@ -892,6 +900,12 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       emPicFft3dDim: emPic.gridDim,
       emPicMaxESelf: emPic.getTelemetry().maxESelf,
       emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
+      unifiedMachineSolidsActive: true,
+      machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
+      machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
+      machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
+      machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1008,9 +1022,24 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       tInnerK: 1.9 + state.dipoleQuenchFrac * 90.0
     });
     const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
+    // Step Unified Stage 3B Accelerator Machine Solid Assembly in SAME CommandEncoder!
+    const mTel = attachedMachine?.getTelemetry?.();
+    const realDipPressMPa = Number.isFinite(mTel?.lorentzPressurePa)
+      ? mTel.lorentzPressurePa * 1e-6
+      : (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 1e-6;
+    machineSolids.setLoads({
+      roleSinkT: [1.9 + state.dipoleQuenchFrac * 85.0, 4.5, 20.0, Math.max(380.0, state.collimatorTempK)],
+      roleHeatMWPerM3: [(mTel?.jouleHeatingMW || 0) * 18.0, 0.0, 0.0, state.collimatorTempK > 2400.0 ? 8000.0 : 0.0],
+      internalPressureMPa: 0.101,
+      lorentzPressureMPa: realDipPressMPa,
+      bFieldT: metrics.effectiveDipoleT,
+      cryoCoolFrac: mTel?.cryoCoolPowerFrac ?? 1.0
+    });
+    const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
     if (doEmRead) await emPic.finishReadback();
     if (doFeaRead) await cryostatFea.finishReadback();
+    if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
       try {
@@ -1068,6 +1097,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { cryostatFea.dispose(); } catch {}
+    try { machineSolids.dispose(); } catch {}
     try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
@@ -1086,6 +1116,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     getTelemetry: () => lastTelemetry,
     getCryostatFeaSession: () => cryostatFea,
     getPrimaryFeaSession: () => cryostatFea,
+    getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

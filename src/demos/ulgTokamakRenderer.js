@@ -13,6 +13,7 @@ import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
 import { evaluateGradShafranovPsi } from '../runtime/plasma/tokamakFusionGpu.js';
+import { createMachineSolidRendererWebGpu } from '../runtime/solid/machineSolidRenderWgsl.js';
 
 // ---- Lightweight Column-Major Matrix Helpers ----
 
@@ -788,6 +789,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
       targets: [{ format }]
     }
   });
+  const machineSolidRenderer = createMachineSolidRendererWebGpu(device, { colorFormat: hdrFormat, depthFormat, label: 'tokamak-machine-solids-render' });
 
   let hdrTex = null;
   let hdrView = null;
@@ -983,6 +985,29 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
       pass1.setBindGroup(0, cachedPlasmaBg);
       pass1.draw(6, session.particleCount);
     }
+
+    // 5. Stage 3B Live Melted Tungsten Divertor Droplets & Fractured Shards directly from GPU solid state!
+    const solidSession = session.getMachineSolidSession?.() || null;
+    if (solidSession) {
+      const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 250.0))) * Math.PI) / 180.0);
+      machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
+        viewProj: vp,
+        eye,
+        camRight,
+        camUp,
+        timeS,
+        dispExag: 3.0,
+        showStressOverlay: false,
+        opacity: 0.72,
+        radiusScale: 0.95,
+        cutawayRad: openCutRad,
+        cutawayCenterRad: Math.PI * 0.28,
+        cutawayAxis: 'y',
+        mainLights: true,
+        lightMode,
+        paletteFloat32: tokPbrPalette
+      });
+    }
     pass1.end();
 
     // 5. ACES Filmic HDR -> sRGB Swapchain Tonemap
@@ -1004,6 +1029,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
   }
 
   function dispose() {
+    try { machineSolidRenderer.dispose(); } catch {}
     for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, linesVbo]) {
       try { r?.destroy(); } catch {}
     }

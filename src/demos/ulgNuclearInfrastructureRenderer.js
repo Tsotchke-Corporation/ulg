@@ -15,7 +15,8 @@
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
-import { createConvexSolidFeaRenderer } from '../runtime/solid/convexSolidFeaRenderWgsl.js';
+import { bindSurfaceMeshToSolidCells } from '../runtime/solid/machineSolidAssemblyCompiler.js';
+import { createMachineSolidRendererWebGpu } from '../runtime/solid/machineSolidRenderWgsl.js';
 import {
   buildHelicalFieldLinesMesh,
   buildTokamakCutawayMesh
@@ -865,6 +866,8 @@ struct NuclearRenderUniforms {
   rbmk_extra: vec4<f32>,          // x = elena_tilt_axis_rad, y = cap_hop_m, z = show_neutrons (0/1), w = flow_density_scale
   // 17 ULG Gate 1-2 derived engineering PBR materials (2 vec4/slot: [albedo_lin.rgb, rough], [f0.rgb, metal])!
   mat_pbr: array<vec4<f32>, 34>,
+  // Unified Stage 3 SOL-4 Live GPU Solid Skinning controls: [stress_overlay_01, disp_exag, has_solids_01, 0]
+  solid_vis: vec4<f32>,
 };
 `;
 
@@ -897,18 +900,68 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 const HARDWARE_PBR_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${NUCLEAR_UNIFORMS_WGSL}
+
+struct SolidCellState {
+  pos_disp: vec4<f32>,
+  vel_melt: vec4<f32>,
+  thermo: vec4<f32>,
+  status: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(1) @binding(0) var<storage, read> vert_cell_idx: array<u32>;
+@group(1) @binding(1) var<storage, read> solid_states: array<SolidCellState>;
 
 struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) mat_heat: vec2<f32> };
-struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) world_nrm: vec3<f32>, @location(2) mat_heat: vec2<f32> };
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_nrm: vec3<f32>,
+  @location(2) mat_heat: vec2<f32>,
+  @location(3) solid_meta: vec4<f32>, // x = temp_k, y = strain_norm (sigma_vM / sigma_y), z = damage_01, w = regime_f32
+};
 
-@vertex fn vs_vessel(in: VsIn) -> VsOut {
+fn solid_vm_heatmap(t_in: f32) -> vec3<f32> {
+  let t = clamp(t_in, 0.0, 1.0);
+  let c0 = vec3<f32>(0.04, 0.30, 0.88);
+  let c1 = vec3<f32>(0.05, 0.82, 0.60);
+  let c2 = vec3<f32>(0.96, 0.82, 0.08);
+  let c3 = vec3<f32>(1.38, 0.14, 0.04);
+  if (t < 0.33) { return mix(c0, c1, t / 0.33); }
+  if (t < 0.67) { return mix(c1, c2, (t - 0.33) / 0.34); }
+  return mix(c2, c3, (t - 0.67) / 0.33);
+}
+
+@vertex fn vs_vessel(in: VsIn, @builtin(vertex_index) vid: u32) -> VsOut {
   let raw_tag = i32(round(in.mat_heat.x));
   let part_id = raw_tag / 16;
   let tag = raw_tag - part_id * 16;
 
   var pos = in.pos;
   var nrm = normalize(in.nrm);
+  var s_meta = vec4<f32>(300.0, 0.0, 0.0, 0.0);
+
+  if (u.solid_vis.z > 0.5 && part_id == 0 && tag != 11) {
+    let fmode_v = i32(round(u.hot_state.w));
+    let is_floor_v = (tag == 1) && (
+      (fmode_v == 4 && pos.y < -0.05) ||
+      (fmode_v == 3 && pos.y < -6.54) ||
+      (fmode_v != 3 && fmode_v != 4 && pos.y < -2.05)
+    );
+    if (!is_floor_v) {
+      let n_idx = max(1u, arrayLength(&vert_cell_idx));
+      let n_st = max(1u, arrayLength(&solid_states));
+      let cid_raw = vert_cell_idx[min(vid, n_idx - 1u)];
+      if (cid_raw < n_st) {
+        let cs = solid_states[cid_raw];
+        // Apply REAL live GPU elastic/thermal displacement directly to the rendered machine geometry!
+        if (cs.status.x < 0.5) {
+          pos = pos + cs.pos_disp.xyz * u.solid_vis.y;
+        }
+        s_meta = vec4<f32>(cs.thermo.x, cs.status.z, cs.thermo.z, cs.status.x);
+      }
+    }
+  }
 
   if (part_id == 1) {
     // 8 Manual Control Rods (RR) — top-entry driven at finite servo speed!
@@ -967,6 +1020,7 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
   out.world_pos = pos;
   out.world_nrm = normalize(nrm);
   out.mat_heat = vec2<f32>(f32(tag), in.mat_heat.y);
+  out.solid_meta = s_meta;
   return out;
 }
 
@@ -977,6 +1031,17 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
   let tag = i32(round(in.mat_heat.x));
   let heat_mask = clamp(in.mat_heat.y, 0.0, 1.0);
   let fmode = i32(round(u.hot_state.w));
+
+  let is_floor_frag = (tag == 1) && (
+    (fmode == 4 && in.world_pos.y < -0.05) ||
+    (fmode == 3 && in.world_pos.y < -6.54) ||
+    (fmode != 3 && fmode != 4 && in.world_pos.y < -2.05)
+  );
+  // Real in-place physical melting / cohesive fracture ablation: discard solid wall patch wherever
+  // the underlying live GPU solid cell has transitioned to melted liquid (regime 1) or fractured shard (regime 2)!
+  if (u.solid_vis.z > 0.5 && in.solid_meta.w > 0.85 && tag != 11 && !is_floor_frag) {
+    discard;
+  }
 
   // Strictly consume ULG Gate 1-2 derived PBR palette (u.mat_pbr[tag*2 .. tag*2+1]) — ZERO hardcoded material colors!
   let m_idx = min(13u, u32(max(0, tag)));
@@ -1114,6 +1179,23 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
     );
     let ring_tint = select(plasma_tint, acc_tint, fmode == 2);
     col = col + ulg_pbr_direct(N_eff, V, to_ring / d_r, albedo, f0, metallic, roughness, ring_tint * (glow_amp * 2.4 / (1.0 + d_r * d_r * 0.22)));
+  }
+
+  // Unified Stage 3 Live Per-Cell Thermal Planck Glow & Conformed Inline Von Mises Stress X-Ray!
+  // Renders stress directly on the ACTUAL 3D machine geometry (zero floating disconnected cylinders!).
+  if (u.solid_vis.z > 0.5 && tag != 11 && !is_floor_frag) {
+    let cell_t = in.solid_meta.x;
+    if (cell_t > 920.0) {
+      let em_ramp = smoothstep(920.0, 1280.0, cell_t);
+      emission = max(emission, ulg_thermal_emission_lin(cell_t, 0.0) * (0.25 + 0.95 * em_ramp));
+    }
+    let s_gain = clamp(u.solid_vis.x, 0.0, 1.0);
+    if (s_gain > 0.01) {
+      let strain_n = clamp(in.solid_meta.y, 0.0, 1.5);
+      let st_col = solid_vm_heatmap(strain_n * 0.85);
+      albedo = mix(albedo, st_col, 0.72 * s_gain);
+      emission = emission + st_col * (0.24 + 0.52 * clamp(strain_n, 0.0, 1.0)) * s_gain;
+    }
   }
 
   col = col + emission * mix(1.32, 1.0, main_l);
@@ -1826,7 +1908,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
 
   const uniformBuf = device.createBuffer({
     label: 'nuclear-render-uniforms',
-    size: 768, // 64 (mat4) + 10*16 (vec4s) + 34*16 (mat_pbr) = 768 B aligned (192 floats!)
+    size: 784, // 64 (mat4) + 10*16 (vec4s) + 34*16 (mat_pbr) + 16 (solid_vis) = 784 B aligned (196 floats!)
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -1836,6 +1918,23 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   const bg0 = device.createBindGroup({
     layout: bgLayout0,
     entries: [{ binding: 0, resource: { buffer: uniformBuf } }]
+  });
+  const solidSkinBgLayout = device.createBindGroupLayout({
+    label: 'nuclear-solid-skin-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const dummyCellIdxBuf = device.createBuffer({ label: 'nuclear-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummySolidStateBuf = device.createBuffer({ label: 'nuclear-dummy-solid-state', size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 0]));
+  const dummySolidSkinBg = device.createBindGroup({
+    layout: solidSkinBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: dummyCellIdxBuf } },
+      { binding: 1, resource: { buffer: dummySolidStateBuf } }
+    ]
   });
   const partBgLayout = device.createBindGroupLayout({
     entries: [
@@ -1878,7 +1977,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   const vesselMod = device.createShaderModule({ code: HARDWARE_PBR_WGSL });
   const vesselPipe = device.createRenderPipeline({
     label: 'nuclear-vessel-pbr',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0, solidSkinBgLayout] }),
     vertex: {
       module: vesselMod,
       entryPoint: 'vs_vessel',
@@ -2071,14 +2170,15 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     vertex: { module: tonemapMod, entryPoint: 'vs_tonemap' },
     fragment: { module: tonemapMod, entryPoint: 'fs_tonemap', targets: [{ format }] }
   });
-  const feaMeshRenderer = createConvexSolidFeaRenderer(device, { hdrFormat, depthFormat, label: 'nuclear-facility-fea-render' });
+  const machineSolidRenderer = createMachineSolidRendererWebGpu(device, { colorFormat: hdrFormat, depthFormat, label: 'nuclear-machine-solids-render' });
 
   let hdrTex = null; let hdrView = null;
   let depthTex = null; let depthView = null;
   let tonemapBg = null;
   let curW = 0; let curH = 0;
 
-  let vesselVbo = null; let vesselIbo = null; let vesselIndexCount = 0; let vesselKey = '';
+  let vesselVbo = null; let vesselIbo = null; let vesselCellIdxBuf = null; let vesselIndexCount = 0; let vesselKey = '';
+  let vesselVertsCache = null; let vesselBoundSolidSession = null;
   let linesVbo = null; let linesVertCount = 0; let linesKey = '';
   let cachedPartBuf = null; let cachedPartBg = null;
   let cachedRbmkDynSess = null; let cachedRbmkDynBg = null;
@@ -2086,6 +2186,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   const rbmkFlowBgMap = new WeakMap();
   const msrWcsphBgMap = new WeakMap();
   const machineBgMap = new WeakMap();
+  const solidSkinBgCache = new WeakMap();
   let activeMachineBg = null;
 
   function ensureRenderTargets(w, h) {
@@ -2116,17 +2217,71 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     });
   }
 
-  function uploadVessel(key, buildFn) {
-    if (key === vesselKey && vesselVbo && vesselIbo) return;
-    vesselKey = key;
-    const mesh = buildFn();
-    try { vesselVbo?.destroy(); } catch {}
-    try { vesselIbo?.destroy(); } catch {}
-    vesselVbo = device.createBuffer({ label: 'nuclear-vbo', size: Math.max(32, mesh.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-    vesselIbo = device.createBuffer({ label: 'nuclear-ibo', size: Math.max(16, mesh.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(vesselVbo, 0, mesh.vertices);
-    device.queue.writeBuffer(vesselIbo, 0, mesh.indices);
-    vesselIndexCount = mesh.indexCount;
+  const FACILITY_ROLE_MAPS = {
+    tokamak: { 0: 0, 1: 1, 2: 2, 3: 3 },
+    stellarator: { 0: 0, 1: 0, 2: 2, 3: 3 },
+    accelerator: { 0: 0, 1: 0, 4: 0, 5: 1, 2: 2, 3: 3 },
+    msr: { 5: 0, 6: 1, 3: 2, 0: 3, 1: 3 },
+    rbmk: { 3: 2, 6: 1, 5: 3 }
+  };
+
+  function uploadVessel(key, buildFn, solidSession = null, fac = 'tokamak') {
+    const meshChanged = key !== vesselKey || !vesselVbo || !vesselIbo;
+    if (meshChanged) {
+      vesselKey = key;
+      const mesh = buildFn();
+      vesselVertsCache = mesh.vertices;
+      vesselBoundSolidSession = null;
+      try { vesselVbo?.destroy(); } catch {}
+      try { vesselIbo?.destroy(); } catch {}
+      vesselVbo = device.createBuffer({ label: 'nuclear-vbo', size: Math.max(32, mesh.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      vesselIbo = device.createBuffer({ label: 'nuclear-ibo', size: Math.max(16, mesh.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(vesselVbo, 0, mesh.vertices);
+      device.queue.writeBuffer(vesselIbo, 0, mesh.indices);
+      vesselIndexCount = mesh.indexCount;
+    }
+    // SOL-4 Live GPU Surface Skinning: bind every surface vertex to its nearest role-matched GPU solid cell!
+    if (solidSession && solidSession.assembly && vesselVertsCache && (meshChanged || vesselBoundSolidSession !== solidSession)) {
+      vesselBoundSolidSession = solidSession;
+      const cellMap = bindSurfaceMeshToSolidCells(vesselVertsCache, solidSession.assembly, {
+        strideFloats: 8,
+        roleMap: FACILITY_ROLE_MAPS[fac] || null,
+        strictRole: fac === 'rbmk',
+        maxDistM: fac === 'rbmk' || fac === 'msr' ? 2.4 : 0.0
+      });
+      try { vesselCellIdxBuf?.destroy(); } catch {}
+      vesselCellIdxBuf = device.createBuffer({
+        label: 'nuclear-vessel-cell-idx',
+        size: Math.max(16, cellMap.byteLength),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+      });
+      device.queue.writeBuffer(vesselCellIdxBuf, 0, cellMap);
+    }
+  }
+
+  function resolveSolidSkinBg(solidSession) {
+    if (!solidSession || !vesselCellIdxBuf || typeof solidSession.getResidentSolidRenderBuffers !== 'function') {
+      return dummySolidSkinBg;
+    }
+    const bufs = solidSession.getResidentSolidRenderBuffers();
+    if (!bufs || !bufs.stateBuffer) return dummySolidSkinBg;
+    let sub = solidSkinBgCache.get(vesselCellIdxBuf);
+    if (!sub) {
+      sub = new WeakMap();
+      solidSkinBgCache.set(vesselCellIdxBuf, sub);
+    }
+    let bg = sub.get(bufs.stateBuffer);
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: solidSkinBgLayout,
+        entries: [
+          { binding: 0, resource: { buffer: vesselCellIdxBuf } },
+          { binding: 1, resource: { buffer: bufs.stateBuffer } }
+        ]
+      });
+      sub.set(bufs.stateBuffer, bg);
+    }
+    return bg;
   }
 
   function uploadLines(key, buildFn) {
@@ -2187,6 +2342,8 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     let coreLightY = 0.4;
     let syncGlow = 0.0;
 
+    const solidSession = session.getMachineSolidSession?.() || null;
+
     if (facility === 'tokamak') {
       fMode = 0;
       const eq = session.getEquilibrium();
@@ -2195,7 +2352,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       glowAmp = Math.min(2.2, (tel.coreTempKev / 14.0) * tel.confinementFrac * (eq.B0 > 0.05 ? 1.0 : 0.15));
       partRad = Math.max(0.045, eq.a * 0.068);
       uploadVessel(`tok|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.kappa.toFixed(2)}|${eq.delta.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
-        buildTokamakCutawayMesh({ R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta, cutawayDeg })
+        buildTokamakCutawayMesh({ R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta, cutawayDeg }), solidSession, 'tokamak'
       );
       if (showFieldLines) {
         uploadLines(`tok|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.B0.toFixed(2)}|${eq.Ip.toFixed(2)}`, () =>
@@ -2210,7 +2367,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       glowAmp = Math.min(2.2, (tel.coreTempKev / 11.0) * tel.confinementFrac * (eq.B0 > 0.05 ? 1.0 : 0.15));
       partRad = Math.max(0.042, eq.a * 0.115);
       uploadVessel(`stel|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.fieldPeriods}|${eq.kappa.toFixed(2)}|${Math.round(cutawayDeg)}`, () =>
-        buildStellaratorCutawayMesh(eq, cutawayDeg)
+        buildStellaratorCutawayMesh(eq, cutawayDeg), solidSession, 'stellarator'
       );
       if (showFieldLines) {
         uploadLines(`stel|${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.fieldPeriods}|${eq.B0.toFixed(2)}|${eq.iotaEdge.toFixed(2)}`, () =>
@@ -2226,7 +2383,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       syncGlow = Math.min(1.0, Math.log10(1.0 + Math.max(0.0, tel.syncLossMeVPerTurn || 0.0)) / 3.2);
       partRad = 0.085;
       uploadVessel(`acc|${m.visualRingRadiusM.toFixed(1)}|${Math.round(cutawayDeg)}`, () =>
-        buildAcceleratorRingMesh({ ringR: m.visualRingRadiusM, pipeR: m.visualPipeRadiusM, cutawayDeg })
+        buildAcceleratorRingMesh({ ringR: m.visualRingRadiusM, pipeR: m.visualPipeRadiusM, cutawayDeg }), solidSession, 'accelerator'
       );
       if (showFieldLines) {
         uploadLines(`acc|${m.visualRingRadiusM.toFixed(1)}|${Math.round(m.quadGradientTM)}`, () =>
@@ -2241,7 +2398,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       coreLightY = -5.3 + coreFrac * 5.7; // Salt glow physically descends into bottom Dump Tank during Freeze-Plug drain!
       glowAmp = Math.min(2.2, (tel.thermalPowerMW / 420.0) * coreFrac * 1.25 + (1.0 - coreFrac) * Math.max(0.0, ((tel.dumpTankTempK || 600.0) - 600.0) / 500.0) * 0.65);
       partRad = 0.145;
-      uploadVessel(`msr|${Math.round(cutawayDeg)}`, () => buildThoriumMsrCutawayMesh(cutawayDeg));
+      uploadVessel(`msr|${Math.round(cutawayDeg)}`, () => buildThoriumMsrCutawayMesh(cutawayDeg), solidSession, 'msr');
       linesVertCount = 0;
       const msrWBuf = session.getResidentWcsphWorldBuffer?.();
       if (msrWBuf && session.wcsphParticleCount > 0) {
@@ -2291,7 +2448,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
         showNeutrons ? 1.0 : 0.0,
         flowDens
       ];
-      uploadVessel(`rbmk|${Math.round(cutawayDeg)}`, () => buildRbmkFacilityCutawayMesh(cutawayDeg));
+      uploadVessel(`rbmk|${Math.round(cutawayDeg)}`, () => buildRbmkFacilityCutawayMesh(cutawayDeg), solidSession, 'rbmk');
       if (showFieldLines) {
         uploadLines('rbmk|flow-guides', () => buildRbmkSteamFlowLinesMesh());
       }
@@ -2366,7 +2523,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       ? Math.max(0.22, Math.min(1.0, Math.sqrt(2048.0 / Math.max(1024.0, machineSession.elementCount))))
       : 1.0;
 
-    const uBuf = new Float32Array(192);
+    const uBuf = new Float32Array(196);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], partRad], 20);
@@ -2379,7 +2536,10 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     uBuf.set(rbmkBanks, 48);
     uBuf.set(rbmkExtra, 52);
     uBuf.set(activePalette, 56);
+    const hasLiveSolids = Boolean(solidSession && vesselCellIdxBuf);
+    uBuf.set([showFeaStressMesh ? 1.0 : 0.0, showFeaStressMesh ? 18.0 : 3.0, hasLiveSolids ? 1.0 : 0.0, 0.0], 192);
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
+    const activeSolidSkinBg = resolveSolidSkinBg(solidSession);
 
     if (machineSession && showMachineOverlay && typeof machineSession.getResidentElementsBuffer === 'function') {
       const mBuf = machineSession.getResidentElementsBuffer();
@@ -2421,6 +2581,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     if (vesselVbo && vesselIbo && vesselIndexCount > 0) {
       pass1.setPipeline(vesselPipe);
       pass1.setBindGroup(0, bg0);
+      pass1.setBindGroup(1, activeSolidSkinBg);
       pass1.setVertexBuffer(0, vesselVbo);
       pass1.setIndexBuffer(vesselIbo, 'uint32');
       pass1.drawIndexed(vesselIndexCount);
@@ -2471,22 +2632,29 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       pass1.draw(6, session.particleCount);
     }
 
-    if (showFeaStressMesh && (facility === 'msr' || facility === 'rbmk')) {
-      const primaryFea = session.getPrimaryFeaSession?.();
-      if (primaryFea) {
-        const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 240.0))) * Math.PI) / 180.0);
-        const feaCfg = facility === 'rbmk'
-          ? { offset: [0, 2.2, 0], scale: 8.5, dispExag: 45.0, opacity: 0.44, wireGain: 0.85, cutawayRad: 0.0, cutawayCenterRad: Math.PI * 0.5 }
-          : { offset: [0, 0.5, 0], scale: 1.0, dispExag: 110.0, opacity: 0.30, wireGain: 0.72, cutawayRad: openCutRad, cutawayCenterRad: Math.PI * 0.30 };
-        feaMeshRenderer.drawFeaSession(pass1, primaryFea, {
-          viewProj: vp,
-          eye,
-          timeS,
-          ...feaCfg,
-          mainLights,
-          lightMode
-        });
-      }
+    // Stage 3 Unified Live Machine Solid Debris & Conformed Stress Renderer:
+    // Renders ALL melted molten-metal/FLiBe droplets (regime 1) & fractured ballistic shards (regime 2)
+    // emerging directly from ablated holes in the live-skinned machine solid walls!
+    // (Floating legacy FEA cylinders are 100% RETIRED; conformed Von Mises Stress X-Ray renders inline on the real hardware!)
+    if (solidSession) {
+      const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 250.0))) * Math.PI) / 180.0);
+      machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
+        viewProj: vp,
+        eye,
+        camRight,
+        camUp,
+        timeS,
+        dispExag: showFeaStressMesh ? 18.0 : 3.0,
+        showStressOverlay: false, // Inline surface stress heatmap is already conformed directly onto the skinned PBR geometry!
+        opacity: 0.72,
+        radiusScale: 0.95,
+        cutawayRad: openCutRad,
+        cutawayCenterRad: Math.PI * 0.28,
+        cutawayAxis: 'y',
+        mainLights,
+        lightMode,
+        paletteFloat32: activePalette
+      });
     }
     if (activeMachineBg && machineSession && showMachineOverlay) {
       pass1.setPipeline(machinePipe);
@@ -2513,8 +2681,8 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   }
 
   function dispose() {
-    try { feaMeshRenderer.dispose(); } catch {}
-    for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, linesVbo]) {
+    try { machineSolidRenderer.dispose(); } catch {}
+    for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, vesselCellIdxBuf, dummyCellIdxBuf, dummySolidStateBuf, linesVbo]) {
       try { r?.destroy(); } catch {}
     }
   }

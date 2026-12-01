@@ -38,6 +38,7 @@ import {
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
 import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
 import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
   LAW_ADAPTER_MODES,
@@ -1126,6 +1127,11 @@ export function createThoriumMsrSessionWebGpu(device, {
     hOuterWM2K: 45.0,
     label: `${label}-vessel-fea`
   });
+  // Live Stage 3C Unified Multi-Material Thorium MSR Machine Solids (Hastelloy-N vessel + Graphite + reversible FLiBe Freeze Plug + Cu fins!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'msr',
+    label: `${label}-machine-solids`
+  });
 
   const state = {
     gridLoadDemandMW: Math.max(0.0, Math.min(900.0, Number(gridLoadDemandMW) || 500.0)),
@@ -1423,6 +1429,11 @@ export function createThoriumMsrSessionWebGpu(device, {
       hollowVesselWallParticles: wcsphSpec.wallCount,
       vesselWallTempKGpu: state.vesselWallTempKGpu,
       precursorOutOfCoreFracGpu: state.precursorOutOfCoreFracGpu,
+      unifiedMachineSolidsActive: true,
+      machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
+      machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
+      machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1555,8 +1566,18 @@ export function createThoriumMsrSessionWebGpu(device, {
       tInnerAxialGradKPerM: (state.saltTempK - state.hxOutletTempK) / 5.4
     });
     const doFeaRead = vesselFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
+    // Step Unified Stage 3C Thorium MSR Machine Solids (Hastelloy-N + Reversible FLiBe Freeze Plug!) in SAME CommandEncoder!
+    const blackoutOn = state.stationBlackout || state.thawHeaterActive;
+    machineSolids.setLoads({
+      roleSinkT: [liveWallT, state.saltTempK, blackoutOn ? Math.max(880.0, state.saltTempK) : Math.min(620.0, state.freezePlugTempK), state.dumpTankTempK || 360.0],
+      roleHeatMWPerM3: [0.0, 0.0, blackoutOn ? 950.0 : 0.0, 0.0],
+      internalPressureMPa: FLIBE_PRESSURE_MPA,
+      refreezeCoolGain: blackoutOn ? 0.25 : 2.6
+    });
+    const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
     if (doFeaRead) await vesselFea.finishReadback();
+    if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
       try {
@@ -1659,6 +1680,7 @@ export function createThoriumMsrSessionWebGpu(device, {
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
     try { vesselFea.dispose(); } catch {}
+    try { machineSolids.dispose(); } catch {}
     for (const b of [
       confUniformBuf, roleBuf, cntBuf, cntReadBuf,
       msrDepBuf, msrCoreBufA, msrCoreBufB, msrNeutUniformBuf, msrSummaryBuf, msrSummaryReadBuf,
@@ -1682,6 +1704,7 @@ export function createThoriumMsrSessionWebGpu(device, {
     getDynamicsSession: () => dynamicsSession,
     getVesselFeaSession: () => vesselFea,
     getPrimaryFeaSession: () => vesselFea,
+    getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     getResidentWcsphWorldBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),
     setRuntimeParams,

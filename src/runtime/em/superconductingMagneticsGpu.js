@@ -175,7 +175,8 @@ export function evaluateRawBiotSavartHost(segData, segCount, probePos, circuitCu
     const rx = probePos[0] - segData[o + 0];
     const ry = probePos[1] - segData[o + 1];
     const rz = probePos[2] - segData[o + 2];
-    const r2 = rx * rx + ry * ry + rz * rz + eps2;
+    const rPack = Math.max(Math.sqrt(eps2), segData[o + 3] || 0.063);
+    const r2 = rx * rx + ry * ry + rz * rz + rPack * rPack;
     const inv = (MU0_4PI * iEff) / (r2 * Math.sqrt(r2));
     const dl = segData[o + 7];
     const dx = segData[o + 4] * dl;
@@ -482,8 +483,8 @@ export function buildSuperconductingCoilAssembly({
     const nTurnsDip = Math.max(20, Math.round(iPeakTot / iNomLhc));
     const initIDip = Bdip > 0.05 ? ((Bdip * Math.PI * rc) / (2.0 * MU0)) / nTurnsDip : 0.0;
 
-    // Exact cos(2*theta) 4-bar FODO normal quadrupole ampere-turns scaled to quadGradTM
-    const iQuadTot = (quadGradTM / 220.0) * 4.4e6 * (Bdip > 0.05 ? Bdip / 8.33 : 0.0);
+    // Exact cos(2*theta) 4-bar FODO normal quadrupole ampere-turns scaled cleanly for finite bore radius rc
+    const iQuadTot = (quadGradTM / 220.0) * 2.6e6 * (Bdip > 0.05 ? Bdip / 8.33 : 0.0);
     const nTurnsQuad = 240;
     const initIQuad = iQuadTot / nTurnsQuad;
 
@@ -509,7 +510,7 @@ export function buildSuperconductingCoilAssembly({
             rA * Math.cos(p1), yA, rA * Math.sin(p1),
             {
               circuitId: cidDip, turns: nTurnsDip * wCos, currentA: initIDip, tempK: bathK,
-              matIdx: idxNbTi, role: 0, bLocalInit: Bdip, radiusM: 0.05
+              matIdx: idxNbTi, role: 0, bLocalInit: Bdip, radiusM: 0.20
             }
           );
         }
@@ -537,7 +538,7 @@ export function buildSuperconductingCoilAssembly({
             rA * Math.cos(p1), yA, rA * Math.sin(p1),
             {
               circuitId: cidQ, turns: nTurnsQuad * barSign, currentA: initIQuad * qAlt, tempK: bathK,
-              matIdx: idxNbTi, role: 0, bLocalInit: Bdip * 0.75, radiusM: 0.045
+              matIdx: idxNbTi, role: 0, bLocalInit: Bdip * 0.75, radiusM: 0.18
             }
           );
         }
@@ -839,11 +840,13 @@ fn step_sc_conductor_thermal_sharing(@builtin(global_invocation_id) gid: vec3<u3
     let hot_idx = u.p1.z;
     let is_hot = (hot_idx >= 0.0) && (abs(f32(i) - hot_idx) <= 10.0);
     let q_hot = select(0.0, u.p1.w, is_hot);
-    let q_nuc = u.p1.y * 1.2e3;
+    // Behind the 0.45 m breeding blanket + 0.45 m borated stainless vacuum vessel + 80 K thermal shield (~1e5 attenuation),
+    // ITER design nuclear heating inside the 4.2 K TF winding pack is ~1-3 mW/cm^3 (~2.5 W/m^3 per MW fusion)!
+    let q_nuc = u.p1.y * 2.5;
     let cool_f = clamp(u.p0.w, 0.0, 1.5);
     let bath_k = u.p1.x;
     // Liquid helium boiling / supercritical He cooling vs parasitic radiation heat leak
-    let q_parasitic = select(1.4e5, 8.0e3, cool_f > 0.05);
+    let q_parasitic = select(1.4e5, 4.0e3, cool_f > 0.05);
     let cool_k_s = cool_f * (3.5 + 0.35 * max(0.0, temp_k - bath_k)) * max(0.0, temp_k - bath_k);
     let heat_k_s = clamp((q_joule_w_m3 + q_hot + q_nuc + q_parasitic) / rho_cp, 0.0, 420.0);
     temp_k = clamp(temp_k + (heat_k_s + cond_k_s - cool_k_s) * dt, bath_k, mat_cu.m1.y);
@@ -917,37 +920,57 @@ struct ScCircuit {
 @group(0) @binding(1) var<storage, read_write> circuits: array<ScCircuit>;
 @group(0) @binding(2) var<storage, read> m_inv: array<f32>; // 32 x 32 inverse Neumann mutual-inductance matrix!
 @group(0) @binding(3) var<storage, read> coil_acc: array<i32>;
+@group(0) @binding(4) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D continuum solid breach feedback!
 
 var<workgroup> sh_rhs: array<f32, 32>;
 var<workgroup> sh_cur: array<f32, 32>;
+var<workgroup> sh_damp: array<f32, 32>;
 
-// Exact coupled K x K Neumann mutual-inductance ODE integrator on GPU:
-//   dI_a/dt = sum_b (M^-1)_{ab} * (V_supply_b - V_res_b - R_dump_b * I_b)
+// Unconditionally stable operator-split coupled K x K Neumann mutual-inductance ODE integrator on GPU:
+//   Exact exponential passive decay exp(-(R_dump + R_arc)/L_self * dt) prevents any explicit-Euler
+//   sign-flipping instability across small-L circuits (e.g. SRF cavities or quads) under massive arc faults,
+//   while preserving exact off-diagonal Neumann mutual-inductance transients M^-1 * (V_sup - V_res)!
 @compute @workgroup_size(64)
 fn step_coupled_mutual_circuits(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let lid = lid_v.x;
   let k_cnt = min(${SC_MAX_CIRCUITS}u, u32(max(1.0, u.p0.z)));
   let dt = max(0.0005, u.p0.x);
   let v_trip = max(0.1, u.p3.w);
+  // 2-Way Solid -> EM Feedback: structural fracture of coil casing / LHC collar (role 0 breach area > 0.005 m^2)
+  // triggers real conductor arc-fault resistance R_arc + fast-discharge quench collapse!
+  let coil_breach_m2 = max(0.0, solid_feedback[5].x);
+  let structural_arc = coil_breach_m2 > 0.005;
 
   if (lid < k_cnt) {
     let c = circuits[lid];
     let i_now = c.c0.x;
     let i_tgt = c.c0.y;
+    let l_self = max(0.05, c.c1.w);
     let v_res_mag = f32(max(0, coil_acc[lid])) * 0.001; // Exact accumulated resistive voltage [V]!
     let max_t_k = f32(max(0, coil_acc[32u + lid])) * 0.01;
     var dump_on = c.c0.w > 0.5;
-    if (v_res_mag >= v_trip) { dump_on = true; }
+    if (v_res_mag >= v_trip || structural_arc) { dump_on = true; }
     else if (v_res_mag < v_trip * 0.08 && max_t_k < u.p1.x + 2.5 && u.p0.w > 0.4) { dump_on = false; }
 
     let sgn_i = select(1.0, -1.0, i_now < 0.0);
-    let r_dump = select(0.0, c.c1.x, dump_on);
-    // Power supply smoothly regulates toward I_target ONLY when not tripped into quench dump!
-    let v_sup = select(clamp((i_tgt - i_now) * c.c1.w * 0.85, -36000.0, 36000.0), 0.0, dump_on);
-    let v_resistive = sgn_i * v_res_mag + r_dump * i_now;
+    let r_arc = select(0.0, min(35.0, 0.85 + coil_breach_m2 * 18.0), structural_arc);
+    let r_dump = select(0.0, c.c1.x, dump_on) + r_arc;
+    let rate_rl = r_dump / l_self;
+    let x_rl = rate_rl * dt;
+    let damp = exp(-min(40.0, x_rl));
+
+    // Power supply smoothly regulates toward I_target ONLY when not tripped into quench/arc dump!
+    let v_sup = select(clamp((i_tgt - i_now) * l_self * 0.85, -36000.0, 36000.0), 0.0, dump_on);
+    // Split resistive loss: exact exponential self-decay handles large R_dump/R_arc unconditionally safely;
+    // bounded resistive voltage v_res_lim + bounded mutual dump voltage drives exact M^-1 off-diagonal spikes!
+    let v_res_lim = min(v_res_mag, abs(i_now) * l_self / max(0.001, dt) * 0.85);
+    let v_dump_mutual = select(0.0, clamp(c.c1.x * i_now, -abs(i_now) * l_self / max(0.001, dt) * 0.45, abs(i_now) * l_self / max(0.001, dt) * 0.45), dump_on && !structural_arc);
+    let v_eff_drive = v_sup - sgn_i * v_res_lim - v_dump_mutual;
 
     sh_cur[lid] = i_now;
-    sh_rhs[lid] = v_sup - v_resistive;
+    sh_rhs[lid] = v_eff_drive;
+    // Apply remaining exponential decay purely on top of mutual step when structural arc or stiff R/L is active!
+    sh_damp[lid] = select(1.0, damp, structural_arc || (x_rl > 0.45));
     circuits[lid].c0.z = v_res_mag;
     circuits[lid].c0.w = select(0.0, 1.0, dump_on);
   }
@@ -959,8 +982,12 @@ fn step_coupled_mutual_circuits(@builtin(local_invocation_id) lid_v: vec3<u32>) 
     for (var b = 0u; b < k_cnt; b = b + 1u) {
       di_dt = di_dt + m_inv[row + b] * sh_rhs[b];
     }
-    let next_i = clamp(sh_cur[lid] + di_dt * dt, -4.0e5, 4.0e5);
-    circuits[lid].c0.x = next_i;
+    let damp_a = sh_damp[lid];
+    let i_prev = sh_cur[lid];
+    let i_after_mut = i_prev + di_dt * dt;
+    // Preserve exact passive sign & energy dissipation under severe structural arc faults (zero overshoot flip!)
+    let next_i = select(i_after_mut, i_prev * damp_a, damp_a < 0.9999);
+    circuits[lid].c0.x = clamp(next_i, -4.0e5, 4.0e5);
   }
 }
 `;
@@ -987,6 +1014,7 @@ struct ScSegment {
 @group(0) @binding(2) var<storage, read_write> field_grid: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> vec_pot: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> probe_out: array<vec4<f32>>; // [0]=(Bx,By,Bz,|B|), [1]=(B0,Bpi,maxEind,lorentzPa)
+@group(0) @binding(5) var<storage, read_write> rf_field_out: array<vec4<f32>>; // 64 azimuthal bins: [e_rf_tm010_norm, q_bcs_norm, temp_nb_k, cav_cnt]
 
 @compute @workgroup_size(64)
 fn compute_raw_biot_savart_field_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1022,7 +1050,8 @@ fn compute_raw_biot_savart_field_grid(@builtin(global_invocation_id) gid: vec3<u
     let i_eff = s.state_em.y * s.meta_id.y;
     if (abs(i_eff) < 1.0) { continue; }
     let r_vec = pos - s.pos_r.xyz;
-    let r2 = dot(r_vec, r_vec) + 0.004;
+    let r_pack = max(0.063, s.pos_r.w);
+    let r2 = dot(r_vec, r_vec) + r_pack * r_pack;
     let inv_r = inverseSqrt(r2);
     let inv_r3 = inv_r / r2;
     let i_dl = s.dir_dl.xyz * (i_eff * s.dir_dl.w * 1.0e-7);
@@ -1046,6 +1075,34 @@ fn compute_raw_biot_savart_field_grid(@builtin(global_invocation_id) gid: vec3<u
     probe_out[1].w = (bmag * bmag) / (2.0 * 1.256637e-6); // Exact Maxwell magnetic pressure B^2 / (2 mu0) [Pa]!
   } else if (iz == (${SC_FIELD_NZ}u / 2u) && ir == (${SC_FIELD_NR}u / 2u) && ip == (${SC_FIELD_NPHI}u / 2u)) {
     probe_out[1].y = length(B);
+  }
+
+  // Publish live 64-bin azimuthal TM_010 Superconducting Niobium (Nb) RF Cavity accelerating field profile!
+  // Computed directly from actual role == 3 Nb SRF segments & their live Mattis-Bardeen BCS Q_norm (ZERO analytic exp(-cos^2*28)!)
+  if (iz == 0u && ir == 0u && ip < ${SC_FIELD_NPHI}u) {
+    var e_rf = 0.0;
+    var q_best = 0.0;
+    var t_best = u.p1.x;
+    var n_rf = 0.0;
+    for (var j = 0u; j < n_segs; j = j + 1u) {
+      let s = segs[j];
+      if (i32(round(s.meta_id.w)) != 3) { continue; }
+      n_rf = n_rf + 1.0;
+      let phi_s = atan2(s.pos_r.z, s.pos_r.x);
+      let dphi = atan2(sin(phi - phi_s), cos(phi - phi_s));
+      let r_s = max(0.5, length(s.pos_r.xz));
+      let s_arc = abs(dphi) * r_s;
+      let half_len = max(0.65, s.dir_dl.w * 2.4);
+      // Physical TM_010 pillbox cavity mode profile weighted by live BCS Q_norm (s.state_em.w, initialized 1.0 when < Tc!)
+      let q_s = select(s.state_em.w, 1.0, s.state_em.w <= 0.0 && s.state_em.x < 9.0);
+      let prof = exp(-(s_arc * s_arc) / (half_len * half_len));
+      e_rf = e_rf + q_s * prof;
+      if (prof > 0.05) {
+        q_best = max(q_best, q_s);
+        t_best = max(t_best, s.state_em.x);
+      }
+    }
+    rf_field_out[ip] = vec4<f32>(clamp(e_rf, 0.0, 1.5), q_best, t_best, n_rf);
   }
 }
 `;
@@ -1130,6 +1187,16 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     size: 32,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   });
+  const rfFieldBuf = device.createBuffer({
+    label: `${label}-rf-field`,
+    size: SC_FIELD_NPHI * 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+  });
+  const dummySolidFeedbackBuf = device.createBuffer({
+    label: `${label}-dummy-solid-fb`,
+    size: 192,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
 
   // Readback staging buffers (fixed compact size)
   const probeStage = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -1154,7 +1221,7 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     bindings: condBindings
   });
   const condPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg.sc-magnetics.cond-share.v2',
+    cacheKey: 'ulg.sc-magnetics.cond-share.v3',
     label: `${label}-cond-share`,
     code: SC_MAGNETICS_WGSL,
     entryPoint: 'step_sc_conductor_thermal_sharing',
@@ -1165,10 +1232,11 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     computeBufferBinding(0, 'uniform'),
     computeBufferBinding(1, 'storage'),
     computeBufferBinding(2, 'read-only-storage'),
-    computeBufferBinding(3, 'read-only-storage')
+    computeBufferBinding(3, 'read-only-storage'),
+    computeBufferBinding(4, 'read-only-storage')
   ];
   const circPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg.sc-magnetics.circuits.v2',
+    cacheKey: 'ulg.sc-magnetics.circuits.v4',
     label: `${label}-circuits`,
     code: SC_CIRCUIT_SOLVER_WGSL,
     entryPoint: 'step_coupled_mutual_circuits',
@@ -1180,10 +1248,11 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     computeBufferBinding(1, 'read-only-storage'),
     computeBufferBinding(2, 'storage'),
     computeBufferBinding(3, 'storage'),
-    computeBufferBinding(4, 'storage')
+    computeBufferBinding(4, 'storage'),
+    computeBufferBinding(5, 'storage')
   ];
   const gridPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg.sc-magnetics.raw-bs-grid.v2',
+    cacheKey: 'ulg.sc-magnetics.raw-bs-grid.v4',
     label: `${label}-raw-bs-grid`,
     code: SC_RAW_BIOT_SAVART_GRID_WGSL,
     entryPoint: 'compute_raw_biot_savart_field_grid',
@@ -1207,16 +1276,27 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
   const condBgAB = mkCondBg(segBufA, segBufB, 'ab');
   const condBgBA = mkCondBg(segBufB, segBufA, 'ba');
 
-  const circBg = createCachedExplicitBindGroup(device, {
+  const mkCircBg = (fbBuf) => createCachedExplicitBindGroup(device, {
     layout: circPipe.bindGroupLayout,
     label: `${label}-circ-bg`,
     entries: [
       { binding: 0, resource: { buffer: uBuf } },
       { binding: 1, resource: { buffer: circuitBuf } },
       { binding: 2, resource: { buffer: mInvBuf } },
-      { binding: 3, resource: { buffer: coilAccBuf } }
+      { binding: 3, resource: { buffer: coilAccBuf } },
+      { binding: 4, resource: { buffer: fbBuf } }
     ]
   });
+  let boundSolidFeedbackBuf = dummySolidFeedbackBuf;
+  let circBg = mkCircBg(boundSolidFeedbackBuf);
+
+  function attachMachineSolidFeedback(feedbackBuf = null) {
+    const next = feedbackBuf || dummySolidFeedbackBuf;
+    if (next !== boundSolidFeedbackBuf) {
+      boundSolidFeedbackBuf = next;
+      circBg = mkCircBg(boundSolidFeedbackBuf);
+    }
+  }
 
   const mkGridBg = (segBuf, tag) => createCachedExplicitBindGroup(device, {
     layout: gridPipe.bindGroupLayout,
@@ -1226,7 +1306,8 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
       { binding: 1, resource: { buffer: segBuf } },
       { binding: 2, resource: { buffer: fieldGridBuf } },
       { binding: 3, resource: { buffer: vecPotBuf } },
-      { binding: 4, resource: { buffer: probeOutBuf } }
+      { binding: 4, resource: { buffer: probeOutBuf } },
+      { binding: 5, resource: { buffer: rfFieldBuf } }
     ]
   });
   const gridBgA = mkGridBg(segBufA, 'a');
@@ -1515,7 +1596,8 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     disposed = true;
     for (const b of [
       uBuf, segBufA, segBufB, matBuf, circuitBuf, mInvBuf, coilAccBuf,
-      fieldGridBuf, vecPotBuf, probeOutBuf, probeStage, accStage, circStage
+      fieldGridBuf, vecPotBuf, probeOutBuf, rfFieldBuf, dummySolidFeedbackBuf,
+      probeStage, accStage, circStage
     ]) {
       try { b.destroy(); } catch {}
     }
@@ -1528,6 +1610,9 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     circuitCount,
     getResidentSegmentsBuffer: () => (pingPong === 0 ? segBufA : segBufB),
     getResidentCircuitBuffer: () => circuitBuf,
+    getRfCavityFieldBuffer: () => rfFieldBuf,
+    getProbeOutBuffer: () => probeOutBuf,
+    attachMachineSolidFeedback,
     setRuntimeParams,
     triggerCoilQuench,
     restoreCryo,

@@ -25,9 +25,8 @@ import {
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
-import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
-import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
   createSelfConsistentEmPicSessionWebGpu
@@ -350,6 +349,8 @@ struct AccParticle {
 @group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> rf_field_grid: array<vec4<f32>>; // Live 64-bin GPU TM_010 Nb BCS SRF cavity field!
+@group(0) @binding(7) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W collimator ablation/vapor feedback!
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -440,8 +441,17 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let q_sgn = select(1.0, -1.0, is_mate);
       let use_ip2 = ((pair_id >> 1u) & 1u) == 1u;
       let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), use_ip2);
-      // Axial 4 T detector solenoid along the beam pipe tangent (+z at IP1, -z at IP2) bends charged tracks!
-      let b_det = select(vec3<f32>(0.0, 0.0, 1.8), vec3<f32>(0.0, 0.0, -1.8), use_ip2);
+      // Sample live 3D Biot-Savart magnetic field at IP detector + axial solenoid component scaled by live dipole field!
+      var b_det = vec3<f32>(0.0);
+      if (ap.bs_ctrl.x > 0.5) {
+        let bs_ip = sample_biot_savart_toroidal(pos, ap.bs_rz);
+        let rig_s = (ap.v_ref / max(1.0, ap.ring_r)) / max(0.05, ap.bs_ctrl.y);
+        let b_ax = clamp(bs_ip.w / max(0.5, ap.bs_ctrl.y), 0.0, 2.0) * 1.6;
+        b_det = bs_ip.xyz * (rig_s * 0.45) + select(vec3<f32>(0.0, 0.0, b_ax), vec3<f32>(0.0, 0.0, -b_ax), use_ip2);
+      } else {
+        let b_ax = clamp(ap.dipole_match, 0.0, 1.5) * 1.6;
+        b_det = select(vec3<f32>(0.0, 0.0, b_ax), vec3<f32>(0.0, 0.0, -b_ax), use_ip2);
+      }
       let t_det = (0.5 * ap.dt * q_sgn) * b_det;
       let s_det = (2.0 / (1.0 + dot(t_det, t_det))) * t_det;
       let vp_det = vel + cross(vel, t_det);
@@ -454,6 +464,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
         var found_ccw = false;
         var cw_pos = ip_center;
         var ccw_pos = ip_center;
+        var cw_vel = vec3<f32>(0.0);
+        var ccw_vel = vec3<f32>(0.0);
         let base_s = pair_id * 1664525u + ap.step_index * 1013904223u;
         let z_win = ap.pipe_r * 1.45;
         for (var k = 0u; k < 20u; k = k + 1u) {
@@ -463,6 +475,7 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (!found_cw && p_cw.meta_orb.w < 0.5 && side_cw && abs(p_cw.pos_e.z) < z_win) {
             found_cw = true;
             cw_pos = p_cw.pos_e.xyz;
+            cw_vel = p_cw.vel_sp.xyz;
           }
           let idx_ccw = cw_n + ((base_s + k * 104729u) % cw_n);
           let p_ccw = particles[idx_ccw];
@@ -470,18 +483,21 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (!found_ccw && p_ccw.meta_orb.w < 0.5 && side_ccw && abs(p_ccw.pos_e.z) < z_win) {
             found_ccw = true;
             ccw_pos = p_ccw.pos_e.xyz;
+            ccw_vel = p_ccw.vel_sp.xyz;
           }
         }
         if (found_cw && found_ccw && length(cw_pos - ccw_pos) < ap.pipe_r * 2.4) {
-          // Genuine CW + CCW crossing inside detector acceptance -> emit strictly back-to-back p1 + p2 = 0 dijet pair!
+          // Exact 3-momentum-conserving center-of-mass dijet scattering directly from LIVE colliding CW & CCW bunches!
+          //   v_1 + v_2 == cw_vel + ccw_vel, |v_star| derived from real invariant relative collision speed!
           pos = 0.5 * (cw_pos + ccw_pos);
+          let v_cm = 0.5 * (cw_vel + ccw_vel);
+          let v_star = clamp(0.5 * length(cw_vel - ccw_vel) * 0.55, 2.5, 16.0);
           let th = acc_hash(pair_id + 19u, ap.step_index) * 6.2831853;
           let cos_p = acc_hash(pair_id + 41u, ap.step_index) * 2.0 - 1.0;
           let sin_p = sqrt(max(0.0, 1.0 - cos_p * cos_p));
-          let spd = 4.5 + acc_hash(pair_id + 71u, ap.step_index) * 9.5;
-          let jet_p = vec3<f32>(sin_p * cos(th) * spd, sin_p * sin(th) * spd, cos_p * spd * 0.65);
-          vel = q_sgn * jet_p;
-          e_vis = clamp(1.2 + ap.ip_shower_prob * 2.2, 0.6, 3.5);
+          let n_hat = vec3<f32>(sin_p * cos(th), sin_p * sin(th), cos_p * 0.72);
+          vel = v_cm + q_sgn * (n_hat * v_star);
+          e_vis = clamp(0.8 + (v_star / max(1.0, ap.v_ref)) * 2.6, 0.5, 3.8);
         } else {
           // No live counter-rotating beams crossing at this IP (dumped/quenched) -> zero shower!
           pos = ip_center;
@@ -498,7 +514,7 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Beam Particles (Role 0 = CW, Role 1 = CCW): Relativistic 3D Boris-Pusher in Exact div(B)=0, curl(B)=0 FODO Lattice!
-  if (lost > 0.5 && (ap.allow_respawn == 0u || ap.dipole_match < 0.15)) {
+  if (lost > 0.9 && (ap.allow_respawn == 0u || ap.dipole_match < 0.15)) {
     return;
   }
 
@@ -542,10 +558,15 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z) + b_self;
   }
 
-  // 3. Oscillating Superconducting RF Accelerating Cavities at phi = +-pi/2 (harmonic h=8, synchronous phase phi_s!)
-  //    Zero artificial speed thermostat: longitudinal phase stability emerges directly from E_phi = V_rf * sin(phi_s + h*(dir*phi - omega_rev*t))!
-  let c_phi = cos(phi);
-  let near_rf = exp(-(c_phi * c_phi) * 28.0);
+  // 3. LIVE GPU TM_010 Superconducting Niobium (Nb) RF Accelerating Cavities sampled directly from rf_field_grid!
+  //    Field drops automatically on GPU if Nb cavities quench above T_c (zero analytic RF envelope crutch)!
+  var phi_pos = phi;
+  if (phi_pos < 0.0) { phi_pos = phi_pos + 6.28318530718; }
+  let rf_f = (phi_pos / 6.28318530718) * 64.0;
+  let rf_i0 = u32(floor(rf_f)) & 63u;
+  let rf_i1 = (rf_i0 + 1u) & 63u;
+  let rf_t = fract(rf_f);
+  let near_rf = mix(rf_field_grid[rf_i0].x, rf_field_grid[rf_i1].x, rf_t);
   let rf_amp = ap.rf_accel_drive * 0.48;
   let sin_phi_s = select(0.0, clamp((ap.sync_rad_rate * 0.56) / max(0.05, rf_amp), 0.0, 0.82), rf_amp > 0.05);
   let phi_s = asin(sin_phi_s);
@@ -588,22 +609,28 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     turns = min(999.0, turns + 1.0);
   }
 
-  // Beam-pipe aperture & Tungsten collimator check!
+  // Beam-pipe aperture & LIVE 2-Way 3D Tungsten Collimator check!
+  // If 3D W collimator jaws melt/vaporize (solid_feedback[5].w > 0 or T_W > 2200 K), ablated W vapor plume
+  // at phi = 0, pi physically narrows effective aperture for outer halo particles!
   let R_new = length(pos.xz);
   let dr_new = R_new - ap.ring_r;
   let dz_new = pos.y;
   let aper_r = sqrt(dr_new * dr_new + dz_new * dz_new);
-  if (aper_r > ap.pipe_r) {
+  let near_jaw = abs(sin(new_phi)) < 0.24;
+  let jaw_breach = select(0.0, max(0.0, solid_feedback[5].w), arrayLength(&solid_feedback) >= 6u);
+  let jaw_vapor = select(0.0, max(0.0, (solid_feedback[2].w - 2200.0) / 1800.0), arrayLength(&solid_feedback) >= 3u);
+  let jaw_narrow = select(1.0, clamp(1.0 - min(0.32, jaw_breach * 0.14 + jaw_vapor * 0.18), 0.68, 1.0), near_jaw);
+  if (aper_r > ap.pipe_r * jaw_narrow) {
     lost = 1.0;
     if (ap.allow_respawn == 1u && ap.dipole_match >= 0.25 && ap.quad_strength > 0.05) {
-      // Re-inject fresh particle from SPS injector into RF bucket!
+      // Re-inject fresh particle from SPS injector into RF bucket, preserving a 0.6 scrape latch for 3D W collimator deposition!
       let b_ang = floor(acc_hash(i, ap.step_index) * 8.0) * (6.2831853 / 8.0) + (acc_hash(i + 11u, ap.step_index) - 0.5) * 0.12;
       let j_r = (acc_hash(i + 23u, ap.step_index) - 0.5) * ap.pipe_r * 0.25;
       let j_z = (acc_hash(i + 37u, ap.step_index) - 0.5) * ap.pipe_r * 0.25;
       let rr = ap.ring_r + j_r;
       pos = vec3<f32>(rr * cos(b_ang), j_z, rr * sin(b_ang));
       vel = vec3<f32>(-sin(b_ang) * ap.v_ref * beam_dir, (acc_hash(i + 61u, ap.step_index) - 0.5) * 0.4, cos(b_ang) * ap.v_ref * beam_dir);
-      lost = 0.0;
+      lost = 0.64;
     } else {
       // Genuine beam loss onto beam pipe / Tungsten collimator!
       let sc = ap.pipe_r / max(1e-4, aper_r);
@@ -611,8 +638,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       pos = vec3<f32>(r_cl * cos(new_phi), dz_new * sc, r_cl * sin(new_phi));
       vel = vec3<f32>(0.0);
     }
-  } else {
-    lost = 0.0;
+  } else if (lost < 0.9 && lost > 0.5) {
+    lost = select(0.0, lost - 0.04, lost > 0.52);
   }
 
   let e_kin_scale = clamp(length(vel) / max(1.0, ap.v_ref), 0.1, 1.5);
@@ -654,7 +681,7 @@ fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (i >= ap.particle_count) { break; }
     let pt = particles[i];
     if (pt.vel_sp.w < 1.5) {
-      if (pt.meta_orb.w > 0.5) { l_cnt = l_cnt + 1.0; }
+      if (pt.meta_orb.w > 0.9) { l_cnt = l_cnt + 1.0; }
       else {
         a_cnt = a_cnt + 1.0;
         r2_s = r2_s + pt.meta_orb.x * pt.meta_orb.x;
@@ -749,6 +776,21 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC
   });
   const dummyBiotBuf = device.createBuffer({ label: `${label}-biot-dummy`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  // Default 64-bin TM_010 pillbox RF cavity table for standalone mode (replaced live by superconducting Nb BCS rfFieldBuf when attached!)
+  const defaultRfInit = new Float32Array(64 * 4);
+  for (let ip = 0; ip < 64; ip += 1) {
+    const phi = (ip / 64) * Math.PI * 2;
+    const d1 = Math.atan2(Math.sin(phi - Math.PI * 0.5), Math.cos(phi - Math.PI * 0.5)) * metrics.visualRingRadiusM;
+    const d2 = Math.atan2(Math.sin(phi + Math.PI * 0.5), Math.cos(phi + Math.PI * 0.5)) * metrics.visualRingRadiusM;
+    const e1 = Math.exp(-(d1 * d1) / (1.55 * 1.55));
+    const e2 = Math.exp(-(d2 * d2) / (1.55 * 1.55));
+    defaultRfInit[ip * 4 + 0] = Math.min(1.5, e1 + e2);
+    defaultRfInit[ip * 4 + 1] = 1.0;
+    defaultRfInit[ip * 4 + 2] = 1.9;
+    defaultRfInit[ip * 4 + 3] = 2.0;
+  }
+  const defaultRfFieldBuf = device.createBuffer({ label: `${label}-rf-default`, size: defaultRfInit.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  device.queue.writeBuffer(defaultRfFieldBuf, 0, defaultRfInit);
   const telBuf = device.createBuffer({ label: `${label}-tel`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
   const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
   let snapReadBuf = null;
@@ -764,15 +806,24 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     label: `${label}-em-pic`
   });
 
-  // Live Stage 3B Unified Multi-Material Accelerator Machine Solids (12 Curved Dipole Collars + Nb SRF Cavities + Cu Pipe + W Collimator!)
+  // Single Authoritative 3D Volumetric Multi-Material Accelerator Continuum Solids
+  // (12 Curved Dipole Collars + Nb SRF Cavities + Cu Pipe + W Collimator — Live Stage 1 A3 + 2^-149 Mass!)
   const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
     facility: 'accelerator',
     geom: { ringR: metrics.visualRingRadiusM, pipeR: metrics.visualPipeRadiusM },
+    gpuCoupledMode: true,
     label: `${label}-machine-solids`
+  });
+  const solidCoupler = createMagneticPlasmaSolidCouplerWebGpu(device, {
+    machineSolids,
+    particlesBuffer: particlesBuf,
+    particleCount,
+    facility: 'accelerator',
+    label: `${label}-solid-coupler`
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v5',
+    cacheKey: 'ulg-accelerator-pic-fodo.v9',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -782,11 +833,13 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'read-only-storage')
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage'),
+      computeBufferBinding(7, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-reduce.v2',
+    cacheKey: 'ulg-accelerator-reduce.v3',
     label: `${label}-reduce`,
     code: ACCELERATOR_REDUCE_WGSL,
     entryPoint: 'reduce_accelerator_telemetry',
@@ -799,7 +852,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
 
   let attachedMachine = null;
   let boundBiotBuf = dummyBiotBuf;
-  const buildPicBindGroup = (bBuf) => createCachedExplicitBindGroup(device, {
+  let boundRfBuf = defaultRfFieldBuf;
+  const buildPicBindGroup = (bBuf, rfBuf) => createCachedExplicitBindGroup(device, {
     layout: picPipe.bindGroupLayout,
     label: `${label}-bg-pic`,
     entries: [
@@ -808,17 +862,26 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       { binding: 2, resource: { buffer: bBuf } },
       { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
-      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
+      { binding: 6, resource: { buffer: rfBuf } },
+      { binding: 7, resource: { buffer: machineSolids.getFeedbackBuffer() } }
     ]
   });
-  let bgPic = buildPicBindGroup(boundBiotBuf);
+  let bgPic = buildPicBindGroup(boundBiotBuf, boundRfBuf);
 
   function attachBiotSavartGrid(machineSession = null) {
+    if (attachedMachine && attachedMachine !== machineSession) {
+      attachedMachine?.attachMachineSolidFeedback?.(null);
+    }
     attachedMachine = machineSession || null;
+    // Wire 2-Way Solid -> Superconducting Dipole Collar Arc-Fault Quench directly on GPU!
+    attachedMachine?.attachMachineSolidFeedback?.(machineSolids.getFeedbackBuffer());
     const nextBuf = attachedMachine?.getResidentBiotSavartGridBuffer?.() || dummyBiotBuf;
-    if (nextBuf !== boundBiotBuf) {
+    const nextRf = attachedMachine?.getRfCavityFieldBuffer?.() || defaultRfFieldBuf;
+    if (nextBuf !== boundBiotBuf || nextRf !== boundRfBuf) {
       boundBiotBuf = nextBuf;
-      bgPic = buildPicBindGroup(boundBiotBuf);
+      boundRfBuf = nextRf;
+      bgPic = buildPicBindGroup(boundBiotBuf, boundRfBuf);
     }
   }
   const bgRed = createCachedExplicitBindGroup(device, {
@@ -831,48 +894,20 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     ]
   });
 
-  // Live 3D GPU Tetrahedral FEA on the hollow Austenitic Stainless Steel (Fe70Cr19Ni11) Dipole Cryostat Vessel!
-  // Strictly dogfoods peercompute.ulg.convex-solid.v1 + convex-solid-fea-gpu@1 (1 compute pass/step!)
-  const cryostatSolid = createConvexCylinderSolid({
-    id: 'accelerator-dipole-cryostat',
-    radius: 0.95,
-    length: 14.3,
-    axis: 'x',
-    segments: 20,
-    materialId: 'Fe70Cr19Ni11',
-    wallThicknessM: 0.025,
-    endWallThicknessM: 0.032,
-    openEnds: false,
-    initialTempK: 295.0
-  });
-  const cryostatFea = createConvexSolidFeaSessionWebGpu(device, {
-    solid: cryostatSolid,
-    radialLayers: 2,
-    axialDivs: 4,
-    circumferentialDivs: 20,
-    boundaryMode: 'vessel-symmetric',
-    closedEnds: true,
-    refTempK: 295.0,
-    initialTempK: 295.0,
-    pInnerPa: 1.013e5 + (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04,
-    tInnerK: 1.9,
-    hInnerWM2K: 65.0,
-    tOuterK: 295.0,
-    hOuterWM2K: 25.0,
-    label: `${label}-cryostat-fea`
-  });
-
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
   let stepIndex = 0;
   let simTimeS = 0;
   let disposed = false;
   let telInFlight = false;
 
-  function buildTelemetry(dtMacroS) {
+  function buildTelemetry() {
     metrics = computeSynchrotronMetrics(state);
-    // Tungsten beam dump / collimator heats up when beam scrapes due to dipole quench or G=0!
-    const dumpHeatK = 310.0 + state.beamLossFracGpu * Math.min(3100.0, metrics.storedEnergyMJ * 4.2 + 950.0);
-    state.collimatorTempK += (dumpHeatK - state.collimatorTempK) * Math.min(1.0, dtMacroS * 2.0 + 0.05);
+    // Live 3D Volumetric Tungsten Collimator temperature directly from machineSolids GPU solver (ZERO host 0D heuristic!)
+    const solTel = machineSolids.getTelemetry();
+    const w3dK = solTel?.roleMaxTempK?.[3];
+    if (Number.isFinite(w3dK) && w3dK > 50.0) {
+      state.collimatorTempK = w3dK;
+    }
 
     const effLuminosity = metrics.luminosityCm2S * state.beamSurvivalFracGpu * state.beamSurvivalFracGpu;
     return Object.freeze({
@@ -892,20 +927,23 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       collimatorTempK: state.collimatorTempK,
       collimatorMeltTempK: hardwareMaterials.tungsten.meltTempK,
       cryostatFeaActive: true,
-      cryostatFeaMaxVonMisesMPa: cryostatFea.getTelemetry()?.maxVonMisesMPa || 0,
-      cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
-      cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
-      cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      cryostatFeaMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa || 0,
+      cryostatFeaAvgHoopMPa: machineSolids.getTelemetry().avgHoopMPa || 0,
+      cryostatFeaSafetyFactor: machineSolids.getTelemetry().safetyFactor || 9.9,
+      cryostatFeaMaxTempK: machineSolids.getTelemetry().maxTempK || 295.0,
       emPicActive: true,
       emPicFft3dDim: emPic.gridDim,
       emPicMaxESelf: emPic.getTelemetry().maxESelf,
       emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
+      gpuRfCavityFieldActive: boundRfBuf !== defaultRfFieldBuf,
       unifiedMachineSolidsActive: true,
       machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
       machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
       machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
       machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
       machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
+      machineSolidExactMassConserved: machineSolids.getTelemetry().exactMassLedgerConserved,
+      machineSolidA3Active: machineSolids.getTelemetry().a3Active,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -921,8 +959,17 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       state.collidingMode ? 1 : 0,
       state.allowRespawn ? 1 : 0
     ]);
-    // Dipole match drops sharply during magnet quench or if B_dipole is turned off!
-    const dipoleMatch = state.dipoleFieldT > 0.02 ? Math.max(0.0, 1.0 - state.dipoleQuenchFrac) : 0.0;
+    // Dipole match drops sharply during live superconducting magnet quench OR manual quench setting!
+    const mTelLive = attachedMachine?.getTelemetry?.();
+    const mQuenchFrac = Number(mTelLive?.quenchedFraction) || 0.0;
+    const mCurrFrac = (Number(mTelLive?.nominalCurrentKA) > 1e-3)
+      ? Math.max(0.0, Math.min(1.0, Number(mTelLive?.coilCurrentKA || 0) / Number(mTelLive.nominalCurrentKA)))
+      : 1.0;
+    const liveMachineQuench = (mQuenchFrac > 0.02 || mCurrFrac < 0.96)
+      ? Math.max(mQuenchFrac, 1.0 - mCurrFrac)
+      : 0.0;
+    const effQuench = Math.max(state.dipoleQuenchFrac, liveMachineQuench);
+    const dipoleMatch = state.dipoleFieldT > 0.02 ? Math.max(0.0, 1.0 - effQuench) : 0.0;
     // True normalized quadrupole focusing strength k1 = G / (B*rho) so LHC (220 T/m @ 7 TeV) and LEP (3.4 T/m @ 104 GeV)
     // share identical physical Courant-Snyder phase advance while G = 0 loses focusing cleanly!
     const k1Real = metrics.rigidityTm > 0.05 ? (state.quadGradientTM / metrics.rigidityTm) : 0.0;
@@ -1012,33 +1059,32 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
-    // Step live hollow Fe70Cr19Ni11 Dipole Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
-    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
-    const dipPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
-      ? machineLorentzPa * 0.80
-      : (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.04;
-    cryostatFea.setLoads({
-      pInnerPa: 1.013e5 + dipPressPa,
-      tInnerK: 1.9 + state.dipoleQuenchFrac * 90.0
-    });
-    const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
-    // Step Unified Stage 3B Accelerator Machine Solid Assembly in SAME CommandEncoder!
+    // True 2-Way GPU-to-GPU Coupling: Sample live 64x12x12 raw Biot-Savart |B(x)|^2/(2*mu0) + live GPU PIC
+    // beam-loss collimator strikes straight into 3D Volumetric LHC Solids (ZERO cryostatFea, ZERO trigger hack!)
     const mTel = attachedMachine?.getTelemetry?.();
-    const realDipPressMPa = Number.isFinite(mTel?.lorentzPressurePa)
-      ? mTel.lorentzPressurePa * 1e-6
-      : (metrics.effectiveDipoleT * metrics.effectiveDipoleT / (2.0 * 4.0 * Math.PI * 1e-7)) * 1e-6;
+    const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
+    const useBiotLive = Boolean(bsInfo?.active && boundBiotBuf !== dummyBiotBuf);
+    solidCoupler.encodeDeposit(enc, {
+      biotGridBuf: useBiotLive ? boundBiotBuf : null,
+      rzBounds: bsInfo?.rzBounds || [7.5, 8.9, -0.7, 0.7],
+      useBiot: useBiotLive,
+      pVacPa: 101325.0,
+      neutronWallMWm3: 0.0,
+      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) * 18.0,
+      strikeEnergyScaleKW: Math.max(45.0, (metrics.storedEnergyMJ || 120.0) * 1.4) * (4096.0 / Math.max(256.0, particleCount)),
+      r0OrRingR: metrics.visualRingRadiusM,
+      aOrPipeR: metrics.visualPipeRadiusM,
+      kappa: 1.0,
+      bFallbackT: metrics.effectiveDipoleT
+    });
     machineSolids.setLoads({
-      roleSinkT: [1.9 + state.dipoleQuenchFrac * 85.0, 4.5, 20.0, Math.max(380.0, state.collimatorTempK)],
-      roleHeatMWPerM3: [(mTel?.jouleHeatingMW || 0) * 18.0, 0.0, 0.0, state.collimatorTempK > 2400.0 ? 8000.0 : 0.0],
-      internalPressureMPa: 0.101,
-      lorentzPressureMPa: realDipPressMPa,
-      bFieldT: metrics.effectiveDipoleT,
-      cryoCoolFrac: mTel?.cryoCoolPowerFrac ?? 1.0
+      gpuCoupled: true,
+      roleSinkT: [1.9 + state.dipoleQuenchFrac * 45.0, 4.5, 20.0, 320.0],
+      roleHConv: [460.0 * Math.max(0.05, mTel?.cryoCoolPowerFrac ?? 1.0), 380.0, 120.0, 2200.0]
     });
     const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
     if (doEmRead) await emPic.finishReadback();
-    if (doFeaRead) await cryostatFea.finishReadback();
     if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
@@ -1096,10 +1142,12 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    try { cryostatFea.dispose(); } catch {}
+    try { attachedMachine?.attachMachineSolidFeedback?.(null); } catch {}
+    attachedMachine = null;
+    try { solidCoupler.dispose(); } catch {}
     try { machineSolids.dispose(); } catch {}
     try { emPic.dispose(); } catch {}
-    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
+    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, defaultRfFieldBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
   }
@@ -1114,8 +1162,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     getMetrics: () => metrics,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
-    getCryostatFeaSession: () => cryostatFea,
-    getPrimaryFeaSession: () => cryostatFea,
+    getCryostatFeaSession: () => machineSolids,
+    getPrimaryFeaSession: () => machineSolids,
     getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,

@@ -37,8 +37,8 @@ import {
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
-import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import { createMsrSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
   LAW_ADAPTER_MODES,
@@ -490,6 +490,7 @@ struct MsrCoreCell {
 @group(0) @binding(3) var<storage, read_write> counters: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> dep_grid: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read> core_grid: array<MsrCoreCell>;
+@group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D volumetric Freeze Plug feedback!
 
 fn msr_voxel_index(p: vec3<f32>) -> i32 {
   if (abs(p.x) > 2.40 || abs(p.z) > 2.40 || p.y < -2.40 || p.y > 2.80) { return -1; }
@@ -584,9 +585,15 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   } else if (in_chute) {
     // VERTICAL FREEZE-PLUG DRAIN CHUTE (r <= 0.48 m, y in [-4.18 .. -2.62]):
-    // ZERO invisible blower_on teleport barrier & ZERO forced -4.5*dt chute shove!
-    // Solid REGIME_RIGID Freeze-Plug particles physically seal the throat until melted by real Fourier conduction;
-    // once melted, pure -9.81 m/s^2 gravity in hybridRigidSphDynamicsGpu accelerates liquid salt into the Dump Tank!
+    // 2-Way GPU-to-GPU coupling with the 3D Volumetric FLiBe Freeze Plug (solid_feedback[4].z = role 2 intact frac)!
+    // While the 3D volumetric Freeze Plug is solid (plug_intact_3d > 0.48), it physically seals the upper throat;
+    // once melted by pure salt conduction (zero blackout fake heater!), gravity drains molten FLiBe into the Dump Tank!
+    let solid_fb_ready = solid_feedback[6].z > 1.0;
+    let plug_intact_3d = select(1.0, solid_feedback[4].z, solid_fb_ready);
+    if (role == 1u && plug_intact_3d > 0.48 && pos.y > -2.92) {
+      pos.y = max(pos.y, -2.60);
+      vel.y = max(0.0, vel.y);
+    }
     let r_c = length(pos.xz);
     if (r_c > 0.46) {
       let sc = 0.46 / r_c;
@@ -1097,39 +1104,11 @@ export function createThoriumMsrSessionWebGpu(device, {
     label: `${label}-core-wcsph`
   });
 
-  // Live 3D GPU Tetrahedral FEA on the hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Reactor Vessel (r=2.35 m, t=55 mm, L=5.4 m)!
-  // Strictly dogfoods `peercompute.ulg.convex-solid.v1` + `convex-solid-fea-gpu@1` (1 compute pass/step!)
-  const vesselSolid = createConvexCylinderSolid({
-    id: 'lftr-hastelloy-n-vessel',
-    radius: 2.35,
-    length: 5.4,
-    axis: 'y',
-    segments: 20,
-    materialId: 'Ni71Mo16Cr7Fe5',
-    wallThicknessM: 0.055,
-    endWallThicknessM: 0.065,
-    openEnds: false,
-    initialTempK: Math.max(550.0, Number(initialSaltTempK) || 923.0)
-  });
-  const vesselFea = createConvexSolidFeaSessionWebGpu(device, {
-    solid: vesselSolid,
-    radialLayers: 2,
-    axialDivs: 4,
-    circumferentialDivs: 20,
-    boundaryMode: 'vessel-symmetric',
-    closedEnds: true,
-    refTempK: 300.0,
-    initialTempK: Math.max(550.0, Number(initialSaltTempK) || 923.0),
-    pInnerPa: 1.2e5, // Atmospheric + hydrostatic molten FLiBe head (~0.12 MPa gauge!)
-    tInnerK: Math.max(550.0, Number(initialSaltTempK) || 923.0),
-    hInnerWM2K: 3400.0,
-    tOuterK: 480.0,
-    hOuterWM2K: 45.0,
-    label: `${label}-vessel-fea`
-  });
-  // Live Stage 3C Unified Multi-Material Thorium MSR Machine Solids (Hastelloy-N vessel + Graphite + reversible FLiBe Freeze Plug + Cu fins!)
+  // Single Authoritative 3D Volumetric Multi-Material Thorium MSR Continuum Solids
+  // (Hastelloy-N 75mm vessel + Graphite core + 14mm Reversible FLiBe Freeze Plug + Cu fins — Live Stage 1 A3 + 2^-149 Mass!)
   const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
     facility: 'msr',
+    gpuCoupledMode: true,
     label: `${label}-machine-solids`
   });
 
@@ -1212,8 +1191,17 @@ export function createThoriumMsrSessionWebGpu(device, {
   device.queue.writeBuffer(msrSummaryBuf, 0, new Float32Array([state.thermalPowerMW, 1.0, state.saltTempK, state.xenonNorm, 1.0, 0.85, 0.015, 1.0]));
   const msrSummaryReadBuf = device.createBuffer({ label: `${label}-3d-sum-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
 
+  const solidCoupler = createMsrSolidCouplerWebGpu(device, {
+    machineSolids,
+    worldPartsBuf: dynamicsSession.getResidentWorldParticlesBuffer(),
+    rolesBuf: roleBuf,
+    dynCount,
+    rhoFlibe: materials.flibe.rhoLiquid || 1940.0,
+    label: `${label}-solid-coupler`
+  });
+
   const confPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-thorium-msr-wcsph-conf.v2',
+    cacheKey: 'ulg-thorium-msr-wcsph-conf.v3',
     label: `${label}-wcsph-conf`,
     code: MSR_WCSPH_CONFINEMENT_WGSL,
     entryPoint: 'step_msr_wcsph_confinement',
@@ -1223,7 +1211,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'storage'),
       computeBufferBinding(4, 'storage'),
-      computeBufferBinding(5, 'read-only-storage')
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
   const bgConfA = createCachedExplicitBindGroup(device, {
@@ -1235,7 +1224,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       { binding: 2, resource: { buffer: roleBuf } },
       { binding: 3, resource: { buffer: cntBuf } },
       { binding: 4, resource: { buffer: msrDepBuf } },
-      { binding: 5, resource: { buffer: msrCoreBufA } }
+      { binding: 5, resource: { buffer: msrCoreBufA } },
+      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } }
     ]
   });
   const bgConfB = createCachedExplicitBindGroup(device, {
@@ -1247,7 +1237,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       { binding: 2, resource: { buffer: roleBuf } },
       { binding: 3, resource: { buffer: cntBuf } },
       { binding: 4, resource: { buffer: msrDepBuf } },
-      { binding: 5, resource: { buffer: msrCoreBufB } }
+      { binding: 5, resource: { buffer: msrCoreBufB } },
+      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } }
     ]
   });
 
@@ -1424,8 +1415,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       alphaTempPcmPerK: nuclearBank.alphaTempPcmPerK,
       inherentlySubcritical: react.inherentlySubcritical,
       vesselFeaActive: true,
-      vesselFeaMaxVonMisesMPa: vesselFea.getTelemetry().maxVonMisesMPa,
-      vesselFeaSafetyFactor: vesselFea.getTelemetry().safetyFactor,
+      vesselFeaMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      vesselFeaSafetyFactor: machineSolids.getTelemetry().safetyFactor,
       hollowVesselWallParticles: wcsphSpec.wallCount,
       vesselWallTempKGpu: state.vesselWallTempKGpu,
       precursorOutOfCoreFracGpu: state.precursorOutOfCoreFracGpu,
@@ -1434,6 +1425,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
       machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
       machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
+      machineSolidExactMassConserved: machineSolids.getTelemetry().exactMassLedgerConserved,
+      machineSolidA3Active: machineSolids.getTelemetry().a3Active,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1557,26 +1550,19 @@ export function createThoriumMsrSessionWebGpu(device, {
       enc.copyBufferToBuffer(cntBuf, 0, cntReadBuf, 0, 48);
       enc.copyBufferToBuffer(msrSummaryBuf, 0, msrSummaryReadBuf, 0, 32);
     }
-    // Step live hollow Hastelloy-N 3D GPU FEA vessel in the SAME command encoder (1 compute pass)!
-    const flibeRho = materials.flibe.rhoLiquid || 1940.0;
-    const liveWallT = Math.max(440.0, 0.5 * state.saltTempK + 0.5 * (state.vesselWallTempKGpu || state.saltTempK));
-    vesselFea.setLoads({
-      pInnerPa: flibeRho * 9.81 * 5.0 * Math.max(0.05, state.coreSaltFractionGpu),
-      tInnerK: liveWallT,
-      tInnerAxialGradKPerM: (state.saltTempK - state.hxOutletTempK) / 5.4
+    // True 2-Way GPU-to-GPU Coupling: Deposit live WCSPH FLiBe fuel-salt temperatures & hydrostatic pressure
+    // directly into the 3D Volumetric MSR Solids (ZERO blackout fake heater: blackout simply shuts off the forced-air blower!)
+    solidCoupler.encodeDeposit(enc, {
+      thawElectricCoilMWPerM3: state.thawHeaterActive ? 140.0 : 0.0
     });
-    const doFeaRead = vesselFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
-    // Step Unified Stage 3C Thorium MSR Machine Solids (Hastelloy-N + Reversible FLiBe Freeze Plug!) in SAME CommandEncoder!
-    const blackoutOn = state.stationBlackout || state.thawHeaterActive;
     machineSolids.setLoads({
-      roleSinkT: [liveWallT, state.saltTempK, blackoutOn ? Math.max(880.0, state.saltTempK) : Math.min(620.0, state.freezePlugTempK), state.dumpTankTempK || 360.0],
-      roleHeatMWPerM3: [0.0, 0.0, blackoutOn ? 950.0 : 0.0, 0.0],
-      internalPressureMPa: FLIBE_PRESSURE_MPA,
-      refreezeCoolGain: blackoutOn ? 0.25 : 2.6
+      gpuCoupled: true,
+      roleSinkT: [480.0, 520.0, blowerOn ? 485.0 : 420.0, 350.0],
+      roleHConv: [45.0, 25.0, blowerOn ? 2200.0 : 12.0, 65.0],
+      refreezeCoolGain: blowerOn ? 2.6 : 0.20
     });
     const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
-    if (doFeaRead) await vesselFea.finishReadback();
     if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
@@ -1679,7 +1665,7 @@ export function createThoriumMsrSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
-    try { vesselFea.dispose(); } catch {}
+    try { solidCoupler.dispose(); } catch {}
     try { machineSolids.dispose(); } catch {}
     for (const b of [
       confUniformBuf, roleBuf, cntBuf, cntReadBuf,
@@ -1702,8 +1688,8 @@ export function createThoriumMsrSessionWebGpu(device, {
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
     getDynamicsSession: () => dynamicsSession,
-    getVesselFeaSession: () => vesselFea,
-    getPrimaryFeaSession: () => vesselFea,
+    getVesselFeaSession: () => machineSolids,
+    getPrimaryFeaSession: () => machineSolids,
     getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     getResidentWcsphWorldBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),

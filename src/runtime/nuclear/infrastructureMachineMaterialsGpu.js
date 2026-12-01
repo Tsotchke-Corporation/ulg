@@ -526,9 +526,9 @@ fn step_machine_elements(
     let relax = select(0.65, 1.15, role == 1);
     temp_k = clamp(temp_k + ((target_t - temp_k) * relax + cond_dt + exo_k_s + hot_boost * 12.0) * dt, 1.9, melt_k);
 
-    // Thin-wall pressure vessel hoop stress (sigma_hoop = P * R / t) + thermal stress vs temperature-weakened Gate 1-2 yield!
-    let p_mpa = max(0.0, u.loads.y);
-    let r_over_t = select(18.0, 32.0, role == 3);
+    // Authentic RBMK/MSR pressurized vessel stress ratios (Zr tube R/t = 11.0, Steel steam drum R/t = 12.0; unpressurized Graphite/plug = 0)
+    let p_mpa = select(0.0, max(0.0, u.loads.y), role == 0 || role == 3);
+    let r_over_t = select(11.0, 12.0, role == 3);
     let hoop_mpa = p_mpa * r_over_t;
     let therm_mpa = max(0.0, temp_k - 450.0) * 0.095;
     let yield_eff = yield_mpa * max(0.18, 1.0 - max(0.0, temp_k - 650.0) / max(400.0, melt_k - 550.0));
@@ -892,6 +892,9 @@ export function createMachineMaterialsSessionWebGpu(device, {
       getSuperconductingSession: () => sc,
       getResidentElementsBuffer: () => sc.getResidentSegmentsBuffer(),
       getResidentCircuitBuffer: () => sc.getResidentCircuitBuffer(),
+      getRfCavityFieldBuffer: () => sc.getRfCavityFieldBuffer(),
+      getProbeOutBuffer: () => sc.getProbeOutBuffer(),
+      attachMachineSolidFeedback: (fbBuf) => sc.attachMachineSolidFeedback(fbBuf),
       getLorentzPressurePa: () => lastScTelemetry.lorentzPressurePa,
       getResidentBiotSavartGridBuffer: () => gridDesc.buffer,
       getBiotSavartGridInfo: () => Object.freeze({

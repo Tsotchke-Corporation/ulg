@@ -603,10 +603,8 @@ ${ULG_MATERIAL_PBR_WGSL}
 ${LOCO_RENDER_UNIFORMS_WGSL}
 
 struct SolidCellState {
-  pos_disp: vec4<f32>,
-  vel_melt: vec4<f32>,
-  thermo: vec4<f32>,
-  status: vec4<f32>,
+  s0: vec4<f32>, // x = temp_k, y = melt_h, z = damage_01, w = oxide_f
+  s1: vec4<f32>, // x = regime (0=solid, 1=melted, 2=fractured), y = vm_mpa, z = hoop_mpa, w = strain_norm
 };
 
 @group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
@@ -655,7 +653,7 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
   var nrm = normalize(in.nrm);
   var s_meta = vec4<f32>(300.0, 0.0, 0.0, 0.0);
 
-  // Stage 3D SOL-4 Live GPU Solid Skinning on Fe97Ni3 Boiler Shell, Cu Firebox & Firetubes!
+  // Direct 3D Volumetric T4 Continuum TetState Link on Fe97Ni3 Boiler Shell, Cu Firebox & Firetubes!
   let is_boiler_solid = (part_id == 0) && (tag == 0 || tag == 3 || tag == 4) && (pos.x >= -7.5 && pos.x <= 3.3 && pos.y >= 1.75);
   if (u.valve_ctrl.w > 0.5 && is_boiler_solid) {
     let n_idx = max(1u, arrayLength(&vert_cell_idx));
@@ -663,10 +661,7 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
     let cid_raw = vert_cell_idx[min(vid, n_idx - 1u)];
     if (cid_raw < n_st) {
       let cs = solid_states[cid_raw];
-      if (cs.status.x < 0.5) {
-        pos = pos + cs.pos_disp.xyz * u.valve_ctrl.w;
-      }
-      s_meta = vec4<f32>(cs.thermo.x, cs.status.z, cs.thermo.z, cs.status.x);
+      s_meta = vec4<f32>(cs.s0.x, cs.s1.w, cs.s0.z, cs.s1.x);
     }
   }
 
@@ -1300,8 +1295,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     ]
   });
   const dummyCellIdxBuf = device.createBuffer({ label: 'loco-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const dummySolidStateBuf = device.createBuffer({ label: 'loco-dummy-solid-state', size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 0]));
+  const dummySolidStateBuf = device.createBuffer({ label: 'loco-dummy-solid-state', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([300, 0, 0, 0, 0, 0, 0, 0]));
   const dummySolidSkinBg = device.createBindGroup({
     layout: solidSkinBgLayout,
     entries: [
@@ -1515,22 +1510,23 @@ export function createUlgLocomotiveRenderer(device, canvas) {
       return dummySolidSkinBg;
     }
     const bufs = solidSession.getResidentSolidRenderBuffers();
-    if (!bufs || !bufs.stateBuffer) return dummySolidSkinBg;
+    const stateBuffer = bufs?.tetStateBuf || bufs?.stateBuf || bufs?.stateBuffer;
+    if (!stateBuffer) return dummySolidSkinBg;
     let sub = solidSkinBgCache.get(locoCellIdxBuf);
     if (!sub) {
       sub = new WeakMap();
       solidSkinBgCache.set(locoCellIdxBuf, sub);
     }
-    let bg = sub.get(bufs.stateBuffer);
+    let bg = sub.get(stateBuffer);
     if (!bg) {
       bg = device.createBindGroup({
         layout: solidSkinBgLayout,
         entries: [
           { binding: 0, resource: { buffer: locoCellIdxBuf } },
-          { binding: 1, resource: { buffer: bufs.stateBuffer } }
+          { binding: 1, resource: { buffer: stateBuffer } }
         ]
       });
-      sub.set(bufs.stateBuffer, bg);
+      sub.set(stateBuffer, bg);
     }
     return bg;
   }
@@ -1708,9 +1704,9 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     pass1.setBindGroup(0, pBg);
     pass1.draw(6, session.particleCount);
 
-    // Stage 3D Unified Locomotive Machine Solid Debris Renderer:
-    // Renders dripping molten Cu firebox droplets (regime 1) & burst Fe97Ni3 boiler shards (regime 2)!
-    // (Conformed Von Mises Stress X-Ray renders inline directly on the real boiler & firebox surface!)
+    // Direct 3D Volumetric T4 Continuum Mesh + Live Colliding Debris Renderer:
+    // Renders the ACTUAL deformed 3D tetrahedral Fe97Ni3 boiler & Cu firebox continuum mesh in Stress X-Ray
+    // AND live 3D colliding molten Cu droplets (regime 1) & burst Fe97Ni3 shards (regime 2) at all times!
     if (solidSession) {
       machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
         viewProj: vp,
@@ -1718,9 +1714,11 @@ export function createUlgLocomotiveRenderer(device, canvas) {
         camRight,
         camUp,
         timeS,
-        dispExag: showMaterialOverlay ? 22.0 : 4.0,
-        showStressOverlay: false,
-        opacity: 0.72,
+        dispExag: showMaterialOverlay ? 24.0 : 4.0,
+        drawVolumetricMesh: Boolean(showMaterialOverlay),
+        showStressOverlay: Boolean(showMaterialOverlay),
+        wireGain: 0.55,
+        opacity: 0.84,
         radiusScale: 0.90,
         cutawayRad: cutawayFrac > 0.05 ? cutawayFrac * Math.PI * 1.15 : 0.0,
         cutawayCenterRad: Math.PI * 0.5,

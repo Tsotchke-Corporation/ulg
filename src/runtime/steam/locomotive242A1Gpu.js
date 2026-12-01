@@ -40,13 +40,8 @@ import {
 import {
   createLocomotiveSteamXpbdGpuSession
 } from './locomotiveSteamXpbdGpu.js';
-import {
-  createConvexCylinderSolid
-} from '../solid/convexSolidPrimitives.js';
-import {
-  createConvexSolidFeaSessionWebGpu
-} from '../solid/convexSolidFeaGpu.js';
 import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import { createLocomotiveSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -1444,6 +1439,7 @@ struct BoilerManifoldUniforms {
 @group(0) @binding(1) var<storage, read> open_cnt: array<u32>;
 @group(0) @binding(2) var<storage, read> xpbd: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> man: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D volumetric solid breach feedback!
 
 var<workgroup> sh_exh: array<f32, 64>;
 
@@ -1486,7 +1482,11 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let inject_kg_s = select(0.0, max(0.0, u.p0.y), u.p2.x > 0.5);
     let water_seed = max(1.0, u.p0.z);
     let safety_bar = max(12.0, u.p0.w);
-    let fea_over = u.p1.x > 0.5;
+    // Live 2-Way GPU-to-GPU 3D Volumetric Continuum Solid Feedback (zero host FEA readback lag!):
+    let boiler_breach_m2 = max(0.0, solid_feedback[5].x);
+    let firebox_breach_m2 = max(0.0, solid_feedback[5].y);
+    let solid_yield_ratio = max(0.0, solid_feedback[7].z);
+    let fea_over = (u.p1.x > 0.5) || (solid_yield_ratio >= 0.92);
     let rxn_rate = max(0.0, u.p1.y);
     let coal_mw = max(0.0, u.p1.z);
     let boiler_max = max(10.0, u.p1.w);
@@ -1522,7 +1522,9 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let gpu_boil = steam_harv * 0.42 + h2o_vap * 0.045;
     let gpu_cond_mw = (dt_cu * 0.048 + dt_fe * 0.022) * wet_f;
     let heat_present = (coal_mw > 0.05) || (gpu_boil > 0.05 && (max_cu_k > 360.0 || max_fe_k > 360.0));
-    let q_boiler_mw = select(0.0, clamp(gpu_cond_mw + gpu_boil * 1.65, 0.0, 26.0), heat_present);
+    // Live 2-Way Copper firebox breach floods coal grate with escaping boiler water, quenching fire heat!
+    let firebox_flood_damp = clamp(1.0 - firebox_breach_m2 * 3.5, 0.05, 1.0);
+    let q_boiler_mw = select(0.0, clamp((gpu_cond_mw + gpu_boil * 1.65) * firebox_flood_damp, 0.0, 26.0), heat_present);
 
     let inject_cool_mw = inject_kg_s * 4186.0 * max(0.0, t_water - 365.0) * 1.0e-6;
     let net_boil_mw = q_boiler_mw - inject_cool_mw - select(0.0, 0.65, p_gauge > 0.05);
@@ -1542,8 +1544,14 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
       safety_on = false;
     }
 
-    let net_steam = evap_kg_s - used_kg_s - safety_bleed;
-    p_gauge = clamp(p_gauge + (net_steam / 26.0) * dt, 0.0, 22.2);
+    // 2-Way Choked Sonic Orifice Blowdown through fractured 3D Fe97Ni3 boiler / melted Cu firebox breach area!
+    // Exact isentropic choked steam mass flux G_choked ~ 0.00140 * P_abs_Pa [kg/(s*m^2)]!
+    let total_breach_m2 = boiler_breach_m2 + firebox_breach_m2 * 0.65;
+    let breach_blowdown_kg_s = select(0.0, min(950.0, 0.00140 * total_breach_m2 * (p_abs * 1.0e5)), total_breach_m2 > 1.0e-4 && p_gauge > 0.02);
+
+    let net_steam = evap_kg_s - used_kg_s - safety_bleed - breach_blowdown_kg_s;
+    // Physical boiler steam pressure integration (Coale safety valves regulate at 20.5 bar; no artificial 22.2 bar cap!)
+    p_gauge = clamp(p_gauge + (net_steam / 26.0) * dt, 0.0, 48.0);
 
     let new_sat = iapws_t_sat_k(1.01325 + p_gauge);
     let flue_hot = max(new_sat, max_gas_k * 0.85);
@@ -1552,7 +1560,7 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     t_sup = t_sup + (tgt_sup - t_sup) * min(1.0, dt * 1.4);
 
     let gpu_w_frac = clamp(h2o_liq / water_seed, 0.04, 0.98);
-    w_level = clamp(w_level + (gpu_w_frac - w_level) * min(1.0, dt * 1.5) + ((inject_kg_s - used_kg_s - safety_bleed) * dt) / 8500.0, 0.04, 0.98);
+    w_level = clamp(w_level + (gpu_w_frac - w_level) * min(1.0, dt * 1.5) + ((inject_kg_s - used_kg_s - safety_bleed - breach_blowdown_kg_s) * dt) / 8500.0, 0.04, 0.98);
 
     // Multi-species flue gas ratios computed directly on GPU from open_cnt spectrometer!
     let c_co2 = f32(open_cnt[5]) + f32(open_cnt[2]) * 0.14;
@@ -1612,6 +1620,7 @@ struct WgMatSummary {
 @group(0) @binding(2) var<storage, read_write> elems_out: array<LocoMatElement>;
 @group(0) @binding(3) var<storage, read> mat_lut: array<LocoMatRow>;
 @group(0) @binding(4) var<storage, read_write> wg_sums: array<WgMatSummary>;
+@group(0) @binding(5) var<storage, read> solid_feedback: array<vec4<f32>>; // Live 3D T4 continuum stress/yield ratios!
 
 var<workgroup> sh_peaks: array<vec4<f32>, 64>;
 
@@ -1641,7 +1650,6 @@ fn step_loco_materials(
     let role = i32(round(cur.info.y));
     let mat = mat_lut[mat_i];
     let dt = max(0.002, u.run.z);
-    let p_mpa = max(0.0, u.loads.x);
     let gpu_cu_k = u.loads.y;
     let t_sat = u.loads.z;
     let t_sup = u.loads.w;
@@ -1652,7 +1660,6 @@ fn step_loco_materials(
     var temp_k = cur.state.x;
     let melt_k = mat.thermo.w;
     let yield_mpa = max(20.0, mat.mech.x);
-    let thick = max(0.006, cur.nrm_thk.w);
 
     // Fourier neighbor heat conduction along continuous plates/tubes
     let same_l = select(0.0, 1.0, abs(prev.info.y - cur.info.y) < 0.5 && length(prev.pos_rad.xyz - cur.pos_rad.xyz) < 0.85);
@@ -1661,39 +1668,44 @@ fn step_loco_materials(
     let alpha_th = clamp(mat.thermo.z / max(1.0, mat.thermo.x * mat.thermo.y), 1e-6, 4e-4);
     let cond_dt = clamp(alpha_th * 140.0 * lap_t, -90.0, 90.0);
 
+    // Live 3D Volumetric T4 continuum stresses read directly GPU-to-GPU from machineSolids (ZERO thin-wall P*R/t!)
+    let fb_ok = arrayLength(&solid_feedback) >= 8u && solid_feedback[6].z > 1.0;
+    let vm_r0 = select(0.0, solid_feedback[3].x, fb_ok);
+    let vm_r1 = select(0.0, solid_feedback[3].y, fb_ok);
+    let vm_r2 = select(0.0, solid_feedback[3].z, fb_ok);
+
     var target_t = t_sat;
-    var hoop_mpa = 0.0;
+    var vm_3d_mpa = 0.0;
     var flux_kw = 0.0;
 
     if (role == 0) {
       // Copper Inner Firebox & Crown Sheet directly tracking ULG GPU dynamicsSession Copper crown plate temperature!
       target_t = gpu_cu_k;
-      hoop_mpa = p_mpa * (0.96 / thick) * 0.55;
+      vm_3d_mpa = vm_r1;
       flux_kw = max(0.0, (gpu_gas_k - temp_k) * 0.22);
       max_cu = temp_k;
     } else if (role == 1 || role == 2) {
-      // Nickel-Steel Boiler Shell (role 1) & 5.37 m Firetubes (role 2): thin-wall hoop stress sigma = P * R / t!
+      // Nickel-Steel Boiler Shell (role 1) & 5.37 m Firetubes (role 2): stress strictly from 3D T4 PCG!
       let tube_pos = clamp((cur.pos_rad.x + 2.10) / 5.37, 0.0, 1.0);
       target_t = select(t_sat + 6.0, mix(gpu_fe_k, t_sat + 15.0, tube_pos * 0.55), role == 2);
-      hoop_mpa = p_mpa * (0.96 / thick);
+      vm_3d_mpa = select(vm_r0, vm_r2, role == 2);
       flux_kw = max(0.0, (gpu_fe_k - t_sat) * 0.12);
       max_fe = temp_k;
     } else if (role == 3 || role == 4) {
       // Houlet Alloy-Steel Superheater (role 3) & HP/LP Cylinders (role 4)
       target_t = select(mix(t_sat, t_sup, 0.72), t_sup + 18.0, role == 3);
-      hoop_mpa = p_mpa * select(0.38 / thick, 0.14 / thick, role == 3) * 1.15;
+      vm_3d_mpa = vm_r2;
       flux_kw = max(0.0, (t_sup - t_sat) * 0.16);
     } else {
       // Phosphor-Bronze Driving Axle Journal Bearings & Rail Tires: frictional heating with speed!
       target_t = 300.0 + v_ms * 1.95 + (v_ms * v_ms) * 0.022;
-      hoop_mpa = 22.0 + v_ms * 1.1;
+      vm_3d_mpa = vm_r0 * 0.35;
       max_brg = temp_k;
     }
 
     temp_k = clamp(temp_k + ((target_t - temp_k) * 1.1 + cond_dt) * dt, 275.0, melt_k);
-    let therm_mpa = max(0.0, temp_k - 320.0) * 0.08;
     let yield_eff = yield_mpa * max(0.22, 1.0 - max(0.0, temp_k - 520.0) / max(350.0, melt_k - 450.0));
-    let stress_norm = clamp((hoop_mpa + therm_mpa) / max(15.0, yield_eff), 0.0, 2.5);
+    let stress_norm = clamp(vm_3d_mpa / max(15.0, yield_eff), 0.0, 2.5);
     max_str = stress_norm;
 
     var out_e = cur;
@@ -1945,33 +1957,14 @@ export function createLocomotive242A1SessionWebGpu(device, {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const matPipe = device.createComputePipeline({
     label: `${label}-mat-pipe`,
     layout: device.createPipelineLayout({ bindGroupLayouts: [matBgLayout] }),
     compute: { module: matMod, entryPoint: 'step_loco_materials' }
-  });
-  const matBgAB = device.createBindGroup({
-    layout: matBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: matUniformBuf } },
-      { binding: 1, resource: { buffer: matElemBufA } },
-      { binding: 2, resource: { buffer: matElemBufB } },
-      { binding: 3, resource: { buffer: matLutBuf } },
-      { binding: 4, resource: { buffer: matWgBuf } }
-    ]
-  });
-  const matBgBA = device.createBindGroup({
-    layout: matBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: matUniformBuf } },
-      { binding: 1, resource: { buffer: matElemBufB } },
-      { binding: 2, resource: { buffer: matElemBufA } },
-      { binding: 3, resource: { buffer: matLutBuf } },
-      { binding: 4, resource: { buffer: matWgBuf } }
-    ]
   });
 
   const initBar = Math.max(0.0, Math.min(21.0, Number(initialBoilerBar) || 0.0));
@@ -2016,13 +2009,53 @@ export function createLocomotive242A1SessionWebGpu(device, {
     size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
+  // Single Authoritative 3D Volumetric Multi-Material Continuum Locomotive Solids
+  // (Fe97Ni3 22mm Boiler + Cu 28mm Firebox Crown + Firetubes + Chassis — with Live Stage 1 A3 + 2^-149 Exact Mass!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'locomotive',
+    gpuCoupledMode: true,
+    pcgIterations: 40,
+    label: `${label}-machine-solids`
+  });
+  const matBgAB = device.createBindGroup({
+    layout: matBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: matUniformBuf } },
+      { binding: 1, resource: { buffer: matElemBufA } },
+      { binding: 2, resource: { buffer: matElemBufB } },
+      { binding: 3, resource: { buffer: matLutBuf } },
+      { binding: 4, resource: { buffer: matWgBuf } },
+      { binding: 5, resource: { buffer: machineSolids.getFeedbackBuffer() } }
+    ]
+  });
+  const matBgBA = device.createBindGroup({
+    layout: matBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: matUniformBuf } },
+      { binding: 1, resource: { buffer: matElemBufB } },
+      { binding: 2, resource: { buffer: matElemBufA } },
+      { binding: 3, resource: { buffer: matLutBuf } },
+      { binding: 4, resource: { buffer: matWgBuf } },
+      { binding: 5, resource: { buffer: machineSolids.getFeedbackBuffer() } }
+    ]
+  });
+  const solidCoupler = createLocomotiveSolidCouplerWebGpu(device, {
+    machineSolids,
+    boilerManifoldBuf,
+    worldPartsBuf: dynamicsSession.getResidentWorldParticlesBuffer(),
+    slotRolesBuf: slotRoleBuf,
+    dynCount,
+    waterSeedCount: dynSpec.counts.water,
+    label: `${label}-solid-coupler`
+  });
   const manifoldMod = device.createShaderModule({ label: `${label}-manifold-wgsl`, code: LOCO_BOILER_MANIFOLD_WGSL });
   const manifoldBgLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const manifoldPipe = device.createComputePipeline({
@@ -2036,7 +2069,8 @@ export function createLocomotive242A1SessionWebGpu(device, {
       { binding: 0, resource: { buffer: manifoldUniformBuf } },
       { binding: 1, resource: { buffer: openCounterBuf } },
       { binding: 2, resource: { buffer: steamXpbdGpu.getResidentXpbdStateBuffer() } },
-      { binding: 3, resource: { buffer: boilerManifoldBuf } }
+      { binding: 3, resource: { buffer: boilerManifoldBuf } },
+      { binding: 4, resource: { buffer: machineSolids.getFeedbackBuffer() } }
     ]
   });
   // Direct GPU-to-GPU connection: Boiler Manifold -> Kinetic Cylinder Steam + Exterior Kylchap Plume!
@@ -2050,44 +2084,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
       { binding: 3, resource: { buffer: boilerManifoldBuf } },
       { binding: 4, resource: { buffer: steamXpbdGpu.getResidentXpbdStateBuffer() } }
     ]
-  });
-
-  // Live 3D GPU Tetrahedral FEA on the SNCF 242 A 1 Hollow Nickel-Steel Boiler Pressure Vessel!
-  // Strictly dogfoods `peercompute.ulg.convex-solid.v1` + `convex-solid-fea-gpu@1` (coupled FSI with WCSPH boiler!)
-  const boilerVesselSolid = createConvexCylinderSolid({
-    id: 'sncf-242a1-boiler-vessel',
-    radius: SNCF_242A1_SPECS.boilerBarrelDiaM * 0.5,
-    length: SNCF_242A1_SPECS.tubeLengthM,
-    axis: 'x',
-    segments: 20,
-    materialId: 'Fe97Ni3',
-    wallThicknessM: SNCF_242A1_SPECS.boilerWallThicknessM,
-    endWallThicknessM: 0.028,
-    openEnds: false,
-    transform: { position: [0.55, 3.05, 0.0] },
-    initialTempK: isColdInit ? initFireK : initSatK
-  });
-  const boilerFeaSession = createConvexSolidFeaSessionWebGpu(device, {
-    solid: boilerVesselSolid,
-    radialLayers: 2, // 2-layer through-thickness mesh matches exact Lamé thick-wall solution within ~2%!
-    axialDivs: 6,
-    circumferentialDivs: 20,
-    boundaryMode: 'vessel-symmetric',
-    closedEnds: true,
-    refTempK: 300.0,
-    initialTempK: isColdInit ? initFireK : initSatK,
-    pInnerPa: initBar * 1e5,
-    pOuterPa: 0.0,
-    tInnerK: isColdInit ? initFireK : initSatK,
-    hInnerWM2K: 3200.0,
-    tOuterK: 315.0,
-    hOuterWM2K: 4.5, // 50 mm magnesia boiler lagging insulation!
-    label: `${label}-boiler-fea`
-  });
-  // Live Stage 3D Unified Multi-Material Locomotive Machine Solids (Fe97Ni3 Boiler + Cu Firebox Crown Sheet + Firetubes + Chassis!)
-  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
-    facility: 'locomotive',
-    label: `${label}-machine-solids`
   });
 
   const state = {
@@ -2343,20 +2339,22 @@ export function createLocomotive242A1SessionWebGpu(device, {
       materialElementCount: NMats,
       gpuMaxCopperFireboxK: state.gpuMaxCopperFireboxK,
       gpuMaxSteelBoilerK: state.gpuMaxSteelBoilerK,
-      gpuPeakHoopStressNorm: Math.max(state.gpuPeakHoopStressNorm, boilerFeaSession.getTelemetry().maxYieldRatio || 0),
+      gpuPeakHoopStressNorm: Math.max(state.gpuPeakHoopStressNorm, machineSolids.getTelemetry().maxYieldRatio || 0),
       gpuMaxBronzeBearingK: state.gpuMaxBronzeBearingK,
       boilerFeaActive: true,
-      boilerFeaTetCount: boilerFeaSession.meshSummary.tetCount,
-      boilerFeaMaxVonMisesMPa: boilerFeaSession.getTelemetry().maxVonMisesMPa,
-      boilerFeaAvgHoopMPa: boilerFeaSession.getTelemetry().avgHoopStressMPa,
-      boilerFeaRadialExpansionMm: boilerFeaSession.getTelemetry().avgRadialExpansionMm,
-      boilerFeaSafetyFactor: boilerFeaSession.getTelemetry().safetyFactor,
+      boilerFeaTetCount: machineSolids.tetCount,
+      boilerFeaMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
+      boilerFeaAvgHoopMPa: machineSolids.getTelemetry().avgHoopMPa,
+      boilerFeaRadialExpansionMm: machineSolids.getTelemetry().avgRadialExpansionMm,
+      boilerFeaSafetyFactor: machineSolids.getTelemetry().safetyFactor,
       unifiedMachineSolidsActive: true,
       machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
       machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
       machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
       machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
       machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
+      machineSolidExactMassConserved: machineSolids.getTelemetry().exactMassLedgerConserved,
+      machineSolidA3Active: machineSolids.getTelemetry().a3Active,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -2462,8 +2460,8 @@ export function createLocomotive242A1SessionWebGpu(device, {
     mU.set([state.gpuMaxGasTempK, state.gpuMaxSteelBoilerK, 0.0, 0.0], 8);
     device.queue.writeBuffer(matUniformBuf, 0, mU);
 
-    const feaTelPrev = boilerFeaSession.getTelemetry();
-    const feaOverstress = (feaTelPrev?.maxYieldRatio || 0) >= 0.92;
+    const solidTelPrev = machineSolids.getTelemetry();
+    const feaOverstress = (solidTelPrev?.role0MaxYieldRatio || 0) >= 0.92;
     const manU = new Float32Array(12);
     manU.set([dtS, state.injectorFrac * 11.5, dynSpec.counts.water, SNCF_242A1_SPECS.safetyValveBar], 0);
     manU.set([feaOverstress ? 1.0 : 0.0, state.gpuReactionRatePerS, state.coalThermalMW, SNCF_242A1_SPECS.boilerPressureMaxBar], 4);
@@ -2515,34 +2513,19 @@ export function createLocomotive242A1SessionWebGpu(device, {
     }
     pPm.end();
 
-    // Run live 3D GPU Tetrahedral FEA on the hollow 2-layer Fe97Ni3 boiler pressure vessel
-    // driven by live WCSPH pressure + live axial (hot firebox end -> cooler smokebox) & vertical thermal gradient!
+    // True 2-Way GPU-to-GPU Coupling: Deposit live GPU boilerManifold pressure + live WCSPH H2O wetting
+    // & coal/flue radiative flux straight into the 3D Volumetric Multi-Material Continuum Solver (ZERO trigger hacks!)
     const tWaterLive = Math.max(295.0, state.gpuAvgWaterTempK || state.boilerWaterTempK);
-    const tFireDelta = Math.max(0.0, (state.gpuAvgCopperFireboxK || tWaterLive) - tWaterLive);
-    boilerFeaSession.setLoads({
-      pInnerPa: Math.max(0.0, state.boilerPressureGaugeBar) * 1e5,
-      tInnerK: tWaterLive + tFireDelta * 0.18,
-      tInnerAxialGradKPerM: -tFireDelta / Math.max(2.0, SNCF_242A1_SPECS.tubeLengthM),
-      tInnerVertGradKPerM: state.boilerWaterLevelFrac < 0.35 ? (tFireDelta * 0.25) : (-tFireDelta * 0.08)
-    });
-    const doFeaRead = boilerFeaSession.encodeStep(enc, {
-      iterations: 96, // 1 single compute pass (< 0.25 ms) — converges full thermal + Lamé hoop equilibrium!
-      dtThermalS: dtS,
-      requestReadback: shouldReadCore
-    });
-    // Step Unified Stage 3D Locomotive Machine Solids (Fe97Ni3 boiler hoop + Cu firebox melt when dry!) in SAME CommandEncoder!
-    const isDryFirebox = state.boilerWaterLevelFrac < 0.20 && state.gpuMaxCoalTempK > 950.0;
-    const cuSinkT = isDryFirebox
-      ? Math.max(1500.0, state.gpuMaxCoalTempK)
-      : Math.max(tWaterLive, state.gpuAvgCopperFireboxK || state.boilerWaterTempK);
+    solidCoupler.encodeDeposit(enc);
     machineSolids.setLoads({
-      roleSinkT: [tWaterLive + tFireDelta * 0.15, cuSinkT, tWaterLive + tFireDelta * 0.25, 320.0],
-      roleHeatMWPerM3: [0.0, isDryFirebox ? 4500.0 : 1.5, 1.0, 0.0],
-      internalPressureMPa: Math.max(0.101, state.boilerPressureGaugeBar * 0.1)
+      gpuCoupled: true,
+      roleSinkT: [315.0, Math.max(320.0, tWaterLive), 340.0, 305.0],
+      roleHConv: [12.0, 35.0, 22.0, 18.0]
     });
     const doSolidsRead = machineSolids.encodeStep(enc, {
       substeps: 2,
       dtS,
+      iterations: 40,
       requestReadback: shouldReadCore
     });
 
@@ -2560,9 +2543,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
     const readPromises = [];
     if (doSteamRead) {
       readPromises.push(steamXpbdGpu.finishReadback());
-    }
-    if (doFeaRead) {
-      readPromises.push(boilerFeaSession.finishReadback());
     }
     if (doSolidsRead) {
       readPromises.push(machineSolids.finishReadback());
@@ -2657,7 +2637,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
     try { steamXpbdGpu.dispose(); } catch {}
-    try { boilerFeaSession.dispose(); } catch {}
+    try { solidCoupler.dispose(); } catch {}
     try { machineSolids.dispose(); } catch {}
     for (const b of [
       openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf,
@@ -2676,10 +2656,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
     materialBank,
     dynamicsSession,
     steamXpbdGpu,
-    boilerVesselSolid,
-    boilerFeaSession,
-    getBoilerFeaSession: () => boilerFeaSession,
-    getPrimaryFeaSession: () => boilerFeaSession,
+    boilerFeaSession: machineSolids,
+    getBoilerFeaSession: () => machineSolids,
+    getPrimaryFeaSession: () => machineSolids,
     getMachineSolidSession: () => machineSolids,
     gate2Indices: gate2.indices,
     get particleCount() { return NParts; },

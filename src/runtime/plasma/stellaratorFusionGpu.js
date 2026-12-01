@@ -28,9 +28,8 @@ import {
   resolveTokamakWallMaterials
 } from './tokamakFusionGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
-import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
-import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
 import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
   createSelfConsistentEmPicSessionWebGpu
@@ -332,6 +331,8 @@ struct StellaratorParticle {
 @group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W Island Divertor feedback!
+@group(0) @binding(7) var<storage, read> macro_state: array<vec4<f32>>;    // Live GPU ISS04 core T & W impurity!
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -479,14 +480,17 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let outside_wall = (psi_new > 1.58) || (R_new < max(0.35, sp.r0_m - sp.a_m * 2.2));
 
   if (outside_wall) {
-    hit_flag = 1.0;
+    // Preserve exact pre-respawn wall-impact azimuth & kinetic energy for GPU 3D W island-divertor strike deposition!
+    let impact_phi = atan2(pos.z, pos.x);
+    let impact_e = energy;
+    hit_flag = 1.0 + clamp(impact_e * 0.05, 0.06, 5.0);
     if (sp.allow_respawn == 1u && sp.b0_t > 0.12) {
       // Edge gas-puff / pellet fuel recycling ONLY (NEVER birth fusion alphas at the wall!)
       let r2 = stel_hash(i, sp.step_index * 3u + 2u);
       let r3 = stel_hash(i, sp.step_index * 3u + 3u);
       let rho = 0.16 + 0.70 * sqrt(r2);
       let th = r3 * 6.2831853;
-      let ph = stel_hash(i + 131u, sp.step_index) * 6.2831853;
+      let ph = impact_phi;
       let np = f32(sp.field_periods);
       let r_ax = sp.r0_m + sp.axis_exc * cos(np * ph);
       let z_ax = -sp.axis_exc * sin(np * ph);
@@ -514,7 +518,12 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       energy = 0.0;
     }
   } else {
-    hit_flag = 0.0;
+    // Preserve pre-respawn wall-strike latch cleanly across 4 substeps regardless of step_index alignment!
+    if (sp.allow_respawn == 0u) {
+      hit_flag = 0.0;
+    } else if (hit_flag > 0.5) {
+      hit_flag = select(0.0, hit_flag - 0.14, hit_flag > 0.64);
+    }
     if (species < 0.5) {
       // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel heating (zero vacuum braking at B0 == 0!)
       let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
@@ -529,7 +538,9 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let perp2 = cross(dir_v, perp1);
           let az = stel_hash(i + 283u, sp.step_index * 11u) * 6.2831853;
           let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
-          let target_e = sp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
+          let live_core_t = select(sp.core_temp_kev, clamp(macro_state[0].x, 0.18, 130.0), arrayLength(&macro_state) >= 4u && macro_state[3].w > 0.5);
+          let w_rad_cool = select(1.0, clamp(1.0 - solid_feedback[5].w * 0.08, 0.45, 1.0), arrayLength(&solid_feedback) >= 7u && solid_feedback[6].z > 1.0);
+          let target_e = live_core_t * w_rad_cool * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
           let v_tgt = 2.8 * sqrt(max(0.25, target_e) / 10.0);
           vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
         }
@@ -636,6 +647,130 @@ fn reduce_stellarator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 `;
 
+// 100% GPU-Native Stellarator Plasma Thermodynamics (ne20-scaled Bosch-Hale + ISS04 + Sudo + 2-Way W Island Divertor!)
+// 3 storage buffers (<= 8), `@workgroup_size(64)`, ZERO host 0D divertor ODE!
+const STELLARATOR_MACRO_GPU_WGSL = /* wgsl */ `
+struct StelMacroUniforms {
+  // x = dt_s, y = r0_m, z = a_m, w = b0_t
+  p0: vec4<f32>,
+  // x = ne20, y = aux_mw, z = iota_23, w = qi_opt
+  p1: vec4<f32>,
+  // x = eps_ripple, y = q_mev, z = charged_frac, w = fuel_id
+  p2: vec4<f32>,
+  // x = plasma_vol_m3, y = z_eff_fuel, z = 0, w = 0
+  p3: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: StelMacroUniforms;
+@group(0) @binding(1) var<storage, read> pic_tel: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> solid_feedback: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> macro_state: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> sc_probe: array<vec4<f32>>; // Live GPU B_0 from superconducting Biot-Savart!
+// macro_state:
+//   [0] = [core_temp_kev, 0.0, w_imp_frac, div_temp_k]
+//   [1] = [p_fus_mw, p_rad_mw, tau_e_s, sudo_frac]
+//   [2] = [0.0, p_trans_mw, sudo_limit_1e20, p_w_rad_mw]
+//   [3] = [p_brem_mw, p_sync_mw, 0.0, 1.0]
+
+fn eval_stel_bh_e21(fuel_id: u32, temp_kev: f32) -> f32 {
+  let T = clamp(temp_kev, 0.2, 200.0);
+  if (fuel_id == 0u) {
+    let num = T * (1.51361e-2 + T * (4.60643e-3 - T * 1.06750e-4));
+    let den = 1.0 + T * (7.51886e-2 + T * (1.35000e-2 + T * 1.36600e-5));
+    let theta = T / max(0.05, 1.0 - num / den);
+    let xi = pow(max(1.0e-6, (34.3827 * 34.3827) / (4.0 * theta)), 0.33333334);
+    return max(0.0, 1.17302e6 * theta * sqrt(xi / (1124656.0 * T * T * T)) * exp(-3.0 * xi));
+  }
+  if (fuel_id == 2u) {
+    let num = T * (6.41918e-3 - T * 1.91080e-5);
+    let den = 1.0 + T * (-2.02896e-3 + T * 1.35776e-4);
+    let theta = T / max(0.05, 1.0 - num / den);
+    let xi = pow(max(1.0e-6, (68.7508 * 68.7508) / (4.0 * theta)), 0.33333334);
+    return max(0.0, 5.51036e5 * theta * sqrt(xi / (1124572.0 * T * T * T)) * exp(-3.0 * xi));
+  }
+  let n1 = T * 5.85778e-3;
+  let d1 = 1.0 + T * (7.68222e-3 - T * 2.96400e-6);
+  let th1 = T / max(0.05, 1.0 - n1 / d1);
+  let x1 = pow(max(1.0e-6, (31.3970 * 31.3970) / (4.0 * th1)), 0.33333334);
+  return max(0.0, 1.10908e4 * th1 * sqrt(x1 / (937814.0 * T * T * T)) * exp(-3.0 * x1));
+}
+
+@compute @workgroup_size(64)
+fn step_stellarator_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
+  if (lid_v.x != 0u) { return; }
+  let dt = max(0.002, u.p0.x);
+  let r0 = max(0.5, u.p0.y);
+  let a = max(0.15, u.p0.z);
+  let has_sc_probe = (arrayLength(&sc_probe) > 0u) && (sc_probe[0].w >= 0.0);
+  let b0 = select(max(0.0, u.p0.w), max(0.0, sc_probe[0].w), has_sc_probe);
+  let ne20 = max(0.05, u.p1.x);
+  let aux_mw = max(0.0, u.p1.y);
+  let iota23 = max(0.1, u.p1.z);
+  let qi_opt = max(0.2, u.p1.w);
+  let eps_rip = max(0.002, u.p2.x);
+  let q_mev = max(0.1, u.p2.y);
+  let ch_frac = clamp(u.p2.z, 0.0, 1.0);
+  let fuel_id = u32(round(u.p2.w));
+  let vol = max(1.0, u.p3.x);
+  let z_fuel = max(1.0, u.p3.y);
+
+  let conf = clamp(pic_tel[0].x, 0.0, 1.0);
+  let wall_hit = clamp(pic_tel[0].y, 0.0, 1.0);
+  let trap = clamp(pic_tel[0].z, 0.0, 1.0);
+
+  // Live 2-Way GPU Feedback from 3D Volumetric W Island Divertor Solids!
+  let solid_ready = solid_feedback[6].z > 1.0;
+  let w_temp_3d = select(760.0, max(350.0, solid_feedback[2].w), solid_ready);
+  let w_breach_m2 = select(0.0, max(0.0, solid_feedback[5].w), solid_ready);
+  let w_ablated_f = select(0.0, 1.0 - clamp(solid_feedback[4].w, 0.0, 1.0), solid_ready);
+
+  var m0 = macro_state[0];
+  var T = clamp(m0.x, 0.18, 130.0);
+  var w_imp = clamp(m0.z, 1.0e-5, 0.022);
+
+  let subl_drive = max(0.0, (w_temp_3d - 1850.0) / 1200.0);
+  let melt_influx = clamp(w_breach_m2 * 0.0006 + w_ablated_f * 0.008, 0.0, 0.018);
+  let tgt_w = clamp(1.2e-5 + subl_drive * subl_drive * 5.0e-4 + melt_influx + wall_hit * 2.5e-4, 1.2e-5, 0.022);
+  w_imp = clamp(w_imp + (tgt_w - w_imp) * min(1.0, dt * 2.8), 1.2e-5, 0.022);
+
+  let ni20 = ne20 * select(0.92, 0.66, fuel_id == 2u);
+  let pair_f = select(0.25, 0.50, fuel_id == 1u);
+  let sv_e21 = eval_stel_bh_e21(fuel_id, T);
+  let p_fus_mw = pair_f * ni20 * ni20 * sv_e21 * (q_mev * 1.6021766) * vol * 0.42 * conf;
+  let p_alpha_mw = p_fus_mw * ch_frac;
+  let p_heat_mw = aux_mw + p_alpha_mw;
+
+  let z_eff = z_fuel + w_imp * 1800.0;
+  let p_brem_mw = 5.35e-3 * z_eff * ne20 * ne20 * sqrt(T) * vol * 0.46;
+  let p_sync_mw = 6.2e-8 * ne20 * T * T * b0 * b0 * vol * 0.05;
+  let l_w_e34 = 4200.0 / (1.0 + 0.06 * abs(T - 3.5));
+  let p_w_rad_mw = w_imp * ne20 * ne20 * l_w_e34 * vol * 0.65;
+  let sudo_lim = select(0.05, 0.25 * sqrt((max(1.0, p_heat_mw) * b0) / max(0.05, a * a * r0)), b0 > 0.05);
+  let sudo_frac = ne20 / max(0.05, sudo_lim);
+  let sudo_pen = select(0.0, (sudo_frac - 1.0) * p_heat_mw * 0.85, sudo_frac > 1.0);
+  let p_rad_mw = p_brem_mw + p_sync_mw + p_w_rad_mw + sudo_pen;
+
+  let p_abs = max(1.5, p_heat_mw - p_rad_mw * 0.4);
+  let tau_iss = select(
+    0.002,
+    0.134 * pow(a, 2.28) * pow(r0, 0.64) * pow(p_abs, -0.61) * pow(ne20 * 10.0, 0.54) * pow(max(0.05, b0), 0.84) * pow(iota23, 0.41) * qi_opt,
+    b0 > 0.1
+  );
+  let trap_pen = 1.0 / (1.0 + max(0.0, trap - 0.12) * pow(max(1.0e-4, eps_rip / 0.02), 1.2) * 0.85);
+  let tau_e = clamp(tau_iss * trap_pen * max(0.01, conf), 0.002, 18.0);
+
+  let heat_cap = max(0.25, 4.80653e-2 * ne20 * vol * 0.48);
+  let p_trans_mw = (heat_cap * T) / tau_e;
+  let dT = clamp(((p_heat_mw - p_rad_mw - p_trans_mw) / heat_cap) * dt, -7.0, 7.0);
+  T = clamp(T + dT, 0.18, 130.0);
+
+  macro_state[0] = vec4<f32>(T, 0.0, w_imp, w_temp_3d);
+  macro_state[1] = vec4<f32>(p_fus_mw, p_rad_mw, tau_e, sudo_frac);
+  macro_state[2] = vec4<f32>(0.0, p_trans_mw, sudo_lim, p_w_rad_mw);
+  macro_state[3] = vec4<f32>(p_brem_mw, p_sync_mw, z_eff, 1.0);
+}
+`;
+
 const GPU_BUF = Object.freeze({
   MAP_READ: 0x0001,
   COPY_SRC: 0x0004,
@@ -726,18 +861,41 @@ export function createStellaratorFusionSessionWebGpu(device, {
     label: `${label}-em-pic`
   });
 
-  // Live Stage 3B Unified Multi-Material Stellarator Machine Solids (20 Modular casings + 3D Twisted Vessel + W Island Divertor!)
+  // Single Authoritative 3D Volumetric Multi-Material Stellarator Continuum Solids
+  // (Modular casings + Helical-Bean Vessel + W Island Divertor — Live Stage 1 A3 + 2^-149 Mass!)
   const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
     facility: 'stellarator',
     geom: {
       R0: eq.R0, a: eq.a, kappa: eq.kappa, fieldPeriods: eq.fieldPeriods,
       axisExcursionM: eq.axisExcursionM, B0: eq.B0
     },
+    gpuCoupledMode: true,
     label: `${label}-machine-solids`
+  });
+  // 100% GPU Stellarator Plasma Macro Thermodynamics & 2-Way W Island Divertor Feedback Buffers!
+  const macroUniformBuf = device.createBuffer({ label: `${label}-macro-u`, size: 64, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const macroStateBuf = device.createBuffer({ label: `${label}-macro-state`, size: 64, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  const macroReadBuf = device.createBuffer({ label: `${label}-macro-read`, size: 64, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+  const dummyScProbeBuf = device.createBuffer({ label: `${label}-sc-probe-dummy`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  device.queue.writeBuffer(dummyScProbeBuf, 0, new Float32Array([0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]));
+  device.queue.writeBuffer(macroStateBuf, 0, new Float32Array([
+    state.coreTempKev, 0.0, 1.2e-5, state.divertorTempK,
+    0.0, 0.0, 0.8, 0.5,
+    0.0, 20.0, 2.0, 0.0,
+    0.0, 0.0, 1.0, 1.0
+  ]));
+
+  const solidCoupler = createMagneticPlasmaSolidCouplerWebGpu(device, {
+    machineSolids,
+    particlesBuffer: particlesBuf,
+    particleCount,
+    macroStateBuffer: macroStateBuf,
+    facility: 'stellarator',
+    label: `${label}-solid-coupler`
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v5',
+    cacheKey: 'ulg-stellarator-pic-boris.v7',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
@@ -747,7 +905,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'read-only-storage')
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage'),
+      computeBufferBinding(7, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -761,9 +921,23 @@ export function createStellaratorFusionSessionWebGpu(device, {
       computeBufferBinding(2, 'storage')
     ]
   });
+  const macroPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-stellarator-macro-gpu.v2',
+    label: `${label}-macro`,
+    code: STELLARATOR_MACRO_GPU_WGSL,
+    entryPoint: 'step_stellarator_macro_gpu',
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'read-only-storage'),
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'storage'),
+      computeBufferBinding(4, 'read-only-storage')
+    ]
+  });
 
   let attachedMachine = null;
   let boundBiotBuf = dummyBiotBuf;
+  let boundScProbeBuf = dummyScProbeBuf;
   const buildPicBindGroup = (bBuf) => createCachedExplicitBindGroup(device, {
     layout: picPipe.bindGroupLayout,
     label: `${label}-bg-pic`,
@@ -773,17 +947,42 @@ export function createStellaratorFusionSessionWebGpu(device, {
       { binding: 2, resource: { buffer: bBuf } },
       { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
-      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
+      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+      { binding: 7, resource: { buffer: macroStateBuf } }
+    ]
+  });
+  const buildMacroBindGroup = (probeBuf) => createCachedExplicitBindGroup(device, {
+    layout: macroPipe.bindGroupLayout,
+    label: `${label}-bg-macro`,
+    entries: [
+      { binding: 0, resource: { buffer: macroUniformBuf } },
+      { binding: 1, resource: { buffer: telBuf } },
+      { binding: 2, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+      { binding: 3, resource: { buffer: macroStateBuf } },
+      { binding: 4, resource: { buffer: probeBuf } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
+  let bgMacro = buildMacroBindGroup(boundScProbeBuf);
+  let gpuMacroSnap = null;
+  let gpuMacroLive = false;
 
   function attachBiotSavartGrid(machineSession = null) {
+    if (attachedMachine && attachedMachine !== machineSession) {
+      attachedMachine?.attachMachineSolidFeedback?.(null);
+    }
     attachedMachine = machineSession || null;
+    attachedMachine?.attachMachineSolidFeedback?.(machineSolids.getFeedbackBuffer());
     const nextBuf = attachedMachine?.getResidentBiotSavartGridBuffer?.() || dummyBiotBuf;
+    const nextProbe = attachedMachine?.getProbeOutBuffer?.() || dummyScProbeBuf;
     if (nextBuf !== boundBiotBuf) {
       boundBiotBuf = nextBuf;
       bgPic = buildPicBindGroup(boundBiotBuf);
+    }
+    if (nextProbe !== boundScProbeBuf) {
+      boundScProbeBuf = nextProbe;
+      bgMacro = buildMacroBindGroup(boundScProbeBuf);
     }
   }
   const bgRed = createCachedExplicitBindGroup(device, {
@@ -796,111 +995,61 @@ export function createStellaratorFusionSessionWebGpu(device, {
     ]
   });
 
-  // Live 3D GPU Tetrahedral FEA on the hollow Austenitic Stainless Steel (Fe70Cr19Ni11) Stellarator Cryostat!
-  // Strictly dogfoods peercompute.ulg.convex-solid.v1 + convex-solid-fea-gpu@1 (1 compute pass/step!)
-  const cryostatSolid = createConvexCylinderSolid({
-    id: 'stellarator-cryostat-shell',
-    radius: Math.max(2.6, eq.R0 + eq.a * 2.2),
-    length: Math.max(3.6, eq.a * eq.kappa * 3.8),
-    axis: 'y',
-    segments: 20,
-    materialId: 'Fe70Cr19Ni11',
-    wallThicknessM: 0.050,
-    endWallThicknessM: 0.065,
-    openEnds: false,
-    initialTempK: 295.0
-  });
-  const cryostatFea = createConvexSolidFeaSessionWebGpu(device, {
-    solid: cryostatSolid,
-    radialLayers: 2,
-    axialDivs: 4,
-    circumferentialDivs: 20,
-    boundaryMode: 'vessel-symmetric',
-    closedEnds: true,
-    refTempK: 295.0,
-    initialTempK: 295.0,
-    pInnerPa: 1.013e5 + (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05,
-    tInnerK: 245.0,
-    hInnerWM2K: 85.0,
-    tOuterK: 295.0,
-    hOuterWM2K: 25.0,
-    label: `${label}-cryostat-fea`
-  });
-
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
   let stepIndex = 0;
   let simTimeS = 0;
   let disposed = false;
   let telInFlight = false;
 
-  function evolveStellaratorThermodynamics(dtMacroS) {
+  // Format read-only telemetry strictly from GPU-evolved `macroStateBuf` + `machineSolids` + `emPic` (ZERO host 0D divertor ODE!)
+  function evolveStellaratorThermodynamics() {
     eq = computeStellaratorEquilibriumMetrics(state);
     const ch = nuclearBank.channels[state.fuel];
     const ne = eq.ne20 * 1e20;
     const ni = ne * (state.fuel === TOKAMAK_FUELS.DHe3 ? 0.66 : 0.92);
-    const T = Math.max(0.25, state.coreTempKev);
+    const solTel = machineSolids.getTelemetry();
+    const T = gpuMacroSnap ? gpuMacroSnap[0] : Math.max(0.25, state.coreTempKev);
+    const wImp = gpuMacroSnap ? gpuMacroSnap[2] : 1.2e-5;
+    const divTempK = gpuMacroSnap
+      ? Math.max(gpuMacroSnap[3], solTel?.roleMaxTempK?.[3] || 0)
+      : (solTel?.roleMaxTempK?.[3] || state.divertorTempK);
+    state.coreTempKev = T;
+    state.divertorTempK = divTempK;
 
-    // 1. Bosch-Hale Fusion Reactivity (shared Gate 1 Q-values)
-    const sv = evaluateBoschHaleReactivityM3PerS(state.fuel, T);
-    const pairFactor = state.fuel === TOKAMAK_FUELS.DD ? 0.5 : 0.25;
-    const qJ = ch.qMeV * 1.602176634e-13;
-    const pFusMW = pairFactor * ni * ni * sv * qJ * eq.plasmaVolumeM3 * 0.42 * Math.max(0.0, state.confinementFracGpu) * 1e-6;
+    let pFusMW; let pRadMW; let tauES; let sudoFraction; let pTransMW; let sudoLimit1e20; let pBremMW; let pSyncMW; let pTungstenRadMW;
+    if (gpuMacroSnap) {
+      pFusMW = gpuMacroSnap[4];
+      pRadMW = gpuMacroSnap[5];
+      tauES = Math.max(0.002, gpuMacroSnap[6]);
+      sudoFraction = gpuMacroSnap[7];
+      pTransMW = gpuMacroSnap[9];
+      sudoLimit1e20 = gpuMacroSnap[10];
+      pTungstenRadMW = gpuMacroSnap[11];
+      pBremMW = gpuMacroSnap[12];
+      pSyncMW = gpuMacroSnap[13];
+    } else {
+      const sv = evaluateBoschHaleReactivityM3PerS(state.fuel, T);
+      const pairFactor = state.fuel === TOKAMAK_FUELS.DD ? 0.5 : 0.25;
+      pFusMW = pairFactor * ni * ni * sv * (ch.qMeV * 1.602176634e-13) * eq.plasmaVolumeM3 * 0.42 * Math.max(0.0, state.confinementFracGpu) * 1e-6;
+      pBremMW = 5.35e-37 * ch.zEffFuel * ne * ne * Math.sqrt(T) * eq.plasmaVolumeM3 * 0.46 * 1e-6;
+      pSyncMW = 6.2e-22 * ne * T * T * eq.B0 * eq.B0 * eq.plasmaVolumeM3 * 0.05 * 1e-6;
+      pTungstenRadMW = 0.0;
+      pRadMW = pBremMW + pSyncMW;
+      sudoLimit1e20 = eq.B0 > 0.05 ? 0.25 * Math.sqrt((Math.max(1.0, state.auxHeatingMW + pFusMW * ch.chargedFrac) * eq.B0) / Math.max(0.05, eq.a * eq.a * eq.R0)) : 0.05;
+      sudoFraction = eq.ne20 / Math.max(0.05, sudoLimit1e20);
+      tauES = 0.8;
+      pTransMW = (3.0 * ne * 1.602176634e-16 * eq.plasmaVolumeM3 * 0.48 * 1e-6 * T) / tauES;
+    }
+
     const pAlphaMW = pFusMW * ch.chargedFrac;
     const pNeutronMW = pFusMW * ch.neutronFrac;
-
-    // Zero Ohmic current heating (I_p = 0!): purely ECRH/NBI + alpha self-heating!
-    const pHeatMW = state.auxHeatingMW + pAlphaMW;
-
-    // 2. Bremsstrahlung + Synchrotron + Sudo radiative density clamp (soft non-disruptive clamp!)
-    const pBremMW = 5.35e-37 * ch.zEffFuel * ne * ne * Math.sqrt(T) * eq.plasmaVolumeM3 * 0.46 * 1e-6;
-    const pSyncMW = 6.2e-22 * ne * T * T * eq.B0 * eq.B0 * eq.plasmaVolumeM3 * 0.05 * 1e-6;
-    // Sudo density limit n_Sudo [10^20 m^-3] = 0.25 * sqrt(P[MW] * B[T] / (a^2 * R))
-    const sudoLimit1e20 = eq.B0 > 0.05
-      ? 0.25 * Math.sqrt((Math.max(1.0, pHeatMW) * eq.B0) / Math.max(0.05, eq.a * eq.a * eq.R0))
-      : 0.05;
-    const sudoFraction = eq.ne20 / Math.max(0.05, sudoLimit1e20);
-    const sudoRadPenaltyMW = sudoFraction > 1.0 ? (sudoFraction - 1.0) * pHeatMW * 0.85 : 0.0;
-    const pRadMW = pBremMW + pSyncMW + sudoRadPenaltyMW;
-
-    // 3. ISS04 International Stellarator Scaling + Neoclassical 1/nu Helical-Ripple Optimization!
-    //    tau_E^ISS04 = 0.134 * a^2.28 * R^0.64 * P^-0.61 * n_19^0.54 * B^0.84 * iota_(2/3)^0.41 * f_ren
-    const pAbsMW = Math.max(1.5, pHeatMW - pRadMW * 0.4);
-    const tauIss04 = eq.B0 > 0.1
-      ? 0.134
-        * Math.pow(eq.a, 2.28)
-        * Math.pow(eq.R0, 0.64)
-        * Math.pow(pAbsMW, -0.61)
-        * Math.pow(eq.ne20 * 10.0, 0.54)
-        * Math.pow(eq.B0, 0.84)
-        * Math.pow(eq.iotaTwoThirds, 0.41)
-        * eq.qiOptimizationFactor
-      : 0.002;
-    // Couple live GPU-reduced helical mirror-trapped fraction directly into neoclassical 1/nu confinement penalty!
-    const trappedPenalty = 1.0 / (1.0 + Math.max(0.0, state.trappedHelicalFrac - 0.12) * Math.pow(eq.effectiveRippleEps / 0.02, 1.2) * 0.85);
-    const tauES = Math.max(0.002, Math.min(18.0, tauIss04 * trappedPenalty * Math.max(0.01, state.confinementFracGpu)));
-
-    // 4. Stored Thermal Energy Balance
-    const kevToJ = 1.602176634e-16;
-    const heatCapMJPerKev = 3.0 * ne * kevToJ * eq.plasmaVolumeM3 * 0.48 * 1e-6;
-    const wThMJ = heatCapMJPerKev * T;
-    const pTransMW = wThMJ / tauES;
-    const dT = ((pHeatMW - pRadMW - pTransMW) / Math.max(0.25, heatCapMJPerKev)) * dtMacroS;
-    state.coreTempKev = Math.max(0.18, Math.min(130.0, T + Math.max(-7.0, Math.min(7.0, dT))));
-
-    // 5. 5/5 Island Divertor Thermal-Capacity ODE (Gate 1-2 Tungsten rho * cp * skin depth + cooling + Stefan-Boltzmann!)
     const qDivMWm2 = Math.max(0.0, pTransMW * 0.72) / eq.islandDivertorAreaM2;
-    const wSkinMassKg = wallMats.tungsten.rhoSolid * eq.islandDivertorAreaM2 * 0.003;
-    const qCoolMWm2 = Math.min(12.5, Math.max(0.0, (state.divertorTempK - 420.0) * 0.018));
-    const pRadDivMW = 5.67e-8 * 0.38 * eq.islandDivertorAreaM2 * (Math.pow(state.divertorTempK, 4) - Math.pow(420.0, 4)) * 1e-6;
-    const dTDiv = (((qDivMWm2 - qCoolMWm2) * eq.islandDivertorAreaM2 - pRadDivMW) * 1e6 / Math.max(1e4, wSkinMassKg * wallMats.tungsten.cpJKgK)) * (dtMacroS * 2.5);
-    state.divertorTempK = Math.max(320.0, Math.min(wallMats.tungsten.meltTempK + 200.0, state.divertorTempK + dTDiv));
-
     const pExtMW = Math.max(0.05, state.auxHeatingMW);
     const fusionGainQ = pFusMW / pExtMW;
-    const lawsonTriple = ni * state.coreTempKev * tauES;
+    const lawsonTriple = ni * T * tauES;
     const ignited = pAlphaMW >= (pRadMW + pTransMW) * 0.98 && pFusMW > 5.0;
     const b2 = Math.max(1e-4, eq.B0 * eq.B0 + eq.bPolEffT * eq.bPolEffT);
-    const betaPct = ((2.0 * ne * state.coreTempKev * kevToJ) / (b2 / (2.0 * 4.0 * Math.PI * 1e-7))) * 100.0;
+    const betaPct = ((2.0 * ne * T * 1.602176634e-16) / (b2 / (2.0 * 4.0 * Math.PI * 1e-7))) * 100.0;
     const neutronWallLoadMWm2 = pNeutronMW / Math.max(1.0, eq.firstWallAreaM2);
     const tritiumBreedingRatio = state.fuel === TOKAMAK_FUELS.DT && pNeutronMW > 0.1
       ? (0.86 + 0.52 * state.li6EnrichmentFrac)
@@ -931,14 +1080,17 @@ export function createStellaratorFusionSessionWebGpu(device, {
       sudoLimit1e20,
       sudoFraction,
       disruptionFree: true,
-      coreTempKev: state.coreTempKev,
-      coreTempMK: state.coreTempKev * 11.6045,
+      coreTempKev: T,
+      coreTempMK: T * 11.6045,
       fusionPowerMW: pFusMW,
       alphaPowerMW: pAlphaMW,
       neutronPowerMW: pNeutronMW,
       auxHeatingMW: state.auxHeatingMW,
       bremLossMW: pBremMW,
       syncLossMW: pSyncMW,
+      tungstenRadLossMW: pTungstenRadMW,
+      tungstenImpurityFrac: wImp,
+      gpuPlasmaMacroActive: gpuMacroLive,
       transportLossMW: pTransMW,
       tauES,
       fusionGainQ,
@@ -946,7 +1098,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
       lawsonTriple,
       betaPct,
       divertorHeatFluxMWm2: qDivMWm2,
-      divertorTempK: state.divertorTempK,
+      divertorTempK: divTempK,
       divertorMeltTempK: wallMats.tungsten.meltTempK,
       neutronWallLoadMWm2,
       tritiumBreedingRatio,
@@ -955,10 +1107,10 @@ export function createStellaratorFusionSessionWebGpu(device, {
       wallHitFrac: state.wallHitFracGpu,
       alphaFrac: state.alphaFracGpu,
       cryostatFeaActive: true,
-      cryostatFeaMaxVonMisesMPa: cryostatFea.getTelemetry()?.maxVonMisesMPa || 0,
-      cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
-      cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
-      cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      cryostatFeaMaxVonMisesMPa: solTel.maxVonMisesMPa || 0,
+      cryostatFeaAvgHoopMPa: solTel.avgHoopMPa || 0,
+      cryostatFeaSafetyFactor: solTel.safetyFactor || 9.9,
+      cryostatFeaMaxTempK: solTel.maxTempK || 295.0,
       emPicActive: true,
       emPicFft3dDim: emPic.gridDim,
       emPicMaxESelf: emPic.getTelemetry().maxESelf,
@@ -966,11 +1118,13 @@ export function createStellaratorFusionSessionWebGpu(device, {
       emPicGpuFusionPowerMW: emPic.getTelemetry().gpuFusionPowerMW,
       emPicNetToroidalCurrentProxy: emPic.getTelemetry().netToroidalCurrentProxy,
       unifiedMachineSolidsActive: true,
-      machineSolidMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
-      machineSolidMaxDispM: machineSolids.getTelemetry().maxDispM,
-      machineSolidMeltedCount: machineSolids.getTelemetry().meltedCellCount,
-      machineSolidFracturedCount: machineSolids.getTelemetry().fracturedCellCount,
-      machineSolidMaxTempK: machineSolids.getTelemetry().maxTempK,
+      machineSolidMaxVonMisesMPa: solTel.maxVonMisesMPa,
+      machineSolidMaxDispM: solTel.maxDispM,
+      machineSolidExactMassConserved: solTel.exactMassLedgerConserved,
+      machineSolidA3Active: solTel.a3Active,
+      machineSolidMeltedCount: solTel.meltedCellCount,
+      machineSolidFracturedCount: solTel.fracturedCellCount,
+      machineSolidMaxTempK: solTel.maxTempK,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1024,14 +1178,21 @@ export function createStellaratorFusionSessionWebGpu(device, {
     if (disposed) return lastTelemetry;
     const nSub = Math.max(1, Math.min(24, Math.trunc(substeps)));
     const safeDt = Math.max(0.002, Math.min(0.025, Number(dtPic) || 0.010));
-    lastTelemetry = evolveStellaratorThermodynamics(dtMacroS);
+    eq = computeStellaratorEquilibriumMetrics(state);
     writeParams(safeDt);
 
-    const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
-    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
-    // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
     const fuelIdxNow = state.fuel === TOKAMAK_FUELS.DD ? 1 : (state.fuel === TOKAMAK_FUELS.DHe3 ? 2 : 0);
     const chNow = nuclearBank.channels[state.fuel] || nuclearBank.channels['D-T'];
+    device.queue.writeBuffer(macroUniformBuf, 0, new Float32Array([
+      dtMacroS, eq.R0, eq.a, eq.B0,
+      eq.ne20, state.auxHeatingMW, eq.iotaTwoThirds, eq.qiOptimizationFactor,
+      eq.effectiveRippleEps, chNow.qMeV, chNow.chargedFrac, fuelIdxNow,
+      eq.plasmaVolumeM3, chNow.zEffFuel, 0.0, 0.0
+    ]));
+
+    const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
+    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped' && macroReadBuf.mapState === 'unmapped';
+    // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
     const doEmRead = emPic.encodeSolve(enc, {
       cSim: 32.0,
       eLoopDrift: 0.0,
@@ -1056,61 +1217,69 @@ export function createStellaratorFusionSessionWebGpu(device, {
     pass.setPipeline(redPipe.pipeline);
     pass.setBindGroup(0, bgRed);
     pass.dispatchWorkgroups(1);
+    pass.setPipeline(macroPipe.pipeline);
+    pass.setBindGroup(0, bgMacro);
+    pass.dispatchWorkgroups(1);
     pass.end();
+    gpuMacroLive = true;
 
     if (doTel) {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
+      enc.copyBufferToBuffer(macroStateBuf, 0, macroReadBuf, 0, 64);
     }
-    // Step live hollow Fe70Cr19Ni11 Stellarator Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
-    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
-    const magPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
-      ? machineLorentzPa
-      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05;
-    cryostatFea.setLoads({
-      pInnerPa: 1.013e5 + magPressPa,
-      tInnerK: 245.0 + Math.min(240.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 65.0)
-    });
-    const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
-    // Step Unified Stage 3B Stellarator Machine Solid Assembly in SAME CommandEncoder!
+    // True 2-Way GPU-to-GPU Coupling: Live 64x12x12 raw Biot-Savart |B(x)|^2/(2*mu0) + live GPU PIC island-divertor
+    // strikes directly into 3D Volumetric Stellarator Solids (multiplied on GPU by live macro_state[2].y!)
     const mTel = attachedMachine?.getTelemetry?.();
-    const realMagPressMPa = Number.isFinite(mTel?.lorentzPressurePa)
-      ? mTel.lorentzPressurePa * 1e-6
-      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 1e-6;
+    const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
+    const useBiotLive = Boolean(bsInfo?.active && boundBiotBuf !== dummyBiotBuf);
     const cryoT = mTel?.cryoBathTempK ?? (eq.B0 >= 6.5 ? 20.0 : 4.2);
-    const divFlux = lastTelemetry.divertorHeatFluxMWm2 || 0.0;
+    solidCoupler.encodeDeposit(enc, {
+      biotGridBuf: useBiotLive ? boundBiotBuf : null,
+      rzBounds: bsInfo?.rzBounds || [3.5, 7.5, -2.5, 2.5],
+      useBiot: useBiotLive,
+      pVacPa: 101325.0,
+      neutronWallMWm3: (lastTelemetry.neutronWallLoadMWm2 || 0) * 1.0,
+      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) * 18.0,
+      strikeEnergyScaleKW: 9.5 * (4096.0 / Math.max(256.0, particleCount)),
+      r0OrRingR: eq.R0,
+      aOrPipeR: eq.a,
+      kappa: eq.kappa,
+      bFallbackT: eq.B0
+    });
     machineSolids.setLoads({
-      roleSinkT: [cryoT, cryoT, 480.0 + (lastTelemetry.neutronWallLoadMWm2 || 0) * 45.0, Math.max(760.0, state.divertorTempK)],
-      roleHeatMWPerM3: [(mTel?.jouleHeatingMW || 0) * 18.0, 0.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 1.0, state.divertorTempK > 2400.0 ? Math.max(4000.0, divFlux * 220.0) : divFlux * 1.2],
-      internalPressureMPa: 0.101,
-      lorentzPressureMPa: realMagPressMPa,
-      bFieldT: eq.B0,
-      cryoCoolFrac: mTel?.cryoCoolPowerFrac ?? 1.0
+      gpuCoupled: true,
+      roleSinkT: [cryoT, cryoT, 440.0, 420.0],
+      roleHConv: [420.0 * Math.max(0.05, mTel?.cryoCoolPowerFrac ?? 1.0), 360.0, 150.0, 2200.0]
     });
     const doSolidsRead = machineSolids.encodeStep(enc, { substeps: 2, dtS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
     if (doEmRead) await emPic.finishReadback();
-    if (doFeaRead) await cryostatFea.finishReadback();
     if (doSolidsRead) await machineSolids.finishReadback();
 
     if (doTel) {
       try {
-        await telReadBuf.mapAsync(GPU_BUF.MAP_READ);
+        await Promise.all([
+          telReadBuf.mapAsync(GPU_BUF.MAP_READ),
+          macroReadBuf.mapAsync(GPU_BUF.MAP_READ)
+        ]);
         if (!disposed) {
           const f = new Float32Array(telReadBuf.getMappedRange(0, 32));
           state.confinementFracGpu = Math.max(0, Math.min(1, f[0]));
           state.wallHitFracGpu = Math.max(0, Math.min(1, f[1]));
           state.trappedHelicalFrac = Math.max(0, Math.min(1, f[2]));
           state.alphaFracGpu = Math.max(0, Math.min(1, f[3]));
-          lastTelemetry = evolveStellaratorThermodynamics(0.0);
+          gpuMacroSnap = new Float32Array(macroReadBuf.getMappedRange(0, 64).slice(0));
         }
         try { telReadBuf.unmap(); } catch {}
+        try { macroReadBuf.unmap(); } catch {}
       } catch (err) {
         if (!disposed && err?.name !== 'AbortError') throw err;
       } finally {
         telInFlight = false;
       }
     }
+    lastTelemetry = evolveStellaratorThermodynamics();
     return lastTelemetry;
   }
 
@@ -1147,10 +1316,12 @@ export function createStellaratorFusionSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    try { cryostatFea.dispose(); } catch {}
+    try { attachedMachine?.attachMachineSolidFeedback?.(null); } catch {}
+    attachedMachine = null;
+    try { solidCoupler.dispose(); } catch {}
     try { machineSolids.dispose(); } catch {}
     try { emPic.dispose(); } catch {}
-    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
+    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, dummyScProbeBuf, telBuf, telReadBuf, macroUniformBuf, macroStateBuf, macroReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
   }
@@ -1165,8 +1336,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
     getEquilibrium: () => eq,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
-    getCryostatFeaSession: () => cryostatFea,
-    getPrimaryFeaSession: () => cryostatFea,
+    getCryostatFeaSession: () => machineSolids,
+    getPrimaryFeaSession: () => machineSolids,
     getMachineSolidSession: () => machineSolids,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,

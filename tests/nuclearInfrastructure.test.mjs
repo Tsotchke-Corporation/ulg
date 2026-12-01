@@ -227,20 +227,30 @@ test('Chernobyl RBMK 3D Spatial Core Grid, 4 Rod Banks & Zero Fake-Animation Sou
     assert.ok(picSrc.includes('sample_biot_savart_toroidal'), `${rel} must trilinearly sample toroidal 3D Biot-Savart grid`);
     assert.ok(picSrc.includes('attachBiotSavartGrid'), `${rel} must expose attachBiotSavartGrid(machineSession)`);
     assert.ok(picSrc.includes('(vel / gamma_p)'), `${rel} must use exact relativistic 4-velocity Boris push (vel / gamma_p)`);
-    assert.ok(picSrc.includes('createConvexSolidFeaSessionWebGpu'), `${rel} must dogfood ULG 3D GPU FEA on its cryostat shell`);
+    assert.ok(picSrc.includes('createMachineSolidAssemblySessionWebGpu'), `${rel} must dogfood ULG 3D volumetric multi-material continuum solids`);
+    assert.ok(!picSrc.includes('createConvexSolidFeaSessionWebGpu'), `${rel} must NOT keep a duplicate legacy convexSolidFeaSession cylinder`);
   }
 
   // Zero-shortcut first-principles audits across all 5 nuclear engines & renderer
   const rbmkSpatialSrc = fs.readFileSync(new URL('../src/runtime/nuclear/rbmkSpatialCoreGpu.js', import.meta.url), 'utf8');
   assert.ok(!rbmkSpatialSrc.includes('-0.085'), 'RBMK spatial core must never use unphysical negative absorption cross-section');
   assert.ok(!rbmkSpatialSrc.includes('p_chan >= 12.6 || t_fuel >= 2150'), 'RBMK tube rupture must use pure hoop vs softened yield, not hardcoded thresholds');
-  assert.ok(rbmkSrc.includes('createConvexSolidFeaSessionWebGpu'), 'RBMK must dogfood 3D GPU FEA on its Zr-2.5%Nb pressure tube');
+  assert.ok(rbmkSrc.includes('createMachineSolidAssemblySessionWebGpu'), 'RBMK must dogfood ULG 3D volumetric multi-material continuum solids');
+  assert.ok(!rbmkSrc.includes('createConvexSolidFeaSessionWebGpu'), 'RBMK must NOT keep a duplicate legacy pressureTubeFea cylinder');
+  assert.ok(!rbmkSrc.includes('Math.min(34.0'), 'RBMK must NOT clamp real channel pressure at 34 MPa');
+  assert.ok(!rbmkSrc.includes('tTubeInnerK > 1350'), 'RBMK must NOT use a binary 1350 K trigger hack');
   assert.ok(rbmkSrc.includes('waterBathChemical: true'), 'RBMK must enable Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 oxidation chemistry');
-  assert.ok(msrSrc.includes('createConvexSolidFeaSessionWebGpu'), 'Thorium MSR must dogfood 3D GPU FEA on its Hastelloy-N vessel');
+  assert.ok(msrSrc.includes('createMachineSolidAssemblySessionWebGpu'), 'Thorium MSR must dogfood ULG 3D volumetric multi-material continuum solids');
+  assert.ok(!msrSrc.includes('createConvexSolidFeaSessionWebGpu'), 'Thorium MSR must NOT keep a duplicate legacy vesselFea cylinder');
+  assert.ok(!msrSrc.includes('blackoutOn ? 950'), 'Thorium MSR must NOT use a fake 950 MW/m^3 blackout heater');
   assert.ok(!msrSrc.includes('sin(mp.time_s * 3.5'), 'Thorium MSR must not use scripted sin(time) Xe bubble wobble');
+  const tokSrc = fs.readFileSync(new URL('../src/runtime/plasma/tokamakFusionGpu.js', import.meta.url), 'utf8');
+  assert.ok(!tokSrc.includes('divMeltDrive'), 'Tokamak must NOT use a binary divMeltDrive trigger hack');
+  assert.ok(!tokSrc.includes('eq.Ip / 15.0'), 'Tokamak must NOT scale self-consistent EM-PIC bScale by host eq.Ip / 15.0');
   const accSrc = fs.readFileSync(new URL('../src/runtime/plasma/particleAcceleratorGpu.js', import.meta.url), 'utf8');
   assert.ok(!accSrc.includes('G_focus'), 'Accelerator must use pure div(B)=0, curl(B)=0 FODO quadrupoles without Maxwell-violating G_focus');
   assert.ok(!accSrc.includes('(ap.v_ref - v_now) * 0.65'), 'Accelerator must use oscillating RF phase stability, not an artificial speed thermostat');
+  assert.ok(!accSrc.includes('exp(-(c_phi * c_phi) * 28.0)'), 'Accelerator must sample live GPU TM_010 Nb RF cavity buffer, not analytic exp(-cos^2*28)');
   const renSrc = fs.readFileSync(new URL('../src/demos/ulgNuclearInfrastructureRenderer.js', import.meta.url), 'utf8');
   assert.ok(!renSrc.includes('cam_pos_time.w * 18.0'), 'Renderer must not animate RBMK cap hop with sin(time)');
   assert.ok(!renSrc.includes('cam_pos_time.w * 7.5'), 'Renderer must not animate RF cavities with sin(time)');

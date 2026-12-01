@@ -1582,7 +1582,8 @@ export async function bootNuclearInfrastructureDemo() {
     } else if (activeFacility === 'accelerator') {
       machineSession.setRuntimeParams({
         targetFieldT: operatorTargetFieldT,
-        coreHeatLoadMW: (tel.syncPowerMW || 0) + (tel.collimatorTempK || 300) * 0.08
+        coreHeatLoadMW: (tel.syncPowerMW || 0) + (tel.collimatorTempK || 300) * 0.08,
+        rfVoltageMV: Number(tel.rfVoltageMV) || 0.0
       });
     } else if (activeFacility === 'rbmk') {
       machineSession.setRuntimeParams({
@@ -1608,8 +1609,9 @@ export async function bootNuclearInfrastructureDemo() {
       if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
         session.setRuntimeParams({ toroidalFieldB0T: mTel.biotSavartFieldT });
       } else if (activeFacility === 'accelerator') {
+        // Keep operatorTargetFieldT as the nominal reference dipoleFieldT so Biot-Savart bs4.y / bs_ctrl.y is never cancelled!
         const dropFrac = Math.max(0.0, Math.min(1.0, 1.0 - mTel.biotSavartFieldT / Math.max(0.1, operatorTargetFieldT)));
-        session.setRuntimeParams({ dipoleFieldT: mTel.biotSavartFieldT, dipoleQuenchFrac: Math.max(dropFrac, mTel.quenchedFraction) });
+        session.setRuntimeParams({ dipoleQuenchFrac: Math.max(dropFrac, mTel.quenchedFraction) });
       }
     }
     return mTel;
@@ -1719,8 +1721,10 @@ export async function bootNuclearInfrastructureDemo() {
   rebuildControlsUi();
   updateTelemetryUi(session.getTelemetry());
 
-  // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF!
+  // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF,
+  // with an async stepInFlight guard so coupleAndStepMachine completes cleanly before session.step()!
   let sampleInFlight = false;
+  let stepInFlight = false;
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -1731,19 +1735,29 @@ export async function bootNuclearInfrastructureDemo() {
       frameCounter = 0; lastFpsMs = now;
     }
 
-    if (!paused) {
+    if (!paused && !stepInFlight) {
+      stepInFlight = true;
       simElapsedS += 0.016;
       const readTel = (frameCounter % 6) === 0;
       const dtM = activeFacility === 'msr' ? 0.12 : 0.06;
-      coupleAndStepMachine(dtM, readTel).catch(() => {});
-      const stepPromise = activeFacility === 'rbmk'
-        ? session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.06, readTelemetry: readTel })
-        : (activeFacility === 'msr'
-          ? session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.12, readTelemetry: readTel })
-          : session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: readTel }));
-      if (readTel) {
-        stepPromise.then((tel) => { if (!disposed) updateTelemetryUi(tel); }).catch(() => {});
-      }
+      const facSnap = activeFacility;
+      const sessSnap = session;
+      (async () => {
+        try {
+          await coupleAndStepMachine(dtM, readTel);
+          if (disposed || sessSnap !== session) return;
+          const tel = facSnap === 'rbmk'
+            ? await sessSnap.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.06, readTelemetry: readTel })
+            : (facSnap === 'msr'
+              ? await sessSnap.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.12, readTelemetry: readTel })
+              : await sessSnap.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: readTel }));
+          if (readTel && !disposed && sessSnap === session) updateTelemetryUi(tel);
+        } catch {
+          // Device/session reset during preset switch
+        } finally {
+          stepInFlight = false;
+        }
+      })();
       if ((frameCounter % 12) === 0 && !sampleInFlight && typeof session.readParticleSample === 'function') {
         sampleInFlight = true;
         session.readParticleSample(520).then((s) => {
@@ -1791,6 +1805,12 @@ export async function bootNuclearInfrastructureDemo() {
     setFacility: (facId) => { setFacility(facId); return session.getTelemetry(); },
     setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
     setMainLights: (on) => { setMainLights(on); return mainLights; },
+    setMachineOverlay: (on) => {
+      showMachineOverlay = Boolean(on);
+      rebuildMachineControlsUi();
+      syncUrlState();
+      return showMachineOverlay;
+    },
     setFidelityScale: (mode) => {
       fidelityScaleMode = String(mode || 'auto');
       fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
@@ -1800,6 +1820,9 @@ export async function bootNuclearInfrastructureDemo() {
     setMachineSimEnabled: (on) => {
       simulateMachineMaterials = Boolean(on);
       machineSession?.setRuntimeParams({ enabled: simulateMachineMaterials });
+      if (typeof session?.attachBiotSavartGrid === 'function') {
+        session.attachBiotSavartGrid(simulateMachineMaterials ? machineSession : null);
+      }
       rebuildMachineControlsUi();
       syncUrlState();
       return simulateMachineMaterials;

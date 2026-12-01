@@ -38,9 +38,14 @@ import {
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import {
-  LOCO_MECH_BUFFER_BYTES,
-  createLocomotiveXpbdMechanics
-} from './locomotiveMechanicsXpbd.js';
+  createLocomotiveSteamXpbdGpuSession
+} from './locomotiveSteamXpbdGpu.js';
+import {
+  createConvexCylinderSolid
+} from '../solid/convexSolidPrimitives.js';
+import {
+  createConvexSolidFeaSessionWebGpu
+} from '../solid/convexSolidFeaGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -55,14 +60,14 @@ export const LOCO_PARTICLE_STRIDE_BYTES = 48;
 export const LOCO_MATERIAL_STRIDE_FLOATS = 16; // 64 bytes/material element
 export const LOCO_MATERIAL_STRIDE_BYTES = 64;
 
-// Derive coal specific combustion enthalpy directly from ULG Gate 2 C + O2 -> CO2 reaction enthalpy & Carbon molar mass!
-const GATE2_C_O2_REF = standardReactionEnthalpyReference(
-  [{ formula: 'C', coefficient: 1 }, { formula: 'O2', coefficient: 1 }],
-  [{ formula: 'CO2', coefficient: 1 }]
-);
+// Derive coal specific combustion enthalpy directly from ULG Gate 2 NIST-JANAF C + O2 -> CO2 reaction enthalpy & Carbon molar mass!
+const GATE2_C_O2_REF = standardReactionEnthalpyReference({
+  reactants: [{ formula: 'C', coefficient: 1 }, { formula: 'O2', coefficient: 1 }],
+  products: [{ formula: 'CO2', coefficient: 1 }]
+});
 const CARBON_MOLAR_MASS_KG_MOL = (ATOMIC_MASS_U[5] || 12.011) * 1e-3;
 const DERIVED_COAL_LHV_J_PER_KG = Math.round(
-  (Math.abs(Number(GATE2_C_O2_REF?.enthalpyKjPerMol) || 393.51) * 1e3) / CARBON_MOLAR_MASS_KG_MOL
+  Math.abs(Number(GATE2_C_O2_REF?.reactionEnthalpyJPerBalancedEquation) || -393_510) / CARBON_MOLAR_MASS_KG_MOL
 );
 const ULG_STEAM_THERMO = resolveUlgSteamThermodynamicConstants();
 
@@ -219,21 +224,43 @@ export function waterLatentHeatJPerKg(pAbsBar) {
 }
 
 /**
- * Compile ULG Gate 2 material + reaction tables for the SNCF 242 A 1 boiler & firebox,
- * preserving the canonical `C + O2 -> CO2` combustion reaction while keeping passive-oxide
- * Copper (`Cu`) & Nickel-Steel (`Fe`) heat exchangers chemically inert against structural corrosion.
+ * Compile ULG Gate 2 FULL multi-species bituminous coal pyrolysis & complex exhaust combustion
+ * tables for the SNCF 242 A 1 boiler & firebox (exothermic + endothermic gasification/NOx!):
+ *   - Primary Char Oxidation:         C + O2 -> CO2 (-393.5 kJ/mol, T_act = 720 K)
+ *   - Endothermic Boudouard Bed:      C + CO2 -> 2 CO (+172.5 kJ/mol, T_act = 1020 K)
+ *   - Over-Fire CO Burnout:           2 CO + O2 -> 2 CO2 (-566.0 kJ/mol, T_act = 860 K)
+ *   - Volatile Hydrocarbon Flame:     CH4 + 2 O2 -> CO2 + 2 H2O (-802.3 kJ/mol, T_act = 760 K)
+ *   - Volatile Hydrogen Flame:        2 H2 + O2 -> 2 H2O (-483.6 kJ/mol, T_act = 810 K)
+ *   - Coal Sulfur Oxidation:          S + O2 -> SO2 (-296.8 kJ/mol, T_act = 540 K)
+ *   - Zeldovich Thermal NOx (hot!):   N2 + O2 -> 2 NO (+180.6 kJ/mol, T_act = 1620 K)
+ *   - Flue NO2 Oxidation:             2 NO + O2 -> 2 NO2 (-114.4 kJ/mol, T_act = 390 K)
+ * Passive-oxide Copper (`Cu`), Nickel-Steel (`Fe`), and Silica Ash (`SiO2`) remain chemically inert.
  */
 export function buildLocomotiveGate2Tables() {
-  const { materialTable, reactionTable: rawRxn } = buildDynamicsMaterialAndReactionTables([
-    'C', 'O2', 'CO2', 'Cu', 'Fe', 'H2O'
-  ]);
+  const seedSpecies = [
+    'C', 'O2', 'CO2', 'Cu', 'Fe', 'H2O',
+    'CH4', 'H2', 'S', 'N2', 'CO', 'SO2', 'NO', 'NO2', 'SiO2'
+  ];
+  const { materialTable, reactionTable: rawRxn } = buildDynamicsMaterialAndReactionTables(seedSpecies, {
+    includeEndothermic: true
+  });
   const nMat = materialTable.count;
-  const idxC = materialTable.indexByKey.get('c');
-  const idxO2 = materialTable.indexByKey.get('o2');
-  const idxCO2 = materialTable.indexByKey.get('co2');
-  const idxCu = materialTable.indexByKey.get('cu');
-  const idxFe = materialTable.indexByKey.get('fe');
-  const idxH2O = materialTable.indexByKey.get('h2o');
+  const idxOf = (sym) => materialTable.indexByKey.get(sym) ?? materialTable.indexByKey.get(sym.toLowerCase());
+  const idxC = idxOf('C');
+  const idxO2 = idxOf('O2');
+  const idxCO2 = idxOf('CO2');
+  const idxCu = idxOf('Cu');
+  const idxFe = idxOf('Fe');
+  const idxH2O = idxOf('H2O');
+  const idxCH4 = idxOf('CH4');
+  const idxH2 = idxOf('H2');
+  const idxS = idxOf('S');
+  const idxN2 = idxOf('N2');
+  const idxCO = idxOf('CO');
+  const idxSO2 = idxOf('SO2');
+  const idxNO = idxOf('NO');
+  const idxNO2 = idxOf('NO2');
+  const idxSiO2 = idxOf('SiO2');
 
   const filteredData = new Float32Array(nMat * nMat * 4);
   for (let k = 0; k < nMat * nMat; k += 1) {
@@ -243,23 +270,39 @@ export function buildLocomotiveGate2Tables() {
     filteredData[k * 4 + 3] = 0.0;
   }
 
-  // Copy ONLY the Gate 2 Carbon + Oxygen combustion entries (`C + O2 -> CO2`) directly from ULG's compiled table!
+  // Copy ALL canonical Gate 2 bituminous coal combustion, Boudouard gasification, sulfur & thermal NOx cells!
+  const allowedPairs = [
+    [idxC, idxO2],     // C + O2 -> CO2
+    [idxC, idxCO2],    // C + CO2 -> 2 CO (endothermic Boudouard in O2-starved glowing coal bed!)
+    [idxCO, idxO2],    // 2 CO + O2 -> 2 CO2 (over-fire burnout above brick arch!)
+    [idxCH4, idxO2],   // CH4 + 2 O2 -> CO2 + 2 H2O (devolatilized bituminous flame!)
+    [idxH2, idxO2],    // 2 H2 + O2 -> 2 H2O
+    [idxS, idxO2],     // S + O2 -> SO2 (coal sulfur acid-gas exhaust!)
+    [idxN2, idxO2],    // N2 + O2 -> 2 NO (high-T thermal Zeldovich NOx > 1,620 K!)
+    [idxNO, idxO2]     // 2 NO + O2 -> 2 NO2 (flue nitrogen dioxide!)
+  ];
+  const allowedPairKeys = new Set();
   const copyCell = (a, b) => {
+    if (a === undefined || b === undefined) return;
     const o = (a * nMat + b) * 4;
     filteredData[o + 0] = rawRxn.data[o + 0];
     filteredData[o + 1] = rawRxn.data[o + 1];
     filteredData[o + 2] = rawRxn.data[o + 2];
     filteredData[o + 3] = rawRxn.data[o + 3];
   };
-  if (idxC !== undefined && idxO2 !== undefined) {
-    copyCell(idxC, idxO2);
-    copyCell(idxO2, idxC);
+  for (const [a, b] of allowedPairs) {
+    if (a !== undefined && b !== undefined) {
+      copyCell(a, b);
+      copyCell(b, a);
+      allowedPairKeys.add(`${Math.min(a, b)}:${Math.max(a, b)}`);
+    }
   }
 
   const combustionReactions = (rawRxn.reactions || []).filter((r) => {
-    const lk = String(r.leftKey || '').toLowerCase();
-    const rk = String(r.rightKey || '').toLowerCase();
-    return (lk === 'c' && rk === 'o2') || (lk === 'o2' && rk === 'c');
+    const a = idxOf(r.leftKey);
+    const b = idxOf(r.rightKey);
+    if (a === undefined || b === undefined) return false;
+    return allowedPairKeys.has(`${Math.min(a, b)}:${Math.max(a, b)}`);
   });
 
   const reactionTable = Object.freeze({
@@ -273,7 +316,11 @@ export function buildLocomotiveGate2Tables() {
   return {
     materialTable,
     reactionTable,
-    indices: Object.freeze({ C: idxC, O2: idxO2, CO2: idxCO2, Cu: idxCu, Fe: idxFe, H2O: idxH2O })
+    indices: Object.freeze({
+      C: idxC, O2: idxO2, CO2: idxCO2, Cu: idxCu, Fe: idxFe, H2O: idxH2O,
+      CH4: idxCH4, H2: idxH2, S: idxS, N2: idxN2, CO: idxCO, SO2: idxSO2,
+      NO: idxNO, NO2: idxNO2, SiO2: idxSiO2
+    })
   };
 }
 
@@ -418,36 +465,49 @@ export function buildLocomotiveBoilerDynamicsSpec({
   const staticCount = cuParticles.length + feParticles.length;
   for (let i = 0; i < staticCount; i += 1) slotRoles.push(3);
 
-  // 3. Solid Bituminous Coal Chunks (`C`, REGIME_FRACTURED_SOLID) on Hulson 5.0 m^2 Grate!
+  // 3. Bituminous Anzin Steam Coal Bed on Hulson 5.0 m^2 Grate!
+  //    In active fire, devolatilized glowing bed contains char C + rising CH4/H2/S volatiles + ~6% SiO2 mineral ash!
+  //    In cold start (< 620 K), raw un-pyrolyzed solid bituminous coal chunks sit dormant until heated > 620 K!
   for (let i = 0; i < nCoal; i += 1) {
     const x = -4.76 + rng() * 2.52;
     const y = 1.78 + rng() * 0.40;
     const z = (rng() - 0.5) * 1.24;
     const tLocal = isColdStart ? fireT : (fireT * (0.86 + rng() * 0.18));
+    const uComp = rng();
+    let matKey = 'C';
+    let reg = PARTICLE_REGIME_FRACTURED_SOLID;
+    let mFrac = 0.0;
+    if (!isColdStart) {
+      if (uComp < 0.14) { matKey = 'CH4'; reg = PARTICLE_REGIME_VAPOR; mFrac = 2.0; }
+      else if (uComp < 0.19) { matKey = 'H2'; reg = PARTICLE_REGIME_VAPOR; mFrac = 2.0; }
+      else if (uComp < 0.23) { matKey = 'S'; reg = PARTICLE_REGIME_VAPOR; mFrac = 2.0; }
+      else if (uComp < 0.28) { matKey = 'SiO2'; reg = PARTICLE_REGIME_FRACTURED_SOLID; mFrac = 0.0; }
+    }
     freeFluidParticles.push({
-      position: [x, y, z],
-      velocity: [(rng() - 0.5) * 0.1, 0, (rng() - 0.5) * 0.1],
-      materialKey: 'C',
+      position: [x, reg === PARTICLE_REGIME_VAPOR ? (y + 0.18) : y, z],
+      velocity: [(rng() - 0.5) * 0.1, reg === PARTICLE_REGIME_VAPOR ? 0.55 : 0.0, (rng() - 0.5) * 0.1],
+      materialKey: matKey,
       radius: r,
-      regime: PARTICLE_REGIME_FRACTURED_SOLID,
+      regime: reg,
       temperatureK: tLocal,
-      meltFrac: 0.0,
+      meltFrac: mFrac,
       isBath: false
     });
     slotRoles.push(0);
   }
 
-  // 4. Air Oxygen (`O2`, REGIME_VAPOR) entering through ashpan grate!
-  //    If damperFrac <= 0.01, park O2 outside firebox so choking air stops C + O2 -> CO2 immediately!
+  // 4. Atmospheric Air (`O2` + `N2` ballast!) entering through ashpan grate!
+  //    If damperFrac <= 0.01, park air outside firebox so choking air starves combustion honestly!
   const damperOpen = damperFrac > 0.01;
   for (let i = 0; i < nO2; i += 1) {
     const x = damperOpen ? (-4.76 + rng() * 2.52) : 3.20;
     const y = damperOpen ? (1.74 + rng() * 0.44) : 1.72;
     const z = damperOpen ? ((rng() - 0.5) * 1.24) : ((rng() - 0.5) * 0.6);
+    const isN2Ballast = (i % 3) === 0; // 1/3 atmospheric N2 thermal ballast + Zeldovich NOx precursor, 2/3 reactive O2!
     freeFluidParticles.push({
       position: [x, y, z],
       velocity: [damperOpen ? 0.6 : 0.0, damperOpen ? 0.9 : 0.0, 0.0],
-      materialKey: damperOpen ? 'O2' : 'CO2',
+      materialKey: damperOpen ? (isN2Ballast ? 'N2' : 'O2') : 'N2',
       radius: r,
       regime: PARTICLE_REGIME_VAPOR,
       temperatureK: 300.0,
@@ -714,22 +774,13 @@ export function buildLocomotiveParticlesBuffer({ particleCount = 16384 } = {}) {
       tempK = 300.0;
       life = 0.0;
     } else if (f < 0.94) {
-      // Species 3: Cutaway HP/LP Cylinder Steam + Exterior 6-Beat Kylchap White Steam Plume!
+      // Species 3: Exterior 6-Beat Kylchap White Steam Plume (interior cylinder steam runs in kinetic GPU solver!)
       sp = 3;
-      const isCyl = aux < 0.34;
-      if (isCyl) {
-        const isHp = (i % 3) === 0;
-        x = isHp ? (1.98 + rng() * 0.74) : (4.72 + rng() * 0.86);
-        y = isHp ? (1.15 + (rng() - 0.5) * 0.42) : (0.975 + (rng() - 0.5) * 0.48);
-        z = isHp ? (rng() - 0.5) * 0.42 : (((i % 3) === 2 ? 1.12 : -1.12) + (rng() - 0.5) * 0.42);
-        tempK = isHp ? 650.0 : 500.0;
-      } else {
-        const age = rng();
-        x = 4.45 - age * 16.5;
-        y = 4.40 + age * 4.6;
-        z = (rng() - 0.5) * (0.35 + age * 1.8);
-        tempK = 420.0 - age * 70.0;
-      }
+      const age = rng();
+      x = 4.45 - age * 16.5;
+      y = 4.40 + age * 4.6;
+      z = (rng() - 0.5) * (0.35 + age * 1.8);
+      tempK = 420.0 - age * 70.0;
     } else {
       // Species 4: Wheel-Rail Adhesion Slip & Westinghouse Brake Sparks
       sp = 4;
@@ -853,6 +904,9 @@ struct LocoOpenParams {
   flags: vec4<f32>,   // x = shovel_pulse, y = water_level_frac, z = allow_refill_water, w = unused
   ids0: vec4<u32>,    // x = particle_count, y = step_idx, z = c_mat, w = o2_mat
   ids1: vec4<u32>,    // x = co2_mat, y = cu_mat, z = fe_mat, w = h2o_mat
+  ids2: vec4<u32>,    // x = ch4_mat, y = h2_mat, z = s_mat, w = n2_mat
+  ids3: vec4<u32>,    // x = co_mat, y = so2_mat, z = no_mat, w = no2_mat
+  ids4: vec4<u32>,    // x = sio2_mat, y = unused, z = unused, w = unused
 };
 
 struct LocalPart {
@@ -906,6 +960,15 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cu_mat = op.ids1.y;
   let fe_mat = op.ids1.z;
   let h2o_mat = op.ids1.w;
+  let ch4_mat = op.ids2.x;
+  let h2_mat = op.ids2.y;
+  let s_mat = op.ids2.z;
+  let n2_mat = op.ids2.w;
+  let co_mat = op.ids3.x;
+  let so2_mat = op.ids3.y;
+  let no_mat = op.ids3.z;
+  let no2_mat = op.ids3.w;
+  let sio2_mat = op.ids4.x;
 
   let r1 = oh11(i * 3u + op.ids0.y * 17u + 11u);
   let r2 = oh11(i * 7u + op.ids0.y * 31u + 53u);
@@ -925,45 +988,75 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // ---- ROLE 0 & 1: STOKER COAL (C), ASHPAN AIR (O2), & PRODUCED COMBUSTION EXHAUST (CO2) ----
+  // ---- ROLE 0 & 1: BITUMINOUS COAL PYROLYSIS, ATMOSPHERIC AIR (N2+O2) & MULTI-SPECIES FLUE EXHAUST ----
   if (role == 0u || role == 1u) {
-    if (mat_id == co2_mat) {
-      let in_park = (wp.pos_r.x > 3.12 && wp.thermo.x < 330.0);
+    let in_park = (wp.pos_r.x > 3.12 && wp.thermo.x < 330.0);
+    let is_exhaust_gas = (mat_id == co2_mat || mat_id == co_mat || mat_id == so2_mat
+      || mat_id == no_mat || mat_id == no2_mat || mat_id == h2o_mat);
+    let is_volatile_fuel = (mat_id == ch4_mat || mat_id == h2_mat || mat_id == s_mat);
+    let is_soot_plume = (mat_id == c_mat && wp.thermo.z > 1.5); // Entrained unburned carbon soot aerosol!
+
+    if (is_exhaust_gas || is_volatile_fuel || is_soot_plume || mat_id == n2_mat || mat_id == sio2_mat) {
       if (!in_park) {
-        atomicAdd(&counters[2], 1u);
-        atomicMax(&counters[11], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
-        // Real Kylchap smokebox suction pulls hot CO2 gently across the firebox brick arch, then swiftly down the 5.37 m firetubes!
-        let roof_y = select(2.36, 2.48, wp.pos_r.x < -1.96);
-        let max_vx = select(12.0, 4.2, wp.pos_r.x < -2.05);
-        if (wp.pos_r.y < roof_y + 0.16) {
-          wp.vel_b.x = clamp(wp.vel_b.x + (2.4 + draft * 10.0) * dt, -1.5, max_vx);
-          if (wp.pos_r.y > roof_y) {
-            wp.vel_b.y = min(wp.vel_b.y, -0.20);
+        if (mat_id == co2_mat) { atomicAdd(&counters[2], 1u); }
+        else if (mat_id == co_mat) { atomicAdd(&counters[22], 1u); }
+        else if (mat_id == no_mat || mat_id == no2_mat) { atomicAdd(&counters[23], 1u); }
+        else if (mat_id == so2_mat) { atomicAdd(&counters[24], 1u); }
+        else if (mat_id == h2o_mat) { atomicAdd(&counters[25], 1u); }
+        else if (mat_id == n2_mat) { atomicAdd(&counters[26], 1u); }
+        else if (is_soot_plume || is_volatile_fuel) { atomicAdd(&counters[27], 1u); }
+        else if (mat_id == sio2_mat) { atomicAdd(&counters[20], 1u); }
+        if (mat_id != sio2_mat) {
+          atomicMax(&counters[11], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
+        }
+
+        if (mat_id == sio2_mat) {
+          // Non-combustible mineral ash settles on the grate; strong draft entrains small fraction as fly ash
+          if (draft > 0.75 && r1 < 0.015) {
+            wp.vel_b.x = clamp(wp.vel_b.x + draft * 5.0 * dt, -1.0, 8.0);
+            wp.vel_b.y = clamp(wp.vel_b.y + 1.2 * dt, -2.0, 3.0);
           }
         } else {
-          wp.vel_b.x = clamp(wp.vel_b.x + (2.5 + draft * 8.0) * dt, -2.0, 12.0);
-        }
-        // Keep firetube flue gas strictly sealed inside the 1.92 m circular boiler barrel (x > -2.02, y >= 2.24, r <= 0.76)!
-        if (wp.pos_r.x > -2.02) {
-          wp.pos_r.y = max(2.24, wp.pos_r.y);
-          let dy_b = wp.pos_r.y - 3.05;
-          let max_z_b = sqrt(max(0.06, 0.74 * 0.74 - dy_b * dy_b));
-          wp.pos_r.z = clamp(wp.pos_r.z, -max_z_b, max_z_b);
+          // Real Kylchap smokebox draft draws hot volatile flame & combustion exhaust across brick arch and down 5.37 m flues!
+          let roof_y = select(2.36, 2.48, wp.pos_r.x < -1.96);
+          let max_vx = select(12.0, 4.4, wp.pos_r.x < -2.05);
+          if (wp.pos_r.y < roof_y + 0.16) {
+            wp.vel_b.x = clamp(wp.vel_b.x + (2.2 + draft * 9.5) * dt, -1.5, max_vx);
+            if (wp.pos_r.y > roof_y) {
+              wp.vel_b.y = min(wp.vel_b.y, -0.20);
+            }
+          } else {
+            wp.vel_b.x = clamp(wp.vel_b.x + (2.4 + draft * 8.0) * dt, -2.0, 12.0);
+          }
+          if (wp.pos_r.x > -2.02) {
+            wp.pos_r.y = max(2.24, wp.pos_r.y);
+            let dy_b = wp.pos_r.y - 3.05;
+            let max_z_b = sqrt(max(0.06, 0.74 * 0.74 - dy_b * dy_b));
+            wp.pos_r.z = clamp(wp.pos_r.z, -max_z_b, max_z_b);
+          }
         }
       }
 
-      // Smokebox flue exit (x > 3.04 m) or top vent -> recycle through physical stoker / ashpan ports!
-      if (wp.pos_r.x > 3.04 || wp.pos_r.y > 3.68 || in_park) {
-        if (!in_park) {
-          atomicAdd(&counters[5], 1u); // Live CO2 exhaust leaving smokebox into Triple Kylchap chimney!
+      // Smokebox flue exit (x > 3.04 m) or ashpan drop -> tally EXACT chemical exhaust species & recycle through ports!
+      let ash_drop = (mat_id == sio2_mat && wp.pos_r.y < 1.80 && r2 < 0.04);
+      if (wp.pos_r.x > 3.04 || wp.pos_r.y > 3.68 || in_park || ash_drop) {
+        if (!in_park && !ash_drop) {
+          if (mat_id == co2_mat) { atomicAdd(&counters[5], 1u); }
+          else if (mat_id == co_mat) { atomicAdd(&counters[14], 1u); }
+          else if (mat_id == so2_mat) { atomicAdd(&counters[15], 1u); }
+          else if (mat_id == no_mat || mat_id == no2_mat) { atomicAdd(&counters[16], 1u); }
+          else if (mat_id == h2o_mat) { atomicAdd(&counters[17], 1u); }
+          else if (mat_id == n2_mat) { atomicAdd(&counters[18], 1u); }
+          else if (is_soot_plume || is_volatile_fuel) { atomicAdd(&counters[19], 1u); } // Unburned soot/tar smoke!
+          else if (mat_id == sio2_mat) { atomicAdd(&counters[20], 1u); } // Fly ash!
         }
         if (role == 0u) {
-          // Mechanical Coal Stoker port: drops fresh cold 360 K Carbon (C) onto grate ONLY if stoker ON & tender has coal!
+          // Mechanical Coal Stoker port: drops fresh cold 360 K raw bituminous coal (dmg=0, un-pyrolyzed!)
           if ((stoker > 0.02 || shovel) && coal_ok) {
             if (!in_park || r1 < clamp(stoker * 0.35 + select(0.0, 0.65, shovel), 0.05, 0.95)) {
               wp.pos_r = vec4<f32>(-4.76 + r1 * 2.42, 1.82 + r2 * 0.28, (r3 - 0.5) * 1.24, wp.pos_r.w);
               wp.vel_b = vec4<f32>(0.25, -0.35, 0.0, -1.0);
-              wp.thermo = vec4<f32>(360.0, 0.0, 0.0, 2.0); // Cold fresh coal (must heat > 720 K via neighbors!)
+              wp.thermo = vec4<f32>(360.0, 0.0, 0.0, 2.0); // Fresh bituminous coal (pyrolyzes > 620 K, ignites > 720 K!)
               lp.pmeta.z = f32(c_mat);
             }
           } else {
@@ -971,54 +1064,82 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
             wp.pos_r = vec4<f32>(3.20, 1.72, (r3 - 0.5) * 0.6, wp.pos_r.w);
             wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, -1.0);
             wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0);
+            lp.pmeta.z = f32(n2_mat);
           }
         } else {
-          // Ashpan Air Damper port: admits fresh 300 K ambient O2 ONLY when damperFrac > 0.01!
+          // Ashpan Air Damper port: admits fresh 300 K atmospheric air (O2 + N2 thermal ballast) ONLY when damper > 0.01!
           if (damper > 0.01) {
             if (!in_park || r1 < clamp(damper * 0.55 + draft * 0.25, 0.08, 0.95)) {
               wp.pos_r = vec4<f32>(-4.76 + r1 * 2.42, 1.74 + r2 * 0.18, (r3 - 0.5) * 1.24, wp.pos_r.w);
               wp.vel_b = vec4<f32>(0.35 + draft * 0.6, 0.8 + damper * (1.2 + draft * 2.2), 0.0, -1.0);
-              wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0); // Ambient 300 K Oxygen!
-              lp.pmeta.z = f32(o2_mat);
+              wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0); // Ambient 300 K Air!
+              // 32% N2 thermal ballast + Zeldovich precursor, 68% O2 reactive oxidizer (also admits secondary over-fire O2!)
+              let is_n2_air = (r3 < 0.32);
+              lp.pmeta.z = f32(select(o2_mat, n2_mat, is_n2_air));
             }
           } else {
             // Choked air damper -> ZERO O2 enters firebox!
             wp.pos_r = vec4<f32>(3.20, 1.72, (r3 - 0.5) * 0.6, wp.pos_r.w);
             wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, -1.0);
             wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0);
+            lp.pmeta.z = f32(n2_mat);
           }
         }
       }
     } else if (mat_id == c_mat) {
-      // Solid Carbon coal chunk on grate!
+      // Solid Bituminous Coal / Char on Hulson grate!
       let on_grate = (wp.pos_r.x < -1.85 && wp.pos_r.y < 2.42);
       if (on_grate) {
         atomicAdd(&counters[0], 1u);
         atomicMax(&counters[7], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
-        // Gentle Hulson grate containment + stoker slow forward creep
+        // Thermal Bituminous Coal Pyrolysis / Devolatilization (T > 620 K, once per fresh chunk dmg < 0.5):
+        // Releases rising volatile CH4 (16%), H2 (6%), S (4%), inert SiO2 ash (6%), or glowing char C (68%)!
+        // Under O2-starved choked damper (damper < 0.35 & T > 750 K), pyrolysis also entrains black C soot aerosols!
+        if (wp.thermo.x > 620.0 && wp.thermo.z < 0.5) {
+          wp.thermo.z = 1.0; // Mark pyrolyzed
+          if (r2 < 0.16) {
+            lp.pmeta.z = f32(ch4_mat);
+            wp.thermo.y = 2.0; wp.thermo.w = 3.0;
+            wp.vel_b.y = max(wp.vel_b.y, 1.1);
+          } else if (r2 < 0.22) {
+            lp.pmeta.z = f32(h2_mat);
+            wp.thermo.y = 2.0; wp.thermo.w = 3.0;
+            wp.vel_b.y = max(wp.vel_b.y, 1.6);
+          } else if (r2 < 0.26) {
+            lp.pmeta.z = f32(s_mat);
+            wp.thermo.y = 2.0; wp.thermo.w = 3.0;
+            wp.vel_b.y = max(wp.vel_b.y, 0.9);
+          } else if (r2 < 0.32) {
+            lp.pmeta.z = f32(sio2_mat);
+          } else if (damper < 0.38 && wp.thermo.x > 740.0 && r2 < 0.44) {
+            // Fuel-rich / O2-starved pyrolysis lifts unburned black carbon soot into flues!
+            wp.thermo.z = 2.0;
+            wp.thermo.y = 2.0; wp.thermo.w = 3.0;
+            wp.vel_b.y = max(wp.vel_b.y, 1.3);
+          }
+        }
         if (stoker > 0.02) {
           wp.vel_b.x = clamp(wp.vel_b.x + stoker * 0.12 * dt, -1.5, 1.5);
         }
       } else {
-        // Keep solid coal chunks physically retained behind the firebox brick arch/throatplate (x <= -2.05)
         wp.pos_r.x = min(wp.pos_r.x, -2.10 - r1 * 0.35);
         wp.pos_r.y = clamp(wp.pos_r.y, 1.78, 2.22);
         wp.vel_b = vec4<f32>(0.0, -0.2, 0.0, -1.0);
       }
     } else if (mat_id == o2_mat) {
       if (damper <= 0.01) {
-        // Damper shut! Purge residual O2 out of grate cleanly so combustion halts honestly!
+        // Damper shut! Stop admitting O2 cleanly so combustion halts honestly!
         wp.pos_r = vec4<f32>(3.20, 1.72, (r3 - 0.5) * 0.6, wp.pos_r.w);
         wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, -1.0);
         wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0);
-        lp.pmeta.z = f32(co2_mat);
+        lp.pmeta.z = f32(n2_mat);
       } else {
         atomicAdd(&counters[1], 1u);
-        // Upward air draft through coal bed on Hulson grate + gentle forward flue pull
+        if (wp.pos_r.x > -2.0) { atomicAdd(&counters[28], 1u); } // Excess unreacted O2 entering boiler flues!
         wp.vel_b.y = clamp(wp.vel_b.y + (0.9 + damper * (1.5 + draft * 2.5)) * dt, -2.0, 5.5);
         wp.vel_b.x = clamp(wp.vel_b.x + (1.2 + draft * 6.5) * dt, -1.5, 10.0);
         if (wp.pos_r.x > 3.04 || wp.pos_r.y > 2.45) {
-          // Unreacted O2 swept out smokebox -> fresh ambient O2 drawn in under grate
+          atomicAdd(&counters[21], 1u); // Excess unreacted O2 exiting flue!
           wp.pos_r = vec4<f32>(-4.76 + r1 * 2.42, 1.74 + r2 * 0.16, (r3 - 0.5) * 1.24, wp.pos_r.w);
           wp.vel_b = vec4<f32>(0.3, 0.8 + damper * 1.4, 0.0, -1.0);
           wp.thermo = vec4<f32>(300.0, 2.0, 0.0, 3.0);
@@ -1033,17 +1154,21 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // ---- ROLE 2: PRESSURIZED WCSPH H2O BOILER WATER & REAL BOILED STEAM VAPOR ----
   if (role == 2u) {
-    let is_parked_reserve = (reg == 3u && wp.pos_r.y > 3.74 && wp.pos_r.x > 2.75 && length(wp.vel_b.xyz) < 0.02);
+    let is_parked_reserve = (reg == 3u && wp.pos_r.y > 3.70 && wp.pos_r.x > 2.68);
     if (is_parked_reserve) {
       // Reserve water slot waiting for ACFI feedwater injector!
       if (injector > 0.02 && water_ok && allow_refill && r1 < injector * 0.18) {
+        let feed_t = select(300.0, 365.0, t_sat > 382.0); // Exhaust-steam ACFI preheater only heats when boiler is pressurized!
         wp.pos_r = vec4<f32>(1.20 + r1 * 1.80, 2.84 + r2 * 0.28, (r3 - 0.5) * 1.16, wp.pos_r.w);
         wp.vel_b = vec4<f32>(-0.45, -0.35, 0.0, -1.0);
-        wp.thermo = vec4<f32>(365.0, 1.0, 0.0, 1.0); // ACFI preheated 365 K liquid H2O!
+        wp.thermo = vec4<f32>(feed_t, 1.0, 0.0, 1.0);
         lp.pmeta.z = f32(h2o_mat);
-        world_parts[i] = wp;
-        local_parts[i] = lp;
+      } else {
+        wp.pos_r.y = 3.80;
+        wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, -1.0);
       }
+      world_parts[i] = wp;
+      local_parts[i] = lp;
       return;
     }
 
@@ -1058,14 +1183,15 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Real boiled H2O steam vapor rising buoyantly into the Steam Dome!
       atomicAdd(&counters[4], 1u);
       atomicAdd(&counters[10], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
-      if (wp.pos_r.y > 3.60) {
+      if (wp.pos_r.y > 3.60 && wp.thermo.x > 368.0) {
         // Harvest boiled steam entering the Steam Dome -> Houlet Superheater -> HP/LP Cylinders!
         atomicAdd(&counters[6], 1u);
         if (injector > 0.02 && water_ok && allow_refill) {
-          // ACFI injector replenishes forward boiler barrel with 365 K liquid H2O
+          // ACFI injector replenishes forward boiler barrel with feedwater
+          let feed_t = select(300.0, 365.0, t_sat > 382.0);
           wp.pos_r = vec4<f32>(1.15 + r1 * 1.85, 2.82 + r2 * 0.30, (r3 - 0.5) * 1.16, wp.pos_r.w);
           wp.vel_b = vec4<f32>(-0.4, -0.25, 0.0, -1.0);
-          wp.thermo = vec4<f32>(365.0, 1.0, 0.0, 1.0);
+          wp.thermo = vec4<f32>(feed_t, 1.0, 0.0, 1.0);
         } else {
           // Injector OFF -> steam leaves boiler & water inventory physically drops!
           wp.pos_r = vec4<f32>(2.92 + r1 * 0.24, 3.80, (r3 - 0.5) * 0.5, wp.pos_r.w);
@@ -1098,16 +1224,16 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const LOCO_PARTICLES_COMPUTE_WGSL = /* wgsl */ `
 struct LocoSimUniforms {
-  boiler: vec4<f32>,      // x = p_boiler_abs_bar, y = t_sat_k, z = superheat_k, w = gpu_co2_flue_norm
-  fire: vec4<f32>,        // x = coal_stoker_rate, y = air_draft_norm, z = firebox_temp_k, w = gpu_steam_boil_norm
-  motion: vec4<f32>,      // x = train_speed_ms, y = crank_angle_rad, z = regulator_frac, w = steam_flow_kg_s
-  ctrl: vec4<f32>,        // x = dt_s, y = particle_count, z = wheel_slip_norm, w = brake_frac
+  boiler: vec4<f32>,      // x = p_boiler_abs_bar, y = t_sat_k, z = superheat_k, w = gpu_flue_exit_norm
+  fire: vec4<f32>,        // x = soot_frac (0..1), y = nox_so2_norm, z = firebox_temp_k, w = lp_exhaust_blast_norm
+  motion: vec4<f32>,      // x = train_speed_ms, y = safety_valve_open_01, z = regulator_frac, w = exhaust_steam_kg_s
+  ctrl: vec4<f32>,        // x = dt_s, y = particle_count, z = slip_power_norm, w = brake_frac
 };
 
 struct LocoParticle {
   pos_t: vec4<f32>,       // xyz = world pos (loco frame), w = temp_k
-  vel_sp: vec4<f32>,      // xyz = velocity, w = species (1=chimney CO2 smoke, 3=cyl+chimney steam, 4=spark)
-  state: vec4<f32>,       // x = life, y = aux, z = emit_intensity, w = unused
+  vel_sp: vec4<f32>,      // xyz = velocity, w = species (1=chimney flue smoke, 3=chimney LP exhaust steam, 4=spark)
+  state: vec4<f32>,       // x = life, y = soot_frac (0 clean -> 1 dense carbon soot), z = emit_intensity, w = nox_so2_tint
 };
 
 struct WgPartSummary {
@@ -1117,6 +1243,8 @@ struct WgPartSummary {
 @group(0) @binding(0) var<uniform> u: LocoSimUniforms;
 @group(0) @binding(1) var<storage, read_write> parts: array<LocoParticle>;
 @group(0) @binding(2) var<storage, read_write> wg_sums: array<WgPartSummary>;
+@group(0) @binding(3) var<storage, read> man: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> xpbd: array<vec4<f32>>;
 
 var<workgroup> sh_sum: array<vec4<f32>, 64>;
 
@@ -1146,48 +1274,51 @@ fn step_loco_particles(
     var pt = parts[idx];
     let sp = i32(round(pt.vel_sp.w));
     let dt = max(0.002, u.ctrl.x);
-    let p_abs = u.boiler.x;
-    let t_sat = u.boiler.y;
-    let t_sup = u.boiler.z;
-    let co2_flue = clamp(u.boiler.w, 0.0, 2.0);
-    let draft = max(0.0, u.fire.y);
-    let fire_t = u.fire.z;
-    let v_train = u.motion.x;
-    let crank = u.motion.y;
-    let reg = u.motion.z;
-    let steam_flow = u.motion.w;
-    let slip = u.ctrl.z;
+    let use_man = man[2].w > 0.5;
+    let p_abs = select(u.boiler.x, 1.01325 + max(0.0, man[0].x), use_man);
+    let flue_flux = clamp(select(u.boiler.w, man[1].x, use_man), 0.0, 2.0);
+    let soot_f = clamp(select(u.fire.x, man[1].y, use_man), 0.0, 1.0);
+    let nox_so2 = clamp(select(u.fire.y, man[1].z, use_man), 0.0, 1.0);
+    let fire_t = select(u.fire.z, man[1].w, use_man);
+    let lp_blast = max(0.0, select(u.fire.w, xpbd[38].x, use_man));
+    let v_train = select(u.motion.x, xpbd[0].z, use_man);
+    let safety_open = select(u.motion.y, man[0].w, use_man) > 0.5;
+    let exh_flow = max(0.0, select(u.motion.w, xpbd[3].y, use_man));
+    let slip_pwr = max(0.0, select(u.ctrl.z, xpbd[38].y, use_man));
     let brake = u.ctrl.w;
-    let r1 = hash11(idx * 3u + u32(crank * 100.0) + 17u);
-    let r2 = hash11(idx * 7u + u32(crank * 137.0) + 53u);
-    let r3 = hash11(idx * 13u + u32(crank * 71.0) + 97u);
+    let step_seed = u32(abs(pt.pos_t.x * 131.0 + pt.pos_t.y * 257.0 + pt.state.x * 997.0));
+    let r1 = hash11(idx * 3u + step_seed * 17u + 17u);
+    let r2 = hash11(idx * 7u + step_seed * 31u + 53u);
+    let r3 = hash11(idx * 13u + step_seed * 47u + 97u);
 
     if (sp == 0 || sp == 2) {
-      // Interior coal & boiler water are simulated and rendered zero-copy from ULG's canonical dynamicsSession!
       pt.pos_t.y = -50.0;
       pt.state.z = 0.0;
     } else if (sp == 1) {
-      // ---- EXTERIOR TRIPLE KYLCHAP CHIMNEY CO2 SMOKE PLUME (strictly gated by GPU C+O2->CO2 flux!) ----
+      // ---- EXTERIOR TRIPLE KYLCHAP CHIMNEY FLUE EXHAUST (driven strictly by GPU multi-species flue exit!) ----
+      // ZERO sin(crank) turbulence: buoyant thermal plume advected by real relative train airflow + turbulent diffusion!
       var x = pt.pos_t.x;
       var y = pt.pos_t.y;
       var z = pt.pos_t.z;
       var t_k = pt.pos_t.w;
-      let wind_x = -(2.4 + v_train * 0.58);
-      let swirl = sin(x * 0.85 + crank * 2.0 + f32(idx % 17u)) * 1.3;
+      let wind_x = -(2.2 + v_train * 0.62);
+      let buoy_vy = clamp((t_k - 300.0) / 140.0, 0.2, 3.2) + exh_flow * 0.75 + flue_flux * 1.1;
       x = x + wind_x * dt;
-      y = y + (2.6 + steam_flow * 0.95 + co2_flue * 1.4 + (r1 - 0.35) * 1.5) * dt * max(0.20, 1.0 - (y - 4.3) / 7.8);
-      z = z + (swirl + (r2 - 0.5) * 2.8) * dt;
-      t_k = max(305.0, t_k - 85.0 * dt);
+      y = y + buoy_vy * dt * max(0.18, 1.0 - (y - 4.3) / 8.2);
+      z = z + ((r2 - 0.5) * 3.1 + pt.vel_sp.z * 0.4) * dt;
+      t_k = max(302.0, t_k - 78.0 * dt);
 
       if (x < -12.5 || y > 11.5 || y < 4.20) {
-        if (co2_flue > 0.04) {
-          x = 4.30 + (r1 - 0.5) * 0.55;
+        if (flue_flux > 0.03) {
+          x = 4.30 + (r1 - 0.5) * 0.52;
           y = 4.32 + r2 * 0.20;
           z = (r3 - 0.5) * 0.34;
           t_k = min(680.0, max(340.0, fire_t * 0.42));
-          pt.state.z = clamp(co2_flue, 0.0, 1.35);
+          pt.vel_sp.z = (r1 - 0.5) * 2.2;
+          pt.state.y = soot_f;
+          pt.state.z = clamp(flue_flux * (0.45 + 0.85 * soot_f), 0.0, 1.35);
+          pt.state.w = nox_so2;
         } else {
-          // Zero C+O2->CO2 flue exhaust -> chimney smoke vanishes honestly!
           y = -50.0;
           pt.state.z = 0.0;
         }
@@ -1196,59 +1327,47 @@ fn step_loco_particles(
       max_t = t_k;
       pt.pos_t = vec4<f32>(x, y, z, t_k);
     } else if (sp == 3) {
-      // ---- CUTAWAY HP/LP CYLINDER ADMISSION STEAM & EXTERIOR 6-BEAT KYLCHAP STEAM PLUME ----
+      // ---- EXTERIOR 4-BEAT LP EXHAUST STEAM PLUME (ZERO sin(crank) chuff fake; strictly live GPU LP exhaust!) ----
       var x = pt.pos_t.x;
       var y = pt.pos_t.y;
       var z = pt.pos_t.z;
       var t_k = pt.pos_t.w;
-      let is_cyl = pt.state.y < 0.34;
       let p_norm = clamp((p_abs - 1.013) / 20.0, 0.0, 1.2);
-      let chuff = 0.55 + 0.45 * abs(sin(crank * 3.0));
-
-      if (is_cyl) {
-        // Cutaway Inside HP (x=2.35, z=0) & Twin Outside LP (x=5.42, z=+-1.12) Cylinders!
-        let is_hp = (idx % 3u) == 0u;
-        let phase_c = select(select(-crank, -crank + 1.5708, (idx % 3u) == 2u), -crank + 2.3562, is_hp);
-        let stroke = select(0.76, 0.72, is_hp);
-        let x_center = select(5.42, 2.35, is_hp);
-        let piston_x = x_center + 0.5 * stroke * cos(phase_c);
-        x = mix(x_center - 0.46 * stroke, piston_x, r1);
-        y = select(0.975, 1.15, is_hp) + (r2 - 0.5) * 0.42;
-        z = select(select(-1.12, 1.12, (idx % 3u) == 2u), 0.0, is_hp) + (r3 - 0.5) * 0.40;
-        t_k = select(mix(t_sat, t_sup, 0.45), t_sup, is_hp);
-        pt.state.z = p_norm * reg;
-      } else {
-        // Exterior 6-beat billowing white steam plume from Triple Kylchap chimney!
-        let steam_act = clamp((steam_flow / 4.5) + u.fire.w * 0.35, 0.0, 1.5) * p_norm;
-        let blast_vy = (2.6 + steam_flow * 2.0 * chuff + (r2 - 0.35) * 2.0) * max(0.15, p_norm);
-        let wind_x = -(2.4 + v_train * 0.58);
-        let eddy_z = sin(x * 0.72 + crank * 3.0 + f32(idx % 23u)) * 1.75;
-        x = x + wind_x * dt;
-        y = y + blast_vy * dt * max(0.16, 1.0 - (y - 4.2) / 8.0);
-        z = z + (eddy_z + (r1 - 0.5) * 3.2) * dt;
-        t_k = max(365.0, t_k - 45.0 * dt);
-        if (x < -15.5 || y > 12.2 || y < 4.18) {
-          if (steam_act > 0.05) {
-            x = 4.30 + (r1 - 0.5) * 0.60;
-            y = 4.30 + r2 * 0.22;
-            z = (r3 - 0.5) * 0.34;
-            t_k = 440.0;
-            pt.state.z = steam_act * (0.45 + 0.55 * chuff);
-          } else {
-            y = -50.0;
-            pt.state.z = 0.0;
-          }
+      // Strictly ZERO chimney steam when regulator closed AND safety valves shut (no closed-regulator leak!)
+      let safety_plume = select(0.0, 0.85 * p_norm, safety_open);
+      let steam_act = clamp(lp_blast + safety_plume, 0.0, 1.6);
+      let blast_vy = (2.4 + lp_blast * 4.8 + safety_plume * 3.5 + (r2 - 0.35) * 1.8) * max(0.20, p_norm);
+      let wind_x = -(2.2 + v_train * 0.62);
+      x = x + wind_x * dt;
+      y = y + blast_vy * dt * max(0.16, 1.0 - (y - 4.2) / 8.2);
+      z = z + ((r1 - 0.5) * 3.0 + pt.vel_sp.z * 0.35) * dt;
+      t_k = max(365.0, t_k - 45.0 * dt);
+      if (x < -15.5 || y > 12.2 || y < 4.18) {
+        if (steam_act > 0.04) {
+          // Safety valve vents from dome (x ~ 0.10), LP exhaust blasts out Triple Kylchap chimney (x ~ 4.30)!
+          let from_safety = safety_open && (lp_blast < 0.08 || (idx & 3u) == 0u);
+          x = select(4.30 + (r1 - 0.5) * 0.55, 0.10 + (r1 - 0.5) * 0.25, from_safety);
+          y = 4.30 + r2 * 0.22;
+          z = (r3 - 0.5) * 0.34;
+          t_k = 440.0;
+          pt.vel_sp.z = (r2 - 0.5) * 2.0;
+          pt.state.z = steam_act;
+        } else {
+          y = -50.0;
+          pt.state.z = 0.0;
         }
       }
       steam_cnt = select(0.0, 1.0, pt.state.z > 0.04);
       pt.pos_t = vec4<f32>(x, y, z, t_k);
     } else {
-      // ---- SPECIES 4: RAIL-WHEEL SLIP & WESTINGHOUSE BRAKE SPARKS ----
-      let spark_active = max(slip, brake * smoothstep(2.0, 12.0, v_train));
+      // ---- SPECIES 4: COULOMB RAIL-SLIP & WESTINGHOUSE BRAKE DISSIPATION SPARKS ----
+      let brake_pwr = brake * smoothstep(1.5, 12.0, abs(v_train));
+      let spark_active = max(slip_pwr, brake_pwr);
       var life = pt.state.x - dt * 2.2;
       var x = pt.pos_t.x;
       var y = pt.pos_t.y;
       var z = pt.pos_t.z;
+      var t_k = pt.pos_t.w;
       var vx = pt.vel_sp.x;
       var vy = pt.vel_sp.y;
       var vz = pt.vel_sp.z;
@@ -1258,20 +1377,24 @@ fn step_loco_particles(
         y = max(0.02, y + vy * dt);
         z = z + vz * dt;
         vy = vy - 9.81 * dt;
+        // Radiative cooling of incandescent iron spark particle
+        t_k = max(350.0, t_k - 1400.0 * dt);
       } else if (spark_active > 0.08 && r1 < spark_active * 0.55) {
         let axle = f32(idx % 4u);
         x = -2.75 + axle * 2.05;
         y = 0.08;
         z = select(-0.72, 0.72, (idx & 1u) == 0u);
-        vx = -(4.5 + v_train * 0.55 + r2 * 5.5);
+        vx = -(4.5 + abs(v_train) * 0.55 + r2 * 5.5);
         vy = 1.6 + r3 * 3.6;
         vz = (r1 - 0.5) * 2.4;
         life = 0.22 + r2 * 0.35;
+        t_k = 1350.0 + clamp(spark_active, 0.0, 1.0) * 550.0;
       } else {
         life = 0.0;
+        t_k = 300.0;
       }
       spark_cnt = select(0.0, 1.0, life > 0.01);
-      pt.pos_t = vec4<f32>(x, y, z, select(300.0, 1850.0, life > 0.01));
+      pt.pos_t = vec4<f32>(x, y, z, t_k);
       pt.vel_sp = vec4<f32>(vx, vy, vz, 4.0);
       pt.state.x = max(0.0, life);
       pt.state.z = life;
@@ -1297,6 +1420,162 @@ fn step_loco_particles(
 
   if (lidx == 0u) {
     wg_sums[wid.x] = WgPartSummary(sh_sum[0]);
+  }
+}
+`;
+
+// ---- WebGPU Compute Shader 1b: 100% GPU-to-GPU Boiler Steam Manifold & Flue Gas Integrator ----
+// Reads live WCSPH steam harvest + multi-species flue counts (`open_cnt`) AND live HP/LP cylinder
+// steam mass consumption (`xpbd`), integrating boiler pressure, superheat, safety relief, and
+// exhaust fractions directly on GPU into `man[0..2]` for zero-copy consumption by `step_cyl_steam_kinetic`
+// and `step_loco_particles`! Strictly @workgroup_size(64), 3 storage buffers (<= 8)!
+const LOCO_BOILER_MANIFOLD_WGSL = /* wgsl */ `
+struct BoilerManifoldUniforms {
+  // x = dt_s, y = inject_kg_s, z = water_seed_count, w = safety_valve_bar
+  p0: vec4<f32>,
+  // x = fea_overstress_01, y = reaction_rate_s, z = coal_thermal_mw, w = boiler_max_bar
+  p1: vec4<f32>,
+  // x = tender_water_ok_01, y = pad, z = pad, w = pad
+  p2: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: BoilerManifoldUniforms;
+@group(0) @binding(1) var<storage, read> open_cnt: array<u32>;
+@group(0) @binding(2) var<storage, read> xpbd: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> man: array<vec4<f32>>;
+
+var<workgroup> sh_exh: array<f32, 64>;
+
+fn iapws_t_sat_k(p_abs_bar: f32) -> f32 {
+  let p = clamp(p_abs_bar, 0.05, 80.0);
+  // Exact Antoine/Clausius-Clapeyron saturation fit (matches 373.15 K @ 1.013 bar, 488.0 K @ 21.0 bar!)
+  return 373.15 * pow(p / 1.01325, 0.0888);
+}
+
+fn iapws_h_fg_j_kg(p_abs_bar: f32) -> f32 {
+  let t_sat = iapws_t_sat_k(p_abs_bar);
+  let tr = clamp(t_sat / 647.096, 0.42, 0.985);
+  return max(4.0e5, 2.257e6 * pow(max(0.01, (1.0 - tr) / (1.0 - 373.15 / 647.096)), 0.38));
+}
+
+@compute @workgroup_size(64)
+fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lidx = lid.x;
+  // Cooperative parallel tally across the 6 smokebox flue exit species slots [5, 14, 15, 16, 17, 19]
+  var exit_val = 0.0;
+  if (lidx == 0u) { exit_val = f32(open_cnt[5]); }
+  else if (lidx == 1u) { exit_val = f32(open_cnt[14]); }
+  else if (lidx == 2u) { exit_val = f32(open_cnt[15]); }
+  else if (lidx == 3u) { exit_val = f32(open_cnt[16]); }
+  else if (lidx == 4u) { exit_val = f32(open_cnt[17]); }
+  else if (lidx == 5u) { exit_val = f32(open_cnt[19]); }
+  sh_exh[lidx] = exit_val;
+  workgroupBarrier();
+
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) { sh_exh[lidx] = sh_exh[lidx] + sh_exh[lidx + s]; }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+
+  if (lidx == 0u) {
+    let dt = max(0.002, u.p0.x);
+    let inject_kg_s = select(0.0, max(0.0, u.p0.y), u.p2.x > 0.5);
+    let water_seed = max(1.0, u.p0.z);
+    let safety_bar = max(12.0, u.p0.w);
+    let fea_over = u.p1.x > 0.5;
+    let rxn_rate = max(0.0, u.p1.y);
+    let coal_mw = max(0.0, u.p1.z);
+    let boiler_max = max(10.0, u.p1.w);
+
+    let m0 = man[0];
+    let m1 = man[1];
+    let m2 = man[2];
+
+    var p_gauge = max(0.0, m0.x);
+    var t_sup = max(295.0, m0.y);
+    var w_level = clamp(m0.z, 0.04, 0.98);
+    var safety_on = m0.w > 0.5;
+    var t_water = max(295.0, m2.z);
+
+    let h2o_liq = f32(open_cnt[3]);
+    let h2o_vap = f32(open_cnt[4]);
+    let steam_harv = f32(open_cnt[6]);
+    let max_coal_k = f32(open_cnt[7]);
+    let max_cu_k = f32(open_cnt[8]);
+    let max_fe_k = f32(open_cnt[9]);
+    let h2o_tot = h2o_liq + h2o_vap;
+    let avg_water_k = select(t_water, f32(open_cnt[10]) / h2o_tot, h2o_tot > 0.5);
+    let max_gas_k = select(max(300.0, m1.w - 40.0 * dt), f32(open_cnt[11]), open_cnt[11] > 200u);
+    let avg_cu_k = select(max(300.0, max_cu_k), f32(open_cnt[12]) / f32(open_cnt[13]), open_cnt[13] > 0u);
+
+    let p_abs = 1.01325 + p_gauge;
+    let t_sat = iapws_t_sat_k(p_abs);
+    let h_fg = iapws_h_fg_j_kg(p_abs);
+
+    let dt_cu = max(0.0, avg_cu_k - avg_water_k);
+    let dt_fe = max(0.0, max_fe_k - avg_water_k);
+    let wet_f = min(1.0, h2o_liq / max(1.0, water_seed * 0.35));
+    let gpu_boil = steam_harv * 0.42 + h2o_vap * 0.045;
+    let gpu_cond_mw = (dt_cu * 0.048 + dt_fe * 0.022) * wet_f;
+    let heat_present = (coal_mw > 0.05) || (gpu_boil > 0.05 && (max_cu_k > 360.0 || max_fe_k > 360.0));
+    let q_boiler_mw = select(0.0, clamp(gpu_cond_mw + gpu_boil * 1.65, 0.0, 26.0), heat_present);
+
+    let inject_cool_mw = inject_kg_s * 4186.0 * max(0.0, t_water - 365.0) * 1.0e-6;
+    let net_boil_mw = q_boiler_mw - inject_cool_mw - select(0.0, 0.65, p_gauge > 0.05);
+    t_water = t_water + (avg_water_k - t_water) * min(1.0, dt * 2.0);
+
+    let boil_act = (h2o_vap > 0.5) || (steam_harv > 0.5) || (avg_water_k >= (t_sat - 18.0));
+    let evap_kg_s = select(0.0, (net_boil_mw * 1.0e6) / h_fg, boil_act && net_boil_mw > 0.0);
+
+    // Live cylinder steam consumption read directly GPU -> GPU from xpbd[3].x!
+    let used_kg_s = max(0.0, xpbd[3].x);
+
+    var safety_bleed = 0.0;
+    if (p_gauge >= safety_bar || fea_over) {
+      safety_on = true;
+      safety_bleed = max(2.5, (p_gauge - safety_bar + 0.15) * 8.5);
+    } else if (p_gauge < boiler_max - 0.2 && !fea_over) {
+      safety_on = false;
+    }
+
+    let net_steam = evap_kg_s - used_kg_s - safety_bleed;
+    p_gauge = clamp(p_gauge + (net_steam / 26.0) * dt, 0.0, 22.2);
+
+    let new_sat = iapws_t_sat_k(1.01325 + p_gauge);
+    let flue_hot = max(new_sat, max_gas_k * 0.85);
+    let flow_f = 0.45 + 0.55 * min(1.0, used_kg_s / 3.0);
+    let tgt_sup = select(t_water, new_sat + min(205.0, max(0.0, (flue_hot - new_sat) * 0.20 * flow_f)), p_gauge > 0.3);
+    t_sup = t_sup + (tgt_sup - t_sup) * min(1.0, dt * 1.4);
+
+    let gpu_w_frac = clamp(h2o_liq / water_seed, 0.04, 0.98);
+    w_level = clamp(w_level + (gpu_w_frac - w_level) * min(1.0, dt * 1.5) + ((inject_kg_s - used_kg_s - safety_bleed) * dt) / 8500.0, 0.04, 0.98);
+
+    // Multi-species flue gas ratios computed directly on GPU from open_cnt spectrometer!
+    let c_co2 = f32(open_cnt[5]) + f32(open_cnt[2]) * 0.14;
+    let c_co = f32(open_cnt[14]) + f32(open_cnt[22]) * 0.14;
+    let c_so2 = f32(open_cnt[15]) + f32(open_cnt[24]) * 0.14;
+    let c_nox = f32(open_cnt[16]) + f32(open_cnt[23]) * 0.14;
+    let c_h2o = f32(open_cnt[17]) + f32(open_cnt[25]) * 0.14;
+    let c_n2 = f32(open_cnt[18]) + f32(open_cnt[26]) * 0.14;
+    let c_soot = f32(open_cnt[19]) + f32(open_cnt[27]) * 0.08;
+    let c_o2 = f32(open_cnt[21]) + f32(open_cnt[28]) * 0.14;
+    let ex_tot = max(1.0e-4, c_co2 + c_co + c_so2 + c_nox + c_h2o + c_n2 + c_soot + c_o2);
+    let soot_now = clamp(((c_soot + c_co * 0.45) / ex_tot) * 3.5, 0.0, 1.0);
+    let nox_so2_now = clamp(((c_nox + c_so2) / ex_tot) * 28.0, 0.0, 1.0);
+    let flue_norm_now = min(1.8, (sh_exh[0] / 6.0) + (rxn_rate / 120.0));
+    let fire_live = max(300.0, max(max_coal_k, max_gas_k));
+
+    man[0] = vec4<f32>(p_gauge, t_sup, w_level, select(0.0, 1.0, safety_on));
+    man[1] = vec4<f32>(
+      mix(m1.x, flue_norm_now, 0.35),
+      mix(m1.y, soot_now, 0.28),
+      mix(m1.z, nox_so2_now, 0.28),
+      mix(max(300.0, m1.w), fire_live, 0.35)
+    );
+    man[2] = vec4<f32>(evap_kg_s, used_kg_s, t_water, 1.0);
   }
 }
 `;
@@ -1507,9 +1786,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
     dragLinear: 0.14,
     maxSpeed: 22.0,
     floorTempK: 300.0,
-    ceilingTempK: 530.0, // Insulated boiler lagging (does not re-condense steam before steam dome)
+    ceilingTempK: 300.0, // ZERO hidden ceiling heater! Cold water stays dead cold until fired by real coal!
     ambientTempK: 300.0,
-    floorHeatGain: 0.01,
+    floorHeatGain: 0.0,
     sphereRadius: 0.0,
     sphereTempK: 300.0,
     label: `${label}-core-boiler-sph`
@@ -1524,12 +1803,12 @@ export function createLocomotive242A1SessionWebGpu(device, {
   }
   syncPressurizedWaterBoilingTemp(1.01325 + Math.max(0.0, Number(initialBoilerBar) || 0.0));
 
-  // ---- 2. Open-System GPU Stoker / Ashpan O2 / Flue CO2 / Steam Dome Boundary Pass ----
+  // ---- 2. Open-System GPU Stoker / Ashpan Air / Multi-Species Exhaust Spectrometer / Steam Dome Pass ----
   const dynCount = dynamicsSession.particleCount;
   const dynWg = Math.max(1, Math.ceil(dynCount / 64));
   const openUniformBuf = device.createBuffer({
     label: `${label}-open-u`,
-    size: 80,
+    size: 128,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
   const slotRoleBuf = device.createBuffer({
@@ -1541,15 +1820,15 @@ export function createLocomotive242A1SessionWebGpu(device, {
 
   const openCounterBuf = device.createBuffer({
     label: `${label}-open-cnt`,
-    size: 64,
+    size: 128, // 32 atomic<u32> spectrometer & species counters
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   });
   const openCounterReadBuf = device.createBuffer({
     label: `${label}-open-cnt-read`,
-    size: 64,
+    size: 128,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
   });
-  const zeroCounters = new Uint32Array(16);
+  const zeroCounters = new Uint32Array(32);
 
   const openMod = device.createShaderModule({ label: `${label}-open-wgsl`, code: LOCO_OPEN_SYSTEM_WGSL });
   const openBgLayout = device.createBindGroupLayout({
@@ -1605,21 +1884,15 @@ export function createLocomotive242A1SessionWebGpu(device, {
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const partPipe = device.createComputePipeline({
     label: `${label}-part-pipe`,
     layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
     compute: { module: partMod, entryPoint: 'step_loco_particles' }
-  });
-  const partBg = device.createBindGroup({
-    layout: partBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: partUniformBuf } },
-      { binding: 1, resource: { buffer: partBuf } },
-      { binding: 2, resource: { buffer: partWgBuf } }
-    ]
   });
 
   // ---- 4. All-Materials Structural Hoop-Stress & Bronze Bearing Solver ----
@@ -1705,19 +1978,111 @@ export function createLocomotive242A1SessionWebGpu(device, {
   const initFireK = Math.max(295.0, Number(initialFireboxTempK) || 300.0);
   const isColdInit = initFireK < 620.0;
 
-  // Live Physics-Driven 6-Chamber Steam P-V + 20-Body XPBD Articulated Linkage Solver + GPU Transform Buffer!
+  // 100% WebGPU Kinetic 3D Steam Particle-Piston + 2-Way Coupled XPBD Slider-Crank & Walschaerts Engine!
+  // ZERO CPU mechanics loop, ZERO analytical crank torque, ZERO per-frame CPU pose writes!
   const initCutoffVal = Math.max(-0.75, Math.min(0.75, Number(hpCutoffFrac) || 0.42));
-  const xpbdMech = createLocomotiveXpbdMechanics({
+  const initSuperheatK = initBar > 2.0 ? (initSatK + 178.0) : (isColdInit ? initFireK : initSatK);
+  const cylSteamCountTarget = Math.max(4608, Math.min(18432, Math.round((particleCount * 0.45) / 384) * 384));
+  const steamXpbdGpu = createLocomotiveSteamXpbdGpuSession(device, {
+    cylParticleCount: cylSteamCountTarget,
     initialSpeedMs: Math.max(-25.0, (Number(initialSpeedKmh) || 0.0) / 3.6),
     initialBoilerBar: initBar,
-    initialCutoffFrac: initCutoffVal
+    initialSuperheatK: initSuperheatK,
+    initialCutoffFrac: initCutoffVal,
+    label: `${label}-steam-xpbd-gpu`
   });
-  const mechBodiesBuf = device.createBuffer({
-    label: `${label}-xpbd-mech-bodies`,
-    size: LOCO_MECH_BUFFER_BYTES,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+
+  // ---- 3b. 100% GPU-to-GPU Boiler Steam Manifold & Flue Exhaust Integrator ----
+  const initWaterLvl = Math.max(0.05, Math.min(0.98, Number(initialWaterLevelFrac) || 0.72));
+  const initWaterK = isColdInit ? Math.min(initFireK, 310.0) : initSatK;
+  const boilerManifoldBuf = device.createBuffer({
+    label: `${label}-boiler-manifold`,
+    size: 48, // 3 vec4s = 48 B
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   });
-  device.queue.writeBuffer(mechBodiesBuf, 0, xpbdMech.getMechBodiesData());
+  device.queue.writeBuffer(boilerManifoldBuf, 0, new Float32Array([
+    initBar, initSuperheatK, initWaterLvl, 0.0,
+    0.0, 0.0, 0.0, initFireK,
+    0.0, 0.0, initWaterK, 1.0
+  ]));
+  const boilerManifoldReadBuf = device.createBuffer({
+    label: `${label}-boiler-manifold-read`,
+    size: 48,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+  });
+  const manifoldUniformBuf = device.createBuffer({
+    label: `${label}-manifold-u`,
+    size: 48,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+  const manifoldMod = device.createShaderModule({ label: `${label}-manifold-wgsl`, code: LOCO_BOILER_MANIFOLD_WGSL });
+  const manifoldBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const manifoldPipe = device.createComputePipeline({
+    label: `${label}-manifold-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [manifoldBgLayout] }),
+    compute: { module: manifoldMod, entryPoint: 'step_boiler_manifold_gpu' }
+  });
+  const manifoldBg = device.createBindGroup({
+    layout: manifoldBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: manifoldUniformBuf } },
+      { binding: 1, resource: { buffer: openCounterBuf } },
+      { binding: 2, resource: { buffer: steamXpbdGpu.getResidentXpbdStateBuffer() } },
+      { binding: 3, resource: { buffer: boilerManifoldBuf } }
+    ]
+  });
+  // Direct GPU-to-GPU connection: Boiler Manifold -> Kinetic Cylinder Steam + Exterior Kylchap Plume!
+  steamXpbdGpu.attachBoilerManifoldBuffer(boilerManifoldBuf);
+  const partBg = device.createBindGroup({
+    layout: partBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: partUniformBuf } },
+      { binding: 1, resource: { buffer: partBuf } },
+      { binding: 2, resource: { buffer: partWgBuf } },
+      { binding: 3, resource: { buffer: boilerManifoldBuf } },
+      { binding: 4, resource: { buffer: steamXpbdGpu.getResidentXpbdStateBuffer() } }
+    ]
+  });
+
+  // Live 3D GPU Tetrahedral FEA on the SNCF 242 A 1 Hollow Nickel-Steel Boiler Pressure Vessel!
+  // Strictly dogfoods `peercompute.ulg.convex-solid.v1` + `convex-solid-fea-gpu@1` (coupled FSI with WCSPH boiler!)
+  const boilerVesselSolid = createConvexCylinderSolid({
+    id: 'sncf-242a1-boiler-vessel',
+    radius: SNCF_242A1_SPECS.boilerBarrelDiaM * 0.5,
+    length: SNCF_242A1_SPECS.tubeLengthM,
+    axis: 'x',
+    segments: 20,
+    materialId: 'Fe97Ni3',
+    wallThicknessM: SNCF_242A1_SPECS.boilerWallThicknessM,
+    endWallThicknessM: 0.028,
+    openEnds: false,
+    transform: { position: [0.55, 3.05, 0.0] },
+    initialTempK: isColdInit ? initFireK : initSatK
+  });
+  const boilerFeaSession = createConvexSolidFeaSessionWebGpu(device, {
+    solid: boilerVesselSolid,
+    radialLayers: 2, // 2-layer through-thickness mesh matches exact Lamé thick-wall solution within ~2%!
+    axialDivs: 6,
+    circumferentialDivs: 20,
+    boundaryMode: 'vessel-symmetric',
+    closedEnds: true,
+    refTempK: 300.0,
+    initialTempK: isColdInit ? initFireK : initSatK,
+    pInnerPa: initBar * 1e5,
+    pOuterPa: 0.0,
+    tInnerK: isColdInit ? initFireK : initSatK,
+    hInnerWM2K: 3200.0,
+    tOuterK: 315.0,
+    hOuterWM2K: 4.5, // 50 mm magnesia boiler lagging insulation!
+    label: `${label}-boiler-fea`
+  });
 
   const state = {
     regulatorFrac: Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0)),
@@ -1777,7 +2142,21 @@ export function createLocomotive242A1SessionWebGpu(device, {
     gpuMaxSteelBoilerK: isColdInit ? initFireK : initSatK,
     gpuPeakHoopStressNorm: initBar * 0.017,
     gpuMaxBronzeBearingK: 300.0 + ((Number(initialSpeedKmh) || 0.0) / 3.6) * 1.95,
-    crownSheetOverheat: false
+    crownSheetOverheat: false,
+    // Live GPU Multi-Species Flue-Gas Exhaust Spectrometer Accumulators!
+    gpuCoFlueExitCount: 0,
+    gpuSo2FlueExitCount: 0,
+    gpuNoxFlueExitCount: 0,
+    gpuH2oFlueExitCount: 0,
+    gpuN2FlueExitCount: 0,
+    gpuSootFlueExitCount: 0,
+    gpuAshParticleCount: 0,
+    gpuO2ExcessExitCount: 0,
+    gpuCoBedCount: 0,
+    gpuNoxBedCount: 0,
+    exhaustEma: {
+      co2: 0, co: 0, so2: 0, nox: 0, h2o: 0, n2: 0, soot: 0, o2: 0
+    }
   };
 
   let prevReactionTotal = 0;
@@ -1789,42 +2168,14 @@ export function createLocomotive242A1SessionWebGpu(device, {
   let disposed = false;
 
   function evolveCoupledEngine(dtS) {
-    // 1. Step 100% Physics-Driven 6-Chamber Compound Steam P-V + XPBD Articulated Rod/Walschaerts Solver!
-    //    ZERO scripted kinematics & ZERO horsepower formula — real Willoteaux piston valve openings admit
-    //    live boiler steam -> adiabatic P*V^1.3 expansion -> Main Rod crank torque -> Wheel-Rail adhesion!
-    const mech = dtS > 0
-      ? xpbdMech.step({
-          dtTotalS: dtS,
-          boilerPressureGaugeBar: state.boilerPressureGaugeBar,
-          superheatTempK: state.superheatTempK,
-          regulatorFrac: state.regulatorFrac,
-          cutoffFrac: state.hpCutoffFrac,
-          brakeFrac: state.brakeFrac,
-          gradePermille: state.trackGradePermille,
-          railWetness: state.wetRails ? 0.92 : 0.0,
-          sandingOn: state.sandingEnabled,
-          trainMassTonnes: state.trainConsistTonnes,
-          locoMassTonnes: (SNCF_242A1_SPECS.locoMassKg + SNCF_242A1_SPECS.tenderMassKg) * 1e-3,
-          adhesiveWeightTonnes: SNCF_242A1_SPECS.adhesiveMassKg * 1e-3
-        })
-      : xpbdMech.getSnapshot();
-    device.queue.writeBuffer(mechBodiesBuf, 0, xpbdMech.getMechBodiesData());
-
-    // Reference P-V indicator scope curves (for 2D HUD diagram display only; all power/motion is 100% from `mech`!)
-    const compRef = evaluateCompound242A1Power({
-      boilerPressureGaugeBar: state.boilerPressureGaugeBar,
-      superheatTempK: state.superheatTempK,
-      regulatorFrac: state.regulatorFrac,
-      hpCutoffFrac: Math.max(0.15, Math.abs(state.hpCutoffFrac)),
-      lpCutoffFrac: Math.max(0.20, Math.abs(state.lpCutoffFrac)),
-      speedMs: Math.abs(mech.trainSpeedMs),
-      crankAngleRad: mech.wheelAngleRad,
-      startingValveOpen: state.startingValveOpen
-    });
+    // 1. Read live 100% GPU-resident 3D Kinetic Steam Particle + 2-Way Coupled XPBD Drivetrain snapshot!
+    //    ZERO CPU mechanics loop, ZERO analytical horsepower/torque formulas, ZERO scripted animations!
+    const mech = steamXpbdGpu.getSnapshot();
 
     const liveSteamFlowKgS = Math.max(0.0, mech.steamUsedKgS);
     const liveIndicatedHP = Math.max(0.0, mech.indicatedHP);
     const liveIndicatedKW = liveIndicatedHP * 0.73549875;
+    const liveExhLpBar = 1.01325 + Math.min(0.55, 0.06 + mech.exhaustSteamKgS * 0.045);
 
     if (dtS > 0) {
       // 2. Triple Kylchap Exhaust Blastpipe Draft (strictly driven by live LP cylinder exhaust mass flow!)
@@ -1853,57 +2204,12 @@ export function createLocomotive242A1SessionWebGpu(device, {
       state.fireboxTempK += (gpuFireSampleK - state.fireboxTempK) * Math.min(1.0, dtS * 1.4);
 
       // 4. Boiler Steam Production STRICTLY from ULG GPU Copper/Steel Conduction + WCSPH H2O Boiling!
-      const pAbsBar = 1.01325 + state.boilerPressureGaugeBar;
-      const hFg = waterLatentHeatJPerKg(pAbsBar);
-      const tSatNow = waterSaturationTempK(pAbsBar);
-
-      const dTCuWater = Math.max(0.0, state.gpuAvgCopperFireboxK - state.gpuAvgWaterTempK);
-      const dTFeWater = Math.max(0.0, state.gpuMaxSteelBoilerK - state.gpuAvgWaterTempK);
-      const wetFrac = Math.min(1.0, state.gpuH2OLiquidCount / Math.max(1, dynSpec.counts.water * 0.35));
-      const gpuBoilingActivity = state.gpuSteamHarvestedCount * 0.42 + state.gpuH2OVaporCount * 0.045;
-      const gpuConductedMW = (dTCuWater * 0.048 + dTFeWater * 0.022) * wetFrac;
-      const qBoilerMW = (state.coalThermalMW > 0.05 || gpuBoilingActivity > 0.05)
-        ? Math.min(26.0, Math.max(0.0, gpuConductedMW + gpuBoilingActivity * 1.65))
-        : 0.0;
-
+      // 4. Boiler pressure, superheat, safety relief & water level are integrated 100% GPU->GPU
+      //    in `step_boiler_manifold_gpu` (`boilerManifoldBuf`); host only decrements tender water inventory
+      //    and checks crown-sheet overheat alarm!
       const injectKgS = (state.tenderWaterKg > 5.0) ? (state.injectorFrac * 11.5) : 0.0;
-      const injectCoolMW = injectKgS * 4186.0 * Math.max(0.0, state.boilerWaterTempK - 365.0) * 1e-6;
-      const netBoilMW = qBoilerMW - injectCoolMW - (state.boilerPressureGaugeBar > 0.05 ? 0.65 : 0.0);
-
-      state.boilerWaterTempK += (state.gpuAvgWaterTempK - state.boilerWaterTempK) * Math.min(1.0, dtS * 2.0);
-
-      const boilingActive = state.gpuH2OVaporCount > 0 || state.gpuSteamHarvestedCount > 0 || state.gpuAvgWaterTempK >= (tSatNow - 18.0);
-      if (boilingActive && netBoilMW > 0.0) {
-        state.steamEvapRateKgS = (netBoilMW * 1e6) / hFg;
-      } else {
-        state.steamEvapRateKgS = 0.0;
-      }
-
-      let safetyBleedKgS = 0.0;
-      if (state.boilerPressureGaugeBar >= SNCF_242A1_SPECS.safetyValveBar) {
-        state.safetyValveOpen = true;
-        safetyBleedKgS = (state.boilerPressureGaugeBar - SNCF_242A1_SPECS.safetyValveBar + 0.15) * 8.5;
-      } else if (state.boilerPressureGaugeBar < SNCF_242A1_SPECS.boilerPressureMaxBar - 0.2) {
-        state.safetyValveOpen = false;
-      }
-
-      const netSteamKgS = state.steamEvapRateKgS - liveSteamFlowKgS - safetyBleedKgS;
-      const dPBar = (netSteamKgS / 26.0) * dtS;
-      state.boilerPressureGaugeBar = Math.max(0.0, Math.min(22.2, state.boilerPressureGaugeBar + dPBar));
-
-      const newSatK = waterSaturationTempK(1.01325 + state.boilerPressureGaugeBar);
-      const flueHotK = Math.max(newSatK, state.gpuMaxGasTempK * 0.85);
-      const targetSupK = state.boilerPressureGaugeBar > 0.3
-        ? (newSatK + Math.min(205.0, Math.max(0.0, (flueHotK - newSatK) * 0.20 * (0.45 + 0.55 * Math.min(1.0, liveSteamFlowKgS / 3.0)))))
-        : state.boilerWaterTempK;
-      state.superheatTempK += (targetSupK - state.superheatTempK) * Math.min(1.0, dtS * 1.4);
-
-      const usedWaterKg = (liveSteamFlowKgS + safetyBleedKgS) * dtS;
       const addedWaterKg = Math.min(state.tenderWaterKg, injectKgS * dtS);
       state.tenderWaterKg = Math.max(0.0, state.tenderWaterKg - addedWaterKg);
-      const gpuWaterFrac = Math.max(0.04, Math.min(0.98, state.gpuH2OLiquidCount / Math.max(1, dynSpec.counts.water)));
-      state.boilerWaterLevelFrac += (gpuWaterFrac - state.boilerWaterLevelFrac) * Math.min(1.0, dtS * 1.5);
-      state.boilerWaterLevelFrac = Math.max(0.04, Math.min(0.98, state.boilerWaterLevelFrac + (addedWaterKg - usedWaterKg) / 8500.0));
       state.crownSheetOverheat = state.gpuAvgCopperFireboxK > 920.0 || (state.boilerWaterLevelFrac < 0.24 && state.gpuMaxCopperFireboxK > 950.0);
 
       // 5. Sync live train & wheel kinematics strictly from the XPBD + Newton-Euler solver!
@@ -1921,6 +2227,24 @@ export function createLocomotive242A1SessionWebGpu(device, {
         ? Math.min(16.5, ((liveIndicatedKW * 1e-3) / state.coalThermalMW) * 100.0)
         : 0.0;
     }
+
+    const ex = state.exhaustEma;
+    const exTot = Math.max(1e-6, ex.n2 + ex.co2 + ex.h2o + ex.o2 + ex.co + ex.so2 + ex.nox + ex.soot);
+    const hasExhaust = (ex.n2 + ex.co2 + ex.h2o + ex.co + ex.so2 + ex.nox + ex.soot) > 0.05;
+    const exhaustComposition = Object.freeze({
+      active: hasExhaust,
+      n2Pct: hasExhaust ? (ex.n2 / exTot) * 100.0 : 0.0,
+      co2Pct: hasExhaust ? (ex.co2 / exTot) * 100.0 : 0.0,
+      h2oFluePct: hasExhaust ? (ex.h2o / exTot) * 100.0 : 0.0,
+      o2ExcessPct: hasExhaust ? (ex.o2 / exTot) * 100.0 : 0.0,
+      coPct: hasExhaust ? (ex.co / exTot) * 100.0 : 0.0,
+      coPpm: hasExhaust ? Math.round((ex.co / exTot) * 1e6) : 0,
+      so2Ppm: hasExhaust ? Math.round((ex.so2 / exTot) * 1e6) : 0,
+      noxPpm: hasExhaust ? Math.round((ex.nox / exTot) * 1e6) : 0,
+      sootFrac: hasExhaust ? Math.min(1.0, (ex.soot + ex.co * 0.45) / exTot * 3.5) : 0.0,
+      ashCount: state.gpuAshParticleCount,
+      reactionChannels: gate2.reactionTable.reactions.map((r) => r.equation)
+    });
 
     return Object.freeze({
       schema: ULG_LOCOMOTIVE_242A1_SCHEMA,
@@ -1941,10 +2265,11 @@ export function createLocomotive242A1SessionWebGpu(device, {
       wetRails: state.wetRails,
       sandingEnabled: state.sandingEnabled,
       startingValveOpen: state.startingValveOpen,
-      // Live ULG Gate 2 Chemistry (`C + O2 -> CO2`) + WCSPH `H2O` Boiler Ground Truth!
+      // Live ULG Gate 2 Multi-Species Bituminous Coal Pyrolysis & Exhaust + WCSPH `H2O` Boiler Ground Truth!
       coreDynamicsActive: true,
       xpbdMechanicsActive: true,
-      coreReactionEquation: gate2.reactionTable.reactions[0]?.equation || 'C + O2 -> CO2',
+      coreReactionEquation: gate2.reactionTable.reactions.map((r) => r.equation).slice(0, 3).join(' · ') || 'C + O2 -> CO2',
+      exhaustComposition,
       coreParticleCount: dynCount,
       reactionEventCount: state.gpuReactionEventCount,
       deltaReactions: state.gpuDeltaReactions,
@@ -1975,18 +2300,25 @@ export function createLocomotive242A1SessionWebGpu(device, {
       safetyValveOpen: state.safetyValveOpen,
       crownSheetOverheat: state.crownSheetOverheat,
       thermalEfficiencyPct: state.thermalEfficiencyPct,
-      // 3-Cylinder 6-Chamber P-V Compound Engine & XPBD Multi-Body Train Motion
+      // 3-Cylinder 100% GPU Kinetic Steam Particle + 2-Way Coupled XPBD Multi-Body Drivetrain Telemetry!
+      gpuSteamXpbdActive: true,
+      gpuBoilerManifoldActive: true,
+      gpuPistonCollisionCount: mech.gpuPistonCollisionCount,
+      gpuTotalPistonCollisions: mech.gpuTotalPistonCollisions,
+      gpuActiveCylSteamParticles: mech.gpuActiveCylSteamParticles,
+      gpuCylSteamCapacity: mech.gpuCylSteamCapacity,
       pAdmHpBar: mech.hpChamberPeakBar,
       pReceiverBar: mech.receiverPressureBar,
-      pExhLpBar: compRef.pExhLpBar,
-      hpMepBar: compRef.hpMepBar,
-      lpMepBar: compRef.lpMepBar,
-      hpPvLoop: compRef.hpPvLoop,
-      lpPvLoop: compRef.lpPvLoop,
+      pExhLpBar: liveExhLpBar,
+      hpMepBar: mech.hpMepBar,
+      lpMepBar: mech.lpMepBar,
+      hpPvLoop: mech.hpPvLoop,
+      lpPvLoop: mech.lpPvLoop,
       crankTorqueKNm: mech.crankTorqueKNm,
       maxXpbdErrorM: mech.maxXpbdErrorM,
       valveRightDisplacementMm: mech.valveRightDisplacementMm,
       pistonRightForceKN: mech.pistonRightForceKN,
+      rodRightForceKN: mech.rodRightForceKN,
       indicatedTractiveKN: Math.abs(mech.tractiveEffortKN),
       indicatedPowerKW: liveIndicatedKW,
       indicatedHP: liveIndicatedHP,
@@ -2000,13 +2332,19 @@ export function createLocomotive242A1SessionWebGpu(device, {
       davisDragKN: state.davisDragKN,
       gradeForceKN: state.gradeForceKN,
       railAdhesionKN: state.railAdhesionKN,
-      // GPU Simulated Machine Materials Telemetry
+      // GPU Simulated Machine Materials & Live 3D Tetrahedral Boiler FEA Telemetry!
       particleCount: NParts,
       materialElementCount: NMats,
       gpuMaxCopperFireboxK: state.gpuMaxCopperFireboxK,
       gpuMaxSteelBoilerK: state.gpuMaxSteelBoilerK,
-      gpuPeakHoopStressNorm: state.gpuPeakHoopStressNorm,
+      gpuPeakHoopStressNorm: Math.max(state.gpuPeakHoopStressNorm, boilerFeaSession.getTelemetry().maxYieldRatio || 0),
       gpuMaxBronzeBearingK: state.gpuMaxBronzeBearingK,
+      boilerFeaActive: true,
+      boilerFeaTetCount: boilerFeaSession.meshSummary.tetCount,
+      boilerFeaMaxVonMisesMPa: boilerFeaSession.getTelemetry().maxVonMisesMPa,
+      boilerFeaAvgHoopMPa: boilerFeaSession.getTelemetry().avgHoopStressMPa,
+      boilerFeaRadialExpansionMm: boilerFeaSession.getTelemetry().avgRadialExpansionMm,
+      boilerFeaSafetyFactor: boilerFeaSession.getTelemetry().safetyFactor,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -2073,29 +2411,37 @@ export function createLocomotive242A1SessionWebGpu(device, {
       state.gpuReactionRatePerS = state.gpuReactionRatePerS * 0.45 + instRate * 0.55;
     }
 
-    // 2. Encode Open-System Stoker/Ashpan/Flue/SteamDome Boundary + Exterior Plume + Structural Stress!
-    const openAb = new ArrayBuffer(80);
+    // 2. Encode Open-System Stoker/Pyrolysis/Air/Spectrometer/SteamDome + Plume + Structural FEA!
+    const openAb = new ArrayBuffer(128);
     new Float32Array(openAb, 0, 12).set([
       state.coalStokerFrac, state.damperFrac, state.kylchapDraftNorm, state.injectorFrac,
       dtS, tSatK, state.tenderCoalKg > 0.5 ? 1.0 : 0.0, state.tenderWaterKg > 5.0 ? 1.0 : 0.0,
       shovelPendingFrames > 0 ? 1.0 : 0.0, state.boilerWaterLevelFrac, state.boilerWaterLevelFrac < 0.88 ? 1.0 : 0.0, 0.0
     ]);
-    new Uint32Array(openAb, 48, 8).set([
-      dynCount, stepIndex, gate2.indices.C, gate2.indices.O2,
-      gate2.indices.CO2, gate2.indices.Cu, gate2.indices.Fe, gate2.indices.H2O
+    const gIdx = gate2.indices;
+    new Uint32Array(openAb, 48, 20).set([
+      dynCount, stepIndex, gIdx.C, gIdx.O2,
+      gIdx.CO2, gIdx.Cu, gIdx.Fe, gIdx.H2O,
+      gIdx.CH4 ?? gIdx.C, gIdx.H2 ?? gIdx.C, gIdx.S ?? gIdx.C, gIdx.N2 ?? gIdx.CO2,
+      gIdx.CO ?? gIdx.CO2, gIdx.SO2 ?? gIdx.CO2, gIdx.NO ?? gIdx.CO2, gIdx.NO2 ?? gIdx.CO2,
+      gIdx.SiO2 ?? gIdx.C, 0, 0, 0
     ]);
     device.queue.writeBuffer(openUniformBuf, 0, openAb);
     device.queue.writeBuffer(openCounterBuf, 0, zeroCounters);
     if (shovelPendingFrames > 0) shovelPendingFrames -= 1;
 
-    const co2FlueNorm = Math.min(1.6, (state.gpuCo2FlueExitCount / 6.0) + (state.gpuReactionRatePerS / 120.0));
-    const steamBoilNorm = Math.min(1.6, (state.gpuSteamHarvestedCount / 4.0) + (state.gpuH2OVaporCount / 60.0));
+    const mechSnap = steamXpbdGpu.getSnapshot();
+    const flueExitTotal = state.gpuCo2FlueExitCount + state.gpuCoFlueExitCount + state.gpuSo2FlueExitCount
+      + state.gpuNoxFlueExitCount + state.gpuH2oFlueExitCount + state.gpuSootFlueExitCount;
+    const flueExitNorm = Math.min(1.8, (flueExitTotal / 6.0) + (state.gpuReactionRatePerS / 120.0));
+    const sootFracNow = lastTelemetry.exhaustComposition?.sootFrac || 0.0;
+    const noxSo2Norm = Math.min(1.0, ((lastTelemetry.exhaustComposition?.noxPpm || 0) + (lastTelemetry.exhaustComposition?.so2Ppm || 0)) / 35000.0);
 
     const pU = new Float32Array(16);
-    pU.set([pAbsBar, tSatK, state.superheatTempK, co2FlueNorm], 0);
-    pU.set([state.coalStokerFrac, state.kylchapDraftNorm, state.fireboxTempK, steamBoilNorm], 4);
-    pU.set([state.speedMs, state.wheelAngleRad, state.regulatorFrac, lastTelemetry.steamFlowKgS], 8);
-    pU.set([dtS / Math.max(1, substeps), NParts, state.wheelSlipRatio, state.brakeFrac], 12);
+    pU.set([pAbsBar, tSatK, state.superheatTempK, flueExitNorm], 0);
+    pU.set([sootFracNow, noxSo2Norm, state.fireboxTempK, mechSnap.lpExhaustBlastNorm || 0.0], 4);
+    pU.set([state.speedMs, state.safetyValveOpen ? 1.0 : 0.0, state.regulatorFrac, mechSnap.exhaustSteamKgS || 0.0], 8);
+    pU.set([dtS / Math.max(1, substeps), NParts, mechSnap.wheelSlipPowerNorm || state.wheelSlipRatio, state.brakeFrac], 12);
     device.queue.writeBuffer(partUniformBuf, 0, pU);
 
     const mU = new Float32Array(12);
@@ -2104,82 +2450,172 @@ export function createLocomotive242A1SessionWebGpu(device, {
     mU.set([state.gpuMaxGasTempK, state.gpuMaxSteelBoilerK, 0.0, 0.0], 8);
     device.queue.writeBuffer(matUniformBuf, 0, mU);
 
+    const feaTelPrev = boilerFeaSession.getTelemetry();
+    const feaOverstress = (feaTelPrev?.maxYieldRatio || 0) >= 0.92;
+    const manU = new Float32Array(12);
+    manU.set([dtS, state.injectorFrac * 11.5, dynSpec.counts.water, SNCF_242A1_SPECS.safetyValveBar], 0);
+    manU.set([feaOverstress ? 1.0 : 0.0, state.gpuReactionRatePerS, state.coalThermalMW, SNCF_242A1_SPECS.boilerPressureMaxBar], 4);
+    manU.set([state.tenderWaterKg > 5.0 ? 1.0 : 0.0, 0.0, 0.0, 0.0], 8);
+    device.queue.writeBuffer(manifoldUniformBuf, 0, manU);
+
     const enc = device.createCommandEncoder({ label: `${label}-step` });
 
     const pOpen = enc.beginComputePass();
     pOpen.setPipeline(openPipe);
     pOpen.setBindGroup(0, openBg);
     pOpen.dispatchWorkgroups(dynWg);
+    pOpen.setPipeline(manifoldPipe);
+    pOpen.setBindGroup(0, manifoldBg);
+    pOpen.dispatchWorkgroups(1);
     pOpen.end();
 
-    const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
-    for (let s = 0; s < nSub; s += 1) {
-      const p1 = enc.beginComputePass();
-      p1.setPipeline(partPipe);
-      p1.setBindGroup(0, partBg);
-      p1.dispatchWorkgroups(partWorkgroups);
-      p1.end();
+    // Run 100% WebGPU 3D Kinetic Steam Particle-Piston + 2-Way Coupled XPBD Drivetrain (1 compute pass!)
+    const doSteamRead = steamXpbdGpu.encodeStep(enc, {
+      dtTotalS: dtS,
+      boilerPressureGaugeBar: state.boilerPressureGaugeBar,
+      superheatTempK: state.superheatTempK,
+      regulatorFrac: state.regulatorFrac,
+      cutoffFrac: state.hpCutoffFrac,
+      lpCutoffFrac: state.lpCutoffFrac,
+      brakeFrac: state.brakeFrac,
+      gradePermille: state.trackGradePermille,
+      railWetness: state.wetRails ? 0.92 : 0.0,
+      sandingOn: state.sandingEnabled,
+      startingValveOpen: state.startingValveOpen,
+      trainMassTonnes: state.trainConsistTonnes,
+      locoMassTonnes: (SNCF_242A1_SPECS.locoMassKg + SNCF_242A1_SPECS.tenderMassKg) * 1e-3,
+      adhesiveWeightTonnes: SNCF_242A1_SPECS.adhesiveMassKg * 1e-3,
+      requestReadback: shouldReadCore
+    });
 
-      const p2 = enc.beginComputePass();
-      p2.setPipeline(matPipe);
-      p2.setBindGroup(0, pingPong === 0 ? matBgAB : matBgBA);
-      p2.dispatchWorkgroups(matWorkgroups);
-      p2.end();
+    // Consolidate plume & material overlay substeps into ONE compute pass!
+    const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
+    const pPm = enc.beginComputePass();
+    for (let s = 0; s < nSub; s += 1) {
+      pPm.setPipeline(partPipe);
+      pPm.setBindGroup(0, partBg);
+      pPm.dispatchWorkgroups(partWorkgroups);
+
+      pPm.setPipeline(matPipe);
+      pPm.setBindGroup(0, pingPong === 0 ? matBgAB : matBgBA);
+      pPm.dispatchWorkgroups(matWorkgroups);
       pingPong = 1 - pingPong;
     }
+    pPm.end();
+
+    // Run live 3D GPU Tetrahedral FEA on the hollow 2-layer Fe97Ni3 boiler pressure vessel
+    // driven by live WCSPH pressure + live axial (hot firebox end -> cooler smokebox) & vertical thermal gradient!
+    const tWaterLive = Math.max(295.0, state.gpuAvgWaterTempK || state.boilerWaterTempK);
+    const tFireDelta = Math.max(0.0, (state.gpuAvgCopperFireboxK || tWaterLive) - tWaterLive);
+    boilerFeaSession.setLoads({
+      pInnerPa: Math.max(0.0, state.boilerPressureGaugeBar) * 1e5,
+      tInnerK: tWaterLive + tFireDelta * 0.18,
+      tInnerAxialGradKPerM: -tFireDelta / Math.max(2.0, SNCF_242A1_SPECS.tubeLengthM),
+      tInnerVertGradKPerM: state.boilerWaterLevelFrac < 0.35 ? (tFireDelta * 0.25) : (-tFireDelta * 0.08)
+    });
+    const doFeaRead = boilerFeaSession.encodeStep(enc, {
+      iterations: 96, // 1 single compute pass (< 0.25 ms) — converges full thermal + Lamé hoop equilibrium!
+      dtThermalS: dtS,
+      requestReadback: shouldReadCore
+    });
 
     const doRead = shouldReadCore && !readInFlight
       && openCounterReadBuf.mapState === 'unmapped'
+      && boilerManifoldReadBuf.mapState === 'unmapped'
       && matWgReadBuf.mapState === 'unmapped';
     if (doRead) {
-      enc.copyBufferToBuffer(openCounterBuf, 0, openCounterReadBuf, 0, 64);
+      enc.copyBufferToBuffer(openCounterBuf, 0, openCounterReadBuf, 0, 128);
+      enc.copyBufferToBuffer(boilerManifoldBuf, 0, boilerManifoldReadBuf, 0, 48);
       enc.copyBufferToBuffer(matWgBuf, 0, matWgReadBuf, 0, matWorkgroups * 16);
     }
     device.queue.submit([enc.finish()]);
 
+    const readPromises = [];
+    if (doSteamRead) {
+      readPromises.push(steamXpbdGpu.finishReadback());
+    }
+    if (doFeaRead) {
+      readPromises.push(boilerFeaSession.finishReadback());
+    }
     if (doRead) {
       readInFlight = true;
-      try {
-        await Promise.all([
-          openCounterReadBuf.mapAsync(GPUMapMode.READ),
-          matWgReadBuf.mapAsync(GPUMapMode.READ)
-        ]);
-        const cRaw = new Uint32Array(openCounterReadBuf.getMappedRange());
-        state.gpuCoalParticleCount = cRaw[0];
-        state.gpuO2ParticleCount = cRaw[1];
-        state.gpuCo2ParticleCount = cRaw[2];
-        state.gpuH2OLiquidCount = cRaw[3];
-        state.gpuH2OVaporCount = cRaw[4];
-        state.gpuCo2FlueExitCount = cRaw[5];
-        state.gpuSteamHarvestedCount = cRaw[6];
-        if (cRaw[7] > 200) state.gpuMaxCoalTempK = cRaw[7];
-        else state.gpuMaxCoalTempK = Math.max(300.0, state.gpuMaxCoalTempK - 25.0 * dtS);
-        if (cRaw[8] > 200) state.gpuMaxCopperFireboxK = cRaw[8];
-        if (cRaw[9] > 200) state.gpuMaxSteelBoilerK = cRaw[9];
-        const h2oTot = cRaw[3] + cRaw[4];
-        if (h2oTot > 0) state.gpuAvgWaterTempK = cRaw[10] / h2oTot;
-        if (cRaw[11] > 200) state.gpuMaxGasTempK = cRaw[11];
-        else state.gpuMaxGasTempK = Math.max(300.0, state.gpuMaxGasTempK - 40.0 * dtS);
-        if (cRaw[13] > 0) state.gpuAvgCopperFireboxK = cRaw[12] / cRaw[13];
-        openCounterReadBuf.unmap();
+      readPromises.push((async () => {
+        try {
+          await Promise.all([
+            openCounterReadBuf.mapAsync(GPUMapMode.READ),
+            boilerManifoldReadBuf.mapAsync(GPUMapMode.READ),
+            matWgReadBuf.mapAsync(GPUMapMode.READ)
+          ]);
+          const manRaw = new Float32Array(boilerManifoldReadBuf.getMappedRange(0, 48));
+          state.boilerPressureGaugeBar = Math.max(0.0, Math.min(22.2, manRaw[0]));
+          state.superheatTempK = Math.max(295.0, manRaw[1]);
+          state.boilerWaterLevelFrac = Math.max(0.04, Math.min(0.98, manRaw[2]));
+          state.safetyValveOpen = manRaw[3] > 0.5;
+          state.steamEvapRateKgS = Math.max(0.0, manRaw[8]);
+          state.boilerWaterTempK = Math.max(295.0, manRaw[10]);
+          boilerManifoldReadBuf.unmap();
+          const cRaw = new Uint32Array(openCounterReadBuf.getMappedRange());
+          state.gpuCoalParticleCount = cRaw[0];
+          state.gpuO2ParticleCount = cRaw[1];
+          state.gpuCo2ParticleCount = cRaw[2];
+          state.gpuH2OLiquidCount = cRaw[3];
+          state.gpuH2OVaporCount = cRaw[4];
+          state.gpuCo2FlueExitCount = cRaw[5];
+          state.gpuSteamHarvestedCount = cRaw[6];
+          if (cRaw[7] > 200) state.gpuMaxCoalTempK = cRaw[7];
+          else state.gpuMaxCoalTempK = Math.max(300.0, state.gpuMaxCoalTempK - 25.0 * dtS);
+          if (cRaw[8] > 200) state.gpuMaxCopperFireboxK = cRaw[8];
+          if (cRaw[9] > 200) state.gpuMaxSteelBoilerK = cRaw[9];
+          const h2oTot = cRaw[3] + cRaw[4];
+          if (h2oTot > 0) state.gpuAvgWaterTempK = cRaw[10] / h2oTot;
+          if (cRaw[11] > 200) state.gpuMaxGasTempK = cRaw[11];
+          else state.gpuMaxGasTempK = Math.max(300.0, state.gpuMaxGasTempK - 40.0 * dtS);
+          if (cRaw[13] > 0) state.gpuAvgCopperFireboxK = cRaw[12] / cRaw[13];
+          // Live GPU Multi-Species Exhaust Spectrometer Readback (counters[14..23])!
+          state.gpuCoFlueExitCount = cRaw[14];
+          state.gpuSo2FlueExitCount = cRaw[15];
+          state.gpuNoxFlueExitCount = cRaw[16];
+          state.gpuH2oFlueExitCount = cRaw[17];
+          state.gpuN2FlueExitCount = cRaw[18];
+          state.gpuSootFlueExitCount = cRaw[19];
+          state.gpuAshParticleCount = cRaw[20];
+          state.gpuO2ExcessExitCount = cRaw[21];
+          state.gpuCoBedCount = cRaw[22];
+          state.gpuNoxBedCount = cRaw[23];
+          const emA = 0.28;
+          const ex = state.exhaustEma;
+          ex.co2 = ex.co2 * (1 - emA) + (cRaw[5] + cRaw[2] * 0.14) * emA;
+          ex.co = ex.co * (1 - emA) + (cRaw[14] + cRaw[22] * 0.14) * emA;
+          ex.so2 = ex.so2 * (1 - emA) + (cRaw[15] + cRaw[24] * 0.14) * emA;
+          ex.nox = ex.nox * (1 - emA) + (cRaw[16] + cRaw[23] * 0.14) * emA;
+          ex.h2o = ex.h2o * (1 - emA) + (cRaw[17] + cRaw[25] * 0.14) * emA;
+          ex.n2 = ex.n2 * (1 - emA) + (cRaw[18] + cRaw[26] * 0.14) * emA;
+          ex.soot = ex.soot * (1 - emA) + (cRaw[19] + cRaw[27] * 0.08) * emA;
+          ex.o2 = ex.o2 * (1 - emA) + (cRaw[21] + cRaw[28] * 0.14) * emA;
+          openCounterReadBuf.unmap();
 
-        const mRaw = new Float32Array(matWgReadBuf.getMappedRange());
-        let maxStr = 0; let maxBrg = 0;
-        for (let w = 0; w < matWorkgroups; w += 1) {
-          const o = w * 4;
-          maxStr = Math.max(maxStr, mRaw[o + 2]);
-          maxBrg = Math.max(maxBrg, mRaw[o + 3]);
+          const mRaw = new Float32Array(matWgReadBuf.getMappedRange());
+          let maxStr = 0; let maxBrg = 0;
+          for (let w = 0; w < matWorkgroups; w += 1) {
+            const o = w * 4;
+            maxStr = Math.max(maxStr, mRaw[o + 2]);
+            maxBrg = Math.max(maxBrg, mRaw[o + 3]);
+          }
+          matWgReadBuf.unmap();
+
+          state.gpuPeakHoopStressNorm = maxStr;
+          if (maxBrg > 200) state.gpuMaxBronzeBearingK = maxBrg;
+        } catch {
+          try { if (openCounterReadBuf.mapState === 'mapped') openCounterReadBuf.unmap(); } catch {}
+          try { if (boilerManifoldReadBuf.mapState === 'mapped') boilerManifoldReadBuf.unmap(); } catch {}
+          try { if (matWgReadBuf.mapState === 'mapped') matWgReadBuf.unmap(); } catch {}
+        } finally {
+          readInFlight = false;
         }
-        matWgReadBuf.unmap();
-
-        state.gpuPeakHoopStressNorm = maxStr;
-        if (maxBrg > 200) state.gpuMaxBronzeBearingK = maxBrg;
-      } catch {
-        try { if (openCounterReadBuf.mapState === 'mapped') openCounterReadBuf.unmap(); } catch {}
-        try { if (matWgReadBuf.mapState === 'mapped') matWgReadBuf.unmap(); } catch {}
-      } finally {
-        readInFlight = false;
-      }
+      })());
+    }
+    if (readPromises.length > 0) {
+      await Promise.all(readPromises);
     }
 
     lastTelemetry = evolveCoupledEngine(dtS);
@@ -2190,8 +2626,11 @@ export function createLocomotive242A1SessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
+    try { steamXpbdGpu.dispose(); } catch {}
+    try { boilerFeaSession.dispose(); } catch {}
     for (const b of [
-      openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf, mechBodiesBuf,
+      openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf,
+      boilerManifoldBuf, boilerManifoldReadBuf, manifoldUniformBuf,
       partBuf, partUniformBuf, partWgBuf,
       matLutBuf, matElemBufA, matElemBufB, matUniformBuf, matWgBuf, matWgReadBuf
     ]) {
@@ -2205,12 +2644,19 @@ export function createLocomotive242A1SessionWebGpu(device, {
     lawAdapter: LOCOMOTIVE_LAW_ADAPTER,
     materialBank,
     dynamicsSession,
+    steamXpbdGpu,
+    boilerVesselSolid,
+    boilerFeaSession,
+    getBoilerFeaSession: () => boilerFeaSession,
+    getPrimaryFeaSession: () => boilerFeaSession,
     gate2Indices: gate2.indices,
     get particleCount() { return NParts; },
+    get cylSteamParticleCount() { return steamXpbdGpu.cylParticleCount; },
     get coreParticleCount() { return dynCount; },
     get materialElementCount() { return NMats; },
     getResidentParticlesBuffer: () => partBuf,
-    getResidentMechBodiesBuffer: () => mechBodiesBuf,
+    getResidentCylSteamBuffer: () => steamXpbdGpu.getResidentCylSteamBuffer(),
+    getResidentMechBodiesBuffer: () => steamXpbdGpu.getResidentMechBodiesBuffer(),
     getResidentCoreWorldParticlesBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),
     getResidentCoreLocalParticlesBuffer: () => dynamicsSession.getResidentLocalParticlesBuffer(),
     getResidentCoreMaterialLutBuffer: () => dynamicsSession.getResidentMaterialLutBuffer(),

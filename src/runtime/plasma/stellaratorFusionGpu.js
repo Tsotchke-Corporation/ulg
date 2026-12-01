@@ -28,6 +28,12 @@ import {
   resolveTokamakWallMaterials
 } from './tokamakFusionGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
+import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
+import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import {
+  SAMPLE_SELF_EM_GRID_WGSL,
+  createSelfConsistentEmPicSessionWebGpu
+} from './selfConsistentEmPicGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -322,8 +328,12 @@ struct StellaratorParticle {
 @group(0) @binding(0) var<uniform> sp: StellaratorParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<StellaratorParticle>;
 @group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
+${SAMPLE_SELF_EM_GRID_WGSL}
 
 fn stel_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -353,7 +363,16 @@ fn eval_stel_psi(R: f32, phi: f32, Z: f32) -> f32 {
   return us * us + vn * vn;
 }
 
-// Exact div(B) = 0 3D Stellarator Magnetic Field (Toroidal + 3D Helical Axis + Rotating Bean Flux + Helical Mirror Ripple!)
+fn eval_stel_flux_total(R: f32, phi: f32, Z: f32) -> f32 {
+  let psi_base = eval_stel_psi(R, phi, Z);
+  // Exact div(B) = 0 helical ripple flux modulation:
+  // Since B_pol = (psi_scale / R)(-dPhi/dZ e_R + dPhi/dR e_Z), div(B_pol) == 0 holds IDENTICALLY for ANY smooth Phi(R, phi, Z)!
+  let np = f32(sp.field_periods);
+  let rip_mod = 1.0 + sp.eps_ripple * 3.2 * sin(np * phi);
+  return psi_base * rip_mod;
+}
+
+// Exact div(B) = 0 3D Stellarator Magnetic Field (Toroidal + 3D Helical Axis + Curl-Derived Rotating Bean & Helical Ripple!)
 fn eval_stel_B(pos: vec3<f32>) -> vec4<f32> {
   let R = max(0.30, length(pos.xz));
   let Z = pos.y;
@@ -363,7 +382,7 @@ fn eval_stel_B(pos: vec3<f32>) -> vec4<f32> {
   let e_phi = vec3<f32>(-pos.z / R, 0.0, pos.x / R);
   let e_Z = vec3<f32>(0.0, 1.0, 0.0);
 
-  // 1. Toroidal field with realistic modular-coil helical ripple modulation (stronger in LHD than QI W7-X!)
+  // 1. Toroidal field B_phi = B0 * R0 / R (exact div = 0!)
   let B_phi = (sp.b0_t * sp.r0_m) / R;
 
   // 2. Exact div=0 3D helical axis-tracking field
@@ -372,19 +391,14 @@ fn eval_stel_B(pos: vec3<f32>) -> vec4<f32> {
   let B_R_ax = (sp.b0_t / R) * dRax_dphi;
   let B_Z_ax = (sp.b0_t / max(0.5, sp.r0_m)) * dZax_dphi;
 
-  // 3. Exact div=0 rotating-ellipse rotational transform poloidal field (I_p = 0!)
+  // 3. Exact div=0 rotating-ellipse rotational transform + curl helical-ripple poloidal field (I_p = 0!)
   let eps = 0.015 * sp.a_m;
-  let dpsi_dR = (eval_stel_psi(R + eps, phi, Z) - eval_stel_psi(R - eps, phi, Z)) / (2.0 * eps);
-  let dpsi_dZ = (eval_stel_psi(R, phi, Z + eps) - eval_stel_psi(R, phi, Z - eps)) / (2.0 * eps);
-  var B_R = B_R_ax - (sp.psi_scale / R) * dpsi_dZ;
-  var B_Z = B_Z_ax + (sp.psi_scale / R) * dpsi_dR;
+  let dpsi_dR = (eval_stel_flux_total(R + eps, phi, Z) - eval_stel_flux_total(R - eps, phi, Z)) / (2.0 * eps);
+  let dpsi_dZ = (eval_stel_flux_total(R, phi, Z + eps) - eval_stel_flux_total(R, phi, Z - eps)) / (2.0 * eps);
+  let B_R = B_R_ax - (sp.psi_scale / R) * dpsi_dZ;
+  let B_Z = B_Z_ax + (sp.psi_scale / R) * dpsi_dR;
 
-  // 4. Helical ripple trapping mirror component (radial-helical divergence-free perturbation proportional to eps_ripple)
   let psi_now = eval_stel_psi(R, phi, Z);
-  if (sp.eps_ripple > 0.002 && sp.b0_t > 0.05) {
-    let rip = sp.b0_t * sp.eps_ripple * clamp(psi_now, 0.0, 1.4) * sin(np * phi);
-    B_R = B_R + rip * (sp.r0_m / R) * 0.35;
-  }
 
   var B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
   if (sp.bs_ctrl.x > 0.5) {
@@ -416,27 +430,34 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let B4 = eval_stel_B(pos);
-  let B = B4.xyz;
   let psi_now = B4.w;
+  let bh = max(4.0, sp.bs_ctrl.z);
+  let use_self_em = (sp.bs_ctrl.w > 0.5) && (sp.b0_t > 0.12);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
+  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
+  let B = B4.xyz + b_self;
 
-  // Pure magnetic confinement (ZERO inductive toroidal E_phi since I_p = 0!)
+  // Pure 3D magnetic confinement + live self-consistent ambipolar E_self (ZERO inductive toroidal E_phi since I_p = 0!)
   let qm_sp = select(1.0, 0.85, species > 0.5 && species < 1.5);
   let qm_half_dt = sp.charge_to_mass * qm_sp * 0.5 * sp.dt;
   let c = max(10.0, sp.c_sim);
   let inv_c2 = 1.0 / (c * c);
 
-  let gamma_m = sqrt(1.0 + dot(vel, vel) * inv_c2);
+  let u_minus = vel + qm_half_dt * e_self;
+  let gamma_m = sqrt(1.0 + dot(u_minus, u_minus) * inv_c2);
   let t_vec = (qm_half_dt / gamma_m) * B;
   let s_vec = (2.0 / (1.0 + dot(t_vec, t_vec))) * t_vec;
-  let u_prime = vel + cross(vel, t_vec);
-  vel = vel + cross(u_prime, s_vec);
+  let u_prime = u_minus + cross(u_minus, t_vec);
+  vel = (u_minus + cross(u_prime, s_vec)) + qm_half_dt * e_self;
 
   let v_mag = length(vel);
   let v_cap = select(16.0, 22.0, species > 0.5 && species < 1.5);
   if (v_mag > v_cap) {
     vel = vel * (v_cap / v_mag);
   }
-  pos = pos + vel * sp.dt;
+  // Exact relativistic 4-velocity position push: dx/dt = u / gamma
+  let gamma_p = sqrt(1.0 + dot(vel, vel) * inv_c2);
+  pos = pos + (vel / gamma_p) * sp.dt;
 
   // Track parallel velocity mirror reflections (toroidal + helical ripple trapping!)
   let B_len = length(B);
@@ -461,11 +482,10 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (outside_wall) {
     hit_flag = 1.0;
     if (sp.allow_respawn == 1u && sp.b0_t > 0.12) {
-      let r1 = stel_hash(i, sp.step_index * 3u + 1u);
+      // Edge gas-puff / pellet fuel recycling ONLY (NEVER birth fusion alphas at the wall!)
       let r2 = stel_hash(i, sp.step_index * 3u + 2u);
       let r3 = stel_hash(i, sp.step_index * 3u + 3u);
-      let is_alpha = r1 < sp.alpha_birth_prob;
-      let rho = 0.14 + 0.70 * sqrt(r2);
+      let rho = 0.16 + 0.70 * sqrt(r2);
       let th = r3 * 6.2831853;
       let ph = stel_hash(i + 131u, sp.step_index) * 6.2831853;
       let np = f32(sp.field_periods);
@@ -480,23 +500,69 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let R_sp = max(0.45, r_ax + u * cos(al) - v * sin(al));
       let Z_sp = z_ax + u * sin(al) + v * cos(al);
       pos = vec3<f32>(R_sp * cos(ph), Z_sp, R_sp * sin(ph));
-      species = select(0.0, 1.0, is_alpha);
-      energy = select(sp.core_temp_kev * max(0.15, 1.0 - 0.8 * rho * rho), 3518.0, is_alpha);
-      let v_s = select(2.8 * sqrt(max(0.4, energy) / 10.0), 12.0, is_alpha);
+      species = 0.0;
+      let init_e = sp.core_temp_kev * max(0.15, 1.0 - 0.8 * rho * rho);
+      let v_s = 2.8 * sqrt(max(0.4, init_e) / 10.0);
       let pitch_s = stel_hash(i + 257u, sp.step_index) * 2.0 - 1.0;
       let vp_s = v_s * pitch_s;
       let vt_s = v_s * sqrt(max(0.0, 1.0 - pitch_s * pitch_s));
       vel = vec3<f32>(-sin(ph) * vp_s + cos(ph) * vt_s, 0.25 * vt_s, cos(ph) * vp_s + sin(ph) * vt_s);
+      energy = (dot(vel, vel) / (2.8 * 2.8)) * 10.0;
       bounces = 0.0;
     } else {
       // Absorb cleanly on outer vessel wall when B0 = 0 or recycling OFF!
       vel = vec3<f32>(0.0);
+      energy = 0.0;
     }
   } else {
     hit_flag = 0.0;
     if (species < 0.5) {
-      let target_e = sp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2), 0.08, 1.15);
-      energy = mix(energy, target_e, 0.02);
+      // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel heating (zero vacuum braking at B0 == 0!)
+      let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
+      if (sp.b0_t > 0.12) {
+        let vm_now = length(vel);
+        if (vm_now > 0.05) {
+          let nu_c = clamp(ct.x / pow(max(1.0, ct.y), 1.5) * 0.42, 0.0, 0.16);
+          let sc_ang = sqrt(max(0.0, nu_c * sp.dt)) * (stel_hash(i + 157u, sp.step_index * 7u + 3u) - 0.5) * 1.3;
+          let dir_v = vel / vm_now;
+          let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir_v.y) > 0.9);
+          let perp1 = normalize(cross(dir_v, up_ref));
+          let perp2 = cross(dir_v, perp1);
+          let az = stel_hash(i + 283u, sp.step_index * 11u) * 6.2831853;
+          let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
+          let target_e = sp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
+          let v_tgt = 2.8 * sqrt(max(0.25, target_e) / 10.0);
+          vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
+        }
+      }
+      energy = (dot(vel, vel) / (2.8 * 2.8)) * 10.0;
+      let local_p_fus = select(sp.alpha_birth_prob * 0.022 * max(0.0, 1.0 - psi_new / 0.42), ct.z, use_self_em && ct.z > 0.0);
+      if (psi_new < 0.52 && local_p_fus > 0.0001 && sp.b0_t > 0.12) {
+        let r_fus = stel_hash(i + 439u, sp.step_index * 5u + 11u);
+        if (r_fus < local_p_fus) {
+          species = 1.0;
+          let pitch_a = stel_hash(i + 641u, sp.step_index) * 2.0 - 1.0;
+          let g_a = stel_hash(i + 853u, sp.step_index) * 6.2831853;
+          let ph_a = atan2(pos.z, pos.x);
+          let v_a = 12.5;
+          let vp_a = v_a * pitch_a;
+          let vt_a = v_a * sqrt(max(0.0, 1.0 - pitch_a * pitch_a));
+          vel = vec3<f32>(
+            -sin(ph_a) * vp_a + cos(ph_a) * cos(g_a) * vt_a,
+            sin(g_a) * vt_a,
+            cos(ph_a) * vp_a + sin(ph_a) * cos(g_a) * vt_a
+          );
+          energy = 3518.0;
+        }
+      }
+    } else if (species < 1.5) {
+      // Fusion Alpha He-4: Coulomb slowing-down drag heating the helical core!
+      vel = vel * max(0.95, 1.0 - sp.dt * 0.42);
+      energy = 3518.0 * clamp(dot(vel, vel) / (12.5 * 12.5), 0.0, 1.5);
+      if (energy < max(45.0, sp.core_temp_kev * 2.5)) {
+        species = 0.0;
+        energy = (dot(vel, vel) / (2.8 * 2.8)) * 10.0;
+      }
     }
   }
 
@@ -651,15 +717,28 @@ export function createStellaratorFusionSessionWebGpu(device, {
   let snapReadBuf = null;
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
+  // Live 3D FFT Self-Consistent Electromagnetic PIC (Gate 0 fft3dWebGpu — zero net Ohmic current!)
+  const emBoxHalfM = Math.max(7.5, eq.R0 + eq.a * 2.6);
+  const emPic = createSelfConsistentEmPicSessionWebGpu(device, {
+    particlesBuffer: particlesBuf,
+    particleCount,
+    mode: 'fusion',
+    boxHalfM: emBoxHalfM,
+    label: `${label}-em-pic`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v2',
+    cacheKey: 'ulg-stellarator-pic-boris.v4',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
     bindings: [
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'storage'),
-      computeBufferBinding(2, 'read-only-storage')
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -682,7 +761,10 @@ export function createStellaratorFusionSessionWebGpu(device, {
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: particlesBuf } },
-      { binding: 2, resource: { buffer: bBuf } }
+      { binding: 2, resource: { buffer: bBuf } },
+      { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
+      { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -703,6 +785,37 @@ export function createStellaratorFusionSessionWebGpu(device, {
       { binding: 1, resource: { buffer: particlesBuf } },
       { binding: 2, resource: { buffer: telBuf } }
     ]
+  });
+
+  // Live 3D GPU Tetrahedral FEA on the hollow Austenitic Stainless Steel (Fe70Cr19Ni11) Stellarator Cryostat!
+  // Strictly dogfoods peercompute.ulg.convex-solid.v1 + convex-solid-fea-gpu@1 (1 compute pass/step!)
+  const cryostatSolid = createConvexCylinderSolid({
+    id: 'stellarator-cryostat-shell',
+    radius: Math.max(2.6, eq.R0 + eq.a * 2.2),
+    length: Math.max(3.6, eq.a * eq.kappa * 3.8),
+    axis: 'y',
+    segments: 20,
+    materialId: 'Fe70Cr19Ni11',
+    wallThicknessM: 0.050,
+    endWallThicknessM: 0.065,
+    openEnds: false,
+    initialTempK: 295.0
+  });
+  const cryostatFea = createConvexSolidFeaSessionWebGpu(device, {
+    solid: cryostatSolid,
+    radialLayers: 2,
+    axialDivs: 4,
+    circumferentialDivs: 20,
+    boundaryMode: 'vessel-symmetric',
+    closedEnds: true,
+    refTempK: 295.0,
+    initialTempK: 295.0,
+    pInnerPa: 1.013e5 + (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05,
+    tInnerK: 245.0,
+    hInnerWM2K: 85.0,
+    tOuterK: 295.0,
+    hOuterWM2K: 25.0,
+    label: `${label}-cryostat-fea`
   });
 
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
@@ -753,7 +866,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
         * Math.pow(eq.iotaTwoThirds, 0.41)
         * eq.qiOptimizationFactor
       : 0.002;
-    const tauES = Math.max(0.002, Math.min(18.0, tauIss04 * Math.max(0.01, state.confinementFracGpu)));
+    // Couple live GPU-reduced helical mirror-trapped fraction directly into neoclassical 1/nu confinement penalty!
+    const trappedPenalty = 1.0 / (1.0 + Math.max(0.0, state.trappedHelicalFrac - 0.12) * Math.pow(eq.effectiveRippleEps / 0.02, 1.2) * 0.85);
+    const tauES = Math.max(0.002, Math.min(18.0, tauIss04 * trappedPenalty * Math.max(0.01, state.confinementFracGpu)));
 
     // 4. Stored Thermal Energy Balance
     const kevToJ = 1.602176634e-16;
@@ -763,10 +878,13 @@ export function createStellaratorFusionSessionWebGpu(device, {
     const dT = ((pHeatMW - pRadMW - pTransMW) / Math.max(0.25, heatCapMJPerKev)) * dtMacroS;
     state.coreTempKev = Math.max(0.18, Math.min(130.0, T + Math.max(-7.0, Math.min(7.0, dT))));
 
-    // 5. 5/5 Island Divertor Thermal Balance (Gate 1-2 Graphite/Tungsten target — no disruptions!)
+    // 5. 5/5 Island Divertor Thermal-Capacity ODE (Gate 1-2 Tungsten rho * cp * skin depth + cooling + Stefan-Boltzmann!)
     const qDivMWm2 = Math.max(0.0, pTransMW * 0.72) / eq.islandDivertorAreaM2;
-    const targetDivT = 420.0 + Math.min(2100.0, qDivMWm2 * 72.0);
-    state.divertorTempK += (targetDivT - state.divertorTempK) * Math.min(1.0, dtMacroS * 1.4);
+    const wSkinMassKg = wallMats.tungsten.rhoSolid * eq.islandDivertorAreaM2 * 0.003;
+    const qCoolMWm2 = Math.min(12.5, Math.max(0.0, (state.divertorTempK - 420.0) * 0.018));
+    const pRadDivMW = 5.67e-8 * 0.38 * eq.islandDivertorAreaM2 * (Math.pow(state.divertorTempK, 4) - Math.pow(420.0, 4)) * 1e-6;
+    const dTDiv = (((qDivMWm2 - qCoolMWm2) * eq.islandDivertorAreaM2 - pRadDivMW) * 1e6 / Math.max(1e4, wSkinMassKg * wallMats.tungsten.cpJKgK)) * (dtMacroS * 2.5);
+    state.divertorTempK = Math.max(320.0, Math.min(wallMats.tungsten.meltTempK + 200.0, state.divertorTempK + dTDiv));
 
     const pExtMW = Math.max(0.05, state.auxHeatingMW);
     const fusionGainQ = pFusMW / pExtMW;
@@ -827,6 +945,17 @@ export function createStellaratorFusionSessionWebGpu(device, {
       trappedHelicalFrac: state.trappedHelicalFrac,
       wallHitFrac: state.wallHitFracGpu,
       alphaFrac: state.alphaFracGpu,
+      cryostatFeaActive: true,
+      cryostatFeaMaxVonMisesMPa: cryostatFea.getTelemetry()?.maxVonMisesMPa || 0,
+      cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
+      cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
+      cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      emPicActive: true,
+      emPicFft3dDim: emPic.gridDim,
+      emPicMaxESelf: emPic.getTelemetry().maxESelf,
+      emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
+      emPicGpuFusionPowerMW: emPic.getTelemetry().gpuFusionPowerMW,
+      emPicNetToroidalCurrentProxy: emPic.getTelemetry().netToroidalCurrentProxy,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -859,7 +988,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
       0.0,
       0.0,
       rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, eq.B0, 0.0, 0.0
+      useBiot ? 1.0 : 0.0, eq.B0, emBoxHalfM, 1.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -884,6 +1013,23 @@ export function createStellaratorFusionSessionWebGpu(device, {
     writeParams(safeDt);
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
+    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
+    // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
+    const fuelIdxNow = state.fuel === TOKAMAK_FUELS.DD ? 1 : (state.fuel === TOKAMAK_FUELS.DHe3 ? 2 : 0);
+    const chNow = nuclearBank.channels[state.fuel] || nuclearBank.channels['D-T'];
+    const doEmRead = emPic.encodeSolve(enc, {
+      cSim: 32.0,
+      eLoopDrift: 0.0,
+      chargeSignMode: 0,
+      fuelIdx: fuelIdxNow,
+      ne20: eq.ne20,
+      qFusionMeV: chNow.qMeV,
+      plasmaVolumeM3: eq.plasmaVolumeM3,
+      eScale: 1.2e-4,
+      bScale: 1.6e-4,
+      requestReadback: doTel
+    });
+
     const pass = enc.beginComputePass({ label: `${label}-pass` });
     pass.setPipeline(picPipe.pipeline);
     pass.setBindGroup(0, bgPic);
@@ -897,12 +1043,23 @@ export function createStellaratorFusionSessionWebGpu(device, {
     pass.dispatchWorkgroups(1);
     pass.end();
 
-    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
     if (doTel) {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
+    // Step live hollow Fe70Cr19Ni11 Stellarator Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
+    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
+    const magPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
+      ? machineLorentzPa
+      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05;
+    cryostatFea.setLoads({
+      pInnerPa: 1.013e5 + magPressPa,
+      tInnerK: 245.0 + Math.min(240.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 65.0)
+    });
+    const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doEmRead) await emPic.finishReadback();
+    if (doFeaRead) await cryostatFea.finishReadback();
 
     if (doTel) {
       try {
@@ -958,6 +1115,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { cryostatFea.dispose(); } catch {}
+    try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
@@ -973,6 +1132,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
     getEquilibrium: () => eq,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
+    getCryostatFeaSession: () => cryostatFea,
+    getPrimaryFeaSession: () => cryostatFea,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

@@ -81,8 +81,10 @@ export function shellCorrectionMeV(Z, N) {
   for (const m of MAGIC_NUMBERS) {
     const dz = Z - m;
     const dn = N - m;
-    // Strutinsky magic-closure binding enhancement (MeV)
-    const width = 1.15 + 0.022 * m;
+    // Strutinsky magic-closure binding enhancement (MeV).
+    // Cap shell Gaussian width by 0.25*m so the tiny 2-nucleon 1s1/2 core (m=2) does not smear
+    // unphysically into open-shell 1p3/2 light nuclei (e.g. Li-6), while m >= 8 stays unchanged.
+    const width = Math.min(0.25 * m, 1.15 + 0.022 * m);
     corr += 2.4 * Math.exp(-(dz * dz) / (2 * width * width));
     corr += 2.4 * Math.exp(-(dn * dn) / (2 * width * width));
   }

@@ -64,6 +64,66 @@ const STANDARD_FORMATION_ENTHALPY_BY_FORMULA = Object.freeze({
     source: 'elemental standard-state convention at 298.15 K and 1 bar',
     sourceRecord: 'standard state of elemental hydrogen',
     sourceUrl: 'https://webbook.nist.gov/cgi/cbook.cgi?ID=C1333740&Mask=1&Units=SI'
+  }),
+  C: Object.freeze({
+    formula: 'C', phase: 'solid', standardFormationEnthalpyJPerMol: 0,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/C-001.html'
+  }),
+  CO2: Object.freeze({
+    formula: 'CO2', phase: 'gas', standardFormationEnthalpyJPerMol: -393_510,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/C-095.html'
+  }),
+  CO: Object.freeze({
+    formula: 'CO', phase: 'gas', standardFormationEnthalpyJPerMol: -110_525,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/C-093.html'
+  }),
+  CH4: Object.freeze({
+    formula: 'CH4', phase: 'gas', standardFormationEnthalpyJPerMol: -74_870,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/C-067.html'
+  }),
+  S: Object.freeze({
+    formula: 'S', phase: 'solid', standardFormationEnthalpyJPerMol: 0,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/S-001.html'
+  }),
+  SO2: Object.freeze({
+    formula: 'SO2', phase: 'gas', standardFormationEnthalpyJPerMol: -296_830,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/O-155.html'
+  }),
+  N2: Object.freeze({
+    formula: 'N2', phase: 'gas', standardFormationEnthalpyJPerMol: 0,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/N-023.html'
+  }),
+  NO: Object.freeze({
+    formula: 'NO', phase: 'gas', standardFormationEnthalpyJPerMol: 90_291,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/N-005.html'
+  }),
+  NO2: Object.freeze({
+    formula: 'NO2', phase: 'gas', standardFormationEnthalpyJPerMol: 33_100,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/N-007.html'
+  }),
+  SiO2: Object.freeze({
+    formula: 'SiO2', phase: 'solid', standardFormationEnthalpyJPerMol: -910_700,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/O-170.html'
+  }),
+  Zr: Object.freeze({
+    formula: 'Zr', phase: 'solid', standardFormationEnthalpyJPerMol: 0,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/Zr-001.html'
+  }),
+  ZrO2: Object.freeze({
+    formula: 'ZrO2', phase: 'solid', standardFormationEnthalpyJPerMol: -1_100_600,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/O-189.html'
   })
 });
 
@@ -76,6 +136,11 @@ const PHASE_REFERENCES = Object.freeze({
     source: 'NIST-JANAF Thermochemical Tables', sourceRecord: CHASE_1998,
     sourceUrl: 'https://janaf.nist.gov/tables/Fe-019.html',
     referenceBranch: 'metastable-liquid/glass; not stable room-temperature liquid'
+  }),
+  'H2O:gas': Object.freeze({
+    formula: 'H2O', phase: 'gas', standardFormationEnthalpyJPerMol: -241_826,
+    source: NIST_WEBBOOK, sourceRecord: CHASE_1998,
+    sourceUrl: 'https://janaf.nist.gov/tables/H-064.html'
   })
 });
 

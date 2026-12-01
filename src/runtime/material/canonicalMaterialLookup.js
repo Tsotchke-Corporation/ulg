@@ -151,7 +151,12 @@ export function getElementRecordFromBank(zOrSymbol) {
   let z = Math.trunc(Number(zOrSymbol));
   if (!(z >= 1 && z <= 118) && typeof zOrSymbol === 'string') {
     const clean = zOrSymbol.trim();
-    z = zForSymbol(clean) || ELEMENTS_BY_SYMBOL.get(clean.toLowerCase())?.atomicNumber || 0;
+    // Exact chemical casing distinguishes compounds like `CO` (carbon monoxide) & `NO` (nitric oxide)
+    // from elements `Co` (Cobalt, Z=27) & `No` (Nobelium, Z=102)!
+    const hasTwoUpper = clean.length >= 2 && /[A-Z]/.test(clean[0]) && /[A-Z]/.test(clean[1]);
+    if (!hasTwoUpper) {
+      z = zForSymbol(clean) || ELEMENTS_BY_SYMBOL.get(clean.toLowerCase())?.atomicNumber || 0;
+    }
   }
   if (!(z >= 1 && z <= 118)) return null;
   return {

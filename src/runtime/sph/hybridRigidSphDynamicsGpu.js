@@ -1378,7 +1378,10 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
       if (ceil_gap < 4.0) {
         let ceil_view = 1.0 / (1.0 + ceil_gap * ceil_gap * 0.45);
-        heat_power_w = heat_power_w + 42.0 * (PI_F * ri * ri) * (T_ceil - Ti) * ceil_view * select(1.0, 3.6, reg_i == 3u);
+        // Cold condenser ceiling (T_ceil < Ti) always condenses rising vapor; ceiling HEATING (T_ceil > Ti)
+        // strictly obeys floorHeatGain so insulated 300 K / zero-heater chambers NEVER leak spurious heat!
+        let ceil_gain = select(min(1.0, params.env_thermo.z), 1.0, T_ceil <= Ti);
+        heat_power_w = heat_power_w + 42.0 * (PI_F * ri * ri) * (T_ceil - Ti) * ceil_view * select(1.0, 3.6, reg_i == 3u) * ceil_gain;
       }
     }
 
@@ -1611,7 +1614,10 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(8) var<storage, read_write> active_counters: array<atomic<u32>>;
 
 fn rxn_hash01(a: u32, b: u32, s: u32) -> f32 {
-  var h = a * 747796405u + b * 2891336453u + s * 1664525u + 1013904223u;
+  // Symmetric pair hash so BOTH reactants (i, j) and (j, i) evaluate identical reaction probability!
+  let lo = min(a, b);
+  let hi = max(a, b);
+  var h = lo * 747796405u + hi * 2891336453u + s * 1664525u + 1013904223u;
   h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
   h = (h >> 22u) ^ h;
   return f32(h & 0x00ffffffu) / 16777216.0;
@@ -1684,8 +1690,15 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
             let n = dp / dist;
             chosen_mat = rxn.x;
             let prod_mat = materials[min(u32(round(rxn.x)), params.mat_count - 1u)];
-            // Exothermic enthalpy release Delta H_rxn / C_p -> local temperature surge!
-            chosen_dT = clamp((rxn.z / max(220.0, mat_i.thermo.z)) * 0.62, 140.0, 2850.0);
+            // Signed reaction enthalpy release (-DeltaH_rxn / C_p):
+            //   rxn.z >= 0 -> exothermic heating surge (+140..+2850 K)
+            //   rxn.z <  0 -> endothermic cooling absorption (-650..-35 K, e.g., Boudouard / Zeldovich NOx!)
+            let raw_dT = (rxn.z / max(220.0, mat_i.thermo.z)) * 0.62;
+            chosen_dT = select(
+              clamp(raw_dT, -650.0, -35.0),
+              clamp(raw_dT, 140.0, 2850.0),
+              rxn.z >= 0.0
+            );
             // Physical gas-generation vs condensed-phase recoil:
             // Reactions evolving low-boiling gas (e.g., H2 T_b=20 K, CO2) drive vigorous expansion recoil,
             // while gasless condensed redox (e.g., Thermite Al+Fe2O3 -> Al2O3 + molten Fe) stays in contact and propagates!
@@ -1694,8 +1707,8 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
             let gas_evolving = (prod_mat.thermo.y < 600.0) || (partner_prod_tb < 600.0);
             let imp_mag = select(
               mi * 2.2,
-              mi * clamp(sqrt(rxn.z * 1e-4) * 28.0, 14.0, 180.0),
-              gas_evolving
+              mi * clamp(sqrt(abs(rxn.z) * 1e-4) * 28.0, 14.0, 180.0),
+              gas_evolving && rxn.z > 0.0
             );
             recoil_f = n * imp_mag;
             triggered = true;
@@ -1914,8 +1927,9 @@ fn update_particles_and_phase(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (reg != 0u) {
     let dt = params.dt;
     let mi = max(1e-4, lp.pmeta.y);
-    // Vapor rises buoyantly (-0.45 * g); liquid & solid experience true gravity (+1.0 * g)
-    let g_scale = select(1.0, -0.45, reg == 3u);
+    // Temperature-driven Archimedes gas buoyancy: hot flue/steam rises briskly, cool dense gas settles smoothly
+    let gas_buoy = clamp(-0.24 - 0.56 * clamp((T - 300.0) / 700.0, -0.35, 1.15), -0.85, 0.12);
+    let g_scale = select(1.0, gas_buoy, reg == 3u);
     let acc = pw.force_dt.xyz / mi + params.gravity.xyz * g_scale;
     let drag = select(params.drag_linear, params.drag_linear + 0.65, reg == 3u);
     var v_new = (wp.vel_b.xyz + acc * dt) / (1.0 + drag * dt);

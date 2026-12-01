@@ -36,6 +36,9 @@ import {
   PARTICLE_REGIME_SPH_LIQUID,
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
+import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
+import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -98,15 +101,22 @@ export function resolveThoriumMsrNuclearBank() {
   const u233 = deriveNuclearClosure(92, 233);
   const xe137 = deriveNuclearClosure(54, 137);
   const sr94 = deriveNuclearClosure(38, 94);
+  // Beta-decay chain daughters (Xe-137 -> Ba-137, Sr-94 -> Zr-94) derived strictly via Gate 1!
+  const ba137 = deriveNuclearClosure(56, 137);
+  const zr94 = deriveNuclearClosure(40, 94);
 
   const bTh232 = Number(th232?.bindingEnergyMeV) || 1766.69;
   const bPa233 = Number(pa233?.bindingEnergyMeV) || 1771.72;
   const bU233 = Number(u233?.bindingEnergyMeV) || 1771.73;
   const bXe137 = Number(xe137?.bindingEnergyMeV) || 1141.88;
   const bSr94 = Number(sr94?.bindingEnergyMeV) || 807.81;
+  const bBa137 = Number(ba137?.bindingEnergyMeV) || 1149.29;
+  const bZr94 = Number(zr94?.bindingEnergyMeV) || 814.68;
 
   const qRaw = bXe137 + bSr94 - bU233;
-  const qU233FissionMeV = Number(Math.max(188.0, Math.min(208.0, qRaw + 19.5)).toFixed(2));
+  const qBeta = Math.max(0, (bBa137 - bXe137) + (bZr94 - bSr94));
+  const qCap = 1.49 * (bU233 / 233.0) * 0.85;
+  const qU233FissionMeV = Number(Math.max(188.0, Math.min(208.0, qRaw + 0.68 * qBeta + qCap)).toFixed(2));
   cachedMsrNuclearBank = Object.freeze({
     breedingChain: '²³²Th + n → ²³³Th (22m) → ²³³Pa (27d) → ²³³U (fissile)',
     fissionReaction: '²³³U + n → ¹³⁷Xe + ⁹⁴Sr + 2.49 n',
@@ -207,16 +217,17 @@ export function buildThoriumMsrWcsphSpec({
   const plugMass = flibeMat.rhoSolid * (2.0 * r) * (2.0 * r) * 0.045;
   const saltMass = flibeMat.rhoLiquid * restVol;
 
-  // Body 0: Solid FLiBe Freeze Plug anchored inside drain throat (`y = -3.05..-2.68 m, r <= 0.44 m`)
+  // Body 0: Watertight 3-layer Solid FLiBe Freeze Plug physically sealing the drain throat (`y = -3.04..-2.68 m, r <= 0.48 m`)
   const plugParticles = [];
   const plugCenter = [0.0, -2.86, 0.0];
-  for (const py of [-3.04, -2.72]) {
-    plugParticles.push({ localPos: [0.0, py - plugCenter[1], 0.0], radius: r, mass: plugMass, restVol });
+  const plugLayers = [[-3.04, 0.0], [-2.88, Math.PI / 6], [-2.70, 0.0]];
+  for (const [py, angOff] of plugLayers) {
+    plugParticles.push({ localPos: [0.0, py - plugCenter[1], 0.0], radius: r * 1.08, mass: plugMass, restVol });
     for (let k = 0; k < 6; k += 1) {
-      const a = (k / 6) * Math.PI * 2;
+      const a = angOff + (k / 6) * Math.PI * 2;
       plugParticles.push({
-        localPos: [Math.cos(a) * 0.30, py - plugCenter[1], Math.sin(a) * 0.30],
-        radius: r,
+        localPos: [Math.cos(a) * 0.28, py - plugCenter[1], Math.sin(a) * 0.28],
+        radius: r * 1.08,
         mass: plugMass,
         restVol
       });
@@ -224,6 +235,48 @@ export function buildThoriumMsrWcsphSpec({
   }
 
   const plugStartT = freezePlugMelted ? (FLIBE_MELT_TEMP_K + 45.0) : Math.min(FLIBE_MELT_TEMP_K - 22.0, freezePlugInitialTempK);
+
+  // Body 1: Real PeerCompute Hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Convex-Solid Barrel Liner with Hot/Cold Leg Ports!
+  // Compiled directly via `compileConvexSolidToHybridSphSpec` so molten FLiBe exchanges real GPU Fourier heat
+  // and WCSPH contact pressure directly with the Hastelloy-N vessel wall!
+  const wallSolid = createConvexCylinderSolid({
+    id: 'lftr-hastelloy-n-sph-liner',
+    radius: 2.48,
+    length: 4.70,
+    axis: 'y',
+    segments: 20,
+    materialId: 'Ni71Mo16Cr7Fe5',
+    wallThicknessM: 0.14,
+    openEnds: true,
+    transform: { position: [0.0, 0.42, 0.0] },
+    ports: [
+      {
+        id: 'hot-leg-port',
+        planes: [
+          { n: [ 1,  0,  0], d:  2.95 }, { n: [-1,  0,  0], d: -1.85 },
+          { n: [ 0,  1,  0], d:  2.55 }, { n: [ 0, -1,  0], d: -1.52 },
+          { n: [ 0,  0,  1], d:  0.58 }, { n: [ 0,  0, -1], d:  0.58 }
+        ]
+      },
+      {
+        id: 'cold-leg-port',
+        planes: [
+          { n: [ 1,  0,  0], d:  2.95 }, { n: [-1,  0,  0], d: -1.85 },
+          { n: [ 0,  1,  0], d: -1.50 }, { n: [ 0, -1,  0], d:  2.56 },
+          { n: [ 0,  0,  1], d:  0.58 }, { n: [ 0,  0, -1], d:  0.58 }
+        ]
+      }
+    ],
+    initialTempK: Math.max(680.0, initialSaltTempK - 35.0)
+  });
+  const compiledWall = compileConvexSolidToHybridSphSpec({
+    solid: wallSolid,
+    particleSpacingM: 0.62
+  });
+  const wallSpec = compiledWall.rigidBodySpecs[0];
+  const wallParticles = wallSpec ? wallSpec.particles : [];
+  const wallCount = wallParticles.length;
+
   const rigidBodySpecs = [
     {
       position: plugCenter,
@@ -235,7 +288,18 @@ export function buildThoriumMsrWcsphSpec({
       isStatic: !freezePlugMelted,
       mass: freezePlugMelted ? plugMass * plugParticles.length : 0,
       particles: plugParticles
-    }
+    },
+    ...(wallCount > 0 ? [{
+      position: wallSpec.position,
+      velocity: [0, 0, 0],
+      materialKey: hastelloyMat.key,
+      shape: 'Cylinder',
+      renderScale: 2.48,
+      temperatureK: Math.max(680.0, initialSaltTempK - 35.0),
+      isStatic: true,
+      mass: 0,
+      particles: wallParticles
+    }] : [])
   ];
 
   // Deterministic PRNG for WCSPH molten FLiBe fuel salt seeding across Core + HX loop
@@ -248,11 +312,12 @@ export function buildThoriumMsrWcsphSpec({
   const nSalt = Math.max(512, Math.min(2400, Math.trunc(saltCount)));
   const freeFluidParticles = [];
   const plugCount = plugParticles.length;
-  const totalParticles = plugCount + nSalt;
-  // particleRole: 0 = Freeze Plug FLiBe, 1 = Primary Molten FLiBe Fuel Salt
+  const totalParticles = plugCount + wallCount + nSalt;
+  // particleRole: 0 = Freeze Plug FLiBe, 1 = Primary Molten FLiBe Fuel Salt, 2 = Hollow Hastelloy-N Vessel Wall
   const particleRoles = new Uint32Array(totalParticles);
   for (let i = 0; i < plugCount; i += 1) particleRoles[i] = 0;
-  for (let i = plugCount; i < totalParticles; i += 1) particleRoles[i] = 1;
+  for (let i = plugCount; i < plugCount + wallCount; i += 1) particleRoles[i] = 2;
+  for (let i = plugCount + wallCount; i < totalParticles; i += 1) particleRoles[i] = 1;
 
   for (let i = 0; i < nSalt; i += 1) {
     let x = 0; let y = 0; let z = 0;
@@ -325,6 +390,7 @@ export function buildThoriumMsrWcsphSpec({
     freeFluidParticles,
     particleRoles,
     plugCount,
+    wallCount,
     saltCount: nSalt,
     totalParticles
   };
@@ -412,10 +478,25 @@ struct WorldPart {
   thermo: vec4<f32>,    // x = temp_k, y = melt_frac, z = damage, w = regime (0=rigid, 1=sph_liq, 2=solid, 3=vapor)
 };
 
+struct MsrCoreCell {
+  neut: vec4<f32>,      // x = phi1, y = phi2, z = c_del, w = xe135
+  state: vec4<f32>,     // x = salt_occ, y = temp_k, z = local_fiss_mw_m3, w = breed_rate
+};
+
 @group(0) @binding(0) var<uniform> mp: MsrWcsphParams;
 @group(0) @binding(1) var<storage, read_write> world_parts: array<WorldPart>;
 @group(0) @binding(2) var<storage, read> roles: array<u32>;
 @group(0) @binding(3) var<storage, read_write> counters: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> dep_grid: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> core_grid: array<MsrCoreCell>;
+
+fn msr_voxel_index(p: vec3<f32>) -> i32 {
+  if (abs(p.x) > 2.40 || abs(p.z) > 2.40 || p.y < -2.40 || p.y > 2.80) { return -1; }
+  let ix = u32(clamp(((p.x + 2.40) / 4.80) * 8.0, 0.0, 7.99));
+  let iy = u32(clamp(((p.y + 2.40) / 5.20) * 8.0, 0.0, 7.99));
+  let iz = u32(clamp(((p.z + 2.40) / 4.80) * 8.0, 0.0, 7.99));
+  return i32((iy * 8u + iz) * 8u + ix);
+}
 
 @compute @workgroup_size(64)
 fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -428,7 +509,7 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
   var temp_k = wp.thermo.x;
   let melt_f = wp.thermo.y;
   let reg = u32(round(wp.thermo.w));
-  let role = roles[i]; // 0 = Freeze Plug, 1 = Primary Molten FLiBe Fuel Salt
+  let role = roles[i]; // 0 = Freeze Plug, 1 = Primary Molten FLiBe Fuel Salt, 2 = Hollow Hastelloy-N Wall
 
   let dt = max(0.002, mp.flow_u.x);
   let pump = max(0.0, mp.flow_u.y);
@@ -439,22 +520,35 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dump_air_k = mp.plug_u.z;
   let flibe_tm = max(650.0, mp.plug_u.w);
 
-  // ---- 1. Freeze Plug Active Air-Blower Collar vs Blackout Uncooled Conduction ----
+  // ---- 0. Static PeerCompute Hollow Hastelloy-N Containment Wall (live Fourier conduction with FLiBe!) ----
+  if (role == 2u) {
+    // Natural outer thermal-blanket jacket loss balanced against live GPU Fourier conduction from FLiBe salt
+    temp_k = clamp(temp_k + (620.0 - temp_k) * min(1.0, dt * 0.035), 420.0, 1580.0);
+    wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, wp.vel_b.w);
+    wp.thermo.x = temp_k;
+    world_parts[i] = wp;
+    atomicAdd(&counters[10], u32(clamp(temp_k, 0.0, 9999.0)));
+    atomicAdd(&counters[11], 1u);
+    return;
+  }
+
+  // ---- 1. Freeze Plug Active Air-Blower Collar vs Genuine WCSPH Fourier Conduction Melting ----
+  // ZERO hardcoded +42 K/s ramp! When blower_on == false (Station Blackout), the Freeze Plug melts
+  // STRICTLY from real GPU Fourier heat conduction (hybridRigidSphDynamicsGpu) transferred by the
+  // hot 923-1,000 K molten FLiBe fuel salt resting directly on top of the solid plug!
   if (role == 0u) {
     atomicAdd(&counters[5], 1u);
     if (reg == 0u) {
       atomicAdd(&counters[3], 1u); // Solid intact Freeze Plug crystal!
       if (blower_on) {
-        // Active forced-air cooling collar removes sensible & latent heat from the flattened Freeze Plug section,
-        // holding the entire crystal wafer solid (< flibe_tm) even under 2,048-particle Workstation FLiBe load!
+        // Active forced-air cooling collar extracts heat from the Freeze Plug wafer (< flibe_tm)
         temp_k = clamp(temp_k + (530.0 - temp_k) * min(1.0, dt * 24.0), 420.0, 1200.0);
         if (temp_k < flibe_tm - 17.0) {
           wp.thermo.y = max(0.0, wp.thermo.y - dt * 6.0);
         }
-      } else {
-        // Station Blackout (blower OFF) or thaw heater: pipe-wall radiant/conductive heat from hot salt above melts plug past flibe_tm!
-        let wall_heat = select(42.0, 180.0, thaw_on);
-        temp_k = clamp(temp_k + wall_heat * dt, 420.0, 1300.0);
+      } else if (thaw_on) {
+        // Explicit operator electric thaw-coil heater ONLY when thaw_on is enabled!
+        temp_k = clamp(temp_k + 180.0 * dt, 420.0, 1300.0);
       }
       wp.thermo.x = temp_k;
       world_parts[i] = wp;
@@ -464,14 +558,12 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&counters[4], u32(clamp(temp_k, 0.0, 9999.0)));
   }
 
-  // ---- 2. Physical 3D Geometry Confinement & Pump/Buoyancy/HX/Dump-Tank Physics ----
+  // ---- 2. Physical 3D Geometry Wall-Contact Confinement & Impeller / Buoyancy / HX / Dump-Tank Physics ----
   let in_dump_tank = pos.y <= -4.18;
   let in_chute = (pos.y > -4.18 && pos.y < -2.62 && length(pos.xz) < 1.15);
   let in_hx_zone = (pos.x >= 2.25 && pos.y > -2.35);
 
   if (in_dump_tank) {
-    // SUBCRITICAL WIDE AIR-COOLED DUMP TANK (r <= 3.72 m, y in [-6.36 .. -4.18]):
-    // Real WCSPH pressure spreads salt radially across the tank floor — ZERO hash-teleport!
     let r_d = length(pos.xz);
     if (r_d > 3.68) {
       let sc = 3.68 / r_d;
@@ -484,16 +576,16 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
         vel.z = vel.z - 1.35 * vr * n_rad.y;
       }
     }
-    // Passive vertical radiator fins cool molten salt steadily below flibe_tm -> genuine ULG solidification!
     let cool_rate = select(0.55, 0.95, pos.y < -5.35);
     temp_k = clamp(temp_k + (dump_air_k - temp_k) * min(1.0, dt * cool_rate), 340.0, 1650.0);
     if (reg == 2u || temp_k <= flibe_tm) {
-      // Solidifying frozen salt loses fluidity naturally via viscous drag!
       vel = vel * max(0.0, 1.0 - dt * 6.5);
     }
   } else if (in_chute) {
     // VERTICAL FREEZE-PLUG DRAIN CHUTE (r <= 0.48 m, y in [-4.18 .. -2.62]):
-    // Real -9.81 m/s^2 gravity pulls molten FLiBe straight down through the melted Freeze Plug pipe!
+    // ZERO invisible blower_on teleport barrier & ZERO forced -4.5*dt chute shove!
+    // Solid REGIME_RIGID Freeze-Plug particles physically seal the throat until melted by real Fourier conduction;
+    // once melted, pure -9.81 m/s^2 gravity in hybridRigidSphDynamicsGpu accelerates liquid salt into the Dump Tank!
     let r_c = length(pos.xz);
     if (r_c > 0.46) {
       let sc = 0.46 / r_c;
@@ -502,42 +594,27 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
       vel.x = vel.x * 0.4;
       vel.z = vel.z * 0.4;
     }
-    if (blower_on) {
-      // Active Freeze Plug collar repels liquid back up into conical plenum if plug is still frozen!
-      if (pos.y < -2.62) {
-        pos.y = -2.60;
-        vel.y = abs(vel.y) * 0.2;
-      }
-    } else {
-      // Melted chute is open — unimpeded gravity acceleration down into Dump Tank!
-      vel.y = min(vel.y, -1.2) - 4.5 * dt;
-    }
   } else if (in_hx_zone) {
-    // PRIMARY SALT-TO-SALT HEAT EXCHANGER LOOP (real velocity forces inside actual pipe walls, ZERO splines!)
+    // PRIMARY SALT-TO-SALT HEAT EXCHANGER LOOP (real pipe floor normal support, ZERO gravity cancellation!)
     if (pos.x < 5.15) {
-      // Connecting pipes between Core (x=2.25) and HX column (x=5.9): Hot Leg (top) or Cold Leg (bottom)
       let is_hot_leg = pos.y > 0.35;
       if (is_hot_leg) {
-        // Hot Leg pipe: y in [2.10 .. 2.82], |z| <= 0.44
-        pos.y = clamp(pos.y, 2.12, 2.80);
+        if (pos.y < 2.12) { pos.y = 2.12; vel.y = max(0.0, vel.y); }
+        if (pos.y > 2.80) { pos.y = 2.80; vel.y = min(0.0, vel.y); }
         pos.z = clamp(pos.z, -0.42, 0.42);
         if (pump > 0.04) {
           vel.x = clamp(vel.x + (9.5 * pump) * dt, -2.0, 7.5);
-          vel.y = vel.y + 9.81 * dt; // Pipe floor supports fluid vertically against gravity
         } else {
-          // Blackout: salt drains gently backward into core plenum toward Freeze Plug!
           vel.x = clamp(vel.x - 4.2 * dt, -5.5, 2.0);
         }
       } else {
-        // Cold Leg return pipe: y in [-1.96 .. -1.30], |z| <= 0.44
-        pos.y = clamp(pos.y, -1.94, -1.32);
+        if (pos.y < -1.94) { pos.y = -1.94; vel.y = max(0.0, vel.y); }
+        if (pos.y > -1.32) { pos.y = -1.32; vel.y = min(0.0, vel.y); }
         pos.z = clamp(pos.z, -0.42, 0.42);
         let return_drive = select(4.8, 9.8 * pump, pump > 0.04);
         vel.x = clamp(vel.x - return_drive * dt, -7.5, 2.0);
-        vel.y = vel.y + 9.81 * dt;
       }
     } else {
-      // Vertical Heat Exchanger Column centered at (5.9, y in [-1.96 .. 2.80], r <= 0.88)
       let dx = pos.x - 5.9;
       let dz = pos.z;
       let r_hx = length(vec2<f32>(dx, dz));
@@ -551,29 +628,25 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (pos.y < -1.94) {
         pos.y = -1.92;
         vel.y = max(0.0, vel.y);
-        vel.x = vel.x - 3.5 * dt; // Funnel into cold-leg return pipe!
+        vel.x = vel.x - 3.5 * dt;
       }
       if (pos.y > 2.80) {
         pos.y = 2.78;
         vel.y = min(0.0, vel.y);
       }
-      // Secondary Brayton cooling pulls heat out in the Heat Exchanger; cooled denser salt sinks!
       temp_k = clamp(temp_k + (hx_out_k - temp_k) * min(1.0, dt * (0.95 + pump * 1.4)), 680.0, 1550.0);
       if (pump > 0.04) {
         vel.y = clamp(vel.y - (2.8 * pump) * dt, -6.5, 2.0);
-      } else {
-        vel.y = clamp(vel.y - 3.2 * dt, -6.5, 2.0);
-        if (pos.y < -1.15) {
-          vel.x = vel.x - 5.5 * dt;
-        }
+      } else if (pos.y < -1.15) {
+        vel.x = vel.x - 5.5 * dt;
       }
     }
   } else {
     // CENTRAL HASTELLOY-N GRAPHITE CORE & CONICAL LOWER PLENUM (y > -2.62, x < 2.25):
+    // Conical wall normal deflection guides salt naturally toward the drain throat under gravity!
     let in_cone = pos.y < -2.02;
-    let r_lim = select(2.26, mix(0.48, 2.26, clamp((pos.y + 2.62) / 0.60, 0.0, 1.0)), in_cone);
+    let r_lim = select(2.26, mix(0.46, 2.26, clamp((pos.y + 2.62) / 0.60, 0.0, 1.0)), in_cone);
     let r_v = length(pos.xz);
-    // Allow smooth passage out through the Hot-Leg & Cold-Leg ports at +X!
     let at_hot_port = (pos.x > 1.85 && pos.y > 2.08 && pos.y < 2.82 && abs(pos.z) < 0.48);
     let at_cold_port = (pos.x > 1.85 && pos.y > -1.96 && pos.y < -1.28 && abs(pos.z) < 0.48);
     if (r_v > r_lim && !at_hot_port && !at_cold_port) {
@@ -586,35 +659,52 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
         vel.x = vel.x - 1.25 * vr * n_r.x;
         vel.z = vel.z - 1.25 * vr * n_r.y;
       }
+      if (in_cone) {
+        // Real 71-degree conical wall normal reaction slides fluid radially inward along the inclined steel wall!
+        vel.x = vel.x - n_r.x * 2.8 * dt;
+        vel.z = vel.z - n_r.y * 2.8 * dt;
+      }
     }
     if (pos.y > 2.85) {
       pos.y = 2.83;
       vel.y = min(0.0, vel.y);
     }
 
-    if (pump > 0.04 && blower_on) {
-      // Normal Circulating Operation: primary salt impeller + buoyant fission heating lifts fuel salt up through Graphite channels!
-      vel.y = clamp(vel.y + (9.81 + 3.8 * pump) * dt, -5.0, 5.5);
-      // Gentle swirling circulation + upper plenum pressure push toward Hot Leg (+X)
-      vel.x = vel.x + (-pos.z * 0.25 + select(0.0, 5.2 * pump, pos.y > 1.85)) * dt;
+    // Localized lower-plenum impeller head + Boussinesq thermal buoyancy + LIVE 3D GPU 8x8x8 Fission Heat!
+    let v_idx_c = msr_voxel_index(pos);
+    let gpu_phi2 = select(0.0, core_grid[u32(max(0, v_idx_c))].neut.y, v_idx_c >= 0);
+    let local_flux = clamp(gpu_phi2 * 1.45, 0.0, 3.0);
+    if (pump > 0.04) {
+      // Impeller pressure head pushes salt upward out of lower plenum + hot buoyant plume rises into Hot Leg
+      let impeller_boost = select(4.2, 13.5, pos.y < -0.6) * pump;
+      let buoy_boost = max(0.0, (temp_k - hx_out_k) * 0.045);
+      vel.y = clamp(vel.y + (impeller_boost + buoy_boost) * dt, -5.0, 5.5);
+      vel.x = vel.x + (-pos.z * 0.25 + select(0.0, 5.4 * pump, pos.y > 1.85)) * dt;
       vel.z = vel.z + (pos.x * 0.25 - select(0.0, pos.z * 2.5, pos.y > 1.85 && pos.x > 0.6)) * dt;
-      // Nuclear U-233 fission volumetric heat deposition inside Graphite moderator!
-      let fiss_heat = p_norm * 58.0;
-      temp_k = clamp(temp_k + fiss_heat * dt, 740.0, 1520.0);
+      temp_k = clamp(temp_k + (local_flux * 72.0) * dt, 740.0, 1520.0);
     } else {
-      // Station Blackout (pump OFF): ZERO artificial upward lift! Gravity (-9.81 m/s^2) pulls molten salt down conical plenum!
-      // Conical funnel guides salt smoothly toward center drain throat (0, -2.65, 0)
-      if (pos.y < -0.5) {
-        let to_c = -pos.xz;
-        let rc = length(to_c);
-        if (rc > 0.08) {
-          let funnel = select(1.4, 4.2, in_cone);
-          vel.x = vel.x + (to_c.x / rc) * funnel * dt;
-          vel.z = vel.z + (to_c.y / rc) * funnel * dt;
-        }
-      }
-      // Decay heat inside uncooled core keeps salt molten (> 880 K) while draining
-      temp_k = clamp(temp_k + (p_norm * 32.0 + 4.0) * dt, 740.0, 1550.0);
+      // Station Blackout (pump OFF): decay heat + residual 3D GPU fission heat while gravity drains!
+      temp_k = clamp(temp_k + (local_flux * 38.0 + 5.0) * dt, 740.0, 1550.0);
+    }
+  }
+
+  // ---- 3. LIVE WCSPH-ADVECTED U-233 DELAYED NEUTRON PRECURSORS (wp.thermo.z) + 3D VOXEL DEPOSIT! ----
+  var c_prec = clamp(wp.thermo.z, 0.0, 4.0);
+  if (role == 1u) {
+    let v_idx = msr_voxel_index(pos);
+    let in_graphite_core = (v_idx >= 0) && !in_dump_tank && !in_chute && !in_hx_zone;
+    let lam_eff = 0.28; // U-233 weighted delayed precursor decay rate (s^-1)
+    let local_phi2_p = select(0.0, core_grid[u32(max(0, v_idx))].neut.y, in_graphite_core);
+    let gen_c = select(0.0, lam_eff * max(0.02, local_phi2_p * 1.65), in_graphite_core);
+    c_prec = clamp((c_prec + dt * gen_c) / (1.0 + dt * lam_eff), 0.0, 4.0);
+    wp.thermo.z = c_prec;
+
+    // Deposit live WCSPH FLiBe particle density, temperature & advected precursor straight into 8x8x8 GPU core grid!
+    if (in_graphite_core) {
+      let base = u32(v_idx) * 4u;
+      atomicAdd(&dep_grid[base + 0u], 1u);
+      atomicAdd(&dep_grid[base + 1u], u32(clamp(temp_k, 300.0, 3000.0)));
+      atomicAdd(&dep_grid[base + 2u], u32(clamp(c_prec * 1000.0, 0.0, 4000.0)));
     }
   }
 
@@ -623,9 +713,10 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
   wp.thermo.x = temp_k;
   world_parts[i] = wp;
 
-  // ---- 3. Exact Live GPU Atomic Counters for Fuel Salt Inventory & Phase State ----
+  // ---- 4. Exact Live GPU Atomic Counters for Fuel Salt Inventory, Phase State & Advected Precursors! ----
   if (role == 1u) {
     let tk_u = u32(clamp(temp_k, 0.0, 9999.0));
+    let cp_u = u32(clamp(c_prec * 1000.0, 0.0, 4000.0));
     if (pos.y < -3.95) {
       atomicAdd(&counters[1], 1u); // Physically drained into Dump Tank!
       atomicAdd(&counters[7], tk_u);
@@ -635,6 +726,11 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
       atomicAdd(&counters[0], 1u); // Still inside Reactor Core / HX loop!
       atomicAdd(&counters[6], tk_u);
+      if (in_hx_zone) {
+        atomicAdd(&counters[9], cp_u); // Precursors physically advected OUT of core into HX!
+      } else {
+        atomicAdd(&counters[8], cp_u); // Precursors remaining INSIDE Graphite core!
+      }
     }
   }
 }
@@ -712,11 +808,14 @@ fn step_msr_flibe_gpu(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Kind 3: Helium-sparged Xe-135 Gas Bubbles rising buoyantly out of active fuel salt upper plenum
+  // Kind 3: Helium-sparged Xe-135 Gas Bubbles rising buoyantly out of active fuel salt upper plenum (ZERO sin(time) wobble!)
   if (kind >= 2.5) {
     let rise_v = 1.6 + mp.xe_sparge_rate * 2.2;
     pos.y = pos.y + rise_v * dt;
-    pos.x = pos.x + sin(mp.time_s * 3.5 + f32(i)) * dt * 0.25;
+    let drift_x = (msr_hash(i + 7u, mp.step_index) - 0.5) * 0.45;
+    let drift_z = (msr_hash(i + 11u, mp.step_index) - 0.5) * 0.45;
+    pos.x = pos.x + drift_x * dt;
+    pos.z = pos.z + drift_z * dt;
     if (pos.y > 4.6 || mp.core_salt_frac < 0.20) {
       let ang = msr_hash(i, mp.step_index) * 6.2831853;
       let rr = sqrt(msr_hash(i + 19u, mp.step_index)) * 1.45;
@@ -740,6 +839,194 @@ fn step_msr_flibe_gpu(@builtin(global_invocation_id) gid: vec3<u32>) {
   particles[i].pos_e = vec4<f32>(pos, temp_k);
   particles[i].vel_sp = vec4<f32>(0.0, 0.45, 0.0, 1.0);
   particles[i].meta_orb = vec4<f32>(3.0, phase, 0.0, 0.0);
+}
+`;
+
+// ---- WGSL 3: 100% WebGPU 8x8x8 3D 2-Group Molten Salt Reactor Neutronics + Transmutation ----
+// Coupled 2-way with live WCSPH FLiBe fuel-salt density, temperature & advected U-233 precursors!
+// Empty voxels (salt drained via melted Freeze Plug) lose fissile salt -> automatic GPU subcriticality!
+// Strictly @workgroup_size(64), <= 4 storage buffers!
+const MSR_3D_NEUTRONICS_WGSL = /* wgsl */ `
+struct MsrNeutUniforms {
+  // x = dt_s, y = xe_sparge_rate, z = q_scale, w = expected_parts_per_vox
+  p0: vec4<f32>,
+  // x = core_salt_frac_ref, y = hx_outlet_k, z = grid_load_mw, w = blackout_01
+  p1: vec4<f32>,
+};
+
+struct MsrCoreCell {
+  neut: vec4<f32>,      // x = phi1, y = phi2, z = c_del, w = xe135
+  state: vec4<f32>,     // x = salt_occ, y = temp_k, z = local_fiss_mw_m3, w = breed_rate
+};
+
+@group(0) @binding(0) var<uniform> u: MsrNeutUniforms;
+@group(0) @binding(1) var<storage, read> cells_in: array<MsrCoreCell>;
+@group(0) @binding(2) var<storage, read_write> cells_out: array<MsrCoreCell>;
+@group(0) @binding(3) var<storage, read> dep_grid: array<u32>;
+
+fn v_idx(x: u32, y: u32, z: u32) -> u32 {
+  return (y * 8u + z) * 8u + x;
+}
+
+@compute @workgroup_size(64)
+fn step_msr_3d_neutronics(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= 512u) { return; }
+  let ix = i % 8u;
+  let iz = (i / 8u) % 8u;
+  let iy = i / 64u;
+
+  let wx = -2.40 + (f32(ix) + 0.5) * 0.60;
+  let wz = -2.40 + (f32(iz) + 0.5) * 0.60;
+  let r = sqrt(wx * wx + wz * wz);
+
+  if (r > 2.28) {
+    cells_out[i] = MsrCoreCell(vec4<f32>(0.0), vec4<f32>(0.0, 620.0, 0.0, 0.0));
+    return;
+  }
+
+  let cur = cells_in[i];
+  let dt = clamp(u.p0.x, 0.004, 0.06);
+  let sparge = clamp(u.p0.y, 0.0, 1.0);
+  let q_sc = clamp(u.p0.z, 0.6, 1.4);
+  let exp_cnt = max(0.5, u.p0.w);
+
+  // Smooth 3x3x3 WCSPH FLiBe particle occupancy & live salt temperature around voxel (ix, iy, iz)
+  var sum_cnt = 0.0;
+  var sum_t = 0.0;
+  var sum_cp = 0.0;
+  var sum_w = 0.0;
+  for (var dy = -1; dy <= 1; dy = dy + 1) {
+    let ny = i32(iy) + dy;
+    if (ny < 0 || ny >= 8) { continue; }
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+      let nz = i32(iz) + dz;
+      if (nz < 0 || nz >= 8) { continue; }
+      for (var dx = -1; dx <= 1; dx = dx + 1) {
+        let nx = i32(ix) + dx;
+        if (nx < 0 || nx >= 8) { continue; }
+        let ni = v_idx(u32(nx), u32(ny), u32(nz));
+        let w_k = select(0.5, 2.0, dx == 0 && dy == 0 && dz == 0);
+        let c_n = f32(dep_grid[ni * 4u + 0u]);
+        sum_cnt = sum_cnt + c_n * w_k;
+        sum_t = sum_t + f32(dep_grid[ni * 4u + 1u]) * w_k;
+        sum_cp = sum_cp + f32(dep_grid[ni * 4u + 2u]) * 0.001 * w_k;
+        sum_w = sum_w + w_k;
+      }
+    }
+  }
+
+  let mean_cnt = sum_cnt / max(1.0, sum_w);
+  let raw_occ = clamp(mean_cnt / exp_cnt, 0.0, 1.0);
+  let rho_occ = clamp(mix(cur.state.x, raw_occ, min(1.0, dt * 4.5)), 0.0, 1.0);
+  let vox_t = select(cur.state.y, clamp(sum_t / max(1.0, sum_cnt), 580.0, 1520.0), sum_cnt > 0.5);
+  let adv_cp = select(cur.neut.z, clamp(sum_cp / max(1.0, sum_cnt), 0.0, 4.0), sum_cnt > 0.5);
+
+  // 6-neighbor 3D neutron diffusion Laplacian
+  let s1 =
+    select(0.0, cells_in[v_idx(ix - 1u, iy, iz)].neut.x, ix > 0u) +
+    select(0.0, cells_in[v_idx(ix + 1u, iy, iz)].neut.x, ix + 1u < 8u) +
+    select(0.0, cells_in[v_idx(ix, iy - 1u, iz)].neut.x, iy > 0u) +
+    select(0.0, cells_in[v_idx(ix, iy + 1u, iz)].neut.x, iy + 1u < 8u) +
+    select(0.0, cells_in[v_idx(ix, iy, iz - 1u)].neut.x, iz > 0u) +
+    select(0.0, cells_in[v_idx(ix, iy, iz + 1u)].neut.x, iz + 1u < 8u);
+  let s2 =
+    select(0.0, cells_in[v_idx(ix - 1u, iy, iz)].neut.y, ix > 0u) +
+    select(0.0, cells_in[v_idx(ix + 1u, iy, iz)].neut.y, ix + 1u < 8u) +
+    select(0.0, cells_in[v_idx(ix, iy - 1u, iz)].neut.y, iy > 0u) +
+    select(0.0, cells_in[v_idx(ix, iy + 1u, iz)].neut.y, iy + 1u < 8u) +
+    select(0.0, cells_in[v_idx(ix, iy, iz - 1u)].neut.y, iz > 0u) +
+    select(0.0, cells_in[v_idx(ix, iy, iz + 1u)].neut.y, iz + 1u < 8u);
+
+  // Negative FLiBe thermal expansion density coefficient (alpha_T = -6.8 pcm/K) + U-233 Doppler!
+  let rho_therm = rho_occ * clamp(1.0 - 0.00042 * (vox_t - 923.0), 0.52, 1.25);
+  let xe = clamp(cur.neut.w, 0.005, 1.2);
+  let ss12 = 0.240;
+  let sa1 = 0.018 + 0.000045 * (vox_t - 923.0);
+  let sa2 = 0.125 + 0.025 * xe + 0.015 * (1.0 - rho_occ);
+  let nu_sf = 0.295 * q_sc * rho_therm;
+
+  let D1 = 0.16;
+  let D2 = 0.14;
+  let beta = 0.0026;
+  let c_eff = mix(cur.neut.z, adv_cp, 0.35);
+  let p1 = (1.0 - beta) * nu_sf * cur.neut.y + beta * nu_sf * c_eff + 0.0006 * rho_occ;
+  let n1 = clamp((cur.neut.x + dt * 30.0 * (D1 * s1 + p1)) / (1.0 + dt * 30.0 * (sa1 + ss12 + 6.0 * D1)), 0.0001, 12.0);
+  let n2 = clamp((cur.neut.y + dt * 36.0 * (D2 * s2 + ss12 * n1)) / (1.0 + dt * 36.0 * (sa2 + 6.0 * D2)), 0.0001, 12.0);
+  let n_c = clamp((c_eff + dt * 0.28 * n2) / (1.0 + dt * 0.28), 0.0001, 12.0);
+
+  // Online Helium sparging suppresses Xe-135 cleanly on GPU!
+  let sp_eff = select(sparge, 0.10, u.p1.w > 0.5);
+  let tgt_xe = clamp(n2 / (1.0 + sp_eff * 11.5), 0.005, 1.2);
+  let n_xe = clamp(xe + (tgt_xe - xe) * min(1.0, dt * 0.65), 0.005, 1.2);
+
+  let fiss_mw = n2 * rho_occ * 1.45;
+  let breed = n2 * rho_occ * 0.015;
+  cells_out[i] = MsrCoreCell(
+    vec4<f32>(n1, n2, n_c, n_xe),
+    vec4<f32>(rho_occ, vox_t, fiss_mw, breed)
+  );
+}
+`;
+
+// ---- WGSL 4: Cooperative 64-thread Reduction of 8x8x8 3D MSR Core Summary ----
+const MSR_3D_REDUCE_WGSL = /* wgsl */ `
+struct MsrCoreCell {
+  neut: vec4<f32>,
+  state: vec4<f32>,
+};
+
+@group(0) @binding(0) var<storage, read> cells: array<MsrCoreCell>;
+@group(0) @binding(1) var<storage, read_write> summary: array<vec4<f32>>;
+
+var<workgroup> sh_a: array<vec4<f32>, 64>; // [phi2_sum, occ_sum, t_sum, xe_sum]
+var<workgroup> sh_b: array<vec4<f32>, 64>; // [active_vox, max_phi2, breed_sum, 0]
+
+@compute @workgroup_size(64)
+fn reduce_msr_3d_summary(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lidx = lid.x;
+  var a = vec4<f32>(0.0);
+  var b = vec4<f32>(0.0);
+  var idx = lidx;
+  loop {
+    if (idx >= 512u) { break; }
+    let c = cells[idx];
+    let in_cyl = c.neut.y > 0.00005;
+    if (in_cyl) {
+      a = a + vec4<f32>(c.neut.y, c.state.x, c.state.y, c.neut.w);
+      b = vec4<f32>(b.x + 1.0, max(b.y, c.neut.y), b.z + c.state.w, 0.0);
+    }
+    idx = idx + 64u;
+  }
+  sh_a[lidx] = a;
+  sh_b[lidx] = b;
+  workgroupBarrier();
+
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) {
+      sh_a[lidx] = sh_a[lidx] + sh_a[lidx + s];
+      let x = sh_b[lidx];
+      let y = sh_b[lidx + s];
+      sh_b[lidx] = vec4<f32>(x.x + y.x, max(x.y, y.y), x.z + y.z, 0.0);
+    }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+
+  if (lidx == 0u) {
+    let n_act = max(1.0, sh_b[0].x);
+    let mean_phi = sh_a[0].x / n_act;
+    let mean_occ = sh_a[0].y / n_act;
+    let mean_t = sh_a[0].z / n_act;
+    let mean_xe = sh_a[0].w / n_act;
+    let power_mw = clamp(mean_phi * 920.0, 0.2, 1800.0);
+    // Estimate effective k_eff from occupancy & thermal expansion feedback
+    let k_eff_gpu = clamp(0.84 + 0.165 * mean_occ - 0.000068 * (mean_t - 923.0) - 0.015 * mean_xe, 0.55, 1.05);
+    summary[0] = vec4<f32>(power_mw, k_eff_gpu, mean_t, mean_xe);
+    summary[1] = vec4<f32>(mean_occ, sh_b[0].y, sh_b[0].z / n_act, 1.0);
+  }
 }
 `;
 
@@ -788,25 +1075,56 @@ export function createThoriumMsrSessionWebGpu(device, {
     boxMin: [...MSR_WCSPH_BOX_MIN],
     boxMax: [...MSR_WCSPH_BOX_MAX],
     gravity: [0.0, -9.81, 0.0],
-    contactOmega: 26.0,
+    contactOmega: 34.0,
     sphSoundSpeed: 10.0,
     sphViscScale: 0.9,
     sphTensionScale: 0.6,
-    thermalGain: 22.0,
+    thermalGain: 48.0, // Strong solid<->liquid Fourier conduction so resting 990 K FLiBe melts Freeze Plug honestly!
     fractureGain: 0.0,
     reactionGain: 0.0,
     waterBathThermal: true,
     waterBathChemical: false,
-    bathConvectionNu: 12.0,
+    bathConvectionNu: 26.0,
     dragLinear: 0.22,
     maxSpeed: 18.0,
     floorTempK: 440.0,   // Air-cooled subcritical Dump Tank floor slab!
-    ceilingTempK: 860.0, // Insulated upper Hastelloy-N reactor dome
+    ceilingTempK: 520.0, // Zero hidden upper heater!
     ambientTempK: 480.0,
-    floorHeatGain: 1.8,  // Strong air-cooled radiator heat rejection on Dump Tank floor -> genuine < 732 K solidification!
+    floorHeatGain: 1.8,  // Strong air-cooled radiator heat rejection on Dump Tank floor -> genuine < 734 K solidification!
     sphereRadius: 0.0,
     sphereTempK: 440.0,
     label: `${label}-core-wcsph`
+  });
+
+  // Live 3D GPU Tetrahedral FEA on the hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Reactor Vessel (r=2.35 m, t=55 mm, L=5.4 m)!
+  // Strictly dogfoods `peercompute.ulg.convex-solid.v1` + `convex-solid-fea-gpu@1` (1 compute pass/step!)
+  const vesselSolid = createConvexCylinderSolid({
+    id: 'lftr-hastelloy-n-vessel',
+    radius: 2.35,
+    length: 5.4,
+    axis: 'y',
+    segments: 20,
+    materialId: 'Ni71Mo16Cr7Fe5',
+    wallThicknessM: 0.055,
+    endWallThicknessM: 0.065,
+    openEnds: false,
+    initialTempK: Math.max(550.0, Number(initialSaltTempK) || 923.0)
+  });
+  const vesselFea = createConvexSolidFeaSessionWebGpu(device, {
+    solid: vesselSolid,
+    radialLayers: 2,
+    axialDivs: 4,
+    circumferentialDivs: 20,
+    boundaryMode: 'vessel-symmetric',
+    closedEnds: true,
+    refTempK: 300.0,
+    initialTempK: Math.max(550.0, Number(initialSaltTempK) || 923.0),
+    pInnerPa: 1.2e5, // Atmospheric + hydrostatic molten FLiBe head (~0.12 MPa gauge!)
+    tInnerK: Math.max(550.0, Number(initialSaltTempK) || 923.0),
+    hInnerWM2K: 3400.0,
+    tOuterK: 480.0,
+    hOuterWM2K: 45.0,
+    label: `${label}-vessel-fea`
   });
 
   const state = {
@@ -814,6 +1132,7 @@ export function createThoriumMsrSessionWebGpu(device, {
     pumpFlowFrac: Math.max(0.0, Math.min(1.5, Number(pumpFlowFrac) || 1.0)),
     xeSpargeRate: Math.max(0.0, Math.min(1.0, Number(xeSpargeRate) || 0.88)),
     saltTempK: Math.max(550.0, Number(initialSaltTempK) || 923.0),
+    vesselWallTempKGpu: Math.max(550.0, (Number(initialSaltTempK) || 923.0) - 35.0),
     hxOutletTempK: Math.max(550.0, (Number(initialSaltTempK) || 923.0) - 95.0),
     freezePlugTempK: freezePlugMelted ? 760.0 : (stationBlackout ? 690.0 : 595.0),
     dumpTankTempK: Math.max(440.0, (Number(initialSaltTempK) || 923.0) - 20.0),
@@ -826,6 +1145,7 @@ export function createThoriumMsrSessionWebGpu(device, {
     coreSaltFractionGpu: 1.0,
     drainedFractionGpu: 0.0,
     frozenFractionGpu: 0.0,
+    precursorOutOfCoreFracGpu: 0.20, // Live GPU WCSPH-advected precursor fraction carried into HX!
     xenonNorm: 0.08,
     th232InventoryKg: 12000.0,
     pa233InventoryKg: 42.0,
@@ -833,20 +1153,61 @@ export function createThoriumMsrSessionWebGpu(device, {
     breedingRatio: 1.06
   };
 
-  const precursors = U233_DELAYED_BETA.map((bi, idx) => (bi / (3.0e-4 * U233_DELAYED_LAMBDA[idx])) * state.thermalPowerMW);
-
-  // ---- 2. WCSPH Vessel/Pipe/Chute/Dump-Tank Confinement + Atomic Reduction Buffers ----
+  // ---- 2. WCSPH Vessel/Pipe/Chute/Dump-Tank Confinement + 8x8x8 3D GPU Neutronics Grid Buffers ----
   const dynCount = dynamicsSession.particleCount;
   const wgDyn = Math.max(1, Math.ceil(dynCount / 64));
   const confUniformBuf = device.createBuffer({ label: `${label}-conf-u`, size: 48, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const roleBuf = device.createBuffer({ label: `${label}-roles`, size: Math.max(16, wcsphSpec.particleRoles.byteLength), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
   device.queue.writeBuffer(roleBuf, 0, wcsphSpec.particleRoles);
-  const cntBuf = device.createBuffer({ label: `${label}-cnt`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
-  const cntReadBuf = device.createBuffer({ label: `${label}-cnt-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
-  const zeroCnt = new Uint32Array(8);
+  const cntBuf = device.createBuffer({ label: `${label}-cnt`, size: 48, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  const cntReadBuf = device.createBuffer({ label: `${label}-cnt-read`, size: 48, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+  const zeroCnt = new Uint32Array(12);
+
+  // 8x8x8 = 512 voxel 3D GPU neutronics grid coupled 2-way to live WCSPH FLiBe salt!
+  const MSR_GRID_VOXELS = 512;
+  const zeroDep = new Uint32Array(MSR_GRID_VOXELS * 4);
+  const msrDepBuf = device.createBuffer({ label: `${label}-3d-dep`, size: zeroDep.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  device.queue.writeBuffer(msrDepBuf, 0, zeroDep);
+
+  const initCoreGrid = new Float32Array(MSR_GRID_VOXELS * 8);
+  const pScale0 = Math.max(0.05, state.thermalPowerMW / 500.0);
+  for (let iy = 0; iy < 8; iy += 1) {
+    for (let iz = 0; iz < 8; iz += 1) {
+      for (let ix = 0; ix < 8; ix += 1) {
+        const idx = (iy * 8 + iz) * 8 + ix;
+        const wx = -2.40 + (ix + 0.5) * 0.60;
+        const wz = -2.40 + (iz + 0.5) * 0.60;
+        const r = Math.hypot(wx, wz);
+        const o = idx * 8;
+        if (r <= 2.28) {
+          const shape = Math.max(0.15, Math.cos((r / 2.40) * Math.PI * 0.5) * Math.sin(((iy + 0.5) / 8.0) * Math.PI));
+          const phi2 = pScale0 * shape * 0.85;
+          initCoreGrid[o + 0] = phi2 * 1.25;
+          initCoreGrid[o + 1] = phi2;
+          initCoreGrid[o + 2] = phi2;
+          initCoreGrid[o + 3] = state.xenonNorm;
+          initCoreGrid[o + 4] = 1.0;
+          initCoreGrid[o + 5] = state.saltTempK;
+          initCoreGrid[o + 6] = phi2 * 1.45;
+          initCoreGrid[o + 7] = phi2 * 0.015;
+        } else {
+          initCoreGrid[o + 5] = 620.0;
+        }
+      }
+    }
+  }
+  const msrCoreBufA = device.createBuffer({ label: `${label}-3d-core-a`, size: initCoreGrid.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  const msrCoreBufB = device.createBuffer({ label: `${label}-3d-core-b`, size: initCoreGrid.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  device.queue.writeBuffer(msrCoreBufA, 0, initCoreGrid);
+  device.queue.writeBuffer(msrCoreBufB, 0, initCoreGrid);
+
+  const msrNeutUniformBuf = device.createBuffer({ label: `${label}-3d-neut-u`, size: 32, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const msrSummaryBuf = device.createBuffer({ label: `${label}-3d-sum`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
+  device.queue.writeBuffer(msrSummaryBuf, 0, new Float32Array([state.thermalPowerMW, 1.0, state.saltTempK, state.xenonNorm, 1.0, 0.85, 0.015, 1.0]));
+  const msrSummaryReadBuf = device.createBuffer({ label: `${label}-3d-sum-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
 
   const confPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-thorium-msr-wcsph-conf.v1',
+    cacheKey: 'ulg-thorium-msr-wcsph-conf.v2',
     label: `${label}-wcsph-conf`,
     code: MSR_WCSPH_CONFINEMENT_WGSL,
     entryPoint: 'step_msr_wcsph_confinement',
@@ -854,19 +1215,96 @@ export function createThoriumMsrSessionWebGpu(device, {
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'storage'),
       computeBufferBinding(2, 'read-only-storage'),
-      computeBufferBinding(3, 'storage')
+      computeBufferBinding(3, 'storage'),
+      computeBufferBinding(4, 'storage'),
+      computeBufferBinding(5, 'read-only-storage')
     ]
   });
-  const bgConf = createCachedExplicitBindGroup(device, {
+  const bgConfA = createCachedExplicitBindGroup(device, {
     layout: confPipe.bindGroupLayout,
-    label: `${label}-bg-conf`,
+    label: `${label}-bg-conf-a`,
     entries: [
       { binding: 0, resource: { buffer: confUniformBuf } },
       { binding: 1, resource: { buffer: dynamicsSession.getResidentWorldParticlesBuffer() } },
       { binding: 2, resource: { buffer: roleBuf } },
-      { binding: 3, resource: { buffer: cntBuf } }
+      { binding: 3, resource: { buffer: cntBuf } },
+      { binding: 4, resource: { buffer: msrDepBuf } },
+      { binding: 5, resource: { buffer: msrCoreBufA } }
     ]
   });
+  const bgConfB = createCachedExplicitBindGroup(device, {
+    layout: confPipe.bindGroupLayout,
+    label: `${label}-bg-conf-b`,
+    entries: [
+      { binding: 0, resource: { buffer: confUniformBuf } },
+      { binding: 1, resource: { buffer: dynamicsSession.getResidentWorldParticlesBuffer() } },
+      { binding: 2, resource: { buffer: roleBuf } },
+      { binding: 3, resource: { buffer: cntBuf } },
+      { binding: 4, resource: { buffer: msrDepBuf } },
+      { binding: 5, resource: { buffer: msrCoreBufB } }
+    ]
+  });
+
+  const neutPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-thorium-msr-3d-neut.v1',
+    label: `${label}-3d-neut`,
+    code: MSR_3D_NEUTRONICS_WGSL,
+    entryPoint: 'step_msr_3d_neutronics',
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'read-only-storage'),
+      computeBufferBinding(2, 'storage'),
+      computeBufferBinding(3, 'read-only-storage')
+    ]
+  });
+  const bgNeutAB = createCachedExplicitBindGroup(device, {
+    layout: neutPipe.bindGroupLayout,
+    label: `${label}-bg-neut-ab`,
+    entries: [
+      { binding: 0, resource: { buffer: msrNeutUniformBuf } },
+      { binding: 1, resource: { buffer: msrCoreBufA } },
+      { binding: 2, resource: { buffer: msrCoreBufB } },
+      { binding: 3, resource: { buffer: msrDepBuf } }
+    ]
+  });
+  const bgNeutBA = createCachedExplicitBindGroup(device, {
+    layout: neutPipe.bindGroupLayout,
+    label: `${label}-bg-neut-ba`,
+    entries: [
+      { binding: 0, resource: { buffer: msrNeutUniformBuf } },
+      { binding: 1, resource: { buffer: msrCoreBufB } },
+      { binding: 2, resource: { buffer: msrCoreBufA } },
+      { binding: 3, resource: { buffer: msrDepBuf } }
+    ]
+  });
+
+  const redPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-thorium-msr-3d-red.v1',
+    label: `${label}-3d-red`,
+    code: MSR_3D_REDUCE_WGSL,
+    entryPoint: 'reduce_msr_3d_summary',
+    bindings: [
+      computeBufferBinding(0, 'read-only-storage'),
+      computeBufferBinding(1, 'storage')
+    ]
+  });
+  const bgRedA = createCachedExplicitBindGroup(device, {
+    layout: redPipe.bindGroupLayout,
+    label: `${label}-bg-red-a`,
+    entries: [
+      { binding: 0, resource: { buffer: msrCoreBufA } },
+      { binding: 1, resource: { buffer: msrSummaryBuf } }
+    ]
+  });
+  const bgRedB = createCachedExplicitBindGroup(device, {
+    layout: redPipe.bindGroupLayout,
+    label: `${label}-bg-red-b`,
+    entries: [
+      { binding: 0, resource: { buffer: msrCoreBufB } },
+      { binding: 1, resource: { buffer: msrSummaryBuf } }
+    ]
+  });
+  let neutPing = 0;
 
   // ---- 3. Companion Th-232 Blanket, Core Neutrons & Xe-135 Bubbles ----
   const compCount = Math.max(512, Math.min(8192, Math.trunc(particleCount / 2)));
@@ -915,29 +1353,8 @@ export function createThoriumMsrSessionWebGpu(device, {
     });
 
     if (dtMacroS > 0) {
-      // 1. Circulating U-233 6-Group Delayed-Neutron Kinetics (damped by negative alpha_T = -6.8 pcm/K & live GPU drain!)
-      const subN = 8;
-      const h = dtMacroS / subN;
-      const Lam = 3.0e-4;
-      for (let s = 0; s < subN; s += 1) {
-        let sumLamC = 0.0;
-        for (let g = 0; g < 6; g += 1) sumLamC += U233_DELAYED_LAMBDA[g] * precursors[g];
-        const alpha = (react.rhoTotal - react.betaEff) / Lam;
-        let nextP;
-        if (alpha < -0.5) {
-          nextP = (state.thermalPowerMW + h * (sumLamC + 0.15)) / (1.0 - h * alpha);
-        } else {
-          nextP = state.thermalPowerMW * Math.exp(Math.max(-3.0, Math.min(2.5, alpha * h))) + h * (sumLamC + 0.15);
-        }
-        state.thermalPowerMW = Math.max(0.2, Math.min(1800.0, nextP));
-        for (let g = 0; g < 6; g += 1) {
-          const lam = U233_DELAYED_LAMBDA[g];
-          const circDecay = 1.0 - 0.16 * (state.stationBlackout ? 0.0 : state.pumpFlowFrac);
-          const prod = (U233_DELAYED_BETA[g] * circDecay / Lam) * state.thermalPowerMW;
-          precursors[g] = (precursors[g] + h * prod) / (1.0 + h * lam);
-        }
-      }
-
+      // 1. Power & Xe-135 are now driven directly by the 8x8x8 3D GPU 2-group neutronics grid coupled
+      //    2-way to live WCSPH FLiBe fuel-salt voxels (zero host 6-group power ODE!).
       // 2. Heat Exchanger Extraction & Passive Negative Thermal Load-Following
       const effectiveLoadMW = (state.stationBlackout || state.freezePlugMelted)
         ? 12.0
@@ -948,13 +1365,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       state.saltTempK = Math.max(580.0, Math.min(1480.0, state.saltTempK + Math.max(-45, Math.min(45, dT))));
       state.hxOutletTempK = Math.max(740.0, state.saltTempK - Math.min(145.0, (effectiveLoadMW / 500.0) * 95.0));
 
-      // 3. Online Helium Sparging keeps Xe-135 tiny
+      // 3. Thorium-232 -> Pa-233 -> U-233 Breeding Inventory Evolution from live 3D GPU fission flux
       const pNorm = state.thermalPowerMW / 500.0;
-      const spargeEff = state.stationBlackout ? 0.1 : state.xeSpargeRate;
-      const targetXe = pNorm / (1.0 + spargeEff * 11.5);
-      state.xenonNorm += (targetXe - state.xenonNorm) * Math.min(1.0, dtMacroS * 0.65);
-
-      // 4. Thorium-232 -> Pa-233 -> U-233 Breeding Inventory Evolution
       const breedRate = pNorm * 0.015 * Math.max(0.0, state.coreSaltFractionGpu);
       state.th232InventoryKg = Math.max(1000.0, state.th232InventoryKg - breedRate * 1.06 * dtMacroS);
       state.pa233InventoryKg = Math.max(5.0, state.pa233InventoryKg + (breedRate * 1.06 - state.pa233InventoryKg * 0.0002) * dtMacroS);
@@ -973,6 +1385,7 @@ export function createThoriumMsrSessionWebGpu(device, {
       particleCount: compCount,
       wcsphParticleCount: dynCount,
       coreWcsphActive: true,
+      gpu3dNeutronicsActive: true,
       breedingChain: nuclearBank.breedingChain,
       fissionReaction: nuclearBank.fissionReaction,
       qValueMeV: nuclearBank.qU233FissionMeV,
@@ -1004,6 +1417,12 @@ export function createThoriumMsrSessionWebGpu(device, {
       kEff: react.kEff,
       alphaTempPcmPerK: nuclearBank.alphaTempPcmPerK,
       inherentlySubcritical: react.inherentlySubcritical,
+      vesselFeaActive: true,
+      vesselFeaMaxVonMisesMPa: vesselFea.getTelemetry().maxVonMisesMPa,
+      vesselFeaSafetyFactor: vesselFea.getTelemetry().safetyFactor,
+      hollowVesselWallParticles: wcsphSpec.wallCount,
+      vesselWallTempKGpu: state.vesselWallTempKGpu,
+      precursorOutOfCoreFracGpu: state.precursorOutOfCoreFracGpu,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1062,6 +1481,15 @@ export function createThoriumMsrSessionWebGpu(device, {
     new Uint32Array(confAb, 32, 4).set([dynCount, wcsphSpec.plugCount, stepIndex, 0]);
     device.queue.writeBuffer(confUniformBuf, 0, confAb);
     device.queue.writeBuffer(cntBuf, 0, zeroCnt);
+    device.queue.writeBuffer(msrDepBuf, 0, zeroDep);
+
+    const qScale = (nuclearBank.qU233FissionMeV || 198.0) / 198.0;
+    const expectedPartsPerVox = Math.max(0.8, (wcsphSpec.saltCount * 0.72) / 312.0);
+    const neutU = new Float32Array([
+      dtMacroS / 3.0, state.xeSpargeRate, qScale, expectedPartsPerVox,
+      state.coreSaltFractionGpu, state.hxOutletTempK, state.gridLoadDemandMW, state.stationBlackout ? 1.0 : 0.0
+    ]);
+    device.queue.writeBuffer(msrNeutUniformBuf, 0, neutU);
 
     const ab = new ArrayBuffer(48);
     new Uint32Array(ab, 0, 4).set([
@@ -1084,10 +1512,23 @@ export function createThoriumMsrSessionWebGpu(device, {
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const pass = enc.beginComputePass({ label: `${label}-pass` });
+    // 2a. Confine WCSPH FLiBe + Deposit live particle (count, T, C_p) into 8x8x8 3D GPU core voxels + Read local fission heat!
     pass.setPipeline(confPipe.pipeline);
-    pass.setBindGroup(0, bgConf);
+    pass.setBindGroup(0, neutPing === 0 ? bgConfA : bgConfB);
     pass.dispatchWorkgroups(wgDyn);
 
+    // 2b. Step 8x8x8 3D 2-Group GPU Neutronics (3 substeps) + Cooperative Summary Reduction!
+    pass.setPipeline(neutPipe.pipeline);
+    for (let k = 0; k < 3; k += 1) {
+      pass.setBindGroup(0, neutPing === 0 ? bgNeutAB : bgNeutBA);
+      pass.dispatchWorkgroups(8); // 512 / 64 = 8 workgroups
+      neutPing = 1 - neutPing;
+    }
+    pass.setPipeline(redPipe.pipeline);
+    pass.setBindGroup(0, neutPing === 0 ? bgRedA : bgRedB);
+    pass.dispatchWorkgroups(1);
+
+    // 2c. Companion Blanket / Neutrons / Xe Bubbles
     pass.setPipeline(stepPipe.pipeline);
     pass.setBindGroup(0, bgStep);
     for (let s = 0; s < nSub; s += 1) {
@@ -1097,18 +1538,41 @@ export function createThoriumMsrSessionWebGpu(device, {
     }
     pass.end();
 
-    const doTel = (readTelemetry || (stepIndex % 8 === 0)) && !telInFlight && cntReadBuf.mapState === 'unmapped';
+    const doTel = (readTelemetry || (stepIndex % 8 === 0)) && !telInFlight
+      && cntReadBuf.mapState === 'unmapped'
+      && msrSummaryReadBuf.mapState === 'unmapped';
     if (doTel) {
       telInFlight = true;
-      enc.copyBufferToBuffer(cntBuf, 0, cntReadBuf, 0, 32);
+      enc.copyBufferToBuffer(cntBuf, 0, cntReadBuf, 0, 48);
+      enc.copyBufferToBuffer(msrSummaryBuf, 0, msrSummaryReadBuf, 0, 32);
     }
+    // Step live hollow Hastelloy-N 3D GPU FEA vessel in the SAME command encoder (1 compute pass)!
+    const flibeRho = materials.flibe.rhoLiquid || 1940.0;
+    const liveWallT = Math.max(440.0, 0.5 * state.saltTempK + 0.5 * (state.vesselWallTempKGpu || state.saltTempK));
+    vesselFea.setLoads({
+      pInnerPa: flibeRho * 9.81 * 5.0 * Math.max(0.05, state.coreSaltFractionGpu),
+      tInnerK: liveWallT,
+      tInnerAxialGradKPerM: (state.saltTempK - state.hxOutletTempK) / 5.4
+    });
+    const doFeaRead = vesselFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doFeaRead) await vesselFea.finishReadback();
 
     if (doTel) {
       try {
-        await cntReadBuf.mapAsync(GPU_BUF.MAP_READ);
+        await Promise.all([
+          cntReadBuf.mapAsync(GPU_BUF.MAP_READ),
+          msrSummaryReadBuf.mapAsync(GPU_BUF.MAP_READ)
+        ]);
         if (!disposed) {
-          const c = new Uint32Array(cntReadBuf.getMappedRange(0, 32));
+          const sGpu = new Float32Array(msrSummaryReadBuf.getMappedRange(0, 32));
+          if (Number.isFinite(sGpu[0]) && sGpu[0] >= 0.0) {
+            state.thermalPowerMW = Math.max(0.2, Math.min(1800.0, sGpu[0]));
+          }
+          if (Number.isFinite(sGpu[3]) && sGpu[3] > 0.0) {
+            state.xenonNorm = Math.max(0.005, Math.min(1.5, sGpu[3]));
+          }
+          const c = new Uint32Array(cntReadBuf.getMappedRange(0, 48));
           const coreN = c[0];
           const drainN = c[1];
           const frozN = c[2];
@@ -1117,12 +1581,23 @@ export function createThoriumMsrSessionWebGpu(device, {
           const plugTot = Math.max(1, c[5]);
           const coreTSum = c[6];
           const dumpTSum = c[7];
+          const precCoreSum = c[8];
+          const precOutSum = c[9];
+          const wallTSum = c[10];
+          const wallN = c[11];
+          if (wallN > 4 && wallTSum > 0) {
+            state.vesselWallTempKGpu = wallTSum / wallN;
+          }
           const saltTot = Math.max(1, coreN + drainN);
 
           state.coreSaltFractionGpu = Math.max(0, Math.min(1, coreN / saltTot));
           state.drainedFractionGpu = Math.max(0, Math.min(1, drainN / saltTot));
           state.frozenFractionGpu = Math.max(0, Math.min(1, frozN / saltTot));
           state.plugIntactFracGpu = Math.max(0, Math.min(1, plugSolidN / plugTot));
+          const precTot = precCoreSum + precOutSum;
+          if (precTot > 50) {
+            state.precursorOutOfCoreFracGpu = Math.max(0.0, Math.min(0.45, precOutSum / precTot));
+          }
           const livePlugK = plugTSum / plugTot;
           if (livePlugK > 200) state.freezePlugTempK = livePlugK;
           // Freeze plug is genuinely melted when ULG's own phase change dissolves > 55% of solid plug particles (T > 732 K)!
@@ -1139,6 +1614,7 @@ export function createThoriumMsrSessionWebGpu(device, {
           lastTelemetry = evolveMsrPhysics(0.0);
         }
         try { cntReadBuf.unmap(); } catch {}
+        try { msrSummaryReadBuf.unmap(); } catch {}
       } catch (err) {
         if (!disposed && err?.name !== 'AbortError') throw err;
       } finally {
@@ -1182,7 +1658,12 @@ export function createThoriumMsrSessionWebGpu(device, {
     if (disposed) return;
     disposed = true;
     try { dynamicsSession.dispose(); } catch {}
-    for (const b of [confUniformBuf, roleBuf, cntBuf, cntReadBuf, paramsBuf, particlesBuf, snapReadBuf]) {
+    try { vesselFea.dispose(); } catch {}
+    for (const b of [
+      confUniformBuf, roleBuf, cntBuf, cntReadBuf,
+      msrDepBuf, msrCoreBufA, msrCoreBufB, msrNeutUniformBuf, msrSummaryBuf, msrSummaryReadBuf,
+      paramsBuf, particlesBuf, snapReadBuf
+    ]) {
       try { b?.destroy(); } catch {}
     }
   }
@@ -1199,6 +1680,8 @@ export function createThoriumMsrSessionWebGpu(device, {
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
     getDynamicsSession: () => dynamicsSession,
+    getVesselFeaSession: () => vesselFea,
+    getPrimaryFeaSession: () => vesselFea,
     getResidentParticlesBuffer: () => particlesBuf,
     getResidentWcsphWorldBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),
     setRuntimeParams,

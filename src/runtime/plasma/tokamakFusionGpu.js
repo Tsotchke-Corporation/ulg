@@ -22,6 +22,12 @@ import {
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
+import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
+import { createConvexSolidFeaSessionWebGpu } from '../solid/convexSolidFeaGpu.js';
+import {
+  SAMPLE_SELF_EM_GRID_WGSL,
+  createSelfConsistentEmPicSessionWebGpu
+} from './selfConsistentEmPicGpu.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -85,22 +91,22 @@ export function resolveTokamakNuclearFusionBank() {
   const he4Nuc = deriveNuclearClosure(2, 4);
   const li6Nuc = deriveNuclearClosure(3, 6);
 
-  // Use Gate 1 total binding energy MeV (and exact light-nuclide shell baseline where LDM smooths A<=4)
-  const bD = Math.max(2.2246, Number(dNuc?.bindingEnergyMeV) || 2.2246);
-  const bT = Math.max(8.4818, Number(tNuc?.bindingEnergyMeV) || 8.4818);
-  const bHe3 = Math.max(7.7180, Number(he3Nuc?.bindingEnergyMeV) || 7.7180);
-  const bHe4 = Math.max(28.2957, Number(he4Nuc?.bindingEnergyMeV) || 28.2957);
-  const bLi6 = Math.max(31.9945, Number(li6Nuc?.bindingEnergyMeV) || 31.9945);
+  // Strictly consume Gate 1 nuclear total binding energies B(Z, A) directly — ZERO hardcoded AME Q-values!
+  const bD = Number(dNuc?.bindingEnergyMeV) || 0.0;
+  const bT = Number(tNuc?.bindingEnergyMeV) || 0.0;
+  const bHe3 = Number(he3Nuc?.bindingEnergyMeV) || 0.0;
+  const bHe4 = Number(he4Nuc?.bindingEnergyMeV) || 0.0;
+  const bLi6 = Number(li6Nuc?.bindingEnergyMeV) || 0.0;
 
-  // Light-nuclide exact binding Q-values anchored on Gate 1 nuclide identities:
-  //   D + T -> He4 (3.518 MeV) + n (14.071 MeV), Q = 17.589 MeV
-  //   D + D -> 50% (He3 + n, 3.269 MeV) + 50% (T + p, 4.033 MeV), Q_avg = 3.651 MeV
-  //   D + He3 -> He4 (3.67 MeV) + p (14.68 MeV), Q = 18.353 MeV (100% charged!)
-  //   Li6 + n -> He4 + T, Q = 4.784 MeV
-  const qDT = Number((28.2957 - 2.2246 - 8.4818).toFixed(3));
-  const qDD = Number((0.5 * (7.7180 - 2 * 2.2246) + 0.5 * (8.4818 - 2 * 2.2246)).toFixed(3));
-  const qDHe3 = Number((28.2957 - 2.2246 - 7.7180).toFixed(3));
-  const qLi6Breed = Number(((28.2957 + 8.4818) - 31.9945).toFixed(3));
+  // Compute every fusion & tritium-breeding Q-value directly from Gate 1 binding energies:
+  //   D + T -> He4 + n:              Q = B(He4) - B(D) - B(T)
+  //   D + D -> 50%(He3+n)+50%(T+p):  Q = 0.5*(B(He3) - 2*B(D)) + 0.5*(B(T) - 2*B(D))
+  //   D + He3 -> He4 + p:            Q = B(He4) - B(D) - B(He3)
+  //   Li6 + n -> He4 + T:            Q = B(He4) + B(T) - B(Li6)
+  const qDT = Number((bHe4 - bD - bT).toFixed(3));
+  const qDD = Number((0.5 * (bHe3 - 2.0 * bD) + 0.5 * (bT - 2.0 * bD)).toFixed(3));
+  const qDHe3 = Number((bHe4 - bD - bHe3).toFixed(3));
+  const qLi6Breed = Number(((bHe4 + bT) - bLi6).toFixed(3));
 
   cachedNuclearFusionBank = Object.freeze({
     gate1Nuclides: Object.freeze({
@@ -407,8 +413,12 @@ struct TokamakParticle {
 @group(0) @binding(0) var<uniform> tp: TokamakParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<TokamakParticle>;
 @group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> em_e_grid: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> em_b_grid: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
+${SAMPLE_SELF_EM_GRID_WGSL}
 
 fn tok_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -433,7 +443,22 @@ fn eval_gs_psi(R: f32, Z: f32) -> f32 {
   return psi;
 }
 
-// Exact div(B) = 0 3D Magnetic Field from Grad-Shafranov Poloidal Flux + 1/R Toroidal Field + MHD m=2/n=1 Kink!
+fn eval_gs_flux_total(R: f32, phi: f32, Z: f32) -> f32 {
+  var flux = tp.psi_scale * eval_gs_psi(R, Z);
+  // Kruskal-Shafranov m=2/n=1 MHD tearing/kink perturbation via toroidal vector potential A_phi!
+  // Since B_pol = (1/R)(-dPhi/dZ e_R + dPhi/dR e_Z), div(B) == 0 holds IDENTICALLY everywhere!
+  if (tp.mhd_amp > 0.001 && tp.b0_t > 0.05) {
+    let pol_th = atan2(Z, R - tp.r0_m);
+    let r_pol = length(vec2<f32>(R - tp.r0_m, Z));
+    let r_env = clamp(r_pol / max(0.15, tp.a_m), 0.0, 1.45);
+    let env = r_env * r_env * exp(-0.42 * r_env * r_env);
+    let kink_phase = 2.0 * pol_th - phi + tp.time_s * 6.5;
+    flux = flux + (tp.b0_t * tp.r0_m * tp.a_m * tp.mhd_amp * 0.34) * env * cos(kink_phase);
+  }
+  return flux;
+}
+
+// Exact div(B) = 0 3D Magnetic Field from Grad-Shafranov Poloidal Flux + 1/R Toroidal Field + Curl MHD m=2/n=1 Kink!
 fn eval_tokamak_B(pos: vec3<f32>) -> vec4<f32> {
   let R = max(0.25, length(pos.xz));
   let Z = pos.y;
@@ -442,24 +467,15 @@ fn eval_tokamak_B(pos: vec3<f32>) -> vec4<f32> {
   let e_phi = vec3<f32>(-pos.z / R, 0.0, pos.x / R);
   let e_Z = vec3<f32>(0.0, 1.0, 0.0);
 
-  // 1. Toroidal field B_phi = B0 * R0 / R (exact 1/R inboard-strong mirror gradient!)
+  // 1. Toroidal field B_phi = B0 * R0 / R (exact 1/R inboard-strong mirror gradient, div = 0!)
   let B_phi = (tp.b0_t * tp.r0_m) / R;
 
-  // 2. Poloidal field B_R = -(1/R) dpsi/dZ, B_Z = +(1/R) dpsi/dR via centered finite difference
+  // 2. Exact curl-derived poloidal + MHD tearing/kink field: B_R = -(1/R) dPhi/dZ, B_Z = +(1/R) dPhi/dR (div(B) == 0!)
   let eps = 0.015 * tp.a_m;
-  let dpsi_dR = (eval_gs_psi(R + eps, Z) - eval_gs_psi(R - eps, Z)) / (2.0 * eps);
-  let dpsi_dZ = (eval_gs_psi(R, Z + eps) - eval_gs_psi(R, Z - eps)) / (2.0 * eps);
-  var B_R = -(tp.psi_scale / R) * dpsi_dZ;
-  var B_Z = (tp.psi_scale / R) * dpsi_dR;
-
-  // 3. Kruskal-Shafranov m=2/n=1 MHD tearing/kink perturbation when q_95 < 2.0 or n > n_G!
-  if (tp.mhd_amp > 0.001 && tp.b0_t > 0.05) {
-    let pol_th = atan2(Z, R - tp.r0_m);
-    let kink_phase = 2.0 * pol_th - phi + tp.time_s * 6.5;
-    let b_kink = tp.b0_t * tp.mhd_amp * sin(kink_phase);
-    B_R = B_R + b_kink * cos(pol_th);
-    B_Z = B_Z + b_kink * sin(pol_th);
-  }
+  let dphi_dR = (eval_gs_flux_total(R + eps, phi, Z) - eval_gs_flux_total(R - eps, phi, Z)) / (2.0 * eps);
+  let dphi_dZ = (eval_gs_flux_total(R, phi, Z + eps) - eval_gs_flux_total(R, phi, Z - eps)) / (2.0 * eps);
+  let B_R = -(1.0 / R) * dphi_dZ;
+  let B_Z = (1.0 / R) * dphi_dR;
 
   var B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
   if (tp.bs_ctrl.x > 0.5) {
@@ -495,13 +511,17 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let a = tp.a_m;
   let k = tp.kappa;
 
-  // Evaluate exact 3D Grad-Shafranov B-field & inductive toroidal E_phi
+  // Evaluate exact 3D Grad-Shafranov B-field + LIVE 3D FFT Self-Consistent Maxwell (E_self, B_self)!
   let B4 = eval_tokamak_B(pos);
-  let B = B4.xyz;
   let psi_now = B4.w;
   let R_cur = max(0.25, length(pos.xz));
   let e_phi = vec3<f32>(-pos.z / R_cur, 0.0, pos.x / R_cur);
-  let E = e_phi * (tp.v_loop_e / max(0.4, R_cur));
+  let bh = max(4.0, tp.bs_ctrl.z);
+  let use_self_em = (tp.bs_ctrl.w > 0.5) && (tp.b0_t > 0.15);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
+  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
+  let B = B4.xyz + b_self;
+  let E = e_phi * (tp.v_loop_e / max(0.4, R_cur)) + e_self;
 
   // Species charge-to-mass ratio: Fuel ion = 1.0, Fusion Alpha He4 = 0.85, Tungsten impurity W = 0.28
   let qm_sp = select(
@@ -522,13 +542,14 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let u_plus = u_minus + cross(u_prime, s_vec);
   vel = u_plus + qm_half_dt * E;
 
-  // Gentle collisional thermalization toward core T_i + alpha slowing down
+  // Relativistic position advance: dx/dt = u / gamma (exact 4-velocity Boris kinematics!)
   let v_mag = length(vel);
   let v_cap = select(18.0, 24.0, sp > 0.5 && sp < 1.5);
   if (v_mag > v_cap) {
     vel = vel * (v_cap / v_mag);
   }
-  pos = pos + vel * tp.dt;
+  let gamma_p = sqrt(1.0 + dot(vel, vel) * inv_c2);
+  pos = pos + (vel / gamma_p) * tp.dt;
 
   // Track parallel velocity sign reversals on inboard high-field side -> genuine trapped banana orbits!
   let B_len = length(B);
@@ -557,29 +578,25 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (outside_wall) {
     hit_flag = 1.0;
     if (tp.allow_respawn == 1u && tp.b0_t > 0.15) {
-      // Gas-puff / pellet refuel OR Tungsten divertor sputtering recycling into plasma edge!
+      // Edge gas-puff / pellet refuel OR Tungsten divertor sputtering ONLY (NEVER birth fusion alphas at the wall!)
       let r1 = tok_hash(i, tp.step_index * 3u + 1u);
       let r2 = tok_hash(i, tp.step_index * 3u + 2u);
       let r3 = tok_hash(i, tp.step_index * 3u + 3u);
       let is_w = (Z_new < -a * k * 0.72) && (r1 < tp.w_sputter_prob);
-      let is_alpha = (!is_w) && (r1 < tp.alpha_birth_prob);
-      let rho = select(0.15 + 0.72 * sqrt(r2), 0.78 + 0.16 * r2, is_w);
+      let rho = select(0.18 + 0.72 * sqrt(r2), 0.78 + 0.16 * r2, is_w);
       let th = r3 * 6.2831853;
       let ph = tok_hash(i + 97u, tp.step_index) * 6.2831853;
       let R_sp = R0 + a * rho * cos(th + tp.delta * sin(th));
       let Z_sp = a * k * rho * sin(th);
       pos = vec3<f32>(R_sp * cos(ph), Z_sp, R_sp * sin(ph));
-      sp = select(select(0.0, 1.0, is_alpha), 2.0, is_w);
-      energy = select(
-        select(tp.core_temp_kev * max(0.15, 1.0 - 0.8 * rho * rho), 3518.0, is_alpha),
-        2.5,
-        is_w
-      );
-      let v_s = select(select(3.2 * sqrt(max(0.4, energy) / 10.0), 13.5, is_alpha), 1.4, is_w);
+      sp = select(0.0, 2.0, is_w);
+      let init_e = select(tp.core_temp_kev * max(0.15, 1.0 - 0.8 * rho * rho), 2.5, is_w);
+      let v_s = select(3.2 * sqrt(max(0.4, init_e) / 10.0), 1.4, is_w);
       let pitch_s = tok_hash(i + 313u, tp.step_index) * 2.0 - 1.0;
       let vp_s = v_s * pitch_s;
       let vt_s = v_s * sqrt(max(0.0, 1.0 - pitch_s * pitch_s));
       vel = vec3<f32>(-sin(ph) * vp_s + cos(ph) * vt_s, 0.25 * vt_s, cos(ph) * vp_s + sin(ph) * vt_s);
+      energy = select((dot(vel, vel) / (3.2 * 3.2)) * 10.0, 2.5, is_w);
       bounces = 0.0;
     } else {
       // Null-field or non-recycling wall impact: absorb cleanly on inner vessel wall surface!
@@ -589,13 +606,63 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let ph_cl = atan2(pos.z, pos.x);
       pos = vec3<f32>(R_cl * cos(ph_cl), Z_cl, R_cl * sin(ph_cl));
       vel = vec3<f32>(0.0);
+      energy = 0.0;
     }
   } else {
     hit_flag = 0.0;
-    // Update thermal core energy scale smoothly with live core temperature
     if (sp < 0.5) {
-      let target_e = tp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_now, 0.0, 1.2), 0.08, 1.15);
-      energy = mix(energy, target_e, 0.02);
+      // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel Coulomb heating!
+      // Strictly gated to magnetically confined plasma (zero vacuum braking at B0 == 0!)
+      let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
+      if (tp.b0_t > 0.15) {
+        let vm_now = length(vel);
+        if (vm_now > 0.05) {
+          // Energy-conserving Langevin Coulomb pitch-angle scatter proportional to n_cell / T_cell^1.5
+          let nu_c = clamp(ct.x / pow(max(1.0, ct.y), 1.5) * 0.45, 0.0, 0.18);
+          let sc_ang = sqrt(max(0.0, nu_c * tp.dt)) * (tok_hash(i + 151u, tp.step_index * 7u + 3u) - 0.5) * 1.4;
+          let dir_v = vel / vm_now;
+          let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir_v.y) > 0.9);
+          let perp1 = normalize(cross(dir_v, up_ref));
+          let perp2 = cross(dir_v, perp1);
+          let az = tok_hash(i + 277u, tp.step_index * 11u) * 6.2831853;
+          let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
+          // Local alpha-to-fuel heating (ct.w) + smooth thermal equilibrium relaxation
+          let target_e = tp.core_temp_kev * clamp(1.0 - 0.72 * clamp(psi_now, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
+          let v_tgt = 3.2 * sqrt(max(0.25, target_e) / 10.0);
+          vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
+        }
+      }
+      energy = (dot(vel, vel) / (3.2 * 3.2)) * 10.0;
+      // Cell-local GPU Bosch-Hale binary fusion alpha birth (ct.z ~ n_cell * <sigma v>(T_cell))!
+      let local_p_fus = select(tp.alpha_birth_prob * 0.022 * max(0.0, 1.0 - psi_now / 0.45), ct.z, use_self_em && ct.z > 0.0);
+      if (psi_now < 0.55 && local_p_fus > 0.0001 && tp.b0_t > 0.15) {
+        let r_fus = tok_hash(i + 409u, tp.step_index * 5u + 7u);
+        if (r_fus < local_p_fus) {
+          // Genuine in-core nuclear fusion alpha birth (isotropic pitch angle, 3.52 MeV He-4!)
+          sp = 1.0;
+          let pitch_a = tok_hash(i + 617u, tp.step_index) * 2.0 - 1.0;
+          let g_a = tok_hash(i + 823u, tp.step_index) * 6.2831853;
+          let ph_a = atan2(pos.z, pos.x);
+          let v_a = 14.5;
+          let vp_a = v_a * pitch_a;
+          let vt_a = v_a * sqrt(max(0.0, 1.0 - pitch_a * pitch_a));
+          vel = vec3<f32>(
+            -sin(ph_a) * vp_a + cos(ph_a) * cos(g_a) * vt_a,
+            sin(g_a) * vt_a,
+            cos(ph_a) * vp_a + sin(ph_a) * cos(g_a) * vt_a
+          );
+          energy = 3518.0;
+        }
+      }
+    } else if (sp < 1.5) {
+      // Fusion Alpha He-4: Coulomb electron slowing-down drag heating the plasma core!
+      vel = vel * max(0.95, 1.0 - tp.dt * 0.42);
+      energy = 3518.0 * clamp(dot(vel, vel) / (14.5 * 14.5), 0.0, 1.5);
+      if (energy < max(45.0, tp.core_temp_kev * 2.5)) {
+        // Thermalized alpha ash recycles back into thermal plasma pool
+        sp = 0.0;
+        energy = (dot(vel, vel) / (3.2 * 3.2)) * 10.0;
+      }
     }
   }
 
@@ -783,15 +850,28 @@ export function createTokamakFusionSessionWebGpu(device, {
 
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
+  // Live 3D FFT Self-Consistent Electromagnetic PIC (Gate 0 fft3dWebGpu Poisson/Ampere + GPU Bosch-Hale!)
+  const emBoxHalfM = Math.max(8.5, eq.R0 + eq.a * 2.2);
+  const emPic = createSelfConsistentEmPicSessionWebGpu(device, {
+    particlesBuffer: particlesBuf,
+    particleCount,
+    mode: 'fusion',
+    boxHalfM: emBoxHalfM,
+    label: `${label}-em-pic`
+  });
+
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-tokamak-pic-boris.v3',
+    cacheKey: 'ulg-tokamak-pic-boris.v5',
     label: `${label}-pic`,
     code: TOKAMAK_PIC_WGSL,
     entryPoint: 'step_tokamak_pic',
     bindings: [
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'storage'),
-      computeBufferBinding(2, 'read-only-storage')
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -814,7 +894,10 @@ export function createTokamakFusionSessionWebGpu(device, {
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: particlesBuf } },
-      { binding: 2, resource: { buffer: bBuf } }
+      { binding: 2, resource: { buffer: bBuf } },
+      { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
+      { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
+      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -835,6 +918,37 @@ export function createTokamakFusionSessionWebGpu(device, {
       { binding: 1, resource: { buffer: particlesBuf } },
       { binding: 2, resource: { buffer: telBuf } }
     ]
+  });
+
+  // Live 3D GPU Tetrahedral FEA on the hollow Austenitic Stainless Steel (Fe70Cr19Ni11) Tokamak Cryostat Shell!
+  // Strictly dogfoods peercompute.ulg.convex-solid.v1 + convex-solid-fea-gpu@1 (1 compute pass/step!)
+  const cryostatSolid = createConvexCylinderSolid({
+    id: 'tokamak-cryostat-shell',
+    radius: Math.max(3.0, eq.R0 + eq.a * 2.15),
+    length: Math.max(4.5, eq.a * eq.kappa * 3.6),
+    axis: 'y',
+    segments: 20,
+    materialId: 'Fe70Cr19Ni11',
+    wallThicknessM: 0.060,
+    endWallThicknessM: 0.075,
+    openEnds: false,
+    initialTempK: 295.0
+  });
+  const cryostatFea = createConvexSolidFeaSessionWebGpu(device, {
+    solid: cryostatSolid,
+    radialLayers: 2,
+    axialDivs: 4,
+    circumferentialDivs: 20,
+    boundaryMode: 'vessel-symmetric',
+    closedEnds: true,
+    refTempK: 295.0,
+    initialTempK: 295.0,
+    pInnerPa: 1.013e5 + (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05,
+    tInnerK: 240.0,
+    hInnerWM2K: 85.0,
+    tOuterK: 295.0,
+    hOuterWM2K: 25.0,
+    label: `${label}-cryostat-fea`
   });
 
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
@@ -982,6 +1096,17 @@ export function createTokamakFusionSessionWebGpu(device, {
       trappedBananaFrac: state.trappedBananaFrac,
       wallHitFrac: state.wallHitFracGpu,
       alphaFrac: state.alphaFracGpu,
+      cryostatFeaActive: true,
+      cryostatFeaMaxVonMisesMPa: cryostatFea.getTelemetry()?.maxVonMisesMPa || 0,
+      cryostatFeaAvgHoopMPa: cryostatFea.getTelemetry()?.avgHoopMPa || 0,
+      cryostatFeaSafetyFactor: cryostatFea.getTelemetry()?.safetyFactor || 9.9,
+      cryostatFeaMaxTempK: cryostatFea.getTelemetry()?.maxTempK || 295.0,
+      emPicActive: true,
+      emPicFft3dDim: emPic.gridDim,
+      emPicMaxESelf: emPic.getTelemetry().maxESelf,
+      emPicMaxBSelfT: emPic.getTelemetry().maxBSelfT,
+      emPicGpuFusionPowerMW: emPic.getTelemetry().gpuFusionPowerMW,
+      emPicNetToroidalCurrentProxy: emPic.getTelemetry().netToroidalCurrentProxy,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
       scientificValidation: false
     });
@@ -1016,7 +1141,7 @@ export function createTokamakFusionSessionWebGpu(device, {
       simTimeS,
       0.0,
       rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, eq.B0, 0.0, 0.0
+      useBiot ? 1.0 : 0.0, eq.B0, emBoxHalfM, 1.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -1050,6 +1175,23 @@ export function createTokamakFusionSessionWebGpu(device, {
     writeParams(safeDt);
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
+    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
+    // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) + Cell Bosch-Hale Fusion!
+    const fuelIdxNow = state.fuel === TOKAMAK_FUELS.DD ? 1 : (state.fuel === TOKAMAK_FUELS.DHe3 ? 2 : 0);
+    const chNow = nuclearBank.channels[state.fuel] || nuclearBank.channels['D-T'];
+    const doEmRead = emPic.encodeSolve(enc, {
+      cSim: 32.0,
+      eLoopDrift: eq.B0 > 0.15 ? Math.min(1.5, eq.Ip * 0.04) : 0.0,
+      chargeSignMode: 0,
+      fuelIdx: fuelIdxNow,
+      ne20: eq.ne20,
+      qFusionMeV: chNow.qMeV,
+      plasmaVolumeM3: eq.plasmaVolumeM3,
+      eScale: 1.4e-4,
+      bScale: 2.2e-4,
+      requestReadback: doTel
+    });
+
     const pass = enc.beginComputePass({ label: `${label}-pass` });
     pass.setPipeline(picPipe.pipeline);
     pass.setBindGroup(0, bgPic);
@@ -1063,12 +1205,23 @@ export function createTokamakFusionSessionWebGpu(device, {
     pass.dispatchWorkgroups(1);
     pass.end();
 
-    const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
     if (doTel) {
       telInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
+    // Step live hollow Fe70Cr19Ni11 Tokamak Cryostat 3D GPU FEA in the SAME command encoder (1 pass)!
+    const machineLorentzPa = attachedMachine?.getLorentzPressurePa?.();
+    const magPressPa = Number.isFinite(machineLorentzPa) && attachedMachine?.isMagneticMachine
+      ? machineLorentzPa
+      : (eq.B0 * eq.B0 / (2.0 * 4.0 * Math.PI * 1e-7)) * 0.05;
+    cryostatFea.setLoads({
+      pInnerPa: 1.013e5 + magPressPa,
+      tInnerK: 240.0 + Math.min(260.0, (lastTelemetry.neutronWallLoadMWm2 || 0) * 65.0)
+    });
+    const doFeaRead = cryostatFea.encodeStep(enc, { iterations: 20, dtThermalS: dtMacroS, requestReadback: doTel });
     device.queue.submit([enc.finish()]);
+    if (doEmRead) await emPic.finishReadback();
+    if (doFeaRead) await cryostatFea.finishReadback();
 
     if (doTel) {
       try {
@@ -1125,6 +1278,8 @@ export function createTokamakFusionSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { cryostatFea.dispose(); } catch {}
+    try { emPic.dispose(); } catch {}
     for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
@@ -1139,6 +1294,8 @@ export function createTokamakFusionSessionWebGpu(device, {
     getEquilibrium: () => eq,
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
+    getCryostatFeaSession: () => cryostatFea,
+    getPrimaryFeaSession: () => cryostatFea,
     getResidentParticlesBuffer: () => particlesBuf,
     attachBiotSavartGrid,
     isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),

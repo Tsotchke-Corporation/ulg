@@ -276,13 +276,18 @@ const RBMK_3D_CORE_COMPUTE_WGSL = /* wgsl */ `
 struct RbmkCoreUniforms {
   rods: vec4<f32>,        // x = rr_ins (0..1), y = usp_bottom_ins (0..1), z = ar_ins (0..1), w = az5_ins (0..1)
   pumps: vec4<f32>,       // x = left_mcp_flow, y = right_mcp_flow, z = condenser_temp_k, w = graphite_tips_enabled (0/1)
-  sim: vec4<f32>,         // x = dt_s, y = elena_blown_frac (0..1), z = core_disassembly_leak, w = time_s
+  sim: vec4<f32>,         // x = dt_s, y = elena_blown_frac (0..1), z = core_disassembly_leak, w = wcsph_void_frac (0..1)
   mat: vec4<f32>,         // x = zr_yield_mpa, y = u235_q_mev, z = doppler_coeff, w = void_h2o_abs_worth
 };
 
 struct CoreCell {
-  neut: vec4<f32>,        // x = phi1 (fast), y = phi2 (thermal), z = precursorC, w = xenon135
+  neut: vec4<f32>,        // x = phi1 (fast), y = phi2 (thermal), z = i135_conc, w = xenon135
   th: vec4<f32>,          // x = fuelTempK, y = voidFrac, z = channelPressureMPa, w = ruptureFrac
+};
+
+struct CorePrecursors {
+  // Multi-group Keepin U-235 delayed-neutron precursors (fast/mid/slow groups + total weighted source)
+  grp: vec4<f32>,         // x = C_fast (lam=1.8s^-1), y = C_mid (lam=0.22s^-1), z = C_slow (lam=0.025s^-1), w = unused
 };
 
 struct CoreInfo {
@@ -301,6 +306,7 @@ struct WgCoreSummary {
 @group(0) @binding(2) var<storage, read_write> cells_out: array<CoreCell>;
 @group(0) @binding(3) var<storage, read> cell_info: array<CoreInfo>;
 @group(0) @binding(4) var<storage, read_write> wg_sums: array<WgCoreSummary>;
+@group(0) @binding(5) var<storage, read_write> prec_buf: array<CorePrecursors>;
 
 var<workgroup> sh_pow: array<vec4<f32>, 64>;
 var<workgroup> sh_st: array<vec4<f32>, 64>;
@@ -352,8 +358,9 @@ fn step_rbmk_3d_core(
 
       let phi1 = max(0.0, cur.neut.x);
       let phi2 = max(0.0, cur.neut.y);
-      let prec = max(0.0, cur.neut.z);
+      let i135 = clamp(cur.neut.z, 0.01, 2.8);
       let xe = clamp(cur.neut.w, 0.01, 2.6);
+      let pc = prec_buf[idx].grp;
 
       let sum_nbr1 = xm.x + xp.x + zm.x + zp.x + ym.x + yp.x;
       let sum_nbr2 = xm.y + xp.y + zm.y + zp.y + ym.y + yp.y;
@@ -363,12 +370,12 @@ fn step_rbmk_3d_core(
       var p_chan = clamp(cur.th.z, 0.101, 24.0);
       var rupt = clamp(cur.th.w, 0.0, 1.0);
 
-      // ---- 1. Exact Physical Material Occupancy in Every Control Rod Channel ----
-      // NO hardcoded Math.sin reactivity spike! Reactivity emerges purely from whether
-      // Boron Carbide (B4C), 1986 Graphite Displacer Tip (C), or Liquid Water (H2O)
-      // physically sits at axial slice y_norm!
+      // ---- 1. Strictly Non-Negative Physical Material Occupancy in Every Control Rod Channel ----
+      // ZERO negative absorption cross-sections! Liquid H2O has positive thermal absorption (0.095),
+      // while the 4.5 m 1986 Graphite Displacer Tip has much smaller POSITIVE carbon absorption (0.004)
+      // and higher moderation (0.355) — displacing water with graphite physically lowers positive absorption!
       var sigma_a2_rod = 0.0;
-      var sigma_s12_mod = 0.240; // Base Graphite stack thermalization cross-section
+      var sigma_s12_mod = 0.260; // Base Graphite stack thermalization cross-section
       let has_graph_tips = u.pumps.w > 0.5;
 
       if (kind == 2 || kind == 4 || kind == 5) {
@@ -376,110 +383,112 @@ fn step_rbmk_3d_core(
         let bank_ins = select(select(u.rods.x, u.rods.z, kind == 4), u.rods.w, kind == 5);
         let y_boron_bot = 1.0 - bank_ins;
         if (y_norm >= y_boron_bot) {
-          // Inside Boron Carbide (B4C) absorber section -> nearly black to thermal neutrons!
-          sigma_a2_rod = 1.150;
-          sigma_s12_mod = 0.090;
+          // Inside Boron Carbide (B4C) absorber section -> strongly absorbing (positive)
+          sigma_a2_rod = 3.200;
+          sigma_s12_mod = 0.045;
         } else if (has_graph_tips && y_norm >= (y_boron_bot - 0.56)) {
-          // Inside 1986 4.5 m Graphite Displacer Tip -> displaces absorbing water with moderating graphite!
-          // This single physical fact naturally triggers Chernobyl's bottom-peaked AZ-5 excursion!
-          sigma_a2_rod = -0.085;
-          sigma_s12_mod = 0.360;
+          // Inside 1986 4.5 m Graphite Displacer Tip -> tiny POSITIVE Carbon absorption (0.002 << H2O 0.48)!
+          sigma_a2_rod = 0.002;
+          sigma_s12_mod = 1.300;
         } else {
-          // Water column sitting below the rod tip -> absorbs thermal neutrons until displaced!
-          sigma_a2_rod = 0.058 * (1.0 - 0.72 * void_f);
+          // Water column sitting below the rod tip -> positive thermal absorption until displaced by graphite!
+          sigma_a2_rod = 0.480 * (1.0 - 0.78 * void_f);
         }
       } else if (kind == 3) {
         // Shortened Bottom-Entry Absorber (USP) rising UP from the bottom floor (y_norm <= usp_ins * 0.58)!
         let y_usp_top = u.rods.y * 0.58;
         if (y_norm <= y_usp_top) {
-          sigma_a2_rod = 1.350;
-          sigma_s12_mod = 0.085;
+          sigma_a2_rod = 2.600;
+          sigma_s12_mod = 0.045;
         } else {
-          sigma_a2_rod = 0.032 * (1.0 - 0.65 * void_f);
+          sigma_a2_rod = 0.080 * (1.0 - 0.70 * void_f);
         }
       }
 
-      // ---- 2. Authentic RBMK Macroscopic Cross-Sections (Emergent Positive Void + Doppler + Xe-135!) ----
+      // ---- 2. Authentic RBMK Macroscopic Cross-Sections (L_th = 52 cm, Positive Void, Doppler, I135->Xe135) ----
       let is_fuel = select(0.0, 1.0, kind == 1);
-      // Fast-group Doppler resonance capture increases with sqrt(T_fuel) (negative fuel temp feedback)
-      let sigma_a1_doppler = 0.022 + u.mat.z * (sqrt(max(300.0, t_fuel)) - sqrt(900.0)) * 0.0022;
-      // Liquid H2O absorbs thermal neutrons; boiling into steam voids REMOVES that absorption while Graphite still moderates!
+      let sigma_a1_doppler = 0.018 + u.mat.z * (sqrt(max(300.0, t_fuel)) - sqrt(900.0)) * 0.00050;
       let sigma_a2_h2o = u.mat.w * (1.0 - void_f);
-      let sigma_a2_xe = 0.032 * xe * is_fuel;
-      let sigma_a2_base = select(0.028, 0.126, kind == 1);
-      // Core disassembly after Elena blows off increases geometric neutron leakage dramatically!
-      let disasm_leak = u.sim.z * (0.04 + 0.09 * rupt);
+      let sigma_a2_xe = 0.022 * xe * is_fuel;
+      let sigma_a2_base = select(0.016, 0.115, kind == 1);
+      let disasm_leak = u.sim.z * (0.04 + 0.12 * rupt);
 
-      let sigma_a2 = max(0.015, sigma_a2_base + sigma_a2_h2o + sigma_a2_xe + sigma_a2_rod + disasm_leak);
-      let nu_sigma_f = is_fuel * 0.296 * (1.0 - 0.35 * rupt);
+      let sigma_a2 = max(0.010, sigma_a2_base + sigma_a2_h2o + sigma_a2_xe + sigma_a2_rod + disasm_leak);
+      let nu_sigma_f = is_fuel * 0.508 * (1.0 - 0.30 * rupt);
 
-      // ---- 3. 2-Group Neutron Diffusion (Real Graphite Diffusion Length L_C ~ 54 cm!) + Delayed Precursors ----
-      // Unconditionally positive & stable Jacobi-implicit 3D Laplacian step!
-      let D1 = 0.145;
-      let D2 = 0.125;
-      let beta = 0.0065;
-      let lam_d = 0.14; // effective delayed-neutron decay constant (s^-1)
-      let src_ext = is_fuel * 0.0018; // spontaneous U-238 / Am-Be startup neutron source
+      // ---- 3. 2-Group Neutron Diffusion + 3-Band Keepin Delayed Precursors + 2-Stage I-135 -> Xe-135 ----
+      let D1 = 0.220;
+      let D2 = 0.200;
+      // Keepin U-235 delayed fractions across fast (4..6: 0.00338), mid (2..3: 0.00288), slow (1: 0.00024) -> sum = 0.0065!
+      let b_fast = 0.00338;
+      let b_mid = 0.00288;
+      let b_slow = 0.00024;
+      let beta = b_fast + b_mid + b_slow;
+      let src_ext = is_fuel * 0.0008;
 
+      let delayed_src = nu_sigma_f * (b_fast * pc.x + b_mid * pc.y + b_slow * pc.z);
       let loss1 = sigma_a1_doppler + sigma_s12_mod + disasm_leak;
-      let prod1 = (1.0 - beta) * nu_sigma_f * phi2 + beta * nu_sigma_f * prec + src_ext;
-      let next_phi1 = clamp((phi1 + dt * 20.0 * (D1 * sum_nbr1 + prod1)) / (1.0 + dt * 20.0 * (loss1 + 6.0 * D1)), 0.0005, 42.0);
+      let prod1 = (1.0 - beta) * nu_sigma_f * phi2 + delayed_src + src_ext;
+      let next_phi1 = clamp((phi1 + dt * 85.0 * (D1 * sum_nbr1 + prod1)) / (1.0 + dt * 85.0 * (loss1 + 6.0 * D1)), 0.0005, 48.0);
 
       let prod2 = sigma_s12_mod * next_phi1;
-      let next_phi2 = clamp((phi2 + dt * 26.0 * (D2 * sum_nbr2 + prod2)) / (1.0 + dt * 26.0 * (sigma_a2 + 6.0 * D2)), 0.0005, 42.0);
+      let next_phi2 = clamp((phi2 + dt * 105.0 * (D2 * sum_nbr2 + prod2)) / (1.0 + dt * 105.0 * (sigma_a2 + 6.0 * D2)), 0.0005, 48.0);
 
-      let next_prec = clamp((prec + dt * lam_d * next_phi2) / (1.0 + dt * lam_d), 0.0005, 42.0);
+      let next_cf = clamp((pc.x + dt * 1.40 * next_phi2) / (1.0 + dt * 1.40), 0.0005, 48.0);
+      let next_cm = clamp((pc.y + dt * 0.18 * next_phi2) / (1.0 + dt * 0.18), 0.0005, 48.0);
+      let next_cs = clamp((pc.z + dt * 0.0124 * next_phi2) / (1.0 + dt * 0.0124), 0.0005, 48.0);
+      prec_buf[idx].grp = vec4<f32>(next_cf, next_cm, next_cs, 0.0);
 
-      // Spatial I-135 -> Xe-135 neutron poisoning & high-flux burnout!
-      let xe_prod = 0.026 * clamp(phi2, 0.0, 2.2);
-      let xe_burn = (0.016 + 0.068 * next_phi2) * xe;
+      // True 2-stage spatial I-135 (6.57 h) -> Xe-135 (9.14 h) poisoning & neutron burnout!
+      let next_i135 = clamp(i135 + (0.045 * clamp(phi2, 0.0, 2.5) - 0.045 * i135) * dt, 0.02, 2.8);
+      let xe_prod = 0.028 * next_i135;
+      let xe_burn = (0.016 + 0.120 * next_phi2) * xe;
       let next_xe = clamp(xe + (xe_prod - xe_burn) * dt, 0.02, 2.5);
 
-      // ---- 4. Axial Two-Phase Channel Boiling & Independent Left/Right MCP Coolant Loops! ----
+      // ---- 4. Axial Two-Phase Channel Boiling (Nucleate -> CHF Dryout) + Gate 1 Q_fiss! ----
       let pump_flow = max(0.05, select(u.pumps.y, u.pumps.x, info.w < 0.0));
       let cond_t = clamp(u.pumps.z, 120.0, 560.0);
-      let t_inlet = 515.0 + max(0.0, cond_t - 180.0) * 0.22;
+      let t_inlet = 520.0 + max(0.0, cond_t - 180.0) * 0.22;
+      let wcsph_void = clamp(u.sim.w, 0.0, 1.0);
 
-      // Read upstream axial slice (iy - 1) for real upward boiling enthalpy & void advection!
-      var void_below = 0.02;
-      var t_below = t_inlet;
+      var void_below = 0.02 + wcsph_void * 0.10;
       if (iy > 0u) {
         let up = cells_in[cell_idx(ix, iy - 1u, iz)].th;
         void_below = up.y;
-        t_below = up.x;
       }
 
-      // Local fission heat power in this cell (normalized: nominal ~ 1.0)
+      // Wire Gate 1 deriveNuclearClosure Q_fiss (u.mat.y, MeV) directly into volumetric fission heat!
+      let q_scale = clamp(u.mat.y / 200.0, 0.5, 1.5);
       let local_fiss = is_fuel * next_phi2;
-      // Two-phase nucleate boiling heat removal drops sharply during dryout (void_f -> 1)!
-      let htc = pump_flow * (1.0 - 0.68 * void_f * void_f);
-      let t_cool = mix(t_inlet, 558.0 + p_chan * 4.5, clamp(y_norm * 0.7 + void_f * 0.5, 0.0, 1.0));
-      let heat_in = local_fiss * 420.0;
-      let heat_out = max(0.0, t_fuel - t_cool) * (0.68 * htc + 0.08);
-      t_fuel = clamp(t_fuel + (heat_in - heat_out) * dt * 1.35, 340.0, 3450.0);
+      let dryout = clamp((void_f - 0.78) / 0.20, 0.0, 1.0);
+      let htc = pump_flow * (1.0 - 0.90 * dryout * dryout);
+      let t_cool = mix(t_inlet, 558.0 + p_chan * 1.2, clamp(y_norm * 0.7 + void_f * 0.5, 0.0, 1.0));
+      let heat_in = local_fiss * q_scale * 280.0;
+      let heat_out = max(0.0, t_fuel - t_cool) * (2.35 * htc + 0.08);
+      t_fuel = clamp(t_fuel + (heat_in - heat_out) * dt * 1.65, 340.0, 3450.0);
 
-      // Axial advection of steam void fraction upward through the vertical pressure tube!
-      let boil_gen = max(0.0, (local_fiss * 0.42 + max(0.0, t_fuel - 760.0) * 0.00055) / max(0.14, pump_flow));
-      let void_adv = mix(void_below, void_f, exp(-dt * (2.6 * pump_flow + 0.4)));
-      // Condenser temperature raises subcooling deficit (hot condenser -> faster flashing!)
-      let subcool_pen = max(0.0, (cond_t - 220.0) / 360.0) * 0.28;
-      let next_void = clamp(void_adv + (boil_gen + subcool_pen - 0.14 * pump_flow * (1.0 - y_norm)) * dt * 2.2, 0.0, 1.0);
+      let boil_gen = max(0.0, (local_fiss * q_scale * 0.068 + max(0.0, t_fuel - 1140.0) * 0.0014) / max(0.14, pump_flow));
+      let void_adv = mix(void_below, void_f, exp(-dt * (2.8 * pump_flow + 0.4)));
+      let subcool_pen = max(0.0, (cond_t - 220.0) / 360.0) * 0.24;
+      let raw_void = clamp(void_adv + (boil_gen + subcool_pen - 0.14 * pump_flow * (1.0 - y_norm)) * dt * 2.4, 0.0, 1.0);
+      // Couple local 3D channel void with live WCSPH vapor void fraction!
+      let next_void = clamp(mix(raw_void, max(raw_void, wcsph_void), 0.14), 0.0, 1.0);
 
-      // ---- 5. Per-Channel Steam Pressure & Gate 1-2 Zr-2.5%Nb Hoop Stress Rupture! ----
-      // Real thin-wall pressure tube hoop stress: sigma_theta = P * r / t (r = 44 mm, t = 4 mm -> 11 * P)
-      let p_target = 1.2 + 5.8 * min(4.2, (0.35 + local_fiss * 0.72) * (0.65 + 1.35 * next_void) / max(0.28, 1.0 - subcool_pen));
+      // ---- 5. Per-Channel Steam Pressure & Gate 1-2 Zr-2.5%Nb Temperature-Softened Yield Rupture! ----
+      // Pure hoop-stress vs temperature-softened Zr-2.5%Nb yield strength — ZERO hardcoded pressure/temp bypass!
+      let p_target = 1.0 + 3.8 * min(6.0, (0.50 + local_fiss * q_scale * 0.48) * (0.74 + 0.90 * next_void) / max(0.32, 1.0 - subcool_pen));
       let relief = select(1.0, max(0.08, 1.0 - u.sim.y * 0.90), rupt > 0.25);
-      p_chan = clamp(p_chan + (p_target * relief - p_chan) * min(1.0, dt * 2.8), 0.101, 24.0);
+      p_chan = clamp(p_chan + (p_target * relief - p_chan) * min(1.0, dt * 3.2), 0.101, 24.0);
 
-      // Zr-Nb yield strength softens steeply above 1,050 K (thermal creep + Zr-steam embrittlement!)
-      let hoop_mpa = p_chan * 11.0;
-      let zr_yield_eff = u.mat.x * max(0.24, 1.0 - max(0.0, t_fuel - 950.0) / 1450.0);
-      if (p_chan >= 12.6 || hoop_mpa >= zr_yield_eff * 1.05 || t_fuel >= 2150.0) {
-        rupt = min(1.0, rupt + dt * 3.8);
+      let hoop_mpa = p_chan * 11.0; // thin-wall Zr-2.5%Nb tube r/t = 44 mm / 4 mm = 11
+      // Zr-2.5%Nb alpha->beta phase transition & melt softening toward T_m = 1,668 K (780 + 888 K)!
+      let zr_yield_eff = u.mat.x * max(0.14, 1.0 - max(0.0, t_fuel - 780.0) / 888.0);
+      if (hoop_mpa >= zr_yield_eff) {
+        rupt = min(1.0, rupt + dt * 5.0);
       }
 
       cells_out[idx] = CoreCell(
-        vec4<f32>(next_phi1, next_phi2, next_prec, next_xe),
+        vec4<f32>(next_phi1, next_phi2, next_i135, next_xe),
         vec4<f32>(t_fuel, next_void, p_chan, rupt)
       );
 
@@ -492,14 +501,12 @@ fn step_rbmk_3d_core(
           1.0
         );
         s_acc = vec4<f32>(next_void, t_fuel, p_chan, next_xe);
-        // Real per-channel upward pressure blast force (MN) & asymmetric torque (MN*m) on Elena!
-        // Only the top-slice representative of each ruptured channel applies net upward blast pressure!
-        if (iy == 11u && rupt > 0.15) {
+        // Any ruptured axial slice of a vertical Zr-Nb pressure tube vents cavity steam upward under Elena!
+        if (rupt > 0.15) {
           let p_excess_mpa = max(0.0, p_chan - 0.101);
-          // Each channel represents ~14 real RBMK pressure tubes venting into the reactor cavity under Elena (A_eff ~ 0.19 m^2)
-          let f_mn = p_excess_mpa * 0.19 * rupt;
+          let f_mn = p_excess_mpa * 0.055 * rupt;
           // Torque around X = z * F_y, Torque around Z = -x * F_y!
-          f_acc = vec4<f32>(f_mn, info.z * f_mn, -info.y * f_mn, 1.0);
+          f_acc = vec4<f32>(f_mn, info.z * f_mn, -info.y * f_mn, 1.0 / 12.0);
         }
       }
     }
@@ -558,6 +565,10 @@ struct FlowParticle {
 @group(0) @binding(1) var<storage, read_write> parts: array<FlowParticle>;
 @group(0) @binding(2) var<storage, read> core_cells: array<CoreCell>;
 @group(0) @binding(3) var<storage, read> cell_info: array<CoreInfo>;
+@group(0) @binding(4) var<storage, read_write> turb_acc: array<atomic<i32>>;
+@group(0) @binding(5) var<storage, read> mech_in: array<vec4<f32>>;
+
+var<workgroup> sh_turb: array<vec2<f32>, 64>;
 
 const NX: u32 = 12u;
 const NY: u32 = 12u;
@@ -578,11 +589,20 @@ fn sample_core_cell(pos: vec3<f32>) -> u32 {
 }
 
 @compute @workgroup_size(64)
-fn step_rbmk_plant_flow(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn step_rbmk_plant_flow(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
   let idx = gid.x;
+  let lidx = lid.x;
   let count = u32(u.core_u.y);
-  if (idx >= count) { return; }
+  var my_blade_j = 0.0;
+  var my_blade_hits = 0.0;
+  let live_omega = mech_in[0].x;
+  let live_turb_norm = clamp(live_omega / 314.159265, 0.0, 1.25);
+  let live_elena_y = mech_in[1].x;
 
+  if (idx < count) {
   var pt = parts[idx];
   let sp = i32(round(pt.vel_sp.w));
   let dt = clamp(u.core_u.x, 0.004, 0.05);
@@ -599,7 +619,7 @@ fn step_rbmk_plant_flow(@builtin(global_invocation_id) gid: vec3<u32>) {
     var qual = clamp(pt.state.y, 0.0, 1.0);
     let side = select(1.0, -1.0, pt.state.z < 0.0);
     let pump = max(0.06, select(u.loop_u.y, u.loop_u.x, side < 0.0));
-    let elena_open = u.core_u.z > 0.35;
+    let elena_open = live_elena_y > 0.35;
 
     if (stage == 0) {
       // Rising through vertical core pressure tubes, sampling LIVE 3D GPU core cell state!
@@ -731,11 +751,23 @@ fn step_rbmk_plant_flow(@builtin(global_invocation_id) gid: vec3<u32>) {
         pos.x = clamp(pos.x, pipe_x - 0.16, pipe_x + 0.16);
         pos.z = clamp(pos.z * (1.0 - dt * 3.0), -0.16, 0.16);
       } else if (pos.x < 12.25) {
-        // Expanding & swirling around spinning K-1000 rotor blades (y = 4.4, r = 0.4..1.2 m)!
+        // Real K-1000 Steam Turbine Blade Impingement: steam parcel transfers tangential momentum
+        // impulse dJ_theta = (v_jet - r_blade * omega_blade) * r_blade * qual directly to GPU rotor!
+        let r_blade = clamp(length(vec2<f32>(pos.y - 4.4, pos.z)), 0.35, 1.22);
+        let p_steam_mpa = max(0.1, mech_in[3].w);
+        let v_jet = 520.0 * sqrt(clamp(p_steam_mpa / 6.9, 0.02, 3.5)) * max(0.15, qual);
+        let v_blade = r_blade * live_omega * 0.92;
+        let dv_tan = max(0.0, v_jet - v_blade);
+        if (!elena_open && qual > 0.08) {
+          my_blade_j = dv_tan * r_blade * qual;
+          my_blade_hits = 1.0;
+          // Adiabatic expansion work cools the steam parcel as it traverses the turbine stages!
+          temp_k = max(335.0, temp_k - dv_tan * 0.14 * dt);
+        }
         pos.x = pos.x + turb_spd * 0.95 * dt;
         let dy = pos.y - 4.4;
         let dz = pos.z;
-        let spin_w = 2.0 + 7.5 * u.loop_u.z;
+        let spin_w = 2.0 + 7.5 * live_turb_norm;
         let c = cos(spin_w * dt);
         let s = sin(spin_w * dt);
         pos.y = 4.4 + (dy * c - dz * s) * (1.0 + 0.08 * dt);
@@ -843,6 +875,226 @@ fn step_rbmk_plant_flow(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   parts[idx] = pt;
+  }
+
+  // Parallel workgroup reduction of live K-1000 steam-blade impingement impulse (64 threads -> 1 atomicAdd/wg!)
+  sh_turb[lidx] = vec2<f32>(my_blade_j, my_blade_hits);
+  workgroupBarrier();
+  var st_r = 32u;
+  loop {
+    if (st_r == 0u) { break; }
+    if (lidx < st_r) {
+      sh_turb[lidx] = sh_turb[lidx] + sh_turb[lidx + st_r];
+    }
+    workgroupBarrier();
+    st_r = st_r >> 1u;
+  }
+  if (lidx == 0u && sh_turb[0].y > 0.5) {
+    atomicAdd(&turb_acc[0], i32(clamp(sh_turb[0].x * 2.0, 0.0, 20000000.0)));
+    atomicAdd(&turb_acc[1], i32(sh_turb[0].y));
+  }
+}
+`;
+
+// ---- WebGPU Compute Shader 3: 100% GPU K-1000 Kinetic Steam Turbine + 1,967 t Elena Newton-Euler Solver ----
+// Reduces all 27 3D core workgroups, integrates K-1000 rotor inertia from live Stage-4 steam blade hits,
+// and integrates Elena 6-DOF blast/tilt/vault-rim bounce & 350 kg channel cap hopping directly on GPU!
+// Strictly @workgroup_size(64), 3 storage buffers (<= 8)!
+const RBMK_MECH_INTEGRATOR_WGSL = /* wgsl */ `
+struct RbmkMechUniforms {
+  // x = dt_s, y = m_elena_kg, z = i_elena_kgm2, w = i_turb_kgm2
+  phys0: vec4<f32>,
+  // x = bolt_shear_n, y = r_elena_m, z = condenser_temp_k, w = fea_hot_yield_ratio
+  phys1: vec4<f32>,
+  // x = core_wgs_f32, y = n_flow_f32, z = mean_pump_flow, w = wcsph_void
+  phys2: vec4<f32>,
+};
+
+struct WgCoreSummary {
+  power: vec4<f32>,
+  state: vec4<f32>,
+  force: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: RbmkMechUniforms;
+@group(0) @binding(1) var<storage, read> wg_sums: array<WgCoreSummary>;
+@group(0) @binding(2) var<storage, read_write> turb_acc: array<atomic<i32>>;
+@group(0) @binding(3) var<storage, read_write> mech: array<vec4<f32>>;
+
+var<workgroup> sh_p: array<vec4<f32>, 64>;
+var<workgroup> sh_s: array<vec4<f32>, 64>;
+var<workgroup> sh_f: array<vec4<f32>, 64>;
+
+@compute @workgroup_size(64)
+fn step_rbmk_mech_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lidx = lid.x;
+  let nw = u32(max(1.0, round(u.phys2.x)));
+
+  var p_a = vec4<f32>(0.0);
+  var s_a = vec4<f32>(0.0, 340.0, 0.101, 0.0);
+  var f_a = vec4<f32>(0.0);
+  if (lidx < nw) {
+    let w = wg_sums[lidx];
+    p_a = w.power;
+    s_a = w.state;
+    f_a = w.force;
+  }
+
+  sh_p[lidx] = p_a;
+  sh_s[lidx] = s_a;
+  sh_f[lidx] = f_a;
+  workgroupBarrier();
+
+  var st_r = 32u;
+  loop {
+    if (st_r == 0u) { break; }
+    if (lidx < st_r) {
+      sh_p[lidx] = sh_p[lidx] + sh_p[lidx + st_r];
+      let a = sh_s[lidx];
+      let b = sh_s[lidx + st_r];
+      sh_s[lidx] = vec4<f32>(a.x + b.x, max(a.y, b.y), max(a.z, b.z), a.w + b.w);
+      sh_f[lidx] = sh_f[lidx] + sh_f[lidx + st_r];
+    }
+    workgroupBarrier();
+    st_r = st_r >> 1u;
+  }
+
+  if (lidx == 0u) {
+    let dt = max(0.002, u.phys0.x);
+    let m_elena = max(1.0e5, u.phys0.y);
+    let i_elena = max(1.0e6, u.phys0.z);
+    let i_turb = max(1000.0, u.phys0.w);
+    let bolt_n = max(1.0e6, u.phys1.x);
+    let r_elena = max(2.0, u.phys1.y);
+    let cond_t = clamp(u.phys1.z, 120.0, 560.0);
+    let fea_yr = max(0.0, u.phys1.w);
+
+    let tot_fiss = sh_p[0].x;
+    let bot_fiss = sh_p[0].y;
+    let left_fiss = sh_p[0].z;
+    let n_fuel = max(1.0, sh_p[0].w);
+    let mean_phi = tot_fiss / n_fuel;
+    let spatial_mw = clamp(mean_phi * 4900.0, 4.0, 36000.0);
+    let mean_void = clamp(sh_s[0].x / n_fuel, 0.0, 1.0);
+    let max_t = sh_s[0].y;
+    let max_p_chan = sh_s[0].z;
+    let mean_xe = max(0.02, sh_s[0].w / n_fuel);
+    let bot_frac = select(0.50, bot_fiss / tot_fiss, tot_fiss > 1.0e-6);
+    let left_frac = select(0.50, left_fiss / tot_fiss, tot_fiss > 1.0e-6);
+
+    let gpu_force_n = sh_f[0].x * 1.0e6;
+    let gpu_tau_x = sh_f[0].y * 1.0e6;
+    let gpu_tau_z = sh_f[0].z * 1.0e6;
+    let rupt_chans = sh_f[0].w;
+
+    var m0 = mech[0]; // [turb_omega, turb_angle, tau_steam, elec_mwe]
+    var m1 = mech[1]; // [elena_y, elena_vy, elena_tilt, elena_omega]
+    var m2 = mech[2]; // [elena_axis, cap_hop_y, cap_hop_vy, bolts_sheared_01]
+    var m3 = mech[3]; // [spatial_mw, mean_void, max_t, steam_p_mpa]
+    var m4 = mech[4]; // [bot_frac, left_frac, rupt_chans, impacts_or_hits]
+
+    var bolts_sheared = m2.w > 0.5;
+    var elena_y = m1.x;
+    var elena_vy = m1.y;
+    var elena_tilt = m1.z;
+    var elena_om = m1.w;
+    var elena_axis = m2.x;
+    var cap_y = m2.y;
+    var cap_vy = m2.z;
+    var impacts = floor(m4.w);
+
+    // Steam drum bulk pressure tracks 3D core power + channel pressure with cavity relief on blowoff!
+    let target_p = 1.2 + 5.7 * min(4.0, (spatial_mw / 3200.0) * (0.85 + 0.62 * mean_void) / max(0.25, 1.0 - (cond_t - 180.0) / 550.0));
+    let vent_rel = select(1.0, max(0.10, 1.0 - min(1.0, elena_y / 1.8) * 0.88), bolts_sheared);
+    let comb_p = max(target_p, max_p_chan * 0.82) * vent_rel;
+    let steam_p = clamp(m3.w + (comb_p - m3.w) * min(1.0, dt * 1.8), 0.101, 24.0);
+
+    // 1. Jumping 350 kg Fuel-Channel Biological Shield Caps (Perevozchenko phenomenon > 10.2 MPa!)
+    if (!bolts_sheared && steam_p > 10.2) {
+      let cap_f = (steam_p - 10.0) * 1.0e6 * 0.0042;
+      let cap_a = (cap_f - 350.0 * 9.81) / 350.0;
+      cap_vy = cap_vy + cap_a * dt;
+      cap_y = cap_y + cap_vy * dt;
+      if (cap_y < 0.0) { cap_y = 0.0; cap_vy = abs(cap_vy) * 0.35; }
+      else if (cap_y > 0.42) { cap_y = 0.42; cap_vy = -abs(cap_vy) * 0.45; }
+    } else {
+      cap_y = max(0.0, cap_y - dt * 1.5);
+      cap_vy = 0.0;
+    }
+
+    // 2. 1,967-tonne Elena Biological Shield 6-DOF Newton-Euler Integration on GPU!
+    let tube_yielded = (fea_yr >= 0.98) && (steam_p > 9.5 || max_t > 1400.0 || rupt_chans > 0.5);
+    let rupt_frac = clamp(max(rupt_chans / 14.0, select(0.0, clamp((fea_yr - 0.80) * 2.2, 0.32, 1.0), tube_yielded)), 0.0, 1.0);
+    let cav_pa = max(0.0, (steam_p - 0.101) * 1.0e6) * rupt_frac * select(1.0, max(0.0, 1.0 - elena_y / 2.6), bolts_sheared);
+    let up_force_n = max(gpu_force_n, cav_pa * 38.9 * 0.28);
+
+    let left_skew = (left_frac - 0.50) * 2.0;
+    let gpu_tau = sqrt(gpu_tau_x * gpu_tau_x + gpu_tau_z * gpu_tau_z);
+    let asym_arm = 0.72 + min(1.5, abs(left_skew) * 2.6);
+    let dir_s = select(1.0, -1.0, left_skew < -0.01);
+
+    if (!bolts_sheared && up_force_n > bolt_n) {
+      bolts_sheared = true;
+      let net_imp = max(0.0, up_force_n - m_elena * 9.81);
+      elena_vy = max(elena_vy, (net_imp * 0.34) / m_elena);
+      let tau_nm = max(gpu_tau, net_imp * asym_arm);
+      elena_om = elena_om + dir_s * (tau_nm * 0.32) / i_elena;
+      if (gpu_tau > 5.0e4) { elena_axis = atan2(gpu_tau_z, gpu_tau_x); }
+    }
+
+    if (bolts_sheared) {
+      let drag_n = 0.5 * 1.2 * 45.0 * elena_vy * abs(elena_vy);
+      let ay = (max(0.0, up_force_n) - m_elena * 9.81 - drag_n) / m_elena;
+      elena_vy = elena_vy + ay * dt;
+      elena_y = elena_y + elena_vy * dt;
+      // Continuous 6-DOF eccentric blast torque alpha = tau / I while pressurized steam vents beneath Elena!
+      if (elena_y < 3.6 && up_force_n > m_elena * 9.81 * 0.25) {
+        let tau_blast = max(gpu_tau, up_force_n * asym_arm * 0.85);
+        elena_om = elena_om + dir_s * (tau_blast / i_elena) * dt;
+        if (gpu_tau > 5.0e4) { elena_axis = atan2(gpu_tau_z, gpu_tau_x); }
+      }
+      elena_om = elena_om * exp(-0.32 * dt);
+      elena_tilt = clamp(elena_tilt + elena_om * dt, -1.42, 1.42);
+      let rest_h = abs(sin(elena_tilt)) * r_elena * 0.54;
+      if (elena_y <= rest_h) {
+        elena_y = rest_h;
+        if (elena_vy < -0.35) {
+          impacts = impacts + 1.0;
+          elena_vy = -elena_vy * 0.22;
+          elena_om = elena_om * 0.42;
+        } else {
+          elena_vy = 0.0;
+          elena_om = elena_om * exp(-3.5 * dt);
+        }
+      }
+    }
+
+    // 3. K-1000-60/3000 Steam Turbine Rotational Inertia Driven by Live GPU Steam-Blade Impingement!
+    let blade_j_raw = f32(atomicExchange(&turb_acc[0], 0)) * 0.5;
+    let blade_hits = f32(atomicExchange(&turb_acc[1], 0));
+    let cond_vac = clamp((420.0 - cond_t) / 240.0, 0.05, 1.0);
+    let avail_w = select(spatial_mw * 1.0e6 * 0.3125 * cond_vac, 0.0, bolts_sheared);
+    let om_sync = 314.159265;
+    let om_cur = m0.x;
+    let om_eff = max(35.0, om_cur);
+    // Live kinetic blade-impingement modulation (0 when no Stage-4 steam hits blades or bolts sheared!)
+    let imp_norm = select(0.0, clamp((blade_j_raw / max(1.0, blade_hits)) / 240.0, 0.25, 1.45), blade_hits > 0.5 && !bolts_sheared);
+    let tau_steam = select(0.0, (avail_w / om_eff) * mix(1.0, imp_norm, 0.35), !bolts_sheared);
+    let om_ratio = om_cur / om_sync;
+    let tau_grid = select(0.0, (avail_w * 0.97 / om_sync) * pow(max(0.0, om_ratio), 1.65), avail_w > 1.0e5);
+    let tau_drag = 120.0 * om_cur + 0.55 * om_cur * om_cur;
+    let alpha_t = (tau_steam - tau_grid - tau_drag) / i_turb;
+    let next_om = clamp(om_cur + alpha_t * dt * 3.5, 0.0, 345.0);
+    let next_ang = m0.y + next_om * dt;
+    let elec_mwe = min(1150.0, ((next_om * 60.0 / 6.2831853) / 3000.0) * (avail_w * 1.0e-6));
+
+    mech[0] = vec4<f32>(next_om, next_ang, tau_steam, elec_mwe);
+    mech[1] = vec4<f32>(elena_y, elena_vy, elena_tilt, elena_om);
+    mech[2] = vec4<f32>(elena_axis, cap_y, cap_vy, select(0.0, 1.0, bolts_sheared));
+    mech[3] = vec4<f32>(spatial_mw, mean_void, max_t, steam_p);
+    mech[4] = vec4<f32>(bot_frac, left_frac, rupt_chans, impacts);
+    mech[5] = vec4<f32>(max_p_chan, mean_xe, sh_f[0].x, blade_hits);
+  }
 }
 `;
 
@@ -930,7 +1182,56 @@ export function createRbmkSpatialCoreWebGpu(device, {
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
-  // Pipelines (strictly <= 4 storage buffers per stage!)
+  const initPrec = new Float32Array(RBMK_GRID_CELLS * 4);
+  for (let i = 0; i < RBMK_GRID_CELLS; i += 1) {
+    const phi0 = builtCore.state[i * 8 + 1] || 0.0;
+    initPrec[i * 4 + 0] = phi0;
+    initPrec[i * 4 + 1] = phi0;
+    initPrec[i * 4 + 2] = phi0;
+    initPrec[i * 4 + 3] = 0.0;
+  }
+  const precBuf = device.createBuffer({
+    label: `${label}-precursors`,
+    size: initPrec.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  device.queue.writeBuffer(precBuf, 0, initPrec);
+
+  // GPU-Resident Kinetic Steam-Turbine Accumulator + 6-DOF Elena / K-1000 Mechanics Buffer (6 vec4 = 96 B)!
+  const turbAccumBuf = device.createBuffer({
+    label: `${label}-turb-acc`,
+    size: 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  device.queue.writeBuffer(turbAccumBuf, 0, new Int32Array(4));
+
+  const initTurbOmega = Math.min(314.159265, Math.max(0.0, (Math.max(0, Number(initialPowerMW) || 0) / 3200.0) * 314.159265));
+  const initSteamP = Math.max(0.101, 6.9 * Math.min(1.15, Math.max(0.15, (Number(initialPowerMW) || 0) / 3200.0)));
+  const rbmkMechBuf = device.createBuffer({
+    label: `${label}-mech-gpu`,
+    size: 96, // 6 vec4s = 96 B
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+  });
+  device.queue.writeBuffer(rbmkMechBuf, 0, new Float32Array([
+    initTurbOmega, 0.0, 0.0, Math.min(1150.0, (Number(initialPowerMW) || 0) * 0.3125),
+    0.0, 0.0, 0.0, 0.0,
+    0.45, 0.0, 0.0, 0.0,
+    Number(initialPowerMW) || 3200.0, initialVoidFrac, initialFuelTempK, initSteamP,
+    0.50, 0.50, 0.0, 0.0,
+    initSteamP, initialXenonNorm, 0.0, 0.0
+  ]));
+  const rbmkMechReadBuf = device.createBuffer({
+    label: `${label}-mech-read`,
+    size: 96,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+  });
+  const mechUniformBuf = device.createBuffer({
+    label: `${label}-mech-u`,
+    size: 48,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+
+  // Pipelines (strictly <= 5 storage buffers per stage!)
   const coreMod = device.createShaderModule({ label: `${label}-core-wgsl`, code: RBMK_3D_CORE_COMPUTE_WGSL });
   const coreBgLayout = device.createBindGroupLayout({
     entries: [
@@ -938,7 +1239,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const corePipe = device.createComputePipeline({
@@ -953,7 +1255,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, resource: { buffer: cellBufA } },
       { binding: 2, resource: { buffer: cellBufB } },
       { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: coreWgBuf } }
+      { binding: 4, resource: { buffer: coreWgBuf } },
+      { binding: 5, resource: { buffer: precBuf } }
     ]
   });
   const coreBgBA = device.createBindGroup({
@@ -963,7 +1266,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 1, resource: { buffer: cellBufB } },
       { binding: 2, resource: { buffer: cellBufA } },
       { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: coreWgBuf } }
+      { binding: 4, resource: { buffer: coreWgBuf } },
+      { binding: 5, resource: { buffer: precBuf } }
     ]
   });
 
@@ -973,7 +1277,9 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const flowPipe = device.createComputePipeline({
@@ -987,7 +1293,9 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 0, resource: { buffer: flowUniformBuf } },
       { binding: 1, resource: { buffer: flowBuf } },
       { binding: 2, resource: { buffer: cellBufA } },
-      { binding: 3, resource: { buffer: infoBuf } }
+      { binding: 3, resource: { buffer: infoBuf } },
+      { binding: 4, resource: { buffer: turbAccumBuf } },
+      { binding: 5, resource: { buffer: rbmkMechBuf } }
     ]
   });
   const flowBgB = device.createBindGroup({
@@ -996,7 +1304,33 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 0, resource: { buffer: flowUniformBuf } },
       { binding: 1, resource: { buffer: flowBuf } },
       { binding: 2, resource: { buffer: cellBufB } },
-      { binding: 3, resource: { buffer: infoBuf } }
+      { binding: 3, resource: { buffer: infoBuf } },
+      { binding: 4, resource: { buffer: turbAccumBuf } },
+      { binding: 5, resource: { buffer: rbmkMechBuf } }
+    ]
+  });
+
+  const mechMod = device.createShaderModule({ label: `${label}-mech-wgsl`, code: RBMK_MECH_INTEGRATOR_WGSL });
+  const mechBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const mechPipe = device.createComputePipeline({
+    label: `${label}-mech-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [mechBgLayout] }),
+    compute: { module: mechMod, entryPoint: 'step_rbmk_mech_gpu' }
+  });
+  const mechBg = device.createBindGroup({
+    layout: mechBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: mechUniformBuf } },
+      { binding: 1, resource: { buffer: coreWgBuf } },
+      { binding: 2, resource: { buffer: turbAccumBuf } },
+      { binding: 3, resource: { buffer: rbmkMechBuf } }
     ]
   });
 
@@ -1058,12 +1392,28 @@ export function createRbmkSpatialCoreWebGpu(device, {
     axialPeakRatio: 1.0,
     meanVoidFrac: initialVoidFrac,
     maxFuelTempK: initialFuelTempK,
-    maxChannelPressureMPa: 6.9,
+    maxChannelPressureMPa: initSteamP,
+    steamPressureMPa: initSteamP,
     meanXenonNorm: initialXenonNorm,
     upwardForceMN: 0.0,
     torqueXMNm: 0.0,
     torqueZMNm: 0.0,
-    rupturedChannels: 0
+    rupturedChannels: 0,
+    turbineOmegaRadS: initTurbOmega,
+    turbineRpm: (initTurbOmega * 60.0) / (Math.PI * 2),
+    turbineAngleRad: 0.0,
+    turbineTorqueNm: 0.0,
+    turbineBladeHitsGpu: 0,
+    electricalPowerMWe: Math.min(1150.0, (Number(initialPowerMW) || 0) * 0.3125),
+    elenaDisplacementY: 0.0,
+    elenaVelY: 0.0,
+    elenaTiltRad: 0.0,
+    elenaOmegaRadS: 0.0,
+    elenaTiltAxisAngleRad: 0.45,
+    elenaImpactCount: 0,
+    capHopHeightM: 0.0,
+    capHopVelMs: 0.0,
+    boltsSheared: false
   };
 
   async function step({
@@ -1077,6 +1427,13 @@ export function createRbmkSpatialCoreWebGpu(device, {
     graphiteTippedRods = true,
     elenaDisplacementY = 0.0,
     turbineRpmNorm = 1.0,
+    wcsphVoidFrac = 0.0,
+    mElenaKg = 1967000.0,
+    iElenaKgM2 = 4.6e7,
+    iTurbKgM2 = 18500.0,
+    boltShearForceN = 28.0e6,
+    rElenaM = 8.5,
+    feaHotYieldRatio = 0.0,
     substeps = 4,
     dtS = 0.06,
     readTelemetry = false
@@ -1085,41 +1442,50 @@ export function createRbmkSpatialCoreWebGpu(device, {
     simTimeS += dtS;
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
     const dtSub = dtS / nSub;
-    const elenaBlownFrac = Math.max(0.0, Math.min(1.0, elenaDisplacementY / 2.5));
+    const liveElenaY = Math.max(elenaDisplacementY, summary.elenaDisplacementY);
+    const elenaBlownFrac = Math.max(0.0, Math.min(1.0, liveElenaY / 2.5));
     const disasmLeak = elenaBlownFrac * 1.45;
 
     const cU = new Float32Array(16);
     cU.set([rrIns, uspIns, arIns, az5Ins], 0);
     cU.set([leftPumpFlow, rightPumpFlow, condenserTempK, graphiteTippedRods ? 1.0 : 0.0], 4);
-    cU.set([dtSub, elenaBlownFrac, disasmLeak, simTimeS], 8);
-    cU.set([zrYieldMPa, qRecoverableMeV, 1.0, 0.068], 12);
+    cU.set([dtSub, elenaBlownFrac, disasmLeak, Math.max(0.0, Math.min(1.0, Number(wcsphVoidFrac) || 0.0))], 8);
+    cU.set([zrYieldMPa, qRecoverableMeV, 1.0, 0.118], 12);
     device.queue.writeBuffer(coreUniformBuf, 0, cU);
 
     const fU = new Float32Array(12);
     fU.set([leftPumpFlow, rightPumpFlow, turbineRpmNorm, condenserTempK], 0);
-    fU.set([dtSub, NFlow, elenaDisplacementY, simTimeS], 4);
+    fU.set([dtSub, NFlow, liveElenaY, simTimeS], 4);
     fU.set([rrIns, uspIns, arIns, az5Ins], 8);
     device.queue.writeBuffer(flowUniformBuf, 0, fU);
 
+    const mU = new Float32Array(12);
+    mU.set([dtS, mElenaKg, iElenaKgM2, iTurbKgM2], 0);
+    mU.set([boltShearForceN, rElenaM, condenserTempK, feaHotYieldRatio], 4);
+    mU.set([coreWorkgroups, NFlow, 0.5 * (leftPumpFlow + rightPumpFlow), wcsphVoidFrac], 8);
+    device.queue.writeBuffer(mechUniformBuf, 0, mU);
+
     const enc = device.createCommandEncoder({ label: `${label}-step` });
+    // Consolidate all nSub 3D core, plant-flow blade impingement & GPU turbine/Elena solver into ONE compute pass!
+    const pass = enc.beginComputePass();
     for (let s = 0; s < nSub; s += 1) {
-      const p1 = enc.beginComputePass();
-      p1.setPipeline(corePipe);
-      p1.setBindGroup(0, ping === 0 ? coreBgAB : coreBgBA);
-      p1.dispatchWorkgroups(coreWorkgroups);
-      p1.end();
+      pass.setPipeline(corePipe);
+      pass.setBindGroup(0, ping === 0 ? coreBgAB : coreBgBA);
+      pass.dispatchWorkgroups(coreWorkgroups);
       ping = 1 - ping;
 
-      const p2 = enc.beginComputePass();
-      p2.setPipeline(flowPipe);
-      p2.setBindGroup(0, ping === 0 ? flowBgA : flowBgB);
-      p2.dispatchWorkgroups(flowWorkgroups);
-      p2.end();
+      pass.setPipeline(flowPipe);
+      pass.setBindGroup(0, ping === 0 ? flowBgA : flowBgB);
+      pass.dispatchWorkgroups(flowWorkgroups);
     }
+    pass.setPipeline(mechPipe);
+    pass.setBindGroup(0, mechBg);
+    pass.dispatchWorkgroups(1);
+    pass.end();
 
-    const doRead = readTelemetry && !readInFlight && coreWgReadBuf.mapState === 'unmapped' && coreSnapReadBuf.mapState === 'unmapped';
+    const doRead = readTelemetry && !readInFlight && rbmkMechReadBuf.mapState === 'unmapped' && coreSnapReadBuf.mapState === 'unmapped';
     if (doRead) {
-      enc.copyBufferToBuffer(coreWgBuf, 0, coreWgReadBuf, 0, coreWorkgroups * 48);
+      enc.copyBufferToBuffer(rbmkMechBuf, 0, rbmkMechReadBuf, 0, 96);
       enc.copyBufferToBuffer(ping === 0 ? cellBufA : cellBufB, 0, coreSnapReadBuf, 0, builtCore.state.byteLength);
     }
     device.queue.submit([enc.finish()]);
@@ -1128,53 +1494,46 @@ export function createRbmkSpatialCoreWebGpu(device, {
       readInFlight = true;
       try {
         await Promise.all([
-          coreWgReadBuf.mapAsync(GPUMapMode.READ),
+          rbmkMechReadBuf.mapAsync(GPUMapMode.READ),
           coreSnapReadBuf.mapAsync(GPUMapMode.READ)
         ]);
-        const wgRaw = new Float32Array(coreWgReadBuf.getMappedRange());
-        let totFiss = 0; let botFiss = 0; let leftFiss = 0; let fuelCells = 0;
-        let voidSum = 0; let maxT = 350; let maxP = 0.1; let xeSum = 0;
-        let forceY = 0; let tauX = 0; let tauZ = 0; let ruptCnt = 0;
-        for (let w = 0; w < coreWorkgroups; w += 1) {
-          const o = w * 12;
-          totFiss += wgRaw[o + 0];
-          botFiss += wgRaw[o + 1];
-          leftFiss += wgRaw[o + 2];
-          fuelCells += wgRaw[o + 3];
-          voidSum += wgRaw[o + 4];
-          maxT = Math.max(maxT, wgRaw[o + 5]);
-          maxP = Math.max(maxP, wgRaw[o + 6]);
-          xeSum += wgRaw[o + 7];
-          forceY += wgRaw[o + 8];
-          tauX += wgRaw[o + 9];
-          tauZ += wgRaw[o + 10];
-          ruptCnt += wgRaw[o + 11];
-        }
-        coreWgReadBuf.unmap();
+        const mRaw = new Float32Array(rbmkMechReadBuf.getMappedRange(0, 96));
+        summary.turbineOmegaRadS = mRaw[0];
+        summary.turbineRpm = (mRaw[0] * 60.0) / (Math.PI * 2);
+        summary.turbineAngleRad = mRaw[1] % (Math.PI * 200);
+        summary.turbineTorqueNm = mRaw[2];
+        summary.electricalPowerMWe = mRaw[3];
+        summary.elenaDisplacementY = mRaw[4];
+        summary.elenaVelY = mRaw[5];
+        summary.elenaTiltRad = mRaw[6];
+        summary.elenaOmegaRadS = mRaw[7];
+        summary.elenaTiltAxisAngleRad = mRaw[8];
+        summary.capHopHeightM = mRaw[9];
+        summary.capHopVelMs = mRaw[10];
+        summary.boltsSheared = mRaw[11] > 0.5;
+        summary.spatialPowerMW = mRaw[12];
+        summary.meanVoidFrac = mRaw[13];
+        summary.maxFuelTempK = mRaw[14];
+        summary.steamPressureMPa = mRaw[15];
+        summary.bottomPowerFrac = mRaw[16];
+        summary.leftPowerFrac = mRaw[17];
+        summary.rupturedChannels = Math.round(mRaw[18]);
+        summary.elenaImpactCount = Math.round(mRaw[19]);
+        summary.maxChannelPressureMPa = mRaw[20];
+        summary.meanXenonNorm = mRaw[21];
+        summary.upwardForceMN = mRaw[22];
+        summary.turbineBladeHitsGpu = Math.round(mRaw[23]);
+        rbmkMechReadBuf.unmap();
 
         const snapRaw = new Float32Array(coreSnapReadBuf.getMappedRange());
         computeSkalaFromRaw(snapRaw);
         coreSnapReadBuf.unmap();
 
-        const nFuel = Math.max(1, fuelCells);
-        const meanPhi = totFiss / nFuel;
-        // Scale normalized 3D integrated flux directly to thermal MW (nominal meanPhi ~ 0.65 -> 3,200 MWth!)
-        summary.spatialPowerMW = Math.max(4.0, Math.min(36000.0, meanPhi * 4900.0));
-        summary.bottomPowerFrac = totFiss > 1e-6 ? (botFiss / totFiss) : 0.50;
-        summary.leftPowerFrac = totFiss > 1e-6 ? (leftFiss / totFiss) : 0.50;
         const botMean = (skalaAxialFlux[1] + skalaAxialFlux[2] + skalaAxialFlux[3]) / 3.0;
         const topMean = (skalaAxialFlux[8] + skalaAxialFlux[9] + skalaAxialFlux[10]) / 3.0;
         summary.axialPeakRatio = botMean / Math.max(0.01, topMean);
-        summary.meanVoidFrac = Math.max(0.0, Math.min(1.0, voidSum / nFuel));
-        summary.maxFuelTempK = maxT;
-        summary.maxChannelPressureMPa = maxP;
-        summary.meanXenonNorm = Math.max(0.02, xeSum / nFuel);
-        summary.upwardForceMN = forceY;
-        summary.torqueXMNm = tauX;
-        summary.torqueZMNm = tauZ;
-        summary.rupturedChannels = Math.round(ruptCnt);
       } catch {
-        try { if (coreWgReadBuf.mapState === 'mapped') coreWgReadBuf.unmap(); } catch {}
+        try { if (rbmkMechReadBuf.mapState === 'mapped') rbmkMechReadBuf.unmap(); } catch {}
         try { if (coreSnapReadBuf.mapState === 'mapped') coreSnapReadBuf.unmap(); } catch {}
       } finally {
         readInFlight = false;
@@ -1186,7 +1545,10 @@ export function createRbmkSpatialCoreWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [cellBufA, cellBufB, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf, flowBuf, flowUniformBuf]) {
+    for (const b of [
+      cellBufA, cellBufB, precBuf, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf,
+      flowBuf, flowUniformBuf, turbAccumBuf, rbmkMechBuf, rbmkMechReadBuf, mechUniformBuf
+    ]) {
       try { b.destroy(); } catch {}
     }
   }
@@ -1198,6 +1560,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     getResidentCellsBuffer: () => (ping === 0 ? cellBufA : cellBufB),
     getResidentCellInfoBuffer: () => infoBuf,
     getResidentFlowParticlesBuffer: () => flowBuf,
+    getResidentMechBuffer: () => rbmkMechBuf,
     getSummary: () => ({ ...summary }),
     getSkalaSnapshot: () => ({
       nx: RBMK_GRID_NX,

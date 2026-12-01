@@ -126,11 +126,35 @@ test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & struc
   }
   assert.deepEqual([...rolesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5], 'All 6 structural material roles built (Cu firebox, Fe boiler, firetubes, Houlet superheater, cylinders, Sn bearings)');
 
-  // Verify ULG Gate 2 C + O2 -> CO2 + WCSPH boiler spec!
+  // Verify ULG Gate 2 FULL Multi-Species Bituminous Coal Pyrolysis & Complex Exhaust Network!
   const gate2 = buildLocomotiveGate2Tables();
-  assert.equal(gate2.reactionTable.reactionCount, 1, 'Filtered Gate 2 table must preserve canonical C + O2 -> CO2');
-  assert.equal(gate2.reactionTable.reactions[0].equation, 'C + O2 -> CO2');
-  assert.equal(gate2.reactionTable.reactions[0].activationTempK, 720);
+  assert.equal(gate2.reactionTable.reactionCount, 8, 'Gate 2 table must compile all 8 bituminous coal combustion/Boudouard/SO2/NOx pathways');
+  const eqSet = new Set(gate2.reactionTable.reactions.map((r) => r.equation));
+  for (const reqEq of [
+    'C + O2 -> CO2',
+    'C + CO2 -> 2 CO',
+    '2 CO + O2 -> 2 CO2',
+    'CH4 + 2 O2 -> CO2 + 2 H2O',
+    '2 H2 + O2 -> 2 H2O',
+    'S + O2 -> SO2',
+    'N2 + O2 -> 2 NO',
+    '2 NO + O2 -> 2 NO2'
+  ]) {
+    assert.ok(eqSet.has(reqEq), `Gate 2 firebox must include canonical pathway "${reqEq}" (got: ${[...eqSet].join(', ')})`);
+  }
+  // Ensure CO and NO resolve as molecular gases (NOT Cobalt Z=27 or Nobelium Z=102!)
+  const coMat = gate2.materialTable.materials[gate2.indices.CO];
+  const noMat = gate2.materialTable.materials[gate2.indices.NO];
+  const so2Mat = gate2.materialTable.materials[gate2.indices.SO2];
+  assert.ok(coMat.boilTempK < 180 && coMat.meltTempK < 140, `CO must resolve as Carbon Monoxide gas, not Cobalt (Tb=${coMat.boilTempK})`);
+  assert.ok(noMat.boilTempK < 200 && noMat.meltTempK < 160, `NO must resolve as Nitric Oxide gas, not Nobelium (Tb=${noMat.boilTempK})`);
+  assert.ok(so2Mat.boilTempK < 320, `SO2 must resolve as Sulfur Dioxide gas, not ceramic rock (Tb=${so2Mat.boilTempK})`);
+  const cO2Rxn = gate2.reactionTable.reactions.find((r) => r.equation === 'C + O2 -> CO2');
+  assert.equal(cO2Rxn.activationTempK, 720);
+  assert.ok(Math.abs(cO2Rxn.enthalpyKJPerEq - (-393.5)) < 1.0, `C+O2->CO2 must use exact NIST -393.5 kJ/mol (got ${cO2Rxn.enthalpyKJPerEq})`);
+  const boudouardRxn = gate2.reactionTable.reactions.find((r) => r.equation === 'C + CO2 -> 2 CO');
+  assert.equal(boudouardRxn.endothermic, true, 'Boudouard C + CO2 -> 2 CO must be endothermic');
+
   const dynSpec = buildLocomotiveBoilerDynamicsSpec({ initialFireboxTempK: 1520, initialBoilerBar: 19.6 });
   assert.equal(dynSpec.rigidBodySpecs.length, 2, 'Static Copper firebox crown & Nickel-Steel firetubes');
   assert.equal(dynSpec.rigidBodySpecs[0].isStatic, true);
@@ -161,14 +185,36 @@ test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegi
   assert.equal(artifact.properties?.schema, ULG_LOCOMOTIVE_242A1_SCHEMA);
 });
 
-test('Star Spec Anti-Cheat: Physics-driven 6-Chamber P-V + XPBD 20-Body Walschaerts Gear (Forward, Reverse, Slip, 0-Bar & Zero Shader Kinematics)', async () => {
+test('Star Spec Anti-Cheat: Physics-driven 2-Way XPBD + 100% GPU Kinetic Steam-Piston Architecture Audit', async () => {
   const fs = await import('node:fs');
   const { createLocomotiveXpbdMechanics } = await import('../src/runtime/steam/locomotiveMechanicsXpbd.js');
+  const { buildCylSteamParticlesBuffer } = await import('../src/runtime/steam/locomotiveSteamXpbdGpu.js');
 
-  // 1. Source audit: vertex shader MUST read physics-solved `mech_bodies` buffer (ZERO scripted trig/Walschaerts solver!)
+  // 1. Source audit: ZERO shader kinematics, ZERO CPU mech step in live GPU session, ZERO analytical crank torque, ZERO fake cylinder teleports!
   const rendSrc = fs.readFileSync(new URL('../src/demos/ulgLocomotiveRenderer.js', import.meta.url), 'utf8');
   assert.ok(rendSrc.includes('var<storage, read> mech_bodies: array<vec4<f32>>'), 'vs_loco must read live XPBD mech_bodies storage buffer');
+  assert.ok(rendSrc.includes('var<storage, read> cyl_parts: array<CylSteamPart>'), 'vs_cyl_steam must render live GPU kinetic cylinder steam particles');
   assert.ok(!rendSrc.includes('solve_walschaerts_pins'), 'vs_loco must NOT compute kinematic Walschaerts animation in shader');
+
+  const locoGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotive242A1Gpu.js', import.meta.url), 'utf8');
+  assert.ok(!locoGpuSrc.includes('sin(crank * 3.0)'), 'locomotive242A1Gpu must NOT contain sin(crank * 3.0) chuff fake');
+  assert.ok(!locoGpuSrc.includes('ceilingTempK: 530'), 'locomotive242A1Gpu must NOT contain hidden 530 K ceiling heater');
+  assert.ok(locoGpuSrc.includes('createLocomotiveSteamXpbdGpuSession'), 'locomotive242A1Gpu must drive drivetrain via 100% GPU kinetic steam + 2-way XPBD');
+  assert.ok(!locoGpuSrc.includes('xpbdMech.step('), 'locomotive242A1Gpu must NOT step mechanics on JS CPU');
+  assert.ok(!locoGpuSrc.includes('writeBuffer(mechBodiesBuf'), 'locomotive242A1Gpu must NOT upload CPU mechBodiesBuf every frame');
+  assert.ok(!locoGpuSrc.includes('if (is_cyl)'), 'LOCO_PARTICLES_COMPUTE_WGSL must NOT teleport fake cylinder steam particles');
+
+  const xpbdCpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveMechanicsXpbd.js', import.meta.url), 'utf8');
+  const xpbdGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveSteamXpbdGpu.js', import.meta.url), 'utf8');
+  assert.ok(!xpbdCpuSrc.includes('fPistonN * leverArmM'), 'locomotiveMechanicsXpbd must use 2-way XPBD rod constraints, NOT analytical fPistonN * leverArmM');
+  assert.ok(!xpbdGpuSrc.includes('fPistonN * leverArmM'), 'locomotiveSteamXpbdGpu must use 2-way XPBD rod constraints, NOT analytical crank torque');
+  assert.ok(!xpbdGpuSrc.includes('@workgroup_size(1)'), 'locomotiveSteamXpbdGpu must have ZERO @workgroup_size(1) serial bottlenecks');
+
+  // Verify kinetic 3D steam particle buffer builder
+  const builtCyl = buildCylSteamParticlesBuffer({ particleCount: 9216, initialBoilerBar: 20.0 });
+  assert.equal(builtCyl.totalCount, 9216);
+  assert.equal(builtCyl.nPerCh, 1536);
+  assert.ok(builtCyl.data.every(Number.isFinite), 'All initial 3D kinetic cylinder steam particles must be finite');
 
   // 2. Express cruise: emergent Chapelon 3,500-5,500 ihp & <0.1 mm XPBD pin-joint residual purely from live 6-chamber P*dV!
   const mCruise = createLocomotiveXpbdMechanics({ initialSpeedMs: 30, initialBoilerBar: 20, initialCutoffFrac: 0.45 });

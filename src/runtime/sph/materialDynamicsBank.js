@@ -100,11 +100,23 @@ const RESOLVED_CACHE = new Map();
  * (`H2O`, `SiO2`, `NaCl`, `Al2O3`, `Fe2O3`, `MgO`, `CO2`, `CsF`, ...) into a
  * complete first-principles mechanical + thermal + PBR optical descriptor.
  */
+function isTwoUpperFormula(raw) {
+  const s = String(raw || '').trim();
+  return s.length >= 2 && /[A-Z]/.test(s[0]) && /[A-Z]/.test(s[1]);
+}
+
+function dynamicsCacheKey(keyOrZ) {
+  const clean = String(keyOrZ ?? 'Fe').trim();
+  // Preserve exact chemical casing for two-uppercase molecular formulas (`CO` != Cobalt `Co`, `NO` != Nobelium `No`)!
+  return isTwoUpperFormula(clean) ? clean : clean.toLowerCase();
+}
+
 export function resolveDynamicsMaterial(keyOrZ) {
-  const cacheKey = String(keyOrZ ?? 'Fe').trim().toLowerCase();
+  const cacheKey = dynamicsCacheKey(keyOrZ);
   if (RESOLVED_CACHE.has(cacheKey)) return RESOLVED_CACHE.get(cacheKey);
 
   let z = Math.trunc(Number(keyOrZ));
+  const twoUpper = typeof keyOrZ === 'string' && isTwoUpperFormula(keyOrZ);
   const compAtlasPre = !(z >= 1 && z <= 118) && typeof keyOrZ === 'string'
     ? getCompoundBundleFromAtlas(keyOrZ)
     : null;
@@ -115,7 +127,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
   let elemLookup = null;
   if (z >= 1 && z <= 118) {
     elemLookup = getElementRecordFromBank(z);
-  } else if (typeof keyOrZ === 'string' && !compAtlasPre && !compBankPre) {
+  } else if (typeof keyOrZ === 'string' && !compAtlasPre && !compBankPre && !twoUpper) {
     const clean = keyOrZ.trim();
     elemLookup = getElementRecordFromBank(clean);
     z = elemLookup?.Z || zForSymbol(clean) || 0;
@@ -156,9 +168,23 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const hasHydroxide = Boolean(parsedFormula && parsedFormula.atomCounts?.[1] && parsedFormula.atomCounts?.[8] && parsedFormula.elementCount >= 3);
   const hasHalogen = Boolean(parsedFormula && [9, 17, 35, 53].some((hz) => parsedFormula.atomCounts?.[hz]));
   const hasOxygen = Boolean(parsedFormula && parsedFormula.atomCounts?.[8]);
+  // Small volatile covalent molecular gases (`CO`, `NO`, `NO2`, `SO2`, `N2`, `O2`, `CH4`, `H2`, `H2S`):
+  // derive real molecular Cp = ((f+2)/2)*R/M and low van der Waals/dipole boiling points instead of ceramic rock!
+  const nonmetalGasZs = new Set([1, 6, 7, 8, 16]);
+  const totalFormulaAtoms = parsedFormula?.elements?.reduce((acc, el) => acc + (Number(el.count) || 0), 0) || 0;
+  const isSmallCovalentGas = Boolean(
+    parsedFormula
+    && parsedFormula.elements?.length >= 1
+    && totalFormulaAtoms >= 2
+    && totalFormulaAtoms <= 5
+    && parsedFormula.elements.every((el) => nonmetalGasZs.has(el.Z))
+    && !(parsedFormula.atomCounts?.[1] === 2 && parsedFormula.atomCounts?.[8] === 1 && parsedFormula.elementCount === 2)
+  );
   let formulaDensityFallback = 2500;
   let formulaMeltFallback = 900;
+  let formulaBoilFallback = null;
   let formulaCpFallback = 650;
+  let formulaKThermFallback = null;
   if (parsedFormula && parsedFormula.elements?.length) {
     let totalMass = 0;
     let totalVol = 0;
@@ -173,14 +199,30 @@ export function resolveDynamicsMaterial(keyOrZ) {
       totalVol += el.count * (mAtom / Math.max(400, rhoEl));
       totalAtoms += el.count;
     }
-    if (totalMass > 0 && totalVol > 0) {
-      formulaDensityFallback = clamp((totalMass / totalVol) * (hasHydroxide ? 1.25 : 1.35), 900, 9500);
-      // Dulong-Petit molar heat capacity 3 * R * n_atoms / M_mol
-      formulaCpFallback = clamp((3 * 8.31446 * totalAtoms) / totalMass, 220, 2600);
+    if (isSmallCovalentGas && totalMass > 0) {
+      // Ideal-gas equipartition Cp = ((f+2)/2) * R / M (linear diatomic f=5 -> 3.5R, bent triatomic f=6 -> 4.0R)
+      const dof = totalAtoms === 2 ? 5.0 : (totalAtoms === 3 ? 6.0 : 7.0);
+      formulaCpFallback = clamp(((dof + 2.0) * 0.5 * 8.31446) / totalMass, 500, 14500);
+      // Molecular polarizability & dipole dispersion boiling point scaling (CO ~82 K, NO ~121 K, SO2 ~263 K, NO2 ~294 K)
+      const mU = totalMass * 1000.0;
+      const hasS = Boolean(parsedFormula.atomCounts?.[16]);
+      const isBentTri = totalAtoms === 3 && Boolean(parsedFormula.atomCounts?.[8]) && (hasS || Boolean(parsedFormula.atomCounts?.[7]));
+      const tBoilEst = clamp(42.0 + mU * (isBentTri ? 3.85 : 2.15) + (hasS ? 35.0 : 0.0), 20.0, 310.0);
+      formulaBoilFallback = tBoilEst;
+      formulaMeltFallback = clamp(tBoilEst * 0.72, 14.0, 260.0);
+      // Condensed cryogenic liquid density proxy (kg/m^3) for phase storage; real gas regime scales by ideal-gas EOS
+      formulaDensityFallback = clamp(450.0 + mU * 14.0, 80, 1600);
+      formulaKThermFallback = clamp(0.018 + (totalAtoms === 2 && parsedFormula.atomCounts?.[1] ? 0.14 : 0.012), 0.015, 0.25);
+    } else {
+      if (totalMass > 0 && totalVol > 0) {
+        formulaDensityFallback = clamp((totalMass / totalVol) * (hasHydroxide ? 1.25 : 1.35), 900, 9500);
+        // Dulong-Petit molar heat capacity 3 * R * n_atoms / M_mol
+        formulaCpFallback = clamp((3 * 8.31446 * totalAtoms) / totalMass, 220, 2600);
+      }
+      if (hasHydroxide) formulaMeltFallback = 610;
+      else if (hasHalogen) formulaMeltFallback = 980;
+      else if (hasOxygen) formulaMeltFallback = 1950;
     }
-    if (hasHydroxide) formulaMeltFallback = 610;
-    else if (hasHalogen) formulaMeltFallback = 980;
-    else if (hasOxygen) formulaMeltFallback = 1950;
   }
 
   // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas.
@@ -234,7 +276,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const atlasBoilK = positiveNum(thermo?.boilingPointK);
   const reconciledBoilK = ((isLegacyUnboundElem || !bankBoilK || bankBoilK <= meltTempK + 6) && atlasBoilK && atlasBoilK > meltTempK + 6)
     ? atlasBoilK
-    : positiveNum(bankBoilK, atlasBoilK, solventRef?.tBoilK, meltTempK * 1.9);
+    : positiveNum(bankBoilK, atlasBoilK, solventRef?.tBoilK, formulaBoilFallback, meltTempK * 1.9);
   const boilTempK = clamp(Math.max(meltTempK + 6, reconciledBoilK), meltTempK + 6, 7000);
   const cpJKgK = clamp(
     positiveNum(solidPhase?.heatCapacityJPerKgK, thermo?.heatCapacityCpJPerKgK, liquidPhase?.heatCapacityJPerKgK, solventRef?.cpJPerKgK, formulaCpFallback),
@@ -242,8 +284,8 @@ export function resolveDynamicsMaterial(keyOrZ) {
     15000
   );
   const thermalCondWMK = clamp(
-    positiveNum(solidPhase?.thermalConductivityWPerMK, thermo?.thermalConductivityWPerMK, liquidPhase?.thermalConductivityWPerMK, 8.0),
-    0.04,
+    positiveNum(solidPhase?.thermalConductivityWPerMK, thermo?.thermalConductivityWPerMK, liquidPhase?.thermalConductivityWPerMK, formulaKThermFallback, 8.0),
+    0.015,
     550
   );
   const latentHeatFusionJKg = clamp(
@@ -493,6 +535,7 @@ export function buildDynamicsMaterialGpuTable(materialKeys = CURATED_DYNAMICS_MA
 
 function classifyReactionActivation(cand) {
   const fam = cand?.familyId || '';
+  const eq = String(cand?.equation || '');
   if (fam === 'active-metal-water-hydroxide') {
     return { activationTempK: 235, rateScale: 2.8, impulseScale: 1.35 };
   }
@@ -500,11 +543,46 @@ function classifyReactionActivation(cand) {
     // Thermite / aluminothermic redox: inert at room temp, self-sustaining wave once ignited past ~860 K!
     return { activationTempK: 860, rateScale: 3.4, impulseScale: 0.72 };
   }
+  if (fam === 'high-temp-gasification-and-nox') {
+    if (eq.includes('N2') && eq.includes('O2')) {
+      // Thermal Zeldovich NOx: inert in cold/warm fires (< 1,280 K pair mean), ignites in white-hot locomotive/furnace flames
+      return { activationTempK: 1280, rateScale: 0.72, impulseScale: 0.25 };
+    }
+    if (eq.includes('NO') && eq.includes('NO2')) {
+      return { activationTempK: 390, rateScale: 1.6, impulseScale: 0.35 };
+    }
+    if (eq.includes('Zr') && eq.includes('H2O')) {
+      // Cathcart-Pawel / Baker-Just steam-zirconium cladding oxidation onset > 1,120 K
+      return { activationTempK: 1120, rateScale: 2.4, impulseScale: 1.15 };
+    }
+    if (eq.includes('CO2') && eq.includes('CO')) {
+      // Endothermic Boudouard gasification C + CO2 -> 2 CO (> 1,020 K in O2-starved glowing coal bed!)
+      return { activationTempK: 1020, rateScale: 1.85, impulseScale: 0.45 };
+    }
+    // Endothermic water-gas C + H2O -> CO + H2 (> 1,050 K)
+    return { activationTempK: 1050, rateScale: 1.7, impulseScale: 0.55 };
+  }
+  if (fam === 'fuel-and-hydrocarbon-combustion') {
+    if (eq.includes('H2') && eq.includes('O2')) {
+      return { activationTempK: 810, rateScale: 3.6, impulseScale: 1.45 };
+    }
+    if (eq.includes('CH4')) {
+      return { activationTempK: 760, rateScale: 3.1, impulseScale: 1.15 };
+    }
+    if (eq.includes('CO') && eq.includes('O2')) {
+      return { activationTempK: 860, rateScale: 2.9, impulseScale: 0.95 };
+    }
+    return { activationTempK: 740, rateScale: 2.6, impulseScale: 1.0 };
+  }
   if (fam === 'binary-ionic-synthesis') {
     const hasHalogen = (cand.reactants || []).some((r) => [9, 17, 35, 53].some((hz) => r.atomCounts?.[hz]));
     return hasHalogen
       ? { activationTempK: 255, rateScale: 2.6, impulseScale: 1.1 }
       : { activationTempK: 680, rateScale: 2.0, impulseScale: 0.6 };
+  }
+  if (fam === 'binary-covalent-synthesis') {
+    if (eq.includes('S + O2')) return { activationTempK: 540, rateScale: 2.4, impulseScale: 0.75 };
+    return { activationTempK: 720, rateScale: 2.2, impulseScale: 0.85 };
   }
   if (fam === 'acid-base-neutralization' || fam === 'metal-acid-displacement') {
     return { activationTempK: 245, rateScale: 2.5, impulseScale: 0.95 };
@@ -513,22 +591,23 @@ function classifyReactionActivation(cand) {
 }
 
 function normalizedKeyForTerm(formula) {
-  return String(formula || '').trim().toLowerCase();
+  return dynamicsCacheKey(formula);
 }
 
 /**
  * Dogfood ULG's canonical Gate 2 chemical reaction discovery (`discoverReactionCandidates`
  * + `standardReactionEnthalpyReference`) across every pair of materials in `seedKeys`,
  * auto-appending any newly synthesized product materials (e.g., `NaOH`, `CsOH`, `H2`,
- * `Al2O3`, `Fe`, `MgO`, `NaCl`, `FeO`, `CO2`) into the GPU Material LUT and compiling a
- * directional N x N GPU Reaction Matrix (`vec4<f32>` per `(mat_i, mat_j)` cell):
+ * `Al2O3`, `Fe`, `MgO`, `NaCl`, `FeO`, `CO2`, `CO`, `SO2`, `NO`, `NO2`, `ZrO2`) into the
+ * GPU Material LUT and compiling a directional N x N GPU Reaction Matrix (`vec4<f32>`):
  *   x = product_mat_idx (-1 if non-reactive)
  *   y = activation_temp_k (Arrhenius ignition threshold K)
- *   z = specific_exotherm_j_per_kg (J/kg released into enthalpy!)
+ *   z = signed specific enthalpy release -DeltaH (J/kg: >0 exothermic heating, <0 endothermic cooling!)
  *   w = rate_and_impulse_scale
  */
 export function buildDynamicsMaterialAndReactionTables(
-  seedKeys = CURATED_DYNAMICS_MATERIALS.map((m) => m.key)
+  seedKeys = CURATED_DYNAMICS_MATERIALS.map((m) => m.key),
+  { includeEndothermic = false } = {}
 ) {
   const baseKeys = Array.isArray(seedKeys) && seedKeys.length > 0 ? seedKeys : ['Fe', 'H2O'];
   const uniqueList = [];
@@ -536,7 +615,7 @@ export function buildDynamicsMaterialAndReactionTables(
   const addKey = (k) => {
     const isPreResolved = Boolean(k && typeof k === 'object' && Number.isFinite(Number(k.rhoSolid)) && k.key);
     if (isPreResolved) {
-      const norm = String(k.key).trim().toLowerCase();
+      const norm = dynamicsCacheKey(k.key);
       if (seenKeys.has(norm) || uniqueList.length >= MAX_DYNAMICS_MATERIALS) return;
       seenKeys.add(norm);
       uniqueList.push(k);
@@ -545,7 +624,7 @@ export function buildDynamicsMaterialAndReactionTables(
     const raw = typeof k === 'object' && k?.key ? k.key : String(k ?? '').trim();
     if (!raw) return;
     const mat = resolveDynamicsMaterial(raw);
-    const norm = mat.key.toLowerCase();
+    const norm = dynamicsCacheKey(mat.key);
     if (seenKeys.has(norm) || uniqueList.length >= MAX_DYNAMICS_MATERIALS) return;
     seenKeys.add(norm);
     uniqueList.push(mat.key);
@@ -561,7 +640,9 @@ export function buildDynamicsMaterialAndReactionTables(
       const keyB = typeof uniqueList[j] === 'object' ? uniqueList[j].key : uniqueList[j];
       let res = null;
       try {
-        res = discoverReactionCandidates(keyA, keyB);
+        res = discoverReactionCandidates(keyA, keyB, {
+          includeHighTempGasification: Boolean(includeEndothermic)
+        });
       } catch {
         res = null;
       }
@@ -572,8 +653,12 @@ export function buildDynamicsMaterialAndReactionTables(
       const enthalpyJ = Number.isFinite(ref?.reactionEnthalpyJPerBalancedEquation)
         ? ref.reactionEnthalpyJPerBalancedEquation
         : Number(cand.energetics?.reactionEnthalpyJPerBalancedEquation);
-      // Only exothermic reactions (Delta H < 0) spontaneously drive thermal/SPH cascades
-      if (!(enthalpyJ < -1e4)) continue;
+      const isExothermic = enthalpyJ < -1e4;
+      const isAllowedEndothermic = includeEndothermic
+        && cand.familyId === 'high-temp-gasification-and-nox'
+        && Number.isFinite(enthalpyJ)
+        && enthalpyJ > 1e4;
+      if (!isExothermic && !isAllowedEndothermic) continue;
 
       for (const prod of (cand.products || [])) {
         if (prod?.formula) addKey(prod.formula);
@@ -594,15 +679,19 @@ export function buildDynamicsMaterialAndReactionTables(
 
   const reactions = [];
   for (const item of discoveredPairs) {
-    const idxA = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyA));
-    const idxB = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyB));
+    const idxA = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyA))
+      ?? materialTable.indexByKey.get(String(item.keyA).toLowerCase());
+    const idxB = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyB))
+      ?? materialTable.indexByKey.get(String(item.keyB).toLowerCase());
     if (idxA === undefined || idxB === undefined || idxA === idxB) continue;
 
     const prods = item.cand.products || [];
     if (!prods.length) continue;
-    const p0Idx = materialTable.indexByKey.get(normalizedKeyForTerm(prods[0].formula));
+    const p0Idx = materialTable.indexByKey.get(normalizedKeyForTerm(prods[0].formula))
+      ?? materialTable.indexByKey.get(String(prods[0].formula).toLowerCase());
     const p1Idx = prods[1]
-      ? materialTable.indexByKey.get(normalizedKeyForTerm(prods[1].formula))
+      ? (materialTable.indexByKey.get(normalizedKeyForTerm(prods[1].formula))
+        ?? materialTable.indexByKey.get(String(prods[1].formula).toLowerCase()))
       : p0Idx;
     if (p0Idx === undefined || p1Idx === undefined) continue;
 
@@ -613,24 +702,24 @@ export function buildDynamicsMaterialAndReactionTables(
     const prodForA = aIsR0 ? p0Idx : p1Idx;
     const prodForB = aIsR0 ? p1Idx : p0Idx;
 
-    // Exact reactant side molar mass -> specific exothermic enthalpy (J/kg of reactants)!
+    // Exact reactant side molar mass -> signed specific enthalpy release (-DeltaH / m_reactants)!
+    // Positive = exothermic heating; negative = endothermic cooling (Boudouard / Zeldovich / Water-Gas)!
     let reactantMassKg = 0;
     for (const r of (item.cand.reactants || [])) {
       reactantMassKg += (Number(r.coefficient) || 1) * formulaMolarMassKgPerMol(r.atomCounts || {});
     }
-    const specificExothermJKg = clamp(
-      Math.abs(item.enthalpyJ) / Math.max(0.005, reactantMassKg),
-      1.8e5,
-      1.4e7
-    );
+    const rawSignedJKg = (-item.enthalpyJ) / Math.max(0.005, reactantMassKg);
+    const specificReleaseJKg = rawSignedJKg >= 0
+      ? clamp(rawSignedJKg, 1.8e5, 1.4e7)
+      : -clamp(Math.abs(rawSignedJKg), 1.8e5, 8.0e6);
     const kin = classifyReactionActivation(item.cand);
 
     const writeCell = (ri, rj, prodIdx) => {
       const o = (ri * N + rj) * 4;
       data[o + 0] = prodIdx;
       data[o + 1] = kin.activationTempK;
-      data[o + 2] = specificExothermJKg;
-      data[o + 3] = kin.rateScale + kin.impulseScale * 0.01; // rate in integer/tenths; impulse encoded smoothly
+      data[o + 2] = specificReleaseJKg;
+      data[o + 3] = kin.rateScale + kin.impulseScale * 0.01;
     };
     writeCell(idxA, idxB, prodForA);
     writeCell(idxB, idxA, prodForB);
@@ -644,7 +733,8 @@ export function buildDynamicsMaterialAndReactionTables(
       productForRight: materialTable.materials[prodForB].key,
       activationTempK: kin.activationTempK,
       enthalpyKJPerEq: Number((item.enthalpyJ / 1e3).toFixed(1)),
-      specificExothermKJPerKg: Number((specificExothermJKg / 1e3).toFixed(0)),
+      specificExothermKJPerKg: Number((specificReleaseJKg / 1e3).toFixed(0)),
+      endothermic: item.enthalpyJ > 0,
       energeticsSource: item.ref ? 'nist-janaf-standard-enthalpy' : 'ulg-reaction-candidates-stoichiometric'
     }));
   }

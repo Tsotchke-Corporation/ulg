@@ -1045,17 +1045,44 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           let is_bath_j = (lp_j.pmeta.x < -1.5);
           let thermo_pair_ok = thermo_active_i && ((!is_bath_j) || bath_thermo_on);
 
-          // 1. Fourier + convective Nusselt heat conduction across contacting / close neighbors
-          if (thermo_pair_ok && dist < r_sum * 1.38) {
-            let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
+          // 1. Fourier + convective Nusselt heat conduction & close-range Stefan-Boltzmann thermal radiation
+          //    (Exact Newton's 3rd Law symmetry q_ij == -q_ji, general across all Gate 1-2 materials!)
+          if (thermo_pair_ok) {
             let area_eff = PI_F * ri * ri;
-            let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
-            let v_rel_th = length(vi - wp_j.vel_b.xyz);
-            let conv_mult = select(1.0, bath_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
-            heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
+            if (dist < r_sum * 1.38) {
+              let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
+              let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
+              let v_rel_th = length(vi - wp_j.vel_b.xyz);
+              let conv_mult = select(1.0, bath_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
+              heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
+            }
+            // Stefan-Boltzmann radiative exchange (sigma = 5.670374e-8 W/m^2/K^4 -> 56703.74 W/m^2 at (T/1000)^4)
+            // Optically thin gas/vapor (reg == 3u) has lower emissivity (Hottel ~0.08) than condensed solids/liquids (~0.52).
+            let ti_k = min(Ti, 2800.0) * 1e-3;
+            let tj_k = min(Tj, 2800.0) * 1e-3;
+            let ti4 = ti_k * ti_k * ti_k * ti_k;
+            let tj4 = tj_k * tj_k * tj_k * tj_k;
+            let rad_w = clamp(1.0 - dist / max(1e-4, h), 0.0, 1.0);
+            let eps_rad = select(0.55, 0.24, reg_i == 3u || reg_j == 3u);
+            heat_power_w = heat_power_w + eps_rad * 56703.74 * area_eff * (tj4 - ti4) * rad_w * rad_w;
           }
 
           if (same_rigid_body) { continue; }
+
+          // 1b. Impermeable static solid wall reflection for gas/vapor (reg == 3u) so gases flow around
+          //     and transfer heat along static metal baffles/tubes instead of ghosting through solid walls!
+          if (reg_i == 3u && reg_j == 0u && bj_f >= 0.0 && dist < r_sum * 0.98) {
+            let b_wall = bodies[u32(round(bj_f))];
+            if (!(b_wall.pos_m.w > 0.0)) {
+              let ov_g = min(r_sum * 0.98 - dist, 0.55 * r_sum);
+              let vn_g = dot(vi, n);
+              let k_g = mi * omega_n * omega_n * 0.55;
+              let c_g = 1.15 * sqrt(max(1e-6, k_g * mi));
+              let fn_g = max(0.0, k_g * ov_g + select(0.0, -c_g * vn_g, vn_g < 0.0));
+              f_sum = f_sum + fn_g * n;
+            }
+            continue;
+          }
 
           let mj = max(1e-4, lp_j.pmeta.y);
           let Vj = max(1e-6, lp_j.pmeta.w);
@@ -1337,7 +1364,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
       if (floor_gap < 3.5) {
         let rad_view = 1.0 / (1.0 + floor_gap * floor_gap * 0.65);
-        heat_power_w = heat_power_w + 22.0 * (PI_F * ri * ri) * (T_floor - Ti) * rad_view * select(1.0, 2.2, is_bath_i);
+        heat_power_w = heat_power_w + 22.0 * (PI_F * ri * ri) * (T_floor - Ti) * rad_view * select(1.0, 2.2, is_bath_i) * min(1.0, params.env_thermo.z);
       }
 
       // Cold condenser ceiling plate at y = bmax.y (Nusselt film condensation for rising vapor reg == 3u!)
@@ -2361,7 +2388,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v15',
+    cacheKey: 'ulg-hybrid-coupled-forces.v19',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',

@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   SNCF_242A1_SPECS,
   ULG_LOCOMOTIVE_242A1_SCHEMA,
+  buildLocomotiveBoilerDynamicsSpec,
+  buildLocomotiveGate2Tables,
   buildLocomotiveMaterialElements,
   buildLocomotiveParticlesBuffer,
   evaluateCompound242A1Power,
@@ -123,6 +125,18 @@ test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & struc
     rolesSeen.add(Math.round(mats.data[i * 16 + 13]));
   }
   assert.deepEqual([...rolesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5], 'All 6 structural material roles built (Cu firebox, Fe boiler, firetubes, Houlet superheater, cylinders, Sn bearings)');
+
+  // Verify ULG Gate 2 C + O2 -> CO2 + WCSPH boiler spec!
+  const gate2 = buildLocomotiveGate2Tables();
+  assert.equal(gate2.reactionTable.reactionCount, 1, 'Filtered Gate 2 table must preserve canonical C + O2 -> CO2');
+  assert.equal(gate2.reactionTable.reactions[0].equation, 'C + O2 -> CO2');
+  assert.equal(gate2.reactionTable.reactions[0].activationTempK, 720);
+  const dynSpec = buildLocomotiveBoilerDynamicsSpec({ initialFireboxTempK: 1520, initialBoilerBar: 19.6 });
+  assert.equal(dynSpec.rigidBodySpecs.length, 2, 'Static Copper firebox crown & Nickel-Steel firetubes');
+  assert.equal(dynSpec.rigidBodySpecs[0].isStatic, true);
+  assert.equal(dynSpec.rigidBodySpecs[0].materialKey, 'Cu');
+  assert.equal(dynSpec.rigidBodySpecs[1].materialKey, 'Fe');
+  assert.ok(dynSpec.counts.coal >= 250 && dynSpec.counts.o2 >= 250 && dynSpec.counts.water >= 600);
 });
 
 test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegistry', async () => {
@@ -145,4 +159,54 @@ test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegi
   const artifact = cacheMap.get(stored.artifactUri) || [...cacheMap.values()][0];
   assert.ok(artifact, 'Artifact must be persisted in cache');
   assert.equal(artifact.properties?.schema, ULG_LOCOMOTIVE_242A1_SCHEMA);
+});
+
+test('Star Spec Anti-Cheat: Physics-driven 6-Chamber P-V + XPBD 20-Body Walschaerts Gear (Forward, Reverse, Slip, 0-Bar & Zero Shader Kinematics)', async () => {
+  const fs = await import('node:fs');
+  const { createLocomotiveXpbdMechanics } = await import('../src/runtime/steam/locomotiveMechanicsXpbd.js');
+
+  // 1. Source audit: vertex shader MUST read physics-solved `mech_bodies` buffer (ZERO scripted trig/Walschaerts solver!)
+  const rendSrc = fs.readFileSync(new URL('../src/demos/ulgLocomotiveRenderer.js', import.meta.url), 'utf8');
+  assert.ok(rendSrc.includes('var<storage, read> mech_bodies: array<vec4<f32>>'), 'vs_loco must read live XPBD mech_bodies storage buffer');
+  assert.ok(!rendSrc.includes('solve_walschaerts_pins'), 'vs_loco must NOT compute kinematic Walschaerts animation in shader');
+
+  // 2. Express cruise: emergent Chapelon 3,500-5,500 ihp & <0.1 mm XPBD pin-joint residual purely from live 6-chamber P*dV!
+  const mCruise = createLocomotiveXpbdMechanics({ initialSpeedMs: 30, initialBoilerBar: 20, initialCutoffFrac: 0.45 });
+  let sCruise;
+  for (let i = 0; i < 60; i += 1) {
+    sCruise = mCruise.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.9, cutoffFrac: 0.48 });
+  }
+  assert.ok(sCruise.indicatedHP > 3200 && sCruise.indicatedHP < 6200, `Emergent P-V cruise power ~4,300 ihp, got ${sCruise.indicatedHP}`);
+  assert.ok(sCruise.receiverPressureBar > 3.0 && sCruise.receiverPressureBar < 9.0, `Live compound receiver ~5 bar, got ${sCruise.receiverPressureBar}`);
+  assert.ok(sCruise.maxXpbdErrorM < 1e-4, `XPBD 20-body linkage must converge <0.1 mm, got ${sCruise.maxXpbdErrorM * 1000} mm`);
+
+  // 3. Dead-standstill Forward Start (+70% cutoff) vs True Reverse Start (-70% cutoff)!
+  const mFwd = createLocomotiveXpbdMechanics({ initialSpeedMs: 0, initialBoilerBar: 20, initialCutoffFrac: 0.70 });
+  let sFwd;
+  for (let i = 0; i < 80; i += 1) {
+    sFwd = mFwd.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.95, cutoffFrac: 0.70, trainMassTonnes: 450 });
+  }
+  assert.ok(sFwd.speedKmh > 2.0 && sFwd.wheelOmegaRadS > 0.5, `Forward cutoff must accelerate forward from rest, got ${sFwd.speedKmh} km/h`);
+
+  const mRev = createLocomotiveXpbdMechanics({ initialSpeedMs: 0, initialBoilerBar: 20, initialCutoffFrac: -0.70 });
+  let sRev;
+  for (let i = 0; i < 80; i += 1) {
+    sRev = mRev.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.95, cutoffFrac: -0.70, trainMassTonnes: 450 });
+  }
+  assert.ok(sRev.speedKmh < -2.0 && sRev.wheelOmegaRadS < -0.5, `Reverse cutoff (-70%) must physically invert valves & drive backward, got ${sRev.speedKmh} km/h`);
+
+  // 4. Emergent Wet-Rail Wheel Slip & 0-Bar Cold Coasting
+  const mSlip = createLocomotiveXpbdMechanics({ initialSpeedMs: 10, initialBoilerBar: 20, initialCutoffFrac: 0.70 });
+  let sSlip;
+  for (let i = 0; i < 40; i += 1) {
+    sSlip = mSlip.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 1.0, cutoffFrac: 0.72, railWetness: 0.95, sandingOn: false });
+  }
+  assert.ok(sSlip.wheelSlipRatio > 0.30, `Excess steam torque on wet rails must break wheels free (>30% slip), got ${sSlip.wheelSlipRatio}`);
+
+  const mCold = createLocomotiveXpbdMechanics({ initialSpeedMs: 25, initialBoilerBar: 0, initialCutoffFrac: 0.45 });
+  let sCold;
+  for (let i = 0; i < 40; i += 1) {
+    sCold = mCold.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 0, regulatorFrac: 0.9, cutoffFrac: 0.45 });
+  }
+  assert.equal(sCold.indicatedHP, 0, '0 bar boiler pressure must produce 0 ihp');
 });

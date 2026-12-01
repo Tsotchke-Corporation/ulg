@@ -307,15 +307,15 @@ const FACILITY_META = Object.freeze({
   },
   rbmk: {
     label: 'Chernobyl RBMK-1000 Facility',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Cutaway Chernobyl RBMK-1000 · Raise/Lower 21 Boron+Graphite Rods · Twin Steam Drums · Live WCSPH',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 3D 2-Group GPU Neutronics · 4 Independent Rod Banks (RR/USP/AR/AZ-5) · Twin Open Steam Drums · Real Newton-Euler Elena',
     presetsTitle: 'RBMK-1000 Operating Scenarios',
-    controlsTitle: 'Control Rods, Coolant & AZ-5 Scram',
-    scope1Title: 'Reactivity ($1 Prompt) & GPU SPH Void',
-    scope2Title: 'Thermal Power, Xe-135 & Steam Pressure',
+    controlsTitle: '4-Bank Rods, 2-Loop MCPs & AZ-5',
+    scope1Title: 'SKALA 12×12 Live 3D Core Map',
+    scope2Title: 'Axial Flux Z-Profile (Floor → Elena)',
     scope1Legend: [
-      ['#f43f5e', 'ρ ($)'], ['#38bdf8', 'GPU Void %'], ['#facc15', 'Prompt $1.0']
+      ['#38bdf8', 'Cherenkov φ₂'], ['#fb923c', 'Hot/Void'], ['#f43f5e', 'RR/AZ5'], ['#facc15', 'USP Bot']
     ],
-    scope2Legend: [['#fb923c', 'Power MWth'], ['#a855f7', 'Xe-135'], ['#56f0b8', 'Steam MPa']]
+    scope2Legend: [['#56f0b8', 'Axial φ₂(z)'], ['#38bdf8', 'Void α(z)'], ['#f43f5e', 'Bot Peak']]
   },
   msr: {
     label: 'Thorium Molten Salt Reactor',
@@ -645,6 +645,139 @@ function drawMultiTraceScope(canvas, seriesList, yLabel, thresholdY = null, thre
   ctx.fillText(yLabel, 6, 11);
 }
 
+function drawRbmkSkalaCoreMapScope(canvas, skala, tel) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx || !skala) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const nx = skala.nx || 12; const nz = skala.nz || 12;
+  const side = Math.min(w - 114, h - 22);
+  const x0 = 10; const y0 = 16;
+  const cw = side / nx; const ch = side / nz;
+
+  let maxP = 0.85;
+  for (let i = 0; i < skala.channelPower.length; i += 1) {
+    if (skala.channelPower[i] > maxP) maxP = skala.channelPower[i];
+  }
+
+  for (let iz = 0; iz < nz; iz += 1) {
+    for (let ix = 0; ix < nx; ix += 1) {
+      const idx = iz * nx + ix;
+      const kind = Math.round(skala.cellInfo[idx * 4 + 0]);
+      if (kind === 0) continue;
+      const px = x0 + ix * cw; const py = y0 + iz * ch;
+      const pNorm = Math.min(1.0, skala.channelPower[idx] / maxP);
+      const vf = Math.min(1.0, skala.channelVoid[idx]);
+      const rupt = skala.channelRupture[idx];
+
+      if (kind === 1) {
+        if (rupt > 0.2) {
+          ctx.fillStyle = '#fde047';
+        } else {
+          const r = Math.round(20 + 235 * Math.min(1, pNorm * 0.85 + vf * 0.65));
+          const g = Math.round(80 + 150 * Math.max(0, 1 - Math.abs(pNorm - 0.5) * 1.4));
+          const b = Math.round(215 * Math.max(0.08, 1 - vf * 0.85));
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+        }
+      } else if (kind === 2) {
+        ctx.fillStyle = '#e11d48';
+      } else if (kind === 3) {
+        ctx.fillStyle = '#facc15';
+      } else if (kind === 4) {
+        ctx.fillStyle = '#38bdf8';
+      } else {
+        ctx.fillStyle = '#f97316';
+      }
+      ctx.fillRect(px + 0.6, py + 0.6, Math.max(2, cw - 1.2), Math.max(2, ch - 1.2));
+    }
+  }
+
+  const rx = x0 + side + 10;
+  ctx.fillStyle = light ? '#0f172a' : '#e2f6f0';
+  ctx.font = 'bold 9.5px ui-monospace, monospace';
+  ctx.fillText('SKALA CORE', rx, 24);
+  ctx.font = '8.5px ui-monospace, monospace';
+  ctx.fillStyle = light ? '#334155' : '#94a3b8';
+  ctx.fillText(`L/R: ${Math.round((tel.leftPowerFrac ?? 0.5) * 100)}/${Math.round((1 - (tel.leftPowerFrac ?? 0.5)) * 100)}%`, rx, 40);
+  ctx.fillText(`Bot: ${Math.round((tel.bottomPowerFrac ?? 0.5) * 100)}%`, rx, 54);
+  ctx.fillText(`RR : ${Math.round((tel.rrRodIns ?? tel.rodInsertionFrac) * 100)}% in`, rx, 68);
+  ctx.fillText(`USP: ${Math.round((tel.uspRodIns ?? 0) * 100)}% up`, rx, 82);
+  ctx.fillText(`AR : ${Math.round((tel.arRodIns ?? 0) * 100)}% in`, rx, 96);
+  ctx.fillText(`AZ5: ${Math.round((tel.az5RodIns ?? 0) * 100)}% in`, rx, 110);
+  ctx.fillStyle = (tel.rupturedChannels || 0) > 0 ? '#f43f5e' : (light ? '#0f766e' : '#56f0b8');
+  ctx.fillText(`Rupt: ${tel.rupturedChannels || 0} ch`, rx, 126);
+  ctx.fillStyle = light ? '#334155' : '#94a3b8';
+  ctx.fillText('12×12×12 GPU 2-Group', 10, 11);
+}
+
+function drawRbmkAxialProfileScope(canvas, skala, tel) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx || !skala) return;
+  const w = canvas.width; const h = canvas.height;
+  const light = isPaperLightMode();
+  ctx.fillStyle = light ? '#ebe5d8' : '#060c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const ny = skala.ny || 12;
+  const padL = 34; const padR = 12; const padT = 16; const padB = 16;
+  const plotW = w - padL - padR; const plotH = h - padT - padB;
+
+  ctx.strokeStyle = light ? 'rgba(40,60,80,0.14)' : 'rgba(86,240,184,0.10)';
+  ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k += 1) {
+    const y = padT + (k / 4) * plotH;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+  }
+  ctx.fillStyle = light ? '#475569' : '#64748b';
+  ctx.font = '8px ui-monospace, monospace';
+  ctx.fillText('7m Top', 2, padT + 6);
+  ctx.fillText('3.5m', 4, padT + plotH * 0.5 + 3);
+  ctx.fillText('0m Bot', 2, h - padB);
+
+  let maxPhi = 0.65;
+  for (let iy = 0; iy < ny; iy += 1) {
+    if (skala.axialFlux[iy] > maxPhi) maxPhi = skala.axialFlux[iy];
+  }
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  for (let iy = 0; iy < ny; iy += 1) {
+    const x = padL + Math.min(1, skala.axialVoid[iy]) * plotW;
+    const y = h - padB - ((iy + 0.5) / ny) * plotH;
+    if (iy === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  const botPeaked = (tel.axialPeakRatio || 1.0) > 1.25;
+  ctx.strokeStyle = botPeaked ? '#f43f5e' : '#56f0b8';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  for (let iy = 0; iy < ny; iy += 1) {
+    const x = padL + Math.min(1, skala.axialFlux[iy] / maxPhi) * plotW;
+    const y = h - padB - ((iy + 0.5) / ny) * plotH;
+    if (iy === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  const rrBotY = h - padB - (1.0 - (tel.rrRodIns ?? tel.rodInsertionFrac)) * plotH;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(244,63,94,0.65)';
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(padL, rrBotY); ctx.lineTo(w - padR, rrBotY); ctx.stroke();
+  const uspTopY = h - padB - ((tel.uspRodIns ?? 0) * 0.58) * plotH;
+  ctx.strokeStyle = 'rgba(250,204,21,0.75)';
+  ctx.beginPath(); ctx.moveTo(padL, uspTopY); ctx.lineTo(w - padR, uspTopY); ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = light ? '#334155' : '#94a3b8';
+  ctx.font = '8.5px ui-monospace, monospace';
+  ctx.fillText(`Bot/Top Peak: ${(tel.axialPeakRatio || 1.0).toFixed(2)}× · ρ ${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)}`, padL, 11);
+}
+
 // ---- Main Workstation Boot ----
 
 export async function bootNuclearInfrastructureDemo() {
@@ -727,6 +860,7 @@ export async function bootNuclearInfrastructureDemo() {
   let activePresetId = initialCfg.id;
   let cutawayDeg = initialCfg.cutawayDeg ?? 250;
   let showFieldLines = true;
+  let showNeutrons = true;
   let mainLights = initialCfg.mainLights !== undefined ? Boolean(initialCfg.mainLights) : true;
   let fidelityScaleMode = initialCfg.fidelityScale || 'auto';
   let fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
@@ -785,7 +919,11 @@ export async function bootNuclearInfrastructureDemo() {
       return createParticleAcceleratorSessionWebGpu(device, { particleCount: picN, ...cfg });
     }
     if (cfg.facility === 'rbmk') {
-      return createRbmkFissionDynamicsSessionWebGpu(device, { compactMobile: fidelityCfg.rbmkCompact, ...cfg });
+      return createRbmkFissionDynamicsSessionWebGpu(device, {
+        compactMobile: fidelityCfg.rbmkCompact,
+        flowParticleCount: Math.min(49152, fidelityCfg.picParticles),
+        ...cfg
+      });
     }
     return createThoriumMsrSessionWebGpu(device, { particleCount: picN, ...cfg });
   }
@@ -817,6 +955,7 @@ export async function bootNuclearInfrastructureDemo() {
 
   let session = createSessionForConfig(initialCfg);
   let machineSession = createMachineSessionForFacility(activeFacility, session);
+  session.attachBiotSavartGrid?.(simulateMachineMaterials ? machineSession : null);
   fitCameraToPreset(initialCfg);
 
   function syncUrlState() {
@@ -958,14 +1097,14 @@ export async function bootNuclearInfrastructureDemo() {
       const rodBtnRow = document.createElement('div'); rodBtnRow.className = 'btn-row';
       const raiseBtn = document.createElement('button');
       raiseBtn.type = 'button'; raiseBtn.id = 'btn-rbmk-raise-rods'; raiseBtn.className = 'hdr-btn amber-btn';
-      raiseBtn.textContent = '▲ Raise Rods (−10%)';
+      raiseBtn.textContent = '▲ Raise RR (−10%)';
       raiseBtn.addEventListener('click', () => {
         session.nudgeControlRods(-0.10);
         updateTelemetryUi(session.getTelemetry());
       });
       const lowerBtn = document.createElement('button');
       lowerBtn.type = 'button'; lowerBtn.id = 'btn-rbmk-lower-rods'; lowerBtn.className = 'hdr-btn';
-      lowerBtn.textContent = '▼ Lower Rods (+10%)';
+      lowerBtn.textContent = '▼ Lower RR (+10%)';
       lowerBtn.addEventListener('click', () => {
         session.nudgeControlRods(+0.10);
         updateTelemetryUi(session.getTelemetry());
@@ -982,16 +1121,21 @@ export async function bootNuclearInfrastructureDemo() {
       controlsMountEl.append(
         rodBtnRow,
         az5Row,
-        makeSlider('Boron Control Rod Insertion', 'rods', 0, 100, 1, Math.round(st.rodInsertionFrac * 100), (v) => `${Math.round(v)}%`, (v) => {
+        makeSlider('Manual Rods (RR · Top)', 'rods', 0, 100, 1, Math.round((st.rrRodIns ?? st.rodInsertionFrac) * 100), (v) => `${Math.round(v)}%`, (v) => {
           session.setRuntimeParams({ rodInsertionFrac: v / 100 });
           const arChk = document.getElementById('ctrl-auto-reg');
           if (arChk) arChk.checked = false;
         }),
-        makeCheckbox('Auto Power Regulator (LAC-LAR)', 'auto-reg', st.autoRegulatorEnabled, (v) => session.setRuntimeParams({ autoRegulatorEnabled: v })),
-        makeCheckbox('1986 Graphite-Tipped Rods (vs Retrofit)', 'graphite-tips', st.graphiteTippedRods, (v) => session.setRuntimeParams({ graphiteTippedRods: v })),
-        makeSlider('Main Circulation Pumps (MCP)', 'pumps', 0, 150, 5, Math.round(st.coolantPumpFlowFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ coolantPumpFlowFrac: v / 100 })),
+        makeSlider('Bottom Short Rods (USP)', 'usp-rods', 0, 100, 2, Math.round((st.uspRodIns ?? 0.28) * 100), (v) => `${Math.round(v)}%`, (v) => {
+          session.setRuntimeParams({ uspInsertionFrac: v / 100 });
+        }),
+        makeCheckbox('Auto Power Regulator (LAC-LAR / AR)', 'auto-reg', st.autoRegulatorEnabled, (v) => session.setRuntimeParams({ autoRegulatorEnabled: v })),
+        makeCheckbox('1986 Graphite-Tipped Rods (vs B₄C)', 'graphite-tips', st.graphiteTippedRods, (v) => session.setRuntimeParams({ graphiteTippedRods: v })),
+        makeSlider('Left Loop MCPs (x < 0)', 'pumps-left', 0, 150, 5, Math.round((st.leftPumpFlowFrac ?? st.coolantPumpFlowFrac) * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ leftPumpFlowFrac: v / 100 })),
+        makeSlider('Right Loop MCPs (x ≥ 0)', 'pumps-right', 0, 150, 5, Math.round((st.rightPumpFlowFrac ?? st.coolantPumpFlowFrac) * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ rightPumpFlowFrac: v / 100 })),
         makeSlider('Steam Condenser Temp', 'cond', 120, 540, 10, Math.round(st.condenserTempK), (v) => `${Math.round(v)} K`, (v) => session.setRuntimeParams({ condenserTempK: v })),
         makeSlider('3D Facility Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
+        makeCheckbox('Live 3D Transport Neutrons', 'rbmk-neutrons', showNeutrons, (v) => { showNeutrons = v; }),
         makeCheckbox('Steam & Coolant Flow Guides', 'field-lines', showFieldLines, (v) => { showFieldLines = v; })
       );
     } else if (activeFacility === 'msr') {
@@ -1050,6 +1194,7 @@ export async function bootNuclearInfrastructureDemo() {
     const machChk = makeCheckbox('⚡ Simulate Real Machine (ULG GPU)', 'machine-sim', simulateMachineMaterials, (v) => {
       simulateMachineMaterials = v;
       machineSession?.setRuntimeParams({ enabled: v });
+      session?.attachBiotSavartGrid?.(v ? machineSession : null);
       syncUrlState();
       rebuildMachineControlsUi();
       updateTelemetryUi(session.getTelemetry());
@@ -1163,6 +1308,7 @@ export async function bootNuclearInfrastructureDemo() {
     latestSample = new Float32Array(0);
     session = createSessionForConfig(p);
     machineSession = createMachineSessionForFacility(activeFacility, session);
+    session.attachBiotSavartGrid?.(simulateMachineMaterials ? machineSession : null);
     fitCameraToPreset(p);
     renderLegendsAndHeaders();
     rebuildControlsUi();
@@ -1188,8 +1334,9 @@ export async function bootNuclearInfrastructureDemo() {
     if (simulateMachineMaterials && machineSession) {
       const mt = machineSession.getTelemetry();
       if (mt.isMagneticMachine) {
+        const bs3d = session.isBiotSavartGridAttached?.() ? '3D Grid→PIC' : 'Probe';
         allRows.push(
-          ['ULG Coils (Biot–Savart)', `${mt.biotSavartFieldT.toFixed(2)} T · ${mt.coilCurrentKA.toFixed(1)} kA (${mt.elementCount.toLocaleString()} el)`],
+          [`ULG Coils (${bs3d})`, `${mt.biotSavartFieldT.toFixed(2)} T · ${mt.coilCurrentKA.toFixed(1)} kA (${mt.elementCount.toLocaleString()} el)`],
           ['Magnet State / Quench', `${mt.statusLabel} · ${(mt.quenchedFraction * 100).toFixed(0)}% Q · ${mt.jouleHeatingMW.toFixed(2)} MW J`],
           ['Peak Hardware T / σ', `${mt.maxElementTempK.toFixed(1)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
         );
@@ -1316,30 +1463,26 @@ export async function bootNuclearInfrastructureDemo() {
         else { chip.textContent = `STEAM CYCLE (${Math.round(tel.electricalPowerMWe)} MWe)`; chip.dataset.state = 'stable'; }
       }
       const elenaDeg = Math.round(((Number(tel.elenaTiltRad) || 0) * 180) / Math.PI);
+      const capState = tel.elenaBlownOff
+        ? `BLASTED (${elenaDeg}° tilt, ${tel.elenaDisplacementY.toFixed(1)} m)`
+        : ((tel.capHopHeightM || 0) > 0.02 ? `⚠ CAPS HOPPING (${Math.round(tel.capHopHeightM * 100)} cm)` : 'INTACT (0° seated)');
       setKvRows([
-        ['Gate 1 Fission Q', `${tel.qValueMeV.toFixed(2)} MeV (${tel.reactionLabel})`],
+        ['3D Core PDE Grid', `${tel.coreCellCount || 1728} cells · L/R ${Math.round((tel.leftPowerFrac ?? 0.5) * 100)}/${Math.round((1 - (tel.leftPowerFrac ?? 0.5)) * 100)}% · Bot ${(tel.axialPeakRatio || 1.0).toFixed(2)}×`],
         ['Thermal / K-1000 MWe', `${Math.round(tel.thermalPowerMW)} MWth · ${Math.round(tel.electricalPowerMWe)} MWe (${Math.round(tel.turbineRpm || 0)} RPM)`],
         ['Reactivity ρ ($)', `${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)} (Void +$${tel.rhoVoidDollars.toFixed(2)})`],
-        ['Control Rods (ORM)', `${rodPct}% in (${tel.ormRods}/211 out · ${tel.autoRegulatorEnabled ? 'AR' : 'MAN'})`],
-        ['AZ-5 Graphite Tip', `${tel.graphiteTippedRods ? '1986 Tip' : 'Safe B₄C'} · ${tel.rhoGraphiteTipDollars >= 0 ? '+' : ''}$${tel.rhoGraphiteTipDollars.toFixed(2)}${tel.rodsJammed ? ' JAM!' : ''}`],
-        ['Elena Shield (Scheme E)', tel.elenaBlownOff ? `BLASTED (${elenaDeg}° tilt!)` : 'INTACT (0° seated)'],
-        ['GPU WCSPH Water/Steam', `${tel.sphLiquidCount} Liq · ${tel.vaporCount} Steam (${(tel.voidFractionGpu * 100).toFixed(1)}%)`],
-        ['Steam Drum Pressure', `${tel.steamPressureMPa.toFixed(2)} MPa (Rupture 13.0 MPa)`],
+        ['4 Rod Banks (ORM)', `RR ${Math.round((tel.rrRodIns ?? tel.rodInsertionFrac) * 100)}% · USP ${Math.round((tel.uspRodIns ?? 0) * 100)}% · AR ${Math.round((tel.arRodIns ?? 0) * 100)}% (${tel.ormRods}/211)`],
+        ['AZ-5 Graphite Tip', `${tel.graphiteTippedRods ? '1986 Tip' : 'Safe B₄C'} · AZ5 ${Math.round((tel.az5RodIns ?? 0) * 100)}%${tel.rodsJammed ? ' JAM!' : ''}`],
+        ['Elena Shield (Newton)', capState],
+        ['2-Loop MCPs & Flow', `L ${Math.round((tel.leftPumpFlowFrac ?? 1) * 100)}% · R ${Math.round((tel.rightPumpFlowFrac ?? 1) * 100)}% · ${(tel.flowParticleCount || 0).toLocaleString()} GPU flow`],
+        ['Steam Drum / Rupture', `${tel.steamPressureMPa.toFixed(2)} MPa · ${tel.rupturedChannels || 0} ruptured ch · ${(tel.voidFractionEffective * 100).toFixed(0)}% void`],
         ['Fuel / Graphite Temp', `${Math.round(tel.fuelTempK)} K / ${Math.round(tel.graphiteTempK)} K`],
         ['Xe-135 / Zr–H₂ Shards', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.fracturedCount} Shards`]
       ]);
-      historyA.push(tel.reactivityDollars);
-      historyB.push(tel.voidFractionEffective * 100);
-      historyC.push(tel.steamPressureMPa);
-      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
-      drawMultiTraceScope(scope1Canvas, [
-        { values: historyA, min: -2.0, max: 3.0, color: '#f43f5e' },
-        { values: historyB, min: 0, max: 100, color: '#38bdf8' }
-      ], 'Reactivity ($ -2..+3) & GPU Void %', (1.0 - (-2.0)) / 5.0, 'Prompt $1.0');
-      drawMultiTraceScope(scope2Canvas, [
-        { values: historyC, min: 0, max: 16, color: '#56f0b8' },
-        { values: historyB, min: 0, max: 100, color: '#fb923c' }
-      ], 'Steam Pressure (0..16 MPa) & Boiling %', 13.0 / 16.0, '13 MPa Rupture');
+      const skala = session.getSkalaSnapshot?.();
+      if (skala) {
+        drawRbmkSkalaCoreMapScope(scope1Canvas, skala, tel);
+        drawRbmkAxialProfileScope(scope2Canvas, skala, tel);
+      }
     } else if (activeFacility === 'msr') {
       setT('hud-lbl-1', 'P_th'); setT('hud-val-1', `${Math.round(tel.thermalPowerMW)} MWth`);
       setT('hud-lbl-2', 'T_salt'); setT('hud-val-2', `${Math.round(tel.saltTempK)} K`);
@@ -1363,8 +1506,8 @@ export async function bootNuclearInfrastructureDemo() {
         ['FLiBe Salt Temp / Margin', `${Math.round(tel.saltTempK)} K (${FLIBE_MELT_TEMP_K}–${FLIBE_BOIL_TEMP_K} K)`],
         ['Operating Pressure', `${tel.pressureMPa.toFixed(3)} MPa (1.0 atm — Zero Steam Boom!)`],
         ['Reactivity / k_eff', `${tel.reactivityPcm >= 0 ? '+' : ''}${Math.round(tel.reactivityPcm)} pcm · k_eff=${tel.kEff.toFixed(4)}`],
-        ['Freeze Plug (732 K)', `${Math.round(tel.freezePlugTempK)} K ${tel.freezePlugMelted ? '(MELTED → DRAINING)' : '(FROZEN)'}`],
-        ['GPU Core / Dump Salt', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}%`],
+        ['Freeze Plug (ULG WCSPH)', `${Math.round(tel.freezePlugTempK)} K · Plug ${Math.round((tel.plugIntactFrac ?? 1) * 100)}% ${tel.freezePlugMelted ? '(MELTED)' : '(SOLID)'}`],
+        ['WCSPH Core/Dump/Solid', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}% · Solid ${(tel.frozenFraction * 100).toFixed(0)}%`],
         ['He-Sparged ¹³⁵Xe', `${tel.xenonNorm.toFixed(3)}× (Zero Xenon Pit!)`],
         ['²³²Th / ²³³Pa / ²³³U', `${Math.round(tel.th232InventoryKg)} / ${tel.pa233InventoryKg.toFixed(1)} / ${Math.round(tel.u233InventoryKg)} kg`]
       ]);
@@ -1614,6 +1757,7 @@ export async function bootNuclearInfrastructureDemo() {
       session,
       machineSession: simulateMachineMaterials ? machineSession : null,
       showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+      showNeutrons,
       camera,
       cutawayDeg,
       showFieldLines,
@@ -1702,6 +1846,7 @@ export async function bootNuclearInfrastructureDemo() {
         session,
         machineSession: simulateMachineMaterials ? machineSession : null,
         showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+        showNeutrons,
         camera,
         cutawayDeg,
         showFieldLines,

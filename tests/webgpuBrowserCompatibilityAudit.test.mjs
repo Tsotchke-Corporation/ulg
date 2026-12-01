@@ -41,6 +41,8 @@ const AUDITED_WGSL_FILES = [
   'src/runtime/plasma/stellaratorFusionGpu.js',
   'src/runtime/plasma/particleAcceleratorGpu.js',
   'src/runtime/nuclear/thoriumMsrGpu.js',
+  'src/runtime/nuclear/rbmkSpatialCoreGpu.js',
+  'src/runtime/nuclear/biotSavartGridWgsl.js',
   'src/runtime/nuclear/infrastructureMachineMaterialsGpu.js',
   'src/demos/ulgNuclearInfrastructureRenderer.js',
   'src/runtime/steam/locomotive242A1Gpu.js',

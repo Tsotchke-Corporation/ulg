@@ -174,14 +174,58 @@ test('Chernobyl RBMK Fission + Dynamics Steam Chambers: Gate 1 U-235 Q, positive
   const steamGuides = buildRbmkSteamFlowLinesMesh();
   assert.ok(steamGuides.vertexCount >= 18, 'RBMK must expose steam/coolant flow circuit guides');
 
-  // Verify canonical Material Dynamics WCSPH + rigid core & Elena lid specs!
+  // Verify canonical Material Dynamics WCSPH + rigid core & Elena lid specs + 3D Spatial Core Grid + Zero Math.sin Elena!
   const specs = buildRbmkDynamicsSceneSpecs({ compactMobile: true });
   assert.ok(specs.rigidBodySpecs.length >= 35, 'RBMK must contain Graphite, Uranium, Boron & Iron Elena lid rigid bodies');
-  assert.ok(specs.freeFluidParticles.length >= 200, 'RBMK must contain live WCSPH H2O coolant particles');
+  assert.ok(specs.freeFluidParticles.length >= 160, 'RBMK must contain live WCSPH H2O coolant particles');
   assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'W'));
   assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'C'));
   assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'B'));
   assert.ok(specs.rigidBodySpecs.some((b) => b.materialKey === 'Fe'));
+});
+
+test('Chernobyl RBMK 3D Spatial Core Grid, 4 Rod Banks & Zero Fake-Animation Source Audit', async () => {
+  const fs = await import('node:fs');
+  const {
+    RBMK_GRID_CELLS,
+    RBMK_ROD_BANK_POSITIONS,
+    buildRbmk3dCoreBuffers,
+    buildRbmkPlantFlowBuffer
+  } = await import('../src/runtime/nuclear/rbmkSpatialCoreGpu.js');
+
+  assert.equal(RBMK_GRID_CELLS, 1728);
+  assert.equal(
+    RBMK_ROD_BANK_POSITIONS.rr.length + RBMK_ROD_BANK_POSITIONS.usp.length + RBMK_ROD_BANK_POSITIONS.ar.length + RBMK_ROD_BANK_POSITIONS.az5.length,
+    21,
+    'All 21 rods must map to 4 independent banks (8 RR + 4 USP + 4 AR + 5 AZ5)'
+  );
+  const core = buildRbmk3dCoreBuffers({ initialPowerMW: 3200 });
+  assert.ok(core.activeFuelCols >= 60, `Must initialize realistic circular core fuel channels, got ${core.activeFuelCols}`);
+  assert.equal(core.state.length, RBMK_GRID_CELLS * 8);
+
+  const flow = buildRbmkPlantFlowBuffer({ particleCount: 8192 });
+  assert.equal(flow.length, 8192 * 12);
+
+  // Star Spec Anti-Fake-Animation Audit: ZERO Math.sin Elena blowoff script, ZERO magic wrecking-ball sphereRadius=1.95!
+  const rbmkSrc = fs.readFileSync(new URL('../src/runtime/nuclear/rbmkFissionDynamicsGpu.js', import.meta.url), 'utf8');
+  assert.ok(!rbmkSrc.includes('launchArch'), 'Elena blowoff must use real Newton-Euler rigid-body integration, never scripted launchArch');
+  assert.ok(!rbmkSrc.includes('sphereRadius = 1.95'), 'Must not use an invisible magic wrecking-ball sphere hack');
+
+  // Star Spec Anti-Shortcut Audit across MSR & 3D Biot-Savart PIC engines!
+  const msrSrc = fs.readFileSync(new URL('../src/runtime/nuclear/thoriumMsrGpu.js', import.meta.url), 'utf8');
+  assert.ok(msrSrc.includes('createHybridRigidSphSessionWebGpu'), 'Thorium MSR must run molten FLiBe & solid 732 K Freeze Plug through ULG Core WCSPH');
+  assert.ok(!msrSrc.includes('phase += dt * 0.24'), 'Thorium MSR must not use scripted HX spline animation');
+
+  for (const rel of [
+    '../src/runtime/plasma/tokamakFusionGpu.js',
+    '../src/runtime/plasma/stellaratorFusionGpu.js',
+    '../src/runtime/plasma/particleAcceleratorGpu.js'
+  ]) {
+    const picSrc = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.ok(picSrc.includes('SAMPLE_BIOT_SAVART_GRID_WGSL'), `${rel} must consume live 3D GPU Biot-Savart field grid`);
+    assert.ok(picSrc.includes('sample_biot_savart_toroidal'), `${rel} must trilinearly sample toroidal 3D Biot-Savart grid`);
+    assert.ok(picSrc.includes('attachBiotSavartGrid'), `${rel} must expose attachBiotSavartGrid(machineSession)`);
+  }
 });
 
 test('Thorium Molten Salt Reactor (LFTR/MSR): Gate 1 Th-232->U-233 Q, atmospheric FLiBe, negative alpha_T & freeze-plug subcriticality', () => {

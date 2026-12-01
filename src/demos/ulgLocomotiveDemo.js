@@ -340,8 +340,8 @@ export async function bootLocomotiveDemo() {
       controlsMountEl.append(
         btnRow,
         makeSlider('Regulator / Steam Throttle', 'reg', 0, 100, 1, Math.round(st.regulatorFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ regulatorFrac: v / 100 })),
-        makeSlider('HP Cut-Off (Inside 600×720)', 'hpcut', 15, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ hpCutoffFrac: v / 100 })),
-        makeSlider('LP Cut-Off (2× Outside 680×760)', 'lpcut', 20, 75, 1, Math.round(st.lpCutoffFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ lpCutoffFrac: v / 100 })),
+        makeSlider('Walschaerts Reverser / Cut-Off', 'hpcut', -75, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => (v < 0 ? `${Math.round(v)}% REV` : (v === 0 ? '0% MID' : `+${Math.round(v)}% FWD`)), (v) => session.setRuntimeParams({ cutoffFrac: v / 100 })),
+        makeSlider('LP Cut-Off Trim (2× 680×760)', 'lpcut', -75, 75, 1, Math.round(st.lpCutoffFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ lpCutoffFrac: v / 100 })),
         makeSlider('Mechanical Coal Stoker', 'stoker', 0, 150, 5, Math.round(st.coalStokerFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ coalStokerFrac: v / 100 })),
         makeSlider('Firebox Air Damper (O₂ Draft)', 'damper', 0, 100, 2, Math.round(st.damperFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ damperFrac: v / 100 })),
         makeSlider('ACFI Feedwater Injector', 'inj', 0, 100, 2, Math.round(st.injectorFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ injectorFrac: v / 100 })),
@@ -431,7 +431,10 @@ export async function bootLocomotiveDemo() {
         ['Tractive / Adhesion', `${tel.indicatedTractiveKN.toFixed(1)} kN / ${tel.railAdhesionKN.toFixed(1)} kN max`],
         ['Boiler / Superheat', `${tel.boilerPressureGaugeBar.toFixed(2)} bar · ${Math.round(tel.superheatTempC)} °C (Houlet)`],
         ['3-Cyl Pressures', `HP ${tel.pAdmHpBar.toFixed(1)}b → Rec ${tel.pReceiverBar.toFixed(1)}b → Exh ${tel.pExhLpBar.toFixed(2)}b`],
+        ['XPBD 20-Link Gear', `τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · Valve ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · err ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
+        ['ULG Gate 2 C+O₂→CO₂', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
+        ['WCSPH Boiler H₂O', `${tel.gpuH2OLiquidCount || 0} liq / ${tel.gpuH2OVaporCount || 0} steam @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K`],
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],
         ['Cu Firebox / Fe Boiler', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
@@ -596,6 +599,13 @@ export async function bootLocomotiveDemo() {
     setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
     setMainLights: (on) => { setMainLights(on); return mainLights; },
     setCutaway: (f) => { cutawayFrac = Math.max(0, Math.min(1, Number(f))); return cutawayFrac; },
+    setCamera: ({ yaw, pitch, distance, target } = {}) => {
+      if (Number.isFinite(yaw)) camera.yaw = yaw;
+      if (Number.isFinite(pitch)) camera.pitch = pitch;
+      if (Number.isFinite(distance)) camera.distance = distance;
+      if (Array.isArray(target) && target.length === 3) camera.target = [...target];
+      return { ...camera };
+    },
     setMaterialOverlay: (on) => { showMaterialOverlay = Boolean(on); rebuildUi(); return showMaterialOverlay; },
     setFidelityScale: (mode) => {
       fidelityScaleMode = String(mode || 'auto');

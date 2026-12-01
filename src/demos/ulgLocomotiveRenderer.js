@@ -96,14 +96,23 @@ export const LOCO_242A1_AXLES = Object.freeze([
 // Vertex layout: 8 floats (32 bytes): [x, y, z, nx, ny, nz, rawTag, heatMask]
 //   rawTag = baseMatTag (0..15) + partId * 16
 //   partId:
-//     0 = Static Locomotive Body, Cutaway Boiler, Firebox, Tender, Rails
+//     0 = Static Locomotive Body, Cutaway Boiler, Firebox, Tender, Rails, Slidebars & Reversing Shaft Bracket
 //     1 = Scrolling Timber Crossties & Trackside Posts
 //     2..13 = Rotating Wheels for Axles 0..11 (exact wheel radius rotation!)
-//     14 = Coupling Rods (Starboard +Z, phase 0)
-//     15 = Coupling Rods (Port -Z, phase +pi/2)
-//     16 = Starboard LP Piston & Crosshead (phase 0)
-//     17 = Port LP Piston & Crosshead (phase +pi/2)
-//     18 = Inside HP Piston & Crosshead (phase +3*pi/4)
+//     14 = Side Coupling Rod (Starboard +Z, phase 0)
+//     15 = Side Coupling Rod (Port -Z, phase +pi/2)
+//     16 = Starboard LP Piston, Piston Rod, Crosshead & Drop Arm (exact slider-crank, phase 0)
+//     17 = Port LP Piston, Piston Rod, Crosshead & Drop Arm (exact slider-crank, phase +pi/2)
+//     18 = Inside HP Piston & Rod (exact slider-crank, phase +3*pi/4)
+//     19/20 = Articulated Main Connecting Rod (R/L, pin-exact from Main Crankpin to Crosshead!)
+//     21/22 = Walschaerts Return / Eccentric Crank (R/L, bolted 90 deg behind Main Crankpin!)
+//     23/24 = Walschaerts Eccentric Rod (R/L, pin-exact circle-circle to Expansion Link foot!)
+//     25/26 = Walschaerts Slotted Expansion Link (R/L, rocking on frame trunnion!)
+//     27/28 = Walschaerts Radius Bar & Die Block (R/L, slides in Link Slot with live Cutoff lever!)
+//     29/30 = Walschaerts Union Link (R/L, Crosshead drop arm -> Combination Lever bottom!)
+//     31/32 = Walschaerts Combination Lever (R/L, lap-and-lead superposition -> Piston Valve!)
+//     33/34 = Walschaerts Reversing Lifting Link (R/L, lifts Radius Bar with live Cutoff!)
+//     35/36 = Willoteaux Double-Ported Piston Valve Spool & Valve Stem (R/L, inside cutaway steam chest!)
 
 function pushQuad(verts, idx, p0, p1, p2, p3, rawTag, heatMask = 0.0, flip = false) {
   const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
@@ -325,29 +334,64 @@ export function buildLocomotive242A1Mesh(cutawayFrac = 0.72) {
   pushCylY(verts, idx, -5.55, 4.05, 4.20, 0.0, 0.11, 0.08, 10, 9, 0.85, true);
 
   // ---- 7. 3-Cylinder Compound Engine: 2 Outside LP Cylinders (680x760) + 1 Inside HP Cylinder (600x720)! ----
-  // Outside LP Cylinders at x = +5.15 m, y = 0.975 m, z = +-1.12 m (Starboard cylinder cut open so you watch the piston!)
-  pushCylX(verts, idx, 4.45, 5.85, 0.975, -1.12, 0.44, 0.44, 18, 0, Math.PI * 2, 1, 0.0, true, true);
-  pushCylX(verts, idx, 4.45, 5.85, 0.975,  1.12, 0.44, 0.44, 18, shellStart, shellEnd, 1, 0.0, true, false);
-  // Willoteaux Double-Ported Valve Chest atop each LP Cylinder!
-  pushCylX(verts, idx, 4.55, 5.75, 1.54, -1.12, 0.22, 0.22, 14, 0, Math.PI * 2, 1, 0.0, true, true);
-  pushCylX(verts, idx, 4.55, 5.75, 1.54,  1.12, 0.22, 0.22, 14, shellStart, shellEnd, 2, 0.0, true, false);
+  // Outside LP Cylinders centered over leading bogie at x = 4.72 .. 6.12 m, y = 0.975 m, z = +-1.12 m
+  // (giving full unobstructed clearance behind cylinder for the 10-link Walschaerts Combination Lever & Union Link!)
+  pushCylX(verts, idx, 4.72, 6.12, 0.975, -1.12, 0.44, 0.44, 18, 0, Math.PI * 2, 1, 0.0, true, true);
+  pushCylX(verts, idx, 4.72, 6.12, 0.975,  1.12, 0.44, 0.44, 18, shellStart, shellEnd, 1, 0.0, true, false);
+  // Willoteaux Double-Ported Valve Chest atop each LP Cylinder (x = 4.78 .. 6.02 m, y = 1.54 m)!
+  pushCylX(verts, idx, 4.78, 6.02, 1.54, -1.12, 0.22, 0.22, 14, 0, Math.PI * 2, 1, 0.0, true, true);
+  pushCylX(verts, idx, 4.78, 6.02, 1.54,  1.12, 0.22, 0.22, 14, shellStart, shellEnd, 2, 0.0, true, false);
   // Inside High-Pressure (HP) Cylinder (600x720 mm) centered between frames at x = +2.35 m, y = 1.15 m, z = 0!
   pushCylX(verts, idx, 1.72, 2.98, 1.15, 0.0, 0.36, 0.36, 16, shellStart, shellEnd, 2, 0.15, true, false);
 
-  // Animated Reciprocating Pistons & Crossheads (partId 16 = Starboard LP, 17 = Port LP, 18 = Inside HP!)
+  // Animated Reciprocating Pistons, Crossheads & Drop Arms (partId 16 = Starboard LP, 17 = Port LP, 18 = Inside HP!)
+  // Static twin machined steel Slidebars & Valve-Gear Expansion Link Bracket on both sides!
+  for (const side of [-1, 1]) {
+    const zCyl = side * 1.12;
+    const zGear = side * 1.24;
+    // Upper & Lower Machined Steel Crosshead Slidebars (x = 3.05 .. 4.72 m)
+    pushBox(verts, idx, 3.88, 1.155, zCyl, 0.84, 0.032, 0.055, 4, 0.0);
+    pushBox(verts, idx, 3.88, 0.795, zCyl, 0.84, 0.032, 0.055, 4, 0.0);
+    // Slidebar rear support yoke & Walschaerts Expansion Link Trunnion Bracket (mounted FROM ABOVE clear of Main Rod!)
+    pushBox(verts, idx, 2.86, 1.76, side * 1.12, 0.11, 0.28, 0.10, 1, 0.0);
+    pushCylZ(verts, idx, 2.86, 1.48, side * 1.12, zGear + side * 0.06, 0.055, 10, 2, 0.0, true);
+    // Reversing Weighbar Shaft Boss above Radius Bar (x = 3.55, y = 1.88)
+    pushCylZ(verts, idx, 3.55, 1.88, side * 1.08, zGear + side * 0.05, 0.052, 10, 1, 0.0, true);
+  }
+
   const PART_PISTON_LP_R = 16 * 16;
   const PART_PISTON_LP_L = 17 * 16;
   const PART_PISTON_HP   = 18 * 16;
-  // Starboard LP Piston + Rod + Crosshead
-  pushCylX(verts, idx, 5.02, 5.28, 0.975, 1.12, 0.34, 0.34, 14, 0, Math.PI * 2, 4 + PART_PISTON_LP_R, 0.0, true, true);
-  pushCylX(verts, idx, 3.65, 5.05, 0.975, 1.12, 0.065, 0.065, 8, 0, Math.PI * 2, 4 + PART_PISTON_LP_R, 0.0, false, false);
-  pushBox(verts, idx, 3.62, 0.975, 1.12, 0.20, 0.14, 0.12, 2 + PART_PISTON_LP_R, 0.0);
-  // Port LP Piston + Rod + Crosshead
-  pushCylX(verts, idx, 5.02, 5.28, 0.975, -1.12, 0.34, 0.34, 14, 0, Math.PI * 2, 4 + PART_PISTON_LP_L, 0.0, true, true);
-  pushCylX(verts, idx, 3.65, 5.05, 0.975, -1.12, 0.065, 0.065, 8, 0, Math.PI * 2, 4 + PART_PISTON_LP_L, 0.0, false, false);
+  // Starboard & Port LP Pistons, Piston Rods, Brass Crossheads & Crosshead Drop Arms (centered at x_ch0 = 3.62 m!)
+  for (const [side, pPart] of [[1, PART_PISTON_LP_R], [-1, PART_PISTON_LP_L]]) {
+    const zCyl = side * 1.12;
+    const zGear = side * 1.24;
+    pushCylX(verts, idx, 5.28, 5.56, 0.975, zCyl, 0.34, 0.34, 14, 0, Math.PI * 2, 4 + pPart, 0.0, true, true);
+    pushCylX(verts, idx, 3.62, 5.30, 0.975, zCyl, 0.062, 0.062, 8, 0, Math.PI * 2, 4 + pPart, 0.0, false, false);
+    // Crosshead slipper block sliding strictly inside upper/lower slidebars + wrist pin boss
+    pushBox(verts, idx, 3.62, 0.975, zCyl, 0.20, 0.145, 0.095, 2 + pPart, 0.0);
+    pushCylZ(verts, idx, 3.62, 0.975, zCyl - side * 0.06, zCyl + side * 0.11, 0.065, 10, 4 + pPart, 0.0, true);
+    // Crosshead Drop Arm (reaches down 0.26 m to Union Link pin at y = 0.715 m!)
+    pushBox(verts, idx, 3.62, 0.845, zGear, 0.036, 0.145, 0.026, 4 + pPart, 0.0);
+    pushCylZ(verts, idx, 3.62, 0.715, zGear - 0.032, zGear + 0.032, 0.040, 8, 2 + pPart, 0.0, true);
+  }
   // Inside HP Piston + Rod
   pushCylX(verts, idx, 2.22, 2.48, 1.15, 0.0, 0.29, 0.29, 12, 0, Math.PI * 2, 2 + PART_PISTON_HP, 0.0, true, true);
   pushCylX(verts, idx, 0.95, 2.24, 1.15, 0.0, 0.06, 0.06, 8, 0, Math.PI * 2, 4 + PART_PISTON_HP, 0.0, false, false);
+
+  // Reciprocating Willoteaux Double-Ported Piston Valve Spools & Valve Stems inside Steam Chest (y = 1.54 m!)
+  const PART_VALVE_R = 35 * 16;
+  const PART_VALVE_L = 36 * 16;
+  for (const [side, vPart] of [[1, PART_VALVE_R], [-1, PART_VALVE_L]]) {
+    const zCyl = side * 1.12;
+    const zGear = side * 1.24;
+    // Twin brass/steel piston valve spools (rear & front admission heads) + central valve spindle!
+    pushCylX(verts, idx, 5.02, 5.20, 1.54, zCyl, 0.165, 0.165, 12, 0, Math.PI * 2, 2 + vPart, 0.0, true, true);
+    pushCylX(verts, idx, 5.60, 5.78, 1.54, zCyl, 0.165, 0.165, 12, 0, Math.PI * 2, 2 + vPart, 0.0, true, true);
+    pushCylX(verts, idx, 4.30, 5.82, 1.54, zCyl, 0.042, 0.042, 8, 0, Math.PI * 2, 4 + vPart, 0.0, true, true);
+    // Valve stem crosshead guide bridging out to Combination Lever pin (x0 = 4.30, y = 1.54, zGear)
+    pushBox(verts, idx, 4.30, 1.54, 0.5 * (zCyl + zGear), 0.055, 0.055, 0.09, 4 + vPart, 0.0);
+  }
 
   // ---- 8. ALL 24 Animated Wheels (4 Coupled 1.95 m Drivers + Leading Bogie + Trailing Truck + 34 A 1 Tender!) ----
   for (let ai = 0; ai < LOCO_242A1_AXLES.length; ai += 1) {
@@ -391,7 +435,9 @@ export function buildLocomotive242A1Mesh(cutawayFrac = 0.72) {
         const pinR = 0.38;
         const px = ax + pinR * Math.cos(phaseOff);
         const py = r + pinR * Math.sin(phaseOff);
-        pushCylZ(verts, idx, px, py, wz, wz + side * 0.24, 0.095, 10, 4 + partWheel, 0.0, true);
+        // Main Driver Axle 2 crankpin extends outboard through Side Rod (0.92), Main Rod (1.07), and Return Crank (1.24)!
+        const pinLen = ai === 2 ? 0.54 : 0.24;
+        pushCylZ(verts, idx, px, py, wz, wz + side * pinLen, 0.095, 10, 4 + partWheel, 0.0, true);
         // Opposite Counterweight Crescent (raised slightly outside spoke plane!)
         const cx = ax - r * 0.54 * Math.cos(phaseOff);
         const cy = r - r * 0.54 * Math.sin(phaseOff);
@@ -404,14 +450,53 @@ export function buildLocomotive242A1Mesh(cutawayFrac = 0.72) {
     }
   }
 
-  // Animated Machined Steel Side Coupling Rods linking all 4 Driving Wheels (`partId 14` Starboard, `15` Port!)
+  // ---- 8b. Exact Articulated Side Coupling Rods, Slider-Crank Main Rods & Full 10-Link Walschaerts Valve Gear! ----
+  // Side Coupling Rods (`partId 14` Starboard, `15` Port): pure circular crankpin translation keeping bar horizontal!
   const PART_ROD_R = 14 * 16;
   const PART_ROD_L = 15 * 16;
-  pushBox(verts, idx, 0.325, 0.975,  0.94, 3.22, 0.075, 0.042, 4 + PART_ROD_R, 0.0);
-  pushBox(verts, idx, 0.325, 0.975, -0.94, 3.22, 0.075, 0.042, 4 + PART_ROD_L, 0.0);
-  // Main Connecting Rod Bar + Walschaerts Expansion Link
-  pushBox(verts, idx, 2.48, 0.975,  1.06, 1.28, 0.068, 0.038, 4 + PART_ROD_R, 0.0);
-  pushBox(verts, idx, 2.48, 0.975, -1.06, 1.28, 0.068, 0.038, 4 + PART_ROD_L, 0.0);
+  for (const [side, rPart] of [[1, PART_ROD_R], [-1, PART_ROD_L]]) {
+    const zCoup = side * 0.92;
+    // Main fluted side-rod bar spanning all 4 driving axles (-2.75 .. +3.40 -> center 0.325, halfLen 3.20)
+    pushBox(verts, idx, 0.325, 0.975, zCoup, 3.20, 0.064, 0.032, 4 + rPart, 0.0);
+    // Brass big-end bearing bosses at each of the 4 driving wheel crankpins!
+    for (let ai = 0; ai < 4; ai += 1) {
+      const ax = LOCO_242A1_AXLES[ai][0];
+      pushBox(verts, idx, ax, 0.975, zCoup, 0.13, 0.095, 0.044, 2 + rPart, 0.0);
+    }
+  }
+
+  // Helper: push a canonical pin-to-pin articulated bar in normalized local coords:
+  //   x in [0..1] maps along (Pin A -> Pin B) in `vs_loco`, y = perpendicular half-width [m], z = world z!
+  const pushArticulatedLink = (partId, zCenter, halfWidthY, halfThickZ, matTag, endBossTag = 2) => {
+    const pOff = partId * 16;
+    // Fluted bar spanning t = [0.0 .. 1.0]
+    pushBox(verts, idx, 0.50, 0.0, zCenter, 0.52, halfWidthY, halfThickZ, matTag + pOff, 0.0);
+    // Machined pin-eye bearing bosses at t = 0.0 (Pin A) and t = 1.0 (Pin B)!
+    pushBox(verts, idx, 0.0, 0.0, zCenter, 0.045, halfWidthY * 1.48, halfThickZ * 1.28, endBossTag + pOff, 0.0);
+    pushBox(verts, idx, 1.0, 0.0, zCenter, 0.045, halfWidthY * 1.48, halfThickZ * 1.28, endBossTag + pOff, 0.0);
+  };
+
+  for (const [side, isRight] of [[1, true], [-1, false]]) {
+    const zMain = side * 1.07;
+    const zGear = side * 1.24;
+    const o = isRight ? 0 : 1;
+    // 1. Main Connecting Rod (Main Driver Axle 2 Crankpin -> Sliding Crosshead Wrist Pin!)
+    pushArticulatedLink(19 + o, zMain, 0.072, 0.036, 4, 2);
+    // 2. Return / Eccentric Crank (bolted 90 deg behind Main Crankpin!)
+    pushArticulatedLink(21 + o, zGear, 0.046, 0.026, 4, 2);
+    // 3. Eccentric Rod (Eccentric Pin -> Expansion Link Bottom Foot!)
+    pushArticulatedLink(23 + o, zGear, 0.032, 0.020, 4, 2);
+    // 4. Curved Slotted Expansion Link (rocking on stationary frame Trunnion!)
+    pushArticulatedLink(25 + o, zGear, 0.068, 0.028, 2, 4);
+    // 5. Radius Bar & Die Block (Die Block inside Link Slot -> Combination Lever Top Pin; rises/falls with Cutoff!)
+    pushArticulatedLink(27 + o, zGear + side * 0.035, 0.034, 0.020, 4, 2);
+    // 6. Union Link (Crosshead Drop Arm -> Combination Lever Bottom Pin!)
+    pushArticulatedLink(29 + o, zGear, 0.028, 0.018, 4, 2);
+    // 7. Combination Lever (Bottom Union Pin -> Valve Stem Pin -> Top Radius-Bar Pin!)
+    pushArticulatedLink(31 + o, zGear + side * 0.035, 0.036, 0.022, 4, 2);
+    // 8. Reversing Lifting Link (Weighbar Reversing Arm -> Radius Bar hanger, visually showing cutoff notch!)
+    pushArticulatedLink(33 + o, zGear + side * 0.055, 0.024, 0.016, 2, 1);
+  }
 
   // ---- 9. SNCF 34 A 1 High-Capacity 4-Axle Bogie Tender (34 m^3 Water + 12 t Coal + Mechanical Stoker!) ----
   // Tender Steel Frame
@@ -451,6 +536,7 @@ struct LocoRenderUniforms {
   cam_up_light: vec4<f32>,      // xyz = camera up, w = paper_light_mode (0/1)
   kinematics: vec4<f32>,        // x = wheel_angle_rad, y = distance_m, z = train_speed_ms, w = firebox_temp_k
   lighting: vec4<f32>,          // x = main_lights (1=Day, 0=Night Run), y = boiler_bar, z = elem_density_scale, w = water_level
+  valve_ctrl: vec4<f32>,        // x = cutoff_frac [0..0.75], y = regulator_frac, z = 0, w = 0
   cu_albedo_rough: vec4<f32>,
   cu_f0_metal: vec4<f32>,
   fe_albedo_rough: vec4<f32>,
@@ -489,9 +575,22 @@ const LOCO_PBR_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${LOCO_RENDER_UNIFORMS_WGSL}
 @group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
+// Live GPU Rigid-Body Pose Buffer populated directly by the 6-Chamber Steam P-V + XPBD Multi-Body Physics Solver!
+// ZERO scripted animations & ZERO kinematic trig equations in the vertex shader!
+@group(0) @binding(1) var<storage, read> mech_bodies: array<vec4<f32>>;
 
 struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tag_heat: vec2<f32> };
 struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: vec3<f32>, @location(1) world_nrm: vec3<f32>, @location(2) tag_heat: vec2<f32> };
+
+fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<f32>) -> array<vec3<f32>, 2> {
+  let d = b - a;
+  let len = max(1e-4, length(d));
+  let ux = d / len;
+  let uy = vec2<f32>(-ux.y, ux.x);
+  let p2 = a + ux * (p_local.x * len) + uy * p_local.y;
+  let n2 = vec2<f32>(n_local.x * ux.x + n_local.y * uy.x, n_local.x * ux.y + n_local.y * uy.y);
+  return array<vec3<f32>, 2>(vec3<f32>(p2.x, p2.y, p_local.z), vec3<f32>(n2.x, n2.y, n_local.z));
+}
 
 @vertex fn vs_loco(in: VsIn) -> VsOut {
   let raw_tag = i32(round(in.tag_heat.x));
@@ -500,38 +599,31 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
 
   var pos = in.pos;
   var nrm = normalize(in.nrm);
-  let wheel_ang = u.kinematics.x;
 
   if (part_id == 1) {
-    // Scrolling oak crossties rushing smoothly backward beneath the moving train!
-    let shift = u.kinematics.y - floor(u.kinematics.y / 0.75) * 0.75;
-    pos.x = pos.x - shift;
+    // Oak crossties scrolling by live physics-integrated train displacement
+    pos.x = pos.x - mech_bodies[1].x;
   } else if (part_id >= 2 && part_id <= 13) {
-    // Exact radius-matched rotation for ALL 12 axles (24 wheels!)
-    let ax = u.axles[part_id - 2];
-    let ang = -wheel_ang * ax.z;
-    let c = cos(ang);
-    let s = sin(ang);
-    let dx = pos.x - ax.x;
-    let dy = pos.y - ax.y;
-    pos.x = ax.x + dx * c - dy * s;
-    pos.y = ax.y + dx * s + dy * c;
-    let nx = nrm.x * c - nrm.y * s;
-    let ny = nrm.x * s + nrm.y * c;
+    // All 12 wheelsets rotated strictly from Newton-Euler wheel rigid-body pose [ax, ay, cos_a, sin_a]
+    let m = mech_bodies[u32(part_id)];
+    let dx = pos.x - m.x;
+    let dy = pos.y - m.y;
+    pos.x = m.x + dx * m.z - dy * m.w;
+    pos.y = m.y + dx * m.w + dy * m.z;
+    let nx = nrm.x * m.z - nrm.y * m.w;
+    let ny = nrm.x * m.w + nrm.y * m.z;
     nrm = vec3<f32>(nx, ny, nrm.z);
-  } else if (part_id == 14 || part_id == 15) {
-    // Coupling & Main Rods orbiting driving crankpins (quarter-phased 90 deg Starboard vs Port!)
-    let phase = select(1.5707963, 0.0, part_id == 14);
-    let ang = -wheel_ang + phase;
-    pos.x = pos.x + 0.38 * cos(ang);
-    pos.y = pos.y + 0.38 * sin(ang);
-  } else if (part_id == 16 || part_id == 17) {
-    // Reciprocating Outside LP Pistons (760 mm stroke, quartered 90 deg!)
-    let phase = select(1.5707963, 0.0, part_id == 16);
-    pos.x = pos.x + 0.38 * cos(-wheel_ang + phase);
-  } else if (part_id == 18) {
-    // Reciprocating Inside HP Piston (720 mm stroke, 135 deg Chapelon 3-cylinder phase!)
-    pos.x = pos.x + 0.36 * cos(-wheel_ang + 2.3561945);
+  } else if ((part_id >= 14 && part_id <= 18) || (part_id >= 35 && part_id <= 36)) {
+    // XPBD-solved Side Coupling Rods (14/15), LP/HP Pistons & Crossheads (16..18), and Willoteaux Piston Valves (35/36)!
+    let m = mech_bodies[u32(part_id)];
+    pos.x = pos.x + m.x;
+    pos.y = pos.y + m.y;
+  } else if (part_id >= 19 && part_id <= 34) {
+    // XPBD-solved Articulated 2-Pin Rigid Bars: Main Rods, Eccentric Cranks/Rods, Expansion Links, Radius Bars, Union/Combination/Lifting Links!
+    let m = mech_bodies[u32(part_id)];
+    let mapped = map_pin_to_pin(pos, nrm, m.xy, m.zw);
+    pos = mapped[0];
+    nrm = mapped[1];
   }
 
   var out: VsOut;
@@ -711,60 +803,41 @@ struct VsOut {
   var alpha = 0.0;
   var style = 1.0;
 
-  if (sp == 0) {
-    // Actual Burning Coal Lumps: dark anthracite black -> cherry red -> incandescent orange-white Planck glow!
-    rad = 0.115;
-    let coal_dark = vec3<f32>(0.04, 0.04, 0.045);
-    let planck = ulg_thermal_emission_lin(temp_k + 120.0, 0.0) * 2.6;
-    col = coal_dark + planck;
-    alpha = 0.85;
-    style = 0.0; // Solid glowing coal chunk
+  if (sp == 0 || sp == 2 || pt.pos_t.y < -10.0) {
+    alpha = 0.0;
   } else if (sp == 1) {
-    // Firebox Flames -> Firetube Hot Flue Gas -> Dark Gray Coal Smoke Plume out of Triple Kylchap Chimney!
-    let in_plume = pt.pos_t.y > 4.20;
-    if (in_plume) {
+    // Exterior Triple Kylchap Chimney Dark Coal CO2 Smoke Plume (strictly driven by GPU C+O2->CO2 flux!)
+    let emit_s = clamp(pt.state.z, 0.0, 1.4);
+    if (emit_s > 0.03 && pt.pos_t.y > 4.20) {
       let age_h = clamp((pt.pos_t.y - 4.2) / 6.5, 0.0, 1.0);
-      rad = 0.32 + age_h * 0.68;
+      rad = 0.30 + age_h * 0.66;
       let smoke_c = mix(vec3<f32>(0.10, 0.11, 0.13), vec3<f32>(0.24, 0.25, 0.28), paper);
-      // Warm firebox under-glow on smoke near chimney at night!
       let ember = vec3<f32>(0.55, 0.18, 0.04) * (1.0 - age_h) * (1.0 - main_l);
       col = smoke_c + ember;
-      alpha = (0.20 * (1.0 - age_h * 0.55)) * dens;
-      style = 1.0;
-    } else {
-      rad = 0.14;
-      let glow = ulg_thermal_emission_lin(temp_k + 160.0, 0.0) * 2.4;
-      col = glow + vec3<f32>(0.45, 0.12, 0.02);
-      alpha = 0.24 * dens;
+      alpha = (0.20 * min(1.0, emit_s) * (1.0 - age_h * 0.55)) * dens;
       style = 1.0;
     }
-  } else if (sp == 2) {
-    // Pressurized Liquid Boiler Water & Boiling Bubbles surrounding Firetubes & Nicholson Syphons!
-    rad = 0.105;
-    let boil_t = clamp(life, 0.0, 1.0);
-    let water_c = mix(vec3<f32>(0.08, 0.48, 0.96), vec3<f32>(0.52, 0.94, 1.25), boil_t);
-    col = mix(water_c * 1.15, mix(water_c, water_c * 0.72, paper), main_l);
-    alpha = 0.22 * dens;
-    style = 0.0;
   } else if (sp == 3) {
-    // Saturated -> 400 C Superheated Steam -> Cutaway HP/LP Cylinders -> Billowing White Kylchap Steam Plume!
+    // Cutaway HP/LP Cylinders -> Billowing White 6-Beat Kylchap Steam Plume!
+    let emit_st = clamp(pt.state.z, 0.0, 1.5);
     let in_plume = pt.pos_t.y > 4.18;
-    let p_vis = clamp(u.lighting.y / 14.0, 0.08, 1.2);
-    if (in_plume) {
-      let age_h = clamp((pt.pos_t.y - 4.18) / 7.5, 0.0, 1.0);
-      rad = 0.34 + age_h * 0.82;
-      let day_st = mix(vec3<f32>(0.90, 0.95, 1.02), vec3<f32>(0.54, 0.62, 0.70), paper);
-      let night_st = vec3<f32>(0.45, 0.52, 0.65) + vec3<f32>(0.85, 0.36, 0.10) * (1.0 - age_h);
-      col = mix(night_st, day_st, main_l);
-      alpha = 0.22 * p_vis * (1.0 - age_h * 0.52) * dens;
-    } else {
-      // Superheated 400 C steam inside boiler dome, Houlet superheater & cutaway HP/LP cylinders!
-      rad = 0.12;
-      let sup_t = smoothstep(480.0, 670.0, temp_k);
-      col = mix(vec3<f32>(0.72, 0.90, 1.08), vec3<f32>(1.15, 1.05, 1.45), sup_t);
-      alpha = 0.22 * p_vis * dens;
+    let p_vis = clamp(u.lighting.y / 14.0, 0.0, 1.2) * min(1.0, emit_st);
+    if (p_vis > 0.02) {
+      if (in_plume) {
+        let age_h = clamp((pt.pos_t.y - 4.18) / 7.5, 0.0, 1.0);
+        rad = 0.32 + age_h * 0.78;
+        let day_st = mix(vec3<f32>(0.90, 0.95, 1.02), vec3<f32>(0.54, 0.62, 0.70), paper);
+        let night_st = vec3<f32>(0.45, 0.52, 0.65) + vec3<f32>(0.85, 0.36, 0.10) * (1.0 - age_h);
+        col = mix(night_st, day_st, main_l);
+        alpha = 0.22 * p_vis * (1.0 - age_h * 0.52) * dens;
+      } else {
+        rad = 0.12;
+        let sup_t = smoothstep(480.0, 670.0, temp_k);
+        col = mix(vec3<f32>(0.72, 0.90, 1.08), vec3<f32>(1.15, 1.05, 1.45), sup_t);
+        alpha = 0.24 * p_vis * dens;
+      }
+      style = 1.0;
     }
-    style = 1.0;
   } else {
     // Wheel-Rail Adhesion Slip & Westinghouse Brake Sparks!
     if (life > 0.02) {
@@ -800,6 +873,148 @@ struct VsOut {
     let n = normalize(vec3<f32>(in.quad_uv.x, in.quad_uv.y, nz));
     let diff = max(0.32, dot(n, normalize(vec3<f32>(0.45, 0.72, 0.55))));
     col = col * diff;
+    a = a * (1.0 - smoothstep(0.68, 1.0, r2));
+  }
+  return vec4<f32>(col * a, a);
+}
+`;
+
+// Zero-Copy ULG Core Gate 2 Chemistry (`C + O2 -> CO2`) + WCSPH `H2O` Boiling Firebox/Boiler Shader!
+// Reads directly from `hybridRigidSphDynamicsGpu.js`'s resident `world_parts`, `local_parts`, and `materials`!
+const LOCO_CORE_DYNAMICS_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${LOCO_RENDER_UNIFORMS_WGSL}
+
+struct CoreWorldPart {
+  pos_r: vec4<f32>,   // xyz = world pos, w = radius
+  vel_b: vec4<f32>,   // xyz = vel, w = body_id
+  thermo: vec4<f32>,  // x = temp_k, y = melt_frac, z = damage, w = regime (0=rigid, 1=sph_liq, 2=solid, 3=vapor)
+};
+
+struct CoreLocalPart {
+  lpos_r: vec4<f32>,
+  pmeta: vec4<f32>,   // x = body_id, y = mass, z = mat_id (0=C, 1=O2, 2=CO2, 3=Cu, 4=Fe, 5=H2O), w = rest_vol
+};
+
+@group(0) @binding(0) var<uniform> u: LocoRenderUniforms;
+@group(0) @binding(1) var<storage, read> world_parts: array<CoreWorldPart>;
+@group(0) @binding(2) var<storage, read> local_parts: array<CoreLocalPart>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+  @location(2) style: f32,
+};
+
+@vertex fn vs_core_dyn(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let wp = world_parts[iid];
+  let lp = local_parts[iid];
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let mat_id = u32(round(lp.pmeta.z));
+  let reg = u32(round(wp.thermo.w));
+  let temp_k = wp.thermo.x;
+  let melt_f = wp.thermo.y;
+  let main_l = clamp(u.lighting.x, 0.0, 1.0);
+  let paper = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+
+  var rad = max(0.06, wp.pos_r.w * 1.18);
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+  var style = 0.0;
+
+  // Cull parked dormant open-system reserve slots cleanly!
+  let parked_gas = (mat_id == 2u && wp.pos_r.x > 3.08 && temp_k < 330.0);
+  let parked_res = (mat_id == 5u && reg == 3u && wp.pos_r.y > 3.74 && wp.pos_r.x > 2.75 && length(wp.vel_b.xyz) < 0.02);
+
+  if (!parked_gas && !parked_res) {
+    if (mat_id == 0u) {
+      // Real Solid Carbon Coal Chunks (C): anthracite black -> Planck cherry red -> incandescent orange-white!
+      rad = wp.pos_r.w * 1.28;
+      let coal_base = vec3<f32>(0.035, 0.035, 0.042);
+      let planck = ulg_thermal_emission_lin(temp_k + 80.0, 0.0) * 2.8;
+      col = coal_base + planck;
+      alpha = 0.94;
+      style = 0.0;
+    } else if (mat_id == 1u) {
+      // Real Ambient O2 Air Draft entering through Hulson Grate!
+      rad = wp.pos_r.w * 0.85;
+      col = mix(vec3<f32>(0.24, 0.68, 1.05), vec3<f32>(0.18, 0.45, 0.72), paper);
+      alpha = 0.16;
+      style = 1.0;
+    } else if (mat_id == 2u) {
+      // Real Exothermic CO2 Combustion Flames & Firetube Flue Gas produced by Gate 2 C + O2 -> CO2!
+      rad = wp.pos_r.w * 1.48;
+      let planck = ulg_thermal_emission_lin(temp_k + 120.0, 0.0) * 2.5;
+      let soot = vec3<f32>(0.42, 0.12, 0.02) * smoothstep(520.0, 1200.0, temp_k);
+      col = planck + soot;
+      alpha = 0.34 * smoothstep(340.0, 820.0, temp_k);
+      style = 1.0;
+    } else if (mat_id == 3u) {
+      // Static Gate 1-2 Copper Crown Sheet & Nicholson Thermic Syphons (glows incandescent if overheated!)
+      rad = wp.pos_r.w * 1.02;
+      let cu_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 2.4;
+      col = u.cu_albedo_rough.rgb * mix(0.45, 1.0, main_l) + cu_planck;
+      alpha = 0.62;
+      style = 0.0;
+    } else if (mat_id == 4u) {
+      // Static Gate 1-2 Nickel-Steel 5.37 m Firetubes & Immersion Risers!
+      rad = wp.pos_r.w * 0.96;
+      let fe_planck = ulg_thermal_emission_lin(temp_k, 0.0) * 1.8;
+      col = u.fe_albedo_rough.rgb * mix(0.42, 0.92, main_l) + fe_planck;
+      alpha = 0.50;
+      style = 0.0;
+    } else if (mat_id == 5u) {
+      // Real WCSPH Liquid Boiler H2O & Rising Boiled Steam Vapor!
+      if (reg == 3u) {
+        // Real boiled H2O steam vapor bubbles ascending into the Steam Dome!
+        rad = wp.pos_r.w * 1.42;
+        let st_c = mix(vec3<f32>(0.85, 0.96, 1.15), vec3<f32>(0.58, 0.72, 0.85), paper);
+        col = mix(st_c * 0.75, st_c * 1.15, main_l);
+        alpha = 0.52;
+        style = 1.0;
+      } else {
+        // Real churning WCSPH liquid water (deep cerulean -> bright aerated cyan near boiling T_sat!)
+        rad = wp.pos_r.w * 1.15;
+        let boil_frac = clamp(melt_f - 1.0, 0.0, 1.0);
+        let w_col = mix(vec3<f32>(0.06, 0.44, 0.94), vec3<f32>(0.48, 0.94, 1.25), boil_frac);
+        col = mix(w_col * 0.95, mix(w_col, w_col * 0.75, paper), main_l);
+        alpha = 0.44;
+        style = 0.0;
+      }
+    }
+  }
+
+  let world_pos = wp.pos_r.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  out.style = style;
+  return out;
+}
+
+@fragment fn fs_core_dyn(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.004) { discard; }
+  var col = in.color_hdr.rgb;
+  var a = in.color_hdr.a;
+  if (in.style > 0.5) {
+    let g = exp(-r2 * 2.8) * (1.0 - r2);
+    a = a * g;
+  } else {
+    let nz = sqrt(max(0.0, 1.0 - r2));
+    let n = normalize(vec3<f32>(in.quad_uv.x, in.quad_uv.y, nz));
+    let diff = max(0.32, dot(n, normalize(vec3<f32>(0.42, 0.74, 0.52))));
+    let spec = pow(max(0.0, dot(n, normalize(vec3<f32>(0.35, 0.65, 0.68)))), 22.0) * 0.35;
+    col = col * diff + vec3<f32>(spec);
     a = a * (1.0 - smoothstep(0.68, 1.0, r2));
   }
   return vec4<f32>(col * a, a);
@@ -897,10 +1112,10 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   const cuM = resolveDynamicsMaterial('Cu');
   const feM = resolveDynamicsMaterial('Fe');
 
-  // Uniform size: 64 (mat4) + 9*16 (vec4s) + 12*16 (axles) = 400 bytes -> 400 B (100 floats, 16-byte aligned!)
+  // Uniform size: 64 (mat4) + 10*16 (vec4s) + 12*16 (axles) = 416 bytes (104 floats, 16-byte aligned!)
   const uniformBuf = device.createBuffer({
     label: 'loco-render-uniforms',
-    size: 400,
+    size: 416,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -915,6 +1130,13 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const coreDynBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const tonemapBgLayout = device.createBindGroupLayout({
@@ -937,7 +1159,7 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   const locoMod = device.createShaderModule({ code: LOCO_PBR_WGSL });
   const locoPipe = device.createRenderPipeline({
     label: 'loco-pbr',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
     vertex: {
       module: locoMod,
       entryPoint: 'vs_loco',
@@ -963,6 +1185,26 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     fragment: {
       module: partMod,
       entryPoint: 'fs_lpart',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const coreDynMod = device.createShaderModule({ code: LOCO_CORE_DYNAMICS_WGSL });
+  const coreDynPipe = device.createRenderPipeline({
+    label: 'loco-core-dynamics-sph',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [coreDynBgLayout] }),
+    vertex: { module: coreDynMod, entryPoint: 'vs_core_dyn' },
+    fragment: {
+      module: coreDynMod,
+      entryPoint: 'fs_core_dyn',
       targets: [{
         format: hdrFormat,
         blend: {
@@ -1009,7 +1251,9 @@ export function createUlgLocomotiveRenderer(device, canvas) {
   let curW = 0; let curH = 0;
 
   let locoVbo = null; let locoIbo = null; let locoIndexCount = 0; let locoCutKey = '';
+  const mechBgMap = new WeakMap();
   const partBgMap = new WeakMap();
+  const coreDynBgMap = new WeakMap();
   const matBgMap = new WeakMap();
 
   function ensureRenderTargets(w, h) {
@@ -1080,21 +1324,35 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     const partDensity = Math.max(0.35, Math.min(1.15, Math.sqrt(12288 / Math.max(4096, session.particleCount))));
     const matDensity = Math.max(0.22, Math.min(1.0, Math.sqrt(2048 / Math.max(1024, session.materialElementCount))));
 
-    const uBuf = new Float32Array(100);
+    const uBuf = new Float32Array(104);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], partDensity], 20);
     uBuf.set([camUp[0], camUp[1], camUp[2], lightMode ? 1.0 : 0.0], 24);
     uBuf.set([tel.wheelAngleRad, tel.distanceKm * 1000.0, tel.speedMs, tel.fireboxTempK], 28);
     uBuf.set([mainLights ? 1.0 : 0.0, tel.boilerPressureGaugeBar, matDensity, tel.boilerWaterLevelFrac], 32);
-    uBuf.set([cuAlb[0], cuAlb[1], cuAlb[2], Number(cuM.roughness) || 0.24], 36);
-    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 40);
-    uBuf.set([feAlb[0], feAlb[1], feAlb[2], Number(feM.roughness) || 0.26], 44);
-    uBuf.set([feF0[0], feF0[1], feF0[2], Number(feM.metallic) || 0.90], 48);
+    uBuf.set([Number(tel.cutoffFrac ?? 0.35), Number(tel.regulatorFrac ?? 0.72), 0.0, 0.0], 36);
+    uBuf.set([cuAlb[0], cuAlb[1], cuAlb[2], Number(cuM.roughness) || 0.24], 40);
+    uBuf.set([cuF0[0], cuF0[1], cuF0[2], Number(cuM.metallic) || 0.96], 44);
+    uBuf.set([feAlb[0], feAlb[1], feAlb[2], Number(feM.roughness) || 0.26], 48);
+    uBuf.set([feF0[0], feF0[1], feF0[2], Number(feM.metallic) || 0.90], 52);
     for (let i = 0; i < 12; i += 1) {
-      uBuf.set(LOCO_242A1_AXLES[i], 52 + i * 4);
+      uBuf.set(LOCO_242A1_AXLES[i], 56 + i * 4);
     }
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
+
+    const mechBuf = session.getResidentMechBodiesBuffer();
+    let locoBg = mechBgMap.get(mechBuf);
+    if (!locoBg) {
+      locoBg = device.createBindGroup({
+        layout: partBgLayout,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: mechBuf } }
+        ]
+      });
+      mechBgMap.set(mechBuf, locoBg);
+    }
 
     const pBuf = session.getResidentParticlesBuffer();
     let pBg = partBgMap.get(pBuf);
@@ -1107,6 +1365,24 @@ export function createUlgLocomotiveRenderer(device, canvas) {
         ]
       });
       partBgMap.set(pBuf, pBg);
+    }
+
+    let coreDynBg = null;
+    const coreWBuf = session.getResidentCoreWorldParticlesBuffer?.();
+    const coreLBuf = session.getResidentCoreLocalParticlesBuffer?.();
+    if (coreWBuf && coreLBuf && session.coreParticleCount > 0) {
+      coreDynBg = coreDynBgMap.get(coreWBuf);
+      if (!coreDynBg) {
+        coreDynBg = device.createBindGroup({
+          layout: coreDynBgLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: coreWBuf } },
+            { binding: 2, resource: { buffer: coreLBuf } }
+          ]
+        });
+        coreDynBgMap.set(coreWBuf, coreDynBg);
+      }
     }
 
     let mBg = null;
@@ -1147,10 +1423,16 @@ export function createUlgLocomotiveRenderer(device, canvas) {
 
     if (locoVbo && locoIbo && locoIndexCount > 0) {
       pass1.setPipeline(locoPipe);
-      pass1.setBindGroup(0, bg0);
+      pass1.setBindGroup(0, locoBg);
       pass1.setVertexBuffer(0, locoVbo);
       pass1.setIndexBuffer(locoIbo, 'uint32');
       pass1.drawIndexed(locoIndexCount);
+    }
+
+    if (coreDynBg && session.coreParticleCount > 0) {
+      pass1.setPipeline(coreDynPipe);
+      pass1.setBindGroup(0, coreDynBg);
+      pass1.draw(6, session.coreParticleCount);
     }
 
     pass1.setPipeline(partPipe);

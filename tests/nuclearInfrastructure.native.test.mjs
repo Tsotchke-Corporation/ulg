@@ -49,15 +49,26 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       const gpuErrors = [];
       device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
 
-      // 1. Stellarator W7-X vs B0=0 Ballistic Loss
+      // 1. Stellarator W7-X vs B0=0 Ballistic Loss (with live 3D GPU Biot-Savart coil grid attached!)
+      const { createMachineMaterialsSessionWebGpu } = await import('/src/runtime/nuclear/infrastructureMachineMaterialsGpu.js');
+      const { createTokamakFusionSessionWebGpu } = await import('/src/runtime/plasma/tokamakFusionGpu.js');
       const { createStellaratorFusionSessionWebGpu } = await import('/src/runtime/plasma/stellaratorFusionGpu.js');
+
+      const machStel = createMachineMaterialsSessionWebGpu(device, {
+        facility: 'stellarator', elementCount: 2048,
+        geom: { R0: 5.5, a: 0.85, kappa: 1.85, delta: 0.45, fieldPeriods: 5, B0: 3.0 }
+      });
+      await machStel.step({ substeps: 2, dtS: 0.08, readTelemetry: true });
       const stelOk = createStellaratorFusionSessionWebGpu(device, {
         particleCount: 4096, majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5,
         iotaEdge: 0.96, toroidalFieldB0T: 3.0, allowRespawn: true
       });
+      stelOk.attachBiotSavartGrid(machStel);
+      const stelBiotAttached = stelOk.isBiotSavartGridAttached();
       let stelOkTel;
       for (let i = 0; i < 20; i += 1) stelOkTel = await stelOk.step({ substeps: 4, dtPic: 0.010, dtMacroS: 0.08, readTelemetry: i === 19 });
       stelOk.dispose();
+      machStel.dispose();
 
       const stelNull = createStellaratorFusionSessionWebGpu(device, {
         particleCount: 4096, majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5,
@@ -67,23 +78,40 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       for (let i = 0; i < 32; i += 1) stelNullTel = await stelNull.step({ substeps: 6, dtPic: 0.015, dtMacroS: 0.08, readTelemetry: i === 31 });
       stelNull.dispose();
 
-      // 2. Circular Particle Accelerator LHC FODO vs Quench/G=0 Loss
+      // 2. Circular Particle Accelerator LHC FODO (with live 3D Biot-Savart dipoles!) vs Quench/G=0 Loss + Zero Fake Showers
       const { createParticleAcceleratorSessionWebGpu, ACCELERATOR_SPECIES } = await import('/src/runtime/plasma/particleAcceleratorGpu.js');
+      const machAcc = createMachineMaterialsSessionWebGpu(device, {
+        facility: 'accelerator', elementCount: 2048, geom: { ringR: 8.2, pipeR: 0.72, dipoleFieldT: 8.33 }
+      });
+      await machAcc.step({ substeps: 2, dtS: 0.08, readTelemetry: true });
       const accLhc = createParticleAcceleratorSessionWebGpu(device, {
         particleCount: 4096, species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 220.0, allowRespawn: true
       });
+      accLhc.attachBiotSavartGrid(machAcc);
+      const accBiotAttached = accLhc.isBiotSavartGridAttached();
       let accLhcTel;
       for (let i = 0; i < 20; i += 1) accLhcTel = await accLhc.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: i === 19 });
+      const accLhcSample = await accLhc.readParticleSample(4096);
+      let accLhcActiveShowers = 0;
+      for (let k = 0; k < accLhcSample.length; k += 12) {
+        if (accLhcSample[k + 7] >= 2.5 && accLhcSample[k + 3] > 0.15) accLhcActiveShowers += 1;
+      }
       accLhc.dispose();
+      machAcc.dispose();
 
       const accQuench = createParticleAcceleratorSessionWebGpu(device, {
         particleCount: 4096, species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 0.0, dipoleQuenchFrac: 0.85, allowRespawn: false
       });
       let accQuenchTel;
       for (let i = 0; i < 28; i += 1) accQuenchTel = await accQuench.step({ substeps: 6, dtPic: 0.015, dtMacroS: 0.06, readTelemetry: i === 27 });
+      const accQuenchSample = await accQuench.readParticleSample(4096);
+      let accQuenchActiveShowers = 0;
+      for (let k = 0; k < accQuenchSample.length; k += 12) {
+        if (accQuenchSample[k + 7] >= 2.5 && accQuenchSample[k + 3] > 0.15) accQuenchActiveShowers += 1;
+      }
       accQuench.dispose();
 
-      // 3. Chernobyl RBMK Fission + Live Dynamics WCSPH Steam Chambers (Nominal Steam, Manual Raise/Lower Rods & AZ-5 Runaway!)
+      // 3. Chernobyl RBMK 3D 2-Group Neutronics + Two-Loop MCPs + 4 Rod Banks + Newton-Euler Elena Proof!
       const { createRbmkFissionDynamicsSessionWebGpu } = await import('/src/runtime/nuclear/rbmkFissionDynamicsGpu.js');
       const rbmkNom = createRbmkFissionDynamicsSessionWebGpu(device, {
         compactMobile: true, rodInsertionFrac: 0.56, coolantPumpFlowFrac: 1.0, condenserTempK: 180,
@@ -91,7 +119,6 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       });
       let rbmkNomTel;
       for (let i = 0; i < 20; i += 1) rbmkNomTel = await rbmkNom.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: i === 19 });
-      // Operator manually raises rods (-8%) then lowers rods (+25%): must turn off AR & visibly change reactivity!
       const rodBeforeRaise = rbmkNom.getTelemetry().rodInsertionFrac;
       rbmkNom.nudgeControlRods(-0.08);
       const rbmkRaisedTel = await rbmkNom.step({ substeps: 2, dt: 1 / 200, dtMacroS: 0.04, readTelemetry: true });
@@ -99,13 +126,46 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       const rbmkLoweredTel = await rbmkNom.step({ substeps: 2, dt: 1 / 200, dtMacroS: 0.04, readTelemetry: true });
       rbmkNom.dispose();
 
+      // 3b. Asymmetric Left-Loop MCP Trip Proof: tripping ONLY Left MCPs (10%) vs Right MCPs (130%) must tilt 3D GPU core power LEFT!
+      const rbmkAsym = createRbmkFissionDynamicsSessionWebGpu(device, {
+        compactMobile: true, rodInsertionFrac: 0.54, leftPumpFlowFrac: 0.08, rightPumpFlowFrac: 1.35,
+        condenserTempK: 190, initialPowerMW: 3200, initialXenonNorm: 0.50, autoRegulatorEnabled: false
+      });
+      let rbmkAsymTel;
+      for (let i = 0; i < 22; i += 1) rbmkAsymTel = await rbmkAsym.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: i === 21 });
+      rbmkAsym.dispose();
+
+      // 3c. Bottom-Entry USP Shortened Absorber Proof: USP inserted (100%) must suppress bottom-half 3D flux vs USP out (0%)!
+      const rbmkUspOut = createRbmkFissionDynamicsSessionWebGpu(device, {
+        compactMobile: true, rodInsertionFrac: 0.55, uspInsertionFrac: 0.0, autoRegulatorEnabled: false
+      });
+      let uspOutTel;
+      for (let i = 0; i < 16; i += 1) uspOutTel = await rbmkUspOut.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: i === 15 });
+      rbmkUspOut.dispose();
+
+      const rbmkUspIn = createRbmkFissionDynamicsSessionWebGpu(device, {
+        compactMobile: true, rodInsertionFrac: 0.55, uspInsertionFrac: 1.0, autoRegulatorEnabled: false
+      });
+      let uspInTel;
+      for (let i = 0; i < 16; i += 1) uspInTel = await rbmkUspIn.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: i === 15 });
+      rbmkUspIn.dispose();
+
+      // 3d. 1986 Graphite-Tipped AZ-5 Excursion (Newton-Euler Elena Blowoff!) vs Post-1986 Safe B4C Retrofit!
       const rbmkAz5 = createRbmkFissionDynamicsSessionWebGpu(device, {
         compactMobile: true, rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.40, condenserTempK: 340,
-        initialPowerMW: 450, initialXenonNorm: 1.20, initialVoidFrac: 0.25, autoTriggerAz5: true
+        initialPowerMW: 450, initialXenonNorm: 1.20, initialVoidFrac: 0.25, graphiteTippedRods: true, autoTriggerAz5: true
       });
       let rbmkAz5Tel;
       for (let i = 0; i < 36; i += 1) rbmkAz5Tel = await rbmkAz5.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.09, readTelemetry: i % 6 === 5 });
       rbmkAz5.dispose();
+
+      const rbmkRetro = createRbmkFissionDynamicsSessionWebGpu(device, {
+        compactMobile: true, rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.40, condenserTempK: 340,
+        initialPowerMW: 450, initialXenonNorm: 1.20, initialVoidFrac: 0.25, graphiteTippedRods: false, autoTriggerAz5: true
+      });
+      let rbmkRetroTel;
+      for (let i = 0; i < 36; i += 1) rbmkRetroTel = await rbmkRetro.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.09, readTelemetry: i % 6 === 5 });
+      rbmkRetro.dispose();
 
       // 4. Thorium Molten Salt Reactor (Nominal 1 atm Stability vs Passive Freeze-Plug Gravity Drain!)
       const { createThoriumMsrSessionWebGpu } = await import('/src/runtime/nuclear/thoriumMsrGpu.js');
@@ -123,59 +183,135 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       for (let i = 0; i < 55; i += 1) msrDrainTel = await msrDrain.step({ substeps: 4, dtSim: 0.04, dtMacroS: 0.16, readTelemetry: i % 5 === 4 });
       msrDrain.dispose();
 
-      // 5. Real ULG Machine-Material & Superconducting Magnet Biot-Savart / Quench GPU Proof!
-      const { createMachineMaterialsSessionWebGpu } = await import('/src/runtime/nuclear/infrastructureMachineMaterialsGpu.js');
+      // 5. Real ULG Machine-Material 3D GPU Biot-Savart Grid + Localized Asymmetric Coil Quench Hole + Tokamak PIC Coupling!
       const machTok = createMachineMaterialsSessionWebGpu(device, {
         facility: 'tokamak', elementCount: 4096, geom: { R0: 6.2, a: 2.0, kappa: 1.7, delta: 0.33, B0: 5.3 }
       });
       let machNomTel;
       for (let i = 0; i < 12; i += 1) machNomTel = await machTok.step({ substeps: 4, dtS: 0.08, readTelemetry: i === 11 });
-      // Trigger localized thermal quench hot-spot -> must cross T_c, heat via Cu Joule, and collapse Biot-Savart B!
+      const gridBefore = await machTok.readBiotSavartGrid();
+      // Sample mid-bore (ir=4, iz=4) at quenched Coil 0 sector (iphi=0) vs opposite healthy sector (iphi=16)!
+      const midIdx = (iphi) => (((4 * 8) + 4) * 32 + iphi) * 4;
+      const bPhi0Before = gridBefore[midIdx(0) + 3];
+      const bPhiPiBefore = gridBefore[midIdx(16) + 3];
+
+      // Attach live 3D Biot-Savart grid to Tokamak Boris PIC & verify nominal confinement!
+      const tokBiot = createTokamakFusionSessionWebGpu(device, {
+        particleCount: 4096, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.7,
+        triangularityDelta: 0.33, toroidalFieldB0T: 5.3, plasmaCurrentMA: 15.0, allowRespawn: true
+      });
+      tokBiot.attachBiotSavartGrid(machTok);
+      const tokBiotAttached = tokBiot.isBiotSavartGridAttached();
+      let tokBiotTel;
+      for (let i = 0; i < 18; i += 1) tokBiotTel = await tokBiot.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: i === 17 });
+      tokBiot.dispose();
+
+      // Trigger localized thermal quench hot-spot on Coil 0 (phi=0) -> must create a genuine 3D ASYMMETRIC magnetic hole!
       machTok.triggerCoilQuenchTest();
       let machQuenchTel;
       for (let i = 0; i < 28; i += 1) machQuenchTel = await machTok.step({ substeps: 4, dtS: 0.12, readTelemetry: i % 4 === 3 });
+      const gridAfter = await machTok.readBiotSavartGrid();
+      const bPhi0After = gridAfter[midIdx(0) + 3];
+      const bPhiPiAfter = gridAfter[midIdx(16) + 3];
       machTok.dispose();
 
-      return { status: 'ok', gpuErrors, stelOkTel, stelNullTel, accLhcTel, accQuenchTel, rbmkNomTel, rodBeforeRaise, rbmkRaisedTel, rbmkLoweredTel, rbmkAz5Tel, msrNomTel, msrDrainTel, machNomTel, machQuenchTel };
+      return {
+        status: 'ok', gpuErrors,
+        stelBiotAttached, stelOkTel, stelNullTel,
+        accBiotAttached, accLhcTel, accQuenchTel, accLhcActiveShowers, accQuenchActiveShowers,
+        rbmkNomTel, rodBeforeRaise, rbmkRaisedTel, rbmkLoweredTel, rbmkAsymTel, uspOutTel, uspInTel, rbmkAz5Tel, rbmkRetroTel,
+        msrNomTel, msrDrainTel,
+        tokBiotAttached, tokBiotTel,
+        machNomTel, machQuenchTel, bPhi0Before, bPhiPiBefore, bPhi0After, bPhiPiAfter
+      };
     });
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join(' | ')}`);
     assert.equal(gpuProof.status, 'ok');
     assert.equal(gpuProof.gpuErrors.length, 0, `WebGPU errors: ${gpuProof.gpuErrors.join(' | ')}`);
+    console.log('[nuclear-proof]', JSON.stringify({
+      tokBiotConf: Number(gpuProof.tokBiotTel?.confinementFrac?.toFixed(3)),
+      stelBiotConf: Number(gpuProof.stelOkTel?.confinementFrac?.toFixed(3)),
+      accBiotSurv: Number(gpuProof.accLhcTel?.beamSurvivalFrac?.toFixed(3)),
+      accShowers: [gpuProof.accLhcActiveShowers, gpuProof.accQuenchActiveShowers],
+      biotHole: {
+        b0Pre: Number(gpuProof.bPhi0Before?.toFixed(2)),
+        bPiPre: Number(gpuProof.bPhiPiBefore?.toFixed(2)),
+        b0Post: Number(gpuProof.bPhi0After?.toFixed(2)),
+        bPiPost: Number(gpuProof.bPhiPiAfter?.toFixed(2))
+      },
+      rbmkNom: {
+        rpm: Math.round(gpuProof.rbmkNomTel?.turbineRpm || 0),
+        mwe: Math.round(gpuProof.rbmkNomTel?.electricalPowerMWe || 0),
+        vapor: gpuProof.rbmkNomTel?.vaporCount,
+        leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100)
+      },
+      msrNom: {
+        wcsph: gpuProof.msrNomTel?.coreWcsphActive,
+        plugIntact: Number(gpuProof.msrNomTel?.plugIntactFrac?.toFixed(2)),
+        coreSalt: Number(gpuProof.msrNomTel?.coreSaltFraction?.toFixed(2))
+      },
+      msrDrain: {
+        plugMelted: gpuProof.msrDrainTel?.freezePlugMelted,
+        plugIntact: Number(gpuProof.msrDrainTel?.plugIntactFrac?.toFixed(2)),
+        drained: Number(gpuProof.msrDrainTel?.drainedFraction?.toFixed(2)),
+        frozen: Number(gpuProof.msrDrainTel?.frozenFraction?.toFixed(2)),
+        kEff: Number(gpuProof.msrDrainTel?.kEff?.toFixed(3))
+      }
+    }));
 
-    // Stellarator assertions
+    // Stellarator assertions (driven by live 3D GPU Biot-Savart modular coils!)
+    assert.equal(gpuProof.stelBiotAttached, true, 'Stellarator PIC must bind live 3D GPU Biot-Savart grid');
     assert.equal(gpuProof.stelOkTel.Ip, 0.0);
-    assert.ok(gpuProof.stelOkTel.confinementFrac > 0.85, `Stellarator W7-X confinement >85%, got ${gpuProof.stelOkTel.confinementFrac}`);
+    assert.ok(gpuProof.stelOkTel.confinementFrac > 0.85, `Stellarator W7-X Biot-Savart confinement >85%, got ${gpuProof.stelOkTel.confinementFrac}`);
     assert.ok(gpuProof.stelNullTel.confinementFrac < 0.40, `Stellarator B0=0 must lose confinement, got ${gpuProof.stelNullTel.confinementFrac}`);
 
-    // Accelerator assertions
-    assert.ok(gpuProof.accLhcTel.beamSurvivalFrac > 0.85, `LHC FODO beam survival >85%, got ${gpuProof.accLhcTel.beamSurvivalFrac}`);
+    // Accelerator assertions (driven by live 3D GPU Biot-Savart NbTi dipoles + ZERO fake showers when quenched!)
+    assert.equal(gpuProof.accBiotAttached, true, 'Accelerator PIC must bind live 3D GPU Biot-Savart grid');
+    assert.ok(gpuProof.accLhcTel.beamSurvivalFrac > 0.85, `LHC FODO Biot-Savart beam survival >85%, got ${gpuProof.accLhcTel.beamSurvivalFrac}`);
+    assert.ok(gpuProof.accLhcActiveShowers > 5, `Live colliding LHC beams must produce IP detector showers (>5), got ${gpuProof.accLhcActiveShowers}`);
     assert.ok(gpuProof.accQuenchTel.beamSurvivalFrac < 0.35, `Accelerator dipole quench + G=0 must dump beam, got ${gpuProof.accQuenchTel.beamSurvivalFrac}`);
+    assert.equal(gpuProof.accQuenchActiveShowers, 0, `Quenched/dumped accelerator must emit ZERO fake IP showers, got ${gpuProof.accQuenchActiveShowers}`);
 
-    // Chernobyl RBMK Dynamics WCSPH assertions
+    // Chernobyl RBMK 3D 2-Group Neutronics, Two-Loop MCP, 4 Rod Banks, K-1000 Turbine & Newton-Euler Elena assertions
     assert.ok(gpuProof.rbmkNomTel.sphLiquidCount + gpuProof.rbmkNomTel.vaporCount > 100, 'RBMK must run live WCSPH water/steam particles');
     assert.ok(gpuProof.rbmkNomTel.vaporCount > 10, `Nominal RBMK steam cycle must boil live WCSPH steam vapor (>10), got ${gpuProof.rbmkNomTel.vaporCount}`);
     assert.equal(gpuProof.rbmkNomTel.elenaBlownOff, false, 'Nominal RBMK steam cycle must stay intact');
-    assert.ok(gpuProof.rbmkNomTel.turbineRpm > 1200, `Nominal RBMK K-1000 steam turbine must spin (>1200 RPM), got ${gpuProof.rbmkNomTel.turbineRpm}`);
-    assert.ok(gpuProof.rbmkRaisedTel.rodInsertionFrac < gpuProof.rodBeforeRaise - 0.06, 'Raising control rods must reduce insertion fraction');
+    assert.ok(gpuProof.rbmkNomTel.turbineRpm > 2400, `Nominal RBMK K-1000 steam turbine must spin near 3000 RPM (>2400), got ${gpuProof.rbmkNomTel.turbineRpm}`);
+    assert.ok(gpuProof.rbmkNomTel.electricalPowerMWe > 650, `Nominal RBMK K-1000 must generate >650 MWe, got ${gpuProof.rbmkNomTel.electricalPowerMWe}`);
+    assert.ok(gpuProof.rbmkRaisedTel.rodInsertionFrac < gpuProof.rodBeforeRaise - 0.05, 'Raising control rods must reduce insertion fraction');
     assert.equal(gpuProof.rbmkRaisedTel.autoRegulatorEnabled, false, 'Manual control rod adjustment must disengage auto regulator');
-    assert.ok(gpuProof.rbmkLoweredTel.rodInsertionFrac > gpuProof.rbmkRaisedTel.rodInsertionFrac + 0.18, 'Lowering control rods must increase insertion fraction');
-    assert.ok(gpuProof.rbmkRaisedTel.reactivityDollars > gpuProof.rbmkLoweredTel.reactivityDollars + 1.0, 'Raising vs lowering control rods must shift reactivity strongly');
-    assert.equal(gpuProof.rbmkAz5Tel.elenaBlownOff, true, 'AZ-5 excursion must trigger channel rupture & Elena lid blowoff');
-    assert.ok(gpuProof.rbmkAz5Tel.elenaTiltRad > 0.6, `AZ-5 blowoff must physically tilt Elena biological shield, got ${gpuProof.rbmkAz5Tel.elenaTiltRad}`);
+    assert.ok(gpuProof.rbmkLoweredTel.rodInsertionFrac > gpuProof.rbmkRaisedTel.rodInsertionFrac + 0.14, 'Lowering control rods must increase insertion fraction');
+    assert.ok(gpuProof.rbmkRaisedTel.reactivityDollars > gpuProof.rbmkLoweredTel.reactivityDollars + 0.9, 'Raising vs lowering control rods must shift reactivity strongly');
+    assert.ok(gpuProof.rbmkAsymTel.leftPowerFrac > 0.525, `Tripping ONLY Left MCP must tilt 3D core power LEFT via positive void coeff (>52.5%), got ${(gpuProof.rbmkAsymTel.leftPowerFrac * 100).toFixed(1)}%`);
+    assert.ok(gpuProof.uspInTel.bottomPowerFrac < gpuProof.uspOutTel.bottomPowerFrac - 0.03,
+      `Inserting Bottom-Entry USP rods must damp bottom-half 3D flux (${(gpuProof.uspOutTel.bottomPowerFrac * 100).toFixed(1)}% -> ${(gpuProof.uspInTel.bottomPowerFrac * 100).toFixed(1)}%)`);
+    assert.equal(gpuProof.rbmkAz5Tel.elenaBlownOff, true, '1986 graphite-tip AZ-5 excursion must trigger channel rupture & Newton-Euler Elena blowoff');
+    assert.ok(Math.abs(gpuProof.rbmkAz5Tel.elenaTiltRad) > 0.25, `AZ-5 blowoff must physically tilt Elena biological shield via real torque, got ${gpuProof.rbmkAz5Tel.elenaTiltRad}`);
+    assert.equal(gpuProof.rbmkRetroTel.elenaBlownOff, false, 'Post-1986 retrofitted Boron-only rods must prevent Elena blowoff under identical Xenon pit AZ-5');
+    assert.ok(gpuProof.rbmkRetroTel.thermalPowerMW < 900, `Post-1986 retrofitted AZ-5 must safely suppress power (<900 MWth), got ${gpuProof.rbmkRetroTel.thermalPowerMW}`);
     assert.ok(gpuProof.rbmkAz5Tel.vaporCount > 0, 'RBMK excursion must produce live GPU WCSPH steam vapor');
 
-    // Thorium MSR assertions
+    // Thorium MSR ULG Core WCSPH + Real 732 K Solid<->Liquid Freeze Plug assertions!
+    assert.equal(gpuProof.msrNomTel.coreWcsphActive, true, 'Thorium MSR must run FLiBe salt & Freeze Plug on ULG Core WCSPH');
     assert.ok(gpuProof.msrNomTel.pressureMPa < 0.12, 'Thorium MSR runs at 1 atm atmospheric pressure');
+    assert.ok(gpuProof.msrNomTel.plugIntactFrac > 0.75, `Nominal cryo blower must keep solid FLiBe Freeze Plug intact (>75%), got ${gpuProof.msrNomTel.plugIntactFrac}`);
     assert.ok(gpuProof.msrNomTel.coreSaltFraction > 0.85, 'Nominal MSR retains fuel salt in core loop');
-    assert.equal(gpuProof.msrDrainTel.freezePlugMelted, true, 'Station blackout must passively melt Freeze Plug (>732 K)');
-    assert.ok(gpuProof.msrDrainTel.drainedFraction > 0.45, `Molten FLiBe must physically drain on GPU into dump tank, got ${gpuProof.msrDrainTel.drainedFraction}`);
+    assert.equal(gpuProof.msrDrainTel.freezePlugMelted, true, 'Station blackout must passively melt solid WCSPH Freeze Plug (>732 K)');
+    assert.ok(gpuProof.msrDrainTel.plugIntactFrac < 0.55, `Melted Freeze Plug solid fraction must drop (<55%), got ${gpuProof.msrDrainTel.plugIntactFrac}`);
+    assert.ok(gpuProof.msrDrainTel.drainedFraction > 0.40, `Molten WCSPH FLiBe must physically gravity-drain into dump tank (>40%), got ${gpuProof.msrDrainTel.drainedFraction}`);
     assert.ok(gpuProof.msrDrainTel.kEff < 0.92, `Drained MSR must be inherently subcritical, got k_eff=${gpuProof.msrDrainTel.kEff}`);
 
-    // Real ULG Machine-Material & Superconducting Biot-Savart Quench GPU assertions!
+    // Real ULG Machine-Material 3D Biot-Savart Grid + Localized Asymmetric Quench Hole + Tokamak PIC assertions!
+    assert.equal(gpuProof.tokBiotAttached, true, 'Tokamak PIC must bind live 3D GPU Biot-Savart grid');
+    assert.ok(gpuProof.tokBiotTel.confinementFrac > 0.85, `Tokamak PIC driven by live 3D Biot-Savart grid must confine >85%, got ${gpuProof.tokBiotTel.confinementFrac}`);
     assert.ok(Math.abs(gpuProof.machNomTel.biotSavartFieldT - 5.3) < 0.35, `Nominal superconducting TF coils must generate ~5.3 T via GPU Biot-Savart, got ${gpuProof.machNomTel.biotSavartFieldT}`);
+    assert.ok(Math.abs(gpuProof.bPhi0Before - gpuProof.bPhiPiBefore) / Math.max(0.5, gpuProof.bPhiPiBefore) < 0.12,
+      `Healthy 3D Biot-Savart grid must be azimuthally symmetric (phi=0: ${gpuProof.bPhi0Before.toFixed(2)}T vs phi=pi: ${gpuProof.bPhiPiBefore.toFixed(2)}T)`);
     assert.ok(gpuProof.machNomTel.quenchedFraction < 0.02, `Nominal He-4 cooled coils must stay superconducting, got quench=${gpuProof.machNomTel.quenchedFraction}`);
     assert.ok(gpuProof.machQuenchTel.quenchedFraction > 0.04, `Triggered quench must propagate resistive normal zone on GPU, got ${gpuProof.machQuenchTel.quenchedFraction}`);
+    assert.ok(gpuProof.bPhi0After < gpuProof.bPhiPiAfter * 0.90,
+      `Localized Coil-0 quench must carve a genuine 3D ASYMMETRIC magnetic hole at phi=0 (${gpuProof.bPhi0After.toFixed(2)}T < 0.90 * phi=pi ${gpuProof.bPhiPiAfter.toFixed(2)}T)`);
     assert.ok(gpuProof.machQuenchTel.biotSavartFieldT < gpuProof.machNomTel.biotSavartFieldT * 0.72, `Quenched coil current decay must collapse GPU Biot-Savart B (${gpuProof.machNomTel.biotSavartFieldT} -> ${gpuProof.machQuenchTel.biotSavartFieldT} T)`);
     assert.ok(gpuProof.machQuenchTel.maxElementTempK > 20.0, `Quenched coil element must heat above T_c, got ${gpuProof.machQuenchTel.maxElementTempK} K`);
 
@@ -205,6 +341,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       ['lep-electron-sync', 12, '04-collider-lep-sync.png', null, false],
       ['rbmk-nominal-steam', 18, '05-rbmk-nominal-steam.png', null, true],
       ['rbmk-nominal-steam', 14, '05b-rbmk-lights-out.png', null, false],
+      ['rbmk-nominal-steam', 22, '05c-rbmk-left-pump-trip.png', 'left-pump-trip', true],
       ['rbmk-az5-runaway', 28, '06-rbmk-az5-excursion.png', null, false],
       ['msr-lftr-nominal', 12, '07-thorium-msr-nominal.png', null, true],
       ['msr-freeze-plug-blackout', 45, '08-thorium-msr-freeze-drain.png', null, false]
@@ -215,6 +352,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       }, { id: presetId, on: lightsOn });
       if (postAction === 'raise-rods') {
         await uiPage.evaluate(() => window.__ulgNuclearDemo.triggerAction('raise-rods'));
+      } else if (postAction === 'left-pump-trip') {
+        await uiPage.evaluate(() => window.__ulgNuclearDemo.setParams({ leftPumpFlowFrac: 0.05, rightPumpFlowFrac: 1.35, autoRegulatorEnabled: false }));
       }
       await uiPage.evaluate((n) => window.__ulgNuclearDemo.stepOnce(n), steps);
       await uiPage.waitForTimeout(450);

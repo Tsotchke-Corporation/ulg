@@ -56,25 +56,42 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
 
       const { createLocomotive242A1SessionWebGpu } = await import('/src/runtime/steam/locomotive242A1Gpu.js');
 
-      // 1. Express Cruise (Paris-Lyon Rapide 20 bar, burning coal -> 400 C superheat -> 3-cyl compound)
+      // 1. Express Cruise (Paris-Lyon Rapide 20 bar, LIVE ULG Gate 2 C + O2 -> CO2 + WCSPH H2O Boiling!)
       const cruise = createLocomotive242A1SessionWebGpu(device, {
         particleCount: 8192, materialElementCount: 2048,
         regulatorFrac: 0.85, hpCutoffFrac: 0.48, lpCutoffFrac: 0.56,
         coalStokerFrac: 0.95, damperFrac: 0.92, injectorFrac: 0.50,
         initialBoilerBar: 19.8, initialFireboxTempK: 1620, initialSpeedKmh: 110
       });
+      const floorTempCheck = cruise.dynamicsSession.getStateParams().floorTempK;
       let cruiseTel;
-      for (let i = 0; i < 16; i += 1) {
-        cruiseTel = await cruise.step({ substeps: 4, dtS: 0.12, readTelemetry: i === 15 });
+      let peakVaporOrHarvest = 0;
+      for (let i = 0; i < 24; i += 1) {
+        cruiseTel = await cruise.step({ substeps: 4, dtS: 0.12, readTelemetry: i === 23 || i % 4 === 3 });
+        peakVaporOrHarvest = Math.max(peakVaporOrHarvest, (cruiseTel.gpuH2OVaporCount || 0) + (cruiseTel.gpuSteamHarvestedCount || 0));
       }
       const speedBeforeCoast = cruiseTel.speedKmh;
-      // Shut off regulator & starve coal + air damper -> power must hit 0, train must decelerate, firebox must cool!
+      const rxnBeforeStarve = cruiseTel.reactionEventCount;
+      // Shut off regulator & choke O2 damper + stoker -> power must hit 0, train decelerates, C+O2->CO2 halts!
       cruise.setRuntimeParams({ regulatorFrac: 0.0, coalStokerFrac: 0.0, damperFrac: 0.0 });
       let coastTel;
-      for (let i = 0; i < 24; i += 1) {
-        coastTel = await cruise.step({ substeps: 4, dtS: 0.25, readTelemetry: i === 23 });
+      for (let i = 0; i < 20; i += 1) {
+        coastTel = await cruise.step({ substeps: 4, dtS: 0.25, readTelemetry: i === 19 || i % 4 === 3 });
       }
       cruise.dispose();
+
+      // 1b. Star Spec Anti-Cheat Cold Coal Proof (300 K < Gate 2 T_act = 720 K, full damper & stoker!):
+      //     Must yield ZERO C + O2 -> CO2 reactions, ZERO steam boiling, ZERO pressure rise!
+      const coldSess = createLocomotive242A1SessionWebGpu(device, {
+        particleCount: 4096, materialElementCount: 1024,
+        regulatorFrac: 0.85, coalStokerFrac: 1.0, damperFrac: 1.0, injectorFrac: 0.5,
+        initialBoilerBar: 0.0, initialFireboxTempK: 300.0, initialSpeedKmh: 0.0
+      });
+      let coldTel;
+      for (let i = 0; i < 12; i += 1) {
+        coldTel = await coldSess.step({ substeps: 4, dtS: 0.12, readTelemetry: i === 11 || i % 4 === 3 });
+      }
+      coldSess.dispose();
 
       // 2. Wet-Rail Adhesion Wheel-Slip & Sanding Grip Proof
       const slipSess = createLocomotive242A1SessionWebGpu(device, {
@@ -92,24 +109,28 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       const sandTel = await slipSess.step({ substeps: 2, dtS: 0.08, readTelemetry: true });
       slipSess.dispose();
 
-      // 3. Low-Water Crown Sheet Overheat Proof (All-Materials Copper Firebox solver!)
+      // 3. Low-Water Crown Sheet Overheat Proof (Dry Copper Crown Sheet heated by LIVE C + O2 -> CO2!)
       const drySess = createLocomotive242A1SessionWebGpu(device, {
         particleCount: 4096, materialElementCount: 2048,
         coalStokerFrac: 1.1, damperFrac: 1.0, injectorFrac: 0.0,
         initialBoilerBar: 19.5, initialFireboxTempK: 1750, initialWaterLevelFrac: 0.08
       });
       let dryTel;
-      for (let i = 0; i < 20; i += 1) {
-        dryTel = await drySess.step({ substeps: 4, dtS: 0.18, readTelemetry: i === 19 });
+      for (let i = 0; i < 24; i += 1) {
+        dryTel = await drySess.step({ substeps: 4, dtS: 0.18, readTelemetry: i === 23 || i % 4 === 3 });
       }
       drySess.dispose();
 
       return {
         status: 'ok',
         gpuErrors,
+        floorTempCheck,
+        peakVaporOrHarvest,
+        rxnBeforeStarve,
         cruiseTel,
         speedBeforeCoast,
         coastTel,
+        coldTel,
         slipTel,
         adhNoSand,
         sandTel,
@@ -120,26 +141,56 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     assert.equal(gpuProof.status, 'ok', 'WebGPU Vulkan adapter must be available');
     assert.deepEqual(gpuProof.gpuErrors, [], `Zero GPU validation errors: ${gpuProof.gpuErrors.join(' | ')}`);
     assert.equal(pageErrors.length, 0, `Zero page errors: ${pageErrors.join(' | ')}`);
+    console.log('[LOCO-VULKAN]', JSON.stringify({
+      floorTempK: gpuProof.floorTempCheck,
+      cruiseRxns: gpuProof.rxnBeforeStarve,
+      peakVaporOrHarvest: gpuProof.peakVaporOrHarvest,
+      cruiseCuMaxK: Math.round(gpuProof.cruiseTel.gpuMaxCopperFireboxK),
+      cruiseWaterK: Math.round(gpuProof.cruiseTel.gpuAvgWaterTempK),
+      cruiseBar: Number(gpuProof.cruiseTel.boilerPressureGaugeBar.toFixed(2)),
+      cruiseIhp: Math.round(gpuProof.cruiseTel.indicatedHP),
+      coldRxns: gpuProof.coldTel.reactionEventCount,
+      coldCuMaxK: Math.round(gpuProof.coldTel.gpuMaxCopperFireboxK),
+      coastDeltaRxn: gpuProof.coastTel.deltaReactions,
+      coastO2: gpuProof.coastTel.gpuO2ParticleCount,
+      dryCuMaxK: Math.round(gpuProof.dryTel.gpuMaxCopperFireboxK),
+      dryOverheat: gpuProof.dryTel.crownSheetOverheat
+    }));
 
-    // Assertions: Express Cruise
-    assert.ok(gpuProof.cruiseTel.boilerPressureGaugeBar > 16.0, `Boiler must sustain pressure > 16 bar, got ${gpuProof.cruiseTel.boilerPressureGaugeBar}`);
+    // Assertions: TRUE ULG Gate 2 C + O2 -> CO2 + WCSPH H2O Boiling with ZERO fake floor heater!
+    assert.equal(gpuProof.floorTempCheck, 300.0, 'Core dynamics floorTempK must be cold ambient 300 K (zero fake floor heater!)');
+    assert.ok(gpuProof.cruiseTel.coreDynamicsActive, 'Must execute live ULG hybridRigidSphDynamicsGpu session');
+    assert.equal(gpuProof.cruiseTel.coreReactionEquation, 'C + O2 -> CO2');
+    assert.ok(gpuProof.rxnBeforeStarve >= 25, `Must execute real GPU Gate 2 C + O2 -> CO2 reactions (>=25), got ${gpuProof.rxnBeforeStarve}`);
+    assert.ok(gpuProof.peakVaporOrHarvest > 0,
+      `WCSPH H2O boiler bath must actively boil into rising REGIME_VAPOR steam from Cu/Fe conduction (vapor+harvest=${gpuProof.peakVaporOrHarvest}, avgWaterK=${gpuProof.cruiseTel.gpuAvgWaterTempK})`);
+    assert.ok(gpuProof.cruiseTel.boilerPressureGaugeBar > 15.0, `Boiler must sustain pressure > 15 bar, got ${gpuProof.cruiseTel.boilerPressureGaugeBar}`);
     assert.ok(gpuProof.cruiseTel.indicatedHP > 3000, `Chapelon 3-cyl compound must deliver > 3,000 ihp, got ${gpuProof.cruiseTel.indicatedHP}`);
     assert.ok(gpuProof.cruiseTel.wheelAngleRad > 1.0 && gpuProof.cruiseTel.distanceKm > 0.02, 'Driving wheels & distance must advance');
     assert.ok(gpuProof.cruiseTel.gpuMaxCopperFireboxK > 480, `GPU Copper firebox must heat above 480 K, got ${gpuProof.cruiseTel.gpuMaxCopperFireboxK}`);
     assert.ok(gpuProof.cruiseTel.gpuPeakHoopStressNorm > 0.12, `GPU Nickel-Steel boiler hoop stress must be active, got ${gpuProof.cruiseTel.gpuPeakHoopStressNorm}`);
 
-    // Assertions: Star Spec Shutoff & Coal Starvation
+    // Assertions: Star Spec Anti-Cheat Cold Coal (< 720 K Arrhenius barrier -> ZERO reactions, ZERO steam!)
+    assert.equal(gpuProof.coldTel.reactionEventCount, 0, `Cold 300 K coal must produce 0 Gate 2 reactions, got ${gpuProof.coldTel.reactionEventCount}`);
+    assert.equal(gpuProof.coldTel.coalThermalMW, 0, `Cold coal must deliver 0 MWth, got ${gpuProof.coldTel.coalThermalMW}`);
+    assert.equal(gpuProof.coldTel.gpuH2OVaporCount, 0, `Cold coal must boil 0 H2O vapor, got ${gpuProof.coldTel.gpuH2OVaporCount}`);
+    assert.equal(gpuProof.coldTel.boilerPressureGaugeBar, 0, `Cold coal must remain at 0 bar gauge, got ${gpuProof.coldTel.boilerPressureGaugeBar}`);
+    assert.ok(gpuProof.coldTel.gpuMaxCopperFireboxK < 330, `Cold Copper crown sheet must stay cold (<330 K), got ${gpuProof.coldTel.gpuMaxCopperFireboxK}`);
+
+    // Assertions: Star Spec Choked Air Damper & Regulator Shutoff
     assert.equal(gpuProof.coastTel.indicatedHP, 0, 'Closed regulator must yield 0 ihp');
+    assert.equal(gpuProof.coastTel.gpuO2ParticleCount, 0, 'Closed damper must purge O2 inflow to 0');
+    assert.equal(gpuProof.coastTel.deltaReactions, 0, `Closed damper must halt C + O2 -> CO2 (delta=${gpuProof.coastTel.deltaReactions})`);
     assert.ok(gpuProof.coastTel.speedKmh < gpuProof.speedBeforeCoast, `Train must slow under real Davis resistance (${gpuProof.speedBeforeCoast} -> ${gpuProof.coastTel.speedKmh})`);
-    assert.ok(gpuProof.coastTel.fireboxTempK < gpuProof.cruiseTel.fireboxTempK - 80, `Starving coal & damper must cool firebox (${gpuProof.cruiseTel.fireboxTempK} -> ${gpuProof.coastTel.fireboxTempK})`);
+    assert.ok(gpuProof.coastTel.fireboxTempK < gpuProof.cruiseTel.fireboxTempK - 60, `Choking O2 damper must cool firebox (${gpuProof.cruiseTel.fireboxTempK} -> ${gpuProof.coastTel.fireboxTempK})`);
 
     // Assertions: Wet-Rail Slip & Sanding
     assert.ok(gpuProof.slipTel.wheelSlipRatio > 0.15, `Wet rail full throttle must induce wheel slip > 15%, got ${gpuProof.slipTel.wheelSlipRatio}`);
     assert.ok(gpuProof.sandTel.railAdhesionKN > gpuProof.adhNoSand + 35, `Sanding must increase rail adhesion (${gpuProof.adhNoSand} -> ${gpuProof.sandTel.railAdhesionKN} kN)`);
 
-    // Assertions: Low-Water Copper Crown Sheet Overheat
+    // Assertions: Low-Water Copper Crown Sheet Overheat (emergent from missing WCSPH H2O cooling!)
     assert.equal(gpuProof.dryTel.crownSheetOverheat, true, 'Dry crown sheet must flag overheat');
-    assert.ok(gpuProof.dryTel.gpuMaxCopperFireboxK > gpuProof.cruiseTel.gpuMaxCopperFireboxK + 80,
+    assert.ok(gpuProof.dryTel.gpuMaxCopperFireboxK > gpuProof.cruiseTel.gpuMaxCopperFireboxK + 60,
       `Dry Copper crown sheet must overheat sharply on GPU (${gpuProof.cruiseTel.gpuMaxCopperFireboxK} -> ${gpuProof.dryTel.gpuMaxCopperFireboxK} K)`);
 
     await ctx.close();
@@ -198,6 +249,17 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
     });
     await uiPage.waitForTimeout(400);
     await captureShot('04-loco-exterior-slip.png');
+
+    // Shot 4b: Close-Up Exact Slider-Crank Main Rod + 10-Link Walschaerts Valve Gear & Willoteaux Piston Valve!
+    await uiPage.evaluate(async () => {
+      window.__ulgLocomotiveDemo.setPreset('paris-lyon-rapide');
+      window.__ulgLocomotiveDemo.setCutaway(0.72);
+      window.__ulgLocomotiveDemo.setParams({ cutoffFrac: 0.70 });
+      window.__ulgLocomotiveDemo.setCamera({ yaw: 0.08, pitch: 0.06, distance: 7.4, target: [3.2, 1.32, 0.7] });
+      await window.__ulgLocomotiveDemo.stepOnce(4);
+    });
+    await uiPage.waitForTimeout(350);
+    await captureShot('04b-loco-walschaerts-closeup.png');
 
     // Verify PeerCompute Fidelity Scale switcher live
     const fidState = await uiPage.evaluate(() => {

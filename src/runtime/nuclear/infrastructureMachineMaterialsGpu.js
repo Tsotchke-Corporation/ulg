@@ -28,6 +28,13 @@ import {
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
 import { evaluateStellaratorAxis } from '../plasma/stellaratorFusionGpu.js';
+import {
+  BIOT_SAVART_GRID_DIM,
+  BIOT_SAVART_GRID_VOXELS,
+  SAMPLE_BIOT_SAVART_GRID_WGSL
+} from './biotSavartGridWgsl.js';
+
+export { BIOT_SAVART_GRID_DIM, BIOT_SAVART_GRID_VOXELS, SAMPLE_BIOT_SAVART_GRID_WGSL };
 
 export const ULG_MACHINE_MATERIALS_SCHEMA = 'peercompute.ulg.nuclear-machine-materials.v1';
 export const MACHINE_ELEMENT_STRIDE_FLOATS = 16; // 64 bytes/element
@@ -552,10 +559,30 @@ export function buildFacilityMachineElements({
   }
   const initCurrentA = targetFieldT > 0.01 ? nominalCurrentA : 0.0;
 
+  // Compute exact 3D cylindrical-toroidal Biot-Savart bounding volume [rMin, rMax, zMin, zMax]
+  // strictly inside the superconducting coil bore so zero voxels alias across wire boundaries!
+  let gridRzBounds = [1.0, 10.0, -3.0, 3.0];
+  if (facility === 'tokamak') {
+    const R0 = Number(geom.R0) || 6.2;
+    const a = Number(geom.a) || 2.0;
+    const kappa = Number(geom.kappa) || 1.7;
+    gridRzBounds = [Math.max(0.55, R0 - a * 1.24), R0 + a * 1.24, -a * kappa * 1.30, a * kappa * 1.30];
+  } else if (facility === 'stellarator') {
+    const R0 = Number(geom.R0) || 5.5;
+    const a = Number(geom.a) || 0.85;
+    const kappa = Number(geom.kappa) || 1.95;
+    gridRzBounds = [Math.max(0.55, R0 - a * 1.42), R0 + a * 1.42, -a * kappa * 1.32, a * kappa * 1.32];
+  } else if (facility === 'accelerator') {
+    const ringR = Number(geom.ringR) || 8.2;
+    const pipeR = Number(geom.pipeR) || 0.72;
+    gridRzBounds = [Math.max(1.0, ringR - pipeR * 0.72), ringR + pipeR * 0.72, -pipeR * 0.85, pipeR * 0.85];
+  }
+
   return {
     data,
     elementCount: N,
     probePos,
+    gridRzBounds,
     nominalCurrentA,
     initCurrentA,
     refFieldT,
@@ -665,16 +692,16 @@ fn step_machine_elements(
     if (role == 0) {
       // ---- SUPERCONDUCTING MAGNET WINDING (Real Electric Current -> Biot-Savart + Quench + Lorentz Stress!) ----
       is_coil = 1.0;
-      curr_a = u.circuit.x;
+      let bus_i = u.circuit.x;
       let b_ratio = clamp(local_load / bc2, 0.0, 0.98);
       // Exact BCS / Ginzburg-Landau critical temperature T_c(B) = T_c0 * sqrt(1 - B / B_c2)
       let tc_eff = max(1.2, tc0 * sqrt(max(0.01, 1.0 - b_ratio)));
       let t_norm = temp_k / tc_eff;
       // Critical current I_c(T, B) drops to zero as T -> T_c(B) or B -> B_c2!
       // Authentic Nb3Sn/NbTi engineering margin (~3.6x I_op at zero field -> ~1.8x at 11.8 T inner leg & 4.2 K!)
-      let ic_nom = max(24000.0, abs(u.circuit.x) * 3.6 + 24000.0);
+      let ic_nom = max(24000.0, abs(bus_i) * 3.6 + 24000.0);
       let ic_eff = ic_nom * max(0.0, 1.0 - t_norm * t_norm) * max(0.02, 1.0 - b_ratio);
-      let load_ratio = max(t_norm, abs(curr_a) / max(50.0, ic_eff));
+      let load_ratio = max(t_norm, abs(bus_i) / max(50.0, ic_eff));
       let target_quench = smoothstep(0.92, 1.04, load_ratio);
       let cool_frac = clamp(u.circuit.z, 0.0, 1.5);
       // Normal-zone propagation along superconducting tape when neighbors are quenched
@@ -682,12 +709,17 @@ fn step_machine_elements(
       let spread_q = select(0.0, neigh_q * 0.988, neigh_q > 0.10 && cool_frac < 0.75);
       quench_f = clamp(max(quench_f + (target_quench - quench_f) * min(1.0, dt * 4.5), spread_q), 0.0, 1.0);
 
+      // Cold bypass diode / fast dump shunt diverts local coil current around a quenched normal zone,
+      // producing a genuine 3D asymmetric magnetic hole in the live Biot-Savart grid at the quenched coil!
+      curr_a = bus_i * (1.0 - 0.85 * quench_f);
+
       // Bloch-Gruneisen Copper-stabilizer resistivity when quenched (0 Ohm in superconducting state!)
       let t_rel = max(0.015, temp_k / 300.0);
       let rho_cu = 1.68e-8 * (0.012 + t_rel * sqrt(t_rel));
       let area_m2 = 0.0018;
       let r_elem_ohm = (rho_cu * dl / area_m2) * quench_f;
-      let p_joule_w = curr_a * curr_a * r_elem_ohm;
+      let i_joule = max(abs(curr_a), abs(bus_i) * 0.45);
+      let p_joule_w = i_joule * i_joule * r_elem_ohm;
       joule_mw = p_joule_w * 1e-6;
 
       // Liquid Helium (4.2 K / 1.9 K) or HTS (20 K) cryocooling vs Joule + nuclear heating!
@@ -707,7 +739,7 @@ fn step_machine_elements(
       bs_contrib = 1.0e-7 * cross(cur.dir_dl.xyz * i_dl, r_vec) * inv_r3;
 
       // Real Lorentz J x B Magnetic Pressure & Hoop Stress: sigma = (B^2 / (2*mu0)) * (R/t)
-      let b_now = abs(u.circuit.y) * clamp(abs(curr_a) / max(1.0, abs(u.circuit.x) + 1.0), 0.0, 1.5);
+      let b_now = abs(u.circuit.y) * clamp(abs(curr_a) / max(1.0, abs(bus_i) + 1.0), 0.0, 1.5);
       local_load = max(0.0, b_now);
       let mag_press_mpa = (local_load * local_load) / (2.0 * 1.256637e-6) * 1.0e-6;
       let hoop_mpa = mag_press_mpa * 6.5; // Thin-coil aspect amplification R/t
@@ -778,6 +810,70 @@ fn step_machine_elements(
 }
 `;
 
+// ---- WebGPU Compute Shader 2: Full 3D Toroidal Biot-Savart Magnetic Field Grid (`32 x 8 x 8 = 2,048` voxels!) ----
+// Integrates B(R, Z, phi) = (mu_0 / 4pi) * sum((I_k * dl_k) x r / (r^2 + eps^2)^(3/2)) directly from every
+// live simulated superconducting magnet element! Sampled trilinearly by Tokamak, Stellarator & Accelerator PIC!
+// Strictly 2 storage buffers (<= 8), `@workgroup_size(64)`!
+
+const BIOT_SAVART_3D_GRID_WGSL = /* wgsl */ `
+struct GridUniforms {
+  rz_bounds: vec4<f32>,     // x = r_min, y = r_max, z = z_min, w = z_max
+  turns_soft: vec4<f32>,    // x = current_scale_turns, y = softening_r2, z = 0, w = 0
+  counts: vec4<u32>,        // x = elem_count, y = stride, z = voxel_count, w = unused
+};
+
+struct MachineElement {
+  pos_rad: vec4<f32>,
+  dir_dl: vec4<f32>,
+  state_em: vec4<f32>,      // x = temp_k, y = current_a, z = quench_frac, w = stress_norm
+  info: vec4<f32>,          // w = role (0 = current-carrying superconducting coil!)
+};
+
+@group(0) @binding(0) var<uniform> gu: GridUniforms;
+@group(0) @binding(1) var<storage, read> elems: array<MachineElement>;
+@group(0) @binding(2) var<storage, read_write> field_grid: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn compute_biot_savart_3d_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let vid = gid.x;
+  if (vid >= gu.counts.z) { return; }
+
+  let n_phi = 32u;
+  let n_r = 8u;
+  let n_z = 8u;
+  let iphi = vid % n_phi;
+  let ir = (vid / n_phi) % n_r;
+  let iz = vid / (n_phi * n_r);
+
+  let phi = (f32(iphi) / f32(n_phi)) * 6.28318530718;
+  let R = mix(gu.rz_bounds.x, gu.rz_bounds.y, f32(ir) / f32(n_r - 1u));
+  let Z = mix(gu.rz_bounds.z, gu.rz_bounds.w, f32(iz) / f32(n_z - 1u));
+  let pos = vec3<f32>(R * cos(phi), Z, R * sin(phi));
+
+  let count = gu.counts.x;
+  let step = max(1u, gu.counts.y);
+  let turns_eff = gu.turns_soft.x * f32(step);
+  let eps2 = max(0.05, gu.turns_soft.y);
+
+  var B_sum = vec3<f32>(0.0);
+  var k = 0u;
+  loop {
+    if (k >= count) { break; }
+    let e = elems[k];
+    if (i32(round(e.info.w)) == 0) {
+      let r_vec = pos - e.pos_rad.xyz;
+      let r2 = dot(r_vec, r_vec) + eps2;
+      let inv_r3 = 1.0 / (r2 * sqrt(r2));
+      let i_dl = e.state_em.y * e.dir_dl.w * turns_eff;
+      B_sum = B_sum + 1.0e-7 * cross(e.dir_dl.xyz * i_dl, r_vec) * inv_r3;
+    }
+    k = k + step;
+  }
+
+  field_grid[vid] = vec4<f32>(B_sum, length(B_sum));
+}
+`;
+
 /**
  * Create a live WebGPU Machine-Material & Superconducting Electromagnet Co-Simulation session
  * for ANY of the 5 ULG Nuclear Infrastructure facilities!
@@ -835,6 +931,74 @@ export function createMachineMaterialsSessionWebGpu(device, {
     size: 64, // 4 vec4s = 64 B
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
+
+  // 3D Biot-Savart Magnetic Field Grid (16x10x16 = 2,560 voxels * 16 B = 40,960 B)
+  const gridBytes = BIOT_SAVART_GRID_VOXELS * 16;
+  const biotGridBuf = device.createBuffer({
+    label: `${label}-biot-grid-3d`,
+    size: gridBytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+  });
+  const gridUniformBuf = device.createBuffer({
+    label: `${label}-biot-grid-u`,
+    size: 48,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+  let gridReadBuf = null;
+
+  const gridMod = device.createShaderModule({ label: `${label}-biot-grid-wgsl`, code: BIOT_SAVART_3D_GRID_WGSL });
+  const gridBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const gridPipe = device.createComputePipeline({
+    label: `${label}-biot-grid-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [gridBgLayout] }),
+    compute: { module: gridMod, entryPoint: 'compute_biot_savart_3d_grid' }
+  });
+  const gridBgA = device.createBindGroup({
+    layout: gridBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridUniformBuf } },
+      { binding: 1, resource: { buffer: elemBufA } },
+      { binding: 2, resource: { buffer: biotGridBuf } }
+    ]
+  });
+  const gridBgB = device.createBindGroup({
+    layout: gridBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridUniformBuf } },
+      { binding: 1, resource: { buffer: elemBufB } },
+      { binding: 2, resource: { buffer: biotGridBuf } }
+    ]
+  });
+  const gridWorkgroups = Math.ceil(BIOT_SAVART_GRID_VOXELS / 64);
+  // Always keep stride odd so paired inner/outer accelerator dipole windings (even/odd indices) stay 50/50 balanced!
+  const gridElemStride = N <= 1024 ? 1 : (Math.max(1, Math.floor(N / 768)) | 1);
+
+  function writeGridUniforms() {
+    const ab = new ArrayBuffer(48);
+    new Float32Array(ab, 0, 8).set([
+      built.gridRzBounds[0], built.gridRzBounds[1], built.gridRzBounds[2], built.gridRzBounds[3],
+      built.currentScaleTurns, 0.06, 0.0, 0.0
+    ]);
+    new Uint32Array(ab, 32, 4).set([N, gridElemStride, BIOT_SAVART_GRID_VOXELS, 0]);
+    device.queue.writeBuffer(gridUniformBuf, 0, ab);
+  }
+  writeGridUniforms();
+  // Immediately populate initial 3D Biot-Savart field grid from starting coil currents so step 0 is live!
+  if (built.isMagneticMachine) {
+    const initEnc = device.createCommandEncoder({ label: `${label}-init-biot-grid` });
+    const gPass = initEnc.beginComputePass();
+    gPass.setPipeline(gridPipe);
+    gPass.setBindGroup(0, gridBgA);
+    gPass.dispatchWorkgroups(gridWorkgroups);
+    gPass.end();
+    device.queue.submit([initEnc.finish()]);
+  }
 
   const mod = device.createShaderModule({ label: `${label}-wgsl`, code: MACHINE_COMPUTE_WGSL });
   const bgLayout = device.createBindGroupLayout({
@@ -1012,6 +1176,15 @@ export function createMachineMaterialsSessionWebGpu(device, {
       pingPong = 1 - pingPong;
     }
 
+    // Recompute full 3D Biot-Savart magnetic field grid (`16x10x16`) from updated live coil currents!
+    if (built.isMagneticMachine) {
+      const gPass = enc.beginComputePass();
+      gPass.setPipeline(gridPipe);
+      gPass.setBindGroup(0, pingPong === 0 ? gridBgA : gridBgB);
+      gPass.dispatchWorkgroups(gridWorkgroups);
+      gPass.end();
+    }
+
     const doRead = readTelemetry && !readInFlight && wgReadBuf.mapState === 'unmapped';
     if (doRead) {
       enc.copyBufferToBuffer(wgSummaryBuf, 0, wgReadBuf, 0, wgSummaryBytes);
@@ -1062,11 +1235,30 @@ export function createMachineMaterialsSessionWebGpu(device, {
     return lastTelemetry;
   }
 
+  async function readBiotSavartGrid() {
+    if (disposed || !built.isMagneticMachine) return new Float32Array(0);
+    if (!gridReadBuf) {
+      gridReadBuf = device.createBuffer({
+        label: `${label}-biot-grid-read`,
+        size: gridBytes,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+      });
+    }
+    if (gridReadBuf.mapState !== 'unmapped') return new Float32Array(0);
+    const enc = device.createCommandEncoder({ label: `${label}-read-biot-grid` });
+    enc.copyBufferToBuffer(biotGridBuf, 0, gridReadBuf, 0, gridBytes);
+    device.queue.submit([enc.finish()]);
+    await gridReadBuf.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(gridReadBuf.getMappedRange(0, gridBytes).slice(0));
+    try { gridReadBuf.unmap(); } catch {}
+    return out;
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [matLutBuf, elemBufA, elemBufB, wgSummaryBuf, wgReadBuf, uniformBuf]) {
-      try { b.destroy(); } catch {}
+    for (const b of [matLutBuf, elemBufA, elemBufB, wgSummaryBuf, wgReadBuf, uniformBuf, biotGridBuf, gridUniformBuf, gridReadBuf]) {
+      try { b?.destroy(); } catch {}
     }
   }
 
@@ -1078,6 +1270,15 @@ export function createMachineMaterialsSessionWebGpu(device, {
     get elementCount() { return N; },
     get isMagneticMachine() { return built.isMagneticMachine; },
     getResidentElementsBuffer: () => (pingPong === 0 ? elemBufA : elemBufB),
+    getResidentBiotSavartGridBuffer: () => biotGridBuf,
+    getBiotSavartGridInfo: () => Object.freeze({
+      dim: BIOT_SAVART_GRID_DIM,
+      voxelCount: BIOT_SAVART_GRID_VOXELS,
+      rzBounds: Object.freeze([...built.gridRzBounds]),
+      refFieldT: built.refFieldT,
+      active: built.isMagneticMachine && state.enabled
+    }),
+    readBiotSavartGrid,
     getTelemetry: () => lastTelemetry,
     getStateParams: () => ({ ...state }),
     setRuntimeParams,

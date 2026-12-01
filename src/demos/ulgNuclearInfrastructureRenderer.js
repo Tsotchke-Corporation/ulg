@@ -24,6 +24,7 @@ import {
   evaluateStellaratorB3d
 } from '../runtime/plasma/stellaratorFusionGpu.js';
 import { resolveDynamicsMaterial } from '../runtime/sph/materialDynamicsBank.js';
+import { RBMK_ROD_BANK_POSITIONS } from '../runtime/nuclear/rbmkSpatialCoreGpu.js';
 
 // ---- Column-Major Matrix Helpers ----
 
@@ -530,34 +531,39 @@ export function buildThoriumMsrCutawayMesh(cutawayDeg = 240) {
 //   partId 3 = K-1000 High-Pressure Steam Turbine Bladed Rotor (spins live from MWe/RPM!)
 
 function appendRbmkControlRods(verts, idx) {
-  // 21 Control Rods arranged across the RBMK-1000 core lattice (visible both inside the cutaway & above Elena!)
-  // Built in FULLY INSERTED reference pose (`rodInsertionFrac = 1.0`, `rod_offset_y = 0`):
-  //   - Bottom Graphite Displacer Tip (`matTag = 7 + 16`): y = 0.18 .. 1.38 m (1.20 m)
-  //   - Telescope Link (`matTag = 1 + 16`):                y = 1.38 .. 1.56 m
-  //   - Dark Boron Carbide Absorber (`matTag = 8 + 16`):   y = 1.56 .. 5.05 m (3.49 m)
-  //   - Upper Steel Drive Shaft (`matTag = 5 + 16`):       y = 5.05 .. 6.18 m
-  //   - High-Visibility Red Servo Cap (`matTag = 9 + 16`): y = 6.18 .. 6.72 m
-  // Vertex shader translates all `partId = 1` vertices vertically by `(1.0 - rodInsertionFrac) * 3.65 m`!
-  const PART_ROD = 16;
-  const rodPositions = [
-    [0.0, 0.0],
-    [-1.12, 0.0], [1.12, 0.0], [0.0, -1.12], [0.0, 1.12],
-    [-0.86, -0.86], [0.86, -0.86], [-0.86, 0.86], [0.86, 0.86],
-    [-2.10, -0.70], [-2.10, 0.70], [2.10, -0.70], [2.10, 0.70],
-    [-0.70, -2.10], [0.70, -2.10], [-0.70, 2.10], [0.70, 2.10],
-    [-1.65, -1.65], [1.65, -1.65], [-1.65, 1.65], [1.65, 1.65]
-  ];
-  for (const [rx, rz] of rodPositions) {
-    // 1. Silver Machined Graphite Displacer Tip (switches visually to dark Boron if graphiteTippedRods = false!)
-    pushCylinderZ(verts, idx, rx, 0, rz, 0.105, 0.105, 0.18, 1.38, 8, 0, Math.PI * 2, 7 + PART_ROD, 0.12, true);
-    // 2. Steel Telescope Coupling
-    pushCylinderZ(verts, idx, rx, 0, rz, 0.068, 0.068, 1.38, 1.56, 6, 0, Math.PI * 2, 1 + PART_ROD, 0.0, false);
-    // 3. Matte Obsidian Boron Carbide (B4C) Neutron Absorber Rod
-    pushCylinderZ(verts, idx, rx, 0, rz, 0.112, 0.112, 1.56, 5.05, 8, 0, Math.PI * 2, 8 + PART_ROD, 0.0, true);
-    // 4. Stainless Steel Upper Drive Rod emerging above Elena deck
-    pushCylinderZ(verts, idx, rx, 0, rz, 0.072, 0.072, 5.05, 6.18, 8, 0, Math.PI * 2, 5 + PART_ROD, 0.0, false);
-    // 5. High-Visibility Soviet Industrial Red/Orange Servo Drive Cap
-    pushCylinderZ(verts, idx, rx, 0, rz, 0.145, 0.120, 6.18, 6.72, 8, 0, Math.PI * 2, 9 + PART_ROD, 0.45, true);
+  // 21 Independent Control Rods organized in 4 Authentic RBMK-1000 Banks matching the 3D GPU Core Grid 1:1:
+  //   - partId 1 (8 rods): Manual Control Rods (RR) — top-entry, crimson caps (`rbmk_banks.x`)
+  //   - partId 4 (4 rods): Shortened Bottom-Entry Absorbers (USP) — rise UP from below core (`rbmk_banks.y`)!
+  //   - partId 5 (4 rods): Automatic Local Regulators (LAC-LAR / AR) — top-entry, cobalt caps (`rbmk_banks.z`)
+  //   - partId 6 (5 rods): Emergency Protection Rods (AZ-5) — top-entry with 1986 graphite tips (`rbmk_banks.w`)
+  const buildTopBank = (positions, partId, capTag) => {
+    const pOff = partId * 16;
+    for (const [rx, rz] of positions) {
+      // 1. Silver Machined 4.5 m Graphite Displacer Tip (switches visually to Boron if retrofitted!)
+      pushCylinderZ(verts, idx, rx, 0, rz, 0.105, 0.105, 0.18, 1.38, 8, 0, Math.PI * 2, 7 + pOff, 0.12, true);
+      // 2. Steel Telescope Coupling
+      pushCylinderZ(verts, idx, rx, 0, rz, 0.068, 0.068, 1.38, 1.56, 6, 0, Math.PI * 2, 1 + pOff, 0.0, false);
+      // 3. Matte Obsidian Boron Carbide (B4C) Neutron Absorber Rod
+      pushCylinderZ(verts, idx, rx, 0, rz, 0.112, 0.112, 1.56, 5.05, 8, 0, Math.PI * 2, 8 + pOff, 0.0, true);
+      // 4. Stainless Steel Upper Drive Rod emerging above Elena deck
+      pushCylinderZ(verts, idx, rx, 0, rz, 0.072, 0.072, 5.05, 6.18, 8, 0, Math.PI * 2, 5 + pOff, 0.0, false);
+      // 5. Bank-Coded Top Servo Drive Cap
+      pushCylinderZ(verts, idx, rx, 0, rz, 0.145, 0.120, 6.18, 6.72, 8, 0, Math.PI * 2, capTag + pOff, 0.45, true);
+    }
+  };
+
+  buildTopBank(RBMK_ROD_BANK_POSITIONS.rr, 1, 9);   // Crimson Red Manual RR
+  buildTopBank(RBMK_ROD_BANK_POSITIONS.ar, 5, 4);   // Cobalt-Blue Auto AR (LAC-LAR)
+  buildTopBank(RBMK_ROD_BANK_POSITIONS.az5, 6, 9);  // Crimson Emergency AZ-5
+
+  // Shortened Bottom-Entry USP Absorbers (`partId = 4`): built retracted at floor (`y = -2.2 .. +0.25 m`),
+  // vertex shader slides them UPWARD into the bottom half of the core by `rbmk_banks.y` (`uspIns * 2.55 m`)!
+  const pUsp = 4 * 16;
+  for (const [rx, rz] of RBMK_ROD_BANK_POSITIONS.usp) {
+    // Dark Boron Carbide absorber entering from bottom floor
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.118, 0.118, -2.10, 0.32, 8, 0, Math.PI * 2, 8 + pUsp, 0.0, true);
+    // Bright Safety-Gold USP Tip Cap so you visibly watch the bottom-entry absorber rise into the lower core!
+    pushCylinderZ(verts, idx, rx, 0, rz, 0.126, 0.110, 0.32, 0.62, 8, 0, Math.PI * 2, 12 + pUsp, 0.35, true);
   }
 }
 
@@ -583,7 +589,8 @@ function appendRbmkElenaLid(verts, idx, cutawayDeg = 235) {
   // Structural brass/copper containment clamping flange ring
   pushCylinderZ(verts, idx, 0, 0, 0, 4.02, 4.02, 5.20, 5.64, 36, phiStart, phiEnd, 0 + PART_ELENA, 0.05, false);
 
-  // Famous RBMK-1000 square mosaic checkerboard fuel-channel cap blocks atop the Elena deck!
+  // Famous RBMK-1000 square mosaic checkerboard 350 kg fuel-channel cap blocks atop the Elena deck (`partId = 7` -> hop physically before rupture!)
+  const PART_CAPS = 7 * 16;
   for (let gx = -3.0; gx <= 3.01; gx += 0.60) {
     for (let gz = -3.0; gz <= 3.01; gz += 0.60) {
       const r = Math.hypot(gx, gz);
@@ -594,7 +601,7 @@ function appendRbmkElenaLid(verts, idx, cutawayDeg = 235) {
         if (ang > phiEnd && ang - Math.PI * 2 < phiStart) continue;
       }
       const isAlt = ((Math.round(gx * 2) + Math.round(gz * 2)) & 1) === 0;
-      pushBox(verts, idx, gx, 5.86, gz, 0.24, 0.08, 0.24, (isAlt ? 10 : 5) + PART_ELENA, 0.05);
+      pushBox(verts, idx, gx, 5.86, gz, 0.24, 0.08, 0.24, (isAlt ? 10 : 5) + PART_CAPS, 0.05);
     }
   }
 }
@@ -709,14 +716,17 @@ export function buildRbmkFacilityCutawayMesh(cutawayDeg = 235) {
   }
 
   // 4. Twin Iconic Horizontal RBMK-1000 Steam Separator Drums (x = -6.0 m & x = +6.0 m, y = 7.35 m, z = -2.6 .. +2.6 m)!
+  //    OPEN hollow cutaway shells (ZERO fake painted blue/white disks!) so you watch REAL GPU water & steam
+  //    particles splash in from the risers, cyclone-separate into liquid water (bottom) & dry steam (top)!
   for (const side of [-1, 1]) {
     const dx = side * 6.0;
-    // Heavy stainless-steel pressurized steam separator drum shell (back capped, front cutaway inspection opening!)
-    pushCylinderAlongZ(verts, idx, dx, 7.35, -2.65, 2.65, 1.32, 24, 0, Math.PI * 2, 5, 0.06, true, false);
-    // Thick end-ring flange around the open front inspection window
-    pushCylinderAlongZ(verts, idx, dx, 7.35, 2.52, 2.74, 1.42, 24, 0, Math.PI * 2, 1, 0.0, false, false);
-    // Live pressurized water/steam separation face inside front inspection window (matTag = 13 -> cyan water lower / steam upper!)
-    pushCylinderAlongZ(verts, idx, dx, 7.35, 2.22, 2.30, 1.20, 20, 0, Math.PI * 2, 13, 0.85, false, true);
+    // Open cutaway cylindrical steel pressure drum shell (leaves front-top quadrant wide open to see real fluid separation!)
+    pushCylinderAlongZ(verts, idx, dx, 7.35, -2.65, 2.65, 1.32, 24, Math.PI * 0.55, Math.PI * 2.05, 5, 0.06, true, false);
+    // Thick end-ring inspection flanges framing both ends of the open cutaway drum
+    pushCylinderAlongZ(verts, idx, dx, 7.35, 2.52, 2.74, 1.40, 24, 0, Math.PI * 2, 1, 0.0, false, false);
+    pushCylinderAlongZ(verts, idx, dx, 7.35, -2.74, -2.52, 1.40, 24, 0, Math.PI * 2, 1, 0.0, false, false);
+    // Internal perforated stainless steam-dryer chevron baffle plate at drum mid-upper zone!
+    pushBox(verts, idx, dx, 7.72, -0.35, 1.12, 0.04, 2.15, 1, 0.0);
     // Structural steel saddle cradles supporting each Steam Separator Drum
     for (const sz of [-1.8, 1.8]) {
       pushBox(verts, idx, dx, 5.75, sz, 1.25, 0.35, 0.24, 11, 0.0);
@@ -830,9 +840,11 @@ struct NuclearRenderUniforms {
   w_f0_metal: vec4<f32>,
   nb_albedo_rough: vec4<f32>,
   nb_f0_metal: vec4<f32>,
-  rbmk_anim: vec4<f32>,           // x = rod_offset_y, y = elena_disp_y, z = elena_tilt_rad, w = turbine_angle_rad
+  rbmk_anim: vec4<f32>,           // x = rr_rod_lift_y, y = elena_disp_y, z = elena_tilt_rad, w = turbine_angle_rad
   rbmk_state: vec4<f32>,          // x = rod_insertion_frac, y = graphite_tip_enabled, z = steam_pressure_norm, w = void_frac
-  lighting_info: vec4<f32>,       // x = main_lights (1=ON, 0=Lights Out), y = core_light_y (MSR drain tracks salt!), z = sync_glow, w = unused
+  lighting_info: vec4<f32>,       // x = main_lights (1=ON, 0=Lights Out), y = core_light_y, z = sync_glow, w = elem_density_scale
+  rbmk_banks: vec4<f32>,          // x = rr_lift_m, y = usp_bottom_rise_m, z = ar_lift_m, w = az5_lift_m
+  rbmk_extra: vec4<f32>,          // x = elena_tilt_axis_rad, y = cap_hop_m, z = show_neutrons (0/1), w = flow_density_scale
 };
 `;
 
@@ -879,19 +891,47 @@ struct VsOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_pos: v
   var nrm = normalize(in.nrm);
 
   if (part_id == 1) {
-    // 21 Moving RBMK Control Rod Assemblies (vertical translation from live rodInsertionFrac!)
-    pos.y = pos.y + u.rbmk_anim.x;
-  } else if (part_id == 2) {
-    // Upper Biological Shield ("Elena" / Scheme E Disk — lifts & tilts ~72 deg on steam blowoff!)
+    // 8 Manual Control Rods (RR) — top-entry driven at finite servo speed!
+    pos.y = pos.y + u.rbmk_banks.x;
+  } else if (part_id == 4) {
+    // 4 Shortened Bottom-Entry Absorbers (USP) — rise UPWARD from core floor to damp bottom peaking!
+    pos.y = pos.y + u.rbmk_banks.y;
+  } else if (part_id == 5) {
+    // 4 Automatic Local Regulators (LAC-LAR / AR) — independent PID servo motion!
+    pos.y = pos.y + u.rbmk_banks.z;
+  } else if (part_id == 6) {
+    // 5 Emergency Protection Rods (AZ-5) — drop from parked top position on scram!
+    pos.y = pos.y + u.rbmk_banks.w;
+  } else if (part_id == 2 || part_id == 7) {
+    // Upper Biological Shield ("Elena" / Scheme E, partId=2) + 350 kg Fuel-Channel Caps (partId=7)!
+    // Caps hop individually under local pressure before bolt shear, then launch & tilt together with Elena
+    // via real Newton-Euler rigid-body integration around the live 3D rupture-torque axis!
+    var local_hop = 0.0;
+    if (part_id == 7 && u.rbmk_extra.y > 0.004) {
+      let ph = abs(sin(floor(pos.x * 1.67) * 2.3 + floor(pos.z * 1.67) * 3.7 + u.cam_pos_time.w * 18.0));
+      local_hop = u.rbmk_extra.y * ph;
+    }
     let pivot = vec3<f32>(0.0, 5.42, 0.0);
-    let p = pos - pivot;
+    let p0 = pos + vec3<f32>(0.0, local_hop, 0.0) - pivot;
+    let axis_a = u.rbmk_extra.x;
+    let ca = cos(axis_a);
+    let sa = sin(axis_a);
+    // Rotate into torque-axis frame, apply real Newton-Euler tilt, rotate back
+    let px = p0.x * ca + p0.z * sa;
+    let pz = -p0.x * sa + p0.z * ca;
     let tilt = u.rbmk_anim.z;
-    let c = cos(tilt);
-    let s = sin(tilt);
-    pos = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z) + pivot + vec3<f32>(0.0, u.rbmk_anim.y, 0.0);
-    nrm = vec3<f32>(nrm.x * c - nrm.y * s, nrm.x * s + nrm.y * c, nrm.z);
+    let ct = cos(tilt);
+    let st = sin(tilt);
+    let rx = px * ct - p0.y * st;
+    let ry = px * st + p0.y * ct;
+    pos = vec3<f32>(rx * ca - pz * sa, ry, rx * sa + pz * ca) + pivot + vec3<f32>(0.0, u.rbmk_anim.y, 0.0);
+    let nx0 = nrm.x * ca + nrm.z * sa;
+    let nz0 = -nrm.x * sa + nrm.z * ca;
+    let rnx = nx0 * ct - nrm.y * st;
+    let rny = nx0 * st + nrm.y * ct;
+    nrm = vec3<f32>(rnx * ca - nz0 * sa, rny, rnx * sa + nz0 * ca);
   } else if (part_id == 3) {
-    // K-1000 High-Pressure Steam Turbine Rotor spinning around X axis at live turbineAngleRad!
+    // K-1000 High-Pressure Steam Turbine Rotor spinning around X axis under real rotational inertia!
     let pivot = vec3<f32>(10.2, 4.4, 0.0);
     let p = pos - pivot;
     let ang = u.rbmk_anim.w;
@@ -1268,6 +1308,195 @@ struct VsOut {
 }
 `;
 
+// Zero-Copy LIVE 3D RBMK Spatial Core Volumetric Field (`12x12x12` 2-group neutron diffusion + boiling + Zr rupture)!
+// Reads `spatialCore.getResidentCellsBuffer()` + `getResidentCellInfoBuffer()` directly on GPU!
+const RBMK_3D_CORE_CELLS_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct CoreCell {
+  neut: vec4<f32>, // x=phi1, y=phi2, z=prec, w=xe
+  th: vec4<f32>,   // x=fuelTempK, y=voidFrac, z=pressureMPa, w=ruptureFrac
+};
+
+struct CoreInfo {
+  meta_v: vec4<f32>, // x=kind, y=wx, z=wz, w=loopSide
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> cells: array<CoreCell>;
+@group(0) @binding(2) var<storage, read> cell_info: array<CoreInfo>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+};
+
+@vertex fn vs_rbmk_core(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let info = cell_info[iid].meta_v;
+  let kind = i32(round(info.x));
+
+  var rad = 0.0;
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+  let iy = iid / 144u;
+  let world_c = vec3<f32>(info.y, 0.25 + (f32(iy) + 0.5) * (4.70 / 12.0), info.z);
+
+  if (kind == 1) {
+    let c = cells[iid];
+    let phi2 = clamp(c.neut.y, 0.0, 12.0);
+    let t_fuel = c.th.x;
+    let void_f = clamp(c.th.y, 0.0, 1.0);
+    let rupt = clamp(c.th.w, 0.0, 1.0);
+    let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+
+    // Cherenkov blue glow proportional to LIVE thermal neutron flux phi2 in water-cooled cells,
+    // transitioning to incandescent Planck nuclear-furnace orange/white as local channel overheats/ruptures!
+    let cherenkov = vec3<f32>(0.10, 0.58, 1.45) * min(2.2, phi2 * 0.85) * (1.0 - 0.55 * void_f);
+    let planck = ulg_thermal_emission_lin(max(500.0, t_fuel + 180.0), 0.0) * 1.45;
+    let rupt_flash = vec3<f32>(2.8, 1.5, 0.45) * rupt;
+    col = (cherenkov + planck + rupt_flash) * mix(1.45, 0.92, main_l);
+    let intensity = clamp(phi2 * 0.14 + smoothstep(820.0, 2200.0, t_fuel) * 0.35 + rupt * 0.55, 0.0, 0.65);
+    alpha = intensity * 0.14;
+    rad = 0.24 + 0.12 * min(1.0, phi2 * 0.35 + rupt);
+  }
+
+  let world_pos = world_c
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  return out;
+}
+
+@fragment fn fs_rbmk_core(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.004) { discard; }
+  let g = exp(-r2 * 3.1) * (1.0 - r2);
+  let a = g * in.color_hdr.a;
+  return vec4<f32>(in.color_hdr.rgb * a, a);
+}
+`;
+
+// Zero-Copy LIVE Full-Plant Two-Phase Coolant/Steam-Drum/Turbine Loop + 3D Transport Neutrons Shader!
+const RBMK_PLANT_FLOW_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct FlowPart {
+  pos_t: vec4<f32>,  // xyz = pos, w = tempK / neutron energy
+  vel_sp: vec4<f32>, // xyz = vel, w = species (0=H2O fluid/steam, 1=3D neutron)
+  state: vec4<f32>,  // x = stage/thermal, y = steamQual/life, z = side/flash, w = seed
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> flow_parts: array<FlowPart>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+  @location(2) style: f32,
+};
+
+@vertex fn vs_rbmk_flow(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let pt = flow_parts[iid];
+  let sp = i32(round(pt.vel_sp.w));
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let paper = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+  let dens = clamp(u.rbmk_extra.w, 0.30, 1.15);
+
+  var rad = 0.0;
+  var col = vec3<f32>(0.0);
+  var alpha = 0.0;
+  var style = 0.0;
+
+  if (sp == 0) {
+    // Full-Plant Two-Phase Water -> Boiling Bubbles -> Steam Separator Drums -> Spinning Turbine!
+    let stage = i32(round(pt.state.x));
+    let qual = clamp(pt.state.y, 0.0, 1.0);
+    let temp_k = pt.pos_t.w;
+    if (stage == 5) {
+      // Catastrophic ruptured-channel steam & glowing core ash plume blasting upward into hall!
+      rad = 0.34;
+      let ember = ulg_thermal_emission_lin(max(650.0, temp_k + 320.0), 0.0) * 1.4;
+      col = mix(vec3<f32>(0.85, 0.90, 0.98), vec3<f32>(0.48, 0.54, 0.62), paper) + ember;
+      alpha = 0.32 * dens;
+      style = 1.0;
+    } else if (qual > 0.42) {
+      // Pressurized Steam (white in daylight / Cherenkov-or-furnace underlit in Lights-Out!)
+      rad = select(0.18, 0.24, stage == 2 || stage == 4);
+      let day_st = mix(vec3<f32>(0.88, 0.95, 1.04), vec3<f32>(0.50, 0.60, 0.72), paper);
+      let hot_c = smoothstep(980.0, 1850.0, u.hot_state.x);
+      let night_st = mix(vec3<f32>(0.30, 0.80, 1.35), vec3<f32>(1.85, 0.75, 0.24), hot_c);
+      col = mix(night_st, day_st, main_l);
+      alpha = 0.24 * dens;
+      style = 1.0;
+    } else {
+      // Subcooled & Nucleate-Boiling Liquid H2O (deep cobalt -> bright sparkling boiling cyan!)
+      rad = select(0.115, 0.145, stage == 2);
+      let h2o_c = mix(vec3<f32>(0.06, 0.44, 0.98), vec3<f32>(0.38, 0.92, 1.28), qual * 2.2);
+      col = mix(h2o_c * 1.35, mix(h2o_c, h2o_c * 0.74, paper), main_l);
+      alpha = 0.42 * dens;
+      style = 0.0;
+    }
+  } else if (u.rbmk_extra.z > 0.5) {
+    // Live 3D Transport Neutrons (Fast 2 MeV Golden-Yellow -> Moderated Thermal Electric-Cyan!)
+    let is_therm = pt.state.x > 0.5;
+    let flash = clamp(pt.state.z, 0.0, 1.0);
+    rad = select(0.062, 0.052, is_therm) + flash * 0.035;
+    let fast_c = vec3<f32>(2.45, 1.75, 0.28);
+    let therm_c = vec3<f32>(0.18, 1.35, 2.35);
+    col = mix(fast_c, therm_c, select(0.0, 1.0, is_therm)) + vec3<f32>(2.2, 1.1, 0.4) * flash;
+    alpha = 0.56 * dens;
+    style = 1.0;
+  }
+
+  let world_pos = pt.pos_t.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  out.style = style;
+  return out;
+}
+
+@fragment fn fs_rbmk_flow(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.004) { discard; }
+  var col = in.color_hdr.rgb;
+  var a = in.color_hdr.a;
+  if (in.style > 0.5) {
+    let g = exp(-r2 * 2.9) * (1.0 - r2);
+    a = a * g;
+  } else {
+    let nz = sqrt(max(0.0, 1.0 - r2));
+    let n = normalize(vec3<f32>(in.quad_uv.x, in.quad_uv.y, nz));
+    let diff = max(0.32, dot(n, normalize(vec3<f32>(0.45, 0.72, 0.55))));
+    col = col * diff;
+    a = a * (1.0 - smoothstep(0.65, 1.0, r2));
+  }
+  return vec4<f32>(col * a, a);
+}
+`;
+
 // Zero-Copy LIVE ULG Material Dynamics WCSPH Water + Boiling Steam Plumes + Pugh Shards Shader!
 // Consumes `dynamicsSession.getResidentWorldParticlesBuffer()`, `getResidentLocalParticlesBuffer()`,
 // and `getResidentMaterialLutBuffer()` directly (3 read-only storage buffers <= 8!).
@@ -1408,6 +1637,73 @@ struct VsOut {
 }
 `;
 
+// Zero-Copy LIVE ULG WCSPH Thorium MSR Molten FLiBe Fuel Salt & 732 K Freeze Plug Shader!
+// Consumes `dynamicsSession.getResidentWorldParticlesBuffer()` directly (`partBgLayout`, 1 storage buffer <= 8!).
+const MSR_WCSPH_SALT_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${NUCLEAR_UNIFORMS_WGSL}
+
+struct MsrWorldPart {
+  pos_r: vec4<f32>,
+  vel_b: vec4<f32>,
+  thermo: vec4<f32>, // x = tempK, y = meltFrac, z = damage, w = regime (0=rigid plug, 1=molten FLiBe, 2=frozen solid salt)
+};
+
+@group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
+@group(0) @binding(1) var<storage, read> world_parts: array<MsrWorldPart>;
+
+struct VsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) quad_uv: vec2<f32>,
+  @location(1) color_hdr: vec4<f32>,
+};
+
+@vertex fn vs_msr_wcsph(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let wp = world_parts[iid];
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid];
+  let temp_k = wp.thermo.x;
+  let reg = i32(round(wp.thermo.w));
+  let main_l = clamp(u.lighting_info.x, 0.0, 1.0);
+  let light_mode = clamp(u.cam_up_light.w, 0.0, 1.0) * main_l;
+
+  // Molten FLiBe (> 732 K) glows Planck incandescent orange-amber; frozen solid FLiBe (< 732 K) is crystalline emerald-teal!
+  let hot_glow = ulg_thermal_emission_lin(temp_k + 300.0, 0.0) * 2.1 + vec3<f32>(0.92, 0.34, 0.07);
+  let solid_salt = select(vec3<f32>(0.18, 0.72, 0.78), vec3<f32>(0.24, 0.85, 0.96), reg == 0);
+  let liq_t = select(smoothstep(715.0, 755.0, temp_k), 0.0, reg == 0 || reg == 2);
+  var col = mix(solid_salt, hot_glow, liq_t);
+  col = mix(col * 1.25, mix(col, col * 0.72, light_mode), main_l);
+
+  let rad = max(0.18, wp.pos_r.w * select(1.22, 1.32, reg == 1));
+  let alpha = select(0.76, 0.62, reg == 1);
+
+  let world_pos = wp.pos_r.xyz
+    + u.cam_right_scale.xyz * (uv.x * rad)
+    + u.cam_up_light.xyz * (uv.y * rad);
+
+  var out: VsOut;
+  out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+  out.quad_uv = uv;
+  out.color_hdr = vec4<f32>(col, alpha);
+  return out;
+}
+
+@fragment fn fs_msr_wcsph(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color_hdr.a <= 0.005) { discard; }
+  let nz = sqrt(max(0.0, 1.0 - r2));
+  let n = normalize(vec3<f32>(in.quad_uv.x, in.quad_uv.y, nz));
+  let diff = max(0.32, dot(n, normalize(vec3<f32>(0.42, 0.74, 0.52))));
+  let spec = pow(max(0.0, dot(n, normalize(vec3<f32>(0.30, 0.58, 0.75)))), 20.0) * 0.38;
+  let col = in.color_hdr.rgb * diff + vec3<f32>(spec);
+  let a = in.color_hdr.a * (1.0 - smoothstep(0.68, 1.0, r2));
+  return vec4<f32>(col * a, a);
+}
+`;
+
 // Zero-Copy Live 3D Machine-Material Overlay Shader (`MACHINE_ELEMENTS_WGSL`, 1 storage buffer <= 8!):
 // Renders REAL electric currents flowing in superconducting coils (cryo-cyan pulses -> blazing white-orange
 // resistive Copper quench arcs when T > T_c!) + live Zr-tube/Steam-Drum hoop stress & Hastelloy thermal gradients!
@@ -1543,7 +1839,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
 
   const uniformBuf = device.createBuffer({
     label: 'nuclear-render-uniforms',
-    size: 320, // 64 + 15*16 = 304 -> 320 B aligned (80 floats!)
+    size: 352, // 64 + 18*16 = 352 B aligned (88 floats!)
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   });
 
@@ -1558,6 +1854,13 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const rbmkCoreBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const rbmkDynBgLayout = device.createBindGroupLayout({
@@ -1674,6 +1977,46 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
   });
 
+  const rbmkCoreMod = device.createShaderModule({ code: RBMK_3D_CORE_CELLS_WGSL });
+  const rbmkCorePipe = device.createRenderPipeline({
+    label: 'nuclear-rbmk-3d-core-cells',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [rbmkCoreBgLayout] }),
+    vertex: { module: rbmkCoreMod, entryPoint: 'vs_rbmk_core' },
+    fragment: {
+      module: rbmkCoreMod,
+      entryPoint: 'fs_rbmk_core',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const rbmkFlowMod = device.createShaderModule({ code: RBMK_PLANT_FLOW_WGSL });
+  const rbmkFlowPipe = device.createRenderPipeline({
+    label: 'nuclear-rbmk-plant-flow',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: rbmkFlowMod, entryPoint: 'vs_rbmk_flow' },
+    fragment: {
+      module: rbmkFlowMod,
+      entryPoint: 'fs_rbmk_flow',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
   const rbmkDynMod = device.createShaderModule({ code: RBMK_DYNAMICS_PARTICLES_WGSL });
   const rbmkDynPipe = device.createRenderPipeline({
     label: 'nuclear-rbmk-dynamics-particles',
@@ -1682,6 +2025,26 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     fragment: {
       module: rbmkDynMod,
       entryPoint: 'fs_rbmk_dyn',
+      targets: [{
+        format: hdrFormat,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'less' }
+  });
+
+  const msrWcsphMod = device.createShaderModule({ code: MSR_WCSPH_SALT_WGSL });
+  const msrWcsphPipe = device.createRenderPipeline({
+    label: 'nuclear-msr-wcsph-salt',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [partBgLayout] }),
+    vertex: { module: msrWcsphMod, entryPoint: 'vs_msr_wcsph' },
+    fragment: {
+      module: msrWcsphMod,
+      entryPoint: 'fs_msr_wcsph',
       targets: [{
         format: hdrFormat,
         blend: {
@@ -1731,6 +2094,9 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
   let linesVbo = null; let linesVertCount = 0; let linesKey = '';
   let cachedPartBuf = null; let cachedPartBg = null;
   let cachedRbmkDynSess = null; let cachedRbmkDynBg = null;
+  const rbmkCoreBgMap = new WeakMap();
+  const rbmkFlowBgMap = new WeakMap();
+  const msrWcsphBgMap = new WeakMap();
   const machineBgMap = new WeakMap();
   let activeMachineBg = null;
 
@@ -1803,6 +2169,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     session,
     machineSession = null,
     showMachineOverlay = true,
+    showNeutrons = true,
     camera,
     cutawayDeg = 250,
     showFieldLines = true,
@@ -1829,6 +2196,14 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     let partRad = 0.13;
     let rbmkAnim = [0, 0, 0, 0];
     let rbmkState = [0.56, 1.0, 0.5, 0.2];
+    let rbmkBanks = [1.6, 0.7, 1.6, 3.65];
+    let rbmkExtra = [0.45, 0.0, showNeutrons ? 1.0 : 0.0, 0.85];
+    let activeRbmkCoreBg = null;
+    let activeRbmkCoreCells = 0;
+    let activeRbmkFlowBg = null;
+    let activeRbmkFlowCount = 0;
+    let activeMsrWcsphBg = null;
+    let activeMsrWcsphCount = 0;
     let coreLightY = 0.4;
     let syncGlow = 0.0;
 
@@ -1888,19 +2263,34 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       partRad = 0.145;
       uploadVessel(`msr|${Math.round(cutawayDeg)}`, () => buildThoriumMsrCutawayMesh(cutawayDeg));
       linesVertCount = 0;
+      const msrWBuf = session.getResidentWcsphWorldBuffer?.();
+      if (msrWBuf && session.wcsphParticleCount > 0) {
+        activeMsrWcsphBg = msrWcsphBgMap.get(msrWBuf) || null;
+        if (!activeMsrWcsphBg) {
+          activeMsrWcsphBg = device.createBindGroup({
+            layout: partBgLayout,
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: msrWBuf } }
+            ]
+          });
+          msrWcsphBgMap.set(msrWBuf, activeMsrWcsphBg);
+        }
+        activeMsrWcsphCount = session.wcsphParticleCount;
+      }
     } else if (facility === 'rbmk') {
       fMode = 4;
       geomR = 11.5; geomA = 4.5; geomK = 1.0; coreVal = tel.graphiteTempK;
       hotTargetK = tel.fuelTempK; powerVal = tel.thermalPowerMW;
       glowAmp = Math.min(2.6, 0.35 + (tel.thermalPowerMW / 3200.0) * 1.15);
       partRad = 0.22;
-      // Live animated transforms:
-      //   x = Control Rod vertical lift `(1 - rodInsertionFrac) * 3.65 m`
-      //   y = Elena Biological Shield upward blast displacement (m)
-      //   z = Elena Biological Shield tilt angle (rad, ~71 deg when blasted askew!)
-      //   w = K-1000 Steam Turbine Rotor spin angle (rad)
+      // 4 Independent Control Rod Banks + Real Newton-Euler Elena Dynamics + Jumping 350 kg Caps + Real Turbine Inertia!
+      const rrLift = (1.0 - Math.max(0.0, Math.min(1.0, Number(tel.rrRodIns ?? tel.rodInsertionFrac) || 0.0))) * 3.65;
+      const uspRise = Math.max(0.0, Math.min(1.0, Number(tel.uspRodIns) || 0.0)) * 2.55;
+      const arLift = (1.0 - Math.max(0.0, Math.min(1.0, Number(tel.arRodIns ?? tel.rodInsertionFrac) || 0.0))) * 3.65;
+      const az5Lift = (1.0 - Math.max(0.0, Math.min(1.0, Number(tel.az5RodIns) || 0.0))) * 3.65;
       rbmkAnim = [
-        (1.0 - Math.max(0.0, Math.min(1.0, tel.rodInsertionFrac))) * 3.65,
+        rrLift,
         Number(tel.elenaDisplacementY) || 0.0,
         Number(tel.elenaTiltRad) || 0.0,
         Number(tel.turbineAngleRad) || 0.0
@@ -1911,9 +2301,50 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
         Math.max(0.0, (Number(tel.steamPressureMPa) || 0.0) / 7.0),
         Math.max(0.0, Math.min(1.0, Number(tel.voidFractionEffective) || 0.0))
       ];
+      rbmkBanks = [rrLift, uspRise, arLift, az5Lift];
+      const spatialSess = session.getSpatialCoreSession?.() || null;
+      const flowN = spatialSess?.flowParticleCount || 16384;
+      const flowDens = Math.max(0.32, Math.min(1.10, Math.sqrt(12288 / Math.max(4096, flowN))));
+      rbmkExtra = [
+        Number(tel.elenaTiltAxisAngleRad) || 0.45,
+        Number(tel.capHopHeightM) || 0.0,
+        showNeutrons ? 1.0 : 0.0,
+        flowDens
+      ];
       uploadVessel(`rbmk|${Math.round(cutawayDeg)}`, () => buildRbmkFacilityCutawayMesh(cutawayDeg));
       if (showFieldLines) {
         uploadLines('rbmk|flow-guides', () => buildRbmkSteamFlowLinesMesh());
+      }
+      if (spatialSess) {
+        const cBuf = spatialSess.getResidentCellsBuffer();
+        const iBuf = spatialSess.getResidentCellInfoBuffer();
+        activeRbmkCoreBg = rbmkCoreBgMap.get(cBuf) || null;
+        if (!activeRbmkCoreBg) {
+          activeRbmkCoreBg = device.createBindGroup({
+            layout: rbmkCoreBgLayout,
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: cBuf } },
+              { binding: 2, resource: { buffer: iBuf } }
+            ]
+          });
+          rbmkCoreBgMap.set(cBuf, activeRbmkCoreBg);
+        }
+        activeRbmkCoreCells = spatialSess.cellCount;
+
+        const fBuf = spatialSess.getResidentFlowParticlesBuffer();
+        activeRbmkFlowBg = rbmkFlowBgMap.get(fBuf) || null;
+        if (!activeRbmkFlowBg) {
+          activeRbmkFlowBg = device.createBindGroup({
+            layout: partBgLayout,
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: fBuf } }
+            ]
+          });
+          rbmkFlowBgMap.set(fBuf, activeRbmkFlowBg);
+        }
+        activeRbmkFlowCount = spatialSess.flowParticleCount;
       }
       const dynSess = session.getDynamicsSession();
       if (dynSess !== cachedRbmkDynSess) {
@@ -1950,7 +2381,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     const camRight = [view[0], view[4], view[8]];
     const camUp = [view[1], view[5], view[9]];
 
-    const uBuf = new Float32Array(80);
+    const uBuf = new Float32Array(88);
     uBuf.set(vp, 0);
     uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
     uBuf.set([camRight[0], camRight[1], camRight[2], partRad], 20);
@@ -1971,6 +2402,8 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     uBuf.set(rbmkAnim, 68);
     uBuf.set(rbmkState, 72);
     uBuf.set([mainLights ? 1.0 : 0.0, coreLightY, syncGlow, elemDensityScale], 76);
+    uBuf.set(rbmkBanks, 80);
+    uBuf.set(rbmkExtra, 84);
     device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
     if (machineSession && showMachineOverlay && typeof machineSession.getResidentElementsBuffer === 'function') {
@@ -2026,10 +2459,36 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     }
 
     if (facility === 'rbmk') {
+      // 1. Live 3D GPU 12x12x12 Core Fission / Cherenkov / Boiling / Rupture Volumetric Field!
+      if (activeRbmkCoreBg && activeRbmkCoreCells > 0) {
+        pass1.setPipeline(rbmkCorePipe);
+        pass1.setBindGroup(0, activeRbmkCoreBg);
+        pass1.draw(6, activeRbmkCoreCells);
+      }
+      // 2. Live ULG Material Dynamics WCSPH Boiling Water & Pugh-Fractured Debris Shards!
       if (cachedRbmkDynBg && cachedRbmkDynSess) {
         pass1.setPipeline(rbmkDynPipe);
         pass1.setBindGroup(0, cachedRbmkDynBg);
         pass1.draw(6, cachedRbmkDynSess.particleCount);
+      }
+      // 3. Live Full-Plant Two-Phase Coolant / Steam-Drum Cyclone Separation / K-1000 Turbine Flow + 3D Neutrons!
+      if (activeRbmkFlowBg && activeRbmkFlowCount > 0) {
+        pass1.setPipeline(rbmkFlowPipe);
+        pass1.setBindGroup(0, activeRbmkFlowBg);
+        pass1.draw(6, activeRbmkFlowCount);
+      }
+    } else if (facility === 'msr') {
+      // 1. Live ULG Core WCSPH Molten FLiBe Fuel Salt & 732 K Solid<->Liquid Freeze Plug!
+      if (activeMsrWcsphBg && activeMsrWcsphCount > 0) {
+        pass1.setPipeline(msrWcsphPipe);
+        pass1.setBindGroup(0, activeMsrWcsphBg);
+        pass1.draw(6, activeMsrWcsphCount);
+      }
+      // 2. Companion Th-232 Blanket, Core-Salt-Coupled Thermal Neutrons & He-Sparged Xe-135 Bubbles!
+      if (cachedPartBg) {
+        pass1.setPipeline((lightMode && mainLights) ? partPipeAlpha : partPipeAdditive);
+        pass1.setBindGroup(0, cachedPartBg);
+        pass1.draw(6, session.particleCount);
       }
     } else if (cachedPartBg) {
       pass1.setPipeline((lightMode && mainLights) ? partPipeAlpha : partPipeAdditive);

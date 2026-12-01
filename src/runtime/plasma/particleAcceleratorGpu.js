@@ -23,6 +23,7 @@ import {
   createCachedExplicitComputePipeline
 } from '../webgpuComputeLayout.js';
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
+import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
 import {
   LAW_ADAPTER_MODES,
@@ -324,6 +325,9 @@ struct AccParams {
   c_sim: f32,
   time_s: f32,
   beam_energy_tev: f32,
+
+  bs_rz: vec4<f32>,       // (r_min, r_max, z_min, z_max) of live 3D toroidal Biot-Savart grid
+  bs_ctrl: vec4<f32>,     // x = use_biot_grid (0/1), y = target_dipole_t, z = 0, w = 0
 };
 
 struct AccParticle {
@@ -334,6 +338,9 @@ struct AccParticle {
 
 @group(0) @binding(0) var<uniform> ap: AccParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<AccParticle>;
+@group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+
+${SAMPLE_BIOT_SAVART_GRID_WGSL}
 
 fn acc_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -355,10 +362,9 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   var turns = pt.meta_orb.z;
   var lost = pt.meta_orb.w;
 
-  // Role 2: Synchrotron radiation tangential photon cones (emitted along tangent when e-/e+ radiates!)
+  // Role 2: Synchrotron radiation tangential photon cones emitted strictly from LIVE accelerating beam particles!
   if (role > 1.5 && role < 2.5) {
     if (ap.sync_rad_rate < 0.02 || ap.dipole_match < 0.08) {
-      // Park harmlessly near pipe core at zero intensity when protons/ions have negligible synchrotron light
       let ang = (f32(i) / max(1.0, f32(ap.particle_count))) * 6.2831853;
       pos = vec3<f32>(ap.ring_r * cos(ang), 0.0, ap.ring_r * sin(ang));
       vel = vec3<f32>(0.0);
@@ -369,13 +375,35 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let R_ph = length(pos.xz);
       e_vis = max(0.0, e_vis - ap.dt * 4.5);
       if (e_vis <= 0.08 || R_ph > ap.ring_r + ap.pipe_r * 3.8) {
-        let ang = acc_hash(i, ap.step_index) * 6.2831853;
-        let dir = select(1.0, -1.0, (i & 1u) == 1u && ap.colliding_mode == 1u);
-        pos = vec3<f32>(ap.ring_r * cos(ang), (acc_hash(i + 17u, ap.step_index) - 0.5) * 0.14, ap.ring_r * sin(ang));
-        let tang = vec3<f32>(-sin(ang) * dir, 0.0, cos(ang) * dir);
-        let rad = vec3<f32>(cos(ang), (acc_hash(i + 53u, ap.step_index) - 0.5) * 0.22, sin(ang));
-        vel = normalize(tang + rad * 0.24) * (ap.v_ref * 1.35);
-        e_vis = clamp(ap.sync_rad_rate * 2.4, 0.35, 3.0);
+        // Sample a live confined beam particle & compute actual |v x B| transverse acceleration!
+        let beam_n = max(1u, (ap.particle_count * 88u) / 100u);
+        let src_idx = (i * 2654435761u + ap.step_index * 19u) % beam_n;
+        let src = particles[src_idx];
+        let src_v = src.vel_sp.xyz;
+        let src_spd = length(src_v);
+        if (src.meta_orb.w < 0.5 && src_spd > 2.0) {
+          var b_loc = vec3<f32>(0.0, ap.dipole_match * max(0.2, ap.bs_ctrl.y), 0.0);
+          if (ap.bs_ctrl.x > 0.5) {
+            b_loc = sample_biot_savart_toroidal(src.pos_e.xyz, ap.bs_rz).xyz;
+          }
+          let a_lor = length(cross(src_v, b_loc));
+          if (a_lor > 0.15) {
+            pos = src.pos_e.xyz;
+            let tang = src_v / src_spd;
+            let rad_dir = normalize(vec3<f32>(pos.x, 0.0, pos.z) + vec3<f32>(1e-5, 0.0, 0.0));
+            let cone_j = (acc_hash(i + 53u, ap.step_index) - 0.5) * 0.12;
+            vel = normalize(tang + rad_dir * 0.16 + vec3<f32>(0.0, cone_j, 0.0)) * (ap.v_ref * 1.38);
+            let accel_gain = clamp(a_lor / max(1.0, ap.v_ref * max(0.2, ap.bs_ctrl.y)), 0.2, 1.8);
+            e_vis = clamp(ap.sync_rad_rate * 2.2 * accel_gain, 0.25, 3.0);
+          } else {
+            e_vis = 0.0;
+            vel = vec3<f32>(0.0);
+          }
+        } else {
+          // Emitting beam particle was lost -> zero synchrotron radiation!
+          e_vis = 0.0;
+          vel = vec3<f32>(0.0);
+        }
       }
       lost = 0.0;
     }
@@ -385,7 +413,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Role 3: Colliding-Beam Interaction Point (IP1 phi=0 & IP2 phi=pi) Detector Jet Showers!
+  // Role 3: Colliding-Beam Interaction Point (IP1 phi=0 & IP2 phi=pi) Detector Jet Showers
+  // Triggered strictly by LIVE confined CW & CCW beam particles actually crossing the interaction point!
   if (role >= 2.5) {
     if (ap.colliding_mode == 0u || ap.ip_shower_prob < 0.02) {
       pos = vec3<f32>(ap.ring_r, 0.0, 0.0);
@@ -395,16 +424,46 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
       pos = pos + vel * ap.dt;
       e_vis = max(0.0, e_vis - ap.dt * 3.2);
-      let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), (i & 1u) == 1u);
+      let use_ip2 = (i & 1u) == 1u;
+      let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), use_ip2);
       if (e_vis <= 0.1 || length(pos - ip_center) > ap.pipe_r * 3.1) {
-        pos = ip_center + vec3<f32>(0.0, (acc_hash(i + 3u, ap.step_index) - 0.5) * 0.05, (acc_hash(i + 7u, ap.step_index) - 0.5) * 0.05);
-        // Back-to-back transverse dijet / QGP shower burst inside barrel detector!
-        let th = acc_hash(i + 19u, ap.step_index) * 6.2831853;
-        let cos_p = acc_hash(i + 41u, ap.step_index) * 2.0 - 1.0;
-        let sin_p = sqrt(max(0.0, 1.0 - cos_p * cos_p));
-        let spd = 4.5 + acc_hash(i + 71u, ap.step_index) * 9.5;
-        vel = vec3<f32>(sin_p * cos(th) * spd, sin_p * sin(th) * spd, cos_p * spd * 0.65);
-        e_vis = clamp(1.2 + ap.ip_shower_prob * 2.2, 0.6, 3.5);
+        let cw_n = max(1u, (ap.particle_count * 44u) / 100u);
+        var found_cw = false;
+        var found_ccw = false;
+        var cw_pos = ip_center;
+        var ccw_pos = ip_center;
+        let base_s = i * 1664525u + ap.step_index * 1013904223u;
+        for (var k = 0u; k < 10u; k = k + 1u) {
+          let idx_cw = (base_s + k * 7919u) % cw_n;
+          let p_cw = particles[idx_cw];
+          let side_cw = select(p_cw.pos_e.x > ap.ring_r * 0.65, p_cw.pos_e.x < -ap.ring_r * 0.65, use_ip2);
+          if (!found_cw && p_cw.meta_orb.w < 0.5 && side_cw && abs(p_cw.pos_e.z) < ap.ring_r * 0.42) {
+            found_cw = true;
+            cw_pos = p_cw.pos_e.xyz;
+          }
+          let idx_ccw = cw_n + ((base_s + k * 104729u) % cw_n);
+          let p_ccw = particles[idx_ccw];
+          let side_ccw = select(p_ccw.pos_e.x > ap.ring_r * 0.65, p_ccw.pos_e.x < -ap.ring_r * 0.65, use_ip2);
+          if (!found_ccw && p_ccw.meta_orb.w < 0.5 && side_ccw && abs(p_ccw.pos_e.z) < ap.ring_r * 0.42) {
+            found_ccw = true;
+            ccw_pos = p_ccw.pos_e.xyz;
+          }
+        }
+        if (found_cw && found_ccw) {
+          // Genuine CW + CCW crossing inside detector acceptance -> emit back-to-back transverse dijet burst!
+          pos = 0.5 * (cw_pos + ccw_pos);
+          let th = acc_hash(i + 19u, ap.step_index) * 6.2831853;
+          let cos_p = acc_hash(i + 41u, ap.step_index) * 2.0 - 1.0;
+          let sin_p = sqrt(max(0.0, 1.0 - cos_p * cos_p));
+          let spd = 4.5 + acc_hash(i + 71u, ap.step_index) * 9.5;
+          vel = vec3<f32>(sin_p * cos(th) * spd, sin_p * sin(th) * spd, cos_p * spd * 0.65);
+          e_vis = clamp(1.2 + ap.ip_shower_prob * 2.2, 0.6, 3.5);
+        } else {
+          // No live counter-rotating beams crossing at this IP (dumped/quenched) -> zero shower!
+          pos = ip_center;
+          vel = vec3<f32>(0.0);
+          e_vis = 0.0;
+        }
       }
       lost = 0.0;
     }
@@ -435,8 +494,14 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gamma_ref = sqrt(1.0 + (ap.v_ref * ap.v_ref) * inv_c2);
 
   // 1. Exact Dipoles: centripetal Lorentz bending force q*(v x B_dip) = -gamma * v^2 / R_ring * e_R!
-  //    With e_phi x e_Z = +e_R, for CW beam (+e_phi) we need B_Z = -gamma_ref * v_ref / R_ring * dipole_match!
-  let B_dip_z = -beam_dir * (gamma_ref * ap.v_ref / max(1.0, ap.ring_r)) * ap.dipole_match;
+  //    When attached to live 3D GPU Biot-Savart NbTi dipole coils, sample local B_y(R, Z, phi) directly so
+  //    a single quenched dipole sector drops local bending and flings the beam outward into the collimator!
+  var local_dip = ap.dipole_match;
+  if (ap.bs_ctrl.x > 0.5) {
+    let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
+    local_dip = clamp(bs4.y / max(0.05, ap.bs_ctrl.y), 0.0, 1.8) * ap.dipole_match;
+  }
+  let B_dip_z = -beam_dir * (gamma_ref * ap.v_ref / max(1.0, ap.ring_r)) * local_dip;
 
   // 2. Alternating-Gradient FODO Quadrupole Lattice (12 cells around ring, exact div(B) = 0!):
   //    B_quad = G(phi) * (dz * e_R + dr * e_Z)
@@ -525,6 +590,8 @@ struct AccParams {
   dt: f32, ring_r: f32, pipe_r: f32, dipole_match: f32,
   quad_strength: f32, rf_accel_drive: f32, sync_rad_rate: f32, ip_shower_prob: f32,
   v_ref: f32, c_sim: f32, time_s: f32, beam_energy_tev: f32,
+  bs_rz: vec4<f32>,
+  bs_ctrl: vec4<f32>,
 };
 struct AccParticle { pos_e: vec4<f32>, vel_sp: vec4<f32>, meta_orb: vec4<f32> };
 
@@ -635,26 +702,31 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   const maxBindBytes = Math.max(16 * 1024 * 1024, Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024);
   const safeSize = (bytes, minBytes) => Math.min(maxBindBytes, Math.max(minBytes, bytes));
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 64, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 96, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const particlesBuf = device.createBuffer({
     label: `${label}-particles`,
     size: safeSize(initParticles.byteLength, 48),
     usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC
   });
+  const dummyBiotBuf = device.createBuffer({ label: `${label}-biot-dummy`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
   const telBuf = device.createBuffer({ label: `${label}-tel`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
   const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
   let snapReadBuf = null;
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v1',
+    cacheKey: 'ulg-accelerator-pic-fodo.v2',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
-    bindings: [computeBufferBinding(0, 'uniform'), computeBufferBinding(1, 'storage')]
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'storage'),
+      computeBufferBinding(2, 'read-only-storage')
+    ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-reduce.v1',
+    cacheKey: 'ulg-accelerator-reduce.v2',
     label: `${label}-reduce`,
     code: ACCELERATOR_REDUCE_WGSL,
     entryPoint: 'reduce_accelerator_telemetry',
@@ -665,14 +737,27 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     ]
   });
 
-  const bgPic = createCachedExplicitBindGroup(device, {
+  let attachedMachine = null;
+  let boundBiotBuf = dummyBiotBuf;
+  const buildPicBindGroup = (bBuf) => createCachedExplicitBindGroup(device, {
     layout: picPipe.bindGroupLayout,
     label: `${label}-bg-pic`,
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: particlesBuf } }
+      { binding: 1, resource: { buffer: particlesBuf } },
+      { binding: 2, resource: { buffer: bBuf } }
     ]
   });
+  let bgPic = buildPicBindGroup(boundBiotBuf);
+
+  function attachBiotSavartGrid(machineSession = null) {
+    attachedMachine = machineSession || null;
+    const nextBuf = attachedMachine?.getResidentBiotSavartGridBuffer?.() || dummyBiotBuf;
+    if (nextBuf !== boundBiotBuf) {
+      boundBiotBuf = nextBuf;
+      bgPic = buildPicBindGroup(boundBiotBuf);
+    }
+  }
   const bgRed = createCachedExplicitBindGroup(device, {
     layout: redPipe.bindGroupLayout,
     label: `${label}-bg-red`,
@@ -720,7 +805,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   let lastTelemetry = buildTelemetry(0.0);
 
   function writeParams(dtPic) {
-    const ab = new ArrayBuffer(64);
+    const ab = new ArrayBuffer(96);
     new Uint32Array(ab, 0, 4).set([
       particleCount,
       stepIndex,
@@ -741,8 +826,11 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     const ipProb = (state.collidingMode && metrics.fodoStable && dipoleMatch > 0.55)
       ? Math.min(1.8, 0.45 + state.beamSurvivalFracGpu * 0.9)
       : 0.0;
+    const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
+    const useBiot = Boolean(bsInfo?.active && boundBiotBuf !== dummyBiotBuf);
+    const rz = bsInfo?.rzBounds || [7.5, 8.9, -0.7, 0.7];
 
-    new Float32Array(ab, 16, 12).set([
+    new Float32Array(ab, 16, 20).set([
       dtPic,
       metrics.visualRingRadiusM,
       metrics.visualPipeRadiusM,
@@ -754,7 +842,9 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       14.0,
       40.0,
       simTimeS,
-      metrics.beamEnergyTeV
+      metrics.beamEnergyTeV,
+      rz[0], rz[1], rz[2], rz[3],
+      useBiot ? 1.0 : 0.0, Math.max(0.05, state.dipoleFieldT), 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -853,7 +943,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [paramsBuf, particlesBuf, telBuf, telReadBuf, snapReadBuf]) {
+    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
   }
@@ -869,6 +959,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
     getResidentParticlesBuffer: () => particlesBuf,
+    attachBiotSavartGrid,
+    isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),
     setRuntimeParams,
     readParticleSample,
     step,

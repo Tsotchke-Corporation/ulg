@@ -27,6 +27,7 @@ import {
   resolveTokamakNuclearFusionBank,
   resolveTokamakWallMaterials
 } from './tokamakFusionGpu.js';
+import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
@@ -307,6 +308,9 @@ struct StellaratorParams {
   time_s: f32,
   pad0: f32,
   pad1: f32,
+
+  bs_rz: vec4<f32>,    // (r_min, r_max, z_min, z_max) of live 3D toroidal Biot-Savart grid
+  bs_ctrl: vec4<f32>,  // x = use_biot_grid (0/1), y = ref_b0_t, z = 0, w = 0
 };
 
 struct StellaratorParticle {
@@ -317,6 +321,9 @@ struct StellaratorParticle {
 
 @group(0) @binding(0) var<uniform> sp: StellaratorParams;
 @group(0) @binding(1) var<storage, read_write> particles: array<StellaratorParticle>;
+@group(0) @binding(2) var<storage, read> biot_grid: array<vec4<f32>>;
+
+${SAMPLE_BIOT_SAVART_GRID_WGSL}
 
 fn stel_hash(a: u32, b: u32) -> f32 {
   var h = a * 747796405u + b * 2891336453u + 1013904223u;
@@ -379,7 +386,15 @@ fn eval_stel_B(pos: vec3<f32>) -> vec4<f32> {
     B_R = B_R + rip * (sp.r0_m / R) * 0.35;
   }
 
-  let B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
+  var B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
+  if (sp.bs_ctrl.x > 0.5) {
+    // Live 3D GPU Biot-Savart magnetic field integrated directly from the twisted modular coils!
+    // Replaces analytic toroidal field with real 3D coil B(x) AND modulates the local helical
+    // rotational-transform field by |B_biot| / B0 so a quenched modular coil opens a true local hole!
+    let bs4 = sample_biot_savart_toroidal(pos, sp.bs_rz);
+    let b_ratio = clamp(bs4.w / max(0.05, sp.bs_ctrl.y), 0.0, 2.2);
+    B_vec = bs4.xyz + (e_R * B_R + e_Z * B_Z) * b_ratio;
+  }
   return vec4<f32>(B_vec, psi_now);
 }
 
@@ -499,6 +514,8 @@ struct StellaratorParams {
   delta: f32, b0_t: f32, psi_scale: f32, axis_exc: f32,
   eps_ripple: f32, core_temp_kev: f32, alpha_birth_prob: f32, charge_to_mass: f32,
   c_sim: f32, time_s: f32, pad0: f32, pad1: f32,
+  bs_rz: vec4<f32>,
+  bs_ctrl: vec4<f32>,
 };
 struct StellaratorParticle { pos_e: vec4<f32>, vel_sp: vec4<f32>, meta_orb: vec4<f32> };
 
@@ -622,26 +639,31 @@ export function createStellaratorFusionSessionWebGpu(device, {
   const maxBindBytes = Math.max(16 * 1024 * 1024, Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024);
   const safeSize = (bytes, minBytes) => Math.min(maxBindBytes, Math.max(minBytes, bytes));
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 80, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 112, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const particlesBuf = device.createBuffer({
     label: `${label}-particles`,
     size: safeSize(initParticles.byteLength, 48),
     usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC
   });
+  const dummyBiotBuf = device.createBuffer({ label: `${label}-biot-dummy`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
   const telBuf = device.createBuffer({ label: `${label}-tel`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
   const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
   let snapReadBuf = null;
   device.queue.writeBuffer(particlesBuf, 0, initParticles);
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v1',
+    cacheKey: 'ulg-stellarator-pic-boris.v2',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
-    bindings: [computeBufferBinding(0, 'uniform'), computeBufferBinding(1, 'storage')]
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'storage'),
+      computeBufferBinding(2, 'read-only-storage')
+    ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-reduce.v1',
+    cacheKey: 'ulg-stellarator-reduce.v2',
     label: `${label}-reduce`,
     code: STELLARATOR_REDUCE_WGSL,
     entryPoint: 'reduce_stellarator_telemetry',
@@ -652,14 +674,27 @@ export function createStellaratorFusionSessionWebGpu(device, {
     ]
   });
 
-  const bgPic = createCachedExplicitBindGroup(device, {
+  let attachedMachine = null;
+  let boundBiotBuf = dummyBiotBuf;
+  const buildPicBindGroup = (bBuf) => createCachedExplicitBindGroup(device, {
     layout: picPipe.bindGroupLayout,
     label: `${label}-bg-pic`,
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: particlesBuf } }
+      { binding: 1, resource: { buffer: particlesBuf } },
+      { binding: 2, resource: { buffer: bBuf } }
     ]
   });
+  let bgPic = buildPicBindGroup(boundBiotBuf);
+
+  function attachBiotSavartGrid(machineSession = null) {
+    attachedMachine = machineSession || null;
+    const nextBuf = attachedMachine?.getResidentBiotSavartGridBuffer?.() || dummyBiotBuf;
+    if (nextBuf !== boundBiotBuf) {
+      boundBiotBuf = nextBuf;
+      bgPic = buildPicBindGroup(boundBiotBuf);
+    }
+  }
   const bgRed = createCachedExplicitBindGroup(device, {
     layout: redPipe.bindGroupLayout,
     label: `${label}-bg-red`,
@@ -800,10 +835,13 @@ export function createStellaratorFusionSessionWebGpu(device, {
   let lastTelemetry = evolveStellaratorThermodynamics(0.0);
 
   function writeParams(dtPic) {
-    const ab = new ArrayBuffer(80);
+    const ab = new ArrayBuffer(112);
     new Uint32Array(ab, 0, 4).set([particleCount, stepIndex, eq.fieldPeriods, state.allowRespawn ? 1 : 0]);
     const alphaBirthProb = Math.min(0.32, (lastTelemetry.fusionPowerMW / 450.0) * 0.20);
-    new Float32Array(ab, 16, 16).set([
+    const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
+    const useBiot = Boolean(bsInfo?.active && boundBiotBuf !== dummyBiotBuf);
+    const rz = bsInfo?.rzBounds || [3.5, 7.5, -2.5, 2.5];
+    new Float32Array(ab, 16, 24).set([
       dtPic,
       eq.R0,
       eq.a,
@@ -819,7 +857,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
       32.0,
       simTimeS,
       0.0,
-      0.0
+      0.0,
+      rz[0], rz[1], rz[2], rz[3],
+      useBiot ? 1.0 : 0.0, eq.B0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -918,7 +958,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [paramsBuf, particlesBuf, telBuf, telReadBuf, snapReadBuf]) {
+    for (const b of [paramsBuf, particlesBuf, dummyBiotBuf, telBuf, telReadBuf, snapReadBuf]) {
       try { b?.destroy(); } catch {}
     }
   }
@@ -934,6 +974,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
     getStateParams: () => ({ ...state }),
     getTelemetry: () => lastTelemetry,
     getResidentParticlesBuffer: () => particlesBuf,
+    attachBiotSavartGrid,
+    isBiotSavartGridAttached: () => Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf),
     setRuntimeParams,
     readParticleSample,
     step,

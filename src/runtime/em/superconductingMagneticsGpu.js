@@ -336,6 +336,32 @@ export function buildSuperconductingCoilAssembly({
       }
     }
 
+    // 2b. Central Solenoid (CS) Superconducting Nb3Sn Stack (closed horizontal loops inside inboard bore, div(J) == 0!)
+    const rCs = Math.max(0.38, R0 - a * 1.92);
+    const csTurns = 240;
+    const iCs = (B0 > 0.05 && IpMA > 0.05) ? (IpMA * 1e6 * 0.22) / csTurns : 0.0;
+    const cidCs = addCircuit({
+      name: 'CS-STACK', role: 1, nominalI: iCs, turns: csTurns,
+      areaCondM2: 0.0022, fSc: 0.36, dumpOhm: 0.12, matIdx: scMatIdx, bathK
+    });
+    const csSegs = 20;
+    const csZLevels = [-1.15, -0.69, -0.23, 0.23, 0.69, 1.15];
+    for (const zf of csZLevels) {
+      const zCs = zf * kappa * a;
+      for (let k = 0; k < csSegs; k += 1) {
+        const p0 = (k / csSegs) * Math.PI * 2;
+        const p1 = ((k + 1) / csSegs) * Math.PI * 2;
+        pushSeg(
+          rCs * Math.cos(p0), zCs, rCs * Math.sin(p0),
+          rCs * Math.cos(p1), zCs, rCs * Math.sin(p1),
+          {
+            circuitId: cidCs, turns: csTurns, currentA: iCs, tempK: bathK,
+            matIdx: scMatIdx, role: 0, bLocalInit: Math.min(12.5, B0 * 2.1), radiusM: 0.12
+          }
+        );
+      }
+    }
+
     // 3. Conductive Austenitic Stainless Steel (Fe70Cr19Ni11) Vacuum Vessel Eddy-Current Shell:
     //    - 4 toroidal rings (dl || e_phi, opposing PF/plasma flux ramps via signed Faraday Lenz's Law)
     //    - 6 poloidal D-shaped vessel ribs (dl || e_pol, opposing TF coil quench flux drops via signed Lenz's Law!)
@@ -398,9 +424,11 @@ export function buildSuperconductingCoilAssembly({
       +(a * kappa * 1.25 + axisExc)
     ];
 
-    // 1. 40 Modular Toroidal Coils grouped into 20 electrical circuits (2 adjacent coils/circuit)
-    //    Follow the 3D helical magnetic axis (rAx, zAx) with exact Ampère turn count (scale == 1.0!)
-    //    -> B(axis) = 3.00 T purely from raw Biot-Savart!
+    // 1. 40 Non-Planar 3D Twisted Modular Coils grouped into 20 electrical circuits (2 adjacent coils/circuit)
+    //    Parameterized directly from (iotaEdge, kappa, delta, fieldPeriods) following the 3D helical axis
+    //    with exact Ampère turn count (scale == 1.0!) -> B(axis) = 3.00 T purely from raw Biot-Savart!
+    const deltaStel = Number.isFinite(Number(geom.delta)) ? Math.max(0.0, Math.min(0.65, Number(geom.delta))) : 0.45;
+    const iotaEdgeStel = Number.isFinite(Number(geom.iotaEdge)) ? Math.max(0.25, Math.min(2.0, Number(geom.iotaEdge))) : 0.96;
     const nMod = 40;
     const nModCirc = 20;
     const iNomMod = 18500.0;
@@ -408,7 +436,21 @@ export function buildSuperconductingCoilAssembly({
     const nTurnsMod = Math.max(10, Math.round((2.0 * Math.PI * R0 * refB) / (MU0 * nMod * iNomMod)));
     const initIMod = B0 > 0.05 ? (2.0 * Math.PI * R0 * B0) / (MU0 * nMod * nTurnsMod) : 0.0;
     const rCoil = a * 1.95;
+    const coilEllip = Math.sqrt(Math.max(1.0, Math.min(2.2, kappa)));
+    const twistRad = Math.min(0.11, 0.048 * (iotaEdgeStel / 0.96) * (5.0 / Math.max(2, Np)));
     const segsPerCoil = 18;
+
+    const evalModPt = (phiC, th) => {
+      const rAx = R0 + axisExc * Math.cos(Np * phiC);
+      const zAx = -axisExc * Math.sin(Np * phiC);
+      const al = 0.5 * Np * phiC;
+      const uLoc = (rCoil / coilEllip) * (Math.cos(th) - 0.16 * deltaStel * Math.sin(th) * Math.sin(th));
+      const vLoc = (rCoil * coilEllip * 0.86) * Math.sin(th);
+      const rP = Math.max(0.45, rAx + uLoc * Math.cos(al) - vLoc * Math.sin(al));
+      const yP = zAx + uLoc * Math.sin(al) + vLoc * Math.cos(al);
+      const phiP = phiC + twistRad * Math.sin(2.0 * th - Np * phiC);
+      return [rP * Math.cos(phiP), yP, rP * Math.sin(phiP), rP];
+    };
 
     for (let g = 0; g < nModCirc; g += 1) {
       const cid = addCircuit({
@@ -418,31 +460,26 @@ export function buildSuperconductingCoilAssembly({
       for (let sub = 0; sub < 2; sub += 1) {
         const c = g * 2 + sub;
         const phiC = (c / nMod) * Math.PI * 2;
-        const cp = Math.cos(phiC); const sp = Math.sin(phiC);
-        const rAx = R0 + axisExc * Math.cos(Np * phiC);
-        const zAx = -axisExc * Math.sin(Np * phiC);
         for (let k = 0; k < segsPerCoil; k += 1) {
           const t0 = (k / segsPerCoil) * Math.PI * 2;
           const t1 = ((k + 1) / segsPerCoil) * Math.PI * 2;
-          const rA = Math.max(0.45, rAx + rCoil * Math.cos(t0));
-          const yA = zAx + rCoil * Math.sin(t0);
-          const rB = Math.max(0.45, rAx + rCoil * Math.cos(t1));
-          const yB = zAx + rCoil * Math.sin(t1);
-          pushSeg(rA * cp, yA, rA * sp, rB * cp, yB, rB * sp, {
+          const pA = evalModPt(phiC, t0);
+          const pB = evalModPt(phiC, t1);
+          pushSeg(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], {
             circuitId: cid, turns: nTurnsMod, currentA: initIMod, tempK: bathK,
-            matIdx: scMatIdx, role: 0, bLocalInit: B0 * (R0 / Math.max(0.5, 0.5 * (rA + rB))), radiusM: 0.07
+            matIdx: scMatIdx, role: 0, bLocalInit: B0 * (R0 / Math.max(0.5, 0.5 * (pA[3] + pB[3]))), radiusM: 0.07
           });
         }
       }
     }
 
-    // 2. 4 Balanced (+I_h, -I_h, +I_h, -I_h) l=2 Superconducting Helical Windings!
+    // 2. 4 Balanced (+I_h, -I_h, +I_h, -I_h) l=2 Superconducting Helical Windings scaled with iotaEdge!
     //    EXACT ZERO net toroidal current (I_p == 0), generating closed nested 3D magnetic
     //    flux surfaces & real rotational transform iota PURELY from raw 3D Biot-Savart!
     const nHelSegs = 120;
     const rHel = a * 1.62;
     const nTurnsHel = 68;
-    const iHelAbs = B0 > 0.05 ? (1.28e6 * (B0 / 3.0) * (R0 / 5.5)) / nTurnsHel : 0.0;
+    const iHelAbs = B0 > 0.05 ? (1.28e6 * (B0 / 3.0) * (R0 / 5.5) * Math.max(0.35, iotaEdgeStel / 0.96)) / nTurnsHel : 0.0;
     for (let h = 0; h < 4; h += 1) {
       const sgn = h % 2 === 0 ? 1.0 : -1.0;
       const cid = addCircuit({
@@ -588,6 +625,45 @@ export function buildSuperconductingCoilAssembly({
             r0e * Math.cos(phiS0), y0e, r0e * Math.sin(phiS0),
             { circuitId: cidQ, turns: nTurnsQuad, currentA: initIQuad * qAlt, tempK: bathK, matIdx: idxNbTi, role: 0, bLocalInit: Bdip * 0.75, radiusM: 0.18 }
           );
+        }
+      }
+    }
+
+    // Superconducting IP1 (ATLAS 2.0 T, phi = 0) & IP2 (CMS 3.8 T, phi = pi) Detector Solenoid Coils
+    // Closed circular loops coaxial with beam tangent e_phi so axial B_det emerges PURELY from raw 3D Biot-Savart
+    // (ZERO fabricated b_ax constant in particleAcceleratorGpu.js; kept BEFORE SRF-Nb-CAVITY circuit!)
+    const bDetTarget = Bdip > 0.05 ? Math.min(3.8, Bdip * 0.30) : 0.0;
+    const nTurnsDet = 180;
+    const detLenM = 2.0;
+    const nDetRings = 4;
+    const iDetNom = bDetTarget > 0.01 ? (bDetTarget * detLenM) / (MU0 * nDetRings * nTurnsDet) : 0.0;
+    const cidDet = addCircuit({
+      name: 'DET-SOLENOID', role: 1, nominalI: iDetNom, turns: nTurnsDet,
+      areaCondM2: 0.0014, fSc: 0.38, dumpOhm: 0.08, matIdx: idxNbTi, bathK: 4.2
+    });
+    const rDetSol = pipeR * 1.65;
+    const detSegs = 12;
+    for (const [phiIp, sgnIp] of [[0.0, 1.0], [Math.PI, -1.0]]) {
+      const cIp = Math.cos(phiIp);
+      const sIp = Math.sin(phiIp);
+      for (let ri = 0; ri < nDetRings; ri += 1) {
+        const sOff = ((ri + 0.5) / nDetRings - 0.5) * detLenM;
+        const cx = ringR * cIp - sIp * sOff;
+        const cz = ringR * sIp + cIp * sOff;
+        for (let k = 0; k < detSegs; k += 1) {
+          const a0 = (k / detSegs) * Math.PI * 2;
+          const a1 = ((k + 1) / detSegs) * Math.PI * 2;
+          // Local loop in (e_R, e_Y) plane around beam tangent e_phi -> Biot-Savart generates axial B_phi!
+          const p0x = cx + cIp * rDetSol * Math.cos(a0);
+          const p0y = rDetSol * Math.sin(a0);
+          const p0z = cz + sIp * rDetSol * Math.cos(a0);
+          const p1x = cx + cIp * rDetSol * Math.cos(a1);
+          const p1y = rDetSol * Math.sin(a1);
+          const p1z = cz + sIp * rDetSol * Math.cos(a1);
+          pushSeg(p0x, p0y, p0z, p1x, p1y, p1z, {
+            circuitId: cidDet, turns: nTurnsDet * sgnIp, currentA: iDetNom, tempK: 4.2,
+            matIdx: idxNbTi, role: 0, bLocalInit: Math.max(0.5, bDetTarget), radiusM: 0.14
+          });
         }
       }
     }

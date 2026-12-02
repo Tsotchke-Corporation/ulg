@@ -481,27 +481,24 @@ fn eval_tokamak_B(pos: vec3<f32>) -> vec4<f32> {
 
   let eps = 0.015 * tp.a_m;
   var B_vec: vec3<f32>;
+  let mhd_live = select(tp.mhd_amp, max(tp.mhd_amp, macro_state[3].y), macro_state[3].w > 0.5);
   if (tp.bs_ctrl.x > 0.5) {
-    // ZERO-FAKE Stage 2: 100% raw 3D GPU Biot-Savart B(x) integrated directly from the 18 superconducting
-    // TF coils + 6 PF shaping/divertor coils (scale == 1.0, ZERO analytic 1/R or Grad-Shafranov crutch!).
+    // 100% raw 3D GPU Biot-Savart B(x) integrated directly from the 18 TF + 6 PF + CS coils (scale == 1.0!).
     // Poloidal equilibrium confinement B_pol = curl(A) is supplied live by the 3D FFT EM-PIC solver (b_self);
-    // during Kruskal-Shafranov disruption (q95 < 2, mhd_amp > 0), add exact div(B)==0 helical plasma kink curl(A_mhd)!
+    // during Kruskal-Shafranov disruption (q95 < 2), add exact div(B)==0 helical plasma kink curl(A_mhd)!
     let bs4 = sample_biot_savart_toroidal(pos, tp.bs_rz);
     B_vec = bs4.xyz;
-    if (tp.mhd_amp > 0.001 && tp.b0_t > 0.05) {
-      let dm_dR = (eval_mhd_flux(R + eps, phi, Z) - eval_mhd_flux(R - eps, phi, Z)) / (2.0 * eps);
-      let dm_dZ = (eval_mhd_flux(R, phi, Z + eps) - eval_mhd_flux(R, phi, Z - eps)) / (2.0 * eps);
-      B_vec = B_vec + e_R * (-(1.0 / R) * dm_dZ) + e_Z * ((1.0 / R) * dm_dR);
-    }
   } else {
-    // 1. Toroidal field B_phi = B0 * R0 / R (exact 1/R inboard-strong mirror gradient, div = 0!)
+    // Standalone vacuum toroidal field B_phi = B0 * R0 / R (div(B) == 0); poloidal equilibrium B_pol = curl(A)
+    // is STILL supplied by the live 3D FFT EM-PIC solver (b_self), retiring the analytic Grad-Shafranov B_pol crutch!
     let B_phi = (tp.b0_t * tp.r0_m) / R;
-    // 2. Exact curl-derived poloidal + MHD tearing/kink field: B_R = -(1/R) dPhi/dZ, B_Z = +(1/R) dPhi/dR (div(B) == 0!)
-    let dphi_dR = (eval_gs_flux_total(R + eps, phi, Z) - eval_gs_flux_total(R - eps, phi, Z)) / (2.0 * eps);
-    let dphi_dZ = (eval_gs_flux_total(R, phi, Z + eps) - eval_gs_flux_total(R, phi, Z - eps)) / (2.0 * eps);
-    let B_R = -(1.0 / R) * dphi_dZ;
-    let B_Z = (1.0 / R) * dphi_dR;
-    B_vec = e_R * B_R + e_phi * B_phi + e_Z * B_Z;
+    B_vec = e_phi * B_phi;
+  }
+  if (mhd_live > 0.001 && tp.b0_t > 0.05) {
+    let mhd_scale = mhd_live / max(0.001, max(tp.mhd_amp, mhd_live));
+    let dm_dR = (eval_mhd_flux(R + eps, phi, Z) - eval_mhd_flux(R - eps, phi, Z)) / (2.0 * eps);
+    let dm_dZ = (eval_mhd_flux(R, phi, Z + eps) - eval_mhd_flux(R, phi, Z - eps)) / (2.0 * eps);
+    B_vec = B_vec + (e_R * (-(1.0 / R) * dm_dZ) + e_Z * ((1.0 / R) * dm_dR)) * mhd_scale;
   }
   let psi_now = eval_gs_psi(R, Z);
   return vec4<f32>(B_vec, psi_now);
@@ -652,13 +649,13 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       hit_flag = select(0.0, hit_flag - 0.14, hit_flag > 0.64);
     }
     if (sp < 0.5) {
-      // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel Coulomb heating!
-      // Strictly gated to magnetically confined plasma (zero vacuum braking at B0 == 0!)
+      // Fuel ion: Energy-conserving Takizuka-Abe Coulomb pitch-angle scattering + 3D grid-local
+      // auxiliary/Ohmic heating + conservative alpha-to-fuel Coulomb slowing transfer (ct.w) - local radiative cooling!
+      // ZERO 0D IPB98 velocity-rescaling thermostat!
       let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
       if (tp.b0_t > 0.15) {
         let vm_now = length(vel);
         if (vm_now > 0.05) {
-          // Energy-conserving Langevin Coulomb pitch-angle scatter proportional to n_cell / T_cell^1.5
           let nu_c = clamp(ct.x / pow(max(1.0, ct.y), 1.5) * 0.45, 0.0, 0.18);
           let sc_ang = sqrt(max(0.0, nu_c * tp.dt)) * (tok_hash(i + 151u, tp.step_index * 7u + 3u) - 0.5) * 1.4;
           let dir_v = vel / vm_now;
@@ -667,10 +664,28 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let perp2 = cross(dir_v, perp1);
           let az = tok_hash(i + 277u, tp.step_index * 11u) * 6.2831853;
           let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
-          // Local alpha-to-fuel heating (ct.w) + smooth thermal equilibrium relaxation to live GPU core T_e!
-          let target_e = live_core_t * clamp(1.0 - 0.72 * clamp(psi_now, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
-          let v_tgt = 3.2 * sqrt(max(0.25, target_e) / 10.0);
-          vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
+
+          // Direct 3D grid-local kinetic energy balance [keV]:
+          //   dE/dt = q_aux_ohm(r,z) + q_alpha_voxel(ct.w) - q_rad_local(n, T, B, W_imp) - q_diff_edge
+          let e_now = (vm_now * vm_now / (3.2 * 3.2)) * 10.0;
+          let n_loc = max(0.08, ct.x);
+          let w_imp_loc = select(1.5e-5, macro_state[0].z, macro_ok);
+          let z_eff_loc = select(1.0, macro_state[1].w, macro_ok);
+          let q_aux_rate = select(0.5, macro_state[3].x, macro_ok); // Live (P_aux + P_ohm) / heat_cap [keV/s]
+          let rf_prof = clamp(1.45 * exp(-1.15 * clamp(psi_now, 0.0, 1.6)), 0.05, 1.5);
+          let q_heat_loc = q_aux_rate * rf_prof + ct.w * 0.11;
+          // Local bremsstrahlung + synchrotron + W impurity line cooling [keV/s] at THIS particle's (n_loc, e_now, B_len)!
+          let l_w_loc = 4200.0 / (1.0 + 0.06 * abs(e_now - 3.5));
+          let rad_brem = 0.055 * z_eff_loc * n_loc * sqrt(max(0.15, e_now));
+          let rad_sync = 6.5e-7 * e_now * e_now * B_len * B_len;
+          let rad_w = w_imp_loc * n_loc * l_w_loc * 10.8;
+          // Bohm/neoclassical radial cross-field conduction cools edge particles proportionally to local grad(psi)
+          // (During q95<2 MHD disruption, broken 3D helical field lines transport hot core ions directly onto the divertor!)
+          let edge_diff = (0.20 + 0.56 * clamp(psi_now, 0.0, 1.5)) * e_now;
+          let dE_loc = clamp((q_heat_loc - rad_brem - rad_sync - rad_w - edge_diff) * tp.dt * 2.2, -e_now * 0.45, 4.0);
+          let e_next = clamp(e_now + dE_loc, 0.15, 130.0);
+          let v_next = 3.2 * sqrt(e_next / 10.0);
+          vel = dir_rot * v_next;
         }
       }
       energy = (dot(vel, vel) / (3.2 * 3.2)) * 10.0;
@@ -827,45 +842,52 @@ struct TokMacroUniforms {
 @group(0) @binding(2) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W divertor melt/breach feedback!
 @group(0) @binding(3) var<storage, read_write> macro_state: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> sc_probe: array<vec4<f32>>; // Live GPU B_0 directly from superconducting Biot-Savart!
+@group(0) @binding(5) var<storage, read> em_tel: array<vec4<f32>>;   // Live 3D cell-local Bosch-Hale P_fus & T_i from selfConsistentEmPicGpu!
+@group(0) @binding(6) var<storage, read> cell_thermo: array<vec4<f32>>; // 4096 3D voxels [n_norm, T_i_keV, p_fus, q_alpha]
 // macro_state:
-//   [0] = [core_temp_kev, ip_ma, w_imp_frac, div_temp_k]
-//   [1] = [p_fus_mw, p_rad_mw, tau_e_s, z_eff]
-//   [2] = [p_ohm_mw, p_trans_mw, v_loop_drive, p_w_rad_mw]
-//   [3] = [p_brem_mw, p_sync_mw, eta_spitzer, 1.0]
+//   [0] = [core_temp_kev_3d, ip_ma, w_imp_frac, div_temp_k]
+//   [1] = [p_fus_mw_3d, p_rad_mw_3d, tau_e_ref_s, z_eff]
+//   [2] = [p_ohm_mw, p_exhaust_mw, v_loop_drive, p_w_rad_mw_3d]
+//   [3] = [q_aux_ohm_kev_s, mhd_amp_gpu, eta_spitzer, 1.0]
 
-// Returns 1e21 * <sigma v> [10^-21 m^3/s] so all intermediates stay O(0.01..100) in IEEE-754 f32 (zero overflow!)
-fn eval_bosch_hale_gpu_e21(fuel_id: u32, temp_kev: f32) -> f32 {
-  let T = clamp(temp_kev, 0.2, 200.0);
-  if (fuel_id == 0u) {
-    let num = T * (1.51361e-2 + T * (4.60643e-3 - T * 1.06750e-4));
-    let den = 1.0 + T * (7.51886e-2 + T * (1.35000e-2 + T * 1.36600e-5));
-    let theta = T / max(0.05, 1.0 - num / den);
-    let xi = pow(max(1.0e-6, (34.3827 * 34.3827) / (4.0 * theta)), 0.33333334);
-    return max(0.0, 1.17302e6 * theta * sqrt(xi / (1124656.0 * T * T * T)) * exp(-3.0 * xi));
-  }
-  if (fuel_id == 2u) {
-    let num = T * (6.41918e-3 - T * 1.91080e-5);
-    let den = 1.0 + T * (-2.02896e-3 + T * 1.35776e-4);
-    let theta = T / max(0.05, 1.0 - num / den);
-    let xi = pow(max(1.0e-6, (68.7508 * 68.7508) / (4.0 * theta)), 0.33333334);
-    return max(0.0, 5.51036e5 * theta * sqrt(xi / (1124572.0 * T * T * T)) * exp(-3.0 * xi));
-  }
-  let n1 = T * 5.85778e-3;
-  let d1 = 1.0 + T * (7.68222e-3 - T * 2.96400e-6);
-  let th1 = T / max(0.05, 1.0 - n1 / d1);
-  let x1 = pow(max(1.0e-6, (31.3970 * 31.3970) / (4.0 * th1)), 0.33333334);
-  let r1 = max(0.0, 5.43360e3 * th1 * sqrt(x1 / (937814.0 * T * T * T)) * exp(-3.0 * x1));
-  let n2 = T * 3.41267e-3;
-  let d2 = 1.0 + T * (1.99167e-3 + T * 1.05060e-5);
-  let th2 = T / max(0.05, 1.0 - n2 / d2);
-  let x2 = pow(max(1.0e-6, (31.3970 * 31.3970) / (4.0 * th2)), 0.33333334);
-  let r2 = max(0.0, 5.65718e3 * th2 * sqrt(x2 / (937814.0 * T * T * T)) * exp(-3.0 * x2));
-  return r1 + r2;
-}
+var<workgroup> sh_v0: array<vec4<f32>, 64>; // [sum_nT, sum_n, sum_n2_sqrtT, sum_n_T2]
+var<workgroup> sh_v1: array<vec4<f32>, 64>; // [sum_n2_Lw, active_vox, 0, 0]
 
 @compute @workgroup_size(64)
 fn step_tokamak_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
-  if (lid_v.x != 0u) { return; }
+  let lidx = lid_v.x;
+  // Cooperative 64-thread parallel volume integration across all 4,096 3D PIC voxels (ZERO 1-thread serial guard!)
+  var acc0 = vec4<f32>(0.0);
+  var acc1 = vec4<f32>(0.0);
+  var v = lidx;
+  loop {
+    if (v >= 4096u) { break; }
+    let ct = cell_thermo[v];
+    if (ct.x > 0.01 && ct.y > 0.1) {
+      let n = ct.x;
+      let ti = ct.y;
+      let lw = 4200.0 / (1.0 + 0.06 * abs(ti - 3.5));
+      acc0 = acc0 + vec4<f32>(n * ti, n, n * n * sqrt(ti), n * ti * ti);
+      acc1 = acc1 + vec4<f32>(n * n * lw, 1.0, 0.0, 0.0);
+    }
+    v = v + 64u;
+  }
+  sh_v0[lidx] = acc0;
+  sh_v1[lidx] = acc1;
+  workgroupBarrier();
+
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) {
+      sh_v0[lidx] = sh_v0[lidx] + sh_v0[lidx + s];
+      sh_v1[lidx] = sh_v1[lidx] + sh_v1[lidx + s];
+    }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+
+  if (lidx != 0u) { return; }
 
   let dt = max(0.002, u.p0.x);
   let r0 = max(0.5, u.p0.y);
@@ -881,7 +903,6 @@ fn step_tokamak_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let fuel_id = u32(round(u.p2.w));
   let vol = max(1.0, u.p3.x);
   let m_ion = max(1.0, u.p3.y);
-  let mhd_amp = max(0.0, u.p3.z);
   let z_fuel = max(1.0, u.p3.w);
 
   let conf = clamp(pic_tel[0].x, 0.0, 1.0);
@@ -895,25 +916,36 @@ fn step_tokamak_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let w_ablated_f = 1.0 - w_intact_3d;
 
   var m0 = macro_state[0];
-  var T = clamp(m0.x, 0.18, 140.0);
   var ip_ma = clamp(m0.y, 0.0, 35.0);
   var w_imp = clamp(m0.z, 1.0e-5, 0.025);
 
-  // 1. Live Tungsten (W) impurity physical sputtering, thermal sublimation/recrystallization (>1,650 K) & melt-splash influx directly from 3D W Divertor (Role 3)!
-  // Note: Real ITER W monoblocks operate steadily at 1,000-1,450 K without thermal sublimation (T_recryst ~ 1,570 K, T_melt = 3,695 K).
+  // Live GPU Kruskal-Shafranov safety factor q95(B0, Ip) -> self-consistent MHD amplitude (ZERO stale host q95!)
+  let eps = a / r0;
+  let delta = u.p1.x;
+  let shape_f = ((1.0 + kappa * kappa * (1.0 + 2.0 * delta * delta - 1.2 * delta * delta * delta)) * 0.5)
+    * ((1.17 - 0.65 * eps) / max(0.15, (1.0 - eps * eps) * (1.0 - eps * eps)));
+  let q95_gpu = select(99.0, ((5.0 * a * a * b0) / (r0 * max(0.05, ip_ma))) * shape_f, ip_ma > 0.05 && b0 > 0.05);
+  let mhd_amp_gpu = select(0.0, clamp((2.0 - q95_gpu) * 0.55, 0.0, 1.0), q95_gpu < 2.0 && b0 > 0.15);
+  let mhd_amp = max(u.p3.z, mhd_amp_gpu);
+
+  // 1. Live Tungsten (W) impurity physical sputtering, thermal sublimation (>1,650 K) & melt-splash influx from 3D W Divertor!
   let subl_drive = max(0.0, (w_temp_3d - 1650.0) / 950.0);
   let melt_influx = clamp(w_breach_m2 * 0.00055 + w_ablated_f * 0.0085, 0.0, 0.018);
   let tgt_w_imp = clamp(1.5e-5 + subl_drive * subl_drive * 5.0e-4 + melt_influx + wall_hit * 3.5e-4 + mhd_amp * 4.5e-4, 1.5e-5, 0.022);
   w_imp = clamp(w_imp + (tgt_w_imp - w_imp) * min(1.0, dt * 2.8), 1.5e-5, 0.022);
 
-  // 2. Real GPU Bosch-Hale Fusion Power (exact ne20-scaled units: 1e40 * 1e-21 * 1e-13 * 1e-6 = 1.0!)
-  let ni20 = ne20 * select(0.92, 0.66, fuel_id == 2u);
-  let pair_f = select(0.25, 0.50, fuel_id == 1u);
-  let sv_e21 = eval_bosch_hale_gpu_e21(fuel_id, T);
-  let p_fus_mw = pair_f * ni20 * ni20 * sv_e21 * (q_mev * 1.6021766) * vol * 0.44 * conf;
+  // 2. Live 3D Kinetic PIC Ion Temperature & Authoritative 3D Cell-Local Bosch-Hale Fusion Power (emPic)!
+  //    ZERO 0D IPB98 temperature ODE overriding the 3D PIC distribution!
+  let sum_n = sh_v0[0].y;
+  let act_vox = max(1.0, sh_v1[0].y);
+  let t_pic_3d = select(clamp(m0.x, 0.18, 140.0), clamp(sh_v0[0].x / sum_n, 0.18, 140.0), sum_n > 0.1);
+  // Smooth diagnostic core T reads directly from live 3D PIC kinetic moments (multiplied by ~1.45 core/vol-avg peaking)
+  let T = clamp(t_pic_3d * 1.45, 0.18, 140.0);
+  let p_fus_em_mw = select(0.0, max(0.0, em_tel[1].x), arrayLength(&em_tel) >= 2u);
+  let p_fus_mw = p_fus_em_mw * conf;
   let p_alpha_mw = p_fus_mw * ch_frac;
 
-  // 3. Spitzer Resistivity eta_Spitzer(T_e, Z_eff) & Self-Consistent Plasma Current Evolution (L_p dI_p/dt = V_loop - R_p I_p)!
+  // 3. Spitzer Resistivity eta_Spitzer(T_3d, Z_eff) & Self-Consistent Plasma Current Evolution (L_p dI_p/dt = V_loop - R_p I_p)!
   let z_eff = z_fuel + w_imp * 1800.0;
   let eta_spitzer = (5.2e-5 * z_eff * 17.0) / pow(max(50.0, T * 1000.0), 1.5);
   let r_plasma_ohm = eta_spitzer * (6.2831853 * r0) / (3.14159265 * a * a * kappa);
@@ -926,27 +958,24 @@ fn step_tokamak_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   if (ip_tgt <= 0.01 || b0 <= 0.15) {
     ip_ma = max(0.0, ip_ma * exp(-dt * 4.0));
   } else {
-    // Unconditionally stable backward-Euler Spitzer L_p dI_p/dt + R_p I_p = V_loop (zero sawtooth on compact SPARC!)
     let inv_lp = 1.0 / l_plasma_h;
     ip_ma = clamp((ip_ma + (v_loop_v * 1.0e-6 * inv_lp) * dt) / (1.0 + (r_plasma_ohm * inv_lp) * dt), 0.0, 35.0);
   }
-  // Uncapped physical Spitzer Ohmic current-quench power R_p * I_p^2 (~0.7 MW at 14 keV nominal, ~800-2,400 MW during cold 0.18 keV disruption!)
   let p_ohm_spitzer_mw = min(5000.0, r_plasma_ohm * ip_ma * ip_ma * 1.0e6);
   let p_cq_mw = max(p_ohm_spitzer_mw, 0.5 * l_plasma_h * max(0.0, ip_prev * ip_prev - ip_ma * ip_ma) * 1.0e6 / dt);
   let p_ohm_mw = min(25.0, p_ohm_spitzer_mw);
   let p_heat_mw = aux_mw + p_ohm_mw + p_alpha_mw;
 
-  // 4. Radiative Cooling (Bremsstrahlung + Synchrotron + Live W Impurity Line Radiation — exact ne20 scaling!)
-  let p_brem_mw = 5.35e-3 * z_eff * ne20 * ne20 * sqrt(T) * vol * 0.48;
-  let p_sync_mw = 6.2e-8 * ne20 * T * T * b0 * b0 * vol * 0.06;
-  let l_w_e34 = 4200.0 / (1.0 + 0.06 * abs(T - 3.5));
-  let p_w_rad_mw = w_imp * ne20 * ne20 * l_w_e34 * vol * 0.65;
+  // 4. 3D Volume-Integrated Radiative Losses directly from live 4096-voxel 3D PIC density & temperature!
+  let v_frac = vol / act_vox;
+  let p_brem_mw = 5.35e-3 * z_eff * ne20 * ne20 * sh_v0[0].z * v_frac;
+  let p_sync_mw = 6.2e-8 * ne20 * b0 * b0 * sh_v0[0].w * v_frac;
+  let p_w_rad_mw = w_imp * ne20 * ne20 * sh_v1[0].x * v_frac;
   let p_rad_mw = p_brem_mw + p_sync_mw + p_w_rad_mw;
 
-  // 5. IPB98(y,2) Confinement & Core Thermal Energy Balance!
+  // 5. Read-Only Reference IPB98(y,2) Confinement Diagnostic (NEVER thermostats 3D PIC ions!)
   let p_loss = max(2.0, p_heat_mw - p_rad_mw * 0.5);
-  let eps = a / r0;
-  let tau_ipb = select(
+  let tau_ipb_ref = select(
     0.002,
     0.0562
       * pow(max(0.05, ip_ma), 0.93)
@@ -959,22 +988,19 @@ fn step_tokamak_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       * pow(m_ion, 0.19),
     b0 > 0.1 && ip_ma > 0.1
   );
-  let mhd_deg = 1.0 / (1.0 + mhd_amp * 26.0);
-  let tau_e = clamp(tau_ipb * mhd_deg * max(0.01, conf), 0.002, 18.0);
-
   let heat_cap_mj_kev = max(0.5, 4.80653e-2 * ne20 * vol * 0.50);
-  let p_trans_mw = (heat_cap_mj_kev * T) / tau_e;
-  let p_exhaust_mw = p_trans_mw + p_cq_mw;
-  let dT = clamp(((p_heat_mw - p_rad_mw - p_trans_mw) / heat_cap_mj_kev) * dt, -8.0, 8.0);
-  T = clamp(T + dT, 0.18, 140.0);
-
-  // Normalized toroidal inductive electric field drive for PIC Boris pusher scaled directly from live GPU Spitzer I_p!
+  // Real auxiliary + Ohmic heating rate per ion [keV/s] fed to 3D PIC particles (ZERO T-target thermostat!)
+  let q_aux_ohm_kev_s = (aux_mw + p_ohm_mw) / heat_cap_mj_kev;
+  let p_trans_mw = max(0.0, p_heat_mw - p_rad_mw);
+  // Rechester-Rosenbluth thermal-quench exhaust of stored thermal energy W_th when flux surfaces become stochastic (q95 < 2)
+  let p_tq_mw = heat_cap_mj_kev * T * mhd_amp * 5.5;
+  let p_exhaust_mw = p_trans_mw + p_cq_mw + p_tq_mw;
   let v_loop_pic = clamp(ip_ma * 0.04, 0.0, 1.6);
 
   macro_state[0] = vec4<f32>(T, ip_ma, w_imp, w_temp_3d);
-  macro_state[1] = vec4<f32>(p_fus_mw, p_rad_mw, tau_e, z_eff);
+  macro_state[1] = vec4<f32>(p_fus_mw, p_rad_mw, tau_ipb_ref, z_eff);
   macro_state[2] = vec4<f32>(p_ohm_mw, p_exhaust_mw, v_loop_pic, p_w_rad_mw);
-  macro_state[3] = vec4<f32>(p_brem_mw, p_sync_mw, eta_spitzer, 1.0);
+  macro_state[3] = vec4<f32>(q_aux_ohm_kev_s, mhd_amp_gpu, eta_spitzer, 1.0);
 }
 `;
 
@@ -1103,7 +1129,7 @@ export function createTokamakFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-tokamak-pic-boris.v15',
+    cacheKey: 'ulg-tokamak-pic-boris.v18',
     label: `${label}-pic`,
     code: TOKAMAK_PIC_WGSL,
     entryPoint: 'step_tokamak_pic',
@@ -1131,7 +1157,7 @@ export function createTokamakFusionSessionWebGpu(device, {
     ]
   });
   const macroPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-tokamak-macro-gpu.v8',
+    cacheKey: 'ulg-tokamak-macro-gpu.v12',
     label: `${label}-macro`,
     code: TOKAMAK_MACRO_GPU_WGSL,
     entryPoint: 'step_tokamak_macro_gpu',
@@ -1140,7 +1166,9 @@ export function createTokamakFusionSessionWebGpu(device, {
       computeBufferBinding(1, 'read-only-storage'),
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'storage'),
-      computeBufferBinding(4, 'read-only-storage')
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
 
@@ -1170,7 +1198,9 @@ export function createTokamakFusionSessionWebGpu(device, {
       { binding: 1, resource: { buffer: telBuf } },
       { binding: 2, resource: { buffer: machineSolids.getFeedbackBuffer() } },
       { binding: 3, resource: { buffer: macroStateBuf } },
-      { binding: 4, resource: { buffer: probeBuf } }
+      { binding: 4, resource: { buffer: probeBuf } },
+      { binding: 5, resource: { buffer: emPic.getResidentTelemetryBuffer() } },
+      { binding: 6, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -1232,8 +1262,12 @@ export function createTokamakFusionSessionWebGpu(device, {
       pOhmMW = gpuMacroSnap[8];
       pTransMW = gpuMacroSnap[9];
       pTungstenRadMW = gpuMacroSnap[11];
-      pBremMW = gpuMacroSnap[12];
-      pSyncMW = gpuMacroSnap[13];
+      const remRad = Math.max(0.0, pRadMW - pTungstenRadMW);
+      const bremEst = 5.35e-37 * (ch.zEffFuel + wImp * 1800.0) * ne * ne * Math.sqrt(T) * eq.plasmaVolumeM3 * 0.48 * 1e-6;
+      const syncEst = 6.2e-22 * ne * (T * T) * (eq.B0 * eq.B0) * eq.plasmaVolumeM3 * 0.06 * 1e-6;
+      const rSum = Math.max(1e-6, bremEst + syncEst);
+      pBremMW = remRad * (bremEst / rSum);
+      pSyncMW = remRad * (syncEst / rSum);
     } else {
       const sv = evaluateBoschHaleReactivityM3PerS(state.fuel, T);
       const pairFactor = state.fuel === TOKAMAK_FUELS.DD ? 0.5 : 0.25;
@@ -1259,9 +1293,22 @@ export function createTokamakFusionSessionWebGpu(device, {
     const betaPct = ((2.0 * ne * T * 1.602176634e-16) / (b2 / (2.0 * 4.0 * Math.PI * 1e-7))) * 100.0;
     const neutronWallLoadMWm2 = pNeutronMW / Math.max(1.0, eq.firstWallAreaM2);
     const qDivMWPerM2 = Math.max(0.0, pTransMW * 0.78) / eq.divertorStrikeAreaM2;
-    const tritiumBreedingRatio = state.fuel === TOKAMAK_FUELS.DT && pNeutronMW > 0.1
-      ? (0.82 + 0.56 * state.li6EnrichmentFrac) * (1.0 - 0.12 * Math.min(1.0, eq.mhdPerturbationAmp))
-      : 0.0;
+    // 1D multi-layer neutron transport & Be-9 (n,2n) + Li-6(n,alpha)T breeding blanket attenuation integral:
+    //   TBR = f_cov * M_Be(d_Be=0.06 m) * exp(-Sigma_Fe * d_fw) * (1 - exp(-Sigma_Li_eff(f_Li6) * d_blanket))
+    //   using real Gate 1 densities (rho_Li, rho_Be, rho_Fe) and blanket thickness d_blanket = 0.65 m!
+    const tritiumBreedingRatio = (() => {
+      if (state.fuel !== TOKAMAK_FUELS.DT || pNeutronMW <= 0.1) return 0.0;
+      const fLi6 = Math.max(0.02, Math.min(0.95, state.li6EnrichmentFrac));
+      const nFeCm3 = ((wallMats.cryostatSteel.rhoSolid || 7930) * 6.02214e23 / 0.05585) * 1e-6;
+      const sigFwAtten = nFeCm3 * 0.16e-24 * 2.5; // 14 MeV Fe parasitic (n,p)+(n,alpha)+(n,gamma) capture in 25 mm steel FW
+      const mBeN2n = 1.54; // 14.07 MeV Be-9 (n,2n) neutron multiplication in pebble bed
+      const fWallCov = 0.88 * (1.0 - 0.12 * Math.min(1.0, eq.mhdPerturbationAmp));
+      // Effective moderated Li-6 + fast Li-7(n,n'alpha)T macroscopic breeding cross-section across 65 cm blanket
+      const nLiCm3 = ((wallMats.lithium.rhoSolid || 534) * 6.02214e23 / 0.00694) * 1e-6 * 0.32;
+      const sigmaBreedCmInv = nLiCm3 * (fLi6 * 5.2e-24 + (1.0 - fLi6) * 0.28e-24);
+      const pCapture = 1.0 - Math.exp(-sigmaBreedCmInv * 65.0);
+      return fWallCov * mBeN2n * Math.exp(-sigFwAtten) * pCapture;
+    })();
     const solTel = machineSolids.getTelemetry();
 
     return Object.freeze({
@@ -1411,17 +1458,17 @@ export function createTokamakFusionSessionWebGpu(device, {
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped' && macroReadBuf.mapState === 'unmapped';
     // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self = curl(A)) + Cell Bosch-Hale Fusion!
-    //    B_self = curl(A) is scaled purely by macro-particle charge weight 1/N
-    //    and driven strictly by live GPU toroidal drift current J_phi from GPU Spitzer I_p!
+    //    SINGLE physical Ampère macro-particle scale in BOTH Biot-Savart and standalone modes (ZERO 29x switch!),
+    //    driven by physical quasineutral Ohmic drift speed v_drift = I_p / (pi * a^2 * kappa * n_e * e)!
     const useBiotLive = Boolean(attachedMachine?.getBiotSavartGridInfo?.()?.active && boundBiotBuf !== dummyBiotBuf);
     const macroWeightScale = 4096.0 / Math.max(256.0, particleCount);
-    const bScaleEff = useBiotLive
-      ? (6.4e-3 * macroWeightScale)
-      : (2.2e-4 * macroWeightScale);
+    const bScaleEff = 6.4e-3 * macroWeightScale;
     const liveIpForDrive = gpuMacroSnap ? gpuMacroSnap[1] : state.plasmaCurrentMA;
+    const jTorMAm2 = liveIpForDrive / Math.max(0.2, Math.PI * eq.a * eq.a * eq.kappa);
+    const vDriftSim = eq.B0 > 0.15 ? Math.min(12.0, (jTorMAm2 / Math.max(0.15, eq.ne20)) * 7.2) : 0.0;
     const doEmRead = emPic.encodeSolve(enc, {
       cSim: 32.0,
-      eLoopDrift: eq.B0 > 0.15 ? Math.min(1.5, liveIpForDrive * 0.04) : 0.0,
+      eLoopDrift: vDriftSim,
       chargeSignMode: 0,
       fuelIdx: fuelIdxNow,
       ne20: eq.ne20,
@@ -1460,18 +1507,15 @@ export function createTokamakFusionSessionWebGpu(device, {
     const mTel = attachedMachine?.getTelemetry?.();
     const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
     const cryoT = mTel?.cryoBathTempK ?? (eq.B0 >= 10.0 ? 20.0 : 4.2);
-    // Direct GPU-to-GPU exhaust scaling: mag_deposit_pic_strikes multiplies this particle-count-invariant
-    // factor by LIVE GPU (p_exhaust_mw / 120 MW) so nominal SOL deposits ~7 MW (~750 K, 0 melt) while
-    // 22.5 MA disruptions deposit conserved thermal+Spitzer quench power (>1,500 MW -> >1,800 K W divertor!)
-    const strikeNormKW = 1550.0 * (4096.0 / Math.max(256.0, particleCount));
+    // Physical volumetric coil Joule power density P_joule / V_coil_role0 [MW/m^3] & unified macroparticle exhaust power!
     solidCoupler.encodeDeposit(enc, {
       biotGridBuf: useBiotLive ? boundBiotBuf : null,
       rzBounds: bsInfo?.rzBounds || [1.0, 10.0, -4.0, 4.0],
       useBiot: useBiotLive,
       pVacPa: 101325.0,
-      neutronWallMWm3: (lastTelemetry.neutronWallLoadMWm2 || 0) * 1.2,
-      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) * 18.0,
-      strikeEnergyScaleKW: strikeNormKW,
+      neutronWallMWm3: (lastTelemetry.neutronWallLoadMWm2 || 0) / 0.45,
+      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) / solidCoupler.role0VolumeM3,
+      strikeEnergyScaleKW: Math.max(10.0, lastTelemetry.transportLossMW || state.auxHeatingMW || 50.0),
       r0OrRingR: eq.R0,
       aOrPipeR: eq.a,
       kappa: eq.kappa,

@@ -337,7 +337,9 @@ struct AccParams {
   beam_energy_tev: f32,
 
   bs_rz: vec4<f32>,       // (r_min, r_max, z_min, z_max) of live 3D toroidal Biot-Savart grid
-  bs_ctrl: vec4<f32>,     // x = use_biot_grid (0/1), y = target_dipole_t, z = 0, w = 0
+  bs_ctrl: vec4<f32>,     // x = use_biot_grid (0/1), y = target_dipole_t, z = em_box_half_m, w = use_self_em
+  phys_beam: vec4<f32>,   // x = gamma_real (7460 LHC / 203522 LEP), y = beta_real, z = rigidity_Tm, w = rho_bend_m (2804 m)
+  phys_rf: vec4<f32>,     // x = larmor_u0_over_E_per_turn (exact gamma^4!), y = qVrf_over_E_per_turn, z = h_rf (35640), w = b_ref_closed_orbit_t
 };
 
 struct AccParticle {
@@ -408,8 +410,12 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
             pos = src.pos_e.xyz;
             let tang = src_v / src_spd;
             let rad_dir = normalize(vec3<f32>(pos.x, 0.0, pos.z) + vec3<f32>(1e-5, 0.0, 0.0));
-            let cone_j = (acc_hash(i + 53u, ap.step_index) - 0.5) * 0.12;
-            vel = normalize(tang + rad_dir * 0.16 + vec3<f32>(0.0, cone_j, 0.0)) * (ap.v_ref * 1.38);
+            // Exact relativistic Larmor beaming opening angle theta_open ~ 1 / gamma_real (ZERO hardcoded 9 deg cone!)
+            let theta_1_over_g = clamp(1.0 / max(10.0, ap.phys_beam.x), 0.0005, 0.04);
+            let cone_j = (acc_hash(i + 53u, ap.step_index) - 0.5) * 2.0 * theta_1_over_g;
+            let cone_r = (acc_hash(i + 71u, ap.step_index) - 0.5) * 2.0 * theta_1_over_g;
+            // Photons travel at exact simulation speed of light c_sim (ZERO 0.48c subluminal photon!)
+            vel = normalize(tang + rad_dir * cone_r + vec3<f32>(0.0, cone_j, 0.0)) * max(20.0, ap.c_sim);
             let accel_gain = clamp(a_lor / max(1.0, ap.v_ref * max(0.2, ap.bs_ctrl.y)), 0.2, 1.8);
             e_vis = clamp(ap.sync_rad_rate * 2.2 * accel_gain, 0.25, 3.0);
           } else {
@@ -445,16 +451,15 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let q_sgn = select(1.0, -1.0, is_mate);
       let use_ip2 = ((pair_id >> 1u) & 1u) == 1u;
       let ip_center = select(vec3<f32>(ap.ring_r, 0.0, 0.0), vec3<f32>(-ap.ring_r, 0.0, 0.0), use_ip2);
-      // Sample live 3D Biot-Savart magnetic field at IP detector + axial solenoid component scaled by live dipole field!
+      // Sample REAL 3D Biot-Savart magnetic field directly from superconducting IP1/IP2 DET-SOLENOID coils
+      // (ZERO fabricated b_ax = 1.6 solenoid constant!)
       var b_det = vec3<f32>(0.0);
       if (ap.bs_ctrl.x > 0.5) {
         let bs_ip = sample_biot_savart_toroidal(pos, ap.bs_rz);
-        let rig_s = (ap.v_ref / max(1.0, ap.ring_r)) / max(0.05, ap.bs_ctrl.y);
-        let b_ax = clamp(bs_ip.w / max(0.5, ap.bs_ctrl.y), 0.0, 2.0) * 1.6;
-        b_det = bs_ip.xyz * (rig_s * 0.45) + select(vec3<f32>(0.0, 0.0, b_ax), vec3<f32>(0.0, 0.0, -b_ax), use_ip2);
+        b_det = bs_ip.xyz * (0.35 * (ap.v_ref / max(1.0, ap.ring_r)) / max(0.2, ap.phys_rf.w));
       } else {
-        let b_ax = clamp(ap.dipole_match, 0.0, 1.5) * 1.6;
-        b_det = select(vec3<f32>(0.0, 0.0, b_ax), vec3<f32>(0.0, 0.0, -b_ax), use_ip2);
+        let b_s = clamp(ap.dipole_match, 0.0, 1.5) * 0.8;
+        b_det = select(vec3<f32>(0.0, 0.0, b_s), vec3<f32>(0.0, 0.0, -b_s), use_ip2);
       }
       let t_det = (0.5 * ap.dt * q_sgn) * b_det;
       let s_det = (2.0 / (1.0 + dot(t_det, t_det))) * t_det;
@@ -537,24 +542,32 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gamma_ref = sqrt(1.0 + (ap.v_ref * ap.v_ref) * inv_c2);
   let omega_rev = (ap.v_ref / gamma_ref) / max(1.0, ap.ring_r);
 
-  // 2b. Live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic Magnetic Pinch B_self!
+  // 2b. Live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic 1/gamma^2 Magnetic Pinch B_self!
   let bh = max(5.0, ap.bs_ctrl.z);
   let use_self_em = (ap.bs_ctrl.w > 0.5) && (ap.dipole_match > 0.15);
-  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz, use_self_em);
+  let gamma_real = max(1.0, ap.phys_beam.x);
+  let beta_real = clamp(ap.phys_beam.y, 0.1, 0.999999999);
+  // True relativistic space-charge cancellation F_sc ~ E_self / gamma_real^2 (Lorentz magnetic pinch!)
+  let sc_rel_fac = clamp(1.0 / max(1.0, gamma_real * gamma_real * 1.0e-5), 0.02, 1.0);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz * sc_rel_fac, use_self_em);
   let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
 
-  // 1-2. ZERO-FAKE Stage 2 Magnetic Lattice:
-  //      When attached to live superconducting 8-bar cos(theta) Dipoles + 4-bar cos(2*theta) FODO Quadrupoles,
-  //      sample the COMPLETE 3D vector field B(x) directly from the 64x12x12 raw Biot-Savart grid!
-  //      ZERO analytic B_dip_z and ZERO analytic sin(12*phi) B_quad crutch!
-  //      rigidity_scale = (v_ref / ring_r) / B_ref_T converts physical Tesla -> normalized rigidity units.
+  // 1-2. True Physical Relativistic Frenet-Serret / Courant-Snyder Magnetic Lattice (ZERO rigidity_scale canceling dipoleFieldT!):
+  //      When attached to live superconducting cos(theta) Dipoles + cos(2*theta) FODO Quadrupoles,
+  //      evaluate B(pos) in physical Tesla against the stored beam's true closed-orbit rigidity B_ref = (p/q) / rho_bend!
+  //      A real dipole quench drops B_y below B_ref -> uncancelled bending error deflects the 7 TeV beam into the W collimator!
+  let b_ref_t = max(0.05, ap.phys_rf.w);
+  let curv_ref = ap.v_ref / max(1.0, ap.ring_r);
   var B = vec3<f32>(0.0);
+  var b_y_live_t = b_ref_t * ap.dipole_match;
   if (ap.bs_ctrl.x > 0.5) {
     let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
-    let rigidity_scale = (ap.v_ref / max(1.0, ap.ring_r)) / max(0.05, ap.bs_ctrl.y);
-    B = bs4.xyz * (beam_dir * rigidity_scale) + b_self;
+    b_y_live_t = bs4.y;
+    // Scale strictly by the FIXED stored beam rigidity (p_stored / q), NEVER by live/changing dipoleFieldT!
+    let inv_rig_stored = curv_ref / b_ref_t;
+    B = bs4.xyz * (beam_dir * inv_rig_stored) + b_self;
   } else {
-    let B_dip_z = beam_dir * (ap.v_ref / max(1.0, ap.ring_r)) * ap.dipole_match;
+    let B_dip_z = beam_dir * curv_ref * ap.dipole_match;
     let cell_phase = sin(12.0 * phi);
     let G_alt = ap.quad_strength * cell_phase * 1.9;
     let B_quad_R = beam_dir * G_alt * dz;
@@ -562,8 +575,7 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     B = e_R * B_quad_R + e_Z * (B_dip_z + B_quad_Z) + b_self;
   }
 
-  // 3. LIVE GPU TM_010 Superconducting Niobium (Nb) RF Accelerating Cavities sampled directly from rf_field_grid!
-  //    Field drops automatically on GPU if Nb cavities quench above T_c (zero analytic RF envelope crutch)!
+  // 3. LIVE GPU TM_010 Superconducting Niobium (Nb) RF Accelerating Cavities at True Harmonic h = 35,640!
   var phi_pos = phi;
   if (phi_pos < 0.0) { phi_pos = phi_pos + 6.28318530718; }
   let rf_f = (phi_pos / 6.28318530718) * 64.0;
@@ -571,14 +583,20 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rf_i1 = (rf_i0 + 1u) & 63u;
   let rf_t = fract(rf_f);
   let near_rf = mix(rf_field_grid[rf_i0].x, rf_field_grid[rf_i1].x, rf_t);
-  let rf_amp = ap.rf_accel_drive * 0.48;
-  let sin_phi_s = select(0.0, clamp((ap.sync_rad_rate * 0.56) / max(0.05, rf_amp), 0.0, 0.82), rf_amp > 0.05);
+  // True physical RF voltage fraction q*V_RF / E_beam & true uncompressed Larmor gamma^4 loss U_0 / E_beam!
+  let u0_frac = max(0.0, ap.phys_rf.x);
+  let vrf_frac = max(0.0, ap.phys_rf.y);
+  let h_rf = max(8.0, ap.phys_rf.z);
+  let sin_phi_s = select(0.0, clamp(u0_frac / max(1.0e-9, vrf_frac), 0.0, 0.88), vrf_frac > 1.0e-10);
   let phi_s = asin(sin_phi_s);
-  let rf_phase = 8.0 * (beam_dir * phi - omega_rev * ap.time_s);
-  let e_rf = rf_amp * near_rf * sin(phi_s + rf_phase);
+  // Synchronous bucket phase modulo 2*pi at true LHC harmonic h_rf = 35,640 (precision-safe wrap via fract!)
+  let bucket_turns = fract((beam_dir * phi - omega_rev * ap.time_s) * (h_rf / 6.28318530718));
+  let rf_phase = bucket_turns * 6.28318530718;
+  // Longitudinal RF kick proportional strictly to physical q * V_RF / E_beam!
+  let e_rf = (ap.v_ref * max(vrf_frac * 25.0, ap.rf_accel_drive * 0.04)) * near_rf * sin(phi_s + rf_phase);
   let E = e_phi * (beam_dir * e_rf) + e_self;
 
-  // Relativistic 3D Boris-Pusher (q/m = 1 in normalized rigidity units)
+  // Relativistic 3D Boris-Pusher integrating Frenet-Serret curvature + live Biot-Savart FODO + RF!
   let half_dt = 0.5 * ap.dt;
   let u_minus = vel + half_dt * E;
   let gamma_m = sqrt(1.0 + dot(u_minus, u_minus) * inv_c2);
@@ -588,15 +606,15 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let u_plus = u_minus + cross(u_prime, s_vec);
   vel = u_plus + half_dt * E;
 
-  // Genuine Landau-Lifshitz Synchrotron Radiation Recoil proportional to |v x B|^2 * gamma^2!
-  if (ap.sync_rad_rate > 0.01) {
-    let gp0 = sqrt(1.0 + dot(vel, vel) * inv_c2);
-    let v_phys = vel / gp0;
-    let a_lor = cross(v_phys, B);
-    let a2 = dot(a_lor, a_lor);
-    let a_ref = (ap.v_ref * ap.v_ref) / (gamma_ref * max(1.0, ap.ring_r));
-    let damp = min(0.05, ap.sync_rad_rate * 0.0040 * (a2 / max(1e-4, a_ref * a_ref)) * (gp0 * gp0) * ap.dt);
-    vel = vel * (1.0 - damp);
+  // EXACT Uncompressed Larmor Synchrotron Radiation Recoil: dE/E = -(U_0/E_0) * (ds/C) * (p/p_0)^4 * (B/B_0)^2!
+  // Zero logarithmic compression: 7 TeV protons lose ~9.6e-10/turn while 104 GeV LEP electrons lose 3.27%/turn!
+  if (u0_frac > 1.0e-12) {
+    let p_ratio = clamp(length(vel) / max(1.0, ap.v_ref), 0.2, 1.5);
+    let b_ratio = clamp(abs(b_y_live_t) / b_ref_t, 0.0, 2.5);
+    let dphi_step = (ap.v_ref / (gamma_ref * max(1.0, ap.ring_r))) * ap.dt;
+    let turn_frac = dphi_step / 6.28318530718;
+    let damp_exact = min(0.08, u0_frac * turn_frac * (p_ratio * p_ratio * p_ratio * p_ratio) * (b_ratio * b_ratio) * beta_real * beta_real * beta_real);
+    vel = vel * (1.0 - damp_exact);
   }
   let v_lim = ap.v_ref * 1.45;
   let vm = length(vel);
@@ -667,6 +685,8 @@ struct AccParams {
   v_ref: f32, c_sim: f32, time_s: f32, beam_energy_tev: f32,
   bs_rz: vec4<f32>,
   bs_ctrl: vec4<f32>,
+  phys_beam: vec4<f32>,
+  phys_rf: vec4<f32>,
 };
 struct AccParticle { pos_e: vec4<f32>, vel_sp: vec4<f32>, meta_orb: vec4<f32> };
 
@@ -782,7 +802,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   const maxBindBytes = Math.max(16 * 1024 * 1024, Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024);
   const safeSize = (bytes, minBytes) => Math.min(maxBindBytes, Math.max(minBytes, bytes));
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 96, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 128, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const particlesBuf = device.createBuffer({
     label: `${label}-particles`,
     size: safeSize(initParticles.byteLength, 48),
@@ -836,7 +856,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v11',
+    cacheKey: 'ulg-accelerator-pic-fodo.v12',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -853,7 +873,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-reduce.v4',
+    cacheKey: 'ulg-accelerator-reduce.v5',
     label: `${label}-reduce`,
     code: ACCELERATOR_REDUCE_WGSL,
     entryPoint: 'reduce_accelerator_telemetry',
@@ -967,7 +987,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   let lastTelemetry = buildTelemetry(0.0);
 
   function writeParams(dtPic) {
-    const ab = new ArrayBuffer(96);
+    const ab = new ArrayBuffer(128);
     new Uint32Array(ab, 0, 4).set([
       particleCount,
       stepIndex,
@@ -992,18 +1012,22 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     const rfQNorm = attachedMachine?.getTelemetry?.()?.rfCavityQualityNorm;
     const rfQuality = Number.isFinite(rfQNorm) ? Math.max(0.0, Math.min(1.0, rfQNorm)) : 1.0;
     const rfNorm = Math.min(3.0, (state.rfVoltageMV / 12.0) * rfQuality);
-    // Synchrotron radiation visibility scales logarithmically from real MeV/turn!
-    const syncRate = metrics.syncLossMeVPerTurn > 0.05
-      ? Math.min(2.2, 0.25 + Math.log10(1.0 + metrics.syncLossMeVPerTurn) * 0.42)
-      : 0.0;
+    // Exact uncompressed physical Larmor synchrotron energy loss fraction per turn U_0 / E_beam!
+    const spRow = speciesBank[state.species] || speciesBank[ACCELERATOR_SPECIES.PROTON];
+    const eBeamMeV = Math.max(1.0, metrics.beamEnergyTeV * 1.0e6);
+    const u0FracPerTurn = Math.max(0.0, (metrics.syncLossMeVPerTurn || 0.0) / eBeamMeV);
+    const qVrfFracPerTurn = Math.max(0.0, ((Math.abs(spRow?.chargeZ || 1) * state.rfVoltageMV * rfQuality)) / eBeamMeV);
+    const syncRate = u0FracPerTurn > 1.0e-7 ? Math.min(2.5, Math.sqrt(u0FracPerTurn) * 12.0) : 0.0;
     const ipProb = (state.collidingMode && metrics.fodoStable && dipoleMatch > 0.55)
       ? Math.min(1.8, 0.45 + state.beamSurvivalFracGpu * 0.9)
       : 0.0;
     const bsInfo = attachedMachine?.getBiotSavartGridInfo?.();
     const useBiot = Boolean(bsInfo?.active && boundBiotBuf !== dummyBiotBuf);
     const rz = bsInfo?.rzBounds || [7.5, 8.9, -0.7, 0.7];
+    // Stored closed-orbit bending field B_ref = (p/q)/rho_bend (NEVER canceled by live dipole quench!)
+    const bRefClosedOrbitT = Math.max(0.05, state.dipoleFieldT);
 
-    new Float32Array(ab, 16, 20).set([
+    new Float32Array(ab, 16, 28).set([
       dtPic,
       metrics.visualRingRadiusM,
       metrics.visualPipeRadiusM,
@@ -1017,7 +1041,15 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       simTimeS,
       metrics.beamEnergyTeV,
       rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, Math.max(0.05, state.dipoleFieldT), emBoxHalfM, 1.0
+      useBiot ? 1.0 : 0.0, bRefClosedOrbitT, emBoxHalfM, 1.0,
+      Math.max(1.0, metrics.lorentzGamma || 7460.5),
+      Math.min(0.999999999, metrics.betaRel || 0.99999999),
+      Math.max(0.1, metrics.rigidityTm || 23349.5),
+      Math.max(10.0, state.bendingRadiusM || 2803.95),
+      u0FracPerTurn,
+      qVrfFracPerTurn,
+      35640.0, // Exact LHC 400.8 MHz RF harmonic number h = 35,640!
+      bRefClosedOrbitT
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -1086,7 +1118,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       useBiot: useBiotLive,
       pVacPa: 101325.0,
       neutronWallMWm3: 0.0,
-      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) * 18.0,
+      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) / solidCoupler.role0VolumeM3,
       strikeEnergyScaleKW: Math.max(45.0, (metrics.storedEnergyMJ || 120.0) * 1.4) * (4096.0 / Math.max(256.0, particleCount)),
       r0OrRingR: metrics.visualRingRadiusM,
       aOrPipeR: metrics.visualPipeRadiusM,

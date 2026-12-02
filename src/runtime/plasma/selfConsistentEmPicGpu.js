@@ -127,12 +127,11 @@ fn deposit_em_pic_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (u.counts.y == 0u) {
     // Fusion plasma (Tokamak / Stellarator): ions carry charge q_i = +1 (fuel) or +2 (He-4 alpha)
-    // and real 3D particle velocity + inductive loop Ohmic/bootstrap drift current along e_phi!
+    // and real 3D particle velocity + quasineutral electron Ohmic drift speed u.phys.z (0 for Stellarator)!
     let r_cyl = max(0.35, length(pos.xz));
     let e_phi = vec3<f32>(-pos.z / r_cyl, 0.0, pos.x / r_cyl);
     q_p = select(select(1.0, 2.0, sp > 0.5 && sp < 1.5), 0.5, sp >= 1.5);
-    // Inductive loop E_phi drives net Ohmic toroidal plasma current strictly proportional to e_loop_drift!
-    let v_ind = e_phi * (u.phys.z * 8.5);
+    let v_ind = e_phi * u.phys.z;
     j_vec = q_p * (v_phys + v_ind);
     is_fuel = select(0, 1, sp < 0.5);
     is_alpha = select(0, 1, sp > 0.5 && sp < 1.5);
@@ -155,6 +154,10 @@ fn deposit_em_pic_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (is_alpha > 0) {
     atomicAdd(&moments[base + 6u], 1);
+    // Conservative alpha-to-fuel Coulomb slowing power rate in this voxel: dE/dt = 2 * nu_s * E_alpha [keV/s],
+    // matching exact velocity drag v' = v * (1 - nu_s * dt) so -dE_alpha is deposited 1:1 into local fuel ions!
+    let p_alpha_dep_kev_s = clamp(pt.pos_e.w * 0.84, 0.0, 5000.0);
+    atomicAdd(&moments[base + 7u], i32(round(p_alpha_dep_kev_s)));
   }
 }
 `;
@@ -330,6 +333,7 @@ fn compute_self_em_and_fusion(
     let n_fuel = f32(max(0, moments[base + 4u]));
     let e_sum = f32(max(0, moments[base + 5u])) * 0.1;
     let n_alpha = f32(max(0, moments[base + 6u]));
+    let alpha_dep_kev_s = f32(max(0, moments[base + 7u]));
     let j_vox = vec3<f32>(f32(moments[base + 1u]), f32(moments[base + 2u]), f32(moments[base + 3u])) * 0.01;
 
     let nom_cnt = max(1.0, u.p1.z);
@@ -353,8 +357,8 @@ fn compute_self_em_and_fusion(
       cell_fus_mw = p_dens_mw_m3 * vox_vol;
       // Local alpha birth probability per substep proportional strictly to local n * <sigma v>(T_i)!
       p_fus_cell = clamp(n_norm * sv * 0.0028, 0.0, 0.045);
-      // Local alpha-to-fuel Coulomb heating density proportional to local alpha fraction in this voxel!
-      q_alpha_cell = clamp((n_alpha / max(1.0, n_fuel)) * 0.35, 0.0, 0.25);
+      // Exact conservative alpha-to-fuel energy deposition rate per fuel ion [keV/s] in THIS 3D voxel!
+      q_alpha_cell = clamp(alpha_dep_kev_s / max(1.0, n_fuel), 0.0, 120.0);
     }
 
     cell_thermo[v] = vec4<f32>(n_norm, t_i_kev, p_fus_cell, q_alpha_cell);
@@ -505,7 +509,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   });
 
   const depPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-dep.v1',
+    cacheKey: 'ulg-em-pic-dep.v2',
     label: `${label}-dep-pipe`,
     code: DEPOSIT_MOMENTS_WGSL,
     entryPoint: 'deposit_em_pic_moments',
@@ -574,7 +578,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   }));
 
   const solvePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-solve.v2',
+    cacheKey: 'ulg-em-pic-solve.v3',
     label: `${label}-solve-pipe`,
     code: COMPUTE_EM_FUSION_WGSL,
     entryPoint: 'compute_self_em_and_fusion',
@@ -781,6 +785,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
     getResidentEFieldBuffer: () => emEFieldBuf,
     getResidentBFieldBuffer: () => emBFieldBuf,
     getResidentCellThermoBuffer: () => cellThermoBuf,
+    getResidentTelemetryBuffer: () => telBuf,
     getTelemetry: () => lastTel,
     encodeSolve,
     finishReadback,

@@ -122,29 +122,33 @@ fn mag_deposit_pic_strikes(@builtin(global_invocation_id) gid: vec3<u32>) {
   let hit_flag = pt.meta_orb.w;
   var strike_kw = 0.0;
 
-  // Read live GPU plasma transport exhaust power directly from macro_state[2].y normalized to 120 MW nominal (ZERO readback lag!)
+  // Unified physical macroparticle exhaust energy flux [kW / particle] directly from live GPU macro_state[2].y (P_exhaust MW)
+  // across BOTH Tokamak and Stellarator (ZERO 163x per-facility arbitrary multiplier!).
   let has_gpu_macro = (mode == 0u || mode == 1u) && (arrayLength(&macro_state) >= 4u) && (macro_state[3].w > 0.5);
-  let scale_kw = select(u.loads.w, (max(10.0, macro_state[2].y) / 120.0) * u.loads.w, has_gpu_macro);
+  let p_exh_mw = select(max(1.0, u.loads.w), max(0.5, macro_state[2].y), has_gpu_macro);
+  let w_macro_kw = (p_exh_mw * 1000.0) / max(1.0, f32(u.counts.y));
 
   if (mode == 2u) {
-    // LHC Accelerator: beam particles (role < 1.5) lost onto 3D Tungsten collimator / beam-pipe aperture!
+    // LHC Accelerator: lost beam macroparticles (role < 1.5) deposit stored kinetic energy W_beam / (N_beam * tau_dep) onto 3D W collimator!
     if (pt.vel_sp.w < 1.5 && hit_flag > 0.5) {
-      strike_kw = (1.0 + max(0.0, pt.pos_e.w) * 0.45) * scale_kw;
+      let e_rel = clamp(pt.pos_e.w / 10.0, 0.2, 2.5);
+      strike_kw = e_rel * max(1.0, u.loads.w);
     }
   } else {
-    // Tokamak / Stellarator: live PIC particles striking wall/divertor OR streaming down the lower X-point SOL!
-    // Use geometric minor-radius coordinates (not saddle-depressed psi) so particles entering the X-point leg deposit faithfully!
+    // Tokamak / Stellarator: live PIC particles striking wall/divertor OR streaming along open lower-X / island SOL field lines!
     let rn_p = (length(pt.pos_e.xz) - u.geom.x) / max(0.15, u.geom.y);
     let zn_p = pt.pos_e.y / max(0.15, u.geom.y * u.geom.z);
     let rho2_geom = rn_p * rn_p + zn_p * zn_p;
     let is_wall_hit = hit_flag > 0.5;
     let is_lower_sol = (rho2_geom > 0.46) && (zn_p < -0.44);
     if (is_wall_hit || is_lower_sol) {
-      // Decode preserved pre-respawn strike energy when latched in hit_flag (> 1.0), else live kinetic energy!
+      // Decode preserved pre-respawn strike kinetic energy when latched in hit_flag (> 1.0), else live particle energy!
       let e_impact = select(pt.pos_e.w, (hit_flag - 1.0) * 20.0, hit_flag > 1.01);
-      let e_w = 0.70 + clamp(e_impact, 0.0, 40.0) * 0.025;
-      let hit_mul = select(0.012, 22.0, is_wall_hit);
-      strike_kw = e_w * hit_mul * scale_kw;
+      let e_ref = max(1.0, select(10.0, macro_state[0].x, has_gpu_macro));
+      let e_ratio = clamp(e_impact / e_ref, 0.15, 6.0);
+      // Direct wall/divertor impact transfers full macroparticle impulse; open-SOL parallel streaming transfers tau_par/tau_E share
+      let flux_share = select(5.5, 95.0, is_wall_hit);
+      strike_kw = e_ratio * flux_share * w_macro_kw;
     }
   }
 
@@ -201,6 +205,15 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
   const tetMetaU32 = assembly.tetMetaBuf;
   const tetDebris = assembly.tetDebrisInit;
 
+  // Compute exact 3D tetrahedral mesh volumes per role so volumetric Joule heating = P_joule_MW / V_coil_m3 (ZERO * 18.0 cheat!)
+  const roleVolumesM3 = [0, 0, 0, 0];
+  const tetRestF32 = assembly.tetRestBuf;
+  for (let e = 0; e < E; e += 1) {
+    const r = tetMetaU32[e * 4 + 1];
+    if (r < 4) roleVolumesM3[r] += Math.max(0, Number(tetRestF32[e * 12 + 3]) || 0);
+  }
+  const role0VolumeM3 = Math.max(0.05, roleVolumesM3[0]);
+
   // Collect all role == 3 (W divertor / collimator) tet indices sorted by azimuth phi for O(1) GPU strike deposition!
   const role3Entries = [];
   for (let e = 0; e < E; e += 1) {
@@ -237,7 +250,7 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
     ]
   });
   const pStrike = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-mag-strike.v18',
+    cacheKey: 'ulg-couple-mag-strike.v19',
     label: `${label}-strike`,
     code: MAG_DEPOSIT_STRIKES_WGSL,
     entryPoint: 'mag_deposit_pic_strikes',
@@ -359,7 +372,7 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
     }
   }
 
-  return Object.freeze({ encodeDeposit, dispose });
+  return Object.freeze({ encodeDeposit, dispose, role0VolumeM3, roleVolumesM3: Object.freeze([...roleVolumesM3]) });
 }
 
 // ============================================================================

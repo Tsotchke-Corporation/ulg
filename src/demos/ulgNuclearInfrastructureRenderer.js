@@ -906,9 +906,17 @@ struct SolidCellState {
   s1: vec4<f32>, // x = regime (0=solid, 1=melted, 2=fractured), y = vm_mpa, z = hoop_mpa, w = strain_norm
 };
 
+struct SolidFeaNode {
+  rest_m: vec4<f32>,
+  disp_t: vec4<f32>,
+  h_mat: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u: NuclearRenderUniforms;
 @group(1) @binding(0) var<storage, read> vert_cell_idx: array<u32>;
 @group(1) @binding(1) var<storage, read> solid_states: array<SolidCellState>;
+@group(1) @binding(2) var<storage, read> solid_tet_idx: array<vec4<u32>>;
+@group(1) @binding(3) var<storage, read> solid_nodes: array<SolidFeaNode>;
 
 struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) mat_heat: vec2<f32> };
 struct VsOut {
@@ -953,6 +961,22 @@ fn solid_vm_heatmap(t_in: f32) -> vec3<f32> {
       if (cid_raw < n_st) {
         let cs = solid_states[cid_raw];
         s_meta = vec4<f32>(cs.s0.x, cs.s1.w, cs.s0.z, cs.s1.x);
+        // Apply LIVE 3D tetrahedral continuum vertex displacement ALWAYS (even when Stress X-Ray is OFF!)
+        // 1.0x physical scale when X-Ray OFF, amplified by u.solid_vis.y when X-Ray ON!
+        let n_ti = max(1u, arrayLength(&solid_tet_idx));
+        let n_nd = max(1u, arrayLength(&solid_nodes));
+        let ti = solid_tet_idx[min(cid_raw, n_ti - 1u)];
+        let d_avg = 0.25 * (
+          solid_nodes[min(ti.x, n_nd - 1u)].disp_t.xyz +
+          solid_nodes[min(ti.y, n_nd - 1u)].disp_t.xyz +
+          solid_nodes[min(ti.z, n_nd - 1u)].disp_t.xyz +
+          solid_nodes[min(ti.w, n_nd - 1u)].disp_t.xyz
+        );
+        let d_scale = select(1.0, max(1.0, u.solid_vis.y), u.solid_vis.x > 0.5);
+        let d_len = length(d_avg);
+        if (d_len > 1e-7) {
+          pos = pos + (d_avg / d_len) * min(0.35, d_len * d_scale);
+        }
       }
     }
   }
@@ -1917,17 +1941,23 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     label: 'nuclear-solid-skin-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const dummyCellIdxBuf = device.createBuffer({ label: 'nuclear-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const dummySolidStateBuf = device.createBuffer({ label: 'nuclear-dummy-solid-state', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyTetIdxBuf = device.createBuffer({ label: 'nuclear-dummy-tet-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyNodeBuf = device.createBuffer({ label: 'nuclear-dummy-solid-node', size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([300, 0, 0, 0, 0, 0, 0, 0]));
   const dummySolidSkinBg = device.createBindGroup({
     layout: solidSkinBgLayout,
     entries: [
       { binding: 0, resource: { buffer: dummyCellIdxBuf } },
-      { binding: 1, resource: { buffer: dummySolidStateBuf } }
+      { binding: 1, resource: { buffer: dummySolidStateBuf } },
+      { binding: 2, resource: { buffer: dummyTetIdxBuf } },
+      { binding: 3, resource: { buffer: dummyNodeBuf } }
     ]
   });
   const partBgLayout = device.createBindGroupLayout({
@@ -2216,7 +2246,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     stellarator: { 0: 0, 1: 0, 2: 2, 3: 3 },
     accelerator: { 0: 0, 1: 0, 4: 0, 5: 1, 2: 2, 3: 3 },
     msr: { 5: 0, 6: 1, 3: 2, 0: 3, 1: 3 },
-    rbmk: { 3: 2, 6: 1, 5: 3 }
+    rbmk: { 3: 0, 6: 1, 5: 3, 2: 2 }
   };
 
   function uploadVessel(key, buildFn, solidSession = null, fac = 'tokamak') {
@@ -2259,6 +2289,8 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
     }
     const bufs = solidSession.getResidentSolidRenderBuffers();
     const stateBuffer = bufs?.tetStateBuf || bufs?.stateBuf || bufs?.stateBuffer;
+    const tetIdxBuffer = bufs?.tetIdxBuf || dummyTetIdxBuf;
+    const nodeBuffer = bufs?.nodeBuf || dummyNodeBuf;
     if (!stateBuffer) return dummySolidSkinBg;
     let sub = solidSkinBgCache.get(vesselCellIdxBuf);
     if (!sub) {
@@ -2271,7 +2303,9 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
         layout: solidSkinBgLayout,
         entries: [
           { binding: 0, resource: { buffer: vesselCellIdxBuf } },
-          { binding: 1, resource: { buffer: stateBuffer } }
+          { binding: 1, resource: { buffer: stateBuffer } },
+          { binding: 2, resource: { buffer: tetIdxBuffer } },
+          { binding: 3, resource: { buffer: nodeBuffer } }
         ]
       });
       sub.set(stateBuffer, bg);

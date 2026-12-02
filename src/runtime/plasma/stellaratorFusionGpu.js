@@ -28,7 +28,10 @@ import {
   resolveTokamakWallMaterials
 } from './tokamakFusionGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
@@ -333,6 +336,7 @@ struct StellaratorParticle {
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W Island Divertor feedback!
 @group(0) @binding(7) var<storage, read> macro_state: array<vec4<f32>>;    // Live GPU ISS04 core T & W impurity!
+${createSolidWallGridSampleWgsl(8, 'solid_wall_grid')}
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -473,11 +477,15 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Twisted 3D vacuum vessel boundary check
+  // Twisted 3D vacuum vessel & live 3D solid_wall_grid Island Divertor boundary check!
   let R_new = length(pos.xz);
   let phi_new = atan2(pos.z, pos.x);
   let psi_new = eval_stel_psi(max(0.25, R_new), phi_new, pos.y);
-  let outside_wall = (psi_new > 1.58) || (R_new < max(0.35, sp.r0_m - sp.a_m * 2.2));
+  let wall_vox = sample_solid_wall_grid(pos);
+  let past_liner = (psi_new > 1.58) || (R_new < max(0.35, sp.r0_m - sp.a_m * 2.2));
+  let hit_solid_3d = (wall_vox.w > 0.5) && (psi_new > 1.15);
+  let div_breach_hole = past_liner && (wall_vox.w <= 0.5) && (solid_feedback[5].w > 0.01) && (psi_new < 2.25);
+  let outside_wall = (past_liner || hit_solid_3d) && !div_breach_hole;
 
   if (outside_wall) {
     // Preserve exact pre-respawn wall-impact azimuth & kinetic energy for GPU 3D W island-divertor strike deposition!
@@ -895,7 +903,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v7',
+    cacheKey: 'ulg-stellarator-pic-boris.v8',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
@@ -907,7 +915,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
       computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(7, 'read-only-storage'),
+      computeBufferBinding(8, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -949,7 +958,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
       { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
       { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
-      { binding: 7, resource: { buffer: macroStateBuf } }
+      { binding: 7, resource: { buffer: macroStateBuf } },
+      { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
   const buildMacroBindGroup = (probeBuf) => createCachedExplicitBindGroup(device, {

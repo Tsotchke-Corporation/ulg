@@ -313,7 +313,8 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
       `Cryo restore must refreeze FLiBe Freeze Plug`);
 
     assert.equal(proof.rbmkNom.fracturedCellCount, 0);
-    assert.equal(proof.rbmkNom.maxOxideFrac, 0);
+    // Real continuous Arrhenius Baker-Just (zero artificial 1050 K cutoff cliff) yields negligible ~1e-8 passive oxide at 620 K!
+    assert.ok(proof.rbmkNom.maxOxideFrac < 1e-4, `Nominal 620 K Zr oxide must stay negligible (<1e-4), got ${proof.rbmkNom.maxOxideFrac}`);
     assert.ok(proof.rbmkExcursion.maxOxideFrac > 0.08 && proof.rbmkExcursion.h2GeneratedMoles > 1.0,
       `RBMK excursion must drive Baker-Just Zr oxidation & H2 generation`);
     assert.ok((proof.rbmkExcursion.fracturedCellCount + proof.rbmkExcursion.meltedCellCount) >= 16

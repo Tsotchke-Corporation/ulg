@@ -22,7 +22,10 @@ import {
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
@@ -418,6 +421,7 @@ struct TokamakParticle {
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W divertor melt/breach feedback!
 @group(0) @binding(7) var<storage, read> macro_state: array<vec4<f32>>;    // Live GPU plasma T_e, Spitzer I_p, W impurity!
+${createSolidWallGridSampleWgsl(8, 'solid_wall_grid')}
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -588,15 +592,21 @@ fn step_tokamak_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // First-wall & Lower X-Point Tungsten Divertor boundary intersection check!
+  // First-wall & Lower X-Point Tungsten Divertor boundary intersection check against live 3D solid_wall_grid!
   let R_new = length(pos.xz);
   let Z_new = pos.y;
+  let wall_vox = sample_solid_wall_grid(pos);
   let wall_r = (R_new - R0) / (a * 1.18);
   let wall_z = Z_new / (a * k * 1.24);
   let wall_r_sh = wall_r + tp.delta * (wall_z * wall_z) * 0.45;
-  let outside_wall = (wall_r_sh * wall_r_sh + wall_z * wall_z > 1.0)
+  let past_liner = (wall_r_sh * wall_r_sh + wall_z * wall_z > 1.0)
     || (R_new < max(0.35, R0 - a * 1.18))
     || (Z_new < -a * k * 1.28);
+  let hit_solid_3d = (wall_vox.w > 0.5) && ((wall_r_sh * wall_r_sh + wall_z * wall_z > 0.96) || (Z_new < -a * k * 1.04));
+  // If W divertor cassette melted at this 3D position (wall_vox.w == 0 & past_liner & w_breach > 0), ion penetrates
+  // deeper into the real 3D melted breach cavity before quenching in ablated W vapor!
+  let div_breach_hole = past_liner && (Z_new < -a * k * 0.72) && (wall_vox.w <= 0.5) && (solid_feedback[5].w > 0.01) && (Z_new > -a * k * 1.48);
+  let outside_wall = (past_liner || hit_solid_3d) && !div_breach_hole;
 
   if (outside_wall) {
     // Preserve exact pre-respawn wall-impact azimuth & kinetic energy for GPU 3D divertor strike deposition!
@@ -1093,7 +1103,7 @@ export function createTokamakFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-tokamak-pic-boris.v14',
+    cacheKey: 'ulg-tokamak-pic-boris.v15',
     label: `${label}-pic`,
     code: TOKAMAK_PIC_WGSL,
     entryPoint: 'step_tokamak_pic',
@@ -1105,7 +1115,8 @@ export function createTokamakFusionSessionWebGpu(device, {
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
       computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(7, 'read-only-storage'),
+      computeBufferBinding(8, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -1147,7 +1158,8 @@ export function createTokamakFusionSessionWebGpu(device, {
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
       { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
       { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
-      { binding: 7, resource: { buffer: macroStateBuf } }
+      { binding: 7, resource: { buffer: macroStateBuf } },
+      { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
   const buildMacroBindGroup = (probeBuf) => createCachedExplicitBindGroup(device, {

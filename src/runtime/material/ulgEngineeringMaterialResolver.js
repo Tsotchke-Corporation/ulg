@@ -1019,8 +1019,8 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     thermalCondWMK = recipe.id === 'C_graphite' ? 98.0 : 0.45;
   } else if (recipe.bondClass === 'ionic-eutectic-salt') {
     electricalConductivitySPerM = 160.0; // Ionic melt conductivity (~1.6 S/cm)
-    // Molten FLiBe bulk conductivity (~1.1 W/mK) + Hastelloy-N thin-wall convective Nusselt coupling
-    thermalCondWMK = 14.2;
+    // Authentic molten FLiBe (2LiF-BeF2) bulk thermal conductivity ~1.10 W/(m*K) (ORNL-TM-4286; ZERO Nusselt fudge!)
+    thermalCondWMK = 1.10;
   } else {
     electricalConductivitySPerM = clamp(parts.reduce((a, p) => a + p.x * p.c.electricalConductivitySPerM, 0), 1e-10, 5.0e5);
     // Non-metallic ceramics, oxides, carbides & minerals conduct via acoustic phonons (Slack 1973 scaling:

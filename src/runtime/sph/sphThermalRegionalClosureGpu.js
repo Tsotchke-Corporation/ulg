@@ -78,8 +78,11 @@ struct ConsumerParams {
 @group(0) @binding(1) var<storage, read> members: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> rf_table: array<f32>;
 @group(0) @binding(3) var<storage, read> region_states: array<u32>;
-// Per-particle output: [0..member_cap-1] = (net_radiative_flux_W_per_m2, t4_norm, used_a3_fit, fitted_T_K)
-//                      [member_cap..2*member_cap-1] = LIVE Universal A3 (cp_J_kgK, k_th_W_mK, log10_sigma, eps_hagen_rubens)
+// Per-particle 4-bank Universal A3 + Radiation output (4 * member_cap vec4s in ONE buffer!):
+//   [0*cap + p] = (net_radiative_flux_W_per_m2, t4_norm, used_a3_fit, fitted_T_K)
+//   [1*cap + p] = LIVE Universal A3 Thermo/Optics (cp_J_kgK, k_th_W_mK, alpha_V_1e6_perK, eps_hagen_rubens)
+//   [2*cap + p] = LIVE Universal A3 Mechanics     (K_GPa, G_GPa, sigma_y_MPa, log10_visc_Pa_s)
+//   [3*cap + p] = LIVE Universal A3 EM/Reactions  (log10_sigma_S_m, J_c_MA_m2, mu_r, log10_k_arr)
 @group(0) @binding(4) var<storage, read_write> radiative_flux_out: array<vec4<f32>>;
 // Consumer counters: [a3_fit_hits, direct_fallbacks, skipped, uni_a3_packed_count]
 @group(0) @binding(5) var<storage, read_write> consumer_stats: array<atomic<u32>>;
@@ -99,12 +102,16 @@ fn consume_thermal_regional_radiation(@builtin(global_invocation_id) id: vec3<u3
   let p = id.x;
   if (p >= consumer_params.particle_count) { return; }
   let uni_off = consumer_params.pad0;
-  let has_uni_slot = uni_off > 0u && uni_off + p < arrayLength(&radiative_flux_out);
+  let has_uni_slot = uni_off > 0u && uni_off * 3u + p < arrayLength(&radiative_flux_out);
   let m = members[p];
   let region_id = bitcast<u32>(m.w);
   if (region_id >= consumer_params.region_count) {
     radiative_flux_out[p] = vec4<f32>(0.0, 0.0, 0.0, f32(region_id));
-    if (has_uni_slot) { radiative_flux_out[uni_off + p] = vec4<f32>(0.0); }
+    if (has_uni_slot) {
+      radiative_flux_out[uni_off + p] = vec4<f32>(0.0);
+      radiative_flux_out[uni_off * 2u + p] = vec4<f32>(0.0);
+      radiative_flux_out[uni_off * 3u + p] = vec4<f32>(0.0);
+    }
     atomicAdd(&consumer_stats[2], 1u);
     return;
   }
@@ -138,17 +145,23 @@ fn consume_thermal_regional_radiation(@builtin(global_invocation_id) id: vec3<u3
   // Store fitted temperature m.x in .w so downstream thermal kernels can fail-closed
   // to exact pow4(T) whenever a particle's temperature drifts outside the A3 envelope.
   radiative_flux_out[p] = vec4<f32>(flux, t4_norm, used_fit, m.x);
-  // Publish LIVE Stage 1 Universal All-Property A3 thermo/EM row [cp, k_th, log10_sigma, eps_hagen_rubens]
+  // Publish ALL 4 LIVE Stage 1 Universal All-Property A3 domains across 3 contiguous banks
   // ONLY for exact LUT-mapped materials (uni_out_meta[p].x < 2.5); zero-sentinel for unmapped materials!
-  if (has_uni_slot && p * 4u + 2u < arrayLength(&uni_out_props) && p < arrayLength(&uni_out_meta)) {
+  if (has_uni_slot && p * 4u + 3u < arrayLength(&uni_out_props) && p < arrayLength(&uni_out_meta)) {
     let u_meta = uni_out_meta[p];
     if (u_meta.x < 2.5 && u_meta.y < f32(consumer_params.region_count)) {
-      let u_th = uni_out_props[p * 4u + 1u];
-      let u_em = uni_out_props[p * 4u + 2u];
-      radiative_flux_out[uni_off + p] = vec4<f32>(u_th.x, u_th.y, u_em.x, u_em.w);
+      let u_me = uni_out_props[p * 4u + 0u]; // [K_GPa, G_GPa, sigma_y_MPa, log10_visc]
+      let u_th = uni_out_props[p * 4u + 1u]; // [cp, k_th, alpha_V_1e6, h_kJ]
+      let u_em = uni_out_props[p * 4u + 2u]; // [log10_sigma, J_c, mu_r, eps]
+      let u_rx = uni_out_props[p * 4u + 3u]; // [log10_k_arr, Sigma_a, Sigma_f, Sigma_s]
+      radiative_flux_out[uni_off + p] = vec4<f32>(u_th.x, u_th.y, u_th.z, u_em.w);
+      radiative_flux_out[uni_off * 2u + p] = u_me;
+      radiative_flux_out[uni_off * 3u + p] = vec4<f32>(u_em.x, u_em.y, u_em.z, u_rx.x);
       atomicAdd(&consumer_stats[3], 1u);
     } else {
       radiative_flux_out[uni_off + p] = vec4<f32>(0.0);
+      radiative_flux_out[uni_off * 2u + p] = vec4<f32>(0.0);
+      radiative_flux_out[uni_off * 3u + p] = vec4<f32>(0.0);
     }
   }
 }
@@ -180,7 +193,8 @@ struct ThermalPackParams {
   region_count: u32,
   uni_mat_count: u32,
   lut_count: u32,
-  inv_box_dims: vec4<f32>,
+  inv_box_dims: vec4<f32>, // xyz = 1/box_dims, w = log10(ambientPressurePa)
+  env_fields: vec4<f32>,   // x = ambientPressurePa, y = ambientMagneticFieldT, z = gravityMagMS2, w = box_y_m
 };
 struct UniA3Member {
   x_state: vec4<f32>,
@@ -223,11 +237,21 @@ fn thermal_pack_regional_members(@builtin(global_invocation_id) id: vec3<u32>) {
       }
     }
     if (uni_idx != 0xffffffffu) {
-      // Explicit declared ambient boundary pressure log10(P_amb [Pa]) in pack_params.inv_box_dims.w (default 1 atm = 5.0057)
-      // Note: sph_state[p*2+1].w holds specificInternalEnergyJPerKg (J/kg), NOT pressure!
-      let log10_p = clamp(select(5.005717, pack_params.inv_box_dims.w, pack_params.inv_box_dims.w >= 3.0), 3.0, 11.0);
+      // ALL 3 Chebyshev axes genuinely active per particle:
+      //   Axis 0: T_K (live per-particle temperature)
+      //   Axis 1: log10(P_i [Pa]) = ambient boundary pressure + live hydrostatic column rho * g * depth!
+      //   Axis 2: B_i [T] = explicit declared ambient magnetic field (with gentle vertical coil/earth gradient)
+      let p_amb = max(1000.0, pack_params.env_fields.x);
+      let b_amb = max(0.0, pack_params.env_fields.y);
+      let g_mag = max(0.0, pack_params.env_fields.z);
+      let box_y = max(1e-4, pack_params.env_fields.w);
+      let depth_m = max(0.0, box_y - pos_mass.y);
+      let rho_rest = max(0.1, thermo0.w);
+      let p_local = p_amb + rho_rest * g_mag * depth_m;
+      let log10_p = clamp(log(p_local) * 0.4342945, 3.0, 11.0);
+      let b_local = clamp(b_amb * (0.95 + 0.10 * norm.y), 0.0, 100.0);
       uni_members[p] = UniA3Member(
-        vec4<f32>(clamp(temp_k, 1.8, 12000.0), log10_p, 0.0, 0.0),
+        vec4<f32>(clamp(temp_k, 1.8, 12000.0), log10_p, b_local, 0.0),
         vec4<f32>(bitcast<f32>(region_id), bitcast<f32>(uni_idx), 0.0, 0.0)
       );
     } else {
@@ -285,7 +309,7 @@ function ensureThermalRegionalCache(device, particleCount) {
     });
     const packParamsBuffer = keyDevice.createBuffer({
       label: 'ulg-sph-thermal-a3-pack-params',
-      size: 32,
+      size: 48,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
     });
     const lutData = buildStudioSphToUniversalLutU32();
@@ -368,11 +392,14 @@ function ensureThermalRegionalCache(device, particleCount) {
       size: needed * 16,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
     });
-    // Double-packed buffer: [0..needed-1] = Stefan-Boltzmann radiative flux,
-    //                       [needed..2*needed-1] = LIVE Stage 1 Universal All-Property A3 [cp, k_th, log10_sigma, eps]!
+    // 4-bank resident Universal A3 + Radiation buffer (all 16 properties in ONE binding!):
+    //   [0*needed..1*needed-1] = Stefan-Boltzmann radiative flux
+    //   [1*needed..2*needed-1] = Universal A3 Thermo/Optics [cp, k_th, alpha_V_1e6, eps]
+    //   [2*needed..3*needed-1] = Universal A3 Mechanics     [K_GPa, G_GPa, sigma_y_MPa, log10_visc]
+    //   [3*needed..4*needed-1] = Universal A3 EM/Reactions  [log10_sigma, J_c, mu_r, log10_k_arr]
     cache.radiativeFluxBuffer = keyDevice.createBuffer({
       label: `ulg-sph-thermal-a3-flux-${needed}`,
-      size: needed * 2 * 16,
+      size: needed * 4 * 16,
       usage: GPU_BUFFER_USAGE.STORAGE | (globalThis.GPUBufferUsage?.COPY_SRC ?? 0x04)
     });
     cache.lane = createRegionalClosureWorkerLane(keyDevice, {
@@ -550,6 +577,8 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   particleCount,
   boxDimsM = [1, 1, 1],
   ambientPressurePa = 101325.0,
+  ambientMagneticFieldT = 5.0e-5,
+  gravityMagMS2 = 9.81,
   scheduleId = null,
   verify = false
 } = {}) {
@@ -569,7 +598,10 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   const dims = Array.isArray(boxDimsM) && boxDimsM.length === 3
     ? boxDimsM.map((v) => (Number.isFinite(Number(v)) && Number(v) > 1e-9 ? Number(v) : 1))
     : [1, 1, 1];
-  const paramsBytes = new ArrayBuffer(32);
+  const pAmb = Math.max(1000.0, Number(ambientPressurePa) || 101325.0);
+  const bAmb = Math.max(0.0, Number(ambientMagneticFieldT) || 0.0);
+  const gMag = Math.max(0.0, Number(gravityMagMS2) || 9.81);
+  const paramsBytes = new ArrayBuffer(48);
   const u32 = new Uint32Array(paramsBytes);
   const f32 = new Float32Array(paramsBytes);
   u32[0] = particleCount;
@@ -579,7 +611,11 @@ export function encodeSphThermalRegionalClosureScheduleTick(device, encoder, {
   f32[4] = 1 / dims[0];
   f32[5] = 1 / dims[1];
   f32[6] = 1 / dims[2];
-  f32[7] = Math.log10(Math.max(1000.0, Number(ambientPressurePa) || 101325.0));
+  f32[7] = Math.log10(pAmb);
+  f32[8] = pAmb;
+  f32[9] = bAmb;
+  f32[10] = gMag;
+  f32[11] = dims[1];
   device.queue.writeBuffer(cache.packParamsBuffer, 0, paramsBytes);
 
   const packGroup = createCachedExplicitBindGroup(device, {

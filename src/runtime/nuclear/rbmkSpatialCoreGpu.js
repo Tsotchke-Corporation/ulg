@@ -24,6 +24,10 @@
 //     K-1000 Steam Turbine -> Condenser -> return cold-leg headers!
 
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
+import {
+  SOLID_WALL_GRID_VOXELS,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 
 export const RBMK_GRID_NX = 12;
 export const RBMK_GRID_NY = 12;
@@ -569,6 +573,7 @@ struct FlowParticle {
 @group(0) @binding(3) var<storage, read> cell_info: array<CoreInfo>;
 @group(0) @binding(4) var<storage, read_write> turb_acc: array<atomic<i32>>;
 @group(0) @binding(5) var<storage, read> mech_in: array<vec4<f32>>;
+${createSolidWallGridSampleWgsl(6, 'solid_wall_grid')}
 
 var<workgroup> sh_turb: array<vec2<f32>, 64>;
 
@@ -639,11 +644,21 @@ fn step_rbmk_plant_flow(
       qual = mix(qual, local_void, min(1.0, dt * 4.5));
       temp_k = mix(temp_k, min(1800.0, local_t), min(1.0, dt * 3.0));
 
-      // Keep inside assigned half of cylindrical core pit (r <= 3.0 m)
+      // Keep inside intact 3D graphite moderator wall (solid_wall_grid), or vent radially through a 3D wall breach!
       let rr = length(pos.xz);
-      if (rr > 3.02) {
-        pos.x = pos.x * (3.0 / rr);
-        pos.z = pos.z * (3.0 / rr);
+      if (rr > 2.85) {
+        let n_r = pos.xz / max(1e-4, rr);
+        let wall_vox = sample_solid_wall_grid(vec3<f32>(n_r.x * 2.75, clamp(pos.y, 0.45, 4.65), n_r.y * 2.75));
+        let grid_active = solid_wall_grid[18432u].w > 1.0;
+        if (!grid_active || wall_vox.w > 0.5) {
+          pos.x = n_r.x * 2.85;
+          pos.z = n_r.y * 2.85;
+        } else {
+          // Real 3D fractured graphite/pressure-tube wall hole -> steam blasts out into reactor hall!
+          stage = 5;
+          qual = 1.0;
+          pt.vel_sp = vec4<f32>(n_r.x * (4.5 + r1 * 3.0), 3.8 + r2 * 4.0, n_r.y * (4.5 + r3 * 3.0), 0.0);
+        }
       }
 
       if (pos.y >= 4.92) {
@@ -1281,6 +1296,13 @@ export function createRbmkSpatialCoreWebGpu(device, {
   let coreBgAB = mkCoreBg(cellBufA, cellBufB, boundSolidFeedbackBuf);
   let coreBgBA = mkCoreBg(cellBufB, cellBufA, boundSolidFeedbackBuf);
 
+  const dummySolidWallGridBuf = device.createBuffer({
+    label: `${label}-dummy-wall-grid`,
+    size: (SOLID_WALL_GRID_VOXELS + 2) * 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+  });
+  let boundSolidWallGridBuf = dummySolidWallGridBuf;
+
   const flowMod = device.createShaderModule({ label: `${label}-flow-wgsl`, code: RBMK_PLANT_FLOW_COMPUTE_WGSL });
   const flowBgLayout = device.createBindGroupLayout({
     entries: [
@@ -1289,7 +1311,8 @@ export function createRbmkSpatialCoreWebGpu(device, {
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const flowPipe = device.createComputePipeline({
@@ -1297,28 +1320,20 @@ export function createRbmkSpatialCoreWebGpu(device, {
     layout: device.createPipelineLayout({ bindGroupLayouts: [flowBgLayout] }),
     compute: { module: flowMod, entryPoint: 'step_rbmk_plant_flow' }
   });
-  const flowBgA = device.createBindGroup({
+  const mkFlowBg = (cellB, wallB) => device.createBindGroup({
     layout: flowBgLayout,
     entries: [
       { binding: 0, resource: { buffer: flowUniformBuf } },
       { binding: 1, resource: { buffer: flowBuf } },
-      { binding: 2, resource: { buffer: cellBufA } },
+      { binding: 2, resource: { buffer: cellB } },
       { binding: 3, resource: { buffer: infoBuf } },
       { binding: 4, resource: { buffer: turbAccumBuf } },
-      { binding: 5, resource: { buffer: rbmkMechBuf } }
+      { binding: 5, resource: { buffer: rbmkMechBuf } },
+      { binding: 6, resource: { buffer: wallB } }
     ]
   });
-  const flowBgB = device.createBindGroup({
-    layout: flowBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: flowUniformBuf } },
-      { binding: 1, resource: { buffer: flowBuf } },
-      { binding: 2, resource: { buffer: cellBufB } },
-      { binding: 3, resource: { buffer: infoBuf } },
-      { binding: 4, resource: { buffer: turbAccumBuf } },
-      { binding: 5, resource: { buffer: rbmkMechBuf } }
-    ]
-  });
+  let flowBgA = mkFlowBg(cellBufA, boundSolidWallGridBuf);
+  let flowBgB = mkFlowBg(cellBufB, boundSolidWallGridBuf);
 
   const mechMod = device.createShaderModule({ label: `${label}-mech-wgsl`, code: RBMK_MECH_INTEGRATOR_WGSL });
   const mechBgLayout = device.createBindGroupLayout({
@@ -1346,13 +1361,19 @@ export function createRbmkSpatialCoreWebGpu(device, {
     ]
   });
   let mechBg = mkMechBg(boundSolidFeedbackBuf);
-  function attachMachineSolidFeedback(fbBuf = null) {
+  function attachMachineSolidFeedback(fbBuf = null, wallGridBuf = null) {
     const next = fbBuf || dummySolidFeedbackBuf;
     if (next !== boundSolidFeedbackBuf) {
       boundSolidFeedbackBuf = next;
       coreBgAB = mkCoreBg(cellBufA, cellBufB, boundSolidFeedbackBuf);
       coreBgBA = mkCoreBg(cellBufB, cellBufA, boundSolidFeedbackBuf);
       mechBg = mkMechBg(boundSolidFeedbackBuf);
+    }
+    const nextWall = wallGridBuf || dummySolidWallGridBuf;
+    if (nextWall !== boundSolidWallGridBuf) {
+      boundSolidWallGridBuf = nextWall;
+      flowBgA = mkFlowBg(cellBufA, boundSolidWallGridBuf);
+      flowBgB = mkFlowBg(cellBufB, boundSolidWallGridBuf);
     }
   }
 
@@ -1573,7 +1594,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     disposed = true;
     for (const b of [
       cellBufA, cellBufB, precBuf, infoBuf, coreUniformBuf, coreWgBuf, coreWgReadBuf, coreSnapReadBuf,
-      flowBuf, flowUniformBuf, turbAccumBuf, rbmkMechBuf, rbmkMechReadBuf, mechUniformBuf, dummySolidFeedbackBuf
+      flowBuf, flowUniformBuf, turbAccumBuf, rbmkMechBuf, rbmkMechReadBuf, mechUniformBuf, dummySolidFeedbackBuf, dummySolidWallGridBuf
     ]) {
       try { b.destroy(); } catch {}
     }

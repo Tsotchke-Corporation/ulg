@@ -502,7 +502,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     label: `${label}-solid-coupler`
   });
   // Direct 2-Way GPU Feedback: 3D Zr breach area + Baker-Just H2 moles drive GPU Elena biological shield!
-  spatialCore.attachMachineSolidFeedback(machineSolids.getFeedbackBuffer());
+  spatialCore.attachMachineSolidFeedback(machineSolids.getFeedbackBuffer(), machineSolids.getSolidWallGridBuffer());
 
   // Hoist ULG-derived rigid-body masses & inertias ONCE at init (zero hot-loop allocation!)
   const elenaGeom = computeUlgComponentMassAndInertia({

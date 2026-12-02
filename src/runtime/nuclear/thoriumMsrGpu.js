@@ -37,7 +37,10 @@ import {
   createHybridRigidSphSessionWebGpu
 } from '../sph/hybridRigidSphDynamicsGpu.js';
 import { createConvexCylinderSolid } from '../solid/convexSolidPrimitives.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createMsrSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import { compileConvexSolidToHybridSphSpec } from '../solid/convexSolidSphBridge.js';
 import {
@@ -491,6 +494,7 @@ struct MsrCoreCell {
 @group(0) @binding(4) var<storage, read_write> dep_grid: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read> core_grid: array<MsrCoreCell>;
 @group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D volumetric Freeze Plug feedback!
+${createSolidWallGridSampleWgsl(7, 'solid_wall_grid')}
 
 fn msr_voxel_index(p: vec3<f32>) -> i32 {
   if (abs(p.x) > 2.40 || abs(p.z) > 2.40 || p.y < -2.40 || p.y > 2.80) { return -1; }
@@ -522,10 +526,21 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dump_air_k = mp.plug_u.z;
   let flibe_tm = max(650.0, mp.plug_u.w);
 
-  // ---- 0. Static PeerCompute Hollow Hastelloy-N Containment Wall (live Fourier conduction with FLiBe!) ----
+  // ---- 0. Single-Authority Synchronized Hastelloy-N Vessel Wall (aligned 1:1 with 3D T4 solid_wall_grid!) ----
   if (role == 2u) {
-    // Natural outer thermal-blanket jacket loss balanced against live GPU Fourier conduction from FLiBe salt
-    temp_k = clamp(temp_k + (620.0 - temp_k) * min(1.0, dt * 0.035), 420.0, 1580.0);
+    let w_vox = sample_solid_wall_grid(pos);
+    if (w_vox.w <= 0.5 && pos.y > -1.90 && pos.y < 2.70) {
+      // Authoritative 3D Hastelloy-N vessel wall breached at this (theta, y) -> clear proxy out of breach hole!
+      wp.pos_r.y = -20.0;
+      wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, wp.vel_b.w);
+      world_parts[i] = wp;
+      return;
+    }
+    temp_k = select(
+      clamp(temp_k + (620.0 - temp_k) * min(1.0, dt * 0.035), 420.0, 1580.0),
+      w_vox.w,
+      w_vox.w > 0.5
+    );
     wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, wp.vel_b.w);
     wp.thermo.x = temp_k;
     world_parts[i] = wp;
@@ -534,30 +549,28 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // ---- 1. Freeze Plug Active Air-Blower Collar vs Genuine WCSPH Fourier Conduction Melting ----
-  // ZERO hardcoded +42 K/s ramp! When blower_on == false (Station Blackout), the Freeze Plug melts
-  // STRICTLY from real GPU Fourier heat conduction (hybridRigidSphDynamicsGpu) transferred by the
-  // hot 923-1,000 K molten FLiBe fuel salt resting directly on top of the solid plug!
+  // ---- 1. Single-Authority Freeze Plug Wafer synchronized 1:1 with 3D T4 solid_wall_grid at y = -2.87 m ----
+  // ZERO competing/desynced SPH freeze plug authority: when the 3D volumetric solid FLiBe Freeze Plug
+  // melts (solid_wall_grid opens -> w == 0), SPH plug particles transition directly to liquid FLiBe
+  // and drain with the primary fuel salt!
   if (role == 0u) {
     atomicAdd(&counters[5], 1u);
-    if (reg == 0u) {
-      atomicAdd(&counters[3], 1u); // Solid intact Freeze Plug crystal!
-      if (blower_on) {
-        // Active forced-air cooling collar extracts heat from the Freeze Plug wafer (< flibe_tm)
-        temp_k = clamp(temp_k + (530.0 - temp_k) * min(1.0, dt * 24.0), 420.0, 1200.0);
-        if (temp_k < flibe_tm - 17.0) {
-          wp.thermo.y = max(0.0, wp.thermo.y - dt * 6.0);
-        }
-      } else if (thaw_on) {
-        // Explicit operator electric thaw-coil heater ONLY when thaw_on is enabled!
-        temp_k = clamp(temp_k + 180.0 * dt, 420.0, 1300.0);
-      }
+    let plug_vox = sample_solid_wall_grid(vec3<f32>(pos.x, -2.87, pos.z));
+    if (plug_vox.w > 0.5 && reg == 0u) {
+      atomicAdd(&counters[3], 1u); // Solid intact 3D Freeze Plug crystal!
+      temp_k = plug_vox.w;
       wp.thermo.x = temp_k;
       world_parts[i] = wp;
       atomicAdd(&counters[4], u32(clamp(temp_k, 0.0, 9999.0)));
       return;
     }
-    atomicAdd(&counters[4], u32(clamp(temp_k, 0.0, 9999.0)));
+    if (plug_vox.w <= 0.5 && reg == 0u) {
+      // Authoritative 3D T4 Freeze Plug wafer melted -> release plug particles into molten drain flow!
+      wp.thermo.w = 1.0;
+      wp.thermo.y = 1.0;
+      wp.thermo.x = max(temp_k, flibe_tm + 5.0);
+    }
+    atomicAdd(&counters[4], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
   }
 
   // ---- 2. Physical 3D Geometry Wall-Contact Confinement & Impeller / Buoyancy / HX / Dump-Tank Physics ----
@@ -585,14 +598,15 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   } else if (in_chute) {
     // VERTICAL FREEZE-PLUG DRAIN CHUTE (r <= 0.48 m, y in [-4.18 .. -2.62]):
-    // 2-Way GPU-to-GPU coupling with the 3D Volumetric FLiBe Freeze Plug (solid_feedback[4].z = role 2 intact frac)!
-    // While the 3D volumetric Freeze Plug is solid (plug_intact_3d > 0.48), it physically seals the upper throat;
-    // once melted by pure salt conduction (zero blackout fake heater!), gravity drains molten FLiBe into the Dump Tank!
-    let solid_fb_ready = solid_feedback[6].z > 1.0;
-    let plug_intact_3d = select(1.0, solid_feedback[4].z, solid_fb_ready);
-    if (role == 1u && plug_intact_3d > 0.48 && pos.y > -2.92) {
-      pos.y = max(pos.y, -2.60);
+    // REAL 3D GEOMETRIC BREACH / CONTAINMENT against authoritative 3D T4 solid_wall_grid (ZERO scalar trapdoor!):
+    // Sample live 3D solid FLiBe Freeze Plug wafer occupancy directly at THIS particle's (pos.x, -2.87, pos.z).
+    // Intact 3D solid wafer voxels (w > 0.5) physically hold up molten salt; melted voxels (w == 0) open a real
+    // 3D throat hole through which gravity drains molten FLiBe into the air-cooled Dump Tank!
+    let plug_vox = sample_solid_wall_grid(vec3<f32>(pos.x, -2.87, pos.z));
+    if (role == 1u && plug_vox.w > 0.5 && pos.y > -2.96) {
+      pos.y = max(pos.y, -2.62);
       vel.y = max(0.0, vel.y);
+      temp_k = temp_k + (plug_vox.w - temp_k) * min(0.05, dt * 0.35);
     }
     let r_c = length(pos.xz);
     if (r_c > 0.46) {
@@ -658,19 +672,28 @@ fn step_msr_wcsph_confinement(@builtin(global_invocation_id) gid: vec3<u32>) {
     let at_hot_port = (pos.x > 1.85 && pos.y > 2.08 && pos.y < 2.82 && abs(pos.z) < 0.48);
     let at_cold_port = (pos.x > 1.85 && pos.y > -1.96 && pos.y < -1.28 && abs(pos.z) < 0.48);
     if (r_v > r_lim && !at_hot_port && !at_cold_port) {
-      let sc = r_lim / r_v;
-      pos.x = pos.x * sc;
-      pos.z = pos.z * sc;
       let n_r = normalize(pos.xz);
-      let vr = dot(vel.xz, n_r);
-      if (vr > 0.0) {
-        vel.x = vel.x - 1.25 * vr * n_r.x;
-        vel.z = vel.z - 1.25 * vr * n_r.y;
-      }
-      if (in_cone) {
-        // Real 71-degree conical wall normal reaction slides fluid radially inward along the inclined steel wall!
-        vel.x = vel.x - n_r.x * 2.8 * dt;
-        vel.z = vel.z - n_r.y * 2.8 * dt;
+      // Sample authoritative 3D volumetric Hastelloy-N vessel wall at THIS exact (theta, y) coordinate!
+      let vessel_vox = sample_solid_wall_grid(vec3<f32>(n_r.x * 2.51, clamp(pos.y, -1.88, 2.70), n_r.y * 2.51));
+      let wall_intact_here = in_cone || (pos.y <= -1.90) || (pos.y >= 2.72) || (vessel_vox.w > 0.5);
+      if (wall_intact_here) {
+        let sc = r_lim / r_v;
+        pos.x = pos.x * sc;
+        pos.z = pos.z * sc;
+        let vr = dot(vel.xz, n_r);
+        if (vr > 0.0) {
+          vel.x = vel.x - 1.25 * vr * n_r.x;
+          vel.z = vel.z - 1.25 * vr * n_r.y;
+        }
+        if (in_cone) {
+          // Real 71-degree conical wall normal reaction slides fluid radially inward along the inclined steel wall!
+          vel.x = vel.x - n_r.x * 2.8 * dt;
+          vel.z = vel.z - n_r.y * 2.8 * dt;
+        }
+      } else {
+        // REAL 3D HASTELLOY-N VESSEL BREACH HOLE: molten FLiBe physically spills radially out through fractured wall!
+        vel.x = clamp(vel.x + n_r.x * 4.5 * dt, -10.0, 10.0);
+        vel.z = clamp(vel.z + n_r.y * 4.5 * dt, -10.0, 10.0);
       }
     }
     if (pos.y > 2.85) {
@@ -1201,7 +1224,7 @@ export function createThoriumMsrSessionWebGpu(device, {
   });
 
   const confPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-thorium-msr-wcsph-conf.v3',
+    cacheKey: 'ulg-thorium-msr-wcsph-conf.v4',
     label: `${label}-wcsph-conf`,
     code: MSR_WCSPH_CONFINEMENT_WGSL,
     entryPoint: 'step_msr_wcsph_confinement',
@@ -1212,7 +1235,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       computeBufferBinding(3, 'storage'),
       computeBufferBinding(4, 'storage'),
       computeBufferBinding(5, 'read-only-storage'),
-      computeBufferBinding(6, 'read-only-storage')
+      computeBufferBinding(6, 'read-only-storage'),
+      computeBufferBinding(7, 'read-only-storage')
     ]
   });
   const bgConfA = createCachedExplicitBindGroup(device, {
@@ -1225,7 +1249,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       { binding: 3, resource: { buffer: cntBuf } },
       { binding: 4, resource: { buffer: msrDepBuf } },
       { binding: 5, resource: { buffer: msrCoreBufA } },
-      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } }
+      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+      { binding: 7, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
   const bgConfB = createCachedExplicitBindGroup(device, {
@@ -1238,7 +1263,8 @@ export function createThoriumMsrSessionWebGpu(device, {
       { binding: 3, resource: { buffer: cntBuf } },
       { binding: 4, resource: { buffer: msrDepBuf } },
       { binding: 5, resource: { buffer: msrCoreBufB } },
-      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } }
+      { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+      { binding: 7, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
 

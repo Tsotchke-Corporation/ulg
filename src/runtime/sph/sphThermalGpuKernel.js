@@ -616,17 +616,148 @@ function ensureCompactThermalTablesUpload(device, responseGraphUpload) {
 }
 
 function appendSphA3ThermalRadiationWgsl(baseWgsl) {
+  const a3Helpers = /* wgsl */ `@group(0) @binding(10) var<storage, read> thermal_bins: array<u32>;
+@group(0) @binding(15) var<storage, read> a3_radiative_flux: array<vec4<f32>>;
+
+fn a3_uni_thermo_em(idx: u32) -> vec4<f32> {
+  if (params.a3_thermal_radiation_enabled != 1u) { return vec4<f32>(0.0); }
+  let cap = arrayLength(&a3_radiative_flux) / 4u;
+  if (cap == 0u || cap + idx >= arrayLength(&a3_radiative_flux)) { return vec4<f32>(0.0); }
+  let row = a3_radiative_flux[cap + idx];
+  if (!(row.x > 50.0) || !(row.y > 0.0) || !(row.x == row.x) || !(row.y == row.y)) {
+    return vec4<f32>(0.0);
+  }
+  return row;
+}
+
+fn a3_effective_temp_slope(idx: u32, base_slope: f32) -> f32 {
+  if (!(base_slope > 0.0)) { return base_slope; }
+  let uni = a3_uni_thermo_em(idx);
+  if (uni.x > 50.0 && uni.x < 30000.0) {
+    return 1.0 / uni.x;
+  }
+  return base_slope;
+}
+
+fn a3_effective_emissivity(idx: u32, base_eps: f32) -> f32 {
+  let uni = a3_uni_thermo_em(idx);
+  if (uni.w >= 0.02 && uni.w <= 0.98 && uni.w == uni.w) {
+    return uni.w;
+  }
+  return base_eps;
+}
+
+fn a3_effective_conductivity(idx: u32, base_k: f32) -> f32 {
+  let uni = a3_uni_thermo_em(idx);
+  if (uni.y >= 0.02 && uni.y <= 5000.0 && uni.y == uni.y) {
+    return uni.y;
+  }
+  return base_k;
+}
+
+fn a3_pair_cond_scale(i_idx: u32, base_ki: f32, j_idx: u32, base_kj: f32) -> f32 {
+  if (params.a3_thermal_radiation_enabled != 1u || !(base_ki > 1e-4) || !(base_kj > 1e-4)) {
+    return 1.0;
+  }
+  let ki = a3_effective_conductivity(i_idx, base_ki);
+  let kj = a3_effective_conductivity(j_idx, base_kj);
+  let kh_base = (2.0 * base_ki * base_kj) / max(1e-6, base_ki + base_kj);
+  let kh_live = (2.0 * ki * kj) / max(1e-6, ki + kj);
+  return clamp(kh_live / max(1e-6, kh_base), 0.1, 10.0);
+}
+`;
   let code = replaceThermalWgslSection(
     baseWgsl,
     '@group(0) @binding(10) var<storage, read> thermal_bins: array<u32>;\n',
-    '@group(0) @binding(10) var<storage, read> thermal_bins: array<u32>;\n'
-      + '@group(0) @binding(15) var<storage, read> a3_radiative_flux: array<vec4<f32>>;\n',
-    'a3 thermal radiation binding 15'
+    a3Helpers,
+    'a3 universal multi-property binding 15'
   );
+  // 1. Live Universal A3 cp(T, P) -> sensible temperature_slope (1/cp) outside latent plateaus + eps(T) + k_th(T, P)
+  if (code.includes('\t  let temperature_slope = thermal_temperature_slope(row0.x, vel_u.w, row0.y, row1);')) {
+    code = replaceThermalWgslSection(
+      code,
+      '\t  let temperature_slope = thermal_temperature_slope(row0.x, vel_u.w, row0.y, row1);',
+      '\t  let temperature_slope = a3_effective_temp_slope(particle_index, thermal_temperature_slope(row0.x, vel_u.w, row0.y, row1));\n\t  let self_base_k_a3 = thermal_phase_conductivity(row0.x, vel_u.w, row0.y, row1);',
+      'a3 self cp slope'
+    );
+  }
+  if (code.includes('\t  let self_emissivity = thermal_emissivity(row0.x);')) {
+    code = replaceThermalWgslSection(
+      code,
+      '\t  let self_emissivity = thermal_emissivity(row0.x);',
+      '\t  let self_emissivity = a3_effective_emissivity(particle_index, thermal_emissivity(row0.x));',
+      'a3 self emissivity'
+    );
+  }
+  // 2. Pairwise binned + unbinned conduction (symmetric harmonic mean A3 k_th) + other cp slope + pairwise A3 emissivity
+  const binSlopeFrom = `\t              let other_temperature_slope = thermal_temperature_slope(\n\t                other_row0.x,\n\t                other_vel_u.w,\n\t                other_row0.y,\n\t                other_row1\n\t              );`;
+  if (code.includes(binSlopeFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      binSlopeFrom,
+      `\t              let other_temperature_slope = a3_effective_temp_slope(other, thermal_temperature_slope(\n\t                other_row0.x,\n\t                other_vel_u.w,\n\t                other_row0.y,\n\t                other_row1\n\t              ));`,
+      'a3 binned other cp slope'
+    );
+  }
+  const binCondFrom = '\t                let raw_dE = params.conduction_rate * (other_temperature - temperature) * weight * params.dt;';
+  if (code.includes(binCondFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      binCondFrom,
+      '\t                let other_base_k_a3 = thermal_phase_conductivity(other_row0.x, other_vel_u.w, other_row0.y, other_row1);\n\t                let a3_k_scale = a3_pair_cond_scale(particle_index, self_base_k_a3, other, other_base_k_a3);\n\t                let raw_dE = params.conduction_rate * a3_k_scale * (other_temperature - temperature) * weight * params.dt;',
+      'a3 binned pairwise k_th'
+    );
+  }
+  const binEpsFrom = '\t                let other_emissivity = thermal_emissivity(other_row0.x);';
+  if (code.includes(binEpsFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      binEpsFrom,
+      '\t                let other_emissivity = a3_effective_emissivity(other, thermal_emissivity(other_row0.x));',
+      'a3 binned other emissivity'
+    );
+  }
+  const exSlopeFrom = `\t      let other_temperature_slope = thermal_temperature_slope(\n\t        other_row0.x,\n\t        other_vel_u.w,\n\t        other_row0.y,\n\t        other_row1\n\t      );`;
+  if (code.includes(exSlopeFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      exSlopeFrom,
+      `\t      let other_temperature_slope = a3_effective_temp_slope(other, thermal_temperature_slope(\n\t        other_row0.x,\n\t        other_vel_u.w,\n\t        other_row0.y,\n\t        other_row1\n\t      ));`,
+      'a3 exhaustive other cp slope'
+    );
+  }
+  const exCondFrom = '\t        let raw_dE = params.conduction_rate * (other_temperature - temperature) * weight * params.dt;';
+  if (code.includes(exCondFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      exCondFrom,
+      '\t        let other_base_k_a3 = thermal_phase_conductivity(other_row0.x, other_vel_u.w, other_row0.y, other_row1);\n\t        let a3_k_scale = a3_pair_cond_scale(particle_index, self_base_k_a3, other, other_base_k_a3);\n\t        let raw_dE = params.conduction_rate * a3_k_scale * (other_temperature - temperature) * weight * params.dt;',
+      'a3 exhaustive pairwise k_th'
+    );
+  }
+  const exEpsFrom = '\t        let other_emissivity = thermal_emissivity(other_row0.x);';
+  if (code.includes(exEpsFrom)) {
+    code = replaceThermalWgslSection(
+      code,
+      exEpsFrom,
+      '\t        let other_emissivity = a3_effective_emissivity(other, thermal_emissivity(other_row0.x));',
+      'a3 exhaustive other emissivity'
+    );
+  }
+  // 3. Honest wall conduction consumes live Universal A3 k_th(T, P)!
+  if (code.includes('\t  let wall_conductivity = thermal_phase_conductivity(row0.x, vel_u.w, row0.y, row1);')) {
+    code = replaceThermalWgslSection(
+      code,
+      '\t  let wall_conductivity = thermal_phase_conductivity(row0.x, vel_u.w, row0.y, row1);',
+      '\t  let wall_conductivity = a3_effective_conductivity(particle_index, thermal_phase_conductivity(row0.x, vel_u.w, row0.y, row1));',
+      'a3 wall conductivity'
+    );
+  }
+  // 4. Ambient radiation consumes live A3 fitted T^4 + live Universal A3 Hagen-Rubens emissivity!
   code = replaceThermalWgslSection(
     code,
     `\t    let raw_ambient_dE = self_emissivity * STEFAN_BOLTZMANN_W_PER_M2_K4\n\t      * (pow4(params.ambient_temperature_k) - pow4(current_temperature))\n\t      * surface_area_m2 * params.dt;`,
-    `\t    var a3_emitted_t4 = pow4(current_temperature);\n\t    var a3_emissivity = self_emissivity;\n\t    if (\n\t      params.a3_thermal_radiation_enabled == 1u\n\t      && particle_index < arrayLength(&a3_radiative_flux)\n\t    ) {\n\t      let a3_row = a3_radiative_flux[particle_index];\n\t      if (\n\t        a3_row.z > 0.5\n\t        && a3_row.y > 0.0\n\t        && a3_row.y == a3_row.y\n\t        && abs(current_temperature - a3_row.w) <= 2.0\n\t      ) {\n\t        a3_emitted_t4 = a3_row.y * 8100000000.0;\n\t      }\n\t      let a3_uni_base = arrayLength(&a3_radiative_flux) / 2u;\n\t      if (a3_uni_base > 0u && a3_uni_base + particle_index < arrayLength(&a3_radiative_flux)) {\n\t        let a3_uni = a3_radiative_flux[a3_uni_base + particle_index];\n\t        if (a3_uni.x > 1.0 && a3_uni.w >= 0.02 && a3_uni.w <= 0.98 && a3_uni.y > 0.0 && a3_uni.w == a3_uni.w) {\n\t          a3_emissivity = a3_uni.w;\n\t        }\n\t      }\n\t    }\n\t    let raw_ambient_dE = a3_emissivity * STEFAN_BOLTZMANN_W_PER_M2_K4\n\t      * (pow4(params.ambient_temperature_k) - a3_emitted_t4)\n\t      * surface_area_m2 * params.dt;`,
+    `\t    var a3_emitted_t4 = pow4(current_temperature);\n\t    if (\n\t      params.a3_thermal_radiation_enabled == 1u\n\t      && particle_index < arrayLength(&a3_radiative_flux)\n\t    ) {\n\t      let a3_row = a3_radiative_flux[particle_index];\n\t      if (\n\t        a3_row.z > 0.5\n\t        && a3_row.y > 0.0\n\t        && a3_row.y == a3_row.y\n\t        && abs(current_temperature - a3_row.w) <= 2.0\n\t      ) {\n\t        a3_emitted_t4 = a3_row.y * 8100000000.0;\n\t      }\n\t    }\n\t    let raw_ambient_dE = self_emissivity * STEFAN_BOLTZMANN_W_PER_M2_K4\n\t      * (pow4(params.ambient_temperature_k) - a3_emitted_t4)\n\t      * surface_area_m2 * params.dt;`,
     'a3 thermal radiation ambient exchange consumer'
   );
   return code;
@@ -4375,7 +4506,9 @@ function createSphThermalStepWebGpuEncoderStageImpl({
   const proposalLedgerWords = Number(schroederSpatialThermalProposal?.exactEnergyLedgerWords ?? 0);
   const exactEnergyRows = exactCapture?.sourceRead?.energy ?? null;
   const exactEnergyLedger = proposalLedgerWords !== 0;
-  const a3RadiativeFluxBinding = !exactQuantities && ambientRadiationExchangeEnabled
+  // Consume live Universal A3 (cp, k_th, eps) across ALL Studio presets (explicit, exact-energy, AND IMEX),
+  // NOT gated on ambientRadiationExchangeEnabled!
+  const a3RadiativeFluxBinding = !exactQuantities
     ? getSphThermalRegionalRadiativeFluxBinding(device)
     : null;
   const maxThermalStorageSlots = Number(device?.limits?.maxStorageBuffersPerShaderStage ?? 0);
@@ -4522,7 +4655,7 @@ function createSphThermalStepWebGpuEncoderStageImpl({
     // v2/v8: honest conduction-limited walls read binding 13; compact8 packs 6 static read-only tables into binding 2.
     cacheKey: `${exactQuantities ? 'ulg-sph-thermal-step-exact-quantity.v2'
       : exactEnergyLedger ? `ulg-sph-thermal-step-exact-energy.v4-wall-${Boolean(exactFiniteWall)}`
-        : finiteWallState ? 'ulg-sph-thermal-step-finite-wall.v3' : 'ulg-sph-thermal-step.v8'}${a3RadiativeFluxEnabled ? '-a3rad.v1' : ''}${compactThermalMode ? '-compact8.v1' : ''}`,
+        : finiteWallState ? 'ulg-sph-thermal-step-finite-wall.v3' : 'ulg-sph-thermal-step.v8'}${a3RadiativeFluxEnabled ? '-a3uni.v2' : ''}${compactThermalMode ? '-compact8.v1' : ''}`,
     label: compactThermalMode ? 'ulg-sph-thermal-step-compact8' : 'ulg-sph-thermal-step',
     code: thermalCode,
     entryPoint: 'main',
@@ -4934,6 +5067,7 @@ function createSphThermalStepWebGpuEncoderStageImpl({
           ambientRadiationExchangeEnabled,
           materialConductivityWPerMK: Number.isFinite(refK) && refK > 0 ? refK : 50,
           materialSpecificHeatJPerKgK: Number.isFinite(refCp) && refCp > 0 ? refCp : 1000,
+          a3RadiativeFluxBuffer: a3RadiativeFluxEnabled ? a3RadiativeFluxBinding.radiativeFluxBuffer : null,
           maxFourierNumber: imexFourierEnv.maxFourierNumber,
           options: liveImexThermalOpts
         });

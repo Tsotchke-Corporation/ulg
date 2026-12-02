@@ -25,7 +25,10 @@ import {
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
 import { resolveUlgEngineeringMaterial } from '../material/ulgEngineeringMaterialResolver.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
@@ -351,6 +354,7 @@ struct AccParticle {
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> rf_field_grid: array<vec4<f32>>; // Live 64-bin GPU TM_010 Nb BCS SRF cavity field!
 @group(0) @binding(7) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W collimator ablation/vapor feedback!
+${createSolidWallGridSampleWgsl(8, 'solid_wall_grid')}
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -619,10 +623,12 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   var d_coll_phi = new_phi + 2.094395102;
   d_coll_phi = d_coll_phi - 6.283185307 * floor((d_coll_phi + 3.141592654) / 6.283185307);
   let near_jaw = abs(d_coll_phi) < 0.24;
+  let jaw_vox = sample_solid_wall_grid(pos);
+  let hit_3d_solid_jaw = near_jaw && (jaw_vox.w > 0.5) && (aper_r > ap.pipe_r * 0.42);
   let jaw_breach = select(0.0, max(0.0, solid_feedback[5].w), arrayLength(&solid_feedback) >= 6u);
   let jaw_vapor = select(0.0, max(0.0, (solid_feedback[2].w - 2200.0) / 1800.0), arrayLength(&solid_feedback) >= 3u);
   let jaw_narrow = select(1.0, clamp(1.0 - min(0.32, jaw_breach * 0.14 + jaw_vapor * 0.18), 0.68, 1.0), near_jaw);
-  if (aper_r > ap.pipe_r * jaw_narrow) {
+  if (aper_r > ap.pipe_r * jaw_narrow || hit_3d_solid_jaw) {
     lost = 1.0;
     if (ap.allow_respawn == 1u && ap.dipole_match >= 0.25 && ap.quad_strength > 0.05) {
       // Re-inject fresh particle from SPS injector into RF bucket, preserving a 0.6 scrape latch for 3D W collimator deposition!
@@ -830,7 +836,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v10',
+    cacheKey: 'ulg-accelerator-pic-fodo.v11',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -842,7 +848,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
       computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(7, 'read-only-storage'),
+      computeBufferBinding(8, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -871,7 +878,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
       { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
       { binding: 6, resource: { buffer: rfBuf } },
-      { binding: 7, resource: { buffer: machineSolids.getFeedbackBuffer() } }
+      { binding: 7, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+      { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf, boundRfBuf);

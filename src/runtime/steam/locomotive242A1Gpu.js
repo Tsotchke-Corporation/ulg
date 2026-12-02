@@ -40,7 +40,10 @@ import {
 import {
   createLocomotiveSteamXpbdGpuSession
 } from './locomotiveSteamXpbdGpu.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createLocomotiveSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   LAW_ADAPTER_MODES,
@@ -676,6 +679,21 @@ struct WorldPart {
 @group(0) @binding(2) var<storage, read_write> local_parts: array<LocalPart>;
 @group(0) @binding(3) var<storage, read> slot_roles: array<u32>;
 @group(0) @binding(4) var<storage, read_write> counters: array<atomic<u32>>;
+${createSolidWallGridSampleWgsl(5, 'solid_wall_grid')}
+
+fn loco_cu_crown_intact(x: f32, z: f32) -> f32 {
+  let xc = clamp(x, -4.90, -2.20);
+  let zc = clamp(z, -0.80, 0.80);
+  let y_arch = 2.68 + sqrt(max(0.02, 0.846 * 0.846 - zc * zc));
+  return sample_solid_wall_grid(vec3<f32>(xc, y_arch, zc)).w;
+}
+
+fn loco_fe_boiler_shell_intact(x: f32, dy: f32, z: f32) -> f32 {
+  let xc = clamp(x, -2.12, 3.22);
+  let r_len = max(1e-4, sqrt(dy * dy + z * z));
+  let p_shell = vec3<f32>(xc, 3.05 + (dy / r_len) * 0.93, (z / r_len) * 0.93);
+  return sample_solid_wall_grid(p_shell).w;
+}
 
 fn oh11(v: u32) -> f32 {
   var x = v * 747796405u + 2891336453u;
@@ -725,9 +743,24 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
   let r2 = oh11(i * 7u + op.ids0.y * 31u + 53u);
   let r3 = oh11(i * 13u + op.ids0.y * 47u + 97u);
 
-  // ---- ROLE 3: STATIC COPPER FIREBOX CROWN SHEET & STEEL FIRETUBES ----
-  // Pure telemetry readout — zero temperature overrides!
+  // ---- ROLE 3: SINGLE-AUTHORITY SYNCHRONIZED COPPER CROWN & STEEL FIRETUBE HEAT-EXCHANGER ----
+  // Synchronized directly with the authoritative 3D volumetric T4 continuum solid_wall_grid:
+  // if the 3D Cu firebox crown or Fe boiler/firetubes melt or fracture at this (x, z), clear the
+  // breached static SPH proxy so pressurized H2O floods straight through the real 3D geometric hole!
   if (role == 3u) {
+    let wall_t = select(
+      max(sample_solid_wall_grid(vec3<f32>(clamp(wp.pos_r.x, -2.10, 3.22), 2.57, 0.0)).w,
+          loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, 0.0)),
+      loco_cu_crown_intact(wp.pos_r.x, wp.pos_r.z),
+      mat_id == cu_mat
+    );
+    if (wall_t <= 0.5) {
+      // Authoritative 3D solid breached at this (x, z) -> clear barrier cleanly out of the hole!
+      wp.pos_r.y = 5.4;
+      wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, wp.vel_b.w);
+      world_parts[i] = wp;
+      return;
+    }
     let tk_u = u32(clamp(wp.thermo.x, 0.0, 9999.0));
     if (mat_id == cu_mat) {
       atomicMax(&counters[8], tk_u);
@@ -923,11 +956,31 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
       return;
     }
 
-    // Keep active boiler H2O strictly above the raised Copper firebox crown (y >= 2.64) & lower Steel firetubes (y >= 2.50)
+    // Live 3D Geometric Containment against authoritative 3D Volumetric T4 solid_wall_grid!
+    // When Cu firebox crown (x < -1.96) OR Fe boiler barrel (x >= -1.96) is INTACT (w > 0.5),
+    // walls hold pressurized H2O; when melted/fractured (w <= 0.5), ZERO artificial cage — water
+    // and steam physically pour down through melted Cu holes onto the coal grate or jet radially
+    // through fractured Fe97Ni3 boiler holes!
     let min_h2o_y = select(2.50, 2.64, wp.pos_r.x < -1.96);
+    let floor_wall_t = select(
+      max(sample_solid_wall_grid(vec3<f32>(clamp(wp.pos_r.x, -2.10, 3.22), 2.57, 0.0)).w,
+          loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, 0.0)),
+      loco_cu_crown_intact(wp.pos_r.x, wp.pos_r.z),
+      wp.pos_r.x < -1.96
+    );
+    let floor_intact = (floor_wall_t > 0.5);
     if (wp.pos_r.y < min_h2o_y) {
-      wp.pos_r.y = min_h2o_y + 0.02;
-      wp.vel_b.y = abs(wp.vel_b.y) * 0.25;
+      if (floor_intact) {
+        wp.pos_r.y = min_h2o_y + 0.02;
+        wp.vel_b.y = abs(wp.vel_b.y) * 0.25;
+      } else {
+        // REAL 3D BREACH HOLE: pressurized water/steam physically floods down into the firebox!
+        atomicAdd(&counters[29], 1u);
+        wp.vel_b.y = clamp(wp.vel_b.y - 12.0 * dt, -14.0, 2.0);
+        if (wp.pos_r.y < 2.25 && wp.thermo.x > 373.0) {
+          wp.thermo.w = 3.0; // Flash-boil escaping superheated water on hot grate!
+        }
+      }
     }
 
     if (reg == 3u) {
@@ -954,13 +1007,30 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Active WCSPH Liquid Boiler Water!
       atomicAdd(&counters[3], 1u);
       atomicAdd(&counters[10], u32(clamp(wp.thermo.x, 0.0, 9999.0)));
-      // Keep liquid strictly inside inner steel boiler barrel cylindrical envelope (r <= 0.80 m)!
+      // Radial containment strictly gated by LIVE 3D Fe97Ni3/Cu intact shell occupancy!
       let b_dy = wp.pos_r.y - 3.05;
       let b_r = sqrt(b_dy * b_dy + wp.pos_r.z * wp.pos_r.z);
       if (b_r > 0.80) {
-        let sc = 0.80 / b_r;
-        wp.pos_r.y = 3.05 + b_dy * sc;
-        wp.pos_r.z = wp.pos_r.z * sc;
+        let shell_t = select(
+          loco_fe_boiler_shell_intact(wp.pos_r.x, b_dy, wp.pos_r.z),
+          loco_cu_crown_intact(wp.pos_r.x, wp.pos_r.z),
+          wp.pos_r.x < -2.14
+        );
+        if (shell_t > 0.5) {
+          let sc = 0.80 / b_r;
+          wp.pos_r.y = 3.05 + b_dy * sc;
+          wp.pos_r.z = wp.pos_r.z * sc;
+        } else {
+          // REAL 3D BOILER SHELL BREACH HOLE: pressurized water/steam blasts radially out!
+          atomicAdd(&counters[29], 1u);
+          let nr_y = b_dy / b_r;
+          let nr_z = wp.pos_r.z / b_r;
+          wp.vel_b.y = clamp(wp.vel_b.y + nr_y * 16.0 * dt, -16.0, 16.0);
+          wp.vel_b.z = clamp(wp.vel_b.z + nr_z * 16.0 * dt, -16.0, 16.0);
+          if (b_r > 0.96 && wp.thermo.x > 373.0) {
+            wp.thermo.w = 3.0; // Flash to steam jet in open atmosphere!
+          }
+        }
       }
     }
 
@@ -1457,6 +1527,16 @@ export function createLocomotive242A1SessionWebGpu(device, {
   });
   const zeroCounters = new Uint32Array(32);
 
+  // Single Authoritative 3D Volumetric Multi-Material Continuum Locomotive Solids
+  // (Fe97Ni3 22mm Boiler + Cu 28mm Firebox Crown + Firetubes + Chassis — with Live Stage 1 A3 + 2^-149 Exact Mass
+  // + canonical 3D Intact-Tet Breach & Containment Occupancy Grid `solidWallGridBuf`!)
+  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
+    facility: 'locomotive',
+    gpuCoupledMode: true,
+    pcgIterations: 40,
+    label: `${label}-machine-solids`
+  });
+
   const openMod = device.createShaderModule({ label: `${label}-open-wgsl`, code: LOCO_OPEN_SYSTEM_WGSL });
   const openBgLayout = device.createBindGroupLayout({
     entries: [
@@ -1464,7 +1544,8 @@ export function createLocomotive242A1SessionWebGpu(device, {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const openPipe = device.createComputePipeline({
@@ -1479,7 +1560,8 @@ export function createLocomotive242A1SessionWebGpu(device, {
       { binding: 1, resource: { buffer: dynamicsSession.getResidentWorldParticlesBuffer() } },
       { binding: 2, resource: { buffer: dynamicsSession.getResidentLocalParticlesBuffer() } },
       { binding: 3, resource: { buffer: slotRoleBuf } },
-      { binding: 4, resource: { buffer: openCounterBuf } }
+      { binding: 4, resource: { buffer: openCounterBuf } },
+      { binding: 5, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
 
@@ -1563,14 +1645,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
     label: `${label}-manifold-u`,
     size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-  });
-  // Single Authoritative 3D Volumetric Multi-Material Continuum Locomotive Solids
-  // (Fe97Ni3 22mm Boiler + Cu 28mm Firebox Crown + Firetubes + Chassis — with Live Stage 1 A3 + 2^-149 Exact Mass!)
-  const machineSolids = createMachineSolidAssemblySessionWebGpu(device, {
-    facility: 'locomotive',
-    gpuCoupledMode: true,
-    pcgIterations: 40,
-    label: `${label}-machine-solids`
   });
   const solidCoupler = createLocomotiveSolidCouplerWebGpu(device, {
     machineSolids,

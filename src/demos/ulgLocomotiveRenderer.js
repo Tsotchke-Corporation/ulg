@@ -612,7 +612,15 @@ struct SolidCellState {
 // ZERO scripted animations & ZERO kinematic trig equations in the vertex shader!
 @group(0) @binding(1) var<storage, read> mech_bodies: array<vec4<f32>>;
 @group(1) @binding(0) var<storage, read> vert_cell_idx: array<u32>;
+struct SolidFeaNode {
+  rest_m: vec4<f32>,
+  disp_t: vec4<f32>,
+  h_mat: vec4<f32>,
+};
+
 @group(1) @binding(1) var<storage, read> solid_states: array<SolidCellState>;
+@group(1) @binding(2) var<storage, read> solid_tet_idx: array<vec4<u32>>;
+@group(1) @binding(3) var<storage, read> solid_nodes: array<SolidFeaNode>;
 
 struct VsIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tag_heat: vec2<f32> };
 struct VsOut {
@@ -653,7 +661,7 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
   var nrm = normalize(in.nrm);
   var s_meta = vec4<f32>(300.0, 0.0, 0.0, 0.0);
 
-  // Direct 3D Volumetric T4 Continuum TetState Link on Fe97Ni3 Boiler Shell, Cu Firebox & Firetubes!
+  // Direct 3D Volumetric T4 Continuum Live Vertex Skinning (pos += disp & real breach holes ALWAYS ON!)
   let is_boiler_solid = (part_id == 0) && (tag == 0 || tag == 3 || tag == 4) && (pos.x >= -7.5 && pos.x <= 3.3 && pos.y >= 1.75);
   if (u.valve_ctrl.w > 0.5 && is_boiler_solid) {
     let n_idx = max(1u, arrayLength(&vert_cell_idx));
@@ -662,6 +670,21 @@ fn map_pin_to_pin(p_local: vec3<f32>, n_local: vec3<f32>, a: vec2<f32>, b: vec2<
     if (cid_raw < n_st) {
       let cs = solid_states[cid_raw];
       s_meta = vec4<f32>(cs.s0.x, cs.s1.w, cs.s0.z, cs.s1.x);
+      let n_ti = max(1u, arrayLength(&solid_tet_idx));
+      let n_nd = max(1u, arrayLength(&solid_nodes));
+      let ti = solid_tet_idx[min(cid_raw, n_ti - 1u)];
+      let d_avg = 0.25 * (
+        solid_nodes[min(ti.x, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.y, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.z, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.w, n_nd - 1u)].disp_t.xyz
+      );
+      let xray_on = u.valve_ctrl.z > 0.5;
+      let d_scale = select(1.0, 18.0, xray_on);
+      let d_len = length(d_avg);
+      if (d_len > 1e-7) {
+        pos = pos + (d_avg / d_len) * min(0.32, d_len * d_scale);
+      }
     }
   }
 
@@ -1291,17 +1314,23 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     label: 'loco-solid-skin-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const dummyCellIdxBuf = device.createBuffer({ label: 'loco-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const dummySolidStateBuf = device.createBuffer({ label: 'loco-dummy-solid-state', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyTetIdxBuf = device.createBuffer({ label: 'loco-dummy-tet-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyNodeBuf = device.createBuffer({ label: 'loco-dummy-solid-node', size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([300, 0, 0, 0, 0, 0, 0, 0]));
   const dummySolidSkinBg = device.createBindGroup({
     layout: solidSkinBgLayout,
     entries: [
       { binding: 0, resource: { buffer: dummyCellIdxBuf } },
-      { binding: 1, resource: { buffer: dummySolidStateBuf } }
+      { binding: 1, resource: { buffer: dummySolidStateBuf } },
+      { binding: 2, resource: { buffer: dummyTetIdxBuf } },
+      { binding: 3, resource: { buffer: dummyNodeBuf } }
     ]
   });
   const coreDynBgLayout = device.createBindGroupLayout({
@@ -1511,6 +1540,8 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     }
     const bufs = solidSession.getResidentSolidRenderBuffers();
     const stateBuffer = bufs?.tetStateBuf || bufs?.stateBuf || bufs?.stateBuffer;
+    const tetIdxBuffer = bufs?.tetIdxBuf || dummyTetIdxBuf;
+    const nodeBuffer = bufs?.nodeBuf || dummyNodeBuf;
     if (!stateBuffer) return dummySolidSkinBg;
     let sub = solidSkinBgCache.get(locoCellIdxBuf);
     if (!sub) {
@@ -1523,7 +1554,9 @@ export function createUlgLocomotiveRenderer(device, canvas) {
         layout: solidSkinBgLayout,
         entries: [
           { binding: 0, resource: { buffer: locoCellIdxBuf } },
-          { binding: 1, resource: { buffer: stateBuffer } }
+          { binding: 1, resource: { buffer: stateBuffer } },
+          { binding: 2, resource: { buffer: tetIdxBuffer } },
+          { binding: 3, resource: { buffer: nodeBuffer } }
         ]
       });
       sub.set(stateBuffer, bg);

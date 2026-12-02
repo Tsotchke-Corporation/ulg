@@ -55,6 +55,37 @@ import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi
 
 export const ULG_MACHINE_SOLID_ASSEMBLY_SCHEMA = 'peercompute.ulg.machine-volumetric-continuum.v2';
 
+export const SOLID_WALL_GRID_NX = 32;
+export const SOLID_WALL_GRID_NY = 24;
+export const SOLID_WALL_GRID_NZ = 24;
+export const SOLID_WALL_GRID_VOXELS = SOLID_WALL_GRID_NX * SOLID_WALL_GRID_NY * SOLID_WALL_GRID_NZ; // 18,432
+
+/**
+ * Reusable WGSL snippet for sampling the canonical live 3D Intact-Tet Breach & Containment Grid
+ * (`solid_wall_grid`: 18,432 voxels + 2 metadata vec4s at [18432..18433]).
+ * Returns `vec4(nrm_x, nrm_y, nrm_z, T_wall_K)` when intact (`w > 0.5`), or `vec4(0.0)` when open
+ * space OR a real 3D melted/fractured breach hole!
+ */
+export function createSolidWallGridSampleWgsl(bindingIndex, bufferName = 'solid_wall_grid') {
+  return /* wgsl */ `
+@group(0) @binding(${bindingIndex}) var<storage, read> ${bufferName}: array<vec4<f32>>;
+
+fn sample_solid_wall_grid(p: vec3<f32>) -> vec4<f32> {
+  let g_min = ${bufferName}[18432u].xyz;
+  let g_max = ${bufferName}[18433u].xyz;
+  let ext = max(vec3<f32>(1e-4), g_max - g_min);
+  let uvw = (p - g_min) / ext;
+  if (uvw.x < 0.0 || uvw.x >= 1.0 || uvw.y < 0.0 || uvw.y >= 1.0 || uvw.z < 0.0 || uvw.z >= 1.0) {
+    return vec4<f32>(0.0);
+  }
+  let ix = min(31u, u32(uvw.x * 32.0));
+  let iy = min(23u, u32(uvw.y * 24.0));
+  let iz = min(23u, u32(uvw.z * 24.0));
+  return ${bufferName}[(iz * 24u + iy) * 32u + ix];
+}
+`;
+}
+
 export const SOLID_REGIMES = Object.freeze({
   SOLID: 0,
   MELTED_LIQUID: 1,
@@ -1428,17 +1459,21 @@ fn apply_a3_props_and_ox(@builtin(global_invocation_id) gid: vec3<u32>) {
   let regime = i32(round(st.s1.x));
 
   // Real Baker-Just parabolic Arrhenius Zr + 2 H2O -> ZrO2 + 2 H2 driven directly by LIVE Stage 1 A3 ap.react.x!
-  // Both intact AND burst/fractured hot Zr cladding reacts exothermically with superheated steam!
+  // Exact E_a/R = 22,900 K naturally suppresses oxidation at 620 K (~1e-16) and runs away above 1,500 K
+  // with ZERO hardcoded temperature threshold cliff!
   let is_zr_ox = (flags & 16u) != 0u;
   var q_ox_mw = 0.0;
-  if (is_zr_ox && ext.w > 0.05 && temp_k > 1050.0) {
-    let k_bj = 8.5e5 * pow(10.0, clamp(ap.react.x, -30.0, 0.0));
-    let d_ox = min(0.25, (k_bj / max(0.06, ox + 0.06)) * dt * ext.w);
-    ox = clamp(ox + d_ox, 0.0, 1.0);
-    // Exothermic oxidation heat (6.5 MJ/kg Zr * 3% outer cladding skin mass) stored per-substep in tet_props.phase_kin.w!
-    q_ox_mw = (d_ox / dt) * 0.03 * 6.5e6 * mat.m0.x * 1e-6;
-    st.s0.w = ox;
-    tet_state[e] = st;
+  if (is_zr_ox && ext.w > 0.05) {
+    let arr_fac = pow(10.0, clamp(ap.react.x, -38.0, 0.0));
+    let k_bj = 2.4e4 * arr_fac;
+    let d_ox = min(0.25, (k_bj / max(0.05, ox + 0.05)) * dt * ext.w);
+    if (d_ox > 1e-10) {
+      ox = clamp(ox + d_ox, 0.0, 1.0);
+      // Exothermic oxidation heat (6.5 MJ/kg Zr * 3% outer cladding skin mass) stored per-substep in tet_props.phase_kin.w!
+      q_ox_mw = (d_ox / dt) * 0.03 * 6.5e6 * mat.m0.x * 1e-6;
+      st.s0.w = ox;
+      tet_state[e] = st;
+    }
   }
   if (regime > 0) {
     // Detached melted/fractured tetrahedra carry zero surface pressure traction!
@@ -1837,7 +1872,7 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(6) var<storage, read_write> pcg: array<PcgNode>;
 @group(0) @binding(7) var<storage, read_write> wg_dots: array<vec4<f32>>;
 
-var<workgroup> sh_dot: array<f32, 64>;
+var<workgroup> sh_dot: array<vec3<f32>, 64>; // (rz/pap, bb, rr)
 
 @compute @workgroup_size(64)
 fn vol_pcg_init(
@@ -1847,7 +1882,7 @@ fn vol_pcg_init(
 ) {
   let i = gid.x;
   let lidx = lid.x;
-  var rz = 0.0;
+  var acc = vec3<f32>(0.0);
   if (i < u.counts.x) {
     let bcm = u32(round(pcg[i].rhs_b.w));
     let off0 = node_tet_off[i];
@@ -1864,15 +1899,16 @@ fn vol_pcg_init(
       );
     }
     var pn = pcg[i];
-    let r = mask_bc(pn.rhs_b.xyz - ku, bcm);
+    let b_m = mask_bc(pn.rhs_b.xyz, bcm);
+    let r = mask_bc(b_m - ku, bcm);
     let z = mask_bc(apply_block_minv(pn, r), bcm);
     pn.res_r = vec4<f32>(r, 0.0);
     pn.pre_z = vec4<f32>(z, 0.0);
     pn.dir_p = vec4<f32>(z, 0.0);
     pcg[i] = pn;
-    rz = dot(r, z);
+    acc = vec3<f32>(dot(r, z), dot(b_m, b_m), dot(r, r));
   }
-  sh_dot[lidx] = rz;
+  sh_dot[lidx] = acc;
   workgroupBarrier();
   var s = 32u;
   loop {
@@ -1881,7 +1917,11 @@ fn vol_pcg_init(
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { wg_dots[wid.x].y = sh_dot[0]; }
+  if (lidx == 0u) {
+    wg_dots[wid.x].y = sh_dot[0].x;
+    wg_dots[wid.x].z = sh_dot[0].y;
+    wg_dots[wid.x].w = sh_dot[0].z;
+  }
 }
 
 @compute @workgroup_size(64)
@@ -1912,20 +1952,20 @@ fn vol_pcg_ap(
     pcg[i].ap_q = vec4<f32>(q_m, 0.0);
     pap = dot(pcg[i].dir_p.xyz, q_m);
   }
-  sh_dot[lidx] = pap;
+  sh_dot[lidx] = vec3<f32>(pap, 0.0, 0.0);
   workgroupBarrier();
   var s = 32u;
   loop {
     if (s == 0u) { break; }
-    if (lidx < s) { sh_dot[lidx] = sh_dot[lidx] + sh_dot[lidx + s]; }
+    if (lidx < s) { sh_dot[lidx].x = sh_dot[lidx].x + sh_dot[lidx + s].x; }
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { wg_dots[wid.x].x = sh_dot[0]; }
+  if (lidx == 0u) { wg_dots[wid.x].x = sh_dot[0].x; }
 }
 `;
 
-// PCG Vector Ops (4 storage buffers <= 8)
+// PCG Vector Ops + Exact Relative Residual ||r||/||b|| Tracking (4 storage buffers <= 8)
 const VOL_PCG_OPS_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
@@ -1935,17 +1975,18 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(3) var<storage, read_write> wg_dots: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> scalars: array<vec4<f32>>;
 
-var<workgroup> sh_s: array<f32, 64>;
+var<workgroup> sh_s: array<vec3<f32>, 64>; // (rz/pap, bb, rr)
 
 @compute @workgroup_size(64)
 fn vol_pcg_reduce_rz0(@builtin(local_invocation_id) lid: vec3<u32>) {
   let lidx = lid.x;
   let nw = max(1u, u.counts.w);
-  var acc = 0.0;
+  var acc = vec3<f32>(0.0);
   var k = lidx;
   loop {
     if (k >= nw) { break; }
-    acc = acc + wg_dots[k].y;
+    let wd = wg_dots[k];
+    acc = acc + vec3<f32>(wd.y, wd.z, wd.w);
     k = k + 64u;
   }
   sh_s[lidx] = acc;
@@ -1957,7 +1998,14 @@ fn vol_pcg_reduce_rz0(@builtin(local_invocation_id) lid: vec3<u32>) {
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { scalars[0] = vec4<f32>(0.0, 0.0, max(0.0, sh_s[0]), 1.0); }
+  if (lidx == 0u) {
+    let rz0 = max(0.0, sh_s[0].x);
+    let bb = max(0.0, sh_s[0].y);
+    let rr0 = max(0.0, sh_s[0].z);
+    let rel0 = select(0.0, sqrt(rr0 / bb), bb > 1e-18);
+    scalars[0] = vec4<f32>(0.0, 0.0, rz0, 1.0);
+    scalars[1] = vec4<f32>(bb, rr0, rel0, select(0.0, 1.0, rel0 <= 1e-2 || bb <= 1e-18));
+  }
 }
 
 @compute @workgroup_size(64)
@@ -1971,17 +2019,17 @@ fn vol_pcg_reduce_alpha(@builtin(local_invocation_id) lid: vec3<u32>) {
     acc = acc + wg_dots[k].x;
     k = k + 64u;
   }
-  sh_s[lidx] = acc;
+  sh_s[lidx] = vec3<f32>(acc, 0.0, 0.0);
   workgroupBarrier();
   var s = 32u;
   loop {
     if (s == 0u) { break; }
-    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
+    if (lidx < s) { sh_s[lidx].x = sh_s[lidx].x + sh_s[lidx + s].x; }
     workgroupBarrier();
     s = s >> 1u;
   }
   if (lidx == 0u) {
-    let pap = sh_s[0];
+    let pap = sh_s[0].x;
     let rz = scalars[0].z;
     let alpha = select(0.0, rz / pap, pap > 1e-22 && rz > 1e-22);
     scalars[0].x = alpha;
@@ -1998,6 +2046,7 @@ fn vol_pcg_update_xr(
   let i = gid.x;
   let lidx = lid.x;
   var rz_new = 0.0;
+  var rr_new = 0.0;
   if (i < u.counts.x) {
     let alpha = scalars[0].x;
     let bcm = u32(round(pcg[i].rhs_b.w));
@@ -2014,31 +2063,9 @@ fn vol_pcg_update_xr(
     pn.pre_z = vec4<f32>(z_new, 0.0);
     pcg[i] = pn;
     rz_new = dot(r_new, z_new);
+    rr_new = dot(r_new, r_new);
   }
-  sh_s[lidx] = rz_new;
-  workgroupBarrier();
-  var s = 32u;
-  loop {
-    if (s == 0u) { break; }
-    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
-    workgroupBarrier();
-    s = s >> 1u;
-  }
-  if (lidx == 0u) { wg_dots[wid.x].y = sh_s[0]; }
-}
-
-@compute @workgroup_size(64)
-fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
-  let lidx = lid.x;
-  let nw = max(1u, u.counts.w);
-  var acc = 0.0;
-  var k = lidx;
-  loop {
-    if (k >= nw) { break; }
-    acc = acc + wg_dots[k].y;
-    k = k + 64u;
-  }
-  sh_s[lidx] = acc;
+  sh_s[lidx] = vec3<f32>(rz_new, 0.0, rr_new);
   workgroupBarrier();
   var s = 32u;
   loop {
@@ -2048,11 +2075,44 @@ fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
     s = s >> 1u;
   }
   if (lidx == 0u) {
-    let rz_new = max(0.0, sh_s[0]);
+    wg_dots[wid.x].y = sh_s[0].x;
+    wg_dots[wid.x].w = sh_s[0].z;
+  }
+}
+
+@compute @workgroup_size(64)
+fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lidx = lid.x;
+  let nw = max(1u, u.counts.w);
+  var acc = vec2<f32>(0.0);
+  var k = lidx;
+  loop {
+    if (k >= nw) { break; }
+    let wd = wg_dots[k];
+    acc = acc + vec2<f32>(wd.y, wd.w);
+    k = k + 64u;
+  }
+  sh_s[lidx] = vec3<f32>(acc.x, 0.0, acc.y);
+  workgroupBarrier();
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+  if (lidx == 0u) {
+    let rz_new = max(0.0, sh_s[0].x);
+    let rr_new = max(0.0, sh_s[0].z);
     let rz_old = scalars[0].z;
     let beta = select(0.0, rz_new / rz_old, rz_old > 1e-22 && rz_new > 1e-22);
     scalars[0].y = beta;
     scalars[0].z = rz_new;
+    let bb = scalars[1].x;
+    let rel_res = select(0.0, sqrt(rr_new / bb), bb > 1e-18);
+    scalars[1].y = rr_new;
+    scalars[1].z = rel_res;
+    scalars[1].w = select(0.0, 1.0, rel_res <= 1e-2 || bb <= 1e-18);
   }
 }
 
@@ -2375,8 +2435,8 @@ fn vol_step_debris_contacts(
 }
 `;
 
-// Pass 9: Cooperative GPU 2-Way Feedback & Exact 9-Limb 2^-149 Conserved Mass Ledger Reduction!
-// 5 storage buffers (<= 8), `@workgroup_size(64)`!
+// Pass 9: Cooperative GPU 2-Way Feedback & Exact 9-Limb 2^-149 Cross-Phase Stoichiometric Mass Ledger!
+// 5 storage buffers (<= 8), `@workgroup_size(64)`, workgroup memory = 12,544 B (<= 16,384 B)!
 const VOL_REDUCE_FEEDBACK_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
@@ -2386,7 +2446,7 @@ ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
 @group(0) @binding(2) var<storage, read> tet_rest: array<TetRest>;
 @group(0) @binding(3) var<storage, read> tet_state: array<TetState>;
 @group(0) @binding(4) var<storage, read> tet_debris: array<TetDebris>;
-@group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 12 vec4s (0..7 floats, 8..10 exact mass words packed!)
+@group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 16 vec4s = 256 bytes
 
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // maxT, maxVM, maxHoop0, maxOx
 var<workgroup> sh_c0: array<vec4<f32>, 64>; // solidCnt, meltCnt, fracCnt, h2Moles
@@ -2395,8 +2455,9 @@ var<workgroup> sh_rs: array<vec4<f32>, 64>; // roleMaxVM[0..3]
 var<workgroup> sh_ri: array<vec4<f32>, 64>; // roleIntactCnt[0..3]
 var<workgroup> sh_rb: array<vec4<f32>, 64>; // roleBreachAreaM2[0..3]
 var<workgroup> sh_misc: array<vec4<f32>, 64>; // sumHoop0, cnt0, detachedMassKg, totalMassKg
-var<workgroup> sh_yr: array<vec4<f32>, 64>;   // maxYieldRatioGlobal, maxYieldRatioRole0, 0, 0
-var<workgroup> sh_em: array<ExactMass, 64>;   // Exact 9-limb 2^-149 integer total mass ledger!
+var<workgroup> sh_yr: array<vec4<f32>, 64>;   // maxYieldRatioGlobal, maxYieldRatioRole0, oxideGainKg, h2MassKg
+var<workgroup> sh_pm: array<vec4<f32>, 64>;   // intactSolidMassKg, moltenMassKg, shardMassKg, steamConsumedMassKg
+var<workgroup> sh_em: array<ExactMass, 64>;   // Exact 9-limb 2^-149 cross-phase stoichiometric mass ledger!
 
 @compute @workgroup_size(64)
 fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
@@ -2411,6 +2472,7 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   var rb = vec4<f32>(0.0);
   var misc = vec4<f32>(0.0);
   var yr = vec4<f32>(0.0);
+  var pm = vec4<f32>(0.0);
   var em_acc: ExactMass;
 
   var i = lid;
@@ -2429,10 +2491,23 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let mass = deb.vel_mass.w;
     let y_rat = st.s1.w;
 
-    // Exact 9-limb 2^-149 binary-dyadic mass sum across ALL regimes (solid + liquid + shard)!
-    let em_one = em_from_f32_bits(bitcast<u32>(mass));
-    if (em_one.error == 0u) {
-      em_acc = em_add(em_acc, em_one.value).value;
+    // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 cross-phase stoichiometric mass transfer!
+    let is_zr = (tmeta.z & 16u) != 0u;
+    let m_zr_rx = select(0.0, ox * 0.03 * mass, is_zr);
+    let m_o_bound = m_zr_rx * (31.998 / 91.224);   // O2 mass bound into solid ZrO2 scale [kg]
+    let m_h2_prod = m_zr_rx * (4.03176 / 91.224);  // H2 gas mass released [kg]
+    let m_steam_cons = m_o_bound + m_h2_prod;      // Exact H2O steam mass consumed [kg]
+
+    // Exact 9-limb 2^-149 cross-phase ledger: (solid_with_oxide + molten + shard) + H2_gas - H2O_consumed!
+    let em_base = em_from_f32_bits(bitcast<u32>(mass));
+    let em_ox = em_from_f32_bits(bitcast<u32>(m_o_bound));
+    let em_h2 = em_from_f32_bits(bitcast<u32>(m_h2_prod));
+    if (em_base.error == 0u && em_ox.error == 0u && em_h2.error == 0u) {
+      let em_solid_live = em_add(em_base.value, em_ox.value).value;
+      let em_steam = em_add(em_ox.value, em_h2.value).value;
+      let em_prod_tot = em_add(em_solid_live, em_h2.value).value;
+      let em_net = em_subtract(em_prod_tot, em_steam).value;
+      em_acc = em_add(em_acc, em_net).value;
     }
 
     m0 = vec4<f32>(max(m0.x, t_k), max(m0.y, vm), max(m0.z, select(0.0, abs(hoop), role == 0u)), max(m0.w, ox));
@@ -2440,12 +2515,18 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       yr.x = max(yr.x, y_rat);
       if (role == 0u) { yr.y = max(yr.y, y_rat); }
     }
+    yr.z = yr.z + m_o_bound;
+    yr.w = yr.w + m_h2_prod;
+    pm.x = pm.x + select(0.0, mass + m_o_bound, reg == 0);
+    pm.y = pm.y + select(0.0, mass + m_o_bound, reg == 1);
+    pm.z = pm.z + select(0.0, mass + m_o_bound, reg == 2);
+    pm.w = pm.w + m_steam_cons;
+
     c0.x = c0.x + select(0.0, 1.0, reg == 0);
     c0.y = c0.y + select(0.0, 1.0, reg == 1);
     c0.z = c0.z + select(0.0, 1.0, reg == 2);
-    // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2: 2 mol H2 per mol oxidized Zr (91.224 g/mol, 3% cladding skin)
-    let is_zr = (tmeta.z & 16u) != 0u;
-    c0.w = c0.w + select(0.0, ox * 0.03 * mass * (2000.0 / 91.224), is_zr);
+    // 2 mol H2 per mol oxidized Zr (91.224 g/mol, 3% cladding skin)
+    c0.w = c0.w + select(0.0, m_zr_rx * (2000.0 / 91.224), is_zr);
 
     // Cross-sectional breach area ~ V^(2/3) for any melted/fractured tetrahedron!
     let area_b = select(0.0, pow(max(1e-9, vol), 0.6666667), reg > 0);
@@ -2463,14 +2544,14 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       rt.w = max(rt.w, t_k); rs.w = max(rs.w, vm);
       ri.w = ri.w + select(0.0, 1.0, reg == 0); rb.w = rb.w + area_b;
     }
-    misc.z = misc.z + select(0.0, mass, reg > 0);
+    misc.z = misc.z + select(0.0, mass + m_o_bound, reg > 0);
     misc.w = misc.w + mass;
 
     i = i + 64u;
   }
 
   sh_m0[lid] = m0; sh_c0[lid] = c0; sh_rt[lid] = rt; sh_rs[lid] = rs;
-  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_em[lid] = em_acc;
+  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_pm[lid] = pm; sh_em[lid] = em_acc;
   workgroupBarrier();
 
   var stride = 32u;
@@ -2484,7 +2565,10 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       sh_ri[lid] = sh_ri[lid] + sh_ri[lid + stride];
       sh_rb[lid] = sh_rb[lid] + sh_rb[lid + stride];
       sh_misc[lid] = sh_misc[lid] + sh_misc[lid + stride];
-      sh_yr[lid] = max(sh_yr[lid], sh_yr[lid + stride]);
+      let y0 = sh_yr[lid];
+      let y1 = sh_yr[lid + stride];
+      sh_yr[lid] = vec4<f32>(max(y0.x, y1.x), max(y0.y, y1.y), y0.z + y1.z, y0.w + y1.w);
+      sh_pm[lid] = sh_pm[lid] + sh_pm[lid + stride];
       sh_em[lid] = em_add(sh_em[lid], sh_em[lid + stride]).value;
     }
     workgroupBarrier();
@@ -2504,22 +2588,25 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     feedback_out[5] = sh_rb[0];
     feedback_out[6] = vec4<f32>(avg_hoop0, sh_misc[0].z, sh_misc[0].w, 0.0);
     feedback_out[7] = vec4<f32>(sf_min, sh_yr[0].x, sh_yr[0].y, 0.0);
-    // Pack exact 9-limb 2^-149 mass ledger words (bitcast<f32>) into feedback_out[8..10]
+    // Pack exact 9-limb 2^-149 cross-phase stoichiometric mass ledger words into feedback_out[8..10]
     let em = sh_em[0];
     feedback_out[8] = vec4<f32>(bitcast<f32>(em.words[0]), bitcast<f32>(em.words[1]), bitcast<f32>(em.words[2]), bitcast<f32>(em.words[3]));
     feedback_out[9] = vec4<f32>(bitcast<f32>(em.words[4]), bitcast<f32>(em.words[5]), bitcast<f32>(em.words[6]), bitcast<f32>(em.words[7]));
     feedback_out[10] = vec4<f32>(bitcast<f32>(em.words[8]), 0.0, 0.0, 0.0);
+    feedback_out[11] = vec4<f32>(0.0, 0.0, sh_yr[0].z, sh_yr[0].w); // [pcgConv, bbNormSq, oxideGainKg, h2MassKg]
+    feedback_out[12] = sh_pm[0];                                    // [intactMassKg, moltenMassKg, shardMassKg, steamConsumedKg]
   }
 }
 `;
 
-// Also reduce max nodal displacement cleanly (3 storage buffers <= 8, `@workgroup_size(64)`)
+// Also reduce max nodal displacement + copy PCG residual metrics cleanly (3 storage buffers <= 8, `@workgroup_size(64)`)
 const VOL_REDUCE_NODE_DISP_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
 @group(0) @binding(0) var<uniform> u: VolUniforms;
 @group(0) @binding(1) var<storage, read> nodes: array<FeaNode>;
-@group(0) @binding(2) var<storage, read_write> feedback_out: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> scalars: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> feedback_out: array<vec4<f32>>;
 
 var<workgroup> sh_d: array<vec4<f32>, 64>; // x = maxDispM, y = maxRadMm, z = sumRadMm, w = cnt
 
@@ -2574,7 +2661,151 @@ fn vol_reduce_node_disp(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     feedback_out[6].w = sh_d[0].x;
     feedback_out[10].y = avg_r;
     feedback_out[10].z = sh_d[0].y;
+    feedback_out[10].w = scalars[1].z; // pcgRelResidual = ||r||/||b||
+    feedback_out[11].x = scalars[1].w; // pcgConverged (1.0 if relRes <= 1e-2 or ||b||^2 <= 1e-18)
+    feedback_out[11].y = scalars[1].x; // bbNormSq = ||b||^2
   }
+}
+`;
+
+// Pass 10: Canonical GPU 3D Intact-Tet Breach & Containment Occupancy Grid (32x24x24 = 18,432 voxels)!
+// Rasterizes ONLY live deformed `regime == 0` intact boundary triangles into `solid_wall_grid`
+// (`vec4(outward_nrm_x, nrm_y, nrm_z, T_wall_K)`), leaving melted/fractured regions strictly `0.0`
+// so WCSPH fluid & PIC plasma physically flood/vent/drain through REAL 3D geometric breach holes!
+// 6 storage buffers (<= 8), `@workgroup_size(64)`!
+const VOL_SOLID_WALL_GRID_WGSL = /* wgsl */ `
+${VOL_SHARED_TYPES_WGSL}
+
+@group(0) @binding(0) var<uniform> u: VolUniforms;
+@group(0) @binding(1) var<storage, read> nodes: array<FeaNode>;
+@group(0) @binding(2) var<storage, read> tri_idx: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> tri_tet: array<u32>;
+@group(0) @binding(4) var<storage, read> tet_state: array<TetState>;
+@group(0) @binding(5) var<storage, read_write> wall_acc: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> solid_wall_grid: array<vec4<f32>>;
+
+fn closest_pt_tri_wg(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+  let ab = b - a;
+  let ac = c - a;
+  let ap = p - a;
+  let d1 = dot(ab, ap);
+  let d2 = dot(ac, ap);
+  if (d1 <= 0.0 && d2 <= 0.0) { return a; }
+  let bp = p - b;
+  let d3 = dot(ab, bp);
+  let d4 = dot(ac, bp);
+  if (d3 >= 0.0 && d4 <= d3) { return b; }
+  let vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+    let v = d1 / max(1e-12, d1 - d3);
+    return a + v * ab;
+  }
+  let cp = p - c;
+  let d5 = dot(ab, cp);
+  let d6 = dot(ac, cp);
+  if (d6 >= 0.0 && d5 <= d6) { return c; }
+  let vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+    let w = d2 / max(1e-12, d2 - d6);
+    return a + w * ac;
+  }
+  let va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+    let w = (d4 - d3) / max(1e-12, (d4 - d3) + (d5 - d6));
+    return b + w * (c - b);
+  }
+  let denom = 1.0 / max(1e-12, va + vb + vc);
+  let v = vb * denom;
+  let w = vc * denom;
+  return a + ab * v + ac * w;
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= 18432u) { return; }
+  atomicStore(&wall_acc[idx], 0u);
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_raster(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let ti = gid.x;
+  if (ti >= u.counts.z) { return; }
+  let e = tri_tet[ti];
+  if (e >= u.counts.y) { return; }
+  let reg = i32(round(tet_state[e].s1.x));
+  // Melted (regime == 1) and fractured (regime == 2) tetrahedra DO NOT rasterize -> REAL 3D BREACH HOLE!
+  if (reg != 0) { return; }
+
+  let tri = tri_idx[ti];
+  let n0 = nodes[tri.x];
+  let n1 = nodes[tri.y];
+  let n2 = nodes[tri.z];
+  let p0 = n0.rest_m.xyz + n0.disp_t.xyz;
+  let p1 = n1.rest_m.xyz + n1.disp_t.xyz;
+  let p2 = n2.rest_m.xyz + n2.disp_t.xyz;
+  let t_wall = clamp((n0.disp_t.w + n1.disp_t.w + n2.disp_t.w) * 0.3333333, 1.8, 6500.0);
+  let t_u32 = max(1u, u32(round(t_wall * 8.0)));
+
+  let g_min = solid_wall_grid[18432u].xyz;
+  let g_max = solid_wall_grid[18433u].xyz;
+  let g_ext = max(vec3<f32>(1e-4), g_max - g_min);
+  let cell_sz = g_ext / vec3<f32>(32.0, 24.0, 24.0);
+  let half_diag = 0.62 * length(cell_sz);
+  let rad2 = half_diag * half_diag;
+
+  let bmin = min(p0, min(p1, p2)) - cell_sz * 0.55;
+  let bmax = max(p0, max(p1, p2)) + cell_sz * 0.55;
+  let u0 = clamp((bmin - g_min) / g_ext, vec3<f32>(0.0), vec3<f32>(0.9999));
+  let u1 = clamp((bmax - g_min) / g_ext, vec3<f32>(0.0), vec3<f32>(0.9999));
+  let ix0 = min(31u, u32(u0.x * 32.0));
+  let iy0 = min(23u, u32(u0.y * 24.0));
+  let iz0 = min(23u, u32(u0.z * 24.0));
+  let ix1 = min(31u, min(ix0 + 7u, u32(u1.x * 32.0)));
+  let iy1 = min(23u, min(iy0 + 7u, u32(u1.y * 24.0)));
+  let iz1 = min(23u, min(iz0 + 7u, u32(u1.z * 24.0)));
+
+  for (var iz = iz0; iz <= iz1; iz = iz + 1u) {
+    let cz = g_min.z + (f32(iz) + 0.5) * cell_sz.z;
+    for (var iy = iy0; iy <= iy1; iy = iy + 1u) {
+      let cy = g_min.y + (f32(iy) + 0.5) * cell_sz.y;
+      for (var ix = ix0; ix <= ix1; ix = ix + 1u) {
+        let cx = g_min.x + (f32(ix) + 0.5) * cell_sz.x;
+        let pc = vec3<f32>(cx, cy, cz);
+        let q = closest_pt_tri_wg(pc, p0, p1, p2);
+        let d = pc - q;
+        if (dot(d, d) <= rad2) {
+          let vidx = (iz * 24u + iy) * 32u + ix;
+          atomicMax(&wall_acc[vidx], t_u32);
+        }
+      }
+    }
+  }
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= 18432u) { return; }
+  let tv = atomicLoad(&wall_acc[idx]);
+  if (tv == 0u) {
+    solid_wall_grid[idx] = vec4<f32>(0.0);
+    return;
+  }
+  let ix = idx & 31u;
+  let iy = (idx >> 5u) % 24u;
+  let iz = idx / (32u * 24u);
+  let oxm = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + iy) * 32u + (ix - 1u)]) > 0u), ix > 0u);
+  let oxp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + iy) * 32u + (ix + 1u)]) > 0u), ix < 31u);
+  let oym = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + (iy - 1u)) * 32u + ix]) > 0u), iy > 0u);
+  let oyp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + (iy + 1u)) * 32u + ix]) > 0u), iy < 23u);
+  let ozm = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[((iz - 1u) * 24u + iy) * 32u + ix]) > 0u), iz > 0u);
+  let ozp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[((iz + 1u) * 24u + iy) * 32u + ix]) > 0u), iz < 23u);
+  // Outward occupancy gradient pointing from intact solid into open fluid/plasma
+  let g = vec3<f32>(oxm - oxp, oym - oyp, ozm - ozp);
+  let gl = length(g);
+  let nrm = select(vec3<f32>(0.0), g / gl, gl > 1e-4);
+  solid_wall_grid[idx] = vec4<f32>(nrm, f32(tv) * 0.125);
 }
 `;
 
@@ -2662,13 +2893,44 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const nodeTetListBuf = makeBuf('node-tet-list', assembly.nodeTetList);
   const nodeTriOffBuf = makeBuf('node-tri-off', assembly.nodeTriOff);
   const nodeTriListBuf = makeBuf('node-tri-list', assembly.nodeTriList);
-  const feedbackBuf = makeBuf('feedback', 192, GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST);
-  const feedbackReadBuf = makeBuf('feedback-read', 192, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
+  const feedbackBuf = makeBuf('feedback', 256, GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST);
+  const feedbackReadBuf = makeBuf('feedback-read', 256, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
   const a3CtrlReadBuf = makeBuf('a3-ctrl-read', 48, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
+
+  // Compute exact assembly world AABB (padded by 0.45 m) for canonical 3D Intact-Tet Breach & Containment Grid!
+  const wallGridMin = [Infinity, Infinity, Infinity];
+  const wallGridMax = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < N; i += 1) {
+    const x = assembly.nodeInitBuf[i * 12 + 0];
+    const y = assembly.nodeInitBuf[i * 12 + 1];
+    const z = assembly.nodeInitBuf[i * 12 + 2];
+    if (x < wallGridMin[0]) wallGridMin[0] = x;
+    if (y < wallGridMin[1]) wallGridMin[1] = y;
+    if (z < wallGridMin[2]) wallGridMin[2] = z;
+    if (x > wallGridMax[0]) wallGridMax[0] = x;
+    if (y > wallGridMax[1]) wallGridMax[1] = y;
+    if (z > wallGridMax[2]) wallGridMax[2] = z;
+  }
+  for (let d = 0; d < 3; d += 1) {
+    if (!Number.isFinite(wallGridMin[d])) { wallGridMin[d] = -5.0; wallGridMax[d] = 5.0; }
+    wallGridMin[d] -= 0.45;
+    wallGridMax[d] += 0.45;
+  }
+  const wallGridInit = new Float32Array((SOLID_WALL_GRID_VOXELS + 2) * 4);
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 0] = wallGridMin[0];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 1] = wallGridMin[1];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 2] = wallGridMin[2];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 3] = SOLID_WALL_GRID_NX;
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 0] = wallGridMax[0];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 1] = wallGridMax[1];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 2] = wallGridMax[2];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 3] = SOLID_WALL_GRID_NY * 256 + SOLID_WALL_GRID_NZ;
+  const wallAccBuf = makeBuf('wall-acc', SOLID_WALL_GRID_VOXELS * 4, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
+  const solidWallGridBuf = makeBuf('solid-wall-grid', wallGridInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
 
   // ---- Build Pipelines (ALL <= 7 storage buffers, ALL @workgroup_size(64)!) ----
   const mkPipe = (key, code, entryPoint, types) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-vol-solids-${key}.v9`,
+    cacheKey: `ulg-vol-solids-${key}.v10`,
     label: `${label}-${key}`,
     code,
     entryPoint,
@@ -2706,7 +2968,13 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const pReduceFb = mkPipe('reduce-fb', VOL_REDUCE_FEEDBACK_WGSL, 'vol_reduce_feedback',
     ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
   const pReduceDisp = mkPipe('reduce-disp', VOL_REDUCE_NODE_DISP_WGSL, 'vol_reduce_node_disp',
-    ['uniform', 'read-only-storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
+  const pWallClear = mkPipe('wall-clear', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_clear',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const pWallRaster = mkPipe('wall-raster', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_raster',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const pWallResolve = mkPipe('wall-resolve', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_resolve',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
 
   // ---- Cached Bind Groups (Zero per-step allocation churn!) ----
   const mkBg = (name, pipe, bufs) => createCachedExplicitBindGroup(device, {
@@ -2728,7 +2996,10 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const bgDebrisBA = mkBg('debris-ba', pDebris, [uniformBuf, tetStateBuf, tetDebrisBufB, tetDebrisBufA]);
   const bgReduceA = mkBg('reduce-a', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufA, feedbackBuf]);
   const bgReduceB = mkBg('reduce-b', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufB, feedbackBuf]);
-  const bgReduceDisp = mkBg('reduce-disp', pReduceDisp, [uniformBuf, nodeBuf, feedbackBuf]);
+  const bgReduceDisp = mkBg('reduce-disp', pReduceDisp, [uniformBuf, nodeBuf, scalarsBuf, feedbackBuf]);
+  const bgWallGrid = mkBg('wall-grid', pWallClear, [uniformBuf, nodeBuf, triIdxRenderBuf, triTetGpuBuf, tetStateBuf, wallAccBuf, solidWallGridBuf]);
+  const triWgs = Math.max(1, Math.ceil(T / 64));
+  const wallGridWgs = Math.ceil(SOLID_WALL_GRID_VOXELS / 64);
 
   // Default boundary conditions (used for convective/ambient sink + standalone load tests)
   const loads = {
@@ -2818,6 +3089,15 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     roleBreachAreaM2: [0, 0, 0, 0],
     totalMassKg: assembly.totalMassKg,
     detachedMassKg: 0,
+    intactSolidMassKg: assembly.totalMassKg,
+    moltenMassKg: 0,
+    fracturedMassKg: 0,
+    oxideOxygenGainKg: 0,
+    h2GasMassKg: 0,
+    steamConsumedMassKg: 0,
+    pcgRelResidual: 0,
+    pcgConverged: true,
+    pcgConvergenceDebt: false,
     exactMassLedgerConserved: true,
     a3Active: true,
     a3FitCount: 0,
@@ -2846,6 +3126,31 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     uF32[31] = loads.refreezeCoolGain;
     for (let k = 0; k < 4; k += 1) uF32[32 + k] = Math.max(1, assembly.roleTetCounts[k]);
     device.queue.writeBuffer(uniformBuf, 0, uRaw);
+  }
+
+  function encodeWallGridUpdate(pass) {
+    pass.setPipeline(pWallClear.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(wallGridWgs);
+
+    pass.setPipeline(pWallRaster.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(triWgs);
+
+    pass.setPipeline(pWallResolve.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(wallGridWgs);
+  }
+
+  // Immediately populate canonical intact 3D boundary occupancy grid on frame 0 so downstream
+  // WCSPH / PIC solvers see live intact walls on their very first substep!
+  writeUniforms(0.05);
+  {
+    const initEnc = device.createCommandEncoder({ label: `${label}-wall-grid-init` });
+    const initPass = initEnc.beginComputePass({ label: `${label}-wall-grid-init-pass` });
+    encodeWallGridUpdate(initPass);
+    initPass.end();
+    device.queue.submit([initEnc.finish()]);
   }
 
   let pendingA3Read = false;
@@ -2942,7 +3247,9 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
       stepIndex += 1;
     }
 
-    // 4. Reduce GPU 2-way feedback struct + exact 9-limb 2^-149 conserved mass ledger!
+    // 4. Update canonical 3D Intact-Tet Breach & Containment Grid + reduce 2-way feedback & 2^-149 cross-phase mass ledger!
+    encodeWallGridUpdate(pass);
+
     pass.setPipeline(pReduceFb.pipeline);
     pass.setBindGroup(0, activeDebrisIsA ? bgReduceA : bgReduceB);
     pass.dispatchWorkgroups(1);
@@ -2954,7 +3261,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
     if (wantRead) {
       readInFlight = true;
-      enc.copyBufferToBuffer(feedbackBuf, 0, feedbackReadBuf, 0, 192);
+      enc.copyBufferToBuffer(feedbackBuf, 0, feedbackReadBuf, 0, 256);
       enc.copyBufferToBuffer(a3Bufs.controlBuf, 0, a3CtrlReadBuf, 0, 48);
     }
     return wantRead;
@@ -2968,7 +3275,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
         a3CtrlReadBuf.mapAsync(GPU_BUF.MAP_READ)
       ]);
       if (!disposed) {
-        const range = feedbackReadBuf.getMappedRange(0, 192);
+        const range = feedbackReadBuf.getMappedRange(0, 256);
         const f = new Float32Array(range);
         const u = new Uint32Array(range);
         const a3c = new Uint32Array(a3CtrlReadBuf.getMappedRange(0, 48));
@@ -2976,6 +3283,8 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
         for (let w = 0; w < 9; w += 1) {
           if (u[32 + w] !== assembly.exactInitialMassWords[w]) { exactMatch = false; break; }
         }
+        const pcgRelResidual = Number.isFinite(f[43]) ? f[43] : 1.0;
+        const pcgConverged = (f[44] > 0.5) || (pcgRelResidual <= 1e-2);
         lastTelemetry = Object.freeze({
           schema: ULG_MACHINE_SOLID_ASSEMBLY_SCHEMA,
           facility,
@@ -3006,6 +3315,15 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
           role0MaxYieldRatio: f[30],
           avgRadialExpansionMm: f[41],
           maxRadialExpansionMm: f[42],
+          pcgRelResidual,
+          pcgConverged,
+          pcgConvergenceDebt: !pcgConverged,
+          oxideOxygenGainKg: f[46],
+          h2GasMassKg: f[47],
+          intactSolidMassKg: f[48],
+          moltenMassKg: f[49],
+          fracturedMassKg: f[50],
+          steamConsumedMassKg: f[51],
           exactMassLedgerConserved: exactMatch,
           a3Active: true,
           a3DirectEvaluations: a3c[0] || 0,
@@ -3042,12 +3360,14 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     return {
       // Direct 3D volumetric T4 boundary rendering buffers:
       nodeBuf,
+      tetIdxBuf,
       triIdxBuf: triIdxRenderBuf,
       triTetBuf: triTetGpuBuf,
       tetMetaBuf,
       tetStateBuf,
       tetDebrisBuf: activeDebris,
       tetRestBuf,
+      solidWallGridBuf,
       nodeCount: N,
       tetCount: E,
       triCount: T,
@@ -3057,6 +3377,16 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
       stateBuf: tetStateBuf,
       stateBuffer: tetStateBuf
     };
+  }
+
+  function getSolidWallGridDescriptor() {
+    return Object.freeze({
+      buffer: solidWallGridBuf,
+      dims: Object.freeze([SOLID_WALL_GRID_NX, SOLID_WALL_GRID_NY, SOLID_WALL_GRID_NZ]),
+      voxelCount: SOLID_WALL_GRID_VOXELS,
+      min: Object.freeze([...wallGridMin]),
+      max: Object.freeze([...wallGridMax])
+    });
   }
 
   function resetState() {
@@ -3070,6 +3400,12 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     device.queue.writeBuffer(tetExtLoadBuf, 0, new Float32Array(E * 4));
     activeDebrisIsA = true;
     stepIndex = 0;
+    writeUniforms(0.05);
+    const rstEnc = device.createCommandEncoder({ label: `${label}-wall-grid-reset` });
+    const rstPass = rstEnc.beginComputePass({ label: `${label}-wall-grid-reset-pass` });
+    encodeWallGridUpdate(rstPass);
+    rstPass.end();
+    device.queue.submit([rstEnc.finish()]);
   }
 
   function dispose() {
@@ -3082,7 +3418,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
       tetDebrisBufA, tetDebrisBufB, tetCentroidBuf, tetExtLoadBuf,
       triIdxGpuBuf, triIdxRenderBuf, triGeomBuf, triTetGpuBuf,
       nodeTetOffBuf, nodeTetListBuf, nodeTriOffBuf, nodeTriListBuf,
-      feedbackBuf, feedbackReadBuf, a3CtrlReadBuf
+      feedbackBuf, feedbackReadBuf, a3CtrlReadBuf, wallAccBuf, solidWallGridBuf
     ]) {
       try { b?.destroy(); } catch {}
     }
@@ -3109,6 +3445,8 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     getTetMetaBuffer: () => tetMetaBuf,
     getTetDebrisBuffer: () => (activeDebrisIsA ? tetDebrisBufA : tetDebrisBufB),
     getTetStateBuffer: () => tetStateBuf,
+    getSolidWallGridBuffer: () => solidWallGridBuf,
+    getSolidWallGridDescriptor,
     getA3Sampler: () => a3Sampler,
     getResidentSolidRenderBuffers,
     dispose

@@ -13,6 +13,7 @@ import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { packUlgMaterialPbrPaletteFloat32 } from '../runtime/material/ulgEngineeringMaterialResolver.js';
 import { evaluateGradShafranovPsi } from '../runtime/plasma/tokamakFusionGpu.js';
+import { bindSurfaceMeshToSolidCells } from '../runtime/solid/machineSolidAssemblyCompiler.js';
 import { createMachineSolidRendererWebGpu } from '../runtime/solid/machineSolidRenderWgsl.js';
 
 // ---- Lightweight Column-Major Matrix Helpers ----
@@ -391,7 +392,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 const VESSEL_PBR_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${TOKAMAK_UNIFORMS_WGSL}
+
+struct SolidCellState {
+  s0: vec4<f32>, // x = temp_k, y = melt_h, z = damage_01, w = oxide_f
+  s1: vec4<f32>, // x = regime (0=solid, 1=melted, 2=fractured), y = vm_mpa, z = hoop_mpa, w = strain_norm
+};
+
+struct SolidFeaNode {
+  rest_m: vec4<f32>,
+  disp_t: vec4<f32>,
+  h_mat: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u: TokamakRenderUniforms;
+@group(1) @binding(0) var<storage, read> vert_cell_idx: array<u32>;
+@group(1) @binding(1) var<storage, read> solid_states: array<SolidCellState>;
+@group(1) @binding(2) var<storage, read> solid_tet_idx: array<vec4<u32>>;
+@group(1) @binding(3) var<storage, read> solid_nodes: array<SolidFeaNode>;
 
 struct VsIn {
   @location(0) pos: vec3<f32>,
@@ -404,23 +421,56 @@ struct VsOut {
   @location(0) world_pos: vec3<f32>,
   @location(1) world_nrm: vec3<f32>,
   @location(2) mat_heat: vec2<f32>,
+  @location(3) solid_meta: vec4<f32>, // x = temp_k, y = strain_norm, z = damage_01, w = regime
 };
 
-@vertex fn vs_vessel(in: VsIn) -> VsOut {
+@vertex fn vs_vessel(in: VsIn, @builtin(vertex_index) vid: u32) -> VsOut {
+  var pos = in.pos;
+  var s_meta = vec4<f32>(300.0, 0.0, 0.0, 0.0);
+  let tag = i32(round(in.mat_heat.x));
+  let is_floor = (tag == 1) && (pos.y < -u.torus_geom.y * u.torus_geom.z * 1.98);
+  let n_idx = arrayLength(&vert_cell_idx);
+  let n_st = arrayLength(&solid_states);
+  if (!is_floor && n_idx > 1u && n_st > 1u) {
+    let cid_raw = vert_cell_idx[min(vid, n_idx - 1u)];
+    if (cid_raw < n_st) {
+      let cs = solid_states[cid_raw];
+      s_meta = vec4<f32>(cs.s0.x, cs.s1.w, cs.s0.z, cs.s1.x);
+      let n_ti = max(1u, arrayLength(&solid_tet_idx));
+      let n_nd = max(1u, arrayLength(&solid_nodes));
+      let ti = solid_tet_idx[min(cid_raw, n_ti - 1u)];
+      let d_avg = 0.25 * (
+        solid_nodes[min(ti.x, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.y, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.z, n_nd - 1u)].disp_t.xyz +
+        solid_nodes[min(ti.w, n_nd - 1u)].disp_t.xyz
+      );
+      let d_len = length(d_avg);
+      if (d_len > 1e-7) {
+        pos = pos + (d_avg / d_len) * min(0.35, d_len);
+      }
+    }
+  }
   var out: VsOut;
-  out.clip_pos = u.view_proj * vec4<f32>(in.pos, 1.0);
-  out.world_pos = in.pos;
+  out.clip_pos = u.view_proj * vec4<f32>(pos, 1.0);
+  out.world_pos = pos;
   out.world_nrm = normalize(in.nrm);
   out.mat_heat = in.mat_heat;
+  out.solid_meta = s_meta;
   return out;
 }
 
 @fragment fn fs_vessel(in: VsOut) -> @location(0) vec4<f32> {
+  let tag = i32(round(in.mat_heat.x));
+  let is_floor_frag = (tag == 1) && (in.world_pos.y < -u.torus_geom.y * u.torus_geom.z * 1.98);
+  // Real in-place 3D melting/fracture breach holes even when Stress X-Ray is OFF!
+  if (!is_floor_frag && in.solid_meta.w > 0.85) {
+    discard;
+  }
   let N = normalize(in.world_nrm);
   let V = normalize(u.cam_pos_time.xyz - in.world_pos);
   // Flip normal for double-sided cutaway interior faces
   let N_eff = select(-N, N, dot(N, V) >= 0.0);
-  let tag = i32(round(in.mat_heat.x));
   let heat_mask = clamp(in.mat_heat.y, 0.0, 1.0);
 
   let m_idx = min(3u, u32(max(0, tag)));
@@ -684,10 +734,34 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' }
   });
 
+  const solidSkinBgLayout = device.createBindGroupLayout({
+    label: 'tokamak-solid-skin-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const dummyCellIdxBuf = device.createBuffer({ label: 'tok-dummy-cell-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummySolidStateBuf = device.createBuffer({ label: 'tok-dummy-solid-state', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyTetIdxBuf = device.createBuffer({ label: 'tok-dummy-tet-idx', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const dummyNodeBuf = device.createBuffer({ label: 'tok-dummy-solid-node', size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dummySolidStateBuf, 0, new Float32Array([300, 0, 0, 0, 0, 0, 0, 0]));
+  const dummySolidSkinBg = device.createBindGroup({
+    layout: solidSkinBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: dummyCellIdxBuf } },
+      { binding: 1, resource: { buffer: dummySolidStateBuf } },
+      { binding: 2, resource: { buffer: dummyTetIdxBuf } },
+      { binding: 3, resource: { buffer: dummyNodeBuf } }
+    ]
+  });
+
   const vesselMod = device.createShaderModule({ code: VESSEL_PBR_WGSL });
   const vesselPipe = device.createRenderPipeline({
     label: 'tokamak-vessel-pbr',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0] }),
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgLayout0, solidSkinBgLayout] }),
     vertex: {
       module: vesselMod,
       entryPoint: 'vs_vessel',
@@ -803,6 +877,11 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
   let vesselIbo = null;
   let vesselIndexCount = 0;
   let vesselGeomKey = '';
+  let vesselVertsCache = null;
+  let vesselCellIdxBuf = null;
+  let vesselBoundSolidSession = null;
+  const solidSkinBgCache = new WeakMap();
+  const TOKAMAK_ROLE_MAP = { 0: 0, 1: 1, 2: 2, 3: 3 };
 
   let linesVbo = null;
   let linesVertCount = 0;
@@ -840,32 +919,80 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     });
   }
 
-  function ensureVesselGeometry(eq, cutawayDeg) {
+  function ensureVesselGeometry(eq, cutawayDeg, solidSession = null) {
     const key = `${eq.R0.toFixed(2)}|${eq.a.toFixed(2)}|${eq.kappa.toFixed(2)}|${eq.delta.toFixed(2)}|${Math.round(cutawayDeg)}`;
-    if (key === vesselGeomKey && vesselVbo && vesselIbo) return;
-    vesselGeomKey = key;
-    const mesh = buildTokamakCutawayMesh({
-      R0: eq.R0,
-      a: eq.a,
-      kappa: eq.kappa,
-      delta: eq.delta,
-      cutawayDeg
-    });
-    try { vesselVbo?.destroy(); } catch {}
-    try { vesselIbo?.destroy(); } catch {}
-    vesselVbo = device.createBuffer({
-      label: 'tokamak-vessel-vbo',
-      size: Math.max(32, mesh.vertices.byteLength),
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
-    });
-    vesselIbo = device.createBuffer({
-      label: 'tokamak-vessel-ibo',
-      size: Math.max(16, mesh.indices.byteLength),
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST
-    });
-    device.queue.writeBuffer(vesselVbo, 0, mesh.vertices);
-    device.queue.writeBuffer(vesselIbo, 0, mesh.indices);
-    vesselIndexCount = mesh.indexCount;
+    const meshChanged = key !== vesselGeomKey || !vesselVbo || !vesselIbo;
+    if (meshChanged) {
+      vesselGeomKey = key;
+      const mesh = buildTokamakCutawayMesh({
+        R0: eq.R0,
+        a: eq.a,
+        kappa: eq.kappa,
+        delta: eq.delta,
+        cutawayDeg
+      });
+      vesselVertsCache = mesh.vertices;
+      vesselBoundSolidSession = null;
+      try { vesselVbo?.destroy(); } catch {}
+      try { vesselIbo?.destroy(); } catch {}
+      vesselVbo = device.createBuffer({
+        label: 'tokamak-vessel-vbo',
+        size: Math.max(32, mesh.vertices.byteLength),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
+      });
+      vesselIbo = device.createBuffer({
+        label: 'tokamak-vessel-ibo',
+        size: Math.max(16, mesh.indices.byteLength),
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST
+      });
+      device.queue.writeBuffer(vesselVbo, 0, mesh.vertices);
+      device.queue.writeBuffer(vesselIbo, 0, mesh.indices);
+      vesselIndexCount = mesh.indexCount;
+    }
+    if (solidSession && solidSession.assembly && vesselVertsCache && (meshChanged || vesselBoundSolidSession !== solidSession)) {
+      vesselBoundSolidSession = solidSession;
+      const cellMap = bindSurfaceMeshToSolidCells(vesselVertsCache, solidSession.assembly, {
+        strideFloats: 8,
+        roleMap: TOKAMAK_ROLE_MAP
+      });
+      try { vesselCellIdxBuf?.destroy(); } catch {}
+      vesselCellIdxBuf = device.createBuffer({
+        label: 'tokamak-vessel-cell-idx',
+        size: Math.max(16, cellMap.byteLength),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+      });
+      device.queue.writeBuffer(vesselCellIdxBuf, 0, cellMap);
+    }
+  }
+
+  function resolveSolidSkinBg(solidSession) {
+    if (!solidSession || !vesselCellIdxBuf || typeof solidSession.getResidentSolidRenderBuffers !== 'function') {
+      return dummySolidSkinBg;
+    }
+    const bufs = solidSession.getResidentSolidRenderBuffers();
+    const stateBuffer = bufs?.tetStateBuf || bufs?.stateBuf || bufs?.stateBuffer;
+    const tetIdxBuffer = bufs?.tetIdxBuf || dummyTetIdxBuf;
+    const nodeBuffer = bufs?.nodeBuf || dummyNodeBuf;
+    if (!stateBuffer) return dummySolidSkinBg;
+    let sub = solidSkinBgCache.get(vesselCellIdxBuf);
+    if (!sub) {
+      sub = new WeakMap();
+      solidSkinBgCache.set(vesselCellIdxBuf, sub);
+    }
+    let bg = sub.get(stateBuffer);
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: solidSkinBgLayout,
+        entries: [
+          { binding: 0, resource: { buffer: vesselCellIdxBuf } },
+          { binding: 1, resource: { buffer: stateBuffer } },
+          { binding: 2, resource: { buffer: tetIdxBuffer } },
+          { binding: 3, resource: { buffer: nodeBuffer } }
+        ]
+      });
+      sub.set(stateBuffer, bg);
+    }
+    return bg;
   }
 
   function ensureFieldLinesGeometry(eq) {
@@ -902,7 +1029,8 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
 
     const eq = session.getEquilibrium();
     const tel = session.getTelemetry();
-    ensureVesselGeometry(eq, cutawayDeg);
+    const solidSession = session.getMachineSolidSession?.() || null;
+    ensureVesselGeometry(eq, cutawayDeg, solidSession);
     if (showFieldLines) ensureFieldLinesGeometry(eq);
 
     const particlesBuf = session.getResidentParticlesBuffer();
@@ -963,10 +1091,11 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     pass1.setBindGroup(0, bg0);
     pass1.draw(3);
 
-    // 2. Cutaway Reactor Engineering Vessel, Coils & Glowing Tungsten Divertor
+    // 2. Cutaway Reactor Engineering Vessel, Coils & Glowing Tungsten Divertor (Live 3D Vertex Deformation & Breach Holes!)
     if (vesselVbo && vesselIbo && vesselIndexCount > 0) {
       pass1.setPipeline(vesselPipe);
       pass1.setBindGroup(0, bg0);
+      pass1.setBindGroup(1, resolveSolidSkinBg(solidSession));
       pass1.setVertexBuffer(0, vesselVbo);
       pass1.setIndexBuffer(vesselIbo, 'uint32');
       pass1.drawIndexed(vesselIndexCount);
@@ -988,7 +1117,6 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
     }
 
     // 5. Direct 3D Volumetric T4 Tokamak Mesh (when Stress X-Ray active) + Live Melted W Droplets & Fractured Shards!
-    const solidSession = session.getMachineSolidSession?.() || null;
     if (solidSession) {
       const openCutRad = Math.max(0.0, ((360.0 - Math.max(90.0, Math.min(360.0, Number(cutawayDeg) || 250.0))) * Math.PI) / 180.0);
       machineSolidRenderer.drawMachineSolids(pass1, solidSession, {
@@ -1033,7 +1161,7 @@ export function createUlgTokamakRenderer(device, canvas, wallMaterials) {
 
   function dispose() {
     try { machineSolidRenderer.dispose(); } catch {}
-    for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, linesVbo]) {
+    for (const r of [uniformBuf, hdrTex, depthTex, vesselVbo, vesselIbo, vesselCellIdxBuf, dummyCellIdxBuf, dummySolidStateBuf, dummyTetIdxBuf, dummyNodeBuf, linesVbo]) {
       try { r?.destroy(); } catch {}
     }
   }

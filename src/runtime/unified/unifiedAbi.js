@@ -1,0 +1,128 @@
+// Canonical Single-Source-of-Truth Binary ABI for ULG's Unified First-Principles GPU Engine
+// (`src/runtime/unified/unifiedAbi.js`).
+//
+// EVERY physics operator AND the unified WebGPU renderer import their WGSL struct
+// definitions and byte strides directly from this module. It is structurally impossible
+// for a physics producer and a renderer consumer to disagree on struct byte layouts.
+
+export const ULG_UNIFIED_ABI_SCHEMA = 'ulg.unified.abi.v1';
+
+// Exact byte strides (all 16-byte vec4 aligned)
+export const UNIFIED_MAT_ROW_FLOATS = 32;
+export const UNIFIED_MAT_ROW_BYTES = 128; // 8 x vec4<f32>
+
+export const UNIFIED_SOLID_NODE_FLOATS = 16;
+export const UNIFIED_SOLID_NODE_BYTES = 64; // 4 x vec4<f32>
+
+export const UNIFIED_SHELL_ELEM_FLOATS = 20;
+export const UNIFIED_SHELL_ELEM_BYTES = 80; // 2 x vec4<u32> + 3 x vec4<f32>
+
+export const UNIFIED_FLUID_CELL_FLOATS = 16;
+export const UNIFIED_FLUID_CELL_BYTES = 64; // 4 x vec4<f32>
+
+export const UNIFIED_EM_CELL_FLOATS = 12;
+export const UNIFIED_EM_CELL_BYTES = 48; // 3 x vec4<f32>
+
+export const UNIFIED_NEUTRON_CELL_FLOATS = 16;
+export const UNIFIED_NEUTRON_CELL_BYTES = 64; // 4 x vec4<f32>
+
+export const UNIFIED_BEAM_PARTICLE_FLOATS = 12;
+export const UNIFIED_BEAM_PARTICLE_BYTES = 48; // 3 x vec4<f32>
+
+export const UNIFIED_TRACER_FLOATS = 8;
+export const UNIFIED_TRACER_BYTES = 32; // 2 x vec4<f32>
+
+// Shared WGSL struct definitions imported identically by all compute and render shaders
+export const UNIFIED_MAT_ROW_WGSL = /* wgsl */ `
+struct UnifiedMatRow {
+  mech: vec4<f32>,    // x = rho0 (kg/m^3), y = K (Pa), z = G (Pa), w = yield_sigma (Pa)
+  thermo: vec4<f32>,  // x = T_melt (K), y = T_boil (K), z = cp (J/kg/K), w = k_th (W/m/K)
+  phase: vec4<f32>,   // x = dh_fus (J/kg), y = dh_vap (J/kg), z = alpha_th (1/K), w = molar_mass (kg/mol)
+  em: vec4<f32>,      // x = sigma_e (S/m), y = T_c_sc (K), z = B_c2 (T), w = J_c0 (A/m^2)
+  nuc: vec4<f32>,     // x = sigma_a1 (m^2), y = sigma_f1 (m^2), z = sigma_a2 (m^2), w = sigma_f2 (m^2)
+  nuc2: vec4<f32>,    // x = sigma_s12 (m^2), y = nu_fiss, z = E_fiss (J), w = n_atom_0 (m^-3)
+  pbr0: vec4<f32>,    // xyz = albedo_linear, w = metallic
+  pbr1: vec4<f32>,    // xyz = f0_rgb, w = roughness
+};
+`;
+
+export const UNIFIED_SOLID_ABI_WGSL = /* wgsl */ `
+struct UnifiedSolidNode {
+  rest_m: vec4<f32>,  // xyz = rest position (m), w = inv_mass (1/kg; 0 = Dirichlet pinned)
+  disp_t: vec4<f32>,  // xyz = displacement u (m), w = nodal temperature (K)
+  vel_bc: vec4<f32>,  // xyz = velocity v (m/s), w = bc_flags (0=free, 1=fixed, 2=radial_slide, 4=axial_slide)
+  acc_h: vec4<f32>,   // xyz = acceleration a (m/s^2), w = nodal specific enthalpy (J/kg)
+};
+
+struct UnifiedShellElem {
+  nodes_mat: vec4<u32>, // x = n0, y = n1, z = n2, w = mat_id | (role << 8) | (flags << 16)
+  adj_nodes: vec4<u32>, // x = opp0, y = opp1, z = opp2 (0xffffffffu on free edge), w = elem_id
+  geom0: vec4<f32>,     // x = thickness (m), y = rest_area (m^2), z = rest_dihedral0 (rad), w = rest_dihedral1 (rad)
+  geom1: vec4<f32>,     // x = rest_dihedral2 (rad), y = T_ref (K), z = rest_mass (kg), w = intact_01 (1=intact, 0=breached)
+  state: vec4<f32>,     // x = von_mises (Pa), y = eq_plast_strain, z = damage_01, w = elem_temp (K)
+};
+`;
+
+export const UNIFIED_FLUID_ABI_WGSL = /* wgsl */ `
+struct UnifiedFluidCell {
+  cons0: vec4<f32>, // x = rho (kg/m^3), y = mom_x (kg/m^2/s), z = mom_y, w = mom_z
+  cons1: vec4<f32>, // x = E_tot (J/m^3), y = rho_s0 (vapor/gas), z = rho_s1 (fuel/O2), w = rho_s2 (CO2/H2)
+  prim: vec4<f32>,  // x = pressure (Pa), y = temperature (K), z = phase_frac (vapor quality or liquid melt frac), w = wall_open_01
+  aux: vec4<f32>,   // x = wall_temp (K), y = wall_h_conv (W/m^2/K), z = q_vol_source (W/m^3), w = wall_area_per_vol (1/m)
+};
+
+struct ActiveGridHeader {
+  dims: vec4<u32>,     // x = nx, y = ny, z = nz, w = cell_count
+  origin_dt: vec4<f32>,// xyz = domain_min (m), w = dt (s)
+  spacing_g: vec4<f32>,// xyz = dx, dy, dz (m), w = gravity_y (m/s^2)
+  mode_p: vec4<f32>,   // x = eos_mode (0=IAPWS_H2O, 1=IDEAL_GAS_CHEM, 2=FLIBE_MELT), y = p_ambient (Pa), z = t_ambient (K), w = sim_time (s)
+};
+`;
+
+export const UNIFIED_EM_ABI_WGSL = /* wgsl */ `
+struct UnifiedEmCell {
+  b_psi: vec4<f32>, // xyz = B (Tesla), w = Dedner GLM psi (T*m/s)
+  j_eta: vec4<f32>, // xyz = J (A/m^2), w = Spitzer resistivity eta (Ohm*m)
+  te_ti: vec4<f32>, // x = T_e (eV), y = T_i (eV), z = n_e (m^-3), w = n_impurity (m^-3)
+};
+`;
+
+export const UNIFIED_NEUTRON_ABI_WGSL = /* wgsl */ `
+struct UnifiedNeutronCell {
+  phi_p: vec4<f32>, // x = phi_1 fast (m^-2 s^-1), y = phi_2 thermal (m^-2 s^-1), z = q_fiss (W/m^3), w = k_inf_local
+  prec0: vec4<f32>, // Keepin delayed precursor groups 1..4 (m^-3)
+  prec1: vec4<f32>, // x = C5, y = C6, z = N_I135 (m^-3), w = N_Xe135 (m^-3)
+  comp: vec4<f32>,  // x = N_fissile (m^-3), y = N_fertile (m^-3), z = N_poison (m^-3), w = control_rod_frac (0..1)
+};
+`;
+
+export const UNIFIED_BEAM_ABI_WGSL = /* wgsl */ `
+// Canonical 6D relativistic accelerator coordinates in strict SI:
+//   pos6d = (x [m], px [rad], y [m], py [rad])
+//   long6d = (z [m], delta = dP/P0, s_ring [m], alive [1/0])
+//   meta = (turns, lost_energy_j, rad_loss_ev, bunch_id)
+struct UnifiedBeamParticle {
+  pos6d: vec4<f32>,
+  long6d: vec4<f32>,
+  meta: vec4<f32>,
+};
+`;
+
+export const UNIFIED_TRACER_ABI_WGSL = /* wgsl */ `
+struct UnifiedTracer {
+  pos_t: vec4<f32>,  // xyz = position (m), w = temperature (K) or energy (keV)
+  vel_k: vec4<f32>,  // xyz = velocity (m/s), w = species/kind tag
+};
+`;
+
+export const GPU_BUFFER_USAGE = Object.freeze({
+  MAP_READ: 0x0001,
+  MAP_WRITE: 0x0002,
+  COPY_SRC: 0x0004,
+  COPY_DST: 0x0008,
+  INDEX: 0x0010,
+  VERTEX: 0x0020,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+  INDIRECT: 0x0100
+});

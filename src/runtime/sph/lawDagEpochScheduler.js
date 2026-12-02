@@ -73,6 +73,14 @@ export function createLawDagEpochScheduler({
     err.debt = validation.debt;
     throw err;
   }
+  if (requireCanonicalSsAuthority && Array.isArray(validation.nonSsSpatialAuthorities) && validation.nonSsSpatialAuthorities.length > 0) {
+    const err = new Error(
+      `Law-DAG epoch "${epochId}" requires canonical SS spatial authority, found: ${validation.nonSsSpatialAuthorities.join(', ')}`
+    );
+    err.code = 'ERR_LAW_DAG_NON_SS_SPATIAL_AUTHORITY';
+    err.nonSsSpatialAuthorities = validation.nonSsSpatialAuthorities;
+    throw err;
+  }
 
   const stageById = new Map(stageList.map((s) => [s.id, s]));
   // Pre-compute shared SS derived-view hoisting groups: multiple laws sharing an

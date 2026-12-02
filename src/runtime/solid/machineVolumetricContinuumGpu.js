@@ -1465,7 +1465,7 @@ struct UniversalPropPack {
 @group(0) @binding(5) var<storage, read_write> tet_props: array<TetProps>;
 @group(0) @binding(6) var<storage, read_write> tet_state: array<TetState>;
 @group(0) @binding(7) var<storage, read_write> tet_ext_load: array<vec4<f32>>;
-@group(0) @binding(8) var<storage, read_write> tet_phase_mass: array<vec4<u32>>; // [q_solid_g, q_h2_g, q_steam_rem_g, q_solid_rest_g]
+@group(0) @binding(8) var<storage, read_write> tet_phase_mass: array<vec4<u32>>; // [q_solid_mg, q_h2_mg, q_steam_rem_mg, q_solid_rest_mg]
 
 @compute @workgroup_size(64)
 fn apply_a3_props_and_ox(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -2708,7 +2708,7 @@ ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
 @group(0) @binding(4) var<storage, read> tet_debris: array<TetDebris>;
 @group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 16 vec4s = 256 bytes
 @group(0) @binding(6) var<storage, read> tet_plast: array<TetPlast>;
-@group(0) @binding(7) var<storage, read> tet_phase_mass: array<vec4<u32>>;     // [q_solid_g, q_h2_g, q_steam_rem_g, q_solid_rest_g]
+@group(0) @binding(7) var<storage, read> tet_phase_mass: array<vec4<u32>>;     // [q_solid_mg, q_h2_mg, q_steam_rem_mg, q_solid_rest_mg]
 
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // maxT, maxVM, maxHoop0, maxOx
 var<workgroup> sh_c0: array<vec4<f32>, 64>; // solidCnt, meltCnt, fracCnt, h2Moles

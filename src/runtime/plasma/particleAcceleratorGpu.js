@@ -522,8 +522,8 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Beam Particles (Role 0 = CW, Role 1 = CCW): Exact Relativistic Frenet-Serret / Courant-Snyder Transport
-  // at TRUE Lorentz (gamma_real, beta_real) — ZERO gamma_sim = 1.06 non-relativistic Boris approximation!
+  // Beam Particles (Role 0 = CW, Role 1 = CCW): Exact 2nd-Order Symplectic Drift-Kick-Drift (DKD)
+  // Relativistic Frenet-Serret / Courant-Snyder Transport at TRUE Lorentz (gamma_real, beta_real)!
   if (lost > 0.9 && (ap.allow_respawn == 0u || ap.dipole_match < 0.15)) {
     return;
   }
@@ -539,10 +539,16 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let beam_dir = select(1.0, -1.0, role > 0.5);
   let gamma_real = max(1.0, ap.phys_beam.x);
   let beta_real = clamp(ap.phys_beam.y, 0.0, 0.999999999);
+  let inv_gamma2 = 1.0 / (gamma_real * gamma_real);
+  let alpha_c = 3.225e-4;
+  let eta_slip = alpha_c - inv_gamma2;
   let v_ref = max(1.0, ap.v_ref);
   let ring_r = max(1.0, ap.ring_r);
   // True relativistic revolution angular frequency (scales cleanly with beta_real -> 0 when B = 0 rest!)
   let omega_rev = (v_ref * max(0.05, beta_real)) / ring_r;
+  let dphi_step = omega_rev * ap.dt;
+  let turn_frac = dphi_step / 6.28318530718;
+  let ds_vis = ring_r * dphi_step;
 
   // Decompose 3D particle velocity into Frenet-Serret (p_rel = p/p_0, x' = dr/ds, z' = dz/ds)!
   let v_phi_signed = dot(vel, e_phi) * beam_dir;
@@ -550,37 +556,44 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   var xp = clamp(dot(vel, e_R) / v_ref, -0.75, 0.75);
   var zp = clamp(vel.y / v_ref, -0.75, 0.75);
 
+  // ---- SYMPLECTIC STEP 1 (D_{1/2}): First Half-Drift to Exact Midpoint (phi_mid, dr_mid, dz_mid) ----
+  let dphi_half1 = 0.5 * dphi_step * (1.0 - eta_slip * (p_rel - 1.0) * 20.0);
+  let phi_mid = atan2(sin(phi + beam_dir * dphi_half1), cos(phi + beam_dir * dphi_half1));
+  let dr_mid = dr + 0.5 * xp * ds_vis;
+  let dz_mid = dz + 0.5 * zp * ds_vis;
+  let r_mid = max(0.35, ring_r + dr_mid);
+  let c_mid = cos(phi_mid);
+  let s_mid = sin(phi_mid);
+  let pos_mid = vec3<f32>(r_mid * c_mid, dz_mid, r_mid * s_mid);
+  let e_R_mid = vec3<f32>(c_mid, 0.0, s_mid);
+
+  // ---- SYMPLECTIC STEP 2 (K_1): Evaluate ALL Fields Once at Midpoint pos_mid & Apply Full Kick ----
   // 1. Live 3D FFT Self-Consistent Beam Space-Charge E_self & Exact 1/gamma_real^2 Relativistic Lorentz Pinch!
   let bh = max(5.0, ap.bs_ctrl.z);
   let use_self_em = (ap.bs_ctrl.w > 0.5) && (ap.dipole_match > 0.15);
-  let inv_gamma2 = 1.0 / (gamma_real * gamma_real);
   let sc_rel_fac = clamp(inv_gamma2 * 1.0e5, 1.0e-7, 1.0);
-  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos, bh).xyz * sc_rel_fac, use_self_em);
-  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos, bh).xyz, use_self_em);
+  let e_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_e_grid, pos_mid, bh).xyz * sc_rel_fac, use_self_em);
+  let b_self = select(vec3<f32>(0.0), sample_self_em_vec4(&em_b_grid, pos_mid, bh).xyz, use_self_em);
 
-  // 2. True Physical Relativistic Magnetic Bending + Alternating-Gradient FODO Quadrupole Lattice!
+  // 2. True Physical Relativistic Magnetic Bending + Alternating-Gradient FODO Quadrupole Lattice at pos_mid!
   //    Evaluated in real Tesla against the FIXED stored-beam design rigidity B_stored = (p_0/q)/rho_bend:
   //    BOTH live coil quenches AND user dipoleFieldT detuning produce uncancelled bending error (p_rel - B_y/B_stored)!
   let b_stored_t = max(0.05, ap.phys_rf.w);
   var b_y_norm = ap.dipole_match;
   var b_r_norm = 0.0;
   if (ap.bs_ctrl.x > 0.5) {
-    let bs4 = sample_biot_savart_toroidal(pos, ap.bs_rz);
+    let bs4 = sample_biot_savart_toroidal(pos_mid, ap.bs_rz);
     b_y_norm = (bs4.y + b_self.y) / b_stored_t;
-    b_r_norm = (dot(bs4.xz + b_self.xz, e_R.xz)) / b_stored_t;
+    b_r_norm = (dot(bs4.xz + b_self.xz, e_R_mid.xz)) / b_stored_t;
   } else {
-    let cell_phase = sin(12.0 * phi);
+    let cell_phase = sin(12.0 * phi_mid);
     let k_quad_norm = ap.quad_strength * cell_phase * 1.9 / max(0.2, v_ref / ring_r);
-    b_y_norm = ap.dipole_match + k_quad_norm * dr + b_self.y / b_stored_t;
-    b_r_norm = k_quad_norm * dz + dot(b_self.xz, e_R.xz) / b_stored_t;
+    b_y_norm = ap.dipole_match + k_quad_norm * dr_mid + b_self.y / b_stored_t;
+    b_r_norm = k_quad_norm * dz_mid + dot(b_self.xz, e_R_mid.xz) / b_stored_t;
   }
 
-  // Symplectic Frenet-Serret azimuthal arc increment dphi = (beta_real * v_ref / ring_r) * dt
-  let dphi_step = omega_rev * ap.dt;
-  let turn_frac = dphi_step / 6.28318530718;
-
-  // 3. LIVE GPU TM_010 Superconducting Niobium (Nb) RF Accelerating Cavities — Co-Moving Bucket Phase (ZERO h=35,640 aliasing!)
-  var phi_pos = phi;
+  // 3. LIVE GPU TM_010 Superconducting Niobium (Nb) RF Accelerating Cavities at Midpoint (phi_mid, t_mid)!
+  var phi_pos = phi_mid;
   if (phi_pos < 0.0) { phi_pos = phi_pos + 6.28318530718; }
   let rf_f = (phi_pos / 6.28318530718) * 64.0;
   let rf_i0 = u32(floor(rf_f)) & 63u;
@@ -591,43 +604,38 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vrf_frac = max(0.0, ap.phys_rf.y);
   let sin_phi_s = select(0.0, clamp(u0_frac / max(1.0e-9, vrf_frac), 0.0, 0.88), vrf_frac > 1.0e-10);
   let phi_s = asin(sin_phi_s);
-  // Co-moving synchronous bunch phase offset (smooth inside [-pi, pi] — ZERO 110-cycle Nyquist aliasing!)
+  // Co-moving synchronous bunch phase offset at exact substep midpoint time (ap.time_s + 0.5 * ap.dt)!
   let bunch_phi0 = f32(i % 8u) * (6.28318530718 / 8.0);
-  let phi_sync_now = bunch_phi0 + beam_dir * omega_rev * ap.time_s;
-  let dphi_bunch = atan2(sin(beam_dir * (phi - phi_sync_now)), cos(beam_dir * (phi - phi_sync_now)));
+  let phi_sync_mid = bunch_phi0 + beam_dir * omega_rev * (ap.time_s + 0.5 * ap.dt);
+  let dphi_bunch = atan2(sin(beam_dir * (phi_mid - phi_sync_mid)), cos(beam_dir * (phi_mid - phi_sync_mid)));
   let rf_phase_loc = clamp(dphi_bunch * 8.0, -1.4, 1.4);
-  // Strictly physical RF energy kick proportional ONLY to q * V_RF / E_beam (ZERO 1,000x override!)
-  // Integrated across the 2 RF stations (~1/8 ring occupancy), integral equals exact q*V_RF*sin(phi_s - rf_phase)/E_beam per turn!
-  let dp_rf = vrf_frac * near_rf * 8.0 * sin(phi_s - rf_phase_loc) * turn_frac;
+  // Exact synchrotron longitudinal phase-stability sign across transition:
+  //   Above transition (eta_slip >= 0): falling RF slope (pi - phi_s), sin((pi - phi_s) - rf_phase_loc) = sin(phi_s + rf_phase_loc)
+  //   -> excess-momentum lagging particle (rf_phase_loc < 0) receives LESS RF kick (restoring synchrotron focusing!).
+  //   Below transition (eta_slip < 0): rising RF slope (phi_s), sin(phi_s - rf_phase_loc).
+  let rf_phase_sign = select(-1.0, 1.0, eta_slip >= 0.0);
+  let dp_rf = vrf_frac * near_rf * 8.0 * sin(phi_s + rf_phase_sign * rf_phase_loc) * turn_frac;
 
-  // 4. EXACT Uncompressed Relativistic Larmor gamma_real^4 Synchrotron Radiation Recoil:
-  //    dE/E = -(U_0/E_0) * (ds/C) * (p/p_0)^4 * (B/B_0)^2 * beta_real^3
+  // 4. EXACT Uncompressed Relativistic Larmor gamma_real^4 Synchrotron Radiation Recoil at Midpoint:
   let dp_rad = select(
     0.0,
     min(0.08, u0_frac * turn_frac * (p_rel * p_rel * p_rel * p_rel) * (b_y_norm * b_y_norm) * (beta_real * beta_real * beta_real)),
     u0_frac > 1.0e-12
   );
+  let p_mid = clamp(p_rel + 0.5 * (dp_rf - dp_rad), 0.15, 1.85);
   p_rel = clamp(p_rel + dp_rf - dp_rad, 0.15, 1.85);
 
-  // 5. Symplectic Kick-Drift-Kick Relativistic Courant-Snyder / Frenet-Serret Equations of Motion:
-  //    x'' = (1/R) * (p_rel - B_y/B_stored) / p_rel + F_sc_r / (gamma^2 * p)
-  //    z'' = +(1/R) * (B_r/B_stored) / p_rel       + F_sc_z / (gamma^2 * p)
-  let kick_r = ((p_rel - b_y_norm) / p_rel) * dphi_step + dot(e_self, e_R) * (ap.dt / v_ref);
-  let kick_z = (b_r_norm / p_rel) * dphi_step + e_self.y * (ap.dt / v_ref);
-  xp = clamp(xp + 0.5 * kick_r, -0.75, 0.75);
-  zp = clamp(zp + 0.5 * kick_z, -0.75, 0.75);
+  // Full transverse symplectic kick at midpoint (det(D_{1/2} * K_1 * D_{1/2}) == 1 exactly!)
+  let kick_r = ((p_mid - b_y_norm) / p_mid) * dphi_step + dot(e_self, e_R_mid) * (ap.dt / v_ref);
+  let kick_z = (b_r_norm / p_mid) * dphi_step + e_self.y * (ap.dt / v_ref);
+  xp = clamp(xp + kick_r, -0.75, 0.75);
+  zp = clamp(zp + kick_z, -0.75, 0.75);
 
-  let ds_vis = ring_r * dphi_step;
-  let dr_next = dr + xp * ds_vis;
-  let dz_next = dz + zp * ds_vis;
-  // Exact relativistic phase slippage: higher-momentum particles take longer dispersive orbit (alpha_c - 1/gamma^2)
-  let alpha_c = 3.225e-4;
-  let eta_slip = alpha_c - inv_gamma2;
-  let dphi_actual = dphi_step * (1.0 - eta_slip * (p_rel - 1.0) * 20.0);
-  let new_phi = atan2(sin(phi + beam_dir * dphi_actual), cos(phi + beam_dir * dphi_actual));
-
-  xp = clamp(xp + 0.5 * kick_r, -0.75, 0.75);
-  zp = clamp(zp + 0.5 * kick_z, -0.75, 0.75);
+  // ---- SYMPLECTIC STEP 3 (D_{1/2}): Second Half-Drift with Updated Momenta (xp, zp, p_rel) ----
+  let dr_next = dr_mid + 0.5 * xp * ds_vis;
+  let dz_next = dz_mid + 0.5 * zp * ds_vis;
+  let dphi_half2 = 0.5 * dphi_step * (1.0 - eta_slip * (p_rel - 1.0) * 20.0);
+  let new_phi = atan2(sin(phi_mid + beam_dir * dphi_half2), cos(phi_mid + beam_dir * dphi_half2));
 
   let r_new_pos = max(0.35, ring_r + dr_next);
   let c_np = cos(new_phi);
@@ -813,7 +821,10 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   const maxBindBytes = Math.max(16 * 1024 * 1024, Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024);
   const safeSize = (bytes, minBytes) => Math.min(maxBindBytes, Math.max(minBytes, bytes));
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 128, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const MAX_ACC_SUB = 24;
+  const ACC_PARAM_STRIDE = 256;
+  const paramsStaging = new ArrayBuffer(MAX_ACC_SUB * ACC_PARAM_STRIDE);
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: MAX_ACC_SUB * ACC_PARAM_STRIDE, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const particlesBuf = device.createBuffer({
     label: `${label}-particles`,
     size: safeSize(initParticles.byteLength, 48),
@@ -867,7 +878,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v13',
+    cacheKey: 'ulg-accelerator-pic-fodo.v14',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -898,22 +909,28 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   let attachedMachine = null;
   let boundBiotBuf = dummyBiotBuf;
   let boundRfBuf = defaultRfFieldBuf;
-  const buildPicBindGroup = (bBuf, rfBuf) => createCachedExplicitBindGroup(device, {
-    layout: picPipe.bindGroupLayout,
-    label: `${label}-bg-pic`,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: particlesBuf } },
-      { binding: 2, resource: { buffer: bBuf } },
-      { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
-      { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
-      { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
-      { binding: 6, resource: { buffer: rfBuf } },
-      { binding: 7, resource: { buffer: machineSolids.getFeedbackBuffer() } },
-      { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
-    ]
-  });
-  let bgPic = buildPicBindGroup(boundBiotBuf, boundRfBuf);
+  const buildPicBindGroupSlots = (bBuf, rfBuf) => {
+    const slots = new Array(MAX_ACC_SUB);
+    for (let s = 0; s < MAX_ACC_SUB; s += 1) {
+      slots[s] = createCachedExplicitBindGroup(device, {
+        layout: picPipe.bindGroupLayout,
+        label: `${label}-bg-pic-s${s}`,
+        entries: [
+          { binding: 0, resource: { buffer: paramsBuf, offset: s * ACC_PARAM_STRIDE, size: 128 } },
+          { binding: 1, resource: { buffer: particlesBuf } },
+          { binding: 2, resource: { buffer: bBuf } },
+          { binding: 3, resource: { buffer: emPic.getResidentEFieldBuffer() } },
+          { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
+          { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
+          { binding: 6, resource: { buffer: rfBuf } },
+          { binding: 7, resource: { buffer: machineSolids.getFeedbackBuffer() } },
+          { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
+        ]
+      });
+    }
+    return slots;
+  };
+  let bgPicSlots = buildPicBindGroupSlots(boundBiotBuf, boundRfBuf);
 
   function attachBiotSavartGrid(machineSession = null) {
     if (attachedMachine && attachedMachine !== machineSession) {
@@ -927,14 +944,14 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     if (nextBuf !== boundBiotBuf || nextRf !== boundRfBuf) {
       boundBiotBuf = nextBuf;
       boundRfBuf = nextRf;
-      bgPic = buildPicBindGroup(boundBiotBuf, boundRfBuf);
+      bgPicSlots = buildPicBindGroupSlots(boundBiotBuf, boundRfBuf);
     }
   }
   const bgRed = createCachedExplicitBindGroup(device, {
     layout: redPipe.bindGroupLayout,
     label: `${label}-bg-red`,
     entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 0, resource: { buffer: paramsBuf, offset: 0, size: 128 } },
       { binding: 1, resource: { buffer: particlesBuf } },
       { binding: 2, resource: { buffer: telBuf } }
     ]
@@ -997,14 +1014,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
 
   let lastTelemetry = buildTelemetry(0.0);
 
-  function writeParams(dtPic) {
-    const ab = new ArrayBuffer(128);
-    new Uint32Array(ab, 0, 4).set([
-      particleCount,
-      stepIndex,
-      state.collidingMode ? 1 : 0,
-      state.allowRespawn ? 1 : 0
-    ]);
+  function writeParams(dtPic, nSub = 1) {
     // Dipole match drops sharply during live superconducting magnet quench OR manual quench setting!
     const mTelLive = attachedMachine?.getTelemetry?.();
     const mQuenchFrac = Number(mTelLive?.quenchedFraction) || 0.0;
@@ -1019,9 +1029,10 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     const dipoleMatch = state.dipoleFieldT > 0.02
       ? Math.max(0.0, (state.dipoleFieldT * (1.0 - effQuench)) / bStoredT)
       : 0.0;
-    // True normalized quadrupole focusing strength k1 = G / (B*rho) so LHC (220 T/m @ 7 TeV) and LEP (3.4 T/m @ 104 GeV)
-    // share identical physical Courant-Snyder phase advance while G = 0 loses focusing cleanly!
-    const k1Real = metrics.rigidityTm > 0.05 ? (state.quadGradientTM / metrics.rigidityTm) : 0.0;
+    // True normalized quadrupole focusing strength k1 = G / (B_stored*rho) against FIXED stored-beam rigidity
+    // so dipole drops / quenches never artificially inflate standalone quadrupole focusing!
+    const storedRigidityTm = bStoredT * Math.max(10.0, state.bendingRadiusM || 2803.95);
+    const k1Real = storedRigidityTm > 0.05 ? (state.quadGradientTM / storedRigidityTm) : 0.0;
     const quadNorm = state.quadGradientTM > 0.01 ? Math.min(2.2, k1Real / 0.006) : 0.0;
     const rfQNorm = attachedMachine?.getTelemetry?.()?.rfCavityQualityNorm;
     const rfQuality = Number.isFinite(rfQNorm) ? Math.max(0.0, Math.min(1.0, rfQNorm)) : 1.0;
@@ -1040,32 +1051,42 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     const rz = bsInfo?.rzBounds || [7.5, 8.9, -0.7, 0.7];
     // Stored beam injection rigidity field B_stored = (p_stored/q)/rho_bend (NEVER canceled by live dipoleFieldT or quench!)
     const bRefClosedOrbitT = bStoredT;
+    const subCount = Math.max(1, Math.min(MAX_ACC_SUB, Math.trunc(nSub) || 1));
 
-    new Float32Array(ab, 16, 28).set([
-      dtPic,
-      metrics.visualRingRadiusM,
-      metrics.visualPipeRadiusM,
-      dipoleMatch,
-      quadNorm,
-      rfNorm,
-      syncRate,
-      ipProb,
-      14.0,
-      40.0,
-      simTimeS,
-      metrics.beamEnergyTeV,
-      rz[0], rz[1], rz[2], rz[3],
-      useBiot ? 1.0 : 0.0, bRefClosedOrbitT, emBoxHalfM, 1.0,
-      Math.max(1.0, Number.isFinite(metrics.gamma) ? metrics.gamma : 1.0),
-      Math.max(0.0, Math.min(0.999999999, Number.isFinite(metrics.beta) ? metrics.beta : 0.0)),
-      Math.max(0.1, Number.isFinite(metrics.rigidityTm) ? metrics.rigidityTm : 0.1),
-      Math.max(10.0, state.bendingRadiusM || 2803.95),
-      u0FracPerTurn,
-      qVrfFracPerTurn,
-      35640.0, // Exact LHC 400.8 MHz RF harmonic number h = 35,640!
-      bRefClosedOrbitT
-    ]);
-    device.queue.writeBuffer(paramsBuf, 0, ab);
+    for (let s = 0; s < subCount; s += 1) {
+      const byteOff = s * ACC_PARAM_STRIDE;
+      new Uint32Array(paramsStaging, byteOff, 4).set([
+        particleCount,
+        (stepIndex + s) >>> 0,
+        state.collidingMode ? 1 : 0,
+        state.allowRespawn ? 1 : 0
+      ]);
+      new Float32Array(paramsStaging, byteOff + 16, 28).set([
+        dtPic,
+        metrics.visualRingRadiusM,
+        metrics.visualPipeRadiusM,
+        dipoleMatch,
+        quadNorm,
+        rfNorm,
+        syncRate,
+        ipProb,
+        14.0,
+        40.0,
+        simTimeS + s * dtPic,
+        metrics.beamEnergyTeV,
+        rz[0], rz[1], rz[2], rz[3],
+        useBiot ? 1.0 : 0.0, bRefClosedOrbitT, emBoxHalfM, 1.0,
+        Math.max(1.0, Number.isFinite(metrics.gamma) ? metrics.gamma : 1.0),
+        Math.max(0.0, Math.min(0.999999999, Number.isFinite(metrics.beta) ? metrics.beta : 0.0)),
+        Math.max(0.1, Number.isFinite(storedRigidityTm) ? storedRigidityTm : 0.1),
+        Math.max(10.0, state.bendingRadiusM || 2803.95),
+        u0FracPerTurn,
+        qVrfFracPerTurn,
+        35640.0, // Exact LHC 400.8 MHz RF harmonic number h = 35,640!
+        bRefClosedOrbitT
+      ]);
+    }
+    device.queue.writeBuffer(paramsBuf, 0, paramsStaging, 0, subCount * ACC_PARAM_STRIDE);
   }
 
   function setRuntimeParams(patch = {}) {
@@ -1085,10 +1106,10 @@ export function createParticleAcceleratorSessionWebGpu(device, {
 
   async function step({ substeps = 4, dtPic = 0.012, dtMacroS = 0.06, readTelemetry = false } = {}) {
     if (disposed) return lastTelemetry;
-    const nSub = Math.max(1, Math.min(24, Math.trunc(substeps)));
+    const nSub = Math.max(1, Math.min(MAX_ACC_SUB, Math.trunc(substeps)));
     const safeDt = Math.max(0.002, Math.min(0.025, Number(dtPic) || 0.012));
     lastTelemetry = buildTelemetry(dtMacroS);
-    writeParams(safeDt);
+    writeParams(safeDt, nSub);
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
@@ -1110,8 +1131,8 @@ export function createParticleAcceleratorSessionWebGpu(device, {
 
     const pass = enc.beginComputePass({ label: `${label}-pass` });
     pass.setPipeline(picPipe.pipeline);
-    pass.setBindGroup(0, bgPic);
     for (let s = 0; s < nSub; s += 1) {
+      pass.setBindGroup(0, bgPicSlots[s]);
       pass.dispatchWorkgroups(wgPart);
       stepIndex += 1;
       simTimeS += safeDt;

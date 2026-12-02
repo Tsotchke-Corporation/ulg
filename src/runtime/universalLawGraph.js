@@ -764,11 +764,19 @@ export function validateUniversalLawGraphContracts() {
   const results = [];
   const errors = [];
   const debt = [];
+  const nonSsSpatialAuthorities = [];
   for (const node of UNIVERSAL_LAW_GRAPH_NODES) {
     const check = validateLawAdapterDescriptor(node.adapter, { requireExtendedMetadata: true });
-    results.push({ id: node.id, valid: check.valid, errors: check.errors, debt: check.debt });
+    results.push({
+      id: node.id,
+      valid: check.valid,
+      errors: check.errors,
+      debt: check.debt,
+      nonSsSpatialAuthorities: check.nonSsSpatialAuthorities
+    });
     for (const e of check.errors) errors.push(`${node.id}:${e}`);
     for (const d of check.debt) debt.push(`${node.id}:${d}`);
+    for (const ns of check.nonSsSpatialAuthorities || []) nonSsSpatialAuthorities.push(`${node.id}:${ns}`);
   }
   return Object.freeze({
     schema: ULG_UNIVERSAL_LAW_GRAPH_SCHEMA,
@@ -776,6 +784,7 @@ export function validateUniversalLawGraphContracts() {
     nodeCount: UNIVERSAL_LAW_GRAPH_NODES.length,
     errors: Object.freeze(errors),
     debt: Object.freeze(debt),
+    nonSsSpatialAuthorities: Object.freeze(nonSsSpatialAuthorities),
     results: Object.freeze(results)
   });
 }

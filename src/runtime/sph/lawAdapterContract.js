@@ -68,11 +68,13 @@ function normalizeStringList(values) {
 export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetadata = false } = {}) {
   const errors = [];
   const debt = [];
+  const nonSsSpatialAuthorities = [];
   if (!descriptor || typeof descriptor !== 'object') {
     return Object.freeze({
       valid: false,
       errors: Object.freeze(['law-adapter-not-object']),
-      debt: Object.freeze([])
+      debt: Object.freeze([]),
+      nonSsSpatialAuthorities: Object.freeze([])
     });
   }
   const id = String(descriptor.id ?? descriptor.lawId ?? '').trim();
@@ -101,8 +103,11 @@ export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetada
   if (descriptor.spatialAuthority !== undefined || requireExtendedMetadata) {
     if (!VALID_SPATIAL_AUTHORITIES.has(descriptor.spatialAuthority)) {
       errors.push(`invalid-spatial-authority:${id || 'unknown'}:${String(descriptor.spatialAuthority)}`);
-    } else if (descriptor.spatialAuthority !== LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH) {
+    } else if (descriptor.spatialAuthority === LAW_SPATIAL_AUTHORITIES.LEGACY_PRIVATE_GRID) {
       debt.push(`${descriptor.spatialAuthority}:${id || 'unknown'}`);
+    } else if (descriptor.spatialAuthority !== LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH) {
+      // Truthfully surface standalone/facility non-SS spatial authorities without mislabeling them as legacy-private-grid debt.
+      nonSsSpatialAuthorities.push(`${descriptor.spatialAuthority}:${id || 'unknown'}`);
     }
   }
   if (requireExtendedMetadata) {
@@ -123,7 +128,8 @@ export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetada
   return Object.freeze({
     valid: errors.length === 0,
     errors: Object.freeze(errors),
-    debt: Object.freeze(debt)
+    debt: Object.freeze(debt),
+    nonSsSpatialAuthorities: Object.freeze(nonSsSpatialAuthorities)
   });
 }
 
@@ -138,12 +144,14 @@ export function validateLawAdapterSchedule(plan, {
 } = {}) {
   const errors = [];
   const debt = [];
+  const nonSsSpatialAuthorities = [];
   if (!plan || typeof plan !== 'object' || !Array.isArray(plan.stages)) {
     return Object.freeze({
       schema: ULG_LAW_ADAPTER_CONTRACT_SCHEMA,
       valid: false,
       errors: Object.freeze(['fused-law-plan-invalid-structure']),
       debt: Object.freeze([]),
+      nonSsSpatialAuthorities: Object.freeze([]),
       stageCount: 0,
       exclusiveWritersByResource: Object.freeze({}),
       accumulatorsByResource: Object.freeze({})
@@ -176,6 +184,7 @@ export function validateLawAdapterSchedule(plan, {
     const descCheck = validateLawAdapterDescriptor(stage, { requireExtendedMetadata });
     for (const err of descCheck.errors) errors.push(err);
     for (const d of descCheck.debt) debt.push(d);
+    for (const ns of descCheck.nonSsSpatialAuthorities) nonSsSpatialAuthorities.push(ns);
 
     const reads = normalizeStringList(stage.reads);
     const writes = normalizeStringList(stage.writes);
@@ -213,6 +222,7 @@ export function validateLawAdapterSchedule(plan, {
     valid: errors.length === 0,
     errors: Object.freeze(errors),
     debt: Object.freeze(debt),
+    nonSsSpatialAuthorities: Object.freeze(nonSsSpatialAuthorities),
     stageCount: plan.stages.length,
     exclusiveWritersByResource: Object.freeze(
       Object.fromEntries([...exclusiveWritersByResource.entries()].map(([k, v]) => [k, Object.freeze([...v])]))

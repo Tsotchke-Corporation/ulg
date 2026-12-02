@@ -14149,7 +14149,12 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       }
       return 9.81;
     })();
-    const a3ThermalConsumerActive = globalThis.__ulgDisableA3ThermalRegionalLane !== true;
+    const a3ThermalConsumerActive = (() => {
+      if (globalThis.__ulgDisableA3ThermalRegionalLane === true) return false;
+      // Wave 2 Universal A3: active on all Studio presets (thermal + isothermal mechanics/optics)
+      // while honoring explicit kill-switch and wall-reservoir authority!
+      return true;
+    })();
     const a3CadenceSteps = a3LawAct.thermal ? 16 : 32;
     let a3ThermalTickEncodedInBurst = false;
     if (a3ThermalConsumerActive && submitBurstOpened && !scheduleLoopError && !state.cancelRequested) {

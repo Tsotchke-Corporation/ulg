@@ -1255,11 +1255,12 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 
     // True 2-Way Walschaerts inertial feedback back onto live crosshead & eccentric crank!
+    // Since th = -final_angle + cyl_phase(c), d(ecc)/d(final_angle) = (+r_ecc_v.y, -r_ecc_v.x)!
     let dx_fb = clamp(drop_imp_x, -0.002, 0.002);
     xst.cyl_cross[c].x = xst.cyl_cross[c].x + dx_fb;
     xst.cyl_cross[c].y = xst.cyl_cross[c].y + dx_fb * inv_dt;
     let r_ecc_v = ecc - vec2<f32>(x_main_c, Y_AX);
-    let d_theta_v = clamp((r_ecc_v.x * ecc_imp_tot.y - r_ecc_v.y * ecc_imp_tot.x) / max(0.02, R_ECC * R_ECC), -0.005, 0.005);
+    let d_theta_v = clamp((r_ecc_v.y * ecc_imp_tot.x - r_ecc_v.x * ecc_imp_tot.y) / max(0.02, R_ECC * R_ECC), -0.005, 0.005);
     sh_err[4u + c] = d_theta_v;
 
     let valve_x = p_comb_bot.x + (p_comb_top.x - p_comb_bot.x) * VALVE_LEVER_FRAC;

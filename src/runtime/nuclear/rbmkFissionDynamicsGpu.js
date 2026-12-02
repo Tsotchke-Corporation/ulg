@@ -518,7 +518,6 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     shape: 'cylinder', materialId: 'Fe70Cr19Ni11', radiusM: 1.05, lengthM: 8.6, fillFactor: 0.145, count: 1
   });
   const iTurbKgM2 = turbRotorComp.iAxisKgM2;
-  let prevGpuRxnCount = 0;
 
   let stepIndex = 0;
   let simTimeS = 0;

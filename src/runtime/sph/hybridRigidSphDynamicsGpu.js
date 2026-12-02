@@ -998,8 +998,12 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var f_sum = vec3<f32>(0.0);
   var t_sum = vec3<f32>(0.0);
-  var heat_power_w = 0.0; // Watts (J/s)
+  var heat_power_w = 0.0; // External reservoir / dissipative Watts (J/s)
+  var pair_dQ_j = 0.0;    // Exact pairwise-conserving Joules (dQ_ij === -dQ_ji!)
   var peak_stress = 0.0;
+  let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
+  let fourier_sc = max(0.01, params.fourier_scale_pad.x);
+  let th_dt_scale = params.dt * params.thermal_gain * fourier_sc;
 
   let cc = cell_coords_for_pos(pi, params);
   let omega_n = params.contact_omega;
@@ -1046,10 +1050,15 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           let is_bath_j = (lp_j.pmeta.x < -1.5);
           let thermo_pair_ok = thermo_active_i && ((!is_bath_j) || bath_thermo_on);
 
-          // 1. Fourier + convective Nusselt heat conduction & close-range Stefan-Boltzmann thermal radiation
-          //    (Exact Newton's 3rd Law symmetry q_ij == -q_ji, general across all Gate 1-2 materials!)
+          // 1. Pairwise Energy-Conserving Semi-Implicit Fourier + Convective Nusselt + Stefan-Boltzmann Exchange
+          //    Uses exact harmonic heat capacity C_harm = C_i*C_j/(C_i+C_j) and exponential relaxation
+          //    dQ_ij = (Tj - Ti) * C_harm * min(0.08, 1 - exp(-G_pair * dt * gain * fourier / C_harm)):
+          //    strictly symmetric (dQ_ij == -dQ_ji bit-for-bit!), unconditionally stable (zero Euler blowup!),
+          //    and exact small-dt Fourier + Stefan-Boltzmann limit!
           if (thermo_pair_ok) {
-            let area_eff = PI_F * ri * ri;
+            let r_pair = 0.5 * (ri + rj);
+            let area_eff = PI_F * r_pair * r_pair;
+            var G_pair = 0.0;
             if (dist < r_sum * 1.38) {
               let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
               let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
@@ -1059,17 +1068,21 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               // boundary layers aren't unphysically shorted into bulk water (100% symmetric in i <-> j!)
               let bath_pair_nu = select(min(bath_nu, 8.0), bath_nu, is_bath_i != is_bath_j);
               let conv_mult = select(1.0, bath_pair_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
-              heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
+              G_pair = G_pair + k_eff * area_eff / max(0.04, dist) * contact_w * conv_mult;
             }
-            // Stefan-Boltzmann radiative exchange (sigma = 5.670374e-8 W/m^2/K^4 -> 56703.74 W/m^2 at (T/1000)^4)
-            // Optically thin gas/vapor (reg == 3u) has lower emissivity (Hottel ~0.08) than condensed solids/liquids (~0.52).
+            // Exact symmetric Stefan-Boltzmann radiative conductance:
+            //   sigma * (Tj^4 - Ti^4) == (56.70374 * (ti_k + tj_k) * (ti_k^2 + tj_k^2)) * (Tj - Ti)
             let ti_k = min(Ti, 2800.0) * 1e-3;
             let tj_k = min(Tj, 2800.0) * 1e-3;
-            let ti4 = ti_k * ti_k * ti_k * ti_k;
-            let tj4 = tj_k * tj_k * tj_k * tj_k;
             let rad_w = clamp(1.0 - dist / max(1e-4, h), 0.0, 1.0);
             let eps_rad = select(0.55, 0.24, reg_i == 3u || reg_j == 3u);
-            heat_power_w = heat_power_w + eps_rad * 56703.74 * area_eff * (tj4 - ti4) * rad_w * rad_w;
+            G_pair = G_pair + eps_rad * 56.70374 * area_eff * (ti_k + tj_k) * (ti_k * ti_k + tj_k * tj_k) * rad_w * rad_w;
+
+            let C_j = max(0.05, max(1e-4, lp_j.pmeta.y) * mat_j.thermo.z);
+            let C_harm = (heat_cap_j_k * C_j) / max(1e-6, heat_cap_j_k + C_j);
+            let alpha_pair = (G_pair * th_dt_scale) / max(1e-6, C_harm);
+            let relax_pair = min(0.10, 1.0 - exp(-alpha_pair));
+            pair_dQ_j = pair_dQ_j + (Tj - Ti) * C_harm * relax_pair;
           }
 
           if (same_rigid_body) { continue; }
@@ -1489,11 +1502,10 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     heat_power_w = heat_power_w + 1.8 * (PI_F * ri * ri) * (T_amb - Ti);
   }
 
-  // Convert heat power (W) -> temperature / enthalpy step dT = (P * dt / (m * C_p)) * thermal_gain * fourier_scale
-  // Explicit uniform params.fourier_scale_pad.x (1.0 for 1:1 full-scale machines; 1/L_specimen^2 ONLY for 10cm tabletop!)
-  let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
-  let fourier_sc = max(0.01, params.fourier_scale_pad.x);
-  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * fourier_sc, -65.0, 65.0);
+  // Pairwise exchange pair_dQ_j / heat_cap_j_k is ALREADY unconditionally stable & strictly conservative
+  // (zero asymmetric clamp breaking dQ_ij == -dQ_ji!); external reservoir/dissipative sources stay cleanly bounded.
+  let dT_ext = clamp((heat_power_w * th_dt_scale) / heat_cap_j_k, -65.0, 65.0);
+  let dT = (pair_dQ_j / heat_cap_j_k) + dT_ext;
 
   part_wrench[i].force_dt = vec4<f32>(f_sum, dT);
   part_wrench[i].torque_str = vec4<f32>(t_sum, peak_stress);

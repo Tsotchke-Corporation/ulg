@@ -181,7 +181,7 @@ fn mag_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
   let acc = f32(strike_acc[e]) * 0.1; // kW deposited into this tet
   if (acc > 0.0) {
     let vol = max(1.0e-5, tet_centroid[e].w);
-    // Volumetric power density [MW/m^3] = (kW * 1e-3) / V_e (up to 150 MW/m^2 across 6 mm ITER W armor = 25,000 MW/m^3)
+    // Volumetric power density [MW/m^3] = (kW * 1e-3) / V_e (28 mm ITER W monoblock / LHC collimator)
     let q_strike_mw_m3 = clamp((acc * 1.0e-3) / vol, 0.0, 25000.0);
     tet_ext_load[e].x = tet_ext_load[e].x + q_strike_mw_m3;
   }
@@ -708,10 +708,10 @@ fn msr_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Hastelloy-N primary vessel: real forced-salt convection from live WCSPH FLiBe (wall thickness 0.075 m)
     q_mw_m3 = max(0.0, (1800.0 * (t_core - t_tet) * 1.0e-6) / 0.075);
   } else if (role == 2u) {
-    // 14 mm FLiBe Freeze Plug collar: pure physical salt conduction from live molten FLiBe resting above!
+    // 28 mm solid FLiBe Freeze Plug wafer: pure physical salt conduction from live molten FLiBe resting above!
     // ZERO blackout fake heater: melts on blackout ONLY because forced air-blower convection shuts off!
     let h_salt = select(85.0, 1350.0, core_n > 4.0);
-    q_mw_m3 = max(0.0, (h_salt * (t_above_plug - t_tet) * 1.0e-6) / 0.014) + max(0.0, u.phys.y);
+    q_mw_m3 = max(0.0, (h_salt * (t_above_plug - t_tet) * 1.0e-6) / 0.028) + max(0.0, u.phys.y);
   } else if (role == 3u && dump_n > 2.0) {
     // Copper passive dump-tank radiator fins receiving drained hot FLiBe heat
     q_mw_m3 = max(0.0, (1200.0 * (t_dump - t_tet) * 1.0e-6) / 0.030);
@@ -758,7 +758,7 @@ export function createMsrSolidCouplerWebGpu(device, {
     ]
   });
   const pFinal = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-msr-final.v1',
+    cacheKey: 'ulg-couple-msr-final.v3',
     label: `${label}-final`,
     code: MSR_FINALIZE_WGSL,
     entryPoint: 'msr_finalize_ext_loads',

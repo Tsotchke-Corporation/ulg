@@ -1644,18 +1644,20 @@ export function createUlgLocomotiveRenderer(device, canvas) {
     }
 
     let mBg = null;
-    if (showMaterialOverlay) {
+    if (showMaterialOverlay && typeof session.getResidentMaterialElementsBuffer === 'function') {
       const mBuf = session.getResidentMaterialElementsBuffer();
-      mBg = matBgMap.get(mBuf);
-      if (!mBg) {
-        mBg = device.createBindGroup({
-          layout: partBgLayout,
-          entries: [
-            { binding: 0, resource: { buffer: uniformBuf } },
-            { binding: 1, resource: { buffer: mBuf } }
-          ]
-        });
-        matBgMap.set(mBuf, mBg);
+      if (mBuf) {
+        mBg = matBgMap.get(mBuf);
+        if (!mBg) {
+          mBg = device.createBindGroup({
+            layout: partBgLayout,
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: mBuf } }
+            ]
+          });
+          matBgMap.set(mBuf, mBg);
+        }
       }
     }
 

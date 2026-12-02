@@ -6,10 +6,7 @@ import {
   ULG_LOCOMOTIVE_242A1_SCHEMA,
   buildLocomotiveBoilerDynamicsSpec,
   buildLocomotiveGate2Tables,
-  buildLocomotiveMaterialElements,
   buildLocomotiveParticlesBuffer,
-  evaluateCompound242A1Power,
-  evaluateCylinderIndicatorCycle,
   registerLocomotive242A1Closure,
   registerLocomotive242A1Module,
   resolveLocomotiveMaterialBank,
@@ -63,38 +60,14 @@ test('IAPWS water/steam saturation thermodynamics match boiling at 1 atm and 20 
   assert.ok(hFg20 < hFg1 && hFg20 > 1.75e6, `20 bar h_fg decreases with pressure toward critical point, got ${hFg20}`);
 });
 
-test('Chapelon 3-cylinder compound indicator diagram produces authentic 3,500-6,000 ihp at 20 bar & drops to 0 when shut off', () => {
-  const ind = evaluateCylinderIndicatorCycle({
-    pAdmissionBar: 19.5,
-    pExhaustBar: 6.0,
-    cutoffFrac: 0.45
-  });
-  assert.ok(ind.mepBar > 6.5 && ind.mepBar < 14.5, `HP MEP at 45% cutoff should be realistic, got ${ind.mepBar}`);
-  assert.equal(ind.pvLoop.length, 48);
-
-  const fullPower = evaluateCompound242A1Power({
-    boilerPressureGaugeBar: 20.0,
-    superheatTempK: 673.15,
-    regulatorFrac: 1.0,
-    hpCutoffFrac: 0.58,
-    lpCutoffFrac: 0.64,
-    speedMs: 100 / 3.6,
-    crankAngleRad: 0.4
-  });
-  assert.ok(fullPower.indicatedHP > 4000 && fullPower.indicatedHP < 7500, `Blaisy-Bas full power must reach Chapelon 5,000+ ihp regime, got ${fullPower.indicatedHP}`);
-  assert.ok(fullPower.steamFlowKgS > 4.0 && fullPower.steamFlowKgS < 18.0, `Realistic steam mass flow, got ${fullPower.steamFlowKgS}`);
-  assert.ok(fullPower.pAdmHpBar > fullPower.pReceiverBar && fullPower.pReceiverBar > fullPower.pExhLpBar);
-
-  const shutOff = evaluateCompound242A1Power({
-    boilerPressureGaugeBar: 20.0,
-    superheatTempK: 673.15,
-    regulatorFrac: 0.0,
-    hpCutoffFrac: 0.50,
-    lpCutoffFrac: 0.50,
-    speedMs: 100 / 3.6
-  });
-  assert.equal(shutOff.indicatedHP, 0, 'Closed regulator must yield zero indicated horsepower');
-  assert.equal(shutOff.steamFlowKgS, 0, 'Closed regulator must yield zero steam flow');
+test('SNCF 242 A 1 ULG-derived physical constants, slider-crank geometry & retired CPU mirrors', async () => {
+  const mech = await import('../src/runtime/steam/locomotiveMechanicsXpbd.js');
+  assert.equal(mech.LOCO_CYL_SPECS.length, 3, 'Must define 3 physical cylinders (LP-Right, LP-Left, HP-Inner)');
+  assert.equal(mech.LOCO_CYL_SPECS[2].xMain, -0.70, 'Inside HP must drive Axle 2 at x = -0.70 m');
+  assert.equal(mech.LOCO_CYL_SPECS[2].xCrossCenter, 2.35, 'Inside HP crosshead must center at x = 2.35 m');
+  assert.ok(mech.ULG_DERIVED_CROSSHEAD_MASS_KG > 150 && mech.ULG_DERIVED_DRIVERS_INERTIA_KG_M2 > 1500);
+  assert.ok(mech.ULG_STEAM_R_J_KGK > 455 && mech.ULG_STEAM_R_J_KGK < 468);
+  assert.equal(typeof mech.createLocomotiveXpbdMechanics, 'undefined', 'Production CPU XPBD mirror must be retired (GPU-native only!)');
 });
 
 test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & structural element builders', () => {
@@ -117,14 +90,6 @@ test('3D locomotive cutaway geometry, 12-axle wheel layout, GPU particle & struc
     speciesSeen.add(Math.round(parts[i * 12 + 7]));
   }
   assert.deepEqual([...speciesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4], 'All 5 multiphase populations initialized (coal, flue, water, steam, sparks)');
-
-  const mats = buildLocomotiveMaterialElements({ elementCount: 4096 });
-  assert.equal(mats.elementCount, 4096);
-  const rolesSeen = new Set();
-  for (let i = 0; i < mats.elementCount; i += 1) {
-    rolesSeen.add(Math.round(mats.data[i * 16 + 13]));
-  }
-  assert.deepEqual([...rolesSeen].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5], 'All 6 structural material roles built (Cu firebox, Fe boiler, firetubes, Houlet superheater, cylinders, Sn bearings)');
 
   // Verify ULG Gate 2 FULL Multi-Species Bituminous Coal Pyrolysis & Complex Exhaust Network!
   const gate2 = buildLocomotiveGate2Tables();
@@ -187,10 +152,9 @@ test('Locomotive registers cleanly on ULG SimulationModuleRegistry & ClosureRegi
 
 test('Star Spec Anti-Cheat: Physics-driven 2-Way XPBD + 100% GPU Kinetic Steam-Piston Architecture Audit', async () => {
   const fs = await import('node:fs');
-  const { createLocomotiveXpbdMechanics } = await import('../src/runtime/steam/locomotiveMechanicsXpbd.js');
   const { buildCylSteamParticlesBuffer } = await import('../src/runtime/steam/locomotiveSteamXpbdGpu.js');
 
-  // 1. Source audit: ZERO shader kinematics, ZERO CPU mech step in live GPU session, ZERO analytical crank torque, ZERO fake cylinder teleports!
+  // 1. Source audit: ZERO shader kinematics, ZERO CPU mech step or mirror, ZERO analytical crank torque, ZERO shadow shell, ZERO fake cylinder teleports!
   const rendSrc = fs.readFileSync(new URL('../src/demos/ulgLocomotiveRenderer.js', import.meta.url), 'utf8');
   assert.ok(rendSrc.includes('var<storage, read> mech_bodies: array<vec4<f32>>'), 'vs_loco must read live XPBD mech_bodies storage buffer');
   assert.ok(rendSrc.includes('var<storage, read> cyl_parts: array<CylSteamPart>'), 'vs_cyl_steam must render live GPU kinetic cylinder steam particles');
@@ -203,56 +167,21 @@ test('Star Spec Anti-Cheat: Physics-driven 2-Way XPBD + 100% GPU Kinetic Steam-P
   assert.ok(!locoGpuSrc.includes('xpbdMech.step('), 'locomotive242A1Gpu must NOT step mechanics on JS CPU');
   assert.ok(!locoGpuSrc.includes('writeBuffer(mechBodiesBuf'), 'locomotive242A1Gpu must NOT upload CPU mechBodiesBuf every frame');
   assert.ok(!locoGpuSrc.includes('if (is_cyl)'), 'LOCO_PARTICLES_COMPUTE_WGSL must NOT teleport fake cylinder steam particles');
+  assert.ok(!locoGpuSrc.includes('LOCO_MATERIALS_COMPUTE_WGSL'), 'Legacy shadow shell LOCO_MATERIALS_COMPUTE_WGSL must be retired');
+  assert.ok(!locoGpuSrc.includes('Math.min(22.2'), 'Host 22.2 bar boiler pressure clamp must be retired');
+  assert.ok(!locoGpuSrc.includes('evaluateCompound242A1Power'), 'CPU analytical evaluateCompound242A1Power mirror must be retired');
 
   const xpbdCpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveMechanicsXpbd.js', import.meta.url), 'utf8');
   const xpbdGpuSrc = fs.readFileSync(new URL('../src/runtime/steam/locomotiveSteamXpbdGpu.js', import.meta.url), 'utf8');
-  assert.ok(!xpbdCpuSrc.includes('fPistonN * leverArmM'), 'locomotiveMechanicsXpbd must use 2-way XPBD rod constraints, NOT analytical fPistonN * leverArmM');
+  assert.ok(!xpbdCpuSrc.includes('createLocomotiveXpbdMechanics'), 'Production CPU XPBD mirror must be retired');
   assert.ok(!xpbdGpuSrc.includes('fPistonN * leverArmM'), 'locomotiveSteamXpbdGpu must use 2-way XPBD rod constraints, NOT analytical crank torque');
   assert.ok(!xpbdGpuSrc.includes('@workgroup_size(1)'), 'locomotiveSteamXpbdGpu must have ZERO @workgroup_size(1) serial bottlenecks');
+  assert.ok(xpbdGpuSrc.includes('@binding(5) var<storage, read> boiler_man'), 'step_xpbd_drivetrain must bind live GPU boiler_man directly');
+  assert.ok(!xpbdGpuSrc.includes('abs(xst.core0.z) < 5.5'), 'Secret < 5.5 m/s auto-starting-valve bleed must be removed');
 
   // Verify kinetic 3D steam particle buffer builder
   const builtCyl = buildCylSteamParticlesBuffer({ particleCount: 9216, initialBoilerBar: 20.0 });
   assert.equal(builtCyl.totalCount, 9216);
   assert.equal(builtCyl.nPerCh, 1536);
   assert.ok(builtCyl.data.every(Number.isFinite), 'All initial 3D kinetic cylinder steam particles must be finite');
-
-  // 2. Express cruise: emergent Chapelon 3,500-5,500 ihp & <0.1 mm XPBD pin-joint residual purely from live 6-chamber P*dV!
-  const mCruise = createLocomotiveXpbdMechanics({ initialSpeedMs: 30, initialBoilerBar: 20, initialCutoffFrac: 0.45 });
-  let sCruise;
-  for (let i = 0; i < 60; i += 1) {
-    sCruise = mCruise.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.9, cutoffFrac: 0.48 });
-  }
-  assert.ok(sCruise.indicatedHP > 3200 && sCruise.indicatedHP < 6200, `Emergent P-V cruise power ~4,300 ihp, got ${sCruise.indicatedHP}`);
-  assert.ok(sCruise.receiverPressureBar > 3.0 && sCruise.receiverPressureBar < 9.0, `Live compound receiver ~5 bar, got ${sCruise.receiverPressureBar}`);
-  assert.ok(sCruise.maxXpbdErrorM < 1e-4, `XPBD 20-body linkage must converge <0.1 mm, got ${sCruise.maxXpbdErrorM * 1000} mm`);
-
-  // 3. Dead-standstill Forward Start (+70% cutoff) vs True Reverse Start (-70% cutoff)!
-  const mFwd = createLocomotiveXpbdMechanics({ initialSpeedMs: 0, initialBoilerBar: 20, initialCutoffFrac: 0.70 });
-  let sFwd;
-  for (let i = 0; i < 80; i += 1) {
-    sFwd = mFwd.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.95, cutoffFrac: 0.70, trainMassTonnes: 450 });
-  }
-  assert.ok(sFwd.speedKmh > 2.0 && sFwd.wheelOmegaRadS > 0.5, `Forward cutoff must accelerate forward from rest, got ${sFwd.speedKmh} km/h`);
-
-  const mRev = createLocomotiveXpbdMechanics({ initialSpeedMs: 0, initialBoilerBar: 20, initialCutoffFrac: -0.70 });
-  let sRev;
-  for (let i = 0; i < 80; i += 1) {
-    sRev = mRev.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 0.95, cutoffFrac: -0.70, trainMassTonnes: 450 });
-  }
-  assert.ok(sRev.speedKmh < -2.0 && sRev.wheelOmegaRadS < -0.5, `Reverse cutoff (-70%) must physically invert valves & drive backward, got ${sRev.speedKmh} km/h`);
-
-  // 4. Emergent Wet-Rail Wheel Slip & 0-Bar Cold Coasting
-  const mSlip = createLocomotiveXpbdMechanics({ initialSpeedMs: 10, initialBoilerBar: 20, initialCutoffFrac: 0.70 });
-  let sSlip;
-  for (let i = 0; i < 40; i += 1) {
-    sSlip = mSlip.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 20, regulatorFrac: 1.0, cutoffFrac: 0.72, railWetness: 0.95, sandingOn: false });
-  }
-  assert.ok(sSlip.wheelSlipRatio > 0.30, `Excess steam torque on wet rails must break wheels free (>30% slip), got ${sSlip.wheelSlipRatio}`);
-
-  const mCold = createLocomotiveXpbdMechanics({ initialSpeedMs: 25, initialBoilerBar: 0, initialCutoffFrac: 0.45 });
-  let sCold;
-  for (let i = 0; i < 40; i += 1) {
-    sCold = mCold.step({ dtTotalS: 0.05, boilerPressureGaugeBar: 0, regulatorFrac: 0.9, cutoffFrac: 0.45 });
-  }
-  assert.equal(sCold.indicatedHP, 0, '0 bar boiler pressure must produce 0 ihp');
 });

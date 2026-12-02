@@ -228,20 +228,24 @@ function buildInitialXpbdStateBuffer({
     const dxDTheta = sp.rCrank * (sTh + (sp.rCrank * sTh * cTh) / rad);
     const vCross = dxDTheta * initOmega;
 
-    const eccX = G.xMain + G.rEcc * Math.cos(th + Math.PI * 0.5);
+    const dxMain = sp.xMain - G.xMain;
+    const dxCross = sp.xCrossCenter - G.xCrossCenter;
+    const trunX = G.trunX + dxMain;
+    const valveCenterX = G.xValveCenter + dxCross;
+    const eccX = sp.xMain + G.rEcc * Math.cos(th + Math.PI * 0.5);
     const eccY = G.yAx + G.rEcc * Math.sin(th + Math.PI * 0.5);
-    const footX = G.trunX;
+    const footX = trunX;
     const footY = G.trunY - G.rLinkFoot;
-    const combTopX = G.xValveCenter;
-    const combBotX = G.xValveCenter + (xCross - sp.xCrossCenter);
+    const combTopX = valveCenterX;
+    const combBotX = valveCenterX + (xCross - sp.xCrossCenter);
     const valveX = combBotX + (combTopX - combBotX) * G.valveLeverFrac;
 
     f.set([xCross, vCross, pinX, pinY], (6 + c) * 4);
-    f.set([valveX - G.xValveCenter, valveX, eccX, eccY], (9 + c) * 4);
+    f.set([valveX - valveCenterX, valveX, eccX, eccY], (9 + c) * 4);
     f.set([footX, footY, 0.0, 0.0], (12 + c) * 4);
     f.set([combTopX, 0.0, combBotX, 0.0], (15 + c) * 4);
-    f.set([G.trunX, G.trunY + G.rLinkTop, G.trunX, G.trunY + slotOff], (18 + c) * 4);
-    f.set([3.35, 1.84, 3.52, 1.50], (21 + c) * 4);
+    f.set([trunX, G.trunY + G.rLinkTop, trunX, G.trunY + slotOff], (18 + c) * 4);
+    f.set([trunX + 0.49, 1.84, trunX + 0.66, 1.50], (21 + c) * 4);
 
     const pCh = sp.isHp
       ? (ULG_P_ATM_PA + (pBoilerAbs - ULG_P_ATM_PA) * 0.22)
@@ -822,6 +826,7 @@ ${SHARED_STEAM_XPBD_STRUCTS_WGSL}
 @group(0) @binding(2) var<storage, read_write> acc: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read_write> mech_bodies: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> pv_hist: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> boiler_man: array<vec4<f32>>;
 
 var<private> AXLE_X_TBL: array<f32, 12> = array<f32, 12>(-2.75, -0.70, 1.35, 3.40, 4.90, 6.35, -4.35, -5.75, -7.55, -8.95, -11.15, -12.55);
 var<private> AXLE_R_TBL: array<f32, 12> = array<f32, 12>(0.975, 0.975, 0.975, 0.975, 0.485, 0.485, 0.485, 0.555, 0.500, 0.500, 0.500, 0.500);
@@ -851,9 +856,11 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   let inv_dt = 1.0 / dt;
   let inv_dt2 = inv_dt * inv_dt;
   let dt_tot = max(0.001, u.time_boiler.y);
-  let p_boiler_bar = max(0.0, u.time_boiler.z);
+  // Direct GPU-to-GPU Boiler Manifold Pressure & Superheat Temperature (ZERO 4-step stale host uniform lag!)
+  let has_gpu_man = (arrayLength(&boiler_man) >= 3u) && (boiler_man[2].w > 0.5);
+  let p_boiler_bar = select(max(0.0, u.time_boiler.z), max(0.0, boiler_man[0].x), has_gpu_man);
   let p_boiler_abs = P_ATM_PA + p_boiler_bar * 1e5;
-  let t_sup = max(373.15, u.time_boiler.w);
+  let t_sup = select(max(373.15, u.time_boiler.w), max(373.15, boiler_man[0].y), has_gpu_man);
   let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
   let cut_hp = clamp(u.cab_ctrl.y, -0.75, 0.75);
   let cut_lp = clamp(u.extra_ctrl.x, -0.75, 0.75);
@@ -930,10 +937,11 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     let n_hits_sub = f32(atomicLoad(&acc[27u]));
 
     // Update Compound Intermediate Receiver pressure strictly from live HP particle exhaust - LP particle intake!
+    // Starting valve bleeds live boiler steam ONLY when explicitly opened by the operator (ZERO secret < 5.5 m/s auto-bleed!)
     var p_rec = xst.core1.x;
     var extra_start_in = 0.0;
     let p_rec_start_target = P_ATM_PA + (p_hp_chest - P_ATM_PA) * 0.34;
-    if (reg > 0.05 && (abs(xst.core0.z) < 5.5 || start_valve) && p_rec < p_rec_start_target) {
+    if (reg > 0.05 && start_valve && p_rec < p_rec_start_target) {
       let bleed = (p_rec_start_target - p_rec) * 5.0 * dt;
       p_rec = p_rec + bleed;
       extra_start_in = max(0.0, (bleed * v_rec_m3) / (R_STEAM_J_KGK * t_rec));
@@ -1133,11 +1141,19 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   workgroupBarrier();
 
   // ---- STEP 3 (Threads 0..2 in parallel): 16-Iter XPBD 20-Body Walschaerts Valve Gear! ----
+  // Uses exact per-cylinder coordinates: outside LP (Axle 3: x = 1.35 m, cross = 3.62 m) vs inside HP (Axle 2: x = -0.70 m, cross = 2.35 m)!
   if (lidx < 3u) {
     let c = lidx;
     let final_angle = xst.core0.x;
     let th = -final_angle + cyl_phase(c);
-    let ecc = vec2<f32>(X_MAIN_LP + R_ECC * cos(th + 1.5707963), Y_AX + R_ECC * sin(th + 1.5707963));
+    let x_main_c = cyl_x_main(c);
+    let x_cross0_c = cyl_x_cross0(c);
+    let dx_main_c = x_main_c - X_MAIN_LP;
+    let dx_cross_c = x_cross0_c - X_CROSS_LP;
+    let trun_x_c = TRUN_X + dx_main_c;
+    let x_valve_c = X_VALVE_CENTER + dx_cross_c;
+    let l_rad_c = x_valve_c - trun_x_c;
+    let ecc = vec2<f32>(x_main_c + R_ECC * cos(th + 1.5707963), Y_AX + R_ECC * sin(th + 1.5707963));
 
     var p_foot = xst.cyl_foot[c].xy;
     let prev_foot = p_foot;
@@ -1149,17 +1165,17 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     var p_comb_bot = vec2<f32>(xst.cyl_comb[c].z + xst.cyl_comb[c].w * dt, Y_AX - DROP_DY);
     let prev_cb_x = xst.cyl_comb[c].z;
 
-    let trun = vec2<f32>(TRUN_X, TRUN_Y);
+    let trun = vec2<f32>(trun_x_c, TRUN_Y);
     // Independent HP vs LP Walschaerts cut-off! LP Cut-Off Trim physically governs cylinders 0 & 1!
     let cyl_cut = select(cut_lp, cut_hp, c == 2u);
     let cut_ratio = clamp(cyl_cut / 0.75, -1.0, 1.0);
     let slot_off = -cut_ratio * 0.24;
 
-    let cross_rel = xst.cyl_cross[c].x - cyl_x_cross0(c);
-    let p_drop = vec2<f32>(X_CROSS_LP + cross_rel, Y_AX - DROP_DY);
+    let cross_rel = xst.cyl_cross[c].x - x_cross0_c;
+    let p_drop = vec2<f32>(x_cross0_c + cross_rel, Y_AX - DROP_DY);
 
-    var p_link_top = vec2<f32>(TRUN_X, TRUN_Y + R_LINK_TOP);
-    var p_die = vec2<f32>(TRUN_X, TRUN_Y + slot_off);
+    var p_link_top = vec2<f32>(trun_x_c, TRUN_Y + R_LINK_TOP);
+    var p_die = vec2<f32>(trun_x_c, TRUN_Y + slot_off);
     var max_v_err = 0.0;
 
     for (var it = 0u; it < 16u; it = it + 1u) {
@@ -1175,9 +1191,9 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
       p_link_top = trun + lu * R_LINK_TOP;
       p_die = trun + lu * slot_off;
 
-      let r_rad = project_dist_2d_b(p_die, p_comb_top, L_RAD_BAR);
+      let r_rad = project_dist_2d_b(p_die, p_comb_top, l_rad_c);
       p_comb_top = vec2<f32>(r_rad.x, Y_COMB_TOP);
-      if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + L_RAD_BAR; }
+      if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + l_rad_c; }
 
       let r_uni = project_dist_2d_b(p_drop, p_comb_bot, L_UNION);
       p_comb_bot = vec2<f32>(r_uni.x, Y_AX - DROP_DY);
@@ -1190,10 +1206,10 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     let valve_x = p_comb_bot.x + (p_comb_top.x - p_comb_bot.x) * VALVE_LEVER_FRAC;
     let rev_ang = -0.35 + cut_ratio * 0.55;
-    let rev_arm = vec2<f32>(3.55 - 0.22 * cos(rev_ang), 1.88 - 0.22 * sin(rev_ang));
+    let rev_arm = vec2<f32>((trun_x_c + 0.69) - 0.22 * cos(rev_ang), 1.88 - 0.22 * sin(rev_ang));
     let lift_bot = p_die + (p_comb_top - p_die) * 0.42;
 
-    xst.cyl_valve[c] = vec4<f32>(valve_x - X_VALVE_CENTER, valve_x, ecc.x, ecc.y);
+    xst.cyl_valve[c] = vec4<f32>(valve_x - x_valve_c, valve_x, ecc.x, ecc.y);
     xst.cyl_foot[c] = vec4<f32>(p_foot.x, p_foot.y, (p_foot.x - prev_foot.x) * inv_dt, (p_foot.y - prev_foot.y) * inv_dt);
     xst.cyl_comb[c] = vec4<f32>(p_comb_top.x, (p_comb_top.x - prev_ct_x) * inv_dt, p_comb_bot.x, (p_comb_bot.x - prev_cb_x) * inv_dt);
     xst.cyl_aux[c] = vec4<f32>(p_link_top.x, p_link_top.y, p_die.x, p_die.y);
@@ -1504,6 +1520,34 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     ]
   });
 
+  const xpbdMod = device.createShaderModule({ label: `${label}-xpbd-wgsl`, code: XPBD_DRIVETRAIN_WGSL });
+  const xpbdBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const xpbdPipe = device.createComputePipeline({
+    label: `${label}-xpbd-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [xpbdBgLayout] }),
+    compute: { module: xpbdMod, entryPoint: 'step_xpbd_drivetrain' }
+  });
+  let xpbdBg = device.createBindGroup({
+    layout: xpbdBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: xpbdStateBuf } },
+      { binding: 2, resource: { buffer: accumBuf } },
+      { binding: 3, resource: { buffer: mechBodiesBuf } },
+      { binding: 4, resource: { buffer: pvHistBuf } },
+      { binding: 5, resource: { buffer: boundManifoldBuf } }
+    ]
+  });
+
   function attachBoilerManifoldBuffer(buf) {
     const nextBuf = buf || defaultManifoldBuf;
     if (nextBuf === boundManifoldBuf) return;
@@ -1518,33 +1562,18 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
         { binding: 4, resource: { buffer: boundManifoldBuf } }
       ]
     });
+    xpbdBg = device.createBindGroup({
+      layout: xpbdBgLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: xpbdStateBuf } },
+        { binding: 2, resource: { buffer: accumBuf } },
+        { binding: 3, resource: { buffer: mechBodiesBuf } },
+        { binding: 4, resource: { buffer: pvHistBuf } },
+        { binding: 5, resource: { buffer: boundManifoldBuf } }
+      ]
+    });
   }
-
-  const xpbdMod = device.createShaderModule({ label: `${label}-xpbd-wgsl`, code: XPBD_DRIVETRAIN_WGSL });
-  const xpbdBgLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const xpbdPipe = device.createComputePipeline({
-    label: `${label}-xpbd-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [xpbdBgLayout] }),
-    compute: { module: xpbdMod, entryPoint: 'step_xpbd_drivetrain' }
-  });
-  const xpbdBg = device.createBindGroup({
-    layout: xpbdBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuf } },
-      { binding: 1, resource: { buffer: xpbdStateBuf } },
-      { binding: 2, resource: { buffer: accumBuf } },
-      { binding: 3, resource: { buffer: mechBodiesBuf } },
-      { binding: 4, resource: { buffer: pvHistBuf } }
-    ]
-  });
 
   let frameCounter = 0;
   let readInFlight = false;

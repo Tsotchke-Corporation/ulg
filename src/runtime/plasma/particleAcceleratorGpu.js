@@ -609,14 +609,16 @@ fn step_accelerator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     turns = min(999.0, turns + 1.0);
   }
 
-  // Beam-pipe aperture & LIVE 2-Way 3D Tungsten Collimator check!
+  // Beam-pipe aperture & LIVE 2-Way 3D Tungsten Collimator check aligned 1:1 with CAD Sector 8 (phi = 4*pi/3 = -2*pi/3)!
   // If 3D W collimator jaws melt/vaporize (solid_feedback[5].w > 0 or T_W > 2200 K), ablated W vapor plume
-  // at phi = 0, pi physically narrows effective aperture for outer halo particles!
+  // at Sector 8 physically narrows effective aperture for outer halo particles!
   let R_new = length(pos.xz);
   let dr_new = R_new - ap.ring_r;
   let dz_new = pos.y;
   let aper_r = sqrt(dr_new * dr_new + dz_new * dz_new);
-  let near_jaw = abs(sin(new_phi)) < 0.24;
+  var d_coll_phi = new_phi + 2.094395102;
+  d_coll_phi = d_coll_phi - 6.283185307 * floor((d_coll_phi + 3.141592654) / 6.283185307);
+  let near_jaw = abs(d_coll_phi) < 0.24;
   let jaw_breach = select(0.0, max(0.0, solid_feedback[5].w), arrayLength(&solid_feedback) >= 6u);
   let jaw_vapor = select(0.0, max(0.0, (solid_feedback[2].w - 2200.0) / 1800.0), arrayLength(&solid_feedback) >= 3u);
   let jaw_narrow = select(1.0, clamp(1.0 - min(0.32, jaw_breach * 0.14 + jaw_vapor * 0.18), 0.68, 1.0), near_jaw);
@@ -668,6 +670,7 @@ struct AccParticle { pos_e: vec4<f32>, vel_sp: vec4<f32>, meta_orb: vec4<f32> };
 
 var<workgroup> wg_alive: array<f32, 64>;
 var<workgroup> wg_lost: array<f32, 64>;
+var<workgroup> wg_scraped: array<f32, 64>;
 var<workgroup> wg_r2: array<f32, 64>;
 var<workgroup> wg_z2: array<f32, 64>;
 var<workgroup> wg_turns: array<f32, 64>;
@@ -675,7 +678,7 @@ var<workgroup> wg_turns: array<f32, 64>;
 @compute @workgroup_size(64)
 fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
   let tid = lid.x;
-  var a_cnt = 0.0; var l_cnt = 0.0; var r2_s = 0.0; var z2_s = 0.0; var t_s = 0.0;
+  var a_cnt = 0.0; var l_cnt = 0.0; var s_cnt = 0.0; var r2_s = 0.0; var z2_s = 0.0; var t_s = 0.0;
   var i = tid;
   loop {
     if (i >= ap.particle_count) { break; }
@@ -683,6 +686,7 @@ fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (pt.vel_sp.w < 1.5) {
       if (pt.meta_orb.w > 0.9) { l_cnt = l_cnt + 1.0; }
       else {
+        if (pt.meta_orb.w > 0.50) { s_cnt = s_cnt + 1.0; }
         a_cnt = a_cnt + 1.0;
         r2_s = r2_s + pt.meta_orb.x * pt.meta_orb.x;
         z2_s = z2_s + pt.meta_orb.y * pt.meta_orb.y;
@@ -691,7 +695,7 @@ fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     i = i + 64u;
   }
-  wg_alive[tid] = a_cnt; wg_lost[tid] = l_cnt; wg_r2[tid] = r2_s; wg_z2[tid] = z2_s; wg_turns[tid] = t_s;
+  wg_alive[tid] = a_cnt; wg_lost[tid] = l_cnt; wg_scraped[tid] = s_cnt; wg_r2[tid] = r2_s; wg_z2[tid] = z2_s; wg_turns[tid] = t_s;
   workgroupBarrier();
 
   var s = 32u;
@@ -700,6 +704,7 @@ fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (tid < s) {
       wg_alive[tid] += wg_alive[tid + s];
       wg_lost[tid] += wg_lost[tid + s];
+      wg_scraped[tid] += wg_scraped[tid + s];
       wg_r2[tid] += wg_r2[tid + s];
       wg_z2[tid] += wg_z2[tid + s];
       wg_turns[tid] += wg_turns[tid + s];
@@ -710,8 +715,10 @@ fn reduce_accelerator_telemetry(@builtin(local_invocation_id) lid: vec3<u32>) {
   if (tid == 0u) {
     let beam_n = max(1.0, wg_alive[0] + wg_lost[0]);
     let alive_n = max(1.0, wg_alive[0]);
-    telemetry[0] = vec4<f32>(wg_alive[0] / beam_n, wg_lost[0] / beam_n, sqrt(wg_r2[0] / alive_n), sqrt(wg_z2[0] / alive_n));
-    telemetry[1] = vec4<f32>(wg_turns[0] / alive_n, f32(ap.step_index), 0.0, 0.0);
+    // Honest survival fraction subtracts BOTH permanently lost AND actively wall-scraping/respawned particles!
+    let true_loss_frac = clamp((wg_lost[0] + wg_scraped[0]) / beam_n, 0.0, 1.0);
+    telemetry[0] = vec4<f32>(max(0.0, 1.0 - true_loss_frac), true_loss_frac, sqrt(wg_r2[0] / alive_n), sqrt(wg_z2[0] / alive_n));
+    telemetry[1] = vec4<f32>(wg_turns[0] / alive_n, f32(ap.step_index), wg_scraped[0] / beam_n, wg_lost[0] / beam_n);
   }
 }
 `;
@@ -823,7 +830,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-pic-fodo.v9',
+    cacheKey: 'ulg-accelerator-pic-fodo.v10',
     label: `${label}-pic`,
     code: ACCELERATOR_PIC_WGSL,
     entryPoint: 'step_accelerator_pic',
@@ -839,7 +846,7 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-accelerator-reduce.v3',
+    cacheKey: 'ulg-accelerator-reduce.v4',
     label: `${label}-reduce`,
     code: ACCELERATOR_REDUCE_WGSL,
     entryPoint: 'reduce_accelerator_telemetry',
@@ -1029,16 +1036,17 @@ export function createParticleAcceleratorSessionWebGpu(device, {
     const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped';
     // 1. Solve live 3D FFT Self-Consistent Beam Space-Charge E_self & Relativistic Pinch B_self!
     //    Scaled physically so relativistic 1/gamma^2 pinch cancellation preserves strong FODO stability!
+    const partNorm = 4096.0 / Math.max(256.0, particleCount);
     const doEmRead = emPic.encodeSolve(enc, {
       cSim: 40.0,
       eLoopDrift: 0.0,
-      chargeSignMode: state.species === 'e-' ? 1 : 0,
+      chargeSignMode: state.species === ACCELERATOR_SPECIES.ELECTRON ? 1 : 0,
       fuelIdx: 0,
       ne20: 0.1,
       qFusionMeV: 0.0,
       plasmaVolumeM3: 100.0,
-      eScale: 4.5e-5,
-      bScale: 6.0e-5,
+      eScale: 4.5e-5 * partNorm,
+      bScale: 6.0e-5 * partNorm,
       requestReadback: doTel
     });
 

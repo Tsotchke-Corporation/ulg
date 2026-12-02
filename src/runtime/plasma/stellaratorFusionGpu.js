@@ -1193,6 +1193,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped' && macroReadBuf.mapState === 'unmapped';
     // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
+    const partNorm = 4096.0 / Math.max(256.0, particleCount);
     const doEmRead = emPic.encodeSolve(enc, {
       cSim: 32.0,
       eLoopDrift: 0.0,
@@ -1201,8 +1202,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       ne20: eq.ne20,
       qFusionMeV: chNow.qMeV,
       plasmaVolumeM3: eq.plasmaVolumeM3,
-      eScale: 1.2e-4,
-      bScale: 1.6e-4,
+      eScale: 1.2e-4 * partNorm,
+      bScale: 1.6e-4 * partNorm,
       requestReadback: doTel
     });
 

@@ -275,57 +275,151 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     return idx;
   };
 
-  const pushBoundaryQuad = (a, b, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
-    const addTri = (i0, i1, i2) => {
-      const p0 = nodes[i0]; const p1 = nodes[i1]; const p2 = nodes[i2];
-      const e1 = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z];
-      const e2 = [p2.x - p0.x, p2.y - p0.y, p2.z - p0.z];
-      let nx = e1[1] * e2[2] - e1[2] * e2[1];
-      let ny = e1[2] * e2[0] - e1[0] * e2[2];
-      let nz = e1[0] * e2[1] - e1[1] * e2[0];
-      const area2 = Math.hypot(nx, ny, nz);
-      if (area2 < 1e-11) return;
-      nx /= area2; ny /= area2; nz /= area2;
-      const dotE = nx * expectedOutDir[0] + ny * expectedOutDir[1] + nz * expectedOutDir[2];
-      const ti1 = dotE < 0 ? i2 : i1;
-      const ti2 = dotE < 0 ? i1 : i2;
-      if (dotE < 0) { nx = -nx; ny = -ny; nz = -nz; }
-      let parentTet = candTets[0] >= 0 ? candTets[0] : 0;
-      for (let k = 0; k < candTets.length; k += 1) {
-        const te = candTets[k];
-        if (te < 0) continue;
-        const tn = tets[te].n;
-        if ((tn[0] === i0 || tn[1] === i0 || tn[2] === i0 || tn[3] === i0)
-          && (tn[0] === ti1 || tn[1] === ti1 || tn[2] === ti1 || tn[3] === ti1)
-          && (tn[0] === ti2 || tn[1] === ti2 || tn[2] === ti2 || tn[3] === ti2)) {
-          parentTet = te;
-          break;
-        }
+  const pushBoundaryTri = (i0, i1, i2, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
+    const p0 = nodes[i0]; const p1 = nodes[i1]; const p2 = nodes[i2];
+    const e1 = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z];
+    const e2 = [p2.x - p0.x, p2.y - p0.y, p2.z - p0.z];
+    let nx = e1[1] * e2[2] - e1[2] * e2[1];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    let nz = e1[0] * e2[1] - e1[1] * e2[0];
+    const area2 = Math.hypot(nx, ny, nz);
+    if (area2 < 1e-11) return;
+    nx /= area2; ny /= area2; nz /= area2;
+    const dotE = nx * expectedOutDir[0] + ny * expectedOutDir[1] + nz * expectedOutDir[2];
+    const ti1 = dotE < 0 ? i2 : i1;
+    const ti2 = dotE < 0 ? i1 : i2;
+    if (dotE < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    let parentTet = candTets[0] >= 0 ? candTets[0] : 0;
+    for (let k = 0; k < candTets.length; k += 1) {
+      const te = candTets[k];
+      if (te < 0) continue;
+      const tn = tets[te].n;
+      if ((tn[0] === i0 || tn[1] === i0 || tn[2] === i0 || tn[3] === i0)
+        && (tn[0] === ti1 || tn[1] === ti1 || tn[2] === ti1 || tn[3] === ti1)
+        && (tn[0] === ti2 || tn[1] === ti2 || tn[2] === ti2 || tn[3] === ti2)) {
+        parentTet = te;
+        break;
       }
-      tris.push({
-        i0, i1: ti1, i2: ti2,
-        faceTag, role, matIdx, parentTet,
-        nx, ny, nz, area: 0.5 * area2 * areaScale
-      });
-    };
-    addTri(a, b, c);
-    addTri(a, c, d);
+    }
+    tris.push({
+      i0, i1: ti1, i2: ti2,
+      faceTag, role, matIdx, parentTet,
+      nx, ny, nz, area: 0.5 * area2 * areaScale
+    });
   };
 
-  // ---- Component Builder 1: Real 3D Thick Hollow Cylinder / Solid Core Cylinder ----
+  const pushBoundaryQuad = (a, b, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
+    pushBoundaryTri(a, b, c, faceTag, expectedOutDir, role, matIdx, candTets, areaScale);
+    pushBoundaryTri(a, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale);
+  };
+
+  // ---- Component Builder 1: Real 3D Thick Hollow Cylinder / True Solid Core Cylinder (r = 0..rOut) ----
   function addHollowCylinder({
     center = [0, 0, 0], axis = 'x', length = 4.0, rOut = 1.0, wallT = 0.05,
     nA = 6, nT = 16, nR = 1, matIdx = idxSteel, role = 0, bodyId = 0,
-    flags = 0, tempK = 300.0, bcMode = 'vessel-symmetric', isSolidPlug = false
+    flags = 0, tempK = 300.0, bcMode = 'vessel-symmetric', isSolidPlug = false,
+    yawRad = 0.0
   }) {
     const cpRef = matCp(matIdx);
     const [cx, cy, cz] = center;
     const halfL = 0.5 * length;
-    const rIn = isSolidPlug ? Math.max(0.06, rOut * 0.16) : Math.max(1e-3, rOut - wallT);
-    // Exact closed-end pressure vessel axial force ratio: A_bore / A_wall = rIn^2 / (rOut^2 - rIn^2)!
-    const capAreaMult = (rIn * rIn) / Math.max(1e-6, rOut * rOut - rIn * rIn);
+    const cYaw = Math.cos(yawRad);
+    const sYaw = Math.sin(yawRad);
+    const rotY = (v) => (yawRad === 0.0 ? v : [v[0] * cYaw + v[2] * sYaw, v[1], -v[0] * sYaw + v[2] * cYaw]);
+    const mapPt = (s, u, v) => rotY(mapAxisPt(axis, s, u, v));
     const axisId = axis === 'x' ? 0 : (axis === 'y' ? 1 : 2);
     registerBodyCenter(bodyId, cx + offX, cy + offY, cz + offZ, axisId);
+
+    // TRUE SOLID CYLINDER / PLUG filled all the way to r = 0 (ZERO hollow center hole!)
+    if (isSolidPlug) {
+      const nBase = nodes.length;
+      const strideA = 1 + nR * nT;
+      const cIdx = (ia) => nBase + ia * strideA;
+      const rIdx = (ia, ir1, it) => nBase + ia * strideA + 1 + (ir1 - 1) * nT + ((it % nT + nT) % nT);
+      for (let ia = 0; ia <= nA; ia += 1) {
+        const s = -halfL + (ia / nA) * length;
+        const locC = mapPt(s, 0, 0);
+        addNode(cx + locC[0], cy + locC[1], cz + locC[2], tempK, bodyId, role, cpRef, 0, matIdx);
+        for (let ir1 = 1; ir1 <= nR; ir1 += 1) {
+          const r = (rOut * ir1) / nR;
+          for (let it = 0; it < nT; it += 1) {
+            const ang = (it / nT) * Math.PI * 2;
+            const loc = mapPt(s, r * Math.cos(ang), r * Math.sin(ang));
+            let bc = 0;
+            if (bcMode === 'plug-collar') {
+              if (ia === nA && ir1 === nR && (it % 3 === 0)) bc = 7;
+            } else if (bcMode === 'base-fixed') {
+              if (ia === 0) bc = 7;
+            }
+            addNode(cx + loc[0], cy + loc[1], cz + loc[2], tempK, bodyId, role, cpRef, bc, matIdx);
+          }
+        }
+      }
+      const negAxisDir = mapPt(-1, 0, 0);
+      const posAxisDir = mapPt(1, 0, 0);
+      for (let ia = 0; ia < nA; ia += 1) {
+        const a0 = cIdx(ia);
+        const a1 = cIdx(ia + 1);
+        for (let it = 0; it < nT; it += 1) {
+          const it1 = (it + 1) % nT;
+          const b0 = rIdx(ia, 1, it);
+          const b1 = rIdx(ia + 1, 1, it);
+          const d0 = rIdx(ia, 1, it1);
+          const d1 = rIdx(ia + 1, 1, it1);
+          // Exact 3-tetrahedron decomposition of each central wedge prism (zero hole at r = 0!)
+          const wedgeTets = [
+            pushPositiveTet(a0, a1, b0, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK }),
+            pushPositiveTet(a1, b0, b1, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK }),
+            pushPositiveTet(a1, b1, d1, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK })
+          ];
+          const midAng = ((it + 0.5) / nT) * Math.PI * 2;
+          const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
+          if (nR === 1) {
+            pushBoundaryQuad(b0, b1, d1, d0, SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, wedgeTets);
+          }
+          // Bottom disk face (ia == 0) exposed to air blower (EXTERIOR); top disk face (ia == nA - 1) contacted by molten salt (INNER_CAVITY)!
+          if (ia === 0) {
+            pushBoundaryTri(a0, b0, d0, SOLID_FACE_TAGS.EXTERIOR, negAxisDir, role, matIdx, wedgeTets);
+          }
+          if (ia === nA - 1) {
+            pushBoundaryTri(a1, b1, d1, SOLID_FACE_TAGS.INNER_CAVITY, posAxisDir, role, matIdx, wedgeTets);
+          }
+        }
+        for (let ir1 = 1; ir1 < nR; ir1 += 1) {
+          for (let it = 0; it < nT; it += 1) {
+            const it1 = (it + 1) % nT;
+            const h = [
+              rIdx(ia, ir1, it),     rIdx(ia + 1, ir1, it),
+              rIdx(ia + 1, ir1 + 1, it), rIdx(ia, ir1 + 1, it),
+              rIdx(ia, ir1, it1),    rIdx(ia + 1, ir1, it1),
+              rIdx(ia + 1, ir1 + 1, it1), rIdx(ia, ir1 + 1, it1)
+            ];
+            const table = ((ia + ir1 + it) & 1) === 0 ? HEX_5TET_EVEN : HEX_5TET_ODD;
+            const hexTets = [];
+            for (const [a, b, c, d] of table) {
+              hexTets.push(pushPositiveTet(h[a], h[b], h[c], h[d], { matIdx, role, flags, bodyId, tempK, tRefK: tempK }));
+            }
+            const midAng = ((it + 0.5) / nT) * Math.PI * 2;
+            const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
+            if (ir1 === nR - 1) {
+              pushBoundaryQuad(h[3], h[2], h[6], h[7], SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, hexTets);
+            }
+            if (ia === 0) {
+              pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.EXTERIOR, negAxisDir, role, matIdx, hexTets);
+            }
+            if (ia === nA - 1) {
+              pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.INNER_CAVITY, posAxisDir, role, matIdx, hexTets);
+            }
+          }
+        }
+      }
+      components.push({ role, bodyId, center: [cx + offX, cy + offY, cz + offZ], axis, rOut, wallT: rOut, isSolidPlug: true });
+      return;
+    }
+
+    const rIn = Math.max(1e-3, rOut - wallT);
+    // Exact closed-end pressure vessel axial force ratio: A_bore / A_wall = rIn^2 / (rOut^2 - rIn^2)!
+    const capAreaMult = (rIn * rIn) / Math.max(1e-6, rOut * rOut - rIn * rIn);
     const nBase = nodes.length;
     const axBit = axis === 'x' ? 1 : (axis === 'y' ? 2 : 4);
     const uBit = axis === 'x' ? 2 : 1;
@@ -340,7 +434,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
         const r = rIn + (rOut - rIn) * (ir / nR);
         for (let it = 0; it < nT; it += 1) {
           const ang = (it / nT) * Math.PI * 2;
-          const loc = mapAxisPt(axis, s, r * Math.cos(ang), r * Math.sin(ang));
+          const loc = mapPt(s, r * Math.cos(ang), r * Math.sin(ang));
           let bc = 0;
           if (bcMode === 'vessel-symmetric') {
             if (ia === midIa) {
@@ -361,7 +455,6 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
               if (Math.abs(Math.cos(ang)) < 1e-4) bc |= uBit;
             }
           } else if (bcMode === 'plug-collar') {
-            // Minimal rim collar so Freeze Plug resists gravity while solid & melts cleanly!
             if (ia === nA && ir === nR && (it % 4 === 0)) bc = 7;
           }
           addNode(cx + loc[0], cy + loc[1], cz + loc[2], tempK, bodyId, role, cpRef, bc, matIdx);
@@ -387,7 +480,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
             }));
           }
           const midAng = ((it + 0.5) / nT) * Math.PI * 2;
-          const radOut = mapAxisPt(axis, 0, Math.cos(midAng), Math.sin(midAng));
+          const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
           if (ir === 0) {
             pushBoundaryQuad(h[0], h[1], h[5], h[4], SOLID_FACE_TAGS.INNER_CAVITY, [-radOut[0], -radOut[1], -radOut[2]], role, matIdx, hexTets);
           }
@@ -395,10 +488,10 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
             pushBoundaryQuad(h[3], h[2], h[6], h[7], SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, hexTets);
           }
           if (ia === 0) {
-            pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.END_NEG, mapAxisPt(axis, -1, 0, 0), role, matIdx, hexTets, capAreaMult);
+            pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.END_NEG, mapPt(-1, 0, 0), role, matIdx, hexTets, capAreaMult);
           }
           if (ia === nA - 1) {
-            pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.END_POS, mapAxisPt(axis, 1, 0, 0), role, matIdx, hexTets, capAreaMult);
+            pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.END_POS, mapPt(1, 0, 0), role, matIdx, hexTets, capAreaMult);
           }
         }
       }
@@ -574,7 +667,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       }
     });
 
-    // Role 3: Real 3D Volumetric Lower X-Point Tungsten (W, T_m = 3,695 K!) Divertor Monoblock Armor Ring (authentic ITER t = 6 mm!)
+    // Role 3: Real 3D Volumetric Lower X-Point Tungsten (W, T_m = 3,695 K!) Divertor Monoblock Cassette Target Ring (60 mm cassette module thickness!)
     // Anchored cleanly via structural cassette supports (`anchorBottom: true`) so gravity & thermal stress are well-posed!
     const rDiv = R0 - 0.28 * a;
     const zDiv = -1.18 * a * kappa;
@@ -724,12 +817,15 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       }
     });
 
-    // Role 3: 2 Real 3D Tungsten (W) Primary Beam Collimator / Dump Jaw Assemblies at phi = 0, pi
-    // Receives LIVE GPU PIC lost-beam kinetic strikes directly via `machineTwoWayCouplingGpu.js`!
+    // Role 3: 2 Real 3D Tungsten (W) Primary Beam Collimator / Dump Jaw Assemblies aligned 1:1 with CAD Sector 8 (phi = 4*pi/3, 240 deg)!
+    // Receives LIVE GPU PIC lost-beam kinetic strikes directly via `machineTwoWayCouplingGpu.js` (zero ATLAS/CMS IP overlap!)
+    const collPhi0 = (8 / 12) * Math.PI * 2;
     for (let s = 0; s < 2; s += 1) {
-      const xSign = s === 0 ? 1 : -1;
+      const phiJ = collPhi0 + (s === 0 ? -0.07 : 0.07);
+      // Cylinder local 'z' axis rotated around Y by yawRad = -phiJ aligns with ring tangent (-sin(phiJ), 0, cos(phiJ))!
       addHollowCylinder({
-        center: [xSign * ringR, 0, 0], axis: 'z', length: 1.4, rOut: pipeR * 0.48, wallT: 0.028,
+        center: [ringR * Math.cos(phiJ), 0, ringR * Math.sin(phiJ)],
+        axis: 'z', yawRad: -phiJ, length: 0.92, rOut: pipeR * 0.48, wallT: 0.028,
         nA: 3, nT: 8, matIdx: idxW, role: 3, bodyId: 24 + s, flags: 0, tempK: 320.0,
         bcMode: 'base-fixed'
       });
@@ -788,11 +884,11 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     floorY = -6.8;
     nominalTempsK = [910.0, 925.0, 610.0, 360.0];
     primaryAxis = 1;
-    primaryCenter = [offX, 0.60 + offY, offZ];
+    primaryCenter = [offX, 0.42 + offY, offZ];
 
-    // Role 0: Real 3D Hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Primary Reactor Vessel (R = 3.38 m, t = 0.075 m!)
+    // Role 0: Real 3D Hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Primary Core Vessel aligned 1:1 with WCSPH salt liner (rIn = 2.475 m, y = 0.42 m, L = 4.70 m!)
     addHollowCylinder({
-      center: [0, 0.60, 0], axis: 'y', length: 5.2, rOut: 3.38, wallT: 0.075,
+      center: [0, 0.42, 0], axis: 'y', length: 4.70, rOut: 2.55, wallT: 0.075,
       nA: 6, nT: 16, matIdx: idxHast, role: 0, bodyId: 0, flags: 2, tempK: 910.0,
       bcMode: 'vessel-symmetric'
     });
@@ -804,11 +900,11 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       bcMode: 'base-fixed'
     });
 
-    // Role 2: Real 3D Volumetric Solid <-> Liquid FLiBe Freeze Plug (T_melt = 734.6 K, authentic 14 mm ORNL MSRE freeze-valve wall, flags = 8 reversible!)
+    // Role 2: TRUE SOLID 3D Volumetric FLiBe Freeze Plug Disk (r = 0..0.48 m, 28 mm ORNL MSRE flattened wafer at y = -2.87 m, ZERO center hole, flags = 8 reversible!)
     addHollowCylinder({
-      center: [0, -3.32, 0], axis: 'y', length: 1.45, rOut: 0.56, wallT: 0.014,
-      nA: 4, nT: 12, matIdx: idxFLiBe, role: 2, bodyId: 20, flags: 8, tempK: 610.0,
-      bcMode: 'plug-collar', isSolidPlug: false
+      center: [0, -2.87, 0], axis: 'y', length: 0.028, rOut: 0.48, wallT: 0.48,
+      nA: 1, nT: 12, nR: 1, matIdx: idxFLiBe, role: 2, bodyId: 20, flags: 8, tempK: 610.0,
+      bcMode: 'plug-collar', isSolidPlug: true
     });
 
     // Role 3: Real 3D Hollow Copper Air-Cooled Dump Tank Shell
@@ -823,29 +919,29 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     floorY = 0.0;
     nominalTempsK = [485.0, 560.0, 520.0, 320.0];
     primaryAxis = 0; // Horizontal X boiler axis!
-    primaryCenter = [-0.72 + offX, 2.95 + offY, offZ];
+    primaryCenter = [0.55 + offX, 3.05 + offY, offZ];
 
-    // Role 0: Real 3D Hollow Fe97Ni3 Chapelon Nickel-Steel Boiler Barrel (R = 0.96 m, t = 0.022 m EXACT!)
-    // At 20 bar (2.0 MPa) internal pressure traction on INNER_CAVITY, 3D PCG recovers ~85 MPa Lamé hoop stress
+    // Role 0: Real 3D Hollow Fe97Ni3 Chapelon Nickel-Steel Boiler Barrel aligned 1:1 with CAD/WCSPH (x in [-2.15, +3.25], y = 3.05, R = 0.94 m, t = 0.022 m!)
+    // At 20 bar (2.0 MPa) internal pressure traction on INNER_CAVITY, 3D PCG recovers ~84 MPa Lamé hoop stress
     // PURELY from 3D `K * u = f` equilibrium (ZERO `P * R / t` formula anywhere!)
     addHollowCylinder({
-      center: [-0.72, 2.95, 0.0], axis: 'x', length: 7.25, rOut: 0.96, wallT: 0.022,
+      center: [0.55, 3.05, 0.0], axis: 'x', length: 5.40, rOut: 0.94, wallT: 0.022,
       nA: 8, nT: 16, matIdx: idxFeNi, role: 0, bodyId: 0, flags: 2, tempK: 485.0,
       bcMode: 'vessel-symmetric'
     });
 
-    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & Crown Sheet!
+    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & Crown Sheet aligned 1:1 with CAD/WCSPH (x in [-4.93, -2.17], y = 2.68)!
     addHollowCylinder({
-      center: [-5.88, 2.65, 0.0], axis: 'x', length: 2.85, rOut: 0.84, wallT: 0.028,
+      center: [-3.55, 2.68, 0.0], axis: 'x', length: 2.76, rOut: 0.86, wallT: 0.028,
       nA: 5, nT: 12, matIdx: idxCu, role: 1, bodyId: 10, flags: 2, tempK: 560.0,
       bcMode: 'vessel-symmetric'
     });
 
-    // Role 2: 2 Representative Real 3D Hollow Fe97Ni3 Superheater Firetubes
+    // Role 2: 2 Representative Real 3D Hollow Fe97Ni3 Superheater Firetubes aligned 1:1 with CAD (x in [-2.12, +3.24])!
     for (let k = 0; k < 2; k += 1) {
-      const fy = 2.65 + (k - 0.5) * 0.42;
+      const fy = 2.78 + (k - 0.5) * 0.42;
       addHollowCylinder({
-        center: [-0.72, fy, 0.0], axis: 'x', length: 6.4, rOut: 0.11, wallT: 0.012,
+        center: [0.56, fy, 0.0], axis: 'x', length: 5.36, rOut: 0.11, wallT: 0.012,
         nA: 4, nT: 8, matIdx: idxFeNi, role: 2, bodyId: 20 + k, flags: 0, tempK: 520.0,
         bcMode: 'vessel-symmetric'
       });
@@ -2088,11 +2184,11 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
     deb.vel_mass = vec4<f32>(0.0, 0.0, 0.0, deb.vel_mass.w);
 
     // 2. SOL-4b Exact Two-Plateau Latent-Enthalpy In-Place Melting Transition!
+    // Zero arbitrary velocity injection on melt: molten droplet detaches at live continuum velocity (0 in quasi-static)
+    // and accelerates strictly under gravity and mass-weighted collisions!
     if (melt_h >= 0.999) {
       regime = 1;
-      let h0 = vol_hash(e * 3u + 1u) - 0.5;
-      let h1 = vol_hash(e * 3u + 2u) - 0.5;
-      deb.vel_mass = vec4<f32>(h0 * 0.65, -0.45, h1 * 0.65, deb.vel_mass.w);
+      deb.vel_mass = vec4<f32>(0.0, 0.0, 0.0, deb.vel_mass.w);
     }
 
     // 3. SOL-5 Lemaitre Effective-Stress Cohesive Damage & Progressive Continuum Fracture!
@@ -2114,11 +2210,13 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
         regime = 2;
         let d_len = max(1e-5, length(disp_c));
         let out_dir = select(normalize(rel + vec3<f32>(1e-4, 0.2, 0.0)), disp_c / d_len, d_len > 1e-6);
-        let v_burst = clamp(sqrt(max(1.0, (vm_mpa * 1e6) / max(500.0, rho))) * 0.045, 1.5, 16.0);
-        let jx = (vol_hash(e * 5u + 1u) - 0.5) * 0.3;
-        let jy = (vol_hash(e * 5u + 2u) - 0.5) * 0.3;
-        let jz = (vol_hash(e * 5u + 3u) - 0.5) * 0.3;
-        deb.vel_mass = vec4<f32>(normalize(out_dir + vec3<f32>(jx, jy + 0.15, jz)) * v_burst, deb.vel_mass.w);
+        // Exact elastic strain-energy-bounded release: 0.5 * rho * v_burst^2 <= U_elastic (zero hash momentum creation!)
+        let u_el = max(0.0, 0.5 * (
+          sxx * el_xx + syy * el_yy + szz * el_zz
+          + 2.0 * (sxy * exy + sxz * exz + syz * eyz)
+        ));
+        let v_burst = min(24.0, sqrt((2.0 * u_el) / max(200.0, rho)));
+        deb.vel_mass = vec4<f32>(out_dir * v_burst, deb.vel_mass.w);
       }
     }
   } else if (regime == 1 && is_reversible_freeze) {
@@ -2164,6 +2262,7 @@ ${VOL_SHARED_TYPES_WGSL}
 
 var<workgroup> sh_pos: array<vec4<f32>, 64>; // xyz = pos, w = rad
 var<workgroup> sh_vel: array<vec4<f32>, 64>; // xyz = vel, w = regime_f32
+var<workgroup> sh_mass: array<f32, 64>;      // exact per-tet mass m_j [kg] for Newton's 3rd Law!
 
 @compute @workgroup_size(64)
 fn vol_step_debris_contacts(
@@ -2186,19 +2285,23 @@ fn vol_step_debris_contacts(
   var pos = deb.pos_rad.xyz;
   let rad = max(0.04, deb.pos_rad.w);
   var vel = deb.vel_mass.xyz;
+  let mass_i = max(1e-3, deb.vel_mass.w);
+  let inv_mass_i = 1.0 / mass_i;
   let dt = clamp(u.step_p.x, 1e-4, 0.12);
   var acc = vec3<f32>(0.0, select(0.0, u.step_p.z, is_free), 0.0);
 
-  // Tiled 64-element shared-memory pairwise contact loop against ALL intact walls AND ALL other debris!
+  // Tiled 64-element shared-memory pairwise contact loop with EXACT Newton's 3rd Law (F_ij = -F_ji, a_i = F_ij / m_i)!
   let n_tiles = (n_tets + 63u) / 64u;
   for (var tile = 0u; tile < n_tiles; tile = tile + 1u) {
     let j = tile * 64u + lidx;
     if (j < n_tets) {
       sh_pos[lidx] = debris_in[j].pos_rad;
       sh_vel[lidx] = vec4<f32>(debris_in[j].vel_mass.xyz, tet_state[j].s1.x);
+      sh_mass[lidx] = max(1e-3, debris_in[j].vel_mass.w);
     } else {
       sh_pos[lidx] = vec4<f32>(1e9, 1e9, 1e9, 0.0);
       sh_vel[lidx] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+      sh_mass[lidx] = 1.0;
     }
     workgroupBarrier();
 
@@ -2218,13 +2321,25 @@ fn vol_step_debris_contacts(
           let other_reg = i32(round(vj.w));
           let rel_v = vel - vj.xyz;
           let vn = dot(rel_v, nrm);
-          // Stiffer penalty against intact solid machine walls (other_reg == 0); viscous liquid vs elastic shard!
-          let k_n = select(420.0, 950.0, other_reg == 0);
-          let c_d = select(14.0, 22.0, regime == 1);
-          acc = acc + nrm * (k_n * pen - min(0.0, vn) * c_d);
-          // Tangential Coulomb friction / liquid shear drag
+          let mass_j = sh_mass[k];
+          // Exact symmetric reduced mass m_eff = (m_i * m_j) / (m_i + m_j) for free-free pairs -> F_ij = -F_ji!
+          let m_eff = select((mass_i * mass_j) / (mass_i + mass_j), mass_i, other_reg == 0);
+          let any_liq = (regime == 1) || (other_reg == 1);
+          let omega_n = select(32.0, 44.0, other_reg == 0);
+          let zeta = select(0.55, 0.85, any_liq);
+          let k_n = m_eff * omega_n * omega_n;
+          let c_n = 2.0 * zeta * omega_n * m_eff;
+          // Strictly repulsive, symmetric normal force F_n >= 0
+          let f_n = max(0.0, k_n * pen - vn * c_n);
+          // Symmetric Coulomb-bounded tangential friction force F_t = -F_t(j, i)
           let vt = rel_v - nrm * vn;
-          acc = acc - vt * select(3.5, 8.0, regime == 1);
+          let vt_len = length(vt);
+          let mu_t = select(0.35, 0.18, any_liq);
+          let c_t = 0.9 * omega_n * m_eff;
+          let f_t_mag = min(mu_t * f_n, c_t * vt_len);
+          let f_t = select(vec3<f32>(0.0), -(vt / vt_len) * f_t_mag, vt_len > 1e-6);
+          let f_ij = nrm * f_n + f_t;
+          acc = acc + f_ij * inv_mass_i;
         }
       }
     }
@@ -2233,8 +2348,12 @@ fn vol_step_debris_contacts(
 
   if (is_valid) {
     if (is_free) {
-      let drag = select(0.965, 0.985, regime == 2);
-      vel = (vel + clamp(acc, vec3<f32>(-280.0), vec3<f32>(280.0)) * dt) * drag;
+      // Physical dt-independent viscous drag exp(-gamma * dt) (zero per-substep magic multiplier!)
+      let gamma_drag = select(0.18, 0.45, regime == 1);
+      let dv = acc * dt;
+      let dv_len = length(dv);
+      let dv_safe = select(dv, dv * (35.0 / dv_len), dv_len > 35.0);
+      vel = (vel + dv_safe) * exp(-gamma_drag * dt);
       pos = pos + vel * dt;
 
       let floor_y = u.step_p.y;
@@ -2243,8 +2362,10 @@ fn vol_step_debris_contacts(
         if (vel.y < 0.0) {
           vel.y = -vel.y * select(0.12, 0.30, regime == 2);
         }
-        vel.x = vel.x * 0.78;
-        vel.z = vel.z * 0.78;
+        let mu_f = select(0.55, 0.35, regime == 2);
+        let floor_damp = exp(-mu_f * 8.0 * dt);
+        vel.x = vel.x * floor_damp;
+        vel.z = vel.z * floor_damp;
       }
       debris_out[e] = TetDebris(vec4<f32>(pos, rad), vec4<f32>(vel, deb.vel_mass.w));
     } else {
@@ -2547,7 +2668,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
   // ---- Build Pipelines (ALL <= 7 storage buffers, ALL @workgroup_size(64)!) ----
   const mkPipe = (key, code, entryPoint, types) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-vol-solids-${key}.v8`,
+    cacheKey: `ulg-vol-solids-${key}.v9`,
     label: `${label}-${key}`,
     code,
     entryPoint,

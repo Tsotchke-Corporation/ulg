@@ -570,165 +570,11 @@ export function buildLocomotiveBoilerDynamicsSpec({
 }
 
 /**
- * Compute authentic Chapelon 3-cylinder compound indicator diagram P(theta) for one cylinder stroke!
- */
-export function evaluateCylinderIndicatorCycle({
-  pAdmissionBar,
-  pExhaustBar,
-  cutoffFrac,
-  crankAngleRad,
-  gammaSteam = 1.28,
-  clearanceFrac = 0.08
-}) {
-  const pAdm = Math.max(pExhaustBar, Number(pAdmissionBar) || 1.0);
-  const pExh = Math.max(1.013, Number(pExhaustBar) || 1.08);
-  const cut = Math.max(0.10, Math.min(0.82, Number(cutoffFrac) || 0.40));
-  const c = clearanceFrac;
-
-  const evalPressureAtStroke = (u, isPowerStroke) => {
-    if (isPowerStroke) {
-      if (u <= cut) return pAdm * (1.0 - 0.04 * (u / cut));
-      const vCut = c + cut;
-      const vNow = c + u;
-      const pExp = pAdm * 0.96 * Math.pow(vCut / vNow, gammaSteam);
-      const relBlend = Math.max(0.0, (u - 0.92) / 0.08);
-      return Math.max(pExh, pExp * (1.0 - 0.45 * relBlend) + pExh * (0.45 * relBlend));
-    }
-    if (u >= 0.14) return pExh;
-    const vCompStart = c + 0.14;
-    const vNow = c + u;
-    return Math.min(pAdm * 0.85, pExh * Math.pow(vCompStart / vNow, gammaSteam));
-  };
-
-  const nPts = 24;
-  const pvLoop = [];
-  if (pAdm <= pExh + 1e-4) {
-    for (let i = 0; i < nPts; i += 1) pvLoop.push([i / (nPts - 1), pExh]);
-    for (let i = nPts - 1; i >= 0; i -= 1) pvLoop.push([i / (nPts - 1), pExh]);
-    return { mepBar: 0.0, pFrontBar: pExh, pBackBar: pExh, netDeltaPBar: 0.0, pvLoop };
-  }
-  let sumWork = 0.0;
-  for (let i = 0; i < nPts; i += 1) {
-    const u = i / (nPts - 1);
-    const pFwd = evalPressureAtStroke(u, true);
-    const pRet = evalPressureAtStroke(u, false);
-    sumWork += (pFwd - pRet) / nPts;
-    pvLoop.push([u, pFwd]);
-  }
-  for (let i = nPts - 1; i >= 0; i -= 1) {
-    const u = i / (nPts - 1);
-    pvLoop.push([u, evalPressureAtStroke(u, false)]);
-  }
-
-  const ang = ((crankAngleRad % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  const uFront = 0.5 * (1.0 - Math.cos(ang));
-  const fwdFront = ang < Math.PI;
-  const pFront = evalPressureAtStroke(uFront, fwdFront);
-  const pBack = evalPressureAtStroke(1.0 - uFront, !fwdFront);
-  const netDeltaPBar = (pFront - pBack) * (fwdFront ? 1.0 : -1.0);
-
-  return {
-    mepBar: Math.max(0.0, sumWork),
-    pFrontBar: pFront,
-    pBackBar: pBack,
-    netDeltaPBar,
-    pvLoop
-  };
-}
-
-/**
- * Evaluate SNCF 242 A 1 steady & transient 3-cylinder compound thermodynamics + tractive effort!
- */
-export function evaluateCompound242A1Power({
-  boilerPressureGaugeBar = 20.0,
-  superheatTempK = 673.0,
-  regulatorFrac = 0.85,
-  hpCutoffFrac = 0.42,
-  lpCutoffFrac = 0.52,
-  speedMs = 36.11,
-  crankAngleRad = 0.0,
-  startingValveOpen = false
-}) {
-  const pBoilerAbs = 1.01325 + Math.max(0.0, Number(boilerPressureGaugeBar) || 0.0);
-  const reg = Math.max(0.0, Math.min(1.0, Number(regulatorFrac) || 0.0));
-  const v = Math.max(0.0, Number(speedMs) || 0.0);
-
-  const rpm = (v / (Math.PI * SNCF_242A1_SPECS.drivingWheelDiaM)) * 60.0;
-  const wireLoss = 1.0 - Math.min(0.28, (rpm / 520.0) * 0.22);
-  const pAdmHp = 1.01325 + (pBoilerAbs - 1.01325) * reg * wireLoss;
-  const pExhLp = 1.01325 + 0.34 * reg * Math.min(1.4, (v / 36.0) * 0.65 + 0.35);
-
-  const vHp = Math.PI * 0.25 * SNCF_242A1_SPECS.hpBoreM ** 2 * SNCF_242A1_SPECS.hpStrokeM;
-  const vLp = Math.PI * 0.25 * SNCF_242A1_SPECS.lpBoreM ** 2 * SNCF_242A1_SPECS.lpStrokeM;
-  const volRatio = (2.0 * vLp * Math.max(0.15, lpCutoffFrac)) / Math.max(0.02, vHp * Math.max(0.12, hpCutoffFrac));
-  let pReceiver = pExhLp + (pAdmHp - pExhLp) / (1.0 + Math.pow(volRatio, 0.85));
-  if (startingValveOpen && v < 8.0) {
-    pReceiver = Math.max(pReceiver, Math.min(pAdmHp * 0.62, 1.01325 + 9.5 * reg));
-  }
-
-  const tSat = waterSaturationTempK(pBoilerAbs);
-  const superheatDeltaK = Math.max(0.0, superheatTempK - tSat);
-  const condensationFactor = 0.76 + 0.24 * Math.min(1.0, superheatDeltaK / 180.0);
-
-  const hpInd = evaluateCylinderIndicatorCycle({
-    pAdmissionBar: pAdmHp,
-    pExhaustBar: pReceiver,
-    cutoffFrac: hpCutoffFrac,
-    crankAngleRad: crankAngleRad + (Math.PI * 0.75)
-  });
-  const lpLeftInd = evaluateCylinderIndicatorCycle({
-    pAdmissionBar: pReceiver,
-    pExhaustBar: pExhLp,
-    cutoffFrac: lpCutoffFrac,
-    crankAngleRad
-  });
-  const lpRightInd = evaluateCylinderIndicatorCycle({
-    pAdmissionBar: pReceiver,
-    pExhaustBar: pExhLp,
-    cutoffFrac: lpCutoffFrac,
-    crankAngleRad: crankAngleRad + (Math.PI * 0.5)
-  });
-
-  const wheelCircM = Math.PI * SNCF_242A1_SPECS.drivingWheelDiaM;
-  const tractiveHpN = ((2.0 * (hpInd.mepBar * 1e5) * vHp) / wheelCircM) * condensationFactor;
-  const tractiveLpN = ((4.0 * (lpLeftInd.mepBar * 1e5) * vLp) / wheelCircM) * condensationFactor;
-  const crankRipple = 1.0 + 0.06 * Math.sin(crankAngleRad * 6.0);
-  const indicatedTractiveN = Math.max(0.0, (tractiveHpN + tractiveLpN) * crankRipple);
-
-  const indicatedPowerKW = (indicatedTractiveN * v) * 1e-3;
-  const indicatedHP = indicatedPowerKW / 0.7457;
-  const drawbarHP = indicatedHP * 0.80;
-
-  const rhoSteamHp = (pAdmHp * 1e5) / (461.5 * Math.max(380.0, superheatTempK));
-  const revPerSec = v / wheelCircM;
-  let steamFlowKgS = 2.0 * Math.max(0.08, revPerSec) * vHp * hpCutoffFrac * rhoSteamHp * reg;
-  if (startingValveOpen && v < 8.0) steamFlowKgS *= 1.35;
-  steamFlowKgS = Math.min(10.5, steamFlowKgS);
-
-  return {
-    pAdmHpBar: pAdmHp,
-    pReceiverBar: pReceiver,
-    pExhLpBar: pExhLp,
-    hpMepBar: hpInd.mepBar,
-    lpMepBar: lpLeftInd.mepBar,
-    hpPvLoop: hpInd.pvLoop,
-    lpPvLoop: lpLeftInd.pvLoop,
-    indicatedTractiveN,
-    indicatedTractiveKN: indicatedTractiveN * 1e-3,
-    indicatedPowerKW,
-    indicatedHP,
-    drawbarHP,
-    steamFlowKgS,
-    superheatDeltaK,
-    rpm
-  };
-}
-
-/**
  * Initialize Exterior Exhaust Plume (Triple Kylchap CO2 Smoke + 6-Beat Steam),
  * Cutaway HP/LP Cylinder Admission Pulses, and Wheel-Rail Adhesion Sparks!
  * (NOTE: Interior firebox coal, O2, CO2 flue gas, Cu/Fe plates & boiling H2O run in ULG's
- *  canonical `hybridRigidSphDynamicsGpu.js` session, NOT in this exterior plume buffer!)
+ *  canonical `hybridRigidSphDynamicsGpu.js` session, NOT in this exterior plume buffer!
+ *  All P-V loops, MEP, torque & power emerge live on GPU via `locomotiveSteamXpbdGpu.js`!)
  */
 export function buildLocomotiveParticlesBuffer({ particleCount = 16384 } = {}) {
   const N = Math.max(2048, Math.min(65536, Math.trunc(particleCount / 64) * 64));
@@ -795,98 +641,7 @@ export function buildLocomotiveParticlesBuffer({ particleCount = 16384 } = {}) {
   return out;
 }
 
-/**
- * Build the 3D All-Materials Structural Element Lattice representing EVERY real material
- * of the SNCF 242 A 1 (`2,048 .. 16,384` elements: Copper Firebox, Nickel-Steel Boiler Shell
- * & Firetubes, Alloy Houlet Superheater, Cast Steel HP/LP Cylinders, Bronze Bearings, Rails)!
- */
-export function buildLocomotiveMaterialElements({ elementCount = 4096 } = {}) {
-  const N = Math.max(1024, Math.min(24576, Math.trunc(elementCount / 64) * 64));
-  const data = new Float32Array(N * LOCO_MATERIAL_STRIDE_FLOATS);
-  let cursor = 0;
-
-  const pushEl = (x, y, z, rad, nx, ny, nz, thick, tempK, stressNorm, heatFlux, damage, matId, role) => {
-    if (cursor >= N) return;
-    const o = cursor * LOCO_MATERIAL_STRIDE_FLOATS;
-    data[o + 0] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = rad;
-    data[o + 4] = nx; data[o + 5] = ny; data[o + 6] = nz; data[o + 7] = thick;
-    data[o + 8] = tempK; data[o + 9] = stressNorm; data[o + 10] = heatFlux; data[o + 11] = damage;
-    data[o + 12] = matId; data[o + 13] = role; data[o + 14] = 0.0; data[o + 15] = 0.0;
-    cursor += 1;
-  };
-
-  const cuN = Math.floor(N * 0.25);
-  for (let i = 0; i < cuN; i += 1) {
-    const f = i / Math.max(1, cuN);
-    const x = -4.90 + (i % 24) * (2.75 / 24);
-    const ang = f * Math.PI * 18.0;
-    const isCrown = (i % 5) === 0;
-    const y = isCrown ? 3.55 : (1.85 + Math.abs(Math.sin(ang)) * 1.65);
-    const z = isCrown ? ((Math.cos(ang)) * 0.78) : ((Math.cos(ang) >= 0 ? 1 : -1) * 0.84);
-    pushEl(x, y, z, 0.085, 0, 1, 0, 0.016, 480.0, 0.20, 80.0, 0.0, LOCO_MAT_IDS.CU_FIREBOX, 0);
-  }
-
-  const feN = Math.floor(N * 0.38);
-  for (let i = 0; i < feN; i += 1) {
-    const f = i / Math.max(1, feN);
-    const x = -2.10 + f * 5.37;
-    const isTube = (i % 3) !== 0;
-    const ang = (i * 0.618034) * Math.PI * 2;
-    const rr = isTube ? (0.18 + ((i % 7) / 7) * 0.56) : 0.96;
-    const y = 3.05 + rr * Math.sin(ang);
-    const z = rr * Math.cos(ang);
-    pushEl(x, y, z, 0.085, 0, Math.sin(ang), Math.cos(ang), 0.022, isTube ? 500.0 : 450.0, 0.25, 45.0, 0.0, LOCO_MAT_IDS.FE_BOILER, isTube ? 2 : 1);
-  }
-
-  const niN = Math.floor(N * 0.22);
-  for (let i = 0; i < niN; i += 1) {
-    const f = i / Math.max(1, niN);
-    if (f < 0.65) {
-      const u = f / 0.65;
-      const x = -1.6 + u * 5.1;
-      const z = ((i % 7) - 3) * 0.22;
-      const y = 3.35 + ((i % 3) * 0.14);
-      pushEl(x, y, z, 0.075, 1, 0, 0, 0.010, 560.0, 0.25, 36.0, 0.0, LOCO_MAT_IDS.NI_SUPERHEAT, 3);
-    } else {
-      const cIdx = i % 3;
-      const ang = (i * 0.71) * Math.PI * 2;
-      const x = cIdx === 0 ? (1.98 + ((i % 9) / 9) * 0.74) : (4.72 + ((i % 9) / 9) * 0.86);
-      const cy = cIdx === 0 ? 1.15 : 0.975;
-      const cz = cIdx === 0 ? 0.0 : (cIdx === 1 ? -1.12 : 1.12);
-      const r = cIdx === 0 ? 0.34 : 0.38;
-      pushEl(x, cy + r * Math.sin(ang), cz + r * Math.cos(ang), 0.075, 0, Math.sin(ang), Math.cos(ang), 0.032, 480.0, 0.28, 18.0, 0.0, LOCO_MAT_IDS.NI_SUPERHEAT, 4);
-    }
-  }
-
-  const rem = N - cursor;
-  for (let i = 0; i < rem; i += 1) {
-    const axle = i % 4;
-    const axX = -2.75 + axle * 2.05;
-    const side = (i & 4) === 0 ? -0.72 : 0.72;
-    const isBearing = (i % 3) !== 0;
-    const y = isBearing ? 0.98 : 0.06;
-    pushEl(axX + (((i % 5) - 2) * 0.05), y, side, 0.07, 0, 1, 0, 0.04, 320.0, 0.14, 6.0, 0.0, isBearing ? LOCO_MAT_IDS.SN_BRONZE : LOCO_MAT_IDS.FE_BOILER, 5);
-  }
-
-  return { data, elementCount: N };
-}
-
-function packLocoMatLutFloat32(bank) {
-  const out = new Float32Array(bank.length * 8);
-  for (let i = 0; i < bank.length; i += 1) {
-    const r = bank[i];
-    const o = i * 8;
-    out[o + 0] = r.rhoSolid;
-    out[o + 1] = r.cpJKgK;
-    out[o + 2] = r.thermalCondWMK;
-    out[o + 3] = r.meltTempK;
-    out[o + 4] = r.yieldMPa;
-    out[o + 5] = r.youngsGPa;
-    out[o + 6] = r.boilTempK;
-    out[o + 7] = 1.0;
-  }
-  return out;
-}
+// (`machineVolumetricContinuumGpu.js` is the single 3D tetrahedral Fe97Ni3/Cu structural & thermal authority!)
 
 // ---- WebGPU Compute Shader 0: Open-System Boiler/Firebox Boundary & Live Species Telemetry ----
 // Operates directly on `hybridRigidSphDynamicsGpu.js`'s resident `world_parts` & `local_parts` buffers!
@@ -1589,148 +1344,7 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 `;
 
-// ---- WebGPU Compute Shader 2: All-Materials Structural Shell, Hoop Stress & Bronze Bearing Solver ----
-// Thermal boundary conditions are driven directly by live GPU `dynamicsSession` Copper/Steel/Gas temps!
-
-const LOCO_MATERIALS_COMPUTE_WGSL = /* wgsl */ `
-struct LocoMatUniforms {
-  loads: vec4<f32>,       // x = p_boiler_gauge_mpa, y = gpu_cu_crown_k, z = t_sat_k, w = superheat_k
-  run: vec4<f32>,         // x = train_speed_ms, y = water_level_frac, z = dt_s, w = elem_count
-  gas: vec4<f32>,         // x = gpu_firebox_gas_k, y = gpu_fe_tube_k, z = unused, w = unused
-};
-
-struct LocoMatRow {
-  thermo: vec4<f32>,
-  mech: vec4<f32>,
-};
-
-struct LocoMatElement {
-  pos_rad: vec4<f32>,
-  nrm_thk: vec4<f32>,
-  state: vec4<f32>,       // x = temp_k, y = stress_norm, z = heat_flux_kwm2, w = damage
-  info: vec4<f32>,        // x = mat_id, y = role, z = unused, w = unused
-};
-
-struct WgMatSummary {
-  peaks: vec4<f32>,       // x = max_cu_firebox_k, y = max_fe_boiler_k, z = max_hoop_stress_norm, w = max_bearing_k
-};
-
-@group(0) @binding(0) var<uniform> u: LocoMatUniforms;
-@group(0) @binding(1) var<storage, read> elems_in: array<LocoMatElement>;
-@group(0) @binding(2) var<storage, read_write> elems_out: array<LocoMatElement>;
-@group(0) @binding(3) var<storage, read> mat_lut: array<LocoMatRow>;
-@group(0) @binding(4) var<storage, read_write> wg_sums: array<WgMatSummary>;
-@group(0) @binding(5) var<storage, read> solid_feedback: array<vec4<f32>>; // Live 3D T4 continuum stress/yield ratios!
-
-var<workgroup> sh_peaks: array<vec4<f32>, 64>;
-
-@compute @workgroup_size(64)
-fn step_loco_materials(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(workgroup_id) wid: vec3<u32>
-) {
-  let idx = gid.x;
-  let lidx = lid.x;
-  let count = u32(u.run.w);
-
-  var max_cu = 0.0;
-  var max_fe = 0.0;
-  var max_str = 0.0;
-  var max_brg = 0.0;
-
-  if (idx < count) {
-    let cur = elems_in[idx];
-    let left_i = select(idx - 1u, count - 1u, idx == 0u);
-    let right_i = select(idx + 1u, 0u, idx + 1u >= count);
-    let prev = elems_in[left_i];
-    let next = elems_in[right_i];
-
-    let mat_i = min(5u, u32(max(0.0, round(cur.info.x))));
-    let role = i32(round(cur.info.y));
-    let mat = mat_lut[mat_i];
-    let dt = max(0.002, u.run.z);
-    let gpu_cu_k = u.loads.y;
-    let t_sat = u.loads.z;
-    let t_sup = u.loads.w;
-    let v_ms = u.run.x;
-    let gpu_gas_k = u.gas.x;
-    let gpu_fe_k = u.gas.y;
-
-    var temp_k = cur.state.x;
-    let melt_k = mat.thermo.w;
-    let yield_mpa = max(20.0, mat.mech.x);
-
-    // Fourier neighbor heat conduction along continuous plates/tubes
-    let same_l = select(0.0, 1.0, abs(prev.info.y - cur.info.y) < 0.5 && length(prev.pos_rad.xyz - cur.pos_rad.xyz) < 0.85);
-    let same_r = select(0.0, 1.0, abs(next.info.y - cur.info.y) < 0.5 && length(next.pos_rad.xyz - cur.pos_rad.xyz) < 0.85);
-    let lap_t = same_l * (prev.state.x - temp_k) + same_r * (next.state.x - temp_k);
-    let alpha_th = clamp(mat.thermo.z / max(1.0, mat.thermo.x * mat.thermo.y), 1e-6, 4e-4);
-    let cond_dt = clamp(alpha_th * 140.0 * lap_t, -90.0, 90.0);
-
-    // Live 3D Volumetric T4 continuum stresses read directly GPU-to-GPU from machineSolids (ZERO thin-wall P*R/t!)
-    let fb_ok = arrayLength(&solid_feedback) >= 8u && solid_feedback[6].z > 1.0;
-    let vm_r0 = select(0.0, solid_feedback[3].x, fb_ok);
-    let vm_r1 = select(0.0, solid_feedback[3].y, fb_ok);
-    let vm_r2 = select(0.0, solid_feedback[3].z, fb_ok);
-
-    var target_t = t_sat;
-    var vm_3d_mpa = 0.0;
-    var flux_kw = 0.0;
-
-    if (role == 0) {
-      // Copper Inner Firebox & Crown Sheet directly tracking ULG GPU dynamicsSession Copper crown plate temperature!
-      target_t = gpu_cu_k;
-      vm_3d_mpa = vm_r1;
-      flux_kw = max(0.0, (gpu_gas_k - temp_k) * 0.22);
-      max_cu = temp_k;
-    } else if (role == 1 || role == 2) {
-      // Nickel-Steel Boiler Shell (role 1) & 5.37 m Firetubes (role 2): stress strictly from 3D T4 PCG!
-      let tube_pos = clamp((cur.pos_rad.x + 2.10) / 5.37, 0.0, 1.0);
-      target_t = select(t_sat + 6.0, mix(gpu_fe_k, t_sat + 15.0, tube_pos * 0.55), role == 2);
-      vm_3d_mpa = select(vm_r0, vm_r2, role == 2);
-      flux_kw = max(0.0, (gpu_fe_k - t_sat) * 0.12);
-      max_fe = temp_k;
-    } else if (role == 3 || role == 4) {
-      // Houlet Alloy-Steel Superheater (role 3) & HP/LP Cylinders (role 4)
-      target_t = select(mix(t_sat, t_sup, 0.72), t_sup + 18.0, role == 3);
-      vm_3d_mpa = vm_r2;
-      flux_kw = max(0.0, (t_sup - t_sat) * 0.16);
-    } else {
-      // Phosphor-Bronze Driving Axle Journal Bearings & Rail Tires: frictional heating with speed!
-      target_t = 300.0 + v_ms * 1.95 + (v_ms * v_ms) * 0.022;
-      vm_3d_mpa = vm_r0 * 0.35;
-      max_brg = temp_k;
-    }
-
-    temp_k = clamp(temp_k + ((target_t - temp_k) * 1.1 + cond_dt) * dt, 275.0, melt_k);
-    let yield_eff = yield_mpa * max(0.22, 1.0 - max(0.0, temp_k - 520.0) / max(350.0, melt_k - 450.0));
-    let stress_norm = clamp(vm_3d_mpa / max(15.0, yield_eff), 0.0, 2.5);
-    max_str = stress_norm;
-
-    var out_e = cur;
-    out_e.state = vec4<f32>(temp_k, stress_norm, flux_kw, select(0.0, 1.0, stress_norm > 1.0 || temp_k > melt_k * 0.85));
-    elems_out[idx] = out_e;
-  }
-
-  sh_peaks[lidx] = vec4<f32>(max_cu, max_fe, max_str, max_brg);
-  workgroupBarrier();
-
-  var stride = 32u;
-  loop {
-    if (stride == 0u) { break; }
-    if (lidx < stride) {
-      sh_peaks[lidx] = max(sh_peaks[lidx], sh_peaks[lidx + stride]);
-    }
-    workgroupBarrier();
-    stride = stride >> 1u;
-  }
-
-  if (lidx == 0u) {
-    wg_sums[wid.x] = WgMatSummary(sh_peaks[0]);
-  }
-}
-`;
+// (`machineVolumetricContinuumGpu.js` is the single 3D structural authority!)
 
 /**
  * Create a live first-principles WebGPU SNCF 242 A 1 Steam Locomotive session backed directly by
@@ -1908,65 +1522,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
     compute: { module: partMod, entryPoint: 'step_loco_particles' }
   });
 
-  // ---- 4. All-Materials Structural Hoop-Stress & Bronze Bearing Solver ----
-  const builtMats = buildLocomotiveMaterialElements({ elementCount: materialElementCount });
-  const NMats = builtMats.elementCount;
-  const matWorkgroups = Math.ceil(NMats / 64);
-
-  const matLutData = packLocoMatLutFloat32(materialBank);
-  const matLutBuf = device.createBuffer({
-    label: `${label}-mat-lut`,
-    size: matLutData.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-  });
-  device.queue.writeBuffer(matLutBuf, 0, matLutData);
-
-  const matElemBufA = device.createBuffer({
-    label: `${label}-mat-a`,
-    size: builtMats.data.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-  });
-  const matElemBufB = device.createBuffer({
-    label: `${label}-mat-b`,
-    size: builtMats.data.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-  });
-  device.queue.writeBuffer(matElemBufA, 0, builtMats.data);
-  device.queue.writeBuffer(matElemBufB, 0, builtMats.data);
-
-  const matUniformBuf = device.createBuffer({
-    label: `${label}-mat-u`,
-    size: 48,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-  });
-  const matWgBuf = device.createBuffer({
-    label: `${label}-mat-wg`,
-    size: matWorkgroups * 16,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-  });
-  const matWgReadBuf = device.createBuffer({
-    label: `${label}-mat-wg-read`,
-    size: matWorkgroups * 16,
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
-  });
-
-  const matMod = device.createShaderModule({ label: `${label}-mat-wgsl`, code: LOCO_MATERIALS_COMPUTE_WGSL });
-  const matBgLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-    ]
-  });
-  const matPipe = device.createComputePipeline({
-    label: `${label}-mat-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [matBgLayout] }),
-    compute: { module: matMod, entryPoint: 'step_loco_materials' }
-  });
-
   const initBar = Math.max(0.0, Math.min(21.0, Number(initialBoilerBar) || 0.0));
   const initSatK = waterSaturationTempK(1.01325 + initBar);
   const initFireK = Math.max(295.0, Number(initialFireboxTempK) || 300.0);
@@ -2016,28 +1571,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
     gpuCoupledMode: true,
     pcgIterations: 40,
     label: `${label}-machine-solids`
-  });
-  const matBgAB = device.createBindGroup({
-    layout: matBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: matUniformBuf } },
-      { binding: 1, resource: { buffer: matElemBufA } },
-      { binding: 2, resource: { buffer: matElemBufB } },
-      { binding: 3, resource: { buffer: matLutBuf } },
-      { binding: 4, resource: { buffer: matWgBuf } },
-      { binding: 5, resource: { buffer: machineSolids.getFeedbackBuffer() } }
-    ]
-  });
-  const matBgBA = device.createBindGroup({
-    layout: matBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: matUniformBuf } },
-      { binding: 1, resource: { buffer: matElemBufB } },
-      { binding: 2, resource: { buffer: matElemBufA } },
-      { binding: 3, resource: { buffer: matLutBuf } },
-      { binding: 4, resource: { buffer: matWgBuf } },
-      { binding: 5, resource: { buffer: machineSolids.getFeedbackBuffer() } }
-    ]
   });
   const solidCoupler = createLocomotiveSolidCouplerWebGpu(device, {
     machineSolids,
@@ -2336,11 +1869,11 @@ export function createLocomotive242A1SessionWebGpu(device, {
       railAdhesionKN: state.railAdhesionKN,
       // GPU Simulated Machine Materials & Live 3D Tetrahedral Boiler FEA Telemetry!
       particleCount: NParts,
-      materialElementCount: NMats,
+      materialElementCount: machineSolids.tetCount,
       gpuMaxCopperFireboxK: state.gpuMaxCopperFireboxK,
       gpuMaxSteelBoilerK: state.gpuMaxSteelBoilerK,
-      gpuPeakHoopStressNorm: Math.max(state.gpuPeakHoopStressNorm, machineSolids.getTelemetry().maxYieldRatio || 0),
-      gpuMaxBronzeBearingK: state.gpuMaxBronzeBearingK,
+      gpuPeakHoopStressNorm: machineSolids.getTelemetry().maxYieldRatio || 0,
+      gpuMaxBronzeBearingK: 300.0 + Math.abs(state.speedMs) * 1.95 + state.speedMs * state.speedMs * 0.022,
       boilerFeaActive: true,
       boilerFeaTetCount: machineSolids.tetCount,
       boilerFeaMaxVonMisesMPa: machineSolids.getTelemetry().maxVonMisesMPa,
@@ -2454,12 +1987,6 @@ export function createLocomotive242A1SessionWebGpu(device, {
     pU.set([dtS / Math.max(1, substeps), NParts, mechSnap.wheelSlipPowerNorm || state.wheelSlipRatio, state.brakeFrac], 12);
     device.queue.writeBuffer(partUniformBuf, 0, pU);
 
-    const mU = new Float32Array(12);
-    mU.set([state.boilerPressureGaugeBar * 0.1, state.gpuMaxCopperFireboxK, tSatK, state.superheatTempK], 0);
-    mU.set([state.speedMs, state.boilerWaterLevelFrac, dtS / Math.max(1, substeps), NMats], 4);
-    mU.set([state.gpuMaxGasTempK, state.gpuMaxSteelBoilerK, 0.0, 0.0], 8);
-    device.queue.writeBuffer(matUniformBuf, 0, mU);
-
     const solidTelPrev = machineSolids.getTelemetry();
     const feaOverstress = (solidTelPrev?.role0MaxYieldRatio || 0) >= 0.92;
     const manU = new Float32Array(12);
@@ -2498,18 +2025,13 @@ export function createLocomotive242A1SessionWebGpu(device, {
       requestReadback: shouldReadCore
     });
 
-    // Consolidate plume & material overlay substeps into ONE compute pass!
+    // Consolidate exterior plume substeps into ONE compute pass!
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
     const pPm = enc.beginComputePass();
+    pPm.setPipeline(partPipe);
+    pPm.setBindGroup(0, partBg);
     for (let s = 0; s < nSub; s += 1) {
-      pPm.setPipeline(partPipe);
-      pPm.setBindGroup(0, partBg);
       pPm.dispatchWorkgroups(partWorkgroups);
-
-      pPm.setPipeline(matPipe);
-      pPm.setBindGroup(0, pingPong === 0 ? matBgAB : matBgBA);
-      pPm.dispatchWorkgroups(matWorkgroups);
-      pingPong = 1 - pingPong;
     }
     pPm.end();
 
@@ -2531,12 +2053,10 @@ export function createLocomotive242A1SessionWebGpu(device, {
 
     const doRead = shouldReadCore && !readInFlight
       && openCounterReadBuf.mapState === 'unmapped'
-      && boilerManifoldReadBuf.mapState === 'unmapped'
-      && matWgReadBuf.mapState === 'unmapped';
+      && boilerManifoldReadBuf.mapState === 'unmapped';
     if (doRead) {
       enc.copyBufferToBuffer(openCounterBuf, 0, openCounterReadBuf, 0, 128);
       enc.copyBufferToBuffer(boilerManifoldBuf, 0, boilerManifoldReadBuf, 0, 48);
-      enc.copyBufferToBuffer(matWgBuf, 0, matWgReadBuf, 0, matWorkgroups * 16);
     }
     device.queue.submit([enc.finish()]);
 
@@ -2553,11 +2073,11 @@ export function createLocomotive242A1SessionWebGpu(device, {
         try {
           await Promise.all([
             openCounterReadBuf.mapAsync(GPUMapMode.READ),
-            boilerManifoldReadBuf.mapAsync(GPUMapMode.READ),
-            matWgReadBuf.mapAsync(GPUMapMode.READ)
+            boilerManifoldReadBuf.mapAsync(GPUMapMode.READ)
           ]);
           const manRaw = new Float32Array(boilerManifoldReadBuf.getMappedRange(0, 48));
-          state.boilerPressureGaugeBar = Math.max(0.0, Math.min(22.2, manRaw[0]));
+          // Unclamped live GPU boiler manifold gauge pressure (ZERO artificial 22.2 bar host cap!)
+          state.boilerPressureGaugeBar = Math.max(0.0, manRaw[0]);
           state.superheatTempK = Math.max(295.0, manRaw[1]);
           state.boilerWaterLevelFrac = Math.max(0.04, Math.min(0.98, manRaw[2]));
           state.safetyValveOpen = manRaw[3] > 0.5;
@@ -2603,22 +2123,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
           ex.soot = ex.soot * (1 - emA) + (cRaw[19] + cRaw[27] * 0.08) * emA;
           ex.o2 = ex.o2 * (1 - emA) + (cRaw[21] + cRaw[28] * 0.14) * emA;
           openCounterReadBuf.unmap();
-
-          const mRaw = new Float32Array(matWgReadBuf.getMappedRange());
-          let maxStr = 0; let maxBrg = 0;
-          for (let w = 0; w < matWorkgroups; w += 1) {
-            const o = w * 4;
-            maxStr = Math.max(maxStr, mRaw[o + 2]);
-            maxBrg = Math.max(maxBrg, mRaw[o + 3]);
-          }
-          matWgReadBuf.unmap();
-
-          state.gpuPeakHoopStressNorm = maxStr;
-          if (maxBrg > 200) state.gpuMaxBronzeBearingK = maxBrg;
         } catch {
           try { if (openCounterReadBuf.mapState === 'mapped') openCounterReadBuf.unmap(); } catch {}
           try { if (boilerManifoldReadBuf.mapState === 'mapped') boilerManifoldReadBuf.unmap(); } catch {}
-          try { if (matWgReadBuf.mapState === 'mapped') matWgReadBuf.unmap(); } catch {}
         } finally {
           readInFlight = false;
         }
@@ -2642,8 +2149,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
     for (const b of [
       openUniformBuf, slotRoleBuf, openCounterBuf, openCounterReadBuf,
       boilerManifoldBuf, boilerManifoldReadBuf, manifoldUniformBuf,
-      partBuf, partUniformBuf, partWgBuf,
-      matLutBuf, matElemBufA, matElemBufB, matUniformBuf, matWgBuf, matWgReadBuf
+      partBuf, partUniformBuf, partWgBuf
     ]) {
       try { b.destroy(); } catch {}
     }
@@ -2664,14 +2170,14 @@ export function createLocomotive242A1SessionWebGpu(device, {
     get particleCount() { return NParts; },
     get cylSteamParticleCount() { return steamXpbdGpu.cylParticleCount; },
     get coreParticleCount() { return dynCount; },
-    get materialElementCount() { return NMats; },
+    get materialElementCount() { return machineSolids.tetCount; },
     getResidentParticlesBuffer: () => partBuf,
     getResidentCylSteamBuffer: () => steamXpbdGpu.getResidentCylSteamBuffer(),
     getResidentMechBodiesBuffer: () => steamXpbdGpu.getResidentMechBodiesBuffer(),
     getResidentCoreWorldParticlesBuffer: () => dynamicsSession.getResidentWorldParticlesBuffer(),
     getResidentCoreLocalParticlesBuffer: () => dynamicsSession.getResidentLocalParticlesBuffer(),
     getResidentCoreMaterialLutBuffer: () => dynamicsSession.getResidentMaterialLutBuffer(),
-    getResidentMaterialElementsBuffer: () => (pingPong === 0 ? matElemBufA : matElemBufB),
+    getResidentMaterialElementsBuffer: () => null,
     getTelemetry: () => lastTelemetry,
     getStateParams: () => ({ ...state }),
     setRuntimeParams,

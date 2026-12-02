@@ -55,6 +55,10 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
         createSuperconductingMagneticsSessionWebGpu,
         SC_FIELD_NPHI, SC_FIELD_NR, SC_FIELD_NZ
       } = await import('/src/runtime/em/superconductingMagneticsGpu.js');
+      const {
+        createSelfConsistentEmPicSessionWebGpu,
+        EM_PIC_GRID_DIM, EM_PIC_GRID_VOXELS
+      } = await import('/src/runtime/plasma/selfConsistentEmPicGpu.js');
 
       // 1. ITER Tokamak Nominal -> Coil-0 Quench (SC||Cu sharing + Mutual Inductance + Vessel Eddy Currents + 3D Hole!)
       const tok = createSuperconductingMagneticsSessionWebGpu(device, {
@@ -177,6 +181,83 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
       }
       lhc.dispose();
 
+      // 4. Signed Faraday Lenz Law Proof: Ramping current DOWN vs UP must invert the SIGN of vessel eddy currents!
+      const measureSignedVesselEddyA = async (targetScale) => {
+        const sc = createSuperconductingMagneticsSessionWebGpu(device, {
+          facility: 'tokamak',
+          geom: { R0: 6.2, a: 2.0, kappa: 1.7, delta: 0.33, B0: 5.3, Ip: 15.0 }
+        });
+        await sc.step({ substeps: 1, dtS: 0.05, readTelemetry: false });
+        sc.setRuntimeParams({ currentScale: targetScale });
+        await sc.step({ substeps: 2, dtS: 0.15, readTelemetry: true });
+        const segBuf = sc.getResidentSegmentsBuffer();
+        const bytes = sc.segCount * 64;
+        const rb = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const enc = device.createCommandEncoder();
+        enc.copyBufferToBuffer(segBuf, 0, rb, 0, bytes);
+        device.queue.submit([enc.finish()]);
+        await rb.mapAsync(GPUMapMode.READ);
+        const f = new Float32Array(rb.getMappedRange().slice(0));
+        rb.unmap();
+        rb.destroy();
+        let sumPolSignedA = 0;
+        for (let i = 0; i < sc.segCount; i += 1) {
+          const role = Math.round(f[i * 16 + 15]);
+          if (role === 2) {
+            sumPolSignedA += f[i * 16 + 9];
+          }
+        }
+        sc.dispose();
+        return sumPolSignedA;
+      };
+      const lenzDownA = await measureSignedVesselEddyA(0.5);
+      const lenzUpA = await measureSignedVesselEddyA(1.5);
+
+      // 5. 3D FFT Maxwell Sign Proof (selfConsistentEmPicGpu):
+      //    Positive charge cluster at origin with +Z current must produce OUTWARD E (E.r > 0: repulsion!)
+      //    and RIGHT-HANDED B (B_y(+dx) > 0, B_x(+dy) < 0 -> (v x B).r < 0: Z-pinch attraction!)
+      const nTestP = 64;
+      const pInit = new Float32Array(nTestP * 12);
+      for (let i = 0; i < nTestP; i += 1) {
+        const o = i * 12;
+        pInit[o + 0] = 0.0; pInit[o + 1] = 0.0; pInit[o + 2] = 0.0; pInit[o + 3] = 15.0; // 15 keV
+        pInit[o + 4] = 0.0; pInit[o + 5] = 0.0; pInit[o + 6] = 10.0; pInit[o + 7] = 0.0; // +Z velocity, ion species 0
+        pInit[o + 8] = 0.1; pInit[o + 9] = 0.0; pInit[o + 10] = 0.0; pInit[o + 11] = 0.0;
+      }
+      const pBuf = device.createBuffer({ size: pInit.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(pBuf, 0, pInit);
+      const em = createSelfConsistentEmPicSessionWebGpu(device, {
+        particlesBuffer: pBuf,
+        particleCount: nTestP,
+        mode: 'tokamak',
+        boxHalfM: 8.0
+      });
+      const emEnc = device.createCommandEncoder();
+      em.encodeSolve(emEnc, {
+        cSim: 30.0, eLoopDrift: 0.0, chargeSignMode: 0, fuelIdx: 0,
+        ne20: 1.0, qFusionMeV: 17.59, plasmaVolumeM3: 840.0,
+        eScale: 1.0, bScale: 1.0, requestReadback: true
+      });
+      const fldBytes = EM_PIC_GRID_VOXELS * 16;
+      const eRead = device.createBuffer({ size: fldBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const bRead = device.createBuffer({ size: fldBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      emEnc.copyBufferToBuffer(em.getResidentEFieldBuffer(), 0, eRead, 0, fldBytes);
+      emEnc.copyBufferToBuffer(em.getResidentBFieldBuffer(), 0, bRead, 0, fldBytes);
+      device.queue.submit([emEnc.finish()]);
+      const emTel = await em.finishReadback();
+      await Promise.all([eRead.mapAsync(GPUMapMode.READ), bRead.mapAsync(GPUMapMode.READ)]);
+      const eGrid = new Float32Array(eRead.getMappedRange().slice(0));
+      const bGrid = new Float32Array(bRead.getMappedRange().slice(0));
+      eRead.unmap(); bRead.unmap();
+      eRead.destroy(); bRead.destroy();
+      em.dispose(); pBuf.destroy();
+      // Origin (0,0,0) deposits onto voxel center ix=8, iy=8, iz=8 (grid N=16)
+      const vIdx = (ix, iy, iz) => ((iz * EM_PIC_GRID_DIM + iy) * EM_PIC_GRID_DIM + ix) * 4;
+      const exPlus = eGrid[vIdx(9, 8, 8) + 0];
+      const exMinus = eGrid[vIdx(7, 8, 8) + 0];
+      const byPlusX = bGrid[vIdx(9, 8, 8) + 1];
+      const bxPlusY = bGrid[vIdx(8, 9, 8) + 0];
+
       return {
         status: 'ok',
         gpuErrors,
@@ -194,7 +275,10 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
         lhcNom,
         lhcGrad0,
         lhcGrad1,
-        lhcRfQuench
+        lhcRfQuench,
+        lenzDownA,
+        lenzUpA,
+        emMaxwell: { exPlus, exMinus, byPlusX, bxPlusY, gpuFusionPowerMW: emTel.gpuFusionPowerMW }
       };
     });
 
@@ -219,7 +303,15 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
         bPi: Number(proof.tokQuench.bPhiPiT.toFixed(2))
       },
       stel: { B: Number(proof.stelTel.probeBMagT.toFixed(3)), maxDr: Number(proof.stelMaxDr.toFixed(3)), iota: Number(proof.stelIota.toFixed(3)) },
-      lhc: { By: Number(proof.lhcNom.probeB[1].toFixed(3)), g0: Number(proof.lhcGrad0.toFixed(2)), g1: Number(proof.lhcGrad1.toFixed(2)), rfQNom: Number(proof.lhcNom.rfCavityQualityNorm.toFixed(3)) }
+      lhc: { By: Number(proof.lhcNom.probeB[1].toFixed(3)), g0: Number(proof.lhcGrad0.toFixed(2)), g1: Number(proof.lhcGrad1.toFixed(2)), rfQNom: Number(proof.lhcNom.rfCavityQualityNorm.toFixed(3)) },
+      lenz: { downA: Math.round(proof.lenzDownA), upA: Math.round(proof.lenzUpA) },
+      emMaxwell: {
+        exPlus: Number(proof.emMaxwell.exPlus.toExponential(3)),
+        exMinus: Number(proof.emMaxwell.exMinus.toExponential(3)),
+        byPlusX: Number(proof.emMaxwell.byPlusX.toExponential(3)),
+        bxPlusY: Number(proof.emMaxwell.bxPlusY.toExponential(3)),
+        fusMW: Number(proof.emMaxwell.gpuFusionPowerMW.toFixed(1))
+      }
     }));
 
     // 1. Tokamak zero-rescale nominal & linearity
@@ -254,6 +346,19 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
     assert.ok(proof.lhcNom.rfCavityQualityNorm > 0.85, `Superfluid 1.9 K Nb RF cavity Q_norm > 0.85, got ${proof.lhcNom.rfCavityQualityNorm}`);
 
     await ctx.close();
+    // 5. Exact Signed Faraday Lenz Law: ramping current DOWN vs UP must invert eddy current sign!
+    assert.ok(Math.abs(proof.lenzDownA) > 1000 && Math.abs(proof.lenzUpA) > 1000,
+      `Both ramp-down (${proof.lenzDownA} A) and ramp-up (${proof.lenzUpA} A) must induce strong vessel eddy currents`);
+    assert.ok(proof.lenzDownA * proof.lenzUpA < 0,
+      `Lenz's Law violated: ramp-down (${proof.lenzDownA} A) and ramp-up (${proof.lenzUpA} A) must have OPPOSITE signed eddy current!`);
+
+    // 6. Exact 3D FFT Maxwell Signs (Repulsion E.r > 0 + Right-Hand Z-Pinch (v x B).r < 0) & Exact 15 keV Bosch-Hale Fusion Power!
+    assert.ok(proof.emMaxwell.exPlus > 0 && proof.emMaxwell.exMinus < 0,
+      `3D FFT Poisson sign MUST repel like charges (E_x(+dx) > 0, E_x(-dx) < 0), got (${proof.emMaxwell.exPlus}, ${proof.emMaxwell.exMinus})`);
+    assert.ok(proof.emMaxwell.byPlusX > 0 && proof.emMaxwell.bxPlusY < 0,
+      `3D FFT Ampère curl(A) MUST obey right-hand Z-pinch for +Z current (B_y(+dx) > 0, B_x(+dy) < 0), got (${proof.emMaxwell.byPlusX}, ${proof.emMaxwell.bxPlusY})`);
+    assert.ok(proof.emMaxwell.gpuFusionPowerMW > 5 && proof.emMaxwell.gpuFusionPowerMW < 80,
+      `Localized 15 keV D-T cluster (8 CIC voxels out of 4096) at ne20=1.0 must produce ~15-30 MW (NOT 10x inflated 200+ MW!), got ${proof.emMaxwell.gpuFusionPowerMW} MW`);
   } finally {
     await browser.close();
   }

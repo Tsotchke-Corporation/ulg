@@ -465,14 +465,20 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
         }
       }
     }
-    // Verify PeerCompute Fidelity Scale switcher & live Machine-Material state via API
+    // Verify PeerCompute Fidelity Scale switcher & single-authority non-magnetic retirement (no duplicate RBMK/MSR shadow shader!)
     const fidState = await uiPage.evaluate(() => {
       window.__ulgNuclearDemo.setMainLights(true);
       const ws = window.__ulgNuclearDemo.setFidelityScale('workstation');
       const st = window.__ulgNuclearDemo.getState();
-      return { ws, elemCount: st.machineTelemetry?.elementCount, mainLights: st.mainLights };
+      return { ws, elemCount: st.machineTelemetry?.elementCount ?? null, facility: st.facility, mainLights: st.mainLights };
     });
-    assert.ok(fidState.ws.picParticles >= 49152 && fidState.elemCount >= 12288, `Workstation fidelity must scale PIC>=49k & machine>=12k, got ${JSON.stringify(fidState)}`);
+    assert.ok(fidState.ws.picParticles >= 49152 && fidState.ws.machineElements >= 12288,
+      `Workstation fidelity must configure PIC>=49k & machine>=12k, got ${JSON.stringify(fidState)}`);
+    if (fidState.facility === 'rbmk' || fidState.facility === 'msr') {
+      assert.equal(fidState.elemCount, null, 'Non-magnetic RBMK/MSR must NOT spawn a duplicate legacy machine-materials shadow shader');
+    } else {
+      assert.ok(fidState.elemCount > 0, `Magnetic facility must run superconducting magnetics segments, got ${fidState.elemCount}`);
+    }
     assert.equal(fidState.mainLights, true);
 
     // Backward-compatible `tokamak.html?preset=iter-q10&theme=paper` redirect check!

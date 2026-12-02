@@ -949,6 +949,9 @@ export async function bootNuclearInfrastructureDemo() {
       operatorTargetFieldT = Number(m.dipoleFieldT) || 0.0;
     } else {
       operatorTargetFieldT = 0.0;
+      // RBMK & MSR are non-magnetic facilities whose single structural/thermal authority is
+      // `session.getMachineSolidSession()` (`machineVolumetricContinuumGpu.js`) — ZERO duplicate shadow shader!
+      return null;
     }
     const ms = createMachineMaterialsSessionWebGpu(device, {
       facility: fac,

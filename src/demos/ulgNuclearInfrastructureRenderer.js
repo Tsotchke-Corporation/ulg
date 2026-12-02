@@ -2538,16 +2538,20 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
 
     if (machineSession && showMachineOverlay && typeof machineSession.getResidentElementsBuffer === 'function') {
       const mBuf = machineSession.getResidentElementsBuffer();
-      activeMachineBg = machineBgMap.get(mBuf) || null;
-      if (!activeMachineBg) {
-        activeMachineBg = device.createBindGroup({
-          layout: partBgLayout,
-          entries: [
-            { binding: 0, resource: { buffer: uniformBuf } },
-            { binding: 1, resource: { buffer: mBuf } }
-          ]
-        });
-        machineBgMap.set(mBuf, activeMachineBg);
+      if (mBuf) {
+        activeMachineBg = machineBgMap.get(mBuf) || null;
+        if (!activeMachineBg) {
+          activeMachineBg = device.createBindGroup({
+            layout: partBgLayout,
+            entries: [
+              { binding: 0, resource: { buffer: uniformBuf } },
+              { binding: 1, resource: { buffer: mBuf } }
+            ]
+          });
+          machineBgMap.set(mBuf, activeMachineBg);
+        }
+      } else {
+        activeMachineBg = null;
       }
     } else {
       activeMachineBg = null;

@@ -66,14 +66,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const ipInitRefMA = Math.max(0.5, params.plasmaCurrentMA || 15.0);
   const neInit1e20 = Math.max(0.1, params.electronDensity1e20);
 
-  // 1. Real 60 mm 316LN Vacuum Vessel (role=0) + 25 mm W Lower Divertor Ring (role=1)
+  // 1. High-Res Smooth 60 mm 316LN Vacuum Vessel (role=0) + 25 mm W Lower Divertor Ring (role=1)
   const vesselSpec = buildTorusShellSpec({
     center: [0, 0, 0], majorRM: R0, minorRM: a0 * 1.15, kappa, thicknessM: 0.060,
-    nPhi: 40, nPol: 18, matId: '316LN', role: 0, tRefK: 420.0, initTempK: 420.0, pinInnerEquator: true
+    nPhi: 56, nPol: 22, matId: '316LN', role: 0, tRefK: 420.0, initTempK: 420.0, pinInnerEquator: true
   });
   const divertorSpec = buildTorusShellSpec({
     center: [0, -a0 * kappa * 0.92, 0], majorRM: R0, minorRM: a0 * 0.24, kappa: 0.55, thicknessM: 0.025,
-    nPhi: 40, nPol: 10, matId: 'W', role: 1, tRefK: 1150.0, initTempK: 1150.0, pinInnerEquator: true
+    nPhi: 56, nPol: 12, matId: 'W', role: 1, tRefK: 1150.0, initTempK: 1150.0, pinInnerEquator: true
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([vesselSpec, divertorSpec]));
 
@@ -127,17 +127,17 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         const cx = minM[0] + (ix + 0.5) * dx;
         const cy = minM[1] + (iy + 0.5) * dy;
         const cz = minM[2] + (iz + 0.5) * dz;
-        const R = Math.max(1.2, Math.hypot(cx, cz));
+        const R = Math.max(0.35 * R0, Math.hypot(cx, cz));
         const dR = R - R0;
         const rhoNorm = Math.hypot(dR / a0, cy / (a0 * kappa));
         const o = ((iz * ny + iy) * nx + ix) * 12;
 
-        // Reference divergence-free 1/R toroidal B_phi + poloidal B_theta (scaled live on GPU by bFieldScale!)
+        // Exact toroidal divergence-free 1/R toroidal B_phi + (R0/R)-weighted poloidal B_theta (div(B) === 0!)
         const bPhi = bInitRefT * (R0 / R);
         const phi = Math.atan2(cz, cx);
         const rMin = Math.max(0.1, Math.hypot(dR, cy));
         const iRef = Math.max(0.5, params.plasmaCurrentMA) * 1e6 * Math.min(1.0, (rMin * rMin) / (a0 * a0));
-        const bPol = (4e-7 * Math.PI * iRef) / (2 * Math.PI * rMin);
+        const bPol = ((4e-7 * Math.PI * iRef) / (2 * Math.PI * rMin)) * (R0 / R);
         const eR = [Math.cos(phi), 0, Math.sin(phi)];
         const ePhi = [-Math.sin(phi), 0, Math.cos(phi)];
         const polX = -cy / rMin, polY = dR / rMin;
@@ -294,34 +294,83 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     };
   }
 
-  const rigidBuf = new Float32Array(48 * 16);
+  const rigidBuf = new Float32Array(256 * 16);
   function getRigidInstances() {
     let n = 0;
     const sc = scCircuit.getState();
     const mSc = UNIFIED_MAT_IDS[params.scMaterial] ?? UNIFIED_MAT_IDS.Nb3Sn;
-    const push = (px, py, pz, sx, sy, sz, matId, q, tempK, glow, kind = 0) => {
+    const mPf = UNIFIED_MAT_IDS.CoAl2O4_enamel;
+    const mSteel = UNIFIED_MAT_IDS['316LN'];
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
+    const mConc = UNIFIED_MAT_IDS.Concrete;
+    const push = (px, py, pz, sx, sy, sz, matId, q = [0, 0, 0, 1], tempK = 300, glow = 0, kind = 0, honorCut = 0) => {
+      if (n >= 256) return;
       const o = n * 16;
       rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
       rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
-      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
     };
-    // Central Solenoid (CS) superconducting stack — ZERO fake emissive glow at 4.5 K!
-    push(0, 0, 0, Math.max(0.55, R0 - a0 * 1.45), a0 * kappa * 1.38, Math.max(0.55, R0 - a0 * 1.45), mSc, [0, 0, 0, 1], 4.5, 0.0, 2);
-    for (let k = 0; k < nCoils; k += 1) {
-      const phi = (k / nCoils) * Math.PI * 2;
+    // 1. Ribbed Central Solenoid (CS) 6-Module Pancake Stack (strictly 4.5 K cryo, ZERO fake glow!)
+    const csR = Math.max(0.45, R0 - a0 * 1.56);
+    const csH = a0 * kappa * 1.40;
+    push(0, 0, 0, csR * 0.82, csH, csR * 0.82, mSteel, [0, 0, 0, 1], 4.5, 0.0, 2);
+    for (let m = 0; m < 6; m += 1) {
+      const ym = -csH * 0.78 + (m / 5) * (csH * 1.56);
+      push(0, ym, 0, csR * 1.05, csH * 0.38, csR * 1.05, mSc, [0, 0, 0, 1], sc.temps[0] || 4.5, 0.0, 5);
+    }
+
+    // 2. 18 Sculpted Curved D-Shaped Toroidal Field (TF) Coil Rings (`kind = 4` torus, cutaway-respecting!)
+    const nTfVis = 18;
+    const tfHalfR = a0 * 1.56;
+    const tfHalfY = a0 * kappa * 1.48;
+    for (let k = 0; k < nTfVis; k += 1) {
+      const phi = (k / nTfVis) * Math.PI * 2;
       const halfY = -phi * 0.5;
       const q = [0, Math.sin(halfY), 0, Math.cos(halfY)];
-      const tempK = sc.temps[k] || 4.5;
-      // Strictly physical Planck blackbody only (ZERO synthetic non-blackbody glow on cryogenic 4-32 K coils!)
-      const glow = 0.0;
-      const rOut = R0 + a0 * 1.48;
-      const rMid = R0 + a0 * 0.12;
-      const hCoil = a0 * kappa * 1.36;
-      push(rOut * Math.cos(phi), 0, rOut * Math.sin(phi), 0.24, hCoil, 0.34, mSc, q, tempK, glow, 0);
-      push(rMid * Math.cos(phi), hCoil, rMid * Math.sin(phi), a0 * 1.42, 0.24, 0.34, mSc, q, tempK, glow, 0);
-      push(rMid * Math.cos(phi), -hCoil, rMid * Math.sin(phi), a0 * 1.42, 0.24, 0.34, mSc, q, tempK, glow, 0);
+      const scIdx = Math.floor((k * nCoils) / nTfVis) % nCoils;
+      const tempK = sc.temps[scIdx] || 4.5;
+      push(R0 * Math.cos(phi), 0, R0 * Math.sin(phi), tfHalfR, tfHalfY, a0 * 0.72, mSc, q, tempK, 0.0, 4, 1.0);
+    }
+
+    // 3. 6 Horizontal Poloidal Field (PF-1..6) Superconducting Ring Coils built as crisp square-section
+    //    24-segment curved bands cleanly OUTSIDE the TF cage (no fat torus washer clipping; cutaway-locked!)
+    const pfRings = [
+      [R0 * 0.84, tfHalfY * 1.24],
+      [R0 * 1.44, tfHalfY * 1.00],
+      [R0 * 1.72, tfHalfY * 0.44],
+      [R0 * 1.72, -tfHalfY * 0.44],
+      [R0 * 1.44, -tfHalfY * 1.00],
+      [R0 * 0.84, -tfHalfY * 1.24]
+    ];
+    const pfSegs = 24;
+    const pfSecR = a0 * 0.24;
+    const pfSecH = a0 * 0.28;
+    for (const [rPf, yPf] of pfRings) {
+      const segHalfLen = rPf * Math.tan(Math.PI / pfSegs) * 1.06;
+      for (let s = 0; s < pfSegs; s += 1) {
+        const phi = ((s + 0.5) / pfSegs) * Math.PI * 2;
+        const halfY = -phi * 0.5;
+        const q = [0, Math.sin(halfY), 0, Math.cos(halfY)];
+        push(rPf * Math.cos(phi), yPf, rPf * Math.sin(phi), pfSecR, pfSecH, segHalfLen, mPf, q, 4.5, 0.0, 0, 1.0);
+      }
+    }
+
+    // 4. Concrete Cryostat Bioshield Base Pedestal & 4 Equatorial NBI/ECRH Diagnostic Port Ducts
+    const baseY = -tfHalfY * 1.24;
+    push(0, baseY, 0, R0 * 1.56, a0 * 0.35, R0 * 1.56, mConc, [0, 0, 0, 1], 300, 0, 5);
+    for (let p = 0; p < 6; p += 1) {
+      const phi = (p / 6) * Math.PI * 2 + 0.25;
+      const rLeg = R0 * 1.18;
+      push(rLeg * Math.cos(phi), baseY * 0.72, rLeg * Math.sin(phi), a0 * 0.20, Math.abs(baseY) * 0.34, a0 * 0.20, mSteel, [0, 0, 0, 1], 300, 0, 2);
+    }
+    for (let d = 0; d < 4; d += 1) {
+      const phi = (d / 4) * Math.PI * 2 + 0.5;
+      const halfY = -phi * 0.5;
+      const q = [0, Math.sin(halfY), 0, Math.cos(halfY)];
+      const rPort = R0 + a0 * 1.62;
+      push(rPort * Math.cos(phi), 0, rPort * Math.sin(phi), a0 * 0.52, a0 * 0.26, a0 * 0.26, mBrass, q, 340, 0, 3, 1.0);
     }
     return { instances: rigidBuf, count: n };
   }

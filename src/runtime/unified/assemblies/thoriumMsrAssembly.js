@@ -250,20 +250,74 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     };
   }
 
-  const rigidBuf = new Float32Array(24 * 16);
+  const rigidBuf = new Float32Array(128 * 16);
   function getRigidInstances() {
     let n = 0;
-    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, kind = 2) => {
+    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, kind = 2, q = [0, 0, 0, 1], glow = 0, honorCut = 0) => {
+      if (n >= 128) return;
       const o = n * 16;
       rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
-      rigidBuf[o + 8] = 0; rigidBuf[o + 9] = 0; rigidBuf[o + 10] = 0; rigidBuf[o + 11] = 1;
-      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = 0; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
     };
-    push(0, -2.05, 0, 2.0, 0.52, 2.0, UNIFIED_MAT_IDS.HastelloyN, 550 + (lastTel.drainFraction || 0) * 350, 2);
-    push(0, -1.0, 0, 0.46, 0.35, 0.46, UNIFIED_MAT_IDS.FLiBe, Math.max(550, lastTel.freezePlugTempK || 620), 2);
-    push(0, 0.8, 0, 0.92, 1.25, 0.92, UNIFIED_MAT_IDS.C_graphite, Math.max(600, (lastTel.saltTempK || 920) * 0.92), 2);
+    const mHast = UNIFIED_MAT_IDS.HastelloyN;
+    const mGraph = UNIFIED_MAT_IDS.C_graphite;
+    const mFlibe = UNIFIED_MAT_IDS.FLiBe;
+    const mBlue = UNIFIED_MAT_IDS.CoAl2O4_enamel;
+    const mBlack = UNIFIED_MAT_IDS.Fe3O4;
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
+    const mConc = UNIFIED_MAT_IDS.Concrete;
+    const saltT = Math.max(600, lastTel.saltTempK || 920);
+    const plugT = Math.max(550, lastTel.freezePlugTempK || 715);
+    const plugFrozen = plugT < FLIBE_MELT_K;
+    const drainF = Math.max(0, Math.min(1, lastTel.drainFraction || 0));
+
+    // 1. Bolted Upper/Lower Hastelloy-N Reactor Vessel Flange Rings & Dished Vessel Heads (cutaway-locked!)
+    push(0, 2.40, 0, 1.98, 0.30, 1.98, mHast, saltT * 0.72, 5, [0, 0, 0, 1], 0, 1.0);
+    push(0, -0.78, 0, 1.98, 0.30, 1.98, mHast, saltT * 0.75, 5, [0, 0, 0, 1], 0, 1.0);
+    push(0, 2.44, 0, 1.72, 0.42, 1.72, mHast, saltT * 0.70, 9, [0, 0, 0, 1], 0, 1.0);
+    push(0, -0.80, 0, 1.72, 0.34, 1.72, mHast, saltT * 0.75, 9, [0, 0, 0, 1], 0, 1.0);
+
+    // 2. 19-Column Hexagonal C_graphite Moderator Matrix inside Molten Core
+    const hexPts = [[0, 0]];
+    for (let k = 0; k < 6; k += 1) {
+      const a = (k / 6) * Math.PI * 2;
+      hexPts.push([0.56 * Math.cos(a), 0.56 * Math.sin(a)]);
+    }
+    for (let k = 0; k < 12; k += 1) {
+      const a = (k / 12) * Math.PI * 2;
+      hexPts.push([1.08 * Math.cos(a), 1.08 * Math.sin(a)]);
+    }
+    for (const [hx, hz] of hexPts) {
+      push(hx, 0.80, hz, 0.16, 1.32, 0.16, mGraph, saltT * 0.94, 2);
+    }
+
+    // 3. Freeze Plug Drain Neck (100% honest Planck emission at live GPU plugT!) + Side Air-Blast Cooling Blower Duct
+    push(0, -1.16, 0, 0.38, 0.38, 0.38, mFlibe, plugT, 2);
+    push(0, -1.16, 0, 0.46, 0.24, 0.46, plugFrozen && params.freezePlugCoolingOn ? mBlue : mBrass, plugT * 0.85, 5);
+    // Air-blast cooling blower duct pointed at Freeze Plug throat
+    push(-1.35, -1.16, 0, 0.68, 0.18, 0.18, mBlue, 320, 3);
+    push(-2.05, -1.16, 0, 0.28, 0.36, 0.36, mBlack, 310, 3);
+
+    // 4. Wide Ribbed Subcritical Hastelloy-N Dump Tank sitting in Concrete Catch-Basin Vault
+    const dumpT = 560 + drainF * (saltT - 560);
+    push(0, -2.18, 0, 2.25, 0.54, 2.25, mHast, dumpT, 2);
+    push(0, -1.68, 0, 2.38, 0.18, 2.38, mHast, dumpT * 0.92, 5);
+    push(0, -2.22, 0, 2.42, 0.14, 2.42, mBrass, dumpT * 0.88, 5);
+    push(0, -2.86, 0, 2.85, 0.22, 2.85, mConc, 320, 2);
+
+    // 5. Primary Salt-to-Salt Heat Exchanger (HX) Vessel, Salt Pump Volute & Hot/Cold Leg Transfer Loop
+    push(3.25, 0.80, 0, 0.72, 1.55, 0.72, mHast, saltT * 0.85, 2);
+    push(3.25, 2.35, 0, 0.71, 0.32, 0.71, mHast, saltT * 0.82, 9);
+    push(3.25, -0.75, 0, 0.71, 0.32, 0.71, mHast, saltT * 0.78, 9);
+    push(3.25, 1.85, 0, 0.82, 0.18, 0.82, mBrass, saltT * 0.80, 5);
+    push(3.25, -0.25, 0, 0.82, 0.18, 0.82, mBrass, saltT * 0.76, 5);
+    // Hot-leg top transfer pipe & Cold-leg bottom return pipe + Cobalt-Blue Salt Pump housing
+    push(2.35, 1.85, 0, 0.78, 0.20, 0.20, mHast, saltT * 0.92, 3);
+    push(2.35, -0.25, 0, 0.78, 0.20, 0.20, mHast, saltT * 0.78, 3);
+    push(2.45, 2.22, 0, 0.36, 0.38, 0.36, mBlue, 360, 2);
     return { instances: rigidBuf, count: n };
   }
 
@@ -290,8 +344,8 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
 
     // Evolve Th-232 -> Pa-233 -> U-233 inventory from live GPU thermal fission power & breeding ratio
-    if (nTel.hasReadback && nTel.thermalPowerMW > 0) {
-      const dtEff = dt * Math.max(1.0, params.batemanTimeScale);
+    if (nTel.hasReadback && nTel.thermalPowerMW > 0 && params.batemanTimeScale > 0) {
+      const dtEff = dt * Math.max(0.0, params.batemanTimeScale);
       const u233BurnKg = (nTel.thermalPowerMW * 1.215e-8) * dtEff; // 1.05 g U-233 / MWd = 1.215e-8 kg/(MW*s)
       const thCaptureKg = u233BurnKg * Math.max(0.0, nTel.breedingRatio || 0);
       const paDecayKg = pa233InventoryKg * (1.0 - Math.exp(-Math.min(10.0, (Math.LN2 / (27.0 * 86400.0)) * dtEff)));

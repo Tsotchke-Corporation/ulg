@@ -389,9 +389,9 @@ struct ShellParams {
   p2: vec4<f32>,
 };
 
-// Fixed-point atomic nodal accumulators (12 i32/node: fx, fy, fz, kx, ky, kz, fext_x, fext_y, fext_z, temp_10x, 0, 0)
+// Fixed-point atomic nodal accumulators (12 i32/node + 1 i32/elem read-only stiffness snapshot at tail)
 // and atomic cell FSI coupling (4 i32/cell: q_wall_0p1_wm3, intact_cnt, total_cnt, zr_area_1000x)
-// Strictly 7 storage buffers (<= 8 Apple Metal cap!)
+// Strictly 8 storage buffers (<= 8 Apple Metal cap!)
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
 @group(0) @binding(1) var<uniform> sp: ShellParams;
 @group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
@@ -401,6 +401,7 @@ struct ShellParams {
 @group(0) @binding(6) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(7) var<storage, read_write> fsi_coup: array<atomic<i32>>;
 @group(0) @binding(8) var<storage, read_write> plastic: array<vec4<f32>>; // (ep_xx, ep_yy, ep_xy, 0) true J2 plastic strain!
+@group(0) @binding(9) var<storage, read> adj_elems: array<vec4<u32>>;     // (nbElem0, nbElem1, nbElem2, 0) for tear-free hinges!
 
 fn sample_fluid_cell_idx(p: vec3<f32>) -> u32 {
   let rel = (p - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz);
@@ -415,10 +416,11 @@ fn add_node_force(ni: u32, f: vec3<f32>, k_vec: vec3<f32>) {
   let fx = i32(clamp(round(f.x * q_f), -1.0e9, 1.0e9));
   let fy = i32(clamp(round(f.y * q_f), -1.0e9, 1.0e9));
   let fz = i32(clamp(round(f.z * q_f), -1.0e9, 1.0e9));
-  // 1e-4 stiffness quantum gives >100x INT32_MAX headroom even on 240 mm 316LN reactor casings!
-  let kx = i32(clamp(round(max(0.0, k_vec.x) * 1.0e-4), 0.0, 5.0e8));
-  let ky = i32(clamp(round(max(0.0, k_vec.y) * 1.0e-4), 0.0, 5.0e8));
-  let kz = i32(clamp(round(max(0.0, k_vec.z) * 1.0e-4), 0.0, 5.0e8));
+  // 1e-3 stiffness quantum (1 kN/m precision!) preserves thin-plate bending hinge stiffness AND guarantees
+  // zero i32 atomicAdd overflow even on 240 mm 316LN reactor casings (6 * 2e8 = 1.2e9 < INT32_MAX)!
+  let kx = i32(clamp(round(max(0.0, k_vec.x) * 1.0e-3), 0.0, 2.0e8));
+  let ky = i32(clamp(round(max(0.0, k_vec.y) * 1.0e-3), 0.0, 2.0e8));
+  let kz = i32(clamp(round(max(0.0, k_vec.z) * 1.0e-3), 0.0, 2.0e8));
   let base = ni * 12u;
   if (fx != 0) { atomicAdd(&force_acc[base + 0u], fx); }
   if (fy != 0) { atomicAdd(&force_acc[base + 1u], fy); }
@@ -461,6 +463,13 @@ fn clear_shell_accumulators(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0u; k < 12u; k = k + 1u) {
       atomicStore(&force_acc[base + k], 0);
     }
+  }
+  // Snapshot per-element effective stiffness into race-free tail slot so shared hinges see exact neighbor rupture!
+  if (i < sp.counts.y) {
+    let el_s = elems[i];
+    let dmg_s = clamp(el_s.state.z, 0.0, 1.0);
+    let eff_s = max(0.0, el_s.geom1.w * (1.0 - dmg_s) * (1.0 - dmg_s));
+    atomicStore(&force_acc[sp.counts.x * 12u + i], i32(round(eff_s * 10000.0)));
   }
 }
 
@@ -567,16 +576,19 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     if (flux_match && abs(sp.p1.y) > 1e-6 && intact > 0.5) {
       T_e = clamp(T_e + (sp.p1.y * A0 * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
     }
-  } else if (flux_match && (abs(sp.p1.y) > 1e-6 || (sp.p0.w > 0.0 && abs(T_e - sp.p1.z) > 0.05))) {
-    // Exact unconditionally-stable exponential thermal integration for uniform heat flux + active convective cooling!
+  } else {
+    // Active convective cooling runs on ALL roles; external incident heat flux applies strictly on intact flux_match panels!
+    let q_flux_eff = select(0.0, sp.p1.y, flux_match && intact > 0.5);
     let h_ext = max(0.0, sp.p0.w);
-    let c_th = max(1.0, mass_e * cp_e);
-    if (h_ext > 1e-6) {
-      let t_eq_ext = sp.p1.z + sp.p1.y / h_ext;
-      let relax = 1.0 - exp(-min(40.0, (h_ext * A0 * dt) / c_th));
-      T_e = clamp(T_e + relax * (t_eq_ext - T_e), 10.0, 6000.0);
-    } else {
-      T_e = clamp(T_e + (sp.p1.y * A0 * dt) / c_th, 10.0, 6000.0);
+    if (abs(q_flux_eff) > 1e-6 || (h_ext > 1e-6 && abs(T_e - sp.p1.z) > 0.05)) {
+      let c_th = max(1.0, mass_e * cp_e);
+      if (h_ext > 1e-6) {
+        let t_eq_ext = sp.p1.z + q_flux_eff / h_ext;
+        let relax = 1.0 - exp(-min(40.0, (h_ext * A0 * dt) / c_th));
+        T_e = clamp(T_e + relax * (t_eq_ext - T_e), 10.0, 6000.0);
+      } else {
+        T_e = clamp(T_e + (q_flux_eff * A0 * dt) / c_th, 10.0, 6000.0);
+      }
     }
   }
 
@@ -749,11 +761,13 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let y_eff_post = y_base + h_iso * eq_pl;
   let k_b = 0.5 * c_plane_undam * h_m;
   let h_b = 0.5 * h_iso * h_m;
-  let D_bend = (E_pa * h_m * h_m * h_m) / max(1e-6, 12.0 * (1.0 - nu * nu)) * eff_stiff_post;
+  let D_bend_undam = (E_pa * h_m * h_m * h_m) / max(1e-6, 12.0 * (1.0 - nu * nu));
   let edge_a = array<u32, 3>(n0, n1, n2);
   let edge_b = array<u32, 3>(n1, n2, n0);
   let edge_c = array<u32, 3>(n2, n0, n1);
   let edge_opp = array<u32, 3>(el.adj_nodes.x, el.adj_nodes.y, el.adj_nodes.z);
+  let adj_e_v = adj_elems[min(e, max(1u, arrayLength(&adj_elems)) - 1u)];
+  let edge_nb_e = array<u32, 3>(adj_e_v.x, adj_e_v.y, adj_e_v.z);
   var rest_ang = array<f32, 3>(el.geom0.z, el.geom0.w, el.geom1.x);
 
   var sigma_b_eff_max = 0.0;
@@ -763,6 +777,10 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     let eb = edge_b[le];
     let opp = edge_opp[le];
     if (opp == 0xffffffffu) { continue; }
+    let nb_e = edge_nb_e[le];
+    let nb_stiff = select(eff_stiff_post, f32(atomicLoad(&force_acc[sp.counts.x * 12u + nb_e])) * 1.0e-4, nb_e < sp.counts.y);
+    let hinge_stiff = min(eff_stiff_post, nb_stiff);
+    if (hinge_stiff <= 1.0e-5) { continue; }
     let ec = edge_c[le];
 
     // Translation-invariant relative hinge edge vectors
@@ -803,8 +821,8 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
 
     if (ea >= eb) { continue; }
 
-    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness with exact elastic springback around rest_ang[le]!
-    let k_h = ((2.0 / 3.0) * D_bend * L * L) / max(1e-8, A12);
+    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness with exact neighbor tear release!
+    let k_h = ((2.0 / 3.0) * (D_bend_undam * hinge_stiff) * L * L) / max(1e-8, A12);
     let tau = -k_h * d_theta;
 
     // Exact analytical dihedral gradients (d(theta)/dx_k; sum == 0, sum x x grad == 0!)
@@ -872,26 +890,21 @@ fn integrate_shell_nodes(@builtin(global_invocation_id) gid: vec3<u32>) {
     f32(atomicLoad(&force_acc[base + 2u])) * inv_qf
   );
   let k_vec = max(vec3<f32>(0.0), vec3<f32>(
-    f32(atomicLoad(&force_acc[base + 3u])) * 1.0e4,
-    f32(atomicLoad(&force_acc[base + 4u])) * 1.0e4,
-    f32(atomicLoad(&force_acc[base + 5u])) * 1.0e4
+    f32(atomicLoad(&force_acc[base + 3u])) * 1.0e3,
+    f32(atomicLoad(&force_acc[base + 4u])) * 1.0e3,
+    f32(atomicLoad(&force_acc[base + 5u])) * 1.0e3
   ));
 
   let dt = max(1e-7, sp.p0.x);
   let m = 1.0 / inv_m;
   let damp_rate = max(0.0, sp.p0.z); // Physical substep-invariant damping rate (1/s)
-  // Adaptive-Restart Polyak Heavy-Ball diagonally-preconditioned dynamic relaxation (O'Donoghue & Candes 2015):
-  //   du = f_net / (m/dt^2 + 3.0*k_vec) + beta_axis * du_prev
-  // Resets momentum per-axis on overshoot (f_net * du_prev < 0), eliminating all membrane/hinge ringing!
+  // Rotationally-invariant Adaptive-Restart Polyak Heavy-Ball diagonally-preconditioned dynamic relaxation
+  // (O'Donoghue & Candes 2015): restarts cleanly whenever dot(f_net, du_prev) <= 0 (immune to f32 tangential noise)!
   let beta_max = clamp(1.0 / (1.0 + damp_rate * dt), 0.0, 0.88);
   let du_prev = nd.vel_bc.xyz * dt;
-  let beta_v = vec3<f32>(
-    select(0.0, beta_max, f_net.x * du_prev.x > 0.0),
-    select(0.0, beta_max, f_net.y * du_prev.y > 0.0),
-    select(0.0, beta_max, f_net.z * du_prev.z > 0.0)
-  );
+  let beta_s = select(0.0, beta_max, dot(f_net, du_prev) > 0.0);
   let denom = vec3<f32>(m / (dt * dt)) + 3.0 * k_vec;
-  var du = (f_net / max(vec3<f32>(1e-6), denom)) + beta_v * du_prev;
+  var du = (f_net / max(vec3<f32>(1e-6), denom)) + beta_s * du_prev;
 
   // Enforce kinematic sliding boundary conditions cleanly (bit 4 = axial-X fixed, bit 2 = axial-Y fixed)
   if ((bc & 4u) != 0u) {
@@ -933,6 +946,7 @@ struct ShellParams {
 var<workgroup> sh_s0: array<vec4<f32>, 64>; // max_vm, max_disp, max_T, breach_area_m2
 var<workgroup> sh_s1: array<vec4<f32>, 64>; // res_sq, f_ext_sq, intact_sum, thermal_energy_j
 var<workgroup> sh_s2: array<vec4<f32>, 64>; // role1_max_T, max_eq_pl, role1_intact_sum, role1_count
+var<workgroup> sh_s3: array<f32, 64>;       // role0_max_vm
 
 @compute @workgroup_size(64)
 fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -954,6 +968,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var max_eq_pl = 0.0;
   var role1_intact_sum = 0.0;
   var role1_count = 0.0;
+  var role0_max_vm = 0.0;
 
   for (var e = lidx; e < n_elems; e = e + 64u) {
     let el = elems[e];
@@ -963,7 +978,9 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     max_vm = max(max_vm, el.state.x);
     max_eq_pl = max(max_eq_pl, el.state.y);
     max_t = max(max_t, el.state.w);
-    if (role_u == 1u) {
+    if (role_u == 0u) {
+      role0_max_vm = max(role0_max_vm, el.state.x);
+    } else if (role_u == 1u) {
       role1_max_t = max(role1_max_t, el.state.w);
       role1_intact_sum = role1_intact_sum + el.geom1.w;
       role1_count = role1_count + 1.0;
@@ -994,6 +1011,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_s0[lidx] = vec4<f32>(max_vm, max_disp, max_t, breach_a);
   sh_s1[lidx] = vec4<f32>(res_sq, fext_sq, intact_sum, therm_e);
   sh_s2[lidx] = vec4<f32>(role1_max_t, max_eq_pl, role1_intact_sum, role1_count);
+  sh_s3[lidx] = role0_max_vm;
   workgroupBarrier();
 
   var stride = 32u;
@@ -1006,6 +1024,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_s0[lidx] = vec4<f32>(max(a0.x, b0.x), max(a0.y, b0.y), max(a0.z, b0.z), a0.w + b0.w);
       sh_s1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
       sh_s2[lidx] = vec4<f32>(max(a2.x, b2.x), max(a2.y, b2.y), a2.z + b2.z, a2.w + b2.w);
+      sh_s3[lidx] = max(sh_s3[lidx], sh_s3[lidx + stride]);
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -1020,7 +1039,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[0] = vec4<f32>(sh_s0[0].x, sh_s0[0].y, sh_s0[0].z, sh_s0[0].w);
     metrics_out[1] = vec4<f32>(rel_res, intact_frac, res_n, f32(n_elems));
     metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, sh_s2[0].x, sh_s2[0].y);
-    metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, 0.0, 0.0);
+    metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, sh_s3[0], 0.0);
   }
 }
 `;
@@ -1054,7 +1073,8 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const redBgl = device.createBindGroupLayout({
@@ -1102,7 +1122,7 @@ export function createUnifiedStructuralFsiOperator(world, {
   });
   const forceAccBuf = device.createBuffer({
     label: `${world.label}-shell-force-acc`,
-    size: Math.max(64, world.solidNodeCount * 48),
+    size: Math.max(64, (world.solidNodeCount * 12 + world.solidElemCount) * 4),
     usage: GPU_BUFFER_USAGE.STORAGE
   });
   const plasticBuf = device.createBuffer({
@@ -1132,7 +1152,8 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 5, resource: { buffer: forceAccBuf } },
       { binding: 6, resource: { buffer: fluidBuf } },
       { binding: 7, resource: { buffer: world.fsiCellCouplingBuf } },
-      { binding: 8, resource: { buffer: plasticBuf } }
+      { binding: 8, resource: { buffer: plasticBuf } },
+      { binding: 9, resource: { buffer: world.solidAdjElemsBuf } }
     ]
   });
 
@@ -1152,6 +1173,7 @@ export function createUnifiedStructuralFsiOperator(world, {
 
   const wgNodes = Math.max(1, Math.ceil(world.solidNodeCount / 64));
   const wgElems = Math.max(1, Math.ceil(world.solidElemCount / 64));
+  const wgClear = Math.max(wgNodes, wgElems);
   const wgCells = Math.max(1, Math.ceil(world.grid.cellCount / 64));
 
   const state = {
@@ -1170,6 +1192,7 @@ export function createUnifiedStructuralFsiOperator(world, {
   let lastMetrics = {
     hasReadback: false,
     maxVonMisesMPa: 0,
+    role0MaxVonMisesMPa: 0,
     maxDispM: 0,
     maxTempK: world.ambientTempK,
     role1MaxTempK: 0,
@@ -1226,7 +1249,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     }
     for (let s = 0; s < nSub; s += 1) {
       pass.setPipeline(clearPipe);
-      pass.dispatchWorkgroups(wgNodes);
+      pass.dispatchWorkgroups(wgClear);
       pass.setPipeline(asmPipe);
       pass.dispatchWorkgroups(wgElems);
       pass.setPipeline(intPipe);
@@ -1250,6 +1273,7 @@ export function createUnifiedStructuralFsiOperator(world, {
           lastMetrics = {
             hasReadback: true,
             maxVonMisesMPa: f[0] * 1e-6,
+            role0MaxVonMisesMPa: f[14] * 1e-6,
             maxDispM: f[1],
             maxTempK: f[2],
             breachAreaM2: f[3],

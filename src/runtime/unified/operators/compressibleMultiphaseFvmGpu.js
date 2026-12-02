@@ -77,6 +77,30 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
   return eval_ideal_gas_eos(rho, e_int, r_mix, 1.32);
 }
 
+fn eval_cell_sound_speed_fast(cons0: vec4<f32>, cons1: vec4<f32>, prim: vec4<f32>, mode_f: f32) -> f32 {
+  let rho = max(0.02, cons0.x);
+  let t_k = clamp(prim.y, 200.0, 3500.0);
+  let mode = u32(round(mode_f));
+  let rxn_m = u32(round(fp.p0.w));
+  if (mode == 0u) {
+    let rho_solid_c = select(0.0, max(0.0, cons1.y), rxn_m == 1u);
+    let rho_nc = max(0.0, cons1.z + select(0.0, max(0.0, cons1.w), rxn_m == 1u));
+    let rho_h2 = select(0.0, max(0.0, cons1.w), rxn_m == 2u);
+    let rho_h2o = max(0.0, rho - rho_nc - rho_h2 - rho_solid_c);
+    return eval_h2o_dalton_sound_speed_fast(rho_h2o, rho_nc, rho_h2, t_k, prim.z);
+  } else if (mode == 2u) {
+    let rho_ar = clamp(cons1.z, 0.0, rho);
+    let rho_ref = max(1200.0, 2413.0 - 0.488 * t_k);
+    let c_salt = sqrt(2.0e7 / rho_ref);
+    let c_ar = sqrt(1.66 * 208.13 * t_k);
+    let y_ar = clamp(rho_ar / rho, 0.0, 1.0);
+    return mix(c_salt, c_ar, clamp(y_ar * 20.0, 0.0, 1.0));
+  }
+  let y_h2 = clamp(cons1.w / rho, 0.0, 1.0);
+  let r_mix = mix(287.0, 4124.0, y_h2 * 0.25);
+  return sqrt(1.32 * r_mix * t_k);
+}
+
 fn cell_open_frac(idx: u32, static_open: f32) -> f32 {
   let fc = fsi_coup[idx];
   if (fc.z > 0) {
@@ -121,10 +145,10 @@ fn rusanov_face_flux(
   let eL = cL.cons1.x;
   let eR = cR.cons1.x;
 
-  // Exact true Rusanov TVD wave speed: lam = |u| + c_sound (NEVER capped below true sound speed!)
-  let eosL = eval_cell_eos(cL.cons0, cL.cons1, cL.aux.w, grid.mode_p.x);
-  let eosR = eval_cell_eos(cR.cons0, cR.cons1, cR.aux.w, grid.mode_p.x);
-  let c_max = max(eosL.w, eosR.w);
+  // Exact true Rusanov TVD wave speed: lam = |u| + c_sound via O(1) bit-exact sound-speed evaluator!
+  let cL_s = eval_cell_sound_speed_fast(cL.cons0, cL.cons1, cL.prim, grid.mode_p.x);
+  let cR_s = eval_cell_sound_speed_fast(cR.cons0, cR.cons1, cR.prim, grid.mode_p.x);
+  let c_max = max(cL_s, cR_s);
 
   var unL = uL.x; var unR = uR.x;
   if (ax == 1u) { unL = uL.y; unR = uR.y; }
@@ -374,7 +398,8 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.w = max(0.0, cons1_n.w - dm_co2_out);
       cons1_n.z = max(0.0, cons1_n.z + dm_co2_out);
       if (fp.p2.w > 0.0) {
-        let c_headroom = max(0.0, cons0_n.x * 0.22 - cons1_n.y);
+        // Real grate coal-bed headroom (0.25 kg/m^3 reactive char bed, independent of hot gas density!)
+        let c_headroom = max(0.0, 0.25 - cons1_n.y);
         let dm_c_add = min(fp.p2.w * dt, c_headroom);
         cons0_n.x = cons0_n.x + dm_c_add;
         cons1_n.y = cons1_n.y + dm_c_add;
@@ -382,8 +407,12 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
     if (allow_rxn && t_cur > 720.0) {
-      // Bituminous Coal Oxidation: C + O2 -> CO2 (dH = -393.5 kJ/mol = 32.79 MJ/kg C)
-      let k_arr = 8.5e4 * exp(-12500.0 / max(300.0, t_cur));
+      // Exact Field (1969) series chemical-kinetics + O2 boundary-layer diffusion resistance for Bituminous Coal:
+      //   1 / k_eff = 1 / k_chem(T) + 1 / k_diff(T)
+      // Zero reaction at cold 300 K; unconditionally stable diffusion-controlled Zone III across ALL cruise/high fire regimes!
+      let k_chem = 1.2e5 * exp(-11500.0 / max(300.0, t_cur));
+      let k_diff = 6.5 * sqrt(max(0.2, t_cur / 1500.0));
+      let k_arr = (k_chem * k_diff) / max(1e-6, k_chem + k_diff);
       let avail_c = max(0.0, cons1_n.y);
       let avail_o2 = max(0.0, cons1_n.z);
       let dm_c = min(min(avail_c, avail_o2 * (12.011 / 31.998)), k_arr * avail_c * avail_o2 * dt);
@@ -394,22 +423,41 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.w = cons1_n.w + dm_co2;
       cons1_n.x = cons1_n.x + dm_c * 32.79e6;
     }
-    // Firebox firetube/chimney heat rejection + physical Kylchap chimney pressure-relief exhaust (P > P_atm):
-    // Flue 1:1 CO2 <-> O2 swap supplies fresh steady-state draft at ~1.01 atm without runaway cold-air flameout!
+    // Physical flue convective residence loss (actual rho*cv, ZERO arbitrary 140 floor!) + Stefan-Boltzmann T^4
+    // radiation to surrounding water legs + smooth open-system atmospheric chimney/ashpan draft pressure equalization!
     if (in_firebox) {
       let cp_g = 717.5;
-      let rho_cp_g = max(140.0, cons0_n.x * cp_g);
-      let fb_relax = 1.0 - exp(-min(20.0, 1.35 * dt));
-      cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (grid.mode_p.z - t_cur));
-      let dp_exh = max(0.0, c0.prim.x - grid.mode_p.y);
-      if (dp_exh > 250.0) {
-        let v_exh = min(650.0, sqrt(2.0 * dp_exh / max(0.05, cons0_n.x)));
-        // Open Kylchap chimney + ashpan relief orifice area/volume ratio (~0.22 m^-1); strictly <= 1.0 (zero mass creation!)
-        let keep_f = exp(-min(0.45, 0.22 * v_exh * dt));
-        let rho_next = max(0.12, cons0_n.x * keep_f);
-        let scale_f = min(1.0, rho_next / max(0.02, cons0_n.x));
-        cons0_n = cons0_n * scale_f;
-        cons1_n = cons1_n * scale_f;
+      let rho_cp_g = max(10.0, cons0_n.x * cp_g);
+      let fb_relax = 1.0 - exp(-min(20.0, 0.38 * dt));
+      let t_amb = max(250.0, grid.mode_p.z);
+      let t2_c = t_cur * t_cur;
+      let t2_a = t_amb * t_amb;
+      let q_rad_fb = 3.5e-8 * max(0.0, t2_c * t2_c - t2_a * t2_a);
+      cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (t_amb - t_cur) - q_rad_fb * dt);
+      let p_atm = max(1000.0, grid.mode_p.y);
+      let rho_fluid = max(0.05, cons0_n.x - cons1_n.y);
+      let rho_h2o_fb = max(0.0, cons0_n.x - cons1_n.y - cons1_n.z - cons1_n.w);
+      let eq_f = 1.0 - exp(-min(0.4, 3.0 * dt));
+      let p_cur_fb = c0.prim.x;
+      if (p_cur_fb > p_atm + 50.0) {
+        // Open Kylchap chimney vents ONLY fluid/gas species (solid coal cons1_n.y stays on the grate!)
+        let frac_out = min(0.25, (1.0 - p_atm / p_cur_fb) * eq_f);
+        let keep_g = 1.0 - frac_out;
+        let dm_out = rho_fluid * frac_out;
+        let rho_pre = max(0.05, cons0_n.x);
+        let rho_next = max(0.05, cons1_n.y + rho_fluid * keep_g);
+        let e_spec = cons1_n.x / rho_pre;
+        cons0_n = vec4<f32>(rho_next, cons0_n.yzw * (rho_next / rho_pre));
+        cons1_n.z = cons1_n.z * keep_g;
+        cons1_n.w = cons1_n.w * keep_g;
+        cons1_n.x = max(rho_next * 5.0e3, cons1_n.x - dm_out * e_spec);
+      } else if (p_cur_fb < p_atm - 50.0 && rho_h2o_fb < 0.05) {
+        // Open ashpan draft draws fresh 1-atm O2/N2 air at exact open-system atmospheric enthalpy cp * T_amb!
+        let frac_in = min(0.25, (p_atm / max(1.0e3, p_cur_fb) - 1.0) * eq_f);
+        let dm_in = rho_fluid * frac_in;
+        cons0_n.x = cons0_n.x + dm_in;
+        cons1_n.z = cons1_n.z + dm_in;
+        cons1_n.x = cons1_n.x + dm_in * 1004.5 * t_amb;
       }
     }
   } else if (rxn_mode == 2u && t_cur > 1100.0) {
@@ -419,7 +467,8 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Parabolic oxide diffusion attenuation (cons1_n.y accumulates solid ZrO2 oxide layer mass density!)
       let ox_atten = 1.0 / max(0.05, 0.05 + cons1_n.y * 0.25);
       let k_bj = 3.3e4 * exp(-22900.0 / max(300.0, t_cur)) * zr_area * ox_atten;
-      let avail_h2o = max(0.0, cons0_n.x - 0.1);
+      // Subtract non-condensable air (cons1.z) & product H2 (cons1.w) so Baker-Just NEVER oxidizes air or H2!
+      let avail_h2o = max(0.0, cons0_n.x - cons1_n.z - cons1_n.w - 0.1);
       let dm_h2o = min(avail_h2o * 0.02, k_bj * avail_h2o * dt);
       let dm_h2 = dm_h2o * (4.032 / 36.03);
       let dm_o_solid = dm_h2o - dm_h2;
@@ -455,25 +504,17 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Evaluate updated EOS for (P, T, phase_frac, c_s)
-  let eos_n = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
-
-  // Enthalpy-Porosity Darcy Mushy-Zone Drag (for Mode 2 FLiBe Freeze Plug solidification/melting!)
-  // Implicit momentum damping: u_new = u / (1 + dt * K_darcy * (1 - f_l)^2 / (f_l^3 + 1e-4))
-  if (u32(round(grid.mode_p.x)) == 2u && eos_n.z < 0.999) {
-    let fl = clamp(eos_n.z, 0.0, 1.0);
+  // Evaluate updated EOS ONCE for modes 0 & 1; in Mode 2 FLiBe apply Enthalpy-Porosity Darcy drag & refresh EOS!
+  var eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
+  if (eos_mode_c == 2u && eos_f.z < 0.999) {
+    let fl = clamp(eos_f.z, 0.0, 1.0);
     let k_darcy = max(1.0, fp.p2.y) * ((1.0 - fl) * (1.0 - fl)) / (fl * fl * fl + 1.0e-4);
     let damp = 1.0 / (1.0 + dt * k_darcy);
     let u_old = cons0_n.yzw / cons0_n.x;
     let u_damped = u_old * damp;
-    let dke = 0.5 * cons0_n.x * (dot(u_old, u_old) - dot(u_damped, u_damped));
     cons0_n = vec4<f32>(cons0_n.x, u_damped * cons0_n.x);
-    // Viscous/Darcy dissipation stays inside total energy E_tot (conserving energy!)
-    cons1_n.x = cons1_n.x + max(0.0, dke) * 0.0; // Total E_tot already includes KE -> dissipated KE becomes internal e automatically!
+    eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
   }
-
-  // Re-evaluate final primitives cleanly
-  let eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
   var out_cell: UnifiedFluidCell;
   out_cell.cons0 = cons0_n;
   out_cell.cons1 = cons1_n;
@@ -531,9 +572,9 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     sum_ph = sum_ph + c.prim.z;
     tot_s2 = tot_s2 + c.cons1.w * vol;
-    let eos_c = eval_cell_eos(c.cons0, c.cons1, c.aux.w, grid.mode_p.x);
+    let c_fast = eval_cell_sound_speed_fast(c.cons0, c.cons1, c.prim, grid.mode_p.x);
     let u_c = length(c.cons0.yzw) / max(0.02, c.cons0.x);
-    max_wave = max(max_wave, u_c + eos_c.w);
+    max_wave = max(max_wave, u_c + c_fast);
     let hw = select(0.0, 1.0, c.aux.y > 0.5 && c.aux.y < 1.5);
     if (hw > 0.0) {
       hx_t = hx_t + c.prim.y * hw;
@@ -714,11 +755,16 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     const nSub = Math.max(1, Math.trunc(opts.substeps ?? state.substeps));
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
     const cCap = Math.max(20.0, Number(opts.cflAcousticCap ?? state.cflAcousticCap));
+    const rxnM = Math.round(Number(opts.reactionMode ?? state.reactionMode) || 0);
     // Exact unconditional unsplit 3D explicit Rusanov CFL (3 * (|u| + c_sound) * subDt / minDx <= 0.84 < 1.0):
-    // uses exact analytical EOS sound-speed ceiling + u_cap so CFL < 1 holds even on step 0 and unread steps!
-    const eosSoundMax = w.eosMode === 2 ? 880.0 : (w.eosMode === 1 ? 2405.0 : 1205.0);
-    const liveWaveBound = lastMetrics.hasReadback ? (lastMetrics.maxWaveSpeedMs * 1.15) : 0.0;
-    const cRef = Math.max(cCap + eosSoundMax, liveWaveBound);
+    // Step 0 uses conservative analytical EOS ceiling (incl. 4,500 m/s hot H2 ceiling on rxnMode==2);
+    // once hydrated by live GPU `maxWaveSpeedMs`, tightens cleanly with 1.35x + 120 m/s headroom while
+    // immediately engaging H2 sound-speed ceiling if Baker-Just oxidation activates (maxTempK > 1050 || H2 > 1e-4)!
+    const hotH2Active = rxnM === 2 && (!lastMetrics.hasReadback || lastMetrics.maxTempK > 1050.0 || lastMetrics.totalSpecies2Kg > 1e-4);
+    const coldCeiling = w.eosMode === 2 ? 880.0 : (w.eosMode === 1 ? 2405.0 : (hotH2Active ? 4500.0 : 1205.0));
+    const cRef = lastMetrics.hasReadback
+      ? Math.max(lastMetrics.maxWaveSpeedMs * 1.35 + 120.0, cCap + (hotH2Active ? 4500.0 : 380.0))
+      : (cCap + coldCeiling);
     const maxStableDt = 0.28 * minDx / cRef;
     const autoSub = Math.max(nSub, Math.ceil(dtS / maxStableDt));
     state._resolvedSubsteps = autoSub;

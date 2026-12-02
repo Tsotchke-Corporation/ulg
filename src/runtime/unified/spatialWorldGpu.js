@@ -129,7 +129,7 @@ export function createSpatialWorldGpu(device, {
     device.queue.writeBuffer(fluidBufB, 0, fluidCellsInit);
   }
 
-  // 4. Unified Solid Shell Buffers (exact 64-byte UnifiedSolidNode + 80-byte UnifiedShellElem)
+  // 4. Unified Solid Shell Buffers (exact 64-byte UnifiedSolidNode + 80-byte UnifiedShellElem + 16-byte AdjElems)
   const solidNodeCount = solidNodesInit ? Math.floor(solidNodesInit.byteLength / UNIFIED_SOLID_NODE_BYTES) : 0;
   const solidElemCount = solidElemsInit ? Math.floor(solidElemsInit.byteLength / UNIFIED_SHELL_ELEM_BYTES) : 0;
   const hasSolid = Boolean(enableSolid || (solidNodeCount > 0 && solidElemCount > 0));
@@ -142,8 +142,51 @@ export function createSpatialWorldGpu(device, {
     'solid-elems',
     Math.max(UNIFIED_SHELL_ELEM_BYTES, solidElemCount * UNIFIED_SHELL_ELEM_BYTES)
   );
+  const solidAdjElemsBuf = allocStorage(
+    'solid-adj-elems',
+    Math.max(16, solidElemCount * 16)
+  );
   if (solidNodesInit && solidNodeCount > 0) device.queue.writeBuffer(solidNodesBuf, 0, solidNodesInit);
-  if (solidElemsInit && solidElemCount > 0) device.queue.writeBuffer(solidElemsBuf, 0, solidElemsInit);
+  if (solidElemsInit && solidElemCount > 0) {
+    device.queue.writeBuffer(solidElemsBuf, 0, solidElemsInit);
+    // Auto-derive exact half-edge neighbor element indices `[nb0, nb1, nb2, 0]` (`0xffffffff` on boundary)
+    // so shared Kirchhoff-Love hinges release cleanly whenever EITHER adjacent triangle ruptures/melts!
+    const elU32 = solidElemsInit instanceof ArrayBuffer
+      ? new Uint32Array(solidElemsInit)
+      : new Uint32Array(solidElemsInit.buffer, solidElemsInit.byteOffset, Math.floor(solidElemsInit.byteLength / 4));
+    const edgeMap = new Map();
+    for (let e = 0; e < solidElemCount; e += 1) {
+      const o = e * 20;
+      const n0 = elU32[o + 0], n1 = elU32[o + 1], n2 = elU32[o + 2];
+      const edges = [[n0, n1], [n1, n2], [n2, n0]];
+      for (let le = 0; le < 3; le += 1) {
+        const a = edges[le][0], b = edges[le][1];
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        let list = edgeMap.get(key);
+        if (!list) { list = []; edgeMap.set(key, list); }
+        list.push(e);
+      }
+    }
+    const adjU32 = new Uint32Array(Math.max(1, solidElemCount) * 4);
+    adjU32.fill(0xffffffff);
+    for (let e = 0; e < solidElemCount; e += 1) {
+      const o = e * 20;
+      const n0 = elU32[o + 0], n1 = elU32[o + 1], n2 = elU32[o + 2];
+      const edges = [[n0, n1], [n1, n2], [n2, n0]];
+      for (let le = 0; le < 3; le += 1) {
+        const a = edges[le][0], b = edges[le][1];
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        const list = edgeMap.get(key);
+        if (list) {
+          for (let k = 0; k < list.length; k += 1) {
+            if (list[k] !== e) { adjU32[e * 4 + le] = list[k] >>> 0; break; }
+          }
+        }
+      }
+      adjU32[e * 4 + 3] = 0;
+    }
+    device.queue.writeBuffer(solidAdjElemsBuf, 0, adjU32);
+  }
 
   // 5. EM / MHD Grid Buffers (ActiveGrid3D)
   const hasEm = Boolean(enableEm || emCellsInit);
@@ -196,7 +239,7 @@ export function createSpatialWorldGpu(device, {
   const ownedBuffers = [
     materialBuf, gridHeaderBuf,
     fluidBufA, fluidBufB, fsiCellCouplingBuf,
-    solidNodesBuf, solidElemsBuf,
+    solidNodesBuf, solidElemsBuf, solidAdjElemsBuf,
     emBufA, emBufB,
     neutronBufA, neutronBufB,
     beamBuf, tracerBuf
@@ -244,6 +287,7 @@ export function createSpatialWorldGpu(device, {
 
     get solidNodesBuf() { return solidNodesBuf; },
     get solidElemsBuf() { return solidElemsBuf; },
+    get solidAdjElemsBuf() { return solidAdjElemsBuf; },
 
     get emReadBuf() { return emPing === 0 ? emBufA : emBufB; },
     get emWriteBuf() { return emPing === 0 ? emBufB : emBufA; },

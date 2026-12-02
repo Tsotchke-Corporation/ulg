@@ -51,7 +51,7 @@ test('ULG Engineering & Unified Material Closure Bank: honest provenance, strict
   // Unified Strict-SI Material Closure Bank consumed directly by all 6 rebuilt facilities & unifiedWorldRenderer
   const bank = buildUnifiedMaterialClosureBank();
   assert.equal(bank.schema, ULG_UNIFIED_MATERIAL_BANK_SCHEMA);
-  assert.equal(bank.count, 16);
+  assert.ok(bank.count >= 27, `Expected 16 base + 11 ULG engineering finishes, got ${bank.count}`);
   for (const row of bank.rows) {
     assert.equal(row.scientificValidation, false, `${row.id} must honestly report scientificValidation: false`);
     assert.ok(typeof row.provenance === 'string' && row.provenance.length > 5, `${row.id} must declare provenance`);

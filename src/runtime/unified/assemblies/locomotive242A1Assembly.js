@@ -244,17 +244,19 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
             }
           }
         } else if (inFirebox) {
-          // Real GPU combustion firebox chamber (`aux.w = 1.0`): unified Dalton air/flue gas + exact C + O2 -> CO2!
+          // Real GPU combustion firebox chamber (`aux.w = 1.0`): unified Dalton air/flue gas + Field (1969) C + O2 -> CO2!
           fireboxVolM3 += cellVolM3;
           t = Math.max(300.0, params.initialFireboxTempK);
           p = 101325.0;
-          rho = Math.max(0.15, p / (287.0 * t));
+          const rhoGas = Math.max(0.15, p / (287.0 * t));
+          // Exact species mass budget: gas density s1 = P/(R*T) gives EXACT 1.01325 bar even when cold,
+          // while solid grate coal s0 adds to total rho without phantom gas partial pressure!
+          s0 = coldInit ? 0.18 : 0.012;
+          s1 = rhoGas;
+          s2 = 0.0;
+          rho = s0 + s1;
           eInt = 717.5 * t;
           phase = 1.0;
-          // Exact species mass budget: s0 (coal C) + s1 (O2/N2 air) + s2 (CO2) === rho (Arrhenius steady-state s0 avoids t=0 flash!)
-          s0 = coldInit ? Math.min(0.18, rho * 0.15) : 0.0022;
-          s1 = Math.max(0.0, rho - s0);
-          s2 = 0.0;
           qVol = 0.0;
           rxnFlag = 1.0;
         }
@@ -460,48 +462,167 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     };
   }
 
-  // Live articulated 4-8-4 driving wheels, side rods, firebox, cab, rails & tender for `unifiedWorldRenderer`
-  const rigidBuf = new Float32Array(64 * 16);
+  // Live high-fidelity articulated SNCF 242 A 1 Chapelon 4-8-4 Northern + 34 A 1 Tender (100% live physics-driven!)
+  const rigidBuf = new Float32Array(320 * 16);
   function getRigidInstances() {
     let n = 0;
-    const push = (px, py, pz, sx, sy, sz, matId, q = [0, 0, 0, 1], tempK = 300, glow = 0, kind = 0) => {
+    const push = (px, py, pz, sx, sy, sz, matId, q = [0, 0, 0, 1], tempK = 300, glow = 0, kind = 0, honorCut = 0) => {
+      if (n >= 320) return;
       const o = n * 16;
       rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
       rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
-      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
     };
+    const qRotZ = (a) => [0, 0, Math.sin(a * 0.5), Math.cos(a * 0.5)];
+    const mGreen = UNIFIED_MAT_IDS.Cr2O3_enamel;
+    const mBlack = UNIFIED_MAT_IDS.Fe3O4;
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
     const mSteel = UNIFIED_MAT_IDS.Fe97Ni3;
-    const mBrass = UNIFIED_MAT_IDS.Cu;
+    const mRed = UNIFIED_MAT_IDS.Fe2O3_enamel;
+    const mFirebrick = UNIFIED_MAT_IDS.Firebrick;
     const mCoal = UNIFIED_MAT_IDS.C_graphite;
-    const mConc = UNIFIED_MAT_IDS.Concrete;
+    const mBallast = UNIFIED_MAT_IDS.Ballast;
+    const mOak = UNIFIED_MAT_IDS.CreosoteOak;
+    const mLamp = UNIFIED_MAT_IDS.TungstenFilament;
+    const boilerT = Math.max(300, lastTel.boilerWaterTempK || 480);
+    const fbT = Math.max(300, fireboxTempK);
 
-    push(0, 0.05, -0.72, 11.0, 0.07, 0.06, mSteel);
-    push(0, 0.05, 0.72, 11.0, 0.07, 0.06, mSteel);
-    push(0, -0.06, 0.0, 11.5, 0.05, 1.85, mConc);
-    push(0.2, 1.55, 0.0, 4.9, 0.24, 0.72, mSteel);
-    push(3.55, 3.15, 0.0, 0.85, 0.96, 0.96, mSteel, [0, 0, 0, 1], 440, 0, 3);
-    push(3.65, 4.40, 0.0, 0.24, 0.45, 0.24, mSteel, [0, 0, 0, 1], 420, 0, 2);
-    push(-3.3, 2.08, 0.0, 1.05, 0.16, 0.72, mCoal, [0, 0, 0, 1], fireboxTempK, 0, 0);
-    push(-4.7, 3.05, 0.0, 0.85, 1.15, 1.15, mSteel);
-    push(-7.2, 2.55, 0.0, 1.65, 1.05, 1.18, mSteel);
+    // 1. Mainline Track: Crushed Granite Ballast + 24 Creosote Oak Crossties + Dual Standard-Gauge Steel Rails
+    push(-1.2, -0.09, 0.0, 12.2, 0.07, 1.95, mBallast, [0, 0, 0, 1], 300, 0, 0);
+    for (let i = 0; i < 24; i += 1) {
+      const tx = -12.0 + i * 0.96;
+      push(tx, 0.0, 0.0, 0.13, 0.055, 1.28, mOak, [0, 0, 0, 1], 300, 0, 0);
+    }
+    push(-1.2, 0.085, -0.718, 12.2, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
+    push(-1.2, 0.085, 0.718, 12.2, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
 
+    // 2. Main Plate Frame, Running Boards, Front Crimson Buffer Beam, Twin Spring Buffers & Warm SNCF Headlamps
+    push(0.45, 1.48, -0.58, 5.15, 0.34, 0.05, mBlack);
+    push(0.45, 1.48, 0.58, 5.15, 0.34, 0.05, mBlack);
+    push(0.55, 1.88, -1.16, 4.95, 0.045, 0.24, mBlack);
+    push(0.55, 1.88, 1.16, 4.95, 0.045, 0.24, mBlack);
+    push(0.55, 1.92, -1.39, 4.95, 0.032, 0.015, mBrass);
+    push(0.55, 1.92, 1.39, 4.95, 0.032, 0.015, mBrass);
+    // Front crimson buffer beam, buffers, coupling hook & glowing warm SNCF headlamps
+    push(5.65, 1.15, 0.0, 0.14, 0.32, 1.38, mRed);
+    for (const sz of [-0.88, 0.88]) {
+      push(5.96, 1.15, sz, 0.22, 0.09, 0.09, mBlack, [0, 0, 0, 1], 300, 0, 3);
+      push(6.18, 1.15, sz, 0.035, 0.21, 0.21, mSteel, [0, 0, 0, 1], 300, 0, 3);
+      // SNCF twin headlamps (2,350 K incandescent tungsten filament — physical Planck warm glow!)
+      push(5.58, 1.66, sz * 0.92, 0.16, 0.16, 0.16, mBlack, [0, 0, 0, 1], 300, 0, 3);
+      push(5.74, 1.66, sz * 0.92, 0.06, 0.125, 0.125, mLamp, [0, 0, 0, 1], 2350, 0, 9);
+    }
+
+    // 3. Polished Brass Boiler Bands (hollow kind=6 torus rings, cutaway-locked — ZERO solid interior discs!)
+    for (const bx of [-1.85, -0.65, 0.55, 1.75, 2.95]) {
+      push(bx, boilerY, 0.0, 0.24, 1.11, 1.11, mBrass, [0, 0, 0, 1], boilerT * 0.72, 0, 6, 1.0);
+    }
+    // Belpaire firebox outer rear & side frame plates (hollow frame around firebox, leaving live Cu crown & flame clear!)
+    push(-4.22, 3.18, 0.0, 0.10, 0.98, 1.02, mGreen, [0, 0, 0, 1], Math.max(360, boilerT * 0.75), 0, 0, 1.0);
+    push(-3.35, 3.18, -1.00, 0.96, 0.98, 0.07, mGreen, [0, 0, 0, 1], Math.max(360, boilerT * 0.75), 0, 0);
+    push(-3.35, 4.14, 0.0, 0.96, 0.07, 1.02, mGreen, [0, 0, 0, 1], Math.max(360, boilerT * 0.75), 0, 0, 1.0);
+    // Glowing Firebrick Arch & Incandescent Coal Bed inside Firebox
+    push(-3.35, 2.04, 0.0, 1.02, 0.14, 0.76, mFirebrick, [0, 0, 0, 1], Math.min(1850, fbT * 0.88), 0, 0);
+    push(-3.35, 2.18, 0.0, 0.92, 0.09, 0.68, mCoal, [0, 0, 0, 1], fbT, 0, 0);
+
+    // 4. Boiler Top Furniture: Steam Dome, Sand Dome, Twin Brass Safety Valves & Handrails
+    push(0.55, 4.18, 0.0, 0.42, 0.30, 0.42, mGreen, [0, 0, 0, 1], boilerT * 0.75, 0, 2);
+    push(0.55, 4.48, 0.0, 0.41, 0.28, 0.41, mBrass, [0, 0, 0, 1], boilerT * 0.75, 0, 9);
+    push(1.75, 4.12, 0.0, 0.34, 0.24, 0.34, mGreen, [0, 0, 0, 1], boilerT * 0.70, 0, 2);
+    push(1.75, 4.35, 0.0, 0.33, 0.20, 0.33, mGreen, [0, 0, 0, 1], boilerT * 0.70, 0, 9);
+    // Twin brass Pop Safety Valves (above Belpaire firebox)
+    push(-2.65, 4.24, -0.14, 0.065, 0.22, 0.065, mBrass, [0, 0, 0, 1], boilerT * 0.8, 0, 2);
+    push(-2.65, 4.24, 0.14, 0.065, 0.22, 0.065, mBrass, [0, 0, 0, 1], boilerT * 0.8, 0, 2);
+    // Polished brass boiler handrails along both sides
+    push(0.55, 3.45, -1.04, 3.6, 0.025, 0.025, mBrass, [0, 0, 0, 1], 340, 0, 3);
+    push(0.55, 3.45, 1.04, 3.6, 0.025, 0.025, mBrass, [0, 0, 0, 1], 340, 0, 3, 1.0);
+
+    // 5. Matte Black Smokebox, Riveted Conical Door, Flared Triple Kylchap Double Chimney & French Smoke Deflectors
+    push(4.15, boilerY, 0.0, 0.96, 0.985, 0.985, mBlack, [0, 0, 0, 1], 430, 0, 3);
+    push(5.18, boilerY, 0.0, 0.18, 0.94, 0.94, mBlack, [0, 0, 0, 1], 410, 0, 8);
+    push(5.38, boilerY, 0.0, 0.05, 0.18, 0.18, mBrass, [0, 0, 0, 1], 380, 0, 9);
+    // Flared Triple Kylchap Twin Chimney with polished brass cap rings
+    push(3.85, 4.38, 0.0, 0.27, 0.42, 0.27, mBlack, [0, 0, 0, 1], 420, 0, 7);
+    push(4.42, 4.38, 0.0, 0.27, 0.42, 0.27, mBlack, [0, 0, 0, 1], 420, 0, 7);
+    push(3.85, 4.78, 0.0, 0.24, 0.06, 0.24, mBrass, [0, 0, 0, 1], 400, 0, 5);
+    push(4.42, 4.78, 0.0, 0.24, 0.06, 0.24, mBrass, [0, 0, 0, 1], 400, 0, 5);
+    // Signature Chapelon French smoke deflectors ("elephant ears") flanking the smokebox
+    push(4.25, 3.05, -1.28, 1.25, 0.92, 0.03, mBlack);
+    push(4.25, 3.05, 1.28, 1.25, 0.92, 0.03, mBlack, [0, 0, 0, 1], 320, 0, 0, 1.0);
+
+    // 6. SNCF Cab with Overhanging Curved Roof, Side Pillars & 34 A 1 Bogie Coal/Water Tender
+    push(-4.85, 2.65, -1.28, 0.95, 0.65, 0.05, mGreen);
+    push(-4.85, 2.65, 1.28, 0.95, 0.65, 0.05, mGreen, [0, 0, 0, 1], 330, 0, 0, 1.0);
+    push(-4.05, 3.65, -1.28, 0.14, 0.55, 0.05, mGreen);
+    push(-5.62, 3.65, -1.28, 0.14, 0.55, 0.05, mGreen);
+    push(-4.85, 4.32, 0.0, 1.18, 0.08, 1.40, mBlack);
+    push(-4.85, 1.88, 0.0, 0.95, 0.08, 1.32, mBlack);
+    // 34 A 1 Tender body, brass stripe, heaped coal bunker & underframe
+    push(-8.35, 2.68, 0.0, 2.25, 0.92, 1.24, mGreen);
+    push(-8.35, 2.68, 1.26, 2.18, 0.04, 0.02, mBrass);
+    push(-8.35, 2.68, -1.26, 2.18, 0.04, 0.02, mBrass);
+    push(-8.35, 1.56, 0.0, 2.38, 0.20, 1.18, mBlack);
+    push(-7.75, 3.65, 0.0, 1.25, 0.34, 0.95, mCoal, [0, 0, 0, 1], 300, 0, 9);
+    push(-10.75, 1.15, 0.0, 0.12, 0.28, 1.32, mRed);
+
+    // 7. 24 Authentic Spoked Counterweighted Crimson Wheels + Polished Steel Tires (live wheelAngleRad!)
     for (const ax of LOCO_AXLE_LAYOUT) {
       const [axX, r, gear] = ax;
-      const halfA = (wheelAngleRad * gear) * 0.5;
-      const qWheel = [0, 0, Math.sin(halfA), Math.cos(halfA)];
-      push(axX, r + 0.08, -0.78, r * 0.94, r * 0.94, 0.10, mSteel, qWheel, 320, 0, 1);
-      push(axX, r + 0.08, 0.78, r * 0.94, r * 0.94, 0.10, mSteel, qWheel, 320, 0, 1);
+      const qWheel = qRotZ(-(wheelAngleRad * gear));
+      const wy = r + 0.12;
+      // Steel axle connecting left & right wheels
+      push(axX, wy, 0.0, 0.11, 0.11, 0.78, mBlack, qWheel, 320, 0, 1);
+      for (const sz of [-0.76, 0.76]) {
+        // Spoked counterweighted crimson wheel center (kind = 10)
+        push(axX, wy, sz, r * 0.96, r * 0.96, 0.068, mRed, qWheel, 320, 0, 10);
+        // Polished steel outer tire & flange torus rim (kind = 4)
+        push(axX, wy, sz, r * 1.04, r * 1.04, 0.24, mSteel, qWheel, 320, 0, 4);
+      }
     }
+
+    // 8. Full Articulated Outside Compound LP Cylinders, Valve Chests & Walschaerts Motion (BOTH sides!)
     const rC = LOCO_XPBD_GEOM.rCrankLp || 0.36;
-    const pinY = 1.05 + rC * Math.sin(wheelAngleRad);
-    const pinOffX = rC * Math.cos(wheelAngleRad);
-    push(-0.1 + pinOffX, pinY, 0.92, 2.65, 0.065, 0.045, mBrass);
-    push(-0.1 + pinOffX, pinY, -0.92, 2.65, 0.065, 0.045, mBrass);
-    const xCross = computeExactSliderCrossheadX(0.95, rC, 2.85, wheelAngleRad);
-    push(xCross, 1.05, 0.96, 0.22, 0.16, 0.12, mSteel);
-    push(xCross, 1.05, -0.96, 0.22, 0.16, 0.12, mSteel);
+    const driverY = 0.975 + 0.12; // 1.095 m center of 1,950 mm driving wheels
+    const crankX = LOCO_AXLE_LAYOUT[3][0]; // 2nd coupled axle main crankpin
+    const pinX = crankX + rC * Math.cos(-wheelAngleRad);
+    const pinY = driverY + rC * Math.sin(-wheelAngleRad);
+    const xCross = computeExactSliderCrossheadX(crankX, rC, 2.85, -wheelAngleRad);
+    const dxRod = pinX - xCross;
+    const dyRod = pinY - driverY;
+    const mainRodLen = Math.hypot(dxRod, dyRod);
+    const mainRodAng = Math.atan2(dyRod, dxRod);
+    const coupMidX = 0.5 * (LOCO_AXLE_LAYOUT[2][0] + LOCO_AXLE_LAYOUT[5][0]);
+    const coupHalfSpan = 0.5 * (LOCO_AXLE_LAYOUT[2][0] - LOCO_AXLE_LAYOUT[5][0]) + 0.18;
+    const valveShift = 0.095 * Math.sin(wheelAngleRad + 1.57) * Math.max(0.15, Math.abs(params.hpCutoffFrac));
+
+    for (const side of [-1, 1]) {
+      const zCyl = side * 0.96;
+      const zRod = side * 0.93;
+      const zMain = side * 1.02;
+      // Outside Low-Pressure Steam Cylinder & Brass Front Cover + Upper Walschaerts Valve Chest
+      push(4.25, driverY, zCyl, 0.62, 0.40, 0.40, mBlack, [0, 0, 0, 1], 440, 0, 3);
+      push(4.88, driverY, zCyl, 0.04, 0.38, 0.38, mBrass, [0, 0, 0, 1], 430, 0, 3);
+      push(4.25, driverY + 0.56, zCyl, 0.52, 0.22, 0.22, mBlack, [0, 0, 0, 1], 450, 0, 3);
+      push(4.78, driverY + 0.56, zCyl, 0.035, 0.20, 0.20, mBrass, [0, 0, 0, 1], 440, 0, 3);
+      // Slidebars, Piston Rod & Reciprocating Crosshead
+      push(2.75, driverY + 0.16, zMain, 0.92, 0.032, 0.04, mSteel);
+      push(2.75, driverY - 0.16, zMain, 0.92, 0.032, 0.04, mSteel);
+      push(0.5 * (xCross + 3.70), driverY, zMain, Math.max(0.2, Math.abs(3.70 - xCross) * 0.5), 0.042, 0.042, mSteel, [0, 0, 0, 1], 360, 0, 3);
+      push(xCross, driverY, zMain, 0.21, 0.15, 0.10, mBrass);
+      // Coupling Rod spanning all 4 coupled 1,950 mm driving axles!
+      push(coupMidX + rC * Math.cos(-wheelAngleRad), pinY, zRod, coupHalfSpan, 0.068, 0.035, mSteel);
+      // Articulated Main Connecting Rod connecting crankpin -> crosshead!
+      push(0.5 * (xCross + pinX), 0.5 * (driverY + pinY), zMain, mainRodLen * 0.5, 0.072, 0.038, mBrass, qRotZ(mainRodAng));
+      // Walschaerts Valve Spindle, Expansion Link & Return Eccentric Rod
+      push(2.85 + valveShift, driverY + 0.56, zMain, 0.85, 0.030, 0.025, mSteel);
+      push(1.85, driverY + 0.42, zMain + side * 0.05, 0.055, 0.34, 0.03, mBrass, qRotZ(0.22 * Math.sin(wheelAngleRad)));
+      const eccX = pinX - 0.14 * Math.sin(-wheelAngleRad);
+      const eccY = pinY + 0.14 * Math.cos(-wheelAngleRad);
+      const eDx = 1.85 - eccX, eDy = (driverY + 0.15) - eccY;
+      push(0.5 * (eccX + 1.85), 0.5 * (eccY + driverY + 0.15), zMain + side * 0.06, Math.hypot(eDx, eDy) * 0.5, 0.028, 0.022, mSteel, qRotZ(Math.atan2(eDy, eDx)));
+    }
     return { instances: rigidBuf, count: n };
   }
 

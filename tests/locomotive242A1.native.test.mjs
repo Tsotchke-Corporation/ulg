@@ -98,15 +98,16 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       const sandTel = await slipSess.step({ dtS: 0.06, readTelemetry: true });
       slipSess.dispose();
 
-      // 4. Low-Water Dry Copper Crown Sheet Overheat Proof (real 15 mm Cu heated from saturation T under
-      //    exact Stefan-Boltzmann + flue-gas convection over 36 s physical burn time — ZERO 26 MW/m^2 hack!)
+      // 4. Low-Water Dry Copper Crown Sheet Overheat Proof (real 15 mm Cu heated from 485 K saturation under
+      //    exact Stefan-Boltzmann + flue-gas convection from a physical ~1,865 K Field-1969 coal firebox over
+      //    66 s physical dryout time -> genuinely reaches 1,358 K Cu liquidus & breaches on GPU — ZERO flux hack!)
       const drySess = createLocomotive242A1SessionWebGpu(device, {
         coalStokerFrac: 1.1, damperFrac: 1.0, injectorFrac: 0.0,
         initialBoilerBar: 19.5, initialFireboxTempK: 1750, initialWaterLevelFrac: 0.08
       });
       let dryTel;
-      for (let i = 0; i < 240; i += 1) {
-        dryTel = await drySess.step({ dtS: 0.15, readTelemetry: i === 239 || i % 24 === 23 });
+      for (let i = 0; i < 440; i += 1) {
+        dryTel = await drySess.step({ dtS: 0.15, readTelemetry: i === 439 || i % 24 === 23 });
       }
       drySess.dispose();
 

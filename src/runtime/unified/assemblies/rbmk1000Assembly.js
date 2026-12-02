@@ -298,6 +298,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   let elenaY = 3.75;
   let elenaVy = 0;
   let turbineRpm = 3000.0;
+  let turbineAngleRad = 0.0;
   let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
 
   function buildTel(nTel, fTel, sTel) {
@@ -337,38 +338,108 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       elenaHeightM: elenaY - 3.75,
       elenaBlowoff: elenaY > 4.2,
       turbineRpm,
-      zrTubeVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      zrTubeVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
+      outerCasingVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       intactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
       linearResidual: nTel.hasReadback ? nTel.linearResidual : 0
     };
   }
 
-  const rigidBuf = new Float32Array(48 * 16);
+  const rigidBuf = new Float32Array(256 * 16);
   function getRigidInstances() {
     let n = 0;
-    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, glow = 0, kind = 2) => {
+    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, glow = 0, kind = 2, q = [0, 0, 0, 1], honorCut = 0) => {
+      if (n >= 256) return;
       const o = n * 16;
       rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
-      rigidBuf[o + 8] = 0; rigidBuf[o + 9] = 0; rigidBuf[o + 10] = 0; rigidBuf[o + 11] = 1;
-      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
     };
     const mSteel = UNIFIED_MAT_IDS['316LN'];
+    const mSerp = UNIFIED_MAT_IDS.SerpentiniteSteel;
     const mGraph = UNIFIED_MAT_IDS.C_graphite;
     const mB4C = UNIFIED_MAT_IDS.B4C;
     const mConc = UNIFIED_MAT_IDS.Concrete;
+    const mRed = UNIFIED_MAT_IDS.Fe2O3_enamel;
+    const mYellow = UNIFIED_MAT_IDS.FeOOH_enamel;
+    const mBlue = UNIFIED_MAT_IDS.CoAl2O4_enamel;
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
+    const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const cT = Math.max(350, lastTel.coreTempK || 560);
-    push(0, -4.1, 0, 5.5, 0.55, 5.5, mConc, 330, 0, 2);
-    push(0, elenaY, 0, 5.3, 0.42, 5.3, mSteel, Math.max(340, cT * 0.6), 0, 2);
-    for (let ix = -2; ix <= 2; ix += 2) {
-      for (let iz = -2; iz <= 2; iz += 2) {
-        push(ix * 1.4, 0, iz * 1.4, 0.28, 3.2, 0.28, mGraph, cT * 0.85, 0, 2);
-        const rodY = 4.5 - params.controlRodInsertionFrac * 4.5;
-        push(ix * 1.4 + 0.55, rodY, iz * 1.4 + 0.55, 0.09, 2.6, 0.09, mB4C, 380, 0, 2);
+    const elenaLift = Math.max(0, elenaY - 3.75);
+    const tiltRad = Math.min(0.65, elenaLift * 0.22);
+    const qElena = [0, 0, Math.sin(tiltRad * 0.5), Math.cos(tiltRad * 0.5)];
+
+    // 1. Concrete Biological Shield Vault Floor, Lower Support Cross-Plate & Outer Containment Ring
+    push(0, -4.15, 0, 6.2, 0.52, 6.2, mConc, 325, 0, 2);
+    push(0, -3.55, 0, 5.45, 0.25, 5.45, mSteel, 380, 0, 5);
+    push(0, 3.40, 0, 5.65, 0.28, 5.65, mConc, 330, 0, 5, [0, 0, 0, 1], 1.0);
+
+    // 2. Authentic Chernobyl "Elena" 1,967-tonne Upper Biological Shield + Color-Coded Channel-Cap Mosaic!
+    push(0, elenaY, 0, 5.25, 0.42, 5.25, mSerp, Math.max(340, cT * 0.58), 0, 2, qElena);
+    push(0, elenaY + 0.04, 0, 5.42, 0.48, 5.42, mSteel, 350, 0, 5, qElena);
+    // 49 Authentic RBMK channel-cap tiles on top of Elena (red RR, yellow AZ-5, blue LAR, steel fuel caps!)
+    const capStep = 1.18;
+    for (let ix = -3; ix <= 3; ix += 1) {
+      for (let iz = -3; iz <= 3; iz += 1) {
+        const rx = ix * capStep;
+        const rz = iz * capStep;
+        if (Math.hypot(rx, rz) > 4.55) continue;
+        let capMat = mSteel;
+        if ((ix + iz) % 3 === 0 && (ix % 2 === 0)) capMat = mYellow; // AZ-5 scram caps
+        else if ((ix * ix + iz * iz) % 4 === 1) capMat = mRed;      // Manual RR caps
+        else if (ix === 0 || iz === 0) capMat = mBlue;              // LAR/LAC auto-reg caps
+        // Rotate cap offset cleanly with Elena blowoff tilt!
+        const ct = Math.cos(tiltRad), st = Math.sin(tiltRad);
+        const cx = rx * ct - 0.48 * st;
+        const cy = elenaY + rx * st + 0.48 * ct;
+        push(cx, cy, rz, 0.46, 0.08, 0.46, capMat, 350, 0, 0, qElena);
       }
     }
+
+    // 3. 25-Column Graphite Moderator Stack + 16 Live Moving B4C Top Control Rods + 8 Bottom USP Rods
+    for (let ix = -2; ix <= 2; ix += 1) {
+      for (let iz = -2; iz <= 2; iz += 1) {
+        const gx = ix * 1.55;
+        const gz = iz * 1.55;
+        if (Math.hypot(gx, gz) > 4.25) continue;
+        push(gx, 0, gz, 0.29, 3.25, 0.29, mGraph, cT * 0.90, 0, 0);
+        if ((ix + iz) % 2 === 0) {
+          const rodY = 4.6 - params.controlRodInsertionFrac * 4.5;
+          push(gx + 0.48, rodY, gz + 0.48, 0.085, 2.55, 0.085, mB4C, 390, 0, 2);
+          // Graphite displacer tip hanging directly below B4C rod when 1986 design is active!
+          if (params.scramDesign === '1986-graphite-tip') {
+            push(gx + 0.48, rodY - 2.95, gz + 0.48, 0.08, 0.42, 0.08, mGraph, 450, 0, 2);
+          }
+        } else if (Math.abs(ix) <= 1 && Math.abs(iz) <= 1) {
+          const uspY = -4.2 + params.uspInsertionFrac * 2.8;
+          push(gx - 0.45, uspY, gz - 0.45, 0.08, 1.55, 0.08, mYellow, 380, 0, 2);
+        }
+      }
+    }
+
+    // 4. Twin Horizontal Overhead Steam Separator Drums (Left & Right MCP Loops) + Riser Pipes
+    for (const sx of [-6.9, 6.9]) {
+      push(sx, 4.95, 0, 1.05, 1.05, 3.4, mSteel, Math.min(580, cT), 0, 1);
+      push(sx, 4.95, 3.4, 1.02, 1.02, 0.55, mSteel, 540, 0, 9);
+      push(sx, 4.95, -3.4, 1.02, 1.02, 0.55, mSteel, 540, 0, 9);
+      // Main Circulation Pump (MCP) Cobalt-Blue Volute Housing & Downcomer Pipe
+      push(sx, -1.85, 0, 1.12, 0.95, 1.12, mBlue, 360, 0, 2);
+      push(sx, 1.45, 0, 0.34, 2.55, 0.34, mSteel, 520, 0, 2);
+      push(sx * 0.72, 4.35, 0, 1.85, 0.24, 0.24, mSteel, 540, 0, 3);
+      push(sx * 0.72, -2.65, 0, 1.85, 0.26, 0.26, mSteel, 480, 0, 3);
+    }
+
+    // 5. K-1000 Steam Turbine-Generator Assembly spinning live at GPU-coupled `turbineRpm`!
+    const qTurb = [Math.sin(turbineAngleRad * 0.5), 0, 0, Math.cos(turbineAngleRad * 0.5)];
+    push(0, -2.55, -8.2, 3.4, 0.92, 0.92, mBlue, 380, 0, 3);
+    push(-1.2, -2.55, -8.2, 0.38, 1.12, 1.12, mBrass, 420, 0, 6, qTurb);
+    push(0.0, -2.55, -8.2, 0.38, 1.18, 1.18, mSteel, 420, 0, 6, qTurb);
+    push(1.2, -2.55, -8.2, 0.38, 1.12, 1.12, mBrass, 420, 0, 6, qTurb);
+    push(0, -3.65, -8.2, 3.9, 0.35, 1.35, mBlack, 320, 0, 0);
     return { instances: rigidBuf, count: n };
   }
 
@@ -422,6 +493,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
     const targetRpm = 3000.0 * Math.min(1.15, Math.sqrt(Math.max(0, (nTel.hasReadback ? nTel.thermalPowerMW : 0) / 3200.0)));
     turbineRpm += (targetRpm - turbineRpm) * Math.min(1.0, dt * 0.25);
+    turbineAngleRad = (turbineAngleRad + (turbineRpm / 60.0) * Math.PI * 2 * dt * 0.04) % (Math.PI * 2);
 
     lastTel = buildTel(nTel, fTel, sTel);
     return lastTel;

@@ -10,11 +10,13 @@ import { UNIFIED_MAT_IDS } from '../runtime/unified/materialClosureBank.js';
 
 export const ULG_NUCLEAR_RENDERER_SCHEMA = 'ulg.unified.nuclear-renderer.v2';
 export const NUCLEAR_BASE_PBR_MATERIAL_IDS = Object.freeze([
-  '316LN', 'W', 'Nb3Sn', 'NbTi', 'Nb', 'Zr2.5Nb', 'UO2', 'C_graphite', 'B4C', 'HastelloyN', 'FLiBe', 'H2O', 'REBCO', 'Concrete'
+  '316LN', 'W', 'Nb3Sn', 'NbTi', 'Nb', 'Zr2.5Nb', 'UO2', 'C_graphite', 'B4C',
+  'HastelloyN', 'FLiBe', 'H2O', 'REBCO', 'Concrete',
+  'CoAl2O4_enamel', 'Fe2O3_enamel', 'FeOOH_enamel', 'Fe3O4', 'Cu70Zn30', 'SerpentiniteSteel'
 ]);
 
 export function createUlgNuclearInfrastructureRenderer(device, canvas) {
-  const worldRenderer = createUnifiedWorldRenderer(device, canvas, { maxRigidInstances: 256 });
+  const worldRenderer = createUnifiedWorldRenderer(device, canvas, { maxRigidInstances: 512 });
 
   return Object.freeze({
     schema: ULG_NUCLEAR_RENDERER_SCHEMA,

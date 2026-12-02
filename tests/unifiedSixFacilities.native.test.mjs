@@ -46,7 +46,7 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     // Verify pre-readback setParams() on a fresh preset produces strictly finite telemetry (zero NaN waterTempK!)
     const locoSetCheck = await page.evaluate(() => {
       const api = window.__ulgLocomotiveDemo;
-      api.setPreset('express-20bar-cruise');
+      api.setPreset('chapelon-rapide-130');
       const tPre = api.setParams({ regulatorFrac: 0.62 });
       return {
         boilerWaterTempK: tPre.boilerWaterTempK,
@@ -54,8 +54,12 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
         boilerWaterLevelFrac: tPre.boilerWaterLevelFrac
       };
     });
-    assert.ok(Number.isFinite(locoSetCheck.boilerWaterTempK) && Number.isFinite(locoSetCheck.superheatTempC),
-      `Pre-readback Locomotive setParams must stay finite (got ${JSON.stringify(locoSetCheck)})`);
+    assert.ok(
+      Number.isFinite(locoSetCheck.boilerWaterTempK)
+      && Number.isFinite(locoSetCheck.superheatTempC)
+      && Number.isFinite(locoSetCheck.boilerWaterLevelFrac),
+      `Pre-readback Locomotive setParams must stay finite (got ${JSON.stringify(locoSetCheck)})`
+    );
     const loco0 = await page.evaluate(async () => {
       const api = window.__ulgLocomotiveDemo;
       const t0 = api.getState().telemetry;
@@ -106,7 +110,7 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       const tel = await page.evaluate(async ({ fac, preset }) => {
         const api = window.__ulgNuclearDemo;
         api.setFacility(fac);
-        try { api.setPreset(preset); } catch {}
+        api.setPreset(preset);
         let t = api.getState().telemetry;
         for (let i = 0; i < 3; i += 1) t = await api.stepOnce(2);
         return t;

@@ -807,9 +807,9 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Live Alpha Confinement, Trapped Banana Fraction, Coronal-W Fraction, & Interior <B> Reduction!
 // Workgroup storage = 4 * 64 * 16 B = 4,096 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // p_fus_w, sum_ti, sum_te, max_ti
-var<workgroup> sh_m1: array<vec4<f32>, 64>; // divb_norm, b_norm, p_rad_w, core_cnt
-var<workgroup> sh_m2: array<vec4<f32>, 64>; // nw_frac_sum, p_alpha_w, interior_cnt, 0
-var<workgroup> sh_m3: array<vec4<f32>, 64>; // conf_cnt, trap_cnt, 0, 0
+var<workgroup> sh_m1: array<vec4<f32>, 64>; // divb_all, b_all, p_rad_w, core_cnt
+var<workgroup> sh_m2: array<vec4<f32>, 64>; // nw_frac_sum, p_alpha_w, interior_cnt, plasma_divb
+var<workgroup> sh_m3: array<vec4<f32>, 64>; // conf_cnt, trap_cnt, plasma_b, plasma_div_cnt
 
 @compute @workgroup_size(64)
 fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -829,6 +829,9 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var max_ti = 0.0;
   var divb_sum = 0.0;
   var b_sum = 0.0;
+  var p_divb_sum = 0.0;
+  var p_b_sum = 0.0;
+  var p_div_cnt = 0.0;
   var p_rad = 0.0;
   var core_cnt = 0.0;
   var nw_frac_sum = 0.0;
@@ -874,9 +877,17 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let div_b = (bxp.x - bxm.x) / (2.0 * dx)
                 + (byp.y - bym.y) / (2.0 * dy)
                 + (bzp.z - bzm.z) / (2.0 * dz);
-      divb_sum += abs(div_b) * min(dx, min(dy, dz));
-      b_sum += length(b_self);
+      let d_norm = abs(div_b) * min(dx, min(dy, dz));
+      let b_mag = length(b_self);
+      divb_sum += d_norm;
+      b_sum += b_mag;
       interior_cnt += 1.0;
+      // Measure confined-plasma div(B) separately from exterior coil-envelope buffer zone!
+      if (c0.te_ti.z > 5.0e18) {
+        p_divb_sum += d_norm;
+        p_b_sum += b_mag;
+        p_div_cnt += 1.0;
+      }
     }
   }
 
@@ -897,8 +908,8 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   sh_m0[lidx] = vec4<f32>(p_fus, sum_ti, sum_te, max_ti);
   sh_m1[lidx] = vec4<f32>(divb_sum, b_sum, p_rad, core_cnt);
-  sh_m2[lidx] = vec4<f32>(nw_frac_sum, p_alpha_sum, interior_cnt, 0.0);
-  sh_m3[lidx] = vec4<f32>(conf_cnt, trap_cnt, 0.0, 0.0);
+  sh_m2[lidx] = vec4<f32>(nw_frac_sum, p_alpha_sum, interior_cnt, p_divb_sum);
+  sh_m3[lidx] = vec4<f32>(conf_cnt, trap_cnt, p_b_sum, p_div_cnt);
   workgroupBarrier();
 
   var stride = 32u;
@@ -920,7 +931,8 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   if (lidx == 0u) {
     let cnt = max(1.0, sh_m1[0].w);
     let icnt = max(1.0, sh_m2[0].z);
-    let rel_divb = sh_m1[0].x / max(1e-6, sh_m1[0].y);
+    let has_plasma_div = sh_m3[0].w > 4.0 && sh_m3[0].z > 1e-6;
+    let rel_divb = select(sh_m1[0].x / max(1e-6, sh_m1[0].y), sh_m2[0].w / max(1e-6, sh_m3[0].z), has_plasma_div);
     let tot_conf = sh_m3[0].x;
     let tot_trap = sh_m3[0].y;
     let conf_frac = select(0.0, tot_conf / f32(n_tr), n_tr > 0u);

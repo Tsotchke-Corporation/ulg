@@ -105,7 +105,60 @@ function invertMat4(m) {
   return inv;
 }
 
-// ---- Shader 1: Direct-Buffer Deformed Shell Cook-Torrance GGX PBR ----
+// ---- Shader 0: Live GPU Smooth Deformed Vertex Normal Accumulator (3 storage buffers, wg=64!) ----
+const UNIFIED_SHELL_NORMALS_WGSL = /* wgsl */ `
+${UNIFIED_SOLID_ABI_WGSL}
+
+struct NormParams {
+  counts: vec4<u32>, // x = node_count, y = elem_count, z = 0, w = 0
+};
+
+@group(0) @binding(0) var<uniform> np: NormParams;
+@group(0) @binding(1) var<storage, read> nodes: array<UnifiedSolidNode>;
+@group(0) @binding(2) var<storage, read> elems: array<UnifiedShellElem>;
+@group(0) @binding(3) var<storage, read_write> node_norms: array<atomic<i32>>;
+
+@compute @workgroup_size(64)
+fn clear_shell_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= np.counts.x) { return; }
+  let b = i * 4u;
+  atomicStore(&node_norms[b + 0u], 0);
+  atomicStore(&node_norms[b + 1u], 0);
+  atomicStore(&node_norms[b + 2u], 0);
+  atomicStore(&node_norms[b + 3u], 0);
+}
+
+@compute @workgroup_size(64)
+fn accum_shell_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let e = gid.x;
+  if (e >= np.counts.y) { return; }
+  let el = elems[e];
+  if (el.geom1.w < 0.5) { return; }
+  let n0 = el.nodes_mat.x;
+  let n1 = el.nodes_mat.y;
+  let n2 = el.nodes_mat.z;
+  let p0 = nodes[n0].rest_m.xyz + nodes[n0].disp_t.xyz;
+  let p1 = nodes[n1].rest_m.xyz + nodes[n1].disp_t.xyz;
+  let p2 = nodes[n2].rest_m.xyz + nodes[n2].disp_t.xyz;
+  let c = cross(p1 - p0, p2 - p0);
+  let len = length(c);
+  if (len < 1.0e-9) { return; }
+  let nh = c / len;
+  let qx = i32(round(nh.x * 1.0e4));
+  let qy = i32(round(nh.y * 1.0e4));
+  let qz = i32(round(nh.z * 1.0e4));
+  let verts = array<u32, 3>(n0, n1, n2);
+  for (var k = 0u; k < 3u; k = k + 1u) {
+    let b = verts[k] * 4u;
+    if (qx != 0) { atomicAdd(&node_norms[b + 0u], qx); }
+    if (qy != 0) { atomicAdd(&node_norms[b + 1u], qy); }
+    if (qz != 0) { atomicAdd(&node_norms[b + 2u], qz); }
+  }
+}
+`;
+
+// ---- Shader 1: Direct-Buffer Smooth-Normal Deformed Shell Cook-Torrance GGX PBR ----
 const UNIFIED_SHELL_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
@@ -119,13 +172,14 @@ struct RenderUniforms {
   env0: vec4<f32>,        // xyz = sky_zenith_lin, w = light_mode (1=paper, 0=dark)
   env1: vec4<f32>,        // xyz = sky_horizon_lin, w = vol_mode (0=none, 1=fluid, 2=mhd_plasma, 3=neutrons+fluid)
   env2: vec4<f32>,        // xyz = ground_lin, w = beam_visual_ring_r_m
-  extra: vec4<f32>,       // x = cutaway_center_x, y = cutaway_center_z, z = vol_density_gain, w = elem_count
+  extra: vec4<f32>,       // x = cutaway_center_x, y = cutaway_center_z, z = vol_density_gain, w = shape_pass_id
 };
 
 @group(0) @binding(0) var<uniform> ru: RenderUniforms;
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(2) var<storage, read> nodes: array<UnifiedSolidNode>;
 @group(0) @binding(3) var<storage, read> elems: array<UnifiedShellElem>;
+@group(0) @binding(4) var<storage, read> node_norms: array<i32>;
 
 struct ShellVsOut {
   @builtin(position) clip_pos: vec4<f32>,
@@ -144,9 +198,12 @@ fn vs_shell(@builtin(vertex_index) vid: u32) -> ShellVsOut {
   let el = elems[min(e_idx, max_e)];
   let intact = el.geom1.w;
 
-  let n0 = nodes[el.nodes_mat.x];
-  let n1 = nodes[el.nodes_mat.y];
-  let n2 = nodes[el.nodes_mat.z];
+  let i0 = el.nodes_mat.x;
+  let i1 = el.nodes_mat.y;
+  let i2 = el.nodes_mat.z;
+  let n0 = nodes[i0];
+  let n1 = nodes[i1];
+  let n2 = nodes[i2];
   let p0 = n0.rest_m.xyz + n0.disp_t.xyz;
   let p1 = n1.rest_m.xyz + n1.disp_t.xyz;
   let p2 = n2.rest_m.xyz + n2.disp_t.xyz;
@@ -163,15 +220,22 @@ fn vs_shell(@builtin(vertex_index) vid: u32) -> ShellVsOut {
 
   let face_n = normalize(cross(p1 - p0, p2 - p0) + vec3<f32>(1e-9, 0.0, 0.0));
   var wp = p0;
-  if (corner == 1u) { wp = p1; }
-  else if (corner == 2u) { wp = p2; }
+  var vi = i0;
+  if (corner == 1u) { wp = p1; vi = i1; }
+  else if (corner == 2u) { wp = p2; vi = i2; }
+
+  // Read live deformed GPU smooth vertex normal (fallback cleanly to face_n if degenerate)
+  let nb = vi * 4u;
+  let sn_raw = vec3<f32>(f32(node_norms[nb + 0u]), f32(node_norms[nb + 1u]), f32(node_norms[nb + 2u]));
+  let sn_len = length(sn_raw);
+  let smooth_n = select(face_n, sn_raw / max(1.0, sn_len), sn_len > 10.0);
 
   let mat_id = min(el.nodes_mat.w & 0xffu, max(1u, arrayLength(&materials)) - 1u);
   let yield_pa = max(1e6, materials[mat_id].mech.w);
 
   out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
   out.world_pos = wp;
-  out.world_n = face_n;
+  out.world_n = smooth_n;
   out.mat_id = mat_id;
   out.stress_temp = vec4<f32>(el.state.x / yield_pa, el.state.w, intact, el.state.z);
   return out;
@@ -222,13 +286,16 @@ fn fs_shell(in: ShellVsOut, @builtin(front_facing) is_front: bool) -> @location(
     roughness = clamp(roughness + in.stress_temp.w * 0.35, 0.1, 0.95);
   }
 
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.45));
-  let l2 = normalize(vec3<f32>(-0.62, 0.38, -0.58));
-  let c1 = vec3<f32>(2.4, 2.35, 2.25) * li;
-  let c2 = vec3<f32>(0.85, 0.95, 1.15) * li;
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  let c1 = vec3<f32>(2.55, 2.48, 2.36) * li;
+  let c2 = vec3<f32>(0.92, 1.04, 1.24) * li;
+  let c3 = vec3<f32>(0.65, 0.72, 0.86) * li;
 
   var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, c1)
           + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, c2)
+          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, c3)
           + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
 
   // Honest physical Planck blackbody incandescence at EXACT element temperature (zero +300 K boost!)
@@ -239,12 +306,18 @@ fn fs_shell(in: ShellVsOut, @builtin(front_facing) is_front: bool) -> @location(
 }
 `;
 
-// ---- Shader 2: Instanced Articulated Rigid / Structural / Coil PBR Pass ----
+// ---- Shader 2: Multi-Primitive Instanced Articulated Rigid / Coil / Wheel PBR Pass ----
 // Each RigidInstance is 64 bytes (4 vec4s):
-//   pos_scale: xyz = center (m), w = shape_kind (0=box, 1=cyl_z, 2=cyl_x, 3=torus_ring)
+//   pos_kind:  xyz = center (m), w = shape_kind:
+//                0 = box
+//                1 = cyl_z,  2 = cyl_y,  3 = cyl_x
+//                4 = torus_z, 5 = torus_y, 6 = torus_x
+//                7 = cone_y (flared chimney/skirt), 8 = cone_x (nose/horn)
+//                9 = sphere / rounded dome
+//               10 = spoked counterweighted railway driving wheel (axis Z)
 //   size_mat:  xyz = half-extents (m), w = mat_id
 //   quat:      xyzw = unit quaternion orientation
-//   state:     x = temp_k, y = stress_ratio, z = glow_intensity, w = active_01
+//   state:     x = temp_k, y = honor_cutaway (0/1), z = glow_intensity, w = active_01
 const UNIFIED_RIGID_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
@@ -257,7 +330,7 @@ struct RenderUniforms {
   env0: vec4<f32>,
   env1: vec4<f32>,
   env2: vec4<f32>,
-  extra: vec4<f32>,
+  extra: vec4<f32>, // w = shape_pass (0=box, 1=cyl, 2=torus, 3=cone, 4=sphere, 5=spoked_wheel)
 };
 
 struct RigidInstance {
@@ -293,8 +366,16 @@ fn vs_rigid(
   var out: RigidVsOut;
   let inst = instances[iid];
   let kind = u32(round(max(0.0, inst.pos_kind.w)));
-  let pass_cyl = ru.extra.w > 0.5;
-  if (inst.state.w < 0.5 || (pass_cyl && kind == 0u) || (!pass_cyl && kind != 0u)) {
+  let pass_id = u32(round(max(0.0, ru.extra.w)));
+  var match_pass = false;
+  if (pass_id == 0u) { match_pass = (kind == 0u); }
+  else if (pass_id == 1u) { match_pass = (kind >= 1u && kind <= 3u); }
+  else if (pass_id == 2u) { match_pass = (kind >= 4u && kind <= 6u); }
+  else if (pass_id == 3u) { match_pass = (kind == 7u || kind == 8u); }
+  else if (pass_id == 4u) { match_pass = (kind == 9u); }
+  else if (pass_id == 5u) { match_pass = (kind == 10u); }
+
+  if (inst.state.w < 0.5 || !match_pass) {
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.world_pos = vec3<f32>(0.0);
     out.world_n = vec3<f32>(0.0, 1.0, 0.0);
@@ -302,19 +383,22 @@ fn vs_rigid(
     out.rstate = vec4<f32>(0.0);
     return out;
   }
-  // Base cylinder mesh is along Z (kind=1); swizzle cleanly to Y (kind=2) or X (kind=3)!
+
+  // Swizzle Z-aligned base meshes cleanly to Y (kind 2,5,7) or X (kind 3,6,8)!
   var lp = local_pos;
   var ln = local_n;
-  if (kind == 2u) {
+  if (kind == 2u || kind == 5u || kind == 7u) {
     lp = vec3<f32>(local_pos.x, local_pos.z, -local_pos.y);
     ln = vec3<f32>(local_n.x, local_n.z, -local_n.y);
-  } else if (kind == 3u) {
+  } else if (kind == 3u || kind == 6u || kind == 8u) {
     lp = vec3<f32>(local_pos.z, local_pos.y, -local_pos.x);
     ln = vec3<f32>(local_n.z, local_n.y, -local_n.x);
   }
+
+  let sz = max(vec3<f32>(1e-4), abs(inst.size_mat.xyz));
   let scaled = lp * inst.size_mat.xyz;
   let wp = inst.pos_kind.xyz + qrot(inst.quat, scaled);
-  let wn = normalize(qrot(inst.quat, ln / max(vec3<f32>(1e-4), inst.size_mat.xyz)));
+  let wn = normalize(qrot(inst.quat, ln / sz));
   out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
   out.world_pos = wp;
   out.world_n = wn;
@@ -324,18 +408,33 @@ fn vs_rigid(
 }
 
 @fragment
-fn fs_rigid(in: RigidVsOut) -> @location(0) vec4<f32> {
+fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+  // Optional lockstep geometric cutaway for exterior cladding bands / jacket collars (state.y > 0.5)
+  if (in.rstate.y > 0.5) {
+    let cut_mode = u32(round(ru.cutaway.x));
+    if (cut_mode == 1u) {
+      let ang = atan2(in.world_pos.z - ru.extra.y, in.world_pos.x - ru.extra.x);
+      let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
+      if (ang_pos > ru.cutaway.y) { discard; }
+    } else if (cut_mode == 2u) {
+      if (in.world_pos.z > ru.cutaway.y) { discard; }
+    }
+  }
+
   let mat = materials[in.mat_id];
-  let n = normalize(in.world_n);
+  let n_raw = normalize(in.world_n);
+  let n = select(-n_raw, n_raw, is_front);
   let v = normalize(ru.cam_pos.xyz - in.world_pos);
   let li = ru.cutaway.w;
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.45));
-  let l2 = normalize(vec3<f32>(-0.62, 0.38, -0.58));
-  var col = ulg_pbr_direct(n, v, l1, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, clamp(mat.pbr1.w, 0.08, 0.92), vec3<f32>(2.4, 2.35, 2.25) * li)
-          + ulg_pbr_direct(n, v, l2, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, clamp(mat.pbr1.w, 0.08, 0.92), vec3<f32>(0.85, 0.95, 1.15) * li)
-          + ulg_pbr_env_hemi(n, v, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, clamp(mat.pbr1.w, 0.08, 0.92), ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
+  let rough = clamp(mat.pbr1.w, 0.08, 0.92);
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  var col = ulg_pbr_direct(n, v, l1, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(2.55, 2.48, 2.36) * li)
+          + ulg_pbr_direct(n, v, l2, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(0.92, 1.04, 1.24) * li)
+          + ulg_pbr_direct(n, v, l3, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(0.65, 0.72, 0.86) * li)
+          + ulg_pbr_env_hemi(n, v, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
   col += ulg_planck_emission_lin(in.rstate.x);
-  // Superconducting / live coil quench glow (purely proportional to real thermal/resistive state)
   if (in.rstate.z > 0.01) {
     col += vec3<f32>(0.10, 0.45, 0.95) * in.rstate.z;
   }
@@ -645,20 +744,145 @@ function buildUnitBoxVertexData() {
   return new Float32Array(out);
 }
 
-// Smooth 24-segment unit cylinder along Z (r=1, z in [-1, 1], pos+normal = 6 floats/vert)
-function buildUnitCylinderZVertexData(segs = 24) {
+// Smooth 32-segment unit cylinder along Z (r=1, z in [-1, 1], pos+normal = 6 floats/vert)
+function buildUnitCylinderZVertexData(segs = 32) {
   const out = [];
   for (let i = 0; i < segs; i += 1) {
     const a0 = (i / segs) * Math.PI * 2;
     const a1 = ((i + 1) / segs) * Math.PI * 2;
     const c0 = Math.cos(a0), s0 = Math.sin(a0);
     const c1 = Math.cos(a1), s1 = Math.sin(a1);
-    // Side quad (2 tris)
     out.push(c0, s0, -1, c0, s0, 0, c1, s1, -1, c1, s1, 0, c1, s1, 1, c1, s1, 0);
     out.push(c0, s0, -1, c0, s0, 0, c1, s1, 1, c1, s1, 0, c0, s0, 1, c0, s0, 0);
-    // Front cap (+Z) & Back cap (-Z)
     out.push(0, 0, 1, 0, 0, 1, c0, s0, 1, 0, 0, 1, c1, s1, 1, 0, 0, 1);
     out.push(0, 0, -1, 0, 0, -1, c1, s1, -1, 0, 0, -1, c0, s0, -1, 0, 0, -1);
+  }
+  return new Float32Array(out);
+}
+
+// Smooth 32x14 unit torus ring around Z axis (ring in XY plane, major R=0.86, tube r=0.14)
+function buildUnitTorusZVertexData(nU = 32, nV = 14, majorR = 0.86, tubeR = 0.14) {
+  const out = [];
+  const pt = (u, v) => {
+    const cu = Math.cos(u), su = Math.sin(u);
+    const cv = Math.cos(v), sv = Math.sin(v);
+    const rr = majorR + tubeR * cv;
+    return [rr * cu, rr * su, tubeR * sv, cv * cu, cv * su, sv];
+  };
+  for (let i = 0; i < nU; i += 1) {
+    const u0 = (i / nU) * Math.PI * 2;
+    const u1 = ((i + 1) / nU) * Math.PI * 2;
+    for (let j = 0; j < nV; j += 1) {
+      const v0 = (j / nV) * Math.PI * 2;
+      const v1 = ((j + 1) / nV) * Math.PI * 2;
+      const p00 = pt(u0, v0), p10 = pt(u1, v0), p11 = pt(u1, v1), p01 = pt(u0, v1);
+      out.push(...p00, ...p10, ...p11, ...p00, ...p11, ...p01);
+    }
+  }
+  return new Float32Array(out);
+}
+
+// Smooth 28-segment tapered frustum / flared bell along Z (r0=1.0 at z=-1, r1=0.62 at z=+1)
+function buildUnitConeZVertexData(segs = 28, rBot = 1.0, rTop = 0.62) {
+  const out = [];
+  const slopeZ = (rBot - rTop) * 0.5;
+  const nLen = Math.hypot(1.0, slopeZ);
+  const nr = 1.0 / nLen, nz = slopeZ / nLen;
+  for (let i = 0; i < segs; i += 1) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    out.push(
+      rBot * c0, rBot * s0, -1, c0 * nr, s0 * nr, nz,
+      rBot * c1, rBot * s1, -1, c1 * nr, s1 * nr, nz,
+      rTop * c1, rTop * s1, 1, c1 * nr, s1 * nr, nz,
+      rBot * c0, rBot * s0, -1, c0 * nr, s0 * nr, nz,
+      rTop * c1, rTop * s1, 1, c1 * nr, s1 * nr, nz,
+      rTop * c0, rTop * s0, 1, c0 * nr, s0 * nr, nz
+    );
+    out.push(0, 0, 1, 0, 0, 1, rTop * c0, rTop * s0, 1, 0, 0, 1, rTop * c1, rTop * s1, 1, 0, 0, 1);
+    out.push(0, 0, -1, 0, 0, -1, rBot * c1, rBot * s1, -1, 0, 0, -1, rBot * c0, rBot * s0, -1, 0, 0, -1);
+  }
+  return new Float32Array(out);
+}
+
+// Smooth 24x14 unit sphere / dome (r=1)
+function buildUnitSphereVertexData(nLon = 24, nLat = 14) {
+  const out = [];
+  const pt = (lon, lat) => {
+    const cl = Math.cos(lat), sl = Math.sin(lat);
+    const x = cl * Math.cos(lon), y = sl, z = cl * Math.sin(lon);
+    return [x, y, z, x, y, z];
+  };
+  for (let j = 0; j < nLat; j += 1) {
+    const lat0 = -Math.PI * 0.5 + (j / nLat) * Math.PI;
+    const lat1 = -Math.PI * 0.5 + ((j + 1) / nLat) * Math.PI;
+    for (let i = 0; i < nLon; i += 1) {
+      const lon0 = (i / nLon) * Math.PI * 2;
+      const lon1 = ((i + 1) / nLon) * Math.PI * 2;
+      const p00 = pt(lon0, lat0), p10 = pt(lon1, lat0), p11 = pt(lon1, lat1), p01 = pt(lon0, lat1);
+      out.push(...p00, ...p10, ...p11, ...p00, ...p11, ...p01);
+    }
+  }
+  return new Float32Array(out);
+}
+
+// Authentic 14-spoke counterweighted railway driving wheel center along Z (outer rim + hub + 14 radial spokes + crescent balance weight + crankpin boss!)
+function buildSpokedWheelZVertexData(nSpokes = 14) {
+  const out = [];
+  const pushBox = (cx, cy, cz, hx, hy, hz, rotZ = 0) => {
+    const c = Math.cos(rotZ), s = Math.sin(rotZ);
+    const xf = (x, y, z) => [cx + x * c - y * s, cy + x * s + y * c, cz + z];
+    const xn = (nx, ny, nz) => [nx * c - ny * s, nx * s + ny * c, nz];
+    const faces = [
+      { n: [0, 0, 1], v: [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]] },
+      { n: [0, 0, -1], v: [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]] },
+      { n: [1, 0, 0], v: [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]] },
+      { n: [-1, 0, 0], v: [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]] },
+      { n: [0, 1, 0], v: [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]] },
+      { n: [0, -1, 0], v: [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]] }
+    ];
+    for (const f of faces) {
+      const rn = xn(...f.n);
+      for (const idx of [0, 1, 2, 0, 2, 3]) {
+        out.push(...xf(...f.v[idx]), ...rn);
+      }
+    }
+  };
+  const pushRingBand = (rIn, rOut, hz, segs, aStart = 0, aEnd = Math.PI * 2) => {
+    for (let i = 0; i < segs; i += 1) {
+      const a0 = aStart + (i / segs) * (aEnd - aStart);
+      const a1 = aStart + ((i + 1) / segs) * (aEnd - aStart);
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      // Front face (+hz) & Back face (-hz)
+      out.push(
+        rIn * c0, rIn * s0, hz, 0, 0, 1, rOut * c0, rOut * s0, hz, 0, 0, 1, rOut * c1, rOut * s1, hz, 0, 0, 1,
+        rIn * c0, rIn * s0, hz, 0, 0, 1, rOut * c1, rOut * s1, hz, 0, 0, 1, rIn * c1, rIn * s1, hz, 0, 0, 1,
+        rIn * c0, rIn * s0, -hz, 0, 0, -1, rOut * c1, rOut * s1, -hz, 0, 0, -1, rOut * c0, rOut * s0, -hz, 0, 0, -1,
+        rIn * c0, rIn * s0, -hz, 0, 0, -1, rIn * c1, rIn * s1, -hz, 0, 0, -1, rOut * c1, rOut * s1, -hz, 0, 0, -1
+      );
+      // Outer rim & Inner rim
+      out.push(
+        rOut * c0, rOut * s0, -hz, c0, s0, 0, rOut * c1, rOut * s1, -hz, c1, s1, 0, rOut * c1, rOut * s1, hz, c1, s1, 0,
+        rOut * c0, rOut * s0, -hz, c0, s0, 0, rOut * c1, rOut * s1, hz, c1, s1, 0, rOut * c0, rOut * s0, hz, c0, s0, 0,
+        rIn * c0, rIn * s0, -hz, -c0, -s0, 0, rIn * c1, rIn * s1, hz, -c1, -s1, 0, rIn * c1, rIn * s1, -hz, -c1, -s1, 0,
+        rIn * c0, rIn * s0, -hz, -c0, -s0, 0, rIn * c0, rIn * s0, hz, -c0, -s0, 0, rIn * c1, rIn * s1, hz, -c1, -s1, 0
+      );
+    }
+  };
+  // Outer wheel-center felloe ring (r = 0.80..0.90), central axle hub (r = 0.0..0.24), & crescent counterweight opposite crankpin!
+  pushRingBand(0.79, 0.90, 0.85, 28);
+  pushRingBand(0.02, 0.24, 1.0, 20);
+  pushRingBand(0.56, 0.82, 0.72, 10, Math.PI * 0.65, Math.PI * 1.35);
+  // Crankpin boss at +X (r = 0.38)
+  pushBox(0.36, 0.0, 0.15, 0.16, 0.13, 0.95, 0);
+  // 14 radial spokes connecting axle hub to felloe rim
+  for (let i = 0; i < nSpokes; i += 1) {
+    const ang = (i / nSpokes) * Math.PI * 2;
+    const rMid = 0.51;
+    pushBox(rMid * Math.cos(ang), rMid * Math.sin(ang), 0, 0.31, 0.038, 0.55, ang);
   }
   return new Float32Array(out);
 }
@@ -670,38 +894,44 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const context = canvas.getContext('webgpu');
   const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: true });
 
+  const normMod = device.createShaderModule({ label: 'unified-shell-normals', code: UNIFIED_SHELL_NORMALS_WGSL });
   const shellMod = device.createShaderModule({ label: 'unified-shell-render', code: UNIFIED_SHELL_RENDER_WGSL });
   const rigidMod = device.createShaderModule({ label: 'unified-rigid-render', code: UNIFIED_RIGID_RENDER_WGSL });
   const volMod = device.createShaderModule({ label: 'unified-vol-render', code: UNIFIED_VOLUME_RENDER_WGSL });
   const beamMod = device.createShaderModule({ label: 'unified-beam-render', code: UNIFIED_BEAM_RENDER_WGSL });
 
-  const uniformBuf = device.createBuffer({
-    label: 'unified-render-uniforms',
-    size: 256,
-    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-  });
-  const uniformCylBuf = device.createBuffer({
-    label: 'unified-render-uniforms-cyl',
-    size: 256,
+  const normParamsBuf = device.createBuffer({
+    label: 'unified-shell-norm-params',
+    size: 16,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
 
-  const boxVerts = buildUnitBoxVertexData();
-  const boxVertBuf = device.createBuffer({
-    label: 'unified-rigid-unit-box',
-    size: boxVerts.byteLength,
-    usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
-  });
-  device.queue.writeBuffer(boxVertBuf, 0, boxVerts);
+  // 6 tiny 256-byte uniform buffers for shape passes 0..5 (0=box, 1=cyl, 2=torus, 3=cone, 4=sphere, 5=spoked_wheel)
+  const rigidPassCount = 6;
+  const uniformPassBufs = Array.from({ length: rigidPassCount }, (_, k) => device.createBuffer({
+    label: `unified-render-uniforms-p${k}`,
+    size: 256,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  }));
+  const uniformBuf = uniformPassBufs[0];
 
-  const cylVerts = buildUnitCylinderZVertexData(24);
-  const cylVertCount = cylVerts.length / 6;
-  const cylVertBuf = device.createBuffer({
-    label: 'unified-rigid-unit-cyl',
-    size: cylVerts.byteLength,
-    usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
-  });
-  device.queue.writeBuffer(cylVertBuf, 0, cylVerts);
+  const makeVertBuf = (label, data) => {
+    const buf = device.createBuffer({
+      label,
+      size: data.byteLength,
+      usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+    });
+    device.queue.writeBuffer(buf, 0, data);
+    return { buf, count: data.length / 6 };
+  };
+  const rigidMeshes = [
+    makeVertBuf('unified-rigid-box', buildUnitBoxVertexData()),
+    makeVertBuf('unified-rigid-cyl', buildUnitCylinderZVertexData(32)),
+    makeVertBuf('unified-rigid-torus', buildUnitTorusZVertexData(32, 14)),
+    makeVertBuf('unified-rigid-cone', buildUnitConeZVertexData(28)),
+    makeVertBuf('unified-rigid-sphere', buildUnitSphereVertexData(24, 14)),
+    makeVertBuf('unified-rigid-wheel', buildSpokedWheelZVertexData(14))
+  ];
 
   const rigidInstBuf = device.createBuffer({
     label: 'unified-rigid-instances',
@@ -709,13 +939,34 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
 
-  // Bind group layouts (all strictly <= 4 storage buffers!)
+  // Bind group layouts (all strictly <= 4 storage buffers — Apple Metal safe!)
+  const normBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const normPl = device.createPipelineLayout({ bindGroupLayouts: [normBgl] });
+  const clearNormPipe = device.createComputePipeline({
+    label: 'unified-shell-norm-clear',
+    layout: normPl,
+    compute: { module: normMod, entryPoint: 'clear_shell_normals' }
+  });
+  const accumNormPipe = device.createComputePipeline({
+    label: 'unified-shell-norm-accum',
+    layout: normPl,
+    compute: { module: normMod, entryPoint: 'accum_shell_normals' }
+  });
+
   const shellBgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const rigidBgl = device.createBindGroupLayout({
@@ -820,37 +1071,48 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   }
 
   const uniformF32 = new Float32Array(64);
+  const normCountsU32 = new Uint32Array(4);
   const bgCache = new WeakMap();
+  const ownedNormBufs = new Set();
 
   function getWorldBindGroups(world, dView, dGen) {
     let entry = bgCache.get(world);
     if (!entry) {
+      const normBuf = device.createBuffer({
+        label: `${world.label}-smooth-node-norms`,
+        size: Math.max(64, Math.max(1, world.solidNodeCount) * 16),
+        usage: GPU_BUFFER_USAGE.STORAGE
+      });
+      ownedNormBufs.add(normBuf);
       entry = {
+        normBuf,
+        normBg: device.createBindGroup({
+          layout: normBgl,
+          entries: [
+            { binding: 0, resource: { buffer: normParamsBuf } },
+            { binding: 1, resource: { buffer: world.solidNodesBuf } },
+            { binding: 2, resource: { buffer: world.solidElemsBuf } },
+            { binding: 3, resource: { buffer: normBuf } }
+          ]
+        }),
         shell: device.createBindGroup({
           layout: shellBgl,
           entries: [
             { binding: 0, resource: { buffer: uniformBuf } },
             { binding: 1, resource: { buffer: world.materialBuf } },
             { binding: 2, resource: { buffer: world.solidNodesBuf } },
-            { binding: 3, resource: { buffer: world.solidElemsBuf } }
+            { binding: 3, resource: { buffer: world.solidElemsBuf } },
+            { binding: 4, resource: { buffer: normBuf } }
           ]
         }),
-        rigid: device.createBindGroup({
+        rigidPasses: uniformPassBufs.map((uBuf) => device.createBindGroup({
           layout: rigidBgl,
           entries: [
-            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 0, resource: { buffer: uBuf } },
             { binding: 1, resource: { buffer: world.materialBuf } },
             { binding: 2, resource: { buffer: rigidInstBuf } }
           ]
-        }),
-        rigidCyl: device.createBindGroup({
-          layout: rigidBgl,
-          entries: [
-            { binding: 0, resource: { buffer: uniformCylBuf } },
-            { binding: 1, resource: { buffer: world.materialBuf } },
-            { binding: 2, resource: { buffer: rigidInstBuf } }
-          ]
-        }),
+        })),
         beam: device.createBindGroup({
           layout: beamBgl,
           entries: [
@@ -922,10 +1184,10 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     ];
 
     const { vp, invVp } = buildLookAtViewProj(eye, tgt, w / h);
-    const li = mainLights ? (lightMode ? 1.15 : 0.95) : 0.14;
-    const skyZen = lightMode ? [0.68, 0.72, 0.76] : [0.06, 0.10, 0.18];
-    const skyHor = lightMode ? [0.88, 0.85, 0.78] : [0.12, 0.18, 0.26];
-    const ground = lightMode ? [0.46, 0.43, 0.38] : [0.05, 0.06, 0.08];
+    const li = mainLights ? (lightMode ? 1.15 : 1.0) : 0.14;
+    const skyZen = lightMode ? [0.68, 0.72, 0.76] : [0.10, 0.11, 0.13];
+    const skyHor = lightMode ? [0.88, 0.85, 0.78] : [0.22, 0.21, 0.20];
+    const ground = lightMode ? [0.46, 0.43, 0.38] : [0.07, 0.065, 0.06];
 
     uniformF32.set(vp, 0);
     uniformF32.set(invVp, 16);
@@ -935,9 +1197,10 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     uniformF32.set([skyHor[0], skyHor[1], skyHor[2], volMode], 44);
     uniformF32.set([ground[0], ground[1], ground[2], beamVisualRingRadiusM], 48);
     uniformF32.set([cutawayCenter[0] || 0, cutawayCenter[1] || 0, volDensityGain, 0.0], 52);
-    device.queue.writeBuffer(uniformBuf, 0, uniformF32);
-    uniformF32[55] = 1.0; // Cylinder pass flag for rigidCyl!
-    device.queue.writeBuffer(uniformCylBuf, 0, uniformF32);
+    for (let p = 0; p < rigidPassCount; p += 1) {
+      uniformF32[55] = p;
+      device.queue.writeBuffer(uniformPassBufs[p], 0, uniformF32);
+    }
 
     const nRigids = Math.min(maxRigidInstances, Math.max(0, Math.trunc(rigidCount)));
     if (rigidInstances && nRigids > 0) {
@@ -952,7 +1215,21 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     const colorView = context.getCurrentTexture().createView();
     const encoder = device.createCommandEncoder({ label: 'unified-world-render' });
 
-    // Pass 1: Opaque shells, articulated rigid/coil meshes, & depth-tested 6D beam / alpha points
+    // Pass 0 (Compute, same encoder): Compute silky smooth deformed vertex normals on live Kirchhoff-Love shells!
+    if (world.hasSolid && world.solidElemCount > 0 && world.solidNodeCount > 0) {
+      normCountsU32[0] = world.solidNodeCount >>> 0;
+      normCountsU32[1] = world.solidElemCount >>> 0;
+      device.queue.writeBuffer(normParamsBuf, 0, normCountsU32);
+      const npass = encoder.beginComputePass({ label: 'unified-shell-smooth-norms' });
+      npass.setBindGroup(0, bgs.normBg);
+      npass.setPipeline(clearNormPipe);
+      npass.dispatchWorkgroups(Math.max(1, Math.ceil(world.solidNodeCount / 64)));
+      npass.setPipeline(accumNormPipe);
+      npass.dispatchWorkgroups(Math.max(1, Math.ceil(world.solidElemCount / 64)));
+      npass.end();
+    }
+
+    // Pass 1: Opaque smooth-normal shells, multi-primitive rigid/coil/wheel meshes, & depth-tested 6D beam / alpha points
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
@@ -976,12 +1253,11 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
 
     if (nRigids > 0) {
       pass.setPipeline(rigidPipe);
-      pass.setBindGroup(0, bgs.rigid);
-      pass.setVertexBuffer(0, boxVertBuf);
-      pass.draw(36, nRigids);
-      pass.setBindGroup(0, bgs.rigidCyl);
-      pass.setVertexBuffer(0, cylVertBuf);
-      pass.draw(cylVertCount, nRigids);
+      for (let p = 0; p < rigidPassCount; p += 1) {
+        pass.setBindGroup(0, bgs.rigidPasses[p]);
+        pass.setVertexBuffer(0, rigidMeshes[p].buf);
+        pass.draw(rigidMeshes[p].count, nRigids);
+      }
     }
 
     if (world.hasBeam && world.beamParticleCount > 0) {
@@ -1019,7 +1295,11 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     renderWorld,
     dispose() {
       try { depthTex?.destroy(); } catch {}
-      for (const b of [uniformBuf, uniformCylBuf, boxVertBuf, cylVertBuf, rigidInstBuf]) {
+      for (const b of ownedNormBufs) {
+        try { b.destroy(); } catch {}
+      }
+      ownedNormBufs.clear();
+      for (const b of [normParamsBuf, rigidInstBuf, ...uniformPassBufs, ...rigidMeshes.map((m) => m.buf)]) {
         try { b.destroy(); } catch {}
       }
     }

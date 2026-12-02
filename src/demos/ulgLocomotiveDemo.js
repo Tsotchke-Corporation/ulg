@@ -238,9 +238,9 @@ export async function bootLocomotiveDemo() {
   const histFire = [];
 
   // Default dramatic 3/4 starboard cutaway framing showing entire unified 4-8-4 locomotive (boiler, Belpaire firebox, spinning wheels & tender!)
-  const camera = { yaw: 0.42, pitch: 0.22, distance: 17.5, target: [-1.2, 2.25, 0.0] };
+  const camera = { yaw: 0.42, pitch: 0.22, distance: 21.5, target: [-0.8, 2.2, 0.0] };
   function resetCamera() {
-    camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 17.5; camera.target = [-1.2, 2.25, 0.0];
+    camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 21.5; camera.target = [-0.8, 2.2, 0.0];
   }
 
   function createSession(cfg) {
@@ -591,13 +591,14 @@ export async function bootLocomotiveDemo() {
     }
     if (!paused && stepInFlightCount === 0) {
       stepInFlightCount += 1;
-      simElapsedS += 0.05;
+      simElapsedS += 0.016;
       const sessSnap = session;
-      const readTel = (frameCounter % 5) === 0 || !sessSnap.getTelemetry().hasGpuTelemetry;
+      const readTel = (frameCounter % 4) === 0 || !sessSnap.getTelemetry().hasGpuTelemetry;
       const runTickStep = async () => {
         try {
           if (disposed || sessSnap !== session) return;
-          const tel = await sessSnap.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel });
+          // Exact 1:1 60 Hz real-time interactive dtS = 0.016 s (never over-substeps mobile GPUs!)
+          const tel = await sessSnap.step({ substeps: 4, dtS: 0.016, readTelemetry: readTel });
           if (!disposed && sessSnap === session && (readTel || tel.hasGpuTelemetry)) updateTelemetryUi(tel);
         } catch (err) {
           if (!disposed && sessSnap === session) {

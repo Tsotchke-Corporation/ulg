@@ -46,6 +46,7 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 8.089, // B = P / (0.299792458 * rho) = 6800 / (0.299792458 * 2803.95)
     cGammaMPerGeV3: 7.783e-18, // Exact proton C_gamma = 4*pi*r_p / (3 * m_p^3)
     vRfMV: 16.0,
+    sigmaZM: 0.075,
     nBunchParticles: 1.15e11,
     nBunches: 2808
   }),
@@ -58,6 +59,7 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 0.1243,
     cGammaMPerGeV3: 8.84627e-5, // Exact electron C_gamma -> U_0 = 8.846e-5 * 104.5^4 / 2803.95 = 3.76 GeV/turn!
     vRfMV: 4200.0, // LEP2 superconducting Nb cavities needed > 3.8 GV/turn!
+    sigmaZM: 0.012,
     nBunchParticles: 4.0e11,
     nBunches: 8
   }),
@@ -70,6 +72,7 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 8.089,
     cGammaMPerGeV3: 7.783e-18 * (82 ** 2) * Math.pow(0.938272 / 193.729, 4),
     vRfMV: 16.0,
+    sigmaZM: 0.075,
     nBunchParticles: 7.0e7,
     nBunches: 592
   })
@@ -274,7 +277,8 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
 
       if (sc_k > 0.0) {
         let r2 = x * x + y * y;
-        let sc_f = sc_k / (r2 + 4.0e-6);
+        let sc_soft2 = max(1.0e-8, ap.ring2.z);
+        let sc_f = sc_k / (r2 + sc_soft2);
         px += sc_f * x;
         py += sc_f * y;
       }
@@ -298,14 +302,17 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       z = z - rf_lambda * round(z / rf_lambda);
     }
 
-    // Exact Sands (1970) off-momentum synchrotron loss at fixed dipole B: P ~ E^2 * B^2 => U(delta) = U0 * (1 + delta)^2 * (1 + b_err)^2 (J_eps = 2!)
+    // Exact Sands (1970) off-momentum synchrotron loss & Robinson's Sum Rule (J_x + J_y + J_eps = 1 + 1 + 2 = 4.000!):
+    // Symmetric transverse damping on BOTH (x, px) and (y, py) by exp(-0.5 * U / E0) -> eps_x, eps_y decay at exact exp(-U/E0) (J_x = J_y = 1.0)!
     var u_loss_gev = 0.0;
     if (rad_on && u0_gev > 0.0) {
       let e_fac = max(0.2, 1.0 + delta) * max(0.2, 1.0 + delta) * (1.0 + b_err) * (1.0 + b_err);
       let rn = rand_normal_approx(i * 1664525u + (ap.counts.w + t) * 1013904223u);
       u_loss_gev = max(0.0, u0_gev * e_fac * (1.0 + q_sig * rn));
-      let damp_t = clamp(1.0 - 0.5 * (u_loss_gev / e0_gev), 0.85, 1.0);
+      let damp_t = exp(-0.5 * clamp(u_loss_gev / e0_gev, 0.0, 0.30));
+      x *= damp_t;
       px *= damp_t;
+      y *= damp_t;
       py *= damp_t;
     }
     last_rad_ev = u_loss_gev * 1.0e9;
@@ -611,13 +618,17 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     u32[2] = nCells >>> 0;
     u32[3] = state.stepSeed >>> 0;
 
+    const scSoft2 = lastMetrics.hasReadback && lastMetrics.sigmaXM > 1e-6 && lastMetrics.sigmaYM > 1e-6
+      ? Math.max(1.0e-8, 2.0 * lastMetrics.sigmaXM * lastMetrics.sigmaYM)
+      : 1.5e-7; // Beam-matched 2*sigma_x*sigma_y Gaussian core softening (LHC ~0.27 mm core)
+
     f32.set([
       C, rho, lCell, lQuad,
       kNom, bErr, CERN_RING_CONSTANTS.pipeApertureM, CERN_RING_CONSTANTS.alphaCompaction,
       gamma, sp.beamEnergyGeV, qVrfGeV, u0GeV,
       kRf, phiS, scCoeff, qSig,
       sp.nBunchParticles, sp.nBunches, (opts.enableApertureLoss ?? state.enableApertureLoss) ? 1.0 : 0.0, (opts.enableRadDamping ?? state.enableRadDamping) ? 1.0 : 0.0,
-      dsRingStepM, macroWeight, 0.0, 0.0
+      dsRingStepM, macroWeight, scSoft2, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }

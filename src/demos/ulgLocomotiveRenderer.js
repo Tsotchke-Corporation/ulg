@@ -10,11 +10,12 @@ import { UNIFIED_MAT_IDS } from '../runtime/unified/materialClosureBank.js';
 
 export const ULG_LOCOMOTIVE_RENDERER_SCHEMA = 'ulg.unified.locomotive-renderer.v2';
 export const LOCOMOTIVE_PBR_MATERIAL_IDS = Object.freeze([
-  'Fe97Ni3', 'Cu', 'C_graphite', 'H2O', 'Concrete'
+  'Cr2O3_enamel', 'Fe3O4', 'Cu70Zn30', 'Cu', 'Fe97Ni3', 'Fe2O3_enamel',
+  'Firebrick', 'Ballast', 'CreosoteOak', 'TungstenFilament', 'C_graphite', 'H2O', 'Concrete'
 ]);
 
 export function createUlgLocomotiveRenderer(device, canvas) {
-  const worldRenderer = createUnifiedWorldRenderer(device, canvas, { maxRigidInstances: 128 });
+  const worldRenderer = createUnifiedWorldRenderer(device, canvas, { maxRigidInstances: 512 });
 
   return Object.freeze({
     schema: ULG_LOCOMOTIVE_RENDERER_SCHEMA,

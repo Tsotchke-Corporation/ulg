@@ -326,7 +326,7 @@ const FACILITY_META = Object.freeze({
     scope1Legend: [
       ['#fb923c', 'T_salt (K)'], ['#56f0b8', 'Power MWth'], ['#38bdf8', `${Math.round(FLIBE_MELT_TEMP_K)}K Melt`]
     ],
-    scope2Legend: [['#56f0b8', 'Core Salt %'], ['#facc15', 'Drained %'], ['#a855f7', 'k_eff']]
+    scope2Legend: [['#56f0b8', 'Core Salt %'], ['#facc15', 'Drained %'], ['#c084fc', 'k_eff']]
   }
 });
 
@@ -905,24 +905,24 @@ export async function bootNuclearInfrastructureDemo() {
   function fitCameraToPreset(p) {
     if (p.facility === 'tokamak') {
       camera.yaw = 2.35; camera.pitch = 0.44;
-      camera.distance = Math.max(8.5, (p.majorRadiusM + p.minorRadiusM * 1.8) * 2.55);
+      camera.distance = Math.max(10.0, (p.majorRadiusM + p.minorRadiusM * 1.9) * 2.95);
       camera.target = [0, -0.35, 0];
     } else if (p.facility === 'stellarator') {
       camera.yaw = 2.35; camera.pitch = 0.56;
-      camera.distance = Math.max(14.0, (p.majorRadiusM + p.minorRadiusM * 2.2) * 2.75);
+      camera.distance = Math.max(15.0, (p.majorRadiusM + p.minorRadiusM * 2.2) * 2.95);
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'accelerator') {
       camera.yaw = 0.72; camera.pitch = 0.58;
-      camera.distance = 16.5;
+      camera.distance = 19.0;
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'rbmk') {
       camera.yaw = 2.35; camera.pitch = 0.30;
-      camera.distance = 18.5;
+      camera.distance = 23.0;
       camera.target = [0.0, 0.2, 0];
     } else if (p.facility === 'msr') {
       camera.yaw = 2.35; camera.pitch = 0.28;
-      camera.distance = 8.8;
-      camera.target = [0.0, -0.1, 0];
+      camera.distance = 10.6;
+      camera.target = [-0.35, -0.1, 0];
     }
   }
 
@@ -1052,7 +1052,7 @@ export async function bootNuclearInfrastructureDemo() {
       b.textContent = fmt(v);
       onChange(v);
       syncUrlState();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     };
     inp.addEventListener('input', handler);
     inp.addEventListener('change', handler);
@@ -1075,7 +1075,7 @@ export async function bootNuclearInfrastructureDemo() {
     sel.addEventListener('change', () => {
       onChange(sel.value);
       syncUrlState();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     });
     row.append(head, sel);
     return row;
@@ -1089,7 +1089,7 @@ export async function bootNuclearInfrastructureDemo() {
     inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
     inp.addEventListener('change', () => {
       onChange(Boolean(inp.checked));
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     });
     lbl.append(sp, inp);
     return lbl;
@@ -1172,7 +1172,11 @@ export async function bootNuclearInfrastructureDemo() {
       const az5Btn = document.createElement('button');
       az5Btn.type = 'button'; az5Btn.id = 'btn-rbmk-az5'; az5Btn.className = 'hdr-btn danger-btn';
       az5Btn.textContent = '☢ PRESS AZ-5 EMERGENCY SCRAM';
-      az5Btn.addEventListener('click', () => { session.triggerAz5Scram(); updateTelemetryUi(session.getTelemetry()); });
+      az5Btn.addEventListener('click', () => {
+        session.triggerAz5Scram();
+        rebuildControlsUi();
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
+      });
       az5Row.appendChild(az5Btn);
 
       controlsMountEl.append(
@@ -1430,7 +1434,7 @@ export async function bootNuclearInfrastructureDemo() {
     kvGridEl.innerHTML = allRows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
   }
 
-  function updateTelemetryUi(tel) {
+  function updateTelemetryUi(tel, { recordHistory = true } = {}) {
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setT('hud-fps', String(Math.round(fpsVal)));
     const chip = document.getElementById('hud-mhd-chip');
@@ -1457,8 +1461,10 @@ export async function bootNuclearInfrastructureDemo() {
         ['W Impurity f_W', `${(tel.tungstenImpurityFrac * 1e4).toFixed(2)}×10⁻⁴`],
         ['⁶Li Tritium TBR', tel.tritiumBreedingRatio > 0 ? `TBR = ${tel.tritiumBreedingRatio.toFixed(2)}` : 'Aneutronic']
       ]);
-      lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
-      if (lawsonTrail.length > 60) lawsonTrail.shift();
+      if (recordHistory) {
+        lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
+        if (lawsonTrail.length > 60) lawsonTrail.shift();
+      }
       drawTokamakPoloidalScope(scope1Canvas, session.getEquilibrium(), tel, latestSample);
       drawLawsonScope(scope2Canvas, tel, lawsonTrail);
     } else if (activeFacility === 'stellarator') {
@@ -1481,8 +1487,10 @@ export async function bootNuclearInfrastructureDemo() {
         ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Trap ${(tel.trappedHelicalFrac * 100).toFixed(1)}%)`],
         ['Island Divertor T', `${Math.round(tel.divertorTempK)} K (${tel.divertorHeatFluxMWm2.toFixed(1)} MW/m²)`]
       ]);
-      lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
-      if (lawsonTrail.length > 60) lawsonTrail.shift();
+      if (recordHistory) {
+        lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
+        if (lawsonTrail.length > 60) lawsonTrail.shift();
+      }
       drawStellaratorPoincareScope(scope1Canvas, session.getEquilibrium(), tel, latestSample);
       drawLawsonScope(scope2Canvas, tel, lawsonTrail);
     } else if (activeFacility === 'accelerator') {
@@ -1513,10 +1521,12 @@ export async function bootNuclearInfrastructureDemo() {
         ['GPU Beam Survival', `${(tel.beamSurvivalFrac * 100).toFixed(1)}% (Turns ${tel.meanTurns.toFixed(1)})`],
         ['W Collimator Temp', `${Math.round(tel.collimatorTempK)} K / ${Math.round(tel.collimatorMeltTempK)} K`]
       ]);
-      historyA.push(tel.beamSurvivalFrac * 100);
-      historyB.push(Math.min(100, Math.log10(1 + tel.syncLossMeVPerTurn) * 28));
-      historyC.push(Math.min(100, tel.rmsEmittanceNorm * 100));
-      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      if (recordHistory) {
+        historyA.push(tel.beamSurvivalFrac * 100);
+        historyB.push(Math.min(100, Math.log10(1 + tel.syncLossMeVPerTurn) * 28));
+        historyC.push(Math.min(100, tel.rmsEmittanceNorm * 100));
+        if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      }
       drawAcceleratorBeamScope(scope1Canvas, tel, latestSample);
       drawMultiTraceScope(scope2Canvas, [
         { values: historyA, min: 0, max: 100, color: '#38bdf8' },
@@ -1591,11 +1601,13 @@ export async function bootNuclearInfrastructureDemo() {
         ['He-Sparged ¹³⁵Xe', `${tel.xenonNorm.toFixed(3)}× (Zero Xenon Pit!)`],
         ['²³²Th / ²³³Pa / ²³³U', `${Math.round(tel.th232InventoryKg)} / ${tel.pa233InventoryKg.toFixed(1)} / ${Math.round(tel.u233InventoryKg)} kg`]
       ]);
-      historyA.push(tel.saltTempK);
-      historyB.push(tel.thermalPowerMW);
-      historyC.push(tel.coreSaltFraction * 100);
-      historyD.push((tel.kEff || 0) * 100);
-      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); historyD.shift(); }
+      if (recordHistory) {
+        historyA.push(tel.saltTempK);
+        historyB.push(tel.thermalPowerMW);
+        historyC.push(tel.coreSaltFraction * 100);
+        historyD.push((tel.kEff || 0) * 100);
+        if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); historyD.shift(); }
+      }
       drawMultiTraceScope(scope1Canvas, [
         { values: historyA, min: 550, max: 1300, color: '#fb923c' },
         { values: historyB, min: 0, max: 950, color: '#56f0b8' }
@@ -1800,10 +1812,10 @@ export async function bootNuclearInfrastructureDemo() {
         try {
           if (disposed || sessSnap !== session) return;
           const tel = facSnap === 'rbmk'
-            ? await sessSnap.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.06, readTelemetry: readTel })
+            ? await sessSnap.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.024, readTelemetry: readTel })
             : (facSnap === 'msr'
-              ? await sessSnap.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.12, readTelemetry: readTel })
-              : await sessSnap.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: readTel }));
+              ? await sessSnap.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.032, readTelemetry: readTel })
+              : await sessSnap.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.04, readTelemetry: readTel }));
           if (readTel && !disposed && sessSnap === session) updateTelemetryUi(tel);
         } catch (err) {
           if (!disposed && sessSnap === session) {
@@ -1885,6 +1897,7 @@ export async function bootNuclearInfrastructureDemo() {
       simulateMachineMaterials = Boolean(on);
       rebuildMachineControlsUi();
       syncUrlState();
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       return simulateMachineMaterials;
     },
     setParams: (patch) => {
@@ -1893,17 +1906,19 @@ export async function bootNuclearInfrastructureDemo() {
         return session.getTelemetry();
       }
       session.setRuntimeParams(patch);
-      if (patch?.toroidalFieldB0T !== undefined) {
+      if (patch?.toroidalFieldB0T !== undefined && Number.isFinite(Number(patch.toroidalFieldB0T))) {
         operatorTargetFieldT = Number(patch.toroidalFieldB0T);
       }
-      if (patch?.dipoleFieldT !== undefined) {
+      if (patch?.dipoleFieldT !== undefined && Number.isFinite(Number(patch.dipoleFieldT))) {
         operatorTargetFieldT = Number(patch.dipoleFieldT);
       }
-      if (patch?.cutawayDeg !== undefined) cutawayDeg = Number(patch.cutawayDeg);
+      if (patch?.cutawayDeg !== undefined && Number.isFinite(Number(patch.cutawayDeg))) {
+        cutawayDeg = Number(patch.cutawayDeg);
+      }
       if (patch?.mainLights !== undefined) setMainLights(patch.mainLights);
       rebuildControlsUi();
       syncUrlState();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       return session.getTelemetry();
     },
     triggerAction: (action) => {

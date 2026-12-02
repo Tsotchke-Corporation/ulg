@@ -79,7 +79,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   const visualR = 6.0;
   const pipeCollarSpec = buildTorusShellSpec({
     center: [0, 0, 0], majorRM: visualR, minorRM: 0.42, kappa: 1.0, thicknessM: 0.035,
-    nPhi: 32, nPol: 12, matId: '316LN', role: 0, initTempK: 300.0, pinInnerEquator: true
+    nPhi: 48, nPol: 16, matId: '316LN', role: 0, initTempK: 300.0, pinInnerEquator: true
   });
   const collimatorSpec = buildFlatPlateShellSpec({
     center: [visualR, 0.0, 0.0], widthX: 0.55, widthZ: 0.85, thicknessM: 0.025,
@@ -206,37 +206,85 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     };
   }
 
-  const rigidBuf = new Float32Array(28 * 16);
+  const rigidBuf = new Float32Array(256 * 16);
   function getRigidInstances() {
     let n = 0;
     const sc = scCircuit.getState();
-    const mNbTi = UNIFIED_MAT_IDS.NbTi;
-    const mNb = UNIFIED_MAT_IDS.Nb;
+    const mBlue = UNIFIED_MAT_IDS.CoAl2O4_enamel;
+    const mAmber = UNIFIED_MAT_IDS.FeOOH_enamel;
+    const mRed = UNIFIED_MAT_IDS.Fe2O3_enamel;
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
     const mSteel = UNIFIED_MAT_IDS['316LN'];
+    const mBlack = UNIFIED_MAT_IDS.Fe3O4;
+    const mConc = UNIFIED_MAT_IDS.Concrete;
+    const mW = UNIFIED_MAT_IDS.W;
     const coilTempK = sc.temps[0] || 1.9;
-    // Strictly physical Planck blackbody only (ZERO synthetic non-blackbody glow on cryogenic 1.9-32 K coils!)
-    const coilGlow = 0.0;
-    for (let k = 0; k < 16; k += 1) {
-      const phi = (k / 16) * Math.PI * 2;
-      const halfY = -phi * 0.5;
+    const collTempK = Math.max(310, lastTel.collimatorTempK || 310);
+
+    const push = (px, py, pz, sx, sy, sz, matId, q = [0, 0, 0, 1], tempK = 300, glow = 0, kind = 0, honorCut = 0) => {
+      if (n >= 256) return;
       const o = n * 16;
-      const isIp = k === 0 || k === 8;
-      const isRf = k === 4;
-      rigidBuf[o + 0] = visualR * Math.cos(phi);
-      rigidBuf[o + 1] = 0;
-      rigidBuf[o + 2] = visualR * Math.sin(phi);
-      rigidBuf[o + 3] = isIp ? 1 : 0;
-      rigidBuf[o + 4] = isIp ? 0.92 : 0.48;
-      rigidBuf[o + 5] = isIp ? 0.92 : 0.48;
-      rigidBuf[o + 6] = isIp ? 1.15 : 0.62;
-      rigidBuf[o + 7] = isIp ? mSteel : (isRf ? mNb : mNbTi);
-      rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
-      rigidBuf[o + 12] = isIp ? 300 : coilTempK;
-      rigidBuf[o + 13] = 0;
-      // 1.9 K Nb SRF cavities and 300 K detector barrels never glow visibly; only a quenching magnet heats up!
-      rigidBuf[o + 14] = (isRf || isIp) ? 0.0 : coilGlow;
-      rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
+      rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
+      rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
+    };
+
+    // 1. Subterranean Concrete LHC Tunnel Floor Ring (`kind = 5`)
+    push(0, -1.15, 0, visualR * 1.15, 0.25, visualR * 1.15, mConc, [0, 0, 0, 1], 295, 0, 5);
+
+    // 2. 24 Sectors around the 26.66 km CERN Display Ring:
+    //    - Sector 0 (Point 1): Multi-Layer ATLAS Toroid Barrel Detector
+    //    - Sector 12 (Point 5): Multi-Layer CMS Solenoid Detector
+    //    - Sector 6 (Point 4): Golden 400 MHz Superconducting Nb SRF Cavity String
+    //    - Sector 18 (Point 7): Tungsten Primary Collimator Station (live GPU collimatorTempK!)
+    //    - Alternating CERN Cobalt-Blue Cryo-Dipoles (16x) & Amber FODO Quadrupoles (4x)
+    const nSec = 24;
+    for (let k = 0; k < nSec; k += 1) {
+      const phi = (k / nSec) * Math.PI * 2;
+      const cx = visualR * Math.cos(phi);
+      const cz = visualR * Math.sin(phi);
+      const halfY = -phi * 0.5;
+      const q = [0, Math.sin(halfY), 0, Math.cos(halfY)]; // Local Z points along ring tangent!
+
+      if (k === 0 || k === 12) {
+        // Multi-Layer ATLAS (k=0) / CMS (k=12) Barrel & Endcap Detector
+        const isAtlas = k === 0;
+        push(cx, 0, cz, 1.38, 1.38, 1.35, isAtlas ? mBlue : mRed, q, 300, 0, 1, 1.0);
+        push(cx, 0, cz, 1.08, 1.08, 1.48, mSteel, q, 300, 0, 1, 1.0);
+        push(cx, 0, cz, 1.48, 1.48, 0.55, isAtlas ? mBrass : mBlue, q, 300, 0, 4);
+        // Endcap muon wheels flanking IP
+        for (const sgn of [-1, 1]) {
+          const dPhi = sgn * 0.22;
+          const ex = visualR * Math.cos(phi + dPhi);
+          const ez = visualR * Math.sin(phi + dPhi);
+          const qE = [0, Math.sin(-(phi + dPhi) * 0.5), 0, Math.cos(-(phi + dPhi) * 0.5)];
+          push(ex, 0, ez, 1.24, 1.24, 0.28, mBlack, qE, 300, 0, 4);
+        }
+      } else if (k === 6) {
+        // Point 4: Multi-Cell Superconducting 400 MHz Nb/Brass SRF Accelerating Cavities
+        for (const off of [-0.14, -0.045, 0.045, 0.14]) {
+          const pCell = phi + off;
+          const qC = [0, Math.sin(-pCell * 0.5), 0, Math.cos(-pCell * 0.5)];
+          push(visualR * Math.cos(pCell), 0, visualR * Math.sin(pCell), 0.56, 0.56, 0.32, mBrass, qC, 1.9, 0, 9);
+        }
+        push(cx, 0.72, cz, 0.20, 0.36, 0.20, mSteel, q, 300, 0, 2);
+      } else if (k === 18) {
+        // Point 7: Tungsten Primary Collimator Station (heats visibly when beam scrapes!)
+        push(cx, 0, cz, 0.74, 0.74, 0.68, mSteel, q, Math.max(300, collTempK * 0.6), 0, 0, 1.0);
+        push(cx, 0, cz, 0.54, 0.54, 0.74, mW, q, collTempK, 0, 1);
+      } else if (k % 4 === 2) {
+        // FODO Superconducting Quadrupole Magnet (Amber Goethite Enamel + Steel Flange Rings)
+        push(cx, 0, cz, 0.56, 0.56, 0.55, mAmber, q, coilTempK, 0, 1);
+        push(cx, 0, cz, 0.62, 0.62, 0.24, mSteel, q, coilTempK, 0, 4);
+        push(cx, -0.78, cz, 0.26, 0.34, 0.32, mConc, q, 295, 0, 0);
+      } else {
+        // CERN Signature Cobalt-Blue Superconducting Cryo-Dipole Magnet + Steel Interconnect Flanges + Support Plinth
+        push(cx, 0, cz, 0.54, 0.54, 0.68, mBlue, q, coilTempK, 0, 1);
+        push(cx, 0, cz, 0.60, 0.60, 0.22, mSteel, q, coilTempK, 0, 4);
+        push(cx, -0.78, cz, 0.24, 0.34, 0.38, mConc, q, 295, 0, 0);
+      }
     }
     return { instances: rigidBuf, count: n };
   }

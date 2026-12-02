@@ -35,7 +35,7 @@ function resolveFuelMode(fuel) {
 
 function buildTwistedStellaratorShellSpec({
   majorRM = 5.5, minorRM = 0.95, kappa = 1.85, fieldPeriods = 5,
-  thicknessM = 0.045, nPhi = 48, nPol = 16, matId = '316LN', initTempK = 410.0
+  thicknessM = 0.045, nPhi = 72, nPol = 24, matId = '316LN', initTempK = 410.0
 } = {}) {
   const positions = [];
   const bcFlags = [];
@@ -323,28 +323,60 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     };
   }
 
-  const rigidBuf = new Float32Array(32 * 16);
+  const rigidBuf = new Float32Array(128 * 16);
   function getRigidInstances() {
     let n = 0;
     const sc = scCircuit.getState();
-    const mSc = UNIFIED_MAT_IDS.NbTi;
-    for (let k = 0; k < nCoils; k += 1) {
-      const phi = (k / nCoils) * Math.PI * 2;
-      const twist = 0.5 * Np * phi;
-      const halfY = -phi * 0.5;
+    const mSc = UNIFIED_MAT_IDS.CoAl2O4_enamel;
+    const mAlloy = UNIFIED_MAT_IDS.NbTi;
+    const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
+    const mSteel = UNIFIED_MAT_IDS['316LN'];
+    const mConc = UNIFIED_MAT_IDS.Concrete;
+    const qMul = (a, b) => [
+      a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+      a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+    ];
+    const push = (px, py, pz, sx, sy, sz, matId, q = [0, 0, 0, 1], tempK = 300, glow = 0, kind = 0, honorCut = 0) => {
+      if (n >= 128) return;
       const o = n * 16;
-      const rLeg = R0 + a0 * (1.55 + 0.25 * Math.cos(twist));
-      const tempK = sc.temps[k] || 4.2;
-      // Strictly physical Planck blackbody only (ZERO synthetic non-blackbody glow on cryogenic 4-32 K coils!)
-      const glow = 0.0;
-      rigidBuf[o + 0] = rLeg * Math.cos(phi);
-      rigidBuf[o + 1] = 0.25 * a0 * Math.sin(twist);
-      rigidBuf[o + 2] = rLeg * Math.sin(phi);
-      rigidBuf[o + 3] = 0;
-      rigidBuf[o + 4] = 0.24; rigidBuf[o + 5] = a0 * kappa * 1.32; rigidBuf[o + 6] = 0.32; rigidBuf[o + 7] = mSc;
-      rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
-      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
+      rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
+      rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = honorCut; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
+    };
+
+    // 1. 30 Sculpted Twisted Non-Planar Modular NbTi Coils (`kind = 4` elliptical torus rotated by exact q_yaw * q_roll!)
+    const nModVis = Math.min(40, Np * 6);
+    for (let k = 0; k < nModVis; k += 1) {
+      const phi = (k / nModVis) * Math.PI * 2;
+      const twist = 0.5 * Np * phi;
+      const qYaw = [0, Math.sin(-phi * 0.5), 0, Math.cos(-phi * 0.5)];
+      const qRoll = [0, 0, Math.sin(twist * 0.5), Math.cos(twist * 0.5)];
+      const qTilt = [Math.sin(0.14 * Math.sin(2 * twist)), 0, 0, Math.cos(0.14 * Math.sin(2 * twist))];
+      const q = qMul(qYaw, qMul(qRoll, qTilt));
+      const scIdx = Math.floor((k * nCoils) / nModVis) % nCoils;
+      const tempK = sc.temps[scIdx] || 4.2;
+      const rOff = 0.12 * a0 * Math.cos(twist);
+      const rCenter = R0 + rOff;
+      push(
+        rCenter * Math.cos(phi), 0.08 * a0 * Math.sin(twist), rCenter * Math.sin(phi),
+        a0 * 1.56, a0 * kappa * 1.48, a0 * 0.85,
+        (k % 2 === 0) ? mSc : mAlloy, q, tempK, 0.0, 4, 1.0
+      );
+    }
+
+    // 2. Low Cryostat Support Ring Pedestal & Radial ECRH / Diagnostic Ports (zero oversized center drum blocking view!)
+    const baseY = -a0 * kappa * 1.62;
+    push(0, baseY, 0, R0 * 1.24, a0 * 0.34, R0 * 1.24, mConc, [0, 0, 0, 1], 300, 0, 5);
+    push(0, baseY * 0.78, 0, Math.max(0.65, R0 - a0 * kappa * 1.65), a0 * 0.42, Math.max(0.65, R0 - a0 * kappa * 1.65), mSteel, [0, 0, 0, 1], 300, 0, 5);
+    for (let p = 0; p < Np * 2; p += 1) {
+      const phi = ((p + 0.5) / (Np * 2)) * Math.PI * 2;
+      const qYaw = [0, Math.sin(-phi * 0.5), 0, Math.cos(-phi * 0.5)];
+      const rPort = R0 + a0 * kappa * 1.32;
+      push(rPort * Math.cos(phi), 0, rPort * Math.sin(phi), a0 * 0.42, a0 * 0.20, a0 * 0.20, mBrass, qYaw, 340, 0, 3, 1.0);
     }
     return { instances: rigidBuf, count: n };
   }

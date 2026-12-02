@@ -205,7 +205,7 @@
         .shell.mobile-right-open .right-dock { transform: translateX(0); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/nuclearInfrastructure-JB9Oreoj.js"></script>
+    <script type="module" crossorigin src="./assets/nuclearInfrastructure-DQdaPoVx.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-LFble5hl.css">
   </head>
   <body>
@@ -291,7 +291,7 @@
 
       <aside class="right-dock" aria-label="Facility Diagnostics and Scopes">
         <div class="card">
-          <h3 id="scope1-title">Poloidal (R, Z) Flux &amp; Live PIC</h3>
+          <h3 id="scope1-title">Poloidal (R, Z) Flux &amp; Live Alphas</h3>
           <canvas id="scope-poloidal" class="scope-canvas" width="286" height="152"></canvas>
           <div id="scope1-legend" class="scope-legend"></div>
         </div>
@@ -316,11 +316,11 @@
     <div id="tok-help-modal" class="help-modal" hidden>
       <div class="help-card">
         <h2>ULG Nuclear Infrastructure — 5 First-Principles WebGPU Facilities</h2>
-        <p><strong>1. Tokamak Fusion Reactor:</strong> Exact ∇·B = 0 Grad–Shafranov Solov'ev D-shaped equilibrium + lower X-point divertor + 1/R toroidal mirror banana orbits + Kruskal–Shafranov q_95 &lt; 2 disruption + Gate 1 nuclear Q-values &amp; Bosch–Hale reactivity + incandescent Tungsten divertor.</p>
-        <p><strong>2. 3D Helical Stellarator (W7-X / LHD):</strong> Zero plasma current (I_p = 0 → disruption-free!) with 50 twisted non-planar modular coils generating an exact ∇·B = 0 rotating bean-to-triangle 3D magnetic cage, ISS04 confinement, Sudo density limit, and 1/ν helical-ripple transport.</p>
-        <p><strong>3. Circular Particle Accelerator / Collider:</strong> Relativistic 3D Boris-Pusher PIC in an alternating-gradient FODO quadrupole + dipole lattice with Niobium RF cavities, exact Larmor γ⁴ synchrotron radiation (p⁺ vs e⁻ vs Gate 1 ²⁰⁸Pb⁸²⁺), and counter-rotating IP1/IP2 collision jets.</p>
-        <p><strong>4. Chernobyl-Style RBMK Fission + Dynamics Steam Chambers:</strong> Directly runs ULG's canonical Material Dynamics WCSPH + DLM Rigid engine (H₂O boiling/condensing steam separator chambers + Graphite/Uranium/Boron/Iron "Elena" shield) coupled live to 6-group Keepin delayed neutrons, Xe-135 poisoning, positive void reactivity (α_V &gt; 0), and the AZ-5 graphite-tip prompt-critical steam explosion.</p>
-        <p><strong>5. Thorium Molten Salt Reactor (LFTR / MSR):</strong> Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in atmospheric-pressure FLiBe salt (T_m = 732 K, T_b = 1,703 K) with inherent negative thermal expansion load-following (α_T = −6.8 pcm/K), online He sparging of Xe-135, and passive gravity Freeze-Plug emergency drain into subcritical dump tanks.</p>
+        <p><strong>1. Tokamak Fusion Reactor:</strong> Unified 3D Dedner GLM resistive MHD + anisotropic Braginskii transport (1/B² cross-field) + 3-fuel Bosch–Hale reactivity + RK4 guiding-center 3.52 MeV alpha banana orbits + coupled Nb₃Sn/REBCO SC+Eddy circuits + Kirchhoff–Love 316LN vessel &amp; Tungsten divertor.</p>
+        <p><strong>2. 3D Helical Stellarator (W7-X / LHD):</strong> Zero plasma current (I_p = 0 → disruption-free!) with twisted 3D helical fields (N_p = 5 or 10), 3D GLM-MHD + Braginskii transport, RK4 helical-mirror alpha confinement, Sudo density metric, and 1/ν helical-ripple transport.</p>
+        <p><strong>3. Circular Particle Accelerator / Collider:</strong> Exact 26,658.883 m CERN ring with 248 thick-lens symplectic det(M) = 1 FODO cells, live quad gradient &amp; 400.789 MHz Nb SRF voltage, real 22 mm beam-pipe aperture, exact Sands/Larmor γ⁴ synchrotron radiation (p⁺ vs e⁻ vs Gate 1 ²⁰⁸Pb⁸²⁺), coupled NbTi dipole SC circuit, and Tungsten collimator scraping.</p>
+        <p><strong>4. Chernobyl-Style RBMK-1000 Fission + Steam Cycle:</strong> Unified 10×10×10 3D implicit Backward-Euler 2-group neutronics (v₁ = 1.9×10⁷, v₂ = 2,200 m/s), 6-group Keepin delayed precursors, exact Xe-135 Bateman poisoning, positive IAPWS-97 H₂O void reactivity, axial B₄C/graphite-tip/USP rod banks, Baker–Just Zr oxidation, and Kirchhoff–Love Zr-2.5%Nb pressure tubes.</p>
+        <p><strong>5. Thorium Molten Salt Reactor (LFTR / MSR):</strong> Gate 1 ²³²Th → ²³³Pa → ²³³U breeding in atmospheric-pressure FLiBe salt (T_m = 734.6 K, T_b = 1,703 K) with fluid-advected Keepin precursors, negative thermal expansion feedback, online He sparging of Xe-135, and conservative enthalpy-porosity Darcy Freeze Plug gravity drainage into Argon-covered dump tanks.</p>
         <div class="btn-row">
           <button id="btn-help-close" class="hdr-btn" type="button">Close</button>
         </div>

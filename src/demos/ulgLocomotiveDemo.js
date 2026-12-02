@@ -288,7 +288,7 @@ export async function bootLocomotiveDemo() {
       b.textContent = fmt(v);
       onChange(v);
       syncUrlState();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     };
     inp.addEventListener('input', handler);
     inp.addEventListener('change', handler);
@@ -303,7 +303,7 @@ export async function bootLocomotiveDemo() {
     inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
     inp.addEventListener('change', () => {
       onChange(Boolean(inp.checked));
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     });
     lbl.append(sp, inp);
     return lbl;
@@ -332,7 +332,7 @@ export async function bootLocomotiveDemo() {
       const coalBtn = document.createElement('button');
       coalBtn.type = 'button'; coalBtn.id = 'btn-shovel-coal'; coalBtn.className = 'hdr-btn amber-btn';
       coalBtn.textContent = '⛏ Shovel Coal (+85 kg)';
-      coalBtn.addEventListener('click', () => { session.shovelCoalBoost(85); updateTelemetryUi(session.getTelemetry()); });
+      coalBtn.addEventListener('click', () => { session.shovelCoalBoost(85); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
       const cylCamBtn = document.createElement('button');
       cylCamBtn.type = 'button'; cylCamBtn.id = 'btn-cam-cylinders'; cylCamBtn.className = 'hdr-btn';
       cylCamBtn.textContent = '🔍 Cylinders & Gear';
@@ -417,10 +417,10 @@ export async function bootLocomotiveDemo() {
     scheduleSessionDispose(oldSess);
     rebuildUi();
     syncUrlState();
-    updateTelemetryUi(session.getTelemetry());
+    updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
   }
 
-  function updateTelemetryUi(tel) {
+  function updateTelemetryUi(tel, { recordHistory = true } = {}) {
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setT('hud-fps', String(Math.round(fpsVal)));
     setT('hud-speed', `${tel.speedKmh.toFixed(1)} km/h`);
@@ -455,10 +455,12 @@ export async function bootLocomotiveDemo() {
       ];
       kvGridEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
     }
-    histP.push(tel.boilerPressureGaugeBar);
-    histHp.push(tel.indicatedHP);
-    histFire.push(tel.fireboxTempK);
-    if (histP.length > 60) { histP.shift(); histHp.shift(); histFire.shift(); }
+    if (recordHistory) {
+      histP.push(tel.boilerPressureGaugeBar);
+      histHp.push(tel.indicatedHP);
+      histFire.push(tel.fireboxTempK);
+      if (histP.length > 60) { histP.shift(); histHp.shift(); histFire.shift(); }
+    }
     drawCompoundPvScope(pvCanvas, tel);
     drawBoilerPowerScope(boilerCanvas, histP, histHp, histFire);
   }
@@ -578,7 +580,7 @@ export async function bootLocomotiveDemo() {
   window.addEventListener('resize', resizeCanvas);
 
   rebuildUi();
-  updateTelemetryUi(session.getTelemetry());
+  updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
 
   function tick() {
     if (disposed) return;
@@ -669,7 +671,7 @@ export async function bootLocomotiveDemo() {
     setParams: (patch) => {
       session.setRuntimeParams(patch);
       rebuildUi();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {

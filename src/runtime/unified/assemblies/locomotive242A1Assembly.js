@@ -360,9 +360,9 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     steamPuffLife[idx] = lifeS;
     steamPuffVz[idx] = vz;
   }
-  function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen) {
+  function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen, { upload = true } = {}) {
     const dt = Math.max(1e-4, Math.min(0.15, dtS));
-    const slipstreamVx = -Math.max(1.2, Math.abs(speedMs) * 0.28);
+    const slipstreamVx = -Math.sign(speedMs || 1) * Math.max(1.2, Math.abs(speedMs) * 0.28);
     // Emit live Kylchap chimney exhaust proportional to live GPU steamFlowKgS & coalBurnKgS (0 when cold!)
     const activeSteam = bar > 0.25 && steamFlowKgS > 0.04;
     const activeSmoke = fireboxTempK > 720.0 && coalBurnKgS > 0.004;
@@ -439,16 +439,17 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       const alpha = 0.70 * Math.pow(1.0 - u, 1.35) * Math.min(1.0, u * 6.0 + 0.35);
       steamPuffBuf[o + 6] = 2.0 + alpha;
     }
-    if (world.tracerBuf) {
+    if (upload && world.tracerBuf) {
       device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
     }
   }
   if (!coldInit && params.initialBoilerBar > 1.0) {
-    // Pre-develop 1.4 s of steady chimney exhaust on initial hot express load (ZERO puffs on cold depot start!)
+    // Pre-develop 1.4 s of steady chimney exhaust on initial hot express load (gated by actual regulator/stoker; ONE upload!)
     for (let k = 0; k < 28; k += 1) {
-      stepSteamPlume(0.05, params.initialBoilerBar, Math.max(1.5, params.regulatorFrac * 5.0), Math.max(0.2, params.coalStokerFrac * 0.4), false);
+      stepSteamPlume(0.05, params.initialBoilerBar, params.regulatorFrac * 5.0, params.coalStokerFrac * 0.4, false, { upload: false });
     }
-  } else if (world.tracerBuf) {
+  }
+  if (world.tracerBuf) {
     device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
   }
 

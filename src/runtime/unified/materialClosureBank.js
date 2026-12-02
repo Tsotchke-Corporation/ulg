@@ -327,7 +327,10 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
     let z_sup = select(1.0, iapws_z_sat(t_dew), rho_h2o >= RHO_VAP_TRIPLE_H2O);
     p_w = max(0.0, p_dew + p_comp_sup + rho_h2o * R_H2O_VAP * z_sup * (t_eq - t_dew));
     let f_dense = smoothstep(160.0, 520.0, rho_h2o);
-    x_w = select(1.0 - f_dense, 1.0, t_eq < T_CRIT_H2O);
+    // Smooth above-T_crit Widom transition: zero step across T = T_CRIT_H2O for all rho != 322 AND C1-smooth across rho = 322 above T_crit!
+    let f_sup_t = smoothstep(T_CRIT_H2O, T_CRIT_H2O + 35.0, t_eq);
+    let x_sub = select(0.0, 1.0, rho_h2o < 322.0);
+    x_w = mix(x_sub, 1.0 - f_dense, f_sup_t);
   }
 
   let p_gas = (rho_nc * r_nc + rho_h2 * r_h2) * t_eq;

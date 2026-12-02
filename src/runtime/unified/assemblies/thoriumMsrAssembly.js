@@ -235,7 +235,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       freezePlugMelted: plugMelted,
       drainFraction: drainFrac,
       vesselTempK: sTel.hasReadback ? sTel.maxTempK : 0,
-      vesselVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      vesselVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       totalPrecursors: nTel.hasReadback ? nTel.totalPrecursors : 0,
       xenonConcM3: nTel.hasReadback ? nTel.meanXe135M3 : 0,
       breedingRatio: nTel.hasReadback ? nTel.breedingRatio : 0,

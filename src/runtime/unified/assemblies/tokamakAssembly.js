@@ -3,11 +3,11 @@
 //
 // ZERO 306,000x toy PIC slowdowns, ZERO 0D IPB98 thermostats, ZERO host B-threshold hacks!
 // Built purely on ULG's Unified First-Principles GPU Substrate:
-//   - ONE `SpatialWorld` (`ActiveGrid3D` 16x12x16 spanning the full SI torus + guiding-center alpha tracers)
+//   - ONE `SpatialWorld` (`ActiveGrid3D` 24x18x24 spanning the full SI torus + guiding-center alpha tracers)
 //   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Full-M 32-seg exact-Neumann
 //     SPD Nb3Sn/REBCO TF coils + coaxial 316LN vessel eddy loop + 3D Dedner GLM resistive induction +
 //     conservative anisotropic Braginskii with continuous GPU `1/B^2` transport + 3-fuel Bosch-Hale
-//     (D-T / D-D / D-3He) + Coronal-W quench + substepped RK2 guiding-center alpha orbits!
+//     (D-T / D-D / D-3He) + Coronal-W quench + substepped RK4 guiding-center alpha orbits!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Real 60 mm `316LN` toroidal vacuum vessel (`role=0`, Lorentz
 //     pressure) + 25 mm `W` lower divertor ring (`role=1`, live GPU SOL strike heat flux)!
 
@@ -138,7 +138,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         const phi = Math.atan2(cz, cx);
         const rEll2 = dR * dR + (cy / kappa) * (cy / kappa);
         const iMaxA = Math.max(0.5, params.plasmaCurrentMA) * 1e6;
-        const fPsi = ((4e-7 * Math.PI * iMaxA * R0 * kappa) / (2.0 * Math.PI * Math.max(a0 * a0, rEll2)));
+        // Exact Ampere-normalized Solov'ev flux factor: 2*kappa/(kappa^2+1) ensures integral(B_pol . dl) === mu0 * I_p!
+        const fPsi = ((4e-7 * Math.PI * iMaxA * R0 * ((2.0 * kappa) / (kappa * kappa + 1.0))) / (2.0 * Math.PI * Math.max(a0 * a0, rEll2)));
         const bRPol = -(cy / (kappa * kappa)) * (fPsi / R);
         const bYPol = dR * (fPsi / R);
         const eR = [Math.cos(phi), 0, Math.sin(phi)];
@@ -210,7 +211,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     chGlmMs: 2500.0,
     cpDampS: 1200.0,
     zEff: 1.4,
-    kappaPar: 0.85,
+    kappaPar: 18.0,
     kappaPerp: kappaPerpBase,
     bTransportRefT: bInitRefT, // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport (ZERO host B-threshold hack!)
     bFieldScale: initBScale,
@@ -447,7 +448,9 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const kPerpMhd = kappaPerpBase + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
     // Real vacuum vessel structural pressure: atmospheric + plasma kinetic + live Faraday eddy-current Lorentz load (TF coils carry static B^2/2mu0!)
     const iEddyAbsA = Math.abs(scPrev.currents[nCoils] || 0);
-    const eddyPressPa = (iEddyAbsA * bLivePrev) / Math.max(20.0, 4.0 * Math.PI * R0 * a0 * kappa);
+    const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));
+    const eddyLoopLenM = 2.0 * Math.PI * (a0 * 1.25);
+    const eddyPressPa = (iEddyAbsA * bLivePrev * eddyLoopLenM) / vesselAreaM2;
     const vesselPressPa = 101325.0 + 3.2e4 * params.electronDensity1e20 * tiPrevKeV + eddyPressPa;
     mhdOp.setParams({
       fuelMode: resolveFuelMode(params.fuel),

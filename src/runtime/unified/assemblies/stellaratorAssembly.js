@@ -3,10 +3,10 @@
 //
 // ZERO I_p plasma current disruptions, ZERO 0D ISS04 thermostat clocks, ZERO host B-threshold hacks!
 // Built purely on ULG's Unified First-Principles GPU Substrate:
-//   - ONE `SpatialWorld` (`ActiveGrid3D` 16x12x16 with real N_p=5 or N_p=10 twisted 3D helical B-field!)
+//   - ONE `SpatialWorld` (`ActiveGrid3D` 24x12x24 or 36x12x36 with real N_p=5 or N_p=10 twisted 3D helical B-field!)
 //   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Coupled modular NbTi coils
 //     + 3D Dedner GLM resistive induction + conservative anisotropic Braginskii with continuous GPU `1/B^2`
-//     transport + 3-fuel Bosch-Hale (D-T / D-D / D-3He) + substepped RK2 guiding-center alphas (I_p === 0 MA!)
+//     transport + 3-fuel Bosch-Hale (D-T / D-D / D-3He) + substepped RK4 guiding-center alphas (I_p === 0 MA!)
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Twisted 3D 45 mm `316LN` stellarator vacuum vessel shell!
 
 import { createSpatialWorldGpu } from '../spatialWorldGpu.js';
@@ -253,7 +253,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     chGlmMs: 2200.0,
     cpDampS: 1100.0,
     zEff: 1.35,
-    kappaPar: 0.85,
+    kappaPar: 18.0,
     kappaPerp: kappaPerpGeom + 2.5 * Math.max(0.0, params.effectiveRippleEps),
     bTransportRefT: bInitRefT, // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport (ZERO host B<0.1 branch!)
     bFieldScale: initBScale,
@@ -317,7 +317,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       trappedHelicalFrac: mTel.hasReadback ? mTel.trappedBananaFrac : 0,
       alphaOrbitSubsampled: Boolean(mTel.alphaOrbitSubsampled),
       vesselTempK: sTel.hasReadback ? sTel.maxTempK : 0,
-      vesselVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      vesselVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       coil0CurrentKA: (sc.currents[0] || 0) * 1e-3,
       coil0TempK: sc.temps[0] || 4.2,

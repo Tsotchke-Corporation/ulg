@@ -1,7 +1,7 @@
 // Operator 4 — Strict-SI 3D Resistive Induction (Dedner GLM div(B)=0, Exact mu0, Spitzer eta),
 // Conservative Two-Temperature Anisotropic Braginskii Heat Transport (T_i, T_e), Exact 3-Fuel
 // Bosch-Hale (D-T / D-D / D-3He) / Bremsstrahlung / Coronal-W Radiation, Full-M SPD Exact-Neumann
-// Superconducting + Vessel-Eddy Circuit, & Substepped RK2 Guiding-Center Alpha Orbits
+// Superconducting + Vessel-Eddy Circuit, & Substepped RK4 Guiding-Center Alpha Orbits
 // (`src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js`).
 //
 // Operates strictly on `SpatialWorld`'s canonical `ActiveGrid3D` (`UNIFIED_ACTIVE_GRID_3D`):
@@ -283,7 +283,7 @@ export function createCoupledScEddyCircuit({
   });
 }
 
-// ---- Strict-SI 3D Resistive Dedner GLM Induction + Conservative Anisotropic Braginskii + 3-Fuel Bosch-Hale + RK2 Alphas ----
+// ---- Strict-SI 3D Resistive Dedner GLM Induction + Conservative Anisotropic Braginskii + 3-Fuel Bosch-Hale + RK4 Alphas ----
 const MHD_PLASMA_WGSL = /* wgsl */ `
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
@@ -301,6 +301,8 @@ struct MhdParams {
   p3: vec4<f32>,
   // x = b_field_scale (live B_live/B_init), y = ne_scale (live n_e/n_e0), z = kappa_elong, w = b_transport_ref_t (>0 enables continuous 1/B^2 transport!)
   p4: vec4<f32>,
+  // x = dt_alpha_slow_s (exact dtS / nAlpha so Spitzer slowing-down integrates exact 1:1 SI dtS regardless of nSub!), yzw = 0
+  p5: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -555,42 +557,49 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   var psi_new = psi0;
 
   if (mp.p3.y > 0.5 && !is_vacuum_stellarator) {
-    // 1. Exact CFL-bounded Dedner GLM divergence cleaning + conducting-plasma Spitzer resistive diffusion:
-    //    dB/dt = -grad(psi) + (eta/mu0) * lap(B) [conducting plasma only; external vacuum coil field has J=0!],
-    //    d(psi)/dt = -ch^2 * div(B) - damp * psi
-    let min_dx = min(dx, min(dy, dz));
-    let ch = min(max(1.0, mp.p0.y), 0.55 * min_dx / dt);
-    let div_b = (xp.b_psi.x - xm.b_psi.x) / (2.0 * dx)
-              + (yp.b_psi.y - ym.b_psi.y) / (2.0 * dy)
-              + (zp.b_psi.z - zm.b_psi.z) / (2.0 * dz);
-    let grad_psi = vec3<f32>(
-      (xp.b_psi.w - xm.b_psi.w) / (2.0 * dx),
-      (yp.b_psi.w - ym.b_psi.w) / (2.0 * dy),
-      (zp.b_psi.w - zm.b_psi.w) / (2.0 * dz)
-    );
-    // Maxwell Faraday resistive diffusion acts strictly on current-carrying B_pol (curl(B_tor_TF) === 0 externally!)
-    // so external superconducting TF coil B_tor is NEVER eroded by curvilinear lap(B_tor) = -B_tor/R^2!
-    let is_torus = mp.p2.x > 0.2;
-    let bp0 = select(b0, scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
-    let bpxp = select(xp.b_psi.xyz, scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(min(ix + 1u, nx - 1u), iy, iz), 0.0, 1.0), is_torus);
-    let bpxm = select(xm.b_psi.xyz, scale_b_tor_pol(xm.b_psi.xyz, cell_center_m(max(ix, 1u) - 1u, iy, iz), 0.0, 1.0), is_torus);
-    let bpyp = select(yp.b_psi.xyz, scale_b_tor_pol(yp.b_psi.xyz, cell_center_m(ix, min(iy + 1u, ny - 1u), iz), 0.0, 1.0), is_torus);
-    let bpym = select(ym.b_psi.xyz, scale_b_tor_pol(ym.b_psi.xyz, cell_center_m(ix, max(iy, 1u) - 1u, iz), 0.0, 1.0), is_torus);
-    let bpzp = select(zp.b_psi.xyz, scale_b_tor_pol(zp.b_psi.xyz, cell_center_m(ix, iy, min(iz + 1u, nz - 1u)), 0.0, 1.0), is_torus);
-    let bpzm = select(zm.b_psi.xyz, scale_b_tor_pol(zm.b_psi.xyz, cell_center_m(ix, iy, max(iz, 1u) - 1u), 0.0, 1.0), is_torus);
-    let lap_b = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
-              + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
-              + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
-    let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
-                + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
-                + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
-    // Only hot conducting core plasma (ne > 1e18, te_ev > 500 eV in torus) carries Spitzer current density;
-    // cold neutral SOL edge cells and external vacuum coils do not erode poloidal flux!
-    let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5 && (!is_torus || te_ev > 500.0));
-    let d_glm = 0.22 * ch * min_dx;
+    // 1. Exact CFL-bounded Dedner (2002) GLM divergence cleaning + conducting-plasma Spitzer resistive diffusion:
+    //    dB/dt = -grad(psi) + (eta/mu0) * lap(B) [conducting plasma only; external superconducting TF coils have curl=0, div=0!],
+    //    d(psi)/dt = -ch^2 * div(B) - damp * psi, with absorbing Dirichlet psi = 0 on domain boundary (Dedner 2002 §4.3)!
+    let is_bnd = ix == 0u || ix + 1u == nx || iy == 0u || iy + 1u == ny || iz == 0u || iz + 1u == nz;
+    if (is_bnd) {
+      b_new = b0;
+      psi_new = 0.0;
+    } else {
+      let min_dx = min(dx, min(dy, dz));
+      let ch = min(max(1.0, mp.p0.y), 0.55 * min_dx / dt);
+      // Maxwell Faraday induction & GLM act strictly on self-consistent plasma B_pol in tori (external TF coils have exact div=0, curl=0!),
+      // suppressing discrete O(dx^2/R^2) central-solenoid kink noise in B_TF; Cartesian boxes (is_torus=false) clean full 3D B!
+      let is_torus = mp.p2.x > 0.2;
+      let bp0 = select(b0, scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
+      let bpxp = select(xp.b_psi.xyz, scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(ix + 1u, iy, iz), 0.0, 1.0), is_torus);
+      let bpxm = select(xm.b_psi.xyz, scale_b_tor_pol(xm.b_psi.xyz, cell_center_m(ix - 1u, iy, iz), 0.0, 1.0), is_torus);
+      let bpyp = select(yp.b_psi.xyz, scale_b_tor_pol(yp.b_psi.xyz, cell_center_m(ix, iy + 1u, iz), 0.0, 1.0), is_torus);
+      let bpym = select(ym.b_psi.xyz, scale_b_tor_pol(ym.b_psi.xyz, cell_center_m(ix, iy - 1u, iz), 0.0, 1.0), is_torus);
+      let bpzp = select(zp.b_psi.xyz, scale_b_tor_pol(zp.b_psi.xyz, cell_center_m(ix, iy, iz + 1u), 0.0, 1.0), is_torus);
+      let bpzm = select(zm.b_psi.xyz, scale_b_tor_pol(zm.b_psi.xyz, cell_center_m(ix, iy, iz - 1u), 0.0, 1.0), is_torus);
+      let div_b = (bpxp.x - bpxm.x) / (2.0 * dx)
+                + (bpyp.y - bpym.y) / (2.0 * dy)
+                + (bpzp.z - bpzm.z) / (2.0 * dz);
+      let grad_psi_raw = vec3<f32>(
+        (xp.b_psi.w - xm.b_psi.w) / (2.0 * dx),
+        (yp.b_psi.w - ym.b_psi.w) / (2.0 * dy),
+        (zp.b_psi.w - zm.b_psi.w) / (2.0 * dz)
+      );
+      let grad_psi = select(grad_psi_raw, scale_b_tor_pol(grad_psi_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
+      let lap_b = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
+                + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
+                + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
+      let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
+                  + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
+                  + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
+      // Confined core plasma channel (ne_base > 0.45e20 in torus, ne > 1e18 in Cartesian box) carries Spitzer J_phi
+      // at ALL temperatures (allowing genuine cold-quench resistive current decay while excluding exterior neutral SOL cells!)
+      let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5 && (!is_torus || ne_base > 0.45e20));
+      let d_glm = 0.22 * ch * min_dx;
 
-    b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
-    psi_new = (psi0 + dt * (-ch * ch * div_b + d_glm * lap_psi)) / (1.0 + max(0.0, mp.p0.z) * dt);
+      b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
+      psi_new = (psi0 + dt * (-ch * ch * div_b + d_glm * lap_psi)) / (1.0 + max(0.0, mp.p0.z) * dt);
+    }
   }
 
   var te_new = te_ev;
@@ -727,7 +736,7 @@ fn eval_gc_deriv(p: vec3<f32>, v_par: f32, mu_norm: f32, b_scale: f32, h_grad: f
   return vec4<f32>(b_hat * v_par + v_drift, a_par);
 }
 
-// Pass 2: Substepped RK2 Midpoint Guiding-Center Alpha Orbits on Trilinear Live 3D B-Field!
+// Pass 2: Substepped RK4 4th-Order Guiding-Center Alpha Orbits on Trilinear Live 3D B-Field!
 // Exact adiabatic mu conservation -> genuine magnetic-mirror banana bounces & wall loss on B quench!
 @compute @workgroup_size(64)
 fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -814,7 +823,9 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c0 = em_in[cidx(ix, iy, iz)];
   let ne_loc = max(1e18, c0.te_ti.z * ne_scale);
   let tau_s = max(0.05, 0.20 * pow(max(1.0, c0.te_ti.x * 1e-3) / 10.0, 1.5) * (1e20 / ne_loc));
-  let decay = exp(-dt / tau_s);
+  // Exact 1:1 SI Spitzer slowing-down dt_slow = dtS / nAlpha so thermalization is invariant to nSub & alpha dispatch cap!
+  let dt_slow = max(1e-9, mp.p5.x);
+  let decay = exp(-dt_slow / tau_s);
   let e_new = select(0.0, max(c0.te_ti.y * 1e-3, e_kev * decay), alive > 0.0);
   let e_ratio = e_new / max(1e-3, e_kev);
   mu_norm *= e_ratio;
@@ -978,9 +989,9 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   kappaPerp = 0.05,
   auxHeatWM3 = 0.0,
   wImpurityInfluxM3S = 0.0,
-  rMajorM = 6.2,
-  aMinorM = 2.0,
-  kappaElong = 1.7,
+  rMajorM = 0.0, // 0 = general Cartesian 3D box; >0 = axisymmetric torus (Tokamak/Stellarator)
+  aMinorM = 0.0,
+  kappaElong = 1.0,
   poloidalFieldScale = 1.0,
   fieldPeriods = 0, // 0=axisymmetric tokamak, >0=twisted Np stellarator vessel aperture
   bTransportRefT = 0.0, // >0 enables continuous GPU 1/B^2 cross-field transport scaling!
@@ -1025,7 +1036,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-mhd-params`,
-    size: 80,
+    size: 96,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -1090,7 +1101,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     scCircuitState: scCircuit ? scCircuit.getState() : null
   };
   let readInFlight = false;
-  const paramArr = new Float32Array(20);
+  const paramArr = new Float32Array(24);
 
   function prepareStep(w, dtS, opts = {}) {
     if (state.scCircuit) {
@@ -1099,13 +1110,21 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
     const chReq = Math.max(1.0, opts.chGlmMs ?? state.chGlmMs);
     const mhdOn = Boolean(opts.enableMhdEvolve ?? state.enableMhdEvolve);
-    const maxGlmDt = mhdOn ? (0.18 * minDx / chReq) : dtS;
+    const thermalOn = Boolean(opts.enableThermalEvolve ?? state.enableThermalEvolve);
+    const fieldPeriodsVal = Number(opts.fieldPeriods ?? state.fieldPeriods) || 0;
+    const kParReq = Math.max(0.0, Number(opts.kappaPar ?? state.kappaPar) || 0);
+    // Skip GLM substepping on vacuum current-free Stellarators (fieldPeriods > 0), while respecting explicit Braginskii diffusion CFL!
+    const maxGlmDt = (mhdOn && fieldPeriodsVal <= 0.5) ? (0.18 * minDx / chReq) : dtS;
+    const maxDiffDt = (thermalOn && kParReq > 1.0) ? ((0.08 * minDx * minDx) / kParReq) : dtS;
     const nSub = Math.max(
       Math.max(1, Math.trunc(opts.substeps ?? state.substeps)),
-      Math.min(32, Math.ceil(dtS / Math.max(1e-7, maxGlmDt)))
+      Math.min(32, Math.ceil(dtS / Math.max(1e-7, Math.min(maxGlmDt, maxDiffDt))))
     );
+    const nAlpha = Math.max(1, Math.min(6, nSub));
     state._resolvedSubsteps = nSub;
+    state._resolvedAlphaCount = nAlpha;
     const subDt = dtS / nSub;
+    const dtAlphaSlowS = dtS / nAlpha;
     // Canonical Dedner (2002) CFL-exact hyperbolic cleaning speed ch <= 0.22 * minDx / subDt
     const chEff = mhdOn ? Math.min(chReq, 0.22 * minDx / Math.max(1e-9, subDt)) : chReq;
     const cpEff = mhdOn ? Math.min(opts.cpDampS ?? state.cpDampS, 0.5 * chEff / Math.max(1e-4, minDx)) : (opts.cpDampS ?? state.cpDampS);
@@ -1115,29 +1134,33 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const fMode = Math.max(0, Math.min(2, Math.trunc(opts.fuelMode ?? state.fuelMode)));
     paramArr.set([
       subDt, chEff, cpEff, opts.zEff ?? state.zEff,
-      opts.kappaPar ?? state.kappaPar, opts.kappaPerp ?? state.kappaPerp, opts.auxHeatWM3 ?? state.auxHeatWM3, opts.wImpurityInfluxM3S ?? state.wImpurityInfluxM3S,
-      opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, polScale, Number(opts.fieldPeriods ?? state.fieldPeriods) || 0,
-      w.tracerCount, mhdOn ? 1.0 : 0.0, (opts.enableThermalEvolve ?? state.enableThermalEvolve) ? 1.0 : 0.0, fMode,
-      bScale, nScale, opts.kappaElong ?? state.kappaElong, opts.bTransportRefT ?? state.bTransportRefT
+      kParReq, opts.kappaPerp ?? state.kappaPerp, opts.auxHeatWM3 ?? state.auxHeatWM3, opts.wImpurityInfluxM3S ?? state.wImpurityInfluxM3S,
+      opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, polScale, fieldPeriodsVal,
+      w.tracerCount, mhdOn ? 1.0 : 0.0, thermalOn ? 1.0 : 0.0, fMode,
+      bScale, nScale, opts.kappaElong ?? state.kappaElong, opts.bTransportRefT ?? state.bTransportRefT,
+      dtAlphaSlowS, 0.0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }
 
   function encodeStep(encoder, w, dtS, opts = {}) {
     const nSub = state._resolvedSubsteps || state.substeps;
+    const nAlpha = Math.max(1, Math.min(6, state._resolvedAlphaCount || nSub));
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
 
-    // Fuse ALL resistive-induction/Braginskii substeps, RK4 guiding-center alpha orbits, and global reduction
-    // into ONE single ComputePassEncoder (1 pass/step)! Cap alpha dispatches at 6/step (96 RK4 substeps/step)
-    // so fine GLM cleaning substeps do not over-advance alpha orbits or waste GPU work!
-    const alphaStride = Math.max(1, Math.ceil(nSub / 6));
+    // Fuse ALL resistive-induction/Braginskii substeps, EXACTLY nAlpha <= 6 evenly-spaced RK4 alpha passes
+    // (integrating exact 1:1 SI Spitzer slowing-down dtS = nAlpha * dtAlphaSlowS!), and global reduction!
+    const alphaSteps = new Set();
+    for (let k = 0; k < nAlpha; k += 1) {
+      alphaSteps.add(Math.floor(((k + 1) * nSub) / nAlpha) - 1);
+    }
     const pass = encoder.beginComputePass({ label: `${w.label}-mhd-fused` });
     for (let s = 0; s < nSub; s += 1) {
       pass.setPipeline(mhdPipe);
       pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
       pass.dispatchWorkgroups(wgCells);
       w.swapEmBuffers();
-      if (w.tracerCount > 0 && (s % alphaStride === 0 || s === nSub - 1)) {
+      if (w.tracerCount > 0 && alphaSteps.has(s)) {
         pass.setPipeline(alphaPipe);
         pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
         pass.dispatchWorkgroups(wgTracers);

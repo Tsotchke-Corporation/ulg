@@ -112,7 +112,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'tokamak',
     name: 'Null-Field Ballistic Loss Test (B₀ = 0)',
     tag: 'PROOF: B=0',
-    summary: 'Star Spec honesty verification: turning off magnetic confinement (B₀=0 T, I_p=0 MA) collapses continuous 1/B² cross-field confinement and sends RK2 guiding-center alphas straight into the first wall — proving zero scripted orbits!',
+    summary: 'Star Spec honesty verification: turning off magnetic confinement (B₀=0 T, I_p=0 MA) collapses continuous 1/B² cross-field confinement and sends RK4 guiding-center alphas straight into the first wall — proving zero scripted orbits!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
     toroidalFieldB0T: 0.0, plasmaCurrentMA: 0.0, electronDensity1e20: 1.0, auxHeatingMW: 0.0, initialCoreTempKev: 12.0,
     li6EnrichmentFrac: 0.60, cutawayDeg: 250
@@ -154,7 +154,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'stellarator',
     name: 'Stellarator Null-Field Proof (B₀ = 0)',
     tag: 'PROOF: B=0',
-    summary: 'Star Spec verification: setting modular coil field B₀ = 0 T collapses continuous 1/B² cross-field confinement and drops RK2 guiding-center alphas into the twisted 3D vacuum vessel wall!',
+    summary: 'Star Spec verification: setting modular coil field B₀ = 0 T collapses continuous 1/B² cross-field confinement and drops RK4 guiding-center alphas into the twisted 3D vacuum vessel wall!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
     fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 0.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.2,
     auxHeatingMW: 0.0, initialCoreTempKev: 8.0, cutawayDeg: 250
@@ -270,10 +270,10 @@ const PRESET_BY_ID = new Map(NUCLEAR_PRESETS.map((p) => [p.id, p]));
 const FACILITY_META = Object.freeze({
   tokamak: {
     label: 'Tokamak Fusion',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Unified 3D GLM-MHD + Anisotropic Braginskii + RK2 Guiding-Center Alphas + Glowing W Divertor',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Unified 3D GLM-MHD + Anisotropic Braginskii + RK4 Guiding-Center Alphas + Glowing W Divertor',
     presetsTitle: 'Tokamak Regimes',
     controlsTitle: 'Magnetic Confinement & Fuel',
-    scope1Title: 'Poloidal (R, Z) Flux & Live RK2 Alphas',
+    scope1Title: 'Poloidal (R, Z) Flux & Live RK4 Alphas',
     scope2Title: 'Lawson Triple Product (n·T·τ_E)',
     scope1Legend: [
       ['#facc15', 'Passing α'], ['#e879f9', 'Banana Trap'], ['#f97316', 'Wall Hit']
@@ -282,7 +282,7 @@ const FACILITY_META = Object.freeze({
   },
   stellarator: {
     label: '3D Helical Stellarator',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Twisted 3D Helical Vessel · I_p = 0 Disruption-Free 3D GLM-MHD + RK2 Alphas',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Twisted 3D Helical Vessel · I_p = 0 Disruption-Free 3D GLM-MHD + RK4 Alphas',
     presetsTitle: 'Stellarator Configurations',
     controlsTitle: '3D Helical Coils & Ripple',
     scope1Title: '3D Bean (0°) & Triangle Cross-Section',
@@ -1011,7 +1011,7 @@ export async function bootNuclearInfrastructureDemo() {
     operatorTargetFieldT = Number(nextCfg.toroidalFieldB0T ?? nextCfg.dipoleFieldT ?? 0);
     rebuildControlsUi();
     syncUrlState();
-    updateTelemetryUi(session.getTelemetry());
+    updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
   }
 
   function syncUrlState() {
@@ -1398,7 +1398,7 @@ export async function bootNuclearInfrastructureDemo() {
     renderLegendsAndHeaders();
     rebuildControlsUi();
     syncUrlState();
-    updateTelemetryUi(session.getTelemetry());
+    updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
   }
 
   function setFacility(facId) {
@@ -1787,7 +1787,7 @@ export async function bootNuclearInfrastructureDemo() {
 
   renderLegendsAndHeaders();
   rebuildControlsUi();
-  updateTelemetryUi(session.getTelemetry());
+  updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
 
   // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF,
   // with an async stepInFlightCount guard serialized onto stepPromise so unified GPU steps never overlap!

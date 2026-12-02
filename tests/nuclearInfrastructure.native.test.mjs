@@ -283,7 +283,10 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
         rpm: Math.round(gpuProof.rbmkNomTel?.turbineRpm || 0),
         mwe: Math.round(gpuProof.rbmkNomTel?.electricalPowerMWe || 0),
         vapor: gpuProof.rbmkNomTel?.vaporCount,
-        leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100)
+        leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100),
+        rod0: Number((gpuProof.rodBeforeRaise || 0).toFixed(2)),
+        rhoUp: Number((gpuProof.rbmkRaisedTel?.reactivityDollars || 0).toFixed(2)),
+        rhoDn: Number((gpuProof.rbmkLoweredTel?.reactivityDollars || 0).toFixed(2))
       },
       rbmkAz5: {
         mw: Math.round(gpuProof.rbmkAz5Tel?.thermalPowerMW || 0),
@@ -309,6 +312,9 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       msrDrain: {
         plugMelted: gpuProof.msrDrainTel?.freezePlugMelted,
         plugIntact: Number(gpuProof.msrDrainTel?.plugIntactFrac?.toFixed(2)),
+        plugK: Math.round(gpuProof.msrDrainTel?.freezePlugTempK || 0),
+        saltK: Math.round(gpuProof.msrDrainTel?.saltTempK || 0),
+        solMelt: gpuProof.msrDrainTel?.machineSolidMeltedCount || 0,
         drained: Number(gpuProof.msrDrainTel?.drainedFraction?.toFixed(2)),
         frozen: Number(gpuProof.msrDrainTel?.frozenFraction?.toFixed(2)),
         kEff: Number(gpuProof.msrDrainTel?.kEff?.toFixed(3))

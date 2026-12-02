@@ -508,6 +508,7 @@ export function buildLocomotiveBoilerDynamicsSpec({
       velocity: [damperOpen ? 0.6 : 0.0, damperOpen ? 0.9 : 0.0, 0.0],
       materialKey: damperOpen ? (isN2Ballast ? 'N2' : 'O2') : 'N2',
       radius: r,
+      mass: 0.14, // Gas-phase atmospheric parcel mass (NOT cryogenic 808 kg/m^3 liquid N2!)
       regime: PARTICLE_REGIME_VAPOR,
       temperatureK: 300.0,
       meltFrac: 2.0,
@@ -1346,7 +1347,9 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let wet_f = min(1.0, h2o_liq / max(1.0, water_seed * 0.35));
     let gpu_boil = steam_harv * 0.42 + h2o_vap * 0.045;
     let gpu_cond_mw = (dt_cu * 0.048 + dt_fe * 0.022) * wet_f;
-    let heat_present = (coal_mw > 0.05) || (gpu_boil > 0.05 && (max_cu_k > 360.0 || max_fe_k > 360.0));
+    // Direct GPU-to-GPU combustion check from live open_cnt bed/flue counters (ZERO 4-step stale host coal_mw lag!)
+    let gpu_fire_live = (max_coal_k > 620.0) || (max_gas_k > 650.0) || (open_cnt[2] > 0u) || (open_cnt[5] > 0u);
+    let heat_present = gpu_fire_live || (gpu_boil > 0.05 && (max_cu_k > 360.0 || max_fe_k > 360.0));
     // Live 2-Way Copper firebox breach floods coal grate with escaping boiler water, quenching fire heat!
     let firebox_flood_damp = clamp(1.0 - firebox_breach_m2 * 3.5, 0.05, 1.0);
     let q_boiler_mw = select(0.0, clamp((gpu_cond_mw + gpu_boil * 1.65) * firebox_flood_damp, 0.0, 26.0), heat_present);
@@ -1355,7 +1358,9 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let net_boil_mw = q_boiler_mw - inject_cool_mw - select(0.0, 0.65, p_gauge > 0.05);
     t_water = t_water + (avg_water_k - t_water) * min(1.0, dt * 2.0);
 
-    let boil_act = (h2o_vap > 0.5) || (steam_harv > 0.5) || (avg_water_k >= (t_sat - 18.0));
+    // Strictly physical boiling threshold: ZERO synthetic steam fabrication 18 K below T_sat!
+    // Steam evaporates ONLY from live GPU WCSPH vapor/harvest OR saturated water (avg_water_k >= t_sat)!
+    let boil_act = (h2o_vap > 0.5) || (steam_harv > 0.5) || (avg_water_k >= t_sat);
     let evap_kg_s = select(0.0, (net_boil_mw * 1.0e6) / h_fg, boil_act && net_boil_mw > 0.0);
 
     // Live cylinder steam consumption read directly GPU -> GPU from xpbd[3].x!
@@ -1384,8 +1389,10 @@ fn step_boiler_manifold_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     let tgt_sup = select(t_water, new_sat + min(205.0, max(0.0, (flue_hot - new_sat) * 0.20 * flow_f)), p_gauge > 0.3);
     t_sup = t_sup + (tgt_sup - t_sup) * min(1.0, dt * 1.4);
 
+    // Mass-conserving boiler water inventory: replenished by injector, depleted by actual boiling & breach blowdown!
     let gpu_w_frac = clamp(h2o_liq / water_seed, 0.04, 0.98);
-    w_level = clamp(w_level + (gpu_w_frac - w_level) * min(1.0, dt * 1.5) + ((inject_kg_s - used_kg_s - safety_bleed - breach_blowdown_kg_s) * dt) / 8500.0, 0.04, 0.98);
+    let dm_water_frac = ((inject_kg_s - evap_kg_s - breach_blowdown_kg_s * 0.35) * dt) / 8500.0;
+    w_level = clamp(w_level + (gpu_w_frac - w_level) * min(1.0, dt * 0.8) + dm_water_frac, 0.04, 0.98);
 
     // Multi-species flue gas ratios computed directly on GPU from open_cnt spectrometer!
     let c_co2 = f32(open_cnt[5]) + f32(open_cnt[2]) * 0.14;
@@ -1474,12 +1481,13 @@ export function createLocomotive242A1SessionWebGpu(device, {
     sphSoundSpeed: 10.5,
     sphViscScale: 1.0,
     sphTensionScale: 0.8,
-    thermalGain: 42.0, // Thin-wall 16mm Copper crown / Steel firetube diffusivity!
+    fourierScale: 1.0, // Full-scale 1:1 locomotive boiler geometry (ZERO hidden 26.2x tabletop multiplier!)
+    thermalGain: 320.0, // Explicit coarse-grained turbulent gas (Re~2e5) & 18cm-SPH-to-thin-wall boundary-layer diffusivity!
     fractureGain: 0.0, // Keep static Cu/Fe heat exchanger intact against fluid impacts
     reactionGain: 0.56, // Authentic sustained C + O2 -> CO2 bed burn rate!
     waterBathThermal: true,
     waterBathChemical: false, // H2O stays chemically inert while C + O2 -> CO2 runs full strength!
-    bathConvectionNu: 48.0, // Authentic 20-bar pressurized nucleate-boiling water Nusselt coupling!
+    bathConvectionNu: 135.0, // Authentic 20-bar pressurized Rohsenow nucleate-boiling Nusselt coupling across 18 cm SPH spacing!
     dragLinear: 0.14,
     maxSpeed: 22.0,
     floorTempK: 300.0,
@@ -1772,6 +1780,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
   let shovelPendingFrames = 0;
   let pingPong = 0;
   let readInFlight = false;
+  let activeReadPromise = null;
   let stepIndex = 0;
   let simTimeS = 0.0;
   let disposed = false;
@@ -2000,6 +2009,10 @@ export function createLocomotive242A1SessionWebGpu(device, {
 
   async function step({ substeps = 4, dtS = 0.08, readTelemetry = false } = {}) {
     if (disposed) return lastTelemetry;
+    if (readTelemetry) {
+      if (activeReadPromise) { try { await activeReadPromise; } catch {} }
+      await machineSolids.flushPendingReadback?.();
+    }
     stepIndex += 1;
     simTimeS += dtS;
 
@@ -2206,7 +2219,9 @@ export function createLocomotive242A1SessionWebGpu(device, {
       })());
     }
     if (readPromises.length > 0) {
-      await Promise.all(readPromises);
+      const pAll = Promise.all(readPromises).finally(() => { activeReadPromise = null; });
+      activeReadPromise = pAll;
+      if (readTelemetry) await pAll;
     }
 
     lastTelemetry = evolveCoupledEngine(dtS);

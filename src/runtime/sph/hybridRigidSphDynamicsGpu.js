@@ -483,6 +483,7 @@ struct HybridParams {
   bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = ceiling_temp_k
   em_shock_flags: vec4<f32>,  // x = shock_eos_gain, y = capillary_wetting_gain, z = em_coil_current_a, w = em_freq_hz
   em_coil_pos_r: vec4<f32>,   // xyz = induction coil center, w = coil radius (<=0 disables analytical coil)
+  fourier_scale_pad: vec4<f32>, // x = explicit Fourier length-scale factor (1.0 for 1:1 full-scale machines; 1/L^2 ONLY for 10cm tabletop!), yzw = pad
 };
 
 struct MaterialRow {
@@ -1378,9 +1379,9 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
       if (ceil_gap < 4.0) {
         let ceil_view = 1.0 / (1.0 + ceil_gap * ceil_gap * 0.45);
-        // Cold condenser ceiling (T_ceil < Ti) always condenses rising vapor; ceiling HEATING (T_ceil > Ti)
-        // strictly obeys floorHeatGain so insulated 300 K / zero-heater chambers NEVER leak spurious heat!
-        let ceil_gain = select(min(1.0, params.env_thermo.z), 1.0, T_ceil <= Ti);
+        // Cold condenser ceiling (T_ceil < Ti) condenses rising vapor ONLY when plate thermal coupling (floorHeatGain) is active!
+        // Insulated adiabatic chambers (floorHeatGain == 0.0, e.g., steam boiler jacket) have zero spurious ceiling heat sink!
+        let ceil_gain = select(0.0, select(min(1.0, params.env_thermo.z), 1.0, T_ceil <= Ti), params.env_thermo.z > 0.001);
         heat_power_w = heat_power_w + 42.0 * (PI_F * ri * ri) * (T_ceil - Ti) * ceil_view * select(1.0, 3.6, reg_i == 3u) * ceil_gain;
       }
     }
@@ -1484,10 +1485,11 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     heat_power_w = heat_power_w + 1.8 * (PI_F * ri * ri) * (T_amb - Ti);
   }
 
-  // Convert heat power (W) -> temperature / enthalpy step dT = (P * dt / (m * C_p)) * thermal_gain * tabletop_fourier_scale
-  // (Tabletop 10 cm/unit laboratory specimen scale: Fourier diffusivity k/(rho*C_p*L^2) scales as 1/L^2!)
+  // Convert heat power (W) -> temperature / enthalpy step dT = (P * dt / (m * C_p)) * thermal_gain * fourier_scale
+  // Explicit uniform params.fourier_scale_pad.x (1.0 for 1:1 full-scale machines; 1/L_specimen^2 ONLY for 10cm tabletop!)
   let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
-  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * 26.2, -65.0, 65.0);
+  let fourier_sc = max(0.01, params.fourier_scale_pad.x);
+  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * fourier_sc, -65.0, 65.0);
 
   part_wrench[i].force_dt = vec4<f32>(f_sum, dT);
   part_wrench[i].torque_str = vec4<f32>(t_sum, peak_stress);
@@ -2229,6 +2231,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   bathConvectionNu = 6.5,
   dragLinear = 0.08,
   maxSpeed = 36.0,
+  fourierScale = 26.2,
   floorTempK = 293.15,
   ceilingTempK = 180.0,
   ambientTempK = 293.15,
@@ -2307,6 +2310,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     bathConvectionNu: Math.max(1.0, Number(bathConvectionNu) || 6.5),
     dragLinear,
     maxSpeed,
+    fourierScale: Math.max(0.01, Number(fourierScale) || 1.0),
     floorTempK,
     ceilingTempK,
     ambientTempK,
@@ -2402,7 +2406,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v19',
+    cacheKey: 'ulg-hybrid-coupled-forces.v20',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2702,7 +2706,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       stepIndex
     ]);
     const bathChemGain = resolvedBathChemGain();
-    new Float32Array(ab, 32, 48).set([
+    new Float32Array(ab, 32, 52).set([
       dt,
       state.contactOmega,
       sphH,
@@ -2722,7 +2726,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0,
       state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, state.ceilingTempK,
       state.shockEosGain, state.capillaryWettingGain, state.emCoilCurrentA, state.emFreqHz,
-      state.emCoilPos[0], state.emCoilPos[1], state.emCoilPos[2], state.emCoilRadius
+      state.emCoilPos[0], state.emCoilPos[1], state.emCoilPos[2], state.emCoilRadius,
+      state.fourierScale, 0.0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -2743,6 +2748,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     if (Array.isArray(patch.emCoilPos)) state.emCoilPos = [...patch.emCoilPos];
     if (Number.isFinite(Number(patch.emCoilRadius))) state.emCoilRadius = Math.max(0, Number(patch.emCoilRadius));
     if (Number.isFinite(Number(patch.thermalGain))) state.thermalGain = Number(patch.thermalGain);
+    if (Number.isFinite(Number(patch.fourierScale))) state.fourierScale = Math.max(0.01, Number(patch.fourierScale));
     if (Number.isFinite(Number(patch.fractureGain))) state.fractureGain = Number(patch.fractureGain);
     if (Number.isFinite(Number(patch.reactionGain))) state.reactionGain = Number(patch.reactionGain);
     if (patch.waterBathThermal !== undefined) state.waterBathThermal = Boolean(patch.waterBathThermal);

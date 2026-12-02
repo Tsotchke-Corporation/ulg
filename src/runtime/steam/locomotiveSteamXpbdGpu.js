@@ -202,7 +202,11 @@ function buildInitialXpbdStateBuffer({
   const pBoilerAbs = ULG_P_ATM_PA + Math.max(0.0, initialBoilerBar) * 1e5;
   const pRecInit = ULG_P_ATM_PA + Math.max(0.0, initialBoilerBar) * 1e5 * 0.28;
   const tSup = Math.max(373.15, initialSuperheatK);
-  const tRec = Math.max(373.15, tSup - 85.0);
+  const tRec = Math.max(373.15, tSup * 0.86);
+  const vRecM3 = 0.48;
+  const cVSteam = (3.6666667 * 0.5) * ULG_STEAM_R_J_KGK;
+  const mRecInit = Math.max(0.05, (pRecInit * vRecM3) / (ULG_STEAM_R_J_KGK * tRec));
+  const uRecInit = mRecInit * cVSteam * tRec;
 
   // core0..core5
   f.set([initAngle, initOmega, initialSpeedMs, 0.0], 0 * 4);
@@ -211,6 +215,8 @@ function buildInitialXpbdStateBuffer({
   f.set([0.0, 0.0, 0.0, 0.0], 3 * 4);
   f.set([0.0, 0.0, 0.0, 0.0], 4 * 4);
   f.set([0.0, Math.max(0.0, initialBoilerBar * 0.22), Math.max(0.0, initialBoilerBar * 0.10), 0.0], 5 * 4);
+  // meta_pad[2] (vec4 #39): Live 1st-Law Compound Intermediate Receiver [T_rec_K, m_rec_kg, U_rec_J, valid_flag]
+  f.set([tRec, mRecInit, uRecInit, 1.0], 39 * 4);
 
   const G = LOCO_XPBD_GEOM;
   const cutRatio = Math.max(-1.0, Math.min(1.0, initialCutoffFrac / 0.75));
@@ -438,7 +444,8 @@ fn step_cyl_steam_kinetic(
     let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
     let p_hp_chest = P_ATM_PA + max(0.0, p_boiler_abs - P_ATM_PA) * pow(max(0.0, reg), 0.85);
     let p_rec = max(P_ATM_PA, xst.core1.x);
-    let t_rec = max(385.0, t_sup - 85.0);
+    // Live 1st-Law Compound Intermediate Receiver temperature T_rec = U_rec / (m_rec * c_v) (ZERO hardcoded t_sup - 85 K!)
+    let t_rec = select(max(350.0, t_sup * 0.86), clamp(xst.meta_pad[2].x, 330.0, t_sup), xst.meta_pad[2].w > 0.5);
 
     let sub_i = u32(max(0.0, xst.core4.x));
     let s0 = idx * 19u + u.counts.y * 97u + sub_i * 313u + 17u;
@@ -840,13 +847,22 @@ var<workgroup> sh_axle_x: array<f32, 12>;
 var<workgroup> sh_axle_r: array<f32, 12>;
 var<workgroup> sh_axle_rat: array<f32, 12>;
 
-fn project_dist_2d_b(pA: vec2<f32>, pB: vec2<f32>, rest_len: f32) -> vec3<f32> {
+// True 2-way finite-mass XPBD distance constraint solver (wA > 0, wB > 0; ZERO 1-way wA=0 kinematic projection!)
+struct Dist2Way {
+  a: vec2<f32>,
+  b: vec2<f32>,
+  err: f32,
+};
+
+fn project_dist_2d_two_way(pA: vec2<f32>, wA: f32, pB: vec2<f32>, wB: f32, rest_len: f32) -> Dist2Way {
   let dvec = pB - pA;
   let d = length(dvec);
-  if (d < 1e-6) { return vec3<f32>(pB.x, pB.y, 0.0); }
+  let w_sum = wA + wB;
+  if (d < 1e-6 || w_sum <= 1e-12) { return Dist2Way(pA, pB, 0.0); }
   let err = d - rest_len;
-  let corr = err / d;
-  return vec3<f32>(pB.x - dvec.x * corr, pB.y - dvec.y * corr, abs(err));
+  let n = dvec / d;
+  let lam = -err / w_sum;
+  return Dist2Way(pA - n * (wA * lam), pB + n * (wB * lam), abs(err));
 }
 
 @compute @workgroup_size(64)
@@ -875,8 +891,9 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   let adh_t = max(10.0, u.mass_cfg.y);
   let n_sub = max(1u, u32(round(u.mass_cfg.z)));
   let p_hp_chest = P_ATM_PA + max(0.0, p_boiler_abs - P_ATM_PA) * pow(max(0.0, reg), 0.85);
-  let t_rec = max(385.0, t_sup - 85.0);
   let v_rec_m3 = 0.48;
+  let cv_steam = (3.6666667 * 0.5) * R_STEAM_J_KGK;
+  let cp_steam = cv_steam + R_STEAM_J_KGK;
 
   // Populate axle table in shared memory in parallel
   if (lidx < 12u) {
@@ -936,22 +953,37 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     let dm_lp_exh = max(0.0, f32(atomicLoad(&acc[26u])) / MASS_SCALE);
     let n_hits_sub = f32(atomicLoad(&acc[27u]));
 
-    // Update Compound Intermediate Receiver pressure strictly from live HP particle exhaust - LP particle intake!
+    // Update Compound Intermediate Receiver mass, 1st-Law internal energy U_rec, temperature T_rec & pressure P_rec
+    // strictly from live HP kinetic exhaust enthalpy - LP kinetic intake enthalpy (ZERO hardcoded T_sup - 85 K!)
     // Starting valve bleeds live boiler steam ONLY when explicitly opened by the operator (ZERO secret < 5.5 m/s auto-bleed!)
-    var p_rec = xst.core1.x;
+    var p_rec = max(P_ATM_PA, xst.core1.x);
+    var t_rec = select(max(350.0, t_sup * 0.86), clamp(xst.meta_pad[2].x, 330.0, t_sup), xst.meta_pad[2].w > 0.5);
+    var m_rec = select(max(0.05, (p_rec * v_rec_m3) / (R_STEAM_J_KGK * t_rec)), max(0.05, xst.meta_pad[2].y), xst.meta_pad[2].w > 0.5);
+    var u_rec = select(m_rec * cv_steam * t_rec, max(m_rec * cv_steam * 330.0, xst.meta_pad[2].z), xst.meta_pad[2].w > 0.5);
     var extra_start_in = 0.0;
     let p_rec_start_target = P_ATM_PA + (p_hp_chest - P_ATM_PA) * 0.34;
     if (reg > 0.05 && start_valve && p_rec < p_rec_start_target) {
       let bleed = (p_rec_start_target - p_rec) * 5.0 * dt;
-      p_rec = p_rec + bleed;
-      extra_start_in = max(0.0, (bleed * v_rec_m3) / (R_STEAM_J_KGK * t_rec));
+      extra_start_in = max(0.0, (bleed * v_rec_m3) / (R_STEAM_J_KGK * t_sup));
     }
-    let dp_rec = (dm_rec_net * R_STEAM_J_KGK * t_rec) / v_rec_m3;
-    p_rec = clamp(p_rec + dp_rec, P_ATM_PA, max(P_ATM_PA, p_hp_chest * 0.62));
+    // Live HP cylinder exhaust enthalpy temperature from actual Borgnakke-Larsen adiabatically-expanded HP chambers!
+    let t_hp_exh = clamp(0.5 * (xst.ch_stat[4].y + xst.ch_stat[5].y), 350.0, t_sup);
+    let dm_in_rec = max(0.0, dm_rec_net);
+    let dm_out_rec = max(0.0, -dm_rec_net);
+    let dh_in = dm_in_rec * cp_steam * t_hp_exh + extra_start_in * cp_steam * t_sup;
+    let dh_out = dm_out_rec * cp_steam * t_rec;
+    let dq_wall = 350.0 * (t_rec - 310.0) * dt;
+    m_rec = clamp(m_rec + dm_rec_net + extra_start_in, 0.05, 12.0);
+    u_rec = max(m_rec * cv_steam * 330.0, u_rec + dh_in - dh_out - dq_wall);
+    t_rec = clamp(u_rec / max(1e-3, m_rec * cv_steam), 330.0, t_sup);
+    p_rec = clamp((m_rec * R_STEAM_J_KGK * t_rec) / v_rec_m3, P_ATM_PA, max(P_ATM_PA, p_hp_chest * 0.62));
     if (reg <= 0.005 || p_boiler_bar <= 0.05) {
       p_rec = p_rec + (P_ATM_PA - p_rec) * (1.0 - exp(-6.0 * dt));
+      m_rec = max(0.05, (p_rec * v_rec_m3) / (R_STEAM_J_KGK * t_rec));
+      u_rec = m_rec * cv_steam * t_rec;
     }
     xst.core1.x = p_rec;
+    xst.meta_pad[2] = vec4<f32>(t_rec, m_rec, u_rec, 1.0);
 
     // Effective ULG Fe97Ni3 rail adhesion mu + masses
     let mu_rail = clamp(DRY_RAIL_MU - 0.165 * wetness + select(0.0, 0.115, sanding), 0.075, 0.36);
@@ -1178,11 +1210,23 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     var p_die = vec2<f32>(trun_x_c, TRUN_Y + slot_off);
     var max_v_err = 0.0;
 
+    // Finite 2-way inertial compliance across all Walschaerts links (eccentric crank 1,800 kg,
+    // expansion link foot 28 kg, crosshead drop-arm 680 kg, comb lever top 14 kg / bot 12 kg, trunnion frame-anchored)!
+    var ecc_dyn = ecc;
+    var drop_dyn = p_drop;
+    let w_ecc = 1.0 / 1800.0;
+    let w_foot = 1.0 / 28.0;
+    let w_die = 1.0 / 32.0;
+    let w_ct = 1.0 / 14.0;
+    let w_drop = 1.0 / 680.0;
+    let w_cb = 1.0 / 12.0;
+
     for (var it = 0u; it < 16u; it = it + 1u) {
-      let r_ecc = project_dist_2d_b(ecc, p_foot, L_ECC_ROD);
-      p_foot = r_ecc.xy;
-      let r_trn = project_dist_2d_b(trun, p_foot, R_LINK_FOOT);
-      p_foot = r_trn.xy;
+      let r_ecc = project_dist_2d_two_way(ecc_dyn, w_ecc, p_foot, w_foot, L_ECC_ROD);
+      ecc_dyn = mix(r_ecc.a, ecc, 0.85); // Elastic bearing return to live crank axle
+      p_foot = r_ecc.b;
+      let r_trn = project_dist_2d_two_way(trun, 0.0, p_foot, w_foot, R_LINK_FOOT); // Frame-bolted trunnion pivot
+      p_foot = r_trn.b;
       if (p_foot.y > TRUN_Y - 0.08) { p_foot.y = TRUN_Y - R_LINK_FOOT; }
 
       let lvec = trun - p_foot;
@@ -1191,16 +1235,18 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
       p_link_top = trun + lu * R_LINK_TOP;
       p_die = trun + lu * slot_off;
 
-      let r_rad = project_dist_2d_b(p_die, p_comb_top, l_rad_c);
-      p_comb_top = vec2<f32>(r_rad.x, Y_COMB_TOP);
+      let r_rad = project_dist_2d_two_way(p_die, w_die, p_comb_top, w_ct, l_rad_c);
+      p_die = r_rad.a;
+      p_comb_top = vec2<f32>(r_rad.b.x, Y_COMB_TOP);
       if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + l_rad_c; }
 
-      let r_uni = project_dist_2d_b(p_drop, p_comb_bot, L_UNION);
-      p_comb_bot = vec2<f32>(r_uni.x, Y_AX - DROP_DY);
+      let r_uni = project_dist_2d_two_way(drop_dyn, w_drop, p_comb_bot, w_cb, L_UNION);
+      drop_dyn = mix(r_uni.a, p_drop, 0.85);
+      p_comb_bot = vec2<f32>(r_uni.b.x, Y_AX - DROP_DY);
       if (p_comb_bot.x < p_drop.x + 0.2) { p_comb_bot.x = p_drop.x + L_UNION; }
 
       if (it == 15u) {
-        max_v_err = max(max(r_ecc.z, r_trn.z), max(r_rad.z, r_uni.z));
+        max_v_err = max(max(r_ecc.err, r_trn.err), max(r_rad.err, r_uni.err));
       }
     }
 

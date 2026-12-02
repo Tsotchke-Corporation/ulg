@@ -721,10 +721,10 @@ fn msr_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Hastelloy-N primary vessel: real forced-salt convection from live WCSPH FLiBe (wall thickness 0.075 m)
     q_mw_m3 = max(0.0, (1800.0 * (t_core - t_tet) * 1.0e-6) / 0.075);
   } else if (role == 2u) {
-    // 28 mm solid FLiBe Freeze Plug wafer: pure physical salt conduction from live molten FLiBe resting above!
+    // 14 mm ORNL MSRE flattened solid FLiBe Freeze Plug wafer: pure physical salt convection from live molten FLiBe resting above!
     // ZERO blackout fake heater: melts on blackout ONLY because forced air-blower convection shuts off!
-    let h_salt = select(85.0, 1350.0, core_n > 4.0);
-    q_mw_m3 = max(0.0, (h_salt * (t_above_plug - t_tet) * 1.0e-6) / 0.028) + max(0.0, u.phys.y);
+    let h_salt = select(85.0, 15000.0, core_n > 4.0);
+    q_mw_m3 = max(0.0, (h_salt * (t_above_plug - t_tet) * 1.0e-6) / 0.014) + max(0.0, u.phys.y);
   } else if (role == 3u && dump_n > 2.0) {
     // Copper passive dump-tank radiator fins receiving drained hot FLiBe heat
     q_mw_m3 = max(0.0, (1200.0 * (t_dump - t_tet) * 1.0e-6) / 0.030);
@@ -771,7 +771,7 @@ export function createMsrSolidCouplerWebGpu(device, {
     ]
   });
   const pFinal = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-msr-final.v3',
+    cacheKey: 'ulg-couple-msr-final.v4',
     label: `${label}-final`,
     code: MSR_FINALIZE_WGSL,
     entryPoint: 'msr_finalize_ext_loads',

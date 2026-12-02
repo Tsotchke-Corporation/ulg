@@ -554,12 +554,13 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let n_loc = max(0.08, ct.x);
           let ne20_loc = max(0.15, sp.pad0);
           // Physical local electron density [1e20 m^-3] anchored by live 3D PIC density profile
-          let ne_eff = ne20_loc * clamp(n_loc * 2.2, 0.65, 2.2);
+          let ne_eff = ne20_loc * clamp(n_loc, 0.35, 2.5);
           let w_imp_loc = select(1.2e-5, macro_state[0].z, macro_ok);
           let z_eff_loc = select(1.0, macro_state[3].z, macro_ok);
           let q_aux_rate = select(0.4, macro_state[3].x, macro_ok); // Live P_aux / heat_cap [keV/s]
           let ecrh_prof = clamp(1.50 * exp(-1.25 * clamp(psi_new, 0.0, 1.6)), 0.05, 1.5);
-          let q_heat_loc = q_aux_rate * ecrh_prof + ct.w * 0.18;
+          // Exact 1:1 conservative alpha slowing transfer (1.0 * ct.w) + exact 1.0 * dt integration!
+          let q_heat_loc = q_aux_rate * ecrh_prof + ct.w;
           // Exact volumetric radiative cooling rates [keV/s] = P_rad / (3 * n_e * e_keV):
           //   brem: 5.35e-37 * 1e20 / (3 * 1.6021766e-16) = 0.1113
           //   W:    4.20e-31 * 1e20 / (3 * 1.6021766e-16) / 4200 = 20.805
@@ -569,7 +570,7 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let rad_w = 20.805 * w_imp_loc * ne_eff * l_w_loc;
           // Helical-ripple 1/nu neoclassical + edge island cross-field conduction
           let edge_diff = (0.12 + 0.36 * clamp(psi_new, 0.0, 1.5) + sp.eps_ripple * 4.0) * e_now;
-          let dE_loc = clamp((q_heat_loc - rad_brem - rad_sync - rad_w - edge_diff) * sp.dt * 2.2, -e_now * 0.45, 3.5);
+          let dE_loc = clamp((q_heat_loc - rad_brem - rad_sync - rad_w - edge_diff) * sp.dt, -e_now * 0.45, 3.5);
           let e_next = clamp(e_now + dE_loc, 0.15, 130.0);
           let v_next = 2.8 * sqrt(e_next / 10.0);
           vel = dir_rot * v_next;
@@ -596,8 +597,8 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
       }
     } else if (species < 1.5) {
-      // Fusion Alpha He-4: Coulomb slowing-down drag heating the helical core!
-      vel = vel * max(0.95, 1.0 - sp.dt * 0.42);
+      // Fusion Alpha He-4: Exact 1:1 conservative Coulomb slowing-down drag (dE/dt = -0.10*E matches ct.w!)
+      vel = vel * max(0.95, 1.0 - sp.dt * 0.05);
       energy = 3518.0 * clamp(dot(vel, vel) / (12.5 * 12.5), 0.0, 1.5);
       if (energy < max(45.0, sp.core_temp_kev * 2.5)) {
         species = 0.0;
@@ -941,7 +942,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v10',
+    cacheKey: 'ulg-stellarator-pic-boris.v11',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',

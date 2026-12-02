@@ -840,7 +840,7 @@ var<private> AXLE_R_TBL: array<f32, 12> = array<f32, 12>(0.975, 0.975, 0.975, 0.
 
 var<workgroup> sh_j_piston: array<f32, 4>;
 var<workgroup> sh_w_piston: array<f32, 4>;
-var<workgroup> sh_err: array<f32, 4>;
+var<workgroup> sh_err: array<f32, 8>;
 var<workgroup> sh_ch_p: array<f32, 6>;
 var<workgroup> sh_ch_act: array<f32, 6>;
 var<workgroup> sh_axle_x: array<f32, 12>;
@@ -1214,6 +1214,8 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     // expansion link foot 28 kg, crosshead drop-arm 680 kg, comb lever top 14 kg / bot 12 kg, trunnion frame-anchored)!
     var ecc_dyn = ecc;
     var drop_dyn = p_drop;
+    var ecc_imp_tot = vec2<f32>(0.0);
+    var drop_imp_x = 0.0;
     let w_ecc = 1.0 / 1800.0;
     let w_foot = 1.0 / 28.0;
     let w_die = 1.0 / 32.0;
@@ -1223,6 +1225,7 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     for (var it = 0u; it < 16u; it = it + 1u) {
       let r_ecc = project_dist_2d_two_way(ecc_dyn, w_ecc, p_foot, w_foot, L_ECC_ROD);
+      ecc_imp_tot = ecc_imp_tot + (r_ecc.a - ecc_dyn);
       ecc_dyn = mix(r_ecc.a, ecc, 0.85); // Elastic bearing return to live crank axle
       p_foot = r_ecc.b;
       let r_trn = project_dist_2d_two_way(trun, 0.0, p_foot, w_foot, R_LINK_FOOT); // Frame-bolted trunnion pivot
@@ -1241,6 +1244,7 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
       if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + l_rad_c; }
 
       let r_uni = project_dist_2d_two_way(drop_dyn, w_drop, p_comb_bot, w_cb, L_UNION);
+      drop_imp_x = drop_imp_x + (r_uni.a.x - drop_dyn.x);
       drop_dyn = mix(r_uni.a, p_drop, 0.85);
       p_comb_bot = vec2<f32>(r_uni.b.x, Y_AX - DROP_DY);
       if (p_comb_bot.x < p_drop.x + 0.2) { p_comb_bot.x = p_drop.x + L_UNION; }
@@ -1249,6 +1253,14 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
         max_v_err = max(max(r_ecc.err, r_trn.err), max(r_rad.err, r_uni.err));
       }
     }
+
+    // True 2-Way Walschaerts inertial feedback back onto live crosshead & eccentric crank!
+    let dx_fb = clamp(drop_imp_x, -0.002, 0.002);
+    xst.cyl_cross[c].x = xst.cyl_cross[c].x + dx_fb;
+    xst.cyl_cross[c].y = xst.cyl_cross[c].y + dx_fb * inv_dt;
+    let r_ecc_v = ecc - vec2<f32>(x_main_c, Y_AX);
+    let d_theta_v = clamp((r_ecc_v.x * ecc_imp_tot.y - r_ecc_v.y * ecc_imp_tot.x) / max(0.02, R_ECC * R_ECC), -0.005, 0.005);
+    sh_err[4u + c] = d_theta_v;
 
     let valve_x = p_comb_bot.x + (p_comb_top.x - p_comb_bot.x) * VALVE_LEVER_FRAC;
     let rev_ang = -0.35 + cut_ratio * 0.55;
@@ -1270,8 +1282,12 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   storageBarrier();
   workgroupBarrier();
 
-  // ---- STEP 4 (Thread 0): Finalize frame telemetry at end of substep batch! ----
+  // ---- STEP 4 (Thread 0): Apply 2-Way Walschaerts crank impulse & finalize frame telemetry! ----
   if (lidx == 0u) {
+    // True 2-Way Walschaerts eccentric crank reaction back into coupled driving wheel angle & angular rate
+    let d_theta_walsch = clamp(sh_err[4] + sh_err[5] + sh_err[6], -0.012, 0.012);
+    xst.core0.x = xst.core0.x + d_theta_walsch;
+    xst.core0.y = clamp(xst.core0.y + d_theta_walsch * inv_dt * 0.15, -32.0, 32.0);
     let max_all_err = max(max(sh_err[0], sh_err[1]), max(sh_err[2], sh_err[3]));
     xst.frame_acc[1].w = max(xst.frame_acc[1].w, max_all_err);
 

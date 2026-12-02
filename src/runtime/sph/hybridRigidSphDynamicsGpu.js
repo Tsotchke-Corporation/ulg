@@ -1054,7 +1054,11 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
               let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
               let v_rel_th = length(vi - wp_j.vel_b.xyz);
-              let conv_mult = select(1.0, bath_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
+              // Wall-to-bath interface carries full nucleate-boiling Nusselt (bath_nu), while bulk
+              // bath-to-bath liquid uses bounded natural convection (min(bath_nu, 8.0)) so boiling
+              // boundary layers aren't unphysically shorted into bulk water (100% symmetric in i <-> j!)
+              let bath_pair_nu = select(min(bath_nu, 8.0), bath_nu, is_bath_i != is_bath_j);
+              let conv_mult = select(1.0, bath_pair_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
               heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
             }
             // Stefan-Boltzmann radiative exchange (sigma = 5.670374e-8 W/m^2/K^4 -> 56703.74 W/m^2 at (T/1000)^4)

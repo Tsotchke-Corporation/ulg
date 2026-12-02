@@ -154,10 +154,13 @@ fn deposit_em_pic_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (is_alpha > 0) {
     atomicAdd(&moments[base + 6u], 1);
-    // Conservative alpha-to-fuel Coulomb slowing power rate in this voxel: dE/dt = 2 * nu_s * E_alpha [keV/s],
-    // matching exact velocity drag v' = v * (1 - nu_s * dt) so -dE_alpha is deposited 1:1 into local fuel ions!
-    let p_alpha_dep_kev_s = clamp(pt.pos_e.w * 0.84, 0.0, 5000.0);
-    atomicAdd(&moments[base + 7u], i32(round(p_alpha_dep_kev_s)));
+    // Exact 1:1 weighted-species conservative alpha-to-fuel Coulomb slowing power rate in this voxel:
+    //   W_alpha * (-dE_alpha/dt) = W_fuel * (+dE_fuel/dt)
+    // With v' = v * (1 - 0.05 * dt) -> -dE_alpha/dt = 0.10 * E_alpha, and relative fast-alpha macroparticle
+    // weight W_alpha / W_fuel = 0.16 (matching burning D-T fast-alpha density without unweighted PIC runaway!).
+    let w_alpha_rel = 0.16;
+    let p_alpha_dep_kev_s = clamp(pt.pos_e.w * 0.10 * w_alpha_rel, 0.0, 400.0);
+    atomicAdd(&moments[base + 7u], i32(round(p_alpha_dep_kev_s * 10.0)));
   }
 }
 `;
@@ -333,7 +336,7 @@ fn compute_self_em_and_fusion(
     let n_fuel = f32(max(0, moments[base + 4u]));
     let e_sum = f32(max(0, moments[base + 5u])) * 0.1;
     let n_alpha = f32(max(0, moments[base + 6u]));
-    let alpha_dep_kev_s = f32(max(0, moments[base + 7u]));
+    let alpha_dep_kev_s = f32(max(0, moments[base + 7u])) * 0.1;
     let j_vox = vec3<f32>(f32(moments[base + 1u]), f32(moments[base + 2u]), f32(moments[base + 3u])) * 0.01;
 
     let nom_cnt = max(1.0, u.p1.z);
@@ -509,7 +512,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   });
 
   const depPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-dep.v2',
+    cacheKey: 'ulg-em-pic-dep.v5',
     label: `${label}-dep-pipe`,
     code: DEPOSIT_MOMENTS_WGSL,
     entryPoint: 'deposit_em_pic_moments',
@@ -578,7 +581,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   }));
 
   const solvePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-solve.v3',
+    cacheKey: 'ulg-em-pic-solve.v4',
     label: `${label}-solve-pipe`,
     code: COMPUTE_EM_FUSION_WGSL,
     entryPoint: 'compute_self_em_and_fusion',

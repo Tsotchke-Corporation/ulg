@@ -82,7 +82,7 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
       for (let i = 0; i < 8; i += 1) locoShiftNom = await locoShift.step({ substeps: 1, dtS: 0.05, iterations: 160, readTelemetry: i === 7 });
       locoShift.dispose();
 
-      // 0 bar check
+      // 0 bar check + Coupled J2 Elasto-Plastic Permanent Set Unloading Proof (yield -> unload to 0 bar -> permanent disp!)
       const locoZero = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive', pcgIterations: 40 });
       locoZero.setLoads({
         roleSinkT: [485.0, 560.0, 520.0, 320.0],
@@ -90,6 +90,26 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
         internalPressureMPa: 0.0
       });
       const locoZeroTel = await locoZero.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
+      // Load to 150 bar (15 MPa -> ~620 MPa > 510 MPa Fe97Ni3 yield!) so J2 radial return builds permanent tensor eps^p
+      locoZero.setLoads({
+        roleSinkT: [485.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 15.0
+      });
+      let locoPlastLoaded = locoZeroTel;
+      for (let i = 0; i < 6; i += 1) {
+        locoPlastLoaded = await locoZero.step({ substeps: 1, dtS: 0.05, iterations: 80, readTelemetry: i === 5 });
+      }
+      // Unload cleanly back to 0.0 bar -> coupled PCG eigenstrain RHS (+V * 2mu * eps^p : gradN) MUST preserve permanent set!
+      locoZero.setLoads({
+        roleSinkT: [485.0, 560.0, 520.0, 320.0],
+        roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
+        internalPressureMPa: 0.0
+      });
+      let locoPlastUnloaded = locoPlastLoaded;
+      for (let i = 0; i < 6; i += 1) {
+        locoPlastUnloaded = await locoZero.step({ substeps: 1, dtS: 0.05, iterations: 80, readTelemetry: i === 5 });
+      }
       locoZero.dispose();
 
       // 2a. Dry Firebox Crown Sheet -> Copper melts cleanly (> 1,357.8 K, absorbing exact 206 kJ/kg latent heat!) while conserving exact 2^-149 mass!
@@ -209,7 +229,7 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
 
       return {
         status: 'ok', gpuErrors,
-        locoA3Step1, locoA3Step2, locoNom, locoShiftNom, locoZeroTel, locoCuMelt, locoBurst,
+        locoA3Step1, locoA3Step2, locoNom, locoShiftNom, locoZeroTel, locoPlastLoaded, locoPlastUnloaded, locoCuMelt, locoBurst,
         tokNom, tokMelt, msrSolid, msrMelted, msrRefrozen, rbmkNom, rbmkExcursion, stelNom, lhcNom, lhcOver
       };
     });
@@ -290,6 +310,15 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
       `200 bar over-pressurized boiler must accumulate real J2 radial-return plastic strain before fracture, got ${proof.locoBurst.maxPlasticStrain}`);
     assert.ok(proof.locoZeroTel.roleMaxVonMisesMPa[0] < 1.0,
       `0 bar cold boiler must have near-zero Von Mises stress, got ${proof.locoZeroTel.roleMaxVonMisesMPa[0]} MPa`);
+    // Coupled J2 Elasto-Plastic Permanent Set Unloading Proof (impossible under post-hoc plasticity!)
+    assert.ok(proof.locoPlastLoaded.maxPlasticStrain > 1e-4,
+      `150 bar boiler must yield plastically (maxPlasticStrain > 1e-4), got ${proof.locoPlastLoaded.maxPlasticStrain}`);
+    assert.ok(proof.locoPlastUnloaded.maxPlasticStrain >= proof.locoPlastLoaded.maxPlasticStrain * 0.99,
+      `Unloading to 0 bar must retain permanent plastic strain: loaded=${proof.locoPlastLoaded.maxPlasticStrain}, unloaded=${proof.locoPlastUnloaded.maxPlasticStrain}`);
+    assert.ok(proof.locoPlastUnloaded.maxDispM > proof.locoZeroTel.maxDispM + 1e-4,
+      `Coupled PCG eigenstrain RHS must retain permanent residual displacement after unloading to 0 bar: zero=${proof.locoZeroTel.maxDispM}, unloaded=${proof.locoPlastUnloaded.maxDispM}`);
+    assert.ok(proof.locoPlastUnloaded.maxPlasticHeatMWm3 < 1e-3,
+      `Unloaded plastic body must have zero phantom plastic heating, got ${proof.locoPlastUnloaded.maxPlasticHeatMWm3} MW/m3`);
 
     // 2. SOL-0 Rigid Translation Objectivity Gate
     assert.ok(Math.abs(proof.locoShiftNom.avgHoopMPa - proof.locoNom.avgHoopMPa) < 0.05,

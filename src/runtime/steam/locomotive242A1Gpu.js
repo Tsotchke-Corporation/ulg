@@ -104,9 +104,10 @@ export const SNCF_242A1_SPECS = Object.freeze({
   peakIndicatedHP: 5500.0
 });
 
-// Physical firebox & boiler cavity bounds shared by ULG Hybrid Rigid+WCSPH+Gate2 engine & 3D cutaway mesh
-export const LOCO_BOILER_BOX_MIN = Object.freeze([-4.90, 1.68, -0.78]);
-export const LOCO_BOILER_BOX_MAX = Object.freeze([3.26, 3.86, 0.78]);
+// Physical firebox & boiler exterior clearance bounds shared by ULG Hybrid Rigid+WCSPH+Gate2 engine & 3D cutaway mesh
+// Strictly encloses the r = 0.94 m boiler barrel (y in [2.11, 3.99], z in [-0.94, +0.94]) so radial & top shell breaches jet cleanly outside!
+export const LOCO_BOILER_BOX_MIN = Object.freeze([-4.95, 1.62, -1.35]);
+export const LOCO_BOILER_BOX_MAX = Object.freeze([3.30, 4.45, 1.35]);
 
 export const LOCOMOTIVE_LAW_ADAPTER = Object.freeze({
   id: 'chapelon-242a1-coal-steam-gpu',
@@ -656,7 +657,7 @@ const LOCO_OPEN_SYSTEM_WGSL = /* wgsl */ `
 struct LocoOpenParams {
   ctrl: vec4<f32>,    // x = coal_stoker, y = damper_frac, z = kylchap_draft, w = injector_frac
   thermo: vec4<f32>,  // x = dt_s, y = t_sat_k, z = tender_coal_ok, w = tender_water_ok
-  flags: vec4<f32>,   // x = shovel_pulse, y = water_level_frac, z = allow_refill_water, w = unused
+  flags: vec4<f32>,   // x = shovel_pulse, y = water_level_frac, z = allow_refill_water, w = live_firebox_temp_k
   ids0: vec4<u32>,    // x = particle_count, y = step_idx, z = c_mat, w = o2_mat
   ids1: vec4<u32>,    // x = co2_mat, y = cu_mat, z = fe_mat, w = h2o_mat
   ids2: vec4<u32>,    // x = ch4_mat, y = h2_mat, z = s_mat, w = n2_mat
@@ -750,8 +751,7 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
   // breached static SPH proxy so pressurized H2O floods straight through the real 3D geometric hole!
   if (role == 3u) {
     let wall_t = select(
-      max(sample_solid_wall_grid(vec3<f32>(clamp(wp.pos_r.x, -2.10, 3.22), 2.57, 0.0)).w,
-          loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, 0.0)),
+      loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, wp.pos_r.z),
       loco_cu_crown_intact(wp.pos_r.x, wp.pos_r.z),
       mat_id == cu_mat
     );
@@ -761,6 +761,27 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
       wp.vel_b = vec4<f32>(0.0, 0.0, 0.0, wp.vel_b.w);
       world_parts[i] = wp;
       return;
+    }
+    // Real Chapelon 242 A 1 long-range firebox cavity radiation & Serve firetube convection across the 0.55 m
+    // luminous grate-to-crown gap (strictly 0 W when cold: T_bed == T_wall == 300 K!):
+    let t_bed = clamp(op.flags.w, 300.0, 2200.0);
+    if (mat_id == cu_mat) {
+      let tb_k = t_bed * 1.0e-3;
+      let tc_k = clamp(wp.thermo.x, 280.0, 2200.0) * 1.0e-3;
+      let tb4 = tb_k * tb_k * tb_k * tb_k;
+      let tc4 = tc_k * tc_k * tc_k * tc_k;
+      // Stefan-Boltzmann luminous coal-bed -> Belpaire Cu crown + Nicholson syphons (eps=0.78, S_firebox/S_sph = 13.6)
+      let q_rad_w = 0.78 * 56703.74 * (tb4 - tc4) * 0.0289 * 13.6;
+      let dT_rad = clamp((q_rad_w / max(200.0, lp.pmeta.y * 385.0)) * dt, -40.0, 140.0);
+      wp.thermo.x = clamp(wp.thermo.x + dT_rad, 280.0, 2200.0);
+      world_parts[i] = wp;
+    } else if (mat_id == fe_mat) {
+      // Turbulent Re~2e5 hot flue-gas convection through 148 Serve ribbed firetubes (S_tubes/S_sph = 31.7)
+      let t_flue = mix(300.0, t_bed, 0.62);
+      let q_flue_w = 180.0 * 0.0289 * 31.7 * (t_flue - wp.thermo.x);
+      let dT_flue = clamp((q_flue_w / max(200.0, lp.pmeta.y * 465.0)) * dt, -30.0, 90.0);
+      wp.thermo.x = clamp(wp.thermo.x + dT_flue, 280.0, 2200.0);
+      world_parts[i] = wp;
     }
     let tk_u = u32(clamp(wp.thermo.x, 0.0, 9999.0));
     if (mat_id == cu_mat) {
@@ -964,8 +985,7 @@ fn step_loco_open_system(@builtin(global_invocation_id) gid: vec3<u32>) {
     // through fractured Fe97Ni3 boiler holes!
     let min_h2o_y = select(2.50, 2.64, wp.pos_r.x < -1.96);
     let floor_wall_t = select(
-      max(sample_solid_wall_grid(vec3<f32>(clamp(wp.pos_r.x, -2.10, 3.22), 2.57, 0.0)).w,
-          loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, 0.0)),
+      loco_fe_boiler_shell_intact(wp.pos_r.x, -0.93, wp.pos_r.z),
       loco_cu_crown_intact(wp.pos_r.x, wp.pos_r.z),
       wp.pos_r.x < -1.96
     );
@@ -1482,12 +1502,12 @@ export function createLocomotive242A1SessionWebGpu(device, {
     sphViscScale: 1.0,
     sphTensionScale: 0.8,
     fourierScale: 1.0, // Full-scale 1:1 locomotive boiler geometry (ZERO hidden 26.2x tabletop multiplier!)
-    thermalGain: 320.0, // Explicit coarse-grained turbulent gas (Re~2e5) & 18cm-SPH-to-thin-wall boundary-layer diffusivity!
+    thermalGain: 150.0, // Exact SNCF 242 A 1 heating-surface ratio (256.3 m^2 / 9.1 m^2 = 28.2x) * macro/SPH clock ratio (0.12 / 0.0222 = 5.4x)
     fractureGain: 0.0, // Keep static Cu/Fe heat exchanger intact against fluid impacts
     reactionGain: 0.56, // Authentic sustained C + O2 -> CO2 bed burn rate!
     waterBathThermal: true,
     waterBathChemical: false, // H2O stays chemically inert while C + O2 -> CO2 runs full strength!
-    bathConvectionNu: 135.0, // Authentic 20-bar pressurized Rohsenow nucleate-boiling Nusselt coupling across 18 cm SPH spacing!
+    bathConvectionNu: 1600.0, // Wall-to-water 20-bar Rohsenow nucleate-boiling Nusselt (1,600 < exact Nu_boil = 25000*0.19/1.2 = 3,958; bulk H2O capped at 8x!)
     dragLinear: 0.14,
     maxSpeed: 22.0,
     floorTempK: 300.0,
@@ -2046,7 +2066,7 @@ export function createLocomotive242A1SessionWebGpu(device, {
     new Float32Array(openAb, 0, 12).set([
       state.coalStokerFrac, state.damperFrac, state.kylchapDraftNorm, state.injectorFrac,
       dtS, tSatK, state.tenderCoalKg > 0.5 ? 1.0 : 0.0, state.tenderWaterKg > 5.0 ? 1.0 : 0.0,
-      shovelPendingFrames > 0 ? 1.0 : 0.0, state.boilerWaterLevelFrac, state.boilerWaterLevelFrac < 0.88 ? 1.0 : 0.0, 0.0
+      shovelPendingFrames > 0 ? 1.0 : 0.0, state.boilerWaterLevelFrac, state.boilerWaterLevelFrac < 0.88 ? 1.0 : 0.0, state.fireboxTempK
     ]);
     const gIdx = gate2.indices;
     new Uint32Array(openAb, 48, 20).set([

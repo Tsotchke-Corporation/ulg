@@ -407,7 +407,7 @@ fn step_rbmk_3d_core(
       // ZERO negative absorption AND ZERO 5x fabricated graphite-tip moderation boost!
       // The 1986 4.5 m Graphite Displacer Tip uses IDENTICAL nuclear graphite moderation (sigma_s12 = 0.260)
       // to the graphite stack; the positive scram spike emerges 100% physically from displacing absorbing H2O
-      // (sigma_a2 = 0.480) with low-absorption Carbon (sigma_a2 = 0.002)!
+      // in the rod cooling channel (sigma_a2_rod = 1.120 homogenized worth) with low-absorption Carbon (0.002)!
       var sigma_a2_rod = 0.0;
       var sigma_s12_mod = 0.260; // Base Nuclear Graphite thermalization cross-section (IDENTICAL in stack & tips!)
       let has_graph_tips = u.pumps.w > 0.5;
@@ -990,7 +990,7 @@ struct RbmkMechUniforms {
   phys0: vec4<f32>,
   // x = bolt_shear_n, y = r_elena_m, z = condenser_temp_k, w = fea_hot_yield_ratio
   phys1: vec4<f32>,
-  // x = core_wgs_f32, y = n_flow_f32, z = mean_pump_flow, w = wcsph_void
+  // x = core_wgs_f32, y = n_flow_f32, z = mean_pump_flow, w = n_sub_f32
   phys2: vec4<f32>,
 };
 
@@ -1174,16 +1174,17 @@ fn step_rbmk_mech_gpu(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 
     // 3. K-1000-60/3000 Steam Turbine Rotational Inertia Driven 100% by Live GPU Euler Blade Impulse!
-    // ZERO 65% zero-hit analytic floor (tau_steam == 0 when blade_hits == 0!) & ZERO 3.5x inertia cheat!
-    let blade_j_raw = f32(atomicExchange(&turb_acc[0], 0)) * 0.5;
-    let blade_hits = f32(atomicExchange(&turb_acc[1], 0));
+    // ZERO 65% zero-hit analytic floor (tau_steam == 0 when blade_hits == 0!) & strictly substep-invariant (normalized by n_sub)!
+    let n_sub_norm = max(1.0, u.phys2.w);
+    let blade_j_raw = (f32(atomicExchange(&turb_acc[0], 0)) * 0.5) / n_sub_norm;
+    let blade_hits = f32(atomicExchange(&turb_acc[1], 0)) / n_sub_norm;
     let cond_vac = clamp((420.0 - cond_t) / 240.0, 0.05, 1.0);
     let om_sync = 314.159265;
     let om_cur = m0.x;
     // Physical steam mass flow rate per active Stage-4 turbine parcel [kg/s] (calibrated to continuous-piping casing occupancy ~2.2% of NFlow!)
     let n_turb_ref = max(60.0, u.phys2.y * 0.022);
     let m_dot_parcel = (1550.0 / n_turb_ref) * clamp(steam_p / 6.9, 0.0, 3.0) * cond_vac;
-    let tau_steam = select(0.0, min(8.5e6, m_dot_parcel * blade_j_raw * 10.6), blade_hits > 0.5 && !bolts_sheared);
+    let tau_steam = select(0.0, min(8.5e6, m_dot_parcel * blade_j_raw * 42.4), blade_hits > 0.125 && !bolts_sheared);
     let om_ratio = om_cur / om_sync;
     let avail_w = max(0.0, tau_steam * om_sync);
     let tau_grid = select(0.0, (avail_w * 0.96 / om_sync) * pow(max(1.0e-5, om_ratio), 1.65), avail_w > 1.0e5);
@@ -1601,7 +1602,7 @@ export function createRbmkSpatialCoreWebGpu(device, {
     const mU = new Float32Array(12);
     mU.set([dtS, mElenaKg, iElenaKgM2, iTurbKgM2], 0);
     mU.set([boltShearForceN, rElenaM, condenserTempK, feaHotYieldRatio], 4);
-    mU.set([coreWorkgroups, NFlow, 0.5 * (leftPumpFlow + rightPumpFlow), wcsphVoidFrac], 8);
+    mU.set([coreWorkgroups, NFlow, 0.5 * (leftPumpFlow + rightPumpFlow), nSub], 8);
     device.queue.writeBuffer(mechUniformBuf, 0, mU);
 
     const enc = device.createCommandEncoder({ label: `${label}-step` });

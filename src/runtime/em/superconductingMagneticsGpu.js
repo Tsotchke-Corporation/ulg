@@ -1261,21 +1261,22 @@ fn compute_raw_biot_savart_field_grid(@builtin(global_invocation_id) gid: vec3<u
   field_grid[idx] = vec4<f32>(B, length(B));
   vec_pot[idx] = vec4<f32>(A, e_ind_mag);
 
-  // Publish exact ON-AXIS diagnostic probe evaluated directly at u.probe.xyz (zero 6/11 off-axis voxel drift!)
+  // Publish exact ON-AXIS diagnostic probe & induced electric field E_ind = |-dA/dt| exclusively from idx == 0u
+  // (ZERO concurrent multi-thread writes to probe_out[1]!)
   if (idx == 0u) {
     let p0 = u.probe.xyz;
     let p_res = eval_raw_bs_point(p0, n_segs);
     let b0_v = p_res[0].xyz;
     let bmag = p_res[0].w;
+    let a0_v = p_res[1].xyz;
+    let prev_a0 = probe_out[2].xyz;
+    let has_prev0 = probe_out[2].w > 0.5;
+    let e_ind_p0 = select(0.0, length(a0_v - prev_a0) / dt, has_prev0);
     let p_opp = vec3<f32>(-p0.x, p0.y, -p0.z);
     let bpi = eval_raw_bs_point(p_opp, n_segs)[0].w;
     probe_out[0] = vec4<f32>(b0_v, bmag);
-    probe_out[1].x = bmag;
-    probe_out[1].y = bpi;
-    probe_out[1].w = (bmag * bmag) / (2.0 * 1.256637e-6); // Exact Maxwell magnetic pressure B^2 / (2 mu0) [Pa]!
-  }
-  if (iz == (${SC_FIELD_NZ}u / 2u) && ir == (${SC_FIELD_NR}u / 2u) && ip == 0u) {
-    probe_out[1].z = e_ind_mag;
+    probe_out[1] = vec4<f32>(bmag, bpi, e_ind_p0, (bmag * bmag) / (2.0 * 1.256637e-6));
+    probe_out[2] = vec4<f32>(a0_v, 1.0);
   }
 
   // Publish live 64-bin azimuthal TM_010 Superconducting Niobium (Nb) RF Cavity accelerating field profile!
@@ -1393,7 +1394,7 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
   });
   const probeOutBuf = device.createBuffer({
     label: `${label}-probe-out`,
-    size: 32,
+    size: 48,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   });
   const rfFieldBuf = device.createBuffer({
@@ -1460,7 +1461,7 @@ export function createSuperconductingMagneticsSessionWebGpu(device, {
     computeBufferBinding(5, 'storage')
   ];
   const gridPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg.sc-magnetics.raw-bs-grid.v5',
+    cacheKey: 'ulg.sc-magnetics.raw-bs-grid.v6',
     label: `${label}-raw-bs-grid`,
     code: SC_RAW_BIOT_SAVART_GRID_WGSL,
     entryPoint: 'compute_raw_biot_savart_field_grid',

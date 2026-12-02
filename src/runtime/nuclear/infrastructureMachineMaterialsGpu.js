@@ -336,14 +336,14 @@ export function buildFacilityMachineElements({
     cryoBathTempK = 520.0;
     probePos = [0.0, 0.4, 0.0];
 
-    // 45% -> Hastelloy-N (Ni) Primary Reactor Vessel & HX Loop Shell
+    // 45% -> Hastelloy-N (Ni) Primary Reactor Vessel & HX Loop Shell (matched to 2.15 m LFTR core radius!)
     const niBudget = Math.floor(N * 0.45);
     for (let k = 0; k < niBudget; k += 1) {
       const f = k / Math.max(1, niBudget);
       const phi = f * Math.PI * 26.0;
       const y = -2.0 + f * 5.2;
       pushElem(
-        3.38 * Math.cos(phi), y, 3.38 * Math.sin(phi), 0.12,
+        2.15 * Math.cos(phi), y, 2.15 * Math.sin(phi), 0.12,
         -Math.sin(phi), 0.0, Math.cos(phi), 0.25,
         910.0, 0.0, 0.0, 0.06,
         MACHINE_MAT_IDS.NI_HAST, 0.101, 0.0, 1
@@ -644,8 +644,8 @@ export function registerMachineMaterialsModule(registry) {
   return registry.registerModule({
     method: { model: 'nuclear-machine-materials-em-thermal', version: 1 },
     kernel: {
-      sourceModule: 'src/runtime/nuclear/infrastructureMachineMaterialsGpu.js',
-      entryPoint: 'step_machine_elements',
+      sourceModule: 'src/runtime/em/superconductingMagneticsGpu.js',
+      entryPoint: 'step_coupled_mutual_circuits',
       workgroupSize: 64
     },
     parameterSchema: {

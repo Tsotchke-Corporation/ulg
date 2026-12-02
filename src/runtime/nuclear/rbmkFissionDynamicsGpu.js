@@ -268,36 +268,37 @@ export function buildRbmkDynamicsSceneSpecs({
     });
   }
 
-  // Real PeerCompute Hollow Zr-2.5%Nb Pressure-Tube Vault Liner compiled into ULG SPH stack!
-  // Participates directly in GPU Fourier conduction & Gate 2 `Zr + 2 H2O -> ZrO2 + 2 H2` high-T steam oxidation!
-  const zrLinerSolid = createConvexCylinderSolid({
-    id: 'rbmk-zr-nb-sph-liner',
+  // Real PeerCompute Hollow Austenitic Steel Vault Containment Liner compiled into ULG SPH stack!
+  // Inert thermal containment boundary; single-authority 3D Zr-2.5%Nb pressure-tube oxidation & H2
+  // generation lives strictly inside `machineSolids` (ZERO dual-world Zr/H2 double-counting!).
+  const vaultLinerSolid = createConvexCylinderSolid({
+    id: 'rbmk-vault-sph-liner',
     radius: 3.12,
     length: 3.10,
     axis: 'y',
     segments: 18,
-    materialId: 'Zr97_5Nb2_5',
+    materialId: 'Fe70Cr19Ni11',
     wallThicknessM: 0.14,
     openEnds: true,
     transform: { position: [0.0, 1.85, 0.0] },
-    initialTempK: initialCoreTempK * 0.90
+    initialTempK: initialCoreTempK * 0.85
   });
-  const compiledZr = compileConvexSolidToHybridSphSpec({
-    solid: zrLinerSolid,
+  const compiledLiner = compileConvexSolidToHybridSphSpec({
+    solid: vaultLinerSolid,
     particleSpacingM: compactMobile ? 0.68 : 0.56
   });
-  const zrSpec = compiledZr.rigidBodySpecs[0];
-  if (zrSpec && zrSpec.particles.length > 0) {
+  const linerSpec = compiledLiner.rigidBodySpecs[0];
+  if (linerSpec && linerSpec.particles.length > 0) {
     rigidBodySpecs.push({
-      position: zrSpec.position,
+      position: linerSpec.position,
       velocity: [0, 0, 0],
-      materialKey: 'Zr',
+      materialKey: 'Fe',
       shape: 'Cylinder',
       renderScale: 3.12,
-      initTempK: initialCoreTempK * 0.90,
+      initTempK: initialCoreTempK * 0.85,
       isStatic: true,
       mass: 0,
-      particles: zrSpec.particles
+      particles: linerSpec.particles
     });
   }
 
@@ -668,14 +669,10 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         ? 0.0
         : Math.max(0.0, (state.thermalPowerMW / 3200.0) * 1550.0 * (0.4 + 0.6 * Math.min(1.2, state.steamPressureMPa / 6.9)));
 
-      // Graphite moderator lag & single-authority GPU Zr + 2 H2O -> ZrO2 + 2 H2 hydrogen accounting (ZERO double-counted host Arrhenius!)
+      // Graphite moderator lag & single-authority 3D volumetric Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ledger
+      // (100% owned by `machineSolids`; ZERO dual-world H2 summing!)
       state.graphiteTempK += ((state.fuelTempK * 0.84) - state.graphiteTempK) * Math.min(1.0, dtMacroS * 0.45);
-      const rxnNow = Number(dynTel?.reactionEventCount) || prevGpuRxnCount;
-      const dGpuZrRxn = Math.max(0, rxnNow - prevGpuRxnCount);
-      prevGpuRxnCount = rxnNow;
-      if (dGpuZrRxn > 0) {
-        state.hydrogenKg = Math.min(950.0, state.hydrogenKg + dGpuZrRxn * 0.35);
-      }
+      state.hydrogenKg = Math.max(0.0, (machineSolids.getTelemetry().h2GeneratedMoles || 0) * 0.002016);
       state.totalFissionEnergyGJ += (state.thermalPowerMW * dtMacroS) * 1e-3;
     }
 
@@ -757,7 +754,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       elenaTiltRad: state.elenaTiltRad,
       elenaTiltAxisAngleRad: state.elenaTiltAxisAngleRad,
       capHopHeightM: state.capHopHeightM,
-      hydrogenKg: state.hydrogenKg + (machineSolids.getTelemetry().h2GeneratedMoles || 0) * 0.002016,
+      hydrogenKg: state.hydrogenKg,
       sphLiquidCount: state.sphLiquidCount,
       vaporCount: state.vaporCount,
       fracturedCount: state.fracturedCount,

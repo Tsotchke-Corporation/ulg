@@ -187,7 +187,7 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
       ? m.constituents
       : [{ key: m.key || id, moleFrac: 1.0 }];
     const nTotalAtomsCm3 = (rhoS * 6.02214076e23 / molarMass) * 1.0e-6;
-    const isEnrichedNuclearSalt = isIonicMelt > 0.5;
+    const isotopicEnrichment = m.isotopicEnrichment && typeof m.isotopicEnrichment === 'object' ? m.isotopicEnrichment : null;
     let sigA = 0.0;
     let sigF = 0.0;
     let sigS = 0.0;
@@ -212,10 +212,14 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
       let sigmaCapB = 0.035 * Math.pow(aInt / 10.0, 1.38) * shellSupp
         * ((z % 2 === 1) ? 1.75 : 1.0)
         * (1.0 + Math.max(0.0, sNeut - 3.5) * 0.28);
-      // Light odd-Z nuclei (3 <= Z <= 5) carrying a natural lighter odd-odd isotope (fracLight > 0.08
-      // unless nuclear-grade isotopically enriched salt) open a barrier-free exothermic (n, alpha) channel:
-      const fracLightIso = Math.max(0.0, aInt - aMean);
-      if (z >= 3 && z <= 5 && (z % 2 === 1) && !isEnrichedNuclearSalt && fracLightIso > 0.08) {
+      // Light odd-Z nuclei (3 <= Z <= 5) carrying a lighter odd-odd isotope open a barrier-free exothermic
+      // (n, alpha) channel weighted explicitly by declared `isotopicEnrichment[symbol].lightIsotopeFrac`
+      // (or natural abundance `aInt - aMean` when unenriched):
+      const isoSpec = isotopicEnrichment?.[c.key] || null;
+      const fracLightIso = Number.isFinite(Number(isoSpec?.lightIsotopeFrac))
+        ? Math.max(0.0, Number(isoSpec.lightIsotopeFrac))
+        : Math.max(0.0, aInt - aMean);
+      if (z >= 3 && z <= 5 && (z % 2 === 1) && fracLightIso > 0.005) {
         const coulPen = Math.exp(-0.35 * Math.max(0, z - 2));
         sigmaCapB += 650.0 * fracLightIso * coulPen;
       }

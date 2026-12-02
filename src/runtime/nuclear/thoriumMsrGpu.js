@@ -1116,8 +1116,10 @@ fn reduce_msr_3d_summary(@builtin(local_invocation_id) lid: vec3<u32>) {
     let p_tot = max(1.0e-6, sh_b[0].z);
     let l_tot = max(1.0e-6, sh_b[0].w);
     let k_eff_gpu = clamp(p_tot / l_tot, 0.35, 1.15);
-    // Live Th-232 blanket breeding ratio derived from non-fission fast/thermal neutron excess escaping into annular blanket
-    let excess_neut = max(0.0, (2.29 - 1.0) * 0.48 * (1.0 - 0.14 * mean_xe)) * mean_occ;
+    // Physical 2-zone LFTR Th-232/U-233 neutron economy breeding ratio (ORNL-4541: eta_U233 = 2.29,
+    // minus 1.0 chain neutron, parasitic structural/Pa-233 capture ~0.11, and live Xe-135 absorption,
+    // weighted by ~93% annular ThF4 blanket capture efficiency & live core salt occupancy -> ~1.05 nominal, -> 0 on drain!)
+    let excess_neut = clamp((2.29 - 1.0 - 0.11 - 0.14 * mean_xe) * 0.93 * mean_occ, 0.0, 1.15);
     summary[0] = vec4<f32>(power_mw, k_eff_gpu, mean_t, mean_xe);
     summary[1] = vec4<f32>(mean_occ, sh_b[0].y, excess_neut, 1.0);
   }

@@ -48,7 +48,7 @@ export const COSMO_BARYON_RAD_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-cosmological-baryon-radiation',
   orderConstraint: 'after:flrw-treepm-cosmology',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['cosmo-baryon-grid', 'cosmic-epoch-state', 'fft3d-poisson-grid']),
   writes: Object.freeze(['cosmo-baryon-grid', 'lensing-deflection-map', 'cosmo-baryon-tracers']),
   accumulates: Object.freeze(['cosmo-cmb-bao-sz-telemetry']),

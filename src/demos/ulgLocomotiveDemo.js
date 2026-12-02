@@ -237,10 +237,10 @@ export async function bootLocomotiveDemo() {
   const histHp = [];
   const histFire = [];
 
-  // Default dramatic 3/4 starboard cutaway framing showing entire 27.33 m 4-8-4 locomotive (headlamps -> 34 A 1 tender + Kylchap plume!)
-  const camera = { yaw: 0.36, pitch: 0.16, distance: 33.0, target: [-2.1, 2.35, 0.0] };
+  // Default dramatic 3/4 starboard cutaway framing showing entire unified 4-8-4 locomotive (boiler, Belpaire firebox, spinning wheels & tender!)
+  const camera = { yaw: 0.42, pitch: 0.22, distance: 21.5, target: [-0.8, 2.2, 0.0] };
   function resetCamera() {
-    camera.yaw = 0.36; camera.pitch = 0.16; camera.distance = 33.0; camera.target = [-2.1, 2.35, 0.0];
+    camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 21.5; camera.target = [-0.8, 2.2, 0.0];
   }
 
   function createSession(cfg) {
@@ -252,6 +252,16 @@ export async function bootLocomotiveDemo() {
   }
 
   let session = createSession(initialCfg);
+  let stepInFlightCount = 0;
+  let stepPromise = Promise.resolve();
+  function scheduleSessionDispose(oldSess) {
+    if (!oldSess) return;
+    stepPromise.then(() => {
+      try { oldSess.dispose?.(); } catch {}
+    }, () => {
+      try { oldSess.dispose?.(); } catch {}
+    });
+  }
 
   function syncUrlState() {
     try {
@@ -278,26 +288,11 @@ export async function bootLocomotiveDemo() {
       b.textContent = fmt(v);
       onChange(v);
       syncUrlState();
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     };
     inp.addEventListener('input', handler);
     inp.addEventListener('change', handler);
     row.append(head, inp);
-    return row;
-  }
-
-  function makeSelect(labelText, id, options, val, onChange) {
-    const row = document.createElement('div'); row.className = 'ctrl-row';
-    const head = document.createElement('div'); head.className = 'ctrl-head';
-    const sp = document.createElement('span'); sp.textContent = labelText;
-    head.append(sp);
-    const sel = document.createElement('select'); sel.id = `ctrl-${id}`;
-    for (const [ov, ol] of options) {
-      const o = document.createElement('option'); o.value = ov; o.textContent = ol;
-      if (ov === val) o.selected = true;
-      sel.appendChild(o);
-    }
-    sel.addEventListener('change', () => { onChange(sel.value); syncUrlState(); });
-    row.append(head, sel);
     return row;
   }
 
@@ -306,7 +301,10 @@ export async function bootLocomotiveDemo() {
     const sp = document.createElement('span'); sp.textContent = labelText;
     const inp = document.createElement('input');
     inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
-    inp.addEventListener('change', () => onChange(Boolean(inp.checked)));
+    inp.addEventListener('change', () => {
+      onChange(Boolean(inp.checked));
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
+    });
     lbl.append(sp, inp);
     return lbl;
   }
@@ -334,12 +332,19 @@ export async function bootLocomotiveDemo() {
       const coalBtn = document.createElement('button');
       coalBtn.type = 'button'; coalBtn.id = 'btn-shovel-coal'; coalBtn.className = 'hdr-btn amber-btn';
       coalBtn.textContent = '⛏ Shovel Coal (+85 kg)';
-      coalBtn.addEventListener('click', () => { session.shovelCoalBoost(85); updateTelemetryUi(session.getTelemetry()); });
+      coalBtn.addEventListener('click', () => { session.shovelCoalBoost(85); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
       const cylCamBtn = document.createElement('button');
       cylCamBtn.type = 'button'; cylCamBtn.id = 'btn-cam-cylinders'; cylCamBtn.className = 'hdr-btn';
       cylCamBtn.textContent = '🔍 Cylinders & Gear';
       cylCamBtn.addEventListener('click', () => {
-        if (cutawayFrac < 0.5) cutawayFrac = 0.72;
+        if (cutawayFrac < 0.5) {
+          cutawayFrac = 0.72;
+          const cutInp = document.getElementById('ctrl-cutaway');
+          const cutVal = document.getElementById('val-cutaway');
+          if (cutInp) cutInp.value = String(Math.round(cutawayFrac * 100));
+          if (cutVal) cutVal.textContent = `${Math.round(cutawayFrac * 100)}%`;
+          syncUrlState();
+        }
         camera.yaw = 0.08; camera.pitch = 0.06; camera.distance = 6.8; camera.target = [3.85, 1.24, 0.75];
       });
       btnRow.append(coalBtn, cylCamBtn);
@@ -347,7 +352,14 @@ export async function bootLocomotiveDemo() {
       controlsMountEl.append(
         btnRow,
         makeSlider('Regulator / Steam Throttle', 'reg', 0, 100, 1, Math.round(st.regulatorFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ regulatorFrac: v / 100 })),
-        makeSlider('Walschaerts Reverser / Cut-Off', 'hpcut', -75, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => (v < 0 ? `${Math.round(v)}% REV` : (v === 0 ? '0% MID' : `+${Math.round(v)}% FWD`)), (v) => session.setRuntimeParams({ cutoffFrac: v / 100 })),
+        makeSlider('Walschaerts Reverser / Cut-Off', 'hpcut', -75, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => (v < 0 ? `${Math.round(v)}% REV` : (v === 0 ? '0% MID' : `+${Math.round(v)}% FWD`)), (v) => {
+          session.setRuntimeParams({ cutoffFrac: v / 100 });
+          const nextLp = Math.round(session.getStateParams().lpCutoffFrac * 100);
+          const lpInp = document.getElementById('ctrl-lpcut');
+          const lpVal = document.getElementById('val-lpcut');
+          if (lpInp) lpInp.value = String(nextLp);
+          if (lpVal) lpVal.textContent = `${nextLp}%`;
+        }),
         makeSlider('LP Cut-Off Trim (2× 680×760)', 'lpcut', -75, 75, 1, Math.round(st.lpCutoffFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ lpCutoffFrac: v / 100 })),
         makeSlider('Mechanical Coal Stoker', 'stoker', 0, 150, 5, Math.round(st.coalStokerFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ coalStokerFrac: v / 100 })),
         makeSlider('Firebox Air Damper (O₂ Draft)', 'damper', 0, 100, 2, Math.round(st.damperFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ damperFrac: v / 100 })),
@@ -364,25 +376,15 @@ export async function bootLocomotiveDemo() {
 
     if (machineMountEl) {
       machineMountEl.innerHTML = '';
-      const autoTier = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
       if (capBadgeEl) {
-        capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTier}` : fidelityCfg.id.toUpperCase()} · ${Math.round(session.particleCount / 1024)}k/${Math.round(session.materialElementCount / 1024)}k`;
+        capBadgeEl.textContent = `FIXED GRID · ${session.particleCount} FVM · ${session.materialElementCount} tri`;
       }
       const hw = document.createElement('div');
       hw.style.cssText = 'font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);line-height:1.35;';
-      hw.textContent = capProfile ? `PeerCompute: ${capProfile.summaryBadge}` : 'PeerCompute: Default WebGPU Profile';
+      hw.textContent = capProfile
+        ? `PeerCompute: ${capProfile.summaryBadge} · Unified 16×10×10 FVM + ${session.materialElementCount}-tri Shell`
+        : `PeerCompute: Default WebGPU · Unified 16×10×10 FVM + ${session.materialElementCount}-tri Shell`;
 
-      const scaleSel = makeSelect('PeerCompute Fidelity Scale', 'fidelity-scale', [
-        ['auto', `Auto (PeerCompute: ${autoTier})`],
-        ['mobile-compact', 'Mobile Compact (8k · 1k Mats)'],
-        ['balanced', 'Balanced (24k · 4k Mats)'],
-        ['workstation', 'Workstation High (48k · 12k Mats)'],
-        ['ultra', 'Ultra Max (64k · 24k Mats)']
-      ], fidelityScaleMode, (v) => {
-        fidelityScaleMode = v;
-        fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
-        applyPreset(activePresetId);
-      });
       const ovlChk = makeCheckbox('✦ Structural Thermal / Hoop-Stress Overlay', 'mat-overlay', showMaterialOverlay, (v) => { showMaterialOverlay = v; });
       const benchRow = document.createElement('div'); benchRow.className = 'btn-row';
       const benchBtn = document.createElement('button');
@@ -401,7 +403,7 @@ export async function bootLocomotiveDemo() {
         }
       });
       benchRow.appendChild(benchBtn);
-      machineMountEl.append(hw, scaleSel, ovlChk, benchRow);
+      machineMountEl.append(hw, ovlChk, benchRow);
     }
   }
 
@@ -409,15 +411,16 @@ export async function bootLocomotiveDemo() {
     const p = PRESET_BY_ID.get(id) || LOCOMOTIVE_PRESETS[0];
     activePresetId = p.id;
     if (p.cutawayFrac !== undefined) cutawayFrac = p.cutawayFrac;
-    try { session?.dispose(); } catch {}
+    const oldSess = session;
     histP.length = 0; histHp.length = 0; histFire.length = 0;
     session = createSession(p);
+    scheduleSessionDispose(oldSess);
     rebuildUi();
     syncUrlState();
-    updateTelemetryUi(session.getTelemetry());
+    updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
   }
 
-  function updateTelemetryUi(tel) {
+  function updateTelemetryUi(tel, { recordHistory = true } = {}) {
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setT('hud-fps', String(Math.round(fpsVal)));
     setT('hud-speed', `${tel.speedKmh.toFixed(1)} km/h`);
@@ -438,26 +441,26 @@ export async function bootLocomotiveDemo() {
         ['Tractive / Adhesion', `${tel.indicatedTractiveKN.toFixed(1)} kN / ${tel.railAdhesionKN.toFixed(1)} kN max`],
         ['Boiler / Superheat', `${tel.boilerPressureGaugeBar.toFixed(2)} bar · ${Math.round(tel.superheatTempC)} °C (Houlet)`],
         ['3-Cyl Pressures', `HP ${tel.pAdmHpBar.toFixed(1)}b → Rec ${tel.pReceiverBar.toFixed(1)}b → Exh ${tel.pExhLpBar.toFixed(2)}b`],
-        ['GPU Steam-Piston', `${(tel.gpuActiveCylSteamParticles || 0).toLocaleString()}/${(tel.gpuCylSteamCapacity || 0).toLocaleString()} pts · ${Math.round((tel.gpuPistonCollisionCount || 0) / 1000)}k hits/step`],
-        ['2-Way XPBD Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
+        ['Walschaerts Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm`],
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
-        ['ULG Gate 2 Reactions', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
+        ['GPU Arrhenius C+O₂', `${(tel.gpuCo2MassKg || 0).toFixed(2)} kg CO₂ (${(tel.reactionRatePerS || 0).toFixed(0)} g/s)`],
         ['Flue Exhaust Chem', tel.exhaustComposition?.active
           ? `CO₂ ${tel.exhaustComposition.co2Pct.toFixed(0)}% · N₂ ${tel.exhaustComposition.n2Pct.toFixed(0)}% · CO ${tel.exhaustComposition.coPct.toFixed(1)}% · SO₂ ${Math.round(tel.exhaustComposition.so2Ppm / 1000)}k · NOx ${Math.round(tel.exhaustComposition.noxPpm / 1000)}k · Soot ${Math.round(tel.exhaustComposition.sootFrac * 100)}%`
           : 'Idle / Zero Exhaust'],
-        ['WCSPH Boiler H₂O', `${tel.gpuH2OLiquidCount || 0} liq / ${tel.gpuH2OVaporCount || 0} steam @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K`],
+        ['3D FVM Boiler H₂O', `${tel.gpuLiquidCellCount || 0} liq cells @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K (IAPWS-97)`],
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],
-        ['Cu Firebox / Fe Boiler', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
-        ['Boiler 3D FEA (T4)', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}×`],
-        ['Sn Bronze Bearings', `${Math.round(tel.gpuMaxBronzeBearingK)} K · ${tel.materialElementCount.toLocaleString()} GPU elements`]
+        ['Cu Crown / Fe Barrel', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
+        ['Kirchhoff-Love Shell', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}× · ${(tel.materialElementCount || 0).toLocaleString()} el`]
       ];
       kvGridEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
     }
-    histP.push(tel.boilerPressureGaugeBar);
-    histHp.push(tel.indicatedHP);
-    histFire.push(tel.fireboxTempK);
-    if (histP.length > 60) { histP.shift(); histHp.shift(); histFire.shift(); }
+    if (recordHistory) {
+      histP.push(tel.boilerPressureGaugeBar);
+      histHp.push(tel.indicatedHP);
+      histFire.push(tel.fireboxTempK);
+      if (histP.length > 60) { histP.shift(); histHp.shift(); histFire.shift(); }
+    }
     drawCompoundPvScope(pvCanvas, tel);
     drawBoilerPowerScope(boilerCanvas, histP, histHp, histFire);
   }
@@ -500,10 +503,24 @@ export async function bootLocomotiveDemo() {
     paused = !paused;
     btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   });
-  btnStep?.addEventListener('click', async () => {
+  btnStep?.addEventListener('click', () => {
     paused = true; if (btnPause) btnPause.textContent = '▶ Play';
-    const tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
-    updateTelemetryUi(tel);
+    const sessSnap = session;
+    stepInFlightCount += 1;
+    const runSingle = async () => {
+      try {
+        if (disposed || sessSnap !== session) return;
+        const tel = await sessSnap.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
+        if (!disposed && sessSnap === session) updateTelemetryUi(tel);
+      } catch (err) {
+        if (!disposed && sessSnap === session) {
+          console.error('[ulgLocomotiveDemo] single step error:', err);
+        }
+      } finally {
+        stepInFlightCount = Math.max(0, stepInFlightCount - 1);
+      }
+    };
+    stepPromise = stepPromise.then(runSingle, runSingle);
   });
   btnReset?.addEventListener('click', () => applyPreset(activePresetId));
   const copyUrl = () => { syncUrlState(); navigator.clipboard?.writeText(window.location.href).catch(() => {}); };
@@ -563,9 +580,8 @@ export async function bootLocomotiveDemo() {
   window.addEventListener('resize', resizeCanvas);
 
   rebuildUi();
-  updateTelemetryUi(session.getTelemetry());
+  updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
 
-  let stepInFlight = false;
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -575,14 +591,26 @@ export async function bootLocomotiveDemo() {
       fpsVal = (frameCounter * 1000) / (now - lastFpsMs);
       frameCounter = 0; lastFpsMs = now;
     }
-    if (!paused && !stepInFlight) {
-      stepInFlight = true;
-      simElapsedS += 0.05;
-      const readTel = (frameCounter % 5) === 0;
-      session.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel })
-        .then((tel) => { if (!disposed && readTel) updateTelemetryUi(tel); })
-        .catch(() => {})
-        .finally(() => { stepInFlight = false; });
+    if (!paused && stepInFlightCount === 0) {
+      stepInFlightCount += 1;
+      simElapsedS += 0.016;
+      const sessSnap = session;
+      const readTel = (frameCounter % 4) === 0 || !sessSnap.getTelemetry().hasGpuTelemetry;
+      const runTickStep = async () => {
+        try {
+          if (disposed || sessSnap !== session) return;
+          // Exact 1:1 60 Hz real-time interactive dtS = 0.016 s (never over-substeps mobile GPUs!)
+          const tel = await sessSnap.step({ substeps: 4, dtS: 0.016, readTelemetry: readTel });
+          if (!disposed && sessSnap === session && (readTel || tel.hasGpuTelemetry)) updateTelemetryUi(tel);
+        } catch (err) {
+          if (!disposed && sessSnap === session) {
+            console.error('[ulgLocomotiveDemo] live rAF step error:', err);
+          }
+        } finally {
+          stepInFlightCount = Math.max(0, stepInFlightCount - 1);
+        }
+      };
+      stepPromise = stepPromise.then(runTickStep, runTickStep);
     }
     renderer.render({
       session,
@@ -614,7 +642,18 @@ export async function bootLocomotiveDemo() {
     }),
     setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
     setMainLights: (on) => { setMainLights(on); return mainLights; },
-    setCutaway: (f) => { cutawayFrac = Math.max(0, Math.min(1, Number(f))); return cutawayFrac; },
+    setCutaway: (f) => {
+      const v = Number(f);
+      if (Number.isFinite(v)) {
+        cutawayFrac = Math.max(0, Math.min(1, v));
+        const cutInp = document.getElementById('ctrl-cutaway');
+        const cutVal = document.getElementById('val-cutaway');
+        if (cutInp) cutInp.value = String(Math.round(cutawayFrac * 100));
+        if (cutVal) cutVal.textContent = `${Math.round(cutawayFrac * 100)}%`;
+        syncUrlState();
+      }
+      return cutawayFrac;
+    },
     setCamera: ({ yaw, pitch, distance, target } = {}) => {
       if (Number.isFinite(yaw)) camera.yaw = yaw;
       if (Number.isFinite(pitch)) camera.pitch = pitch;
@@ -632,31 +671,51 @@ export async function bootLocomotiveDemo() {
     setParams: (patch) => {
       session.setRuntimeParams(patch);
       rebuildUi();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {
-      let tel = session.getTelemetry();
-      for (let i = 0; i < n; i += 1) {
-        tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
-      }
-      updateTelemetryUi(tel);
-      renderer.render({
-        session,
-        camera,
-        cutawayFrac,
-        showMaterialOverlay,
-        lightMode: isPaperLightMode(),
-        mainLights,
-        timeS: simElapsedS
-      });
-      return tel;
+      const sessSnap = session;
+      stepInFlightCount += 1;
+      const runOnce = async () => {
+        try {
+          let tel = sessSnap.getTelemetry();
+          for (let i = 0; i < n; i += 1) {
+            if (disposed || sessSnap !== session) return session.getTelemetry();
+            tel = await sessSnap.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
+          }
+          if (!disposed && sessSnap === session) {
+            updateTelemetryUi(tel);
+            renderer.render({
+              session,
+              camera,
+              cutawayFrac,
+              showMaterialOverlay,
+              lightMode: isPaperLightMode(),
+              mainLights,
+              timeS: simElapsedS
+            });
+          }
+          return tel;
+        } finally {
+          stepInFlightCount = Math.max(0, stepInFlightCount - 1);
+        }
+      };
+      const out = stepPromise.then(runOnce, runOnce);
+      stepPromise = out.catch(() => {});
+      return out;
     },
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {
       disposed = true;
-      session.dispose();
-      renderer.dispose();
+      const oldSess = session;
+      stepPromise.then(() => {
+        try { oldSess?.dispose?.(); } catch {}
+        try { renderer.dispose(); } catch {}
+      }, () => {
+        try { oldSess?.dispose?.(); } catch {}
+        try { renderer.dispose(); } catch {}
+      });
       exoBridge?.dispose?.();
     }
   };

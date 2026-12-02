@@ -154,8 +154,9 @@ fn ks_hartree_pbe_xc(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_rho[i] = rhoi;
   // q_term = rho * r^3 * dx ; p_term = rho * r^2 * dx
   sh_q[i] = select(0.0, rhoi * ri * ri * ri * dx, i < n);
-  // Reverse index for suffix sum p(r) = sum_{j>=i} rho_j * r_j^2 * dx
-  let rev = select(0u, (n - 1u) - i, i < n);
+  // Reverse index for suffix sum p(r) = sum_{j>=i} rho_j * r_j^2 * dx;
+  // lanes i >= n write their own unique slot sh_p[i] = 0.0 (zero sh_p[0] race when n < 256!)
+  let rev = select(i, (n - 1u) - i, i < n);
   sh_p[rev] = select(0.0, rhoi * ri * ri * dx, i < n);
   workgroupBarrier();
 
@@ -175,8 +176,10 @@ fn ks_hartree_pbe_xc(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   var vh_val: f32 = 0.0;
   if (i < n) {
-    let q_val = sh_q[i];
-    let p_val = sh_p[(n - 1u) - i];
+    // Subtract 0.5 * diagonal cell from both inclusive sums so j == i is counted exactly ONCE (eliminates 3-4% bias!)
+    let diag_p = rhoi * ri * ri * dx;
+    let q_val = sh_q[i] - 0.5 * diag_p * ri;
+    let p_val = sh_p[(n - 1u) - i] - 0.5 * diag_p;
     vh_val = FOUR_PI * (q_val / ri + p_val);
     vh_grid[i] = vh_val;
   }
@@ -487,6 +490,10 @@ var<workgroup> sh_cp: array<f32, 256>;
 var<workgroup> sh_dp: array<f32, 256>;
 var<workgroup> sh_vec: array<f32, 256>;
 var<workgroup> sh_u_plus: array<f32, 256>;
+var<workgroup> sh_sturm: array<u32, 64>;
+var<workgroup> sh_red: array<vec2<f32>, 64>;
+var<workgroup> sh_bounds: vec2<f32>;
+var<workgroup> sh_split_channel: u32;
 
 // Pack GPU-resident vxc/fxc/velec buffers into aux vec4 buffer with zero CPU readback.
 @compute @workgroup_size(256, 1, 1)
@@ -539,10 +546,11 @@ fn eval_dv_elec_dr(i: u32, n: u32, dx: f32) -> f32 {
   return 0.0;
 }
 
-// Solve one relativistic kappa channel (kappa_+ = -(l+1) or kappa_- = +l):
-// populates sh_vec[0..n-1] with signed sqrt(G^2 + F^2) (normalized 4-component spinor)
-// and returns vec2(eigenvalue_ha, small_component_norm_sq).
+// Solve one relativistic kappa channel (kappa_+ = -(l+1) or kappa_- = +l) cooperatively across ALL 64 lanes:
+// parallel Hamiltonian assembly + 64-way parallel Sturm multisection (65^7 precision in 7 rounds) +
+// shifted Thomas inverse iteration + parallel G/F small-component reconstruction & norm reduction!
 fn solve_dirac_kappa_channel(
+  tid: u32,
   n: u32,
   n_q: u32,
   l_q: u32,
@@ -558,8 +566,8 @@ fn solve_dirac_kappa_channel(
   use_rel: u32
 ) -> vec2<f32> {
   let apply_dirac_so = (use_rel == 2u) && (l_q >= 1u);
-  var min_diag: f32 = 1e30;
-  for (var i: u32 = 0u; i < n; i = i + 1u) {
+  var local_min_diag: f32 = 1e30;
+  for (var i: u32 = tid; i < n; i = i + 64u) {
     let ri = r_grid[i];
     let inv_r2 = 1.0 / (ri * ri);
     let v_eff = eval_v_nuc(ri, z, r_eq) + velec_grid[i];
@@ -568,14 +576,14 @@ fn solve_dirac_kappa_channel(
     var v_so: f32 = 0.0;
     if (apply_dirac_so) {
       let v_prime = eval_dv_nuc_dr(ri, z, r_eq) + eval_dv_elec_dr(i, n, dx);
-      // Exact folded 4-component Dirac spin-orbit term: -(kappa + 1) / (4 M^2 c^2 r) * dV/dr
+      // Folded Pauli/Darwin/spin-orbit kappa term: -(kappa + 1) / (4 M^2 c^2 r) * dV/dr
       let v_so_raw = -(kappa + 1.0) * (0.5 * inv_2c2) * (v_prime / (m_rel * m_rel * ri));
       let cent_cap = 0.45 * l_cent * inv_r2 * inv_m;
       v_so = clamp(v_so_raw, -cent_cap, cent_cap);
     }
     let d_val = (inv_dx2 + l_cent) * inv_r2 * inv_m + v_eff + v_so;
     sh_diag[i] = d_val;
-    if (d_val < min_diag) { min_diag = d_val; }
+    local_min_diag = min(local_min_diag, d_val);
     if (i + 1u < n) {
       let r_next = r_grid[i + 1u];
       let v_eff_n = eval_v_nuc(r_next, z, r_eq) + velec_grid[i + 1u];
@@ -586,71 +594,99 @@ fn solve_dirac_kappa_channel(
       sh_off[i] = 0.0;
     }
   }
+  sh_red[tid] = vec2<f32>(local_min_diag, 0.0);
+  workgroupBarrier();
 
-  // Bracket eigenvalue k strictly via Gershgorin lower bound & positive upper bound.
-  var lo: f32 = min(-0.6 * z * z / f32(n_q * n_q) - 4.0, min_diag - 2.0);
-  var hi: f32 = 1.0;
-  for (var widen: u32 = 0u; widen < 10u; widen = widen + 1u) {
-    if (sturm_count_below(n, lo) <= target_k) { break; }
-    lo = lo * 2.0 - 1.0;
-  }
-  for (var widen: u32 = 0u; widen < 10u; widen = widen + 1u) {
-    if (sturm_count_below(n, hi) > target_k) { break; }
-    hi = hi * 2.0 + 1.0;
-  }
-
-  for (var it: u32 = 0u; it < 42u; it = it + 1u) {
-    let mid = 0.5 * (lo + hi);
-    if (sturm_count_below(n, mid) <= target_k) {
-      lo = mid;
-    } else {
-      hi = mid;
+  // Cooperative 64-lane min reduction for Gershgorin lower bound
+  for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
+    if (tid < stride) {
+      sh_red[tid].x = min(sh_red[tid].x, sh_red[tid + stride].x);
     }
+    workgroupBarrier();
+  }
+
+  if (tid == 0u) {
+    var lo0: f32 = min(-0.6 * z * z / f32(n_q * n_q) - 4.0, sh_red[0].x - 2.0);
+    var hi0: f32 = 1.0;
+    for (var widen: u32 = 0u; widen < 10u; widen = widen + 1u) {
+      if (sturm_count_below(n, lo0) <= target_k) { break; }
+      lo0 = lo0 * 2.0 - 1.0;
+    }
+    for (var widen: u32 = 0u; widen < 10u; widen = widen + 1u) {
+      if (sturm_count_below(n, hi0) > target_k) { break; }
+      hi0 = hi0 * 2.0 + 1.0;
+    }
+    sh_bounds = vec2<f32>(lo0, hi0);
+  }
+  workgroupBarrier();
+
+  // 64-way parallel Sturm multisection (7 rounds -> 65^7 = 4.9e12 bracket narrowing across all 64 lanes!)
+  var lo: f32 = sh_bounds.x;
+  var hi: f32 = sh_bounds.y;
+  for (var round: u32 = 0u; round < 7u; round = round + 1u) {
+    let span = hi - lo;
+    let e_probe = lo + span * (f32(tid + 1u) / 65.0);
+    sh_sturm[tid] = select(0u, 1u, sturm_count_below(n, e_probe) <= target_k);
+    workgroupBarrier();
+    var idx_lo: u32 = 0u;
+    for (var k: u32 = 0u; k < 64u; k = k + 1u) {
+      idx_lo = idx_lo + sh_sturm[k];
+    }
+    let new_lo = lo + span * (f32(idx_lo) / 65.0);
+    let new_hi = lo + span * (f32(idx_lo + 1u) / 65.0);
+    lo = new_lo;
+    hi = new_hi;
+    workgroupBarrier();
   }
   let eig = 0.5 * (lo + hi);
 
-  // Shifted Thomas inverse iteration for radial eigenfunction w(x) = sqrt(r)*G(r)
+  // Parallel trial wavefunction init + shifted Thomas inverse iteration for w(x) = sqrt(r)*G(r)
   let shift = eig - max(abs(eig) * 1e-5, 1e-6);
-  for (var i: u32 = 0u; i < n; i = i + 1u) {
+  for (var i: u32 = tid; i < n; i = i + 64u) {
     let ri = r_grid[i];
     sh_vec[i] = pow(ri, f32(l_q) + 1.0) * exp(-z * ri / f32(n_q));
   }
-  for (var sweep: u32 = 0u; sweep < 5u; sweep = sweep + 1u) {
-    var denom = sh_diag[0] - shift;
-    if (abs(denom) < 1e-24) { denom = select(-1e-24, 1e-24, denom >= 0.0); }
-    sh_cp[0] = sh_off[0] / denom;
-    sh_dp[0] = sh_vec[0] / denom;
-    for (var i: u32 = 1u; i < n; i = i + 1u) {
-      let b_prev = sh_off[i - 1u];
-      var m = (sh_diag[i] - shift) - b_prev * sh_cp[i - 1u];
-      if (abs(m) < 1e-24) { m = select(-1e-24, 1e-24, m >= 0.0); }
-      sh_cp[i] = select(0.0, sh_off[i] / m, i + 1u < n);
-      sh_dp[i] = (sh_vec[i] - b_prev * sh_dp[i - 1u]) / m;
-    }
-    sh_vec[n - 1u] = sh_dp[n - 1u];
-    var max_abs: f32 = abs(sh_vec[n - 1u]);
-    for (var rev: u32 = 1u; rev < n; rev = rev + 1u) {
-      let i = (n - 1u) - rev;
-      let val = sh_dp[i] - sh_cp[i] * sh_vec[i + 1u];
-      sh_vec[i] = val;
-      max_abs = max(max_abs, abs(val));
-    }
-    let inv_max = 1.0 / max(max_abs, 1e-30);
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
-      sh_vec[i] = sh_vec[i] * inv_max;
+  workgroupBarrier();
+
+  if (tid == 0u) {
+    for (var sweep: u32 = 0u; sweep < 5u; sweep = sweep + 1u) {
+      var denom = sh_diag[0] - shift;
+      if (abs(denom) < 1e-24) { denom = select(-1e-24, 1e-24, denom >= 0.0); }
+      sh_cp[0] = sh_off[0] / denom;
+      sh_dp[0] = sh_vec[0] / denom;
+      for (var i: u32 = 1u; i < n; i = i + 1u) {
+        let b_prev = sh_off[i - 1u];
+        var m = (sh_diag[i] - shift) - b_prev * sh_cp[i - 1u];
+        if (abs(m) < 1e-24) { m = select(-1e-24, 1e-24, m >= 0.0); }
+        sh_cp[i] = select(0.0, sh_off[i] / m, i + 1u < n);
+        sh_dp[i] = (sh_vec[i] - b_prev * sh_dp[i - 1u]) / m;
+      }
+      sh_vec[n - 1u] = sh_dp[n - 1u];
+      var max_abs: f32 = abs(sh_vec[n - 1u]);
+      for (var rev: u32 = 1u; rev < n; rev = rev + 1u) {
+        let i = (n - 1u) - rev;
+        let val = sh_dp[i] - sh_cp[i] * sh_vec[i + 1u];
+        sh_vec[i] = val;
+        max_abs = max(max_abs, abs(val));
+      }
+      let inv_max = 1.0 / max(max_abs, 1e-30);
+      for (var i: u32 = 0u; i < n; i = i + 1u) {
+        sh_vec[i] = sh_vec[i] * inv_max;
+      }
     }
   }
+  workgroupBarrier();
 
-  // Recover large component G(r) = w(x) / sqrt(r) (storing G in sh_dp temporarily)
-  for (var i: u32 = 0u; i < n; i = i + 1u) {
+  // Parallel recovery of large component G(r) = w(x) / sqrt(r)
+  for (var i: u32 = tid; i < n; i = i + 64u) {
     sh_dp[i] = sh_vec[i] / sqrt(r_grid[i]);
   }
+  workgroupBarrier();
 
-  // Reconstruct exact Dirac small component F(r) = (1 / (2 M c)) * (dG/dx + kappa * G) / r
-  // and normalize the 4-component Dirac spinor: integral (G^2 + F^2) * r * dx = 1.
-  var norm_g_sq: f32 = 0.0;
-  var norm_f_sq: f32 = 0.0;
-  for (var i: u32 = 0u; i < n; i = i + 1u) {
+  // Parallel post-hoc small component F(r) = (1 / (2 M c)) * (dG/dx + kappa * G) / r & cooperative norm reduction
+  var local_ng: f32 = 0.0;
+  var local_nf: f32 = 0.0;
+  for (var i: u32 = tid; i < n; i = i + 64u) {
     let ri = r_grid[i];
     let g_val = sh_dp[i];
     var f_val: f32 = 0.0;
@@ -669,26 +705,42 @@ fn solve_dirac_kappa_channel(
     }
     let g2 = g_val * g_val;
     let f2 = f_val * f_val;
-    norm_g_sq = norm_g_sq + g2 * ri * dx;
-    norm_f_sq = norm_f_sq + f2 * ri * dx;
+    local_ng = local_ng + g2 * ri * dx;
+    local_nf = local_nf + f2 * ri * dx;
     let mag4 = sqrt(max(0.0, g2 + f2));
     sh_vec[i] = select(-mag4, mag4, g_val >= 0.0);
   }
+  sh_red[tid] = vec2<f32>(local_ng, local_nf);
+  workgroupBarrier();
+
+  for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
+    if (tid < stride) {
+      sh_red[tid] = sh_red[tid] + sh_red[tid + stride];
+    }
+    workgroupBarrier();
+  }
+  let norm_g_sq = sh_red[0].x;
+  let norm_f_sq = sh_red[0].y;
   let total_norm = max(norm_g_sq + norm_f_sq, 1e-30);
   let inv_norm = 1.0 / sqrt(total_norm);
-  for (var i: u32 = 0u; i < n; i = i + 1u) {
+  for (var i: u32 = tid; i < n; i = i + 64u) {
     sh_vec[i] = sh_vec[i] * inv_norm;
   }
+  workgroupBarrier();
   let small_norm_sq = clamp(norm_f_sq / total_norm, 0.0, 0.49);
   return vec2<f32>(eig, small_norm_sq);
 }
 
-// GPU-native 4-Component Radial Dirac-Kohn-Sham (and scalar KH / Schrodinger)
-// Sturm-sequence bisection + shifted Thomas inverse-iteration eigensolver
-// (1 workgroup per subshell, zero CPU readback during SCF).
-@compute @workgroup_size(1, 1, 1)
-fn ks_solve_radial_orbitals(@builtin(workgroup_id) wg_id: vec3<u32>) {
+// GPU-native Scalar-Relativistic / Folded Kappa-Channel Radial Kohn-Sham
+// 64-way parallel Sturm multisection + shifted Thomas inverse-iteration eigensolver
+// (1 cooperative 64-thread workgroup per subshell, zero CPU readback during SCF).
+@compute @workgroup_size(64, 1, 1)
+fn ks_solve_radial_orbitals(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
   let s = wg_id.x;
+  let tid = lid.x;
   let n = min(params.n_points, 256u);
   if (s >= params.orbital_count || n < 8u) { return; }
 
@@ -706,37 +758,49 @@ fn ks_solve_radial_orbitals(@builtin(workgroup_id) wg_id: vec3<u32>) {
 
   let kappa_plus = -(f32(l_q) + 1.0);
   let res_plus = solve_dirac_kappa_channel(
-    n, n_q, l_q, target_k, kappa_plus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
+    tid, n, n_q, l_q, target_k, kappa_plus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
   );
 
-  if (params.use_rel == 2u && l_q >= 1u) {
-    // Save j = l + 1/2 signed 4-component amplitude before solving j = l - 1/2 (kappa = +l)
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+  // Broadcast l_q >= 1 split decision through workgroupUniformLoad so Tint's uniformity
+  // analyzer proves workgroupBarrier() inside solve_dirac_kappa_channel is 100% uniform!
+  if (tid == 0u) {
+    sh_split_channel = select(0u, 1u, params.use_rel == 2u && l_q >= 1u);
+  }
+  let do_split = workgroupUniformLoad(&sh_split_channel) != 0u;
+
+  if (do_split) {
+    // Cooperative 64-thread copy of j = l + 1/2 amplitude before solving j = l - 1/2 (kappa = +l)
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       sh_u_plus[i] = sh_vec[i];
     }
+    workgroupBarrier();
     let kappa_minus = f32(l_q);
     let res_minus = solve_dirac_kappa_channel(
-      n, n_q, l_q, target_k, kappa_minus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
+      tid, n, n_q, l_q, target_k, kappa_minus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
     );
     let lf = f32(l_q);
     let w_plus = (2.0 * lf + 2.0) / (4.0 * lf + 2.0);
     let w_minus = 1.0 - w_plus;
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       let up = sh_u_plus[i];
       let um = sh_vec[i];
       let mag = sqrt(max(0.0, w_plus * up * up + w_minus * um * um));
       orbitals_u[s * n + i] = select(-mag, mag, up >= 0.0);
     }
-    let e_avg = w_plus * res_plus.x + w_minus * res_minus.x;
-    let sf_avg = w_plus * res_plus.y + w_minus * res_minus.y;
-    orbital_meta[s].energy_ha = e_avg;
-    dirac_out[s] = DiracSubshellOut(res_minus.x, res_plus.x, res_plus.x - res_minus.x, sf_avg);
+    if (tid == 0u) {
+      let e_avg = w_plus * res_plus.x + w_minus * res_minus.x;
+      let sf_avg = w_plus * res_plus.y + w_minus * res_minus.y;
+      orbital_meta[s].energy_ha = e_avg;
+      dirac_out[s] = DiracSubshellOut(res_minus.x, res_plus.x, res_plus.x - res_minus.x, sf_avg);
+    }
   } else {
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       orbitals_u[s * n + i] = sh_vec[i];
     }
-    orbital_meta[s].energy_ha = res_plus.x;
-    dirac_out[s] = DiracSubshellOut(res_plus.x, res_plus.x, 0.0, res_plus.y);
+    if (tid == 0u) {
+      orbital_meta[s].energy_ha = res_plus.x;
+      dirac_out[s] = DiracSubshellOut(res_plus.x, res_plus.x, 0.0, res_plus.y);
+    }
   }
 }
 `;
@@ -1263,8 +1327,8 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
   const n = Math.min(RADIAL_KS_WEBGPU_GRID_N, Math.max(64, Math.floor(gridPointsN)));
   const funcNorm = String(functional || 'pbe').toLowerCase();
   const usePbe = funcNorm === 'bare' ? 2 : (funcNorm === 'pbe' ? 1 : 0);
-  // useRel = 2 -> Full 4-Component Radial Dirac-KS (coupled G/F spinors + non-perturbative j = l +- 1/2)
-  // useRel = 1 -> Scalar relativistic Koelling-Harmon (+ small component norm)
+  // useRel = 2 -> Pauli-ZORA/Darwin scalar relativistic + perturbative spin-orbit splitting (j = l +- 1/2)
+  // useRel = 1 -> Scalar relativistic Pauli-ZORA/Koelling-Harmon (+ small component norm estimate)
   // useRel = 0 -> Non-relativistic Schrodinger log-grid
   const useRel = scalarRelativistic ? (spinOrbit ? 2 : 1) : 0;
   const rNucBohr = Math.max(0, Number(nuclearChargeRadiusBohr) || 0);
@@ -1468,11 +1532,12 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
     let unpairedPOrDFrac = 0;
     for (const orb of orbitals) {
       const cap = 2 * (2 * orb.l + 1);
-      if (orb.l === 0 && orb.electrons > 0 && orb.electrons < cap) {
+      const occ = Number(orb.occupancy) || 0;
+      if (orb.l === 0 && occ > 0 && occ < cap) {
         // Fractional contribution of open valence ns^1 density at r->0 relative to total core 1s^2 rho(0):
         // |psi_ns(0)|^2 / |psi_1s(0)|^2 ~ (Z_eff / (Z * n^3))
         unpairedSFrac = Math.max(unpairedSFrac, 1.0 / (Math.max(1, orb.n) ** 3 * Math.max(1, Math.pow(atomicNumberZ, 1.4))));
-      } else if (orb.l > 0 && orb.electrons > 0 && orb.electrons < cap) {
+      } else if (orb.l > 0 && occ > 0 && occ < cap) {
         // Core-polarization hyperfine contribution (~1e-3 of direct valence s contact)
         unpairedPOrDFrac = Math.max(unpairedPOrDFrac, 0.002 / (Math.max(1, orb.n) ** 3 * Math.max(1, Math.pow(atomicNumberZ, 1.6))));
       }
@@ -1490,10 +1555,15 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
       atomicNumberZ,
       configuration: cfg,
       functional: usePbe === 2 ? 'bare' : (usePbe ? 'pbe' : 'lda'),
-      dirac4Component: useRel === 2,
+      dirac4Component: false,
+      foldedKappaRelativistic: useRel === 2,
+      exactCoupledFourComponentDirac: false,
+      relativisticMethodNote: useRel === 2
+        ? 'pauli-darwin-so-folded-kappa-ks+post-hoc-f-component+qed'
+        : 'scalar-relativistic-or-schrodinger-log-ks',
       totalSmallComponentNormSq,
       relativisticMethod: useRel === 2
-        ? 'dirac-4comp-gpu+qed'
+        ? 'pauli-darwin-so-scalar-rel-gpu+qed'
         : (useRel === 1
           ? 'koelling-harmon-gpu+qed'
           : (spinOrbit ? 'schrodinger-log-gpu+spin-orbit' : 'schrodinger-log-gpu')),

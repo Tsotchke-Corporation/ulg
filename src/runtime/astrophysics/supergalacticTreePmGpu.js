@@ -35,7 +35,7 @@ export const SUPERGALACTIC_TREEPM_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-flrw-treepm-cosmology',
   orderConstraint: 'root:cosmological-epoch',
   adapterMode: LAW_ADAPTER_MODES.AGGREGATE_FAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.FFT_PERIODIC_3D_GRID,
   reads: Object.freeze(['cosmo-particles', 'flrw-scale-factor', 'fft3d-poisson-grid']),
   writes: Object.freeze(['cosmo-particles', 'fft3d-poisson-grid']),
   accumulates: Object.freeze(['cosmo-power-spectrum-pk']),

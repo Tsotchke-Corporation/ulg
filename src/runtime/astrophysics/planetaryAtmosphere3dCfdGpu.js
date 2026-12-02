@@ -51,7 +51,7 @@ export const PLANETARY_ATMO_3D_CFD_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-planetary-atmosphere-3d-cfd',
   orderConstraint: 'after:planetary-atmosphere-em',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['planetary-body-state', 'planetary-atmo-3d-velocity', 'planetary-atmo-3d-clouds', 'vehicle-3d-pose']),
   writes: Object.freeze(['planetary-atmo-3d-velocity', 'planetary-atmo-3d-pressure', 'planetary-atmo-3d-clouds', 'cfd-3d-motes']),
   accumulates: Object.freeze(['planetary-atmo-3d-telemetry']),

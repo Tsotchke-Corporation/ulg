@@ -882,14 +882,12 @@ fn vs_em_coil(
 fn fs_em_coil(in: JointOut) -> @location(0) vec4<f32> {
   let n = normalize(in.world_n);
   let v = normalize(u.cam_pos_mode.xyz - in.world_pos);
-  // Real copper F0 (Cu Gate 1 optics) + subtle energized RF field pulse along energized turns
+  // Real copper F0 (Cu Gate 1 optics) + steady current-proportional Joule indicator (zero sin(t) visual pulse!)
   let alb = vec3<f32>(0.92, 0.44, 0.24);
   let f0 = vec3<f32>(0.96, 0.64, 0.54);
   let shadow = sample_shadow_pcf(shadow_tex, u.light_vp, in.world_pos, n, normalize(u.light_dir_amb.xyz));
-  var col = shade_studio_pbr(n, v, in.world_pos, alb, f0, 0.96, 0.20, 0.0, 293.0, shadow, u);
-  let pulse = 0.55 + 0.45 * sin(u.sphere_thermo.z * 7.5 + in.world_pos.y * 2.5);
-  let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.5);
-  col = col + vec3<f32>(0.18, 0.62, 1.15) * (rim * 0.45 * in.drive_level * pulse);
+  let coil_temp_k = 293.0 + in.drive_level * 85.0;
+  var col = shade_studio_pbr(n, v, in.world_pos, alb, f0, 0.96, 0.20, 0.0, coil_temp_k, shadow, u);
   return vec4<f32>(col, 1.0);
 }
 `;

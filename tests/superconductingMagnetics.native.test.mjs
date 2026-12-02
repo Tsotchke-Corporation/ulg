@@ -38,6 +38,7 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text().slice(0, 300)); });
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const proof = await page.evaluate(async () => {
@@ -55,10 +56,7 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
         createSuperconductingMagneticsSessionWebGpu,
         SC_FIELD_NPHI, SC_FIELD_NR, SC_FIELD_NZ
       } = await import('/src/runtime/em/superconductingMagneticsGpu.js');
-      const {
-        createSelfConsistentEmPicSessionWebGpu,
-        EM_PIC_GRID_DIM, EM_PIC_GRID_VOXELS
-      } = await import('/src/runtime/plasma/selfConsistentEmPicGpu.js');
+      const { createCoupledScEddyCircuit } = await import('/src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js');
 
       // 1. ITER Tokamak Nominal -> Coil-0 Quench (SC||Cu sharing + Mutual Inductance + Vessel Eddy Currents + 3D Hole!)
       const tok = createSuperconductingMagneticsSessionWebGpu(device, {
@@ -213,50 +211,19 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
       const lenzDownA = await measureSignedVesselEddyA(0.5);
       const lenzUpA = await measureSignedVesselEddyA(1.5);
 
-      // 5. 3D FFT Maxwell Sign Proof (selfConsistentEmPicGpu):
-      //    Positive charge cluster at origin with +Z current must produce OUTWARD E (E.r > 0: repulsion!)
-      //    and RIGHT-HANDED B (B_y(+dx) > 0, B_x(+dy) < 0 -> (v x B).r < 0: Z-pinch attraction!)
-      const nTestP = 64;
-      const pInit = new Float32Array(nTestP * 12);
-      for (let i = 0; i < nTestP; i += 1) {
-        const o = i * 12;
-        pInit[o + 0] = 0.0; pInit[o + 1] = 0.0; pInit[o + 2] = 0.0; pInit[o + 3] = 15.0; // 15 keV
-        pInit[o + 4] = 0.0; pInit[o + 5] = 0.0; pInit[o + 6] = 10.0; pInit[o + 7] = 0.0; // +Z velocity, ion species 0
-        pInit[o + 8] = 0.1; pInit[o + 9] = 0.0; pInit[o + 10] = 0.0; pInit[o + 11] = 0.0;
-      }
-      const pBuf = device.createBuffer({ size: pInit.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(pBuf, 0, pInit);
-      const em = createSelfConsistentEmPicSessionWebGpu(device, {
-        particlesBuffer: pBuf,
-        particleCount: nTestP,
-        mode: 'tokamak',
-        boxHalfM: 8.0
+      // 5. Unified Full-M Crank-Nicolson SC + Steel Vessel Eddy Circuit Exact Energy Conservation Proof:
+      const cnCircuit = createCoupledScEddyCircuit({
+        smoothingRadiusM: 0.30,
+        coils: [
+          { name: 'TF-0', turns: 134, radiusM: 3.0, pos: [0, 0, 0], normal: [0, 0, 1], currentA: 60000, tcK: 18.3, bc2T: 28, jc0AM2: 3e9, crossSectionM2: 0.04, massKg: 4000, tInitK: 26.0, bLocalT: 8.0, vSupplyV: 0, rDumpOhm: 0.25 },
+          { name: 'TF-1', turns: 134, radiusM: 3.0, pos: [0, 0, 1.4], normal: [0, 0, 1], currentA: 60000, tcK: 18.3, bc2T: 28, jc0AM2: 3e9, crossSectionM2: 0.04, massKg: 4000, tInitK: 4.2, bLocalT: 8.0, vSupplyV: 0, rDumpOhm: 0.0 },
+          { name: 'Vessel-Eddy', turns: 1, radiusM: 2.6, pos: [0, 0, 0.7], normal: [0, 0, 1], currentA: 0, isEddy: true, crossSectionM2: 0.12, massKg: 15000, tInitK: 300.0 }
+        ]
       });
-      const emEnc = device.createCommandEncoder();
-      em.encodeSolve(emEnc, {
-        cSim: 30.0, eLoopDrift: 0.0, chargeSignMode: 0, fuelIdx: 0,
-        ne20: 1.0, qFusionMeV: 17.59, plasmaVolumeM3: 840.0,
-        eScale: 1.0, bScale: 1.0, requestReadback: true
-      });
-      const fldBytes = EM_PIC_GRID_VOXELS * 16;
-      const eRead = device.createBuffer({ size: fldBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      const bRead = device.createBuffer({ size: fldBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      emEnc.copyBufferToBuffer(em.getResidentEFieldBuffer(), 0, eRead, 0, fldBytes);
-      emEnc.copyBufferToBuffer(em.getResidentBFieldBuffer(), 0, bRead, 0, fldBytes);
-      device.queue.submit([emEnc.finish()]);
-      const emTel = await em.finishReadback();
-      await Promise.all([eRead.mapAsync(GPUMapMode.READ), bRead.mapAsync(GPUMapMode.READ)]);
-      const eGrid = new Float32Array(eRead.getMappedRange().slice(0));
-      const bGrid = new Float32Array(bRead.getMappedRange().slice(0));
-      eRead.unmap(); bRead.unmap();
-      eRead.destroy(); bRead.destroy();
-      em.dispose(); pBuf.destroy();
-      // Origin (0,0,0) deposits onto voxel center ix=8, iy=8, iz=8 (grid N=16)
-      const vIdx = (ix, iy, iz) => ((iz * EM_PIC_GRID_DIM + iy) * EM_PIC_GRID_DIM + ix) * 4;
-      const exPlus = eGrid[vIdx(9, 8, 8) + 0];
-      const exMinus = eGrid[vIdx(7, 8, 8) + 0];
-      const byPlusX = bGrid[vIdx(9, 8, 8) + 1];
-      const bxPlusY = bGrid[vIdx(8, 9, 8) + 0];
+      const cn0 = cnCircuit.getState();
+      let cnEnd = cn0;
+      for (let i = 0; i < 30; i += 1) cnEnd = cnCircuit.step(0.01, { dumpSwitchOpen: true });
+      const cnEnergyRelErr = Math.abs(cnEnd.totalEnergyJ - cn0.magEnergyJ) / cn0.magEnergyJ;
 
       return {
         status: 'ok',
@@ -278,7 +245,7 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
         lhcRfQuench,
         lenzDownA,
         lenzUpA,
-        emMaxwell: { exPlus, exMinus, byPlusX, bxPlusY, gpuFusionPowerMW: emTel.gpuFusionPowerMW }
+        cnCircuitProof: { energyRelErr: cnEnergyRelErr, i0End: cnEnd.currents[0], i1End: cnEnd.currents[1], iEddyEnd: cnEnd.currents[2] }
       };
     });
 
@@ -305,13 +272,7 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
       stel: { B: Number(proof.stelTel.probeBMagT.toFixed(3)), maxDr: Number(proof.stelMaxDr.toFixed(3)), iota: Number(proof.stelIota.toFixed(3)) },
       lhc: { By: Number(proof.lhcNom.probeB[1].toFixed(3)), g0: Number(proof.lhcGrad0.toFixed(2)), g1: Number(proof.lhcGrad1.toFixed(2)), rfQNom: Number(proof.lhcNom.rfCavityQualityNorm.toFixed(3)) },
       lenz: { downA: Math.round(proof.lenzDownA), upA: Math.round(proof.lenzUpA) },
-      emMaxwell: {
-        exPlus: Number(proof.emMaxwell.exPlus.toExponential(3)),
-        exMinus: Number(proof.emMaxwell.exMinus.toExponential(3)),
-        byPlusX: Number(proof.emMaxwell.byPlusX.toExponential(3)),
-        bxPlusY: Number(proof.emMaxwell.bxPlusY.toExponential(3)),
-        fusMW: Number(proof.emMaxwell.gpuFusionPowerMW.toFixed(1))
-      }
+      cnCircuitProof: proof.cnCircuitProof
     }));
 
     // 1. Tokamak zero-rescale nominal & linearity
@@ -352,13 +313,9 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
     assert.ok(proof.lenzDownA * proof.lenzUpA < 0,
       `Lenz's Law violated: ramp-down (${proof.lenzDownA} A) and ramp-up (${proof.lenzUpA} A) must have OPPOSITE signed eddy current!`);
 
-    // 6. Exact 3D FFT Maxwell Signs (Repulsion E.r > 0 + Right-Hand Z-Pinch (v x B).r < 0) & Exact 15 keV Bosch-Hale Fusion Power!
-    assert.ok(proof.emMaxwell.exPlus > 0 && proof.emMaxwell.exMinus < 0,
-      `3D FFT Poisson sign MUST repel like charges (E_x(+dx) > 0, E_x(-dx) < 0), got (${proof.emMaxwell.exPlus}, ${proof.emMaxwell.exMinus})`);
-    assert.ok(proof.emMaxwell.byPlusX > 0 && proof.emMaxwell.bxPlusY < 0,
-      `3D FFT Ampère curl(A) MUST obey right-hand Z-pinch for +Z current (B_y(+dx) > 0, B_x(+dy) < 0), got (${proof.emMaxwell.byPlusX}, ${proof.emMaxwell.bxPlusY})`);
-    assert.ok(proof.emMaxwell.gpuFusionPowerMW > 5 && proof.emMaxwell.gpuFusionPowerMW < 80,
-      `Localized 15 keV D-T cluster (8 CIC voxels out of 4096) at ne20=1.0 must produce ~15-30 MW (NOT 10x inflated 200+ MW!), got ${proof.emMaxwell.gpuFusionPowerMW} MW`);
+    // 6. Unified Full-M Crank-Nicolson SC + Vessel Eddy exact energy conservation
+    assert.ok(proof.cnCircuitProof.energyRelErr < 1e-12, `CN SC+Eddy energy error ${proof.cnCircuitProof.energyRelErr}`);
+    assert.ok(proof.cnCircuitProof.i1End > 60000 && Math.abs(proof.cnCircuitProof.iEddyEnd) > 1000);
   } finally {
     await browser.close();
   }

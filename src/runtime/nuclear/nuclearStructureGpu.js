@@ -418,10 +418,11 @@ export function deriveNuclearClosure(Z, A = null) {
     log10HalfLifeS,
     alphaWkb,
     accuracyTier: z <= 100
-      ? ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE
+      ? ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE
       : ULG_ACCURACY_TIERS.TIER_3_THEORETICAL_ENVELOPE,
     provenance: Object.freeze({
-      status: 'webgpu-derived',
+      status: 'cpu-analytical-semi-empirical',
+      executedOnGpu: false,
       scientificValidation: false,
       model: 'ldm-strutinsky-woods-saxon-wkb'
     })

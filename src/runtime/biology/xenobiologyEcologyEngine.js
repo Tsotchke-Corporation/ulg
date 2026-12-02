@@ -35,7 +35,7 @@ export const XENOBIOLOGY_ECOLOGY_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-planetary-xenobiology-ecology',
   orderConstraint: 'after:planetary-atmosphere-3d-cfd',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CPU_ECOLOGY_MODEL,
   reads: Object.freeze(['planetary-body-state', 'planetary-atmo-3d-cfd-grid', 'stellar-flux-spectrum']),
   writes: Object.freeze(['biosphere-clade-web', 'surface-flora-instances', 'vivarium-specimen-state']),
   accumulates: Object.freeze(['biosignature-disequilibrium', 'trophic-biomass-ledger']),
@@ -81,7 +81,8 @@ export function registerXenobiologyEcologyModule(registry) {
     kernel: {
       sourceModule: 'src/runtime/biology/xenobiologyEcologyEngine.js',
       entryPoint: 'synthesizeWorldEcosystem',
-      workgroupSize: 64
+      executionBackend: 'cpu-js',
+      workgroupSize: 0
     },
     parameterSchema: {
       tempK: { type: 'number', min: 70, max: 760, required: false },

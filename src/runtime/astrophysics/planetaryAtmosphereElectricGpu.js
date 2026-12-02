@@ -63,7 +63,7 @@ export const PLANETARY_ATMO_EM_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:planetary-atmosphere-triboelectric-em',
   orderConstraint: 'after:planetary-interior-polytope',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['planetary-atmo-fluid', 'planetary-em-potential', 'planetary-interior-core', 'solar-wind-flux']),
   writes: Object.freeze(['planetary-atmo-fluid', 'planetary-em-potential']),
   accumulates: Object.freeze(['planetary-atmo-telemetry']),

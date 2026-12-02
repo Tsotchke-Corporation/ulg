@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 // Track 3 Native Vulkan Proof:
-//   1. 4-Component Radial Dirac-KS on WebGPU (`solveAtomFullWebGpu` -> coupled G/F spinors,
-//      non-perturbative j = l +- 1/2 splitting, 1s smallComponentNormSq scaling as (alpha*Z)^2,
-//      0 per-SCF CPU readbacks, Au gold optical sRGB preserved).
+//   1. Scalar-Relativistic Pauli-ZORA + Spin-Orbit Radial KS on WebGPU (`solveAtomFullWebGpu` ->
+//      kappa-channel j = l +- 1/2 spin-orbit splitting, 1s kinetic-derived small-component normSq scaling as (alpha*Z)^2,
+//      0 per-SCF CPU readbacks, Au gold optical sRGB preserved, honest dirac4Component: false).
 //   2. Spin-Polarized DFT+U & Live 3D FFT Tran-Blaha mBJ (`periodicBulkDftWebGpu` -> Fe/Gd U_eff,
 //      spin-split Bloch bands, Si live c_mBJ & band gap, Cu closed d^10 U_eff == 0).
 //   3. Universal 5f Actinide Morse+EAM Stability (`Pu Z=94`, `Am Z=95`, `Bk Z=97` live GPU MD
@@ -18,7 +18,7 @@ const RUN_NATIVE = process.env.ULG_RUN_NATIVE_WEBGPU === '1';
 const BASE_URL = process.env.ULG_THERMAL_BASE_URL || 'https://127.0.0.1:5173';
 const CHROME = process.env.ULG_THERMAL_CHROME || '/usr/bin/google-chrome';
 
-test('Track 3 native Vulkan proof: 4-comp Dirac-KS, DFT+U/mBJ, 5f MD, SiO2 C9, multi-step CI-NEB & OPFS/IDB warm cache', {
+test('Track 3 native Vulkan proof: Pauli-ZORA/SO KS, DFT+U/mBJ, 5f MD, SiO2 C9, multi-step CI-NEB & OPFS/IDB warm cache', {
   skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan Track 3 proof',
   timeout: 240_000
 }, async () => {
@@ -34,6 +34,7 @@ test('Track 3 native Vulkan proof: 4-comp Dirac-KS, DFT+U/mBJ, 5f MD, SiO2 C9, m
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text().slice(0, 300)); });
     await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 
     // Parts 1-5: Direct Vulkan WebGPU Physics & Chemistry Proofs
@@ -52,7 +53,7 @@ test('Track 3 native Vulkan proof: 4-comp Dirac-KS, DFT+U/mBJ, 5f MD, SiO2 C9, m
       const { deriveCompoundBundleWebGpu } = await import('/src/runtime/material/recursiveCompoundPipeline.js');
       const { solveMultiStepReactionNetworkWebGpu } = await import('/src/runtime/chemistry/reactionPathwayWebGpu.js');
 
-      // 1 & 2: 4-Component Dirac-KS + DFT+U + mBJ across H, Si, Fe, Cu, Gd, Au, U
+      // 1 & 2: Pauli-ZORA + Spin-Orbit Relativistic KS + DFT+U + mBJ across H, Si, Fe, Cu, Gd, Au, U
       const elems = {};
       for (const Z of [1, 14, 26, 29, 64, 79, 92]) {
         const r = await deriveElementBundleWebGpu(device, Z, {
@@ -179,24 +180,24 @@ test('Track 3 native Vulkan proof: 4-comp Dirac-KS, DFT+U/mBJ, 5f MD, SiO2 C9, m
     assert.equal(phys.status, 'ok');
     assert.deepEqual(phys.gpuErrors, []);
 
-    console.log('[track3-dirac-dftu-mbj]', JSON.stringify(phys.elems));
+    console.log('[track3-pauli-dftu-mbj]', JSON.stringify(phys.elems));
     console.log('[track3-actinide-md]', JSON.stringify(phys.actinides));
     console.log('[track3-sio2-co2]', JSON.stringify({ sio2: phys.sio2, co2: phys.co2 }));
     console.log('[track3-multistep-neb]', JSON.stringify(phys.network));
 
-    // Assert 1: 4-Component Dirac-KS
+    // Assert 1: Folded Scalar-Relativistic Kappa-Channel KS + Post-Hoc Small Component + QED
     for (const Z of [1, 14, 26, 29, 64, 79, 92]) {
-      assert.equal(phys.elems[Z].dirac4Component, true, `Z=${Z} dirac4Component`);
-      assert.equal(phys.elems[Z].relativisticMethod, 'dirac-4comp-gpu+qed');
+      assert.equal(phys.elems[Z].dirac4Component, false, `Z=${Z} must honestly report dirac4Component=false`);
+      assert.equal(phys.elems[Z].relativisticMethod, 'pauli-darwin-so-scalar-rel-gpu+qed');
       assert.equal(phys.elems[Z].perScfCpuReadbacks, 0);
     }
     assert.ok(phys.elems[1].small1s > 0 && phys.elems[1].small1s < phys.elems[26].small1s, '1s small component grows H -> Fe');
     assert.ok(phys.elems[26].small1s < phys.elems[79].small1s, '1s small component grows Fe -> Au');
     assert.ok(phys.elems[79].small1s < phys.elems[92].small1s, '1s small component grows Au -> U');
     assert.ok(phys.elems[79].small1s > 0.02, `Au 1s small component norm^2=${phys.elems[79].small1s}`);
-    assert.ok(phys.elems[79].au5dSplitHa > 0.015, `Au 5d Dirac spin-orbit splitting=${phys.elems[79].au5dSplitHa} Ha`);
+    assert.ok(phys.elems[79].au5dSplitHa > 0.015, `Au 5d Pauli spin-orbit splitting=${phys.elems[79].au5dSplitHa} Ha`);
     assert.ok(phys.elems[79].au5dEPlus > phys.elems[79].au5dEMinus, 'Au 5d_5/2 must lie above 5d_3/2');
-    assert.ok(phys.elems[79].opticalSrgb[0] > phys.elems[79].opticalSrgb[2], `Au stays Gold under 4-comp Dirac-KS: ${phys.elems[79].opticalSrgb}`);
+    assert.ok(phys.elems[79].opticalSrgb[0] > phys.elems[79].opticalSrgb[2], `Au stays Gold under relativistic Pauli-ZORA/SO KS: ${phys.elems[79].opticalSrgb}`);
 
     // Assert 2: Spin-Polarized DFT+U & Live 3D FFT Tran-Blaha mBJ
     assert.ok(phys.elems[26].dftUHubbardEv > 1.5, `Fe DFT+U=${phys.elems[26].dftUHubbardEv}`);

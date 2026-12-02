@@ -30,7 +30,7 @@ export const SURFACE_DEFORMATION_MPM_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-surface-deformation-mpm',
   orderConstraint: 'after:planetary-surface-vehicles',
   adapterMode: LAW_ADAPTER_MODES.EXACT_NEAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['surface-deform-field', 'mpm-ejecta-points', 'rigid-boulder-poses']),
   writes: Object.freeze(['surface-deform-field', 'mpm-ejecta-points', 'rigid-boulder-vertices']),
   accumulates: Object.freeze(['crater-thermal-ledger', 'mpm-momentum-grid']),

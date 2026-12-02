@@ -49,7 +49,7 @@ export const NEBULAR_MHD_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-nebular-mhd',
   orderConstraint: 'after:galactic-mhd-evolution',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.FFT_PERIODIC_3D_GRID,
   reads: Object.freeze(['mhd-fluid-state', 'mhd-bfield-psi', 'fft-gravity-potential', 'nebula-tracers']),
   writes: Object.freeze(['mhd-fluid-state', 'mhd-bfield-psi', 'nebula-tracers']),
   accumulates: Object.freeze(['mhd-telemetry-reduction']),

@@ -46,7 +46,7 @@ export const RELATIVISTIC_BINARY_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-relativistic-binary-gw-rprocess',
   orderConstraint: 'after:relativistic-compact-kerr-jet',
   adapterMode: LAW_ADAPTER_MODES.EXACT_NEAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['binary-compact-state', 'merger-ejecta-parcels']),
   writes: Object.freeze(['binary-compact-state', 'merger-ejecta-parcels']),
   accumulates: Object.freeze(['gw-strain-ringbuffer', 'rprocess-yield-ledger']),

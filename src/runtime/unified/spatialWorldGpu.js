@@ -1,0 +1,333 @@
+// ONE Canonical GPU Spatial Authority (`src/runtime/unified/spatialWorldGpu.js`)
+//
+// Owns ALL resident GPU state buffers for a `SpatialWorld` in strict SI units (meters,
+// seconds, kilograms, Pascals, Kelvin, Tesla, Amperes):
+//   - ActiveGrid3D (Fluid/Gas/Multiphase FVM cells, EM/MHD cells, Multigroup Neutron cells)
+//   - UnifiedShellMesh (64-byte UnifiedSolidNode + 80-byte UnifiedShellElem, shared with renderer!)
+//   - Relativistic 6D Accelerator Beam Particles (48-byte UnifiedBeamParticle)
+//   - Passively Advected Visualization Tracers (32-byte UnifiedTracer)
+//   - Shared Material Closure Bank buffer (128-byte UnifiedMatRow)
+//   - Shared Gate-0 `fft3dWebGpu` workspace (when periodic spectral Poisson/EM is enabled)
+//
+// ZERO JS lineage/authentication/retirement/receipt ceremony.
+// ZERO private grids owned by individual operators: every operator receives its spatial
+// views exclusively from this `SpatialWorld`.
+
+import {
+  ULG_UNIFIED_ABI_SCHEMA,
+  UNIFIED_MAT_ROW_BYTES,
+  UNIFIED_SOLID_NODE_BYTES,
+  UNIFIED_SHELL_ELEM_BYTES,
+  UNIFIED_FLUID_CELL_BYTES,
+  UNIFIED_EM_CELL_BYTES,
+  UNIFIED_NEUTRON_CELL_BYTES,
+  UNIFIED_BEAM_PARTICLE_BYTES,
+  UNIFIED_TRACER_BYTES,
+  GPU_BUFFER_USAGE
+} from './unifiedAbi.js';
+import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
+import { createFft3dWorkspaceWebGpu } from '../gpuMath/fft3dWebGpu.js';
+import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
+
+export const ULG_SPATIAL_WORLD_SCHEMA = 'ulg.unified.spatial-world.v1';
+
+/**
+ * Create a strict-SI, GPU-resident `SpatialWorld` on the given `GPUDevice`.
+ */
+export function createSpatialWorldGpu(device, {
+  label = 'ulg-unified-world',
+  gridDims = [24, 16, 16],
+  domainMinM = [-3.0, 0.0, -2.0],
+  domainMaxM = [3.0, 4.0, 2.0],
+  eosMode = 0, // 0 = IAPWS-97 H2O/Steam, 1 = Ideal Multi-Species Gas/Chem, 2 = FLiBe Molten Salt
+  ambientPressurePa = 101325.0,
+  ambientTempK = 300.0,
+  gravityY = -9.81,
+  enableFluid = false,
+  enableSolid = false,
+  enableEm = false,
+  enableNeutrons = false,
+  enableBeam = false,
+  enableFftN = 0, // Power of 2 (e.g., 16 or 32) if periodic 3D FFT solver is needed
+  solidNodesInit = null, // Float32Array (N * 16)
+  solidElemsInit = null, // ArrayBuffer (E * 80)
+  fluidCellsInit = null, // Float32Array (nx*ny*nz * 16)
+  emCellsInit = null,    // Float32Array (nx*ny*nz * 12)
+  neutronCellsInit = null, // Float32Array (nx*ny*nz * 16)
+  beamParticlesInit = null, // Float32Array (B * 12)
+  tracerCount = 0
+} = {}) {
+  if (!device || typeof device.createBuffer !== 'function') {
+    throw new TypeError('createSpatialWorldGpu requires a live WebGPU GPUDevice');
+  }
+
+  const nx = Math.max(2, Math.trunc(Number(gridDims[0]) || 16));
+  const ny = Math.max(2, Math.trunc(Number(gridDims[1]) || 16));
+  const nz = Math.max(2, Math.trunc(Number(gridDims[2]) || 16));
+  const cellCount = nx * ny * nz;
+
+  const minM = [Number(domainMinM[0]) || 0, Number(domainMinM[1]) || 0, Number(domainMinM[2]) || 0];
+  const maxM = [Number(domainMaxM[0]) || 1, Number(domainMaxM[1]) || 1, Number(domainMaxM[2]) || 1];
+  const dx = Math.max(1e-4, (maxM[0] - minM[0]) / nx);
+  const dy = Math.max(1e-4, (maxM[1] - minM[1]) / ny);
+  const dz = Math.max(1e-4, (maxM[2] - minM[2]) / nz);
+
+  const maxBind = Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024;
+  const allocStorage = (name, byteSize, extraUsage = 0) => {
+    const safeBytes = Math.min(maxBind, Math.max(64, Math.ceil(byteSize / 16) * 16));
+    return device.createBuffer({
+      label: `${label}-${name}`,
+      size: safeBytes,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC | extraUsage
+    });
+  };
+
+  // 1. Canonical Material Closure Bank (128 B/mat)
+  const materialBank = buildUnifiedMaterialClosureBank();
+  const materialBuf = allocStorage('materials', materialBank.packed.byteLength);
+  device.queue.writeBuffer(materialBuf, 0, materialBank.packed);
+
+  // 2. Canonical ActiveGridHeader uniform (64 bytes)
+  const gridHeaderBuf = device.createBuffer({
+    label: `${label}-grid-header`,
+    size: 64,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const gridHeaderAb = new ArrayBuffer(64);
+  const writeGridHeader = (dtS, simTimeS, overrides = {}) => {
+    const u32 = new Uint32Array(gridHeaderAb, 0, 4);
+    const f32 = new Float32Array(gridHeaderAb, 16, 12);
+    u32[0] = nx;
+    u32[1] = ny;
+    u32[2] = nz;
+    u32[3] = cellCount;
+    f32[0] = minM[0];
+    f32[1] = minM[1];
+    f32[2] = minM[2];
+    f32[3] = Math.max(1e-9, Number(dtS) || 1e-3);
+    f32[4] = dx;
+    f32[5] = dy;
+    f32[6] = dz;
+    f32[7] = Number.isFinite(overrides.gravityY) ? overrides.gravityY : gravityY;
+    f32[8] = Number.isFinite(overrides.eosMode) ? overrides.eosMode : eosMode;
+    f32[9] = Number.isFinite(overrides.ambientPressurePa) ? overrides.ambientPressurePa : ambientPressurePa;
+    f32[10] = Number.isFinite(overrides.ambientTempK) ? overrides.ambientTempK : ambientTempK;
+    f32[11] = Number(simTimeS) || 0;
+    device.queue.writeBuffer(gridHeaderBuf, 0, gridHeaderAb);
+  };
+  writeGridHeader(1e-3, 0);
+
+  // 3. Fluid/Multiphase FVM Ping-Pong Buffers (ActiveGrid3D)
+  const hasFluid = Boolean(enableFluid || fluidCellsInit);
+  const fluidBytes = hasFluid ? (cellCount * UNIFIED_FLUID_CELL_BYTES) : UNIFIED_FLUID_CELL_BYTES;
+  const fluidBufA = allocStorage('fluid-a', fluidBytes);
+  const fluidBufB = allocStorage('fluid-b', fluidBytes);
+  // Boundary-condition / solid-coupling auxiliary buffer per cell (4 floats = 16 B/cell: wall_q_w, wall_px, wall_py, wall_pz)
+  const fsiCellCouplingBuf = allocStorage('fsi-cell-coupling', hasFluid ? cellCount * 16 : 64);
+  if (fluidCellsInit) {
+    device.queue.writeBuffer(fluidBufA, 0, fluidCellsInit);
+    device.queue.writeBuffer(fluidBufB, 0, fluidCellsInit);
+  }
+
+  // 4. Unified Solid Shell Buffers (exact 64-byte UnifiedSolidNode + 80-byte UnifiedShellElem + 16-byte AdjElems)
+  const solidNodeCount = solidNodesInit ? Math.floor(solidNodesInit.byteLength / UNIFIED_SOLID_NODE_BYTES) : 0;
+  const solidElemCount = solidElemsInit ? Math.floor(solidElemsInit.byteLength / UNIFIED_SHELL_ELEM_BYTES) : 0;
+  const hasSolid = Boolean(enableSolid || (solidNodeCount > 0 && solidElemCount > 0));
+  const solidNodesBuf = allocStorage(
+    'solid-nodes',
+    Math.max(UNIFIED_SOLID_NODE_BYTES, solidNodeCount * UNIFIED_SOLID_NODE_BYTES),
+    GPU_BUFFER_USAGE.VERTEX
+  );
+  const solidElemsBuf = allocStorage(
+    'solid-elems',
+    Math.max(UNIFIED_SHELL_ELEM_BYTES, solidElemCount * UNIFIED_SHELL_ELEM_BYTES)
+  );
+  const solidAdjElemsBuf = allocStorage(
+    'solid-adj-elems',
+    Math.max(16, solidElemCount * 16)
+  );
+  if (solidNodesInit && solidNodeCount > 0) device.queue.writeBuffer(solidNodesBuf, 0, solidNodesInit);
+  if (solidElemsInit && solidElemCount > 0) {
+    device.queue.writeBuffer(solidElemsBuf, 0, solidElemsInit);
+    // Auto-derive exact half-edge neighbor element indices `[nb0, nb1, nb2, 0]` (`0xffffffff` on boundary)
+    // so shared Kirchhoff-Love hinges release cleanly whenever EITHER adjacent triangle ruptures/melts!
+    const elU32 = solidElemsInit instanceof ArrayBuffer
+      ? new Uint32Array(solidElemsInit)
+      : new Uint32Array(solidElemsInit.buffer, solidElemsInit.byteOffset, Math.floor(solidElemsInit.byteLength / 4));
+    const edgeMap = new Map();
+    for (let e = 0; e < solidElemCount; e += 1) {
+      const o = e * 20;
+      const n0 = elU32[o + 0], n1 = elU32[o + 1], n2 = elU32[o + 2];
+      const edges = [[n0, n1], [n1, n2], [n2, n0]];
+      for (let le = 0; le < 3; le += 1) {
+        const a = edges[le][0], b = edges[le][1];
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        let list = edgeMap.get(key);
+        if (!list) { list = []; edgeMap.set(key, list); }
+        list.push(e);
+      }
+    }
+    const adjU32 = new Uint32Array(Math.max(1, solidElemCount) * 4);
+    adjU32.fill(0xffffffff);
+    for (let e = 0; e < solidElemCount; e += 1) {
+      const o = e * 20;
+      const n0 = elU32[o + 0], n1 = elU32[o + 1], n2 = elU32[o + 2];
+      const edges = [[n0, n1], [n1, n2], [n2, n0]];
+      for (let le = 0; le < 3; le += 1) {
+        const a = edges[le][0], b = edges[le][1];
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        const list = edgeMap.get(key);
+        if (list) {
+          for (let k = 0; k < list.length; k += 1) {
+            if (list[k] !== e) { adjU32[e * 4 + le] = list[k] >>> 0; break; }
+          }
+        }
+      }
+      adjU32[e * 4 + 3] = 0;
+    }
+    device.queue.writeBuffer(solidAdjElemsBuf, 0, adjU32);
+  }
+
+  // 5. EM / MHD Grid Buffers (ActiveGrid3D)
+  const hasEm = Boolean(enableEm || emCellsInit);
+  const emBytes = hasEm ? (cellCount * UNIFIED_EM_CELL_BYTES) : UNIFIED_EM_CELL_BYTES;
+  const emBufA = allocStorage('em-a', emBytes);
+  const emBufB = allocStorage('em-b', emBytes);
+  if (emCellsInit) {
+    device.queue.writeBuffer(emBufA, 0, emCellsInit);
+    device.queue.writeBuffer(emBufB, 0, emCellsInit);
+  }
+
+  // 6. Multigroup Neutron + Keepin Precursors + Bateman Grid Buffers (ActiveGrid3D)
+  const hasNeutrons = Boolean(enableNeutrons || neutronCellsInit);
+  const neutronBytes = hasNeutrons ? (cellCount * UNIFIED_NEUTRON_CELL_BYTES) : UNIFIED_NEUTRON_CELL_BYTES;
+  const neutronBufA = allocStorage('neutrons-a', neutronBytes);
+  const neutronBufB = allocStorage('neutrons-b', neutronBytes);
+  if (neutronCellsInit) {
+    device.queue.writeBuffer(neutronBufA, 0, neutronCellsInit);
+    device.queue.writeBuffer(neutronBufB, 0, neutronCellsInit);
+  }
+
+  // 7. Relativistic 6D Accelerator Beam Buffer
+  const beamParticleCount = beamParticlesInit ? Math.floor(beamParticlesInit.byteLength / UNIFIED_BEAM_PARTICLE_BYTES) : 0;
+  const hasBeam = Boolean(enableBeam || beamParticleCount > 0);
+  const beamBuf = allocStorage(
+    'beam-6d',
+    Math.max(UNIFIED_BEAM_PARTICLE_BYTES, beamParticleCount * UNIFIED_BEAM_PARTICLE_BYTES)
+  );
+  if (beamParticlesInit && beamParticleCount > 0) device.queue.writeBuffer(beamBuf, 0, beamParticlesInit);
+
+  // 8. Advected Visualization Tracers (passive streamlines / plasma guiding centers / steam wisps)
+  const safeTracerCount = Math.max(0, Math.trunc(Number(tracerCount) || 0));
+  const tracerBuf = allocStorage(
+    'tracers',
+    Math.max(UNIFIED_TRACER_BYTES, safeTracerCount * UNIFIED_TRACER_BYTES)
+  );
+
+  // 9. Optional Canonical Gate-0 3D FFT Workspace
+  const fftWorkspace = (enableFftN && (enableFftN & (enableFftN - 1)) === 0 && enableFftN >= 4)
+    ? createFft3dWorkspaceWebGpu(device, enableFftN, { label: `${label}-fft3d` })
+    : null;
+
+  let fluidPing = 0;
+  let emPing = 0;
+  let neutronPing = 0;
+  let simTimeS = 0;
+  let stepIndex = 0;
+  let disposed = false;
+
+  const ownedBuffers = [
+    materialBuf, gridHeaderBuf,
+    fluidBufA, fluidBufB, fsiCellCouplingBuf,
+    solidNodesBuf, solidElemsBuf, solidAdjElemsBuf,
+    emBufA, emBufB,
+    neutronBufA, neutronBufB,
+    beamBuf, tracerBuf
+  ];
+
+  return {
+    schema: ULG_SPATIAL_WORLD_SCHEMA,
+    abiSchema: ULG_UNIFIED_ABI_SCHEMA,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    device,
+    label,
+    grid: Object.freeze({
+      nx, ny, nz, cellCount,
+      domainMinM: Object.freeze([...minM]),
+      domainMaxM: Object.freeze([...maxM]),
+      dx, dy, dz,
+      cellVolumeM3: dx * dy * dz
+    }),
+    eosMode,
+    ambientPressurePa,
+    ambientTempK,
+    gravityY,
+    materialBank,
+    hasFluid,
+    hasSolid,
+    hasEm,
+    hasNeutrons,
+    hasBeam,
+    solidNodeCount,
+    solidElemCount,
+    beamParticleCount,
+    tracerCount: safeTracerCount,
+    fftWorkspace,
+
+    // Canonical GPU buffer views (always live — ping-pong tracked cleanly)
+    get materialBuf() { return materialBuf; },
+    get gridHeaderBuf() { return gridHeaderBuf; },
+    get fluidReadBuf() { return fluidPing === 0 ? fluidBufA : fluidBufB; },
+    get fluidWriteBuf() { return fluidPing === 0 ? fluidBufB : fluidBufA; },
+    get fluidBufA() { return fluidBufA; },
+    get fluidBufB() { return fluidBufB; },
+    get fluidPing() { return fluidPing; },
+    swapFluidBuffers() { fluidPing = 1 - fluidPing; },
+    get fsiCellCouplingBuf() { return fsiCellCouplingBuf; },
+
+    get solidNodesBuf() { return solidNodesBuf; },
+    get solidElemsBuf() { return solidElemsBuf; },
+    get solidAdjElemsBuf() { return solidAdjElemsBuf; },
+
+    get emReadBuf() { return emPing === 0 ? emBufA : emBufB; },
+    get emWriteBuf() { return emPing === 0 ? emBufB : emBufA; },
+    get emBufA() { return emBufA; },
+    get emBufB() { return emBufB; },
+    get emPing() { return emPing; },
+    swapEmBuffers() { emPing = 1 - emPing; },
+
+    get neutronReadBuf() { return neutronPing === 0 ? neutronBufA : neutronBufB; },
+    get neutronWriteBuf() { return neutronPing === 0 ? neutronBufB : neutronBufA; },
+    get neutronBufA() { return neutronBufA; },
+    get neutronBufB() { return neutronBufB; },
+    get neutronPing() { return neutronPing; },
+    swapNeutronBuffers() { neutronPing = 1 - neutronPing; },
+
+    get beamBuf() { return beamBuf; },
+    get tracerBuf() { return tracerBuf; },
+
+    get simTimeS() { return simTimeS; },
+    get stepIndex() { return stepIndex; },
+    advanceClock(dtS) {
+      simTimeS += Math.max(0, Number(dtS) || 0);
+      stepIndex += 1;
+    },
+    resetClock() {
+      simTimeS = 0;
+      stepIndex = 0;
+      fluidPing = 0;
+      emPing = 0;
+      neutronPing = 0;
+    },
+    writeGridHeader,
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try { fftWorkspace?.dispose?.(); } catch {}
+      for (const b of ownedBuffers) {
+        try { b.destroy(); } catch {}
+      }
+    }
+  };
+}

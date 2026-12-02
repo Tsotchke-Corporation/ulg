@@ -42,7 +42,7 @@ export const MORPHOGENESIS_ACTIVE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-reaction-diffusion-active-matter',
   orderConstraint: 'after:chemiosmotic-bioenergetics-electrophysiology',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['morphogen-rd-field', 'active-matter-agents']),
   writes: Object.freeze(['morphogen-rd-field', 'active-matter-agents']),
   accumulates: Object.freeze(['morphogenesis-chemotaxis-telemetry']),

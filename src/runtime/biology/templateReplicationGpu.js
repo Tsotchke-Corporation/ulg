@@ -40,7 +40,7 @@ export const TEMPLATE_REPLICATION_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-template-replication-evolution',
   orderConstraint: 'after:biopolymer-folding-catalysis',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['replicator-population', 'thermal-mismatch-rate']),
   writes: Object.freeze(['replicator-population']),
   accumulates: Object.freeze(['quasispecies-eigen-telemetry']),

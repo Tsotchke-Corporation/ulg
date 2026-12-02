@@ -756,14 +756,14 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     blochDensity3d,
     spinUnpairedElectrons,
     accuracyTier: Z <= 100
-      ? (struct.id === 'vdw-fcc' || atomDesc.fOcc > 0
-        ? ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE
-        : ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE)
+      ? ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE
       : ULG_ACCURACY_TIERS.TIER_3_THEORETICAL_ENVELOPE,
     provenance: Object.freeze({
-      status: 'webgpu-derived',
+      status: 'semi-empirical-with-gpu-15pw-diag',
+      hasSelfConsistentPlaneWaveDft: false,
+      empiricalModelComponent: true,
       scientificValidation: false,
-      solver: 'gpumath-bloch-pw-fft3d-mbj-dftu-bm3'
+      solver: 'cpu-jellium-empty-core-plus-15pw-gpu-diag-fft3d'
     })
   });
 }

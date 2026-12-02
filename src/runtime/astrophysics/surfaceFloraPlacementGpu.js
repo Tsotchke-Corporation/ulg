@@ -39,7 +39,7 @@ export const SURFACE_FLORA_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-surface-flora-placement',
   orderConstraint: 'after:surface-tectonics-erosion',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['tectonic-field', 'surface-deform-field', 'xenobiology-ecology-profile']),
   writes: Object.freeze(['surface-flora-instances']),
   accumulates: Object.freeze(['flora-biome-coverage']),

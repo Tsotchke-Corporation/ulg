@@ -190,7 +190,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       stepCollimatorEnergyJ: aTel.hasReadback ? aTel.stepCollimatorEnergyJ : 0,
       collimatorEnergyJ: aTel.hasReadback ? aTel.collimatorEnergyJ : 0,
       collimatorTempK: sTel.hasReadback ? sTel.role1MaxTempK : 0,
-      collarVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      collarVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       meanTurns: aTel.hasReadback ? aTel.meanTurns : 0,
       betatronTuneQ: aTel.betatronTuneQ ?? 0,
       isStableLattice: Boolean(aTel.isStableLattice),

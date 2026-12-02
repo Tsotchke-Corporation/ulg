@@ -111,8 +111,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   });
   const scCircuit = createCoupledScEddyCircuit({ coils, smoothingRadiusM: 0.35 });
 
-  // 3. ActiveGrid3D (16x12x16) 3D Resistive Induction + Conservative Braginskii Plasma + Guiding-Center Alphas
-  const nx = 16, ny = 12, nz = 16;
+  // 3. ActiveGrid3D (24x18x24) 3D Resistive Induction + Conservative Braginskii Plasma + RK4 Guiding-Center Alphas
+  const nx = 24, ny = 18, nz = 24;
   const nCells = nx * ny * nz;
   const halfR = R0 + a0 * 1.45;
   const halfY = a0 * kappa * 1.35;
@@ -132,19 +132,21 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         const rhoNorm = Math.hypot(dR / a0, cy / (a0 * kappa));
         const o = ((iz * ny + iy) * nx + ix) * 12;
 
-        // Exact toroidal divergence-free 1/R toroidal B_phi + (R0/R)-weighted poloidal B_theta (div(B) === 0!)
+        // Exact Solov'ev elliptical flux-surface B_pol = (1/R) grad(psi) x e_phi (analytically div(B) === 0 EVERYWHERE!)
+        // with psi = 0.5 * (dR^2 + (cy/kappa)^2) -> closed nested kappa-elongated flux surfaces conforming 1:1 to vessel!
         const bPhi = bInitRefT * (R0 / R);
         const phi = Math.atan2(cz, cx);
-        const rMin = Math.max(0.1, Math.hypot(dR, cy));
-        const iRef = Math.max(0.5, params.plasmaCurrentMA) * 1e6 * Math.min(1.0, (rMin * rMin) / (a0 * a0));
-        const bPol = ((4e-7 * Math.PI * iRef) / (2 * Math.PI * rMin)) * (R0 / R);
+        const rEll2 = dR * dR + (cy / kappa) * (cy / kappa);
+        const iMaxA = Math.max(0.5, params.plasmaCurrentMA) * 1e6;
+        const fPsi = ((4e-7 * Math.PI * iMaxA * R0 * kappa) / (2.0 * Math.PI * Math.max(a0 * a0, rEll2)));
+        const bRPol = -(cy / (kappa * kappa)) * (fPsi / R);
+        const bYPol = dR * (fPsi / R);
         const eR = [Math.cos(phi), 0, Math.sin(phi)];
         const ePhi = [-Math.sin(phi), 0, Math.cos(phi)];
-        const polX = -cy / rMin, polY = dR / rMin;
 
-        emInit[o + 0] = bPhi * ePhi[0] + bPol * polX * eR[0];
-        emInit[o + 1] = bPol * polY;
-        emInit[o + 2] = bPhi * ePhi[2] + bPol * polX * eR[2];
+        emInit[o + 0] = bPhi * ePhi[0] + bRPol * eR[0];
+        emInit[o + 1] = bYPol;
+        emInit[o + 2] = bPhi * ePhi[2] + bRPol * eR[2];
         emInit[o + 3] = 0.0;
 
         const inCore = rhoNorm < 1.05;
@@ -187,6 +189,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     gridDims: [nx, ny, nz],
     domainMinM: minM,
     domainMaxM: maxM,
+    ambientTempK: 420.0,
     enableSolid: true,
     enableEm: true,
     solidNodesInit: shellCompiled.nodesInit,
@@ -198,6 +201,9 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'tokamak-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
+  const divertorAreaM2 = Math.max(8.0, 18.0 * (R0 / 6.2));
+  // Universal Taroni-Erba Bohm + Gyro-Bohm base cross-field diffusivity at 10 keV (ZERO per-preset hacks!)
+  const kappaPerpBase = 0.85 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 2.2 / (a0 * bInitRefT * bInitRefT);
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const initPolScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
@@ -205,8 +211,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     cpDampS: 1200.0,
     zEff: 1.4,
     kappaPar: 0.85,
-    kappaPerp: 0.035,
-    bTransportRefT: bInitRefT, // Continuous GPU 1/B^2 cross-field transport (ZERO host B-threshold hack!)
+    kappaPerp: kappaPerpBase,
+    bTransportRefT: bInitRefT, // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport (ZERO host B-threshold hack!)
     bFieldScale: initBScale,
     poloidalFieldScale: initPolScale,
     fieldPeriods: 0,
@@ -221,14 +227,15 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     substeps: 6,
     scCircuit
   });
+  const initPlasmaPressPa = 101325.0 + 3.2e4 * params.electronDensity1e20 * params.initialCoreTempKev;
   const shellOp = createUnifiedStructuralFsiOperator(world, {
     after: [mhdOp.id],
     useFluidFsi: false,
-    pressureRole: 0, // Lorentz magnetic pressure loads ONLY 316LN vacuum vessel (role=0)!
+    pressureRole: 0, // Atmospheric + plasma kinetic + Faraday eddy-current load on 316LN vacuum vessel (role=0)!
     heatFluxRole: 1, // SOL strike heat flux heats ONLY W divertor ring (role=1)!
-    uniformPressurePa: (params.toroidalFieldB0T * params.toroidalFieldB0T) / (2 * 4e-7 * Math.PI) * 0.08,
+    uniformPressurePa: initPlasmaPressPa,
     uniformHeatFluxWM2: 4.5e6,
-    convectiveHWM2K: 5500.0,
+    convectiveHWM2K: 9500.0,
     rayleighDamp: 350.0,
     enableDamage: true,
     forceScaleQ: 1.0,
@@ -281,7 +288,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       alphaOrbitSubsampled: Boolean(mTel.alphaOrbitSubsampled),
       tungstenImpurityFrac: mTel.hasReadback ? mTel.meanNwFrac : 0,
       divertorTempK: sTel.hasReadback ? sTel.role1MaxTempK : 0,
-      vesselVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      vesselVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       intactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
       tritiumBreedingRatio: tbr,
@@ -423,7 +430,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const wTempPrev = sPrev.hasReadback ? sPrev.role1MaxTempK : 1150.0;
     const wInflux = ((sPrev.hasReadback && sPrev.breachAreaM2 > 0.01) || wTempPrev > 3300.0) ? 4.5e18 : 0.0;
 
-    // Continuous physical separatrix power -> W divertor strike flux (W/m^2 over 14 m^2 wetted strike zone)
+    // Continuous physical separatrix power -> W divertor strike flux (W/m^2 over circumference-scaled wetted strike zone)
     const pAlphaPrevMW = mPrev.hasReadback ? mPrev.alphaPowerMW : 0;
     const pRadPrevMW = mPrev.hasReadback ? mPrev.radiatedPowerMW : 0;
     const pSepW = Math.max(0, (pAlphaPrevMW + params.auxHeatingMW - pRadPrevMW) * 1e6);
@@ -431,13 +438,17 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     // Stored plasma thermal energy dumped over ~100 ms thermal quench during q95 < 2 Kruskal-Shafranov kink
     const tiPrevKeV = mPrev.hasReadback ? Math.max(0.1, mPrev.meanTiKeV) : params.initialCoreTempKev;
     const wThJ = 3.0 * (params.electronDensity1e20 * 1e20) * (tiPrevKeV * 1e3 * 1.602176634e-19) * plasmaVolM3 * 0.4;
-    const kinkFluxWM2 = kink ? Math.min(8.5e7, (wThJ / 0.12) / 14.0 * Math.min(1.0, 0.5 + kinkExcess)) : 0.0;
-    const solHeatFluxWM2 = Math.min(9.0e7, (pSepW / 14.0) + kinkFluxWM2);
+    const kinkFluxWM2 = kink ? Math.min(8.5e7, (wThJ / 0.12) / divertorAreaM2 * Math.min(1.0, 0.5 + kinkExcess)) : 0.0;
+    const solHeatFluxWM2 = Math.min(9.0e7, (pSepW / divertorAreaM2) + kinkFluxWM2);
 
-    // Continuous GPU 1/B^2 transport via bFieldScale + live I_p poloidal B scaling + MHD kink ergodization
+    // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport + live I_p poloidal B scaling + MHD kink ergodization
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
     const polScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
-    const kPerpMhd = 0.035 + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
+    const kPerpMhd = kappaPerpBase + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
+    // Real vacuum vessel structural pressure: atmospheric + plasma kinetic + live Faraday eddy-current Lorentz load (TF coils carry static B^2/2mu0!)
+    const iEddyAbsA = Math.abs(scPrev.currents[nCoils] || 0);
+    const eddyPressPa = (iEddyAbsA * bLivePrev) / Math.max(20.0, 4.0 * Math.PI * R0 * a0 * kappa);
+    const vesselPressPa = 101325.0 + 3.2e4 * params.electronDensity1e20 * tiPrevKeV + eddyPressPa;
     mhdOp.setParams({
       fuelMode: resolveFuelMode(params.fuel),
       bFieldScale: bScale,
@@ -452,7 +463,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       pressureRole: 0,
       heatFluxRole: 1,
       uniformHeatFluxWM2: solHeatFluxWM2,
-      uniformPressurePa: (bLivePrev * bLivePrev) / (2 * 4e-7 * Math.PI) * 0.08
+      uniformPressurePa: vesselPressPa
     });
 
     const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;

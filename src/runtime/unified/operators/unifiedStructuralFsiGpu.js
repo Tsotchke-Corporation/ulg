@@ -13,7 +13,7 @@
 //   - Exact breach face area `sum (1 - intact_01) * A_e` (zero `V^(2/3)` 25x error!)
 //   - Canonical 64-byte `UnifiedSolidNode` shared directly with `unifiedWorldRenderer.js`!
 //
-// Strictly <= 7 storage buffers/stage (Apple Metal safe), 3,072 B WG storage (<= 16,384 B), zero single-thread workgroups.
+// Strictly <= 8 storage buffers/stage (Apple Metal safe), 3,584 B WG storage (<= 16,384 B), zero single-thread workgroups.
 
 import {
   UNIFIED_MAT_ROW_WGSL,
@@ -946,7 +946,7 @@ struct ShellParams {
 var<workgroup> sh_s0: array<vec4<f32>, 64>; // max_vm, max_disp, max_T, breach_area_m2
 var<workgroup> sh_s1: array<vec4<f32>, 64>; // res_sq, f_ext_sq, intact_sum, thermal_energy_j
 var<workgroup> sh_s2: array<vec4<f32>, 64>; // role1_max_T, max_eq_pl, role1_intact_sum, role1_count
-var<workgroup> sh_s3: array<f32, 64>;       // role0_max_vm
+var<workgroup> sh_s3: array<vec2<f32>, 64>; // (role0_max_vm, role1_max_vm)
 
 @compute @workgroup_size(64)
 fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -969,6 +969,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var role1_intact_sum = 0.0;
   var role1_count = 0.0;
   var role0_max_vm = 0.0;
+  var role1_max_vm = 0.0;
 
   for (var e = lidx; e < n_elems; e = e + 64u) {
     let el = elems[e];
@@ -981,6 +982,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (role_u == 0u) {
       role0_max_vm = max(role0_max_vm, el.state.x);
     } else if (role_u == 1u) {
+      role1_max_vm = max(role1_max_vm, el.state.x);
       role1_max_t = max(role1_max_t, el.state.w);
       role1_intact_sum = role1_intact_sum + el.geom1.w;
       role1_count = role1_count + 1.0;
@@ -1011,7 +1013,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_s0[lidx] = vec4<f32>(max_vm, max_disp, max_t, breach_a);
   sh_s1[lidx] = vec4<f32>(res_sq, fext_sq, intact_sum, therm_e);
   sh_s2[lidx] = vec4<f32>(role1_max_t, max_eq_pl, role1_intact_sum, role1_count);
-  sh_s3[lidx] = role0_max_vm;
+  sh_s3[lidx] = vec2<f32>(role0_max_vm, role1_max_vm);
   workgroupBarrier();
 
   var stride = 32u;
@@ -1021,10 +1023,11 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let a0 = sh_s0[lidx]; let b0 = sh_s0[lidx + stride];
       let a1 = sh_s1[lidx]; let b1 = sh_s1[lidx + stride];
       let a2 = sh_s2[lidx]; let b2 = sh_s2[lidx + stride];
+      let a3 = sh_s3[lidx]; let b3 = sh_s3[lidx + stride];
       sh_s0[lidx] = vec4<f32>(max(a0.x, b0.x), max(a0.y, b0.y), max(a0.z, b0.z), a0.w + b0.w);
       sh_s1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
       sh_s2[lidx] = vec4<f32>(max(a2.x, b2.x), max(a2.y, b2.y), a2.z + b2.z, a2.w + b2.w);
-      sh_s3[lidx] = max(sh_s3[lidx], sh_s3[lidx + stride]);
+      sh_s3[lidx] = vec2<f32>(max(a3.x, b3.x), max(a3.y, b3.y));
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -1039,7 +1042,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[0] = vec4<f32>(sh_s0[0].x, sh_s0[0].y, sh_s0[0].z, sh_s0[0].w);
     metrics_out[1] = vec4<f32>(rel_res, intact_frac, res_n, f32(n_elems));
     metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, sh_s2[0].x, sh_s2[0].y);
-    metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, sh_s3[0], 0.0);
+    metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, sh_s3[0].x, sh_s3[0].y);
   }
 }
 `;
@@ -1193,6 +1196,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     hasReadback: false,
     maxVonMisesMPa: 0,
     role0MaxVonMisesMPa: 0,
+    role1MaxVonMisesMPa: 0,
     maxDispM: 0,
     maxTempK: world.ambientTempK,
     role1MaxTempK: 0,
@@ -1274,6 +1278,7 @@ export function createUnifiedStructuralFsiOperator(world, {
             hasReadback: true,
             maxVonMisesMPa: f[0] * 1e-6,
             role0MaxVonMisesMPa: f[14] * 1e-6,
+            role1MaxVonMisesMPa: f[15] * 1e-6,
             maxDispM: f[1],
             maxTempK: f[2],
             breachAreaM2: f[3],

@@ -301,11 +301,11 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     push(-1.35, -1.16, 0, 0.68, 0.18, 0.18, mBlue, 320, 3);
     push(-2.05, -1.16, 0, 0.28, 0.36, 0.36, mBlack, 310, 3);
 
-    // 4. Wide Ribbed Subcritical Hastelloy-N Dump Tank sitting in Concrete Catch-Basin Vault
+    // 4. Wide Ribbed Subcritical Hastelloy-N Dump Tank sitting in Concrete Catch-Basin Vault (cutaway-locked to reveal drained FLiBe!)
     const dumpT = 560 + drainF * (saltT - 560);
-    push(0, -2.18, 0, 2.25, 0.54, 2.25, mHast, dumpT, 2);
-    push(0, -1.68, 0, 2.38, 0.18, 2.38, mHast, dumpT * 0.92, 5);
-    push(0, -2.22, 0, 2.42, 0.14, 2.42, mBrass, dumpT * 0.88, 5);
+    push(0, -2.18, 0, 2.25, 0.54, 2.25, mHast, dumpT, 2, [0, 0, 0, 1], 0, 1.0);
+    push(0, -1.68, 0, 2.38, 0.18, 2.38, mHast, dumpT * 0.92, 5, [0, 0, 0, 1], 0, 1.0);
+    push(0, -2.22, 0, 2.42, 0.14, 2.42, mBrass, dumpT * 0.88, 5, [0, 0, 0, 1], 0, 1.0);
     push(0, -2.86, 0, 2.85, 0.22, 2.85, mConc, 320, 2);
 
     // 5. Primary Salt-to-Salt Heat Exchanger (HX) Vessel, Salt Pump Volute & Hot/Cold Leg Transfer Loop

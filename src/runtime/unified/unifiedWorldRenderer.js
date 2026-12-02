@@ -564,11 +564,17 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
       let ph = fc_s.z;
       let open_w = smoothstep(0.15, 0.85, fc_s.w);
       if (eos_mode == 0u) {
-        let liq_w = clamp((rho - 80.0) / 800.0, 0.0, 1.0) * (1.0 - ph) * open_w;
-        let vap_w = clamp(ph * (rho / 24.0), 0.0, 1.0) * open_w;
+        let ar00 = mix(fluid_cells[i000].cons1.z, fluid_cells[i100].cons1.z, fx);
+        let ar10 = mix(fluid_cells[i010].cons1.z, fluid_cells[i110].cons1.z, fx);
+        let ar01 = mix(fluid_cells[i001].cons1.z, fluid_cells[i101].cons1.z, fx);
+        let ar11 = mix(fluid_cells[i011].cons1.z, fluid_cells[i111].cons1.z, fx);
+        let rho_air_s = mix(mix(ar00, ar10, fy), mix(ar01, ar11, fy), fz);
+        let rho_h2o_s = max(0.0, rho - rho_air_s);
+        let liq_w = clamp((rho_h2o_s - 40.0) / 650.0, 0.0, 1.0) * (1.0 - ph) * open_w;
+        let vap_w = clamp(ph * (rho_h2o_s / 8.0), 0.0, 1.0) * open_w;
         let flame_w = select(vec3<f32>(0.0), ulg_planck_emission_lin(T) * open_w, T > 850.0);
-        sample_rgb += vec3<f32>(0.08, 0.44, 0.82) * liq_w + vec3<f32>(0.85, 0.92, 0.98) * vap_w + flame_w * 1.05;
-        sample_a += (liq_w * 0.085 + vap_w * 0.055 + length(flame_w) * 0.14) * gain * dt_ray;
+        sample_rgb += vec3<f32>(0.06, 0.48, 0.90) * liq_w + vec3<f32>(0.92, 0.96, 1.0) * vap_w + flame_w * 1.05;
+        sample_a += (liq_w * 0.56 + vap_w * 0.44 + length(flame_w) * 0.16) * gain * dt_ray;
       } else if (eos_mode == 2u) {
         // Continuous FLiBe salt volume fraction (zero 1250 kg/m^3 visual cutoff — half-filled dump-tank cells remain visible!)
         let ar00 = mix(fluid_cells[i000].cons1.z, fluid_cells[i100].cons1.z, fx);
@@ -645,6 +651,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>, // w = visual ring radius (m) for 26.7 km CERN ring display
   extra: vec4<f32>,
+  aspect_pad: vec4<f32>, // x = viewport aspect (w/h)
 };
 
 @group(0) @binding(0) var<uniform> ru: RenderUniforms;
@@ -708,6 +715,20 @@ fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
   }
   let clip = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
   let q = quad_offset(corner);
+  if (tr.vel_k.z >= 2.0) {
+    // Live buoyant steam / chimney exhaust puff (world-space meter radius tr.vel_k.w, aspect-correct circular billboard!)
+    let aspect = max(0.35, ru.aspect_pad.x);
+    let r_m = clamp(tr.vel_k.w, 0.05, 2.5);
+    let dy_clip = r_m * 1.95;
+    let dx_clip = dy_clip / aspect;
+    out.clip_pos = vec4<f32>(clip.x + q.x * dx_clip, clip.y + q.y * dy_clip, clip.z, clip.w);
+    out.quad_uv = q;
+    let purity = clamp(tr.pos_t.w, 0.0, 1.0); // 1.0 = bright white steam, 0.0 = dark coal flue smoke
+    let puff_a = clamp(tr.vel_k.z - 2.0, 0.0, 0.85);
+    let puff_rgb = mix(vec3<f32>(0.34, 0.36, 0.39), vec3<f32>(0.94, 0.96, 0.99), purity);
+    out.color = vec4<f32>(puff_rgb, puff_a);
+    return out;
+  }
   let px_sz = 0.011 * clip.w;
   out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
   out.quad_uv = q;
@@ -822,7 +843,8 @@ function buildUnitSphereVertexData(nLon = 24, nLat = 14) {
       const lon0 = (i / nLon) * Math.PI * 2;
       const lon1 = ((i + 1) / nLon) * Math.PI * 2;
       const p00 = pt(lon0, lat0), p10 = pt(lon1, lat0), p11 = pt(lon1, lat1), p01 = pt(lon0, lat1);
-      out.push(...p00, ...p10, ...p11, ...p00, ...p11, ...p01);
+      // Outward-facing CCW winding so fs_rigid `select(-n_raw, n_raw, is_front)` receives exact outward PBR normals!
+      out.push(...p00, ...p11, ...p10, ...p00, ...p01, ...p11);
     }
   }
   return new Float32Array(out);
@@ -1074,16 +1096,27 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const normCountsU32 = new Uint32Array(4);
   const bgCache = new WeakMap();
   const ownedNormBufs = new Set();
+  const normBufQueue = [];
 
   function getWorldBindGroups(world, dView, dGen) {
     let entry = bgCache.get(world);
     if (!entry) {
+      // Bound per-world normal cache so repeated preset/facility switches never retain unbounded VRAM
+      while (normBufQueue.length >= 4) {
+        const old = normBufQueue.shift();
+        if (old && old.world !== world) {
+          bgCache.delete(old.world);
+          ownedNormBufs.delete(old.buf);
+          try { old.buf.destroy(); } catch {}
+        }
+      }
       const normBuf = device.createBuffer({
         label: `${world.label}-smooth-node-norms`,
         size: Math.max(64, Math.max(1, world.solidNodeCount) * 16),
         usage: GPU_BUFFER_USAGE.STORAGE
       });
       ownedNormBufs.add(normBuf);
+      normBufQueue.push({ world, buf: normBuf });
       entry = {
         normBuf,
         normBg: device.createBindGroup({
@@ -1197,6 +1230,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     uniformF32.set([skyHor[0], skyHor[1], skyHor[2], volMode], 44);
     uniformF32.set([ground[0], ground[1], ground[2], beamVisualRingRadiusM], 48);
     uniformF32.set([cutawayCenter[0] || 0, cutawayCenter[1] || 0, volDensityGain, 0.0], 52);
+    uniformF32.set([w / Math.max(1, h), 0.0, 0.0, 0.0], 56);
     for (let p = 0; p < rigidPassCount; p += 1) {
       uniformF32[55] = p;
       device.queue.writeBuffer(uniformPassBufs[p], 0, uniformF32);

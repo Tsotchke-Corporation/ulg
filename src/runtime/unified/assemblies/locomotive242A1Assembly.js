@@ -282,7 +282,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     enableSolid: true,
     fluidCellsInit: fluidInit,
     solidNodesInit: shellCompiled.nodesInit,
-    solidElemsInit: shellCompiled.elemsInit
+    solidElemsInit: shellCompiled.elemsInit,
+    tracerCount: 256 // Live Kylchap chimney + safety-valve + cylinder drain buoyant exhaust steam plume!
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'loco-242a1-dag' });
@@ -327,6 +328,129 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   let lastLiveCombScale = coldInit ? 0.0 : 1.0;
   let coalShovelBoostS = 0;
   let peakCrownTempK = crownInitT;
+
+  // Live physics-driven buoyant exhaust steam / chimney flue-gas parcels (ZERO scripted smoke when cold 0 bar!)
+  const STEAM_PUFF_COUNT = 256;
+  const steamPuffBuf = new Float32Array(STEAM_PUFF_COUNT * 8);
+  const steamPuffAge = new Float32Array(STEAM_PUFF_COUNT);
+  const steamPuffLife = new Float32Array(STEAM_PUFF_COUNT);
+  const steamPuffVz = new Float32Array(STEAM_PUFF_COUNT);
+  let steamPuffCursor = 0;
+  let steamPuffSeed = 1337;
+  const nextRand = () => {
+    steamPuffSeed = (Math.imul(steamPuffSeed, 1664525) + 1013904223) >>> 0;
+    return steamPuffSeed / 4294967296;
+  };
+  for (let i = 0; i < STEAM_PUFF_COUNT; i += 1) {
+    steamPuffBuf[i * 8 + 6] = -1.0; // Dead until emitted by live GPU steamFlowKgS / coalBurnKgS / safetyValveOpen!
+  }
+  function spawnSteamPuff(px, py, pz, vx, vy, vz, purity, initRadius, lifeS) {
+    const idx = steamPuffCursor;
+    steamPuffCursor = (steamPuffCursor + 1) % STEAM_PUFF_COUNT;
+    const o = idx * 8;
+    steamPuffBuf[o + 0] = px;
+    steamPuffBuf[o + 1] = py;
+    steamPuffBuf[o + 2] = pz;
+    steamPuffBuf[o + 3] = Math.max(0.05, Math.min(1.0, purity));
+    steamPuffBuf[o + 4] = vx;
+    steamPuffBuf[o + 5] = vy;
+    steamPuffBuf[o + 6] = 2.68; // >= 2.0 signals soft volumetric puff (alpha = 0.68)
+    steamPuffBuf[o + 7] = initRadius;
+    steamPuffAge[idx] = 0.0;
+    steamPuffLife[idx] = lifeS;
+    steamPuffVz[idx] = vz;
+  }
+  function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen) {
+    const dt = Math.max(1e-4, Math.min(0.15, dtS));
+    const slipstreamVx = -Math.max(1.2, Math.abs(speedMs) * 0.28);
+    // Emit live Kylchap chimney exhaust proportional to live GPU steamFlowKgS & coalBurnKgS (0 when cold!)
+    const activeSteam = bar > 0.25 && steamFlowKgS > 0.04;
+    const activeSmoke = fireboxTempK > 720.0 && coalBurnKgS > 0.004;
+    if (activeSteam || activeSmoke) {
+      const chuff = 0.75 + 0.55 * Math.abs(Math.sin(2.0 * wheelAngleRad));
+      const nEmit = activeSteam ? Math.min(6, Math.max(2, Math.round((steamFlowKgS * 0.6 + 1.5) * chuff))) : 1;
+      const purity = activeSteam
+        ? Math.max(0.55, Math.min(1.0, steamFlowKgS / (steamFlowKgS + coalBurnKgS * 0.75 + 0.08)))
+        : 0.22;
+      for (let k = 0; k < nEmit; k += 1) {
+        const stackX = (k % 2 === 0) ? 3.85 : 4.42;
+        const fracK = k / Math.max(1, nEmit);
+        spawnSteamPuff(
+          stackX + (nextRand() - 0.5) * 0.22 + slipstreamVx * 0.04 * fracK,
+          4.86 + fracK * 0.24 + nextRand() * 0.14,
+          (nextRand() - 0.5) * 0.22,
+          slipstreamVx * 0.42 + (nextRand() - 0.5) * 0.45,
+          (activeSteam ? (2.3 + 1.2 * chuff) : 1.1) + nextRand() * 0.5,
+          (nextRand() - 0.5) * 0.35,
+          purity,
+          activeSteam ? 0.36 : 0.24,
+          activeSteam ? (2.1 + nextRand() * 1.1) : (2.2 + nextRand() * 0.8)
+        );
+      }
+    }
+    // Live pop safety valve jet when GPU boiler pressure exceeds 20.4 bar!
+    if (safetyOpen && bar > 18.0) {
+      for (let k = 0; k < 2; k += 1) {
+        spawnSteamPuff(
+          -2.65 + (nextRand() - 0.5) * 0.08,
+          4.50,
+          (k === 0 ? -0.14 : 0.14) + (nextRand() - 0.5) * 0.06,
+          slipstreamVx * 0.35,
+          4.6 + nextRand() * 1.0,
+          (nextRand() - 0.5) * 0.25,
+          1.0,
+          0.16,
+          1.2 + nextRand() * 0.5
+        );
+      }
+    }
+    // Outside LP cylinder drain-cock wisps when steaming under regulator
+    if (bar > 1.0 && params.regulatorFrac > 0.15) {
+      const side = (steamPuffCursor % 2 === 0) ? 1 : -1;
+      spawnSteamPuff(
+        4.85 + (nextRand() - 0.5) * 0.25,
+        0.68,
+        side * 1.08,
+        slipstreamVx * 0.5,
+        0.45 + nextRand() * 0.35,
+        side * (0.65 + nextRand() * 0.4),
+        0.96,
+        0.16,
+        0.95 + nextRand() * 0.4
+      );
+    }
+    // Advect buoyant expanding puffs in slipstream wind
+    const drag = Math.exp(-1.6 * dt);
+    for (let i = 0; i < STEAM_PUFF_COUNT; i += 1) {
+      const o = i * 8;
+      if (steamPuffBuf[o + 6] < 2.0) continue;
+      steamPuffAge[i] += dt;
+      const u = steamPuffAge[i] / Math.max(0.2, steamPuffLife[i]);
+      if (u >= 1.0) {
+        steamPuffBuf[o + 6] = -1.0;
+        continue;
+      }
+      steamPuffBuf[o + 4] = slipstreamVx + (steamPuffBuf[o + 4] - slipstreamVx) * drag;
+      steamPuffBuf[o + 5] = 0.75 + (steamPuffBuf[o + 5] - 0.75) * drag;
+      steamPuffBuf[o + 0] += steamPuffBuf[o + 4] * dt;
+      steamPuffBuf[o + 1] += steamPuffBuf[o + 5] * dt;
+      steamPuffBuf[o + 2] += steamPuffVz[i] * dt;
+      steamPuffBuf[o + 7] = Math.min(1.45, steamPuffBuf[o + 7] + (0.48 + 0.35 * u) * dt);
+      const alpha = 0.70 * Math.pow(1.0 - u, 1.35) * Math.min(1.0, u * 6.0 + 0.35);
+      steamPuffBuf[o + 6] = 2.0 + alpha;
+    }
+    if (world.tracerBuf) {
+      device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
+    }
+  }
+  if (!coldInit && params.initialBoilerBar > 1.0) {
+    // Pre-develop 1.4 s of steady chimney exhaust on initial hot express load (ZERO puffs on cold depot start!)
+    for (let k = 0; k < 28; k += 1) {
+      stepSteamPlume(0.05, params.initialBoilerBar, Math.max(1.5, params.regulatorFrac * 5.0), Math.max(0.2, params.coalStokerFrac * 0.4), false);
+    }
+  } else if (world.tracerBuf) {
+    device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
+  }
 
   let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05);
 
@@ -387,8 +511,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const steamFlowKgS = Math.max(0, (indicatedPowerKW / 560.0) + (pGauge > 20.4 ? 1.2 : 0));
     const superheatTempC = (waterTempK - 273.15) + Math.min(185, 45 + 140 * params.damperFrac * Math.min(1, coalBurnKgS * 4.0));
 
-    // Strictly live GPU shell stress & role-1-scoped Copper crown temperature (barrel-only rupture NEVER false-triggers!)
-    const maxVm = sTel.hasReadback ? sTel.maxVonMisesMPa : 0;
+    // Strictly live GPU shell stress (role-0 steel boiler barrel) & role-1-scoped Copper crown temperature!
+    const maxVm = sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0;
     const cuMaxK = sTel.hasReadback ? sTel.role1MaxTempK : 0;
     const cuIntact = sTel.hasReadback && Number.isFinite(sTel.role1IntactFrac) ? sTel.role1IntactFrac : 1.0;
     if (sTel.hasReadback && cuMaxK > peakCrownTempK) peakCrownTempK = cuMaxK;
@@ -489,30 +613,31 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const boilerT = Math.max(300, lastTel.boilerWaterTempK || 480);
     const fbT = Math.max(300, fireboxTempK);
 
-    // 1. Mainline Track: Crushed Granite Ballast + 24 Creosote Oak Crossties + Dual Standard-Gauge Steel Rails
-    push(-1.2, -0.09, 0.0, 12.2, 0.07, 1.95, mBallast, [0, 0, 0, 1], 300, 0, 0);
-    for (let i = 0; i < 24; i += 1) {
-      const tx = -12.0 + i * 0.96;
+    // 1. Mainline Track: Crushed Granite Ballast + 28 Creosote Oak Crossties + Dual Standard-Gauge Steel Rails
+    //    Spans x in [-14.2, +8.2] m so all 12 axles (rear tender [-12.55] through front bogie [+6.35]) rest solidly on rail!
+    push(-3.0, -0.09, 0.0, 11.4, 0.07, 1.95, mBallast, [0, 0, 0, 1], 300, 0, 0);
+    for (let i = 0; i < 28; i += 1) {
+      const tx = -13.8 + i * 0.80;
       push(tx, 0.0, 0.0, 0.13, 0.055, 1.28, mOak, [0, 0, 0, 1], 300, 0, 0);
     }
-    push(-1.2, 0.085, -0.718, 12.2, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
-    push(-1.2, 0.085, 0.718, 12.2, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
+    push(-3.0, 0.085, -0.718, 11.4, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
+    push(-3.0, 0.085, 0.718, 11.4, 0.055, 0.038, mSteel, [0, 0, 0, 1], 300, 0, 0);
 
-    // 2. Main Plate Frame, Running Boards, Front Crimson Buffer Beam, Twin Spring Buffers & Warm SNCF Headlamps
-    push(0.45, 1.48, -0.58, 5.15, 0.34, 0.05, mBlack);
-    push(0.45, 1.48, 0.58, 5.15, 0.34, 0.05, mBlack);
-    push(0.55, 1.88, -1.16, 4.95, 0.045, 0.24, mBlack);
-    push(0.55, 1.88, 1.16, 4.95, 0.045, 0.24, mBlack);
-    push(0.55, 1.92, -1.39, 4.95, 0.032, 0.015, mBrass);
-    push(0.55, 1.92, 1.39, 4.95, 0.032, 0.015, mBrass);
+    // 2. Main Plate Frame, Running Boards, Front Crimson Buffer Beam (+6.95 m ahead of front bogie!), Buffers & SNCF Headlamps
+    push(0.35, 1.48, -0.58, 6.50, 0.34, 0.05, mBlack);
+    push(0.35, 1.48, 0.58, 6.50, 0.34, 0.05, mBlack);
+    push(0.45, 1.88, -1.16, 6.35, 0.045, 0.24, mBlack);
+    push(0.45, 1.88, 1.16, 6.35, 0.045, 0.24, mBlack);
+    push(0.45, 1.92, -1.39, 6.35, 0.032, 0.015, mBrass);
+    push(0.45, 1.92, 1.39, 6.35, 0.032, 0.015, mBrass);
     // Front crimson buffer beam, buffers, coupling hook & glowing warm SNCF headlamps
-    push(5.65, 1.15, 0.0, 0.14, 0.32, 1.38, mRed);
+    push(6.95, 1.15, 0.0, 0.14, 0.32, 1.38, mRed);
     for (const sz of [-0.88, 0.88]) {
-      push(5.96, 1.15, sz, 0.22, 0.09, 0.09, mBlack, [0, 0, 0, 1], 300, 0, 3);
-      push(6.18, 1.15, sz, 0.035, 0.21, 0.21, mSteel, [0, 0, 0, 1], 300, 0, 3);
+      push(7.26, 1.15, sz, 0.22, 0.09, 0.09, mBlack, [0, 0, 0, 1], 300, 0, 3);
+      push(7.48, 1.15, sz, 0.035, 0.21, 0.21, mSteel, [0, 0, 0, 1], 300, 0, 3);
       // SNCF twin headlamps (2,350 K incandescent tungsten filament — physical Planck warm glow!)
-      push(5.58, 1.66, sz * 0.92, 0.16, 0.16, 0.16, mBlack, [0, 0, 0, 1], 300, 0, 3);
-      push(5.74, 1.66, sz * 0.92, 0.06, 0.125, 0.125, mLamp, [0, 0, 0, 1], 2350, 0, 9);
+      push(6.88, 1.66, sz * 0.92, 0.16, 0.16, 0.16, mBlack, [0, 0, 0, 1], 300, 0, 3);
+      push(7.04, 1.66, sz * 0.92, 0.06, 0.125, 0.125, mLamp, [0, 0, 0, 1], 2350, 0, 9);
     }
 
     // 3. Polished Brass Boiler Bands (hollow kind=6 torus rings, cutaway-locked — ZERO solid interior discs!)
@@ -559,13 +684,13 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     push(-5.62, 3.65, -1.28, 0.14, 0.55, 0.05, mGreen);
     push(-4.85, 4.32, 0.0, 1.18, 0.08, 1.40, mBlack);
     push(-4.85, 1.88, 0.0, 0.95, 0.08, 1.32, mBlack);
-    // 34 A 1 Tender body, brass stripe, heaped coal bunker & underframe
-    push(-8.35, 2.68, 0.0, 2.25, 0.92, 1.24, mGreen);
-    push(-8.35, 2.68, 1.26, 2.18, 0.04, 0.02, mBrass);
-    push(-8.35, 2.68, -1.26, 2.18, 0.04, 0.02, mBrass);
-    push(-8.35, 1.56, 0.0, 2.38, 0.20, 1.18, mBlack);
-    push(-7.75, 3.65, 0.0, 1.25, 0.34, 0.95, mCoal, [0, 0, 0, 1], 300, 0, 9);
-    push(-10.75, 1.15, 0.0, 0.12, 0.28, 1.32, mRed);
+    // 34 A 1 Tender body spanning all 4 tender axles [-12.55..-7.55], brass stripe, heaped coal bunker & underframe
+    push(-9.65, 2.68, 0.0, 3.40, 0.92, 1.24, mGreen);
+    push(-9.65, 2.68, 1.26, 3.30, 0.04, 0.02, mBrass);
+    push(-9.65, 2.68, -1.26, 3.30, 0.04, 0.02, mBrass);
+    push(-9.65, 1.56, 0.0, 3.48, 0.20, 1.18, mBlack);
+    push(-8.85, 3.65, 0.0, 1.85, 0.34, 0.95, mCoal, [0, 0, 0, 1], 300, 0, 9);
+    push(-13.18, 1.15, 0.0, 0.12, 0.28, 1.32, mRed);
 
     // 7. 24 Authentic Spoked Counterweighted Crimson Wheels + Polished Steel Tires (live wheelAngleRad!)
     for (const ax of LOCO_AXLE_LAYOUT) {
@@ -583,45 +708,49 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     }
 
     // 8. Full Articulated Outside Compound LP Cylinders, Valve Chests & Walschaerts Motion (BOTH sides!)
+    //    LOCO_AXLE_LAYOUT[0..3] = 4 coupled 1,950 mm driving axles (-2.75, -0.70, +1.35, +3.40 m)!
     const rC = LOCO_XPBD_GEOM.rCrankLp || 0.36;
     const driverY = 0.975 + 0.12; // 1.095 m center of 1,950 mm driving wheels
-    const crankX = LOCO_AXLE_LAYOUT[3][0]; // 2nd coupled axle main crankpin
+    const crankX = LOCO_AXLE_LAYOUT[2][0]; // 3rd coupled axle (+1.35 m) main outside LP crankpin
+    const lMainLp = LOCO_XPBD_GEOM.lMainLp || 2.40;
     const pinX = crankX + rC * Math.cos(-wheelAngleRad);
     const pinY = driverY + rC * Math.sin(-wheelAngleRad);
-    const xCross = computeExactSliderCrossheadX(crankX, rC, 2.85, -wheelAngleRad);
+    const xCross = computeExactSliderCrossheadX(crankX, rC, lMainLp, -wheelAngleRad); // Reciprocates cleanly in [3.26, 3.98] m!
     const dxRod = pinX - xCross;
     const dyRod = pinY - driverY;
     const mainRodLen = Math.hypot(dxRod, dyRod);
     const mainRodAng = Math.atan2(dyRod, dxRod);
-    const coupMidX = 0.5 * (LOCO_AXLE_LAYOUT[2][0] + LOCO_AXLE_LAYOUT[5][0]);
-    const coupHalfSpan = 0.5 * (LOCO_AXLE_LAYOUT[2][0] - LOCO_AXLE_LAYOUT[5][0]) + 0.18;
+    const xDrvMin = LOCO_AXLE_LAYOUT[0][0]; // -2.75 m
+    const xDrvMax = LOCO_AXLE_LAYOUT[3][0]; // +3.40 m
+    const coupMidX = 0.5 * (xDrvMin + xDrvMax);
+    const coupHalfSpan = 0.5 * Math.abs(xDrvMax - xDrvMin) + 0.18; // Strictly positive +3.255 m spanning ALL 4 drivers!
     const valveShift = 0.095 * Math.sin(wheelAngleRad + 1.57) * Math.max(0.15, Math.abs(params.hpCutoffFrac));
 
     for (const side of [-1, 1]) {
       const zCyl = side * 0.96;
       const zRod = side * 0.93;
       const zMain = side * 1.02;
-      // Outside Low-Pressure Steam Cylinder & Brass Front Cover + Upper Walschaerts Valve Chest
-      push(4.25, driverY, zCyl, 0.62, 0.40, 0.40, mBlack, [0, 0, 0, 1], 440, 0, 3);
-      push(4.88, driverY, zCyl, 0.04, 0.38, 0.38, mBrass, [0, 0, 0, 1], 430, 0, 3);
-      push(4.25, driverY + 0.56, zCyl, 0.52, 0.22, 0.22, mBlack, [0, 0, 0, 1], 450, 0, 3);
-      push(4.78, driverY + 0.56, zCyl, 0.035, 0.20, 0.20, mBrass, [0, 0, 0, 1], 440, 0, 3);
-      // Slidebars, Piston Rod & Reciprocating Crosshead
-      push(2.75, driverY + 0.16, zMain, 0.92, 0.032, 0.04, mSteel);
-      push(2.75, driverY - 0.16, zMain, 0.92, 0.032, 0.04, mSteel);
-      push(0.5 * (xCross + 3.70), driverY, zMain, Math.max(0.2, Math.abs(3.70 - xCross) * 0.5), 0.042, 0.042, mSteel, [0, 0, 0, 1], 360, 0, 3);
-      push(xCross, driverY, zMain, 0.21, 0.15, 0.10, mBrass);
-      // Coupling Rod spanning all 4 coupled 1,950 mm driving axles!
+      // Outside Low-Pressure Steam Cylinder (x=4.85 m over front bogie!) & Brass Front Cover + Upper Walschaerts Valve Chest
+      push(4.85, driverY, zCyl, 0.62, 0.40, 0.40, mBlack, [0, 0, 0, 1], 440, 0, 3);
+      push(5.48, driverY, zCyl, 0.04, 0.38, 0.38, mBrass, [0, 0, 0, 1], 430, 0, 3);
+      push(4.85, driverY + 0.56, zCyl, 0.52, 0.22, 0.22, mBlack, [0, 0, 0, 1], 450, 0, 3);
+      push(5.38, driverY + 0.56, zCyl, 0.035, 0.20, 0.20, mBrass, [0, 0, 0, 1], 440, 0, 3);
+      // Slidebars ([3.05..4.25 m]), Piston Rod & Reciprocating Crosshead ([3.26..3.98 m] strictly inside slidebars!)
+      push(3.65, driverY + 0.16, zMain, 0.60, 0.032, 0.04, mSteel);
+      push(3.65, driverY - 0.16, zMain, 0.60, 0.032, 0.04, mSteel);
+      push(0.5 * (xCross + 4.35), driverY, zMain, Math.max(0.15, Math.abs(4.35 - xCross) * 0.5), 0.042, 0.042, mSteel, [0, 0, 0, 1], 360, 0, 3);
+      push(xCross, driverY, zMain, 0.18, 0.15, 0.10, mBrass);
+      // Coupling Rod spanning ALL 4 coupled 1,950 mm driving axles [-2.75..+3.40 m]!
       push(coupMidX + rC * Math.cos(-wheelAngleRad), pinY, zRod, coupHalfSpan, 0.068, 0.035, mSteel);
-      // Articulated Main Connecting Rod connecting crankpin -> crosshead!
+      // Articulated Main Connecting Rod connecting crankpin (axle 2) -> crosshead!
       push(0.5 * (xCross + pinX), 0.5 * (driverY + pinY), zMain, mainRodLen * 0.5, 0.072, 0.038, mBrass, qRotZ(mainRodAng));
       // Walschaerts Valve Spindle, Expansion Link & Return Eccentric Rod
-      push(2.85 + valveShift, driverY + 0.56, zMain, 0.85, 0.030, 0.025, mSteel);
-      push(1.85, driverY + 0.42, zMain + side * 0.05, 0.055, 0.34, 0.03, mBrass, qRotZ(0.22 * Math.sin(wheelAngleRad)));
+      push(3.55 + valveShift, driverY + 0.56, zMain, 0.80, 0.030, 0.025, mSteel);
+      push(2.55, driverY + 0.42, zMain + side * 0.05, 0.055, 0.34, 0.03, mBrass, qRotZ(0.22 * Math.sin(wheelAngleRad)));
       const eccX = pinX - 0.14 * Math.sin(-wheelAngleRad);
       const eccY = pinY + 0.14 * Math.cos(-wheelAngleRad);
-      const eDx = 1.85 - eccX, eDy = (driverY + 0.15) - eccY;
-      push(0.5 * (eccX + 1.85), 0.5 * (eccY + driverY + 0.15), zMain + side * 0.06, Math.hypot(eDx, eDy) * 0.5, 0.028, 0.022, mSteel, qRotZ(Math.atan2(eDy, eDx)));
+      const eDx = 2.55 - eccX, eDy = (driverY + 0.15) - eccY;
+      push(0.5 * (eccX + 2.55), 0.5 * (eccY + driverY + 0.15), zMain + side * 0.06, Math.hypot(eDx, eDy) * 0.5, 0.028, 0.022, mSteel, qRotZ(Math.atan2(eDy, eDx)));
     }
     return { instances: rigidBuf, count: n };
   }
@@ -725,6 +854,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     }
 
     lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt);
+    stepSteamPlume(dt, boilerBar, lastTel.steamFlowKgS, lastTel.coalBurnRateKgPerHr / 3600.0, lastTel.safetyValveOpen);
     return lastTel;
   }
 

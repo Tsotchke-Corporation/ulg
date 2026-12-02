@@ -1156,7 +1156,7 @@ export async function bootNuclearInfrastructureDemo() {
       raiseBtn.addEventListener('click', () => {
         session.nudgeControlRods(-0.10);
         rebuildControlsUi();
-        updateTelemetryUi(session.getTelemetry());
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       });
       const lowerBtn = document.createElement('button');
       lowerBtn.type = 'button'; lowerBtn.id = 'btn-rbmk-lower-rods'; lowerBtn.className = 'hdr-btn';
@@ -1164,7 +1164,7 @@ export async function bootNuclearInfrastructureDemo() {
       lowerBtn.addEventListener('click', () => {
         session.nudgeControlRods(+0.10);
         rebuildControlsUi();
-        updateTelemetryUi(session.getTelemetry());
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       });
       rodBtnRow.append(raiseBtn, lowerBtn);
 
@@ -1203,11 +1203,11 @@ export async function bootNuclearInfrastructureDemo() {
       const blkBtn = document.createElement('button');
       blkBtn.type = 'button'; blkBtn.id = 'btn-msr-blackout'; blkBtn.className = 'hdr-btn amber-btn';
       blkBtn.textContent = '⚡ Blackout';
-      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry()); });
+      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
       const drainBtn = document.createElement('button');
       drainBtn.type = 'button'; drainBtn.id = 'btn-msr-drain'; drainBtn.className = 'hdr-btn danger-btn';
       drainBtn.textContent = '🔥 Melt Freeze Plug';
-      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry()); });
+      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
       btnRow.append(blkBtn, drainBtn);
 
       controlsMountEl.append(
@@ -1269,7 +1269,7 @@ export async function bootNuclearInfrastructureDemo() {
       simulateMachineMaterials = v;
       syncUrlState();
       rebuildMachineControlsUi();
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
     });
     if (scaleSel) machineMountEl.append(hwSummary, scaleSel, machChk);
     else machineMountEl.append(hwSummary, machChk);
@@ -1301,7 +1301,7 @@ export async function bootNuclearInfrastructureDemo() {
       qBtn.addEventListener('click', () => {
         session.triggerCoilQuench?.();
         rebuildControlsUi();
-        updateTelemetryUi(session.getTelemetry());
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       });
       const cBtn = document.createElement('button');
       cBtn.type = 'button'; cBtn.id = 'btn-machine-cool'; cBtn.className = 'hdr-btn';
@@ -1314,7 +1314,7 @@ export async function bootNuclearInfrastructureDemo() {
           session.setRuntimeParams({ dipoleFieldT: operatorTargetFieldT, dipoleQuenchFrac: 0.0 });
         }
         rebuildControlsUi();
-        updateTelemetryUi(session.getTelemetry());
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       });
       qRow.append(qBtn, cBtn);
       machineMountEl.append(qRow);
@@ -1955,7 +1955,7 @@ export async function bootNuclearInfrastructureDemo() {
         }
         rebuildControlsUi();
       }
-      updateTelemetryUi(session.getTelemetry());
+      updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {

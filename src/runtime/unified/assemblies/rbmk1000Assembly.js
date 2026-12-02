@@ -339,7 +339,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       elenaBlowoff: elenaY > 4.2,
       turbineRpm,
       zrTubeVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
-      outerCasingVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      outerCasingVonMisesMPa: sTel.hasReadback ? sTel.role1MaxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       intactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
       linearResidual: nTel.hasReadback ? nTel.linearResidual : 0

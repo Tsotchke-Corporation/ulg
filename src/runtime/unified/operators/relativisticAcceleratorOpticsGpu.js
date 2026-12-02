@@ -135,7 +135,7 @@ struct AccelParams {
   beam1: vec4<f32>,
   // x = n_bunch_particles, y = n_bunches, z = enable_aperture_loss (1/0), w = enable_rad_damping (1/0)
   beam2: vec4<f32>,
-  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = 0, w = 0
+  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = sc_soft2 (2*sigma_x*sigma_y), w = 0
   ring2: vec4<f32>,
 };
 

@@ -119,7 +119,7 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   // every H2O molecule absorbs thermal neutrons regardless of phase; true void reactivity arises strictly
   // as boiling steam expansion displaces mixture mass out the open 70-bar steam-drum header!
   let is_iapws_h2o = u32(round(grid.mode_p.x)) == 0u;
-  let rho_cool_eff = select(rho_cool, max(0.0, fc.cons0.x - fc.cons1.z), is_iapws_h2o);
+  let rho_cool_eff = select(rho_cool, max(0.0, fc.cons0.x - fc.cons1.z), is_iapws_h2o && has_fluid);
   let mod_cool = np.xs3.x * rho_cool_eff;
   let abs_cool = np.xs2.w * rho_cool_eff;
 

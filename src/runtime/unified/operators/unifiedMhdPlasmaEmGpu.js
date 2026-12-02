@@ -397,13 +397,15 @@ fn cell_grad_z_t(ix: u32, iy: u32, iz: u32, nz: u32, dz: f32, ne_scale: f32) -> 
   return (cp.te_ti.xy - cm.te_ti.xy) / (2.0 * dz);
 }
 
-// Compute face-local (k_perp_loc, d_k_loc) with continuous 1/B^2 cross-field transport when b_ref > 0!
-fn eval_face_diffusivity(b_mag_face: f32, k_par_eff: f32, k_perp_raw: f32, max_diff: f32, b_ref: f32) -> vec2<f32> {
+// Compute face-local (k_perp_loc, d_k_loc) with continuous Taroni-Erba Bohm/Gyro-Bohm T^(3/2)/B^2 transport when b_ref > 0!
+// Strictly symmetric in (a, b) so F(i -> i+1) === -F(i+1 -> i) energy conservation stays bit-exact!
+fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_perp_raw: f32, max_diff: f32, b_ref: f32) -> vec2<f32> {
   if (b_ref > 1e-4) {
     let b_rat = b_mag_face / b_ref;
     let b_rat2 = b_rat * b_rat;
-    // Continuous classical/neoclassical 1/B^2 degradation as B -> 0 (ZERO host B-threshold branching!)
-    let k_perp_loc = min(max_diff * 0.45, k_perp_raw / max(1.0e-4, b_rat2));
+    // Continuous Gyro-Bohm T^(3/2) thermal negative feedback + classical 1/B^2 collapse as B -> 0 (ZERO host B-threshold branching!)
+    let gb_t_fac = pow(max(1.0, t_face_kev) * 0.1, 1.5);
+    let k_perp_loc = min(max_diff * 0.45, (k_perp_raw * gb_t_fac) / max(1.0e-4, b_rat2));
     let mag_fac = b_rat2 / (0.01 + b_rat2);
     let d_k_loc = max(0.0, k_par_eff - k_perp_loc) * mag_fac;
     return vec2<f32>(k_perp_loc, d_k_loc);
@@ -431,7 +433,8 @@ fn face_flux_x(ix0: u32, ix1: u32, iy: u32, iz: u32, ny: u32, nz: u32,
   let p_face = 0.5 * (cell_center_m(ix0, iy, iz) + cell_center_m(ix1, iy, iz));
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
-  let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gx = (b.te_ti.xy - a.te_ti.xy) / dx;
   var flux = kd.x * gx;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -452,7 +455,8 @@ fn face_flux_y(ix: u32, iy0: u32, iy1: u32, iz: u32, nx: u32, nz: u32,
   let p_face = 0.5 * (cell_center_m(ix, iy0, iz) + cell_center_m(ix, iy1, iz));
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
-  let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gy = (b.te_ti.xy - a.te_ti.xy) / dy;
   var flux = kd.x * gy;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -473,7 +477,8 @@ fn face_flux_z(ix: u32, iy: u32, iz0: u32, iz1: u32, nx: u32, ny: u32,
   let p_face = 0.5 * (cell_center_m(ix, iy, iz0) + cell_center_m(ix, iy, iz1));
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
-  let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gz = (b.te_ti.xy - a.te_ti.xy) / dz;
   var flux = kd.x * gz;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -563,15 +568,25 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
       (yp.b_psi.w - ym.b_psi.w) / (2.0 * dy),
       (zp.b_psi.w - zm.b_psi.w) / (2.0 * dz)
     );
-    let lap_b = (xp.b_psi.xyz - 2.0 * b0 + xm.b_psi.xyz) / (dx * dx)
-              + (yp.b_psi.xyz - 2.0 * b0 + ym.b_psi.xyz) / (dy * dy)
-              + (zp.b_psi.xyz - 2.0 * b0 + zm.b_psi.xyz) / (dz * dz);
+    // Maxwell Faraday resistive diffusion acts strictly on current-carrying B_pol (curl(B_tor_TF) === 0 externally!)
+    // so external superconducting TF coil B_tor is NEVER eroded by curvilinear lap(B_tor) = -B_tor/R^2!
+    let is_torus = mp.p2.x > 0.2;
+    let bp0 = select(b0, scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
+    let bpxp = select(xp.b_psi.xyz, scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(min(ix + 1u, nx - 1u), iy, iz), 0.0, 1.0), is_torus);
+    let bpxm = select(xm.b_psi.xyz, scale_b_tor_pol(xm.b_psi.xyz, cell_center_m(max(ix, 1u) - 1u, iy, iz), 0.0, 1.0), is_torus);
+    let bpyp = select(yp.b_psi.xyz, scale_b_tor_pol(yp.b_psi.xyz, cell_center_m(ix, min(iy + 1u, ny - 1u), iz), 0.0, 1.0), is_torus);
+    let bpym = select(ym.b_psi.xyz, scale_b_tor_pol(ym.b_psi.xyz, cell_center_m(ix, max(iy, 1u) - 1u, iz), 0.0, 1.0), is_torus);
+    let bpzp = select(zp.b_psi.xyz, scale_b_tor_pol(zp.b_psi.xyz, cell_center_m(ix, iy, min(iz + 1u, nz - 1u)), 0.0, 1.0), is_torus);
+    let bpzm = select(zm.b_psi.xyz, scale_b_tor_pol(zm.b_psi.xyz, cell_center_m(ix, iy, max(iz, 1u) - 1u), 0.0, 1.0), is_torus);
+    let lap_b = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
+              + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
+              + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
     let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
                 + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
                 + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
-    // Only current-carrying Tokamak plasma (Np == 0, ne > 1e18) has Spitzer resistive diffusion of B_pol;
-    // external superconducting vacuum Stellarator modular coils (Np > 0, I_p === 0) do NOT resistively decay inside plasma!
-    let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5);
+    // Only hot conducting core plasma (ne > 1e18, te_ev > 500 eV in torus) carries Spitzer current density;
+    // cold neutral SOL edge cells and external vacuum coils do not erode poloidal flux!
+    let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5 && (!is_torus || te_ev > 500.0));
     let d_glm = 0.22 * ch * min_dx;
 
     b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
@@ -618,6 +633,9 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
       let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode);
       let p_alpha = fus.y;
       let p_brem = 5.35e3 * z_eff * (ne20 * ne20) * sqrt(max(1e-4, te_kev));
+      // Optically-thick Trubnikov-Albajar relativistic electron synchrotron radiation (reflecting metallic wall R_w ~ 0.90 + plasma self-absorption!)
+      let b_cell_live = scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), b_scale, pol_scale);
+      let p_sync = 2.5e1 * ne20 * dot(b_cell_live, b_cell_live) * te_kev * (1.0 + te_kev / 204.0);
       let nw16 = nw * 1.0e-16;
       let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
       let p_rad_w = ne20 * nw16 * 4.0e5 * lw_fac;
@@ -625,7 +643,7 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
       let p_aux = select(0.0, mp.p1.z, ne20 > 0.12);
 
       // Alpha heating splits 75% electrons / 25% ions (Stix slowing-down partition)
-      dte_src = ((0.75 * p_alpha + 0.5 * p_aux + p_ohm - p_brem - p_rad_w) / cap) * dt;
+      dte_src = ((0.75 * p_alpha + 0.5 * p_aux + p_ohm - p_brem - p_sync - p_rad_w) / cap) * dt;
       dti_src = ((0.25 * p_alpha + 0.5 * p_aux) / cap) * dt;
     }
 
@@ -746,15 +764,19 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
   var bounces = max(0.0, tr.vel_k.w);
   var alive = 1.0;
 
-  // 16 RK2 midpoint substeps per MHD substep, CFL-clamped to <= 0.25 m arc length along curved B!
-  let dt_orb = min(dt / 16.0, 0.25 / max(1e5, v_tot));
+  // 16 RK4 4th-order substeps per alpha pass, curvature-scaled to <= 0.08 * a_min arc length along curved 3D B
+  // (eliminates O(h^3) RK2 centrifugal spiral-out across compact SPARC & 5/10-period twisted stellarators!)
+  let arc_cap_m = clamp(min(0.08 * a_min, 0.04 * max(0.5, r_maj)), 0.035, 0.16);
+  let dt_orb = min(dt / 16.0, arc_cap_m / max(1e5, v_tot));
   for (var s = 0u; s < 16u; s = s + 1u) {
     let k1 = eval_gc_deriv(p, v_par, mu_norm, b_scale, h_grad);
-    let p_mid = p + 0.5 * dt_orb * k1.xyz;
-    let vp_mid = clamp(v_par + 0.5 * dt_orb * k1.w, -v_tot, v_tot);
-    let k2 = eval_gc_deriv(p_mid, vp_mid, mu_norm, b_scale, h_grad);
-    p = p + dt_orb * k2.xyz;
-    let v_par_next = clamp(v_par + dt_orb * k2.w, -v_tot, v_tot);
+    let k2 = eval_gc_deriv(p + 0.5 * dt_orb * k1.xyz, clamp(v_par + 0.5 * dt_orb * k1.w, -v_tot, v_tot), mu_norm, b_scale, h_grad);
+    let k3 = eval_gc_deriv(p + 0.5 * dt_orb * k2.xyz, clamp(v_par + 0.5 * dt_orb * k2.w, -v_tot, v_tot), mu_norm, b_scale, h_grad);
+    let k4 = eval_gc_deriv(p + dt_orb * k3.xyz, clamp(v_par + dt_orb * k3.w, -v_tot, v_tot), mu_norm, b_scale, h_grad);
+    let dp_rk4 = (k1.xyz + 2.0 * k2.xyz + 2.0 * k3.xyz + k4.xyz) * (dt_orb / 6.0);
+    let dv_rk4 = (k1.w + 2.0 * k2.w + 2.0 * k3.w + k4.w) * (dt_orb / 6.0);
+    p = p + dp_rk4;
+    let v_par_next = clamp(v_par + dv_rk4, -v_tot, v_tot);
     if (v_par * v_par_next < 0.0) {
       bounces += 1.0; // Real magnetic mirror banana reflection!
     }
@@ -856,8 +878,10 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let z_base = select(mp.p0.w, max(mp.p0.w, 1.67), fuel_mode == 2u);
       let z_eff = max(1.0, z_base + 40.0 * (nw / ne));
       let p_brem = 5.35e3 * z_eff * (ne20 * ne20) * sqrt(max(1e-4, te_kev));
+      let b_cell_m = scale_b_tor_pol(c0.b_psi.xyz, cell_center_m(ix, iy, iz), b_scale, max(1e-4, mp.p2.z));
+      let p_sync = 2.5e1 * ne20 * dot(b_cell_m, b_cell_m) * te_kev * (1.0 + te_kev / 204.0);
       let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
-      p_rad += (p_brem + ne20 * nw16 * 4.0e5 * lw_fac) * vol;
+      p_rad += (p_brem + p_sync + ne20 * nw16 * 4.0e5 * lw_fac) * vol;
       sum_ti += ti_kev;
       sum_te += te_kev;
       max_ti = max(max_ti, ti_kev);
@@ -1103,15 +1127,17 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const nSub = state._resolvedSubsteps || state.substeps;
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
 
-    // Fuse ALL resistive-induction/Braginskii substeps, locked RK2 alpha substeps, and global reduction
-    // into ONE single ComputePassEncoder (1 pass/step)!
+    // Fuse ALL resistive-induction/Braginskii substeps, RK4 guiding-center alpha orbits, and global reduction
+    // into ONE single ComputePassEncoder (1 pass/step)! Cap alpha dispatches at 6/step (96 RK4 substeps/step)
+    // so fine GLM cleaning substeps do not over-advance alpha orbits or waste GPU work!
+    const alphaStride = Math.max(1, Math.ceil(nSub / 6));
     const pass = encoder.beginComputePass({ label: `${w.label}-mhd-fused` });
     for (let s = 0; s < nSub; s += 1) {
       pass.setPipeline(mhdPipe);
       pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
       pass.dispatchWorkgroups(wgCells);
       w.swapEmBuffers();
-      if (w.tracerCount > 0) {
+      if (w.tracerCount > 0 && (s % alphaStride === 0 || s === nSub - 1)) {
         pass.setPipeline(alphaPipe);
         pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
         pass.dispatchWorkgroups(wgTracers);

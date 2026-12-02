@@ -227,11 +227,13 @@ fn eval_h2o_dalton_sound_speed_fast(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: 
   let r_nc = 287.0;
   let r_h2 = 4124.0;
   let rho_gas = rho_nc + rho_h2;
+  if (rho_h2o <= 1.0e-7) {
+    let rho_g_eff = max(0.02, rho_gas);
+    let r_mix0 = (rho_nc * r_nc + rho_h2 * r_h2) / rho_g_eff;
+    return sqrt(1.40 * max(100.0, r_mix0) * clamp(t_eq, 200.0, 3500.0));
+  }
   let r_gas_mix = select(r_nc, (rho_nc * r_nc + rho_h2 * r_h2) / max(1e-4, rho_gas), rho_gas > 1e-4);
   let c_gas = sqrt(1.40 * max(100.0, r_gas_mix) * clamp(t_eq, 200.0, 3500.0));
-  if (rho_h2o <= 1.0e-7) {
-    return c_gas;
-  }
   let c_vap = sqrt(1.30 * R_H2O_VAP * clamp(t_eq, 200.0, 2400.0));
   let c_liq = sqrt(2.5e7 / max(160.0, rho_h2o));
   var c_w = mix(c_vap, c_liq, smoothstep(160.0, 520.0, rho_h2o));
@@ -304,7 +306,7 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
   let c_vap = sqrt(1.30 * R_H2O_VAP * min(t_eq, 2400.0));
   let c_liq = sqrt(2.5e7 / max(160.0, rho_h2o));
   var c_w = mix(c_vap, c_liq, smoothstep(160.0, 520.0, rho_h2o));
-  if (t_eq < t_dew) {
+  if (t_eq < t_dew && rho_h2o >= RHO_VAP_TRIPLE_H2O) {
     let r_l = iapws_rho_liq(t_eq);
     let p_s = iapws_p_sat_pa(t_eq);
     if (rho_h2o >= r_l) {
@@ -318,13 +320,14 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
       c_w = mix(120.0, c_vap, clamp(x_w * 4.0, 0.0, 1.0));
     }
   } else {
-    // Exact continuous ideal-vapor -> saturated-dewpoint -> C1-smooth supercritical Widom branch!
+    // Exact continuous ideal-vapor -> saturated-dewpoint -> C1-smooth supercritical Widom branch
+    // (zero sub-triple trace-vapor cliff & zero rho=322 supercritical step!)
     let p_dew = select(rho_h2o * R_H2O_VAP * t_dew, iapws_p_sat_pa(t_dew), rho_h2o >= RHO_VAP_TRIPLE_H2O);
     let p_comp_sup = select(0.0, 2.5e7 * ((rho_h2o - 322.0) / 322.0), rho_h2o > 322.0);
-    p_w = p_dew + p_comp_sup + rho_h2o * R_H2O_VAP * iapws_z_sat(t_dew) * (t_eq - t_dew);
+    let z_sup = select(1.0, iapws_z_sat(t_dew), rho_h2o >= RHO_VAP_TRIPLE_H2O);
+    p_w = max(0.0, p_dew + p_comp_sup + rho_h2o * R_H2O_VAP * z_sup * (t_eq - t_dew));
     let f_dense = smoothstep(160.0, 520.0, rho_h2o);
-    let f_sup_t = smoothstep(T_CRIT_H2O - 15.0, T_CRIT_H2O + 15.0, t_eq);
-    x_w = mix(select(0.0, 1.0, rho_h2o < 322.0), 1.0 - f_dense, f_sup_t);
+    x_w = select(1.0 - f_dense, 1.0, t_eq < T_CRIT_H2O);
   }
 
   let p_gas = (rho_nc * r_nc + rho_h2 * r_h2) * t_eq;

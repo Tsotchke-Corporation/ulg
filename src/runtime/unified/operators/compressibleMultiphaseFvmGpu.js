@@ -440,17 +440,17 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       let eq_f = 1.0 - exp(-min(0.4, 3.0 * dt));
       let p_cur_fb = c0.prim.x;
       if (p_cur_fb > p_atm + 50.0) {
-        // Open Kylchap chimney vents ONLY fluid/gas species (solid coal cons1_n.y stays on the grate!)
+        // Open Kylchap chimney vents ONLY fluid/gas species at exact open-system specific enthalpy h = e + P/rho!
         let frac_out = min(0.25, (1.0 - p_atm / p_cur_fb) * eq_f);
         let keep_g = 1.0 - frac_out;
         let dm_out = rho_fluid * frac_out;
         let rho_pre = max(0.05, cons0_n.x);
         let rho_next = max(0.05, cons1_n.y + rho_fluid * keep_g);
-        let e_spec = cons1_n.x / rho_pre;
+        let h_spec = (cons1_n.x + p_cur_fb) / rho_pre;
         cons0_n = vec4<f32>(rho_next, cons0_n.yzw * (rho_next / rho_pre));
         cons1_n.z = cons1_n.z * keep_g;
         cons1_n.w = cons1_n.w * keep_g;
-        cons1_n.x = max(rho_next * 5.0e3, cons1_n.x - dm_out * e_spec);
+        cons1_n.x = max(rho_next * 5.0e3, cons1_n.x - dm_out * h_spec);
       } else if (p_cur_fb < p_atm - 50.0 && rho_h2o_fb < 0.05) {
         // Open ashpan draft draws fresh 1-atm O2/N2 air at exact open-system atmospheric enthalpy cp * T_amb!
         let frac_in = min(0.25, (p_atm / max(1.0e3, p_cur_fb) - 1.0) * eq_f);
@@ -760,10 +760,14 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     // Step 0 uses conservative analytical EOS ceiling (incl. 4,500 m/s hot H2 ceiling on rxnMode==2);
     // once hydrated by live GPU `maxWaveSpeedMs`, tightens cleanly with 1.35x + 120 m/s headroom while
     // immediately engaging H2 sound-speed ceiling if Baker-Just oxidation activates (maxTempK > 1050 || H2 > 1e-4)!
-    const hotH2Active = rxnM === 2 && (!lastMetrics.hasReadback || lastMetrics.maxTempK > 1050.0 || lastMetrics.totalSpecies2Kg > 1e-4);
+    const hotH2Active = rxnM === 2 && (!lastMetrics.hasReadback || lastMetrics.maxTempK > 950.0 || lastMetrics.totalSpecies2Kg > 1e-4);
     const coldCeiling = w.eosMode === 2 ? 880.0 : (w.eosMode === 1 ? 2405.0 : (hotH2Active ? 4500.0 : 1205.0));
+    // Safe hydrated acoustic floor prevents explicit CFL excursions across unread steps during rapid heating / Baker-Just H2 onset!
+    const hydratedFloor = rxnM === 2
+      ? (hotH2Active ? 4500.0 : 2400.0)
+      : (w.eosMode === 1 ? 1400.0 : (rxnM === 1 ? 1150.0 : 520.0));
     const cRef = lastMetrics.hasReadback
-      ? Math.max(lastMetrics.maxWaveSpeedMs * 1.35 + 120.0, cCap + (hotH2Active ? 4500.0 : 380.0))
+      ? Math.max(lastMetrics.maxWaveSpeedMs * 1.35 + 120.0, cCap + hydratedFloor)
       : (cCap + coldCeiling);
     const maxStableDt = 0.28 * minDx / cRef;
     const autoSub = Math.max(nSub, Math.ceil(dtS / maxStableDt));

@@ -564,22 +564,26 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
       let ph = fc_s.z;
       let open_w = smoothstep(0.15, 0.85, fc_s.w);
       if (eos_mode == 0u) {
-        let nc00 = mix(fluid_cells[i000].cons1.y + fluid_cells[i000].cons1.z + fluid_cells[i000].cons1.w,
-                       fluid_cells[i100].cons1.y + fluid_cells[i100].cons1.z + fluid_cells[i100].cons1.w, fx);
-        let nc10 = mix(fluid_cells[i010].cons1.y + fluid_cells[i010].cons1.z + fluid_cells[i010].cons1.w,
-                       fluid_cells[i110].cons1.y + fluid_cells[i110].cons1.z + fluid_cells[i110].cons1.w, fx);
-        let nc01 = mix(fluid_cells[i001].cons1.y + fluid_cells[i001].cons1.z + fluid_cells[i001].cons1.w,
-                       fluid_cells[i101].cons1.y + fluid_cells[i101].cons1.z + fluid_cells[i101].cons1.w, fx);
-        let nc11 = mix(fluid_cells[i011].cons1.y + fluid_cells[i011].cons1.z + fluid_cells[i011].cons1.w,
-                       fluid_cells[i111].cons1.y + fluid_cells[i111].cons1.z + fluid_cells[i111].cons1.w, fx);
+        // Exact ABI parity with eval_cell_eos: in nuclear worlds (has_n, Baker-Just rxn_mode=2), solid ZrO2 (cons1.y)
+        // is tracked out-of-band (already subtracted from cons0.x), whereas in combustion worlds (!has_n, rxn_mode=1)
+        // solid coal (cons1.y) is part of total cons0.x!
+        let c_y_w = select(1.0, 0.0, has_n);
+        let nc00 = mix(fluid_cells[i000].cons1.y * c_y_w + fluid_cells[i000].cons1.z + fluid_cells[i000].cons1.w,
+                       fluid_cells[i100].cons1.y * c_y_w + fluid_cells[i100].cons1.z + fluid_cells[i100].cons1.w, fx);
+        let nc10 = mix(fluid_cells[i010].cons1.y * c_y_w + fluid_cells[i010].cons1.z + fluid_cells[i010].cons1.w,
+                       fluid_cells[i110].cons1.y * c_y_w + fluid_cells[i110].cons1.z + fluid_cells[i110].cons1.w, fx);
+        let nc01 = mix(fluid_cells[i001].cons1.y * c_y_w + fluid_cells[i001].cons1.z + fluid_cells[i001].cons1.w,
+                       fluid_cells[i101].cons1.y * c_y_w + fluid_cells[i101].cons1.z + fluid_cells[i101].cons1.w, fx);
+        let nc11 = mix(fluid_cells[i011].cons1.y * c_y_w + fluid_cells[i011].cons1.z + fluid_cells[i011].cons1.w,
+                       fluid_cells[i111].cons1.y * c_y_w + fluid_cells[i111].cons1.z + fluid_cells[i111].cons1.w, fx);
         let rho_non_h2o = mix(mix(nc00, nc10, fy), mix(nc01, nc11, fy), fz);
         let rho_h2o_s = max(0.0, rho - rho_non_h2o);
         let liq_w = clamp((rho_h2o_s - 40.0) / 650.0, 0.0, 1.0) * (1.0 - ph) * open_w;
         let vap_w = clamp(ph * (rho_h2o_s / 8.0), 0.0, 1.0) * open_w;
         let flame_w = select(vec3<f32>(0.0), ulg_planck_emission_lin(T) * open_w, T > 850.0);
-        let is_nuc_vol = (vol_mode == 3u);
-        let liq_a = select(0.56, 0.22, is_nuc_vol);
-        let vap_a = select(0.44, 0.24, is_nuc_vol);
+        // Scale deep-core nuclear coolant opacity by physical world has_n (invariant to toggling neutron overlay!)
+        let liq_a = select(0.56, 0.22, has_n);
+        let vap_a = select(0.44, 0.24, has_n);
         sample_rgb += vec3<f32>(0.06, 0.48, 0.90) * liq_w + vec3<f32>(0.92, 0.96, 1.0) * vap_w + flame_w * 1.05;
         sample_a += (liq_w * liq_a + vap_w * vap_a + length(flame_w) * 0.16) * gain * dt_ray;
       } else if (eos_mode == 2u) {

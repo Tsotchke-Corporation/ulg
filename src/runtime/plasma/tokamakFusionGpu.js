@@ -5,7 +5,7 @@
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Full-M exact-Neumann SPD SC+Eddy
 //     circuit, 3D Dedner GLM resistive induction, conservative anisotropic Braginskii with continuous 1/B^2
-//     transport, exact 3-fuel Bosch-Hale (D-T / D-D / D-3He), Coronal-W quench, & RK2 guiding-center alphas!
+//     transport, exact 3-fuel Bosch-Hale (D-T / D-D / D-3He), Coronal-W quench, & RK4 guiding-center alphas!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): 60 mm 316LN toroidal vacuum vessel + 25 mm W divertor ring!
 
 import { createTokamakUnifiedAssembly } from '../unified/assemblies/tokamakAssembly.js';

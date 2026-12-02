@@ -5,7 +5,7 @@
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Disruption-free I_p === 0 MA
 //     3D helical field, GLM div(B) cleaning, conservative Braginskii with continuous 1/B^2 transport,
-//     3-fuel Bosch-Hale fusion, & RK2 guiding-center alphas!
+//     3-fuel Bosch-Hale fusion, & RK4 guiding-center alphas!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Twisted 3D 45 mm 316LN stellarator vacuum vessel shell!
 
 import { createStellaratorUnifiedAssembly } from '../unified/assemblies/stellaratorAssembly.js';

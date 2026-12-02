@@ -326,11 +326,13 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
     let p_comp_sup = select(0.0, 2.5e7 * ((rho_h2o - 322.0) / 322.0), rho_h2o > 322.0);
     let z_sup = select(1.0, iapws_z_sat(t_dew), rho_h2o >= RHO_VAP_TRIPLE_H2O);
     p_w = max(0.0, p_dew + p_comp_sup + rho_h2o * R_H2O_VAP * z_sup * (t_eq - t_dew));
-    let f_dense = smoothstep(160.0, 520.0, rho_h2o);
-    // Smooth above-T_crit Widom transition: zero step across T = T_CRIT_H2O for all rho != 322 AND C1-smooth across rho = 322 above T_crit!
+    // Temperature-widening C1-smooth Widom density transition above T_crit:
+    // continuous across T = T_CRIT_H2O for all rho != 322 AND strictly C1-smooth across rho = 322 for ALL T > T_CRIT_H2O!
     let f_sup_t = smoothstep(T_CRIT_H2O, T_CRIT_H2O + 35.0, t_eq);
     let x_sub = select(0.0, 1.0, rho_h2o < 322.0);
-    x_w = mix(x_sub, 1.0 - f_dense, f_sup_t);
+    let hw_sup = 180.0 * f_sup_t;
+    let hw_safe = max(1.0e-3, hw_sup);
+    x_w = select(x_sub, 1.0 - smoothstep(322.0 - hw_safe, 322.0 + hw_safe, rho_h2o), hw_sup > 1.0e-3);
   }
 
   let p_gas = (rho_nc * r_nc + rho_h2 * r_h2) * t_eq;

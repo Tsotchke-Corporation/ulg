@@ -137,9 +137,15 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         const bPhi = bInitRefT * (R0 / R);
         const phi = Math.atan2(cz, cx);
         const rEll2 = dR * dR + (cy / kappa) * (cy / kappa);
-        const iMaxA = Math.max(0.5, params.plasmaCurrentMA) * 1e6;
-        // Exact Ampere-normalized Solov'ev flux factor: 2*kappa/(kappa^2+1) ensures integral(B_pol . dl) === mu0 * I_p!
-        const fPsi = ((4e-7 * Math.PI * iMaxA * R0 * ((2.0 * kappa) / (kappa * kappa + 1.0))) / (2.0 * Math.PI * Math.max(a0 * a0, rEll2)));
+        const iMaxA = ipInitRefMA * 1e6;
+        // Exact finite-aspect-ratio toroidal Solov'ev Ampere contour normalization:
+        // integral_LCFS (B_pol . dl) === mu0 * I_p to machine precision at ALL (kappa, eps = a0/R0) AND div(B) === 0!
+        const eps2 = eps * eps;
+        const sqEps = Math.sqrt(Math.max(1e-4, 1.0 - eps2));
+        const ampEllipDenom = eps2 > 1e-6
+          ? ((kappa * (1.0 / sqEps - 1.0) + (1.0 / kappa) * (1.0 - sqEps)) / eps2)
+          : (0.5 * (kappa + 1.0 / kappa));
+        const fPsi = ((4e-7 * Math.PI * iMaxA * R0) / (2.0 * Math.PI * Math.max(a0 * a0, rEll2) * ampEllipDenom));
         const bRPol = -(cy / (kappa * kappa)) * (fPsi / R);
         const bYPol = dR * (fPsi / R);
         const eR = [Math.cos(phi), 0, Math.sin(phi)];

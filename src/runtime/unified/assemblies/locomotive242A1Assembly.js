@@ -362,7 +362,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   }
   function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen, { upload = true } = {}) {
     const dt = Math.max(1e-4, Math.min(0.15, dtS));
-    const slipstreamVx = -Math.sign(speedMs || 1) * Math.max(1.2, Math.abs(speedMs) * 0.28);
+    // Smooth continuous ambient breeze + true relative slipstream (C-infinity across speedMs = 0, reverses cleanly!)
+    const slipstreamVx = -0.6 - speedMs * 0.28;
     // Emit live Kylchap chimney exhaust proportional to live GPU steamFlowKgS & coalBurnKgS (0 when cold!)
     const activeSteam = bar > 0.25 && steamFlowKgS > 0.04;
     const activeSmoke = fireboxTempK > 720.0 && coalBurnKgS > 0.004;

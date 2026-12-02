@@ -586,15 +586,18 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
         (zp.b_psi.w - zm.b_psi.w) / (2.0 * dz)
       );
       let grad_psi = select(grad_psi_raw, scale_b_tor_pol(grad_psi_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
-      let lap_b = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
-                + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
-                + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
+      let lap_b_raw = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
+                    + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
+                    + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
+      // Project discrete Cartesian lap(B_pol) back onto the local poloidal plane in tori so azimuthal
+      // curvature of e_R(phi) never leaks secular toroidal Delta B_phi into external superconducting TF B_tor!
+      let lap_b = select(lap_b_raw, scale_b_tor_pol(lap_b_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
       let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
                   + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
                   + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
-      // Confined core plasma channel (ne_base > 0.45e20 in torus, ne > 1e18 in Cartesian box) carries Spitzer J_phi
-      // at ALL temperatures (allowing genuine cold-quench resistive current decay while excluding exterior neutral SOL cells!)
-      let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5 && (!is_torus || ne_base > 0.45e20));
+      // Confined plasma channel (live ne > 2e18 across all operating densities 0.20..3.5e20, excluding 1e16 neutral SOL!)
+      // carries Spitzer resistive diffusion at ALL temperatures (allowing genuine cold-quench resistive current decay!)
+      let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 2e18 && mp.p2.w <= 0.5);
       let d_glm = 0.22 * ch * min_dx;
 
       b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
@@ -1115,7 +1118,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const kParReq = Math.max(0.0, Number(opts.kappaPar ?? state.kappaPar) || 0);
     // Skip GLM substepping on vacuum current-free Stellarators (fieldPeriods > 0), while respecting explicit Braginskii diffusion CFL!
     const maxGlmDt = (mhdOn && fieldPeriodsVal <= 0.5) ? (0.18 * minDx / chReq) : dtS;
-    const maxDiffDt = (thermalOn && kParReq > 1.0) ? ((0.08 * minDx * minDx) / kParReq) : dtS;
+    const maxDiffDt = (thermalOn && kParReq > 1e-6) ? ((0.08 * minDx * minDx) / kParReq) : dtS;
     const nSub = Math.max(
       Math.max(1, Math.trunc(opts.substeps ?? state.substeps)),
       Math.min(32, Math.ceil(dtS / Math.max(1e-7, Math.min(maxGlmDt, maxDiffDt))))

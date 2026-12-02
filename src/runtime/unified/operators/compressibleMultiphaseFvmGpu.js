@@ -74,7 +74,7 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
     }
     return eval_iapws_water_steam_eos(rho, e_int);
   } else if (mode == 2u) {
-    return eval_flibe_salt_eos(rho, e_int);
+    return eval_flibe_salt_eos(rho, e_int, cons1.z);
   }
   // Mode 1: Multi-species combustion/flue gas (N2/O2/CO2/H2O/H2) — Dalton mixture R_mix!
   let y_h2 = clamp(cons1.w / rho, 0.0, 1.0);
@@ -105,11 +105,13 @@ fn rusanov_face_flux(
   ax: u32,
   d_ax: f32,
   visc: f32,
-  k_th: f32
+  k_th: f32,
+  p_wall_self: f32,
+  dt: f32
 ) -> FaceFlux {
   let eos_mode_f = u32(round(grid.mode_p.x));
   // Pure solid FLiBe crystal barrier (f_liq == 0) stops convective mixing while allowing Fourier conduction;
-  // cover-gas cells naturally have f_liq == 1.0 from eval_flibe_salt_eos (zero density-threshold hacks!).
+  // cover-gas cells naturally have f_liq == 1.0 from eval_flibe_salt_eos.
   let liq_gate = select(1.0, min(cL.prim.z, cR.prim.z), eos_mode_f == 2u);
   let open_f = clamp(min(openL, openR) * liq_gate, 0.0, 1.0);
 
@@ -151,18 +153,30 @@ fn rusanov_face_flux(
   let f_open0 = 0.5 * (fl0 + fr0) - 0.5 * lam * (cR.cons0 - cL.cons0);
   let f_open1 = 0.5 * (fl1 + fr1) - 0.5 * lam * (cR.cons1 - cL.cons1);
 
-  // Blocked (solid-shell) face: zero mass/species transfer, pure specular pressure balance!
-  let p_wall = 0.5 * (pL + pR);
+  // Blocked (solid-shell) face: exact one-sided specular pressure p_wall_self so sealed walls
+  // NEVER leak pressure into exterior ambient air; shell Op 2 reacts exact (p_in - p_out) * A!
   var pw_vec = vec3<f32>(0.0);
-  if (ax == 0u) { pw_vec.x = p_wall; }
-  else if (ax == 1u) { pw_vec.y = p_wall; }
-  else { pw_vec.z = p_wall; }
+  if (ax == 0u) { pw_vec.x = p_wall_self; }
+  else if (ax == 1u) { pw_vec.y = p_wall_self; }
+  else { pw_vec.z = p_wall_self; }
   let f_wall0 = vec4<f32>(0.0, pw_vec);
   let f_wall1 = vec4<f32>(0.0);
 
-  // Viscous momentum diffusion & Fourier heat conduction (strictly conservative across face!)
+  // Viscous momentum diffusion & strictly conservative Fourier heat conduction (telescoping F_plus(L) === F_minus(R)!)
+  // For thin-wall Hastelloy-N MSR Freeze Plug neck (eos_mode==2, aux.w > 1.0 on plug cell, salt present in BOTH cells):
+  // conduct conservatively from the live core salt above with ZERO phantom external blowtorch heat source!
+  var k_eff = k_th;
+  if (eos_mode_f == 2u) {
+    let saltL = max(0.0, cL.cons0.x - cL.cons1.z);
+    let saltR = max(0.0, cR.cons0.x - cR.cons1.z);
+    let k_neck = max(cL.aux.w, cR.aux.w);
+    if (k_neck > 1.0 && saltL > 200.0 && saltR > 200.0) {
+      let k_stab = 0.10 * min(saltL, saltR) * 2386.0 * d_ax * d_ax / max(1e-6, dt);
+      k_eff = min(k_stab, max(k_th, k_neck));
+    }
+  }
   let visc_flux = -visc * (uR - uL) / max(1e-4, d_ax) * open_f;
-  let cond_flux = -k_th * (tR - tL) / max(1e-4, d_ax);
+  let cond_flux = -k_eff * (tR - tL) / max(1e-4, d_ax);
 
   var out: FaceFlux;
   out.f0 = mix(f_wall0, f_open0, open_f) + vec4<f32>(0.0, visc_flux);
@@ -216,8 +230,13 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if ((bc_mask & 1u) != 0u) {
       cR.cons0.y = -c0.cons0.y;
     }
-    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 0u, dx, visc, k_th);
-    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 0u, dx, visc, k_th);
+    if ((bc_mask & 16u) != 0u) {
+      // Twin-loop hydraulic midplane partition (independent Left/Right pressure-tube loops, zero sideways water cross-flow!)
+      if (ix == (nx / 2u)) { oL = 0.0; }
+      if (ix + 1u == (nx / 2u)) { oR = 0.0; }
+    }
+    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 0u, dx, visc, k_th, c0.prim.x, dt);
+    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 0u, dx, visc, k_th, c0.prim.x, dt);
     d_cons0 = d_cons0 - (f_plus.f0 - f_minus.f0) * (dt / dx);
     d_cons1 = d_cons1 - (f_plus.f1 - f_minus.f1) * (dt / dx);
   }
@@ -239,6 +258,15 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       let iR = cidx(ix, iy + 1u, iz);
       cR = cells_in[iR];
       oR = cell_open_frac(iR, cR.prim.w);
+    } else if ((bc_mask & 8u) != 0u && c0.aux.y > 0.5) {
+      // Subsonic Riemann pressure-regulated steam-drum header BC (Toro 2009):
+      // zero-gradient (rho, E) gives exact zero spurious flux at P == p_out, while boiling
+      // overpressure (P > p_out) drives genuine upward steam-water outflow into the drum!
+      let p_out = max(1000.0, fp.p1.w);
+      cR.cons0 = vec4<f32>(c0.cons0.x, c0.cons0.y, max(0.0, c0.cons0.z), c0.cons0.w);
+      cR.cons1 = c0.cons1;
+      cR.prim = vec4<f32>(p_out, c0.prim.y, c0.prim.z, 1.0);
+      oR = 1.0;
     } else if ((bc_mask & 2u) != 0u) {
       cR.cons0.z = -c0.cons0.z;
     } else if ((bc_mask & 8u) != 0u) {
@@ -251,8 +279,8 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cR.prim = vec4<f32>(p_out, t_out, 1.0, 1.0);
       oR = 1.0;
     }
-    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 1u, dy, visc, k_th);
-    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 1u, dy, visc, k_th);
+    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 1u, dy, visc, k_th, c0.prim.x, dt);
+    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 1u, dy, visc, k_th, c0.prim.x, dt);
     d_cons0 = d_cons0 - (f_plus.f0 - f_minus.f0) * (dt / dy);
     d_cons1 = d_cons1 - (f_plus.f1 - f_minus.f1) * (dt / dy);
   }
@@ -277,8 +305,8 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if ((bc_mask & 4u) != 0u) {
       cR.cons0.w = -c0.cons0.w;
     }
-    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 2u, dz, visc, k_th);
-    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 2u, dz, visc, k_th);
+    let f_minus = rusanov_face_flux(cL, c0, oL, open0, 2u, dz, visc, k_th, c0.prim.x, dt);
+    let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 2u, dz, visc, k_th, c0.prim.x, dt);
     d_cons0 = d_cons0 - (f_plus.f0 - f_minus.f0) * (dt / dz);
     d_cons1 = d_cons1 - (f_plus.f1 - f_minus.f1) * (dt / dz);
   }
@@ -310,17 +338,16 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cp_fluid = select(select(1005.0, 2386.0, eos_mode_c == 2u), 4186.0, eos_mode_c == 0u);
   let rho_cp_est = max(1.0e3, cons0_n.x * cp_fluid);
 
-  // Split HX channels cleanly:
+  // Split HX channels cleanly (translation-invariant grid midpoint ix < nx/2, zero world-origin anchor!):
   //   aux.y in (0.5, 1.5) -> port HX (RBMK left/right MCP loops or MSR Freeze Plug air blower or Loco steam dome)
   //   aux.y >= 1.5        -> MSR primary core HX (hx_core_h_w_m3k, distinct from Freeze Plug blower!)
   var hx_h_eff = 0.0;
-  let cx_pos = grid.origin_dt.x + (f32(ix) + 0.5) * dx;
   if (c0.aux.y >= 1.5) {
     hx_h_eff = max(0.0, fp.p3.x);
   } else if (c0.aux.y > 0.5) {
-    if (cx_pos < 0.0 && fp.p1.y >= 0.0) {
+    if (ix < (nx / 2u) && fp.p1.y >= 0.0) {
       hx_h_eff = fp.p1.y;
-    } else if (cx_pos >= 0.0 && fp.p1.z >= 0.0) {
+    } else if (ix >= (nx / 2u) && fp.p1.z >= 0.0) {
       hx_h_eff = fp.p1.z;
     } else {
       hx_h_eff = max(0.0, fp.p3.z);
@@ -338,11 +365,12 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (rxn_mode == 1u) {
     let in_firebox = c0.aux.w > 0.5;
     let allow_rxn = in_firebox || (eos_mode_c == 1u);
-    // Live GPU coal stoker + O2 draft replenishment into active combustion firebox cells (aux.w > 0.5)!
+    // Live GPU coal stoker + O2 draft replenishment into active combustion firebox cells (aux.w > 0.5),
+    // keeping species mass fractions strictly <= total cell gas density (zero species > rho overshoot)!
     if (in_firebox && fp.p2.w > 0.0) {
       let dm_feed = fp.p2.w * dt;
-      cons1_n.y = min(2.0, cons1_n.y + dm_feed);
-      cons1_n.z = min(6.0, cons1_n.z + dm_feed * (31.998 / 12.011));
+      cons1_n.y = min(cons0_n.x * 0.25, cons1_n.y + dm_feed);
+      cons1_n.z = min(cons0_n.x * 0.70, cons1_n.z + dm_feed * (31.998 / 12.011));
     }
     if (allow_rxn && t_cur > 720.0) {
       // Bituminous Coal Oxidation: C + O2 -> CO2 (dH = -393.5 kJ/mol = 32.79 MJ/kg C)
@@ -413,12 +441,13 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   cells_out[idx] = out_cell;
 }
 
-// Cooperative @workgroup_size(64) exact global fluid conservation & thermodynamic reduction
-// Workgroup storage = 4 * 64 * 16 B = 4,096 B <= 16,384 B (Apple Metal safe).
+// Cooperative @workgroup_size(64) exact global fluid conservation, thermodynamic & max wave-speed reduction
+// Workgroup storage = (4 * 16 + 4) * 64 B = 4,352 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // mass, energy, sum_P, max_P
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // sum_T, max_T, sum_phase, total_species2 (H2/CO2)
 var<workgroup> sh_m2: array<vec4<f32>, 64>; // hx_sum_T, hx_sum_phase, hx_weight_sum, lower_zone_mass
 var<workgroup> sh_m3: array<vec4<f32>, 64>; // hx_sum_P, rxn_sum_T, rxn_weight_sum, liq_cell_cnt
+var<workgroup> sh_mw: array<f32, 64>;       // max(|u| + c_sound) live physical Rusanov wave speed!
 
 @compute @workgroup_size(64)
 fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -444,6 +473,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var rxn_w = 0.0;
   var liq_cnt = 0.0;
   var low_mass = 0.0;
+  var max_wave = 0.0;
   let y_split = max(1u, ny / 3u);
 
   for (var i = lidx; i < n_cells; i = i + 64u) {
@@ -457,6 +487,9 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     max_t = max(max_t, c.prim.y);
     sum_ph = sum_ph + c.prim.z;
     tot_s2 = tot_s2 + c.cons1.w * vol;
+    let eos_c = eval_cell_eos(c.cons0, c.cons1, c.aux.w, grid.mode_p.x);
+    let u_c = length(c.cons0.yzw) / max(0.02, c.cons0.x);
+    max_wave = max(max_wave, u_c + eos_c.w);
     let hw = select(0.0, 1.0, c.aux.y > 0.5 && c.aux.y < 1.5);
     if (hw > 0.0) {
       hx_t = hx_t + c.prim.y * hw;
@@ -481,6 +514,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_m1[lidx] = vec4<f32>(sum_t, max_t, sum_ph, tot_s2);
   sh_m2[lidx] = vec4<f32>(hx_t, hx_ph, hx_w, low_mass);
   sh_m3[lidx] = vec4<f32>(hx_p, rxn_t, rxn_w, liq_cnt);
+  sh_mw[lidx] = max_wave;
   workgroupBarrier();
 
   var stride = 32u;
@@ -494,6 +528,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_m1[lidx] = vec4<f32>(a1.x + b1.x, max(a1.y, b1.y), a1.z + b1.z, a1.w + b1.w);
       sh_m2[lidx] = a2 + b2;
       sh_m3[lidx] = sh_m3[lidx] + sh_m3[lidx + stride];
+      sh_mw[lidx] = max(sh_mw[lidx], sh_mw[lidx + stride]);
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -506,7 +541,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[0] = vec4<f32>(sh_m0[0].x, sh_m0[0].y, sh_m0[0].z * inv_n, sh_m0[0].w);
     metrics_out[1] = vec4<f32>(sh_m1[0].x * inv_n, sh_m1[0].y, sh_m1[0].z * inv_n, sh_m1[0].w);
     metrics_out[2] = vec4<f32>(sh_m2[0].x * inv_hw, sh_m2[0].y * inv_hw, sh_m2[0].w / max(1e-6, sh_m0[0].x), sh_m3[0].x * inv_hw);
-    metrics_out[3] = vec4<f32>(sh_m3[0].y * inv_rw, sh_m3[0].z, sh_m3[0].w, 0.0);
+    metrics_out[3] = vec4<f32>(sh_m3[0].y * inv_rw, sh_m3[0].z, sh_m3[0].w, sh_mw[0]);
   }
 }
 `;
@@ -604,7 +639,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     lowerThirdMassFrac: 0,
     hxZoneMeanPressurePa: 0,
     fireboxMeanTempK: 0,
-    liquidCellCount: 0
+    liquidCellCount: 0,
+    maxWaveSpeedMs: 0
   };
   let readInFlight = false;
 
@@ -631,10 +667,12 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     const nSub = Math.max(1, Math.trunc(opts.substeps ?? state.substeps));
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
     const cCap = Math.max(20.0, Number(opts.cflAcousticCap ?? state.cflAcousticCap));
-    // Exact TVD 3D explicit CFL using true physical acoustic speed -> NEVER silently truncate dtS!
-    const eosAcousticFloor = w.eosMode === 2 ? 260.0 : 540.0;
-    const cRef = Math.max(cCap, eosAcousticFloor);
-    const maxStableDt = 0.14 * minDx / cRef;
+    // Exact unsplit 3D explicit Rusanov CFL (3 * lam * subDt / minDx <= 0.84 < 1.0 unconditionally!):
+    // uses true physical EOS sound-speed ceiling + live GPU-reduced max(|u| + c_sound) — ZERO silent dt truncation!
+    const eosAcousticFloor = w.eosMode === 2 ? 780.0 : 1280.0;
+    const liveWaveBound = lastMetrics.hasReadback ? (lastMetrics.maxWaveSpeedMs * 1.15) : 0.0;
+    const cRef = Math.max(cCap + 260.0, eosAcousticFloor, liveWaveBound);
+    const maxStableDt = 0.28 * minDx / cRef;
     const autoSub = Math.max(nSub, Math.ceil(dtS / maxStableDt));
     state._resolvedSubsteps = autoSub;
     const subDt = dtS / autoSub; // Guaranteed: autoSub * subDt === dtS (ZERO silent time truncation!)
@@ -700,7 +738,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
             lowerThirdMassFrac: f[10],
             hxZoneMeanPressurePa: f[11],
             fireboxMeanTempK: f[12],
-            liquidCellCount: Math.round(f[14])
+            liquidCellCount: Math.round(f[14]),
+            maxWaveSpeedMs: f[15]
           };
         } finally {
           readInFlight = false;

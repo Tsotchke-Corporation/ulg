@@ -6,7 +6,7 @@
 //   1. Tokamak Fusion Reactor (`tokamak`)
 //   2. 3D Helical Stellarator (`stellarator`)
 //   3. Circular Particle Accelerator / Collider (`accelerator`)
-//   4. Chernobyl-Style RBMK-1000 Fission + Live Dynamics WCSPH Steam Chambers (`rbmk`)
+//   4. Chernobyl-Style RBMK-1000 Fission + Unified IAPWS-97 FVM Steam Cycle (`rbmk`)
 //   5. Thorium Molten Salt Reactor — LFTR / MSR (`msr`)
 
 import '../styles/ulgRetroTheme.css';
@@ -75,7 +75,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Full-scale D–T tokamak (R₀=6.2 m, a=2.0 m, B₀=5.3 T, I_p=15 MA, P_aux=50 MW): q_95 ≈ 3.0 stable H-mode burning plasma generating ~500+ MW fusion power, 3.5 MeV alpha self-heating & ⁶Li tritium breeding (TBR > 1.1).',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
     toroidalFieldB0T: 5.3, plasmaCurrentMA: 15.0, electronDensity1e20: 1.0, auxHeatingMW: 50.0, initialCoreTempKev: 16.5,
-    allowRespawn: true, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+    li6EnrichmentFrac: 0.60, cutawayDeg: 250
   },
   {
     id: 'sparc-high-field',
@@ -85,7 +85,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Compact high-field REBCO tokamak (R₀=1.85 m, a=0.57 m, B₀=12.2 T, I_p=8.7 MA, n_e=3.1×10²⁰ m⁻³): intense B⁴ fusion power density reaches Q > 8 inside a compact 22 m³ chamber.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 1.85, minorRadiusM: 0.57, elongationKappa: 1.97, triangularityDelta: 0.54,
     toroidalFieldB0T: 12.2, plasmaCurrentMA: 8.7, electronDensity1e20: 3.1, auxHeatingMW: 11.0, initialCoreTempKev: 15.5,
-    allowRespawn: true, li6EnrichmentFrac: 0.65, cutawayDeg: 250
+    li6EnrichmentFrac: 0.65, cutawayDeg: 250
   },
   {
     id: 'd-he3-aneutronic',
@@ -95,7 +95,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Advanced D + ³He → ⁴He + p (18.35 MeV, 98% charged!) at B₀=14.0 T & T_i ≈ 62 keV: near-zero 14 MeV neutron wall load while synchrotron & Bremsstrahlung challenge confinement.',
     fuel: TOKAMAK_FUELS.DHe3, majorRadiusM: 5.4, minorRadiusM: 1.7, elongationKappa: 1.80, triangularityDelta: 0.42,
     toroidalFieldB0T: 14.0, plasmaCurrentMA: 19.0, electronDensity1e20: 1.4, auxHeatingMW: 110.0, initialCoreTempKev: 62.0,
-    allowRespawn: true, li6EnrichmentFrac: 0.30, cutawayDeg: 250
+    li6EnrichmentFrac: 0.30, cutawayDeg: 250
   },
   {
     id: 'disruption-tungsten',
@@ -105,17 +105,17 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Overdriven I_p=22.5 MA pushes safety factor q_95 < 2.0, triggering m=2/n=1 MHD kink collapse! Heat flux floods the Gate 1–2 Tungsten (W, T_m=3,695 K) divertor, making it blaze incandescent & sputter W impurities.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
     toroidalFieldB0T: 4.2, plasmaCurrentMA: 22.5, electronDensity1e20: 1.45, auxHeatingMW: 95.0, initialCoreTempKev: 14.5,
-    allowRespawn: true, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+    li6EnrichmentFrac: 0.60, cutawayDeg: 250
   },
   {
     id: 'null-field-test',
     facility: 'tokamak',
     name: 'Null-Field Ballistic Loss Test (B₀ = 0)',
     tag: 'PROOF: B=0',
-    summary: 'Star Spec honesty verification: turning off magnetic confinement (B₀=0 T, I_p=0 MA, recycling OFF) causes every Relativistic Boris PIC ion to stream straight out into the first wall — proving zero scripted orbits!',
+    summary: 'Star Spec honesty verification: turning off magnetic confinement (B₀=0 T, I_p=0 MA) collapses continuous 1/B² cross-field confinement and sends RK2 guiding-center alphas straight into the first wall — proving zero scripted orbits!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 6.2, minorRadiusM: 2.0, elongationKappa: 1.70, triangularityDelta: 0.33,
     toroidalFieldB0T: 0.0, plasmaCurrentMA: 0.0, electronDensity1e20: 1.0, auxHeatingMW: 0.0, initialCoreTempKev: 12.0,
-    allowRespawn: false, li6EnrichmentFrac: 0.60, cutawayDeg: 250
+    li6EnrichmentFrac: 0.60, cutawayDeg: 250
   },
 
   // ---- 2. 3D Helical Stellarator ----
@@ -124,20 +124,20 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'stellarator',
     name: 'Wendelstein 7-X Quasi-Isodynamic (N_p=5)',
     tag: 'I_p=0 · QI',
-    summary: '5-field-period quasi-isodynamic stellarator (50 twisted non-planar coils, ZERO plasma current I_p = 0 MA → disruption-free steady-state!). Low helical ripple ε_eff = 0.8% minimizes neoclassical 1/ν loss.',
+    summary: '5-field-period quasi-isodynamic stellarator (ZERO plasma current I_p = 0 MA → disruption-free steady-state!). Low helical ripple ε_eff = 0.8% minimizes neoclassical 1/ν loss.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
     fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.4,
-    auxHeatingMW: 26.0, initialCoreTempKev: 8.5, allowRespawn: true, cutawayDeg: 250
+    auxHeatingMW: 26.0, initialCoreTempKev: 8.5, cutawayDeg: 250
   },
   {
     id: 'helias-reactor-dt',
     facility: 'stellarator',
     name: 'HELIAS 5-B Burning Stellarator (D–T)',
     tag: 'IGNITED · I_p=0',
-    summary: 'Reactor-scale 5-period HTS Quasi-Isodynamic stellarator (R₀=7.8 m, a=1.35 m, B₀=7.2 T, I_p=0 MA): ISS04 confinement + Bosch–Hale α-heating achieves steady-state burning plasma with ZERO disruptions!',
+    summary: 'Reactor-scale 5-period HTS Quasi-Isodynamic stellarator (R₀=7.8 m, a=1.35 m, B₀=7.2 T, I_p=0 MA): 3D GLM-MHD + anisotropic Braginskii transport + Bosch–Hale α-heating achieves steady-state burning plasma with ZERO disruptions!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 7.8, minorRadiusM: 1.35, elongationKappa: 1.90, triangularityDelta: 0.46,
     fieldPeriods: 5, iotaEdge: 0.98, toroidalFieldB0T: 7.2, effectiveRippleEps: 0.007, electronDensity1e20: 1.85,
-    auxHeatingMW: 38.0, initialCoreTempKev: 14.5, allowRespawn: true, cutawayDeg: 250
+    auxHeatingMW: 38.0, initialCoreTempKev: 14.5, cutawayDeg: 250
   },
   {
     id: 'lhd-heliotron',
@@ -147,17 +147,17 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: '10-field-period continuous-helical stellarator (N_p=10, ι_edge = 1.45, higher ripple ε_eff = 4.5%): strong magnetic shear and visible helical-mirror particle trapping compare directly against W7-X QI optimization.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.8, minorRadiusM: 0.92, elongationKappa: 1.75, triangularityDelta: 0.32,
     fieldPeriods: 10, iotaEdge: 1.45, toroidalFieldB0T: 3.6, effectiveRippleEps: 0.045, electronDensity1e20: 1.2,
-    auxHeatingMW: 32.0, initialCoreTempKev: 7.5, allowRespawn: true, cutawayDeg: 250
+    auxHeatingMW: 32.0, initialCoreTempKev: 7.5, cutawayDeg: 250
   },
   {
     id: 'stellarator-null-field',
     facility: 'stellarator',
     name: 'Stellarator Null-Field Proof (B₀ = 0)',
     tag: 'PROOF: B=0',
-    summary: 'Star Spec verification: setting modular coil field B₀ = 0 T & recycling OFF makes all 3D Boris PIC ions fly straight into the twisted vacuum vessel wall — proving genuine 3D helical Lorentz confinement!',
+    summary: 'Star Spec verification: setting modular coil field B₀ = 0 T collapses continuous 1/B² cross-field confinement and drops RK2 guiding-center alphas into the twisted 3D vacuum vessel wall!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
     fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 0.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.2,
-    auxHeatingMW: 0.0, initialCoreTempKev: 8.0, allowRespawn: false, cutawayDeg: 250
+    auxHeatingMW: 0.0, initialCoreTempKev: 8.0, cutawayDeg: 250
   },
 
   // ---- 3. Circular Particle Accelerator / Collider ----
@@ -166,49 +166,49 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'accelerator',
     name: 'LHC 13.6 TeV Proton–Proton Collider',
     tag: 'p⁺+p⁺ · 8.33 T',
-    summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7 TeV proton bunches (γ ≈ 7,460) collide at IP1 & IP2 inside cutaway barrel detectors with live jet showers!',
+    summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7 TeV proton bunches (γ ≈ 7,460) tracked through 248 thick-lens symplectic det(M)=1 FODO cells!',
     species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 270
   },
   {
     id: 'lep-electron-sync',
     facility: 'accelerator',
     name: 'LEP 104 GeV e⁻/e⁺ Synchrotron Light',
     tag: 'e⁻+e⁺ · γ⁴ RAD',
-    summary: 'Relativistic electrons & positrons (γ ≈ 203,000!) in the same 27 km ring lose >3,300 MeV/turn via exact Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!), lighting up golden tangential synchrotron light fans!',
+    summary: 'Relativistic electrons & positrons (γ ≈ 203,000!) in the same 27 km ring lose >3,300 MeV/turn via exact Sands/Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!).',
     species: ACCELERATOR_SPECIES.ELECTRON, circumferenceM: 26658.883, bendingRadiusM: 3096.0,
-    dipoleFieldT: 0.112, quadGradientTM: 3.4, rfVoltageMV: 3500.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+    dipoleFieldT: 0.112, quadGradientTM: 4.5, rfVoltageMV: 3500.0, dipoleQuenchFrac: 0.0,
+    collidingMode: true, cutawayDeg: 270
   },
   {
     id: 'pb-pb-qgp',
     facility: 'accelerator',
     name: '²⁰⁸Pb⁸²⁺ Heavy-Ion QGP Collider',
     tag: 'Pb–Pb · GATE 1',
-    summary: 'Fully stripped Lead-208 ions (Z=82, A=208 derived from Gate 1 deriveNuclearClosure!) accelerated to 5.5 TeV/nucleon (1.15 PeV total center-of-mass!) creating Quark–Gluon Plasma fireballs at IP1 & IP2.',
+    summary: 'Fully stripped Lead-208 ions (Z=82, A=208 derived from Gate 1 deriveNuclearClosure!) accelerated to 5.5 TeV/nucleon (1.15 PeV total center-of-mass!) in the 26.66 km FODO lattice.',
     species: ACCELERATOR_SPECIES.LEAD208, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, allowRespawn: true, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 270
   },
   {
     id: 'acc-dipole-quench',
     facility: 'accelerator',
     name: 'Superconducting Magnet Quench & G=0 Loss',
     tag: 'QUENCH PROOF',
-    summary: 'Star Spec honesty proof: dropping superconducting Dipole match & Quadrupole focusing (G = 0) destroys Courant–Snyder strong focusing and dumps the relativistic beam straight into the glowing Tungsten collimator!',
+    summary: 'Star Spec honesty proof: dropping superconducting Dipole match & Quadrupole focusing (G = 0) destroys Courant–Snyder strong focusing and dumps the relativistic beam straight into the 22 mm Tungsten collimator!',
     species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 0.0, rfVoltageMV: 0.0, dipoleQuenchFrac: 0.78,
-    collidingMode: true, allowRespawn: false, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 270
   },
 
-  // ---- 4. Chernobyl-Style RBMK Fission Reactor + Live Dynamics WCSPH Steam Chambers ----
+  // ---- 4. Chernobyl-Style RBMK Fission Reactor + Unified IAPWS-97 FVM Steam Cycle ----
   {
     id: 'rbmk-nominal-steam',
     facility: 'rbmk',
     name: 'RBMK-1000 Nominal Steam Cycle (3,200 MWth)',
-    tag: 'WCSPH STEAM',
-    summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Material Dynamics WCSPH + DLM Rigid GPU physics! Raise or lower the 21 Boron/Graphite-tip control rods, watch H₂O boil through the Graphite core into the twin horizontal Steam Separator Drums, and drive the spinning 3,000 RPM K-1000 steam turbine.',
+    tag: 'IAPWS-97 FVM',
+    summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Unified 10×10×10 2-Group Implicit Neutronics + IAPWS-97 70-bar FVM Steam + Kirchhoff–Love Zr-2.5%Nb pressure tubes! Raise or lower control rods and monitor live 3D SKALA flux & void.',
     rodInsertionFrac: 0.64, coolantPumpFlowFrac: 1.0, condenserTempK: 180.0,
     initialPowerMW: 3200.0, initialXenonNorm: 0.55, initialVoidFrac: 0.18, initialFuelTempK: 920.0,
     autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
@@ -228,7 +228,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'rbmk',
     name: 'Chernobyl Unit 4 AZ-5 Steam Excursion',
     tag: 'AZ-5 · VOID +4.7β',
-    summary: 'AZ-5 drives the 21 graphite-tipped control rods down into the poisoned low-ORM core: silver graphite displacers enter the bottom water column FIRST → +1.7 $ prompt-critical spike → violent GPU WCSPH steam flash → >13 MPa channel rupture blasts the 2,000-tonne "Elena" shield askew!',
+    summary: 'AZ-5 drives the graphite-tipped control rods down into the poisoned low-ORM core: graphite displacers enter the bottom water column FIRST → prompt-critical spike → violent GPU IAPWS-97 FVM steam flash → channel rupture blasts the 2,000-tonne "Elena" shield!',
     rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
     initialPowerMW: 420.0, initialXenonNorm: 1.25, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: true, cutawayDeg: 235
@@ -258,7 +258,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'msr',
     name: 'Station Blackout & Passive Freeze-Plug Drain',
     tag: 'WALK-AWAY SAFE',
-    summary: `Total loss of power stops pumps & freeze-plug blower: salt heats past ${Math.round(FLIBE_MELT_TEMP_K)} K → bottom Freeze Plug melts automatically → glowing FLiBe pours under real gravity into the air-cooled subcritical Dump Tank, extinguishing fission & freezing solid!`,
+    summary: `Total loss of power stops pumps & freeze-plug blower: salt conducts through the Hastelloy-N neck past ${Math.round(FLIBE_MELT_TEMP_K)} K → bottom Freeze Plug melts automatically → glowing FLiBe pours under real gravity into the Argon-covered subcritical Dump Tank!`,
     gridLoadDemandMW: 500.0, pumpFlowFrac: 0.0, xeSpargeRate: 0.20, initialSaltTempK: 985.0, initialPowerMW: 460.0,
     stationBlackout: true, freezePlugMelted: false, cutawayDeg: 240
   }
@@ -270,46 +270,46 @@ const PRESET_BY_ID = new Map(NUCLEAR_PRESETS.map((p) => [p.id, p]));
 const FACILITY_META = Object.freeze({
   tokamak: {
     label: 'Tokamak Fusion',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Live GPU 3D Boris PIC Ions + Grad–Shafranov X-Point + Glowing W Divertor',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Unified 3D GLM-MHD + Anisotropic Braginskii + RK2 Guiding-Center Alphas + Glowing W Divertor',
     presetsTitle: 'Tokamak Regimes',
     controlsTitle: 'Magnetic Confinement & Fuel',
-    scope1Title: 'Poloidal (R, Z) Flux & Live PIC',
+    scope1Title: 'Poloidal (R, Z) Flux & Live RK2 Alphas',
     scope2Title: 'Lawson Triple Product (n·T·τ_E)',
     scope1Legend: [
-      ['#56d8ff', 'Passing'], ['#e879f9', 'Banana'], ['#facc15', '3.5MeV α'], ['#22c55e', 'W Sputter']
+      ['#facc15', 'Passing α'], ['#e879f9', 'Banana Trap'], ['#f97316', 'Wall Hit']
     ],
     scope2Legend: [['#fb7185', 'D–T Ignition'], ['#38bdf8', 'Q=1 Breakeven'], ['#56f0b8', 'Live Trail']]
   },
   stellarator: {
     label: '3D Helical Stellarator',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 50 Twisted Non-Planar Coils · I_p = 0 Disruption-Free 3D Boris PIC',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · Twisted 3D Helical Vessel · I_p = 0 Disruption-Free 3D GLM-MHD + RK2 Alphas',
     presetsTitle: 'Stellarator Configurations',
     controlsTitle: '3D Helical Coils & Ripple',
     scope1Title: '3D Bean (0°) & Triangle Cross-Section',
-    scope2Title: 'ISS04 Lawson & Sudo Density',
+    scope2Title: '3D MHD Lawson & Sudo Density',
     scope1Legend: [
-      ['#56d8ff', 'Bean φ=0°'], ['#34d399', 'Tri φ=π/Np'], ['#facc15', 'α'], ['#e879f9', 'Ripple Trap']
+      ['#56d8ff', 'Bean φ=0°'], ['#34d399', 'Tri φ=π/Np'], ['#facc15', 'Passing α'], ['#e879f9', 'Helical Trap']
     ],
-    scope2Legend: [['#fb7185', 'D–T Ignition'], ['#38bdf8', 'Q=1 Breakeven'], ['#56f0b8', 'ISS04 Point']]
+    scope2Legend: [['#fb7185', 'D–T Ignition'], ['#38bdf8', 'Q=1 Breakeven'], ['#56f0b8', 'Live MHD Point']]
   },
   accelerator: {
     label: 'Circular Particle Accelerator',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · FODO Strong-Focusing Synchrotron + Nb RF Cavities + IP1/IP2 Jets',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 248-Cell Thick-Lens Symplectic FODO (26.66 km) + Nb SRF + W Collimator',
     presetsTitle: 'Collider & Synchrotron Modes',
     controlsTitle: 'FODO Lattice, RF & Species',
-    scope1Title: 'Transverse Beam (Δr, Δz) & Aperture',
-    scope2Title: 'Beam Energy & Larmor γ⁴ Sync Loss',
+    scope1Title: 'Transverse Beam (x, y) & 22 mm Aperture',
+    scope2Title: 'Beam Survival & Sands/Larmor γ⁴ Sync Loss',
     scope1Legend: [
-      ['#38bdf8', 'CW Beam'], ['#f472b6', 'CCW Beam'], ['#facc15', 'Sync Light'], ['#fb923c', 'Collimator']
+      ['#38bdf8', 'Bunch 1'], ['#f472b6', 'Bunch 2'], ['#fb923c', 'Scraped (22mm)']
     ],
-    scope2Legend: [['#38bdf8', 'Survival %'], ['#facc15', 'Sync Loss'], ['#56f0b8', 'RMS Beam']]
+    scope2Legend: [['#38bdf8', 'Survival %'], ['#facc15', 'Sync Loss'], ['#56f0b8', 'RMS Emittance']]
   },
   rbmk: {
     label: 'Chernobyl RBMK-1000 Facility',
-    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 3D 2-Group GPU Neutronics · 4 Independent Rod Banks (RR/USP/AR/AZ-5) · Twin Open Steam Drums · Real Newton-Euler Elena',
+    hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 10×10×10 3D Implicit 2-Group GPU Neutronics · 4 Rod Banks (RR/USP/AR/AZ-5) · IAPWS-97 FVM Steam · Elena',
     presetsTitle: 'RBMK-1000 Operating Scenarios',
     controlsTitle: '4-Bank Rods, 2-Loop MCPs & AZ-5',
-    scope1Title: 'SKALA 12×12 Live 3D Core Map',
+    scope1Title: 'SKALA 10×10 Live 3D Core Map',
     scope2Title: 'Axial Flux Z-Profile (Floor → Elena)',
     scope1Legend: [
       ['#38bdf8', 'Cherenkov φ₂'], ['#fb923c', 'Hot/Void'], ['#f43f5e', 'RR/AZ5'], ['#facc15', 'USP Bot']
@@ -430,15 +430,17 @@ function drawTokamakPoloidalScope(canvas, eq, tel, sample) {
   }
 
   if (sample && sample.length >= TOKAMAK_PARTICLE_STRIDE_FLOATS) {
+    // Canonical UnifiedTracer layout (8 floats): [x, y, z, energyKeV, vPar, mu, alive, bounceCount]
     const n = Math.floor(sample.length / TOKAMAK_PARTICLE_STRIDE_FLOATS);
     for (let i = 0; i < n; i += 1) {
       const o = i * TOKAMAK_PARTICLE_STRIDE_FLOATS;
       const px = mapX(Math.hypot(sample[o], sample[o + 2]));
       const py = mapY(sample[o + 1]);
       if (px < 2 || px > w - 2 || py < 2 || py > h - 2) continue;
-      const sp = sample[o + 7]; const b = sample[o + 10]; const hit = sample[o + 11];
-      ctx.fillStyle = hit > 0.5 ? '#f97316' : (sp >= 1.5 ? '#22c55e' : (sp > 0.5 ? '#facc15' : (b >= 1 ? '#e879f9' : 'rgba(86,216,255,0.72)')));
-      ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+      const alive = sample[o + 6];
+      const bounces = sample[o + 7];
+      ctx.fillStyle = alive < 0.5 ? '#f97316' : (bounces >= 1.0 ? '#e879f9' : '#facc15');
+      ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
     }
   }
   ctx.fillStyle = light ? '#334155' : '#94a3b8';
@@ -497,15 +499,17 @@ function drawStellaratorPoincareScope(canvas, eq, tel, sample) {
   }
 
   if (sample && sample.length >= STELLARATOR_PARTICLE_STRIDE_FLOATS) {
+    // Canonical UnifiedTracer layout (8 floats): [x, y, z, energyKeV, vPar, mu, alive, bounceCount]
     const n = Math.floor(sample.length / STELLARATOR_PARTICLE_STRIDE_FLOATS);
     for (let i = 0; i < n; i += 1) {
       const o = i * STELLARATOR_PARTICLE_STRIDE_FLOATS;
       const px = mapX(Math.hypot(sample[o], sample[o + 2]));
       const py = mapY(sample[o + 1]);
       if (px < 2 || px > w - 2 || py < 2 || py > h - 2) continue;
-      const sp = sample[o + 7]; const b = sample[o + 10]; const hit = sample[o + 11];
-      ctx.fillStyle = hit > 0.5 ? '#f97316' : (sp > 0.5 ? '#facc15' : (b >= 1 ? '#e879f9' : 'rgba(86,240,184,0.72)'));
-      ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+      const alive = sample[o + 6];
+      const bounces = sample[o + 7];
+      ctx.fillStyle = alive < 0.5 ? '#f97316' : (bounces >= 1.0 ? '#e879f9' : '#facc15');
+      ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
     }
   }
   ctx.fillStyle = light ? '#334155' : '#94a3b8';
@@ -590,14 +594,19 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
   ctx.moveTo(cx, cy - rad - 10); ctx.lineTo(cx, cy + rad + 10); ctx.stroke();
 
   if (sample && sample.length >= ACCELERATOR_PARTICLE_STRIDE_FLOATS) {
+    // Canonical UnifiedBeamParticle layout (12 floats):
+    //   [x_m, px, y_m, py, z_m, delta, s_ring, alive, turns, lostJ, radEv, bunchId]
     const n = Math.floor(sample.length / ACCELERATOR_PARTICLE_STRIDE_FLOATS);
+    const rPipe = 0.022;
     for (let i = 0; i < n; i += 1) {
       const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
-      const role = sample[o + 7];
-      if (role >= 1.5) continue;
-      const dr = sample[o + 8]; const dz = sample[o + 9]; const lost = sample[o + 11];
-      const px = cx + dr * rad; const py = cy - dz * rad;
-      ctx.fillStyle = lost > 0.5 ? '#fb923c' : (role < 0.5 ? 'rgba(56,189,248,0.8)' : 'rgba(244,114,182,0.8)');
+      const dxNorm = Math.max(-1.15, Math.min(1.15, sample[o + 0] / rPipe));
+      const dyNorm = Math.max(-1.15, Math.min(1.15, sample[o + 2] / rPipe));
+      const alive = sample[o + 7];
+      const bunchId = sample[o + 11];
+      const px = cx + dxNorm * rad;
+      const py = cy - dyNorm * rad;
+      ctx.fillStyle = alive < 0.5 ? '#fb923c' : (bunchId < 0.5 ? 'rgba(56,189,248,0.85)' : 'rgba(244,114,182,0.85)');
       ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
     }
   }
@@ -709,7 +718,7 @@ function drawRbmkSkalaCoreMapScope(canvas, skala, tel) {
   ctx.fillStyle = (tel.rupturedChannels || 0) > 0 ? '#f43f5e' : (light ? '#0f766e' : '#56f0b8');
   ctx.fillText(`Rupt: ${tel.rupturedChannels || 0} ch`, rx, 126);
   ctx.fillStyle = light ? '#334155' : '#94a3b8';
-  ctx.fillText('12×12×12 GPU 2-Group', 10, 11);
+  ctx.fillText('10×10×10 GPU 2-Group', 10, 11);
 }
 
 function drawRbmkAxialProfileScope(canvas, skala, tel) {
@@ -959,8 +968,37 @@ export async function bootNuclearInfrastructureDemo() {
   }
 
   let session = createSessionForConfig(initialCfg);
+  if (initialCfg.autoTriggerAz5 && typeof session.triggerAz5Scram === 'function') {
+    session.triggerAz5Scram();
+  }
   operatorTargetFieldT = Number(initialCfg.toroidalFieldB0T ?? initialCfg.dipoleFieldT ?? 0);
   fitCameraToPreset(initialCfg);
+
+  function rebuildActiveSessionWithPatch(patch = {}) {
+    const basePreset = PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0];
+    const prevSt = session?.getStateParams?.() || {};
+    const nextCfg = { ...basePreset, ...prevSt, ...patch, facility: activeFacility };
+    if (activeFacility === 'accelerator' && patch.species !== undefined) {
+      const nextSp = String(patch.species).toLowerCase();
+      if (nextSp === ACCELERATOR_SPECIES.ELECTRON && (nextCfg.dipoleFieldT || 0) > 1.0) {
+        nextCfg.dipoleFieldT = 0.112;
+        nextCfg.quadGradientTM = 4.5;
+        nextCfg.rfVoltageMV = 3500.0;
+      } else if (nextSp !== ACCELERATOR_SPECIES.ELECTRON && (nextCfg.dipoleFieldT || 0) < 1.0) {
+        nextCfg.dipoleFieldT = 8.33;
+        nextCfg.quadGradientTM = 220.0;
+        nextCfg.rfVoltageMV = 16.0;
+      }
+    }
+    try { session?.dispose(); } catch {}
+    historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
+    latestSample = new Float32Array(0);
+    session = createSessionForConfig(nextCfg);
+    operatorTargetFieldT = Number(nextCfg.toroidalFieldB0T ?? nextCfg.dipoleFieldT ?? 0);
+    rebuildControlsUi();
+    syncUrlState();
+    updateTelemetryUi(session.getTelemetry());
+  }
 
   function syncUrlState() {
     try {
@@ -1043,9 +1081,9 @@ export async function bootNuclearInfrastructureDemo() {
     if (activeFacility === 'tokamak') {
       controlsMountEl.append(
         makeSelect('Fusion Fuel Channel (Gate 1 Q)', 'fuel', [
-          ['D-T', 'D + T → ⁴He + n (17.589 MeV)'],
-          ['D-D', 'D + D → ³He+n / T+p (3.651 MeV)'],
-          ['D-He3', 'D + ³He → ⁴He + p (18.353 MeV)']
+          [TOKAMAK_FUELS.DT, 'D + T → ⁴He + n (17.589 MeV)'],
+          [TOKAMAK_FUELS.DD, 'D + D → ³He+n / T+p (3.651 MeV)'],
+          [TOKAMAK_FUELS.DHe3, 'D + ³He → ⁴He + p (18.353 MeV)']
         ], st.fuel, (v) => session.setRuntimeParams({ fuel: v })),
         makeSlider('Toroidal Field B₀', 'b0', 0, 16, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
           operatorTargetFieldT = v;
@@ -1054,16 +1092,14 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Plasma Current I_p', 'ip', 0, 24, 0.5, st.plasmaCurrentMA, (v) => `${v.toFixed(1)} MA`, (v) => session.setRuntimeParams({ plasmaCurrentMA: v })),
         makeSlider('Electron Density n_e', 'ne', 0.2, 3.5, 0.05, st.electronDensity1e20, (v) => `${v.toFixed(2)}×10²⁰`, (v) => session.setRuntimeParams({ electronDensity1e20: v })),
         makeSlider('Aux Heating (NBI+ECRH)', 'paux', 0, 150, 2, st.auxHeatingMW, (v) => `${Math.round(v)} MW`, (v) => session.setRuntimeParams({ auxHeatingMW: v })),
-        makeSlider('3D Vessel Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
-        makeCheckbox('Helical Magnetic Field Lines', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
-        makeCheckbox('Edge Gas-Puff / Pellet Refuel', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+        makeSlider('3D Vessel Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; })
       );
     } else if (activeFacility === 'stellarator') {
       controlsMountEl.append(
         makeSelect('Fusion Fuel Channel (Gate 1 Q)', 'fuel', [
-          ['D-T', 'D + T → ⁴He + n (17.589 MeV)'],
-          ['D-D', 'D + D → ³He+n / T+p (3.651 MeV)'],
-          ['D-He3', 'D + ³He → ⁴He + p (18.353 MeV)']
+          [TOKAMAK_FUELS.DT, 'D + T → ⁴He + n (17.589 MeV)'],
+          [TOKAMAK_FUELS.DD, 'D + D → ³He+n / T+p (3.651 MeV)'],
+          [TOKAMAK_FUELS.DHe3, 'D + ³He → ⁴He + p (18.353 MeV)']
         ], st.fuel, (v) => session.setRuntimeParams({ fuel: v })),
         makeSlider('Modular Coil Field B₀', 'b0', 0, 12, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
           operatorTargetFieldT = v;
@@ -1072,9 +1108,7 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Rotational Transform ι_edge', 'iota', 0.35, 1.75, 0.02, st.iotaEdge, (v) => v.toFixed(2), (v) => session.setRuntimeParams({ iotaEdge: v })),
         makeSlider('Helical Ripple ε_eff', 'ripple', 0.004, 0.10, 0.002, st.effectiveRippleEps, (v) => `${(v * 100).toFixed(1)}%`, (v) => session.setRuntimeParams({ effectiveRippleEps: v })),
         makeSlider('Aux ECRH Heating', 'paux', 0, 120, 2, st.auxHeatingMW, (v) => `${Math.round(v)} MW`, (v) => session.setRuntimeParams({ auxHeatingMW: v })),
-        makeSlider('3D Twisted Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
-        makeCheckbox('3D Helical Field Lines', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
-        makeCheckbox('Edge Pellet Refueling', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+        makeSlider('3D Twisted Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; })
       );
     } else if (activeFacility === 'accelerator') {
       controlsMountEl.append(
@@ -1082,7 +1116,7 @@ export async function bootNuclearInfrastructureDemo() {
           [ACCELERATOR_SPECIES.PROTON, 'Protons (p⁺ + p⁺ · 938 MeV)'],
           [ACCELERATOR_SPECIES.ELECTRON, 'Electrons / Positrons (e⁻ + e⁺ · γ⁴)'],
           [ACCELERATOR_SPECIES.LEAD208, 'Lead-208 Ions (²⁰⁸Pb⁸²⁺ · Gate 1)']
-        ], st.species, (v) => session.setRuntimeParams({ species: v })),
+        ], st.species, (v) => rebuildActiveSessionWithPatch({ species: v })),
         makeSlider('Superconducting Dipole B', 'bdip', 0, 14, 0.05, st.dipoleFieldT, (v) => `${v.toFixed(2)} T`, (v) => {
           operatorTargetFieldT = v;
           session.setRuntimeParams({ dipoleFieldT: v });
@@ -1090,9 +1124,7 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('FODO Quadrupole G (Focus)', 'quad', 0, 360, 5, st.quadGradientTM, (v) => `${Math.round(v)} T/m`, (v) => session.setRuntimeParams({ quadGradientTM: v })),
         makeSlider('Nb RF Cavity Voltage', 'vrf', 0, 3500, 10, st.rfVoltageMV, (v) => `${Math.round(v)} MV`, (v) => session.setRuntimeParams({ rfVoltageMV: v })),
         makeSlider('Dipole Magnet Quench', 'quench', 0, 100, 2, Math.round(st.dipoleQuenchFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ dipoleQuenchFrac: v / 100 })),
-        makeCheckbox('Counter-Rotating Collisions (IP1/IP2)', 'collide', st.collidingMode, (v) => session.setRuntimeParams({ collidingMode: v })),
-        makeCheckbox('Closed-Orbit / β-Envelope Guides', 'field-lines', showFieldLines, (v) => { showFieldLines = v; }),
-        makeCheckbox('SPS Beam Re-Injection', 'respawn', st.allowRespawn, (v) => session.setRuntimeParams({ allowRespawn: v }))
+        makeCheckbox('Counter-Rotating Collisions (IP1/IP2)', 'collide', st.collidingMode, (v) => session.setRuntimeParams({ collidingMode: v }))
       );
     } else if (activeFacility === 'rbmk') {
       const rodBtnRow = document.createElement('div'); rodBtnRow.className = 'btn-row';
@@ -1123,7 +1155,7 @@ export async function bootNuclearInfrastructureDemo() {
         rodBtnRow,
         az5Row,
         makeSlider('Manual Rods (RR · Top)', 'rods', 0, 100, 1, Math.round((st.rrRodIns ?? st.rodInsertionFrac) * 100), (v) => `${Math.round(v)}%`, (v) => {
-          session.setRuntimeParams({ rodInsertionFrac: v / 100 });
+          session.setRuntimeParams({ autoRegulatorEnabled: false, rodInsertionFrac: v / 100 });
           const arChk = document.getElementById('ctrl-auto-reg');
           if (arChk) arChk.checked = false;
         }),
@@ -1136,8 +1168,7 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Right Loop MCPs (x ≥ 0)', 'pumps-right', 0, 150, 5, Math.round((st.rightPumpFlowFrac ?? st.coolantPumpFlowFrac) * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ rightPumpFlowFrac: v / 100 })),
         makeSlider('Steam Condenser Temp', 'cond', 120, 540, 10, Math.round(st.condenserTempK), (v) => `${Math.round(v)} K`, (v) => session.setRuntimeParams({ condenserTempK: v })),
         makeSlider('3D Facility Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; }),
-        makeCheckbox('Live 3D Transport Neutrons', 'rbmk-neutrons', showNeutrons, (v) => { showNeutrons = v; }),
-        makeCheckbox('Steam & Coolant Flow Guides', 'field-lines', showFieldLines, (v) => { showFieldLines = v; })
+        makeCheckbox('Live 3D Transport Neutrons', 'rbmk-neutrons', showNeutrons, (v) => { showNeutrons = v; })
       );
     } else if (activeFacility === 'msr') {
       const btnRow = document.createElement('div'); btnRow.className = 'btn-row';
@@ -1312,6 +1343,9 @@ export async function bootNuclearInfrastructureDemo() {
     historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
     latestSample = new Float32Array(0);
     session = createSessionForConfig(p);
+    if (p.autoTriggerAz5 && typeof session.triggerAz5Scram === 'function') {
+      session.triggerAz5Scram();
+    }
     operatorTargetFieldT = Number(p.toroidalFieldB0T ?? p.dipoleFieldT ?? 0);
     fitCameraToPreset(p);
     renderLegendsAndHeaders();
@@ -1470,7 +1504,7 @@ export async function bootNuclearInfrastructureDemo() {
         ? `BLASTED (${elenaDeg}° tilt, ${tel.elenaDisplacementY.toFixed(1)} m)`
         : ((tel.capHopHeightM || 0) > 0.02 ? `⚠ CAPS HOPPING (${Math.round(tel.capHopHeightM * 100)} cm)` : 'INTACT (0° seated)');
       setKvRows([
-        ['3D Core PDE Grid', `${tel.coreCellCount || 1728} cells · L/R ${Math.round((tel.leftPowerFrac ?? 0.5) * 100)}/${Math.round((1 - (tel.leftPowerFrac ?? 0.5)) * 100)}% · Bot ${(tel.axialPeakRatio || 1.0).toFixed(2)}×`],
+        ['3D Core PDE Grid', `${tel.coreCellCount || 1000} cells · L/R ${Math.round((tel.leftPowerFrac ?? 0.5) * 100)}/${Math.round((1 - (tel.leftPowerFrac ?? 0.5)) * 100)}% · Bot ${(tel.axialPeakRatio || 1.0).toFixed(2)}×`],
         ['Thermal / K-1000 MWe', `${Math.round(tel.thermalPowerMW)} MWth · ${Math.round(tel.electricalPowerMWe)} MWe (${Math.round(tel.turbineRpm || 0)} RPM)`],
         ['Reactivity ρ ($)', `${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)} (Void +$${tel.rhoVoidDollars.toFixed(2)})`],
         ['4 Rod Banks (ORM)', `RR ${Math.round((tel.rrRodIns ?? tel.rodInsertionFrac) * 100)}% · USP ${Math.round((tel.uspRodIns ?? 0) * 100)}% · AR ${Math.round((tel.arRodIns ?? 0) * 100)}% (${tel.ormRods}/211)`],
@@ -1682,7 +1716,7 @@ export async function bootNuclearInfrastructureDemo() {
   updateTelemetryUi(session.getTelemetry());
 
   // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF,
-  // with an async stepInFlight guard so coupleAndStepMachine completes cleanly before session.step()!
+  // with an async stepInFlight guard serialized onto stepPromise so unified GPU steps never overlap!
   let sampleInFlight = false;
   let stepInFlight = false;
   function tick() {
@@ -1698,13 +1732,11 @@ export async function bootNuclearInfrastructureDemo() {
     if (!paused && !stepInFlight) {
       stepInFlight = true;
       simElapsedS += 0.016;
-      const readTel = (frameCounter % 6) === 0;
-      const dtM = activeFacility === 'msr' ? 0.12 : 0.06;
-      const facSnap = activeFacility;
       const sessSnap = session;
+      const facSnap = activeFacility;
+      const readTel = (frameCounter % 6) === 0 || !sessSnap.getTelemetry().hasGpuTelemetry;
       const tickRun = async () => {
         try {
-          await coupleAndStepMachine(dtM, readTel);
           if (disposed || sessSnap !== session) return;
           const tel = facSnap === 'rbmk'
             ? await sessSnap.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.06, readTelemetry: readTel })
@@ -1712,8 +1744,10 @@ export async function bootNuclearInfrastructureDemo() {
               ? await sessSnap.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.12, readTelemetry: readTel })
               : await sessSnap.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.06, readTelemetry: readTel }));
           if (readTel && !disposed && sessSnap === session) updateTelemetryUi(tel);
-        } catch {
-          // Device/session reset during preset switch
+        } catch (err) {
+          if (!disposed && sessSnap === session) {
+            console.error('[ulgNuclearDemo] live rAF step error:', err);
+          }
         } finally {
           stepInFlight = false;
         }

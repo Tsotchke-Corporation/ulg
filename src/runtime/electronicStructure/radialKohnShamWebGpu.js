@@ -154,8 +154,9 @@ fn ks_hartree_pbe_xc(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_rho[i] = rhoi;
   // q_term = rho * r^3 * dx ; p_term = rho * r^2 * dx
   sh_q[i] = select(0.0, rhoi * ri * ri * ri * dx, i < n);
-  // Reverse index for suffix sum p(r) = sum_{j>=i} rho_j * r_j^2 * dx
-  let rev = select(0u, (n - 1u) - i, i < n);
+  // Reverse index for suffix sum p(r) = sum_{j>=i} rho_j * r_j^2 * dx;
+  // lanes i >= n write their own unique slot sh_p[i] = 0.0 (zero sh_p[0] race when n < 256!)
+  let rev = select(i, (n - 1u) - i, i < n);
   sh_p[rev] = select(0.0, rhoi * ri * ri * dx, i < n);
   workgroupBarrier();
 
@@ -175,8 +176,10 @@ fn ks_hartree_pbe_xc(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   var vh_val: f32 = 0.0;
   if (i < n) {
-    let q_val = sh_q[i];
-    let p_val = sh_p[(n - 1u) - i];
+    // Subtract 0.5 * diagonal cell from both inclusive sums so j == i is counted exactly ONCE (eliminates 3-4% bias!)
+    let diag_p = rhoi * ri * ri * dx;
+    let q_val = sh_q[i] - 0.5 * diag_p * ri;
+    let p_val = sh_p[(n - 1u) - i] - 0.5 * diag_p;
     vh_val = FOUR_PI * (q_val / ri + p_val);
     vh_grid[i] = vh_val;
   }

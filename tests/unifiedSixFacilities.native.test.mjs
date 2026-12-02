@@ -54,6 +54,18 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     await page.goto(`${BASE_URL}nuclear-infrastructure.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgNuclearDemo), { timeout: 30_000 });
 
+    // Unpaused live rAF advancement proof (WITHOUT calling stepOnce — catches broken rAF loop ReferenceErrors!)
+    await page.waitForFunction(
+      () => window.__ulgNuclearDemo?.getState?.()?.telemetry?.hasGpuTelemetry === true,
+      { timeout: 10_000 }
+    );
+    const liveRafState = await page.evaluate(() => window.__ulgNuclearDemo.getState());
+    assert.equal(liveRafState.paused, false, 'nuclear-infrastructure.html must start unpaused');
+    assert.equal(liveRafState.telemetry.hasGpuTelemetry, true,
+      'Unpaused live rAF loop must step GPU & deliver live telemetry without calling stepOnce');
+    assert.ok(liveRafState.telemetry.fusionPowerMW > 100,
+      `Unpaused live rAF Tokamak P_fus=${liveRafState.telemetry.fusionPowerMW} MW`);
+
     const facChecks = [
       { fac: 'tokamak', preset: 'iter-q10', png: 'unified_02_tokamak.png' },
       { fac: 'stellarator', preset: 'w7x-qi-high-iota', png: 'unified_03_stellarator.png' },

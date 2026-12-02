@@ -24,7 +24,7 @@ import {
   KEEPIN_U233,
   createMultigroupNeutronicsOperator
 } from '../operators/multigroupNeutronicsGpu.js';
-import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
+import { UNIFIED_MAT_IDS, deriveGate1FissionQMeV } from '../materialClosureBank.js';
 
 export const FLIBE_MELT_K = 734.6;
 export const FLIBE_BOIL_K = 1703.0;
@@ -103,15 +103,19 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 0] = rho;
         fluidInit[o + 2] = inCore ? rho * 0.65 * params.saltPumpFlowFrac : 0.0;
         fluidInit[o + 4] = rho * eInt;
+        // cons1.z = Argon cover-gas density (strictly 0 in pure FLiBe core/plug, rho in Argon dump tank & exterior!)
+        fluidInit[o + 6] = (inCore || inPlug) ? 0.0 : rho;
         fluidInit[o + 8] = 101325.0;
         fluidInit[o + 9] = T;
         fluidInit[o + 10] = fLiq;
         fluidInit[o + 11] = openCell;
         // aux.y = 1.0 -> Freeze Plug air blower HX port; aux.y = 2.0 -> Core primary HX & upward salt pump!
         fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : 0.0);
-        // Passive core-contact & fission-product decay heat load on Freeze Plug (balanced by blower when ON;
-        // melts the solid 620 K plug genuinely through the 734.6 K plateau when blower turns OFF — ZERO 900 K blowtorch!)
-        fluidInit[o + 14] = inPlug ? 1.4e9 : 0.0;
+        // ZERO hardcoded external blowtorch heater inside non-fissile Freeze Plug!
+        fluidInit[o + 14] = 0.0;
+        // aux.w = conservative thin-wall Hastelloy-N Freeze Plug neck Fourier conductance (W/(m*K)),
+        // conducting heat strictly conservatively from the live hot core salt above ONLY when salt is present!
+        fluidInit[o + 15] = inPlug ? 5.5e5 : 0.0;
         if (openCell > 0.5) {
           initTotalMass += rho;
           if (iy < ySplit) initLowerMass += rho;
@@ -154,6 +158,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'msr-dag' });
+  const u233FissJ = deriveGate1FissionQMeV(92, 233) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U233,
     d1BaseM: 0.014, d2BaseM: 0.008, sigmaS12BaseM1: 0.55, sigmaA2StructM1: 0.1456,
@@ -162,6 +167,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     advectPrecursors: true,
     xeSpargeRateS: params.xeSpargeRate * 2.5e-3,
     batemanTimeScale: params.batemanTimeScale,
+    eFissJ: u233FissJ,
     vacuumBc: true,
     fluidFeedback: true,
     sorSweeps: 14
@@ -246,12 +252,12 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       batemanTimeScale: params.batemanTimeScale,
       xeSpargeRateS: Math.max(0.0, params.xeSpargeRate) * 2.5e-3
     });
-    // Blower ON cools Freeze Plug (aux.y=1) below 734.6 K on GPU; Blower OFF (hxHWM3K=0) lets passive decay
-    // heat melt the solid 620 K Freeze Plug genuinely through 734.6 K (ZERO 900 K heater hack!).
+    // Blower ON cools Freeze Plug (aux.y=1) below 734.6 K on GPU; Blower OFF (hxHWM3K=0) lets strictly
+    // conservative core-salt Fourier conduction melt the solid 620 K plug genuinely through 734.6 K!
     // Meanwhile core HX (`hxCoreHWM3K`) & upward salt pump (`pumpAccelYMs2`) drive core cells (`aux.y=2`)!
     fvmOp.setParams({
-      hxSinkTempK: 560.0,
-      hxHWM3K: params.freezePlugCoolingOn ? 2.3e7 : 0.0,
+      hxSinkTempK: 580.0,
+      hxHWM3K: params.freezePlugCoolingOn ? 9.0e6 : 0.0,
       hxCoreHWM3K: Math.max(0.0, params.hxRemovalMW) * 600.0,
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0

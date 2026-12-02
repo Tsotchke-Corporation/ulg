@@ -98,16 +98,16 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       let rbmkNomTel;
       for (let i = 0; i < 10; i += 1) rbmkNomTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 9 });
       const rbmkSkalaGpu = rbmkNom.getSkalaSnapshot();
-      rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.10 });
+      // Test live bottom-entry USP absorber lowering bottomPowerFrac & Left-MCP trip creating L/R asymmetry at power!
+      rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.55, uspInsertionFrac: 1.0, leftPumpFlowFrac: 0.0, rightPumpFlowFrac: 1.0 });
+      let rbmkUspTiltTel;
+      for (let i = 0; i < 24; i += 1) rbmkUspTiltTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 23 });
+      rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.10, uspInsertionFrac: 0.0, leftPumpFlowFrac: 1.0, rightPumpFlowFrac: 1.0 });
       let rbmkRaisedTel;
       for (let i = 0; i < 4; i += 1) rbmkRaisedTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
       rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.95 });
       let rbmkLoweredTel;
       for (let i = 0; i < 4; i += 1) rbmkLoweredTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
-      // Test live bottom-entry USP absorber lowering bottomPowerFrac & Left-MCP trip creating L/R asymmetry!
-      rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.45, uspInsertionFrac: 1.0, leftPumpFlowFrac: 0.0, rightPumpFlowFrac: 1.0 });
-      let rbmkUspTiltTel;
-      for (let i = 0; i < 8; i += 1) rbmkUspTiltTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 7 });
       rbmkNom.dispose();
 
       // 4. Thorium LFTR/MSR: Start SOLID at 620 K -> Verify Solid -> Passive Station Blackout (ZERO 900 K heater!) -> Melt + Drain + Subcritical k_eff!
@@ -147,7 +147,12 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       rbmkRhoDn: +gpuProof.rbmkLoweredTel.reactivityDollars.toFixed(2),
       msrNomPlugK: Math.round(gpuProof.msrNomTel.freezePlugTempK),
       msrNomSolid: +gpuProof.msrNomTel.plugIntactFrac.toFixed(2),
+      msrNomK: +gpuProof.msrNomTel.kEff.toFixed(4),
       msrDrainPlugK: Math.round(gpuProof.msrDrainTel.freezePlugTempK),
+      msrDrainSaltK: Math.round(gpuProof.msrDrainTel.saltTempK),
+      msrDrainLiq: +gpuProof.msrDrainTel.freezePlugLiquidFrac.toFixed(3),
+      msrDrainFrac: +gpuProof.msrDrainTel.drainFraction.toFixed(4),
+      msrDrainK: +gpuProof.msrDrainTel.kEff.toFixed(4),
       msrDrainMelted: gpuProof.msrDrainTel.freezePlugMelted
     }));
 
@@ -184,6 +189,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       `Bottom-entry USP insertion must suppress bottomPowerFrac (${gpuProof.rbmkNomTel.bottomPowerFrac} -> ${gpuProof.rbmkUspTiltTel.bottomPowerFrac})`);
     assert.ok(Math.abs(gpuProof.rbmkUspTiltTel.leftPowerFrac - 0.5) > 0.002,
       `Left-loop MCP trip must produce live GPU L/R power tilt (leftPowerFrac=${gpuProof.rbmkUspTiltTel.leftPowerFrac})`);
+    assert.equal(gpuProof.rbmkSkalaFromGpu, true, 'RBMK SKALA snapshot must be populated from live GPU readback');
 
     // 4. Thorium MSR assertions (Solid 620 K -> Passive Blackout Melt -> Gravity Drain -> Subcritical k_eff!)
     assert.equal(gpuProof.msrNomTel.spatialAuthority, 'unified-active-grid-3d');
@@ -192,7 +198,10 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     assert.equal(gpuProof.msrNomTel.freezePlugMelted, false, 'Nominal blower must hold FLiBe Freeze Plug solid');
     assert.ok(gpuProof.msrNomTel.freezePlugTempK < 734.6, `Nominal Freeze Plug T=${gpuProof.msrNomTel.freezePlugTempK} K`);
     assert.equal(gpuProof.msrDrainTel.freezePlugMelted, true, 'Passive station blackout must melt solid FLiBe Freeze Plug past 734.6 K');
-    assert.ok(gpuProof.msrDrainTel.freezePlugTempK >= 734.6, `Melted Freeze Plug T=${gpuProof.msrDrainTel.freezePlugTempK} K`);
+    assert.ok(gpuProof.msrDrainTel.freezePlugTempK >= 734.6 && gpuProof.msrDrainTel.freezePlugTempK < 1250.0,
+      `Melted Freeze Plug T must sit physically between 734.6 K and core T (got ${gpuProof.msrDrainTel.freezePlugTempK} K)`);
+    assert.ok(gpuProof.msrDrainTel.saltTempK < 1250.0,
+      `MSR core salt T must stay physically bounded (< 1,250 K, zero Argon EOS explosion!), got ${gpuProof.msrDrainTel.saltTempK} K`);
     assert.ok(gpuProof.msrDrainTel.drainFraction > 0.05,
       `Melted Freeze Plug must drain FLiBe under -9.81 m/s^2 gravity into Argon dump tank (drain=${gpuProof.msrDrainTel.drainFraction})`);
     assert.ok(gpuProof.msrDrainTel.kEff < gpuProof.msrNomTel.kEff - 0.01,

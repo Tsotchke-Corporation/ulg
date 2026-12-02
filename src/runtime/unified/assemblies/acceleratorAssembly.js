@@ -32,6 +32,11 @@ import {
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
+import {
+  UNIFIED_BEAM_PARTICLE_BYTES,
+  UNIFIED_BEAM_PARTICLE_FLOATS,
+  GPU_BUFFER_USAGE
+} from '../unifiedAbi.js';
 
 export function resolveUnifiedSpecies(speciesInput) {
   const s = String(speciesInput || 'proton').toLowerCase();
@@ -227,11 +232,46 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
       rigidBuf[o + 12] = isIp ? 300 : coilTempK;
       rigidBuf[o + 13] = 0;
-      rigidBuf[o + 14] = isRf ? (params.rfVoltageMV > 0.1 ? 0.25 : 0.0) : (isIp ? 0.0 : coilGlow);
+      // 1.9 K Nb SRF cavities and 300 K detector barrels never glow visibly; only a quenching magnet heats up!
+      rigidBuf[o + 14] = (isRf || isIp) ? 0.0 : coilGlow;
       rigidBuf[o + 15] = 1.0;
       n += 1;
     }
     return { instances: rigidBuf, count: n };
+  }
+
+  let prevConsumedCollimatorJ = 0.0;
+  let sampleStagingBuf = null;
+  let sampleStagingCap = 0;
+  let sampleInFlight = false;
+  let lastSample = new Float32Array(0);
+  async function readParticleSample(maxCount = 520) {
+    if (!world.beamBuf || world.beamParticleCount <= 0) return new Float32Array(0);
+    if (sampleInFlight) return lastSample;
+    sampleInFlight = true;
+    try {
+      const count = Math.max(1, Math.min(world.beamParticleCount, Math.trunc(Number(maxCount) || 520)));
+      const bytes = count * UNIFIED_BEAM_PARTICLE_BYTES;
+      if (!sampleStagingBuf || sampleStagingCap < bytes) {
+        try { sampleStagingBuf?.destroy?.(); } catch {}
+        sampleStagingBuf = device.createBuffer({
+          label: `${world.label}-beam-sample-staging`,
+          size: bytes,
+          usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ
+        });
+        sampleStagingCap = bytes;
+      }
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(world.beamBuf, 0, sampleStagingBuf, 0, bytes);
+      device.queue.submit([enc.finish()]);
+      await sampleStagingBuf.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(sampleStagingBuf.getMappedRange(0, bytes).slice(0));
+      sampleStagingBuf.unmap();
+      lastSample = out;
+      return out;
+    } finally {
+      sampleInFlight = false;
+    }
   }
 
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
@@ -244,10 +284,13 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     const bLive = computeLiveDipoleT(sc);
     const bRelErr = (bLive - spObj.bNomT) / Math.max(0.05, spObj.bNomT);
 
-    // Real 2-way coupling: ONLY newly scraped macro-bunch energy THIS step heats the 0.46 m^2 W jaw (0 W/m^2 when beam gone!)
+    // Real 2-way coupling: exact non-overlapping delta of cumulative GPU scraped macro-bunch energy
+    // (zero dropped scrapes when readTelemetry=false on prior steps, zero multi-counting on stale reads!)
     const aPrev = accOp.getTelemetry();
-    const stepScrapeJ = aPrev.hasReadback ? Math.max(0, aPrev.stepCollimatorEnergyJ) : 0;
-    const scrapeHeatWM2 = Math.min(4.0e8, stepScrapeJ / (Math.max(1e-3, dt) * 0.46));
+    const cumCollimatorJ = aPrev.hasReadback ? Math.max(0, aPrev.collimatorEnergyJ) : 0;
+    const deltaCollimatorJ = Math.max(0, cumCollimatorJ - prevConsumedCollimatorJ);
+    prevConsumedCollimatorJ = Math.max(prevConsumedCollimatorJ, cumCollimatorJ);
+    const scrapeHeatWM2 = Math.min(4.0e8, deltaCollimatorJ / (Math.max(1e-3, dt) * 0.46));
 
     accOp.setParams({
       quadStrengthM2: quadKFromGradient(params.quadGradientTM),
@@ -272,10 +315,12 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     getWorld: () => world,
     getLawGraph: () => lawGraph,
     getRigidInstances,
+    readParticleSample,
     step,
     triggerMagnetQuench() {
       params.dipoleQuenchFrac = Math.max(0.08, params.dipoleQuenchFrac);
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 14.0);
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     triggerCoilQuench() {
       this.triggerMagnetQuench();
@@ -287,11 +332,14 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       scCircuit.currents[0] = iNomA;
       scCircuit.quenchFracs[0] = 0.0;
       scCircuit.currents[1] = 0.0;
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     setParams(patch = {}) { Object.assign(params, patch); },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      try { sampleStagingBuf?.destroy?.(); } catch {}
+      sampleStagingBuf = null;
       lawGraph.dispose();
       world.dispose();
     }

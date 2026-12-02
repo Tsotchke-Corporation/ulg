@@ -90,7 +90,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
 
   const coldInit = params.initialFireboxTempK < 720.0;
 
-  // 1. Real SI 22 mm Fe97Ni3 Boiler Barrel (role=0) + Staybolted Cu Belpaire Crown Sheet (role=1)
+  // 1. Real SI 22 mm Fe97Ni3 Boiler Barrel (role=0) + Staybolted 15 mm Cu Belpaire Crown Sheet (role=1)
   const boilerY = 3.15;
   const barrelInitT = coldInit ? 300.0 : iapwsSatTempK((params.initialBoilerBar + 1.01325) * 1e5);
   const barrelSpec = buildCylinderShellSpec({
@@ -107,24 +107,40 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     initTempK: barrelInitT,
     pinEnds: 'radial-slide'
   });
-  const crownInitT = coldInit ? 300.0 : (params.initialWaterLevelFrac < 0.15 ? 880.0 : 540.0);
-  // Staybolted Belpaire Cu crown sheet forming the roof of the firebox under the water jacket (y = 3.92 m)
+  // Exact 15 mm staybolted Belpaire copper crown sheet at y = 3.285 m (center of iy=5 FSI barrier layer):
+  //   - Normal flipped downward (-Y) so idx_in samples iy=6 (live pressurized Belpaire water/steam jacket)
+  //     and idx_out samples iy=4 (live 1 atm coal combustion firebox)!
+  //   - Real Belpaire copper staybolts pinned on a 0.25 m pitch (`ix % 2 === 0 && iz % 2 === 0`) react 20 bar
+  //     steam pressure cleanly at exact historical 15 mm thickness without fake plate thickening!
+  const crownInitT = coldInit ? 300.0 : barrelInitT;
+  const crownNx = 12;
+  const crownNz = 10;
   const crownSpec = buildFlatPlateShellSpec({
-    center: [-3.3, boilerY + 0.77, 0.0],
-    widthX: 2.1,
-    widthZ: 1.5,
-    thicknessM: 0.065,
-    nx: 8,
-    nz: 6,
+    center: [-3.425, 3.285, 0.0],
+    widthX: 1.50,
+    widthZ: 1.20,
+    thicknessM: SNCF_242A1_UNIFIED_SPECS.crownThicknessM,
+    nx: crownNx,
+    nz: crownNz,
     matId: 'Cu',
     role: 1,
-    tRefK: 540.0,
+    tRefK: barrelInitT,
     initTempK: crownInitT,
     pinPerimeter: true
   });
+  for (let iz = 0; iz <= crownNz; iz += 1) {
+    for (let ix = 0; ix <= crownNx; ix += 1) {
+      if ((ix % 2 === 0) && (iz % 2 === 0)) {
+        crownSpec.bcFlags[iz * (crownNx + 1) + ix] = 1;
+      }
+    }
+  }
+  for (const tri of crownSpec.triangles) {
+    tri.n = [tri.n[0], tri.n[2], tri.n[1]]; // Downward -Y outward normal -> idx_in = boiler water (iy=6), idx_out = firebox (iy=4)
+  }
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([barrelSpec, crownSpec]));
 
-  // 2. ActiveGrid3D (16x10x10): GPU Arrhenius Firebox + IAPWS-97 Boiler Barrel + Dalton 1 atm Ambient Air
+  // 2. ActiveGrid3D (16x10x10): GPU Arrhenius Firebox + Belpaire Water Jacket + IAPWS-97 Boiler Barrel + Dalton Ambient Air
   const nx = 16, ny = 10, nz = 10;
   const nCells = nx * ny * nz;
   const domainMinM = [-4.8, 1.8, -1.6];
@@ -145,6 +161,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   const eSatFromX = (x) => eLiqInit + x * uFgSat;
   const waterCutY = (boilerY - 0.94) + params.initialWaterLevelFrac * 1.88;
 
+  let fireboxVolM3 = 0.0;
   for (let iz = 0; iz < nz; iz += 1) {
     for (let iy = 0; iy < ny; iy += 1) {
       for (let ix = 0; ix < nx; ix += 1) {
@@ -153,12 +170,15 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
         const cz = domainMinM[2] + (iz + 0.5) * dz;
         const r = Math.hypot(cy - boilerY, cz);
         const inBarrel = cx >= -2.1 && cx <= 3.1 && r < 0.88;
-        const inFirebox = cx >= -4.2 && cx < -2.4 && Math.abs(cz) < 0.80 && cy >= 2.15 && cy <= 3.60;
-        const onBarrelWall = cx >= -2.4 && cx <= 3.2 && Math.abs(r - 0.94) <= Math.max(dx, dy) * 0.65;
-        const onEndCap = (Math.abs(cx + 2.35) < dx * 0.6 || Math.abs(cx - 3.15) < dx * 0.6) && r <= 1.0;
-        // Seal all 6 faces of the firebox enclosure (cab backhead, tubeplate, side water-legs, grate, crown)
-        const onFireboxWall = cx >= -4.65 && cx <= -2.15 && !inFirebox && Math.abs(cz) <= 1.15 && cy >= 1.85 && cy <= 4.15;
-        const openCell = (onBarrelWall || onEndCap || onFireboxWall) ? 0.0 : 1.0;
+        // Belpaire water/steam jacket sits directly above the copper crown sheet (iy=6..7) and links across ix=4 into the barrel!
+        const inWaterJacket = cx >= -4.25 && cx < -2.1 && Math.abs(cz) < 0.80 && cy >= 3.42 && cy <= 3.96;
+        const inFirebox = cx >= -4.25 && cx < -2.4 && Math.abs(cz) < 0.80 && cy >= 2.10 && cy <= 3.14;
+        const onCrownLayer = cx >= -4.25 && cx < -2.4 && Math.abs(cz) < 0.80 && iy === 5;
+        const onBarrelWall = cx >= -2.4 && cx <= 3.2 && Math.abs(r - 0.94) <= Math.max(dx, dy) * 0.65 && !inWaterJacket;
+        const onEndCap = ((Math.abs(cx + 2.35) < dx * 0.6 && !inWaterJacket) || Math.abs(cx - 3.15) < dx * 0.6) && r <= 1.0;
+        // Seal all 6 faces of the Belpaire firebox + upper wrapper enclosure (cab backhead, tubeplate, side water-legs, grate, roof)
+        const onFireboxWall = cx >= -4.65 && cx <= -2.15 && !inFirebox && !inWaterJacket && Math.abs(cz) <= 1.15 && cy >= 1.85 && cy <= 4.18;
+        const openCell = (onBarrelWall || onEndCap || onFireboxWall || onCrownLayer) ? 0.0 : 1.0;
 
         // Default: 1 atm 300 K Dalton non-condensable air (ZERO 0.022 bar ambient vacuum collapse!)
         let rho = 1.18;
@@ -171,7 +191,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
         let hxFlag = 0.0;
         let rxnFlag = 0.0;
 
-        if (inBarrel) {
+        if (inBarrel || inWaterJacket) {
           if (coldInit) {
             // Cold 300 K unlit boiler: 1 atm air above ambient water (0.00 bar gauge!)
             rho = 1.18; eInt = 717.5 * 300.0; p = 101325.0; t = 300.0; phase = 0.0; s1 = 1.18;
@@ -183,12 +203,13 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
             p = pAbsInit;
             t = tSatInit;
             phase = xInit;
-            s1 = 0.0; // Pure IAPWS-97 H2O/Steam inside operating boiler barrel!
+            s1 = 0.0; // Pure IAPWS-97 H2O/Steam inside operating boiler barrel & Belpaire water jacket!
             qVol = params.coalStokerFrac * 2.6e5 * (isLiq ? 1.0 : 0.20);
           }
           if (cy >= boilerY - 0.1) hxFlag = 1.0; // Bourdon steam-dome manifold
         } else if (inFirebox) {
           // Real GPU combustion firebox chamber (`aux.w = 1.0`): ideal combustion gas + live C + O2 -> CO2!
+          fireboxVolM3 += dx * dy * dz;
           t = Math.max(300.0, params.initialFireboxTempK);
           p = 101325.0;
           rho = Math.max(0.15, p / (287.0 * t));
@@ -226,11 +247,15 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'loco-242a1-dag' });
+  const initFireFluxWM2 = coldInit
+    ? 0.0
+    : (0.90 * 5.670374419e-8 * Math.max(0.0, Math.pow(params.initialFireboxTempK, 4) - Math.pow(crownInitT, 4))
+      + 240.0 * Math.max(0.0, params.initialFireboxTempK - crownInitT));
   const shellOp = createUnifiedStructuralFsiOperator(world, {
     useFluidFsi: true,
-    heatFluxRole: 1, // Firebox radiant heat hits ONLY the Copper Belpaire crown sheet (role=1)!
-    uniformHeatFluxWM2: coldInit ? 0.0 : (params.initialWaterLevelFrac < 0.15 ? 2.5e7 : 1.8e5),
-    convectiveHWM2K: params.initialWaterLevelFrac < 0.15 ? 60.0 : 3200.0,
+    heatFluxRole: 1, // Firebox radiant + gas convective heat hits ONLY the 15 mm Copper Belpaire crown sheet (role=1)!
+    uniformHeatFluxWM2: initFireFluxWM2,
+    convectiveHWM2K: params.initialWaterLevelFrac < 0.14 ? 20.0 : 3200.0,
     rayleighDamp: 350.0,
     enableDamage: true,
     forceScaleQ: 1.0,
@@ -249,6 +274,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   lawGraph.registerOperator(fvmOp);
 
   const baseCoalRate = Math.max(0.1, params.coalStokerFrac * (0.25 + 0.75 * params.damperFrac));
+  const refCoalBurnKgS = Math.max(1e-4, baseCoalRate * 0.015 * Math.max(0.5, fireboxVolM3));
   let speedMs = params.initialSpeedKmh / 3.6;
   let wheelAngleRad = 0;
   let boilerWaterLevelFrac = params.initialWaterLevelFrac;
@@ -257,6 +283,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   let tenderWaterKg = 34000.0;
   let prevGpuCo2Kg = 0.0;
   let lastDeltaCo2Kg = 0.0;
+  let elapsedSinceCo2ReadS = 0.0;
+  let lastLiveCombScale = coldInit ? 0.0 : 1.0;
   let coalShovelBoostS = 0;
 
   let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05);
@@ -446,39 +474,55 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       : 0.0;
 
     // Live GPU coal + O2 feed into firebox cells (`aux.w = 1.0`); Arrhenius T > 720 K gate executes ON GPU!
+    // Boiler heat input qVolScale is coupled strictly to LIVE GPU Arrhenius C + O2 -> CO2 synthesis!
     fvmOp.setParams({
-      rxnSupplyKgM3S: coalRateLive * 0.0085,
-      qVolScale: ignited ? Math.max(0.0, coalRateLive / baseCoalRate) : 0.0,
+      rxnSupplyKgM3S: coalRateLive * 0.015,
+      qVolScale: ignited ? lastLiveCombScale : 0.0,
       hxSinkTempK: 482.0,
       hxHWM3K: ignited ? (Math.max(0.08, params.regulatorFrac) * 4.5e5 + valveVent) : 0.0
     });
-    // Live GPU Copper Belpaire crown sheet radiant flux (role=1 ONLY; dryout cuts convective cooling!)
+    // Exact Stefan-Boltzmann + flue-gas convective heat flux from live GPU fireboxTempK to the 15 mm
+    // Copper Belpaire crown sheet (role=1 ONLY; IDENTICAL fire-side flux wet or dry — dryout ONLY cuts
+    // water-side boiling convection from 3,200 W/m^2K to 20 W/m^2K stagnant steam film!)
     const dryCrown = boilerWaterLevelFrac < 0.14;
+    const prevS = shellOp.getTelemetry();
+    const tCrownLive = prevS.hasReadback && prevS.role1MaxTempK > 200.0 ? prevS.role1MaxTempK : crownInitT;
+    const tFbLive = Math.max(300.0, fireboxTempK);
+    const qFireWM2 = ignited
+      ? (0.90 * 5.670374419e-8 * Math.max(0.0, Math.pow(tFbLive, 4) - Math.pow(tCrownLive, 4))
+        + 240.0 * Math.max(0.0, tFbLive - tCrownLive))
+      : 0.0;
     shellOp.setParams({
       heatFluxRole: 1,
-      uniformHeatFluxWM2: ignited ? (dryCrown ? 2.6e7 : 1.8e5 * Math.min(1.5, coalRateLive)) : 0.0,
-      convectiveHWM2K: dryCrown ? 60.0 : 3200.0
+      uniformHeatFluxWM2: qFireWM2,
+      convectiveHWM2K: dryCrown ? 20.0 : 3200.0
     });
 
     // Execute ONE unified GPU step (Op 2 Kirchhoff-Love shells + Op 1 IAPWS FVM & Arrhenius coal) in 1 submit!
     // Hydrate real GPU readback on step 0 so live train-pressure coupling never runs blind at 0 bar!
     const doRead = Boolean(readTelemetry) || !lastTel.hasGpuTelemetry;
+    elapsedSinceCo2ReadS += dt;
     const res = await lawGraph.executeStep(dt, { readTelemetry: doRead });
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
 
     // Update fireboxTempK & CO2 synthesis strictly from live GPU FVM readback!
-    if (fTel.hasReadback) {
+    if (fTel.hasReadback && doRead) {
       if (fTel.fireboxMeanTempK > 200.0) fireboxTempK = fTel.fireboxMeanTempK;
       const curCo2 = Math.max(0, fTel.totalSpecies2Kg);
-      lastDeltaCo2Kg = Math.max(0, curCo2 - prevGpuCo2Kg);
+      const dCo2 = Math.max(0, curCo2 - prevGpuCo2Kg);
+      const dtRead = Math.max(1e-4, elapsedSinceCo2ReadS);
+      lastDeltaCo2Kg = dCo2 * (dt / dtRead);
+      const liveCoalKgS = (dCo2 / dtRead) * (12.011 / 44.009);
+      lastLiveCombScale = Math.max(0.0, Math.min(2.0, liveCoalKgS / refCoalBurnKgS));
       prevGpuCo2Kg = curCo2;
+      elapsedSinceCo2ReadS = 0.0;
     }
 
+    // Strictly live GPU FVM pressure (ZERO host `rawBoilerBar * breachFactor` override — shell breaches
+    // open FSI cells directly on GPU via cell_open_frac for real 3D blowdown!)
     const livePressurePa = fTel.hasReadback ? fTel.hxZoneMeanPressurePa : 101325.0;
-    const rawBoilerBar = Math.max(0, (livePressurePa - 101325.0) * 1e-5);
-    const breachFactor = sTel.hasReadback ? Math.max(0.0, sTel.intactFrac) : 1.0;
-    const boilerBar = rawBoilerBar * breachFactor;
+    const boilerBar = Math.max(0, (livePressurePa - 101325.0) * 1e-5);
     const waterT = fTel.hasReadback ? Math.max(300.0, fTel.hxZoneMeanTempK || fTel.meanTempK) : 300.0;
 
     tenderCoalKg = Math.max(0, tenderCoalKg - lastDeltaCo2Kg * (12.011 / 44.009));

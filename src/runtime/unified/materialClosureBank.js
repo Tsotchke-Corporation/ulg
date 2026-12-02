@@ -147,41 +147,56 @@ fn eval_ideal_gas_eos(rho_in: f32, e_in: f32, r_spec: f32, gamma_g: f32) -> vec4
   return vec4<f32>(clamp(p_pa, 1.0e3, 50.0e6), t_k, 1.0, c_s);
 }
 
-// Exact FLiBe Molten Salt Enthalpy-Porosity EOS + Argon Cover-Gas Domain (rho < 1250 kg/m^3)!
+// Exact Continuous Two-Component FLiBe Molten Salt + Argon Cover-Gas Enthalpy-Porosity EOS
+// (cons1.z = rho_ar cover-gas density; ZERO density-threshold pressure cliff or phantom heating!)
 // Returns vec4(P_pa, T_k, liquid_fraction [0..1], c_sound_ms)
-fn eval_flibe_salt_eos(rho_in: f32, e_in: f32) -> vec4<f32> {
-  // Low-density cover-gas cells (empty dump tank filled with 1 atm Argon cover gas, zero vacuum collapse!)
-  if (rho_in < 1250.0) {
-    let rho_g = max(0.1, rho_in);
-    let t_g = clamp(e_in / 312.0, 280.0, 2200.0);
-    let p_g = clamp(rho_g * 208.13 * t_g, 1.0e3, 5.0e6);
-    let c_g = sqrt(1.66 * 208.13 * t_g);
-    return vec4<f32>(p_g, t_g, 1.0, c_g);
-  }
-  let rho = max(1250.0, rho_in);
+fn eval_flibe_salt_eos(rho_in: f32, e_in: f32, rho_ar_in: f32) -> vec4<f32> {
+  let rho = max(0.05, rho_in);
+  let rho_ar = clamp(rho_ar_in, 0.0, rho);
+  let rho_salt = max(0.0, rho - rho_ar);
+
   let cp_s = 2386.0;
+  let cv_ar = 312.0;
+  let r_ar = 208.13;
   let t_m = 734.6;
   let dh_f = 450000.0;
-  let e_sol = cp_s * t_m;
-  let e_liq = e_sol + dh_f;
+
+  let e_vol = max(100.0, rho * e_in);
+  let c_mix = max(10.0, rho_salt * cp_s + rho_ar * cv_ar);
+  let e_sol = c_mix * t_m;
+  let e_liq = e_sol + rho_salt * dh_f;
+
   var t_k = 300.0;
-  var f_liq = 0.0;
-  if (e_in < e_sol) {
-    t_k = clamp(e_in / cp_s, 280.0, t_m);
-    f_liq = 0.0;
-  } else if (e_in <= e_liq) {
+  var f_liq_salt = 0.0;
+  if (e_vol < e_sol) {
+    t_k = clamp(e_vol / c_mix, 280.0, t_m);
+    f_liq_salt = 0.0;
+  } else if (e_vol <= e_liq && rho_salt > 1.0) {
     // EXACT isothermal latent-heat plateau at T_m = 734.6 K (0.000 K plateau error!)
     t_k = t_m;
-    f_liq = (e_in - e_sol) / dh_f;
+    f_liq_salt = clamp((e_vol - e_sol) / max(1.0, rho_salt * dh_f), 0.0, 1.0);
   } else {
-    t_k = clamp(t_m + (e_in - e_liq) / cp_s, t_m, 2200.0);
-    f_liq = 1.0;
+    t_k = clamp(t_m + (e_vol - e_liq) / c_mix, t_m, 2200.0);
+    f_liq_salt = 1.0;
   }
-  // Thermal expansion Boussinesq reference density rho_ref(T) = 2413 - 0.488 * T (ORNL-TM-4286)
+
+  // Continuous thermal-expansion FLiBe + equalized-header Argon cover-gas partial pressure (ORNL-TM-4286):
+  // Zero 5,000x density-threshold cliff and zero sealed-bottle vapor-lock spike during passive dump-tank drain!
   let rho_ref = max(1200.0, 2413.0 - 0.488 * t_k);
+  let fill = clamp(rho_salt / rho_ref, 0.0, 1.0);
+  // Exact Voller-Prakash (1987) porous fluid volume fraction: 1 - phi_solid = 1 - fill * (1 - f_liq_salt)!
+  // Solid full plug (fill=1, f_liq=0) -> 0.0 (sealed); empty/sparse Argon dump cavern -> ~1.0 (zero dust-lock!)
+  let f_liq = clamp(1.0 - fill * (1.0 - f_liq_salt), 0.0, 1.0);
+  let p_ar = min(101325.0, rho_ar * r_ar * t_k);
+  let p_base = mix(p_ar, 101325.0, fill);
   let k_eff = 2.0e7;
-  let p_pa = max(1000.0, 101325.0 + k_eff * ((rho - rho_ref) / rho_ref));
-  let c_s = sqrt(k_eff / rho);
+  let p_comp = select(k_eff * ((rho_salt - rho_ref) / rho_ref), 0.0, rho_salt < rho_ref);
+  let p_pa = clamp(p_base + p_comp, 1.0e3, 5.0e6);
+
+  let c_salt = sqrt(k_eff / max(1200.0, rho_ref));
+  let c_ar = sqrt(1.66 * r_ar * t_k);
+  let y_ar = clamp(rho_ar / rho, 0.0, 1.0);
+  let c_s = mix(c_salt, c_ar, clamp(y_ar * 20.0, 0.0, 1.0));
   return vec4<f32>(p_pa, t_k, f_liq, c_s);
 }
 

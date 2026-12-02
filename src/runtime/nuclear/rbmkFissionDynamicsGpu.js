@@ -74,12 +74,13 @@ export function evaluateRbmkReactivity({
 }
 
 export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
+  const initFlow = options.coolantFlowFrac ?? options.coolantPumpFlowFrac ?? 1.0;
   const assembly = createRbmk1000UnifiedAssembly(device, {
     controlRodInsertionFrac: options.rodInsertionFrac ?? options.controlRodInsertionFrac ?? 0.32,
     uspInsertionFrac: options.uspInsertionFrac ?? options.uspRodIns ?? 0.25,
-    coolantFlowFrac: options.coolantFlowFrac ?? 1.0,
-    leftPumpFlowFrac: options.leftPumpFlowFrac ?? options.coolantFlowFrac ?? 1.0,
-    rightPumpFlowFrac: options.rightPumpFlowFrac ?? options.coolantFlowFrac ?? 1.0,
+    coolantFlowFrac: initFlow,
+    leftPumpFlowFrac: options.leftPumpFlowFrac ?? initFlow,
+    rightPumpFlowFrac: options.rightPumpFlowFrac ?? initFlow,
     condenserTempK: options.condenserTempK ?? 310.0,
     autoRegulatorEnabled: options.autoRegulatorEnabled === true,
     scramDesign: options.graphiteTippedRods === false ? 'post-1986-baz' : '1986-graphite-tip',
@@ -154,6 +155,8 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
     triggerAz5Scram() {
       az5Triggered = true;
       assembly.triggerAz5Scram();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
     },
     nudgeControlRods(delta = 0) {
       const cur = assembly.getStateParams().controlRodInsertionFrac ?? 0.32;

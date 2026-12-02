@@ -498,10 +498,22 @@ export async function bootLocomotiveDemo() {
     paused = !paused;
     btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   });
-  btnStep?.addEventListener('click', async () => {
+  let stepInFlight = false;
+  let stepPromise = Promise.resolve();
+  btnStep?.addEventListener('click', () => {
     paused = true; if (btnPause) btnPause.textContent = '▶ Play';
-    const tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
-    updateTelemetryUi(tel);
+    const runSingle = async () => {
+      stepInFlight = true;
+      try {
+        const tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
+        if (!disposed) updateTelemetryUi(tel);
+      } catch {
+        // Session reset during preset switch
+      } finally {
+        stepInFlight = false;
+      }
+    };
+    stepPromise = stepPromise.then(runSingle, runSingle);
   });
   btnReset?.addEventListener('click', () => applyPreset(activePresetId));
   const copyUrl = () => { syncUrlState(); navigator.clipboard?.writeText(window.location.href).catch(() => {}); };
@@ -563,8 +575,6 @@ export async function bootLocomotiveDemo() {
   rebuildUi();
   updateTelemetryUi(session.getTelemetry());
 
-  let stepInFlight = false;
-  let stepPromise = Promise.resolve();
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -584,8 +594,10 @@ export async function bootLocomotiveDemo() {
           if (disposed || sessSnap !== session) return;
           const tel = await sessSnap.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel });
           if (!disposed && sessSnap === session && (readTel || tel.hasGpuTelemetry)) updateTelemetryUi(tel);
-        } catch {
-          // Session reset during preset switch
+        } catch (err) {
+          if (!disposed && sessSnap === session) {
+            console.error('[ulgLocomotiveDemo] live rAF step error:', err);
+          }
         } finally {
           stepInFlight = false;
         }

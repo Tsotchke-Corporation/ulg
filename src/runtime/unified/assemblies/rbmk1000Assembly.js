@@ -27,6 +27,7 @@ import {
 } from '../operators/multigroupNeutronicsGpu.js';
 import {
   UNIFIED_MAT_IDS,
+  deriveGate1FissionQMeV,
   iapwsSatTempK,
   iapwsLatentHeatJKg
 } from '../materialClosureBank.js';
@@ -147,6 +148,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'rbmk1000-dag' });
+  const u235FissJ = deriveGate1FissionQMeV(92, 235) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U235,
     d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.45, sigmaA2StructM1: 0.070,
@@ -158,6 +160,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.015 : 0.0,
     uspInsertionFrac: params.uspInsertionFrac,
     batemanTimeScale: params.batemanTimeScale,
+    eFissJ: u235FissJ,
     vacuumBc: true,
     fluidFeedback: true,
     sorSweeps: 14
@@ -177,7 +180,8 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     viscosityPaS: 0.001,
     thermalCondWMK: 0.65,
     reactionMode: 2, // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ONLY on Zr-contact cells above 1,100 K!
-    wallBcMask: 7,
+    wallBcMask: 31, // 7 (closed outer X/Z/bot) | 8 (70-bar top Steam Separator Drum header) | 16 (L/R MCP loop split)
+    outletPressurePa: pOp, // Exact 7.0 MPa RBMK Steam Separator Drum header pressure!
     cflAcousticCap: 220.0,
     substeps: 3
   });
@@ -217,13 +221,13 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   }
 
   function refreshSkalaFromGpuAsync() {
-    if (skalaReadInFlight || skalaNReadBuf.mapState !== 'unmapped' || skalaFReadBuf.mapState !== 'unmapped') return;
+    if (skalaReadInFlight || skalaNReadBuf.mapState !== 'unmapped' || skalaFReadBuf.mapState !== 'unmapped') return Promise.resolve();
     skalaReadInFlight = true;
     const enc = device.createCommandEncoder({ label: 'rbmk-skala-copy' });
     enc.copyBufferToBuffer(world.neutronReadBuf, 0, skalaNReadBuf, 0, nCells * 64);
     enc.copyBufferToBuffer(world.fluidReadBuf, 0, skalaFReadBuf, 0, nCells * 64);
     device.queue.submit([enc.finish()]);
-    Promise.all([
+    return Promise.all([
       skalaNReadBuf.mapAsync(GPUMapMode.READ),
       skalaFReadBuf.mapAsync(GPUMapMode.READ)
     ]).then(() => {
@@ -387,7 +391,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
 
     if (readTelemetry) {
-      refreshSkalaFromGpuAsync();
+      await refreshSkalaFromGpuAsync();
     }
 
     // Real Newton-Euler 1,967 t Elena upper biological shield ballistics driven by GPU steam breach!

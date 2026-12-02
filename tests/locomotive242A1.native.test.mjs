@@ -97,13 +97,16 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       const sandTel = await slipSess.step({ dtS: 0.06, readTelemetry: true });
       slipSess.dispose();
 
-      // 4. Low-Water Dry Copper Crown Sheet Overheat Proof
+      // 4. Low-Water Dry Copper Crown Sheet Overheat Proof (real 15 mm Cu heated from saturation T under
+      //    exact Stefan-Boltzmann + flue-gas convection over 36 s physical burn time — ZERO 26 MW/m^2 hack!)
       const drySess = createLocomotive242A1SessionWebGpu(device, {
         coalStokerFrac: 1.1, damperFrac: 1.0, injectorFrac: 0.0,
         initialBoilerBar: 19.5, initialFireboxTempK: 1750, initialWaterLevelFrac: 0.08
       });
       let dryTel;
-      for (let i = 0; i < 12; i += 1) dryTel = await drySess.step({ dtS: 0.08, readTelemetry: i === 11 });
+      for (let i = 0; i < 240; i += 1) {
+        dryTel = await drySess.step({ dtS: 0.15, readTelemetry: i === 239 || i % 24 === 23 });
+      }
       drySess.dispose();
 
       // 5. Dead-Start Forward (+70%) vs True Reverse (-70%)
@@ -135,6 +138,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     console.log('[LOCO-UNIFIED-VULKAN]', JSON.stringify({
       cruiseBar: +gpuProof.cruiseTel.boilerPressureGaugeBar.toFixed(2),
       cruiseIhp: Math.round(gpuProof.cruiseTel.indicatedHP),
+      cruiseCuK: Math.round(gpuProof.cruiseTel.gpuMaxCopperFireboxK),
       intact: +gpuProof.cruiseTel.shellIntactFrac.toFixed(3),
       vmMPa: +gpuProof.cruiseTel.boilerFeaMaxVonMisesMPa.toFixed(1),
       coldBar: +gpuProof.coldTel.boilerPressureGaugeBar.toFixed(2),
@@ -142,6 +146,10 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       fwdKmh: +gpuProof.fwdTel.speedKmh.toFixed(2),
       revKmh: +gpuProof.revTel.speedKmh.toFixed(2),
       slip: +gpuProof.slipTel.wheelSlipRatio.toFixed(3),
+      dryCuK: Math.round(gpuProof.dryTel.gpuMaxCopperFireboxK),
+      dryFbK: Math.round(gpuProof.dryTel.fireboxTempK),
+      dryIntact: +gpuProof.dryTel.shellIntactFrac.toFixed(3),
+      dryBar: +gpuProof.dryTel.boilerPressureGaugeBar.toFixed(2),
       dryOverheat: gpuProof.dryTel.crownSheetOverheat
     }));
 

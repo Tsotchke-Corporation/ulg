@@ -167,14 +167,23 @@ export function createTokamakFusionSessionWebGpu(device, options = {}) {
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,
+    readParticleSample: assembly.readParticleSample,
     getEquilibrium: () => computeTokamakEquilibriumMetrics({ ...assembly.getStateParams(), toroidalFieldB0T: lastMapped.B0 }),
     async step(opts = {}) {
       const t = await assembly.step({ dtMacroS: opts.dtMacroS ?? 0.04, readTelemetry: opts.readTelemetry });
       lastMapped = mapTelemetry(t);
       return lastMapped;
     },
-    triggerCoilQuench: assembly.triggerCoilQuench,
-    restoreCryo: assembly.restoreCryo,
+    triggerCoilQuench() {
+      assembly.triggerCoilQuench();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
+    },
+    restoreCryo() {
+      assembly.restoreCryo();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
+    },
     setRuntimeParams(patch = {}) { assembly.setParams(patch); },
     setParams(patch = {}) { assembly.setParams(patch); },
     getStateParams: () => ({ ...assembly.getStateParams(), allowRespawn: false }),

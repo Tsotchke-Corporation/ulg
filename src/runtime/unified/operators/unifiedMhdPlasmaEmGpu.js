@@ -289,7 +289,7 @@ struct MhdParams {
   p0: vec4<f32>,
   // x = kappa_par (m^2/s), y = kappa_perp (m^2/s), z = p_aux_w_m3, w = w_impurity_influx_m3s
   p1: vec4<f32>,
-  // x = r_major_m, y = a_minor_m, z = b0_ref_t, w = i_plasma_a
+  // x = r_major_m, y = a_minor_m, z = poloidal_field_scale (live I_p/I_p0 or b_scale*iota/iota0!), w = field_periods_np (0=tokamak, 5=W7-X, 10=LHD)
   p2: vec4<f32>,
   // x = tracer_count, y = enable_mhd_evolve (1/0), z = enable_thermal_evolve (1/0), w = fuel_mode (0=DT, 1=DD, 2=DHe3)
   p3: vec4<f32>,
@@ -311,6 +311,23 @@ fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
 fn cell_cap_j_m3_ev(ne_raw: f32, ne_scale: f32) -> f32 {
   let ne20 = max(1e15, ne_raw * ne_scale) * 1.0e-20;
   return max(1e-4, 1.5 * ne20 * 16.02176634); // Exact 1.5 * n_e * e in J / (m^3 * eV)
+}
+
+// Live orthogonal toroidal/poloidal B-field scaling so runtime B0, I_p (Tokamak), and iota_edge (Stellarator)
+// controls physically drive Braginskii field-line pitch, J = curl(B)/mu0 Ohmic heating, and RK2 alpha orbits!
+fn scale_b_tor_pol(b_raw: vec3<f32>, p: vec3<f32>, b_scale: f32, pol_scale: f32) -> vec3<f32> {
+  let r_xz = length(vec2<f32>(p.x, p.z));
+  if (mp.p2.x <= 0.2 || r_xz < 1e-4) {
+    return b_raw * b_scale;
+  }
+  let e_phi = vec3<f32>(-p.z / r_xz, 0.0, p.x / r_xz);
+  let b_tor = dot(b_raw, e_phi) * e_phi;
+  let b_pol = b_raw - b_tor;
+  return b_tor * b_scale + b_pol * pol_scale;
+}
+
+fn cell_center_m(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
+  return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
 }
 
 // Exact 3-fuel Bosch-Hale (1992 Table IV): returns vec2(p_fus_total_W_m3, p_charged_alpha_W_m3)
@@ -391,7 +408,8 @@ fn face_flux_x(ix0: u32, ix1: u32, iy: u32, iz: u32, ny: u32, nz: u32,
   let a = em_in[cidx(ix0, iy, iz)];
   let b = em_in[cidx(ix1, iy, iz)];
   let cap_face = face_cap_j_m3_ev(a.te_ti.z, b.te_ti.z, ne_scale);
-  let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz) * b_scale;
+  let p_face = 0.5 * (cell_center_m(ix0, iy, iz) + cell_center_m(ix1, iy, iz));
+  let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gx = (b.te_ti.xy - a.te_ti.xy) / dx;
@@ -411,7 +429,8 @@ fn face_flux_y(ix: u32, iy0: u32, iy1: u32, iz: u32, nx: u32, nz: u32,
   let a = em_in[cidx(ix, iy0, iz)];
   let b = em_in[cidx(ix, iy1, iz)];
   let cap_face = face_cap_j_m3_ev(a.te_ti.z, b.te_ti.z, ne_scale);
-  let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz) * b_scale;
+  let p_face = 0.5 * (cell_center_m(ix, iy0, iz) + cell_center_m(ix, iy1, iz));
+  let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gy = (b.te_ti.xy - a.te_ti.xy) / dy;
@@ -431,7 +450,8 @@ fn face_flux_z(ix: u32, iy: u32, iz0: u32, iz1: u32, nx: u32, ny: u32,
   let a = em_in[cidx(ix, iy, iz0)];
   let b = em_in[cidx(ix, iy, iz1)];
   let cap_face = face_cap_j_m3_ev(a.te_ti.z, b.te_ti.z, ne_scale);
-  let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz) * b_scale;
+  let p_face = 0.5 * (cell_center_m(ix, iy, iz0) + cell_center_m(ix, iy, iz1));
+  let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let kd = eval_face_diffusivity(bl, k_par_eff, k_perp_raw, max_diff, b_ref);
   let gz = (b.te_ti.xy - a.te_ti.xy) / dz;
@@ -476,14 +496,21 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   let b0 = c0.b_psi.xyz;
   let psi0 = c0.b_psi.w;
 
-  // Exact centered-FD curl(B_eff) -> Ampere's Law J = curl(B_eff) / mu0
-  let dBz_dy = (yp.b_psi.z - ym.b_psi.z) / (2.0 * dy);
-  let dBy_dz = (zp.b_psi.y - zm.b_psi.y) / (2.0 * dz);
-  let dBx_dz = (zp.b_psi.x - zm.b_psi.x) / (2.0 * dz);
-  let dBz_dx = (xp.b_psi.z - xm.b_psi.z) / (2.0 * dx);
-  let dBy_dx = (xp.b_psi.y - xm.b_psi.y) / (2.0 * dx);
-  let dBx_dy = (yp.b_psi.x - ym.b_psi.x) / (2.0 * dy);
-  let curl_b = vec3<f32>(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy) * b_scale;
+  // Exact centered-FD curl(B_eff) -> Ampere's Law J = curl(B_eff) / mu0 (with live toroidal + poloidal scaling!)
+  let pol_scale = max(1e-4, mp.p2.z);
+  let bx_p_s = scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(min(ix + 1u, nx - 1u), iy, iz), b_scale, pol_scale);
+  let bx_m_s = scale_b_tor_pol(xm.b_psi.xyz, cell_center_m(max(ix, 1u) - 1u, iy, iz), b_scale, pol_scale);
+  let by_p_s = scale_b_tor_pol(yp.b_psi.xyz, cell_center_m(ix, min(iy + 1u, ny - 1u), iz), b_scale, pol_scale);
+  let by_m_s = scale_b_tor_pol(ym.b_psi.xyz, cell_center_m(ix, max(iy, 1u) - 1u, iz), b_scale, pol_scale);
+  let bz_p_s = scale_b_tor_pol(zp.b_psi.xyz, cell_center_m(ix, iy, min(iz + 1u, nz - 1u)), b_scale, pol_scale);
+  let bz_m_s = scale_b_tor_pol(zm.b_psi.xyz, cell_center_m(ix, iy, max(iz, 1u) - 1u), b_scale, pol_scale);
+  let dBz_dy = (by_p_s.z - by_m_s.z) / (2.0 * dy);
+  let dBy_dz = (bz_p_s.y - bz_m_s.y) / (2.0 * dz);
+  let dBx_dz = (bz_p_s.x - bz_m_s.x) / (2.0 * dz);
+  let dBz_dx = (bx_p_s.z - bx_m_s.z) / (2.0 * dx);
+  let dBy_dx = (bx_p_s.y - bx_m_s.y) / (2.0 * dx);
+  let dBx_dy = (by_p_s.x - by_m_s.x) / (2.0 * dy);
+  let curl_b = vec3<f32>(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy);
   let J_live = curl_b / MU0_SI;
 
   // Exact Spitzer plasma resistivity eta(T_e) = 5.2e-5 * Z_eff * ln(Lambda) * T_e(eV)^(-3/2) Ohm*m
@@ -626,7 +653,8 @@ fn sample_b_trilinear(p: vec3<f32>, b_scale: f32) -> vec3<f32> {
   let b10 = mix(b010, b110, tx);
   let b01 = mix(b001, b101, tx);
   let b11 = mix(b011, b111, tx);
-  return mix(mix(b00, b10, ty), mix(b01, b11, ty), tz) * b_scale;
+  let b_interp = mix(mix(b00, b10, ty), mix(b01, b11, ty), tz);
+  return scale_b_tor_pol(b_interp, p, b_scale, max(1e-4, mp.p2.z));
 }
 
 fn eval_gc_deriv(p: vec3<f32>, v_par: f32, mu_norm: f32, b_scale: f32, h_grad: f32) -> vec4<f32> {
@@ -650,8 +678,8 @@ fn eval_gc_deriv(p: vec3<f32>, v_par: f32, mu_norm: f32, b_scale: f32, h_grad: f
   // Exact mirror force: dv_par/dt = -mu * (b_hat . grad(|B|)) where mu = v_perp^2 / (2*B)
   let a_par = -mu_norm * dot(b_hat, grad_b);
   let v_perp_sq = max(0.0, 2.0 * mu_norm * b_mag);
-  // Exact grad-B + curvature guiding-center drift (q/m_alpha = 4.7894e7 C/kg)
-  let omega_c = 4.7894e7 * b_mag;
+  // Exact grad-B + curvature guiding-center drift for bare He-4 alpha (2e / m_alpha = 4.8225e7 C/kg)
+  let omega_c = 4.8225e7 * b_mag;
   let v_drift = ((v_par * v_par + 0.5 * v_perp_sq) / max(1.0, omega_c * b_mag)) * cross(b_hat, grad_b);
   return vec4<f32>(b_hat * v_par + v_drift, a_par);
 }
@@ -707,11 +735,22 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     v_par = v_par_next;
 
-    // Real 3D toroidal vessel wall aperture check (ZERO respawn!)
+    // Real 3D toroidal/helical vessel wall aperture check (rotates with Np stellarator twist; ZERO respawn!)
     if (r_maj > 0.2) {
       let r_cyl = length(vec2<f32>(p.x, p.z));
-      let dr_n = (r_cyl - r_maj) / (a_min * 1.18);
-      let dy_n = p.y / (a_min * kappa_e * 1.18);
+      let dr = r_cyl - r_maj;
+      let np_f = mp.p2.w;
+      var u_loc = dr;
+      var v_loc = p.y;
+      if (np_f > 0.5) {
+        let tw = 0.5 * np_f * atan2(p.z, p.x);
+        let ct = cos(tw);
+        let st = sin(tw);
+        u_loc = dr * ct + p.y * st;
+        v_loc = -dr * st + p.y * ct;
+      }
+      let dr_n = u_loc / (a_min * 1.18);
+      let dy_n = v_loc / (a_min * kappa_e * 1.18);
       if (dr_n * dr_n + dy_n * dy_n > 1.0) {
         alive = -1.0;
         break;
@@ -872,12 +911,12 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   rMajorM = 6.2,
   aMinorM = 2.0,
   kappaElong = 1.7,
-  b0ToroidalT = 5.3,
+  poloidalFieldScale = 1.0,
+  fieldPeriods = 0, // 0=axisymmetric tokamak, >0=twisted Np stellarator vessel aperture
   bTransportRefT = 0.0, // >0 enables continuous GPU 1/B^2 cross-field transport scaling!
   bFieldScale = 1.0,
   neScale = 1.0,
   fuelMode = 0, // 0=D-T, 1=D-D, 2=D-3He
-  iPlasmaA = 15.0e6,
   enableMhdEvolve = true,
   enableThermalEvolve = true,
   substeps = 4,
@@ -958,8 +997,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   const state = {
     chGlmMs, cpDampS, zEff, kappaPar, kappaPerp,
     auxHeatWM3, wImpurityInfluxM3S, rMajorM, aMinorM, kappaElong,
-    b0ToroidalT, bTransportRefT, bFieldScale, neScale, fuelMode,
-    iPlasmaA, enableMhdEvolve, enableThermalEvolve,
+    poloidalFieldScale, fieldPeriods, bTransportRefT, bFieldScale, neScale, fuelMode,
+    enableMhdEvolve, enableThermalEvolve,
     substeps: Math.max(1, Math.trunc(substeps)),
     scCircuit
   };
@@ -977,6 +1016,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     confinedFrac: 0,
     trappedBananaFrac: 0,
     meanNwFrac: 0,
+    alphaOrbitSubsampled: true,
     scCircuitState: scCircuit ? scCircuit.getState() : null
   };
   let readInFlight = false;
@@ -1000,12 +1040,13 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const chEff = mhdOn ? Math.min(chReq, 0.22 * minDx / Math.max(1e-9, subDt)) : chReq;
     const cpEff = mhdOn ? Math.min(opts.cpDampS ?? state.cpDampS, 0.5 * chEff / Math.max(1e-4, minDx)) : (opts.cpDampS ?? state.cpDampS);
     const bScale = Math.max(1e-4, Number(opts.bFieldScale ?? state.bFieldScale));
+    const polScale = Math.max(1e-4, Number(opts.poloidalFieldScale ?? state.poloidalFieldScale));
     const nScale = Math.max(0.05, Number(opts.neScale ?? state.neScale));
     const fMode = Math.max(0, Math.min(2, Math.trunc(opts.fuelMode ?? state.fuelMode)));
     paramArr.set([
       subDt, chEff, cpEff, opts.zEff ?? state.zEff,
       opts.kappaPar ?? state.kappaPar, opts.kappaPerp ?? state.kappaPerp, opts.auxHeatWM3 ?? state.auxHeatWM3, opts.wImpurityInfluxM3S ?? state.wImpurityInfluxM3S,
-      opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, opts.b0ToroidalT ?? state.b0ToroidalT, opts.iPlasmaA ?? state.iPlasmaA,
+      opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, polScale, Number(opts.fieldPeriods ?? state.fieldPeriods) || 0,
       w.tracerCount, mhdOn ? 1.0 : 0.0, (opts.enableThermalEvolve ?? state.enableThermalEvolve) ? 1.0 : 0.0, fMode,
       bScale, nScale, opts.kappaElong ?? state.kappaElong, opts.bTransportRefT ?? state.bTransportRefT
     ]);
@@ -1059,6 +1100,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
             trappedBananaFrac: f[9],
             meanNwFrac: f[10],
             alphaPowerMW: f[11] * 1e-6,
+            alphaOrbitSubsampled: true,
             scCircuitState: state.scCircuit ? state.scCircuit.getState() : null
           };
         } finally {

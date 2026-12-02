@@ -24,6 +24,11 @@ import {
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
+import {
+  UNIFIED_TRACER_BYTES,
+  UNIFIED_TRACER_FLOATS,
+  GPU_BUFFER_USAGE
+} from '../unifiedAbi.js';
 
 function resolveFuelMode(fuel) {
   const s = String(fuel || 'DT').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -58,6 +63,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const q95ShapeFactor = 0.5 * (1 + kappa * kappa * (1 + 2 * delta * delta - 1.2 * delta * delta * delta))
     * ((1.17 - 0.65 * eps) / Math.pow(1 - eps * eps, 2));
   const bInitRefT = Math.max(0.5, params.toroidalFieldB0T || 5.3);
+  const ipInitRefMA = Math.max(0.5, params.plasmaCurrentMA || 15.0);
   const neInit1e20 = Math.max(0.1, params.electronDensity1e20);
 
   // 1. Real 60 mm 316LN Vacuum Vessel (role=0) + 25 mm W Lower Divertor Ring (role=1)
@@ -188,6 +194,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'tokamak-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
+  const initPolScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
     chGlmMs: 2500.0,
     cpDampS: 1200.0,
@@ -196,14 +203,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     kappaPerp: 0.035,
     bTransportRefT: bInitRefT, // Continuous GPU 1/B^2 cross-field transport (ZERO host B-threshold hack!)
     bFieldScale: initBScale,
+    poloidalFieldScale: initPolScale,
+    fieldPeriods: 0,
     neScale: 1.0,
     fuelMode: resolveFuelMode(params.fuel),
     auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
     rMajorM: R0,
     aMinorM: a0,
     kappaElong: kappa,
-    b0ToroidalT: params.toroidalFieldB0T,
-    iPlasmaA: params.plasmaCurrentMA * 1e6,
     enableMhdEvolve: true,
     enableThermalEvolve: true,
     substeps: 6,
@@ -311,6 +318,39 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     return { instances: rigidBuf, count: n };
   }
 
+  let sampleStagingBuf = null;
+  let sampleStagingCap = 0;
+  let sampleInFlight = false;
+  let lastSample = new Float32Array(0);
+  async function readParticleSample(maxCount = 512) {
+    if (!world.tracerBuf || world.tracerCount <= 0) return new Float32Array(0);
+    if (sampleInFlight) return lastSample;
+    sampleInFlight = true;
+    try {
+      const count = Math.max(1, Math.min(world.tracerCount, Math.trunc(Number(maxCount) || 512)));
+      const bytes = count * UNIFIED_TRACER_BYTES;
+      if (!sampleStagingBuf || sampleStagingCap < bytes) {
+        try { sampleStagingBuf?.destroy?.(); } catch {}
+        sampleStagingBuf = device.createBuffer({
+          label: `${world.label}-tracer-sample-staging`,
+          size: bytes,
+          usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ
+        });
+        sampleStagingCap = bytes;
+      }
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(world.tracerBuf, 0, sampleStagingBuf, 0, bytes);
+      device.queue.submit([enc.finish()]);
+      await sampleStagingBuf.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(sampleStagingBuf.getMappedRange(0, bytes).slice(0));
+      sampleStagingBuf.unmap();
+      lastSample = out;
+      return out;
+    } finally {
+      sampleInFlight = false;
+    }
+  }
+
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
     const scPrev = scCircuit.getState();
@@ -337,12 +377,15 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const kinkFluxWM2 = kink ? Math.min(8.5e7, (wThJ / 0.12) / 14.0 * Math.min(1.0, 0.5 + kinkExcess)) : 0.0;
     const solHeatFluxWM2 = Math.min(9.0e7, (pSepW / 14.0) + kinkFluxWM2);
 
-    // Continuous GPU 1/B^2 transport via bFieldScale + smooth MHD ergodization when q95 < 2 (ZERO B0 < 0.1 branch!)
+    // Continuous GPU 1/B^2 transport via bFieldScale + live I_p poloidal B scaling + MHD kink ergodization
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
+    const polScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
     const kPerpMhd = 0.035 + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
     mhdOp.setParams({
       fuelMode: resolveFuelMode(params.fuel),
       bFieldScale: bScale,
+      poloidalFieldScale: polScale,
+      fieldPeriods: 0,
       neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
       kappaPerp: kPerpMhd,
@@ -371,10 +414,12 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     getWorld: () => world,
     getLawGraph: () => lawGraph,
     getRigidInstances,
+    readParticleSample,
     step,
     triggerCoilQuench() {
       params.quenchCoil0 = true;
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 32.0);
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
     },
     restoreCryo() {
       params.quenchCoil0 = false;
@@ -385,11 +430,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         scCircuit.quenchFracs[k] = 0;
       }
       scCircuit.currents[nCoils] = 0;
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
     },
     setParams(patch = {}) { Object.assign(params, patch); },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      try { sampleStagingBuf?.destroy?.(); } catch {}
+      sampleStagingBuf = null;
       lawGraph.dispose();
       world.dispose();
     }

@@ -96,17 +96,22 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
 
   const mapTelemetry = (t) => {
     const st = assembly.getStateParams();
+    // t.dipoleFieldT ALREADY reflects live SC circuit + dipoleQuenchFrac decay; pass dipoleQuenchFrac: 0
+    // into computeSynchrotronMetrics to avoid double-compounding (1 - q)^2!
     const syn = computeSynchrotronMetrics({
       species: t.speciesId,
       dipoleFieldT: t.dipoleFieldT,
       quadGradientTM: st.quadGradientTM,
-      dipoleQuenchFrac: st.dipoleQuenchFrac || 0
+      dipoleQuenchFrac: 0.0
     });
     const hasGpu = Boolean(t.hasGpuTelemetry);
+    const qFrac = st.dipoleQuenchFrac || 0;
     return {
       ...syn,
       ...t,
       effectiveDipoleT: t.dipoleFieldT,
+      beamEnergyTeV: t.beamEnergyGeV * 1e-3,
+      comEnergyTeV: t.beamEnergyGeV * 2e-3,
       // Strictly live GPU-reduced synchrotron radiation & beam survival (ZERO silent fallback to analytical syn!)
       syncLossMeVPerTurn: hasGpu ? t.synchLossMeVPerTurn : 0,
       beamSurvivalFrac: hasGpu ? t.survivalFrac : 0,
@@ -115,8 +120,8 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
       effectiveLuminosityCm2S: (collidingMode && hasGpu) ? (t.luminosityCm2S || 0) : 0,
       rmsEmittanceNorm: hasGpu ? Math.min(2.0, t.emittanceXNmRad / 5.0) : 0,
       collimatorMeltTempK: 3695.0,
-      dipoleQuenchFrac: st.dipoleQuenchFrac || 0,
-      fodoStable: Boolean(t.isStableLattice) && (!hasGpu || t.survivalFrac > 0.35),
+      dipoleQuenchFrac: qFrac,
+      fodoStable: Boolean(t.isStableLattice) && qFrac < 0.25 && (!hasGpu || t.survivalFrac > 0.35),
       visualRingRadiusM: 6.0,
       visualPipeRadiusM: 0.42
     };
@@ -130,15 +135,28 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,
+    readParticleSample: assembly.readParticleSample,
     getMetrics: () => ({ ...lastMapped }),
     async step(opts = {}) {
       const t = await assembly.step({ dtMacroS: opts.dtMacroS ?? 0.04, readTelemetry: opts.readTelemetry });
       lastMapped = mapTelemetry(t);
       return lastMapped;
     },
-    triggerMagnetQuench: assembly.triggerMagnetQuench,
-    triggerCoilQuench: assembly.triggerCoilQuench,
-    restoreCryo: assembly.restoreCryo,
+    triggerMagnetQuench() {
+      assembly.triggerMagnetQuench();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
+    },
+    triggerCoilQuench() {
+      assembly.triggerCoilQuench();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
+    },
+    restoreCryo() {
+      assembly.restoreCryo();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
+    },
     setRuntimeParams(patch = {}) {
       if (patch.collidingMode !== undefined) collidingMode = Boolean(patch.collidingMode);
       assembly.setParams(patch);

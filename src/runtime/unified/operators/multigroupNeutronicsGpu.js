@@ -114,8 +114,12 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   let dopp = 1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z)));
   let dopp_clamped = clamp(dopp, 0.5, 2.5);
 
-  let mod_cool = np.xs3.x * rho_cool;
-  let abs_cool = np.xs2.w * rho_cool;
+  // For two-phase IAPWS-97 boiling water (eosMode == 0), prim.z is live steam mass quality x in [0, 1]:
+  // thermal neutron absorption scales directly with local liquid-water density rho * (1 - x)!
+  let is_iapws_h2o = u32(round(grid.mode_p.x)) == 0u;
+  let rho_cool_abs = select(rho_cool, rho_cool * (1.0 - clamp(fc.prim.z, 0.0, 1.0)), is_iapws_h2o);
+  let mod_cool = np.xs3.x * rho_cool_abs;
+  let abs_cool = np.xs2.w * rho_cool_abs;
 
   // True 3D axial top-entry B4C control rods + 1986 graphite displacer tip below B4C + bottom-entry USP rods!
   var rod_abs = 0.0;
@@ -425,10 +429,12 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
     nc.prec1.z = max(0.0, i_new);
     nc.prec1.w = max(0.0, xe_new);
 
-    // Real on-GPU Th-232 -> U-233 breeding & fissile burnup in liquid-fuel MSR (beta1.w > 0.5)
+    // Real on-GPU Th-232 -> U-233 breeding & fissile burnup in liquid-fuel MSR (beta1.w > 0.5),
+    // scaled consistently by live FLiBe salt density (liquid_fuel_scale -> 0 when core drains to Argon)!
     if (np.beta1.w > 0.5 && nc.comp.y > 0.0) {
-      let dn_breed = SIGMA_TH232_C_M2 * phi2 * nc.comp.y * dt_bat;
-      let dn_burn = (np.xs1.w * phi2 * nc.comp.x) * dt_bat;
+      let liq_f = select(1.0, clamp((fc.cons0.x - 1250.0) / 710.0, 0.0, 1.0), has_fluid);
+      let dn_breed = SIGMA_TH232_C_M2 * phi2 * (nc.comp.y * liq_f) * dt_bat;
+      let dn_burn = (np.xs1.w * phi2 * (nc.comp.x * liq_f)) * dt_bat;
       nc.comp.y = max(0.0, nc.comp.y - dn_breed);
       nc.comp.x = max(0.0, nc.comp.x + dn_breed - dn_burn);
     }
@@ -497,8 +503,9 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     peak_phi2 = max(peak_phi2, p2);
     xe_sum += nc.prec1.w;
     prec_sum += (nc.prec0.x + nc.prec0.y + nc.prec0.z + nc.prec0.w + nc.prec1.x + nc.prec1.y) * vol;
-    breed_rate += SIGMA_TH232_C_M2 * p2 * nc.comp.y * vol;
-    burn_rate += np.xs1.w * p2 * nc.comp.x * vol;
+    let liq_f_red = select(1.0, clamp((fc.cons0.x - 1250.0) / 710.0, 0.0, 1.0), np.beta1.w > 0.5 && np.lam1.w > 0.5);
+    breed_rate += SIGMA_TH232_C_M2 * p2 * (nc.comp.y * liq_f_red) * vol;
+    burn_rate += np.xs1.w * p2 * (nc.comp.x * liq_f_red) * vol;
 
     var leak1 = 0.0;
     var leak2 = 0.0;
@@ -653,7 +660,8 @@ export function createMultigroupNeutronicsOperator(world, {
   fluidFeedback = true,
   batemanTimeScale = 1.0, // Strict 1:1 SI physical time by default!
   sorSweeps = 16,
-  sorOmega = 1.50
+  sorOmega = 1.50,
+  eFissJ = 3.20435e-11 // Overridden by Gate 1 deriveGate1FissionQMeV binding mass defect!
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-neutronics-wgsl`, code: NEUTRONICS_WGSL });
@@ -750,7 +758,7 @@ export function createMultigroupNeutronicsOperator(world, {
     rodInsertionOverride: -1.0,
     uspInsertionFrac: 0.0,
     xeSpargeRateS: 0.0,
-    eFissJ: 3.20435e-11
+    eFissJ
   };
   let lastMetrics = {
     hasReadback: false,

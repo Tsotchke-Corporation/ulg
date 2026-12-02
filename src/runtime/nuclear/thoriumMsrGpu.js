@@ -94,7 +94,8 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
     const hasGpu = Boolean(t.hasGpuTelemetry);
     const drained = Math.max(0, Math.min(1, t.drainFraction || 0));
     const coreFrac = 1.0 - drained;
-    const frozen = t.freezePlugMelted ? Math.max(0, drained * 0.45) : 0.0;
+    // Honest solidification state: drained salt solidifies only after cooling below FLIBE_MELT_K!
+    const frozen = (hasGpu && t.freezePlugMelted && t.saltTempK < FLIBE_MELT_K) ? drained : 0.0;
     return {
       ...t,
       breedingChain: '²³²Th + n → ²³³Th → ²³³Pa → ²³³U (LFTR)',
@@ -130,13 +131,25 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
     triggerStationBlackout() {
       stationBlackout = true;
       assembly.triggerStationBlackout();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
     },
     triggerFreezePlugDrain() {
       assembly.triggerFreezePlugDrain();
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+      return lastMapped;
     },
     setRuntimeParams(patch = {}) {
-      if (patch.stationBlackout !== undefined) stationBlackout = Boolean(patch.stationBlackout);
       const mapped = { ...patch };
+      if (patch.stationBlackout !== undefined) {
+        const nextBlackout = Boolean(patch.stationBlackout);
+        stationBlackout = nextBlackout;
+        if (nextBlackout) {
+          assembly.triggerStationBlackout();
+        } else if (mapped.freezePlugCoolingOn === undefined) {
+          mapped.freezePlugCoolingOn = true;
+        }
+      }
       if (Number.isFinite(patch.pumpFlowFrac)) mapped.saltPumpFlowFrac = patch.pumpFlowFrac;
       if (Number.isFinite(patch.gridLoadDemandMW)) mapped.hxRemovalMW = patch.gridLoadDemandMW;
       if (Number.isFinite(patch.xeSpargeRate)) mapped.xeSpargeRate = Math.max(0, Math.min(1, patch.xeSpargeRate));

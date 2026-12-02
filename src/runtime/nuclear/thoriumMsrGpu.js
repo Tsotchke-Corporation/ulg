@@ -79,7 +79,7 @@ export const MSR_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:thorium-msr-flibe-gpu',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['hybrid-world-particles', 'gate1-th232-u233-chain', 'gate12-msr-materials']),
   writes: Object.freeze(['hybrid-world-particles', 'msr-salt-particles', 'msr-kinetics-telemetry']),
   accumulates: Object.freeze(['u233-bred-inventory', 'msr-thermal-energy']),

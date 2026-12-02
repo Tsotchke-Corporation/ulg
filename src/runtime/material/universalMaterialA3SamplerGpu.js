@@ -1665,9 +1665,9 @@ export function registerUniversalMaterialA3Module(registry, closureRegistry = nu
       domain: 'material-closure',
       scaleMinM: 1e-6,
       scaleMaxM: 1e3,
-      executionMode: LAW_ADAPTER_MODES.GPU_COMPUTE,
-      spatialAuthority: LAW_SPATIAL_AUTHORITIES.SCHROEDER_SCALE_ATLAS,
-      fallbackPolicy: LAW_FALLBACK_POLICIES.EXPLICIT_DIRECT_INTERFACE,
+      executionMode: LAW_ADAPTER_MODES.CELL_LOCAL,
+      spatialAuthority: LAW_SPATIAL_AUTHORITIES.POINT_REGION_A3,
+      fallbackPolicy: LAW_FALLBACK_POLICIES.FAIL_CLOSED,
       stepCapsule: async (capsule = {}, { device } = {}) => {
         const params = capsule?.params || {};
         if (device && typeof device.createBuffer === 'function') {

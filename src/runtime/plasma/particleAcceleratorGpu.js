@@ -68,7 +68,7 @@ export const ACCELERATOR_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:circular-synchrotron-pic',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['accelerator-pic-particles', 'gate1-nuclear-mass', 'gate12-magnet-materials']),
   writes: Object.freeze(['accelerator-pic-particles', 'accelerator-beam-telemetry']),
   accumulates: Object.freeze(['synchrotron-radiation-power', 'ip-collision-luminosity']),

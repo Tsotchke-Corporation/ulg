@@ -17,14 +17,20 @@ export const LAW_ADAPTER_MODES = Object.freeze({
   AGGREGATE_FAR: 'aggregate-far',
   SOLID_PROXY: 'solid-proxy',
   SURFACE_INTERFACE: 'surface-interface',
-  GLOBAL_REDUCTION: 'global-reduction'
+  GLOBAL_REDUCTION: 'global-reduction',
+  COUPLED_CONTINUUM_SOLID: 'coupled-continuum-solid',
+  COUPLED_FIELD_PARTICLE: 'coupled-field-particle'
 });
 
 const VALID_ADAPTER_MODES = new Set(Object.values(LAW_ADAPTER_MODES));
 
 export const LAW_SPATIAL_AUTHORITIES = Object.freeze({
   CANONICAL_SS_EPOCH: 'canonical-ss-epoch',
-  LEGACY_PRIVATE_GRID: 'legacy-private-grid'
+  LEGACY_PRIVATE_GRID: 'legacy-private-grid',
+  PRIVATE_VOLUME_TET_MESH: 'private-volume-tet-mesh',
+  PRIVATE_3D_GRID: 'private-3d-grid',
+  CSR_CELL_DIRECTORY: 'csr-cell-directory',
+  POINT_REGION_A3: 'point-region-a3'
 });
 
 const VALID_SPATIAL_AUTHORITIES = new Set(Object.values(LAW_SPATIAL_AUTHORITIES));
@@ -95,8 +101,8 @@ export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetada
   if (descriptor.spatialAuthority !== undefined || requireExtendedMetadata) {
     if (!VALID_SPATIAL_AUTHORITIES.has(descriptor.spatialAuthority)) {
       errors.push(`invalid-spatial-authority:${id || 'unknown'}:${String(descriptor.spatialAuthority)}`);
-    } else if (descriptor.spatialAuthority === LAW_SPATIAL_AUTHORITIES.LEGACY_PRIVATE_GRID) {
-      debt.push(`legacy-private-grid:${id || 'unknown'}`);
+    } else if (descriptor.spatialAuthority !== LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH) {
+      debt.push(`${descriptor.spatialAuthority}:${id || 'unknown'}`);
     }
   }
   if (requireExtendedMetadata) {

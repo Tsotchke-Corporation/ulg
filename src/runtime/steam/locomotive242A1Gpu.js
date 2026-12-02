@@ -113,7 +113,7 @@ export const LOCOMOTIVE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:chapelon-242a1-coal-steam-gpu',
   orderConstraint: 'after:gate2-reaction-lut-and-hybrid-sph',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CSR_CELL_DIRECTORY,
   reads: Object.freeze(['hybrid-world-particles', 'hybrid-local-particles', 'gate2-reaction-lut', 'loco-structural-materials']),
   writes: Object.freeze(['hybrid-world-particles', 'hybrid-local-particles', 'loco-exterior-plume', 'loco-structural-materials']),
   accumulates: Object.freeze(['gate2-c-o2-co2-reactions', 'wcsph-h2o-vapor-harvest', 'compound-indicated-kw']),

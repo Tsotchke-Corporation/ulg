@@ -63,7 +63,7 @@ export const RBMK_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:rbmk-fission-sph-steam',
   orderConstraint: 'after:hybrid-rigid-sph-dynamics',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['rbmk-3d-core-cells', 'hybrid-world-particles', 'gate1-u235-fission-q', 'gate12-material-lut']),
   writes: Object.freeze(['rbmk-3d-core-cells', 'rbmk-plant-flow-particles', 'hybrid-rigid-frames', 'rbmk-kinetics-telemetry']),
   accumulates: Object.freeze(['rbmk-fission-energy', 'steam-drum-pressure', 'zr-steam-hydrogen', 'elena-rigid-impulse']),

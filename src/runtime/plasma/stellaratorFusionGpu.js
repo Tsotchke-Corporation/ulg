@@ -59,7 +59,7 @@ export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:stellarator-fusion-pic-3d',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['stellarator-pic-particles', 'gate1-nuclear-fusion-q', 'gate12-wall-materials']),
   writes: Object.freeze(['stellarator-pic-particles', 'stellarator-plasma-telemetry']),
   accumulates: Object.freeze(['stellarator-fusion-energy', 'stellarator-divertor-heat']),
@@ -70,7 +70,7 @@ export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   fundamentalLaws: Object.freeze([
     'vacuum-3d-helical-stellarator-equilibrium',
     'relativistic-boris-lorentz-pic-3d',
-    'iss04-stellarator-confinement-scaling',
+    '3d-pic-self-consistent-energy-transport-and-radiation',
     'neoclassical-1-over-nu-helical-ripple-transport',
     'sudo-radiative-density-limit',
     'bosch-hale-gamow-peak-fusion-reactivity'
@@ -552,15 +552,21 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let macro_ok = arrayLength(&macro_state) >= 4u && macro_state[3].w > 0.5;
           let e_now = (vm_now * vm_now / (2.8 * 2.8)) * 10.0;
           let n_loc = max(0.08, ct.x);
+          let ne20_loc = max(0.15, sp.pad0);
+          // Physical local electron density [1e20 m^-3] anchored by live 3D PIC density profile
+          let ne_eff = ne20_loc * clamp(n_loc * 2.2, 0.65, 2.2);
           let w_imp_loc = select(1.2e-5, macro_state[0].z, macro_ok);
           let z_eff_loc = select(1.0, macro_state[3].z, macro_ok);
           let q_aux_rate = select(0.4, macro_state[3].x, macro_ok); // Live P_aux / heat_cap [keV/s]
           let ecrh_prof = clamp(1.50 * exp(-1.25 * clamp(psi_new, 0.0, 1.6)), 0.05, 1.5);
           let q_heat_loc = q_aux_rate * ecrh_prof + ct.w * 0.18;
+          // Exact volumetric radiative cooling rates [keV/s] = P_rad / (3 * n_e * e_keV):
+          //   brem: 5.35e-37 * 1e20 / (3 * 1.6021766e-16) = 0.1113
+          //   W:    4.20e-31 * 1e20 / (3 * 1.6021766e-16) / 4200 = 20.805
           let l_w_loc = 4200.0 / (1.0 + 0.06 * abs(e_now - 3.5));
-          let rad_brem = 0.055 * z_eff_loc * n_loc * sqrt(max(0.15, e_now));
+          let rad_brem = 0.1113 * z_eff_loc * ne_eff * sqrt(max(0.15, e_now));
           let rad_sync = 6.5e-7 * e_now * e_now * B_len * B_len;
-          let rad_w = w_imp_loc * n_loc * l_w_loc * 11.5;
+          let rad_w = 20.805 * w_imp_loc * ne_eff * l_w_loc;
           // Helical-ripple 1/nu neoclassical + edge island cross-field conduction
           let edge_diff = (0.12 + 0.36 * clamp(psi_new, 0.0, 1.5) + sp.eps_ripple * 4.0) * e_now;
           let dE_loc = clamp((q_heat_loc - rad_brem - rad_sync - rad_w - edge_diff) * sp.dt * 2.2, -e_now * 0.45, 3.5);
@@ -935,7 +941,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v9',
+    cacheKey: 'ulg-stellarator-pic-boris.v10',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
@@ -1207,7 +1213,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
       8.5,  // normalized q/m so gyroradius << minor radius a in compact W7-X coils!
       32.0,
       simTimeS,
-      0.0,
+      eq.ne20,
       0.0,
       rz[0], rz[1], rz[2], rz[3],
       useBiot ? 1.0 : 0.0, eq.B0, emBoxHalfM, 1.0

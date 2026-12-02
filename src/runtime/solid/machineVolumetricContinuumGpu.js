@@ -97,7 +97,7 @@ export const MACHINE_SOLID_ASSEMBLY_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:machine-volumetric-continuum-gpu',
   orderConstraint: 'after:universal-material-a3-sampler',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_VOLUME_TET_MESH,
   reads: Object.freeze([
     'vol-nodes', 'vol-tets', 'vol-tris', 'tet-ext-load', 'universal-material-a3-props'
   ]),
@@ -961,9 +961,9 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       bcMode: 'vessel-symmetric'
     });
 
-    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & Crown Sheet aligned 1:1 with CAD/WCSPH (x in [-4.93, -2.17], y = 2.68)!
+    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & 16 mm Crown Sheet aligned 1:1 with CAD/WCSPH (x in [-4.93, -2.17], y = 2.68)!
     addHollowCylinder({
-      center: [-3.55, 2.68, 0.0], axis: 'x', length: 2.76, rOut: 0.86, wallT: 0.028,
+      center: [-3.55, 2.68, 0.0], axis: 'x', length: 2.76, rOut: 0.86, wallT: 0.016,
       nA: 5, nT: 12, matIdx: idxCu, role: 1, bodyId: 10, flags: 2, tempK: 560.0,
       bcMode: 'vessel-symmetric'
     });
@@ -1537,10 +1537,20 @@ fn invert_sym3_bc(kxx: f32, kxy: f32, kxz: f32, kyy: f32, kyz: f32, kzz: f32, bc
   let a02 = select(kxz, 0.0, fx || fz);
   let a12 = select(kyz, 0.0, fy || fz);
 
-  let b01 = a22 * a11 - a12 * a12;
-  let b11 = -a22 * a01 + a12 * a02;
-  let b21 = a12 * a01 - a11 * a02;
-  let det = a00 * b01 + a01 * b11 + a02 * b21;
+  // Scale-normalize by max diagonal so thin-shell K_ii ~ 1e13 N/m never overflows f32 det ~ K^3 > 3.4e38!
+  let s_norm = max(1.0, max(a00, max(a11, a22)));
+  let inv_s = 1.0 / s_norm;
+  let m00 = a00 * inv_s;
+  let m11 = a11 * inv_s;
+  let m22 = a22 * inv_s;
+  let m01 = a01 * inv_s;
+  let m02 = a02 * inv_s;
+  let m12 = a12 * inv_s;
+
+  let b01 = m22 * m11 - m12 * m12;
+  let b11 = -m22 * m01 + m12 * m02;
+  let b21 = m12 * m01 - m11 * m02;
+  let det = m00 * b01 + m01 * b11 + m02 * b21;
   if (abs(det) < 1e-12) {
     return mat3x3<f32>(
       vec3<f32>(select(1.0 / a00, 0.0, fx), 0.0, 0.0),
@@ -1548,21 +1558,21 @@ fn invert_sym3_bc(kxx: f32, kxy: f32, kxz: f32, kyy: f32, kyz: f32, kzz: f32, bc
       vec3<f32>(0.0, 0.0, select(1.0 / a22, 0.0, fz))
     );
   }
-  let inv = 1.0 / det;
+  let inv = inv_s / det;
   let r0 = vec3<f32>(
     select(b01 * inv, 0.0, fx),
-    select((-a22 * a01 + a02 * a12) * inv, 0.0, fx || fy),
-    select((a12 * a01 - a02 * a11) * inv, 0.0, fx || fz)
+    select((-m22 * m01 + m02 * m12) * inv, 0.0, fx || fy),
+    select((m12 * m01 - m02 * m11) * inv, 0.0, fx || fz)
   );
   let r1 = vec3<f32>(
     r0.y,
-    select((a22 * a00 - a02 * a02) * inv, 0.0, fy),
-    select((-a12 * a00 + a02 * a01) * inv, 0.0, fy || fz)
+    select((m22 * m00 - m02 * m02) * inv, 0.0, fy),
+    select((-m12 * m00 + m02 * m01) * inv, 0.0, fy || fz)
   );
   let r2 = vec3<f32>(
     r0.z,
     r1.z,
-    select((a11 * a00 - a01 * a01) * inv, 0.0, fz)
+    select((m11 * m00 - m01 * m01) * inv, 0.0, fz)
   );
   return mat3x3<f32>(r0, r1, r2);
 }
@@ -2561,7 +2571,7 @@ fn vol_step_debris_contacts(
 `;
 
 // Pass 9: Cooperative GPU 2-Way Feedback & Exact 9-Limb 2^-149 Cross-Phase Stoichiometric Mass Ledger!
-// 5 storage buffers (<= 8), `@workgroup_size(64)`, workgroup memory = 12,544 B (<= 16,384 B)!
+// 6 storage buffers (<= 8), `@workgroup_size(64)`, workgroup memory = 12,544 B (<= 16,384 B)!
 const VOL_REDUCE_FEEDBACK_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
@@ -2572,6 +2582,7 @@ ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
 @group(0) @binding(3) var<storage, read> tet_state: array<TetState>;
 @group(0) @binding(4) var<storage, read> tet_debris: array<TetDebris>;
 @group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 16 vec4s = 256 bytes
+@group(0) @binding(6) var<storage, read> tet_plast: array<vec4<f32>>;         // [eps_p, q_plast_mw_m3, j_det, 0]
 
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // maxT, maxVM, maxHoop0, maxOx
 var<workgroup> sh_c0: array<vec4<f32>, 64>; // solidCnt, meltCnt, fracCnt, h2Moles
@@ -2582,6 +2593,7 @@ var<workgroup> sh_rb: array<vec4<f32>, 64>; // roleBreachAreaM2[0..3]
 var<workgroup> sh_misc: array<vec4<f32>, 64>; // sumHoop0, cnt0, detachedMassKg, totalMassKg
 var<workgroup> sh_yr: array<vec4<f32>, 64>;   // maxYieldRatioGlobal, maxYieldRatioRole0, oxideGainKg, h2MassKg
 var<workgroup> sh_pm: array<vec4<f32>, 64>;   // intactSolidMassKg, moltenMassKg, shardMassKg, steamConsumedMassKg
+var<workgroup> sh_pl: array<vec4<f32>, 64>;   // maxPlasticStrain, maxPlasticHeatMWm3, minDetJ, maxDetJ
 var<workgroup> sh_em: array<ExactMass, 64>;   // Exact 9-limb 2^-149 cross-phase stoichiometric mass ledger!
 
 @compute @workgroup_size(64)
@@ -2598,6 +2610,7 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   var misc = vec4<f32>(0.0);
   var yr = vec4<f32>(0.0);
   var pm = vec4<f32>(0.0);
+  var pl_r = vec4<f32>(0.0, 0.0, 10.0, 0.0);
   var em_acc: ExactMass;
 
   var i = lid;
@@ -2607,6 +2620,7 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let role = min(3u, tmeta.y);
     let st = tet_state[i];
     let deb = tet_debris[i];
+    let pl = tet_plast[i];
     let vol = tet_rest[i].r0_v.w;
     let reg = i32(round(st.s1.x));
     let t_k = st.s0.x;
@@ -2615,6 +2629,8 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let ox = st.s0.w;
     let mass = deb.vel_mass.w;
     let y_rat = st.s1.w;
+    let j_det = select(1.0, pl.z, pl.z > 0.01);
+    pl_r = vec4<f32>(max(pl_r.x, pl.x), max(pl_r.y, pl.y), min(pl_r.z, j_det), max(pl_r.w, j_det));
 
     // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 cross-phase stoichiometric mass transfer!
     let is_zr = (tmeta.z & 16u) != 0u;
@@ -2676,7 +2692,7 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   }
 
   sh_m0[lid] = m0; sh_c0[lid] = c0; sh_rt[lid] = rt; sh_rs[lid] = rs;
-  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_pm[lid] = pm; sh_em[lid] = em_acc;
+  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_pm[lid] = pm; sh_pl[lid] = pl_r; sh_em[lid] = em_acc;
   workgroupBarrier();
 
   var stride = 32u;
@@ -2694,6 +2710,9 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       let y1 = sh_yr[lid + stride];
       sh_yr[lid] = vec4<f32>(max(y0.x, y1.x), max(y0.y, y1.y), y0.z + y1.z, y0.w + y1.w);
       sh_pm[lid] = sh_pm[lid] + sh_pm[lid + stride];
+      let p0 = sh_pl[lid];
+      let p1 = sh_pl[lid + stride];
+      sh_pl[lid] = vec4<f32>(max(p0.x, p1.x), max(p0.y, p1.y), min(p0.z, p1.z), max(p0.w, p1.w));
       sh_em[lid] = em_add(sh_em[lid], sh_em[lid + stride]).value;
     }
     workgroupBarrier();
@@ -2720,6 +2739,7 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     feedback_out[10] = vec4<f32>(bitcast<f32>(em.words[8]), 0.0, 0.0, 0.0);
     feedback_out[11] = vec4<f32>(0.0, 0.0, sh_yr[0].z, sh_yr[0].w); // [pcgConv, bbNormSq, oxideGainKg, h2MassKg]
     feedback_out[12] = sh_pm[0];                                    // [intactMassKg, moltenMassKg, shardMassKg, steamConsumedKg]
+    feedback_out[13] = sh_pl[0];                                    // [maxPlasticStrain, maxPlasticHeatMWm3, minDetJ, maxDetJ]
   }
 }
 `;
@@ -3056,7 +3076,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
   // ---- Build Pipelines (ALL <= 8 storage buffers, ALL @workgroup_size(64)!) ----
   const mkPipe = (key, code, entryPoint, types) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-vol-solids-${key}.v11`,
+    cacheKey: `ulg-vol-solids-${key}.v13`,
     label: `${label}-${key}`,
     code,
     entryPoint,
@@ -3094,7 +3114,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const pDebris = mkPipe('debris', VOL_DEBRIS_CONTACTS_WGSL, 'vol_step_debris_contacts',
     ['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
   const pReduceFb = mkPipe('reduce-fb', VOL_REDUCE_FEEDBACK_WGSL, 'vol_reduce_feedback',
-    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage']);
   const pReduceDisp = mkPipe('reduce-disp', VOL_REDUCE_NODE_DISP_WGSL, 'vol_reduce_node_disp',
     ['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
   const pWallClear = mkPipe('wall-clear', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_clear',
@@ -3122,8 +3142,8 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const bgStressB = mkBg('stress-b', pStressPhase, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, tetMetaBuf, tetStateBuf, tetDebrisBufB, tetPlastBuf]);
   const bgDebrisAB = mkBg('debris-ab', pDebris, [uniformBuf, tetStateBuf, tetDebrisBufA, tetDebrisBufB]);
   const bgDebrisBA = mkBg('debris-ba', pDebris, [uniformBuf, tetStateBuf, tetDebrisBufB, tetDebrisBufA]);
-  const bgReduceA = mkBg('reduce-a', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufA, feedbackBuf]);
-  const bgReduceB = mkBg('reduce-b', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufB, feedbackBuf]);
+  const bgReduceA = mkBg('reduce-a', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufA, feedbackBuf, tetPlastBuf]);
+  const bgReduceB = mkBg('reduce-b', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufB, feedbackBuf, tetPlastBuf]);
   const bgReduceDisp = mkBg('reduce-disp', pReduceDisp, [uniformBuf, nodeBuf, scalarsBuf, feedbackBuf]);
   const bgWallGrid = mkBg('wall-grid', pWallClear, [uniformBuf, nodeBuf, triIdxRenderBuf, triTetGpuBuf, tetStateBuf, wallAccBuf, solidWallGridBuf]);
   const triWgs = Math.max(1, Math.ceil(T / 64));
@@ -3292,7 +3312,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     if (disposed) return false;
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
     const dtSub = Math.max(0.002, Math.min(0.12, Number(dtS) / nSub));
-    const nIter = Math.max(8, Math.min(96, Math.trunc(iterations)));
+    const nIter = Math.max(8, Math.min(256, Math.trunc(iterations)));
     writeUniforms(dtSub);
 
     const wantRead = Boolean(
@@ -3467,6 +3487,10 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
             moltenMassKg: f[49],
             fracturedMassKg: f[50],
             steamConsumedMassKg: f[51],
+            maxPlasticStrain: f[52],
+            maxPlasticHeatMWm3: f[53],
+            minDetJ: f[54],
+            maxDetJ: f[55],
             exactMassLedgerConserved: exactMatch,
             a3Active: true,
             a3DirectEvaluations: a3c[0] || 0,
@@ -3617,7 +3641,7 @@ export function registerMachineSolidAssemblyModule(moduleRegistry) {
     scaleMinM: 1e-3,
     scaleMaxM: 1e2,
     executionMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_VOLUME_TET_MESH,
     fallbackPolicy: LAW_FALLBACK_POLICIES.EXACT_SUBSTEP,
     lawAdapter: MACHINE_SOLID_ASSEMBLY_LAW_ADAPTER,
     stepCapsule: async (capsule = {}, { device } = {}) => {

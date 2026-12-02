@@ -487,20 +487,21 @@ fn loco_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fl_hot_cnt = f32(zone_acc[5]);
 
   // Continuous live physical water-film coverage over the Copper firebox crown sheet!
-  // Zero binary trigger: transitions smoothly from full nucleate-boiling cooling (wet_cov=1)
-  // to uncooled coal-radiation exposure (wet_cov=0) strictly as liquid WCSPH H2O boils away!
-  let wet_cov_fb = clamp((fb_wet_cnt + bl_wet_cnt * 0.35) / max(8.0, water_seed * 0.24), 0.0, 1.0);
+  // Zero binary trigger & zero phantom forward-barrel cooling: transitions smoothly from full
+  // nucleate-boiling cooling (wet_cov=1) to uncooled coal-radiation exposure (wet_cov=0) strictly
+  // as liquid WCSPH H2O resting over the crown sheet (x < -1.50) boils away!
+  let wet_cov_fb = clamp(fb_wet_cnt / max(6.0, water_seed * 0.16), 0.0, 1.0);
   let avg_q_fb_kw_m2 = select(0.0, (f32(zone_acc[2]) * 0.1) / fb_hot_cnt, fb_hot_cnt > 0.5);
   let avg_q_fl_kw_m2 = select(0.0, (f32(zone_acc[4]) * 0.1) / fl_hot_cnt, fl_hot_cnt > 0.5);
 
   var q_mw_m3 = 0.0;
   if (role == 1u) {
-    // Copper firebox wall (28 mm thick): real radiative flux / thickness minus continuous nucleate-boiling removal!
-    let q_in_mw = (avg_q_fb_kw_m2 * 1.0e-3) / 0.028;
-    // Pure physical coal radiation minus live nucleate-boiling cooling (ZERO artificial dryout multiplier!):
+    // Authentic SNCF 242 A 1 Belpaire Copper firebox plate (16 mm thick): real radiative flux / thickness
+    // minus continuous nucleate-boiling removal (ZERO artificial dryout multiplier!)
+    let q_in_mw = (avg_q_fb_kw_m2 * 1.0e-3) / 0.016;
     let h_boil = 18500.0 * wet_cov_fb;
     let t_sat = max(373.15, boiler_man[2].z);
-    let q_cool_mw = (h_boil * max(0.0, t_tet - t_sat) * 1.0e-6) / 0.028;
+    let q_cool_mw = (h_boil * max(0.0, t_tet - t_sat) * 1.0e-6) / 0.016;
     q_mw_m3 = max(0.0, q_in_mw - q_cool_mw);
   } else if (role == 0u || role == 2u) {
     let q_fl_mw = (avg_q_fl_kw_m2 * 1.0e-3) / 0.022;
@@ -549,7 +550,7 @@ export function createLocomotiveSolidCouplerWebGpu(device, {
     ]
   });
   const pFinal = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-loco-final.v2',
+    cacheKey: 'ulg-couple-loco-final.v3',
     label: `${label}-final`,
     code: LOCO_FINALIZE_WGSL,
     entryPoint: 'loco_finalize_ext_loads',

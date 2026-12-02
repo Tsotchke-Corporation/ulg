@@ -39,7 +39,7 @@ export const CONVEX_SOLID_FEA_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:convex-solid-fea-gpu',
   orderConstraint: 'after:material-closure-resolution',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_VOLUME_TET_MESH,
   reads: Object.freeze(['fea-nodes', 'fea-tets', 'fea-boundary-tris', 'ulg-material-bundle']),
   writes: Object.freeze(['fea-nodes', 'fea-tet-stress']),
   accumulates: Object.freeze(['fea-pcg-residuals', 'fea-telemetry-summary']),

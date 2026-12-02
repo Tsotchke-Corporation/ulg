@@ -59,7 +59,7 @@ export const TOKAMAK_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:tokamak-fusion-pic-gs',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['tokamak-pic-particles', 'gate1-nuclear-fusion-q', 'gate12-wall-materials']),
   writes: Object.freeze(['tokamak-pic-particles', 'tokamak-plasma-telemetry']),
   accumulates: Object.freeze(['tokamak-fusion-energy', 'tokamak-divertor-heat']),
@@ -71,7 +71,7 @@ export const TOKAMAK_LAW_ADAPTER = Object.freeze({
     'grad-shafranov-solovev-xpoint-equilibrium',
     'relativistic-boris-lorentz-pic-3d',
     'bosch-hale-gamow-peak-fusion-reactivity',
-    'ipb98-transport-bremsstrahlung-synchrotron-balance',
+    '3d-pic-self-consistent-energy-transport-and-radiation',
     'tungsten-divertor-sputtering-radiative-collapse',
     'li6-neutron-tritium-breeding'
   ])

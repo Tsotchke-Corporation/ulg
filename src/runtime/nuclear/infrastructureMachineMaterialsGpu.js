@@ -53,7 +53,7 @@ export const MACHINE_MATERIALS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:nuclear-machine-materials-em-thermal',
   orderConstraint: 'before:facility-plasma-or-fission-step',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['machine-elements-in', 'gate12-machine-material-lut']),
   writes: Object.freeze(['machine-elements-out', 'machine-biot-savart-reduction']),
   accumulates: Object.freeze(['biot-savart-field-t', 'joule-quench-mw', 'lorentz-hoop-stress']),

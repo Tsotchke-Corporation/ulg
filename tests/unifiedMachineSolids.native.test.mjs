@@ -56,22 +56,22 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
       const { createMachineSolidAssemblySessionWebGpu } = await import('/src/runtime/solid/machineSolidAssemblyCompiler.js');
 
       // 1 & 2 & 3. LOCOMOTIVE: Exact 3D Lamé 20 bar (~85 MPa) vs 0 bar + SOL-0 Translation Objectivity + Live A3 Reuse!
-      const loco = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive', pcgIterations: 40 });
+      const loco = createMachineSolidAssemblySessionWebGpu(device, { facility: 'locomotive', pcgIterations: 160 });
       loco.setLoads({
         roleSinkT: [485.0, 560.0, 520.0, 320.0],
         roleHeatMWPerM3: [0.0, 0.0, 0.0, 0.0],
         internalPressureMPa: 2.0
       });
-      const locoA3Step1 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
-      const locoA3Step2 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: true });
+      const locoA3Step1 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 160, readTelemetry: true });
+      const locoA3Step2 = await loco.step({ substeps: 1, dtS: 0.05, iterations: 160, readTelemetry: true });
       let locoNom = locoA3Step2;
-      for (let i = 0; i < 6; i += 1) locoNom = await loco.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: i === 5 });
+      for (let i = 0; i < 6; i += 1) locoNom = await loco.step({ substeps: 1, dtS: 0.05, iterations: 160, readTelemetry: i === 5 });
 
       // SOL-0 Shifted Locomotive ([+17.3, -9.4, +23.8] m) must produce IDENTICAL 3D Cauchy stress!
       const locoShift = createMachineSolidAssemblySessionWebGpu(device, {
         facility: 'locomotive',
         worldOffset: [17.3, -9.4, 23.8],
-        pcgIterations: 40
+        pcgIterations: 160
       });
       locoShift.setLoads({
         roleSinkT: [485.0, 560.0, 520.0, 320.0],
@@ -79,7 +79,7 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
         internalPressureMPa: 2.0
       });
       let locoShiftNom;
-      for (let i = 0; i < 8; i += 1) locoShiftNom = await locoShift.step({ substeps: 1, dtS: 0.05, iterations: 40, readTelemetry: i === 7 });
+      for (let i = 0; i < 8; i += 1) locoShiftNom = await locoShift.step({ substeps: 1, dtS: 0.05, iterations: 160, readTelemetry: i === 7 });
       locoShift.dispose();
 
       // 0 bar check
@@ -223,7 +223,13 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
         avgHoopMPa: +proof.locoNom.avgHoopMPa.toFixed(2),
         maxVmMPa: +proof.locoNom.roleMaxVonMisesMPa[0].toFixed(2),
         zeroBarVmMPa: +proof.locoZeroTel.roleMaxVonMisesMPa[0].toFixed(3),
-        shiftDiffMPa: +Math.abs(proof.locoShiftNom.avgHoopMPa - proof.locoNom.avgHoopMPa).toFixed(5)
+        shiftDiffMPa: +Math.abs(proof.locoShiftNom.avgHoopMPa - proof.locoNom.avgHoopMPa).toFixed(5),
+        pcgRelResidual: +proof.locoNom.pcgRelResidual.toExponential(2),
+        pcgConverged: proof.locoNom.pcgConverged,
+        nomPlasticStrain: +proof.locoNom.maxPlasticStrain.toFixed(6),
+        burstPlasticStrain: +proof.locoBurst.maxPlasticStrain.toFixed(5),
+        minDetJ: +proof.locoNom.minDetJ.toFixed(4),
+        maxDetJ: +proof.locoNom.maxDetJ.toFixed(4)
       },
       a3: {
         step1Fits: proof.locoA3Step1.a3FitCount,
@@ -268,9 +274,20 @@ test('ULG 3D Volumetric T4 Continuum + Live A3 + 2^-149 Mass Ledger + SOL-0..SOL
       lhc: { nomVm: +proof.lhcNom.maxVonMisesMPa.toFixed(1), overFrac: proof.lhcOver.fracturedCellCount, exactMass: proof.lhcOver.exactMassLedgerConserved }
     }));
 
-    // 1. Exact 3D Lamé Continuum Proof (ZERO P*(R/t) formula!)
+    // 1. Exact 3D Lamé Continuum + Implicit Newmark-beta + Exact PCG Convergence + Finite-Strain J2 Plasticity Proof!
     assert.ok(proof.locoNom.avgHoopMPa > 60.0 && proof.locoNom.avgHoopMPa < 115.0,
-      `20 bar 3D T4 Fe97Ni3 boiler hoop stress must emerge near Lamé ~85 MPa from K*u=f, got ${proof.locoNom.avgHoopMPa} MPa`);
+      `20 bar 3D T4 Fe97Ni3 boiler hoop stress must emerge near Lamé ~85 MPa from (K+a0*M)*u=f, got ${proof.locoNom.avgHoopMPa} MPa`);
+    assert.equal(proof.locoNom.pcgConverged, true,
+      `3D Block-Jacobi PCG must converge cleanly on nominal 20 bar boiler (relRes=${proof.locoNom.pcgRelResidual})`);
+    assert.equal(proof.locoNom.pcgConvergenceDebt, false, 'Nominal boiler PCG must have zero convergence debt');
+    assert.ok(proof.locoNom.pcgRelResidual < 1e-2,
+      `3D PCG relative residual ||r||/||b|| must be < 1e-2, got ${proof.locoNom.pcgRelResidual}`);
+    assert.ok(proof.locoNom.minDetJ > 0.5 && proof.locoNom.maxDetJ < 1.5,
+      `Corotational finite-strain Jacobian det(F) must remain strictly positive & physical: [${proof.locoNom.minDetJ}, ${proof.locoNom.maxDetJ}]`);
+    assert.equal(proof.locoNom.maxPlasticStrain, 0,
+      `Nominal 20 bar elastic boiler (~85 MPa << 510 MPa yield) must have zero J2 plastic strain, got ${proof.locoNom.maxPlasticStrain}`);
+    assert.ok(proof.locoBurst.maxPlasticStrain > 1e-4,
+      `200 bar over-pressurized boiler must accumulate real J2 radial-return plastic strain before fracture, got ${proof.locoBurst.maxPlasticStrain}`);
     assert.ok(proof.locoZeroTel.roleMaxVonMisesMPa[0] < 1.0,
       `0 bar cold boiler must have near-zero Von Mises stress, got ${proof.locoZeroTel.roleMaxVonMisesMPa[0]} MPa`);
 

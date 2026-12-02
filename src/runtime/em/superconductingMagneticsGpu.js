@@ -1848,9 +1848,9 @@ export function registerSuperconductingMagneticsModule(registry) {
       domain: 'electromagnetism-superconductivity',
       scaleMinM: 1e-3,
       scaleMaxM: 1e2,
-      executionMode: LAW_ADAPTER_MODES.GPU_COMPUTE,
-      spatialAuthority: LAW_SPATIAL_AUTHORITIES.SCHROEDER_SCALE_ATLAS,
-      fallbackPolicy: LAW_FALLBACK_POLICIES.EXPLICIT_DIRECT_INTERFACE,
+      executionMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
+      spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
+      fallbackPolicy: LAW_FALLBACK_POLICIES.EXACT_SUBSTEP,
       stepCapsule: async (capsule = {}, { device } = {}) => {
         const p = capsule?.params || {};
         if (device && typeof device.createBuffer === 'function') {

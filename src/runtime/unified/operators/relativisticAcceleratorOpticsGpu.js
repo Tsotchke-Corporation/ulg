@@ -12,7 +12,7 @@
 //   - 100% GPU-reduced rms emittance (eps_x, eps_y), surviving fraction, mean synchrotron loss,
 //     deposited collimator power (W), and geometric luminosity L!
 //
-// Strictly <= 3 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, 0 @workgroup_size(1).
+// Strictly <= 3 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
 
 import {
   UNIFIED_BEAM_ABI_WGSL,

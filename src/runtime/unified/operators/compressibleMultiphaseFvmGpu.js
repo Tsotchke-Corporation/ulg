@@ -9,7 +9,7 @@
 //   - Energy:   d(E_tot)/dt + div((E_tot + P)*u) = div(k*grad(T)) + q_vol + q_wall + q_rxn + rho*(g . u)
 //   - Species:  d(rho_s)/dt + div(rho_s * u) = R_stoich(T, rho_s)   (exact atomic mass conservation!)
 //
-// Strictly <= 6 storage buffers/stage (Apple Metal safe!), <= 2,048 B WG storage, 0 @workgroup_size(1).
+// Strictly <= 6 storage buffers/stage (Apple Metal safe!), <= 2,048 B WG storage, zero single-thread workgroups.
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
@@ -33,7 +33,7 @@ struct FvmParams {
   p1: vec4<f32>,
   // x = cfl_acoustic_cap, y = darcy_drag_s, z = piston_x_plane_m (if > -1e5), w = piston_vel_x_ms
   p2: vec4<f32>,
-  // x = valve_open_01, y = hx_sink_temp_k, z = hx_h_w_m3k, w = pad
+  // x = valve_open_01, y = hx_sink_temp_k, z = hx_h_w_m3k, w = q_vol_scale (< 0 means 1.0)
   p3: vec4<f32>,
 };
 
@@ -42,7 +42,7 @@ struct FvmParams {
 @group(0) @binding(2) var<storage, read> cells_in: array<UnifiedFluidCell>;
 @group(0) @binding(3) var<storage, read_write> cells_out: array<UnifiedFluidCell>;
 @group(0) @binding(4) var<storage, read> fsi_coup: array<vec4<i32>>; // x = quantized q_wall_to_fluid (0.1 W/m^3), yzw = reserved
-@group(0) @binding(5) var<storage, read_write> metrics_out: array<vec4<f32>>; // 2 vec4s = 32 B
+@group(0) @binding(5) var<storage, read_write> metrics_out: array<vec4<f32>>; // 3 vec4s = 48 B
 
 fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
@@ -249,9 +249,12 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   cons0_n.z = cons0_n.z + cons0_n.x * gy * dt;
   cons1_n.x = cons1_n.x + cons0_n.x * gy * u_mid.y * dt;
 
-  // Volumetric heat sources (nuclear fission q_vol from Op 3, direct atomic shell FSI conjugate heat q_wall from Op 2!)
+  // Volumetric heat sources (nuclear fission q_vol from Op 3, coal/decay heating scaled by q_vol_scale,
+  // direct atomic shell FSI conjugate heat q_wall from Op 2, & general per-cell HX thermal port aux.y!)
   let fsi_q_w_m3 = f32(fsi_coup[idx].x) * 0.1;
-  let q_total_w_m3 = c0.aux.z + fsi_q_w_m3;
+  let q_scale = select(1.0, fp.p3.w, fp.p3.w >= 0.0);
+  let hx_q_w_m3 = max(0.0, c0.aux.y) * max(0.0, fp.p3.z) * (fp.p3.y - c0.prim.y);
+  let q_total_w_m3 = c0.aux.z * q_scale + fsi_q_w_m3 + hx_q_w_m3;
   cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + q_total_w_m3 * dt);
 
   // Direct cell-local Stoichiometric Arrhenius Chemistry (ZERO atomic mass violation!)
@@ -314,11 +317,14 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Cooperative @workgroup_size(64) exact global fluid conservation & thermodynamic reduction
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // mass, energy, sum_P, max_P
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // sum_T, max_T, sum_phase, total_species2 (H2/CO2)
+var<workgroup> sh_m2: array<vec4<f32>, 64>; // hx_sum_T, hx_sum_phase, hx_weight_sum, lower_zone_mass
 
 @compute @workgroup_size(64)
 fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let lidx = lid.x;
   let n_cells = grid.dims.w;
+  let nx = grid.dims.x;
+  let ny = grid.dims.y;
   let vol = grid.spacing_g.x * grid.spacing_g.y * grid.spacing_g.z;
 
   var mass = 0.0;
@@ -329,10 +335,16 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var max_t = 0.0;
   var sum_ph = 0.0;
   var tot_s2 = 0.0;
+  var hx_t = 0.0;
+  var hx_ph = 0.0;
+  var hx_w = 0.0;
+  var low_mass = 0.0;
+  let y_split = max(1u, ny / 3u);
 
   for (var i = lidx; i < n_cells; i = i + 64u) {
     let c = cells_in[i];
-    mass = mass + c.cons0.x * vol;
+    let cell_m = c.cons0.x * vol;
+    mass = mass + cell_m;
     energy = energy + c.cons1.x * vol;
     sum_p = sum_p + c.prim.x;
     max_p = max(max_p, c.prim.x);
@@ -340,10 +352,21 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     max_t = max(max_t, c.prim.y);
     sum_ph = sum_ph + c.prim.z;
     tot_s2 = tot_s2 + c.cons1.w * vol;
+    let hw = max(0.0, c.aux.y);
+    if (hw > 0.0) {
+      hx_t = hx_t + c.prim.y * hw;
+      hx_ph = hx_ph + c.prim.z * hw;
+      hx_w = hx_w + hw;
+    }
+    let iy = (i / nx) % ny;
+    if (iy < y_split) {
+      low_mass = low_mass + cell_m;
+    }
   }
 
   sh_m0[lidx] = vec4<f32>(mass, energy, sum_p, max_p);
   sh_m1[lidx] = vec4<f32>(sum_t, max_t, sum_ph, tot_s2);
+  sh_m2[lidx] = vec4<f32>(hx_t, hx_ph, hx_w, low_mass);
   workgroupBarrier();
 
   var stride = 32u;
@@ -352,8 +375,10 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (lidx < stride) {
       let a0 = sh_m0[lidx]; let b0 = sh_m0[lidx + stride];
       let a1 = sh_m1[lidx]; let b1 = sh_m1[lidx + stride];
+      let a2 = sh_m2[lidx]; let b2 = sh_m2[lidx + stride];
       sh_m0[lidx] = vec4<f32>(a0.x + b0.x, a0.y + b0.y, a0.z + b0.z, max(a0.w, b0.w));
       sh_m1[lidx] = vec4<f32>(a1.x + b1.x, max(a1.y, b1.y), a1.z + b1.z, a1.w + b1.w);
+      sh_m2[lidx] = a2 + b2;
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -361,8 +386,10 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   if (lidx == 0u) {
     let inv_n = 1.0 / max(1.0, f32(n_cells));
+    let inv_hw = select(0.0, 1.0 / sh_m2[0].z, sh_m2[0].z > 1e-6);
     metrics_out[0] = vec4<f32>(sh_m0[0].x, sh_m0[0].y, sh_m0[0].z * inv_n, sh_m0[0].w);
     metrics_out[1] = vec4<f32>(sh_m1[0].x * inv_n, sh_m1[0].y, sh_m1[0].z * inv_n, sh_m1[0].w);
+    metrics_out[2] = vec4<f32>(sh_m2[0].x * inv_hw, sh_m2[0].y * inv_hw, sh_m2[0].w / max(1e-6, sh_m0[0].x), sh_m2[0].z);
   }
 }
 `;
@@ -411,12 +438,12 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-fvm-metrics`,
-    size: 32,
+    size: 48,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-fvm-metrics-read`,
-    size: 32,
+    size: 48,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -453,7 +480,10 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     meanTempK: world.ambientTempK,
     maxTempK: world.ambientTempK,
     meanPhaseFrac: 0,
-    totalSpecies2Kg: 0
+    totalSpecies2Kg: 0,
+    hxZoneMeanTempK: 0,
+    hxZoneMeanPhaseFrac: 0,
+    lowerThirdMassFrac: 0
   };
   let readInFlight = false;
 
@@ -465,7 +495,10 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     cflAcousticCap,
     darcyDragS,
     substeps: Math.max(1, Math.trunc(substeps)),
-    outletPressurePa
+    outletPressurePa,
+    hxSinkTempK: 300.0,
+    hxHWM3K: 0.0,
+    qVolScale: 1.0
   };
 
   function prepareStep(w, dtS, opts = {}) {
@@ -487,7 +520,10 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       opts.cflAcousticCap ?? state.cflAcousticCap,
       opts.darcyDragS ?? state.darcyDragS,
       -1e6, 0,
-      1.0, 300.0, 0.0, 0.0
+      1.0,
+      opts.hxSinkTempK ?? state.hxSinkTempK,
+      opts.hxHWM3K ?? state.hxHWM3K,
+      opts.qVolScale ?? state.qVolScale
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }
@@ -510,7 +546,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       rPass.setBindGroup(0, w.fluidPing === 0 ? bgAB : bgBA);
       rPass.dispatchWorkgroups(1);
       rPass.end();
-      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 32);
+      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
       readInFlight = true;
       return async () => {
         try {
@@ -525,7 +561,10 @@ export function createCompressibleMultiphaseFvmOperator(world, {
             meanTempK: f[4],
             maxTempK: f[5],
             meanPhaseFrac: f[6],
-            totalSpecies2Kg: f[7]
+            totalSpecies2Kg: f[7],
+            hxZoneMeanTempK: f[8],
+            hxZoneMeanPhaseFrac: f[9],
+            lowerThirdMassFrac: f[10]
           };
         } finally {
           readInFlight = false;

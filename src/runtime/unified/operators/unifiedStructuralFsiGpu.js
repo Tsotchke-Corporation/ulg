@@ -13,7 +13,7 @@
 //   - Exact breach face area `sum (1 - intact_01) * A_e` (zero `V^(2/3)` 25x error!)
 //   - Canonical 64-byte `UnifiedSolidNode` shared directly with `unifiedWorldRenderer.js`!
 //
-// Strictly <= 7 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, 0 @workgroup_size(1).
+// Strictly <= 7 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
 
 import {
   UNIFIED_MAT_ROW_WGSL,

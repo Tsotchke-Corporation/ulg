@@ -237,10 +237,10 @@ export async function bootLocomotiveDemo() {
   const histHp = [];
   const histFire = [];
 
-  // Default dramatic 3/4 starboard cutaway framing showing entire 27.33 m 4-8-4 locomotive (headlamps -> 34 A 1 tender + Kylchap plume!)
-  const camera = { yaw: 0.36, pitch: 0.16, distance: 33.0, target: [-2.1, 2.35, 0.0] };
+  // Default dramatic 3/4 starboard cutaway framing showing entire unified 4-8-4 locomotive (boiler, Belpaire firebox, spinning wheels & tender!)
+  const camera = { yaw: 0.42, pitch: 0.22, distance: 17.5, target: [-1.2, 2.25, 0.0] };
   function resetCamera() {
-    camera.yaw = 0.36; camera.pitch = 0.16; camera.distance = 33.0; camera.target = [-2.1, 2.35, 0.0];
+    camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 17.5; camera.target = [-1.2, 2.25, 0.0];
   }
 
   function createSession(cfg) {

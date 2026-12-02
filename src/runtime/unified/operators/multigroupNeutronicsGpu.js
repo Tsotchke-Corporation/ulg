@@ -10,7 +10,7 @@
 // Keepin precursors, and 1:1 physical-time on-GPU I-135/Xe-135 & Th-232/U-233 Bateman
 // transmutation (zero hidden time warps!).
 //
-// Strictly <= 5 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, 0 @workgroup_size(1).
+// Strictly <= 5 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
@@ -64,6 +64,7 @@ struct NeutronicsParams {
   beta1: vec4<f32>,   // x=b5, y=b6, z=beta_tot, w=advect_precursors (0/1)
   lam0: vec4<f32>,    // l1..l4 (1/s)
   lam1: vec4<f32>,    // x=l5, y=l6, z=extrap_bc_enable (1=vacuum extrapolated, 0=reflective), w=active_fluid_feedback (1/0)
+  ctrl: vec4<f32>,    // x=rod_override (<0 uses per-cell comp.w; >=0 applies live control-rod insertion to active core cells), yzw=pad
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -96,7 +97,8 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell) -> CellXs {
   let n_fiss = max(0.0, nc.comp.x);
   let n_fert = max(0.0, nc.comp.y);
   let n_pois = max(0.0, nc.comp.z);
-  let rod_f = clamp(nc.comp.w, 0.0, 1.0);
+  let rod_raw = select(nc.comp.w, np.ctrl.x, np.ctrl.x >= 0.0 && n_fiss > 0.0);
+  let rod_f = clamp(rod_raw, 0.0, 1.0);
   let n_xe = max(0.0, nc.prec1.w);
 
   // Live coolant density & fuel/moderator temperature from ActiveGrid3D
@@ -640,8 +642,8 @@ export function createMultigroupNeutronicsOperator(world, {
     compute: { module: mod, entryPoint: 'reduce_neutronics_metrics' }
   });
 
-  // Two 144-byte param buffers (one with color=0 Red, one with color=1 Black) so ALL 32 Red-Black sweeps run in ONE submit!
-  const paramBytes = 144;
+  // Two 160-byte param buffers (one with color=0 Red, one with color=1 Black) so ALL Red-Black sweeps run in ONE submit!
+  const paramBytes = 160;
   const paramsRedBuf = device.createBuffer({
     label: `${world.label}-nuc-params-red`,
     size: paramBytes,
@@ -695,7 +697,8 @@ export function createMultigroupNeutronicsOperator(world, {
     dopplerCoeff, tRefK, coolantAbsPerKgM3, coolantModPerKgM3,
     rodSigmaA2M1, rodTipModBoostM1, extSourceM3S,
     advectPrecursors, vacuumBc, fluidFeedback,
-    batemanTimeScale, sorSweeps, sorOmega
+    batemanTimeScale, sorSweeps, sorOmega,
+    rodInsertionOverride: -1.0
   };
   let lastMetrics = {
     thermalPowerMW: 0,
@@ -707,8 +710,8 @@ export function createMultigroupNeutronicsOperator(world, {
     batemanTimeScale
   };
   let readInFlight = false;
-  const arrRed = new Float32Array(36);
-  const arrBlack = new Float32Array(36);
+  const arrRed = new Float32Array(40);
+  const arrBlack = new Float32Array(40);
 
   function fillParamArray(arr, dtS, colorBit, opts) {
     const k = opts.keepin || state.keepin;
@@ -722,7 +725,8 @@ export function createMultigroupNeutronicsOperator(world, {
       k.beta[0], k.beta[1], k.beta[2], k.beta[3],
       k.beta[4], k.beta[5], betaTot, (opts.advectPrecursors ?? state.advectPrecursors) ? 1.0 : 0.0,
       k.lambda[0], k.lambda[1], k.lambda[2], k.lambda[3],
-      k.lambda[4], k.lambda[5], (opts.vacuumBc ?? state.vacuumBc) ? 1.0 : 0.0, (opts.fluidFeedback ?? state.fluidFeedback) ? 1.0 : 0.0
+      k.lambda[4], k.lambda[5], (opts.vacuumBc ?? state.vacuumBc) ? 1.0 : 0.0, (opts.fluidFeedback ?? state.fluidFeedback) ? 1.0 : 0.0,
+      opts.rodInsertionOverride ?? state.rodInsertionOverride, 0.0, 0.0, 0.0
     ]);
   }
 

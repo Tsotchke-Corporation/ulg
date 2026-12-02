@@ -41,15 +41,23 @@ const AUDITED_WGSL_FILES = [
   'src/runtime/plasma/stellaratorFusionGpu.js',
   'src/runtime/plasma/particleAcceleratorGpu.js',
   'src/runtime/nuclear/thoriumMsrGpu.js',
-  'src/runtime/nuclear/rbmkSpatialCoreGpu.js',
   'src/runtime/nuclear/biotSavartGridWgsl.js',
   'src/runtime/nuclear/infrastructureMachineMaterialsGpu.js',
   'src/demos/ulgNuclearInfrastructureRenderer.js',
   'src/runtime/steam/locomotive242A1Gpu.js',
   'src/runtime/steam/locomotiveSteamXpbdGpu.js',
   'src/runtime/solid/convexSolidPrimitives.js',
-  'src/runtime/solid/convexSolidFeaGpu.js',
-  'src/demos/ulgLocomotiveRenderer.js'
+  'src/demos/ulgLocomotiveRenderer.js',
+  'src/runtime/unified/unifiedAbi.js',
+  'src/runtime/unified/materialClosureBank.js',
+  'src/runtime/unified/spatialWorldGpu.js',
+  'src/runtime/unified/unifiedLawGraph.js',
+  'src/runtime/unified/unifiedWorldRenderer.js',
+  'src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js',
+  'src/runtime/unified/operators/unifiedStructuralFsiGpu.js',
+  'src/runtime/unified/operators/multigroupNeutronicsGpu.js',
+  'src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js',
+  'src/runtime/unified/operators/relativisticAcceleratorOpticsGpu.js'
 ];
 
 const FLAGSHIP_DEMO_CONTROLLERS = [

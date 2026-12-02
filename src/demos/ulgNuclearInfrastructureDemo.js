@@ -887,24 +887,24 @@ export async function bootNuclearInfrastructureDemo() {
   function fitCameraToPreset(p) {
     if (p.facility === 'tokamak') {
       camera.yaw = 0.78; camera.pitch = 0.42;
-      camera.distance = Math.max(8.5, (p.majorRadiusM + p.minorRadiusM * 1.8) * 2.85);
+      camera.distance = Math.max(8.5, (p.majorRadiusM + p.minorRadiusM * 1.8) * 2.55);
       camera.target = [0, -0.35, 0];
     } else if (p.facility === 'stellarator') {
       camera.yaw = 0.65; camera.pitch = 0.56;
-      camera.distance = Math.max(15.5, (p.majorRadiusM + p.minorRadiusM * 2.2) * 3.18);
+      camera.distance = Math.max(14.0, (p.majorRadiusM + p.minorRadiusM * 2.2) * 2.75);
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'accelerator') {
       camera.yaw = 0.72; camera.pitch = 0.58;
-      camera.distance = 27.5;
-      camera.target = [0, -0.4, 0];
+      camera.distance = 16.5;
+      camera.target = [0, -0.2, 0];
     } else if (p.facility === 'rbmk') {
-      camera.yaw = 0.28; camera.pitch = 0.25;
-      camera.distance = 28.5;
-      camera.target = [1.8, 4.8, 0];
+      camera.yaw = 0.35; camera.pitch = 0.28;
+      camera.distance = 18.5;
+      camera.target = [0.0, 0.2, 0];
     } else if (p.facility === 'msr') {
       camera.yaw = 0.52; camera.pitch = 0.24;
-      camera.distance = 23.0;
-      camera.target = [1.5, -1.5, 0];
+      camera.distance = 8.8;
+      camera.target = [0.0, -0.1, 0];
     }
   }
 
@@ -950,7 +950,7 @@ export async function bootNuclearInfrastructureDemo() {
     } else {
       operatorTargetFieldT = 0.0;
       // RBMK & MSR are non-magnetic facilities whose single structural/thermal authority is
-      // `session.getMachineSolidSession()` (`machineVolumetricContinuumGpu.js`) — ZERO duplicate shadow shader!
+      // ULG's unified Kirchhoff-Love shell + FVM SpatialWorld (`src/runtime/unified/`).
       return null;
     }
     const ms = createMachineMaterialsSessionWebGpu(device, {
@@ -1386,7 +1386,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['Gate 1 Q-Value', `${tel.qValueMeV.toFixed(3)} MeV`],
         ['Fusion Power', `${tel.fusionPowerMW.toFixed(1)} MW (α ${tel.alphaPowerMW.toFixed(1)})`],
         ['Gain Q / Lawson', `Q=${tel.fusionGainQ.toFixed(2)} · ${(tel.lawsonTriple / 1e21).toFixed(2)}e21`],
-        ['IPB98 τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
+        ['MHD τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
         ['MHD q_95 / n_G', `${tel.q95.toFixed(2)} · n/n_G=${tel.greenwaldFraction.toFixed(2)}`],
         ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Banana ${(tel.trappedBananaFrac * 100).toFixed(1)}%)`],
         ['W Divertor (Z=74)', `${Math.round(tel.divertorTempK)} K / ${Math.round(tel.divertorMeltTempK)} K`],
@@ -1412,7 +1412,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['Rotational Transform', `ι_edge=${tel.iotaEdge.toFixed(2)} (ι₂/₃=${tel.iotaTwoThirds.toFixed(2)})`],
         ['Helical Ripple ε_eff', `${(tel.effectiveRippleEps * 100).toFixed(2)}% (QI f=${tel.qiOptimizationFactor.toFixed(2)})`],
         ['Fusion Power / Q', `${tel.fusionPowerMW.toFixed(1)} MW · Q=${tel.fusionGainQ.toFixed(2)}`],
-        ['ISS04 τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
+        ['3D MHD τ_E / β', `${tel.tauES.toFixed(2)} s · β=${tel.betaPct.toFixed(2)}%`],
         ['Sudo Density n/n_S', `${tel.sudoFraction.toFixed(2)} (n_S=${tel.sudoLimit1e20.toFixed(2)}e20)`],
         ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Trap ${(tel.trappedHelicalFrac * 100).toFixed(1)}%)`],
         ['Island Divertor T', `${Math.round(tel.divertorTempK)} K (${tel.divertorHeatFluxMWm2.toFixed(1)} MW/m²)`]
@@ -1522,8 +1522,8 @@ export async function bootNuclearInfrastructureDemo() {
         ['FLiBe Salt Temp / Margin', `${Math.round(tel.saltTempK)} K (${FLIBE_MELT_TEMP_K}–${FLIBE_BOIL_TEMP_K} K)`],
         ['Operating Pressure', `${tel.pressureMPa.toFixed(3)} MPa (1.0 atm — Zero Steam Boom!)`],
         ['Reactivity / k_eff', `${tel.reactivityPcm >= 0 ? '+' : ''}${Math.round(tel.reactivityPcm)} pcm · k_eff=${tel.kEff.toFixed(4)}`],
-        ['Freeze Plug (ULG WCSPH)', `${Math.round(tel.freezePlugTempK)} K · Plug ${Math.round((tel.plugIntactFrac ?? 1) * 100)}% ${tel.freezePlugMelted ? '(MELTED)' : '(SOLID)'}`],
-        ['WCSPH Core/Dump/Solid', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}% · Solid ${(tel.frozenFraction * 100).toFixed(0)}%`],
+        ['Freeze Plug (FVM Darcy)', `${Math.round(tel.freezePlugTempK)} K · Plug ${Math.round((tel.plugIntactFrac ?? 1) * 100)}% ${tel.freezePlugMelted ? '(MELTED)' : '(SOLID)'}`],
+        ['FVM Core/Dump/Solid', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}% · Solid ${(tel.frozenFraction * 100).toFixed(0)}%`],
         ['He-Sparged ¹³⁵Xe', `${tel.xenonNorm.toFixed(3)}× (Zero Xenon Pit!)`],
         ['²³²Th / ²³³Pa / ²³³U', `${Math.round(tel.th232InventoryKg)} / ${tel.pa233InventoryKg.toFixed(1)} / ${Math.round(tel.u233InventoryKg)} kg`]
       ]);

@@ -11,7 +11,7 @@
 //   - Exact local 3D Bosch-Hale D-T fusion, Bremsstrahlung, Spitzer e-i equilibration, and coronal-W
 //     radiative quench driven directly by Tungsten divertor ablation from Operator 2!
 //
-// Strictly <= 6 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, 0 @workgroup_size(1).
+// Strictly <= 6 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
 
 import {
   UNIFIED_FLUID_ABI_WGSL,

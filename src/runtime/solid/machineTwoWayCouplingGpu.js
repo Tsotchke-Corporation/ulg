@@ -122,29 +122,33 @@ fn mag_deposit_pic_strikes(@builtin(global_invocation_id) gid: vec3<u32>) {
   let hit_flag = pt.meta_orb.w;
   var strike_kw = 0.0;
 
-  // Read live GPU plasma transport exhaust power directly from macro_state[2].y normalized to 120 MW nominal (ZERO readback lag!)
+  // Unified physical macroparticle exhaust energy flux [kW / particle] directly from live GPU macro_state[2].y (P_exhaust MW)
+  // across BOTH Tokamak and Stellarator (ZERO 163x per-facility arbitrary multiplier!).
   let has_gpu_macro = (mode == 0u || mode == 1u) && (arrayLength(&macro_state) >= 4u) && (macro_state[3].w > 0.5);
-  let scale_kw = select(u.loads.w, (max(10.0, macro_state[2].y) / 120.0) * u.loads.w, has_gpu_macro);
+  let p_exh_mw = select(max(1.0, u.loads.w), max(0.5, macro_state[2].y), has_gpu_macro);
+  let w_macro_kw = (p_exh_mw * 1000.0) / max(1.0, f32(u.counts.y));
 
   if (mode == 2u) {
-    // LHC Accelerator: beam particles (role < 1.5) lost onto 3D Tungsten collimator / beam-pipe aperture!
+    // LHC Accelerator: lost beam macroparticles (role < 1.5) deposit stored kinetic energy W_beam / (N_beam * tau_dep) onto 3D W collimator!
     if (pt.vel_sp.w < 1.5 && hit_flag > 0.5) {
-      strike_kw = (1.0 + max(0.0, pt.pos_e.w) * 0.45) * scale_kw;
+      let e_rel = clamp(pt.pos_e.w / 10.0, 0.2, 2.5);
+      strike_kw = e_rel * max(1.0, u.loads.w);
     }
   } else {
-    // Tokamak / Stellarator: live PIC particles striking wall/divertor OR streaming down the lower X-point SOL!
-    // Use geometric minor-radius coordinates (not saddle-depressed psi) so particles entering the X-point leg deposit faithfully!
+    // Tokamak / Stellarator: live PIC particles striking wall/divertor OR streaming along open lower-X / island SOL field lines!
     let rn_p = (length(pt.pos_e.xz) - u.geom.x) / max(0.15, u.geom.y);
     let zn_p = pt.pos_e.y / max(0.15, u.geom.y * u.geom.z);
     let rho2_geom = rn_p * rn_p + zn_p * zn_p;
     let is_wall_hit = hit_flag > 0.5;
     let is_lower_sol = (rho2_geom > 0.46) && (zn_p < -0.44);
     if (is_wall_hit || is_lower_sol) {
-      // Decode preserved pre-respawn strike energy when latched in hit_flag (> 1.0), else live kinetic energy!
+      // Decode preserved pre-respawn strike kinetic energy when latched in hit_flag (> 1.0), else live particle energy!
       let e_impact = select(pt.pos_e.w, (hit_flag - 1.0) * 20.0, hit_flag > 1.01);
-      let e_w = 0.70 + clamp(e_impact, 0.0, 40.0) * 0.025;
-      let hit_mul = select(0.012, 22.0, is_wall_hit);
-      strike_kw = e_w * hit_mul * scale_kw;
+      let e_ref = max(1.0, select(10.0, macro_state[0].x, has_gpu_macro));
+      let e_ratio = clamp(e_impact / e_ref, 0.15, 6.0);
+      // Direct wall/divertor impact transfers full macroparticle impulse; open-SOL parallel streaming transfers tau_par/tau_E share
+      let flux_share = select(5.5, 95.0, is_wall_hit);
+      strike_kw = e_ratio * flux_share * w_macro_kw;
     }
   }
 
@@ -181,7 +185,7 @@ fn mag_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
   let acc = f32(strike_acc[e]) * 0.1; // kW deposited into this tet
   if (acc > 0.0) {
     let vol = max(1.0e-5, tet_centroid[e].w);
-    // Volumetric power density [MW/m^3] = (kW * 1e-3) / V_e (up to 150 MW/m^2 across 6 mm ITER W armor = 25,000 MW/m^3)
+    // Volumetric power density [MW/m^3] = (kW * 1e-3) / V_e (28 mm ITER W monoblock / LHC collimator)
     let q_strike_mw_m3 = clamp((acc * 1.0e-3) / vol, 0.0, 25000.0);
     tet_ext_load[e].x = tet_ext_load[e].x + q_strike_mw_m3;
   }
@@ -200,6 +204,15 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
   const assembly = machineSolids.assembly;
   const tetMetaU32 = assembly.tetMetaBuf;
   const tetDebris = assembly.tetDebrisInit;
+
+  // Compute exact 3D tetrahedral mesh volumes per role so volumetric Joule heating = P_joule_MW / V_coil_m3 (ZERO * 18.0 cheat!)
+  const roleVolumesM3 = [0, 0, 0, 0];
+  const tetRestF32 = assembly.tetRestBuf;
+  for (let e = 0; e < E; e += 1) {
+    const r = tetMetaU32[e * 4 + 1];
+    if (r < 4) roleVolumesM3[r] += Math.max(0, Number(tetRestF32[e * 12 + 3]) || 0);
+  }
+  const role0VolumeM3 = Math.max(0.05, roleVolumesM3[0]);
 
   // Collect all role == 3 (W divertor / collimator) tet indices sorted by azimuth phi for O(1) GPU strike deposition!
   const role3Entries = [];
@@ -237,7 +250,7 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
     ]
   });
   const pStrike = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-mag-strike.v18',
+    cacheKey: 'ulg-couple-mag-strike.v19',
     label: `${label}-strike`,
     code: MAG_DEPOSIT_STRIKES_WGSL,
     entryPoint: 'mag_deposit_pic_strikes',
@@ -359,7 +372,7 @@ export function createMagneticPlasmaSolidCouplerWebGpu(device, {
     }
   }
 
-  return Object.freeze({ encodeDeposit, dispose });
+  return Object.freeze({ encodeDeposit, dispose, role0VolumeM3, roleVolumesM3: Object.freeze([...roleVolumesM3]) });
 }
 
 // ============================================================================
@@ -474,20 +487,21 @@ fn loco_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fl_hot_cnt = f32(zone_acc[5]);
 
   // Continuous live physical water-film coverage over the Copper firebox crown sheet!
-  // Zero binary trigger: transitions smoothly from full nucleate-boiling cooling (wet_cov=1)
-  // to uncooled coal-radiation exposure (wet_cov=0) strictly as liquid WCSPH H2O boils away!
-  let wet_cov_fb = clamp((fb_wet_cnt + bl_wet_cnt * 0.35) / max(8.0, water_seed * 0.24), 0.0, 1.0);
+  // Zero binary trigger & zero phantom forward-barrel cooling: transitions smoothly from full
+  // nucleate-boiling cooling (wet_cov=1) to uncooled coal-radiation exposure (wet_cov=0) strictly
+  // as liquid WCSPH H2O resting over the crown sheet (x < -1.50) boils away!
+  let wet_cov_fb = clamp(fb_wet_cnt / max(6.0, water_seed * 0.16), 0.0, 1.0);
   let avg_q_fb_kw_m2 = select(0.0, (f32(zone_acc[2]) * 0.1) / fb_hot_cnt, fb_hot_cnt > 0.5);
   let avg_q_fl_kw_m2 = select(0.0, (f32(zone_acc[4]) * 0.1) / fl_hot_cnt, fl_hot_cnt > 0.5);
 
   var q_mw_m3 = 0.0;
   if (role == 1u) {
-    // Copper firebox wall (28 mm thick): real radiative flux / thickness minus continuous nucleate-boiling removal!
-    let q_in_mw = (avg_q_fb_kw_m2 * 1.0e-3) / 0.028;
-    // Pure physical coal radiation minus live nucleate-boiling cooling (ZERO artificial dryout multiplier!):
+    // Authentic SNCF 242 A 1 Belpaire Copper firebox plate (16 mm thick): real radiative flux / thickness
+    // minus continuous nucleate-boiling removal (ZERO artificial dryout multiplier!)
+    let q_in_mw = (avg_q_fb_kw_m2 * 1.0e-3) / 0.016;
     let h_boil = 18500.0 * wet_cov_fb;
     let t_sat = max(373.15, boiler_man[2].z);
-    let q_cool_mw = (h_boil * max(0.0, t_tet - t_sat) * 1.0e-6) / 0.028;
+    let q_cool_mw = (h_boil * max(0.0, t_tet - t_sat) * 1.0e-6) / 0.016;
     q_mw_m3 = max(0.0, q_in_mw - q_cool_mw);
   } else if (role == 0u || role == 2u) {
     let q_fl_mw = (avg_q_fl_kw_m2 * 1.0e-3) / 0.022;
@@ -536,7 +550,7 @@ export function createLocomotiveSolidCouplerWebGpu(device, {
     ]
   });
   const pFinal = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-loco-final.v2',
+    cacheKey: 'ulg-couple-loco-final.v3',
     label: `${label}-final`,
     code: LOCO_FINALIZE_WGSL,
     entryPoint: 'loco_finalize_ext_loads',
@@ -708,9 +722,9 @@ fn msr_finalize_ext_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Hastelloy-N primary vessel: real forced-salt convection from live WCSPH FLiBe (wall thickness 0.075 m)
     q_mw_m3 = max(0.0, (1800.0 * (t_core - t_tet) * 1.0e-6) / 0.075);
   } else if (role == 2u) {
-    // 14 mm FLiBe Freeze Plug collar: pure physical salt conduction from live molten FLiBe resting above!
+    // 14 mm ORNL MSRE flattened solid FLiBe Freeze Plug wafer: pure physical salt convection from live molten FLiBe resting above!
     // ZERO blackout fake heater: melts on blackout ONLY because forced air-blower convection shuts off!
-    let h_salt = select(85.0, 1350.0, core_n > 4.0);
+    let h_salt = select(85.0, 15000.0, core_n > 4.0);
     q_mw_m3 = max(0.0, (h_salt * (t_above_plug - t_tet) * 1.0e-6) / 0.014) + max(0.0, u.phys.y);
   } else if (role == 3u && dump_n > 2.0) {
     // Copper passive dump-tank radiator fins receiving drained hot FLiBe heat
@@ -758,7 +772,7 @@ export function createMsrSolidCouplerWebGpu(device, {
     ]
   });
   const pFinal = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-couple-msr-final.v1',
+    cacheKey: 'ulg-couple-msr-final.v4',
     label: `${label}-final`,
     code: MSR_FINALIZE_WGSL,
     entryPoint: 'msr_finalize_ext_loads',

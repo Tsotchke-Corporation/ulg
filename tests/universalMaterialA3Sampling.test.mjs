@@ -68,5 +68,5 @@ test('Universal A3 WGSL snippet & module registration satisfy Star Spec and para
   assert.equal(modReg.hasModule('universal-material-a3@1'), true, 'Module must register on SimulationModuleRegistry');
   assert.ok(stored, 'Closure must store cleanly on ClosureRegistry');
   assert.equal(A3_UNI_OUT_VEC4S, 4);
-  assert.equal(A3_UNI_MAT_FLOATS, 24);
+  assert.equal(A3_UNI_MAT_FLOATS, 28);
 });

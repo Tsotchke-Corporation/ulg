@@ -833,7 +833,9 @@ export async function runSphImplicitThermalSolveWebGpu(device, {
   }
 }
 
-const SPH_IMPLICIT_THERMAL_BRIDGE_WGSL = /* wgsl */ `
+// Split into two clean <= 5-storage-buffer stages (Apple Metal safe!) so IMEX PCG consumes
+// LIVE Universal A3 per-particle `cp(T,P)`, symmetric harmonic-mean `k_th(T,P)`, and `eps(T)`!
+const SPH_IMPLICIT_THERMAL_BRIDGE_PARTICLE_WGSL = /* wgsl */ `
 struct BridgeParams {
   particle_count: u32,
   nx: u32,
@@ -853,19 +855,16 @@ struct BridgeParams {
   wall_t_ymax: f32,
   wall_t_zmin: f32,
   wall_t_zmax: f32,
-  pad0: f32,
-  pad1: f32
+  a3_enabled: u32,
+  pad1: u32
 };
 
 @group(0) @binding(0) var<uniform> bparams: BridgeParams;
 @group(0) @binding(1) var<storage, read_write> p_state: array<f32>;
 @group(0) @binding(2) var<storage, read_write> p_thermo: array<f32>;
 @group(0) @binding(3) var<storage, read_write> cell_accum_bits: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read_write> node_state: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> row_offsets: array<u32>;
-@group(0) @binding(6) var<storage, read> edge_neighbors: array<u32>;
-@group(0) @binding(7) var<storage, read_write> edge_conductance: array<f32>;
-@group(0) @binding(8) var<storage, read> solved_energy: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> solved_energy: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> a3_uni_buf: array<vec4<f32>>;
 
 fn bridge_atomic_add_f32(slot_idx: u32, delta: f32) {
   if (delta == 0.0 || !(delta == delta)) { return; }
@@ -888,14 +887,21 @@ fn bridge_particle_cell(px: f32, py: f32, pz: f32) -> u32 {
   return ix + bparams.nx * (iy + bparams.ny * iz);
 }
 
-@compute @workgroup_size(64)
-fn it_bridge_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let c = gid.x;
-  let cell_count = bparams.nx * bparams.ny * bparams.nz;
-  if (c >= cell_count) { return; }
-  atomicStore(&cell_accum_bits[c * 2u], 0u);
-  atomicStore(&cell_accum_bits[c * 2u + 1u], 0u);
-  node_state[c] = vec4<f32>(1.0, bparams.ambient_temp_k, 0.0, bparams.ambient_temp_k);
+fn bridge_a3_thermo(p: u32) -> vec3<f32> {
+  // Returns (cp_J_kgK, k_th_W_mK, eps_01) from LIVE Universal A3 bank 1, falling back to bparams if unmapped
+  var cp_p = bparams.cp_eff;
+  var k_p = bparams.k_eff;
+  var eps_p = 0.9;
+  if (bparams.a3_enabled != 0u) {
+    let cap = arrayLength(&a3_uni_buf) / 4u;
+    if (cap > 0u && cap + p < arrayLength(&a3_uni_buf)) {
+      let row = a3_uni_buf[cap + p];
+      if (row.x > 50.0 && row.x < 30000.0 && row.x == row.x) { cp_p = row.x; }
+      if (row.y >= 0.02 && row.y <= 5000.0 && row.y == row.y) { k_p = row.y; }
+      if (row.w >= 0.02 && row.w <= 0.98 && row.w == row.w) { eps_p = row.w; }
+    }
+  }
+  return vec3<f32>(cp_p, k_p, eps_p);
 }
 
 @compute @workgroup_size(64)
@@ -908,10 +914,81 @@ fn it_bridge_p2g(@builtin(global_invocation_id) gid: vec3<u32>) {
   let status = p_thermo[t_base + 10u];
   let temp_k = p_thermo[t_base + 2u];
   if (!(mass > 0.0) || status >= 251.5 || !(temp_k > 0.0)) { return; }
-  let cap_p = max(mass * bparams.cp_eff, 1e-12);
+  let a3 = bridge_a3_thermo(p);
+  let cap_p = max(mass * a3.x, 1e-12);
   let c = bridge_particle_cell(p_state[s_base], p_state[s_base + 1u], p_state[s_base + 2u]);
-  bridge_atomic_add_f32(c * 2u, cap_p);
-  bridge_atomic_add_f32(c * 2u + 1u, cap_p * temp_k);
+  bridge_atomic_add_f32(c * 4u + 0u, cap_p);
+  bridge_atomic_add_f32(c * 4u + 1u, cap_p * temp_k);
+  bridge_atomic_add_f32(c * 4u + 2u, cap_p * a3.y);
+  bridge_atomic_add_f32(c * 4u + 3u, cap_p * a3.z);
+}
+
+@compute @workgroup_size(64)
+fn it_bridge_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let p = gid.x;
+  if (p >= bparams.particle_count) { return; }
+  let s_base = p * 8u;
+  let t_base = p * 12u;
+  let mass = p_state[s_base + 3u];
+  let status = p_thermo[t_base + 10u];
+  let temp_old = p_thermo[t_base + 2u];
+  if (!(mass > 0.0) || status >= 251.5 || !(temp_old > 0.0)) { return; }
+  let c = bridge_particle_cell(p_state[s_base], p_state[s_base + 1u], p_state[s_base + 2u]);
+  let cap_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 0u]));
+  if (!(cap_c > 0.0)) { return; }
+  let a3 = bridge_a3_thermo(p);
+  let q_total = solved_energy[c].y;
+  let dT_raw = q_total / cap_c;
+  let temp_new = clamp(temp_old + dT_raw, 1.0, 50000.0);
+  let dT_eff = temp_new - temp_old;
+  let u_old = p_state[s_base + 7u];
+  let u_new = max(0.0, u_old + a3.x * dT_eff);
+  p_thermo[t_base + 2u] = temp_new;
+  p_state[s_base + 7u] = u_new;
+}
+`;
+
+const SPH_IMPLICIT_THERMAL_BRIDGE_GRID_WGSL = /* wgsl */ `
+struct BridgeParams {
+  particle_count: u32,
+  nx: u32,
+  ny: u32,
+  nz: u32,
+  box_x: f32,
+  box_y: f32,
+  box_z: f32,
+  k_eff: f32,
+  cp_eff: f32,
+  wall_rate: f32,
+  ambient_temp_k: f32,
+  rad_enabled: u32,
+  wall_t_xmin: f32,
+  wall_t_xmax: f32,
+  wall_t_ymin: f32,
+  wall_t_ymax: f32,
+  wall_t_zmin: f32,
+  wall_t_zmax: f32,
+  a3_enabled: u32,
+  pad1: u32
+};
+
+@group(0) @binding(0) var<uniform> bparams: BridgeParams;
+@group(0) @binding(1) var<storage, read_write> cell_accum_bits: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> node_state: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> row_offsets: array<u32>;
+@group(0) @binding(4) var<storage, read> edge_neighbors: array<u32>;
+@group(0) @binding(5) var<storage, read_write> edge_conductance: array<f32>;
+
+@compute @workgroup_size(64)
+fn it_bridge_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let c = gid.x;
+  let cell_count = bparams.nx * bparams.ny * bparams.nz;
+  if (c >= cell_count) { return; }
+  atomicStore(&cell_accum_bits[c * 4u + 0u], 0u);
+  atomicStore(&cell_accum_bits[c * 4u + 1u], 0u);
+  atomicStore(&cell_accum_bits[c * 4u + 2u], 0u);
+  atomicStore(&cell_accum_bits[c * 4u + 3u], 0u);
+  node_state[c] = vec4<f32>(1.0, bparams.ambient_temp_k, 0.0, bparams.ambient_temp_k);
 }
 
 @compute @workgroup_size(64)
@@ -919,13 +996,15 @@ fn it_bridge_build_nodes(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c = gid.x;
   let cell_count = bparams.nx * bparams.ny * bparams.nz;
   if (c >= cell_count) { return; }
-  let cap_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 2u]));
+  let cap_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 0u]));
   if (!(cap_c > 0.0)) {
     node_state[c] = vec4<f32>(1.0, bparams.ambient_temp_k, 0.0, bparams.ambient_temp_k);
     return;
   }
-  let ene_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 2u + 1u]));
+  let ene_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 1u]));
+  let eps_sum = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 3u]));
   let temp_c = clamp(ene_c / cap_c, 1.0, 50000.0);
+  let eps_c = clamp(select(0.9, eps_sum / cap_c, eps_sum > 0.0), 0.02, 0.98);
   let nx = bparams.nx;
   let ny = bparams.ny;
   let nz = bparams.nz;
@@ -974,7 +1053,8 @@ fn it_bridge_build_nodes(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (bparams.rad_enabled != 0u && bparams.ambient_temp_k > 0.0) {
     let area_cell = 2.0 * (dx * dy + dy * dz + dz * dx) / 6.0;
     let t_ref = max(temp_c, bparams.ambient_temp_k);
-    let g_rad = 4.0 * 0.9 * 5.6703744e-8 * t_ref * t_ref * t_ref * area_cell;
+    // Live Universal A3 cell-averaged Hagen-Rubens emissivity eps_c (retires hardcoded 0.9!)
+    let g_rad = 4.0 * eps_c * 5.6703744e-8 * t_ref * t_ref * t_ref * area_cell;
     g_wall += g_rad;
     gt_wall += g_rad * bparams.ambient_temp_k;
   }
@@ -987,7 +1067,9 @@ fn it_bridge_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c = gid.x;
   let cell_count = bparams.nx * bparams.ny * bparams.nz;
   if (c >= cell_count) { return; }
-  let cap_i = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 2u]));
+  let cap_i = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 0u]));
+  let ksum_i = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 4u + 2u]));
+  let k_i = select(bparams.k_eff, clamp(ksum_i / cap_i, 0.02, 5000.0), cap_i > 0.0 && ksum_i > 0.0);
   let nx = bparams.nx;
   let ny = bparams.ny;
   let nz = bparams.nz;
@@ -998,45 +1080,26 @@ fn it_bridge_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
   let e1 = row_offsets[c + 1u];
   for (var e = e0; e < e1; e = e + 1u) {
     let nb = edge_neighbors[e];
-    let cap_j = bitcast<f32>(atomicLoad(&cell_accum_bits[nb * 2u]));
+    let cap_j = bitcast<f32>(atomicLoad(&cell_accum_bits[nb * 4u + 0u]));
     if (!(cap_i > 0.0) || !(cap_j > 0.0)) {
       edge_conductance[e] = 0.0;
       continue;
     }
+    let ksum_j = bitcast<f32>(atomicLoad(&cell_accum_bits[nb * 4u + 2u]));
+    let k_j = select(bparams.k_eff, clamp(ksum_j / cap_j, 0.02, 5000.0), ksum_j > 0.0);
+    // Exact symmetric harmonic-mean interface conductivity from live Universal A3 k_th(T, P)!
+    let k_face = (2.0 * k_i * k_j) / max(1e-6, k_i + k_j);
     let diff = select(c - nb, nb - c, nb > c);
     var g_face = 0.0;
     if (diff == 1u) {
-      g_face = bparams.k_eff * (dy * dz) / max(dx, 1e-9);
+      g_face = k_face * (dy * dz) / max(dx, 1e-9);
     } else if (diff == nx) {
-      g_face = bparams.k_eff * (dx * dz) / max(dy, 1e-9);
+      g_face = k_face * (dx * dz) / max(dy, 1e-9);
     } else {
-      g_face = bparams.k_eff * (dx * dy) / max(dz, 1e-9);
+      g_face = k_face * (dx * dy) / max(dz, 1e-9);
     }
     edge_conductance[e] = g_face;
   }
-}
-
-@compute @workgroup_size(64)
-fn it_bridge_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let p = gid.x;
-  if (p >= bparams.particle_count) { return; }
-  let s_base = p * 8u;
-  let t_base = p * 12u;
-  let mass = p_state[s_base + 3u];
-  let status = p_thermo[t_base + 10u];
-  let temp_old = p_thermo[t_base + 2u];
-  if (!(mass > 0.0) || status >= 251.5 || !(temp_old > 0.0)) { return; }
-  let c = bridge_particle_cell(p_state[s_base], p_state[s_base + 1u], p_state[s_base + 2u]);
-  let cap_c = bitcast<f32>(atomicLoad(&cell_accum_bits[c * 2u]));
-  if (!(cap_c > 0.0)) { return; }
-  let q_total = solved_energy[c].y;
-  let dT_raw = q_total / cap_c;
-  let temp_new = clamp(temp_old + dT_raw, 1.0, 50000.0);
-  let dT_eff = temp_new - temp_old;
-  let u_old = p_state[s_base + 7u];
-  let u_new = max(0.0, u_old + bparams.cp_eff * dT_eff);
-  p_thermo[t_base + 2u] = temp_new;
-  p_state[s_base + 7u] = u_new;
 }
 `;
 
@@ -1073,39 +1136,48 @@ function getOrCreateImexBridgeState(device, nx, ny, nz) {
   const key = unwrapWebGpuCacheDevice(device);
   let devCache = imexBridgeByDevice.get(key);
   if (!devCache) {
-    const module = device.createShaderModule({
-      label: 'ulg-sph-implicit-thermal-bridge',
-      code: SPH_IMPLICIT_THERMAL_BRIDGE_WGSL
-    });
+    const partModule = device.createShaderModule({ label: 'ulg-sph-implicit-thermal-bridge-part', code: SPH_IMPLICIT_THERMAL_BRIDGE_PARTICLE_WGSL });
+    const gridModule = device.createShaderModule({ label: 'ulg-sph-implicit-thermal-bridge-grid', code: SPH_IMPLICIT_THERMAL_BRIDGE_GRID_WGSL });
     const stage = globalThis.GPUShaderStage?.COMPUTE ?? 4;
-    const layout = device.createBindGroupLayout({
-      label: 'ulg-sph-implicit-thermal-bridge-bgl',
+    const partLayout = device.createBindGroupLayout({
+      label: 'ulg-sph-implicit-thermal-bridge-part-bgl',
       entries: [
         { binding: 0, visibility: stage, buffer: { type: 'uniform' } },
         { binding: 1, visibility: stage, buffer: { type: 'storage' } },
         { binding: 2, visibility: stage, buffer: { type: 'storage' } },
         { binding: 3, visibility: stage, buffer: { type: 'storage' } },
-        { binding: 4, visibility: stage, buffer: { type: 'storage' } },
-        { binding: 5, visibility: stage, buffer: { type: 'read-only-storage' } },
-        { binding: 6, visibility: stage, buffer: { type: 'read-only-storage' } },
-        { binding: 7, visibility: stage, buffer: { type: 'storage' } },
-        { binding: 8, visibility: stage, buffer: { type: 'read-only-storage' } }
+        { binding: 4, visibility: stage, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: stage, buffer: { type: 'read-only-storage' } }
       ]
     });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const mk = (entryPoint) => device.createComputePipeline({
-      label: `ulg-it-bridge-${entryPoint}`,
-      layout: pipelineLayout,
-      compute: { module, entryPoint }
+    const gridLayout = device.createBindGroupLayout({
+      label: 'ulg-sph-implicit-thermal-bridge-grid-bgl',
+      entries: [
+        { binding: 0, visibility: stage, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stage, buffer: { type: 'storage' } },
+        { binding: 2, visibility: stage, buffer: { type: 'storage' } },
+        { binding: 3, visibility: stage, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: stage, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: stage, buffer: { type: 'storage' } }
+      ]
+    });
+    const partPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [partLayout] });
+    const gridPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [gridLayout] });
+    const dummyA3Buffer = device.createBuffer({
+      label: 'ulg-it-bridge-dummy-a3',
+      size: 64,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
     });
     devCache = {
-      layout,
+      partLayout,
+      gridLayout,
+      dummyA3Buffer,
       pipelines: {
-        it_bridge_clear: mk('it_bridge_clear'),
-        it_bridge_p2g: mk('it_bridge_p2g'),
-        it_bridge_build_nodes: mk('it_bridge_build_nodes'),
-        it_bridge_build_edges: mk('it_bridge_build_edges'),
-        it_bridge_g2p: mk('it_bridge_g2p')
+        it_bridge_clear: device.createComputePipeline({ label: 'ulg-it-bridge-clear', layout: gridPipeLayout, compute: { module: gridModule, entryPoint: 'it_bridge_clear' } }),
+        it_bridge_p2g: device.createComputePipeline({ label: 'ulg-it-bridge-p2g', layout: partPipeLayout, compute: { module: partModule, entryPoint: 'it_bridge_p2g' } }),
+        it_bridge_build_nodes: device.createComputePipeline({ label: 'ulg-it-bridge-build-nodes', layout: gridPipeLayout, compute: { module: gridModule, entryPoint: 'it_bridge_build_nodes' } }),
+        it_bridge_build_edges: device.createComputePipeline({ label: 'ulg-it-bridge-build-edges', layout: gridPipeLayout, compute: { module: gridModule, entryPoint: 'it_bridge_build_edges' } }),
+        it_bridge_g2p: device.createComputePipeline({ label: 'ulg-it-bridge-g2p', layout: partPipeLayout, compute: { module: partModule, entryPoint: 'it_bridge_g2p' } })
       },
       grids: new Map()
     };
@@ -1122,16 +1194,33 @@ function getOrCreateImexBridgeState(device, nx, ny, nz) {
     const edgeNeighborsBuffer = mkBuf('ulg-it-bridge-edge-neighbors', csr.edgeNeighbors.byteLength, GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST);
     device.queue.writeBuffer(rowOffsetsBuffer, 0, csr.rowOffsets);
     device.queue.writeBuffer(edgeNeighborsBuffer, 0, csr.edgeNeighbors);
+    const paramsBuffer = mkBuf('ulg-it-bridge-params', 80, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
+    const cellAccumBits = mkBuf('ulg-it-bridge-accum-bits', n * 4 * 4, GPU_BUFFER_USAGE.STORAGE);
+    const nodeStateBuffer = mkBuf('ulg-it-bridge-node-state', n * 16, GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC);
+    const edgeConductanceBuffer = mkBuf('ulg-it-bridge-edge-g', e * 4, GPU_BUFFER_USAGE.STORAGE);
+    const gridBindGroup = device.createBindGroup({
+      label: 'ulg-sph-implicit-thermal-bridge-grid-bg',
+      layout: devCache.gridLayout,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuffer } },
+        { binding: 1, resource: { buffer: cellAccumBits } },
+        { binding: 2, resource: { buffer: nodeStateBuffer } },
+        { binding: 3, resource: { buffer: rowOffsetsBuffer } },
+        { binding: 4, resource: { buffer: edgeNeighborsBuffer } },
+        { binding: 5, resource: { buffer: edgeConductanceBuffer } }
+      ]
+    });
     grid = {
       nx, ny, nz,
       nodeCount: n,
       edgeCount: e,
-      paramsBuffer: mkBuf('ulg-it-bridge-params', 80, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST),
-      cellAccumBits: mkBuf('ulg-it-bridge-accum-bits', n * 2 * 4, GPU_BUFFER_USAGE.STORAGE),
-      nodeStateBuffer: mkBuf('ulg-it-bridge-node-state', n * 16, GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC),
+      paramsBuffer,
+      cellAccumBits,
+      nodeStateBuffer,
       rowOffsetsBuffer,
       edgeNeighborsBuffer,
-      edgeConductanceBuffer: mkBuf('ulg-it-bridge-edge-g', e * 4, GPU_BUFFER_USAGE.STORAGE),
+      edgeConductanceBuffer,
+      gridBindGroup,
       pcgWorkspace: {
         nodeCapacity: n,
         params: mkBuf('ulg-it-ws-params', 32, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST),
@@ -1140,19 +1229,19 @@ function getOrCreateImexBridgeState(device, nx, ny, nz) {
         scalars: mkBuf('ulg-it-ws-scalars', 32, GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC),
         destroy() {}
       },
-      bindGroups: new WeakMap()
+      partBindGroups: new WeakMap()
     };
     devCache.grids.set(gridKey, grid);
   }
-  return { layout: devCache.layout, pipelines: devCache.pipelines, grid };
+  return { partLayout: devCache.partLayout, dummyA3Buffer: devCache.dummyA3Buffer, pipelines: devCache.pipelines, grid };
 }
 
 /**
  * Live GPU IMEX thermal PCG bridge encoded directly into an open SPH thermal
  * command encoder (+0 extra queue.submit calls, zero steady-state buffer churn).
- * Constructs a symmetric 3D cell thermal conductance graph from particle state,
- * runs Jacobi-PCG + exact skew-symmetric pairwise flux projection, and scatters
- * conservative energy deltas back onto particles.
+ * Constructs a symmetric 3D cell thermal conductance graph from live Universal A3
+ * (cp, k_th, eps) + particle state, runs Jacobi-PCG + exact skew-symmetric pairwise
+ * flux projection, and scatters conservative energy deltas back onto particles.
  */
 export function encodeSphImplicitThermalFromSphStep(device, encoder, {
   outStateBuffer,
@@ -1167,6 +1256,7 @@ export function encodeSphImplicitThermalFromSphStep(device, encoder, {
   ambientRadiationExchangeEnabled = false,
   materialConductivityWPerMK = 50,
   materialSpecificHeatJPerKgK = 1000,
+  a3RadiativeFluxBuffer = null,
   maxFourierNumber = 0,
   options = {}
 } = {}) {
@@ -1183,7 +1273,10 @@ export function encodeSphImplicitThermalFromSphStep(device, encoder, {
   const ny = Math.max(2, Math.min(16, Math.round(by / dx)));
   const nz = Math.max(2, Math.min(16, Math.round(bz / dx)));
 
-  const { layout, pipelines, grid } = getOrCreateImexBridgeState(device, nx, ny, nz);
+  const { partLayout, dummyA3Buffer, pipelines, grid } = getOrCreateImexBridgeState(device, nx, ny, nz);
+  const useA3 = Boolean(a3RadiativeFluxBuffer && a3RadiativeFluxBuffer.destroyed !== true);
+  const boundA3Buf = useA3 ? a3RadiativeFluxBuffer : dummyA3Buffer;
+
   const raw = new ArrayBuffer(80);
   const u32 = new Uint32Array(raw);
   const f32 = new Float32Array(raw);
@@ -1205,41 +1298,47 @@ export function encodeSphImplicitThermalFromSphStep(device, encoder, {
   f32[15] = Number(wallTemperaturesK?.yMax ?? wallTemperaturesK?.[3] ?? 0) || 0;
   f32[16] = Number(wallTemperaturesK?.zMin ?? wallTemperaturesK?.[4] ?? 0) || 0;
   f32[17] = Number(wallTemperaturesK?.zMax ?? wallTemperaturesK?.[5] ?? 0) || 0;
+  u32[18] = useA3 ? 1 : 0;
+  u32[19] = 0;
   device.queue.writeBuffer(grid.paramsBuffer, 0, raw);
 
-  let byThermo = grid.bindGroups.get(outStateBuffer);
+  let byThermo = grid.partBindGroups.get(outStateBuffer);
   if (!byThermo) {
     byThermo = new WeakMap();
-    grid.bindGroups.set(outStateBuffer, byThermo);
+    grid.partBindGroups.set(outStateBuffer, byThermo);
   }
-  let bg = byThermo.get(outThermoBuffer);
-  if (!bg) {
-    bg = device.createBindGroup({
-      label: 'ulg-sph-implicit-thermal-bridge-bg',
-      layout,
+  let byA3 = byThermo.get(outThermoBuffer);
+  if (!byA3) {
+    byA3 = new WeakMap();
+    byThermo.set(outThermoBuffer, byA3);
+  }
+  let partBg = byA3.get(boundA3Buf);
+  if (!partBg) {
+    partBg = device.createBindGroup({
+      label: 'ulg-sph-implicit-thermal-bridge-part-bg',
+      layout: partLayout,
       entries: [
         { binding: 0, resource: { buffer: grid.paramsBuffer } },
         { binding: 1, resource: { buffer: outStateBuffer } },
         { binding: 2, resource: { buffer: outThermoBuffer } },
         { binding: 3, resource: { buffer: grid.cellAccumBits } },
-        { binding: 4, resource: { buffer: grid.nodeStateBuffer } },
-        { binding: 5, resource: { buffer: grid.rowOffsetsBuffer } },
-        { binding: 6, resource: { buffer: grid.edgeNeighborsBuffer } },
-        { binding: 7, resource: { buffer: grid.edgeConductanceBuffer } },
-        { binding: 8, resource: { buffer: grid.pcgWorkspace.outEnergy } }
+        { binding: 4, resource: { buffer: grid.pcgWorkspace.outEnergy } },
+        { binding: 5, resource: { buffer: boundA3Buf } }
       ]
     });
-    byThermo.set(outThermoBuffer, bg);
+    byA3.set(boundA3Buf, partBg);
   }
 
   const wgCells = Math.max(1, Math.ceil(grid.nodeCount / 64));
   const wgParticles = Math.max(1, Math.ceil(count / 64));
   const prepPass = encoder.beginComputePass({ label: 'ulg-sph-implicit-thermal-bridge-p2g' });
-  prepPass.setBindGroup(0, bg);
+  prepPass.setBindGroup(0, grid.gridBindGroup);
   prepPass.setPipeline(pipelines.it_bridge_clear);
   prepPass.dispatchWorkgroups(wgCells);
+  prepPass.setBindGroup(0, partBg);
   prepPass.setPipeline(pipelines.it_bridge_p2g);
   prepPass.dispatchWorkgroups(wgParticles);
+  prepPass.setBindGroup(0, grid.gridBindGroup);
   prepPass.setPipeline(pipelines.it_bridge_build_nodes);
   prepPass.dispatchWorkgroups(wgCells);
   prepPass.setPipeline(pipelines.it_bridge_build_edges);
@@ -1259,7 +1358,7 @@ export function encodeSphImplicitThermalFromSphStep(device, encoder, {
   });
 
   const applyPass = encoder.beginComputePass({ label: 'ulg-sph-implicit-thermal-bridge-g2p' });
-  applyPass.setBindGroup(0, bg);
+  applyPass.setBindGroup(0, partBg);
   applyPass.setPipeline(pipelines.it_bridge_g2p);
   applyPass.dispatchWorkgroups(wgParticles);
   applyPass.end();

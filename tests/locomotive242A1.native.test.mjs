@@ -349,8 +349,8 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: coal->steam GPU inv
       const st = window.__ulgLocomotiveDemo.getState();
       return { ws, partCount: st.telemetry.particleCount, elemCount: st.telemetry.materialElementCount };
     });
-    assert.ok(fidState.partCount >= 32768 && fidState.elemCount >= 12288,
-      `Workstation fidelity must scale particles & material elements, got ${JSON.stringify(fidState)}`);
+    assert.ok(fidState.partCount >= 32768 && fidState.ws.machineElements >= 12288 && fidState.elemCount >= 1000,
+      `Workstation fidelity must scale particles & run single-authority 3D volumetric continuum tets, got ${JSON.stringify(fidState)}`);
 
     // Shot 5: Paper Light Theme (`?theme=paper`)
     await uiPage.goto(`${BASE_URL}locomotive.html?theme=paper`, { waitUntil: 'load', timeout: 60_000 });

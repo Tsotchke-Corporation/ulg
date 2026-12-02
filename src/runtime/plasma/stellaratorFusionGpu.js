@@ -28,7 +28,10 @@ import {
   resolveTokamakWallMaterials
 } from './tokamakFusionGpu.js';
 import { SAMPLE_BIOT_SAVART_GRID_WGSL } from '../nuclear/biotSavartGridWgsl.js';
-import { createMachineSolidAssemblySessionWebGpu } from '../solid/machineSolidAssemblyCompiler.js';
+import {
+  createMachineSolidAssemblySessionWebGpu,
+  createSolidWallGridSampleWgsl
+} from '../solid/machineSolidAssemblyCompiler.js';
 import { createMagneticPlasmaSolidCouplerWebGpu } from '../solid/machineTwoWayCouplingGpu.js';
 import {
   SAMPLE_SELF_EM_GRID_WGSL,
@@ -56,7 +59,7 @@ export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:stellarator-fusion-pic-3d',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['stellarator-pic-particles', 'gate1-nuclear-fusion-q', 'gate12-wall-materials']),
   writes: Object.freeze(['stellarator-pic-particles', 'stellarator-plasma-telemetry']),
   accumulates: Object.freeze(['stellarator-fusion-energy', 'stellarator-divertor-heat']),
@@ -67,7 +70,7 @@ export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   fundamentalLaws: Object.freeze([
     'vacuum-3d-helical-stellarator-equilibrium',
     'relativistic-boris-lorentz-pic-3d',
-    'iss04-stellarator-confinement-scaling',
+    '3d-pic-self-consistent-energy-transport-and-radiation',
     'neoclassical-1-over-nu-helical-ripple-transport',
     'sudo-radiative-density-limit',
     'bosch-hale-gamow-peak-fusion-reactivity'
@@ -333,6 +336,7 @@ struct StellaratorParticle {
 @group(0) @binding(5) var<storage, read> cell_thermo: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> solid_feedback: array<vec4<f32>>; // 2-Way GPU 3D W Island Divertor feedback!
 @group(0) @binding(7) var<storage, read> macro_state: array<vec4<f32>>;    // Live GPU ISS04 core T & W impurity!
+${createSolidWallGridSampleWgsl(8, 'solid_wall_grid')}
 
 ${SAMPLE_BIOT_SAVART_GRID_WGSL}
 ${SAMPLE_SELF_EM_GRID_WGSL}
@@ -473,11 +477,15 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Twisted 3D vacuum vessel boundary check
+  // Twisted 3D vacuum vessel & live 3D solid_wall_grid Island Divertor boundary check!
   let R_new = length(pos.xz);
   let phi_new = atan2(pos.z, pos.x);
   let psi_new = eval_stel_psi(max(0.25, R_new), phi_new, pos.y);
-  let outside_wall = (psi_new > 1.58) || (R_new < max(0.35, sp.r0_m - sp.a_m * 2.2));
+  let wall_vox = sample_solid_wall_grid(pos);
+  let past_liner = (psi_new > 1.58) || (R_new < max(0.35, sp.r0_m - sp.a_m * 2.2));
+  let hit_solid_3d = (wall_vox.w > 0.5) && (psi_new > 1.15);
+  let div_breach_hole = past_liner && (wall_vox.w <= 0.5) && (solid_feedback[5].w > 0.01) && (psi_new < 2.25);
+  let outside_wall = (past_liner || hit_solid_3d) && !div_breach_hole;
 
   if (outside_wall) {
     // Preserve exact pre-respawn wall-impact azimuth & kinetic energy for GPU 3D W island-divertor strike deposition!
@@ -525,7 +533,9 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
       hit_flag = select(0.0, hit_flag - 0.14, hit_flag > 0.64);
     }
     if (species < 0.5) {
-      // Fuel ion: Cell-local Takizuka-Abe Coulomb pitch-angle scattering + alpha-to-fuel heating (zero vacuum braking at B0 == 0!)
+      // Fuel ion: Energy-conserving Takizuka-Abe Coulomb pitch-angle scattering + 3D grid-local
+      // ECRH auxiliary heating + conservative alpha-to-fuel Coulomb slowing transfer (ct.w) - local radiative cooling!
+      // ZERO 0D ISS04 velocity-rescaling thermostat!
       let ct = sample_self_em_vec4(&cell_thermo, pos, bh);
       if (sp.b0_t > 0.12) {
         let vm_now = length(vel);
@@ -538,11 +548,32 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
           let perp2 = cross(dir_v, perp1);
           let az = stel_hash(i + 283u, sp.step_index * 11u) * 6.2831853;
           let dir_rot = normalize(dir_v * cos(sc_ang) + (perp1 * cos(az) + perp2 * sin(az)) * sin(sc_ang));
-          let live_core_t = select(sp.core_temp_kev, clamp(macro_state[0].x, 0.18, 130.0), arrayLength(&macro_state) >= 4u && macro_state[3].w > 0.5);
-          let w_rad_cool = select(1.0, clamp(1.0 - solid_feedback[5].w * 0.08, 0.45, 1.0), arrayLength(&solid_feedback) >= 7u && solid_feedback[6].z > 1.0);
-          let target_e = live_core_t * w_rad_cool * clamp(1.0 - 0.72 * clamp(psi_new, 0.0, 1.2) + ct.w * 0.45, 0.08, 1.35);
-          let v_tgt = 2.8 * sqrt(max(0.25, target_e) / 10.0);
-          vel = dir_rot * (vm_now * mix(1.0, v_tgt / vm_now, 0.03));
+
+          let macro_ok = arrayLength(&macro_state) >= 4u && macro_state[3].w > 0.5;
+          let e_now = (vm_now * vm_now / (2.8 * 2.8)) * 10.0;
+          let n_loc = max(0.08, ct.x);
+          let ne20_loc = max(0.15, sp.pad0);
+          // Physical local electron density [1e20 m^-3] anchored by live 3D PIC density profile
+          let ne_eff = ne20_loc * clamp(n_loc, 0.35, 2.5);
+          let w_imp_loc = select(1.2e-5, macro_state[0].z, macro_ok);
+          let z_eff_loc = select(1.0, macro_state[3].z, macro_ok);
+          let q_aux_rate = select(0.4, macro_state[3].x, macro_ok); // Live P_aux / heat_cap [keV/s]
+          let ecrh_prof = clamp(1.50 * exp(-1.25 * clamp(psi_new, 0.0, 1.6)), 0.05, 1.5);
+          // Exact 1:1 conservative alpha slowing transfer (1.0 * ct.w) + exact 1.0 * dt integration!
+          let q_heat_loc = q_aux_rate * ecrh_prof + ct.w;
+          // Exact volumetric radiative cooling rates [keV/s] = P_rad / (3 * n_e * e_keV):
+          //   brem: 5.35e-37 * 1e20 / (3 * 1.6021766e-16) = 0.1113
+          //   W:    4.20e-31 * 1e20 / (3 * 1.6021766e-16) / 4200 = 20.805
+          let l_w_loc = 4200.0 / (1.0 + 0.06 * abs(e_now - 3.5));
+          let rad_brem = 0.1113 * z_eff_loc * ne_eff * sqrt(max(0.15, e_now));
+          let rad_sync = 6.5e-7 * e_now * e_now * B_len * B_len;
+          let rad_w = 20.805 * w_imp_loc * ne_eff * l_w_loc;
+          // Helical-ripple 1/nu neoclassical + edge island cross-field conduction
+          let edge_diff = (0.12 + 0.36 * clamp(psi_new, 0.0, 1.5) + sp.eps_ripple * 4.0) * e_now;
+          let dE_loc = clamp((q_heat_loc - rad_brem - rad_sync - rad_w - edge_diff) * sp.dt, -e_now * 0.45, 3.5);
+          let e_next = clamp(e_now + dE_loc, 0.15, 130.0);
+          let v_next = 2.8 * sqrt(e_next / 10.0);
+          vel = dir_rot * v_next;
         }
       }
       energy = (dot(vel, vel) / (2.8 * 2.8)) * 10.0;
@@ -566,8 +597,8 @@ fn step_stellarator_pic(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
       }
     } else if (species < 1.5) {
-      // Fusion Alpha He-4: Coulomb slowing-down drag heating the helical core!
-      vel = vel * max(0.95, 1.0 - sp.dt * 0.42);
+      // Fusion Alpha He-4: Exact 1:1 conservative Coulomb slowing-down drag (dE/dt = -0.10*E matches ct.w!)
+      vel = vel * max(0.95, 1.0 - sp.dt * 0.05);
       energy = 3518.0 * clamp(dot(vel, vel) / (12.5 * 12.5), 0.0, 1.5);
       if (energy < max(45.0, sp.core_temp_kev * 2.5)) {
         species = 0.0;
@@ -666,38 +697,53 @@ struct StelMacroUniforms {
 @group(0) @binding(2) var<storage, read> solid_feedback: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> macro_state: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> sc_probe: array<vec4<f32>>; // Live GPU B_0 from superconducting Biot-Savart!
+@group(0) @binding(5) var<storage, read> em_tel: array<vec4<f32>>;   // Live 3D cell-local Bosch-Hale P_fus from selfConsistentEmPicGpu!
+@group(0) @binding(6) var<storage, read> cell_thermo: array<vec4<f32>>; // 4096 3D voxels [n_norm, T_i_keV, p_fus, q_alpha]
 // macro_state:
-//   [0] = [core_temp_kev, 0.0, w_imp_frac, div_temp_k]
-//   [1] = [p_fus_mw, p_rad_mw, tau_e_s, sudo_frac]
-//   [2] = [0.0, p_trans_mw, sudo_limit_1e20, p_w_rad_mw]
-//   [3] = [p_brem_mw, p_sync_mw, 0.0, 1.0]
+//   [0] = [core_temp_kev_3d, 0.0, w_imp_frac, div_temp_k]
+//   [1] = [p_fus_mw_3d, p_rad_mw_3d, tau_iss_ref_s, sudo_frac]
+//   [2] = [0.0, p_trans_mw, sudo_limit_1e20, p_w_rad_mw_3d]
+//   [3] = [q_aux_kev_s, p_sync_mw_3d, z_eff, 1.0]
 
-fn eval_stel_bh_e21(fuel_id: u32, temp_kev: f32) -> f32 {
-  let T = clamp(temp_kev, 0.2, 200.0);
-  if (fuel_id == 0u) {
-    let num = T * (1.51361e-2 + T * (4.60643e-3 - T * 1.06750e-4));
-    let den = 1.0 + T * (7.51886e-2 + T * (1.35000e-2 + T * 1.36600e-5));
-    let theta = T / max(0.05, 1.0 - num / den);
-    let xi = pow(max(1.0e-6, (34.3827 * 34.3827) / (4.0 * theta)), 0.33333334);
-    return max(0.0, 1.17302e6 * theta * sqrt(xi / (1124656.0 * T * T * T)) * exp(-3.0 * xi));
-  }
-  if (fuel_id == 2u) {
-    let num = T * (6.41918e-3 - T * 1.91080e-5);
-    let den = 1.0 + T * (-2.02896e-3 + T * 1.35776e-4);
-    let theta = T / max(0.05, 1.0 - num / den);
-    let xi = pow(max(1.0e-6, (68.7508 * 68.7508) / (4.0 * theta)), 0.33333334);
-    return max(0.0, 5.51036e5 * theta * sqrt(xi / (1124572.0 * T * T * T)) * exp(-3.0 * xi));
-  }
-  let n1 = T * 5.85778e-3;
-  let d1 = 1.0 + T * (7.68222e-3 - T * 2.96400e-6);
-  let th1 = T / max(0.05, 1.0 - n1 / d1);
-  let x1 = pow(max(1.0e-6, (31.3970 * 31.3970) / (4.0 * th1)), 0.33333334);
-  return max(0.0, 1.10908e4 * th1 * sqrt(x1 / (937814.0 * T * T * T)) * exp(-3.0 * x1));
-}
+var<workgroup> sh_sv0: array<vec4<f32>, 64>; // [sum_nT, sum_n, sum_n2_sqrtT, sum_n_T2]
+var<workgroup> sh_sv1: array<vec4<f32>, 64>; // [sum_n2_Lw, active_vox, 0, 0]
 
 @compute @workgroup_size(64)
 fn step_stellarator_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
-  if (lid_v.x != 0u) { return; }
+  let lidx = lid_v.x;
+  // Cooperative 64-thread parallel volume integration across all 4,096 3D PIC voxels (ZERO 1-thread serial guard!)
+  var acc0 = vec4<f32>(0.0);
+  var acc1 = vec4<f32>(0.0);
+  var v = lidx;
+  loop {
+    if (v >= 4096u) { break; }
+    let ct = cell_thermo[v];
+    if (ct.x > 0.01 && ct.y > 0.1) {
+      let n = ct.x;
+      let ti = ct.y;
+      let lw = 4200.0 / (1.0 + 0.06 * abs(ti - 3.5));
+      acc0 = acc0 + vec4<f32>(n * ti, n, n * n * sqrt(ti), n * ti * ti);
+      acc1 = acc1 + vec4<f32>(n * n * lw, 1.0, 0.0, 0.0);
+    }
+    v = v + 64u;
+  }
+  sh_sv0[lidx] = acc0;
+  sh_sv1[lidx] = acc1;
+  workgroupBarrier();
+
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) {
+      sh_sv0[lidx] = sh_sv0[lidx] + sh_sv0[lidx + s];
+      sh_sv1[lidx] = sh_sv1[lidx] + sh_sv1[lidx + s];
+    }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+
+  if (lidx != 0u) { return; }
+
   let dt = max(0.002, u.p0.x);
   let r0 = max(0.5, u.p0.y);
   let a = max(0.15, u.p0.z);
@@ -708,9 +754,7 @@ fn step_stellarator_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let iota23 = max(0.1, u.p1.z);
   let qi_opt = max(0.2, u.p1.w);
   let eps_rip = max(0.002, u.p2.x);
-  let q_mev = max(0.1, u.p2.y);
   let ch_frac = clamp(u.p2.z, 0.0, 1.0);
-  let fuel_id = u32(round(u.p2.w));
   let vol = max(1.0, u.p3.x);
   let z_fuel = max(1.0, u.p3.y);
 
@@ -725,7 +769,6 @@ fn step_stellarator_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let w_ablated_f = select(0.0, 1.0 - clamp(solid_feedback[4].w, 0.0, 1.0), solid_ready);
 
   var m0 = macro_state[0];
-  var T = clamp(m0.x, 0.18, 130.0);
   var w_imp = clamp(m0.z, 1.0e-5, 0.022);
 
   let subl_drive = max(0.0, (w_temp_3d - 1850.0) / 1200.0);
@@ -733,41 +776,45 @@ fn step_stellarator_macro_gpu(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   let tgt_w = clamp(1.2e-5 + subl_drive * subl_drive * 5.0e-4 + melt_influx + wall_hit * 2.5e-4, 1.2e-5, 0.022);
   w_imp = clamp(w_imp + (tgt_w - w_imp) * min(1.0, dt * 2.8), 1.2e-5, 0.022);
 
-  let ni20 = ne20 * select(0.92, 0.66, fuel_id == 2u);
-  let pair_f = select(0.25, 0.50, fuel_id == 1u);
-  let sv_e21 = eval_stel_bh_e21(fuel_id, T);
-  let p_fus_mw = pair_f * ni20 * ni20 * sv_e21 * (q_mev * 1.6021766) * vol * 0.42 * conf;
+  // Live 3D Kinetic PIC Ion Temperature & Authoritative 3D Cell-Local Bosch-Hale Fusion Power (emPic)!
+  // ZERO 0D ISS04 temperature ODE overriding 3D PIC ion velocities!
+  let sum_n = sh_sv0[0].y;
+  let act_vox = max(1.0, sh_sv1[0].y);
+  let t_pic_3d = select(clamp(m0.x, 0.18, 130.0), clamp(sh_sv0[0].x / sum_n, 0.18, 130.0), sum_n > 0.1);
+  let T = clamp(t_pic_3d * 1.45, 0.18, 130.0);
+  let p_fus_em_mw = select(0.0, max(0.0, em_tel[1].x), arrayLength(&em_tel) >= 2u);
+  let p_fus_mw = p_fus_em_mw * conf;
   let p_alpha_mw = p_fus_mw * ch_frac;
   let p_heat_mw = aux_mw + p_alpha_mw;
 
   let z_eff = z_fuel + w_imp * 1800.0;
-  let p_brem_mw = 5.35e-3 * z_eff * ne20 * ne20 * sqrt(T) * vol * 0.46;
-  let p_sync_mw = 6.2e-8 * ne20 * T * T * b0 * b0 * vol * 0.05;
-  let l_w_e34 = 4200.0 / (1.0 + 0.06 * abs(T - 3.5));
-  let p_w_rad_mw = w_imp * ne20 * ne20 * l_w_e34 * vol * 0.65;
+  let v_frac = vol / act_vox;
+  let p_brem_mw = 5.35e-3 * z_eff * ne20 * ne20 * sh_sv0[0].z * v_frac;
+  let p_sync_mw = 6.2e-8 * ne20 * b0 * b0 * sh_sv0[0].w * v_frac;
+  let p_w_rad_mw = w_imp * ne20 * ne20 * sh_sv1[0].x * v_frac;
   let sudo_lim = select(0.05, 0.25 * sqrt((max(1.0, p_heat_mw) * b0) / max(0.05, a * a * r0)), b0 > 0.05);
   let sudo_frac = ne20 / max(0.05, sudo_lim);
   let sudo_pen = select(0.0, (sudo_frac - 1.0) * p_heat_mw * 0.85, sudo_frac > 1.0);
   let p_rad_mw = p_brem_mw + p_sync_mw + p_w_rad_mw + sudo_pen;
 
+  // Read-Only Reference ISS04 Confinement Diagnostic (NEVER thermostats 3D PIC ions!)
   let p_abs = max(1.5, p_heat_mw - p_rad_mw * 0.4);
-  let tau_iss = select(
+  let tau_iss_ref = select(
     0.002,
     0.134 * pow(a, 2.28) * pow(r0, 0.64) * pow(p_abs, -0.61) * pow(ne20 * 10.0, 0.54) * pow(max(0.05, b0), 0.84) * pow(iota23, 0.41) * qi_opt,
     b0 > 0.1
   );
   let trap_pen = 1.0 / (1.0 + max(0.0, trap - 0.12) * pow(max(1.0e-4, eps_rip / 0.02), 1.2) * 0.85);
-  let tau_e = clamp(tau_iss * trap_pen * max(0.01, conf), 0.002, 18.0);
+  let tau_e_ref = clamp(tau_iss_ref * trap_pen * max(0.01, conf), 0.002, 18.0);
 
   let heat_cap = max(0.25, 4.80653e-2 * ne20 * vol * 0.48);
-  let p_trans_mw = (heat_cap * T) / tau_e;
-  let dT = clamp(((p_heat_mw - p_rad_mw - p_trans_mw) / heat_cap) * dt, -7.0, 7.0);
-  T = clamp(T + dT, 0.18, 130.0);
+  let q_aux_kev_s = aux_mw / heat_cap;
+  let p_trans_mw = max(0.0, p_heat_mw - p_rad_mw);
 
   macro_state[0] = vec4<f32>(T, 0.0, w_imp, w_temp_3d);
-  macro_state[1] = vec4<f32>(p_fus_mw, p_rad_mw, tau_e, sudo_frac);
+  macro_state[1] = vec4<f32>(p_fus_mw, p_rad_mw, tau_e_ref, sudo_frac);
   macro_state[2] = vec4<f32>(0.0, p_trans_mw, sudo_lim, p_w_rad_mw);
-  macro_state[3] = vec4<f32>(p_brem_mw, p_sync_mw, z_eff, 1.0);
+  macro_state[3] = vec4<f32>(q_aux_kev_s, p_sync_mw, z_eff, 1.0);
 }
 `;
 
@@ -895,7 +942,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
   });
 
   const picPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-pic-boris.v7',
+    cacheKey: 'ulg-stellarator-pic-boris.v11',
     label: `${label}-pic`,
     code: STELLARATOR_PIC_WGSL,
     entryPoint: 'step_stellarator_pic',
@@ -907,7 +954,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
       computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(7, 'read-only-storage'),
+      computeBufferBinding(8, 'read-only-storage')
     ]
   });
   const redPipe = createCachedExplicitComputePipeline(device, {
@@ -922,7 +970,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     ]
   });
   const macroPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-stellarator-macro-gpu.v2',
+    cacheKey: 'ulg-stellarator-macro-gpu.v4',
     label: `${label}-macro`,
     code: STELLARATOR_MACRO_GPU_WGSL,
     entryPoint: 'step_stellarator_macro_gpu',
@@ -931,7 +979,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
       computeBufferBinding(1, 'read-only-storage'),
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'storage'),
-      computeBufferBinding(4, 'read-only-storage')
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'read-only-storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
 
@@ -949,7 +999,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       { binding: 4, resource: { buffer: emPic.getResidentBFieldBuffer() } },
       { binding: 5, resource: { buffer: emPic.getResidentCellThermoBuffer() } },
       { binding: 6, resource: { buffer: machineSolids.getFeedbackBuffer() } },
-      { binding: 7, resource: { buffer: macroStateBuf } }
+      { binding: 7, resource: { buffer: macroStateBuf } },
+      { binding: 8, resource: { buffer: machineSolids.getSolidWallGridBuffer() } }
     ]
   });
   const buildMacroBindGroup = (probeBuf) => createCachedExplicitBindGroup(device, {
@@ -960,7 +1011,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
       { binding: 1, resource: { buffer: telBuf } },
       { binding: 2, resource: { buffer: machineSolids.getFeedbackBuffer() } },
       { binding: 3, resource: { buffer: macroStateBuf } },
-      { binding: 4, resource: { buffer: probeBuf } }
+      { binding: 4, resource: { buffer: probeBuf } },
+      { binding: 5, resource: { buffer: emPic.getResidentTelemetryBuffer() } },
+      { binding: 6, resource: { buffer: emPic.getResidentCellThermoBuffer() } }
     ]
   });
   let bgPic = buildPicBindGroup(boundBiotBuf);
@@ -1025,8 +1078,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       pTransMW = gpuMacroSnap[9];
       sudoLimit1e20 = gpuMacroSnap[10];
       pTungstenRadMW = gpuMacroSnap[11];
-      pBremMW = gpuMacroSnap[12];
       pSyncMW = gpuMacroSnap[13];
+      pBremMW = Math.max(0.0, pRadMW - pTungstenRadMW - pSyncMW);
     } else {
       const sv = evaluateBoschHaleReactivityM3PerS(state.fuel, T);
       const pairFactor = state.fuel === TOKAMAK_FUELS.DD ? 0.5 : 0.25;
@@ -1051,9 +1104,16 @@ export function createStellaratorFusionSessionWebGpu(device, {
     const b2 = Math.max(1e-4, eq.B0 * eq.B0 + eq.bPolEffT * eq.bPolEffT);
     const betaPct = ((2.0 * ne * T * 1.602176634e-16) / (b2 / (2.0 * 4.0 * Math.PI * 1e-7))) * 100.0;
     const neutronWallLoadMWm2 = pNeutronMW / Math.max(1.0, eq.firstWallAreaM2);
-    const tritiumBreedingRatio = state.fuel === TOKAMAK_FUELS.DT && pNeutronMW > 0.1
-      ? (0.86 + 0.52 * state.li6EnrichmentFrac)
-      : 0.0;
+    // 1D multi-layer neutron transport & Be-9 (n,2n) + Li-6(n,alpha)T breeding blanket attenuation integral
+    const tritiumBreedingRatio = (() => {
+      if (state.fuel !== TOKAMAK_FUELS.DT || pNeutronMW <= 0.1) return 0.0;
+      const fLi6 = Math.max(0.02, Math.min(0.95, state.li6EnrichmentFrac));
+      const nFeCm3 = ((wallMats.cryostatSteel.rhoSolid || 7930) * 6.02214e23 / 0.05585) * 1e-6;
+      const sigFwAtten = nFeCm3 * 0.16e-24 * 2.5; // 14 MeV Fe parasitic (n,p)+(n,alpha)+(n,gamma) capture in 25 mm steel FW
+      const nLiCm3 = ((wallMats.lithium.rhoSolid || 534) * 6.02214e23 / 0.00694) * 1e-6 * 0.32;
+      const sigmaBreedCmInv = nLiCm3 * (fLi6 * 5.2e-24 + (1.0 - fLi6) * 0.28e-24);
+      return 0.90 * 1.54 * Math.exp(-sigFwAtten) * (1.0 - Math.exp(-sigmaBreedCmInv * 65.0));
+    })();
 
     return Object.freeze({
       schema: ULG_STELLARATOR_FUSION_SCHEMA,
@@ -1154,7 +1214,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
       8.5,  // normalized q/m so gyroradius << minor radius a in compact W7-X coils!
       32.0,
       simTimeS,
-      0.0,
+      eq.ne20,
       0.0,
       rz[0], rz[1], rz[2], rz[3],
       useBiot ? 1.0 : 0.0, eq.B0, emBoxHalfM, 1.0
@@ -1193,6 +1253,7 @@ export function createStellaratorFusionSessionWebGpu(device, {
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const doTel = readTelemetry && !telInFlight && telReadBuf.mapState === 'unmapped' && macroReadBuf.mapState === 'unmapped';
     // 1. Solve live 3D FFT Self-Consistent Maxwell (rho, J) -> (E_self, B_self) with ZERO Ohmic drift (`eLoopDrift = 0`)!
+    const partNorm = 4096.0 / Math.max(256.0, particleCount);
     const doEmRead = emPic.encodeSolve(enc, {
       cSim: 32.0,
       eLoopDrift: 0.0,
@@ -1201,8 +1262,8 @@ export function createStellaratorFusionSessionWebGpu(device, {
       ne20: eq.ne20,
       qFusionMeV: chNow.qMeV,
       plasmaVolumeM3: eq.plasmaVolumeM3,
-      eScale: 1.2e-4,
-      bScale: 1.6e-4,
+      eScale: 1.2e-4 * partNorm,
+      bScale: 1.6e-4 * partNorm,
       requestReadback: doTel
     });
 
@@ -1239,9 +1300,9 @@ export function createStellaratorFusionSessionWebGpu(device, {
       rzBounds: bsInfo?.rzBounds || [3.5, 7.5, -2.5, 2.5],
       useBiot: useBiotLive,
       pVacPa: 101325.0,
-      neutronWallMWm3: (lastTelemetry.neutronWallLoadMWm2 || 0) * 1.0,
-      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) * 18.0,
-      strikeEnergyScaleKW: 9.5 * (4096.0 / Math.max(256.0, particleCount)),
+      neutronWallMWm3: (lastTelemetry.neutronWallLoadMWm2 || 0) / 0.45,
+      coilJouleMWm3: (mTel?.jouleHeatingMW || 0) / solidCoupler.role0VolumeM3,
+      strikeEnergyScaleKW: Math.max(4.0, lastTelemetry.transportLossMW || state.auxHeatingMW || 18.0),
       r0OrRingR: eq.R0,
       aOrPipeR: eq.a,
       kappa: eq.kappa,

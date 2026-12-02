@@ -31,7 +31,7 @@ struct SolidRenderUniforms {
   viz: vec4<f32>,
   // x = cutaway_half_rad, y = cutaway_center_rad, z = axis_mode (0=y-vert, 1=x-horiz), w = cutaway_enabled
   cutaway: vec4<f32>,
-  // x = wire_gain, y = pad, z = pad, w = pad
+  // x = wire_gain, y = cutaway_center_y_offset, z = pad, w = pad
   extra: vec4<f32>,
   // 16 ULG Gate 1-2 derived PBR material slots (2 vec4/slot = 32 vec4s)
   mat_pbr: array<vec4<f32>, 32>,
@@ -65,10 +65,10 @@ fn solid_stress_palette(sr: f32) -> vec3<f32> {
   return mix(c2, c3, clamp((t - 0.72) / 0.38, 0.0, 1.0));
 }
 
-fn cutaway_clips(p: vec3<f32>, cut: vec4<f32>) -> bool {
+fn cutaway_clips(p: vec3<f32>, cut: vec4<f32>, center_y_off: f32) -> bool {
   if (cut.w <= 0.5 || cut.x <= 0.02) { return false; }
   var ang = atan2(p.z, p.x);
-  if (cut.z > 0.5) { ang = atan2(p.z, p.y - 2.95); }
+  if (cut.z > 0.5) { ang = atan2(p.z, p.y - center_y_off); }
   var d = ang - cut.y;
   d = d - 6.2831853 * floor((d + 3.14159265) / 6.2831853);
   return abs(d) < cut.x;
@@ -144,7 +144,7 @@ fn vs_vol_mesh(@builtin(vertex_index) vid: u32) -> VolVsOut {
 
 @fragment
 fn fs_vol_mesh(in: VolVsOut) -> @location(0) vec4<f32> {
-  if (cutaway_clips(in.world_pos, u.cutaway)) { discard; }
+  if (cutaway_clips(in.world_pos, u.cutaway, u.extra.y)) { discard; }
   let V = normalize(u.cam_pos.xyz - in.world_pos);
   let N = normalize(in.world_n);
   let N_eff = select(-N, N, dot(N, V) >= 0.0);
@@ -247,9 +247,10 @@ fn vs_solid_cell(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: 
   let wp = deb.pos_rad.xyz;
   let r_base = max(0.06, deb.pos_rad.w * max(0.45, u.cam_up.w));
   let rad = select(r_base * 1.15, r_base * 0.92, regime == 1);
-  let tumble = u.cam_pos.w * (3.2 + f32(iid % 7u) * 0.55) + f32(iid) * 1.37;
-  let c_t = cos(tumble);
-  let s_t = sin(tumble);
+  // Static crystal fracture facet angle from element id (ZERO fake time-driven tumble spin!)
+  let facet_ang = f32(iid % 13u) * 0.4833219;
+  let c_t = cos(facet_ang);
+  let s_t = sin(facet_ang);
   let rot_uv = select(uv, vec2<f32>(uv.x * c_t - uv.y * s_t, uv.x * s_t + uv.y * c_t), regime == 2);
 
   let world_pt = wp + u.cam_right.xyz * (rot_uv.x * rad) + u.cam_up.xyz * (rot_uv.y * rad);
@@ -257,14 +258,14 @@ fn vs_solid_cell(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: 
   out.quad_uv = uv;
   out.world_pos = world_pt;
   out.params0 = vec4<f32>(st.s0.x, st.s1.w, f32(regime), f32(tmeta.x));
-  out.params1 = vec4<f32>(st.s0.w, st.s0.y, tumble, 0.0);
+  out.params1 = vec4<f32>(st.s0.w, st.s0.y, facet_ang, 0.0);
   return out;
 }
 
 @fragment
 fn fs_solid_cell(in: VsOut) -> @location(0) vec4<f32> {
   let regime = i32(round(in.params0.z));
-  if (regime == 0 || cutaway_clips(in.world_pos, u.cutaway)) { discard; }
+  if (regime == 0 || cutaway_clips(in.world_pos, u.cutaway, u.extra.y)) { discard; }
 
   let uv = in.quad_uv;
   let r2 = dot(uv, uv);
@@ -399,7 +400,7 @@ export function createMachineSolidRendererWebGpu(device, {
   function uploadUniforms({
     viewProj, eye, camRight = [1, 0, 0], camUp = [0, 1, 0], timeS = 0,
     dispExag = 3.0, showStressOverlay = false, opacity = 0.86, radiusScale = 1.0,
-    cutawayRad = 0.0, cutawayCenterRad = 0.0, cutawayAxis = 'y',
+    cutawayRad = 0.0, cutawayCenterRad = 0.0, cutawayAxis = 'y', cutawayCenterOffset = 3.05,
     mainLights = true, lightMode = false, wireGain = 0.65, paletteFloat32 = null
   }) {
     uF32.set(viewProj, 0);
@@ -408,7 +409,7 @@ export function createMachineSolidRendererWebGpu(device, {
     uF32.set([camUp[0], camUp[1], camUp[2], radiusScale], 24);
     uF32.set([showStressOverlay ? 1.0 : 0.0, opacity, mainLights ? 1.0 : 0.0, lightMode ? 1.0 : 0.0], 28);
     uF32.set([cutawayRad * 0.5, cutawayCenterRad, cutawayAxis === 'x' ? 1.0 : 0.0, cutawayRad > 0.02 ? 1.0 : 0.0], 32);
-    uF32.set([wireGain, 0, 0, 0], 36);
+    uF32.set([wireGain, Number.isFinite(Number(cutawayCenterOffset)) ? Number(cutawayCenterOffset) : 3.05, 0, 0], 36);
     if (paletteFloat32) {
       const nCopy = Math.min(128, paletteFloat32.length);
       for (let i = 0; i < nCopy; i += 1) uF32[40 + i] = paletteFloat32[i];

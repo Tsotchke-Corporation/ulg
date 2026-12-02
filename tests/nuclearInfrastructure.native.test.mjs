@@ -283,7 +283,10 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
         rpm: Math.round(gpuProof.rbmkNomTel?.turbineRpm || 0),
         mwe: Math.round(gpuProof.rbmkNomTel?.electricalPowerMWe || 0),
         vapor: gpuProof.rbmkNomTel?.vaporCount,
-        leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100)
+        leftPct: Math.round((gpuProof.rbmkAsymTel?.leftPowerFrac || 0) * 100),
+        rod0: Number((gpuProof.rodBeforeRaise || 0).toFixed(2)),
+        rhoUp: Number((gpuProof.rbmkRaisedTel?.reactivityDollars || 0).toFixed(2)),
+        rhoDn: Number((gpuProof.rbmkLoweredTel?.reactivityDollars || 0).toFixed(2))
       },
       rbmkAz5: {
         mw: Math.round(gpuProof.rbmkAz5Tel?.thermalPowerMW || 0),
@@ -309,6 +312,9 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
       msrDrain: {
         plugMelted: gpuProof.msrDrainTel?.freezePlugMelted,
         plugIntact: Number(gpuProof.msrDrainTel?.plugIntactFrac?.toFixed(2)),
+        plugK: Math.round(gpuProof.msrDrainTel?.freezePlugTempK || 0),
+        saltK: Math.round(gpuProof.msrDrainTel?.saltTempK || 0),
+        solMelt: gpuProof.msrDrainTel?.machineSolidMeltedCount || 0,
         drained: Number(gpuProof.msrDrainTel?.drainedFraction?.toFixed(2)),
         frozen: Number(gpuProof.msrDrainTel?.frozenFraction?.toFixed(2)),
         kEff: Number(gpuProof.msrDrainTel?.kEff?.toFixed(3))
@@ -465,14 +471,20 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 facilities GPU invar
         }
       }
     }
-    // Verify PeerCompute Fidelity Scale switcher & live Machine-Material state via API
+    // Verify PeerCompute Fidelity Scale switcher & single-authority non-magnetic retirement (no duplicate RBMK/MSR shadow shader!)
     const fidState = await uiPage.evaluate(() => {
       window.__ulgNuclearDemo.setMainLights(true);
       const ws = window.__ulgNuclearDemo.setFidelityScale('workstation');
       const st = window.__ulgNuclearDemo.getState();
-      return { ws, elemCount: st.machineTelemetry?.elementCount, mainLights: st.mainLights };
+      return { ws, elemCount: st.machineTelemetry?.elementCount ?? null, facility: st.facility, mainLights: st.mainLights };
     });
-    assert.ok(fidState.ws.picParticles >= 49152 && fidState.elemCount >= 12288, `Workstation fidelity must scale PIC>=49k & machine>=12k, got ${JSON.stringify(fidState)}`);
+    assert.ok(fidState.ws.picParticles >= 49152 && fidState.ws.machineElements >= 12288,
+      `Workstation fidelity must configure PIC>=49k & machine>=12k, got ${JSON.stringify(fidState)}`);
+    if (fidState.facility === 'rbmk' || fidState.facility === 'msr') {
+      assert.equal(fidState.elemCount, null, 'Non-magnetic RBMK/MSR must NOT spawn a duplicate legacy machine-materials shadow shader');
+    } else {
+      assert.ok(fidState.elemCount > 0, `Magnetic facility must run superconducting magnetics segments, got ${fidState.elemCount}`);
+    }
     assert.equal(fidState.mainLights, true);
 
     // Backward-compatible `tokamak.html?preset=iter-q10&theme=paper` redirect check!

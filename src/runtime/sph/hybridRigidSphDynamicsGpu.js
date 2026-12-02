@@ -122,8 +122,8 @@ export const HYBRID_RIGID_SPH_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:hybrid-rigid-sph-dynamics',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
-  reads: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'gate12-material-lut', 'ss-csr-cell-directory']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CSR_CELL_DIRECTORY,
+  reads: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'gate12-material-lut', 'private-csr-cell-directory']),
   writes: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'sph-density-pressure']),
   accumulates: Object.freeze(['particle-wrenches', 'hybrid-dynamics-telemetry']),
   pairedVolumeState: Object.freeze({ v0Lane: 'local-particles.rest_vol', jLane: 'sph-density-pressure.rho' }),
@@ -483,6 +483,7 @@ struct HybridParams {
   bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = ceiling_temp_k
   em_shock_flags: vec4<f32>,  // x = shock_eos_gain, y = capillary_wetting_gain, z = em_coil_current_a, w = em_freq_hz
   em_coil_pos_r: vec4<f32>,   // xyz = induction coil center, w = coil radius (<=0 disables analytical coil)
+  fourier_scale_pad: vec4<f32>, // x = explicit Fourier length-scale factor (1.0 for 1:1 full-scale machines; 1/L^2 ONLY for 10cm tabletop!), yzw = pad
 };
 
 struct MaterialRow {
@@ -997,8 +998,12 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var f_sum = vec3<f32>(0.0);
   var t_sum = vec3<f32>(0.0);
-  var heat_power_w = 0.0; // Watts (J/s)
+  var heat_power_w = 0.0; // External reservoir / dissipative Watts (J/s)
+  var pair_dQ_j = 0.0;    // Exact pairwise-conserving Joules (dQ_ij === -dQ_ji!)
   var peak_stress = 0.0;
+  let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
+  let fourier_sc = max(0.01, params.fourier_scale_pad.x);
+  let th_dt_scale = params.dt * params.thermal_gain * fourier_sc;
 
   let cc = cell_coords_for_pos(pi, params);
   let omega_n = params.contact_omega;
@@ -1045,26 +1050,39 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           let is_bath_j = (lp_j.pmeta.x < -1.5);
           let thermo_pair_ok = thermo_active_i && ((!is_bath_j) || bath_thermo_on);
 
-          // 1. Fourier + convective Nusselt heat conduction & close-range Stefan-Boltzmann thermal radiation
-          //    (Exact Newton's 3rd Law symmetry q_ij == -q_ji, general across all Gate 1-2 materials!)
+          // 1. Pairwise Energy-Conserving Semi-Implicit Fourier + Convective Nusselt + Stefan-Boltzmann Exchange
+          //    Uses exact harmonic heat capacity C_harm = C_i*C_j/(C_i+C_j) and exponential relaxation
+          //    dQ_ij = (Tj - Ti) * C_harm * min(0.08, 1 - exp(-G_pair * dt * gain * fourier / C_harm)):
+          //    strictly symmetric (dQ_ij == -dQ_ji bit-for-bit!), unconditionally stable (zero Euler blowup!),
+          //    and exact small-dt Fourier + Stefan-Boltzmann limit!
           if (thermo_pair_ok) {
-            let area_eff = PI_F * ri * ri;
+            let r_pair = 0.5 * (ri + rj);
+            let area_eff = PI_F * r_pair * r_pair;
+            var G_pair = 0.0;
             if (dist < r_sum * 1.38) {
               let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
               let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
               let v_rel_th = length(vi - wp_j.vel_b.xyz);
-              let conv_mult = select(1.0, bath_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
-              heat_power_w = heat_power_w + k_eff * area_eff * (Tj - Ti) / max(0.04, dist) * contact_w * conv_mult;
+              // Wall-to-bath interface carries full nucleate-boiling Nusselt (bath_nu), while bulk
+              // bath-to-bath liquid uses bounded natural convection (min(bath_nu, 8.0)) so boiling
+              // boundary layers aren't unphysically shorted into bulk water (100% symmetric in i <-> j!)
+              let bath_pair_nu = select(min(bath_nu, 8.0), bath_nu, is_bath_i != is_bath_j);
+              let conv_mult = select(1.0, bath_pair_nu * (1.0 + clamp(v_rel_th * 0.25, 0.0, 1.2)), is_bath_i || is_bath_j);
+              G_pair = G_pair + k_eff * area_eff / max(0.04, dist) * contact_w * conv_mult;
             }
-            // Stefan-Boltzmann radiative exchange (sigma = 5.670374e-8 W/m^2/K^4 -> 56703.74 W/m^2 at (T/1000)^4)
-            // Optically thin gas/vapor (reg == 3u) has lower emissivity (Hottel ~0.08) than condensed solids/liquids (~0.52).
+            // Exact symmetric Stefan-Boltzmann radiative conductance:
+            //   sigma * (Tj^4 - Ti^4) == (56.70374 * (ti_k + tj_k) * (ti_k^2 + tj_k^2)) * (Tj - Ti)
             let ti_k = min(Ti, 2800.0) * 1e-3;
             let tj_k = min(Tj, 2800.0) * 1e-3;
-            let ti4 = ti_k * ti_k * ti_k * ti_k;
-            let tj4 = tj_k * tj_k * tj_k * tj_k;
             let rad_w = clamp(1.0 - dist / max(1e-4, h), 0.0, 1.0);
             let eps_rad = select(0.55, 0.24, reg_i == 3u || reg_j == 3u);
-            heat_power_w = heat_power_w + eps_rad * 56703.74 * area_eff * (tj4 - ti4) * rad_w * rad_w;
+            G_pair = G_pair + eps_rad * 56.70374 * area_eff * (ti_k + tj_k) * (ti_k * ti_k + tj_k * tj_k) * rad_w * rad_w;
+
+            let C_j = max(0.05, max(1e-4, lp_j.pmeta.y) * mat_j.thermo.z);
+            let C_harm = (heat_cap_j_k * C_j) / max(1e-6, heat_cap_j_k + C_j);
+            let alpha_pair = (G_pair * th_dt_scale) / max(1e-6, C_harm);
+            let relax_pair = min(0.10, 1.0 - exp(-alpha_pair));
+            pair_dQ_j = pair_dQ_j + (Tj - Ti) * C_harm * relax_pair;
           }
 
           if (same_rigid_body) { continue; }
@@ -1378,9 +1396,9 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
       if (ceil_gap < 4.0) {
         let ceil_view = 1.0 / (1.0 + ceil_gap * ceil_gap * 0.45);
-        // Cold condenser ceiling (T_ceil < Ti) always condenses rising vapor; ceiling HEATING (T_ceil > Ti)
-        // strictly obeys floorHeatGain so insulated 300 K / zero-heater chambers NEVER leak spurious heat!
-        let ceil_gain = select(min(1.0, params.env_thermo.z), 1.0, T_ceil <= Ti);
+        // Cold condenser ceiling (T_ceil < Ti) condenses rising vapor ONLY when plate thermal coupling (floorHeatGain) is active!
+        // Insulated adiabatic chambers (floorHeatGain == 0.0, e.g., steam boiler jacket) have zero spurious ceiling heat sink!
+        let ceil_gain = select(0.0, select(min(1.0, params.env_thermo.z), 1.0, T_ceil <= Ti), params.env_thermo.z > 0.001);
         heat_power_w = heat_power_w + 42.0 * (PI_F * ri * ri) * (T_ceil - Ti) * ceil_view * select(1.0, 3.6, reg_i == 3u) * ceil_gain;
       }
     }
@@ -1484,10 +1502,10 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     heat_power_w = heat_power_w + 1.8 * (PI_F * ri * ri) * (T_amb - Ti);
   }
 
-  // Convert heat power (W) -> temperature / enthalpy step dT = (P * dt / (m * C_p)) * thermal_gain * tabletop_fourier_scale
-  // (Tabletop 10 cm/unit laboratory specimen scale: Fourier diffusivity k/(rho*C_p*L^2) scales as 1/L^2!)
-  let heat_cap_j_k = max(0.05, mi * mat_i.thermo.z);
-  let dT = clamp((heat_power_w * params.dt / heat_cap_j_k) * params.thermal_gain * 26.2, -65.0, 65.0);
+  // Pairwise exchange pair_dQ_j / heat_cap_j_k is ALREADY unconditionally stable & strictly conservative
+  // (zero asymmetric clamp breaking dQ_ij == -dQ_ji!); external reservoir/dissipative sources stay cleanly bounded.
+  let dT_ext = clamp((heat_power_w * th_dt_scale) / heat_cap_j_k, -65.0, 65.0);
+  let dT = (pair_dQ_j / heat_cap_j_k) + dT_ext;
 
   part_wrench[i].force_dt = vec4<f32>(f_sum, dT);
   part_wrench[i].torque_str = vec4<f32>(t_sum, peak_stress);
@@ -2229,6 +2247,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   bathConvectionNu = 6.5,
   dragLinear = 0.08,
   maxSpeed = 36.0,
+  fourierScale = 26.2,
   floorTempK = 293.15,
   ceilingTempK = 180.0,
   ambientTempK = 293.15,
@@ -2307,6 +2326,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     bathConvectionNu: Math.max(1.0, Number(bathConvectionNu) || 6.5),
     dragLinear,
     maxSpeed,
+    fourierScale: Math.max(0.01, Number(fourierScale) || 1.0),
     floorTempK,
     ceilingTempK,
     ambientTempK,
@@ -2402,7 +2422,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v19',
+    cacheKey: 'ulg-hybrid-coupled-forces.v20',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2702,7 +2722,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       stepIndex
     ]);
     const bathChemGain = resolvedBathChemGain();
-    new Float32Array(ab, 32, 48).set([
+    new Float32Array(ab, 32, 52).set([
       dt,
       state.contactOmega,
       sphH,
@@ -2722,7 +2742,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       state.floorTempK, state.ambientTempK, state.floorHeatGain, resolvedRxnTable.reactionCount > 0 ? state.reactionGain : 0.0,
       state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, state.ceilingTempK,
       state.shockEosGain, state.capillaryWettingGain, state.emCoilCurrentA, state.emFreqHz,
-      state.emCoilPos[0], state.emCoilPos[1], state.emCoilPos[2], state.emCoilRadius
+      state.emCoilPos[0], state.emCoilPos[1], state.emCoilPos[2], state.emCoilRadius,
+      state.fourierScale, 0.0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
@@ -2743,6 +2764,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     if (Array.isArray(patch.emCoilPos)) state.emCoilPos = [...patch.emCoilPos];
     if (Number.isFinite(Number(patch.emCoilRadius))) state.emCoilRadius = Math.max(0, Number(patch.emCoilRadius));
     if (Number.isFinite(Number(patch.thermalGain))) state.thermalGain = Number(patch.thermalGain);
+    if (Number.isFinite(Number(patch.fourierScale))) state.fourierScale = Math.max(0.01, Number(patch.fourierScale));
     if (Number.isFinite(Number(patch.fractureGain))) state.fractureGain = Number(patch.fractureGain);
     if (Number.isFinite(Number(patch.reactionGain))) state.reactionGain = Number(patch.reactionGain);
     if (patch.waterBathThermal !== undefined) state.waterBathThermal = Boolean(patch.waterBathThermal);

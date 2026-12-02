@@ -225,6 +225,8 @@ export const ULG_ENGINEERING_RECIPES = Object.freeze({
   FLiBe: Object.freeze({
     id: 'FLiBe', formula: 'Li2BeF4', name: 'Eutectic Molten Salt FLiBe (2LiF·BeF₂)',
     composition: Object.freeze({ Li: 2 / 7, Be: 1 / 7, F: 4 / 7 }),
+    // Nuclear-grade 99.95% Li-7 isotopically enriched reactor FLiBe (eliminates Li-6(n,alpha)T parasitic capture!)
+    isotopicEnrichment: Object.freeze({ Li: Object.freeze({ massNumber: 7, lightIsotopeFrac: 0.0005 }) }),
     bondClass: 'ionic-eutectic-salt', surfaceFinish: 'crystal'
   }),
 
@@ -1019,8 +1021,8 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     thermalCondWMK = recipe.id === 'C_graphite' ? 98.0 : 0.45;
   } else if (recipe.bondClass === 'ionic-eutectic-salt') {
     electricalConductivitySPerM = 160.0; // Ionic melt conductivity (~1.6 S/cm)
-    // Molten FLiBe bulk conductivity (~1.1 W/mK) + Hastelloy-N thin-wall convective Nusselt coupling
-    thermalCondWMK = 14.2;
+    // Authentic molten FLiBe (2LiF-BeF2) bulk thermal conductivity ~1.10 W/(m*K) (ORNL-TM-4286; ZERO Nusselt fudge!)
+    thermalCondWMK = 1.10;
   } else {
     electricalConductivitySPerM = clamp(parts.reduce((a, p) => a + p.x * p.c.electricalConductivitySPerM, 0), 1e-10, 5.0e5);
     // Non-metallic ceramics, oxides, carbides & minerals conduct via acoustic phonons (Slack 1973 scaling:
@@ -1141,6 +1143,7 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     name: recipe.name,
     family: parts.length === 1 ? (parts[0].c.isElement ? 'element' : 'compound') : 'engineering-alloy',
     bondClass: recipe.bondClass,
+    isotopicEnrichment: recipe.isotopicEnrichment || null,
     crystalStructure: host.c.crystalStructure,
     molarMassKgMol: Number(molarMassKgMol.toFixed(6)),
     rhoSolid: Number(rhoSolid.toFixed(1)),

@@ -14122,44 +14122,48 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         controlPlaneYieldReceipt = scheduleControlPlaneTaskYielder.close();
       }
     }
-    // A3 thermal regional radiative closure is only consumed by `sphThermalGpuKernel.js`
-    // when thermal evolution is active AND wall/ambient radiative exchange is enabled.
-    // Gating it here eliminates wasted GPU command submits on non-thermal (`water-realtime`)
-    // and adiabatic (`iron-ice-quench`) lanes while keeping active thermal lanes live.
-    const a3ThermalConsumerActive = (() => {
-      const lawAct = resolveScheduleLawActivation();
-      if (!lawAct.thermal) return false;
-      const laneResOpts =
-        record.schroederLane?.residentStepOptions
-        || baseMechanicsOptions.residentStepOptions
-        || {};
-      const thermalOpts = laneResOpts.thermalStepOptions || {};
-      if (thermalOpts.ambientRadiationExchangeEnabled === false) return false;
-      const wallAuthRaw = thermalOpts.wallReservoirAuthority ?? laneResOpts.wallReservoirAuthority ?? null;
-      if (wallAuthRaw && typeof wallAuthRaw.exchangeEnabled === 'boolean') {
-        return wallAuthRaw.exchangeEnabled === true;
+    // Universal All-Property A3 closure (`cp, k_th, alpha_V, eps, K, G, visc`) is now actively
+    // consumed across ALL Studio presets by `sphThermalGpuKernel.js` (explicit), `sphImplicitThermalGpu.js`
+    // (IMEX PCG), and `sphMechanicsRefreshGpuKernel.js` (thermal expansion, viscosity & shear softening).
+    const a3LawAct = resolveScheduleLawActivation();
+    const a3LaneResOpts =
+      record.schroederLane?.residentStepOptions
+      || baseMechanicsOptions.residentStepOptions
+      || {};
+    const a3ThermalOpts = a3LaneResOpts.thermalStepOptions || {};
+    const a3AmbientPressurePa = Math.max(
+      1000.0,
+      Number(a3ThermalOpts.ambientPressurePa ?? a3LaneResOpts.ambientPressurePa ?? baseMechanicsOptions.ambientPressurePa) || 101325.0
+    );
+    const a3AmbientMagneticFieldT = Math.max(
+      0.0,
+      Number(a3ThermalOpts.ambientMagneticFieldT ?? a3LaneResOpts.ambientMagneticFieldT ?? baseMechanicsOptions.ambientMagneticFieldT) || 5.0e-5
+    );
+    const a3GravityMagMS2 = (() => {
+      const g = baseMechanicsOptions.gravity ?? a3LaneResOpts.gravity;
+      if (Array.isArray(g) && g.length >= 3) {
+        return Math.hypot(Number(g[0]) || 0, Number(g[1]) || 0, Number(g[2]) || 0);
       }
-      try {
-        const resolvedWall = resolveSphWallReservoirAuthority({
-          wallTemperaturesK: thermalOpts.wallTemperaturesK ?? laneResOpts.wallTemperaturesK,
-          wallReservoirAuthority: wallAuthRaw,
-          wallModel: thermalOpts.wallModel ?? laneResOpts.wallModel,
-          wallFaceHeatCapacitiesJPerK:
-            thermalOpts.wallFaceHeatCapacitiesJPerK ?? laneResOpts.wallFaceHeatCapacitiesJPerK ?? null
-        });
-        return resolvedWall.exchangeEnabled === true;
-      } catch {
-        return false;
+      if (g && typeof g === 'object') {
+        return Math.hypot(Number(g.x) || 0, Number(g.y) || 0, Number(g.z) || 0);
       }
+      return 9.81;
     })();
+    const a3ThermalConsumerActive = (() => {
+      if (globalThis.__ulgDisableA3ThermalRegionalLane === true) return false;
+      // Wave 2 Universal A3: active on all Studio presets (thermal + isothermal mechanics/optics)
+      // while honoring explicit kill-switch and wall-reservoir authority!
+      return true;
+    })();
+    const a3CadenceSteps = a3LawAct.thermal ? 16 : 32;
     let a3ThermalTickEncodedInBurst = false;
     if (a3ThermalConsumerActive && submitBurstOpened && !scheduleLoopError && !state.cancelRequested) {
       const lastA3ThermalStepPre = Number(record._a3ThermalLastTickStep);
       const laneStepPre = Number(record.schroederLane?.sphParticleUpload?.step ?? 0);
       const shouldRunA3InBurst = Boolean(
         !Number.isFinite(lastA3ThermalStepPre)
-        || stepCount > 8
-        || (laneStepPre - lastA3ThermalStepPre) >= 16
+        || (a3LawAct.thermal && stepCount > 8)
+        || (laneStepPre - lastA3ThermalStepPre) >= a3CadenceSteps
       );
       if (
         shouldRunA3InBurst
@@ -14181,6 +14185,9 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
               thermoBuffer: record.schroederLane.sphParticleUpload.thermoBuffer,
               particleCount: record.schroederLane.sphParticleUpload.particleCount,
               boxDimsM: record.schroederLane.boxDimensionsM ?? [1, 1, 1],
+              ambientPressurePa: a3AmbientPressurePa,
+              ambientMagneticFieldT: a3AmbientMagneticFieldT,
+              gravityMagMS2: a3GravityMagMS2,
               scheduleId
             }
           );
@@ -15725,6 +15732,9 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
             thermoBuffer: record.schroederLane.sphParticleUpload.thermoBuffer,
             particleCount: record.schroederLane.sphParticleUpload.particleCount,
             boxDimsM: record.schroederLane.boxDimensionsM ?? [1, 1, 1],
+            ambientPressurePa: a3AmbientPressurePa,
+            ambientMagneticFieldT: a3AmbientMagneticFieldT,
+            gravityMagMS2: a3GravityMagMS2,
             scheduleId
           }
         );

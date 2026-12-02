@@ -127,12 +127,11 @@ fn deposit_em_pic_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (u.counts.y == 0u) {
     // Fusion plasma (Tokamak / Stellarator): ions carry charge q_i = +1 (fuel) or +2 (He-4 alpha)
-    // and real 3D particle velocity + inductive loop Ohmic/bootstrap drift current along e_phi!
+    // and real 3D particle velocity + quasineutral electron Ohmic drift speed u.phys.z (0 for Stellarator)!
     let r_cyl = max(0.35, length(pos.xz));
     let e_phi = vec3<f32>(-pos.z / r_cyl, 0.0, pos.x / r_cyl);
     q_p = select(select(1.0, 2.0, sp > 0.5 && sp < 1.5), 0.5, sp >= 1.5);
-    // Inductive loop E_phi drives net Ohmic toroidal plasma current strictly proportional to e_loop_drift!
-    let v_ind = e_phi * (u.phys.z * 8.5);
+    let v_ind = e_phi * u.phys.z;
     j_vec = q_p * (v_phys + v_ind);
     is_fuel = select(0, 1, sp < 0.5);
     is_alpha = select(0, 1, sp > 0.5 && sp < 1.5);
@@ -155,6 +154,13 @@ fn deposit_em_pic_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (is_alpha > 0) {
     atomicAdd(&moments[base + 6u], 1);
+    // Exact 1:1 weighted-species conservative alpha-to-fuel Coulomb slowing power rate in this voxel:
+    //   W_alpha * (-dE_alpha/dt) = W_fuel * (+dE_fuel/dt)
+    // With v' = v * (1 - 0.05 * dt) -> -dE_alpha/dt = 0.10 * E_alpha, and relative fast-alpha macroparticle
+    // weight W_alpha / W_fuel = 0.16 (matching burning D-T fast-alpha density without unweighted PIC runaway!).
+    let w_alpha_rel = 0.16;
+    let p_alpha_dep_kev_s = clamp(pt.pos_e.w * 0.10 * w_alpha_rel, 0.0, 400.0);
+    atomicAdd(&moments[base + 7u], i32(round(p_alpha_dep_kev_s * 10.0)));
   }
 }
 `;
@@ -178,8 +184,12 @@ fn pack_moment_to_fft(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v = gid.x;
   if (v >= 4096u) { return; }
   let comp = min(3u, u.cfg.x);
+  // fft3dWebGpu multiplies by green = -gauss/k^2, solving (+nabla^2) f = rhs.
+  // Maxwell's equations are nabla^2 phi = -rho/eps0 and nabla^2 A = -mu0 J,
+  // so we pack -val so phi = +phi_phys (like charges REPEL: E=-grad(phi) outward)
+  // and A = +A_phys (parallel currents ATTRACT / Z-pinch: B=curl(A) right-handed)!
   let val = f32(moments[v * 8u + comp]) * 0.01 * u.scl.x;
-  fft_in[v] = vec2<f32>(val, 0.0);
+  fft_in[v] = vec2<f32>(-val, 0.0);
 }
 `;
 
@@ -233,11 +243,11 @@ fn idx3(x: u32, y: u32, z: u32) -> u32 {
   return ((z & 15u) * 16u + (y & 15u)) * 16u + (x & 15u);
 }
 
-// Inline GPU Bosch-Hale (1992) Nuclear Fusion Reactivity <sigma v>(T_i keV) in units of 1e-22 m^3/s!
+// Exact Inline GPU Bosch-Hale (1992) Table IV Nuclear Fusion Reactivity <sigma v>(T_i keV) in units of 1e-22 m^3/s!
 fn bosch_hale_sv_1e22(t_kev: f32, fuel_idx: u32) -> f32 {
   let T = clamp(t_kev, 0.4, 140.0);
   if (fuel_idx == 0u) {
-    // D-T (Bosch & Hale 1992 exact parametric fit, peaks at ~8.9e-22 m^3/s near 65 keV!)
+    // D-T -> He4 + n (Bosch & Hale 1992 exact parametric fit, peaks ~8.9e-22 m^3/s near 65 keV!)
     let bg = 34.3827;
     let mrc2 = 1124656.0;
     let c1 = 1.17302e-9; let c2 = 1.51361e-2; let c3 = 7.51886e-2;
@@ -249,13 +259,26 @@ fn bosch_hale_sv_1e22(t_kev: f32, fuel_idx: u32) -> f32 {
     let sv_cm3 = c1 * theta * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
     return max(0.0, sv_cm3 * 1.0e16); // cm^3/s -> 1e-22 m^3/s
   } else if (fuel_idx == 1u) {
-    // D-D total (peaks ~0.09e-22 m^3/s near 100 keV)
-    let xi = pow(max(1e-4, 31.397 * 31.397 / (4.0 * T)), 1.0 / 3.0);
-    return max(0.0, 2.33e-14 * pow(T, -0.6667) * exp(-3.0 * xi) * 1.0e16);
+    // D-D total = D(d,n)He3 + D(d,p)T (exact Bosch & Hale 1992 Table IV both branches!)
+    let n1 = T * 5.85778e-3;
+    let d1 = 1.0 + T * (7.68222e-3 - T * 2.96400e-6);
+    let th1 = T / max(0.05, 1.0 - n1 / max(0.05, d1));
+    let x1 = pow(max(1e-4, (31.3970 * 31.3970) / (4.0 * th1)), 1.0 / 3.0);
+    let r1 = max(0.0, 5.43360e-12 * th1 * sqrt(x1 / (937814.0 * T * T * T)) * exp(-3.0 * x1));
+    let n2 = T * 3.41267e-3;
+    let d2 = 1.0 + T * (1.99167e-3 + T * 1.05060e-5);
+    let th2 = T / max(0.05, 1.0 - n2 / max(0.05, d2));
+    let x2 = pow(max(1e-4, (31.3970 * 31.3970) / (4.0 * th2)), 1.0 / 3.0);
+    let r2 = max(0.0, 5.65718e-12 * th2 * sqrt(x2 / (937814.0 * T * T * T)) * exp(-3.0 * x2));
+    return (r1 + r2) * 1.0e16;
   }
-  // D-He3 (peaks ~2.6e-22 m^3/s near 120 keV)
-  let xi = pow(max(1e-4, 68.7508 * 68.7508 / (4.0 * T)), 1.0 / 3.0);
-  return max(0.0, 5.51e-12 * pow(T, -0.6667) * exp(-3.0 * xi) * 1.0e16);
+  // D-He3 -> He4 + p (exact Bosch & Hale 1992 Table IV!)
+  let num3 = T * (6.41918e-3 - T * 1.91080e-5);
+  let den3 = 1.0 + T * (-2.02896e-3 + T * 1.35776e-4);
+  let th3 = T / max(0.05, 1.0 - num3 / max(0.05, den3));
+  let x3 = pow(max(1e-4, (68.7508 * 68.7508) / (4.0 * th3)), 1.0 / 3.0);
+  let sv3_cm3 = 5.51036e-10 * th3 * sqrt(x3 / (1124572.0 * T * T * T)) * exp(-3.0 * x3);
+  return max(0.0, sv3_cm3 * 1.0e16);
 }
 
 @compute @workgroup_size(64)
@@ -284,7 +307,8 @@ fn compute_self_em_and_fusion(
     let pzp = potentials[idx3(ix, iy, (iz + 1u) & 15u)];
 
     // Exact centered finite-difference E_self = -grad(phi)
-    // Note: fft3dWebGpu solves (-nabla^2) phi = rhs -> phi_phys = +phi -> E = -grad(phi)
+    // Because pack_moment_to_fft packs -rho and fft3dWebGpu solves (+nabla^2) phi = -rho,
+    // phi = +phi_phys -> E = -grad(phi) points radially outward from +rho (exact Coulomb repulsion)!
     let ex = -(pxp.x - pxm.x) * inv2dx;
     let ey = -(pyp.x - pym.x) * inv2dx;
     let ez = -(pzp.x - pzm.x) * inv2dx;
@@ -312,6 +336,7 @@ fn compute_self_em_and_fusion(
     let n_fuel = f32(max(0, moments[base + 4u]));
     let e_sum = f32(max(0, moments[base + 5u])) * 0.1;
     let n_alpha = f32(max(0, moments[base + 6u]));
+    let alpha_dep_kev_s = f32(max(0, moments[base + 7u])) * 0.1;
     let j_vox = vec3<f32>(f32(moments[base + 1u]), f32(moments[base + 2u]), f32(moments[base + 3u])) * 0.01;
 
     let nom_cnt = max(1.0, u.p1.z);
@@ -325,15 +350,18 @@ fn compute_self_em_and_fusion(
     var cell_fus_mw = 0.0;
     if (is_fusion && n_fuel > 0.5 && t_i_kev > 0.5) {
       let sv = bosch_hale_sv_1e22(t_i_kev, fuel_idx);
-      let n20_local = u.p0.y * n_norm;
-      // Reaction rate per m^3: 0.25 * n^2 * <sigma v> * Q_MeV * 1.602e-13 J -> MW/m^3 = 0.4005 * n20^2 * sv_1e22 * Q_MeV!
-      let p_dens_mw_m3 = 0.4005 * (n20_local * n20_local) * sv * u.p0.z;
+      let ni_frac = select(0.92, 0.66, fuel_idx == 2u);
+      let pair_f = select(0.25, 0.50, fuel_idx == 1u);
+      let ni20_local = u.p0.y * ni_frac * n_norm;
+      // Exact SI conversion: pair_f * (1e20)^2 * 1e-22 * (1.6021766e-13 J/MeV) * 1e-6 [MW/W] = pair_f * 0.16021766
+      // (For D-T pair_f=0.25 -> 0.0400544 MW/m^3 per unit ni20^2 * sv_1e22 * Q_MeV!)
+      let p_dens_mw_m3 = pair_f * 0.16021766 * (ni20_local * ni20_local) * sv * u.p0.z;
       let vox_vol = u.p0.x * u.p0.x * u.p0.x;
       cell_fus_mw = p_dens_mw_m3 * vox_vol;
       // Local alpha birth probability per substep proportional strictly to local n * <sigma v>(T_i)!
       p_fus_cell = clamp(n_norm * sv * 0.0028, 0.0, 0.045);
-      // Local alpha-to-fuel Coulomb heating density proportional to local alpha fraction in this voxel!
-      q_alpha_cell = clamp((n_alpha / max(1.0, n_fuel)) * 0.35, 0.0, 0.25);
+      // Exact conservative alpha-to-fuel energy deposition rate per fuel ion [keV/s] in THIS 3D voxel!
+      q_alpha_cell = clamp(alpha_dep_kev_s / max(1.0, n_fuel), 0.0, 120.0);
     }
 
     cell_thermo[v] = vec4<f32>(n_norm, t_i_kev, p_fus_cell, q_alpha_cell);
@@ -484,7 +512,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   });
 
   const depPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-dep.v1',
+    cacheKey: 'ulg-em-pic-dep.v5',
     label: `${label}-dep-pipe`,
     code: DEPOSIT_MOMENTS_WGSL,
     entryPoint: 'deposit_em_pic_moments',
@@ -504,7 +532,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   });
 
   const packPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-pack.v1',
+    cacheKey: 'ulg-em-pic-pack.v2',
     label: `${label}-pack-pipe`,
     code: PACK_STORE_FFT_WGSL,
     entryPoint: 'pack_moment_to_fft',
@@ -553,7 +581,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
   }));
 
   const solvePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-em-pic-solve.v1',
+    cacheKey: 'ulg-em-pic-solve.v4',
     label: `${label}-solve-pipe`,
     code: COMPUTE_EM_FUSION_WGSL,
     entryPoint: 'compute_self_em_and_fusion',
@@ -760,6 +788,7 @@ export function createSelfConsistentEmPicSessionWebGpu(device, {
     getResidentEFieldBuffer: () => emEFieldBuf,
     getResidentBFieldBuffer: () => emBFieldBuf,
     getResidentCellThermoBuffer: () => cellThermoBuf,
+    getResidentTelemetryBuffer: () => telBuf,
     getTelemetry: () => lastTel,
     encodeSolve,
     finishReadback,

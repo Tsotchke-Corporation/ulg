@@ -33,7 +33,7 @@ export const MAXWELL_FDTD_BORIS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:maxwell-fdtd-boris-pic',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_FIELD_PARTICLE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['maxwell-e-field', 'maxwell-h-field', 'maxwell-material-grid', 'pic-charged-particles']),
   writes: Object.freeze(['maxwell-e-field', 'maxwell-h-field', 'pic-charged-particles', 'maxwell-j-atomic']),
   accumulates: Object.freeze(['maxwell-joule-heating', 'maxwell-em-telemetry']),

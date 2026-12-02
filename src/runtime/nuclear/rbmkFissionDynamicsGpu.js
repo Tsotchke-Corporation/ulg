@@ -63,7 +63,7 @@ export const RBMK_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:rbmk-fission-sph-steam',
   orderConstraint: 'after:hybrid-rigid-sph-dynamics',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['rbmk-3d-core-cells', 'hybrid-world-particles', 'gate1-u235-fission-q', 'gate12-material-lut']),
   writes: Object.freeze(['rbmk-3d-core-cells', 'rbmk-plant-flow-particles', 'hybrid-rigid-frames', 'rbmk-kinetics-telemetry']),
   accumulates: Object.freeze(['rbmk-fission-energy', 'steam-drum-pressure', 'zr-steam-hydrogen', 'elena-rigid-impulse']),
@@ -268,36 +268,37 @@ export function buildRbmkDynamicsSceneSpecs({
     });
   }
 
-  // Real PeerCompute Hollow Zr-2.5%Nb Pressure-Tube Vault Liner compiled into ULG SPH stack!
-  // Participates directly in GPU Fourier conduction & Gate 2 `Zr + 2 H2O -> ZrO2 + 2 H2` high-T steam oxidation!
-  const zrLinerSolid = createConvexCylinderSolid({
-    id: 'rbmk-zr-nb-sph-liner',
+  // Real PeerCompute Hollow Austenitic Steel Vault Containment Liner compiled into ULG SPH stack!
+  // Inert thermal containment boundary; single-authority 3D Zr-2.5%Nb pressure-tube oxidation & H2
+  // generation lives strictly inside `machineSolids` (ZERO dual-world Zr/H2 double-counting!).
+  const vaultLinerSolid = createConvexCylinderSolid({
+    id: 'rbmk-vault-sph-liner',
     radius: 3.12,
     length: 3.10,
     axis: 'y',
     segments: 18,
-    materialId: 'Zr97_5Nb2_5',
+    materialId: 'Fe70Cr19Ni11',
     wallThicknessM: 0.14,
     openEnds: true,
     transform: { position: [0.0, 1.85, 0.0] },
-    initialTempK: initialCoreTempK * 0.90
+    initialTempK: initialCoreTempK * 0.85
   });
-  const compiledZr = compileConvexSolidToHybridSphSpec({
-    solid: zrLinerSolid,
+  const compiledLiner = compileConvexSolidToHybridSphSpec({
+    solid: vaultLinerSolid,
     particleSpacingM: compactMobile ? 0.68 : 0.56
   });
-  const zrSpec = compiledZr.rigidBodySpecs[0];
-  if (zrSpec && zrSpec.particles.length > 0) {
+  const linerSpec = compiledLiner.rigidBodySpecs[0];
+  if (linerSpec && linerSpec.particles.length > 0) {
     rigidBodySpecs.push({
-      position: zrSpec.position,
+      position: linerSpec.position,
       velocity: [0, 0, 0],
-      materialKey: 'Zr',
+      materialKey: 'Fe',
       shape: 'Cylinder',
       renderScale: 3.12,
-      initTempK: initialCoreTempK * 0.90,
+      initTempK: initialCoreTempK * 0.85,
       isStatic: true,
       mass: 0,
-      particles: zrSpec.particles
+      particles: linerSpec.particles
     });
   }
 
@@ -473,16 +474,17 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
   const dynamicsSession = createHybridRigidSphSessionWebGpu(device, {
     ...sceneSpecs,
     gravity: [0, -9.81, 0],
-    thermalGain: 48.0,
+    fourierScale: 1.0, // Full-scale 1:1 plant geometry (ZERO hidden 26.2x tabletop multiplier!)
+    thermalGain: 6.0,
     fractureGain: 1.35,
     reactionGain: 0.45,
     waterBathThermal: true,
-    waterBathChemical: true, // Live Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 exothermic oxidation above 1,120 K!
-    bathConvectionNu: 10.5,
-    floorTempK: 580.0,
+    waterBathChemical: true, // Live Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 exothermic oxidation!
+    bathConvectionNu: 4.5,
+    floorTempK: state.fuelTempK,
     ceilingTempK: state.condenserTempK,
     ambientTempK: 340.0,
-    floorHeatGain: 4.5,
+    floorHeatGain: 1.8,
     spherePos: [0, -10.0, 0],
     sphereRadius: 0.0,
     sphereTempK: 350.0,
@@ -502,7 +504,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     label: `${label}-solid-coupler`
   });
   // Direct 2-Way GPU Feedback: 3D Zr breach area + Baker-Just H2 moles drive GPU Elena biological shield!
-  spatialCore.attachMachineSolidFeedback(machineSolids.getFeedbackBuffer());
+  spatialCore.attachMachineSolidFeedback(machineSolids.getFeedbackBuffer(), machineSolids.getSolidWallGridBuffer());
 
   // Hoist ULG-derived rigid-body masses & inertias ONCE at init (zero hot-loop allocation!)
   const elenaGeom = computeUlgComponentMassAndInertia({
@@ -516,7 +518,6 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     shape: 'cylinder', materialId: 'Fe70Cr19Ni11', radiusM: 1.05, lengthM: 8.6, fillFactor: 0.145, count: 1
   });
   const iTurbKgM2 = turbRotorComp.iAxisKgM2;
-  let prevGpuRxnCount = 0;
 
   let stepIndex = 0;
   let simTimeS = 0;
@@ -576,8 +577,8 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
     if (dtMacroS > 0 && !state.rodsJammed) {
       // Real RBMK-1000 scram speeds:
       //   - 1986 pre-retrofit: slow 18.0 s full insertion (0.39 m/s) with 4.5 m graphite displacer tips!
-      //   - Post-1986 INSAG-7 retrofit: upgraded fast-acting BAZ AZ-5 rods (2.5 s full core stroke) + 6.0 s B4C-only RR/AR!
-      const scramStrokeS = state.graphiteTippedRods ? 18.0 : 6.0;
+      //   - Post-1986 INSAG-7 retrofit: fast-acting BAZ AZ-5 rods (2.5 s) + upgraded 4.0 s B4C-only RR/AR scram clutches!
+      const scramStrokeS = state.graphiteTippedRods ? 18.0 : 4.0;
       const maxServoStep = dtMacroS / scramStrokeS;
       if (state.az5Triggered) {
         state.az5ElapsedS += dtMacroS;
@@ -586,6 +587,10 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         state.arRodIns = Math.min(1.0, state.arRodIns + maxServoStep * 1.15);
         const bazStep = state.graphiteTippedRods ? (maxServoStep * 1.15) : (dtMacroS / 2.5);
         state.az5RodIns = Math.min(1.0, state.az5RodIns + bazStep);
+        // Post-1986 INSAG-7 retrofit also drives bottom-entry USP rods automatically into the core on AZ-5 scram!
+        if (!state.graphiteTippedRods) {
+          state.uspRodIns = Math.min(1.0, state.uspRodIns + bazStep);
+        }
       } else {
         // Manual RR bank tracks operator setpoint smoothly at finite drive speed
         const rrErr = state.rrRodTarget - state.rrRodIns;
@@ -663,35 +668,30 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         ? 0.0
         : Math.max(0.0, (state.thermalPowerMW / 3200.0) * 1550.0 * (0.4 + 0.6 * Math.min(1.2, state.steamPressureMPa / 6.9)));
 
-      // Graphite moderator lag & Gate 2 Zr + 2 H2O -> ZrO2 + 2 H2 hydrogen accounting
+      // Graphite moderator lag & single-authority 3D volumetric Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ledger
+      // (100% owned by `machineSolids`; ZERO dual-world H2 summing!)
       state.graphiteTempK += ((state.fuelTempK * 0.84) - state.graphiteTempK) * Math.min(1.0, dtMacroS * 0.45);
-      const rxnNow = Number(dynTel?.reactionEventCount) || prevGpuRxnCount;
-      const dGpuZrRxn = Math.max(0, rxnNow - prevGpuRxnCount);
-      prevGpuRxnCount = rxnNow;
-      if (state.fuelTempK > 1120.0 || dGpuZrRxn > 0) {
-        const arrh = state.fuelTempK > 1120.0 ? Math.exp(-9000.0 * (1.0 / state.fuelTempK - 1.0 / 1800.0)) : 0.0;
-        const dH2Kg = arrh * 18.0 * dtMacroS + dGpuZrRxn * 0.35;
-        state.hydrogenKg = Math.min(950.0, state.hydrogenKg + dH2Kg);
-      }
+      state.hydrogenKg = Math.max(0.0, (machineSolids.getTelemetry().h2GeneratedMoles || 0) * 0.002016);
       state.totalFissionEnergyGJ += (state.thermalPowerMW * dtMacroS) * 1e-3;
     }
 
-    // 10. Drive ULG Material Dynamics WCSPH Engine from live nuclear thermal load (ZERO invisible wrecking-ball sphere!)
-    const powerExcursion = Math.max(0.0, (state.thermalPowerMW - 3800.0) / 3200.0);
-    const coreFloorK = Math.max(
-      360.0,
-      Math.min(3400.0, 440.0 + Math.min(340.0, (state.thermalPowerMW / 3200.0) * 320.0) + powerExcursion * 1100.0 + Math.max(0, state.fuelTempK - 1150.0) * 0.85)
-    );
+    // 10. Couple ULG Material Dynamics WCSPH thermal boundary directly from live GPU 3D core fuel temperature!
+    // ZERO synthetic 3,400 K floor formula & ZERO 44,016x Fourier amplification!
     dynamicsSession.setRuntimeParams({
-      floorTempK: coreFloorK,
+      floorTempK: Math.max(360.0, Math.min(3450.0, state.fuelTempK)),
       ceilingTempK: state.condenserTempK,
-      thermalGain: Math.min(160.0, 42.0 + Math.min(18.0, (state.thermalPowerMW / 3200.0) * 16.0) + powerExcursion * 42.0),
-      floorHeatGain: Math.min(18.0, 4.6 + Math.min(2.2, (state.thermalPowerMW / 3200.0) * 2.0) + powerExcursion * 5.2),
+      thermalGain: 6.0,
+      floorHeatGain: 1.8,
       fractureGain: state.boltsSheared ? 2.4 : 0.85,
       sphereRadius: 0.0,
       spherePos: [0.0, -10.0, 0.0],
       sphereTempK: 350.0
     });
+
+    // Live 3D GPU 2-Group Operator k_eff & Reactivity (sole authority — host evaluateRbmkReactivity is advisory breakdown only!)
+    const gpuKEff = Number.isFinite(spSum.kEffGpu) ? spSum.kEffGpu : 1.0;
+    const gpuRhoDkK = Number.isFinite(spSum.reactivityDkKGpu) ? spSum.reactivityDkKGpu : react.rhoTotal;
+    const gpuRhoDollars = Number.isFinite(spSum.reactivityDollarsGpu) ? spSum.reactivityDollarsGpu : (gpuRhoDkK / KEEPIN_U235_BETA_TOTAL);
 
     return Object.freeze({
       schema: ULG_RBMK_FISSION_SCHEMA,
@@ -732,16 +732,18 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       graphiteTempK: state.graphiteTempK,
       steamPressureMPa: state.steamPressureMPa,
       xenonNorm: state.xenonNorm,
+      xenonTimeScaleFactor: spSum.xenonTimeScaleFactor || 1500.0,
       voidFractionGpu: state.voidFractionGpu,
       voidFractionEffective: state.voidFractionEffective,
       rupturedChannels: state.rupturedChannels,
-      // Reactivity Breakdown
-      reactivityDkK: react.rhoTotal + axialBoostDkK,
-      reactivityDollars: (react.rhoTotal + axialBoostDkK) / KEEPIN_U235_BETA_TOTAL,
+      // Authoritative 3D GPU Operator k_eff & Reactivity (ZERO host override!)
+      kEff: gpuKEff,
+      reactivityDkK: gpuRhoDkK,
+      reactivityDollars: gpuRhoDollars,
       rhoVoidDollars: react.rhoVoid / KEEPIN_U235_BETA_TOTAL,
       rhoGraphiteTipDollars: (react.rhoGraphiteTip + axialBoostDkK) / KEEPIN_U235_BETA_TOTAL,
       rhoXenonDollars: react.rhoXenon / KEEPIN_U235_BETA_TOTAL,
-      promptCritical: ((react.rhoTotal + axialBoostDkK) / KEEPIN_U235_BETA_TOTAL) >= 1.0,
+      promptCritical: gpuRhoDollars >= 1.0,
       az5Triggered: state.az5Triggered,
       rodsJammed: state.rodsJammed,
       // Real Newton-Euler Elena & Jumping Caps State
@@ -751,7 +753,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
       elenaTiltRad: state.elenaTiltRad,
       elenaTiltAxisAngleRad: state.elenaTiltAxisAngleRad,
       capHopHeightM: state.capHopHeightM,
-      hydrogenKg: state.hydrogenKg + (machineSolids.getTelemetry().h2GeneratedMoles || 0) * 0.002016,
+      hydrogenKg: state.hydrogenKg,
       sphLiquidCount: state.sphLiquidCount,
       vaporCount: state.vaporCount,
       fracturedCount: state.fracturedCount,
@@ -830,6 +832,9 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
 
   async function step({ substeps = 3, dt = 1 / 200, dtMacroS = 0.08, readTelemetry = false } = {}) {
     if (disposed) return lastTelemetry;
+    if (readTelemetry) {
+      await machineSolids.flushPendingReadback?.();
+    }
     const solidTelPrev = machineSolids.getTelemetry();
     const feaHotYieldRatio = solidTelPrev?.role0MaxYieldRatio || 0;
     const shouldReadSpatial = readTelemetry || (stepIndex % 2 === 0);
@@ -866,6 +871,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         substeps: Math.max(2, Math.min(6, Math.trunc(substeps) + 1)),
         dtS: dtMacroS,
         readTelemetry: shouldReadSpatial,
+        syncReadback: readTelemetry,
         onBeforeSubmit: (enc, liveCellsBuf) => {
           solidCoupler.encodeDeposit(enc, liveCellsBuf);
           machineSolids.setLoads({
@@ -877,7 +883,10 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, {
         }
       })
     ]);
-    if (doSolRead) await machineSolids.finishReadback();
+    if (doSolRead) {
+      const pSol = machineSolids.finishReadback();
+      if (readTelemetry) await pSol;
+    }
 
     stepIndex += 1;
     simTimeS += dtMacroS;

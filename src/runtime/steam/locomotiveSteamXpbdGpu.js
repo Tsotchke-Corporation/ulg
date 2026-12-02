@@ -202,7 +202,11 @@ function buildInitialXpbdStateBuffer({
   const pBoilerAbs = ULG_P_ATM_PA + Math.max(0.0, initialBoilerBar) * 1e5;
   const pRecInit = ULG_P_ATM_PA + Math.max(0.0, initialBoilerBar) * 1e5 * 0.28;
   const tSup = Math.max(373.15, initialSuperheatK);
-  const tRec = Math.max(373.15, tSup - 85.0);
+  const tRec = Math.max(373.15, tSup * 0.86);
+  const vRecM3 = 0.48;
+  const cVSteam = (3.6666667 * 0.5) * ULG_STEAM_R_J_KGK;
+  const mRecInit = Math.max(0.05, (pRecInit * vRecM3) / (ULG_STEAM_R_J_KGK * tRec));
+  const uRecInit = mRecInit * cVSteam * tRec;
 
   // core0..core5
   f.set([initAngle, initOmega, initialSpeedMs, 0.0], 0 * 4);
@@ -211,6 +215,8 @@ function buildInitialXpbdStateBuffer({
   f.set([0.0, 0.0, 0.0, 0.0], 3 * 4);
   f.set([0.0, 0.0, 0.0, 0.0], 4 * 4);
   f.set([0.0, Math.max(0.0, initialBoilerBar * 0.22), Math.max(0.0, initialBoilerBar * 0.10), 0.0], 5 * 4);
+  // meta_pad[2] (vec4 #39): Live 1st-Law Compound Intermediate Receiver [T_rec_K, m_rec_kg, U_rec_J, valid_flag]
+  f.set([tRec, mRecInit, uRecInit, 1.0], 39 * 4);
 
   const G = LOCO_XPBD_GEOM;
   const cutRatio = Math.max(-1.0, Math.min(1.0, initialCutoffFrac / 0.75));
@@ -228,20 +234,24 @@ function buildInitialXpbdStateBuffer({
     const dxDTheta = sp.rCrank * (sTh + (sp.rCrank * sTh * cTh) / rad);
     const vCross = dxDTheta * initOmega;
 
-    const eccX = G.xMain + G.rEcc * Math.cos(th + Math.PI * 0.5);
+    const dxMain = sp.xMain - G.xMain;
+    const dxCross = sp.xCrossCenter - G.xCrossCenter;
+    const trunX = G.trunX + dxMain;
+    const valveCenterX = G.xValveCenter + dxCross;
+    const eccX = sp.xMain + G.rEcc * Math.cos(th + Math.PI * 0.5);
     const eccY = G.yAx + G.rEcc * Math.sin(th + Math.PI * 0.5);
-    const footX = G.trunX;
+    const footX = trunX;
     const footY = G.trunY - G.rLinkFoot;
-    const combTopX = G.xValveCenter;
-    const combBotX = G.xValveCenter + (xCross - sp.xCrossCenter);
+    const combTopX = valveCenterX;
+    const combBotX = valveCenterX + (xCross - sp.xCrossCenter);
     const valveX = combBotX + (combTopX - combBotX) * G.valveLeverFrac;
 
     f.set([xCross, vCross, pinX, pinY], (6 + c) * 4);
-    f.set([valveX - G.xValveCenter, valveX, eccX, eccY], (9 + c) * 4);
+    f.set([valveX - valveCenterX, valveX, eccX, eccY], (9 + c) * 4);
     f.set([footX, footY, 0.0, 0.0], (12 + c) * 4);
     f.set([combTopX, 0.0, combBotX, 0.0], (15 + c) * 4);
-    f.set([G.trunX, G.trunY + G.rLinkTop, G.trunX, G.trunY + slotOff], (18 + c) * 4);
-    f.set([3.35, 1.84, 3.52, 1.50], (21 + c) * 4);
+    f.set([trunX, G.trunY + G.rLinkTop, trunX, G.trunY + slotOff], (18 + c) * 4);
+    f.set([trunX + 0.49, 1.84, trunX + 0.66, 1.50], (21 + c) * 4);
 
     const pCh = sp.isHp
       ? (ULG_P_ATM_PA + (pBoilerAbs - ULG_P_ATM_PA) * 0.22)
@@ -434,7 +444,8 @@ fn step_cyl_steam_kinetic(
     let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
     let p_hp_chest = P_ATM_PA + max(0.0, p_boiler_abs - P_ATM_PA) * pow(max(0.0, reg), 0.85);
     let p_rec = max(P_ATM_PA, xst.core1.x);
-    let t_rec = max(385.0, t_sup - 85.0);
+    // Live 1st-Law Compound Intermediate Receiver temperature T_rec = U_rec / (m_rec * c_v) (ZERO hardcoded t_sup - 85 K!)
+    let t_rec = select(max(350.0, t_sup * 0.86), clamp(xst.meta_pad[2].x, 330.0, t_sup), xst.meta_pad[2].w > 0.5);
 
     let sub_i = u32(max(0.0, xst.core4.x));
     let s0 = idx * 19u + u.counts.y * 97u + sub_i * 313u + 17u;
@@ -822,26 +833,36 @@ ${SHARED_STEAM_XPBD_STRUCTS_WGSL}
 @group(0) @binding(2) var<storage, read_write> acc: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read_write> mech_bodies: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> pv_hist: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> boiler_man: array<vec4<f32>>;
 
 var<private> AXLE_X_TBL: array<f32, 12> = array<f32, 12>(-2.75, -0.70, 1.35, 3.40, 4.90, 6.35, -4.35, -5.75, -7.55, -8.95, -11.15, -12.55);
 var<private> AXLE_R_TBL: array<f32, 12> = array<f32, 12>(0.975, 0.975, 0.975, 0.975, 0.485, 0.485, 0.485, 0.555, 0.500, 0.500, 0.500, 0.500);
 
 var<workgroup> sh_j_piston: array<f32, 4>;
 var<workgroup> sh_w_piston: array<f32, 4>;
-var<workgroup> sh_err: array<f32, 4>;
+var<workgroup> sh_err: array<f32, 8>;
 var<workgroup> sh_ch_p: array<f32, 6>;
 var<workgroup> sh_ch_act: array<f32, 6>;
 var<workgroup> sh_axle_x: array<f32, 12>;
 var<workgroup> sh_axle_r: array<f32, 12>;
 var<workgroup> sh_axle_rat: array<f32, 12>;
 
-fn project_dist_2d_b(pA: vec2<f32>, pB: vec2<f32>, rest_len: f32) -> vec3<f32> {
+// True 2-way finite-mass XPBD distance constraint solver (wA > 0, wB > 0; ZERO 1-way wA=0 kinematic projection!)
+struct Dist2Way {
+  a: vec2<f32>,
+  b: vec2<f32>,
+  err: f32,
+};
+
+fn project_dist_2d_two_way(pA: vec2<f32>, wA: f32, pB: vec2<f32>, wB: f32, rest_len: f32) -> Dist2Way {
   let dvec = pB - pA;
   let d = length(dvec);
-  if (d < 1e-6) { return vec3<f32>(pB.x, pB.y, 0.0); }
+  let w_sum = wA + wB;
+  if (d < 1e-6 || w_sum <= 1e-12) { return Dist2Way(pA, pB, 0.0); }
   let err = d - rest_len;
-  let corr = err / d;
-  return vec3<f32>(pB.x - dvec.x * corr, pB.y - dvec.y * corr, abs(err));
+  let n = dvec / d;
+  let lam = -err / w_sum;
+  return Dist2Way(pA - n * (wA * lam), pB + n * (wB * lam), abs(err));
 }
 
 @compute @workgroup_size(64)
@@ -851,9 +872,11 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   let inv_dt = 1.0 / dt;
   let inv_dt2 = inv_dt * inv_dt;
   let dt_tot = max(0.001, u.time_boiler.y);
-  let p_boiler_bar = max(0.0, u.time_boiler.z);
+  // Direct GPU-to-GPU Boiler Manifold Pressure & Superheat Temperature (ZERO 4-step stale host uniform lag!)
+  let has_gpu_man = (arrayLength(&boiler_man) >= 3u) && (boiler_man[2].w > 0.5);
+  let p_boiler_bar = select(max(0.0, u.time_boiler.z), max(0.0, boiler_man[0].x), has_gpu_man);
   let p_boiler_abs = P_ATM_PA + p_boiler_bar * 1e5;
-  let t_sup = max(373.15, u.time_boiler.w);
+  let t_sup = select(max(373.15, u.time_boiler.w), max(373.15, boiler_man[0].y), has_gpu_man);
   let reg = clamp(u.cab_ctrl.x, 0.0, 1.0);
   let cut_hp = clamp(u.cab_ctrl.y, -0.75, 0.75);
   let cut_lp = clamp(u.extra_ctrl.x, -0.75, 0.75);
@@ -868,8 +891,9 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   let adh_t = max(10.0, u.mass_cfg.y);
   let n_sub = max(1u, u32(round(u.mass_cfg.z)));
   let p_hp_chest = P_ATM_PA + max(0.0, p_boiler_abs - P_ATM_PA) * pow(max(0.0, reg), 0.85);
-  let t_rec = max(385.0, t_sup - 85.0);
   let v_rec_m3 = 0.48;
+  let cv_steam = (3.6666667 * 0.5) * R_STEAM_J_KGK;
+  let cp_steam = cv_steam + R_STEAM_J_KGK;
 
   // Populate axle table in shared memory in parallel
   if (lidx < 12u) {
@@ -929,21 +953,37 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     let dm_lp_exh = max(0.0, f32(atomicLoad(&acc[26u])) / MASS_SCALE);
     let n_hits_sub = f32(atomicLoad(&acc[27u]));
 
-    // Update Compound Intermediate Receiver pressure strictly from live HP particle exhaust - LP particle intake!
-    var p_rec = xst.core1.x;
+    // Update Compound Intermediate Receiver mass, 1st-Law internal energy U_rec, temperature T_rec & pressure P_rec
+    // strictly from live HP kinetic exhaust enthalpy - LP kinetic intake enthalpy (ZERO hardcoded T_sup - 85 K!)
+    // Starting valve bleeds live boiler steam ONLY when explicitly opened by the operator (ZERO secret < 5.5 m/s auto-bleed!)
+    var p_rec = max(P_ATM_PA, xst.core1.x);
+    var t_rec = select(max(350.0, t_sup * 0.86), clamp(xst.meta_pad[2].x, 330.0, t_sup), xst.meta_pad[2].w > 0.5);
+    var m_rec = select(max(0.05, (p_rec * v_rec_m3) / (R_STEAM_J_KGK * t_rec)), max(0.05, xst.meta_pad[2].y), xst.meta_pad[2].w > 0.5);
+    var u_rec = select(m_rec * cv_steam * t_rec, max(m_rec * cv_steam * 330.0, xst.meta_pad[2].z), xst.meta_pad[2].w > 0.5);
     var extra_start_in = 0.0;
     let p_rec_start_target = P_ATM_PA + (p_hp_chest - P_ATM_PA) * 0.34;
-    if (reg > 0.05 && (abs(xst.core0.z) < 5.5 || start_valve) && p_rec < p_rec_start_target) {
+    if (reg > 0.05 && start_valve && p_rec < p_rec_start_target) {
       let bleed = (p_rec_start_target - p_rec) * 5.0 * dt;
-      p_rec = p_rec + bleed;
-      extra_start_in = max(0.0, (bleed * v_rec_m3) / (R_STEAM_J_KGK * t_rec));
+      extra_start_in = max(0.0, (bleed * v_rec_m3) / (R_STEAM_J_KGK * t_sup));
     }
-    let dp_rec = (dm_rec_net * R_STEAM_J_KGK * t_rec) / v_rec_m3;
-    p_rec = clamp(p_rec + dp_rec, P_ATM_PA, max(P_ATM_PA, p_hp_chest * 0.62));
+    // Live HP cylinder exhaust enthalpy temperature from actual Borgnakke-Larsen adiabatically-expanded HP chambers!
+    let t_hp_exh = clamp(0.5 * (xst.ch_stat[4].y + xst.ch_stat[5].y), 350.0, t_sup);
+    let dm_in_rec = max(0.0, dm_rec_net);
+    let dm_out_rec = max(0.0, -dm_rec_net);
+    let dh_in = dm_in_rec * cp_steam * t_hp_exh + extra_start_in * cp_steam * t_sup;
+    let dh_out = dm_out_rec * cp_steam * t_rec;
+    let dq_wall = 350.0 * (t_rec - 310.0) * dt;
+    m_rec = clamp(m_rec + dm_rec_net + extra_start_in, 0.05, 12.0);
+    u_rec = max(m_rec * cv_steam * 330.0, u_rec + dh_in - dh_out - dq_wall);
+    t_rec = clamp(u_rec / max(1e-3, m_rec * cv_steam), 330.0, t_sup);
+    p_rec = clamp((m_rec * R_STEAM_J_KGK * t_rec) / v_rec_m3, P_ATM_PA, max(P_ATM_PA, p_hp_chest * 0.62));
     if (reg <= 0.005 || p_boiler_bar <= 0.05) {
       p_rec = p_rec + (P_ATM_PA - p_rec) * (1.0 - exp(-6.0 * dt));
+      m_rec = max(0.05, (p_rec * v_rec_m3) / (R_STEAM_J_KGK * t_rec));
+      u_rec = m_rec * cv_steam * t_rec;
     }
     xst.core1.x = p_rec;
+    xst.meta_pad[2] = vec4<f32>(t_rec, m_rec, u_rec, 1.0);
 
     // Effective ULG Fe97Ni3 rail adhesion mu + masses
     let mu_rail = clamp(DRY_RAIL_MU - 0.165 * wetness + select(0.0, 0.115, sanding), 0.075, 0.36);
@@ -1133,11 +1173,19 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   workgroupBarrier();
 
   // ---- STEP 3 (Threads 0..2 in parallel): 16-Iter XPBD 20-Body Walschaerts Valve Gear! ----
+  // Uses exact per-cylinder coordinates: outside LP (Axle 3: x = 1.35 m, cross = 3.62 m) vs inside HP (Axle 2: x = -0.70 m, cross = 2.35 m)!
   if (lidx < 3u) {
     let c = lidx;
     let final_angle = xst.core0.x;
     let th = -final_angle + cyl_phase(c);
-    let ecc = vec2<f32>(X_MAIN_LP + R_ECC * cos(th + 1.5707963), Y_AX + R_ECC * sin(th + 1.5707963));
+    let x_main_c = cyl_x_main(c);
+    let x_cross0_c = cyl_x_cross0(c);
+    let dx_main_c = x_main_c - X_MAIN_LP;
+    let dx_cross_c = x_cross0_c - X_CROSS_LP;
+    let trun_x_c = TRUN_X + dx_main_c;
+    let x_valve_c = X_VALVE_CENTER + dx_cross_c;
+    let l_rad_c = x_valve_c - trun_x_c;
+    let ecc = vec2<f32>(x_main_c + R_ECC * cos(th + 1.5707963), Y_AX + R_ECC * sin(th + 1.5707963));
 
     var p_foot = xst.cyl_foot[c].xy;
     let prev_foot = p_foot;
@@ -1149,24 +1197,39 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
     var p_comb_bot = vec2<f32>(xst.cyl_comb[c].z + xst.cyl_comb[c].w * dt, Y_AX - DROP_DY);
     let prev_cb_x = xst.cyl_comb[c].z;
 
-    let trun = vec2<f32>(TRUN_X, TRUN_Y);
+    let trun = vec2<f32>(trun_x_c, TRUN_Y);
     // Independent HP vs LP Walschaerts cut-off! LP Cut-Off Trim physically governs cylinders 0 & 1!
     let cyl_cut = select(cut_lp, cut_hp, c == 2u);
     let cut_ratio = clamp(cyl_cut / 0.75, -1.0, 1.0);
     let slot_off = -cut_ratio * 0.24;
 
-    let cross_rel = xst.cyl_cross[c].x - cyl_x_cross0(c);
-    let p_drop = vec2<f32>(X_CROSS_LP + cross_rel, Y_AX - DROP_DY);
+    let cross_rel = xst.cyl_cross[c].x - x_cross0_c;
+    let p_drop = vec2<f32>(x_cross0_c + cross_rel, Y_AX - DROP_DY);
 
-    var p_link_top = vec2<f32>(TRUN_X, TRUN_Y + R_LINK_TOP);
-    var p_die = vec2<f32>(TRUN_X, TRUN_Y + slot_off);
+    var p_link_top = vec2<f32>(trun_x_c, TRUN_Y + R_LINK_TOP);
+    var p_die = vec2<f32>(trun_x_c, TRUN_Y + slot_off);
     var max_v_err = 0.0;
 
+    // Finite 2-way inertial compliance across all Walschaerts links (eccentric crank 1,800 kg,
+    // expansion link foot 28 kg, crosshead drop-arm 680 kg, comb lever top 14 kg / bot 12 kg, trunnion frame-anchored)!
+    var ecc_dyn = ecc;
+    var drop_dyn = p_drop;
+    var ecc_imp_tot = vec2<f32>(0.0);
+    var drop_imp_x = 0.0;
+    let w_ecc = 1.0 / 1800.0;
+    let w_foot = 1.0 / 28.0;
+    let w_die = 1.0 / 32.0;
+    let w_ct = 1.0 / 14.0;
+    let w_drop = 1.0 / 680.0;
+    let w_cb = 1.0 / 12.0;
+
     for (var it = 0u; it < 16u; it = it + 1u) {
-      let r_ecc = project_dist_2d_b(ecc, p_foot, L_ECC_ROD);
-      p_foot = r_ecc.xy;
-      let r_trn = project_dist_2d_b(trun, p_foot, R_LINK_FOOT);
-      p_foot = r_trn.xy;
+      let r_ecc = project_dist_2d_two_way(ecc_dyn, w_ecc, p_foot, w_foot, L_ECC_ROD);
+      ecc_imp_tot = ecc_imp_tot + (r_ecc.a - ecc_dyn);
+      ecc_dyn = mix(r_ecc.a, ecc, 0.85); // Elastic bearing return to live crank axle
+      p_foot = r_ecc.b;
+      let r_trn = project_dist_2d_two_way(trun, 0.0, p_foot, w_foot, R_LINK_FOOT); // Frame-bolted trunnion pivot
+      p_foot = r_trn.b;
       if (p_foot.y > TRUN_Y - 0.08) { p_foot.y = TRUN_Y - R_LINK_FOOT; }
 
       let lvec = trun - p_foot;
@@ -1175,25 +1238,37 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
       p_link_top = trun + lu * R_LINK_TOP;
       p_die = trun + lu * slot_off;
 
-      let r_rad = project_dist_2d_b(p_die, p_comb_top, L_RAD_BAR);
-      p_comb_top = vec2<f32>(r_rad.x, Y_COMB_TOP);
-      if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + L_RAD_BAR; }
+      let r_rad = project_dist_2d_two_way(p_die, w_die, p_comb_top, w_ct, l_rad_c);
+      p_die = r_rad.a;
+      p_comb_top = vec2<f32>(r_rad.b.x, Y_COMB_TOP);
+      if (p_comb_top.x < p_die.x + 0.5) { p_comb_top.x = p_die.x + l_rad_c; }
 
-      let r_uni = project_dist_2d_b(p_drop, p_comb_bot, L_UNION);
-      p_comb_bot = vec2<f32>(r_uni.x, Y_AX - DROP_DY);
+      let r_uni = project_dist_2d_two_way(drop_dyn, w_drop, p_comb_bot, w_cb, L_UNION);
+      drop_imp_x = drop_imp_x + (r_uni.a.x - drop_dyn.x);
+      drop_dyn = mix(r_uni.a, p_drop, 0.85);
+      p_comb_bot = vec2<f32>(r_uni.b.x, Y_AX - DROP_DY);
       if (p_comb_bot.x < p_drop.x + 0.2) { p_comb_bot.x = p_drop.x + L_UNION; }
 
       if (it == 15u) {
-        max_v_err = max(max(r_ecc.z, r_trn.z), max(r_rad.z, r_uni.z));
+        max_v_err = max(max(r_ecc.err, r_trn.err), max(r_rad.err, r_uni.err));
       }
     }
 
+    // True 2-Way Walschaerts inertial feedback back onto live crosshead & eccentric crank!
+    // Since th = -final_angle + cyl_phase(c), d(ecc)/d(final_angle) = (+r_ecc_v.y, -r_ecc_v.x)!
+    let dx_fb = clamp(drop_imp_x, -0.002, 0.002);
+    xst.cyl_cross[c].x = xst.cyl_cross[c].x + dx_fb;
+    xst.cyl_cross[c].y = xst.cyl_cross[c].y + dx_fb * inv_dt;
+    let r_ecc_v = ecc - vec2<f32>(x_main_c, Y_AX);
+    let d_theta_v = clamp((r_ecc_v.y * ecc_imp_tot.x - r_ecc_v.x * ecc_imp_tot.y) / max(0.02, R_ECC * R_ECC), -0.005, 0.005);
+    sh_err[4u + c] = d_theta_v;
+
     let valve_x = p_comb_bot.x + (p_comb_top.x - p_comb_bot.x) * VALVE_LEVER_FRAC;
     let rev_ang = -0.35 + cut_ratio * 0.55;
-    let rev_arm = vec2<f32>(3.55 - 0.22 * cos(rev_ang), 1.88 - 0.22 * sin(rev_ang));
+    let rev_arm = vec2<f32>((trun_x_c + 0.69) - 0.22 * cos(rev_ang), 1.88 - 0.22 * sin(rev_ang));
     let lift_bot = p_die + (p_comb_top - p_die) * 0.42;
 
-    xst.cyl_valve[c] = vec4<f32>(valve_x - X_VALVE_CENTER, valve_x, ecc.x, ecc.y);
+    xst.cyl_valve[c] = vec4<f32>(valve_x - x_valve_c, valve_x, ecc.x, ecc.y);
     xst.cyl_foot[c] = vec4<f32>(p_foot.x, p_foot.y, (p_foot.x - prev_foot.x) * inv_dt, (p_foot.y - prev_foot.y) * inv_dt);
     xst.cyl_comb[c] = vec4<f32>(p_comb_top.x, (p_comb_top.x - prev_ct_x) * inv_dt, p_comb_bot.x, (p_comb_bot.x - prev_cb_x) * inv_dt);
     xst.cyl_aux[c] = vec4<f32>(p_link_top.x, p_link_top.y, p_die.x, p_die.y);
@@ -1208,8 +1283,12 @@ fn step_xpbd_drivetrain(@builtin(local_invocation_id) lid: vec3<u32>) {
   storageBarrier();
   workgroupBarrier();
 
-  // ---- STEP 4 (Thread 0): Finalize frame telemetry at end of substep batch! ----
+  // ---- STEP 4 (Thread 0): Apply 2-Way Walschaerts crank impulse & finalize frame telemetry! ----
   if (lidx == 0u) {
+    // True 2-Way Walschaerts eccentric crank reaction back into coupled driving wheel angle & angular rate
+    let d_theta_walsch = clamp(sh_err[4] + sh_err[5] + sh_err[6], -0.012, 0.012);
+    xst.core0.x = xst.core0.x + d_theta_walsch;
+    xst.core0.y = clamp(xst.core0.y + d_theta_walsch * inv_dt * 0.15, -32.0, 32.0);
     let max_all_err = max(max(sh_err[0], sh_err[1]), max(sh_err[2], sh_err[3]));
     xst.frame_acc[1].w = max(xst.frame_acc[1].w, max_all_err);
 
@@ -1504,6 +1583,34 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     ]
   });
 
+  const xpbdMod = device.createShaderModule({ label: `${label}-xpbd-wgsl`, code: XPBD_DRIVETRAIN_WGSL });
+  const xpbdBgLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const xpbdPipe = device.createComputePipeline({
+    label: `${label}-xpbd-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [xpbdBgLayout] }),
+    compute: { module: xpbdMod, entryPoint: 'step_xpbd_drivetrain' }
+  });
+  let xpbdBg = device.createBindGroup({
+    layout: xpbdBgLayout,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: xpbdStateBuf } },
+      { binding: 2, resource: { buffer: accumBuf } },
+      { binding: 3, resource: { buffer: mechBodiesBuf } },
+      { binding: 4, resource: { buffer: pvHistBuf } },
+      { binding: 5, resource: { buffer: boundManifoldBuf } }
+    ]
+  });
+
   function attachBoilerManifoldBuffer(buf) {
     const nextBuf = buf || defaultManifoldBuf;
     if (nextBuf === boundManifoldBuf) return;
@@ -1518,33 +1625,18 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
         { binding: 4, resource: { buffer: boundManifoldBuf } }
       ]
     });
+    xpbdBg = device.createBindGroup({
+      layout: xpbdBgLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: { buffer: xpbdStateBuf } },
+        { binding: 2, resource: { buffer: accumBuf } },
+        { binding: 3, resource: { buffer: mechBodiesBuf } },
+        { binding: 4, resource: { buffer: pvHistBuf } },
+        { binding: 5, resource: { buffer: boundManifoldBuf } }
+      ]
+    });
   }
-
-  const xpbdMod = device.createShaderModule({ label: `${label}-xpbd-wgsl`, code: XPBD_DRIVETRAIN_WGSL });
-  const xpbdBgLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const xpbdPipe = device.createComputePipeline({
-    label: `${label}-xpbd-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [xpbdBgLayout] }),
-    compute: { module: xpbdMod, entryPoint: 'step_xpbd_drivetrain' }
-  });
-  const xpbdBg = device.createBindGroup({
-    layout: xpbdBgLayout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuf } },
-      { binding: 1, resource: { buffer: xpbdStateBuf } },
-      { binding: 2, resource: { buffer: accumBuf } },
-      { binding: 3, resource: { buffer: mechBodiesBuf } },
-      { binding: 4, resource: { buffer: pvHistBuf } }
-    ]
-  });
 
   let frameCounter = 0;
   let readInFlight = false;

@@ -226,7 +226,11 @@ test('Chernobyl RBMK 3D Spatial Core Grid, 4 Rod Banks & Zero Fake-Animation Sou
     assert.ok(picSrc.includes('SAMPLE_BIOT_SAVART_GRID_WGSL'), `${rel} must consume live 3D GPU Biot-Savart field grid`);
     assert.ok(picSrc.includes('sample_biot_savart_toroidal'), `${rel} must trilinearly sample toroidal 3D Biot-Savart grid`);
     assert.ok(picSrc.includes('attachBiotSavartGrid'), `${rel} must expose attachBiotSavartGrid(machineSession)`);
-    assert.ok(picSrc.includes('(vel / gamma_p)'), `${rel} must use exact relativistic 4-velocity Boris push (vel / gamma_p)`);
+    if (rel.includes('particleAcceleratorGpu.js')) {
+      assert.ok(picSrc.includes('gamma_real') && picSrc.includes('dphi_bunch'), `${rel} must use exact relativistic Frenet-Serret / Courant-Snyder dynamics at true gamma_real`);
+    } else {
+      assert.ok(picSrc.includes('(vel / gamma_p)'), `${rel} must use exact relativistic 4-velocity Boris push (vel / gamma_p)`);
+    }
     assert.ok(picSrc.includes('createMachineSolidAssemblySessionWebGpu'), `${rel} must dogfood ULG 3D volumetric multi-material continuum solids`);
     assert.ok(!picSrc.includes('createConvexSolidFeaSessionWebGpu'), `${rel} must NOT keep a duplicate legacy convexSolidFeaSession cylinder`);
   }

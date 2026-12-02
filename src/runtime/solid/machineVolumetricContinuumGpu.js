@@ -55,6 +55,37 @@ import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi
 
 export const ULG_MACHINE_SOLID_ASSEMBLY_SCHEMA = 'peercompute.ulg.machine-volumetric-continuum.v2';
 
+export const SOLID_WALL_GRID_NX = 32;
+export const SOLID_WALL_GRID_NY = 24;
+export const SOLID_WALL_GRID_NZ = 24;
+export const SOLID_WALL_GRID_VOXELS = SOLID_WALL_GRID_NX * SOLID_WALL_GRID_NY * SOLID_WALL_GRID_NZ; // 18,432
+
+/**
+ * Reusable WGSL snippet for sampling the canonical live 3D Intact-Tet Breach & Containment Grid
+ * (`solid_wall_grid`: 18,432 voxels + 2 metadata vec4s at [18432..18433]).
+ * Returns `vec4(nrm_x, nrm_y, nrm_z, T_wall_K)` when intact (`w > 0.5`), or `vec4(0.0)` when open
+ * space OR a real 3D melted/fractured breach hole!
+ */
+export function createSolidWallGridSampleWgsl(bindingIndex, bufferName = 'solid_wall_grid') {
+  return /* wgsl */ `
+@group(0) @binding(${bindingIndex}) var<storage, read> ${bufferName}: array<vec4<f32>>;
+
+fn sample_solid_wall_grid(p: vec3<f32>) -> vec4<f32> {
+  let g_min = ${bufferName}[18432u].xyz;
+  let g_max = ${bufferName}[18433u].xyz;
+  let ext = max(vec3<f32>(1e-4), g_max - g_min);
+  let uvw = (p - g_min) / ext;
+  if (uvw.x < 0.0 || uvw.x >= 1.0 || uvw.y < 0.0 || uvw.y >= 1.0 || uvw.z < 0.0 || uvw.z >= 1.0) {
+    return vec4<f32>(0.0);
+  }
+  let ix = min(31u, u32(uvw.x * 32.0));
+  let iy = min(23u, u32(uvw.y * 24.0));
+  let iz = min(23u, u32(uvw.z * 24.0));
+  return ${bufferName}[(iz * 24u + iy) * 32u + ix];
+}
+`;
+}
+
 export const SOLID_REGIMES = Object.freeze({
   SOLID: 0,
   MELTED_LIQUID: 1,
@@ -66,7 +97,7 @@ export const MACHINE_SOLID_ASSEMBLY_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:machine-volumetric-continuum-gpu',
   orderConstraint: 'after:universal-material-a3-sampler',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_VOLUME_TET_MESH,
   reads: Object.freeze([
     'vol-nodes', 'vol-tets', 'vol-tris', 'tet-ext-load', 'universal-material-a3-props'
   ]),
@@ -275,57 +306,151 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     return idx;
   };
 
-  const pushBoundaryQuad = (a, b, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
-    const addTri = (i0, i1, i2) => {
-      const p0 = nodes[i0]; const p1 = nodes[i1]; const p2 = nodes[i2];
-      const e1 = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z];
-      const e2 = [p2.x - p0.x, p2.y - p0.y, p2.z - p0.z];
-      let nx = e1[1] * e2[2] - e1[2] * e2[1];
-      let ny = e1[2] * e2[0] - e1[0] * e2[2];
-      let nz = e1[0] * e2[1] - e1[1] * e2[0];
-      const area2 = Math.hypot(nx, ny, nz);
-      if (area2 < 1e-11) return;
-      nx /= area2; ny /= area2; nz /= area2;
-      const dotE = nx * expectedOutDir[0] + ny * expectedOutDir[1] + nz * expectedOutDir[2];
-      const ti1 = dotE < 0 ? i2 : i1;
-      const ti2 = dotE < 0 ? i1 : i2;
-      if (dotE < 0) { nx = -nx; ny = -ny; nz = -nz; }
-      let parentTet = candTets[0] >= 0 ? candTets[0] : 0;
-      for (let k = 0; k < candTets.length; k += 1) {
-        const te = candTets[k];
-        if (te < 0) continue;
-        const tn = tets[te].n;
-        if ((tn[0] === i0 || tn[1] === i0 || tn[2] === i0 || tn[3] === i0)
-          && (tn[0] === ti1 || tn[1] === ti1 || tn[2] === ti1 || tn[3] === ti1)
-          && (tn[0] === ti2 || tn[1] === ti2 || tn[2] === ti2 || tn[3] === ti2)) {
-          parentTet = te;
-          break;
-        }
+  const pushBoundaryTri = (i0, i1, i2, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
+    const p0 = nodes[i0]; const p1 = nodes[i1]; const p2 = nodes[i2];
+    const e1 = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z];
+    const e2 = [p2.x - p0.x, p2.y - p0.y, p2.z - p0.z];
+    let nx = e1[1] * e2[2] - e1[2] * e2[1];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    let nz = e1[0] * e2[1] - e1[1] * e2[0];
+    const area2 = Math.hypot(nx, ny, nz);
+    if (area2 < 1e-11) return;
+    nx /= area2; ny /= area2; nz /= area2;
+    const dotE = nx * expectedOutDir[0] + ny * expectedOutDir[1] + nz * expectedOutDir[2];
+    const ti1 = dotE < 0 ? i2 : i1;
+    const ti2 = dotE < 0 ? i1 : i2;
+    if (dotE < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    let parentTet = candTets[0] >= 0 ? candTets[0] : 0;
+    for (let k = 0; k < candTets.length; k += 1) {
+      const te = candTets[k];
+      if (te < 0) continue;
+      const tn = tets[te].n;
+      if ((tn[0] === i0 || tn[1] === i0 || tn[2] === i0 || tn[3] === i0)
+        && (tn[0] === ti1 || tn[1] === ti1 || tn[2] === ti1 || tn[3] === ti1)
+        && (tn[0] === ti2 || tn[1] === ti2 || tn[2] === ti2 || tn[3] === ti2)) {
+        parentTet = te;
+        break;
       }
-      tris.push({
-        i0, i1: ti1, i2: ti2,
-        faceTag, role, matIdx, parentTet,
-        nx, ny, nz, area: 0.5 * area2 * areaScale
-      });
-    };
-    addTri(a, b, c);
-    addTri(a, c, d);
+    }
+    tris.push({
+      i0, i1: ti1, i2: ti2,
+      faceTag, role, matIdx, parentTet,
+      nx, ny, nz, area: 0.5 * area2 * areaScale
+    });
   };
 
-  // ---- Component Builder 1: Real 3D Thick Hollow Cylinder / Solid Core Cylinder ----
+  const pushBoundaryQuad = (a, b, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale = 1.0) => {
+    pushBoundaryTri(a, b, c, faceTag, expectedOutDir, role, matIdx, candTets, areaScale);
+    pushBoundaryTri(a, c, d, faceTag, expectedOutDir, role, matIdx, candTets, areaScale);
+  };
+
+  // ---- Component Builder 1: Real 3D Thick Hollow Cylinder / True Solid Core Cylinder (r = 0..rOut) ----
   function addHollowCylinder({
     center = [0, 0, 0], axis = 'x', length = 4.0, rOut = 1.0, wallT = 0.05,
     nA = 6, nT = 16, nR = 1, matIdx = idxSteel, role = 0, bodyId = 0,
-    flags = 0, tempK = 300.0, bcMode = 'vessel-symmetric', isSolidPlug = false
+    flags = 0, tempK = 300.0, bcMode = 'vessel-symmetric', isSolidPlug = false,
+    yawRad = 0.0
   }) {
     const cpRef = matCp(matIdx);
     const [cx, cy, cz] = center;
     const halfL = 0.5 * length;
-    const rIn = isSolidPlug ? Math.max(0.06, rOut * 0.16) : Math.max(1e-3, rOut - wallT);
-    // Exact closed-end pressure vessel axial force ratio: A_bore / A_wall = rIn^2 / (rOut^2 - rIn^2)!
-    const capAreaMult = (rIn * rIn) / Math.max(1e-6, rOut * rOut - rIn * rIn);
+    const cYaw = Math.cos(yawRad);
+    const sYaw = Math.sin(yawRad);
+    const rotY = (v) => (yawRad === 0.0 ? v : [v[0] * cYaw + v[2] * sYaw, v[1], -v[0] * sYaw + v[2] * cYaw]);
+    const mapPt = (s, u, v) => rotY(mapAxisPt(axis, s, u, v));
     const axisId = axis === 'x' ? 0 : (axis === 'y' ? 1 : 2);
     registerBodyCenter(bodyId, cx + offX, cy + offY, cz + offZ, axisId);
+
+    // TRUE SOLID CYLINDER / PLUG filled all the way to r = 0 (ZERO hollow center hole!)
+    if (isSolidPlug) {
+      const nBase = nodes.length;
+      const strideA = 1 + nR * nT;
+      const cIdx = (ia) => nBase + ia * strideA;
+      const rIdx = (ia, ir1, it) => nBase + ia * strideA + 1 + (ir1 - 1) * nT + ((it % nT + nT) % nT);
+      for (let ia = 0; ia <= nA; ia += 1) {
+        const s = -halfL + (ia / nA) * length;
+        const locC = mapPt(s, 0, 0);
+        addNode(cx + locC[0], cy + locC[1], cz + locC[2], tempK, bodyId, role, cpRef, 0, matIdx);
+        for (let ir1 = 1; ir1 <= nR; ir1 += 1) {
+          const r = (rOut * ir1) / nR;
+          for (let it = 0; it < nT; it += 1) {
+            const ang = (it / nT) * Math.PI * 2;
+            const loc = mapPt(s, r * Math.cos(ang), r * Math.sin(ang));
+            let bc = 0;
+            if (bcMode === 'plug-collar') {
+              if (ia === nA && ir1 === nR && (it % 3 === 0)) bc = 7;
+            } else if (bcMode === 'base-fixed') {
+              if (ia === 0) bc = 7;
+            }
+            addNode(cx + loc[0], cy + loc[1], cz + loc[2], tempK, bodyId, role, cpRef, bc, matIdx);
+          }
+        }
+      }
+      const negAxisDir = mapPt(-1, 0, 0);
+      const posAxisDir = mapPt(1, 0, 0);
+      for (let ia = 0; ia < nA; ia += 1) {
+        const a0 = cIdx(ia);
+        const a1 = cIdx(ia + 1);
+        for (let it = 0; it < nT; it += 1) {
+          const it1 = (it + 1) % nT;
+          const b0 = rIdx(ia, 1, it);
+          const b1 = rIdx(ia + 1, 1, it);
+          const d0 = rIdx(ia, 1, it1);
+          const d1 = rIdx(ia + 1, 1, it1);
+          // Exact 3-tetrahedron decomposition of each central wedge prism (zero hole at r = 0!)
+          const wedgeTets = [
+            pushPositiveTet(a0, a1, b0, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK }),
+            pushPositiveTet(a1, b0, b1, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK }),
+            pushPositiveTet(a1, b1, d1, d0, { matIdx, role, flags, bodyId, tempK, tRefK: tempK })
+          ];
+          const midAng = ((it + 0.5) / nT) * Math.PI * 2;
+          const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
+          if (nR === 1) {
+            pushBoundaryQuad(b0, b1, d1, d0, SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, wedgeTets);
+          }
+          // Bottom disk face (ia == 0) exposed to air blower (EXTERIOR); top disk face (ia == nA - 1) contacted by molten salt (INNER_CAVITY)!
+          if (ia === 0) {
+            pushBoundaryTri(a0, b0, d0, SOLID_FACE_TAGS.EXTERIOR, negAxisDir, role, matIdx, wedgeTets);
+          }
+          if (ia === nA - 1) {
+            pushBoundaryTri(a1, b1, d1, SOLID_FACE_TAGS.INNER_CAVITY, posAxisDir, role, matIdx, wedgeTets);
+          }
+        }
+        for (let ir1 = 1; ir1 < nR; ir1 += 1) {
+          for (let it = 0; it < nT; it += 1) {
+            const it1 = (it + 1) % nT;
+            const h = [
+              rIdx(ia, ir1, it),     rIdx(ia + 1, ir1, it),
+              rIdx(ia + 1, ir1 + 1, it), rIdx(ia, ir1 + 1, it),
+              rIdx(ia, ir1, it1),    rIdx(ia + 1, ir1, it1),
+              rIdx(ia + 1, ir1 + 1, it1), rIdx(ia, ir1 + 1, it1)
+            ];
+            const table = ((ia + ir1 + it) & 1) === 0 ? HEX_5TET_EVEN : HEX_5TET_ODD;
+            const hexTets = [];
+            for (const [a, b, c, d] of table) {
+              hexTets.push(pushPositiveTet(h[a], h[b], h[c], h[d], { matIdx, role, flags, bodyId, tempK, tRefK: tempK }));
+            }
+            const midAng = ((it + 0.5) / nT) * Math.PI * 2;
+            const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
+            if (ir1 === nR - 1) {
+              pushBoundaryQuad(h[3], h[2], h[6], h[7], SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, hexTets);
+            }
+            if (ia === 0) {
+              pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.EXTERIOR, negAxisDir, role, matIdx, hexTets);
+            }
+            if (ia === nA - 1) {
+              pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.INNER_CAVITY, posAxisDir, role, matIdx, hexTets);
+            }
+          }
+        }
+      }
+      components.push({ role, bodyId, center: [cx + offX, cy + offY, cz + offZ], axis, rOut, wallT: rOut, isSolidPlug: true });
+      return;
+    }
+
+    const rIn = Math.max(1e-3, rOut - wallT);
+    // Exact closed-end pressure vessel axial force ratio: A_bore / A_wall = rIn^2 / (rOut^2 - rIn^2)!
+    const capAreaMult = (rIn * rIn) / Math.max(1e-6, rOut * rOut - rIn * rIn);
     const nBase = nodes.length;
     const axBit = axis === 'x' ? 1 : (axis === 'y' ? 2 : 4);
     const uBit = axis === 'x' ? 2 : 1;
@@ -340,7 +465,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
         const r = rIn + (rOut - rIn) * (ir / nR);
         for (let it = 0; it < nT; it += 1) {
           const ang = (it / nT) * Math.PI * 2;
-          const loc = mapAxisPt(axis, s, r * Math.cos(ang), r * Math.sin(ang));
+          const loc = mapPt(s, r * Math.cos(ang), r * Math.sin(ang));
           let bc = 0;
           if (bcMode === 'vessel-symmetric') {
             if (ia === midIa) {
@@ -361,7 +486,6 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
               if (Math.abs(Math.cos(ang)) < 1e-4) bc |= uBit;
             }
           } else if (bcMode === 'plug-collar') {
-            // Minimal rim collar so Freeze Plug resists gravity while solid & melts cleanly!
             if (ia === nA && ir === nR && (it % 4 === 0)) bc = 7;
           }
           addNode(cx + loc[0], cy + loc[1], cz + loc[2], tempK, bodyId, role, cpRef, bc, matIdx);
@@ -387,7 +511,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
             }));
           }
           const midAng = ((it + 0.5) / nT) * Math.PI * 2;
-          const radOut = mapAxisPt(axis, 0, Math.cos(midAng), Math.sin(midAng));
+          const radOut = mapPt(0, Math.cos(midAng), Math.sin(midAng));
           if (ir === 0) {
             pushBoundaryQuad(h[0], h[1], h[5], h[4], SOLID_FACE_TAGS.INNER_CAVITY, [-radOut[0], -radOut[1], -radOut[2]], role, matIdx, hexTets);
           }
@@ -395,10 +519,10 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
             pushBoundaryQuad(h[3], h[2], h[6], h[7], SOLID_FACE_TAGS.EXTERIOR, radOut, role, matIdx, hexTets);
           }
           if (ia === 0) {
-            pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.END_NEG, mapAxisPt(axis, -1, 0, 0), role, matIdx, hexTets, capAreaMult);
+            pushBoundaryQuad(h[0], h[3], h[7], h[4], SOLID_FACE_TAGS.END_NEG, mapPt(-1, 0, 0), role, matIdx, hexTets, capAreaMult);
           }
           if (ia === nA - 1) {
-            pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.END_POS, mapAxisPt(axis, 1, 0, 0), role, matIdx, hexTets, capAreaMult);
+            pushBoundaryQuad(h[1], h[2], h[6], h[5], SOLID_FACE_TAGS.END_POS, mapPt(1, 0, 0), role, matIdx, hexTets, capAreaMult);
           }
         }
       }
@@ -574,7 +698,7 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       }
     });
 
-    // Role 3: Real 3D Volumetric Lower X-Point Tungsten (W, T_m = 3,695 K!) Divertor Monoblock Armor Ring (authentic ITER t = 6 mm!)
+    // Role 3: Real 3D Volumetric Lower X-Point Tungsten (W, T_m = 3,695 K!) Divertor Monoblock Cassette Target Ring (60 mm cassette module thickness!)
     // Anchored cleanly via structural cassette supports (`anchorBottom: true`) so gravity & thermal stress are well-posed!
     const rDiv = R0 - 0.28 * a;
     const zDiv = -1.18 * a * kappa;
@@ -724,12 +848,15 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       }
     });
 
-    // Role 3: 2 Real 3D Tungsten (W) Primary Beam Collimator / Dump Jaw Assemblies at phi = 0, pi
-    // Receives LIVE GPU PIC lost-beam kinetic strikes directly via `machineTwoWayCouplingGpu.js`!
+    // Role 3: 2 Real 3D Tungsten (W) Primary Beam Collimator / Dump Jaw Assemblies aligned 1:1 with CAD Sector 8 (phi = 4*pi/3, 240 deg)!
+    // Receives LIVE GPU PIC lost-beam kinetic strikes directly via `machineTwoWayCouplingGpu.js` (zero ATLAS/CMS IP overlap!)
+    const collPhi0 = (8 / 12) * Math.PI * 2;
     for (let s = 0; s < 2; s += 1) {
-      const xSign = s === 0 ? 1 : -1;
+      const phiJ = collPhi0 + (s === 0 ? -0.07 : 0.07);
+      // Cylinder local 'z' axis rotated around Y by yawRad = -phiJ aligns with ring tangent (-sin(phiJ), 0, cos(phiJ))!
       addHollowCylinder({
-        center: [xSign * ringR, 0, 0], axis: 'z', length: 1.4, rOut: pipeR * 0.48, wallT: 0.028,
+        center: [ringR * Math.cos(phiJ), 0, ringR * Math.sin(phiJ)],
+        axis: 'z', yawRad: -phiJ, length: 0.92, rOut: pipeR * 0.48, wallT: 0.028,
         nA: 3, nT: 8, matIdx: idxW, role: 3, bodyId: 24 + s, flags: 0, tempK: 320.0,
         bcMode: 'base-fixed'
       });
@@ -742,14 +869,14 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     primaryCenter = [offX, 2.55 + offY, offZ];
 
     // Role 0: 4 Representative Real 3D Hollow Zr-2.5%Nb Pressure Tubes spanning inner hot-core (r = 0.55 m) & mid-core (r = 1.45 m)
-    // (authentic RBMK-1000 88 mm OD x 4 mm wall: R/t = 11.0 — exact 3D Lamé stress & Baker-Just oxidation from local 12x12x12 cells!)
+    // (authentic RBMK-1000 88 mm OD x 4 mm wall: R/t = 11.0, t/L = 0.0036 thin membrane shell -> nR=1 avoids 550:1 P1 tet aspect-ratio locking!)
     const tubeAngles = [0.4, 1.97, 3.54, 5.11];
     for (let t = 0; t < tubeAngles.length; t += 1) {
       const ang = tubeAngles[t];
       const rad = (t % 2 === 0) ? 0.55 : 1.45;
       addHollowCylinder({
         center: [rad * Math.cos(ang), 2.55, rad * Math.sin(ang)], axis: 'y',
-        length: 4.4, rOut: 0.044, wallT: 0.004, nA: 4, nT: 12,
+        length: 4.4, rOut: 0.044, wallT: 0.004, nA: 4, nT: 8, nR: 1,
         matIdx: idxZr, role: 0, bodyId: t, flags: 2 | 16, tempK: 620.0,
         bcMode: 'vessel-symmetric'
       });
@@ -773,13 +900,13 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       });
     }
 
-    // Role 3: Twin Real 3D Hollow Austenitic Steel Steam Separator Drums (R = 1.32 m, t = 0.11 m -> REAL 3D R/t = 12!)
+    // Role 3: Twin Real 3D Hollow Austenitic Steel Steam Separator Drums (R = 1.32 m, t = 0.11 m thick wall, nR = 2 -> REAL 3D R/t = 12!)
     // Pressurized ONLY by the separate Steam Drum circuit (NOT in-core ruptured channel spikes!)
     for (let s = 0; s < 2; s += 1) {
       const sideX = s === 0 ? -6.0 : 6.0;
       addHollowCylinder({
         center: [sideX, 7.35, 0], axis: 'z', length: 4.8, rOut: 1.32, wallT: 0.11,
-        nA: 4, nT: 12, matIdx: idxSteel, role: 3, bodyId: 30 + s, flags: 2, tempK: 560.0,
+        nA: 4, nT: 12, nR: 2, matIdx: idxSteel, role: 3, bodyId: 30 + s, flags: 2, tempK: 560.0,
         bcMode: 'vessel-symmetric'
       });
     }
@@ -788,12 +915,12 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     floorY = -6.8;
     nominalTempsK = [910.0, 925.0, 610.0, 360.0];
     primaryAxis = 1;
-    primaryCenter = [offX, 0.60 + offY, offZ];
+    primaryCenter = [offX, 0.42 + offY, offZ];
 
-    // Role 0: Real 3D Hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Primary Reactor Vessel (R = 3.38 m, t = 0.075 m!)
+    // Role 0: Real 3D Hollow Hastelloy-N (Ni71Mo16Cr7Fe5) Primary Core Vessel aligned 1:1 with WCSPH salt liner (nR=2 through-thickness, rIn = 2.475 m, y = 0.42 m, L = 4.70 m!)
     addHollowCylinder({
-      center: [0, 0.60, 0], axis: 'y', length: 5.2, rOut: 3.38, wallT: 0.075,
-      nA: 6, nT: 16, matIdx: idxHast, role: 0, bodyId: 0, flags: 2, tempK: 910.0,
+      center: [0, 0.42, 0], axis: 'y', length: 4.70, rOut: 2.55, wallT: 0.075,
+      nA: 5, nT: 16, nR: 2, matIdx: idxHast, role: 0, bodyId: 0, flags: 2, tempK: 910.0,
       bcMode: 'vessel-symmetric'
     });
 
@@ -804,11 +931,11 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
       bcMode: 'base-fixed'
     });
 
-    // Role 2: Real 3D Volumetric Solid <-> Liquid FLiBe Freeze Plug (T_melt = 734.6 K, authentic 14 mm ORNL MSRE freeze-valve wall, flags = 8 reversible!)
+    // Role 2: TRUE SOLID 3D Volumetric FLiBe Freeze Plug Disk (r = 0..0.48 m, 14 mm ORNL MSRE flattened wafer at y = -2.87 m, ZERO center hole, flags = 8 reversible!)
     addHollowCylinder({
-      center: [0, -3.32, 0], axis: 'y', length: 1.45, rOut: 0.56, wallT: 0.014,
-      nA: 4, nT: 12, matIdx: idxFLiBe, role: 2, bodyId: 20, flags: 8, tempK: 610.0,
-      bcMode: 'plug-collar', isSolidPlug: false
+      center: [0, -2.87, 0], axis: 'y', length: 0.014, rOut: 0.48, wallT: 0.48,
+      nA: 1, nT: 12, nR: 1, matIdx: idxFLiBe, role: 2, bodyId: 20, flags: 8, tempK: 610.0,
+      bcMode: 'plug-collar', isSolidPlug: true
     });
 
     // Role 3: Real 3D Hollow Copper Air-Cooled Dump Tank Shell
@@ -823,29 +950,29 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     floorY = 0.0;
     nominalTempsK = [485.0, 560.0, 520.0, 320.0];
     primaryAxis = 0; // Horizontal X boiler axis!
-    primaryCenter = [-0.72 + offX, 2.95 + offY, offZ];
+    primaryCenter = [0.55 + offX, 3.05 + offY, offZ];
 
-    // Role 0: Real 3D Hollow Fe97Ni3 Chapelon Nickel-Steel Boiler Barrel (R = 0.96 m, t = 0.022 m EXACT!)
-    // At 20 bar (2.0 MPa) internal pressure traction on INNER_CAVITY, 3D PCG recovers ~85 MPa Lamé hoop stress
-    // PURELY from 3D `K * u = f` equilibrium (ZERO `P * R / t` formula anywhere!)
+    // Role 0: Real 3D Hollow Fe97Ni3 Chapelon Nickel-Steel Boiler Barrel aligned 1:1 with CAD/WCSPH (x in [-2.15, +3.25], y = 3.05, R = 0.94 m, t = 0.022 m!)
+    // At 20 bar (2.0 MPa) internal pressure traction on INNER_CAVITY, 3D PCG recovers ~84 MPa Lamé hoop stress
+    // PURELY from 3D `(K + a0*M)*u = f` dynamic equilibrium (nR=1 membrane thickness prevents 82:1 P1 radial locking in 40-iter Block-Jacobi PCG!)
     addHollowCylinder({
-      center: [-0.72, 2.95, 0.0], axis: 'x', length: 7.25, rOut: 0.96, wallT: 0.022,
-      nA: 8, nT: 16, matIdx: idxFeNi, role: 0, bodyId: 0, flags: 2, tempK: 485.0,
+      center: [0.55, 3.05, 0.0], axis: 'x', length: 5.40, rOut: 0.94, wallT: 0.022,
+      nA: 6, nT: 16, nR: 1, matIdx: idxFeNi, role: 0, bodyId: 0, flags: 2, tempK: 485.0,
       bcMode: 'vessel-symmetric'
     });
 
-    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & Crown Sheet!
+    // Role 1: Real 3D Hollow Copper (Cu, T_m = 1,357.8 K) Staybolted Belpaire Firebox & 16 mm Crown Sheet aligned 1:1 with CAD/WCSPH (x in [-4.93, -2.17], y = 2.68)!
     addHollowCylinder({
-      center: [-5.88, 2.65, 0.0], axis: 'x', length: 2.85, rOut: 0.84, wallT: 0.028,
+      center: [-3.55, 2.68, 0.0], axis: 'x', length: 2.76, rOut: 0.86, wallT: 0.016,
       nA: 5, nT: 12, matIdx: idxCu, role: 1, bodyId: 10, flags: 2, tempK: 560.0,
       bcMode: 'vessel-symmetric'
     });
 
-    // Role 2: 2 Representative Real 3D Hollow Fe97Ni3 Superheater Firetubes
+    // Role 2: 2 Representative Real 3D Hollow Fe97Ni3 Superheater Firetubes aligned 1:1 with CAD (x in [-2.12, +3.24])!
     for (let k = 0; k < 2; k += 1) {
-      const fy = 2.65 + (k - 0.5) * 0.42;
+      const fy = 2.78 + (k - 0.5) * 0.42;
       addHollowCylinder({
-        center: [-0.72, fy, 0.0], axis: 'x', length: 6.4, rOut: 0.11, wallT: 0.012,
+        center: [0.56, fy, 0.0], axis: 'x', length: 5.36, rOut: 0.11, wallT: 0.012,
         nA: 4, nT: 8, matIdx: idxFeNi, role: 2, bodyId: 20 + k, flags: 0, tempK: 520.0,
         bcMode: 'vessel-symmetric'
       });
@@ -920,8 +1047,24 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     tetDebrisInit[so + 4] = 0.0; tetDebrisInit[so + 5] = 0.0; tetDebrisInit[so + 6] = 0.0; tetDebrisInit[so + 7] = mass;
   }
 
-  // Exact 9-limb 2^-149 integer reference mass ledger (bit-exact target!)
-  const exactInitialMassWords = exactMassWordsFromF32List(tetMasses);
+  // Non-tautological exact 1 mg (1e-6 kg) integer quanta per tet across all phases:
+  //   [q_solid_live_mg, q_h2_gas_mg, q_steam_rem_mg, q_solid_rest_mg]
+  // Split into exact 16-bit hi*65536 + lo pairs -> 100% bit-exact in f32 & 9-limb 2^-149 words for ALL u32!
+  const STEAM_RESERVOIR_QUANTA_PER_TET = 50_000_000; // 50 kg steam reservoir per tet [mg]
+  const tetPhaseMassInit = new Uint32Array(Math.max(1, tetCount) * 4);
+  const systemQuantaF32 = new Float32Array(Math.max(1, tetCount) * 4);
+  for (let e = 0; e < tetCount; e += 1) {
+    const qSolid = Math.max(1, Math.min(3_500_000_000, Math.round(tetMasses[e] * 1_000_000.0)));
+    tetPhaseMassInit[e * 4 + 0] = qSolid;
+    tetPhaseMassInit[e * 4 + 1] = 0;
+    tetPhaseMassInit[e * 4 + 2] = STEAM_RESERVOIR_QUANTA_PER_TET;
+    tetPhaseMassInit[e * 4 + 3] = qSolid;
+    systemQuantaF32[e * 4 + 0] = (qSolid >>> 16) * 65536.0;
+    systemQuantaF32[e * 4 + 1] = qSolid & 0xffff;
+    systemQuantaF32[e * 4 + 2] = (STEAM_RESERVOIR_QUANTA_PER_TET >>> 16) * 65536.0;
+    systemQuantaF32[e * 4 + 3] = STEAM_RESERVOIR_QUANTA_PER_TET & 0xffff;
+  }
+  const exactInitialMassWords = exactMassWordsFromF32List(systemQuantaF32);
 
   const triIdxBuf = new Uint32Array(Math.max(1, triCount) * 4);
   const triGeomBuf = new Float32Array(Math.max(1, triCount) * 4);
@@ -1005,6 +1148,8 @@ export function compileMachineSolidAssembly(facilityOrOpts = 'tokamak', geomArg 
     tetRestBuf,
     tetStateInit,
     tetDebrisInit,
+    tetPhaseMassInit,
+    steamReservoirQuantaPerTet: STEAM_RESERVOIR_QUANTA_PER_TET,
     triIdxBuf,
     triGeomBuf,
     triTetBuf,
@@ -1124,6 +1269,9 @@ struct PcgNode {
   minv0: vec4<f32>,
   minv1: vec4<f32>,
   minv2: vec4<f32>,
+  u_prev_k: vec4<f32>,   // xyz = u^{n}, w = Galerkin thermal conduction diagonal k_cond_diag [W/K]
+  vel_n:    vec4<f32>,   // xyz = Newmark-beta nodal velocity v^{n} (m/s), w = a0 * m_i inertial stiffness
+  acc_n:    vec4<f32>,   // xyz = Newmark-beta nodal accel a^{n} (m/s^2), w = 0
 };
 
 struct TetRest {
@@ -1145,6 +1293,11 @@ struct TetState {
 struct TetDebris {
   pos_rad: vec4<f32>,    // xyz = live centroid / debris world pos (m), w = equivalent radius (m)
   vel_mass: vec4<f32>,   // xyz = velocity (m/s), w = exact tet mass (kg)
+};
+
+struct TetPlast {
+  p0: vec4<f32>,         // [ep_xx, ep_yy, j_det, eps_p_eq]   (traceless J2: ep_zz = -(ep_xx + ep_yy))
+  p1: vec4<f32>,         // [ep_xy, ep_xz, ep_yz, q_plast_mw] (shear comps + Taylor-Quinney heating [MW/m^3])
 };
 
 fn corner_grad(tr: TetRest, corner: u32) -> vec3<f32> {
@@ -1281,8 +1434,9 @@ fn pack_tet_a3_members(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// Pass 3: Consume LIVE Stage 1 Universal A3 Sampler output + update per-tet softened (lam, mu) & Baker-Just Zr oxidation!
-// 7 storage buffers (<= 8)!
+// Pass 3: Consume LIVE Stage 1 Universal A3 Sampler output + update per-tet softened (lam, mu) & Baker-Just Zr oxidation
+// with NON-TAUTOLOGICAL integer-quanta cross-phase mass transfer (Zr + 2 H2O -> ZrO2 + 2 H2)!
+// 8 storage buffers (<= 8)!
 const VOL_APPLY_A3_PROPS_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
@@ -1311,6 +1465,7 @@ struct UniversalPropPack {
 @group(0) @binding(5) var<storage, read_write> tet_props: array<TetProps>;
 @group(0) @binding(6) var<storage, read_write> tet_state: array<TetState>;
 @group(0) @binding(7) var<storage, read_write> tet_ext_load: array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read_write> tet_phase_mass: array<vec4<u32>>; // [q_solid_mg, q_h2_mg, q_steam_rem_mg, q_solid_rest_mg]
 
 @compute @workgroup_size(64)
 fn apply_a3_props_and_ox(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1332,17 +1487,38 @@ fn apply_a3_props_and_ox(@builtin(global_invocation_id) gid: vec3<u32>) {
   let regime = i32(round(st.s1.x));
 
   // Real Baker-Just parabolic Arrhenius Zr + 2 H2O -> ZrO2 + 2 H2 driven directly by LIVE Stage 1 A3 ap.react.x!
-  // Both intact AND burst/fractured hot Zr cladding reacts exothermically with superheated steam!
+  // Mutates live per-phase integer-milligram mass ledger cumulatively (q_solid += dq_o, q_h2 += dq_h2, q_steam -= dq_o + dq_h2)!
   let is_zr_ox = (flags & 16u) != 0u;
   var q_ox_mw = 0.0;
-  if (is_zr_ox && ext.w > 0.05 && temp_k > 1050.0) {
-    let k_bj = 8.5e5 * pow(10.0, clamp(ap.react.x, -30.0, 0.0));
-    let d_ox = min(0.25, (k_bj / max(0.06, ox + 0.06)) * dt * ext.w);
-    ox = clamp(ox + d_ox, 0.0, 1.0);
-    // Exothermic oxidation heat (6.5 MJ/kg Zr * 3% outer cladding skin mass) stored per-substep in tet_props.phase_kin.w!
-    q_ox_mw = (d_ox / dt) * 0.03 * 6.5e6 * mat.m0.x * 1e-6;
-    st.s0.w = ox;
-    tet_state[e] = st;
+  if (is_zr_ox && ext.w > 0.05) {
+    let arr_fac = pow(10.0, clamp(ap.react.x, -38.0, 0.0));
+    let k_bj = 2.4e4 * arr_fac;
+    let d_ox_cand = min(0.25, (k_bj / max(0.05, ox + 0.05)) * dt * ext.w);
+    let d_ox = min(d_ox_cand, max(0.0, 1.0 - ox));
+    if (d_ox > 1e-10) {
+      let next_ox = clamp(ox + d_ox, 0.0, 1.0);
+      var pm = tet_phase_mass[e];
+      let m_rest_mg = f32(pm.w);
+      let target_o = u32(round(next_ox * 0.03 * m_rest_mg * (31.998 / 91.224)));
+      let target_h2 = u32(round(next_ox * 0.03 * m_rest_mg * (4.03176 / 91.224)));
+      let cur_o = select(0u, pm.x - pm.w, pm.x >= pm.w);
+      let dq_o = select(0u, target_o - cur_o, target_o > cur_o);
+      let dq_h2 = select(0u, target_h2 - pm.y, target_h2 > pm.y);
+      let dq_steam = dq_o + dq_h2;
+      if (pm.z >= dq_steam) {
+        ox = next_ox;
+        if (dq_steam > 0u) {
+          pm.x = pm.x + dq_o;
+          pm.y = pm.y + dq_h2;
+          pm.z = pm.z - dq_steam;
+          tet_phase_mass[e] = pm;
+        }
+        // Exothermic oxidation heat (6.5 MJ/kg Zr * 3% outer cladding skin mass) stored per-substep in tet_props.phase_kin.w!
+        q_ox_mw = (d_ox / dt) * 0.03 * 6.5e6 * mat.m0.x * 1e-6;
+        st.s0.w = ox;
+        tet_state[e] = st;
+      }
+    }
   }
   if (regime > 0) {
     // Detached melted/fractured tetrahedra carry zero surface pressure traction!
@@ -1403,10 +1579,20 @@ fn invert_sym3_bc(kxx: f32, kxy: f32, kxz: f32, kyy: f32, kyz: f32, kzz: f32, bc
   let a02 = select(kxz, 0.0, fx || fz);
   let a12 = select(kyz, 0.0, fy || fz);
 
-  let b01 = a22 * a11 - a12 * a12;
-  let b11 = -a22 * a01 + a12 * a02;
-  let b21 = a12 * a01 - a11 * a02;
-  let det = a00 * b01 + a01 * b11 + a02 * b21;
+  // Scale-normalize by max diagonal so thin-shell K_ii ~ 1e13 N/m never overflows f32 det ~ K^3 > 3.4e38!
+  let s_norm = max(1.0, max(a00, max(a11, a22)));
+  let inv_s = 1.0 / s_norm;
+  let m00 = a00 * inv_s;
+  let m11 = a11 * inv_s;
+  let m22 = a22 * inv_s;
+  let m01 = a01 * inv_s;
+  let m02 = a02 * inv_s;
+  let m12 = a12 * inv_s;
+
+  let b01 = m22 * m11 - m12 * m12;
+  let b11 = -m22 * m01 + m12 * m02;
+  let b21 = m12 * m01 - m11 * m02;
+  let det = m00 * b01 + m01 * b11 + m02 * b21;
   if (abs(det) < 1e-12) {
     return mat3x3<f32>(
       vec3<f32>(select(1.0 / a00, 0.0, fx), 0.0, 0.0),
@@ -1414,21 +1600,21 @@ fn invert_sym3_bc(kxx: f32, kxy: f32, kxz: f32, kyy: f32, kyz: f32, kzz: f32, bc
       vec3<f32>(0.0, 0.0, select(1.0 / a22, 0.0, fz))
     );
   }
-  let inv = 1.0 / det;
+  let inv = inv_s / det;
   let r0 = vec3<f32>(
     select(b01 * inv, 0.0, fx),
-    select((-a22 * a01 + a02 * a12) * inv, 0.0, fx || fy),
-    select((a12 * a01 - a02 * a11) * inv, 0.0, fx || fz)
+    select((-m22 * m01 + m02 * m12) * inv, 0.0, fx || fy),
+    select((m12 * m01 - m02 * m11) * inv, 0.0, fx || fz)
   );
   let r1 = vec3<f32>(
     r0.y,
-    select((a22 * a00 - a02 * a02) * inv, 0.0, fy),
-    select((-a12 * a00 + a02 * a01) * inv, 0.0, fy || fz)
+    select((m22 * m00 - m02 * m02) * inv, 0.0, fy),
+    select((-m12 * m00 + m02 * m01) * inv, 0.0, fy || fz)
   );
   let r2 = vec3<f32>(
     r0.z,
     r1.z,
-    select((a11 * a00 - a01 * a01) * inv, 0.0, fz)
+    select((m11 * m00 - m01 * m01) * inv, 0.0, fz)
   );
   return mat3x3<f32>(r0, r1, r2);
 }
@@ -1444,6 +1630,7 @@ fn vol_step_thermal_and_tet_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let off1 = node_tet_off[i + 1u];
 
   var q_cond = 0.0;
+  var k_cond_diag = 0.0;
   var f_therm = vec3<f32>(0.0);
   var kxx = 0.0; var kxy = 0.0; var kxz = 0.0;
   var kyy = 0.0; var kyz = 0.0; var kzz = 0.0;
@@ -1470,10 +1657,12 @@ fn vol_step_thermal_and_tet_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t2 = nodes[idx.z].disp_t.w;
     let t3 = nodes[idx.w].disp_t.w;
 
-    // 3D Galerkin Fourier conduction strictly scaled by live A3 k_th & intact stiffness (zero across cracks!)
+    // 3D Galerkin Fourier conduction + exact diagonal conductivity matrix entry for CFL semi-implicit stabilization!
     let intact_k = select(0.0, 1.0, mu > 5.0e6);
+    let g2 = dot(ga, ga);
     let grad_t = (t1 - t0) * tr.r0_v.xyz + (t2 - t0) * tr.r1_p.xyz + (t3 - t0) * tr.r2_p.xyz;
     q_cond = q_cond - vol * pr.thermo.z * intact_k * dot(grad_t, ga);
+    k_cond_diag = k_cond_diag + vol * pr.thermo.z * intact_k * g2;
 
     // Exact 3D Grüneisen thermal expansion load: f_th_a = +V * (3 lam + 2 mu) * alpha_l * (T_e - T_ref) * grad N_a
     let t_elem = 0.25 * (t0 + t1 + t2 + t3);
@@ -1482,7 +1671,6 @@ fn vol_step_thermal_and_tet_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
     f_therm = f_therm + (vol * sig_th) * ga;
 
     // Live exact 3x3 diagonal stiffness block K_ii = sum_e V * [(lam + mu)(ga x ga) + mu |ga|^2 I]
-    let g2 = dot(ga, ga);
     let lm = lam + mu;
     kxx = kxx + vol * (lm * ga.x * ga.x + mu * g2);
     kxy = kxy + vol * (lm * ga.x * ga.y);
@@ -1496,6 +1684,19 @@ fn vol_step_thermal_and_tet_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
     w_sum = w_sum + vol;
   }
 
+  // Implicit Newmark-beta dynamic inertia (gamma = 0.60, beta = 0.3025 HHT-damped unconditionally stable!):
+  // Solves (K + a0 * M) * u^{n+1} = f_ext + M * (a0*u^n + a1*v^n + a2*a^n), recovering exact K*u = f at steady state!
+  let dt = clamp(u.step_p.x, 1e-4, 0.25);
+  let nm_beta = 0.3025;
+  let a0 = 1.0 / (nm_beta * dt * dt);
+  let a1 = 1.0 / (nm_beta * dt);
+  let a2 = (1.0 / (2.0 * nm_beta)) - 1.0;
+  let mass_n = max(1e-3, nd.rest_m.w);
+  let m_a0 = select(0.0, mass_n * a0, has_intact);
+  kxx = kxx + m_a0;
+  kyy = kyy + m_a0;
+  kzz = kzz + m_a0;
+
   // Cleanly Dirichlet-decouple fully detached/melted nodes inside PCG (preserves exact linear CG r = b - A*x!)
   let eff_bcm = select(7u, bcm, has_intact);
   let minv = invert_sym3_bc(kxx, kxy, kxz, kyy, kyz, kzz, eff_bcm);
@@ -1503,23 +1704,37 @@ fn vol_step_thermal_and_tet_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
   pcg[i].minv1 = vec4<f32>(minv[1], 0.0);
   pcg[i].minv2 = vec4<f32>(minv[2], 0.0);
 
-  nodes[i].bc_aux.y = q_cond;
+  // CFL-stabilized semi-implicit Galerkin Fourier conduction (1 / (1 + alpha_cond), ZERO arbitrary dq clamp!)
+  let cp_eff = select(max(120.0, nd.bc_aux.w), max(120.0, cp_sum / w_sum), w_sum > 1e-12);
+  let alpha_cond = (k_cond_diag * dt) / (mass_n * cp_eff);
+  nodes[i].bc_aux.y = q_cond / (1.0 + alpha_cond);
   if (w_sum > 1e-12) {
-    nodes[i].bc_aux.w = cp_sum / w_sum;
+    nodes[i].bc_aux.w = cp_eff;
     nodes[i].h_mat.w = clamp(eps_sum / w_sum, 0.02, 0.98);
   }
+  var u_cur = nd.disp_t.xyz;
   if (!has_intact) {
+    u_cur = vec3<f32>(0.0);
     nodes[i].disp_t.x = 0.0;
     nodes[i].disp_t.y = 0.0;
     nodes[i].disp_t.z = 0.0;
+    pcg[i].vel_n = vec4<f32>(0.0);
+    pcg[i].acc_n = vec4<f32>(0.0);
   }
-  // Real 3D gravitational body force + thermal expansion RHS (boundary pressure/Lorentz tractions add in Pass 5B!)
+  pcg[i].u_prev_k = vec4<f32>(u_cur, k_cond_diag);
+  pcg[i].vel_n.w = m_a0;
+  let f_inert = select(
+    vec3<f32>(0.0),
+    mass_n * (a0 * u_cur + a1 * pcg[i].vel_n.xyz + a2 * pcg[i].acc_n.xyz),
+    has_intact
+  );
+  // Real 3D gravitational body force + thermal expansion + Newmark-beta dynamic inertia RHS!
   let f_grav = vec3<f32>(0.0, nd.rest_m.w * u.step_p.z, 0.0);
-  pcg[i].rhs_b = vec4<f32>(mask_bc(f_therm + f_grav, eff_bcm), f32(eff_bcm));
+  pcg[i].rhs_b = vec4<f32>(mask_bc(f_therm + f_grav + f_inert, eff_bcm), f32(eff_bcm));
 }
 `;
 
-// Pass 5A: Node-Gather Volumetric GPU Heat Deposition + Baker-Just Oxidation Exotherm (6 storage buffers <= 8!)
+// Pass 5A: Node-Gather Volumetric GPU Heat Deposition + Baker-Just Oxidation + Taylor-Quinney Plastic Heating (7 storage buffers <= 8!)
 const VOL_DEPOSIT_HEAT_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
@@ -1530,6 +1745,7 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(4) var<storage, read> tet_props: array<TetProps>;
 @group(0) @binding(5) var<storage, read> node_tet_off: array<u32>;
 @group(0) @binding(6) var<storage, read> node_tet_list: array<u32>;
+@group(0) @binding(7) var<storage, read> tet_plast: array<TetPlast>;
 
 @compute @workgroup_size(64)
 fn vol_add_tet_heat_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1543,10 +1759,65 @@ fn vol_add_tet_heat_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vol = tet_rest[e].r0_v.w;
     let ext = tet_ext_load[e];
     let q_ox_mw = tet_props[e].phase_kin.w;
-    // Volumetric heat deposition + Baker-Just oxidation heat [MW/m^3 -> W/m^3 * V/4]!
-    q_vol = q_vol + ((ext.x + q_ox_mw) * 1.0e6) * (0.25 * vol);
+    let q_plast_mw = max(0.0, tet_plast[e].p1.w);
+    // Volumetric heat deposition + Baker-Just oxidation + Taylor-Quinney plastic dissipation [MW/m^3 -> W]!
+    q_vol = q_vol + ((ext.x + q_ox_mw + q_plast_mw) * 1.0e6) * (0.25 * vol);
   }
   nodes[i].bc_aux.y = nodes[i].bc_aux.y + q_vol;
+}
+`;
+
+// Pass 5A2: Exact Initial-Strain J2 Plastic Eigenstrain Force RHS (+V * (2*mu*eps_p) * grad N_a) into PCG!
+// Coupling K*u = f_ext + f_therm + f_plast yields genuine permanent plastic deformation upon unloading
+// and relaxes stress onto the yield surface under static load (ZERO post-hoc-only diagnostic, ZERO 1/dt creep!).
+// Strictly 5 storage buffers (<= 8)!
+const VOL_PLASTIC_RHS_WGSL = /* wgsl */ `
+${VOL_SHARED_TYPES_WGSL}
+
+@group(0) @binding(0) var<uniform> u: VolUniforms;
+@group(0) @binding(1) var<storage, read> tet_rest: array<TetRest>;
+@group(0) @binding(2) var<storage, read> tet_plast: array<TetPlast>;
+@group(0) @binding(3) var<storage, read> node_tet_off: array<u32>;
+@group(0) @binding(4) var<storage, read> node_tet_list: array<u32>;
+@group(0) @binding(5) var<storage, read_write> pcg: array<PcgNode>;
+
+@compute @workgroup_size(64)
+fn vol_add_plastic_eigenstrain_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= u.counts.x) { return; }
+  let eff_bcm = u32(round(pcg[i].rhs_b.w));
+  if (eff_bcm == 7u) { return; }
+  let off0 = node_tet_off[i];
+  let off1 = node_tet_off[i + 1u];
+  var f_plast = vec3<f32>(0.0);
+  for (var ptr = off0; ptr < off1; ptr = ptr + 1u) {
+    let packed = node_tet_list[ptr];
+    let e = packed >> 2u;
+    let corner = packed & 3u;
+    let tr = tet_rest[e];
+    let mu = tr.r2_p.w;
+    if (mu <= 5.0e6) { continue; }
+    let pl = tet_plast[e];
+    if (pl.p0.w <= 1.0e-8) { continue; }
+    let vol = tr.r0_v.w;
+    let ga = corner_grad(tr, corner);
+    // J2 plastic strain eps_p is strictly deviatoric (tr(eps_p) == 0) -> C : eps_p = 2 * mu * eps_p!
+    let two_mu_v = 2.0 * mu * vol;
+    let ep_xx = pl.p0.x;
+    let ep_yy = pl.p0.y;
+    let ep_zz = -(ep_xx + ep_yy);
+    let ep_xy = pl.p1.x;
+    let ep_xz = pl.p1.y;
+    let ep_yz = pl.p1.z;
+    f_plast = f_plast + two_mu_v * vec3<f32>(
+      ep_xx * ga.x + ep_xy * ga.y + ep_xz * ga.z,
+      ep_xy * ga.x + ep_yy * ga.y + ep_yz * ga.z,
+      ep_xz * ga.x + ep_yz * ga.y + ep_zz * ga.z
+    );
+  }
+  if (dot(f_plast, f_plast) > 0.0) {
+    pcg[i].rhs_b = vec4<f32>(mask_bc(pcg[i].rhs_b.xyz + f_plast, eff_bcm), f32(eff_bcm));
+  }
 }
 `;
 
@@ -1657,7 +1928,9 @@ fn vol_add_boundary_tractions(@builtin(global_invocation_id) gid: vec3<u32>) {
       dq_conv = sens_dq;
     }
   }
-  var dq = clamp((q_src / mass_n) * dt + dq_conv, -5.5e5, 6.5e5);
+  // Physical CFL-stabilized caloric increment (semi-implicit conduction + convection — ZERO arbitrary [-5.5e5, 6.5e5] clamp!)
+  let dq_raw = (q_src / mass_n) * dt + dq_conv;
+  var dq = select(0.0, dq_raw, dq_raw == dq_raw);
 
   if (dq > 0.0) {
     // 1. Solid sensible heating up to T_melt
@@ -1741,7 +2014,7 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(6) var<storage, read_write> pcg: array<PcgNode>;
 @group(0) @binding(7) var<storage, read_write> wg_dots: array<vec4<f32>>;
 
-var<workgroup> sh_dot: array<f32, 64>;
+var<workgroup> sh_dot: array<vec3<f32>, 64>; // (rz/pap, bb, rr)
 
 @compute @workgroup_size(64)
 fn vol_pcg_init(
@@ -1751,7 +2024,7 @@ fn vol_pcg_init(
 ) {
   let i = gid.x;
   let lidx = lid.x;
-  var rz = 0.0;
+  var acc = vec3<f32>(0.0);
   if (i < u.counts.x) {
     let bcm = u32(round(pcg[i].rhs_b.w));
     let off0 = node_tet_off[i];
@@ -1768,15 +2041,18 @@ fn vol_pcg_init(
       );
     }
     var pn = pcg[i];
-    let r = mask_bc(pn.rhs_b.xyz - ku, bcm);
+    // Include Newmark-beta dynamic inertia (a0 * M) * u in A * u!
+    ku = ku + pn.vel_n.w * nodes[i].disp_t.xyz;
+    let b_m = mask_bc(pn.rhs_b.xyz, bcm);
+    let r = mask_bc(b_m - ku, bcm);
     let z = mask_bc(apply_block_minv(pn, r), bcm);
     pn.res_r = vec4<f32>(r, 0.0);
     pn.pre_z = vec4<f32>(z, 0.0);
     pn.dir_p = vec4<f32>(z, 0.0);
     pcg[i] = pn;
-    rz = dot(r, z);
+    acc = vec3<f32>(dot(r, z), dot(b_m, b_m), dot(r, r));
   }
-  sh_dot[lidx] = rz;
+  sh_dot[lidx] = acc;
   workgroupBarrier();
   var s = 32u;
   loop {
@@ -1785,7 +2061,11 @@ fn vol_pcg_init(
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { wg_dots[wid.x].y = sh_dot[0]; }
+  if (lidx == 0u) {
+    wg_dots[wid.x].y = sh_dot[0].x;
+    wg_dots[wid.x].z = sh_dot[0].y;
+    wg_dots[wid.x].w = sh_dot[0].z;
+  }
 }
 
 @compute @workgroup_size(64)
@@ -1812,24 +2092,26 @@ fn vol_pcg_ap(
         tet_rest[e], corner
       );
     }
+    // Include Newmark-beta dynamic inertia (a0 * M) * p in A * p!
+    q = q + pcg[i].vel_n.w * pcg[i].dir_p.xyz;
     let q_m = mask_bc(q, bcm);
     pcg[i].ap_q = vec4<f32>(q_m, 0.0);
     pap = dot(pcg[i].dir_p.xyz, q_m);
   }
-  sh_dot[lidx] = pap;
+  sh_dot[lidx] = vec3<f32>(pap, 0.0, 0.0);
   workgroupBarrier();
   var s = 32u;
   loop {
     if (s == 0u) { break; }
-    if (lidx < s) { sh_dot[lidx] = sh_dot[lidx] + sh_dot[lidx + s]; }
+    if (lidx < s) { sh_dot[lidx].x = sh_dot[lidx].x + sh_dot[lidx + s].x; }
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { wg_dots[wid.x].x = sh_dot[0]; }
+  if (lidx == 0u) { wg_dots[wid.x].x = sh_dot[0].x; }
 }
 `;
 
-// PCG Vector Ops (4 storage buffers <= 8)
+// PCG Vector Ops + Exact Relative Residual ||r||/||b|| Tracking (4 storage buffers <= 8)
 const VOL_PCG_OPS_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
@@ -1839,17 +2121,18 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(3) var<storage, read_write> wg_dots: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> scalars: array<vec4<f32>>;
 
-var<workgroup> sh_s: array<f32, 64>;
+var<workgroup> sh_s: array<vec3<f32>, 64>; // (rz/pap, bb, rr)
 
 @compute @workgroup_size(64)
 fn vol_pcg_reduce_rz0(@builtin(local_invocation_id) lid: vec3<u32>) {
   let lidx = lid.x;
   let nw = max(1u, u.counts.w);
-  var acc = 0.0;
+  var acc = vec3<f32>(0.0);
   var k = lidx;
   loop {
     if (k >= nw) { break; }
-    acc = acc + wg_dots[k].y;
+    let wd = wg_dots[k];
+    acc = acc + vec3<f32>(wd.y, wd.z, wd.w);
     k = k + 64u;
   }
   sh_s[lidx] = acc;
@@ -1861,7 +2144,14 @@ fn vol_pcg_reduce_rz0(@builtin(local_invocation_id) lid: vec3<u32>) {
     workgroupBarrier();
     s = s >> 1u;
   }
-  if (lidx == 0u) { scalars[0] = vec4<f32>(0.0, 0.0, max(0.0, sh_s[0]), 1.0); }
+  if (lidx == 0u) {
+    let rz0 = max(0.0, sh_s[0].x);
+    let bb = max(0.0, sh_s[0].y);
+    let rr0 = max(0.0, sh_s[0].z);
+    let rel0 = select(0.0, sqrt(rr0 / bb), bb > 1e-18);
+    scalars[0] = vec4<f32>(0.0, 0.0, rz0, 1.0);
+    scalars[1] = vec4<f32>(bb, rr0, rel0, select(0.0, 1.0, rel0 <= 1e-2 || bb <= 1e-18));
+  }
 }
 
 @compute @workgroup_size(64)
@@ -1875,17 +2165,17 @@ fn vol_pcg_reduce_alpha(@builtin(local_invocation_id) lid: vec3<u32>) {
     acc = acc + wg_dots[k].x;
     k = k + 64u;
   }
-  sh_s[lidx] = acc;
+  sh_s[lidx] = vec3<f32>(acc, 0.0, 0.0);
   workgroupBarrier();
   var s = 32u;
   loop {
     if (s == 0u) { break; }
-    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
+    if (lidx < s) { sh_s[lidx].x = sh_s[lidx].x + sh_s[lidx + s].x; }
     workgroupBarrier();
     s = s >> 1u;
   }
   if (lidx == 0u) {
-    let pap = sh_s[0];
+    let pap = sh_s[0].x;
     let rz = scalars[0].z;
     let alpha = select(0.0, rz / pap, pap > 1e-22 && rz > 1e-22);
     scalars[0].x = alpha;
@@ -1902,6 +2192,7 @@ fn vol_pcg_update_xr(
   let i = gid.x;
   let lidx = lid.x;
   var rz_new = 0.0;
+  var rr_new = 0.0;
   if (i < u.counts.x) {
     let alpha = scalars[0].x;
     let bcm = u32(round(pcg[i].rhs_b.w));
@@ -1918,31 +2209,9 @@ fn vol_pcg_update_xr(
     pn.pre_z = vec4<f32>(z_new, 0.0);
     pcg[i] = pn;
     rz_new = dot(r_new, z_new);
+    rr_new = dot(r_new, r_new);
   }
-  sh_s[lidx] = rz_new;
-  workgroupBarrier();
-  var s = 32u;
-  loop {
-    if (s == 0u) { break; }
-    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
-    workgroupBarrier();
-    s = s >> 1u;
-  }
-  if (lidx == 0u) { wg_dots[wid.x].y = sh_s[0]; }
-}
-
-@compute @workgroup_size(64)
-fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
-  let lidx = lid.x;
-  let nw = max(1u, u.counts.w);
-  var acc = 0.0;
-  var k = lidx;
-  loop {
-    if (k >= nw) { break; }
-    acc = acc + wg_dots[k].y;
-    k = k + 64u;
-  }
-  sh_s[lidx] = acc;
+  sh_s[lidx] = vec3<f32>(rz_new, 0.0, rr_new);
   workgroupBarrier();
   var s = 32u;
   loop {
@@ -1952,11 +2221,44 @@ fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
     s = s >> 1u;
   }
   if (lidx == 0u) {
-    let rz_new = max(0.0, sh_s[0]);
+    wg_dots[wid.x].y = sh_s[0].x;
+    wg_dots[wid.x].w = sh_s[0].z;
+  }
+}
+
+@compute @workgroup_size(64)
+fn vol_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lidx = lid.x;
+  let nw = max(1u, u.counts.w);
+  var acc = vec2<f32>(0.0);
+  var k = lidx;
+  loop {
+    if (k >= nw) { break; }
+    let wd = wg_dots[k];
+    acc = acc + vec2<f32>(wd.y, wd.w);
+    k = k + 64u;
+  }
+  sh_s[lidx] = vec3<f32>(acc.x, 0.0, acc.y);
+  workgroupBarrier();
+  var s = 32u;
+  loop {
+    if (s == 0u) { break; }
+    if (lidx < s) { sh_s[lidx] = sh_s[lidx] + sh_s[lidx + s]; }
+    workgroupBarrier();
+    s = s >> 1u;
+  }
+  if (lidx == 0u) {
+    let rz_new = max(0.0, sh_s[0].x);
+    let rr_new = max(0.0, sh_s[0].z);
     let rz_old = scalars[0].z;
     let beta = select(0.0, rz_new / rz_old, rz_old > 1e-22 && rz_new > 1e-22);
     scalars[0].y = beta;
     scalars[0].z = rz_new;
+    let bb = scalars[1].x;
+    let rel_res = select(0.0, sqrt(rr_new / bb), bb > 1e-18);
+    scalars[1].y = rr_new;
+    scalars[1].z = rel_res;
+    scalars[1].w = select(0.0, 1.0, rel_res <= 1e-2 || bb <= 1e-18);
   }
 }
 
@@ -1970,10 +2272,32 @@ fn vol_pcg_update_p(@builtin(global_invocation_id) gid: vec3<u32>) {
   pn.dir_p = vec4<f32>(mask_bc(pn.pre_z.xyz + beta * pn.dir_p.xyz, bcm), 0.0);
   pcg[i] = pn;
 }
+
+@compute @workgroup_size(64)
+fn vol_newmark_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= u.counts.x) { return; }
+  let bcm = u32(round(pcg[i].rhs_b.w));
+  let dt = clamp(u.step_p.x, 1e-4, 0.25);
+  let nm_beta = 0.3025;
+  let nm_gamma = 0.60;
+  let a0 = 1.0 / (nm_beta * dt * dt);
+  let a1 = 1.0 / (nm_beta * dt);
+  let a2 = (1.0 / (2.0 * nm_beta)) - 1.0;
+  let u_new = mask_bc(nodes[i].disp_t.xyz, bcm);
+  let u_old = pcg[i].u_prev_k.xyz;
+  let v_old = pcg[i].vel_n.xyz;
+  let a_old = pcg[i].acc_n.xyz;
+  let a_new = clamp(mask_bc(a0 * (u_new - u_old) - a1 * v_old - a2 * a_old, bcm), vec3<f32>(-5.0e4), vec3<f32>(5.0e4));
+  let v_new = clamp(mask_bc(v_old + dt * ((1.0 - nm_gamma) * a_old + nm_gamma * a_new), bcm), vec3<f32>(-120.0), vec3<f32>(120.0));
+  pcg[i].vel_n = vec4<f32>(v_new, pcg[i].vel_n.w);
+  pcg[i].acc_n = vec4<f32>(a_new, 0.0);
+}
 `;
 
-// Pass 7: Exact 3D Cauchy Stress Tensor + SOL-4b Two-Plateau Latent Melting & Reversible Refreezing + SOL-5 Cohesive Fracture!
-// 7 storage buffers (<= 8)!
+// Pass 7: Corotational Finite-Strain Polar Decomposition + J2 von Mises Radial-Return Plasticity (H = 0.03 E, Taylor-Quinney)
+// + SOL-4b Two-Plateau Latent Melting & Reversible Refreezing + SOL-5 Cohesive Fracture!
+// Strictly 8 storage buffers (<= 8 Apple Metal compliant)!
 const VOL_STRESS_PHASE_FRACTURE_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
@@ -1985,6 +2309,27 @@ ${VOL_SHARED_TYPES_WGSL}
 @group(0) @binding(5) var<storage, read> tet_meta: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read_write> tet_state: array<TetState>;
 @group(0) @binding(7) var<storage, read_write> tet_debris: array<TetDebris>;
+@group(0) @binding(8) var<storage, read_write> tet_plast: array<TetPlast>; // [eps_p, q_plast_mw_m3, j_det, 0]
+
+// Quadratically convergent Higham (1986) 3x3 Polar Decomposition F = R * U (4 iters -> <1e-6 orthonormal!)
+fn polar_rotation_3x3(F: mat3x3<f32>) -> mat3x3<f32> {
+  var R = F;
+  for (var it = 0u; it < 4u; it = it + 1u) {
+    let c0 = R[0]; let c1 = R[1]; let c2 = R[2];
+    let cf0 = cross(c1, c2);
+    let cf1 = cross(c2, c0);
+    let cf2 = cross(c0, c1);
+    let det = dot(c0, cf0);
+    if (abs(det) < 1e-6) {
+      return mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    }
+    let inv_d = 1.0 / det;
+    // R^{-T} has columns cf0/det, cf1/det, cf2/det!
+    let R_invT = mat3x3<f32>(cf0 * inv_d, cf1 * inv_d, cf2 * inv_d);
+    R = mat3x3<f32>(0.5 * (R[0] + R_invT[0]), 0.5 * (R[1] + R_invT[1]), 0.5 * (R[2] + R_invT[2]));
+  }
+  return R;
+}
 
 @compute @workgroup_size(64)
 fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -2023,7 +2368,8 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
   var temp_k = t_nodal;
 
   if (regime == 0) {
-    // 1. Exact 3D Strain & Cauchy Stress Tensor from 3D tetrahedral nodal displacements (ZERO P*(R/t)!)
+    // 1. Corotational Finite-Strain Kinematics (F = I + grad u, Polar F = R * U, Biot Strain E = sym(R^T F) - I)!
+    //    Frame-indifferent under arbitrary large rigid rotations (E == 0 on rigid rotation) & exact Lamé at small strain!
     let g1 = tr.r0_v.xyz;
     let g2 = tr.r1_p.xyz;
     let g3 = tr.r2_p.xyz;
@@ -2034,31 +2380,99 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
     let h1 = du1.y * g1 + du2.y * g2 + du3.y * g3;
     let h2 = du1.z * g1 + du2.z * g2 + du3.z * g3;
 
-    let exx = h0.x; let eyy = h1.y; let ezz = h2.z;
-    let exy = 0.5 * (h0.y + h1.x);
-    let exz = 0.5 * (h0.z + h2.x);
-    let eyz = 0.5 * (h1.z + h2.y);
+    // Build deformation gradient F = I + grad(u) in WGSL column-major layout (col k = [F_{0k}, F_{1k}, F_{2k}])
+    let F_mat = mat3x3<f32>(
+      vec3<f32>(1.0 + h0.x, h1.x, h2.x),
+      vec3<f32>(h0.y, 1.0 + h1.y, h2.y),
+      vec3<f32>(h0.z, h1.z, 1.0 + h2.z)
+    );
+    let j_det = dot(F_mat[0], cross(F_mat[1], F_mat[2]));
+    let R_mat = polar_rotation_3x3(F_mat);
+    let U_mat = transpose(R_mat) * F_mat;
+    // Symmetric finite Biot strain E = 0.5 * (U + U^T) - I
+    let exx = U_mat[0].x - 1.0;
+    let eyy = U_mat[1].y - 1.0;
+    let ezz = U_mat[2].z - 1.0;
+    let exy = 0.5 * (U_mat[1].x + U_mat[0].y);
+    let exz = 0.5 * (U_mat[2].x + U_mat[0].z);
+    let eyz = 0.5 * (U_mat[2].y + U_mat[1].z);
 
     let t_ref = 0.25 * (n0.bc_aux.z + n1.bc_aux.z + n2.bc_aux.z + n3.bc_aux.z);
     let eps_th = pr.thermo.x * (t_nodal - t_ref);
-    let el_xx = exx - eps_th;
-    let el_yy = eyy - eps_th;
-    let el_zz = ezz - eps_th;
+
+    // 1b. Coupled Associative J2 Radial-Return Elasto-Plasticity (Subtract stored plastic tensor eps_p from Biot strain!)
+    let pl_prev = tet_plast[e];
+    var ep_xx = clamp(pl_prev.p0.x, -0.35, 0.35);
+    var ep_yy = clamp(pl_prev.p0.y, -0.35, 0.35);
+    var ep_zz = -(ep_xx + ep_yy);
+    var eps_p = clamp(pl_prev.p0.w, 0.0, 2.0);
+    var ep_xy = clamp(pl_prev.p1.x, -0.35, 0.35);
+    var ep_xz = clamp(pl_prev.p1.y, -0.35, 0.35);
+    var ep_yz = clamp(pl_prev.p1.z, -0.35, 0.35);
+
+    let el_xx = exx - eps_th - ep_xx;
+    let el_yy = eyy - eps_th - ep_yy;
+    let el_zz = ezz - eps_th - ep_zz;
+    let el_xy = exy - ep_xy;
+    let el_xz = exz - ep_xz;
+    let el_yz = eyz - ep_yz;
     let tr_el = el_xx + el_yy + el_zz;
 
     let lam = tr.r1_p.w;
     let mu = tr.r2_p.w;
-    let sxx = lam * tr_el + 2.0 * mu * el_xx;
-    let syy = lam * tr_el + 2.0 * mu * el_yy;
-    let szz = lam * tr_el + 2.0 * mu * el_zz;
-    let sxy = 2.0 * mu * exy;
-    let sxz = 2.0 * mu * exz;
-    let syz = 2.0 * mu * eyz;
+    // Elastic trial stress tensor sigma_tr = C : (E_biot - eps_th I - eps_p) in rotated material frame!
+    var sxx = lam * tr_el + 2.0 * mu * el_xx;
+    var syy = lam * tr_el + 2.0 * mu * el_yy;
+    var szz = lam * tr_el + 2.0 * mu * el_zz;
+    var sxy = 2.0 * mu * el_xy;
+    var sxz = 2.0 * mu * el_xz;
+    var syz = 2.0 * mu * el_yz;
 
-    let d1 = sxx - syy;
-    let d2 = syy - szz;
-    let d3 = szz - sxx;
-    vm_mpa = sqrt(max(0.0, 0.5 * (d1 * d1 + d2 * d2 + d3 * d3) + 3.0 * (sxy * sxy + sxz * sxz + syz * syz))) * 1e-6;
+    let p_h = (sxx + syy + szz) / 3.0;
+    let sd_xx = sxx - p_h;
+    let sd_yy = syy - p_h;
+    let sd_zz = szz - p_h;
+    let vm_tr_pa = sqrt(max(0.0, 1.5 * (sd_xx * sd_xx + sd_yy * sd_yy + sd_zz * sd_zz + 2.0 * (sxy * sxy + sxz * sxz + syz * syz))));
+    let vm_tr_mpa = vm_tr_pa * 1e-6;
+
+    // Associative J2 flow rule with isotropic hardening (H = 0.03 * E) + exact Taylor-Quinney dissipation!
+    // Because eps_p feeds back into PCG RHS (f_plast) AND is subtracted from trial strain above,
+    // static load relaxes cleanly onto the yield surface (d_eps_p -> 0, ZERO 1/dt heat pump!)
+    // and unloading retains genuine permanent plastic deformation!
+    var q_plast_mw = 0.0;
+    var d_eps_p = 0.0;
+    let e_young_pa = max(1e6, (mu * (3.0 * lam + 2.0 * mu)) / max(1e5, lam + mu));
+    let h_hard_pa = 0.03 * e_young_pa;
+    let sig_y_pa = max(12.0e6, yield_eff * 1.0e6 + h_hard_pa * eps_p);
+    var vm_ret_pa = vm_tr_pa;
+    if (!is_reversible_freeze && vm_tr_pa > sig_y_pa && mu > 1e6) {
+      d_eps_p = clamp((vm_tr_pa - sig_y_pa) / max(1e6, 3.0 * mu + h_hard_pa), 0.0, 0.20);
+      let flow_fac = (1.5 * d_eps_p) / max(1.0, vm_tr_pa);
+      ep_xx = clamp(ep_xx + flow_fac * sd_xx, -0.35, 0.35);
+      ep_yy = clamp(ep_yy + flow_fac * sd_yy, -0.35, 0.35);
+      ep_zz = -(ep_xx + ep_yy);
+      ep_xy = clamp(ep_xy + flow_fac * sxy, -0.35, 0.35);
+      ep_xz = clamp(ep_xz + flow_fac * sxz, -0.35, 0.35);
+      ep_yz = clamp(ep_yz + flow_fac * syz, -0.35, 0.35);
+      eps_p = min(2.0, eps_p + d_eps_p);
+      vm_ret_pa = max(sig_y_pa, vm_tr_pa - 3.0 * mu * d_eps_p);
+      // Radial return on deviatoric stress while preserving exact hydrostatic pressure p_h!
+      let ret_s = vm_ret_pa / max(1.0, vm_tr_pa);
+      sxx = p_h + sd_xx * ret_s;
+      syy = p_h + sd_yy * ret_s;
+      szz = p_h + sd_zz * ret_s;
+      sxy = sxy * ret_s;
+      sxz = sxz * ret_s;
+      syz = syz * ret_s;
+      // Exact Taylor-Quinney dissipation power (integrates to 0.90 * vm_ret * d_eps_p and vanishes once yielded!)
+      q_plast_mw = clamp(0.90 * vm_ret_pa * (d_eps_p / max(1e-4, dt)) * 1e-6, 0.0, 4000.0);
+    }
+    tet_plast[e] = TetPlast(
+      vec4<f32>(ep_xx, ep_yy, j_det, eps_p),
+      vec4<f32>(ep_xy, ep_xz, ep_yz, q_plast_mw)
+    );
+
+    vm_mpa = vm_ret_pa * 1e-6;
 
     // Exact per-body local cylinder axis circumferential hoop projection (diagnostics only — NEVER computes stress!)
     let bc_ax = u.body_centers[min(31u, tmeta.w)];
@@ -2081,7 +2495,7 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
       sxz * t_hat.x + syz * t_hat.y + szz * t_hat.z
     );
     hoop_mpa = dot(t_hat, st_v) * 1e-6;
-    strain_norm = clamp(vm_mpa / max(12.0, yield_eff), 0.0, 4.0);
+    strain_norm = clamp(vm_tr_mpa / max(12.0, yield_eff), 0.0, 4.0);
 
     // Track live deformed centroid for intact wall collision bounds
     deb.pos_rad = vec4<f32>(rest_c + disp_c, deb.pos_rad.w);
@@ -2090,15 +2504,14 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
     // 2. SOL-4b Exact Two-Plateau Latent-Enthalpy In-Place Melting Transition!
     if (melt_h >= 0.999) {
       regime = 1;
-      let h0 = vol_hash(e * 3u + 1u) - 0.5;
-      let h1 = vol_hash(e * 3u + 2u) - 0.5;
-      deb.vel_mass = vec4<f32>(h0 * 0.65, -0.45, h1 * 0.65, deb.vel_mass.w);
+      tet_plast[e].p1.w = 0.0;
+      deb.vel_mass = vec4<f32>(0.0, 0.0, 0.0, deb.vel_mass.w);
     }
 
-    // 3. SOL-5 Lemaitre Effective-Stress Cohesive Damage & Progressive Continuum Fracture!
-    // Effective stress sigma_eff = sigma / (1-d)^2 on remaining undamaged ligaments prevents artificial softening arrest!
+    // 3. SOL-5 Lemaitre Effective-Stress & J2 Plastic-Strain Cohesive Damage & Progressive Continuum Fracture!
+    // Effective trial stress sigma_eff = sigma_tr / (1-d)^2 on remaining undamaged ligaments prevents softening arrest!
     let stiff_e = max(1e-3, (1.0 - damage) * (1.0 - damage) * (1.0 - 0.98 * melt_h));
-    let vm_eff_mpa = vm_mpa / stiff_e;
+    let vm_eff_mpa = vm_tr_mpa / stiff_e;
     // Exact per-corner Dirichlet anchor check (NOT bitwise OR across corners!)
     let b0 = u32(round(n0.bc_aux.x));
     let b1 = u32(round(n1.bc_aux.x));
@@ -2109,20 +2522,24 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
       let excess = (vm_eff_mpa - yield_eff) / max(12.0, yield_eff);
       let k_over_g = max(0.4, (lam + (2.0 / 3.0) * mu) / max(1e5, mu));
       let pugh_brittle = clamp(1.75 / k_over_g, 0.45, 3.0);
-      damage = clamp(damage + excess * pugh_brittle * dt * 3.5, 0.0, 1.0);
+      damage = clamp(damage + (excess + d_eps_p * 6.0) * pugh_brittle * dt * 3.5, 0.0, 1.0);
       if (damage >= 0.999) {
         regime = 2;
+        tet_plast[e].p1.w = 0.0;
         let d_len = max(1e-5, length(disp_c));
         let out_dir = select(normalize(rel + vec3<f32>(1e-4, 0.2, 0.0)), disp_c / d_len, d_len > 1e-6);
-        let v_burst = clamp(sqrt(max(1.0, (vm_mpa * 1e6) / max(500.0, rho))) * 0.045, 1.5, 16.0);
-        let jx = (vol_hash(e * 5u + 1u) - 0.5) * 0.3;
-        let jy = (vol_hash(e * 5u + 2u) - 0.5) * 0.3;
-        let jz = (vol_hash(e * 5u + 3u) - 0.5) * 0.3;
-        deb.vel_mass = vec4<f32>(normalize(out_dir + vec3<f32>(jx, jy + 0.15, jz)) * v_burst, deb.vel_mass.w);
+        // Exact elastic strain-energy-bounded release: 0.5 * rho * v_burst^2 <= U_elastic (zero hash momentum creation!)
+        let u_el = max(0.0, 0.5 * (
+          sxx * el_xx + syy * el_yy + szz * el_zz
+          + 2.0 * (sxy * el_xy + sxz * el_xz + syz * el_yz)
+        ));
+        let v_burst = min(24.0, sqrt((2.0 * u_el) / max(200.0, rho)));
+        deb.vel_mass = vec4<f32>(out_dir * v_burst, deb.vel_mass.w);
       }
     }
   } else if (regime == 1 && is_reversible_freeze) {
     // Reversible molten FLiBe Freeze Plug refreezes strictly when exact nodal enthalpy releases all latent heat!
+    tet_plast[e].p1.w = 0.0;
     temp_k = t_nodal;
     if (melt_h <= 0.02 && t_nodal <= t_melt) {
       regime = 0;
@@ -2131,6 +2548,7 @@ fn vol_eval_stress_phase_fracture(@builtin(global_invocation_id) gid: vec3<u32>)
       deb.vel_mass = vec4<f32>(0.0, 0.0, 0.0, deb.vel_mass.w);
     }
   } else if (regime > 0) {
+    tet_plast[e].p1.w = 0.0;
     let role = min(3u, tmeta.y);
     let t_sink = role_vec4_get(u.role_sink_t, role);
     if (regime == 2 && (melt_h >= 0.999 || t_nodal >= t_melt)) {
@@ -2164,6 +2582,7 @@ ${VOL_SHARED_TYPES_WGSL}
 
 var<workgroup> sh_pos: array<vec4<f32>, 64>; // xyz = pos, w = rad
 var<workgroup> sh_vel: array<vec4<f32>, 64>; // xyz = vel, w = regime_f32
+var<workgroup> sh_mass: array<f32, 64>;      // exact per-tet mass m_j [kg] for Newton's 3rd Law!
 
 @compute @workgroup_size(64)
 fn vol_step_debris_contacts(
@@ -2186,19 +2605,23 @@ fn vol_step_debris_contacts(
   var pos = deb.pos_rad.xyz;
   let rad = max(0.04, deb.pos_rad.w);
   var vel = deb.vel_mass.xyz;
+  let mass_i = max(1e-3, deb.vel_mass.w);
+  let inv_mass_i = 1.0 / mass_i;
   let dt = clamp(u.step_p.x, 1e-4, 0.12);
   var acc = vec3<f32>(0.0, select(0.0, u.step_p.z, is_free), 0.0);
 
-  // Tiled 64-element shared-memory pairwise contact loop against ALL intact walls AND ALL other debris!
+  // Tiled 64-element shared-memory pairwise contact loop with EXACT Newton's 3rd Law (F_ij = -F_ji, a_i = F_ij / m_i)!
   let n_tiles = (n_tets + 63u) / 64u;
   for (var tile = 0u; tile < n_tiles; tile = tile + 1u) {
     let j = tile * 64u + lidx;
     if (j < n_tets) {
       sh_pos[lidx] = debris_in[j].pos_rad;
       sh_vel[lidx] = vec4<f32>(debris_in[j].vel_mass.xyz, tet_state[j].s1.x);
+      sh_mass[lidx] = max(1e-3, debris_in[j].vel_mass.w);
     } else {
       sh_pos[lidx] = vec4<f32>(1e9, 1e9, 1e9, 0.0);
       sh_vel[lidx] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+      sh_mass[lidx] = 1.0;
     }
     workgroupBarrier();
 
@@ -2218,13 +2641,25 @@ fn vol_step_debris_contacts(
           let other_reg = i32(round(vj.w));
           let rel_v = vel - vj.xyz;
           let vn = dot(rel_v, nrm);
-          // Stiffer penalty against intact solid machine walls (other_reg == 0); viscous liquid vs elastic shard!
-          let k_n = select(420.0, 950.0, other_reg == 0);
-          let c_d = select(14.0, 22.0, regime == 1);
-          acc = acc + nrm * (k_n * pen - min(0.0, vn) * c_d);
-          // Tangential Coulomb friction / liquid shear drag
+          let mass_j = sh_mass[k];
+          // Exact symmetric reduced mass m_eff = (m_i * m_j) / (m_i + m_j) for free-free pairs -> F_ij = -F_ji!
+          let m_eff = select((mass_i * mass_j) / (mass_i + mass_j), mass_i, other_reg == 0);
+          let any_liq = (regime == 1) || (other_reg == 1);
+          let omega_n = select(32.0, 44.0, other_reg == 0);
+          let zeta = select(0.55, 0.85, any_liq);
+          let k_n = m_eff * omega_n * omega_n;
+          let c_n = 2.0 * zeta * omega_n * m_eff;
+          // Strictly repulsive, symmetric normal force F_n >= 0
+          let f_n = max(0.0, k_n * pen - vn * c_n);
+          // Symmetric Coulomb-bounded tangential friction force F_t = -F_t(j, i)
           let vt = rel_v - nrm * vn;
-          acc = acc - vt * select(3.5, 8.0, regime == 1);
+          let vt_len = length(vt);
+          let mu_t = select(0.35, 0.18, any_liq);
+          let c_t = 0.9 * omega_n * m_eff;
+          let f_t_mag = min(mu_t * f_n, c_t * vt_len);
+          let f_t = select(vec3<f32>(0.0), -(vt / vt_len) * f_t_mag, vt_len > 1e-6);
+          let f_ij = nrm * f_n + f_t;
+          acc = acc + f_ij * inv_mass_i;
         }
       }
     }
@@ -2233,8 +2668,12 @@ fn vol_step_debris_contacts(
 
   if (is_valid) {
     if (is_free) {
-      let drag = select(0.965, 0.985, regime == 2);
-      vel = (vel + clamp(acc, vec3<f32>(-280.0), vec3<f32>(280.0)) * dt) * drag;
+      // Physical dt-independent viscous drag exp(-gamma * dt) (zero per-substep magic multiplier!)
+      let gamma_drag = select(0.18, 0.45, regime == 1);
+      let dv = acc * dt;
+      let dv_len = length(dv);
+      let dv_safe = select(dv, dv * (35.0 / dv_len), dv_len > 35.0);
+      vel = (vel + dv_safe) * exp(-gamma_drag * dt);
       pos = pos + vel * dt;
 
       let floor_y = u.step_p.y;
@@ -2243,8 +2682,10 @@ fn vol_step_debris_contacts(
         if (vel.y < 0.0) {
           vel.y = -vel.y * select(0.12, 0.30, regime == 2);
         }
-        vel.x = vel.x * 0.78;
-        vel.z = vel.z * 0.78;
+        let mu_f = select(0.55, 0.35, regime == 2);
+        let floor_damp = exp(-mu_f * 8.0 * dt);
+        vel.x = vel.x * floor_damp;
+        vel.z = vel.z * floor_damp;
       }
       debris_out[e] = TetDebris(vec4<f32>(pos, rad), vec4<f32>(vel, deb.vel_mass.w));
     } else {
@@ -2254,8 +2695,8 @@ fn vol_step_debris_contacts(
 }
 `;
 
-// Pass 9: Cooperative GPU 2-Way Feedback & Exact 9-Limb 2^-149 Conserved Mass Ledger Reduction!
-// 5 storage buffers (<= 8), `@workgroup_size(64)`!
+// Pass 9: Cooperative GPU 2-Way Feedback & NON-TAUTOLOGICAL Exact 9-Limb 2^-149 Cross-Phase Stoichiometric Mass Ledger!
+// 7 storage buffers (<= 8), `@workgroup_size(64)`, workgroup memory = 12,544 B (<= 16,384 B)!
 const VOL_REDUCE_FEEDBACK_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
@@ -2265,7 +2706,9 @@ ${createSphExactMassWgsl(SPH_EXACT_THERMAL_ENERGY_FORMAT)}
 @group(0) @binding(2) var<storage, read> tet_rest: array<TetRest>;
 @group(0) @binding(3) var<storage, read> tet_state: array<TetState>;
 @group(0) @binding(4) var<storage, read> tet_debris: array<TetDebris>;
-@group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 12 vec4s (0..7 floats, 8..10 exact mass words packed!)
+@group(0) @binding(5) var<storage, read_write> feedback_out: array<vec4<f32>>; // 16 vec4s = 256 bytes
+@group(0) @binding(6) var<storage, read> tet_plast: array<TetPlast>;
+@group(0) @binding(7) var<storage, read> tet_phase_mass: array<vec4<u32>>;     // [q_solid_mg, q_h2_mg, q_steam_rem_mg, q_solid_rest_mg]
 
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // maxT, maxVM, maxHoop0, maxOx
 var<workgroup> sh_c0: array<vec4<f32>, 64>; // solidCnt, meltCnt, fracCnt, h2Moles
@@ -2274,8 +2717,10 @@ var<workgroup> sh_rs: array<vec4<f32>, 64>; // roleMaxVM[0..3]
 var<workgroup> sh_ri: array<vec4<f32>, 64>; // roleIntactCnt[0..3]
 var<workgroup> sh_rb: array<vec4<f32>, 64>; // roleBreachAreaM2[0..3]
 var<workgroup> sh_misc: array<vec4<f32>, 64>; // sumHoop0, cnt0, detachedMassKg, totalMassKg
-var<workgroup> sh_yr: array<vec4<f32>, 64>;   // maxYieldRatioGlobal, maxYieldRatioRole0, 0, 0
-var<workgroup> sh_em: array<ExactMass, 64>;   // Exact 9-limb 2^-149 integer total mass ledger!
+var<workgroup> sh_yr: array<vec4<f32>, 64>;   // maxYieldRatioGlobal, maxYieldRatioRole0, oxideGainKg, h2MassKg
+var<workgroup> sh_pm: array<vec4<f32>, 64>;   // intactSolidMassKg, moltenMassKg, shardMassKg, steamConsumedMassKg
+var<workgroup> sh_pl: array<vec4<f32>, 64>;   // maxPlasticStrain, maxPlasticHeatMWm3, minDetJ, maxDetJ
+var<workgroup> sh_em: array<ExactMass, 64>;   // Exact 9-limb 2^-149 cross-phase stoichiometric mass ledger!
 
 @compute @workgroup_size(64)
 fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
@@ -2290,6 +2735,8 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
   var rb = vec4<f32>(0.0);
   var misc = vec4<f32>(0.0);
   var yr = vec4<f32>(0.0);
+  var pm = vec4<f32>(0.0);
+  var pl_r = vec4<f32>(0.0, 0.0, 10.0, 0.0);
   var em_acc: ExactMass;
 
   var i = lid;
@@ -2299,6 +2746,8 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let role = min(3u, tmeta.y);
     let st = tet_state[i];
     let deb = tet_debris[i];
+    let pl = tet_plast[i];
+    let ph_q = tet_phase_mass[i];
     let vol = tet_rest[i].r0_v.w;
     let reg = i32(round(st.s1.x));
     let t_k = st.s0.x;
@@ -2307,24 +2756,50 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let ox = st.s0.w;
     let mass = deb.vel_mass.w;
     let y_rat = st.s1.w;
+    let j_det = select(1.0, pl.p0.z, pl.p0.z > 0.01);
+    let q_plast_act = select(0.0, pl.p1.w, reg == 0);
+    pl_r = vec4<f32>(max(pl_r.x, pl.p0.w), max(pl_r.y, q_plast_act), min(pl_r.z, j_det), max(pl_r.w, j_det));
 
-    // Exact 9-limb 2^-149 binary-dyadic mass sum across ALL regimes (solid + liquid + shard)!
-    let em_one = em_from_f32_bits(bitcast<u32>(mass));
-    if (em_one.error == 0u) {
-      em_acc = em_add(em_acc, em_one.value).value;
+    // NON-TAUTOLOGICAL Cross-Phase Exact 9-Limb 2^-149 Mass Ledger:
+    // Splits each 32-bit integer-milligram phase accumulator into exact 16-bit (hi * 65536 + lo) pairs
+    // and sums q_solid_live + q_h2_gas + q_steam_rem directly — ZERO algebraic (a + b - b) cancellation!
+    let hi_sol = em_from_f32_bits(bitcast<u32>(f32(ph_q.x >> 16u) * 65536.0));
+    let lo_sol = em_from_f32_bits(bitcast<u32>(f32(ph_q.x & 0xffffu)));
+    let hi_h2 = em_from_f32_bits(bitcast<u32>(f32(ph_q.y >> 16u) * 65536.0));
+    let lo_h2 = em_from_f32_bits(bitcast<u32>(f32(ph_q.y & 0xffffu)));
+    let hi_stm = em_from_f32_bits(bitcast<u32>(f32(ph_q.z >> 16u) * 65536.0));
+    let lo_stm = em_from_f32_bits(bitcast<u32>(f32(ph_q.z & 0xffffu)));
+    if ((hi_sol.error | lo_sol.error | hi_h2.error | lo_h2.error | hi_stm.error | lo_stm.error) == 0u) {
+      let e_sol = em_add(hi_sol.value, lo_sol.value).value;
+      let e_h2 = em_add(hi_h2.value, lo_h2.value).value;
+      let e_stm = em_add(hi_stm.value, lo_stm.value).value;
+      let e_tot = em_add(em_add(e_sol, e_h2).value, e_stm).value;
+      em_acc = em_add(em_acc, e_tot).value;
     }
+
+    let is_zr = (tmeta.z & 16u) != 0u;
+    let m_o_bound = select(0.0, f32(ph_q.x - min(ph_q.x, ph_q.w)) * 1.0e-6, is_zr);
+    let m_h2_prod = f32(ph_q.y) * 1.0e-6;
+    let m_steam_cons = select(0.0, f32(50000000u - min(50000000u, ph_q.z)) * 1.0e-6, is_zr);
+    let m_solid_live = f32(ph_q.x) * 1.0e-6;
 
     m0 = vec4<f32>(max(m0.x, t_k), max(m0.y, vm), max(m0.z, select(0.0, abs(hoop), role == 0u)), max(m0.w, ox));
     if (reg == 0) {
       yr.x = max(yr.x, y_rat);
       if (role == 0u) { yr.y = max(yr.y, y_rat); }
     }
+    yr.z = yr.z + m_o_bound;
+    yr.w = yr.w + m_h2_prod;
+    pm.x = pm.x + select(0.0, m_solid_live, reg == 0);
+    pm.y = pm.y + select(0.0, m_solid_live, reg == 1);
+    pm.z = pm.z + select(0.0, m_solid_live, reg == 2);
+    pm.w = pm.w + m_steam_cons;
+
     c0.x = c0.x + select(0.0, 1.0, reg == 0);
     c0.y = c0.y + select(0.0, 1.0, reg == 1);
     c0.z = c0.z + select(0.0, 1.0, reg == 2);
-    // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2: 2 mol H2 per mol oxidized Zr (91.224 g/mol, 3% cladding skin)
-    let is_zr = (tmeta.z & 16u) != 0u;
-    c0.w = c0.w + select(0.0, ox * 0.03 * mass * (2000.0 / 91.224), is_zr);
+    // Exact H2 moles from live mutated H2 gas mass accumulator (1 mg = 1e-3 g; 2.01588 g/mol H2)
+    c0.w = c0.w + select(0.0, (f32(ph_q.y) * 1.0e-3) / 2.01588, is_zr);
 
     // Cross-sectional breach area ~ V^(2/3) for any melted/fractured tetrahedron!
     let area_b = select(0.0, pow(max(1e-9, vol), 0.6666667), reg > 0);
@@ -2342,14 +2817,14 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       rt.w = max(rt.w, t_k); rs.w = max(rs.w, vm);
       ri.w = ri.w + select(0.0, 1.0, reg == 0); rb.w = rb.w + area_b;
     }
-    misc.z = misc.z + select(0.0, mass, reg > 0);
+    misc.z = misc.z + select(0.0, mass + m_o_bound, reg > 0);
     misc.w = misc.w + mass;
 
     i = i + 64u;
   }
 
   sh_m0[lid] = m0; sh_c0[lid] = c0; sh_rt[lid] = rt; sh_rs[lid] = rs;
-  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_em[lid] = em_acc;
+  sh_ri[lid] = ri; sh_rb[lid] = rb; sh_misc[lid] = misc; sh_yr[lid] = yr; sh_pm[lid] = pm; sh_pl[lid] = pl_r; sh_em[lid] = em_acc;
   workgroupBarrier();
 
   var stride = 32u;
@@ -2363,7 +2838,13 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
       sh_ri[lid] = sh_ri[lid] + sh_ri[lid + stride];
       sh_rb[lid] = sh_rb[lid] + sh_rb[lid + stride];
       sh_misc[lid] = sh_misc[lid] + sh_misc[lid + stride];
-      sh_yr[lid] = max(sh_yr[lid], sh_yr[lid + stride]);
+      let y0 = sh_yr[lid];
+      let y1 = sh_yr[lid + stride];
+      sh_yr[lid] = vec4<f32>(max(y0.x, y1.x), max(y0.y, y1.y), y0.z + y1.z, y0.w + y1.w);
+      sh_pm[lid] = sh_pm[lid] + sh_pm[lid + stride];
+      let p0 = sh_pl[lid];
+      let p1 = sh_pl[lid + stride];
+      sh_pl[lid] = vec4<f32>(max(p0.x, p1.x), max(p0.y, p1.y), min(p0.z, p1.z), max(p0.w, p1.w));
       sh_em[lid] = em_add(sh_em[lid], sh_em[lid + stride]).value;
     }
     workgroupBarrier();
@@ -2383,22 +2864,26 @@ fn vol_reduce_feedback(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     feedback_out[5] = sh_rb[0];
     feedback_out[6] = vec4<f32>(avg_hoop0, sh_misc[0].z, sh_misc[0].w, 0.0);
     feedback_out[7] = vec4<f32>(sf_min, sh_yr[0].x, sh_yr[0].y, 0.0);
-    // Pack exact 9-limb 2^-149 mass ledger words (bitcast<f32>) into feedback_out[8..10]
+    // Pack exact 9-limb 2^-149 cross-phase stoichiometric mass ledger words into feedback_out[8..10]
     let em = sh_em[0];
     feedback_out[8] = vec4<f32>(bitcast<f32>(em.words[0]), bitcast<f32>(em.words[1]), bitcast<f32>(em.words[2]), bitcast<f32>(em.words[3]));
     feedback_out[9] = vec4<f32>(bitcast<f32>(em.words[4]), bitcast<f32>(em.words[5]), bitcast<f32>(em.words[6]), bitcast<f32>(em.words[7]));
     feedback_out[10] = vec4<f32>(bitcast<f32>(em.words[8]), 0.0, 0.0, 0.0);
+    feedback_out[11] = vec4<f32>(0.0, 0.0, sh_yr[0].z, sh_yr[0].w); // [pcgConv, bbNormSq, oxideGainKg, h2MassKg]
+    feedback_out[12] = sh_pm[0];                                    // [intactMassKg, moltenMassKg, shardMassKg, steamConsumedKg]
+    feedback_out[13] = sh_pl[0];                                    // [maxPlasticStrain, maxPlasticHeatMWm3, minDetJ, maxDetJ]
   }
 }
 `;
 
-// Also reduce max nodal displacement cleanly (3 storage buffers <= 8, `@workgroup_size(64)`)
+// Also reduce max nodal displacement + copy PCG residual metrics cleanly (3 storage buffers <= 8, `@workgroup_size(64)`)
 const VOL_REDUCE_NODE_DISP_WGSL = /* wgsl */ `
 ${VOL_SHARED_TYPES_WGSL}
 
 @group(0) @binding(0) var<uniform> u: VolUniforms;
 @group(0) @binding(1) var<storage, read> nodes: array<FeaNode>;
-@group(0) @binding(2) var<storage, read_write> feedback_out: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> scalars: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> feedback_out: array<vec4<f32>>;
 
 var<workgroup> sh_d: array<vec4<f32>, 64>; // x = maxDispM, y = maxRadMm, z = sumRadMm, w = cnt
 
@@ -2453,7 +2938,151 @@ fn vol_reduce_node_disp(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     feedback_out[6].w = sh_d[0].x;
     feedback_out[10].y = avg_r;
     feedback_out[10].z = sh_d[0].y;
+    feedback_out[10].w = scalars[1].z; // pcgRelResidual = ||r||/||b||
+    feedback_out[11].x = scalars[1].w; // pcgConverged (1.0 if relRes <= 1e-2 or ||b||^2 <= 1e-18)
+    feedback_out[11].y = scalars[1].x; // bbNormSq = ||b||^2
   }
+}
+`;
+
+// Pass 10: Canonical GPU 3D Intact-Tet Breach & Containment Occupancy Grid (32x24x24 = 18,432 voxels)!
+// Rasterizes ONLY live deformed `regime == 0` intact boundary triangles into `solid_wall_grid`
+// (`vec4(outward_nrm_x, nrm_y, nrm_z, T_wall_K)`), leaving melted/fractured regions strictly `0.0`
+// so WCSPH fluid & PIC plasma physically flood/vent/drain through REAL 3D geometric breach holes!
+// 6 storage buffers (<= 8), `@workgroup_size(64)`!
+const VOL_SOLID_WALL_GRID_WGSL = /* wgsl */ `
+${VOL_SHARED_TYPES_WGSL}
+
+@group(0) @binding(0) var<uniform> u: VolUniforms;
+@group(0) @binding(1) var<storage, read> nodes: array<FeaNode>;
+@group(0) @binding(2) var<storage, read> tri_idx: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> tri_tet: array<u32>;
+@group(0) @binding(4) var<storage, read> tet_state: array<TetState>;
+@group(0) @binding(5) var<storage, read_write> wall_acc: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> solid_wall_grid: array<vec4<f32>>;
+
+fn closest_pt_tri_wg(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+  let ab = b - a;
+  let ac = c - a;
+  let ap = p - a;
+  let d1 = dot(ab, ap);
+  let d2 = dot(ac, ap);
+  if (d1 <= 0.0 && d2 <= 0.0) { return a; }
+  let bp = p - b;
+  let d3 = dot(ab, bp);
+  let d4 = dot(ac, bp);
+  if (d3 >= 0.0 && d4 <= d3) { return b; }
+  let vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+    let v = d1 / max(1e-12, d1 - d3);
+    return a + v * ab;
+  }
+  let cp = p - c;
+  let d5 = dot(ab, cp);
+  let d6 = dot(ac, cp);
+  if (d6 >= 0.0 && d5 <= d6) { return c; }
+  let vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+    let w = d2 / max(1e-12, d2 - d6);
+    return a + w * ac;
+  }
+  let va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+    let w = (d4 - d3) / max(1e-12, (d4 - d3) + (d5 - d6));
+    return b + w * (c - b);
+  }
+  let denom = 1.0 / max(1e-12, va + vb + vc);
+  let v = vb * denom;
+  let w = vc * denom;
+  return a + ab * v + ac * w;
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= 18432u) { return; }
+  atomicStore(&wall_acc[idx], 0u);
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_raster(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let ti = gid.x;
+  if (ti >= u.counts.z) { return; }
+  let e = tri_tet[ti];
+  if (e >= u.counts.y) { return; }
+  let reg = i32(round(tet_state[e].s1.x));
+  // Melted (regime == 1) and fractured (regime == 2) tetrahedra DO NOT rasterize -> REAL 3D BREACH HOLE!
+  if (reg != 0) { return; }
+
+  let tri = tri_idx[ti];
+  let n0 = nodes[tri.x];
+  let n1 = nodes[tri.y];
+  let n2 = nodes[tri.z];
+  let p0 = n0.rest_m.xyz + n0.disp_t.xyz;
+  let p1 = n1.rest_m.xyz + n1.disp_t.xyz;
+  let p2 = n2.rest_m.xyz + n2.disp_t.xyz;
+  let t_wall = clamp((n0.disp_t.w + n1.disp_t.w + n2.disp_t.w) * 0.3333333, 1.8, 6500.0);
+  let t_u32 = max(1u, u32(round(t_wall * 8.0)));
+
+  let g_min = solid_wall_grid[18432u].xyz;
+  let g_max = solid_wall_grid[18433u].xyz;
+  let g_ext = max(vec3<f32>(1e-4), g_max - g_min);
+  let cell_sz = g_ext / vec3<f32>(32.0, 24.0, 24.0);
+  let half_diag = 0.62 * length(cell_sz);
+  let rad2 = half_diag * half_diag;
+
+  let bmin = min(p0, min(p1, p2)) - cell_sz * 0.55;
+  let bmax = max(p0, max(p1, p2)) + cell_sz * 0.55;
+  let u0 = clamp((bmin - g_min) / g_ext, vec3<f32>(0.0), vec3<f32>(0.9999));
+  let u1 = clamp((bmax - g_min) / g_ext, vec3<f32>(0.0), vec3<f32>(0.9999));
+  let ix0 = min(31u, u32(u0.x * 32.0));
+  let iy0 = min(23u, u32(u0.y * 24.0));
+  let iz0 = min(23u, u32(u0.z * 24.0));
+  let ix1 = min(31u, min(ix0 + 7u, u32(u1.x * 32.0)));
+  let iy1 = min(23u, min(iy0 + 7u, u32(u1.y * 24.0)));
+  let iz1 = min(23u, min(iz0 + 7u, u32(u1.z * 24.0)));
+
+  for (var iz = iz0; iz <= iz1; iz = iz + 1u) {
+    let cz = g_min.z + (f32(iz) + 0.5) * cell_sz.z;
+    for (var iy = iy0; iy <= iy1; iy = iy + 1u) {
+      let cy = g_min.y + (f32(iy) + 0.5) * cell_sz.y;
+      for (var ix = ix0; ix <= ix1; ix = ix + 1u) {
+        let cx = g_min.x + (f32(ix) + 0.5) * cell_sz.x;
+        let pc = vec3<f32>(cx, cy, cz);
+        let q = closest_pt_tri_wg(pc, p0, p1, p2);
+        let d = pc - q;
+        if (dot(d, d) <= rad2) {
+          let vidx = (iz * 24u + iy) * 32u + ix;
+          atomicMax(&wall_acc[vidx], t_u32);
+        }
+      }
+    }
+  }
+}
+
+@compute @workgroup_size(64)
+fn vol_wall_grid_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= 18432u) { return; }
+  let tv = atomicLoad(&wall_acc[idx]);
+  if (tv == 0u) {
+    solid_wall_grid[idx] = vec4<f32>(0.0);
+    return;
+  }
+  let ix = idx & 31u;
+  let iy = (idx >> 5u) % 24u;
+  let iz = idx / (32u * 24u);
+  let oxm = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + iy) * 32u + (ix - 1u)]) > 0u), ix > 0u);
+  let oxp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + iy) * 32u + (ix + 1u)]) > 0u), ix < 31u);
+  let oym = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + (iy - 1u)) * 32u + ix]) > 0u), iy > 0u);
+  let oyp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[(iz * 24u + (iy + 1u)) * 32u + ix]) > 0u), iy < 23u);
+  let ozm = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[((iz - 1u) * 24u + iy) * 32u + ix]) > 0u), iz > 0u);
+  let ozp = select(0.0, select(0.0, 1.0, atomicLoad(&wall_acc[((iz + 1u) * 24u + iy) * 32u + ix]) > 0u), iz < 23u);
+  // Outward occupancy gradient pointing from intact solid into open fluid/plasma
+  let g = vec3<f32>(oxm - oxp, oym - oyp, ozm - ozp);
+  let gl = length(g);
+  let nrm = select(vec3<f32>(0.0), g / gl, gl > 1e-4);
+  solid_wall_grid[idx] = vec4<f32>(nrm, f32(tv) * 0.125);
 }
 `;
 
@@ -2514,7 +3143,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
   const uniformBuf = makeBuf('u', 672, GPU_BUF.UNIFORM | GPU_BUF.COPY_DST);
   const nodeBuf = makeBuf('nodes', assembly.nodeInitBuf, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
-  const pcgBuf = makeBuf('pcg', N * 128, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
+  const pcgBuf = makeBuf('pcg', N * 176, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
   const wgDotsBuf = makeBuf('wg-dots', nodeWgs * 16, GPU_BUF.STORAGE);
   const scalarsBuf = makeBuf('scalars', 32, GPU_BUF.STORAGE);
   const tetIdxBuf = makeBuf('tet-idx', assembly.tetIdxBuf);
@@ -2522,6 +3151,8 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const tetRestBuf = makeBuf('tet-rest', assembly.tetRestBuf);
   const tetPropsBuf = makeBuf('tet-props', E * 32, GPU_BUF.STORAGE);
   const tetStateBuf = makeBuf('tet-state', assembly.tetStateInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
+  const tetPlastBuf = makeBuf('tet-plast', E * 32, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
+  const tetPhaseMassBuf = makeBuf('tet-phase-mass', assembly.tetPhaseMassInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
   const tetDebrisBufA = makeBuf('tet-debris-a', assembly.tetDebrisInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
   const tetDebrisBufB = makeBuf('tet-debris-b', assembly.tetDebrisInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
   const tetCentroidsF32 = new Float32Array(Math.max(1, E) * 4);
@@ -2541,13 +3172,44 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const nodeTetListBuf = makeBuf('node-tet-list', assembly.nodeTetList);
   const nodeTriOffBuf = makeBuf('node-tri-off', assembly.nodeTriOff);
   const nodeTriListBuf = makeBuf('node-tri-list', assembly.nodeTriList);
-  const feedbackBuf = makeBuf('feedback', 192, GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST);
-  const feedbackReadBuf = makeBuf('feedback-read', 192, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
+  const feedbackBuf = makeBuf('feedback', 256, GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST);
+  const feedbackReadBuf = makeBuf('feedback-read', 256, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
   const a3CtrlReadBuf = makeBuf('a3-ctrl-read', 48, GPU_BUF.MAP_READ | GPU_BUF.COPY_DST);
 
-  // ---- Build Pipelines (ALL <= 7 storage buffers, ALL @workgroup_size(64)!) ----
+  // Compute exact assembly world AABB (padded by 0.45 m) for canonical 3D Intact-Tet Breach & Containment Grid!
+  const wallGridMin = [Infinity, Infinity, Infinity];
+  const wallGridMax = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < N; i += 1) {
+    const x = assembly.nodeInitBuf[i * 16 + 0];
+    const y = assembly.nodeInitBuf[i * 16 + 1];
+    const z = assembly.nodeInitBuf[i * 16 + 2];
+    if (x < wallGridMin[0]) wallGridMin[0] = x;
+    if (y < wallGridMin[1]) wallGridMin[1] = y;
+    if (z < wallGridMin[2]) wallGridMin[2] = z;
+    if (x > wallGridMax[0]) wallGridMax[0] = x;
+    if (y > wallGridMax[1]) wallGridMax[1] = y;
+    if (z > wallGridMax[2]) wallGridMax[2] = z;
+  }
+  for (let d = 0; d < 3; d += 1) {
+    if (!Number.isFinite(wallGridMin[d])) { wallGridMin[d] = -5.0; wallGridMax[d] = 5.0; }
+    wallGridMin[d] -= 0.45;
+    wallGridMax[d] += 0.45;
+  }
+  const wallGridInit = new Float32Array((SOLID_WALL_GRID_VOXELS + 2) * 4);
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 0] = wallGridMin[0];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 1] = wallGridMin[1];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 2] = wallGridMin[2];
+  wallGridInit[SOLID_WALL_GRID_VOXELS * 4 + 3] = SOLID_WALL_GRID_NX;
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 0] = wallGridMax[0];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 1] = wallGridMax[1];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 2] = wallGridMax[2];
+  wallGridInit[(SOLID_WALL_GRID_VOXELS + 1) * 4 + 3] = SOLID_WALL_GRID_NY * 256 + SOLID_WALL_GRID_NZ;
+  const wallAccBuf = makeBuf('wall-acc', SOLID_WALL_GRID_VOXELS * 4, GPU_BUF.STORAGE | GPU_BUF.COPY_DST);
+  const solidWallGridBuf = makeBuf('solid-wall-grid', wallGridInit, GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC);
+
+  // ---- Build Pipelines (ALL <= 8 storage buffers, ALL @workgroup_size(64)!) ----
   const mkPipe = (key, code, entryPoint, types) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-vol-solids-${key}.v8`,
+    cacheKey: `ulg-vol-solids-${key}.v15`,
     label: `${label}-${key}`,
     code,
     entryPoint,
@@ -2557,11 +3219,13 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   const pPackA3 = mkPipe('pack-a3', VOL_PACK_A3_WGSL, 'pack_tet_a3_members',
     ['uniform', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
   const pApplyA3 = mkPipe('apply-a3', VOL_APPLY_A3_PROPS_WGSL, 'apply_a3_props_and_ox',
-    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage']);
   const pThermPre = mkPipe('therm-pre', VOL_THERMAL_AND_PRECOND_WGSL, 'vol_step_thermal_and_tet_rhs',
     ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
   const pDepHeat = mkPipe('dep-heat', VOL_DEPOSIT_HEAT_WGSL, 'vol_add_tet_heat_sources',
-    ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage']);
+    ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage']);
+  const pPlastRhs = mkPipe('plast-rhs', VOL_PLASTIC_RHS_WGSL, 'vol_add_plastic_eigenstrain_rhs',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
   const pBoundTract = mkPipe('bound-tract', VOL_BOUNDARY_TRACTION_WGSL, 'vol_add_boundary_tractions',
     ['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
   const pPcgInit = mkPipe('pcg-init', VOL_PCG_INIT_AP_WGSL, 'vol_pcg_init',
@@ -2578,14 +3242,22 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     ['uniform', 'storage', 'storage', 'storage', 'storage']);
   const pPcgUpP = mkPipe('pcg-upp', VOL_PCG_OPS_WGSL, 'vol_pcg_update_p',
     ['uniform', 'storage', 'storage', 'storage', 'storage']);
+  const pNewmarkUp = mkPipe('newmark-up', VOL_PCG_OPS_WGSL, 'vol_newmark_update',
+    ['uniform', 'storage', 'storage', 'storage', 'storage']);
   const pStressPhase = mkPipe('stress-phase', VOL_STRESS_PHASE_FRACTURE_WGSL, 'vol_eval_stress_phase_fracture',
-    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'storage']);
   const pDebris = mkPipe('debris', VOL_DEBRIS_CONTACTS_WGSL, 'vol_step_debris_contacts',
     ['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
   const pReduceFb = mkPipe('reduce-fb', VOL_REDUCE_FEEDBACK_WGSL, 'vol_reduce_feedback',
-    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage', 'read-only-storage']);
   const pReduceDisp = mkPipe('reduce-disp', VOL_REDUCE_NODE_DISP_WGSL, 'vol_reduce_node_disp',
-    ['uniform', 'read-only-storage', 'storage']);
+    ['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
+  const pWallClear = mkPipe('wall-clear', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_clear',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const pWallRaster = mkPipe('wall-raster', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_raster',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const pWallResolve = mkPipe('wall-resolve', VOL_SOLID_WALL_GRID_WGSL, 'vol_wall_grid_resolve',
+    ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
 
   // ---- Cached Bind Groups (Zero per-step allocation churn!) ----
   const mkBg = (name, pipe, bufs) => createCachedExplicitBindGroup(device, {
@@ -2595,19 +3267,23 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   });
 
   const bgPackA3 = mkBg('pack-a3', pPackA3, [uniformBuf, tetMetaBuf, tetStateBuf, tetExtLoadBuf, a3Bufs.membersBuf]);
-  const bgApplyA3 = mkBg('apply-a3', pApplyA3, [uniformBuf, a3Bufs.matBuf, tetMetaBuf, a3Bufs.outPropsBuf, tetRestBuf, tetPropsBuf, tetStateBuf, tetExtLoadBuf]);
+  const bgApplyA3 = mkBg('apply-a3', pApplyA3, [uniformBuf, a3Bufs.matBuf, tetMetaBuf, a3Bufs.outPropsBuf, tetRestBuf, tetPropsBuf, tetStateBuf, tetExtLoadBuf, tetPhaseMassBuf]);
   const bgThermPre = mkBg('therm-pre', pThermPre, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, nodeTetOffBuf, nodeTetListBuf, pcgBuf]);
-  const bgDepHeat = mkBg('dep-heat', pDepHeat, [uniformBuf, nodeBuf, tetRestBuf, tetExtLoadBuf, tetPropsBuf, nodeTetOffBuf, nodeTetListBuf]);
+  const bgDepHeat = mkBg('dep-heat', pDepHeat, [uniformBuf, nodeBuf, tetRestBuf, tetExtLoadBuf, tetPropsBuf, nodeTetOffBuf, nodeTetListBuf, tetPlastBuf]);
+  const bgPlastRhs = mkBg('plast-rhs', pPlastRhs, [uniformBuf, tetRestBuf, tetPlastBuf, nodeTetOffBuf, nodeTetListBuf, pcgBuf]);
   const bgBoundTract = mkBg('bound-tract', pBoundTract, [uniformBuf, nodeBuf, triIdxGpuBuf, triGeomBuf, tetExtLoadBuf, nodeTriOffBuf, nodeTriListBuf, pcgBuf]);
   const bgPcg = mkBg('pcg', pPcgInit, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, nodeTetOffBuf, nodeTetListBuf, pcgBuf, wgDotsBuf]);
   const bgPcgOps = mkBg('pcg-ops', pPcgRz0, [uniformBuf, nodeBuf, pcgBuf, wgDotsBuf, scalarsBuf]);
-  const bgStressA = mkBg('stress-a', pStressPhase, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, tetMetaBuf, tetStateBuf, tetDebrisBufA]);
-  const bgStressB = mkBg('stress-b', pStressPhase, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, tetMetaBuf, tetStateBuf, tetDebrisBufB]);
+  const bgStressA = mkBg('stress-a', pStressPhase, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, tetMetaBuf, tetStateBuf, tetDebrisBufA, tetPlastBuf]);
+  const bgStressB = mkBg('stress-b', pStressPhase, [uniformBuf, nodeBuf, tetIdxBuf, tetRestBuf, tetPropsBuf, tetMetaBuf, tetStateBuf, tetDebrisBufB, tetPlastBuf]);
   const bgDebrisAB = mkBg('debris-ab', pDebris, [uniformBuf, tetStateBuf, tetDebrisBufA, tetDebrisBufB]);
   const bgDebrisBA = mkBg('debris-ba', pDebris, [uniformBuf, tetStateBuf, tetDebrisBufB, tetDebrisBufA]);
-  const bgReduceA = mkBg('reduce-a', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufA, feedbackBuf]);
-  const bgReduceB = mkBg('reduce-b', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufB, feedbackBuf]);
-  const bgReduceDisp = mkBg('reduce-disp', pReduceDisp, [uniformBuf, nodeBuf, feedbackBuf]);
+  const bgReduceA = mkBg('reduce-a', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufA, feedbackBuf, tetPlastBuf, tetPhaseMassBuf]);
+  const bgReduceB = mkBg('reduce-b', pReduceFb, [uniformBuf, tetMetaBuf, tetRestBuf, tetStateBuf, tetDebrisBufB, feedbackBuf, tetPlastBuf, tetPhaseMassBuf]);
+  const bgReduceDisp = mkBg('reduce-disp', pReduceDisp, [uniformBuf, nodeBuf, scalarsBuf, feedbackBuf]);
+  const bgWallGrid = mkBg('wall-grid', pWallClear, [uniformBuf, nodeBuf, triIdxRenderBuf, triTetGpuBuf, tetStateBuf, wallAccBuf, solidWallGridBuf]);
+  const triWgs = Math.max(1, Math.ceil(T / 64));
+  const wallGridWgs = Math.ceil(SOLID_WALL_GRID_VOXELS / 64);
 
   // Default boundary conditions (used for convective/ambient sink + standalone load tests)
   const loads = {
@@ -2668,6 +3344,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
   let activeDebrisIsA = true;
   let stepIndex = 0;
   let readInFlight = false;
+  let activeReadPromise = null;
   let disposed = false;
 
   let lastTelemetry = Object.freeze({
@@ -2697,6 +3374,15 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     roleBreachAreaM2: [0, 0, 0, 0],
     totalMassKg: assembly.totalMassKg,
     detachedMassKg: 0,
+    intactSolidMassKg: assembly.totalMassKg,
+    moltenMassKg: 0,
+    fracturedMassKg: 0,
+    oxideOxygenGainKg: 0,
+    h2GasMassKg: 0,
+    steamConsumedMassKg: 0,
+    pcgRelResidual: 0,
+    pcgConverged: true,
+    pcgConvergenceDebt: false,
     exactMassLedgerConserved: true,
     a3Active: true,
     a3FitCount: 0,
@@ -2727,6 +3413,31 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     device.queue.writeBuffer(uniformBuf, 0, uRaw);
   }
 
+  function encodeWallGridUpdate(pass) {
+    pass.setPipeline(pWallClear.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(wallGridWgs);
+
+    pass.setPipeline(pWallRaster.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(triWgs);
+
+    pass.setPipeline(pWallResolve.pipeline);
+    pass.setBindGroup(0, bgWallGrid);
+    pass.dispatchWorkgroups(wallGridWgs);
+  }
+
+  // Immediately populate canonical intact 3D boundary occupancy grid on frame 0 so downstream
+  // WCSPH / PIC solvers see live intact walls on their very first substep!
+  writeUniforms(0.05);
+  {
+    const initEnc = device.createCommandEncoder({ label: `${label}-wall-grid-init` });
+    const initPass = initEnc.beginComputePass({ label: `${label}-wall-grid-init-pass` });
+    encodeWallGridUpdate(initPass);
+    initPass.end();
+    device.queue.submit([initEnc.finish()]);
+  }
+
   let pendingA3Read = false;
 
   /**
@@ -2737,7 +3448,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     if (disposed) return false;
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
     const dtSub = Math.max(0.002, Math.min(0.12, Number(dtS) / nSub));
-    const nIter = Math.max(8, Math.min(64, Math.trunc(iterations)));
+    const nIter = Math.max(8, Math.min(256, Math.trunc(iterations)));
     writeUniforms(dtSub);
 
     const wantRead = Boolean(
@@ -2771,6 +3482,10 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
       pass.setPipeline(pDepHeat.pipeline);
       pass.setBindGroup(0, bgDepHeat);
+      pass.dispatchWorkgroups(nodeWgs);
+
+      pass.setPipeline(pPlastRhs.pipeline);
+      pass.setBindGroup(0, bgPlastRhs);
       pass.dispatchWorkgroups(nodeWgs);
 
       pass.setPipeline(pBoundTract.pipeline);
@@ -2808,7 +3523,12 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
         pass.dispatchWorkgroups(nodeWgs);
       }
 
-      // Exact 3D Cauchy stress, SOL-4b melting/refreezing & SOL-5 cohesive fracture!
+      // Implicit Newmark-beta dynamic nodal velocity & acceleration update!
+      pass.setPipeline(pNewmarkUp.pipeline);
+      pass.setBindGroup(0, bgPcgOps);
+      pass.dispatchWorkgroups(nodeWgs);
+
+      // Corotational Finite-Strain Polar Stress, J2 Plasticity, SOL-4b Melting & SOL-5 Fracture!
       pass.setPipeline(pStressPhase.pipeline);
       pass.setBindGroup(0, activeDebrisIsA ? bgStressA : bgStressB);
       pass.dispatchWorkgroups(tetWgs);
@@ -2821,7 +3541,9 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
       stepIndex += 1;
     }
 
-    // 4. Reduce GPU 2-way feedback struct + exact 9-limb 2^-149 conserved mass ledger!
+    // 4. Update canonical 3D Intact-Tet Breach & Containment Grid + reduce 2-way feedback & 2^-149 cross-phase mass ledger!
+    encodeWallGridUpdate(pass);
+
     pass.setPipeline(pReduceFb.pipeline);
     pass.setBindGroup(0, activeDebrisIsA ? bgReduceA : bgReduceB);
     pass.dispatchWorkgroups(1);
@@ -2833,82 +3555,112 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
 
     if (wantRead) {
       readInFlight = true;
-      enc.copyBufferToBuffer(feedbackBuf, 0, feedbackReadBuf, 0, 192);
+      enc.copyBufferToBuffer(feedbackBuf, 0, feedbackReadBuf, 0, 256);
       enc.copyBufferToBuffer(a3Bufs.controlBuf, 0, a3CtrlReadBuf, 0, 48);
     }
     return wantRead;
   }
 
-  async function finishReadback() {
-    if (!readInFlight) return lastTelemetry;
-    try {
-      await Promise.all([
-        feedbackReadBuf.mapAsync(GPU_BUF.MAP_READ),
-        a3CtrlReadBuf.mapAsync(GPU_BUF.MAP_READ)
-      ]);
-      if (!disposed) {
-        const range = feedbackReadBuf.getMappedRange(0, 192);
-        const f = new Float32Array(range);
-        const u = new Uint32Array(range);
-        const a3c = new Uint32Array(a3CtrlReadBuf.getMappedRange(0, 48));
-        let exactMatch = true;
-        for (let w = 0; w < 9; w += 1) {
-          if (u[32 + w] !== assembly.exactInitialMassWords[w]) { exactMatch = false; break; }
-        }
-        lastTelemetry = Object.freeze({
-          schema: ULG_MACHINE_SOLID_ASSEMBLY_SCHEMA,
-          facility,
-          nodeCount: N,
-          tetCount: E,
-          triCount: T,
-          cellCount: E,
-          maxTempK: f[0],
-          maxVonMisesMPa: f[1],
-          maxHoopRole0MPa: f[2],
-          maxOxideFrac: f[3],
-          solidCellCount: Math.round(f[4]),
-          intactSolidCount: Math.round(f[4]),
-          meltedCellCount: Math.round(f[5]),
-          fracturedCellCount: Math.round(f[6]),
-          h2GeneratedMoles: f[7],
-          roleMaxTempK: [f[8], f[9], f[10], f[11]],
-          roleMaxVonMisesMPa: [f[12], f[13], f[14], f[15]],
-          roleIntactFrac: [f[16], f[17], f[18], f[19]],
-          roleBreachAreaM2: [f[20], f[21], f[22], f[23]],
-          avgHoopMPa: f[24],
-          avgHoopStressMPa: f[24],
-          detachedMassKg: f[25],
-          totalMassKg: f[26],
-          maxDispM: f[27],
-          safetyFactor: f[28] > 0 ? f[28] : 20.0,
-          maxYieldRatio: f[29],
-          role0MaxYieldRatio: f[30],
-          avgRadialExpansionMm: f[41],
-          maxRadialExpansionMm: f[42],
-          exactMassLedgerConserved: exactMatch,
-          a3Active: true,
-          a3DirectEvaluations: a3c[0] || 0,
-          a3CachedLookups: a3c[1] || 0,
-          a3FitCount: a3c[2] || 0,
-          a3RefusedFits: a3c[3] || 0,
-          a3InterfaceRegions: a3c[4] || 0,
-          trueVolumetric3dT4: true,
-          accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
-          scientificValidation: false
-        });
-      }
-      try { feedbackReadBuf.unmap(); } catch {}
-      try { a3CtrlReadBuf.unmap(); } catch {}
-    } catch (err) {
-      if (!disposed && err?.name !== 'AbortError') throw err;
-    } finally {
-      readInFlight = false;
+  async function flushPendingReadback() {
+    if (activeReadPromise) {
+      try { await activeReadPromise; } catch {}
     }
     return lastTelemetry;
   }
 
+  function finishReadback() {
+    if (!readInFlight) return Promise.resolve(lastTelemetry);
+    if (activeReadPromise) return activeReadPromise;
+    activeReadPromise = (async () => {
+      try {
+        await Promise.all([
+          feedbackReadBuf.mapAsync(GPU_BUF.MAP_READ),
+          a3CtrlReadBuf.mapAsync(GPU_BUF.MAP_READ)
+        ]);
+        if (!disposed) {
+          const range = feedbackReadBuf.getMappedRange(0, 256);
+          const f = new Float32Array(range);
+          const u = new Uint32Array(range);
+          const a3c = new Uint32Array(a3CtrlReadBuf.getMappedRange(0, 48));
+          let exactMatch = true;
+          for (let w = 0; w < 9; w += 1) {
+            if (u[32 + w] !== assembly.exactInitialMassWords[w]) { exactMatch = false; break; }
+          }
+          const pcgRelResidual = Number.isFinite(f[43]) ? f[43] : 1.0;
+          const pcgConverged = (f[44] > 0.5) || (pcgRelResidual <= 1e-2);
+          lastTelemetry = Object.freeze({
+            schema: ULG_MACHINE_SOLID_ASSEMBLY_SCHEMA,
+            facility,
+            nodeCount: N,
+            tetCount: E,
+            triCount: T,
+            cellCount: E,
+            maxTempK: f[0],
+            maxVonMisesMPa: f[1],
+            maxHoopRole0MPa: f[2],
+            maxOxideFrac: f[3],
+            solidCellCount: Math.round(f[4]),
+            intactSolidCount: Math.round(f[4]),
+            meltedCellCount: Math.round(f[5]),
+            fracturedCellCount: Math.round(f[6]),
+            h2GeneratedMoles: f[7],
+            roleMaxTempK: [f[8], f[9], f[10], f[11]],
+            roleMaxVonMisesMPa: [f[12], f[13], f[14], f[15]],
+            roleIntactFrac: [f[16], f[17], f[18], f[19]],
+            roleBreachAreaM2: [f[20], f[21], f[22], f[23]],
+            avgHoopMPa: f[24],
+            avgHoopStressMPa: f[24],
+            detachedMassKg: f[25],
+            totalMassKg: f[26],
+            maxDispM: f[27],
+            safetyFactor: f[28] > 0 ? f[28] : 20.0,
+            maxYieldRatio: f[29],
+            role0MaxYieldRatio: f[30],
+            avgRadialExpansionMm: f[41],
+            maxRadialExpansionMm: f[42],
+            pcgRelResidual,
+            pcgConverged,
+            pcgConvergenceDebt: !pcgConverged,
+            oxideOxygenGainKg: f[46],
+            h2GasMassKg: f[47],
+            intactSolidMassKg: f[48],
+            moltenMassKg: f[49],
+            fracturedMassKg: f[50],
+            steamConsumedMassKg: f[51],
+            maxPlasticStrain: f[52],
+            maxPlasticHeatMWm3: f[53],
+            minDetJ: f[54],
+            maxDetJ: f[55],
+            exactMassLedgerConserved: exactMatch,
+            a3Active: true,
+            a3DirectEvaluations: a3c[0] || 0,
+            a3CachedLookups: a3c[1] || 0,
+            a3FitCount: a3c[2] || 0,
+            a3RefusedFits: a3c[3] || 0,
+            a3InterfaceRegions: a3c[4] || 0,
+            trueVolumetric3dT4: true,
+            accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
+            scientificValidation: false
+          });
+        }
+        try { feedbackReadBuf.unmap(); } catch {}
+        try { a3CtrlReadBuf.unmap(); } catch {}
+      } catch (err) {
+        try { if (feedbackReadBuf.mapState === 'mapped') feedbackReadBuf.unmap(); } catch {}
+        try { if (a3CtrlReadBuf.mapState === 'mapped') a3CtrlReadBuf.unmap(); } catch {}
+        if (!disposed && err?.name !== 'AbortError') throw err;
+      } finally {
+        readInFlight = false;
+        activeReadPromise = null;
+      }
+      return lastTelemetry;
+    })();
+    return activeReadPromise;
+  }
+
   async function step({ substeps = 2, dtS = 0.08, iterations = pcgIterations, readTelemetry = false } = {}) {
     if (disposed) return lastTelemetry;
+    if (readTelemetry) await flushPendingReadback();
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const didRead = encodeStep(enc, { substeps, dtS, iterations, requestReadback: readTelemetry });
     device.queue.submit([enc.finish()]);
@@ -2921,12 +3673,14 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     return {
       // Direct 3D volumetric T4 boundary rendering buffers:
       nodeBuf,
+      tetIdxBuf,
       triIdxBuf: triIdxRenderBuf,
       triTetBuf: triTetGpuBuf,
       tetMetaBuf,
       tetStateBuf,
       tetDebrisBuf: activeDebris,
       tetRestBuf,
+      solidWallGridBuf,
       nodeCount: N,
       tetCount: E,
       triCount: T,
@@ -2938,17 +3692,36 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     };
   }
 
+  function getSolidWallGridDescriptor() {
+    return Object.freeze({
+      buffer: solidWallGridBuf,
+      dims: Object.freeze([SOLID_WALL_GRID_NX, SOLID_WALL_GRID_NY, SOLID_WALL_GRID_NZ]),
+      voxelCount: SOLID_WALL_GRID_VOXELS,
+      min: Object.freeze([...wallGridMin]),
+      max: Object.freeze([...wallGridMax])
+    });
+  }
+
   function resetState() {
     if (disposed) return;
     a3Sampler.resetAllRegions();
     device.queue.writeBuffer(nodeBuf, 0, assembly.nodeInitBuf);
+    device.queue.writeBuffer(pcgBuf, 0, new Float32Array(N * 44));
     device.queue.writeBuffer(tetRestBuf, 0, assembly.tetRestBuf);
     device.queue.writeBuffer(tetStateBuf, 0, assembly.tetStateInit);
+    device.queue.writeBuffer(tetPlastBuf, 0, new Float32Array(E * 8));
+    device.queue.writeBuffer(tetPhaseMassBuf, 0, assembly.tetPhaseMassInit);
     device.queue.writeBuffer(tetDebrisBufA, 0, assembly.tetDebrisInit);
     device.queue.writeBuffer(tetDebrisBufB, 0, assembly.tetDebrisInit);
     device.queue.writeBuffer(tetExtLoadBuf, 0, new Float32Array(E * 4));
     activeDebrisIsA = true;
     stepIndex = 0;
+    writeUniforms(0.05);
+    const rstEnc = device.createCommandEncoder({ label: `${label}-wall-grid-reset` });
+    const rstPass = rstEnc.beginComputePass({ label: `${label}-wall-grid-reset-pass` });
+    encodeWallGridUpdate(rstPass);
+    rstPass.end();
+    device.queue.submit([rstEnc.finish()]);
   }
 
   function dispose() {
@@ -2957,11 +3730,11 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     try { a3Sampler.dispose(); } catch {}
     for (const b of [
       uniformBuf, nodeBuf, pcgBuf, wgDotsBuf, scalarsBuf,
-      tetIdxBuf, tetMetaBuf, tetRestBuf, tetPropsBuf, tetStateBuf,
+      tetIdxBuf, tetMetaBuf, tetRestBuf, tetPropsBuf, tetStateBuf, tetPlastBuf, tetPhaseMassBuf,
       tetDebrisBufA, tetDebrisBufB, tetCentroidBuf, tetExtLoadBuf,
       triIdxGpuBuf, triIdxRenderBuf, triGeomBuf, triTetGpuBuf,
       nodeTetOffBuf, nodeTetListBuf, nodeTriOffBuf, nodeTriListBuf,
-      feedbackBuf, feedbackReadBuf, a3CtrlReadBuf
+      feedbackBuf, feedbackReadBuf, a3CtrlReadBuf, wallAccBuf, solidWallGridBuf
     ]) {
       try { b?.destroy(); } catch {}
     }
@@ -2980,6 +3753,7 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     resetState,
     encodeStep,
     finishReadback,
+    flushPendingReadback,
     step,
     getTelemetry: () => lastTelemetry,
     getExternalLoadBuffer: () => tetExtLoadBuf,
@@ -2988,6 +3762,8 @@ export function createMachineSolidAssemblySessionWebGpu(device, {
     getTetMetaBuffer: () => tetMetaBuf,
     getTetDebrisBuffer: () => (activeDebrisIsA ? tetDebrisBufA : tetDebrisBufB),
     getTetStateBuffer: () => tetStateBuf,
+    getSolidWallGridBuffer: () => solidWallGridBuf,
+    getSolidWallGridDescriptor,
     getA3Sampler: () => a3Sampler,
     getResidentSolidRenderBuffers,
     dispose
@@ -3006,7 +3782,7 @@ export function registerMachineSolidAssemblyModule(moduleRegistry) {
     scaleMinM: 1e-3,
     scaleMaxM: 1e2,
     executionMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_VOLUME_TET_MESH,
     fallbackPolicy: LAW_FALLBACK_POLICIES.EXACT_SUBSTEP,
     lawAdapter: MACHINE_SOLID_ASSEMBLY_LAW_ADAPTER,
     stepCapsule: async (capsule = {}, { device } = {}) => {

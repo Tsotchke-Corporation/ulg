@@ -162,6 +162,7 @@ import {
 import { createSphExactMassFormat } from '../../../ulg-gpu-abi/src/sphExactMassInventory.js';
 import { createSphExactMassWgsl } from './sphExactMassWgsl.js';
 import { createSphExactLedgerWgsl } from './sphExactLedgerWgsl.js';
+import { getSphThermalRegionalRadiativeFluxBinding } from './sphThermalRegionalClosureGpu.js';
 
 export const ULG_SCHROEDER_SPATIAL_THERMAL_PROPOSAL_SCHEMA =
   'peercompute.ulg.schroeder-spatial-thermal-proposal.v3';
@@ -1873,6 +1874,102 @@ export function schroederSpatialThermalDeviceRuntimeAllocationOwnership(device) 
     allocationCount: buffers.size,
     buffers: Object.freeze([...buffers])
   });
+}
+
+const SCHROEDER_THERMAL_UNIVERSAL_A3_OVERLAY_WGSL = /* wgsl */ `
+struct ThermalA3OverlayParams {
+  particle_count: u32,
+  material_count: u32,
+  response_count: u32,
+  conduction_support_profile_id: u32,
+};
+
+@group(0) @binding(0) var<uniform> thermal_params: ThermalA3OverlayParams;
+@group(0) @binding(1) var<storage, read_write> thermal_derived: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> thermal_conductivity_sidecar: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> a3_radiative_flux: array<vec4<f32>>;
+
+const A3_DERIVED_HEADER_WORDS: u32 = ${SCHROEDER_SPATIAL_THERMAL_DERIVED_HEADER_WORDS}u;
+const A3_DERIVED_ROW_WORDS: u32 = ${SCHROEDER_SPATIAL_THERMAL_DERIVED_ROW_WORDS}u;
+const A3_K_HEADER_WORDS: u32 = ${SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_SIDECAR_HEADER_WORDS}u;
+const A3_K_ROW_WORDS: u32 = ${SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_SIDECAR_ROW_WORDS}u;
+const A3_K_STATUS_READY: u32 = ${SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_STATUS_READY}u;
+
+@compute @workgroup_size(64)
+fn apply_universal_a3_thermal_derived(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let p = gid.x;
+  if (p >= thermal_params.particle_count) { return; }
+  let cap = arrayLength(&a3_radiative_flux) / 4u;
+  if (cap == 0u || cap + p >= arrayLength(&a3_radiative_flux)) { return; }
+  let uni = a3_radiative_flux[cap + p]; // [cp, k_th, alpha_V_1e6, eps]
+  if (!(uni.x > 50.0) || !(uni.x < 30000.0) || !(uni.y >= 0.02) || !(uni.y <= 5000.0)
+      || !(uni.x == uni.x) || !(uni.y == uni.y)) {
+    return;
+  }
+
+  let row_offset = A3_DERIVED_HEADER_WORDS + p * A3_DERIVED_ROW_WORDS;
+  if (row_offset + 9u < arrayLength(&thermal_derived)) {
+    let cur_temp = bitcast<f32>(atomicLoad(&thermal_derived[row_offset]));
+    if (cur_temp > 0.0) {
+      // Preserve isothermal latent-heat plateaus (cur_slope == 0.0); inject live A3 1/cp on sensible segments
+      let cur_slope = bitcast<f32>(atomicLoad(&thermal_derived[row_offset + 1u]));
+      if (cur_slope > 0.0) {
+        atomicStore(&thermal_derived[row_offset + 1u], bitcast<u32>(1.0 / uni.x));
+      }
+      // Inject live A3 Kirchhoff/Hagen-Rubens emissivity on condensed phases (preserve gas Beer-Lambert thinness)
+      let phase_key = atomicLoad(&thermal_derived[row_offset + 9u]);
+      if (phase_key < 3u && uni.w >= 0.02 && uni.w <= 0.98 && uni.w == uni.w) {
+        atomicStore(&thermal_derived[row_offset + 3u], bitcast<u32>(uni.w));
+      }
+    }
+  }
+
+  // Inject live A3 thermal conductivity k_th(T, P) symmetrically into pairwise conductivity sidecar
+  let k_offset = A3_K_HEADER_WORDS + p * A3_K_ROW_WORDS;
+  if (k_offset + 1u < arrayLength(&thermal_conductivity_sidecar)) {
+    if (atomicLoad(&thermal_conductivity_sidecar[k_offset + 1u]) == A3_K_STATUS_READY) {
+      atomicStore(&thermal_conductivity_sidecar[k_offset], bitcast<u32>(uni.y));
+    }
+  }
+}
+`;
+
+function encodeUniversalA3ThermalDerivedOverlayIntoPass(
+  device,
+  pass,
+  { paramsBuffer, derivedBuffer, conductivitySidecarBuffer, workgroups }
+) {
+  if (!device || !pass || !(workgroups > 0)) return false;
+  const a3Binding = getSphThermalRegionalRadiativeFluxBinding(device);
+  if (!a3Binding?.active || !a3Binding.radiativeFluxBuffer || a3Binding.radiativeFluxBuffer.destroyed === true) {
+    return false;
+  }
+  const pipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-schroeder-spatial-thermal-universal-a3-overlay.v1',
+    label: 'ulg-schroeder-spatial-thermal-universal-a3-overlay',
+    code: SCHROEDER_THERMAL_UNIVERSAL_A3_OVERLAY_WGSL,
+    entryPoint: 'apply_universal_a3_thermal_derived',
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'storage'),
+      computeBufferBinding(2, 'storage'),
+      computeBufferBinding(3, 'read-only-storage')
+    ]
+  });
+  const bg = createCachedExplicitBindGroup(device, {
+    label: 'ulg-schroeder-spatial-thermal-universal-a3-overlay-bg',
+    layout: pipe.bindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: paramsBuffer } },
+      { binding: 1, resource: { buffer: derivedBuffer } },
+      { binding: 2, resource: { buffer: conductivitySidecarBuffer } },
+      { binding: 3, resource: { buffer: a3Binding.radiativeFluxBuffer } }
+    ]
+  });
+  pass.setPipeline(pipe.pipeline);
+  pass.setBindGroup(0, bg);
+  pass.dispatchWorkgroups(workgroups);
+  return true;
 }
 
 export const schroederSpatialThermalDerivedPrepassWgsl = /* wgsl */ `
@@ -14179,7 +14276,8 @@ export function createSchroederSpatialMatchedTimeThermalProposalEncoderStage({
             singleWorkgroup = false,
             dispatchWorkgroups = null,
             dispatchIndirectBuffer = null,
-            dispatchIndirectOffset = 0
+            dispatchIndirectOffset = 0,
+            afterDispatch = null
           } = {}
         ) => {
           const timestamp = beginTimestamp(encoder, timestampStage);
@@ -14223,6 +14321,9 @@ export function createSchroederSpatialMatchedTimeThermalProposalEncoderStage({
           } else {
             pass.dispatchWorkgroups(singleWorkgroup ? 1 : record.workgroups);
           }
+          if (typeof afterDispatch === 'function') {
+            afterDispatch(pass);
+          }
           pass.end();
           endTimestamp(encoder, timestamp);
         };
@@ -14256,20 +14357,37 @@ export function createSchroederSpatialMatchedTimeThermalProposalEncoderStage({
             { singleWorkgroup: true }
           );
         }
+        const hasSeparateConductivityPass = Boolean(
+          record.conductivityFinalizePipeline && bindGroups.conductivityFinalizeBindGroup
+        );
+        const encodeA3Overlay = (pass) => {
+          encodeUniversalA3ThermalDerivedOverlayIntoPass(device, pass, {
+            paramsBuffer: record.paramsBuffer,
+            derivedBuffer: record.derivedBuffer,
+            conductivitySidecarBuffer: record.conductivitySidecarBuffer,
+            workgroups: record.workgroups
+          });
+        };
         encodePass(
           'ulg-schroeder-spatial-thermal-derived-prepass',
           'derived-prepass',
           record.derivedPipeline,
           bindGroups.derivedBindGroup,
-          { activeProjectionIndirect: activeSourceProjection }
+          {
+            activeProjectionIndirect: activeSourceProjection,
+            afterDispatch: hasSeparateConductivityPass ? null : encodeA3Overlay
+          }
         );
-        if (record.conductivityFinalizePipeline && bindGroups.conductivityFinalizeBindGroup) {
+        if (hasSeparateConductivityPass) {
           encodePass(
             'ulg-schroeder-spatial-thermal-conductivity-finalize',
             'conductivity-finalize',
             record.conductivityFinalizePipeline,
             bindGroups.conductivityFinalizeBindGroup,
-            { dispatchWorkgroups: record.workgroups }
+            {
+              dispatchWorkgroups: record.workgroups,
+              afterDispatch: encodeA3Overlay
+            }
           );
         }
         if (record.thermalDormancyStage) {
@@ -14957,6 +15075,14 @@ export function createClassicThermalProposalWebGpuEncoderStage({
       derivedPass.setPipeline(derivedPipeline.pipeline);
       derivedPass.setBindGroup(0, derivedBindGroup);
       derivedPass.dispatchWorkgroups(workgroups);
+      if (!(conductivityFinalizePipeline && conductivityFinalizeBindGroup)) {
+        encodeUniversalA3ThermalDerivedOverlayIntoPass(device, derivedPass, {
+          paramsBuffer,
+          derivedBuffer,
+          conductivitySidecarBuffer,
+          workgroups
+        });
+      }
       derivedPass.end();
       if (conductivityFinalizePipeline && conductivityFinalizeBindGroup) {
         const conductivityFinalizePass = encoder.beginComputePass({
@@ -14967,6 +15093,12 @@ export function createClassicThermalProposalWebGpuEncoderStage({
         );
         conductivityFinalizePass.setBindGroup(0, conductivityFinalizeBindGroup);
         conductivityFinalizePass.dispatchWorkgroups(workgroups);
+        encodeUniversalA3ThermalDerivedOverlayIntoPass(device, conductivityFinalizePass, {
+          paramsBuffer,
+          derivedBuffer,
+          conductivitySidecarBuffer,
+          workgroups
+        });
         conductivityFinalizePass.end();
       }
       if (candidateBuildPipeline) {

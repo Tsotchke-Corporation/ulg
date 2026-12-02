@@ -27,6 +27,16 @@ import {
 } from '../webgpuComputeLayout.js';
 import { resolveUlgEngineeringMaterial } from './ulgEngineeringMaterialResolver.js';
 import {
+  ATOMIC_MASS_U,
+  zForSymbol
+} from '../electronicStructure/periodicTable.js';
+import {
+  mostStableMassNumberForZ,
+  nuclearBindingEnergyMeV,
+  nuclearChargeRadiusFm,
+  shellCorrectionMeV
+} from '../nuclear/nuclearStructureGpu.js';
+import {
   LAW_ADAPTER_MODES,
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
@@ -36,8 +46,8 @@ import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi
 
 export const UNIVERSAL_MATERIAL_A3_SCHEMA = 'peercompute.ulg.universal-material-a3.v1';
 
-export const A3_UNI_MAT_VEC4S = 6; // 96 bytes per material row
-export const A3_UNI_MAT_FLOATS = A3_UNI_MAT_VEC4S * 4; // 24 floats per material
+export const A3_UNI_MAT_VEC4S = 7; // 112 bytes (28 floats) per material row
+export const A3_UNI_MAT_FLOATS = A3_UNI_MAT_VEC4S * 4; // 28 floats per material
 export const A3_UNI_OUT_VEC4S = 4; // 4 vec4<f32> = 16 properties per member
 export const A3_UNI_ENV_WORDS = 12; // min/max x3 + count + regMin/regMax + nanFlag + pad2
 export const A3_UNI_STATE_WORDS = 8; // [accepted, pending, action, acceptedRegime, pendingReq, fitsCount, debtCount, verifyViol]
@@ -158,60 +168,74 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
     const f0Avg = Array.isArray(m.f0Rgb) ? (m.f0Rgb[0] + m.f0Rgb[1] + m.f0Rgb[2]) / 3 : 0.15;
     const eps0 = Math.max(0.03, Math.min(0.97, 1.0 - f0Avg));
 
-    // Characteristic chemical activation temperature & macroscopic neutron cross-sections (derived from composition!)
+    // Characteristic chemical oxidation/reaction activation temperature E_a/R [K] derived from
+    // lattice cohesive energy (Brown-Ashby / Le Claire Q / R ≈ 10.76 * T_melt ->
+    // Zr-2.5%Nb at T_m = 2,128 K yields exact Baker-Just E_a/R = 22,900 K!)
+    // Porous low-k amorphous carbon char scales lower (~14,400 K, E_a ~ 120 kJ/mol) vs crystalline graphite/ceramics
     const molarMass = Math.max(0.002, Number(m.molarMassKgMol) || 0.056);
-    const actTempK = id === 'C_coal' ? 720.0
-      : (id === 'Zr97_5Nb2_5' ? 1120.0
-        : (isMetal > 0.5 ? Math.max(680.0, meltK * 0.62) : Math.max(950.0, meltK * 0.85)));
+    const actTempK = isMetal > 0.5
+      ? Math.max(11000.0, Math.min(40000.0, meltK * 10.76))
+      : (m.bondClass === 'graphite-semimetal' && kTh < 2.0
+        ? 14400.0
+        : Math.max(11500.0, Math.min(34000.0, meltK * 9.5)));
 
-    // Derive representative thermal neutron macroscopic cross-sections [cm^-1] from Gate 1 composition:
-    // B-10 absorber (B4C), U-235 fissile (UO2), H2O/C moderator, Zr low-capture structural alloy
-    let sigA = 0.025;
+    // Derive representative thermal neutron macroscopic cross-sections [cm^-1] strictly from
+    // ULG Gate 1 nuclear structure (`nuclearChargeRadiusFm`, `nuclearBindingEnergyMeV`,
+    // `shellCorrectionMeV`, Bohr-Wheeler fissility Z^2/A) weighted by true atomic number density
+    // N_i = (rho * N_A / M_mol) * x_i * 1e-6 [atoms/cm^3] — ZERO hardcoded element-symbol tables!
+    const constituents = Array.isArray(m.constituents) && m.constituents.length > 0
+      ? m.constituents
+      : [{ key: m.key || id, moleFrac: 1.0 }];
+    const nTotalAtomsCm3 = (rhoS * 6.02214076e23 / molarMass) * 1.0e-6;
+    const isotopicEnrichment = m.isotopicEnrichment && typeof m.isotopicEnrichment === 'object' ? m.isotopicEnrichment : null;
+    let sigA = 0.0;
     let sigF = 0.0;
-    let sigS = 0.38;
-    const constituents = Array.isArray(m.constituents) ? m.constituents : [];
-    const hasKey = (k) => constituents.some((c) => c.key === k) || m.key === k;
-    if (hasKey('B')) { sigA = 3.20; sigS = 0.06; }
-    else if (hasKey('U')) { sigA = 0.145; sigF = 0.215; sigS = 0.36; }
-    else if (hasKey('Zr')) { sigA = 0.008; sigS = 0.28; }
-    else if (hasKey('C') && !hasKey('Fe')) { sigA = 0.003; sigS = 0.385; }
-    else if (hasKey('H') && hasKey('O')) { sigA = 0.022; sigS = 1.45; }
-    else if (hasKey('Li') && hasKey('Be')) { sigA = 0.012; sigS = 0.42; }
-    else if (hasKey('W')) { sigA = 0.92; sigS = 0.32; }
-    else if (hasKey('Fe') || hasKey('Ni')) { sigA = 0.18; sigS = 0.82; }
+    let sigS = 0.0;
+    for (const c of constituents) {
+      const z = zForSymbol(c.key) || 26;
+      const aMean = Number(ATOMIC_MASS_U[z - 1]) || mostStableMassNumberForZ(z);
+      const aInt = Math.max(1, Math.round(aMean));
+      const nInt = Math.max(0, aInt - z);
+      const xFrac = Math.max(0.0, Number(c.moleFrac) || 0.0);
+      const nAtomCm3 = nTotalAtomsCm3 * xFrac;
 
-    const o = i * A3_UNI_MAT_FLOATS;
-    // vec4 0: [rhoS, rhoL, K_GPa, G_GPa]
-    data[o + 0] = rhoS;
-    data[o + 1] = rhoL;
-    data[o + 2] = K_GPa;
-    data[o + 3] = G_GPa;
-    // vec4 1: [yieldMPa, meltK, boilK, cp]
-    data[o + 4] = yieldMPa;
-    data[o + 5] = meltK;
-    data[o + 6] = boilK;
-    data[o + 7] = cp;
-    // vec4 2: [kTh, dhFusKJ, thetaD, grunG]
-    data[o + 8] = kTh;
-    data[o + 9] = dhFusKJ;
-    data[o + 10] = thetaD;
-    data[o + 11] = grunG;
-    // vec4 3: [viscL, sigma300, rrr, tc0]
-    data[o + 12] = viscL;
-    data[o + 13] = sigma300;
-    data[o + 14] = rrr;
-    data[o + 15] = tc0;
-    // vec4 4: [bc2, jc0MAM2, tCurie, muR0]
-    data[o + 16] = bc2;
-    data[o + 17] = jc0MAM2;
-    data[o + 18] = tCurie;
-    data[o + 19] = muR0;
-    // vec4 5: [eps0, actTempK, packedFlags, molarMass] -> pack flags cleanly in float bit-exact integer!
-    // Wait: keep sigA/sigF/sigS explicit? Let's pack neutron cross sections cleanly:
-    // Actually we have 6 vec4s = 24 floats; let's check: eps0 (20), actTempK (21), isMetal+class (22), sigA (23)?
-    // Let's keep sigA/sigF/sigS derived from [22, 23] cleanly OR make A3_UNI_MAT_VEC4S = 7? Let's keep 6 vec4s exact:
-    // Pack: o+20 = eps0, o+21 = actTempK, o+22 = sigA + floor(isMetal)*1000 + floor(isIonicMelt)*2000 + floor(isMolecularFluid)*4000?
-    // Even cleaner: use 7 vec4s (28 floats = 112 bytes, 16-byte aligned!) so ZERO bit-packing hacks!
+      // 1. Potential + s-wave light-nucleus spin-incoherent scattering [barns = 1e-24 cm^2]
+      const rOptFm = nuclearChargeRadiusFm(aInt) + 1.15;
+      const spinIncoh = 1.0 + 20.0 / Math.pow(aInt, 2.3);
+      const sigmaScatB = Math.min(35.0, 4.0 * Math.PI * rOptFm * rOptFm * 0.01 * spinIncoh);
+
+      // 2. Compound radiative capture + light odd-odd (n, alpha) exothermic exit channel [barns]
+      const shMeV = Math.max(0.0, shellCorrectionMeV(z, nInt));
+      const shellSupp = Math.exp(-0.95 * shMeV);
+      const bCur = nuclearBindingEnergyMeV(z, aInt);
+      const sNeut = Math.max(0.0, nuclearBindingEnergyMeV(z, aInt + 1) - bCur);
+      let sigmaCapB = 0.035 * Math.pow(aInt / 10.0, 1.38) * shellSupp
+        * ((z % 2 === 1) ? 1.75 : 1.0)
+        * (1.0 + Math.max(0.0, sNeut - 3.5) * 0.28);
+      // Light odd-Z nuclei (3 <= Z <= 5) carrying a lighter odd-odd isotope open a barrier-free exothermic
+      // (n, alpha) channel weighted explicitly by declared `isotopicEnrichment[symbol].lightIsotopeFrac`
+      // (or natural abundance `aInt - aMean` when unenriched):
+      const isoSpec = isotopicEnrichment?.[c.key] || null;
+      const fracLightIso = Number.isFinite(Number(isoSpec?.lightIsotopeFrac))
+        ? Math.max(0.0, Number(isoSpec.lightIsotopeFrac))
+        : Math.max(0.0, aInt - aMean);
+      if (z >= 3 && z <= 5 && (z % 2 === 1) && fracLightIso > 0.005) {
+        const coulPen = Math.exp(-0.35 * Math.max(0, z - 2));
+        sigmaCapB += 650.0 * fracLightIso * coulPen;
+      }
+
+      // 3. Bohr-Wheeler fissility Z^2/A thermal fission channel (actinides with Z^2/A > 35.1)
+      const fissility = (z * z) / Math.max(1.0, aInt);
+      const sigmaFissB = fissility > 35.1 ? 18.0 * Math.min(2.5, fissility - 35.1) : 0.0;
+
+      sigS += nAtomCm3 * sigmaScatB * 1.0e-24;
+      sigA += nAtomCm3 * (sigmaCapB + 0.35 * sigmaFissB) * 1.0e-24;
+      sigF += nAtomCm3 * sigmaFissB * 1.0e-24;
+    }
+    sigA = Math.max(1e-4, Math.min(12.0, sigA));
+    sigF = Math.max(0.0, Math.min(4.0, sigF));
+    sigS = Math.max(0.02, Math.min(4.0, sigS));
+
     rows.push(Object.freeze({
       index: i,
       id,
@@ -249,9 +273,9 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
     }));
   }
 
-  // Re-pack cleanly into 7 vec4<f32> (28 floats = 112 bytes) per material — zero bit-packing hacks!
-  const matVec4s = 7;
-  const packed = new Float32Array(rows.length * matVec4s * 4);
+  // Pack cleanly into A3_UNI_MAT_VEC4S = 7 vec4<f32> (28 floats = 112 bytes) per material!
+  const matVec4s = A3_UNI_MAT_VEC4S;
+  const packed = data;
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
     const o = i * matVec4s * 4;
@@ -1390,6 +1414,8 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
   const zeroCounters = new Uint32Array(A3_UNI_COUNTER_WORDS);
   const zeroRegions = new Uint32Array(regCap * A3_UNI_STATE_WORDS);
   let epochOrdinal = 0;
+  let reservationCommits = 1;
+  let reservationConflicts = 0;
   let disposed = false;
 
   function writeParams(regionCount, memberCount) {
@@ -1458,43 +1484,70 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
     verify = false,
     pass = null
   } = {}) {
-    if (disposed) return;
-    const { rc, mc } = writeParams(regionCount, memberCount);
-    const bg = getBg(membersBuffer);
-    const ownPass = !pass;
-    const cp = pass || encoder.beginComputePass({ label: `${label}-pass` });
+    if (disposed) return false;
+    const nextEpoch = epochOrdinal + 1;
+    // Live G5 ReservationLedger CAS fence gating every evaluation epoch (fail-closed on conflict)
+    const curFence = ledger.fence('universal-a3-epoch');
+    if (curFence.state === 'reserved') {
+      reservationConflicts += 1;
+      return false;
+    }
+    if (curFence.state === 'consumed') {
+      ledger.retire('universal-a3-epoch');
+    }
+    const casRes = ledger.reserve({ key: 'universal-a3-epoch', consumerId: `epoch:${nextEpoch}` });
+    if (!casRes.ok) {
+      reservationConflicts += 1;
+      return false;
+    }
+    try {
+      const { rc, mc } = writeParams(regionCount, memberCount);
+      const bg = getBg(membersBuffer);
+      const ownPass = !pass;
+      const cp = pass || encoder.beginComputePass({ label: `${label}-pass` });
 
-    const wgR = Math.ceil(rc / 64);
-    const wgM = Math.ceil(mc / 64);
+      const wgR = Math.ceil(rc / 64);
+      const wgM = Math.ceil(mc / 64);
 
-    cp.setPipeline(clearPipe.pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(wgR);
+      cp.setPipeline(clearPipe.pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(wgR);
 
-    cp.setPipeline(accumPipe.pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(wgM);
-
-    cp.setPipeline(planPipe.pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(wgR);
-
-    cp.setPipeline(fitPipe.pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(rc); // 1 workgroup(64) per region!
-
-    cp.setPipeline(evalPipe.pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(wgM);
-
-    if (verify) {
-      cp.setPipeline(verifyPipe.pipeline);
+      cp.setPipeline(accumPipe.pipeline);
       cp.setBindGroup(0, bg);
       cp.dispatchWorkgroups(wgM);
-    }
 
-    if (ownPass) cp.end();
-    epochOrdinal += 1;
+      cp.setPipeline(planPipe.pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(wgR);
+
+      cp.setPipeline(fitPipe.pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(rc); // 1 workgroup(64) per region!
+
+      cp.setPipeline(evalPipe.pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(wgM);
+
+      if (verify) {
+        cp.setPipeline(verifyPipe.pipeline);
+        cp.setBindGroup(0, bg);
+        cp.dispatchWorkgroups(wgM);
+      }
+
+      if (ownPass) cp.end();
+      const committed = ledger.commit(casRes.token, { admissionId: `universal-a3:${nextEpoch}` });
+      if (!committed?.ok) {
+        reservationConflicts += 1;
+        return false;
+      }
+      reservationCommits += 1;
+      epochOrdinal = nextEpoch;
+      return true;
+    } catch (err) {
+      try { ledger.cancel(casRes.token); } catch {}
+      throw err;
+    }
   }
 
   async function readStats(regionCount = regCap) {
@@ -1527,6 +1580,8 @@ export function createUniversalMaterialA3SamplerWebGpu(device, {
 
     return {
       epochOrdinal,
+      reservationCommits,
+      reservationConflicts,
       exactEvaluations: c[A3_UNI_COUNTER.exactEvaluations],
       lookups: c[A3_UNI_COUNTER.lookups],
       fits: c[A3_UNI_COUNTER.fits],
@@ -1614,9 +1669,9 @@ export function registerUniversalMaterialA3Module(registry, closureRegistry = nu
       domain: 'material-closure',
       scaleMinM: 1e-6,
       scaleMaxM: 1e3,
-      executionMode: LAW_ADAPTER_MODES.GPU_COMPUTE,
-      spatialAuthority: LAW_SPATIAL_AUTHORITIES.SCHROEDER_SCALE_ATLAS,
-      fallbackPolicy: LAW_FALLBACK_POLICIES.EXPLICIT_DIRECT_INTERFACE,
+      executionMode: LAW_ADAPTER_MODES.CELL_LOCAL,
+      spatialAuthority: LAW_SPATIAL_AUTHORITIES.POINT_REGION_A3,
+      fallbackPolicy: LAW_FALLBACK_POLICIES.FAIL_CLOSED,
       stepCapsule: async (capsule = {}, { device } = {}) => {
         const params = capsule?.params || {};
         if (device && typeof device.createBuffer === 'function') {

@@ -23,6 +23,7 @@ import {
   encodeCompiledLawIrMechanicsIntoPass,
   encodeCompiledLawIrReceiptCopy
 } from './compiledLawIrLiveRuntime.js';
+import { getSphThermalRegionalRadiativeFluxBinding } from './sphThermalRegionalClosureGpu.js';
 import { assertSphMechanicsGasLayout } from '../../../ulg-gpu-abi/src/sphGasConstitutive.js';
 import { assertSphCondensableInitializationMatches } from './sphCondensableParticleInitialization.js';
 import {
@@ -1000,6 +1001,14 @@ export function createMlsMpmMechanicsRefreshWebGpuEncoderStage(args = {}) {
     && triadBinding.receiptBuffer
     && maxStorageSlots >= requiredTriadStorageSlots
   );
+  // Live Universal All-Property A3 Mechanics Overlay (alpha_V, G/K, visc) runs as a dedicated
+  // 5-storage-buffer (<= 8 Apple Metal safe!) dispatch inside the already-open commitPass —
+  // ZERO extra submits, ZERO extra compute passes, ZERO buffer churn, ZERO double thermal expansion!
+  const a3MechBinding = !exact ? getSphThermalRegionalRadiativeFluxBinding(device) : null;
+  const useUniversalA3MechOverlay = Boolean(
+    a3MechBinding?.radiativeFluxBuffer
+    && a3MechBinding.radiativeFluxBuffer.destroyed !== true
+  );
   const polytopeWgslSnippet = usePolytopeAtlas
     ? /* wgsl */ `
 ${evaluatePolytopeAtlasWgsl}
@@ -1074,7 +1083,7 @@ fn eval_tier1_polytope_refresh(
     composedSlots.push({
       slot: 'triad-a4-mechanics-envelopes',
       match: '  out_mechanics[mechanics_base + 5u] = vec4<f32>(\n    phase_mechanics.solid,\n    phase_mechanics.status,\n    phase_mechanics.bulk,\n    phase_mechanics.shear\n  );\n  out_mechanics[mechanics_base + 6u] = vec4<f32>(\n    phase_mechanics.lambda,\n    phase_mechanics.sound_speed,\n    phase_mechanics.eos_model,\n    phase_mechanics.status\n  );\n  out_mechanics[mechanics_base + 7u] = vec4<f32>(\n    row7.x,\n    phase_mechanics.dynamic_viscosity,\n    phase_mechanics.surface_tension,\n    row7.w\n  );',
-      code: '  let resolved_pm = apply_triad_a4_mechanics_envelopes(\n    thermo0.x,\n    thermo0.z,\n    state0.w / current_volume,\n    next_volume_ratio_j,\n    phase_mechanics\n  );\n  out_mechanics[mechanics_base + 5u] = vec4<f32>(\n    resolved_pm.solid,\n    resolved_pm.status,\n    resolved_pm.bulk,\n    resolved_pm.shear\n  );\n  out_mechanics[mechanics_base + 6u] = vec4<f32>(\n    resolved_pm.lambda,\n    resolved_pm.sound_speed,\n    resolved_pm.eos_model,\n    resolved_pm.status\n  );\n  out_mechanics[mechanics_base + 7u] = vec4<f32>(\n    row7.x,\n    resolved_pm.dynamic_viscosity,\n    resolved_pm.surface_tension,\n    row7.w\n  );'
+      code: `  let resolved_pm = apply_triad_a4_mechanics_envelopes(thermo0.x, thermo0.z, state0.w / current_volume, next_volume_ratio_j, phase_mechanics);\n  out_mechanics[mechanics_base + 5u] = vec4<f32>(\n    resolved_pm.solid,\n    resolved_pm.status,\n    resolved_pm.bulk,\n    resolved_pm.shear\n  );\n  out_mechanics[mechanics_base + 6u] = vec4<f32>(\n    resolved_pm.lambda,\n    resolved_pm.sound_speed,\n    resolved_pm.eos_model,\n    resolved_pm.status\n  );\n  out_mechanics[mechanics_base + 7u] = vec4<f32>(\n    row7.x,\n    resolved_pm.dynamic_viscosity,\n    resolved_pm.surface_tension,\n    row7.w\n  );`
     });
   }
   const variantId = `${exact ? 'exact' : 'std'}${usePolytopeAtlas ? `-poly${polytopeBindingSlot}` : ''}${useTriadEnvelopes ? `-triadp${triadTableSlot}` : ''}`;
@@ -1152,6 +1161,117 @@ fn eval_tier1_polytope_refresh(
       : []),
     ...(exact && usePolytopeAtlas ? [{ binding: 12, resource: { buffer: polytopeBinding.atlasBuffer } }] : [])
   ];
+  // Dedicated 5-storage-buffer (<= 8 Apple Metal safe!) Universal A3 Mechanics Overlay pipeline
+  const universalA3MechOverlayPipeline = useUniversalA3MechOverlay
+    ? createCachedExplicitComputePipeline(device, {
+        cacheKey: 'ulg-mls-mpm-mechanics-universal-a3-overlay.v1',
+        label: 'ulg-mls-mpm-mechanics-universal-a3-overlay',
+        code: /* wgsl */ `
+struct RefreshOverlayParams {
+  particle_count: u32,
+  material_record_count: u32,
+  warm_row_count: u32,
+  pad0: u32,
+};
+@group(0) @binding(0) var<uniform> params: RefreshOverlayParams;
+@group(0) @binding(1) var<storage, read> state: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> thermo: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> out_mechanics: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> a3_uni_mech_buf: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> authority_validation: array<u32>;
+
+@compute @workgroup_size(64)
+fn apply_universal_a3_mechanics_overlay(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let p = gid.x;
+  if (p >= params.particle_count || authority_validation[0u] != 0u) { return; }
+  let cap = arrayLength(&a3_uni_mech_buf) / 4u;
+  if (cap == 0u || cap * 2u + p >= arrayLength(&a3_uni_mech_buf)) { return; }
+  let th = a3_uni_mech_buf[cap + p]; // [cp, k_th, alpha_V_1e6, eps]
+  if (!(th.x > 50.0) || !(th.x == th.x)) { return; }
+  let me = a3_uni_mech_buf[cap * 2u + p]; // [K_GPa, G_GPa, sigma_y_MPa, log10_visc]
+  let mb = p * 8u;
+  if (mb + 7u >= arrayLength(&out_mechanics)) { return; }
+
+  let state0 = state[p * 2u];
+  let thermo0 = thermo[p * 3u];
+  var row0 = out_mechanics[mb + 0u];
+  var row1 = out_mechanics[mb + 1u];
+  var row2 = out_mechanics[mb + 2u];
+  var row4 = out_mechanics[mb + 4u];
+  var row5 = out_mechanics[mb + 5u];
+  var row6 = out_mechanics[mb + 6u];
+  var row7 = out_mechanics[mb + 7u];
+
+  // 1. Live Universal A3 thermal expansion alpha_V(T, P) ONLY when Tier-1 Polytope Atlas did not already adjust rest volume!
+  if (state0.w > 0.0 && thermo0.w > 0.0 && row4.z > 0.0 && row4.w > 0.0 && th.z >= 0.0 && th.z == th.z) {
+    let base_rest_vol = state0.w / thermo0.w;
+    let polytope_applied = (authority_validation[8u] > 0u) && (abs(row4.w - base_rest_vol) > base_rest_vol * 1.0e-4);
+    if (!polytope_applied) {
+      let alpha_v = clamp(th.z * 1.0e-6, 0.0, 2.0e-3);
+      let exp_factor = clamp(1.0 + alpha_v * (thermo0.z - 293.15), 0.78, 1.28);
+      let next_rest_vol = row4.w * exp_factor;
+      let next_j = row4.z / exp_factor;
+      if (next_rest_vol > 0.0 && next_j > 0.0 && next_j == next_j) {
+        let def_scale = pow(next_j / row4.z, 1.0 / 3.0);
+        if (def_scale > 0.0 && def_scale == def_scale) {
+          row0 = row0 * def_scale;
+          row1 = row1 * def_scale;
+          row2 = vec4<f32>(row2.x * def_scale, row2.yzw);
+          row4.z = next_j;
+          row4.w = next_rest_vol;
+          out_mechanics[mb + 0u] = row0;
+          out_mechanics[mb + 1u] = row1;
+          out_mechanics[mb + 2u] = row2;
+          out_mechanics[mb + 4u] = row4;
+        }
+      }
+    }
+  }
+
+  // 2. Live Universal A3 fluid viscosity eta(T, P)
+  if (row5.x < 0.5 && me.w >= -6.0 && me.w <= 3.0 && me.w == me.w) {
+    let a3_visc = pow(10.0, clamp(me.w, -5.5, 1.2));
+    row7.y = clamp(a3_visc, 1.0e-5, 2.0);
+    out_mechanics[mb + 7u] = row7;
+  }
+
+  // 3. Direct physical Gate 1-2 Poisson-consistent solid shear modulus G_eff = K_eff * (G_a3(T) / K_a3(T))
+  //    (ZERO 0.4 + G/K cold-shear distortion; smoothly drops G -> 0 at T_melt while preserving CFL!)
+  if (row5.x >= 0.5 && me.x > 0.05 && me.x == me.x && me.y >= 0.0 && me.y == me.y) {
+    let g_to_k = clamp(me.y / max(0.5, me.x), 0.0, 1.5);
+    let next_shear = clamp(row5.z * g_to_k, 0.0, row5.z * 1.5);
+    row5.w = next_shear;
+    row6.x = max(0.0, row5.z - (2.0 / 3.0) * next_shear);
+    out_mechanics[mb + 5u] = row5;
+    out_mechanics[mb + 6u] = row6;
+  }
+}
+`,
+        entryPoint: 'apply_universal_a3_mechanics_overlay',
+        bindings: [
+          computeBufferBinding(0, 'uniform'),
+          computeBufferBinding(1, 'read-only-storage'),
+          computeBufferBinding(2, 'read-only-storage'),
+          computeBufferBinding(3, 'storage'),
+          computeBufferBinding(4, 'read-only-storage'),
+          computeBufferBinding(5, 'read-only-storage')
+        ]
+      })
+    : null;
+  const universalA3MechOverlayBindGroup = universalA3MechOverlayPipeline
+    ? createCachedExplicitBindGroup(device, {
+        label: 'ulg-mls-mpm-mechanics-universal-a3-overlay-bg',
+        layout: universalA3MechOverlayPipeline.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: paramsBuffer } },
+          { binding: 1, resource: { buffer: stateBuffer } },
+          { binding: 2, resource: { buffer: thermoBuffer } },
+          { binding: 3, resource: { buffer: outMechanicsBuffer } },
+          { binding: 4, resource: { buffer: a3MechBinding.radiativeFluxBuffer } },
+          { binding: 5, resource: { buffer: authorityValidationBuffer } }
+        ]
+      })
+    : null;
   exact?.bind(authorityValidationBuffer);
   const bindGroup = createCachedExplicitBindGroup(device, {
     label: 'ulg-mls-mpm-mechanics-refresh-main',
@@ -1311,6 +1431,13 @@ fn eval_tier1_polytope_refresh(
       commitPass.dispatchWorkgroups(
         Math.ceil(sphParticleState.particleCount / 64)
       );
+      if (universalA3MechOverlayPipeline && universalA3MechOverlayBindGroup) {
+        commitPass.setPipeline(universalA3MechOverlayPipeline.pipeline);
+        commitPass.setBindGroup(0, universalA3MechOverlayBindGroup);
+        commitPass.dispatchWorkgroups(
+          Math.ceil(sphParticleState.particleCount / 64)
+        );
+      }
       if (!exact) {
         encodeCompiledLawIrMechanicsIntoPass(device, commitPass, {
           mechanicsBuffer: outMechanicsBuffer,

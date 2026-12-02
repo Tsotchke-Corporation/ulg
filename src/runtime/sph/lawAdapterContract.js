@@ -17,14 +17,20 @@ export const LAW_ADAPTER_MODES = Object.freeze({
   AGGREGATE_FAR: 'aggregate-far',
   SOLID_PROXY: 'solid-proxy',
   SURFACE_INTERFACE: 'surface-interface',
-  GLOBAL_REDUCTION: 'global-reduction'
+  GLOBAL_REDUCTION: 'global-reduction',
+  COUPLED_CONTINUUM_SOLID: 'coupled-continuum-solid',
+  COUPLED_FIELD_PARTICLE: 'coupled-field-particle'
 });
 
 const VALID_ADAPTER_MODES = new Set(Object.values(LAW_ADAPTER_MODES));
 
 export const LAW_SPATIAL_AUTHORITIES = Object.freeze({
   CANONICAL_SS_EPOCH: 'canonical-ss-epoch',
-  LEGACY_PRIVATE_GRID: 'legacy-private-grid'
+  LEGACY_PRIVATE_GRID: 'legacy-private-grid',
+  PRIVATE_VOLUME_TET_MESH: 'private-volume-tet-mesh',
+  PRIVATE_3D_GRID: 'private-3d-grid',
+  CSR_CELL_DIRECTORY: 'csr-cell-directory',
+  POINT_REGION_A3: 'point-region-a3'
 });
 
 const VALID_SPATIAL_AUTHORITIES = new Set(Object.values(LAW_SPATIAL_AUTHORITIES));
@@ -62,11 +68,13 @@ function normalizeStringList(values) {
 export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetadata = false } = {}) {
   const errors = [];
   const debt = [];
+  const nonSsSpatialAuthorities = [];
   if (!descriptor || typeof descriptor !== 'object') {
     return Object.freeze({
       valid: false,
       errors: Object.freeze(['law-adapter-not-object']),
-      debt: Object.freeze([])
+      debt: Object.freeze([]),
+      nonSsSpatialAuthorities: Object.freeze([])
     });
   }
   const id = String(descriptor.id ?? descriptor.lawId ?? '').trim();
@@ -96,7 +104,10 @@ export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetada
     if (!VALID_SPATIAL_AUTHORITIES.has(descriptor.spatialAuthority)) {
       errors.push(`invalid-spatial-authority:${id || 'unknown'}:${String(descriptor.spatialAuthority)}`);
     } else if (descriptor.spatialAuthority === LAW_SPATIAL_AUTHORITIES.LEGACY_PRIVATE_GRID) {
-      debt.push(`legacy-private-grid:${id || 'unknown'}`);
+      debt.push(`${descriptor.spatialAuthority}:${id || 'unknown'}`);
+    } else if (descriptor.spatialAuthority !== LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH) {
+      // Truthfully surface standalone/facility non-SS spatial authorities without mislabeling them as legacy-private-grid debt.
+      nonSsSpatialAuthorities.push(`${descriptor.spatialAuthority}:${id || 'unknown'}`);
     }
   }
   if (requireExtendedMetadata) {
@@ -117,7 +128,8 @@ export function validateLawAdapterDescriptor(descriptor, { requireExtendedMetada
   return Object.freeze({
     valid: errors.length === 0,
     errors: Object.freeze(errors),
-    debt: Object.freeze(debt)
+    debt: Object.freeze(debt),
+    nonSsSpatialAuthorities: Object.freeze(nonSsSpatialAuthorities)
   });
 }
 
@@ -132,12 +144,14 @@ export function validateLawAdapterSchedule(plan, {
 } = {}) {
   const errors = [];
   const debt = [];
+  const nonSsSpatialAuthorities = [];
   if (!plan || typeof plan !== 'object' || !Array.isArray(plan.stages)) {
     return Object.freeze({
       schema: ULG_LAW_ADAPTER_CONTRACT_SCHEMA,
       valid: false,
       errors: Object.freeze(['fused-law-plan-invalid-structure']),
       debt: Object.freeze([]),
+      nonSsSpatialAuthorities: Object.freeze([]),
       stageCount: 0,
       exclusiveWritersByResource: Object.freeze({}),
       accumulatorsByResource: Object.freeze({})
@@ -170,6 +184,7 @@ export function validateLawAdapterSchedule(plan, {
     const descCheck = validateLawAdapterDescriptor(stage, { requireExtendedMetadata });
     for (const err of descCheck.errors) errors.push(err);
     for (const d of descCheck.debt) debt.push(d);
+    for (const ns of descCheck.nonSsSpatialAuthorities) nonSsSpatialAuthorities.push(ns);
 
     const reads = normalizeStringList(stage.reads);
     const writes = normalizeStringList(stage.writes);
@@ -207,6 +222,7 @@ export function validateLawAdapterSchedule(plan, {
     valid: errors.length === 0,
     errors: Object.freeze(errors),
     debt: Object.freeze(debt),
+    nonSsSpatialAuthorities: Object.freeze(nonSsSpatialAuthorities),
     stageCount: plan.stages.length,
     exclusiveWritersByResource: Object.freeze(
       Object.fromEntries([...exclusiveWritersByResource.entries()].map(([k, v]) => [k, Object.freeze([...v])]))

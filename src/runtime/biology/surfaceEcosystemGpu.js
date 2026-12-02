@@ -52,7 +52,7 @@ struct EcoParams {
 @group(0) @binding(0) var<uniform> params: EcoParams;
 @group(0) @binding(1) var<storage, read> agents_in: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> agents_out: array<vec4<f32>>;
-// Canonical 16x16 spatial cell occupancy counts + lead summaries (SS cell broadphase!)
+// Private 16x16 occupancy summary buffer (steering uses bounded O(N^2) register scan over <= 96 live agents)
 @group(0) @binding(3) var<storage, read_write> cell_summary: array<vec4<f32>>;
 // Output compact GPU telemetry [0]=meanSpeed, [1]=meanAtp, [2]=predatorChaseEvents, [3]=activeCount
 @group(0) @binding(4) var<storage, read_write> eco_stats: array<atomic<u32>>;

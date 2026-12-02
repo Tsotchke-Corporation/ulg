@@ -47,7 +47,7 @@ export const RELATIVISTIC_COMPACT_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-relativistic-compact-kerr-jet',
   orderConstraint: 'after:self-gravitating-hydro-fusion',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['compact-object-state', 'accretion-flux-state']),
   writes: Object.freeze(['compact-tov-profile', 'relativistic-jet-tracers']),
   accumulates: Object.freeze(['kerr-bz-telemetry']),

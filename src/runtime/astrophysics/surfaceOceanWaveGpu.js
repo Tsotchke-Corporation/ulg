@@ -31,7 +31,7 @@ export const SURFACE_OCEAN_WAVES_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-surface-ocean-waves',
   orderConstraint: 'after:surface-tectonics-erosion',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['ocean-height-ring', 'surface-wind-ekman-stress']),
   writes: Object.freeze(['ocean-height-ring', 'ocean-wave-normal-foam']),
   accumulates: Object.freeze(['wave-energy-spectrum']),

@@ -40,7 +40,7 @@ export const MEMBRANE_BIOENERGETICS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-chemiosmotic-bioenergetics-electrophysiology',
   orderConstraint: 'after:amphiphile-membrane-self-assembly',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['excitable-membrane-field', 'transmembrane-ion-gradients']),
   writes: Object.freeze(['excitable-membrane-field']),
   accumulates: Object.freeze(['bioenergetics-electrophys-telemetry']),

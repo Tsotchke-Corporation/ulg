@@ -421,7 +421,8 @@ export function deriveNuclearClosure(Z, A = null) {
       ? ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE
       : ULG_ACCURACY_TIERS.TIER_3_THEORETICAL_ENVELOPE,
     provenance: Object.freeze({
-      status: 'webgpu-derived',
+      status: 'cpu-analytical-semi-empirical',
+      executedOnGpu: false,
       scientificValidation: false,
       model: 'ldm-strutinsky-woods-saxon-wkb'
     })

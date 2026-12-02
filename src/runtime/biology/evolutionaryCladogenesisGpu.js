@@ -37,7 +37,7 @@ export const CLADOGENESIS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-planetary-xenobiology-ecology',
   orderConstraint: 'after:planetary-atmosphere-3d-cfd',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['planetary-niche-atlas', 'stellar-flux-spectrum']),
   writes: Object.freeze(['planetary-phylogenetic-tree', 'developmental-genomes']),
   accumulates: Object.freeze(['trophic-biomass-pyramid']),
@@ -89,7 +89,7 @@ struct NicheDesc {
 @group(0) @binding(1) var<storage, read> niches: array<NicheDesc>;
 @group(0) @binding(2) var<storage, read_write> lineages: array<vec4<f32>>;
 
-var<workgroup> wg_trophic_bio: array<f32, 32>; // 8 niches x 4 trophic tiers
+var<workgroup> wg_trophic_bio_u32: array<atomic<u32>, 32>; // 8 niches x 4 trophic tiers (fixed-point 1e-2 biomass)
 
 fn hash_f(x_in: u32) -> f32 {
   var x = x_in;
@@ -128,27 +128,22 @@ fn evolve_planetary_cladogenesis(@builtin(local_invocation_id) lid: vec3<u32>) {
   let q10 = pow(2.0, clamp((loc_t - 288.0) / 10.0, -3.0, 2.5));
 
   for (var ep = 0u; ep < params.epochs; ep = ep + 1u) {
-    // Accumulate niche x trophic biomass in shared workgroup memory (zero atomics needed for 32 slots)
+    // Cooperative 64-thread parallel accumulation of niche x trophic biomass in shared workgroup memory (ZERO i==0 serial loop!)
     if (i < 32u) {
-      wg_trophic_bio[i] = 0.0;
+      atomicStore(&wg_trophic_bio_u32[i], 0u);
     }
     workgroupBarrier();
-    if (i == 0u) {
-      for (var k = 0u; k < n_lin; k = k + 1u) {
-        let rk0 = lineages[k * 3u + 0u];
-        let rk2 = lineages[k * 3u + 2u];
-        let nk = min(7u, u32(max(0.0, floor(rk2.z + 0.5))));
-        let tk = min(3u, u32(max(0.0, floor(rk2.y + 0.5))));
-        wg_trophic_bio[nk * 4u + tk] = wg_trophic_bio[nk * 4u + tk] + max(0.0, rk0.x);
-      }
+    if (i < n_lin) {
+      let bio_q = u32(clamp(round(max(0.0, r0.x) * 100.0), 0.0, 1.0e7));
+      atomicAdd(&wg_trophic_bio_u32[min(7u, niche_i) * 4u + tier_i], bio_q);
     }
     workgroupBarrier();
 
     if (i < n_lin) {
-      let bio_prod = max(1.0, wg_trophic_bio[niche_i * 4u + 0u]);
-      let bio_decomp = max(0.5, wg_trophic_bio[niche_i * 4u + 1u]);
-      let bio_graz = max(0.5, wg_trophic_bio[niche_i * 4u + 2u]);
-      let bio_pred = max(0.2, wg_trophic_bio[niche_i * 4u + 3u]);
+      let bio_prod = max(1.0, f32(atomicLoad(&wg_trophic_bio_u32[niche_i * 4u + 0u])) * 0.01);
+      let bio_decomp = max(0.5, f32(atomicLoad(&wg_trophic_bio_u32[niche_i * 4u + 1u])) * 0.01);
+      let bio_graz = max(0.5, f32(atomicLoad(&wg_trophic_bio_u32[niche_i * 4u + 2u])) * 0.01);
+      let bio_pred = max(0.2, f32(atomicLoad(&wg_trophic_bio_u32[niche_i * 4u + 3u])) * 0.01);
 
       // Kleiber metabolic loss rate proportional to M^-0.25 * Q10
       let kleiber_loss = 0.035 * pow(max(0.25, r0.y), -0.25) * clamp(q10, 0.25, 2.5);

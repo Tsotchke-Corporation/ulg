@@ -46,7 +46,7 @@ export const RADIATIVE_WIND_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-radiative-photoionization-winds',
   orderConstraint: 'after:nebular-mhd-collapse',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['stellar-luminosity-sources', 'outflow-tail-particles']),
   writes: Object.freeze(['outflow-tail-particles']),
   accumulates: Object.freeze(['radiative-wind-telemetry']),

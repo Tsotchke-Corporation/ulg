@@ -52,7 +52,7 @@ export const PROTOPLANETARY_ACCRETION_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-protoplanetary-accretion',
   orderConstraint: 'after:nebular-mhd-collapse',
   adapterMode: LAW_ADAPTER_MODES.AGGREGATE_FAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['protoplanetary-pebbles', 'solid-rigid-frames', 'stellar-luminosity', 'polytope-sublimation-boundary']),
   writes: Object.freeze(['protoplanetary-pebbles', 'solid-rigid-frames']),
   accumulates: Object.freeze(['pebble-accretion-telemetry']),

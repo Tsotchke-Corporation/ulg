@@ -50,7 +50,7 @@ export const TIDAL_ROCHE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-tidal-roche-rheology',
   orderConstraint: 'after:particle-rigid-dynamics',
   adapterMode: LAW_ADAPTER_MODES.SOLID_PROXY,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['solid-rigid-frames', 'tidal-debris-particles']),
   writes: Object.freeze(['tidal-debris-particles']),
   accumulates: Object.freeze(['tidal-dissipation-telemetry']),

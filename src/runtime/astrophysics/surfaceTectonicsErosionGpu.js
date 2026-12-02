@@ -33,7 +33,7 @@ export const SURFACE_TECTONICS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-surface-tectonics-erosion',
   orderConstraint: 'after:planetary-interior-polytope',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['planetary-body-state', 'tectonic-plates-descriptor']),
   writes: Object.freeze(['tectonic-field']),
   accumulates: Object.freeze(['drainage-basin-flux']),

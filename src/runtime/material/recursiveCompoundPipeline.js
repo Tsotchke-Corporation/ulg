@@ -995,7 +995,8 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       mdPressureGPa: mdTelemetry?.pressureGPa ?? null
     },
     provenance: {
-      status: (molQm || mdTelemetry || optics) ? 'webgpu-derived' : 'reduced-estimate',
+      status: (molQm || mdTelemetry || optics) ? 'hybrid-empirical-with-gpu-stages' : 'reduced-estimate',
+      empiricalModelComponent: true,
       gpuStagesExecuted: {
         molecularRhf: Boolean(molQm),
         opticalSpectrum: Boolean(optics),

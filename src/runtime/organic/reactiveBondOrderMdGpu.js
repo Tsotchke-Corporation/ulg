@@ -44,7 +44,7 @@ export const REACTIVE_BOND_ORDER_MD_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:organic-reactive-bond-order-md',
   orderConstraint: 'after:organic-molecular-graph-hybridization',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.MOLECULAR_GRAPH,
   reads: Object.freeze(['organic-atoms-state', 'covalent-bond-table', 'dihedral-table', 'qeq-partial-charges']),
   writes: Object.freeze(['organic-atoms-state', 'live-bond-orders']),
   accumulates: Object.freeze(['organic-md-telemetry']),

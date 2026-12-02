@@ -142,6 +142,9 @@ export function deriveFirstPrinciplesMaterialParametersFromMoonlab({
     muRefPaS,
     kRefWPerMK,
     diffusivityRefM2PerS,
+    derivationMethod: 'analytical-rose-vinet-chapman-enskog-from-scalars',
+    usesMoonlabHamiltonianOutput: false,
+    quantumProbeRole: 'webgpu-worker-residency-benchmark-only',
     provenanceFingerprint
   });
 }

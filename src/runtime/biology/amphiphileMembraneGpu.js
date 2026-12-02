@@ -39,7 +39,7 @@ export const AMPHIPHILE_MEMBRANE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-amphiphile-membrane-self-assembly',
   orderConstraint: 'after:reactive-bond-order-md',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['amphiphile-beads', 'solvent-hydrophobic-coupling']),
   writes: Object.freeze(['amphiphile-beads']),
   accumulates: Object.freeze(['membrane-assembly-telemetry']),

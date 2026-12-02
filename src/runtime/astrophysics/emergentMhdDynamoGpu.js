@@ -35,7 +35,7 @@ export const EMERGENT_MHD_DYNAMO_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-emergent-3d-mhd-dynamo',
   orderConstraint: 'after:galactic-mhd-evolution',
   adapterMode: LAW_ADAPTER_MODES.AGGREGATE_FAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['plasma-particle-velocities', 'magnetic-field-glm-grid']),
   writes: Object.freeze(['magnetic-field-glm-grid']),
   accumulates: Object.freeze(['magnetic-energy-divb-telemetry']),

@@ -40,7 +40,7 @@ export const ACID_BASE_CATALYSIS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:organic-acid-base-catalysis-kinetics',
   orderConstraint: 'after:reactive-bond-order-md',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.MOLECULAR_GRAPH,
   reads: Object.freeze(['organic-molecular-graph', 'qeq-partial-charges', 'autocatalytic-field-a']),
   writes: Object.freeze(['protonation-speciation', 'autocatalytic-field-b']),
   accumulates: Object.freeze(['chiral-autocatalysis-telemetry']),

@@ -35,7 +35,7 @@ export const SOLAR_SYSTEM_NBODY_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-symplectic-nbody-f32x2',
   orderConstraint: 'after:protoplanetary-accretion',
   adapterMode: LAW_ADAPTER_MODES.AGGREGATE_FAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['nbody-f32x2-bodies']),
   writes: Object.freeze(['nbody-f32x2-bodies']),
   accumulates: Object.freeze(['nbody-conservation-ledger']),

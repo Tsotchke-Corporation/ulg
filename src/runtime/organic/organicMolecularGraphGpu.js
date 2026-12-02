@@ -33,7 +33,7 @@ export const ORGANIC_MOLECULAR_GRAPH_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:organic-molecular-graph-hybridization',
   orderConstraint: 'after:molecular-rhf',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.MOLECULAR_GRAPH,
   reads: Object.freeze(['atomic-periodic-descriptors', 'molecular-graph-topology', 'dielectric-environment']),
   writes: Object.freeze(['molecular-hybridization-state', 'pi-molecular-orbitals', 'qeq-partial-charges', 'chirality-descriptors']),
   accumulates: Object.freeze(['electronic-delocalization-telemetry']),

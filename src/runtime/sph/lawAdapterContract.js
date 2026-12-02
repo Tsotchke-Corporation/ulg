@@ -26,10 +26,17 @@ const VALID_ADAPTER_MODES = new Set(Object.values(LAW_ADAPTER_MODES));
 
 export const LAW_SPATIAL_AUTHORITIES = Object.freeze({
   CANONICAL_SS_EPOCH: 'canonical-ss-epoch',
+  UNIFIED_ACTIVE_GRID_3D: 'unified-active-grid-3d',
   LEGACY_PRIVATE_GRID: 'legacy-private-grid',
   PRIVATE_VOLUME_TET_MESH: 'private-volume-tet-mesh',
   PRIVATE_3D_GRID: 'private-3d-grid',
+  PRIVATE_2D_GRID: 'private-2d-grid',
+  FFT_PERIODIC_3D_GRID: 'fft-periodic-3d-grid',
   CSR_CELL_DIRECTORY: 'csr-cell-directory',
+  DIRECT_NBODY_PAIRWISE: 'direct-nbody-pairwise',
+  RADIAL_1D_SHELL: 'radial-1d-shell',
+  MOLECULAR_GRAPH: 'molecular-graph',
+  CPU_ECOLOGY_MODEL: 'cpu-ecology-model',
   POINT_REGION_A3: 'point-region-a3'
 });
 

@@ -46,7 +46,7 @@ export const COMPACT_MAGNETOSPHERE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-compact-magnetosphere-spindown',
   orderConstraint: 'after:relativistic-compact-kerr-jet',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['compact-object-state', 'magnetosphere-bfield-grid', 'magnetosphere-parcels']),
   writes: Object.freeze(['compact-object-state', 'magnetosphere-bfield-grid', 'magnetosphere-parcels']),
   accumulates: Object.freeze(['magnetosphere-telemetry']),

@@ -112,7 +112,7 @@ export const PLANETARY_SURFACE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-planetary-surface-vehicles',
   orderConstraint: 'after:planetary-atmosphere-em',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID,
   reads: Object.freeze(['planetary-body-state', 'planetary-atmo-em-grid', 'surface-vehicle-inputs']),
   writes: Object.freeze(['surface-terrain-mesh', 'surface-plume-particles', 'surface-vehicle-frames']),
   accumulates: Object.freeze(['surface-vehicle-telemetry']),

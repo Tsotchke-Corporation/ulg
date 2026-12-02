@@ -43,7 +43,7 @@ export const BIOPOLYMER_FOLDING_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:biology-biopolymer-folding-catalysis',
   orderConstraint: 'after:amphiphile-membrane-self-assembly',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.DIRECT_NBODY_PAIRWISE,
   reads: Object.freeze(['polymer-residues', 'sequence-phys-descriptors']),
   writes: Object.freeze(['polymer-residues']),
   accumulates: Object.freeze(['folding-catalysis-telemetry']),

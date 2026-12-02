@@ -683,12 +683,16 @@ fn solve_dirac_kappa_channel(
   return vec2<f32>(eig, small_norm_sq);
 }
 
-// GPU-native 4-Component Radial Dirac-Kohn-Sham (and scalar KH / Schrodinger)
+// GPU-native Scalar-Relativistic / Folded Kappa-Channel Radial Kohn-Sham
 // Sturm-sequence bisection + shifted Thomas inverse-iteration eigensolver
-// (1 workgroup per subshell, zero CPU readback during SCF).
-@compute @workgroup_size(1, 1, 1)
-fn ks_solve_radial_orbitals(@builtin(workgroup_id) wg_id: vec3<u32>) {
+// (1 parallel 64-thread workgroup per subshell, zero CPU readback during SCF).
+@compute @workgroup_size(64, 1, 1)
+fn ks_solve_radial_orbitals(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
   let s = wg_id.x;
+  let tid = lid.x;
   let n = min(params.n_points, 256u);
   if (s >= params.orbital_count || n < 8u) { return; }
 
@@ -705,38 +709,51 @@ fn ks_solve_radial_orbitals(@builtin(workgroup_id) wg_id: vec3<u32>) {
   let e_ref = clamp(orb_info.energy_ha, -0.75 * z * z, 0.0);
 
   let kappa_plus = -(f32(l_q) + 1.0);
-  let res_plus = solve_dirac_kappa_channel(
-    n, n_q, l_q, target_k, kappa_plus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
-  );
+  var res_plus = vec2<f32>(0.0, 0.0);
+  if (tid == 0u) {
+    res_plus = solve_dirac_kappa_channel(
+      n, n_q, l_q, target_k, kappa_plus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
+    );
+  }
+  workgroupBarrier();
 
   if (params.use_rel == 2u && l_q >= 1u) {
-    // Save j = l + 1/2 signed 4-component amplitude before solving j = l - 1/2 (kappa = +l)
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+    // Cooperative 64-thread copy of j = l + 1/2 amplitude before solving j = l - 1/2 (kappa = +l)
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       sh_u_plus[i] = sh_vec[i];
     }
+    workgroupBarrier();
     let kappa_minus = f32(l_q);
-    let res_minus = solve_dirac_kappa_channel(
-      n, n_q, l_q, target_k, kappa_minus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
-    );
+    var res_minus = vec2<f32>(0.0, 0.0);
+    if (tid == 0u) {
+      res_minus = solve_dirac_kappa_channel(
+        n, n_q, l_q, target_k, kappa_minus, e_ref, dx, inv_dx2, l_cent, z, r_eq, inv_2c2, params.use_rel
+      );
+    }
+    workgroupBarrier();
     let lf = f32(l_q);
     let w_plus = (2.0 * lf + 2.0) / (4.0 * lf + 2.0);
     let w_minus = 1.0 - w_plus;
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       let up = sh_u_plus[i];
       let um = sh_vec[i];
       let mag = sqrt(max(0.0, w_plus * up * up + w_minus * um * um));
       orbitals_u[s * n + i] = select(-mag, mag, up >= 0.0);
     }
-    let e_avg = w_plus * res_plus.x + w_minus * res_minus.x;
-    let sf_avg = w_plus * res_plus.y + w_minus * res_minus.y;
-    orbital_meta[s].energy_ha = e_avg;
-    dirac_out[s] = DiracSubshellOut(res_minus.x, res_plus.x, res_plus.x - res_minus.x, sf_avg);
+    if (tid == 0u) {
+      let e_avg = w_plus * res_plus.x + w_minus * res_minus.x;
+      let sf_avg = w_plus * res_plus.y + w_minus * res_minus.y;
+      orbital_meta[s].energy_ha = e_avg;
+      dirac_out[s] = DiracSubshellOut(res_minus.x, res_plus.x, res_plus.x - res_minus.x, sf_avg);
+    }
   } else {
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
+    for (var i: u32 = tid; i < n; i = i + 64u) {
       orbitals_u[s * n + i] = sh_vec[i];
     }
-    orbital_meta[s].energy_ha = res_plus.x;
-    dirac_out[s] = DiracSubshellOut(res_plus.x, res_plus.x, 0.0, res_plus.y);
+    if (tid == 0u) {
+      orbital_meta[s].energy_ha = res_plus.x;
+      dirac_out[s] = DiracSubshellOut(res_plus.x, res_plus.x, 0.0, res_plus.y);
+    }
   }
 }
 `;
@@ -1468,11 +1485,12 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
     let unpairedPOrDFrac = 0;
     for (const orb of orbitals) {
       const cap = 2 * (2 * orb.l + 1);
-      if (orb.l === 0 && orb.electrons > 0 && orb.electrons < cap) {
+      const occ = Number(orb.occupancy) || 0;
+      if (orb.l === 0 && occ > 0 && occ < cap) {
         // Fractional contribution of open valence ns^1 density at r->0 relative to total core 1s^2 rho(0):
         // |psi_ns(0)|^2 / |psi_1s(0)|^2 ~ (Z_eff / (Z * n^3))
         unpairedSFrac = Math.max(unpairedSFrac, 1.0 / (Math.max(1, orb.n) ** 3 * Math.max(1, Math.pow(atomicNumberZ, 1.4))));
-      } else if (orb.l > 0 && orb.electrons > 0 && orb.electrons < cap) {
+      } else if (orb.l > 0 && occ > 0 && occ < cap) {
         // Core-polarization hyperfine contribution (~1e-3 of direct valence s contact)
         unpairedPOrDFrac = Math.max(unpairedPOrDFrac, 0.002 / (Math.max(1, orb.n) ** 3 * Math.max(1, Math.pow(atomicNumberZ, 1.6))));
       }
@@ -1491,6 +1509,10 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
       configuration: cfg,
       functional: usePbe === 2 ? 'bare' : (usePbe ? 'pbe' : 'lda'),
       dirac4Component: useRel === 2,
+      exactCoupledFourComponentDirac: false,
+      relativisticMethodNote: useRel === 2
+        ? 'folded-scalar-relativistic-kappa-ks+post-hoc-f-component+qed'
+        : 'scalar-relativistic-or-schrodinger-log-ks',
       totalSmallComponentNormSq,
       relativisticMethod: useRel === 2
         ? 'dirac-4comp-gpu+qed'

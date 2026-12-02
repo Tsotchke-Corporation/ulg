@@ -254,6 +254,8 @@ test('Unified Operators 3, 4, & 5: Strict-SI 2-Group Neutronics, Full-M SC/Eddy 
         e0: c0State.magEnergyJ,
         eEnd: cEnd.totalEnergyJ,
         energyRelErr: Math.abs(cEnd.totalEnergyJ - c0State.magEnergyJ) / c0State.magEnergyJ,
+        m01: circuit.M[0 * 3 + 1],
+        m02: circuit.M[0 * 3 + 2],
         i0Start: c0State.currents[0],
         i0End: cEnd.currents[0],
         i1Start: c0State.currents[1],
@@ -364,12 +366,23 @@ test('Unified Operators 3, 4, & 5: Strict-SI 2-Group Neutronics, Full-M SC/Eddy 
           });
         }
         const tEnd = rEnd.telemetry[acc.id];
+        const beamEnd = await readFloatBuf(world.beamBuf, count * 48);
+        const sRingMoved = Math.abs(beamEnd[6] - init[6]) > 1.0;
+        let tAfterDead = null;
+        if (bErr < -0.20) {
+          const rDead = await graph.executeStep(8.892e-5 * 4, {
+            readTelemetry: true,
+            operatorParams: { [acc.id]: { turnsPerStep: 4 } }
+          });
+          tAfterDead = rDead.telemetry[acc.id];
+        }
         graph.dispose(); world.dispose();
-        return { t1, tEnd };
+        return { t1, tEnd, sRingMoved, tAfterDead };
       };
       const lhcSymp = await runAccelCase(ACCELERATOR_SPECIES.LHC_PROTON, 100, { rad: false, sc: false, bErr: 0.0 });
       const lepRad = await runAccelCase(ACCELERATOR_SPECIES.LEP_ELECTRON, 15, { rad: true, sc: false, bErr: 0.0 });
       const lhcQuench = await runAccelCase(ACCELERATOR_SPECIES.LHC_PROTON, 10, { rad: false, sc: false, bErr: -0.025 });
+      const lhcTotalDump = await runAccelCase(ACCELERATOR_SPECIES.LHC_PROTON, 4, { rad: false, sc: false, bErr: -0.35 });
       const expectedLepU0GeV = ACCELERATOR_SPECIES.LEP_ELECTRON.cGammaMPerGeV3
         * Math.pow(ACCELERATOR_SPECIES.LEP_ELECTRON.beamEnergyGeV, 4)
         / CERN_RING_CONSTANTS.bendingRadiusM;
@@ -382,7 +395,7 @@ test('Unified Operators 3, 4, & 5: Strict-SI 2-Group Neutronics, Full-M SC/Eddy 
         msrStatic, msrFlow,
         scCircuitProof,
         mhdProof,
-        lhcSymp, lepRad, lhcQuench,
+        lhcSymp, lepRad, lhcQuench, lhcTotalDump,
         expectedLepU0GeV
       };
     });
@@ -403,11 +416,14 @@ test('Unified Operators 3, 4, & 5: Strict-SI 2-Group Neutronics, Full-M SC/Eddy 
     assert.ok(res.msrFlow.totalPrecursors < res.msrStatic.totalPrecursors * 0.90,
       `Flowing FLiBe must advect delayed precursors out of core (${res.msrFlow.totalPrecursors} vs ${res.msrStatic.totalPrecursors})`);
 
-    // Proof 3: Full-M SPD SC + Vessel Eddy circuit conservation & Lenz induction
+    // Proof 3: Full-M SPD SC + Vessel Eddy circuit conservation & STRICTLY POSITIVE coaxial Lenz induction!
     assert.ok(res.scCircuitProof.energyRelErr < 1e-3, `SC+Eddy energy error ${res.scCircuitProof.energyRelErr}`);
+    assert.ok(res.scCircuitProof.m01 > 0 && res.scCircuitProof.m02 > 0,
+      `Coaxial Neumann mutual inductance must be strictly positive (M01=${res.scCircuitProof.m01}, M02=${res.scCircuitProof.m02})`);
     assert.ok(res.scCircuitProof.i0End < res.scCircuitProof.i0Start * 0.92, 'Quenched coil 0 must decay');
     assert.ok(res.scCircuitProof.i1End > res.scCircuitProof.i1Start, 'Healthy coil 1 must spike inductively');
-    assert.ok(Math.abs(res.scCircuitProof.iEddyEnd) > 100.0, `Vessel eddy current must be induced (${res.scCircuitProof.iEddyEnd} A)`);
+    assert.ok(res.scCircuitProof.iEddyEnd > 100.0,
+      `Coaxial Lenz eddy current must be strictly POSITIVE (+A opposing decaying +60 kA TF-0), got ${res.scCircuitProof.iEddyEnd} A`);
 
     // Proof 4: GLM div(B) cleaning, anisotropic Braginskii transport, & coronal-W quench
     assert.ok(res.mhdProof.divBReduction > 2.5, `Dedner GLM must clean div(B), factor=${res.mhdProof.divBReduction}`);
@@ -430,8 +446,14 @@ test('Unified Operators 3, 4, & 5: Strict-SI 2-Group Neutronics, Full-M SC/Eddy 
       `LEP synchrotron radiation must damp vertical emittance (${res.lepRad.tEnd.emittanceYM} < ${res.lepRad.t1.emittanceYM})`);
     assert.ok(res.lepRad.tEnd.emittanceXM > res.lepRad.tEnd.emittanceYM * 10.0,
       `LEP dispersion quantum excitation must form flat ribbon beam (epsX=${res.lepRad.tEnd.emittanceXM} >> epsY=${res.lepRad.tEnd.emittanceYM})`);
-    assert.ok(res.lhcQuench.tEnd.survivalFrac < 0.70 && res.lhcQuench.tEnd.collimatorEnergyJ > 0,
-      `Dipole quench must physically scrape beam into real 22mm collimator (surv=${res.lhcQuench.tEnd.survivalFrac}, E=${res.lhcQuench.tEnd.collimatorEnergyJ} J)`);
+    assert.ok(res.lhcSymp.sRingMoved, 'Ring azimuthal coordinate s_ring must visibly advance each step');
+    assert.ok(res.lhcSymp.tEnd.betatronTuneQ > 55 && res.lhcSymp.tEnd.betatronTuneQ < 70,
+      `Exact thick-lens FODO LHC tune Q=${res.lhcSymp.tEnd.betatronTuneQ}`);
+    assert.ok(res.lhcQuench.tEnd.survivalFrac < 0.70 && res.lhcQuench.tEnd.collimatorEnergyJ > 1e5,
+      `Dipole quench must physically scrape macro-bunch into real 22mm collimator (surv=${res.lhcQuench.tEnd.survivalFrac}, E=${res.lhcQuench.tEnd.collimatorEnergyJ} J)`);
+    assert.equal(res.lhcTotalDump.tAfterDead.survivalFrac, 0, 'Total -35% quench must clear beam');
+    assert.equal(res.lhcTotalDump.tAfterDead.stepCollimatorEnergyJ, 0,
+      'Already-dead particles must deposit 0.0 J on subsequent steps (zero perpetual collimator heating!)');
   } finally {
     await browser.close();
   }

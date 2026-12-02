@@ -1,12 +1,12 @@
 // Declarative Pure-SI Assembly 5: Wendelstein 7-X / HELIAS 5-B / LHD 3D Helical Stellarator
 // (`src/runtime/unified/assemblies/stellaratorAssembly.js`).
 //
-// ZERO I_p plasma current disruptions, ZERO 0D ISS04 thermostat clocks!
+// ZERO I_p plasma current disruptions, ZERO 0D ISS04 thermostat clocks, ZERO host B-threshold hacks!
 // Built purely on ULG's Unified First-Principles GPU Substrate:
 //   - ONE `SpatialWorld` (`ActiveGrid3D` 16x12x16 with real N_p=5 or N_p=10 twisted 3D helical B-field!)
-//   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Coupled modular NbTi/REBCO coils
-//     + 316LN vessel eddy loop + 3D GLM-MHD + two-temperature anisotropic Braginskii + Bosch-Hale D-T fusion
-//     + 3.52 MeV guiding-center alphas (zero Kruskal-Shafranov kink because I_p === 0 MA!)
+//   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Coupled modular NbTi coils
+//     + 3D Dedner GLM resistive induction + conservative anisotropic Braginskii with continuous GPU `1/B^2`
+//     transport + 3-fuel Bosch-Hale (D-T / D-D / D-3He) + substepped RK2 guiding-center alphas (I_p === 0 MA!)
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Twisted 3D 45 mm `316LN` stellarator vacuum vessel shell!
 
 import { createSpatialWorldGpu } from '../spatialWorldGpu.js';
@@ -20,6 +20,13 @@ import {
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
+
+function resolveFuelMode(fuel) {
+  const s = String(fuel || 'DT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s === 'DD') return 1;
+  if (s === 'DHE3' || s === 'D3HE') return 2;
+  return 0;
+}
 
 function buildTwistedStellaratorShellSpec({
   majorRM = 5.5, minorRM = 0.95, kappa = 1.85, fieldPeriods = 5,
@@ -41,11 +48,9 @@ function buildTwistedStellaratorShellSpec({
       const dy = u * st + v * ct;
       const r = majorRM + dr;
       positions.push([r * cp, dy, r * sp]);
-      // Support ribs on inner & outer equators (matches real W7-X cryostat ring supports!)
       bcFlags.push((it === 0 || it === Math.floor(nPol / 2)) ? 1 : 0);
     }
   }
-  // Exact Möbius-free periodic seam closure: odd fieldPeriods half-twists by pi around 2*pi -> shift poloidal index by nPol/2!
   const seamShift = (fieldPeriods % 2 === 1) ? Math.floor(nPol / 2) : 0;
   const idx = (ip, it) => (ip >= nPhi
     ? ((it + seamShift) % nPol)
@@ -62,6 +67,7 @@ function buildTwistedStellaratorShellSpec({
 
 export function createStellaratorUnifiedAssembly(device, options = {}) {
   const params = {
+    fuel: options.fuel || 'DT',
     majorRadiusM: Number.isFinite(options.majorRadiusM) ? options.majorRadiusM : 5.5,
     minorRadiusM: Number.isFinite(options.minorRadiusM) ? options.minorRadiusM : 0.85,
     elongationKappa: Number.isFinite(options.elongationKappa) ? options.elongationKappa : 1.90,
@@ -71,13 +77,17 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     effectiveRippleEps: Number.isFinite(options.effectiveRippleEps) ? options.effectiveRippleEps : 0.008,
     electronDensity1e20: Number.isFinite(options.electronDensity1e20) ? options.electronDensity1e20 : 1.4,
     auxHeatingMW: Number.isFinite(options.auxHeatingMW) ? options.auxHeatingMW : 26.0,
-    initialCoreTempKev: Number.isFinite(options.initialCoreTempKev) ? options.initialCoreTempKev : 10.5
+    initialCoreTempKev: Number.isFinite(options.initialCoreTempKev) ? options.initialCoreTempKev : 10.5,
+    cryoCoolPowerFrac: Number.isFinite(options.cryoCoolPowerFrac) ? options.cryoCoolPowerFrac : 1.0,
+    quenchCoil0: Boolean(options.quenchCoil0)
   };
 
   const R0 = params.majorRadiusM;
   const a0 = params.minorRadiusM;
   const kappa = params.elongationKappa;
   const Np = params.fieldPeriods;
+  const bInitRefT = Math.max(0.5, params.toroidalFieldB0T || 3.0);
+  const neInit1e20 = Math.max(0.1, params.electronDensity1e20);
 
   const vesselSpec = buildTwistedStellaratorShellSpec({
     majorRM: R0, minorRM: a0 * 1.18, kappa, fieldPeriods: Np, thicknessM: 0.045
@@ -94,7 +104,11 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       pos: [R0 * Math.cos(phi), 0, R0 * Math.sin(phi)],
       normal: [-Math.sin(phi), 0, Math.cos(phi)],
       currentA: iNom, tcK: 9.2, bc2T: 14.5, jc0AM2: 2.8e9,
-      crossSectionM2: 0.032, massKg: 2800, tInitK: 4.2, bLocalT: Math.max(0.1, params.toroidalFieldB0T * 1.5)
+      crossSectionM2: 0.032, massKg: 2800,
+      tInitK: (k === 0 && params.quenchCoil0) ? 14.0 : 4.2,
+      tBathK: 4.2,
+      bLocalT: Math.max(0.1, params.toroidalFieldB0T * 1.5),
+      rDumpOhm: 2.5
     });
   }
   const scCircuit = createCoupledScEddyCircuit({ coils, smoothingRadiusM: 0.30 });
@@ -114,7 +128,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         const cx = minM[0] + (ix + 0.5) * dx;
         const cy = minM[1] + (iy + 0.5) * dy;
         const cz = minM[2] + (iz + 0.5) * dz;
-        const R = Math.max(0.2, Math.hypot(cx, cz));
+        const R = Math.max(1.2, Math.hypot(cx, cz));
         const phi = Math.atan2(cz, cx);
         const twist = 0.5 * Np * phi;
         const ct = Math.cos(twist), st = Math.sin(twist);
@@ -124,7 +138,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         const rhoNorm = Math.hypot(uRot / a0, vRot / (a0 * kappa));
 
         const o = ((iz * ny + iy) * nx + ix) * 12;
-        const bPhi = params.toroidalFieldB0T * (R0 / R);
+        const bPhi = bInitRefT * (R0 / R);
         // External 3D helical rotational transform B_pol = B_phi * (r / R0) * iota (I_p === 0!)
         const rMin = Math.max(0.05, Math.hypot(dr, cy));
         const bPol = bPhi * (rMin / R0) * params.iotaEdge;
@@ -140,7 +154,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         const tEv = params.initialCoreTempKev * 1e3;
         emInit[o + 8] = inCore ? (160.0 + tEv * prof) : 15.0;
         emInit[o + 9] = inCore ? (160.0 + tEv * prof) : 15.0;
-        emInit[o + 10] = inCore ? (params.electronDensity1e20 * 1e20 * (0.25 + 0.75 * prof)) : 1e16;
+        emInit[o + 10] = inCore ? (neInit1e20 * 1e20 * (0.25 + 0.75 * prof)) : 1e16;
         emInit[o + 11] = 0.0;
       }
     }
@@ -148,6 +162,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
 
   const tracerCount = 512;
   const tracerInit = new Float32Array(tracerCount * 8);
+  const vAlpha352 = Math.sqrt((2.0 * 3.52e6 * 1.602176634e-19) / 6.644657e-27);
   for (let i = 0; i < tracerCount; i += 1) {
     const phi = (i / tracerCount) * Math.PI * 2;
     const th = (i * 2.39996) % (Math.PI * 2);
@@ -157,11 +172,15 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     const dr = u * Math.cos(twist) - v * Math.sin(twist);
     const dy = u * Math.sin(twist) + v * Math.cos(twist);
     const o = i * 8;
+    const cosPitch = (((i * 37) % 63) / 31.0) - 1.0;
     tracerInit[o + 0] = (R0 + dr) * Math.cos(phi);
     tracerInit[o + 1] = dy;
     tracerInit[o + 2] = (R0 + dr) * Math.sin(phi);
     tracerInit[o + 3] = 3520.0;
-    tracerInit[o + 4] = 8.2e6 * ((i & 1) ? 1 : -1);
+    tracerInit[o + 4] = vAlpha352 * Math.max(-0.96, Math.min(0.96, cosPitch));
+    tracerInit[o + 5] = 0.0;
+    tracerInit[o + 6] = 1.0;
+    tracerInit[o + 7] = 0.0;
   }
 
   const world = createSpatialWorldGpu(device, {
@@ -180,18 +199,21 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'stellarator-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
-  const gyroBohmKappa = (bT, eps) => (bT < 0.1
-    ? 850.0
-    : Math.min(8.0, 0.03 * Math.pow(5.3 / Math.max(0.5, bT), 2) + 3.0 * eps));
+  const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
     chGlmMs: 2200.0,
     cpDampS: 1100.0,
     zEff: 1.35,
-    kappaPar: params.toroidalFieldB0T > 0.1 ? 0.85 : 800.0,
-    kappaPerp: gyroBohmKappa(params.toroidalFieldB0T, params.effectiveRippleEps),
+    kappaPar: 0.85,
+    kappaPerp: 0.03 + 3.0 * params.effectiveRippleEps,
+    bTransportRefT: bInitRefT, // Continuous GPU 1/B^2 transport (ZERO host B<0.1 branch!)
+    bFieldScale: initBScale,
+    neScale: 1.0,
+    fuelMode: resolveFuelMode(params.fuel),
     auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
     rMajorM: R0,
     aMinorM: a0,
+    kappaElong: kappa,
     b0ToroidalT: params.toroidalFieldB0T,
     iPlasmaA: 0.0, // Strict I_p === 0 MA!
     substeps: 3,
@@ -213,25 +235,43 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
 
   let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
 
+  function currentLiveFieldT(sc) {
+    return params.toroidalFieldB0T * (iNom > 1 ? Math.abs(sc.currents[0]) / iNom : 1.0);
+  }
+
   function buildTel(mTel, sTel) {
-    const pFusMW = mTel.fusionPowerMW || 0;
+    const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback);
+    const sc = mTel.scCircuitState || scCircuit.getState();
+    const bLive = currentLiveFieldT(sc);
+    const pFusMW = mTel.hasReadback ? mTel.fusionPowerMW : 0;
     const pAuxMW = Math.max(0.1, params.auxHeatingMW);
     return {
       schema: 'ulg.unified.stellarator.v1',
       spatialAuthority: world.spatialAuthority,
+      hasGpuTelemetry: hasGpu,
+      fuel: params.fuel,
       fusionPowerMW: pFusMW,
+      alphaPowerMW: mTel.hasReadback ? mTel.alphaPowerMW : 0,
       qGain: pFusMW / pAuxMW,
-      coreTiKeV: mTel.peakTiKeV || params.initialCoreTempKev,
-      coreTeKeV: mTel.meanTeKeV || params.initialCoreTempKev * 0.85,
-      toroidalFieldB0T: params.toroidalFieldB0T,
+      coreTiKeV: mTel.hasReadback ? mTel.peakTiKeV : 0,
+      coreTeKeV: mTel.hasReadback ? mTel.meanTeKeV : 0,
+      toroidalFieldB0T: bLive,
+      meanGpuBTesla: mTel.hasReadback ? mTel.meanBTesla : 0,
       plasmaCurrentMA: 0.0,
       iotaEdge: params.iotaEdge,
       fieldPeriods: Np,
       effectiveRippleEps: params.effectiveRippleEps,
-      relDivB: mTel.relDivB || 0,
-      vesselTempK: sTel.maxTempK || 420.0,
-      vesselVonMisesMPa: sTel.maxVonMisesMPa || 65.0,
-      breachAreaM2: sTel.breachAreaM2 || 0,
+      relDivB: mTel.hasReadback ? mTel.relDivB : 0,
+      confinementFrac: mTel.hasReadback ? mTel.confinedFrac : 0,
+      trappedHelicalFrac: mTel.hasReadback ? mTel.trappedBananaFrac : 0,
+      vesselTempK: sTel.hasReadback ? sTel.maxTempK : 0,
+      vesselVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
+      breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
+      coil0CurrentKA: (sc.currents[0] || 0) * 1e-3,
+      coil0TempK: sc.temps[0] || 4.2,
+      scQuenched: (sc.quenchFracs[0] || 0) > 0.05,
+      scQuenchFrac: sc.quenchFracs[0] || 0,
+      scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6,
       disruptionFree: true
     };
   }
@@ -239,6 +279,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
   const rigidBuf = new Float32Array(32 * 16);
   function getRigidInstances() {
     let n = 0;
+    const sc = scCircuit.getState();
     const mSc = UNIFIED_MAT_IDS.NbTi;
     for (let k = 0; k < nCoils; k += 1) {
       const phi = (k / nCoils) * Math.PI * 2;
@@ -246,13 +287,15 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       const halfY = -phi * 0.5;
       const o = n * 16;
       const rLeg = R0 + a0 * (1.55 + 0.25 * Math.cos(twist));
+      const tempK = sc.temps[k] || 4.2;
+      const glow = (sc.quenchFracs[k] || 0) > 0.05 ? 0.75 : 0.0; // ZERO fake glow at 4.2 K!
       rigidBuf[o + 0] = rLeg * Math.cos(phi);
       rigidBuf[o + 1] = 0.25 * a0 * Math.sin(twist);
       rigidBuf[o + 2] = rLeg * Math.sin(phi);
       rigidBuf[o + 3] = 0;
       rigidBuf[o + 4] = 0.24; rigidBuf[o + 5] = a0 * kappa * 1.32; rigidBuf[o + 6] = 0.32; rigidBuf[o + 7] = mSc;
       rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
-      rigidBuf[o + 12] = 4.2; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = 0.22; rigidBuf[o + 15] = 1.0;
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
       n += 1;
     }
     return { instances: rigidBuf, count: n };
@@ -260,11 +303,29 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
 
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
+    const scPrev = scCircuit.getState();
+    const bLivePrev = currentLiveFieldT(scPrev);
+    const mPrev = mhdOp.getTelemetry();
+    const pSepW = mPrev.hasReadback ? Math.max(0, (mPrev.alphaPowerMW + params.auxHeatingMW - mPrev.radiatedPowerMW) * 1e6) : (params.auxHeatingMW * 1e6);
+
     mhdOp.setParams({
+      fuelMode: resolveFuelMode(params.fuel),
+      bFieldScale: Math.max(1e-4, bLivePrev / bInitRefT),
+      neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: gyroBohmKappa(params.toroidalFieldB0T, params.effectiveRippleEps)
+      kappaPerp: 0.03 + 3.0 * Math.max(0.0, params.effectiveRippleEps)
     });
-    const res = await lawGraph.executeStep(dt, { readTelemetry });
+    shellOp.setParams({
+      uniformPressurePa: (bLivePrev * bLivePrev) / (2 * 4e-7 * Math.PI) * 0.06,
+      uniformHeatFluxWM2: Math.min(2.5e7, pSepW / 18.0)
+    });
+
+    const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;
+    const cryoW = new Float64Array(nCoils).fill(params.cryoCoolPowerFrac * 12000.0);
+    const res = await lawGraph.executeStep(dt, {
+      readTelemetry,
+      operatorParams: { [mhdOp.id]: { circuitOpts: { dumpSwitchOpen: dumpOpen, cryoCoolingW: cryoW } } }
+    });
     lastTel = buildTel(res.telemetry[mhdOp.id] || mhdOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry());
     return lastTel;
   }
@@ -275,6 +336,19 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     getLawGraph: () => lawGraph,
     getRigidInstances,
     step,
+    triggerCoilQuench() {
+      params.quenchCoil0 = true;
+      scCircuit.temps[0] = Math.max(scCircuit.temps[0], 14.0);
+    },
+    restoreCryo() {
+      params.quenchCoil0 = false;
+      params.cryoCoolPowerFrac = 1.0;
+      for (let k = 0; k < nCoils; k += 1) {
+        scCircuit.temps[k] = 4.2;
+        scCircuit.currents[k] = iNom;
+        scCircuit.quenchFracs[k] = 0;
+      }
+    },
     setParams(patch = {}) { Object.assign(params, patch); },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),

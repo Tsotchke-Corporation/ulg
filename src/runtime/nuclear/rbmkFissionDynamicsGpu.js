@@ -4,18 +4,20 @@
 // Backed 100% by ULG's Unified First-Principles Substrate (`src/runtime/unified/`):
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 3 (`multigroupNeutronicsGpu`): True SI 2-group implicit Backward-Euler diffusion
-//     (v_1 = 1.9e7, v_2 = 2,200 m/s), real H2O absorption -> genuine positive void reactivity,
+//     (v_1 = 1.9e7, v_2 = 2,200 m/s), 3D axial B4C/graphite-tip/USP rods, real H2O positive void,
 //     Keepin U-235 delayed precursors, & exact 1:1 SI Xe-135 Bateman!
-//   - Operator 1 (`compressibleMultiphaseFvmGpu`): Exact IAPWS-97 70-bar water/steam + Baker-Just Zr-H2O!
-//   - Operator 2 (`unifiedStructuralFsiGpu`): Locking-free 8 mm Zr2.5Nb pressure tubes + 316LN casing!
+//   - Operator 1 (`compressibleMultiphaseFvmGpu`): Exact IAPWS-97 70-bar water/steam + L/R MCP loops + Zr Baker-Just!
+//   - Operator 2 (`unifiedStructuralFsiGpu`): Perforated Zr2.5Nb pressure tubes + 316LN containment casing!
 
 import {
   KEEPIN_U235,
   ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID
 } from '../unified/operators/multigroupNeutronicsGpu.js';
 import { createRbmk1000UnifiedAssembly } from '../unified/assemblies/rbmk1000Assembly.js';
-import { buildUnifiedMaterialClosureBank } from '../unified/materialClosureBank.js';
-import { deriveNuclearClosure } from './nuclearStructureGpu.js';
+import {
+  buildUnifiedMaterialClosureBank,
+  deriveGate1FissionQMeV
+} from '../unified/materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
 
@@ -37,11 +39,10 @@ export const RBMK_LAW_ADAPTER = Object.freeze({
 });
 
 export function resolveRbmkNuclearBank() {
-  const u235 = deriveNuclearClosure(92, 235);
   return Object.freeze({
-    u235FissionQMeV: Number.isFinite(u235?.fissionQMeV) && u235.fissionQMeV > 150 ? u235.fissionQMeV : 202.5,
+    u235FissionQMeV: deriveGate1FissionQMeV(92, 235),
     betaTotal: KEEPIN_U235_BETA_TOTAL,
-    provenance: 'endf-b-viii-reference+gate1-nuclear-closure',
+    provenance: 'gate1-nuclear-binding-mass-defect+endf-b-viii-reference',
     scientificValidation: false
   });
 }
@@ -75,39 +76,42 @@ export function evaluateRbmkReactivity({
 export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
   const assembly = createRbmk1000UnifiedAssembly(device, {
     controlRodInsertionFrac: options.rodInsertionFrac ?? options.controlRodInsertionFrac ?? 0.32,
+    uspInsertionFrac: options.uspInsertionFrac ?? options.uspRodIns ?? 0.25,
     coolantFlowFrac: options.coolantFlowFrac ?? 1.0,
-    leftPumpFlowFrac: options.leftPumpFlowFrac ?? 1.0,
-    rightPumpFlowFrac: options.rightPumpFlowFrac ?? 1.0,
+    leftPumpFlowFrac: options.leftPumpFlowFrac ?? options.coolantFlowFrac ?? 1.0,
+    rightPumpFlowFrac: options.rightPumpFlowFrac ?? options.coolantFlowFrac ?? 1.0,
+    condenserTempK: options.condenserTempK ?? 310.0,
+    autoRegulatorEnabled: options.autoRegulatorEnabled === true,
     scramDesign: options.graphiteTippedRods === false ? 'post-1986-baz' : '1986-graphite-tip',
     batemanTimeScale: options.batemanTimeScale ?? 1.0,
     initialPowerMW: options.initialPowerMW ?? 3200.0,
-    xenonLoadFrac: options.xenonLoadFrac ?? 0.15
+    xenonLoadFrac: options.xenonLoadFrac ?? options.initialXenonNorm ?? 0.15
   });
 
-  let autoRegulatorEnabled = options.autoRegulatorEnabled !== false;
   let graphiteTippedRods = options.graphiteTippedRods !== false;
-  let condenserTempK = Number.isFinite(options.condenserTempK) ? options.condenserTempK : 310.0;
-  let uspRodIns = Number.isFinite(options.uspInsertionFrac) ? options.uspInsertionFrac : 0.28;
   let az5Triggered = false;
   let rodsJammed = false;
 
   const mapTelemetry = (t) => {
-    const rhoFrac = (t.kEff - 1.0) / Math.max(0.1, t.kEff);
+    const st = assembly.getStateParams();
+    const hasGpu = Boolean(t.hasGpuTelemetry);
+    const rhoFrac = (hasGpu && t.kEff > 0.05) ? ((t.kEff - 1.0) / t.kEff) : 0;
     const rhoDollars = rhoFrac / KEEPIN_U235_BETA_TOTAL;
-    const voidFrac = Math.max(0, Math.min(1, t.voidFraction || 0.14));
-    const rodIns = t.controlRodInsertionFrac ?? 0.32;
+    const voidFrac = hasGpu ? Math.max(0, Math.min(1, t.voidFraction)) : 0;
+    const rodIns = st.controlRodInsertionFrac ?? 0.32;
+    const uspIns = st.uspInsertionFrac ?? 0.25;
     return {
       ...t,
       reactivityDollars: rhoDollars,
-      rhoVoidDollars: ((voidFrac - 0.14) * 0.045) / KEEPIN_U235_BETA_TOTAL,
-      promptCritical: rhoDollars >= 1.0,
+      rhoVoidDollars: hasGpu ? (((voidFrac - 0.14) * 0.045) / KEEPIN_U235_BETA_TOTAL) : 0,
+      promptCritical: hasGpu && rhoDollars >= 1.0,
       rodInsertionFrac: rodIns,
       rrRodIns: rodIns,
-      uspRodIns: Math.min(1, rodIns * 0.6),
-      arRodIns: autoRegulatorEnabled ? Math.max(0.1, Math.min(0.9, rodIns)) : 0.0,
+      uspRodIns: uspIns,
+      arRodIns: st.autoRegulatorEnabled ? Math.max(0.1, Math.min(0.9, rodIns)) : 0.0,
       az5RodIns: az5Triggered ? rodIns : 0.0,
       ormRods: Math.max(0, Math.round((1 - rodIns) * 180)),
-      autoRegulatorEnabled,
+      autoRegulatorEnabled: Boolean(st.autoRegulatorEnabled),
       graphiteTippedRods,
       az5Triggered,
       rodsJammed,
@@ -115,19 +119,20 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       elenaBlownOff: Boolean(t.elenaBlowoff),
       elenaDisplacementY: t.elenaHeightM || 0,
       elenaTiltRad: t.elenaBlowoff ? 0.42 : 0.0,
-      capHopHeightM: t.steamPressureBar > 78 ? Math.min(0.35, (t.steamPressureBar - 78) * 0.015) : 0.0,
+      capHopHeightM: (hasGpu && t.steamPressureBar > 78) ? Math.min(0.35, (t.steamPressureBar - 78) * 0.015) : 0.0,
       coreCellCount: 1000,
-      leftPowerFrac: 0.5,
-      axialPeakRatio: 1.08,
-      leftPumpFlowFrac: assembly.getStateParams().leftPumpFlowFrac ?? 1.0,
-      rightPumpFlowFrac: assembly.getStateParams().rightPumpFlowFrac ?? 1.0,
+      leftPowerFrac: t.leftPowerFrac ?? 0.5,
+      bottomPowerFrac: t.bottomPowerFrac ?? 0.5,
+      axialPeakRatio: t.axialPeakRatio ?? 1.0,
+      leftPumpFlowFrac: st.leftPumpFlowFrac ?? 1.0,
+      rightPumpFlowFrac: st.rightPumpFlowFrac ?? 1.0,
       flowParticleCount: 1000,
-      steamPressureMPa: (t.steamPressureBar || 70) * 0.1,
+      steamPressureMPa: hasGpu ? (t.steamPressureBar * 0.1) : 0,
       rupturedChannels: Math.round((t.breachAreaM2 || 0) * 18),
       voidFractionEffective: voidFrac,
-      fuelTempK: (t.coreTempK || 560) + 340,
-      graphiteTempK: (t.coreTempK || 560) + 180,
-      xenonNorm: Math.min(3.0, (t.xenonConcM3 || 0) / 1e19),
+      fuelTempK: hasGpu ? (t.coreTempK + 340.0 * Math.min(3.0, t.thermalPowerMW / 3200.0)) : 0,
+      graphiteTempK: hasGpu ? (t.coreTempK + 180.0 * Math.min(3.0, t.thermalPowerMW / 3200.0)) : 0,
+      xenonNorm: hasGpu ? Math.min(3.0, t.xenonConcM3 / 1e19) : 0,
       hydrogenKg: t.hydrogenMassKg || 0,
       fracturedCount: Math.round((1 - (t.intactFrac ?? 1)) * 180)
     };
@@ -151,20 +156,18 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       assembly.triggerAz5Scram();
     },
     nudgeControlRods(delta = 0) {
-      autoRegulatorEnabled = false;
       const cur = assembly.getStateParams().controlRodInsertionFrac ?? 0.32;
       const next = Math.max(0.0, Math.min(1.0, cur + Number(delta || 0)));
-      assembly.setParams({ controlRodInsertionFrac: next });
+      assembly.setParams({ autoRegulatorEnabled: false, controlRodInsertionFrac: next });
       lastMapped = mapTelemetry(assembly.getTelemetry());
       return lastMapped;
     },
     setRuntimeParams(patch = {}) {
-      if (patch.autoRegulatorEnabled !== undefined) autoRegulatorEnabled = Boolean(patch.autoRegulatorEnabled);
       if (patch.graphiteTippedRods !== undefined) graphiteTippedRods = Boolean(patch.graphiteTippedRods);
-      if (Number.isFinite(patch.condenserTempK)) condenserTempK = patch.condenserTempK;
-      if (Number.isFinite(patch.uspInsertionFrac)) uspRodIns = Math.max(0, Math.min(1, patch.uspInsertionFrac));
       const mapped = { ...patch };
       if (Number.isFinite(patch.rodInsertionFrac)) mapped.controlRodInsertionFrac = patch.rodInsertionFrac;
+      if (Number.isFinite(patch.uspRodIns)) mapped.uspInsertionFrac = patch.uspRodIns;
+      if (Number.isFinite(patch.coolantPumpFlowFrac)) mapped.coolantFlowFrac = patch.coolantPumpFlowFrac;
       mapped.scramDesign = graphiteTippedRods ? '1986-graphite-tip' : 'post-1986-baz';
       assembly.setParams(mapped);
     },
@@ -175,47 +178,14 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
         ...st,
         rodInsertionFrac: st.controlRodInsertionFrac,
         rrRodIns: st.controlRodInsertionFrac,
-        uspRodIns,
+        uspRodIns: st.uspInsertionFrac,
         coolantPumpFlowFrac: st.coolantFlowFrac,
-        condenserTempK,
-        autoRegulatorEnabled,
         graphiteTippedRods,
         az5Triggered
       };
     },
     getTelemetry: () => ({ ...lastMapped }),
-    getSkalaSnapshot: () => {
-      const n = 10;
-      const channelPower = new Float32Array(n * n);
-      const channelVoid = new Float32Array(n * n);
-      const channelRupture = new Float32Array(n * n);
-      const cellInfo = new Float32Array(n * n * 4);
-      const pNorm = Math.min(1.5, (lastMapped.thermalPowerMW || 3200) / 3200);
-      const vf = lastMapped.voidFractionEffective ?? 0.14;
-      const ruptNorm = Math.min(1.0, (lastMapped.breachAreaM2 || 0) * 0.4);
-      for (let iz = 0; iz < n; iz += 1) {
-        for (let ix = 0; ix < n; ix += 1) {
-          const i = iz * n + ix;
-          const dx = (ix + 0.5) / n - 0.5;
-          const dz = (iz + 0.5) / n - 0.5;
-          const r = Math.hypot(dx, dz) * 2.0;
-          const inCore = r < 0.94;
-          const radial = inCore ? Math.max(0.08, Math.cos(r * 1.45)) : 0;
-          channelPower[i] = radial * pNorm;
-          channelVoid[i] = inCore ? Math.min(1, vf * (0.7 + 0.6 * radial)) : 0;
-          channelRupture[i] = inCore && r < 0.45 ? ruptNorm : 0;
-          cellInfo[i * 4 + 0] = inCore ? ((ix % 3 === 1 && iz % 3 === 1) ? 2 : 1) : 0;
-        }
-      }
-      const axialFlux = new Float32Array(n);
-      const axialVoid = new Float32Array(n);
-      for (let iy = 0; iy < n; iy += 1) {
-        const yFrac = (iy + 0.5) / n;
-        axialFlux[iy] = Math.sin(yFrac * Math.PI) * pNorm;
-        axialVoid[iy] = Math.min(1, vf * (0.3 + 1.4 * yFrac));
-      }
-      return { nx: n, ny: n, nz: n, gridSize: n, channelPower, channelVoid, channelRupture, cellInfo, axialFlux, axialVoid };
-    },
+    getSkalaSnapshot: () => assembly.getSkalaSnapshot(),
     attachBiotSavartGrid() {},
     isBiotSavartGridAttached: () => false,
     dispose: assembly.dispose

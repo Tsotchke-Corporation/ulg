@@ -101,32 +101,38 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
       quenchEddyKA: +gpuProof.quenchTel.eddyCurrentKA.toFixed(2)
     }));
 
-    // ITER burning plasma assertions
+    // ITER burning plasma assertions (strictly live GPU telemetry + RK2 alpha confinement!)
     assert.equal(gpuProof.iterTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.iterTel.hasGpuTelemetry, true, 'Tokamak must report live GPU readback');
     assert.ok(gpuProof.iterTel.fusionPowerMW > 200, `ITER P_fus=${gpuProof.iterTel.fusionPowerMW} MW`);
     assert.ok(gpuProof.iterTel.fusionGainQ > 4.0, `ITER Q=${gpuProof.iterTel.fusionGainQ}`);
     assert.ok(gpuProof.iterTel.q95 > 2.7 && gpuProof.iterTel.q95 < 3.4, `ITER q95=${gpuProof.iterTel.q95}`);
+    assert.ok(gpuProof.iterTel.confinementFrac > 0.70, `Live GPU RK2 alpha confinement=${gpuProof.iterTel.confinementFrac}`);
+    assert.ok(gpuProof.iterTel.trappedBananaFrac > 0.02, `Live GPU magnetic-mirror banana fraction=${gpuProof.iterTel.trappedBananaFrac}`);
     assert.ok(gpuProof.iterTel.tritiumBreedingRatio > 1.0, `TBR=${gpuProof.iterTel.tritiumBreedingRatio}`);
     assert.ok(gpuProof.iterTel.vesselVonMisesMPa > 10.0, `Vessel Von Mises=${gpuProof.iterTel.vesselVonMisesMPa} MPa`);
     assert.equal(gpuProof.iterTel.breachAreaM2, 0, 'Nominal ITER must have 0 vessel breach');
     assert.equal(gpuProof.iterTel.scQuenched, false, 'Nominal ITER coils stay superconducting');
 
-    // Null-field ballistic collapse proof (ZERO scripted confinement!)
+    // Null-field ballistic collapse proof (continuous GPU 1/B^2 transport + ballistic alpha loss!)
     assert.ok(gpuProof.nullTel.coreTempKev < gpuProof.iterTel.coreTempKev * 0.45,
       `B0=0 plasma must collapse thermally (iter=${gpuProof.iterTel.coreTempKev} vs null=${gpuProof.nullTel.coreTempKev} keV)`);
     assert.ok(gpuProof.nullTel.fusionPowerMW < gpuProof.iterTel.fusionPowerMW * 0.10,
       `B0=0 fusion power must quench (${gpuProof.nullTel.fusionPowerMW} MW)`);
+    assert.ok(gpuProof.nullTel.confinementFrac < 0.25,
+      `B0=0 alphas must escape to wall (${gpuProof.nullTel.confinementFrac})`);
 
-    // Kruskal-Shafranov kink disruption & W divertor heating
+    // Kruskal-Shafranov kink disruption & W divertor heating (role=1 W ONLY!)
     assert.equal(gpuProof.disruptTel.kinkUnstable, true, 'Overdriven I_p must trigger Kruskal-Shafranov kink');
     assert.ok(gpuProof.disruptTel.q95 < 2.0, `Disruption q95=${gpuProof.disruptTel.q95}`);
     assert.ok(gpuProof.disruptTel.divertorTempK > gpuProof.iterTel.divertorTempK + 200,
       `Disruption SOL strike must heat W divertor (${gpuProof.iterTel.divertorTempK} -> ${gpuProof.disruptTel.divertorTempK} K)`);
 
-    // Coupled SC Coil-0 Quench + Vessel Eddy Current
+    // Coupled SC Coil-0 Quench + STRICTLY POSITIVE coaxial Lenz 316LN vessel eddy current!
     assert.equal(gpuProof.quenchTel.scQuenched, true, 'Heated Coil-0 must quench');
     assert.ok(gpuProof.quenchTel.toroidalFieldB0T < 5.28, `Quenched Coil-0 must decay B0 (${gpuProof.quenchTel.toroidalFieldB0T} T)`);
-    assert.ok(Math.abs(gpuProof.quenchTel.eddyCurrentKA) > 0.1, `Quench dI/dt must induce 316LN vessel eddy (${gpuProof.quenchTel.eddyCurrentKA} kA)`);
+    assert.ok(gpuProof.quenchTel.eddyCurrentKA > 0.1,
+      `Quench dI/dt must induce strictly POSITIVE Lenz 316LN vessel eddy (${gpuProof.quenchTel.eddyCurrentKA} kA)`);
 
     await ctx.close();
 
@@ -141,6 +147,10 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
     assert.ok(uiPage.url().includes('nuclear-infrastructure.html'), 'tokamak.html must redirect to nuclear-infrastructure.html');
     const tokTel = await uiPage.evaluate(() => window.__ulgTokamakDemo.stepOnce(4));
     assert.ok(tokTel.fusionPowerMW > 200 && tokTel.fusionGainQ > 4.0, `Live tokamak.html Q=${tokTel.fusionGainQ}, P_fus=${tokTel.fusionPowerMW}`);
+    const c1 = await uiPage.evaluate(() => window.__ulgTokamakDemo.capturePng());
+    await uiPage.evaluate(() => window.__ulgTokamakDemo.stepOnce(6));
+    const c2 = await uiPage.evaluate(() => window.__ulgTokamakDemo.capturePng());
+    assert.notEqual(c1, c2, 'Live Tokamak WebGPU canvas must visibly advance across frames (live RK2 alphas & plasma!)');
 
     for (const presetId of ['sparc-high-field', 'd-he3-aneutronic', 'disruption-tungsten', 'null-field-test']) {
       await uiPage.evaluate(async (id) => {

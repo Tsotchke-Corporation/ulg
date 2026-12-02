@@ -94,12 +94,16 @@ export function compileUnifiedShellAssembly({
   let totalMassKg = 0;
   let totalAreaM2 = 0;
 
+  // Quantize rest coordinates to the exact f32 values uploaded to `nodes[].rest_m` so rest areas
+  // and rest dihedral angles match GPU `theta(u = 0)` bit-for-bit at any off-origin translation!
+  const posF32 = positions.map((p) => [Math.fround(p[0]), Math.fround(p[1]), Math.fround(p[2])]);
+
   for (let e = 0; e < elemCount; e += 1) {
     const tri = triangles[e];
     const [n0, n1, n2] = tri.n;
-    const p0 = positions[n0];
-    const p1 = positions[n1];
-    const p2 = positions[n2];
+    const p0 = posF32[n0];
+    const p1 = posF32[n1];
+    const p2 = posF32[n2];
     const matIdx = typeof tri.matId === 'string' ? (bank.ids[tri.matId] ?? 0) : (Number(tri.matId) || 0);
     const mat = bank.rows[matIdx] || bank.rows[0];
     const role = Math.max(0, Math.min(255, Math.trunc(Number(tri.role) || 0)));
@@ -129,7 +133,7 @@ export function compileUnifiedShellAssembly({
       const neighbor = list.find((item) => item.elemIdx !== e);
       if (neighbor) {
         oppNodes[le] = neighbor.opp >>> 0;
-        restDihedrals[le] = computeDihedralRad(positions[ea], positions[eb], positions[ec], positions[neighbor.opp]);
+        restDihedrals[le] = computeDihedralRad(posF32[ea], posF32[eb], posF32[ec], posF32[neighbor.opp]);
       }
     }
 
@@ -380,18 +384,22 @@ struct ShellParams {
   p0: vec4<f32>,
   // x = force_scale_inv_q (e.g. 100.0 -> 0.01 N quanta), y = uniform_heat_flux_w_m2, z = ambient_t_k, w = damage_enable
   p1: vec4<f32>,
+  // x = heat_flux_role (<0 = all roles), y = pressure_role (<0 = all roles), z = non_barrier_role (<0 = none), w = substep_idx
+  p2: vec4<f32>,
 };
 
 // Fixed-point atomic nodal accumulators (12 i32/node: fx, fy, fz, kx, ky, kz, fext_x, fext_y, fext_z, temp_10x, 0, 0)
-// and atomic cell FSI coupling (4 i32/cell: q_wall_to_fluid_0p1_w_m3, 0, 0, 0)
+// and atomic cell FSI coupling (4 i32/cell: q_wall_0p1_wm3, intact_cnt, total_cnt, zr_area_1000x)
+// Strictly 7 storage buffers (<= 8 Apple Metal cap!)
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
 @group(0) @binding(1) var<uniform> sp: ShellParams;
 @group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(3) var<storage, read_write> nodes: array<UnifiedSolidNode>;
 @group(0) @binding(4) var<storage, read_write> elems: array<UnifiedShellElem>;
 @group(0) @binding(5) var<storage, read_write> force_acc: array<atomic<i32>>;
-@group(0) @binding(6) var<storage, read_write> fluid_cells: array<UnifiedFluidCell>;
+@group(0) @binding(6) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(7) var<storage, read_write> fsi_coup: array<atomic<i32>>;
+@group(0) @binding(8) var<storage, read_write> plastic: array<vec4<f32>>; // (ep_xx, ep_yy, ep_xy, 0) true J2 plastic strain!
 
 fn sample_fluid_cell_idx(p: vec3<f32>) -> u32 {
   let rel = (p - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz);
@@ -406,9 +414,10 @@ fn add_node_force(ni: u32, f: vec3<f32>, k_vec: vec3<f32>) {
   let fx = i32(clamp(round(f.x * q_f), -1.0e9, 1.0e9));
   let fy = i32(clamp(round(f.y * q_f), -1.0e9, 1.0e9));
   let fz = i32(clamp(round(f.z * q_f), -1.0e9, 1.0e9));
-  let kx = i32(clamp(round(max(0.0, k_vec.x) * 0.01), 0.0, 1.0e9));
-  let ky = i32(clamp(round(max(0.0, k_vec.y) * 0.01), 0.0, 1.0e9));
-  let kz = i32(clamp(round(max(0.0, k_vec.z) * 0.01), 0.0, 1.0e9));
+  // 1e-4 stiffness quantum gives >100x INT32_MAX headroom even on 240 mm 316LN reactor casings!
+  let kx = i32(clamp(round(max(0.0, k_vec.x) * 1.0e-4), 0.0, 5.0e8));
+  let ky = i32(clamp(round(max(0.0, k_vec.y) * 1.0e-4), 0.0, 5.0e8));
+  let kz = i32(clamp(round(max(0.0, k_vec.z) * 1.0e-4), 0.0, 5.0e8));
   let base = ni * 12u;
   if (fx != 0) { atomicAdd(&force_acc[base + 0u], fx); }
   if (fy != 0) { atomicAdd(&force_acc[base + 1u], fy); }
@@ -506,9 +515,13 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let A_live = 0.5 * n_len;
   let cent = ((X0 + X1 + X2) + (u0 + u1 + u2)) * (1.0 / 3.0);
 
-  // ---- 1. Direct Local Two-Way FSI with ActiveGrid3D (or Uniform Pressure/Flux for standalone proofs!) ----
+  // ---- 1. Direct Local Two-Way Atomic FSI with ActiveGrid3D (or Role-Gated Uniform Pressure/Flux!) ----
   let dt = max(1e-7, sp.p0.x);
-  var p_diff_pa = sp.p0.y; // (P_inside - P_outside) pushing along +n_hat
+  let role_u = (el.nodes_mat.w >> 8u) & 0xffu;
+  let pres_match = (sp.p2.y < -0.5) || (role_u == u32(round(max(0.0, sp.p2.y))));
+  let flux_match = (sp.p2.x < -0.5) || (role_u == u32(round(max(0.0, sp.p2.x))));
+  let is_barrier = (sp.p2.z < -0.5) || (role_u != u32(round(max(0.0, sp.p2.z))));
+  var p_diff_pa = select(0.0, sp.p0.y, pres_match); // (P_inside - P_outside) pushing along +n_hat
   if (sp.counts.z != 0u && arrayLength(&fluid_cells) >= grid.dims.w) {
     let step_n = 0.55 * min(grid.spacing_g.x, min(grid.spacing_g.y, grid.spacing_g.z));
     let idx_c = sample_fluid_cell_idx(cent);
@@ -531,12 +544,22 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     if (q_i32 != 0) {
       atomicAdd(&fsi_coup[idx_in * 4u + 0u], q_i32);
     }
-    // Live exact local breach openness written straight to ActiveGrid3D cell (0=intact barrier, 1=open hole!)
-    fluid_cells[idx_c].prim.w = clamp(1.0 - intact, 0.0, 1.0);
-    fluid_cells[idx_c].aux.x = T_e;
-    fluid_cells[idx_c].aux.w = A0 / cell_vol;
-  } else if (abs(sp.p1.y) > 1e-6) {
-    // External uniform heat flux (W/m^2) + ambient cooling
+    // Race-free atomic FSI barrier openness (y = intact count, z = total barrier count) & Zr-only area (w)!
+    if (is_barrier) {
+      if (intact > 0.5) { atomicAdd(&fsi_coup[idx_c * 4u + 1u], 1); }
+      atomicAdd(&fsi_coup[idx_c * 4u + 2u], 1);
+    }
+    // Only Zr2.5Nb cladding (mat_id == 7u) contributes catalytic Zr surface area for Baker-Just oxidation!
+    if (mat_id == 7u && intact > 0.5) {
+      let zr_q = i32(clamp(round((A0 / (cell_vol * f32(max(1u, sp.counts.w)))) * 1000.0), 1.0, 1.0e6));
+      atomicAdd(&fsi_coup[idx_in * 4u + 3u], zr_q);
+    }
+    // Fire-side / external role-gated radiant heat flux (W/m^2) acting independently on the opposite face!
+    if (flux_match && abs(sp.p1.y) > 1e-6 && intact > 0.5) {
+      T_e = clamp(T_e + (sp.p1.y * A0 * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
+    }
+  } else if (flux_match && abs(sp.p1.y) > 1e-6) {
+    // External role-gated uniform heat flux (W/m^2) + active cooling to ambient/coolant T
     let q_net = (sp.p1.y - sp.p0.w * (T_e - sp.p1.z)) * A0;
     T_e = clamp(T_e + (q_net * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
   }
@@ -598,25 +621,40 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let eyy = H11 - eps_th;
   let exy = 0.5 * H01;
 
-  // Lemaitre Continuum Damage Mechanics: evaluate yield & damage on UNDAMAGED effective stress sigma_eff,
-  // then scale internal nodal stress by (1 - D)^2 * intact so damaged panels truly shed load and tear through!
+  // True Associative Plane-Stress J2 Radial-Return Elasto-Plasticity + Lemaitre Continuum Damage!
+  // Elastic trial strain = total corotational strain - thermal strain - persistent plastic strain tensor ep!
+  var ep = plastic[e];
+  let exx_el = exx - ep.x;
+  let eyy_el = eyy - ep.y;
+  let exy_el = exy - ep.z;
+
   let c_plane_undam = E_pa / max(0.1, 1.0 - nu * nu);
-  var sxx_eff = c_plane_undam * (exx + nu * eyy);
-  var syy_eff = c_plane_undam * (eyy + nu * exx);
-  var sxy_eff = 2.0 * G_pa * exy;
+  var sxx_eff = c_plane_undam * (exx_el + nu * eyy_el);
+  var syy_eff = c_plane_undam * (eyy_el + nu * exx_el);
+  var sxy_eff = 2.0 * G_pa * exy_el;
 
   var vm_eff = sqrt(max(0.0, sxx_eff * sxx_eff - sxx_eff * syy_eff + syy_eff * syy_eff + 3.0 * sxy_eff * sxy_eff));
-  let y_eff = yield_pa * clamp(1.0 - 0.65 * clamp((T_e - 0.45 * T_melt) / max(100.0, 0.55 * T_melt), 0.0, 1.0), 0.15, 1.0);
+  let h_iso = 0.015 * E_pa; // Mild isotropic hardening modulus
+  let y_base = yield_pa * clamp(1.0 - 0.65 * clamp((T_e - 0.45 * T_melt) / max(100.0, 0.55 * T_melt), 0.0, 1.0), 0.15, 1.0);
+  let y_eff = y_base + h_iso * eq_pl;
   if (vm_eff > y_eff && intact > 0.5) {
+    // Exact radial-return plastic multiplier (substep-count invariant: returns stress onto yield surface ONCE!)
+    let d_ep = (vm_eff - y_eff) / max(1e6, 3.0 * G_pa + h_iso);
+    let n_xx = (2.0 * sxx_eff - syy_eff) / max(1.0, 2.0 * vm_eff);
+    let n_yy = (2.0 * syy_eff - sxx_eff) / max(1.0, 2.0 * vm_eff);
+    let n_xy = (3.0 * sxy_eff) / max(1.0, 2.0 * vm_eff);
+    ep.x = ep.x + d_ep * n_xx;
+    ep.y = ep.y + d_ep * n_yy;
+    ep.z = ep.z + d_ep * n_xy;
+    plastic[e] = ep;
     let sc = y_eff / vm_eff;
     sxx_eff = sxx_eff * sc;
     syy_eff = syy_eff * sc;
     sxy_eff = sxy_eff * sc;
-    let d_ep = (vm_eff - y_eff) / max(1e6, 3.0 * G_pa);
     eq_pl = eq_pl + d_ep;
     if (sp.p1.w > 0.5) {
       // Lemaitre ductile fracture (~8% cumulative plastic strain -> localized necking tear!)
-      damage = clamp(damage + d_ep * 14.0, 0.0, 1.0);
+      damage = clamp(damage + d_ep * 12.5, 0.0, 1.0);
       if (damage >= 0.96) {
         damage = 1.0;
         intact = 0.0;
@@ -750,9 +788,9 @@ fn integrate_shell_nodes(@builtin(global_invocation_id) gid: vec3<u32>) {
     f32(atomicLoad(&force_acc[base + 2u])) * inv_qf
   );
   let k_vec = max(vec3<f32>(0.0), vec3<f32>(
-    f32(atomicLoad(&force_acc[base + 3u])) * 100.0,
-    f32(atomicLoad(&force_acc[base + 4u])) * 100.0,
-    f32(atomicLoad(&force_acc[base + 5u])) * 100.0
+    f32(atomicLoad(&force_acc[base + 3u])) * 1.0e4,
+    f32(atomicLoad(&force_acc[base + 4u])) * 1.0e4,
+    f32(atomicLoad(&force_acc[base + 5u])) * 1.0e4
   ));
 
   let dt = max(1e-7, sp.p0.x);
@@ -798,6 +836,7 @@ struct ShellParams {
   counts: vec4<u32>,
   p0: vec4<f32>,
   p1: vec4<f32>,
+  p2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sp: ShellParams;
@@ -809,6 +848,7 @@ struct ShellParams {
 
 var<workgroup> sh_s0: array<vec4<f32>, 64>; // max_vm, max_disp, max_T, breach_area_m2
 var<workgroup> sh_s1: array<vec4<f32>, 64>; // res_sq, f_ext_sq, intact_sum, thermal_energy_j
+var<workgroup> sh_s2: array<vec2<f32>, 64>; // role1_max_T, max_eq_pl
 
 @compute @workgroup_size(64)
 fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -826,13 +866,18 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var fext_sq = 0.0;
   var intact_sum = 0.0;
   var therm_e = 0.0;
+  var role1_max_t = 0.0;
+  var max_eq_pl = 0.0;
 
   for (var e = lidx; e < n_elems; e = e + 64u) {
     let el = elems[e];
     let mat_id = min(el.nodes_mat.w & 0xffu, max_m);
+    let role_u = (el.nodes_mat.w >> 8u) & 0xffu;
     let cp_e = max(100.0, materials[mat_id].thermo.z);
     max_vm = max(max_vm, el.state.x);
+    max_eq_pl = max(max_eq_pl, el.state.y);
     max_t = max(max_t, el.state.w);
+    if (role_u == 1u) { role1_max_t = max(role1_max_t, el.state.w); }
     breach_a = breach_a + (1.0 - el.geom1.w) * el.geom0.y;
     intact_sum = intact_sum + el.geom1.w;
     therm_e = therm_e + el.geom1.z * cp_e * el.state.w;
@@ -858,6 +903,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   sh_s0[lidx] = vec4<f32>(max_vm, max_disp, max_t, breach_a);
   sh_s1[lidx] = vec4<f32>(res_sq, fext_sq, intact_sum, therm_e);
+  sh_s2[lidx] = vec2<f32>(role1_max_t, max_eq_pl);
   workgroupBarrier();
 
   var stride = 32u;
@@ -866,8 +912,10 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (lidx < stride) {
       let a0 = sh_s0[lidx]; let b0 = sh_s0[lidx + stride];
       let a1 = sh_s1[lidx]; let b1 = sh_s1[lidx + stride];
+      let a2 = sh_s2[lidx]; let b2 = sh_s2[lidx + stride];
       sh_s0[lidx] = vec4<f32>(max(a0.x, b0.x), max(a0.y, b0.y), max(a0.z, b0.z), a0.w + b0.w);
       sh_s1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
+      sh_s2[lidx] = vec2<f32>(max(a2.x, b2.x), max(a2.y, b2.y));
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -880,7 +928,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let intact_frac = sh_s1[0].z / max(1.0, f32(n_elems));
     metrics_out[0] = vec4<f32>(sh_s0[0].x, sh_s0[0].y, sh_s0[0].z, sh_s0[0].w);
     metrics_out[1] = vec4<f32>(rel_res, intact_frac, res_n, f32(n_elems));
-    metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, 0.0, 0.0);
+    metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, sh_s2[0].x, sh_s2[0].y);
   }
 }
 `;
@@ -891,6 +939,9 @@ export function createUnifiedStructuralFsiOperator(world, {
   useFluidFsi = false,
   uniformPressurePa = 0.0,
   uniformHeatFluxWM2 = 0.0,
+  heatFluxRole = -1,
+  pressureRole = -1,
+  nonBarrierRole = -1,
   convectiveHWM2K = 2500.0,
   rayleighDamp = 160.0, // Physical substep-invariant damping rate (1/s)
   enableDamage = true,
@@ -909,8 +960,9 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const redBgl = device.createBindGroupLayout({
@@ -953,13 +1005,18 @@ export function createUnifiedStructuralFsiOperator(world, {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-shell-params`,
-    size: 48,
+    size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const forceAccBuf = device.createBuffer({
     label: `${world.label}-shell-force-acc`,
     size: Math.max(64, world.solidNodeCount * 48),
     usage: GPU_BUFFER_USAGE.STORAGE
+  });
+  const plasticBuf = device.createBuffer({
+    label: `${world.label}-shell-plastic`,
+    size: Math.max(64, world.solidElemCount * 16),
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-shell-metrics`,
@@ -982,7 +1039,8 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 4, resource: { buffer: world.solidElemsBuf } },
       { binding: 5, resource: { buffer: forceAccBuf } },
       { binding: 6, resource: { buffer: fluidBuf } },
-      { binding: 7, resource: { buffer: world.fsiCellCouplingBuf } }
+      { binding: 7, resource: { buffer: world.fsiCellCouplingBuf } },
+      { binding: 8, resource: { buffer: plasticBuf } }
     ]
   });
 
@@ -1008,6 +1066,9 @@ export function createUnifiedStructuralFsiOperator(world, {
     useFluidFsi: Boolean(useFluidFsi && world.hasFluid),
     uniformPressurePa,
     uniformHeatFluxWM2,
+    heatFluxRole,
+    pressureRole,
+    nonBarrierRole,
     convectiveHWM2K,
     rayleighDamp,
     enableDamage,
@@ -1015,9 +1076,12 @@ export function createUnifiedStructuralFsiOperator(world, {
     substeps: Math.max(1, Math.trunc(substeps))
   };
   let lastMetrics = {
+    hasReadback: false,
     maxVonMisesMPa: 0,
     maxDispM: 0,
     maxTempK: world.ambientTempK,
+    role1MaxTempK: 0,
+    maxPlasticStrain: 0,
     breachAreaM2: 0,
     relResidual: 0,
     intactFrac: 1,
@@ -1027,26 +1091,31 @@ export function createUnifiedStructuralFsiOperator(world, {
     extForceNormN: 0
   };
   let readInFlight = false;
-  const paramAb = new ArrayBuffer(48);
+  const paramAb = new ArrayBuffer(64);
 
   function prepareStep(w, dtS, opts = {}) {
     const nSub = Math.max(1, Math.trunc(opts.substeps ?? state.substeps));
     state._resolvedSubsteps = nSub;
     const subDt = dtS / nSub;
     const u32 = new Uint32Array(paramAb, 0, 4);
-    const f32 = new Float32Array(paramAb, 16, 8);
+    const f32 = new Float32Array(paramAb, 16, 12);
     u32[0] = w.solidNodeCount >>> 0;
     u32[1] = w.solidElemCount >>> 0;
     u32[2] = (opts.useFluidFsi ?? state.useFluidFsi) ? 1 : 0;
     u32[3] = nSub >>> 0;
+    const rawDamp = opts.rayleighDamp ?? state.rayleighDamp;
     f32[0] = subDt;
     f32[1] = Number(opts.uniformPressurePa ?? state.uniformPressurePa) || 0;
-    f32[2] = Number(opts.rayleighDamp ?? state.rayleighDamp) || 0.12;
+    f32[2] = Number.isFinite(Number(rawDamp)) ? Math.max(0, Number(rawDamp)) : 0.12;
     f32[3] = Number(opts.convectiveHWM2K ?? state.convectiveHWM2K) || 0;
     f32[4] = Math.max(1.0, Number(opts.forceScaleQ ?? state.forceScaleQ) || 100.0);
     f32[5] = Number(opts.uniformHeatFluxWM2 ?? state.uniformHeatFluxWM2) || 0;
     f32[6] = w.ambientTempK;
     f32[7] = (opts.enableDamage ?? state.enableDamage) ? 1.0 : 0.0;
+    f32[8] = Number(opts.heatFluxRole ?? state.heatFluxRole ?? -1);
+    f32[9] = Number(opts.pressureRole ?? state.pressureRole ?? -1);
+    f32[10] = Number(opts.nonBarrierRole ?? state.nonBarrierRole ?? -1);
+    f32[11] = 0.0;
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }
 
@@ -1055,41 +1124,29 @@ export function createUnifiedStructuralFsiOperator(world, {
     const bgStep = w.fluidPing === 0 ? bgFluidA : bgFluidB;
     const fsiOn = Boolean(opts.useFluidFsi ?? state.useFluidFsi);
 
+    // Fuse ALL shell substeps + optional reduction into ONE ComputePassEncoder (meets Section 3 <= 25 passes/step!)
+    const pass = encoder.beginComputePass({ label: `${w.label}-shell-fused` });
+    pass.setBindGroup(0, bgStep);
     if (fsiOn) {
-      const pf = encoder.beginComputePass({ label: `${w.label}-shell-clr-fsi` });
-      pf.setPipeline(clearFsiPipe);
-      pf.setBindGroup(0, bgStep);
-      pf.dispatchWorkgroups(wgCells);
-      pf.end();
+      pass.setPipeline(clearFsiPipe);
+      pass.dispatchWorkgroups(wgCells);
     }
-
     for (let s = 0; s < nSub; s += 1) {
-      const p0 = encoder.beginComputePass({ label: `${w.label}-shell-clr-${s}` });
-      p0.setPipeline(clearPipe);
-      p0.setBindGroup(0, bgStep);
-      p0.dispatchWorkgroups(wgNodes);
-      p0.end();
-
-      const p1 = encoder.beginComputePass({ label: `${w.label}-shell-asm-${s}` });
-      p1.setPipeline(asmPipe);
-      p1.setBindGroup(0, bgStep);
-      p1.dispatchWorkgroups(wgElems);
-      p1.end();
-
-      const p2 = encoder.beginComputePass({ label: `${w.label}-shell-int-${s}` });
-      p2.setPipeline(intPipe);
-      p2.setBindGroup(0, bgStep);
-      p2.dispatchWorkgroups(wgNodes);
-      p2.end();
+      pass.setPipeline(clearPipe);
+      pass.dispatchWorkgroups(wgNodes);
+      pass.setPipeline(asmPipe);
+      pass.dispatchWorkgroups(wgElems);
+      pass.setPipeline(intPipe);
+      pass.dispatchWorkgroups(wgNodes);
     }
-
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
     if (doRead) {
-      const pRed = encoder.beginComputePass({ label: `${w.label}-shell-reduce` });
-      pRed.setPipeline(redPipe);
-      pRed.setBindGroup(0, bgReduce);
-      pRed.dispatchWorkgroups(1);
-      pRed.end();
+      pass.setPipeline(redPipe);
+      pass.setBindGroup(0, bgReduce);
+      pass.dispatchWorkgroups(1);
+    }
+    pass.end();
+    if (doRead) {
       encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
       readInFlight = true;
       return async () => {
@@ -1098,6 +1155,7 @@ export function createUnifiedStructuralFsiOperator(world, {
           const f = new Float32Array(metricsReadBuf.getMappedRange().slice(0));
           metricsReadBuf.unmap();
           lastMetrics = {
+            hasReadback: true,
             maxVonMisesMPa: f[0] * 1e-6,
             maxDispM: f[1],
             maxTempK: f[2],
@@ -1107,7 +1165,9 @@ export function createUnifiedStructuralFsiOperator(world, {
             residualNormN: f[6],
             elemCount: Math.round(f[7]),
             totalThermalEnergyJ: f[8],
-            extForceNormN: f[9]
+            extForceNormN: f[9],
+            role1MaxTempK: f[10],
+            maxPlasticStrain: f[11]
           };
         } finally {
           readInFlight = false;
@@ -1128,7 +1188,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     getTelemetry: () => ({ ...lastMetrics }),
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
-      for (const b of [paramsBuf, forceAccBuf, metricsBuf, metricsReadBuf]) {
+      for (const b of [paramsBuf, forceAccBuf, plasticBuf, metricsBuf, metricsReadBuf]) {
         try { b.destroy(); } catch {}
       }
     }

@@ -45,7 +45,7 @@ export const SOLID_LIQUID_VELOCITY_SEPARATION_LAW_DESCRIPTOR = Object.freeze({
   lawNodeId: 'law:multiphase-solid-liquid-slip',
   orderConstraint: 'after:mls-mpm-g2p',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
   reads: Object.freeze(['sph-particle-state', 'mls-mpm-mechanics']),
   writes: Object.freeze(['sph-particle-state']),
   accumulates: Object.freeze(['solid-liquid-split-grid']),

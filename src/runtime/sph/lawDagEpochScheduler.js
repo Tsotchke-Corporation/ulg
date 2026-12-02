@@ -203,7 +203,7 @@ export function createLawDagEpochScheduler({
           executedStages.push(Object.freeze({
             id: stage.id,
             adapterMode: mode,
-            spatialAuthority: stage.spatialAuthority || LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+            spatialAuthority: stage.spatialAuthority || 'undeclared',
             status: result?.status ?? 'executed'
           }));
         }

@@ -47,7 +47,6 @@ import {
   registerThoriumMsrModule
 } from '../runtime/nuclear/thoriumMsrGpu.js';
 import {
-  createMachineMaterialsSessionWebGpu,
   registerMachineMaterialsClosure,
   registerMachineMaterialsModule
 } from '../runtime/nuclear/infrastructureMachineMaterialsGpu.js';
@@ -929,42 +928,38 @@ export async function bootNuclearInfrastructureDemo() {
     return createThoriumMsrSessionWebGpu(device, { particleCount: picN, ...cfg });
   }
 
-  function createMachineSessionForFacility(fac, sess) {
-    let geom = {};
-    if (fac === 'tokamak' || fac === 'stellarator') {
-      const eq = sess.getEquilibrium();
-      geom = {
-        R0: eq.R0, a: eq.a, kappa: eq.kappa, delta: eq.delta,
-        B0: eq.B0, Ip: eq.Ip || 15.0, fieldPeriods: eq.fieldPeriods || 5, axisExcursionM: eq.axisExcursionM || 0
-      };
-      operatorTargetFieldT = Number(eq.B0) || 0.0;
-    } else if (fac === 'accelerator') {
-      const m = sess.getMetrics();
-      geom = {
-        ringR: m.visualRingRadiusM,
-        pipeR: m.visualPipeRadiusM,
-        dipoleFieldT: m.dipoleFieldT,
-        quadGradientTM: m.quadGradientTM
-      };
-      operatorTargetFieldT = Number(m.dipoleFieldT) || 0.0;
-    } else {
-      operatorTargetFieldT = 0.0;
-      // RBMK & MSR are non-magnetic facilities whose single structural/thermal authority is
-      // ULG's unified Kirchhoff-Love shell + FVM SpatialWorld (`src/runtime/unified/`).
-      return null;
-    }
-    const ms = createMachineMaterialsSessionWebGpu(device, {
-      facility: fac,
-      elementCount: fidelityCfg.machineElements,
-      geom
-    });
-    ms.setRuntimeParams({ enabled: simulateMachineMaterials });
-    return ms;
+  function isMagneticFacility(fac) {
+    return fac === 'tokamak' || fac === 'stellarator' || fac === 'accelerator';
+  }
+
+  function buildUnifiedMachineSummary(fac, sess) {
+    const tel = sess?.getTelemetry?.() || {};
+    const st = sess?.getStateParams?.() || {};
+    const world = sess?.getWorld?.();
+    const isMag = isMagneticFacility(fac);
+    const stressMPa = Number(tel.vesselVonMisesMPa ?? tel.collarVonMisesMPa ?? tel.zrTubeVonMisesMPa ?? 0);
+    const yieldMPa = fac === 'rbmk' ? 380.0 : (fac === 'msr' ? 310.0 : 280.0);
+    const peakStressRatio = Math.min(2.5, stressMPa / yieldMPa);
+    const qFrac = Number(tel.scQuenchFrac ?? (tel.scQuenched ? 1.0 : 0.0));
+    const maxWallK = Number(tel.divertorTempK ?? tel.collimatorTempK ?? tel.vesselTempK ?? tel.coreTempK ?? 300.0);
+    return {
+      isMagneticMachine: isMag,
+      elementCount: world?.solidElemCount || 0,
+      biotSavartFieldT: Number(tel.toroidalFieldB0T ?? tel.dipoleFieldT ?? 0),
+      coilCurrentKA: Number(tel.coil0CurrentKA ?? 0),
+      quenchedFraction: qFrac,
+      storedMagneticEnergyMJ: Number(tel.scMagEnergyMJ ?? 0),
+      maxElementTempK: isMag ? Number(tel.coil0TempK ?? 4.2) : maxWallK,
+      peakStressRatio,
+      cryoCoolPowerFrac: Number.isFinite(st.cryoCoolPowerFrac) ? st.cryoCoolPowerFrac : 1.0,
+      statusLabel: isMag
+        ? (qFrac > 0.05 ? 'QUENCHING' : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'SUPERCONDUCTING'))
+        : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'INTACT')
+    };
   }
 
   let session = createSessionForConfig(initialCfg);
-  let machineSession = createMachineSessionForFacility(activeFacility, session);
-  session.attachBiotSavartGrid?.(simulateMachineMaterials ? machineSession : null);
+  operatorTargetFieldT = Number(initialCfg.toroidalFieldB0T ?? initialCfg.dipoleFieldT ?? 0);
   fitCameraToPreset(initialCfg);
 
   function syncUrlState() {
@@ -1055,7 +1050,6 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Toroidal Field B₀', 'b0', 0, 16, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
           operatorTargetFieldT = v;
           session.setRuntimeParams({ toroidalFieldB0T: v });
-          machineSession?.setRuntimeParams({ targetFieldT: v });
         }),
         makeSlider('Plasma Current I_p', 'ip', 0, 24, 0.5, st.plasmaCurrentMA, (v) => `${v.toFixed(1)} MA`, (v) => session.setRuntimeParams({ plasmaCurrentMA: v })),
         makeSlider('Electron Density n_e', 'ne', 0.2, 3.5, 0.05, st.electronDensity1e20, (v) => `${v.toFixed(2)}×10²⁰`, (v) => session.setRuntimeParams({ electronDensity1e20: v })),
@@ -1074,7 +1068,6 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Modular Coil Field B₀', 'b0', 0, 12, 0.1, st.toroidalFieldB0T, (v) => `${v.toFixed(1)} T`, (v) => {
           operatorTargetFieldT = v;
           session.setRuntimeParams({ toroidalFieldB0T: v });
-          machineSession?.setRuntimeParams({ targetFieldT: v });
         }),
         makeSlider('Rotational Transform ι_edge', 'iota', 0.35, 1.75, 0.02, st.iotaEdge, (v) => v.toFixed(2), (v) => session.setRuntimeParams({ iotaEdge: v })),
         makeSlider('Helical Ripple ε_eff', 'ripple', 0.004, 0.10, 0.002, st.effectiveRippleEps, (v) => `${(v * 100).toFixed(1)}%`, (v) => session.setRuntimeParams({ effectiveRippleEps: v })),
@@ -1093,7 +1086,6 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('Superconducting Dipole B', 'bdip', 0, 14, 0.05, st.dipoleFieldT, (v) => `${v.toFixed(2)} T`, (v) => {
           operatorTargetFieldT = v;
           session.setRuntimeParams({ dipoleFieldT: v });
-          machineSession?.setRuntimeParams({ targetFieldT: v });
         }),
         makeSlider('FODO Quadrupole G (Focus)', 'quad', 0, 360, 5, st.quadGradientTM, (v) => `${Math.round(v)} T/m`, (v) => session.setRuntimeParams({ quadGradientTM: v })),
         makeSlider('Nb RF Cavity Voltage', 'vrf', 0, 3500, 10, st.rfVoltageMV, (v) => `${Math.round(v)} MV`, (v) => session.setRuntimeParams({ rfVoltageMV: v })),
@@ -1173,12 +1165,12 @@ export async function bootNuclearInfrastructureDemo() {
   function rebuildMachineControlsUi() {
     if (!machineMountEl) return;
     machineMountEl.innerHTML = '';
-    const mSt = machineSession?.getStateParams?.() || { cryoCoolPowerFrac: 1.0 };
-    const isMag = Boolean(machineSession?.isMagneticMachine);
+    const mSt = buildUnifiedMachineSummary(activeFacility, session);
+    const isMag = mSt.isMagneticMachine;
     const autoTierLabel = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
     if (capBadgeEl) {
       const picK = Math.round(fidelityCfg.picParticles / 1024);
-      const elemK = (fidelityCfg.machineElements / 1024).toFixed(fidelityCfg.machineElements >= 4096 ? 0 : 1);
+      const elemK = (mSt.elementCount / 1000).toFixed(1);
       capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase()} · ${picK}k/${elemK}k`;
     }
 
@@ -1200,10 +1192,8 @@ export async function bootNuclearInfrastructureDemo() {
       applyPreset(activePresetId);
     });
 
-    const machChk = makeCheckbox('⚡ Simulate Real Machine (ULG GPU)', 'machine-sim', simulateMachineMaterials, (v) => {
+    const machChk = makeCheckbox('⚡ Unified Machine Telemetry (ULG GPU)', 'machine-sim', simulateMachineMaterials, (v) => {
       simulateMachineMaterials = v;
-      machineSession?.setRuntimeParams({ enabled: v });
-      session?.attachBiotSavartGrid?.(v ? machineSession : null);
       syncUrlState();
       rebuildMachineControlsUi();
       updateTelemetryUi(session.getTelemetry());
@@ -1223,8 +1213,8 @@ export async function bootNuclearInfrastructureDemo() {
 
     if (simulateMachineMaterials && isMag) {
       machineMountEl.append(
-        makeSlider('Cryo He-4 Magnet Cooling', 'cryo-cool', 0, 150, 5, Math.round(mSt.cryoCoolPowerFrac * 100), (v) => `${Math.round(v)}%`, (v) => {
-          machineSession?.setRuntimeParams({ cryoCoolPowerFrac: v / 100 });
+        makeSlider('Cryo He Magnet Cooling', 'cryo-cool', 0, 150, 5, Math.round(mSt.cryoCoolPowerFrac * 100), (v) => `${Math.round(v)}%`, (v) => {
+          session.setRuntimeParams({ cryoCoolPowerFrac: v / 100 });
         })
       );
       const qRow = document.createElement('div'); qRow.className = 'btn-row';
@@ -1232,7 +1222,7 @@ export async function bootNuclearInfrastructureDemo() {
       qBtn.type = 'button'; qBtn.id = 'btn-machine-quench'; qBtn.className = 'hdr-btn danger-btn';
       qBtn.textContent = '⚡ Test Coil Quench';
       qBtn.addEventListener('click', () => {
-        machineSession?.triggerCoilQuenchTest();
+        session.triggerCoilQuench?.();
         rebuildMachineControlsUi();
         updateTelemetryUi(session.getTelemetry());
       });
@@ -1240,7 +1230,7 @@ export async function bootNuclearInfrastructureDemo() {
       cBtn.type = 'button'; cBtn.id = 'btn-machine-cool'; cBtn.className = 'hdr-btn';
       cBtn.textContent = '❄ Restore Cryo';
       cBtn.addEventListener('click', () => {
-        machineSession?.resetCooling();
+        session.restoreCryo?.();
         if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
           session.setRuntimeParams({ toroidalFieldB0T: operatorTargetFieldT });
         } else if (activeFacility === 'accelerator') {
@@ -1319,12 +1309,10 @@ export async function bootNuclearInfrastructureDemo() {
     activePresetId = p.id;
     if (p.cutawayDeg !== undefined) cutawayDeg = p.cutawayDeg;
     try { session?.dispose(); } catch {}
-    try { machineSession?.dispose(); } catch {}
     historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
     latestSample = new Float32Array(0);
     session = createSessionForConfig(p);
-    machineSession = createMachineSessionForFacility(activeFacility, session);
-    session.attachBiotSavartGrid?.(simulateMachineMaterials ? machineSession : null);
+    operatorTargetFieldT = Number(p.toroidalFieldB0T ?? p.dipoleFieldT ?? 0);
     fitCameraToPreset(p);
     renderLegendsAndHeaders();
     rebuildControlsUi();
@@ -1347,18 +1335,17 @@ export async function bootNuclearInfrastructureDemo() {
   function setKvRows(rows) {
     if (!kvGridEl) return;
     const allRows = [...rows];
-    if (simulateMachineMaterials && machineSession) {
-      const mt = machineSession.getTelemetry();
+    if (simulateMachineMaterials) {
+      const mt = buildUnifiedMachineSummary(activeFacility, session);
       if (mt.isMagneticMachine) {
-        const bs3d = session.isBiotSavartGridAttached?.() ? '3D Grid→PIC' : 'Probe';
         allRows.push(
-          [`ULG Coils (${bs3d})`, `${mt.biotSavartFieldT.toFixed(2)} T · ${mt.coilCurrentKA.toFixed(1)} kA (${mt.elementCount.toLocaleString()} el)`],
-          ['Magnet State / Quench', `${mt.statusLabel} · ${(mt.quenchedFraction * 100).toFixed(0)}% Q · ${mt.jouleHeatingMW.toFixed(2)} MW J`],
-          ['Peak Hardware T / σ', `${mt.maxElementTempK.toFixed(1)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
+          ['ULG Unified SC Circuit', `${mt.biotSavartFieldT.toFixed(2)} T · ${mt.coilCurrentKA.toFixed(1)} kA (${mt.elementCount.toLocaleString()} shell el)`],
+          ['Magnet State / Quench', `${mt.statusLabel} · ${(mt.quenchedFraction * 100).toFixed(0)}% Q · ${mt.storedMagneticEnergyMJ.toFixed(1)} MJ`],
+          ['Cryo Coil T / Shell σ', `${mt.maxElementTempK.toFixed(1)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
         );
       } else {
         allRows.push(
-          ['ULG Machine Materials', `${mt.statusLabel} · ${mt.elementCount.toLocaleString()} GPU elements`],
+          ['ULG Unified Shell', `${mt.statusLabel} · ${mt.elementCount.toLocaleString()} GPU elements`],
           ['Max Wall Temp / Hoop σ', `${Math.round(mt.maxElementTempK)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
         );
       }
@@ -1587,65 +1574,16 @@ export async function bootNuclearInfrastructureDemo() {
     btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   });
 
-  async function coupleAndStepMachine(dtMacroS, readTel) {
-    if (!simulateMachineMaterials || !machineSession) return null;
-    const tel = session.getTelemetry();
-    if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
-      machineSession.setRuntimeParams({
-        targetFieldT: operatorTargetFieldT,
-        coreHeatLoadMW: (tel.fusionPowerMW || 0) + (tel.auxHeatingMW || 0)
-      });
-    } else if (activeFacility === 'accelerator') {
-      machineSession.setRuntimeParams({
-        targetFieldT: operatorTargetFieldT,
-        coreHeatLoadMW: (tel.syncPowerMW || 0) + (tel.collimatorTempK || 300) * 0.08,
-        rfVoltageMV: Number(tel.rfVoltageMV) || 0.0
-      });
-    } else if (activeFacility === 'rbmk') {
-      machineSession.setRuntimeParams({
-        coreHeatLoadMW: tel.fuelTempK || 800,
-        vesselPressureMPa: tel.steamPressureMPa || 6.9
-      });
-    } else if (activeFacility === 'msr') {
-      machineSession.setRuntimeParams({
-        coreHeatLoadMW: tel.saltTempK || 920,
-        vesselPressureMPa: tel.pressureMPa || 0.101
-      });
-    }
-
-    const mTel = await machineSession.step({
-      substeps: fidelityCfg.machineSubsteps,
-      dtS: dtMacroS,
-      readTelemetry: readTel
-    });
-
-    // Closed-loop feedback: live GPU Biot-Savart magnetic field generated by the real superconducting
-    // coil currents directly drives the Tokamak / Stellarator / Accelerator field when quenching!
-    if (mTel.isMagneticMachine && mTel.quenchedFraction > 0.03) {
-      if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
-        session.setRuntimeParams({ toroidalFieldB0T: mTel.biotSavartFieldT });
-      } else if (activeFacility === 'accelerator') {
-        // Keep operatorTargetFieldT as the nominal reference dipoleFieldT so Biot-Savart bs4.y / bs_ctrl.y is never cancelled!
-        const dropFrac = Math.max(0.0, Math.min(1.0, 1.0 - mTel.biotSavartFieldT / Math.max(0.1, operatorTargetFieldT)));
-        session.setRuntimeParams({ dipoleQuenchFrac: Math.max(dropFrac, mTel.quenchedFraction) });
-      }
-    }
-    return mTel;
-  }
-
   let stepPromise = Promise.resolve();
   async function stepActiveSession(count = 1, readTel = true) {
     const run = async () => {
       for (let i = 0; i < count; i += 1) {
         const doRead = readTel && (i === count - 1 || i % 4 === 3);
         if (activeFacility === 'rbmk') {
-          await coupleAndStepMachine(0.08, doRead);
           await session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
         } else if (activeFacility === 'msr') {
-          await coupleAndStepMachine(0.14, doRead);
           await session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
         } else {
-          await coupleAndStepMachine(0.08, doRead);
           await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
         }
       }
@@ -1792,7 +1730,7 @@ export async function bootNuclearInfrastructureDemo() {
     renderer.render({
       facility: activeFacility,
       session,
-      machineSession: simulateMachineMaterials ? machineSession : null,
+      machineSession: null,
       showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
       showFeaStressMesh,
       showNeutrons,
@@ -1823,7 +1761,7 @@ export async function bootNuclearInfrastructureDemo() {
       showMachineOverlay,
       showFeaStressMesh,
       telemetry: session.getTelemetry(),
-      machineTelemetry: machineSession?.getTelemetry?.() || null,
+      machineTelemetry: buildUnifiedMachineSummary(activeFacility, session),
       params: session.getStateParams(),
       camera: { ...camera }
     }),
@@ -1849,10 +1787,6 @@ export async function bootNuclearInfrastructureDemo() {
     },
     setMachineSimEnabled: (on) => {
       simulateMachineMaterials = Boolean(on);
-      machineSession?.setRuntimeParams({ enabled: simulateMachineMaterials });
-      if (typeof session?.attachBiotSavartGrid === 'function') {
-        session.attachBiotSavartGrid(simulateMachineMaterials ? machineSession : null);
-      }
       rebuildMachineControlsUi();
       syncUrlState();
       return simulateMachineMaterials;
@@ -1861,11 +1795,9 @@ export async function bootNuclearInfrastructureDemo() {
       session.setRuntimeParams(patch);
       if (patch?.toroidalFieldB0T !== undefined) {
         operatorTargetFieldT = Number(patch.toroidalFieldB0T);
-        machineSession?.setRuntimeParams({ targetFieldT: operatorTargetFieldT });
       }
       if (patch?.dipoleFieldT !== undefined) {
         operatorTargetFieldT = Number(patch.dipoleFieldT);
-        machineSession?.setRuntimeParams({ targetFieldT: operatorTargetFieldT });
       }
       if (patch?.cutawayDeg !== undefined) cutawayDeg = Number(patch.cutawayDeg);
       if (patch?.showFieldLines !== undefined) showFieldLines = Boolean(patch.showFieldLines);
@@ -1880,12 +1812,12 @@ export async function bootNuclearInfrastructureDemo() {
       if (action === 'lower-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(+0.15);
       if (action === 'blackout' && typeof session.triggerStationBlackout === 'function') session.triggerStationBlackout();
       if (action === 'freeze-plug' && typeof session.triggerFreezePlugDrain === 'function') session.triggerFreezePlugDrain();
-      if (action === 'coil-quench' && machineSession) {
-        machineSession.triggerCoilQuenchTest();
+      if (action === 'coil-quench' && typeof session.triggerCoilQuench === 'function') {
+        session.triggerCoilQuench();
         rebuildMachineControlsUi();
       }
-      if (action === 'restore-cryo' && machineSession) {
-        machineSession.resetCooling();
+      if (action === 'restore-cryo' && typeof session.restoreCryo === 'function') {
+        session.restoreCryo();
         rebuildMachineControlsUi();
       }
       updateTelemetryUi(session.getTelemetry());
@@ -1897,7 +1829,7 @@ export async function bootNuclearInfrastructureDemo() {
       renderer.render({
         facility: activeFacility,
         session,
-        machineSession: simulateMachineMaterials ? machineSession : null,
+        machineSession: null,
         showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
         showFeaStressMesh,
         showNeutrons,
@@ -1914,7 +1846,6 @@ export async function bootNuclearInfrastructureDemo() {
     dispose: () => {
       disposed = true;
       session.dispose();
-      machineSession?.dispose?.();
       renderer.dispose();
       exoBridge?.dispose?.();
     }

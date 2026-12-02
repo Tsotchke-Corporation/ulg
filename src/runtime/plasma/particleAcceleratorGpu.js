@@ -4,14 +4,15 @@
 // Backed 100% by ULG's Unified First-Principles Substrate (`src/runtime/unified/`):
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 5 (`relativisticAcceleratorOpticsGpu`): EXACT real 26,658.883 m CERN ring, 248 thick-lens
-//     symplectic det(M) === 1.000 FODO cells, real 22 mm aperture, real c = 299,792,458 m/s, real 400.789 MHz RF,
-//     exact Sands/Larmor synchrotron radiation (LEP 3.76 GeV/turn, LHC 6.7 keV/turn), & 1/gamma^2 space charge!
-//   - Operator 4 (`createCoupledScEddyCircuit`): Coupled NbTi SC dipole circuit with 15-digit Crank-Nicolson!
+//     symplectic det(M) === 1.000 FODO cells with live quad gradient & live V_RF, real 22 mm aperture,
+//     exact Sands/Larmor synchrotron radiation, 1/gamma^2 space charge, & per-step collimator energy!
+//   - Operator 4 (`createCoupledScEddyCircuit`): Coupled NbTi SC dipole circuit at 1.9 K superfluid He-II!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): 316LN cryostat collar + W primary collimator jaw!
 
 import {
   CERN_RING_CONSTANTS,
-  ACCELERATOR_SPECIES as UNIFIED_SPECIES
+  ACCELERATOR_SPECIES as UNIFIED_SPECIES,
+  computeFodoTuneQ
 } from '../unified/operators/relativisticAcceleratorOpticsGpu.js';
 import {
   resolveUnifiedSpecies,
@@ -29,7 +30,8 @@ export const ACCELERATOR_PARTICLE_STRIDE_BYTES = UNIFIED_BEAM_PARTICLE_BYTES;
 export const ACCELERATOR_SPECIES = Object.freeze({
   PROTON: 'proton',
   ELECTRON: 'electron',
-  PB208: 'pb208'
+  PB208: 'pb208',
+  LEAD208: 'pb208'
 });
 
 export const ACCELERATOR_LAW_ADAPTER = Object.freeze({
@@ -65,6 +67,9 @@ export function computeSynchrotronMetrics({
   const fRevHz = (beta * CERN_RING_CONSTANTS.cLightMs) / circumferenceM;
   const storedEnergyMJ = sp.nBunchParticles * sp.nBunches * beamEnergyGeV * 1.602176634e-10 * 1e-6;
   const syncPowerMW = sp.nBunchParticles * sp.nBunches * u0GeV * 1.602176634e-10 * fRevHz * 1e-6;
+  const nomG = sp.id === 'lep-electron' ? 4.5 : 220.0;
+  const kEff = Math.max(0, (Math.max(0, quadGradientTM) / nomG) * 0.0086 * (1.0 - dipoleQuenchFrac));
+  const fodo = computeFodoTuneQ(248, circumferenceM / 248, 3.10, kEff);
   return {
     speciesLabel: sp.label,
     beamEnergyGeV,
@@ -79,36 +84,39 @@ export function computeSynchrotronMetrics({
     fRevHz,
     storedEnergyMJ,
     quadGradientTM,
-    betatronTuneQ: 62.31,
-    fodoStable: quadGradientTM > 20 && dipoleQuenchFrac < 0.25
+    betatronTuneQ: fodo.betatronTuneQ,
+    fodoStable: fodo.isStableLattice && quadGradientTM > 0.5 && dipoleQuenchFrac < 0.25
   };
 }
 
 export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
   const assembly = createAcceleratorUnifiedAssembly(device, options);
   const speciesKey = String(options.species || ACCELERATOR_SPECIES.PROTON);
-  let quadGradientTM = Number.isFinite(options.quadGradientTM) ? options.quadGradientTM : 220.0;
   let collidingMode = options.collidingMode !== false;
 
   const mapTelemetry = (t) => {
+    const st = assembly.getStateParams();
     const syn = computeSynchrotronMetrics({
       species: t.speciesId,
       dipoleFieldT: t.dipoleFieldT,
-      quadGradientTM,
-      dipoleQuenchFrac: assembly.getStateParams().dipoleQuenchFrac || 0
+      quadGradientTM: st.quadGradientTM,
+      dipoleQuenchFrac: st.dipoleQuenchFrac || 0
     });
+    const hasGpu = Boolean(t.hasGpuTelemetry);
     return {
       ...syn,
       ...t,
       effectiveDipoleT: t.dipoleFieldT,
-      syncLossMeVPerTurn: t.synchLossMeVPerTurn || syn.syncLossMeVPerTurn,
-      beamSurvivalFrac: t.survivalFrac ?? 1.0,
-      meanTurns: Number(t.turnsCompleted) || 0.0,
-      effectiveLuminosityCm2S: collidingMode ? (t.luminosityCm2S || 0) : 0,
-      rmsEmittanceNorm: Math.min(2.0, (t.emittanceXNmRad || 0.35) / 5.0),
+      // Strictly live GPU-reduced synchrotron radiation & beam survival (ZERO silent fallback to analytical syn!)
+      syncLossMeVPerTurn: hasGpu ? t.synchLossMeVPerTurn : 0,
+      beamSurvivalFrac: hasGpu ? t.survivalFrac : 0,
+      meanTurns: hasGpu ? Number(t.meanTurns) || 0.0 : 0.0,
+      betatronTuneQ: t.betatronTuneQ ?? syn.betatronTuneQ,
+      effectiveLuminosityCm2S: (collidingMode && hasGpu) ? (t.luminosityCm2S || 0) : 0,
+      rmsEmittanceNorm: hasGpu ? Math.min(2.0, t.emittanceXNmRad / 5.0) : 0,
       collimatorMeltTempK: 3695.0,
-      dipoleQuenchFrac: assembly.getStateParams().dipoleQuenchFrac || 0,
-      fodoStable: quadGradientTM > 0.5 && (t.survivalFrac ?? 1) > 0.35,
+      dipoleQuenchFrac: st.dipoleQuenchFrac || 0,
+      fodoStable: Boolean(t.isStableLattice) && (!hasGpu || t.survivalFrac > 0.35),
       visualRingRadiusM: 6.0,
       visualPipeRadiusM: 0.42
     };
@@ -129,8 +137,9 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
       return lastMapped;
     },
     triggerMagnetQuench: assembly.triggerMagnetQuench,
+    triggerCoilQuench: assembly.triggerCoilQuench,
+    restoreCryo: assembly.restoreCryo,
     setRuntimeParams(patch = {}) {
-      if (Number.isFinite(patch.quadGradientTM)) quadGradientTM = patch.quadGradientTM;
       if (patch.collidingMode !== undefined) collidingMode = Boolean(patch.collidingMode);
       assembly.setParams(patch);
     },
@@ -138,13 +147,12 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
     getStateParams: () => ({
       ...assembly.getStateParams(),
       species: speciesKey,
-      quadGradientTM,
       collidingMode,
       allowRespawn: false
     }),
     getTelemetry: () => ({ ...lastMapped }),
     attachBiotSavartGrid() {},
-    isBiotSavartGridAttached: () => true,
+    isBiotSavartGridAttached: () => false,
     dispose: assembly.dispose
   });
 }
@@ -154,7 +162,7 @@ export function registerParticleAcceleratorModule(registry) {
   if (registry.hasModule?.('cern-collider-unified-6d@2')) return registry.getModule?.('cern-collider-unified-6d@2') ?? null;
   return registry.registerModule({
     method: { model: 'cern-collider-unified-6d', version: 2 },
-    kernel: { sourceModule: 'src/runtime/unified/operators/relativisticAcceleratorOpticsGpu.js', entryPoint: 'track_6d_fodo_turns', workgroupSize: 64 },
+    kernel: { sourceModule: 'src/runtime/unified/operators/relativisticAcceleratorOpticsGpu.js', entryPoint: 'track_6d_symplectic', workgroupSize: 64 },
     scaleRangeM: [1e-3, 26659.0],
     stepCapsule: async (capsule = {}, { device } = {}) => {
       if (device && typeof device.createBuffer === 'function') {

@@ -467,6 +467,56 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
       const cylShifted = await runBoilerCylinder([17.3, -9.4, 11.8]);
 
       // =========================================================================
+      // PROOF 4C: Associative J2 Radial-Return Plasticity — Permanent Set on Unloading + Substep Invariance!
+      // =========================================================================
+      const runJ2Plasticity = async (substeps) => {
+        const R = 0.50, L = 1.6, h = 0.008;
+        const spec = buildCylinderShellSpec({
+          center: [0, 0, 0], axis: 'x', radiusM: R, lengthM: L, thicknessM: h,
+          nAxial: 8, nTheta: 20, matId: 'Cu', pinEnds: 'radial-slide' // Cu yield = 110 MPa
+        });
+        const compiled = compileUnifiedShellAssembly(spec);
+        const world = createSpatialWorldGpu(device, {
+          label: `j2-plastic-${substeps}`,
+          gridDims: [4, 4, 4], domainMinM: [-2, -2, -2], domainMaxM: [2, 2, 2],
+          enableSolid: true, solidNodesInit: compiled.nodesInit, solidElemsInit: compiled.elemsInit
+        });
+        const graph = createUnifiedLawGraph(world, { label: `g-j2-${substeps}` });
+        const shell = createUnifiedStructuralFsiOperator(world, {
+          useFluidFsi: false,
+          uniformPressurePa: 2.6e6, // P*R/h = 162.5 MPa >> 110 MPa Cu yield!
+          rayleighDamp: 450.0,
+          enableDamage: false,
+          forceScaleQ: 10.0,
+          substeps
+        });
+        graph.registerOperator(shell);
+        let loadRes = null;
+        for (let s = 0; s < 30; s += 1) {
+          loadRes = await graph.executeStep(0.004, { readTelemetry: s === 29 });
+        }
+        const loaded = loadRes.telemetry[shell.id];
+        // Unload pressure completely to 0 Pa and relax -> true J2 plasticity must retain permanent plastic set!
+        shell.setParams({ uniformPressurePa: 0.0 });
+        let unloadRes = null;
+        for (let s = 0; s < 35; s += 1) {
+          unloadRes = await graph.executeStep(0.004, { readTelemetry: s === 34 });
+        }
+        const unloaded = unloadRes.telemetry[shell.id];
+        graph.dispose();
+        world.dispose();
+        return {
+          peakDispM: loaded.maxDispM,
+          unloadedDispM: unloaded.maxDispM,
+          peakVmMPa: loaded.maxVonMisesMPa,
+          unloadedVmMPa: unloaded.maxVonMisesMPa,
+          maxPlasticStrain: unloaded.maxPlasticStrain
+        };
+      };
+      const j2Sub12 = await runJ2Plasticity(12);
+      const j2Sub24 = await runJ2Plasticity(24);
+
+      // =========================================================================
       // PROOF 5: Closed-Loop Two-Way FSI (First-Law Conjugate Heat Conservation + Rupture Blowdown!)
       // =========================================================================
       const runTwoWayFsi = async (enableDamage) => {
@@ -588,6 +638,7 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
         flibeFrozen, flibeMushy, flibeMelted,
         plate,
         cylOrigin, cylShifted,
+        j2Sub12, j2Sub24,
         fsiIntact, fsiBreach
       };
     });
@@ -596,11 +647,17 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
     assert.deepEqual(errors, [], `Browser console/page errors: ${errors.join('; ')}`);
     assert.deepEqual(res.gpuErrs, [], `WebGPU uncaptured errors: ${res.gpuErrs.join('; ')}`);
 
-    // Proof 1: FVM conservation & symmetry & 1 submit/step
+    // Proof 1: FVM conservation, real outward acoustic wave propagation, dx vs dx/2 sensitivity & 1 submit/step
     assert.ok(res.ac16.massRelErr < 1e-4, `ac16 mass err ${res.ac16.massRelErr}`);
     assert.ok(res.ac32.massRelErr < 1e-4, `ac32 mass err ${res.ac32.massRelErr}`);
     assert.ok(res.ac16.energyRelErr < 1e-3, `ac16 energy err ${res.ac16.energyRelErr}`);
     assert.ok(res.ac32.energyRelErr < 1e-3, `ac32 energy err ${res.ac32.energyRelErr}`);
+    assert.ok(res.ac16.pCenter < 126000 && res.ac32.pCenter < 126000,
+      `Acoustic peak must propagate outward from 133 kPa (ac16=${res.ac16.pCenter}, ac32=${res.ac32.pCenter} Pa)`);
+    assert.ok(res.ac16.pLeft > 105500 && res.ac32.pLeft > 105500,
+      `Acoustic wave must arrive at wings above 103 kPa (ac16=${res.ac16.pLeft}, ac32=${res.ac32.pLeft} Pa)`);
+    assert.ok(Math.abs(res.ac32.pCenter - res.ac16.pCenter) > 10.0,
+      `Grid refinement dx vs dx/2 must resolve different wave dispersion (${res.ac16.pCenter} vs ${res.ac32.pCenter})`);
     assert.ok(res.ac16.symRelDiff < 1e-3, `ac16 wave asymmetry ${res.ac16.symRelDiff}`);
     assert.ok(res.ac32.symRelDiff < 1e-3, `ac32 wave asymmetry ${res.ac32.symRelDiff}`);
     assert.equal(res.ac16.submits, 5, 'UnifiedLawGraph must execute in 1 submit/step');
@@ -623,8 +680,8 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
     assert.ok(Math.abs(res.flibeFrozen.vyMid) < 0.02, `Frozen FLiBe must stay immobilized, vy=${res.flibeFrozen.vyMid}`);
     assert.ok(Math.abs(res.flibeMelted.vyMid) > 0.30, `Melted FLiBe must drain under gravity, vy=${res.flibeMelted.vyMid}`);
 
-    // Proof 4A: Locking-free Kirchhoff-Love flat plate bending (100:1 L/h)
-    assert.ok(res.plate.ratio > 0.40 && res.plate.ratio < 2.0,
+    // Proof 4A: Locking-free Kirchhoff-Love flat plate bending (100:1 L/h — tightened Timoshenko band!)
+    assert.ok(res.plate.ratio > 0.70 && res.plate.ratio < 1.18,
       `100:1 plate deflection ratio vs Timoshenko = ${res.plate.ratio} (disp=${res.plate.maxDispM}, timo=${res.plate.wTimoshenkoM})`);
     assert.ok(res.plate.relResidual < 0.10, `Plate residual ${res.plate.relResidual}`);
 
@@ -636,6 +693,13 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
     const dispShiftErr = Math.abs(res.cylShifted.maxDispM - res.cylOrigin.maxDispM) / res.cylOrigin.maxDispM;
     assert.ok(vmShiftErr < 1e-3, `Cylinder off-origin VM shift error ${vmShiftErr}`);
     assert.ok(dispShiftErr < 1e-3, `Cylinder off-origin disp shift error ${dispShiftErr}`);
+
+    // Proof 4C: True Associative J2 Radial-Return Plasticity — Permanent Plastic Set + Substep Invariance!
+    assert.ok(res.j2Sub24.maxPlasticStrain > 5e-4, `Expected plastic yielding ep=${res.j2Sub24.maxPlasticStrain}`);
+    assert.ok(res.j2Sub24.unloadedDispM > res.j2Sub24.peakDispM * 0.10,
+      `Unloaded yielded Cu shell must retain permanent plastic set (${res.j2Sub24.unloadedDispM} vs peak ${res.j2Sub24.peakDispM} m)`);
+    const plSubDiff = Math.abs(res.j2Sub24.maxPlasticStrain - res.j2Sub12.maxPlasticStrain) / Math.max(1e-9, res.j2Sub24.maxPlasticStrain);
+    assert.ok(plSubDiff < 0.20, `J2 radial return must be substep-invariant (sub12=${res.j2Sub12.maxPlasticStrain} vs sub24=${res.j2Sub24.maxPlasticStrain})`);
 
     // Proof 5: Two-Way FSI First-Law Conservation & Structural Breach -> Blowdown
     assert.ok(res.fsiIntact.shellMaxTempK > 302.0, `Shell must heat from hot fluid, got ${res.fsiIntact.shellMaxTempK} K`);

@@ -6,13 +6,15 @@
 //   - Real circumference C = 26,658.883 m, dipole bending radius rho = 2,803.95 m, aperture a = 0.022 m
 //   - Real speed of light c = 299,792,458 m/s, RF harmonic h = 35,640, f_RF = 400.789 MHz
 //   - EXACT det(M) === 1.000000 thick-lens symplectic FODO quadrupole + sector dipole 6D transfer maps
-//     driven directly by live SC magnet field B_live (from Operator 4!)
+//     driven directly by live SC magnet field B_live (from Operator 4!), live quad gradient, & live V_RF!
 //   - EXACT relativistic Larmor / Sands (1970) synchrotron radiation U_0 = C_gamma * E^4 / rho +
 //     quantum stochastic photon excitation + exact 1/gamma^2 bunch-frame space charge defocusing!
-//   - 100% GPU-reduced rms emittance (eps_x, eps_y), surviving fraction, mean synchrotron loss,
-//     deposited collimator power (W), and geometric luminosity L!
+//   - Per-step cleared collimator deposition (`stepCollimatorEnergyJ`, zero perpetual dead-particle heating!)
+//     plus cumulative macro-bunch energy (`collimatorEnergyJ`), continuous relativistic `s_ring` advance,
+//     and exact thick-lens FODO transfer-matrix betatron tune `Q`!
 //
-// Strictly <= 3 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
+// Strictly <= 2 storage buffers/stage (Apple Metal safe), <= 3,072 B WG storage (<= 16,384 B),
+// 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
   UNIFIED_BEAM_ABI_WGSL,
@@ -73,6 +75,44 @@ export const ACCELERATOR_SPECIES = Object.freeze({
   })
 });
 
+/**
+ * Exact 2x2 thick-lens symmetric FODO cell transfer matrix trace -> live betatron tune Q!
+ */
+export function computeFodoTuneQ(nCells, lCell, lQuad, kEff) {
+  const mul2 = (a, b) => [
+    a[0] * b[0] + a[1] * b[2],
+    a[0] * b[1] + a[1] * b[3],
+    a[2] * b[0] + a[3] * b[2],
+    a[2] * b[1] + a[3] * b[3]
+  ];
+  const lDrift = Math.max(0.01, 0.5 * lCell - lQuad);
+  const k = Math.max(0, Number(kEff) || 0);
+  const qFocus = (L) => {
+    if (k < 1e-11) return [1, L, 0, 1];
+    const sk = Math.sqrt(k);
+    const phi = sk * L;
+    return [Math.cos(phi), Math.sin(phi) / sk, -sk * Math.sin(phi), Math.cos(phi)];
+  };
+  const qDefocus = (L) => {
+    if (k < 1e-11) return [1, L, 0, 1];
+    const sk = Math.sqrt(k);
+    const phi = sk * L;
+    return [Math.cosh(phi), Math.sinh(phi) / sk, sk * Math.sinh(phi), Math.cosh(phi)];
+  };
+  const drift = [1, lDrift, 0, 1];
+  const mHalfF = qFocus(0.5 * lQuad);
+  const mDef = qDefocus(lQuad);
+  const mCell = mul2(mHalfF, mul2(drift, mul2(mDef, mul2(drift, mHalfF))));
+  const halfTr = 0.5 * (mCell[0] + mCell[3]);
+  const isStable = Math.abs(halfTr) < 0.999999;
+  const mu = Math.acos(Math.max(-1, Math.min(1, halfTr)));
+  return {
+    betatronTuneQ: isStable ? (nCells * mu) / (2.0 * Math.PI) : 0.0,
+    phaseAdvanceDeg: (mu * 180.0) / Math.PI,
+    isStableLattice: isStable
+  };
+}
+
 const ACCELERATOR_OPTICS_WGSL = /* wgsl */ `
 ${UNIFIED_BEAM_ABI_WGSL}
 
@@ -92,6 +132,8 @@ struct AccelParams {
   beam1: vec4<f32>,
   // x = n_bunch_particles, y = n_bunches, z = enable_aperture_loss (1/0), w = enable_rad_damping (1/0)
   beam2: vec4<f32>,
+  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = 0, w = 0
+  ring2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> ap: AccelParams;
@@ -109,7 +151,6 @@ fn hash_u32(v_in: u32) -> u32 {
 }
 
 fn rand_normal_approx(seed: u32) -> f32 {
-  // Central-limit 3-uniform sum -> zero-mean unit-variance Gaussian approximation
   let u1 = f32(hash_u32(seed)) * (1.0 / 4294967296.0);
   let u2 = f32(hash_u32(seed + 1013904223u)) * (1.0 / 4294967296.0);
   let u3 = f32(hash_u32(seed + 22695477u)) * (1.0 / 4294967296.0);
@@ -117,8 +158,10 @@ fn rand_normal_approx(seed: u32) -> f32 {
 }
 
 // Exact Thick-Lens Symplectic Focusing Quadrupole Step (det(M) === cos^2 + sin^2 === 1.000000!)
+// Smoothly reduces to exact pure drift when k -> 0!
 fn apply_focus_quad(q: f32, p: f32, k: f32, L: f32) -> vec2<f32> {
-  let sk = sqrt(max(1e-12, k));
+  if (k < 1e-11) { return vec2<f32>(q + L * p, p); }
+  let sk = sqrt(k);
   let phi = sk * L;
   let c = cos(phi);
   let s = sin(phi);
@@ -127,7 +170,8 @@ fn apply_focus_quad(q: f32, p: f32, k: f32, L: f32) -> vec2<f32> {
 
 // Exact Thick-Lens Symplectic Defocusing Quadrupole Step (det(M) === cosh^2 - sinh^2 === 1.000000!)
 fn apply_defocus_quad(q: f32, p: f32, k: f32, L: f32) -> vec2<f32> {
-  let sk = sqrt(max(1e-12, k));
+  if (k < 1e-11) { return vec2<f32>(q + L * p, p); }
+  let sk = sqrt(k);
   let phi = sk * L;
   let ch = cosh(phi);
   let sh = sinh(phi);
@@ -145,7 +189,14 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (i >= ap.counts.x) { return; }
 
   var pt = beam[i];
-  if (pt.long6d.w < 0.5) { return; } // Already lost on real 22 mm collimator!
+  // Clear per-step collimator energy on EVERY step so dead particles NEVER re-heat the collimator forever!
+  if (pt.long6d.w < 0.5) {
+    if (pt.stats.y != 0.0) {
+      pt.stats.y = 0.0;
+      beam[i] = pt;
+    }
+    return;
+  }
 
   var x = pt.pos6d.x;
   var px = pt.pos6d.y;
@@ -156,15 +207,16 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
   var s_ring = pt.long6d.z;
   var alive = pt.long6d.w;
   var turns = pt.stats.x;
-  var lost_j = pt.stats.y;
+  var step_lost_j = 0.0;
   var last_rad_ev = pt.stats.z;
+  var cum_lost_j = pt.stats.w;
 
   let C_ring = ap.ring0.x;
   let n_cells = max(1u, ap.counts.z);
   let l_cell = ap.ring0.z;
   let l_q = ap.ring0.w;
   let l_drift = max(0.01, 0.5 * l_cell - l_q);
-  let k_nom = ap.ring1.x;
+  let k_nom = max(0.0, ap.ring1.x);
   let b_err = ap.ring1.y; // (B_live - B_nom) / B_nom from Operator 4 SC circuit!
   let apert = ap.ring1.z;
   let alpha_c = ap.ring1.w;
@@ -178,6 +230,7 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let q_sig = ap.beam1.w;
   let check_ap = ap.beam2.z > 0.5;
   let rad_on = ap.beam2.w > 0.5;
+  let w_macro = max(1.0, ap.ring2.y);
 
   let beta_sq = 1.0 - 1.0 / (gamma_r * gamma_r);
   let eta_slip = alpha_c - 1.0 / (gamma_r * gamma_r);
@@ -188,18 +241,15 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (alive < 0.5) { break; }
 
     // Track exact thick-lens symmetric FODO lattice around full 26,658.883 m ring!
-    // Each cell: QF/2 -> Drift+Dipole -> QD -> Drift+Dipole -> QF/2 (exact det(M) === 1.000000!)
     let inv_p = 1.0 / max(0.5, 1.0 + delta);
-    let k_eff = k_nom * inv_p * (1.0 + b_err);
+    let k_eff = max(0.0, k_nom * inv_p * (1.0 + b_err));
     let kick_disp = 0.5 * theta_cell * (delta - b_err);
 
     for (var c = 0u; c < n_cells; c = c + 1u) {
-      // Half Focusing Quad (QF/2)
       let xf1 = apply_focus_quad(x, px, k_eff, 0.5 * l_q);
       let yf1 = apply_defocus_quad(y, py, k_eff, 0.5 * l_q);
       x = xf1.x; px = xf1.y; y = yf1.x; py = yf1.y;
 
-      // First half-cell drift + dipole dispersion/quench-mismatch kick
       let xd1 = apply_drift(x, px, 0.5 * l_drift);
       let yd1 = apply_drift(y, py, 0.5 * l_drift);
       x = xd1.x; px = xd1.y + kick_disp; y = yd1.x; py = yd1.y;
@@ -207,12 +257,10 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let yd2 = apply_drift(y, py, 0.5 * l_drift);
       x = xd2.x; px = xd2.y; y = yd2.x; py = yd2.y;
 
-      // Full Defocusing Quad (QD)
       let xqd = apply_defocus_quad(x, px, k_eff, l_q);
       let yqd = apply_focus_quad(y, py, k_eff, l_q);
       x = xqd.x; px = xqd.y; y = yqd.x; py = yqd.y;
 
-      // Second half-cell drift + dipole dispersion/quench-mismatch kick
       let xd3 = apply_drift(x, px, 0.5 * l_drift);
       let yd3 = apply_drift(y, py, 0.5 * l_drift);
       x = xd3.x; px = xd3.y + kick_disp; y = yd3.x; py = yd3.y;
@@ -220,12 +268,10 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let yd4 = apply_drift(y, py, 0.5 * l_drift);
       x = xd4.x; px = xd4.y; y = yd4.x; py = yd4.y;
 
-      // Half Focusing Quad (QF/2)
       let xf2 = apply_focus_quad(x, px, k_eff, 0.5 * l_q);
       let yf2 = apply_defocus_quad(y, py, k_eff, 0.5 * l_q);
       x = xf2.x; px = xf2.y; y = yf2.x; py = yf2.y;
 
-      // Exact 1/gamma^2 transverse bunch-frame space-charge defocusing kick (Gaussian core)
       if (sc_k > 0.0) {
         let r2 = x * x + y * y;
         let sc_f = sc_k / (r2 + 4.0e-6);
@@ -236,8 +282,9 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Real 22 mm beam-pipe / Tungsten collimator aperture check (ZERO respawn!)
       if (check_ap && (x * x + y * y > apert * apert)) {
         alive = 0.0;
-        // Exact kinetic energy dumped into W collimator jaw (GeV -> Joules: 1 GeV = 1.6021766e-10 J)
-        lost_j = e0_gev * (1.0 + delta) * 1.602176634e-10;
+        // Exact macro-bunch kinetic energy dumped into W collimator jaw (GeV -> J * w_macro!)
+        step_lost_j = e0_gev * (1.0 + delta) * 1.602176634e-10 * w_macro;
+        cum_lost_j += step_lost_j;
         break;
       }
     }
@@ -245,9 +292,7 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (alive < 0.5) { break; }
 
     // Exact Symplectic Relativistic RF Cavity Synchrotron Map (400.789 MHz, h = 35,640)
-    // z_{n+1} = z_n - eta * C * delta_n (exact path-length slip!)
     z = z - eta_slip * C_ring * delta;
-    // Wrap z gently to RF bucket period if phase-slipped beyond pi
     let rf_lambda = PI_2 / max(1e-4, k_rf);
     if (abs(z) > 0.5 * rf_lambda) {
       z = z - rf_lambda * round(z / rf_lambda);
@@ -259,17 +304,12 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let e_fac = pow(max(0.2, 1.0 + delta), 4.0) * (1.0 + b_err) * (1.0 + b_err);
       let rn = rand_normal_approx(i * 1664525u + (ap.counts.w + t) * 1013904223u);
       u_loss_gev = max(0.0, u0_gev * e_fac * (1.0 + q_sig * rn));
-      // Transverse radiation damping (exact Robinson partition J_x = J_y = 1: dp/p = -U / E)
       let damp_t = clamp(1.0 - 0.5 * (u_loss_gev / e0_gev), 0.85, 1.0);
       px *= damp_t;
       py *= damp_t;
     }
     last_rad_ev = u_loss_gev * 1.0e9;
 
-    // Exact RF kick:
-    //   - Above transition (eta > 0): z_{n+1} = z_n - eta*C*delta -> stable bucket needs d(delta)/dz > 0:
-    //     sin(pi - phi_s - k_rf * z) = sin(phi_s + k_rf * z) ~ sin(phi_s) + cos(phi_s)*k_rf*z!
-    //   - Below transition (eta < 0): stable bucket needs d(delta)/dz < 0: sin(phi_s - k_rf * z)!
     var rf_kick = 0.0;
     if (q_vrf_gev > 0.0) {
       let phase_rf = select(phi_s - k_rf * z, 3.14159265 - phi_s - k_rf * z, eta_slip >= 0.0);
@@ -280,19 +320,24 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     delta = clamp(delta + rf_kick, -0.25, 0.25);
 
     turns += 1.0;
-    s_ring = (s_ring + C_ring) % C_ring;
+  }
+
+  // Advance live azimuthal position around ring by exact physical (beta * c * dt) mod C_ring!
+  if (alive > 0.5) {
+    s_ring = (s_ring + ap.ring2.x) % C_ring;
   }
 
   pt.pos6d = vec4<f32>(x, px, y, py);
   pt.long6d = vec4<f32>(z, delta, s_ring, alive);
-  pt.stats = vec4<f32>(turns, lost_j, last_rad_ev, pt.stats.w);
+  pt.stats = vec4<f32>(turns, step_lost_j, last_rad_ev, cum_lost_j);
   beam[i] = pt;
 }
 
 // Cooperative @workgroup_size(64) 100% GPU-Reduced Beam Emittance, Survival, Synchrotron Loss & Luminosity!
+// Workgroup storage = 3 * 64 * 16 B = 3,072 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_b0: array<vec4<f32>, 64>; // x2, px2, xpx, alive_cnt
 var<workgroup> sh_b1: array<vec4<f32>, 64>; // y2, py2, ypy, rad_ev_sum
-var<workgroup> sh_b2: array<vec4<f32>, 64>; // lost_j_sum, z2, delta2, turns_sum
+var<workgroup> sh_b2: array<vec4<f32>, 64>; // step_lost_j_sum, z2, cum_lost_j_sum, turns_sum
 
 @compute @workgroup_size(64)
 fn reduce_beam_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -301,18 +346,18 @@ fn reduce_beam_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   var x2 = 0.0; var px2 = 0.0; var xpx = 0.0; var alive_cnt = 0.0;
   var y2 = 0.0; var py2 = 0.0; var ypy = 0.0; var rad_ev = 0.0;
-  var lost_j = 0.0; var z2 = 0.0; var d2 = 0.0; var turns_sum = 0.0;
+  var step_lost_j = 0.0; var z2 = 0.0; var cum_lost_j = 0.0; var turns_sum = 0.0;
 
   for (var i = lidx; i < n_p; i = i + 64u) {
     let pt = beam[i];
-    lost_j += pt.stats.y;
+    step_lost_j += pt.stats.y;
+    cum_lost_j += pt.stats.w;
     if (pt.long6d.w > 0.5) {
       let x = pt.pos6d.x; let px = pt.pos6d.y;
       let y = pt.pos6d.z; let py = pt.pos6d.w;
       x2 += x * x; px2 += px * px; xpx += x * px;
       y2 += y * y; py2 += py * py; ypy += y * py;
       z2 += pt.long6d.x * pt.long6d.x;
-      d2 += pt.long6d.y * pt.long6d.y;
       rad_ev += pt.stats.z;
       turns_sum += pt.stats.x;
       alive_cnt += 1.0;
@@ -321,7 +366,7 @@ fn reduce_beam_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   sh_b0[lidx] = vec4<f32>(x2, px2, xpx, alive_cnt);
   sh_b1[lidx] = vec4<f32>(y2, py2, ypy, rad_ev);
-  sh_b2[lidx] = vec4<f32>(lost_j, z2, d2, turns_sum);
+  sh_b2[lidx] = vec4<f32>(step_lost_j, z2, cum_lost_j, turns_sum);
   workgroupBarrier();
 
   var stride = 32u;
@@ -355,8 +400,8 @@ fn reduce_beam_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let mean_turns = sh_b2[0].w / na;
 
     metrics_out[0] = vec4<f32>(eps_x, eps_y, surv_frac, mean_rad_ev);
-    metrics_out[1] = vec4<f32>(sig_x, sig_y, sh_b2[0].x, mean_turns);
-    metrics_out[2] = vec4<f32>(sqrt(sh_b2[0].y / na), sqrt(sh_b2[0].z / na), sh_b0[0].w, f32(n_p));
+    metrics_out[1] = vec4<f32>(sig_x, sig_y, sh_b2[0].x, mean_turns); // z = stepCollimatorEnergyJ
+    metrics_out[2] = vec4<f32>(sqrt(sh_b2[0].y / na), sh_b2[0].z, sh_b0[0].w, f32(n_p)); // y = cumulativeCollimatorEnergyJ
   }
 }
 `;
@@ -401,9 +446,9 @@ export function buildMatched6DBeamInit({
     arr[o + 6] = (i / Math.max(1, count)) * CERN_RING_CONSTANTS.circumferenceM;
     arr[o + 7] = 1.0; // alive
     arr[o + 8] = 0.0; // turns
-    arr[o + 9] = 0.0; // lost_energy_j
+    arr[o + 9] = 0.0; // step_lost_energy_j
     arr[o + 10] = 0.0; // rad_loss_ev
-    arr[o + 11] = i % Math.max(1, species.nBunches);
+    arr[o + 11] = 0.0; // cum_lost_energy_j
   }
   return arr;
 }
@@ -417,6 +462,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
   nFodoCells = 248,
   quadLengthM = 3.10,
   quadStrengthM2 = 0.0086,
+  vRfMV = null, // Optional live override of species.vRfMV
   turnsPerStep = 1,
   bRelErr = 0.0,
   enableApertureLoss = true,
@@ -448,7 +494,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-accel-params`,
-    size: 96,
+    size: 112,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -477,29 +523,39 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     nFodoCells: Math.max(4, Math.trunc(nFodoCells)),
     quadLengthM,
     quadStrengthM2,
+    vRfMV,
     turnsPerStep: Math.max(1, Math.trunc(turnsPerStep)),
     bRelErr,
     enableApertureLoss,
     enableRadDamping,
     enableSpaceCharge,
-    stepSeed: 1
+    stepSeed: 1,
+    lastFodo: computeFodoTuneQ(nFodoCells, CERN_RING_CONSTANTS.circumferenceM / nFodoCells, quadLengthM, quadStrengthM2),
+    lastPhysicalTurnsPerDt: 1,
+    lastTrackedTurnsPerStep: Math.max(1, Math.trunc(turnsPerStep))
   };
   let lastMetrics = {
+    hasReadback: false,
     emittanceXM: 0,
     emittanceYM: 0,
     survivalFrac: 1,
     meanRadLossEv: 0,
     sigmaXM: 0,
     sigmaYM: 0,
+    stepCollimatorEnergyJ: 0,
     collimatorEnergyJ: 0,
     meanTurns: 0,
     sigmaZM: 0,
-    sigmaDelta: 0,
     luminosityCm2S: 0,
-    gamma: species.beamEnergyGeV / species.restMassGeV
+    gamma: species.beamEnergyGeV / species.restMassGeV,
+    betatronTuneQ: state.lastFodo.betatronTuneQ,
+    isStableLattice: state.lastFodo.isStableLattice,
+    trackedTurnsPerStep: state.turnsPerStep,
+    physicalTurnsPerDt: 1,
+    subsampledTracking: false
   };
   let readInFlight = false;
-  const paramAb = new ArrayBuffer(96);
+  const paramAb = new ArrayBuffer(112);
 
   function prepareStep(w, dtS, opts = {}) {
     const sp = opts.species || state.species;
@@ -507,53 +563,79 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     const C = CERN_RING_CONSTANTS.circumferenceM;
     const rho = CERN_RING_CONSTANTS.bendingRadiusM;
     const lCell = C / nCells;
+    const lQuad = opts.quadLengthM ?? state.quadLengthM;
+    const kNom = Math.max(0.0, Number(opts.quadStrengthM2 ?? state.quadStrengthM2));
+    const bErr = Number(opts.bRelErr ?? state.bRelErr) || 0.0;
     const gamma = sp.beamEnergyGeV / sp.restMassGeV;
-    const qVrfGeV = (sp.chargeZ * sp.vRfMV) * 1e-3;
+    const beta = Math.sqrt(Math.max(1e-6, 1.0 - 1.0 / (gamma * gamma)));
+    const vRf = Number.isFinite(opts.vRfMV)
+      ? Math.max(0.0, Number(opts.vRfMV))
+      : (Number.isFinite(state.vRfMV) ? Math.max(0.0, Number(state.vRfMV)) : sp.vRfMV);
+    const qVrfGeV = (sp.chargeZ * vRf) * 1e-3;
     const u0GeV = sp.cGammaMPerGeV3 * Math.pow(sp.beamEnergyGeV, 4) / rho;
     const sinPhiS = qVrfGeV > 0 ? Math.max(-0.95, Math.min(0.95, u0GeV / qVrfGeV)) : 0;
     const phiS = Math.asin(sinPhiS);
     const kRf = (2.0 * Math.PI * CERN_RING_CONSTANTS.rfFreqHz) / CERN_RING_CONSTANTS.cLightMs;
-    // Exact 1/gamma^2 space-charge defocusing strength (tiny at 6.8 TeV, strong at low gamma!)
     const scCoeff = (opts.enableSpaceCharge ?? state.enableSpaceCharge)
       ? (1.5e-18 * sp.nBunchParticles * sp.chargeZ * sp.chargeZ) / (gamma * gamma * gamma)
       : 0.0;
     const qSig = u0GeV > 1e-4 ? 0.015 : 0.002;
 
+    const trackedTurns = Math.max(1, Math.trunc(opts.turnsPerStep ?? state.turnsPerStep));
+    const physDistM = beta * CERN_RING_CONSTANTS.cLightMs * Math.max(1e-9, Number(dtS) || 8.892e-5);
+    const physTurns = physDistM / C;
+    // Live azimuthal advance modulo C_ring (if dt matches exact integer turns, step by a visible 1/17 turn fractional phase!)
+    let dsRingStepM = physDistM % C;
+    if (dsRingStepM < 1.0 || (C - dsRingStepM) < 1.0) {
+      dsRingStepM = (C / 17.0) * (trackedTurns % 17 || 1);
+    }
+    const macroWeight = (sp.nBunchParticles * sp.nBunches) / Math.max(1, w.beamParticleCount);
+
+    state.lastFodo = computeFodoTuneQ(nCells, lCell, lQuad, Math.max(0.0, kNom * (1.0 + bErr)));
+    state.lastPhysicalTurnsPerDt = physTurns;
+    state.lastTrackedTurnsPerStep = trackedTurns;
     state.stepSeed = (state.stepSeed + 1) >>> 0;
+
     const u32 = new Uint32Array(paramAb, 0, 4);
-    const f32 = new Float32Array(paramAb, 16, 20);
+    const f32 = new Float32Array(paramAb, 16, 24);
     u32[0] = w.beamParticleCount >>> 0;
-    u32[1] = Math.max(1, Math.trunc(opts.turnsPerStep ?? state.turnsPerStep)) >>> 0;
+    u32[1] = trackedTurns >>> 0;
     u32[2] = nCells >>> 0;
     u32[3] = state.stepSeed >>> 0;
 
     f32.set([
-      C, rho, lCell, opts.quadLengthM ?? state.quadLengthM,
-      opts.quadStrengthM2 ?? state.quadStrengthM2, opts.bRelErr ?? state.bRelErr, CERN_RING_CONSTANTS.pipeApertureM, CERN_RING_CONSTANTS.alphaCompaction,
+      C, rho, lCell, lQuad,
+      kNom, bErr, CERN_RING_CONSTANTS.pipeApertureM, CERN_RING_CONSTANTS.alphaCompaction,
       gamma, sp.beamEnergyGeV, qVrfGeV, u0GeV,
       kRf, phiS, scCoeff, qSig,
-      sp.nBunchParticles, sp.nBunches, (opts.enableApertureLoss ?? state.enableApertureLoss) ? 1.0 : 0.0, (opts.enableRadDamping ?? state.enableRadDamping) ? 1.0 : 0.0
+      sp.nBunchParticles, sp.nBunches, (opts.enableApertureLoss ?? state.enableApertureLoss) ? 1.0 : 0.0, (opts.enableRadDamping ?? state.enableRadDamping) ? 1.0 : 0.0,
+      dsRingStepM, macroWeight, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }
 
   function encodeStep(encoder, w, dtS, opts = {}) {
-    const pTr = encoder.beginComputePass({ label: `${w.label}-accel-track` });
-    pTr.setPipeline(trackPipe);
-    pTr.setBindGroup(0, bg);
-    pTr.dispatchWorkgroups(wgBeam);
-    pTr.end();
-
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
+
+    // Fuse 6D symplectic tracking + beam metric reduction into ONE single ComputePassEncoder (1 pass/step)!
+    const pass = encoder.beginComputePass({ label: `${w.label}-accel-fused` });
+    pass.setPipeline(trackPipe);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(wgBeam);
     if (doRead) {
-      const pRed = encoder.beginComputePass({ label: `${w.label}-accel-reduce` });
-      pRed.setPipeline(redPipe);
-      pRed.setBindGroup(0, bg);
-      pRed.dispatchWorkgroups(1);
-      pRed.end();
+      pass.setPipeline(redPipe);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(1);
+    }
+    pass.end();
+
+    if (doRead) {
       encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
       readInFlight = true;
       const sp = opts.species || state.species;
+      const fodoSnap = state.lastFodo;
+      const physTurns = state.lastPhysicalTurnsPerDt;
+      const trackedTurns = state.lastTrackedTurnsPerStep;
       return async () => {
         try {
           await metricsReadBuf.mapAsync(GPUMapMode.READ);
@@ -566,18 +648,25 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
           // Exact geometric luminosity L = (N_b * surv)^2 * f_rev * n_bunches / (4 * pi * sigX * sigY) in cm^-2 s^-1
           const lumM2 = (Math.pow(sp.nBunchParticles * surv, 2) * fRev * sp.nBunches) / (4.0 * Math.PI * sigX * sigY);
           lastMetrics = {
+            hasReadback: true,
             emittanceXM: f[0],
             emittanceYM: f[1],
             survivalFrac: surv,
             meanRadLossEv: f[3],
             sigmaXM: f[4],
             sigmaYM: f[5],
-            collimatorEnergyJ: f[6],
+            stepCollimatorEnergyJ: f[6],
+            collimatorEnergyJ: f[9],
             meanTurns: f[7],
             sigmaZM: f[8],
-            sigmaDelta: f[9],
             luminosityCm2S: lumM2 * 1e-4,
-            gamma: sp.beamEnergyGeV / sp.restMassGeV
+            gamma: sp.beamEnergyGeV / sp.restMassGeV,
+            betatronTuneQ: fodoSnap.betatronTuneQ,
+            phaseAdvanceDeg: fodoSnap.phaseAdvanceDeg,
+            isStableLattice: fodoSnap.isStableLattice,
+            trackedTurnsPerStep: trackedTurns,
+            physicalTurnsPerDt: physTurns,
+            subsampledTracking: trackedTurns < physTurns * 0.95
           };
         } finally {
           readInFlight = false;

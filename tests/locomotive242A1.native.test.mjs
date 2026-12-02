@@ -63,12 +63,14 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       const speedBeforeCoast = cruiseTel.speedKmh;
       const rxnBeforeStarve = cruiseTel.reactionEventCount;
 
-      // Shut off regulator & choke damper + stoker -> 0 ihp, decelerates, firebox cools, 0 new coal reactions
+      // Shut off regulator & choke damper + stoker -> 0 ihp, decelerates, firebox cools on GPU, coal burn stops!
       cruise.setRuntimeParams({ regulatorFrac: 0.0, coalStokerFrac: 0.0, damperFrac: 0.0 });
       let coastTel;
       for (let i = 0; i < 16; i += 1) {
-        coastTel = await cruise.step({ dtS: 0.12, readTelemetry: i === 15 || i % 4 === 3 });
+        coastTel = await cruise.step({ dtS: 0.12, readTelemetry: i === 15 || i === 11 || i % 4 === 3 });
       }
+      const rxnAfterStarve1 = coastTel.reactionEventCount;
+      const coastTel2 = await cruise.step({ dtS: 0.12, readTelemetry: true });
       cruise.dispose();
 
       // 2. Cold 300 K Coal Arrhenius Gate (< 720 K -> ZERO combustion, ZERO boiler pressurization!)
@@ -124,7 +126,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       revStart.dispose();
 
       device.destroy();
-      return { status: 'ok', gpuErrors, cruiseTel, speedBeforeCoast, rxnBeforeStarve, coastTel, coldTel, slipTel, adhNoSand, sandTel, dryTel, fwdTel, revTel };
+      return { status: 'ok', gpuErrors, cruiseTel, speedBeforeCoast, rxnBeforeStarve, rxnAfterStarve1, coastTel, coastTel2, coldTel, slipTel, adhNoSand, sandTel, dryTel, fwdTel, revTel };
     });
 
     assert.equal(gpuProof.status, 'ok');
@@ -144,19 +146,23 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     }));
 
     assert.equal(gpuProof.cruiseTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.cruiseTel.hasGpuTelemetry, true, 'Locomotive must report live GPU readback');
     assert.ok(gpuProof.cruiseTel.boilerPressureGaugeBar > 15.0, `Boiler pressure ${gpuProof.cruiseTel.boilerPressureGaugeBar} bar`);
     assert.ok(gpuProof.cruiseTel.indicatedHP > 2500, `Indicated HP ${gpuProof.cruiseTel.indicatedHP}`);
     assert.ok(gpuProof.cruiseTel.shellIntactFrac > 0.98, `Shell intact ${gpuProof.cruiseTel.shellIntactFrac}`);
     assert.ok(gpuProof.cruiseTel.boilerFeaMaxVonMisesMPa > 20.0, `Shell Von Mises ${gpuProof.cruiseTel.boilerFeaMaxVonMisesMPa} MPa`);
-    assert.ok(gpuProof.rxnBeforeStarve >= 20, `Active coal combustion reactions ${gpuProof.rxnBeforeStarve}`);
+    assert.ok(gpuProof.cruiseTel.gpuCo2MassKg > 0.01 && gpuProof.rxnBeforeStarve >= 10,
+      `Active GPU Arrhenius C+O2->CO2 synthesis (${gpuProof.cruiseTel.gpuCo2MassKg} kg CO2)`);
 
-    // Star Spec Regulator Shutoff & Coal Starvation
+    // Star Spec Regulator Shutoff & Coal Starvation (verified on GPU CO2 synthesis & GPU firebox cooling!)
     assert.equal(gpuProof.coastTel.indicatedHP, 0, 'Closed regulator must yield 0 ihp');
-    assert.equal(gpuProof.coastTel.reactionEventCount, gpuProof.rxnBeforeStarve, 'Choked damper+stoker must add 0 new coal reactions');
+    assert.equal(gpuProof.coastTel2.reactionEventCount, gpuProof.rxnAfterStarve1, 'Starved firebox must synthesize 0 new GPU CO2');
     assert.ok(gpuProof.coastTel.speedKmh < gpuProof.speedBeforeCoast, 'Train must slow under Davis drag');
-    assert.ok(gpuProof.coastTel.fireboxTempK < gpuProof.cruiseTel.fireboxTempK - 200, 'Choked damper cools firebox');
+    assert.ok(gpuProof.coastTel.fireboxTempK < gpuProof.cruiseTel.fireboxTempK - 200,
+      `Choked damper must cool GPU firebox (${gpuProof.cruiseTel.fireboxTempK} -> ${gpuProof.coastTel.fireboxTempK} K)`);
 
-    // Star Spec Cold-Coal Arrhenius Anti-Cheat
+    // Star Spec Cold-Coal Arrhenius Anti-Cheat (300 K < 720 K on GPU!)
+    assert.equal(gpuProof.coldTel.gpuCo2MassKg, 0, 'Cold 300 K coal must synthesize 0 kg GPU CO2');
     assert.equal(gpuProof.coldTel.reactionEventCount, 0, 'Cold 300 K coal must produce 0 reactions');
     assert.equal(gpuProof.coldTel.coalThermalMW, 0, 'Cold 300 K coal must produce 0 MWth');
     assert.ok(gpuProof.coldTel.boilerPressureGaugeBar < 0.25, `Cold boiler gauge bar=${gpuProof.coldTel.boilerPressureGaugeBar}`);

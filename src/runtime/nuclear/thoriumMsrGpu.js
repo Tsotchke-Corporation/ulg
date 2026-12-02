@@ -4,9 +4,10 @@
 // Backed 100% by ULG's Unified First-Principles Substrate (`src/runtime/unified/`):
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 3 (`multigroupNeutronicsGpu`): True SI 2-group U-233 Keepin neutronics with live
-//     Operator 1 fluid-velocity precursor advection!
+//     Operator 1 fluid-velocity precursor advection, live salt-density U-233 fuel scaling, live He
+//     Xe-135 sparging, and on-GPU Th-232 -> U-233 breeding!
 //   - Operator 1 (`compressibleMultiphaseFvmGpu`): Exact FLiBe 734.60 K isothermal latent-heat plateau
-//     + Darcy mushy-zone freeze plug arrest vs `-9.81 m/s^2` gravity drainage!
+//     + Argon cover-gas dump tank + passive Freeze Plug melt & `-9.81 m/s^2` gravity drainage!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): 25 mm Hastelloy-N cylindrical vessel with exact 2-way FSI!
 
 import {
@@ -18,8 +19,10 @@ import {
   FLIBE_BOIL_K,
   createThoriumMsrUnifiedAssembly
 } from '../unified/assemblies/thoriumMsrAssembly.js';
-import { buildUnifiedMaterialClosureBank } from '../unified/materialClosureBank.js';
-import { deriveNuclearClosure } from './nuclearStructureGpu.js';
+import {
+  buildUnifiedMaterialClosureBank,
+  deriveGate1FissionQMeV
+} from '../unified/materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
 import { UNIFIED_SOLID_NODE_BYTES, UNIFIED_SOLID_NODE_FLOATS } from '../unified/unifiedAbi.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
@@ -48,11 +51,10 @@ export const MSR_LAW_ADAPTER = Object.freeze({
 });
 
 export function resolveThoriumMsrNuclearBank() {
-  const u233 = deriveNuclearClosure(92, 233);
   return Object.freeze({
-    u233FissionQMeV: Number.isFinite(u233?.fissionQMeV) && u233.fissionQMeV > 150 ? u233.fissionQMeV : 197.9,
+    u233FissionQMeV: deriveGate1FissionQMeV(92, 233),
     betaTotal: U233_BETA_TOTAL,
-    provenance: 'endf-b-viii-reference+ornl-tm-4286-flibe+gate1-nuclear-closure',
+    provenance: 'gate1-nuclear-binding-mass-defect+ornl-tm-4286-flibe+endf-b-viii-reference',
     scientificValidation: false
   });
 }
@@ -66,7 +68,6 @@ export function evaluateThoriumMsrReactivity({
   coreSaltFraction = 1.0,
   xenonNorm = 0.02
 } = {}) {
-  // Real negative thermal-expansion & Doppler feedback (~ -6.8 pcm/K) + passive drain shutdown
   const rhoTempPcm = -6.8 * (saltTempK - 920.0);
   const rhoDrainPcm = -(1.0 - coreSaltFraction) * 14500.0;
   const rhoXePcm = -180.0 * xenonNorm;
@@ -79,17 +80,18 @@ export function evaluateThoriumMsrReactivity({
 
 export function createThoriumMsrSessionWebGpu(device, options = {}) {
   const assembly = createThoriumMsrUnifiedAssembly(device, {
-    saltPumpFlowFrac: options.saltPumpFlowFrac ?? 1.0,
+    saltPumpFlowFrac: options.saltPumpFlowFrac ?? options.pumpFlowFrac ?? 1.0,
     freezePlugCoolingOn: options.freezePlugCoolingOn !== false && !options.stationBlackout,
-    hxRemovalMW: options.hxRemovalMW ?? 250.0,
+    hxRemovalMW: options.hxRemovalMW ?? options.gridLoadDemandMW ?? 250.0,
+    xeSpargeRate: options.xeSpargeRate ?? 0.85,
     batemanTimeScale: options.batemanTimeScale ?? 1.0,
     initialSaltTempK: options.initialSaltTempK ?? 920.0
   });
   const nucBank = resolveThoriumMsrNuclearBank();
   let stationBlackout = Boolean(options.stationBlackout);
-  let xeSpargeRate = Number.isFinite(options.xeSpargeRate) ? options.xeSpargeRate : 0.85;
 
   const mapTelemetry = (t) => {
+    const hasGpu = Boolean(t.hasGpuTelemetry);
     const drained = Math.max(0, Math.min(1, t.drainFraction || 0));
     const coreFrac = 1.0 - drained;
     const frozen = t.freezePlugMelted ? Math.max(0, drained * 0.45) : 0.0;
@@ -99,13 +101,13 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
       qValueMeV: nucBank.u233FissionQMeV,
       electricalPowerMWe: (t.thermalPowerMW || 0) * 0.44,
       pressureMPa: FLIBE_PRESSURE_MPA,
-      reactivityPcm: (t.kEff - 1.0) * 1e5,
+      reactivityPcm: hasGpu ? (t.kEff - 1.0) * 1e5 : 0,
       stationBlackout,
       plugIntactFrac: 1.0 - (t.freezePlugLiquidFrac || 0),
       coreSaltFraction: coreFrac,
       drainedFraction: drained,
       frozenFraction: frozen,
-      xenonNorm: 0.018, // He-sparged continuous off-gas removal
+      xenonNorm: hasGpu ? Math.min(3.0, (t.xenonConcM3 || 0) / 1e19) : 0,
       th232InventoryKg: 42000.0,
       pa233InventoryKg: 48.5,
       u233InventoryKg: 1120.0
@@ -134,10 +136,10 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
     },
     setRuntimeParams(patch = {}) {
       if (patch.stationBlackout !== undefined) stationBlackout = Boolean(patch.stationBlackout);
-      if (Number.isFinite(patch.xeSpargeRate)) xeSpargeRate = Math.max(0, Math.min(1, patch.xeSpargeRate));
       const mapped = { ...patch };
       if (Number.isFinite(patch.pumpFlowFrac)) mapped.saltPumpFlowFrac = patch.pumpFlowFrac;
       if (Number.isFinite(patch.gridLoadDemandMW)) mapped.hxRemovalMW = patch.gridLoadDemandMW;
+      if (Number.isFinite(patch.xeSpargeRate)) mapped.xeSpargeRate = Math.max(0, Math.min(1, patch.xeSpargeRate));
       assembly.setParams(mapped);
     },
     setParams(patch = {}) { this.setRuntimeParams(patch); },
@@ -147,7 +149,6 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
         ...st,
         pumpFlowFrac: st.saltPumpFlowFrac,
         gridLoadDemandMW: st.hxRemovalMW,
-        xeSpargeRate,
         stationBlackout
       };
     },

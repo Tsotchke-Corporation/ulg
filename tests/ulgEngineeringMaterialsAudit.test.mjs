@@ -114,14 +114,19 @@ test('Strict Static Anti-Hardcode & Single-ABI Audit across Unified Renderer & R
     assert.ok(src.includes('UNIFIED_ACTIVE_GRID_3D'), `${rel} must declare truthful UNIFIED_ACTIVE_GRID_3D spatialAuthority`);
   }
 
-  // Confirm legacy Frankenstein files remain deleted
+  // Confirm ALL 10 deleted legacy Frankenstein files + orphaned convexSolidPrimitives remain deleted
   for (const gone of [
     '../src/runtime/solid/convexSolidFeaGpu.js',
+    '../src/runtime/solid/convexSolidFeaRenderWgsl.js',
+    '../src/runtime/solid/convexSolidPrimitives.js',
     '../src/runtime/solid/machineVolumetricContinuumGpu.js',
+    '../src/runtime/solid/machineSolidAssemblyCompiler.js',
+    '../src/runtime/solid/machineSolidRenderWgsl.js',
     '../src/runtime/solid/machineTwoWayCouplingGpu.js',
     '../src/runtime/nuclear/rbmkSpatialCoreGpu.js',
     '../src/runtime/plasma/selfConsistentEmPicGpu.js',
-    '../src/demos/ulgTokamakRenderer.js'
+    '../src/demos/ulgTokamakRenderer.js',
+    '../src/demos/ulgNuclearInfrastructureCanvas2d.js'
   ]) {
     assert.equal(fs.existsSync(new URL(gone, import.meta.url)), false, `Superseded Frankenstein file ${gone} must stay deleted`);
   }

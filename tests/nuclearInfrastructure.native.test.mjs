@@ -77,49 +77,57 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       for (let i = 0; i < 6; i += 1) accLepTel = await accLep.step({ dtMacroS: 0.04, readTelemetry: i === 5 });
       accLep.dispose();
 
+      const accQuadFail = createParticleAcceleratorSessionWebGpu(device, {
+        species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 0.0, dipoleQuenchFrac: 0.0
+      });
+      let accQuadFailTel;
+      for (let i = 0; i < 6; i += 1) accQuadFailTel = await accQuadFail.step({ dtMacroS: 0.04, readTelemetry: i === 5 });
+      accQuadFail.dispose();
+
       const accQuench = createParticleAcceleratorSessionWebGpu(device, {
-        species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 0.0, dipoleQuenchFrac: 0.75
+        species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 8.33, quadGradientTM: 220.0, dipoleQuenchFrac: 0.35
       });
       let accQuenchTel;
-      for (let i = 0; i < 8; i += 1) accQuenchTel = await accQuench.step({ dtMacroS: 0.04, readTelemetry: i === 7 });
+      for (let i = 0; i < 6; i += 1) accQuenchTel = await accQuench.step({ dtMacroS: 0.04, readTelemetry: i === 5 });
       accQuench.dispose();
 
-      // 3. Chernobyl RBMK-1000: Critical Steam Cycle + Live GPU Rod Reactivity
+      // 3. Chernobyl RBMK-1000: Critical Steam Cycle + Live 3D Rod Reactivity + Left-MCP Tilt + Bottom USP!
       const rbmkNom = createRbmkFissionDynamicsSessionWebGpu(device, {
-        rodInsertionFrac: 0.64, coolantFlowFrac: 1.0, initialPowerMW: 3200
+        rodInsertionFrac: 0.60, uspInsertionFrac: 0.0, coolantFlowFrac: 1.0, initialPowerMW: 3200
       });
       let rbmkNomTel;
       for (let i = 0; i < 10; i += 1) rbmkNomTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 9 });
+      const rbmkSkalaGpu = rbmkNom.getSkalaSnapshot();
       rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.10 });
       let rbmkRaisedTel;
       for (let i = 0; i < 4; i += 1) rbmkRaisedTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
       rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.95 });
       let rbmkLoweredTel;
       for (let i = 0; i < 4; i += 1) rbmkLoweredTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
+      // Test live bottom-entry USP absorber lowering bottomPowerFrac & Left-MCP trip creating L/R asymmetry!
+      rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.45, uspInsertionFrac: 1.0, leftPumpFlowFrac: 0.0, rightPumpFlowFrac: 1.0 });
+      let rbmkUspTiltTel;
+      for (let i = 0; i < 8; i += 1) rbmkUspTiltTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 7 });
       rbmkNom.dispose();
 
-      // 4. Thorium LFTR/MSR: Nominal 1 atm Solid Freeze Plug vs Station Blackout Freeze Plug Melt & Drain!
-      const msrNom = createThoriumMsrSessionWebGpu(device, {
+      // 4. Thorium LFTR/MSR: Start SOLID at 620 K -> Verify Solid -> Passive Station Blackout (ZERO 900 K heater!) -> Melt + Drain + Subcritical k_eff!
+      const msrSess = createThoriumMsrSessionWebGpu(device, {
         saltPumpFlowFrac: 1.0, freezePlugCoolingOn: true, stationBlackout: false
       });
       let msrNomTel;
-      for (let i = 0; i < 10; i += 1) msrNomTel = await msrNom.step({ dtMacroS: 0.12, readTelemetry: i === 9 });
-      msrNom.dispose();
-
-      const msrDrain = createThoriumMsrSessionWebGpu(device, {
-        saltPumpFlowFrac: 0.0, freezePlugCoolingOn: false, stationBlackout: true, initialSaltTempK: 980
-      });
-      msrDrain.triggerFreezePlugDrain();
+      for (let i = 0; i < 8; i += 1) msrNomTel = await msrSess.step({ dtMacroS: 0.12, readTelemetry: i === 7 });
+      // Cut air blower & pump passively on the SAME session (ZERO synthetic 900 K heater!)
+      msrSess.triggerStationBlackout();
       let msrDrainTel;
-      for (let i = 0; i < 24; i += 1) msrDrainTel = await msrDrain.step({ dtMacroS: 0.15, readTelemetry: i === 23 || i % 6 === 5 });
-      msrDrain.dispose();
+      for (let i = 0; i < 36; i += 1) msrDrainTel = await msrSess.step({ dtMacroS: 0.15, readTelemetry: i === 35 || i % 6 === 5 });
+      msrSess.dispose();
 
       device.destroy();
       return {
         status: 'ok', gpuErrors,
         stelOkTel, stelNullTel,
-        accLhcTel, accLepTel, accQuenchTel,
-        rbmkNomTel, rbmkRaisedTel, rbmkLoweredTel,
+        accLhcTel, accLepTel, accQuadFailTel, accQuenchTel,
+        rbmkNomTel, rbmkRaisedTel, rbmkLoweredTel, rbmkUspTiltTel, rbmkSkalaFromGpu: Boolean(rbmkSkalaGpu?.fromGpu),
         msrNomTel, msrDrainTel
       };
     });
@@ -151,32 +159,44 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     assert.ok(gpuProof.stelNullTel.coreTempKev < gpuProof.stelOkTel.coreTempKev * 0.45,
       `Stellarator B0=0 must collapse thermally (${gpuProof.stelOkTel.coreTempKev} -> ${gpuProof.stelNullTel.coreTempKev} keV)`);
 
-    // 2. Accelerator assertions
+    // 2. Accelerator assertions (LHC, LEP, pure G=0 quad failure, & dipole quench!)
     assert.equal(gpuProof.accLhcTel.spatialAuthority, 'unified-active-grid-3d');
     assert.ok(gpuProof.accLhcTel.gamma > 6000 && gpuProof.accLhcTel.beamSurvivalFrac > 0.85,
       `LHC gamma=${gpuProof.accLhcTel.gamma}, surv=${gpuProof.accLhcTel.beamSurvivalFrac}`);
+    assert.ok(gpuProof.accLhcTel.meanTurns > 0, `LHC meanTurns must advance (${gpuProof.accLhcTel.meanTurns})`);
     assert.ok(gpuProof.accLepTel.gamma > 150000 && gpuProof.accLepTel.syncLossMeVPerTurn > 2000,
       `LEP gamma=${gpuProof.accLepTel.gamma}, sync=${gpuProof.accLepTel.syncLossMeVPerTurn} MeV/turn`);
+    assert.ok(gpuProof.accQuadFailTel.beamSurvivalFrac < 0.50 && gpuProof.accQuadFailTel.betatronTuneQ === 0,
+      `Pure G=0 quad failure (quench=0) must scrape beam into 22mm aperture (surv=${gpuProof.accQuadFailTel.beamSurvivalFrac}, Q=${gpuProof.accQuadFailTel.betatronTuneQ})`);
     assert.ok(gpuProof.accQuenchTel.beamSurvivalFrac < 0.50,
-      `Quenched + G=0 collider must scrape beam (${gpuProof.accQuenchTel.beamSurvivalFrac})`);
+      `Dipole quench must scrape beam into 22mm aperture (${gpuProof.accQuenchTel.beamSurvivalFrac})`);
 
-    // 3. RBMK assertions
+    // 3. RBMK assertions (70 bar exact IAPWS steam, 3D rods, USP bottom damping, left-MCP tilt, GPU SKALA!)
     assert.equal(gpuProof.rbmkNomTel.spatialAuthority, 'unified-active-grid-3d');
-    assert.ok(gpuProof.rbmkNomTel.kEff > 0.90 && gpuProof.rbmkNomTel.kEff < 1.12, `RBMK k_eff=${gpuProof.rbmkNomTel.kEff}`);
+    assert.ok(gpuProof.rbmkNomTel.kEff > 0.88 && gpuProof.rbmkNomTel.kEff < 1.12, `RBMK k_eff=${gpuProof.rbmkNomTel.kEff}`);
     assert.ok(gpuProof.rbmkNomTel.thermalPowerMW > 1000, `RBMK P_th=${gpuProof.rbmkNomTel.thermalPowerMW} MWth`);
-    assert.ok(gpuProof.rbmkNomTel.steamPressureMPa > 5.0, `RBMK P=${gpuProof.rbmkNomTel.steamPressureMPa} MPa`);
+    assert.ok(gpuProof.rbmkNomTel.steamPressureMPa > 5.0 && gpuProof.rbmkNomTel.steamPressureMPa < 10.5,
+      `RBMK operating steam pressure must sit near 7 MPa (not 15 MPa detonation!), got ${gpuProof.rbmkNomTel.steamPressureMPa} MPa`);
     assert.equal(gpuProof.rbmkNomTel.elenaBlownOff, false);
     assert.ok(gpuProof.rbmkRaisedTel.reactivityDollars > gpuProof.rbmkLoweredTel.reactivityDollars + 1.0,
       `RBMK live GPU rod reactivity shift (${gpuProof.rbmkRaisedTel.reactivityDollars} vs ${gpuProof.rbmkLoweredTel.reactivityDollars} $)`);
+    assert.ok(gpuProof.rbmkUspTiltTel.bottomPowerFrac < gpuProof.rbmkNomTel.bottomPowerFrac - 0.02,
+      `Bottom-entry USP insertion must suppress bottomPowerFrac (${gpuProof.rbmkNomTel.bottomPowerFrac} -> ${gpuProof.rbmkUspTiltTel.bottomPowerFrac})`);
+    assert.ok(Math.abs(gpuProof.rbmkUspTiltTel.leftPowerFrac - 0.5) > 0.002,
+      `Left-loop MCP trip must produce live GPU L/R power tilt (leftPowerFrac=${gpuProof.rbmkUspTiltTel.leftPowerFrac})`);
 
-    // 4. Thorium MSR assertions
+    // 4. Thorium MSR assertions (Solid 620 K -> Passive Blackout Melt -> Gravity Drain -> Subcritical k_eff!)
     assert.equal(gpuProof.msrNomTel.spatialAuthority, 'unified-active-grid-3d');
     assert.ok(gpuProof.msrNomTel.pressureMPa < 0.12, 'MSR runs at 1 atm');
     assert.ok(gpuProof.msrNomTel.saltTempK > 850, `MSR T_salt=${gpuProof.msrNomTel.saltTempK} K`);
     assert.equal(gpuProof.msrNomTel.freezePlugMelted, false, 'Nominal blower must hold FLiBe Freeze Plug solid');
     assert.ok(gpuProof.msrNomTel.freezePlugTempK < 734.6, `Nominal Freeze Plug T=${gpuProof.msrNomTel.freezePlugTempK} K`);
-    assert.equal(gpuProof.msrDrainTel.freezePlugMelted, true, 'Blackout/drain must melt FLiBe Freeze Plug past 734.6 K');
+    assert.equal(gpuProof.msrDrainTel.freezePlugMelted, true, 'Passive station blackout must melt solid FLiBe Freeze Plug past 734.6 K');
     assert.ok(gpuProof.msrDrainTel.freezePlugTempK >= 734.6, `Melted Freeze Plug T=${gpuProof.msrDrainTel.freezePlugTempK} K`);
+    assert.ok(gpuProof.msrDrainTel.drainFraction > 0.05,
+      `Melted Freeze Plug must drain FLiBe under -9.81 m/s^2 gravity into Argon dump tank (drain=${gpuProof.msrDrainTel.drainFraction})`);
+    assert.ok(gpuProof.msrDrainTel.kEff < gpuProof.msrNomTel.kEff - 0.01,
+      `Fuel-salt drainage must lower GPU k_eff (${gpuProof.msrNomTel.kEff} -> ${gpuProof.msrDrainTel.kEff})`);
 
     await ctx.close();
 

@@ -409,8 +409,8 @@ export function buildFacilityMachineElements({
 }
 
 // (Legacy `MACHINE_COMPUTE_WGSL` & `BIOT_SAVART_3D_GRID_WGSL` shadow shaders RETIRED —
-//  magnetic facilities execute strictly on `superconductingMagneticsGpu.js`, while RBMK/MSR
-//  execute strictly on `machineVolumetricContinuumGpu.js` as single structural authority!)
+//  superconducting electrodynamics executes on `superconductingMagneticsGpu.js`, while facility
+//  structural/thermal shells execute on ULG's unified `src/runtime/unified/` substrate!)
 
 /**
  * Create a live WebGPU Machine-Material & Superconducting Electromagnet Co-Simulation session
@@ -605,7 +605,7 @@ export function createMachineMaterialsSessionWebGpu(device, {
   }
 
   // Non-magnetic facilities (RBMK, MSR): single structural/thermal authority is
-  // `machineVolumetricContinuumGpu.js` (`session.getMachineSolidSession()`).
+  // ULG's unified Kirchhoff-Love shell + FVM substrate (`src/runtime/unified/`).
   // Legacy 16k-element `MACHINE_COMPUTE_WGSL` & `BIOT_SAVART_3D_GRID_WGSL` shadow shaders RETIRED!
   const nonMagState = { enabled: false, cryoCoolPowerFrac: 1.0, targetFieldT: 0.0, coreHeatLoadMW: 0.0, vesselPressureMPa: 0.101 };
   const nonMagTelemetry = Object.freeze({

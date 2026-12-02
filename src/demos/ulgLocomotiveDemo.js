@@ -438,19 +438,17 @@ export async function bootLocomotiveDemo() {
         ['Tractive / Adhesion', `${tel.indicatedTractiveKN.toFixed(1)} kN / ${tel.railAdhesionKN.toFixed(1)} kN max`],
         ['Boiler / Superheat', `${tel.boilerPressureGaugeBar.toFixed(2)} bar · ${Math.round(tel.superheatTempC)} °C (Houlet)`],
         ['3-Cyl Pressures', `HP ${tel.pAdmHpBar.toFixed(1)}b → Rec ${tel.pReceiverBar.toFixed(1)}b → Exh ${tel.pExhLpBar.toFixed(2)}b`],
-        ['GPU Steam-Piston', `${(tel.gpuActiveCylSteamParticles || 0).toLocaleString()}/${(tel.gpuCylSteamCapacity || 0).toLocaleString()} pts · ${Math.round((tel.gpuPistonCollisionCount || 0) / 1000)}k hits/step`],
-        ['2-Way XPBD Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm · ${((tel.maxXpbdErrorM ?? 0) * 1000).toFixed(2)} mm`],
+        ['Walschaerts Rods', `F_p ${(tel.pistonRightForceKN ?? 0).toFixed(0)} kN · τ ${(tel.crankTorqueKNm ?? 0).toFixed(0)} kN·m · V ${(tel.valveRightDisplacementMm ?? 0).toFixed(0)} mm`],
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
-        ['ULG Gate 2 Reactions', `${(tel.reactionEventCount || 0).toLocaleString()} rxns (${Math.round(tel.reactionRatePerS || 0)}/s) · ${tel.gpuCo2ParticleCount || 0} CO₂`],
+        ['GPU Arrhenius C+O₂', `${(tel.gpuCo2MassKg || 0).toFixed(2)} kg CO₂ (${(tel.reactionRatePerS || 0).toFixed(0)} g/s)`],
         ['Flue Exhaust Chem', tel.exhaustComposition?.active
           ? `CO₂ ${tel.exhaustComposition.co2Pct.toFixed(0)}% · N₂ ${tel.exhaustComposition.n2Pct.toFixed(0)}% · CO ${tel.exhaustComposition.coPct.toFixed(1)}% · SO₂ ${Math.round(tel.exhaustComposition.so2Ppm / 1000)}k · NOx ${Math.round(tel.exhaustComposition.noxPpm / 1000)}k · Soot ${Math.round(tel.exhaustComposition.sootFrac * 100)}%`
           : 'Idle / Zero Exhaust'],
-        ['WCSPH Boiler H₂O', `${tel.gpuH2OLiquidCount || 0} liq / ${tel.gpuH2OVaporCount || 0} steam @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K`],
+        ['3D FVM Boiler H₂O', `${tel.gpuLiquidCellCount || 0} liq cells @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K (IAPWS-97)`],
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],
-        ['Cu Firebox / Fe Boiler', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
-        ['Boiler 3D FEA (T4)', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}×`],
-        ['Sn Bronze Bearings', `${Math.round(tel.gpuMaxBronzeBearingK)} K · ${tel.materialElementCount.toLocaleString()} GPU elements`]
+        ['Cu Crown / Fe Barrel', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
+        ['Kirchhoff-Love Shell', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}× · ${(tel.materialElementCount || 0).toLocaleString()} el`]
       ];
       kvGridEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
     }
@@ -566,6 +564,7 @@ export async function bootLocomotiveDemo() {
   updateTelemetryUi(session.getTelemetry());
 
   let stepInFlight = false;
+  let stepPromise = Promise.resolve();
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -578,11 +577,20 @@ export async function bootLocomotiveDemo() {
     if (!paused && !stepInFlight) {
       stepInFlight = true;
       simElapsedS += 0.05;
-      const readTel = (frameCounter % 5) === 0;
-      session.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel })
-        .then((tel) => { if (!disposed && readTel) updateTelemetryUi(tel); })
-        .catch(() => {})
-        .finally(() => { stepInFlight = false; });
+      const readTel = (frameCounter % 5) === 0 || !session.getTelemetry().hasGpuTelemetry;
+      const sessSnap = session;
+      const runTickStep = async () => {
+        try {
+          if (disposed || sessSnap !== session) return;
+          const tel = await sessSnap.step({ substeps: 4, dtS: 0.05, readTelemetry: readTel });
+          if (!disposed && sessSnap === session && (readTel || tel.hasGpuTelemetry)) updateTelemetryUi(tel);
+        } catch {
+          // Session reset during preset switch
+        } finally {
+          stepInFlight = false;
+        }
+      };
+      stepPromise = stepPromise.then(runTickStep, runTickStep);
     }
     renderer.render({
       session,
@@ -636,21 +644,31 @@ export async function bootLocomotiveDemo() {
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {
-      let tel = session.getTelemetry();
-      for (let i = 0; i < n; i += 1) {
-        tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
-      }
-      updateTelemetryUi(tel);
-      renderer.render({
-        session,
-        camera,
-        cutawayFrac,
-        showMaterialOverlay,
-        lightMode: isPaperLightMode(),
-        mainLights,
-        timeS: simElapsedS
-      });
-      return tel;
+      const runOnce = async () => {
+        stepInFlight = true;
+        try {
+          let tel = session.getTelemetry();
+          for (let i = 0; i < n; i += 1) {
+            tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
+          }
+          updateTelemetryUi(tel);
+          renderer.render({
+            session,
+            camera,
+            cutawayFrac,
+            showMaterialOverlay,
+            lightMode: isPaperLightMode(),
+            mainLights,
+            timeS: simElapsedS
+          });
+          return tel;
+        } finally {
+          stepInFlight = false;
+        }
+      };
+      const out = stepPromise.then(runOnce, runOnce);
+      stepPromise = out.catch(() => {});
+      return out;
     },
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {

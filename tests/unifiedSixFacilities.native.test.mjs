@@ -81,13 +81,25 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       }
     }
 
-    // Verify real physics telemetry on all 5 facilities
-    assert.ok(facTelemetry['tokamak:iter-q10'].fusionPowerMW > 50, `Tokamak P_fus=${facTelemetry['tokamak:iter-q10'].fusionPowerMW}`);
-    assert.ok(facTelemetry['stellarator:w7x-qi-high-iota'].iotaEdge > 0.5 && facTelemetry['stellarator:w7x-qi-high-iota'].plasmaCurrentMA === 0);
-    assert.ok(facTelemetry['accelerator:lhc-pp-13tev'].gamma > 6000 && facTelemetry['accelerator:lhc-pp-13tev'].beamSurvivalFrac > 0.8);
+    // Verify real GPU physics telemetry on all 5 facilities (tightened thresholds, zero silent fallbacks!)
+    assert.equal(loco0.t1.hasGpuTelemetry, true, 'Locomotive must report live GPU readback');
+    for (const [k, t] of Object.entries(facTelemetry)) {
+      assert.equal(t.hasGpuTelemetry, true, `${k} must report live GPU readback`);
+    }
+    assert.ok(facTelemetry['tokamak:iter-q10'].fusionPowerMW > 200, `Tokamak P_fus=${facTelemetry['tokamak:iter-q10'].fusionPowerMW}`);
+    assert.ok(facTelemetry['stellarator:w7x-qi-high-iota'].fusionPowerMW > 20
+      && facTelemetry['stellarator:w7x-qi-high-iota'].iotaEdge > 0.5
+      && facTelemetry['stellarator:w7x-qi-high-iota'].plasmaCurrentMA === 0,
+      `Stellarator P_fus=${facTelemetry['stellarator:w7x-qi-high-iota'].fusionPowerMW}`);
+    assert.ok(facTelemetry['accelerator:lhc-pp-13tev'].gamma > 6000 && facTelemetry['accelerator:lhc-pp-13tev'].beamSurvivalFrac > 0.85);
     assert.ok(facTelemetry['accelerator:lep-electron-sync'].gamma > 150000 && facTelemetry['accelerator:lep-electron-sync'].syncLossMeVPerTurn > 2000);
-    assert.ok(facTelemetry['rbmk:rbmk-nominal-steam'].kEff > 0.4 && facTelemetry['rbmk:rbmk-nominal-steam'].steamPressureMPa > 1.0);
-    assert.ok(facTelemetry['msr:msr-lftr-nominal'].saltTempK > 700 && facTelemetry['msr:msr-lftr-nominal'].kEff > 0.1);
+    assert.ok(facTelemetry['rbmk:rbmk-nominal-steam'].kEff > 0.85 && facTelemetry['rbmk:rbmk-nominal-steam'].kEff < 1.15
+      && facTelemetry['rbmk:rbmk-nominal-steam'].steamPressureMPa > 5.0,
+      `RBMK k=${facTelemetry['rbmk:rbmk-nominal-steam'].kEff}, P=${facTelemetry['rbmk:rbmk-nominal-steam'].steamPressureMPa}`);
+    assert.ok(facTelemetry['msr:msr-lftr-nominal'].saltTempK > 850
+      && facTelemetry['msr:msr-lftr-nominal'].kEff > 0.85
+      && facTelemetry['msr:msr-lftr-nominal'].freezePlugMelted === false,
+      `MSR T=${facTelemetry['msr:msr-lftr-nominal'].saltTempK}, k=${facTelemetry['msr:msr-lftr-nominal'].kEff}`);
 
     // ---- 3. Compatibility route tokamak.html ----
     await page.goto(`${BASE_URL}tokamak.html`, { waitUntil: 'load', timeout: 60_000 });

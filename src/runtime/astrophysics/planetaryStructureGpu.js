@@ -49,7 +49,7 @@ export const PLANETARY_STRUCTURE_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-planetary-hydrostatic-polytope',
   orderConstraint: 'after:solar-system-nbody',
   adapterMode: LAW_ADAPTER_MODES.CELL_LOCAL,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.RADIAL_1D_SHELL,
   reads: Object.freeze(['gate2-polytope-atlas-bank', 'planetary-mass-composition']),
   writes: Object.freeze(['planetary-radial-hydrostatic-profile']),
   accumulates: Object.freeze(['planetary-moi-and-core-radius']),

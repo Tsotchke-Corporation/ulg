@@ -184,10 +184,10 @@ test('Track 3 native Vulkan proof: 4-comp Dirac-KS, DFT+U/mBJ, 5f MD, SiO2 C9, m
     console.log('[track3-sio2-co2]', JSON.stringify({ sio2: phys.sio2, co2: phys.co2 }));
     console.log('[track3-multistep-neb]', JSON.stringify(phys.network));
 
-    // Assert 1: 4-Component Dirac-KS
+    // Assert 1: Folded Scalar-Relativistic Kappa-Channel KS + Post-Hoc Small Component + QED
     for (const Z of [1, 14, 26, 29, 64, 79, 92]) {
-      assert.equal(phys.elems[Z].dirac4Component, true, `Z=${Z} dirac4Component`);
-      assert.equal(phys.elems[Z].relativisticMethod, 'dirac-4comp-gpu+qed');
+      assert.equal(phys.elems[Z].dirac4Component, false, `Z=${Z} must honestly report dirac4Component=false`);
+      assert.equal(phys.elems[Z].relativisticMethod, 'pauli-darwin-so-scalar-rel-gpu+qed');
       assert.equal(phys.elems[Z].perScfCpuReadbacks, 0);
     }
     assert.ok(phys.elems[1].small1s > 0 && phys.elems[1].small1s < phys.elems[26].small1s, '1s small component grows H -> Fe');

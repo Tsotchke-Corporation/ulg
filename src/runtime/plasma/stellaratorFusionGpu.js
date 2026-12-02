@@ -4,7 +4,8 @@
 // Backed 100% by ULG's Unified First-Principles Substrate (`src/runtime/unified/`):
 //   - ONE `SpatialWorld` (`UNIFIED_ACTIVE_GRID_3D`)
 //   - Operator 4 (`unifiedMhdPlasmaEmGpu` + `createCoupledScEddyCircuit`): Disruption-free I_p === 0 MA
-//     3D helical field, GLM div(B) cleaning, anisotropic Braginskii (T_i, T_e), Bosch-Hale fusion, & alphas!
+//     3D helical field, GLM div(B) cleaning, conservative Braginskii with continuous 1/B^2 transport,
+//     3-fuel Bosch-Hale fusion, & RK2 guiding-center alphas!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Twisted 3D 45 mm 316LN stellarator vacuum vessel shell!
 
 import { createStellaratorUnifiedAssembly } from '../unified/assemblies/stellaratorAssembly.js';
@@ -78,7 +79,6 @@ export function computeStellaratorEquilibriumMetrics({
 } = {}) {
   const R0 = majorRadiusM, a = minorRadiusM;
   const vol = 2 * Math.PI * Math.PI * R0 * a * a * elongationKappa;
-  // Exact Sudo (1990) stellarator density limit n_S = 0.25 * sqrt(P * B / (a^2 * R)) [10^20 m^-3]
   const sudoLimit1e20 = 0.25 * Math.sqrt(Math.max(0.1, auxHeatingMW * Math.max(0.1, toroidalFieldB0T) / (a * a * R0)));
   return {
     R0, a, kappa: elongationKappa, fieldPeriods, iotaEdge,
@@ -97,12 +97,15 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
   const assembly = createStellaratorUnifiedAssembly(device, options);
 
   const mapTelemetry = (t) => {
-    const eq = computeStellaratorEquilibriumMetrics({ ...assembly.getStateParams(), toroidalFieldB0T: t.toroidalFieldB0T });
-    const ne = (assembly.getStateParams().electronDensity1e20 || 1.4) * 1e20;
-    const tauE = t.toroidalFieldB0T < 0.05 ? 0.005 : 1.65;
-    const lawson = ne * (t.coreTiKeV || 1.0) * tauE;
+    const st = assembly.getStateParams();
+    const eq = computeStellaratorEquilibriumMetrics({ ...st, toroidalFieldB0T: t.toroidalFieldB0T });
+    const ne = (st.electronDensity1e20 || 1.4) * 1e20;
+    const wThMJ = 3.0 * ne * ((t.coreTiKeV || 0) * 1e3 * 1.602176634e-19) * eq.plasmaVolumeM3 * 0.4 * 1e-6;
+    const pHeatMW = Math.max(0.5, (t.alphaPowerMW || 0) + (st.auxHeatingMW || 0));
+    const tauE = t.hasGpuTelemetry ? Math.min(6.0, wThMJ / pHeatMW) : 0;
+    const lawson = ne * (t.coreTiKeV || 0) * tauE;
     const b2 = Math.max(1e-4, t.toroidalFieldB0T * t.toroidalFieldB0T);
-    const betaPct = (2 * 4e-7 * Math.PI * 2 * ne * (t.coreTiKeV || 1.0) * 1e3 * 1.602e-19 / b2) * 100.0;
+    const betaPct = (2 * 4e-7 * Math.PI * 2 * ne * (t.coreTiKeV || 0) * 1e3 * 1.602176634e-19 / b2) * 100.0;
     return {
       ...t,
       ...eq,
@@ -113,10 +116,10 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
       lawsonTriple: lawson,
       tauES: tauE,
       betaPct: Math.min(20, betaPct),
-      confinementFrac: t.toroidalFieldB0T < 0.05 ? 0.02 : 0.985,
-      trappedHelicalFrac: Math.min(0.45, 0.08 + t.effectiveRippleEps * 5.0),
-      divertorTempK: t.vesselTempK || 620.0,
-      divertorHeatFluxMWm2: 2.2
+      confinementFrac: t.confinementFrac || 0,
+      trappedHelicalFrac: t.trappedHelicalFrac || 0,
+      divertorTempK: t.vesselTempK || 0,
+      divertorHeatFluxMWm2: t.hasGpuTelemetry ? Math.max(0, (t.alphaPowerMW + st.auxHeatingMW) / 18.0) : 0
     };
   };
 
@@ -134,12 +137,14 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
       lastMapped = mapTelemetry(t);
       return lastMapped;
     },
+    triggerCoilQuench: assembly.triggerCoilQuench,
+    restoreCryo: assembly.restoreCryo,
     setRuntimeParams(patch = {}) { assembly.setParams(patch); },
     setParams(patch = {}) { assembly.setParams(patch); },
-    getStateParams: () => ({ ...assembly.getStateParams(), fuel: options.fuel || 'DT', allowRespawn: true }),
+    getStateParams: () => ({ ...assembly.getStateParams(), allowRespawn: false }),
     getTelemetry: () => ({ ...lastMapped }),
     attachBiotSavartGrid() {},
-    isBiotSavartGridAttached: () => true,
+    isBiotSavartGridAttached: () => false,
     dispose: assembly.dispose
   });
 }
@@ -149,7 +154,7 @@ export function registerStellaratorFusionModule(registry) {
   if (registry.hasModule?.('stellarator-unified-mhd@2')) return registry.getModule?.('stellarator-unified-mhd@2') ?? null;
   return registry.registerModule({
     method: { model: 'stellarator-unified-mhd', version: 2 },
-    kernel: { sourceModule: 'src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js', entryPoint: 'step_mhd_glm', workgroupSize: 64 },
+    kernel: { sourceModule: 'src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js', entryPoint: 'step_mhd_and_braginskii', workgroupSize: 64 },
     scaleRangeM: [0.1, 20.0],
     stepCapsule: async (capsule = {}, { device } = {}) => {
       if (device && typeof device.createBuffer === 'function') {
@@ -167,7 +172,7 @@ export async function registerStellaratorFusionClosure(closureRegistry) {
     closureFamily: 'eos',
     closureId: 'stellarator-helical-mhd-closure',
     material: 'D-T,316LN,NbTi',
-    producer: { service: 'ulg-runtime', toolchain: 'unified-helical-glm-mhd+braginskii', commit: null },
+    producer: { service: 'ulg-runtime', toolchain: 'unified-helical-glm-induction+braginskii', commit: null },
     validityDomain: { temperatureK: [2.3e6, 9.3e8], magneticFieldT: [0.0, 15.0] },
     units: { density: '1e20 m^-3', power: 'MW' },
     properties: { schema: ULG_STELLARATOR_FUSION_SCHEMA, scientificValidation: false },

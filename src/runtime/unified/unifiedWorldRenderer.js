@@ -366,6 +366,7 @@ struct RenderUniforms {
 @group(0) @binding(2) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(3) var<storage, read> em_cells: array<UnifiedEmCell>;
 @group(0) @binding(4) var<storage, read> neutron_cells: array<UnifiedNeutronCell>;
+@group(0) @binding(5) var opaque_depth: texture_depth_2d;
 
 struct VolVsOut {
   @builtin(position) clip_pos: vec4<f32>,
@@ -421,11 +422,17 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
   let f_nx = f32(grid.dims.x) - 1.0;
   let f_ny = f32(grid.dims.y) - 1.0;
   let f_nz = f32(grid.dims.z) - 1.0;
+  // Exact opaque scene depth from Pass 1: terminates volumetric raymarching cleanly behind closed vessels & foreground coils!
+  let d_dim = textureDimensions(opaque_depth);
+  let pix = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), vec2<i32>(d_dim) - vec2<i32>(1));
+  let z_opaque = textureLoad(opaque_depth, pix, 0);
 
   for (var s = 0u; s < steps; s = s + 1u) {
     if (accum_a > 0.62) { break; }
     let t_s = t_enter + (f32(s) + 0.5) * dt_ray;
     let p = ro + rd * t_s;
+    let clip_p = ru.vp * vec4<f32>(p, 1.0);
+    if (clip_p.w > 0.0 && (clip_p.z / clip_p.w) >= z_opaque) { break; }
     // Smooth trilinear coordinates inside ActiveGrid3D (zero blocky voxel staircase!)
     let rel = (p - bmin) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - vec3<f32>(0.5);
     let gx = clamp(rel.x, 0.0, f_nx);
@@ -587,6 +594,12 @@ fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
   let pid = vid / 6u;
   let corner = vid % 6u;
   let tr = tracers[min(pid, max(1u, arrayLength(&tracers)) - 1u)];
+  if (tr.vel_k.z < -0.5 || tr.pos_t.w <= 0.0) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.color = vec4<f32>(0.0);
+    out.quad_uv = vec2<f32>(0.0);
+    return out;
+  }
   let clip = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
   let q = quad_offset(corner);
   let px_sz = 0.011 * clip.w;
@@ -711,7 +724,8 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }
     ]
   });
   const beamBgl = device.createBindGroupLayout({
@@ -761,8 +775,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     layout: device.createPipelineLayout({ bindGroupLayouts: [volBgl] }),
     vertex: { module: volMod, entryPoint: 'vs_vol' },
     fragment: { module: volMod, entryPoint: 'fs_vol', targets: [{ format, blend: alphaBlend }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
+    primitive: { topology: 'triangle-list', cullMode: 'none' }
   });
 
   const beamPipe = device.createRenderPipeline({
@@ -784,23 +797,25 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   });
 
   let depthTex = null;
-  let depthW = 0, depthH = 0;
+  let depthView = null;
+  let depthW = 0, depthH = 0, depthGen = 0;
   function ensureDepth(w, h) {
-    if (depthTex && depthW === w && depthH === h) return depthTex;
+    if (depthTex && depthW === w && depthH === h) return { tex: depthTex, view: depthView, gen: depthGen };
     try { depthTex?.destroy(); } catch {}
-    depthW = w; depthH = h;
+    depthW = w; depthH = h; depthGen += 1;
     depthTex = device.createTexture({
       size: [w, h],
       format: 'depth24plus',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
     });
-    return depthTex;
+    depthView = depthTex.createView();
+    return { tex: depthTex, view: depthView, gen: depthGen };
   }
 
   const uniformF32 = new Float32Array(64);
   const bgCache = new WeakMap();
 
-  function getWorldBindGroups(world) {
+  function getWorldBindGroups(world, dView, dGen) {
     let entry = bgCache.get(world);
     if (!entry) {
       entry = {
@@ -837,9 +852,14 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
             { binding: 2, resource: { buffer: world.tracerBuf } }
           ]
         }),
-        volCache: new Map()
+        volCache: new Map(),
+        volDepthGen: -1
       };
       bgCache.set(world, entry);
+    }
+    if (entry.volDepthGen !== dGen) {
+      entry.volCache.clear();
+      entry.volDepthGen = dGen;
     }
     const vKey = `${world.fluidPing}_${world.emPing}_${world.neutronPing}`;
     let volBg = entry.volCache.get(vKey);
@@ -851,7 +871,8 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
           { binding: 1, resource: { buffer: world.gridHeaderBuf } },
           { binding: 2, resource: { buffer: world.fluidReadBuf } },
           { binding: 3, resource: { buffer: world.emReadBuf } },
-          { binding: 4, resource: { buffer: world.neutronReadBuf } }
+          { binding: 4, resource: { buffer: world.neutronReadBuf } },
+          { binding: 5, resource: dView }
         ]
       });
       entry.volCache.set(vKey, volBg);
@@ -881,7 +902,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     if (!world || canvas.width < 2 || canvas.height < 2) return;
     const w = canvas.width;
     const h = canvas.height;
-    const dTex = ensureDepth(w, h);
+    const { view: dView, gen: dGen } = ensureDepth(w, h);
 
     const tgt = camera.target || [0, 0, 0];
     const dist = Math.max(1.0, Number(camera.distance) || 12.0);
@@ -916,35 +937,36 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       device.queue.writeBuffer(rigidInstBuf, 0, rigidInstances.subarray(0, nRigids * 16));
     }
 
-    const bgs = getWorldBindGroups(world);
+    const bgs = getWorldBindGroups(world, dView, dGen);
     const clearCol = lightMode
       ? { r: 0.92, g: 0.90, b: 0.85, a: 1.0 }
       : (mainLights ? { r: 0.04, g: 0.06, b: 0.10, a: 1.0 } : { r: 0.01, g: 0.015, b: 0.025, a: 1.0 });
 
+    const colorView = context.getCurrentTexture().createView();
     const encoder = device.createCommandEncoder({ label: 'unified-world-render' });
+
+    // Pass 1: Opaque shells, articulated rigid/coil meshes, & depth-tested 6D beam / alpha points
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: context.getCurrentTexture().createView(),
+        view: colorView,
         clearValue: clearCol,
         loadOp: 'clear',
         storeOp: 'store'
       }],
       depthStencilAttachment: {
-        view: dTex.createView(),
+        view: dView,
         depthClearValue: 1.0,
         depthLoadOp: 'clear',
         depthStoreOp: 'store'
       }
     });
 
-    // 1. Live deformed Kirchhoff-Love thin shells (exact 64B UnifiedSolidNode!)
     if (world.hasSolid && world.solidElemCount > 0) {
       pass.setPipeline(shellPipe);
       pass.setBindGroup(0, bgs.shell);
       pass.draw(world.solidElemCount * 3);
     }
 
-    // 2. Live articulated rigid / coil / wheel / rod PBR primitives (boxes + smooth 24-segment cylinders!)
     if (nRigids > 0) {
       pass.setPipeline(rigidPipe);
       pass.setBindGroup(0, bgs.rigid);
@@ -955,14 +977,6 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       pass.draw(cylVertCount, nRigids);
     }
 
-    // 3. Direct ActiveGrid3D volumetric raymarching (water/steam/FLiBe/plasma/neutrons)
-    if (volMode > 0) {
-      pass.setPipeline(volPipe);
-      pass.setBindGroup(0, bgs.vol);
-      pass.draw(3);
-    }
-
-    // 4. Direct live 6D relativistic accelerator beam & guiding-center alpha tracers
     if (world.hasBeam && world.beamParticleCount > 0) {
       pass.setPipeline(beamPipe);
       pass.setBindGroup(0, bgs.beam);
@@ -973,8 +987,23 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       pass.setBindGroup(0, bgs.beam);
       pass.draw(world.tracerCount * 6);
     }
-
     pass.end();
+
+    // Pass 2: Exact depth-terminated ActiveGrid3D volumetric raymarching (never bleeds over closed vessels or foreground coils!)
+    if (volMode > 0) {
+      const volPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: colorView,
+          loadOp: 'load',
+          storeOp: 'store'
+        }]
+      });
+      volPass.setPipeline(volPipe);
+      volPass.setBindGroup(0, bgs.vol);
+      volPass.draw(3);
+      volPass.end();
+    }
+
     device.queue.submit([encoder.finish()]);
   }
 

@@ -10,12 +10,11 @@
 // Keepin precursors, and 1:1 physical-time on-GPU I-135/Xe-135 & Th-232/U-233 Bateman
 // transmutation (zero hidden time warps!).
 //
-// Strictly <= 5 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
+// Strictly <= 4 storage buffers/stage (Apple Metal safe), 2,560 B WG storage (<= 16,384 B), zero single-thread workgroups.
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
   UNIFIED_NEUTRON_ABI_WGSL,
-  UNIFIED_MAT_ROW_WGSL,
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
@@ -35,17 +34,17 @@ export const KEEPIN_U233 = Object.freeze({
 const NEUTRONICS_WGSL = /* wgsl */ `
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_NEUTRON_ABI_WGSL}
-${UNIFIED_MAT_ROW_WGSL}
 
 // Real SI physical constants (zero toy-scale speed slowdowns!)
 const V_FAST_SI: f32 = 1.9e7;      // m/s (2 MeV fission neutrons)
 const V_THERM_SI: f32 = 2200.0;    // m/s (0.0253 eV thermal neutrons)
 const SIGMA_XE_M2: f32 = 2.65e-22; // 2.65e6 barns thermal Xe-135 absorption!
+const SIGMA_TH232_C_M2: f32 = 7.4e-28; // 7.4 barns thermal Th-232 capture -> Pa-233 -> U-233!
 const LAM_I135_S: f32 = 2.93e-5;   // 6.57 h half-life
 const LAM_XE135_S: f32 = 2.11e-5;  // 9.14 h half-life
 const YIELD_I135: f32 = 0.0639;
 const YIELD_XE135: f32 = 0.0023;
-const E_FISS_J: f32 = 3.20435e-11; // 200 MeV/fission in Joules
+const E_FISS_DEFAULT_J: f32 = 3.20435e-11; // 200 MeV/fission default (overridable by Gate 1 defect in ctrl.w!)
 
 struct NeutronicsParams {
   // x = dt_s, y = sor_omega, z = color_bit (0=red, 1=black), w = bateman_time_scale (default 1.0 = exact 1:1 SI!)
@@ -61,10 +60,12 @@ struct NeutronicsParams {
   xs3: vec4<f32>,
   // Keepin 6-group delayed fractions & decay constants (u235 or u233)
   beta0: vec4<f32>,   // b1..b4
-  beta1: vec4<f32>,   // x=b5, y=b6, z=beta_tot, w=advect_precursors (0/1)
+  beta1: vec4<f32>,   // x=b5, y=b6, z=beta_tot, w=advect_precursors (0/1; 1=liquid-fuel MSR!)
   lam0: vec4<f32>,    // l1..l4 (1/s)
   lam1: vec4<f32>,    // x=l5, y=l6, z=extrap_bc_enable (1=vacuum extrapolated, 0=reflective), w=active_fluid_feedback (1/0)
-  ctrl: vec4<f32>,    // x=rod_override (<0 uses per-cell comp.w; >=0 applies live control-rod insertion to active core cells), yzw=pad
+  // x=rod_override (<0 uses per-cell comp.w; >=0 true 3D top-down axial rod insertion), y=usp_bottom_ins (>=0 bottom-entry USP),
+  // z=xe_sparge_rate_s (1/s online He sparging), w=e_fiss_j (Gate 1 binding defect energy/fission in Joules)
+  ctrl: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -91,37 +92,57 @@ struct CellXs {
 };
 
 // Evaluate EXACT SI macroscopic cross-sections Sigma (1/m) and diffusion coefficients D (m)
-// strictly from local nuclide densities, live fluid density/temperature, Xe-135 poison, and control rods!
-fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell) -> CellXs {
+// strictly from local nuclide densities, live fluid density/temperature, fuel Doppler, Xe-135, & 3D axial rods!
+fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) -> CellXs {
   var xs: CellXs;
-  let n_fiss = max(0.0, nc.comp.x);
-  let n_fert = max(0.0, nc.comp.y);
-  let n_pois = max(0.0, nc.comp.z);
-  let rod_raw = select(nc.comp.w, np.ctrl.x, np.ctrl.x >= 0.0 && n_fiss > 0.0);
-  let rod_f = clamp(rod_raw, 0.0, 1.0);
-  let n_xe = max(0.0, nc.prec1.w);
-
-  // Live coolant density & fuel/moderator temperature from ActiveGrid3D
   let has_fluid = np.lam1.w > 0.5;
   let rho_cool = select(0.0, max(0.0, fc.cons0.x), has_fluid);
-  let t_cell = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
 
-  // Exact Doppler resonance absorption broadening: sqrt(T) - sqrt(T_ref) on fertile/resonance capture!
-  let dopp = 1.0 + np.xs2.y * (sqrt(t_cell) - sqrt(max(100.0, np.xs2.z)));
+  // Liquid-fuel MSR (beta1.w > 0.5): dissolved U-233 & Th-232 density scales directly with live FLiBe salt mass fraction!
+  // When molten FLiBe drains out into the dump tank (rho_cool -> Argon cover gas < 1250), fuel leaves the core!
+  let liquid_fuel_scale = select(1.0, clamp((rho_cool - 1250.0) / 710.0, 0.0, 1.0), np.beta1.w > 0.5 && has_fluid);
+  let n_fiss = max(0.0, nc.comp.x) * liquid_fuel_scale;
+  let n_fert = max(0.0, nc.comp.y) * liquid_fuel_scale;
+  let n_pois = max(0.0, nc.comp.z);
+  let n_xe = max(0.0, nc.prec1.w);
+
+  // Real UO2 fuel-pin Doppler temperature: T_fuel = T_coolant + q''' * R_th_pin (responds to power even at boiling saturation!)
+  let t_cool = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
+  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 3600.0), t_cool, np.beta1.w > 0.5);
+
+  // Exact Doppler resonance absorption broadening: sqrt(T_fuel) - sqrt(T_ref) on fertile/resonance capture!
+  let dopp = 1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z)));
   let dopp_clamped = clamp(dopp, 0.5, 2.5);
 
-  // Positive or negative coolant void reactivity emerges PURELY from real coolant moderation vs absorption:
-  //   - In graphite-moderated RBMK: graphite provides xs0.z moderation, H2O absorbs neutrons (xs2.w * rho_H2O)!
-  //     When water boils (rho_H2O drops), Sigma_a2 DROPS -> positive void reactivity emerges naturally!
-  //   - In liquid-fuel MSR: FLiBe density drops on thermal expansion -> fuel density N_fiss drops & leakage rises ->
-  //     strong negative thermal expansion coefficient emerges naturally!
   let mod_cool = np.xs3.x * rho_cool;
   let abs_cool = np.xs2.w * rho_cool;
 
-  // Control rod B4C thermal absorption (and optional RBMK graphite displacer tip when rod_f is between 0.02..0.25!)
-  let rod_abs = rod_f * np.xs3.y;
-  let tip_window = select(0.0, sin(clamp(rod_f / 0.25, 0.0, 1.0) * 3.14159265), rod_f > 0.005 && rod_f < 0.25);
-  let tip_mod = tip_window * np.xs3.z;
+  // True 3D axial top-entry B4C control rods + 1986 graphite displacer tip below B4C + bottom-entry USP rods!
+  var rod_abs = 0.0;
+  var tip_mod = 0.0;
+  if (np.ctrl.x >= 0.0 && n_fiss > 0.0) {
+    let f_ny = max(1.0, f32(ny));
+    let y_bot = f32(iy) / f_ny;
+    let y_top = f32(iy + 1u) / f_ny;
+    let dy_n = 1.0 / f_ny;
+    let rod_ins = clamp(np.ctrl.x, 0.0, 1.0);
+    let rod_tip_y = 1.0 - rod_ins;
+    // Top-entry B4C absorber occupies [rod_tip_y, 1.0]
+    let top_f = clamp((y_top - rod_tip_y) / dy_n, 0.0, 1.0);
+    // 1986 graphite displacer occupies 18% band directly below B4C tip [rod_tip_y - 0.18, rod_tip_y] (displaces bottom water!)
+    let tip_lo = max(0.0, rod_tip_y - 0.18);
+    let tip_overlap = max(0.0, min(y_top, rod_tip_y) - max(y_bot, tip_lo)) / dy_n;
+    // Bottom-entry USP shortened absorber occupies [0.0, 0.58 * usp_ins]
+    let usp_ins = max(0.0, min(1.0, np.ctrl.y));
+    let usp_f = select(0.0, clamp((0.58 * usp_ins - y_bot) / dy_n, 0.0, 1.0), usp_ins > 0.0);
+    rod_abs = (top_f + 0.55 * usp_f) * np.xs3.y;
+    tip_mod = select(0.0, tip_overlap * np.xs3.z, rod_ins > 0.005 && rod_ins < 0.75);
+  } else {
+    let rod_f = clamp(nc.comp.w, 0.0, 1.0);
+    rod_abs = rod_f * np.xs3.y;
+    let tip_window = select(0.0, sin(clamp(rod_f / 0.25, 0.0, 1.0) * 3.14159265), rod_f > 0.005 && rod_f < 0.25);
+    tip_mod = tip_window * np.xs3.z;
+  }
 
   xs.d1 = max(1e-4, np.xs0.x);
   xs.d2 = max(1e-4, np.xs0.y);
@@ -184,10 +205,9 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp0 = dp0 + cx * (nb.prec0 - nc.prec0);
       dp1 = dp1 + cx * (nb.prec1 - nc.prec1);
     } else if (abs(u.x) > 1e-4) {
-      // Outflow through loop pipe: precursors leave active core into external heat exchanger!
+      // Outflow through loop pipe: precursors & dissolved I-135/Xe-135 leave active core into external HX!
       dp0 = dp0 - cx * nc.prec0;
-      dp1.x = dp1.x - cx * nc.prec1.x;
-      dp1.y = dp1.y - cx * nc.prec1.y;
+      dp1 = dp1 - cx * nc.prec1;
     }
 
     let cy = clamp(abs(u.y) * dt / grid.spacing_g.y, 0.0, 0.45);
@@ -201,8 +221,7 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp1 = dp1 + cy * (nb.prec1 - nc.prec1);
     } else if (abs(u.y) > 1e-4) {
       dp0 = dp0 - cy * nc.prec0;
-      dp1.x = dp1.x - cy * nc.prec1.x;
-      dp1.y = dp1.y - cy * nc.prec1.y;
+      dp1 = dp1 - cy * nc.prec1;
     }
 
     let cz = clamp(abs(u.z) * dt / grid.spacing_g.z, 0.0, 0.45);
@@ -243,16 +262,13 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nc_old = n_prev[idx];
   var nc = n_curr[idx];
   let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-  let xs = eval_cell_xs(nc, fc);
+  let xs = eval_cell_xs(nc, fc, iy, ny);
 
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
   let inv_dx2 = 1.0 / (dx * dx);
   let inv_dy2 = 1.0 / (dy * dy);
   let inv_dz2 = 1.0 / (dz * dz);
 
-  // Assemble exact finite-volume diffusion coupling with Marshak/Milne vacuum extrapolated BCs!
-  // On a vacuum boundary face at distance dx/2 from cell center, flux = 0 at extrapolation distance d_ext = 2.1312*D:
-  //   J_b = D * phi_0 / (0.5*dx + 2.1312*D) -> effective diagonal coefficient = D / (dx * (0.5*dx + 2.1312*D))!
   var diag_diff1 = 0.0;
   var diag_diff2 = 0.0;
   var nb_sum1 = 0.0;
@@ -261,7 +277,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // X neighbors
   if (ix > 0u) {
     let nb = n_curr[cidx(ix - 1u, iy, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -272,7 +288,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (ix + 1u < nx) {
     let nb = n_curr[cidx(ix + 1u, iy, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -285,7 +301,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Y neighbors
   if (iy > 0u) {
     let nb = n_curr[cidx(ix, iy - 1u, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -296,7 +312,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (iy + 1u < ny) {
     let nb = n_curr[cidx(ix, iy + 1u, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -309,7 +325,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Z neighbors
   if (iz > 0u) {
     let nb = n_curr[cidx(ix, iy, iz - 1u)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -320,7 +336,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (iz + 1u < nz) {
     let nb = n_curr[cidx(ix, iy, iz + 1u)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -330,9 +346,6 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
     diag_diff2 += xs.d2 / (dz * (0.5 * dz + 2.1312 * xs.d2));
   }
 
-  // Exact analytical 2x2 coupled Backward-Euler block system:
-  //   a11 * phi1 + a12 * phi2 = rhs1
-  //   a21 * phi1 + a22 * phi2 = rhs2
   let pe = precursor_elimination(nc, dt);
   let s_prec = pe.x;
   let chi_eff = pe.y;
@@ -345,6 +358,8 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rhs1 = (nc_old.phi_p.x / (V_FAST_SI * dt)) + nb_sum1 + s_prec + np.xs3.w;
   let rhs2 = (nc_old.phi_p.y / (V_THERM_SI * dt)) + nb_sum2;
 
+  // Exact analytical 2x2 Backward-Euler solve; if local cell is prompt-supercritical on a coarse step,
+  // use exact physical prompt-period exponential growth exp(alpha_p * dt) capped safely instead of an unphysical SOR multiplier!
   let det = a11 * a22 - a12 * a21;
   var phi1_gs = nc.phi_p.x;
   var phi2_gs = nc.phi_p.y;
@@ -352,8 +367,12 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
     phi1_gs = max(0.0, (a22 * rhs1 - a12 * rhs2) / det);
     phi2_gs = max(0.0, (-a21 * rhs1 + a11 * rhs2) / det);
   } else {
-    // Super-prompt-critical step (det <= 0 for large dt -> subcycle takes smaller dt; damp safely!)
-    phi1_gs = max(0.0, nc.phi_p.x * 1.15);
+    // True prompt-supercritical exponential growth from exact local excess reactivity (k_loc - 1 - beta)/Lambda
+    let loss_loc = max(1e-6, (diag_diff1 + xs.sa1 + xs.ss12) * (diag_diff2 + xs.sa2));
+    let prod_loc = chi_eff * (xs.nusf1 * (diag_diff2 + xs.sa2) + xs.nusf2 * xs.ss12);
+    let alpha_p = clamp((prod_loc - loss_loc) * V_THERM_SI / max(1e-4, diag_diff1 + xs.sa1 + xs.ss12), 0.0, 40.0);
+    let g_exp = exp(min(1.2, alpha_p * dt));
+    phi1_gs = max(0.0, nc_old.phi_p.x * g_exp);
     phi2_gs = max(0.0, (rhs2 + xs.ss12 * phi1_gs) / max(1e-8, a22));
   }
 
@@ -362,26 +381,28 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   n_curr[idx] = nc;
 }
 
-// Pass 2: Commit exact Implicit Keepin Precursors, 1:1 SI On-GPU I-135/Xe-135 Bateman,
+// Pass 2: Commit exact Implicit Keepin Precursors, 1:1 SI On-GPU I-135/Xe-135 & Th-232->U-233 Bateman,
 // and deposit REAL fission power density q''' (W/m^3) straight into ActiveGrid3D fluid!
 @compute @workgroup_size(64)
 fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
   if (idx >= grid.dims.w) { return; }
 
+  let nx = grid.dims.x; let ny = grid.dims.y;
+  let iy = (idx / nx) % ny;
   var nc = n_curr[idx];
   let dt = max(1e-7, np.p0.x);
-  let dt_bat = dt * max(0.0, np.p0.w); // 1.0 = exact 1:1 SI physical time (explicit HUD multiplier only!)
+  let dt_bat = dt * max(0.0, np.p0.w); // 1.0 = exact 1:1 SI physical time!
   let has_fluid = np.lam1.w > 0.5 && arrayLength(&fluid_cells) >= grid.dims.w;
   let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-  let xs = eval_cell_xs(nc, fc);
+  let xs = eval_cell_xs(nc, fc, iy, ny);
 
   let phi1 = nc.phi_p.x;
   let phi2 = nc.phi_p.y;
-  let fiss_rate = xs.sf1 * phi1 + xs.sf2 * phi2;         // fissions / (m^3 * s)
-  let nu_fiss_rate = xs.nusf1 * phi1 + xs.nusf2 * phi2;  // neutrons / (m^3 * s)
+  let fiss_rate = xs.sf1 * phi1 + xs.sf2 * phi2;
+  let nu_fiss_rate = xs.nusf1 * phi1 + xs.nusf2 * phi2;
 
-  // Exact implicit Backward-Euler Keepin precursor update (matches precursor_elimination exactly!)
+  // Exact implicit Backward-Euler Keepin precursor update
   let b0 = np.beta0; let b1 = np.beta1;
   let l0 = np.lam0; let l1 = np.lam1;
   nc.prec0 = vec4<f32>(
@@ -393,18 +414,28 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
   nc.prec1.x = (nc.prec1.x + dt * b1.x * nu_fiss_rate) / (1.0 + l1.x * dt);
   nc.prec1.y = (nc.prec1.y + dt * b1.y * nu_fiss_rate) / (1.0 + l1.y * dt);
 
-  // Exact implicit analytical I-135 -> Xe-135 Bateman update at dt_bat (zero negative concentrations!)
+  // Exact implicit analytical I-135 -> Xe-135 Bateman (with live He sparging!) + Th-232 -> U-233 breeding!
   if (dt_bat > 0.0) {
     let i_old = nc.prec1.z;
     let xe_old = nc.prec1.w;
+    let sparge = max(0.0, np.ctrl.z);
     let i_new = (i_old + dt_bat * YIELD_I135 * fiss_rate) / (1.0 + LAM_I135_S * dt_bat);
-    let xe_loss = LAM_XE135_S + SIGMA_XE_M2 * phi2;
+    let xe_loss = LAM_XE135_S + SIGMA_XE_M2 * phi2 + sparge;
     let xe_new = (xe_old + dt_bat * (YIELD_XE135 * fiss_rate + LAM_I135_S * i_new)) / (1.0 + xe_loss * dt_bat);
     nc.prec1.z = max(0.0, i_new);
     nc.prec1.w = max(0.0, xe_new);
+
+    // Real on-GPU Th-232 -> U-233 breeding & fissile burnup in liquid-fuel MSR (beta1.w > 0.5)
+    if (np.beta1.w > 0.5 && nc.comp.y > 0.0) {
+      let dn_breed = SIGMA_TH232_C_M2 * phi2 * nc.comp.y * dt_bat;
+      let dn_burn = (np.xs1.w * phi2 * nc.comp.x) * dt_bat;
+      nc.comp.y = max(0.0, nc.comp.y - dn_breed);
+      nc.comp.x = max(0.0, nc.comp.x + dn_breed - dn_burn);
+    }
   }
 
-  let q_fiss_w_m3 = fiss_rate * E_FISS_J;
+  let e_fiss_j = select(E_FISS_DEFAULT_J, np.ctrl.w, np.ctrl.w > 1.0e-12);
+  let q_fiss_w_m3 = fiss_rate * e_fiss_j;
   let k_inf = (xs.nusf1 + xs.nusf2 * (xs.ss12 / max(1e-8, xs.sa2))) / max(1e-8, xs.sa1 + xs.ss12);
   nc.phi_p.z = q_fiss_w_m3;
   nc.phi_p.w = k_inf;
@@ -415,9 +446,10 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Pass 3: Cooperative @workgroup_size(64) Global Power, Exact Eigenvalue k_eff, & Implicit Linear Residual Reduction!
+// Pass 3: Cooperative @workgroup_size(64) Global Power, k_eff, Residual, & True 3D L/R + Bottom/Top Tilt Reduction!
 var<workgroup> sh_n0: array<vec4<f32>, 64>; // power_w, prod_n, loss_n, peak_phi2
 var<workgroup> sh_n1: array<vec4<f32>, 64>; // res_sq, rhs_sq, xe_sum, prec_sum
+var<workgroup> sh_n2: array<vec4<f32>, 64>; // left_pow_w, bot_pow_w, peak_q_wm3, bred_ratio_num
 
 @compute @workgroup_size(64)
 fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -440,6 +472,11 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var rhs_sq = 0.0;
   var xe_sum = 0.0;
   var prec_sum = 0.0;
+  var left_pow_w = 0.0;
+  var bot_pow_w = 0.0;
+  var peak_q = 0.0;
+  var breed_rate = 0.0;
+  var burn_rate = 0.0;
 
   for (var idx = lidx; idx < n_cells; idx = idx + 64u) {
     let ix = idx % nx;
@@ -448,16 +485,21 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let nc = n_curr[idx];
     let nc_old = n_prev[idx];
     let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-    let xs = eval_cell_xs(nc, fc);
+    let xs = eval_cell_xs(nc, fc, iy, ny);
 
     let p1 = nc.phi_p.x;
     let p2 = nc.phi_p.y;
-    pow_w += nc.phi_p.z * vol;
+    let cell_pow = nc.phi_p.z * vol;
+    pow_w += cell_pow;
+    if (ix < nx / 2u) { left_pow_w += cell_pow; }
+    if (iy < ny / 2u) { bot_pow_w += cell_pow; }
+    peak_q = max(peak_q, nc.phi_p.z);
     peak_phi2 = max(peak_phi2, p2);
     xe_sum += nc.prec1.w;
     prec_sum += (nc.prec0.x + nc.prec0.y + nc.prec0.z + nc.prec0.w + nc.prec1.x + nc.prec1.y) * vol;
+    breed_rate += SIGMA_TH232_C_M2 * p2 * nc.comp.y * vol;
+    burn_rate += np.xs1.w * p2 * nc.comp.x * vol;
 
-    // Exact global neutron balance k_eff = integral(nu*Sigma_f*phi) / integral(Leakage + Absorption)!
     var leak1 = 0.0;
     var leak2 = 0.0;
     var diff_op1 = 0.0;
@@ -465,7 +507,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     if (ix > 0u) {
       let nb = n_curr[cidx(ix - 1u, iy, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -478,7 +520,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (ix + 1u < nx) {
       let nb = n_curr[cidx(ix + 1u, iy, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -491,7 +533,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iy > 0u) {
       let nb = n_curr[cidx(ix, iy - 1u, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -504,7 +546,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iy + 1u < ny) {
       let nb = n_curr[cidx(ix, iy + 1u, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -517,7 +559,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iz > 0u) {
       let nb = n_curr[cidx(ix, iy, iz - 1u)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -530,7 +572,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iz + 1u < nz) {
       let nb = n_curr[cidx(ix, iy, iz + 1u)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)]);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -545,7 +587,6 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     prod_n += (xs.nusf1 * p1 + xs.nusf2 * p2) * vol;
     loss_n += (leak1 + leak2 + xs.sa1 * p1 + xs.sa2 * p2) * vol;
 
-    // Exact linear residual of the thermal group equation: |(p2 - p2_old)/(v2*dt) + diff_op2 + sa2*p2 - ss12*p1|
     let r2 = ((p2 - nc_old.phi_p.y) / (V_THERM_SI * dt)) + diff_op2 + xs.sa2 * p2 - xs.ss12 * p1;
     let b2 = max(1.0, abs(xs.ss12 * p1));
     res_sq += (r2 / b2) * (r2 / b2);
@@ -554,6 +595,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   sh_n0[lidx] = vec4<f32>(pow_w, prod_n, loss_n, peak_phi2);
   sh_n1[lidx] = vec4<f32>(res_sq, rhs_sq, xe_sum, prec_sum);
+  sh_n2[lidx] = vec4<f32>(left_pow_w, bot_pow_w, breed_rate, burn_rate);
   workgroupBarrier();
 
   var stride = 32u;
@@ -562,8 +604,10 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (lidx < stride) {
       let a0 = sh_n0[lidx]; let b0 = sh_n0[lidx + stride];
       let a1 = sh_n1[lidx]; let b1 = sh_n1[lidx + stride];
+      let a2 = sh_n2[lidx]; let b2 = sh_n2[lidx + stride];
       sh_n0[lidx] = vec4<f32>(a0.x + b0.x, a0.y + b0.y, a0.z + b0.z, max(a0.w, b0.w));
       sh_n1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
+      sh_n2[lidx] = a2 + b2;
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -573,8 +617,13 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let k_eff = select(0.0, sh_n0[0].y / sh_n0[0].z, sh_n0[0].z > 1e-6);
     let rel_res = sqrt(sh_n1[0].x / max(1.0, sh_n1[0].y));
     let mean_xe = sh_n1[0].z / max(1.0, f32(n_cells));
+    let tot_p = max(1e-6, sh_n0[0].x);
+    let left_f = sh_n2[0].x / tot_p;
+    let bot_f = sh_n2[0].y / tot_p;
+    let br_live = select(0.0, sh_n2[0].z / sh_n2[0].w, sh_n2[0].w > 1e-6);
     metrics_out[0] = vec4<f32>(sh_n0[0].x, k_eff, sh_n0[0].w, rel_res);
-    metrics_out[1] = vec4<f32>(mean_xe, sh_n1[0].w, sh_n0[0].y, sh_n0[0].z);
+    metrics_out[1] = vec4<f32>(mean_xe, sh_n1[0].w, left_f, bot_f);
+    metrics_out[2] = vec4<f32>(br_live, sh_n0[0].y, sh_n0[0].z, 0.0);
   }
 }
 `;
@@ -656,12 +705,12 @@ export function createMultigroupNeutronicsOperator(world, {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-nuc-metrics`,
-    size: 32,
+    size: 48,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-nuc-metrics-read`,
-    size: 32,
+    size: 48,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -698,15 +747,22 @@ export function createMultigroupNeutronicsOperator(world, {
     rodSigmaA2M1, rodTipModBoostM1, extSourceM3S,
     advectPrecursors, vacuumBc, fluidFeedback,
     batemanTimeScale, sorSweeps, sorOmega,
-    rodInsertionOverride: -1.0
+    rodInsertionOverride: -1.0,
+    uspInsertionFrac: 0.0,
+    xeSpargeRateS: 0.0,
+    eFissJ: 3.20435e-11
   };
   let lastMetrics = {
+    hasReadback: false,
     thermalPowerMW: 0,
-    kEff: 1.0,
+    kEff: 0,
     peakFluxM2S: 0,
     linearResidual: 0,
     meanXe135M3: 0,
     totalPrecursors: 0,
+    leftPowerFrac: 0.5,
+    bottomPowerFrac: 0.5,
+    breedingRatio: 0,
     batemanTimeScale
   };
   let readInFlight = false;
@@ -726,60 +782,67 @@ export function createMultigroupNeutronicsOperator(world, {
       k.beta[4], k.beta[5], betaTot, (opts.advectPrecursors ?? state.advectPrecursors) ? 1.0 : 0.0,
       k.lambda[0], k.lambda[1], k.lambda[2], k.lambda[3],
       k.lambda[4], k.lambda[5], (opts.vacuumBc ?? state.vacuumBc) ? 1.0 : 0.0, (opts.fluidFeedback ?? state.fluidFeedback) ? 1.0 : 0.0,
-      opts.rodInsertionOverride ?? state.rodInsertionOverride, 0.0, 0.0, 0.0
+      opts.rodInsertionOverride ?? state.rodInsertionOverride,
+      opts.uspInsertionFrac ?? state.uspInsertionFrac,
+      opts.xeSpargeRateS ?? state.xeSpargeRateS,
+      opts.eFissJ ?? state.eFissJ
     ]);
   }
 
   function prepareStep(w, dtS, opts = {}) {
-    fillParamArray(arrRed, dtS, 0.0, opts);
-    fillParamArray(arrBlack, dtS, 1.0, opts);
+    const k = opts.keepin || state.keepin;
+    const betaTot = k.beta.reduce((a, b) => a + b, 0);
+    // Automatic prompt-supercritical subcycling keeps Backward-Euler strictly diagonally dominant!
+    const nTimeSub = (lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.85) ? 4 : 1;
+    state._resolvedTimeSubsteps = nTimeSub;
+    const subDt = dtS / nTimeSub;
+    fillParamArray(arrRed, subDt, 0.0, opts);
+    fillParamArray(arrBlack, subDt, 1.0, opts);
     device.queue.writeBuffer(paramsRedBuf, 0, arrRed);
     device.queue.writeBuffer(paramsBlackBuf, 0, arrBlack);
   }
 
   function encodeStep(encoder, w, dtS, opts = {}) {
-    const bgRed = bgs[`${w.neutronPing}_${w.fluidPing}_0`];
-    const bgBlack = bgs[`${w.neutronPing}_${w.fluidPing}_1`];
     const sweeps = Math.max(4, Math.trunc(opts.sorSweeps ?? state.sorSweeps));
+    const nTimeSub = state._resolvedTimeSubsteps || 1;
 
-    // Pass 0: copy & advect precursors from neutronReadBuf -> neutronWriteBuf
-    const pAdv = encoder.beginComputePass({ label: `${w.label}-nuc-adv` });
-    pAdv.setPipeline(advPipe);
-    pAdv.setBindGroup(0, bgRed);
-    pAdv.dispatchWorkgroups(wgCells);
-    pAdv.end();
+    // Fuse ALL neutronics substeps, Red-Black SOR sweeps, commit & reduction into ONE ComputePassEncoder!
+    const pass = encoder.beginComputePass({ label: `${w.label}-nuc-fused` });
+    let lastBgRed = null;
+    for (let ts = 0; ts < nTimeSub; ts += 1) {
+      const bgRed = bgs[`${w.neutronPing}_${w.fluidPing}_0`];
+      const bgBlack = bgs[`${w.neutronPing}_${w.fluidPing}_1`];
+      lastBgRed = bgRed;
 
-    // Pass 1: Red-Black coupled 2x2 Block-SOR implicit sweeps
-    for (let s = 0; s < sweeps; s += 1) {
-      const pr = encoder.beginComputePass({ label: `${w.label}-nuc-r-${s}` });
-      pr.setPipeline(sorPipe);
-      pr.setBindGroup(0, bgRed);
-      pr.dispatchWorkgroups(wgCells);
-      pr.end();
+      pass.setPipeline(advPipe);
+      pass.setBindGroup(0, bgRed);
+      pass.dispatchWorkgroups(wgCells);
 
-      const pb = encoder.beginComputePass({ label: `${w.label}-nuc-b-${s}` });
-      pb.setPipeline(sorPipe);
-      pb.setBindGroup(0, bgBlack);
-      pb.dispatchWorkgroups(wgCells);
-      pb.end();
+      pass.setPipeline(sorPipe);
+      for (let s = 0; s < sweeps; s += 1) {
+        pass.setBindGroup(0, bgRed);
+        pass.dispatchWorkgroups(wgCells);
+        pass.setBindGroup(0, bgBlack);
+        pass.dispatchWorkgroups(wgCells);
+      }
+
+      pass.setPipeline(commitPipe);
+      pass.setBindGroup(0, bgRed);
+      pass.dispatchWorkgroups(wgCells);
+
+      if (ts + 1 < nTimeSub) w.swapNeutronBuffers();
     }
-
-    // Pass 2: Commit exact Keepin precursors, 1:1 SI Bateman, & fluid volumetric heat deposition
-    const pCom = encoder.beginComputePass({ label: `${w.label}-nuc-commit` });
-    pCom.setPipeline(commitPipe);
-    pCom.setBindGroup(0, bgRed);
-    pCom.dispatchWorkgroups(wgCells);
-    pCom.end();
 
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
     let readCb = null;
-    if (doRead) {
-      const pRed = encoder.beginComputePass({ label: `${w.label}-nuc-reduce` });
-      pRed.setPipeline(redPipe);
-      pRed.setBindGroup(0, bgRed);
-      pRed.dispatchWorkgroups(1);
-      pRed.end();
-      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 32);
+    if (doRead && lastBgRed) {
+      pass.setPipeline(redPipe);
+      pass.setBindGroup(0, lastBgRed);
+      pass.dispatchWorkgroups(1);
+    }
+    pass.end();
+    if (doRead && lastBgRed) {
+      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
       readInFlight = true;
       const bScale = opts.batemanTimeScale ?? state.batemanTimeScale;
       readCb = async () => {
@@ -788,12 +851,16 @@ export function createMultigroupNeutronicsOperator(world, {
           const f = new Float32Array(metricsReadBuf.getMappedRange().slice(0));
           metricsReadBuf.unmap();
           lastMetrics = {
+            hasReadback: true,
             thermalPowerMW: f[0] * 1e-6,
             kEff: f[1],
             peakFluxM2S: f[2],
             linearResidual: f[3],
             meanXe135M3: f[4],
             totalPrecursors: f[5],
+            leftPowerFrac: f[6],
+            bottomPowerFrac: f[7],
+            breedingRatio: f[8],
             batemanTimeScale: bScale
           };
         } finally {

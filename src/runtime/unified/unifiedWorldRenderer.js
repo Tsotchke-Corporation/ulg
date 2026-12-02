@@ -24,6 +24,7 @@ import {
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
+import { configureCompatibleWebGpuCanvas } from '../shared/webgpuCompat.js';
 
 export const ULG_UNIFIED_WORLD_RENDERER_SCHEMA = 'ulg.unified.world-renderer.v1';
 
@@ -291,7 +292,9 @@ fn vs_rigid(
 ) -> RigidVsOut {
   var out: RigidVsOut;
   let inst = instances[iid];
-  if (inst.state.w < 0.5) {
+  let kind = u32(round(max(0.0, inst.pos_kind.w)));
+  let pass_cyl = ru.extra.w > 0.5;
+  if (inst.state.w < 0.5 || (pass_cyl && kind == 0u) || (!pass_cyl && kind != 0u)) {
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.world_pos = vec3<f32>(0.0);
     out.world_n = vec3<f32>(0.0, 1.0, 0.0);
@@ -299,9 +302,19 @@ fn vs_rigid(
     out.rstate = vec4<f32>(0.0);
     return out;
   }
-  let scaled = local_pos * inst.size_mat.xyz;
+  // Base cylinder mesh is along Z (kind=1); swizzle cleanly to Y (kind=2) or X (kind=3)!
+  var lp = local_pos;
+  var ln = local_n;
+  if (kind == 2u) {
+    lp = vec3<f32>(local_pos.x, local_pos.z, -local_pos.y);
+    ln = vec3<f32>(local_n.x, local_n.z, -local_n.y);
+  } else if (kind == 3u) {
+    lp = vec3<f32>(local_pos.z, local_pos.y, -local_pos.x);
+    ln = vec3<f32>(local_n.z, local_n.y, -local_n.x);
+  }
+  let scaled = lp * inst.size_mat.xyz;
   let wp = inst.pos_kind.xyz + qrot(inst.quat, scaled);
-  let wn = normalize(qrot(inst.quat, local_n / max(vec3<f32>(1e-4), inst.size_mat.xyz)));
+  let wn = normalize(qrot(inst.quat, ln / max(vec3<f32>(1e-4), inst.size_mat.xyz)));
   out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
   out.world_pos = wp;
   out.world_n = wn;
@@ -396,7 +409,7 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
   let t_exit = min(tmax_v.x, min(tmax_v.y, tmax_v.z));
   if (t_exit <= t_enter) { discard; }
 
-  let steps = 40u;
+  let steps = 44u;
   let dt_ray = (t_exit - t_enter) / f32(steps);
   var accum_rgb = vec3<f32>(0.0);
   var accum_a = 0.0;
@@ -405,70 +418,91 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
   let has_f = arrayLength(&fluid_cells) >= grid.dims.w;
   let has_e = arrayLength(&em_cells) >= grid.dims.w;
   let has_n = arrayLength(&neutron_cells) >= grid.dims.w;
+  let f_nx = f32(grid.dims.x) - 1.0;
+  let f_ny = f32(grid.dims.y) - 1.0;
+  let f_nz = f32(grid.dims.z) - 1.0;
 
   for (var s = 0u; s < steps; s = s + 1u) {
-    if (accum_a > 0.92) { break; }
+    if (accum_a > 0.62) { break; }
     let t_s = t_enter + (f32(s) + 0.5) * dt_ray;
     let p = ro + rd * t_s;
-    let rel = (p - bmin) / max(vec3<f32>(1e-4), grid.spacing_g.xyz);
-    let ix = u32(clamp(floor(rel.x), 0.0, f32(grid.dims.x) - 1.0));
-    let iy = u32(clamp(floor(rel.y), 0.0, f32(grid.dims.y) - 1.0));
-    let iz = u32(clamp(floor(rel.z), 0.0, f32(grid.dims.z) - 1.0));
-    let id = cidx(ix, iy, iz);
+    // Smooth trilinear coordinates inside ActiveGrid3D (zero blocky voxel staircase!)
+    let rel = (p - bmin) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - vec3<f32>(0.5);
+    let gx = clamp(rel.x, 0.0, f_nx);
+    let gy = clamp(rel.y, 0.0, f_ny);
+    let gz = clamp(rel.z, 0.0, f_nz);
+    let x0 = u32(floor(gx)); let x1 = min(x0 + 1u, grid.dims.x - 1u); let fx = gx - f32(x0);
+    let y0 = u32(floor(gy)); let y1 = min(y0 + 1u, grid.dims.y - 1u); let fy = gy - f32(y0);
+    let z0 = u32(floor(gz)); let z1 = min(z0 + 1u, grid.dims.z - 1u); let fz = gz - f32(z0);
+
+    let i000 = cidx(x0, y0, z0); let i100 = cidx(x1, y0, z0);
+    let i010 = cidx(x0, y1, z0); let i110 = cidx(x1, y1, z0);
+    let i001 = cidx(x0, y0, z1); let i101 = cidx(x1, y0, z1);
+    let i011 = cidx(x0, y1, z1); let i111 = cidx(x1, y1, z1);
 
     var sample_rgb = vec3<f32>(0.0);
     var sample_a = 0.0;
 
     if ((vol_mode == 1u || vol_mode == 3u) && has_f) {
-      let fc = fluid_cells[id];
-      let rho = fc.cons0.x;
-      let T = fc.prim.y;
-      let ph = fc.prim.z;
+      let c00 = mix(vec4<f32>(fluid_cells[i000].cons0.x, fluid_cells[i000].prim.y, fluid_cells[i000].prim.z, fluid_cells[i000].prim.w),
+                    vec4<f32>(fluid_cells[i100].cons0.x, fluid_cells[i100].prim.y, fluid_cells[i100].prim.z, fluid_cells[i100].prim.w), fx);
+      let c10 = mix(vec4<f32>(fluid_cells[i010].cons0.x, fluid_cells[i010].prim.y, fluid_cells[i010].prim.z, fluid_cells[i010].prim.w),
+                    vec4<f32>(fluid_cells[i110].cons0.x, fluid_cells[i110].prim.y, fluid_cells[i110].prim.z, fluid_cells[i110].prim.w), fx);
+      let c01 = mix(vec4<f32>(fluid_cells[i001].cons0.x, fluid_cells[i001].prim.y, fluid_cells[i001].prim.z, fluid_cells[i001].prim.w),
+                    vec4<f32>(fluid_cells[i101].cons0.x, fluid_cells[i101].prim.y, fluid_cells[i101].prim.z, fluid_cells[i101].prim.w), fx);
+      let c11 = mix(vec4<f32>(fluid_cells[i011].cons0.x, fluid_cells[i011].prim.y, fluid_cells[i011].prim.z, fluid_cells[i011].prim.w),
+                    vec4<f32>(fluid_cells[i111].cons0.x, fluid_cells[i111].prim.y, fluid_cells[i111].prim.z, fluid_cells[i111].prim.w), fx);
+      let fc_s = mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+      let rho = fc_s.x;
+      let T = fc_s.y;
+      let ph = fc_s.z;
+      let open_w = smoothstep(0.15, 0.85, fc_s.w);
       if (eos_mode == 0u) {
-        // IAPWS Water/Steam: blue liquid water vs white-cyan pressurized steam + glowing hot gas!
-        let liq_w = clamp((rho - 50.0) / 800.0, 0.0, 1.0) * (1.0 - ph);
-        let vap_w = clamp(ph * (rho / 18.0), 0.0, 1.0);
-        sample_rgb += vec3<f32>(0.06, 0.42, 0.78) * liq_w + vec3<f32>(0.78, 0.88, 0.96) * vap_w;
-        sample_a += (liq_w * 0.22 + vap_w * 0.14) * gain * dt_ray;
+        let liq_w = clamp((rho - 80.0) / 800.0, 0.0, 1.0) * (1.0 - ph) * open_w;
+        let vap_w = clamp(ph * (rho / 24.0), 0.0, 1.0) * open_w;
+        sample_rgb += vec3<f32>(0.08, 0.44, 0.82) * liq_w + vec3<f32>(0.85, 0.92, 0.98) * vap_w;
+        sample_a += (liq_w * 0.085 + vap_w * 0.055) * gain * dt_ray;
       } else if (eos_mode == 2u) {
-        // FLiBe Molten Salt: frozen crystal frost (< 734.6 K) vs translucent golden-emerald liquid!
-        let salt_w = clamp(rho / 1940.0, 0.0, 1.0);
-        let c_salt = mix(vec3<f32>(0.55, 0.75, 0.85), vec3<f32>(0.95, 0.55, 0.14), ph);
-        sample_rgb += c_salt * salt_w + ulg_planck_emission_lin(T) * 0.65;
-        sample_a += salt_w * 0.20 * gain * dt_ray;
+        let salt_w = clamp((rho - 1250.0) / 750.0, 0.0, 1.0) * open_w;
+        let c_salt = mix(vec3<f32>(0.38, 0.72, 0.92), vec3<f32>(0.98, 0.56, 0.14), ph);
+        sample_rgb += c_salt * salt_w + ulg_planck_emission_lin(T) * 0.45 * salt_w;
+        sample_a += salt_w * 0.095 * gain * dt_ray;
       } else {
-        // Combustion / Flue Gas: exact Planck flame emission above 760 K + CO2/steam plume
         let flame = ulg_planck_emission_lin(T);
-        let smoke = clamp(fc.cons1.w / 0.3, 0.0, 1.0);
-        sample_rgb += flame * 1.15 + vec3<f32>(0.42, 0.45, 0.50) * smoke * 0.35;
-        sample_a += (length(flame) * 0.25 + smoke * 0.08) * gain * dt_ray;
+        sample_rgb += flame * 1.05;
+        sample_a += length(flame) * 0.14 * gain * dt_ray;
       }
     }
 
     if (vol_mode == 2u && has_e) {
-      // 3D Resistive MHD Burning Plasma: direct local T_i, T_e, n_e Bremsstrahlung + D-T alpha glow!
-      let ec = em_cells[id];
-      let ti_kev = ec.te_ti.y * 1e-3;
-      let ne20 = ec.te_ti.z * 1e-20;
-      let nw_frac = ec.te_ti.w / max(1e18, ec.te_ti.z);
-      if (ne20 > 0.02 && ti_kev > 0.05) {
-        let hot = clamp(ti_kev / 18.0, 0.0, 1.2);
-        // Core plasma violet-magenta -> incandescent white-gold at 15+ keV, shifting green-cyan on W quench
-        let p_col = mix(vec3<f32>(0.55, 0.12, 0.92), vec3<f32>(1.0, 0.72, 0.96), clamp(hot, 0.0, 1.0));
-        let q_col = mix(p_col, vec3<f32>(0.18, 0.88, 0.62), clamp(nw_frac * 200.0, 0.0, 0.85));
-        let dens = clamp(ne20 * (0.15 + hot * 0.55), 0.0, 1.0);
-        sample_rgb += q_col * (0.8 + hot * 1.8) * dens;
-        sample_a += dens * 0.14 * gain * dt_ray;
+      let e00 = mix(em_cells[i000].te_ti, em_cells[i100].te_ti, fx);
+      let e10 = mix(em_cells[i010].te_ti, em_cells[i110].te_ti, fx);
+      let e01 = mix(em_cells[i001].te_ti, em_cells[i101].te_ti, fx);
+      let e11 = mix(em_cells[i011].te_ti, em_cells[i111].te_ti, fx);
+      let ec = mix(mix(e00, e10, fy), mix(e01, e11, fy), fz);
+      let ti_kev = ec.y * 1e-3;
+      let ne20 = ec.z * 1e-20;
+      let nw_frac = ec.w / max(1e18, ec.z);
+      if (ne20 > 0.06 && ti_kev > 0.08) {
+        let hot = clamp(ti_kev / 18.0, 0.0, 1.25);
+        let p_col = mix(vec3<f32>(0.68, 0.18, 1.0), vec3<f32>(1.0, 0.72, 0.96), clamp(hot, 0.0, 1.0));
+        let q_col = mix(p_col, vec3<f32>(0.18, 0.92, 0.64), clamp(nw_frac * 200.0, 0.0, 0.85));
+        let dens = clamp((ne20 - 0.05) * (0.24 + hot * 0.65), 0.0, 1.0);
+        sample_rgb += q_col * (1.2 + hot * 2.2) * dens;
+        sample_a += dens * 0.11 * gain * dt_ray;
       }
     }
 
     if (vol_mode == 3u && has_n) {
-      // 3D Multigroup Thermal Neutron Flux: physical blue Cherenkov radiation proportional to live phi_2!
-      let nc = neutron_cells[id];
-      let flux_norm = clamp(log(1.0 + nc.phi_p.y * 1e-16) * 0.22, 0.0, 1.0);
-      if (flux_norm > 0.02) {
-        sample_rgb += vec3<f32>(0.12, 0.52, 1.0) * flux_norm * 1.45;
-        sample_a += flux_norm * 0.16 * gain * dt_ray;
+      let n00 = mix(neutron_cells[i000].phi_p.y, neutron_cells[i100].phi_p.y, fx);
+      let n10 = mix(neutron_cells[i010].phi_p.y, neutron_cells[i110].phi_p.y, fx);
+      let n01 = mix(neutron_cells[i001].phi_p.y, neutron_cells[i101].phi_p.y, fx);
+      let n11 = mix(neutron_cells[i011].phi_p.y, neutron_cells[i111].phi_p.y, fx);
+      let phi2 = mix(mix(n00, n10, fy), mix(n01, n11, fy), fz);
+      let flux_norm = clamp(log(1.0 + phi2 * 1e-17) * 0.22, 0.0, 1.0);
+      if (flux_norm > 0.04) {
+        sample_rgb += vec3<f32>(0.10, 0.56, 1.0) * flux_norm * 1.45;
+        sample_a += flux_norm * 0.075 * gain * dt_ray;
       }
     }
 
@@ -478,7 +512,9 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
   }
 
   if (accum_a < 0.005) { discard; }
-  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(accum_rgb)), clamp(accum_a, 0.0, 0.88));
+  // Un-premultiply before non-premultiplied src-alpha blend (prevents double-attenuating translucent plasma/steam!)
+  let out_rgb = accum_rgb / max(1e-3, accum_a);
+  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(out_rgb)), clamp(accum_a, 0.0, 0.62));
 }
 `;
 
@@ -505,44 +541,68 @@ struct RenderUniforms {
 struct PtVsOut {
   @builtin(position) clip_pos: vec4<f32>,
   @location(0) color: vec4<f32>,
+  @location(1) quad_uv: vec2<f32>,
 };
+
+fn quad_offset(corner: u32) -> vec2<f32> {
+  let c = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  return c[corner % 6u];
+}
 
 @vertex
 fn vs_beam(@builtin(vertex_index) vid: u32) -> PtVsOut {
   var out: PtVsOut;
-  let pt = beam[vid];
+  let pid = vid / 6u;
+  let corner = vid % 6u;
+  let pt = beam[min(pid, max(1u, arrayLength(&beam)) - 1u)];
   if (pt.long6d.w < 0.5) {
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.color = vec4<f32>(0.0);
+    out.quad_uv = vec2<f32>(0.0);
     return out;
   }
   let r_vis = max(1.0, ru.env2.w);
-  let theta = (pt.long6d.z / 26658.883) * 6.2831853;
-  // Map exact millimeter 6D coordinates (x, y) into visible beam-pipe cross-section (12x visual magnifier)
-  let r = r_vis + clamp(pt.pos6d.x * 18.0, -0.45, 0.45);
-  let y = clamp(pt.pos6d.z * 18.0, -0.45, 0.45);
+  let theta = (pt.long6d.z / 26658.883) * 6.2831853 + f32(pid % 24u) * 0.2618;
+  // Map exact millimeter 6D coordinates (x, y) into visible beam-pipe cross-section
+  let r = r_vis + clamp(pt.pos6d.x * 22.0, -0.35, 0.35);
+  let y = clamp(pt.pos6d.z * 22.0, -0.35, 0.35);
   let wp = vec3<f32>(r * cos(theta), y, r * sin(theta));
-  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
+  let clip = ru.vp * vec4<f32>(wp, 1.0);
+  let q = quad_offset(corner);
+  let px_sz = 0.014 * clip.w;
+  out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
+  out.quad_uv = q;
   // Real Larmor synchrotron glow: gold-white for LEP GeV/turn radiation, cyan-blue for LHC keV/turn protons!
   let rad_g = clamp(log(1.0 + pt.stats.z * 1e-6) * 0.14, 0.0, 1.0);
-  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.85, 1.0), vec3<f32>(1.0, 0.82, 0.25), rad_g), 0.95);
+  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.88, 1.0), vec3<f32>(1.0, 0.82, 0.22), rad_g), 0.95);
   return out;
 }
 
 @vertex
 fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
   var out: PtVsOut;
-  let tr = tracers[vid];
-  out.clip_pos = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
+  let pid = vid / 6u;
+  let corner = vid % 6u;
+  let tr = tracers[min(pid, max(1u, arrayLength(&tracers)) - 1u)];
+  let clip = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
+  let q = quad_offset(corner);
+  let px_sz = 0.011 * clip.w;
+  out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
+  out.quad_uv = q;
   let hot = clamp(tr.pos_t.w / 3500.0, 0.0, 1.0);
-  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.78, 1.0), vec3<f32>(1.0, 0.85, 0.28), hot), 0.90);
+  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.78, 1.0), vec3<f32>(1.0, 0.86, 0.30), hot), 0.92);
   return out;
 }
 
 @fragment
 fn fs_point(in: PtVsOut) -> @location(0) vec4<f32> {
-  if (in.color.a < 0.05) { discard; }
-  return in.color;
+  let r2 = dot(in.quad_uv, in.quad_uv);
+  if (r2 > 1.0 || in.color.a < 0.05) { discard; }
+  let soft = exp(-r2 * 2.4);
+  return vec4<f32>(in.color.rgb * (0.7 + 0.6 * soft), in.color.a * soft);
 }
 `;
 
@@ -565,13 +625,30 @@ function buildUnitBoxVertexData() {
   return new Float32Array(out);
 }
 
+// Smooth 24-segment unit cylinder along Z (r=1, z in [-1, 1], pos+normal = 6 floats/vert)
+function buildUnitCylinderZVertexData(segs = 24) {
+  const out = [];
+  for (let i = 0; i < segs; i += 1) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    // Side quad (2 tris)
+    out.push(c0, s0, -1, c0, s0, 0, c1, s1, -1, c1, s1, 0, c1, s1, 1, c1, s1, 0);
+    out.push(c0, s0, -1, c0, s0, 0, c1, s1, 1, c1, s1, 0, c0, s0, 1, c0, s0, 0);
+    // Front cap (+Z) & Back cap (-Z)
+    out.push(0, 0, 1, 0, 0, 1, c0, s0, 1, 0, 0, 1, c1, s1, 1, 0, 0, 1);
+    out.push(0, 0, -1, 0, 0, -1, c1, s1, -1, 0, 0, -1, c0, s0, -1, 0, 0, -1);
+  }
+  return new Float32Array(out);
+}
+
 /**
  * Create the canonical direct-buffer WebGPU PBR Renderer for ANY `SpatialWorld`.
  */
 export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances = 512 } = {}) {
   const context = canvas.getContext('webgpu');
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
+  const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: true });
 
   const shellMod = device.createShaderModule({ label: 'unified-shell-render', code: UNIFIED_SHELL_RENDER_WGSL });
   const rigidMod = device.createShaderModule({ label: 'unified-rigid-render', code: UNIFIED_RIGID_RENDER_WGSL });
@@ -583,6 +660,11 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     size: 256,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
+  const uniformCylBuf = device.createBuffer({
+    label: 'unified-render-uniforms-cyl',
+    size: 256,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
 
   const boxVerts = buildUnitBoxVertexData();
   const boxVertBuf = device.createBuffer({
@@ -591,6 +673,15 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
   });
   device.queue.writeBuffer(boxVertBuf, 0, boxVerts);
+
+  const cylVerts = buildUnitCylinderZVertexData(24);
+  const cylVertCount = cylVerts.length / 6;
+  const cylVertBuf = device.createBuffer({
+    label: 'unified-rigid-unit-cyl',
+    size: cylVerts.byteLength,
+    usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+  });
+  device.queue.writeBuffer(cylVertBuf, 0, cylVerts);
 
   const rigidInstBuf = device.createBuffer({
     label: 'unified-rigid-instances',
@@ -610,7 +701,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const rigidBgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
@@ -634,7 +725,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const depthStencil = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' };
   const alphaBlend = {
     color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' }
   };
 
   const shellPipe = device.createRenderPipeline({
@@ -679,7 +770,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     layout: device.createPipelineLayout({ bindGroupLayouts: [beamBgl] }),
     vertex: { module: beamMod, entryPoint: 'vs_beam' },
     fragment: { module: beamMod, entryPoint: 'fs_point', targets: [{ format, blend: alphaBlend }] },
-    primitive: { topology: 'point-list' },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }
   });
 
@@ -688,7 +779,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     layout: device.createPipelineLayout({ bindGroupLayouts: [beamBgl] }),
     vertex: { module: beamMod, entryPoint: 'vs_tracers' },
     fragment: { module: beamMod, entryPoint: 'fs_point', targets: [{ format, blend: alphaBlend }] },
-    primitive: { topology: 'point-list' },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }
   });
 
@@ -726,6 +817,14 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
           layout: rigidBgl,
           entries: [
             { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: world.materialBuf } },
+            { binding: 2, resource: { buffer: rigidInstBuf } }
+          ]
+        }),
+        rigidCyl: device.createBindGroup({
+          layout: rigidBgl,
+          entries: [
+            { binding: 0, resource: { buffer: uniformCylBuf } },
             { binding: 1, resource: { buffer: world.materialBuf } },
             { binding: 2, resource: { buffer: rigidInstBuf } }
           ]
@@ -807,8 +906,10 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     uniformF32.set([skyZen[0], skyZen[1], skyZen[2], lightMode ? 1.0 : 0.0], 40);
     uniformF32.set([skyHor[0], skyHor[1], skyHor[2], volMode], 44);
     uniformF32.set([ground[0], ground[1], ground[2], beamVisualRingRadiusM], 48);
-    uniformF32.set([cutawayCenter[0] || 0, cutawayCenter[1] || 0, volDensityGain, world.solidElemCount], 52);
+    uniformF32.set([cutawayCenter[0] || 0, cutawayCenter[1] || 0, volDensityGain, 0.0], 52);
     device.queue.writeBuffer(uniformBuf, 0, uniformF32);
+    uniformF32[55] = 1.0; // Cylinder pass flag for rigidCyl!
+    device.queue.writeBuffer(uniformCylBuf, 0, uniformF32);
 
     const nRigids = Math.min(maxRigidInstances, Math.max(0, Math.trunc(rigidCount)));
     if (rigidInstances && nRigids > 0) {
@@ -843,12 +944,15 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       pass.draw(world.solidElemCount * 3);
     }
 
-    // 2. Live articulated rigid / coil / rod primitives
+    // 2. Live articulated rigid / coil / wheel / rod PBR primitives (boxes + smooth 24-segment cylinders!)
     if (nRigids > 0) {
       pass.setPipeline(rigidPipe);
       pass.setBindGroup(0, bgs.rigid);
       pass.setVertexBuffer(0, boxVertBuf);
       pass.draw(36, nRigids);
+      pass.setBindGroup(0, bgs.rigidCyl);
+      pass.setVertexBuffer(0, cylVertBuf);
+      pass.draw(cylVertCount, nRigids);
     }
 
     // 3. Direct ActiveGrid3D volumetric raymarching (water/steam/FLiBe/plasma/neutrons)
@@ -862,12 +966,12 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     if (world.hasBeam && world.beamParticleCount > 0) {
       pass.setPipeline(beamPipe);
       pass.setBindGroup(0, bgs.beam);
-      pass.draw(world.beamParticleCount);
+      pass.draw(world.beamParticleCount * 6);
     }
     if (world.tracerCount > 0) {
       pass.setPipeline(tracerPipe);
       pass.setBindGroup(0, bgs.beam);
-      pass.draw(world.tracerCount);
+      pass.draw(world.tracerCount * 6);
     }
 
     pass.end();
@@ -879,7 +983,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     renderWorld,
     dispose() {
       try { depthTex?.destroy(); } catch {}
-      for (const b of [uniformBuf, boxVertBuf, rigidInstBuf]) {
+      for (const b of [uniformBuf, uniformCylBuf, boxVertBuf, cylVertBuf, rigidInstBuf]) {
         try { b.destroy(); } catch {}
       }
     }

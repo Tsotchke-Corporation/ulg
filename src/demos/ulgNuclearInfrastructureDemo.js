@@ -886,11 +886,11 @@ export async function bootNuclearInfrastructureDemo() {
 
   function fitCameraToPreset(p) {
     if (p.facility === 'tokamak') {
-      camera.yaw = 0.78; camera.pitch = 0.42;
+      camera.yaw = 2.35; camera.pitch = 0.44;
       camera.distance = Math.max(8.5, (p.majorRadiusM + p.minorRadiusM * 1.8) * 2.55);
       camera.target = [0, -0.35, 0];
     } else if (p.facility === 'stellarator') {
-      camera.yaw = 0.65; camera.pitch = 0.56;
+      camera.yaw = 2.35; camera.pitch = 0.56;
       camera.distance = Math.max(14.0, (p.majorRadiusM + p.minorRadiusM * 2.2) * 2.75);
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'accelerator') {
@@ -898,11 +898,11 @@ export async function bootNuclearInfrastructureDemo() {
       camera.distance = 16.5;
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'rbmk') {
-      camera.yaw = 0.35; camera.pitch = 0.28;
+      camera.yaw = 2.35; camera.pitch = 0.30;
       camera.distance = 18.5;
       camera.target = [0.0, 0.2, 0];
     } else if (p.facility === 'msr') {
-      camera.yaw = 0.52; camera.pitch = 0.24;
+      camera.yaw = 2.35; camera.pitch = 0.28;
       camera.distance = 8.8;
       camera.target = [0.0, -0.1, 0];
     }
@@ -1633,24 +1633,30 @@ export async function bootNuclearInfrastructureDemo() {
     return mTel;
   }
 
+  let stepPromise = Promise.resolve();
   async function stepActiveSession(count = 1, readTel = true) {
-    for (let i = 0; i < count; i += 1) {
-      const doRead = readTel && (i === count - 1 || i % 4 === 3);
-      if (activeFacility === 'rbmk') {
-        await coupleAndStepMachine(0.08, doRead);
-        await session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
-      } else if (activeFacility === 'msr') {
-        await coupleAndStepMachine(0.14, doRead);
-        await session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
-      } else {
-        await coupleAndStepMachine(0.08, doRead);
-        await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
+    const run = async () => {
+      for (let i = 0; i < count; i += 1) {
+        const doRead = readTel && (i === count - 1 || i % 4 === 3);
+        if (activeFacility === 'rbmk') {
+          await coupleAndStepMachine(0.08, doRead);
+          await session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
+        } else if (activeFacility === 'msr') {
+          await coupleAndStepMachine(0.14, doRead);
+          await session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
+        } else {
+          await coupleAndStepMachine(0.08, doRead);
+          await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
+        }
       }
-    }
-    if (typeof session.readParticleSample === 'function') {
-      latestSample = await session.readParticleSample(520);
-    }
-    return session.getTelemetry();
+      if (typeof session.readParticleSample === 'function') {
+        latestSample = await session.readParticleSample(520);
+      }
+      return session.getTelemetry();
+    };
+    const next = stepPromise.then(run, run);
+    stepPromise = next.then(() => {}, () => {});
+    return next;
   }
 
   btnStep?.addEventListener('click', async () => {
@@ -1758,7 +1764,7 @@ export async function bootNuclearInfrastructureDemo() {
       const dtM = activeFacility === 'msr' ? 0.12 : 0.06;
       const facSnap = activeFacility;
       const sessSnap = session;
-      (async () => {
+      const tickRun = async () => {
         try {
           await coupleAndStepMachine(dtM, readTel);
           if (disposed || sessSnap !== session) return;
@@ -1773,7 +1779,8 @@ export async function bootNuclearInfrastructureDemo() {
         } finally {
           stepInFlight = false;
         }
-      })();
+      };
+      stepPromise = stepPromise.then(tickRun, tickRun);
       if ((frameCounter % 12) === 0 && !sampleInFlight && typeof session.readParticleSample === 'function') {
         sampleInFlight = true;
         session.readParticleSample(520).then((s) => {

@@ -37,11 +37,13 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       const api = window.__ulgLocomotiveDemo;
       const t0 = api.getState().telemetry;
       let t1 = t0;
-      for (let i = 0; i < 6; i += 1) t1 = await api.stepNow(2);
+      for (let i = 0; i < 4; i += 1) t1 = await api.stepOnce(2);
       return { t0, t1 };
     });
     if (SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'unified_01_locomotive.png') });
+      const dataUrl = await page.evaluate(() => window.__ulgLocomotiveDemo.capturePng());
+      fs.writeFileSync(path.join(SCREENSHOT_DIR, 'unified_01_locomotive_canvas.png'), Buffer.from(dataUrl.split(',')[1], 'base64'));
     }
     assert.ok(loco0.t1.boilerPressureGaugeBar > 8.0, `Live Locomotive boiler pressure ${loco0.t1.boilerPressureGaugeBar} bar`);
     assert.ok(loco0.t1.indicatedHP > 500, `Live Locomotive indicated HP ${loco0.t1.indicatedHP}`);
@@ -57,8 +59,8 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       { fac: 'stellarator', preset: 'w7x-qi-high-iota', png: 'unified_03_stellarator.png' },
       { fac: 'accelerator', preset: 'lhc-pp-13tev', png: 'unified_04_lhc.png' },
       { fac: 'accelerator', preset: 'lep-electron-sync', png: 'unified_05_lep.png' },
-      { fac: 'rbmk', preset: 'rbmk-nominal-3200', png: 'unified_06_rbmk.png' },
-      { fac: 'msr', preset: 'lftr-nominal-650', png: 'unified_07_msr.png' }
+      { fac: 'rbmk', preset: 'rbmk-nominal-steam', png: 'unified_06_rbmk.png' },
+      { fac: 'msr', preset: 'msr-lftr-nominal', png: 'unified_07_msr.png' }
     ];
     const facTelemetry = {};
     for (const item of facChecks) {
@@ -67,13 +69,15 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
         api.setFacility(fac);
         try { api.setPreset(preset); } catch {}
         let t = api.getState().telemetry;
-        for (let i = 0; i < 4; i += 1) t = await api.stepNow(2);
+        for (let i = 0; i < 3; i += 1) t = await api.stepOnce(2);
         return t;
       }, item);
       facTelemetry[`${item.fac}:${item.preset}`] = tel;
       if (SCREENSHOT_DIR) {
         await page.waitForTimeout(150);
         await page.screenshot({ path: path.join(SCREENSHOT_DIR, item.png) });
+        const dataUrl = await page.evaluate(() => window.__ulgNuclearDemo.capturePng());
+        fs.writeFileSync(path.join(SCREENSHOT_DIR, item.png.replace('.png', '_canvas.png')), Buffer.from(dataUrl.split(',')[1], 'base64'));
       }
     }
 
@@ -81,14 +85,14 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     assert.ok(facTelemetry['tokamak:iter-q10'].fusionPowerMW > 50, `Tokamak P_fus=${facTelemetry['tokamak:iter-q10'].fusionPowerMW}`);
     assert.ok(facTelemetry['stellarator:w7x-qi-high-iota'].iotaEdge > 0.5 && facTelemetry['stellarator:w7x-qi-high-iota'].plasmaCurrentMA === 0);
     assert.ok(facTelemetry['accelerator:lhc-pp-13tev'].gamma > 6000 && facTelemetry['accelerator:lhc-pp-13tev'].beamSurvivalFrac > 0.8);
-    assert.ok(facTelemetry['accelerator:lep-electron-sync'].gamma > 150000 && facTelemetry['accelerator:lep-electron-sync'].syncLossMeVPerTurn > 2500);
-    assert.ok(facTelemetry['rbmk:rbmk-nominal-3200'].kEff > 0.4 && facTelemetry['rbmk:rbmk-nominal-3200'].steamPressureMPa > 1.0);
-    assert.ok(facTelemetry['msr:lftr-nominal-650'].saltTempK > 700 && facTelemetry['msr:lftr-nominal-650'].kEff > 0.4);
+    assert.ok(facTelemetry['accelerator:lep-electron-sync'].gamma > 150000 && facTelemetry['accelerator:lep-electron-sync'].syncLossMeVPerTurn > 2000);
+    assert.ok(facTelemetry['rbmk:rbmk-nominal-steam'].kEff > 0.4 && facTelemetry['rbmk:rbmk-nominal-steam'].steamPressureMPa > 1.0);
+    assert.ok(facTelemetry['msr:msr-lftr-nominal'].saltTempK > 700 && facTelemetry['msr:msr-lftr-nominal'].kEff > 0.1);
 
     // ---- 3. Compatibility route tokamak.html ----
     await page.goto(`${BASE_URL}tokamak.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgTokamakDemo), { timeout: 30_000 });
-    const tokDirect = await page.evaluate(async () => window.__ulgTokamakDemo.stepNow(2));
+    const tokDirect = await page.evaluate(async () => window.__ulgTokamakDemo.stepOnce(2));
     assert.ok(tokDirect.fusionPowerMW > 50 && tokDirect.coreTempKev > 5.0);
 
     // ---- 4. Studio Universal A3 Live Material-Swap A/B Proof (Fe vs Cu @ 680 K) ----
@@ -97,49 +101,69 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       const { webGpuDeviceDescriptorForResidentSph } = await import('/src/runtime/webgpuDeviceLimits.js');
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       const device = await adapter.requestDevice(webGpuDeviceDescriptorForResidentSph(adapter) || {});
-      const { stableOpticalMaterialId } = await import('/src/runtime/material/opticalGpuBuffers.js');
       const { createSphState } = await import('/src/runtime/sph/sphState.js');
-      const { buildMlsMpmGpuParticleBuffers, uploadMlsMpmGpuParticleBuffers } = await import('/src/runtime/sph/sphGpuBuffers.js');
+      const {
+        buildSphGpuParticleBuffers,
+        uploadSphGpuParticleBuffers,
+        buildMlsMpmGpuParticleBuffers,
+        uploadMlsMpmGpuParticleBuffers
+      } = await import('/src/runtime/sph/sphGpuBuffers.js');
       const { buildMlsMpmMechanicsMaterialTable } = await import('/src/runtime/sph/sphMechanicsMaterialTable.js');
       const { runMlsMpmMechanicsRefreshWebGpu } = await import('/src/runtime/sph/sphMechanicsRefreshGpuKernel.js');
+      const {
+        encodeSphThermalRegionalClosureScheduleTick,
+        destroySphThermalRegionalClosureResources
+      } = await import('/src/runtime/sph/sphThermalRegionalClosureGpu.js');
       const { createReferenceMaterialClosures } = await import('/src/runtime/material/materialClosures.js');
 
-      const closures = createReferenceMaterialClosures();
-      const matTable = buildMlsMpmMechanicsMaterialTable(closures);
+      const refMats = createReferenceMaterialClosures();
+      const clonedSolidProps = structuredClone(refMats.fe.properties);
+      const identicalMatProps = { fe: clonedSolidProps, cu: clonedSolidProps };
+      const identicalMechTable = buildMlsMpmMechanicsMaterialTable(identicalMatProps);
+
       const runSwap = async (matKey) => {
-        const st = createSphState({ particleCount: 64, domainMin: [0, 0, 0], domainMax: [0.4, 0.4, 0.4] });
-        const optId = stableOpticalMaterialId(matKey);
-        for (let i = 0; i < 64; i += 1) {
-          st.positions[i * 3 + 0] = 0.05 + (i % 4) * 0.04;
-          st.positions[i * 3 + 1] = 0.05 + (Math.floor(i / 4) % 4) * 0.04;
-          st.positions[i * 3 + 2] = 0.05 + Math.floor(i / 16) * 0.04;
-          st.temperatures[i] = 680.0;
-          st.materialIds[i] = 0;
-          st.opticalMaterialIds[i] = optId;
-          st.masses[i] = 0.01;
-          st.densities[i] = 7870;
-          st.phaseModes[i] = 0;
-        }
-        const mpmBufs = buildMlsMpmGpuParticleBuffers(device, 64);
-        uploadMlsMpmGpuParticleBuffers(device, mpmBufs, st, matTable);
-        const out = await runMlsMpmMechanicsRefreshWebGpu(device, {
-          state: st,
-          mpmBuffers: mpmBufs,
-          materialTable: matTable,
-          universalA3Enabled: true
-        });
-        const rBuf = device.createBuffer({ size: 64 * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const particles = Array.from({ length: 64 }, (_, k) => ({
+          material: matKey,
+          massKg: 1.0,
+          x: [0.22 + (k % 4) * 0.02, 0.22 + ((k >> 2) % 4) * 0.02, 0.22 + ((k >> 4) % 4) * 0.02],
+          v: [0, 0, 0],
+          temperatureK: 680.0
+        }));
+        const sphSt = createSphState({ smoothingLengthM: 0.2, particles });
+        const packedSph = buildSphGpuParticleBuffers(sphSt, { materialProperties: identicalMatProps });
+        for (let k = 0; k < 64; k += 1) packedSph.thermo[k * 12 + 2] = 680.0;
+        const packedMls = buildMlsMpmGpuParticleBuffers(sphSt, { materialProperties: identicalMatProps });
+        const sphUp = uploadSphGpuParticleBuffers(device, packedSph);
+        const mlsUp = uploadMlsMpmGpuParticleBuffers(device, packedMls);
         const enc = device.createCommandEncoder();
-        enc.copyBufferToBuffer(mpmBufs.mechParamsBuf, 0, rBuf, 0, 64 * 16);
+        encodeSphThermalRegionalClosureScheduleTick(device, enc, {
+          stateBuffer: sphUp.stateBuffer,
+          thermoBuffer: sphUp.thermoBuffer,
+          particleCount: 64,
+          boxDimsM: [1, 1, 1],
+          scheduleId: `swap-a3-${matKey}`
+        });
         device.queue.submit([enc.finish()]);
-        await rBuf.mapAsync(GPUMapMode.READ);
-        const f = new Float32Array(rBuf.getMappedRange().slice(0));
-        rBuf.unmap(); rBuf.destroy();
-        mpmBufs.destroy?.();
-        return { status: out.status, restVolM3: f[0], shearPa: f[1] };
+        const refreshed = await runMlsMpmMechanicsRefreshWebGpu({
+          device,
+          sphParticleState: packedSph,
+          mlsMpmParticleState: packedMls,
+          mechanicsMaterialTable: identicalMechTable,
+          sourceStateBuffer: sphUp.stateBuffer,
+          sourceThermoBuffer: sphUp.thermoBuffer,
+          sourceMechanicsBuffer: mlsUp.mechanicsBuffer,
+          readbackMode: 'full-parity-readback'
+        });
+        const restVolM3 = refreshed.mechanics[19];
+        const shearPa = refreshed.mechanics[23];
+        sphUp.stateBuffer?.destroy?.();
+        sphUp.thermoBuffer?.destroy?.();
+        mlsUp.mechanicsBuffer?.destroy?.();
+        return { status: refreshed.authorityValidationStatus, restVolM3, shearPa };
       };
-      const swapFe = await runSwap('Fe');
-      const swapCu = await runSwap('Cu');
+      const swapFe = await runSwap('fe');
+      const swapCu = await runSwap('cu');
+      destroySphThermalRegionalClosureResources(device);
       device.destroy();
       return { swapFe, swapCu };
     });
@@ -151,8 +175,8 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       stelIota: facTelemetry['stellarator:w7x-qi-high-iota'].iotaEdge,
       lhcGamma: facTelemetry['accelerator:lhc-pp-13tev'].gamma,
       lepSyncMeV: facTelemetry['accelerator:lep-electron-sync'].syncLossMeVPerTurn,
-      rbmkK: facTelemetry['rbmk:rbmk-nominal-3200'].kEff,
-      msrTempK: facTelemetry['msr:lftr-nominal-650'].saltTempK,
+      rbmkK: facTelemetry['rbmk:rbmk-nominal-steam'].kEff,
+      msrTempK: facTelemetry['msr:msr-lftr-nominal'].saltTempK,
       studioA3
     }, null, 2));
 

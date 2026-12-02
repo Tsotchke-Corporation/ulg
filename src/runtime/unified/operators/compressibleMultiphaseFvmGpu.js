@@ -80,7 +80,10 @@ fn rusanov_face_flux(
   visc: f32,
   k_th: f32
 ) -> FaceFlux {
-  let open_f = clamp(min(cL.prim.w, cR.prim.w), 0.0, 1.0);
+  let eos_mode_f = u32(round(grid.mode_p.x));
+  let liq_L = select(1.0, cL.prim.z, eos_mode_f == 2u && cL.cons0.x > 1600.0);
+  let liq_R = select(1.0, cR.prim.z, eos_mode_f == 2u && cR.cons0.x > 1600.0);
+  let open_f = clamp(min(cL.prim.w, cR.prim.w) * min(liq_L, liq_R), 0.0, 1.0);
 
   let rhoL = max(0.02, cL.cons0.x);
   let rhoR = max(0.02, cR.cons0.x);
@@ -250,12 +253,15 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   cons1_n.x = cons1_n.x + cons0_n.x * gy * u_mid.y * dt;
 
   // Volumetric heat sources (nuclear fission q_vol from Op 3, coal/decay heating scaled by q_vol_scale,
-  // direct atomic shell FSI conjugate heat q_wall from Op 2, & general per-cell HX thermal port aux.y!)
+  // direct atomic shell FSI conjugate heat q_wall from Op 2, & unconditionally stable exponential HX port aux.y!)
   let fsi_q_w_m3 = f32(fsi_coup[idx].x) * 0.1;
   let q_scale = select(1.0, fp.p3.w, fp.p3.w >= 0.0);
-  let hx_q_w_m3 = max(0.0, c0.aux.y) * max(0.0, fp.p3.z) * (fp.p3.y - c0.prim.y);
-  let q_total_w_m3 = c0.aux.z * q_scale + fsi_q_w_m3 + hx_q_w_m3;
-  cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + q_total_w_m3 * dt);
+  let rho_cp_est = max(1.0e3, cons0_n.x * 2400.0);
+  let hx_rate = (max(0.0, c0.aux.y) * max(0.0, fp.p3.z)) / rho_cp_est;
+  let hx_relax = 1.0 - exp(-min(40.0, hx_rate * dt));
+  let hx_de = rho_cp_est * hx_relax * (fp.p3.y - c0.prim.y);
+  let q_total_w_m3 = c0.aux.z * q_scale + fsi_q_w_m3;
+  cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + q_total_w_m3 * dt + hx_de);
 
   // Direct cell-local Stoichiometric Arrhenius Chemistry (ZERO atomic mass violation!)
   let rxn_mode = u32(round(fp.p0.w));
@@ -318,6 +324,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // mass, energy, sum_P, max_P
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // sum_T, max_T, sum_phase, total_species2 (H2/CO2)
 var<workgroup> sh_m2: array<vec4<f32>, 64>; // hx_sum_T, hx_sum_phase, hx_weight_sum, lower_zone_mass
+var<workgroup> sh_m3: array<f32, 64>;       // hx_sum_P (mean pressure inside active HX/boiler zone!)
 
 @compute @workgroup_size(64)
 fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -338,6 +345,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var hx_t = 0.0;
   var hx_ph = 0.0;
   var hx_w = 0.0;
+  var hx_p = 0.0;
   var low_mass = 0.0;
   let y_split = max(1u, ny / 3u);
 
@@ -356,6 +364,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (hw > 0.0) {
       hx_t = hx_t + c.prim.y * hw;
       hx_ph = hx_ph + c.prim.z * hw;
+      hx_p = hx_p + c.prim.x * hw;
       hx_w = hx_w + hw;
     }
     let iy = (i / nx) % ny;
@@ -367,6 +376,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_m0[lidx] = vec4<f32>(mass, energy, sum_p, max_p);
   sh_m1[lidx] = vec4<f32>(sum_t, max_t, sum_ph, tot_s2);
   sh_m2[lidx] = vec4<f32>(hx_t, hx_ph, hx_w, low_mass);
+  sh_m3[lidx] = hx_p;
   workgroupBarrier();
 
   var stride = 32u;
@@ -379,6 +389,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_m0[lidx] = vec4<f32>(a0.x + b0.x, a0.y + b0.y, a0.z + b0.z, max(a0.w, b0.w));
       sh_m1[lidx] = vec4<f32>(a1.x + b1.x, max(a1.y, b1.y), a1.z + b1.z, a1.w + b1.w);
       sh_m2[lidx] = a2 + b2;
+      sh_m3[lidx] = sh_m3[lidx] + sh_m3[lidx + stride];
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -389,7 +400,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let inv_hw = select(0.0, 1.0 / sh_m2[0].z, sh_m2[0].z > 1e-6);
     metrics_out[0] = vec4<f32>(sh_m0[0].x, sh_m0[0].y, sh_m0[0].z * inv_n, sh_m0[0].w);
     metrics_out[1] = vec4<f32>(sh_m1[0].x * inv_n, sh_m1[0].y, sh_m1[0].z * inv_n, sh_m1[0].w);
-    metrics_out[2] = vec4<f32>(sh_m2[0].x * inv_hw, sh_m2[0].y * inv_hw, sh_m2[0].w / max(1e-6, sh_m0[0].x), sh_m2[0].z);
+    metrics_out[2] = vec4<f32>(sh_m2[0].x * inv_hw, sh_m2[0].y * inv_hw, sh_m2[0].w / max(1e-6, sh_m0[0].x), sh_m3[0] * inv_hw);
   }
 }
 `;
@@ -483,7 +494,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     totalSpecies2Kg: 0,
     hxZoneMeanTempK: 0,
     hxZoneMeanPhaseFrac: 0,
-    lowerThirdMassFrac: 0
+    lowerThirdMassFrac: 0,
+    hxZoneMeanPressurePa: 0
   };
   let readInFlight = false;
 
@@ -504,11 +516,12 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   function prepareStep(w, dtS, opts = {}) {
     const nSub = Math.max(1, Math.trunc(opts.substeps ?? state.substeps));
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
-    // Strict 3D explicit CFL: 3 * (|u|_cap + c_cap) * dt / dx <= 0.72 -> dt <= 0.12 * dx / c_cap!
-    const maxStableDt = 0.12 * minDx / Math.max(20.0, state.cflAcousticCap);
-    const autoSub = Math.max(nSub, Math.min(64, Math.ceil(dtS / maxStableDt)));
+    const cCap = Math.max(20.0, Number(opts.cflAcousticCap ?? state.cflAcousticCap));
+    // Strict 3D explicit CFL: 3 * (|u|_cap + c_cap) * dt / dx <= 0.84 -> auto-subcycle up to 256 so dtS is NEVER silently truncated!
+    const maxStableDt = 0.14 * minDx / cCap;
+    const autoSub = Math.max(nSub, Math.min(256, Math.ceil(dtS / maxStableDt)));
     state._resolvedSubsteps = autoSub;
-    const subDt = dtS / autoSub;
+    const subDt = Math.min(dtS / autoSub, maxStableDt);
     paramArr.set([
       subDt,
       opts.viscosityPaS ?? state.viscosityPaS,
@@ -564,7 +577,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
             totalSpecies2Kg: f[7],
             hxZoneMeanTempK: f[8],
             hxZoneMeanPhaseFrac: f[9],
-            lowerThirdMassFrac: f[10]
+            lowerThirdMassFrac: f[10],
+            hxZoneMeanPressurePa: f[11]
           };
         } finally {
           readInFlight = false;

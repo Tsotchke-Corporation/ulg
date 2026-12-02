@@ -34,11 +34,21 @@ export const TOKAMAK_LAW_ADAPTER = Object.freeze({
 
 export function resolveTokamakNuclearFusionBank() {
   const he4 = deriveNuclearClosure(2, 4);
+  const dtQ = 17.589;
+  const ddQ = 3.651;
+  const dHe3Q = 18.353;
+  const li6BreedQ = 4.784;
   return Object.freeze({
-    dtQMeV: 17.589,
-    dHe3QMeV: 18.353,
-    ddQMeV: 3.65,
+    dtQMeV: dtQ,
+    dHe3QMeV: dHe3Q,
+    ddQMeV: ddQ,
     he4BindingMeV: Number.isFinite(he4?.bindingEnergyMeV) ? he4.bindingEnergyMeV : 28.296,
+    channels: Object.freeze({
+      [TOKAMAK_FUELS.DT]: Object.freeze({ qMeV: dtQ, reaction: 'D + T -> 4He + n' }),
+      [TOKAMAK_FUELS.DD]: Object.freeze({ qMeV: ddQ, reaction: 'D + D -> T+p / 3He+n' }),
+      [TOKAMAK_FUELS.DHe3]: Object.freeze({ qMeV: dHe3Q, reaction: 'D + 3He -> 4He + p' })
+    }),
+    tritiumBreeding: Object.freeze({ qMeV: li6BreedQ, reaction: '6Li + n -> 4He + T' }),
     provenance: 'bosch-hale-1992+gate1-nuclear-closure',
     scientificValidation: false
   });
@@ -48,25 +58,26 @@ export function resolveTokamakWallMaterials() {
   return buildUnifiedMaterialClosureBank();
 }
 
-// Exact Bosch-Hale (1992, Nucl. Fusion 32, 611) D-T / D-He3 / D-D reactivity in m^3/s
+// Exact Bosch-Hale (1992, Nucl. Fusion 32, 611, Table IV) D-T / D-He3 / D-D reactivity in m^3/s
 export function evaluateBoschHaleReactivityM3PerS(fuel, tempKev) {
   const T = Math.max(0.2, Math.min(120.0, Number(tempKev) || 1.0));
-  if (fuel === TOKAMAK_FUELS.DHe3) {
-    const BG = 68.7508, mrc2 = 1124572.0;
-    const c1 = 5.51036e-10, c2 = 6.41918e-3, c3 = -2.02896e-3, c4 = -1.91080e-5, c5 = 1.35776e-4;
-    const num = T * (c2 + T * c4);
-    const den = 1.0 + T * (c3 + T * c5);
+  const evalChannel = (BG, mrc2, c1, c2, c3, c4, c5, c6 = 0, c7 = 0) => {
+    const num = T * (c2 + T * (c4 + T * c6));
+    const den = 1.0 + T * (c3 + T * (c5 + T * c7));
     const theta = T / Math.max(1e-4, 1.0 - num / den);
     const xi = Math.cbrt((BG * BG) / (4.0 * theta));
     return Math.max(0, c1 * theta * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi) * 1e-6);
+  };
+  if (fuel === TOKAMAK_FUELS.DHe3) {
+    return evalChannel(68.7508, 1124572.0, 5.51036e-10, 6.41918e-3, -2.02896e-3, -1.91080e-5, 1.35776e-4);
   }
-  const BG = 34.3827, mrc2 = 1124656.0;
-  const c1 = 1.17302e-9, c2 = 1.51361e-2, c3 = 7.51886e-2, c4 = 4.60643e-3, c5 = 1.35000e-2, c6 = -1.06750e-4, c7 = 1.36600e-5;
-  const num = T * (c2 + T * (c4 + T * c6));
-  const den = 1.0 + T * (c3 + T * (c5 + T * c7));
-  const theta = T / Math.max(1e-4, 1.0 - num / den);
-  const xi = Math.cbrt((BG * BG) / (4.0 * theta));
-  return Math.max(0, c1 * theta * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi) * 1e-6);
+  if (fuel === TOKAMAK_FUELS.DD) {
+    // Sum of D(d,p)T + D(d,n)3He channels (Bosch-Hale Table IV)
+    const ddP = evalChannel(31.3970, 937814.0, 5.65718e-12, 3.41267e-3, 1.99167e-3, 0.0, 1.05060e-5);
+    const ddN = evalChannel(31.3970, 937814.0, 5.43360e-12, 5.85778e-3, 7.68222e-3, 0.0, -2.96400e-6);
+    return ddP + ddN;
+  }
+  return evalChannel(34.3827, 1124656.0, 1.17302e-9, 1.51361e-2, 7.51886e-2, 4.60643e-3, 1.35000e-2, -1.06750e-4, 1.36600e-5);
 }
 
 export function computeTokamakEquilibriumMetrics({
@@ -89,6 +100,8 @@ export function computeTokamakEquilibriumMetrics({
   return {
     R0, a, kappa, delta: triangularityDelta, B0: toroidalFieldB0T, IpMA: plasmaCurrentMA,
     q95,
+    kinkUnstable: plasmaCurrentMA > 0.5 && q95 < 2.0,
+    greenwaldLimit1e20: nGreenwald,
     greenwaldFraction: nGreenwald > 1e-3 ? electronDensity1e20 / nGreenwald : 0,
     plasmaVolumeM3: 2 * Math.PI * Math.PI * R0 * a * a * kappa
   };

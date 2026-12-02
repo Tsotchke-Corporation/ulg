@@ -410,7 +410,7 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
   nc.phi_p.w = k_inf;
   n_curr[idx] = nc;
 
-  if (has_fluid) {
+  if (has_fluid && nc.comp.x > 0.0) {
     fluid_cells[idx].aux.z = q_fiss_w_m3;
   }
 }

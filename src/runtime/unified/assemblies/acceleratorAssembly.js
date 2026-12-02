@@ -41,10 +41,21 @@ export function resolveUnifiedSpecies(speciesInput) {
 }
 
 export function createAcceleratorUnifiedAssembly(device, options = {}) {
-  const spObj = resolveUnifiedSpecies(options.species);
+  const spBase = resolveUnifiedSpecies(options.species);
+  const bDesignT = Math.max(0.05, Number.isFinite(options.dipoleFieldT) ? options.dipoleFieldT : spBase.bNomT);
+  // Match injected beam rigidity exactly to the configured design dipole field (0.299792458 * Z * B * rho)!
+  const designEnergyGeV = Math.max(
+    spBase.restMassGeV * 1.2,
+    0.299792458 * spBase.chargeZ * bDesignT * CERN_RING_CONSTANTS.bendingRadiusM
+  );
+  const spObj = Object.freeze({
+    ...spBase,
+    bNomT: bDesignT,
+    beamEnergyGeV: designEnergyGeV
+  });
   const params = {
     species: spObj,
-    dipoleFieldT: Number.isFinite(options.dipoleFieldT) ? options.dipoleFieldT : spObj.bNomT,
+    dipoleFieldT: bDesignT,
     rfVoltageMV: Number.isFinite(options.rfVoltageMV) ? options.rfVoltageMV : spObj.vRfMV,
     dipoleQuenchFrac: Number.isFinite(options.dipoleQuenchFrac) ? options.dipoleQuenchFrac : 0.0,
     enableApertureLoss: options.enableApertureLoss !== false,
@@ -175,10 +186,10 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       rigidBuf[o + 0] = visualR * Math.cos(phi);
       rigidBuf[o + 1] = 0;
       rigidBuf[o + 2] = visualR * Math.sin(phi);
-      rigidBuf[o + 3] = 0;
-      rigidBuf[o + 4] = isIp ? 0.95 : 0.52;
-      rigidBuf[o + 5] = isIp ? 0.95 : 0.52;
-      rigidBuf[o + 6] = isIp ? 1.15 : 0.72;
+      rigidBuf[o + 3] = isIp ? 1 : 0; // Cylindrical ATLAS/CMS detector barrels around beam axis!
+      rigidBuf[o + 4] = isIp ? 0.92 : 0.48;
+      rigidBuf[o + 5] = isIp ? 0.92 : 0.48;
+      rigidBuf[o + 6] = isIp ? 1.15 : 0.62;
       rigidBuf[o + 7] = isIp ? mSteel : (isRf ? mNb : mNbTi);
       rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
       rigidBuf[o + 12] = isIp ? 300 : 1.9;

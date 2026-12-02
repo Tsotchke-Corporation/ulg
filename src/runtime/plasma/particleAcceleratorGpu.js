@@ -108,7 +108,7 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
       rmsEmittanceNorm: Math.min(2.0, (t.emittanceXNmRad || 0.35) / 5.0),
       collimatorMeltTempK: 3695.0,
       dipoleQuenchFrac: assembly.getStateParams().dipoleQuenchFrac || 0,
-      fodoStable: quadGradientTM > 20 && (t.survivalFrac ?? 1) > 0.35,
+      fodoStable: quadGradientTM > 0.5 && (t.survivalFrac ?? 1) > 0.35,
       visualRingRadiusM: 6.0,
       visualPipeRadiusM: 0.42
     };

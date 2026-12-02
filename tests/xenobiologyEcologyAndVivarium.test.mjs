@@ -262,9 +262,9 @@ test('Phase B5: Interactive Bio-Lab Vivarium Aquarium responds physically & phys
 
 test('Phase B6: Canonical Law Adapter descriptors exported cleanly by xenobiology & flora engines', () => {
   assert.equal(XENOBIOLOGY_ECOLOGY_LAW_ADAPTER.id, 'planetary-xenobiology-ecology');
-  assert.equal(XENOBIOLOGY_ECOLOGY_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
+  assert.equal(XENOBIOLOGY_ECOLOGY_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CPU_ECOLOGY_MODEL);
   assert.equal(SURFACE_FLORA_LAW_ADAPTER.id, 'surface-flora-placement');
-  assert.equal(SURFACE_FLORA_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
+  assert.equal(SURFACE_FLORA_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.PRIVATE_2D_GRID);
   const act = evaluateXenobiologyEcologyActivation({ tempK: 288, pressurePa: 101325, hasSolidCrust: true });
   assert.equal(act.active, true);
   const actSterile = evaluateXenobiologyEcologyActivation({ tempK: 1500, pressurePa: 0, isMagmaOcean: true });

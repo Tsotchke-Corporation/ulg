@@ -23,7 +23,7 @@ import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
 
 function buildTwistedStellaratorShellSpec({
   majorRM = 5.5, minorRM = 0.95, kappa = 1.85, fieldPeriods = 5,
-  thicknessM = 0.045, nPhi = 30, nPol = 14, matId = '316LN', initTempK = 410.0
+  thicknessM = 0.045, nPhi = 48, nPol = 16, matId = '316LN', initTempK = 410.0
 } = {}) {
   const positions = [];
   const bcFlags = [];
@@ -41,15 +41,20 @@ function buildTwistedStellaratorShellSpec({
       const dy = u * st + v * ct;
       const r = majorRM + dr;
       positions.push([r * cp, dy, r * sp]);
-      bcFlags.push(it === Math.floor(nPol / 2) ? 1 : 0);
+      // Support ribs on inner & outer equators (matches real W7-X cryostat ring supports!)
+      bcFlags.push((it === 0 || it === Math.floor(nPol / 2)) ? 1 : 0);
     }
   }
-  const idx = (ip, it) => (ip % nPhi) * nPol + (it % nPol);
+  // Exact Möbius-free periodic seam closure: odd fieldPeriods half-twists by pi around 2*pi -> shift poloidal index by nPol/2!
+  const seamShift = (fieldPeriods % 2 === 1) ? Math.floor(nPol / 2) : 0;
+  const idx = (ip, it) => (ip >= nPhi
+    ? ((it + seamShift) % nPol)
+    : (ip * nPol + (it % nPol)));
   for (let ip = 0; ip < nPhi; ip += 1) {
     for (let it = 0; it < nPol; it += 1) {
       const n00 = idx(ip, it), n10 = idx(ip + 1, it), n11 = idx(ip + 1, it + 1), n01 = idx(ip, it + 1);
-      triangles.push({ n: [n00, n11, n10], matId, role: 0, thicknessM, tRefK: 300, initTempK });
-      triangles.push({ n: [n00, n01, n11], matId, role: 0, thicknessM, tRefK: 300, initTempK });
+      triangles.push({ n: [n00, n11, n10], matId, role: 0, thicknessM, tRefK: initTempK, initTempK });
+      triangles.push({ n: [n00, n01, n11], matId, role: 0, thicknessM, tRefK: initTempK, initTempK });
     }
   }
   return { positions, bcFlags, triangles };
@@ -131,11 +136,11 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         emInit[o + 3] = 0.0;
 
         const inCore = rhoNorm < 1.05;
-        const prof = inCore ? Math.pow(Math.max(0, 1.0 - rhoNorm * rhoNorm), 1.2) : 0.0;
+        const prof = inCore ? Math.pow(Math.max(0, 1.0 - rhoNorm * rhoNorm), 0.5) : 0.0;
         const tEv = params.initialCoreTempKev * 1e3;
-        emInit[o + 8] = inCore ? (100.0 + tEv * prof) : 15.0;
-        emInit[o + 9] = inCore ? (100.0 + tEv * prof) : 15.0;
-        emInit[o + 10] = inCore ? (params.electronDensity1e20 * 1e20 * (0.15 + 0.85 * prof)) : 1e16;
+        emInit[o + 8] = inCore ? (160.0 + tEv * prof) : 15.0;
+        emInit[o + 9] = inCore ? (160.0 + tEv * prof) : 15.0;
+        emInit[o + 10] = inCore ? (params.electronDensity1e20 * 1e20 * (0.25 + 0.75 * prof)) : 1e16;
         emInit[o + 11] = 0.0;
       }
     }
@@ -175,12 +180,15 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'stellarator-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
+  const gyroBohmKappa = (bT, eps) => (bT < 0.1
+    ? 850.0
+    : Math.min(8.0, 0.03 * Math.pow(5.3 / Math.max(0.5, bT), 2) + 3.0 * eps));
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
     chGlmMs: 2200.0,
     cpDampS: 1100.0,
     zEff: 1.35,
-    kappaPar: params.toroidalFieldB0T > 0.1 ? 160.0 : 800.0,
-    kappaPerp: params.toroidalFieldB0T > 0.1 ? (0.3 + 4.5 * params.effectiveRippleEps) : 800.0,
+    kappaPar: params.toroidalFieldB0T > 0.1 ? 0.85 : 800.0,
+    kappaPerp: gyroBohmKappa(params.toroidalFieldB0T, params.effectiveRippleEps),
     auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
     rMajorM: R0,
     aMinorM: a0,
@@ -195,10 +203,10 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     uniformPressurePa: (params.toroidalFieldB0T * params.toroidalFieldB0T) / (2 * 4e-7 * Math.PI) * 0.06,
     uniformHeatFluxWM2: 2.2e6,
     convectiveHWM2K: 4800.0,
-    rayleighDamp: 300.0,
+    rayleighDamp: 350.0,
     enableDamage: true,
     forceScaleQ: 1.0,
-    substeps: 6
+    substeps: 16
   });
   lawGraph.registerOperator(mhdOp);
   lawGraph.registerOperator(shellOp);
@@ -254,7 +262,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
     mhdOp.setParams({
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: params.toroidalFieldB0T < 0.1 ? 850.0 : (0.3 + 4.5 * params.effectiveRippleEps)
+      kappaPerp: gyroBohmKappa(params.toroidalFieldB0T, params.effectiveRippleEps)
     });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     lastTel = buildTel(res.telemetry[mhdOp.id] || mhdOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry());

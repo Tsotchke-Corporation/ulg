@@ -37,10 +37,11 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     initialSaltTempK: Number.isFinite(options.initialSaltTempK) ? options.initialSaltTempK : 920.0
   };
 
-  // 1. Real 25 mm Hastelloy-N Reactor Vessel Shell (R = 1.6 m, H = 3.2 m)
+  // 1. Real 25 mm Hastelloy-N Reactor Vessel Shell (R = 1.6 m, H = 3.2 m, expansion-mounted at operating T!)
+  const vesselInitT = params.initialSaltTempK - 35;
   const vesselSpec = buildCylinderShellSpec({
     center: [0, 0.8, 0], axis: 'y', radiusM: 1.6, lengthM: 3.2, thicknessM: 0.025,
-    nAxial: 10, nTheta: 20, matId: 'HastelloyN', role: 0, initTempK: params.initialSaltTempK - 35, pinEnds: 'fixed'
+    nAxial: 10, nTheta: 24, matId: 'HastelloyN', role: 0, tRefK: vesselInitT, initTempK: vesselInitT, pinEnds: 'fixed'
   });
   const shellCompiled = compileUnifiedShellAssembly(vesselSpec);
 
@@ -55,7 +56,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
 
   const cpFlibe = 2386.0, dhF = 450000.0;
   const eFromT = (T) => (T > FLIBE_MELT_K ? (cpFlibe * FLIBE_MELT_K + dhF + cpFlibe * (T - FLIBE_MELT_K)) : (cpFlibe * T));
-  const nU233 = 1.85e23;
+  const nU233 = 3.80e24; // Real homogenized U-233 fissile density in LFTR core (m^-3)!
 
   let initTotalMass = 0.0;
   let initLowerMass = 0.0;
@@ -69,11 +70,14 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         const r = Math.hypot(cx, cz);
         const inCore = cy >= -0.7 && cy <= 2.3 && r < 1.5;
         const inPlug = cy >= -1.25 && cy < -0.7 && r < 0.55;
+        const inDump = cy < -1.25 && r < 1.95;
         const o = ((iz * ny + iy) * nx + ix) * 16;
 
         const T = inPlug ? (params.freezePlugCoolingOn ? 640.0 : 790.0) : (inCore ? params.initialSaltTempK : 620.0);
-        const rho = inCore || inPlug ? (2413.0 - 0.488 * T) : 120.0;
+        // Sub-CFL salt / vaporized cover-gas densities (strictly >= 1200 kg/m^3 inside FLiBe salt domain -> c_s <= 130 m/s!)
+        const rho = (inCore || inPlug) ? (2413.0 - 0.488 * T) : (inDump ? 1400.0 : 1940.0);
         const fLiq = T > FLIBE_MELT_K ? 1.0 : 0.0;
+        const openCell = (inCore || inPlug || inDump) ? 1.0 : 0.0;
 
         fluidInit[o + 0] = rho;
         fluidInit[o + 2] = inCore ? rho * 0.65 * params.saltPumpFlowFrac : 0.0; // Real upward salt pump flow!
@@ -81,15 +85,18 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 8] = 101325.0;
         fluidInit[o + 9] = T;
         fluidInit[o + 10] = fLiq;
-        fluidInit[o + 11] = (Math.abs(r - 1.6) < dx * 0.6 && cy > -0.8) ? 0.0 : 1.0;
+        fluidInit[o + 11] = openCell;
         fluidInit[o + 13] = inPlug ? 1.0 : 0.0; // Real Freeze-Plug air-blower HX port!
-        fluidInit[o + 14] = inPlug ? 9.5e5 : 0.0; // Passive core-contact & fission-product decay heating on plug!
-        initTotalMass += rho;
-        if (iy < ySplit) initLowerMass += rho;
+        fluidInit[o + 14] = inPlug ? 2.5e6 : 0.0; // Passive core-contact & fission-product decay heating on plug!
+        if (openCell > 0.5) {
+          initTotalMass += rho;
+          if (iy < ySplit) initLowerMass += rho;
+        }
 
+        // Exact SI thermal flux for 500 MWth in 21 m^3 LFTR core: phi2_peak = 9.0e18 m^-2 s^-1 = 9.0e14 n/cm^2/s!
         const mode = inCore ? Math.max(0.05, Math.cos((r / 1.7) * 1.57) * Math.cos(((cy - 0.8) / 1.7) * 1.57)) : 0;
-        const p1 = mode * 1.2e17;
-        const p2 = mode * 2.5e17;
+        const p1 = mode * 4.2e18;
+        const p2 = mode * 9.0e18;
         const nuF = 2.49 * nU233 * (531e-28 * p2);
         neutronInit[o + 0] = p1;
         neutronInit[o + 1] = p2;
@@ -124,9 +131,9 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'msr-dag' });
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U233,
-    d1BaseM: 0.013, d2BaseM: 0.008, sigmaS12BaseM1: 0.022, sigmaA2StructM1: 0.0022,
-    sigF2M2: 531e-28, sigA2M2: 577e-28, nuFiss: 2.49,
-    coolantModPerKgM3: 1.2e-5, // Real FLiBe thermal-expansion negative density coefficient!
+    d1BaseM: 0.014, d2BaseM: 0.008, sigmaS12BaseM1: 0.55, sigmaA2StructM1: 0.1456,
+    sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 120.0e-28, nuFiss: 2.49,
+    coolantModPerKgM3: 1.2e-4, // Real FLiBe thermal-expansion negative density coefficient!
     advectPrecursors: true,
     batemanTimeScale: params.batemanTimeScale,
     vacuumBc: true,
@@ -137,17 +144,17 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     after: [nucOp.id],
     useFluidFsi: true,
     convectiveHWM2K: 1800.0,
-    rayleighDamp: 300.0,
+    rayleighDamp: 350.0,
     enableDamage: true,
-    forceScaleQ: 10.0,
-    substeps: 8
+    forceScaleQ: 1.0,
+    substeps: 20
   });
   const fvmOp = createCompressibleMultiphaseFvmOperator(world, {
     after: [shellOp.id],
     viscosityPaS: 0.006,
     thermalCondWMK: 1.10, // Exact FLiBe thermal conductivity 1.10 W/(m*K)
     wallBcMask: 7,
-    cflAcousticCap: 180.0,
+    cflAcousticCap: 160.0, // Strictly >= FLiBe sound speed (101..120 m/s) -> unconditionally CFL-safe!
     darcyDragS: 800.0,
     substeps: 4
   });
@@ -196,18 +203,18 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const rigidBuf = new Float32Array(24 * 16);
   function getRigidInstances() {
     let n = 0;
-    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350) => {
+    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, kind = 2) => {
       const o = n * 16;
-      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = 0;
+      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
       rigidBuf[o + 8] = 0; rigidBuf[o + 9] = 0; rigidBuf[o + 10] = 0; rigidBuf[o + 11] = 1;
       rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = 0; rigidBuf[o + 15] = 1.0;
       n += 1;
     };
-    // Subcritical passively-cooled drain/dump tank below reactor + freeze-plug collar + graphite core internals
-    push(0, -2.05, 0, 2.1, 0.55, 2.1, UNIFIED_MAT_IDS.HastelloyN, 550 + (lastTel.drainFraction || 0) * 350);
-    push(0, -1.0, 0, 0.42, 0.35, 0.42, UNIFIED_MAT_IDS.FLiBe, lastTel.freezePlugTempK || 640);
-    push(0, 0.8, 0, 0.95, 1.25, 0.95, UNIFIED_MAT_IDS.C_graphite, (lastTel.saltTempK || 920) * 0.92);
+    // Subcritical circular passively-cooled dump tank + Freeze-Plug collar + graphite moderator core!
+    push(0, -2.05, 0, 2.0, 0.52, 2.0, UNIFIED_MAT_IDS.HastelloyN, 550 + (lastTel.drainFraction || 0) * 350, 2);
+    push(0, -1.0, 0, 0.46, 0.35, 0.46, UNIFIED_MAT_IDS.FLiBe, lastTel.freezePlugTempK || 640, 2);
+    push(0, 0.8, 0, 0.92, 1.25, 0.92, UNIFIED_MAT_IDS.C_graphite, (lastTel.saltTempK || 920) * 0.92, 2);
     return { instances: rigidBuf, count: n };
   }
 
@@ -216,10 +223,10 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     nucOp.setParams({ batemanTimeScale: params.batemanTimeScale });
     // Blower ON cools Freeze Plug cells below 734.6 K on GPU; blackout/melt lets real passive decay heat melt the plug ON GPU!
     fvmOp.setParams(params.freezePlugCoolingOn
-      ? { hxSinkTempK: 615.0, hxHWM3K: 6.5e6, qVolScale: 1.0 }
+      ? { hxSinkTempK: 560.0, hxHWM3K: 3.5e7, qVolScale: 1.0 }
       : (manualMeltBoost
-        ? { hxSinkTempK: 900.0, hxHWM3K: 5.5e6, qVolScale: 1.0 }
-        : { hxSinkTempK: 615.0, hxHWM3K: 0.0, qVolScale: 1.0 }));
+        ? { hxSinkTempK: 900.0, hxHWM3K: 1.5e7, qVolScale: 1.0 }
+        : { hxSinkTempK: 560.0, hxHWM3K: 0.0, qVolScale: 1.0 }));
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();

@@ -49,14 +49,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const q95ShapeFactor = 0.5 * (1 + kappa * kappa * (1 + 2 * delta * delta - 1.2 * delta * delta * delta))
     * ((1.17 - 0.65 * eps) / Math.pow(1 - eps * eps, 2));
 
-  // 1. Real 60 mm 316LN Vacuum Vessel + 25 mm W Lower Divertor Ring Thin Shells
+  // 1. Real 60 mm 316LN Vacuum Vessel + 25 mm W Lower Divertor Ring Thin Shells (expansion-mounted at operating T!)
   const vesselSpec = buildTorusShellSpec({
     center: [0, 0, 0], majorRM: R0, minorRM: a0 * 1.15, kappa, thicknessM: 0.060,
-    nPhi: 24, nPol: 14, matId: '316LN', role: 0, initTempK: 420.0, pinInnerEquator: true
+    nPhi: 40, nPol: 18, matId: '316LN', role: 0, tRefK: 420.0, initTempK: 420.0, pinInnerEquator: true
   });
   const divertorSpec = buildTorusShellSpec({
     center: [0, -a0 * kappa * 0.92, 0], majorRM: R0, minorRM: a0 * 0.24, kappa: 0.55, thicknessM: 0.025,
-    nPhi: 24, nPol: 8, matId: 'W', role: 1, initTempK: 1150.0, pinInnerEquator: true
+    nPhi: 40, nPol: 10, matId: 'W', role: 1, tRefK: 1150.0, initTempK: 1150.0, pinInnerEquator: true
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([vesselSpec, divertorSpec]));
 
@@ -78,15 +78,16 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       jc0AM2: params.scMaterial === 'REBCO' ? 6e9 : 3e9,
       crossSectionM2: 0.045,
       massKg: 4200,
-      tInitK: (k === 0 && params.quenchCoil0) ? 28.0 : 4.5,
+      tInitK: (k === 0 && params.quenchCoil0) ? 32.0 : 4.5,
       bLocalT: Math.max(0.1, params.toroidalFieldB0T * 1.45),
       vSupplyV: 0,
-      rDumpOhm: 0.25
+      rDumpOhm: 3.5
     });
   }
+  // Coaxial 316LN poloidal vacuum-vessel eddy current shell surrounding TF-0 sector (nonzero Neumann mutual M!)
   coils.push({
     name: 'VacuumVessel-316LN-Eddy',
-    turns: 1, radiusM: R0, pos: [0, 0, 0], normal: [0, 1, 0],
+    turns: 1, radiusM: a0 * 1.25, pos: [R0, 0, 0], normal: [0, 0, 1],
     currentA: 0, isEddy: true, crossSectionM2: 0.35, massKg: 45000, tInitK: 420.0
   });
   const scCircuit = createCoupledScEddyCircuit({ coils, smoothingRadiusM: 0.35 });
@@ -128,11 +129,12 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         emInit[o + 3] = 0.0;
 
         const inCore = rhoNorm < 1.05;
-        const prof = inCore ? Math.pow(Math.max(0, 1.0 - rhoNorm * rhoNorm), 1.2) : 0.0;
+        // Realistic H-mode pedestal temperature & density profile
+        const prof = inCore ? Math.pow(Math.max(0, 1.0 - rhoNorm * rhoNorm), 0.5) : 0.0;
         const tCoreEv = params.initialCoreTempKev * 1e3;
-        emInit[o + 8] = inCore ? (120.0 + tCoreEv * prof) : 15.0; // T_e (eV)
-        emInit[o + 9] = inCore ? (120.0 + tCoreEv * prof) : 15.0; // T_i (eV)
-        emInit[o + 10] = inCore ? (params.electronDensity1e20 * 1e20 * (0.15 + 0.85 * prof)) : 1e16;
+        emInit[o + 8] = inCore ? (180.0 + tCoreEv * prof) : 15.0; // T_e (eV)
+        emInit[o + 9] = inCore ? (180.0 + tCoreEv * prof) : 15.0; // T_i (eV)
+        emInit[o + 10] = inCore ? (params.electronDensity1e20 * 1e20 * (0.25 + 0.75 * prof)) : 1e16;
         emInit[o + 11] = 0.0; // n_W
       }
     }
@@ -174,8 +176,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     chGlmMs: 2500.0,
     cpDampS: 1200.0,
     zEff: 1.4,
-    kappaPar: params.toroidalFieldB0T > 0.1 ? 180.0 : 800.0,
-    kappaPerp: params.toroidalFieldB0T > 0.1 ? 0.35 : 800.0, // B=0 null field -> isotropic ballistic thermal loss!
+    kappaPar: params.toroidalFieldB0T > 0.1 ? 0.85 : 800.0,
+    kappaPerp: params.toroidalFieldB0T > 0.1 ? 0.035 : 800.0, // B=0 null field -> isotropic ballistic thermal loss!
     auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
     rMajorM: R0,
     aMinorM: a0,
@@ -192,10 +194,10 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     uniformPressurePa: (params.toroidalFieldB0T * params.toroidalFieldB0T) / (2 * 4e-7 * Math.PI) * 0.08,
     uniformHeatFluxWM2: 4.5e6, // Real ITER divertor SOL strike heat flux (MW/m^2)!
     convectiveHWM2K: 5500.0, // Active water-cooled CuCrZr hypervapotron cooling!
-    rayleighDamp: 300.0,
+    rayleighDamp: 350.0,
     enableDamage: true,
     forceScaleQ: 1.0,
-    substeps: 6
+    substeps: 16
   });
   lawGraph.registerOperator(mhdOp);
   lawGraph.registerOperator(shellOp);
@@ -239,27 +241,34 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     };
   }
 
-  const rigidBuf = new Float32Array(24 * 16);
+  const rigidBuf = new Float32Array(48 * 16);
   function getRigidInstances() {
     let n = 0;
     const sc = scCircuit.getState();
     const mSc = UNIFIED_MAT_IDS[params.scMaterial] ?? UNIFIED_MAT_IDS.Nb3Sn;
+    const push = (px, py, pz, sx, sy, sz, matId, q, tempK, glow, kind = 0) => {
+      const o = n * 16;
+      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
+      rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
+      rigidBuf[o + 8] = q[0]; rigidBuf[o + 9] = q[1]; rigidBuf[o + 10] = q[2]; rigidBuf[o + 11] = q[3];
+      rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
+      n += 1;
+    };
+    // Central Solenoid (CS) superconducting stack
+    push(0, 0, 0, Math.max(0.55, R0 - a0 * 1.45), a0 * kappa * 1.38, Math.max(0.55, R0 - a0 * 1.45), mSc, [0, 0, 0, 1], 4.5, 0.12, 2);
     for (let k = 0; k < nCoils; k += 1) {
       const phi = (k / nCoils) * Math.PI * 2;
       const halfY = -phi * 0.5;
-      const o = n * 16;
-      // Superconducting D-shaped TF coil outer leg & top/bottom limbs
-      rigidBuf[o + 0] = (R0 + a0 * 1.48) * Math.cos(phi);
-      rigidBuf[o + 1] = 0;
-      rigidBuf[o + 2] = (R0 + a0 * 1.48) * Math.sin(phi);
-      rigidBuf[o + 3] = 0;
-      rigidBuf[o + 4] = 0.28; rigidBuf[o + 5] = a0 * kappa * 1.38; rigidBuf[o + 6] = 0.42; rigidBuf[o + 7] = mSc;
-      rigidBuf[o + 8] = 0; rigidBuf[o + 9] = Math.sin(halfY); rigidBuf[o + 10] = 0; rigidBuf[o + 11] = Math.cos(halfY);
-      rigidBuf[o + 12] = sc.temps[k] || 4.5;
-      rigidBuf[o + 13] = 0;
-      rigidBuf[o + 14] = (sc.quenchFracs[k] || 0) > 0.05 ? 0.8 : 0.15;
-      rigidBuf[o + 15] = 1.0;
-      n += 1;
+      const q = [0, Math.sin(halfY), 0, Math.cos(halfY)];
+      const tempK = sc.temps[k] || 4.5;
+      const glow = (sc.quenchFracs[k] || 0) > 0.05 ? 0.85 : 0.14;
+      const rOut = R0 + a0 * 1.48;
+      const rMid = R0 + a0 * 0.12;
+      const hCoil = a0 * kappa * 1.36;
+      // Outer TF leg + upper & lower horizontal D-coil return limbs!
+      push(rOut * Math.cos(phi), 0, rOut * Math.sin(phi), 0.24, hCoil, 0.34, mSc, q, tempK, glow, 0);
+      push(rMid * Math.cos(phi), hCoil, rMid * Math.sin(phi), a0 * 1.42, 0.24, 0.34, mSc, q, tempK, glow, 0);
+      push(rMid * Math.cos(phi), -hCoil, rMid * Math.sin(phi), a0 * 1.42, 0.24, 0.34, mSc, q, tempK, glow, 0);
     }
     return { instances: rigidBuf, count: n };
   }
@@ -276,7 +285,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const wInflux = (sPrev.breachAreaM2 > 0.01 || sPrev.maxTempK > 3300) ? 4.5e18 : 0.0;
     mhdOp.setParams({
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: params.toroidalFieldB0T < 0.1 ? 850.0 : (kink ? 240.0 : 0.35),
+      kappaPerp: params.toroidalFieldB0T < 0.1 ? 850.0 : (kink ? 240.0 : 0.035),
       wImpurityInfluxM3S: wInflux
     });
     shellOp.setParams({
@@ -284,7 +293,11 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       uniformPressurePa: (params.toroidalFieldB0T * params.toroidalFieldB0T) / (2 * 4e-7 * Math.PI) * 0.08
     });
 
-    const res = await lawGraph.executeStep(dt, { readTelemetry });
+    const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;
+    const res = await lawGraph.executeStep(dt, {
+      readTelemetry,
+      operatorParams: { [mhdOp.id]: { circuitOpts: { dumpSwitchOpen: dumpOpen } } }
+    });
     lastTel = buildTel(res.telemetry[mhdOp.id] || mhdOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry());
     return lastTel;
   }

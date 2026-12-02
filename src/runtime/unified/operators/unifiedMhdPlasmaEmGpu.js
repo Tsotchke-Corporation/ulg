@@ -258,6 +258,89 @@ fn cell_pos(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
   return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
 }
 
+fn cell_grad_x_t(ix: u32, iy: u32, iz: u32, nx: u32, dx: f32) -> vec2<f32> {
+  if (ix == 0u || ix + 1u >= nx) { return vec2<f32>(0.0, 0.0); }
+  let cm = em_in[cidx(ix - 1u, iy, iz)];
+  let cp = em_in[cidx(ix + 1u, iy, iz)];
+  if (min(cm.te_ti.z, cp.te_ti.z) <= 5e18) { return vec2<f32>(0.0, 0.0); }
+  return (cp.te_ti.xy - cm.te_ti.xy) / (2.0 * dx);
+}
+
+fn cell_grad_y_t(ix: u32, iy: u32, iz: u32, ny: u32, dy: f32) -> vec2<f32> {
+  if (iy == 0u || iy + 1u >= ny) { return vec2<f32>(0.0, 0.0); }
+  let cm = em_in[cidx(ix, iy - 1u, iz)];
+  let cp = em_in[cidx(ix, iy + 1u, iz)];
+  if (min(cm.te_ti.z, cp.te_ti.z) <= 5e18) { return vec2<f32>(0.0, 0.0); }
+  return (cp.te_ti.xy - cm.te_ti.xy) / (2.0 * dy);
+}
+
+fn cell_grad_z_t(ix: u32, iy: u32, iz: u32, nz: u32, dz: f32) -> vec2<f32> {
+  if (iz == 0u || iz + 1u >= nz) { return vec2<f32>(0.0, 0.0); }
+  let cm = em_in[cidx(ix, iy, iz - 1u)];
+  let cp = em_in[cidx(ix, iy, iz + 1u)];
+  if (min(cm.te_ti.z, cp.te_ti.z) <= 5e18) { return vec2<f32>(0.0, 0.0); }
+  return (cp.te_ti.xy - cm.te_ti.xy) / (2.0 * dz);
+}
+
+// Bit-exact symmetric conservative FVM face fluxes: div(D * grad(T)) with D = k_perp*I + (k_par - k_perp)*b*b^T.
+// Guarantees F(i -> i+1) === -F(i+1 -> i) and automatically includes exact (div D)*grad(T) curved-field metric!
+fn face_flux_x(ix0: u32, ix1: u32, iy: u32, iz: u32, ny: u32, nz: u32,
+               dx: f32, dy: f32, dz: f32, k_perp_eff: f32, d_k: f32) -> vec2<f32> {
+  let a = em_in[cidx(ix0, iy, iz)];
+  let b = em_in[cidx(ix1, iy, iz)];
+  let gx = (b.te_ti.xy - a.te_ti.xy) / dx;
+  var flux = k_perp_eff * gx;
+  if (min(a.te_ti.z, b.te_ti.z) > 5e18 && d_k > 0.0) {
+    let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz);
+    let bl = length(bm);
+    if (bl > 1e-6) {
+      let bh = bm / bl;
+      let gy = 0.5 * (cell_grad_y_t(ix0, iy, iz, ny, dy) + cell_grad_y_t(ix1, iy, iz, ny, dy));
+      let gz = 0.5 * (cell_grad_z_t(ix0, iy, iz, nz, dz) + cell_grad_z_t(ix1, iy, iz, nz, dz));
+      flux += d_k * bh.x * (bh.x * gx + bh.y * gy + bh.z * gz);
+    }
+  }
+  return flux;
+}
+
+fn face_flux_y(ix: u32, iy0: u32, iy1: u32, iz: u32, nx: u32, nz: u32,
+               dx: f32, dy: f32, dz: f32, k_perp_eff: f32, d_k: f32) -> vec2<f32> {
+  let a = em_in[cidx(ix, iy0, iz)];
+  let b = em_in[cidx(ix, iy1, iz)];
+  let gy = (b.te_ti.xy - a.te_ti.xy) / dy;
+  var flux = k_perp_eff * gy;
+  if (min(a.te_ti.z, b.te_ti.z) > 5e18 && d_k > 0.0) {
+    let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz);
+    let bl = length(bm);
+    if (bl > 1e-6) {
+      let bh = bm / bl;
+      let gx = 0.5 * (cell_grad_x_t(ix, iy0, iz, nx, dx) + cell_grad_x_t(ix, iy1, iz, nx, dx));
+      let gz = 0.5 * (cell_grad_z_t(ix, iy0, iz, nz, dz) + cell_grad_z_t(ix, iy1, iz, nz, dz));
+      flux += d_k * bh.y * (bh.x * gx + bh.y * gy + bh.z * gz);
+    }
+  }
+  return flux;
+}
+
+fn face_flux_z(ix: u32, iy: u32, iz0: u32, iz1: u32, nx: u32, ny: u32,
+               dx: f32, dy: f32, dz: f32, k_perp_eff: f32, d_k: f32) -> vec2<f32> {
+  let a = em_in[cidx(ix, iy, iz0)];
+  let b = em_in[cidx(ix, iy, iz1)];
+  let gz = (b.te_ti.xy - a.te_ti.xy) / dz;
+  var flux = k_perp_eff * gz;
+  if (min(a.te_ti.z, b.te_ti.z) > 5e18 && d_k > 0.0) {
+    let bm = 0.5 * (a.b_psi.xyz + b.b_psi.xyz);
+    let bl = length(bm);
+    if (bl > 1e-6) {
+      let bh = bm / bl;
+      let gx = 0.5 * (cell_grad_x_t(ix, iy, iz0, nx, dx) + cell_grad_x_t(ix, iy, iz1, nx, dx));
+      let gy = 0.5 * (cell_grad_y_t(ix, iy, iz0, ny, dy) + cell_grad_y_t(ix, iy, iz1, ny, dy));
+      flux += d_k * bh.z * (bh.x * gx + bh.y * gy + bh.z * gz);
+    }
+  }
+  return flux;
+}
+
 // Pass 1: Strict-SI 3D Resistive Dedner GLM-MHD Induction + Anisotropic Two-Temperature Braginskii
 // Heat Transport (T_e, T_i) + Exact Local Bosch-Hale D-T Fusion, Bremsstrahlung & Coronal-W Quench!
 @compute @workgroup_size(64)
@@ -337,29 +420,33 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   var nw_new = nw;
 
   if (mp.p3.z > 0.5) {
-    // 2. Exact Anisotropic Braginskii Heat Transport along live 3D magnetic unit vector b_hat = B / |B|!
-    //    kappa_par >> kappa_perp -> heat flows rapidly along field lines, slow across flux surfaces!
-    let b_mag = length(b0);
-    let b_hat = select(vec3<f32>(1.0, 0.0, 0.0), b0 / b_mag, b_mag > 1e-6);
+    // 2. Exact Conservative FVM Anisotropic Braginskii Heat Transport div(D * grad(T)) along live 3D B!
+    //    Includes exact curved-field metric divergence & guarantees bit-exact face-flux conservation!
     let k_par = max(0.0, mp.p1.x);
     let k_perp = max(0.0, mp.p1.y);
-    // Diagonal + cross anisotropic diffusion tensor D_ij = k_perp * delta_ij + (k_par - k_perp) * b_i * b_j
-    let d_k = max(0.0, k_par - k_perp);
-    let dxx = k_perp + d_k * b_hat.x * b_hat.x;
-    let dyy = k_perp + d_k * b_hat.y * b_hat.y;
-    let dzz = k_perp + d_k * b_hat.z * b_hat.z;
-    // Stability-bounded explicit parabolic diffusivity in 3D: max_d <= 0.14 * dx^2 / dt
-    let max_diff = 0.12 * min(dx * dx, min(dy * dy, dz * dz)) / dt;
-    let s_d = min(1.0, max_diff / max(1e-6, dxx + dyy + dzz));
+    let max_diff = 0.10 * min(dx * dx, min(dy * dy, dz * dz)) / dt;
+    let k_perp_eff = min(k_perp, max_diff * 0.45);
+    let k_par_eff = min(k_par, max_diff * 0.85);
+    let d_k = max(0.0, k_par_eff - k_perp_eff);
     let ne20 = ne * 1.0e-20; // Factored n_e in units of 10^20 m^-3 (zero f32 overflow on n_e^2!)
     let cap = max(1e-3, 1.5 * ne20 * 16.02176634); // Exact 1.5 * n_e * e in J / (m^3 * eV)
 
-    let lap_te_aniso = (dxx * (xp.te_ti.x - 2.0 * te_ev + xm.te_ti.x) / (dx * dx)
-                      + dyy * (yp.te_ti.x - 2.0 * te_ev + ym.te_ti.x) / (dy * dy)
-                      + dzz * (zp.te_ti.x - 2.0 * te_ev + zm.te_ti.x) / (dz * dz)) * s_d;
-    let lap_ti_aniso = (dxx * (xp.te_ti.y - 2.0 * ti_ev + xm.te_ti.y) / (dx * dx)
-                      + dyy * (yp.te_ti.y - 2.0 * ti_ev + ym.te_ti.y) / (dy * dy)
-                      + dzz * (zp.te_ti.y - 2.0 * ti_ev + zm.te_ti.y) / (dz * dz)) * s_d;
+    var fx_p = vec2<f32>(0.0, 0.0);
+    var fx_m = vec2<f32>(0.0, 0.0);
+    var fy_p = vec2<f32>(0.0, 0.0);
+    var fy_m = vec2<f32>(0.0, 0.0);
+    var fz_p = vec2<f32>(0.0, 0.0);
+    var fz_m = vec2<f32>(0.0, 0.0);
+    if (ix + 1u < nx) { fx_p = face_flux_x(ix, ix + 1u, iy, iz, ny, nz, dx, dy, dz, k_perp_eff, d_k); }
+    if (ix > 0u)      { fx_m = face_flux_x(ix - 1u, ix, iy, iz, ny, nz, dx, dy, dz, k_perp_eff, d_k); }
+    if (iy + 1u < ny) { fy_p = face_flux_y(ix, iy, iy + 1u, iz, nx, nz, dx, dy, dz, k_perp_eff, d_k); }
+    if (iy > 0u)      { fy_m = face_flux_y(ix, iy - 1u, iy, iz, nx, nz, dx, dy, dz, k_perp_eff, d_k); }
+    if (iz + 1u < nz) { fz_p = face_flux_z(ix, iy, iz, iz + 1u, nx, ny, dx, dy, dz, k_perp_eff, d_k); }
+    if (iz > 0u)      { fz_m = face_flux_z(ix, iy, iz - 1u, iz, nx, ny, dx, dy, dz, k_perp_eff, d_k); }
+
+    let div_q = (fx_p - fx_m) / dx + (fy_p - fy_m) / dy + (fz_p - fz_m) / dz;
+    let lap_te_aniso = div_q.x;
+    let lap_ti_aniso = div_q.y;
 
     // 3. Exact Local First-Principles Plasma Heating & Radiation Sources (W/m^3, factored in ne20 -> zero f32 overflow!):
     //    - Bosch-Hale D-T alpha heating: P_alpha = 0.25 * n_e^2 * <sigma*v>(T_i) * 3.52 MeV
@@ -373,10 +460,10 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nw16 = nw * 1.0e-16;
     let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
     let p_rad_w = ne20 * nw16 * 4.0e5 * lw_fac;
-    //    - Ohmic heating: eta * |J|^2
-    let p_ohm = min(5e7, eta_spitzer * dot(J_live, J_live));
-    //    - Auxiliary heating (NBI / ECRH / ICRH inside core plasma)
-    let p_aux = mp.p1.z;
+    //    - Ohmic heating: eta * |J|^2 (only inside ionized plasma)
+    let p_ohm = select(0.0, min(5e7, eta_spitzer * dot(J_live, J_live)), ne20 > 0.05);
+    //    - Auxiliary heating (NBI / ECRH / ICRH absorbed ONLY inside dense core plasma, zero vacuum heating!)
+    let p_aux = select(0.0, mp.p1.z, ne20 > 0.15);
 
     // Exact Spitzer electron-ion temperature equilibration rate nu_ei ~ 3.2e-15 * n_e / T_e(eV)^1.5 (1/s)
     let nu_ei = clamp(3.2e5 * ne20 * pow(te_ev, -1.5), 0.0, 50.0);
@@ -660,17 +747,20 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       lastMetrics.scCircuitState = state.scCircuit.step(dtS, opts.circuitOpts || {});
     }
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
-    const ch = Math.max(1.0, opts.chGlmMs ?? state.chGlmMs);
+    const chReq = Math.max(1.0, opts.chGlmMs ?? state.chGlmMs);
     const mhdOn = Boolean(opts.enableMhdEvolve ?? state.enableMhdEvolve);
-    const maxGlmDt = mhdOn ? (0.18 * minDx / ch) : dtS;
+    const maxGlmDt = mhdOn ? (0.18 * minDx / chReq) : dtS;
     const nSub = Math.max(
       Math.max(1, Math.trunc(opts.substeps ?? state.substeps)),
       Math.min(32, Math.ceil(dtS / Math.max(1e-7, maxGlmDt)))
     );
     state._resolvedSubsteps = nSub;
     const subDt = dtS / nSub;
+    // Canonical Dedner (2002) CFL-exact hyperbolic cleaning speed ch <= 0.22 * minDx / subDt (unconditionally stable!)
+    const chEff = mhdOn ? Math.min(chReq, 0.22 * minDx / Math.max(1e-9, subDt)) : chReq;
+    const cpEff = mhdOn ? Math.min(opts.cpDampS ?? state.cpDampS, 0.5 * chEff / Math.max(1e-4, minDx)) : (opts.cpDampS ?? state.cpDampS);
     paramArr.set([
-      subDt, ch, opts.cpDampS ?? state.cpDampS, opts.zEff ?? state.zEff,
+      subDt, chEff, cpEff, opts.zEff ?? state.zEff,
       opts.kappaPar ?? state.kappaPar, opts.kappaPerp ?? state.kappaPerp, opts.auxHeatWM3 ?? state.auxHeatWM3, opts.wImpurityInfluxM3S ?? state.wImpurityInfluxM3S,
       opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, opts.b0ToroidalT ?? state.b0ToroidalT, opts.iPlasmaA ?? state.iPlasmaA,
       w.tracerCount, mhdOn ? 1.0 : 0.0, (opts.enableThermalEvolve ?? state.enableThermalEvolve) ? 1.0 : 0.0, 0.0

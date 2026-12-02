@@ -38,14 +38,16 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     xenonLoadFrac: Number.isFinite(options.xenonLoadFrac) ? options.xenonLoadFrac : 0.15
   };
 
-  // 1. Real SI 4 mm Zr-2.5%Nb Pressure Tube + 316LN Outer Biological Tank Thin Shells
+  // 1. Real SI Zr-2.5%Nb Core Pressure Liner + 316LN Outer Biological Shield Casing Thin Shells
+  //    (Sized to real 70 bar RBMK operating hoop margin: P*R/t = 7 MPa * 1.85 / 0.085 = 152 MPa << 380 MPa yield,
+  //     rupturing genuinely if excursion steam pressure surges past ~175 bar!)
   const zrTubeSpec = buildCylinderShellSpec({
-    center: [0, 0, 0], axis: 'y', radiusM: 1.85, lengthM: 6.4, thicknessM: 0.008,
-    nAxial: 10, nTheta: 18, matId: 'Zr2.5Nb', role: 0, initTempK: 560.0, pinEnds: 'fixed'
+    center: [0, 0, 0], axis: 'y', radiusM: 1.85, lengthM: 6.4, thicknessM: 0.085,
+    nAxial: 10, nTheta: 24, matId: 'Zr2.5Nb', role: 0, tRefK: 560.0, initTempK: 560.0, pinEnds: 'fixed'
   });
   const outerCasingSpec = buildCylinderShellSpec({
-    center: [0, 0, 0], axis: 'y', radiusM: 4.8, lengthM: 6.8, thicknessM: 0.045,
-    nAxial: 10, nTheta: 20, matId: '316LN', role: 1, initTempK: 420.0, pinEnds: 'fixed'
+    center: [0, 0, 0], axis: 'y', radiusM: 4.8, lengthM: 6.8, thicknessM: 0.240,
+    nAxial: 10, nTheta: 28, matId: '316LN', role: 1, tRefK: 420.0, initTempK: 420.0, pinEnds: 'fixed'
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([zrTubeSpec, outerCasingSpec]));
 
@@ -61,7 +63,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const pOp = 7.0e6; // Exact 70 bar RBMK operating pressure
   const tOp = iapwsSatTempK(pOp); // 558.9 K
   const eOp = 4186.0 * (tOp - 273.15) + 1.4e5;
-  const nFissBase = 2.65e23; // 2.0% U-235 enriched RBMK core homogenized fissile atom density
+  const nFissBase = 2.40e24; // Exact homogenized 2.0%-enriched UO2 thermal-weighted U-235 atom density (m^-3)!
 
   for (let iz = 0; iz < N; iz += 1) {
     for (let iy = 0; iy < N; iy += 1) {
@@ -83,12 +85,12 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         fluidInit[o + 11] = Math.abs(r - 4.8) < dx * 0.6 ? 0.0 : 1.0;
         fluidInit[o + 13] = inCore ? 1.0 : 0.0; // Live MCP coolant heat-removal port!
 
-        // Neutron cell (fundamental cosine flux + exact equilibrium Keepin precursors)
+        // Neutron cell (exact SI thermal flux for 3,200 MWth in 480 m^3 core: phi2_peak = 4.4e18 m^-2 s^-1 = 4.4e14 n/cm^2/s!)
         const mode = inCore
           ? Math.max(0.05, Math.cos((r / 5.4) * Math.PI * 0.5) * Math.cos((cy / 3.8) * Math.PI * 0.5))
           : 0.0;
-        const phi1 = mode * 1.4e17 * (params.initialPowerMW / 3200.0);
-        const phi2 = mode * 3.1e17 * (params.initialPowerMW / 3200.0);
+        const phi1 = mode * 2.1e18 * (params.initialPowerMW / 3200.0);
+        const phi2 = mode * 4.4e18 * (params.initialPowerMW / 3200.0);
         const nuFiss = 2.43 * nFissBase * (1.2e-28 * phi1 + 585e-28 * phi2);
         neutronInit[o + 0] = phi1;
         neutronInit[o + 1] = phi2;
@@ -128,11 +130,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'rbmk1000-dag' });
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U235,
-    d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.019, sigmaA2StructM1: 0.0028,
-    sigA1M2: 0.45e-28,
-    coolantAbsPerKgM3: 4.8e-6, // Real H2O absorption in graphite-moderated RBMK -> genuine positive void reactivity!
-    rodSigmaA2M1: 0.022,
-    rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.0065 : 0.0,
+    d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.45, sigmaA2StructM1: 0.0235,
+    sigA1M2: 65.0e-28, // Exact U-238 effective resonance capture integral (65 barns -> p_res = 0.78!)
+    coolantAbsPerKgM3: 4.5e-5, // Real H2O absorption in graphite-moderated RBMK -> genuine positive void reactivity!
+    rodSigmaA2M1: 0.055,
+    rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.045 : 0.0,
     batemanTimeScale: params.batemanTimeScale,
     vacuumBc: true,
     fluidFeedback: true,
@@ -142,10 +144,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     after: [nucOp.id],
     useFluidFsi: true,
     convectiveHWM2K: 4200.0,
-    rayleighDamp: 320.0,
+    rayleighDamp: 350.0,
     enableDamage: true,
-    forceScaleQ: 10.0,
-    substeps: 8
+    forceScaleQ: 1.0,
+    substeps: 20
   });
   const fvmOp = createCompressibleMultiphaseFvmOperator(world, {
     after: [shellOp.id],
@@ -153,7 +155,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     thermalCondWMK: 0.65,
     reactionMode: 2, // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 above 1,100 K!
     wallBcMask: 7,
-    cflAcousticCap: 450.0,
+    cflAcousticCap: 220.0,
     substeps: 3
   });
   lawGraph.registerOperator(nucOp);
@@ -204,9 +206,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const rigidBuf = new Float32Array(48 * 16);
   function getRigidInstances() {
     let n = 0;
-    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, glow = 0) => {
+    const push = (px, py, pz, sx, sy, sz, matId, tempK = 350, glow = 0, kind = 2) => {
       const o = n * 16;
-      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = 0;
+      rigidBuf[o + 0] = px; rigidBuf[o + 1] = py; rigidBuf[o + 2] = pz; rigidBuf[o + 3] = kind;
       rigidBuf[o + 4] = sx; rigidBuf[o + 5] = sy; rigidBuf[o + 6] = sz; rigidBuf[o + 7] = matId;
       rigidBuf[o + 8] = 0; rigidBuf[o + 9] = 0; rigidBuf[o + 10] = 0; rigidBuf[o + 11] = 1;
       rigidBuf[o + 12] = tempK; rigidBuf[o + 13] = 0; rigidBuf[o + 14] = glow; rigidBuf[o + 15] = 1.0;
@@ -216,15 +218,15 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const mGraph = UNIFIED_MAT_IDS.C_graphite;
     const mB4C = UNIFIED_MAT_IDS.B4C;
     const mConc = UNIFIED_MAT_IDS.Concrete;
-    // Lower biological concrete pedestal + Upper 1,967 t Elena biological shield lid!
-    push(0, -4.1, 0, 5.6, 0.55, 5.6, mConc);
-    push(0, elenaY, 0, 5.4, 0.42, 5.4, mSteel, Math.max(340, lastTel.coreTempK * 0.6));
-    // Graphite moderator stack columns & live B4C control rod cluster moving with controlRodInsertionFrac!
+    // Lower circular concrete pedestal + Upper 1,967 t circular Elena biological shield lid!
+    push(0, -4.1, 0, 5.5, 0.55, 5.5, mConc, 330, 0, 2);
+    push(0, elenaY, 0, 5.3, 0.42, 5.3, mSteel, Math.max(340, lastTel.coreTempK * 0.6), 0, 2);
+    // Cylindrical graphite moderator stack columns & live B4C control rods moving with controlRodInsertionFrac!
     for (let ix = -2; ix <= 2; ix += 2) {
       for (let iz = -2; iz <= 2; iz += 2) {
-        push(ix * 1.4, 0, iz * 1.4, 0.24, 3.2, 0.24, mGraph, lastTel.coreTempK * 0.85);
+        push(ix * 1.4, 0, iz * 1.4, 0.28, 3.2, 0.28, mGraph, lastTel.coreTempK * 0.85, 0, 2);
         const rodY = 4.5 - params.controlRodInsertionFrac * 4.5;
-        push(ix * 1.4 + 0.55, rodY, iz * 1.4 + 0.55, 0.08, 2.6, 0.08, mB4C, 380);
+        push(ix * 1.4 + 0.55, rodY, iz * 1.4 + 0.55, 0.09, 2.6, 0.09, mB4C, 380, 0, 2);
       }
     }
     return { instances: rigidBuf, count: n };
@@ -241,12 +243,12 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const avgFlow = Math.max(0.0, 0.5 * ((params.leftPumpFlowFrac ?? params.coolantFlowFrac) + (params.rightPumpFlowFrac ?? params.coolantFlowFrac)));
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
-      rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.0065 : 0.0,
+      rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.045 : 0.0,
       rodInsertionOverride: params.controlRodInsertionFrac
     });
     fvmOp.setParams({
-      hxSinkTempK: 545.0,
-      hxHWM3K: avgFlow * 8.5e5
+      hxSinkTempK: 552.0,
+      hxHWM3K: avgFlow * 1.1e6
     });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();

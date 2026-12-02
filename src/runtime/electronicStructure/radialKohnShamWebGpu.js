@@ -1327,8 +1327,8 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
   const n = Math.min(RADIAL_KS_WEBGPU_GRID_N, Math.max(64, Math.floor(gridPointsN)));
   const funcNorm = String(functional || 'pbe').toLowerCase();
   const usePbe = funcNorm === 'bare' ? 2 : (funcNorm === 'pbe' ? 1 : 0);
-  // useRel = 2 -> Full 4-Component Radial Dirac-KS (coupled G/F spinors + non-perturbative j = l +- 1/2)
-  // useRel = 1 -> Scalar relativistic Koelling-Harmon (+ small component norm)
+  // useRel = 2 -> Pauli-ZORA/Darwin scalar relativistic + perturbative spin-orbit splitting (j = l +- 1/2)
+  // useRel = 1 -> Scalar relativistic Pauli-ZORA/Koelling-Harmon (+ small component norm estimate)
   // useRel = 0 -> Non-relativistic Schrodinger log-grid
   const useRel = scalarRelativistic ? (spinOrbit ? 2 : 1) : 0;
   const rNucBohr = Math.max(0, Number(nuclearChargeRadiusBohr) || 0);

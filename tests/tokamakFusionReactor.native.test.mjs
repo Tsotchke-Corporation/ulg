@@ -30,6 +30,7 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(`console.error: ${m.text()}`); });
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const gpuProof = await page.evaluate(async () => {
@@ -141,6 +142,7 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
     const uiPage = await uiCtx.newPage();
     const uiErrors = [];
     uiPage.on('pageerror', (e) => uiErrors.push(String(e).slice(0, 300)));
+    uiPage.on('console', (m) => { if (m.type() === 'error') uiErrors.push(`console.error: ${m.text()}`); });
 
     await uiPage.goto(`${BASE_URL}tokamak.html`, { waitUntil: 'load', timeout: 60_000 });
     await uiPage.waitForFunction(() => Boolean(window.__ulgTokamakDemo), { timeout: 30_000 });

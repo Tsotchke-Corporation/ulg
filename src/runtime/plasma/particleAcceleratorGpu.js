@@ -160,6 +160,7 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
     setRuntimeParams(patch = {}) {
       if (patch.collidingMode !== undefined) collidingMode = Boolean(patch.collidingMode);
       assembly.setParams(patch);
+      lastMapped = mapTelemetry(assembly.getTelemetry());
     },
     setParams(patch = {}) { this.setRuntimeParams(patch); },
     getStateParams: () => ({

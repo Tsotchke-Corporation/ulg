@@ -47,8 +47,10 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   });
   const shellCompiled = compileUnifiedShellAssembly(vesselSpec);
 
-  // 2. ActiveGrid3D (8x12x8): Upper Core (y >= -0.7) + Solid Freeze Plug (y in [-1.25, -0.7)) + 1 atm Argon Dump Tank (y < -1.25)
-  const nx = 8, ny = 12, nz = 8;
+  // 2. ActiveGrid3D (9x12x9): Upper Core (y >= -0.7) + 1-Cell Center Freeze Plug Throat (ix=4, iy=3, iz=4)
+  //    + 1 atm Argon Dump Tank (y < -1.25). Odd 9x9 horizontal grid gives a realistic single-cell center
+  //    drain-pipe throat (~0.24 m^2, 216 kg) rather than a 4-cell 1,100 kg block, eliminating any 394 MW blower leak!
+  const nx = 9, ny = 12, nz = 9;
   const nCells = nx * ny * nz;
   const minM = [-2.2, -2.6, -2.2];
   const maxM = [2.2, 2.6, 2.2];
@@ -71,11 +73,11 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         const cz = minM[2] + (iz + 0.5) * dz;
         const r = Math.hypot(cx, cz);
         const inCore = cy >= -0.7 && cy <= 2.3 && r < 1.5;
-        const inPlug = cy >= -1.25 && cy < -0.7 && r < 0.55;
+        const inPlug = iy === 3 && ix === 4 && iz === 4;
         const inDump = cy < -1.25 && r < 1.95;
         const o = ((iz * ny + iy) * nx + ix) * 16;
 
-        // Freeze Plug ALWAYS starts SOLID at 620 K (melts strictly from passive decay heat when blower cuts off!)
+        // Freeze Plug starts SOLID at 715 K (ORNL MSRE operating subcooling ~20 K below 734.6 K melting point)
         const openCell = (inCore || inPlug || inDump) ? 1.0 : 0.0;
         let T = 620.0;
         let rho = 0.78;
@@ -88,7 +90,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
           eInt = eFromT(T);
           fLiq = T > FLIBE_MELT_K ? 1.0 : 0.0;
         } else if (inPlug) {
-          T = 620.0; // Strictly solid below 734.6 K!
+          T = 715.0; // Strictly solid below 734.6 K!
           rho = 2413.0 - 0.488 * T;
           eInt = eFromT(T);
           fLiq = 0.0;
@@ -111,11 +113,12 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 11] = openCell;
         // aux.y = 1.0 -> Freeze Plug air blower HX port; aux.y = 2.0 -> Core primary HX & upward salt pump!
         fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : 0.0);
-        // ZERO hardcoded external blowtorch heater inside non-fissile Freeze Plug!
+        // ZERO hardcoded external blowtorch heater inside Freeze Plug!
         fluidInit[o + 14] = 0.0;
-        // aux.w = conservative thin-wall Hastelloy-N Freeze Plug neck Fourier conductance (W/(m*K)),
-        // conducting heat strictly conservatively from the live hot core salt above ONLY when salt is present!
-        fluidInit[o + 15] = inPlug ? 5.5e5 : 0.0;
+        // aux.w = conservative turbulent molten-salt / Hastelloy-N pipe convective conductance (h_conv ~ 20 kW/m^2K -> k_face = h*dy = 8,600 W/(m*K)):
+        // Normal-operation core leak is only ~0.95 MW (~0.38% of 250 MWth; bottom core cell stays >900 K molten!),
+        // yet passive blackout heating melts the 715 K solid plug cleanly through 734.6 K!
+        fluidInit[o + 15] = inPlug ? 8600.0 : 0.0;
         if (openCell > 0.5) {
           initTotalMass += rho;
           if (iy < ySplit) initLowerMass += rho;
@@ -247,18 +250,19 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   }
 
   async function step({ dtMacroS = 0.12, readTelemetry = false } = {}) {
-    const dt = Math.max(1e-4, Math.min(0.25, Number(dtMacroS) || 0.12));
+    const dt = Math.max(1e-4, Math.min(1.0, Number(dtMacroS) || 0.12));
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
       xeSpargeRateS: Math.max(0.0, params.xeSpargeRate) * 2.5e-3
     });
-    // Blower ON cools Freeze Plug (aux.y=1) below 734.6 K on GPU; Blower OFF (hxHWM3K=0) lets strictly
-    // conservative core-salt Fourier conduction melt the solid 620 K plug genuinely through 734.6 K!
-    // Meanwhile core HX (`hxCoreHWM3K`) & upward salt pump (`pumpAccelYMs2`) drive core cells (`aux.y=2`)!
+    // Blower ON (`8.5e4 W/m^3K`, ~1.1 MW air-blast cooler vs 250 MW core) holds Freeze Plug solid ~700 K < 734.6 K
+    // while keeping core bottom iy=4 > 900 K molten; Blower OFF lets conservative core-salt transfer melt plug cleanly!
+    // Core Primary HX scales with live `saltPumpFlowFrac` (loss of primary salt pumps cuts forced HX rejection to 0!)
+    // and is balanced at exact 250 MW steady-state across the 20.9 m^3 core (140 * 250 * 20.9 * 340 = 249 MW)!
     fvmOp.setParams({
       hxSinkTempK: 580.0,
-      hxHWM3K: params.freezePlugCoolingOn ? 9.0e6 : 0.0,
-      hxCoreHWM3K: Math.max(0.0, params.hxRemovalMW) * 600.0,
+      hxHWM3K: params.freezePlugCoolingOn ? 8.5e4 : 0.0,
+      hxCoreHWM3K: Math.max(0.0, params.saltPumpFlowFrac) * Math.max(0.0, params.hxRemovalMW) * 140.0,
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0
     });
@@ -280,12 +284,17 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     triggerStationBlackout() {
       params.saltPumpFlowFrac = 0.0;
       params.freezePlugCoolingOn = false;
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
     },
     triggerFreezePlugDrain() {
-      // Simply cuts the Freeze Plug air blower — real passive decay heat melts the solid plug on GPU!
+      // Simply cuts the Freeze Plug air blower — real passive core-salt heat melts the solid plug on GPU!
       params.freezePlugCoolingOn = false;
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
     },
-    setParams(patch = {}) { Object.assign(params, patch); },
+    setParams(patch = {}) {
+      Object.assign(params, patch);
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+    },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {

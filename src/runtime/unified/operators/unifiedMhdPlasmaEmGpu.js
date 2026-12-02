@@ -313,14 +313,27 @@ fn cell_cap_j_m3_ev(ne_raw: f32, ne_scale: f32) -> f32 {
   return max(1e-4, 1.5 * ne20 * 16.02176634); // Exact 1.5 * n_e * e in J / (m^3 * eV)
 }
 
-// Live orthogonal toroidal/poloidal B-field scaling so runtime B0, I_p (Tokamak), and iota_edge (Stellarator)
-// controls physically drive Braginskii field-line pitch, J = curl(B)/mu0 Ohmic heating, and RK2 alpha orbits!
+fn grid_center_m() -> vec3<f32> {
+  return grid.origin_dt.xyz + 0.5 * vec3<f32>(f32(grid.dims.x), f32(grid.dims.y), f32(grid.dims.z)) * grid.spacing_g.xyz;
+}
+
+// Translation-invariant live toroidal/poloidal (Tokamak) & toroidal/helical-harmonic (Stellarator) B scaling:
+// - Tokamak (Np == 0): scales toroidal B_phi by b_scale and plasma-current B_pol by pol_scale (I_p).
+// - Stellarator (Np > 0): decomposes exact curl-free vacuum potential field B = B_tor0 + B_hel where
+//   B_tor0 = (B_ref * R0 / R) * e_phi and B_hel = grad(Phi_helical), so ANY runtime (B0, iotaEdge)
+//   preserves curl(B) === 0 (I_p === 0) AND closed nested rotating elliptical flux surfaces!
 fn scale_b_tor_pol(b_raw: vec3<f32>, p: vec3<f32>, b_scale: f32, pol_scale: f32) -> vec3<f32> {
-  let r_xz = length(vec2<f32>(p.x, p.z));
+  let q = p - grid_center_m();
+  let r_xz = length(vec2<f32>(q.x, q.z));
   if (mp.p2.x <= 0.2 || r_xz < 1e-4) {
     return b_raw * b_scale;
   }
-  let e_phi = vec3<f32>(-p.z / r_xz, 0.0, p.x / r_xz);
+  let e_phi = vec3<f32>(-q.z / r_xz, 0.0, q.x / r_xz);
+  if (mp.p2.w > 0.5 && mp.p4.w > 1e-4) {
+    let b_tor0 = (mp.p4.w * mp.p2.x / max(0.2, r_xz)) * e_phi;
+    let b_hel = b_raw - b_tor0;
+    return b_tor0 * b_scale + b_hel * pol_scale;
+  }
   let b_tor = dot(b_raw, e_phi) * e_phi;
   let b_pol = b_raw - b_tor;
   return b_tor * b_scale + b_pol * pol_scale;
@@ -511,7 +524,10 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dBy_dx = (bx_p_s.y - bx_m_s.y) / (2.0 * dx);
   let dBx_dy = (by_p_s.x - by_m_s.x) / (2.0 * dy);
   let curl_b = vec3<f32>(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy);
-  let J_live = curl_b / MU0_SI;
+  // Vacuum current-free Stellarator (Np > 0, B = grad(Phi_m)) has exact analytical curl(B) === 0 (I_p === 0):
+  // do not inject coarse-grid finite-difference aliasing into Ohmic heating!
+  let is_vacuum_stellarator = mp.p2.w > 0.5;
+  let J_live = select(curl_b / MU0_SI, vec3<f32>(0.0), is_vacuum_stellarator);
 
   // Exact Spitzer plasma resistivity eta(T_e) = 5.2e-5 * Z_eff * ln(Lambda) * T_e(eV)^(-3/2) Ohm*m
   let te_ev = max(5.0, c0.te_ti.x);
@@ -526,7 +542,7 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   var b_new = b0;
   var psi_new = psi0;
 
-  if (mp.p3.y > 0.5) {
+  if (mp.p3.y > 0.5 && !is_vacuum_stellarator) {
     // 1. Exact CFL-bounded Dedner GLM divergence cleaning + conducting-plasma Spitzer resistive diffusion:
     //    dB/dt = -grad(psi) + (eta/mu0) * lap(B) [conducting plasma only; external vacuum coil field has J=0!],
     //    d(psi)/dt = -ch^2 * div(B) - damp * psi
@@ -546,8 +562,9 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
                 + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
                 + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
-    // Only ionized conducting plasma (ne > 1e18) has Spitzer resistive diffusion; vacuum coil bore has J_plasma = 0!
-    let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18);
+    // Only current-carrying Tokamak plasma (Np == 0, ne > 1e18) has Spitzer resistive diffusion of B_pol;
+    // external superconducting vacuum Stellarator modular coils (Np > 0, I_p === 0) do NOT resistively decay inside plasma!
+    let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 1e18 && mp.p2.w <= 0.5);
     let d_glm = 0.22 * ch * min_dx;
 
     b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
@@ -661,9 +678,10 @@ fn eval_gc_deriv(p: vec3<f32>, v_par: f32, mu_norm: f32, b_scale: f32, h_grad: f
   let B = sample_b_trilinear(p, b_scale);
   let b_mag = length(B);
   if (b_mag < 0.02) {
-    // Unmagnetized / quenched null-field ballistic escape along instantaneous tangent!
-    let r_xy = max(1e-3, length(vec2<f32>(p.x, p.z)));
-    let out_dir = normalize(vec3<f32>(p.x / r_xy, 0.25, p.z / r_xy));
+    // Unmagnetized / quenched null-field ballistic escape along instantaneous radial-outward vector (translation-invariant)!
+    let q = p - grid_center_m();
+    let r_xy = max(1e-3, length(vec2<f32>(q.x, q.z)));
+    let out_dir = normalize(vec3<f32>(q.x / r_xy, 0.25, q.z / r_xy));
     return vec4<f32>(out_dir * max(2.0e6, abs(v_par)), 0.0);
   }
   let b_hat = B / b_mag;
@@ -735,19 +753,20 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     v_par = v_par_next;
 
-    // Real 3D toroidal/helical vessel wall aperture check (rotates with Np stellarator twist; ZERO respawn!)
+    // Real translation-invariant 3D toroidal/helical vessel wall aperture check (rotates with Np stellarator twist; ZERO respawn!)
     if (r_maj > 0.2) {
-      let r_cyl = length(vec2<f32>(p.x, p.z));
+      let q_ap = p - grid_center_m();
+      let r_cyl = length(vec2<f32>(q_ap.x, q_ap.z));
       let dr = r_cyl - r_maj;
       let np_f = mp.p2.w;
       var u_loc = dr;
-      var v_loc = p.y;
+      var v_loc = q_ap.y;
       if (np_f > 0.5) {
-        let tw = 0.5 * np_f * atan2(p.z, p.x);
+        let tw = 0.5 * np_f * atan2(q_ap.z, q_ap.x);
         let ct = cos(tw);
         let st = sin(tw);
-        u_loc = dr * ct + p.y * st;
-        v_loc = -dr * st + p.y * ct;
+        u_loc = dr * ct + q_ap.y * st;
+        v_loc = -dr * st + q_ap.y * ct;
       }
       let dr_n = u_loc / (a_min * 1.18);
       let dy_n = v_loc / (a_min * kappa_e * 1.18);
@@ -837,11 +856,19 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 
     if (ix > 0u && ix + 1u < nx && iy > 0u && iy + 1u < ny && iz > 0u && iz + 1u < nz) {
-      let div_b = (em_in[cidx(ix + 1u, iy, iz)].b_psi.x - em_in[cidx(ix - 1u, iy, iz)].b_psi.x) / (2.0 * dx)
-                + (em_in[cidx(ix, iy + 1u, iz)].b_psi.y - em_in[cidx(ix, iy - 1u, iz)].b_psi.y) / (2.0 * dy)
-                + (em_in[cidx(ix, iy, iz + 1u)].b_psi.z - em_in[cidx(ix, iy, iz - 1u)].b_psi.z) / (2.0 * dz);
-      divb_sum += abs(div_b) * b_scale * min(dx, min(dy, dz));
-      b_sum += length(c0.b_psi.xyz) * b_scale;
+      let pol_s = max(1e-4, mp.p2.z);
+      let bxp = scale_b_tor_pol(em_in[cidx(ix + 1u, iy, iz)].b_psi.xyz, cell_center_m(ix + 1u, iy, iz), b_scale, pol_s);
+      let bxm = scale_b_tor_pol(em_in[cidx(ix - 1u, iy, iz)].b_psi.xyz, cell_center_m(ix - 1u, iy, iz), b_scale, pol_s);
+      let byp = scale_b_tor_pol(em_in[cidx(ix, iy + 1u, iz)].b_psi.xyz, cell_center_m(ix, iy + 1u, iz), b_scale, pol_s);
+      let bym = scale_b_tor_pol(em_in[cidx(ix, iy - 1u, iz)].b_psi.xyz, cell_center_m(ix, iy - 1u, iz), b_scale, pol_s);
+      let bzp = scale_b_tor_pol(em_in[cidx(ix, iy, iz + 1u)].b_psi.xyz, cell_center_m(ix, iy, iz + 1u), b_scale, pol_s);
+      let bzm = scale_b_tor_pol(em_in[cidx(ix, iy, iz - 1u)].b_psi.xyz, cell_center_m(ix, iy, iz - 1u), b_scale, pol_s);
+      let b_self = scale_b_tor_pol(c0.b_psi.xyz, cell_center_m(ix, iy, iz), b_scale, pol_s);
+      let div_b = (bxp.x - bxm.x) / (2.0 * dx)
+                + (byp.y - bym.y) / (2.0 * dy)
+                + (bzp.z - bzm.z) / (2.0 * dz);
+      divb_sum += abs(div_b) * min(dx, min(dy, dz));
+      b_sum += length(b_self);
       interior_cnt += 1.0;
     }
   }

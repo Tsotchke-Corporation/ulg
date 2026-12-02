@@ -184,8 +184,11 @@ export function createTokamakFusionSessionWebGpu(device, options = {}) {
       lastMapped = mapTelemetry(assembly.getTelemetry());
       return lastMapped;
     },
-    setRuntimeParams(patch = {}) { assembly.setParams(patch); },
-    setParams(patch = {}) { assembly.setParams(patch); },
+    setRuntimeParams(patch = {}) {
+      assembly.setParams(patch);
+      lastMapped = mapTelemetry(assembly.getTelemetry());
+    },
+    setParams(patch = {}) { this.setRuntimeParams(patch); },
     getStateParams: () => ({ ...assembly.getStateParams(), allowRespawn: false }),
     getTelemetry: () => ({ ...lastMapped }),
     attachBiotSavartGrid() {},

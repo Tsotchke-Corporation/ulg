@@ -100,7 +100,7 @@ export const UNIFIED_BEAM_ABI_WGSL = /* wgsl */ `
 // Canonical 6D relativistic accelerator coordinates in strict SI:
 //   pos6d = (x [m], px [rad], y [m], py [rad])
 //   long6d = (z [m], delta = dP/P0, s_ring [m], alive [1/0])
-//   stats = (turns, lost_energy_j, rad_loss_ev, bunch_id)
+//   stats = (turns, step_lost_energy_j, rad_loss_ev, cum_lost_energy_j)
 struct UnifiedBeamParticle {
   pos6d: vec4<f32>,
   long6d: vec4<f32>,

@@ -173,6 +173,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       if (Number.isFinite(patch.coolantPumpFlowFrac)) mapped.coolantFlowFrac = patch.coolantPumpFlowFrac;
       mapped.scramDesign = graphiteTippedRods ? '1986-graphite-tip' : 'post-1986-baz';
       assembly.setParams(mapped);
+      lastMapped = mapTelemetry(assembly.getTelemetry());
     },
     setParams(patch = {}) { this.setRuntimeParams(patch); },
     getStateParams: () => {

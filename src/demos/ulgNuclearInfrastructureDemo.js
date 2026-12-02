@@ -209,7 +209,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     name: 'RBMK-1000 Nominal Steam Cycle (3,200 MWth)',
     tag: 'IAPWS-97 FVM',
     summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Unified 10×10×10 2-Group Implicit Neutronics + IAPWS-97 70-bar FVM Steam + Kirchhoff–Love Zr-2.5%Nb pressure tubes! Raise or lower control rods and monitor live 3D SKALA flux & void.',
-    rodInsertionFrac: 0.64, coolantPumpFlowFrac: 1.0, condenserTempK: 180.0,
+    rodInsertionFrac: 0.64, coolantPumpFlowFrac: 1.0, condenserTempK: 310.0,
     initialPowerMW: 3200.0, initialXenonNorm: 0.55, initialVoidFrac: 0.18, initialFuelTempK: 920.0,
     autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
@@ -219,7 +219,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     name: 'April 26 Low-Power Xenon-135 Pit (260 MWth)',
     tag: 'Xe PIT · ORM LOW',
     summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM, AR OFF). Manually raise/lower rods, trip the Main Circulation Pumps, or press AZ-5 Scram (with 1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
-    rodInsertionFrac: 0.08, coolantPumpFlowFrac: 0.65, condenserTempK: 230.0,
+    rodInsertionFrac: 0.08, coolantPumpFlowFrac: 0.65, condenserTempK: 310.0,
     initialPowerMW: 260.0, initialXenonNorm: 1.55, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
@@ -358,7 +358,6 @@ function parseUrlOverrides() {
     cfg.plasmaCurrentMA = num('Ip', base.plasmaCurrentMA);
     cfg.electronDensity1e20 = num('ne', base.electronDensity1e20);
     cfg.auxHeatingMW = num('Paux', base.auxHeatingMW);
-    if (sp.has('respawn')) cfg.allowRespawn = sp.get('respawn') !== '0';
   }
   if (cfg.cutawayDeg !== undefined) {
     cfg.cutawayDeg = num('cutaway', cfg.cutawayDeg);
@@ -595,7 +594,8 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
 
   if (sample && sample.length >= ACCELERATOR_PARTICLE_STRIDE_FLOATS) {
     // Canonical UnifiedBeamParticle layout (12 floats):
-    //   [x_m, px, y_m, py, z_m, delta, s_ring, alive, turns, lostJ, radEv, bunchId]
+    //   [x_m, px, y_m, py, z_m, delta, s_ring, alive, turns, stepLostJ, radEv, cumLostJ]
+    // Counter-rotating rings: Beam 1 = even index (i & 1 === 0, +s), Beam 2 = odd index (i & 1 === 1, -s)!
     const n = Math.floor(sample.length / ACCELERATOR_PARTICLE_STRIDE_FLOATS);
     const rPipe = 0.022;
     for (let i = 0; i < n; i += 1) {
@@ -603,10 +603,10 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
       const dxNorm = Math.max(-1.15, Math.min(1.15, sample[o + 0] / rPipe));
       const dyNorm = Math.max(-1.15, Math.min(1.15, sample[o + 2] / rPipe));
       const alive = sample[o + 7];
-      const bunchId = sample[o + 11];
+      const isBeam2 = (i & 1) === 1;
       const px = cx + dxNorm * rad;
       const py = cy - dyNorm * rad;
-      ctx.fillStyle = alive < 0.5 ? '#fb923c' : (bunchId < 0.5 ? 'rgba(56,189,248,0.85)' : 'rgba(244,114,182,0.85)');
+      ctx.fillStyle = alive < 0.5 ? '#fb923c' : (isBeam2 ? 'rgba(244,114,182,0.85)' : 'rgba(56,189,248,0.85)');
       ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
     }
   }
@@ -867,7 +867,6 @@ export async function bootNuclearInfrastructureDemo() {
   let activeFacility = initialCfg.facility;
   let activePresetId = initialCfg.id;
   let cutawayDeg = initialCfg.cutawayDeg ?? 250;
-  let showFieldLines = true;
   let showNeutrons = true;
   let mainLights = initialCfg.mainLights !== undefined ? Boolean(initialCfg.mainLights) : true;
   let fidelityScaleMode = initialCfg.fidelityScale || 'auto';
@@ -875,7 +874,8 @@ export async function bootNuclearInfrastructureDemo() {
   let simulateMachineMaterials = initialCfg.simulateMachineMaterials !== undefined
     ? Boolean(initialCfg.simulateMachineMaterials)
     : true;
-  let showMachineOverlay = true;
+  // Boot in authentic ULG Gate 1-2 Cook-Torrance GGX PBR vessel materials (Stress X-Ray is opt-in!)
+  let showMachineOverlay = false;
   let showFeaStressMesh = false;
   let operatorTargetFieldT = Number(initialCfg.toroidalFieldB0T ?? initialCfg.dipoleFieldT ?? 0);
   let paused = false;
@@ -916,25 +916,28 @@ export async function bootNuclearInfrastructureDemo() {
     }
   }
 
+  function resolveUnifiedTierCounts(tierId) {
+    if (tierId === 'mobile-compact') return { tracers: 256, beam: 1024 };
+    if (tierId === 'balanced') return { tracers: 512, beam: 2048 };
+    if (tierId === 'workstation') return { tracers: 1024, beam: 4096 };
+    return { tracers: 2048, beam: 8192 };
+  }
+
   function createSessionForConfig(cfg) {
-    const picN = fidelityCfg.picParticles;
+    const tierCounts = resolveUnifiedTierCounts(fidelityCfg.id);
     if (cfg.facility === 'tokamak') {
-      return createTokamakFusionSessionWebGpu(device, { particleCount: picN, ...cfg });
+      return createTokamakFusionSessionWebGpu(device, { tracerCount: tierCounts.tracers, ...cfg });
     }
     if (cfg.facility === 'stellarator') {
-      return createStellaratorFusionSessionWebGpu(device, { particleCount: picN, ...cfg });
+      return createStellaratorFusionSessionWebGpu(device, { tracerCount: tierCounts.tracers, ...cfg });
     }
     if (cfg.facility === 'accelerator') {
-      return createParticleAcceleratorSessionWebGpu(device, { particleCount: picN, ...cfg });
+      return createParticleAcceleratorSessionWebGpu(device, { particleCount: tierCounts.beam, ...cfg });
     }
     if (cfg.facility === 'rbmk') {
-      return createRbmkFissionDynamicsSessionWebGpu(device, {
-        compactMobile: fidelityCfg.rbmkCompact,
-        flowParticleCount: Math.min(49152, fidelityCfg.picParticles),
-        ...cfg
-      });
+      return createRbmkFissionDynamicsSessionWebGpu(device, { ...cfg });
     }
-    return createThoriumMsrSessionWebGpu(device, { particleCount: picN, ...cfg });
+    return createThoriumMsrSessionWebGpu(device, { ...cfg });
   }
 
   function isMagneticFacility(fac) {
@@ -1199,10 +1202,15 @@ export async function bootNuclearInfrastructureDemo() {
     const mSt = buildUnifiedMachineSummary(activeFacility, session);
     const isMag = mSt.isMagneticMachine;
     const autoTierLabel = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
+    const world = session?.getWorld?.();
+    const liveGridCells = world?.grid?.cellCount || 0;
+    const liveParticleLabel = activeFacility === 'accelerator'
+      ? `${world?.beamParticleCount || 0} beam`
+      : ((activeFacility === 'tokamak' || activeFacility === 'stellarator')
+        ? `${world?.tracerCount || 0} α`
+        : `${liveGridCells} cells`);
     if (capBadgeEl) {
-      const picK = Math.round(fidelityCfg.picParticles / 1024);
-      const elemK = (mSt.elementCount / 1000).toFixed(1);
-      capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase()} · ${picK}k/${elemK}k`;
+      capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase()} · ${liveParticleLabel} · ${mSt.elementCount} tri`;
     }
 
     const hwSummary = document.createElement('div');
@@ -1211,12 +1219,13 @@ export async function bootNuclearInfrastructureDemo() {
       ? `PeerCompute: ${capProfile.summaryBadge}`
       : 'PeerCompute: Default WebGPU Profile';
 
-    const scaleSel = makeSelect('PeerCompute Fidelity Scale', 'fidelity-scale', [
-      ['auto', `Auto (PeerCompute: ${autoTierLabel} · ${Math.round(fidelityCfg.picParticles / 1024)}k PIC)`],
-      ['mobile-compact', 'Mobile Compact (8k PIC · 1k Machine)'],
-      ['balanced', 'Balanced (24k PIC · 4k Machine)'],
-      ['workstation', 'Workstation High (48k PIC · 12k Machine)'],
-      ['ultra', 'Ultra Max (96k PIC · 24k Machine)']
+    const autoCounts = resolveUnifiedTierCounts(fidelityCfg.id);
+    const scaleSel = makeSelect('PeerCompute Particle Fidelity', 'fidelity-scale', [
+      ['auto', `Auto (${autoTierLabel} · ${autoCounts.tracers} α / ${autoCounts.beam} Beam)`],
+      ['mobile-compact', 'Mobile Compact (256 α · 1,024 Beam)'],
+      ['balanced', 'Balanced (512 α · 2,048 Beam)'],
+      ['workstation', 'Workstation High (1,024 α · 4,096 Beam)'],
+      ['ultra', 'Ultra Max (2,048 α · 8,192 Beam)']
     ], fidelityScaleMode, (v) => {
       fidelityScaleMode = v;
       fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
@@ -1229,17 +1238,20 @@ export async function bootNuclearInfrastructureDemo() {
       rebuildMachineControlsUi();
       updateTelemetryUi(session.getTelemetry());
     });
-    const ovlChk = makeCheckbox('✦ Current / Quench / Stress Overlay', 'machine-overlay', showMachineOverlay, (v) => {
-      showMachineOverlay = v;
-    });
-
-    machineMountEl.append(hwSummary, scaleSel, machChk, ovlChk);
+    machineMountEl.append(hwSummary, scaleSel, machChk);
 
     if (activeFacility === 'msr' || activeFacility === 'rbmk') {
-      const feaChk = makeCheckbox('✦ 3D Vessel FEA Stress Mesh', 'fea-stress-mesh', showFeaStressMesh, (v) => {
+      const feaChk = makeCheckbox('✦ 3D Vessel Stress X-Ray Overlay', 'fea-stress-mesh', showFeaStressMesh, (v) => {
         showFeaStressMesh = v;
+        showMachineOverlay = v;
       });
       machineMountEl.append(feaChk);
+    } else {
+      const ovlChk = makeCheckbox('✦ 3D Vessel Stress X-Ray Overlay', 'machine-overlay', showMachineOverlay, (v) => {
+        showMachineOverlay = v;
+        showFeaStressMesh = v;
+      });
+      machineMountEl.append(ovlChk);
     }
 
     if (simulateMachineMaterials && isMag) {
@@ -1254,7 +1266,7 @@ export async function bootNuclearInfrastructureDemo() {
       qBtn.textContent = '⚡ Test Coil Quench';
       qBtn.addEventListener('click', () => {
         session.triggerCoilQuench?.();
-        rebuildMachineControlsUi();
+        rebuildControlsUi();
         updateTelemetryUi(session.getTelemetry());
       });
       const cBtn = document.createElement('button');
@@ -1267,7 +1279,7 @@ export async function bootNuclearInfrastructureDemo() {
         } else if (activeFacility === 'accelerator') {
           session.setRuntimeParams({ dipoleFieldT: operatorTargetFieldT, dipoleQuenchFrac: 0.0 });
         }
-        rebuildMachineControlsUi();
+        rebuildControlsUi();
         updateTelemetryUi(session.getTelemetry());
       });
       qRow.append(qBtn, cBtn);
@@ -1634,8 +1646,15 @@ export async function bootNuclearInfrastructureDemo() {
   btnStep?.addEventListener('click', async () => {
     paused = true;
     if (btnPause) btnPause.textContent = '▶ Play';
-    const tel = await stepActiveSession(1, true);
-    updateTelemetryUi(tel);
+    const sessSnap = session;
+    try {
+      const tel = await stepActiveSession(1, true);
+      if (!disposed && sessSnap === session) updateTelemetryUi(tel);
+    } catch (err) {
+      if (!disposed && sessSnap === session) {
+        console.error('[ulgNuclearDemo] single step error:', err);
+      }
+    }
   });
   btnReset?.addEventListener('click', () => applyPreset(activePresetId));
   const copyShareUrl = () => {
@@ -1755,8 +1774,9 @@ export async function bootNuclearInfrastructureDemo() {
       stepPromise = stepPromise.then(tickRun, tickRun);
       if ((frameCounter % 12) === 0 && !sampleInFlight && typeof session.readParticleSample === 'function') {
         sampleInFlight = true;
-        session.readParticleSample(520).then((s) => {
-          if (!disposed) latestSample = s;
+        const sampleSess = session;
+        sampleSess.readParticleSample(520).then((s) => {
+          if (!disposed && sampleSess === session) latestSample = s;
         }).catch(() => {}).finally(() => { sampleInFlight = false; });
       }
     }
@@ -1770,7 +1790,6 @@ export async function bootNuclearInfrastructureDemo() {
       showNeutrons,
       camera,
       cutawayDeg,
-      showFieldLines,
       lightMode: isPaperLightMode(),
       mainLights,
       timeS: simElapsedS
@@ -1786,7 +1805,6 @@ export async function bootNuclearInfrastructureDemo() {
       presetId: activePresetId,
       paused,
       cutawayDeg,
-      showFieldLines,
       lightMode: isPaperLightMode(),
       mainLights,
       fidelityScaleMode,
@@ -1804,12 +1822,14 @@ export async function bootNuclearInfrastructureDemo() {
     setMainLights: (on) => { setMainLights(on); return mainLights; },
     setMachineOverlay: (on) => {
       showMachineOverlay = Boolean(on);
+      showFeaStressMesh = Boolean(on);
       rebuildMachineControlsUi();
       syncUrlState();
       return showMachineOverlay;
     },
     setFeaStressMesh: (on) => {
       showFeaStressMesh = Boolean(on);
+      showMachineOverlay = Boolean(on);
       rebuildMachineControlsUi();
       return showFeaStressMesh;
     },
@@ -1826,6 +1846,10 @@ export async function bootNuclearInfrastructureDemo() {
       return simulateMachineMaterials;
     },
     setParams: (patch) => {
+      if (activeFacility === 'accelerator' && patch?.species !== undefined) {
+        rebuildActiveSessionWithPatch(patch);
+        return session.getTelemetry();
+      }
       session.setRuntimeParams(patch);
       if (patch?.toroidalFieldB0T !== undefined) {
         operatorTargetFieldT = Number(patch.toroidalFieldB0T);
@@ -1834,7 +1858,6 @@ export async function bootNuclearInfrastructureDemo() {
         operatorTargetFieldT = Number(patch.dipoleFieldT);
       }
       if (patch?.cutawayDeg !== undefined) cutawayDeg = Number(patch.cutawayDeg);
-      if (patch?.showFieldLines !== undefined) showFieldLines = Boolean(patch.showFieldLines);
       if (patch?.mainLights !== undefined) setMainLights(patch.mainLights);
       rebuildControlsUi();
       syncUrlState();
@@ -1848,11 +1871,11 @@ export async function bootNuclearInfrastructureDemo() {
       if (action === 'freeze-plug' && typeof session.triggerFreezePlugDrain === 'function') session.triggerFreezePlugDrain();
       if (action === 'coil-quench' && typeof session.triggerCoilQuench === 'function') {
         session.triggerCoilQuench();
-        rebuildMachineControlsUi();
+        rebuildControlsUi();
       }
       if (action === 'restore-cryo' && typeof session.restoreCryo === 'function') {
         session.restoreCryo();
-        rebuildMachineControlsUi();
+        rebuildControlsUi();
       }
       updateTelemetryUi(session.getTelemetry());
       return session.getTelemetry();
@@ -1869,7 +1892,6 @@ export async function bootNuclearInfrastructureDemo() {
         showNeutrons,
         camera,
         cutawayDeg,
-        showFieldLines,
         lightMode: isPaperLightMode(),
         mainLights,
         timeS: simElapsedS

@@ -184,9 +184,12 @@ fn eval_flibe_salt_eos(rho_in: f32, e_in: f32, rho_ar_in: f32) -> vec4<f32> {
   // Zero 5,000x density-threshold cliff and zero sealed-bottle vapor-lock spike during passive dump-tank drain!
   let rho_ref = max(1200.0, 2413.0 - 0.488 * t_k);
   let fill = clamp(rho_salt / rho_ref, 0.0, 1.0);
-  // Exact Voller-Prakash (1987) porous fluid volume fraction: 1 - phi_solid = 1 - fill * (1 - f_liq_salt)!
-  // Solid full plug (fill=1, f_liq=0) -> 0.0 (sealed); empty/sparse Argon dump cavern -> ~1.0 (zero dust-lock!)
-  let f_liq = clamp(1.0 - fill * (1.0 - f_liq_salt), 0.0, 1.0);
+  // Continuous percolation-threshold porous fluid fraction (Voller-Prakash 1987 + solid-plug percolation):
+  //   - Dense solid freeze plug (fill >= 0.85, f_liq_salt == 0) -> 0.0 (hermetically sealed even under thermal contraction!)
+  //   - Sparse Argon dump cavern (fill <= 0.15) -> 1.0 (zero mist dust-locking!)
+  //   - Smooth C1 transition across fill in [0.15, 0.85] (zero discontinuous cliff!)
+  let solid_block = smoothstep(0.15, 0.85, fill) * (1.0 - f_liq_salt);
+  let f_liq = clamp(1.0 - solid_block, 0.0, 1.0);
   let p_ar = min(101325.0, rho_ar * r_ar * t_k);
   let p_base = mix(p_ar, 101325.0, fill);
   let k_eff = 2.0e7;

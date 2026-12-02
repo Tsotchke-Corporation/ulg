@@ -533,7 +533,12 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     p_diff_pa = c_in.prim.x - c_out.prim.x;
 
     // Exact Two-Way First-Law Conjugate Heat Exchange: +Q_w into shell, -Q_w/V_cell into fluid cell!
-    let h_conv = max(0.0, sp.p0.w);
+    // For IAPWS-97 two-phase water/steam (eosMode == 0), convection scales continuously with live GPU liquid
+    // fraction (1 - x) directly in cell c_in — genuine per-element Departure from Nucleate Boiling (ZERO host switch)!
+    let h_conv_base = max(0.0, sp.p0.w);
+    let is_iapws = u32(round(grid.mode_p.x)) == 0u;
+    let liq_f_in = clamp(1.0 - clamp(c_in.prim.z, 0.0, 1.0), 0.0, 1.0);
+    let h_conv = select(h_conv_base, h_conv_base * (0.006 + 0.994 * liq_f_in), is_iapws);
     let q_w = h_conv * A0 * (c_in.prim.y - T_e) * intact;
     let dT_fsi = clamp((q_w * dt) / max(1.0, mass_e * cp_e), -120.0, 120.0);
     T_e = clamp(T_e + dT_fsi, 10.0, 6000.0);
@@ -736,11 +741,12 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let edge_opp = array<u32, 3>(el.adj_nodes.x, el.adj_nodes.y, el.adj_nodes.z);
   let rest_ang = array<f32, 3>(el.geom0.z, el.geom0.w, el.geom1.x);
 
+  var sigma_b_max = 0.0;
   for (var le = 0u; le < 3u; le = le + 1u) {
     let ea = edge_a[le];
     let eb = edge_b[le];
     let opp = edge_opp[le];
-    if (opp == 0xffffffffu || ea >= eb) { continue; }
+    if (opp == 0xffffffffu) { continue; }
     let ec = edge_c[le];
 
     // Translation-invariant relative hinge edge vectors
@@ -765,6 +771,13 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     var d_theta = theta - rest_ang[le];
     d_theta = atan2(sin(d_theta), cos(d_theta));
 
+    // Exact Kirchhoff-Love outer-fiber bending stress sigma_b = (6*M)/h^2 = E*h*|kappa_n| / (2*(1-nu^2))
+    let kappa_n = (2.0 * L * abs(d_theta)) / max(1e-8, A12);
+    let sigma_b = (0.5 * c_plane_undam * h_m * kappa_n) * eff_stiff_post;
+    sigma_b_max = max(sigma_b_max, sigma_b);
+
+    if (ea >= eb) { continue; }
+
     // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness: k_h = (2/3) * D_bend * L^2 / (A1 + A2)
     let k_h = ((2.0 / 3.0) * D_bend * L * L) / max(1e-8, A12);
     let tau = -k_h * d_theta;
@@ -783,9 +796,22 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     add_node_force(opp, tau * gd, k_h * (gd * gd));
   }
 
+  // Combine membrane + Kirchhoff-Love outer-fiber bending stress into surface Von Mises envelope;
+  // plates in pure bending genuinely yield & accumulate Lemaitre fracture damage when exceeding y_eff!
+  let vm_surface = sqrt(vm * vm + sigma_b_max * sigma_b_max);
+  if (sp.p1.w > 0.5 && intact > 0.5 && sigma_b_max > 0.0 && vm_surface > y_eff) {
+    let d_ep_bend = clamp((vm_surface - y_eff) / max(1e6, E_pa), 0.0, 0.02);
+    eq_pl = eq_pl + d_ep_bend;
+    damage = clamp(damage + d_ep_bend * 12.5, 0.0, 1.0);
+    if (damage >= 0.96) {
+      damage = 1.0;
+      intact = 0.0;
+    }
+  }
+
   // Update element state
   el.geom1.w = intact;
-  el.state = vec4<f32>(vm, eq_pl, damage, T_e);
+  el.state = vec4<f32>(vm_surface, eq_pl, damage, T_e);
   elems[e] = el;
 }
 

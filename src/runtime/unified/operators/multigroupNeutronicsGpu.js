@@ -98,9 +98,10 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   let has_fluid = np.lam1.w > 0.5;
   let rho_cool = select(0.0, max(0.0, fc.cons0.x), has_fluid);
 
-  // Liquid-fuel MSR (beta1.w > 0.5): dissolved U-233 & Th-232 density scales directly with live FLiBe salt mass fraction!
-  // When molten FLiBe drains out into the dump tank (rho_cool -> Argon cover gas < 1250), fuel leaves the core!
-  let liquid_fuel_scale = select(1.0, clamp((rho_cool - 1250.0) / 710.0, 0.0, 1.0), np.beta1.w > 0.5 && has_fluid);
+  // Liquid-fuel MSR (beta1.w > 0.5): dissolved U-233 & Th-232 density scales linearly with actual FLiBe salt
+  // density rho_salt = max(0, rho_total - rho_argon) / 1964 kg/m^3 — ZERO 1250 kg/m^3 cliff!
+  let rho_salt_loc = max(0.0, fc.cons0.x - fc.cons1.z);
+  let liquid_fuel_scale = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.0), np.beta1.w > 0.5 && has_fluid);
   let n_fiss = max(0.0, nc.comp.x) * liquid_fuel_scale;
   let n_fert = max(0.0, nc.comp.y) * liquid_fuel_scale;
   let n_pois = max(0.0, nc.comp.z);
@@ -114,12 +115,13 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   let dopp = 1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z)));
   let dopp_clamped = clamp(dopp, 0.5, 2.5);
 
-  // For two-phase IAPWS-97 boiling water (eosMode == 0), prim.z is live steam mass quality x in [0, 1]:
-  // thermal neutron absorption scales directly with local liquid-water density rho * (1 - x)!
+  // Exact H2O mass density (subtracting non-condensable Dalton air cons1.z in exterior cells):
+  // every H2O molecule absorbs thermal neutrons regardless of phase; true void reactivity arises strictly
+  // as boiling steam expansion displaces mixture mass out the open 70-bar steam-drum header!
   let is_iapws_h2o = u32(round(grid.mode_p.x)) == 0u;
-  let rho_cool_abs = select(rho_cool, rho_cool * (1.0 - clamp(fc.prim.z, 0.0, 1.0)), is_iapws_h2o);
-  let mod_cool = np.xs3.x * rho_cool_abs;
-  let abs_cool = np.xs2.w * rho_cool_abs;
+  let rho_cool_eff = select(rho_cool, max(0.0, fc.cons0.x - fc.cons1.z), is_iapws_h2o);
+  let mod_cool = np.xs3.x * rho_cool_eff;
+  let abs_cool = np.xs2.w * rho_cool_eff;
 
   // True 3D axial top-entry B4C control rods + 1986 graphite displacer tip below B4C + bottom-entry USP rods!
   var rod_abs = 0.0;
@@ -362,12 +364,13 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rhs1 = (nc_old.phi_p.x / (V_FAST_SI * dt)) + nb_sum1 + s_prec + np.xs3.w;
   let rhs2 = (nc_old.phi_p.y / (V_THERM_SI * dt)) + nb_sum2;
 
-  // Exact analytical 2x2 Backward-Euler solve; if local cell is prompt-supercritical on a coarse step,
-  // use exact physical prompt-period exponential growth exp(alpha_p * dt) capped safely instead of an unphysical SOR multiplier!
+  // Exact analytical 2x2 Backward-Euler solve when strictly clear of the prompt-supercritical pole
+  // (det > 0.10 * det_loss); transitions smoothly to exact prompt-period exp(alpha_p * dt) near/past pole!
   let det = a11 * a22 - a12 * a21;
+  let det_loss = max(1e-10, ((1.0 / (V_FAST_SI * dt)) + diag_diff1 + xs.sa1 + xs.ss12) * a22);
   var phi1_gs = nc.phi_p.x;
   var phi2_gs = nc.phi_p.y;
-  if (det > 1e-12) {
+  if (det > 0.10 * det_loss) {
     phi1_gs = max(0.0, (a22 * rhs1 - a12 * rhs2) / det);
     phi2_gs = max(0.0, (-a21 * rhs1 + a11 * rhs2) / det);
   } else {
@@ -430,9 +433,9 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
     nc.prec1.w = max(0.0, xe_new);
 
     // Real on-GPU Th-232 -> U-233 breeding & fissile burnup in liquid-fuel MSR (beta1.w > 0.5),
-    // scaled consistently by live FLiBe salt density (liquid_fuel_scale -> 0 when core drains to Argon)!
+    // scaled linearly by actual FLiBe salt density (rho_total - rho_argon)/1964 (ZERO 1250 kg/m^3 cliff)!
     if (np.beta1.w > 0.5 && nc.comp.y > 0.0) {
-      let liq_f = select(1.0, clamp((fc.cons0.x - 1250.0) / 710.0, 0.0, 1.0), has_fluid);
+      let liq_f = select(1.0, clamp(max(0.0, fc.cons0.x - fc.cons1.z) / 1964.0, 0.0, 1.0), has_fluid);
       let dn_breed = SIGMA_TH232_C_M2 * phi2 * (nc.comp.y * liq_f) * dt_bat;
       let dn_burn = (np.xs1.w * phi2 * (nc.comp.x * liq_f)) * dt_bat;
       nc.comp.y = max(0.0, nc.comp.y - dn_breed);
@@ -503,7 +506,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     peak_phi2 = max(peak_phi2, p2);
     xe_sum += nc.prec1.w;
     prec_sum += (nc.prec0.x + nc.prec0.y + nc.prec0.z + nc.prec0.w + nc.prec1.x + nc.prec1.y) * vol;
-    let liq_f_red = select(1.0, clamp((fc.cons0.x - 1250.0) / 710.0, 0.0, 1.0), np.beta1.w > 0.5 && np.lam1.w > 0.5);
+    let liq_f_red = select(1.0, clamp(max(0.0, fc.cons0.x - fc.cons1.z) / 1964.0, 0.0, 1.0), np.beta1.w > 0.5 && np.lam1.w > 0.5);
     breed_rate += SIGMA_TH232_C_M2 * p2 * (nc.comp.y * liq_f_red) * vol;
     burn_rate += np.xs1.w * p2 * (nc.comp.x * liq_f_red) * vol;
 
@@ -800,8 +803,9 @@ export function createMultigroupNeutronicsOperator(world, {
   function prepareStep(w, dtS, opts = {}) {
     const k = opts.keepin || state.keepin;
     const betaTot = k.beta.reduce((a, b) => a + b, 0);
-    // Automatic prompt-supercritical subcycling keeps Backward-Euler strictly diagonally dominant!
-    const nTimeSub = (lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.85) ? 4 : 1;
+    // Proactive prompt-supercritical subcycling keeps Backward-Euler strictly pole-free even before first readback!
+    const rodTipOn = (opts.rodTipModBoostM1 ?? state.rodTipModBoostM1) > 1e-6;
+    const nTimeSub = ((lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.5) || rodTipOn) ? 4 : 2;
     state._resolvedTimeSubsteps = nTimeSub;
     const subDt = dtS / nTimeSub;
     fillParamArray(arrRed, subDt, 0.0, opts);

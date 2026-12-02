@@ -214,7 +214,8 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     const mNb = UNIFIED_MAT_IDS.Nb;
     const mSteel = UNIFIED_MAT_IDS['316LN'];
     const coilTempK = sc.temps[0] || 1.9;
-    const coilGlow = ((sc.quenchFracs[0] || 0) > 0.05 || params.dipoleQuenchFrac > 0.02) ? 0.70 : 0.0;
+    // Strictly physical Planck blackbody only (ZERO synthetic non-blackbody glow on cryogenic 1.9-32 K coils!)
+    const coilGlow = 0.0;
     for (let k = 0; k < 16; k += 1) {
       const phi = (k / 16) * Math.PI * 2;
       const halfY = -phi * 0.5;
@@ -284,13 +285,15 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     const bLive = computeLiveDipoleT(sc);
     const bRelErr = (bLive - spObj.bNomT) / Math.max(0.05, spObj.bNomT);
 
-    // Real 2-way coupling: exact non-overlapping delta of cumulative GPU scraped macro-bunch energy
-    // (zero dropped scrapes when readTelemetry=false on prior steps, zero multi-counting on stale reads!)
+    // Real 2-way energy-conserving coupling: exact non-overlapping delta of cumulative GPU scraped macro-bunch energy;
+    // prevConsumedCollimatorJ advances ONLY by energy actually delivered into the W jaw (ZERO discarded dump energy!)
     const aPrev = accOp.getTelemetry();
     const cumCollimatorJ = aPrev.hasReadback ? Math.max(0, aPrev.collimatorEnergyJ) : 0;
     const deltaCollimatorJ = Math.max(0, cumCollimatorJ - prevConsumedCollimatorJ);
-    prevConsumedCollimatorJ = Math.max(prevConsumedCollimatorJ, cumCollimatorJ);
-    const scrapeHeatWM2 = Math.min(4.0e8, deltaCollimatorJ / (Math.max(1e-3, dt) * 0.46));
+    const jawAreaM2 = 0.4675; // Exact W collimator jaw face area (0.85 m * 0.55 m)
+    const rawFluxWM2 = deltaCollimatorJ / (Math.max(1e-3, dt) * jawAreaM2);
+    const scrapeHeatWM2 = Math.min(4.0e8, rawFluxWM2);
+    prevConsumedCollimatorJ += scrapeHeatWM2 * jawAreaM2 * dt;
 
     accOp.setParams({
       quadStrengthM2: quadKFromGradient(params.quadGradientTM),
@@ -334,7 +337,10 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       scCircuit.currents[1] = 0.0;
       lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
-    setParams(patch = {}) { Object.assign(params, patch); },
+    setParams(patch = {}) {
+      Object.assign(params, patch);
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+    },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {

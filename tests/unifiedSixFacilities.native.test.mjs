@@ -33,6 +33,15 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     // ---- 1. Live SNCF 242 A 1 Chapelon Steam Locomotive (locomotive.html) ----
     await page.goto(`${BASE_URL}locomotive.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgLocomotiveDemo), { timeout: 30_000 });
+    // Unpaused live rAF advancement proof on locomotive.html (WITHOUT calling stepOnce!)
+    await page.waitForFunction(
+      () => window.__ulgLocomotiveDemo?.getState?.()?.telemetry?.hasGpuTelemetry === true,
+      { timeout: 10_000 }
+    );
+    const locoRafState = await page.evaluate(() => window.__ulgLocomotiveDemo.getState());
+    assert.equal(locoRafState.paused, false, 'locomotive.html must start unpaused');
+    assert.equal(locoRafState.telemetry.hasGpuTelemetry, true,
+      'Unpaused live rAF loop on locomotive.html must deliver GPU telemetry without stepOnce');
     const loco0 = await page.evaluate(async () => {
       const api = window.__ulgLocomotiveDemo;
       const t0 = api.getState().telemetry;
@@ -61,6 +70,8 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     );
     const liveRafState = await page.evaluate(() => window.__ulgNuclearDemo.getState());
     assert.equal(liveRafState.paused, false, 'nuclear-infrastructure.html must start unpaused');
+    assert.equal(liveRafState.showMachineOverlay, false, 'nuclear-infrastructure.html must boot in real PBR, not forced Stress X-Ray');
+    assert.equal(liveRafState.showFeaStressMesh, false, 'nuclear-infrastructure.html must boot with FEA Stress X-Ray OFF');
     assert.equal(liveRafState.telemetry.hasGpuTelemetry, true,
       'Unpaused live rAF loop must step GPU & deliver live telemetry without calling stepOnce');
     assert.ok(liveRafState.telemetry.fusionPowerMW > 100,

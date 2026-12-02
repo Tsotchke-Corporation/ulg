@@ -157,7 +157,10 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   }
 
   // Guiding-center 3.52 MeV fusion alphas with isotropic pitch-angle distribution (passing + banana trapped!)
-  const tracerCount = 512;
+  const reqTracers = Number.isFinite(options.tracerCount)
+    ? options.tracerCount
+    : (Number.isFinite(options.particleCount) ? Math.round(options.particleCount / 32) : 512);
+  const tracerCount = Math.max(256, Math.min(2048, Math.trunc(reqTracers)));
   const tracerInit = new Float32Array(tracerCount * 8);
   const vAlpha352 = Math.sqrt((2.0 * 3.52e6 * 1.602176634e-19) / 6.644657e-27); // 1.30e7 m/s
   for (let i = 0; i < tracerCount; i += 1) {
@@ -235,12 +238,13 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
 
   function currentLiveFieldT(sc) {
-    return params.toroidalFieldB0T * (iNom > 1 ? Math.abs(sc.currents[0]) / iNom : 1.0);
+    const scFac = iNom > 1 ? Math.abs(sc.currents[0]) / iNom : (params.quenchCoil0 ? 0.0 : 1.0);
+    return params.toroidalFieldB0T * scFac;
   }
 
-  function buildTel(mTel, sTel) {
+  function buildTel(mTel, sTel, scOverride = null) {
     const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback);
-    const sc = mTel.scCircuitState || scCircuit.getState();
+    const sc = scOverride || mTel.scCircuitState || scCircuit.getState();
     const bLive = currentLiveFieldT(sc);
     const q95 = params.plasmaCurrentMA > 0.05
       ? (5.0 * a0 * a0 * bLive / (R0 * params.plasmaCurrentMA)) * q95ShapeFactor
@@ -272,6 +276,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       relDivB: mTel.hasReadback ? mTel.relDivB : 0,
       confinementFrac: mTel.hasReadback ? mTel.confinedFrac : 0,
       trappedBananaFrac: mTel.hasReadback ? mTel.trappedBananaFrac : 0,
+      alphaOrbitSubsampled: Boolean(mTel.alphaOrbitSubsampled),
       tungstenImpurityFrac: mTel.hasReadback ? mTel.meanNwFrac : 0,
       divertorTempK: sTel.hasReadback ? sTel.role1MaxTempK : 0,
       vesselVonMisesMPa: sTel.hasReadback ? sTel.maxVonMisesMPa : 0,
@@ -281,8 +286,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       coil0CurrentKA: (sc.currents[0] || 0) * 1e-3,
       coil0TempK: sc.temps[0] || 4.5,
       eddyCurrentKA: (sc.currents[nCoils] || 0) * 1e-3,
-      scQuenched: (sc.quenchFracs[0] || 0) > 0.05,
-      scQuenchFrac: sc.quenchFracs[0] || 0,
+      scQuenched: Boolean(params.quenchCoil0) || (sc.quenchFracs[0] || 0) > 0.05,
+      scQuenchFrac: Math.max(sc.quenchFracs[0] || 0, params.quenchCoil0 ? 0.15 : 0),
       scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6
     };
   }
@@ -307,7 +312,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       const halfY = -phi * 0.5;
       const q = [0, Math.sin(halfY), 0, Math.cos(halfY)];
       const tempK = sc.temps[k] || 4.5;
-      const glow = (sc.quenchFracs[k] || 0) > 0.05 ? 0.75 : 0.0;
+      // Strictly physical Planck blackbody only (ZERO synthetic non-blackbody glow on cryogenic 4-32 K coils!)
+      const glow = 0.0;
       const rOut = R0 + a0 * 1.48;
       const rMid = R0 + a0 * 0.12;
       const hCoil = a0 * kappa * 1.36;
@@ -419,7 +425,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     triggerCoilQuench() {
       params.quenchCoil0 = true;
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 32.0);
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
+      scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     restoreCryo() {
       params.quenchCoil0 = false;
@@ -430,9 +437,12 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         scCircuit.quenchFracs[k] = 0;
       }
       scCircuit.currents[nCoils] = 0;
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
-    setParams(patch = {}) { Object.assign(params, patch); },
+    setParams(patch = {}) {
+      Object.assign(params, patch);
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+    },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {

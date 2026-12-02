@@ -39,6 +39,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(`console.error: ${m.text()}`); });
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const gpuProof = await page.evaluate(async () => {
@@ -180,9 +181,13 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     assert.ok(gpuProof.slipTel.wheelSlipRatio > 0.15, `Wet rail slip=${gpuProof.slipTel.wheelSlipRatio}`);
     assert.ok(gpuProof.sandTel.railAdhesionKN > gpuProof.adhNoSand + 35, 'Sanding must raise rail adhesion');
 
-    // Dry Crown Sheet Overheat
+    // Dry Crown Sheet Overheat + Real 15 mm Cu Melt + Real 3D GPU FSI Blowdown (ZERO dryout blowtorch or host multiplier!)
     assert.equal(gpuProof.dryTel.crownSheetOverheat, true, 'Dry crown sheet must flag overheat');
     assert.ok(gpuProof.dryTel.gpuMaxCopperFireboxK > gpuProof.cruiseTel.gpuMaxCopperFireboxK + 200);
+    assert.ok(gpuProof.dryTel.shellIntactFrac < 1.0 && gpuProof.dryTel.boilerBreachAreaM2 > 0,
+      `Dry 15 mm Cu crown must genuinely melt/breach on GPU (intact=${gpuProof.dryTel.shellIntactFrac}, breach=${gpuProof.dryTel.boilerBreachAreaM2} m^2)`);
+    assert.ok(gpuProof.dryTel.boilerPressureGaugeBar < 17.5,
+      `Breached crown sheet must physically depressurize 19.5 bar boiler through GPU FSI + chimney exhaust (dryBar=${gpuProof.dryTel.boilerPressureGaugeBar} bar)`);
 
     // Forward vs Reverse dead-start
     assert.ok(gpuProof.fwdTel.speedKmh > 1.0, `Forward dead-start ${gpuProof.fwdTel.speedKmh} km/h`);
@@ -195,6 +200,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     const uiPage = await uiCtx.newPage();
     const uiErrors = [];
     uiPage.on('pageerror', (e) => uiErrors.push(String(e).slice(0, 300)));
+    uiPage.on('console', (m) => { if (m.type() === 'error') uiErrors.push(`console.error: ${m.text()}`); });
 
     await uiPage.goto(`${BASE_URL}locomotive.html`, { waitUntil: 'load', timeout: 60_000 });
     await uiPage.waitForFunction(() => Boolean(window.__ulgLocomotiveDemo), { timeout: 30_000 });

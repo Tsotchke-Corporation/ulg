@@ -322,9 +322,14 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     turns += 1.0;
   }
 
-  // Advance live azimuthal position around ring by exact physical (beta * c * dt) mod C_ring!
+  // Advance live azimuthal position around ring by exact physical (beta * c * dt) mod C_ring:
+  // Beam 1 (even i) circulates clockwise (+s), Beam 2 (odd i) circulates counter-clockwise (-s)!
   if (alive > 0.5) {
-    s_ring = (s_ring + ap.ring2.x) % C_ring;
+    if ((i & 1u) == 0u) {
+      s_ring = (s_ring + ap.ring2.x) % C_ring;
+    } else {
+      s_ring = (s_ring + C_ring - (ap.ring2.x % C_ring)) % C_ring;
+    }
   }
 
   pt.pos6d = vec4<f32>(x, px, y, py);
@@ -576,8 +581,9 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     const sinPhiS = qVrfGeV > 0 ? Math.max(-0.95, Math.min(0.95, u0GeV / qVrfGeV)) : 0;
     const phiS = Math.asin(sinPhiS);
     const kRf = (2.0 * Math.PI * CERN_RING_CONSTANTS.rfFreqHz) / CERN_RING_CONSTANTS.cLightMs;
+    // Exact classical particle radius scaling r_0 ~ Z^2 / m (m_p / m_ion) with 1 / gamma^3!
     const scCoeff = (opts.enableSpaceCharge ?? state.enableSpaceCharge)
-      ? (1.5e-18 * sp.nBunchParticles * sp.chargeZ * sp.chargeZ) / (gamma * gamma * gamma)
+      ? (1.5e-18 * sp.nBunchParticles * sp.chargeZ * sp.chargeZ * (0.938272 / Math.max(1e-4, sp.restMassGeV))) / (gamma * gamma * gamma)
       : 0.0;
     const qSig = u0GeV > 1e-4 ? 0.015 : 0.002;
 

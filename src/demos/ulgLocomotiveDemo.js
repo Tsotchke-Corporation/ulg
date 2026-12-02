@@ -366,23 +366,14 @@ export async function bootLocomotiveDemo() {
       machineMountEl.innerHTML = '';
       const autoTier = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
       if (capBadgeEl) {
-        capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTier}` : fidelityCfg.id.toUpperCase()} · ${Math.round(session.particleCount / 1024)}k/${Math.round(session.materialElementCount / 1024)}k`;
+        capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTier}` : fidelityCfg.id.toUpperCase()} · ${session.particleCount} FVM · ${session.materialElementCount} tri`;
       }
       const hw = document.createElement('div');
       hw.style.cssText = 'font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);line-height:1.35;';
-      hw.textContent = capProfile ? `PeerCompute: ${capProfile.summaryBadge}` : 'PeerCompute: Default WebGPU Profile';
+      hw.textContent = capProfile
+        ? `PeerCompute: ${capProfile.summaryBadge} · Unified 16×10×10 FVM + ${session.materialElementCount}-tri Shell`
+        : `PeerCompute: Default WebGPU · Unified 16×10×10 FVM + ${session.materialElementCount}-tri Shell`;
 
-      const scaleSel = makeSelect('PeerCompute Fidelity Scale', 'fidelity-scale', [
-        ['auto', `Auto (PeerCompute: ${autoTier})`],
-        ['mobile-compact', 'Mobile Compact (8k · 1k Mats)'],
-        ['balanced', 'Balanced (24k · 4k Mats)'],
-        ['workstation', 'Workstation High (48k · 12k Mats)'],
-        ['ultra', 'Ultra Max (64k · 24k Mats)']
-      ], fidelityScaleMode, (v) => {
-        fidelityScaleMode = v;
-        fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
-        applyPreset(activePresetId);
-      });
       const ovlChk = makeCheckbox('✦ Structural Thermal / Hoop-Stress Overlay', 'mat-overlay', showMaterialOverlay, (v) => { showMaterialOverlay = v; });
       const benchRow = document.createElement('div'); benchRow.className = 'btn-row';
       const benchBtn = document.createElement('button');
@@ -401,7 +392,7 @@ export async function bootLocomotiveDemo() {
         }
       });
       benchRow.appendChild(benchBtn);
-      machineMountEl.append(hw, scaleSel, ovlChk, benchRow);
+      machineMountEl.append(hw, ovlChk, benchRow);
     }
   }
 
@@ -504,11 +495,14 @@ export async function bootLocomotiveDemo() {
     paused = true; if (btnPause) btnPause.textContent = '▶ Play';
     const runSingle = async () => {
       stepInFlight = true;
+      const sessSnap = session;
       try {
-        const tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
-        if (!disposed) updateTelemetryUi(tel);
-      } catch {
-        // Session reset during preset switch
+        const tel = await sessSnap.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
+        if (!disposed && sessSnap === session) updateTelemetryUi(tel);
+      } catch (err) {
+        if (!disposed && sessSnap === session) {
+          console.error('[ulgLocomotiveDemo] single step error:', err);
+        }
       } finally {
         stepInFlight = false;
       }

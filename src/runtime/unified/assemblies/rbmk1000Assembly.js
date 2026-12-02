@@ -418,13 +418,17 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     getRigidInstances,
     getSkalaSnapshot: () => skalaSnapshot,
     step,
-    triggerAz5Scram() { scramActive = true; },
+    triggerAz5Scram() {
+      scramActive = true;
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+    },
     setParams(patch = {}) {
       if (Number.isFinite(patch.coolantFlowFrac) && !Number.isFinite(patch.leftPumpFlowFrac) && !Number.isFinite(patch.rightPumpFlowFrac)) {
         params.leftPumpFlowFrac = patch.coolantFlowFrac;
         params.rightPumpFlowFrac = patch.coolantFlowFrac;
       }
       Object.assign(params, patch);
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),

@@ -49,6 +49,64 @@ fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
 }
 
+// Exact Continuous Dalton Thermal-Equilibrium EOS for H2O (IAPWS-97) + Non-Condensable Gas (Air/O2/CO2):
+// Solves rho_h2o * e_h2o(rho_h2o, T) + rho_nc * cv_nc * T = rho * e_int via 14-step monotonic bisection
+// so 20-bar steam mixing with 1,580 K firebox gas is strictly smooth and continuous (ZERO 75-500 bar EOS cliff!).
+fn eval_h2o_nc_dalton_eos(rho_h2o: f32, rho_nc: f32, e_vol: f32) -> vec4<f32> {
+  let cv_nc = 717.5;
+  let r_nc = 287.0;
+  var t_lo = 273.2;
+  var t_hi = 3500.0;
+  for (var it = 0u; it < 14u; it = it + 1u) {
+    let tm = 0.5 * (t_lo + t_hi);
+    let tc = clamp(tm, 273.16, T_CRIT_H2O - 1.0);
+    let p_sat = iapws_p_sat_pa(tc);
+    let rho_l = iapws_rho_liq(tc);
+    let rho_g = max(0.005, p_sat / (R_H2O_VAP * tc));
+    let e_f = 4186.0 * (tc - 273.15);
+    let u_fg = max(1.0e5, iapws_h_fg_j_kg(tc) - R_H2O_VAP * tc);
+    var e_w = e_f;
+    if (tm < T_CRIT_H2O - 1.0 && rho_h2o >= rho_l) {
+      e_w = e_f;
+    } else if (tm < T_CRIT_H2O - 1.0 && rho_h2o > rho_g) {
+      let xm = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
+      e_w = e_f + xm * u_fg;
+    } else {
+      e_w = e_f + u_fg + 1540.0 * max(0.0, tm - tc);
+    }
+    let e_tot_m = rho_h2o * e_w + rho_nc * cv_nc * tm;
+    if (e_tot_m < e_vol) {
+      t_lo = tm;
+    } else {
+      t_hi = tm;
+    }
+  }
+  let t_eq = 0.5 * (t_lo + t_hi);
+  let tc = clamp(t_eq, 273.16, T_CRIT_H2O - 1.0);
+  let p_sat = iapws_p_sat_pa(tc);
+  let rho_l = iapws_rho_liq(tc);
+  let rho_g = max(0.005, p_sat / (R_H2O_VAP * tc));
+  var p_w = 0.0;
+  var x_w = 1.0;
+  var c_w = sqrt(1.30 * R_H2O_VAP * min(t_eq, 2400.0));
+  if (t_eq < T_CRIT_H2O - 1.0 && rho_h2o >= rho_l) {
+    p_w = p_sat + 2.5e7 * ((rho_h2o - rho_l) / rho_l);
+    x_w = 0.0;
+    c_w = sqrt(2.5e7 / rho_h2o);
+  } else if (t_eq < T_CRIT_H2O - 1.0 && rho_h2o > rho_g) {
+    x_w = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
+    p_w = p_sat;
+    c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * tc), clamp(x_w * 4.0, 0.0, 1.0));
+  } else {
+    p_w = rho_h2o * R_H2O_VAP * t_eq;
+    x_w = 1.0;
+  }
+  let p_nc = rho_nc * r_nc * t_eq;
+  let c_nc = sqrt(1.40 * r_nc * t_eq);
+  let y_nc = rho_nc / max(0.02, rho_h2o + rho_nc);
+  return vec4<f32>(clamp(p_w + p_nc, 1.0e3, 80.0e6), t_eq, x_w, mix(c_w, c_nc, y_nc));
+}
+
 fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) -> vec4<f32> {
   let rho = max(0.02, cons0.x);
   let u = cons0.yzw / rho;
@@ -57,22 +115,18 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
   let mode = u32(round(mode_f));
   let rxn_m = u32(round(fp.p0.w));
   if (mode == 0u) {
-    // Dedicated combustion firebox chamber (aux.w > 0.5 in coal mode) runs ideal flue-gas EOS at 1 atm!
-    if (rxn_m == 1u && aux_w > 0.5) {
-      return eval_ideal_gas_eos(rho, e_int, 287.0, 1.32);
+    // Unified Continuous Dalton EOS across ALL cells (boiler water/steam + ambient air + combustion flue gas):
+    // ZERO static geometry-flag EOS switch! Pure gas -> ideal gas; pure H2O -> exact IAPWS-97; mixture -> exact Dalton equilibrium!
+    let rho_solid_c = select(0.0, max(0.0, cons1.y), rxn_m == 1u);
+    let rho_nc = max(0.0, cons1.z + select(0.0, max(0.0, cons1.w), rxn_m == 1u));
+    let rho_h2o = max(0.0, rho - rho_nc - rho_solid_c);
+    if (rho_h2o < 0.01) {
+      return eval_ideal_gas_eos(max(0.02, rho - rho_solid_c), e_int, 287.0, 1.40);
     }
-    // Dalton's Law of Partial Pressures: non-condensable air in cons1.z prevents 0.022 bar ambient vacuum!
-    let rho_air = max(0.0, cons1.z);
-    if (rho_air > 0.05) {
-      let rho_h2o = max(0.0, rho - rho_air);
-      if (rho_h2o < 0.05) {
-        return eval_ideal_gas_eos(rho, e_int, 287.0, 1.40);
-      }
-      let h2o = eval_iapws_water_steam_eos(rho_h2o, e_int);
-      let p_air = rho_air * 287.0 * h2o.y;
-      return vec4<f32>(min(80.0e6, h2o.x + p_air), h2o.y, h2o.z, max(h2o.w, 340.0));
+    if (rho_nc < 0.01) {
+      return eval_iapws_water_steam_eos(rho_h2o, e_int);
     }
-    return eval_iapws_water_steam_eos(rho, e_int);
+    return eval_h2o_nc_dalton_eos(rho_h2o, rho_nc, max(100.0, rho * e_int));
   } else if (mode == 2u) {
     return eval_flibe_salt_eos(rho, e_int, cons1.z);
   }
@@ -365,12 +419,22 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (rxn_mode == 1u) {
     let in_firebox = c0.aux.w > 0.5;
     let allow_rxn = in_firebox || (eos_mode_c == 1u);
-    // Live GPU coal stoker + O2 draft replenishment into active combustion firebox cells (aux.w > 0.5),
-    // keeping species mass fractions strictly <= total cell gas density (zero species > rho overshoot)!
-    if (in_firebox && fp.p2.w > 0.0) {
-      let dm_feed = fp.p2.w * dt;
-      cons1_n.y = min(cons0_n.x * 0.25, cons1_n.y + dm_feed);
-      cons1_n.z = min(cons0_n.x * 0.70, cons1_n.z + dm_feed * (31.998 / 12.011));
+    // Strict mass-conserving firebox ashpan-to-chimney flue exchange & coal stoker feed:
+    //   1) Flue CO2 vents up the Kylchap chimney at residence rate 1.35/s, replaced 1:1 by fresh O2/N2 draft
+    //      so sum(C + O2/air + CO2) <= cons0.x ALWAYS holds!
+    //   2) Coal stoker adds solid C into BOTH cons0.x (total mass) AND cons1.y (C species) + sensible enthalpy.
+    if (in_firebox) {
+      let vent_f = 1.0 - exp(-min(20.0, 1.35 * dt));
+      let dm_co2_out = max(0.0, cons1_n.w) * vent_f;
+      cons1_n.w = max(0.0, cons1_n.w - dm_co2_out);
+      cons1_n.z = max(0.0, cons1_n.z + dm_co2_out);
+      if (fp.p2.w > 0.0) {
+        let c_headroom = max(0.0, cons0_n.x * 0.22 - cons1_n.y);
+        let dm_c_add = min(fp.p2.w * dt, c_headroom);
+        cons0_n.x = cons0_n.x + dm_c_add;
+        cons1_n.y = cons1_n.y + dm_c_add;
+        cons1_n.x = cons1_n.x + dm_c_add * 717.5 * grid.mode_p.z;
+      }
     }
     if (allow_rxn && t_cur > 720.0) {
       // Bituminous Coal Oxidation: C + O2 -> CO2 (dH = -393.5 kJ/mol = 32.79 MJ/kg C)
@@ -385,13 +449,23 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.w = cons1_n.w + dm_co2;
       cons1_n.x = cons1_n.x + dm_c * 32.79e6;
     }
-    // Firebox radiative + firetube heat rejection to ambient/boiler water (zero effect on eosMode==1 unit tests!)
+    // Firebox firetube/chimney heat rejection + physical Kylchap chimney pressure-relief exhaust (P > P_atm):
+    // Prevents hermetic pressure trap when a breached crown sheet floods 20-bar steam into the firebox!
     if (in_firebox) {
-      let cp_g = 897.0;
-      let rho_cp_g = max(200.0, cons0_n.x * cp_g);
-      // Firebox gas loses heat to firetubes/ambient chimney at physical residence time ~0.95 s!
-      let fb_relax = 1.0 - exp(-min(20.0, 1.05 * dt));
+      let cp_g = 717.5;
+      let rho_cp_g = max(140.0, cons0_n.x * cp_g);
+      let fb_relax = 1.0 - exp(-min(20.0, 1.35 * dt));
       cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (grid.mode_p.z - t_cur));
+      let dp_exh = max(0.0, c0.prim.x - grid.mode_p.y);
+      if (dp_exh > 250.0) {
+        let v_exh = min(650.0, sqrt(2.0 * dp_exh / max(0.05, cons0_n.x)));
+        // Open Kylchap chimney + ashpan relief orifice area/volume ratio (~0.22 m^-1)
+        let keep_f = exp(-min(0.45, 0.22 * v_exh * dt));
+        let rho_next = max(0.12, cons0_n.x * keep_f);
+        let scale_f = rho_next / max(0.02, cons0_n.x);
+        cons0_n = cons0_n * scale_f;
+        cons1_n = cons1_n * scale_f;
+      }
     }
   } else if (rxn_mode == 2u && t_cur > 1100.0) {
     // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ONLY on cells touching Zr2.5Nb cladding (fsi_coup.w > 0 or explicit aux.w > 0.01)!
@@ -484,7 +558,10 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     sum_p = sum_p + c.prim.x;
     max_p = max(max_p, c.prim.x);
     sum_t = sum_t + c.prim.y;
-    max_t = max(max_t, c.prim.y);
+    let is_flibe_cover_gas_only = (u32(round(grid.mode_p.x)) == 2u) && ((c.cons0.x - c.cons1.z) < 50.0);
+    if (!is_flibe_cover_gas_only) {
+      max_t = max(max_t, c.prim.y);
+    }
     sum_ph = sum_ph + c.prim.z;
     tot_s2 = tot_s2 + c.cons1.w * vol;
     let eos_c = eval_cell_eos(c.cons0, c.cons1, c.aux.w, grid.mode_p.x);
@@ -667,11 +744,11 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     const nSub = Math.max(1, Math.trunc(opts.substeps ?? state.substeps));
     const minDx = Math.min(w.grid.dx, w.grid.dy, w.grid.dz);
     const cCap = Math.max(20.0, Number(opts.cflAcousticCap ?? state.cflAcousticCap));
-    // Exact unsplit 3D explicit Rusanov CFL (3 * lam * subDt / minDx <= 0.84 < 1.0 unconditionally!):
-    // uses true physical EOS sound-speed ceiling + live GPU-reduced max(|u| + c_sound) — ZERO silent dt truncation!
-    const eosAcousticFloor = w.eosMode === 2 ? 780.0 : 1280.0;
+    // Exact unconditional unsplit 3D explicit Rusanov CFL (3 * (|u| + c_sound) * subDt / minDx <= 0.84 < 1.0):
+    // uses exact analytical EOS sound-speed ceiling + u_cap so CFL < 1 holds even on step 0 and unread steps!
+    const eosSoundMax = w.eosMode === 2 ? 880.0 : (w.eosMode === 1 ? 2405.0 : 1205.0);
     const liveWaveBound = lastMetrics.hasReadback ? (lastMetrics.maxWaveSpeedMs * 1.15) : 0.0;
-    const cRef = Math.max(cCap + 260.0, eosAcousticFloor, liveWaveBound);
+    const cRef = Math.max(cCap + eosSoundMax, liveWaveBound);
     const maxStableDt = 0.28 * minDx / cRef;
     const autoSub = Math.max(nSub, Math.ceil(dtS / maxStableDt));
     state._resolvedSubsteps = autoSub;

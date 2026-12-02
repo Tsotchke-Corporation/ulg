@@ -36,8 +36,6 @@ export const FLIBE_BOIL_TEMP_K = FLIBE_BOIL_K;
 export const FLIBE_PRESSURE_MPA = 0.101325;
 export const MSR_PARTICLE_STRIDE_FLOATS = UNIFIED_SOLID_NODE_FLOATS;
 export const MSR_PARTICLE_STRIDE_BYTES = UNIFIED_SOLID_NODE_BYTES;
-export const MSR_WCSPH_BOX_MIN = Object.freeze([-2.2, -2.6, -2.2]);
-export const MSR_WCSPH_BOX_MAX = Object.freeze([2.2, 2.6, 2.2]);
 
 export const MSR_LAW_ADAPTER = Object.freeze({
   id: 'thorium-msr-unified-law',
@@ -154,6 +152,7 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
       if (Number.isFinite(patch.gridLoadDemandMW)) mapped.hxRemovalMW = patch.gridLoadDemandMW;
       if (Number.isFinite(patch.xeSpargeRate)) mapped.xeSpargeRate = Math.max(0, Math.min(1, patch.xeSpargeRate));
       assembly.setParams(mapped);
+      lastMapped = mapTelemetry(assembly.getTelemetry());
     },
     setParams(patch = {}) { this.setRuntimeParams(patch); },
     getStateParams: () => {

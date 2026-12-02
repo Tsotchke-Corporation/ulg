@@ -33,6 +33,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(`console.error: ${m.text()}`); });
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const gpuProof = await page.evaluate(async () => {
@@ -47,12 +48,17 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       const { createRbmkFissionDynamicsSessionWebGpu } = await import('/src/runtime/nuclear/rbmkFissionDynamicsGpu.js');
       const { createThoriumMsrSessionWebGpu } = await import('/src/runtime/nuclear/thoriumMsrGpu.js');
 
-      // 1. Stellarator W7-X vs B0=0 Thermal Collapse
+      // 1. Stellarator W7-X vs B0=0 Thermal Collapse + immediate quench/restore telemetry + runtime iotaEdge scaling!
       const stelOk = createStellaratorFusionSessionWebGpu(device, {
         majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0
       });
       let stelOkTel;
       for (let i = 0; i < 12; i += 1) stelOkTel = await stelOk.step({ dtMacroS: 0.05, readTelemetry: i === 11 });
+      const stelQuenchImm = stelOk.triggerCoilQuench();
+      const stelRestoreImm = stelOk.restoreCryo();
+      stelOk.setRuntimeParams({ iotaEdge: 0.55 });
+      let stelLowIotaTel;
+      for (let i = 0; i < 6; i += 1) stelLowIotaTel = await stelOk.step({ dtMacroS: 0.05, readTelemetry: i === 5 });
       stelOk.dispose();
 
       const stelNull = createStellaratorFusionSessionWebGpu(device, {
@@ -110,22 +116,22 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       for (let i = 0; i < 4; i += 1) rbmkLoweredTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
       rbmkNom.dispose();
 
-      // 4. Thorium LFTR/MSR: Start SOLID at 620 K -> Verify Solid -> Passive Station Blackout (ZERO 900 K heater!) -> Melt + Drain + Subcritical k_eff!
+      // 4. Thorium LFTR/MSR: Start SOLID at 715 K -> Verify Solid (zero core freeze!) -> Passive Station Blackout (ZERO 900 K heater!) -> Melt + Drain + Subcritical k_eff!
       const msrSess = createThoriumMsrSessionWebGpu(device, {
         saltPumpFlowFrac: 1.0, freezePlugCoolingOn: true, stationBlackout: false
       });
       let msrNomTel;
       for (let i = 0; i < 8; i += 1) msrNomTel = await msrSess.step({ dtMacroS: 0.12, readTelemetry: i === 7 });
-      // Cut air blower & pump passively on the SAME session (ZERO synthetic 900 K heater!)
+      // Cut air blower & pump passively on the SAME session (ZERO synthetic blowtorch or 394 MW thermal short!)
       msrSess.triggerStationBlackout();
       let msrDrainTel;
-      for (let i = 0; i < 36; i += 1) msrDrainTel = await msrSess.step({ dtMacroS: 0.15, readTelemetry: i === 35 || i % 6 === 5 });
+      for (let i = 0; i < 110; i += 1) msrDrainTel = await msrSess.step({ dtMacroS: 0.65, readTelemetry: i === 109 || i % 16 === 15 });
       msrSess.dispose();
 
       device.destroy();
       return {
         status: 'ok', gpuErrors,
-        stelOkTel, stelNullTel,
+        stelOkTel, stelNullTel, stelQuenchImm, stelRestoreImm, stelLowIotaTel,
         accLhcTel, accLepTel, accQuadFailTel, accQuenchTel,
         rbmkNomTel, rbmkRaisedTel, rbmkLoweredTel, rbmkUspTiltTel, rbmkSkalaFromGpu: Boolean(rbmkSkalaGpu?.fromGpu),
         msrNomTel, msrDrainTel
@@ -161,6 +167,10 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     assert.equal(gpuProof.stelOkTel.plasmaCurrentMA, 0.0);
     assert.ok(gpuProof.stelOkTel.fusionPowerMW > 20, `Stellarator P_fus=${gpuProof.stelOkTel.fusionPowerMW} MW`);
     assert.ok(gpuProof.stelOkTel.vesselVonMisesMPa > 5.0);
+    assert.equal(gpuProof.stelQuenchImm.scQuenched, true, 'Stellarator triggerCoilQuench() must immediately update telemetry');
+    assert.equal(gpuProof.stelRestoreImm.scQuenched, false, 'Stellarator restoreCryo() must immediately clear scQuenched');
+    assert.ok(gpuProof.stelLowIotaTel.confinementFrac > 0.30,
+      `Runtime iotaEdge change must preserve closed rotating flux surfaces (conf=${gpuProof.stelLowIotaTel.confinementFrac})`);
     assert.ok(gpuProof.stelNullTel.coreTempKev < gpuProof.stelOkTel.coreTempKev * 0.45,
       `Stellarator B0=0 must collapse thermally (${gpuProof.stelOkTel.coreTempKev} -> ${gpuProof.stelNullTel.coreTempKev} keV)`);
 
@@ -187,8 +197,8 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       `RBMK live GPU rod reactivity shift (${gpuProof.rbmkRaisedTel.reactivityDollars} vs ${gpuProof.rbmkLoweredTel.reactivityDollars} $)`);
     assert.ok(gpuProof.rbmkUspTiltTel.bottomPowerFrac < gpuProof.rbmkNomTel.bottomPowerFrac - 0.02,
       `Bottom-entry USP insertion must suppress bottomPowerFrac (${gpuProof.rbmkNomTel.bottomPowerFrac} -> ${gpuProof.rbmkUspTiltTel.bottomPowerFrac})`);
-    assert.ok(Math.abs(gpuProof.rbmkUspTiltTel.leftPowerFrac - 0.5) > 0.002,
-      `Left-loop MCP trip must produce live GPU L/R power tilt (leftPowerFrac=${gpuProof.rbmkUspTiltTel.leftPowerFrac})`);
+    assert.ok(gpuProof.rbmkUspTiltTel.leftPowerFrac > 0.502,
+      `Left-loop MCP trip must produce positive-void Left power surge (leftPowerFrac=${gpuProof.rbmkUspTiltTel.leftPowerFrac})`);
     assert.equal(gpuProof.rbmkSkalaFromGpu, true, 'RBMK SKALA snapshot must be populated from live GPU readback');
 
     // 4. Thorium MSR assertions (Solid 620 K -> Passive Blackout Melt -> Gravity Drain -> Subcritical k_eff!)
@@ -214,6 +224,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     const uiPage = await uiCtx.newPage();
     const uiErrors = [];
     uiPage.on('pageerror', (e) => uiErrors.push(String(e).slice(0, 300)));
+    uiPage.on('console', (m) => { if (m.type() === 'error') uiErrors.push(`console.error: ${m.text()}`); });
 
     await uiPage.goto(`${BASE_URL}nuclear-infrastructure.html`, { waitUntil: 'load', timeout: 60_000 });
     await uiPage.waitForFunction(() => Boolean(window.__ulgNuclearDemo), { timeout: 30_000 });
@@ -247,6 +258,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     const mobPage = await mobCtx.newPage();
     const mobErrors = [];
     mobPage.on('pageerror', (e) => mobErrors.push(String(e).slice(0, 300)));
+    mobPage.on('console', (m) => { if (m.type() === 'error') mobErrors.push(`console.error: ${m.text()}`); });
     await mobPage.goto(`${BASE_URL}nuclear-infrastructure.html?facility=rbmk`, { waitUntil: 'load', timeout: 60_000 });
     await mobPage.waitForFunction(() => Boolean(window.__ulgNuclearDemo), { timeout: 30_000 });
     await mobPage.evaluate(() => window.__ulgNuclearDemo.stepOnce(4));

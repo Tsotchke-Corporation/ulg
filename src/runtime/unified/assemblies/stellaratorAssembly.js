@@ -153,7 +153,9 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     const kr2 = kHel * kHel * r2;
     const bess = 1.0 + kr2 / 12.0 + (kr2 * kr2) / 384.0;
     const w = Math.exp(-Math.pow(Math.sqrt(r2) / rCoilEnv, 4));
-    const f2 = -(dr * dr - y * y) * Math.sin(Np * phi) + 2.0 * dr * y * Math.cos(Np * phi);
+    // Exact -2*u_rot*v_rot = +(dr^2 - y^2)*sin(Np*phi) - 2*dr*y*cos(Np*phi) aligns magnetic flux-surface
+    // elongation kappa_mag = sqrt((omega+lam)/(omega-lam)) 1:1 with the twisted vacuum vessel's long v_rot axis!
+    const f2 = (dr * dr - y * y) * Math.sin(Np * phi) - 2.0 * dr * y * Math.cos(Np * phi);
     return cHInit * w * bess * f2;
   };
   const epsGrad = 1e-4;

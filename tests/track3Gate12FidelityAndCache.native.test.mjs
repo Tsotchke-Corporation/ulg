@@ -3,7 +3,7 @@ import test from 'node:test';
 
 // Track 3 Native Vulkan Proof:
 //   1. Scalar-Relativistic Pauli-ZORA + Spin-Orbit Radial KS on WebGPU (`solveAtomFullWebGpu` ->
-//      non-perturbative j = l +- 1/2 splitting, 1s kinetic-derived small-component normSq scaling as (alpha*Z)^2,
+//      kappa-channel j = l +- 1/2 spin-orbit splitting, 1s kinetic-derived small-component normSq scaling as (alpha*Z)^2,
 //      0 per-SCF CPU readbacks, Au gold optical sRGB preserved, honest dirac4Component: false).
 //   2. Spin-Polarized DFT+U & Live 3D FFT Tran-Blaha mBJ (`periodicBulkDftWebGpu` -> Fe/Gd U_eff,
 //      spin-split Bloch bands, Si live c_mBJ & band gap, Cu closed d^10 U_eff == 0).
@@ -194,7 +194,7 @@ test('Track 3 native Vulkan proof: Pauli-ZORA/SO KS, DFT+U/mBJ, 5f MD, SiO2 C9, 
     assert.ok(phys.elems[26].small1s < phys.elems[79].small1s, '1s small component grows Fe -> Au');
     assert.ok(phys.elems[79].small1s < phys.elems[92].small1s, '1s small component grows Au -> U');
     assert.ok(phys.elems[79].small1s > 0.02, `Au 1s small component norm^2=${phys.elems[79].small1s}`);
-    assert.ok(phys.elems[79].au5dSplitHa > 0.015, `Au 5d Dirac spin-orbit splitting=${phys.elems[79].au5dSplitHa} Ha`);
+    assert.ok(phys.elems[79].au5dSplitHa > 0.015, `Au 5d Pauli spin-orbit splitting=${phys.elems[79].au5dSplitHa} Ha`);
     assert.ok(phys.elems[79].au5dEPlus > phys.elems[79].au5dEMinus, 'Au 5d_5/2 must lie above 5d_3/2');
     assert.ok(phys.elems[79].opticalSrgb[0] > phys.elems[79].opticalSrgb[2], `Au stays Gold under relativistic Pauli-ZORA/SO KS: ${phys.elems[79].opticalSrgb}`);
 

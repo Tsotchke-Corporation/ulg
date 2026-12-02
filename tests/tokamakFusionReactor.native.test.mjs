@@ -172,6 +172,7 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
     const mobPage = await mobCtx.newPage();
     const mobErrors = [];
     mobPage.on('pageerror', (e) => mobErrors.push(String(e).slice(0, 300)));
+    mobPage.on('console', (m) => { if (m.type() === 'error') mobErrors.push(m.text().slice(0, 300)); });
     await mobPage.goto(`${BASE_URL}tokamak.html`, { waitUntil: 'load', timeout: 60_000 });
     await mobPage.waitForFunction(() => Boolean(window.__ulgTokamakDemo), { timeout: 30_000 });
     await mobPage.evaluate(() => window.__ulgTokamakDemo.stepOnce(4));

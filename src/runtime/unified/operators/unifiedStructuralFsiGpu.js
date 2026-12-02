@@ -524,10 +524,11 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let is_barrier = (sp.p2.z < -0.5) || (role_u != u32(round(max(0.0, sp.p2.z))));
   var p_diff_pa = select(0.0, sp.p0.y, pres_match); // (P_inside - P_outside) pushing along +n_hat
   if (sp.counts.z != 0u && arrayLength(&fluid_cells) >= grid.dims.w) {
-    let step_n = 0.55 * min(grid.spacing_g.x, min(grid.spacing_g.y, grid.spacing_g.z));
+    // Cell-aspect-aware directional step guaranteed to exit idx_c into interior & exterior cells on ANY anisotropic grid!
+    let step_v = grid.spacing_g.xyz * n_hat * 1.05;
     let idx_c = sample_fluid_cell_idx(cent);
-    let idx_in = sample_fluid_cell_idx(cent - n_hat * step_n);
-    let idx_out = sample_fluid_cell_idx(cent + n_hat * step_n);
+    let idx_in = sample_fluid_cell_idx(cent - step_v);
+    let idx_out = sample_fluid_cell_idx(cent + step_v);
     let c_in = fluid_cells[idx_in];
     let c_out = fluid_cells[idx_out];
     p_diff_pa = c_in.prim.x - c_out.prim.x;
@@ -564,8 +565,8 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     if (flux_match && abs(sp.p1.y) > 1e-6 && intact > 0.5) {
       T_e = clamp(T_e + (sp.p1.y * A0 * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
     }
-  } else if (flux_match && abs(sp.p1.y) > 1e-6) {
-    // External role-gated uniform heat flux (W/m^2) + active cooling to ambient/coolant T
+  } else if (flux_match && (abs(sp.p1.y) > 1e-6 || (sp.p0.w > 0.0 && abs(T_e - sp.p1.z) > 0.05))) {
+    // External role-gated uniform heat flux (W/m^2) + active convective cooling to ambient/coolant T (even when flux == 0!)
     let q_net = (sp.p1.y - sp.p0.w * (T_e - sp.p1.z)) * A0;
     T_e = clamp(T_e + (q_net * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
   }
@@ -741,7 +742,7 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let edge_opp = array<u32, 3>(el.adj_nodes.x, el.adj_nodes.y, el.adj_nodes.z);
   let rest_ang = array<f32, 3>(el.geom0.z, el.geom0.w, el.geom1.x);
 
-  var sigma_b_max = 0.0;
+  var kappa_max = 0.0;
   for (var le = 0u; le < 3u; le = le + 1u) {
     let ea = edge_a[le];
     let eb = edge_b[le];
@@ -771,16 +772,16 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     var d_theta = theta - rest_ang[le];
     d_theta = atan2(sin(d_theta), cos(d_theta));
 
-    // Exact Kirchhoff-Love outer-fiber bending stress sigma_b = (6*M)/h^2 = E*h*|kappa_n| / (2*(1-nu^2))
+    // Exact Kirchhoff-Love curvature |kappa_n| = 2*L*|d_theta| / (A1 + A2); persistent plastic curvature stored in ep.w!
     let kappa_n = (2.0 * L * abs(d_theta)) / max(1e-8, A12);
-    let sigma_b = (0.5 * c_plane_undam * h_m * kappa_n) * eff_stiff_post;
-    sigma_b_max = max(sigma_b_max, sigma_b);
+    kappa_max = max(kappa_max, kappa_n);
 
     if (ea >= eb) { continue; }
 
-    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness: k_h = (2/3) * D_bend * L^2 / (A1 + A2)
+    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness with persistent elastic-curvature limit!
     let k_h = ((2.0 / 3.0) * D_bend * L * L) / max(1e-8, A12);
-    let tau = -k_h * d_theta;
+    let f_bend_el = select(1.0, clamp(max(0.0, kappa_n - ep.w) / kappa_n, 0.0, 1.0), kappa_n > 1e-8);
+    let tau = -k_h * d_theta * f_bend_el;
 
     // Exact analytical dihedral gradients (d(theta)/dx_k; sum == 0, sum x x grad == 0!)
     let gc = -(L / n1_sq) * n1_v;
@@ -796,18 +797,31 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     add_node_force(opp, tau * gd, k_h * (gd * gd));
   }
 
-  // Combine membrane + Kirchhoff-Love outer-fiber bending stress into surface Von Mises envelope;
-  // plates in pure bending genuinely yield & accumulate Lemaitre fracture damage when exceeding y_eff!
-  let vm_surface = sqrt(vm * vm + sigma_b_max * sigma_b_max);
-  if (sp.p1.w > 0.5 && intact > 0.5 && sigma_b_max > 0.0 && vm_surface > y_eff) {
-    let d_ep_bend = clamp((vm_surface - y_eff) / max(1e6, E_pa), 0.0, 0.02);
+  // Rate-independent persistent bending plasticity + Lemaitre effective-stress damage check:
+  // Evaluates UNDAMAGED outer-fiber effective stress against y_eff and persists plastic curvature in ep.w (0% substep drift!).
+  let k_b = 0.5 * c_plane_undam * h_m;
+  let kappa_el = max(0.0, kappa_max - ep.w);
+  var sigma_b_eff = k_b * kappa_el;
+  let vm_surf_eff = sqrt(vm_eff * vm_eff + sigma_b_eff * sigma_b_eff);
+  if (intact > 0.5 && sigma_b_eff > 0.0 && vm_surf_eff > y_eff) {
+    let y_b_rem = sqrt(max(0.0, y_eff * y_eff - vm_eff * vm_eff));
+    let h_b = 0.5 * h_iso * h_m;
+    let d_kappa_pl = max(0.0, (sigma_b_eff - y_b_rem) / max(1e6, k_b + h_b));
+    ep.w = ep.w + d_kappa_pl;
+    plastic[e] = ep;
+    let d_ep_bend = 0.5 * h_m * d_kappa_pl;
     eq_pl = eq_pl + d_ep_bend;
-    damage = clamp(damage + d_ep_bend * 12.5, 0.0, 1.0);
-    if (damage >= 0.96) {
-      damage = 1.0;
-      intact = 0.0;
+    sigma_b_eff = max(0.0, sigma_b_eff - k_b * d_kappa_pl);
+    if (sp.p1.w > 0.5) {
+      damage = clamp(damage + d_ep_bend * 12.5, 0.0, 1.0);
+      if (damage >= 0.96) {
+        damage = 1.0;
+        intact = 0.0;
+      }
     }
   }
+  let eff_stiff_final = max(0.0, intact * (1.0 - damage) * (1.0 - damage));
+  let vm_surface = sqrt(vm_eff * vm_eff + sigma_b_eff * sigma_b_eff) * eff_stiff_final;
 
   // Update element state
   el.geom1.w = intact;

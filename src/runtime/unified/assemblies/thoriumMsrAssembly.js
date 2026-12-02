@@ -2,7 +2,7 @@
 // (`src/runtime/unified/assemblies/thoriumMsrAssembly.js`).
 //
 // Built purely on ULG's Unified First-Principles GPU Substrate:
-//   - ONE `SpatialWorld` (`ActiveGrid3D` 8x12x8 spanning core + bottom FLiBe Freeze Plug + Argon-filled
+//   - ONE `SpatialWorld` (`ActiveGrid3D` 9x12x9 spanning core + 1-cell center FLiBe Freeze Plug + Argon-filled
 //     subcritical dump tank, `eosMode = 2` exact FLiBe 734.60 K enthalpy-porosity plateau + Argon cover gas!)
 //   - Operator 3 (`multigroupNeutronicsGpu`): True SI 2-group U-233 Keepin neutronics with live Operator 1
 //     fluid-velocity precursor advection, live salt-density U-233 liquid-fuel scaling (salt drain crashes k_eff!),
@@ -74,7 +74,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         const r = Math.hypot(cx, cz);
         const inCore = cy >= -0.7 && cy <= 2.3 && r < 1.5;
         const inPlug = iy === 3 && ix === 4 && iz === 4;
-        const inDump = cy < -1.25 && r < 1.95;
+        const inDump = cy < -1.25 && r < 2.30;
         const o = ((iz * ny + iy) * nx + ix) * 16;
 
         // Freeze Plug starts SOLID at 715 K (ORNL MSRE operating subcooling ~20 K below 734.6 K melting point)

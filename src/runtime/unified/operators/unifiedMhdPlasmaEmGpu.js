@@ -330,7 +330,8 @@ fn scale_b_tor_pol(b_raw: vec3<f32>, p: vec3<f32>, b_scale: f32, pol_scale: f32)
   }
   let e_phi = vec3<f32>(-q.z / r_xz, 0.0, q.x / r_xz);
   if (mp.p2.w > 0.5 && mp.p4.w > 1e-4) {
-    let b_tor0 = (mp.p4.w * mp.p2.x / max(0.2, r_xz)) * e_phi;
+    // Match exact R >= 1.2 inner-hole floor from Stellarator vacuum-potential initialization (zero central-hole residual!)
+    let b_tor0 = (mp.p4.w * mp.p2.x / max(1.2, r_xz)) * e_phi;
     let b_hel = b_raw - b_tor0;
     return b_tor0 * b_scale + b_hel * pol_scale;
   }

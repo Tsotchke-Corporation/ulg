@@ -803,9 +803,10 @@ export function createMultigroupNeutronicsOperator(world, {
   function prepareStep(w, dtS, opts = {}) {
     const k = opts.keepin || state.keepin;
     const betaTot = k.beta.reduce((a, b) => a + b, 0);
-    // Proactive prompt-supercritical subcycling keeps Backward-Euler strictly pole-free even before first readback!
+    // Proactive prompt-supercritical & dt-adaptive subcycling keeps Backward-Euler strictly pole-free even at large dtS!
     const rodTipOn = (opts.rodTipModBoostM1 ?? state.rodTipModBoostM1) > 1e-6;
-    const nTimeSub = ((lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.5) || rodTipOn) ? 4 : 2;
+    const baseSub = ((lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.5) || rodTipOn) ? 4 : 2;
+    const nTimeSub = Math.min(32, Math.max(baseSub, Math.ceil(dtS / 0.08)));
     state._resolvedTimeSubsteps = nTimeSub;
     const subDt = dtS / nTimeSub;
     fillParamArray(arrRed, subDt, 0.0, opts);

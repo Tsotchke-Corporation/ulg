@@ -285,22 +285,6 @@ export async function bootLocomotiveDemo() {
     return row;
   }
 
-  function makeSelect(labelText, id, options, val, onChange) {
-    const row = document.createElement('div'); row.className = 'ctrl-row';
-    const head = document.createElement('div'); head.className = 'ctrl-head';
-    const sp = document.createElement('span'); sp.textContent = labelText;
-    head.append(sp);
-    const sel = document.createElement('select'); sel.id = `ctrl-${id}`;
-    for (const [ov, ol] of options) {
-      const o = document.createElement('option'); o.value = ov; o.textContent = ol;
-      if (ov === val) o.selected = true;
-      sel.appendChild(o);
-    }
-    sel.addEventListener('change', () => { onChange(sel.value); syncUrlState(); });
-    row.append(head, sel);
-    return row;
-  }
-
   function makeCheckbox(labelText, id, checked, onChange) {
     const lbl = document.createElement('label'); lbl.className = 'chk-row';
     const sp = document.createElement('span'); sp.textContent = labelText;

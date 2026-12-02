@@ -231,6 +231,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
     const mobPage = await mobCtx.newPage();
     const mobErrors = [];
     mobPage.on('pageerror', (e) => mobErrors.push(String(e).slice(0, 300)));
+    mobPage.on('console', (m) => { if (m.type() === 'error') mobErrors.push(m.text().slice(0, 300)); });
     await mobPage.goto(`${BASE_URL}locomotive.html`, { waitUntil: 'load', timeout: 60_000 });
     await mobPage.waitForFunction(() => Boolean(window.__ulgLocomotiveDemo), { timeout: 30_000 });
     await mobPage.evaluate(() => window.__ulgLocomotiveDemo.stepOnce(4));

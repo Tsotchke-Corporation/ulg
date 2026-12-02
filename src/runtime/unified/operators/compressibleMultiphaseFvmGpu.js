@@ -35,6 +35,9 @@ struct FvmParams {
   p2: vec4<f32>,
   // x = hx_core_h_w_m3k (core HX on aux.y >= 1.5), y = hx_sink_temp_k, z = hx_h_w_m3k (port aux.y == 1.0), w = q_vol_scale (< 0 means 1.0)
   p3: vec4<f32>,
+  // x = port1_mass_rate_kg_m3s (H2O open-port extraction/injection on aux.y in (0.5, 1.5)),
+  // y = port2_mass_rate_kg_m3s (H2O subcooled liquid feed on aux.y >= 1.5), z = feed_temp_k, w = reserved
+  p4: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -49,32 +52,56 @@ fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
 }
 
-// Exact Continuous Dalton Thermal-Equilibrium EOS for H2O (IAPWS-97) + Non-Condensable Gas (Air/O2/CO2):
-// Solves rho_h2o * e_h2o(rho_h2o, T) + rho_nc * cv_nc * T = rho * e_int via 14-step monotonic bisection
-// so 20-bar steam mixing with 1,580 K firebox gas is strictly smooth and continuous (ZERO 75-500 bar EOS cliff!).
-fn eval_h2o_nc_dalton_eos(rho_h2o: f32, rho_nc: f32, e_vol: f32) -> vec4<f32> {
+// Exact Strictly-Monotone Continuous Dalton Thermal-Equilibrium EOS for H2O (IAPWS-97) + Non-Condensable Gas (Air/O2/CO2) + Solid C:
+// First solves exact dewpoint T_dew(rho_h2o) via 12-step monotone bisection so e_w(T) is strictly monotonically increasing
+// across ALL [273.2, 3500 K] (ZERO critical-point h_fg collapse dip, ZERO phantom high-T/P root, ZERO cliff at rho_nc = 0.01!).
+fn eval_h2o_nc_dalton_eos(rho_h2o: f32, rho_nc: f32, rho_solid_c: f32, e_vol: f32) -> vec4<f32> {
   let cv_nc = 717.5;
   let r_nc = 287.0;
+  let t_crit_lim = T_CRIT_H2O - 1.0;
+  let rho_g_crit = max(0.005, iapws_p_sat_pa(t_crit_lim) / (R_H2O_VAP * t_crit_lim));
+
+  // Exact dewpoint T_dew where saturated vapor density rho_g(T_dew) == rho_h2o (monotone increasing in T)
+  var t_dew = t_crit_lim;
+  if (rho_h2o < rho_g_crit) {
+    var d_lo = 273.2;
+    var d_hi = t_crit_lim;
+    for (var id = 0u; id < 12u; id = id + 1u) {
+      let dm = 0.5 * (d_lo + d_hi);
+      let rg_m = max(0.005, iapws_p_sat_pa(dm) / (R_H2O_VAP * dm));
+      if (rg_m < rho_h2o) {
+        d_lo = dm;
+      } else {
+        d_hi = dm;
+      }
+    }
+    t_dew = 0.5 * (d_lo + d_hi);
+  }
+  let e_g_dew = 4186.0 * (t_dew - 273.15) + max(1.0e5, iapws_h_fg_j_kg(t_dew) - R_H2O_VAP * t_dew);
+  let c_inert = (rho_nc + rho_solid_c) * cv_nc;
+
   var t_lo = 273.2;
   var t_hi = 3500.0;
   for (var it = 0u; it < 14u; it = it + 1u) {
     let tm = 0.5 * (t_lo + t_hi);
-    let tc = clamp(tm, 273.16, T_CRIT_H2O - 1.0);
-    let p_sat = iapws_p_sat_pa(tc);
-    let rho_l = iapws_rho_liq(tc);
-    let rho_g = max(0.005, p_sat / (R_H2O_VAP * tc));
-    let e_f = 4186.0 * (tc - 273.15);
-    let u_fg = max(1.0e5, iapws_h_fg_j_kg(tc) - R_H2O_VAP * tc);
-    var e_w = e_f;
-    if (tm < T_CRIT_H2O - 1.0 && rho_h2o >= rho_l) {
-      e_w = e_f;
-    } else if (tm < T_CRIT_H2O - 1.0 && rho_h2o > rho_g) {
-      let xm = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
-      e_w = e_f + xm * u_fg;
+    var e_w = 0.0;
+    if (tm < t_dew) {
+      let p_sat = iapws_p_sat_pa(tm);
+      let rho_l = iapws_rho_liq(tm);
+      let rho_g = max(0.005, p_sat / (R_H2O_VAP * tm));
+      let e_f = 4186.0 * (tm - 273.15);
+      let u_fg = max(1.0e5, iapws_h_fg_j_kg(tm) - R_H2O_VAP * tm);
+      if (rho_h2o >= rho_l) {
+        e_w = e_f;
+      } else {
+        let xm = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
+        e_w = e_f + xm * u_fg;
+      }
     } else {
-      e_w = e_f + u_fg + 1540.0 * max(0.0, tm - tc);
+      // Strictly monotone superheated vapor branch anchored continuously at exact dewpoint (T_dew, e_g_dew)!
+      e_w = e_g_dew + 1540.0 * (tm - t_dew);
     }
-    let e_tot_m = rho_h2o * e_w + rho_nc * cv_nc * tm;
+    let e_tot_m = rho_h2o * e_w + c_inert * tm;
     if (e_tot_m < e_vol) {
       t_lo = tm;
     } else {
@@ -82,21 +109,22 @@ fn eval_h2o_nc_dalton_eos(rho_h2o: f32, rho_nc: f32, e_vol: f32) -> vec4<f32> {
     }
   }
   let t_eq = 0.5 * (t_lo + t_hi);
-  let tc = clamp(t_eq, 273.16, T_CRIT_H2O - 1.0);
-  let p_sat = iapws_p_sat_pa(tc);
-  let rho_l = iapws_rho_liq(tc);
-  let rho_g = max(0.005, p_sat / (R_H2O_VAP * tc));
   var p_w = 0.0;
   var x_w = 1.0;
   var c_w = sqrt(1.30 * R_H2O_VAP * min(t_eq, 2400.0));
-  if (t_eq < T_CRIT_H2O - 1.0 && rho_h2o >= rho_l) {
-    p_w = p_sat + 2.5e7 * ((rho_h2o - rho_l) / rho_l);
-    x_w = 0.0;
-    c_w = sqrt(2.5e7 / rho_h2o);
-  } else if (t_eq < T_CRIT_H2O - 1.0 && rho_h2o > rho_g) {
-    x_w = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
-    p_w = p_sat;
-    c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * tc), clamp(x_w * 4.0, 0.0, 1.0));
+  if (t_eq < t_dew) {
+    let p_sat = iapws_p_sat_pa(t_eq);
+    let rho_l = iapws_rho_liq(t_eq);
+    let rho_g = max(0.005, p_sat / (R_H2O_VAP * t_eq));
+    if (rho_h2o >= rho_l) {
+      p_w = p_sat + 2.5e7 * ((rho_h2o - rho_l) / rho_l);
+      x_w = 0.0;
+      c_w = sqrt(2.5e7 / rho_h2o);
+    } else {
+      x_w = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
+      p_w = p_sat;
+      c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * t_eq), clamp(x_w * 4.0, 0.0, 1.0));
+    }
   } else {
     p_w = rho_h2o * R_H2O_VAP * t_eq;
     x_w = 1.0;
@@ -121,12 +149,12 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
     let rho_nc = max(0.0, cons1.z + select(0.0, max(0.0, cons1.w), rxn_m == 1u));
     let rho_h2o = max(0.0, rho - rho_nc - rho_solid_c);
     if (rho_h2o < 0.01) {
-      return eval_ideal_gas_eos(max(0.02, rho - rho_solid_c), e_int, 287.0, 1.40);
+      return eval_ideal_gas_eos(rho, e_int, 287.0, 1.40);
     }
     if (rho_nc < 0.01) {
       return eval_iapws_water_steam_eos(rho_h2o, e_int);
     }
-    return eval_h2o_nc_dalton_eos(rho_h2o, rho_nc, max(100.0, rho * e_int));
+    return eval_h2o_nc_dalton_eos(rho_h2o, rho_nc, rho_solid_c, max(100.0, rho * e_int));
   } else if (mode == 2u) {
     return eval_flibe_salt_eos(rho, e_int, cons1.z);
   }
@@ -454,17 +482,27 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (in_firebox) {
       let cp_g = 717.5;
       let rho_cp_g = max(140.0, cons0_n.x * cp_g);
-      let fb_relax = 1.0 - exp(-min(20.0, 1.35 * dt));
+      let fb_relax = 1.0 - exp(-min(20.0, 1.65 * dt));
       cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (grid.mode_p.z - t_cur));
       let dp_exh = max(0.0, c0.prim.x - grid.mode_p.y);
       if (dp_exh > 250.0) {
         let v_exh = min(650.0, sqrt(2.0 * dp_exh / max(0.05, cons0_n.x)));
-        // Open Kylchap chimney + ashpan relief orifice area/volume ratio (~0.22 m^-1)
+        // Open Kylchap chimney + ashpan relief orifice area/volume ratio (~0.22 m^-1); strictly <= 1.0 (zero mass creation!)
         let keep_f = exp(-min(0.45, 0.22 * v_exh * dt));
         let rho_next = max(0.12, cons0_n.x * keep_f);
-        let scale_f = rho_next / max(0.02, cons0_n.x);
+        let scale_f = min(1.0, rho_next / max(0.02, cons0_n.x));
         cons0_n = cons0_n * scale_f;
         cons1_n = cons1_n * scale_f;
+      } else {
+        // Open ashpan damper fresh O2/N2 draft when firebox pressure dips below ambient (equilibrates naturally at ~1 atm!)
+        let dp_in = max(0.0, grid.mode_p.y - c0.prim.x);
+        if (dp_in > 250.0) {
+          let v_in = min(120.0, sqrt(2.0 * dp_in / 1.18));
+          let dm_air = min(0.012, 0.015 * v_in * 0.30 * dt);
+          cons0_n.x = cons0_n.x + dm_air;
+          cons1_n.z = cons1_n.z + dm_air;
+          cons1_n.x = cons1_n.x + dm_air * 717.5 * grid.mode_p.z;
+        }
       }
     }
   } else if (rxn_mode == 2u && t_cur > 1100.0) {
@@ -485,6 +523,28 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.y = cons1_n.y + dm_o_solid;
       cons1_n.w = cons1_n.w + dm_h2;
       cons1_n.x = cons1_n.x + dm_h2o * 16.26e6;
+    }
+  }
+
+  // Generic Open-Port Mass/Enthalpy Exchange on GPU (aux.y == 1.0 steam-dome draw; aux.y >= 1.5 liquid feedwater):
+  // Exact First-Law enthalpy flux so regulator steam withdrawal and ACFI feedwater injection directly evolve GPU water mass!
+  if (eos_mode_c == 0u && c0.aux.y > 0.5 && c0.aux.y < 1.5 && fp.p4.x < -1e-6) {
+    let rho_inert = cons1_n.z + select(0.0, cons1_n.y + cons1_n.w, rxn_mode == 1u);
+    let rho_h2o_av = max(0.0, cons0_n.x - rho_inert);
+    let dm_out = min(min(max(0.0, rho_h2o_av - 0.10), cons0_n.x * 0.20), (-fp.p4.x) * dt);
+    if (dm_out > 0.0) {
+      let rho_pre = max(0.05, cons0_n.x);
+      let h_out = (cons1_n.x + c0.prim.x) / rho_pre;
+      let rho_post = max(0.05, rho_pre - dm_out);
+      cons0_n = vec4<f32>(rho_post, cons0_n.yzw * (rho_post / rho_pre));
+      cons1_n.x = max(rho_post * 5.0e3, cons1_n.x - dm_out * h_out);
+    }
+  } else if (eos_mode_c == 0u && c0.aux.y >= 1.5 && fp.p4.y > 1e-6) {
+    let dm_in = min(max(0.0, 950.0 - cons0_n.x), fp.p4.y * dt);
+    if (dm_in > 0.0) {
+      let e_feed = 4186.0 * max(1.0, fp.p4.z - 273.15);
+      cons0_n.x = cons0_n.x + dm_in;
+      cons1_n.x = cons1_n.x + dm_in * e_feed;
     }
   }
 
@@ -662,7 +722,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-fvm-params`,
-    size: 64,
+    size: 80,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -700,7 +760,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   });
 
   const wgCells = Math.max(1, Math.ceil(world.grid.cellCount / 64));
-  const paramArr = new Float32Array(16);
+  const paramArr = new Float32Array(20);
   let lastMetrics = {
     hasReadback: false,
     totalMassKg: 0,
@@ -737,7 +797,10 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     rxnSupplyKgM3S: 0.0,
     hxSinkTempK: 300.0,
     hxHWM3K: 0.0,
-    qVolScale: 1.0
+    qVolScale: 1.0,
+    port1MassRateKgM3S: 0.0,
+    port2MassRateKgM3S: 0.0,
+    feedTempK: 320.0
   };
 
   function prepareStep(w, dtS, opts = {}) {
@@ -769,7 +832,11 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       opts.hxCoreHWM3K ?? state.hxCoreHWM3K,
       opts.hxSinkTempK ?? state.hxSinkTempK,
       opts.hxHWM3K ?? state.hxHWM3K,
-      opts.qVolScale ?? state.qVolScale
+      opts.qVolScale ?? state.qVolScale,
+      opts.port1MassRateKgM3S ?? state.port1MassRateKgM3S,
+      opts.port2MassRateKgM3S ?? state.port2MassRateKgM3S,
+      opts.feedTempK ?? state.feedTempK,
+      0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }

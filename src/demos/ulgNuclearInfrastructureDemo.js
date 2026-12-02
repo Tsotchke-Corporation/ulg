@@ -1178,11 +1178,11 @@ export async function bootNuclearInfrastructureDemo() {
       const blkBtn = document.createElement('button');
       blkBtn.type = 'button'; blkBtn.id = 'btn-msr-blackout'; blkBtn.className = 'hdr-btn amber-btn';
       blkBtn.textContent = '⚡ Blackout';
-      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); updateTelemetryUi(session.getTelemetry()); });
+      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry()); });
       const drainBtn = document.createElement('button');
       drainBtn.type = 'button'; drainBtn.id = 'btn-msr-drain'; drainBtn.className = 'hdr-btn danger-btn';
       drainBtn.textContent = '🔥 Melt Freeze Plug';
-      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); updateTelemetryUi(session.getTelemetry()); });
+      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry()); });
       btnRow.append(blkBtn, drainBtn);
 
       controlsMountEl.append(
@@ -1219,18 +1219,23 @@ export async function bootNuclearInfrastructureDemo() {
       ? `PeerCompute: ${capProfile.summaryBadge}`
       : 'PeerCompute: Default WebGPU Profile';
 
-    const autoCounts = resolveUnifiedTierCounts(fidelityCfg.id);
-    const scaleSel = makeSelect('PeerCompute Particle Fidelity', 'fidelity-scale', [
-      ['auto', `Auto (${autoTierLabel} · ${autoCounts.tracers} α / ${autoCounts.beam} Beam)`],
-      ['mobile-compact', 'Mobile Compact (256 α · 1,024 Beam)'],
-      ['balanced', 'Balanced (512 α · 2,048 Beam)'],
-      ['workstation', 'Workstation High (1,024 α · 4,096 Beam)'],
-      ['ultra', 'Ultra Max (2,048 α · 8,192 Beam)']
-    ], fidelityScaleMode, (v) => {
-      fidelityScaleMode = v;
-      fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
-      applyPreset(activePresetId);
-    });
+    const probedAutoCfg = resolveNuclearFidelityConfig(capProfile, 'auto');
+    const probedAutoLabel = (probedAutoCfg.autoTier || probedAutoCfg.id || 'balanced').toUpperCase();
+    const autoCounts = resolveUnifiedTierCounts(probedAutoCfg.id);
+    const hasScalableParticles = activeFacility === 'tokamak' || activeFacility === 'stellarator' || activeFacility === 'accelerator';
+    const scaleSel = hasScalableParticles
+      ? makeSelect('PeerCompute Particle Fidelity', 'fidelity-scale', [
+          ['auto', `Auto (${probedAutoLabel} · ${autoCounts.tracers} α / ${autoCounts.beam} Beam)`],
+          ['mobile-compact', 'Mobile Compact (256 α · 1,024 Beam)'],
+          ['balanced', 'Balanced (512 α · 2,048 Beam)'],
+          ['workstation', 'Workstation High (1,024 α · 4,096 Beam)'],
+          ['ultra', 'Ultra Max (2,048 α · 8,192 Beam)']
+        ], fidelityScaleMode, (v) => {
+          fidelityScaleMode = v;
+          fidelityCfg = resolveNuclearFidelityConfig(capProfile, fidelityScaleMode);
+          applyPreset(activePresetId);
+        })
+      : null;
 
     const machChk = makeCheckbox('⚡ Unified Machine Telemetry (ULG GPU)', 'machine-sim', simulateMachineMaterials, (v) => {
       simulateMachineMaterials = v;
@@ -1238,7 +1243,8 @@ export async function bootNuclearInfrastructureDemo() {
       rebuildMachineControlsUi();
       updateTelemetryUi(session.getTelemetry());
     });
-    machineMountEl.append(hwSummary, scaleSel, machChk);
+    if (scaleSel) machineMountEl.append(hwSummary, scaleSel, machChk);
+    else machineMountEl.append(hwSummary, machChk);
 
     if (activeFacility === 'msr' || activeFacility === 'rbmk') {
       const feaChk = makeCheckbox('✦ 3D Vessel Stress X-Ray Overlay', 'fea-stress-mesh', showFeaStressMesh, (v) => {
@@ -1633,8 +1639,10 @@ export async function bootNuclearInfrastructureDemo() {
           await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
         }
       }
-      if (typeof session.readParticleSample === 'function') {
-        latestSample = await session.readParticleSample(520);
+      const sampleSess = session;
+      if (typeof sampleSess.readParticleSample === 'function') {
+        const s = await sampleSess.readParticleSample(520);
+        if (!disposed && sampleSess === session) latestSample = s;
       }
       return session.getTelemetry();
     };
@@ -1867,8 +1875,14 @@ export async function bootNuclearInfrastructureDemo() {
       if (action === 'az5' && typeof session.triggerAz5Scram === 'function') session.triggerAz5Scram();
       if (action === 'raise-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(-0.15);
       if (action === 'lower-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(+0.15);
-      if (action === 'blackout' && typeof session.triggerStationBlackout === 'function') session.triggerStationBlackout();
-      if (action === 'freeze-plug' && typeof session.triggerFreezePlugDrain === 'function') session.triggerFreezePlugDrain();
+      if (action === 'blackout' && typeof session.triggerStationBlackout === 'function') {
+        session.triggerStationBlackout();
+        rebuildControlsUi();
+      }
+      if (action === 'freeze-plug' && typeof session.triggerFreezePlugDrain === 'function') {
+        session.triggerFreezePlugDrain();
+        rebuildControlsUi();
+      }
       if (action === 'coil-quench' && typeof session.triggerCoilQuench === 'function') {
         session.triggerCoilQuench();
         rebuildControlsUi();

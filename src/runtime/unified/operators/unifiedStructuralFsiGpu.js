@@ -13,7 +13,7 @@
 //   - Exact breach face area `sum (1 - intact_01) * A_e` (zero `V^(2/3)` 25x error!)
 //   - Canonical 64-byte `UnifiedSolidNode` shared directly with `unifiedWorldRenderer.js`!
 //
-// Strictly <= 7 storage buffers/stage (Apple Metal safe), <= 2,048 B WG storage, zero single-thread workgroups.
+// Strictly <= 7 storage buffers/stage (Apple Metal safe), 3,072 B WG storage (<= 16,384 B), zero single-thread workgroups.
 
 import {
   UNIFIED_MAT_ROW_WGSL,
@@ -524,8 +524,10 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let is_barrier = (sp.p2.z < -0.5) || (role_u != u32(round(max(0.0, sp.p2.z))));
   var p_diff_pa = select(0.0, sp.p0.y, pres_match); // (P_inside - P_outside) pushing along +n_hat
   if (sp.counts.z != 0u && arrayLength(&fluid_cells) >= grid.dims.w) {
-    // Cell-aspect-aware directional step guaranteed to exit idx_c into interior & exterior cells on ANY anisotropic grid!
-    let step_v = grid.spacing_g.xyz * n_hat * 1.05;
+    // Chebyshev L-infinity normalized directional step: guarantees |step_v_i / dx_i| = 1.05 > 1.0 on dominant axis
+    // so EVERY triangle (including 45 deg diagonals on anisotropic grids!) cleanly exits idx_c into interior & exterior!
+    let n_inf = max(abs(n_hat.x), max(abs(n_hat.y), abs(n_hat.z)));
+    let step_v = grid.spacing_g.xyz * (n_hat / max(0.35, n_inf)) * 1.05;
     let idx_c = sample_fluid_cell_idx(cent);
     let idx_in = sample_fluid_cell_idx(cent - step_v);
     let idx_out = sample_fluid_cell_idx(cent + step_v);
@@ -566,9 +568,16 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
       T_e = clamp(T_e + (sp.p1.y * A0 * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
     }
   } else if (flux_match && (abs(sp.p1.y) > 1e-6 || (sp.p0.w > 0.0 && abs(T_e - sp.p1.z) > 0.05))) {
-    // External role-gated uniform heat flux (W/m^2) + active convective cooling to ambient/coolant T (even when flux == 0!)
-    let q_net = (sp.p1.y - sp.p0.w * (T_e - sp.p1.z)) * A0;
-    T_e = clamp(T_e + (q_net * dt) / max(1.0, mass_e * cp_e), 10.0, 6000.0);
+    // Exact unconditionally-stable exponential thermal integration for uniform heat flux + active convective cooling!
+    let h_ext = max(0.0, sp.p0.w);
+    let c_th = max(1.0, mass_e * cp_e);
+    if (h_ext > 1e-6) {
+      let t_eq_ext = sp.p1.z + sp.p1.y / h_ext;
+      let relax = 1.0 - exp(-min(40.0, (h_ext * A0 * dt) / c_th));
+      T_e = clamp(T_e + relax * (t_eq_ext - T_e), 10.0, 6000.0);
+    } else {
+      T_e = clamp(T_e + (sp.p1.y * A0 * dt) / c_th, 10.0, 6000.0);
+    }
   }
 
   // Exact thermal softening / melting ablation
@@ -734,15 +743,21 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   add_node_ext_and_temp(n1, f_pres_node, T_e);
   add_node_ext_and_temp(n2, f_pres_node, T_e);
 
-  // ---- 3. Exact Locking-Free Discrete Kirchhoff-Love Hinge Bending Across Shared Edges ----
+  // ---- 3. Exact Locking-Free Discrete Kirchhoff-Love Hinge Bending + Per-Edge Signed Plasticity ----
+  // Uses exact refreshed yield stress y_eff_post (post membrane return), exact 1.0x curvature |kappa| = L*|d_theta|/A12,
+  // and persists signed plastic bend directly into each edge's rest dihedral angle (ZERO unloading dead zone, 0% substep drift!).
+  let y_eff_post = y_base + h_iso * eq_pl;
+  let k_b = 0.5 * c_plane_undam * h_m;
+  let h_b = 0.5 * h_iso * h_m;
   let D_bend = (E_pa * h_m * h_m * h_m) / max(1e-6, 12.0 * (1.0 - nu * nu)) * eff_stiff_post;
   let edge_a = array<u32, 3>(n0, n1, n2);
   let edge_b = array<u32, 3>(n1, n2, n0);
   let edge_c = array<u32, 3>(n2, n0, n1);
   let edge_opp = array<u32, 3>(el.adj_nodes.x, el.adj_nodes.y, el.adj_nodes.z);
-  let rest_ang = array<f32, 3>(el.geom0.z, el.geom0.w, el.geom1.x);
+  var rest_ang = array<f32, 3>(el.geom0.z, el.geom0.w, el.geom1.x);
 
-  var kappa_max = 0.0;
+  var sigma_b_eff_max = 0.0;
+  var d_ep_bend_max = 0.0;
   for (var le = 0u; le < 3u; le = le + 1u) {
     let ea = edge_a[le];
     let eb = edge_b[le];
@@ -772,16 +787,25 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     var d_theta = theta - rest_ang[le];
     d_theta = atan2(sin(d_theta), cos(d_theta));
 
-    // Exact Kirchhoff-Love curvature |kappa_n| = 2*L*|d_theta| / (A1 + A2); persistent plastic curvature stored in ep.w!
-    let kappa_n = (2.0 * L * abs(d_theta)) / max(1e-8, A12);
-    kappa_max = max(kappa_max, kappa_n);
+    // Exact 1.0x discrete Kirchhoff-Love curvature |kappa_n| = L * |d_theta| / (A1 + A2)
+    let kappa_n = (L * abs(d_theta)) / max(1e-8, A12);
+    var sigma_b_le = k_b * kappa_n;
+    if (intact > 0.5 && sigma_b_le > y_eff_post) {
+      let d_kappa_pl = (sigma_b_le - y_eff_post) / max(1e6, k_b + h_b);
+      let d_theta_pl = select(-1.0, 1.0, d_theta >= 0.0) * (d_kappa_pl * max(1e-8, A12) / L);
+      let r_new = rest_ang[le] + d_theta_pl;
+      rest_ang[le] = atan2(sin(r_new), cos(r_new));
+      d_theta = d_theta - d_theta_pl;
+      sigma_b_le = max(0.0, sigma_b_le - k_b * d_kappa_pl);
+      d_ep_bend_max = max(d_ep_bend_max, 0.5 * h_m * d_kappa_pl);
+    }
+    sigma_b_eff_max = max(sigma_b_eff_max, sigma_b_le);
 
     if (ea >= eb) { continue; }
 
-    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness with persistent elastic-curvature limit!
+    // Exact Tamstorf & Grinspun (2013) Kirchhoff-Love hinge stiffness with exact elastic springback around rest_ang[le]!
     let k_h = ((2.0 / 3.0) * D_bend * L * L) / max(1e-8, A12);
-    let f_bend_el = select(1.0, clamp(max(0.0, kappa_n - ep.w) / kappa_n, 0.0, 1.0), kappa_n > 1e-8);
-    let tau = -k_h * d_theta * f_bend_el;
+    let tau = -k_h * d_theta;
 
     // Exact analytical dihedral gradients (d(theta)/dx_k; sum == 0, sum x x grad == 0!)
     let gc = -(L / n1_sq) * n1_v;
@@ -797,23 +821,10 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     add_node_force(opp, tau * gd, k_h * (gd * gd));
   }
 
-  // Rate-independent persistent bending plasticity + Lemaitre effective-stress damage check:
-  // Evaluates UNDAMAGED outer-fiber effective stress against y_eff and persists plastic curvature in ep.w (0% substep drift!).
-  let k_b = 0.5 * c_plane_undam * h_m;
-  let kappa_el = max(0.0, kappa_max - ep.w);
-  var sigma_b_eff = k_b * kappa_el;
-  let vm_surf_eff = sqrt(vm_eff * vm_eff + sigma_b_eff * sigma_b_eff);
-  if (intact > 0.5 && sigma_b_eff > 0.0 && vm_surf_eff > y_eff) {
-    let y_b_rem = sqrt(max(0.0, y_eff * y_eff - vm_eff * vm_eff));
-    let h_b = 0.5 * h_iso * h_m;
-    let d_kappa_pl = max(0.0, (sigma_b_eff - y_b_rem) / max(1e6, k_b + h_b));
-    ep.w = ep.w + d_kappa_pl;
-    plastic[e] = ep;
-    let d_ep_bend = 0.5 * h_m * d_kappa_pl;
-    eq_pl = eq_pl + d_ep_bend;
-    sigma_b_eff = max(0.0, sigma_b_eff - k_b * d_kappa_pl);
+  if (d_ep_bend_max > 0.0 && intact > 0.5) {
+    eq_pl = eq_pl + d_ep_bend_max;
     if (sp.p1.w > 0.5) {
-      damage = clamp(damage + d_ep_bend * 12.5, 0.0, 1.0);
+      damage = clamp(damage + d_ep_bend_max * 12.5, 0.0, 1.0);
       if (damage >= 0.96) {
         damage = 1.0;
         intact = 0.0;
@@ -821,9 +832,12 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     }
   }
   let eff_stiff_final = max(0.0, intact * (1.0 - damage) * (1.0 - damage));
-  let vm_surface = sqrt(vm_eff * vm_eff + sigma_b_eff * sigma_b_eff) * eff_stiff_final;
+  let vm_surface = sqrt(vm_eff * vm_eff + sigma_b_eff_max * sigma_b_eff_max) * eff_stiff_final;
 
-  // Update element state
+  // Persist updated per-edge plastic rest dihedral angles & element state
+  el.geom0.z = rest_ang[0];
+  el.geom0.w = rest_ang[1];
+  el.geom1.x = rest_ang[2];
   el.geom1.w = intact;
   el.state = vec4<f32>(vm_surface, eq_pl, damage, T_e);
   elems[e] = el;
@@ -918,7 +932,7 @@ struct ShellParams {
 
 var<workgroup> sh_s0: array<vec4<f32>, 64>; // max_vm, max_disp, max_T, breach_area_m2
 var<workgroup> sh_s1: array<vec4<f32>, 64>; // res_sq, f_ext_sq, intact_sum, thermal_energy_j
-var<workgroup> sh_s2: array<vec2<f32>, 64>; // role1_max_T, max_eq_pl
+var<workgroup> sh_s2: array<vec4<f32>, 64>; // role1_max_T, max_eq_pl, role1_intact_sum, role1_count
 
 @compute @workgroup_size(64)
 fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -938,6 +952,8 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var therm_e = 0.0;
   var role1_max_t = 0.0;
   var max_eq_pl = 0.0;
+  var role1_intact_sum = 0.0;
+  var role1_count = 0.0;
 
   for (var e = lidx; e < n_elems; e = e + 64u) {
     let el = elems[e];
@@ -947,7 +963,11 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     max_vm = max(max_vm, el.state.x);
     max_eq_pl = max(max_eq_pl, el.state.y);
     max_t = max(max_t, el.state.w);
-    if (role_u == 1u) { role1_max_t = max(role1_max_t, el.state.w); }
+    if (role_u == 1u) {
+      role1_max_t = max(role1_max_t, el.state.w);
+      role1_intact_sum = role1_intact_sum + el.geom1.w;
+      role1_count = role1_count + 1.0;
+    }
     breach_a = breach_a + (1.0 - el.geom1.w) * el.geom0.y;
     intact_sum = intact_sum + el.geom1.w;
     therm_e = therm_e + el.geom1.z * cp_e * el.state.w;
@@ -973,7 +993,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
   sh_s0[lidx] = vec4<f32>(max_vm, max_disp, max_t, breach_a);
   sh_s1[lidx] = vec4<f32>(res_sq, fext_sq, intact_sum, therm_e);
-  sh_s2[lidx] = vec2<f32>(role1_max_t, max_eq_pl);
+  sh_s2[lidx] = vec4<f32>(role1_max_t, max_eq_pl, role1_intact_sum, role1_count);
   workgroupBarrier();
 
   var stride = 32u;
@@ -985,7 +1005,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let a2 = sh_s2[lidx]; let b2 = sh_s2[lidx + stride];
       sh_s0[lidx] = vec4<f32>(max(a0.x, b0.x), max(a0.y, b0.y), max(a0.z, b0.z), a0.w + b0.w);
       sh_s1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
-      sh_s2[lidx] = vec2<f32>(max(a2.x, b2.x), max(a2.y, b2.y));
+      sh_s2[lidx] = vec4<f32>(max(a2.x, b2.x), max(a2.y, b2.y), a2.z + b2.z, a2.w + b2.w);
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -996,9 +1016,11 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let res_n = sqrt(sh_s1[0].x);
     let rel_res = select(0.0, res_n / fext_n, fext_n > 1e-3);
     let intact_frac = sh_s1[0].z / max(1.0, f32(n_elems));
+    let role1_intact_frac = select(1.0, sh_s2[0].z / sh_s2[0].w, sh_s2[0].w > 0.5);
     metrics_out[0] = vec4<f32>(sh_s0[0].x, sh_s0[0].y, sh_s0[0].z, sh_s0[0].w);
     metrics_out[1] = vec4<f32>(rel_res, intact_frac, res_n, f32(n_elems));
     metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, sh_s2[0].x, sh_s2[0].y);
+    metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, 0.0, 0.0);
   }
 }
 `;
@@ -1090,12 +1112,12 @@ export function createUnifiedStructuralFsiOperator(world, {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-shell-metrics`,
-    size: 48,
+    size: 64,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-shell-metrics-read`,
-    size: 48,
+    size: 64,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1155,6 +1177,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     breachAreaM2: 0,
     relResidual: 0,
     intactFrac: 1,
+    role1IntactFrac: 1,
     residualNormN: 0,
     elemCount: world.solidElemCount,
     totalThermalEnergyJ: 0,
@@ -1217,7 +1240,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     }
     pass.end();
     if (doRead) {
-      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
+      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 64);
       readInFlight = true;
       return async () => {
         try {
@@ -1237,7 +1260,8 @@ export function createUnifiedStructuralFsiOperator(world, {
             totalThermalEnergyJ: f[8],
             extForceNormN: f[9],
             role1MaxTempK: f[10],
-            maxPlasticStrain: f[11]
+            maxPlasticStrain: f[11],
+            role1IntactFrac: f[12]
           };
         } finally {
           readInFlight = false;

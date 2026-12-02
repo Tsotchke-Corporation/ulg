@@ -34,6 +34,7 @@ test('Track 3 native Vulkan proof: Pauli-ZORA/SO KS, DFT+U/mBJ, 5f MD, SiO2 C9, 
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text().slice(0, 300)); });
     await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 
     // Parts 1-5: Direct Vulkan WebGPU Physics & Chemistry Proofs
@@ -179,7 +180,7 @@ test('Track 3 native Vulkan proof: Pauli-ZORA/SO KS, DFT+U/mBJ, 5f MD, SiO2 C9, 
     assert.equal(phys.status, 'ok');
     assert.deepEqual(phys.gpuErrors, []);
 
-    console.log('[track3-dirac-dftu-mbj]', JSON.stringify(phys.elems));
+    console.log('[track3-pauli-dftu-mbj]', JSON.stringify(phys.elems));
     console.log('[track3-actinide-md]', JSON.stringify(phys.actinides));
     console.log('[track3-sio2-co2]', JSON.stringify({ sio2: phys.sio2, co2: phys.co2 }));
     console.log('[track3-multistep-neb]', JSON.stringify(phys.network));

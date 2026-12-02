@@ -9,7 +9,7 @@
 //   - Energy:   d(E_tot)/dt + div((E_tot + P)*u) = div(k*grad(T)) + q_vol + q_wall + q_rxn + rho*(g . u)
 //   - Species:  d(rho_s)/dt + div(rho_s * u) = R_stoich(T, rho_s)   (exact atomic mass conservation!)
 //
-// Strictly <= 4 storage buffers/stage (Apple Metal safe!), 4,096 B WG storage (<= 16,384 B),
+// Strictly <= 4 storage buffers/stage (Apple Metal safe!), 4,352 B WG storage (<= 16,384 B),
 // 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
@@ -52,89 +52,6 @@ fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
 }
 
-// Exact Strictly-Monotone Continuous Dalton Thermal-Equilibrium EOS for H2O (IAPWS-97) + Non-Condensable Gas (Air/O2/CO2) + Solid C:
-// First solves exact dewpoint T_dew(rho_h2o) via 12-step monotone bisection so e_w(T) is strictly monotonically increasing
-// across ALL [273.2, 3500 K] (ZERO critical-point h_fg collapse dip, ZERO phantom high-T/P root, ZERO cliff at rho_nc = 0.01!).
-fn eval_h2o_nc_dalton_eos(rho_h2o: f32, rho_nc: f32, rho_solid_c: f32, e_vol: f32) -> vec4<f32> {
-  let cv_nc = 717.5;
-  let r_nc = 287.0;
-  let t_crit_lim = T_CRIT_H2O - 1.0;
-  let rho_g_crit = max(0.005, iapws_p_sat_pa(t_crit_lim) / (R_H2O_VAP * t_crit_lim));
-
-  // Exact dewpoint T_dew where saturated vapor density rho_g(T_dew) == rho_h2o (monotone increasing in T)
-  var t_dew = t_crit_lim;
-  if (rho_h2o < rho_g_crit) {
-    var d_lo = 273.2;
-    var d_hi = t_crit_lim;
-    for (var id = 0u; id < 12u; id = id + 1u) {
-      let dm = 0.5 * (d_lo + d_hi);
-      let rg_m = max(0.005, iapws_p_sat_pa(dm) / (R_H2O_VAP * dm));
-      if (rg_m < rho_h2o) {
-        d_lo = dm;
-      } else {
-        d_hi = dm;
-      }
-    }
-    t_dew = 0.5 * (d_lo + d_hi);
-  }
-  let e_g_dew = 4186.0 * (t_dew - 273.15) + max(1.0e5, iapws_h_fg_j_kg(t_dew) - R_H2O_VAP * t_dew);
-  let c_inert = (rho_nc + rho_solid_c) * cv_nc;
-
-  var t_lo = 273.2;
-  var t_hi = 3500.0;
-  for (var it = 0u; it < 14u; it = it + 1u) {
-    let tm = 0.5 * (t_lo + t_hi);
-    var e_w = 0.0;
-    if (tm < t_dew) {
-      let p_sat = iapws_p_sat_pa(tm);
-      let rho_l = iapws_rho_liq(tm);
-      let rho_g = max(0.005, p_sat / (R_H2O_VAP * tm));
-      let e_f = 4186.0 * (tm - 273.15);
-      let u_fg = max(1.0e5, iapws_h_fg_j_kg(tm) - R_H2O_VAP * tm);
-      if (rho_h2o >= rho_l) {
-        e_w = e_f;
-      } else {
-        let xm = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
-        e_w = e_f + xm * u_fg;
-      }
-    } else {
-      // Strictly monotone superheated vapor branch anchored continuously at exact dewpoint (T_dew, e_g_dew)!
-      e_w = e_g_dew + 1540.0 * (tm - t_dew);
-    }
-    let e_tot_m = rho_h2o * e_w + c_inert * tm;
-    if (e_tot_m < e_vol) {
-      t_lo = tm;
-    } else {
-      t_hi = tm;
-    }
-  }
-  let t_eq = 0.5 * (t_lo + t_hi);
-  var p_w = 0.0;
-  var x_w = 1.0;
-  var c_w = sqrt(1.30 * R_H2O_VAP * min(t_eq, 2400.0));
-  if (t_eq < t_dew) {
-    let p_sat = iapws_p_sat_pa(t_eq);
-    let rho_l = iapws_rho_liq(t_eq);
-    let rho_g = max(0.005, p_sat / (R_H2O_VAP * t_eq));
-    if (rho_h2o >= rho_l) {
-      p_w = p_sat + 2.5e7 * ((rho_h2o - rho_l) / rho_l);
-      x_w = 0.0;
-      c_w = sqrt(2.5e7 / rho_h2o);
-    } else {
-      x_w = clamp((1.0 / rho_h2o - 1.0 / rho_l) / max(1e-6, 1.0 / rho_g - 1.0 / rho_l), 0.0, 1.0);
-      p_w = p_sat;
-      c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * t_eq), clamp(x_w * 4.0, 0.0, 1.0));
-    }
-  } else {
-    p_w = rho_h2o * R_H2O_VAP * t_eq;
-    x_w = 1.0;
-  }
-  let p_nc = rho_nc * r_nc * t_eq;
-  let c_nc = sqrt(1.40 * r_nc * t_eq);
-  let y_nc = rho_nc / max(0.02, rho_h2o + rho_nc);
-  return vec4<f32>(clamp(p_w + p_nc, 1.0e3, 80.0e6), t_eq, x_w, mix(c_w, c_nc, y_nc));
-}
-
 fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) -> vec4<f32> {
   let rho = max(0.02, cons0.x);
   let u = cons0.yzw / rho;
@@ -143,18 +60,14 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
   let mode = u32(round(mode_f));
   let rxn_m = u32(round(fp.p0.w));
   if (mode == 0u) {
-    // Unified Continuous Dalton EOS across ALL cells (boiler water/steam + ambient air + combustion flue gas):
-    // ZERO static geometry-flag EOS switch! Pure gas -> ideal gas; pure H2O -> exact IAPWS-97; mixture -> exact Dalton equilibrium!
+    // Single Unified Strictly-Monotone Zero-Cliff Clausius-Clapeyron Dalton EOS across ALL mode=0 cells
+    // (H2O liquid/2-phase/steam/supercritical + O2/N2/CO2 non-condensables + Baker-Just H2 + solid C):
+    // ZERO rho_h2o=0.01 or rho_nc=0.01 branching cliffs, ZERO solid-C phantom gas pressure!
     let rho_solid_c = select(0.0, max(0.0, cons1.y), rxn_m == 1u);
     let rho_nc = max(0.0, cons1.z + select(0.0, max(0.0, cons1.w), rxn_m == 1u));
-    let rho_h2o = max(0.0, rho - rho_nc - rho_solid_c);
-    if (rho_h2o < 0.01) {
-      return eval_ideal_gas_eos(rho, e_int, 287.0, 1.40);
-    }
-    if (rho_nc < 0.01) {
-      return eval_iapws_water_steam_eos(rho_h2o, e_int);
-    }
-    return eval_h2o_nc_dalton_eos(rho_h2o, rho_nc, rho_solid_c, max(100.0, rho * e_int));
+    let rho_h2 = select(0.0, max(0.0, cons1.w), rxn_m == 2u);
+    let rho_h2o = max(0.0, rho - rho_nc - rho_h2 - rho_solid_c);
+    return eval_unified_h2o_dalton_eos(rho_h2o, rho_nc, rho_h2, rho_solid_c, max(100.0, rho * e_int));
   } else if (mode == 2u) {
     return eval_flibe_salt_eos(rho, e_int, cons1.z);
   }
@@ -263,6 +176,10 @@ fn rusanov_face_flux(
   var out: FaceFlux;
   out.f0 = mix(f_wall0, f_open0, open_f) + vec4<f32>(0.0, visc_flux);
   out.f1 = mix(f_wall1, f_open1, open_f) + vec4<f32>(cond_flux, 0.0, 0.0, 0.0);
+  // In Baker-Just cladding oxidation mode (rxn_mode == 2), cons1.y is stationary solid ZrO2 bound to fuel cladding!
+  if (u32(round(fp.p0.w)) == 2u) {
+    out.f1.y = 0.0;
+  }
   return out;
 }
 
@@ -478,11 +395,11 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.x = cons1_n.x + dm_c * 32.79e6;
     }
     // Firebox firetube/chimney heat rejection + physical Kylchap chimney pressure-relief exhaust (P > P_atm):
-    // Prevents hermetic pressure trap when a breached crown sheet floods 20-bar steam into the firebox!
+    // Flue 1:1 CO2 <-> O2 swap supplies fresh steady-state draft at ~1.01 atm without runaway cold-air flameout!
     if (in_firebox) {
       let cp_g = 717.5;
       let rho_cp_g = max(140.0, cons0_n.x * cp_g);
-      let fb_relax = 1.0 - exp(-min(20.0, 1.65 * dt));
+      let fb_relax = 1.0 - exp(-min(20.0, 1.35 * dt));
       cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (grid.mode_p.z - t_cur));
       let dp_exh = max(0.0, c0.prim.x - grid.mode_p.y);
       if (dp_exh > 250.0) {
@@ -493,16 +410,6 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
         let scale_f = min(1.0, rho_next / max(0.02, cons0_n.x));
         cons0_n = cons0_n * scale_f;
         cons1_n = cons1_n * scale_f;
-      } else {
-        // Open ashpan damper fresh O2/N2 draft when firebox pressure dips below ambient (equilibrates naturally at ~1 atm!)
-        let dp_in = max(0.0, grid.mode_p.y - c0.prim.x);
-        if (dp_in > 250.0) {
-          let v_in = min(120.0, sqrt(2.0 * dp_in / 1.18));
-          let dm_air = min(0.012, 0.015 * v_in * 0.30 * dt);
-          cons0_n.x = cons0_n.x + dm_air;
-          cons1_n.z = cons1_n.z + dm_air;
-          cons1_n.x = cons1_n.x + dm_air * 717.5 * grid.mode_p.z;
-        }
       }
     }
   } else if (rxn_mode == 2u && t_cur > 1100.0) {

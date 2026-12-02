@@ -38,6 +38,7 @@ test('ULG Zero-Fake Superconducting Electrodynamics & Raw 3D Biot-Savart native 
     const page = await ctx.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 300)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text().slice(0, 300)); });
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const proof = await page.evaluate(async () => {

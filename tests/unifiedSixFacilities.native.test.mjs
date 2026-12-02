@@ -40,8 +40,22 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     );
     const locoRafState = await page.evaluate(() => window.__ulgLocomotiveDemo.getState());
     assert.equal(locoRafState.paused, false, 'locomotive.html must start unpaused');
+    assert.equal(locoRafState.showMaterialOverlay, false, 'locomotive.html must boot in real PBR, not thermal/stress overlay');
     assert.equal(locoRafState.telemetry.hasGpuTelemetry, true,
       'Unpaused live rAF loop on locomotive.html must deliver GPU telemetry without stepOnce');
+    // Verify pre-readback setParams() on a fresh preset produces strictly finite telemetry (zero NaN waterTempK!)
+    const locoSetCheck = await page.evaluate(() => {
+      const api = window.__ulgLocomotiveDemo;
+      api.setPreset('express-20bar-cruise');
+      const tPre = api.setParams({ regulatorFrac: 0.62 });
+      return {
+        boilerWaterTempK: tPre.boilerWaterTempK,
+        superheatTempC: tPre.superheatTempC,
+        boilerWaterLevelFrac: tPre.boilerWaterLevelFrac
+      };
+    });
+    assert.ok(Number.isFinite(locoSetCheck.boilerWaterTempK) && Number.isFinite(locoSetCheck.superheatTempC),
+      `Pre-readback Locomotive setParams must stay finite (got ${JSON.stringify(locoSetCheck)})`);
     const loco0 = await page.evaluate(async () => {
       const api = window.__ulgLocomotiveDemo;
       const t0 = api.getState().telemetry;
@@ -56,6 +70,8 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
     }
     assert.ok(loco0.t1.boilerPressureGaugeBar > 8.0, `Live Locomotive boiler pressure ${loco0.t1.boilerPressureGaugeBar} bar`);
     assert.ok(loco0.t1.indicatedHP > 500, `Live Locomotive indicated HP ${loco0.t1.indicatedHP}`);
+    assert.ok(loco0.t1.boilerWaterLevelFrac > 0.45 && loco0.t1.boilerWaterLevelFrac <= 0.98,
+      `Live Locomotive GPU boiler water level must stay realistic (got ${loco0.t1.boilerWaterLevelFrac})`);
     assert.ok(Number.isFinite(loco0.t1.wheelAngleRad) && loco0.t1.wheelAngleRad !== loco0.t0.wheelAngleRad,
       'Live Locomotive driving wheels must physically advance');
 
@@ -123,6 +139,15 @@ test('Unified 6 Facilities Live WebGPU End-to-End Pages + Studio Universal A3 Ma
       && facTelemetry['msr:msr-lftr-nominal'].kEff > 0.85
       && facTelemetry['msr:msr-lftr-nominal'].freezePlugMelted === false,
       `MSR T=${facTelemetry['msr:msr-lftr-nominal'].saltTempK}, k=${facTelemetry['msr:msr-lftr-nominal'].kEff}`);
+    // Verify MSR fixed-grid UI hides particle-fidelity dropdown & Blackout syncs #ctrl-msrpump slider to 0
+    const msrUiSync = await page.evaluate(() => {
+      const hasScaleSel = Boolean(document.getElementById('ctrl-fidelity-scale'));
+      window.__ulgNuclearDemo.triggerAction('blackout');
+      const pumpVal = document.getElementById('ctrl-msrpump')?.value ?? null;
+      return { hasScaleSel, pumpVal };
+    });
+    assert.equal(msrUiSync.hasScaleSel, false, 'Fixed-grid MSR must hide irrelevant alpha/Beam fidelity dropdown');
+    assert.equal(msrUiSync.pumpVal, '0', `MSR Blackout must sync #ctrl-msrpump slider to 0 (got ${msrUiSync.pumpVal})`);
 
     // ---- 3. Compatibility route tokamak.html ----
     await page.goto(`${BASE_URL}tokamak.html`, { waitUntil: 'load', timeout: 60_000 });

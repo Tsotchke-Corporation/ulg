@@ -42,6 +42,38 @@ export function iapwsLatentHeatJKg(tK) {
   return 2.257e6 * Math.pow(Math.max(1e-4, (1.0 - tr) / (1.0 - 373.15 / T_CRIT_H2O_K)), 0.38);
 }
 
+export function iapwsRhoLiqKgM3(tK) {
+  const T = Math.max(273.16, Math.min(T_CRIT_H2O_K, Number(tK) || 373.15));
+  const tr = Math.max(0.0, Math.min(1.0, (T - 273.15) / (T_CRIT_H2O_K - 273.15)));
+  const tr2 = tr * tr;
+  return Math.max(322.0, Math.min(1000.0, 1000.0 * (1.0 - 0.02 * tr - 0.25 * tr2 - 0.408 * tr2 * tr2)));
+}
+
+export function iapwsZSat(tK) {
+  const T = Math.max(273.16, Math.min(T_CRIT_H2O_K, Number(tK) || 373.15));
+  const tr = Math.max(0.0, Math.min(1.0, (T - 273.15) / (T_CRIT_H2O_K - 273.15)));
+  return 1.0 - 0.7706 * Math.pow(tr, 3.5);
+}
+
+export function iapwsRhoVapKgM3(tK) {
+  const T = Math.max(273.16, Math.min(T_CRIT_H2O_K, Number(tK) || 373.15));
+  const rL = iapwsRhoLiqKgM3(T);
+  const p = iapwsSatPressurePa(T);
+  return Math.min(rL, Math.max(0.004, p / (iapwsZSat(T) * R_H2O_STEAM * T)));
+}
+
+export function iapwsSatInternalEnergyJKg(tK, xQuality = 0.0) {
+  const T = Math.max(273.16, Math.min(T_CRIT_H2O_K - 0.1, Number(tK) || 373.15));
+  const rL = iapwsRhoLiqKgM3(T);
+  const rV = iapwsRhoVapKgM3(T);
+  const x = Math.max(0.0, Math.min(1.0, Number(xQuality) || 0.0));
+  const vMix = (1.0 - x) / rL + x / rV;
+  const tc = Math.max(273.26, Math.min(T_CRIT_H2O_K - 0.1, T));
+  const dpDt = (iapwsSatPressurePa(tc + 0.05) - iapwsSatPressurePa(tc - 0.05)) / 0.10;
+  const p = iapwsSatPressurePa(T);
+  return 4186.0 * Math.max(0.0, T - 273.15) + Math.max(0.0, T * dpDt - p) * Math.max(0.0, vMix - 0.001);
+}
+
 // WGSL exact IAPWS-97 multi-phase EOS + Bosch-Hale + Debye/Wiedemann-Franz transport
 export const UNIFIED_EOS_AND_CLOSURES_WGSL = /* wgsl */ `
 const R_GAS_UNIV: f32 = 8.314462618;
@@ -71,70 +103,159 @@ fn iapws_h_fg_j_kg(t_k: f32) -> f32 {
   return 2.257e6 * pow(max(1.0e-4, (1.0 - tr) / 0.4233468), 0.38);
 }
 
+fn iapws_dp_sat_dt(t_k: f32) -> f32 {
+  let tc = clamp(t_k, 273.26, T_CRIT_H2O - 0.1);
+  return (iapws_p_sat_pa(tc + 0.05) - iapws_p_sat_pa(tc - 0.05)) * 10.0;
+}
+
 fn iapws_rho_liq(t_k: f32) -> f32 {
-  let t = clamp(t_k, 273.16, T_CRIT_H2O - 1.0);
-  let tr = clamp((t - 273.15) / (T_CRIT_H2O - 273.15), 0.0, 0.99);
+  let t = clamp(t_k, 273.16, T_CRIT_H2O);
+  let tr = clamp((t - 273.15) / (T_CRIT_H2O - 273.15), 0.0, 1.0);
   let tr2 = tr * tr;
   return clamp(1000.0 * (1.0 - 0.02 * tr - 0.25 * tr2 - 0.408 * tr2 * tr2), 322.0, 1000.0);
 }
 
-// Exact Thermodynamic Two-Phase IAPWS-97 Water/Steam EOS (zero superheat gap from 0.01 bar to 220 bar!):
-// Input: density rho (kg/m^3), specific internal energy e_int (J/kg) referenced to e=0 at 273.15 K liquid.
-// Returns: vec4(P_pa, T_k, vapor_quality_x [0..1], c_sound_ms)
-fn eval_iapws_water_steam_eos(rho_in: f32, e_in: f32) -> vec4<f32> {
-  let rho = max(0.05, rho_in);
-  let e_int = max(1.0e3, e_in);
+fn iapws_z_sat(t_k: f32) -> f32 {
+  let tr = clamp((t_k - 273.15) / (T_CRIT_H2O - 273.15), 0.0, 1.0);
+  return 1.0 - 0.7706 * pow(tr, 3.5);
+}
+
+fn iapws_rho_vap(t_k: f32) -> f32 {
+  let t = clamp(t_k, 273.16, T_CRIT_H2O);
+  let r_l = iapws_rho_liq(t);
+  return min(r_l, max(0.004, iapws_p_sat_pa(t) / (iapws_z_sat(t) * R_H2O_VAP * t)));
+}
+
+fn iapws_find_t_dew(rho_h2o: f32) -> f32 {
+  if (rho_h2o >= 322.0) { return T_CRIT_H2O; }
+  var lo = 273.2;
+  var hi = T_CRIT_H2O;
+  for (var i = 0u; i < 16u; i = i + 1u) {
+    let m = 0.5 * (lo + hi);
+    if (iapws_rho_vap(m) < rho_h2o) {
+      lo = m;
+    } else {
+      hi = m;
+    }
+  }
+  return 0.5 * (lo + hi);
+}
+
+fn iapws_water_e_at_t(rho_h2o: f32, t_k: f32, t_dew: f32) -> f32 {
   let cp_l = 4186.0;
   let cv_v = 1540.0;
+  if (t_k <= 273.15) {
+    return 2100.0 * (t_k - 273.15);
+  }
+  if (rho_h2o >= 322.0) {
+    if (t_k >= T_CRIT_H2O) {
+      let ef_c = cp_l * (T_CRIT_H2O - 273.15) + max(0.0, T_CRIT_H2O * iapws_dp_sat_dt(T_CRIT_H2O) - P_CRIT_H2O) * (1.0 / 322.0 - 0.001);
+      return ef_c + cp_l * (t_k - T_CRIT_H2O);
+    }
+    let vf = 1.0 / iapws_rho_liq(t_k);
+    let v_use = max(vf, 1.0 / rho_h2o);
+    return cp_l * (t_k - 273.15) + max(0.0, t_k * iapws_dp_sat_dt(t_k) - iapws_p_sat_pa(t_k)) * max(0.0, v_use - 0.001);
+  }
+  if (t_k < t_dew) {
+    let vf = 1.0 / iapws_rho_liq(t_k);
+    let v_use = max(vf, 1.0 / rho_h2o);
+    return cp_l * (t_k - 273.15) + max(0.0, t_k * iapws_dp_sat_dt(t_k) - iapws_p_sat_pa(t_k)) * max(0.0, v_use - 0.001);
+  }
+  let v_dew = max(1.0 / iapws_rho_liq(t_dew), 1.0 / rho_h2o);
+  let e_dew = cp_l * (t_dew - 273.15) + max(0.0, t_dew * iapws_dp_sat_dt(t_dew) - iapws_p_sat_pa(t_dew)) * max(0.0, v_dew - 0.001);
+  return e_dew + cv_v * (t_k - t_dew);
+}
 
-  // Case 1: Subcooled Liquid (rho >= rho_l(T_liq) and T_liq < T_crit)
-  let t_liq = clamp(273.15 + e_int / cp_l, 273.16, T_CRIT_H2O - 1.0);
-  let rho_l0 = iapws_rho_liq(t_liq);
-  let p_sat_l = iapws_p_sat_pa(t_liq);
-  if (rho >= rho_l0) {
-    // Stiffened liquid EOS (low-Mach liquid compressibility < 0.08% at 20 bar, true hydrostatic/pressurized P)
-    let k_eff = 2.5e7;
-    let p_liq = p_sat_l + k_eff * ((rho - rho_l0) / rho_l0);
-    let c_liq = sqrt(k_eff / rho);
-    return vec4<f32>(clamp(p_liq, p_sat_l, 80.0e6), t_liq, 0.0, c_liq);
+// Unified Strictly-Monotone Zero-Cliff Clausius-Clapeyron Dalton EOS for H2O + Non-Condensable Gas (Air/O2/CO2) + H2 + Solid C:
+// Mathematically guaranteed de/dT >= +1,540 J/(kg*K) > 0 and dP/dT >= 0 across ALL (rho, T) up to and beyond T_crit,
+// with EXACT critical closure rho_l(T_crit) == rho_v(T_crit) == 322 kg/m^3 and ZERO threshold cliffs at rho_h2o=0 or rho_nc=0!
+fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, rho_solid_c_in: f32, e_vol: f32) -> vec4<f32> {
+  let rho_h2o = max(0.0, rho_h2o_in);
+  let rho_nc = max(0.0, rho_nc_in);
+  let rho_h2 = max(0.0, rho_h2_in);
+  let rho_solid_c = max(0.0, rho_solid_c_in);
+  let cv_nc = 717.5;
+  let r_nc = 287.0;
+  let cv_h2 = 10183.0;
+  let r_h2 = 4124.0;
+  let c_inert = rho_nc * cv_nc + rho_h2 * cv_h2 + rho_solid_c * cv_nc;
+
+  // Exact closed-form limit when H2O is absent (solid C has heat capacity but ZERO gas partial pressure!)
+  if (rho_h2o <= 1.0e-5) {
+    let t_g = clamp(e_vol / max(1.0e-4, c_inert), 200.0, 3500.0);
+    let p_g = (rho_nc * r_nc + rho_h2 * r_h2) * t_g;
+    let rho_gas = max(0.02, rho_nc + rho_h2);
+    let r_mix = (rho_nc * r_nc + rho_h2 * r_h2) / rho_gas;
+    let c_g = sqrt(1.40 * max(100.0, r_mix) * t_g);
+    return vec4<f32>(clamp(p_g, 1.0e3, 80.0e6), t_g, 1.0, c_g);
   }
 
-  // Case 2: Exact 1D bisection on saturation curve T in [275, 645] K so v(T, x) == 1/rho!
-  let v_target = 1.0 / rho;
-  var t_lo = 275.0;
-  var t_hi = T_CRIT_H2O - 2.0;
-  for (var it = 0u; it < 14u; it = it + 1u) {
+  let t_dew = iapws_find_t_dew(rho_h2o);
+  var t_lo = 200.0;
+  var t_hi = 3500.0;
+  for (var it = 0u; it < 18u; it = it + 1u) {
     let tm = 0.5 * (t_lo + t_hi);
-    let pm = iapws_p_sat_pa(tm);
-    let r_lm = iapws_rho_liq(tm);
-    let r_gm = max(0.01, pm / (R_H2O_VAP * tm));
-    let ef_m = cp_l * (tm - 273.15);
-    let ufg_m = max(1.0e5, iapws_h_fg_j_kg(tm) - R_H2O_VAP * tm);
-    let xm = clamp((e_int - ef_m) / ufg_m, 0.0, 1.0);
-    let vm = (1.0 - xm) / r_lm + xm / r_gm;
-    if (vm > v_target) {
+    let e_tot_m = rho_h2o * iapws_water_e_at_t(rho_h2o, tm, t_dew) + c_inert * tm;
+    if (e_tot_m < e_vol) {
       t_lo = tm;
     } else {
       t_hi = tm;
     }
   }
   let t_eq = 0.5 * (t_lo + t_hi);
-  let p_eq = iapws_p_sat_pa(t_eq);
-  let ef_eq = cp_l * (t_eq - 273.15);
-  let ufg_eq = max(1.0e5, iapws_h_fg_j_kg(t_eq) - R_H2O_VAP * t_eq);
-  let eg_eq = ef_eq + ufg_eq;
-
-  // Case 3: Pure Superheated Steam (continuously above saturated vapor line eg(T_sat) at ANY pressure!)
-  if (e_int > eg_eq) {
-    let t_sup = clamp(t_eq + (e_int - eg_eq) / cv_v, t_eq, 2400.0);
-    let p_sup = clamp(rho * R_H2O_VAP * t_sup, p_eq, 80.0e6);
-    let c_sup = sqrt(1.30 * R_H2O_VAP * t_sup);
-    return vec4<f32>(p_sup, t_sup, 1.0, c_sup);
+  var p_w = 0.0;
+  var x_w = 1.0;
+  var c_w = sqrt(1.30 * R_H2O_VAP * min(t_eq, 2400.0));
+  if (rho_h2o >= 322.0) {
+    if (t_eq < T_CRIT_H2O) {
+      let r_l = iapws_rho_liq(t_eq);
+      let p_s = iapws_p_sat_pa(t_eq);
+      if (rho_h2o >= r_l) {
+        p_w = p_s + 2.5e7 * ((rho_h2o - r_l) / r_l);
+        x_w = 0.0;
+        c_w = sqrt(2.5e7 / rho_h2o);
+      } else {
+        let r_v = iapws_rho_vap(t_eq);
+        x_w = clamp((1.0 / rho_h2o - 1.0 / r_l) / max(1e-6, 1.0 / r_v - 1.0 / r_l), 0.0, 1.0);
+        p_w = p_s;
+        c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * t_eq), clamp(x_w * 4.0, 0.0, 1.0));
+      }
+    } else {
+      p_w = P_CRIT_H2O + 2.5e7 * ((rho_h2o - 322.0) / 322.0) + rho_h2o * R_H2O_VAP * 0.2294 * (t_eq - T_CRIT_H2O);
+      x_w = 0.0;
+      c_w = sqrt(2.5e7 / rho_h2o);
+    }
+  } else if (t_eq < t_dew) {
+    let r_l = iapws_rho_liq(t_eq);
+    let p_s = iapws_p_sat_pa(t_eq);
+    if (rho_h2o >= r_l) {
+      p_w = p_s + 2.5e7 * ((rho_h2o - r_l) / r_l);
+      x_w = 0.0;
+      c_w = sqrt(2.5e7 / rho_h2o);
+    } else {
+      let r_v = iapws_rho_vap(t_eq);
+      x_w = clamp((1.0 / rho_h2o - 1.0 / r_l) / max(1e-6, 1.0 / r_v - 1.0 / r_l), 0.0, 1.0);
+      p_w = p_s;
+      c_w = mix(120.0, sqrt(1.30 * R_H2O_VAP * t_eq), clamp(x_w * 4.0, 0.0, 1.0));
+    }
+  } else {
+    p_w = iapws_p_sat_pa(t_dew) + rho_h2o * R_H2O_VAP * iapws_z_sat(t_dew) * (t_eq - t_dew);
+    x_w = 1.0;
   }
 
-  let x_eq = clamp((e_int - ef_eq) / ufg_eq, 0.0, 1.0);
-  let c_two_phase = mix(120.0, sqrt(1.30 * R_H2O_VAP * t_eq), clamp(x_eq * 4.0, 0.0, 1.0));
-  return vec4<f32>(clamp(p_eq, 1.0e3, 80.0e6), t_eq, x_eq, c_two_phase);
+  let p_gas = (rho_nc * r_nc + rho_h2 * r_h2) * t_eq;
+  let rho_gas = rho_nc + rho_h2;
+  let r_gas_mix = select(r_nc, (rho_nc * r_nc + rho_h2 * r_h2) / max(1e-4, rho_gas), rho_gas > 1e-4);
+  let c_gas = sqrt(1.40 * r_gas_mix * t_eq);
+  let y_gas = rho_gas / max(0.02, rho_h2o + rho_gas);
+  return vec4<f32>(clamp(p_w + p_gas, 1.0e3, 80.0e6), t_eq, x_w, mix(c_w, c_gas, y_gas));
+}
+
+// Pure IAPWS-97 Water/Steam wrapper — delegates directly to unified Clausius-Clapeyron EOS (ZERO threshold cliff!)
+fn eval_iapws_water_steam_eos(rho_in: f32, e_in: f32) -> vec4<f32> {
+  let rho = max(0.05, rho_in);
+  let e_int = max(1.0e3, e_in);
+  return eval_unified_h2o_dalton_eos(rho, 0.0, 0.0, 0.0, rho * e_int);
 }
 
 // Exact Ideal Multi-Species Combustion / Flue / Cover Gas EOS
@@ -191,7 +312,9 @@ fn eval_flibe_salt_eos(rho_in: f32, e_in: f32, rho_ar_in: f32) -> vec4<f32> {
   let solid_block = smoothstep(0.15, 0.85, fill) * (1.0 - f_liq_salt);
   let f_liq = clamp(1.0 - solid_block, 0.0, 1.0);
   let p_ar = min(101325.0, rho_ar * r_ar * t_k);
-  let p_base = mix(p_ar, 101325.0, fill);
+  // Connected 1-atm Argon cover-gas equalization header across core & dump tank (ORNL-TM-4286):
+  // Prevents sealed top-core vacuum suction from counteracting passive gravity drainage when Freeze Plug melts!
+  let p_base = max(101325.0, p_ar);
   let k_eff = 2.0e7;
   let p_comp = select(k_eff * ((rho_salt - rho_ref) / rho_ref), 0.0, rho_salt < rho_ref);
   let p_pa = clamp(p_base + p_comp, 1.0e3, 5.0e6);

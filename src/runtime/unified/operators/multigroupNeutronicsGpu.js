@@ -10,7 +10,7 @@
 // Keepin precursors, and 1:1 physical-time on-GPU I-135/Xe-135 & Th-232/U-233 Bateman
 // transmutation (zero hidden time warps!).
 //
-// Strictly <= 4 storage buffers/stage (Apple Metal safe), 2,560 B WG storage (<= 16,384 B), zero single-thread workgroups.
+// Strictly <= 4 storage buffers/stage (Apple Metal safe), 3,072 B WG storage (<= 16,384 B), zero single-thread workgroups.
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
@@ -194,51 +194,89 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
     let iy = (idx / nx) % ny;
     let iz = idx / (nx * ny);
     let fc = fluid_cells[idx];
-    let u = fc.cons0.yzw / max(0.05, fc.cons0.x);
+    // Conservative telescopic upwind face-flux advection -div(u * C) along X, Y, Z with total 3D Courant scaling <= 0.85:
+    // Strictly conserves delayed precursors across ALL internal faces (even where div(u) != 0!), while open domain outflow
+    // boundaries (u outward at ix/iy/iz boundary) physically advect liquid-fuel precursors out of core into external HX!
+    let uc = fc.cons0.yzw / max(0.05, fc.cons0.x);
     let dt = max(1e-7, np.p0.x);
+    let dx = grid.spacing_g.x;
+    let dy = grid.spacing_g.y;
+    let dz = grid.spacing_g.z;
 
-    // First-order upwind transport along X, Y, Z (strictly monotone, positivity-preserving!)
+    let ux_p = select(max(0.0, uc.x), 0.5 * (uc.x + fluid_cells[cidx(ix + 1u, iy, iz)].cons0.y / max(0.05, fluid_cells[cidx(ix + 1u, iy, iz)].cons0.x)), ix + 1u < nx);
+    let ux_m = select(min(0.0, uc.x), 0.5 * (uc.x + fluid_cells[cidx(ix - 1u, iy, iz)].cons0.y / max(0.05, fluid_cells[cidx(ix - 1u, iy, iz)].cons0.x)), ix > 0u);
+    let uy_p = select(max(0.0, uc.y), 0.5 * (uc.y + fluid_cells[cidx(ix, iy + 1u, iz)].cons0.z / max(0.05, fluid_cells[cidx(ix, iy + 1u, iz)].cons0.x)), iy + 1u < ny);
+    let uy_m = select(min(0.0, uc.y), 0.5 * (uc.y + fluid_cells[cidx(ix, iy - 1u, iz)].cons0.z / max(0.05, fluid_cells[cidx(ix, iy - 1u, iz)].cons0.x)), iy > 0u);
+    let uz_p = select(max(0.0, uc.z), 0.5 * (uc.z + fluid_cells[cidx(ix, iy, iz + 1u)].cons0.w / max(0.05, fluid_cells[cidx(ix, iy, iz + 1u)].cons0.x)), iz + 1u < nz);
+    let uz_m = select(min(0.0, uc.z), 0.5 * (uc.z + fluid_cells[cidx(ix, iy, iz - 1u)].cons0.w / max(0.05, fluid_cells[cidx(ix, iy, iz - 1u)].cons0.x)), iz > 0u);
+
+    let out_rate = (max(0.0, ux_p) + max(0.0, -ux_m)) / dx
+                 + (max(0.0, uy_p) + max(0.0, -uy_m)) / dy
+                 + (max(0.0, uz_p) + max(0.0, -uz_m)) / dz;
+    let dt_adv = dt * min(1.0, 0.85 / max(1e-6, out_rate * dt));
+
     var dp0 = vec4<f32>(0.0);
     var dp1 = vec4<f32>(0.0);
 
-    let cx = clamp(abs(u.x) * dt / grid.spacing_g.x, 0.0, 0.45);
-    if (u.x > 0.0 && ix > 0u) {
-      let nb = n_prev[cidx(ix - 1u, iy, iz)];
-      dp0 = dp0 + cx * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cx * (nb.prec1 - nc.prec1);
-    } else if (u.x < 0.0 && ix + 1u < nx) {
+    if (ix + 1u < nx) {
       let nb = n_prev[cidx(ix + 1u, iy, iz)];
-      dp0 = dp0 + cx * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cx * (nb.prec1 - nc.prec1);
-    } else if (abs(u.x) > 1e-4) {
-      // Outflow through loop pipe: precursors & dissolved I-135/Xe-135 leave active core into external HX!
-      dp0 = dp0 - cx * nc.prec0;
-      dp1 = dp1 - cx * nc.prec1;
+      let f0 = select(ux_p * nb.prec0, ux_p * nc.prec0, ux_p >= 0.0);
+      let f1 = select(ux_p * nb.prec1, ux_p * nc.prec1, ux_p >= 0.0);
+      dp0 = dp0 - (dt_adv / dx) * f0;
+      dp1 = dp1 - (dt_adv / dx) * f1;
+    } else if (ux_p > 0.0) {
+      dp0 = dp0 - (dt_adv / dx) * (ux_p * nc.prec0);
+      dp1 = dp1 - (dt_adv / dx) * (ux_p * nc.prec1);
     }
-
-    let cy = clamp(abs(u.y) * dt / grid.spacing_g.y, 0.0, 0.45);
-    if (u.y > 0.0 && iy > 0u) {
-      let nb = n_prev[cidx(ix, iy - 1u, iz)];
-      dp0 = dp0 + cy * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cy * (nb.prec1 - nc.prec1);
-    } else if (u.y < 0.0 && iy + 1u < ny) {
+    if (ix > 0u) {
+      let nb = n_prev[cidx(ix - 1u, iy, iz)];
+      let f0 = select(ux_m * nc.prec0, ux_m * nb.prec0, ux_m >= 0.0);
+      let f1 = select(ux_m * nc.prec1, ux_m * nb.prec1, ux_m >= 0.0);
+      dp0 = dp0 + (dt_adv / dx) * f0;
+      dp1 = dp1 + (dt_adv / dx) * f1;
+    } else if (ux_m < 0.0) {
+      dp0 = dp0 + (dt_adv / dx) * (ux_m * nc.prec0);
+      dp1 = dp1 + (dt_adv / dx) * (ux_m * nc.prec1);
+    }
+    if (iy + 1u < ny) {
       let nb = n_prev[cidx(ix, iy + 1u, iz)];
-      dp0 = dp0 + cy * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cy * (nb.prec1 - nc.prec1);
-    } else if (abs(u.y) > 1e-4) {
-      dp0 = dp0 - cy * nc.prec0;
-      dp1 = dp1 - cy * nc.prec1;
+      let f0 = select(uy_p * nb.prec0, uy_p * nc.prec0, uy_p >= 0.0);
+      let f1 = select(uy_p * nb.prec1, uy_p * nc.prec1, uy_p >= 0.0);
+      dp0 = dp0 - (dt_adv / dy) * f0;
+      dp1 = dp1 - (dt_adv / dy) * f1;
+    } else if (uy_p > 0.0) {
+      dp0 = dp0 - (dt_adv / dy) * (uy_p * nc.prec0);
+      dp1 = dp1 - (dt_adv / dy) * (uy_p * nc.prec1);
     }
-
-    let cz = clamp(abs(u.z) * dt / grid.spacing_g.z, 0.0, 0.45);
-    if (u.z > 0.0 && iz > 0u) {
-      let nb = n_prev[cidx(ix, iy, iz - 1u)];
-      dp0 = dp0 + cz * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cz * (nb.prec1 - nc.prec1);
-    } else if (u.z < 0.0 && iz + 1u < nz) {
+    if (iy > 0u) {
+      let nb = n_prev[cidx(ix, iy - 1u, iz)];
+      let f0 = select(uy_m * nc.prec0, uy_m * nb.prec0, uy_m >= 0.0);
+      let f1 = select(uy_m * nc.prec1, uy_m * nb.prec1, uy_m >= 0.0);
+      dp0 = dp0 + (dt_adv / dy) * f0;
+      dp1 = dp1 + (dt_adv / dy) * f1;
+    } else if (uy_m < 0.0) {
+      dp0 = dp0 + (dt_adv / dy) * (uy_m * nc.prec0);
+      dp1 = dp1 + (dt_adv / dy) * (uy_m * nc.prec1);
+    }
+    if (iz + 1u < nz) {
       let nb = n_prev[cidx(ix, iy, iz + 1u)];
-      dp0 = dp0 + cz * (nb.prec0 - nc.prec0);
-      dp1 = dp1 + cz * (nb.prec1 - nc.prec1);
+      let f0 = select(uz_p * nb.prec0, uz_p * nc.prec0, uz_p >= 0.0);
+      let f1 = select(uz_p * nb.prec1, uz_p * nc.prec1, uz_p >= 0.0);
+      dp0 = dp0 - (dt_adv / dz) * f0;
+      dp1 = dp1 - (dt_adv / dz) * f1;
+    } else if (uz_p > 0.0) {
+      dp0 = dp0 - (dt_adv / dz) * (uz_p * nc.prec0);
+      dp1 = dp1 - (dt_adv / dz) * (uz_p * nc.prec1);
+    }
+    if (iz > 0u) {
+      let nb = n_prev[cidx(ix, iy, iz - 1u)];
+      let f0 = select(uz_m * nc.prec0, uz_m * nb.prec0, uz_m >= 0.0);
+      let f1 = select(uz_m * nc.prec1, uz_m * nb.prec1, uz_m >= 0.0);
+      dp0 = dp0 + (dt_adv / dz) * f0;
+      dp1 = dp1 + (dt_adv / dz) * f1;
+    } else if (uz_m < 0.0) {
+      dp0 = dp0 + (dt_adv / dz) * (uz_m * nc.prec0);
+      dp1 = dp1 + (dt_adv / dz) * (uz_m * nc.prec1);
     }
 
     nc.prec0 = max(vec4<f32>(0.0), nc.prec0 + dp0);
@@ -383,8 +421,8 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
     phi2_gs = max(0.0, (rhs2 + xs.ss12 * phi1_gs) / max(1e-8, a22));
   }
 
-  nc.phi_p.x = max(0.0, nc.phi_p.x + omega * (phi1_gs - nc.phi_p.x));
-  nc.phi_p.y = max(0.0, nc.phi_p.y + omega * (phi2_gs - nc.phi_p.y));
+  nc.phi_p.x = clamp(nc.phi_p.x + omega * (phi1_gs - nc.phi_p.x), 0.0, 1.0e23);
+  nc.phi_p.y = clamp(nc.phi_p.y + omega * (phi2_gs - nc.phi_p.y), 0.0, 1.0e23);
   n_curr[idx] = nc;
 }
 
@@ -657,6 +695,8 @@ export function createMultigroupNeutronicsOperator(world, {
   coolantModPerKgM3 = 0.0,
   rodSigmaA2M1 = 0.025,
   rodTipModBoostM1 = 0.0,
+  uspInsertionFrac = 0.0,
+  xeSpargeRateS = 0.0,
   extSourceM3S = 0.0,
   advectPrecursors = false,
   vacuumBc = true,
@@ -759,8 +799,8 @@ export function createMultigroupNeutronicsOperator(world, {
     advectPrecursors, vacuumBc, fluidFeedback,
     batemanTimeScale, sorSweeps, sorOmega,
     rodInsertionOverride: -1.0,
-    uspInsertionFrac: 0.0,
-    xeSpargeRateS: 0.0,
+    uspInsertionFrac,
+    xeSpargeRateS,
     eFissJ
   };
   let lastMetrics = {
@@ -803,10 +843,13 @@ export function createMultigroupNeutronicsOperator(world, {
   function prepareStep(w, dtS, opts = {}) {
     const k = opts.keepin || state.keepin;
     const betaTot = k.beta.reduce((a, b) => a + b, 0);
-    // Proactive prompt-supercritical & dt-adaptive subcycling keeps Backward-Euler strictly pole-free even at large dtS!
+    // Global prompt-supercritical pole-safe subcycling (keeps subDt <= 0.012 s << 1/alpha_p ~ 0.034 s
+    // so global Red-Black SOR matrix stays strictly diagonally dominant with ZERO f32 overflow or NaN at any dtS!)
     const rodTipOn = (opts.rodTipModBoostM1 ?? state.rodTipModBoostM1) > 1e-6;
-    const baseSub = ((lastMetrics.hasReadback && lastMetrics.kEff > 1.0 + betaTot * 0.5) || rodTipOn) ? 4 : 2;
-    const nTimeSub = Math.min(32, Math.max(baseSub, Math.ceil(dtS / 0.08)));
+    const superCrit = (lastMetrics.hasReadback && lastMetrics.kEff > 1.0) || rodTipOn;
+    const maxPoleSafeDt = superCrit ? 0.012 : 0.020;
+    const baseSub = superCrit ? 4 : 2;
+    const nTimeSub = Math.min(128, Math.max(baseSub, Math.ceil(dtS / maxPoleSafeDt)));
     state._resolvedTimeSubsteps = nTimeSub;
     const subDt = dtS / nTimeSub;
     fillParamArray(arrRed, subDt, 0.0, opts);

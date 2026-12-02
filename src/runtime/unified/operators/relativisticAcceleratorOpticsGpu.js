@@ -298,10 +298,10 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       z = z - rf_lambda * round(z / rf_lambda);
     }
 
-    // Exact Larmor / Sands (1970) synchrotron radiation energy loss U(delta) = U0 * (1 + delta)^4 * (1 + b_err)^2
+    // Exact Sands (1970) off-momentum synchrotron loss at fixed dipole B: P ~ E^2 * B^2 => U(delta) = U0 * (1 + delta)^2 * (1 + b_err)^2 (J_eps = 2!)
     var u_loss_gev = 0.0;
     if (rad_on && u0_gev > 0.0) {
-      let e_fac = pow(max(0.2, 1.0 + delta), 4.0) * (1.0 + b_err) * (1.0 + b_err);
+      let e_fac = max(0.2, 1.0 + delta) * max(0.2, 1.0 + delta) * (1.0 + b_err) * (1.0 + b_err);
       let rn = rand_normal_approx(i * 1664525u + (ap.counts.w + t) * 1013904223u);
       u_loss_gev = max(0.0, u0_gev * e_fac * (1.0 + q_sig * rn));
       let damp_t = clamp(1.0 - 0.5 * (u_loss_gev / e0_gev), 0.85, 1.0);
@@ -581,9 +581,11 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     const sinPhiS = qVrfGeV > 0 ? Math.max(-0.95, Math.min(0.95, u0GeV / qVrfGeV)) : 0;
     const phiS = Math.asin(sinPhiS);
     const kRf = (2.0 * Math.PI * CERN_RING_CONSTANTS.rfFreqHz) / CERN_RING_CONSTANTS.cLightMs;
-    // Exact classical particle radius scaling r_0 ~ Z^2 / m (m_p / m_ion) with 1 / gamma^3!
+    // Exact per-cell Laslett space-charge kick prefactor: 2 * r_0 * N_b * L_cell / (sqrt(2*pi) * sigma_z * beta^2 * gamma^3)
+    const sigmaZRefM = Math.max(0.01, Number(sp.sigmaZM) || 0.075);
     const scCoeff = (opts.enableSpaceCharge ?? state.enableSpaceCharge)
-      ? (1.5e-18 * sp.nBunchParticles * sp.chargeZ * sp.chargeZ * (0.938272 / Math.max(1e-4, sp.restMassGeV))) / (gamma * gamma * gamma)
+      ? ((2.0 * 1.5347e-18 * sp.nBunchParticles * sp.chargeZ * sp.chargeZ * (0.938272 / Math.max(1e-4, sp.restMassGeV)) * lCell)
+        / (Math.sqrt(2.0 * Math.PI) * sigmaZRefM * beta * beta * gamma * gamma * gamma))
       : 0.0;
     const qSig = u0GeV > 1e-4 ? 0.015 : 0.002;
 

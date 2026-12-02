@@ -252,6 +252,16 @@ export async function bootLocomotiveDemo() {
   }
 
   let session = createSession(initialCfg);
+  let stepInFlightCount = 0;
+  let stepPromise = Promise.resolve();
+  function scheduleSessionDispose(oldSess) {
+    if (!oldSess) return;
+    stepPromise.then(() => {
+      try { oldSess.dispose?.(); } catch {}
+    }, () => {
+      try { oldSess.dispose?.(); } catch {}
+    });
+  }
 
   function syncUrlState() {
     try {
@@ -278,6 +288,7 @@ export async function bootLocomotiveDemo() {
       b.textContent = fmt(v);
       onChange(v);
       syncUrlState();
+      updateTelemetryUi(session.getTelemetry());
     };
     inp.addEventListener('input', handler);
     inp.addEventListener('change', handler);
@@ -290,7 +301,10 @@ export async function bootLocomotiveDemo() {
     const sp = document.createElement('span'); sp.textContent = labelText;
     const inp = document.createElement('input');
     inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
-    inp.addEventListener('change', () => onChange(Boolean(inp.checked)));
+    inp.addEventListener('change', () => {
+      onChange(Boolean(inp.checked));
+      updateTelemetryUi(session.getTelemetry());
+    });
     lbl.append(sp, inp);
     return lbl;
   }
@@ -323,7 +337,14 @@ export async function bootLocomotiveDemo() {
       cylCamBtn.type = 'button'; cylCamBtn.id = 'btn-cam-cylinders'; cylCamBtn.className = 'hdr-btn';
       cylCamBtn.textContent = '🔍 Cylinders & Gear';
       cylCamBtn.addEventListener('click', () => {
-        if (cutawayFrac < 0.5) cutawayFrac = 0.72;
+        if (cutawayFrac < 0.5) {
+          cutawayFrac = 0.72;
+          const cutInp = document.getElementById('ctrl-cutaway');
+          const cutVal = document.getElementById('val-cutaway');
+          if (cutInp) cutInp.value = String(Math.round(cutawayFrac * 100));
+          if (cutVal) cutVal.textContent = `${Math.round(cutawayFrac * 100)}%`;
+          syncUrlState();
+        }
         camera.yaw = 0.08; camera.pitch = 0.06; camera.distance = 6.8; camera.target = [3.85, 1.24, 0.75];
       });
       btnRow.append(coalBtn, cylCamBtn);
@@ -331,7 +352,14 @@ export async function bootLocomotiveDemo() {
       controlsMountEl.append(
         btnRow,
         makeSlider('Regulator / Steam Throttle', 'reg', 0, 100, 1, Math.round(st.regulatorFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ regulatorFrac: v / 100 })),
-        makeSlider('Walschaerts Reverser / Cut-Off', 'hpcut', -75, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => (v < 0 ? `${Math.round(v)}% REV` : (v === 0 ? '0% MID' : `+${Math.round(v)}% FWD`)), (v) => session.setRuntimeParams({ cutoffFrac: v / 100 })),
+        makeSlider('Walschaerts Reverser / Cut-Off', 'hpcut', -75, 75, 1, Math.round(st.hpCutoffFrac * 100), (v) => (v < 0 ? `${Math.round(v)}% REV` : (v === 0 ? '0% MID' : `+${Math.round(v)}% FWD`)), (v) => {
+          session.setRuntimeParams({ cutoffFrac: v / 100 });
+          const nextLp = Math.round(session.getStateParams().lpCutoffFrac * 100);
+          const lpInp = document.getElementById('ctrl-lpcut');
+          const lpVal = document.getElementById('val-lpcut');
+          if (lpInp) lpInp.value = String(nextLp);
+          if (lpVal) lpVal.textContent = `${nextLp}%`;
+        }),
         makeSlider('LP Cut-Off Trim (2× 680×760)', 'lpcut', -75, 75, 1, Math.round(st.lpCutoffFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ lpCutoffFrac: v / 100 })),
         makeSlider('Mechanical Coal Stoker', 'stoker', 0, 150, 5, Math.round(st.coalStokerFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ coalStokerFrac: v / 100 })),
         makeSlider('Firebox Air Damper (O₂ Draft)', 'damper', 0, 100, 2, Math.round(st.damperFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ damperFrac: v / 100 })),
@@ -348,9 +376,8 @@ export async function bootLocomotiveDemo() {
 
     if (machineMountEl) {
       machineMountEl.innerHTML = '';
-      const autoTier = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
       if (capBadgeEl) {
-        capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTier}` : fidelityCfg.id.toUpperCase()} · ${session.particleCount} FVM · ${session.materialElementCount} tri`;
+        capBadgeEl.textContent = `FIXED GRID · ${session.particleCount} FVM · ${session.materialElementCount} tri`;
       }
       const hw = document.createElement('div');
       hw.style.cssText = 'font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);line-height:1.35;';
@@ -384,9 +411,10 @@ export async function bootLocomotiveDemo() {
     const p = PRESET_BY_ID.get(id) || LOCOMOTIVE_PRESETS[0];
     activePresetId = p.id;
     if (p.cutawayFrac !== undefined) cutawayFrac = p.cutawayFrac;
-    try { session?.dispose(); } catch {}
+    const oldSess = session;
     histP.length = 0; histHp.length = 0; histFire.length = 0;
     session = createSession(p);
+    scheduleSessionDispose(oldSess);
     rebuildUi();
     syncUrlState();
     updateTelemetryUi(session.getTelemetry());
@@ -473,14 +501,13 @@ export async function bootLocomotiveDemo() {
     paused = !paused;
     btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   });
-  let stepInFlight = false;
-  let stepPromise = Promise.resolve();
   btnStep?.addEventListener('click', () => {
     paused = true; if (btnPause) btnPause.textContent = '▶ Play';
+    const sessSnap = session;
+    stepInFlightCount += 1;
     const runSingle = async () => {
-      stepInFlight = true;
-      const sessSnap = session;
       try {
+        if (disposed || sessSnap !== session) return;
         const tel = await sessSnap.step({ substeps: 4, dtS: 0.08, readTelemetry: true });
         if (!disposed && sessSnap === session) updateTelemetryUi(tel);
       } catch (err) {
@@ -488,7 +515,7 @@ export async function bootLocomotiveDemo() {
           console.error('[ulgLocomotiveDemo] single step error:', err);
         }
       } finally {
-        stepInFlight = false;
+        stepInFlightCount = Math.max(0, stepInFlightCount - 1);
       }
     };
     stepPromise = stepPromise.then(runSingle, runSingle);
@@ -562,11 +589,11 @@ export async function bootLocomotiveDemo() {
       fpsVal = (frameCounter * 1000) / (now - lastFpsMs);
       frameCounter = 0; lastFpsMs = now;
     }
-    if (!paused && !stepInFlight) {
-      stepInFlight = true;
+    if (!paused && stepInFlightCount === 0) {
+      stepInFlightCount += 1;
       simElapsedS += 0.05;
-      const readTel = (frameCounter % 5) === 0 || !session.getTelemetry().hasGpuTelemetry;
       const sessSnap = session;
+      const readTel = (frameCounter % 5) === 0 || !sessSnap.getTelemetry().hasGpuTelemetry;
       const runTickStep = async () => {
         try {
           if (disposed || sessSnap !== session) return;
@@ -577,7 +604,7 @@ export async function bootLocomotiveDemo() {
             console.error('[ulgLocomotiveDemo] live rAF step error:', err);
           }
         } finally {
-          stepInFlight = false;
+          stepInFlightCount = Math.max(0, stepInFlightCount - 1);
         }
       };
       stepPromise = stepPromise.then(runTickStep, runTickStep);
@@ -612,7 +639,18 @@ export async function bootLocomotiveDemo() {
     }),
     setPreset: (id) => { applyPreset(id); return session.getTelemetry(); },
     setMainLights: (on) => { setMainLights(on); return mainLights; },
-    setCutaway: (f) => { cutawayFrac = Math.max(0, Math.min(1, Number(f))); return cutawayFrac; },
+    setCutaway: (f) => {
+      const v = Number(f);
+      if (Number.isFinite(v)) {
+        cutawayFrac = Math.max(0, Math.min(1, v));
+        const cutInp = document.getElementById('ctrl-cutaway');
+        const cutVal = document.getElementById('val-cutaway');
+        if (cutInp) cutInp.value = String(Math.round(cutawayFrac * 100));
+        if (cutVal) cutVal.textContent = `${Math.round(cutawayFrac * 100)}%`;
+        syncUrlState();
+      }
+      return cutawayFrac;
+    },
     setCamera: ({ yaw, pitch, distance, target } = {}) => {
       if (Number.isFinite(yaw)) camera.yaw = yaw;
       if (Number.isFinite(pitch)) camera.pitch = pitch;
@@ -634,26 +672,30 @@ export async function bootLocomotiveDemo() {
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {
+      const sessSnap = session;
+      stepInFlightCount += 1;
       const runOnce = async () => {
-        stepInFlight = true;
         try {
-          let tel = session.getTelemetry();
+          let tel = sessSnap.getTelemetry();
           for (let i = 0; i < n; i += 1) {
-            tel = await session.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
+            if (disposed || sessSnap !== session) return session.getTelemetry();
+            tel = await sessSnap.step({ substeps: 4, dtS: 0.08, readTelemetry: i === n - 1 || i % 3 === 2 });
           }
-          updateTelemetryUi(tel);
-          renderer.render({
-            session,
-            camera,
-            cutawayFrac,
-            showMaterialOverlay,
-            lightMode: isPaperLightMode(),
-            mainLights,
-            timeS: simElapsedS
-          });
+          if (!disposed && sessSnap === session) {
+            updateTelemetryUi(tel);
+            renderer.render({
+              session,
+              camera,
+              cutawayFrac,
+              showMaterialOverlay,
+              lightMode: isPaperLightMode(),
+              mainLights,
+              timeS: simElapsedS
+            });
+          }
           return tel;
         } finally {
-          stepInFlight = false;
+          stepInFlightCount = Math.max(0, stepInFlightCount - 1);
         }
       };
       const out = stepPromise.then(runOnce, runOnce);
@@ -663,8 +705,14 @@ export async function bootLocomotiveDemo() {
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {
       disposed = true;
-      session.dispose();
-      renderer.dispose();
+      const oldSess = session;
+      stepPromise.then(() => {
+        try { oldSess?.dispose?.(); } catch {}
+        try { renderer.dispose(); } catch {}
+      }, () => {
+        try { oldSess?.dispose?.(); } catch {}
+        try { renderer.dispose(); } catch {}
+      });
       exoBridge?.dispose?.();
     }
   };

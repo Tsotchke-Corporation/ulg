@@ -885,9 +885,19 @@ export async function bootNuclearInfrastructureDemo() {
   let fpsVal = 60;
   let disposed = false;
   let latestSample = new Float32Array(0);
+  let stepPromise = Promise.resolve();
+  let samplePromise = Promise.resolve();
+  let stepInFlightCount = 0;
+  function scheduleSessionDispose(oldSess) {
+    if (!oldSess) return;
+    Promise.allSettled([stepPromise, samplePromise]).then(() => {
+      try { oldSess.dispose?.(); } catch {}
+    });
+  }
   const historyA = [];
   const historyB = [];
   const historyC = [];
+  const historyD = [];
   const lawsonTrail = [];
 
   const camera = { yaw: 0.78, pitch: 0.42, distance: 26.0, target: [0, -0.35, 0] };
@@ -993,10 +1003,11 @@ export async function bootNuclearInfrastructureDemo() {
         nextCfg.rfVoltageMV = 16.0;
       }
     }
-    try { session?.dispose(); } catch {}
-    historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
+    const oldSess = session;
+    historyA.length = 0; historyB.length = 0; historyC.length = 0; historyD.length = 0; lawsonTrail.length = 0;
     latestSample = new Float32Array(0);
     session = createSessionForConfig(nextCfg);
+    scheduleSessionDispose(oldSess);
     operatorTargetFieldT = Number(nextCfg.toroidalFieldB0T ?? nextCfg.dipoleFieldT ?? 0);
     rebuildControlsUi();
     syncUrlState();
@@ -1041,6 +1052,7 @@ export async function bootNuclearInfrastructureDemo() {
       b.textContent = fmt(v);
       onChange(v);
       syncUrlState();
+      updateTelemetryUi(session.getTelemetry());
     };
     inp.addEventListener('input', handler);
     inp.addEventListener('change', handler);
@@ -1060,7 +1072,11 @@ export async function bootNuclearInfrastructureDemo() {
       if (ov === val) o.selected = true;
       sel.appendChild(o);
     }
-    sel.addEventListener('change', () => { onChange(sel.value); syncUrlState(); });
+    sel.addEventListener('change', () => {
+      onChange(sel.value);
+      syncUrlState();
+      updateTelemetryUi(session.getTelemetry());
+    });
     row.append(head, sel);
     return row;
   }
@@ -1071,7 +1087,10 @@ export async function bootNuclearInfrastructureDemo() {
     const sp = document.createElement('span'); sp.textContent = labelText;
     const inp = document.createElement('input');
     inp.type = 'checkbox'; inp.id = `ctrl-${id}`; inp.checked = Boolean(checked);
-    inp.addEventListener('change', () => onChange(Boolean(inp.checked)));
+    inp.addEventListener('change', () => {
+      onChange(Boolean(inp.checked));
+      updateTelemetryUi(session.getTelemetry());
+    });
     lbl.append(sp, inp);
     return lbl;
   }
@@ -1136,6 +1155,7 @@ export async function bootNuclearInfrastructureDemo() {
       raiseBtn.textContent = '▲ Raise RR (−10%)';
       raiseBtn.addEventListener('click', () => {
         session.nudgeControlRods(-0.10);
+        rebuildControlsUi();
         updateTelemetryUi(session.getTelemetry());
       });
       const lowerBtn = document.createElement('button');
@@ -1143,6 +1163,7 @@ export async function bootNuclearInfrastructureDemo() {
       lowerBtn.textContent = '▼ Lower RR (+10%)';
       lowerBtn.addEventListener('click', () => {
         session.nudgeControlRods(+0.10);
+        rebuildControlsUi();
         updateTelemetryUi(session.getTelemetry());
       });
       rodBtnRow.append(raiseBtn, lowerBtn);
@@ -1204,13 +1225,17 @@ export async function bootNuclearInfrastructureDemo() {
     const autoTierLabel = (fidelityCfg.autoTier || fidelityCfg.id || 'balanced').toUpperCase();
     const world = session?.getWorld?.();
     const liveGridCells = world?.grid?.cellCount || 0;
+    const hasScalableParticles = activeFacility === 'tokamak' || activeFacility === 'stellarator' || activeFacility === 'accelerator';
     const liveParticleLabel = activeFacility === 'accelerator'
       ? `${world?.beamParticleCount || 0} beam`
       : ((activeFacility === 'tokamak' || activeFacility === 'stellarator')
         ? `${world?.tracerCount || 0} α`
         : `${liveGridCells} cells`);
     if (capBadgeEl) {
-      capBadgeEl.textContent = `${fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase()} · ${liveParticleLabel} · ${mSt.elementCount} tri`;
+      const tierBadge = hasScalableParticles
+        ? (fidelityScaleMode === 'auto' ? `AUTO:${autoTierLabel}` : fidelityCfg.id.toUpperCase())
+        : 'FIXED GRID';
+      capBadgeEl.textContent = `${tierBadge} · ${liveParticleLabel} · ${mSt.elementCount} tri`;
     }
 
     const hwSummary = document.createElement('div');
@@ -1222,7 +1247,6 @@ export async function bootNuclearInfrastructureDemo() {
     const probedAutoCfg = resolveNuclearFidelityConfig(capProfile, 'auto');
     const probedAutoLabel = (probedAutoCfg.autoTier || probedAutoCfg.id || 'balanced').toUpperCase();
     const autoCounts = resolveUnifiedTierCounts(probedAutoCfg.id);
-    const hasScalableParticles = activeFacility === 'tokamak' || activeFacility === 'stellarator' || activeFacility === 'accelerator';
     const scaleSel = hasScalableParticles
       ? makeSelect('PeerCompute Particle Fidelity', 'fidelity-scale', [
           ['auto', `Auto (${probedAutoLabel} · ${autoCounts.tracers} α / ${autoCounts.beam} Beam)`],
@@ -1357,10 +1381,11 @@ export async function bootNuclearInfrastructureDemo() {
     activeFacility = p.facility;
     activePresetId = p.id;
     if (p.cutawayDeg !== undefined) cutawayDeg = p.cutawayDeg;
-    try { session?.dispose(); } catch {}
-    historyA.length = 0; historyB.length = 0; historyC.length = 0; lawsonTrail.length = 0;
+    const oldSess = session;
+    historyA.length = 0; historyB.length = 0; historyC.length = 0; historyD.length = 0; lawsonTrail.length = 0;
     latestSample = new Float32Array(0);
     session = createSessionForConfig(p);
+    scheduleSessionDispose(oldSess);
     if (p.autoTriggerAz5 && typeof session.triggerAz5Scram === 'function') {
       session.triggerAz5Scram();
     }
@@ -1569,15 +1594,17 @@ export async function bootNuclearInfrastructureDemo() {
       historyA.push(tel.saltTempK);
       historyB.push(tel.thermalPowerMW);
       historyC.push(tel.coreSaltFraction * 100);
-      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); }
+      historyD.push((tel.kEff || 0) * 100);
+      if (historyA.length > 60) { historyA.shift(); historyB.shift(); historyC.shift(); historyD.shift(); }
       drawMultiTraceScope(scope1Canvas, [
         { values: historyA, min: 550, max: 1300, color: '#fb923c' },
         { values: historyB, min: 0, max: 950, color: '#56f0b8' }
       ], 'Salt Temp (550..1300 K) & Power (MWth)', (FLIBE_MELT_TEMP_K - 550) / 750, `${Math.round(FLIBE_MELT_TEMP_K)} K Melt`);
       drawMultiTraceScope(scope2Canvas, [
         { values: historyC, min: 0, max: 100, color: '#56f0b8' },
-        { values: historyC.map((v) => 100 - v), min: 0, max: 100, color: '#facc15' }
-      ], 'GPU Core Salt % vs Subcritical Dump Tank %');
+        { values: historyC.map((v) => 100 - v), min: 0, max: 100, color: '#facc15' },
+        { values: historyD, min: 0, max: 120, color: '#c084fc' }
+      ], 'GPU Core Salt % vs Dump Tank % & k_eff');
     }
   }
 
@@ -1626,25 +1653,33 @@ export async function bootNuclearInfrastructureDemo() {
     btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   });
 
-  let stepPromise = Promise.resolve();
   async function stepActiveSession(count = 1, readTel = true) {
+    const sessSnap = session;
+    const facSnap = activeFacility;
+    stepInFlightCount += 1;
     const run = async () => {
-      for (let i = 0; i < count; i += 1) {
-        const doRead = readTel && (i === count - 1 || i % 4 === 3);
-        if (activeFacility === 'rbmk') {
-          await session.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
-        } else if (activeFacility === 'msr') {
-          await session.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
-        } else {
-          await session.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
+      try {
+        for (let i = 0; i < count; i += 1) {
+          if (disposed || sessSnap !== session) return session.getTelemetry();
+          const doRead = readTel && (i === count - 1 || i % 4 === 3);
+          if (facSnap === 'rbmk') {
+            await sessSnap.step({ substeps: 3, dt: 1 / 200, dtMacroS: 0.08, readTelemetry: doRead });
+          } else if (facSnap === 'msr') {
+            await sessSnap.step({ substeps: 4, dtSim: 0.032, dtMacroS: 0.14, readTelemetry: doRead });
+          } else {
+            await sessSnap.step({ substeps: 4, dtPic: 0.012, dtMacroS: 0.08, readTelemetry: doRead });
+          }
         }
+        if (!disposed && sessSnap === session && typeof sessSnap.readParticleSample === 'function') {
+          try {
+            const s = await sessSnap.readParticleSample(520);
+            if (!disposed && sessSnap === session) latestSample = s;
+          } catch {}
+        }
+        return sessSnap === session ? sessSnap.getTelemetry() : session.getTelemetry();
+      } finally {
+        stepInFlightCount = Math.max(0, stepInFlightCount - 1);
       }
-      const sampleSess = session;
-      if (typeof sampleSess.readParticleSample === 'function') {
-        const s = await sampleSess.readParticleSample(520);
-        if (!disposed && sampleSess === session) latestSample = s;
-      }
-      return session.getTelemetry();
     };
     const next = stepPromise.then(run, run);
     stepPromise = next.then(() => {}, () => {});
@@ -1743,9 +1778,8 @@ export async function bootNuclearInfrastructureDemo() {
   updateTelemetryUi(session.getTelemetry());
 
   // Main WebGPU Frame Loop — strictly synchronous swapchain render inside rAF,
-  // with an async stepInFlight guard serialized onto stepPromise so unified GPU steps never overlap!
+  // with an async stepInFlightCount guard serialized onto stepPromise so unified GPU steps never overlap!
   let sampleInFlight = false;
-  let stepInFlight = false;
   function tick() {
     if (disposed) return;
     resizeCanvas();
@@ -1756,8 +1790,8 @@ export async function bootNuclearInfrastructureDemo() {
       frameCounter = 0; lastFpsMs = now;
     }
 
-    if (!paused && !stepInFlight) {
-      stepInFlight = true;
+    if (!paused && stepInFlightCount === 0) {
+      stepInFlightCount += 1;
       simElapsedS += 0.016;
       const sessSnap = session;
       const facSnap = activeFacility;
@@ -1776,14 +1810,14 @@ export async function bootNuclearInfrastructureDemo() {
             console.error('[ulgNuclearDemo] live rAF step error:', err);
           }
         } finally {
-          stepInFlight = false;
+          stepInFlightCount = Math.max(0, stepInFlightCount - 1);
         }
       };
       stepPromise = stepPromise.then(tickRun, tickRun);
       if ((frameCounter % 12) === 0 && !sampleInFlight && typeof session.readParticleSample === 'function') {
         sampleInFlight = true;
         const sampleSess = session;
-        sampleSess.readParticleSample(520).then((s) => {
+        samplePromise = sampleSess.readParticleSample(520).then((s) => {
           if (!disposed && sampleSess === session) latestSample = s;
         }).catch(() => {}).finally(() => { sampleInFlight = false; });
       }
@@ -1794,7 +1828,7 @@ export async function bootNuclearInfrastructureDemo() {
       session,
       machineSession: null,
       showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
-      showFeaStressMesh,
+      showFeaStressMesh: simulateMachineMaterials && showFeaStressMesh,
       showNeutrons,
       camera,
       cutawayDeg,
@@ -1869,12 +1903,22 @@ export async function bootNuclearInfrastructureDemo() {
       if (patch?.mainLights !== undefined) setMainLights(patch.mainLights);
       rebuildControlsUi();
       syncUrlState();
+      updateTelemetryUi(session.getTelemetry());
       return session.getTelemetry();
     },
     triggerAction: (action) => {
-      if (action === 'az5' && typeof session.triggerAz5Scram === 'function') session.triggerAz5Scram();
-      if (action === 'raise-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(-0.15);
-      if (action === 'lower-rods' && typeof session.nudgeControlRods === 'function') session.nudgeControlRods(+0.15);
+      if (action === 'az5' && typeof session.triggerAz5Scram === 'function') {
+        session.triggerAz5Scram();
+        rebuildControlsUi();
+      }
+      if (action === 'raise-rods' && typeof session.nudgeControlRods === 'function') {
+        session.nudgeControlRods(-0.15);
+        rebuildControlsUi();
+      }
+      if (action === 'lower-rods' && typeof session.nudgeControlRods === 'function') {
+        session.nudgeControlRods(+0.15);
+        rebuildControlsUi();
+      }
       if (action === 'blackout' && typeof session.triggerStationBlackout === 'function') {
         session.triggerStationBlackout();
         rebuildControlsUi();
@@ -1889,34 +1933,45 @@ export async function bootNuclearInfrastructureDemo() {
       }
       if (action === 'restore-cryo' && typeof session.restoreCryo === 'function') {
         session.restoreCryo();
+        if (activeFacility === 'tokamak' || activeFacility === 'stellarator') {
+          session.setRuntimeParams({ toroidalFieldB0T: operatorTargetFieldT });
+        } else if (activeFacility === 'accelerator') {
+          session.setRuntimeParams({ dipoleFieldT: operatorTargetFieldT, dipoleQuenchFrac: 0.0 });
+        }
         rebuildControlsUi();
       }
       updateTelemetryUi(session.getTelemetry());
       return session.getTelemetry();
     },
     stepOnce: async (n = 6) => {
+      const sessSnap = session;
       const tel = await stepActiveSession(n, true);
-      updateTelemetryUi(tel);
-      renderer.render({
-        facility: activeFacility,
-        session,
-        machineSession: null,
-        showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
-        showFeaStressMesh,
-        showNeutrons,
-        camera,
-        cutawayDeg,
-        lightMode: isPaperLightMode(),
-        mainLights,
-        timeS: simElapsedS
-      });
+      if (!disposed && sessSnap === session) {
+        updateTelemetryUi(tel);
+        renderer.render({
+          facility: activeFacility,
+          session,
+          machineSession: null,
+          showMachineOverlay: simulateMachineMaterials && showMachineOverlay,
+          showFeaStressMesh: simulateMachineMaterials && showFeaStressMesh,
+          showNeutrons,
+          camera,
+          cutawayDeg,
+          lightMode: isPaperLightMode(),
+          mainLights,
+          timeS: simElapsedS
+        });
+      }
       return tel;
     },
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {
       disposed = true;
-      session.dispose();
-      renderer.dispose();
+      const oldSess = session;
+      Promise.allSettled([stepPromise, samplePromise]).then(() => {
+        try { oldSess?.dispose?.(); } catch {}
+        try { renderer.dispose(); } catch {}
+      });
       exoBridge?.dispose?.();
     }
   };

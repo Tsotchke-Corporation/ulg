@@ -123,6 +123,7 @@ export function createCoupledScEddyCircuit({
   const temps = new Float64Array(n);
   const bathTemps = new Float64Array(n);
   const resistances = new Float64Array(n);
+  const internalResistances = new Float64Array(n);
   const quenchFracs = new Float64Array(n);
   for (let i = 0; i < n; i += 1) {
     currents[i] = Number(coils[i].currentA) || 0;
@@ -187,6 +188,7 @@ export function createCoupledScEddyCircuit({
         // 316LN steel vacuum vessel: rho_e(T) = 7.4e-7 * (1 + 8e-4 * (T - 300)) Ohm*m
         const rhoE = 7.4e-7 * (1.0 + 8e-4 * Math.max(-250, temps[i] - 300.0));
         resistances[i] = rhoE * lenM / areaM2;
+        internalResistances[i] = resistances[i];
         quenchFracs[i] = 0.0;
       } else {
         const Tc = Number(c.tcK) || 18.3;
@@ -204,7 +206,10 @@ export function createCoupledScEddyCircuit({
         const qFrac = iCrit <= 1e-3 ? 1.0 : Math.max(0.0, Math.min(1.0, (absI - iCrit) / Math.max(1.0, absI)));
         quenchFracs[i] = qFrac;
         const rDump = (dumpSwitchOpen && Number.isFinite(c.rDumpOhm)) ? Number(c.rDumpOhm) : (dumpSwitchOpen ? 0.25 : 0.0);
-        resistances[i] = (Number(c.rLeadOhm) || 0) + qFrac * rCuFull + rDump;
+        // External room-temperature dump resistor extracts stored magnetic energy OUTSIDE the cryostat;
+        // only internal winding/stabilizer resistance (rLead + qFrac * rCuFull) heats the cryogenic coil!
+        internalResistances[i] = (Number(c.rLeadOhm) || 0) + qFrac * rCuFull;
+        resistances[i] = internalResistances[i] + rDump;
       }
 
       // Exact Crank-Nicolson midpoint linear system: (M + 0.5*dt*R) * I_new = (M - 0.5*dt*R) * I_old + dt*V
@@ -223,8 +228,9 @@ export function createCoupledScEddyCircuit({
     for (let i = 0; i < n; i += 1) {
       const iMid = 0.5 * (currents[i] + iNew[i]);
       currents[i] = iNew[i];
-      const pJoule = resistances[i] * iMid * iMid;
-      stepDissJ += pJoule * dt;
+      const pDissTotal = resistances[i] * iMid * iMid;
+      const pCoilJoule = internalResistances[i] * iMid * iMid;
+      stepDissJ += pDissTotal * dt;
       const pExt = coilHeatInputW ? (Number(coilHeatInputW[i]) || 0) : 0;
       const pCryo = cryoCoolingW ? (Number(cryoCoolingW[i]) || 0) : 0;
       const c = coils[i];
@@ -232,7 +238,7 @@ export function createCoupledScEddyCircuit({
       const cp = temps[i] < 20.0 ? Math.max(1.5, 0.25 * temps[i] * temps[i]) : 385.0; // Debye cryo heat capacity
       const tFloor = c.isEddy ? 250.0 : bathTemps[i];
       const netCool = c.isEddy ? 0.0 : pCryo * Math.max(0, Math.min(1, (temps[i] - tFloor) / 1.5));
-      temps[i] = Math.max(tFloor, Math.min(2000.0, temps[i] + ((pJoule + pExt - netCool) * dt) / (massKg * cp)));
+      temps[i] = Math.max(tFloor, Math.min(2000.0, temps[i] + ((pCoilJoule + pExt - netCool) * dt) / (massKg * cp)));
     }
     dissipatedJ += stepDissJ;
 

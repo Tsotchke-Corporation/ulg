@@ -39,10 +39,10 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     initialSaltTempK: Number.isFinite(options.initialSaltTempK) ? options.initialSaltTempK : 920.0
   };
 
-  // 1. Real 25 mm Hastelloy-N Reactor Vessel Shell (R = 1.6 m, H = 3.2 m)
+  // 1. Real 25 mm Hastelloy-N Reactor Vessel Shell (R = 1.72 m, strictly outside r < 1.5 m molten core -> 0 sealed salt cells!)
   const vesselInitT = params.initialSaltTempK - 35;
   const vesselSpec = buildCylinderShellSpec({
-    center: [0, 0.8, 0], axis: 'y', radiusM: 1.6, lengthM: 3.2, thicknessM: 0.025,
+    center: [0, 0.8, 0], axis: 'y', radiusM: 1.72, lengthM: 3.2, thicknessM: 0.025,
     nAxial: 10, nTheta: 24, matId: 'HastelloyN', role: 0, tRefK: vesselInitT, initTempK: vesselInitT, pinEnds: 'fixed'
   });
   const shellCompiled = compileUnifiedShellAssembly(vesselSpec);
@@ -55,6 +55,19 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const minM = [-2.2, -2.6, -2.2];
   const maxM = [2.2, 2.6, 2.2];
   const dx = 4.4 / nx, dy = 5.2 / ny, dz = 4.4 / nz;
+  const vesselTriCells = new Set();
+  for (const tri of vesselSpec.triangles) {
+    const p0 = vesselSpec.positions[tri.n[0]];
+    const p1 = vesselSpec.positions[tri.n[1]];
+    const p2 = vesselSpec.positions[tri.n[2]];
+    const tx = (p0[0] + p1[0] + p2[0]) / 3.0;
+    const ty = (p0[1] + p1[1] + p2[1]) / 3.0;
+    const tz = (p0[2] + p1[2] + p2[2]) / 3.0;
+    const tix = Math.max(0, Math.min(nx - 1, Math.floor((tx - minM[0]) / dx)));
+    const tiy = Math.max(0, Math.min(ny - 1, Math.floor((ty - minM[1]) / dy)));
+    const tiz = Math.max(0, Math.min(nz - 1, Math.floor((tz - minM[2]) / dz)));
+    vesselTriCells.add((tiz * ny + tiy) * nx + tix);
+  }
   const fluidInit = new Float32Array(nCells * 16);
   const neutronInit = new Float32Array(nCells * 16);
 
@@ -68,14 +81,15 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   for (let iz = 0; iz < nz; iz += 1) {
     for (let iy = 0; iy < ny; iy += 1) {
       for (let ix = 0; ix < nx; ix += 1) {
+        const cellIdx = (iz * ny + iy) * nx + ix;
         const cx = minM[0] + (ix + 0.5) * dx;
         const cy = minM[1] + (iy + 0.5) * dy;
         const cz = minM[2] + (iz + 0.5) * dz;
         const r = Math.hypot(cx, cz);
-        const inCore = cy >= -0.7 && cy <= 2.3 && r < 1.5;
+        const inCore = cy >= -0.7 && cy <= 2.3 && r < 1.5 && !vesselTriCells.has(cellIdx);
         const inPlug = iy === 3 && ix === 4 && iz === 4;
         const inDump = cy < -1.25 && r < 2.30;
-        const o = ((iz * ny + iy) * nx + ix) * 16;
+        const o = cellIdx * 16;
 
         // Freeze Plug starts SOLID at 715 K (ORNL MSRE operating subcooling ~20 K below 734.6 K melting point)
         const openCell = (inCore || inPlug || inDump) ? 1.0 : 0.0;
@@ -119,10 +133,8 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         // Normal-operation core leak is only ~0.95 MW (~0.38% of 250 MWth; bottom core cell stays >900 K molten!),
         // yet passive blackout heating melts the 715 K solid plug cleanly through 734.6 K!
         fluidInit[o + 15] = inPlug ? 8600.0 : 0.0;
-        if (openCell > 0.5) {
-          initTotalMass += rho;
-          if (iy < ySplit) initLowerMass += rho;
-        }
+        initTotalMass += rho;
+        if (iy < ySplit) initLowerMass += rho;
 
         const mode = inCore ? Math.max(0.05, Math.cos((r / 1.7) * 1.57) * Math.cos(((cy - 0.8) / 1.7) * 1.57)) : 0;
         const p1 = mode * 4.2e18;
@@ -198,6 +210,9 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   lawGraph.registerOperator(fvmOp);
 
   const baseLowerMassFrac = initLowerMass / Math.max(1e-6, initTotalMass);
+  let th232InventoryKg = 42000.0;
+  let pa233InventoryKg = 48.5;
+  let u233InventoryKg = 1120.0;
   let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
 
   function buildTel(nTel, fTel, sTel) {
@@ -206,7 +221,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     const plugLiquidFrac = fTel.hasReadback ? Math.max(0, Math.min(1, fTel.hxZoneMeanPhaseFrac)) : 0;
     const plugMelted = fTel.hasReadback && (plugLiquidFrac >= 0.5 || gpuPlugT >= FLIBE_MELT_K);
     const rawLower = fTel.hasReadback ? fTel.lowerThirdMassFrac : baseLowerMassFrac;
-    const drainFrac = Math.max(0, Math.min(1, (rawLower - baseLowerMassFrac) / Math.max(0.08, 0.82 - baseLowerMassFrac)));
+    const drainFrac = Math.max(0, Math.min(1, (rawLower - baseLowerMassFrac) / Math.max(0.08, 0.85 - baseLowerMassFrac)));
     const kEff = nTel.hasReadback ? nTel.kEff : 0;
     return {
       schema: 'ulg.unified.thorium-msr.v1',
@@ -224,6 +239,9 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       totalPrecursors: nTel.hasReadback ? nTel.totalPrecursors : 0,
       xenonConcM3: nTel.hasReadback ? nTel.meanXe135M3 : 0,
       breedingRatio: nTel.hasReadback ? nTel.breedingRatio : 0,
+      th232InventoryKg,
+      pa233InventoryKg,
+      u233InventoryKg,
       batemanTimeScale: params.batemanTimeScale,
       saltPumpFlowFrac: params.saltPumpFlowFrac,
       freezePlugCoolingOn: params.freezePlugCoolingOn,
@@ -270,6 +288,17 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
+
+    // Evolve Th-232 -> Pa-233 -> U-233 inventory from live GPU thermal fission power & breeding ratio
+    if (nTel.hasReadback && nTel.thermalPowerMW > 0) {
+      const dtEff = dt * Math.max(1.0, params.batemanTimeScale);
+      const u233BurnKg = (nTel.thermalPowerMW * 1.215e-8) * dtEff; // 1.05 g U-233 / MWd = 1.215e-8 kg/(MW*s)
+      const thCaptureKg = u233BurnKg * Math.max(0.0, nTel.breedingRatio || 0);
+      const paDecayKg = pa233InventoryKg * (1.0 - Math.exp(-Math.min(10.0, (Math.LN2 / (27.0 * 86400.0)) * dtEff)));
+      th232InventoryKg = Math.max(0.0, th232InventoryKg - thCaptureKg);
+      pa233InventoryKg = Math.max(0.0, pa233InventoryKg + thCaptureKg - paDecayKg);
+      u233InventoryKg = Math.max(0.0, u233InventoryKg - u233BurnKg + paDecayKg);
+    }
 
     lastTel = buildTel(nTel, fTel, sTel);
     return lastTel;

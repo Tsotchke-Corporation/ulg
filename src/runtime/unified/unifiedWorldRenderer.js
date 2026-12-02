@@ -467,8 +467,9 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
       if (eos_mode == 0u) {
         let liq_w = clamp((rho - 80.0) / 800.0, 0.0, 1.0) * (1.0 - ph) * open_w;
         let vap_w = clamp(ph * (rho / 24.0), 0.0, 1.0) * open_w;
-        sample_rgb += vec3<f32>(0.08, 0.44, 0.82) * liq_w + vec3<f32>(0.85, 0.92, 0.98) * vap_w;
-        sample_a += (liq_w * 0.085 + vap_w * 0.055) * gain * dt_ray;
+        let flame_w = select(vec3<f32>(0.0), ulg_planck_emission_lin(T) * open_w, T > 850.0);
+        sample_rgb += vec3<f32>(0.08, 0.44, 0.82) * liq_w + vec3<f32>(0.85, 0.92, 0.98) * vap_w + flame_w * 1.05;
+        sample_a += (liq_w * 0.085 + vap_w * 0.055 + length(flame_w) * 0.14) * gain * dt_ray;
       } else if (eos_mode == 2u) {
         // Continuous FLiBe salt volume fraction (zero 1250 kg/m^3 visual cutoff — half-filled dump-tank cells remain visible!)
         let ar00 = mix(fluid_cells[i000].cons1.z, fluid_cells[i100].cons1.z, fx);

@@ -24,7 +24,9 @@ import {
 } from '../operators/unifiedStructuralFsiGpu.js';
 import {
   iapwsSatTempK,
-  iapwsLatentHeatJKg,
+  iapwsRhoLiqKgM3,
+  iapwsRhoVapKgM3,
+  iapwsSatInternalEnergyJKg,
   UNIFIED_MAT_IDS
 } from '../materialClosureBank.js';
 import {
@@ -111,7 +113,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   //   - Normal flipped downward (-Y) so idx_in samples iy=6 (live pressurized Belpaire water/steam jacket)
   //     and idx_out samples iy=4 (live 1 atm coal combustion firebox)!
   //   - Historical SNCF 242 A 1 copper staybolts pinned on exact 0.125 m pitch (`ix % 2 === 0 && iz % 2 === 0`
-  //     on 24x20 mesh -> free mid-span nodes bend elastically at ~42 MPa < 70 MPa Cu yield at 20 bar)!
+  //     on 24x20 mesh -> free mid-span nodes bend elastically well below 110 MPa Cu yield at 20 bar)!
   const crownInitT = coldInit ? 300.0 : barrelInitT;
   const crownNx = 24;
   const crownNz = 20;
@@ -168,19 +170,17 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
 
   const pAbsInit = Math.max(101325.0, (params.initialBoilerBar + 1.01325) * 1e5);
   const tSatInit = coldInit ? 300.0 : iapwsSatTempK(pAbsInit);
-  const eLiqInit = 4186.0 * (tSatInit - 273.15);
-  const trSat = Math.max(0, Math.min(0.99, (tSatInit - 273.15) / (647.096 - 273.15)));
-  const rhoLSat = Math.max(322.0, Math.min(1000.0, 1000.0 * (1.0 - 0.02 * trSat - 0.25 * trSat * trSat - 0.408 * Math.pow(trSat, 4))));
-  const rhoGSat = Math.max(0.05, pAbsInit / (ULG_STEAM_R_J_KGK * tSatInit));
-  const uFgSat = Math.max(1.0e5, iapwsLatentHeatJKg(tSatInit) - ULG_STEAM_R_J_KGK * tSatInit);
+  const rhoLSat = iapwsRhoLiqKgM3(tSatInit);
+  const rhoGSat = iapwsRhoVapKgM3(tSatInit);
   const rhoSatFromX = (x) => 1.0 / ((1.0 - x) / rhoLSat + x / rhoGSat);
-  const eSatFromX = (x) => eLiqInit + x * uFgSat;
+  const eSatFromX = (x) => iapwsSatInternalEnergyJKg(tSatInit, x);
   const waterCutY = (boilerY - 0.94) + params.initialWaterLevelFrac * 1.88;
 
   let fireboxVolM3 = 0.0;
   let domeVolM3 = 0.0;
   let feedVolM3 = 0.0;
   let boilerVolM3 = 0.0;
+  let boilerCellCount = 0;
   let initBoilerWaterMassKg = 0.0;
   let initTotalMassKg = 0.0;
   const cellVolM3 = dx * dy * dz;
@@ -215,12 +215,13 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
         let rxnFlag = 0.0;
 
         if (inBarrel || inWaterJacket) {
+          const isLiq = cy <= waterCutY;
           if (coldInit) {
             // Cold 300 K unlit boiler: 1 atm air above ambient water (0.00 bar gauge!)
             rho = 1.18; eInt = 717.5 * 300.0; p = 101325.0; t = 300.0; phase = 0.0; s1 = 1.18;
           } else {
-            const isLiq = cy <= waterCutY;
-            const xInit = isLiq ? 0.02 : 0.96;
+            // Saturated liquid water (x=0.0 -> 862.4 kg/m^3) below waterline; dry steam (x=0.98) in upper dome!
+            const xInit = isLiq ? 0.0 : 0.98;
             rho = rhoSatFromX(xInit);
             eInt = eSatFromX(xInit);
             p = pAbsInit;
@@ -232,12 +233,13 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
           }
           if (openCell > 0.5) {
             boilerVolM3 += cellVolM3;
+            boilerCellCount += 1;
             initBoilerWaterMassKg += rho * cellVolM3;
-            if (cy >= boilerY - 0.1) {
-              hxFlag = 1.0; // Bourdon steam-dome manifold + throttle extraction port (100% open cells!)
+            if (!isLiq || iy >= 7) {
+              hxFlag = 1.0; // Upper steam-dome Bourdon manifold + throttle steam-only extraction port!
               domeVolM3 += cellVolM3;
             } else {
-              hxFlag = 2.0; // Lower boiler ACFI feedwater check-valve injection port!
+              hxFlag = 2.0; // Lower boiler liquid ACFI feedwater check-valve injection port!
               feedVolM3 += cellVolM3;
             }
           }
@@ -383,13 +385,14 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const steamFlowKgS = Math.max(0, (indicatedPowerKW / 560.0) + (pGauge > 20.4 ? 1.2 : 0));
     const superheatTempC = (waterTempK - 273.15) + Math.min(185, 45 + 140 * params.damperFrac * Math.min(1, coalBurnKgS * 4.0));
 
-    // Strictly live GPU shell stress & Copper crown temperature (ZERO silent fallback or CPU max-override!)
+    // Strictly live GPU shell stress & role-1-scoped Copper crown temperature (barrel-only rupture NEVER false-triggers!)
     const maxVm = sTel.hasReadback ? sTel.maxVonMisesMPa : 0;
     const cuMaxK = sTel.hasReadback ? sTel.role1MaxTempK : 0;
+    const cuIntact = sTel.hasReadback && Number.isFinite(sTel.role1IntactFrac) ? sTel.role1IntactFrac : 1.0;
     if (sTel.hasReadback && cuMaxK > peakCrownTempK) peakCrownTempK = cuMaxK;
-    // Flag overheat if live Cu crown exceeds 950 K OR has already suffered a thermal-softening crown breach (>750 K peak + intact < 1)
-    // whose 20-bar steam blowdown subsequently quenched the firebox fire!
-    const crownHot = sTel.hasReadback && (cuMaxK > 950.0 || (sTel.intactFrac < 0.999 && peakCrownTempK > 750.0));
+    // Flag overheat if live Cu crown exceeds 950 K OR role-1 Cu crown has already breached after >750 K overheat
+    // (whose 20-bar steam blowdown subsequently quenched the firebox fire!)
+    const crownHot = sTel.hasReadback && (cuMaxK > 950.0 || (cuIntact < 0.999 && peakCrownTempK > 750.0));
     const pistonRightForceKN = lpMepBar * 1e5 * (Math.PI * 0.34 * 0.34) * 1e-3;
 
     return {
@@ -590,11 +593,14 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
 
     const waterFeedKg = (!coldInit && tenderWaterKg > 1.0) ? (params.injectorFrac * 7.5 * dt) : 0.0;
     tenderWaterKg = Math.max(0, tenderWaterKg - waterFeedKg);
-    // Derive boiler water level directly from live GPU fluid inventory (ZERO decoupled host tank ODE!)
+    // Derive boiler water level directly from live GPU liquid inventory & mass conservation (tracks injector=0 & blowdown!)
     if (!coldInit && fTel.hasReadback) {
       const fullBoilerMassKg = Math.max(1.0, boilerVolM3 * rhoLSat);
       const liveBoilerMassKg = Math.max(0.0, initBoilerWaterMassKg + (fTel.totalMassKg - initTotalMassKg));
-      boilerWaterLevelFrac = Math.max(0.0, Math.min(0.98, liveBoilerMassKg / fullBoilerMassKg));
+      const massFrac = Math.max(0.0, Math.min(0.98, liveBoilerMassKg / fullBoilerMassKg));
+      const liqCellFrac = boilerCellCount > 0 ? Math.max(0.0, Math.min(0.98, fTel.liquidCellCount / boilerCellCount)) : massFrac;
+      // Taking min(massFrac, liqCellFrac) stays exact at steady state AND immediately drops when barrel breach flashes liquid to steam!
+      boilerWaterLevelFrac = Math.min(massFrac, liqCellFrac);
     }
 
     lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt);
@@ -618,8 +624,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       Object.assign(params, patch);
       const sTel = shellOp.getTelemetry();
       const fTel = fvmOp.getTelemetry();
-      const liveBar = fTel.hasReadback ? Math.max(0, (fTel.hxZoneMeanPressurePa - 101325.0) * 1e-5) : lastTel.boilerPressureGaugeBar;
-      const liveT = fTel.hasReadback ? Math.max(300.0, fTel.hxZoneMeanTempK || fTel.meanTempK) : lastTel.waterTempK;
+      const liveBar = fTel.hasReadback ? Math.max(0, (fTel.hxZoneMeanPressurePa - 101325.0) * 1e-5) : (lastTel.boilerPressureGaugeBar ?? 0);
+      const liveT = fTel.hasReadback ? Math.max(300.0, fTel.hxZoneMeanTempK || fTel.meanTempK) : (lastTel.boilerWaterTempK ?? 300.0);
       lastTel = buildTelemetry(liveBar, liveT, sTel, fTel, 0.05);
     },
     getStateParams: () => ({ ...params }),

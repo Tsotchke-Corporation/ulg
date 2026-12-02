@@ -79,6 +79,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
 
   // 2. Coupled Full-M Exact-Neumann SPD Superconducting TF Coils + Coaxial 316LN Vessel Eddy Loop!
   const nCoils = 8;
+  const scTcK = params.scMaterial === 'REBCO' ? 92.0 : 18.3;
+  const scQuenchInitK = Math.max(32.0, scTcK + 12.0);
   const coils = [];
   const iNom = params.toroidalFieldB0T > 0.01 ? (params.toroidalFieldB0T * 2 * Math.PI * R0) / (4e-7 * Math.PI * nCoils * 134) : 0;
   for (let k = 0; k < nCoils; k += 1) {
@@ -90,12 +92,12 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       pos: [R0 * Math.cos(phi), 0, R0 * Math.sin(phi)],
       normal: [-Math.sin(phi), 0, Math.cos(phi)],
       currentA: iNom,
-      tcK: params.scMaterial === 'REBCO' ? 92.0 : 18.3,
+      tcK: scTcK,
       bc2T: params.scMaterial === 'REBCO' ? 110.0 : 28.0,
       jc0AM2: params.scMaterial === 'REBCO' ? 6e9 : 3e9,
       crossSectionM2: 0.045,
       massKg: 4200,
-      tInitK: (k === 0 && params.quenchCoil0) ? 32.0 : 4.5,
+      tInitK: (k === 0 && params.quenchCoil0) ? scQuenchInitK : 4.5,
       tBathK: 4.5,
       bLocalT: Math.max(0.1, params.toroidalFieldB0T * 1.45),
       vSupplyV: 0,
@@ -424,7 +426,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     step,
     triggerCoilQuench() {
       params.quenchCoil0 = true;
-      scCircuit.temps[0] = Math.max(scCircuit.temps[0], 32.0);
+      scCircuit.temps[0] = Math.max(scCircuit.temps[0], scQuenchInitK);
       scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
       lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },

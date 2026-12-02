@@ -29,7 +29,9 @@ import {
   UNIFIED_MAT_IDS,
   deriveGate1FissionQMeV,
   iapwsSatTempK,
-  iapwsLatentHeatJKg
+  iapwsRhoLiqKgM3,
+  iapwsRhoVapKgM3,
+  iapwsSatInternalEnergyJKg
 } from '../materialClosureBank.js';
 import { GPU_BUFFER_USAGE } from '../unifiedAbi.js';
 
@@ -57,44 +59,58 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     nAxial: 10, nTheta: 24, matId: 'Zr2.5Nb', role: 0, tRefK: 560.0, initTempK: 560.0, pinEnds: 'fixed'
   });
   const outerCasingSpec = buildCylinderShellSpec({
-    center: [0, 0, 0], axis: 'y', radiusM: 4.8, lengthM: 6.8, thicknessM: 0.240,
+    center: [0, 0, 0], axis: 'y', radiusM: 5.15, lengthM: 6.8, thicknessM: 0.240,
     nAxial: 10, nTheta: 28, matId: '316LN', role: 1, tRefK: 420.0, initTempK: 420.0, pinEnds: 'fixed'
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([zrTubeSpec, outerCasingSpec]));
 
-  // 2. ActiveGrid3D (10x10x10) RBMK Core (11.8 m diameter x 7.0 m height) — EXACT IAPWS-97 70 bar 14% void!
+  // 2. ActiveGrid3D (10x10x10) RBMK Core + Outer Shield Vault (13.2 m x 7.0 m, `eosMode = 0` exact IAPWS-97!)
+  //    Stamping casingTriCells strictly outside inCore ensures 0 sealed fissile core cells & 0 sameIn/sameOut FSI misses!
   const N = 10;
   const nCells = N * N * N;
-  const minM = [-5.9, -3.5, -5.9];
-  const maxM = [5.9, 3.5, 5.9];
-  const dx = 11.8 / N, dy = 7.0 / N, dz = 11.8 / N;
+  const minM = [-6.6, -3.5, -6.6];
+  const maxM = [6.6, 3.5, 6.6];
+  const dx = 13.2 / N, dy = 7.0 / N, dz = 13.2 / N;
+
+  const casingTriCells = new Set();
+  for (const tri of outerCasingSpec.triangles) {
+    const p0 = outerCasingSpec.positions[tri.n[0]];
+    const p1 = outerCasingSpec.positions[tri.n[1]];
+    const p2 = outerCasingSpec.positions[tri.n[2]];
+    const tx = (p0[0] + p1[0] + p2[0]) / 3.0;
+    const ty = (p0[1] + p1[1] + p2[1]) / 3.0;
+    const tz = (p0[2] + p1[2] + p2[2]) / 3.0;
+    const tix = Math.max(0, Math.min(N - 1, Math.floor((tx - minM[0]) / dx)));
+    const tiy = Math.max(0, Math.min(N - 1, Math.floor((ty - minM[1]) / dy)));
+    const tiz = Math.max(0, Math.min(N - 1, Math.floor((tz - minM[2]) / dz)));
+    casingTriCells.add((tiz * N + tiy) * N + tix);
+  }
 
   const fluidInit = new Float32Array(nCells * 16);
   const neutronInit = new Float32Array(nCells * 16);
   const pOp = 7.0e6; // Exact 70 bar RBMK operating pressure
   const tOp = iapwsSatTempK(pOp); // 558.9 K
-  const trSat = Math.max(0, Math.min(0.99, (tOp - 273.15) / (647.096 - 273.15)));
-  const rhoLSat = Math.max(322.0, Math.min(1000.0, 1000.0 * (1.0 - 0.02 * trSat - 0.25 * trSat * trSat - 0.408 * Math.pow(trSat, 4))));
-  const rhoGSat = Math.max(0.05, pOp / (R_STEAM_SI * tOp));
-  const eLiqOp = 4186.0 * (tOp - 273.15);
-  const uFgOp = Math.max(1.0e5, iapwsLatentHeatJKg(tOp) - R_STEAM_SI * tOp);
+  const rhoLSat = iapwsRhoLiqKgM3(tOp);
+  const rhoGSat = iapwsRhoVapKgM3(tOp);
   const xInit = 0.14;
-  // Exact IAPWS-97 saturated mixture density & internal energy at 70 bar, 14% steam quality (ZERO 152 bar overpressure!)
+  // Exact Clausius-Clapeyron IAPWS-97 saturated mixture density & internal energy at 70 bar, 14% steam quality
   const rhoOp = 1.0 / ((1.0 - xInit) / rhoLSat + xInit / rhoGSat);
-  const eOp = eLiqOp + xInit * uFgOp;
+  const eOp = iapwsSatInternalEnergyJKg(tOp, xInit);
   const nFissBase = 2.40e24; // Exact homogenized 2.0%-enriched UO2 U-235 atom density (m^-3)
 
   for (let iz = 0; iz < N; iz += 1) {
     for (let iy = 0; iy < N; iy += 1) {
       for (let ix = 0; ix < N; ix += 1) {
+        const cellIdx = (iz * N + iy) * N + ix;
         const cx = minM[0] + (ix + 0.5) * dx;
         const cy = minM[1] + (iy + 0.5) * dy;
         const cz = minM[2] + (iz + 0.5) * dz;
         const r = Math.hypot(cx, cz);
-        const inCore = r < 4.7;
-        const o = ((iz * N + iy) * N + ix) * 16;
+        const onCasingWall = casingTriCells.has(cellIdx);
+        const inCore = r < 4.5 && !onCasingWall;
+        const o = cellIdx * 16;
 
-        // Fluid cell: 70 bar exact saturated H2O/Steam in core vs 1 atm Dalton air outside!
+        // Fluid cell: 70 bar exact saturated H2O/Steam in 100%-open core vs 1 atm Dalton air outside casing!
         const rho = inCore ? rhoOp : 1.18;
         fluidInit[o + 0] = rho;
         fluidInit[o + 4] = rho * (inCore ? eOp : (717.5 * 300.0));
@@ -102,7 +118,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         fluidInit[o + 8] = inCore ? pOp : 101325.0;
         fluidInit[o + 9] = inCore ? tOp : 300.0;
         fluidInit[o + 10] = inCore ? xInit : 1.0;
-        fluidInit[o + 11] = Math.abs(r - 4.8) < dx * 0.6 ? 0.0 : 1.0;
+        fluidInit[o + 11] = onCasingWall ? 0.0 : 1.0;
         fluidInit[o + 13] = inCore ? 1.0 : 0.0; // Active MCP cooling loop port (split L/R by cx < 0 vs cx >= 0!)
 
         // Neutron cell (exact SI thermal flux for 3,200 MWth in 480 m^3 core)

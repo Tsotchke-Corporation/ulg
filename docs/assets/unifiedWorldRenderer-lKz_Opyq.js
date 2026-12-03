@@ -1446,9 +1446,11 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rho_cp_est = max(1.0e3, cons0_n.x * cp_fluid);
 
   // Split HX channels cleanly (translation-invariant grid midpoint ix < nx/2, zero world-origin anchor!):
-  //   aux.y in (0.5, 1.5) -> port HX (RBMK left/right MCP loops or MSR Freeze Plug air blower or Loco steam dome)
-  //   aux.y >= 1.5        -> MSR primary core HX (hx_core_h_w_m3k, distinct from Freeze Plug blower!)
+  //   aux.y in (0.25, 0.5) -> passive natural-convection dump-tank bayonet air cooling (eosMode == 2 FLiBe)
+  //   aux.y in (0.5, 1.5)  -> port HX (RBMK left/right MCP loops or MSR Freeze Plug air blower or Loco steam dome)
+  //   aux.y >= 1.5         -> MSR primary core HX (hx_core_h_w_m3k, distinct from Freeze Plug blower!)
   var hx_h_eff = 0.0;
+  var hx_t_sink = fp.p3.y;
   if (c0.aux.y >= 1.5) {
     hx_h_eff = max(0.0, fp.p3.x);
   } else if (c0.aux.y > 0.5) {
@@ -1459,6 +1461,11 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
       hx_h_eff = max(0.0, fp.p3.z);
     }
+  } else if (eos_mode_c == 2u && c0.aux.y > 0.25) {
+    // Passive natural-convection + radiative bayonet air cooling in subcritical Argon dump tank
+    // (~3 MW/m^3 at 900 K -> cools drained salt steadily without prematurely freezing the active hot drain throat!)
+    hx_h_eff = 6.0e3;
+    hx_t_sink = 380.0;
   }
   // Physical Departure from Nucleate Boiling (DNB / CHF) enabled explicitly by wall_bc_mask bit 5 (32u):
   // dry steam (x > 0.65) transfers ~12% as much convective heat as boiling liquid water (0 effect on nominal x=18%!).
@@ -1468,7 +1475,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let hx_rate = hx_h_eff / rho_cp_est;
   let hx_relax = 1.0 - exp(-min(40.0, hx_rate * dt));
-  let hx_de = rho_cp_est * hx_relax * (fp.p3.y - c0.prim.y);
+  let hx_de = rho_cp_est * hx_relax * (hx_t_sink - c0.prim.y);
   let q_total_w_m3 = c0.aux.z * q_scale + fsi_q_w_m3;
   cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + q_total_w_m3 * dt + hx_de);
 

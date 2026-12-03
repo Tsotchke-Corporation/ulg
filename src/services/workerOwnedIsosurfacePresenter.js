@@ -44,8 +44,10 @@ import {
 import {
   acquireQueueOrderedPooledBuffer,
   deferSubmittedWorkCleanup,
+  flushWorkerQueueSubmitBurst,
   registerQueueOrderedPooledBufferReturn,
-  releaseOrDestroyQueueOrderedPooledBuffer
+  releaseOrDestroyQueueOrderedPooledBuffer,
+  workerQueueSubmitBurstFlushState
 } from '../runtime/webgpuComputeLayout.js';
 import { ISOSURFACE_MOTION_WGSL } from '../visualization/isosurfaceMotionWgsl.js';
 import { encodeNativeSurfaceTemperatureRowsWebGpu } from '../visualization/nativeSurfaceTemperatureWgsl.js';
@@ -1476,6 +1478,24 @@ export function createWorkerOwnedIsosurfacePresenter({
     let submittedFramebufferEpoch;
     let submittedAtMs;
     let submittedPassOrder;
+    // If this frame's producer compute passes (render-row capture, render field,
+    // marching cubes, participating-medium pack, or drawIndirect row build) were
+    // captured into an open physics queue-submit burst and have not yet reached
+    // realSubmit, flush that burst BEFORE opening the first-draw validation
+    // scope or encoding/submitting this render pass. Doing this before
+    // pushErrorScope prevents an unmatched error scope if the flush throws and
+    // avoids attributing unrelated held physics validation to the draw scope.
+    if (Number(frame?.producerRequiredFlushCount) > 0) {
+      const burstState = workerQueueSubmitBurstFlushState(device);
+      if (burstState.flushCount < frame.producerRequiredFlushCount) {
+        if (burstState.hasHeldWork) {
+          flushWorkerQueueSubmitBurst(device, 'isosurface-producer-dependency');
+        }
+        frame.producerRequiredFlushCount = 0;
+      } else {
+        frame.producerRequiredFlushCount = 0;
+      }
+    }
     if (validateThisDraw) {
       device.pushErrorScope('validation');
       validationScopeOpen = true;
@@ -2178,6 +2198,7 @@ export function createWorkerOwnedIsosurfacePresenter({
 
   const buildFrame = async (job, captured) => {
     const buildStartedAtMs = nowMs();
+    const buildBurstBefore = workerQueueSubmitBurstFlushState(device);
     if (
       (captured?.dispersedMediumOptics ?? null)
       !== job.dispersedMediumOptics
@@ -2558,6 +2579,20 @@ export function createWorkerOwnedIsosurfacePresenter({
         });
         translatedSurfaces.push(surfaces[surfaces.length - 1]);
       }
+      const buildBurstAfter = workerQueueSubmitBurstFlushState(device);
+      let producerRequiredFlushCount = Number(job.producerRequiredFlushCount) || 0;
+      if (
+        buildBurstAfter.hasHeldWork
+        && (
+          buildBurstAfter.heldSubmitTotal > buildBurstBefore.heldSubmitTotal
+          || buildBurstAfter.open
+        )
+      ) {
+        producerRequiredFlushCount = Math.max(
+          producerRequiredFlushCount,
+          buildBurstAfter.flushCount + 1
+        );
+      }
       const motionField = renderField.takeMotionField?.() || null;
       renderField.destroyRenderFieldBuffers?.({
         force: true,
@@ -2573,6 +2608,7 @@ export function createWorkerOwnedIsosurfacePresenter({
         invalidationEpoch: job.invalidationEpoch,
         sphStep: job.sphStep,
         sourceTimeS: job.sourceTimeS,
+        producerRequiredFlushCount,
         motionField,
         request: job.request,
         receiptFields: job.receiptFields,
@@ -2706,6 +2742,9 @@ export function createWorkerOwnedIsosurfacePresenter({
           frame.request = job.request;
           frame.sourceTimeS = job.sourceTimeS;
           frame.sourceTimingPausedWallMs = job.sourceTimingPausedWallMs;
+          if (frame.producerRequiredFlushCount == null && Number(job.producerRequiredFlushCount) > 0) {
+            frame.producerRequiredFlushCount = Number(job.producerRequiredFlushCount);
+          }
           if (job.invalidationEpoch !== invalidationEpoch || disposed) {
             const resizeRebaseAllowed = Boolean(
               !disposed
@@ -3113,6 +3152,7 @@ export function createWorkerOwnedIsosurfacePresenter({
         });
       }
       let captured;
+      const captureBurstBefore = workerQueueSubmitBurstFlushState(device);
       captureInFlightCount += 1;
       try {
         captured = await captureRenderRows({
@@ -3145,6 +3185,16 @@ export function createWorkerOwnedIsosurfacePresenter({
         });
       }
       finishCapture();
+      const captureBurstAfter = workerQueueSubmitBurstFlushState(device);
+      const captureRequiredFlushCount = (
+        captureBurstAfter.hasHeldWork
+        && (
+          captureBurstAfter.heldSubmitTotal > captureBurstBefore.heldSubmitTotal
+          || captureBurstAfter.open
+        )
+      )
+        ? captureBurstAfter.flushCount + 1
+        : 0;
       if (
         (captured?.dispersedMediumOptics ?? null)
         !== dispersedMediumOptics
@@ -3206,6 +3256,7 @@ export function createWorkerOwnedIsosurfacePresenter({
         sourceTimingBootstrap,
         sourceTimingPausedWallMs,
         generation: jobGeneration,
+        producerRequiredFlushCount: captureRequiredFlushCount,
         request,
         retained,
         admission,

@@ -486,9 +486,9 @@ function radialDerivativesLog(f, r, dx) {
  * approximation). Solved as the symmetric generalized eigenproblem
  *   −w'' + [(l+1/2)² + r²·U_rel] w = ε·(2 M r²)·w ,   w = (P/√M)/√r ,  u = P = ŵ/√(2r),
  * folded (B^{-1/2} A B^{-1/2}) to reuse the tridiagonal eigensolver; M depends on ε, so each
- * orbital's energy is iterated to self-consistency. Returns the lowest `count` states (energy + u).
+ * orbital's energy is iterated to self-consistency. Returns states `[startIndex, count)` (energy + u).
  */
-export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEnergies) {
+export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEnergies, startIndex = 0) {
   const n = r.length;
   const invDx2 = 1 / (dx * dx);
   const a2h = 0.5 * ALPHA_FINE * ALPHA_FINE;
@@ -503,15 +503,15 @@ export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEne
     Vpp[i] = -2 * atomicNumberZ / (r[i] * r[i] * r[i]) + vElecPP[i];
   }
 
+  const M = new Float64Array(n);
+  const diag = new Float64Array(n);
+  const off = new Float64Array(n);
   const states = [];
-  for (let k = 0; k < count; k += 1) {
+  for (let k = startIndex; k < count; k += 1) {
     let energy = initialEnergies?.[k] ?? -atomicNumberZ * atomicNumberZ / (2 * (k + l + 1) * (k + l + 1));
     let u = null;
     for (let iter = 0; iter < 40; iter += 1) {
-      const M = new Float64Array(n);
       for (let i = 0; i < n; i += 1) M[i] = 1 + a2h * (energy - V[i]);
-      const diag = new Float64Array(n);
-      const off = new Float64Array(n);
       for (let i = 0; i < n; i += 1) {
         const mRatio = (-a2h * Vp[i]) / M[i]; // M'/M
         const Urel = 2 * M[i] * V[i] - mRatio / r[i] + 0.75 * mRatio * mRatio - 0.5 * (-a2h * Vpp[i]) / M[i];
@@ -570,8 +570,15 @@ export function solveKohnShamAtomLog({
   const r = new Float64Array(gridPointsN);
   for (let i = 0; i < gridPointsN; i += 1) r[i] = Math.exp(xMin + i * dx);
 
-  const statesPerL = new Map();
-  for (const sub of configuration) statesPerL.set(sub.l, Math.max(statesPerL.get(sub.l) || 0, sub.n - sub.l));
+  const allStatesPerL = new Map();
+  const occupiedStatesPerL = new Map();
+  for (const sub of configuration) {
+    const needed = sub.n - sub.l;
+    allStatesPerL.set(sub.l, Math.max(allStatesPerL.get(sub.l) || 0, needed));
+    if (sub.occupancy > 0) {
+      occupiedStatesPerL.set(sub.l, Math.max(occupiedStatesPerL.get(sub.l) || 0, needed));
+    }
+  }
 
   // Hydrogenic-ish starting density.
   let rho = new Float64Array(gridPointsN);
@@ -599,10 +606,11 @@ export function solveKohnShamAtomLog({
       }
     }
     statesByL = new Map();
-    for (const [l, count] of statesPerL) statesByL.set(l, radialStatesLog(vEff, r, dx, l, count));
+    for (const [l, count] of occupiedStatesPerL) statesByL.set(l, radialStatesLog(vEff, r, dx, l, count));
     // New density ρ = Σ occ u^2 / (4π r^2).
     const rhoNew = new Float64Array(gridPointsN);
     for (const sub of configuration) {
+      if (!(sub.occupancy > 0)) continue;
       const state = statesByL.get(sub.l)[sub.n - sub.l - 1];
       for (let i = 0; i < gridPointsN; i += 1) rhoNew[i] += (sub.occupancy * state.u[i] * state.u[i]) / (4 * Math.PI * r[i] * r[i]);
     }
@@ -612,6 +620,14 @@ export function solveKohnShamAtomLog({
       rho[i] = (1 - mixing) * rho[i] + mixing * rhoNew[i];
     }
     if (delta < tol && scf > 8) break;
+  }
+  // Unoccupied (occupancy === 0) virtual orbitals do not enter the SCF density;
+  // evaluate them once on the final converged vEff (mathematically bit-exact).
+  for (const [l, totalCount] of allStatesPerL) {
+    const occCount = occupiedStatesPerL.get(l) || 0;
+    if (totalCount > occCount) {
+      statesByL.set(l, radialStatesLog(vEff, r, dx, l, totalCount));
+    }
   }
 
   const vElecFinal = new Float64Array(gridPointsN);
@@ -862,8 +878,15 @@ export function solveKohnShamAtomKH({
   const r = new Float64Array(gridPointsN);
   for (let i = 0; i < gridPointsN; i += 1) r[i] = Math.exp(xMin + i * dx);
 
-  const statesPerL = new Map();
-  for (const sub of configuration) statesPerL.set(sub.l, Math.max(statesPerL.get(sub.l) || 0, sub.n - sub.l));
+  const allStatesPerL = new Map();
+  const occupiedStatesPerL = new Map();
+  for (const sub of configuration) {
+    const needed = sub.n - sub.l;
+    allStatesPerL.set(sub.l, Math.max(allStatesPerL.get(sub.l) || 0, needed));
+    if (sub.occupancy > 0) {
+      occupiedStatesPerL.set(sub.l, Math.max(occupiedStatesPerL.get(sub.l) || 0, needed));
+    }
+  }
 
   let rho = new Float64Array(gridPointsN);
   for (let i = 0; i < gridPointsN; i += 1) rho[i] = atomicNumberZ * (atomicNumberZ ** 3 / Math.PI) * Math.exp(-2 * atomicNumberZ * r[i]);
@@ -889,13 +912,14 @@ export function solveKohnShamAtomKH({
       }
     }
     statesByL = new Map();
-    for (const [l, count] of statesPerL) {
+    for (const [l, count] of occupiedStatesPerL) {
       const states = radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, prevEnergies.get(l));
       prevEnergies.set(l, states.map((s) => s.energyHa));
       statesByL.set(l, states);
     }
     const rhoNew = new Float64Array(gridPointsN);
     for (const sub of configuration) {
+      if (!(sub.occupancy > 0)) continue;
       const state = statesByL.get(sub.l)[sub.n - sub.l - 1];
       for (let i = 0; i < gridPointsN; i += 1) rhoNew[i] += (sub.occupancy * state.u[i] * state.u[i]) / (4 * Math.PI * r[i] * r[i]);
     }
@@ -905,6 +929,18 @@ export function solveKohnShamAtomKH({
       rho[i] = (1 - mixing) * rho[i] + mixing * rhoNew[i];
     }
     if (delta < tol && scf > 8) break;
+  }
+  // Unoccupied (occupancy === 0) virtual orbitals do not affect rho; evaluate
+  // only the extra virtual states once on the converged vElec (occupied states
+  // and total energy are bit-exact; virtual eigenvalues match within Sturm
+  // bisection tolerance <= 2e-14 Ha).
+  for (const [l, totalCount] of allStatesPerL) {
+    const occCount = occupiedStatesPerL.get(l) || 0;
+    if (totalCount > occCount) {
+      const existing = statesByL.get(l) || [];
+      const extra = radialStatesKH(vElec, r, dx, l, totalCount, atomicNumberZ, null, occCount);
+      statesByL.set(l, [...existing, ...extra]);
+    }
   }
 
   let sumOcc = 0;

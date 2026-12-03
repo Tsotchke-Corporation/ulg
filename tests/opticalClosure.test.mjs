@@ -550,3 +550,35 @@ test('gaseous fluorine is subtly yellow from its measured absorption band; H2 st
   const h2Render = opticalRenderParams({ material: 'h2', phase: 'gas', pathLengthM: 0.3, properties: h2 });
   assert.ok(h2Render.opticalDepth < 5e-3, `H2 optical depth ${h2Render.opticalDepth} should be thin`);
 });
+
+test('halogen gas optical bands stay physically colored and translucent (Cl2 yellow-green, Br2 red-brown, I2 violet, never pitch-black)', async () => {
+  const { createReferenceAnchoredMaterialClosure } = await import('../src/runtime/material/materialDerivation.js');
+  const cl = createReferenceAnchoredMaterialClosure('cl').properties;
+  const clRender = opticalRenderParams({ material: 'cl', phase: 'gas', pathLengthM: 0.3, properties: cl });
+  assert.equal(clRender.renderModel, 'molecular-gas-reference-cross-section-pbr');
+  assert.equal(clRender.provenance.inputs.absorptionCrossSectionDoi, '10.1016/1010-6030(93)85045-A');
+  assert.ok(clRender.opticalDepth > 0.04 && clRender.opticalDepth < 0.3, `Cl2 30 cm optical depth should be translucent, got ${clRender.opticalDepth}`);
+  const [clR, clG, clB] = clRender.baseColorSrgb;
+  assert.ok(
+    clR > 0.9 && clG > 0.9 && clB < 0.45 && clG - clB > 0.5,
+    `Cl2 30 cm gas should be translucent yellow-green, got ${clRender.baseColorSrgb}`
+  );
+  const redClSamples = clRender.spectralSamples.filter((s) => s.wavelengthNm >= 600);
+  assert.ok(redClSamples.length > 0 && redClSamples.every((s) => s.absorptionCoefficientPerM === 0), 'Cl2 cross-section red tail >= 600 nm must terminate cleanly at 0');
+
+  const br2 = createReferenceAnchoredMaterialClosure('br2').properties;
+  const brRender = opticalRenderParams({ material: 'br2', phase: 'gas', pathLengthM: 0.05, properties: br2 });
+  const [brR, brG, brB] = brRender.baseColorSrgb;
+  assert.ok(
+    brR > 0.85 && brG > 0.35 && brR > brG && brG > brB,
+    `Br2 5 cm vapor should be amber/red-brown rather than black, got ${brRender.baseColorSrgb}`
+  );
+
+  const i2 = createReferenceAnchoredMaterialClosure('i2').properties;
+  const iRender = opticalRenderParams({ material: 'i2', phase: 'gas', pathLengthM: 0.05, properties: i2 });
+  const [iR, iG, iB] = iRender.baseColorSrgb;
+  assert.ok(
+    iB > iR && iR > iG && iB > 0.15,
+    `I2 5 cm vapor should be purple-violet rather than black, got ${iRender.baseColorSrgb}`
+  );
+});

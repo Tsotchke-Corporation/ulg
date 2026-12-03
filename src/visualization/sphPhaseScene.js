@@ -1201,6 +1201,23 @@ export function createSphPhaseScene(container, {
   let workerOffscreenRetainedCompactSnapshotExportSignature = null;
   const workerOffscreenResidentStageStatusWaiters = new Set();
   const workerOffscreenRenderRowsStatusWaiters = new Set();
+  const TERMINAL_WORKER_PRESENTATION_FAILURE_RE =
+    /^worker-offscreen-presentation-(?:worker-error$|device-lost$|transfer-error$|blocked-|error$)/;
+  const terminalWorkerOffscreenBridgeFailure = (
+    bridge = workerOffscreenPresentationBridge
+  ) => {
+    if (bridge?.terminalWorkerFailure) return bridge.terminalWorkerFailure;
+    const status = bridge?.status || null;
+    if (
+      TERMINAL_WORKER_PRESENTATION_FAILURE_RE.test(String(status?.status || ''))
+    ) {
+      return {
+        status: status.status,
+        reason: status?.reason || status.status
+      };
+    }
+    return null;
+  };
   const wakeWorkerOffscreenStatusWaiters = (waiters, status) => {
     for (const waiter of [...waiters]) waiter(status);
   };
@@ -1358,6 +1375,18 @@ export function createSphPhaseScene(container, {
     }
     if (nextStatus?.workerOffscreenResidentStage) {
       publishWorkerOffscreenResidentStageStatus(nextStatus.workerOffscreenResidentStage);
+    }
+    if (
+      TERMINAL_WORKER_PRESENTATION_FAILURE_RE.test(String(nextStatus?.status || ''))
+    ) {
+      wakeWorkerOffscreenStatusWaiters(
+        workerOffscreenResidentStageStatusWaiters,
+        nextStatus
+      );
+      wakeWorkerOffscreenStatusWaiters(
+        workerOffscreenRenderRowsStatusWaiters,
+        nextStatus
+      );
     }
     return nextStatus;
   }
@@ -39326,12 +39355,17 @@ fn main(
     const policyAdmission = resolveSphWorkerLanePolicyAdmission(mountPolicy);
     if (!policyAdmission.eligible) return policyAdmission;
     const bridge = workerOffscreenPresentationBridge;
-    if (!bridge || bridge.disposed || !bridge.worker) {
+    const bridgeFailure = terminalWorkerOffscreenBridgeFailure(bridge);
+    if (!bridge || bridge.disposed || !bridge.worker || bridgeFailure) {
       return {
         requested: true,
         eligible: false,
         reason: 'worker-lane-bridge-unavailable',
-        detail: bridge?.status?.status ?? 'worker offscreen presentation bridge was not created'
+        detail: bridgeFailure
+          ? (String(bridgeFailure.reason || '').startsWith(bridgeFailure.status)
+            ? bridgeFailure.reason
+            : `${bridgeFailure.status}: ${bridgeFailure.reason}`)
+          : (bridge?.status?.status ?? 'worker offscreen presentation bridge was not created')
       };
     }
     if (requireManagers) {
@@ -39410,6 +39444,17 @@ fn main(
       ) {
         return status;
       }
+      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
+        workerOffscreenPresentationBridge
+      );
+      if (bridgeFailure) {
+        return {
+          status: 'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable',
+          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
+          stageId: 'schroederLaneSeed',
+          laneId
+        };
+      }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     return null;
@@ -39426,11 +39471,24 @@ fn main(
       ) {
         return status;
       }
+      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
+        workerOffscreenPresentationBridge
+      );
+      if (bridgeFailure) {
+        return {
+          status: 'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable',
+          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
+          scheduleId,
+          laneId
+        };
+      }
       await waitForWorkerOffscreenStatusChange({
         waiters: workerOffscreenResidentStageStatusWaiters,
         currentStatus: status,
         readStatus: () => (
-          workerOffscreenPresentationBridge?.residentStageStatus || null
+          terminalWorkerOffscreenBridgeFailure(workerOffscreenPresentationBridge)
+          || workerOffscreenPresentationBridge?.residentStageStatus
+          || null
         ),
         timeoutMs: timeoutMs - (nowMs() - startedAt)
       });
@@ -39511,12 +39569,29 @@ fn main(
       ) {
         return status;
       }
+      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
+        workerOffscreenPresentationBridge
+      );
+      if (bridgeFailure) {
+        return {
+          status: 'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable',
+          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
+          scheduleId,
+          laneId,
+          stateKey,
+          residentExecutionGeneration: storageGeneration,
+          sphStep: physicsTick,
+          stepOrdinal: completedStepCount
+        };
+      }
       await waitForWorkerOffscreenStatusChange({
         waiters: workerOffscreenRenderRowsStatusWaiters,
         currentStatus: status,
         readStatus: () => (
-          workerOffscreenPresentationBridge
-            ?.committedResidentSchedulePresentationStatus || null
+          terminalWorkerOffscreenBridgeFailure(workerOffscreenPresentationBridge)
+          || workerOffscreenPresentationBridge
+            ?.committedResidentSchedulePresentationStatus
+          || null
         ),
         timeoutMs: timeoutMs - (nowMs() - startedAt)
       });
@@ -39831,10 +39906,15 @@ fn main(
       laneExecutionReturnedAtMs: null
     };
     const bridge = workerOffscreenPresentationBridge;
-    if (!bridge || bridge.disposed || !bridge.worker) {
+    const bridgeFailure = terminalWorkerOffscreenBridgeFailure(bridge);
+    if (!bridge || bridge.disposed || !bridge.worker || bridgeFailure) {
       throw workerLaneFallbackError(
         'worker-lane-bridge-unavailable',
-        bridge?.status?.status ?? 'worker offscreen presentation bridge was not created'
+        bridgeFailure
+          ? (String(bridgeFailure.reason || '').startsWith(bridgeFailure.status)
+            ? bridgeFailure.reason
+            : `${bridgeFailure.status}: ${bridgeFailure.reason}`)
+          : (bridge?.status?.status ?? 'worker offscreen presentation bridge was not created')
       );
     }
     const workerHierarchyConfig = createSchroederWorkerHierarchyConfig(

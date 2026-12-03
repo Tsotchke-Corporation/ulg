@@ -643,3 +643,38 @@ test('mobile modal CSS locks header/tabs/footer flex-shrink:0 and body min-heigh
   assert.match(cssSrc, /height:\s*100dvh;/);
   assert.match(appSrc, /launchParams\.adaptiveSync\s*=\s*'1'/);
 });
+
+test('Studio custom template deep links (?preset=custom&template=...) load exact templates and round-trip cleanly', async () => {
+  const { hasSimulationUrlParams, buildStagedConfigFromCustomTemplate, studioCustomTemplateById } =
+    await import('../src/visualization/ulgSimStudioModel.js');
+  assert.equal(hasSimulationUrlParams('?template=cherenkov-pool'), true);
+  assert.equal(studioCustomTemplateById('cherenkov-pool')?.id, 'cherenkov-pool');
+  assert.equal(studioCustomTemplateById('mercury-water-drop')?.id, 'mercury-water-drop');
+
+  const parsedCherenkov = parseStagedConfigFromUrlSearchParams('?preset=custom&template=cherenkov-pool&autoplay=1');
+  assert.ok(parsedCherenkov);
+  assert.equal(parsedCherenkov.autoPlay, true);
+  assert.equal(parsedCherenkov.config.presetId, 'custom');
+  assert.equal(parsedCherenkov.config.customTemplateId, 'cherenkov-pool');
+  assert.equal(parsedCherenkov.config.laws.reactions, false);
+  assert.equal(parsedCherenkov.config.bodies.length, 2);
+  assert.equal(parsedCherenkov.config.bodies[0].material, 'h2o');
+  assert.equal(parsedCherenkov.config.bodies[1].material, 'Co');
+  assert.equal(parsedCherenkov.config.bodies[1].isotope, 'Co-60');
+
+  const parsedHg = parseStagedConfigFromUrlSearchParams('?preset=custom&template=mercury-water-drop&autoplay=1');
+  assert.ok(parsedHg);
+  assert.equal(parsedHg.config.customTemplateId, 'mercury-water-drop');
+  assert.equal(parsedHg.config.bodies.length, 2);
+  assert.equal(parsedHg.config.bodies[1].material, 'Hg');
+
+  const roundTripParams = serializeStagedConfigToUrlSearchParams(
+    buildStagedConfigFromCustomTemplate('cherenkov-pool'),
+    { autoPlayWhenReady: true }
+  );
+  assert.equal(roundTripParams.get('preset'), 'custom');
+  assert.equal(roundTripParams.get('template'), 'cherenkov-pool');
+  const reparsed = parseStagedConfigFromUrlSearchParams(roundTripParams);
+  assert.equal(reparsed.config.customTemplateId, 'cherenkov-pool');
+  assert.equal(reparsed.config.bodies[1].isotope, 'Co-60');
+});

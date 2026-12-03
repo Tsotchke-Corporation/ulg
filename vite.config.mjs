@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -517,6 +517,74 @@ function excludeRetiredProductionRoutes() {
   };
 }
 
+function compactLargeDevJsonPlugin() {
+  const cache = new Map();
+  const allowedRoot = resolve(repoRoot, 'data/material-properties');
+  return {
+    name: 'ulg-compact-large-dev-json',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          next();
+          return;
+        }
+        let parsed;
+        let decodedPathname;
+        try {
+          parsed = new URL(request.url || '/', 'http://localhost');
+          decodedPathname = decodeURIComponent(parsed.pathname);
+        } catch {
+          next();
+          return;
+        }
+        if (
+          !decodedPathname.startsWith('/data/material-properties/')
+          || !decodedPathname.endsWith('.json')
+          || !parsed.searchParams.has('import')
+        ) {
+          next();
+          return;
+        }
+        const absPath = resolve(repoRoot, `.${decodedPathname}`);
+        if (!absPath.startsWith(`${allowedRoot}/`) || !existsSync(absPath)) {
+          next();
+          return;
+        }
+        try {
+          const realPath = realpathSync(absPath);
+          if (!realPath.startsWith(`${allowedRoot}/`)) {
+            next();
+            return;
+          }
+          const stat = statSync(realPath);
+          let cached = cache.get(realPath);
+          if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+            const raw = readFileSync(realPath, 'utf8');
+            const compactJson = JSON.stringify(JSON.parse(raw));
+            const body = Buffer.from(`export default JSON.parse(${JSON.stringify(compactJson)});\n`, 'utf8');
+            cached = { mtimeMs: stat.mtimeMs, size: stat.size, body };
+            cache.set(realPath, cached);
+          }
+          response.statusCode = 200;
+          response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          if (!response.getHeader('Cache-Control')) {
+            response.setHeader('Cache-Control', 'no-store');
+          }
+          response.setHeader('Content-Length', String(cached.body.byteLength));
+          if (request.method === 'HEAD') {
+            response.end();
+          } else {
+            response.end(cached.body);
+          }
+        } catch {
+          next();
+        }
+      });
+    }
+  };
+}
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -528,6 +596,7 @@ export default defineConfig({
     excludeUnusedPeerComputeInference(),
     excludeRetiredProductionRoutes(),
     routeCacheHeadersPlugin(),
+    compactLargeDevJsonPlugin(),
     copyPlanBackgroundsPlugin()
   ],
   build: {

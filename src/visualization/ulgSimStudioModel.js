@@ -48,6 +48,7 @@ const SIMULATION_URL_PARAM_KEYS = Object.freeze([
   'preset',
   'scenario',
   'basePreset',
+  'template',
   'box',
   'bodies',
   'wallModel',
@@ -306,6 +307,12 @@ export const STUDIO_CUSTOM_TEMPLATES = Object.freeze([
     chips: Object.freeze(['Co-60 + H2O', 'Frank–Tamm β>1/n', 'Phase 8 ABI'])
   })
 ]);
+
+export function studioCustomTemplateById(templateId) {
+  const normalized = String(templateId || '').trim().toLowerCase();
+  if (!normalized) return null;
+  return STUDIO_CUSTOM_TEMPLATES.find((tmpl) => tmpl.id.toLowerCase() === normalized) || null;
+}
 
 export function buildStagedConfigFromCustomTemplate(templateId) {
   const base = buildBlankCustomConfig();
@@ -827,8 +834,13 @@ export function serializeStagedConfigToUrlSearchParams(config, {
     params.set('preset', exactPreset.id);
   } else {
     params.set('preset', 'custom');
-    const basePreset = sphPhaseScenarioPresetById(config.basePresetId);
-    if (basePreset) params.set('basePreset', basePreset.id);
+    const exactTemplate = studioCustomTemplateById(config.customTemplateId);
+    if (exactTemplate) {
+      params.set('template', exactTemplate.id);
+    } else {
+      const basePreset = sphPhaseScenarioPresetById(config.basePresetId);
+      if (basePreset) params.set('basePreset', basePreset.id);
+    }
   }
 
   if (Array.isArray(config.boxDimensionsM) && config.boxDimensionsM.length === 3) {
@@ -935,13 +947,17 @@ export function parseStagedConfigFromUrlSearchParams(searchOrParams) {
 
   const rawPreset = params.get('preset') ?? params.get('scenario');
   const exactPreset = sphPhaseScenarioPresetById(rawPreset);
-  const basePreset = exactPreset || sphPhaseScenarioPresetById(params.get('basePreset'));
+  const exactTemplate = !exactPreset ? studioCustomTemplateById(params.get('template')) : null;
+  const basePreset = exactPreset || (!exactTemplate ? sphPhaseScenarioPresetById(params.get('basePreset')) : null);
   const config = basePreset
     ? buildStagedConfigFromPreset(basePreset.id)
-    : buildBlankCustomConfig();
+    : exactTemplate
+      ? buildStagedConfigFromCustomTemplate(exactTemplate.id)
+      : buildBlankCustomConfig();
   if (!exactPreset) {
     config.presetId = 'custom';
     config.basePresetId = basePreset ? basePreset.id : null;
+    if (exactTemplate) config.customTemplateId = exactTemplate.id;
   }
 
   const rawBox = params.get('box');

@@ -5985,3 +5985,102 @@ test('Gate 4 finite-horizon honesty: halted physics terminates strictly at maxSi
     await rig.presenter.dispose();
   }
 });
+
+test('Cycle 5 burst-ordering fix: committed isosurface render flushes open physics burst holding producer compute before drawing, then keeps subsequent redraws decoupled', async () => {
+  const realSubmitOrder = [];
+  let rigRef = null;
+  const rig = createPresenterRig({
+    captureRenderRows: async () => {
+      const producerEnc = rigRef.device.createCommandEncoder({
+        label: 'isosurface-producer-mc-drawIndirect'
+      });
+      rigRef.device.queue.submit([producerEnc.finish()]);
+      return { destroyRenderRowsBuffer() {} };
+    }
+  });
+  rigRef = rig;
+  const prevGpuDevice = globalThis.GPUDevice;
+  globalThis.GPUDevice = rig.device.constructor;
+  let burstOpen = false;
+  try {
+    const origCreateEncoder = rig.device.createCommandEncoder.bind(rig.device);
+    rig.device.createCommandEncoder = (descriptor) => {
+      const enc = origCreateEncoder(descriptor);
+      const origFinish = enc.finish.bind(enc);
+      enc.finish = () => ({ ...origFinish(), label: descriptor?.label || 'unnamed' });
+      return enc;
+    };
+    const origSubmit = rig.device.queue.submit.bind(rig.device.queue);
+    rig.device.queue.submit = (commands) => {
+      for (const cb of commands) realSubmitOrder.push(cb?.label || 'unnamed');
+      return origSubmit(commands);
+    };
+    const origPushScope = typeof rig.device.pushErrorScope === 'function'
+      ? rig.device.pushErrorScope.bind(rig.device)
+      : () => {};
+    const origPopScope = typeof rig.device.popErrorScope === 'function'
+      ? rig.device.popErrorScope.bind(rig.device)
+      : async () => null;
+    rig.device.pushErrorScope = (filter) => {
+      realSubmitOrder.push(`pushErrorScope:${filter}`);
+      return origPushScope(filter);
+    };
+    rig.device.popErrorScope = () => origPopScope();
+
+    // Open a physics submit burst BEFORE enqueue/buildFrame so producer compute is held.
+    openWorkerQueueSubmitBurst(rig.device, { label: 'physics-step-burst' });
+    burstOpen = true;
+    const physEnc = rig.device.createCommandEncoder({ label: 'physics-p2g' });
+    rig.device.queue.submit([physEnc.finish()]);
+    assert.equal(realSubmitOrder.length, 0, 'physics compute starts held inside open burst');
+
+    const receipt = await rig.presenter.enqueue({
+      request: validRequest(),
+      retained: validRetained(),
+      sphStep: 16
+    });
+    assert.equal(
+      receipt.status,
+      ULG_WORKER_OFFSCREEN_RESIDENT_ISOSURFACE_PRESENTATION_ENQUEUED_STATUS
+    );
+    await waitFor(
+      () => rig.presenter.getStatus().visibleSphStep === 16
+        && rig.presenter.getStatus().running === false,
+      'committed isosurface render pass with producer flush'
+    );
+    const producerIdx = realSubmitOrder.indexOf('isosurface-producer-mc-drawIndirect');
+    const scopeIdx = realSubmitOrder.indexOf('pushErrorScope:validation');
+    const renderIdx = realSubmitOrder.indexOf('ulg-worker-owned-isosurface-presentation');
+    assert.ok(producerIdx >= 0, `producer compute must reach realSubmit: ${JSON.stringify(realSubmitOrder)}`);
+    assert.ok(renderIdx >= 0, `render pass must reach realSubmit: ${JSON.stringify(realSubmitOrder)}`);
+    assert.ok(
+      producerIdx < renderIdx,
+      `render pass (${renderIdx}) must NEVER overtake held producer compute (${producerIdx}): ${JSON.stringify(realSubmitOrder)}`
+    );
+    assert.ok(
+      scopeIdx < 0 || producerIdx < scopeIdx,
+      `producer burst flush (${producerIdx}) must happen BEFORE first-draw pushErrorScope (${scopeIdx}): ${JSON.stringify(realSubmitOrder)}`
+    );
+
+    // Subsequent redraw on the already-flushed frame must stay 100% decoupled from later held physics.
+    const nextPhysEnc = rig.device.createCommandEncoder({ label: 'physics-next-held' });
+    rig.device.queue.submit([nextPhysEnc.finish()]);
+    const beforeRedrawLen = realSubmitOrder.length;
+    const redrew = await rig.presenter.redraw({ reason: 'camera-redraw-after-flush' });
+    assert.equal(redrew, true);
+    const redrawSubmits = realSubmitOrder.slice(beforeRedrawLen);
+    assert.equal(
+      redrawSubmits.includes('physics-next-held'),
+      false,
+      `already-flushed frame redraws must stay decoupled: ${JSON.stringify(redrawSubmits)}`
+    );
+    assert.equal(
+      redrawSubmits.includes('ulg-worker-owned-isosurface-presentation'),
+      true
+    );
+  } finally {
+    if (burstOpen) closeWorkerQueueSubmitBurst(rig.device);
+    await rig.presenter.dispose();
+    globalThis.GPUDevice = prevGpuDevice;
+  }
+});

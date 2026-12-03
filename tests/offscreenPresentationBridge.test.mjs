@@ -2963,3 +2963,369 @@ test('worker offscreen bridge arbitrates resident-schedule-candidate messages th
   );
   assert.equal(bridge.residentRenderCandidateRejectedCount, 3);
 });
+
+test('worker onerror retires dead worker and fails resident stage status immediately instead of deadlocking', () => {
+  let workerInstance = null;
+  let terminatedCount = 0;
+  class FailingWorker {
+    constructor() {
+      workerInstance = this;
+      this.listeners = [];
+      this.posted = [];
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      this.posted.push(msg);
+    }
+    addEventListener(type, listener) {
+      if (type === 'message') this.listeners.push(listener);
+    }
+    removeEventListener(type, listener) {
+      if (type === 'message') this.listeners = this.listeners.filter((l) => l !== listener);
+    }
+    terminate() {
+      terminatedCount += 1;
+    }
+  }
+  const canvas = {
+    style: {},
+    width: 0,
+    height: 0,
+    setAttribute() {},
+    transferControlToOffscreen() { return { offscreen: true }; }
+  };
+  const container = {
+    clientWidth: 64,
+    clientHeight: 64,
+    appendChild(child) { child.parentNode = this; },
+    removeChild(child) { if (child.parentNode === this) child.parentNode = null; },
+    ownerDocument: { createElement: () => canvas }
+  };
+  const stageStatuses = [];
+  const bridge = createUlgWorkerOffscreenPresentationBridge({
+    requested: true,
+    retainedGpuBufferHandoffRequested: false,
+    container,
+    width: 64,
+    height: 64,
+    devicePixelRatio: 1,
+    workerFactory: FailingWorker,
+    navigatorRef: { gpu: {} },
+    windowRef: { document: container.ownerDocument },
+    onResidentStageStatus: (st) => stageStatuses.push(st)
+  });
+  assert.ok(workerInstance);
+  // Trigger a worker error before resident stage runs (simulating module worker load failure).
+  workerInstance.onerror({ message: 'module worker script load failed' });
+  assert.equal(bridge.worker, null, 'errored worker must be retired immediately');
+  assert.equal(terminatedCount, 1);
+  assert.equal(bridge.status.status, 'worker-offscreen-presentation-worker-error');
+  assert.equal(
+    bridge.residentStageStatus.status,
+    'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable'
+  );
+  assert.ok(stageStatuses.length >= 1);
+  // Subsequent resident stage calls must fail fast without posting into the dead worker.
+  const postedBefore = workerInstance.posted.length;
+  const nextStage = bridge.runResidentStageOnPresentationDevice({
+    payload: { stage: { id: 'schroederLaneSeed' }, lease: { laneId: 'lane-1', stateKey: 'state-1' } }
+  });
+  assert.equal(
+    nextStage.status,
+    'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable'
+  );
+  assert.equal(workerInstance.posted.length, postedBefore);
+  // Subsequent setDisplayOwner('main-native') must NOT erase terminalWorkerFailure.
+  bridge.setDisplayOwner({ owner: 'main-native', reason: 'fallback-after-worker-error' });
+  assert.equal(bridge.terminalWorkerFailure?.status, 'worker-offscreen-presentation-worker-error');
+  assert.equal(bridge.terminalWorkerFailure?.reason, 'module worker script load failed');
+  bridge.dispose();
+});
+
+test('worker device-lost preserves device-lost token, fails pending cancel-posted stages and committed presentations, and publishes bridge status first', () => {
+  let workerInstance = null;
+  class DeviceLostWorker {
+    constructor() {
+      workerInstance = this;
+      this.listeners = [];
+      this.posted = [];
+      this.onerror = null;
+    }
+    postMessage(msg) { this.posted.push(msg); }
+    addEventListener(type, listener) {
+      if (type === 'message') this.listeners.push(listener);
+    }
+    removeEventListener(type, listener) {
+      if (type === 'message') this.listeners = this.listeners.filter((l) => l !== listener);
+    }
+    emit(data) {
+      for (const listener of [...this.listeners]) listener({ data });
+    }
+    terminate() {}
+  }
+  const canvas = {
+    style: {},
+    width: 0,
+    height: 0,
+    setAttribute() {},
+    transferControlToOffscreen() { return { offscreen: true }; }
+  };
+  const container = {
+    clientWidth: 64,
+    clientHeight: 64,
+    appendChild(child) { child.parentNode = this; },
+    removeChild(child) { if (child.parentNode === this) child.parentNode = null; },
+    ownerDocument: { createElement: () => canvas }
+  };
+  const bridgeStatusSeenByStageObserver = [];
+  const renderRowsStatuses = [];
+  let bridge = null;
+  bridge = createUlgWorkerOffscreenPresentationBridge({
+    requested: true,
+    retainedGpuBufferHandoffRequested: false,
+    container,
+    width: 64,
+    height: 64,
+    devicePixelRatio: 1,
+    workerFactory: DeviceLostWorker,
+    navigatorRef: { gpu: {} },
+    windowRef: { document: container.ownerDocument },
+    onResidentStageStatus: () => {
+      bridgeStatusSeenByStageObserver.push(bridge?.status?.status ?? null);
+    },
+    onRenderRowsStatus: (st) => renderRowsStatuses.push(st)
+  });
+  // Put bridge in cancel-posted stage AND committed presentation admission-posted state.
+  bridge.cancelResidentScheduleOnPresentationDevice({ id: 'sched-77', reason: 'test-cancel' });
+  bridge.committedResidentSchedulePresentationStatus = Object.freeze({
+    status: 'state-manager-committed-resident-schedule-presentation-admission-posted',
+    scheduleId: 'sched-77',
+    laneId: 'lane-77',
+    stateKey: 'state-77',
+    candidateVersion: Object.freeze({
+      residentExecutionGeneration: 4,
+      nextStep: 32,
+      scheduleId: 'sched-77',
+      stepOrdinal: 32
+    })
+  });
+  // Emit device-lost with generic WebGPU reason 'unknown' (does NOT contain 'device-lost').
+  workerInstance.emit({
+    schema: 'peercompute.ulg.worker-offscreen-presentation.v0',
+    status: 'worker-offscreen-presentation-device-lost',
+    reason: 'unknown',
+    workerReady: false
+  });
+  assert.equal(bridge.status.status, 'worker-offscreen-presentation-device-lost');
+  assert.equal(
+    bridgeStatusSeenByStageObserver.at(-1),
+    'worker-offscreen-presentation-device-lost',
+    'bridge.status must already reflect device-lost when resident stage observers fire'
+  );
+  assert.equal(
+    bridge.residentStageStatus.status,
+    'worker-offscreen-resident-schedule-on-presentation-device-failed'
+  );
+  assert.match(
+    bridge.residentStageStatus.reason,
+    /worker-offscreen-presentation-device-lost: unknown/
+  );
+  assert.equal(
+    bridge.committedResidentSchedulePresentationStatus.status,
+    'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable'
+  );
+  assert.equal(bridge.committedResidentSchedulePresentationStatus.residentExecutionGeneration, 4);
+  assert.equal(bridge.committedResidentSchedulePresentationStatus.sphStep, 32);
+  assert.equal(bridge.committedResidentSchedulePresentationStatus.stepOrdinal, 32);
+  assert.ok(
+    renderRowsStatuses.some(
+      (s) => s.status === 'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable'
+    )
+  );
+  // Subsequent dispatch methods must fail closed on terminalWorkerFailure without posting into the dead-device worker.
+  const postedAfterDeviceLost = workerInstance.posted.length;
+  const blockedSchedule = bridge.runResidentScheduleOnPresentationDevice({
+    payload: { schedule: { scheduleId: 'sched-78', stepCount: 4 }, lease: { laneId: 'lane-77', stateKey: 'state-77' } }
+  });
+  assert.equal(
+    blockedSchedule.status,
+    'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable'
+  );
+  assert.match(blockedSchedule.reason, /worker-offscreen-presentation-device-lost: unknown/);
+  assert.equal(workerInstance.posted.length, postedAfterDeviceLost);
+  bridge.dispose();
+});
+
+test('non-fatal device-lost-watch-error does not latch terminalWorkerFailure', () => {
+  let workerInstance = null;
+  class WatchErrorWorker {
+    constructor() {
+      workerInstance = this;
+      this.listeners = [];
+      this.posted = [];
+      this.onerror = null;
+    }
+    postMessage(msg) { this.posted.push(msg); }
+    addEventListener(type, listener) { if (type === 'message') this.listeners.push(listener); }
+    removeEventListener(type, listener) { this.listeners = this.listeners.filter((l) => l !== listener); }
+    emit(data) { for (const listener of [...this.listeners]) listener({ data }); }
+    terminate() {}
+  }
+  const canvas = { style: {}, width: 0, height: 0, setAttribute() {}, transferControlToOffscreen() { return { offscreen: true }; } };
+  const container = { clientWidth: 64, clientHeight: 64, appendChild(c) { c.parentNode = this; }, removeChild(c) { if (c.parentNode === this) c.parentNode = null; }, ownerDocument: { createElement: () => canvas } };
+  const bridge = createUlgWorkerOffscreenPresentationBridge({
+    requested: true,
+    retainedGpuBufferHandoffRequested: false,
+    container,
+    width: 64,
+    height: 64,
+    devicePixelRatio: 1,
+    workerFactory: WatchErrorWorker,
+    navigatorRef: { gpu: {} },
+    windowRef: { document: container.ownerDocument }
+  });
+  workerInstance.emit({
+    schema: 'peercompute.ulg.worker-offscreen-presentation.v0',
+    status: 'worker-offscreen-presentation-device-lost-watch-error',
+    reason: 'watch rejected',
+    workerReady: true
+  });
+  assert.equal(bridge.terminalWorkerFailure, null);
+  bridge.dispose();
+});
+
+test('transfer-error catch returns bridge with terminalWorkerFailure latched and terminates worker on postMessage throw', () => {
+  // 1) transferControlToOffscreen throws before worker creation
+  const badCanvas = {
+    style: {},
+    width: 0,
+    height: 0,
+    setAttribute() {},
+    transferControlToOffscreen() { throw new Error('canvas transfer rejected'); }
+  };
+  const container1 = {
+    clientWidth: 64,
+    clientHeight: 64,
+    appendChild(c) { c.parentNode = this; },
+    removeChild(c) { if (c.parentNode === this) c.parentNode = null; },
+    ownerDocument: { createElement: () => badCanvas }
+  };
+  const b1 = createUlgWorkerOffscreenPresentationBridge({
+    requested: true,
+    retainedGpuBufferHandoffRequested: false,
+    container: container1,
+    width: 64,
+    height: 64,
+    devicePixelRatio: 1,
+    workerFactory: class {},
+    navigatorRef: { gpu: {} },
+    windowRef: { document: container1.ownerDocument }
+  });
+  assert.equal(typeof b1.dispose, 'function', 'transfer-error must return the bridge object, not a bare status');
+  assert.equal(b1.worker, null);
+  assert.equal(b1.status.status, 'worker-offscreen-presentation-transfer-error');
+  assert.equal(b1.terminalWorkerFailure?.status, 'worker-offscreen-presentation-transfer-error');
+  assert.equal(b1.terminalWorkerFailure?.reason, 'canvas transfer rejected');
+  b1.dispose();
+
+  // 2) worker.postMessage throws after worker construction
+  let terminated = 0;
+  class PostThrowWorker {
+    constructor() { this.listeners = []; this.onerror = null; }
+    addEventListener(type, listener) { if (type === 'message') this.listeners.push(listener); }
+    removeEventListener(type, listener) { if (type === 'message') this.listeners = this.listeners.filter((l) => l !== listener); }
+    postMessage() { throw new Error('DataCloneError'); }
+    terminate() { terminated += 1; }
+  }
+  const okCanvas = {
+    style: {},
+    width: 0,
+    height: 0,
+    setAttribute() {},
+    transferControlToOffscreen() { return { offscreen: true }; }
+  };
+  const container2 = {
+    clientWidth: 64,
+    clientHeight: 64,
+    appendChild(c) { c.parentNode = this; },
+    removeChild(c) { if (c.parentNode === this) c.parentNode = null; },
+    ownerDocument: { createElement: () => okCanvas }
+  };
+  const b2 = createUlgWorkerOffscreenPresentationBridge({
+    requested: true,
+    retainedGpuBufferHandoffRequested: false,
+    container: container2,
+    width: 64,
+    height: 64,
+    devicePixelRatio: 1,
+    workerFactory: PostThrowWorker,
+    navigatorRef: { gpu: {} },
+    windowRef: { document: container2.ownerDocument }
+  });
+  assert.equal(typeof b2.dispose, 'function');
+  assert.equal(b2.worker, null);
+  assert.equal(terminated, 1);
+  assert.equal(b2.terminalWorkerFailure?.status, 'worker-offscreen-presentation-transfer-error');
+  assert.equal(b2.terminalWorkerFailure?.reason, 'DataCloneError');
+  b2.dispose();
+});
+
+test('mid-schedule device-lost and worker.onerror classify -started schedules (without scheduleId) as schedule failures', () => {
+  for (const mode of ['device-lost', 'worker-error']) {
+    let workerInstance = null;
+    class MidScheduleWorker {
+      constructor() { workerInstance = this; this.listeners = []; this.posted = []; this.onerror = null; }
+      postMessage(msg) { this.posted.push(msg); }
+      addEventListener(type, listener) { if (type === 'message') this.listeners.push(listener); }
+      removeEventListener(type, listener) { if (type === 'message') this.listeners = this.listeners.filter((l) => l !== listener); }
+      emit(data) { for (const listener of [...this.listeners]) listener({ data }); }
+      terminate() {}
+    }
+    const canvas = { style: {}, width: 0, height: 0, setAttribute() {}, transferControlToOffscreen() { return { offscreen: true }; } };
+    const container = { clientWidth: 64, clientHeight: 64, appendChild(c) { c.parentNode = this; }, removeChild(c) { if (c.parentNode === this) c.parentNode = null; }, ownerDocument: { createElement: () => canvas } };
+    const bridge = createUlgWorkerOffscreenPresentationBridge({
+      requested: true,
+      retainedGpuBufferHandoffRequested: false,
+      container,
+      width: 64,
+      height: 64,
+      devicePixelRatio: 1,
+      workerFactory: MidScheduleWorker,
+      navigatorRef: { gpu: {} },
+      windowRef: { document: container.ownerDocument }
+    });
+    // Worker emits -started status with NO scheduleId (matching ulgOffscreenRender.worker.js:2397).
+    workerInstance.emit({
+      schema: 'peercompute.ulg.worker-offscreen-presentation.v0',
+      status: 'worker-offscreen-resident-schedule-on-presentation-device-started',
+      workerReady: true,
+      workerOffscreenResidentStage: {
+        schema: 'peercompute.ulg.presentation-worker-resident-stage.v0',
+        status: 'worker-offscreen-resident-schedule-on-presentation-device-started',
+        stageId: null,
+        laneId: 'lane-99',
+        stateKey: 'state-99'
+      }
+    });
+    assert.equal(bridge.residentStageStatus.scheduleId, undefined);
+    if (mode === 'device-lost') {
+      workerInstance.emit({
+        schema: 'peercompute.ulg.worker-offscreen-presentation.v0',
+        status: 'worker-offscreen-presentation-device-lost',
+        reason: 'unknown',
+        workerReady: false
+      });
+      assert.equal(
+        bridge.residentStageStatus.status,
+        'worker-offscreen-resident-schedule-on-presentation-device-failed'
+      );
+    } else {
+      workerInstance.onerror({ message: 'worker crashed mid-schedule' });
+      assert.equal(
+        bridge.residentStageStatus.status,
+        'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable'
+      );
+    }
+    bridge.dispose();
+  }
+});

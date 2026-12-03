@@ -1716,6 +1716,24 @@ export function openWorkerQueueSubmitBurst(device, {
   return record;
 }
 
+export function workerQueueSubmitBurstFlushState(device) {
+  const record = workerQueueSubmitBurstRecords.get(device);
+  if (!record) {
+    return {
+      open: false,
+      hasHeldWork: false,
+      flushCount: 0,
+      heldSubmitTotal: 0
+    };
+  }
+  return {
+    open: Boolean(record.open),
+    hasHeldWork: hasHeldBurstWork(record),
+    flushCount: record.stats.flushCount,
+    heldSubmitTotal: record.stats.heldSubmitTotal
+  };
+}
+
 export function flushWorkerQueueSubmitBurst(device, reason = 'explicit') {
   const record = workerQueueSubmitBurstRecords.get(device);
   if (!record) return null;

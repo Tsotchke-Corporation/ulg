@@ -1361,6 +1361,7 @@ export function createUlgWorkerOffscreenPresentationBridge({
     worker: null,
     workerMessageHandler: null,
     workerErrorHandler: null,
+    terminalWorkerFailure: null,
     disposed: false,
     lifecycleGeneration: 1,
     // Playback has its own ordering, independent of committed physics and
@@ -1962,10 +1963,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
           reason
         });
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishRenderRowsStatus({
           status: 'worker-offscreen-render-rows-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           canvasTransferred: Boolean(this.status?.canvasTransferred),
           workerReady: false
         });
@@ -2051,10 +2052,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
           inputTransport: null
         });
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishRenderRowsStatus({
           status: 'worker-offscreen-resident-render-producer-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           inputTransport: ULG_WORKER_OFFSCREEN_WORKER_LOCAL_PRODUCER_TRANSPORT,
           canvasTransferred: Boolean(this.status?.canvasTransferred),
           workerReady: false
@@ -2207,10 +2208,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
           inputTransport: null
         });
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishRenderRowsStatus({
           status: 'worker-offscreen-resident-particle-state-producer-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           schema: ULG_WORKER_OFFSCREEN_RESIDENT_PARTICLE_STATE_PRODUCER_SCHEMA,
           inputTransport: ULG_WORKER_OFFSCREEN_WORKER_LOCAL_PRODUCER_TRANSPORT,
           canvasTransferred: Boolean(this.status?.canvasTransferred),
@@ -2401,10 +2402,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
           inputTransport: null
         });
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishResidentStageStatus({
           status: 'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           workerReady: false
         });
       }
@@ -2446,10 +2447,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
           inputTransport: null
         });
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishResidentStageStatus({
           status: 'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           workerReady: false
         });
       }
@@ -2491,12 +2492,15 @@ export function createUlgWorkerOffscreenPresentationBridge({
         this.committedResidentSchedulePresentationStatus = admission;
         return admission;
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         const blocked = Object.freeze({
           ...admission,
           status:
             'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable',
-          ready: false
+          ready: false,
+          ...(this.terminalWorkerFailure?.reason
+            ? { reason: this.terminalWorkerFailure.reason }
+            : {})
         });
         this.committedResidentSchedulePresentationStatus = blocked;
         return blocked;
@@ -2523,10 +2527,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
       if (this.disposed) {
         return disposedMutationStatus('cancelResidentScheduleOnPresentationDevice');
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishResidentStageStatus({
           status: 'worker-offscreen-resident-schedule-cancel-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           workerReady: false
         });
       }
@@ -2595,10 +2599,10 @@ export function createUlgWorkerOffscreenPresentationBridge({
       if (localMaterialization) {
         return this.publishRetainedCompactSnapshotStatus(localMaterialization);
       }
-      if (!this.worker) {
+      if (!this.worker || this.terminalWorkerFailure) {
         return this.publishRetainedCompactSnapshotStatus({
           status: 'presentation-worker-retained-compact-snapshot-export-blocked-worker-unavailable',
-          reason,
+          reason: this.terminalWorkerFailure?.reason || reason,
           laneId,
           stateKey,
           workerReady: false
@@ -2679,6 +2683,7 @@ export function createUlgWorkerOffscreenPresentationBridge({
       this.workerFramebufferQueueCompletionSerialHighWater = 0;
       this.workerFramebufferEpoch = 0;
       this.committedResidentSchedulePresentationStatus = null;
+      this.terminalWorkerFailure = null;
       this.retainedCompactSnapshotStatus = null;
       this.retainedCompactSnapshotRequestIdentity = null;
       return publish({
@@ -2699,6 +2704,14 @@ export function createUlgWorkerOffscreenPresentationBridge({
     windowRef,
     navigatorRef
   });
+  const TERMINAL_PRESENTATION_STATUS_RE =
+    /^worker-offscreen-presentation-(?:worker-error$|device-lost$|transfer-error$|blocked-|error$)/;
+  if (TERMINAL_PRESENTATION_STATUS_RE.test(String(capability.status || ''))) {
+    bridge.terminalWorkerFailure = Object.freeze({
+      status: capability.status,
+      reason: capability.reason || capability.status
+    });
+  }
   publish(capability);
   if (capability.status !== 'worker-offscreen-presentation-transfer-ready') {
     return bridge;
@@ -3686,6 +3699,17 @@ export function createUlgWorkerOffscreenPresentationBridge({
             )
         };
       }
+      const isTerminalPresentationFailure =
+        TERMINAL_PRESENTATION_STATUS_RE.test(String(data.status || ''));
+      const terminalFailureReason = data.reason
+        ? `${data.status}: ${data.reason}`
+        : (data.status || 'worker-offscreen-presentation-error');
+      if (isTerminalPresentationFailure) {
+        bridge.terminalWorkerFailure = Object.freeze({
+          status: data.status,
+          reason: terminalFailureReason
+        });
+      }
       publish({
         ...data,
         requested: true,
@@ -3698,6 +3722,64 @@ export function createUlgWorkerOffscreenPresentationBridge({
         displayOwnerLastRenderedContent: bridge.displayOwnerLastRenderedContent,
         displayCanvasVisible: canvas?.style?.visibility !== 'hidden'
       });
+      if (isTerminalPresentationFailure) {
+        const pendingStage = bridge.residentStageStatus;
+        const pendingStageStatus = String(pendingStage?.status || '');
+        if (
+          pendingStage
+          && !/-(?:completed|failed|timeout|not-requested|cancelled)$/.test(pendingStageStatus)
+          && !/-blocked-/.test(pendingStageStatus)
+        ) {
+          const isScheduleStage = pendingStage.scheduleId != null
+            || /^worker-offscreen-resident-schedule-/.test(pendingStageStatus);
+          bridge.publishResidentStageStatus({
+            status: isScheduleStage
+              ? 'worker-offscreen-resident-schedule-on-presentation-device-failed'
+              : 'worker-offscreen-resident-stage-on-presentation-device-failed',
+            reason: terminalFailureReason,
+            stageId: pendingStage.stageId ?? null,
+            scheduleId: pendingStage.scheduleId ?? null,
+            laneId: pendingStage.laneId ?? null,
+            stateKey: pendingStage.stateKey ?? null,
+            workerReady: false
+          });
+        }
+        const pendingCommitted = bridge.committedResidentSchedulePresentationStatus;
+        if (
+          pendingCommitted?.status
+          === 'state-manager-committed-resident-schedule-presentation-admission-posted'
+        ) {
+          const candidateVersion = pendingCommitted.candidateVersion || {};
+          const blockedCommitted = Object.freeze({
+            ...pendingCommitted,
+            residentExecutionGeneration:
+              pendingCommitted.residentExecutionGeneration
+              ?? candidateVersion.residentExecutionGeneration
+              ?? null,
+            sphStep:
+              pendingCommitted.sphStep
+              ?? candidateVersion.nextStep
+              ?? null,
+            stepOrdinal:
+              pendingCommitted.stepOrdinal
+              ?? candidateVersion.stepOrdinal
+              ?? null,
+            status:
+              'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable',
+            ready: false,
+            reason: terminalFailureReason
+          });
+          bridge.committedResidentSchedulePresentationStatus = blockedCommitted;
+          bridge.publishRenderRowsStatus({
+            status: blockedCommitted.status,
+            reason: terminalFailureReason,
+            scheduleId: blockedCommitted.scheduleId ?? null,
+            laneId: blockedCommitted.laneId ?? null,
+            stateKey: blockedCommitted.stateKey ?? null,
+            workerReady: false
+          });
+        }
+      }
     };
     bridge.workerMessageHandler = handleWorkerMessage;
     if (typeof worker.addEventListener === 'function') {
@@ -3710,13 +3792,89 @@ export function createUlgWorkerOffscreenPresentationBridge({
         bridge.disposed
         || bridge.lifecycleGeneration !== workerLifecycleGeneration
       ) return;
+      const reason = event?.message || 'worker-owned presentation worker error';
+      // Retire the errored worker immediately so pending and future resident
+      // stage/schedule calls fail closed right away instead of posting into a
+      // dead worker and spinning until the 125 s seed/schedule timeout.
+      if (bridge.worker === worker) {
+        if (
+          typeof worker.removeEventListener === 'function'
+          && bridge.workerMessageHandler
+        ) {
+          worker.removeEventListener('message', bridge.workerMessageHandler);
+        } else if (worker.onmessage === bridge.workerMessageHandler) {
+          worker.onmessage = null;
+        }
+        if (worker.onerror === handleWorkerError) worker.onerror = null;
+        bridge.workerMessageHandler = null;
+        bridge.workerErrorHandler = null;
+        bridge.worker = null;
+        try {
+          worker.terminate?.();
+        } catch {
+          // Ignore terminate failures on an already-errored worker.
+        }
+      }
+      bridge.terminalWorkerFailure = Object.freeze({
+        status: 'worker-offscreen-presentation-worker-error',
+        reason
+      });
       publish({
         status: 'worker-offscreen-presentation-worker-error',
-        reason: event?.message || 'worker-owned presentation worker error',
+        reason,
         requested: true,
         canvasTransferred: true,
         workerReady: false
       });
+      const pendingStage = bridge.residentStageStatus || null;
+      const isScheduleStage = pendingStage?.scheduleId != null
+        || /^worker-offscreen-resident-schedule-/.test(String(pendingStage?.status || ''));
+      bridge.publishResidentStageStatus({
+        status: isScheduleStage
+          ? 'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable'
+          : 'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable',
+        reason,
+        stageId: pendingStage?.stageId ?? null,
+        scheduleId: pendingStage?.scheduleId ?? null,
+        laneId: pendingStage?.laneId ?? null,
+        stateKey: pendingStage?.stateKey ?? null,
+        workerReady: false
+      });
+      const pendingCommitted = bridge.committedResidentSchedulePresentationStatus;
+      if (
+        pendingCommitted?.status
+        === 'state-manager-committed-resident-schedule-presentation-admission-posted'
+      ) {
+        const candidateVersion = pendingCommitted.candidateVersion || {};
+        const blockedCommitted = Object.freeze({
+          ...pendingCommitted,
+          residentExecutionGeneration:
+            pendingCommitted.residentExecutionGeneration
+            ?? candidateVersion.residentExecutionGeneration
+            ?? null,
+          sphStep:
+            pendingCommitted.sphStep
+            ?? candidateVersion.nextStep
+            ?? null,
+          stepOrdinal:
+            pendingCommitted.stepOrdinal
+            ?? candidateVersion.stepOrdinal
+            ?? null,
+          status:
+            'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable',
+          ready: false,
+          reason
+        });
+        bridge.committedResidentSchedulePresentationStatus = blockedCommitted;
+        bridge.publishRenderRowsStatus({
+          status: blockedCommitted.status,
+          reason,
+          scheduleId: blockedCommitted.scheduleId ?? null,
+          laneId: blockedCommitted.laneId ?? null,
+          stateKey: blockedCommitted.stateKey ?? null,
+          workerReady: false
+        });
+      }
     };
     bridge.workerErrorHandler = handleWorkerError;
     worker.onerror = handleWorkerError;
@@ -3742,13 +3900,35 @@ export function createUlgWorkerOffscreenPresentationBridge({
     });
     return bridge;
   } catch (error) {
+    const failedWorker = bridge.worker;
+    if (failedWorker) {
+      if (
+        typeof failedWorker.removeEventListener === 'function'
+        && bridge.workerMessageHandler
+      ) {
+        try { failedWorker.removeEventListener('message', bridge.workerMessageHandler); } catch {}
+      } else if (failedWorker.onmessage === bridge.workerMessageHandler) {
+        failedWorker.onmessage = null;
+      }
+      if (failedWorker.onerror === bridge.workerErrorHandler) failedWorker.onerror = null;
+      bridge.workerMessageHandler = null;
+      bridge.workerErrorHandler = null;
+      bridge.worker = null;
+      try { failedWorker.terminate?.(); } catch {}
+    }
     if (canvas?.parentNode) canvas.parentNode.removeChild(canvas);
-    return publish({
+    const reason = error instanceof Error ? error.message : String(error);
+    bridge.terminalWorkerFailure = Object.freeze({
       status: 'worker-offscreen-presentation-transfer-error',
-      reason: error instanceof Error ? error.message : String(error),
+      reason
+    });
+    publish({
+      status: 'worker-offscreen-presentation-transfer-error',
+      reason,
       requested: true,
       canvasTransferred: false,
       workerReady: false
     });
+    return bridge;
   }
 }

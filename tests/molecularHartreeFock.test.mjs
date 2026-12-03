@@ -141,3 +141,44 @@ test('extended STO-3G basis (period 2-3) matches published atomic energies', () 
     assert.ok(Math.abs(e - ref) < 0.02, `Z=${Z}: ${e} vs ${ref}`);
   }
 });
+
+test('RHF/UHF cold-start cache isolates basis centers from caller in-place mutations and keeps NEB deterministic', async () => {
+  const { rhfAnalyticGradient, climbingImageNEB } = await import('../src/runtime/electronicStructure/molecularHartreeFock.js');
+  const posB = [0, 0, 1.4];
+  const mol = [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: posB }];
+  const r1 = rhf(mol);
+  assert.deepEqual(r1.basis[1].center, [0, 0, 1.4]);
+  // In-place mutation of caller position array must NOT poison rhfColdCache.
+  posB[2] = 99.0;
+  const freshMol = [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 1.4] }];
+  const r2 = rhf(freshMol);
+  assert.deepEqual(r2.basis[1].center, [0, 0, 1.4]);
+  const gCached = rhfAnalyticGradient(freshMol);
+  const gClean = rhfAnalyticGradient([{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 1.40000001] }]);
+  assert.ok(
+    Math.abs(gCached.gradientHaPerBohr[0][2] - gClean.gradientHaPerBohr[0][2]) < 1e-4,
+    `analytic gradient must not be poisoned by caller mutation: ${gCached.gradientHaPerBohr[0][2]} vs ${gClean.gradientHaPerBohr[0][2]}`
+  );
+
+  // Same isolation for UHF cold cache + Float64Array coordinates.
+  const uPosB = new Float64Array([0, 0, 1.5]);
+  uhf([{ Z: 1, position: new Float64Array([0, 0, 0]) }, { Z: 1, position: uPosB }], { multiplicity: 1 });
+  uPosB[2] = -42.0;
+  const u2 = uhf([{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 1.5] }], { multiplicity: 1 });
+  assert.deepEqual(u2.basis[1].center, [0, 0, 1.5]);
+
+  // Two consecutive climbingImageNEB runs on identical inputs must be bit-exact deterministic.
+  const run1 = climbingImageNEB(
+    [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 1.2] }],
+    [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 2.0] }],
+    { nImages: 3, maxSteps: 5 }
+  );
+  const run2 = climbingImageNEB(
+    [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 1.2] }],
+    [{ Z: 1, position: [0, 0, 0] }, { Z: 1, position: [0, 0, 2.0] }],
+    { nImages: 3, maxSteps: 5 }
+  );
+  assert.deepEqual(run1.energiesHa, run2.energiesHa);
+  assert.equal(run1.maxForceHaPerBohr, run2.maxForceHaPerBohr);
+  assert.deepEqual(run1.transitionStateAtoms, run2.transitionStateAtoms);
+});

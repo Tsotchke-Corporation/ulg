@@ -600,7 +600,7 @@ export function mountUlgSimStudioApp({
       && activeSignature
       && activeConfigSnapshot
       && workerLaneFallbackAttemptedSig !== activeSignature
-      && /worker-owned resident lane unavailable.*(?:external instance reference no longer exists|device.*lost|mapasync|schedule-step-stage-error)/i.test(String(status.detail || ''))
+      && /(?:worker-owned resident lane unavailable.*(?:external instance reference no longer exists|device.*lost|mapasync|schedule-step-stage-error|blocked-worker-unavailable|worker-error|worker-lane-bridge-unavailable|presentation-error|blocked-adapter-unavailable|blocked-webgpu-unavailable|blocked-context-unavailable|blocked-canvas-unavailable|transfer-error)|worker-offscreen-presentation-(?:device-lost(?=$|[\s:)])|worker-error(?=$|[\s:)])|transfer-error(?=$|[\s:)])|error(?=$|[\s:)])|blocked-))/i.test(String(status.detail || ''))
     ) {
       const recoverySnapshot = structuredClone(activeConfigSnapshot);
       const recoverySig = activeSignature;

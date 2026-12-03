@@ -182,25 +182,59 @@ function primitiveERI(a, la, A, b, lb, B, c, lc, C, d, ld, D) {
   const PQy = P[1] - Q[1];
   const PQz = P[2] - Q[2];
   const RPQ2 = PQx * PQx + PQy * PQy + PQz * PQz;
-  const ltot = la[0] + la[1] + la[2] + lb[0] + lb[1] + lb[2] + lc[0] + lc[1] + lc[2] + ld[0] + ld[1] + ld[2];
+  const tMax = la[0] + lb[0];
+  const uMax = la[1] + lb[1];
+  const vMax = la[2] + lb[2];
+  const tauMax = lc[0] + ld[0];
+  const nuMax = lc[1] + ld[1];
+  const phiMax = lc[2] + ld[2];
+  const ltot = tMax + uMax + vMax + tauMax + nuMax + phiMax;
   const F = boys(ltot, alpha * RPQ2);
+  if (ltot === 0) {
+    const e1 = hermiteE(0, 0, 0, A[0] - B[0], a, b)
+      * hermiteE(0, 0, 0, A[1] - B[1], a, b)
+      * hermiteE(0, 0, 0, A[2] - B[2], a, b);
+    if (e1 === 0) return 0;
+    const e2 = hermiteE(0, 0, 0, C[0] - D[0], c, d)
+      * hermiteE(0, 0, 0, C[1] - D[1], c, d)
+      * hermiteE(0, 0, 0, C[2] - D[2], c, d);
+    return e1 * e2 * F[0] * 2 * (Math.PI ** 2.5) / (p * q * Math.sqrt(p + q));
+  }
+  const abx = A[0] - B[0], aby = A[1] - B[1], abz = A[2] - B[2];
+  const cdx = C[0] - D[0], cdy = C[1] - D[1], cdz = C[2] - D[2];
+  const E1xArr = new Float64Array(tMax + 1);
+  const E1yArr = new Float64Array(uMax + 1);
+  const E1zArr = new Float64Array(vMax + 1);
+  const E2xArr = new Float64Array(tauMax + 1);
+  const E2yArr = new Float64Array(nuMax + 1);
+  const E2zArr = new Float64Array(phiMax + 1);
+  for (let t = 0; t <= tMax; t += 1) E1xArr[t] = hermiteE(la[0], lb[0], t, abx, a, b);
+  for (let u = 0; u <= uMax; u += 1) E1yArr[u] = hermiteE(la[1], lb[1], u, aby, a, b);
+  for (let v = 0; v <= vMax; v += 1) E1zArr[v] = hermiteE(la[2], lb[2], v, abz, a, b);
+  for (let tau = 0; tau <= tauMax; tau += 1) E2xArr[tau] = hermiteE(lc[0], ld[0], tau, cdx, c, d);
+  for (let nu = 0; nu <= nuMax; nu += 1) E2yArr[nu] = hermiteE(lc[1], ld[1], nu, cdy, c, d);
+  for (let phi = 0; phi <= phiMax; phi += 1) E2zArr[phi] = hermiteE(lc[2], ld[2], phi, cdz, c, d);
   let val = 0;
-  for (let t = 0; t <= la[0] + lb[0]; t += 1) {
-    const E1x = hermiteE(la[0], lb[0], t, A[0] - B[0], a, b);
-    for (let u = 0; u <= la[1] + lb[1]; u += 1) {
-      const E1y = hermiteE(la[1], lb[1], u, A[1] - B[1], a, b);
-      for (let v = 0; v <= la[2] + lb[2]; v += 1) {
-        const E1z = hermiteE(la[2], lb[2], v, A[2] - B[2], a, b);
-        const e1 = E1x * E1y * E1z;
+  for (let t = 0; t <= tMax; t += 1) {
+    const E1x = E1xArr[t];
+    if (E1x === 0) continue;
+    for (let u = 0; u <= uMax; u += 1) {
+      const E1xy = E1x * E1yArr[u];
+      if (E1xy === 0) continue;
+      for (let v = 0; v <= vMax; v += 1) {
+        const e1 = E1xy * E1zArr[v];
         if (e1 === 0) continue;
-        for (let tau = 0; tau <= lc[0] + ld[0]; tau += 1) {
-          const E2x = hermiteE(lc[0], ld[0], tau, C[0] - D[0], c, d);
-          for (let nu = 0; nu <= lc[1] + ld[1]; nu += 1) {
-            const E2y = hermiteE(lc[1], ld[1], nu, C[1] - D[1], c, d);
-            for (let phi = 0; phi <= lc[2] + ld[2]; phi += 1) {
-              const E2z = hermiteE(lc[2], ld[2], phi, C[2] - D[2], c, d);
+        for (let tau = 0; tau <= tauMax; tau += 1) {
+          const E2x = E2xArr[tau];
+          if (E2x === 0) continue;
+          for (let nu = 0; nu <= nuMax; nu += 1) {
+            const E2xy = E2x * E2yArr[nu];
+            if (E2xy === 0) continue;
+            for (let phi = 0; phi <= phiMax; phi += 1) {
+              const E2z = E2zArr[phi];
+              if (E2z === 0) continue;
               const sign = ((tau + nu + phi) % 2 === 0) ? 1 : -1;
-              val += e1 * E2x * E2y * E2z * sign * hermiteR(t + tau, u + nu, v + phi, 0, alpha, PQx, PQy, PQz, F);
+              val += e1 * E2xy * E2z * sign * hermiteR(t + tau, u + nu, v + phi, 0, alpha, PQx, PQy, PQz, F);
             }
           }
         }
@@ -225,16 +259,19 @@ function primitiveNorm(alpha, lmn) {
 // A contracted basis function: center, Cartesian powers lmn, primitive exponents, and coefficients
 // that already include the primitive normalization and the overall contraction normalization.
 function makeBasisFunction(center, lmn, exps, contractionCoeffs) {
-  const coeffs = exps.map((al, k) => contractionCoeffs[k] * primitiveNorm(al, lmn));
+  const centerCopy = [center[0], center[1], center[2]];
+  const lmnCopy = [lmn[0], lmn[1], lmn[2]];
+  const expsCopy = Array.from(exps);
+  const coeffs = expsCopy.map((al, k) => contractionCoeffs[k] * primitiveNorm(al, lmnCopy));
   // Contraction normalization so <φ|φ> = 1.
   let norm = 0;
-  for (let i = 0; i < exps.length; i += 1) {
-    for (let j = 0; j < exps.length; j += 1) {
-      norm += coeffs[i] * coeffs[j] * primitiveOverlap(exps[i], lmn, center, exps[j], lmn, center);
+  for (let i = 0; i < expsCopy.length; i += 1) {
+    for (let j = 0; j < expsCopy.length; j += 1) {
+      norm += coeffs[i] * coeffs[j] * primitiveOverlap(expsCopy[i], lmnCopy, centerCopy, expsCopy[j], lmnCopy, centerCopy);
     }
   }
   const scale = 1 / Math.sqrt(norm);
-  return { center, lmn, exps, coeffs: coeffs.map((c) => c * scale) };
+  return { center: centerCopy, lmn: lmnCopy, exps: expsCopy, coeffs: coeffs.map((c) => c * scale) };
 }
 
 // contract a primitive integral function over two basis functions
@@ -907,7 +944,111 @@ function momOccupiedIndices(C, S, referenceOccupiedC, n, nOcc) {
     .sort((x, y) => x - y);
 }
 
+const MAX_HF_SCF_CACHE_ENTRIES = 256;
+const MAX_HF_SCF_SINGLE_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_HF_SCF_CACHE_BYTES = 32 * 1024 * 1024;
+const rhfColdCache = { map: new Map(), bytes: 0 };
+const uhfColdCache = { map: new Map(), bytes: 0 };
+
+function hfAtomsCacheKey(atoms) {
+  if (!Array.isArray(atoms)) return null;
+  let key = '';
+  for (let i = 0; i < atoms.length; i += 1) {
+    const a = atoms[i];
+    const p = a?.position;
+    if (!a || typeof a.Z !== 'number' || !Number.isFinite(a.Z)) return null;
+    if ((!Array.isArray(p) && !ArrayBuffer.isView(p)) || p.length < 3) return null;
+    const x = p[0];
+    const y = p[1];
+    const zz = p[2];
+    if (
+      typeof x !== 'number' || !Number.isFinite(x)
+      || typeof y !== 'number' || !Number.isFinite(y)
+      || typeof zz !== 'number' || !Number.isFinite(zz)
+    ) {
+      return null;
+    }
+    if (i > 0) key += ';';
+    key += `${a.Z}:${x},${y},${zz}`;
+  }
+  return key;
+}
+
+function cloneMatrix2D(M) {
+  return Array.isArray(M) ? M.map((row) => (Array.isArray(row) ? [...row] : row)) : M;
+}
+
+function cloneRhfResult(res) {
+  return {
+    ...res,
+    C: cloneMatrix2D(res.C),
+    orbitalEnergies: Array.isArray(res.orbitalEnergies) ? [...res.orbitalEnergies] : res.orbitalEnergies,
+    eri: res.eri instanceof Float64Array ? new Float64Array(res.eri) : res.eri,
+    P: cloneMatrix2D(res.P),
+    S: cloneMatrix2D(res.S),
+    basis: Array.isArray(res.basis) ? res.basis.map((b) => ({ ...b, center: [...b.center], lmn: [...b.lmn], exps: [...b.exps], coeffs: [...b.coeffs] })) : res.basis,
+    occupiedC: cloneMatrix2D(res.occupiedC)
+  };
+}
+
+function cloneUhfResult(res) {
+  return {
+    ...res,
+    CAlpha: cloneMatrix2D(res.CAlpha),
+    CBeta: cloneMatrix2D(res.CBeta),
+    epsAlpha: Array.isArray(res.epsAlpha) ? [...res.epsAlpha] : res.epsAlpha,
+    epsBeta: Array.isArray(res.epsBeta) ? [...res.epsBeta] : res.epsBeta,
+    PAlpha: cloneMatrix2D(res.PAlpha),
+    PBeta: cloneMatrix2D(res.PBeta),
+    S: cloneMatrix2D(res.S),
+    basis: Array.isArray(res.basis) ? res.basis.map((b) => ({ ...b, center: [...b.center], lmn: [...b.lmn], exps: [...b.exps], coeffs: [...b.coeffs] })) : res.basis,
+    eri: res.eri instanceof Float64Array ? new Float64Array(res.eri) : res.eri
+  };
+}
+
+function estimateHfCacheEntryBytes(value) {
+  const eriBytes = value?.eri?.byteLength || 0;
+  const n = Number(value?.nBasis) || 0;
+  return eriBytes + (n * n * 48) + 1024;
+}
+
+function setBoundedCache(cache, key, value) {
+  const entryBytes = estimateHfCacheEntryBytes(value);
+  if (entryBytes > MAX_HF_SCF_SINGLE_ENTRY_BYTES) return;
+  const existing = cache.map.get(key);
+  if (existing) {
+    cache.bytes = Math.max(0, cache.bytes - existing.bytes);
+    cache.map.delete(key);
+  }
+  while (
+    cache.map.size >= MAX_HF_SCF_CACHE_ENTRIES
+    || (cache.map.size > 0 && cache.bytes + entryBytes > MAX_HF_SCF_CACHE_BYTES)
+  ) {
+    const oldestKey = cache.map.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = cache.map.get(oldestKey);
+    cache.map.delete(oldestKey);
+    cache.bytes = Math.max(0, cache.bytes - (oldest?.bytes || 0));
+  }
+  cache.map.set(key, { value, bytes: entryBytes });
+  cache.bytes += entryBytes;
+}
+
 export function rhf(atoms, { charge = 0, basis: basisName = 'sto-3g', maxIter = 200, tol = 1e-8, damping = 0.5, initialP = null, referenceOccupiedC = null } = {}) {
+  const canCache = initialP == null
+    && referenceOccupiedC == null
+    && typeof charge === 'number' && Number.isFinite(charge)
+    && (basisName == null || typeof basisName === 'string')
+    && typeof maxIter === 'number' && Number.isFinite(maxIter)
+    && typeof tol === 'number' && Number.isFinite(tol)
+    && typeof damping === 'number' && Number.isFinite(damping);
+  const atomsKey = canCache ? hfAtomsCacheKey(atoms) : null;
+  const cacheKey = atomsKey != null
+    ? `${atomsKey}|q=${charge}|b=${String(basisName || 'sto-3g').trim().toLowerCase()}|m=${maxIter}|t=${tol}|d=${damping}`
+    : null;
+  if (cacheKey != null && rhfColdCache.map.has(cacheKey)) {
+    return cloneRhfResult(rhfColdCache.map.get(cacheKey).value);
+  }
   const { basis, n, nElectrons, S, Hcore, eri, idx, X, nuclearRepulsion } = buildIntegrals(atoms, charge, basisName);
   if (nElectrons % 2 !== 0) throw new Error('RHF requires an even electron count (closed shell)');
   const nOcc = nElectrons / 2;
@@ -973,7 +1114,11 @@ export function rhf(atoms, { charge = 0, basis: basisName = 'sto-3g', maxIter = 
   const occupiedC = finalC
     ? Array.from({ length: n }, (_, i) => Array.from({ length: nOcc }, (_, k) => finalC[i][finalOccupied ? finalOccupied[k] : k]))
     : null;
-  return { totalEnergyHa: energy + nuclearRepulsion, electronicEnergyHa: energy, nuclearRepulsionHa: nuclearRepulsion, nBasis: n, nElectrons, nOcc, C: finalC, orbitalEnergies: finalEps, eri, idx, P: finalP, S, basis, scfConverged, occupiedC };
+  const result = { totalEnergyHa: energy + nuclearRepulsion, electronicEnergyHa: energy, nuclearRepulsionHa: nuclearRepulsion, nBasis: n, nElectrons, nOcc, C: finalC, orbitalEnergies: finalEps, eri, idx, P: finalP, S, basis, scfConverged, occupiedC };
+  if (cacheKey != null) {
+    setBoundedCache(rhfColdCache, cacheKey, cloneRhfResult(result));
+  }
+  return result;
 }
 
 /**
@@ -984,6 +1129,21 @@ export function rhf(atoms, { charge = 0, basis: basisName = 'sto-3g', maxIter = 
  * qualitatively correctly where RHF cannot.
  */
 export function uhf(atoms, { charge = 0, basis: basisName = 'sto-3g', multiplicity = null, maxIter = 300, tol = 1e-9, damping = 0.6, brokenSymmetry = false, brokenSymmetryPairs = 1 } = {}) {
+  const canCache = typeof charge === 'number' && Number.isFinite(charge)
+    && (basisName == null || typeof basisName === 'string')
+    && (multiplicity == null || (typeof multiplicity === 'number' && Number.isFinite(multiplicity)))
+    && typeof maxIter === 'number' && Number.isFinite(maxIter)
+    && typeof tol === 'number' && Number.isFinite(tol)
+    && typeof damping === 'number' && Number.isFinite(damping)
+    && typeof brokenSymmetry === 'boolean'
+    && typeof brokenSymmetryPairs === 'number' && Number.isFinite(brokenSymmetryPairs);
+  const atomsKey = canCache ? hfAtomsCacheKey(atoms) : null;
+  const cacheKey = atomsKey != null
+    ? `${atomsKey}|q=${charge}|b=${String(basisName || 'sto-3g').trim().toLowerCase()}|mult=${multiplicity ?? 'auto'}|m=${maxIter}|t=${tol}|d=${damping}|bs=${brokenSymmetry ? 1 : 0}:${brokenSymmetryPairs}`
+    : null;
+  if (cacheKey != null && uhfColdCache.map.has(cacheKey)) {
+    return cloneUhfResult(uhfColdCache.map.get(cacheKey).value);
+  }
   const { basis, n, nElectrons, S, Hcore, eri, idx, X, nuclearRepulsion } = buildIntegrals(atoms, charge, basisName);
   const twoS = multiplicity != null ? multiplicity - 1 : (nElectrons % 2);
   const nAlpha = (nElectrons + twoS) / 2;
@@ -1087,7 +1247,7 @@ export function uhf(atoms, { charge = 0, basis: basisName = 'sto-3g', multiplici
   }
   const sSquared = sz * (sz + 1) + nBeta - ovSum;
 
-  return {
+  const result = {
     totalEnergyHa: energy + nuclearRepulsion,
     electronicEnergyHa: energy,
     nuclearRepulsionHa: nuclearRepulsion,
@@ -1108,6 +1268,10 @@ export function uhf(atoms, { charge = 0, basis: basisName = 'sto-3g', multiplici
     idx,
     scfConverged
   };
+  if (cacheKey != null) {
+    setBoundedCache(uhfColdCache, cacheKey, cloneUhfResult(result));
+  }
+  return result;
 }
 
 /**

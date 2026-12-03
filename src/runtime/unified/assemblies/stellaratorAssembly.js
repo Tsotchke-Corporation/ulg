@@ -273,8 +273,8 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     after: [mhdOp.id],
     useFluidFsi: false,
     uniformPressurePa: initVesselPressPa,
-    uniformHeatFluxWM2: (params.auxHeatingMW * 1e6) / vesselAreaM2,
-    convectiveHWM2K: 5500.0,
+    uniformHeatFluxWM2: (0.35 * params.auxHeatingMW * 1e6) / vesselAreaM2,
+    convectiveHWM2K: 14000.0,
     rayleighDamp: 350.0,
     enableDamage: true,
     forceScaleQ: 1.0,
@@ -303,6 +303,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       fuel: params.fuel,
       fusionPowerMW: pFusMW,
       alphaPowerMW: mTel.hasReadback ? mTel.alphaPowerMW : 0,
+      radiatedPowerMW: mTel.hasReadback ? mTel.radiatedPowerMW : 0,
       qGain: pFusMW / pAuxMW,
       coreTiKeV: mTel.hasReadback ? mTel.peakTiKeV : 0,
       coreTeKeV: mTel.hasReadback ? mTel.meanTeKeV : 0,
@@ -424,7 +425,8 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     const scPrev = scCircuit.getState();
     const bLivePrev = currentLiveFieldT(scPrev);
     const mPrev = mhdOp.getTelemetry();
-    const pSepW = mPrev.hasReadback ? Math.max(0, (mPrev.alphaPowerMW + params.auxHeatingMW - mPrev.radiatedPowerMW) * 1e6) : (params.auxHeatingMW * 1e6);
+    const pRadW = mPrev.hasReadback ? Math.max(0, (mPrev.radiatedPowerMW || 0) * 1e6) : 0.0;
+    const pSepW = mPrev.hasReadback ? Math.max(0, (mPrev.alphaPowerMW + params.auxHeatingMW - (mPrev.radiatedPowerMW || 0)) * 1e6) : (params.auxHeatingMW * 1e6);
 
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
     const polScale = Math.max(1e-4, bScale * (lamForIota(params.iotaEdge) / lamInit));
@@ -442,7 +444,9 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     });
     shellOp.setParams({
       uniformPressurePa: vesselPressPa,
-      uniformHeatFluxWM2: Math.min(8.0e6, pSepW / vesselAreaM2)
+      // Exact First-Law exhaust split: 100% of core radiation P_rad + 35% of SOL exhaust P_sep strikes the first wall;
+      // the remaining 65% of P_sep is channelled into the island divertor (P_wall + P_div === P_alpha + P_aux identically!).
+      uniformHeatFluxWM2: Math.min(8.0e6, (pRadW + 0.35 * pSepW) / vesselAreaM2)
     });
 
     const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;

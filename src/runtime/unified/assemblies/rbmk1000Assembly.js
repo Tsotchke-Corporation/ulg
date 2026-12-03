@@ -520,9 +520,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     });
     fvmOp.setParams({
       hxSinkTempK: hxSinkT,
-      hxLeftHWM3K: leftFlow * 4.1e5,
-      hxRightHWM3K: rightFlow * 4.1e5,
-      hxHWM3K: 0.5 * (leftFlow + rightFlow) * 4.1e5
+      hxLeftHWM3K: leftFlow * 4.45e5,
+      hxRightHWM3K: rightFlow * 4.45e5,
+      hxHWM3K: 0.5 * (leftFlow + rightFlow) * 4.45e5
     });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();

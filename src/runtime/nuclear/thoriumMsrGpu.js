@@ -108,7 +108,7 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
       drainedFraction: drained,
       frozenFraction: frozen,
       xenonNorm: hasGpu ? Math.min(3.0, (t.xenonConcM3 || 0) / 1e19) : 0,
-      th232InventoryKg: Number.isFinite(t.th232InventoryKg) ? t.th232InventoryKg : 42000.0,
+      th232InventoryKg: Number.isFinite(t.th232InventoryKg) ? t.th232InventoryKg : 78400.0,
       pa233InventoryKg: Number.isFinite(t.pa233InventoryKg) ? t.pa233InventoryKg : 48.5,
       u233InventoryKg: Number.isFinite(t.u233InventoryKg) ? t.u233InventoryKg : 1120.0
     };

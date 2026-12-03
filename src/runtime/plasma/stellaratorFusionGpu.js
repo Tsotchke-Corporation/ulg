@@ -75,11 +75,14 @@ export function computeStellaratorEquilibriumMetrics({
   toroidalFieldB0T = 3.0,
   effectiveRippleEps = 0.008,
   electronDensity1e20 = 1.4,
-  auxHeatingMW = 26.0
+  auxHeatingMW = 26.0,
+  alphaPowerMW = 0.0
 } = {}) {
   const R0 = majorRadiusM, a = minorRadiusM;
   const vol = 2 * Math.PI * Math.PI * R0 * a * a * elongationKappa;
-  const sudoLimit1e20 = 0.25 * Math.sqrt(Math.max(0.1, auxHeatingMW * Math.max(0.1, toroidalFieldB0T) / (a * a * R0)));
+  // Exact Sudo (1990) stellarator density limit uses total absorbed heating power P_heat = P_aux + P_alpha!
+  const pHeatMW = Math.max(0.1, auxHeatingMW + Math.max(0.0, Number(alphaPowerMW) || 0.0));
+  const sudoLimit1e20 = 0.25 * Math.sqrt(Math.max(0.1, pHeatMW * Math.max(0.1, toroidalFieldB0T) / (a * a * R0)));
   return {
     R0, a, kappa: elongationKappa, fieldPeriods, iotaEdge,
     iotaTwoThirds: iotaEdge * 0.86,
@@ -98,7 +101,11 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
 
   const mapTelemetry = (t) => {
     const st = assembly.getStateParams();
-    const eq = computeStellaratorEquilibriumMetrics({ ...st, toroidalFieldB0T: t.toroidalFieldB0T });
+    const eq = computeStellaratorEquilibriumMetrics({
+      ...st,
+      toroidalFieldB0T: t.toroidalFieldB0T,
+      alphaPowerMW: t.hasGpuTelemetry ? (t.alphaPowerMW || 0) : 0
+    });
     const ne = (st.electronDensity1e20 || 1.4) * 1e20;
     const wThMJ = 3.0 * ne * ((t.coreTiKeV || 0) * 1e3 * 1.602176634e-19) * eq.plasmaVolumeM3 * 0.4 * 1e-6;
     const pHeatMW = Math.max(0.5, (t.alphaPowerMW || 0) + (st.auxHeatingMW || 0));
@@ -106,6 +113,9 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
     const lawson = ne * (t.coreTiKeV || 0) * tauE;
     const b2 = Math.max(1e-4, t.toroidalFieldB0T * t.toroidalFieldB0T);
     const betaPct = (2 * 4e-7 * Math.PI * 2 * ne * (t.coreTiKeV || 0) * 1e3 * 1.602176634e-19 / b2) * 100.0;
+    const divAreaM2 = Math.max(12.0, 2.4 * eq.fieldPeriods * eq.a * eq.R0 * 0.45);
+    const pSepMW = Math.max(0, (t.alphaPowerMW || 0) + (st.auxHeatingMW || 0) - (t.radiatedPowerMW || 0));
+    const pDivMW = 0.65 * pSepMW;
     return {
       ...t,
       ...eq,
@@ -119,7 +129,7 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
       confinementFrac: t.confinementFrac || 0,
       trappedHelicalFrac: t.trappedHelicalFrac || 0,
       divertorTempK: t.vesselTempK || 0,
-      divertorHeatFluxMWm2: t.hasGpuTelemetry ? Math.max(0, (t.alphaPowerMW + st.auxHeatingMW) / 18.0) : 0
+      divertorHeatFluxMWm2: t.hasGpuTelemetry ? (pDivMW / divAreaM2) : 0
     };
   };
 
@@ -132,7 +142,11 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,
     readParticleSample: assembly.readParticleSample,
-    getEquilibrium: () => computeStellaratorEquilibriumMetrics({ ...assembly.getStateParams(), toroidalFieldB0T: lastMapped.B0 }),
+    getEquilibrium: () => computeStellaratorEquilibriumMetrics({
+      ...assembly.getStateParams(),
+      toroidalFieldB0T: lastMapped.B0,
+      alphaPowerMW: lastMapped.hasGpuTelemetry ? (lastMapped.alphaPowerMW || 0) : 0
+    }),
     async step(opts = {}) {
       const t = await assembly.step({ dtMacroS: opts.dtMacroS ?? 0.04, readTelemetry: opts.readTelemetry });
       lastMapped = mapTelemetry(t);

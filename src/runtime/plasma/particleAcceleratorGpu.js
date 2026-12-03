@@ -58,14 +58,16 @@ export function computeSynchrotronMetrics({
   dipoleQuenchFrac = 0.0
 } = {}) {
   const sp = resolveUnifiedSpecies(species);
-  const bEff = Math.max(0.01, dipoleFieldT * (1.0 - dipoleQuenchFrac));
+  const bEff = Math.max(0.0, dipoleFieldT * (1.0 - dipoleQuenchFrac));
   const rigidityTm = bEff * bendingRadiusM;
-  const beamEnergyGeV = Math.max(sp.restMassGeV * 1.1, 0.299792458 * sp.chargeZ * rigidityTm);
+  const pGeV = 0.299792458 * sp.chargeZ * rigidityTm;
+  const beamEnergyGeV = Math.hypot(sp.restMassGeV, pGeV);
   const gamma = beamEnergyGeV / sp.restMassGeV;
-  const beta = Math.sqrt(Math.max(0, 1.0 - 1.0 / (gamma * gamma)));
-  const u0GeV = sp.cGammaMPerGeV3 * Math.pow(beamEnergyGeV, 4) / bendingRadiusM;
+  const beta = pGeV / Math.max(1e-12, beamEnergyGeV);
+  // Exact relativistic Larmor energy loss per turn: U_0 = C_gamma * beta^3 * E^4 / rho = C_gamma * p^3 * E / rho (0 at rest!)
+  const u0GeV = pGeV > 1e-6 ? (sp.cGammaMPerGeV3 * Math.pow(pGeV, 3) * beamEnergyGeV) / bendingRadiusM : 0.0;
   const fRevHz = (beta * CERN_RING_CONSTANTS.cLightMs) / circumferenceM;
-  const storedEnergyMJ = sp.nBunchParticles * sp.nBunches * beamEnergyGeV * 1.602176634e-10 * 1e-6;
+  const storedEnergyMJ = pGeV > 1e-6 ? sp.nBunchParticles * sp.nBunches * beamEnergyGeV * 1.602176634e-10 * 1e-6 : 0.0;
   const syncPowerMW = sp.nBunchParticles * sp.nBunches * u0GeV * 1.602176634e-10 * fRevHz * 1e-6;
   const nCells = CERN_RING_CONSTANTS.nFodoCells;
   const lCell = circumferenceM / nCells;
@@ -73,7 +75,7 @@ export function computeSynchrotronMetrics({
   const bRhoNom = Math.max(1e-3, dipoleFieldT * bendingRadiusM);
   const defaultG = (Math.SQRT2 / (0.5 * lCell * lQuad)) * bRhoNom;
   const gUse = Number.isFinite(quadGradientTM) ? Math.max(0, quadGradientTM) : defaultG;
-  const kEff = (gUse / bRhoNom) * (1.0 - dipoleQuenchFrac);
+  const kEff = dipoleFieldT > 1e-6 ? (gUse / bRhoNom) * (1.0 - dipoleQuenchFrac) : 0.0;
   const fodo = computeFodoTuneQ(nCells, lCell, lQuad, kEff);
   return {
     speciesLabel: sp.label,
@@ -90,7 +92,7 @@ export function computeSynchrotronMetrics({
     storedEnergyMJ,
     quadGradientTM: gUse,
     betatronTuneQ: fodo.betatronTuneQ,
-    fodoStable: fodo.isStableLattice && gUse > 0.5 && dipoleQuenchFrac < 0.25
+    fodoStable: fodo.isStableLattice && dipoleFieldT > 1e-6 && gUse > 0.5 && dipoleQuenchFrac < 0.25
   };
 }
 
@@ -101,32 +103,56 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
 
   const mapTelemetry = (t) => {
     const st = assembly.getStateParams();
+    const sp = resolveUnifiedSpecies(t.speciesId);
+    const rhoM = st.bendingRadiusM || CERN_RING_CONSTANTS.bendingRadiusM;
+    const bLive = Math.max(0.0, Number(t.dipoleFieldT) || 0.0);
     // t.dipoleFieldT ALREADY reflects live SC circuit + dipoleQuenchFrac decay; pass dipoleQuenchFrac: 0
     // into computeSynchrotronMetrics to avoid double-compounding (1 - q)^2!
     const syn = computeSynchrotronMetrics({
       species: t.speciesId,
-      dipoleFieldT: t.dipoleFieldT,
+      bendingRadiusM: rhoM,
+      dipoleFieldT: bLive,
       quadGradientTM: st.quadGradientTM,
       dipoleQuenchFrac: 0.0
     });
     const hasGpu = Boolean(t.hasGpuTelemetry);
     const qFrac = st.dipoleQuenchFrac || 0;
+    const surv = hasGpu ? Math.max(0.0, Math.min(1.0, Number(t.survivalFrac) || 0.0)) : 0.0;
+    const liveBeamEnergyGeV = Number(t.beamEnergyGeV) || syn.beamEnergyGeV;
+    const liveGamma = Number(t.gamma) || (liveBeamEnergyGeV / sp.restMassGeV);
+    const liveBeta = Math.sqrt(Math.max(0.0, 1.0 - 1.0 / Math.max(1.0, liveGamma * liveGamma)));
+    const liveFRevHz = (liveBeta * CERN_RING_CONSTANTS.cLightMs) / CERN_RING_CONSTANTS.circumferenceM;
+    const liveSyncLossMeV = (hasGpu && bLive > 1e-6) ? Math.max(0.0, Number(t.synchLossMeVPerTurn) || 0.0) : 0.0;
+    // Exact 1:1 physical consistency with live GPU survival & live GPU synchrotron loss per turn (0 MW & 0 MJ at 0% survival!)
+    const liveStoredEnergyMJ = hasGpu
+      ? sp.nBunchParticles * sp.nBunches * surv * liveBeamEnergyGeV * 1.602176634e-10 * 1e-6
+      : 0.0;
+    const liveSyncPowerMW = hasGpu
+      ? sp.nBunchParticles * sp.nBunches * surv * (liveSyncLossMeV * 1e-3) * 1.602176634e-10 * liveFRevHz * 1e-6
+      : 0.0;
     return {
       ...syn,
       ...t,
-      effectiveDipoleT: t.dipoleFieldT,
-      beamEnergyTeV: t.beamEnergyGeV * 1e-3,
-      comEnergyTeV: t.beamEnergyGeV * 2e-3,
+      effectiveDipoleT: bLive,
+      rigidityTm: bLive * rhoM,
+      beamEnergyGeV: liveBeamEnergyGeV,
+      beamEnergyTeV: liveBeamEnergyGeV * 1e-3,
+      comEnergyTeV: liveBeamEnergyGeV * 2e-3,
+      gamma: liveGamma,
+      beta: liveBeta,
+      fRevHz: liveFRevHz,
+      storedEnergyMJ: liveStoredEnergyMJ,
       // Strictly live GPU-reduced synchrotron radiation & beam survival (ZERO silent fallback to analytical syn!)
-      syncLossMeVPerTurn: hasGpu ? t.synchLossMeVPerTurn : 0,
-      beamSurvivalFrac: hasGpu ? t.survivalFrac : 0,
+      syncLossMeVPerTurn: liveSyncLossMeV,
+      syncPowerMW: liveSyncPowerMW,
+      beamSurvivalFrac: surv,
       meanTurns: hasGpu ? Number(t.meanTurns) || 0.0 : 0.0,
       betatronTuneQ: t.betatronTuneQ ?? syn.betatronTuneQ,
       effectiveLuminosityCm2S: (collidingMode && hasGpu) ? (t.luminosityCm2S || 0) : 0,
       rmsEmittanceNorm: hasGpu ? Math.min(2.0, t.emittanceXNmRad / 5.0) : 0,
       collimatorMeltTempK: 3695.0,
       dipoleQuenchFrac: qFrac,
-      fodoStable: Boolean(t.isStableLattice) && qFrac < 0.25 && (!hasGpu || t.survivalFrac > 0.35),
+      fodoStable: Boolean(t.isStableLattice) && bLive > 1e-6 && qFrac < 0.25 && (!hasGpu || surv > 0.35),
       visualRingRadiusM: 6.0,
       visualPipeRadiusM: 0.42
     };

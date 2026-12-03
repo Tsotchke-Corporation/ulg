@@ -344,7 +344,9 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     var u_loss_gev = 0.0;
     if (rad_on && u0_gev > 0.0) {
       let e_fac = max(0.2, 1.0 + delta) * max(0.2, 1.0 + delta) * (1.0 + b_err) * (1.0 + b_err);
-      let rn = rand_normal_approx(i * 1664525u + (ap.counts.w + t) * 1013904223u);
+      let seed_turn = i * 1664525u + (ap.counts.w + t) * 1013904223u;
+      let rn = rand_normal_approx(seed_turn);
+      let rn_y = rand_normal_approx(seed_turn + 2654435761u);
       u_det_gev = max(0.0, u0_gev * e_fac);
       u_quant_gev = u_det_gev * q_sig * rn;
       u_loss_gev = max(0.0, u_det_gev + u_quant_gev);
@@ -353,7 +355,15 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
       x = x_co + (x - x_co) * damp_t;
       px *= damp_t;
       y *= damp_t;
-      py *= damp_t;
+      // Physical vertical 1/gamma photon opening-angle recoil + weak ~1% skew-quadrupole x-y betatron coupling
+      // (prevents unphysical epsilon_y -> 0.000 collapse in high-radiation e-/e+ rings like LEP while preserving flat ribbon aspect!)
+      let kappa_xy = 0.004 * clamp(u_det_gev / max(1e-6, e0_gev) * 40.0, 0.0, 1.0);
+      let c_xy = cos(kappa_xy);
+      let s_xy = sin(kappa_xy);
+      let px_rot = c_xy * px - s_xy * (py * damp_t);
+      let py_rot = s_xy * px + c_xy * (py * damp_t) + (u_loss_gev / e0_gev) * (1.0 / gamma_r) * rn_y;
+      px = px_rot;
+      py = py_rot;
     }
     last_rad_ev = u_loss_gev * 1.0e9;
 
@@ -519,6 +529,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
   // Exact CERN LHC Design Report Vol. 1 FODO arc lattice: 248 cells * 107.5 m = 26,658.883 m,
   // L_q = 3.10 m, k = 0.0086 m^-2 -> mu ~ 91 deg/cell, beta_max = 182 m, D_x = 1.6 m!
   nFodoCells = 248,
+  bendingRadiusM = CERN_RING_CONSTANTS.bendingRadiusM,
   quadLengthM = 3.10,
   quadStrengthM2 = 0.0086,
   vRfMV = null, // Optional live override of species.vRfMV
@@ -580,6 +591,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
   const state = {
     species,
     nFodoCells: Math.max(4, Math.trunc(nFodoCells)),
+    bendingRadiusM: Number.isFinite(bendingRadiusM) && bendingRadiusM > 10 ? Number(bendingRadiusM) : CERN_RING_CONSTANTS.bendingRadiusM,
     quadLengthM,
     quadStrengthM2,
     vRfMV,
@@ -589,7 +601,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     enableRadDamping,
     enableSpaceCharge,
     stepSeed: 1,
-    lastFodo: computeFodoTuneQ(nFodoCells, CERN_RING_CONSTANTS.circumferenceM / nFodoCells, quadLengthM, quadStrengthM2),
+    lastFodo: computeFodoTuneQ(nFodoCells, CERN_RING_CONSTANTS.circumferenceM / nFodoCells, quadLengthM, Math.max(0.0, quadStrengthM2 * (1.0 + (Number(bRelErr) || 0.0)))),
     lastPhysicalTurnsPerDt: 1,
     lastTrackedTurnsPerStep: Math.max(1, Math.trunc(turnsPerStep))
   };
@@ -620,7 +632,9 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     const sp = opts.species || state.species;
     const nCells = Math.max(4, Math.trunc(opts.nFodoCells ?? state.nFodoCells));
     const C = CERN_RING_CONSTANTS.circumferenceM;
-    const rho = CERN_RING_CONSTANTS.bendingRadiusM;
+    const rho = Number.isFinite(opts.bendingRadiusM) && opts.bendingRadiusM > 10
+      ? Number(opts.bendingRadiusM)
+      : (Number.isFinite(state.bendingRadiusM) && state.bendingRadiusM > 10 ? Number(state.bendingRadiusM) : CERN_RING_CONSTANTS.bendingRadiusM);
     const lCell = C / nCells;
     const lQuad = opts.quadLengthM ?? state.quadLengthM;
     const kNom = Math.max(0.0, Number(opts.quadStrengthM2 ?? state.quadStrengthM2));

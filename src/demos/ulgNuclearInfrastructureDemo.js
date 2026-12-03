@@ -126,7 +126,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'I_p=0 · QI',
     summary: '5-field-period quasi-isodynamic stellarator (ZERO plasma current I_p = 0 MA → disruption-free steady-state!). Low helical ripple ε_eff = 0.8% minimizes neoclassical 1/ν loss.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 5.5, minorRadiusM: 0.85, elongationKappa: 1.95, triangularityDelta: 0.48,
-    fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.4,
+    fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, effectiveRippleEps: 0.008, electronDensity1e20: 1.0,
     auxHeatingMW: 26.0, initialCoreTempKev: 8.5, cutawayDeg: 250
   },
   {
@@ -164,9 +164,9 @@ export const NUCLEAR_PRESETS = Object.freeze([
   {
     id: 'lhc-pp-13tev',
     facility: 'accelerator',
-    name: 'LHC 13.6 TeV Proton–Proton Collider',
+    name: 'LHC 14 TeV Proton–Proton Collider',
     tag: 'p⁺+p⁺ · 8.33 T',
-    summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7 TeV proton bunches (γ ≈ 7,460) tracked through 248 thick-lens symplectic det(M)=1 FODO cells!',
+    summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7.0 TeV proton bunches (γ ≈ 7,463) tracked through 248 thick-lens symplectic det(M)=1 FODO cells!',
     species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
     collidingMode: true, cutawayDeg: 270
@@ -174,11 +174,11 @@ export const NUCLEAR_PRESETS = Object.freeze([
   {
     id: 'lep-electron-sync',
     facility: 'accelerator',
-    name: 'LEP 104 GeV e⁻/e⁺ Synchrotron Light',
+    name: 'LEP 104.5 GeV e⁻/e⁺ Synchrotron Light',
     tag: 'e⁻+e⁺ · γ⁴ RAD',
-    summary: 'Relativistic electrons & positrons (γ ≈ 203,000!) in the same 27 km ring lose >3,300 MeV/turn via exact Sands/Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!).',
-    species: ACCELERATOR_SPECIES.ELECTRON, circumferenceM: 26658.883, bendingRadiusM: 3096.0,
-    dipoleFieldT: 0.112, quadGradientTM: 4.5, rfVoltageMV: 3500.0, dipoleQuenchFrac: 0.0,
+    summary: 'Relativistic electrons & positrons (γ ≈ 204,500!) in the same 27 km tunnel (ρ = 3,096.2 m, B = 0.1126 T) lose 3,410 MeV/turn via exact Sands/Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!).',
+    species: ACCELERATOR_SPECIES.ELECTRON, circumferenceM: 26658.883, bendingRadiusM: 3096.175,
+    dipoleFieldT: 0.1126, quadGradientTM: 4.5, rfVoltageMV: 4200.0, dipoleQuenchFrac: 0.0,
     collidingMode: true, cutawayDeg: 270
   },
   {
@@ -209,7 +209,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     name: 'RBMK-1000 Nominal Steam Cycle (3,200 MWth)',
     tag: 'IAPWS-97 FVM',
     summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Unified 10×10×10 2-Group Implicit Neutronics + IAPWS-97 70-bar FVM Steam + Kirchhoff–Love Zr-2.5%Nb pressure tubes! Raise or lower control rods and monitor live 3D SKALA flux & void.',
-    rodInsertionFrac: 0.64, coolantPumpFlowFrac: 1.0, condenserTempK: 310.0,
+    rodInsertionFrac: 0.56, uspInsertionFrac: 0.45, coolantPumpFlowFrac: 1.0, condenserTempK: 310.0,
     initialPowerMW: 3200.0, initialXenonNorm: 0.55, initialVoidFrac: 0.18, initialFuelTempK: 920.0,
     autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
@@ -297,10 +297,10 @@ const FACILITY_META = Object.freeze({
     hint: 'Drag: Orbit · Pinch/Wheel: Zoom · 248-Cell Thick-Lens Symplectic FODO (26.66 km) + Nb SRF + W Collimator',
     presetsTitle: 'Collider & Synchrotron Modes',
     controlsTitle: 'FODO Lattice, RF & Species',
-    scope1Title: 'Transverse Beam (x, y) & 22 mm Aperture',
+    scope1Title: 'Transverse Beam (x, y) & Beam Aperture',
     scope2Title: 'Beam Survival & Sands/Larmor γ⁴ Sync Loss',
     scope1Legend: [
-      ['#38bdf8', 'Bunch 1'], ['#f472b6', 'Bunch 2'], ['#fb923c', 'Scraped (22mm)']
+      ['#38bdf8', 'Bunch 1'], ['#f472b6', 'Bunch 2'], ['#fb923c', 'Scraped (Wall)']
     ],
     scope2Legend: [['#38bdf8', 'Survival %'], ['#facc15', 'Sync Loss'], ['#56f0b8', 'RMS Emittance']]
   },
@@ -592,12 +592,13 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
   ctx.beginPath(); ctx.moveTo(cx - rad - 10, cy); ctx.lineTo(cx + rad + 10, cy);
   ctx.moveTo(cx, cy - rad - 10); ctx.lineTo(cx, cy + rad + 10); ctx.stroke();
 
+  const apMm = Math.max(5, Number(tel.pipeApertureMm) || 22);
   if (sample && sample.length >= ACCELERATOR_PARTICLE_STRIDE_FLOATS) {
     // Canonical UnifiedBeamParticle layout (12 floats):
     //   [x_m, px, y_m, py, z_m, delta, s_ring, alive, turns, stepLostJ, radEv, cumLostJ]
     // Counter-rotating rings: Beam 1 = even index (i & 1 === 0, +s), Beam 2 = odd index (i & 1 === 1, -s)!
     const n = Math.floor(sample.length / ACCELERATOR_PARTICLE_STRIDE_FLOATS);
-    const rPipe = 0.022;
+    const rPipe = apMm * 1e-3;
     for (let i = 0; i < n; i += 1) {
       const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
       const dxNorm = Math.max(-1.15, Math.min(1.15, sample[o + 0] / rPipe));
@@ -611,7 +612,7 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
     }
   }
   ctx.fillStyle = light ? '#334155' : '#94a3b8'; ctx.font = '9px ui-monospace, monospace';
-  ctx.fillText(`Beam Pipe Aperture (Surv ${(tel.beamSurvivalFrac * 100).toFixed(0)}%)`, 8, 12);
+  ctx.fillText(`±${Math.round(apMm)} mm Aperture (Surv ${(tel.beamSurvivalFrac * 100).toFixed(0)}%)`, 8, 12);
 }
 
 function drawMultiTraceScope(canvas, seriesList, yLabel, thresholdY = null, thresholdLabel = '') {
@@ -992,15 +993,18 @@ export async function bootNuclearInfrastructureDemo() {
     const prevSt = session?.getStateParams?.() || {};
     const nextCfg = { ...basePreset, ...prevSt, ...patch, facility: activeFacility };
     if (activeFacility === 'accelerator' && patch.species !== undefined) {
+      const prevSp = String(prevSt.species || basePreset.species || '').toLowerCase();
       const nextSp = String(patch.species).toLowerCase();
-      if (nextSp === ACCELERATOR_SPECIES.ELECTRON && (nextCfg.dipoleFieldT || 0) > 1.0) {
-        nextCfg.dipoleFieldT = 0.112;
-        nextCfg.quadGradientTM = 4.5;
-        nextCfg.rfVoltageMV = 3500.0;
-      } else if (nextSp !== ACCELERATOR_SPECIES.ELECTRON && (nextCfg.dipoleFieldT || 0) < 1.0) {
-        nextCfg.dipoleFieldT = 8.33;
-        nextCfg.quadGradientTM = 220.0;
-        nextCfg.rfVoltageMV = 16.0;
+      const wasLepton = prevSp === ACCELERATOR_SPECIES.ELECTRON;
+      const isLepton = nextSp === ACCELERATOR_SPECIES.ELECTRON;
+      if (isLepton !== wasLepton) {
+        const defs = isLepton
+          ? { bendingRadiusM: 3096.175, dipoleFieldT: 0.1126, quadGradientTM: 4.5, rfVoltageMV: 4200.0 }
+          : { bendingRadiusM: 2803.95, dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0 };
+        if (patch.bendingRadiusM === undefined) nextCfg.bendingRadiusM = defs.bendingRadiusM;
+        if (patch.dipoleFieldT === undefined) nextCfg.dipoleFieldT = defs.dipoleFieldT;
+        if (patch.quadGradientTM === undefined) nextCfg.quadGradientTM = defs.quadGradientTM;
+        if (patch.rfVoltageMV === undefined) nextCfg.rfVoltageMV = defs.rfVoltageMV;
       }
     }
     const oldSess = session;
@@ -1133,18 +1137,19 @@ export async function bootNuclearInfrastructureDemo() {
         makeSlider('3D Twisted Cutaway Arc', 'cutaway', 90, 360, 10, cutawayDeg, (v) => `${Math.round(v)}°`, (v) => { cutawayDeg = v; })
       );
     } else if (activeFacility === 'accelerator') {
+      const isLepton = String(st.species || '').toLowerCase() === ACCELERATOR_SPECIES.ELECTRON;
       controlsMountEl.append(
         makeSelect('Beam Particle Species', 'species', [
           [ACCELERATOR_SPECIES.PROTON, 'Protons (p⁺ + p⁺ · 938 MeV)'],
           [ACCELERATOR_SPECIES.ELECTRON, 'Electrons / Positrons (e⁻ + e⁺ · γ⁴)'],
           [ACCELERATOR_SPECIES.LEAD208, 'Lead-208 Ions (²⁰⁸Pb⁸²⁺ · Gate 1)']
         ], st.species, (v) => rebuildActiveSessionWithPatch({ species: v })),
-        makeSlider('Superconducting Dipole B', 'bdip', 0, 14, 0.05, st.dipoleFieldT, (v) => `${v.toFixed(2)} T`, (v) => {
+        makeSlider('Dipole Field B', 'bdip', 0, isLepton ? 0.5 : 14, isLepton ? 0.0002 : 0.01, st.dipoleFieldT, (v) => `${isLepton || v < 1.0 ? v.toFixed(4) : v.toFixed(2)} T`, (v) => {
           operatorTargetFieldT = v;
           session.setRuntimeParams({ dipoleFieldT: v });
         }),
-        makeSlider('FODO Quadrupole G (Focus)', 'quad', 0, 360, 5, st.quadGradientTM, (v) => `${Math.round(v)} T/m`, (v) => session.setRuntimeParams({ quadGradientTM: v })),
-        makeSlider('Nb RF Cavity Voltage', 'vrf', 0, 3500, 10, st.rfVoltageMV, (v) => `${Math.round(v)} MV`, (v) => session.setRuntimeParams({ rfVoltageMV: v })),
+        makeSlider('FODO Quadrupole G (Focus)', 'quad', 0, isLepton ? 15 : 360, isLepton ? 0.25 : 5, st.quadGradientTM, (v) => `${isLepton || v < 20 ? v.toFixed(1) : Math.round(v)} T/m`, (v) => session.setRuntimeParams({ quadGradientTM: v })),
+        makeSlider('Nb RF Cavity Voltage', 'vrf', 0, 4500, 2, st.rfVoltageMV, (v) => `${Math.round(v)} MV`, (v) => session.setRuntimeParams({ rfVoltageMV: v })),
         makeSlider('Dipole Magnet Quench', 'quench', 0, 100, 2, Math.round(st.dipoleQuenchFrac * 100), (v) => `${Math.round(v)}%`, (v) => session.setRuntimeParams({ dipoleQuenchFrac: v / 100 })),
         makeCheckbox('Counter-Rotating Collisions (IP1/IP2)', 'collide', st.collidingMode, (v) => session.setRuntimeParams({ collidingMode: v }))
       );
@@ -1187,7 +1192,7 @@ export async function bootNuclearInfrastructureDemo() {
           const arChk = document.getElementById('ctrl-auto-reg');
           if (arChk) arChk.checked = false;
         }),
-        makeSlider('Bottom Short Rods (USP)', 'usp-rods', 0, 100, 2, Math.round((st.uspRodIns ?? 0.28) * 100), (v) => `${Math.round(v)}%`, (v) => {
+        makeSlider('Bottom Short Rods (USP)', 'usp-rods', 0, 100, 1, Math.round((st.uspRodIns ?? 0.28) * 100), (v) => `${Math.round(v)}%`, (v) => {
           session.setRuntimeParams({ uspInsertionFrac: v / 100 });
         }),
         makeCheckbox('Auto Power Regulator (LAC-LAR / AR)', 'auto-reg', st.autoRegulatorEnabled, (v) => session.setRuntimeParams({ autoRegulatorEnabled: v })),
@@ -1201,13 +1206,30 @@ export async function bootNuclearInfrastructureDemo() {
     } else if (activeFacility === 'msr') {
       const btnRow = document.createElement('div'); btnRow.className = 'btn-row';
       const blkBtn = document.createElement('button');
-      blkBtn.type = 'button'; blkBtn.id = 'btn-msr-blackout'; blkBtn.className = 'hdr-btn amber-btn';
-      blkBtn.textContent = '⚡ Blackout';
-      blkBtn.addEventListener('click', () => { session.triggerStationBlackout(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
+      blkBtn.type = 'button'; blkBtn.id = 'btn-msr-blackout'; blkBtn.className = st.stationBlackout ? 'hdr-btn' : 'hdr-btn amber-btn';
+      blkBtn.textContent = st.stationBlackout ? '⚡ Restore Power' : '⚡ Blackout';
+      blkBtn.addEventListener('click', () => {
+        if (session.getStateParams().stationBlackout) {
+          session.setRuntimeParams({ stationBlackout: false, freezePlugCoolingOn: true, pumpFlowFrac: 1.0 });
+        } else {
+          session.triggerStationBlackout();
+        }
+        rebuildControlsUi();
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
+      });
       const drainBtn = document.createElement('button');
-      drainBtn.type = 'button'; drainBtn.id = 'btn-msr-drain'; drainBtn.className = 'hdr-btn danger-btn';
-      drainBtn.textContent = '🔥 Melt Freeze Plug';
-      drainBtn.addEventListener('click', () => { session.triggerFreezePlugDrain(); rebuildControlsUi(); updateTelemetryUi(session.getTelemetry(), { recordHistory: false }); });
+      const blowerOn = st.freezePlugCoolingOn !== false;
+      drainBtn.type = 'button'; drainBtn.id = 'btn-msr-drain'; drainBtn.className = blowerOn ? 'hdr-btn danger-btn' : 'hdr-btn';
+      drainBtn.textContent = blowerOn ? '🔥 Melt Freeze Plug' : '❄ Refreeze Plug';
+      drainBtn.addEventListener('click', () => {
+        if (session.getStateParams().freezePlugCoolingOn !== false) {
+          session.triggerFreezePlugDrain();
+        } else {
+          session.setRuntimeParams({ freezePlugCoolingOn: true });
+        }
+        rebuildControlsUi();
+        updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
+      });
       btnRow.append(blkBtn, drainBtn);
 
       controlsMountEl.append(
@@ -1509,13 +1531,16 @@ export async function bootNuclearInfrastructureDemo() {
           chip.dataset.state = 'stable';
         }
       }
+      const apMmDisp = Math.round(Number(tel.pipeApertureMm) || 22);
+      setT('scope1-title', `Transverse Beam (x, y) & ±${apMmDisp} mm Aperture`);
+      const bFmt = tel.effectiveDipoleT < 1 ? tel.effectiveDipoleT.toFixed(4) : tel.effectiveDipoleT.toFixed(2);
       setKvRows([
         ['Beam Species', tel.speciesLabel],
         ['Beam Energy / √s', `${tel.beamEnergyTeV >= 1 ? `${tel.beamEnergyTeV.toFixed(2)} TeV` : `${tel.beamEnergyGeV.toFixed(1)} GeV`} · √s=${tel.comEnergyTeV.toFixed(2)} TeV`],
         ['Lorentz γ / β', `γ = ${Math.round(tel.gamma).toLocaleString()} · β = ${tel.beta.toFixed(6)}`],
-        ['Magnetic Rigidity Bρ', `${tel.rigidityTm.toFixed(1)} T·m (B=${tel.effectiveDipoleT.toFixed(2)} T)`],
+        ['Magnetic Rigidity Bρ', `${tel.rigidityTm.toFixed(1)} T·m (B=${bFmt} T)`],
         ['Larmor ΔE / Turn', `${tel.syncLossMeVPerTurn >= 1 ? `${tel.syncLossMeVPerTurn.toFixed(1)} MeV` : `${(tel.syncLossMeVPerTurn * 1e3).toFixed(2)} keV`} (${tel.syncPowerMW.toFixed(2)} MW)`],
-        ['FODO Tune Q_β / G', `Q_β=${tel.betatronTuneQ.toFixed(2)} · G=${tel.quadGradientTM.toFixed(0)} T/m`],
+        ['FODO Tune Q_β / G', `Q_β=${tel.betatronTuneQ.toFixed(2)} · G=${tel.quadGradientTM < 20 ? tel.quadGradientTM.toFixed(1) : Math.round(tel.quadGradientTM)} T/m`],
         ['IP Luminosity ℒ', tel.effectiveLuminosityCm2S > 0 ? `${tel.effectiveLuminosityCm2S.toExponential(2)} cm⁻²s⁻¹` : '0 (No Collisions)'],
         ['Stored Beam Energy', `${tel.storedEnergyMJ.toFixed(1)} MJ · f_rev=${(tel.fRevHz / 1e3).toFixed(2)} kHz`],
         ['GPU Beam Survival', `${(tel.beamSurvivalFrac * 100).toFixed(1)}% (Turns ${tel.meanTurns.toFixed(1)})`],

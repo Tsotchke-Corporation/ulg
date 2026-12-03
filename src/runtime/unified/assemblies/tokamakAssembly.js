@@ -209,10 +209,10 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'tokamak-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const divertorAreaM2 = Math.max(8.0, 18.0 * (R0 / 6.2));
-  // Universal Poloidal-Neoclassical Gyro-Bohm cross-field diffusivity (1 / (B_tor^2 * B_pol), ZERO per-preset hacks!):
-  // B_pol = mu_0 * I_p / (2 * pi * a * sqrt(kappa)) governs banana orbit width w_b ~ rho_pol while B_tor^2 governs Gyro-Bohm drift!
+  // Universal Gyro-Bohm + Poloidal-Neoclassical cross-field diffusivity (1 / (sqrt(a) * B_tor^2 * B_pol^0.65), ZERO per-preset hacks!):
+  // Incorporates physical radial gradient-length scaling alongside B_tor^2 Gyro-Bohm & I_p banana-width pinch!
   const bPolRefT = Math.max(0.25, (0.2 * ipInitRefMA) / (a0 * Math.sqrt(Math.max(1.0, kappa))));
-  const kappaPerpBase = 32.0 / (bInitRefT * bInitRefT * bPolRefT);
+  const kappaPerpBase = 44.0 / (Math.sqrt(Math.max(0.25, a0)) * bInitRefT * bInitRefT * Math.pow(bPolRefT, 0.65));
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const initPolScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
@@ -460,7 +460,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
     const polScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
     const bPolLiveT = Math.max(0.25, (0.2 * Math.max(0.1, params.plasmaCurrentMA)) / (a0 * Math.sqrt(Math.max(1.0, kappa))));
-    const kappaPerpLive = 32.0 / (bInitRefT * bInitRefT * bPolLiveT);
+    const kappaPerpLive = 44.0 / (Math.sqrt(Math.max(0.25, a0)) * bInitRefT * bInitRefT * Math.pow(bPolLiveT, 0.65));
     const kPerpMhd = kappaPerpLive + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
     // Real vacuum vessel structural pressure: atmospheric + plasma kinetic + live Faraday eddy-current Lorentz load (TF coils carry static B^2/2mu0!)
     const iEddyAbsA = Math.abs(scPrev.currents[nCoils] || 0);

@@ -48,24 +48,33 @@ export function resolveUnifiedSpecies(speciesInput) {
 
 export function createAcceleratorUnifiedAssembly(device, options = {}) {
   const spBase = resolveUnifiedSpecies(options.species);
-  const bDesignT = Math.max(0.05, Number.isFinite(options.dipoleFieldT) ? options.dipoleFieldT : spBase.bNomT);
-  const designEnergyGeV = Math.max(
-    spBase.restMassGeV * 1.2,
-    0.299792458 * spBase.chargeZ * bDesignT * CERN_RING_CONSTANTS.bendingRadiusM
-  );
-  const spObj = Object.freeze({
-    ...spBase,
-    bNomT: bDesignT,
-    beamEnergyGeV: designEnergyGeV
-  });
+  const initBendingRadiusM = Number.isFinite(options.bendingRadiusM) && options.bendingRadiusM > 10
+    ? Number(options.bendingRadiusM)
+    : CERN_RING_CONSTANTS.bendingRadiusM;
+  const bCmdInitT = Number.isFinite(options.dipoleFieldT)
+    ? Math.max(0.0, Number(options.dipoleFieldT))
+    : spBase.bNomT;
+  const bDesignT = bCmdInitT > 1e-4 ? bCmdInitT : spBase.bNomT;
+  const buildSpObj = (rhoM) => {
+    const pGeV = 0.299792458 * spBase.chargeZ * bDesignT * rhoM;
+    const designEnergyGeV = Math.hypot(spBase.restMassGeV, pGeV);
+    return Object.freeze({
+      ...spBase,
+      bNomT: bDesignT,
+      bendingRadiusM: rhoM,
+      beamEnergyGeV: designEnergyGeV
+    });
+  };
+  let spObj = buildSpObj(initBendingRadiusM);
   const quadLenM = spObj.quadLengthM || CERN_RING_CONSTANTS.quadLengthM;
   // Exact magnetic rigidity B_rho = B * rho (T*m) & universal 90-degree FODO focal strength 1/f = sqrt(2)/(L_cell/2)!
-  const bRhoTM = bDesignT * CERN_RING_CONSTANTS.bendingRadiusM;
+  let bRhoTM = bDesignT * initBendingRadiusM;
   const fodo90K = Math.SQRT2 / (0.5 * CERN_RING_CONSTANTS.fodoCellLengthM * quadLenM);
   const nomQuadGradTM = fodo90K * bRhoTM;
   const params = {
     species: spObj,
-    dipoleFieldT: bDesignT,
+    bendingRadiusM: initBendingRadiusM,
+    dipoleFieldT: bCmdInitT,
     quadGradientTM: Number.isFinite(options.quadGradientTM) ? options.quadGradientTM : nomQuadGradTM,
     rfVoltageMV: Number.isFinite(options.rfVoltageMV) ? options.rfVoltageMV : spObj.vRfMV,
     dipoleQuenchFrac: Number.isFinite(options.dipoleQuenchFrac) ? options.dipoleQuenchFrac : 0.0,
@@ -92,17 +101,17 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([pipeCollarSpec, collimatorSpec]));
 
-  // 2. Real Coupled NbTi LHC Dipole Superconducting Circuit (11,850 A nominal at 1.9 K superfluid He-II!)
-  const iNomA = 11850.0 * (params.dipoleFieldT / Math.max(0.05, spObj.bNomT));
+  // 2. Real Coupled Dipole Circuit scaled proportionally to magnetic field B (11,850 A at 8.33 T LHC, ~160 A at 0.1126 T LEP!)
+  const dipoleCoilCfg = {
+    name: 'Dipole-Sector-12', turns: 40, radiusM: 0.65, pos: [0, 0, 0], normal: [0, 1, 0],
+    currentA: 11850.0 * (params.dipoleFieldT / 8.33), tcK: 9.2, bc2T: 14.5, jc0AM2: 2.8e9, crossSectionM2: 0.008,
+    massKg: 1200, tInitK: params.dipoleQuenchFrac > 0.05 ? 14.0 : 1.9, tBathK: 1.9,
+    bLocalT: Math.max(0.0, params.dipoleFieldT), rDumpOhm: 0.08
+  };
   const scCircuit = createCoupledScEddyCircuit({
     smoothingRadiusM: 0.12,
     coils: [
-      {
-        name: 'Dipole-Sector-12', turns: 40, radiusM: 0.65, pos: [0, 0, 0], normal: [0, 1, 0],
-        currentA: iNomA, tcK: 9.2, bc2T: 14.5, jc0AM2: 2.8e9, crossSectionM2: 0.008,
-        massKg: 1200, tInitK: params.dipoleQuenchFrac > 0.05 ? 14.0 : 1.9, tBathK: 1.9,
-        bLocalT: Math.max(0.1, params.dipoleFieldT), rDumpOhm: 0.08
-      },
+      dipoleCoilCfg,
       {
         name: 'Collar-316LN-Eddy', turns: 1, radiusM: 0.60, pos: [0, 0, 0], normal: [0, 1, 0],
         currentA: 0, isEddy: true, crossSectionM2: 0.04, massKg: 2400, tInitK: 300.0
@@ -142,14 +151,16 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'accel-dag' });
+  const initBRelErr = Math.max(-1.0, ((bCmdInitT * Math.max(0.0, 1.0 - params.dipoleQuenchFrac)) - bDesignT) / Math.max(1e-4, bDesignT));
   const accOp = createRelativisticAcceleratorOpticsOperator(world, {
     species: spObj,
     nFodoCells: CERN_RING_CONSTANTS.nFodoCells,
+    bendingRadiusM: params.bendingRadiusM,
     quadLengthM: quadLenM,
     quadStrengthM2: initK,
     vRfMV: params.rfVoltageMV,
     turnsPerStep: 2,
-    bRelErr: -params.dipoleQuenchFrac,
+    bRelErr: initBRelErr,
     enableApertureLoss: params.enableApertureLoss,
     enableRadDamping: true,
     enableSpaceCharge: true
@@ -173,10 +184,11 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   let lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
 
   function computeLiveDipoleT(sc) {
-    const scRatio = iNomA > 1 ? Math.abs(sc.currents[0]) / iNomA : 1.0;
+    const bCmd = Math.max(0.0, Number(params.dipoleFieldT) || 0.0);
+    const bFromCurrent = (Math.abs(sc.currents[0] || 0) / 11850.0) * 8.33;
     // Non-compounding single quench ratio: takes whichever drop is larger (circuit decay vs manual quench)!
-    const effRatio = Math.min(scRatio, Math.max(0.0, 1.0 - params.dipoleQuenchFrac));
-    return params.dipoleFieldT * effRatio;
+    const bQuenchCap = bCmd * Math.max(0.0, 1.0 - Math.max(0.0, Math.min(1.0, params.dipoleQuenchFrac || 0)));
+    return Math.min(bFromCurrent, bQuenchCap);
   }
 
   function buildTel(aTel, sTel, sc) {
@@ -344,7 +356,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       cryoCoolingW: cryoW
     });
     const bLive = computeLiveDipoleT(sc);
-    const bRelErr = (bLive - spObj.bNomT) / Math.max(0.05, spObj.bNomT);
+    const bRelErr = Math.max(-1.0, (bLive - spObj.bNomT) / Math.max(1e-4, spObj.bNomT));
 
     // Real 2-way energy-conserving coupling: exact non-overlapping delta of cumulative GPU scraped macro-bunch energy;
     // prevConsumedCollimatorJ advances ONLY by energy actually delivered into the W jaw (ZERO discarded dump energy!)
@@ -357,6 +369,8 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     prevConsumedCollimatorJ += scrapeHeatWM2 * jawAreaM2 * dt;
 
     accOp.setParams({
+      species: spObj,
+      bendingRadiusM: params.bendingRadiusM,
       quadStrengthM2: quadKFromGradient(params.quadGradientTM),
       vRfMV: params.rfVoltageMV,
       bRelErr,
@@ -384,6 +398,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     triggerMagnetQuench() {
       params.dipoleQuenchFrac = Math.max(0.08, params.dipoleQuenchFrac);
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 14.0);
+      scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
       lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     triggerCoilQuench() {
@@ -393,13 +408,29 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       params.dipoleQuenchFrac = 0.0;
       params.cryoCoolPowerFrac = 1.0;
       scCircuit.temps[0] = 1.9;
-      scCircuit.currents[0] = iNomA;
+      scCircuit.currents[0] = 11850.0 * (Math.max(0.0, Number(params.dipoleFieldT) || 0.0) / 8.33);
       scCircuit.quenchFracs[0] = 0.0;
       scCircuit.currents[1] = 0.0;
       lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     setParams(patch = {}) {
-      Object.assign(params, patch);
+      for (const [k, v] of Object.entries(patch)) {
+        if (k === 'bendingRadiusM' || k === 'dipoleFieldT' || k === 'species') continue;
+        params[k] = v;
+      }
+      if (patch.bendingRadiusM !== undefined && Number.isFinite(patch.bendingRadiusM) && Number(patch.bendingRadiusM) > 10) {
+        params.bendingRadiusM = Number(patch.bendingRadiusM);
+        spObj = buildSpObj(params.bendingRadiusM);
+        params.species = spObj;
+        bRhoTM = bDesignT * params.bendingRadiusM;
+      }
+      if (patch.dipoleFieldT !== undefined && Number.isFinite(patch.dipoleFieldT)) {
+        params.dipoleFieldT = Math.max(0.0, Number(patch.dipoleFieldT));
+        dipoleCoilCfg.bLocalT = params.dipoleFieldT;
+        if ((scCircuit.quenchFracs[0] || 0) <= 0.05 && (params.dipoleQuenchFrac || 0) <= 0.02 && scCircuit.temps[0] < dipoleCoilCfg.tcK) {
+          scCircuit.currents[0] = 11850.0 * (params.dipoleFieldT / 8.33);
+        }
+      }
       lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
     },
     getStateParams: () => ({ ...params }),

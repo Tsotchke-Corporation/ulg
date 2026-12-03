@@ -860,6 +860,8 @@ export function createSphPhaseScene(container, {
   // 16.7, identical 466,033-triangle output, n=15. Pass false to force the
   // dense gather; the splat also falls back to it internally on any refusal.
   sourceLocalRenderField = true,
+  nativeRenderFieldMaxTotalCells = null,
+  nativeMarchingCubesVertexRowsByteBudget = null,
   residentSurfaceDrawOverlay = SPH_RESIDENT_SURFACE_DRAW_OVERLAY_MODE_DEFAULT,
   residentSurfaceDrawDiagnosticMode = 'auto',
   backgroundColor = SPH_SCENE_BACKGROUND_COLOR_DEFAULT,
@@ -8170,7 +8172,12 @@ export function createSphPhaseScene(container, {
       execution?.nextParticleUploads?.sphParticleUpload?.stateBuffer,
       execution?.nextParticleUploads?.sphParticleUpload?.thermoBuffer,
       execution?.nextParticleUploads?.sphParticleUpload?.identityBuffer,
+      execution?.nextParticleUploads?.sphParticleUpload?.dispersedMediumOpticsBuffer,
+      execution?.nextParticleUploads?.sphParticleUpload?.materialPropertyBankWarmInputBuffer,
+      execution?.nextParticleUploads?.sphParticleUpload?.materialPropertyBankParticleSizeBuffer,
       execution?.nextParticleUploads?.mlsMpmParticleUpload?.mechanicsBuffer,
+      execution?.nextParticleUploads?.mlsMpmParticleUpload?.materialPropertyBankWarmInputBuffer,
+      execution?.nextParticleUploads?.mlsMpmParticleUpload?.materialPropertyBankParticleSizeBuffer,
       ...residentProductMassBuffers(execution?.nextParticleUploads?.residentProductMass),
       ...residentProductMassBuffers(execution?.nextResidentProductMass),
       ...activeGridPlanBuffers(execution?.nextParticleUploads?.activeGridDispatchPlanHint),
@@ -8178,7 +8185,12 @@ export function createSphPhaseScene(container, {
       execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.stateBuffer,
       execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.thermoBuffer,
       execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.identityBuffer,
+      execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.dispersedMediumOpticsBuffer,
+      execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.materialPropertyBankWarmInputBuffer,
+      execution?.finalStep?.nextParticleUploads?.sphParticleUpload?.materialPropertyBankParticleSizeBuffer,
       execution?.finalStep?.nextParticleUploads?.mlsMpmParticleUpload?.mechanicsBuffer,
+      execution?.finalStep?.nextParticleUploads?.mlsMpmParticleUpload?.materialPropertyBankWarmInputBuffer,
+      execution?.finalStep?.nextParticleUploads?.mlsMpmParticleUpload?.materialPropertyBankParticleSizeBuffer,
       ...residentProductMassBuffersFromStep(execution?.finalStep),
       ...(execution?.retainedSteps || []).flatMap((step) => residentProductMassBuffersFromStep(step)),
       ...schroederGasCellImportBuffersFromStep(execution?.finalStep),
@@ -28343,7 +28355,8 @@ fn main(
   function createRenderFieldSurfaceTableForBatches(batches, {
     maxResolution = RESIDENT_RENDER_FIELD_MAX_RESOLUTION,
     minResolution = null,
-    maxStorageBufferBindingSize = null
+    maxStorageBufferBindingSize = null,
+    maxTotalFieldCells = null
   } = {}) {
     const activeStorageLimit = Number(
       maxStorageBufferBindingSize
@@ -28351,16 +28364,26 @@ fn main(
       ?? globalThis.__ulgPeerComputeCapabilities?.webgpu?.maxStorageBufferBindingSizeBytes
       ?? 0
     );
+    const capabilityMaxTotalFieldCells = Number(
+      maxTotalFieldCells
+      ?? nativeRenderFieldMaxTotalCells
+      ?? globalThis.__ulgPeerComputeCapabilities?.recommendedRenderFieldMaxTotalCells
+      ?? 0
+    );
     const batchCount = Math.max(1, Array.isArray(batches) ? batches.length : 1);
     const accumBytesPerCell = 15 * Uint32Array.BYTES_PER_ELEMENT;
     const storageLimitMaxResolution = Number.isFinite(activeStorageLimit) && activeStorageLimit >= accumBytesPerCell * 8
       ? Math.max(2, Math.floor(Math.cbrt(Math.max(8, Math.floor((activeStorageLimit * 0.85) / accumBytesPerCell / batchCount)))))
       : RESIDENT_RENDER_FIELD_MAX_RESOLUTION;
+    const totalCellBudgetMaxResolution = Number.isFinite(capabilityMaxTotalFieldCells) && capabilityMaxTotalFieldCells >= 8
+      ? Math.max(2, Math.floor(Math.cbrt(Math.max(8, Math.floor(capabilityMaxTotalFieldCells / batchCount)))))
+      : RESIDENT_RENDER_FIELD_MAX_RESOLUTION;
     const resolvedMaxResolution = Math.max(
       2,
       Math.min(
         Math.round(Number(maxResolution) || RESIDENT_RENDER_FIELD_MAX_RESOLUTION),
-        storageLimitMaxResolution
+        storageLimitMaxResolution,
+        totalCellBudgetMaxResolution
       )
     );
     // GPU-resident marching cubes can afford far denser fields than the
@@ -33719,27 +33742,53 @@ fn main(
         device?.limits?.maxStorageBufferBindingSize
         ?? deviceResult?.device?.limits?.maxStorageBufferBindingSize
       );
+      const activeCapabilities = globalThis.__ulgPeerComputeCapabilities || null;
       const capabilityMcBudget = Number(
-        globalThis.__ulgPeerComputeCapabilities?.recommendedMarchingCubesVertexBudgetBytes
+        nativeMarchingCubesVertexRowsByteBudget
+        ?? activeCapabilities?.recommendedMarchingCubesVertexBudgetBytes
+      );
+      const capabilityTotalFieldCells = Number(
+        nativeRenderFieldMaxTotalCells
+        ?? activeCapabilities?.recommendedRenderFieldMaxTotalCells
+      );
+      const isSingleDeviceMobileProfile = Boolean(
+        activeCapabilities?.singleDeviceMobileMode
+        || activeCapabilities?.compactMobileGpuMode
+        || activeCapabilities?.isMobile
       );
       const rawRequestedNativeMcBudget = Math.max(
         SPH_GPU_RENDER_SURFACE_VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT,
         Math.round(
           Number(nativeMarchingCubesMaxVertexRowsBufferByteLength)
-          || (Number.isFinite(capabilityMcBudget) && capabilityMcBudget > 0 ? capabilityMcBudget : 0)
           || SPH_NATIVE_MARCHING_CUBES_VERTEX_ROWS_BYTE_BUDGET_DEFAULT
         )
       );
+      // Apply capability/launch-param MC clamping strictly on mobile single-device
+      // profiles or explicit launch-param overrides so desktop workstations/laptops
+      // keep the full 256 MB default budget and honor explicit caller overrides.
+      const explicitLaunchMcBudget = Number(nativeMarchingCubesVertexRowsByteBudget);
+      const capabilityClampedMcBudget =
+        Number.isFinite(explicitLaunchMcBudget) && explicitLaunchMcBudget > 0
+          ? Math.min(rawRequestedNativeMcBudget, Math.floor(explicitLaunchMcBudget))
+          : (isSingleDeviceMobileProfile && Number.isFinite(capabilityMcBudget) && capabilityMcBudget > 0
+              ? Math.min(rawRequestedNativeMcBudget, Math.floor(capabilityMcBudget))
+              : rawRequestedNativeMcBudget);
       const mobileConservativeCap =
-        Number.isFinite(activeDeviceStorageLimit)
-        && activeDeviceStorageLimit > 0
-        && activeDeviceStorageLimit <= 134_217_728
-          ? Math.floor(activeDeviceStorageLimit * 0.5)
-          : activeDeviceStorageLimit;
+        Number.isFinite(activeDeviceStorageLimit) && activeDeviceStorageLimit > 0
+          ? (isSingleDeviceMobileProfile
+              ? Math.min(32 * 1024 * 1024, Math.floor(activeDeviceStorageLimit * 0.35))
+              : (activeDeviceStorageLimit <= 134_217_728
+                  ? Math.floor(activeDeviceStorageLimit * 0.5)
+                  : activeDeviceStorageLimit))
+          : (isSingleDeviceMobileProfile ? 32 * 1024 * 1024 : null);
       const requestedNativeMarchingCubesMaxVertexRowsBufferByteLength =
         Number.isFinite(mobileConservativeCap) && mobileConservativeCap > 0
-          ? Math.min(rawRequestedNativeMcBudget, Math.floor(mobileConservativeCap))
-          : rawRequestedNativeMcBudget;
+          ? Math.min(capabilityClampedMcBudget, Math.floor(mobileConservativeCap))
+          : capabilityClampedMcBudget;
+      const requestedNativeRenderFieldMaxTotalCells =
+        Number.isFinite(capabilityTotalFieldCells) && capabilityTotalFieldCells >= 8
+          ? Math.floor(capabilityTotalFieldCells)
+          : (isSingleDeviceMobileProfile ? 280_000 : undefined);
       const requestedNativeMarchingCubesMaxResolution = Math.max(
         2,
         Math.min(
@@ -34053,6 +34102,7 @@ fn main(
           maxVertexRowsBufferByteLength: requestedNativeMarchingCubesMaxVertexRowsBufferByteLength,
           maxStorageBufferBindingSize: activeDeviceStorageLimit,
           maxResolution: requestedNativeMarchingCubesMaxResolution,
+          maxTotalFieldCells: requestedNativeRenderFieldMaxTotalCells,
           vertexRowsBudgetEnforcedByExtraction: true
         })
         : null;
@@ -34068,7 +34118,8 @@ fn main(
           // Use the whole vertex-rows budget: the budgeted resolution is a
           // memory bound, and the CPU-era base resolutions (16-18) are far
           // below what the GPU path renders smoothly.
-          minResolution: nativeMarchingCubesSurfaceTableMaxResolution
+          minResolution: nativeMarchingCubesSurfaceTableMaxResolution,
+          maxTotalFieldCells: requestedNativeRenderFieldMaxTotalCells
         })
         : residentSurfaceTable;
       const nativeMarchingCubesSurfaceTableBudgetStatus = useNativeMarchingCubesSurfaceTableBudget
@@ -39002,9 +39053,24 @@ fn main(
           : null;
       const effectiveWorkerFieldRes = workerOwnedIsosurfaceSurfaceTable?.descriptors?.[0]?.resolution
         ?? SPH_WORKER_OWNED_ISOSURFACE_FIELD_RESOLUTION;
-      const workerMcBudgetBytes = Number(
-        globalThis.__ulgPeerComputeCapabilities?.recommendedMarchingCubesVertexBudgetBytes
-      ) || undefined;
+      const workerActiveCapabilities = globalThis.__ulgPeerComputeCapabilities || null;
+      const isWorkerSingleDeviceMobileProfile = Boolean(
+        workerActiveCapabilities?.singleDeviceMobileMode
+        || workerActiveCapabilities?.compactMobileGpuMode
+        || workerActiveCapabilities?.isMobile
+      );
+      const explicitWorkerLaunchMcBudget = Number(nativeMarchingCubesVertexRowsByteBudget);
+      const capabilityWorkerMcBudget = Number(
+        workerActiveCapabilities?.recommendedMarchingCubesVertexBudgetBytes
+      );
+      // Keep desktop workstations & laptops on the untouched 256 MB default budget
+      // while honoring explicit caller overrides and clamping mobile profiles.
+      const workerMcBudgetBytes =
+        Number.isFinite(explicitWorkerLaunchMcBudget) && explicitWorkerLaunchMcBudget > 0
+          ? Math.floor(explicitWorkerLaunchMcBudget)
+          : (isWorkerSingleDeviceMobileProfile && Number.isFinite(capabilityWorkerMcBudget) && capabilityWorkerMcBudget > 0
+              ? Math.floor(capabilityWorkerMcBudget)
+              : undefined);
       workerOwnedIsosurfaceBudget = workerOwnedIsosurfaceSurfaceTable
         ? Math.max(
             3,

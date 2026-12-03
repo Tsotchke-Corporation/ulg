@@ -65,6 +65,7 @@ export {
 export {
   mlsMpmMechanicsPredictWgsl,
   mlsMpmP2gGridProjectionWgsl,
+  mlsMpmP2gGridProjectionGpuCountProductWgsl,
   mlsMpmGridUpdateWgsl,
   sphPressureInterfaceForceRowsWgsl,
   sphPressureInterfaceParticleBinsWgsl,

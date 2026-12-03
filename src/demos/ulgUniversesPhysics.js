@@ -3568,16 +3568,44 @@ export function createUlgUniversesPhysics(device, {
       || spec.planetClass === 'hot-jupiter'
       || spec.planetClass === 'ice-giant'
       || spec.planetClass === 'sub-neptune';
-    const isIcyMantle = spec.planetClass === 'ice-giant'
+    const isH2Envelope = spec.planetClass === 'gas-giant'
+      || spec.planetClass === 'hot-jupiter'
+      || zMantle === 1;
+    const volatileFrac = Number.isFinite(Number(spec.volatileMassFrac))
+      ? Number(spec.volatileMassFrac)
+      : 0;
+    const isVolatileComet = Boolean(
+      !isH2Envelope
+      && (spec.isComet || spec.kind === 3 || volatileFrac >= 0.45)
+    );
+    const isIcyMantle = !isH2Envelope && (
+      spec.planetClass === 'ice-giant'
       || spec.planetClass === 'sub-neptune'
       || spec.planetClass === 'ocean-world'
       || spec.planetClass === 'icy-dwarf'
-      || zMantle === 8;
-    const preferredMantleFormula = (spec.planetClass === 'gas-giant' || spec.planetClass === 'hot-jupiter' || zMantle === 1)
+      || isVolatileComet
+      || zMantle === 8
+    );
+    const specTempK = Number(spec.tempK) || 260;
+    // Dogfood Gate 2 derived boiling points for volatile CH4 and NH3 mantles.
+    // Refractory carbon/diamond worlds (dry zMantle === 6 or T >= T_b(CH4)) use Gate 1
+    // solid elemental carbon rather than volatile CH4 gas, which otherwise vaporizes
+    // the entire mantle into a low-density supercritical envelope (MoI ~ 0.22).
+    const ch4BoilK = Number(getCompoundBundleFromAtlas('CH4')?.thermodynamic?.boilingPointK) || 111.7;
+    const nh3BoilK = Number(getCompoundBundleFromAtlas('NH3')?.thermodynamic?.boilingPointK) || 239.8;
+    const preferredMantleFormula = isH2Envelope
       ? 'H2'
-      : (isIcyMantle ? 'H2O' : (zMantle === 12 ? 'MgO' : (zMantle === 6 ? 'CH4' : (zMantle === 7 ? 'NH3' : 'SiO2'))));
+      : (isIcyMantle
+        ? 'H2O'
+        : (zMantle === 12
+          ? 'MgO'
+          : (zMantle === 6
+            ? (volatileFrac >= 0.15 && specTempK < ch4BoilK ? 'CH4' : null)
+            : (zMantle === 7
+              ? ((volatileFrac >= 0.15 && specTempK < nh3BoilK) ? 'NH3' : 'SiO2')
+              : 'SiO2'))));
     const preferredCoreFormula = zCore === 1 ? 'H2' : (zCore === 8 ? 'H2O' : (zCore === 14 ? 'SiO2' : null));
-    const mantleCompoundBundle = getCompoundBundleFromAtlas(preferredMantleFormula);
+    const mantleCompoundBundle = preferredMantleFormula ? getCompoundBundleFromAtlas(preferredMantleFormula) : null;
     const coreCompoundBundle = preferredCoreFormula ? getCompoundBundleFromAtlas(preferredCoreFormula) : null;
     const coreInteriorBundle = coreCompoundBundle || coreRes.bundle;
     const mantleInteriorBundle = mantleCompoundBundle || mantleRes.bundle;
@@ -3609,7 +3637,6 @@ export function createUlgUniversesPhysics(device, {
     const surfP = Math.max(1e3, Math.min(centralP * 0.5, Math.min(1e8, Number(spec.surfacePressurePa) || 1e5)));
     const gravPhiJPerKg = (6.6743e-11 * specMassKg) / specRadiusM;
     const rhoMeanKgM3 = specMassKg / ((4 / 3) * Math.PI * specRadiusM * specRadiusM * specRadiusM);
-    const isH2Envelope = preferredMantleFormula === 'H2';
     // Universal two-layer volume-conservation + Murnaghan decompression core mass fraction
     // (H2-envelope core-accretion heavy-element fraction takes precedence over solid dust feFrac!)
     let derivedCoreFrac;
@@ -3721,7 +3748,7 @@ export function createUlgUniversesPhysics(device, {
         pos: [-1.8, 1.4, 1.5],
         radius: 0.7,
         sampleZ: zSurf,
-        formula: isIcyMantle ? 'H2O' : (zSurf === 14 ? 'SiO2' : surfRes.bundle.symbol),
+        formula: isH2Envelope ? 'H2' : (isIcyMantle ? 'H2O' : (zSurf === 14 ? 'SiO2' : surfRes.bundle.symbol)),
         rCoreNorm,
         rMantleNorm: 0.94,
         tempK: spec.tempK || 288,

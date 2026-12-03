@@ -18,6 +18,7 @@ import { deriveElementProperties, elementMaterialClosure } from './elementClosur
 import { latentHeatOfFusionJPerKg } from './phaseTransitions.js';
 import {
   SPHERE_OPTICAL_EFFICIENCY_MODEL,
+  spectralResponseToSrgb,
   waterVisibleSphereOpticalInputs
 } from './opticalClosure.js';
 import { atomicNumberDensity, debyeHeatCapacityJPerKgK, debyeTemperatureFromSoundSpeed, gasMixtureThermal } from './statisticalMechanics.js';
@@ -455,7 +456,10 @@ function formulaAtomicVolumes(atomCounts, options) {
   let weightedBulkPa = 0;
   let weightedConductionElectrons = 0;
   let totalAtoms = 0;
-  for (const [ZRaw, count] of Object.entries(atomCounts)) {
+  const entries = Object.entries(atomCounts);
+  const isHomonuclear = entries.length === 1;
+  let homonuclearElement = null;
+  for (const [ZRaw, count] of entries) {
     const Z = Number(ZRaw);
     const c = Number(count);
     const element = deriveElementProperties(Z, options);
@@ -464,17 +468,63 @@ function formulaAtomicVolumes(atomCounts, options) {
     volumePerFormulaM3 += c * atomicVolume;
     weightedBulkPa += c * atomicVolume * (element.bulkModulusPa ?? 1e5);
     weightedConductionElectrons += c * (element.conductionElectronDensityPerM3 ?? 0) * atomicVolume;
+    if (isHomonuclear) homonuclearElement = element;
     totalAtoms += c;
   }
+  // Restrict elemental London-vdW condensate closure strictly to homonuclear nonpolar
+  // molecular-vdw species (e.g. H2, N2, O2, F2, Cl2, Br2, I2, S8) so polar / H-bonded
+  // heteronuclear compounds (H2O, NH3, HBr, H2SO4, SF6, ...) retain molecular cohesion.
+  const isHomonuclearMolecularVdw = Boolean(
+    isHomonuclear
+    && totalAtoms > 0
+    && homonuclearElement?.bondingClass === 'molecular-vdw'
+    && (Number(homonuclearElement.cohesiveEnergyEv) || 0) > 0
+  );
+  const vdwCohesionPerMoleculeJ = isHomonuclearMolecularVdw
+    ? Math.max(0, Number(homonuclearElement.cohesiveEnergyEv) || 0) * 1.602176634e-19
+    : 0;
+  const vdwMeltingPointK = isHomonuclearMolecularVdw && Number(homonuclearElement.meltingPointK) > 0
+    ? Number(homonuclearElement.meltingPointK)
+    : null;
+  const vdwBoilingPointK = isHomonuclearMolecularVdw && Number(homonuclearElement.boilingPointK) > 0
+    ? Number(homonuclearElement.boilingPointK)
+    : null;
+  const vdwOuterPBindingEv = isHomonuclearMolecularVdw
+    && Number.isFinite(homonuclearElement.outerPOrbitalEnergyEv)
+    && homonuclearElement.outerPOrbitalEnergyEv < 0
+    ? Math.abs(homonuclearElement.outerPOrbitalEnergyEv)
+    : null;
+  const vdwValenceElectrons = isHomonuclearMolecularVdw
+    ? (Number(homonuclearElement.valenceElectrons) || 0)
+    : 0;
   return {
     volumePerFormulaM3,
     bulkPa: volumePerFormulaM3 > 0 ? weightedBulkPa / volumePerFormulaM3 : 1e5,
     conductionElectronDensityPerM3: volumePerFormulaM3 > 0 ? weightedConductionElectrons / volumePerFormulaM3 : null,
-    totalAtoms
+    totalAtoms,
+    isHomonuclearMolecularVdw,
+    vdwCohesionPerMoleculeJ,
+    vdwMeltingPointK,
+    vdwBoilingPointK,
+    vdwOuterPBindingEv,
+    vdwValenceElectrons
   };
 }
 
 function molecularCohesionJPerFormula(atomCounts, geometry, elementVolumes, options = {}) {
+  // For nonpolar homonuclear molecular-vdW solids/liquids (H2, N2, O2, F2, Cl2, Br2, I2, S8),
+  // intermolecular cohesion is governed directly by atomic-DFT London dispersion rather than a
+  // fixed fraction of the intramolecular covalent bond energy.
+  if (
+    elementVolumes?.isHomonuclearMolecularVdw
+    && (elementVolumes.vdwCohesionPerMoleculeJ || 0) > 0
+  ) {
+    return {
+      value: elementVolumes.vdwCohesionPerMoleculeJ,
+      source: 'atomic-dft-london-vdw-dispersion-cohesion',
+      atomizationEnergyHa: null
+    };
+  }
   if (allInMolecularBasis(atomCounts)) {
     try {
       const atomization = atomizationEnergyHa(geometry, { moleculeOptions: options.moleculeOptions || {} });
@@ -638,9 +688,13 @@ export function deriveFormulaMaterialProperties({
   }
 
   const elementVolumes = formulaAtomicVolumes(counts, options);
-  const volumePerFormulaM3 = elementVolumes.volumePerFormulaM3 * MOLECULAR_FREE_VOLUME;
+  // Homonuclear molecular-vdW constituent atomic volumes from deriveElementProperties already
+  // carry condensed Bader van-der-Waals intermolecular packing; avoid double-applying 2x free volume.
+  const freeVolumeScale = elementVolumes.isHomonuclearMolecularVdw ? 1.0 : MOLECULAR_FREE_VOLUME;
+  const volumePerFormulaM3 = elementVolumes.volumePerFormulaM3 * freeVolumeScale;
   const densityKgPerM3 = molarMassKgPerMol / (AVOGADRO * volumePerFormulaM3);
   const cohesion = molecularCohesionJPerFormula(counts, geom, elementVolumes, options);
+  const usedVdwDispersionCohesion = cohesion.source === 'atomic-dft-london-vdw-dispersion-cohesion';
   const cohesiveEnergyDensity = cohesion.value / volumePerFormulaM3;
   const bulkModulusPa = Math.max(1e6, cohesiveEnergyDensity * BULK_FROM_COHESION_DENSITY);
   const shearModulusPa = bulkModulusPa * 0.35;
@@ -651,15 +705,28 @@ export function deriveFormulaMaterialProperties({
   const highTemperatureCp = (3 * R * atomsPerFormula) / molarMassKgPerMol;
   const spacingM = (volumePerFormulaM3 / Math.max(1, atomsPerFormula)) ** (1 / 3);
   const massPerFormulaKg = molarMassKgPerMol / AVOGADRO;
-  const meltingPointK = Math.max(1, (MOLECULAR_LINDEMANN_RATIO ** 2 / 3) * spacingM * spacingM * massPerFormulaKg * 1.380649e-23 * debyeTemperatureK * debyeTemperatureK / (1.054571817e-34 ** 2));
+  const lindemannMeltK = Math.max(1, (MOLECULAR_LINDEMANN_RATIO ** 2 / 3) * spacingM * spacingM * massPerFormulaKg * 1.380649e-23 * debyeTemperatureK * debyeTemperatureK / (1.054571817e-34 ** 2));
+  const meltingPointK = usedVdwDispersionCohesion && elementVolumes.vdwMeltingPointK > 0
+    ? Math.max(1, elementVolumes.vdwMeltingPointK)
+    : lindemannMeltK;
   const latentFusion = latentHeatOfFusionJPerKg({
     meltingPointK,
     molarMassKgPerMol,
     entropyOfFusionJPerMolK: R * Math.sqrt(atomsPerFormula)
   });
   const latentVaporizationJPerKg = Math.max(cohesion.value * AVOGADRO / molarMassKgPerMol, latentFusion * 2);
-  const entropyVaporization = R * (10 + Math.sqrt(atomsPerFormula));
-  const boilingPointK = Math.max(meltingPointK * 1.15, (latentVaporizationJPerKg * molarMassKgPerMol) / entropyVaporization);
+  const entropyVaporization = usedVdwDispersionCohesion
+    ? 88.0
+    : R * (10 + Math.sqrt(atomsPerFormula));
+  const troutonBoilingK = Math.max(
+    meltingPointK * 1.15,
+    (latentVaporizationJPerKg * molarMassKgPerMol) / entropyVaporization
+  );
+  const boilingPointK = usedVdwDispersionCohesion
+    && Number.isFinite(elementVolumes.vdwBoilingPointK)
+    && elementVolumes.vdwBoilingPointK > meltingPointK
+    ? elementVolumes.vdwBoilingPointK
+    : troutonBoilingK;
   const condensedGasHeat = gasHeatCapacityForFormula(counts, geom, boilingPointK, molarMassKgPerMol);
   const gasCp = condensedGasHeat.cpJPerKgK;
   const gasDensity = idealGasDensityKgPerM3({
@@ -667,7 +734,29 @@ export function deriveFormulaMaterialProperties({
     temperatureK: boilingPointK,
     molarMassKgPerMol
   });
-  const color = homoLumoColor(geom) || {
+  let diatomicPiSigmaColor = null;
+  if (
+    elementVolumes.isHomonuclearMolecularVdw
+    && elementVolumes.totalAtoms === 2
+    && elementVolumes.vdwValenceElectrons === 7
+    && elementVolumes.vdwOuterPBindingEv > 0
+  ) {
+    // Single-bonded Group-17 halogen diatomics (F2, Cl2, Br2, I2, At2; 7 valence electrons)
+    // exhibit dipole-allowed pi* -> sigma* visible/UV transitions whose energy scales with
+    // the relativistic PBE Kohn-Sham outer p-shell binding energy |eps_p|. (Double-bonded
+    // Group-16 diatomics such as O2/S2 have much wider VUV Schumann-Runge sigma* splitting
+    // and are explicitly excluded.) Integrate Beer-Lambert transmittance through ULG's
+    // canonical CIE-1931 D65 sRGB resolver.
+    const piSigmaGapEv = 0.37 * elementVolumes.vdwOuterPBindingEv;
+    const bandWidthEv = 0.24;
+    const opticalDepth = 3.0;
+    const srgb = spectralResponseToSrgb((nm) => {
+      const ePhotonEv = 1239.841984 / nm;
+      return Math.exp(-opticalDepth / (1 + Math.exp((piSigmaGapEv - ePhotonEv) / bandWidthEv)));
+    });
+    diatomicPiSigmaColor = { color: [srgb.r, srgb.g, srgb.b], gapEv: piSigmaGapEv };
+  }
+  const color = diatomicPiSigmaColor || homoLumoColor(geom) || {
     color: elementVolumes.conductionElectronDensityPerM3 > 0 ? [0.74, 0.74, 0.76] : [0.9, 0.92, 0.94],
     gapEv: null
   };

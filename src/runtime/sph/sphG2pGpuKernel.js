@@ -107,6 +107,7 @@ import {
   validateSchroederSingleLevelQueueOrderedCleanupCapability
 } from './schroederSpatialEpochTransaction.js';
 import {
+  hasActivePostSeparationThermalBinAuthorityForBuffer,
   issuePostSeparationThermalBinAuthority,
   releasePostSeparationThermalBinAuthorityAfterQueue
 } from './sphPostSeparationThermalBinAuthority.js';
@@ -3474,24 +3475,33 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
     );
   }
   let activeScratch = scratch;
-  const usePooledSeparationScratch = !activeScratch
+  const keyDevice = !activeScratch
     && typeof globalThis.GPUDevice === 'function'
-    && device instanceof globalThis.GPUDevice;
-  if (usePooledSeparationScratch) {
-    const keyDevice = unwrapWebGpuCacheDevice(device);
-    const pool = (encodeMlsMpmParticleSeparationPasses._pool ??= new WeakMap());
-    let cached = pool.get(keyDevice);
+    && device instanceof globalThis.GPUDevice
+    ? unwrapWebGpuCacheDevice(device)
+    : null;
+  const separationPool = keyDevice
+    ? (encodeMlsMpmParticleSeparationPasses._pool ??= new WeakMap())
+    : null;
+  const cachedScratch = separationPool ? separationPool.get(keyDevice) : null;
+  // Never overwrite or evict a pooled binsBuffer while a live post-separation
+  // thermal-bin authority referencing that exact buffer is still active.
+  const cachedBinsBusy = Boolean(
+    cachedScratch?.binsBuffer
+    && hasActivePostSeparationThermalBinAuthorityForBuffer(cachedScratch.binsBuffer)
+  );
+  const usePooledSeparationScratch = Boolean(keyDevice && !cachedBinsBusy);
+  if (usePooledSeparationScratch && cachedScratch) {
     if (
-      cached
-      && cached.particleCount === particleCount
-      && cached.cellCount === binPlan.cellCount
-      && cached.nx === binPlan.nx
-      && cached.ny === binPlan.ny
-      && cached.nz === binPlan.nz
-      && cached.cellSizeM === binPlan.cellSizeM
+      cachedScratch.particleCount === particleCount
+      && cachedScratch.cellCount === binPlan.cellCount
+      && cachedScratch.nx === binPlan.nx
+      && cachedScratch.ny === binPlan.ny
+      && cachedScratch.nz === binPlan.nz
+      && cachedScratch.cellSizeM === binPlan.cellSizeM
     ) {
       const nextSig = `${alpha}|${dims[0]}|${dims[1]}|${dims[2]}|${beta}|${Math.max(finiteNumber(gridSpacingM, 0), 0)}`;
-      if (cached.paramsSig !== nextSig) {
+      if (cachedScratch.paramsSig !== nextSig) {
         const paramsData = new ArrayBuffer(SEPARATION_PARAMS_BYTES);
         const view = new DataView(paramsData);
         view.setUint32(0, particleCount >>> 0, true);
@@ -3506,12 +3516,18 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
         view.setUint32(36, SEPARATION_BIN_CAPACITY >>> 0, true);
         view.setFloat32(40, binPlan.cellSizeM, true);
         view.setFloat32(44, Math.max(finiteNumber(gridSpacingM, 0), 0), true);
-        device.queue.writeBuffer(cached.paramsBuffer, 0, paramsData);
-        cached.paramsSig = nextSig;
+        device.queue.writeBuffer(cachedScratch.paramsBuffer, 0, paramsData);
+        cachedScratch.paramsSig = nextSig;
       }
-      activeScratch = cached;
+      activeScratch = cachedScratch;
     }
   }
+  let createdFreshScratch = false;
+  let pendingPoolReplacementPrev = null;
+  let freshParamsBuffer = null;
+  let freshCorrectionsBuffer = null;
+  let freshBinsBuffer = null;
+  try {
   if (!activeScratch
     || activeScratch.particleCount !== particleCount
     || activeScratch.cellCount !== binPlan.cellCount
@@ -3519,7 +3535,7 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
     || activeScratch.ny !== binPlan.ny
     || activeScratch.nz !== binPlan.nz
     || activeScratch.cellSizeM !== binPlan.cellSizeM) {
-    const paramsBuffer = device.createBuffer({
+    freshParamsBuffer = device.createBuffer({
       label: 'ulg-mls-mpm-separation-params',
       size: SEPARATION_PARAMS_BYTES,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
@@ -3539,8 +3555,8 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
     view.setFloat32(40, binPlan.cellSizeM, true);
     // grid_spacing_m: caps the wall clearance at half a cell (matches G2P).
     view.setFloat32(44, Math.max(finiteNumber(gridSpacingM, 0), 0), true);
-    device.queue.writeBuffer(paramsBuffer, 0, paramsData);
-    const correctionsBuffer = device.createBuffer({
+    device.queue.writeBuffer(freshParamsBuffer, 0, paramsData);
+    freshCorrectionsBuffer = device.createBuffer({
       label: 'ulg-mls-mpm-separation-corrections',
       size: Math.max(4, particleCount * 32),
       usage: GPU_BUFFER_USAGE.STORAGE
@@ -3548,7 +3564,7 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
     // Combined layout: counts prefix [0, cellCount), then entry slots. One
     // buffer keeps every consumer within the default 10-storage-buffer
     // per-stage device limit.
-    const binsBuffer = tagWebGpuBufferDevice(device.createBuffer({
+    freshBinsBuffer = tagWebGpuBufferDevice(device.createBuffer({
       label: 'ulg-mls-mpm-separation-bins',
       size: Math.max(4, binPlan.cellCount * (1 + SEPARATION_BIN_CAPACITY) * 4),
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
@@ -3562,23 +3578,14 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
       nz: binPlan.nz,
       cellSizeM: binPlan.cellSizeM,
       paramsSig: `${alpha}|${dims[0]}|${dims[1]}|${dims[2]}|${beta}|${Math.max(finiteNumber(gridSpacingM, 0), 0)}`,
-      paramsBuffer,
-      correctionsBuffer,
-      binsBuffer,
-      transientBuffers: usePooledSeparationScratch ? [] : [paramsBuffer, correctionsBuffer, binsBuffer]
+      paramsBuffer: freshParamsBuffer,
+      correctionsBuffer: freshCorrectionsBuffer,
+      binsBuffer: freshBinsBuffer,
+      transientBuffers: usePooledSeparationScratch ? [] : [freshParamsBuffer, freshCorrectionsBuffer, freshBinsBuffer]
     };
-    if (usePooledSeparationScratch) {
-      const keyDevice = unwrapWebGpuCacheDevice(device);
-      const pool = (encodeMlsMpmParticleSeparationPasses._pool ??= new WeakMap());
-      const prev = pool.get(keyDevice);
-      if (prev) {
-        deferSubmittedWorkCleanup(device, () => {
-          prev.paramsBuffer?.destroy?.();
-          prev.correctionsBuffer?.destroy?.();
-          prev.binsBuffer?.destroy?.();
-        });
-      }
-      pool.set(keyDevice, activeScratch);
+    createdFreshScratch = true;
+    if (usePooledSeparationScratch && cachedScratch) {
+      pendingPoolReplacementPrev = cachedScratch;
     }
   }
   const binFillPipelineInfo = createCachedExplicitComputePipeline(device, {
@@ -3726,6 +3733,23 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
   postApplyBinFillPass.setBindGroup(0, binFillBindGroup);
   postApplyBinFillPass.dispatchWorkgroups(workgroups);
   postApplyBinFillPass.end();
+  } catch (error) {
+    freshParamsBuffer?.destroy?.();
+    freshCorrectionsBuffer?.destroy?.();
+    freshBinsBuffer?.destroy?.();
+    throw error;
+  }
+  if (usePooledSeparationScratch && createdFreshScratch && separationPool) {
+    separationPool.set(keyDevice, activeScratch);
+    if (pendingPoolReplacementPrev) {
+      const prev = pendingPoolReplacementPrev;
+      deferSubmittedWorkCleanup(device, () => {
+        prev.paramsBuffer?.destroy?.();
+        prev.correctionsBuffer?.destroy?.();
+        prev.binsBuffer?.destroy?.();
+      });
+    }
+  }
   const postSeparationThermalBinCandidate = Object.freeze({
     stateBuffer,
     binsBuffer: activeScratch.binsBuffer,
@@ -3757,6 +3781,7 @@ export function encodeMlsMpmParticleSeparationPasses(device, encoder, {
   );
   return {
     enabled: true,
+    pooled: usePooledSeparationScratch,
     transientBuffers: activeScratch.transientBuffers,
     scratch: activeScratch,
     postSeparationThermalBinCandidate,
@@ -5368,6 +5393,7 @@ async function runMlsMpmG2pWebGpuImpl({
         issuePostSeparationThermalBinAuthority({
           device,
           ...candidate,
+          ownsBinsBuffer: separation.pooled !== true,
           producerSubmission: Object.freeze({ commandBuffer })
         });
       postSeparationThermalBinsBuffer = candidate.binsBuffer;

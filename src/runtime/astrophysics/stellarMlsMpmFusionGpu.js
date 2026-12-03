@@ -273,7 +273,7 @@ struct StellarMpmParams {
 @group(0) @binding(2) var<storage, read_write> grid_accum: array<atomic<i32>>;
 // Resolved grid fields (3 vec4 per cell):
 //   [c*3 + 0]: vec4(vx, vy, vz, mass_density)
-//   [c*3 + 1]: vec4(temp_mk, press, eps_tot, r)
+//   [c*3 + 1]: vec4(temp_mk, press, eps_tot, delta_t_mk)
 //   [c*3 + 2]: vec4(eps_pp, eps_cno, eps_3a, eps_alpha)  <-- Exact 4-channel nuclear burn telemetry!
 @group(0) @binding(3) var<storage, read_write> grid_state: array<vec4<f32>>;
 // Unused legacy radial slot retained for ABI alignment + compact telemetry_u32 (16 atomic u32)
@@ -283,11 +283,21 @@ struct StellarMpmParams {
 //   [0..count-1] = vec4(ax, ay, az, phi), [count] = vec4(com_xyz, m_tot), [count+1] = vec4(vcm_xyz, 0)
 @group(0) @binding(6) var<storage, read> ss_grav_acc: array<vec4<f32>>;
 
-const Q_M: f32 = 4096.0;
-const Q_P: f32 = 1024.0;
-// High-precision thermal accumulator scale (resolves photospheric ~3,000 K without underflow-to-zero
-// across 16K..32K parcels, while staying 50x below signed i32 overflow even at 320 MK Pop III cores!)
-const Q_E: f32 = 32768.0;
+// Exact high-precision mass/momentum integer quantization scales + exact IEEE-754 f32 CAS
+// atomic accumulation for thermal energy slot 4 (zero photospheric underflow at N=32K
+// AND zero signed i32 overflow at 320 MK Pop III cores!).
+const Q_M: f32 = 1048576.0;
+const Q_P: f32 = 262144.0;
+
+fn atomic_add_f32_i32(slot: ptr<storage, atomic<i32>, read_write>, val: f32) {
+  var old_bits = atomicLoad(slot);
+  loop {
+    let next_bits = bitcast<i32>(bitcast<f32>(old_bits) + val);
+    let res = atomicCompareExchangeWeak(slot, old_bits, next_bits);
+    if (res.exchanged) { break; }
+    old_bits = res.old_value;
+  }
+}
 
 fn cell_index(cx: u32, cy: u32, cz: u32) -> u32 {
   let gn = p.grid_n;
@@ -360,18 +370,38 @@ fn p2g_stellar_mpm(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w = wx[dx] * w_yz;
         if (w < 1e-5) { continue; }
         let wm = w * m;
+        let im = i32(round(wm * Q_M));
+        if (im <= 0) { continue; }
+        // Exact quantized-mass weighting guarantees zero rounding-bias temperature drift
+        // even for low-weight 3x3x3 corner stencil cells at 24K+ particles!
+        let wm_q = f32(im) / Q_M;
         let off = cell_index(cx, cy, cz) * 8u;
-        atomicAdd(&grid_accum[off + 0u], i32(round(wm * Q_M)));
-        atomicAdd(&grid_accum[off + 1u], i32(round(wm * vel.x * Q_P)));
-        atomicAdd(&grid_accum[off + 2u], i32(round(wm * vel.y * Q_P)));
-        atomicAdd(&grid_accum[off + 3u], i32(round(wm * vel.z * Q_P)));
-        atomicAdd(&grid_accum[off + 4u], i32(round(clamp(wm * temp_mk * Q_E, 0.0, 2.0e7))));
-        atomicAdd(&grid_accum[off + 5u], i32(round(wm * x_h * Q_M)));
-        atomicAdd(&grid_accum[off + 6u], i32(round(wm * x_he * Q_M)));
-        atomicAdd(&grid_accum[off + 7u], i32(round(wm * x_cno * Q_M)));
+        atomicAdd(&grid_accum[off + 0u], im);
+        atomicAdd(&grid_accum[off + 1u], i32(round(wm_q * vel.x * Q_P)));
+        atomicAdd(&grid_accum[off + 2u], i32(round(wm_q * vel.y * Q_P)));
+        atomicAdd(&grid_accum[off + 3u], i32(round(wm_q * vel.z * Q_P)));
+        atomic_add_f32_i32(&grid_accum[off + 4u], wm_q * temp_mk);
+        atomicAdd(&grid_accum[off + 5u], i32(round(wm_q * x_h * Q_M)));
+        atomicAdd(&grid_accum[off + 6u], i32(round(wm_q * x_he * Q_M)));
+        atomicAdd(&grid_accum[off + 7u], i32(round(wm_q * x_cno * Q_M)));
       }
     }
   }
+}
+
+// Mass-weighted cell reader: returns vec2(m_cell, temp_mk) with m_cell = 0 for vacuum cells
+// so pairwise face energy fluxes min(m_i, m_j) * D_ij * (T_j - T_i) enforce BOTH
+// exact First-Law thermal energy conservation (sum_i m_i dT_i === 0) AND exact Neumann vacuum BC!
+fn read_accum_cell(cx: u32, cy: u32, cz: u32, fallback_mk: f32) -> vec2<f32> {
+  let oi = cell_index(cx, cy, cz) * 8u;
+  let mn = f32(atomicLoad(&grid_accum[oi + 0u])) / Q_M;
+  if (mn < 1e-4) { return vec2<f32>(0.0, fallback_mk); }
+  return vec2<f32>(mn, clamp(bitcast<f32>(atomicLoad(&grid_accum[oi + 4u])) / mn, 0.0010, 320.0));
+}
+
+fn radiative_diff_coeff(t_mk: f32, dt_th: f32, grid_scale2: f32) -> f32 {
+  let t_rel = t_mk / max(2.0, p.t_core_ref_mk);
+  return min(0.14, (0.004 + 0.012 * pow(clamp(t_rel, 0.1, 4.0), 3.0)) * dt_th * 1.6 * grid_scale2);
 }
 
 // Kernel 3: Eulerian Grid Ideal-Gas + Radiation EOS + 4-Channel First-Principles Gate 1 Nuclear Burn!
@@ -397,7 +427,7 @@ fn grid_eos_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vx = (f32(atomicLoad(&grid_accum[off + 1u])) / Q_P) * inv_m;
   let vy = (f32(atomicLoad(&grid_accum[off + 2u])) / Q_P) * inv_m;
   let vz = (f32(atomicLoad(&grid_accum[off + 3u])) / Q_P) * inv_m;
-  var temp_mk = clamp((f32(atomicLoad(&grid_accum[off + 4u])) / Q_E) * inv_m, 0.0010, 320.0);
+  var temp_mk = clamp(bitcast<f32>(atomicLoad(&grid_accum[off + 4u])) * inv_m, 0.0010, 320.0);
   let x_h = clamp((f32(atomicLoad(&grid_accum[off + 5u])) / Q_M) * inv_m, 0.0, 1.0);
   let x_he = clamp((f32(atomicLoad(&grid_accum[off + 6u])) / Q_M) * inv_m, 0.0, 1.0);
   let x_cno = clamp((f32(atomicLoad(&grid_accum[off + 7u])) / Q_M) * inv_m, 0.0, 1.0);
@@ -417,7 +447,8 @@ fn grid_eos_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   //   - Channel 4: Alpha-Chain  (C12 + He-4 -> O16..Fe56 Gamow barrier tau_al = 32.12 / T_9^(1/3))
   //   - Channel 5: Endothermic Fe-56 photodisintegration at T_9 > 1.2 (supernova core collapse!)
   let cell_rho = m * pow(f32(gn) / 24.0, 3.0);
-  let rho_cgs = clamp(cell_rho * 820.0, 0.5, 4000.0);
+  // Physical core mass density mapping (~150 g/cm^3 for 1 M_sun Solar core, zero 26x over-compression!)
+  let rho_cgs = clamp(cell_rho * 240.0, 0.5, 4000.0);
   let t6 = max(0.01, temp_mk);
   let t8 = t6 * 0.01;
   let t9 = t6 * 0.001;
@@ -481,11 +512,42 @@ fn grid_eos_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   let eps_photo = min(18.0, eps_photodis_si * 1e-5 * (q_pd_e14 / 2.13));
   let eps_tot = clamp(eps_pp + eps_cno + eps_3a + eps_alpha - eps_photo, -18.0, 55.0);
 
+  // Exact First-Law Mass-Weighted Symmetric 3D Eddington-Kramers Radiative Diffusion:
+  //   F_{i<-j} = min(m_i, m_j) * 0.5*(d_i + d_j) * (T_j - T_i) === -F_{j<-i}
+  //   dT_i = (1 / m_i) * sum_j F_{i<-j}
+  // Guarantees sum_i m_i dT_i === 0 (machine precision), discrete maximum principle
+  // (sum_j (min(m_i,m_j)/m_i) D_ij <= 6 * 0.14 = 0.84 < 1), AND exact Neumann vacuum BC!
+  let dt_th = p.dt * clamp(p.time_accel, 0.25, 6.0);
+  let gn_ratio = f32(gn) / 24.0;
+  let grid_scale2 = gn_ratio * gn_ratio;
+  let xL = select(cx, cx - 1u, cx > 0u);
+  let xR = select(cx, cx + 1u, cx + 1u < gn);
+  let yD = select(cy, cy - 1u, cy > 0u);
+  let yU = select(cy, cy + 1u, cy + 1u < gn);
+  let zB = select(cz, cz - 1u, cz > 0u);
+  let zF = select(cz, cz + 1u, cz + 1u < gn);
+  let cL = read_accum_cell(xL, cy, cz, temp_mk);
+  let cR = read_accum_cell(xR, cy, cz, temp_mk);
+  let cD = read_accum_cell(cx, yD, cz, temp_mk);
+  let cU = read_accum_cell(cx, yU, cz, temp_mk);
+  let cB = read_accum_cell(cx, cy, zB, temp_mk);
+  let cF = read_accum_cell(cx, cy, zF, temp_mk);
+  let d_c = radiative_diff_coeff(temp_mk, dt_th, grid_scale2);
+  let e_flux_rad = min(m, cL.x) * 0.5 * (d_c + radiative_diff_coeff(cL.y, dt_th, grid_scale2)) * (cL.y - temp_mk)
+                 + min(m, cR.x) * 0.5 * (d_c + radiative_diff_coeff(cR.y, dt_th, grid_scale2)) * (cR.y - temp_mk)
+                 + min(m, cD.x) * 0.5 * (d_c + radiative_diff_coeff(cD.y, dt_th, grid_scale2)) * (cD.y - temp_mk)
+                 + min(m, cU.x) * 0.5 * (d_c + radiative_diff_coeff(cU.y, dt_th, grid_scale2)) * (cU.y - temp_mk)
+                 + min(m, cB.x) * 0.5 * (d_c + radiative_diff_coeff(cB.y, dt_th, grid_scale2)) * (cB.y - temp_mk)
+                 + min(m, cF.x) * 0.5 * (d_c + radiative_diff_coeff(cF.y, dt_th, grid_scale2)) * (cF.y - temp_mk);
+  let dt_rad_diff = e_flux_rad * inv_m;
+
   // Stefan-Boltzmann Photospheric Radiative Cooling on outer convective boundary (r > 0.68 R_star)
   let surf_frac = smoothstep(p.r_star * 0.68, p.r_star * 1.04, r);
-  let t_surf_cool = p.surface_cool_coeff * surf_frac * pow(clamp(temp_mk, 0.0010, 20.0), 1.65) * p.dt;
-  let dt_heat = eps_tot * 0.045 * p.dt * p.time_accel;
-  temp_mk = clamp(temp_mk + dt_heat - t_surf_cool, 0.0010, 320.0);
+  let t_surf_cool = p.surface_cool_coeff * surf_frac * pow(clamp(temp_mk, 0.0010, 20.0), 1.65) * dt_th;
+  let dt_heat = eps_tot * 0.060 * dt_th;
+  let temp_mk_pre = temp_mk;
+  temp_mk = clamp(temp_mk + dt_heat + dt_rad_diff - t_surf_cool, 0.0010, 320.0);
+  let delta_t_mk = temp_mk - temp_mk_pre;
 
   // Ideal-gas + Radiation + Electron-Degeneracy EOS anchored to hydrogenStellarClosure.js!
   let inv_mu = 2.0 * x_h + 0.75 * x_he + 0.54 * max(0.0, 1.0 - x_h - x_he);
@@ -495,7 +557,7 @@ fn grid_eos_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   let press = p_gas + p_rad + p_deg;
 
   grid_state[c * 3u + 0u] = vec4<f32>(vx, vy, vz, m);
-  grid_state[c * 3u + 1u] = vec4<f32>(temp_mk, press, eps_tot, r);
+  grid_state[c * 3u + 1u] = vec4<f32>(temp_mk, press, eps_tot, delta_t_mk);
   grid_state[c * 3u + 2u] = vec4<f32>(eps_pp, eps_cno, eps_3a, eps_alpha);
 }
 
@@ -577,6 +639,7 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var v_pic = vec3<f32>(0.0);
   var t_grid_mk = 0.0;
+  var dt_grid_mk = 0.0;
   var rho_grid = 0.0;
   var eps_4 = vec4<f32>(0.0); // (pp, cno, 3a, alpha_chain)
   var w_sum = 0.0;
@@ -598,6 +661,7 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (gs0.w > 1e-4) {
           v_pic = v_pic + gs0.xyz * w;
           t_grid_mk = t_grid_mk + gs1.x * w;
+          dt_grid_mk = dt_grid_mk + gs1.w * w;
           rho_grid = rho_grid + gs0.w * w;
           eps_4 = eps_4 + gs2 * w;
           w_sum = w_sum + w;
@@ -609,6 +673,7 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inv_w = 1.0 / max(1e-4, w_sum);
   v_pic = v_pic * inv_w;
   t_grid_mk = max(0.0010, t_grid_mk * inv_w);
+  dt_grid_mk = dt_grid_mk * inv_w;
   rho_grid = max(1e-5, rho_grid * inv_w) * pow(f32(p.grid_n) / 24.0, 3.0);
   eps_4 = max(vec4<f32>(0.0), eps_4 * inv_w);
   let eps_grid = eps_4.x + eps_4.y + eps_4.z + eps_4.w;
@@ -628,8 +693,10 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
     vel = vel * -0.35;
   }
 
+  // FLIP-PIC thermal transfer (97.5% FLIP delta + 2.5% PIC smoothing) preserves the radial
+  // core-to-photosphere thermal gradient without artificial B-spline numerical cooling!
   let old_mk = pow(10.0, clamp(pt.thermo.x, 2.95, 9.2) - 6.0);
-  let new_mk = clamp(mix(old_mk, t_grid_mk, 0.28), 0.0010, 320.0);
+  let new_mk = clamp(mix(old_mk + dt_grid_mk, t_grid_mk, 0.025), 0.0010, 320.0);
   let log_t = log2(new_mk * 1.0e6) * 0.3010299956639812;
   let log_rho = clamp(-2.2 + log2(max(1e-5, rho_grid * 14.0)) * 0.3010299956639812, -8.0, 6.0);
 
@@ -642,7 +709,7 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
   var x_he = clamp(pt.state.z, 0.0, 1.0);
   var x_cno = clamp(pt.state.w, 0.0, 1.0);
   var x_afe = clamp(pt.state.x, 0.0, 1.0);
-  let burn_dt = p.dt * p.time_accel * 0.0042;
+  let burn_dt = p.dt * clamp(p.time_accel, 0.25, 6.0) * 0.0042;
 
   let d_h = min(x_h, x_h * (eps_4.x + eps_4.y) * burn_dt);
   x_h = x_h - d_h;
@@ -894,7 +961,7 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
     computeBufferBinding(6, 'read-only-storage')
   ];
   const mk = (ep) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-stellar-mls-mpm-fusion-${ep}.v6-gamow-eos`,
+    cacheKey: `ulg-stellar-mls-mpm-fusion-${ep}.v12-cons-e-flux`,
     label: `${label}-${ep}`,
     code: stellarMlsMpmFusionWgsl,
     entryPoint: ep,

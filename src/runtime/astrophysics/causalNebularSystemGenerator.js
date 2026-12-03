@@ -644,7 +644,7 @@ export function synthesizeNebularPlanetarySystem(starSystem, { seedOverride = nu
 
   // Holman-Wiegert Dynamical Stability Window!
   let rMinStableAu = Math.max(rSilicateAu * 1.15, stars[0].radiusSolar * 0.00465 * 6.0);
-  let rMaxStableAu = Math.min(38.0, Math.max(rSnowLineAu * 4.5, 24.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.78)));
+  let rMaxStableAu = Math.min(260.0, Math.max(rSnowLineAu * 4.5, 24.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.78)));
   if (isCircumbinaryHost && binaryPair) {
     const muIn = Math.min(stars[0].massSolar, stars[1].massSolar) / (stars[0].massSolar + stars[1].massSolar);
     const hwIn = evaluateHolmanWiegertLimits(binaryPair.aAu, binaryPair.e, muIn);
@@ -1425,12 +1425,14 @@ export function synthesizeNebularPlanetarySystem(starSystem, { seedOverride = nu
       rMinStableAu: Number(rMinStableAu.toFixed(3)),
       rMaxStableAu: Number(rMaxStableAu.toFixed(3))
     }),
-    beltZoneAu: Object.freeze({
-      innerAu: Math.max(rMinStableAu * 1.4, rSnowLineAu * 0.78),
-      outerAu: Math.min(rMaxStableAu * 0.95, rSnowLineAu * 1.25),
-      kuiperInnerAu: Math.min(rMaxStableAu * 0.96, Math.max(rCoIceAu * 1.1, rSnowLineAu * 2.4)),
-      kuiperOuterAu: Math.min(44.0, Math.max(rCoIceAu * 1.6, rSnowLineAu * 3.6))
-    }),
+    beltZoneAu: (() => {
+      const innerRaw = Math.max(rMinStableAu * 1.4, rSnowLineAu * 0.78);
+      const innerAu = Math.min(innerRaw, Math.max(rMinStableAu * 1.2, rMaxStableAu * 0.65));
+      const outerAu = Math.max(innerAu * 1.15, Math.min(rMaxStableAu * 0.92, Math.max(rSnowLineAu * 1.25, innerAu * 1.25)));
+      const kuiperInnerAu = Math.max(outerAu * 1.05, Math.min(rMaxStableAu * 0.98, Math.max(rCoIceAu * 1.1, rSnowLineAu * 2.4)));
+      const kuiperOuterAu = Math.max(kuiperInnerAu * 1.15, Math.min(Math.max(44.0, rMaxStableAu * 1.25), Math.max(rCoIceAu * 1.6, rSnowLineAu * 3.6)));
+      return Object.freeze({ innerAu, outerAu, kuiperInnerAu, kuiperOuterAu });
+    })(),
     catalog: Object.freeze(catalog)
   });
 }

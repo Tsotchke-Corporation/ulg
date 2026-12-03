@@ -240,7 +240,7 @@ export function deriveAtmosphericColumnProfile(bodySpec = {}, env = null) {
     const h2oFrac = clamp(0.012 + volatileFrac * 0.14, 0.008, 0.038);
     const hasOxygenicLife = !env?.xenobiology
       ? (Boolean(bodySpec.hasOxygenicBiosphere) || (Number(bodySpec.biosphereViability) || 0) >= 0.30 || (Number(bodySpec.civTechK) || 0) > 0)
-      : (env.xenobiology.biosphereViability >= 0.30 && env.xenobiology.solvent === 'H2O' && (env.xenobiology.zSchemePhotons || 0) >= 2);
+      : (env.xenobiology.biosphereViability >= 0.30 && env.xenobiology.solvent === 'H2O' && Number(env.xenobiology.photobiology?.zSchemePhotons ?? env.xenobiology.zSchemePhotons ?? 0) >= 2);
     if (hasOxygenicLife) {
       bulkComposition = [
         { id: 'N2', name: 'Nitrogen', moleFrac: 0.781 - h2oFrac * 0.78, condensable: false },

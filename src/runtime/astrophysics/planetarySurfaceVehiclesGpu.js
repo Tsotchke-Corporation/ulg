@@ -191,6 +191,9 @@ export function deriveSurfaceEnvironmentState(bodySpec = {}, {
     )
   }, tempK);
   const molarMassKgPerMol = gasMix.molarMassKgMol;
+  const gasCpJPerKgK = Math.max(400, Number(gasMix.cpJKgK) || 1005);
+  // First-principles dry adiabatic lapse rate Gamma_d = g / c_p (K/km), derived from periodic-table gasMix!
+  const dryLapseKPerKm = Math.max(0.35, Math.min(18.0, (gravityMS2 / gasCpJPerKgK) * 1000.0));
   const rhoAtmKgM3 = pressurePa > 1e-3
     ? (pressurePa * molarMassKgPerMol) / (8.31446 * tempK)
     : 0.0;
@@ -348,6 +351,7 @@ export function deriveSurfaceEnvironmentState(bodySpec = {}, {
     pressurePa,
     tempK,
     molarMassKgPerMol,
+    dryLapseKPerKm,
     rhoAtmKgM3,
     skyOpticalDepth,
     skyZenithRgb: Object.freeze(skyZenithRgb),
@@ -687,7 +691,9 @@ function buildElementList(zList) {
 export function sampleLocalPlanetaryMaterial(env, vehiclePos = [0, 0, 0], {
   activeVehicle = 'rover',
   cfdTelemetry = null,
-  worldName = 'World'
+  worldName = 'World',
+  snowlineM = null,
+  surfaceTempK = null
 } = {}) {
   const x = Number(vehiclePos?.[0]) || 0;
   const y = Number(vehiclePos?.[1]) || 0;
@@ -856,13 +862,24 @@ export function sampleLocalPlanetaryMaterial(env, vehiclePos = [0, 0, 0], {
     });
   }
 
-  if (env.isCryoMoon || (env.hasLiquidOcean && hNorm > 0.72) || (env.tempK < 155 && hNorm > 0.56)) {
+  const baseSurfTempK = (surfaceTempK != null && Number.isFinite(Number(surfaceTempK))) ? Number(surfaceTempK) : env.tempK;
+  const lapseKPerKm = Math.max(0.35, Math.min(18.0, Number(env.dryLapseKPerKm) || 6.5));
+  // Relief-scaled adiabatic lapse cooling aligned 1:1 with surfaceCelestialSkyAndSeasons snowlineM!
+  const reliefLapseKPerM = (lapseKPerKm / 1000.0) * 18.0;
+  const localAirTempK = Math.max(35, baseSurfTempK - reliefLapseKPerM * Math.max(0, h - Math.max(0, env.seaLevelM)));
+  const tMeltSolventK = Number(env.solventMeltTempK) || 273.15;
+  const effectiveSnowlineM = (snowlineM != null && Number.isFinite(Number(snowlineM)))
+    ? Number(snowlineM)
+    : Math.max(-12.0, Math.min(120.0, (baseSurfTempK - tMeltSolventK) / Math.max(1e-4, reliefLapseKPerM) + 5.0));
+  const isWaterSolvent = !env.solvent || env.solvent === 'H2O' || env.solvent?.id === 'H2O';
+  const aboveAlpineSnowline = env.hasLiquidOcean && isWaterSolvent && h >= effectiveSnowlineM && localAirTempK <= tMeltSolventK + 2.0;
+  if (env.isCryoMoon || aboveAlpineSnowline || (baseSurfTempK < 155 && hNorm > 0.56)) {
     return mkSample({
       id: 'crystalline-water-ice',
       name: env.isCryoMoon ? 'Cryovolcanic Water-Ice Lithosphere (H₂O Ih)' : 'Alpine Glacial Ice & Frost (H₂O · CO₂)',
       shortLabel: 'Glacial H₂O Ice',
       phasePreset: 'solid',
-      tempK: Math.round(Math.min(255, Math.max(70, env.tempK - (env.hasLiquidOcean ? 22 : 0)))),
+      tempK: Math.round(localAirTempK),
       primaryZ: 8,
       formula: 'H₂O',
       moleculeKey: 'H2O',
@@ -3050,8 +3067,10 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     return { eye: [eyeX, eyeY, eyeZ], target, up: [0, 1, 0], focusPos: vehPos };
   }
 
+  const initReliefLapseKPerM = (Math.max(0.35, Math.min(18.0, Number(env.dryLapseKPerKm) || 6.5)) / 1000.0) * 18.0;
+  const initSnowlineM = Math.max(-12.0, Math.min(120.0, (env.tempK - (Number(env.solventMeltTempK) || 273.15)) / Math.max(1e-4, initReliefLapseKPerM) + 5.0));
   let liveSeaIceFrac = landingSite?.isPolarIce ? 0.95 : 0.0;
-  let liveSnowlineM = landingSite?.isPolarIce ? -45.0 : env.terrainAmpM * 0.56;
+  let liveSnowlineM = landingSite?.isPolarIce ? -45.0 : initSnowlineM;
   let liveAutumnShift = 0.0;
   let lastClimate = null;
 
@@ -3431,7 +3450,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       const tgtSample = sampleLocalPlanetaryMaterial(env, targetPos, {
         activeVehicle: 'ufo',
         cfdTelemetry: lastCfdTelemetry,
-        worldName: bodySpec?.name || 'World'
+        worldName: bodySpec?.name || 'World',
+        snowlineM: liveSnowlineM,
+        surfaceTempK: lastClimate?.surfaceTempK ?? lastClimate?.seasonalTempK ?? null
       });
 
       if (weaponMode === 'antimatter') {
@@ -3673,7 +3694,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     const localSample = sampleLocalPlanetaryMaterial(env, focus, {
       activeVehicle,
       cfdTelemetry: lastCfdTelemetry,
-      worldName: bodySpec?.name || 'World'
+      worldName: bodySpec?.name || 'World',
+      snowlineM: liveSnowlineM,
+      surfaceTempK: lastClimate?.surfaceTempK ?? lastClimate?.seasonalTempK ?? null
     });
 
     let activePlumes = lastTelemetry.activePlumeParticles;
@@ -3801,7 +3824,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     return sampleLocalPlanetaryMaterial(env, focus, {
       activeVehicle,
       cfdTelemetry: lastCfdTelemetry,
-      worldName: bodySpec?.name || 'World'
+      worldName: bodySpec?.name || 'World',
+      snowlineM: liveSnowlineM,
+      surfaceTempK: lastClimate?.surfaceTempK ?? lastClimate?.seasonalTempK ?? null
     });
   }
 

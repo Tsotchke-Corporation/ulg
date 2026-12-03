@@ -686,7 +686,7 @@ export function createNebularSystemCoalescenceSessionWebGpu(device, {
   const nParcels = Math.max(512, Math.min(131072, Math.trunc(parcelCount)));
   const nBins = Math.max(32, Math.min(128, Math.trunc(Number(radialBins) || NEBULAR_RADIAL_BINS)));
   const rMin = Math.max(0.012, Number(rMinStableAu) || 0.14);
-  const rMax = Math.max(rMin * 4.5, Math.min(48.0, Number(rMaxStableAu) || 28.0));
+  const rMax = Math.max(rMin * 4.5, Math.min(260.0, Number(rMaxStableAu) || 28.0));
   const mStar = Math.max(0.08, Number(starMassSolar) || 1.0);
   const lStar = Math.max(1e-4, Number(starLuminositySolar) || 1.0);
   const met = Math.max(0.005, Math.min(3.5, Number(metallicitySolar) || 1.0));
@@ -701,13 +701,16 @@ export function createNebularSystemCoalescenceSessionWebGpu(device, {
   //   - diskMassScale spans ~0.22x (lean compact Super-Earth / Pop II disk) to ~3.4x (massive giant-forming disk)
   //   - sigmaSlope gamma in [0.55..1.65] varies inner vs outer mass concentration (compact inner chains vs wide ice giants)
   //   - alphaMig controls viscous Type I/II migration (migrating Warm/Hot Jupiters in turbulent massive disks!)
-  //   - rMaxEff truncates compact M/K-dwarf or tidally clipped disks naturally
+  //   - rMaxEff truncates compact M/K-dwarf or tidally clipped disks naturally while preserving icy outer disk beyond snowLineAu
   const diskMassScale = Math.max(0.18, Math.min(3.6,
     (0.55 + 2.1 * gFrac) * Math.pow(mStar, 0.22) * Math.exp((rand() - 0.5) * 1.35)
   ));
   const sigmaSlope = 0.55 + rand() * 1.10;
   const alphaMig = 0.45 + rand() * 2.15;
-  const rMaxEff = Math.max(rMin * 4.2, Math.min(rMax, rMax * (0.42 + 0.68 * rand())));
+  const rMaxEff = Math.max(
+    rMin * 4.2,
+    Math.min(rMax, Math.max(rMax * (0.42 + 0.68 * rand()), Math.min(rMax, snowLineAu * 1.8)))
+  );
   const initData = new Float32Array(nParcels * PARCEL_STRIDE_FLOATS);
   const gmStarVis = 24.0 * Math.pow(Math.max(0.08, mStar), 0.55);
   const armPhase0 = rand() * Math.PI * 2;
@@ -1189,8 +1192,9 @@ export async function runNebularSystemCoalescenceBurstWebGpu(device, starSystem,
   const hostMassSolar = isCircumbinary ? (stars[0].massSolar + (stars[1]?.massSolar || 0)) : stars[0].massSolar;
   const hostLumSolar = isCircumbinary ? (stars[0].luminositySolar + (stars[1]?.luminositySolar || 0)) : stars[0].luminositySolar;
   const sqrtL = Math.sqrt(Math.max(1e-4, hostLumSolar));
-  const rMinStableAu = Math.max(0.06, 0.085 * sqrtL * 1.15, (stars[0].radiusSolar || 1.0) * 0.00465 * 6.0);
-  const rMaxStableAu = Math.min(38.0, Math.max(6.0, 26.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.35)));
+  const rSnowLineAu = Math.max(0.08, 2.70 * sqrtL);
+  const rMinStableAu = Math.max(0.04, 0.085 * sqrtL * 1.15, (stars[0].radiusSolar || 1.0) * 0.00465 * 6.0);
+  const rMaxStableAu = Math.min(260.0, Math.max(rSnowLineAu * 4.5, 24.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.78), 6.0));
   const neb = starSystem?.nebulaEnv || {};
   const session = createNebularSystemCoalescenceSessionWebGpu(device, {
     starMassSolar: hostMassSolar,

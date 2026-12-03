@@ -150,6 +150,127 @@ test('Gate 5A, 5B & 5C native Vulkan proof: WebGPU Polytope planetary interiors 
       );
       const tempDiff = Math.abs(galB.meanIsmTempK - galA.meanIsmTempK);
 
+      // ---- Cycle 3 Live Vulkan Behavioral Proofs: Giant/Volatile Planetary Interiors, Causal TOV, FLIP Stellar Fusion & Luminous Protoplanetary Disk ----
+      const { getCompoundBundleFromAtlas } = await import('/src/runtime/material/canonicalMaterialLookup.js');
+      const { solveRelativisticTovBatchWebGpu } = await import('/src/runtime/astrophysics/relativisticCompactObjectGpu.js');
+      const { createStellarMlsMpmFusionSessionWebGpu } = await import('/src/runtime/astrophysics/stellarMlsMpmFusionGpu.js');
+      const { createProtoplanetaryDiskFormationSessionWebGpu } = await import('/src/runtime/astrophysics/protoplanetaryDiskFormationGpu.js');
+
+      const [sio2Bundle, h2Bundle, h2oBundle] = ['SiO2', 'H2', 'H2O'].map((f) => getCompoundBundleFromAtlas(f));
+      const [sio2GiantAtlas, h2GiantAtlas, h2oAtlas, feLowPAtlas, sio2LowPAtlas] = await Promise.all([
+        buildPlanetaryPolytopeAtlasWebGpu(device, sio2Bundle, { minPressurePa: 1e3, maxPressurePa: 1e13, maxTemperatureK: 28000, degrees: [5, 5], relativeTolerance: 3e-2, maxBisectDepth: 4 }),
+        buildPlanetaryPolytopeAtlasWebGpu(device, h2Bundle, { minPressurePa: 1e3, maxPressurePa: 1e13, maxTemperatureK: 28000, degrees: [5, 5], relativeTolerance: 3e-2, maxBisectDepth: 4 }),
+        buildPlanetaryPolytopeAtlasWebGpu(device, h2oBundle, { minPressurePa: 1e3, maxPressurePa: 2e12, maxTemperatureK: 12000, degrees: [4, 4], relativeTolerance: 3e-2, maxBisectDepth: 3 }),
+        buildPlanetaryPolytopeAtlasWebGpu(device, feBundle, { minPressurePa: 1e3, maxPressurePa: 2e12, maxTemperatureK: 12000, degrees: [4, 4], relativeTolerance: 3e-2, maxBisectDepth: 3 }),
+        buildPlanetaryPolytopeAtlasWebGpu(device, sio2Bundle, { minPressurePa: 1e3, maxPressurePa: 2e12, maxTemperatureK: 12000, degrees: [4, 4], relativeTolerance: 3e-2, maxBisectDepth: 3 })
+      ]);
+
+      // Damped log-space Picard convergence across Jupiter, Saturn, Mars (1 kPa surface), and Titan (94 K H2O adiabat)!
+      const jupiterGpu = await solvePlanetaryInteriorWebGpu(device, {
+        centralPressurePa: 4500e9, surfacePressurePa: 1e5, radialStepM: 970000, maxRadiusM: 2.0e8,
+        initialMassKg: 1.898e27, convergePasses: 8, maxProfileSamples: 128,
+        layers: [
+          { name: 'SiO2 Core', massFractionTarget: 0.05, tempK: 22686, atlas: sio2GiantAtlas },
+          { name: 'H2 Mantle', massFractionTarget: 0.95, tempK: 22686, surfaceTempK: 125, atlas: h2GiantAtlas }
+        ]
+      });
+      const saturnGpu = await solvePlanetaryInteriorWebGpu(device, {
+        centralPressurePa: 1600e9, surfacePressurePa: 1e5, radialStepM: 800000, maxRadiusM: 1.8e8,
+        initialMassKg: 5.683e26, convergePasses: 8, maxProfileSamples: 128,
+        layers: [
+          { name: 'SiO2 Core', massFractionTarget: 0.126, tempK: 10115, atlas: sio2GiantAtlas },
+          { name: 'H2 Mantle', massFractionTarget: 0.874, tempK: 10115, surfaceTempK: 95, atlas: h2GiantAtlas }
+        ]
+      });
+      const marsGpu = await solvePlanetaryInteriorWebGpu(device, {
+        centralPressurePa: 40e9, surfacePressurePa: 1e3, radialStepM: 47000, maxRadiusM: 3.5e7,
+        initialMassKg: 6.417e23, convergePasses: 8, maxProfileSamples: 128,
+        layers: [
+          { name: 'Fe Core', massFractionTarget: 0.175, tempK: 2250, atlas: feLowPAtlas },
+          { name: 'SiO2 Mantle', massFractionTarget: 0.825, tempK: 1100, surfaceTempK: 210, atlas: sio2LowPAtlas }
+        ]
+      });
+      const titanGpu = await solvePlanetaryInteriorWebGpu(device, {
+        centralPressurePa: 6e9, surfacePressurePa: 146700, radialStepM: 35000, maxRadiusM: 3.5e7,
+        initialMassKg: 1.345e23, convergePasses: 8, maxProfileSamples: 128,
+        layers: [
+          { name: 'SiO2 Core', massFractionTarget: 0.30, tempK: 1180, atlas: sio2LowPAtlas },
+          { name: 'H2O Mantle', massFractionTarget: 0.70, tempK: 570, surfaceTempK: 94, atlas: h2oAtlas }
+        ]
+      });
+
+      // Fail-closed check when max_steps=50000 truncates before reaching surfacePressurePa (radialStepM=100, maxRadiusM=1.5e8 -> r=5e6 < Earth R)
+      const truncGpu = await solvePlanetaryInteriorWebGpu(device, {
+        centralPressurePa: 360e9, surfacePressurePa: 1e5, radialStepM: 100, maxRadiusM: 1.5e8,
+        initialMassKg: 5.972e24, convergePasses: 1, maxProfileSamples: 32,
+        layers: [
+          { name: 'Fe Core', massFractionTarget: 0.325, tempK: 5200, atlas: feLowPAtlas },
+          { name: 'SiO2 Mantle', massFractionTarget: 0.675, tempK: 2200, atlas: sio2LowPAtlas }
+        ]
+      });
+
+      // Causal adaptive GR TOV curve: WD, unstable-gap monotonicity (3e14..1.01e15, zero dr=24 cliff!),
+      // soft low-NS (8.01e16 stiff=0.4 & ye=0.9, zero maxSteps truncation!), canonical 1.4 M_sun NS, M_max NS, BH!
+      const tovBatch = await solveRelativisticTovBatchWebGpu(device, [
+        { centralRhoKgM3: 1e10, yElectron: 0.5 },
+        { centralRhoKgM3: 3e14, yElectron: 0.5 },
+        { centralRhoKgM3: 1e15, yElectron: 0.5 },
+        { centralRhoKgM3: 1.01e15, yElectron: 0.5 },
+        { centralRhoKgM3: 8.01e16, yElectron: 0.5, stiffnessScale: 0.4 },
+        { centralRhoKgM3: 2.01e17, yElectron: 0.9, stiffnessScale: 0.4 },
+        { centralRhoKgM3: 1.5e17, yElectron: 0.5 },
+        { centralRhoKgM3: 1.0e18, yElectron: 0.5 },
+        { centralRhoKgM3: 2.5e18, yElectron: 0.5 },
+        { centralRhoKgM3: 6.0e18, yElectron: 0.5 }
+      ]);
+
+      // Stellar MLS-MPM: 1 M_sun steady pp-chain, 65 M_sun Pop III 3a -> CNO, Brown Dwarf zero vacuum heating!
+      const sunSess = createStellarMlsMpmFusionSessionWebGpu(device, { count: 2048, gridN: 24, stellarClass: 'main-sequence-star', seed: 101 });
+      const sunTel = await sunSess.step({ dt: 0.015, substeps: 12, timeAccel: 2.0, readTelemetry: true });
+      const sunTel2 = await sunSess.step({ dt: 0.015, substeps: 12, timeAccel: 2.0, readTelemetry: true });
+      sunSess.dispose();
+
+      const pop3Sess = createStellarMlsMpmFusionSessionWebGpu(device, { count: 2048, gridN: 24, stellarClass: 'pop3-first-gen', seed: 202 });
+      const pop3Tel = await pop3Sess.step({ dt: 0.015, substeps: 12, timeAccel: 4.0, readTelemetry: true });
+      pop3Sess.dispose();
+
+      const bdSess = createStellarMlsMpmFusionSessionWebGpu(device, { count: 2048, gridN: 24, stellarClass: 'brown-dwarf', seed: 303 });
+      const bdTel0 = await bdSess.step({ dt: 0.015, substeps: 1, timeAccel: 1.0, readTelemetry: true });
+      const bdTel1 = await bdSess.step({ dt: 0.015, substeps: 12, timeAccel: 2.0, readTelemetry: true });
+      bdSess.dispose();
+
+      // Protoplanetary disk straddles snow line for BOTH luminous O/B stars (50 L_sun) AND cool M-dwarfs (0.01 & 0.001 L_sun)!
+      const hotDisk = createProtoplanetaryDiskFormationSessionWebGpu(device, {
+        pebbleCount: 1024, embryoCount: 8, starLuminositySolar: 50.0, seed: 404
+      });
+      const hotDiskTel = await hotDisk.step({ dt: 0.016, substeps: 2, readTelemetry: true });
+      hotDisk.dispose();
+
+      const mDwarfDisk = createProtoplanetaryDiskFormationSessionWebGpu(device, {
+        pebbleCount: 1024, embryoCount: 8, starLuminositySolar: 0.01, seed: 505
+      });
+      let mDwarfDiskTel = null;
+      for (let k = 0; k < 5; k += 1) {
+        mDwarfDiskTel = await mDwarfDisk.step({ dt: 0.018, substeps: 8, readTelemetry: k === 4 });
+      }
+      mDwarfDisk.dispose();
+
+      const ultraCoolDisk = createProtoplanetaryDiskFormationSessionWebGpu(device, {
+        pebbleCount: 1024, embryoCount: 8, starLuminositySolar: 0.001, seed: 506
+      });
+      let ultraCoolDiskTel = null;
+      for (let k = 0; k < 5; k += 1) {
+        ultraCoolDiskTel = await ultraCoolDisk.step({ dt: 0.018, substeps: 8, readTelemetry: k === 4 });
+      }
+      ultraCoolDisk.dispose();
+
+      const { runNebularSystemCoalescenceBurstWebGpu } = await import('/src/runtime/astrophysics/nebularSystemCoalescenceGpu.js');
+      const hotBurst = await runNebularSystemCoalescenceBurstWebGpu(device, {
+        architecture: 'single',
+        seed: 606,
+        stars: [{ massSolar: 4.5, luminositySolar: 400.0, radiusSolar: 3.0 }]
+      }, { parcelCount: 1024, radialBins: 48, substeps: 8 });
+
       device.destroy();
       return {
         status: 'ok',
@@ -165,6 +286,21 @@ test('Gate 5A, 5B & 5C native Vulkan proof: WebGPU Polytope planetary interiors 
           profileLen: earthGpu.profile.length,
           outOfDomain5TPa: { valid: outOfDomain5TPa.valid, failClosed: outOfDomain5TPa.failClosed, reason: outOfDomain5TPa.reason },
           outOfDomain10GPa: { valid: outOfDomain10GPa.valid, failClosed: outOfDomain10GPa.failClosed, reason: outOfDomain10GPa.reason }
+        },
+        cycle3Proofs: {
+          jupiter: { valid: jupiterGpu.valid, failClosed: jupiterGpu.failClosed, R: jupiterGpu.radiusM, M: jupiterGpu.totalMassKg, moi: jupiterGpu.moiFactor, profLen: jupiterGpu.profile.length },
+          saturn: { valid: saturnGpu.valid, failClosed: saturnGpu.failClosed, R: saturnGpu.radiusM, M: saturnGpu.totalMassKg, moi: saturnGpu.moiFactor, profLen: saturnGpu.profile.length },
+          mars: { valid: marsGpu.valid, failClosed: marsGpu.failClosed, R: marsGpu.radiusM, moi: marsGpu.moiFactor, pLast: marsGpu.profile[marsGpu.profile.length - 1]?.pressurePa ?? -1 },
+          titan: { valid: titanGpu.valid, failClosed: titanGpu.failClosed, R: titanGpu.radiusM, rho: titanGpu.meanDensityKgPerM3, moi: titanGpu.moiFactor },
+          trunc: { valid: truncGpu.valid, failClosed: truncGpu.failClosed, reason: truncGpu.reason },
+          tovBatch,
+          sun: { t1: sunTel.coreTempK, t2: sunTel2.coreTempK, ch: sunTel2.dominantChannel },
+          pop3: { t: pop3Tel.coreTempK, cno: pop3Tel.meanXCNO, p3a: pop3Tel.tripleAlphaPowerFrac },
+          bd: { t0: bdTel0.coreTempK, t1: bdTel1.coreTempK },
+          hotDisk: { snowAu: hotDiskTel.snowLineAu, rocky: hotDiskTel.rockyPebbles, icy: hotDiskTel.icyPebbles, meanR: hotDiskTel.meanRadiusAu },
+          mDwarfDisk: { snowAu: mDwarfDiskTel.snowLineAu, rocky: mDwarfDiskTel.rockyPebbles, icy: mDwarfDiskTel.icyPebbles, active: mDwarfDiskTel.activePebbles, meanR: mDwarfDiskTel.meanRadiusAu },
+          ultraCoolDisk: { snowAu: ultraCoolDiskTel.snowLineAu, rocky: ultraCoolDiskTel.rockyPebbles, icy: ultraCoolDiskTel.icyPebbles, active: ultraCoolDiskTel.activePebbles, meanR: ultraCoolDiskTel.meanRadiusAu },
+          hotBurst: { snowAu: hotBurst.telemetry?.snowLineAu, rMaxEffAu: hotBurst.bins?.[hotBurst.bins.length - 1]?.rAu, meanIce: hotBurst.telemetry?.meanVolatileIceFrac }
         },
         planetaryNBody: { eRelErr, lRelErr },
         stellarGpu: {
@@ -226,6 +362,50 @@ test('Gate 5A, 5B & 5C native Vulkan proof: WebGPU Polytope planetary interiors 
     assert.ok(res.galactic.momentumDrift < 1e-3, `Symmetric Paczynski-Wiita SMBH + SPH ISM must conserve total linear momentum (<1e-3), got ${res.galactic.momentumDrift}`);
     assert.ok(res.galactic.comShiftErr < 1e-3, `Galactic translation invariance err=${res.galactic.comShiftErr}`);
     assert.ok(res.galactic.tempDiff < 1e-2, `Galactic ISM cooling translation invariance err=${res.galactic.tempDiff}`);
+
+    // Cycle 3 Live Vulkan Behavioral Proofs
+    const c3 = res.cycle3Proofs;
+    assert.equal(c3.jupiter.valid, true, `Jupiter must converge valid (got ${JSON.stringify(c3.jupiter)})`);
+    assert.ok(c3.jupiter.R > 4.0e7 && c3.jupiter.R < 1.3e8, `Jupiter converged R=${c3.jupiter.R}`);
+    assert.ok(Number.isFinite(c3.jupiter.moi) && c3.jupiter.moi > 0.15 && c3.jupiter.moi < 0.38, `Jupiter MoI=${c3.jupiter.moi}`);
+    assert.equal(c3.saturn.valid, true, `Saturn must converge valid without Picard collapse (got ${JSON.stringify(c3.saturn)})`);
+    assert.ok(c3.saturn.R > 3.0e7 && c3.saturn.R < 1.2e8, `Saturn must not collapse to 14.7 km Picard cycle (R=${c3.saturn.R})`);
+    assert.ok(Number.isFinite(c3.saturn.moi) && c3.saturn.moi > 0.14 && c3.saturn.moi < 0.38, `Saturn MoI=${c3.saturn.moi}`);
+    assert.equal(c3.mars.valid, true, `Mars 1 kPa surface must succeed without fail-closed domain mismatch (got ${JSON.stringify(c3.mars)})`);
+    assert.ok(c3.mars.pLast >= 999 && c3.mars.pLast <= 1001, `Mars profile must terminate cleanly at surfacePressurePa=1000 (got ${c3.mars.pLast})`);
+    assert.equal(c3.titan.valid, true, `Titan H2O adiabat must succeed (got ${JSON.stringify(c3.titan)})`);
+    assert.ok(c3.titan.rho > 800, `Titan H2O mantle must stay icy/dense, not boil into steam (rho=${c3.titan.rho})`);
+    assert.equal(c3.trunc.valid, false, `max_steps truncation must fail closed (got ${JSON.stringify(c3.trunc)})`);
+
+    const [tWd, tGap3e14, tGap15, tGap101, tNsSoft, tNsYe09, tNsLo, tNs14, tNsMax, tBh] = c3.tovBatch;
+    assert.equal(tWd.branch, 'white-dwarf');
+    assert.equal(tGap15.branch, 'unstable-gap', `1e15 kg/m^3 must classify as unstable-gap (got ${tGap15.branch})`);
+    assert.ok(tGap15.radiusKm > 300 && tGap15.radiusKm < 480, `1e15 kg/m^3 adaptive TOV expected ~387 km (got R=${tGap15.radiusKm})`);
+    // Adaptive TOV eliminates the dr=24 km discretization cliff & preserves physical dM/drho_c < 0 across unstable gap!
+    assert.ok(tGap3e14.massSolar > tGap15.massSolar && Math.abs(tGap15.massSolar - tGap101.massSolar) < 0.03,
+      `Unstable gap must be smooth & decreasing (3e14=${tGap3e14.massSolar}, 1e15=${tGap15.massSolar}, 1.01e15=${tGap101.massSolar})`);
+    // Adaptive TOV eliminates maxSteps=2200 silent truncation on soft NS & high-Ye envelopes!
+    assert.ok(tNsSoft.radiusKm > 210 && tNsSoft.radiusKm < 320, `Soft 8.01e16 stiff=0.4 NS expected ~258 km without 176 km truncation (got R=${tNsSoft.radiusKm})`);
+    assert.ok(tNsYe09.massSolar > 1.5 && tNsYe09.radiusKm > 190, `High-Ye 2.01e17 stiff=0.4 envelope must not truncate (got M=${tNsYe09.massSolar}, R=${tNsYe09.radiusKm})`);
+    assert.equal(tNs14.branch, 'neutron-star');
+    assert.ok(tNs14.massSolar > 1.2 && tNs14.massSolar < 1.65 && tNs14.radiusKm > 11.0 && tNs14.radiusKm < 14.0,
+      `Canonical 1e18 kg/m^3 NS must match NICER window (got M=${tNs14.massSolar}, R=${tNs14.radiusKm})`);
+    assert.ok(tNsMax.massSolar > 1.85 && tNsMax.massSolar < 2.35, `M_TOV expected ~2.0-2.1 M_sun (got ${tNsMax.massSolar})`);
+    assert.equal(tBh.branch, 'black-hole');
+    assert.ok(tNsLo.radiusKm > 12 && tNsLo.radiusKm < 160, `Low-density NS must converge without truncation (R=${tNsLo.radiusKm})`);
+
+    assert.ok(c3.sun.t2 > 1.0e7 && c3.sun.t2 < 2.2e7, `1 M_sun Sun must hold steady pp-chain without runaway (got ${c3.sun.t2})`);
+    assert.ok(c3.pop3.cno > 1e-6, `65 M_sun Pop III must forge fresh CNO via 3-alpha (got X_CNO=${c3.pop3.cno})`);
+    assert.ok(c3.bd.t1 <= c3.bd.t0 * 1.15, `Brown dwarf must not heat from vacuum boundary (t0=${c3.bd.t0}, t1=${c3.bd.t1})`);
+
+    assert.ok(c3.hotDisk.snowAu > 15 && c3.hotDisk.rocky > 50 && c3.hotDisk.icy > 50,
+      `Luminous 50 L_sun protoplanetary disk must form both rocky & icy pebbles (got ${JSON.stringify(c3.hotDisk)})`);
+    assert.ok(c3.mDwarfDisk.snowAu < 0.4 && c3.mDwarfDisk.rocky > 150 && c3.mDwarfDisk.icy > 150 && c3.mDwarfDisk.meanR < 2.0,
+      `Compact 0.01 L_sun M-dwarf disk must stay bound over 40 substeps (got ${JSON.stringify(c3.mDwarfDisk)})`);
+    assert.ok(c3.ultraCoolDisk.snowAu < 0.12 && c3.ultraCoolDisk.rocky > 150 && c3.ultraCoolDisk.icy > 150 && c3.ultraCoolDisk.meanR < 0.65,
+      `Ultra-cool 0.001 L_sun M-dwarf disk must stay bound over 40 substeps (got ${JSON.stringify(c3.ultraCoolDisk)})`);
+    assert.ok(c3.hotBurst.rMaxEffAu > c3.hotBurst.snowAu && c3.hotBurst.meanIce > 0.02,
+      `400 L_sun nebular burst must expand rMax past 38 AU snow line (got ${JSON.stringify(c3.hotBurst)})`);
   } finally {
     await browser.close();
   }

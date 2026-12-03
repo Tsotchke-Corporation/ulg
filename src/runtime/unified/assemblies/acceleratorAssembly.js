@@ -20,6 +20,7 @@ import { createUnifiedLawGraph } from '../unifiedLawGraph.js';
 import {
   CERN_RING_CONSTANTS,
   ACCELERATOR_SPECIES as UNIFIED_ACCEL_SPECIES,
+  computeFodoTuneQ,
   buildMatched6DBeamInit,
   createRelativisticAcceleratorOpticsOperator
 } from '../operators/relativisticAcceleratorOpticsGpu.js';
@@ -57,7 +58,11 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     bNomT: bDesignT,
     beamEnergyGeV: designEnergyGeV
   });
-  const nomQuadGradTM = spObj.id === 'lep-electron' ? 4.5 : 220.0;
+  const quadLenM = spObj.quadLengthM || CERN_RING_CONSTANTS.quadLengthM;
+  // Exact magnetic rigidity B_rho = B * rho (T*m) & universal 90-degree FODO focal strength 1/f = sqrt(2)/(L_cell/2)!
+  const bRhoTM = bDesignT * CERN_RING_CONSTANTS.bendingRadiusM;
+  const fodo90K = Math.SQRT2 / (0.5 * CERN_RING_CONSTANTS.fodoCellLengthM * quadLenM);
+  const nomQuadGradTM = fodo90K * bRhoTM;
   const params = {
     species: spObj,
     dipoleFieldT: bDesignT,
@@ -71,8 +76,8 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
 
   const quadKFromGradient = (gTM) => {
     const g = Math.max(0.0, Number(gTM) || 0.0);
-    // Exact magnetic rigidity scaling: k = (g / B_rho) matched to nominal LHC k = 0.0086 m^-2 at g_nom!
-    return (g / Math.max(0.5, nomQuadGradTM)) * 0.0086;
+    // Exact magnetic rigidity focusing strength k = G / (B * rho) in m^-2 (ZERO species-ID branches!)
+    return g / Math.max(1e-3, bRhoTM);
   };
 
   // 1. Visual 6.0 m display-ring collar cryostat shell (role=0) + 25 mm Tungsten primary collimator jaw (role=1)
@@ -105,15 +110,23 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     ]
   });
 
-  // 3. Real 6D Relativistic Matched Beam (exact CERN LHC 248-cell FODO optics, C = 26,658.883 m!)
+  // 3. Real 6D Relativistic Matched Beam (exact CERN LHC/LEP 248-cell FODO optics, C = 26,658.883 m!)
+  const initK = quadKFromGradient(params.quadGradientTM);
+  const initFodo = computeFodoTuneQ(
+    CERN_RING_CONSTANTS.nFodoCells,
+    CERN_RING_CONSTANTS.fodoCellLengthM,
+    quadLenM,
+    initK > 1e-9 ? initK : fodo90K
+  );
   const beamInit = buildMatched6DBeamInit({
     count: params.particleCount,
     species: spObj,
     emittanceGeomM: 3.5e-10,
     betaStartM: 182.0,
     betaYStartM: 31.0,
-    sigmaZM: spObj.id === 'lep-electron' ? 0.012 : 0.075,
-    sigmaDelta: 1.1e-4
+    dispersionXM: initFodo.dispersionXM, // Derived directly from periodic FODO matrix (I - M)^-1 d_cell!
+    sigmaZM: spObj.sigmaZM || 0.075,
+    sigmaDelta: spObj.sigmaDelta || 1.1e-4
   });
 
   const world = createSpatialWorldGpu(device, {
@@ -131,9 +144,9 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'accel-dag' });
   const accOp = createRelativisticAcceleratorOpticsOperator(world, {
     species: spObj,
-    nFodoCells: 248,
-    quadLengthM: 3.10,
-    quadStrengthM2: quadKFromGradient(params.quadGradientTM),
+    nFodoCells: CERN_RING_CONSTANTS.nFodoCells,
+    quadLengthM: quadLenM,
+    quadStrengthM2: initK,
     vRfMV: params.rfVoltageMV,
     turnsPerStep: 2,
     bRelErr: -params.dipoleQuenchFrac,
@@ -176,7 +189,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       speciesId: spObj.id,
       speciesLabel: spObj.label,
       circumferenceM: CERN_RING_CONSTANTS.circumferenceM,
-      pipeApertureMm: CERN_RING_CONSTANTS.pipeApertureM * 1000.0,
+      pipeApertureMm: (spObj.pipeApertureM || CERN_RING_CONSTANTS.pipeApertureM) * 1000.0,
       beamEnergyGeV: spObj.beamEnergyGeV,
       gamma: aTel.hasReadback ? aTel.gamma : (spObj.beamEnergyGeV / spObj.restMassGeV),
       dipoleFieldT: bLive,

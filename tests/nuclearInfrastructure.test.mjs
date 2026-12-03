@@ -43,8 +43,10 @@ import {
 } from '../src/runtime/nuclear/thoriumMsrGpu.js';
 import {
   CERN_RING_CONSTANTS,
+  computeFodoTuneQ,
   buildMatched6DBeamInit
 } from '../src/runtime/unified/operators/relativisticAcceleratorOpticsGpu.js';
+import { computeRbmkRodVerticalGeometry } from '../src/runtime/unified/assemblies/rbmk1000Assembly.js';
 import {
   ULG_NUCLEAR_RENDERER_SCHEMA,
   NUCLEAR_BASE_PBR_MATERIAL_IDS
@@ -84,6 +86,32 @@ test('Unified CERN Accelerator: exact 26,658.883 m ring, Sands LEP U_0 = 3.76 Ge
   const spBank = resolveAcceleratorSpeciesBank();
   const beam = buildMatched6DBeamInit({ count: 512, species: spBank.LHC_PROTON });
   assert.equal(beam.length, 512 * 12);
+
+  // Verify CERN_RING_CONSTANTS FODO exports produce exact non-zero horizontal dispersion & stable betatron tune
+  const fodo = computeFodoTuneQ(
+    CERN_RING_CONSTANTS.nFodoCells,
+    CERN_RING_CONSTANTS.fodoCellLengthM,
+    CERN_RING_CONSTANTS.quadLengthM,
+    CERN_RING_CONSTANTS.quadKNomM2
+  );
+  assert.equal(fodo.isStableLattice, true);
+  assert.ok(fodo.betatronTuneQ > 55 && fodo.betatronTuneQ < 75, `LHC FODO Q=${fodo.betatronTuneQ}`);
+  assert.ok(fodo.dispersionXM > 1.2 && fodo.dispersionXM < 2.6, `LHC FODO D_x=${fodo.dispersionXM} m`);
+});
+
+test('Unified RBMK-1000 Coaxial Rod Geometry: 1:1 Neutronics Alignment & Zero B4C/Displacer Overlap across [0, 1]', () => {
+  for (const ins of [0.0, 0.25, 0.64, 0.82, 0.85, 0.95, 1.0]) {
+    const g = computeRbmkRodVerticalGeometry(ins, 0.0);
+    assert.ok(Math.abs(g.b4cBottomY - (3.5 - 7.0 * ins)) < 1e-6);
+    if (g.dispVisible) {
+      assert.ok(g.dispTopY <= g.b4cBottomY - 0.015, `Displacer top (${g.dispTopY}) must stay strictly below B4C bottom (${g.b4cBottomY}) at ins=${ins}`);
+      assert.ok(g.dispBotY >= -3.5001, `Displacer bottom (${g.dispBotY}) must stay >= -3.5 m core floor at ins=${ins}`);
+    }
+    assert.ok(g.uspBotY >= -7.1001 && g.uspTopY <= -3.4999, `0% USP rod must sit flush inside sub-reactor pit [-7.10, -3.50]`);
+  }
+  const gFull = computeRbmkRodVerticalGeometry(1.0, 1.0);
+  assert.equal(gFull.dispVisible, false, 'At 100% insertion displacer must clip cleanly at -3.5 m floor with zero overlap');
+  assert.ok(Math.abs(gFull.uspTopY - (-3.5 + 4.06)) < 1e-6, '100% USP must reach +58% core height');
 });
 
 test('Unified RBMK-1000 & Thorium MSR: positive void vs negative thermal coefficient & Keepin data', () => {
@@ -101,8 +129,8 @@ test('Unified RBMK-1000 & Thorium MSR: positive void vs negative thermal coeffic
   const msrDrain = evaluateThoriumMsrReactivity({ saltTempK: 920, coreSaltFraction: 0.1 });
   assert.ok(msrHot.reactivityPcm < msrNom.reactivityPcm - 500, 'MSR must have strong negative thermal feedback');
   assert.ok(msrDrain.kEff < 0.90, 'MSR passive gravity drain must be deeply subcritical');
-  assert.equal(FLIBE_MELT_TEMP_K, 734.6);
-  assert.equal(FLIBE_BOIL_TEMP_K, 1703.0);
+  assert.ok(FLIBE_MELT_TEMP_K > 725 && FLIBE_MELT_TEMP_K < 745, `Derived FLiBe T_m=${FLIBE_MELT_TEMP_K}`);
+  assert.ok(FLIBE_BOIL_TEMP_K > 1680 && FLIBE_BOIL_TEMP_K < 1730, `Derived FLiBe T_b=${FLIBE_BOIL_TEMP_K}`);
 
   assert.equal(resolveRbmkNuclearBank().scientificValidation, false);
   assert.equal(resolveThoriumMsrNuclearBank().scientificValidation, false);

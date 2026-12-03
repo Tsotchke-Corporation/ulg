@@ -80,10 +80,11 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
   const assembly = createThoriumMsrUnifiedAssembly(device, {
     saltPumpFlowFrac: options.saltPumpFlowFrac ?? options.pumpFlowFrac ?? 1.0,
     freezePlugCoolingOn: options.freezePlugCoolingOn !== false && !options.stationBlackout,
-    hxRemovalMW: options.hxRemovalMW ?? options.gridLoadDemandMW ?? 250.0,
+    hxRemovalMW: options.hxRemovalMW ?? options.gridLoadDemandMW ?? 500.0,
+    initialPowerMW: options.initialPowerMW ?? options.gridLoadDemandMW ?? 500.0,
     xeSpargeRate: options.xeSpargeRate ?? 0.85,
     batemanTimeScale: options.batemanTimeScale ?? 1.0,
-    initialSaltTempK: options.initialSaltTempK ?? 920.0
+    initialSaltTempK: options.initialSaltTempK ?? 923.0
   });
   const nucBank = resolveThoriumMsrNuclearBank();
   let stationBlackout = Boolean(options.stationBlackout);
@@ -195,11 +196,11 @@ export async function registerThoriumMsrClosure(closureRegistry) {
     closureId: 'thorium-msr-flibe-darcy-closure',
     material: 'FLiBe,HastelloyN,C_graphite',
     producer: { service: 'ulg-runtime', toolchain: 'unified-flibe-enthalpy-porosity+2group-advected-precursors', commit: null },
-    validityDomain: { temperatureK: [550.0, 1703.0], pressurePa: [80000.0, 200000.0] },
+    validityDomain: { temperatureK: [550.0, FLIBE_BOIL_TEMP_K], pressurePa: [80000.0, 200000.0] },
     units: { temperature: 'K', density: 'kg/m^3' },
     properties: { schema: ULG_THORIUM_MSR_SCHEMA, flibeMeltK: FLIBE_MELT_TEMP_K, betaTotal: U233_BETA_TOTAL, scientificValidation: false },
     derivatives: false,
-    provenance: { source: 'ornl-tm-4286-flibe+endf-b-viii-reference' }
+    provenance: { source: 'ulg-gate1-2-schroder-van-laar-flibe+endf-b-viii' }
   });
   const inputHash = hashPayload({ closureId: base.closureId, flibeMeltK: FLIBE_MELT_TEMP_K });
   const methodHash = hashPayload({ schema: ULG_THORIUM_MSR_SCHEMA });
@@ -209,7 +210,7 @@ export async function registerThoriumMsrClosure(closureRegistry) {
     methodHash,
     scientificValidation: false,
     execution: { mode: 'webgpu-unified-flibe-darcy', backend: 'webgpu' },
-    validity: { temperatureK: [550.0, 1703.0] },
+    validity: { temperatureK: [550.0, FLIBE_BOIL_TEMP_K] },
     provenance: { ...base.provenance, inputHash, methodHash, scientificValidation: false }
   });
   return { ref, scientificValidation: false, schema: ULG_THORIUM_MSR_SCHEMA };

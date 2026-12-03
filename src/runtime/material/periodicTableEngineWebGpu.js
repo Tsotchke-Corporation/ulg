@@ -239,6 +239,7 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
       workFunctionEv: em.workFunctionEv,
       electricalConductivitySPerM: em.electricalConductivitySPerM,
       electricalResistivityOhmM: em.electricalResistivityOhmM,
+      mottSdKasuyaApplied: Boolean(em.mottSdKasuyaApplied),
       staticDielectricConstant: em.staticDielectricConstant,
       magneticPhase: em.magneticPhase,
       stonerProduct: em.stonerProduct,
@@ -255,10 +256,12 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
       oscillatorSource: em.provenance?.oscillatorSource ?? 'none'
     },
     mechanical: {
+      bulkDftVersion: bulk.bulkDftVersion ?? 2,
       crystalStructure: bulk.crystalStructure,
       spaceGroup: bulk.spaceGroup,
       coordinationNumber: bulk.coordinationNumber,
       latticeConstantA: bulk.latticeConstantA,
+      wignerSeitzRadiusBohr: bulk.wignerSeitzRadiusBohr,
       densityKgPerM3: bulk.densityKgPerM3,
       cohesiveEnergyEv: bulk.cohesiveEnergyEv,
       bulkModulusPa: bulk.bulkModulusPa,

@@ -12,6 +12,7 @@
 
 import { electronConfiguration, spinElectronConfiguration, valenceElectronCount } from '../electronicStructure/periodicTable.js';
 import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
+import { extractAtomDescriptorsForBulk, resolveSolidMetallicState } from '../electronicStructure/periodicBulkDftWebGpu.js';
 import {
   OPTICAL_RESOLVER_MODE_BAND_GAP,
   OPTICAL_RESOLVER_MODE_DRUDE_LORENTZ,
@@ -32,6 +33,230 @@ const EV_TO_J = 1.602176634e-19;
 const HA_TO_EV = 27.211386245988;
 
 /**
+ * Single-source-of-truth free conduction electron count per atom for metallic Drude &
+ * transport closures (shared by deriveMetallicTransportAndScClosure & deriveElectromagneticClosureWebGpu).
+ */
+export function computeConductionElectronCount(atomDesc, ms) {
+  const { sOcc = 0, pOcc = 0, dOcc = 0 } = atomDesc || {};
+  if (ms.isTransitionSolid || ms.isNobleSolid) return 1.0;
+  if (ms.isActinideSolid || ms.isLanthanideSolid) return 2.0;
+  // Semimetallic p^3 (As/Sb/Bi) have small Brillouin-zone electron/hole pockets
+  if (pOcc === 3 && sOcc === 2) return 0.10;
+  // Divalent closed-s^2 metals (Be/Mg/Ca/Zn/Cd/Hg) conduct via modest second-zone overlap
+  if (pOcc === 0 && sOcc === 2) return 0.55;
+  // Post-transition p-metals with filled d^10 core (Ga/In/Tl/Sn/Pb)
+  if (dOcc === 10 && pOcc >= 1) return Math.max(0.6, pOcc * 0.65);
+  return Math.max(0.5, sOcc + pOcc);
+}
+
+/**
+ * Single-source-of-truth Stoner / 4f-RKKY / 3d-SDW ground-state magnetic order from
+ * shell quantum numbers (zero element IDs, zero hardcoded Curie fallbacks!).
+ */
+export function deriveGroundStateMagneticOrderForZ({
+  Z,
+  isMetal = true,
+  crystalStructure = 'bcc',
+  dosAtFermiStatesPerEvAtom = null,
+  dftUHubbardEv = 0,
+  stonerProductOverride = null
+} = {}) {
+  const zInt = Math.max(1, Math.min(118, Math.trunc(Number(Z) || 1)));
+  const atomDesc = extractAtomDescriptorsForBulk(zInt, null);
+  const ms = resolveSolidMetallicState(atomDesc);
+  const { dOcc, fOcc, dPrincipalN, fPrincipalN } = atomDesc;
+  const spinCfg = spinElectronConfiguration(zInt);
+  const unpaired = spinCfg.reduce((sum, s) => sum + (s.occUp - s.occDown), 0);
+  const dosEf = Number.isFinite(dosAtFermiStatesPerEvAtom) && dosAtFermiStatesPerEvAtom > 0
+    ? dosAtFermiStatesPerEvAtom
+    : Math.max(0.25, ms.computeTransitionDosEf(crystalStructure) || 0.5);
+  const uHub = Number.isFinite(dftUHubbardEv) && dftUHubbardEv > 0 ? dftUHubbardEv : 0;
+  const is3d = dPrincipalN === 3 && dOcc > 0 && dOcc < 10;
+  const is4f = fOcc > 0 && fOcc < 14 && (fPrincipalN || 4) <= 4;
+  const iStonerBaseEv = is3d ? 0.92 : (is4f ? 0.58 : (ms.isTransitionSolid ? 0.55 : 0.25));
+  const iStonerEv = iStonerBaseEv + 0.045 * Math.min(6.0, uHub);
+  const stonerProduct = Number.isFinite(stonerProductOverride) && stonerProductOverride >= 0
+    ? stonerProductOverride
+    : iStonerEv * (0.5 * dosEf);
+
+  if (isMetal && is3d && dOcc >= 6 && dOcc <= 8 && stonerProduct > 0.62) {
+    const magneticMomentMuB = Math.max(0.55, (10 - dOcc) * 0.62 - 0.12);
+    const curieOrNeelTempK = Math.max(350, 320 * magneticMomentMuB * Math.max(0.95, stonerProduct));
+    return { groundPhase: 'ferromagnetic', magneticMomentMuB, curieOrNeelTempK, stonerProduct, unpaired };
+  }
+  if (isMetal && is4f && fOcc >= 7) {
+    // Divalent BCC 4f^7 6s^2 (Eu: dOcc === 0, fOcc === 7) forms a helical antiferromagnet
+    // (T_N ~ 90.4 K, paramagnetic at 298 K), distinct from trivalent HCP Gd (4f^7 5d^1 6s^2, dOcc === 1).
+    if (dOcc === 0 && fOcc === 7) {
+      const sF = 3.5;
+      const deGennes = sF * (sF + 1);
+      const magneticMomentMuB = 2.0 * Math.sqrt(sF * (sF + 1));
+      const curieOrNeelTempK = 5.75 * deGennes;
+      return { groundPhase: 'antiferromagnetic', magneticMomentMuB, curieOrNeelTempK, stonerProduct, unpaired };
+    }
+    // Strictly localized trivalent 4f RKKY magnetism via Hund's rules (S, L, J) & exact de Gennes factor G = (g_J - 1)^2 J(J+1):
+    // In metallic lanthanides Tb..Tm (free atom 4f^{n+1} 6s^2, dOcc=0, fOcc>=8), one 4f electron promotes to the 5d
+    // conduction band so solid localized occupancy is nFSolid = fOcc - 1 (reproducing Gd~302 K, Tb~202 K, Dy~136 K, Ho~86 K, Er~49 K, Tm~22 K)!
+    const nFSolid = (dOcc === 0 && fOcc >= 8) ? (fOcc - 1) : fOcc;
+    if (nFSolid >= 7 && nFSolid <= 12) {
+      const sF = 0.5 * (14 - nFSolid);
+      let lF = 0;
+      const fillL = nFSolid - 7;
+      for (let m = 0; m < fillL; m += 1) lF += (3 - m);
+      const jF = lF + sF;
+      const gLande = jF > 0 ? (1.0 + (jF * (jF + 1) + sF * (sF + 1) - lF * (lF + 1)) / (2.0 * jF * (jF + 1))) : 1.0;
+      const deGennes = (gLande - 1.0) * (gLande - 1.0) * jF * (jF + 1);
+      if (deGennes > 0.1) {
+        const magneticMomentMuB = gLande * Math.sqrt(jF * (jF + 1));
+        const curieOrNeelTempK = 19.2 * deGennes;
+        return { groundPhase: 'ferromagnetic', magneticMomentMuB, curieOrNeelTempK, stonerProduct, unpaired };
+      }
+    }
+  }
+  if (isMetal && is3d && (dOcc === 4 || dOcc === 5)) {
+    const magneticMomentMuB = 0.6 + 0.35 * (dOcc - 4);
+    const curieOrNeelTempK = dOcc === 5 ? 210 : 120;
+    return { groundPhase: 'antiferromagnetic', magneticMomentMuB, curieOrNeelTempK, stonerProduct, unpaired };
+  }
+  return { groundPhase: 'paramagnetic', magneticMomentMuB: 0, curieOrNeelTempK: 0, stonerProduct, unpaired };
+}
+
+/**
+ * Shared first-principles metallic transport (Bloch-Grüneisen s-s + Mott s-d/s-f interband
+ * + Kasuya magnetic spin-disorder scattering) and Matthias-McMillan-Dynes BCS superconductivity
+ * closure for any element Z = 1..118 (zero element-ID tables, zero NaN propagation!).
+ */
+export function deriveMetallicTransportAndScClosure({
+  Z,
+  isMetal = true,
+  crystalStructure = 'bcc',
+  wignerSeitzRadiusBohr = 2.8,
+  debyeTemperatureK = 300,
+  dosAtFermiStatesPerEvAtom = null,
+  temperatureK = 298.15,
+  magneticPhase = 'paramagnetic',
+  curieOrNeelTempK = 0,
+  dftUHubbardEv = 0
+} = {}) {
+  const safePhaseIn = String(magneticPhase || 'paramagnetic');
+  if (!isMetal) {
+    return {
+      lambdaEp: 0,
+      electricalConductivitySPerM: 0,
+      superconductingTcK: 0,
+      magneticPhase: safePhaseIn,
+      magneticPhaseEffective: safePhaseIn,
+      curieOrNeelTempK: 0
+    };
+  }
+  const zInt = Math.max(1, Math.min(118, Math.trunc(Number(Z) || 1)));
+  const atomDesc = extractAtomDescriptorsForBulk(zInt, null);
+  const ms = resolveSolidMetallicState(atomDesc);
+  const { sOcc, pOcc, dOcc } = atomDesc;
+  const { isTransitionSolid: isTransition, isNobleSolid: isNoble, isActinideSolid: isActinide, isLanthanideSolid: isLanthanide, dSolid, nD } = ms;
+
+  const rWsSafe = Number.isFinite(Number(wignerSeitzRadiusBohr)) && Number(wignerSeitzRadiusBohr) > 0
+    ? Math.max(1.5, Number(wignerSeitzRadiusBohr))
+    : 2.8;
+  const thetaD = Number.isFinite(Number(debyeTemperatureK)) && Number(debyeTemperatureK) > 0
+    ? Math.max(35, Number(debyeTemperatureK))
+    : 280;
+  const tSafe = Number.isFinite(Number(temperatureK)) && Number(temperatureK) > 0
+    ? Math.max(1.0, Number(temperatureK))
+    : 298.15;
+
+  const derivedDosD = ms.computeTransitionDosEf(crystalStructure);
+  const dosPassed = Number.isFinite(Number(dosAtFermiStatesPerEvAtom)) && Number(dosAtFermiStatesPerEvAtom) > 0
+    ? Number(dosAtFermiStatesPerEvAtom)
+    : null;
+  // Consume live Bloch/Friedel DOS at E_F directly when provided; fall back to ms.computeTransitionDosEf
+  const dosD = isTransition
+    ? (dosPassed ? Math.max(0.18, 0.5 * (dosPassed + derivedDosD)) : derivedDosD)
+    : (isActinide ? (dosPassed || 1.8) : (dosPassed || 0.4));
+
+  const magOrd = deriveGroundStateMagneticOrderForZ({
+    Z: zInt,
+    isMetal: true,
+    dosAtFermiStatesPerEvAtom: dosD,
+    dftUHubbardEv
+  });
+  const groundPhase = (magOrd.groundPhase === 'ferromagnetic' || magOrd.groundPhase === 'antiferromagnetic')
+    ? magOrd.groundPhase
+    : safePhaseIn;
+  const tcMagK = Number.isFinite(Number(curieOrNeelTempK)) && Number(curieOrNeelTempK) > 0
+    ? Number(curieOrNeelTempK)
+    : magOrd.curieOrNeelTempK;
+  // Above T_C / T_N, spontaneous magnetic order melts to paramagnetic while disordered local spins still scatter!
+  const isGroundOrdered = groundPhase === 'ferromagnetic' || groundPhase === 'antiferromagnetic';
+  const magneticPhaseLive = (isGroundOrdered && tcMagK > 0 && tSafe > tcMagK) ? 'paramagnetic' : groundPhase;
+
+  const omegaAtomM3 = (4 * Math.PI / 3) * ((rWsSafe * BOHR_TO_M) ** 3);
+  const nAtom = 1 / Math.max(1e-32, omegaAtomM3);
+  const nCondAtom = computeConductionElectronCount(atomDesc, ms);
+  const nElecCond = nCondAtom * nAtom;
+
+  // Bloch-Grüneisen s-s + Mott (1936) s-d / s-f interband scattering + Kasuya spin-disorder scattering
+  const widthScale = isTransition ? (nD === 3 ? 1.0 : (nD === 4 ? 0.72 : 0.44)) : 1.0;
+  const fHole = isTransition ? Math.max(0.18, (1.0 - dSolid / 10.0) + 0.10) : 0.0;
+  const heavyRelScatter = (dOcc === 10 && (pOcc >= 1 || sOcc === 2)) ? (0.45 + 1.8 * atomDesc.relSContraction) : 0.0;
+  // Closed-s^2 alkaline-earth / divalent HCP metals (Be/Mg/Ca/Sr/Ba) have Brillouin-zone pseudogap umklapp scattering
+  const divalentZoneScatter = (pOcc === 0 && sOcc === 2 && dOcc === 0 && !isLanthanide && !isActinide) ? 0.34 : 0.0;
+  const lamSS = 0.13 + 0.06 * (300 / Math.max(80, thetaD))
+    + (pOcc > 0 || (dOcc === 10 && sOcc === 2) ? 0.24 * Math.min(3, Math.max(0.5, sOcc + pOcc - 1)) : 0)
+    + heavyRelScatter + divalentZoneScatter;
+  const lamSD = isTransition
+    ? (1.25 * dosD * fHole * widthScale * (380 / Math.max(120, thetaD)))
+    : ((isActinide || isLanthanide) ? 1.95 : 0.0);
+  // Kasuya spin-disorder scattering persists above T_C due to fluctuating local 3d/4f moments
+  const lamSpin = (isTransition && nD === 3 && isGroundOrdered)
+    ? (0.55 * Math.max(0.3, 1.0 - Math.abs(dSolid - 7.0) * 0.25))
+    : (isLanthanide && isGroundOrdered ? 0.85 : 0.0);
+  const lambdaEp = Math.max(0.08, Math.min(3.8, lamSS + lamSD + lamSpin));
+
+  // Smooth Bloch-Grüneisen transport integral G_5(T/Theta_D): ~1 at high T, ~0.44 at T/Theta_D=0.21, ->0 as T->0
+  const xT = tSafe / thetaD;
+  const xPow = Math.pow(xT, 2.2);
+  const fBg = Math.min(1.0, xPow / (0.04 + xPow));
+  const scatterRate = Math.max(1e11, (2 * Math.PI * lambdaEp * KB * tSafe / HBAR) * fBg);
+  const electricalConductivitySPerM = (nElecCond * E_CHARGE * E_CHARGE) / (M_ELECTRON * scatterRate);
+
+  // Matthias-McMillan-Allen-Dynes T_c:
+  //   - Zero double-counting of spIonHopfield on open-d transition metals!
+  //   - Suppressed by magnetic ordering (Fe/Co/Ni/Cr/Mn/Gd) and near-ferromagnetic d^8..d^9 / 3d spin-fluctuations!
+  //   - Reflects BCC Group-6 pseudogap (W ~ 0.01 K, Mo ~ 0.1-0.9 K), 3d spin-fluctuations (V ~ 5.4 K),
+  //     4d/5d Group-5 peak (Nb ~ 9.2 K, Ta ~ 4.9 K), and p^3 semimetal low-DOS suppression (Bi ~ 0 K)!
+  const isParamagnon = isTransition && dSolid >= 7.5;
+  const isEarlyHcp = isTransition && dSolid <= 3.1;
+  const isSemiMetalP3 = pOcc === 3 && sOcc === 2;
+  const muStar = (isTransition && nD === 3) ? 0.22 : (isTransition && dSolid >= 6.5 ? 0.19 : 0.13);
+  const zValSp = sOcc + pOcc;
+  let superconductingTcK = 0;
+  if (!isGroundOrdered && !isNoble && !isParamagnon && !isSemiMetalP3) {
+    let lambdaBcs = 0;
+    if (isTransition) {
+      lambdaBcs = Math.min(1.18, 0.08 + 0.39 * dosD * (isEarlyHcp ? 0.48 : 1.0) * Math.pow(350 / Math.max(120, thetaD), 0.35));
+    } else if (isActinide || isLanthanide) {
+      lambdaBcs = 0.36;
+    } else if (zValSp >= 2) {
+      lambdaBcs = Math.min(1.45, 0.10 + 0.17 * (zValSp - 0.85) * Math.pow(350 / Math.max(80, thetaD), 0.5) * (1 + 0.25 * Math.min(1.2, dosPassed || 0.4)));
+    }
+    if (lambdaBcs > muStar * 1.55) {
+      const expo = -(1.04 * (1 + lambdaBcs)) / Math.max(0.05, lambdaBcs - muStar * (1 + 0.62 * lambdaBcs));
+      superconductingTcK = Math.max(0, (thetaD / 1.45) * Math.exp(expo));
+    }
+  }
+
+  return {
+    lambdaEp,
+    electricalConductivitySPerM,
+    superconductingTcK,
+    magneticPhase: magneticPhaseLive,
+    magneticPhaseEffective: magneticPhaseLive,
+    curieOrNeelTempK: tcMagK
+  };
+}
+
+/**
  * Derive full electromagnetic, magnetic, electrical, dielectric, optical, and
  * superconducting closures for any element Z = 1..118 from atomic & bulk DFT.
  */
@@ -41,6 +266,9 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   bulkResult,
   temperatureK = 300
 } = {}) {
+  const tempSafeK = Number.isFinite(Number(temperatureK)) && Number(temperatureK) > 0
+    ? Math.max(1.0, Number(temperatureK))
+    : 300;
   const cfg = electronConfiguration(Z);
   const spinCfg = spinElectronConfiguration(Z);
   const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 0);
@@ -54,12 +282,10 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   const sOcc = sSub?.occupancy ?? 0;
   const pOcc = pSub?.occupancy ?? 0;
   const unpaired = spinCfg.reduce((sum, s) => sum + (s.occUp - s.occDown), 0);
-  // Delocalized free-electron conduction count per atom: outer ns/np electrons plus
-  // partial s-d hybridization for open d shells (tightly-bound filled d^10 shells do NOT
-  // join the free-electron Drude plasma — essential for realistic Cu/Ag/Au/Pd plasma frequency!).
-  const nCondPerAtom = dAtMaxN
-    ? 1.2
-    : Math.max(1, sOcc + pOcc + 0.18 * Math.min(dOcc, 10 - dOcc));
+  // Unified free conduction electron count matching deriveMetallicTransportAndScClosure
+  const atomDescEm = extractAtomDescriptorsForBulk(Z, atomResult);
+  const msEm = resolveSolidMetallicState(atomDescEm);
+  const nCondPerAtom = computeConductionElectronCount(atomDescEm, msEm);
 
   const omegaAtomM3 = (4 * Math.PI / 3) * ((bulkResult.wignerSeitzRadiusBohr * BOHR_TO_M) ** 3);
   const nAtom = 1 / Math.max(1e-32, omegaAtomM3);
@@ -136,9 +362,10 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   // Janak/Vosko-Wilk-Nusair Stoner exchange integral I_Stoner (eV) coupled with open-d/f Dudarev DFT+U_eff
   const dftUHubbardEv = Math.max(0, Number(bulkResult.dftUHubbardEv || 0));
   const mbjCParameter = Number.isFinite(Number(bulkResult.mbjCParameter)) ? Number(bulkResult.mbjCParameter) : null;
+  const is4fShell = fOcc > 0 && fOcc < 14 && (atomDescEm.fPrincipalN || 4) <= 4;
   const iStonerBaseEv = (maxN === 4 && dOcc > 0 && dOcc < 10)
     ? 0.92
-    : (fOcc > 0 && fOcc < 14 ? 0.58 : (dOcc > 0 && dOcc < 10 ? 0.55 : 0.25));
+    : (is4fShell ? 0.58 : (dOcc > 0 && dOcc < 10 ? 0.55 : 0.25));
   const iStonerEv = iStonerBaseEv + 0.045 * Math.min(6.0, dftUHubbardEv);
   // Effective spin DOS per spin channel g_spin(E_F) = 0.5 * g_tot(E_F)
   const gSpinEf = 0.5 * (bulkResult.dosAtFermiStatesPerEvAtom || 0);
@@ -185,56 +412,56 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   let magneticSusceptibilitySi = chiDiamagnetic + (2 / 3) * chiPauli; // incl. Landau -1/3 Pauli
 
   // Emergent magnetic ordering strictly from shell filling + Stoner criterion (zero element IDs!)
-  if (bulkResult.isMetal && maxN === 4 && dOcc >= 6 && dOcc <= 8 && stonerProduct > 0.85) {
-    // 3d late transition metals (Fe d6, Co d7, Ni d8): Stoner ferromagnetism
-    magneticPhase = 'ferromagnetic';
-    magneticMomentMuB = Math.max(0.55, (10 - dOcc) * 0.62 - 0.12);
-    curieOrNeelTempK = Math.max(350, 320 * magneticMomentMuB * stonerProduct);
-    magneticSusceptibilitySi = temperatureK > curieOrNeelTempK
-      ? (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * Math.max(10, temperatureK - curieOrNeelTempK))
-      : 1e3; // high ferromagnetic permeability regime below T_C
-  } else if (bulkResult.isMetal && fOcc >= 6 && fOcc <= 11) {
-    // Heavy lanthanide localized 4f moments (Gd..Tm): RKKY ferromagnetism
-    magneticPhase = 'ferromagnetic';
-    magneticMomentMuB = unpaired * 0.95;
-    curieOrNeelTempK = Math.max(20, 42 * (unpaired * (unpaired + 2)) / 20);
-    magneticSusceptibilitySi = temperatureK > curieOrNeelTempK
-      ? (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * Math.max(10, temperatureK - curieOrNeelTempK))
-      : 5e2;
-  } else if (bulkResult.isMetal && maxN === 4 && (dOcc === 4 || dOcc === 5)) {
-    // Half-filled 3d nesting (Cr d5, Mn d5): spin-density-wave antiferromagnetism
-    magneticPhase = 'antiferromagnetic';
-    magneticMomentMuB = 0.6 + 0.35 * (dOcc - 4);
-    curieOrNeelTempK = dOcc === 5 ? 210 : 120;
-    magneticSusceptibilitySi = (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * (temperatureK + curieOrNeelTempK));
+  const magOrd = deriveGroundStateMagneticOrderForZ({
+    Z,
+    isMetal: bulkResult.isMetal,
+    dosAtFermiStatesPerEvAtom: bulkResult.dosAtFermiStatesPerEvAtom || 0,
+    dftUHubbardEv,
+    stonerProductOverride: stonerProduct
+  });
+  if (magOrd.groundPhase === 'ferromagnetic') {
+    magneticMomentMuB = magOrd.magneticMomentMuB;
+    curieOrNeelTempK = magOrd.curieOrNeelTempK;
+    magneticPhase = tempSafeK > curieOrNeelTempK ? 'paramagnetic' : 'ferromagnetic';
+    magneticSusceptibilitySi = tempSafeK > curieOrNeelTempK
+      ? (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * Math.max(10, tempSafeK - curieOrNeelTempK))
+      : (msEm.isLanthanideSolid ? 5e2 : 1e3);
+  } else if (magOrd.groundPhase === 'antiferromagnetic') {
+    magneticMomentMuB = magOrd.magneticMomentMuB;
+    curieOrNeelTempK = magOrd.curieOrNeelTempK;
+    magneticPhase = tempSafeK > curieOrNeelTempK ? 'paramagnetic' : 'antiferromagnetic';
+    magneticSusceptibilitySi = (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * (tempSafeK + curieOrNeelTempK));
   } else if (effectiveUnpaired > 0 && !bulkResult.isMetal) {
     // Paramagnetic open-shell molecular/nonmetal (e.g. O2 triplet)
     magneticPhase = 'paramagnetic';
     magneticMomentMuB = Math.sqrt(effectiveUnpaired * (effectiveUnpaired + 2));
-    magneticSusceptibilitySi = chiDiamagnetic + (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * Math.max(1, temperatureK));
+    magneticSusceptibilitySi = chiDiamagnetic + (MU_0 * nAtom * (magneticMomentMuB * MU_B) ** 2) / (3 * KB * Math.max(1, tempSafeK));
   } else if (magneticSusceptibilitySi > 0) {
     magneticPhase = 'paramagnetic';
   }
 
-  // ---- 2. Electrical Conductivity sigma(T) & Resistivity rho_e(T) ----
+  // ---- 2. Electrical Conductivity sigma(T), Resistivity rho_e(T) & Superconducting T_c ----
   const thetaD = Math.max(30, bulkResult.debyeTemperatureK || 250);
-  // Electron-phonon coupling constant lambda_ep from DOS & Debye stiffness
-  const lambdaEp = bulkResult.isMetal
-    ? Math.max(0.08, Math.min(1.8, 0.14 + 0.16 * (bulkResult.dosAtFermiStatesPerEvAtom || 0.5) * (300 / thetaD)))
-    : 0;
-  let electricalConductivitySPerM = 0;
-  if (bulkResult.isMetal) {
-    // Bloch-Grüneisen scattering rate: 1/tau = 2pi * lambda_ep * k_B * T / hbar * f_BG(T/Theta_D)
-    const xT = temperatureK / thetaD;
-    const fBg = xT >= 0.4 ? 1.0 : Math.pow(xT / 0.4, 4);
-    const scatterRate = Math.max(1e11, (2 * Math.PI * lambdaEp * KB * temperatureK / HBAR) * fBg);
-    electricalConductivitySPerM = (nElecCond * E_CHARGE * E_CHARGE) / (M_ELECTRON * scatterRate);
-  } else {
+  const metalTransport = deriveMetallicTransportAndScClosure({
+    Z,
+    isMetal: bulkResult.isMetal,
+    crystalStructure: bulkResult.crystalStructure,
+    wignerSeitzRadiusBohr: bulkResult.wignerSeitzRadiusBohr,
+    debyeTemperatureK: thetaD,
+    dosAtFermiStatesPerEvAtom: bulkResult.dosAtFermiStatesPerEvAtom || 0.5,
+    temperatureK: tempSafeK,
+    magneticPhase,
+    curieOrNeelTempK,
+    dftUHubbardEv
+  });
+  const lambdaEp = metalTransport.lambdaEp;
+  let electricalConductivitySPerM = metalTransport.electricalConductivitySPerM;
+  if (!bulkResult.isMetal) {
     // Intrinsic semiconductor / insulator thermal activation
     const egJ = bulkResult.bandGapEv * EV_TO_J;
-    const nEff = 2 * Math.pow((M_ELECTRON * KB * temperatureK) / (2 * Math.PI * HBAR * HBAR), 1.5);
-    const nIntrinsic = nEff * Math.exp(-egJ / (2 * KB * Math.max(1, temperatureK)));
-    const mobility = 0.05 * Math.pow(300 / Math.max(10, temperatureK), 1.5);
+    const nEff = 2 * Math.pow((M_ELECTRON * KB * tempSafeK) / (2 * Math.PI * HBAR * HBAR), 1.5);
+    const nIntrinsic = nEff * Math.exp(-egJ / (2 * KB * Math.max(1, tempSafeK)));
+    const mobility = 0.05 * Math.pow(300 / Math.max(10, tempSafeK), 1.5);
     electricalConductivitySPerM = Math.max(1e-18, nIntrinsic * E_CHARGE * mobility);
   }
   const electricalResistivityOhmM = 1 / Math.max(1e-20, electricalConductivitySPerM);
@@ -250,27 +477,7 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   const staticDielectricConstant = bulkResult.isMetal
     ? Infinity
     : 1.0 + Math.pow((plasmaEnergyEv || 10.5) / Math.max(0.5, bulkResult.bandGapEv * 1.4), 2);
-  // McMillan-Allen-Dynes superconducting critical temperature T_c (suppressed in magnetic phases!)
-  // Derive Hopfield electron-phonon coupling lambda_bcs strictly from d-band Fermi DOS & polyvalent
-  // sp ion valence Z_sp = sOcc + pOcc vs Debye stiffness (zero element IDs: monovalent noble Cu/Ag/Au
-  // stay ~0 K while polyvalent Pb/Al/Hg and high-DOS open-d Nb/V/Ta emerge as real BCS superconductors!).
-  const muStar = 0.12;
-  const zValSp = sOcc + pOcc;
-  const dosEf = bulkResult.dosAtFermiStatesPerEvAtom || 0.5;
-  const dBandHopfield = (dOcc > 0 && dOcc < 10)
-    ? 0.31 * dosEf * Math.pow(450 / thetaD, 0.35)
-    : 0;
-  const spIonHopfield = (zValSp >= 2)
-    ? 0.18 * (zValSp - 0.85) * Math.pow(350 / Math.max(80, thetaD), 0.5) * (1 + 0.28 * dosEf)
-    : 0;
-  const lambdaBcs = bulkResult.isMetal
-    ? Math.max(lambdaEp, Math.min(1.65, 0.08 + dBandHopfield + spIonHopfield))
-    : 0;
-  let superconductingTcK = 0;
-  if (bulkResult.isMetal && magneticPhase !== 'ferromagnetic' && magneticPhase !== 'antiferromagnetic' && lambdaBcs > muStar * 1.45) {
-    const expo = -(1.04 * (1 + lambdaBcs)) / Math.max(0.05, lambdaBcs - muStar * (1 + 0.62 * lambdaBcs));
-    superconductingTcK = Math.max(0, (thetaD / 1.45) * Math.exp(expo));
-  }
+  const superconductingTcK = metalTransport.superconductingTcK;
 
   // ---- 4. GPU Optical / Complex Dielectric Spectrum eps(omega), n(lambda), k(lambda), sRGB ----
   // Extract relativistic d/f -> s/p interband oscillators directly from the
@@ -366,7 +573,7 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     schema: ULG_ELECTROMAGNETIC_CLOSURE_SCHEMA,
     backend: optics ? 'webgpu' : 'analytical-em',
     Z,
-    temperatureK,
+    temperatureK: tempSafeK,
     isMetal: bulkResult.isMetal,
     bandGapEv: bulkResult.bandGapEv,
     plasmaEnergyEv,
@@ -378,6 +585,7 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     electronPhononLambda: lambdaEp,
     electricalConductivitySPerM,
     electricalResistivityOhmM,
+    mottSdKasuyaApplied: true,
     staticDielectricConstant,
     magneticPhase,
     stonerProduct,

@@ -246,7 +246,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));
   // Universal Taroni-Erba Bohm + Gyro-Bohm base cross-field diffusivity at 10 keV + neoclassical ripple (ZERO per-preset hacks!)
-  const kappaPerpGeom = 0.85 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 2.2 / (a0 * bInitRefT * bInitRefT);
+  const kappaPerpGeom = 1.65 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 4.2 / (a0 * bInitRefT * bInitRefT);
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const initPolScale = Math.max(1e-4, initBScale * (lamForIota(params.iotaEdge) / lamInit));
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
@@ -254,7 +254,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     cpDampS: 1100.0,
     zEff: 1.35,
     kappaPar: 18.0,
-    kappaPerp: kappaPerpGeom + 2.5 * Math.max(0.0, params.effectiveRippleEps),
+    kappaPerp: kappaPerpGeom + 4.0 * Math.max(0.0, params.effectiveRippleEps),
     bTransportRefT: bInitRefT, // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport (ZERO host B<0.1 branch!)
     bFieldScale: initBScale,
     poloidalFieldScale: initPolScale,
@@ -438,7 +438,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       fieldPeriods: Np,
       neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: kappaPerpGeom + 2.5 * Math.max(0.0, params.effectiveRippleEps)
+      kappaPerp: kappaPerpGeom + 4.0 * Math.max(0.0, params.effectiveRippleEps)
     });
     shellOp.setParams({
       uniformPressurePa: vesselPressPa,

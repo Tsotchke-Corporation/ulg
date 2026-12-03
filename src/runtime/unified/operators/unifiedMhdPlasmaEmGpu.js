@@ -375,6 +375,15 @@ fn eval_fusion_power_wm3(ti_kev: f32, ne20: f32, fuel_mode: u32) -> vec2<f32> {
   return vec2<f32>(p_tot, p_chg);
 }
 
+// Single-source-of-truth optically-thick Trubnikov-Albajar (2001) relativistic electron synchrotron radiation (W/m^3)
+// with metallic wall reflection (R_w ~ 0.90) & plasma self-absorption optical depth tau_a ~ 60 * a * n_20 / B!
+// Called identically by BOTH step_mhd_and_braginskii AND reduce_mhd_metrics (exact 1.000x energy accounting!).
+fn eval_synchrotron_power_wm3(ne20: f32, b2_live: f32, te_kev: f32, a_minor: f32) -> f32 {
+  let b_abs_live = sqrt(max(1e-4, b2_live));
+  let opt_depth_atten = 1.0 / sqrt(1.0 + 18.0 * max(0.3, a_minor) * ne20 / b_abs_live);
+  return 18.0 * ne20 * b2_live * te_kev * (1.0 + te_kev / 204.0) * opt_depth_atten;
+}
+
 fn cell_grad_x_t(ix: u32, iy: u32, iz: u32, nx: u32, dx: f32, ne_scale: f32) -> vec2<f32> {
   if (ix == 0u || ix + 1u >= nx) { return vec2<f32>(0.0, 0.0); }
   let cm = em_in[cidx(ix - 1u, iy, iz)];
@@ -405,8 +414,11 @@ fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_per
   if (b_ref > 1e-4) {
     let b_rat = b_mag_face / b_ref;
     let b_rat2 = b_rat * b_rat;
-    // Continuous Gyro-Bohm T^(3/2) thermal negative feedback + classical 1/B^2 collapse as B -> 0 (ZERO host B-threshold branching!)
-    let gb_t_fac = pow(max(1.0, t_face_kev) * 0.1, 1.5);
+    // Continuous C^inf E×B-shear & finite-beta saturated Gyro-Bohm T^(3/2) thermal negative feedback
+    // (normalized to 1.0 at 10 keV; strong positive slope in 10-25 keV D-T burn AND realistic ITB
+    // saturation in 45-65 keV high-B D-3He — ZERO per-preset hacks!) + classical 1/B^2 collapse as B -> 0:
+    let gb_u = pow(max(1.0, t_face_kev) * 0.1, 1.5);
+    let gb_t_fac = (1.55 * gb_u) / (1.0 + 0.55 * gb_u);
     let k_perp_loc = min(max_diff * 0.45, (k_perp_raw * gb_t_fac) / max(1.0e-4, b_rat2));
     let mag_fac = b_rat2 / (0.01 + b_rat2);
     let d_k_loc = max(0.0, k_par_eff - k_perp_loc) * mag_fac;
@@ -645,9 +657,9 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
       let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode);
       let p_alpha = fus.y;
       let p_brem = 5.35e3 * z_eff * (ne20 * ne20) * sqrt(max(1e-4, te_kev));
-      // Optically-thick Trubnikov-Albajar relativistic electron synchrotron radiation (reflecting metallic wall R_w ~ 0.90 + plasma self-absorption!)
       let b_cell_live = scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), b_scale, pol_scale);
-      let p_sync = 2.5e1 * ne20 * dot(b_cell_live, b_cell_live) * te_kev * (1.0 + te_kev / 204.0);
+      let b2_live = dot(b_cell_live, b_cell_live);
+      let p_sync = eval_synchrotron_power_wm3(ne20, b2_live, te_kev, mp.p2.y);
       let nw16 = nw * 1.0e-16;
       let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
       let p_rad_w = ne20 * nw16 * 4.0e5 * lw_fac;
@@ -893,7 +905,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let z_eff = max(1.0, z_base + 40.0 * (nw / ne));
       let p_brem = 5.35e3 * z_eff * (ne20 * ne20) * sqrt(max(1e-4, te_kev));
       let b_cell_m = scale_b_tor_pol(c0.b_psi.xyz, cell_center_m(ix, iy, iz), b_scale, max(1e-4, mp.p2.z));
-      let p_sync = 2.5e1 * ne20 * dot(b_cell_m, b_cell_m) * te_kev * (1.0 + te_kev / 204.0);
+      let p_sync = eval_synchrotron_power_wm3(ne20, dot(b_cell_m, b_cell_m), te_kev, mp.p2.y);
       let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
       p_rad += (p_brem + p_sync + ne20 * nw16 * 4.0e5 * lw_fac) * vol;
       sum_ti += ti_kev;

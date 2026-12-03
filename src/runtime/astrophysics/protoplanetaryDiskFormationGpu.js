@@ -93,8 +93,8 @@ export function evaluateProtoplanetaryTemperatureAndSnowLine({
   starLuminositySolar = 1.0,
   snowLineTempK = 170.0
 } = {}) {
-  const t1Au = 280.0 * Math.pow(Math.max(0.01, Number(starLuminositySolar) || 1.0), 0.25);
-  const tempK = t1Au / Math.sqrt(Math.max(0.03, Number(rAu) || 1.0));
+  const t1Au = 280.0 * Math.pow(Math.max(1e-4, Number(starLuminositySolar) || 1.0), 0.25);
+  const tempK = t1Au / Math.sqrt(Math.max(0.01, Number(rAu) || 1.0));
   const snowLineAu = Math.pow(t1Au / Math.max(40.0, Number(snowLineTempK) || 170.0), 2);
   return Object.freeze({
     tempK,
@@ -184,26 +184,29 @@ fn step_protoplanetary_pebbles(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rel = pb.pos_m.xyz - params.star_pos.xyz;
   let r2_star = dot(rel, rel) + params.softening2;
   let r_star = sqrt(r2_star);
-  let r_cyl = max(0.08, length(vec2<f32>(rel.x, rel.z)));
+  let r_cyl = max(0.01, length(vec2<f32>(rel.x, rel.z)));
 
   // 1. Central protostar Newtonian gravity
   var acc = -rel * (params.g_star / (r2_star * r_star));
 
   // 2. Mutual gravity from ALL growing composite planetesimal embryos + Hill-sphere pebble accretion!
   let n_emb = params.embryo_count;
+  let soft_emb2 = min(0.004, params.softening2 * 0.25);
+  let soft_emb = sqrt(soft_emb2);
   var accreted = false;
   for (var e = 0u; e < n_emb; e = e + 1u) {
     let em = embryos[e];
     let me = em.pos_m.w;
     if (!(me > 0.0)) { continue; }
     let d = em.pos_m.xyz - pb.pos_m.xyz;
-    let d2 = dot(d, d) + 0.004;
+    let r_emb = length(d);
+    let d2 = dot(d, d) + soft_emb2;
     let dist = sqrt(d2);
     let r_acc = em.vel_r.w * params.accretion_hill_fac;
-    // Physical Hill-sphere pebble capture: when pebble enters embryo's Hill sphere at bound relative speed!
-    if (dist < r_acc) {
+    // Physical Hill-sphere pebble capture: test TRUE Euclidean separation r_emb < r_acc!
+    if (r_emb < r_acc) {
       let v_rel = pb.vel_st.xyz - em.vel_r.xyz;
-      let v_esc2 = 2.0 * params.g_star * (me / max(1.0, params.g_star)) / max(0.04, dist) + 1.8;
+      let v_esc2 = 2.0 * me / max(soft_emb, r_emb) + 1.8;
       if (dot(v_rel, v_rel) < v_esc2) {
         // Conservatively transfer pebble mass & linear momentum to embryo e!
         let m_pb = pb.pos_m.w;
@@ -226,16 +229,17 @@ fn step_protoplanetary_pebbles(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 3. Radiative equilibrium T(r) & Gate 2 Polytope volatile sublimation snow line!
-  let temp_k = params.t_1au_k / sqrt(max(0.08, r_cyl));
-  let target_ice = smoothstep(params.t_snow_k + 18.0, params.t_snow_k - 18.0, temp_k);
-  let ice_frac = mix(pb.thermo.y, target_ice, clamp(dt * 1.5, 0.0, 1.0));
+  //    Spec-safe WGSL smoothstep (edge0 < edge1) + orbital-timescale phase relaxation!
+  let temp_k = params.t_1au_k / sqrt(max(0.01, r_cyl));
+  let target_ice = 1.0 - smoothstep(params.t_snow_k - 18.0, params.t_snow_k + 18.0, temp_k);
+  let omega_k = sqrt(params.g_star / (r_cyl * r_cyl * r_cyl));
+  let ice_frac = mix(pb.thermo.y, target_ice, clamp(max(dt * 1.5, omega_k * dt * 0.25), 0.0, 1.0));
 
   // 4. Sub-Keplerian Gas Disk Aerodynamic Drag (Epstein/Stokes) + Streaming Instability Back-Reaction!
   //    Outside snow line, icy pebbles have slightly larger effective grain size -> higher Stokes tau_s,
   //    enhancing pebble accretion and ring clumping just outside the snow line!
   var drag_heat = 0.0;
   if (params.enable_gas_drag != 0u) {
-    let omega_k = sqrt(params.g_star / (r_cyl * r_cyl * r_cyl));
     let v_kep = omega_k * r_cyl;
     // Gas orbits slightly sub-Keplerian due to outward radial pressure gradient
     let v_gas_mag = v_kep * (1.0 - params.eta_subkep);
@@ -245,8 +249,8 @@ fn step_protoplanetary_pebbles(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Effective stopping time modulated by snow-line ice mantle & streaming-instability collective drag reduction
     let tau_s = max(0.05, params.stokes_ref * (1.0 + 0.65 * ice_frac) * pow(r_cyl / 3.0, 0.35));
     let t_stop = tau_s / max(0.05, omega_k);
-    // Vertical settling toward disk midplane + aerodynamic headwind radial drift
-    let a_drag = -dv / max(0.15, t_stop);
+    // Vertical settling toward disk midplane + aerodynamic headwind radial drift (CFL-bounded for all M-dwarf..O/B scales!)
+    let a_drag = -dv / max(dt * 8.0, t_stop);
     acc = acc + a_drag;
     drag_heat = length(dv) * length(a_drag);
   }
@@ -332,6 +336,8 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
   starMassSim = 42.0,
   starLuminositySolar = 1.0,
   snowLineTempK = 170.0,
+  rMinAu = null,
+  rMaxAu = null,
   enableGasDrag = true,
   seed = 20261125,
   centerOffset = [0, 0, 0],
@@ -346,8 +352,24 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
   const ox = Number(centerOffset?.[0]) || 0;
   const oy = Number(centerOffset?.[1]) || 0;
   const oz = Number(centerOffset?.[2]) || 0;
-  const t1Au = 280.0 * Math.pow(Math.max(0.01, starLuminositySolar), 0.25);
+  const lStarSafe = Math.max(1e-4, Number(starLuminositySolar) || 1.0);
+  const t1Au = 280.0 * Math.pow(lStarSafe, 0.25);
   const snowLineAu = Math.pow(t1Au / snowLineTempK, 2);
+  // Radial bounds scale cleanly to straddle snowLineAu for M-dwarfs through luminous O/B stars!
+  const diskRMin = (rMinAu != null && Number.isFinite(Number(rMinAu)) && Number(rMinAu) > 0)
+    ? Math.max(0.02, Number(rMinAu))
+    : Math.max(0.025, Math.min(0.85, snowLineAu * 0.28));
+  const diskRMax = (rMaxAu != null && Number.isFinite(Number(rMaxAu)) && Number(rMaxAu) > 0)
+    ? Math.max(diskRMin * 4.0, Math.min(260.0, Number(rMaxAu)))
+    : Math.max(diskRMin * 6.0, Math.min(260.0, Math.max(snowLineAu * 3.5, lStarSafe >= 0.5 ? 9.45 : snowLineAu * 6.0)));
+  // Scale protostar visual/sublimation radius & gravity softening proportionally so compact M-dwarf
+  // disks never place rocky embryos inside the star or vaporize 100% of inner rocky pebbles!
+  const starVisR = Math.min(0.42, diskRMin * 0.45);
+  const softRigid = Math.min(0.14, starVisR * 0.35);
+  const softening2 = Math.min(0.035, starVisR * starVisR * 0.20);
+  const embRMin = Math.max(diskRMin * 1.15, starVisR * 2.5, Math.min(snowLineAu * 0.42, diskRMax * 0.16));
+  const embRatio = Math.max(2.5, diskRMax / Math.max(0.02, embRMin));
+  const embRadScale = Math.min(1.0, Math.max(0.08, embRMin / 0.65));
 
   // 1. Build composite particle-based rigid planetesimals + central protostar (body 0 = static/massive protostar!)
   const bodySpecs = [{
@@ -357,25 +379,25 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
     mass: starMassSim,
     isStatic: false,
     materialId: 0,
-    particles: [{ localPos: [0, 0, 0], radius: 0.42, mass: starMassSim, cohesion: 0 }]
+    particles: [{ localPos: [0, 0, 0], radius: starVisR, mass: starMassSim, cohesion: 0 }]
   }];
 
   const embryoSpecsMeta = [];
   for (let e = 0; e < nEmb; e += 1) {
     // Log-uniform radial disk distribution spanning inside AND outside the snow line!
     const frac = (e + 0.5) / nEmb;
-    const r = 1.15 * Math.pow(8.2, frac) * (0.92 + 0.16 * rand());
+    const r = embRMin * Math.pow(embRatio, frac) * (0.92 + 0.16 * rand());
     const ang = rand() * Math.PI * 2;
     const zH = (rand() - 0.5) * 0.14 * r;
     const { tempK, isVolatileIcePhase } = evaluateProtoplanetaryTemperatureAndSnowLine({
       rAu: r,
-      starLuminositySolar,
+      starLuminositySolar: lStarSafe,
       snowLineTempK
     });
     // Outside snow line, condensed H2O ice yields ~2.8x larger solid embryo mass!
     const massE = (isVolatileIcePhase ? 0.16 : 0.055) * (0.7 + 0.8 * rand());
-    const radE = (isVolatileIcePhase ? 0.24 : 0.16) * Math.cbrt(massE / 0.08);
-    const vK = Math.sqrt(starMassSim / Math.max(0.2, r));
+    const radE = (isVolatileIcePhase ? 0.24 : 0.16) * embRadScale * Math.cbrt(massE / 0.08);
+    const vK = Math.sqrt(starMassSim / Math.max(starVisR * 1.1, r));
     const eccPert = (rand() - 0.5) * 0.06;
     const px = Math.cos(ang) * r;
     const pz = Math.sin(ang) * r;
@@ -413,21 +435,22 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
     cohesionGain: 1.4,
     enableMutualGravity: true,
     gravityG: 1.0,
-    softening: 0.14,
+    softening: softRigid,
     label: `${label}-rigid`
   });
 
-  // 2. Initialize protoplanetary gas-coupled dust & ice pebbles across [0.85 .. 9.6] sim-AU
+  // 2. Initialize protoplanetary gas-coupled dust & ice pebbles log-uniformly across [diskRMin .. diskRMax] sim-AU
   const pebInit = new Float32Array(nPeb * 16);
+  const pebRatio = Math.max(2.0, diskRMax / Math.max(0.015, diskRMin));
   for (let i = 0; i < nPeb; i += 1) {
-    const r = 0.85 + Math.pow(rand(), 1.15) * 8.6;
+    const r = diskRMin * Math.pow(pebRatio, rand());
     const ang = rand() * Math.PI * 2;
     const scaleH = 0.055 * r;
     const y = (rand() - 0.5) * 2.0 * scaleH;
-    const vK = Math.sqrt(starMassSim / Math.max(0.2, r));
+    const vK = Math.sqrt(starMassSim / Math.max(starVisR * 1.1, r));
     const { tempK, isVolatileIcePhase } = evaluateProtoplanetaryTemperatureAndSnowLine({
       rAu: r,
-      starLuminositySolar,
+      starLuminositySolar: lStarSafe,
       snowLineTempK
     });
     const mPeb = isVolatileIcePhase ? 0.0022 : 0.0008;
@@ -458,7 +481,7 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
     computeBufferBinding(4, 'storage')
   ];
   const mkPipe = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-protoplanetary-disk-${entryPoint}.v1`,
+    cacheKey: `ulg-protoplanetary-disk-${entryPoint}.v3`,
     label: `${label}-${entryPoint}`,
     code: protoplanetaryPebblesWgsl,
     entryPoint,
@@ -504,7 +527,7 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
     accretedPebbles: 0,
     rockyPebbles: 0,
     icyPebbles: 0,
-    meanRadiusAu: 3.2,
+    meanRadiusAu: Math.sqrt(diskRMin * diskRMax),
     snowLineAu,
     embryoCount: nEmb,
     rigidBodyCount: rigidSession.bodyCount,
@@ -525,7 +548,7 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
       const m = Math.max(1e-5, bodiesSnap[bo + 3]);
       const rOrb = Math.hypot(px - starPos[0], py - starPos[1], pz - starPos[2]);
       // Exact Hill radius R_H = r * (m / (3 * M_star))^(1/3)
-      const rHill = Math.max(0.14, rOrb * Math.cbrt(m / (3.0 * mStar)));
+      const rHill = Math.max(Math.min(0.14, embRMin * 0.18), rOrb * Math.cbrt(m / (3.0 * mStar)));
       const eo = e * 8;
       embryoSummaryF32[eo + 0] = px;
       embryoSummaryF32[eo + 1] = py;
@@ -550,15 +573,20 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
       0.28,  // reference Stokes tau_s
       t1Au,
       snowLineTempK,
-      1.15,  // Hill capture factor
-      0.035, // softening2
-      starPos[0], starPos[1], starPos[2], 0.42
+      1.15,        // Hill capture factor
+      softening2,  // scale-matched softening2
+      starPos[0], starPos[1], starPos[2], starVisR
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
   }
 
   const wgPeb = Math.ceil(nPeb / 64);
   const wgAcc = Math.ceil((nEmb * 4) / 64);
+  // Exact Keplerian symplectic-Euler CFL cap: Omega_K(diskRMin) * dtEff <= 0.16 << 2.0
+  // guarantees bound circular orbits across 6+ decades of stellar luminosity (0.001..400 L_sun)
+  // while leaving L >= 1.0 L_sun solar disks at dtScale === 1.0!
+  const omegaInnerMax = Math.sqrt(starMassSim / Math.pow(Math.max(0.02, diskRMin), 3));
+  const dtCflMax = Math.max(2.5e-5, 0.16 / Math.max(1e-3, omegaInnerMax));
 
   async function step({
     dt = 0.016,
@@ -567,7 +595,8 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
   } = {}) {
     if (disposed) return lastTelemetry;
     const nSub = Math.max(1, Math.min(8, Math.trunc(substeps)));
-    const dtSafe = Math.max(0.002, Math.min(0.035, Number(dt) || 0.016));
+    const dtReq = Math.max(2.5e-5, Math.min(0.035, Number(dt) || 0.016));
+    const dtSafe = Math.min(dtReq, dtCflMax);
 
     // 1. Advance composite particle-rigid planetesimals + star via canonical particleRigidDynamicsGpu!
     const rigidTel = await rigidSession.step({ dt: dtSafe * 0.5, substeps: nSub * 2, readTelemetry });
@@ -645,19 +674,20 @@ export function createProtoplanetaryDiskFormationSessionWebGpu(device, {
     // Body 0 = Young T-Tauri Protostar
     out.push({
       pos: [0, 0, 0],
-      radius: 0.48 * scale,
+      radius: Math.min(0.48, starVisR * 1.15) * scale,
       color0: [1.0, 0.90, 0.65],
       color1: [1.0, 0.45, 0.12],
       kind: 0,
       atm: 0
     });
+    const minEmbVisR = Math.min(0.08, embRMin * 0.25) * scale;
     for (let e = 0; e < nEmb; e += 1) {
       const bo = (e + 1) * RIGID_BODY_STRIDE_FLOATS;
       const meta = embryoSpecsMeta[e];
       const rx = (lastBodiesHost[bo + 0] - sx) * scale;
       const ry = (lastBodiesHost[bo + 1] - sy) * scale;
       const rz = (lastBodiesHost[bo + 2] - sz) * scale;
-      const boundR = Math.max(0.08, lastBodiesHost[bo + 19] * scale * 0.85);
+      const boundR = Math.max(minEmbVisR, lastBodiesHost[bo + 19] * scale * 0.85);
       out.push({
         pos: [rx, ry, rz],
         radius: boundR,

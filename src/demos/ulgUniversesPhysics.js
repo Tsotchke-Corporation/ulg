@@ -1563,6 +1563,8 @@ export function createUlgUniversesPhysics(device, {
   let nebularCoalescenceTelemetry = null;
   let kerrJetSession = null;
   let kerrJetTelemetry = null;
+  let stellarBhJetSession = null;
+  let stellarBhJetTelemetry = null;
   let kerrSpinA = 0.94;
   let relBinarySession = null;
   let relBinaryTelemetry = null;
@@ -1605,6 +1607,12 @@ export function createUlgUniversesPhysics(device, {
   let planetaryMode = 'standard'; // 'standard' | 'magma-ocean' | 'cryo-plumes' | 'eyeball-locked' | 'rogue'
   let planetaryResult = null;
   let planetaryBodyIndex = getDefaultPlanetIndex();
+  let planetaryInitGen = 0;
+  let kerrInitGen = 0;
+  let stellarBhInitGen = 0;
+  let kerrJetInitPending = false;
+  let stellarBhInitPending = false;
+  let stellarBhTargetMassSolar = 11.4;
   let planetaryCutaway = false;
   let planetaryLayersMeta = [];
   let planetaryAtmoState = null;
@@ -2285,8 +2293,8 @@ export function createUlgUniversesPhysics(device, {
       });
       let gpuDisk = bypassCache ? null : await rootLineageCache.get(nebCacheKey);
       if (!gpuDisk && observeLive && !(forceExoticStage ?? activeStarSite.forceExoticStage)) {
-        if (protoplanetarySession) { protoplanetarySession.dispose(); protoplanetarySession = null; }
-        if (nebularCoalescenceSession) { nebularCoalescenceSession.dispose(); nebularCoalescenceSession = null; }
+        if (protoplanetarySession) { protoplanetarySession.dispose(); protoplanetarySession = null; protoplanetaryTelemetry = null; }
+        if (nebularCoalescenceSession) { nebularCoalescenceSession.dispose(); nebularCoalescenceSession = null; nebularCoalescenceTelemetry = null; }
         const stars = starSys?.stars || [{ massSolar: 1.0, luminositySolar: 1.0, radiusSolar: 1.0, spectralClass: 'G2V' }];
         const isCircumbinary = starSys?.architecture === 'binary-p-type' || starSys?.architecture === 'hierarchical-trinary';
         const hostMassSolar = isCircumbinary ? (stars[0].massSolar + (stars[1]?.massSolar || 0)) : stars[0].massSolar;
@@ -2295,7 +2303,7 @@ export function createUlgUniversesPhysics(device, {
         const rSilicateAu = Math.max(0.012, 0.085 * sqrtL);
         const rSnowLineAu = Math.max(0.08, 2.70 * sqrtL);
         let rMinStableAu = Math.max(rSilicateAu * 1.15, (stars[0].radiusSolar || 1.0) * 0.00465 * 6.0);
-        let rMaxStableAu = Math.min(38.0, Math.max(rSnowLineAu * 4.5, 24.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.78)));
+        let rMaxStableAu = Math.min(260.0, Math.max(rSnowLineAu * 4.5, 24.0 * Math.pow(Math.max(0.08, hostMassSolar), 0.78)));
         if (isCircumbinary && starSys?.binaryPair) {
           const m0 = Math.max(0.05, stars[0].massSolar || 0.5);
           const m1 = Math.max(0.05, stars[1]?.massSolar || 0.3);
@@ -2454,6 +2462,7 @@ export function createUlgUniversesPhysics(device, {
       }
     };
     disposeSession(kerrJetSession); kerrJetSession = null; kerrJetTelemetry = null;
+    disposeSession(stellarBhJetSession); stellarBhJetSession = null; stellarBhJetTelemetry = null;
     disposeSession(relBinarySession); relBinarySession = null; relBinaryTelemetry = null; relBinaryMode = null;
     disposeSession(radWindL2Session); radWindL2Session = null; radWindL2Telemetry = null; radWindL2Mode = null;
     disposeSession(tidalRocheSession); tidalRocheSession = null; tidalRocheTelemetry = null; tidalRocheMode = null;
@@ -2464,8 +2473,14 @@ export function createUlgUniversesPhysics(device, {
     disposeSession(magnetosphereSession); magnetosphereSession = null; magnetosphereTelemetry = null; magnetosphereMode = null; magnetosphereFieldLines = null;
     disposeSession(planetaryGenesisSphSession); planetaryGenesisSphSession = null; planetaryGenesisSphTelemetry = null; planetaryGenesisLiveForm = false;
     disposeSession(planetaryDynamoSession); planetaryDynamoSession = null; planetaryDynamoTelemetry = null; planetaryDynamoStreamlines = new Float32Array(0);
+    disposeSession(planetaryAtmoSession); planetaryAtmoSession = null; planetaryAtmoTelemetry = null;
     disposeSession(cryoPlumeSession); cryoPlumeSession = null; cryoPlumeTelemetry = null;
     disposeSession(smbhEngine); smbhEngine = null; smbhBodies = null;
+    planetaryInitGen += 1;
+    kerrInitGen += 1;
+    stellarBhInitGen += 1;
+    kerrJetInitPending = false;
+    stellarBhInitPending = false;
     planetaryResult = null;
     planetaryAtmoState = null;
     if (activeGenesisStage && activeGenesisStage.level >= 2) {
@@ -2539,26 +2554,37 @@ export function createUlgUniversesPhysics(device, {
     if (protoplanetarySession) {
       protoplanetarySession.dispose();
       protoplanetarySession = null;
+      protoplanetaryTelemetry = null;
     }
     if (nebularCoalescenceSession) {
       nebularCoalescenceSession.dispose();
       nebularCoalescenceSession = null;
+      nebularCoalescenceTelemetry = null;
     }
     const activeSeed = ((seedOverride ?? universeSeed) + 773) >>> 0;
-    const starSys = activeCausalSystem?.starSystem || null;
+    const starSys = !useSolReference ? (activeCausalSystem?.starSystem || null) : null;
     const st0 = starSys?.stars?.[0] || { massSolar: 1.0, luminositySolar: 1.0 };
     const neb = starSys?.nebulaEnv || { metallicitySolar: 1.0, cToO: 0.55 };
-    const fronts = activeCausalSystem?.condensationFrontsAu || { rMinStableAu: 0.14, rMaxStableAu: 28.0 };
+    const starLum = Math.max(1e-4, Number(st0.luminositySolar) || 1.0);
+    const estSnowAu = 2.7 * Math.sqrt(starLum);
+    const baseFronts = !useSolReference && activeCausalSystem?.condensationFrontsAu
+      ? activeCausalSystem.condensationFrontsAu
+      : { rMinStableAu: 0.14, rMaxStableAu: 32.0 };
+    const diskRMinAu = Math.max(0.025, Math.min(Number(baseFronts.rMinStableAu) || 0.14, Math.max(0.025, estSnowAu * 0.30)));
+    const diskRMaxAu = Math.max(
+      Number(baseFronts.rMaxStableAu) || 32.0,
+      Math.min(260.0, Math.max(24.0, estSnowAu * 2.8))
+    );
     const w = getWorkloads();
     const pebCount = w.nebularParcels;
     const nextCoalesce = createNebularSystemCoalescenceSessionWebGpu(device, {
       starMassSolar: st0.massSolar || 1.0,
-      starLuminositySolar: st0.luminositySolar || 1.0,
+      starLuminositySolar: starLum,
       metallicitySolar: neb.metallicitySolar ?? 1.0,
       cToO: neb.cToO ?? 0.55,
-      gasFraction: activeGalaxyEnv?.gasFraction ?? 0.24,
-      rMinStableAu: fronts.rMinStableAu || 0.14,
-      rMaxStableAu: fronts.rMaxStableAu || 28.0,
+      gasFraction: useSolReference ? 0.24 : (activeGalaxyEnv?.gasFraction ?? 0.24),
+      rMinStableAu: diskRMinAu,
+      rMaxStableAu: diskRMaxAu,
       parcelCount: pebCount,
       radialBins: w.nebularRadialBins,
       enableGasDrag: protoplanetaryGasDrag,
@@ -2568,10 +2594,14 @@ export function createUlgUniversesPhysics(device, {
     nebularCoalescenceTelemetry = await nextCoalesce.step({ dt: 0.024, substeps: 32, gravityCadence: w.l2GravityCadence || 4, readTelemetry: true, readAnnuli: true });
     nebularCoalescenceSession = nextCoalesce;
 
+    const pebRMinAu = Math.max(0.025, Math.min(0.85, estSnowAu * 0.28));
+    const pebRMaxAu = Math.max(pebRMinAu * 6.0, Math.min(260.0, Math.max(estSnowAu * 3.5, starLum >= 0.5 ? 9.45 : estSnowAu * 6.0)));
     const nextDisk = createProtoplanetaryDiskFormationSessionWebGpu(device, {
       pebbleCount: Math.min(8192, Math.max(1536, Math.round(w.nebularParcels * 0.4))),
       embryoCount: 18,
-      starLuminositySolar: st0.luminositySolar || 1.0,
+      starLuminositySolar: starLum,
+      rMinAu: pebRMinAu,
+      rMaxAu: pebRMaxAu,
       enableGasDrag: protoplanetaryGasDrag,
       seed: activeSeed,
       label: 'ulg-universes-protoplanetary-disk'
@@ -2844,8 +2874,8 @@ export function createUlgUniversesPhysics(device, {
       }
       // In Sol Reference mode, still run the live WebGPU protoplanetary disk coalescence on screen
       // and transition smoothly back into the Sol N-body catalog with XUV disk clearing when finished!
-      if (protoplanetarySession) { protoplanetarySession.dispose(); protoplanetarySession = null; }
-      if (nebularCoalescenceSession) { nebularCoalescenceSession.dispose(); nebularCoalescenceSession = null; }
+      if (protoplanetarySession) { protoplanetarySession.dispose(); protoplanetarySession = null; protoplanetaryTelemetry = null; }
+      if (nebularCoalescenceSession) { nebularCoalescenceSession.dispose(); nebularCoalescenceSession = null; nebularCoalescenceTelemetry = null; }
       const activeSeed = ((seedOverride ?? universeSeed) + 409) >>> 0;
       const w = getWorkloads();
       const nextCoalesce = createNebularSystemCoalescenceSessionWebGpu(device, {
@@ -2987,26 +3017,81 @@ export function createUlgUniversesPhysics(device, {
     cosmoBaryonSession = next;
   }
 
-  // ---- L2 Wave-2 Regimes: Kerr Quasar/Blazar BZ Jet ----
-  async function initKerrQuasarJet({ spinA = kerrSpinA } = {}) {
-    kerrSpinA = Math.max(-0.99, Math.min(0.99, Number(spinA) ?? 0.94));
-    const prev = kerrJetSession;
-    kerrJetSession = null;
-    if (prev) prev.dispose();
-    const nP = quality.id === 'low' ? 4096 : 6656;
-    const next = createKerrAccretionJetSessionWebGpu(device, {
-      massSolar: 4.5e8,
-      spinA: kerrSpinA,
-      accretionRateEddington: 0.58,
-      magneticFluxNorm: 1.15,
-      particleCount: nP,
-      seed: (universeSeed ^ 0x90a5a7) >>> 0,
-      label: 'ulg-universes-kerr-quasar'
-    });
-    for (let w = 0; w < 5; w += 1) {
-      kerrJetTelemetry = await next.step({ dt: 0.032, substeps: 2, readTelemetry: w === 4 });
+  // ---- L2 Wave-2 Regime: Supermassive Kerr Quasar/Blazar BZ Jet ----
+  async function initKerrQuasarJet({ massSolar = 4.5e8, spinA = kerrSpinA, eddingtonRatio = 0.58 } = {}) {
+    const myKerrGen = ++kerrInitGen;
+    kerrJetInitPending = true;
+    try {
+      const parsedSpin = Number(spinA);
+      kerrSpinA = Math.max(-0.99, Math.min(0.99, Number.isFinite(parsedSpin) ? parsedSpin : 0.94));
+      const effMassSolar = Number.isFinite(Number(massSolar)) && Number(massSolar) > 0 ? Number(massSolar) : 4.5e8;
+      const effEddington = Number.isFinite(Number(eddingtonRatio)) && Number(eddingtonRatio) > 0 ? Number(eddingtonRatio) : 0.58;
+      const prev = kerrJetSession;
+      kerrJetSession = null;
+      kerrJetTelemetry = null;
+      if (prev) prev.dispose();
+      const nP = quality.id === 'low' ? 4096 : 6656;
+      const next = createKerrAccretionJetSessionWebGpu(device, {
+        massSolar: effMassSolar,
+        spinA: kerrSpinA,
+        accretionRateEddington: effEddington,
+        magneticFluxNorm: 1.15,
+        particleCount: nP,
+        seed: (universeSeed ^ 0x90a5a7) >>> 0,
+        label: 'ulg-universes-kerr-quasar'
+      });
+      let warmedTel = null;
+      for (let w = 0; w < 5; w += 1) {
+        warmedTel = await next.step({ dt: 0.032, substeps: 2, readTelemetry: w === 4 });
+        if (myKerrGen !== kerrInitGen || disposed) {
+          next.dispose();
+          return;
+        }
+      }
+      kerrJetTelemetry = warmedTel;
+      kerrJetSession = next;
+    } finally {
+      if (myKerrGen === kerrInitGen) kerrJetInitPending = false;
     }
-    kerrJetSession = next;
+  }
+
+  // ---- L3 Wave-2 Regime: Dedicated Stellar-Mass Kerr Black Hole & BZ Jet (independent slot from L2 Quasar!) ----
+  async function initStellarBlackHoleJet({ massSolar = 11.4, spinA = kerrSpinA, eddingtonRatio = 0.18 } = {}) {
+    const myBhGen = ++stellarBhInitGen;
+    stellarBhInitPending = true;
+    try {
+      const parsedSpin = Number(spinA);
+      const effSpinA = Math.max(-0.99, Math.min(0.99, Number.isFinite(parsedSpin) ? parsedSpin : 0.92));
+      const effMassSolar = Number.isFinite(Number(massSolar)) && Number(massSolar) > 0 ? Number(massSolar) : 11.4;
+      stellarBhTargetMassSolar = effMassSolar;
+      const effEddington = Number.isFinite(Number(eddingtonRatio)) && Number(eddingtonRatio) > 0 ? Number(eddingtonRatio) : 0.18;
+      const prev = stellarBhJetSession;
+      stellarBhJetSession = null;
+      stellarBhJetTelemetry = null;
+      if (prev) prev.dispose();
+      const nP = quality.id === 'low' ? 4096 : 6656;
+      const next = createKerrAccretionJetSessionWebGpu(device, {
+        massSolar: effMassSolar,
+        spinA: effSpinA,
+        accretionRateEddington: effEddington,
+        magneticFluxNorm: 1.15,
+        particleCount: nP,
+        seed: (universeSeed ^ 0x3b490a) >>> 0,
+        label: 'ulg-universes-kerr-stellar-bh'
+      });
+      let warmedTel = null;
+      for (let w = 0; w < 5; w += 1) {
+        warmedTel = await next.step({ dt: 0.032, substeps: 2, readTelemetry: w === 4 });
+        if (myBhGen !== stellarBhInitGen || disposed) {
+          next.dispose();
+          return;
+        }
+      }
+      stellarBhJetTelemetry = warmedTel;
+      stellarBhJetSession = next;
+    } finally {
+      if (myBhGen === stellarBhInitGen) stellarBhInitPending = false;
+    }
   }
 
   // ---- L2 Wave-2 Regimes: Relativistic Binary Mergers (X-Ray Binary, BNS Kilonova, Type Ia, BBH GW Chirp) ----
@@ -3261,9 +3346,11 @@ export function createUlgUniversesPhysics(device, {
   }
 
   // ---- L4 Wave-2 Cryovolcanic Plumes Session (Enceladus / Europa South-Polar Ice Geysers) ----
-  async function initCryoPlumesL4() {
+  async function initCryoPlumesL4(expectedGen = planetaryInitGen) {
+    const myGen = expectedGen;
     const prev = cryoPlumeSession;
     cryoPlumeSession = null;
+    cryoPlumeTelemetry = null;
     if (prev) prev.dispose();
     const next = createTidalRocheDisruptionSessionWebGpu(device, {
       mode: 'cryo-plumes',
@@ -3274,9 +3361,15 @@ export function createUlgUniversesPhysics(device, {
       seed: (universeSeed ^ 0xc7701ce) >>> 0,
       label: 'ulg-universes-cryo-plumes'
     });
+    let warmedTel = null;
     for (let w = 0; w < 8; w += 1) {
-      cryoPlumeTelemetry = await next.step({ dt: 0.032, substeps: 3, readTelemetry: w === 7 });
+      warmedTel = await next.step({ dt: 0.032, substeps: 3, readTelemetry: w === 7 });
+      if (myGen !== planetaryInitGen || disposed) {
+        next.dispose();
+        return;
+      }
     }
+    cryoPlumeTelemetry = warmedTel;
     cryoPlumeSession = next;
   }
 
@@ -3434,6 +3527,12 @@ export function createUlgUniversesPhysics(device, {
 
   // ---- L4: Planetary Hydrostatic Interior (Inline WGSL Polytope Atlas) ----
   async function initPlanetaryInterior({ bodyIndex = planetaryBodyIndex, observeLive = false, bypassCache = false } = {}) {
+    const myGen = ++planetaryInitGen;
+    if (planetaryAtmoSession) {
+      planetaryAtmoSession.dispose();
+      planetaryAtmoSession = null;
+      planetaryAtmoTelemetry = null;
+    }
     const cat = getActiveSystemCatalog();
     let idx = Math.max(0, Math.min(cat.length - 1, Math.trunc(Number(bodyIndex) ?? planetaryBodyIndex)));
     if (cat[idx]?.isStar || idx === 0) {
@@ -3458,13 +3557,22 @@ export function createUlgUniversesPhysics(device, {
       getElementBundle(zMantle, { relativistic: true, returnOrbitalWavefunctions: false }),
       getElementBundle(zSurf, { relativistic: true, returnOrbitalWavefunctions: false })
     ]);
+    if (myGen !== planetaryInitGen || disposed) return;
 
     // Dogfood Gate 2 compound bundles from `foundation-polytope-atlas.json` for planetary
     // silicate/water/ice/hydrogen interiors instead of collapsing compounds to monatomic elements!
-    const specRadiusM = Math.max(1e5, (Number(spec.radiusKm) || 6371) * 1000);
-    const specMassKg = Math.max(1e19, (Number(spec.massSolar) || 3.00349e-6) * 1.98847e30);
-    const isGiantInterior = specRadiusM >= 1.6e7 || spec.planetClass === 'gas-giant' || spec.planetClass === 'hot-jupiter' || spec.planetClass === 'ice-giant';
-    const isIcyMantle = spec.planetClass === 'ice-giant' || spec.planetClass === 'ocean-world' || spec.planetClass === 'icy-dwarf' || zMantle === 8;
+    const specRadiusM = Math.max(1e3, (Number(spec.radiusKm) || 6371) * 1000);
+    const specMassKg = Math.max(1e12, (Number(spec.massSolar) || 3.00349e-6) * 1.98847e30);
+    const isGiantInterior = specRadiusM >= 1.6e7
+      || spec.planetClass === 'gas-giant'
+      || spec.planetClass === 'hot-jupiter'
+      || spec.planetClass === 'ice-giant'
+      || spec.planetClass === 'sub-neptune';
+    const isIcyMantle = spec.planetClass === 'ice-giant'
+      || spec.planetClass === 'sub-neptune'
+      || spec.planetClass === 'ocean-world'
+      || spec.planetClass === 'icy-dwarf'
+      || zMantle === 8;
     const preferredMantleFormula = (spec.planetClass === 'gas-giant' || spec.planetClass === 'hot-jupiter' || zMantle === 1)
       ? 'H2'
       : (isIcyMantle ? 'H2O' : (zMantle === 12 ? 'MgO' : (zMantle === 6 ? 'CH4' : (zMantle === 7 ? 'NH3' : 'SiO2'))));
@@ -3477,15 +3585,15 @@ export function createUlgUniversesPhysics(device, {
     const mantleMaterialLabel = mantleCompoundBundle ? mantleCompoundBundle.formula : mantleRes.bundle.symbol;
 
     const getOrBuildAtlas = async (bundle) => {
-      const k = `${bundle.materialKey || bundle.symbol || bundle.formula}:planetary:${isGiantInterior ? '8tpa' : '1tpa'}`;
+      const k = `${bundle.materialKey || bundle.symbol || bundle.formula}:planetary:${isGiantInterior ? '10tpa-1kpa-v4' : '2tpa-1kpa-v4'}`;
       if (planetaryAtlasCache.has(k)) return planetaryAtlasCache.get(k);
       const atlas = await buildPlanetaryPolytopeAtlasWebGpu(device, bundle, {
-        minPressurePa: 1e4,
-        maxPressurePa: isGiantInterior ? 8e12 : 2e12,
-        maxTemperatureK: isGiantInterior ? 16000 : 12000,
-        degrees: [4, 4],
+        minPressurePa: 1e3,
+        maxPressurePa: isGiantInterior ? 1e13 : 2e12,
+        maxTemperatureK: isGiantInterior ? 28000 : 12000,
+        degrees: isGiantInterior ? [5, 5] : [4, 4],
         relativeTolerance: 3e-2,
-        maxBisectDepth: 2
+        maxBisectDepth: isGiantInterior ? 4 : 3
       });
       planetaryAtlasCache.set(k, atlas);
       return atlas;
@@ -3495,29 +3603,70 @@ export function createUlgUniversesPhysics(device, {
       getOrBuildAtlas(coreInteriorBundle),
       getOrBuildAtlas(mantleInteriorBundle)
     ]);
+    if (myGen !== planetaryInitGen) return;
 
-    const centralP = Math.max(1e8, Math.min(isGiantInterior ? 8e12 : 2e12, Number(spec.centralP) || (isGiantInterior ? 1.5e12 : 360e9)));
-    const surfP = Math.max(1e3, Math.min(1e8, Number(spec.surfacePressurePa) || 1e5));
-    const coreMassFrac = Number.isFinite(Number(spec.coalescedComposition?.feFrac))
-      ? Math.max(0.06, Math.min(0.75, Number(spec.coalescedComposition.feFrac)))
-      : (isGiantInterior ? 0.12 : 0.32);
-    const coreTempK = isGiantInterior ? 14000 : Math.max(1200, Math.min(12000, Math.round(2800 + Math.pow(specMassKg / 5.972e24, 0.35) * 2400)));
-    const mantleTempK = Math.max(400, Math.round(coreTempK * 0.44));
-    const maxR = Math.max(3.5e7, specRadiusM * 2.4);
-    const adaptiveRadialStepM = Math.min(1.8e5, Math.max(250, Math.round(specRadiusM / 56)));
-    planetaryResult = await solvePlanetaryInteriorWebGpu(device, {
+    const centralP = Math.max(1e5, Math.min(isGiantInterior ? 1e13 : 2e12, Number(spec.centralP) || (isGiantInterior ? 1.5e12 : 360e9)));
+    const surfP = Math.max(1e3, Math.min(centralP * 0.5, Math.min(1e8, Number(spec.surfacePressurePa) || 1e5)));
+    const gravPhiJPerKg = (6.6743e-11 * specMassKg) / specRadiusM;
+    const rhoMeanKgM3 = specMassKg / ((4 / 3) * Math.PI * specRadiusM * specRadiusM * specRadiusM);
+    const isH2Envelope = preferredMantleFormula === 'H2';
+    // Universal two-layer volume-conservation + Murnaghan decompression core mass fraction
+    // (H2-envelope core-accretion heavy-element fraction takes precedence over solid dust feFrac!)
+    let derivedCoreFrac;
+    if (isH2Envelope) {
+      derivedCoreFrac = Math.max(0.05, Math.min(0.26, 12.0 / Math.max(15.0, specMassKg / 5.972e24)));
+    } else if (isGiantInterior) {
+      derivedCoreFrac = 0.22;
+    } else if (spec.coalescedComposition?.feFrac != null && Number.isFinite(Number(spec.coalescedComposition.feFrac))) {
+      derivedCoreFrac = Math.max(0.03, Math.min(0.75, Number(spec.coalescedComposition.feFrac)));
+    } else {
+      const meanInteriorP = 0.35 * rhoMeanKgM3 * gravPhiJPerKg;
+      const murnaghanComp = Math.pow(1 + (4 * meanInteriorP) / 2.2e11, 0.25);
+      const rhoDecomp = rhoMeanKgM3 / murnaghanComp;
+      const rhoMantleRef = isIcyMantle ? 1400 : 3300;
+      const rhoCoreRef = isIcyMantle ? 3500 : 7874;
+      const rawFrac = (1 / rhoMantleRef - 1 / Math.max(rhoMantleRef * 0.6, rhoDecomp)) / (1 / rhoMantleRef - 1 / rhoCoreRef);
+      derivedCoreFrac = Math.max(0.03, Math.min(0.72, rawFrac));
+    }
+    const coreMassFrac = derivedCoreFrac;
+    // Universal adiabatic compression + radiogenic retention central temperature using Gate 2 mantle c_p!
+    const mantleCpJPerKgK = Math.max(
+      400,
+      Number(mantleInteriorBundle?.thermodynamic?.heatCapacityCpJPerKgK)
+        || (isH2Envelope ? 14435 : (isIcyMantle ? 4183 : 1050))
+    );
+    const surfTempRefK = Math.max(35, Math.min(3000, Number(spec.tempK) || 260));
+    const adiabatCoeff = isH2Envelope ? 0.155 : (isIcyMantle ? 0.078 : 0.068);
+    const radioRetentionK = (isH2Envelope ? 3200 : 1300) * (1 - Math.exp(-specRadiusM / (isH2Envelope ? 2.0e7 : 1.35e6)));
+    const coreTempK = Math.max(
+      surfTempRefK,
+      Math.min(isGiantInterior ? 26000 : 11500, Math.round(surfTempRefK + adiabatCoeff * (gravPhiJPerKg / mantleCpJPerKgK) + radioRetentionK))
+    );
+    const mantleTempK = Math.max(surfTempRefK, Math.round(surfTempRefK + (coreTempK - surfTempRefK) * 0.44));
+    const layerMantleTopK = isGiantInterior ? coreTempK : mantleTempK;
+    const maxR = Math.max(specRadiusM * 3.0, isGiantInterior ? 1.8e8 : 3.5e7);
+    const adaptiveRadialStepM = Math.min(1.4e6, Math.max(100, Math.round(specRadiusM / 72)));
+    const nextPlanetaryResult = await solvePlanetaryInteriorWebGpu(device, {
       centralPressurePa: centralP,
       surfacePressurePa: surfP,
       radialStepM: adaptiveRadialStepM,
       maxRadiusM: maxR,
       initialMassKg: specMassKg,
-      convergePasses: 4,
+      convergePasses: 8,
       maxProfileSamples: 128,
       layers: [
         { name: `${coreMaterialLabel} Core`, massFractionTarget: coreMassFrac, tempK: coreTempK, atlas: coreAtlas },
-        { name: `${mantleMaterialLabel} Mantle`, massFractionTarget: Math.max(0.1, 1.0 - coreMassFrac), tempK: mantleTempK, atlas: mantleAtlas }
+        {
+          name: `${mantleMaterialLabel} Mantle`,
+          massFractionTarget: Math.max(0.1, 1.0 - coreMassFrac),
+          tempK: layerMantleTopK,
+          surfaceTempK: layerMantleTopK > surfTempRefK ? Math.min(layerMantleTopK, Math.max(35, surfTempRefK)) : 0,
+          atlas: mantleAtlas
+        }
       ]
     });
+    if (myGen !== planetaryInitGen) return;
+    planetaryResult = nextPlanetaryResult;
 
     let rCoreNorm = Math.max(0.18, Math.min(0.78, Math.cbrt(coreMassFrac * 0.52)));
     const prof = planetaryResult?.profile || [];
@@ -3529,12 +3678,14 @@ export function createUlgUniversesPhysics(device, {
       }
     }
 
+    const pStrCore = centralP >= 1e9 ? `${(centralP / 1e9).toFixed(0)} GPa` : `${(centralP / 1e6).toFixed(1)} MPa`;
+    const moiStrCore = Number.isFinite(planetaryResult?.moiFactor) ? planetaryResult.moiFactor.toFixed(3) : '—';
     planetaryLayersMeta = [
       {
         id: 'layer-core',
         level: 4,
         name: `${spec.name} · ${coreMaterialLabel} Core`,
-        subtitle: `Gate 2 Polytope Atlas · P_c = ${(centralP / 1e9).toFixed(0)} GPa · T_c = ${coreTempK.toLocaleString()} K · MoI = ${(planetaryResult?.moiFactor || 0.33).toFixed(3)}`,
+        subtitle: `Gate 2 Polytope Atlas · P_c = ${pStrCore} · T_c = ${coreTempK.toLocaleString()} K · MoI = ${moiStrCore}`,
         pos: [0.45, 0.35, 0.45],
         radius: 0.7,
         sampleZ: zCore,
@@ -3609,14 +3760,20 @@ export function createUlgUniversesPhysics(device, {
         label: `ulg-universes-atmo-${idx}`
       });
       // Pre-warm 8 baroclinic steps so Coriolis eddies, dust fronts, lightning & aurorae are live immediately!
+      let warmedAtmoTel = null;
       for (let w = 0; w < 4; w += 1) {
-        planetaryAtmoTelemetry = await nextAtmo.step({
+        warmedAtmoTel = await nextAtmo.step({
           dtSim: 0.048,
           substeps: 2,
           readTelemetry: w === 3
         });
+        if (myGen !== planetaryInitGen) {
+          nextAtmo.dispose();
+          return;
+        }
       }
       planetaryAtmoSession = nextAtmo;
+      planetaryAtmoTelemetry = warmedAtmoTel;
     }
 
     // 3D Multi-Material WebGPU SPH Planetary/Moon/Asteroid/Comet Genesis (ZERO Perlin Continents!):
@@ -3656,9 +3813,14 @@ export function createUlgUniversesPhysics(device, {
       });
       const sphCacheKey = buildPlanetSphCacheKey(spec, idx, `${sphW}x${sphH}x${sphGridN}`);
       const cachedSph = bypassCache ? null : await rootLineageCache.get(sphCacheKey);
+      if (myGen !== planetaryInitGen) {
+        nextSph.dispose();
+        return;
+      }
       const cachedGeoF32 = cachedSph?.packedGeo ? decodeFloat32Quantized(cachedSph.packedGeo) : null;
+      let warmedSphTel = null;
       if (cachedGeoF32 && nextSph.hydrateGeologyMapSnapshot(cachedGeoF32, cachedSph.telemetry)) {
-        planetaryGenesisSphTelemetry = nextSph.getTelemetry();
+        warmedSphTel = nextSph.getTelemetry();
         planetaryGenesisLiveForm = false;
         lastGenesisEvent = Object.freeze({
           kind: 'cache-hit',
@@ -3671,13 +3833,17 @@ export function createUlgUniversesPhysics(device, {
       } else if (observeLive) {
         // Live Observable 3D GPU SPH + SS Multipole Planetary Differentiation right on screen!
         // Warm-start 12 substeps so the 3D volumetric grid (Fe core + magma mantle) renders richly on frame 1!
-        planetaryGenesisSphTelemetry = await nextSph.step({
+        warmedSphTel = await nextSph.step({
           dt: 0.028,
           substeps: 12,
           updateSurfaceMap: true,
           erosionPasses: 4,
           readTelemetry: true
         });
+        if (myGen !== planetaryInitGen) {
+          nextSph.dispose();
+          return;
+        }
         planetaryGenesisLiveForm = true;
         planetaryCoolingHeat = 1.0;
         activeGenesisStage = {
@@ -3685,7 +3851,7 @@ export function createUlgUniversesPhysics(device, {
           stage: 'l4-planetary-sph',
           title: `Differentiating World via 3D SPH + SS Multipole (${activeCapabilityProfile.tier.toUpperCase()})`,
           entityName: spec.name || `World #${idx}`,
-          detail: `Era 1: Iron Catastrophe · Core r=${(planetaryGenesisSphTelemetry?.coreMeanR || 0.5).toFixed(2)} · Crust r=${(planetaryGenesisSphTelemetry?.felsicMeanR || 0.7).toFixed(2)} · ${nextSph.parcelCount.toLocaleString()} SPH · ${nextSph.gridN}³ · ${sphW}×${sphH}`,
+          detail: `Era 1: Iron Catastrophe · Core r=${(warmedSphTel?.coreMeanR || 0.5).toFixed(2)} · Crust r=${(warmedSphTel?.felsicMeanR || 0.7).toFixed(2)} · ${nextSph.parcelCount.toLocaleString()} SPH · ${nextSph.gridN}³ · ${sphW}×${sphH}`,
           step: nextSph.stepIndex,
           targetSteps: w.l4TargetSteps,
           progress: Math.min(1, nextSph.stepIndex / Math.max(1, w.l4TargetSteps)),
@@ -3703,24 +3869,33 @@ export function createUlgUniversesPhysics(device, {
           timestampMs: Date.now()
         });
       } else {
-        planetaryGenesisSphTelemetry = await nextSph.stepBurst({
+        warmedSphTel = await nextSph.stepBurst({
           totalSubsteps: w.l4BurstSubsteps,
           chunkSize: 24,
           dt: 0.028,
           erosionPasses: w.sphErosionPasses,
           readTelemetry: true
         });
+        if (myGen !== planetaryInitGen) {
+          nextSph.dispose();
+          return;
+        }
         const snapF32 = await nextSph.exportGeologyMapSnapshot();
+        if (myGen !== planetaryInitGen) {
+          nextSph.dispose();
+          return;
+        }
         if (snapF32) {
           const packedGeo = encodeFloat32Quantized(snapF32, 8000.0);
           if (packedGeo) {
             void rootLineageCache.set(sphCacheKey, {
               packedGeo,
-              telemetry: planetaryGenesisSphTelemetry
+              telemetry: warmedSphTel
             }, { persist: true, broadcast: false });
           }
         }
       }
+      planetaryGenesisSphTelemetry = warmedSphTel;
       planetaryGenesisSphSession = nextSph;
       // Coupled Live 3D GPU Planetary Geodynamo driven STRICTLY by the live convecting Fe-Ni SPH core!
       // Exact Star Spec null limit: non-conducting/dead cores (`bEqT <= 1e-7`) produce zero magnetic field!
@@ -3740,7 +3915,7 @@ export function createUlgUniversesPhysics(device, {
           velScale: 0.65,
           label: `ulg-universes-planetary-geodynamo-${spec.id || idx}`
         });
-        planetaryDynamoTelemetry = await nextPlanDyn.step({
+        const nextPlanDynTel = await nextPlanDyn.step({
           particleBuffer: nextSph.getResidentParcelsBuffer(),
           particleCount: nextSph.parcelCount,
           dt: 0.045,
@@ -3748,12 +3923,17 @@ export function createUlgUniversesPhysics(device, {
           readTelemetry: true,
           readBField: true
         });
+        if (myGen !== planetaryInitGen) {
+          nextPlanDyn.dispose();
+          return;
+        }
+        planetaryDynamoTelemetry = nextPlanDynTel;
         planetaryDynamoStreamlines = nextPlanDyn.buildStreamlines({ worldScale: 1.0, alpha: 0.42 });
         planetaryDynamoSession = nextPlanDyn;
       }
     }
     // Zooming into an active Comet triggers live solar-flux sublimation outgassing jets aligned strictly anti-solar!
-    if (spec.isComet) {
+    if (spec.isComet && myGen === planetaryInitGen && !disposed) {
       await initRadiativeWindL2('comet-tails', { bodyIndex: idx });
     }
   }
@@ -4064,18 +4244,22 @@ export function createUlgUniversesPhysics(device, {
     try {
       if (activeLevel === 0) {
         if (cosmoMode !== 'web' && cosmoBaryonSession) {
-          cosmoBaryonTelemetry = await cosmoBaryonSession.step({
+          const activeBaryon = cosmoBaryonSession;
+          const nextBaryonTel = await activeBaryon.step({
             dt: (cosmoMode === 'reionization' ? 0.12 : 0.08) * Math.max(0.15, Math.min(2.5, effScale)),
             substeps: 1,
             readTelemetry: true
           });
+          if (cosmoBaryonSession === activeBaryon) cosmoBaryonTelemetry = nextBaryonTel;
         } else if (cosmoSession) {
           // Perpetual visible FLRW cosmic expansion through present epoch into dark-energy Λ domination (NEVER dead-stops!)
-          const aCur = cosmoSession.getState().aScale;
+          const activeCosmo = cosmoSession;
+          const aCur = activeCosmo.getState().aScale;
           const baseDlnA = cosmoBigBangMode ? 0.011 : 0.0016;
           const taper = 1.0 / (1.0 + 0.30 * Math.max(0, aCur - 1.6));
           const daDyn = Math.max(0.00018, aCur * baseDlnA * taper * Math.max(0.15, Math.min(3.0, effScale)));
-          cosmoTelemetry = await cosmoSession.step({ daOverride: daDyn, readTelemetry: true });
+          const nextCosmoTel = await activeCosmo.step({ daOverride: daDyn, readTelemetry: true });
+          if (cosmoSession === activeCosmo) cosmoTelemetry = nextCosmoTel;
         }
       } else if (activeLevel === 1 && galaxyEngine) {
         const galEng = galaxyEngine;
@@ -4113,92 +4297,114 @@ export function createUlgUniversesPhysics(device, {
         }
       } else if (activeLevel === 2) {
         if (galaxyBranch === 'smbh-core' && smbhEngine) {
-          smbhBodies = await smbhEngine.step({ dt: 0.008 * Math.max(0.08, Math.min(3.0, effScale)), gravity: 1.0, softening: 0.08, readback: true });
+          const activeSmbh = smbhEngine;
+          const nextSmbhBodies = await activeSmbh.step({ dt: 0.008 * Math.max(0.08, Math.min(3.0, effScale)), gravity: 1.0, softening: 0.08, readback: true });
+          if (smbhEngine === activeSmbh) smbhBodies = nextSmbhBodies;
         } else if (solarMode === 'formation' && (nebularCoalescenceSession || protoplanetarySession)) {
           if (nebularCoalescenceSession) {
+            const activeNeb = nebularCoalescenceSession;
             const wL2 = getWorkloads();
             const isLiveNebGenesis = activeGenesisStage?.stage === 'l2-nebular-coalescence';
             const nebSub = isLiveNebGenesis
               ? Math.max(6, wL2.l2SubstepsPerFrame || 20)
               : Math.min(10, Math.max(4, Math.floor((wL2.l2SubstepsPerFrame || 16) * 0.5)));
             const gravCad = Math.max(1, wL2.l2GravityCadence || 4);
-            const prevStep = nebularCoalescenceSession.stepIndex;
+            const prevStep = activeNeb.stepIndex;
             const nextStepEst = prevStep + nebSub;
             const readAnn = Math.floor(prevStep / 48) !== Math.floor(nextStepEst / 48)
               || (isLiveNebGenesis && nextStepEst >= activeGenesisStage.targetSteps);
-            nebularCoalescenceTelemetry = await nebularCoalescenceSession.step({
+            const nextNebTel = await activeNeb.step({
               dt: 0.024 * Math.max(0.22, Math.min(2.4, effScale)),
               substeps: nebSub,
               gravityCadence: gravCad,
               readTelemetry: true,
               readAnnuli: readAnn
             });
-            if (isLiveNebGenesis && activeGenesisStage?.stage === 'l2-nebular-coalescence') {
-              activeGenesisStage.step = Math.min(activeGenesisStage.targetSteps, nebularCoalescenceSession.stepIndex);
-              activeGenesisStage.progress = activeGenesisStage.step / Math.max(1, activeGenesisStage.targetSteps);
-              const d = nebularCoalescenceSession.getCoalescedDisk();
-              const t = nebularCoalescenceTelemetry;
-              const orbitsEst = ((nebularCoalescenceSession.stepIndex * 0.024) / 0.85).toFixed(1);
-              const pFrac = activeGenesisStage.progress;
-              const nClumps = d?.bodies?.length || 0;
-              const phaseNote = pFrac < 0.28
-                ? 'spiral density waves forming (worlds not yet settled)'
-                : (pFrac < 0.78
-                  ? `${nClumps} proto-clumps accreting & carving gaps (settling)`
-                  : `XUV clearing · ${nClumps} planets locking into N-body orbits`);
-              activeGenesisStage.detail = `${orbitsEst} orbits (${nebularCoalescenceSession.parcelCount.toLocaleString()} parcels) · ${phaseNote} · Fe ${Math.round((t?.meanFeFrac || 0) * 100)}% / Si ${Math.round((t?.meanSilicateFrac || 0) * 100)}% / Ice ${Math.round((t?.meanVolatileIceFrac || 0) * 100)}%`;
-              if (nebularCoalescenceSession.stepIndex >= activeGenesisStage.targetSteps) {
-                await finalizeL2NebularGenesisInternal();
+            if (nebularCoalescenceSession === activeNeb) {
+              nebularCoalescenceTelemetry = nextNebTel;
+              if (isLiveNebGenesis && activeGenesisStage?.stage === 'l2-nebular-coalescence') {
+                activeGenesisStage.step = Math.min(activeGenesisStage.targetSteps, activeNeb.stepIndex);
+                activeGenesisStage.progress = activeGenesisStage.step / Math.max(1, activeGenesisStage.targetSteps);
+                const d = activeNeb.getCoalescedDisk();
+                const t = nebularCoalescenceTelemetry;
+                const orbitsEst = ((activeNeb.stepIndex * 0.024) / 0.85).toFixed(1);
+                const pFrac = activeGenesisStage.progress;
+                const nClumps = d?.bodies?.length || 0;
+                const phaseNote = pFrac < 0.28
+                  ? 'spiral density waves forming (worlds not yet settled)'
+                  : (pFrac < 0.78
+                    ? `${nClumps} proto-clumps accreting & carving gaps (settling)`
+                    : `XUV clearing · ${nClumps} planets locking into N-body orbits`);
+                activeGenesisStage.detail = `${orbitsEst} orbits (${activeNeb.parcelCount.toLocaleString()} parcels) · ${phaseNote} · Fe ${Math.round((t?.meanFeFrac || 0) * 100)}% / Si ${Math.round((t?.meanSilicateFrac || 0) * 100)}% / Ice ${Math.round((t?.meanVolatileIceFrac || 0) * 100)}%`;
+                if (activeNeb.stepIndex >= activeGenesisStage.targetSteps) {
+                  await finalizeL2NebularGenesisInternal();
+                }
               }
             }
           }
           if (protoplanetarySession && solarMode === 'formation') {
-            protoplanetaryTelemetry = await protoplanetarySession.step({
+            const activeProto = protoplanetarySession;
+            const nextProtoTel = await activeProto.step({
               dt: 0.016 * Math.max(0.12, Math.min(2.5, effScale)),
               substeps: 2,
               readTelemetry: true
             });
+            if (protoplanetarySession === activeProto) {
+              protoplanetaryTelemetry = nextProtoTel;
+            }
           }
         } else if (solarMode === 'quasar-jet' && kerrJetSession) {
-          kerrJetTelemetry = await kerrJetSession.step({
+          const activeKerr = kerrJetSession;
+          const nextKerrTel = await activeKerr.step({
             dt: 0.028 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 2,
             readTelemetry: true
           });
+          if (kerrJetSession === activeKerr) kerrJetTelemetry = nextKerrTel;
         } else if ((solarMode === 'xray-binary' || solarMode === 'bns-kilonova' || solarMode === 'type-ia' || solarMode === 'bbh-merger') && relBinarySession) {
-          relBinaryTelemetry = await relBinarySession.step({
+          const activeRelBin = relBinarySession;
+          const nextRelBinTel = await activeRelBin.step({
             dt: 0.028 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 3,
             readTelemetry: true
           });
+          if (relBinarySession === activeRelBin) relBinaryTelemetry = nextRelBinTel;
         } else if ((solarMode === 'comet-tails' || solarMode === 'hot-jupiter') && radWindL2Session) {
-          radWindL2Telemetry = await radWindL2Session.step({
+          const activeRadL2 = radWindL2Session;
+          const nextRadL2Tel = await activeRadL2.step({
             dt: 0.036 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 2,
             readTelemetry: true
           });
+          if (radWindL2Session === activeRadL2) radWindL2Telemetry = nextRadL2Tel;
         } else if (['roche-rings', 'giant-impact', 'red-giant', 'catastrophic-shatter', 'tde'].includes(solarMode) && tidalRocheSession) {
-          tidalRocheTelemetry = await tidalRocheSession.step({
+          const activeTidal = tidalRocheSession;
+          const nextTidalTel = await activeTidal.step({
             dt: 0.024 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 2,
             readTelemetry: true
           });
+          if (tidalRocheSession === activeTidal) tidalRocheTelemetry = nextTidalTel;
         } else if (solarEngine) {
           // Smooth continuous scale-adaptive symplectic time dilation across 7.5 OOM of Solar System zoom!
+          const activeSolar = solarEngine;
           const zoomNorm = Math.max(0, Math.min(1, (log10SpanM - 8.75) / 5.2));
           const dtSubYr = (0.000010 + 0.000046 * Math.pow(zoomNorm, 1.45));
           const substeps = Math.max(1, Math.min(48, Math.round((3 + 21 * Math.pow(zoomNorm, 1.25)) * Math.max(0.1, timeScale))));
-          await solarEngine.step({ dtSubYr, substeps, readMassive: true });
-          solarConservation = solarEngine.computeConservationDiagnostics();
+          await activeSolar.step({ dtSubYr, substeps, readMassive: true });
+          if (solarEngine === activeSolar) {
+            solarConservation = activeSolar.computeConservationDiagnostics();
+          }
           // Keep active comet anti-solar dual tails continuously integrated in L2 overview too!
           if (radWindL2Session && radWindL2Mode === 'comet-tails' && log10SpanM < 13.8) {
+            const activeRadL2 = radWindL2Session;
             const catL2 = getActiveSystemCatalog();
             const cometIdx = catL2[focusedSolarBodyIndex]?.isComet
               ? focusedSolarBodyIndex
               : catL2.findIndex((b) => Boolean(b?.isComet));
             if (cometIdx > 0) {
               const cVec = computeLiveCometSolarVectors(cometIdx);
-              radWindL2Telemetry = await radWindL2Session.step({
+              const nextRadL2Tel = await activeRadL2.step({
                 dt: 0.032 * Math.max(0.15, Math.min(2.2, effScale)),
                 substeps: 2,
                 sourceDir: cVec.sourceDir,
@@ -4207,18 +4413,22 @@ export function createUlgUniversesPhysics(device, {
                 sunDistAu: cVec.sunDistAu,
                 readTelemetry: false
               });
+              if (radWindL2Session === activeRadL2) radWindL2Telemetry = nextRadL2Tel;
             }
           }
           // Smooth continuous XUV dissipation of residual nebular gas after settling (ZERO abrupt cut!)
           if (nebularSettleBlend > 0.004 && nebularCoalescenceSession) {
-            await nebularCoalescenceSession.step({
+            const activeNebXuv = nebularCoalescenceSession;
+            await activeNebXuv.step({
               dt: 0.016 * Math.max(0.2, Math.min(1.6, effScale)),
               substeps: 2,
               gravityCadence: 4,
               readTelemetry: false,
               readAnnuli: false
             });
-            nebularSettleBlend = Math.max(0.0, nebularSettleBlend - 0.0042);
+            if (nebularCoalescenceSession === activeNebXuv) {
+              nebularSettleBlend = Math.max(0.0, nebularSettleBlend - 0.0042);
+            }
           }
         }
       } else if (activeLevel === 3) {
@@ -4238,17 +4448,21 @@ export function createUlgUniversesPhysics(device, {
             }
           }
         } else if (['h2-pillars', 'planetary-nebula', 'snr-pwn', 'reflection-nebula', 'wr-bubble'].includes(stellarMode) && radWindL3Session) {
-          radWindL3Telemetry = await radWindL3Session.step({
+          const activeRadL3 = radWindL3Session;
+          const nextRadL3Tel = await activeRadL3.step({
             dt: 0.032 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 2,
             readTelemetry: true
           });
-        } else if (stellarMode === 'black-hole' && kerrJetSession) {
-          kerrJetTelemetry = await kerrJetSession.step({
+          if (radWindL3Session === activeRadL3) radWindL3Telemetry = nextRadL3Tel;
+        } else if (stellarMode === 'black-hole' && stellarBhJetSession) {
+          const activeBhL3 = stellarBhJetSession;
+          const nextBhL3Tel = await activeBhL3.step({
             dt: 0.028 * Math.max(0.12, Math.min(2.5, effScale)),
             substeps: 2,
             readTelemetry: true
           });
+          if (stellarBhJetSession === activeBhL3) stellarBhJetTelemetry = nextBhL3Tel;
         } else if ((stellarMode === 'pulsar' || stellarMode === 'magnetar') && magnetosphereSession) {
           const magRef = magnetosphereSession;
           const readMagB = (magRef.stepIndex % 4) === 0;
@@ -4315,34 +4529,42 @@ export function createUlgUniversesPhysics(device, {
           }
           // Re-check after awaiting solarEngine in case exitSurfaceView() ran concurrently!
           if (surfaceActive && surfaceSession === activeSurf) {
-            surfaceTelemetry = await activeSurf.step({
+            const nextSurfTel = await activeSurf.step({
               dt: dtSurf,
               controls: surfaceControls,
               climate: surfaceClimate,
               readTelemetry: (activeSurf.stepIndex % 4) === 0
             });
+            if (surfaceActive && surfaceSession === activeSurf) {
+              surfaceTelemetry = nextSurfTel;
+            }
           }
         } else {
           let sunDir = planetaryMode === 'eyeball-locked' ? [1.0, 0.0, 0.0] : [0.65, 0.25, 0.70];
           if (planetaryMode === 'cryo-plumes' && cryoPlumeSession) {
-            cryoPlumeTelemetry = await cryoPlumeSession.step({
+            const activeCryo = cryoPlumeSession;
+            const nextCryoTel = await activeCryo.step({
               dt: 0.028 * Math.max(0.12, Math.min(2.5, effScale)),
               substeps: 2,
               readTelemetry: true
             });
+            if (cryoPlumeSession === activeCryo) cryoPlumeTelemetry = nextCryoTel;
           }
           if (solarEngine && planetaryMode !== 'eyeball-locked' && planetaryMode !== 'rogue') {
             // Smooth symplectic orbital cadence in L4 orbit (~18 s per season at 60 FPS, ~185 substeps per lunar orbit)
             // so planetary axial-tilt seasons & moons visibly evolve live without needing manual time-warp!
-            await solarEngine.step({ dtSubYr: 0.000055, substeps: Math.max(2, Math.round(4 * Math.max(0.25, effScale))), readMassive: true });
-            solarConservation = solarEngine.computeConservationDiagnostics();
-            const fSt = solarEngine.getMassiveBodyState64(focusedSolarBodyIndex);
-            const sSt = solarEngine.getMassiveBodyState64(0);
-            const dx = sSt.posAu[0] - fSt.posAu[0];
-            const dy = sSt.posAu[1] - fSt.posAu[1];
-            const dz = sSt.posAu[2] - fSt.posAu[2];
-            const len = Math.hypot(dx, dy, dz) || 1;
-            sunDir = [dx / len, dy / len, dz / len];
+            const activeSolarL4 = solarEngine;
+            await activeSolarL4.step({ dtSubYr: 0.000055, substeps: Math.max(2, Math.round(4 * Math.max(0.25, effScale))), readMassive: true });
+            if (solarEngine === activeSolarL4) {
+              solarConservation = activeSolarL4.computeConservationDiagnostics();
+              const fSt = activeSolarL4.getMassiveBodyState64(focusedSolarBodyIndex);
+              const sSt = activeSolarL4.getMassiveBodyState64(0);
+              const dx = sSt.posAu[0] - fSt.posAu[0];
+              const dy = sSt.posAu[1] - fSt.posAu[1];
+              const dz = sSt.posAu[2] - fSt.posAu[2];
+              const len = Math.hypot(dx, dy, dz) || 1;
+              sunDir = [dx / len, dy / len, dz / len];
+            }
           }
           // Continuous Live 3D GPU SPH Planetary Interior & Emergent Core Geodynamo!
           //   - Formation Gear (`planetaryGenesisLiveForm === true`): rapid geologic evolution (6-8 substeps/frame)
@@ -4350,12 +4572,13 @@ export function createUlgUniversesPhysics(device, {
           //     & silicate mantle at a gentle secular rate (1 substep/frame) driving the live 3D GPU Geodynamo B(x,y,z)!
           let livePlanDynamoScale = null;
           if (planetaryGenesisSphSession) {
+            const activeSph = planetaryGenesisSphSession;
             const w = getWorkloads();
             planetarySecularTick += 1;
             if (planetaryGenesisLiveForm) {
               const isLiveSphGenesis = activeGenesisStage?.stage === 'l4-planetary-sph';
               const sphSub = isLiveSphGenesis ? Math.max(2, w.l4SubstepsPerFrame || 6) : 2;
-              const prevIdx = planetaryGenesisSphSession.stepIndex;
+              const prevIdx = activeSph.stepIndex;
               const nextIdxEst = prevIdx + sphSub;
               // Update spherical SPH geology map frequently during Era 2-4 so solidifying crust & cooling fissures emerge continuously!
               const mapCadence = Math.max(4, Math.min(16, w.l4MapUpdateCadence || 16));
@@ -4363,30 +4586,33 @@ export function createUlgUniversesPhysics(device, {
                 || Math.floor(prevIdx / mapCadence) !== Math.floor(nextIdxEst / mapCadence)
                 || nextIdxEst >= (activeGenesisStage?.targetSteps || 240);
               const liveErosion = shouldProjectMap ? 4 : 0;
-              planetaryGenesisSphTelemetry = await planetaryGenesisSphSession.step({
+              const nextSphTel = await activeSph.step({
                 dt: 0.028 * Math.max(0.30, Math.min(2.2, effScale)),
                 substeps: sphSub,
                 updateSurfaceMap: shouldProjectMap,
                 erosionPasses: liveErosion,
                 readTelemetry: isLiveSphGenesis || (nextIdxEst % 8) === 0
               });
-              if (isLiveSphGenesis && activeGenesisStage?.stage === 'l4-planetary-sph') {
-                activeGenesisStage.step = Math.min(activeGenesisStage.targetSteps, planetaryGenesisSphSession.stepIndex);
-                const prog = activeGenesisStage.step / Math.max(1, activeGenesisStage.targetSteps);
-                activeGenesisStage.progress = prog;
-                // Continuous radiative cooling curve: incandescent magma (1.0) -> solidifying crust (0.65) -> condensing steam/oceans (0.28)
-                planetaryCoolingHeat = Math.max(0.18, Math.min(1.0, 1.0 - Math.max(0, (prog - 0.35) / 0.65) * 0.72));
-                const eraLabel = prog < 0.25
-                  ? 'Era 1: Iron Catastrophe'
-                  : (prog < 0.55
-                    ? 'Era 2: Mantle Convection & Crust Solidification'
-                    : (prog < 0.80 ? 'Era 3: Late Heavy Bombardment & Cooling' : 'Era 4: Steam Rainout & Ocean Erosion'));
-                const st = planetaryGenesisSphTelemetry;
-                if (st) {
-                  activeGenesisStage.detail = `${eraLabel} · ${Math.round(st.geoTimeMyr)} Myr · Core r=${st.coreMeanR.toFixed(2)} · Crust r=${st.felsicMeanR.toFixed(2)} · Diff ${st.differentiationIndex.toFixed(2)} · ${planetaryGenesisSphSession.parcelCount.toLocaleString()} SPH`;
-                }
-                if (planetaryGenesisSphSession.stepIndex >= activeGenesisStage.targetSteps) {
-                  await finalizeL4PlanetarySphGenesisInternal();
+              if (planetaryGenesisSphSession === activeSph) {
+                planetaryGenesisSphTelemetry = nextSphTel;
+                if (isLiveSphGenesis && activeGenesisStage?.stage === 'l4-planetary-sph') {
+                  activeGenesisStage.step = Math.min(activeGenesisStage.targetSteps, activeSph.stepIndex);
+                  const prog = activeGenesisStage.step / Math.max(1, activeGenesisStage.targetSteps);
+                  activeGenesisStage.progress = prog;
+                  // Continuous radiative cooling curve: incandescent magma (1.0) -> solidifying crust (0.65) -> condensing steam/oceans (0.28)
+                  planetaryCoolingHeat = Math.max(0.18, Math.min(1.0, 1.0 - Math.max(0, (prog - 0.35) / 0.65) * 0.72));
+                  const eraLabel = prog < 0.25
+                    ? 'Era 1: Iron Catastrophe'
+                    : (prog < 0.55
+                      ? 'Era 2: Mantle Convection & Crust Solidification'
+                      : (prog < 0.80 ? 'Era 3: Late Heavy Bombardment & Cooling' : 'Era 4: Steam Rainout & Ocean Erosion'));
+                  const st = planetaryGenesisSphTelemetry;
+                  if (st) {
+                    activeGenesisStage.detail = `${eraLabel} · ${Math.round(st.geoTimeMyr)} Myr · Core r=${st.coreMeanR.toFixed(2)} · Crust r=${st.felsicMeanR.toFixed(2)} · Diff ${st.differentiationIndex.toFixed(2)} · ${activeSph.parcelCount.toLocaleString()} SPH`;
+                  }
+                  if (activeSph.stepIndex >= activeGenesisStage.targetSteps) {
+                    await finalizeL4PlanetarySphGenesisInternal();
+                  }
                 }
               }
             } else {
@@ -4396,20 +4622,23 @@ export function createUlgUniversesPhysics(device, {
                 planetaryCoolingHeat = Math.max(0.0, planetaryCoolingHeat - 0.0028 * Math.max(0.3, Math.min(2.2, effScale)));
               }
               const secSub = Math.max(1, w.l4SecularSubstepsPerFrame || 1);
-              planetaryGenesisSphTelemetry = await planetaryGenesisSphSession.step({
+              const nextSphTel = await activeSph.step({
                 dt: 0.014 * Math.max(0.25, Math.min(2.0, effScale)),
                 substeps: secSub,
                 updateSurfaceMap: false,
                 erosionPasses: 0,
                 readTelemetry: (planetarySecularTick % 12) === 0
               });
+              if (planetaryGenesisSphSession === activeSph) {
+                planetaryGenesisSphTelemetry = nextSphTel;
+              }
             }
             const pDyn = planetaryDynamoSession;
-            if (pDyn && (planetarySecularTick % 3) === 0) {
+            if (pDyn && planetaryGenesisSphSession === activeSph && (planetarySecularTick % 3) === 0) {
               const readPlanB = (planetarySecularTick % 6) === 0;
               const nextPDyn = await pDyn.step({
-                particleBuffer: planetaryGenesisSphSession.getResidentParcelsBuffer(),
-                particleCount: planetaryGenesisSphSession.parcelCount,
+                particleBuffer: activeSph.getResidentParcelsBuffer(),
+                particleCount: activeSph.parcelCount,
                 dt: 0.036 * Math.max(0.20, Math.min(2.0, effScale)),
                 substeps: 1,
                 readTelemetry: readPlanB,
@@ -4429,6 +4658,7 @@ export function createUlgUniversesPhysics(device, {
           // Dynamically step spherical baroclinic fluid + triboelectric lightning + LIVE GEODYNAMO AURORAE
           // driven by inherited SchroederScaleAtlas parent->child stellar wind / CME / Dyson / tidal fluxes!
           if (planetaryAtmoSession) {
+            const activeAtmo = planetaryAtmoSession;
             const focSpecFlux = getActiveSystemCatalog()[planetaryBodyIndex];
             const hostSpecFlux = getActiveSystemCatalog()[Math.max(0, Number(focSpecFlux?.parent) || 0)] || getActiveSystemCatalog()[0];
             if (focSpecFlux && !focSpecFlux.isStar) {
@@ -4446,7 +4676,7 @@ export function createUlgUniversesPhysics(device, {
               });
             }
             const inheritedFlux = getInheritedScaleBoundaryFlux(4);
-            planetaryAtmoTelemetry = await planetaryAtmoSession.step({
+            const nextAtmoTel = await activeAtmo.step({
               dtSim: 0.038 * Math.max(0.15, Math.min(2.5, effScale)),
               substeps: 2,
               sunDir,
@@ -4457,12 +4687,17 @@ export function createUlgUniversesPhysics(device, {
               dysonTransmittedFluxFrac: inheritedFlux.dysonTransmittedFluxFrac,
               readTelemetry: true
             });
+            // Guard against async race when user switches to an airless body mid-step!
+            if (planetaryAtmoSession === activeAtmo) {
+              planetaryAtmoTelemetry = nextAtmoTel;
+            }
           }
           // Live Solar-Flux Sublimation Outgassing Jets when orbiting an active Comet — strictly anti-solar & velocity-aligned!
           const focSpecL4 = getActiveSystemCatalog()[planetaryBodyIndex];
           if (focSpecL4?.isComet && radWindL2Session && radWindL2Mode === 'comet-tails') {
+            const activeRadL2 = radWindL2Session;
             const cVec = computeLiveCometSolarVectors(planetaryBodyIndex);
-            radWindL2Telemetry = await radWindL2Session.step({
+            const nextRadL2Tel = await activeRadL2.step({
               dt: 0.034 * Math.max(0.15, Math.min(2.5, effScale)),
               substeps: 2,
               sourceDir: cVec.sourceDir,
@@ -4471,20 +4706,26 @@ export function createUlgUniversesPhysics(device, {
               sunDistAu: cVec.sunDistAu,
               readTelemetry: true
             });
+            if (radWindL2Session === activeRadL2) radWindL2Telemetry = nextRadL2Tel;
           }
         }
       } else if (activeLevel === 5 && mdSession) {
+        const activeMd = mdSession;
         const steps = Math.max(1, Math.min(6, Math.round(2 * Math.max(0.25, timeScale))));
-        mdTelemetry = await mdSession.stepBatch(steps, {
+        const nextMdTel = await activeMd.stepBatch(steps, {
           readTelemetry: true,
           targetTemperatureK: mdTempK,
           nonBlocking: true
         });
-        if (mdTelemetry?.rdf) mdRdfHistory = Array.from(mdTelemetry.rdf);
+        if (mdSession === activeMd) {
+          mdTelemetry = nextMdTel;
+          if (mdTelemetry?.rdf) mdRdfHistory = Array.from(mdTelemetry.rdf);
+        }
       } else if (activeLevel === 7 && tdseSession) {
+        const activeTdse = tdseSession;
         const steps = Math.max(2, Math.min(18, Math.round(6 * Math.max(0.25, timeScale))));
-        const nextT = await tdseSession.stepBatch(steps, { nonBlocking: true });
-        if (nextT) tdseTelemetry = nextT;
+        const nextT = await activeTdse.stepBatch(steps, { nonBlocking: true });
+        if (tdseSession === activeTdse && nextT) tdseTelemetry = nextT;
       }
     } catch (err) {
       const msg = String(err?.message || err || '');
@@ -4682,6 +4923,16 @@ export function createUlgUniversesPhysics(device, {
     return res;
   }
 
+  function getExpectedStellarBhMassSolar() {
+    const hostCat0 = getActiveSystemCatalog()[0];
+    return Number.isFinite(Number(hostCat0?.massSolar)) && Number(hostCat0.massSolar) > 2.2 && Number(hostCat0.massSolar) < 1e4
+      ? Number(hostCat0.massSolar)
+      : 11.4;
+  }
+  function isStellarBhSessionCompatible(targetMassSolar) {
+    return Boolean(stellarBhJetSession) && Math.abs((stellarBhJetSession.massSolar || 0) - targetMassSolar) <= targetMassSolar * 0.5;
+  }
+
   const initInFlight = new Map();
   async function ensureLevelInitialized(level, opts = {}) {
     if (level === 0 && cosmoSession) return;
@@ -4690,7 +4941,7 @@ export function createUlgUniversesPhysics(device, {
     if (level === 3) {
       if (stellarMode === 'fusion' && stellarEngine) return;
       if ((stellarMode === 'pulsar' || stellarMode === 'magnetar') && magnetosphereSession && magnetosphereMode === stellarMode) return;
-      if (stellarMode === 'black-hole' && kerrJetSession) return;
+      if (stellarMode === 'black-hole' && isStellarBhSessionCompatible(getExpectedStellarBhMassSolar())) return;
       if (stellarMode === 'white-dwarf-tov' && tovCurve) return;
       if (stellarMode === 'nebular-mhd' && nebulaMhdSession) return;
       if (['h2-pillars', 'planetary-nebula', 'snr-pwn', 'reflection-nebula', 'wr-bubble'].includes(stellarMode) && radWindL3Session && radWindL3Mode === stellarMode) return;
@@ -4853,7 +5104,7 @@ export function createUlgUniversesPhysics(device, {
     if (solarMode === 'formation') {
       if (!protoplanetarySession) await initProtoplanetaryDisk();
     } else if (solarMode === 'quasar-jet') {
-      if (!kerrJetSession) await initKerrQuasarJet();
+      if (!kerrJetSession) await initKerrQuasarJet({ massSolar: 4.5e8, spinA: kerrSpinA, eddingtonRatio: 0.58 });
     } else if (solarMode === 'xray-binary' || solarMode === 'bns-kilonova' || solarMode === 'type-ia' || solarMode === 'bbh-merger') {
       if (!relBinarySession || relBinaryMode !== solarMode) await initRelativisticBinary(solarMode);
     } else if (solarMode === 'comet-tails' || solarMode === 'hot-jupiter') {
@@ -4865,8 +5116,19 @@ export function createUlgUniversesPhysics(device, {
     }
   }
   async function setKerrSpinA(val) {
-    kerrSpinA = Math.max(-0.99, Math.min(0.99, Number(val) ?? 0.94));
-    if (kerrJetSession) await initKerrQuasarJet({ spinA: kerrSpinA });
+    const parsed = Number(val);
+    kerrSpinA = Math.max(-0.99, Math.min(0.99, Number.isFinite(parsed) ? parsed : 0.94));
+    const rebuildKerr = Boolean(kerrJetSession || kerrJetInitPending);
+    const rebuildBh = Boolean(stellarBhJetSession || stellarBhInitPending);
+    const bhMass = stellarBhJetSession?.massSolar || stellarBhTargetMassSolar || getExpectedStellarBhMassSolar();
+    const tasks = [];
+    if (rebuildKerr) {
+      tasks.push(initKerrQuasarJet({ massSolar: 4.5e8, spinA: kerrSpinA, eddingtonRatio: 0.58 }));
+    }
+    if (rebuildBh) {
+      tasks.push(initStellarBlackHoleJet({ massSolar: bhMass, spinA: kerrSpinA, eddingtonRatio: 0.18 }));
+    }
+    if (tasks.length) await Promise.all(tasks);
   }
   function setProtoplanetaryGasDrag(enabled) {
     protoplanetaryGasDrag = Boolean(enabled);
@@ -4895,12 +5157,9 @@ export function createUlgUniversesPhysics(device, {
     } else if (stellarMode === 'white-dwarf-tov') {
       if (!tovCurve) await initWhiteDwarfTovCurve();
     } else if (stellarMode === 'black-hole') {
-      const hostCat0 = getActiveSystemCatalog()[0];
-      const bhMass = Number.isFinite(Number(hostCat0?.massSolar)) && Number(hostCat0.massSolar) > 2.2 && Number(hostCat0.massSolar) < 1e4
-        ? Number(hostCat0.massSolar)
-        : 11.4;
-      if (!kerrJetSession || Math.abs((kerrJetSession.massSolar || 0) - bhMass) > bhMass * 0.5) {
-        await initKerrQuasarJet({ massSolar: bhMass, spinA: 0.92, eddingtonRatio: 0.18 });
+      const bhMass = getExpectedStellarBhMassSolar();
+      if (!isStellarBhSessionCompatible(bhMass)) {
+        await initStellarBlackHoleJet({ massSolar: bhMass, spinA: kerrSpinA, eddingtonRatio: 0.18 });
       }
     } else if (!stellarEngine) {
       await initStellarCore();
@@ -4908,13 +5167,16 @@ export function createUlgUniversesPhysics(device, {
   }
   async function setPlanetaryMode(mode) {
     const valid = ['standard', 'magma-ocean', 'cryo-plumes', 'eyeball-locked', 'rogue'];
-    planetaryMode = valid.includes(mode) ? mode : 'standard';
-    if (planetaryMode === 'cryo-plumes') {
-      if (!cryoPlumeSession) await initCryoPlumesL4();
-    } else if (planetaryMode === 'eyeball-locked' || planetaryMode === 'rogue') {
+    const targetMode = valid.includes(mode) ? mode : 'standard';
+    planetaryMode = targetMode;
+    const myGen = ++planetaryInitGen;
+    if (targetMode === 'cryo-plumes') {
+      if (!cryoPlumeSession) await initCryoPlumesL4(myGen);
+    } else if (targetMode === 'eyeball-locked' || targetMode === 'rogue') {
       // Reconfigure planetaryAtmoSession with synchronous tidally-locked OR zero-insolation rogue parameters!
       const prev = planetaryAtmoSession;
       planetaryAtmoSession = null;
+      planetaryAtmoTelemetry = null;
       if (prev) prev.dispose();
       const cat = getActiveSystemCatalog();
       const baseSpec = cat[planetaryBodyIndex] || REAL_SOLAR_SYSTEM_CATALOG[3];
@@ -4924,12 +5186,12 @@ export function createUlgUniversesPhysics(device, {
           surfacePressurePa: Math.max(1.0e5, Number(baseSpec.surfacePressurePa) || 1.013e5),
           volatileMassFrac: Math.max(0.03, Number(baseSpec.volatileMassFrac) || 0.03),
           particulateMassFrac: Math.max(0.008, Number(baseSpec.particulateMassFrac) || 0.008),
-          rotationOmegaRadS: planetaryMode === 'eyeball-locked' ? 1.1e-5 : 8.2e-5,
+          rotationOmegaRadS: targetMode === 'eyeball-locked' ? 1.1e-5 : 8.2e-5,
           coreRadiusNorm: 0.54,
           coreConductivitySm: 1.2e6
         },
         planetaryResult || { coreRadiusFraction: 0.54, centralPressurePa: 360e9 },
-        { solarDistanceAu: planetaryMode === 'rogue' ? 500.0 : 0.14, coreConductivitySm: 1.2e6 }
+        { solarDistanceAu: targetMode === 'rogue' ? 500.0 : 0.14, coreConductivitySm: 1.2e6 }
       );
       planetaryAtmoState = overrideState;
       const nextAtmo = createPlanetaryAtmosphereElectricSessionWebGpu(device, {
@@ -4937,19 +5199,25 @@ export function createUlgUniversesPhysics(device, {
         height: quality.id === 'low' ? 32 : 64,
         bodyParams: overrideState,
         enableTriboelectric: planetaryTriboelectric,
-        seed: (universeSeed ^ (planetaryMode === 'rogue' ? 0x7060e : 0xe7eba11)) >>> 0,
-        label: `ulg-universes-atmo-${planetaryMode}`
+        seed: (universeSeed ^ (targetMode === 'rogue' ? 0x7060e : 0xe7eba11)) >>> 0,
+        label: `ulg-universes-atmo-${targetMode}`
       });
+      let warmedTel = null;
       for (let w = 0; w < 4; w += 1) {
-        planetaryAtmoTelemetry = await nextAtmo.step({
+        warmedTel = await nextAtmo.step({
           dtSim: 0.048,
           substeps: 2,
-          sunDir: planetaryMode === 'eyeball-locked' ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0],
+          sunDir: targetMode === 'eyeball-locked' ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0],
           readTelemetry: w === 3
         });
+        if (myGen !== planetaryInitGen || disposed) {
+          nextAtmo.dispose();
+          return;
+        }
       }
       planetaryAtmoSession = nextAtmo;
-    } else if (planetaryMode === 'standard') {
+      planetaryAtmoTelemetry = warmedTel;
+    } else if (targetMode === 'standard') {
       await initPlanetaryInterior({ bodyIndex: planetaryBodyIndex });
     }
   }
@@ -5251,7 +5519,7 @@ export function createUlgUniversesPhysics(device, {
       nebulaCloudMass: (activeLevel === 3 && stellarMode === 'nebular-mhd') ? 22.0 : 0,
       magneticFieldStrength: (activeLevel === 3 && stellarMode === 'nebular-mhd')
         ? nebulaB0
-        : (activeLevel === 2 && solarMode === 'quasar-jet' ? 1.15 : 0),
+        : (((activeLevel === 2 && solarMode === 'quasar-jet') || (activeLevel === 3 && stellarMode === 'black-hole')) ? 1.15 : 0),
       ionizedGasPresent: activeLevel === 3 && (stellarMode === 'nebular-mhd' || isRadL3),
       starMassSolar: (activeLevel === 2 && solarMode === 'formation') ? 1.0 : 0,
       diskSolidMassEarth: (activeLevel === 2 && solarMode === 'formation') ? 45.0 : 0,
@@ -5266,10 +5534,10 @@ export function createUlgUniversesPhysics(device, {
       particulateMassFrac: activeLevel === 4 ? (planetaryAtmoState?.particulateMassFrac || 0) : 0,
       dynamo: activeLevel === 4 ? (planetaryAtmoState?.dynamo || null) : null,
       // Wave-2 Compact/Relativistic/Magnetosphere/GW/Radiative/Tidal state inputs
-      compactnessGMOverRc2: (activeLevel === 2 && (solarMode === 'quasar-jet' || isRelBin)) || (activeLevel === 3 && (isMagL3 || stellarMode === 'white-dwarf-tov')) ? 0.25 : 0,
-      centralRelativisticMassSolar: (activeLevel === 2 && solarMode === 'quasar-jet') ? 4.5e8 : (isRelBin ? 10.0 : 0),
-      accretionRateEddington: (activeLevel === 2 && (solarMode === 'quasar-jet' || solarMode === 'xray-binary')) ? 0.55 : 0,
-      kerrSpinA: (activeLevel === 2 && solarMode === 'quasar-jet') ? kerrSpinA : 0,
+      compactnessGMOverRc2: (activeLevel === 2 && (solarMode === 'quasar-jet' || isRelBin)) || (activeLevel === 3 && (isMagL3 || stellarMode === 'white-dwarf-tov' || stellarMode === 'black-hole')) ? (activeLevel === 3 && stellarMode === 'black-hole' ? 0.50 : 0.25) : 0,
+      centralRelativisticMassSolar: (activeLevel === 2 && solarMode === 'quasar-jet') ? 4.5e8 : (activeLevel === 3 && stellarMode === 'black-hole' ? getExpectedStellarBhMassSolar() : (isRelBin ? 10.0 : 0)),
+      accretionRateEddington: (activeLevel === 2 && (solarMode === 'quasar-jet' || solarMode === 'xray-binary')) ? 0.55 : (activeLevel === 3 && stellarMode === 'black-hole' ? 0.18 : 0),
+      kerrSpinA: ((activeLevel === 2 && solarMode === 'quasar-jet') || (activeLevel === 3 && stellarMode === 'black-hole')) ? kerrSpinA : 0,
       surfaceBFieldTesla: isMagL3 ? (stellarMode === 'magnetar' ? 1.65e11 : 4.2e8) : 0,
       compactRadiusM: isMagL3 ? 12000 : 0,
       spinOmegaRadS: isMagL3 ? (stellarMode === 'magnetar' ? 45.0 : 740.0) : 0,
@@ -5289,7 +5557,7 @@ export function createUlgUniversesPhysics(device, {
       hasSolidCrust: surfaceActive ? (surfaceSession?.env?.hasSolidCrust !== false) : (spec.kind !== 2 && spec.kind !== 0),
       hasLiquidOcean: surfaceActive ? Boolean(surfaceSession?.env?.hasLiquidOcean) : Boolean(spec.hasOcean),
       hasExoticOcean: surfaceActive ? Boolean(surfaceSession?.env?.hasExoticOcean) : false,
-      seaIceFrac: surfaceActive ? (Number(surfaceClimate?.seaIceFrac) || 0) : 0,
+      seaIceFrac: surfaceActive ? (Number(surfaceClimate?.iceCoverFrac ?? surfaceClimate?.seaIceFrac) || 0) : 0,
       surfaceDeformationActive: surfaceActive && Boolean(surfaceSession?.getTelemetry?.()?.mpmActive || (surfaceSession?.getTelemetry?.()?.cratersCarved || 0) > 0 || (surfaceSession?.getTelemetry?.()?.aliveBoulders || 0) > 0),
       mpmActive: surfaceActive && Boolean(surfaceSession?.getTelemetry?.()?.mpmActive),
       craterCount: surfaceActive ? (Number(surfaceSession?.getTelemetry?.()?.cratersCarved) || 0) : 0,
@@ -5503,7 +5771,9 @@ export function createUlgUniversesPhysics(device, {
         const metaMap = {
           'quasar-jet': {
             name: `Quasar / Blazar Kerr AGN (a* = ${kerrSpinA.toFixed(2)})`,
-            subtitle: `4.5×10⁸ M☉ Kerr BH · Blandford–Znajek Jets · Live Camera Doppler Beaming (Γ = ${(kerrJetTelemetry?.maxLorentzGamma || 5.5).toFixed(1)})`,
+            subtitle: kerrJetTelemetry && Number.isFinite(kerrJetTelemetry.maxLorentzGamma)
+              ? `4.5×10⁸ M☉ Kerr BH · Blandford–Znajek Jets · Live Camera Doppler Beaming (Γ = ${kerrJetTelemetry.maxLorentzGamma.toFixed(1)})`
+              : '4.5×10⁸ M☉ Kerr BH · Blandford–Znajek Jets · Initializing Kerr Metric…',
             tempK: 45000,
             composition: 'Novikov–Thorne Plasma Disk · Relativistic e±/p⁺ BZ Jets · Dusty Torus'
           },
@@ -5698,6 +5968,14 @@ export function createUlgUniversesPhysics(device, {
             subtitle: 'Live Batched WebGPU RK4 Tolman–Oppenheimer–Volkoff Mass–Radius Sequence',
             tempK: 26000,
             composition: 'Relativistic Fermi–Dirac Electron Degeneracy (M_Ch ≈ 1.44 M☉) → Nuclear Saturation'
+          },
+          'black-hole': {
+            name: 'Kerr Stellar-Mass Black Hole & Relativistic Jet',
+            subtitle: stellarBhJetTelemetry && Number.isFinite(stellarBhJetTelemetry.spinA) && Number.isFinite(stellarBhJetTelemetry.rIscoRg) && Number.isFinite(stellarBhJetTelemetry.maxLorentzGamma)
+              ? `Blandford–Znajek Ergosphere Extraction · a* = ${stellarBhJetTelemetry.spinA.toFixed(2)} · r_ISCO = ${stellarBhJetTelemetry.rIscoRg.toFixed(2)} r_g · Γ = ${stellarBhJetTelemetry.maxLorentzGamma.toFixed(1)}×`
+              : 'Blandford–Znajek Ergosphere Extraction · Initializing Kerr Metric…',
+            tempK: 1.2e7,
+            composition: 'Relativistic Novikov–Thorne Accretion Plasma · Magnetized e± Pair Jet · Event Horizon'
           }
         };
         const m = l3Map[stellarMode] || l3Map['nebular-mhd'];
@@ -5850,6 +6128,11 @@ export function createUlgUniversesPhysics(device, {
 
   function dispose() {
     disposed = true;
+    planetaryInitGen += 1;
+    kerrInitGen += 1;
+    stellarBhInitGen += 1;
+    kerrJetInitPending = false;
+    stellarBhInitPending = false;
     void disconnectPeerMesh();
     try { cosmoSession?.destroy(); } catch {}
     try { cosmoBaryonSession?.dispose(); } catch {}
@@ -5860,6 +6143,7 @@ export function createUlgUniversesPhysics(device, {
     try { protoplanetarySession?.dispose(); } catch {}
     try { nebularCoalescenceSession?.dispose(); } catch {}
     try { kerrJetSession?.dispose(); } catch {}
+    try { stellarBhJetSession?.dispose(); } catch {}
     try { relBinarySession?.dispose(); } catch {}
     try { radWindL2Session?.dispose(); } catch {}
     try { tidalRocheSession?.dispose(); } catch {}
@@ -5869,12 +6153,19 @@ export function createUlgUniversesPhysics(device, {
     try { radWindL3Session?.dispose(); } catch {}
     try { magnetosphereSession?.dispose(); } catch {}
     try { planetaryAtmoSession?.dispose(); } catch {}
+    try { planetaryDynamoSession?.dispose(); } catch {}
     try { planetaryGenesisSphSession?.dispose(); } catch {}
     try { cryoPlumeSession?.dispose(); } catch {}
     try { surfaceSession?.dispose(); } catch {}
     try { mdSession?.destroy(); } catch {}
     try { orbitalCloud?.pointsBuffer?.destroy(); } catch {}
     try { tdseSession?.destroy(); } catch {}
+    kerrJetSession = null; kerrJetTelemetry = null;
+    stellarBhJetSession = null; stellarBhJetTelemetry = null;
+    protoplanetarySession = null; protoplanetaryTelemetry = null;
+    planetaryAtmoSession = null; planetaryAtmoTelemetry = null;
+    planetaryDynamoSession = null; planetaryDynamoTelemetry = null;
+    cryoPlumeSession = null; cryoPlumeTelemetry = null;
   }
 
   return Object.freeze({
@@ -5931,12 +6222,14 @@ export function createUlgUniversesPhysics(device, {
     get solarEngine() { return solarEngine; },
     get solarMode() { return solarMode; },
     get protoplanetarySession() { return protoplanetarySession; },
-    get protoplanetaryTelemetry() { return protoplanetaryTelemetry; },
+    get protoplanetaryTelemetry() { return protoplanetarySession ? protoplanetaryTelemetry : null; },
     get protoplanetaryGasDrag() { return protoplanetaryGasDrag; },
     get nebularCoalescenceSession() { return nebularCoalescenceSession; },
-    get nebularCoalescenceTelemetry() { return nebularCoalescenceTelemetry; },
+    get nebularCoalescenceTelemetry() { return nebularCoalescenceSession ? nebularCoalescenceTelemetry : null; },
     get kerrJetSession() { return kerrJetSession; },
-    get kerrJetTelemetry() { return kerrJetTelemetry; },
+    get kerrJetTelemetry() { return kerrJetSession ? kerrJetTelemetry : null; },
+    get stellarBhJetSession() { return stellarBhJetSession; },
+    get stellarBhJetTelemetry() { return stellarBhJetSession ? stellarBhJetTelemetry : null; },
     get kerrSpinA() { return kerrSpinA; },
     get relBinarySession() { return relBinarySession; },
     get relBinaryTelemetry() { return relBinaryTelemetry; },
@@ -5959,7 +6252,7 @@ export function createUlgUniversesPhysics(device, {
     get nebulaMhdStreamlines() { return nebulaMhdStreamlines; },
     get nebulaB0() { return nebulaB0; },
     get radWindL3Session() { return radWindL3Session; },
-    get radWindL3Telemetry() { return radWindL3Telemetry; },
+    get radWindL3Telemetry() { return radWindL3Session ? radWindL3Telemetry : null; },
     get magnetosphereSession() { return magnetosphereSession; },
     get magnetosphereTelemetry() { return magnetosphereTelemetry; },
     get magnetosphereFieldLines() { return magnetosphereFieldLines; },
@@ -5976,7 +6269,7 @@ export function createUlgUniversesPhysics(device, {
     get planetaryCutaway() { return planetaryCutaway; },
     get planetaryAtmoState() { return planetaryAtmoState; },
     get planetaryAtmoSession() { return planetaryAtmoSession; },
-    get planetaryAtmoTelemetry() { return planetaryAtmoTelemetry; },
+    get planetaryAtmoTelemetry() { return planetaryAtmoSession ? planetaryAtmoTelemetry : null; },
     get planetaryTriboelectric() { return planetaryTriboelectric; },
     get planetaryGenesisSphSession() { return planetaryGenesisSphSession; },
     get planetaryGenesisSphTelemetry() { return planetaryGenesisSphTelemetry; },
@@ -5985,13 +6278,13 @@ export function createUlgUniversesPhysics(device, {
     get galaxyCenterOfMass() { return galaxyEngine?.getCenterOfMass?.() || [0, 0, 0]; },
     get nebulaCenterOfMass() { return nebularCoalescenceSession?.getCenterOfMass?.() || [0, 0, 0]; },
     get planetaryDynamoSession() { return planetaryDynamoSession; },
-    get planetaryDynamoTelemetry() { return planetaryDynamoTelemetry; },
+    get planetaryDynamoTelemetry() { return planetaryDynamoSession ? planetaryDynamoTelemetry : null; },
     get planetaryDynamoStreamlines() { return planetaryDynamoStreamlines; },
     get activeGenesisStage() { return getActiveGenesisPublicState(); },
     get lastGenesisEvent() { return lastGenesisEvent; },
     get nebularSettleBlend() { return nebularSettleBlend; },
     get cryoPlumeSession() { return cryoPlumeSession; },
-    get cryoPlumeTelemetry() { return cryoPlumeTelemetry; },
+    get cryoPlumeTelemetry() { return cryoPlumeSession ? cryoPlumeTelemetry : null; },
     get surfaceActive() { return surfaceActive; },
     get surfaceLandingSite() { return surfaceLandingSite; },
     get surfaceSession() { return surfaceSession; },

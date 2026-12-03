@@ -750,7 +750,10 @@ export function buildLiveSurfaceCelestialSky({
 
   // Physical adiabatic lapse-rate snowline h_snow(t) = (T_sea(t) - T_melt) / Gamma_lapse
   const tMeltK = Number(env.solventMeltTempK) || 273.15;
-  const lapseKPerM = Math.max(0.004, Math.min(0.025, (Number(env.gravityMS2) || 9.81) / 1004.0)) * 18.0; // scaled to 40-80 m mountain relief!
+  const lapseKPerM = Math.max(
+    0.00035,
+    Math.min(0.025, (Number(env.dryLapseKPerKm) || ((Number(env.gravityMS2) || 9.81) / 1.004)) / 1000.0)
+  ) * 18.0; // scaled to 40-80 m mountain relief!
   const snowlineM = Math.max(-12.0, Math.min(120.0, (seasonalTempK - tMeltK) / lapseKPerM + 5.0));
   // Sea-ice freeze-thaw fraction (smooth freezing below T_melt; >= 0.72 freezes winter seas walkable/drivable!)
   const iceCoverFrac = env.hasLiquidOcean

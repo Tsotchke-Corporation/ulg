@@ -126,7 +126,7 @@ const RAW_SOLAR_SYSTEM_CATALOG = [
     aAu: 5.2044, e: 0.0489, incDeg: 1.303, omDeg: 100.46, wDeg: 273.87, m0Deg: 20.0,
     axialObliquityDeg: 3.13, spinAxisLonDeg: 247.0, rotationPeriodHr: 9.925, tidallyLocked: false,
     color0: [0.85, 0.72, 0.56], color1: [0.62, 0.42, 0.28], atm: 0.45, surfacePressurePa: 1.0e5, tempK: 125,
-    centralP: 450e9, coreZ: 26, mantleZ: 1, surfZ: 2,
+    centralP: 4500e9, coreZ: 14, mantleZ: 1, surfZ: 2,
     composition: 'H₂ 89.8% · He 10.2% · Metallic H Mantle'
   },
   {
@@ -163,7 +163,7 @@ const RAW_SOLAR_SYSTEM_CATALOG = [
     axialObliquityDeg: 26.73, spinAxisLonDeg: 80.0, rotationPeriodHr: 10.656, tidallyLocked: false,
     color0: [0.88, 0.79, 0.58], color1: [0.70, 0.60, 0.42], atm: 0.42, surfacePressurePa: 1.0e5, ringed: true,
     ringInnerKm: 74500, ringOuterKm: 136775, tempK: 95,
-    centralP: 340e9, coreZ: 26, mantleZ: 1, surfZ: 2,
+    centralP: 1600e9, coreZ: 14, mantleZ: 1, surfZ: 2,
     composition: 'H₂ 96.3% · He 3.25% · H₂O Ice Ring System'
   },
   {
@@ -183,7 +183,7 @@ const RAW_SOLAR_SYSTEM_CATALOG = [
     color0: [0.56, 0.84, 0.90], color1: [0.42, 0.72, 0.82], atm: 0.58, surfacePressurePa: 1.0e5, tempK: 59,
     ringed: true, ringInnerKm: 38000, ringOuterKm: 51149,
     ringColor: [0.60, 0.72, 0.82], ringNormal: [0.985, 0.14, 0.10],
-    centralP: 260e9, coreZ: 14, mantleZ: 8, surfZ: 6,
+    centralP: 650e9, coreZ: 14, mantleZ: 8, surfZ: 6,
     composition: 'H₂O/NH₃/CH₄ Superionic Mantle · Vertical ε-Ring System'
   },
   {
@@ -192,7 +192,7 @@ const RAW_SOLAR_SYSTEM_CATALOG = [
     aAu: 30.1104, e: 0.0095, incDeg: 1.770, omDeg: 131.78, wDeg: 276.34, m0Deg: 256.2,
     axialObliquityDeg: 28.32, spinAxisLonDeg: 44.0, rotationPeriodHr: 16.11, tidallyLocked: false,
     color0: [0.24, 0.46, 0.94], color1: [0.16, 0.30, 0.78], atm: 0.65, surfacePressurePa: 1.0e5, tempK: 55,
-    centralP: 290e9, coreZ: 14, mantleZ: 8, surfZ: 6,
+    centralP: 750e9, coreZ: 14, mantleZ: 8, surfZ: 6,
     composition: 'H₂O/CH₄/NH₃ Mantle · H₂ 80% · He 19%'
   },
   {
@@ -280,21 +280,26 @@ const RAW_SOLAR_SYSTEM_CATALOG = [
 
 export const REAL_SOLAR_SYSTEM_CATALOG = Object.freeze(RAW_SOLAR_SYSTEM_CATALOG.map((body) => {
   if (body.kind === 0) return Object.freeze(body);
-  const isMetal = Boolean(body.isMetallicAsteroid) || body.id === 'psyche';
-  const isMercury = body.id === 'mercury';
-  const isTitan = body.id === 'titan';
-  const isEarth = body.id === 'earth';
-  const isVenus = body.id === 'venus';
+  const radM = Math.max(1e3, (Number(body.radiusKm) || 1000) * 1000);
+  const massKg = Math.max(1e12, (Number(body.massSolar) || 1e-12) * 1.98847e30);
+  const rhoMean = massKg / ((4 / 3) * Math.PI * radM * radM * radM);
+  const pSurf = Number(body.surfacePressurePa) || 0;
+  const tK = Number(body.tempK) || 200;
+  const isMetal = Boolean(body.isMetallicAsteroid) || (body.coreZ === 26 && body.surfZ === 26 && (body.radiusKm || 0) < 400);
+  const isHighIronRocky = !isMetal && body.kind === 1 && rhoMean > 5100 && (Number(body.centralP) || 0) < 1e11;
+  const isCryoMethaneWorld = radM < 1.6e7 && tK >= 82 && tK < 130 && pSurf > 5e4 && body.surfZ === 6;
+  const isSuperGreenhouse = tK > 500 && pSurf > 1e6;
+  const isTemperateOceanic = body.kind === 1 && tK >= 255 && tK <= 373 && pSurf >= 611 && (Number(body.atm) || 0) >= 0.4;
   const isIcy = body.kind === 3 || Boolean(body.isCryoMoon) || Boolean(body.isComet);
-  const solvent = isTitan ? 'CH4' : (isVenus ? 'H2SO4' : 'H2O');
+  const solvent = isCryoMethaneWorld ? 'CH4' : (isSuperGreenhouse ? 'H2SO4' : 'H2O');
   const pbrOptics = resolvePlanetarySurfacePbrOptics({
     surfZ: body.surfZ ?? 14,
-    feFrac: isMetal ? 0.85 : (isMercury ? 0.58 : (body.surfZ === 26 ? 0.34 : (isIcy ? 0.06 : 0.20))),
+    feFrac: isMetal ? 0.85 : (isHighIronRocky ? 0.58 : (body.surfZ === 26 ? 0.34 : (isIcy ? 0.06 : 0.20))),
     silicateFrac: isMetal ? 0.10 : (isIcy ? 0.28 : 0.64),
     carbonFrac: body.surfZ === 6 ? 0.32 : 0.06,
-    volatileFrac: Number.isFinite(body.volatileMassFrac) ? body.volatileMassFrac : (isIcy ? 0.62 : (isEarth ? 0.14 : 0.02)),
+    volatileFrac: Number.isFinite(body.volatileMassFrac) ? body.volatileMassFrac : (isIcy ? 0.62 : (isTemperateOceanic ? 0.14 : 0.02)),
     isMetallicAsteroid: isMetal,
-    isOceanic: isEarth || isTitan,
+    isOceanic: isTemperateOceanic || isCryoMethaneWorld,
     isIcy,
     solvent
   });

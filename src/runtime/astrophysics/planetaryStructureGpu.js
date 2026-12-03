@@ -168,7 +168,7 @@ struct PlanetParams {
   g_si: f32,
 };
 
-// Layer spec: vec4(cum_mass_frac, temp_k, material_id_f32, pad)
+// Layer spec: vec4(cum_mass_frac, temp_k, material_id_f32, surface_temp_k)
 // Model spec: vec4(central_pressure_pa, initial_est_mass_kg, pad0, pad1)
 // Model out (3 vec4 per model):
 //   [m*3 + 0]: vec4(total_mass_kg, radius_m, moi_factor, status_code)
@@ -202,13 +202,15 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let mspec = model_specs[mid];
   let p_center = mspec.x;
-  var est_mass = max(1.0e20, mspec.y);
-  let dr = max(2000.0, params.radial_step_m);
+  var est_mass = max(1.0e15, mspec.y);
+  let dr = max(100.0, params.radial_step_m);
   let max_steps = u32(min(50000.0, ceil(params.max_radius_m / dr)));
 
   var final_mass = 0.0;
   var final_radius = 0.0;
-  var final_moi = 0.0;
+  var final_moi_norm = 0.0;
+  var final_m_norm = 0.0;
+  var final_r_scale = max(1.0e5, params.max_radius_m);
   var status_code = 1.0;
   var fail_p = 0.0;
   var fail_t = 0.0;
@@ -217,11 +219,14 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
   var sample_count = 0u;
 
   let passes = max(1u, params.converge_passes);
+  let r_scale = max(1.0e5, params.max_radius_m);
   for (var iter_pass = 0u; iter_pass < passes; iter_pass = iter_pass + 1u) {
     var r = 0.0;
     var m = 0.0;
     var p_cur = p_center;
-    var I_moi_scaled = 0.0;
+    var I_moi_norm = 0.0;
+    var m_norm_sum = 0.0;
+    let m_scale = max(1.0e15, est_mass);
     var failed = false;
     var cur_samples = 0u;
     var pass_min_margin = 1.0e30;
@@ -231,9 +236,18 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (p_cur <= params.surface_pressure_pa || r >= params.max_radius_m) {
         break;
       }
-      let lidx = pick_layer_idx(m / max(1.0e20, est_mass));
+      let lidx = pick_layer_idx(m / max(1.0e15, est_mass));
       let lspec = layer_specs[lidx];
-      let temp_k = lspec.y;
+      let t_surf_env = lspec.w;
+      let t_lo = min(t_surf_env, lspec.y);
+      let p_ratio = max(1.0, p_cur / max(1.0, params.surface_pressure_pa));
+      // Convective polytropic adiabat T(P) = T_surf * (P/P_surf)^0.28 when t_surf_env > 0
+      // (strictly bounded t_lo <= lspec.y to prevent WGSL clamp UB!)
+      let temp_k = select(
+        lspec.y,
+        clamp(t_lo * pow(p_ratio, 0.28), t_lo, lspec.y),
+        t_surf_env > 0.0
+      );
       let mat_id = lspec.z;
 
       // Inline Gate 2 Convex Polytope Atlas evaluation (strictly fail-closed!)
@@ -249,17 +263,86 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
       let rho = eval_res.x;
       pass_min_margin = min(pass_min_margin, eval_res.y);
 
-      // True Midpoint RK2 radial hydrostatic step: predict (P_mid, m_mid), re-evaluate EOS rho(P_mid)!
+      // True Midpoint RK2 radial hydrostatic step with unified half-step & full-step
+      // exact surface termination (strictly fail-closed on eval_mid & eval_surf!)
       let r_mid = r + 0.5 * dr;
       let dM0 = 12.566370614 * r * r * rho * dr;
       let m_mid = m + 0.5 * dM0;
       let g_mid = select(0.0, (params.g_si * m_mid) / (r_mid * r_mid), r_mid > 1.0);
-      let p_mid = max(params.surface_pressure_pa, p_cur - 0.5 * rho * g_mid * dr);
-      let eval_mid = eval_polytope_atlas_bank_2d(&atlas_bank, mat_id, temp_k, p_mid);
-      let rho_mid = select(rho, eval_mid.x, eval_mid.w >= 0.5 && eval_mid.x > 0.0);
-      let dM = 12.566370614 * r_mid * r_mid * rho_mid * dr;
-      let g = select(0.0, (params.g_si * (m + 0.5 * dM)) / (r_mid * r_mid), r_mid > 1.0);
-      let dP = -rho_mid * g * dr;
+      let p_half_raw = p_cur - 0.5 * rho * g_mid * dr;
+
+      var cross_surf = p_half_raw <= params.surface_pressure_pa && g_mid > 1.0e-6;
+      var dM = 0.0;
+      var g = g_mid;
+      var dP = 0.0;
+      if (!cross_surf) {
+        let p_mid = max(params.surface_pressure_pa, p_half_raw);
+        let p_mid_ratio = max(1.0, p_mid / max(1.0, params.surface_pressure_pa));
+        let temp_mid = select(
+          lspec.y,
+          clamp(t_lo * pow(p_mid_ratio, 0.28), t_lo, lspec.y),
+          t_surf_env > 0.0
+        );
+        let eval_mid = eval_polytope_atlas_bank_2d(&atlas_bank, mat_id, temp_mid, p_mid);
+        if (eval_mid.w < 0.5 || !(eval_mid.x > 0.0)) {
+          failed = true;
+          status_code = 2.0;
+          fail_p = p_mid;
+          fail_t = temp_mid;
+          fail_layer = f32(lidx);
+          break;
+        }
+        pass_min_margin = min(pass_min_margin, eval_mid.y);
+        let rho_mid = eval_mid.x;
+        dM = 12.566370614 * r_mid * r_mid * rho_mid * dr;
+        g = select(0.0, (params.g_si * (m + 0.5 * dM)) / (r_mid * r_mid), r_mid > 1.0);
+        dP = -rho_mid * g * dr;
+        if (p_cur + dP <= params.surface_pressure_pa && g > 1.0e-6) {
+          cross_surf = true;
+        }
+      }
+
+      if (cross_surf) {
+        // Record current interior point if needed before terminating cleanly at surface_pressure_pa
+        if (is_last && mid == 0u && cur_samples < params.max_profile_samples && ((s & 1u) == 0u || s < 16u)) {
+          profile_out[cur_samples * 2u + 0u] = vec4<f32>(r, p_cur, rho, m);
+          profile_out[cur_samples * 2u + 1u] = vec4<f32>(g, f32(lidx), eval_res.z, eval_res.w);
+          cur_samples = cur_samples + 1u;
+        }
+        let t_surf_eval = select(lspec.y, t_lo, t_surf_env > 0.0);
+        let eval_surf = eval_polytope_atlas_bank_2d(&atlas_bank, mat_id, t_surf_eval, params.surface_pressure_pa);
+        if (eval_surf.w < 0.5 || !(eval_surf.x > 0.0)) {
+          failed = true;
+          status_code = 2.0;
+          fail_p = params.surface_pressure_pa;
+          fail_t = t_surf_eval;
+          fail_layer = f32(lidx);
+          break;
+        }
+        pass_min_margin = min(pass_min_margin, eval_surf.y);
+        let rho_surf = eval_surf.x;
+        let rho_end = 0.5 * (rho + rho_surf);
+        let g_eff = max(1.0e-6, select(g_mid, g, p_half_raw > params.surface_pressure_pa));
+        let dr_rem = clamp((p_cur - params.surface_pressure_pa) / max(1.0e-6, rho_end * g_eff), 0.0, dr);
+        let r_fin_mid = r + 0.5 * dr_rem;
+        let dM_end = 12.566370614 * r_fin_mid * r_fin_mid * rho_end * dr_rem;
+        let m_surf = m + dM_end;
+        let r_surf = r + dr_rem;
+        let g_surf = select(0.0, (params.g_si * m_surf) / (r_surf * r_surf), r_surf > 1.0);
+        if (is_last && mid == 0u && cur_samples < params.max_profile_samples) {
+          profile_out[cur_samples * 2u + 0u] = vec4<f32>(r_surf, params.surface_pressure_pa, rho_surf, m_surf);
+          profile_out[cur_samples * 2u + 1u] = vec4<f32>(g_surf, f32(lidx), eval_surf.z, eval_surf.w);
+          cur_samples = cur_samples + 1u;
+        }
+        m = m_surf;
+        let rn_end = r_fin_mid / r_scale;
+        let mn_end = dM_end / m_scale;
+        m_norm_sum = m_norm_sum + mn_end;
+        I_moi_norm = I_moi_norm + (2.0 / 3.0) * (rn_end * rn_end) * mn_end;
+        r = r_surf;
+        p_cur = params.surface_pressure_pa;
+        break;
+      }
 
       if (is_last && mid == 0u && cur_samples < params.max_profile_samples && ((s & 1u) == 0u || s < 16u)) {
         profile_out[cur_samples * 2u + 0u] = vec4<f32>(r, p_cur, rho, m);
@@ -268,10 +351,12 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
 
       m = m + dM;
-      // Scale into (Mm)^2 * (Yg) so f32 never overflows (>3.4e38) for planetary/substellar bodies
-      let r_mm = r_mid * 1.0e-6;
-      let dm_yg = dM * 1.0e-24;
-      I_moi_scaled = I_moi_scaled + (2.0 / 3.0) * r_mm * r_mm * dm_yg;
+      // Dimensionless normalized MoI accumulation in [0, 1] using runtime r_scale/m_scale
+      // (compiler-proof against f32 constant-reassociation overflow on giant planets!)
+      let rn = r_mid / r_scale;
+      let mn = dM / m_scale;
+      m_norm_sum = m_norm_sum + mn;
+      I_moi_norm = I_moi_norm + (2.0 / 3.0) * (rn * rn) * mn;
       p_cur = p_cur + dP;
       r = r + dr;
     }
@@ -279,16 +364,22 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (failed) {
       final_mass = m;
       final_radius = r;
-      final_moi = I_moi_scaled;
+      final_moi_norm = I_moi_norm;
+      final_m_norm = m_norm_sum;
+      final_r_scale = r_scale;
       sample_count = cur_samples;
       min_margin = -1.0;
       break;
     }
-    status_code = select(1.0, 3.0, r >= params.max_radius_m && p_cur > params.surface_pressure_pa);
+    status_code = select(1.0, 3.0, p_cur > params.surface_pressure_pa);
     final_mass = m;
     final_radius = r;
-    final_moi = I_moi_scaled;
-    est_mass = max(1.0e20, m);
+    final_moi_norm = I_moi_norm;
+    final_m_norm = m_norm_sum;
+    final_r_scale = r_scale;
+    // Damped log-space fixed-point relaxation prevents period-2 core/envelope oscillations
+    // on high-density-contrast gas giants (where dM_out / d(est_mass) < -1)!
+    est_mass = exp(mix(log(max(1.0e15, est_mass)), log(max(1.0e15, m)), 0.35));
     min_margin = pass_min_margin;
     sample_count = cur_samples;
   }
@@ -297,9 +388,8 @@ fn solve_planetary_hydrostatic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mean_rho = final_mass / max(1.0, vol);
   let surf_g = (params.g_si * final_mass) / max(1.0, final_radius * final_radius);
   let v_esc = sqrt((2.0 * params.g_si * final_mass) / max(1.0, final_radius));
-  let r_final_mm = final_radius * 1.0e-6;
-  let m_final_yg = final_mass * 1.0e-24;
-  let moi_factor = final_moi / max(1.0e-20, m_final_yg * r_final_mm * r_final_mm);
+  let r_fin_norm = final_radius / max(1.0e5, final_r_scale);
+  let moi_factor = final_moi_norm / max(1.0e-20, final_m_norm * r_fin_norm * r_fin_norm);
 
   model_out[mid * 3u + 0u] = vec4<f32>(final_mass, final_radius, moi_factor, status_code);
   model_out[mid * 3u + 1u] = vec4<f32>(mean_rho, surf_g, v_esc, f32(sample_count));
@@ -324,7 +414,7 @@ export async function solvePlanetaryInteriorWebGpu(device, {
   radialStepM = 20000,
   maxRadiusM = 1.5e8,
   initialMassKg = 6e24,
-  convergePasses = 3,
+  convergePasses = 6,
   maxProfileSamples = 256,
   autoFitMaxPressurePa = 1e12
 } = {}) {
@@ -359,10 +449,12 @@ export async function solvePlanetaryInteriorWebGpu(device, {
       : (Number.isFinite(Number(l.cumulativeMassFraction))
         ? Math.max(0.01, Number(l.cumulativeMassFraction) - prevCum)
         : 1);
+    const layerTempK = Math.max(10, Number(l.tempK ?? l.temperatureK ?? 1500));
     resolvedLayers.push({
       name: l.name || l.bundle?.materialKey || l.atlas?.materialKey || `layer-${i}`,
       massFractionTarget: Math.max(0, rawMassFrac),
-      tempK: Math.max(10, Number(l.tempK ?? l.temperatureK ?? 1500)),
+      tempK: layerTempK,
+      surfaceTempK: Math.min(layerTempK, Math.max(0, Number(l.surfaceTempK ?? 0))),
       bundle: l.bundle || null,
       packedGpuAtlas,
       materialId: i
@@ -381,10 +473,10 @@ export async function solvePlanetaryInteriorWebGpu(device, {
   let cum = 0;
   for (let i = 0; i < resolvedLayers.length; i += 1) {
     cum += resolvedLayers[i].massFractionTarget / totalFrac;
-    layerData.set([cum, resolvedLayers[i].tempK, resolvedLayers[i].materialId, 0], i * 4);
+    layerData.set([cum, resolvedLayers[i].tempK, resolvedLayers[i].materialId, resolvedLayers[i].surfaceTempK], i * 4);
   }
 
-  const estMassInit = Math.max(1e18, Number(initialMassKg) || 6e24);
+  const estMassInit = Math.max(1e15, Number(initialMassKg) || 6e24);
   const modelSpecs = new Float32Array([Number(centralPressurePa), estMassInit, 0, 0]);
   const pAb = new ArrayBuffer(32);
   new Uint32Array(pAb, 0, 4).set([1, resolvedLayers.length, maxProfileSamples, convergePasses]);
@@ -399,7 +491,7 @@ export async function solvePlanetaryInteriorWebGpu(device, {
     computeBufferBinding(5, 'storage')
   ];
   const pipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-planetary-hydrostatic-polytope.v1',
+    cacheKey: 'ulg-planetary-hydrostatic-polytope.v6-damped-fc',
     label: 'ulg-planetary-hydrostatic-polytope',
     code: planetaryInteriorPolytopeWgsl,
     entryPoint: 'solve_planetary_hydrostatic',

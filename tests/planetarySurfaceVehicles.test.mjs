@@ -8,7 +8,8 @@ import {
   deriveSurfaceEnvironmentState,
   evaluatePlanetarySurfaceActivation,
   evaluatePlanetaryTerrainHeight,
-  evaluatePlanetaryTerrainNormal
+  evaluatePlanetaryTerrainNormal,
+  sampleLocalPlanetaryMaterial
 } from '../src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js';
 import {
   UNIVERSAL_LAW_GRAPH_NODES,
@@ -103,4 +104,76 @@ test('Deterministic planetary terrain heightfield & normals + dynamic Universal 
   assert.equal(surfGraph.active.some((l) => l.id === 'planetary-surface-vehicles'), true);
   const spaceGraph = resolveActiveUniversalLaws({ surfaceViewActive: false, comovingBoxMpc: 200, omegaM: 0.315, viewSpanM: 1e25 });
   assert.equal(spaceGraph.active.some((l) => l.id === 'planetary-surface-vehicles'), false);
+});
+
+test('Dry adiabatic lapse rate (g/c_p) & snowline-consistent local surface sampling across hot/temperate/cold/exotic worlds', async () => {
+  const byId = (id) => REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === id);
+  const earth = deriveSurfaceEnvironmentState(byId('earth'), { seed: 42 });
+  const mars = deriveSurfaceEnvironmentState(byId('mars'), { seed: 42 });
+  const titan = deriveSurfaceEnvironmentState(byId('titan'), { seed: 42 });
+
+  assert.ok(earth.dryLapseKPerKm > 7.5 && earth.dryLapseKPerKm < 12.0, `Earth dry lapse g/c_p expected ~9.7 K/km (got ${earth.dryLapseKPerKm})`);
+  assert.ok(mars.dryLapseKPerKm > 3.0 && mars.dryLapseKPerKm < 6.5, `Mars dry lapse g/c_p expected ~4.5 K/km (got ${mars.dryLapseKPerKm})`);
+  assert.ok(titan.dryLapseKPerKm > 0.7 && titan.dryLapseKPerKm < 2.2, `Titan dry lapse g/c_p expected ~1.3 K/km (got ${titan.dryLapseKPerKm})`);
+
+  // Find a high-elevation ridge coordinate on Earth
+  let bestPos = [0, 0, 0];
+  let bestH = -1e9;
+  for (let gx = -240; gx <= 240; gx += 20) {
+    for (let gz = -240; gz <= 240; gz += 20) {
+      const h = evaluatePlanetaryTerrainHeight(gx, gz, earth);
+      if (h > bestH) { bestH = h; bestPos = [gx, h + 1, gz]; }
+    }
+  }
+  assert.ok(bestH > 15, `Expected high terrain ridge >15m (got ${bestH})`);
+
+  // Warm summer Earth (307 K) AND null-default options (288 K) at ridge MUST NOT report Glacial H2O Ice
+  const summerSample = sampleLocalPlanetaryMaterial(earth, bestPos, { surfaceTempK: 307, snowlineM: 120, worldName: 'Earth' });
+  assert.notEqual(summerSample.id, 'crystalline-water-ice', '307 K summer ridge must NOT classify as glacial H2O ice');
+  const defaultNullSample = sampleLocalPlanetaryMaterial(earth, bestPos, { surfaceTempK: null, snowlineM: null, worldName: 'Earth' });
+  assert.notEqual(defaultNullSample.id, 'crystalline-water-ice', 'Null climate defaults on 288 K Earth ridge must not coerce null->0 K');
+
+  // Cold winter Earth (266 K, low snowline) at the exact same ridge MUST report Glacial H2O Ice with truthful local tempK!
+  const winterSample = sampleLocalPlanetaryMaterial(earth, bestPos, { surfaceTempK: 266, snowlineM: 4, worldName: 'Earth' });
+  assert.equal(winterSample.id, 'crystalline-water-ice', 'Cold winter alpine ridge above snowline must classify as glacial H2O ice');
+  assert.ok(winterSample.tempK <= 268 && winterSample.tempK >= 220, `Glacial sample tempK must reflect localAirTempK (got ${winterSample.tempK})`);
+
+  // Live buildLiveSurfaceCelestialSky() emits climate.surfaceTempK (NOT seasonalTempK) — verify end-to-end wiring!
+  const { buildLiveSurfaceCelestialSky } = await import('../src/runtime/astrophysics/surfaceCelestialSkyAndSeasons.js');
+  const earthIdx = REAL_SOLAR_SYSTEM_CATALOG.findIndex((b) => b.id === 'earth');
+  const mockSolarEngine = {
+    massiveCount: REAL_SOLAR_SYSTEM_CATALOG.length,
+    getMassiveBodyState64(i) {
+      if (i === 0) return { posAu: [0, 0, 0], velAuYr: [0, 0, 0] };
+      if (i === earthIdx) return { posAu: [0, 0, 1.0], velAuYr: [-6.28, 0, 0] };
+      return { posAu: [10 + i, 0, 0], velAuYr: [0, 0, 1] };
+    }
+  };
+  const winterSky = buildLiveSurfaceCelestialSky({
+    solarEngine: mockSolarEngine,
+    catalog: REAL_SOLAR_SYSTEM_CATALOG,
+    focusIdx: earthIdx,
+    env: earth,
+    simTimeSec: 0,
+    observerLatDeg: 78.0,
+    dysonCoverage: 0.25
+  });
+  assert.equal('seasonalTempK' in winterSky.climate, false, 'Climate object exports surfaceTempK, not seasonalTempK');
+  assert.ok(Number.isFinite(winterSky.climate.surfaceTempK) && winterSky.climate.surfaceTempK < 270,
+    `Polar winter Earth climate.surfaceTempK expected < 270 K (got ${winterSky.climate.surfaceTempK})`);
+  const wiredWinterSample = sampleLocalPlanetaryMaterial(earth, bestPos, {
+    surfaceTempK: winterSky.climate?.surfaceTempK ?? winterSky.climate?.seasonalTempK ?? null,
+    snowlineM: winterSky.climate?.snowlineM ?? null,
+    worldName: 'Earth'
+  });
+  assert.equal(wiredWinterSample.id, 'crystalline-water-ice',
+    `Polar winter climate.surfaceTempK=${winterSky.climate.surfaceTempK} K & snowline=${winterSky.climate.snowlineM} m must yield glacial H2O ice`);
+
+  // Non-H2O NH3-ocean world at 220 K MUST NOT mislabel ridge as Glacial H2O Ice
+  const nh3Env = deriveSurfaceEnvironmentState({
+    id: 'nh3-ocean-test', name: 'Ammonia World', kind: 1, massSolar: 3.003e-6, radiusKm: 6371,
+    tempK: 220, surfacePressurePa: 2.5e5, volatileMassFrac: 0.25, surfZ: 7
+  }, { seed: 42 });
+  const nh3Sample = sampleLocalPlanetaryMaterial(nh3Env, bestPos, { surfaceTempK: 220, snowlineM: 5, worldName: 'Ammonia World' });
+  assert.notEqual(nh3Sample.id, 'crystalline-water-ice', 'NH3-solvent world at 220 K must not classify as H2O glacial ice');
 });

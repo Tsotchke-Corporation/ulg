@@ -2302,6 +2302,7 @@ export async function mountUlgUniversesDemo() {
             <option value="pulsar" ${physics.stellarMode === 'pulsar' ? 'selected' : ''}>Millisecond Pulsar (Lighthouse Dipole)</option>
             <option value="magnetar" ${physics.stellarMode === 'magnetar' ? 'selected' : ''}>Magnetar Giant Flare (Hall Crust Yield)</option>
             <option value="white-dwarf-tov" ${physics.stellarMode === 'white-dwarf-tov' ? 'selected' : ''}>White Dwarf / NS / BH (GR TOV EOS)</option>
+            <option value="black-hole" ${physics.stellarMode === 'black-hole' ? 'selected' : ''}>Kerr Stellar-Mass Black Hole &amp; Relativistic Jet</option>
           </select>
         </div>
         ${physics.stellarMode === 'nebular-mhd' ? `
@@ -2447,7 +2448,7 @@ export async function mountUlgUniversesDemo() {
           const diffIdx = st ? Number(st.differentiationIndex || 0).toFixed(2) : '—';
           const mobPct = Math.round((physics.planetaryGenesisSphSession.genesisParams?.tectonicMobility || 0) * 100);
           const dynE = physics.planetaryDynamoTelemetry?.magneticEnergy;
-          const dipUt = physics.planetaryAtmoTelemetry?.dipoleFieldMicroT
+          const dipUt = (physics.planetaryAtmoSession ? physics.planetaryAtmoTelemetry?.dipoleFieldMicroT : null)
             ?? ((Number(physics.planetaryAtmoState?.dynamo?.bEquatorialT) || 0) * 1e6);
           const dynTxt = Number.isFinite(dynE) && dynE > 1e-4
             ? ` · Geodynamo E_B <code>${dynE.toFixed(2)}</code> (${dipUt > 0.1 ? `${Math.round(dipUt)} µT` : 'active'})`
@@ -6106,6 +6107,7 @@ export async function mountUlgUniversesDemo() {
     ctx2.strokeStyle = 'rgba(148,163,184,0.18)';
     ctx2.lineWidth = 1;
     ctx2.strokeRect(8, 8, w - 16, h - 18);
+    if (plotMeta) plotMeta.textContent = '—';
 
     const drawCurve = (xs, ys, color, fillRgba = null, dashed = false) => {
       if (!xs.length) return;
@@ -6165,10 +6167,14 @@ export async function mountUlgUniversesDemo() {
         const xs = hist.map((_, i) => 12 + (i / Math.max(1, hist.length - 1)) * (w - 24));
         const ys = hist.map((v) => (h * 0.5) - (v / hMax) * (h * 0.38));
         drawCurve(xs, ys, '#38bdf8', 'rgba(56,189,248,0.14)', false);
-      } else if (physics.solarMode === 'quasar-jet' && physics.kerrJetTelemetry) {
+      } else if (physics.solarMode === 'quasar-jet') {
         if (plotTitle) plotTitle.textContent = 'NOVIKOV–THORNE DISK T(r) & BZ JET';
         const kt = physics.kerrJetTelemetry;
-        if (plotMeta) plotMeta.textContent = `a*=${kt.spinA.toFixed(2)} · r_ISCO=${kt.rIscoRg.toFixed(2)} r_g · Γ=${kt.maxLorentzGamma.toFixed(1)}`;
+        if (!kt) return;
+        const spinStr = Number.isFinite(kt.spinA) ? kt.spinA.toFixed(2) : '—';
+        const iscoStr = Number.isFinite(kt.rIscoRg) ? kt.rIscoRg.toFixed(2) : '—';
+        const gamStr = Number.isFinite(kt.maxLorentzGamma) ? kt.maxLorentzGamma.toFixed(1) : '—';
+        if (plotMeta) plotMeta.textContent = `a*=${spinStr} · r_ISCO=${iscoStr} r_g · Γ=${gamStr}`;
         const xs = []; const ys = [];
         for (let i = 0; i < 48; i += 1) {
           const rRatio = 1.02 + (i / 47) * 9.0;
@@ -6198,21 +6204,41 @@ export async function mountUlgUniversesDemo() {
         });
       }
     } else if (currentLevel === 3) {
-      if ((physics.stellarMode === 'pulsar' || physics.stellarMode === 'magnetar') && physics.magnetosphereTelemetry?.flareHistory?.length) {
-        const hist = physics.magnetosphereTelemetry.flareHistory;
+      if (physics.stellarMode === 'pulsar' || physics.stellarMode === 'magnetar') {
         if (plotTitle) plotTitle.textContent = physics.stellarMode === 'magnetar' ? 'MAGNETAR HALL-YIELD FLARE LIGHT CURVE' : 'PULSAR SPIN-DOWN BEAM FLUX';
-        if (plotMeta) plotMeta.textContent = `B=${physics.magnetosphereTelemetry.surfaceBFieldTesla.toExponential(1)} T · Flares=${physics.magnetosphereTelemetry.flareCount}`;
+        const hist = physics.magnetosphereTelemetry?.flareHistory;
+        if (!hist?.length) return;
+        const bT = Number(physics.magnetosphereTelemetry.surfaceBFieldTesla);
+        if (plotMeta) plotMeta.textContent = `B=${Number.isFinite(bT) ? bT.toExponential(1) : '—'} T · Flares=${physics.magnetosphereTelemetry.flareCount ?? 0}`;
         const fMax = Math.max(0.4, ...hist);
         const xs = hist.map((_, i) => 12 + (i / Math.max(1, hist.length - 1)) * (w - 24));
         const ys = hist.map((v) => (h - 12) - (v / fMax) * (h - 24));
         drawCurve(xs, ys, physics.stellarMode === 'magnetar' ? '#f472b6' : '#38bdf8', 'rgba(244,114,182,0.18)', false);
-      } else if (physics.stellarMode === 'white-dwarf-tov' && physics.tovCurve?.length) {
+      } else if (physics.stellarMode === 'white-dwarf-tov') {
         if (plotTitle) plotTitle.textContent = 'WEBGPU GR TOV MASS–RADIUS M(R) SEQUENCE';
+        if (!physics.tovCurve?.length) return;
         const pts = physics.tovCurve.filter((p) => p.radiusKm > 1 && p.massSolar > 0.05);
         if (plotMeta) plotMeta.textContent = `${pts.length} GR TOV solutions · WD → NS → BH`;
+        if (pts.length < 2) return;
         const xs = pts.map((p) => 12 + ((Math.log10(p.radiusKm) - 0.8) / 3.6) * (w - 24));
         const ys = pts.map((p) => (h - 12) - Math.min(1, p.massSolar / 3.2) * (h - 24));
         drawCurve(xs, ys, '#34d399', 'rgba(52,211,153,0.18)', false);
+      } else if (physics.stellarMode === 'black-hole') {
+        if (plotTitle) plotTitle.textContent = 'NOVIKOV–THORNE DISK T(r) & BZ JET';
+        const kt = physics.stellarBhJetTelemetry;
+        if (!kt) return;
+        const spinStr = Number.isFinite(kt.spinA) ? kt.spinA.toFixed(2) : '—';
+        const iscoStr = Number.isFinite(kt.rIscoRg) ? kt.rIscoRg.toFixed(2) : '—';
+        const gamStr = Number.isFinite(kt.maxLorentzGamma) ? kt.maxLorentzGamma.toFixed(1) : '—';
+        if (plotMeta) plotMeta.textContent = `a*=${spinStr} · r_ISCO=${iscoStr} r_g · Γ=${gamStr}`;
+        const xs = []; const ys = [];
+        for (let i = 0; i < 48; i += 1) {
+          const rRatio = 1.02 + (i / 47) * 9.0;
+          const nt = Math.pow(1 / rRatio, 0.75) * Math.pow(Math.max(0.01, 1 - Math.sqrt(1 / rRatio)), 0.25);
+          xs.push(12 + (i / 47) * (w - 24));
+          ys.push((h - 12) - Math.min(1, nt * 2.2) * (h - 24));
+        }
+        drawCurve(xs, ys, '#f472b6', 'rgba(244,114,182,0.20)', false);
       } else {
         if (plotTitle) plotTitle.textContent = UNIVERSES_SCALES[3].plotTitle;
         const tel = physics.stellarTelemetry;
@@ -6242,14 +6268,16 @@ export async function mountUlgUniversesDemo() {
       }
     } else if (currentLevel === 4) {
       const prof = physics.planetaryResult?.profile || [];
-      if (!prof.length) return;
-      const rMax = Math.max(1, physics.planetaryResult.radiusM || 6.37e6);
-      const pMax = Math.max(1e9, prof[0].pressurePa || 360e9);
-      const rhoMax = Math.max(2000, ...prof.map((p) => p.densityKgPerM3 || 0));
-      if (plotMeta) plotMeta.textContent = `P_c=${(pMax / 1e9).toFixed(0)} GPa · MoI=${(physics.planetaryResult.moiFactor || 0.33).toFixed(3)}`;
-      const xs = prof.map((p) => 12 + (p.radiusM / rMax) * (w - 24));
-      const pYs = prof.map((p) => (h - 12) - (p.pressurePa / pMax) * (h - 24));
-      const rYs = prof.map((p) => (h - 12) - (p.densityKgPerM3 / rhoMax) * (h - 24));
+      if (prof.length < 2) return;
+      const rMax = Math.max(1, physics.planetaryResult.radiusM || prof[prof.length - 1]?.radiusM || 6.37e6);
+      const pMax = Math.max(1e5, prof[0].pressurePa || 0);
+      const rhoMax = Math.max(100, ...prof.map((p) => p.densityKgPerM3 || 0));
+      const pLbl = pMax >= 1e9 ? `${(pMax / 1e9).toFixed(0)} GPa` : `${(pMax / 1e6).toFixed(1)} MPa`;
+      const moiLbl = Number.isFinite(physics.planetaryResult?.moiFactor) ? physics.planetaryResult.moiFactor.toFixed(3) : '—';
+      if (plotMeta) plotMeta.textContent = `P_c=${pLbl} · MoI=${moiLbl}`;
+      const xs = prof.map((p) => 12 + Math.min(1, p.radiusM / rMax) * (w - 24));
+      const pYs = prof.map((p) => (h - 12) - Math.min(1, Math.max(0, p.pressurePa / pMax)) * (h - 24));
+      const rYs = prof.map((p) => (h - 12) - Math.min(1, Math.max(0, p.densityKgPerM3 / rhoMax)) * (h - 24));
       drawCurve(xs, pYs, '#fb923c', 'rgba(251,146,60,0.16)', false);
       drawCurve(xs, rYs, '#38bdf8', null, false);
     } else if (currentLevel === 5) {
@@ -6263,20 +6291,45 @@ export async function mountUlgUniversesDemo() {
     } else if (currentLevel === 6) {
       const res = physics.getCachedElementBundle(physics.quantumZ, physics.quantumRelativistic);
       const atom = res?.visualData?.atom;
-      if (!atom?.rGrid?.length || !atom?.rho?.length) return;
+      const rGrid = atom?.radialGrid?.r || atom?.rGrid;
+      const rhoGrid = atom?.radialGrid?.rho || atom?.rho;
+      if (!rGrid?.length || !rhoGrid?.length) return;
+      const n = Math.min(rGrid.length, rhoGrid.length);
+      if (n < 2) return;
       if (plotMeta) plotMeta.textContent = `Dirac–KS ${physics.quantumRelativistic ? 'Rel ON' : 'Rel OFF'} · Z=${physics.quantumZ}`;
-      const n = Math.min(120, atom.rGrid.length);
-      const vals = [];
+      const raw = [];
       let vmax = 1e-9;
       for (let i = 0; i < n; i += 1) {
-        const r = atom.rGrid[i];
-        const v = 4 * Math.PI * r * r * Math.max(0, atom.rho[i]);
+        const r = Number(rGrid[i]) || 0;
+        const v = 4 * Math.PI * r * r * Math.max(0, Number(rhoGrid[i]) || 0);
         if (v > vmax) vmax = v;
-        vals.push(v);
+        raw.push([r, v]);
       }
-      const xs = vals.map((_, i) => 12 + (i / (vals.length - 1)) * (w - 24));
-      const ys = vals.map((v) => (h - 12) - (v / vmax) * (h - 24));
-      drawCurve(xs, ys, '#38bdf8', 'rgba(56,189,248,0.22)', false);
+      // Valence-aware cutoff (4πr²ρ >= 0.2% peak) + sqrt(r/rCut) radial display scale so BOTH
+      // deep 1s/2s core shells AND diffuse outer valence shells (e.g. Cs 6s / Au 6s / U 7s) resolve crisply!
+      let rCut = Math.max(2.0, raw[n - 1][0]);
+      for (let i = n - 1; i >= 0; i -= 1) {
+        if (raw[i][1] >= vmax * 0.002) {
+          rCut = Math.max(2.0, Math.min(14.0, raw[i][0] * 1.15));
+          break;
+        }
+      }
+      let active = raw.filter(([r]) => r <= rCut);
+      if (active.length < 2) {
+        active = raw;
+        rCut = Math.max(1e-3, raw[n - 1][0]);
+      }
+      const stride = Math.max(1, Math.floor(active.length / 220));
+      const xs = [];
+      const ys = [];
+      for (let i = 0; i < active.length; i += stride) {
+        const [r, v] = active[i];
+        xs.push(12 + Math.sqrt(Math.max(0, Math.min(1, r / rCut))) * (w - 24));
+        ys.push((h - 12) - (v / vmax) * (h - 24));
+      }
+      if (xs.length >= 2) {
+        drawCurve(xs, ys, '#38bdf8', 'rgba(56,189,248,0.22)', false);
+      }
     } else if (currentLevel === 7) {
       const td = physics.tdseTelemetry;
       if (!td?.prob?.length) return;
@@ -6450,7 +6503,7 @@ export async function mountUlgUniversesDemo() {
         ['GPU Steps', `${physics.galaxyEngine?.stepIndex || 0}`]
       ];
     } else if (currentLevel === 2) {
-      if (physics.solarMode === 'formation' && physics.protoplanetaryTelemetry) {
+      if (physics.solarMode === 'formation' && physics.protoplanetarySession && physics.protoplanetaryTelemetry) {
         const pt = physics.protoplanetaryTelemetry;
         cells = [
           ['Snow Line', `${pt.snowLineAu.toFixed(2)} AU`],
@@ -6458,13 +6511,13 @@ export async function mountUlgUniversesDemo() {
           ['Accreted', `${pt.accretedPebbles} peb`],
           ['Rigid Bodies', `${pt.rigidBodyCount} (DLM)`]
         ];
-      } else if (physics.solarMode === 'quasar-jet' && physics.kerrJetTelemetry) {
+      } else if (physics.solarMode === 'quasar-jet') {
         const kt = physics.kerrJetTelemetry;
         cells = [
-          ['Kerr Spin a*', kt.spinA.toFixed(2)],
-          ['Lorentz Γ_max', `${kt.maxLorentzGamma.toFixed(2)}×`],
-          ['r_ISCO / r_g', `${kt.rIscoRg.toFixed(2)}`],
-          ['BZ Jet Parcels', `${kt.activeJetParcels}`]
+          ['Kerr Spin a*', kt && Number.isFinite(kt.spinA) ? kt.spinA.toFixed(2) : '—'],
+          ['Lorentz Γ_max', kt && Number.isFinite(kt.maxLorentzGamma) ? `${kt.maxLorentzGamma.toFixed(2)}×` : '—'],
+          ['r_ISCO / r_g', kt && Number.isFinite(kt.rIscoRg) ? `${kt.rIscoRg.toFixed(2)}` : '—'],
+          ['BZ Jet Parcels', kt && Number.isFinite(kt.activeJetParcels) ? `${kt.activeJetParcels}` : '—']
         ];
       } else if (['xray-binary', 'bns-kilonova', 'type-ia', 'bbh-merger'].includes(physics.solarMode) && physics.relBinaryTelemetry) {
         const rt = physics.relBinaryTelemetry;
@@ -6532,20 +6585,25 @@ export async function mountUlgUniversesDemo() {
           ['Crust Strain', `${(mt.crustStrain * 100).toFixed(0)}%`]
         ];
       } else if (physics.stellarMode === 'white-dwarf-tov' && physics.tovCurve?.length) {
-        const wd = physics.tovCurve.find((p) => p.branch === 'white-dwarf') || physics.tovCurve[2];
-        const ns = physics.tovCurve.find((p) => p.branch === 'neutron-star') || physics.tovCurve[11];
+        const pickClosest = (branch, targetM) => {
+          const pts = physics.tovCurve.filter((p) => p.branch === branch && Number.isFinite(p.massSolar) && Number.isFinite(p.radiusKm) && p.massSolar > 0.05);
+          if (!pts.length) return null;
+          return pts.reduce((best, p) => (Math.abs(p.massSolar - targetM) < Math.abs(best.massSolar - targetM) ? p : best), pts[0]);
+        };
+        const wd = pickClosest('white-dwarf', 0.75);
+        const ns = pickClosest('neutron-star', 1.40);
         cells = [
-          ['WD Sample', `${wd.massSolar.toFixed(2)} M☉`],
-          ['WD Radius', `${Math.round(wd.radiusKm).toLocaleString()} km`],
-          ['NS Sample', `${ns.massSolar.toFixed(2)} M☉`],
-          ['NS Radius', `${ns.radiusKm.toFixed(1)} km`]
+          ['WD Sample', wd ? `${wd.massSolar.toFixed(2)} M☉` : '—'],
+          ['WD Radius', wd ? `${Math.round(wd.radiusKm).toLocaleString()} km` : '—'],
+          ['NS Sample', ns ? `${ns.massSolar.toFixed(2)} M☉` : '—'],
+          ['NS Radius', ns ? `${ns.radiusKm.toFixed(1)} km` : '—']
         ];
       } else if (physics.stellarMode === 'black-hole') {
-        const kt = physics.kerrJetTelemetry;
+        const kt = physics.stellarBhJetTelemetry;
         cells = [
-          ['Kerr Spin a*', kt ? kt.spinA.toFixed(2) : '0.94'],
-          ['r_ISCO / r_g', kt ? kt.rIscoRg.toFixed(2) : '2.02'],
-          ['Lorentz Γ', kt ? `${kt.maxLorentzGamma.toFixed(2)}×` : '6.4×'],
+          ['Kerr Spin a*', kt && Number.isFinite(kt.spinA) ? kt.spinA.toFixed(2) : '—'],
+          ['r_ISCO / r_g', kt && Number.isFinite(kt.rIscoRg) ? kt.rIscoRg.toFixed(2) : '—'],
+          ['Lorentz Γ', kt && Number.isFinite(kt.maxLorentzGamma) ? `${kt.maxLorentzGamma.toFixed(2)}×` : '—'],
           ['Stage', 'Kerr Black Hole']
         ];
       } else {
@@ -6572,12 +6630,12 @@ export async function mountUlgUniversesDemo() {
         ];
       } else {
         const pr = physics.planetaryResult;
-        const at = physics.planetaryAtmoTelemetry;
+        const at = physics.planetaryAtmoSession ? physics.planetaryAtmoTelemetry : null;
         const cat = physics.getActiveSystemCatalog();
         const spec = cat[physics.planetaryBodyIndex] || cat[0];
         cells = [
           ['World', (spec?.name || 'World').slice(0, 18)],
-          ['MoI I/MR²', pr ? pr.moiFactor.toFixed(4) : '—'],
+          ['MoI I/MR²', Number.isFinite(pr?.moiFactor) ? pr.moiFactor.toFixed(4) : '—'],
           ['Lightning', at ? `${at.activeLightningCells} cells` : 'Dormant (Vac)'],
           ['Peak |E|', at ? `${(at.peakElectricFieldVPerM / 1e3).toFixed(0)} kV/m` : '0 kV/m']
         ];
@@ -6640,13 +6698,25 @@ export async function mountUlgUniversesDemo() {
             ? `${Math.round(lastStarIllumination.irradianceWm2).toLocaleString()} W/m²`
             : `${lastStarIllumination.irradianceWm2.toFixed(2)} W/m²`)
           : 'Interstellar';
+        const relSolarRatio = lastStarIllumination && Number.isFinite(lastStarIllumination.irradianceWm2)
+          ? lastStarIllumination.irradianceWm2 / 1361.0
+          : null;
+        const relSolarStr = relSolarRatio === null
+          ? '—'
+          : (relSolarRatio <= 0
+            ? '0× S⊕'
+            : (relSolarRatio < 0.01
+              ? `${relSolarRatio.toExponential(1)}× S⊕`
+              : (relSolarRatio < 100
+                ? `${relSolarRatio.toFixed(2)}× S⊕`
+                : `${Math.round(relSolarRatio).toLocaleString()}× S⊕`)));
         remoteSensingBox.innerHTML = `
           <div class="uv-remote-badge">${rs.biosignatureBadge}</div>
           <div class="uv-remote-summary">${rs.biosignatureSummary}</div>
           ${gasHtml ? `<div class="uv-remote-tags"><span class="uv-chip-lbl">Atm:</span>${gasHtml}</div>` : ''}
           ${minHtml ? `<div class="uv-remote-tags"><span class="uv-chip-lbl">Minerals:</span>${minHtml}</div>` : ''}
           <div class="uv-remote-flux-row">
-            <span>☀️ Starlight: ${fluxStr} (${(lastStarIllumination?.fluxGain ?? 1).toFixed(2)}×)</span>
+            <span>☀️ Starlight: ${fluxStr} (${relSolarStr})</span>
             <span>Solvent: ${rs.solventFormula || rs.solventLabel}</span>
           </div>`;
       }
@@ -8253,10 +8323,10 @@ export async function mountUlgUniversesDemo() {
           color: [1.0, 0.72, 0.34],
           kind: 0
         });
-        if (physics.kerrJetSession) {
+        if (physics.stellarBhJetSession) {
           particleClouds.push({
-            buffer: physics.kerrJetSession.getResidentParcelsBuffer(),
-            count: physics.kerrJetSession.particleCount,
+            buffer: physics.stellarBhJetSession.getResidentParcelsBuffer(),
+            count: physics.stellarBhJetSession.particleCount,
             mode: 7,
             worldScale: stScale * 1.15,
             pointSize: Math.max(0.05, Math.min(0.16, 0.095 * stScale)),
@@ -8768,7 +8838,7 @@ export async function mountUlgUniversesDemo() {
       // Live Geodynamo Surface Sky Aurora strength: strictly driven by live 3D GPU Geodynamo + dipole field
       // + atmospheric optical depth + landing latitude + host-star wind flux (0 on dead/unmagnetized/vacuum worlds!).
       const liveDipoleUt = Number(
-        physics.planetaryAtmoTelemetry?.dipoleFieldMicroT
+        (physics.planetaryAtmoSession ? physics.planetaryAtmoTelemetry?.dipoleFieldMicroT : null)
         || ((Number(physics.planetaryAtmoState?.dynamo?.bEquatorialT) || 0) * 1e6)
         || surfBodySpec?.magneticFieldMicroT
         || 0.0
@@ -9493,8 +9563,12 @@ export async function mountUlgUniversesDemo() {
         nebulaMhdPeakToroidalB: physics.nebulaMhdTelemetry?.peakToroidalB ?? null,
         solarMode: physics.solarMode,
         kerrSpinA: physics.kerrSpinA,
-        kerrMaxGamma: physics.kerrJetTelemetry?.maxLorentzGamma ?? null,
-        kerrActiveJets: physics.kerrJetTelemetry?.activeJetParcels ?? 0,
+        kerrMaxGamma: (currentLevel === 3 && physics.stellarMode === 'black-hole')
+          ? (physics.stellarBhJetTelemetry?.maxLorentzGamma ?? null)
+          : (physics.kerrJetTelemetry?.maxLorentzGamma ?? null),
+        kerrActiveJets: (currentLevel === 3 && physics.stellarMode === 'black-hole')
+          ? (physics.stellarBhJetTelemetry?.activeJetParcels ?? 0)
+          : (physics.kerrJetTelemetry?.activeJetParcels ?? 0),
         relBinaryMerged: physics.relBinaryTelemetry?.merged ?? false,
         relBinaryRemnant: physics.relBinaryTelemetry?.remnantType ?? null,
         relBinaryGwStrain: physics.relBinaryTelemetry?.gwStrainPlus ?? null,
@@ -9514,8 +9588,8 @@ export async function mountUlgUniversesDemo() {
         planetaryCutaway: physics.planetaryCutaway,
         planetaryAtmoActive: Boolean(physics.planetaryAtmoSession),
         planetaryAtmoSteps: physics.planetaryAtmoSession?.stepIndex ?? 0,
-        planetaryLightningCells: physics.planetaryAtmoTelemetry?.activeLightningCells ?? 0,
-        planetaryPeakElectricVPerM: physics.planetaryAtmoTelemetry?.peakElectricFieldVPerM ?? 0,
+        planetaryLightningCells: physics.planetaryAtmoSession ? (physics.planetaryAtmoTelemetry?.activeLightningCells ?? 0) : 0,
+        planetaryPeakElectricVPerM: physics.planetaryAtmoSession ? (physics.planetaryAtmoTelemetry?.peakElectricFieldVPerM ?? 0) : 0,
         surfaceActive: physics.surfaceActive,
         surfaceVehicle: physics.surfaceSession?.activeVehicle ?? null,
         surfaceCameraMode: physics.surfaceSession?.cameraMode ?? null,
@@ -9597,7 +9671,7 @@ export async function mountUlgUniversesDemo() {
         tdseSteps: physics.tdseTelemetry?.stepCount ?? 0,
         selectedTarget: getSelectedTarget()?.id ?? null,
         activeSystemKey: getActiveSystemKey(),
-        hasActiveBlackHoleSession: Boolean(physics.kerrJetSession || physics.relBinarySession || physics.smbhBodies),
+        hasActiveBlackHoleSession: Boolean(physics.kerrJetSession || physics.stellarBhJetSession || physics.relBinarySession || physics.smbhBodies),
         visibleProbesInScene: (currentLevel >= 2 && currentLevel <= 4)
           ? kardashev.state.probes.filter((pr) => (pr.systemKey || 'sol') === getActiveSystemKey()).length
           : 0,

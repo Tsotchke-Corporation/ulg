@@ -72,6 +72,53 @@ test('General 3D Hydrostatic + Adiabatic + Clausius-Clapeyron Stratigraphy acros
   const mChem = evaluateAtmosphericChemistryAtAltitude(moonProf, 2.0);
   assert.equal(mChem.pressurePa, 0);
   assert.equal(mChem.species.length, 0);
+
+  // 6. Nested xenobiology.photobiology.zSchemePhotons >= 2 drives biogenic O2 while abiotic world stays strictly O2-free!
+  const xenoWorldProf = deriveAtmosphericColumnProfile(
+    {
+      id: 'kepler-oxygenic-test',
+      name: 'Oxygenic Test World',
+      massSolar: 3.003e-6,
+      radiusKm: 6371,
+      tempK: 288,
+      surfacePressurePa: 101325,
+      oceanFrac: 0.7
+    },
+    {
+      xenobiology: {
+        biosphereViability: 0.88,
+        solvent: 'H2O',
+        photobiology: { zSchemePhotons: 2 }
+      }
+    }
+  );
+  const xChem = evaluateAtmosphericChemistryAtAltitude(xenoWorldProf, 1.0);
+  const o2Sp = xChem.species.find((s) => s.id === 'O2');
+  assert.ok(o2Sp && o2Sp.moleFrac > 0.15, `Nested photobiology.zSchemePhotons>=2 must yield biogenic O2 (got ${o2Sp?.moleFrac})`);
+
+  const abioticWorldProf = deriveAtmosphericColumnProfile({
+    id: 'earth',
+    name: 'Abiotic Earth Control',
+    massSolar: 3.003e-6,
+    radiusKm: 6371,
+    tempK: 288,
+    surfacePressurePa: 101325,
+    oceanFrac: 0.7
+  });
+  const aChem = evaluateAtmosphericChemistryAtAltitude(abioticWorldProf, 1.0);
+  assert.equal(aChem.species.some((s) => s.id === 'O2'), false, 'Abiotic world without biosphere/xenobiology must remain O2-free');
+
+  // Anoxygenic phototrophy (zSchemePhotons = 1) and non-H2O solvent (CH4) MUST NOT fabricate O2!
+  const anoxyProf = deriveAtmosphericColumnProfile(
+    { id: 'anoxy-world', name: 'Anoxygenic World', massSolar: 3.003e-6, radiusKm: 6371, tempK: 288, surfacePressurePa: 101325, oceanFrac: 0.7 },
+    { xenobiology: { biosphereViability: 0.85, solvent: 'H2O', photobiology: { zSchemePhotons: 1 } } }
+  );
+  assert.equal(evaluateAtmosphericChemistryAtAltitude(anoxyProf, 1.0).species.some((s) => s.id === 'O2'), false);
+  const ch4BioProf = deriveAtmosphericColumnProfile(
+    { id: 'ch4-world', name: 'Methane Bio World', massSolar: 3.003e-6, radiusKm: 6371, tempK: 288, surfacePressurePa: 101325, oceanFrac: 0.7 },
+    { xenobiology: { biosphereViability: 0.85, solvent: 'CH4', photobiology: { zSchemePhotons: 2 } } }
+  );
+  assert.equal(evaluateAtmosphericChemistryAtAltitude(ch4BioProf, 1.0).species.some((s) => s.id === 'O2'), false);
 });
 
 test('TargetOrbitControls orbits around target, pans screen-space target, dollys, discriminates clicks & resets cleanly', () => {

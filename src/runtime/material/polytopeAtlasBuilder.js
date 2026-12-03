@@ -248,10 +248,13 @@ export function evaluateBundleDensityEos(bundle, phase, temperatureK, pressurePa
     return rhoLiq0 * thermalFactor * compFactor;
   }
   // Gas / Plasma: real-gas virial + Saha ionization factor Z_eff = 1 + x_ion
+  // At megabar-to-terapascal planetary interior pressures (P >> K0), excluded covolume
+  // compresses smoothly with Murnaghan bulk-modulus scaling (matching solid/liquid K'=4;
+  // changes ambient 1-bar gases by < 0.02% while yielding physical 1,000-4,000 kg/m^3 metallic H2!).
   const zEff = phase === 'plasma' ? 1.85 : 1.0;
   const rhoIdeal = (P * molarMassKg) / (zEff * R_GAS * T);
-  // Bounded by excluded covolume rho_max ~ rho0 * 0.65
-  const bCov = 1 / Math.max(10, rho0 * 0.65);
+  const compFactor = Math.pow(1 + (4 * P) / Math.max(5e8, K0), 0.25);
+  const bCov = 1 / Math.max(10, rho0 * 0.65 * compFactor);
   return rhoIdeal / (1 + bCov * rhoIdeal);
 }
 
@@ -281,7 +284,7 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
         materialKey: bundle.materialKey,
         family: bundle.family,
         closureHash: bundle.closureHash,
-        generatorFingerprint: bundle.generatorFingerprint || 'ulg-foundation-v1',
+        generatorFingerprint: `${bundle.generatorFingerprint || 'ulg-foundation-v1'}:murnaghan-covol-v2`,
         pressureRangePa: resolvedPressureRangePa,
         degrees,
         relativeTolerance,

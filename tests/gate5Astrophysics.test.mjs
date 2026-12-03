@@ -11,6 +11,18 @@ import {
   solvePlanetaryInteriorFromBundles
 } from '../src/runtime/astrophysics/planetaryStructureGpu.js';
 import {
+  evaluateBundleDensityEos
+} from '../src/runtime/material/polytopeAtlasBuilder.js';
+import {
+  getCompoundBundleFromAtlas
+} from '../src/runtime/material/canonicalMaterialLookup.js';
+import {
+  REAL_SOLAR_SYSTEM_CATALOG
+} from '../src/runtime/astrophysics/solarSystemNBodyGpu.js';
+import {
+  evaluateProtoplanetaryTemperatureAndSnowLine
+} from '../src/runtime/astrophysics/protoplanetaryDiskFormationGpu.js';
+import {
   evaluateIsmRadiativeCoolingErgCm3PerS
 } from '../src/runtime/astrophysics/galacticIsmCoolingGpu.js';
 import {
@@ -186,5 +198,69 @@ test('Gate 5C & 5D: ISM cooling peaks at Gate 1 H Ly-alpha; PeerCompute SpatialT
     assert.equal(stale.reason, 'stale-epoch');
   } finally {
     part.destroy();
+  }
+});
+
+test('Cycle 3 Space Sim First-Principles Invariants: compressible high-P covolume EOS monotonicity, zero planet-name catalog hacks & snow-line scaling', async () => {
+  // 1. Compressible covolume EOS preserves 1-bar ideal H2 (<1% error), compresses into metallic H2 (>1,200 kg/m^3)
+  //    at 4.5 TPa across both gas & plasma branches, and stays strictly monotone (d rho / dP > 0, d rho / dT < 0)!
+  const h2Bundle = getCompoundBundleFromAtlas('H2');
+  const h2oBundle = getCompoundBundleFromAtlas('H2O');
+  assert.ok(h2Bundle && h2oBundle, 'Gate 2 foundation atlas must supply H2 and H2O bundles');
+  const rho1Bar = evaluateBundleDensityEos(h2Bundle, 'gas', 300, 1e5);
+  const rho100GPa = evaluateBundleDensityEos(h2Bundle, 'gas', 6000, 1e11);
+  const rho45MbarGas = evaluateBundleDensityEos(h2Bundle, 'gas', 21000, 4.5e12);
+  const rho45MbarPlasma = evaluateBundleDensityEos(h2Bundle, 'plasma', 32000, 4.5e12);
+  const rhoHotter = evaluateBundleDensityEos(h2Bundle, 'gas', 25000, 4.5e12);
+  assert.ok(rho1Bar > 0.079 && rho1Bar < 0.083, `1-bar 300 K H2 density expected ~0.081 kg/m^3 (got ${rho1Bar})`);
+  assert.ok(rho45MbarGas > rho100GPa && rho100GPa > rho1Bar, 'H2 density must rise monotonically with pressure');
+  assert.ok(rho45MbarGas > 1200 && rho45MbarGas < 4500, `4.5 TPa Jupiter H2 density expected >1,200 kg/m^3 (got ${rho45MbarGas})`);
+  assert.ok(rho45MbarPlasma > 1000 && rho45MbarPlasma < 4500, `4.5 TPa H2 plasma density expected >1,000 kg/m^3 (got ${rho45MbarPlasma})`);
+  assert.ok(rhoHotter < rho45MbarGas, 'H2 density must decrease monotonically with temperature at fixed P');
+  assert.ok(evaluateBundleDensityEos(h2oBundle, 'gas', 6000, 1e12) > 2000, 'Supercritical H2O at 1 TPa must compress >2,000 kg/m^3');
+
+  // 2. Solar System catalog reflects Juno/Cassini interior pressures + zero planet-name branches in PBR derivation
+  const jup = REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'jupiter');
+  const sat = REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'saturn');
+  assert.ok(jup && jup.centralP >= 3.5e12 && jup.coreZ === 14, 'Jupiter catalog must reflect ~4.5 TPa pressure and dilute SiO2 core');
+  assert.ok(sat && sat.centralP >= 1.2e12 && sat.coreZ === 14, 'Saturn catalog must reflect ~1.6 TPa pressure and dilute core');
+  const solSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/astrophysics/solarSystemNBodyGpu.js'), 'utf8');
+  assert.equal(/body\.id\s*===\s*['"](psyche|mercury|titan|earth|venus)['"]/.test(solSrc), false,
+    'solarSystemNBodyGpu.js must derive catalog PBR optics from physical fields, zero body.id hacks');
+  for (const id of ['mercury', 'venus', 'earth', 'titan', 'uranus', 'neptune', 'psyche']) {
+    const b = REAL_SOLAR_SYSTEM_CATALOG.find((x) => x.id === id);
+    assert.ok(b?.pbrOptics && Number.isFinite(b.pbrOptics.roughness), `${id} must derive valid PBR optics`);
+  }
+  // Ice giants Uranus/Neptune (55-59 K, R > 24,000 km) must NOT be misclassified as glossy liquid-CH4 ocean worlds!
+  const uranus = REAL_SOLAR_SYSTEM_CATALOG.find((x) => x.id === 'uranus');
+  const neptune = REAL_SOLAR_SYSTEM_CATALOG.find((x) => x.id === 'neptune');
+  const titan = REAL_SOLAR_SYSTEM_CATALOG.find((x) => x.id === 'titan');
+  assert.ok(uranus.pbrOptics.roughness >= 0.30, `Uranus must not be mirror-glossy liquid CH4 ocean (roughness=${uranus.pbrOptics.roughness})`);
+  assert.ok(neptune.pbrOptics.roughness >= 0.30, `Neptune must not be mirror-glossy liquid CH4 ocean (roughness=${neptune.pbrOptics.roughness})`);
+  assert.ok(titan.pbrOptics.roughness < 0.25, `Titan 94 K CH4 lakes should stay specular (roughness=${titan.pbrOptics.roughness})`);
+
+  // 3. Protoplanetary snow-line scaling spans cool M-dwarfs (0.001 L_sun) through luminous O/B stars (100 L_sun)
+  const mDwarfSnow = evaluateProtoplanetaryTemperatureAndSnowLine({ rAu: 0.04, starLuminositySolar: 0.001 });
+  const solSnow = evaluateProtoplanetaryTemperatureAndSnowLine({ rAu: 1.0, starLuminositySolar: 1.0 }).snowLineAu;
+  const hotStarSnow = evaluateProtoplanetaryTemperatureAndSnowLine({ rAu: 10.0, starLuminositySolar: 100.0 }).snowLineAu;
+  assert.ok(mDwarfSnow.snowLineAu > 0.05 && mDwarfSnow.snowLineAu < 0.15, `M-dwarf 0.001 L_sun snow line expected ~0.086 AU (got ${mDwarfSnow.snowLineAu})`);
+  assert.equal(mDwarfSnow.isVolatileIcePhase, false, '0.04 AU around 0.001 L_sun M-dwarf must be warm rocky inside snow line');
+  assert.ok(solSnow > 2.5 && solSnow < 2.9, `Sol 1.0 L_sun snow line expected ~2.71 AU (got ${solSnow})`);
+  assert.ok(hotStarSnow > 25 && hotStarSnow < 30, `100 L_sun snow line expected ~27.1 AU (got ${hotStarSnow})`);
+
+  // 4. Causal nebular generator preserves non-inverted asteroid/Kuiper belts & planet windows on luminous B/O stars
+  const { synthesizeNebularPlanetarySystem } = await import('../src/runtime/astrophysics/causalNebularSystemGenerator.js');
+  for (const [mStar, lStar, rStar] of [[4.5, 400, 3.0], [22.0, 100000, 9.0]]) {
+    const sys = synthesizeNebularPlanetarySystem({
+      architecture: 'single',
+      seed: 20261202,
+      stars: [{ name: 'OB-Test', massSolar: mStar, luminositySolar: lStar, radiusSolar: rStar, teffK: 18000, stage: 'main-sequence', spectralClass: 'B', color0: [0.75, 0.85, 1.0], color1: [0.5, 0.7, 1.0] }],
+      nebulaEnv: { metallicitySolar: 1.0, feH: 0.0, cToO: 0.55 },
+      galaxyEnv: { gasFraction: 0.24 }
+    });
+    const b = sys.beltZoneAu;
+    assert.ok(sys.condensationFrontsAu.rMaxStableAu > 100, `Luminous ${lStar} L_sun rMaxStableAu must exceed 38 AU cap (got ${sys.condensationFrontsAu.rMaxStableAu})`);
+    assert.ok(b.innerAu < b.outerAu && b.outerAu < b.kuiperInnerAu && b.kuiperInnerAu < b.kuiperOuterAu,
+      `Luminous ${lStar} L_sun belts must stay strictly ordered (got ${JSON.stringify(b)})`);
   }
 });

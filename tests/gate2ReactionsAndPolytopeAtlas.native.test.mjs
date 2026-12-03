@@ -193,7 +193,7 @@ test('Gate 2 native Vulkan proof: GPU molecular RHF, recursive compound feedback
       assert.equal(c.valid, true, `Compound ${c.formula} bundle invalid: ${c.errors}`);
       assert.ok(c.rhoKgM3 > 50, `${c.formula} rho=${c.rhoKgM3}`);
       assert.ok(c.meltingK > 10 && c.boilingK > c.meltingK, `${c.formula} Tm/Tb`);
-      assert.equal(c.status, 'webgpu-derived');
+      assert.equal(c.status, 'hybrid-empirical-with-gpu-stages');
       assert.equal(c.gpuStagesExecuted.opticalSpectrum, true, `${c.formula} must execute GPU optics`);
       assert.equal(c.gpuStagesExecuted.molecularDynamics, true, `${c.formula} must execute GPU MD`);
       assert.ok(Number.isFinite(c.mdTempK) && c.mdTempK > 5, `${c.formula} live WebGPU MD ran`);

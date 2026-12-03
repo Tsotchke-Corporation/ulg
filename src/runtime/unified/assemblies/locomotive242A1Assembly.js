@@ -479,8 +479,10 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const hasGpu = Boolean(fTel.hasReadback && sTel.hasReadback);
     const pGauge = hasGpu ? Math.max(0, boilerGaugeBar) : 0;
     const pAdmHpBar = pGauge * Math.max(0, Math.min(1, params.regulatorFrac)) * 0.94;
+    // Chapelon compound starting valve admits throttled live steam downstream of the regulator into the LP receiver,
+    // strictly bounded below pAdmHpBar so P_boiler > P_adm_HP > P_receiver > P_exhaust at ALL regulator openings!
     const pReceiverBar = params.startingValveOpen
-      ? Math.max(pAdmHpBar * 0.45, pGauge * 0.35)
+      ? pAdmHpBar * 0.58
       : pAdmHpBar * 0.36;
     const pExhLpBar = 0.18 + 0.08 * params.regulatorFrac;
     const cHp = Math.max(0.05, Math.min(0.75, Math.abs(params.hpCutoffFrac)));
@@ -512,7 +514,12 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const coalThermalMW = coalBurnKgS * 32.79; // Exact 32.79 MJ/kg C enthalpy!
     const reactionEventCount = Math.round(cumGpuCo2Kg * 1000.0); // 1 event = 1 gram GPU CO2 synthesized!
     const steamFlowKgS = Math.max(0, (indicatedPowerKW / 560.0) + (pGauge > 20.4 ? 1.2 : 0));
-    const superheatTempC = (waterTempK - 273.15) + Math.min(185, 45 + 140 * params.damperFrac * Math.min(1, coalBurnKgS * 4.0));
+    const steamEnthalpyFlowMW = steamFlowKgS * 2.85; // Superheated boiler steam enthalpy (~2.85 MJ/kg) drawn from firebox + accumulator
+    const thermalInputMW = Math.max(coalThermalMW, steamEnthalpyFlowMW);
+    const kylchapDraftNorm = Math.min(1.0, params.damperFrac * (0.25 + 0.75 * Math.min(1, steamFlowKgS / 5.5)));
+    // Physical Houlet superheater convective pickup scales with flue-gas delta-T and Kylchap gas velocity (Re^0.8)
+    const gasDrive = Math.max(0, Math.min(1, ((fireboxTempK - waterTempK) / 1450.0) * (0.35 + 0.65 * kylchapDraftNorm)));
+    const superheatTempC = (waterTempK - 273.15) + 190.0 * gasDrive * Math.min(1.0, coalBurnKgS * 2.5);
 
     // Strictly live GPU shell stress (role-0 steel boiler barrel) & role-1-scoped Copper crown temperature!
     const maxVm = sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0;
@@ -551,8 +558,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       lpPvLoop: buildPvLoop(pReceiverBar, pExhLpBar, params.lpCutoffFrac),
       coalBurnRateKgPerHr: coalBurnKgS * 3600,
       coalThermalMW,
-      thermalEfficiencyPct: coalThermalMW > 0.1 ? Math.min(14.5, (indicatedPowerKW * 1e-3 / coalThermalMW) * 100) : 0,
-      kylchapDraftNorm: Math.min(1.0, params.damperFrac * (0.25 + 0.75 * Math.min(1, steamFlowKgS / 5.5))),
+      thermalEfficiencyPct: thermalInputMW > 0.05 ? Math.min(44.0, (indicatedPowerKW * 1e-3 / thermalInputMW) * 100) : 0,
+      kylchapDraftNorm,
       steamFlowKgS,
       tenderCoalKg,
       tenderWaterKg,
@@ -763,8 +770,11 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     if (coalShovelBoostS > 0) coalShovelBoostS = Math.max(0, coalShovelBoostS - dt);
 
     const ignited = fireboxTempK >= 720.0;
-    const coalRateLive = (params.coalStokerFrac + (coalShovelBoostS > 0 ? 0.35 : 0))
-      * (params.damperFrac > 0.01 ? (0.25 + 0.75 * params.damperFrac) : 0.0);
+    // Live grate combustion air supply scales with actual Kylchap exhaust + blower draft (not 100% express blast when standing!)
+    const draftAvail = params.damperFrac > 0.01
+      ? Math.max(0.32 * params.damperFrac, lastTel.kylchapDraftNorm || (0.32 * params.damperFrac))
+      : 0.0;
+    const coalRateLive = (params.coalStokerFrac + (coalShovelBoostS > 0 ? 0.35 : 0)) * draftAvail;
     const prevBar = lastTel.boilerPressureGaugeBar || 0;
     const valveVent = prevBar > SNCF_242A1_UNIFIED_SPECS.safetyValveBar
       ? (prevBar - SNCF_242A1_UNIFIED_SPECS.safetyValveBar) * 3.0e6

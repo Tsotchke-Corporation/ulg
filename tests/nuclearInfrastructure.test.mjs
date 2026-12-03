@@ -61,9 +61,15 @@ import {
 test('Unified Stellarator: 3D helical geometry, Sudo density limit, & zero-Ip rotational transform', () => {
   assert.equal(STELLARATOR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
   const w7x = computeStellaratorEquilibriumMetrics({
-    majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0
+    majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, electronDensity1e20: 1.0
   });
   assert.ok(w7x.sudoLimit1e20 > 0.5 && w7x.sudoLimit1e20 < 4.0);
+  assert.ok(w7x.sudoFraction < 1.0, `W7-X operating density must stay below Sudo limit (${w7x.sudoFraction})`);
+  const helias = computeStellaratorEquilibriumMetrics({
+    majorRadiusM: 7.8, minorRadiusM: 1.35, fieldPeriods: 5, iotaEdge: 0.98, toroidalFieldB0T: 7.2,
+    electronDensity1e20: 1.85, auxHeatingMW: 38.0, alphaPowerMW: 430.0
+  });
+  assert.ok(helias.sudoFraction < 0.75, `Burning HELIAS Sudo limit must include P_alpha (${helias.sudoFraction})`);
   const ax = evaluateStellaratorAxis(0, w7x);
   assert.ok(evaluateStellaratorPsi3d(ax.R, 0, ax.Z, w7x) < 1e-6);
   const b = evaluateStellaratorB3d(5.5, 0.2, 0.0, w7x);
@@ -82,6 +88,20 @@ test('Unified CERN Accelerator: exact 26,658.883 m ring, Sands LEP U_0 = 3.76 Ge
   const lep = computeSynchrotronMetrics({ species: ACCELERATOR_SPECIES.ELECTRON, dipoleFieldT: 0.1243 });
   assert.ok(lep.gamma > 200000, `LEP gamma=${lep.gamma}`);
   assert.ok(lep.syncLossMeVPerTurn > 3500 && lep.syncLossMeVPerTurn < 4000, `LEP U_0 ~ 3,762 MeV/turn: ${lep.syncLossMeVPerTurn}`);
+
+  const lep2RealRho = computeSynchrotronMetrics({
+    species: ACCELERATOR_SPECIES.ELECTRON,
+    bendingRadiusM: 3096.175,
+    dipoleFieldT: 0.1126
+  });
+  assert.ok(Math.abs(lep2RealRho.beamEnergyGeV - 104.5) < 0.2, `LEP2 real rho=3096.175m @ 0.1126T => 104.5 GeV: ${lep2RealRho.beamEnergyGeV}`);
+  assert.ok(lep2RealRho.syncLossMeVPerTurn > 3350 && lep2RealRho.syncLossMeVPerTurn < 3460, `LEP2 U_0 ~ 3,410 MeV/turn: ${lep2RealRho.syncLossMeVPerTurn}`);
+
+  const zeroB = computeSynchrotronMetrics({ species: ACCELERATOR_SPECIES.PROTON, dipoleFieldT: 0.0 });
+  assert.equal(zeroB.rigidityTm, 0, 'B=0 T must report exact 0 T*m rigidity');
+  assert.equal(zeroB.syncPowerMW, 0, 'B=0 T must report 0 MW synchrotron power');
+  assert.equal(zeroB.storedEnergyMJ, 0, 'B=0 T must report 0 MJ stored beam energy');
+  assert.equal(zeroB.fodoStable, false, 'B=0 T must report unstable lattice');
 
   const spBank = resolveAcceleratorSpeciesBank();
   const beam = buildMatched6DBeamInit({ count: 512, species: spBank.LHC_PROTON });

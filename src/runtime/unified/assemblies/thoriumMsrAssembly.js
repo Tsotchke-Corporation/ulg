@@ -127,8 +127,8 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 9] = T;
         fluidInit[o + 10] = fLiq;
         fluidInit[o + 11] = openCell;
-        // aux.y = 1.0 -> Freeze Plug air blower HX port; aux.y = 2.0 -> Core primary HX & upward salt pump!
-        fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : 0.0);
+        // aux.y = 1.0 -> Freeze Plug air blower HX; aux.y = 2.0 -> Core primary HX & salt pump; aux.y = 0.35 -> Passive dump-tank bayonet air cooling!
+        fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : (inDump ? 0.35 : 0.0));
         // ZERO hardcoded external blowtorch heater inside Freeze Plug!
         fluidInit[o + 14] = 0.0;
         // aux.w = conservative molten-salt / thin-wall Hastelloy-N drain-neck convective conductance:
@@ -152,7 +152,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         neutronInit[o + 10] = mode * 2.5e18;
         neutronInit[o + 11] = mode * 8.0e17;
         neutronInit[o + 12] = inCore ? nU233 : 0.0;
-        neutronInit[o + 13] = inCore ? nU233 * 40.0 : 0.0; // Authentic 40:1 Th-232:U-233 LFTR breeding inventory (BR ~ 1.06)!
+        neutronInit[o + 13] = inCore ? nU233 * 70.0 : 0.0; // Authentic 70:1 ORNL-4541 MSBR Th-232:U-233 breeding inventory (12 mol% ThF4 / 0.17 mol% 233UF4 -> BR ~ 1.06)!
       }
     }
   }
@@ -179,8 +179,10 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const u233FissJ = deriveGate1FissionQMeV(92, 233) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U233,
-    d1BaseM: 0.014, d2BaseM: 0.008, sigmaS12BaseM1: 0.55, sigmaA2StructM1: 0.1148,
-    sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 120.0e-28, nuFiss: 2.49,
+    // Strictly positive parasitic structural absorption (nuclear graphite + 7LiF-BeF2 + Hastelloy-N) alongside
+    // explicit GPU Group-2 thermal Th-232 capture (n_fert * 7.4 b) & real ENDF/B-VIII U-233 epithermal cross sections!
+    d1BaseM: 0.011, d2BaseM: 0.0065, sigmaS12BaseM1: 0.72, sigmaA2StructM1: 0.0244,
+    sigF1M2: 18.0e-28, sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 21.2e-28, nuFiss: 2.49,
     dopplerCoeff: 0.018, // Real Th-232 Doppler resonance broadening + FLiBe density negative temperature feedback!
     tRefK: 923.0,
     coolantModPerKgM3: 2.2e-4, // Negative thermal-expansion density feedback (drives passive rod-free load-following!)
@@ -215,7 +217,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   lawGraph.registerOperator(fvmOp);
 
   const baseLowerMassFrac = initLowerMass / Math.max(1e-6, initTotalMass);
-  let th232InventoryKg = 42000.0;
+  let th232InventoryKg = 78400.0;
   let pa233InventoryKg = 48.5;
   let u233InventoryKg = 1120.0;
   let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());

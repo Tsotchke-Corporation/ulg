@@ -157,7 +157,10 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   xs.sf1 = n_fiss * np.xs1.x;
   xs.sf2 = n_fiss * np.xs1.y;
   xs.sa1 = n_fiss * np.xs1.z + n_fert * np.xs1.z * 0.18 * dopp_clamped;
-  xs.sa2 = np.xs0.w + n_fiss * np.xs1.w + n_pois * 1.0e-24 + n_xe * SIGMA_XE_M2 + abs_cool + rod_abs;
+  // Include live thermal fertile capture (+ n_fert * SIGMA_TH232_C_M2) explicitly in Group-2 transport absorption
+  // for flowing-fuel thorium MSR (beta1.w > 0.5) so transport absorption >= breed + burn identically (exact conservation!)
+  let fert_th_abs = select(0.0, n_fert * SIGMA_TH232_C_M2, np.beta1.w > 0.5);
+  xs.sa2 = np.xs0.w + n_fiss * np.xs1.w + fert_th_abs + n_pois * 1.0e-24 + n_xe * SIGMA_XE_M2 + abs_cool + rod_abs;
   xs.nusf1 = np.xs2.x * xs.sf1;
   xs.nusf2 = np.xs2.x * xs.sf2;
   return xs;

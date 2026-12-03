@@ -844,6 +844,9 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn scatter_product_events(@builtin(global_invocation_id) global_id: vec3<u32>) {
   let event_index = global_id.x;
+  if (event_index >= arrayLength(&product_events) / 8u) {
+    return;
+  }
   if (event_index >= params.resident_product_event_count) {
     return;
   }
@@ -954,6 +957,119 @@ fn finalize_grid(@builtin(global_invocation_id) global_id: vec3<u32>) {
   grid_nodes[node_index * 2u + 1u] = vec4<f32>(node_pos.x, node_pos.y, node_pos.z, status);
 }
 `;
+
+function deriveMlsMpmP2gGpuCountProductWgsl(baseSource) {
+  const applyExact = (source, target, replacement, label) => {
+    const idx = source.indexOf(target);
+    if (idx < 0 || source.indexOf(target, idx + 1) >= 0) {
+      throw new Error(`Unable to derive GPU-count P2G WGSL: non-unique or missing ${label}`);
+    }
+    return source.slice(0, idx) + replacement + source.slice(idx + target.length);
+  };
+  let out = applyExact(
+    baseSource,
+    `  schroeder_spatial_pad2: u32,
+};`,
+    `  schroeder_spatial_pad2: u32,
+  product_history_control_magic: u32,
+  product_history_control_version: u32,
+  product_history_control_status: u32,
+  product_history_live_row_count: u32,
+  product_history_row_capacity: u32,
+  product_history_row_stride_vec4: u32,
+  product_history_control_generation: u32,
+  product_history_control_seal: u32,
+  expected_product_history_generation: u32,
+  expected_product_history_seal: u32,
+  expected_product_history_row_capacity: u32,
+  expected_product_history_row_stride_vec4: u32,
+};`,
+    'P2gProjectionParams tail'
+  );
+  out = applyExact(
+    out,
+    'fn p2g_particle_enabled(particle_index: u32) -> bool {',
+    `fn p2g_product_history_control_admitted() -> bool {
+  return params.expected_product_history_generation > 0u
+    && params.product_history_control_magic == 0x50484731u
+    && params.product_history_control_version == 1u
+    && params.product_history_control_status == 1u
+    && params.product_history_live_row_count
+      == params.resident_product_event_count
+    && params.product_history_live_row_count
+      <= params.product_history_row_capacity
+    && params.expected_product_history_row_capacity > 0u
+    && params.expected_product_history_row_stride_vec4 == 8u
+    && params.expected_product_history_row_capacity
+      <= arrayLength(&product_events)
+        / params.expected_product_history_row_stride_vec4
+    && params.product_history_row_capacity
+      == params.expected_product_history_row_capacity
+    && params.product_history_row_stride_vec4
+      == params.expected_product_history_row_stride_vec4
+    && params.product_history_control_generation
+      == params.expected_product_history_generation
+    && params.product_history_control_seal
+      == params.expected_product_history_seal;
+}
+
+fn p2g_particle_enabled(particle_index: u32) -> bool {`,
+    'p2g_particle_enabled anchor'
+  );
+  out = applyExact(
+    out,
+    `fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
+  let particle_index = global_id.x;`,
+    `fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
+  if (!p2g_product_history_control_admitted()) {
+    return;
+  }
+  let particle_index = global_id.x;`,
+    'main entry guard'
+  );
+  out = applyExact(
+    out,
+    `fn scatter_product_events(@builtin(global_invocation_id) global_id: vec3<u32>) {
+  let event_index = global_id.x;`,
+    `fn scatter_product_events(@builtin(global_invocation_id) global_id: vec3<u32>) {
+  let event_index = global_id.x;
+  if (!p2g_product_history_control_admitted()) {
+    return;
+  }`,
+    'scatter_product_events entry guard'
+  );
+  out = applyExact(
+    out,
+    `  let accumulator_base = node_index * 4u;
+  let mass = f32(atomicLoad(&grid_accumulators[accumulator_base])) * P2G_ATOMIC_INV_SCALE;
+  let momentum = vec3<f32>(
+    f32(atomicLoad(&grid_accumulators[accumulator_base + 1u])) * P2G_ATOMIC_INV_SCALE,
+    f32(atomicLoad(&grid_accumulators[accumulator_base + 2u])) * P2G_ATOMIC_INV_SCALE,
+    f32(atomicLoad(&grid_accumulators[accumulator_base + 3u])) * P2G_ATOMIC_INV_SCALE
+  );`,
+    `  let control_admitted = p2g_product_history_control_admitted();
+  let accumulator_base = node_index * 4u;
+  let mass = select(
+    0.0,
+    f32(atomicLoad(&grid_accumulators[accumulator_base])) * P2G_ATOMIC_INV_SCALE,
+    control_admitted
+  );
+  let momentum = select(
+    vec3<f32>(0.0),
+    vec3<f32>(
+      f32(atomicLoad(&grid_accumulators[accumulator_base + 1u])) * P2G_ATOMIC_INV_SCALE,
+      f32(atomicLoad(&grid_accumulators[accumulator_base + 2u])) * P2G_ATOMIC_INV_SCALE,
+      f32(atomicLoad(&grid_accumulators[accumulator_base + 3u])) * P2G_ATOMIC_INV_SCALE
+    ),
+    control_admitted
+  );`,
+    'finalize_grid accumulator guard'
+  );
+  return out;
+}
+
+export const mlsMpmP2gGridProjectionGpuCountProductWgsl =
+  deriveMlsMpmP2gGpuCountProductWgsl(mlsMpmP2gGridProjectionWgsl);
 
 export const mlsMpmGridUpdateWgsl = `
 struct GridUpdateParams {

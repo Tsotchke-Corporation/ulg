@@ -9,6 +9,30 @@ export const ULG_POST_SEPARATION_THERMAL_BIN_AUTHORITY_SCHEMA =
 
 const GPU_BUFFER_USAGE_STORAGE = globalThis.GPUBufferUsage?.STORAGE ?? 128;
 const authorityRecords = new WeakMap();
+const activeAuthorityCountByBinsBuffer = new WeakMap();
+
+function incrementActiveBinsBufferAuthorityCount(binsBuffer) {
+  if (!binsBuffer) return;
+  activeAuthorityCountByBinsBuffer.set(
+    binsBuffer,
+    (activeAuthorityCountByBinsBuffer.get(binsBuffer) || 0) + 1
+  );
+}
+
+function decrementActiveBinsBufferAuthorityCount(binsBuffer) {
+  if (!binsBuffer) return;
+  const next = (activeAuthorityCountByBinsBuffer.get(binsBuffer) || 0) - 1;
+  if (next > 0) {
+    activeAuthorityCountByBinsBuffer.set(binsBuffer, next);
+  } else {
+    activeAuthorityCountByBinsBuffer.delete(binsBuffer);
+  }
+}
+
+export function hasActivePostSeparationThermalBinAuthorityForBuffer(binsBuffer) {
+  if (!binsBuffer) return false;
+  return (activeAuthorityCountByBinsBuffer.get(binsBuffer) || 0) > 0;
+}
 
 function exactPositiveU32(value, label) {
   if (
@@ -44,8 +68,11 @@ function destroyRecord(record) {
   if (record.destroyed) return false;
   record.destroyed = true;
   record.active = false;
+  decrementActiveBinsBufferAuthorityCount(record.binsBuffer);
   try {
-    record.binsBuffer.destroy?.();
+    if (record.ownsBinsBuffer !== false) {
+      record.binsBuffer.destroy?.();
+    }
   } finally {
     record.destroyCount += 1;
   }
@@ -67,6 +94,7 @@ export function issuePostSeparationThermalBinAuthority({
   ny,
   nz,
   cellSizeM,
+  ownsBinsBuffer = true,
   producerSubmission
 } = {}) {
   if (!device?.queue || !producerSubmission?.commandBuffer) {
@@ -119,6 +147,7 @@ export function issuePostSeparationThermalBinAuthority({
     device,
     stateBuffer,
     binsBuffer,
+    ownsBinsBuffer: ownsBinsBuffer !== false,
     particleCount: exactParticleCount,
     capacity: exactCapacity,
     nx: exactNx,
@@ -135,6 +164,7 @@ export function issuePostSeparationThermalBinAuthority({
     deviceLost: false
   };
   authorityRecords.set(receipt, record);
+  incrementActiveBinsBufferAuthorityCount(binsBuffer);
   if (device.lost?.then) {
     Promise.resolve(device.lost).then(() => {
       record.deviceLost = true;

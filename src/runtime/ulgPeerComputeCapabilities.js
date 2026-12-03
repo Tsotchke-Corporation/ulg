@@ -98,18 +98,23 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
       || (isMobile && maxStorageBindingBytes > 0 && maxStorageBindingBytes <= 134_217_728)
     )
   );
+  // ALL phones/tablets (`isMobile === true`, even modern 12/16-slot Adreno or Mali
+  // Vulkan 1.3 devices) must stay on ULG's single-device mobile lane instead of
+  // opening dual GPUDevices + >580 MB triple-buffered multi-level SS worker arenas,
+  // which trigger Android GPU process OOM/TDR (`mapAsync` external-Instance loss).
+  const singleDeviceMobileMode = Boolean(gpuAvailable && (compactMobileGpuMode || isMobile));
 
   // Use PeerCompute's official workload sizer to right-size GPU vertex/particle budgets.
   const marchingCubesBudgetSizing = sizeCountWorkload(
     {
       minCount: 16,
-      baseCount: compactMobileGpuMode ? 48 : 128,
-      maxCount: 256,
+      baseCount: singleDeviceMobileMode ? 24 : 128,
+      maxCount: singleDeviceMobileMode ? 32 : 256,
       multiple: 8,
       strideBytes: 1024 * 1024, // 1 MB units
       storageBufferBytesPerItem: 1024 * 1024,
       buffersCount: 1,
-      memoryFraction: compactMobileGpuMode ? 0.35 : 0.45,
+      memoryFraction: singleDeviceMobileMode ? 0.25 : 0.45,
       gpuRequired: true
     },
     { capabilities: caps, benchmark, overrides }
@@ -118,11 +123,14 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
   const recommendedMarchingCubesBudgetMB = Math.max(
     16,
     Math.min(
-      compactMobileGpuMode ? 64 : 256,
-      Math.floor(singleBindingMB * (compactMobileGpuMode ? 0.5 : 0.9)),
+      singleDeviceMobileMode ? 32 : 256,
+      Math.floor(singleBindingMB * (singleDeviceMobileMode ? 0.25 : 0.9)),
       marchingCubesBudgetSizing.count
     )
   );
+  // Mobile unified-memory render-field cap keeps source-local-accum (60 B/cell <= 16.8 MB)
+  // and render-field-cells-pooled (32 B/cell <= 9.0 MB) well inside phone RAM budgets.
+  const recommendedRenderFieldMaxTotalCells = singleDeviceMobileMode ? 280_000 : null;
 
   const dynamicsBodySizing = sizeCountWorkload(
     {
@@ -237,7 +245,11 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
     );
     const mode = !supported
       ? 'blocked'
-      : (spec.id === 'studio' && compactMobileGpuMode ? 'compact-8' : 'full');
+      : (spec.id === 'studio' && compactMobileGpuMode
+        ? 'compact-8'
+        : (spec.id === 'studio' && singleDeviceMobileMode
+          ? 'single-device-mobile'
+          : 'full'));
     return [spec.id, Object.freeze({
       id: spec.id,
       label: spec.label,
@@ -247,15 +259,20 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
         ? (blockers[0] || 'WebGPU unavailable')
         : (mode === 'compact-8'
           ? `Compact ${storageSlots || 8}-slot mobile GPU profile (${recommendedMarchingCubesBudgetMB} MB MC)`
-          : 'Full canonical WebGPU profile')
+          : (mode === 'single-device-mobile'
+            ? `Single-device mobile GPU profile (${storageSlots || '?'} slots, ${recommendedMarchingCubesBudgetMB} MB MC)`
+            : 'Full canonical WebGPU profile'))
     })];
   }));
 
   const tier = String(caps.tier || (isMobile ? 'mobile' : 'laptop'));
   const perfClass = benchmark?.performanceClass || null;
+  const mobileBadgeSuffix = compactMobileGpuMode
+    ? ' · COMPACT-8'
+    : (singleDeviceMobileMode ? ' · MOBILE-1DEV' : '');
   const summaryBadge = !gpuAvailable
     ? `WEBGPU UNAVAILABLE · ${tier.toUpperCase()}`
-    : `${tier.toUpperCase()}${perfClass ? `/${perfClass.toUpperCase()}` : ''} · ${storageSlots || '?'} SLOTS · ${singleBindingMB}MB${compactMobileGpuMode ? ' · COMPACT-8' : ''}`;
+    : `${tier.toUpperCase()}${perfClass ? `/${perfClass.toUpperCase()}` : ''} · ${storageSlots || '?'} SLOTS · ${singleBindingMB}MB${mobileBadgeSuffix}`;
 
   return Object.freeze({
     schema: ULG_PEERCOMPUTE_CAPABILITY_PROFILE_SCHEMA,
@@ -288,9 +305,11 @@ export function buildUlgCapabilityProfile(capabilities, { benchmark = null, over
       compactMobileSlots: RESIDENT_SPH_COMPACT_STORAGE_BUFFERS_PER_STAGE
     }),
     compactMobileGpuMode,
+    singleDeviceMobileMode,
     recommendedPixelRatio: dpr,
     recommendedMarchingCubesVertexBudgetBytes: recommendedMarchingCubesBudgetMB * 1024 * 1024,
     recommendedMarchingCubesVertexBudgetMB: recommendedMarchingCubesBudgetMB,
+    recommendedRenderFieldMaxTotalCells,
     recommendedDynamicsBodies: dynamicsBodySizing.count,
     recommendedTokamakParticles: tokamakPicSizing.count,
     recommendedMachineElements: machineElementSizing.count,
@@ -327,41 +346,50 @@ export function adaptStudioLaunchParamsForCapabilities(launchParams = {}, profil
     profile.compactMobileGpuMode
     || (slots > 0 && slots < RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE)
   );
-  if (!needsCompact8) return adapted;
+  const needsSingleDeviceMobile = Boolean(
+    needsCompact8
+    || profile.singleDeviceMobileMode
+    || profile.isMobile
+  );
+  if (!needsSingleDeviceMobile) return adapted;
 
-  // Compact 8-slot mobile profile:
-  // - Uses <=8-slot schroederSolidRigidGpu / FluidContact / FluidThermal / SolidThermal /
-  //   Fracture / Multilevel + <=7-slot sphImplicitPressureGpu + 6-slot packed sphThermalGpuKernel
-  //   (keeps rigid ice, melting, boiling, steam, surface tension & conduction 100% live!)
-  // - Routes off 11..21-slot desktop-only spatial-epoch proposal prepasses (`ss=0`),
-  //   9-limb exact energy ledger, dynamic phase-slot refinement, and multi-level chain air
-  //   on 8..11-slot GPUs so ZERO shaders exceed maxStorageBuffersPerShaderStage!
-  // - Caps marching-cubes vertex buffer allocation to fit cleanly inside 128 MB mobile VRAM.
-  if (slots > 0 && slots < RESIDENT_SPH_STORAGE_BUFFERS_PER_STAGE) {
-    adapted.ss = '0';
-    adapted.exactEnergyLedger = '0';
-    adapted.dynamicHierarchyLod = '0';
-    adapted.schroederPhaseSlotRefinement = '0';
-    adapted.thermalPotential = '0';
-    adapted.compactStorageProfile = '1';
-    adapted.offscreenPresentation = '0';
-    adapted.renderOwnership = 'main-thread-renderer';
-    if (adapted.schroederLevelChain === '1' || Number(adapted.schroederMaxLevel || 0) > 0) {
-      adapted.schroederLevelChain = '0';
-      adapted.schroederTwoLevel = '0';
-      adapted.schroederMaxLevel = '0';
-      adapted.schroederMinLevel = '0';
-      adapted.schroederMechanicsFieldPairV2 = '0';
-      if (adapted.environmentMode === 'air') {
-        adapted.environmentMode = 'vacuum';
-      }
+  // Compact single-device mobile profile (applies to ALL phones — 8-slot Mali, 10-slot
+  // Metal, AND 12..16-slot Adreno/Mali Vulkan 1.3 — plus any desktop adapter with <12 slots):
+  // - Keeps 100% of physical laws live (gravity, MLS-MPM, rigid solids, melting, boiling,
+  //   steam, surface tension, thermal conduction, reactions, Planck emission).
+  // - Eliminates dual-GPUDevice worker duplication and >580 MB triple-buffered multi-level
+  //   SS arenas so mobile unified-memory GPUs never OOM/TDR mid-schedule (`mapAsync` loss).
+  // - Caps marching-cubes vertex and render-field allocations to fit cleanly inside <100 MB.
+  adapted.ss = '0';
+  adapted.exactEnergyLedger = '0';
+  adapted.dynamicHierarchyLod = '0';
+  adapted.schroederPhaseSlotRefinement = '0';
+  adapted.thermalPotential = '0';
+  adapted.compactStorageProfile = '1';
+  adapted.offscreenPresentation = '0';
+  adapted.workerOffscreenPresentation = '0';
+  if ('workerCanvas' in adapted) adapted.workerCanvas = '0';
+  adapted.renderOwnership = 'main-thread-renderer';
+  if (adapted.schroederLevelChain === '1' || Number(adapted.schroederMaxLevel || 0) > 0) {
+    adapted.schroederLevelChain = '0';
+    adapted.schroederTwoLevel = '0';
+    adapted.schroederMaxLevel = '0';
+    adapted.schroederMinLevel = '0';
+    adapted.schroederMechanicsFieldPairV2 = '0';
+    if (adapted.environmentMode === 'air') {
+      adapted.environmentMode = 'vacuum';
     }
-    adapted.residentStepsPerSchedule = String(Math.min(Number(adapted.residentStepsPerSchedule) || 8, 8));
-    adapted.submitBurstSteps = String(Math.min(Number(adapted.submitBurstSteps) || 4, 4));
   }
+  adapted.residentStepsPerSchedule = String(Math.min(Number(adapted.residentStepsPerSchedule) || 4, 4));
+  adapted.submitBurstSteps = String(Math.min(Number(adapted.submitBurstSteps) || 2, 2));
   if (profile.recommendedMarchingCubesVertexBudgetBytes > 0) {
     adapted.nativeMarchingCubesVertexRowsByteBudget = String(
       profile.recommendedMarchingCubesVertexBudgetBytes
+    );
+  }
+  if (profile.recommendedRenderFieldMaxTotalCells > 0) {
+    adapted.nativeRenderFieldMaxTotalCells = String(
+      profile.recommendedRenderFieldMaxTotalCells
     );
   }
   if (profile.recommendedPixelRatio > 0) {

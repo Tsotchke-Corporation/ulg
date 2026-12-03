@@ -17,7 +17,10 @@ import {
   ULG_SPH_GPU_PARTICLE_BUFFER_SCHEMA,
   ULG_SCHROEDER_SPATIAL_EPOCH_V2_SCHEMA
 } from '../../../ulg-gpu-abi/src/index.js';
-import { mlsMpmP2gGridProjectionWgsl } from '../../../ulg-gpu-abi/src/wgsl.js';
+import {
+  mlsMpmP2gGridProjectionWgsl,
+  mlsMpmP2gGridProjectionGpuCountProductWgsl
+} from '../../../ulg-gpu-abi/src/wgsl.js';
 import {
   mlsMpmP2gGridProjectionCanonicalSpatialActiveSourceV2DenseSingleLevelWgsl,
   mlsMpmP2gGridProjectionCanonicalSpatialWgsl,
@@ -63,7 +66,8 @@ import {
 } from './sphGpuReadbackTelemetry.js';
 import {
   productEventLiveCountCopyDescriptor,
-  residentProductEventCountAuthorityRegistered
+  residentProductEventCountAuthorityRegistered,
+  validateProductEventLiveCountCopyDescriptor
 } from './sphResidentProductHistoryGpu.js';
 import {
   claimSchroederFusedCoarseTerminalStageProducer,
@@ -87,7 +91,8 @@ export {
   ULG_MLS_MPM_GPU_GRID_PROJECTION_EXECUTION_SCHEMA,
   ULG_MLS_MPM_GPU_GRID_PROJECTION_PARITY_SCHEMA,
   ULG_MLS_MPM_GPU_GRID_PROJECTION_SCHEMA,
-  mlsMpmP2gGridProjectionWgsl
+  mlsMpmP2gGridProjectionWgsl,
+  mlsMpmP2gGridProjectionGpuCountProductWgsl
 };
 
 export const MLS_MPM_GPU_GRID_NODE_FLOATS = MLS_MPM_GPU_GRID_NODE_ROW_LAYOUT.length;
@@ -183,6 +188,7 @@ const NO_FULL_READBACK_MODE = 'no-full-readback';
 const EMPTY_PRODUCT_EVENT_STORAGE_ROWS = new Float32Array(SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS);
 const P2G_ACCUMULATOR_COMPONENTS = 4;
 const P2G_PARAMS_BYTES = 144;
+const STANDARD_DENSE_GPU_COUNT_PRODUCT_P2G_PARAMS_BYTES = 192;
 const ACTIVE_SOURCE_V2_DENSE_P2G_PARAMS_BYTES = 224;
 const MECHANICS_FIELD_P2G_PARAMS_BYTES = 160;
 const ACTIVE_SOURCE_V2_MECHANICS_FIELD_P2G_PARAMS_BYTES = 208;
@@ -2069,6 +2075,53 @@ export function createProjectionParamsArray(
   return buffer;
 }
 
+export function createStandardDenseGpuCountProductProjectionParamsArray(
+  gridSpec,
+  particleCount,
+  dt,
+  productEventCount = 0,
+  internalPressureScale = 1,
+  schroederLevelFilter = null,
+  ambientPressurePa = 0,
+  externalGaugePressurePa = 0,
+  externalGaugePressureEnabled = false,
+  schroederSpatialDirectory = null,
+  productEventCountAuthority = null
+) {
+  if (!productEventCountAuthority || !(productEventCountAuthority.generation > 0)) {
+    throw new TypeError(
+      'Standard dense GPU-count product P2G params require an authenticated live-count authority'
+    );
+  }
+  const buffer = new ArrayBuffer(STANDARD_DENSE_GPU_COUNT_PRODUCT_P2G_PARAMS_BYTES);
+  new Uint8Array(buffer).set(new Uint8Array(createProjectionParamsArray(
+    gridSpec,
+    particleCount,
+    dt,
+    productEventCount,
+    internalPressureScale,
+    schroederLevelFilter,
+    ambientPressurePa,
+    externalGaugePressurePa,
+    externalGaugePressureEnabled,
+    schroederSpatialDirectory
+  )));
+  const view = new DataView(buffer);
+  // Bytes 144..175 remain zeroed on host and receive the 8-word GPU control
+  // prefix via encoder.copyBufferToBuffer before compute dispatch.
+  view.setUint32(176, productEventCountAuthority.generation >>> 0, true);
+  view.setUint32(180, productEventCountAuthority.seal >>> 0, true);
+  view.setUint32(184, productEventCountAuthority.rowCapacity >>> 0, true);
+  view.setUint32(
+    188,
+    productEventCountAuthority.rowStrideFloats
+      ? (productEventCountAuthority.rowStrideFloats / 4) >>> 0
+      : 0,
+    true
+  );
+  return buffer;
+}
+
 export function createActiveSourceV2DenseProjectionParamsArray(
   gridSpec,
   particleCount,
@@ -2827,6 +2880,18 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
     ? productEventLiveCountCopyDescriptor(residentProductMass, device)
     : null;
   if (
+    !exactHistorySource
+    && productEventLiveCountDescriptor
+    && !validateProductEventLiveCountCopyDescriptor(productEventLiveCountDescriptor, {
+      handle: residentProductMass,
+      device
+    })
+  ) {
+    throw new TypeError(
+      'WebGPU MLS-MPM P2G rejected an unauthenticated product-event live-count copy descriptor'
+    );
+  }
+  if (
     (
       residentProductMass?.productEventLiveCountAuthority
       || residentProductEventCountAuthorityRegistered(residentProductMass)
@@ -2846,10 +2911,22 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
       'Mechanics-field P2G requires an exact GPU-authored product-event live-count authority'
     );
   }
+  const standardDenseGpuCountProductHistoryEnabled = Boolean(
+    !canonicalSpatialAuthority
+    && !mechanicsFieldViewEnabled
+    && !schroederFilter.enabled
+    && !exactHistoryAdvertised
+    && readbackMode === NO_FULL_READBACK_MODE
+    && retainGridBuffer === true
+  );
   if (
     productEventLiveCountDescriptor
     && (
-      !(activeSourceV2DenseP2gEnabled || mechanicsFieldViewEnabled)
+      !(
+        activeSourceV2DenseP2gEnabled
+        || mechanicsFieldViewEnabled
+        || standardDenseGpuCountProductHistoryEnabled
+      )
       || productEventLiveCountDescriptor.rowCapacity !== productEventCount
       || productEventLiveCountDescriptor.rowStrideFloats
         !== (exactHistorySource?.layout.rowWords ?? SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS)
@@ -2858,6 +2935,38 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
     throw new TypeError(
       'GPU-count product history requires an exact admitted P2G route and row ABI'
     );
+  }
+  const standardDenseGpuCountProductRouteActive = Boolean(
+    standardDenseGpuCountProductHistoryEnabled
+    && productEventLiveCountDescriptor
+  );
+  if (standardDenseGpuCountProductRouteActive) {
+    const requiredProductEventBytes =
+      productEventLiveCountDescriptor.rowCapacity
+      * SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS
+      * Float32Array.BYTES_PER_ELEMENT;
+    if (
+      !borrowedProductEventBuffer
+      || (
+        Number.isFinite(Number(borrowedProductEventBuffer.size))
+        && Number(borrowedProductEventBuffer.size) < requiredProductEventBytes
+      )
+    ) {
+      throw new RangeError(
+        'Standard dense GPU-count product-event buffer is smaller than its declared row capacity'
+      );
+    }
+    const maxProductScatterWorkgroups = Number(
+      device.limits?.maxComputeWorkgroupsPerDimension ?? 65535
+    );
+    if (
+      Math.max(1, Math.ceil(productEventLiveCountDescriptor.rowCapacity / 64))
+        > maxProductScatterWorkgroups
+    ) {
+      throw new RangeError(
+        'Standard dense GPU-count product-event scatter exceeds the one-dimensional device dispatch limit'
+      );
+    }
   }
   const mechanicsFieldProductRouteCertificateEnabled = Boolean(
     mechanicsFieldViewEnabled && productEventLiveCountDescriptor
@@ -2956,11 +3065,17 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
             size: ACTIVE_SOURCE_V2_DENSE_P2G_PARAMS_BYTES,
             usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
           })
-        : device.createBuffer({
-            label: 'ulg-mls-mpm-p2g-params',
-            size: P2G_PARAMS_BYTES,
-            usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-          }));
+        : (standardDenseGpuCountProductRouteActive
+            ? device.createBuffer({
+                label: 'ulg-mls-mpm-p2g-gpu-count-product-params',
+                size: STANDARD_DENSE_GPU_COUNT_PRODUCT_P2G_PARAMS_BYTES,
+                usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+              })
+            : device.createBuffer({
+                label: 'ulg-mls-mpm-p2g-params',
+                size: P2G_PARAMS_BYTES,
+                usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+              })));
   if (!mechanicsFieldViewEnabled || !mechanicsFieldP2gWorkspaceBorrowed) {
     trackOwnedBuffer(paramsBuffer);
   }
@@ -3183,18 +3298,32 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
                 mechanicsFieldBinding,
                 productEventLiveCountDescriptor?.authority ?? null
               )
-            : createProjectionParamsArray(
-                gridSpec,
-                sphParticleState.particleCount,
-                dt,
-                productEventCount,
-                internalPressureScale,
-                schroederFilter,
-                ambientPressurePa,
-                externalGaugePressurePa,
-                externalGaugePressureEnabled,
-                schroederSpatialDirectory
-              ))
+            : (standardDenseGpuCountProductRouteActive
+                ? createStandardDenseGpuCountProductProjectionParamsArray(
+                    gridSpec,
+                    sphParticleState.particleCount,
+                    dt,
+                    productEventCount,
+                    internalPressureScale,
+                    schroederFilter,
+                    ambientPressurePa,
+                    externalGaugePressurePa,
+                    externalGaugePressureEnabled,
+                    schroederSpatialDirectory,
+                    productEventLiveCountDescriptor.authority
+                  )
+                : createProjectionParamsArray(
+                    gridSpec,
+                    sphParticleState.particleCount,
+                    dt,
+                    productEventCount,
+                    internalPressureScale,
+                    schroederFilter,
+                    ambientPressurePa,
+                    externalGaugePressurePa,
+                    externalGaugePressureEnabled,
+                    schroederSpatialDirectory
+                  )))
     );
     if (mechanicsFieldProductRouteCertificateParamsBuffer) {
       device.queue.writeBuffer(
@@ -3241,7 +3370,9 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
           : (activeSourceV2DenseP2gEnabled
               ? mlsMpmP2gGridProjectionCanonicalSpatialUnobservedActiveSourceV2DenseSingleLevelWgsl
               : mlsMpmP2gGridProjectionCanonicalSpatialUnobservedWgsl))
-      : mlsMpmP2gGridProjectionWgsl;
+      : (standardDenseGpuCountProductRouteActive
+          ? mlsMpmP2gGridProjectionGpuCountProductWgsl
+          : mlsMpmP2gGridProjectionWgsl);
     let p2gVariant = mechanicsFieldViewEnabled
       ? `canonical-spatial-mechanics-field-deterministic-reduction.v5.${
         observeCanonicalSpatialAuthority === true ? 'observed' : 'unobserved'}${
@@ -3252,7 +3383,9 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
           : 'unobserved'}${activeSourceV2DenseP2gEnabled
           ? '.active-source-v2-dense-single-level'
           : ''}`
-      : 'precanonical-level-assignment.v9';
+      : (standardDenseGpuCountProductRouteActive
+          ? 'precanonical-level-assignment.v9.gpu-count-product-control.v1'
+          : 'precanonical-level-assignment.v9');
     if (exactHistoryProjection) {
       p2gShader = exactHistoryProjection.specializeP2g(p2gShader);
       p2gVariant += `.exact-history-v2:${exactHistoryProjection.key}`;
@@ -3517,7 +3650,13 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
       : null;
     const encoder = device.createCommandEncoder();
     exactHistoryProjection?.encode(encoder);
-    if (productEventLiveCountDescriptor && activeSourceV2DenseP2gEnabled) {
+    if (
+      productEventLiveCountDescriptor
+      && (
+        activeSourceV2DenseP2gEnabled
+        || standardDenseGpuCountProductHistoryEnabled
+      )
+    ) {
       if (typeof encoder.copyBufferToBuffer !== 'function') {
         throw new Error(
           'GPU-count product history requires device-side count/control copies'
@@ -3530,13 +3669,23 @@ export async function runMlsMpmP2gGridProjectionWebGpu({
         36,
         Uint32Array.BYTES_PER_ELEMENT
       );
-      encoder.copyBufferToBuffer(
-        productEventLiveCountDescriptor.buffer,
-        productEventLiveCountDescriptor.controlOffsetBytes,
-        paramsBuffer,
-        176,
-        8 * Uint32Array.BYTES_PER_ELEMENT
-      );
+      if (activeSourceV2DenseP2gEnabled) {
+        encoder.copyBufferToBuffer(
+          productEventLiveCountDescriptor.buffer,
+          productEventLiveCountDescriptor.controlOffsetBytes,
+          paramsBuffer,
+          176,
+          8 * Uint32Array.BYTES_PER_ELEMENT
+        );
+      } else if (standardDenseGpuCountProductRouteActive) {
+        encoder.copyBufferToBuffer(
+          productEventLiveCountDescriptor.buffer,
+          productEventLiveCountDescriptor.controlOffsetBytes,
+          paramsBuffer,
+          144,
+          8 * Uint32Array.BYTES_PER_ELEMENT
+        );
+      }
     }
     if (canonicalSpatialAuthority && !mechanicsFieldViewEnabled) {
       const evidenceOffsetBytes =

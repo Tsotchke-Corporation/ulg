@@ -142,7 +142,74 @@ test('PeerCompute capability profile detects Pixel 9 Pro 8-slot Mali-G715 and ad
   assert.equal(adapted.schroederLevelChain, '0');
   assert.equal(adapted.environmentMode, 'vacuum');
   assert.ok(Number(adapted.residentStepsPerSchedule) <= 8);
-  assert.ok(Number(adapted.nativeMarchingCubesVertexRowsByteBudget) <= 64 * 1024 * 1024);
+  assert.ok(Number(adapted.nativeMarchingCubesVertexRowsByteBudget) <= 32 * 1024 * 1024);
+  assert.ok(Number(adapted.nativeRenderFieldMaxTotalCells) <= 320_000);
+});
+
+test('PeerCompute capability profile routes 16-slot mobile Android/iOS GPUs onto single-device compact VRAM lane', () => {
+  for (const maxStorageBindingBytes of [134_217_728, 268_435_456]) {
+    const mobile16Caps = {
+      ...makePixel9ProCapabilities(),
+      hardwareFingerprint: `fp-mobile-16slot-${maxStorageBindingBytes}`,
+      webgpu: {
+        ...makePixel9ProCapabilities().webgpu,
+        info: {
+          vendor: 'qualcomm',
+          architecture: 'adreno',
+          device: 'Adreno 750',
+          description: 'Qualcomm Adreno 750 Vulkan 1.3'
+        },
+        limits: {
+          ...makePixel9ProCapabilities().webgpu.limits,
+          maxStorageBuffersPerShaderStage: 16,
+          maxStorageBufferBindingSize: maxStorageBindingBytes
+        }
+      }
+    };
+    const profile = buildUlgCapabilityProfile(mobile16Caps);
+    assert.equal(profile.isMobile, true);
+    assert.equal(profile.singleDeviceMobileMode, true);
+    if (maxStorageBindingBytes <= 134_217_728) {
+      assert.equal(profile.labs.studio.mode, 'compact-8');
+      assert.match(profile.summaryBadge, /COMPACT-8/);
+    } else {
+      assert.equal(profile.labs.studio.mode, 'single-device-mobile');
+      assert.match(profile.summaryBadge, /MOBILE-1DEV/);
+    }
+    assert.ok(profile.recommendedMarchingCubesVertexBudgetMB <= 32);
+    assert.ok(profile.recommendedRenderFieldMaxTotalCells <= 320_000);
+
+    const adapted = adaptStudioLaunchParamsForCapabilities({
+      preset: 'water-cycle',
+      ss: '1',
+      exactEnergyLedger: '1',
+      dynamicHierarchyLod: '1',
+      schroederPhaseSlotRefinement: '1',
+      thermalPotential: '1',
+      schroederLevelChain: '1',
+      schroederMaxLevel: '2',
+      environmentMode: 'air',
+      offscreenPresentation: '1',
+      workerOffscreenPresentation: '1',
+      workerCanvas: '1',
+      renderOwnership: 'worker-offscreen-canvas',
+      residentStepsPerSchedule: '64',
+      submitBurstSteps: '8'
+    }, profile);
+    assert.equal(adapted.offscreenPresentation, '0');
+    assert.equal(adapted.workerOffscreenPresentation, '0');
+    assert.equal(adapted.workerCanvas, '0');
+    assert.equal(adapted.renderOwnership, 'main-thread-renderer');
+    assert.equal(adapted.ss, '0');
+    assert.equal(adapted.exactEnergyLedger, '0');
+    assert.equal(adapted.compactStorageProfile, '1');
+    assert.equal(adapted.schroederLevelChain, '0');
+    assert.equal(adapted.environmentMode, 'vacuum');
+    assert.ok(Number(adapted.residentStepsPerSchedule) <= 4);
+    assert.ok(Number(adapted.submitBurstSteps) <= 2);
+    assert.ok(Number(adapted.nativeMarchingCubesVertexRowsByteBudget) <= 32 * 1024 * 1024);
+    assert.ok(Number(adapted.nativeRenderFieldMaxTotalCells) <= 320_000);
+  }
 });
 
 test('PeerCompute capability profile preserves full canonical 12+ desktop Studio launch params untouched', () => {

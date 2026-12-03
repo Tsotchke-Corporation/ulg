@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mlsMpmP2gGridProjectionWgsl } from '../ulg-gpu-abi/src/wgsl.js';
+import {
+  mlsMpmP2gGridProjectionWgsl,
+  mlsMpmP2gGridProjectionGpuCountProductWgsl
+} from '../ulg-gpu-abi/src/wgsl.js';
 import {
   MLS_MPM_GPU_PARTICLE_MECHANICS_ROW_LAYOUT,
   SCHROEDER_SPATIAL_GAS_PRESSURE_BOUNDARY_CROSS_LEVEL_MAPPING_FINE_TO_COARSE_PARENT_ADJOINT,
@@ -9361,4 +9364,208 @@ test('MLS-MPM P2G parity ignores inactive node position metadata only', () => {
   assert.equal(parity.maxGridAbs, 0);
   assert.equal(parity.ignoredInactivePositionMaxAbs, 789);
   assert.equal(parity.ignoredInactivePositionCount, 3);
+});
+
+test('standard non-SS dense P2G admits GPU-count product history with 8-word control authentication and indirect scatter', async () => {
+  const fixture = fusedP2gProducerFixture({
+    createMacroAuthority: false,
+    mechanicsLevelCount: 1
+  });
+  const history = gpuResidentProductHistory(fixture, {
+    routingId: 1,
+    rowCapacity: 65,
+    liveRowCount: 3,
+    generation: 91,
+    seal: 0x3b4d5e6f
+  });
+  const baseArgs = {
+    device: fixture.device,
+    sphParticleState: fixture.sphParticleState,
+    mlsMpmParticleState: fixture.mlsMpmParticleState,
+    sphParticleUpload: fixture.sphParticleUpload,
+    mlsMpmParticleUpload: fixture.mlsMpmParticleUpload,
+    schroederSpatialEpochGeneration: null,
+    canonicalSpatialRequired: false,
+    mechanicsFieldMode: 'disabled',
+    residentProductMass: history.residentProductMass,
+    gridSpacingM: 0.25,
+    boxDimsM: [1, 1, 1],
+    dt: 0.005
+  };
+
+  // Shader preserves <= 8 storage bindings and authenticates all 8 GPU control words.
+  assert.match(mlsMpmP2gGridProjectionGpuCountProductWgsl, /fn p2g_product_history_control_admitted\(\) -> bool/);
+  assert.match(mlsMpmP2gGridProjectionGpuCountProductWgsl, /0x50484731u/);
+  assert.match(mlsMpmP2gGridProjectionGpuCountProductWgsl, /product_history_control_status == 1u/);
+  assert.match(mlsMpmP2gGridProjectionGpuCountProductWgsl, /expected_product_history_generation/);
+  assert.match(mlsMpmP2gGridProjectionGpuCountProductWgsl, /expected_product_history_seal/);
+  assert.equal(
+    (mlsMpmP2gGridProjectionGpuCountProductWgsl.match(/var<storage,/g) || []).length,
+    8
+  );
+
+  // Negative 1: retainGridBuffer: false must fail closed.
+  await assert.rejects(
+    runMlsMpmP2gGridProjectionWebGpu({
+      ...baseArgs,
+      retainGridBuffer: false,
+      readbackMode: 'no-full-readback'
+    }),
+    /GPU-count product history requires an exact admitted P2G route and row ABI/
+  );
+
+  // Negative 2: full readback mode must fail closed.
+  await assert.rejects(
+    runMlsMpmP2gGridProjectionWebGpu({
+      ...baseArgs,
+      retainGridBuffer: true,
+      readbackMode: 'full-parity-readback'
+    }),
+    /GPU-count product history requires an exact admitted P2G route and row ABI/
+  );
+
+  // Negative 3: torn authority (unregistered fake object) must fail closed.
+  await assert.rejects(
+    runMlsMpmP2gGridProjectionWebGpu({
+      ...baseArgs,
+      residentProductMass: {
+        ...history.residentProductMass,
+        productEventLiveCountAuthority: { forged: true }
+      },
+      retainGridBuffer: true,
+      readbackMode: 'no-full-readback'
+    }),
+    /torn product-event live-count authority/
+  );
+
+  // Negative 4: undersized productEventBuffer must fail closed.
+  const undersizedFixture = fusedP2gProducerFixture({
+    createMacroAuthority: false,
+    mechanicsLevelCount: 1
+  });
+  const undersizedHistory = gpuResidentProductHistory(undersizedFixture, {
+    routingId: 1,
+    rowCapacity: 65,
+    liveRowCount: 3,
+    generation: 92,
+    seal: 0x3b4d5e70
+  });
+  undersizedHistory.productEventBuffer.size = 64;
+  await assert.rejects(
+    runMlsMpmP2gGridProjectionWebGpu({
+      ...baseArgs,
+      device: undersizedFixture.device,
+      sphParticleState: undersizedFixture.sphParticleState,
+      mlsMpmParticleState: undersizedFixture.mlsMpmParticleState,
+      sphParticleUpload: undersizedFixture.sphParticleUpload,
+      mlsMpmParticleUpload: undersizedFixture.mlsMpmParticleUpload,
+      residentProductMass: undersizedHistory.residentProductMass,
+      retainGridBuffer: true,
+      readbackMode: 'no-full-readback'
+    }),
+    /smaller than its declared row capacity/
+  );
+
+  // Negative 5: rowCapacity exceeding 1D device workgroup limit must fail closed.
+  const tightLimitFixture = fusedP2gProducerFixture({
+    createMacroAuthority: false,
+    mechanicsLevelCount: 1
+  });
+  tightLimitFixture.device.limits = {
+    ...(tightLimitFixture.device.limits || {}),
+    maxComputeWorkgroupsPerDimension: 1
+  };
+  const tightHistory = gpuResidentProductHistory(tightLimitFixture, {
+    routingId: 1,
+    rowCapacity: 65,
+    liveRowCount: 3,
+    generation: 93,
+    seal: 0x3b4d5e71
+  });
+  await assert.rejects(
+    runMlsMpmP2gGridProjectionWebGpu({
+      ...baseArgs,
+      device: tightLimitFixture.device,
+      sphParticleState: tightLimitFixture.sphParticleState,
+      mlsMpmParticleState: tightLimitFixture.mlsMpmParticleState,
+      sphParticleUpload: tightLimitFixture.sphParticleUpload,
+      mlsMpmParticleUpload: tightLimitFixture.mlsMpmParticleUpload,
+      residentProductMass: tightHistory.residentProductMass,
+      retainGridBuffer: true,
+      readbackMode: 'no-full-readback'
+    }),
+    /exceeds the one-dimensional device dispatch limit/
+  );
+
+  // Positive: authenticated 192-byte params + 4-byte count copy + 32-byte control copy + indirect scatter.
+  const copiesBefore = fixture.device.copies.length;
+  const projection = await runMlsMpmP2gGridProjectionWebGpu({
+    ...baseArgs,
+    retainGridBuffer: true,
+    readbackMode: 'no-full-readback'
+  });
+
+  assert.equal(projection.backend, 'webgpu');
+  assert.equal(
+    projection.residentProductMassInputProductEventCountAuthority,
+    'gpu-authored-filtered-live-prefix'
+  );
+  assert.equal(
+    projection.residentProductMassInputProductEventRowCapacity,
+    history.rowCapacity
+  );
+  assert.equal(
+    projection.residentProductMassInputProductEventCountHostKnown,
+    false
+  );
+  assert.equal(
+    projection.residentProductMassProductEventDispatchMode,
+    'gpu-authored-indirect-live-count'
+  );
+
+  const paramsBuffer = fixture.device.createdBuffers.findLast(
+    (buffer) => buffer.label === 'ulg-mls-mpm-p2g-gpu-count-product-params'
+  );
+  assert.ok(paramsBuffer);
+  assert.equal(paramsBuffer.size, 192);
+  const paramsWrite = fixture.device.writes.findLast(
+    (write) => write.label === 'ulg-mls-mpm-p2g-gpu-count-product-params'
+  );
+  assert.ok(paramsWrite);
+  assert.equal(paramsWrite.byteLength, 192);
+  const expectedView = new DataView(paramsWrite.data, 176, 16);
+  assert.equal(expectedView.getUint32(0, true), 91);
+  assert.equal(expectedView.getUint32(4, true), 0x3b4d5e6f);
+  assert.equal(expectedView.getUint32(8, true), history.rowCapacity);
+  assert.equal(expectedView.getUint32(12, true), 8);
+  assert.deepEqual(fixture.device.copies.slice(copiesBefore), [
+    {
+      source: history.controlBuffer,
+      sourceOffset: history.authority.liveRowCountOffsetBytes,
+      destination: paramsBuffer,
+      destinationOffset: 36,
+      size: 4
+    },
+    {
+      source: history.controlBuffer,
+      sourceOffset: history.authority.controlOffsetBytes,
+      destination: paramsBuffer,
+      destinationOffset: 144,
+      size: 32
+    }
+  ]);
+  assert.deepEqual(
+    fixture.device.dispatches.findLast(
+      (dispatch) =>
+        dispatch[0] === 'indirect' && dispatch[1] === history.controlBuffer
+    ),
+    ['indirect', history.controlBuffer, history.authority.indirectOffsetBytes]
+  );
+  assert.equal(
+    fixture.device.passTrace.findLast(
+      (pass) => pass.entryPoint === 'scatter_product_events'
+    )?.kind,
+    'indirect'
+  );
+  projection.destroyGridBuffer?.();
 });

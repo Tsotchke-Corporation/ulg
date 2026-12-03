@@ -1904,6 +1904,22 @@ export async function mountSphPhaseDemoOverlay({
       ?? initialQuery.get('sourceLocalRenderField'),
     true
   );
+  const rawNativeRenderFieldMaxTotalCells = Number(
+    initialHash.get('nativeRenderFieldMaxTotalCells')
+      ?? initialQuery.get('nativeRenderFieldMaxTotalCells')
+  );
+  const initialNativeRenderFieldMaxTotalCells =
+    Number.isFinite(rawNativeRenderFieldMaxTotalCells) && rawNativeRenderFieldMaxTotalCells >= 8
+      ? Math.floor(rawNativeRenderFieldMaxTotalCells)
+      : null;
+  const rawNativeMcVertexRowsByteBudget = Number(
+    initialHash.get('nativeMarchingCubesVertexRowsByteBudget')
+      ?? initialQuery.get('nativeMarchingCubesVertexRowsByteBudget')
+  );
+  const initialNativeMarchingCubesVertexRowsByteBudget =
+    Number.isFinite(rawNativeMcVertexRowsByteBudget) && rawNativeMcVertexRowsByteBudget >= 1024
+      ? Math.floor(rawNativeMcVertexRowsByteBudget)
+      : null;
   const initialResidentGpuTimestampProfilingEnabled = booleanUrlParam(
     initialHash.get('residentGpuTimestampProfile')
       ?? initialQuery.get('residentGpuTimestampProfile')
@@ -5346,6 +5362,8 @@ export async function mountSphPhaseDemoOverlay({
     residentGpuTimestampProfiling:
       initialResidentGpuTimestampProfilingEnabled,
     sourceLocalRenderField: initialSourceLocalRenderFieldEnabled,
+    nativeRenderFieldMaxTotalCells: initialNativeRenderFieldMaxTotalCells,
+    nativeMarchingCubesVertexRowsByteBudget: initialNativeMarchingCubesVertexRowsByteBudget,
     residentSurfaceDrawOverlay: residentSurfaceDrawOverlayMode,
     residentSurfaceDrawDiagnosticMode: currentResidentSurfaceDrawDiagnosticMode(),
     backgroundColor: backgroundColorOf(),
@@ -10708,6 +10726,8 @@ export async function mountSphPhaseDemoOverlay({
       rendererWebGpuDeviceResult: initialRendererWebGpuDeviceResult,
       residentGpuTimestampProfiling:
         initialResidentGpuTimestampProfilingEnabled,
+      nativeRenderFieldMaxTotalCells: initialNativeRenderFieldMaxTotalCells,
+      nativeMarchingCubesVertexRowsByteBudget: initialNativeMarchingCubesVertexRowsByteBudget,
       residentSurfaceDrawOverlay: residentSurfaceDrawOverlayMode,
       residentSurfaceDrawDiagnosticMode: currentResidentSurfaceDrawDiagnosticMode(),
       backgroundColor: backgroundColorOf(),

@@ -489,8 +489,13 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     const kF = Math.cbrt(3 * Math.PI * Math.PI * nBohr);
     const kTf = Math.sqrt((4 * kF) / Math.PI);
     const eGasEv = 0.5 * HA_TO_EV * kTf * kTf;
+    const eFermiCondEv = 0.5 * HA_TO_EV * kF * kF;
     const occupied = atomResult.orbitals.filter((o) => Number(o.occupancy ?? o.occ ?? 0) > 0);
     const targets = atomResult.orbitals.filter((o) => Number(o.occupancy ?? o.occ ?? 0) < 2 * (2 * o.l + 1));
+    const maxOccupiedN = occupied.reduce((m, o) => Math.max(m, Number(o.n || 1)), 1);
+    const outerPOcc = atomResult.orbitals
+      .filter((o) => o.l === 1 && o.n === maxOccupiedN)
+      .reduce((s, o) => s + Number(o.occupancy ?? o.occ ?? 0), 0);
     for (const from of occupied) {
       if (from.l < 2) continue;
       const capFrom = 2 * (2 * from.l + 1);
@@ -500,33 +505,85 @@ export async function deriveElectromagneticClosureWebGpu(device, {
       const fromHa = hasSoEdge
         ? from.energyJPlusHa
         : Number(from.energyHa ?? from.energy ?? -0.5);
+      const filled = Math.min(1, Math.max(0, occFrom / capFrom));
+      const soSub = hasSoEdge ? `(${2 * from.l + 1}/2)` : '';
+
+      // (a) Solid-state Bloch s–p hybridized conduction-band transition strictly for outermost
+      //     CLOSED d^10 valence shells with a partially occupied (open) (n+1)s^1 band and NO
+      //     occupied (n+1)p shell (coinage d^10 s^1 metals: Cu, Ag, Au):
+      //     (n-1)d^10(j) -> n(sp)(E_F) near the Brillouin-zone L/X Fermi surface!
+      //     Closed ns^2 shells (Zn, Cd, Hg, Cn, Ga..Mc) are Pauli-blocked (1 - occS/2 = 0),
+      //     and open d^k / empty-s d^10 s^0 metals (Pt, Pd) straddle E_F in the solid.
+      let emittedSpConduction = false;
+      if (from.l === 2 && occFrom >= capFrom && outerPOcc === 0) {
+        const condS = atomResult.orbitals.find((o) => o.l === 0 && o.n === from.n + 1);
+        const occS = condS ? Number(condS.occupancy ?? condS.occ ?? 0) : 0;
+        if (condS && condS.n === maxOccupiedN && occS >= 1 && occS < 2) {
+          const sHa = Number(condS.energyHa ?? condS.energy ?? -0.15);
+          const spVacancy = 1 - occS / 2;
+          const angularSp = from.l / (2 * from.l + 1); // 2/5 dipole p-projection weight
+          const hasSoDoublet = hasSoEdge && Number.isFinite(from.energyJMinusHa)
+            && Math.abs(from.energyJPlusHa - from.energyJMinusHa) > 1e-4;
+          const soComponents = hasSoDoublet
+            ? [
+                { eHa: from.energyJPlusHa, frac: (from.l + 1) / (2 * from.l + 1), sub: `(${2 * from.l + 1}/2)` },
+                { eHa: from.energyJMinusHa, frac: from.l / (2 * from.l + 1), sub: `(${2 * from.l - 1}/2)` }
+              ]
+            : [{ eHa: fromHa, frac: 1.0, sub: soSub }];
+          for (const comp of soComponents) {
+            if (!(sHa > comp.eHa)) continue;
+            // In a 3D Fermi gas, the atomic ns eigenvalue sits near <E_k> = (3/5) E_F,
+            // so the Brillouin-zone d->sp interband joint-DOS peak lies ~(0.45) E_F above sHa.
+            const rawSpGapEv = (sHa - comp.eHa) * HA_TO_EV + 0.45 * eFermiCondEv;
+            if (rawSpGapEv > 0.35 && rawSpGapEv < 9.5) {
+              const strengthWeight = filled * spVacancy * angularSp * comp.frac * 5.2;
+              if (strengthWeight > 0) {
+                const dampingEv = Math.max(0.26, 0.14 * rawSpGapEv + 0.028 * eGasEv * Math.sqrt(strengthWeight));
+                const transitionLabel = `${from.n}d${comp.sub}→${condS.n}sp(E_F)`;
+                gpuInterbandOscillators.push(Object.freeze({
+                  energyEv: rawSpGapEv,
+                  dampingEv,
+                  strengthWeight,
+                  transitionLabel
+                }));
+                emittedSpConduction = true;
+              }
+            }
+          }
+        }
+      }
+
+      // (b) Direct electric-dipole Delta l = +-1 atomic-to-band transitions (d -> p, f -> d)
       for (const to of targets) {
         if (to.n === from.n && to.l === from.l) continue;
-        // Electric-dipole selection rule Delta l = +-1 (d -> p, f -> d)
         if (Math.abs(to.l - from.l) !== 1) continue;
+        // Avoid double-counting nd -> (n+1)p when Bloch nd -> (n+1)sp(E_F) already
+        // captures the p-hybridized conduction band for this filled d-shell.
+        if (emittedSpConduction && to.l === 1 && to.n === from.n + 1) continue;
         const toHa = Number(to.energyHa ?? to.energy ?? -0.05);
         if (!(toHa > fromHa)) continue;
-        // Solid-state Pauli-blocking Fermi-level shift: occupied conduction electrons fill the
-        // bottom of the sp band up to E_F, shifting interband absorption onset upward above
-        // raw atomic KS virtual eigenvalues (general across all metals, zero element IDs!).
+        // Solid-state Pauli-blocking Fermi-level shift above raw atomic KS virtual eigenvalues.
         const fermiShiftEv = Math.max(0.0, Math.min(1.6, 0.16 * Number(bulkResult.fermiEnergyEv || 0)));
         const rawGapEv = (toHa - fromHa) * HA_TO_EV + fermiShiftEv;
         if (!(rawGapEv > 0.2 && rawGapEv < 9.5)) continue;
         const capTo = 2 * (2 * to.l + 1);
         const occTo = Number(to.occupancy ?? to.occ ?? 0);
-        const filled = Math.min(1, Math.max(0, occFrom / capFrom));
         const vacancy = Math.min(1, Math.max(0, 1 - occTo / capTo));
         const angular = to.l > from.l ? (from.l + 1) / (2 * from.l + 1) : from.l / (2 * from.l + 1);
         const strengthWeight = filled * vacancy * angular * (from.l === 2 ? 1.85 : 0.75);
         if (!(strengthWeight > 0)) continue;
         const dampingEv = Math.max(0.22, 0.10 * rawGapEv + 0.032 * eGasEv * Math.sqrt(strengthWeight));
-        const soSub = hasSoEdge ? `(${2 * from.l + 1}/2)` : '';
         const transitionLabel = `${from.n}${lNames[from.l] || from.l}${soSub}→${to.n}${lNames[to.l] || to.l}`;
         gpuInterbandOscillators.push(Object.freeze({ energyEv: rawGapEv, dampingEv, strengthWeight, transitionLabel }));
       }
     }
-    gpuInterbandOscillators.sort((a, b) => a.energyEv - b.energyEv || b.strengthWeight - a.strengthWeight);
+    // Rank by optical dominance (strength weighted by visible/near-UV proximity) so weak
+    // IR transitions cannot evict strong d/f interband peaks, then order the retained 4
+    // by ascending energy so osc[0] is the primary absorption onset.
+    const opticalScore = (o) => o.strengthWeight / (1 + Math.max(0, o.energyEv - 3.5) * 0.35);
+    gpuInterbandOscillators.sort((a, b) => opticalScore(b) - opticalScore(a) || a.energyEv - b.energyEv);
     gpuInterbandOscillators.splice(4);
+    gpuInterbandOscillators.sort((a, b) => a.energyEv - b.energyEv || b.strengthWeight - a.strengthWeight);
   }
 
   // Drude damping from Bloch-Gruneisen scattering rate + open-d-band interband damping

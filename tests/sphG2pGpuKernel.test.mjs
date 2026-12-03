@@ -65,6 +65,8 @@ import {
   runSchroederSpatialMechanicalProposalWebGpu
 } from '../src/runtime/sph/schroederSpatialMechanicalProposalsGpu.js';
 import {
+  hasActivePostSeparationThermalBinAuthorityForBuffer,
+  issuePostSeparationThermalBinAuthority,
   postSeparationThermalBinAuthorityLiveness,
   releasePostSeparationThermalBinAuthorityAfterQueue,
   resolvePostSeparationThermalBinAuthority
@@ -2590,4 +2592,58 @@ test('only the final Jacobi boundary may await busy-slot readiness; unregister s
     proposal.releaseAfterSubmittedWork();
     await proposal.releasePromise;
   }
+});
+
+test('pooled post-separation thermal-bin authority tracks active binsBuffer liveness without destroying pooled storage', async () => {
+  let resolveFence;
+  const fence = new Promise((resolve) => { resolveFence = resolve; });
+  const device = {
+    queue: {
+      submit() {},
+      onSubmittedWorkDone: () => fence
+    }
+  };
+  let stateDestroyCount = 0;
+  let binsDestroyCount = 0;
+  const stateBuffer = tagWebGpuBufferDevice({
+    size: 1024,
+    usage: 128,
+    destroy() { stateDestroyCount += 1; }
+  }, device);
+  const binsBuffer = tagWebGpuBufferDevice({
+    size: 4096,
+    usage: 128,
+    destroy() { binsDestroyCount += 1; }
+  }, device);
+  assert.equal(hasActivePostSeparationThermalBinAuthorityForBuffer(binsBuffer), false);
+
+  const receipt = issuePostSeparationThermalBinAuthority({
+    device,
+    stateBuffer,
+    binsBuffer,
+    particleCount: 4,
+    capacity: 15,
+    nx: 2,
+    ny: 2,
+    nz: 2,
+    cellSizeM: 0.25,
+    ownsBinsBuffer: false,
+    producerSubmission: Object.freeze({ commandBuffer: {} })
+  });
+  assert.equal(hasActivePostSeparationThermalBinAuthorityForBuffer(binsBuffer), true);
+
+  assert.equal(
+    releasePostSeparationThermalBinAuthorityAfterQueue(receipt, { device }),
+    true
+  );
+  // Still held until the GPU queue completion fence actually finishes.
+  assert.equal(hasActivePostSeparationThermalBinAuthorityForBuffer(binsBuffer), true);
+  assert.equal(binsDestroyCount, 0);
+
+  resolveFence();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(hasActivePostSeparationThermalBinAuthorityForBuffer(binsBuffer), false);
+  // Pooled storage must never be destroyed by the non-owning authority receipt.
+  assert.equal(binsDestroyCount, 0);
+  assert.equal(stateDestroyCount, 0);
 });

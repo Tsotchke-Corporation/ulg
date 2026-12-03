@@ -239,6 +239,8 @@ export function mountUlgSimStudioApp({
   let loadingMaxPercent = 0;
   let loadingAutoPlay = false;
   let loadingErrorMessage = null;
+  let activeConfigSnapshot = null;
+  let workerLaneFallbackAttemptedSig = null;
   let autoPlayWhenReady = false;
   let activeTab = 'presets';
   let modalOpen = false;
@@ -456,13 +458,17 @@ export function mountUlgSimStudioApp({
     const gpu = profile.webgpu || {};
     const tierState = !gpu.available || profile.blockers?.length > 0
       ? 'blocked'
-      : (profile.compactMobileGpuMode ? 'compact-8' : 'full');
+      : (profile.compactMobileGpuMode
+          ? 'compact-8'
+          : (profile.singleDeviceMobileMode ? 'single-device-mobile' : 'full'));
     capPanelEl.dataset.tier = tierState;
     capBadgeEl.textContent = profile.summaryBadge;
     if (emptyWebGpuTagEl && isDirectStudioEntry) {
       emptyWebGpuTagEl.textContent = tierState === 'blocked'
         ? 'WEBGPU BLOCKED'
-        : (tierState === 'compact-8' ? 'COMPACT-8 MOBILE' : 'WEBGPU READY');
+        : (tierState === 'compact-8'
+            ? 'COMPACT-8 MOBILE'
+            : (tierState === 'single-device-mobile' ? 'MOBILE 1-DEV' : 'WEBGPU READY'));
     }
     const items = [
       `GPU: ${gpu.adapterName || 'Unavailable'}`,
@@ -588,6 +594,30 @@ export function mountUlgSimStudioApp({
       autoPlay: loadingAutoPlay,
       previousPercent: loadingMaxPercent
     });
+    if (
+      status.blocked
+      && !launchInFlight
+      && activeSignature
+      && activeConfigSnapshot
+      && workerLaneFallbackAttemptedSig !== activeSignature
+      && /worker-owned resident lane unavailable.*(?:external instance reference no longer exists|device.*lost|mapasync|schedule-step-stage-error)/i.test(String(status.detail || ''))
+    ) {
+      const recoverySnapshot = structuredClone(activeConfigSnapshot);
+      const recoverySig = activeSignature;
+      workerLaneFallbackAttemptedSig = recoverySig;
+      loadingPhaseEl.textContent = 'Recovering on single-device WebGPU lane…';
+      loadingDetailEl.textContent = 'Worker GPUDevice was reclaimed by the OS/driver; relaunching in compact single-device mode.';
+      loadingSettingsBtn.hidden = true;
+      loadingOverlayEl.hidden = false;
+      void launchFromStaged({
+        closeModalAfter: true,
+        autoStartOverride: loadingAutoPlay,
+        syncUrl: false,
+        configOverride: recoverySnapshot,
+        forceSingleDeviceFallback: true
+      });
+      return;
+    }
     loadingMaxPercent = status.percent;
     loadingPctEl.textContent = `${status.percent}%`;
     loadingBarFillEl.style.width = `${status.percent}%`;
@@ -2003,13 +2033,18 @@ export function mountUlgSimStudioApp({
     loadingActive = false;
     loadingErrorMessage = null;
     loadingMaxPercent = 0;
+    if (typeof globalThis === 'object' && globalThis) {
+      globalThis.__ulgPeerComputeCapabilities = capabilityProfile ?? null;
+    }
     if (!activeSession) {
+      activeConfigSnapshot = null;
       updateChromeAndStatus();
       return;
     }
     const session = activeSession;
     activeSession = null;
     activeSignature = null;
+    activeConfigSnapshot = null;
     activePresetLabel = null;
     globalThis.__ulgNuclearCherenkovStatus = null;
     try {
@@ -2023,30 +2058,55 @@ export function mountUlgSimStudioApp({
   async function launchFromStaged({
     closeModalAfter = true,
     autoStartOverride = null,
-    syncUrl = true
+    syncUrl = true,
+    configOverride = null,
+    forceSingleDeviceFallback = false
   } = {}) {
     if (launchInFlight) return false;
-    const validation = validateStagedSimulationConfig(stagedConfig);
+    const targetConfig = configOverride ? structuredClone(configOverride) : stagedConfig;
+    const validation = validateStagedSimulationConfig(targetConfig);
     if (!validation.valid) {
       updateChromeAndStatus();
       return false;
     }
-    if (syncUrl) syncUrlFromStagedConfig();
+    if (syncUrl && !configOverride) syncUrlFromStagedConfig();
 
     const shouldAutoPlay = autoStartOverride != null ? Boolean(autoStartOverride) : autoPlayWhenReady;
     launchInFlight = true;
     loadingActive = true;
     loadingAutoPlay = shouldAutoPlay;
     loadingStartedAtMs = performance.now();
-    loadingMaxPercent = 5;
+    loadingMaxPercent = forceSingleDeviceFallback ? 12 : 5;
     loadingErrorMessage = null;
 
-    const snapshot = structuredClone(stagedConfig);
+    const snapshot = structuredClone(targetConfig);
     const sig = configSignature(snapshot);
+    if (forceSingleDeviceFallback) {
+      workerLaneFallbackAttemptedSig = sig;
+    } else {
+      workerLaneFallbackAttemptedSig = null;
+    }
     const activeCapabilities = capabilityProfile ?? (await refreshPeerComputeCapabilities());
+    const effectiveCapabilities = forceSingleDeviceFallback
+      ? {
+          ...(activeCapabilities || {}),
+          isMobile: true,
+          singleDeviceMobileMode: true,
+          compactMobileGpuMode: true,
+          recommendedMarchingCubesVertexBudgetBytes: Math.min(
+            32 * 1024 * 1024,
+            Number(activeCapabilities?.recommendedMarchingCubesVertexBudgetBytes) || (32 * 1024 * 1024)
+          ),
+          recommendedRenderFieldMaxTotalCells: 280_000,
+          webgpu: { ...(activeCapabilities?.webgpu || {}), available: true }
+        }
+      : activeCapabilities;
+    if (typeof globalThis === 'object' && globalThis) {
+      globalThis.__ulgPeerComputeCapabilities = effectiveCapabilities ?? null;
+    }
     const launchParams = adaptStudioLaunchParamsForCapabilities(
       buildLaunchParamsFromStagedConfig(snapshot),
-      activeCapabilities
+      effectiveCapabilities
     );
     if (typeof window !== 'undefined') {
       const urlSearch = new URLSearchParams(window.location.search || '');
@@ -2088,6 +2148,7 @@ export function mountUlgSimStudioApp({
         const prior = activeSession;
         activeSession = null;
         activeSignature = null;
+        activeConfigSnapshot = null;
         activePresetLabel = null;
         try { prior.close(); } catch { /* Best-effort prior GPU teardown. */ }
       }
@@ -2104,6 +2165,7 @@ export function mountUlgSimStudioApp({
       });
       activeSession = session;
       activeSignature = sig;
+      activeConfigSnapshot = snapshot;
       activePresetLabel = label;
       if (pendingLocalBgFile) {
         session.setLocalBackgroundImageFile?.(pendingLocalBgFile);
@@ -2111,6 +2173,9 @@ export function mountUlgSimStudioApp({
       session.setDiagnosticsVisible?.(modalOpen && diagnosticsOpen);
       return true;
     } catch (error) {
+      if (typeof globalThis === 'object' && globalThis) {
+        globalThis.__ulgPeerComputeCapabilities = capabilityProfile ?? null;
+      }
       loadingErrorMessage = error instanceof Error ? error.message : String(error);
       statusPillEl.dataset.state = 'error';
       statusPillEl.textContent = `Launch failed: ${loadingErrorMessage}`;

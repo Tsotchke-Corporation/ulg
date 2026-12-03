@@ -546,6 +546,22 @@ fn eval_dv_elec_dr(i: u32, n: u32, dx: f32) -> f32 {
   return 0.0;
 }
 
+fn eval_lap_v_hartree(i: u32, n: u32, dx: f32) -> f32 {
+  // Differentiate ONLY the smooth Hartree potential V_H = V_elec - V_xc (avoiding
+  // f32 finite-difference noise from PBE GGA v_xc near r_min). By Poisson's equation
+  // lap(V_H) = -4 pi rho(r) <= 0 everywhere.
+  if (i > 0u && i + 1u < n) {
+    let ri = r_grid[i];
+    let vh_prev = velec_grid[i - 1u] - vxc_grid[i - 1u];
+    let vh_curr = velec_grid[i] - vxc_grid[i];
+    let vh_next = velec_grid[i + 1u] - vxc_grid[i + 1u];
+    let fx = (vh_next - vh_prev) / (2.0 * dx);
+    let fxx = (vh_next - 2.0 * vh_curr + vh_prev) / (dx * dx);
+    return min(0.0, (fxx + fx) / (ri * ri));
+  }
+  return 0.0;
+}
+
 // Solve one relativistic kappa channel (kappa_+ = -(l+1) or kappa_- = +l) cooperatively across ALL 64 lanes:
 // parallel Hamiltonian assembly + 64-way parallel Sturm multisection (65^7 precision in 7 rounds) +
 // shifted Thomas inverse iteration + parallel G/F small-component reconstruction & norm reduction!
@@ -573,22 +589,47 @@ fn solve_dirac_kappa_channel(
     let v_eff = eval_v_nuc(ri, z, r_eq) + velec_grid[i];
     let m_rel = select(1.0, max(1.0, 1.0 + max(0.0, e_ref - v_eff) * inv_2c2), use_rel != 0u);
     let inv_m = 1.0 / m_rel;
+    let kin_diag = (inv_dx2 + l_cent) * inv_r2 * inv_m;
+    var v_darwin: f32 = 0.0;
     var v_so: f32 = 0.0;
-    if (apply_dirac_so) {
+    if (use_rel != 0u && e_ref > v_eff) {
       let v_prime = eval_dv_nuc_dr(ri, z, r_eq) + eval_dv_elec_dr(i, n, dx);
-      // Folded Pauli/Darwin/spin-orbit kappa term: -(kappa + 1) / (4 M^2 c^2 r) * dV/dr
-      let v_so_raw = -(kappa + 1.0) * (0.5 * inv_2c2) * (v_prime / (m_rel * m_rel * ri));
-      let cent_cap = 0.45 * l_cent * inv_r2 * inv_m;
-      v_so = clamp(v_so_raw, -cent_cap, cent_cap);
+      // Exact Koelling-Harmon scalar-relativistic Darwin + M'/M potential:
+      //   V_darwin = [ -(M'/M)/r + 0.75*(M'/M)^2 - 0.5*(M''/M) ] / (2 M)
+      //            = (1 / (8 M^2 c^2)) * lap(V) + (3 / (8 M)) * (M'/M)^2
+      // For a uniform finite nucleus of radius r_eq, lap(V_nuc) = 3 Z / r_eq^3 inside
+      // and 0 identically outside (avoiding f32 cancellation in V'' + 2 V'/r).
+      // Electronic Laplacian uses smooth V_H = V_elec - V_xc bounded against kin_diag.
+      let m_ratio = (-inv_2c2 * v_prime) * inv_m;
+      let lap_v_nuc = select(
+        0.0,
+        (3.0 * z) / max(r_eq * r_eq * r_eq, 1e-30),
+        r_eq > 0.0 && ri < r_eq
+      );
+      let darwin_scale = 0.25 * inv_2c2 * inv_m * inv_m;
+      let v_darwin_hartree = clamp(
+        darwin_scale * eval_lap_v_hartree(i, n, dx),
+        -0.15 * kin_diag,
+        0.0
+      );
+      v_darwin = darwin_scale * lap_v_nuc
+        + v_darwin_hartree
+        + (0.375 * inv_m) * (m_ratio * m_ratio);
+      if (apply_dirac_so) {
+        // Folded Pauli/Darwin/spin-orbit kappa term: -(kappa + 1) / (4 M^2 c^2 r) * dV/dr
+        let v_so_raw = -(kappa + 1.0) * (0.5 * inv_2c2) * (v_prime / (m_rel * m_rel * ri));
+        let cent_cap = 0.45 * l_cent * inv_r2 * inv_m;
+        v_so = clamp(v_so_raw, -cent_cap, cent_cap);
+      }
     }
-    let d_val = (inv_dx2 + l_cent) * inv_r2 * inv_m + v_eff + v_so;
+    let d_val = kin_diag + v_eff + v_darwin + v_so;
     sh_diag[i] = d_val;
     local_min_diag = min(local_min_diag, d_val);
     if (i + 1u < n) {
       let r_next = r_grid[i + 1u];
       let v_eff_n = eval_v_nuc(r_next, z, r_eq) + velec_grid[i + 1u];
       let m_rel_n = select(1.0, max(1.0, 1.0 + max(0.0, e_ref - v_eff_n) * inv_2c2), use_rel != 0u);
-      let inv_m_mid = 2.0 / (m_rel + m_rel_n);
+      let inv_m_mid = 1.0 / sqrt(m_rel * m_rel_n);
       sh_off[i] = -0.5 * inv_dx2 * inv_m_mid / (ri * r_next);
     } else {
       sh_off[i] = 0.0;

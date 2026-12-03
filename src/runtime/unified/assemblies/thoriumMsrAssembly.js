@@ -24,19 +24,20 @@ import {
   KEEPIN_U233,
   createMultigroupNeutronicsOperator
 } from '../operators/multigroupNeutronicsGpu.js';
-import { UNIFIED_MAT_IDS, deriveGate1FissionQMeV } from '../materialClosureBank.js';
+import { UNIFIED_MAT_IDS, FLIBE_DERIVED_EOS, deriveGate1FissionQMeV } from '../materialClosureBank.js';
 
-export const FLIBE_MELT_K = 734.6;
-export const FLIBE_BOIL_K = 1703.0;
+export const FLIBE_MELT_K = FLIBE_DERIVED_EOS.tmK;
+export const FLIBE_BOIL_K = FLIBE_DERIVED_EOS.tbK;
 
 export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const params = {
     saltPumpFlowFrac: Number.isFinite(options.saltPumpFlowFrac) ? options.saltPumpFlowFrac : 1.0,
     freezePlugCoolingOn: options.freezePlugCoolingOn !== false,
-    hxRemovalMW: Number.isFinite(options.hxRemovalMW) ? options.hxRemovalMW : 250.0,
+    hxRemovalMW: Number.isFinite(options.hxRemovalMW) ? options.hxRemovalMW : 500.0,
+    initialPowerMW: Number.isFinite(options.initialPowerMW) ? Math.max(10.0, options.initialPowerMW) : 500.0,
     xeSpargeRate: Number.isFinite(options.xeSpargeRate) ? options.xeSpargeRate : 0.85,
     batemanTimeScale: Number.isFinite(options.batemanTimeScale) ? options.batemanTimeScale : 1.0,
-    initialSaltTempK: Number.isFinite(options.initialSaltTempK) ? options.initialSaltTempK : 920.0
+    initialSaltTempK: Number.isFinite(options.initialSaltTempK) ? options.initialSaltTempK : 923.0
   };
 
   // 1. Real 25 mm Hastelloy-N Reactor Vessel Shell (R = 1.72 m, strictly outside r < 1.5 m molten core -> 0 sealed salt cells!)
@@ -71,7 +72,8 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const fluidInit = new Float32Array(nCells * 16);
   const neutronInit = new Float32Array(nCells * 16);
 
-  const cpFlibe = 2386.0, dhF = 450000.0;
+  const cpFlibe = FLIBE_DERIVED_EOS.cpJKgK;
+  const dhF = FLIBE_DERIVED_EOS.dhFusJKg;
   const eFromT = (T) => (T > FLIBE_MELT_K ? (cpFlibe * FLIBE_MELT_K + dhF + cpFlibe * (T - FLIBE_MELT_K)) : (cpFlibe * T));
   const nU233 = 3.80e24; // Homogenized U-233 fissile density in LFTR core (m^-3)
 
@@ -129,16 +131,17 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : 0.0);
         // ZERO hardcoded external blowtorch heater inside Freeze Plug!
         fluidInit[o + 14] = 0.0;
-        // aux.w = conservative turbulent molten-salt / Hastelloy-N pipe convective conductance (h_conv ~ 20 kW/m^2K -> k_face = h*dy = 8,600 W/(m*K)):
-        // Normal-operation core leak is only ~0.95 MW (~0.38% of 250 MWth; bottom core cell stays >900 K molten!),
-        // yet passive blackout heating melts the 715 K solid plug cleanly through 734.6 K!
-        fluidInit[o + 15] = inPlug ? 8600.0 : 0.0;
+        // aux.w = conservative molten-salt / thin-wall Hastelloy-N drain-neck convective conductance:
+        // Blower ON holds solid Freeze Plug ~700 K < 734.6 K (<2% of 500 MWth core; bottom core stays >900 K),
+        // while Station Blackout (blower OFF) passively conducts core heat to melt the plug cleanly past 734.6 K!
+        fluidInit[o + 15] = inPlug ? 68000.0 : 0.0;
         initTotalMass += rho;
         if (iy < ySplit) initLowerMass += rho;
 
+        const pScale = params.initialPowerMW / 500.0;
         const mode = inCore ? Math.max(0.05, Math.cos((r / 1.7) * 1.57) * Math.cos(((cy - 0.8) / 1.7) * 1.57)) : 0;
-        const p1 = mode * 4.2e18;
-        const p2 = mode * 9.0e18;
+        const p1 = mode * 5.2e18 * pScale;
+        const p2 = mode * 1.12e19 * pScale;
         const nuF = 2.49 * nU233 * (531e-28 * p2);
         neutronInit[o + 0] = p1;
         neutronInit[o + 1] = p2;
@@ -149,7 +152,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         neutronInit[o + 10] = mode * 2.5e18;
         neutronInit[o + 11] = mode * 8.0e17;
         neutronInit[o + 12] = inCore ? nU233 : 0.0;
-        neutronInit[o + 13] = inCore ? nU233 * 22.0 : 0.0; // Th-232 blanket for on-GPU breeding ratio!
+        neutronInit[o + 13] = inCore ? nU233 * 40.0 : 0.0; // Authentic 40:1 Th-232:U-233 LFTR breeding inventory (BR ~ 1.06)!
       }
     }
   }
@@ -176,9 +179,11 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const u233FissJ = deriveGate1FissionQMeV(92, 233) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U233,
-    d1BaseM: 0.014, d2BaseM: 0.008, sigmaS12BaseM1: 0.55, sigmaA2StructM1: 0.1456,
+    d1BaseM: 0.014, d2BaseM: 0.008, sigmaS12BaseM1: 0.55, sigmaA2StructM1: 0.1148,
     sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 120.0e-28, nuFiss: 2.49,
-    coolantModPerKgM3: 1.2e-4, // Negative thermal-expansion density feedback
+    dopplerCoeff: 0.018, // Real Th-232 Doppler resonance broadening + FLiBe density negative temperature feedback!
+    tRefK: 923.0,
+    coolantModPerKgM3: 2.2e-4, // Negative thermal-expansion density feedback (drives passive rod-free load-following!)
     advectPrecursors: true,
     xeSpargeRateS: params.xeSpargeRate * 2.5e-3,
     batemanTimeScale: params.batemanTimeScale,
@@ -199,7 +204,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   const fvmOp = createCompressibleMultiphaseFvmOperator(world, {
     after: [shellOp.id],
     viscosityPaS: 0.006,
-    thermalCondWMK: 1.10, // Exact ORNL-TM-4286 FLiBe thermal conductivity 1.10 W/(m*K)
+    thermalCondWMK: FLIBE_DERIVED_EOS.kThWMK, // Derived Gate 1-2 Bridgman FLiBe thermal conductivity (~1.07 W/(m*K))
     wallBcMask: 7,
     cflAcousticCap: 260.0,
     darcyDragS: 800.0,
@@ -327,13 +332,13 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       batemanTimeScale: params.batemanTimeScale,
       xeSpargeRateS: Math.max(0.0, params.xeSpargeRate) * 2.5e-3
     });
-    // Blower ON (`8.5e4 W/m^3K`, ~1.1 MW air-blast cooler vs 250 MW core) holds Freeze Plug solid ~700 K < 734.6 K
+    // Blower ON (`8.5e5 W/m^3K` on 1-cell 0.10 m^3 plug throat -> ~10 MW local sink vs 500 MW core) holds Freeze Plug solid < 734.6 K
     // while keeping core bottom iy=4 > 900 K molten; Blower OFF lets conservative core-salt transfer melt plug cleanly!
     // Core Primary HX scales with live `saltPumpFlowFrac` (loss of primary salt pumps cuts forced HX rejection to 0!)
-    // and is balanced at exact 250 MW steady-state across the 20.9 m^3 core (140 * 250 * 20.9 * 340 = 249 MW)!
+    // and balances nominal 500 MWth steady-state across the 20.9 m^3 core (140 * 500 * 20.9 * ~340 K)!
     fvmOp.setParams({
       hxSinkTempK: 580.0,
-      hxHWM3K: params.freezePlugCoolingOn ? 8.5e4 : 0.0,
+      hxHWM3K: params.freezePlugCoolingOn ? 8.5e5 : 0.0,
       hxCoreHWM3K: Math.max(0.0, params.saltPumpFlowFrac) * Math.max(0.0, params.hxRemovalMW) * 140.0,
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0

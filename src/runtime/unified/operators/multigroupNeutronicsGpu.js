@@ -99,9 +99,10 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   let rho_cool = select(0.0, max(0.0, fc.cons0.x), has_fluid);
 
   // Liquid-fuel MSR (beta1.w > 0.5): dissolved U-233 & Th-232 density scales linearly with actual FLiBe salt
-  // density rho_salt = max(0, rho_total - rho_argon) / 1964 kg/m^3 — ZERO 1250 kg/m^3 cliff!
+  // density rho_salt = max(0, rho_total - rho_argon) / 1964 kg/m^3 — allowing BOTH cooling contraction (>1.0
+  // for passive rod-free load-following!) and hot expansion/drainage (<1.0 for passive shutdown)!
   let rho_salt_loc = max(0.0, fc.cons0.x - fc.cons1.z);
-  let liquid_fuel_scale = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.0), np.beta1.w > 0.5 && has_fluid);
+  let liquid_fuel_scale = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.15), np.beta1.w > 0.5 && has_fluid);
   let n_fiss = max(0.0, nc.comp.x) * liquid_fuel_scale;
   let n_fert = max(0.0, nc.comp.y) * liquid_fuel_scale;
   let n_pois = max(0.0, nc.comp.z);
@@ -160,6 +161,21 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   xs.nusf1 = np.xs2.x * xs.sf1;
   xs.nusf2 = np.xs2.x * xs.sf2;
   return xs;
+}
+
+// Single-source-of-truth cell breeding (Th-232 thermal + Doppler epithermal capture) and fissile burnup
+// (U-233 fast + thermal absorption) rates in m^-3/s, shared 1:1 by commit_precursors_and_power & reduce_neutronics_metrics!
+fn eval_cell_breed_burn_rates(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, has_fluid: bool) -> vec2<f32> {
+  let rho_salt_loc = max(0.0, fc.cons0.x - fc.cons1.z);
+  let liq_f = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.15), np.beta1.w > 0.5 && has_fluid);
+  let t_cool = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
+  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 3600.0), t_cool, np.beta1.w > 0.5);
+  let dopp_clamped = clamp(1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z))), 0.5, 2.5);
+  let p1 = nc.phi_p.x;
+  let p2 = nc.phi_p.y;
+  let breed = (SIGMA_TH232_C_M2 * p2 + np.xs1.z * 0.18 * dopp_clamped * p1) * (max(0.0, nc.comp.y) * liq_f);
+  let burn = (np.xs1.z * p1 + np.xs1.w * p2) * (max(0.0, nc.comp.x) * liq_f);
+  return vec2<f32>(breed, burn);
 }
 
 // Compute exact Backward-Euler precursor source S_prec and effective delayed-adjusted fission yield chi_eff
@@ -491,11 +507,11 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
     nc.prec1.w = max(0.0, xe_new);
 
     // Real on-GPU Th-232 -> U-233 breeding & fissile burnup in liquid-fuel MSR (beta1.w > 0.5),
-    // scaled linearly by actual FLiBe salt density (rho_total - rho_argon)/1964 (ZERO 1250 kg/m^3 cliff)!
+    // sharing exact eval_cell_breed_burn_rates with reduce_neutronics_metrics (exact 1:1 accounting)!
     if (np.beta1.w > 0.5 && nc.comp.y > 0.0) {
-      let liq_f = select(1.0, clamp(max(0.0, fc.cons0.x - fc.cons1.z) / 1964.0, 0.0, 1.0), has_fluid);
-      let dn_breed = SIGMA_TH232_C_M2 * phi2 * (nc.comp.y * liq_f) * dt_bat;
-      let dn_burn = (np.xs1.w * phi2 * (nc.comp.x * liq_f)) * dt_bat;
+      let bb = eval_cell_breed_burn_rates(nc, fc, has_fluid);
+      let dn_breed = bb.x * dt_bat;
+      let dn_burn = bb.y * dt_bat;
       nc.comp.y = max(0.0, nc.comp.y - dn_breed);
       nc.comp.x = max(0.0, nc.comp.x + dn_breed - dn_burn);
     }
@@ -564,9 +580,10 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     peak_phi2 = max(peak_phi2, p2);
     xe_sum += nc.prec1.w;
     prec_sum += (nc.prec0.x + nc.prec0.y + nc.prec0.z + nc.prec0.w + nc.prec1.x + nc.prec1.y) * vol;
-    let liq_f_red = select(1.0, clamp(max(0.0, fc.cons0.x - fc.cons1.z) / 1964.0, 0.0, 1.0), np.beta1.w > 0.5 && np.lam1.w > 0.5);
-    breed_rate += SIGMA_TH232_C_M2 * p2 * (nc.comp.y * liq_f_red) * vol;
-    burn_rate += np.xs1.w * p2 * (nc.comp.x * liq_f_red) * vol;
+    let has_fluid_red = np.lam1.w > 0.5 && arrayLength(&fluid_cells) >= grid.dims.w;
+    let bb_red = eval_cell_breed_burn_rates(nc, fc, has_fluid_red);
+    breed_rate += bb_red.x * vol;
+    burn_rate += bb_red.y * vol;
 
     var leak1 = 0.0;
     var leak2 = 0.0;

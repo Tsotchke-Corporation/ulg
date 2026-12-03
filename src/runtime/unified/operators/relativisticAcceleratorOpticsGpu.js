@@ -28,6 +28,10 @@ export const CERN_RING_CONSTANTS = Object.freeze({
   circumferenceM: 26658.883,
   bendingRadiusM: 2803.95,
   pipeApertureM: 0.022,
+  nFodoCells: 248,
+  fodoCellLengthM: 26658.883 / 248,
+  quadLengthM: 3.10,
+  quadKNomM2: 0.0086,
   rfHarmonic: 35640,
   rfFreqHz: 400.789e6,
   alphaCompaction: 3.225e-4, // Exact LHC momentum compaction factor (gamma_tr = 55.7)
@@ -46,7 +50,9 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 8.089, // B = P / (0.299792458 * rho) = 6800 / (0.299792458 * 2803.95)
     cGammaMPerGeV3: 7.783e-18, // Exact proton C_gamma = 4*pi*r_p / (3 * m_p^3)
     vRfMV: 16.0,
+    quadLengthM: 3.10, // Real superconducting LHC arc quadrupole length (3.10 m)
     sigmaZM: 0.075,
+    sigmaDelta: 1.1e-4,
     nBunchParticles: 1.15e11,
     nBunches: 2808
   }),
@@ -59,7 +65,10 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 0.1243,
     cGammaMPerGeV3: 8.84627e-5, // Exact electron C_gamma -> U_0 = 8.846e-5 * 104.5^4 / 2803.95 = 3.76 GeV/turn!
     vRfMV: 4200.0, // LEP2 superconducting Nb cavities needed > 3.8 GV/turn!
-    sigmaZM: 0.012,
+    pipeApertureM: 0.065, // Real CERN LEP elliptical vacuum chamber half-aperture (131 x 70 mm vs LHC 44 mm!)
+    quadLengthM: 1.60, // Real normal-conducting LEP arc MQ quadrupole length (1.60 m)
+    sigmaZM: 0.015,
+    sigmaDelta: 1.4e-3,
     nBunchParticles: 4.0e11,
     nBunches: 8
   }),
@@ -72,7 +81,9 @@ export const ACCELERATOR_SPECIES = Object.freeze({
     bNomT: 8.089,
     cGammaMPerGeV3: 7.783e-18 * (82 ** 2) * Math.pow(0.938272 / 193.729, 4),
     vRfMV: 16.0,
+    quadLengthM: 3.10,
     sigmaZM: 0.075,
+    sigmaDelta: 1.1e-4,
     nBunchParticles: 7.0e7,
     nBunches: 592
   })
@@ -109,10 +120,30 @@ export function computeFodoTuneQ(nCells, lCell, lQuad, kEff) {
   const halfTr = 0.5 * (mCell[0] + mCell[3]);
   const isStable = Math.abs(halfTr) < 0.999999;
   const mu = Math.acos(Math.max(-1, Math.min(1, halfTr)));
+  // Exact periodic FODO horizontal dispersion D_x at the symmetric focusing-quad midpoint:
+  // solve (I - M_cell) * [D_x, D'_x]^T = d_cell for two unit-delta dipole kicks 0.5 * theta_cell at the mid-drifts!
+  let dispersionXM = 0.0;
+  if (isStable && nCells > 0) {
+    const thetaCell = (2.0 * Math.PI) / nCells;
+    const halfDrift = [1, 0.5 * lDrift, 0, 1];
+    const apply2 = (m, v) => [m[0] * v[0] + m[1] * v[1], m[2] * v[0] + m[3] * v[1]];
+    let dv = [0.0, 0.5 * thetaCell];
+    dv = apply2(halfDrift, dv);
+    dv = apply2(mDef, dv);
+    dv = apply2(halfDrift, dv);
+    dv[1] += 0.5 * thetaCell;
+    dv = apply2(halfDrift, dv);
+    dv = apply2(mHalfF, dv);
+    const det = (1.0 - mCell[0]) * (1.0 - mCell[3]) - mCell[1] * mCell[2];
+    if (Math.abs(det) > 1e-8) {
+      dispersionXM = Math.max(0.0, Math.min(20.0, ((1.0 - mCell[3]) * dv[0] + mCell[1] * dv[1]) / det));
+    }
+  }
   return {
     betatronTuneQ: isStable ? (nCells * mu) / (2.0 * Math.PI) : 0.0,
     phaseAdvanceDeg: (mu * 180.0) / Math.PI,
-    isStableLattice: isStable
+    isStableLattice: isStable,
+    dispersionXM
   };
 }
 
@@ -135,7 +166,7 @@ struct AccelParams {
   beam1: vec4<f32>,
   // x = n_bunch_particles, y = n_bunches, z = enable_aperture_loss (1/0), w = enable_rad_damping (1/0)
   beam2: vec4<f32>,
-  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = sc_soft2 (2*sigma_x*sigma_y), w = 0
+  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = sc_soft2 (2*sigma_x*sigma_y), w = dispersion_x_m (exact periodic FODO D_x!)
   ring2: vec4<f32>,
 };
 
@@ -303,28 +334,42 @@ fn track_6d_symplectic(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Exact Sands (1970) off-momentum synchrotron loss & Robinson's Sum Rule (J_x + J_y + J_eps = 1 + 1 + 2 = 4.000!):
-    // Symmetric transverse damping on BOTH (x, px) and (y, py) by exp(-0.5 * U / E0) -> eps_x, eps_y decay at exact exp(-U/E0) (J_x = J_y = 1.0)!
+    //   - Smooth average synchrotron loss + Point-4 RF restoration happen in dispersion-free straight sections (D_x = 0):
+    //     betatron coordinate x_beta = x - D_x * delta is invariant under deterministic RF kicks (x += D_x * rf_kick_det)!
+    //   - Stochastic discrete quantum photon emission (u_quant) happens inside the dispersive arc dipoles (D_x != 0):
+    //     delta += delta_quant WITHOUT shifting x -> genuine Sands horizontal quantum excitation forming the flat ribbon beam!
+    let d_x_per = max(0.0, ap.ring2.w);
+    var u_det_gev = 0.0;
+    var u_quant_gev = 0.0;
     var u_loss_gev = 0.0;
     if (rad_on && u0_gev > 0.0) {
       let e_fac = max(0.2, 1.0 + delta) * max(0.2, 1.0 + delta) * (1.0 + b_err) * (1.0 + b_err);
       let rn = rand_normal_approx(i * 1664525u + (ap.counts.w + t) * 1013904223u);
-      u_loss_gev = max(0.0, u0_gev * e_fac * (1.0 + q_sig * rn));
+      u_det_gev = max(0.0, u0_gev * e_fac);
+      u_quant_gev = u_det_gev * q_sig * rn;
+      u_loss_gev = max(0.0, u_det_gev + u_quant_gev);
       let damp_t = exp(-0.5 * clamp(u_loss_gev / e0_gev, 0.0, 0.30));
-      x *= damp_t;
+      let x_co = d_x_per * (delta - b_err);
+      x = x_co + (x - x_co) * damp_t;
       px *= damp_t;
       y *= damp_t;
       py *= damp_t;
     }
     last_rad_ev = u_loss_gev * 1.0e9;
 
-    var rf_kick = 0.0;
+    var rf_kick_det = 0.0;
     if (q_vrf_gev > 0.0) {
       let phase_rf = select(phi_s - k_rf * z, 3.14159265 - phi_s - k_rf * z, eta_slip >= 0.0);
-      rf_kick = (q_vrf_gev * sin(phase_rf) - u_loss_gev) / (beta_sq * e0_gev);
+      rf_kick_det = (q_vrf_gev * sin(phase_rf) - u_det_gev) / (beta_sq * e0_gev);
     } else {
-      rf_kick = -u_loss_gev / (beta_sq * e0_gev);
+      rf_kick_det = -u_det_gev / (beta_sq * e0_gev);
     }
-    delta = clamp(delta + rf_kick, -0.25, 0.25);
+    let delta_quant = -u_quant_gev / (beta_sq * e0_gev);
+    let delta_next = clamp(delta + rf_kick_det + delta_quant, -0.25, 0.25);
+    let applied_det = clamp(rf_kick_det, -0.25 - delta, 0.25 - delta);
+    // Point-4 RF straight section matching: preserve betatron amplitude across deterministic RF energy step!
+    x = x + d_x_per * applied_det;
+    delta = delta_next;
 
     turns += 1.0;
   }
@@ -427,6 +472,7 @@ export function buildMatched6DBeamInit({
   emittanceGeomM = 3.5e-10, // LHC normalized 2.5 um / gamma 7460 = 3.35e-10 m*rad
   betaStartM = 182.0,
   betaYStartM = 31.0,
+  dispersionXM = 0.0,
   sigmaZM = 0.075,
   sigmaDelta = 1.1e-4,
   seed = 1337
@@ -449,12 +495,13 @@ export function buildMatched6DBeamInit({
 
   for (let i = 0; i < count; i += 1) {
     const o = i * 12;
-    arr[o + 0] = sigX * randN();
+    const d0 = sigmaDelta * randN();
+    arr[o + 0] = sigX * randN() + dispersionXM * d0;
     arr[o + 1] = sigPx * randN();
     arr[o + 2] = sigY * randN();
     arr[o + 3] = sigPy * randN();
     arr[o + 4] = sigmaZM * randN();
-    arr[o + 5] = sigmaDelta * randN();
+    arr[o + 5] = d0;
     arr[o + 6] = (i / Math.max(1, count)) * CERN_RING_CONSTANTS.circumferenceM;
     arr[o + 7] = 1.0; // alive
     arr[o + 8] = 0.0; // turns
@@ -622,13 +669,18 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
       ? Math.max(1.0e-8, 2.0 * lastMetrics.sigmaXM * lastMetrics.sigmaYM)
       : 1.5e-7; // Beam-matched 2*sigma_x*sigma_y Gaussian core softening (LHC ~0.27 mm core)
 
+    const apertM = Number.isFinite(opts.pipeApertureM)
+      ? opts.pipeApertureM
+      : (Number.isFinite(sp.pipeApertureM) ? sp.pipeApertureM : CERN_RING_CONSTANTS.pipeApertureM);
+    const dispX = state.lastFodo.isStableLattice ? (state.lastFodo.dispersionXM || 0.0) : 0.0;
+
     f32.set([
       C, rho, lCell, lQuad,
-      kNom, bErr, CERN_RING_CONSTANTS.pipeApertureM, CERN_RING_CONSTANTS.alphaCompaction,
+      kNom, bErr, apertM, CERN_RING_CONSTANTS.alphaCompaction,
       gamma, sp.beamEnergyGeV, qVrfGeV, u0GeV,
       kRf, phiS, scCoeff, qSig,
       sp.nBunchParticles, sp.nBunches, (opts.enableApertureLoss ?? state.enableApertureLoss) ? 1.0 : 0.0, (opts.enableRadDamping ?? state.enableRadDamping) ? 1.0 : 0.0,
-      dsRingStepM, macroWeight, scSoft2, 0.0
+      dsRingStepM, macroWeight, scSoft2, dispX
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }

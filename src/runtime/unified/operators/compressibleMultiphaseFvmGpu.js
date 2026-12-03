@@ -9,7 +9,7 @@
 //   - Energy:   d(E_tot)/dt + div((E_tot + P)*u) = div(k*grad(T)) + q_vol + q_wall + q_rxn + rho*(g . u)
 //   - Species:  d(rho_s)/dt + div(rho_s * u) = R_stoich(T, rho_s)   (exact atomic mass conservation!)
 //
-// Strictly <= 4 storage buffers/stage (Apple Metal safe!), 4,352 B WG storage (<= 16,384 B),
+// Strictly <= 4 storage buffers/stage (Apple Metal safe!), 4,608 B WG storage (<= 16,384 B),
 // 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
@@ -28,7 +28,7 @@ ${UNIFIED_EOS_AND_CLOSURES_WGSL}
 struct FvmParams {
   // x = sub_dt (s), y = visc_pa_s, z = k_cond_w_mk, w = rxn_mode (0=none, 1=coal_comb, 2=zr_steam)
   p0: vec4<f32>,
-  // x = wall_bc_mask (bit0=closed_x, bit1=closed_y, bit2=closed_z, bit3=open_top_outflow),
+  // x = wall_bc_mask (bit0=closed_x, bit1=closed_y, bit2=closed_z, bit3=open_top_outflow, bit4=twin_loop_midplane, bit5=boiling_dnb),
   // y = hx_left_h_w_m3k (<0 uses p3.z), z = hx_right_h_w_m3k (<0 uses p3.z), w = outlet_p_pa
   p1: vec4<f32>,
   // x = velocity_cfl_cap, y = darcy_drag_s, z = pump_accel_y_ms2 (applied to aux.y >= 1.5 core cells), w = rxn_supply_kg_m3s
@@ -36,7 +36,8 @@ struct FvmParams {
   // x = hx_core_h_w_m3k (core HX on aux.y >= 1.5), y = hx_sink_temp_k, z = hx_h_w_m3k (port aux.y == 1.0), w = q_vol_scale (< 0 means 1.0)
   p3: vec4<f32>,
   // x = port1_mass_rate_kg_m3s (H2O open-port extraction/injection on aux.y in (0.5, 1.5)),
-  // y = port2_mass_rate_kg_m3s (H2O subcooled liquid feed on aux.y >= 1.5), z = feed_temp_k, w = reserved
+  // y = port2_mass_rate_kg_m3s (H2O subcooled liquid feed on aux.y >= 1.5), z = feed_temp_k,
+  // w = outlet_open_frac (top steam-header orifice open-area fraction in (0, 1]; <= 0 defaults to 1.0!)
   p4: vec4<f32>,
 };
 
@@ -190,7 +191,7 @@ fn rusanov_face_flux(
     let saltR = max(0.0, cR.cons0.x - cR.cons1.z);
     let k_neck = max(cL.aux.w, cR.aux.w);
     if (k_neck > 1.0 && saltL > 200.0 && saltR > 200.0) {
-      let k_stab = 0.10 * min(saltL, saltR) * 2386.0 * d_ax * d_ax / max(1e-6, dt);
+      let k_stab = 0.10 * min(saltL, saltR) * FLIBE_CP_DERIVED * d_ax * d_ax / max(1e-6, dt);
       k_eff = min(k_stab, max(k_th, k_neck));
     }
   }
@@ -282,14 +283,14 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cR = cells_in[iR];
       oR = cell_open_frac(iR, cR.prim.w);
     } else if ((bc_mask & 8u) != 0u && c0.aux.y > 0.5) {
-      // Subsonic Riemann pressure-regulated steam-drum header BC (Toro 2009):
-      // zero-gradient (rho, E) gives exact zero spurious flux at P == p_out, while boiling
-      // overpressure (P > p_out) drives genuine upward steam-water outflow into the drum!
+      // Subsonic/choked Riemann pressure-regulated steam-drum header BC (Toro 2009):
+      // zero-gradient (rho, E) gives exact zero spurious flux at P == p_out, while finite
+      // riser-pipe orifice area outlet_open_frac (fp.p4.w) naturally chokes extreme boiling excursions!
       let p_out = max(1000.0, fp.p1.w);
       cR.cons0 = vec4<f32>(c0.cons0.x, c0.cons0.y, max(0.0, c0.cons0.z), c0.cons0.w);
       cR.cons1 = c0.cons1;
       cR.prim = vec4<f32>(p_out, c0.prim.y, c0.prim.z, 1.0);
-      oR = 1.0;
+      oR = select(1.0, clamp(fp.p4.w, 0.005, 1.0), fp.p4.w > 0.0);
     } else if ((bc_mask & 2u) != 0u) {
       cR.cons0.z = -c0.cons0.z;
     } else if ((bc_mask & 8u) != 0u) {
@@ -358,7 +359,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fsi_q_w_m3 = f32(fsi_coup[idx].x) * 0.1;
   let q_scale = select(1.0, fp.p3.w, fp.p3.w >= 0.0);
   let eos_mode_c = u32(round(grid.mode_p.x));
-  let cp_fluid = select(select(1005.0, 2386.0, eos_mode_c == 2u), 4186.0, eos_mode_c == 0u);
+  let cp_fluid = select(select(1005.0, FLIBE_CP_DERIVED, eos_mode_c == 2u), 4186.0, eos_mode_c == 0u);
   let rho_cp_est = max(1.0e3, cons0_n.x * cp_fluid);
 
   // Split HX channels cleanly (translation-invariant grid midpoint ix < nx/2, zero world-origin anchor!):
@@ -376,6 +377,12 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       hx_h_eff = max(0.0, fp.p3.z);
     }
   }
+  // Physical Departure from Nucleate Boiling (DNB / CHF) enabled explicitly by wall_bc_mask bit 5 (32u):
+  // dry steam (x > 0.65) transfers ~12% as much convective heat as boiling liquid water (0 effect on nominal x=18%!).
+  if (eos_mode_c == 0u && (bc_mask & 32u) != 0u) {
+    let dnb_fac = mix(1.0, 0.12, smoothstep(0.65, 0.98, c0.prim.z));
+    hx_h_eff = hx_h_eff * dnb_fac;
+  }
   let hx_rate = hx_h_eff / rho_cp_est;
   let hx_relax = 1.0 - exp(-min(40.0, hx_rate * dt));
   let hx_de = rho_cp_est * hx_relax * (fp.p3.y - c0.prim.y);
@@ -389,17 +396,18 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     let in_firebox = c0.aux.w > 0.5;
     let allow_rxn = in_firebox || (eos_mode_c == 1u);
     // Strict mass-conserving firebox ashpan-to-chimney flue exchange & coal stoker feed:
-    //   1) Flue CO2 vents up the Kylchap chimney at residence rate 1.35/s, replaced 1:1 by fresh O2/N2 draft
+    //   1) Flue CO2 vents up the Kylchap chimney at forced blastpipe turnover rate 6.0/s, replaced 1:1 by fresh O2/N2 draft
     //      so sum(C + O2/air + CO2) <= cons0.x ALWAYS holds!
     //   2) Coal stoker adds solid C into BOTH cons0.x (total mass) AND cons1.y (C species) + sensible enthalpy.
     if (in_firebox) {
-      let vent_f = 1.0 - exp(-min(20.0, 1.35 * dt));
+      // Forced Kylchap blastpipe flue-gas turnover (6.0/s matches ~24 MWth stoichiometric air/CO2 draft on 5 m^2 grate!)
+      let vent_f = 1.0 - exp(-min(20.0, 6.0 * dt));
       let dm_co2_out = max(0.0, cons1_n.w) * vent_f;
       cons1_n.w = max(0.0, cons1_n.w - dm_co2_out);
       cons1_n.z = max(0.0, cons1_n.z + dm_co2_out);
       if (fp.p2.w > 0.0) {
-        // Real grate coal-bed headroom (0.25 kg/m^3 reactive char bed, independent of hot gas density!)
-        let c_headroom = max(0.0, 0.25 - cons1_n.y);
+        // Real grate coal-bed headroom (0.50 kg/m^3 reactive char bed, independent of hot gas density!)
+        let c_headroom = max(0.0, 0.50 - cons1_n.y);
         let dm_c_add = min(fp.p2.w * dt, c_headroom);
         cons0_n.x = cons0_n.x + dm_c_add;
         cons1_n.y = cons1_n.y + dm_c_add;
@@ -411,7 +419,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       //   1 / k_eff = 1 / k_chem(T) + 1 / k_diff(T)
       // Zero reaction at cold 300 K; unconditionally stable diffusion-controlled Zone III across ALL cruise/high fire regimes!
       let k_chem = 1.2e5 * exp(-11500.0 / max(300.0, t_cur));
-      let k_diff = 6.5 * sqrt(max(0.2, t_cur / 1500.0));
+      let k_diff = 14.0 * sqrt(max(0.2, t_cur / 1500.0));
       let k_arr = (k_chem * k_diff) / max(1e-6, k_chem + k_diff);
       let avail_c = max(0.0, cons1_n.y);
       let avail_o2 = max(0.0, cons1_n.z);
@@ -424,15 +432,15 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cons1_n.x = cons1_n.x + dm_c * 32.79e6;
     }
     // Physical flue convective residence loss (actual rho*cv, ZERO arbitrary 140 floor!) + Stefan-Boltzmann T^4
-    // radiation to surrounding water legs + smooth open-system atmospheric chimney/ashpan draft pressure equalization!
+    // radiation to surrounding Belpaire water legs & firetubes + open-system atmospheric chimney/ashpan draft!
     if (in_firebox) {
       let cp_g = 717.5;
       let rho_cp_g = max(10.0, cons0_n.x * cp_g);
-      let fb_relax = 1.0 - exp(-min(20.0, 0.38 * dt));
+      let fb_relax = 1.0 - exp(-min(20.0, 0.65 * dt));
       let t_amb = max(250.0, grid.mode_p.z);
       let t2_c = t_cur * t_cur;
       let t2_a = t_amb * t_amb;
-      let q_rad_fb = 3.5e-8 * max(0.0, t2_c * t2_c - t2_a * t2_a);
+      let q_rad_fb = 4.2e-7 * max(0.0, t2_c * t2_c - t2_a * t2_a);
       cons1_n.x = max(cons0_n.x * 5.0e3, cons1_n.x + rho_cp_g * fb_relax * (t_amb - t_cur) - q_rad_fb * dt);
       let p_atm = max(1000.0, grid.mode_p.y);
       let rho_fluid = max(0.05, cons0_n.x - cons1_n.y);
@@ -524,12 +532,12 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Cooperative @workgroup_size(64) exact global fluid conservation, thermodynamic & max wave-speed reduction
-// Workgroup storage = (4 * 16 + 4) * 64 B = 4,352 B <= 16,384 B (Apple Metal safe).
+// Workgroup storage = (4 * 16 + 8) * 64 B = 4,608 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // mass, energy, sum_P, max_P
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // sum_T, max_T, sum_phase, total_species2 (H2/CO2)
 var<workgroup> sh_m2: array<vec4<f32>, 64>; // hx_sum_T, hx_sum_phase, hx_weight_sum, lower_zone_mass
 var<workgroup> sh_m3: array<vec4<f32>, 64>; // hx_sum_P, rxn_sum_T, rxn_weight_sum, liq_cell_cnt
-var<workgroup> sh_mw: array<f32, 64>;       // max(|u| + c_sound) live physical Rusanov wave speed!
+var<workgroup> sh_mw: array<vec2<f32>, 64>; // x = max(|u| + c_sound), y = exact firebox CO2 chimney vent rate (kg/s)
 
 @compute @workgroup_size(64)
 fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -538,6 +546,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let nx = grid.dims.x;
   let ny = grid.dims.y;
   let vol = grid.spacing_g.x * grid.spacing_g.y * grid.spacing_g.z;
+  let p_atm = max(1000.0, grid.mode_p.y);
 
   var mass = 0.0;
   var energy = 0.0;
@@ -556,6 +565,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var liq_cnt = 0.0;
   var low_mass = 0.0;
   var max_wave = 0.0;
+  var rxn_co2_vent = 0.0;
   let y_split = max(1u, ny / 3u);
 
   for (var i = lidx; i < n_cells; i = i + 64u) {
@@ -585,6 +595,9 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (c.aux.w > 0.5) {
       rxn_t = rxn_t + c.prim.y;
       rxn_w = rxn_w + 1.0;
+      // Exact firebox chimney CO2 export rate: 6.0/s forced Kylchap flue exchange + live overpressure relief draft!
+      let k_relief = select(0.0, 3.0 * (1.0 - p_atm / max(1000.0, c.prim.x)), c.prim.x > p_atm + 50.0);
+      rxn_co2_vent = rxn_co2_vent + c.cons1.w * vol * (6.0 + k_relief);
     }
     if (c.cons0.x > 100.0 && c.prim.z < 0.5) {
       liq_cnt = liq_cnt + 1.0;
@@ -599,7 +612,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_m1[lidx] = vec4<f32>(sum_t, max_t, sum_ph, tot_s2);
   sh_m2[lidx] = vec4<f32>(hx_t, hx_ph, hx_w, low_mass);
   sh_m3[lidx] = vec4<f32>(hx_p, rxn_t, rxn_w, liq_cnt);
-  sh_mw[lidx] = max_wave;
+  sh_mw[lidx] = vec2<f32>(max_wave, rxn_co2_vent);
   workgroupBarrier();
 
   var stride = 32u;
@@ -613,7 +626,8 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_m1[lidx] = vec4<f32>(a1.x + b1.x, max(a1.y, b1.y), a1.z + b1.z, a1.w + b1.w);
       sh_m2[lidx] = a2 + b2;
       sh_m3[lidx] = sh_m3[lidx] + sh_m3[lidx + stride];
-      sh_mw[lidx] = max(sh_mw[lidx], sh_mw[lidx + stride]);
+      let aw = sh_mw[lidx]; let bw = sh_mw[lidx + stride];
+      sh_mw[lidx] = vec2<f32>(max(aw.x, bw.x), aw.y + bw.y);
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -626,7 +640,7 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[0] = vec4<f32>(sh_m0[0].x, sh_m0[0].y, sh_m0[0].z * inv_n, sh_m0[0].w);
     metrics_out[1] = vec4<f32>(sh_m1[0].x * inv_n, sh_m1[0].y, sh_m1[0].z * inv_n, sh_m1[0].w);
     metrics_out[2] = vec4<f32>(sh_m2[0].x * inv_hw, sh_m2[0].y * inv_hw, sh_m2[0].w / max(1e-6, sh_m0[0].x), sh_m3[0].x * inv_hw);
-    metrics_out[3] = vec4<f32>(sh_m3[0].y * inv_rw, sh_m3[0].z, sh_m3[0].w, sh_mw[0]);
+    metrics_out[3] = vec4<f32>(sh_m3[0].y * inv_rw, sh_mw[0].y, sh_m3[0].w, sh_mw[0].x);
   }
 }
 `;
@@ -637,11 +651,12 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   viscosityPaS = 0.002,
   thermalCondWMK = 0.60,
   reactionMode = 0, // 0=none, 1=coal_comb, 2=zr_steam
-  wallBcMask = 7,   // bits: 1=closed_x, 2=closed_y, 4=closed_z, 8=open_top_outflow
+  wallBcMask = 7,   // bits: 1=closed_x, 2=closed_y, 4=closed_z, 8=open_top_outflow, 16=twin_loop_midplane, 32=boiling_dnb
   cflAcousticCap = 360.0,
   darcyDragS = 800.0,
   substeps = 4,
-  outletPressurePa = 101325.0
+  outletPressurePa = 101325.0,
+  outletOpenFrac = 1.0
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-fvm-wgsl`, code: FVM_COMPUTE_WGSL });
@@ -724,6 +739,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     lowerThirdMassFrac: 0,
     hxZoneMeanPressurePa: 0,
     fireboxMeanTempK: 0,
+    fireboxCo2VentRateKgS: 0,
     liquidCellCount: 0,
     maxWaveSpeedMs: 0
   };
@@ -748,7 +764,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     qVolScale: 1.0,
     port1MassRateKgM3S: 0.0,
     port2MassRateKgM3S: 0.0,
-    feedTempK: 320.0
+    feedTempK: 320.0,
+    outletOpenFrac
   };
 
   function prepareStep(w, dtS, opts = {}) {
@@ -793,7 +810,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       opts.port1MassRateKgM3S ?? state.port1MassRateKgM3S,
       opts.port2MassRateKgM3S ?? state.port2MassRateKgM3S,
       opts.feedTempK ?? state.feedTempK,
-      0.0
+      opts.outletOpenFrac ?? state.outletOpenFrac
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }
@@ -839,6 +856,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
             lowerThirdMassFrac: f[10],
             hxZoneMeanPressurePa: f[11],
             fireboxMeanTempK: f[12],
+            fireboxCo2VentRateKgS: f[13],
             liquidCellCount: Math.round(f[14]),
             maxWaveSpeedMs: f[15]
           };

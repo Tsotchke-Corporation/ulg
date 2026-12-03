@@ -251,7 +251,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
           const rhoGas = Math.max(0.15, p / (287.0 * t));
           // Exact species mass budget: gas density s1 = P/(R*T) gives EXACT 1.01325 bar even when cold,
           // while solid grate coal s0 adds to total rho without phantom gas partial pressure!
-          s0 = coldInit ? 0.18 : 0.012;
+          s0 = coldInit ? 0.18 : 0.28;
           s1 = rhoGas;
           s2 = 0.0;
           rho = s0 + s1;
@@ -314,7 +314,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   lawGraph.registerOperator(fvmOp);
 
   const baseCoalRate = Math.max(0.1, params.coalStokerFrac * (0.25 + 0.75 * params.damperFrac));
-  const refCoalBurnKgS = Math.max(1e-4, baseCoalRate * 0.015 * Math.max(0.5, fireboxVolM3));
+  // Real SNCF 242 A 1 Chapelon 5.0 m^2 grate firing (~0.28 kg/(m^3*s) across the live 3D firebox volume -> ~2,200 kg/h = ~20 MWth!)
+  const refCoalBurnKgS = Math.max(1e-4, baseCoalRate * 0.28 * Math.max(0.5, fireboxVolM3));
   let speedMs = params.initialSpeedKmh / 3.6;
   let wheelAngleRad = 0;
   let boilerWaterLevelFrac = params.initialWaterLevelFrac;
@@ -774,7 +775,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const steamDrawKgS = ignited ? Math.max(0, lastTel.steamFlowKgS || 0) : 0.0;
     const feedWaterKgS = (!coldInit && tenderWaterKg > 1.0) ? Math.max(0, params.injectorFrac * 7.5) : 0.0;
     fvmOp.setParams({
-      rxnSupplyKgM3S: coalRateLive * 0.015,
+      rxnSupplyKgM3S: coalRateLive * 0.28,
       qVolScale: ignited ? lastLiveCombScale : 0.0,
       hxSinkTempK: 482.0,
       hxHWM3K: ignited ? (Math.max(0.08, params.regulatorFrac) * 6.5e5 + valveVent) : 0.0,
@@ -807,13 +808,14 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
 
     // Update fireboxTempK & CO2 synthesis strictly from live GPU FVM readback (exact mass-conserving chimney balance:
-    // dM_CO2/dt_prod = dM_CO2/dt_net + 1.35 * M_CO2_resident -> strictly 0 at 300 K, steady > 0 while burning!)
+    // dM_CO2/dt_prod = dM_CO2/dt_net + fireboxCo2VentRateKgS matching Op 1 6.0/s flue draft + overpressure chimney relief!)
     if (fTel.hasReadback && doRead) {
       if (fTel.fireboxMeanTempK > 200.0) fireboxTempK = fTel.fireboxMeanTempK;
       const curCo2 = Math.max(0, fTel.totalSpecies2Kg);
       const dtRead = Math.max(1e-4, elapsedSinceCo2ReadS);
       const dCo2NetRate = (curCo2 - prevGpuCo2Kg) / dtRead;
-      const liveCo2RateKgS = curCo2 > 1e-7 ? Math.max(0.0, dCo2NetRate + curCo2 * 1.35) : 0.0;
+      const gpuVentRate = Number.isFinite(fTel.fireboxCo2VentRateKgS) ? Math.max(0.0, fTel.fireboxCo2VentRateKgS) : (curCo2 * 6.0);
+      const liveCo2RateKgS = curCo2 > 1e-7 ? Math.max(0.0, dCo2NetRate + gpuVentRate) : 0.0;
       lastCo2RateKgS = liveCo2RateKgS;
       const liveCoalKgS = liveCo2RateKgS * (12.011 / 44.009);
       lastLiveCombScale = Math.max(0.0, Math.min(2.0, liveCoalKgS / refCoalBurnKgS));

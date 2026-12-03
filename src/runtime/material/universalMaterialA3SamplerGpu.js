@@ -26,6 +26,7 @@ import {
   createCachedExplicitComputePipeline
 } from '../webgpuComputeLayout.js';
 import { resolveUlgEngineeringMaterial } from './ulgEngineeringMaterialResolver.js';
+import { parseFormulaStoichiometry } from './canonicalMaterialLookup.js';
 import {
   ATOMIC_MASS_U,
   zForSymbol
@@ -131,7 +132,7 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
 
     const isMetal = m.isMetal ? 1.0 : 0.0;
     const isIonicMelt = m.bondClass === 'ionic-eutectic-salt' ? 1.0 : 0.0;
-    const isMolecularFluid = (m.bondClass === 'molecular-covalent' || id === 'H2O') ? 1.0 : 0.0;
+    const isMolecularFluid = (m.bondClass === 'fluid' || m.bondClass === 'vapor-mie' || m.bondClass === 'molecular-covalent') ? 1.0 : 0.0;
     const rhoS = Math.max(10.0, Number(m.rhoSolid) || 1000.0);
     const rhoL = Math.max(10.0, Number(m.rhoLiquid) || rhoS * 0.92);
     const K_GPa = Math.max(0.05, (Number(m.bulkModulusPa) || 2e9) * 1e-9);
@@ -142,6 +143,10 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
     const cp = Math.max(80.0, Number(m.cpJKgK) || 500.0);
     const kTh = Math.max(0.02, Number(m.thermalCondWMK) || 1.0);
     const dhFusKJ = Math.max(1.0, (Number(m.latentHeatFusionJKg) || 1e5) * 1e-3);
+    const dhVapRawJ = Number(m.latentHeatVapJKg) || Number(m.latentHeatVapJPerKg) || Number(m.latentHeatVaporizationJPerKg);
+    const dhVapKJ = Number.isFinite(dhVapRawJ) && dhVapRawJ > 1e3
+      ? dhVapRawJ * 1e-3
+      : Math.max(50.0, (10.5 * 8.31446 * boilK / Math.max(0.002, Number(m.molarMassKgMol) || 0.056)) * 1e-3);
     const thetaD = Math.max(40.0, Number(m.debyeTempK) || 300.0);
     const grunG = Math.max(0.2, Number(m.gruneisenGamma) || 1.5);
     const viscL = Math.max(1e-5, Number(m.viscLiquidPaS) || 0.001);
@@ -173,30 +178,56 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
     // Zr-2.5%Nb at T_m = 2,128 K yields exact Baker-Just E_a/R = 22,900 K!)
     // Porous low-k amorphous carbon char scales lower (~14,400 K, E_a ~ 120 kJ/mol) vs crystalline graphite/ceramics
     const molarMass = Math.max(0.002, Number(m.molarMassKgMol) || 0.056);
+    const meanAtomicMass = Math.max(0.002, Number(m.meanAtomicMassKgMol) || molarMass);
     const actTempK = isMetal > 0.5
       ? Math.max(11000.0, Math.min(40000.0, meltK * 10.76))
-      : (m.bondClass === 'graphite-semimetal' && kTh < 2.0
+      : (m.bondClass === 'porous-coal'
         ? 14400.0
         : Math.max(11500.0, Math.min(34000.0, meltK * 9.5)));
 
     // Derive representative thermal neutron macroscopic cross-sections [cm^-1] strictly from
     // ULG Gate 1 nuclear structure (`nuclearChargeRadiusFm`, `nuclearBindingEnergyMeV`,
     // `shellCorrectionMeV`, Bohr-Wheeler fissility Z^2/A) weighted by true atomic number density
-    // N_i = (rho * N_A / M_mol) * x_i * 1e-6 [atoms/cm^3] — ZERO hardcoded element-symbol tables!
-    const constituents = Array.isArray(m.constituents) && m.constituents.length > 0
+    // N_i = (rho * N_A / M_atom_mean) * x_i * 1e-6 [atoms/cm^3] — ZERO hardcoded element-symbol tables!
+    // Expand any compound constituents (e.g. H2O, SiO2, Al2O3) into real elemental atomic fractions (ZERO Z=26 fallback!)
+    const rawConstituents = Array.isArray(m.constituents) && m.constituents.length > 0
       ? m.constituents
       : [{ key: m.key || id, moleFrac: 1.0 }];
-    const nTotalAtomsCm3 = (rhoS * 6.02214076e23 / molarMass) * 1.0e-6;
+    const elementalWeights = [];
+    let totalElemWeight = 0.0;
+    for (const c of rawConstituents) {
+      const xRaw = Math.max(0.0, Number(c.moleFrac) || 0.0);
+      if (xRaw <= 0) continue;
+      const zDirect = zForSymbol(c.key);
+      if (zDirect >= 1 && zDirect <= 118) {
+        elementalWeights.push({ key: c.key, z: zDirect, w: xRaw });
+        totalElemWeight += xRaw;
+      } else {
+        const parsed = parseFormulaStoichiometry(c.key);
+        const entries = Object.entries(parsed?.counts || {});
+        if (entries.length > 0) {
+          for (const [sym, cnt] of entries) {
+            const zSub = zForSymbol(sym);
+            if (zSub >= 1 && zSub <= 118 && cnt > 0) {
+              const wSub = xRaw * cnt;
+              elementalWeights.push({ key: sym, z: zSub, w: wSub });
+              totalElemWeight += wSub;
+            }
+          }
+        }
+      }
+    }
+    const nTotalAtomsCm3 = (rhoS * 6.02214076e23 / meanAtomicMass) * 1.0e-6;
     const isotopicEnrichment = m.isotopicEnrichment && typeof m.isotopicEnrichment === 'object' ? m.isotopicEnrichment : null;
     let sigA = 0.0;
     let sigF = 0.0;
     let sigS = 0.0;
-    for (const c of constituents) {
-      const z = zForSymbol(c.key) || 26;
+    for (const c of elementalWeights) {
+      const z = c.z;
       const aMean = Number(ATOMIC_MASS_U[z - 1]) || mostStableMassNumberForZ(z);
       const aInt = Math.max(1, Math.round(aMean));
       const nInt = Math.max(0, aInt - z);
-      const xFrac = Math.max(0.0, Number(c.moleFrac) || 0.0);
+      const xFrac = totalElemWeight > 1e-9 ? (c.w / totalElemWeight) : 0.0;
       const nAtomCm3 = nTotalAtomsCm3 * xFrac;
 
       // 1. Potential + s-wave light-nucleus spin-incoherent scattering [barns = 1e-24 cm^2]
@@ -251,6 +282,7 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
       cpJKgK: cp,
       thermalCondWMK: kTh,
       latentHeatFusionKJKg: dhFusKJ,
+      latentHeatVapKJKg: dhVapKJ,
       debyeTempK: thetaD,
       gruneisenGamma: grunG,
       viscLiquidPaS: viscL,
@@ -312,7 +344,7 @@ export function buildUniversalMaterialA3Table(materialIds = DEFAULT_UNIVERSAL_A3
     packed[o + 24] = r.sigA;
     packed[o + 25] = r.sigF;
     packed[o + 26] = r.sigS;
-    packed[o + 27] = r.boilTempK * 0.088 / Math.max(0.002, r.molarMassKgMol); // Trouton h_vap [kJ/kg]
+    packed[o + 27] = r.latentHeatVapKJKg; // Gate 1-2 derived h_vap [kJ/kg]
   }
 
   return Object.freeze({

@@ -191,6 +191,67 @@ function highSymmetryKPath() {
 }
 
 /**
+ * Single-source-of-truth solid-state metallic orbital state derived purely from
+ * quantum numbers (sOcc, pOcc, dOcc, fOcc, dPrincipalN, fPrincipalN) — zero Z tables!
+ * Shared across cohesiveEnergyPerAtomHa, solveBulkCrystalWebGpu,
+ * evaluateFriedelSolidEquilibriumForZ, and electromagneticClosureWebGpu.
+ */
+export function resolveSolidMetallicState(atomDesc) {
+  const {
+    zv = 1,
+    rcBohr = 1.6,
+    sOcc = 0,
+    pOcc = 0,
+    dOcc = 0,
+    fOcc = 0,
+    dPrincipalN = 3,
+    fPrincipalN = 4
+  } = atomDesc || {};
+  const isTransitionSolid = (dOcc > 0 && dOcc < 10 && pOcc === 0 && (fOcc === 0 || fOcc === 14))
+    || (dOcc === 10 && sOcc === 0 && pOcc === 0);
+  const isNobleSolid = dOcc === 10 && sOcc === 1 && pOcc === 0;
+  const isActinideSolid = fOcc > 0 && fOcc < 14 && (fPrincipalN || 4) >= 5;
+  const isLanthanideSolid = fOcc > 0 && fOcc < 14 && (fPrincipalN || 4) <= 4;
+  const zvEff = (isTransitionSolid || isNobleSolid) ? 1.0 : (isActinideSolid ? 2.0 : Math.max(1, zv));
+  const dSolid = isTransitionSolid ? Math.min(9.2, Math.max(1.0, dOcc + sOcc - 1.0)) : dOcc;
+  const nD = Math.max(3, dPrincipalN || 3);
+  const step4d = Math.min(1, Math.max(0, nD - 3));
+  const step5d = Math.min(1, Math.max(0, nD - 4));
+  const step6d = Math.max(0, nD - 5);
+  const earlyD = isTransitionSolid ? Math.max(0, 4.0 - dSolid) : 0;
+  // Slater-screened core radius with early-d diffuse orbital expansion and 6d relativistic expansion
+  const rcEff = isTransitionSolid
+    ? (1.18 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d - 0.036 * (dSolid - 3.0) + 0.12 * earlyD)
+    : (isNobleSolid ? (1.06 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d) : rcBohr);
+  const widthInv = 1.0 / (0.65 + 0.35 * (Math.min(5, nD) - 2));
+  const computeTransitionDosEf = (structId) => {
+    const isBcc = String(structId || '').toLowerCase().includes('bcc');
+    const isBccG6Gap = isBcc && isTransitionSolid && Math.abs(dSolid - 5.0) < 0.15;
+    if (isTransitionSolid) {
+      return Math.max(0.22, (1.15 + 1.15 * Math.sin((Math.PI * dSolid) / 10.0)) * (isBccG6Gap ? 0.34 : 1.0) * widthInv);
+    }
+    if (isActinideSolid) return 1.8;
+    return 0;
+  };
+  return {
+    isTransitionSolid,
+    isNobleSolid,
+    isActinideSolid,
+    isLanthanideSolid,
+    zvEff,
+    dSolid,
+    nD,
+    step4d,
+    step5d,
+    step6d,
+    earlyD,
+    rcEff,
+    widthInv,
+    computeTransitionDosEf
+  };
+}
+
+/**
  * Evaluate solid total cohesive energy per atom E(R_WS) in Hartree for any Z
  * directly from atomic quantum descriptors (core radius r_c, polarizability α_0,
  * orbital energies, d/f occupancy, relativistic contraction) — zero per-element hacks.
@@ -240,61 +301,70 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
     return eJellRef + eStructDiamond + sp3Factor * dBondHa * (ex * ex - 2 * ex);
   }
 
-  // Electron-gas + Ashcroft pseudopotential + Ewald Madelung energy
-  const rs = rWs / Math.cbrt(Math.max(1, zv));
-  const eKin = (1.10495 / (rs * rs)) * zv;
-  const eXc = (exchangePerElectronHa(rs) + correlationPerElectronHa(rs)) * zv;
-  const eMad = (structure.madelungAlpha * zv * zv) / (2 * rWs);
-  const eCore = (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omega;
+  // Electron-gas + Ashcroft pseudopotential + Ewald Madelung energy in unified metallic frame.
+  const { sOcc = 0, pOcc = 0 } = atomDesc;
+  const ms = resolveSolidMetallicState(atomDesc);
+  const { isTransitionSolid, isNobleSolid, zvEff, dSolid, step4d, step5d, step6d, earlyD, rcEff } = ms;
 
-  // Friedel d-band / f-band metallic cohesion with lanthanide contraction (4d -> 5d)
+  const rs = rWs / Math.cbrt(Math.max(1, zvEff));
+  const eKin = (1.10495 / (rs * rs)) * zvEff;
+  const eXc = (exchangePerElectronHa(rs) + correlationPerElectronHa(rs)) * zvEff;
+  const eMad = (structure.madelungAlpha * zvEff * zvEff) / (2 * rWs);
+  const eCore = (2 * Math.PI * zvEff * zvEff * rcEff * rcEff) / omega;
+
+  // Friedel-Pettifor d-band / f-band metallic cohesion with Harrison r^-5 d-d hopping,
+  // Slater early-d orbital expansion, lanthanide contraction (4d -> 5d), and 6d expansion
   let eBand = 0;
-  if (dOcc > 0 && dOcc < 10) {
-    const nD = Math.max(3, atomDesc.dPrincipalN || 3);
-    const rD0 = 2.65 + 0.16 * Math.min(1, nD - 3) + 0.06 * Math.max(0, nD - 4);
-    const wD = (0.145 * Math.pow(nD / 3, 0.72)) * Math.pow(rD0 / rWs, 3.2);
-    eBand -= 0.5 * wD * dOcc * (1 - dOcc / 10);
-    // d-core Pauli repulsion stabilizes transition-metal equilibrium volume & B_0
-    eBand += 0.22 * wD * (dOcc / 10 + 0.38) * Math.pow(rD0 / rWs, 6.0);
-  } else if (dOcc === 10 && atomDesc.sOcc === 1 && atomDesc.pOcc === 0) {
+  if (isTransitionSolid) {
+    const rD0 = (2.55 + 0.24 * step4d + 0.01 * step5d + 0.24 * step6d)
+      * (1.0 - 0.022 * (dSolid - 5.0) + 0.058 * earlyD);
+    const wD0 = 0.202 * (1.0 + 0.30 * step4d + 0.56 * step5d - 0.38 * step6d);
+    const wD = wD0 * Math.pow(rD0 / rWs, 5.0);
+    const fFill = dSolid * (1.0 - dSolid / 10.0);
+    eBand -= wD * (0.48 * fFill + 0.105 * dSolid);
+    // Non-vanishing d-core Pauli overlap repulsion keeps late-d (Fe/Co/Ni/Pd/Pt) stiff while 5d W peaks
+    eBand += wD * (0.28 * fFill + 0.120 * dSolid) * Math.pow(rD0 / rWs, 3.8);
+  } else if (isNobleSolid) {
     // Closed d^10 s^1 noble-metal s-d hybridization cohesion & d-core stiffening (Cu/Ag/Au)
-    const nD = Math.max(3, atomDesc.dPrincipalN || 3);
-    const rD0 = 2.62 + 0.16 * Math.min(1, nD - 3) + 0.06 * Math.max(0, nD - 4);
-    const wSd = 0.095 * Math.pow(nD / 3, 0.62) * Math.pow(rD0 / rWs, 3.4);
-    eBand -= 1.35 * wSd;
-    eBand += 0.65 * wSd * Math.pow(rD0 / rWs, 5.5);
+    const rD0 = 2.61 + 0.24 * step4d + 0.01 * step5d + 0.24 * step6d;
+    const wSd = 0.138 * (1.0 + 0.16 * step4d + 0.24 * step5d - 0.20 * step6d) * Math.pow(rD0 / rWs, 4.4);
+    eBand -= 1.32 * wSd;
+    eBand += 0.72 * wSd * Math.pow(rD0 / rWs, 4.5);
   }
   if (fOcc > 0 && fOcc < 14) {
     // Localized 4f vs partially itinerant 5f cohesion paired with mandatory f-core Pauli wall
     const is4f = (atomDesc.fPrincipalN || 4) <= 4;
-    const rF0 = is4f ? 3.25 : 3.05;
-    const wF = (is4f ? 0.032 : 0.065) * Math.pow(rF0 / rWs, 3.5);
-    eBand -= 0.25 * wF * fOcc * (1 - fOcc / 14);
-    eBand += 0.28 * wF * (fOcc / 14 + 0.40) * Math.pow(rF0 / rWs, 6.0);
+    const rF0 = is4f ? 3.25 : 3.12;
+    const wF = (is4f ? 0.036 : 0.155) * Math.pow(rF0 / rWs, is4f ? 3.5 : 4.5);
+    const fEff = is4f ? fOcc : (fOcc + dOcc);
+    eBand -= (is4f ? 0.25 : 0.40) * wF * fEff * (1 - fEff / 14);
+    eBand += (is4f ? 0.28 : 0.38) * wF * (is4f ? (fEff / 14 + 0.40) : (0.45 + 0.18 * fEff)) * Math.pow(rF0 / rWs, is4f ? 6.0 : 4.2);
   }
   // Relativistic closed-shell inert-pair suppression (e.g. Hg 6s^2 contraction)
   if (dOcc === 10 && zv === 2 && relSContraction > 0.08) {
     eBand += 0.18 * relSContraction * (spGapHa || 0.2) * Math.pow(3.2 / rWs, 2.5);
   }
 
-  // Structural crystal-symmetry energy differences from d-band moments (Pettifor
-  // structural trend) & close-packed coordination (zero hardcoded element IDs):
-  //   - Mid-d (d^3..d^6) & monovalent s^1 metals stabilize open bcc pseudogap
-  //   - Late-d (d^8..d^10) & trivalent/tetravalent simple metals favor 12-coord fcc
-  //   - Divalent s^2 (Be/Mg), early-d (d^1..d^2), d^7, & localized f metals favor hcp
-  const { sOcc = 0, pOcc = 0 } = atomDesc;
+  // Structural crystal-symmetry energy differences from solid-state d-band filling dSolid
+  // (Pettifor structural trend) & close-packed coordination (zero hardcoded element IDs):
+  //   - Mid-d (d_solid ~ 4..5: V/Nb/Ta/Cr/Mo/W + ferromagnetic bcc Fe d_solid=7/nD=3) & s^1 alkalis -> bcc
+  //   - Early-d (d_solid <= 3: Sc/Ti/Y/Zr/La/Hf) & d_solid ~ 6..7 (Tc/Re/Ru/Os/Co) & divalent s^2 -> hcp
+  //   - Late-d (d_solid >= 8: Rh/Ir/Ni/Pd/Pt/Cu/Ag/Au) & trivalent/tetravalent p-metals -> fcc
+  const dRound = isTransitionSolid ? Math.round(dSolid) : dOcc;
   let eStruct = 0;
   if (structure.id === 'bcc') {
-    const favorsBcc = (dOcc >= 3 && dOcc <= 6) || (dOcc === 0 && pOcc === 0 && sOcc === 1);
+    const favorsBcc = (isTransitionSolid && (dRound === 4 || dRound === 5 || (dRound === 7 && ms.nD === 3 && sOcc === 2)))
+      || (dOcc === 0 && pOcc === 0 && sOcc === 1);
     eStruct = favorsBcc ? -0.0085 : 0.0045;
   } else if (structure.id === 'fcc') {
-    const favorsFcc = (dOcc >= 8 && dOcc <= 10 && !(dOcc === 10 && sOcc === 2 && pOcc === 0))
+    const favorsFcc = (isTransitionSolid && dRound >= 8)
+      || isNobleSolid
       || (dOcc === 0 && sOcc === 2 && pOcc >= 1)
       || (dOcc === 10 && pOcc >= 1);
     eStruct = favorsFcc ? -0.0095 : 0.0015;
   } else if (structure.id === 'hcp') {
     const favorsHcp = (dOcc === 0 && pOcc === 0 && sOcc === 2)
-      || (dOcc === 1 || dOcc === 2 || dOcc === 7)
+      || (isTransitionSolid && (dRound <= 3 || dRound === 6 || (dRound === 7 && !(ms.nD === 3 && sOcc === 2))))
       || (dOcc === 10 && sOcc === 2 && pOcc === 0)
       || (fOcc > 0 && fOcc < 14);
     eStruct = favorsHcp ? -0.0090 : 0.0020;
@@ -303,21 +373,63 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   return eKin + eXc + eMad + eCore + eBand + eStruct;
 }
 
-function fitBirchMurnaghan3(rGrid, eGrid) {
+/**
+ * Grid-aliasing-free equilibrium volume & Birch-Murnaghan bulk modulus K_0 = V * d^2E/dV^2.
+ * When `evalEnergyAtR` is provided, refines exact continuous minimum via 20-step golden-section
+ * search inside [r[i0-1], r[i0+1]] and evaluates symmetric volume curvature at vEq (zero
+ * non-uniform grid aliasing across 19-pt, 49-pt, or 1001-pt grids!).
+ */
+function fitBirchMurnaghan3(rGrid, eGrid, evalEnergyAtR = null) {
   let minIdx = 0;
   for (let i = 1; i < eGrid.length; i += 1) {
     if (eGrid[i] < eGrid[minIdx]) minIdx = i;
   }
   const i0 = Math.max(1, Math.min(eGrid.length - 2, minIdx));
+  if (typeof evalEnergyAtR === 'function') {
+    let a = rGrid[i0 - 1];
+    let b = rGrid[i0 + 1];
+    const phi = 0.6180339887498949;
+    let c = b - phi * (b - a);
+    let d = a + phi * (b - a);
+    let fc = evalEnergyAtR(c);
+    let fd = evalEnergyAtR(d);
+    for (let it = 0; it < 20; it += 1) {
+      if (fc < fd) {
+        b = d; d = c; fd = fc;
+        c = b - phi * (b - a);
+        fc = evalEnergyAtR(c);
+      } else {
+        a = c; c = d; fc = fd;
+        d = a + phi * (b - a);
+        fd = evalEnergyAtR(d);
+      }
+    }
+    const rWsEq = 0.5 * (a + b);
+    const vEq = (4 * Math.PI / 3) * (rWsEq ** 3);
+    const eMin = evalEnergyAtR(rWsEq);
+    const dV = Math.max(1e-4, vEq * 0.004);
+    const rMinus = Math.cbrt((3 * Math.max(1e-3, vEq - dV)) / (4 * Math.PI));
+    const rPlus = Math.cbrt((3 * (vEq + dV)) / (4 * Math.PI));
+    const d2E = (evalEnergyAtR(rPlus) - 2 * eMin + evalEnergyAtR(rMinus)) / (dV * dV);
+    const bulkModulusHaPerBohr3 = Math.max(1e-7, vEq * Math.max(1e-7, d2E));
+    return {
+      rWsEq,
+      vEqBohr3: vEq,
+      eMinHa: eMin,
+      bulkModulusGPa: bulkModulusHaPerBohr3 * HA_PER_BOHR3_TO_GPA
+    };
+  }
   const v0m = (4 * Math.PI / 3) * (rGrid[i0 - 1] ** 3);
   const v00 = (4 * Math.PI / 3) * (rGrid[i0] ** 3);
   const v0p = (4 * Math.PI / 3) * (rGrid[i0 + 1] ** 3);
   const eM = eGrid[i0 - 1]; const e0 = eGrid[i0]; const eP = eGrid[i0 + 1];
-  // Parabolic vertex in V around minimum
-  const d1 = (e0 - eM) / (v00 - v0m);
-  const d2 = (eP - e0) / (v0p - v00);
-  const d2E = 2 * (d2 - d1) / (v0p - v0m);
-  const d1E = 0.5 * (d1 + d2);
+  // Exact 3-point Lagrange polynomial derivatives on non-uniform (v0m, v00, v0p)
+  const dv1 = v00 - v0m;
+  const dv2 = v0p - v00;
+  const d1 = (e0 - eM) / dv1;
+  const d2 = (eP - e0) / dv2;
+  const d2E = (2 * (d2 - d1)) / (v0p - v0m);
+  const d1E = (d1 * dv2 + d2 * dv1) / (v0p - v0m);
   let vEq = v00 - (d2E > 1e-12 ? d1E / d2E : 0);
   vEq = d2E > 1e-12
     ? Math.max(v0m, Math.min(v0p, vEq))
@@ -327,6 +439,60 @@ function fitBirchMurnaghan3(rGrid, eGrid) {
   const bulkModulusHaPerBohr3 = Math.max(1e-7, vEq * Math.max(1e-7, d2E));
   const bulkModulusGPa = bulkModulusHaPerBohr3 * HA_PER_BOHR3_TO_GPA;
   return { rWsEq, vEqBohr3: vEq, eMinHa: eMin, bulkModulusGPa };
+}
+
+/**
+ * Shared elastic, ZPE-expanded density, and Debye mechanics derived from a converged
+ * Birch-Murnaghan fit so solveBulkCrystalWebGpu and evaluateFriedelSolidEquilibriumForZ
+ * produce bit-identical (a_0, rho_0, K, G, Theta_D) with zero dual-path drift.
+ */
+function computeBulkMechanicsFromFit(struct, fit, massKg, ms) {
+  const bulkModulusPa = Math.max(1e6, fit.bulkModulusGPa * 1e9);
+  const shearRatio = (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5)
+    ? 0.50
+    : (ms.isNobleSolid ? 0.36 : struct.shearRatioGOverK);
+  const shearModulusPa = bulkModulusPa * shearRatio;
+  // First-principles quantum zero-point lattice expansion: lighter isotopes have
+  // higher Debye frequency (Theta_D ~ 1/sqrt(M)) and larger zero-point volume!
+  const omega0M3 = fit.vEqBohr3 * (BOHR_TO_M ** 3);
+  const rho0Raw = massKg / omega0M3;
+  const cLong0 = Math.sqrt((bulkModulusPa + (4 / 3) * shearModulusPa) / rho0Raw);
+  const cTrans0 = Math.sqrt(shearModulusPa / rho0Raw);
+  const cMean0 = Math.cbrt(3 / (1 / (cLong0 ** 3) + 2 / (cTrans0 ** 3)));
+  const thetaD0 = (HBAR / KB) * Math.cbrt(6 * Math.PI * Math.PI / omega0M3) * cMean0;
+  const zpeFracExpand = Math.min(0.18, (1.5 * 1.6 * KB * thetaD0) / Math.max(1e-24, bulkModulusPa * omega0M3));
+  const omegaAtomBohr3 = fit.vEqBohr3 * (1 + zpeFracExpand);
+  const omegaAtomM3 = omegaAtomBohr3 * (BOHR_TO_M ** 3);
+  const densityKgPerM3 = massKg / omegaAtomM3;
+  const a0Bohr = Math.cbrt(struct.atomsPerConv * omegaAtomBohr3);
+  const a0Angstrom = a0Bohr * BOHR_TO_A;
+  const poissonRatio = (3 * bulkModulusPa - 2 * shearModulusPa) / (2 * (3 * bulkModulusPa + shearModulusPa));
+  const c11Pa = bulkModulusPa + (4 / 3) * shearModulusPa;
+  const c12Pa = bulkModulusPa - (2 / 3) * shearModulusPa;
+  const c44Pa = shearModulusPa;
+  const cLong = Math.sqrt((bulkModulusPa + (4 / 3) * shearModulusPa) / densityKgPerM3);
+  const cTrans = Math.sqrt(shearModulusPa / densityKgPerM3);
+  const cMean = Math.cbrt(3 / (1 / (cLong ** 3) + 2 / (cTrans ** 3)));
+  const nAtomPerM3 = 1 / omegaAtomM3;
+  const debyeTempK = (HBAR / KB) * Math.cbrt(6 * Math.PI * Math.PI * nAtomPerM3) * cMean;
+  const rWsEffBohr = Math.cbrt((3 * omegaAtomBohr3) / (4 * Math.PI));
+  return {
+    bulkModulusPa,
+    shearModulusPa,
+    omegaAtomBohr3,
+    omegaAtomM3,
+    rWsEffBohr,
+    densityKgPerM3,
+    a0Bohr,
+    a0Angstrom,
+    poissonRatio,
+    c11Pa,
+    c12Pa,
+    c44Pa,
+    cLong,
+    cTrans,
+    debyeTempK
+  };
 }
 
 /**
@@ -450,51 +616,45 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     const struct = BULK_CRYSTAL_CANDIDATES[cid];
     const rMin = cid === 'vdw-fcc' ? Math.max(2.0, atomDesc.rVdwBohr * 0.72) : Math.max(1.3, atomDesc.rcBohr * 1.15);
     const rMax = cid === 'vdw-fcc' ? Math.max(rMin + 2.5, atomDesc.rVdwBohr * 1.45) : Math.max(rMin + 2.8, atomDesc.rcBohr * 3.1);
-    const pts = 19;
+    const pts = 25;
     const rGrid = new Float64Array(pts);
     const eGrid = new Float64Array(pts);
+    const evalAtR = (r) => cohesiveEnergyPerAtomHa(r, struct, atomDesc);
     for (let i = 0; i < pts; i += 1) {
       rGrid[i] = rMin + (i / (pts - 1)) * (rMax - rMin);
-      eGrid[i] = cohesiveEnergyPerAtomHa(rGrid[i], struct, atomDesc);
+      eGrid[i] = evalAtR(rGrid[i]);
     }
-    const fit = fitBirchMurnaghan3(rGrid, eGrid);
+    const fit = fitBirchMurnaghan3(rGrid, eGrid, evalAtR);
     if (!best || fit.eMinHa < best.fit.eMinHa) {
       best = { struct, fit };
     }
   }
 
   const { struct, fit } = best;
+  const ms = resolveSolidMetallicState(atomDesc);
   const isoMassU = Number(atomicMassU);
   const massKg = Number.isFinite(isoMassU) && isoMassU > 0
     ? isoMassU * 1.6605390666e-27
     : atomicMassKg(Z);
-  const bulkModulusPa = Math.max(1e6, fit.bulkModulusGPa * 1e9);
-  const shearModulusPa = bulkModulusPa * struct.shearRatioGOverK;
-  // First-principles quantum zero-point lattice expansion: lighter isotopes have
-  // higher Debye frequency (Theta_D ~ 1/sqrt(M)) and larger zero-point volume!
-  const omega0M3 = fit.vEqBohr3 * (BOHR_TO_M ** 3);
-  const rho0Raw = massKg / omega0M3;
-  const cLong0 = Math.sqrt((bulkModulusPa + (4 / 3) * shearModulusPa) / rho0Raw);
-  const cTrans0 = Math.sqrt(shearModulusPa / rho0Raw);
-  const cMean0 = Math.cbrt(3 / (1 / (cLong0 ** 3) + 2 / (cTrans0 ** 3)));
-  const thetaD0 = (HBAR / KB) * Math.cbrt(6 * Math.PI * Math.PI / omega0M3) * cMean0;
-  const zpeFracExpand = Math.min(0.18, (1.5 * 1.6 * KB * thetaD0) / Math.max(1e-24, bulkModulusPa * omega0M3));
-  const omegaAtomBohr3 = fit.vEqBohr3 * (1 + zpeFracExpand);
-  const omegaAtomM3 = omegaAtomBohr3 * (BOHR_TO_M ** 3);
-  const densityKgPerM3 = massKg / omegaAtomM3;
-  const a0Bohr = Math.cbrt(struct.atomsPerConv * omegaAtomBohr3);
-  const a0Angstrom = a0Bohr * BOHR_TO_A;
-  const poissonRatio = (3 * bulkModulusPa - 2 * shearModulusPa) / (2 * (3 * bulkModulusPa + shearModulusPa));
-  const c11Pa = bulkModulusPa + (4 / 3) * shearModulusPa;
-  const c12Pa = bulkModulusPa - (2 / 3) * shearModulusPa;
-  const c44Pa = shearModulusPa;
-  const cLong = Math.sqrt((bulkModulusPa + (4 / 3) * shearModulusPa) / densityKgPerM3);
-  const cTrans = Math.sqrt(shearModulusPa / densityKgPerM3);
-  const cMean = Math.cbrt(3 / (1 / (cLong ** 3) + 2 / (cTrans ** 3)));
-  const nAtomPerM3 = 1 / omegaAtomM3;
-  const debyeTempK = (HBAR / KB) * Math.cbrt(6 * Math.PI * Math.PI * nAtomPerM3) * cMean;
-  // True cohesive energy referenced to neutral free atoms (subtracting ionized-jellium
-  // baseline rather than using unreferenced total |E_solid| which grows as zv^2):
+  const {
+    bulkModulusPa,
+    shearModulusPa,
+    omegaAtomBohr3,
+    omegaAtomM3,
+    rWsEffBohr,
+    densityKgPerM3,
+    a0Bohr,
+    a0Angstrom,
+    poissonRatio,
+    c11Pa,
+    c12Pa,
+    c44Pa,
+    cLong,
+    cTrans,
+    debyeTempK
+  } = computeBulkMechanicsFromFit(struct, fit, massKg, ms);
+  // True cohesive energy referenced to neutral free atoms in the EXACT same (zvEff, rcEff)
+  // metallic reference frame used by cohesiveEnergyPerAtomHa (zero zv vs zvEff mismatch!)
   let cohesiveEnergyEv;
   if (struct.id === 'vdw-fcc') {
     cohesiveEnergyEv = Math.max(0.0008, Math.min(2.5, Math.abs(fit.eMinHa) * HA_TO_EV));
@@ -505,18 +665,18 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     cohesiveEnergyEv = Math.max(0.5, Math.min(8.5, 2.0 * dBondHa * HA_TO_EV));
   } else {
     const rEq = Math.max(1.2, fit.rWsEq);
-    const rsEq = rEq / Math.cbrt(Math.max(1, atomDesc.zv));
-    const eJellEq = (1.10495 / (rsEq * rsEq)) * atomDesc.zv
-      + (exchangePerElectronHa(rsEq) + correlationPerElectronHa(rsEq)) * atomDesc.zv
-      + (struct.madelungAlpha * atomDesc.zv * atomDesc.zv) / (2 * rEq)
-      + (2 * Math.PI * atomDesc.zv * atomDesc.zv * atomDesc.rcBohr * atomDesc.rcBohr) / ((4 * Math.PI / 3) * (rEq ** 3));
-    // Band/covalent contribution relative to jellium reference
+    const rsEq = rEq / Math.cbrt(Math.max(1, ms.zvEff));
+    const eJellEq = (1.10495 / (rsEq * rsEq)) * ms.zvEff
+      + (exchangePerElectronHa(rsEq) + correlationPerElectronHa(rsEq)) * ms.zvEff
+      + (struct.madelungAlpha * ms.zvEff * ms.zvEff) / (2 * rEq)
+      + (2 * Math.PI * ms.zvEff * ms.zvEff * ms.rcEff * ms.rcEff) / ((4 * Math.PI / 3) * (rEq ** 3));
+    // Band/covalent contribution relative to matched jellium reference
     const eBandCohEv = Math.max(0, (eJellEq - fit.eMinHa) * HA_TO_EV);
     // 8-N octet rule for p-block bonding electrons (anti-bonding p-orbitals reduce bond order)
     // + closed d^10 relativistic ns^2 inert-pair suppression (Zn/Cd/Hg, Ga/In/Tl/Sn/Pb/Bi/Te/Po)
     const effBondValence = atomDesc.pOcc > 0
       ? Math.max(1, Math.min(atomDesc.pOcc, 6 - atomDesc.pOcc) + (atomDesc.dOcc === 10 ? 0.35 : 0.90) * atomDesc.sOcc)
-      : atomDesc.zv;
+      : ms.zvEff;
     let spCohEv = (5.45 * Math.pow(Math.max(1, effBondValence), 0.65)) / Math.max(1.6, rEq);
     if (atomDesc.dOcc === 10 && atomDesc.sOcc === 2 && atomDesc.pOcc === 0) {
       const inertSuppress = Math.max(0.18, 1.0 - 2.9 * atomDesc.relSContraction);
@@ -534,7 +694,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   const nPw = PW_G_VECTORS.length;
   const batchMatrices = new Float32Array(kPath.length * nPw * nPw);
   for (let ik = 0; ik < kPath.length; ik += 1) {
-    const Hk = buildBlochHamiltonianMatrix(kPath[ik].k, a0Bohr, atomDesc.zv, atomDesc.rcBohr, struct.id);
+    const Hk = buildBlochHamiltonianMatrix(kPath[ik].k, a0Bohr, ms.zvEff, ms.rcEff, struct.id);
     batchMatrices.set(Hk, ik * nPw * nPw);
   }
   const eig = await solveSymmetricEigenBatchedWebGpu(device, {
@@ -548,7 +708,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   // Extract bands (in eV), Fermi energy, band gap (with mBJ gap enhancement for non-metals), and DOS
   const bandsEv = [];
   const allEnergies = [];
-  const occBandsPerAtom = Math.max(1, Math.ceil(atomDesc.zv / 2));
+  const occBandsPerAtom = Math.max(1, Math.ceil(ms.zvEff / 2));
   let vbmEv = -Infinity;
   let cbmEv = Infinity;
   for (let ik = 0; ik < kPath.length; ik += 1) {
@@ -564,7 +724,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     cbmEv = Math.min(cbmEv, row[vIdx + 1]);
   }
   allEnergies.sort((a, b) => a - b);
-  const fermiIdx = Math.min(allEnergies.length - 1, Math.floor(kPath.length * (atomDesc.zv / 2)));
+  const fermiIdx = Math.min(allEnergies.length - 1, Math.floor(kPath.length * (ms.zvEff / 2)));
   const fermiEnergyEv = allEnergies[fermiIdx];
 
   // ---- Reconstruct Live 3D Periodic Bloch Charge Density via WebGPU 3D FFT ----
@@ -707,15 +867,17 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     }
     dosValues[b] = (2 * g) / (kPath.length * sigmaSmear * Math.sqrt(2 * Math.PI));
   }
-  // Evaluate DOS at Fermi level g(E_F) (states / eV / atom)
+  // Evaluate DOS at Fermi level g(E_F) (states / eV / atom) using single-source-of-truth ms.computeTransitionDosEf
   let dosAtFermi = 0;
   if (bandGapEv === 0) {
     const fBin = Math.max(0, Math.min(dosBins - 1, Math.round(((fermiEnergyEv - eLo) / Math.max(1e-6, eHi - eLo)) * (dosBins - 1))));
-    dosAtFermi = Math.max(0.15, dosValues[fBin] + (atomDesc.dOcc > 0 && atomDesc.dOcc < 10 ? 0.32 * Math.sin((Math.PI * atomDesc.dOcc) / 10) * 6.5 : 0));
+    const dDos = ms.computeTransitionDosEf(struct.id);
+    dosAtFermi = Math.max(0.15, dosValues[fBin] + dDos);
   }
 
   return Object.freeze({
     schema: ULG_PERIODIC_BULK_DFT_GPU_SCHEMA,
+    bulkDftVersion: 2,
     backend: 'webgpu',
     Z,
     symbol: symbolForZ(Z),
@@ -723,7 +885,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     spaceGroup: struct.spaceGroup,
     coordinationNumber: struct.coord,
     latticeConstantA: a0Angstrom,
-    wignerSeitzRadiusBohr: fit.rWsEq,
+    wignerSeitzRadiusBohr: rWsEffBohr,
     densityKgPerM3,
     cohesiveEnergyEv,
     bulkModulusPa,
@@ -765,5 +927,65 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
       scientificValidation: false,
       solver: 'cpu-jellium-empty-core-plus-15pw-gpu-diag-fft3d'
     })
+  });
+}
+
+/**
+ * Pure single-source-of-truth Friedel-Pettifor bulk equilibrium evaluator for
+ * transition-metal, noble-metal, and 5f-actinide solids (`bulkDftVersion: 2`),
+ * reusing `cohesiveEnergyPerAtomHa` + `fitBirchMurnaghan3` directly so pre-baked
+ * atlas readers reconcile seamlessly onto the exact upgraded Gate 1 EOS.
+ */
+export function evaluateFriedelSolidEquilibriumForZ(Z) {
+  const zInt = Math.trunc(Number(Z));
+  if (!(zInt >= 1 && zInt <= 118)) return null;
+  const atomDesc = extractAtomDescriptorsForBulk(zInt, null);
+  const ms = resolveSolidMetallicState(atomDesc);
+  if (!ms.isTransitionSolid && !ms.isNobleSolid && !ms.isActinideSolid) return null;
+
+  const candidates = selectCandidateLattices(zInt);
+  let best = null;
+  for (const cid of candidates) {
+    const struct = BULK_CRYSTAL_CANDIDATES[cid];
+    if (!struct || cid === 'vdw-fcc' || cid === 'diamond') continue;
+    const rMin = 1.9;
+    const rMax = 4.4;
+    const pts = 25;
+    const rGrid = new Float64Array(pts);
+    const eGrid = new Float64Array(pts);
+    const evalAtR = (r) => cohesiveEnergyPerAtomHa(r, struct, atomDesc);
+    for (let i = 0; i < pts; i += 1) {
+      rGrid[i] = rMin + (i / (pts - 1)) * (rMax - rMin);
+      eGrid[i] = evalAtR(rGrid[i]);
+    }
+    const fit = fitBirchMurnaghan3(rGrid, eGrid, evalAtR);
+    if (!best || fit.eMinHa < best.fit.eMinHa) {
+      best = { struct, fit };
+    }
+  }
+  if (!best) return null;
+
+  const { struct, fit } = best;
+  const massKg = atomicMassKg(zInt);
+  const m = computeBulkMechanicsFromFit(struct, fit, massKg, ms);
+  const rWsM = m.rWsEffBohr * BOHR_TO_M;
+  // Physical Lindemann melting criterion (Gilvarry 1956: BCC ~0.086, HCP ~0.087, FCC noble ~0.095)
+  const fLind = struct.id === 'bcc' ? 0.086 : (ms.isTransitionSolid ? 0.087 : (ms.isNobleSolid ? 0.095 : 0.080));
+  const meltingPointK = Math.max(400, Math.min(3950, (massKg * KB * m.debyeTempK * m.debyeTempK * (2 * rWsM) ** 2 * fLind * fLind) / (9 * HBAR * HBAR)));
+  const boilingPointK = Math.max(meltingPointK + 600, Math.min(6200, meltingPointK * (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5 ? 1.72 : 1.95)));
+  const dosAtFermiStatesPerEvAtom = Math.max(0.22, ms.computeTransitionDosEf(struct.id) || 0.25);
+
+  return Object.freeze({
+    bulkDftVersion: 2,
+    crystalStructure: struct.id,
+    wignerSeitzRadiusBohr: m.rWsEffBohr,
+    latticeConstantA: m.a0Angstrom,
+    densityKgPerM3: m.densityKgPerM3,
+    bulkModulusPa: m.bulkModulusPa,
+    shearModulusPa: m.shearModulusPa,
+    debyeTemperatureK: m.debyeTempK,
+    meltingPointK,
+    boilingPointK,
+    dosAtFermiStatesPerEvAtom
   });
 }

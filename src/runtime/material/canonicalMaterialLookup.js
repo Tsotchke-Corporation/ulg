@@ -26,6 +26,12 @@ import {
   resolveSolventIor
 } from './materialPbrOpticsBridge.js';
 import { spectralResponseToSrgb } from './opticalClosure.js';
+import { evaluateFriedelSolidEquilibriumForZ } from '../electronicStructure/periodicBulkDftWebGpu.js';
+import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
+import {
+  deriveGroundStateMagneticOrderForZ,
+  deriveMetallicTransportAndScClosure
+} from './electromagneticClosureWebGpu.js';
 import {
   ULG_ACCURACY_TIERS,
   ULG_POLYTOPE_ATLAS_SCHEMA,
@@ -663,15 +669,71 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     : null;
 
   const isMetal = Boolean(em?.isMetal);
-  const tSafe = Math.max(1.0, Number(temperatureK) || 298.15);
+  const tNum = Number(temperatureK);
+  const tSafe = (Number.isFinite(tNum) && tNum > 0) ? Math.max(1.0, tNum) : 298.15;
 
-  // Bloch–Grüneisen T-scaling for metals (σ(T) ~ σ_300 * 300/T above ~80 K); intrinsic Arrhenius for nonmetals
-  const rawSigma = Number(em?.electricalConductivitySPerM);
+  // Reconcile pre-baked Gate 1 atlas elements lacking Mott s-d/s-f + Kasuya magnetic scattering
+  // & Matthias BCC pseudogap closures via the single-source-of-truth Gate 1 transport solver!
+  let reconciledTransport = null;
+  let magOrderDerived = null;
+  let nAtomEst = 8.0e28;
+  let staleEmOrdered = false;
+  if (elemRec && isMetal && em && !em.mottSdKasuyaApplied) {
+    const friedel = evaluateFriedelSolidEquilibriumForZ(elemRec.Z);
+    const mech = atlasRec?.mechanical || null;
+    // Derive exact Wigner-Seitz radius from mass/density when absent in pre-baked JSON (zero 2.8 bohr hardcode!)
+    let rWsFromDensity = null;
+    const rhoAtlas = Number(mech?.densityKgPerM3);
+    if (Number.isFinite(rhoAtlas) && rhoAtlas > 50) {
+      const mAtomKg = (ATOMIC_MASS_U[elemRec.Z - 1] || elemRec.Z * 2.0) * 1.6605390666e-27;
+      const omM3 = mAtomKg / rhoAtlas;
+      rWsFromDensity = Math.cbrt((3.0 * omM3) / (4.0 * Math.PI)) / BOHR_TO_M;
+    }
+    const rWsUse = friedel?.wignerSeitzRadiusBohr || mech?.wignerSeitzRadiusBohr || rWsFromDensity || 3.0;
+    nAtomEst = 1.0 / Math.max(1e-32, (4.0 * Math.PI / 3.0) * Math.pow(rWsUse * BOHR_TO_M, 3));
+    const dosUse = friedel?.dosAtFermiStatesPerEvAtom || em?.dosAtFermiStatesPerEvAtom || 0.8;
+    magOrderDerived = deriveGroundStateMagneticOrderForZ({
+      Z: elemRec.Z,
+      isMetal: true,
+      dosAtFermiStatesPerEvAtom: dosUse,
+      dftUHubbardEv: Number(em?.dftUHubbardEv || 0)
+    });
+    staleEmOrdered = Boolean(magOrderDerived.groundPhase === 'paramagnetic'
+      && (em?.magneticPhase === 'ferromagnetic' || em?.magneticPhase === 'antiferromagnetic'));
+    // Always pass freshly derived magnetic order & T_C/T_N when reconciling stale pre-baked atlas elements!
+    const reconMagPhase = staleEmOrdered
+      ? 'paramagnetic'
+      : (magOrderDerived.groundPhase !== 'paramagnetic'
+        ? magOrderDerived.groundPhase
+        : String(em?.magneticPhase || 'paramagnetic'));
+    const reconTcK = staleEmOrdered
+      ? 0
+      : (magOrderDerived.curieOrNeelTempK > 0 ? magOrderDerived.curieOrNeelTempK : 0);
+    reconciledTransport = deriveMetallicTransportAndScClosure({
+      Z: elemRec.Z,
+      isMetal: true,
+      crystalStructure: friedel?.crystalStructure || mech?.crystalStructure || 'bcc',
+      wignerSeitzRadiusBohr: rWsUse,
+      debyeTemperatureK: friedel?.debyeTemperatureK || mech?.debyeTemperatureK || 300,
+      dosAtFermiStatesPerEvAtom: dosUse,
+      temperatureK: tSafe,
+      magneticPhase: reconMagPhase,
+      curieOrNeelTempK: reconTcK,
+      dftUHubbardEv: Number(em?.dftUHubbardEv || 0)
+    });
+  }
+
+  // Bloch–Grüneisen + Mott s-d/s-f T-scaling for metals; intrinsic Arrhenius for nonmetals
+  const rawSigma = reconciledTransport
+    ? reconciledTransport.electricalConductivitySPerM
+    : Number(em?.electricalConductivitySPerM);
   const baseSigma = Number.isFinite(rawSigma) && rawSigma >= 0
     ? rawSigma
     : (isMetal ? 1.0e6 : (solventRef ? 5.0e-5 : 1.0e-8));
   const sigmaSPerM = isMetal
-    ? clamp(baseSigma * (298.15 / Math.max(40.0, tSafe)), 1.0e3, 2.0e8)
+    ? (reconciledTransport
+      ? clamp(baseSigma, 1.0e3, 2.0e8)
+      : clamp(baseSigma * (298.15 / Math.max(40.0, tSafe)), 1.0e3, 2.0e8))
     : clamp(baseSigma * Math.exp(clamp((tSafe - 298.15) / 600.0, -4.0, 6.0)), 1.0e-12, 1.0e4);
 
   // Guard null / Infinity staticDielectricConstant for metals in foundation-polytope-atlas.json
@@ -688,17 +750,45 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
       250.0
     );
 
-  const magneticPhase = String(em?.magneticPhase || (isMetal ? 'paramagnetic' : 'diamagnetic'));
   const rawCurie = Number(em?.curieOrNeelTempK);
-  const curieOrNeelTempK = Number.isFinite(rawCurie) && rawCurie > 0 ? rawCurie : 0;
+  const derivedCurie = magOrderDerived?.curieOrNeelTempK || reconciledTransport?.curieOrNeelTempK || 0;
+  // When reconciling stale pre-baked atlas elements (`magOrderDerived` present), trust live Stoner/4f-RKKY T_C
+  // directly over stale JSON T_C (fixes Gd 168 K -> 302.4 K & clears stale 5f actinide Curie flags)!
+  const curieOrNeelTempK = staleEmOrdered
+    ? 0
+    : (magOrderDerived
+      ? derivedCurie
+      : (Number.isFinite(rawCurie) && rawCurie > 0 ? rawCurie : derivedCurie));
+  const groundMagPhase = staleEmOrdered
+    ? 'paramagnetic'
+    : String(
+      (magOrderDerived && magOrderDerived.groundPhase !== 'paramagnetic' ? magOrderDerived.groundPhase : null)
+        || em?.magneticPhase
+        || (isMetal ? 'paramagnetic' : 'diamagnetic')
+    );
+  const aboveCriticalMagT = (groundMagPhase === 'ferromagnetic' || groundMagPhase === 'antiferromagnetic')
+    && curieOrNeelTempK > 0
+    && tSafe > curieOrNeelTempK;
+  const magneticPhase = aboveCriticalMagT ? 'paramagnetic' : groundMagPhase;
   const rawChi = Number(em?.magneticSusceptibilitySi);
-  let chiMag = Number.isFinite(rawChi)
-    ? rawChi
-    : (magneticPhase === 'ferromagnetic' ? 400.0 : (magneticPhase === 'paramagnetic' ? 2.0e-4 : -1.0e-5));
-  // Curie–Weiss transition: ferromagnets lose spontaneous magnetization smoothly above T_C!
-  if (magneticPhase === 'ferromagnetic' && curieOrNeelTempK > 0 && tSafe > curieOrNeelTempK * 0.92) {
-    const excess = Math.max(0.02, (tSafe - curieOrNeelTempK * 0.92) / Math.max(30.0, curieOrNeelTempK * 0.16));
-    chiMag = Math.max(2.0e-4, chiMag / (1.0 + excess * excess * 120.0));
+  const muBVal = Number(magOrderDerived?.magneticMomentMuB || em?.magneticMomentMuB || 2.2);
+  let chiMag;
+  if (groundMagPhase === 'ferromagnetic' && curieOrNeelTempK > 0) {
+    if (tSafe > curieOrNeelTempK) {
+      // Exact physical Curie-Weiss paramagnetic susceptibility above T_C matching electromagneticClosureWebGpu.js!
+      const MU_B_SI = 9.2740100783e-24;
+      const KB_SI = 1.380649e-23;
+      chiMag = (MU0_H_PER_M * nAtomEst * Math.pow(muBVal * MU_B_SI, 2)) / (3.0 * KB_SI * Math.max(10.0, tSafe - curieOrNeelTempK));
+    } else {
+      chiMag = Number.isFinite(rawChi) && rawChi > 10 ? rawChi : 400.0;
+    }
+  } else if (staleEmOrdered) {
+    // Discard stale 5f ferromagnetic susceptibility when order was cleared!
+    chiMag = 2.0e-4;
+  } else {
+    chiMag = Number.isFinite(rawChi)
+      ? rawChi
+      : (magneticPhase === 'paramagnetic' ? 2.0e-4 : -1.0e-5);
   }
   const relativePermeability = Math.max(1e-4, 1.0 + chiMag);
 
@@ -725,8 +815,13 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     curieOrNeelTempK,
     plasmaEnergyEv: Number.isFinite(Number(em?.plasmaEnergyEv)) ? Number(em.plasmaEnergyEv) : (isMetal ? 8.5 : 0.0),
     drudeDampingEv: Number.isFinite(Number(em?.drudeDampingEv)) ? Number(em.drudeDampingEv) : (isMetal ? 0.12 : 0.0),
-    superconductingTcK: Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0,
+    superconductingTcK: reconciledTransport
+      ? reconciledTransport.superconductingTcK
+      : (Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0),
     skinDepthM: Math.min(1.0e9, Math.max(1.0e-11, skinDepthM)),
-    source: em ? 'gate1-2-polytope-atlas-em' : (solventRef ? 'solvent-onsager-em' : 'first-principles-fallback-em')
+    scientificValidation: false,
+    source: reconciledTransport
+      ? 'gate1-mott-sd-kasuya-matthias-closure'
+      : (em ? 'gate1-2-polytope-atlas-em' : (solventRef ? 'solvent-onsager-em' : 'first-principles-fallback-em'))
   });
 }

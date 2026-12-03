@@ -76,7 +76,7 @@ export function evaluateRbmkReactivity({
 export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
   const initFlow = options.coolantFlowFrac ?? options.coolantPumpFlowFrac ?? 1.0;
   const assembly = createRbmk1000UnifiedAssembly(device, {
-    controlRodInsertionFrac: options.rodInsertionFrac ?? options.controlRodInsertionFrac ?? 0.32,
+    controlRodInsertionFrac: options.rodInsertionFrac ?? options.controlRodInsertionFrac ?? 0.64,
     uspInsertionFrac: options.uspInsertionFrac ?? options.uspRodIns ?? 0.25,
     coolantFlowFrac: initFlow,
     leftPumpFlowFrac: options.leftPumpFlowFrac ?? initFlow,
@@ -86,7 +86,8 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
     scramDesign: options.graphiteTippedRods === false ? 'post-1986-baz' : '1986-graphite-tip',
     batemanTimeScale: options.batemanTimeScale ?? 1.0,
     initialPowerMW: options.initialPowerMW ?? 3200.0,
-    xenonLoadFrac: options.xenonLoadFrac ?? options.initialXenonNorm ?? 0.15
+    initialVoidFrac: options.initialVoidFrac ?? 0.14,
+    xenonLoadFrac: options.xenonLoadFrac ?? options.initialXenonNorm ?? 0.55
   });
 
   let graphiteTippedRods = options.graphiteTippedRods !== false;

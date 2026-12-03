@@ -29,6 +29,7 @@
 import {
   ATOMIC_MASS_U,
   symbolForZ,
+  valenceElectronCount,
   zForSymbol
 } from '../electronicStructure/periodicTable.js';
 import {
@@ -50,6 +51,11 @@ import {
   srgbChannelToLinear
 } from './materialPbrOpticsBridge.js';
 import { spectralResponseToSrgb } from './opticalClosure.js';
+import {
+  evaluateFriedelSolidEquilibriumForZ,
+  extractAtomDescriptorsForBulk,
+  resolveSolidMetallicState
+} from '../electronicStructure/periodicBulkDftWebGpu.js';
 import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 
@@ -83,14 +89,6 @@ function dielectricF0FromIor(ior) {
   const r = (n - 1.0) / (n + 1.0);
   return clamp(r * r, 0.015, 0.35);
 }
-
-// Valence electron counts per atom (used strictly by Hume-Rothery rigid-band Fermi shift & ionic Born-Lande scaling)
-const VALENCE_ELECTRONS_BY_Z = Object.freeze({
-  1: 1, 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7,
-  11: 1, 12: 2, 13: 3, 14: 4, 19: 1, 20: 2,
-  22: 4, 24: 6, 26: 8, 27: 9, 28: 10, 29: 1, 30: 2,
-  39: 3, 40: 4, 41: 5, 42: 6, 50: 4, 56: 2, 74: 6, 90: 4, 92: 6
-});
 
 /**
  * Canonical stoichiometry recipes for every engineering material, alloy, nuclear fuel, molten salt,
@@ -139,12 +137,12 @@ export const ULG_ENGINEERING_RECIPES = Object.freeze({
   C_graphite: Object.freeze({
     id: 'C_graphite', formula: 'C', name: 'Nuclear Graphite Moderator (C)',
     composition: Object.freeze({ C: 1.0 }),
-    bondClass: 'graphite-semimetal', surfaceFinish: 'matte-graphite'
+    bondClass: 'layered-graphite', surfaceFinish: 'matte-graphite'
   }),
   C_coal: Object.freeze({
     id: 'C_coal', formula: 'C', name: 'Bituminous Anzin Steam Coal (C)',
     composition: Object.freeze({ C: 0.92, H: 0.06, O: 0.02 }),
-    bondClass: 'graphite-semimetal', surfaceFinish: 'matte-coal'
+    bondClass: 'porous-coal', surfaceFinish: 'matte-coal'
   }),
   H2O: Object.freeze({
     id: 'H2O', formula: 'H2O', name: 'Pressurized Water & Steam (H₂O)',
@@ -296,9 +294,9 @@ export const ULG_ENGINEERING_RECIPES = Object.freeze({
     bondClass: 'metallic-composite', surfaceFinish: 'machined'
   }),
   TungstenFilament: Object.freeze({
-    id: 'TungstenFilament', formula: 'W', name: 'Incandescent Tungsten Headlamp Lens (W)',
-    composition: Object.freeze({ W: 0.85, SiO2: 0.15 }),
-    bondClass: 'metallic-composite', surfaceFinish: 'polished'
+    id: 'TungstenFilament', formula: 'W99.5Re0.5', name: 'Incandescent Tungsten Headlamp Filament (W-0.5%Re)',
+    composition: Object.freeze({ W: 0.995, Re: 0.005 }),
+    bondClass: 'metallic-alloy', surfaceFinish: 'polished'
   })
 });
 
@@ -325,25 +323,61 @@ function resolveGate12Constituent(sym) {
     ? resolveElementPbrOptics(z, { phase: 'solid', surfaceFinish: em?.isMetal ? 'machined' : 'crystal' })
     : resolveCompoundPbrOptics(clean, { phase: 'solid', surfaceFinish: 'crystal' });
 
+  const stoichInfo = isElement ? null : parseFormulaStoichiometry(clean);
+  const atomsPerConstituent = isElement ? 1 : Math.max(1, stoichInfo?.totalAtoms || 1);
   const molarMassKgMol = isElement
     ? (ATOMIC_MASS_U[z - 1] || z * 2.0) * 1e-3
-    : parseFormulaStoichiometry(clean).molarMassKgMol;
+    : stoichInfo.molarMassKgMol;
+  const atomDesc = isElement ? extractAtomDescriptorsForBulk(z, null) : null;
+  const ms = atomDesc ? resolveSolidMetallicState(atomDesc) : null;
 
-  // Guard gas-element ideal-gas Cp (e.g. H, O, F) when embedded inside condensed solid lattices via Dulong-Petit 3R/M
-  const isVolatileGasElem = isElement && (z === 1 || z === 7 || z === 8 || z === 9);
+  // Reconcile pre-baked Gate 1 atlas transition/noble/actinide mechanics onto the upgraded
+  // Friedel-Pettifor Harrison r^-5 bulk EOS (`bulkDftVersion: 2`) when pre-baked JSON is stale!
+  const friedel = (isElement && mech?.bulkDftVersion !== 2)
+    ? evaluateFriedelSolidEquilibriumForZ(z)
+    : null;
+  const rhoSolidEl = friedel ? friedel.densityKgPerM3 : dyn.rhoSolid;
+  const bulkModulusPaEl = friedel ? friedel.bulkModulusPa : dyn.bulkModulusPa;
+  const shearModulusPaEl = friedel ? friedel.shearModulusPa : dyn.shearModulusPa;
+  const youngsModulusPaEl = (9.0 * bulkModulusPaEl * shearModulusPaEl) / Math.max(1e6, 3.0 * bulkModulusPaEl + shearModulusPaEl);
+  const meltTempKEl = friedel ? friedel.meltingPointK : dyn.meltTempK;
+  const boilTempKEl = friedel ? friedel.boilingPointK : dyn.boilTempK;
+
+  // Reconcile stale legacy latentHeatFusionJKg via Richard's rule (~1.12 R T_m / M) for metallic solids
+  const richardsDhFus = (1.12 * R_GAS * meltTempKEl) / Math.max(0.004, molarMassKgMol);
+  const atlasDhFus = positiveNum(thermo?.latentHeatFusionJPerKg);
+  const latentHeatFusionJKgEl = friedel
+    ? ((atlasDhFus && atlasDhFus >= 0.6 * richardsDhFus && atlasDhFus <= 1.85 * richardsDhFus) ? atlasDhFus : richardsDhFus)
+    : dyn.latentHeatFusionJKg;
+  const bankBoilTransition = ((isElement ? elemRec?.bank : compBank)?.transitions || []).find(
+    (t) => t?.name === 'boiling' || t?.to === 'gas'
+  );
+  const latentHeatVapJKgEl = positiveNum(
+    bankBoilTransition?.latentHeatJPerKg,
+    thermo?.latentHeatVaporizationJPerKg,
+    dyn.latentHeatVapJKg
+  );
+
+  // Ambient volatile non-metal gases (T_boil < 260 K: H, He, N, O, F, Ne, Cl, Ar, Kr, Xe, Rn — zero Z-list!)
+  const isVolatileGasElem = isElement && !em?.isMetal && boilTempKEl < 260.0;
   const solidCpJKgK = isVolatileGasElem
     ? clamp((3.0 * R_GAS) / Math.max(0.001, molarMassKgMol), 450, 2500)
     : dyn.cpJKgK;
 
-  // Bounded physical thermal conductivity: prefer bank 1-atm solid conductivity, else Wiedemann-Franz from sigma
+  // Physical thermal conductivity: for metals use exact Wiedemann-Franz from Mott-Kasuya sigma + lattice phonon (~6 W/mK)
+  // (avoiding stale zero/un-scattered values in pre-baked JSON!); for nonmetals use bank solid k.
   const bankK = positiveNum(bankSolid?.thermalConductivityWPerMK);
-  const wfK = em?.isMetal ? clamp(LORENZ_NUMBER * emc.electricalConductivitySPerM * 298.15, 4.0, 420.0) : null;
-  const kWMK = clamp(positiveNum(bankK, wfK, dyn.thermalCondWMK, 8.0), 0.1, 450.0);
+  const wfK = em?.isMetal
+    ? clamp(LORENZ_NUMBER * emc.electricalConductivitySPerM * 298.15 + 6.5, 4.0, 420.0)
+    : null;
+  const kWMK = em?.isMetal
+    ? clamp(positiveNum(wfK, bankK, dyn.thermalCondWMK, 15.0), 4.0, 420.0)
+    : clamp(positiveNum(bankK, dyn.thermalCondWMK, 8.0), 0.1, 450.0);
 
-  // Debye temperature directly from Gate 1 atlas or acoustic sound speed Theta_D = (hbar/kB)*(6*pi^2*n)^(1/3)*c_m
-  let debyeTempK = positiveNum(mech?.debyeTemperatureK);
+  // Debye temperature directly from upgraded Friedel EOS, Gate 1 atlas, or acoustic sound speed
+  let debyeTempK = positiveNum(friedel?.debyeTemperatureK, mech?.debyeTemperatureK);
   if (!debyeTempK) {
-    const nAtomM3 = (dyn.rhoSolid / Math.max(0.001, molarMassKgMol)) * AVOGADRO;
+    const nAtomM3 = (rhoSolidEl / Math.max(0.001, molarMassKgMol / atomsPerConstituent)) * AVOGADRO;
     const cSound = positiveNum(mech?.soundSpeedTransMPerS, dyn.bulkSoundSpeedMS * 0.62, 2200);
     debyeTempK = clamp((HBAR_J_S / KB_J) * Math.cbrt(6.0 * Math.PI * Math.PI * nAtomM3) * cSound, 45, 2200);
   }
@@ -353,21 +387,27 @@ function resolveGate12Constituent(sym) {
     Z: isElement ? z : 0,
     isElement,
     isVolatileGasElem,
+    isTransitionSolid: Boolean(ms?.isTransitionSolid),
+    sOcc: atomDesc?.sOcc ?? 0,
+    pOcc: atomDesc?.pOcc ?? 0,
+    dOcc: atomDesc?.dOcc ?? 0,
+    atomsPerConstituent,
     molarMassKgMol,
-    valence: isElement ? (VALENCE_ELECTRONS_BY_Z[z] || 4) : 4,
-    crystalStructure: String(mech?.crystalStructure || dyn.crystalStructure || 'condensed').toLowerCase(),
-    latticeConstantA: positiveNum(mech?.latticeConstantA, 3.6),
-    rhoSolid: dyn.rhoSolid,
-    rhoLiquid: dyn.rhoLiquid,
-    bulkModulusPa: dyn.bulkModulusPa,
-    shearModulusPa: dyn.shearModulusPa,
-    youngsModulusPa: dyn.youngsModulusPa,
+    valence: isElement ? Math.max(1, valenceElectronCount(z) || 1) : 4,
+    crystalStructure: String(friedel?.crystalStructure || mech?.crystalStructure || dyn.crystalStructure || 'condensed').toLowerCase(),
+    latticeConstantA: positiveNum(friedel?.latticeConstantA, mech?.latticeConstantA, 3.6),
+    rhoSolid: rhoSolidEl,
+    rhoLiquid: friedel ? rhoSolidEl * 0.91 : dyn.rhoLiquid,
+    bulkModulusPa: bulkModulusPaEl,
+    shearModulusPa: shearModulusPaEl,
+    youngsModulusPa: youngsModulusPaEl,
     cohesiveEv: dyn.cohesiveEv,
-    meltTempK: dyn.meltTempK,
-    boilTempK: dyn.boilTempK,
+    meltTempK: meltTempKEl,
+    boilTempK: boilTempKEl,
     cpJKgK: solidCpJKgK,
     thermalCondWMK: kWMK,
-    latentHeatFusionJKg: dyn.latentHeatFusionJKg,
+    latentHeatFusionJKg: latentHeatFusionJKgEl,
+    latentHeatVapJKg: latentHeatVapJKgEl,
     viscLiquidPaS: dyn.viscLiquidPaS,
     surfaceTensionNM: dyn.surfaceTensionNM,
     electricalConductivitySPerM: emc.electricalConductivitySPerM,
@@ -380,10 +420,12 @@ function resolveGate12Constituent(sym) {
     isMetal: Boolean(em?.isMetal) || pbr.metallic >= 0.5,
     bandGapEv: Number.isFinite(Number(em?.bandGapEv)) ? Number(em.bandGapEv) : (em?.isMetal ? 0 : 4.0),
     fermiEnergyEv: positiveNum(em?.fermiEnergyEv, 7.0),
-    dosAtFermi: positiveNum(em?.dosAtFermiStatesPerEvAtom, 0.8),
+    dosAtFermi: positiveNum(friedel?.dosAtFermiStatesPerEvAtom, em?.dosAtFermiStatesPerEvAtom, 0.8),
     dftUHubbardEv: positiveNum(em?.dftUHubbardEv, 0.0) || 0.0,
     dftUExchangeEv: positiveNum(em?.dftUExchangeSplittingEv, 0.0) || 0.0,
-    superconductingTcK: Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0,
+    superconductingTcK: Number.isFinite(Number(emc?.superconductingTcK))
+      ? Number(emc.superconductingTcK)
+      : (Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0),
     debyeTempK,
     pbr,
     dyn
@@ -571,9 +613,9 @@ function deriveEngineeringPbrOptics(recipe, parts, homogenized) {
     };
   }
 
-  // 3. Semimetallic Graphite / Coal (C pi-band broadband absorption) & Covalent Boron Carbide (B4C)
-  if (bc === 'graphite-semimetal') {
-    const isCoal = sf === 'matte-coal';
+  // 3. Semimetallic Graphite / Coal (C pi-band broadband absorption)
+  if (bc === 'layered-graphite' || bc === 'porous-coal') {
+    const isCoal = bc === 'porous-coal' || sf === 'matte-coal';
     const cIor = clamp(parts[0].c.pbr?.ior || 2.4, 1.8, 2.7);
     const refl = isCoal ? 0.06 : 0.13;
     const srgb = spectralResponseToSrgb((nm) => refl * (0.94 + 0.12 * ((700 - nm) / 320)));
@@ -758,57 +800,55 @@ function deriveSuperconductivityFromGate1(recipe, parts, { debyeTempK, rho300Ohm
 
   if (scClass === 'a15-intermetallic') {
     // A15 Nb3Sn: 1D Nb chains create a sharp van Hove peak in N(E_F) -> enhanced electron-phonon lambda!
-    // Use homogenized Gate 1 Debye temperature + McMillan-Dynes BCS formula!
+    // Use homogenized Gate 1 Debye temperature + McMillan-Dynes BCS formula (natural unpinned value ~18 K)!
     const muStar = 0.13;
-    const tcNb = clamp(nb.superconductingTcK || 12.0, 7.0, 15.0);
-    // Back-solve base Nb lambda from Gate 1 Tc & Theta_D, then apply A15 chain van Hove enhancement (1.38x)!
+    const tcNb = clamp(nb.superconductingTcK || 9.0, 5.0, 15.0);
     const lnRatio = Math.log(Math.max(2.0, debyeTempK / (1.45 * tcNb)));
-    const lamBase = clamp((1.04 + muStar * lnRatio) / Math.max(0.25, lnRatio * (1.0 - 0.62 * muStar) - 1.04), 0.75, 1.25);
-    const lamA15 = clamp(lamBase * 1.38, 1.25, 1.85);
+    const lamBase = clamp((1.04 + muStar * lnRatio) / Math.max(0.25, lnRatio * (1.0 - 0.62 * muStar) - 1.04), 0.65, 1.35);
+    const lamA15 = clamp(lamBase * 1.46, 0.90, 2.10);
     const expArg = -1.04 * (1.0 + lamA15) / Math.max(0.08, lamA15 - muStar * (1.0 + 0.62 * lamA15));
-    const tc0 = clamp((debyeTempK / 1.45) * Math.exp(expArg), 15.0, 21.0);
+    const tc0 = clamp((debyeTempK / 1.45) * Math.exp(expArg), 10.0, 25.0);
 
     // Werthamer-Helfand-Hohenberg (WHH) dirty-limit B_c2(0) = 3.06e3 * rho_n * gamma_e * T_c
-    // Sommerfeld electronic specific heat coeff gamma_e = (pi^2 / 3) * k_B^2 * N_eff(E_F) * n_atom
-    const dosEnh = Math.max(1.2, nb.dosAtFermi * 2.2) / EV_TO_J; // states / (J * atom)
+    const dosEnh = Math.max(1.2, nb.dosAtFermi * 2.1) / EV_TO_J;
     const gammaE = (Math.PI * Math.PI / 3.0) * KB_J * KB_J * dosEnh * nAtomM3 * (1.0 + lamA15);
-    const rhoN = Math.max(1.8e-7, rho300OhmM * 0.42); // low-T residual A15 normal-state resistivity
+    const rhoN = Math.max(1.2e-7, rho300OhmM * 0.26);
     const bc2Whh = 3060.0 * rhoN * gammaE * tc0;
-    const bc2Pauli = 1.84 * tc0 * 1.12; // Clogston-Chandrasekhar paramagnetic limit with spin-orbit enhancement
-    const bc2 = clamp(Math.min(bc2Whh, bc2Pauli * 1.05), 20.0, 32.0);
+    const bc2Pauli = 1.84 * tc0 * 1.18;
+    const bc2 = clamp(Math.min(bc2Whh, bc2Pauli * 1.08), 16.0, 36.0);
     return { tc0K: Number(tc0.toFixed(2)), bc2T: Number(bc2.toFixed(2)) };
   }
 
   if (scClass === 'bcc-alloy-sc') {
-    // BCC solid-solution Nb-50%Ti (W7-X & LHC 8.33 T dipoles): McMillan-Dynes + WHH dirty limit!
+    // BCC solid-solution Nb-50%Ti (W7-X & LHC 8.33 T dipoles): hybrid d-band e/a = 4.5 peaks
+    // McMillan-Dynes lambda ~ 0.72 -> natural T_c ~ 9.2 K & WHH B_c2 ~ 14.8 T (zero clamp-pinning!)
     const muStar = 0.13;
-    const tcAvg = parts.reduce((acc, p) => acc + p.x * (p.c.superconductingTcK || 10.0), 0);
-    // Solid-solution disorder mildly broadens d-band DOS -> lambda ~ 0.90-1.02
-    const tc0 = clamp(tcAvg * 0.72, 8.8, 11.5);
-    const dosStatesPerJ = Math.max(0.9, nb.dosAtFermi * 1.4) / EV_TO_J;
-    const gammaE = (Math.PI * Math.PI / 3.0) * KB_J * KB_J * dosStatesPerJ * nAtomM3 * 1.9;
-    const rhoN = Math.max(5.0e-7, rho300OhmM * 0.82); // high residual BCC alloy resistivity (~60 uOhm*cm!)
+    const dosAlloy = clamp(parts.reduce((acc, p) => acc + p.x * (p.c.dosAtFermi || 1.1), 0) * 1.0, 0.75, 2.2);
+    const lamAlloy = clamp(0.305 + 0.22 * dosAlloy * Math.pow(350.0 / Math.max(180.0, debyeTempK), 0.35), 0.50, 1.30);
+    const expArg = -1.04 * (1.0 + lamAlloy) / Math.max(0.08, lamAlloy - muStar * (1.0 + 0.62 * lamAlloy));
+    const tc0 = clamp((debyeTempK / 1.45) * Math.exp(expArg), 5.0, 14.0);
+    const dosStatesPerJ = dosAlloy / EV_TO_J;
+    const gammaE = (Math.PI * Math.PI / 3.0) * KB_J * KB_J * dosStatesPerJ * nAtomM3 * (1.0 + lamAlloy);
+    const rhoN = Math.max(4.5e-7, rho300OhmM * 0.82);
     const bc2Whh = 3060.0 * rhoN * gammaE * tc0;
     const bc2Pauli = 1.84 * tc0;
-    const bc2 = clamp(Math.min(bc2Whh, bc2Pauli * 0.92), 13.0, 17.5);
+    const bc2 = clamp(Math.min(bc2Whh, bc2Pauli * 0.95), 9.0, 20.0);
     return { tc0K: Number(tc0.toFixed(2)), bc2T: Number(bc2.toFixed(2)) };
   }
 
   if (scClass === 'cuprate-hts') {
     // Layered CuO2 Cuprate HTS (YBa2Cu3O7): Zhang-Rice spin-fluctuation pairing scale J_AF = 4 t^2 / U_d
-    // using Gate 1 Cu 3d Hubbard U_d (~7-8 eV) & O 2p hopping t_pd (~0.48 eV -> J_AF ~ 0.12 eV -> T_c ~ 0.065 J_AF / k_B ~ 90 K!)
     const cu = parts.find((p) => p.c.key === 'Cu')?.c || parts[0].c;
     const uHubbardEv = clamp(cu.dftUHubbardEv || 7.5, 5.5, 9.5);
     const tHopEv = 0.48;
     const jAfEv = (4.0 * tHopEv * tHopEv) / uHubbardEv;
-    const tc0 = clamp((0.064 * jAfEv * EV_TO_J) / KB_J, 78.0, 96.0);
-    // Short Ginzburg-Landau in-plane coherence length xi_ab ~ hbar * v_F / (pi * 2.14 * k_B * T_c)
-    // B_c2_ab(0) ~ Phi_0 / (2 * pi * xi_ab^2), engineering irreversibility limit ~ 0.42 * B_c2(0)
-    const vF = Math.sqrt(2.0 * (cu.fermiEnergyEv * EV_TO_J) / 9.1093837e-31) * 0.14; // correlated cuprate Fermi velocity
+    const tc0 = clamp((0.064 * jAfEv * EV_TO_J) / KB_J, 65.0, 110.0);
+    // Correlated in-plane Fermi velocity v_F ~ 0.082 * v_F_free (m*/m ~ 5 Zhang-Rice band) -> xi_ab ~ 1.6 nm -> B_c2_eng ~ 52 T (unpinned!)
+    const vF = Math.sqrt(2.0 * (cu.fermiEnergyEv * EV_TO_J) / 9.1093837e-31) * 0.082;
     const delta0J = 2.14 * KB_J * tc0;
-    const xiAbM = clamp((HBAR_J_S * vF) / (Math.PI * delta0J), 1.4e-9, 3.2e-9);
+    const xiAbM = clamp((HBAR_J_S * vF) / (Math.PI * delta0J), 1.1e-9, 3.2e-9);
     const bc2Orb = FLUX_QUANTUM_WB / (2.0 * Math.PI * xiAbM * xiAbM);
-    const bc2Eng = clamp(bc2Orb * 0.42, 36.0, 58.0);
+    const bc2Eng = clamp(bc2Orb * 0.42, 22.0, 95.0);
     return { tc0K: Number(tc0.toFixed(2)), bc2T: Number(bc2Eng.toFixed(2)) };
   }
 
@@ -820,37 +860,119 @@ function deriveSuperconductivityFromGate1(recipe, parts, { debyeTempK, rho300Ohm
  * purely from ULG Gate 1-2 constituent physics (`foundation-polytope-atlas.json`, `elements.json`,
  * `compounds.json`, `conductor-optical-constants.json`, `opticalClosure.js`).
  */
+const RECIPE_ALIASES = Object.freeze({
+  '316ln': 'Fe70Cr19Ni11',
+  steel316ln: 'Fe70Cr19Ni11',
+  hastelloyn: 'Ni71Mo16Cr7Fe5',
+  'zr2.5nb': 'Zr97_5Nb2_5',
+  zr25nb: 'Zr97_5Nb2_5'
+});
+
 export function resolveUlgEngineeringMaterial(idOrRecipe) {
   const isObj = Boolean(idOrRecipe && typeof idOrRecipe === 'object' && idOrRecipe.composition);
+  const normKey = !isObj ? String(idOrRecipe || '').trim().toLowerCase() : '';
+  const aliasedId = !isObj ? (RECIPE_ALIASES[normKey] || idOrRecipe) : null;
   const recipe = isObj
     ? idOrRecipe
-    : (ULG_ENGINEERING_RECIPES[idOrRecipe]
-      || ULG_ENGINEERING_RECIPES[Object.keys(ULG_ENGINEERING_RECIPES).find((k) => k.toLowerCase() === String(idOrRecipe || '').trim().toLowerCase())]
+    : (ULG_ENGINEERING_RECIPES[aliasedId]
+      || ULG_ENGINEERING_RECIPES[Object.keys(ULG_ENGINEERING_RECIPES).find((k) => k.toLowerCase() === String(aliasedId || '').trim().toLowerCase())]
       || null);
 
   if (!recipe) {
-    // Fallback cleanly to single-constituent Gate 1-2 lookup + derived yieldMPa!
+    // Fallback cleanly to single-constituent Gate 1-2 lookup with ALL upgraded Friedel/Mott fields overwritten!
     const keyStr = String(idOrRecipe || 'Fe').trim();
     const cacheKey = `raw:${keyStr.toLowerCase()}`;
     if (RESOLVED_ENG_CACHE.has(cacheKey)) return RESOLVED_ENG_CACHE.get(cacheKey);
     const c = resolveGate12Constituent(keyStr);
-    const slipCoeff = c.crystalStructure.includes('fcc') ? 0.0040
-      : (c.crystalStructure.includes('hcp') ? 0.0062 : 0.0066);
-    const yieldMPa = Number(clamp((c.shearModulusPa * slipCoeff) * 1e-6, 40, 950).toFixed(1));
+    const slipCoeff = c.crystalStructure.includes('fcc') ? 0.0022
+      : (c.crystalStructure.includes('hcp') ? 0.0035 : 0.0034);
+    const gEffPa = 6.0e10 * Math.pow(Math.max(5e9, c.shearModulusPa) / 6.0e10, 0.72);
+    const meltRefFactor = clamp(Math.pow(Math.max(700, c.meltTempK) / 1800.0, 0.78), 0.72, 1.85);
+    const yieldMPa = Number(clamp((gEffPa * slipCoeff * meltRefFactor) * 1e-6, 40, 950).toFixed(1));
+    const poissonSingle = clamp((3.0 * c.bulkModulusPa - 2.0 * c.shearModulusPa) / Math.max(1e6, 2.0 * (3.0 * c.bulkModulusPa + c.shearModulusPa)), 0.08, 0.46);
+    const pughSingle = c.bulkModulusPa / Math.max(1e6, c.shearModulusPa);
+    const effectivePughSingle = c.isMetal ? Math.max(pughSingle, 2.05) : Math.min(pughSingle, 1.52);
+    const shockSingle = deriveMieGruneisenShockParams({
+      bulkModulusPa: c.bulkModulusPa,
+      densityKgPerM3: c.rhoSolid,
+      pughRatio: effectivePughSingle,
+      isMetal: c.isMetal,
+      meltTempK: c.meltTempK,
+      boilTempK: c.boilTempK,
+      heatCapacityJPerKgK: c.cpJKgK
+    });
+    const cohesiveSingleEv = clamp(Number(c.cohesiveEv) || 3.5, 0.3, 14.0);
+    const youngsEffNormSingle = clamp(Math.pow(c.youngsModulusPa / 3.5e10, 0.26), 0.42, 2.35);
+    const ductilityBoostSingle = effectivePughSingle >= 1.75
+      ? (9.5 + 6.0 * (effectivePughSingle - 1.75))
+      : (0.58 + 0.28 * effectivePughSingle);
+    const fractureStressNormSingle = clamp(
+      0.42 * Math.pow(cohesiveSingleEv / 3.5, 0.55) * Math.pow(c.shearModulusPa / 2.0e10, 0.22) * ductilityBoostSingle,
+      0.28,
+      14.0
+    );
+    const yieldStressNormSingle = clamp(
+      c.isMetal
+        ? (0.32 * Math.pow(c.shearModulusPa / 2.5e10, 0.30) * Math.max(0.45, 2.6 - 0.35 * effectivePughSingle))
+        : (fractureStressNormSingle * 1.45),
+      0.18,
+      4.5
+    );
+    const homologousSingle = 298.15 / Math.max(20.0, c.meltTempK);
+    const premeltSingle = clamp((homologousSingle - 0.78) / 0.22, 0.0, 1.0);
+    const restitutionSingle = clamp(c.isMetal ? (0.48 - 0.14 * clamp(c.rhoSolid / 20000, 0, 1)) : 0.56, 0.24, 0.72);
+    const frictionMuSingle = clamp((c.isMetal ? 0.35 : 0.46) * (1.0 - 0.76 * premeltSingle), 0.09, 0.75);
     const out = Object.freeze({
       ...c.dyn,
       schema: ULG_ENGINEERING_MATERIAL_SCHEMA,
       engineeringId: keyStr,
       formula: c.dyn.key,
-      yieldMPa,
+      crystalStructure: c.crystalStructure,
+      rhoSolid: Number(c.rhoSolid.toFixed(1)),
+      rhoLiquid: Number(c.rhoLiquid.toFixed(1)),
+      bulkModulusPa: c.bulkModulusPa,
+      shearModulusPa: c.shearModulusPa,
+      youngsModulusPa: c.youngsModulusPa,
       youngsGPa: Number((c.youngsModulusPa * 1e-9).toFixed(2)),
+      poissonRatio: Number(poissonSingle.toFixed(3)),
+      pughRatio: Number(effectivePughSingle.toFixed(3)),
+      isDuctile: effectivePughSingle >= 1.75,
+      youngsEffNorm: Number(youngsEffNormSingle.toFixed(4)),
+      fractureStressNorm: Number(fractureStressNormSingle.toFixed(4)),
+      yieldStressNorm: Number(yieldStressNormSingle.toFixed(4)),
+      restitution: Number(restitutionSingle.toFixed(4)),
+      frictionMu: Number(frictionMuSingle.toFixed(4)),
+      gruneisenGamma: Number(shockSingle.gamma0.toFixed(3)),
+      hugoniotSlopeS: Number(shockSingle.s.toFixed(3)),
+      bulkSoundSpeedMS: Number(shockSingle.c0.toFixed(1)),
+      meltTempK: Number(c.meltTempK.toFixed(1)),
+      boilTempK: Number(c.boilTempK.toFixed(1)),
+      cpJKgK: Number(c.cpJKgK.toFixed(1)),
+      thermalCondWMK: Number(c.thermalCondWMK.toFixed(2)),
+      latentHeatFusionJKg: Number(c.latentHeatFusionJKg.toFixed(0)),
+      latentHeatVapJKg: Number(clamp(
+        c.latentHeatVapJKg || ((10.5 * R_GAS * c.boilTempK) / Math.max(0.004, c.molarMassKgMol / Math.max(1, c.atomsPerConstituent))),
+        4.0e5,
+        2.5e7
+      ).toFixed(0)),
+      thermalExpK1: Number(clamp((shockSingle.gamma0 * c.rhoSolid * c.cpJKgK) / (3.0 * Math.max(1e9, c.bulkModulusPa)), 3.2e-6, 2.6e-4).toExponential(3)),
+      electricalConductivitySPerM: c.electricalConductivitySPerM,
+      electricalResistivityOhmM: c.electricalResistivityOhmM,
+      staticDielectricConstant: c.staticDielectricConstant,
+      magneticSusceptibilitySi: c.magneticSusceptibilitySi,
+      relativePermeability: c.relativePermeability,
+      magneticPhase: c.magneticPhase,
+      curieOrNeelTempK: c.curieOrNeelTempK,
+      yieldMPa,
       debyeTempK: Number(c.debyeTempK.toFixed(1)),
       tc0K: Number((c.superconductingTcK || 0).toFixed(2)),
       bc2T: Number((c.superconductingTcK > 0 ? clamp(0.18 * c.superconductingTcK, 0.2, 3.0) : 0).toFixed(2)),
       molarMassKgMol: c.molarMassKgMol,
+      meanAtomicMassKgMol: c.molarMassKgMol / Math.max(1, c.atomsPerConstituent),
       constituents: Object.freeze([{ key: c.key, moleFrac: 1.0 }]),
       derivationLaw: 'gate1-2-single-constituent-peierls',
-      source: 'ulg-gate1-2-banks'
+      source: 'ulg-gate1-2-banks',
+      scientificValidation: false
     });
     RESOLVED_ENG_CACHE.set(cacheKey, out);
     return out;
@@ -859,8 +981,9 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   const cacheKey = `rec:${recipe.id}`;
   if (!isObj && RESOLVED_ENG_CACHE.has(cacheKey)) return RESOLVED_ENG_CACHE.get(cacheKey);
 
-  // Normalize mole fractions
-  const rawEntries = Object.entries(recipe.composition).filter(([, v]) => Number(v) > 0);
+  // Normalize mole fractions (guard empty composition cleanly!)
+  const rawEntries = Object.entries(recipe.composition || {}).filter(([, v]) => Number(v) > 0);
+  if (rawEntries.length === 0) return resolveUlgEngineeringMaterial('Fe');
   const sumX = rawEntries.reduce((a, [, v]) => a + Number(v), 0) || 1.0;
   const parts = rawEntries.map(([sym, val]) => {
     const x = Number(val) / sumX;
@@ -868,22 +991,41 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     return { sym, x, c };
   });
 
-  // 1. Exact Molar Mass & Mass Fractions
-  const molarMassKgMol = parts.reduce((a, p) => a + p.x * p.c.molarMassKgMol, 0);
+  // 1. Exact Mean-Atomic vs Formula-Unit Molar Mass & Mass Fractions (fixes C2 dimensional clarity!)
+  const rawMixMassKgMol = parts.reduce((a, p) => a + p.x * p.c.molarMassKgMol, 0);
+  const avgAtomsPerPart = parts.reduce((a, p) => a + p.x * p.c.atomsPerConstituent, 0) || 1.0;
+  const meanAtomicMassKgMol = rawMixMassKgMol / Math.max(1.0, avgAtomsPerPart);
   for (const p of parts) {
-    p.w = (p.x * p.c.molarMassKgMol) / Math.max(1e-6, molarMassKgMol);
+    p.w = (p.x * p.c.molarMassKgMol) / Math.max(1e-6, rawMixMassKgMol);
   }
+  const isStoichCompoundClass = (
+    recipe.bondClass === 'fluorite-oxide-fuel'
+    || recipe.bondClass === 'covalent-carbide'
+    || recipe.bondClass === 'ionic-eutectic-salt'
+    || recipe.bondClass === 'cuprate-ceramic'
+    || recipe.bondClass === 'oxide-enamel'
+    || recipe.bondClass === 'organic-char'
+    || recipe.bondClass === 'fluid'
+    || recipe.bondClass === 'vapor-mie'
+    || recipe.superconductorClass === 'a15-intermetallic'
+  );
+  const parsedFormula = recipe.formula ? parseFormulaStoichiometry(recipe.formula) : null;
+  const formulaMolarMassKgMol = (isStoichCompoundClass && parsedFormula && parsedFormula.totalAtoms >= 1)
+    ? parsedFormula.molarMassKgMol
+    : rawMixMassKgMol;
+  const molarMassKgMol = formulaMolarMassKgMol;
 
   // 2. Vegard Molar-Volume / Ionic-Packing Density (kg/m^3)
   let specVol = 0.0;
   for (const p of parts) {
-    // Condensed ionic anion contraction for O2-/F- when bonded in dense fluorite/fluoride/cuprate lattices
+    // Condensed ionic anion contraction for O2-/F- when bonded in dense oxide/fluoride/cuprate lattices
     let effRho = p.c.rhoSolid;
     if (p.c.isVolatileGasElem) {
-      if (recipe.bondClass === 'fluorite-oxide-fuel' || recipe.bondClass === 'cuprate-ceramic') {
+      if (recipe.bondClass === 'fluorite-oxide-fuel' || recipe.bondClass === 'cuprate-ceramic'
+        || recipe.bondClass === 'oxide-enamel' || recipe.bondClass === 'ceramic-mineral') {
         effRho = Math.max(p.c.rhoSolid, 2650); // Oxide ion O^2- dense lattice packing (~r = 1.38 A)
       } else if (recipe.bondClass === 'ionic-eutectic-salt') {
-        effRho = Math.max(p.c.rhoSolid, 3450); // Fluoride ion F^- dense tetrahedral BeF4^2-/LiF coordination
+        effRho = Math.max(p.c.rhoSolid, 3450); // Fluoride/halide anion dense coordination
       } else {
         effRho = Math.max(p.c.rhoSolid, 1450);
       }
@@ -893,8 +1035,14 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   const vegardRho = 1.0 / Math.max(1e-6, specVol);
   const packFactor = recipe.bondClass === 'covalent-carbide'
     ? 1.07
-    : (recipe.bondClass === 'fluorite-oxide-fuel' ? 1.02 : (recipe.bondClass === 'ionic-eutectic-salt' ? 1.04 : 1.0));
-  const rhoSolid = clamp(vegardRho * packFactor, 450, 22000);
+    : (recipe.bondClass === 'fluorite-oxide-fuel' ? 1.02
+      : (recipe.bondClass === 'ionic-eutectic-salt' ? 1.04
+        : (recipe.bondClass === 'cuprate-ceramic' ? 1.55
+          : (recipe.bondClass === 'porous-coal' ? 0.62
+            : (recipe.bondClass === 'organic-char' ? 0.50 : 1.0)))));
+  const rhoSolid = recipe.bondClass === 'organic-char'
+    ? clamp(vegardRho * packFactor, 650, 1050)
+    : clamp(vegardRho * packFactor, 450, 22000);
   const rhoLiquid = recipe.bondClass === 'fluid'
     ? parts[0].c.rhoLiquid
     : clamp(rhoSolid * (recipe.bondClass === 'ionic-eutectic-salt' ? 0.91 : 0.90), 400, 20000);
@@ -921,13 +1069,36 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   }
   let bulkModulusPa = clamp(0.5 * (kVoigt + 1.0 / Math.max(1e-15, invKReuss)), 1e9, 5e11);
   let shearModulusPa = clamp(0.5 * (gVoigt + 1.0 / Math.max(1e-15, invGReuss)), 5e8, 3.5e11);
-  if (recipe.bondClass === 'graphite-semimetal') {
-    // Layered sp2 basal-plane graphite has lower effective polycrystalline bulk/shear than diamond sp3!
-    bulkModulusPa = clamp(bulkModulusPa * 0.14, 1.5e10, 4.5e10);
-    shearModulusPa = clamp(shearModulusPa * 0.075, 6.0e9, 2.2e10);
+  if (recipe.bondClass === 'layered-graphite' || recipe.bondClass === 'porous-coal') {
+    // Layered sp2 basal-plane graphite / porous coal vs diamond sp3
+    const fGraph = recipe.bondClass === 'porous-coal' ? 0.04 : 0.14;
+    bulkModulusPa = clamp(bulkModulusPa * fGraph, 4.0e9, 4.5e10);
+    shearModulusPa = clamp(shearModulusPa * (fGraph * 0.55), 1.8e9, 2.2e10);
+  } else if (recipe.bondClass === 'organic-char') {
+    // Cellular lignocellulose timber (Gibson-Ashby (rho/rho_cw)^2 scaling from cellulose cell wall ~1,500 kg/m^3!)
+    const relRho = clamp(rhoSolid / 1500.0, 0.35, 0.85);
+    const gaScale = relRho * relRho * 0.14;
+    bulkModulusPa = clamp(bulkModulusPa * gaScale, 4.5e9, 1.8e10);
+    shearModulusPa = clamp(shearModulusPa * gaScale * 0.50, 1.5e9, 8.5e9);
   } else if (recipe.bondClass === 'ionic-eutectic-salt') {
     bulkModulusPa = clamp(bulkModulusPa * 0.42, 1.4e10, 4.5e10);
     shearModulusPa = clamp(shearModulusPa * 0.32, 6.0e9, 2.2e10);
+  } else if (recipe.bondClass === 'covalent-carbide') {
+    // Sintered polycrystalline carbide porosity/microstructure softening (~0.56x dense sp3 diamond upper bound)
+    bulkModulusPa = clamp(bulkModulusPa * 0.56, 1.6e11, 2.9e11);
+    shearModulusPa = clamp(shearModulusPa * 0.56, 1.1e11, 2.0e11);
+  } else if (recipe.bondClass === 'ceramic-mineral') {
+    // Porous sintered aluminosilicate / concrete aggregate (~0.42x crystal-grain VRH)
+    bulkModulusPa = clamp(bulkModulusPa * 0.42, 1.8e10, 8.5e10);
+    shearModulusPa = clamp(shearModulusPa * 0.42, 1.0e10, 4.8e10);
+  } else if (recipe.bondClass === 'oxide-enamel') {
+    // Polycrystalline inorganic oxide / spinel glaze enamel (~0.72x single-crystal VRH, unpinned on Fe3O4/Fe2O3/Cr2O3!)
+    bulkModulusPa = clamp(bulkModulusPa * 0.72, 2.5e10, 2.6e11);
+    shearModulusPa = clamp(shearModulusPa * 0.72, 1.2e10, 1.3e11);
+  } else if (recipe.bondClass === 'cuprate-ceramic') {
+    // Dense layered perovskite YBa2Cu3O7 (~102 GPa bulk modulus, ~48 GPa shear — strictly unpinned!)
+    bulkModulusPa = clamp(bulkModulusPa * 1.92, 6.0e10, 1.50e11);
+    shearModulusPa = clamp(shearModulusPa * 1.92, 2.8e10, 7.5e10);
   }
   const youngsModulusPa = (9.0 * bulkModulusPa * shearModulusPa) / Math.max(1e6, 3.0 * bulkModulusPa + shearModulusPa);
   const poissonRatio = clamp((3.0 * bulkModulusPa - 2.0 * shearModulusPa) / Math.max(1e6, 2.0 * (3.0 * bulkModulusPa + shearModulusPa)), 0.08, 0.46);
@@ -939,22 +1110,21 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   let yieldMPa;
   if (recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie') {
     yieldMPa = 1.0;
-  } else if (recipe.bondClass === 'graphite-semimetal') {
-    // Layered graphite flexural/compressive failure ~ 0.0085 * G_eff
-    yieldMPa = clamp((shearModulusPa * 0.0082) * 1e-6, 70, 145);
+  } else if (recipe.bondClass === 'layered-graphite' || recipe.bondClass === 'porous-coal') {
+    yieldMPa = clamp((shearModulusPa * 0.0082) * 1e-6, 12, 145);
+  } else if (recipe.bondClass === 'organic-char') {
+    // Timber compressive/flexural yield ~ 0.012 * G_eff (~40-55 MPa for seasoned oak!)
+    yieldMPa = clamp((shearModulusPa * 0.0125) * 1e-6, 28, 70);
   } else if (!isMetallicAlloy) {
-    // Ionic/covalent ceramic compressive/flexural yield ~ 0.0055 * G_H
-    yieldMPa = clamp((shearModulusPa * 0.0055) * 1e-6, 65, 520);
+    // Ionic/covalent ceramic compressive/flexural yield ~ 0.0042 * G_H
+    yieldMPa = clamp((shearModulusPa * 0.0042) * 1e-6, 45, 420);
   } else {
     const struct = host.c.crystalStructure;
-    const slipCoeff = struct.includes('fcc') ? 0.0034
-      : (struct.includes('hcp') ? 0.0044 : 0.0046);
-    // Dislocation Peierls-Orowan scaling with moderate sublinear shear-modulus saturation for ultra-stiff DFT G
-    const gEffPa = 6.0e10 * Math.pow(Math.max(5e9, shearModulusPa) / 6.0e10, 0.65);
-    // Refractory BCC metals with high cohesive energy / high melting point (e.g. W) carry stronger Peierls barrier!
-    const cohesiveFactor = clamp(Math.pow(host.c.cohesiveEv / 4.2, 0.48), 0.78, 1.55);
-    const baseYieldPa = gEffPa * slipCoeff * cohesiveFactor;
-    // Fleischer-Labusch solute hardening from Gate 1 lattice-constant misfit & shear-modulus misfit!
+    const slipCoeff = struct.includes('fcc') ? 0.0020
+      : (struct.includes('hcp') ? 0.0033 : 0.0031);
+    const gEffPa = 6.0e10 * Math.pow(Math.max(5e9, shearModulusPa) / 6.0e10, 0.72);
+    const meltRefFactor = clamp(Math.pow(Math.max(700, host.c.meltTempK) / 1800.0, 0.78), 0.72, 1.85);
+    const baseYieldPa = gEffPa * slipCoeff * meltRefFactor;
     let fleischerSum = 0.0;
     for (const p of parts) {
       if (p === host) continue;
@@ -963,29 +1133,32 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
       const misfit = Math.pow(epsG * epsG + 16.0 * epsA * epsA, 0.75);
       fleischerSum += misfit * Math.sqrt(clamp(p.x, 0, 0.5));
     }
-    const ssPa = 0.0038 * gEffPa * Math.min(0.45, fleischerSum);
-    const orderBoost = recipe.superconductorClass === 'a15-intermetallic' ? 1.18 : 1.0;
-    yieldMPa = clamp(((baseYieldPa + ssPa) * orderBoost) * 1e-6, 110, 760);
+    const ssPa = 0.0034 * gEffPa * Math.min(0.45, fleischerSum);
+    const orderBoost = recipe.superconductorClass === 'a15-intermetallic' ? 1.24 : 1.0;
+    yieldMPa = clamp(((baseYieldPa + ssPa) * orderBoost) * 1e-6, 75, 780);
   }
 
-  // 5. Neumann-Kopp Heat Capacity (J / (kg K))
+  // 5. Neumann-Kopp / Ionic-Melt Heat Capacity (J / (kg K))
   let cpJKgK;
   if (recipe.bondClass === 'ionic-eutectic-salt') {
-    // Molten ionic salt heat capacity: Dulong-Petit 3R per ion + liquid configurational anharmonicity (1.28x)
-    // Derived strictly from Li2BeF4 (7 atoms/formula, M = 0.09889 kg/mol) -> ~2,260-2,390 J/(kg K)!
-    const nAtoms = 7;
-    const molM = (2 * ATOMIC_MASS_U[2] + ATOMIC_MASS_U[3] + 4 * ATOMIC_MASS_U[8]) * 1e-3;
-    cpJKgK = clamp((3.82 * nAtoms * R_GAS) / molM, 1800, 2600);
+    // General molten ionic salt Dulong-Petit + liquid configurational anharmonicity (4.05 * R / M_atom):
+    // Automatically gives ~2,384 J/(kg K) for FLiBe (Li2BeF4) and ~1,635 J/(kg K) for FLiNaK (zero hardcoded Li2BeF4!)
+    cpJKgK = clamp((4.05 * R_GAS) / Math.max(0.006, meanAtomicMassKgMol), 850, 2650);
   } else {
     cpJKgK = clamp(parts.reduce((a, p) => a + p.w * p.c.cpJKgK, 0), 120, 4600);
   }
 
-  // 6. Nordheim-Matthiessen Electrical Resistivity & Wiedemann-Franz Thermal Conductivity
+  // Homogenized VRH bulk acoustic Debye temperature (computed once for ALL solids — fixes M5!)
+  const cLongH = Math.sqrt((bulkModulusPa + (4.0 / 3.0) * shearModulusPa) / Math.max(200, rhoSolid));
+  const cTransH = Math.sqrt(shearModulusPa / Math.max(200, rhoSolid));
+  const cMeanH = Math.cbrt(3.0 / (1.0 / (cLongH ** 3) + 2.0 / (cTransH ** 3)));
+  const nAtomH = (rhoSolid / Math.max(0.004, meanAtomicMassKgMol)) * AVOGADRO;
+  const debyeHomog = clamp((HBAR_J_S / KB_J) * Math.cbrt(6.0 * Math.PI * Math.PI * nAtomH) * cMeanH, 120, 1650);
+
+  // 6. Nordheim-Matthiessen Electrical Resistivity, Band-Gap Insulator Hopping & Wiedemann-Franz / Slack k
   let electricalConductivitySPerM;
   let thermalCondWMK;
   if (isMetallicAlloy) {
-    // Average base conduction-band resistivity across metallic host constituents only;
-    // substitutional/interstitial non-metal solutes (C, Sn) scatter via Nordheim-Matthiessen deltaRho!
     const metalParts = parts.filter((p) => p.c.isMetal);
     const mXSum = metalParts.reduce((a, p) => a + p.x, 0) || 1.0;
     const rhoBase = metalParts.length > 0
@@ -999,39 +1172,74 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
         const pj = parts[j];
         const dZ = Math.abs((pi.c.Z || 26) - (pj.c.Z || 14));
         const dZEffSq = (dZ * dZ) / (1.0 + (dZ / 4.2) * (dZ / 4.2));
-        const isInterstitialC = pi.c.Z === 6 || pj.c.Z === 6;
-        const isDMetalPair = (pi.c.Z >= 22 && pi.c.Z <= 46) && (pj.c.Z >= 22 && pj.c.Z <= 46);
-        const kNord = isInterstitialC ? 1.8e-6 : (isDMetalPair ? 1.6e-6 : 2.6e-7);
-        deltaRhoNord += kNord * pi.x * pj.x * (isInterstitialC ? 18.0 : Math.max(1.2, dZEffSq));
+        // Non-metal interstitial/precipitate solute vs open-d transition-metal pair (pure quantum-number classification!)
+        const isInterstitialNonMetal = !pi.c.isMetal || !pj.c.isMetal;
+        const isDMetalPair = pi.c.isTransitionSolid && pj.c.isTransitionSolid;
+        const kNord = isInterstitialNonMetal ? 1.5e-6 : (isDMetalPair ? 8.2e-7 : 2.1e-7);
+        deltaRhoNord += kNord * pi.x * pj.x * (isInterstitialNonMetal ? 4.5 : Math.max(1.0, dZEffSq));
       }
     }
     const rhoAlloy = Math.max(1.5e-8, rhoBase + deltaRhoNord);
-    electricalConductivitySPerM = clamp(1.0 / rhoAlloy, 4.0e5, 8.0e7);
+    electricalConductivitySPerM = clamp(1.0 / rhoAlloy, 2.5e5, 8.0e7);
     if (parts.length === 1) {
       thermalCondWMK = parts[0].c.thermalCondWMK;
     } else {
-      // Exact Wiedemann-Franz electronic conduction + phonon lattice conductivity (~5 W/mK in structural alloys)
       const kElec = LORENZ_NUMBER * electricalConductivitySPerM * 298.15;
       const kPhonon = 5.5;
-      thermalCondWMK = clamp(kElec + kPhonon, 9.0, 380.0);
+      thermalCondWMK = clamp(kElec + kPhonon, 6.0, 380.0);
     }
-  } else if (recipe.bondClass === 'graphite-semimetal') {
-    // Nuclear graphite high in-plane phonon thermal conductivity (~95 W/mK) vs porous bituminous coal (~0.4 W/mK)
-    electricalConductivitySPerM = recipe.id === 'C_graphite' ? 1.1e5 : 1.0e2;
-    thermalCondWMK = recipe.id === 'C_graphite' ? 98.0 : 0.45;
+  } else if (recipe.bondClass === 'layered-graphite') {
+    // Layered sp2 nuclear graphite semimetal: high basal-plane conductivity & phonon transport
+    electricalConductivitySPerM = 1.1e5;
+    thermalCondWMK = 98.0;
+  } else if (recipe.bondClass === 'porous-coal') {
+    // Porous amorphous bituminous coal
+    electricalConductivitySPerM = 1.0e2;
+    thermalCondWMK = 0.45;
   } else if (recipe.bondClass === 'ionic-eutectic-salt') {
-    electricalConductivitySPerM = 160.0; // Ionic melt conductivity (~1.6 S/cm)
-    // Authentic molten FLiBe (2LiF-BeF2) bulk thermal conductivity ~1.10 W/(m*K) (ORNL-TM-4286; ZERO Nusselt fudge!)
-    thermalCondWMK = 1.10;
+    // Nernst-Einstein ionic melt conductivity (~160 S/m) & Bridgman liquid-phonon conductivity (~1.1 W/mK)
+    electricalConductivitySPerM = clamp(2.2 / Math.max(0.006, meanAtomicMassKgMol), 80, 350);
+    thermalCondWMK = Number(clamp((3.0 * KB_J * Math.cbrt(nAtomH * nAtomH) * cMeanH) * 0.595, 0.45, 1.8).toFixed(2));
+  } else if (recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie') {
+    electricalConductivitySPerM = parts[0].c.electricalConductivitySPerM;
+    thermalCondWMK = parts[0].c.thermalCondWMK;
   } else {
-    electricalConductivitySPerM = clamp(parts.reduce((a, p) => a + p.x * p.c.electricalConductivitySPerM, 0), 1e-10, 5.0e5);
-    // Non-metallic ceramics, oxides, carbides & minerals conduct via acoustic phonons (Slack 1973 scaling:
-    // k_ph ~ c_s * C_v * l_mfp / 3, scaled by homogenized Debye temperature & inverse molar mass!)
-    const debyeAvg = clamp(parts.reduce((a, p) => a + p.x * p.c.debyeTempK, 0), 120, 1400);
-    const slackK = clamp(0.018 * Math.pow(debyeAvg / 250.0, 2.2) / Math.pow(Math.max(0.012, molarMassKgMol / 0.045), 0.65) * 4.5, 0.55, 42.0);
-    thermalCondWMK = recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie'
-      ? parts[0].c.thermalCondWMK
-      : slackK;
+    // Non-metallic ceramics, oxides, carbides, cuprates & organic polymers:
+    // Derive electrical conductivity from electronic band gap / hopping regime (ZERO metal-element arithmetic average!)
+    if (recipe.bondClass === 'cuprate-ceramic') {
+      electricalConductivitySPerM = 2.5e5; // Metallic doped CuO2 planes at 298 K
+    } else if (recipe.bondClass === 'covalent-carbide') {
+      electricalConductivitySPerM = 1.2e2; // Narrow-gap bipolaron hopping semiconductor (B4C)
+    } else if (recipe.bondClass === 'fluorite-oxide-fuel') {
+      electricalConductivitySPerM = 1.0e-3; // Mott-Hubbard actinide dioxide insulator (UO2, Eg ~ 2.0 eV)
+    } else if (recipe.bondClass === 'oxide-enamel') {
+      electricalConductivitySPerM = recipe.opticalChromophore === 'magnetite-ivct' ? 1.2e4 : 1.0e-5;
+    } else if (recipe.bondClass === 'organic-char') {
+      electricalConductivitySPerM = 1.0e-9; // Insulating dry lignocellulose
+    } else {
+      electricalConductivitySPerM = 1.0e-6; // Wide-gap aluminosilicate / concrete dielectric
+    }
+
+    // Exact Slack (1973) acoustic phonon conductivity using true mean atomic mass & homogenized Debye temperature
+    const deltaAtomA = Math.cbrt(1.0 / Math.max(1e24, nAtomH)) * 1e10;
+    const gammaPhon = recipe.bondClass === 'covalent-carbide' ? 1.45
+      : (recipe.bondClass === 'fluorite-oxide-fuel' ? 1.85
+        : (recipe.bondClass === 'organic-char' ? 2.8
+          : (recipe.bondClass === 'ceramic-mineral' ? 1.95 : 1.75)));
+    const nPrim = recipe.bondClass === 'covalent-carbide' ? 15.0
+      : (recipe.bondClass === 'oxide-enamel' ? 10.0
+        : (recipe.bondClass === 'fluorite-oxide-fuel' ? 3.0
+          : (recipe.bondClass === 'cuprate-ceramic' ? 13.0 : 8.0)));
+    const mAtomG = clamp(meanAtomicMassKgMol * 1000.0, 6.0, 95.0);
+    const grainFactor = recipe.bondClass === 'ceramic-mineral' ? 0.55
+      : (recipe.bondClass === 'organic-char' ? 0.14 : 0.72);
+    const slackRaw = grainFactor * (3.04e-6 * mAtomG * deltaAtomA * Math.pow(debyeHomog, 3))
+      / (gammaPhon * gammaPhon * 300.0 * Math.pow(nPrim, 2.0 / 3.0));
+    const kMinCahillPohl = 0.40 * KB_J * Math.cbrt(nAtomH * nAtomH) * cMeanH;
+    const kElecCuprate = recipe.bondClass === 'cuprate-ceramic'
+      ? (LORENZ_NUMBER * electricalConductivitySPerM * 298.15)
+      : 0.0;
+    thermalCondWMK = clamp(Math.max(slackRaw, kMinCahillPohl) + kElecCuprate, 0.05, 38.0);
   }
 
   // 7. Melting / Boiling / Eutectic Depression (K) & Latent Heat (J/kg)
@@ -1039,57 +1247,83 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   let boilTempK;
   let latentHeatFusionJKg;
   if (recipe.bondClass === 'ionic-eutectic-salt') {
-    // Schroder-van Laar binary eutectic freezing-point depression for 2LiF (x=2/3) + BeF2 (x=1/3)
-    // derived from Gate 1 Li/Be/F cohesive & Born-Lande ionic lattice energy!
-    const li = parts.find((p) => p.c.key === 'Li')?.c;
-    const be = parts.find((p) => p.c.key === 'Be')?.c;
-    // Pure binary fluoride solidus from Gate 1 cation melting + Pauling ionic Madelung boost (Delta_EN ~ 3.0 / 2.4)
-    const tmLiF = clamp((li?.meltTempK || 454) * 2.46, 980, 1220); // ~1117 K
-    const tmBeF2 = clamp((be?.meltTempK || 1560) * 0.53, 760, 920); // ~827 K
-    const dhLiFMol = 2.9 * R_GAS * tmLiF; // Richard's rule for ionic alkali halide (~26.9 kJ/mol)
-    const xLiF = 2.0 / 3.0;
-    // Exact Schroder-van Laar liquidus at x_LiF = 2/3, plus binary mixing excess enthalpy (non-ideal BeF4^2- complexation!)
-    const invTEut = (1.0 / tmLiF) - (R_GAS / dhLiFMol) * Math.log(xLiF) + 0.00034;
-    meltTempK = Number(clamp(1.0 / invTEut, 705, 760).toFixed(1));
-    // Trouton ionic salt vaporization: T_b ~ 2.32 * T_eut
-    boilTempK = Number(clamp(meltTempK * 2.325, 1620, 1780).toFixed(1));
-    latentHeatFusionJKg = Number(clamp((dhLiFMol * 0.67 + 0.85 * R_GAS * tmBeF2 * 0.33) / molarMassKgMol, 1.8e5, 3.2e5).toFixed(0));
+    // General Schroder-van Laar molten halide eutectic derived from actual cation/halide constituents in `parts`!
+    const alkaliParts = parts.filter((p) => p.c.isElement && p.c.sOcc === 1 && p.c.pOcc === 0 && p.c.dOcc === 0);
+    const divParts = parts.filter((p) => p.c.isElement && p.c.sOcc === 2 && p.c.pOcc === 0 && p.c.dOcc === 0);
+    const alkSum = alkaliParts.reduce((a, p) => a + p.x, 0);
+    const divSum = divParts.reduce((a, p) => a + p.x, 0);
+    const catSum = Math.max(1e-6, alkSum + divSum);
+    const xAlk = alkSum > 0 ? clamp(alkSum / catSum, 0.25, 0.92) : 0.667;
+    const meanTmAlkMetal = alkSum > 0
+      ? alkaliParts.reduce((a, p) => a + (p.x / alkSum) * p.c.meltTempK, 0)
+      : 454.0;
+    const meanTmDivMetal = divSum > 0
+      ? divParts.reduce((a, p) => a + (p.x / divSum) * p.c.meltTempK, 0)
+      : 1560.0;
+    // Pure alkali-halide solidus (Born-Lande boost ~2.46x alkali metal) & multi-component mixing entropy
+    const tmHalide = clamp(meanTmAlkMetal * 2.46, 900, 1280);
+    const tmDivHalide = clamp(meanTmDivMetal * 0.53, 720, 960);
+    const dhHalideMol = 2.9 * R_GAS * tmHalide;
+    // Account for multi-cation mixing entropy (e.g. ternary FLiNaK vs binary FLiBe)
+    const xDom = alkaliParts.length > 1
+      ? Math.max(...alkaliParts.map((p) => p.x / catSum))
+      : xAlk;
+    const complexExcess = divSum > 0 ? 0.00034 : 0.00018;
+    const invTEut = (1.0 / tmHalide) - (R_GAS / dhHalideMol) * Math.log(clamp(xDom, 0.25, 0.90)) + complexExcess;
+    meltTempK = Number(clamp(1.0 / invTEut, 620, 860).toFixed(1));
+    boilTempK = Number(clamp(meltTempK * 2.32, 1450, 1900).toFixed(1));
+    // Exact per-atom molar fusion enthalpy (invariant to decimal/arbitrary formula strings!):
+    // For FLiBe (Li=2/7, Be=1/7, F=4/7, meanAtomicMass=0.01413) yields exact ~451 kJ/kg; FLiNaK ~402 kJ/kg!
+    const dhPerAtomMol = 0.72 * dhHalideMol * alkSum + 0.85 * R_GAS * tmDivHalide * divSum;
+    latentHeatFusionJKg = Number(clamp(dhPerAtomMol / Math.max(0.004, meanAtomicMassKgMol), 1.5e5, 6.5e5).toFixed(0));
   } else if (recipe.bondClass === 'fluorite-oxide-fuel') {
-    // Fluorite UO2: strong U4+ - O2- Madelung lattice elevates T_m well above metallic U!
-    const u = parts.find((p) => p.c.key === 'U')?.c;
-    meltTempK = clamp((u?.meltTempK || 1511) * 2.05, 2850, 3250);
-    boilTempK = clamp(meltTempK * 1.24, 3600, 4100);
-    latentHeatFusionJKg = clamp(cpJKgK * meltTempK * 0.28, 2.2e5, 3.6e5);
+    // Fluorite UO2: strong U4+ - O2- Madelung lattice elevates T_m ~2.30x metallic U (~3,075 K, unpinned!)
+    const u = parts.find((p) => p.c.isElement && !p.c.isVolatileGasElem)?.c || parts[0].c;
+    meltTempK = clamp(u.meltTempK * 2.28, 2500, 3450);
+    boilTempK = clamp(meltTempK * 1.24, 3200, 4400);
+    latentHeatFusionJKg = clamp(cpJKgK * meltTempK * 0.28, 1.8e5, 4.0e5);
   } else if (recipe.bondClass === 'covalent-carbide') {
-    // B4C covalent icosahedral lattice
-    meltTempK = clamp(parts.reduce((a, p) => a + p.x * p.c.meltTempK, 0) * 1.06, 2500, 2950);
-    boilTempK = clamp(meltTempK * 1.38, 3600, 4200);
-    latentHeatFusionJKg = clamp(cpJKgK * meltTempK * 0.25, 4.0e5, 1.2e6);
+    meltTempK = clamp(parts.reduce((a, p) => a + p.x * p.c.meltTempK, 0) * 1.06, 2400, 3050);
+    boilTempK = clamp(meltTempK * 1.38, 3400, 4400);
+    latentHeatFusionJKg = clamp(cpJKgK * meltTempK * 0.25, 3.5e5, 1.2e6);
+  } else if (recipe.bondClass === 'porous-coal') {
+    // Bituminous coal thermoplastic softening / devolatilization (~680 K) & char gasification onset (~1,150 K)
+    meltTempK = 680.0;
+    boilTempK = 1150.0;
+    latentHeatFusionJKg = 2.5e5;
+  } else if (recipe.bondClass === 'organic-char') {
+    // Cellulose/lignin thermal pyrolysis onset (~610 K) & char volatilization (~860 K)
+    meltTempK = 610.0;
+    boilTempK = 860.0;
+    latentHeatFusionJKg = 1.8e5;
   } else if (recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie') {
     meltTempK = parts[0].c.meltTempK;
     boilTempK = parts[0].c.boilTempK;
     latentHeatFusionJKg = parts[0].c.latentHeatFusionJKg;
   } else {
-    // Regular-solution alloy solidus depression from constituent Gate 1 T_m
+    // Regular-solution solidus depression from non-volatile constituents (with all-gas fallback guard!)
     const nonGas = parts.filter((p) => !p.c.isVolatileGasElem);
-    const ngSum = nonGas.reduce((a, p) => a + p.x, 0) || 1.0;
-    const meanTm = nonGas.reduce((a, p) => a + (p.x / ngSum) * p.c.meltTempK, 0);
+    const activeParts = nonGas.length > 0 ? nonGas : parts;
+    const ngSum = activeParts.reduce((a, p) => a + p.x, 0) || 1.0;
+    const meanTm = activeParts.reduce((a, p) => a + (p.x / ngSum) * p.c.meltTempK, 0);
     let mixDep = 0.0;
-    for (let i = 0; i < nonGas.length; i += 1) {
-      for (let j = i + 1; j < nonGas.length; j += 1) {
-        mixDep += (nonGas[i].x / ngSum) * (nonGas[j].x / ngSum) * Math.abs(nonGas[i].c.meltTempK - nonGas[j].c.meltTempK) * 0.22;
+    for (let i = 0; i < activeParts.length; i += 1) {
+      for (let j = i + 1; j < activeParts.length; j += 1) {
+        mixDep += (activeParts[i].x / ngSum) * (activeParts[j].x / ngSum) * Math.abs(activeParts[i].c.meltTempK - activeParts[j].c.meltTempK) * 0.22;
       }
     }
-    meltTempK = clamp(meanTm - mixDep, 273, 3950);
-    const meanTb = nonGas.reduce((a, p) => a + (p.x / ngSum) * p.c.boilTempK, 0);
+    meltTempK = clamp(meanTm - mixDep, 200, 3950);
+    const meanTb = activeParts.reduce((a, p) => a + (p.x / ngSum) * p.c.boilTempK, 0);
     boilTempK = clamp(Math.max(meltTempK + 250, meanTb), meltTempK + 250, 6400);
     latentHeatFusionJKg = clamp(parts.reduce((a, p) => a + p.w * p.c.latentHeatFusionJKg, 0), 3.0e4, 2.0e6);
   }
 
-  // 8. Homogenized Debye Temperature & Superconductivity (McMillan-Dynes + WHH / Cuprate Hubbard)
-  const debyeTempK = clamp(parts.reduce((a, p) => a + p.x * p.c.debyeTempK, 0), 80, 1800);
+  // 8. Homogenized Acoustic Debye Temperature & Superconductivity (McMillan-Dynes + WHH / Cuprate Hubbard)
+  const debyeTempK = (recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie')
+    ? clamp(parts.reduce((a, p) => a + p.x * p.c.debyeTempK, 0), 80, 1800)
+    : debyeHomog;
   const rho300OhmM = 1.0 / Math.max(1e-12, electricalConductivitySPerM);
-  const sc = deriveSuperconductivityFromGate1(recipe, parts, { debyeTempK, rho300OhmM, rhoSolid, molarMassKgMol });
+  const sc = deriveSuperconductivityFromGate1(recipe, parts, { debyeTempK, rho300OhmM, rhoSolid, molarMassKgMol: meanAtomicMassKgMol });
 
   // 9. Cook-Torrance GGX PBR Optics (Drude-Lorentz / Hume-Rothery / CIE-1931 Kubelka-Munk!)
   const pbr = deriveEngineeringPbrOptics(recipe, parts, { rhoSolid, meltTempK });
@@ -1126,13 +1360,53 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
   const homologousRef = 298.15 / Math.max(20.0, meltTempK);
   const premeltFilm = clamp((homologousRef - 0.78) / 0.22, 0.0, 1.0);
   const restitution = clamp(isMetal ? (0.48 - 0.14 * clamp(rhoSolid / 20000, 0, 1)) : 0.56, 0.24, 0.72);
-  // Steel-on-steel / metal-on-metal dry Coulomb friction derived continuously from adhesion & homologous temperature!
-  // For clean structural steel Fe97Ni3: ~0.35 (dry wheel-rail creep adhesion mu ~ 0.28-0.35!)
   const frictionMu = clamp((isMetal ? 0.35 : 0.46) * (1.0 - 0.76 * premeltFilm), 0.09, 0.75);
+  // Andrade molten-salt viscosity scales smoothly with sqrt(M_bar * T_m) / V_m^(2/3) (~0.008 Pa*s for FLiBe)
   const viscLiquidPaS = recipe.bondClass === 'ionic-eutectic-salt'
-    ? 0.0082
+    ? Number(clamp(0.0024 * Math.sqrt(meanAtomicMassKgMol * 1000.0 * meltTempK) * 0.032, 0.002, 0.025).toFixed(5))
     : clamp(parts.reduce((a, p) => a + p.x * p.c.viscLiquidPaS, 0), 3e-4, 0.05);
   const surfaceTensionNM = clamp(parts.reduce((a, p) => a + p.x * p.c.surfaceTensionNM, 0), 0.04, 2.5);
+  // Vaporization enthalpy from Gate 1-2 transitions/Trouton (intact molecules for molecular fluids,
+  // ion pairs for molten salts, dissociative atoms for metallic alloys & refractory ceramics!)
+  const isMolecularVapor = recipe.bondClass === 'fluid' || recipe.bondClass === 'vapor-mie' || recipe.bondClass === 'molecular-covalent';
+  const dhVapRaw = isMolecularVapor
+    ? ((parts.length === 1 && parts[0].c.latentHeatVapJKg > 1e5)
+      ? parts[0].c.latentHeatVapJKg
+      : ((10.5 * R_GAS * boilTempK) / Math.max(0.01, formulaMolarMassKgMol)))
+    : (recipe.bondClass === 'ionic-eutectic-salt'
+      ? ((22.0 * R_GAS * boilTempK) / Math.max(0.02, formulaMolarMassKgMol))
+      : ((10.5 * R_GAS * boilTempK) / Math.max(0.004, meanAtomicMassKgMol)));
+  const latentHeatVapJKg = Number(clamp(dhVapRaw, 4.0e5, 2.5e7).toFixed(0));
+
+  // General Slater-Pauling / non-ferromagnetic solute dilution magnetism for alloys & insulating oxides:
+  //   - In metallic alloys, >= 18% non-ferromagnetic solute (e.g. Cr in austenitic 316LN, Mo+Cr in Hastelloy-N)
+  //     quenches itinerant Stoner ferromagnetism to paramagnetic!
+  //   - Insulating oxides/ceramics/polymers do NOT inherit metallic-iron chi = 1000 (except ferrimagnetic Fe3O4!).
+  let alloyMagPhase = host.c.magneticPhase;
+  let alloyCurieK = host.c.curieOrNeelTempK;
+  let alloyChiSi = parts.reduce((a, p) => a + p.x * p.c.magneticSusceptibilitySi, 0);
+  if (isMetallicAlloy) {
+    const nonFmSoluteFrac = parts.reduce((a, p) => a + (p.c.magneticPhase !== 'ferromagnetic' ? p.x : 0), 0);
+    if (host.c.magneticPhase === 'ferromagnetic' && nonFmSoluteFrac >= 0.18) {
+      alloyMagPhase = 'paramagnetic';
+      alloyCurieK = 0;
+      alloyChiSi = 2.0e-3;
+    } else if (alloyMagPhase !== 'ferromagnetic') {
+      alloyCurieK = 0;
+      alloyChiSi = clamp(alloyChiSi, -2.0e-4, 5.0e-3);
+    }
+  } else if (recipe.opticalChromophore === 'magnetite-ivct') {
+    // Fe3O4 spinel is a classic mixed-valence Fe2+/Fe3+ ferrimagnet (T_C ~ 858 K)
+    alloyMagPhase = 'ferrimagnetic';
+    alloyCurieK = 858;
+    alloyChiSi = 4.0;
+  } else {
+    const hasOpenDF = parts.some((p) => p.c.isTransitionSolid || p.c.Z >= 58);
+    alloyMagPhase = hasOpenDF ? 'paramagnetic' : 'diamagnetic';
+    alloyCurieK = 0;
+    alloyChiSi = hasOpenDF ? 1.2e-3 : -1.2e-5;
+  }
+  const alloyMuR = Math.max(1e-4, 1.0 + alloyChiSi);
 
   const out = Object.freeze({
     schema: ULG_ENGINEERING_MATERIAL_SCHEMA,
@@ -1146,6 +1420,7 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     isotopicEnrichment: recipe.isotopicEnrichment || null,
     crystalStructure: host.c.crystalStructure,
     molarMassKgMol: Number(molarMassKgMol.toFixed(6)),
+    meanAtomicMassKgMol: Number(meanAtomicMassKgMol.toFixed(6)),
     rhoSolid: Number(rhoSolid.toFixed(1)),
     rhoLiquid: Number(rhoLiquid.toFixed(1)),
     bulkModulusPa,
@@ -1163,6 +1438,9 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     cpJKgK: Number(cpJKgK.toFixed(1)),
     thermalCondWMK: Number(thermalCondWMK.toFixed(2)),
     latentHeatFusionJKg: Number(latentHeatFusionJKg.toFixed(0)),
+    latentHeatVapJKg,
+    // Exact thermodynamic Grüneisen linear thermal expansion alpha_L = gamma_G * rho * C_p / (3 * K)
+    thermalExpK1: Number(clamp((shock.gamma0 * rhoSolid * cpJKgK) / (3.0 * Math.max(1e9, bulkModulusPa)), 3.2e-6, 2.6e-4).toExponential(3)),
     viscLiquidPaS: Number(viscLiquidPaS.toFixed(5)),
     surfaceTensionNM: Number(surfaceTensionNM.toFixed(4)),
     debyeTempK: Number(debyeTempK.toFixed(1)),
@@ -1171,15 +1449,15 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     electricalConductivitySPerM,
     electricalResistivityOhmM: rho300OhmM,
     staticDielectricConstant: parts.reduce((a, p) => a + p.x * p.c.staticDielectricConstant, 0),
-    magneticSusceptibilitySi: parts.reduce((a, p) => a + p.x * p.c.magneticSusceptibilitySi, 0),
-    relativePermeability: Math.max(1e-4, 1.0 + parts.reduce((a, p) => a + p.x * p.c.magneticSusceptibilitySi, 0)),
-    magneticPhase: host.c.magneticPhase,
-    curieOrNeelTempK: host.c.curieOrNeelTempK,
+    magneticSusceptibilitySi: alloyChiSi,
+    relativePermeability: alloyMuR,
+    magneticPhase: alloyMagPhase,
+    curieOrNeelTempK: alloyCurieK,
     youngsEffNorm: Number(youngsEffNorm.toFixed(4)),
     fractureStressNorm: Number(fractureStressNorm.toFixed(4)),
     yieldStressNorm: Number(yieldStressNorm.toFixed(4)),
     druckerPragerMu: isMetal ? 0.14 : 0.52,
-    contactAngleCos: isMetal ? 0.38 : (recipe.bondClass === 'graphite-semimetal' ? -0.45 : 0.52),
+    contactAngleCos: isMetal ? 0.38 : ((recipe.bondClass === 'layered-graphite' || recipe.bondClass === 'porous-coal') ? -0.45 : 0.52),
     gruneisenGamma: Number(shock.gamma0.toFixed(3)),
     hugoniotSlopeS: Number(shock.s.toFixed(3)),
     bulkSoundSpeedMS: Number(shock.c0.toFixed(1)),

@@ -220,7 +220,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'Xe PIT · ORM LOW',
     summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM, AR OFF). Manually raise/lower rods, trip the Main Circulation Pumps, or press AZ-5 Scram (with 1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
     rodInsertionFrac: 0.08, coolantPumpFlowFrac: 0.65, condenserTempK: 310.0,
-    initialPowerMW: 260.0, initialXenonNorm: 1.55, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
+    initialPowerMW: 260.0, initialXenonNorm: 0.98, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
   {
@@ -230,7 +230,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'AZ-5 · VOID +4.7β',
     summary: 'AZ-5 drives the graphite-tipped control rods down into the poisoned low-ORM core: graphite displacers enter the bottom water column FIRST → prompt-critical spike → violent GPU IAPWS-97 FVM steam flash → channel rupture blasts the 2,000-tonne "Elena" shield!',
     rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
-    initialPowerMW: 420.0, initialXenonNorm: 1.25, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
+    initialPowerMW: 420.0, initialXenonNorm: 0.85, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: true, cutawayDeg: 235
   },
 

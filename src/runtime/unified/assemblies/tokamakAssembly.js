@@ -209,8 +209,10 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'tokamak-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const divertorAreaM2 = Math.max(8.0, 18.0 * (R0 / 6.2));
-  // Universal Taroni-Erba Bohm + Gyro-Bohm base cross-field diffusivity at 10 keV (ZERO per-preset hacks!)
-  const kappaPerpBase = 0.85 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 2.2 / (a0 * bInitRefT * bInitRefT);
+  // Universal Poloidal-Neoclassical Gyro-Bohm cross-field diffusivity (1 / (B_tor^2 * B_pol), ZERO per-preset hacks!):
+  // B_pol = mu_0 * I_p / (2 * pi * a * sqrt(kappa)) governs banana orbit width w_b ~ rho_pol while B_tor^2 governs Gyro-Bohm drift!
+  const bPolRefT = Math.max(0.25, (0.2 * ipInitRefMA) / (a0 * Math.sqrt(Math.max(1.0, kappa))));
+  const kappaPerpBase = 32.0 / (bInitRefT * bInitRefT * bPolRefT);
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const initPolScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
@@ -442,16 +444,24 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const pRadPrevMW = mPrev.hasReadback ? mPrev.radiatedPowerMW : 0;
     const pSepW = Math.max(0, (pAlphaPrevMW + params.auxHeatingMW - pRadPrevMW) * 1e6);
     const kinkExcess = Math.max(0.0, 2.0 - q95Live);
-    // Stored plasma thermal energy dumped over ~100 ms thermal quench during q95 < 2 Kruskal-Shafranov kink
+    // Stored plasma thermal energy W_th PLUS real poloidal magnetic disruption energy W_mag = 0.5 * L_p * I_p^2
+    // dumped onto the W divertor during a q_95 < 2 Kruskal-Shafranov kink & current quench (strictly 0 when q_95 >= 2!)
     const tiPrevKeV = mPrev.hasReadback ? Math.max(0.1, mPrev.meanTiKeV) : params.initialCoreTempKev;
     const wThJ = 3.0 * (params.electronDensity1e20 * 1e20) * (tiPrevKeV * 1e3 * 1.602176634e-19) * plasmaVolM3 * 0.4;
-    const kinkFluxWM2 = kink ? Math.min(8.5e7, (wThJ / 0.12) / divertorAreaM2 * Math.min(1.0, 0.5 + kinkExcess)) : 0.0;
-    const solHeatFluxWM2 = Math.min(9.0e7, (pSepW / divertorAreaM2) + kinkFluxWM2);
+    const lPlasmaH = 4e-7 * Math.PI * R0 * Math.max(0.5, Math.log((8.0 * R0) / Math.max(0.1, a0)) - 1.75);
+    const iPlasmaA = params.plasmaCurrentMA * 1e6;
+    const wMagJ = 0.5 * lPlasmaH * iPlasmaA * iPlasmaA;
+    const kinkFluxWM2 = kink
+      ? Math.min(3.4e8, ((wThJ / 0.12) + (0.28 * wMagJ / 0.40)) / divertorAreaM2 * Math.min(1.0, 0.55 + kinkExcess))
+      : 0.0;
+    const solHeatFluxWM2 = Math.min(3.5e8, (pSepW / divertorAreaM2) + kinkFluxWM2);
 
     // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport + live I_p poloidal B scaling + MHD kink ergodization
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
     const polScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
-    const kPerpMhd = kappaPerpBase + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
+    const bPolLiveT = Math.max(0.25, (0.2 * Math.max(0.1, params.plasmaCurrentMA)) / (a0 * Math.sqrt(Math.max(1.0, kappa))));
+    const kappaPerpLive = 32.0 / (bInitRefT * bInitRefT * bPolLiveT);
+    const kPerpMhd = kappaPerpLive + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
     // Real vacuum vessel structural pressure: atmospheric + plasma kinetic + live Faraday eddy-current Lorentz load (TF coils carry static B^2/2mu0!)
     const iEddyAbsA = Math.abs(scPrev.currents[nCoils] || 0);
     const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));

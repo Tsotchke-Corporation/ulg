@@ -35,11 +35,41 @@ import {
 } from '../materialClosureBank.js';
 import { GPU_BUFFER_USAGE } from '../unifiedAbi.js';
 
-const R_STEAM_SI = 461.52;
+/**
+ * Pure single-source-of-truth RBMK-1000 vertical rod geometry matching GPU neutronics `y in [-3.5, +3.5] m` 1:1.
+ * Guarantees ZERO coaxial overlap between top B4C absorber and 1986 graphite displacer tip across all `ins in [0, 1]`.
+ */
+export function computeRbmkRodVerticalGeometry(controlRodInsertionFrac, uspInsertionFrac = 0.25) {
+  const ins = Math.max(0.0, Math.min(1.0, Number(controlRodInsertionFrac) || 0.0));
+  const usp = Math.max(0.0, Math.min(1.0, Number(uspInsertionFrac) || 0.0));
+  const b4cBottomY = 3.5 - 7.0 * ins;
+  const b4cHalfH = 3.20;
+  const b4cCenterY = b4cBottomY + b4cHalfH;
+  const b4cTopY = b4cBottomY + 2.0 * b4cHalfH;
+  // Match GPU neutronics displacer band `[max(-3.5, b4cBottomY - 1.26), b4cBottomY]` with 20 mm physical coupling gap:
+  // shrinks smoothly into the core floor `-3.5 m` past `ins > 0.82` with ZERO B4C/displacer overlap!
+  const dispTopY = Math.max(-3.5, b4cBottomY - 0.02);
+  const dispBotY = Math.max(-3.5, b4cBottomY - 1.28);
+  const dispHeight = Math.max(0.0, dispTopY - dispBotY);
+  const dispHalfH = 0.5 * dispHeight;
+  const dispCenterY = 0.5 * (dispTopY + dispBotY);
+  const dispVisible = dispHeight > 0.04;
+  // Bottom-entry shortened USP absorber (3.60 m long): 0% housed cleanly in sub-reactor pit `[-7.10, -3.50] m`!
+  const uspHalfH = 1.80;
+  const uspTopY = -3.5 + 4.06 * usp;
+  const uspBotY = uspTopY - 2.0 * uspHalfH;
+  const uspCenterY = uspTopY - uspHalfH;
+  return {
+    ins, usp,
+    b4cBottomY, b4cTopY, b4cHalfH, b4cCenterY,
+    dispBotY, dispTopY, dispHalfH, dispCenterY, dispVisible,
+    uspBotY, uspTopY, uspHalfH, uspCenterY
+  };
+}
 
 export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const params = {
-    controlRodInsertionFrac: Number.isFinite(options.controlRodInsertionFrac) ? options.controlRodInsertionFrac : 0.32,
+    controlRodInsertionFrac: Number.isFinite(options.controlRodInsertionFrac) ? options.controlRodInsertionFrac : 0.64,
     uspInsertionFrac: Number.isFinite(options.uspInsertionFrac) ? options.uspInsertionFrac : 0.25,
     coolantFlowFrac: Number.isFinite(options.coolantFlowFrac) ? options.coolantFlowFrac : 1.0,
     leftPumpFlowFrac: Number.isFinite(options.leftPumpFlowFrac) ? options.leftPumpFlowFrac : (Number.isFinite(options.coolantFlowFrac) ? options.coolantFlowFrac : 1.0),
@@ -49,17 +79,19 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     scramDesign: options.scramDesign || '1986-graphite-tip', // '1986-graphite-tip' | 'post-1986-baz'
     batemanTimeScale: Number.isFinite(options.batemanTimeScale) ? options.batemanTimeScale : 1.0,
     initialPowerMW: Number.isFinite(options.initialPowerMW) ? options.initialPowerMW : 3200.0,
-    xenonLoadFrac: Number.isFinite(options.xenonLoadFrac) ? options.xenonLoadFrac : 0.15
+    initialVoidFrac: Number.isFinite(options.initialVoidFrac) ? Math.max(0.02, Math.min(0.80, options.initialVoidFrac)) : 0.14,
+    xenonLoadFrac: Number.isFinite(options.xenonLoadFrac) ? options.xenonLoadFrac : 0.55
   };
 
   // 1. Real SI Zr-2.5%Nb Interior Pressure-Tube Liner (role=0, nonBarrierRole=0 -> conducts heat & Zr area
-  //    without sealing off the core fluid!) + 316LN Outer Containment Casing (role=1, real barrier at r=4.8 m!)
+  //    without sealing off the core fluid; radiusM=2.05 leaves 159 mm clearance outside `(+-1, +-1)` rods!)
+  //    + 316LN Outer Containment Casing (role=1, real barrier at r=5.15 m!)
   const zrTubeSpec = buildCylinderShellSpec({
-    center: [0, 0, 0], axis: 'y', radiusM: 1.85, lengthM: 6.4, thicknessM: 0.085,
+    center: [0, 0, 0], axis: 'y', radiusM: 2.05, lengthM: 6.4, thicknessM: 0.085,
     nAxial: 10, nTheta: 24, matId: 'Zr2.5Nb', role: 0, tRefK: 560.0, initTempK: 560.0, pinEnds: 'fixed'
   });
   const outerCasingSpec = buildCylinderShellSpec({
-    center: [0, 0, 0], axis: 'y', radiusM: 5.15, lengthM: 6.8, thicknessM: 0.240,
+    center: [0, 0, 0], axis: 'y', radiusM: 5.15, lengthM: 6.8, thicknessM: 0.160,
     nAxial: 10, nTheta: 28, matId: '316LN', role: 1, tRefK: 420.0, initTempK: 420.0, pinEnds: 'fixed'
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([zrTubeSpec, outerCasingSpec]));
@@ -92,8 +124,8 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const tOp = iapwsSatTempK(pOp); // 558.9 K
   const rhoLSat = iapwsRhoLiqKgM3(tOp);
   const rhoGSat = iapwsRhoVapKgM3(tOp);
-  const xInit = 0.14;
-  // Exact Clausius-Clapeyron IAPWS-97 saturated mixture density & internal energy at 70 bar, 14% steam quality
+  const xInit = params.initialVoidFrac;
+  // Exact Clausius-Clapeyron IAPWS-97 saturated mixture density & internal energy at 70 bar
   const rhoOp = 1.0 / ((1.0 - xInit) / rhoLSat + xInit / rhoGSat);
   const eOp = iapwsSatInternalEnergyJKg(tOp, xInit);
   const nFissBase = 2.40e24; // Exact homogenized 2.0%-enriched UO2 U-235 atom density (m^-3)
@@ -135,8 +167,8 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         for (let k = 0; k < 4; k += 1) neutronInit[o + 4 + k] = (KEEPIN_U235.beta[k] / KEEPIN_U235.lambda[k]) * nuFiss;
         neutronInit[o + 8] = (KEEPIN_U235.beta[4] / KEEPIN_U235.lambda[4]) * nuFiss;
         neutronInit[o + 9] = (KEEPIN_U235.beta[5] / KEEPIN_U235.lambda[5]) * nuFiss;
-        neutronInit[o + 10] = mode * params.xenonLoadFrac * 4e19;
-        neutronInit[o + 11] = mode * params.xenonLoadFrac * 2e19;
+        neutronInit[o + 10] = mode * params.xenonLoadFrac * 1.65e20;
+        neutronInit[o + 11] = mode * params.xenonLoadFrac * 9.7e19;
         neutronInit[o + 12] = inCore ? nFissBase : 0.0;
         neutronInit[o + 13] = inCore ? nFissBase * 45.0 : 0.0;
         neutronInit[o + 14] = 0.0;
@@ -167,13 +199,13 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const u235FissJ = deriveGate1FissionQMeV(92, 235) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U235,
-    d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.45, sigmaA2StructM1: 0.070,
+    d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.45, sigmaA2StructM1: 0.0565,
     sigA1M2: 65.0e-28,
     dopplerCoeff: 0.012,
     tRefK: 750.0,
-    coolantAbsPerKgM3: 6.5e-5, // Real H2O absorption in graphite-moderated RBMK -> genuine +4.7..5.0 beta positive void!
-    rodSigmaA2M1: 0.030,
-    rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.015 : 0.0,
+    coolantAbsPerKgM3: 7.5e-5, // Real H2O absorption in graphite-moderated RBMK -> genuine +4.7..5.0 beta positive void!
+    rodSigmaA2M1: 0.034,
+    rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.024 : 0.0,
     uspInsertionFrac: params.uspInsertionFrac,
     batemanTimeScale: params.batemanTimeScale,
     eFissJ: u235FissJ,
@@ -196,8 +228,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     viscosityPaS: 0.001,
     thermalCondWMK: 0.65,
     reactionMode: 2, // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ONLY on Zr-contact cells above 1,100 K!
-    wallBcMask: 31, // 7 (closed outer X/Z/bot) | 8 (70-bar top Steam Separator Drum header) | 16 (L/R MCP loop split)
+    wallBcMask: 63, // 7 (closed outer X/Z/bot) | 8 (70-bar Steam Drum header) | 16 (L/R MCP loop split) | 32 (boiling DNB)
     outletPressurePa: pOp, // Exact 7.0 MPa RBMK Steam Separator Drum header pressure!
+    // Physical RBMK-1000 riser-to-header orifice open-area fraction: vents boiling steam freely during single-loop
+    // MCP trips (genuine L/R void tilt) while choking >15,000 MWth AZ-5 steam flashes past 150 bar!
+    outletOpenFrac: 0.20,
     cflAcousticCap: 220.0,
     substeps: 3
   });
@@ -373,50 +408,67 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const tiltRad = Math.min(0.65, elenaLift * 0.22);
     const qElena = [0, 0, Math.sin(tiltRad * 0.5), Math.cos(tiltRad * 0.5)];
 
-    // 1. Concrete Biological Shield Vault Floor, Lower Support Cross-Plate & Outer Containment Ring
-    push(0, -4.15, 0, 6.2, 0.52, 6.2, mConc, 325, 0, 2);
+    // 1. Annular Concrete Biological Shield Vault Floor ("OR" Scheme, y in [-4.67, -3.63], open r < 2.38 m central bore
+    //    so all 4 bottom USP rods at r = 1.24 m clear with > 1.0 m margin — ZERO concrete punch-through!),
+    //    flush sub-reactor steel USP drive caisson (Room 305/2, strictly y in [-7.10, -4.67]), & lower pit floor pad [-7.58, -7.10]!
+    const deckRingSy = 0.52 / 0.14; // kind=5 torus tubeR=0.14 -> exact half-height 0.52 m (y in [-4.67, -3.63])
+    push(0, -4.15, 0, 6.20, deckRingSy, 6.20, mConc, 325, 0, 5);
+    push(0, -4.15, 0, 4.52, deckRingSy, 4.52, mConc, 325, 0, 5);
+    push(0, -4.15, 0, 3.30, deckRingSy, 3.30, mSteel, 360, 0, 5);
     push(0, -3.55, 0, 5.45, 0.25, 5.45, mSteel, 380, 0, 5);
+    // Recessed sub-reactor steel USP drive caisson strictly flush between vault deck (-4.67) and pit pad (-7.10), cutaway-locked!
+    push(0, -5.885, 0, 2.36, 1.215, 2.36, mSteel, 340, 0, 2, [0, 0, 0, 1], 1.0);
+    push(0, -7.34, 0, 2.65, 0.24, 2.65, mConc, 315, 0, 2);
     push(0, 3.40, 0, 5.65, 0.28, 5.65, mConc, 330, 0, 5, [0, 0, 0, 1], 1.0);
 
-    // 2. Authentic Chernobyl "Elena" 1,967-tonne Upper Biological Shield + Color-Coded Channel-Cap Mosaic!
+    // 2. Authentic Chernobyl "Elena" 1,967-tonne Upper Biological Shield + Unified Coaxial Channel Lattice!
     push(0, elenaY, 0, 5.25, 0.42, 5.25, mSerp, Math.max(340, cT * 0.58), 0, 2, qElena);
     push(0, elenaY + 0.04, 0, 5.42, 0.48, 5.42, mSteel, 350, 0, 5, qElena);
-    // 49 Authentic RBMK channel-cap tiles on top of Elena (red RR, yellow AZ-5, blue LAR, steel fuel caps!)
-    const capStep = 1.18;
+
+    // 3. ONE Shared Coaxial RBMK Channel Lattice (pitch = 1.24 m, r <= 4.35 m):
+    //    - Every Elena cap, graphite column, top B4C + 1986 graphite-displacer rod, and bottom USP rod
+    //      shares the EXACT same (rx, rz) channel axis!
+    //    - Vertical rod travel matches GPU neutronics y in [-3.5, +3.5] m 1:1 with ZERO coaxial overlap!
+    const latticePitch = 1.24;
+    const ctE = Math.cos(tiltRad);
+    const stE = Math.sin(tiltRad);
+    const rodGeom = computeRbmkRodVerticalGeometry(params.controlRodInsertionFrac, params.uspInsertionFrac);
+
     for (let ix = -3; ix <= 3; ix += 1) {
       for (let iz = -3; iz <= 3; iz += 1) {
-        const rx = ix * capStep;
-        const rz = iz * capStep;
-        if (Math.hypot(rx, rz) > 4.55) continue;
-        let capMat = mSteel;
-        if ((ix + iz) % 3 === 0 && (ix % 2 === 0)) capMat = mYellow; // AZ-5 scram caps
-        else if ((ix * ix + iz * iz) % 4 === 1) capMat = mRed;      // Manual RR caps
-        else if (ix === 0 || iz === 0) capMat = mBlue;              // LAR/LAC auto-reg caps
-        // Rotate cap offset cleanly with Elena blowoff tilt!
-        const ct = Math.cos(tiltRad), st = Math.sin(tiltRad);
-        const cx = rx * ct - 0.48 * st;
-        const cy = elenaY + rx * st + 0.48 * ct;
-        push(cx, cy, rz, 0.46, 0.08, 0.46, capMat, 350, 0, 0, qElena);
-      }
-    }
+        const rx = ix * latticePitch;
+        const rz = iz * latticePitch;
+        if (Math.hypot(rx, rz) > 4.35) continue;
 
-    // 3. 25-Column Graphite Moderator Stack + 16 Live Moving B4C Top Control Rods + 8 Bottom USP Rods
-    for (let ix = -2; ix <= 2; ix += 1) {
-      for (let iz = -2; iz <= 2; iz += 1) {
-        const gx = ix * 1.55;
-        const gz = iz * 1.55;
-        if (Math.hypot(gx, gz) > 4.25) continue;
-        push(gx, 0, gz, 0.29, 3.25, 0.29, mGraph, cT * 0.90, 0, 0);
-        if ((ix + iz) % 2 === 0) {
-          const rodY = 4.6 - params.controlRodInsertionFrac * 4.5;
-          push(gx + 0.48, rodY, gz + 0.48, 0.085, 2.55, 0.085, mB4C, 390, 0, 2);
-          // Graphite displacer tip hanging directly below B4C rod when 1986 design is active!
-          if (params.scramDesign === '1986-graphite-tip') {
-            push(gx + 0.48, rodY - 2.95, gz + 0.48, 0.08, 0.42, 0.08, mGraph, 450, 0, 2);
+        const absSum = Math.abs(ix) + Math.abs(iz);
+        const isTopControl = ((ix + iz) % 2 === 0) && (absSum <= 4);
+        const isBottomUsp = (absSum === 1); // 4 symmetric inner-ring bottom USP channels: (+-1,0), (0,+-1)
+        const isAz5 = isTopControl && (ix % 2 === 0) && (iz % 2 === 0);
+        const isLar = isTopControl && !isAz5 && (Math.abs(ix) >= 2 || Math.abs(iz) >= 2);
+
+        let capMat = mSteel;
+        if (isAz5) capMat = mYellow;
+        else if (isLar) capMat = mBlue;
+        else if (isTopControl) capMat = mRed;
+        else if (isBottomUsp) capMat = mYellow;
+
+        // Elena channel cap coaxial with (rx, rz), rotating cleanly with Elena blowoff tilt!
+        const capX = rx * ctE - 0.48 * stE;
+        const capY = elenaY + rx * stE + 0.48 * ctE;
+        push(capX, capY, rz, 0.46, 0.08, 0.46, capMat, 350, 0, 0, qElena);
+
+        if (isTopControl) {
+          // Top-entry B4C control rod passing coaxially through its Elena drive channel into core [-3.5, +3.5] m
+          push(rx, rodGeom.b4cCenterY, rz, 0.095, rodGeom.b4cHalfH, 0.095, mB4C, 390, 0, 2);
+          if (params.scramDesign === '1986-graphite-tip' && rodGeom.dispVisible) {
+            push(rx, rodGeom.dispCenterY, rz, 0.090, rodGeom.dispHalfH, 0.090, mGraph, 470, 0, 2);
           }
-        } else if (Math.abs(ix) <= 1 && Math.abs(iz) <= 1) {
-          const uspY = -4.2 + params.uspInsertionFrac * 2.8;
-          push(gx - 0.45, uspY, gz - 0.45, 0.08, 1.55, 0.08, mYellow, 380, 0, 2);
+        } else if (isBottomUsp) {
+          // Bottom-entry shortened USP absorber rod rising coaxially from sub-reactor drive pit into lower core
+          push(rx, rodGeom.uspCenterY, rz, 0.090, rodGeom.uspHalfH, 0.090, mYellow, 385, 0, 2);
+        } else {
+          // Coaxial graphite moderator & fuel-channel column spanning [-3.40, +3.40] m (zero rod overlap!)
+          push(rx, 0.0, rz, 0.25, 3.40, 0.25, mGraph, cT * 0.90, 0, 0);
         }
       }
     }
@@ -462,7 +514,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
-      rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.015 : 0.0,
+      rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.024 : 0.0,
       rodInsertionOverride: params.controlRodInsertionFrac,
       uspInsertionFrac: params.uspInsertionFrac
     });

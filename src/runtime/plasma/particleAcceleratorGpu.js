@@ -54,7 +54,7 @@ export function computeSynchrotronMetrics({
   circumferenceM = CERN_RING_CONSTANTS.circumferenceM,
   bendingRadiusM = CERN_RING_CONSTANTS.bendingRadiusM,
   dipoleFieldT = 8.089,
-  quadGradientTM = 220.0,
+  quadGradientTM,
   dipoleQuenchFrac = 0.0
 } = {}) {
   const sp = resolveUnifiedSpecies(species);
@@ -67,9 +67,14 @@ export function computeSynchrotronMetrics({
   const fRevHz = (beta * CERN_RING_CONSTANTS.cLightMs) / circumferenceM;
   const storedEnergyMJ = sp.nBunchParticles * sp.nBunches * beamEnergyGeV * 1.602176634e-10 * 1e-6;
   const syncPowerMW = sp.nBunchParticles * sp.nBunches * u0GeV * 1.602176634e-10 * fRevHz * 1e-6;
-  const nomG = sp.id === 'lep-electron' ? 4.5 : 220.0;
-  const kEff = Math.max(0, (Math.max(0, quadGradientTM) / nomG) * 0.0086 * (1.0 - dipoleQuenchFrac));
-  const fodo = computeFodoTuneQ(248, circumferenceM / 248, 3.10, kEff);
+  const nCells = CERN_RING_CONSTANTS.nFodoCells;
+  const lCell = circumferenceM / nCells;
+  const lQuad = sp.quadLengthM || CERN_RING_CONSTANTS.quadLengthM;
+  const bRhoNom = Math.max(1e-3, dipoleFieldT * bendingRadiusM);
+  const defaultG = (Math.SQRT2 / (0.5 * lCell * lQuad)) * bRhoNom;
+  const gUse = Number.isFinite(quadGradientTM) ? Math.max(0, quadGradientTM) : defaultG;
+  const kEff = (gUse / bRhoNom) * (1.0 - dipoleQuenchFrac);
+  const fodo = computeFodoTuneQ(nCells, lCell, lQuad, kEff);
   return {
     speciesLabel: sp.label,
     beamEnergyGeV,
@@ -83,9 +88,9 @@ export function computeSynchrotronMetrics({
     syncPowerMW,
     fRevHz,
     storedEnergyMJ,
-    quadGradientTM,
+    quadGradientTM: gUse,
     betatronTuneQ: fodo.betatronTuneQ,
-    fodoStable: fodo.isStableLattice && quadGradientTM > 0.5 && dipoleQuenchFrac < 0.25
+    fodoStable: fodo.isStableLattice && gUse > 0.5 && dipoleQuenchFrac < 0.25
   };
 }
 

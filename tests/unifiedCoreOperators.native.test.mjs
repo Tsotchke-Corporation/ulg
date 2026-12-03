@@ -42,7 +42,7 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
         buildFlatPlateShellSpec,
         createUnifiedStructuralFsiOperator
       } = await import('/src/runtime/unified/operators/unifiedStructuralFsiGpu.js');
-      const { iapwsSatPressurePa } = await import('/src/runtime/unified/materialClosureBank.js');
+      const { iapwsSatPressurePa, FLIBE_DERIVED_EOS } = await import('/src/runtime/unified/materialClosureBank.js');
 
       const readFloatBuf = async (buf, byteLen) => {
         const st = device.createBuffer({
@@ -299,7 +299,7 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
         const nx = 4, ny = 8, nz = 4;
         const nCells = nx * ny * nz;
         const init = new Float32Array(nCells * 16);
-        const cp = 2386.0, Tm = 734.6, dhF = 450000.0;
+        const cp = FLIBE_DERIVED_EOS.cpJKgK, Tm = FLIBE_DERIVED_EOS.tmK, dhF = FLIBE_DERIVED_EOS.dhFusJKg;
         const eVal = extraLatentFrac > 0
           ? (cp * Tm + extraLatentFrac * dhF)
           : (tempInitK > Tm ? (cp * Tm + dhF + cp * (tempInitK - Tm)) : cp * tempInitK);
@@ -355,7 +355,7 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
         return { vyMid, tMid, fLiqMid };
       };
       const flibeFrozen = await runFlibeDarcy(650.0, 0.0);
-      const flibeMushy = await runFlibeDarcy(734.6, 0.5);
+      const flibeMushy = await runFlibeDarcy(FLIBE_DERIVED_EOS.tmK, 0.5);
       const flibeMelted = await runFlibeDarcy(850.0, 0.0);
 
       // =========================================================================

@@ -26,6 +26,7 @@ import {
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
+import { buildUnifiedEshkolClosureBank } from './unifiedEshkolClosures.js';
 import { createFft3dWorkspaceWebGpu } from '../gpuMath/fft3dWebGpu.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
 
@@ -82,10 +83,14 @@ export function createSpatialWorldGpu(device, {
     });
   };
 
-  // 1. Canonical Material Closure Bank (128 B/mat)
+  // 1. Canonical Material Closure Bank (128 B/mat) + Eshkol Multidimensional Chebyshev Closure Table
   const materialBank = buildUnifiedMaterialClosureBank();
   const materialBuf = allocStorage('materials', materialBank.packed.byteLength);
   device.queue.writeBuffer(materialBuf, 0, materialBank.packed);
+
+  const eshkolClosureBank = buildUnifiedEshkolClosureBank();
+  const eshkolTableBuf = allocStorage('eshkol-closures', eshkolClosureBank.packed.data.byteLength);
+  device.queue.writeBuffer(eshkolTableBuf, 0, eshkolClosureBank.packed.data);
 
   // 2. Canonical ActiveGridHeader uniform (64 bytes)
   const gridHeaderBuf = device.createBuffer({
@@ -237,7 +242,7 @@ export function createSpatialWorldGpu(device, {
   let disposed = false;
 
   const ownedBuffers = [
-    materialBuf, gridHeaderBuf,
+    materialBuf, eshkolTableBuf, gridHeaderBuf,
     fluidBufA, fluidBufB, fsiCellCouplingBuf,
     solidNodesBuf, solidElemsBuf, solidAdjElemsBuf,
     emBufA, emBufB,
@@ -263,6 +268,7 @@ export function createSpatialWorldGpu(device, {
     ambientTempK,
     gravityY,
     materialBank,
+    eshkolClosureBank,
     hasFluid,
     hasSolid,
     hasEm,
@@ -276,6 +282,7 @@ export function createSpatialWorldGpu(device, {
 
     // Canonical GPU buffer views (always live — ping-pong tracked cleanly)
     get materialBuf() { return materialBuf; },
+    get eshkolTableBuf() { return eshkolTableBuf; },
     get gridHeaderBuf() { return gridHeaderBuf; },
     get fluidReadBuf() { return fluidPing === 0 ? fluidBufA : fluidBufB; },
     get fluidWriteBuf() { return fluidPing === 0 ? fluidBufB : fluidBufA; },

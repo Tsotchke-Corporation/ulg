@@ -9,7 +9,7 @@
 //   - Energy:   d(E_tot)/dt + div((E_tot + P)*u) = div(k*grad(T)) + q_vol + q_wall + q_rxn + rho*(g . u)
 //   - Species:  d(rho_s)/dt + div(rho_s * u) = R_stoich(T, rho_s)   (exact atomic mass conservation!)
 //
-// Strictly <= 4 storage buffers/stage (Apple Metal safe!), 4,608 B WG storage (<= 16,384 B),
+// Strictly <= 6 storage buffers/stage (<= 8 WebGPU minimum, Apple Metal safe), <= 6,320 B WG storage (<= 16,384 B),
 // 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
@@ -17,6 +17,12 @@ import {
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { UNIFIED_EOS_AND_CLOSURES_WGSL } from '../materialClosureBank.js';
+import {
+  UNIFIED_ESHKOL_RECEIPT_BYTES,
+  UNIFIED_ESHKOL_RECEIPT_WORDS,
+  decodeEshkolReceiptWords,
+  unifiedEshkolClosuresWgsl
+} from '../unifiedEshkolClosures.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
 
 export const ULG_COMPRESSIBLE_FVM_OPERATOR_ID = 'unified-compressible-multiphase-fvm';
@@ -39,7 +45,8 @@ struct FvmParams {
   // y = port2_mass_rate_kg_m3s (H2O subcooled liquid feed on aux.y >= 1.5), z = feed_temp_k,
   // w = outlet_open_frac (top steam-header orifice open-area fraction in (0, 1]; <= 0 defaults to 1.0!)
   p4: vec4<f32>,
-  // x = port1_left_mass_rate_kg_m3s (< 0 uses p4.x), y = port1_right_mass_rate_kg_m3s (< 0 uses p4.x), z/w reserved
+  // x = port1_left_mass_rate_kg_m3s (< 0 uses p4.x), y = port1_right_mass_rate_kg_m3s (< 0 uses p4.x),
+  // z = eshkol_closures_enabled (> 0.5 enabled; 0.0 analytic A/B bypass), w reserved
   p5: vec4<f32>,
 };
 
@@ -50,12 +57,22 @@ struct FvmParams {
 // fsi_coup[idx]: x = quantized q_wall (0.1 W/m^3), y = intact shell tri count, z = total shell tri count, w = Zr-shell area*1000
 @group(0) @binding(4) var<storage, read> fsi_coup: array<vec4<i32>>;
 @group(0) @binding(5) var<storage, read_write> metrics_out: array<vec4<f32>>; // 4 vec4s = 64 B
+@group(0) @binding(6) var<storage, read> eshkol_rf_table: array<f32>;
+@group(0) @binding(7) var<storage, read_write> eshkol_receipt: array<atomic<u32>>;
+
+${unifiedEshkolClosuresWgsl({ tableName: 'eshkol_rf_table', receiptName: 'eshkol_receipt' })}
 
 fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
 }
 
-fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) -> vec4<f32> {
+fn eval_cell_eos(
+  cons0: vec4<f32>,
+  cons1: vec4<f32>,
+  aux_w: f32,
+  mode_f: f32,
+  rec: ptr<function, EshkolLocalReceipt>
+) -> vec4<f32> {
   let rho = max(0.02, cons0.x);
   let u = cons0.yzw / rho;
   let ke = 0.5 * rho * dot(u, u);
@@ -64,13 +81,22 @@ fn eval_cell_eos(cons0: vec4<f32>, cons1: vec4<f32>, aux_w: f32, mode_f: f32) ->
   let rxn_m = u32(round(fp.p0.w));
   if (mode == 0u) {
     // Single Unified Strictly-Monotone Zero-Cliff Clausius-Clapeyron Dalton EOS across ALL mode=0 cells
-    // (H2O liquid/2-phase/steam/supercritical + O2/N2/CO2 non-condensables + Baker-Just H2 + solid C):
-    // ZERO rho_h2o=0.01 or rho_nc=0.01 branching cliffs, ZERO solid-C phantom gas pressure!
+    // (H2O liquid/2-phase/steam/supercritical + O2/N2/CO2 non-condensables + Baker-Just H2 + solid C),
+    // accelerated by Eshkol 1-D/2-D Chebyshev closures with fail-closed analytic fallback & debt receipts!
     let rho_solid_c = select(0.0, max(0.0, cons1.y), rxn_m == 1u);
     let rho_nc = max(0.0, cons1.z + select(0.0, max(0.0, cons1.w), rxn_m == 1u));
     let rho_h2 = select(0.0, max(0.0, cons1.w), rxn_m == 2u);
     let rho_h2o = max(0.0, rho - rho_nc - rho_h2 - rho_solid_c);
-    return eval_unified_h2o_dalton_eos(rho_h2o, rho_nc, rho_h2, rho_solid_c, max(100.0, rho * e_int));
+    let eshkol_on = fp.p5.z > 0.5;
+    return eshkol_eval_unified_h2o_dalton_eos(
+      rho_h2o,
+      rho_nc,
+      rho_h2,
+      rho_solid_c,
+      max(100.0, rho * e_int),
+      eshkol_on,
+      rec
+    );
   } else if (mode == 2u) {
     return eval_flibe_salt_eos(rho, e_int, cons1.z);
   }
@@ -214,11 +240,18 @@ fn rusanov_face_flux(
 }
 
 @compute @workgroup_size(64)
-fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn step_compressible_fvm(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
   let idx = gid.x;
+  let lidx = lid.x;
   let n_cells = grid.dims.w;
-  if (idx >= n_cells) { return; }
+  eshkol_wg_receipt_init(lidx);
+  workgroupBarrier();
 
+  var local_eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
+  if (idx < n_cells) {
   let nx = grid.dims.x;
   let ny = grid.dims.y;
   let nz = grid.dims.z;
@@ -564,7 +597,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Evaluate updated EOS ONCE for modes 0 & 1; in Mode 2 FLiBe apply Enthalpy-Porosity Darcy drag & refresh EOS!
-  var eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
+  var eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x, &local_eshkol_rec);
   if (eos_mode_c == 2u && eos_f.z < 0.999) {
     let fl = clamp(eos_f.z, 0.0, 1.0);
     let k_darcy = max(1.0, fp.p2.y) * ((1.0 - fl) * (1.0 - fl)) / (fl * fl * fl + 1.0e-4);
@@ -572,7 +605,7 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     let u_old = cons0_n.yzw / cons0_n.x;
     let u_damped = u_old * damp;
     cons0_n = vec4<f32>(cons0_n.x, u_damped * cons0_n.x);
-    eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x);
+    eos_f = eval_cell_eos(cons0_n, cons1_n, c0.aux.w, grid.mode_p.x, &local_eshkol_rec);
   }
   var out_cell: UnifiedFluidCell;
   out_cell.cons0 = cons0_n;
@@ -581,6 +614,10 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Publish live FSI+static cell openness open0 in aux.x (keeps static prim.w fallback and aux.y/z/w untouched!)
   out_cell.aux = vec4<f32>(open0, c0.aux.y, c0.aux.z, c0.aux.w);
   cells_out[idx] = out_cell;
+  eshkol_wg_receipt_accum(local_eshkol_rec);
+  }
+  workgroupBarrier();
+  eshkol_wg_receipt_flush(lidx, gid.x);
 }
 
 // Cooperative @workgroup_size(64) exact global fluid conservation, thermodynamic & max wave-speed reduction
@@ -708,7 +745,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   darcyDragS = 800.0,
   substeps = 4,
   outletPressurePa = 101325.0,
-  outletOpenFrac = 1.0
+  outletOpenFrac = 1.0,
+  enableEshkolClosures = true
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-fvm-wgsl`, code: FVM_COMPUTE_WGSL });
@@ -720,7 +758,9 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -745,9 +785,16 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     size: 64,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
+  const eshkolReceiptBuf = device.createBuffer({
+    label: `${world.label}-fvm-eshkol-receipt`,
+    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const zeroReceiptWords = new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS);
+  device.queue.writeBuffer(eshkolReceiptBuf, 0, zeroReceiptWords);
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-fvm-metrics-read`,
-    size: 64,
+    size: 64 + UNIFIED_ESHKOL_RECEIPT_BYTES,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -759,7 +806,9 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       { binding: 2, resource: { buffer: world.fluidBufA } },
       { binding: 3, resource: { buffer: world.fluidBufB } },
       { binding: 4, resource: { buffer: world.fsiCellCouplingBuf } },
-      { binding: 5, resource: { buffer: metricsBuf } }
+      { binding: 5, resource: { buffer: metricsBuf } },
+      { binding: 6, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
     ]
   });
   const bgBA = device.createBindGroup({
@@ -770,7 +819,9 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       { binding: 2, resource: { buffer: world.fluidBufB } },
       { binding: 3, resource: { buffer: world.fluidBufA } },
       { binding: 4, resource: { buffer: world.fsiCellCouplingBuf } },
-      { binding: 5, resource: { buffer: metricsBuf } }
+      { binding: 5, resource: { buffer: metricsBuf } },
+      { binding: 6, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
     ]
   });
 
@@ -793,7 +844,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     fireboxMeanTempK: 0,
     fireboxCo2VentRateKgS: 0,
     liquidCellCount: 0,
-    maxWaveSpeedMs: 0
+    maxWaveSpeedMs: 0,
+    eshkolClosureReceipt: decodeEshkolReceiptWords(zeroReceiptWords, { enabled: enableEshkolClosures })
   };
   let readInFlight = false;
 
@@ -819,7 +871,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     port1RightMassRateKgM3S: -1.0,
     port2MassRateKgM3S: 0.0,
     feedTempK: 320.0,
-    outletOpenFrac
+    outletOpenFrac,
+    enableEshkolClosures: Boolean(enableEshkolClosures)
   };
 
   function prepareStep(w, dtS, opts = {}) {
@@ -867,7 +920,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       opts.outletOpenFrac ?? state.outletOpenFrac,
       opts.port1LeftMassRateKgM3S ?? state.port1LeftMassRateKgM3S,
       opts.port1RightMassRateKgM3S ?? state.port1RightMassRateKgM3S,
-      0.0,
+      (opts.enableEshkolClosures ?? state.enableEshkolClosures) ? 1.0 : 0.0,
       0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
@@ -875,6 +928,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
 
   function encodeStep(encoder, w, dtS, opts = {}) {
     const nSub = state._resolvedSubsteps || state.substeps;
+    const eshkolEnabledNow = Boolean(opts.enableEshkolClosures ?? state.enableEshkolClosures);
     // Fuse all FVM substeps into ONE single ComputePassEncoder (WebGPU guarantees dispatch-to-dispatch storage sync;
     // meets Section 3 hard GPU budget <= 25 compute passes/step across every facility!)
     const pass = encoder.beginComputePass({ label: `${w.label}-fvm-fused` });
@@ -893,12 +947,15 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     pass.end();
     if (doRead) {
       encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 64);
+      encoder.copyBufferToBuffer(eshkolReceiptBuf, 0, metricsReadBuf, 64, UNIFIED_ESHKOL_RECEIPT_BYTES);
       readInFlight = true;
       return async () => {
         try {
           await metricsReadBuf.mapAsync(GPUMapMode.READ);
-          const f = new Float32Array(metricsReadBuf.getMappedRange().slice(0));
+          const raw = metricsReadBuf.getMappedRange().slice(0);
           metricsReadBuf.unmap();
+          const f = new Float32Array(raw, 0, 16);
+          const rWords = new Uint32Array(raw, 64, UNIFIED_ESHKOL_RECEIPT_WORDS);
           lastMetrics = {
             hasReadback: true,
             totalMassKg: f[0],
@@ -916,7 +973,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
             fireboxMeanTempK: f[12],
             fireboxCo2VentRateKgS: f[13],
             liquidCellCount: Math.round(f[14]),
-            maxWaveSpeedMs: f[15]
+            maxWaveSpeedMs: f[15],
+            eshkolClosureReceipt: decodeEshkolReceiptWords(rWords, { enabled: eshkolEnabledNow })
           };
         } finally {
           readInFlight = false;
@@ -935,9 +993,16 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     prepareStep,
     encodeStep,
     getTelemetry: () => ({ ...lastMetrics }),
+    getEshkolClosureBank: () => world.eshkolClosureBank,
+    resetEshkolReceipt() {
+      device.queue.writeBuffer(eshkolReceiptBuf, 0, zeroReceiptWords);
+      lastMetrics.eshkolClosureReceipt = decodeEshkolReceiptWords(zeroReceiptWords, {
+        enabled: Boolean(state.enableEshkolClosures)
+      });
+    },
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
-      for (const b of [paramsBuf, metricsBuf, metricsReadBuf]) {
+      for (const b of [paramsBuf, metricsBuf, eshkolReceiptBuf, metricsReadBuf]) {
         try { b.destroy(); } catch {}
       }
     }

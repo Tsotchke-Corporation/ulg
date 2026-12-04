@@ -212,19 +212,58 @@ fn a3_node_x(ts: vec3<f32>, lo: vec4<f32>, hi: vec4<f32>) -> vec3<f32> {
   return x;
 }
 
-fn a3_fit_eval(ts: vec3<f32>) -> f32 {
-  let tx = rf_chebyshev(ts.x, params.n0);
-  let ty = rf_chebyshev(ts.y, params.n1);
-  let tz = rf_chebyshev(ts.z, params.n2);
-  var sum = 0.0;
-  for (var i = 0u; i < params.n0; i = i + 1u) {
-    for (var j = 0u; j < params.n1; j = j + 1u) {
-      for (var k = 0u; k < params.n2; k = k + 1u) {
-        sum = sum + wg_a[(i * params.n1 + j) * params.n2 + k] * tx[i] * ty[j] * tz[k];
-      }
-    }
+fn a3_wg_clenshaw_1d(base: u32, n: u32, t: f32) -> f32 {
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_t = 2.0 * t;
+  for (var step = 0u; step + 1u < n; step = step + 1u) {
+    let k = n - 1u - step;
+    let b0 = two_t * b1 - b2 + wg_a[base + k];
+    b2 = b1;
+    b1 = b0;
   }
-  return sum;
+  return t * b1 - b2 + wg_a[base];
+}
+
+fn a3_wg_clenshaw_2d(base: u32, n1: u32, n2: u32, t1: f32, t2: f32) -> f32 {
+  if (n1 == 1u) {
+    return a3_wg_clenshaw_1d(base, n2, t2);
+  }
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_t1 = 2.0 * t1;
+  for (var step = 0u; step + 1u < n1; step = step + 1u) {
+    let j = n1 - 1u - step;
+    let c_j = a3_wg_clenshaw_1d(base + j * n2, n2, t2);
+    let b0 = two_t1 * b1 - b2 + c_j;
+    b2 = b1;
+    b1 = b0;
+  }
+  return t1 * b1 - b2 + a3_wg_clenshaw_1d(base, n2, t2);
+}
+
+fn a3_fit_eval(ts: vec3<f32>) -> f32 {
+  let n0 = params.n0;
+  let n1 = params.n1;
+  let n2 = params.n2;
+  if (n1 == 1u && n2 == 1u) {
+    return a3_wg_clenshaw_1d(0u, n0, ts.x);
+  }
+  if (n2 == 1u) {
+    return a3_wg_clenshaw_2d(0u, n0, n1, ts.x, ts.y);
+  }
+  let stride0 = n1 * n2;
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_tx = 2.0 * ts.x;
+  for (var step = 0u; step + 1u < n0; step = step + 1u) {
+    let i = n0 - 1u - step;
+    let c_i = a3_wg_clenshaw_2d(i * stride0, n1, n2, ts.y, ts.z);
+    let b0 = two_tx * b1 - b2 + c_i;
+    b2 = b1;
+    b1 = b0;
+  }
+  return ts.x * b1 - b2 + a3_wg_clenshaw_2d(0u, n1, n2, ts.y, ts.z);
 }
 
 // One workgroup per region. The target is the accepted table (fit_now) or the

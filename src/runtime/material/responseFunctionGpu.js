@@ -88,6 +88,7 @@ fn rf_finite(x: f32) -> bool { return abs(x) <= 3.4028234e38; }
 fn rf_index(x: f32) -> bool { return x >= 0.0 && x < 16777216.0 && floor(x) == x; }
 
 struct RfCoordinates {
+  axes: u32,
   base: u32,
   terms: vec3<u32>,
   t: vec3<f32>,
@@ -116,6 +117,7 @@ fn rf_coordinates(index: u32, x: vec3<f32>) -> RfCoordinates {
   let axes = u32(axes_f);
   let offset = u32(offset_f);
   if (offset > length - table_base) { return out; }
+  out.axes = axes;
   out.base = table_base + offset;
   for (var a = 0u; a < 3u; a = a + 1u) {
     let terms = ${tableName}[r + 2u + a];
@@ -140,15 +142,38 @@ fn rf_coordinates(index: u32, x: vec3<f32>) -> RfCoordinates {
   return out;
 }
 
-fn rf_chebyshev(t: f32, n: u32) -> array<f32, ${RESPONSE_FUNCTION_GPU_MAX_TERMS}> {
-  var out: array<f32, ${RESPONSE_FUNCTION_GPU_MAX_TERMS}>;
-  out[0] = 1.0;
-  if (n > 1u) { out[1] = t; }
-  for (var k = 2u; k < n; k = k + 1u) { out[k] = 2.0 * t * out[k - 1u] - out[k - 2u]; }
-  return out;
+fn rf_clenshaw_1d_slice(base: u32, n: u32, t: f32) -> f32 {
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_t = 2.0 * t;
+  for (var step = 0u; step + 1u < n; step = step + 1u) {
+    let k = n - 1u - step;
+    let b0 = two_t * b1 - b2 + ${tableName}[base + k];
+    b2 = b1;
+    b1 = b0;
+  }
+  return t * b1 - b2 + ${tableName}[base];
 }
 
-// Strict: ok = 0 outside the fitted box (no extrapolation) or for a bad index.
+fn rf_clenshaw_2d_slice(base: u32, n1: u32, n2: u32, t1: f32, t2: f32) -> f32 {
+  if (n1 == 1u) {
+    return rf_clenshaw_1d_slice(base, n2, t2);
+  }
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_t1 = 2.0 * t1;
+  for (var step = 0u; step + 1u < n1; step = step + 1u) {
+    let j = n1 - 1u - step;
+    let c_j = rf_clenshaw_1d_slice(base + j * n2, n2, t2);
+    let b0 = two_t1 * b1 - b2 + c_j;
+    b2 = b1;
+    b1 = b0;
+  }
+  return t1 * b1 - b2 + rf_clenshaw_1d_slice(base, n2, t2);
+}
+
+// Strict zero-stack nested Clenshaw evaluator: ok = 0 outside the fitted box
+// (no extrapolation) or for a bad index. Avoids 384 B per-thread stack arrays.
 fn rf_eval(index: u32, x_in: vec3<f32>) -> vec2<f32> {
   let coordinates = rf_coordinates(index, x_in);
   if (coordinates.ok == 0u) { return vec2<f32>(0.0); }
@@ -157,19 +182,74 @@ fn rf_eval(index: u32, x_in: vec3<f32>) -> vec2<f32> {
   let n1 = coordinates.terms.y;
   let n2 = coordinates.terms.z;
   let t = coordinates.t;
-  let tx = rf_chebyshev(t.x, n0);
-  let ty = rf_chebyshev(t.y, n1);
-  let tz = rf_chebyshev(t.z, n2);
   var sum = 0.0;
-  for (var i = 0u; i < n0; i = i + 1u) {
-    for (var j = 0u; j < n1; j = j + 1u) {
-      for (var k = 0u; k < n2; k = k + 1u) {
-        sum = sum + ${tableName}[base + (i * n1 + j) * n2 + k] * tx[i] * ty[j] * tz[k];
-      }
+  if (n1 == 1u && n2 == 1u) {
+    sum = rf_clenshaw_1d_slice(base, n0, t.x);
+  } else if (n2 == 1u) {
+    sum = rf_clenshaw_2d_slice(base, n0, n1, t.x, t.y);
+  } else {
+    let stride0 = n1 * n2;
+    var b1 = 0.0;
+    var b2 = 0.0;
+    let two_tx = 2.0 * t.x;
+    for (var step = 0u; step + 1u < n0; step = step + 1u) {
+      let i = n0 - 1u - step;
+      let c_i = rf_clenshaw_2d_slice(base + i * stride0, n1, n2, t.y, t.z);
+      let b0 = two_tx * b1 - b2 + c_i;
+      b2 = b1;
+      b1 = b0;
     }
+    sum = t.x * b1 - b2 + rf_clenshaw_2d_slice(base, n1, n2, t.y, t.z);
   }
   if (!rf_finite(sum)) { return vec2<f32>(0.0); }
   return vec2<f32>(sum, 1.0);
+}
+
+// Fast zero-stack 1-D Chebyshev evaluator: returns vec2(value, ok).
+// Rejects non-1D slots (fail-closed) and out-of-box points.
+fn rf_eval_1d(index: u32, x: f32) -> vec2<f32> {
+  let c = rf_coordinates(index, vec3<f32>(x, 0.0, 0.0));
+  if (c.ok == 0u || c.axes != 1u || c.terms.y != 1u || c.terms.z != 1u) { return vec2<f32>(0.0); }
+  let val = rf_clenshaw_1d_slice(c.base, c.terms.x, c.t.x);
+  if (!rf_finite(val)) { return vec2<f32>(0.0); }
+  return vec2<f32>(val, 1.0);
+}
+
+// Fast zero-stack 1-D dual Clenshaw evaluator: returns vec3(value, df_dx, ok)
+// in 6 scalar registers with consistent physical-axis derivative scaling.
+fn rf_eval_1d_diff(index: u32, x: f32) -> vec3<f32> {
+  let c = rf_coordinates(index, vec3<f32>(x, 0.0, 0.0));
+  if (c.ok == 0u || c.axes != 1u || c.terms.y != 1u || c.terms.z != 1u) { return vec3<f32>(0.0); }
+  let n = c.terms.x;
+  let t = c.t.x;
+  let two_t = 2.0 * t;
+  var b1 = 0.0;
+  var b2 = 0.0;
+  var d1 = 0.0;
+  var d2 = 0.0;
+  for (var step = 0u; step + 1u < n; step = step + 1u) {
+    let k = n - 1u - step;
+    let b0 = two_t * b1 - b2 + ${tableName}[c.base + k];
+    let d0 = 2.0 * b1 + two_t * d1 - d2;
+    b2 = b1;
+    b1 = b0;
+    d2 = d1;
+    d1 = d0;
+  }
+  let val = t * b1 - b2 + ${tableName}[c.base];
+  let dval_dt = b1 + t * d1 - d2;
+  let dval_dx = dval_dt * c.scale.x;
+  if (!rf_finite(val) || !rf_finite(dval_dx)) { return vec3<f32>(0.0); }
+  return vec3<f32>(val, dval_dx, 1.0);
+}
+
+// Fast zero-stack 2-D Chebyshev evaluator: returns vec2(value, ok).
+fn rf_eval_2d(index: u32, x0: f32, x1: f32) -> vec2<f32> {
+  let c = rf_coordinates(index, vec3<f32>(x0, x1, 0.0));
+  if (c.ok == 0u || c.axes != 2u || c.terms.z != 1u) { return vec2<f32>(0.0); }
+  let val = rf_clenshaw_2d_slice(c.base, c.terms.x, c.terms.y, c.t.x, c.t.y);
+  if (!rf_finite(val)) { return vec2<f32>(0.0); }
+  return vec2<f32>(val, 1.0);
 }
 
 struct RfBasisDifferential {

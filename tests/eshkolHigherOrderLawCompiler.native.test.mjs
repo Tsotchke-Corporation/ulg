@@ -3,30 +3,33 @@ import test from 'node:test';
 
 const RUN_NATIVE = process.env.ULG_RUN_NATIVE_ESHKOL_LAW === '1'
   || process.env.ULG_RUN_NATIVE_WEBGPU === '1';
+const BASE_URL = (process.env.ULG_THERMAL_BASE_URL || 'https://127.0.0.1:5173/').replace(/\/?$/, '/');
+const CHROME = process.env.ULG_THERMAL_CHROME || '/usr/bin/google-chrome';
 
 test(
   'compiled Eshkol higher-order law + GPU per-node envelope watch & atomic debt receipt execute on real Vulkan WebGPU',
   { skip: !RUN_NATIVE, timeout: 180000 },
   async () => {
     const { chromium } = await import('@playwright/test');
-    const wayland = Boolean(process.env.WAYLAND_DISPLAY);
+    const headed = process.env.ULG_HEADED === '1' && Boolean(process.env.WAYLAND_DISPLAY);
     const browser = await chromium.launch({
-      executablePath: '/usr/bin/google-chrome',
-      headless: !wayland,
+      executablePath: CHROME,
+      headless: !headed,
       args: [
         '--ignore-certificate-errors',
+        '--use-gl=angle',
         '--use-angle=vulkan',
         '--enable-features=Vulkan,UseSkiaRenderer',
+        ...(headed ? ['--ozone-platform=wayland'] : ['--disable-vulkan-surface']),
         '--enable-unsafe-webgpu',
-        '--ignore-gpu-blocklist',
-        ...(wayland ? ['--ozone-platform=wayland'] : [])
+        '--ignore-gpu-blocklist'
       ]
     });
     let result;
     try {
       const context = await browser.newContext({ ignoreHTTPSErrors: true });
       const page = await context.newPage();
-      const url = 'https://127.0.0.1:5173/__eshkol_law_compiler_gpu_test__';
+      const url = `${BASE_URL}__eshkol_law_compiler_gpu_test__`;
       await page.route(url, (route) => route.fulfill({
         contentType: 'text/html',
         body: '<!doctype html><title>Eshkol Higher-Order Law Compiler GPU</title>'
@@ -34,10 +37,17 @@ test(
       await page.goto(url);
       result = await page.evaluate(async () => {
         const compiler = await import('/src/runtime/material/eshkolHigherOrderLawCompiler.js');
-        const adapter = await navigator.gpu.requestAdapter();
+        let adapter = null;
+        for (let attempt = 0; attempt < 5 && !adapter; attempt += 1) {
+          adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+          if (!adapter) adapter = await navigator.gpu?.requestAdapter();
+          if (!adapter) await new Promise((r) => setTimeout(r, 250));
+        }
+        if (!adapter) throw new Error('WebGPU adapter unavailable');
         const device = await adapter.requestDevice();
         const errors = [];
         device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+        try {
         device.pushErrorScope('validation');
 
         const law = compiler.defineLawObject({
@@ -118,7 +128,6 @@ test(
         });
 
         const validationErr = await device.popErrorScope();
-        device.destroy();
         return {
           errors,
           validationError: validationErr ? validationErr.message : null,
@@ -128,6 +137,9 @@ test(
           ref1,
           refGrad0
         };
+        } finally {
+          device.destroy();
+        }
       });
     } finally {
       await browser.close();

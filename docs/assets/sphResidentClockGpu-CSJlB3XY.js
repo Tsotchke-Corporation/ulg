@@ -1,0 +1,1 @@
+import{i as e}from"./sphResidentClockGpu-CjWl50Gz.js";export{e as resolveSphResidentClockOrigin};

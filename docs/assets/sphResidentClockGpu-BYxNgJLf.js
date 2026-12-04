@@ -1,0 +1,1 @@
+import{i as e}from"./sphResidentClockGpu-BG8U-vAd.js";export{e as resolveSphResidentClockOrigin};

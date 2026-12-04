@@ -1,0 +1,1 @@
+import{i as e}from"./sphResidentClockGpu-CKMmItoJ.js";export{e as resolveSphResidentClockOrigin};

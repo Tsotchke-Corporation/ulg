@@ -10593,11 +10593,11 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       // watch. The resident route submits it after the exact published
       // post-closure family exists; the worker's schedule-terminal fence then
       // orders the single four-byte map.
+      const remainingScheduleSteps = Math.max(1, stepCount - (stepOrdinal - 1));
       const chainBatchActive = Boolean(
         (baseMechanicsOptions.enableLevelChainMechanics === true
           || baseMechanicsOptions.hierarchyConfig?.enableLevelChainMechanics === true)
-        && stepOrdinal === 1
-        && stepCount > 1
+        && remainingScheduleSteps > 1
         && Number(epochSeal?.mechanicsLevelCount) >= 2
         && !twoLevelMechanicsRequested
         && !terminalRefluxReceiptRequired
@@ -10738,7 +10738,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       return {
         ...continuationOptions,
         ...(resolvedDynamicLodMaxLevel != null ? { maxLevel: resolvedDynamicLodMaxLevel } : {}),
-        ...(chainBatchActive ? { chainBatchStepCount: stepCount } : {}),
+        ...(chainBatchActive ? { chainBatchStepCount: remainingScheduleSteps } : {}),
         stageMechanicsTraceEnabled:
           continuationOptions.stageMechanicsTraceEnabled === true
           && (stepOrdinal === stepCount || chainBatchActive),
@@ -11781,6 +11781,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
     };
     let completedStepCount = 0;
     let chainBatchScheduleCompleted = false;
+    let partialChainBatchRequestedReactionObservation = false;
     let cancelled = false;
     let previousEpochSeal = null;
     let lastMechanicsStageResult = null;
@@ -13229,12 +13230,13 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         && burstEligibilityForInterleave.stepsPerFlush > 1
         ? burstEligibilityForInterleave.stepsPerFlush
         : 1;
+      let prevBatchCrossedPresentationInterleave = false;
       for (let stepOrdinal = 1; stepOrdinal <= stepCount; stepOrdinal += 1) {
         // Once internal GPU fences are deferred, this task yield—not queue
         // completion—is what lets a cancel message run between atomic steps.
         let stepYieldWaitMs = 0;
         const isPresentationInterleaveBoundary = stepOrdinal === 1
-          || ((stepOrdinal - 1) % presentationInterleaveStride === 0);
+          || prevBatchCrossedPresentationInterleave;
         if (stepOrdinal > 1) {
           const yieldStartedAtMs = workerResidentScheduleNowMs();
           traceWorkerLane('yield-wait', { stepOrdinal });
@@ -13278,6 +13280,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         let currentStepSeal = null;
         let epochStageResult = null;
         let mechanicsStageResult = null;
+        let stepMechanicsOptions = null;
         let mechanicsStageStarted = false;
         const burstDevice = state.workerDevice || record.workerDevice || null;
       if (
@@ -13528,12 +13531,13 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         mechanicsStageStarted = true;
         const mechanicsStageStartedAtMs = workerResidentScheduleNowMs();
         traceWorkerLane('mechanics-stage-start', { stepOrdinal, epochStatus: epochStageResult?.value?.status ?? epochStageResult?.status ?? null });
+        stepMechanicsOptions = mechanicsOptionsForStep(currentStepSeal, stepOrdinal);
         mechanicsStageResult = await runUlgMechanicsResidentStageWorkerPayload(
           scheduleStagePayload(
             SCHROEDER_SAME_LEVEL_MECHANICS_STAGE_ID,
             ['schroeder-spatial-epoch', 'sph-particle-state', 'mls-mpm-mechanics'],
             ['sph-particle-state', 'mls-mpm-mechanics'],
-            mechanicsOptionsForStep(currentStepSeal, stepOrdinal)
+            stepMechanicsOptions
           ),
           WORKER_RESIDENT_SCHEDULE_FENCE_DEFERRAL_TOKEN
         );
@@ -13665,35 +13669,52 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         });
         terminalRefluxTargetsByStep.delete(stepOrdinal);
       }
-      const chainBatchAttemptedSteps =
-        residentStepSummary?.levelChainMechanicsEnabled === true
-        && Number.isSafeInteger(residentStepSummary?.chainBatchAttemptedStepCount)
-        && residentStepSummary.chainBatchAttemptedStepCount > 1
-          ? residentStepSummary.chainBatchAttemptedStepCount
-          : null;
-      const chainBatchCompletedSteps =
-        residentStepSummary?.levelChainMechanicsEnabled === true
-        && Number.isSafeInteger(residentStepSummary?.chainBatchStepCount)
-        && (
-          residentStepSummary.chainBatchStepCount > 1
-          || (chainBatchAttemptedSteps != null && residentStepSummary.chainBatchStepCount >= 1)
-        )
-          ? residentStepSummary.chainBatchStepCount
-          : null;
-      completedStepCount = chainBatchCompletedSteps != null
-        ? Math.min(stepCount, (stepOrdinal - 1) + chainBatchCompletedSteps)
-        : stepOrdinal;
-      if (chainBatchCompletedSteps != null) {
-        chainBatchScheduleCompleted = true;
-        stepOrdinal = stepCount;
+      const batchStartStepOrdinal = stepOrdinal;
+      const chainStepAdvance = advanceWorkerScheduleChainBatchStepState({
+        stepOrdinal,
+        stepCount,
+        residentStepSummary
+      });
+      if (chainStepAdvance.valid !== true) {
+        throw workerResidentScheduleError(
+          chainStepAdvance.reason,
+          `chain batch attempted ${chainStepAdvance.chainBatchAttemptedSteps} steps but returned inadmissible accepted count ${chainStepAdvance.chainBatchStepCount}`,
+          {
+            scheduleId,
+            stepOrdinal,
+            stageId: SCHROEDER_SAME_LEVEL_MECHANICS_STAGE_ID,
+            chainBatchAttemptedSteps: chainStepAdvance.chainBatchAttemptedSteps,
+            chainBatchStepCount: chainStepAdvance.chainBatchStepCount,
+            expectedMaxBatchSteps: chainStepAdvance.expectedMaxBatchSteps,
+            laneState: workerResidentScheduleLaneStateSnapshot(record, {
+              laneId,
+              stateKey
+            })
+          }
+        );
       }
+      completedStepCount = chainStepAdvance.completedStepCount;
+      if (chainStepAdvance.isChainBatch) {
+        // Only mark the schedule complete once all requested steps have been
+        // committed. If a chain batch returns a partial accepted prefix
+        // (1 <= accepted < remaining), advance stepOrdinal to completedStepCount
+        // so the outer schedule loop builds a fresh epoch and finishes the
+        // remaining steps instead of exiting early with completedStepCount < stepCount.
+        stepOrdinal = chainStepAdvance.nextStepOrdinal;
+        chainBatchScheduleCompleted = chainStepAdvance.chainBatchScheduleCompleted;
+      }
+      partialChainBatchRequestedReactionObservation = Boolean(
+        chainStepAdvance.isChainBatch
+        && !chainStepAdvance.chainBatchScheduleCompleted
+        && stepMechanicsOptions?.residentStepOptions?.captureReactionActivationObservation === true
+      );
       previousEpochSeal = currentStepSeal;
       lastMechanicsStageResult = mechanicsStageResult;
       const rawHierarchyStageSummary =
         mechanicsStageResult.value?.hierarchyStageSummary ?? null;
       if (spatialKeyChurnObservationApplicable) {
         const expectedTargets =
-          spatialKeyChurnTargetsByStep.get(stepOrdinal) ?? [];
+          spatialKeyChurnTargetsByStep.get(batchStartStepOrdinal) ?? [];
         const copies = rawHierarchyStageSummary?.twoLevelMechanics
           ?.canonicalEpochControllerSummary
           ?.spatialKeyChurnObservationCopies
@@ -13712,7 +13733,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
             copyReceipt
           });
         }
-        spatialKeyChurnTargetsByStep.delete(stepOrdinal);
+        spatialKeyChurnTargetsByStep.delete(batchStartStepOrdinal);
       }
       // Private schedule stage results preserve the compact raw summary.
       // Keep the reconstruction as a compatibility guard for older/public
@@ -13986,10 +14007,15 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       )
         ? 1
         : resolveSubmitBurstEligibility().stepsPerFlush;
+      const crossedStepInterval = (interval) => (
+        interval > 0
+        && Math.floor(stepOrdinal / interval) > Math.floor((batchStartStepOrdinal - 1) / interval)
+      );
+      prevBatchCrossedPresentationInterleave = crossedStepInterval(presentationInterleaveStride);
       if (
         submitBurstOpened
         && stepOrdinal < stepCount
-        && stepOrdinal % effectiveStepsPerFlush === 0
+        && crossedStepInterval(effectiveStepsPerFlush)
       ) {
         // Cadence bound: even if no fence request forced a flush this
         // window, held work never spans more than K steps (or 1 step under
@@ -14039,7 +14065,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         }
       if (
         typeof postProgress === 'function'
-        && stepOrdinal % progressEverySteps === 0
+        && crossedStepInterval(progressEverySteps)
       ) {
         try {
           // Fire-and-forget; progress never blocks or fails the step loop.
@@ -14057,8 +14083,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       }
       if (
         stepOrdinal < stepCount
-        && stepOrdinal
-          % ULG_WORKER_RESIDENT_SCHEDULE_QUEUE_DRAIN_INTERVAL_STEPS === 0
+        && crossedStepInterval(ULG_WORKER_RESIDENT_SCHEDULE_QUEUE_DRAIN_INTERVAL_STEPS)
       ) {
         // Progress presentation submits on this same worker/device, so drain
         // after posting the boundary candidate. This bounds both canonical
@@ -14694,21 +14719,30 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         && reactionActivationObservationCaptureAllowed !== true
         && !scheduleLoopError
       ) {
-        poisonWorkerResidentScheduleLane(record, {
-          reason: 'reaction-activation-observation-unexpected-partial-capture',
-          scheduleId,
-          stepOrdinal: completedStepCount || null,
-          terminalGpuFence
-        });
-        scheduleLoopError = workerResidentScheduleError(
-          'reaction-activation-observation-unexpected-partial-capture',
-          'a partial or cancelled schedule returned a terminal watch proposal',
-          {
+        if (cancelled === true && partialChainBatchRequestedReactionObservation === true) {
+          // A partial chain batch legitimately requested watch capture while
+          // targeting stepCount, then the schedule was cleanly cancelled before
+          // reaching stepCount. Its non-terminal proposal was just destroyed
+          // after the terminal fence without poisoning the lane.
+          reactionActivationObservationFailureReason =
+            'reaction-activation-observation-not-sampled-after-partial-cancellation';
+        } else {
+          poisonWorkerResidentScheduleLane(record, {
+            reason: 'reaction-activation-observation-unexpected-partial-capture',
             scheduleId,
             stepOrdinal: completedStepCount || null,
-            stageId: 'reactionActivationObservation'
-          }
-        );
+            terminalGpuFence
+          });
+          scheduleLoopError = workerResidentScheduleError(
+            'reaction-activation-observation-unexpected-partial-capture',
+            'a partial or cancelled schedule returned a terminal watch proposal',
+            {
+              scheduleId,
+              stepOrdinal: completedStepCount || null,
+              stageId: 'reactionActivationObservation'
+            }
+          );
+        }
       }
     } else if (
       reactionActivationObservationExpected
@@ -14891,6 +14925,9 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       const terminalReceiptLoopFailure =
         scheduleLoopError.residentScheduleError?.reason
           === 'schedule-terminal-reflux-copy-receipt-invalid';
+      const chainBatchStepCountLoopFailure =
+        scheduleLoopError.residentScheduleError?.reason
+          === 'schedule-chain-batch-step-count-invalid';
       if (
         scheduleGpuWorkMayHaveBeenSubmitted
         && !record.residentSchedulePoison
@@ -14901,6 +14938,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
           terminalGpuFence?.fenceSatisfied !== true
           || terminalGpuFence?.authorityAdmissionReady !== true
           || terminalReceiptLoopFailure
+          || chainBatchStepCountLoopFailure
         )
       ) {
         poisonWorkerResidentScheduleLane(record, {
@@ -14910,7 +14948,9 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
               ? 'phase-carrier-one-to-four-schedule-rejected-after-submit'
             : (terminalGpuFence?.fenceSatisfied !== true
             ? 'schedule-terminal-gpu-fence-unsatisfied'
-            : 'schedule-terminal-reflux-receipt-rejected')),
+            : (chainBatchStepCountLoopFailure
+              ? 'schedule-chain-batch-step-count-invalid'
+              : 'schedule-terminal-reflux-receipt-rejected'))),
           scheduleId,
           stepOrdinal:
             scheduleLoopError.residentScheduleError?.stepOrdinal ?? null,
@@ -18061,6 +18101,77 @@ if (typeof globalThis.self?.addEventListener === 'function') {
       }).catch(() => {});
       return;
     }
+  });
+}
+
+export function advanceWorkerScheduleChainBatchStepState({
+  stepOrdinal,
+  stepCount,
+  residentStepSummary
+} = {}) {
+  const expectedMaxBatchSteps = Math.max(1, stepCount - (stepOrdinal - 1));
+  if (residentStepSummary?.levelChainMechanicsEnabled !== true) {
+    return Object.freeze({
+      valid: true,
+      isChainBatch: false,
+      chainBatchAttemptedSteps: null,
+      chainBatchCompletedSteps: null,
+      expectedMaxBatchSteps,
+      completedStepCount: stepOrdinal,
+      nextStepOrdinal: stepOrdinal,
+      chainBatchScheduleCompleted: false
+    });
+  }
+  const hasAttempted = residentStepSummary.chainBatchAttemptedStepCount !== undefined
+    && residentStepSummary.chainBatchAttemptedStepCount !== null;
+  const attemptedRaw = residentStepSummary.chainBatchAttemptedStepCount;
+  if (hasAttempted && (!Number.isSafeInteger(attemptedRaw) || attemptedRaw < 1)) {
+    return Object.freeze({
+      valid: false,
+      reason: 'schedule-chain-batch-step-count-invalid',
+      chainBatchAttemptedSteps: attemptedRaw,
+      chainBatchStepCount: residentStepSummary.chainBatchStepCount ?? null,
+      expectedMaxBatchSteps
+    });
+  }
+  const chainBatchAttemptedSteps = hasAttempted ? attemptedRaw : null;
+  const hasStepCount = residentStepSummary.chainBatchStepCount !== undefined
+    && residentStepSummary.chainBatchStepCount !== null;
+  const upperBound = chainBatchAttemptedSteps != null
+    ? Math.min(expectedMaxBatchSteps, chainBatchAttemptedSteps)
+    : expectedMaxBatchSteps;
+  if (hasAttempted || hasStepCount) {
+    const acceptedRaw = residentStepSummary.chainBatchStepCount;
+    if (!Number.isSafeInteger(acceptedRaw) || acceptedRaw < 1 || acceptedRaw > upperBound) {
+      return Object.freeze({
+        valid: false,
+        reason: 'schedule-chain-batch-step-count-invalid',
+        chainBatchAttemptedSteps,
+        chainBatchStepCount: acceptedRaw ?? null,
+        expectedMaxBatchSteps: upperBound
+      });
+    }
+    const completedStepCount = (stepOrdinal - 1) + acceptedRaw;
+    return Object.freeze({
+      valid: true,
+      isChainBatch: true,
+      chainBatchAttemptedSteps,
+      chainBatchCompletedSteps: acceptedRaw,
+      expectedMaxBatchSteps: upperBound,
+      completedStepCount,
+      nextStepOrdinal: completedStepCount,
+      chainBatchScheduleCompleted: completedStepCount >= stepCount
+    });
+  }
+  return Object.freeze({
+    valid: true,
+    isChainBatch: false,
+    chainBatchAttemptedSteps: null,
+    chainBatchCompletedSteps: null,
+    expectedMaxBatchSteps,
+    completedStepCount: stepOrdinal,
+    nextStepOrdinal: stepOrdinal,
+    chainBatchScheduleCompleted: false
   });
 }
 

@@ -6,7 +6,10 @@ import { ownsSchroederSpatialEpochGenerationConsumerLease,
 import { tagWebGpuBufferDevice, webGpuBufferMatchesDevice } from './sphGpuDeviceIdentity.js';
 import {
   unwrapWebGpuCacheDevice,
-  createCachedExplicitBindGroup
+  createCachedExplicitBindGroup,
+  acquireQueueOrderedPooledBuffer,
+  registerQueueOrderedPooledBufferReturn,
+  releaseOrDestroyQueueOrderedPooledBuffer
 } from '../webgpuComputeLayout.js';
 
 const IDENTITY = ['generationId','deviceOrdinal','laneOrdinal','leaseToken','sourceFamilyId',
@@ -72,11 +75,36 @@ export function createSchroederSpatialChainVolumeGpu(device, {
   }
   const { up, down } = sharedChainVolumePipelines(device, phaseMoments);
   const allocated = [];
+  const keyDevice = unwrapWebGpuCacheDevice(device);
+  const useQueueOrderedPool = typeof globalThis.GPUDevice === 'function'
+    && keyDevice instanceof globalThis.GPUDevice
+    && keyDevice === device;
   const destroyedBuffers = new Set();
-  const destroyBuffer = b => {if(!destroyedBuffers.has(b)){destroyedBuffers.add(b);b.destroy();}};
+  const destroyBuffer = (b, { allowPool = false } = {}) => {
+    if (destroyedBuffers.has(b)) return;
+    destroyedBuffers.add(b);
+    if (allowPool && useQueueOrderedPool) {
+      releaseOrDestroyQueueOrderedPooledBuffer(b, { allowPool: true });
+    } else {
+      releaseOrDestroyQueueOrderedPooledBuffer(b, { allowPool: false });
+    }
+  };
   const allocate = (size, usage = 140) => {
-    const b = device.createBuffer({size,usage,label:'ulg-chain-volume'});
-    allocated.push(b);return tagWebGpuBufferDevice(b,device);
+    const bucketKey = 'ulg-chain-volume';
+    const b = useQueueOrderedPool
+      ? registerQueueOrderedPooledBufferReturn(
+        acquireQueueOrderedPooledBuffer(device, {
+          bucketKey,
+          label: 'ulg-chain-volume',
+          size,
+          usage
+        }),
+        device,
+        { bucketKey, size, usage }
+      )
+      : device.createBuffer({ size, usage, label: 'ulg-chain-volume' });
+    allocated.push(b);
+    return tagWebGpuBufferDevice(b, device);
   };
   let arenas;
   try {
@@ -85,7 +113,7 @@ export function createSchroederSpatialChainVolumeGpu(device, {
       down:parents.map((_,i)=>allocate((64+(i ? parents[i-1] : natives[0])*rowStrideWords)*4)),
       native:natives.slice(1).map(n=>allocate((64+n*rowStrideWords)*4)),
       params:parents.map(()=>allocate(128,72)),adjointParams:parents.map(()=>allocate(128,72))}));
-  } catch(error) { allocated.forEach(destroyBuffer);throw error; }
+  } catch(error) { allocated.forEach(b=>destroyBuffer(b,{allowPool:false}));throw error; }
   let serial=0,destroyed=false;
   const owners=new WeakMap();
   function snapshot(lease) {
@@ -226,7 +254,7 @@ export function createSchroederSpatialChainVolumeGpu(device, {
       if(retireArena){
         owner.arena.retired=true;
         const a=owner.arena;
-        for(const b of [a.control,...a.up,...a.down,...a.native,...a.params,...a.adjointParams])destroyBuffer(b);
+        for(const b of [a.control,...a.up,...a.down,...a.native,...a.params,...a.adjointParams])destroyBuffer(b,{allowPool:false});
       }
       return true;
     },
@@ -258,6 +286,14 @@ export function createSchroederSpatialChainVolumeGpu(device, {
       if(!owner || owner.released || owner.submitted || !discardedEncoder)throw new TypeError('Chain volume discard requires its unsubmitted discarded encoder');
       owner.released=true;owner.arena.owner=null;
     },
-    destroy(){if(arenas.some(a=>a.owner))throw new Error('Chain volume still has live consumers');destroyed=true;allocated.forEach(destroyBuffer);}
+    destroy(){
+      if(arenas.some(a=>a.owner))throw new Error('Chain volume still has live consumers');
+      destroyed=true;
+      for(const a of arenas){
+        const allowPool=useQueueOrderedPool && !a.retired;
+        for(const b of [a.control,...a.up,...a.down,...a.native,...a.params,...a.adjointParams])destroyBuffer(b,{allowPool});
+      }
+      allocated.forEach(b=>destroyBuffer(b,{allowPool:false}));
+    }
   });
 }

@@ -2564,6 +2564,9 @@ const queueOrderedBufferPoolByDevice = new WeakMap();
 const queueOrderedPooledBuffersInPool = new WeakSet();
 const queueOrderedDestroyedBuffers = new WeakSet();
 const QUEUE_ORDERED_POOL_BUCKET_LIMIT = 16;
+const QUEUE_ORDERED_POOL_SMALL_BUFFER_MAX_BYTES = 512 * 1024;
+const QUEUE_ORDERED_POOL_SMALL_BUCKET_LIMIT = 64;
+const QUEUE_ORDERED_POOL_SMALL_MAX_BYTES_PER_DEVICE = 128 * 1024 * 1024;
 const MAP_READ_BIT = 0x0001;
 const MAP_WRITE_BIT = 0x0002;
 
@@ -2572,17 +2575,27 @@ function queueOrderedBufferPoolForDevice(device) {
   if (pool) return pool;
   pool = {
     buckets: new Map(),
+    smallTotalBytes: 0,
     lost: false
   };
   queueOrderedBufferPoolByDevice.set(device, pool);
+  const clearPoolOnLoss = () => {
+    pool.lost = true;
+    for (const bucket of pool.buckets.values()) {
+      for (const buffer of bucket) {
+        queueOrderedPooledBuffersInPool.delete(buffer);
+        queueOrderedPooledBufferReturnByBuffer.delete(buffer);
+        if (!queueOrderedDestroyedBuffers.has(buffer) && buffer?.destroyed !== true) {
+          try { buffer?.destroy?.(); } catch { /* ignore device-loss destroy */ }
+          queueOrderedDestroyedBuffers.add(buffer);
+        }
+      }
+    }
+    pool.buckets.clear();
+    pool.smallTotalBytes = 0;
+  };
   if (device?.lost && typeof device.lost.then === 'function') {
-    device.lost.then(() => {
-      pool.lost = true;
-      pool.buckets.clear();
-    }).catch(() => {
-      pool.lost = true;
-      pool.buckets.clear();
-    });
+    device.lost.then(clearPoolOnLoss).catch(clearPoolOnLoss);
   }
   return pool;
 }
@@ -2636,6 +2649,12 @@ export function acquireQueueOrderedPooledBuffer(
       const bucket = pool.buckets.get(fullKey);
       while (bucket && bucket.length > 0) {
         const reused = bucket.shift();
+        if (normalizedSize <= QUEUE_ORDERED_POOL_SMALL_BUFFER_MAX_BYTES) {
+          pool.smallTotalBytes = Math.max(0, pool.smallTotalBytes - normalizedSize);
+        }
+        if (bucket.length === 0) {
+          pool.buckets.delete(fullKey);
+        }
         if (!reused) continue;
         queueOrderedPooledBuffersInPool.delete(reused);
         if (
@@ -2648,6 +2667,10 @@ export function acquireQueueOrderedPooledBuffer(
           )
         ) {
           continue;
+        }
+        if (bucket.length > 0) {
+          pool.buckets.delete(fullKey);
+          pool.buckets.set(fullKey, bucket);
         }
         return reused;
       }
@@ -2721,21 +2744,60 @@ export function releaseQueueOrderedPooledBuffer(
   }
   const fullKey = `${bucketKey}:${normalizedSize}:${normalizedUsage}`;
   let bucket = pool.buckets.get(fullKey);
-  if (!bucket) {
-    bucket = [];
-    pool.buckets.set(fullKey, bucket);
-  }
-  if (bucket.includes(buffer)) {
+  if (bucket && bucket.includes(buffer)) {
     queueOrderedPooledBuffersInPool.add(buffer);
     return true;
   }
-  if (bucket.length >= QUEUE_ORDERED_POOL_BUCKET_LIMIT) {
+  const isSmallBuffer = normalizedSize <= QUEUE_ORDERED_POOL_SMALL_BUFFER_MAX_BYTES;
+  const bucketLimit = isSmallBuffer
+    ? QUEUE_ORDERED_POOL_SMALL_BUCKET_LIMIT
+    : QUEUE_ORDERED_POOL_BUCKET_LIMIT;
+  if (bucket && bucket.length >= bucketLimit) {
     queueOrderedPooledBuffersInPool.delete(buffer);
     buffer.destroy?.();
     queueOrderedDestroyedBuffers.add(buffer);
     return false;
   }
+  if (isSmallBuffer) {
+    while (pool.smallTotalBytes + normalizedSize > QUEUE_ORDERED_POOL_SMALL_MAX_BYTES_PER_DEVICE) {
+      let victimEntry = null;
+      for (const entry of pool.buckets.entries()) {
+        if (entry[1].length > 0 && (entry[1].entrySize ?? 0) <= QUEUE_ORDERED_POOL_SMALL_BUFFER_MAX_BYTES) {
+          victimEntry = entry;
+          break;
+        }
+      }
+      if (!victimEntry) break;
+      const [victimKey, victimBucket] = victimEntry;
+      const evicted = victimBucket.shift();
+      if (victimBucket.length === 0) {
+        pool.buckets.delete(victimKey);
+      }
+      if (evicted) {
+        const evictedSize = victimBucket.entrySize
+          ?? Math.max(4, Math.ceil(Number(evicted.size) || 4));
+        pool.smallTotalBytes = Math.max(0, pool.smallTotalBytes - evictedSize);
+        queueOrderedPooledBuffersInPool.delete(evicted);
+        queueOrderedPooledBufferReturnByBuffer.delete(evicted);
+        if (!queueOrderedDestroyedBuffers.has(evicted) && evicted.destroyed !== true) {
+          evicted.destroy?.();
+          queueOrderedDestroyedBuffers.add(evicted);
+        }
+      }
+    }
+  }
+  bucket = pool.buckets.get(fullKey);
+  if (!bucket) {
+    bucket = [];
+    bucket.entrySize = normalizedSize;
+  } else {
+    pool.buckets.delete(fullKey);
+  }
   bucket.push(buffer);
+  pool.buckets.set(fullKey, bucket);
+  if (isSmallBuffer) {
+    pool.smallTotalBytes += normalizedSize;
+  }
   queueOrderedPooledBuffersInPool.add(buffer);
   return true;
 }

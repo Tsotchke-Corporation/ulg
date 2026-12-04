@@ -947,3 +947,121 @@ test('decoupled presentation burst-bypass preserves uniform->submit->fence order
   const lastSubmit = ops.filter((entry) => entry.op === 'submit').at(-1);
   assert.ok(lastSubmit.commandBuffers.includes('physics-step-1'));
 });
+
+test('queue-ordered buffer pool enforces exact 512 KiB boundary (64 vs 16), 128 MiB small-tier LRU cap without evicting large arenas, and device.lost teardown', async () => {
+  const { device } = createFakeDevice();
+  armWorkerQueueSubmitBurst(device);
+  const exactSmallBoundary = 512 * 1024;
+  const smallBuffers = Array.from({ length: 65 }, () =>
+    acquireQueueOrderedPooledBuffer(device, { bucketKey: 'small-ledger', label: 'small-ledger', size: exactSmallBoundary, usage: 0x8c })
+  );
+  for (let i = 0; i < 64; i += 1) {
+    assert.equal(
+      releaseQueueOrderedPooledBuffer(device, smallBuffers[i], { bucketKey: 'small-ledger', size: exactSmallBoundary, usage: 0x8c }),
+      true,
+      `small buffer ${i} at exact 512 KiB boundary must pool up to 64`
+    );
+  }
+  assert.equal(
+    releaseQueueOrderedPooledBuffer(device, smallBuffers[64], { bucketKey: 'small-ledger', size: exactSmallBoundary, usage: 0x8c }),
+    false,
+    '65th small buffer must overflow and destroy'
+  );
+  // FIFO reuse proves all 64 returned handles are recycled without fresh createBuffer calls.
+  for (let i = 0; i < 64; i += 1) {
+    const reused = acquireQueueOrderedPooledBuffer(device, { bucketKey: 'small-ledger', label: 'small-ledger', size: exactSmallBoundary, usage: 0x8c });
+    assert.equal(reused, smallBuffers[i]);
+  }
+  // Destroyed small buffer must be refused on release.
+  smallBuffers[0].destroy();
+  assert.equal(
+    releaseQueueOrderedPooledBuffer(device, smallBuffers[0], { bucketKey: 'small-ledger', size: exactSmallBoundary, usage: 0x8c }),
+    false
+  );
+
+  const justAboveBoundary = 512 * 1024 + 4;
+  const largeBuffers = Array.from({ length: 17 }, () =>
+    acquireQueueOrderedPooledBuffer(device, { bucketKey: 'large-arena', label: 'large-arena', size: justAboveBoundary, usage: 0x8c })
+  );
+  for (let i = 0; i < 16; i += 1) {
+    assert.equal(
+      releaseQueueOrderedPooledBuffer(device, largeBuffers[i], { bucketKey: 'large-arena', size: justAboveBoundary, usage: 0x8c }),
+      true,
+      `large buffer ${i} at 512 KiB + 4 B must pool up to 16`
+    );
+  }
+  assert.equal(
+    releaseQueueOrderedPooledBuffer(device, largeBuffers[16], { bucketKey: 'large-arena', size: justAboveBoundary, usage: 0x8c }),
+    false,
+    '17th large buffer (>512 KiB) must remain capped at 16'
+  );
+
+  // Per-device 128 MiB small-tier LRU byte cap must evict oldest <=512 KiB entries across buckets without evicting >512 KiB arenas,
+  // and acquiring from a multi-entry small bucket must refresh its LRU recency so hot buckets survive eviction!
+  const { device: byteCapDevice } = createFakeDevice();
+  const largeArena = acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'large-history', label: 'large-history', size: 32 * 1024 * 1024, usage: 0x8c });
+  let largeArenaDestroyed = false;
+  const origLargeDestroy = largeArena.destroy.bind(largeArena);
+  largeArena.destroy = () => { largeArenaDestroyed = true; return origLargeDestroy(); };
+  assert.equal(releaseQueueOrderedPooledBuffer(byteCapDevice, largeArena, { bucketKey: 'large-history', size: 32 * 1024 * 1024, usage: 0x8c }), true);
+
+  const smallChunk = 512 * 1024; // 512 KiB -> 256 fit in 128 MiB
+  const hot0a = acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'small-hot-0', label: 'small-hot-0', size: smallChunk, usage: 0x8c });
+  const hot0b = acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'small-hot-0', label: 'small-hot-0', size: smallChunk, usage: 0x8c });
+  let hot0bDestroyed = false;
+  const origHot0bDestroy = hot0b.destroy.bind(hot0b);
+  hot0b.destroy = () => { hot0bDestroyed = true; return origHot0bDestroy(); };
+  assert.equal(releaseQueueOrderedPooledBuffer(byteCapDevice, hot0a, { bucketKey: 'small-hot-0', size: smallChunk, usage: 0x8c }), true);
+  assert.equal(releaseQueueOrderedPooledBuffer(byteCapDevice, hot0b, { bucketKey: 'small-hot-0', size: smallChunk, usage: 0x8c }), true);
+
+  const smallChunks = [];
+  for (let i = 0; i < 255; i += 1) {
+    const b = acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: `small-${i}`, label: `small-${i}`, size: smallChunk, usage: 0x8c });
+    let destroyed = false;
+    const origDestroy = b.destroy.bind(b);
+    b.destroy = () => { destroyed = true; return origDestroy(); };
+    b.isDestroyed = () => destroyed;
+    smallChunks.push(b);
+    if (i === 10) {
+      // Touch small-hot-0 via acquire (taking hot0a, leaving hot0b) -> moves small-hot-0 to MRU!
+      assert.equal(
+        acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'small-hot-0', label: 'small-hot-0', size: smallChunk, usage: 0x8c }),
+        hot0a
+      );
+    }
+    assert.equal(releaseQueueOrderedPooledBuffer(byteCapDevice, b, { bucketKey: `small-${i}`, size: smallChunk, usage: 0x8c }), true);
+  }
+  // Pool now holds 128 MiB exactly (hot0b + smallChunks[0..254]); one more 512 KiB small buffer evicts smallChunks[0] (LRU), NOT hot0b!
+  const overflowSmall = acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'small-overflow', label: 'small-overflow', size: smallChunk, usage: 0x8c });
+  assert.equal(releaseQueueOrderedPooledBuffer(byteCapDevice, overflowSmall, { bucketKey: 'small-overflow', size: smallChunk, usage: 0x8c }), true);
+  assert.equal(smallChunks[0].isDestroyed(), true, '257th 512 KiB small buffer across buckets must evict LRU small entry to stay <=128 MiB');
+  assert.equal(hot0bDestroyed, false, 'recently acquired small bucket must retain LRU protection against eviction');
+  assert.equal(smallChunks[254].isDestroyed(), false);
+  assert.equal(largeArenaDestroyed, false, 'small-tier 128 MiB cap must never evict >512 KiB large arenas');
+  assert.equal(acquireQueueOrderedPooledBuffer(byteCapDevice, { bucketKey: 'large-history', label: 'large-history', size: 32 * 1024 * 1024, usage: 0x8c }), largeArena);
+
+  // device.lost must destroy & clear every pooled small and large buffer and reject subsequent returns.
+  let resolveLost;
+  const { device: lossDevice } = createFakeDevice();
+  lossDevice.lost = new Promise((resolve) => { resolveLost = resolve; });
+  const lossBuf = acquireQueueOrderedPooledBuffer(lossDevice, { bucketKey: 'loss-small', label: 'loss-small', size: 4096, usage: 0x8c });
+  let lossBufDestroyed = false;
+  const origLossDestroy = lossBuf.destroy.bind(lossBuf);
+  lossBuf.destroy = () => { lossBufDestroyed = true; return origLossDestroy(); };
+  const lossLargeBuf = acquireQueueOrderedPooledBuffer(lossDevice, { bucketKey: 'loss-large', label: 'loss-large', size: 2 * 1024 * 1024, usage: 0x8c });
+  let lossLargeBufDestroyed = false;
+  const origLossLargeDestroy = lossLargeBuf.destroy.bind(lossLargeBuf);
+  lossLargeBuf.destroy = () => { lossLargeBufDestroyed = true; return origLossLargeDestroy(); };
+  assert.equal(releaseQueueOrderedPooledBuffer(lossDevice, lossBuf, { bucketKey: 'loss-small', size: 4096, usage: 0x8c }), true);
+  assert.equal(releaseQueueOrderedPooledBuffer(lossDevice, lossLargeBuf, { bucketKey: 'loss-large', size: 2 * 1024 * 1024, usage: 0x8c }), true);
+  assert.equal(lossBufDestroyed, false);
+  assert.equal(lossLargeBufDestroyed, false);
+  resolveLost({ reason: 'destroyed', message: 'simulated loss' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(lossBufDestroyed, true, 'device.lost must destroy all pooled small buffers');
+  assert.equal(lossLargeBufDestroyed, true, 'device.lost must destroy all pooled large buffers');
+  assert.equal(queueOrderedPooledDeviceAllocationOwnership(lossDevice).buffers.length, 0);
+  const postLossBuf = acquireQueueOrderedPooledBuffer(lossDevice, { bucketKey: 'loss-small', label: 'loss-small', size: 4096, usage: 0x8c });
+  assert.equal(releaseQueueOrderedPooledBuffer(lossDevice, postLossBuf, { bucketKey: 'loss-small', size: 4096, usage: 0x8c }), false);
+});

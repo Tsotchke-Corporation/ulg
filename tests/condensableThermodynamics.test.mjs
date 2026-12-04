@@ -303,3 +303,175 @@ test('factory rejects collapsed energy ranges and unrepresentable saturation bef
     })), RangeError, 'nonrepresentable saturation is not a usable declared model');
   }
 });
+
+test('vaporMaxTemperatureK extends single-phase superheated vapor without relaxing liquid or coexistence limits', async () => {
+  const {
+    createPhaseCaloricThermodynamics,
+    phaseCaloricBranches
+  } = await import('../src/runtime/material/condensableThermodynamics.js');
+  const { withRoomAirCaloricReference } = await import('../src/runtime/material/roomAirCaloricReference.js');
+  const { createReferenceAnchoredMaterialClosure } = await import('../src/runtime/material/materialDerivation.js');
+  const { createSphEnvironmentAirMixtureClosure } = await import('../src/runtime/sphEnvironmentParticles.js');
+
+  const input = record({ vaporMaxTemperatureK: 2500 });
+  const model = createPhaseCaloricThermodynamics(input);
+  assert.equal(model.maxTemperatureK, 450);
+  assert.equal(model.vaporMaxTemperatureK, 2500);
+
+  const branches = phaseCaloricBranches(model);
+  const liquidBranch = branches.find((b) => b.phase === 'liquid');
+  const gasBranch = branches.find((b) => b.phase === 'gas');
+  assert.equal(liquidBranch.maxTemperatureK, 450);
+  assert.equal(gasBranch.maxTemperatureK, 2500);
+
+  // Coexistence and liquid strictly fail closed above maxTemperatureK (450 K).
+  assert.throws(() => evaluateCondensableThermodynamics(model, { temperatureK: 451, totalPressurePa: 101325 }), RangeError);
+  assert.throws(() => resolveCondensableCaloricState(model, {
+    phase: 'liquid', specificInternalEnergyJPerKg: liquidBranch.energyMaxJPerKg + 1, totalPressurePa: 101325
+  }), RangeError);
+
+  // Superheated single-phase vapor resolves cleanly up to vaporMaxTemperatureK.
+  const uSuperheated = model.vaporReferenceInternalEnergyJPerKg + model.vaporCvJPerKgK * (1800 - 300);
+  const superheated = resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: uSuperheated, totalPressurePa: 101325
+  });
+  near(superheated.temperatureK, 1800, 'superheated vapor temperature');
+  near(superheated.specificEnthalpyJPerKg - uSuperheated, model.specificGasConstantJPerKgK * 1800, 'superheated H-U');
+
+  // Exact upper vapor endpoint and out-of-domain rejections.
+  const atMax = resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: gasBranch.energyMaxJPerKg, totalPressurePa: 101325
+  });
+  assert.equal(atMax.temperatureK, 2500);
+  assert.throws(() => resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: gasBranch.energyMaxJPerKg + 1, totalPressurePa: 101325
+  }), RangeError);
+  assert.throws(() => resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: uSuperheated, totalPressurePa: -1
+  }), RangeError);
+  assert.throws(() => resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: uSuperheated, totalPressurePa: model.maxPressurePa + 1
+  }), RangeError);
+  assert.throws(() => resolveCondensableCaloricState(model, {
+    phase: 'gas', specificInternalEnergyJPerKg: uSuperheated, totalPressurePa: NaN
+  }), TypeError);
+  for (const badP of [undefined, Infinity, '101325']) {
+    assert.throws(() => resolveCondensableCaloricState(model, {
+      phase: 'gas', specificInternalEnergyJPerKg: uSuperheated, totalPressurePa: badP
+    }), TypeError);
+  }
+  assert.throws(() => createCondensableThermodynamics(record({ vaporMaxTemperatureK: 449 })), RangeError);
+  assert.throws(() => createCondensableThermodynamics(record({ vaporMaxTemperatureK: -10 })), RangeError);
+  assert.throws(() => createCondensableThermodynamics(record({ vaporMaxTemperatureK: 0 })), RangeError);
+  for (const badVaporMax of [NaN, Infinity, '4000', null]) {
+    assert.throws(() => createCondensableThermodynamics(record({ vaporMaxTemperatureK: badVaporMax })), TypeError);
+    assert.throws(() => createPhaseCaloricThermodynamics(record({ vaporMaxTemperatureK: badVaporMax })), TypeError);
+  }
+
+  // Own getters and inherited non-own accessors for vaporMaxTemperatureK must be rejected on both factories.
+  const ownGetterRec = record();
+  let getterCalls = 0;
+  Object.defineProperty(ownGetterRec, 'vaporMaxTemperatureK', {
+    enumerable: true,
+    get() { getterCalls += 1; return 2500; }
+  });
+  assert.throws(() => createCondensableThermodynamics(ownGetterRec), TypeError);
+  assert.throws(() => createPhaseCaloricThermodynamics(ownGetterRec), TypeError);
+  assert.equal(getterCalls, 0, 'vaporMaxTemperatureK getter must never execute');
+  const protoWithGetter = Object.defineProperty({}, 'vaporMaxTemperatureK', {
+    get() { getterCalls += 1; return 2500; }
+  });
+  const inheritedRec = Object.assign(Object.create(protoWithGetter), record());
+  assert.throws(() => createCondensableThermodynamics(inheritedRec), TypeError);
+  assert.equal(getterCalls, 0, 'inherited vaporMaxTemperatureK accessor must never execute');
+
+  // IDEAL_GAS_CALORIC_SCHEMA must reject vaporMaxTemperatureK in createPhaseCaloricThermodynamics and never leak it.
+  const {
+    IDEAL_GAS_CALORIC_SCHEMA,
+    IDEAL_GAS_CALORIC_ENERGY_BASIS,
+    createIdealGasCaloricThermodynamics
+  } = await import('../src/runtime/material/condensableThermodynamics.js');
+  const idealRec = {
+    schema: IDEAL_GAS_CALORIC_SCHEMA,
+    energyBasis: IDEAL_GAS_CALORIC_ENERGY_BASIS,
+    provenance: 'synthetic ideal-gas test',
+    molarMassKgPerMol: 0.028,
+    referenceTemperatureK: 300,
+    referencePressurePa: 101325,
+    cvJPerKgK: 750,
+    referenceSpecificInternalEnergyJPerKg: 750 * 300,
+    minTemperatureK: 200,
+    maxTemperatureK: 1200,
+    maxPressurePa: 2e6
+  };
+  assert.throws(() => createPhaseCaloricThermodynamics({ ...idealRec, vaporMaxTemperatureK: 4000 }), TypeError);
+  const idealModel = createIdealGasCaloricThermodynamics({ ...idealRec, vaporMaxTemperatureK: 4000 });
+  assert.equal(Object.hasOwn(idealModel, 'vaporMaxTemperatureK'), false);
+
+  // Preflight rejects vapor enthalpy overflow at vaporMaxTemperatureK before publishing the model.
+  assert.throws(() => createCondensableThermodynamics(record({
+    molarMassKgPerMol: R / 1000,
+    vaporCpJPerKgK: 1001,
+    vaporMaxTemperatureK: 1e306
+  })), RangeError, 'preflight must reject vapor enthalpy overflow at vaporMaxTemperatureK');
+
+  // Binary64 inversion 1-ulp overshoot past maxTemperatureK / vaporMaxTemperatureK must fail closed (both default & extended).
+  const nextDown = (x) => {
+    if (x === 0) return -Number.MIN_VALUE;
+    const buf = new ArrayBuffer(8);
+    const f64 = new Float64Array(buf);
+    const u64 = new BigUint64Array(buf);
+    f64[0] = x;
+    if (x > 0) u64[0] -= 1n;
+    else u64[0] += 1n;
+    return f64[0];
+  };
+  const defaultOvershootRec = record({
+    maxTemperatureK: 700.14,
+    vaporCpJPerKgK: 1500.125456789,
+    molarMassKgPerMol: R / 100,
+    liquidReferenceEnthalpyJPerKg: -(1_970_000 + 1400.125456789 * 400.14)
+  });
+  const defaultOvershootModel = createCondensableThermodynamics(defaultOvershootRec);
+  const uDefaultBelowMax = nextDown(defaultOvershootModel.vaporEnergyMaxJPerKg);
+  const rawDefaultT = defaultOvershootModel.referenceTemperatureK
+    + (uDefaultBelowMax - defaultOvershootModel.vaporReferenceInternalEnergyJPerKg) / defaultOvershootModel.vaporCvJPerKgK;
+  assert.ok(rawDefaultT > defaultOvershootModel.maxTemperatureK, 'fixture must trigger binary64 1-ulp overshoot');
+  assert.throws(() => resolveCondensableCaloricState(defaultOvershootModel, {
+    phase: 'gas', specificInternalEnergyJPerKg: uDefaultBelowMax, totalPressurePa: 101325
+  }), RangeError, 'default model must fail closed on 1-ulp binary64 overshoot');
+
+  const extOvershootRec = record({
+    maxTemperatureK: 450,
+    vaporMaxTemperatureK: 4000.103,
+    vaporCpJPerKgK: 1500.131456789,
+    molarMassKgPerMol: R / 100,
+    liquidReferenceEnthalpyJPerKg: -(1_970_000 + 1400.131456789 * (4000.103 - 300))
+  });
+  const extOvershootModel = createCondensableThermodynamics(extOvershootRec);
+  const uExtBelowMax = nextDown(extOvershootModel.vaporEnergyMaxJPerKg);
+  const rawExtT = extOvershootModel.referenceTemperatureK
+    + (uExtBelowMax - extOvershootModel.vaporReferenceInternalEnergyJPerKg) / extOvershootModel.vaporCvJPerKgK;
+  assert.ok(rawExtT > extOvershootModel.vaporMaxTemperatureK, 'extended fixture must trigger binary64 1-ulp overshoot');
+  assert.throws(() => resolveCondensableCaloricState(extOvershootModel, {
+    phase: 'gas', specificInternalEnergyJPerKg: uExtBelowMax, totalPressurePa: 101325
+  }), RangeError, 'extended model must fail closed on 1-ulp binary64 overshoot');
+
+  // Room-air caloric references admit hot reaction-plume steam/gas (>1100 K) while keeping H2O liquid <=1100 K.
+  const closures = {};
+  for (const key of ['h2o', 'n2', 'o2', 'ar', 'co2', 'h2']) {
+    closures[key] = withRoomAirCaloricReference(createReferenceAnchoredMaterialClosure(key), key);
+  }
+  closures.air = createSphEnvironmentAirMixtureClosure(closures);
+  const h2oModel = createPhaseCaloricThermodynamics(closures.h2o.properties.phaseCaloricModel);
+  assert.equal(h2oModel.maxTemperatureK, 1100);
+  assert.equal(h2oModel.vaporMaxTemperatureK, 4000);
+  const hotSteamU = h2oModel.vaporReferenceInternalEnergyJPerKg + h2oModel.vaporCvJPerKgK * (2200 - h2oModel.referenceTemperatureK);
+  const hotSteam = resolveCondensableCaloricState(h2oModel, {
+    phase: 'gas', specificInternalEnergyJPerKg: hotSteamU, totalPressurePa: 101325
+  });
+  near(hotSteam.temperatureK, 2200, 'room-air H2O superheated steam at 2200 K');
+  assert.throws(() => evaluateCondensableThermodynamics(h2oModel, { temperatureK: 1101, totalPressurePa: 101325 }), RangeError);
+  assert.equal(closures.h2.properties.phaseCaloricModel.maxTemperatureK, 4000);
+  assert.equal(closures.air.properties.phaseCaloricModel.maxTemperatureK, 4000);
+});

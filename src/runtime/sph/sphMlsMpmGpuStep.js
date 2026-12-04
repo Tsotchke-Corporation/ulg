@@ -31281,12 +31281,12 @@ export function destroyMlsMpmResidentStepBuffers(step, {
   queueOrderedFinalConsumer = null,
   after = null
 } = {}) {
+  step?.reactionActivationObservationProposal?.destroy?.();
   const chainRetirement = retireSchroederSpatialChainResidentStep(step, {after,preserveBuffers});
   if (chainRetirement) return chainRetirement;
   if (step?.aerosolPostMechanicsClosure) {
     abandonMlsMpmPostMechanicsCondensate(step.aerosolPostMechanicsClosure);
   }
-  step?.reactionActivationObservationProposal?.destroy?.();
   const preserved = new Set((preserveBuffers || []).filter(Boolean));
   const released = new Set();
   const ownerManaged = new Set();

@@ -1,5 +1,6 @@
 import { runSchroederLevelAssignmentWebGpu } from './schroederHierarchyGpu.js';
 import { runSchroederSpatialEpochGenerationWebGpu,
+  isUnsubmittedSchroederSpatialEpochGeneration,
   releaseSchroederSpatialEpochGenerationAfterQueue,
   releaseSchroederSpatialEpochGenerationQueueOrderedAfterFinalConsumer } from './schroederSpatialEpochGpu.js';
 import { abortSchroederSpatialEpochTransaction, admitSchroederSpatialEpochTransactionReader,
@@ -11,12 +12,13 @@ import { releasePooledSchroederSpatialCompositeMechanicsGpu } from './schroederS
 import { runSchroederSpatialThermalProposalWebGpu } from './schroederSpatialThermalProposalsGpu.js';
 import { runMlsMpmPostMechanicsClosureWebGpu,
   resolveMlsMpmChainClosureAdmission,
+  hasMlsMpmPostMechanicsBurstBlockedCleanup,
   retireMlsMpmPostMechanicsClosureOutputsAfter } from './sphMlsMpmPostMechanicsClosure.js';
 import { createMlsMpmChainPrivateContinuation } from './sphMlsMpmGpuStep.js';
 import { prepareSchroederSpatialChainGasPressure } from './schroederSpatialChainGasPressureGpu.js';
 import { snapshotSchroederChainLocalLaws } from './schroederSpatialChainLocalLaws.js';
 import { sphGpuParticleUploadExactEnergyRows, acquireSphParticleExactMassRead,
-  releaseSphParticleExactMassRead } from './sphGpuBuffers.js';
+  releaseSphParticleExactMassRead, canRetireSphExactMassContinuationInsideBurst } from './sphGpuBuffers.js';
 import { acquireSchroederSpatialSuccessorExactMassRead } from './schroederSpatialSuccessorSourceFamily.js';
 import { flushWorkerQueueSubmitBurst } from '../webgpuComputeLayout.js';
 import {
@@ -55,7 +57,8 @@ export async function runSchroederSpatialChainStepWebGpu({ device,
   prebuiltSpatialEpoch = null,
   spatialEpochLaneId = null,
   spatialEpochDirectArenaCount = null,
-  allowClockSegmentReset = false
+  allowClockSegmentReset = false,
+  queueOrderedImmediateStageRetirement = false
 } = {}) {
   if (!sphGpuParticleUploadExactEnergyRows(sphParticleUpload)
     || !thermalResponseGraphUpload || !thermalMaterialTable || !mechanicsMaterialTable
@@ -97,46 +100,93 @@ export async function runSchroederSpatialChainStepWebGpu({ device,
   let assignment, generation, transaction, composite, execution, g2p, closure, continuation, thermalProposal;
   let sourceRead=null, pressure=null, borrowedSpatialEpoch=false;
   const proposals=[];
-  let retirement=null, executionSubmitted=false;
-  const retire=after=>{
+  let retirement=null, executionSubmitted=false, compositePoisoned=false;
+  const retire=(after, { queueOrdered = false } = {})=>{
     if(!after || typeof after.then!=='function') throw new TypeError('Chain retirement requires its batch fence');
     retirement ??= (async()=>{
       if(await after!==true) throw new TypeError('Chain retirement requires confirmed batch completion');
       const confirmedFence = Promise.resolve(true);
-      if(continuation) await continuation.retire(confirmedFence);
-      else if(closure) await retireMlsMpmPostMechanicsClosureOutputsAfter(closure,{after:confirmedFence,abandon:true});
-      g2p?.destroyOutputParticleBuffers();
-      thermalProposal?.abandonPreparedWork();
+      let firstError = null;
+      const recordCleanupError = (err) => { firstError ??= err; };
+      try {
+        if(continuation) await continuation.retire(confirmedFence, { queueOrdered });
+        else if(closure) await retireMlsMpmPostMechanicsClosureOutputsAfter(closure,{after:confirmedFence,abandon:true});
+      } catch (err) { recordCleanupError(err); }
+      try { g2p?.destroyOutputParticleBuffers(); } catch (err) { recordCleanupError(err); }
+      g2p = null;
+      try { thermalProposal?.abandonPreparedWork(); } catch (err) { recordCleanupError(err); }
       for(const proposal of proposals.filter(p=>!p.released)) {
-        if(proposal.canReleaseQueueOrdered?.()) proposal.releaseQueueOrdered();
-        else await proposal.releaseAfterSubmittedWork();
+        try {
+          if(proposal.canReleaseQueueOrdered?.()) proposal.releaseQueueOrdered();
+          else await proposal.releaseAfterSubmittedWork();
+        } catch (err) { recordCleanupError(err); }
       }
-      if(execution) {
-        if(executionSubmitted) await composite.releaseExecutionAfter(execution, confirmedFence);
-        else composite.discardExecution(execution,{discardedEncoder:true});
-      }
-      if(composite) {
-        releasePooledSchroederSpatialCompositeMechanicsGpu(composite, { destroy: !executionSubmitted });
-      }
-      await pressure?.retire(confirmedFence);
-      if(!borrowedSpatialEpoch && generation && generation.execution?.released !== true) {
-        const releasedQueueOrdered = releaseSchroederSpatialEpochGenerationQueueOrderedAfterFinalConsumer(generation,device);
-        if(!releasedQueueOrdered && generation.execution?.released !== true) {
-          if(!releaseSchroederSpatialEpochGenerationAfterQueue(generation,device) && !generation.releasePromise) {
-            throw new Error(generation.releaseReason || 'Chain spatial retirement was not admitted');
-          }
-          if(await generation.releasePromise!==true) throw new Error('Chain spatial owner did not retire');
+      if(execution && composite) {
+        try {
+          if(executionSubmitted) await composite.releaseExecutionAfter(execution, confirmedFence);
+          else composite.discardExecution(execution,{discardedEncoder:true});
+          execution = null;
+        } catch (err) {
+          compositePoisoned = true;
+          recordCleanupError(err);
         }
       }
-      if(transaction) {
-        if(transaction.state===STATE.COMMITTED || transaction.state===STATE.RELEASE_BLOCKED) {
-          if(await scheduleSchroederSpatialEpochTransactionRelease(transaction,{after:confirmedFence})!==true) {
-            throw new Error('Published chain transaction did not retire');
-          }
-        } else abortSchroederSpatialEpochTransaction(transaction);
+      if(composite && !execution) {
+        try {
+          releasePooledSchroederSpatialCompositeMechanicsGpu(composite, { destroy: !executionSubmitted || compositePoisoned });
+          composite = null;
+        } catch (err) { recordCleanupError(err); }
       }
-      if(!borrowedSpatialEpoch) assignment?.destroyAssignmentBuffer();
-      if(sourceRead) {await releaseSphParticleExactMassRead(sourceRead, { confirmed: true });sourceRead=null;}
+      if(pressure) {
+        try {
+          await pressure.retire(confirmedFence);
+          pressure = null;
+        } catch (err) { recordCleanupError(err); }
+      }
+      const generationNeedsRelease = () => Boolean(
+        generation
+        && !isUnsubmittedSchroederSpatialEpochGeneration(generation, device)
+        && (generation.execution ? generation.execution.released !== true : true)
+      );
+      if(!borrowedSpatialEpoch && generationNeedsRelease()) {
+        try {
+          let releasedQueueOrdered = false;
+          if(generation.ready === true) {
+            try {
+              releasedQueueOrdered = Boolean(
+                releaseSchroederSpatialEpochGenerationQueueOrderedAfterFinalConsumer(generation, device)
+              );
+            } catch {
+              releasedQueueOrdered = false;
+            }
+          }
+          if(!releasedQueueOrdered && generationNeedsRelease()) {
+            if(!releaseSchroederSpatialEpochGenerationAfterQueue(generation,device) && !generation.releasePromise) {
+              throw new Error(generation.releaseReason || 'Chain spatial retirement was not admitted');
+            }
+            if(await generation.releasePromise!==true) throw new Error('Chain spatial owner did not retire');
+          }
+        } catch (err) { recordCleanupError(err); }
+      }
+      if(transaction) {
+        try {
+          if(transaction.state===STATE.COMMITTED || transaction.state===STATE.RELEASE_BLOCKED) {
+            if(await scheduleSchroederSpatialEpochTransactionRelease(transaction,{after:confirmedFence})!==true) {
+              throw new Error('Published chain transaction did not retire');
+            }
+          } else abortSchroederSpatialEpochTransaction(transaction);
+        } catch (err) { recordCleanupError(err); }
+      }
+      if(!borrowedSpatialEpoch && assignment) {
+        try { assignment.destroyAssignmentBuffer(); } catch (err) { recordCleanupError(err); }
+      }
+      if(sourceRead) {
+        try {
+          await releaseSphParticleExactMassRead(sourceRead, { confirmed: true });
+          sourceRead = null;
+        } catch (err) { recordCleanupError(err); }
+      }
+      if(firstError) throw firstError;
       return true;
     })().catch(error=>{retirement=null;throw error;});
     return retirement;
@@ -270,18 +320,61 @@ export async function runSchroederSpatialChainStepWebGpu({ device,
     // lookup arenas; reuse those arenas in queue order for the next interval.
     for(const proposal of proposals) proposal.releaseQueueOrdered();
     if (!retainForPublication) releaseSchroederSpatialEpochGenerationQueueOrderedAfterFinalConsumer(generation,device);
+    let gasPressureReceipt = pressure?.receipt() ?? null;
+    let postMechanicsStateBuffer = g2p.stateBuffer;
+    let mechanicsControlBuffer = g2p.controlBuffer;
+    let forceControlBuffer = execution.correction.controlBuffer;
+    let correctionRef = execution.correction;
+    let restrictionRef = execution.pairs;
+    if (queueOrderedImmediateStageRetirement === true) {
+      // Resident batch intervals never inspect transient composite-mechanics or
+      // gas-pressure buffers after continuation handoff (G2P & sourceRead remain
+      // pinned by closure until step retirement). Returning composite/crossTransport
+      // and gas-pressure arenas to their same-queue pools immediately eliminates
+      // N-fold pool overflow across multi-step bursts while preserving FIFO order.
+      // Only null handles after each await settles so error cleanup cannot return
+      // a still-leased composite runtime to the pool or strand a gas-pressure slot.
+      const confirmedFence = Promise.resolve(true);
+      try {
+        await composite.releaseExecutionAfter(execution, confirmedFence);
+        execution = null;
+      } catch (err) {
+        compositePoisoned = true;
+        throw err;
+      }
+      releasePooledSchroederSpatialCompositeMechanicsGpu(composite, { destroy: false });
+      composite = null;
+      if (pressure && !borrowedSpatialEpoch && !retainForPublication) {
+        await pressure.retire(confirmedFence);
+        gasPressureReceipt = pressure.receipt();
+        pressure = null;
+      }
+      forceControlBuffer = null;
+      correctionRef = null;
+      restrictionRef = null;
+    }
     const result = Object.freeze({...continuation,assignment,generation,
-      gasPressure:pressure?.receipt()??null,
+      gasPressure:gasPressureReceipt,
       admissionControlBuffer:admission.controlBuffer,
       wallRecord:admission.wallRecord,
       lineageRecord:admission.lineageRecord,
-      postMechanicsStateBuffer:g2p.stateBuffer,
-      mechanicsControlBuffer:g2p.controlBuffer,forceControlBuffer:execution.correction.controlBuffer,
-      correction:execution.correction,restriction:execution.pairs,
-      retire(after) {
+      postMechanicsStateBuffer,
+      mechanicsControlBuffer,forceControlBuffer,
+      correction:correctionRef,restriction:restrictionRef,
+      canRetireQueueOrderedInsideBurst() {
+        if (pressure) return false;
+        if (!continuation || !canRetireSphExactMassContinuationInsideBurst(continuation.nextParticleUploads?.sphParticleUpload)) {
+          return false;
+        }
+        if (hasMlsMpmPostMechanicsBurstBlockedCleanup(closure)) return false;
+        if (proposals.some((p) => !p.released && !p.canReleaseQueueOrdered?.())) return false;
+        if (!borrowedSpatialEpoch && generation && generation.execution?.released !== true) return false;
+        return true;
+      },
+      retire(after, options) {
         if (!after || typeof after.then!=='function') throw new TypeError('Chain retirement requires its batch fence');
         chainSteps.get(result).retired = true;
-        return retire(after);
+        return retire(after, options);
       }});
     chainSteps.set(result, { device, retired: false,
       capture: Object.freeze({ device, closure, transaction, generation, assignment,

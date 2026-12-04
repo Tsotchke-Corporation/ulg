@@ -24,10 +24,39 @@ import {
 import {
   enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors
 } from '../runtime/sph/sphReactionGpuSummary.js';
+import {
+  enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors
+} from '../runtime/sph/sphExactReactionLedgerReconcileGpu.js';
+import {
+  enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors
+} from '../runtime/sph/sphExactPhaseLedgerReconcileGpu.js';
+import {
+  enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors
+} from '../runtime/sph/sphReactionResidualLedgerGpu.js';
+import {
+  enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors
+} from '../runtime/sph/sphReactionResidualHistoryGpu.js';
+import {
+  enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors
+} from '../runtime/sph/sphReactionResidualInventoryGpu.js';
+import {
+  enumerateSphExactFiniteWallPrewarmPipelineDescriptors
+} from '../runtime/sph/sphExactFiniteWallGpu.js';
+import {
+  enumerateSchroederChainInventoryPrewarmPipelineDescriptors
+} from '../runtime/sph/schroederSpatialChainMassConservationGpu.js';
+import {
+  enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors
+} from '../runtime/sph/sphLedgerReactionHistoryGpu.js';
+import {
+  enumerateSchroederSpatialChainClosurePrewarmPipelineDescriptors
+} from '../runtime/sph/schroederSpatialChainClosureGpu.js';
 
 
-// solver budgets (j16.p1024 batch, j16.p512 interactive), the aggregate and
-// flat projection variants, and directory ABI v1.
+// solver budgets (fine batch j16.p1024, fine interactive j16.p512, live Studio
+// fine j16.p16, plus coarse chain j4.p1024.pj2 / j4.p512.pj2 / j4.p16.pj2),
+// aggregate and flat projection variants, both live directory ABIs (v1 and v2),
+// and fixed exact-ledger / residual / chain-closure passes.
 //
 // Fail-open but completion-truthful: descriptors compile concurrently and the
 // lane seed awaits their settled summaries. A failed compile never rejects
@@ -44,7 +73,16 @@ export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors() {
     ...enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors(),
     ...enumerateSphReactionProductPlacementSegmentedPrewarmPipelineDescriptors(),
     ...enumerateWebGpuStableRadixPrewarmPipelineDescriptors(),
-    ...enumerateSphPhaseCarrierOneToFourPrewarmPipelineDescriptors()
+    ...enumerateSphPhaseCarrierOneToFourPrewarmPipelineDescriptors(),
+    ...enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors(),
+    ...enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors(),
+    ...enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors(),
+    ...enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors(),
+    ...enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors(),
+    ...enumerateSphExactFiniteWallPrewarmPipelineDescriptors(),
+    ...enumerateSchroederChainInventoryPrewarmPipelineDescriptors(),
+    ...enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors(),
+    ...enumerateSchroederSpatialChainClosurePrewarmPipelineDescriptors()
   ];
 }
 

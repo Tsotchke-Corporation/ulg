@@ -3,7 +3,7 @@ import { createSphExactMassWgsl } from './sphExactMassWgsl.js';
 import { createSphExactLedgerWgsl } from './sphExactLedgerWgsl.js';
 import { sphExactMechanicsHeatPacketWgsl } from './sphExactThermalEnergyWgsl.js';
 import { tagWebGpuBufferDevice } from './sphGpuDeviceIdentity.js';
-import { createCachedExplicitComputePipeline, computeBufferBinding } from '../webgpuComputeLayout.js';
+import { createCachedExplicitBindGroup, createCachedExplicitComputePipeline, computeBufferBinding } from '../webgpuComputeLayout.js';
 
 const records=new WeakMap();
 export const SPH_RESIDUAL_TRANSPORT_ERROR=8388608;
@@ -227,7 +227,7 @@ fn expected(row:u32)->Expected {
       const p=createCachedExplicitComputePipeline(device,{code,entryPoint,
         cacheKey:`ulg-residual-transport-v3-${n}-${capacity}-${entryPoint}`,
         bindings:types.map((type,binding)=>computeBufferBinding(binding,type))});
-      const group=device.createBindGroup({layout:p.bindGroupLayout,entries:buffers.map((buffer,binding)=>({binding,
+      const group=createCachedExplicitBindGroup(device,{label:`ulg-residual-transport-${entryPoint}-bg`,layout:p.bindGroupLayout,entries:buffers.map((buffer,binding)=>({binding,
         resource:{buffer:binding===3 && ['initialize','restore'].includes(entryPoint)?carrierEnergy.energyBuffer:buffer}}))});
       return[entryPoint,(encoder,groups)=>{const pss=encoder.beginComputePass();pss.setPipeline(p.pipeline);pss.setBindGroup(0,group);pss.dispatchWorkgroups(groups);pss.end();}];
     }));
@@ -241,7 +241,7 @@ fn expected(row:u32)->Expected {
  if(control[2]!=0u && id.x<arrayLength(&after)/32u){for(var w=0u;w<32u;w++){after[id.x*32u+w]=before[id.x*32u+w];}}}
 `,entryPoint:'restore',cacheKey:'ulg-residual-transport-restore-m',bindings:
       ['read-only-storage','storage','read-only-storage'].map((t,i)=>computeBufferBinding(i,t))});
-    const restoreMGroup=device.createBindGroup({layout:restoreM.bindGroupLayout,entries:
+    const restoreMGroup=createCachedExplicitBindGroup(device,{label:'ulg-residual-transport-restore-m-bg',layout:restoreM.bindGroupLayout,entries:
       [source.mlsMpmParticleUpload.mechanicsBuffer,mechanicsBuffer,controlBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
     const thermoPasses=thermalPin?Object.fromEntries(['update','check','restore'].map(entryPoint=>{
       const p=createCachedExplicitComputePipeline(device,{entryPoint,cacheKey:`ulg-residual-transport-thermo-v1-${n}-${capacity}-${entryPoint}`,
@@ -270,7 +270,7 @@ fn live(row:u32)->bool{return row<${n}u+before[3];}
  let row=id.x;if(row>=${n}u || atomicLoad(&control[2])==0u){return;}
  for(var w=0u;w<12u;w++){carrier[row*12u+w]=input[row*12u+w];}
 }`});
-      const group=device.createBindGroup({layout:p.bindGroupLayout,entries:[entryPoint==='restore'?source.sphParticleUpload.thermoBuffer:thermalPin.thermoBuffer,
+      const group=createCachedExplicitBindGroup(device,{label:`ulg-residual-transport-thermo-${entryPoint}-bg`,layout:p.bindGroupLayout,entries:[entryPoint==='restore'?source.sphParticleUpload.thermoBuffer:thermalPin.thermoBuffer,
         historyRead.buffer,buffer,thermoBuffer,controlBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
       return[entryPoint,encoder=>{const pass=encoder.beginComputePass();pass.setPipeline(p.pipeline);pass.setBindGroup(0,group);
         pass.dispatchWorkgroups(Math.ceil(source.particleCount/64));pass.end();}];

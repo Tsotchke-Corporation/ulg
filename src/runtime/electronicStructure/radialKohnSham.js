@@ -358,13 +358,23 @@ export const ELEMENT_CONFIGURATIONS = Object.freeze({
 
 function hartreePotentialLog(rho, r, dx) {
   const n = r.length;
-  // dV factors on the log grid: dr = r dx.  q(r)=∫ρ r'^2 dr' = Σ ρ r'^3 dx ; p(r)=∫_r ρ r' dr' = Σ ρ r'^2 dx.
+  // 2nd-order trapezoidal quadrature on the log grid (dr = r dx), eliminating
+  // O(dx) self-point double-counting between inner q(r) and outer p(r) integrals:
+  //   q(r_i) = ∫_0^{r_i} ρ(r') r'^3 dx' ; p(r_i) = ∫_{r_i}^{r_max} ρ(r') r'^2 dx'.
   const q = new Float64Array(n);
   const p = new Float64Array(n);
-  let acc = 0;
-  for (let i = 0; i < n; i += 1) { acc += rho[i] * r[i] * r[i] * r[i] * dx; q[i] = acc; }
-  acc = 0;
-  for (let i = n - 1; i >= 0; i -= 1) { acc += rho[i] * r[i] * r[i] * dx; p[i] = acc; }
+  q[0] = (rho[0] * r[0] * r[0] * r[0]) / 3;
+  for (let i = 1; i < n; i += 1) {
+    const fPrev = rho[i - 1] * r[i - 1] * r[i - 1] * r[i - 1];
+    const fCurr = rho[i] * r[i] * r[i] * r[i];
+    q[i] = q[i - 1] + 0.5 * (fPrev + fCurr) * dx;
+  }
+  p[n - 1] = 0;
+  for (let i = n - 2; i >= 0; i -= 1) {
+    const gCurr = rho[i] * r[i] * r[i];
+    const gNext = rho[i + 1] * r[i + 1] * r[i + 1];
+    p[i] = p[i + 1] + 0.5 * (gCurr + gNext) * dx;
+  }
   const vH = new Float64Array(n);
   for (let i = 0; i < n; i += 1) vH[i] = 4 * Math.PI * (q[i] / r[i] + p[i]);
   return vH;
@@ -488,14 +498,17 @@ function radialDerivativesLog(f, r, dx) {
  * folded (B^{-1/2} A B^{-1/2}) to reuse the tridiagonal eigensolver; M depends on ε, so each
  * orbital's energy is iterated to self-consistency. Returns states `[startIndex, count)` (energy + u).
  */
-export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEnergies, startIndex = 0) {
+export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEnergies, startIndex = 0, options = {}) {
   const n = r.length;
   const invDx2 = 1 / (dx * dx);
   const a2h = 0.5 * ALPHA_FINE * ALPHA_FINE;
   const V = new Float64Array(n);
   for (let i = 0; i < n; i += 1) V[i] = -atomicNumberZ / r[i] + vElec[i];
-  // V' = Z/r^2 + vElec' ;  V'' = -2Z/r^3 + vElec''  (nuclear part analytic, electronic part numeric).
-  const { fp: vElecP, fpp: vElecPP } = radialDerivativesLog(vElec, r, dx);
+  // V' = Z/r^2 + vDeriv' ;  V'' = -2Z/r^3 + vDeriv''  (nuclear part analytic, electronic part from
+  // smooth Hartree vH when supplied so GGA/PBE cusp derivatives never inject 4th-order 1/r^2 noise
+  // into the Darwin term — unified with radialKohnShamWebGpu.js).
+  const vDerivSource = options?.vSmoothDeriv || vElec;
+  const { fp: vElecP, fpp: vElecPP } = radialDerivativesLog(vDerivSource, r, dx);
   const Vp = new Float64Array(n);
   const Vpp = new Float64Array(n);
   for (let i = 0; i < n; i += 1) {
@@ -511,7 +524,7 @@ export function radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, initialEne
     let energy = initialEnergies?.[k] ?? -atomicNumberZ * atomicNumberZ / (2 * (k + l + 1) * (k + l + 1));
     let u = null;
     for (let iter = 0; iter < 40; iter += 1) {
-      for (let i = 0; i < n; i += 1) M[i] = 1 + a2h * (energy - V[i]);
+      for (let i = 0; i < n; i += 1) M[i] = Math.max(1e-4, 1 + a2h * (energy - V[i]));
       for (let i = 0; i < n; i += 1) {
         const mRatio = (-a2h * Vp[i]) / M[i]; // M'/M
         const Urel = 2 * M[i] * V[i] - mRatio / r[i] + 0.75 * mRatio * mRatio - 0.5 * (-a2h * Vpp[i]) / M[i];
@@ -913,7 +926,7 @@ export function solveKohnShamAtomKH({
     }
     statesByL = new Map();
     for (const [l, count] of occupiedStatesPerL) {
-      const states = radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, prevEnergies.get(l));
+      const states = radialStatesKH(vElec, r, dx, l, count, atomicNumberZ, prevEnergies.get(l), 0, { vSmoothDeriv: vH });
       prevEnergies.set(l, states.map((s) => s.energyHa));
       statesByL.set(l, states);
     }
@@ -938,7 +951,7 @@ export function solveKohnShamAtomKH({
     const occCount = occupiedStatesPerL.get(l) || 0;
     if (totalCount > occCount) {
       const existing = statesByL.get(l) || [];
-      const extra = radialStatesKH(vElec, r, dx, l, totalCount, atomicNumberZ, null, occCount);
+      const extra = radialStatesKH(vElec, r, dx, l, totalCount, atomicNumberZ, null, occCount, { vSmoothDeriv: vH });
       statesByL.set(l, [...existing, ...extra]);
     }
   }

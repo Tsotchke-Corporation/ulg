@@ -1,6 +1,7 @@
 import {
   acquireQueueOrderedPooledBuffer,
   computeBufferBinding,
+  createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
   registerQueueOrderedPooledBufferReturn,
   releaseOrDestroyQueueOrderedPooledBuffer
@@ -205,6 +206,20 @@ fn reconcile_phase_ledger(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 `;
 
+const PHASE_LEDGER_RECONCILE_ENTRY_POINTS = Object.freeze(['reconcile_phase_ledger', 'carry_ledger_control']);
+const PHASE_LEDGER_RECONCILE_BINDINGS = ['read-only-storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage',
+  'storage', 'read-only-storage', 'storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
+
+export function enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors() {
+  return PHASE_LEDGER_RECONCILE_ENTRY_POINTS.map((entryPoint) => ({
+    cacheKey: `ulg-exact-phase-ledger-${entryPoint}.v1`,
+    label: `ulg-exact-phase-ledger-${entryPoint}`,
+    code: sphExactPhaseLedgerReconcileWgsl,
+    entryPoint,
+    bindings: PHASE_LEDGER_RECONCILE_BINDINGS
+  }));
+}
+
 /** Prepares the reconcile pass for one f32 phase transfer. Encode it after the
  * transfer, in the same encoder. The successor mass family and energy record
  * belong to the result until a continuation owner adopts them. */
@@ -247,15 +262,16 @@ export function createSphExactPhaseLedgerReconcileStage({ device, lineageCount, 
     paramsBuffer = allocPool('ulg-exact-phase-ledger-params', PARAMS_BYTES,
       GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
     device.queue.writeBuffer(paramsBuffer, 0, new Uint32Array([lineageCount, laneStride, rowCount, massRead.byteOffset / 4]));
-    const bindings = ['read-only-storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage',
-      'storage', 'read-only-storage', 'storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
-    const pipelines = ['reconcile_phase_ledger', 'carry_ledger_control'].map(entryPoint =>
-      createCachedExplicitComputePipeline(device, { cacheKey: `ulg-exact-phase-ledger-${entryPoint}.v1`,
-        label: `ulg-exact-phase-ledger-${entryPoint}`, code: sphExactPhaseLedgerReconcileWgsl, entryPoint, bindings }));
-    const bindGroup = device.createBindGroup({ layout: pipelines[0].bindGroupLayout, entries: [
-      inputStateBuffer, outStateBuffer, outMechanicsBuffer, outThermoBuffer, massRead.buffer,
-      massSuccessor.buffer, energy.energyBuffer, energyOutput, paramsBuffer
-    ].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    const pipelines = enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors().map((descriptor) =>
+      createCachedExplicitComputePipeline(device, descriptor));
+    const bindGroup = createCachedExplicitBindGroup(device, {
+      label: 'ulg-exact-phase-ledger-reconcile-bind-group',
+      layout: pipelines[0].bindGroupLayout,
+      entries: [
+        inputStateBuffer, outStateBuffer, outMechanicsBuffer, outThermoBuffer, massRead.buffer,
+        massSuccessor.buffer, energy.energyBuffer, energyOutput, paramsBuffer
+      ].map((buffer, binding) => ({ binding, resource: { buffer } }))
+    });
     const destroyOwned = () => {
       releaseOrDestroyQueueOrderedPooledBuffer(energyOutput);
       releaseOrDestroyQueueOrderedPooledBuffer(paramsBuffer);

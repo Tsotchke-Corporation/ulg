@@ -582,3 +582,216 @@ test('halogen gas optical bands stay physically colored and translucent (Cl2 yel
     `I2 5 cm vapor should be purple-violet rather than black, got ${iRender.baseColorSrgb}`
   );
 });
+
+test('all condensed nonmetal & semiconductor elements, dilute gases, noble gases, intrinsicColorSrgb, and PBR bridge resolve live physical optics', async () => {
+  const {
+    createReferenceAnchoredMaterialClosure,
+    deriveMaterialProperties
+  } = await import('../src/runtime/material/materialDerivation.js');
+  const { resolveElementPbrOptics } = await import('../src/runtime/material/materialPbrOpticsBridge.js');
+
+  for (const sym of ['S', 'P', 'Se', 'C', 'Si', 'B', 'Ge', 'Br', 'I', 'At', 'Ts']) {
+    const props = deriveMaterialProperties(sym);
+    assert.ok(props && props.electronicGapEv > 0, `${sym} must derive a positive electronicGapEv`);
+    const render = opticalRenderParams({ material: sym, phase: 'solid', properties: props });
+    assert.notEqual(render.blocked, true, `${sym} must never render as blocked-missing-optical-closure`);
+    assert.equal(render.renderModel, 'molecular-gap-pbr', `${sym} renderModel`);
+    assert.ok(render.ior > 1.5 && render.ior <= 3.5, `${sym} Herve-Vandamme IOR=${render.ior}`);
+  }
+
+  // Vivid yellow Sulfur (solid) + translucent gas vapor (never opaque solid-brick gas) + intrinsicColorSrgb parity
+  const sProps = deriveMaterialProperties('S');
+  const sRender = opticalRenderParams({ material: 'S', phase: 'solid', properties: sProps });
+  const [sR, sG, sB] = sRender.baseColorSrgb;
+  assert.ok(sR > 0.9 && sG > 0.9 && sB < 0.4 && (sG - sB) > 0.55, `solid S must be yellow, got ${sRender.baseColorSrgb}`);
+  const sIntrinsic = intrinsicColorSrgb({ material: 'S', phase: 'solid', properties: sProps });
+  assert.ok(sIntrinsic.r > 0.9 && sIntrinsic.g > 0.9 && sIntrinsic.b < 0.4,
+    `intrinsicColorSrgb(S) must consume derived nonmetal optics instead of grey 0.7, got ${JSON.stringify(sIntrinsic)}`);
+  const sGas = opticalRenderParams({ material: 'S', phase: 'gas', pathLengthM: 0.1, properties: sProps });
+  assert.notEqual(sGas.blocked, true);
+  assert.ok(sGas.transmission > 0.05 && sGas.opacity < 0.95,
+    `dilute S vapor must be translucent via TRK gas absorption (not opaque solid brick), got T=${sGas.transmission} op=${sGas.opacity}`);
+
+  // Wide-gap diamond C transparent
+  const cRender = opticalRenderParams({ material: 'C', phase: 'solid', properties: deriveMaterialProperties('C') });
+  assert.ok(cRender.transmission > 0.85, `wide-gap diamond C must be transparent, got transmission=${cRender.transmission}`);
+
+  // Narrow-gap semiconductors Si, Ge, B: opaque absorbing body + high Fresnel specular IOR (no double-squared R0^2!)
+  for (const sym of ['Si', 'Ge', 'B']) {
+    const render = opticalRenderParams({ material: sym, phase: 'solid', properties: deriveMaterialProperties(sym) });
+    const f0 = ((render.ior - 1) / (render.ior + 1)) ** 2;
+    assert.ok(render.transmission < 0.05 && render.baseColorSrgb[0] < 0.15 && f0 > 0.22,
+      `opaque semiconductor ${sym} must have absorbing body + high Fresnel F0 > 0.22, got rgb=${render.baseColorSrgb}, ior=${render.ior}, F0=${f0}`);
+  }
+
+  // Heavy halogens At & Ts: spin-orbit continuum closure prevents unphysical bright blue/cyan
+  for (const sym of ['At', 'Ts']) {
+    const render = opticalRenderParams({ material: sym, phase: 'solid', properties: deriveMaterialProperties(sym) });
+    assert.ok(render.baseColorSrgb[2] < 0.25 && render.baseColorSrgb[1] < 0.2,
+      `heavy halogen ${sym} must stay dark opaque (zero neon blue/cyan), got ${render.baseColorSrgb}`);
+  }
+
+  // CRITICAL regression: JS null >= 0 coercion must NEVER turn unanchored ideal gases pitch-black opaque!
+  for (const sym of ['H', 'N', 'O', 'F', 'Cl']) {
+    const props = deriveMaterialProperties(sym);
+    assert.equal(props.gasElectronicExcitationEv, null, `unanchored ${sym} keeps null gasElectronicExcitationEv`);
+    const render = opticalRenderParams({ material: sym, phase: 'gas', properties: props });
+    assert.equal(render.blocked, true, `unanchored ${sym} with null excitation must fail closed (never pitch-black opacity=1)`);
+    assert.equal(render.opacity, 0);
+  }
+
+  // Noble gases He..Og: atomic-DFT deep-UV excitation yields crystal-clear transparent gases (never pitch-black!)
+  for (const sym of ['He', 'Ne', 'Ar', 'Kr', 'Xe', 'Rn', 'Og']) {
+    for (const props of [deriveMaterialProperties(sym), createReferenceAnchoredMaterialClosure(sym).properties]) {
+      const render = opticalRenderParams({ material: sym, phase: 'gas', properties: props });
+      assert.notEqual(render.blocked, true, `noble gas ${sym} must not block`);
+      assert.ok(render.transmission > 0.95 && render.opacity < 0.05 && render.ior > 1.0 && render.ior < 1.01,
+        `noble gas ${sym} must be crystal-clear transparent, got T=${render.transmission} op=${render.opacity} ior=${render.ior}`);
+    }
+  }
+
+  // Material PBR optics bridge reconciles stale pre-baked nonmetal atlas entries (Elements/Organic/Bio/Universes)
+  const sPbr = resolveElementPbrOptics(16, { surfaceFinish: 'crystal' });
+  const iPbr = resolveElementPbrOptics(53, { surfaceFinish: 'crystal' });
+  const siPbr = resolveElementPbrOptics(14, { surfaceFinish: 'crystal' });
+  const clPbr = resolveElementPbrOptics(17, { surfaceFinish: 'crystal' });
+  const fPbr = resolveElementPbrOptics(9, { surfaceFinish: 'crystal' });
+  const hPbr = resolveElementPbrOptics(1, { surfaceFinish: 'crystal' });
+  const oPbr = resolveElementPbrOptics(8, { surfaceFinish: 'crystal' });
+  const nePbr = resolveElementPbrOptics(10, { surfaceFinish: 'crystal' });
+  assert.equal(sPbr.metallic, 0);
+  assert.ok(sPbr.albedoSrgb[0] > 0.9 && sPbr.albedoSrgb[1] > 0.9 && sPbr.albedoSrgb[2] < 0.4,
+    `PBR bridge Sulfur(16) must be vivid yellow (not stale white), got ${JSON.stringify(sPbr.albedoSrgb)}`);
+  assert.ok(iPbr.albedoSrgb[0] > iPbr.albedoSrgb[1] + 0.3 && iPbr.albedoSrgb[2] > iPbr.albedoSrgb[1] + 0.25,
+    `PBR bridge Iodine(53) must be violet-purple (not stale white), got ${JSON.stringify(iPbr.albedoSrgb)}`);
+  assert.ok(siPbr.metallic === 0 && siPbr.ior > 2.8 && siPbr.f0Rgb[1] > 0.22,
+    `PBR bridge Silicon(14) must carry high dielectric Fresnel F0 > 0.22, got ${JSON.stringify(siPbr)}`);
+  assert.equal(clPbr.source, 'gate1-reconciled-nonmetal-harrison-nk');
+  assert.ok(clPbr.albedoSrgb[0] > 0.9 && clPbr.albedoSrgb[1] > 0.8 && clPbr.albedoSrgb[2] < 0.2,
+    `PBR bridge Chlorine(17) must be yellow-green (not mislabeled noble gas), got ${JSON.stringify(clPbr)}`);
+  assert.equal(fPbr.source, 'gate1-reconciled-nonmetal-harrison-nk');
+  assert.equal(hPbr.source, 'gate1-reconciled-molecular-gas-nk');
+  assert.ok(hPbr.ior > 1.0 && hPbr.ior < 1.01, `H(1) gas IOR=${hPbr.ior}`);
+  assert.equal(oPbr.source, 'gate1-reconciled-molecular-gas-nk');
+  assert.ok(oPbr.ior > 1.0 && oPbr.ior < 1.01, `O(8) gas IOR=${oPbr.ior}`);
+  assert.equal(nePbr.source, 'gate1-reconciled-noble-gas-vdw-nk');
+
+  // 2-phase closure without a 'gas' phase row must still use 1-atm ideal-gas fallback in molecularGasBandRenderParams
+  // (never solid density -> opaque brick), empty-string gap must fail closed, and cache key must track molarMass/boilingPointK.
+  const twoPhaseGasBandA = opticalRenderParams({
+    material: 'synthetic-gas-band',
+    phase: 'gas',
+    pathLengthM: 0.1,
+    properties: {
+      molarMassKgPerMol: 0.0709,
+      boilingPointK: 298.15,
+      gasElectronicExcitationEv: 3.3,
+      gasElectronicBandFwhmEv: 0.5,
+      gasElectronicOscillatorStrength: 0.002,
+      phases: [{ name: 'solid', densityKgPerM3: 2000 }]
+    }
+  });
+  const twoPhaseGasBandB = opticalRenderParams({
+    material: 'synthetic-gas-band',
+    phase: 'gas',
+    pathLengthM: 0.1,
+    properties: {
+      molarMassKgPerMol: 0.0709,
+      boilingPointK: 1200,
+      gasElectronicExcitationEv: 3.3,
+      gasElectronicBandFwhmEv: 0.5,
+      gasElectronicOscillatorStrength: 0.002,
+      phases: [{ name: 'solid', densityKgPerM3: 2000 }]
+    }
+  });
+  assert.ok(twoPhaseGasBandA.transmission > 0.1 && twoPhaseGasBandA.opacity < 0.9,
+    `2-phase molecular gas band without gas row must stay translucent via 1-atm ideal-gas density, got T=${twoPhaseGasBandA.transmission}`);
+  assert.ok(twoPhaseGasBandB.opticalDepth < twoPhaseGasBandA.opticalDepth * 0.4,
+    `opticalRenderCacheKey must differentiate boilingPointK for 1-atm ideal-gas fallback (${twoPhaseGasBandB.opticalDepth} vs ${twoPhaseGasBandA.opticalDepth})`);
+  const emptyStringGap = opticalRenderParams({
+    material: 'empty-gap-check',
+    phase: 'solid',
+    properties: { molarMassKgPerMol: 0.032, electronicGapEv: '', phases: [{ name: 'solid', densityKgPerM3: 2000 }] }
+  });
+  assert.equal(emptyStringGap.blocked, true, 'empty string electronicGapEv must fail closed instead of coercing to 0');
+  assert.equal(emptyStringGap.opacity, 0);
+  for (const badGap of [false, true, [], {}]) {
+    const coerced = opticalRenderParams({
+      material: `coerced-gap-${typeof badGap}`,
+      phase: 'solid',
+      properties: { molarMassKgPerMol: 0.032, electronicGapEv: badGap, phases: [{ name: 'solid', densityKgPerM3: 2000 }] }
+    });
+    assert.equal(coerced.blocked, true, `non-numeric electronicGapEv (${JSON.stringify(badGap)}) must fail closed`);
+    assert.equal(coerced.opacity, 0);
+  }
+  // opticalRenderCacheKey must differentiate transitions[to==='gas'].temperatureK (not just top-level boilingPointK).
+  const transBoilA = opticalRenderParams({
+    material: 'synth-trans-boil',
+    phase: 'gas',
+    pathLengthM: 0.1,
+    properties: {
+      molarMassKgPerMol: 0.0709,
+      gasElectronicExcitationEv: 3.3,
+      gasElectronicBandFwhmEv: 0.5,
+      gasElectronicOscillatorStrength: 0.002,
+      phases: [{ name: 'solid', densityKgPerM3: 2000 }],
+      transitions: [{ from: 'liquid', to: 'gas', temperatureK: 298.15 }]
+    }
+  });
+  const transBoilB = opticalRenderParams({
+    material: 'synth-trans-boil',
+    phase: 'gas',
+    pathLengthM: 0.1,
+    properties: {
+      molarMassKgPerMol: 0.0709,
+      gasElectronicExcitationEv: 3.3,
+      gasElectronicBandFwhmEv: 0.5,
+      gasElectronicOscillatorStrength: 0.002,
+      phases: [{ name: 'solid', densityKgPerM3: 2000 }],
+      transitions: [{ from: 'liquid', to: 'gas', temperatureK: 1500 }]
+    }
+  });
+  assert.ok(transBoilB.opticalDepth < transBoilA.opticalDepth * 0.35,
+    `opticalRenderCacheKey must differentiate transitions gas boiling point (${transBoilB.opticalDepth} vs ${transBoilA.opticalDepth})`);
+
+  // Live Gate 1/2 nonmetal/semiconductor bundle with spectralAbsorptionPerM must stay dielectric (metallic === 0),
+  // never flipping to metallic = 1.0 from above-gap interband extinction.
+  const liveSiBundlePbr = resolveElementPbrOptics(14, {
+    surfaceFinish: 'crystal',
+    bundle: {
+      atomicNumber: 14,
+      symbol: 'Si',
+      mechanical: { bulkDftVersion: 2, densityKgPerM3: 2329 },
+      electromagnetic: {
+        isMetal: false,
+        mottSdKasuyaApplied: true,
+        bandGapEv: 1.12,
+        electricalConductivitySPerM: 1e-3,
+        refractiveIndex550Nm: 3.2,
+        opticalSrgb: [0.08, 0.08, 0.09],
+        spectralWavelengthsNm: [450, 550, 650],
+        spectralNRe: [3.2, 3.2, 3.2],
+        spectralReflectance: [0.27, 0.27, 0.27],
+        spectralAbsorptionPerM: [1.6e7, 1.35e7, 1.1e7]
+      }
+    }
+  });
+  assert.equal(liveSiBundlePbr.metallic, 0, `live Gate 1 Si semiconductor must stay metallic=0, got ${JSON.stringify(liveSiBundlePbr)}`);
+  assert.ok(liveSiBundlePbr.kRgb[1] > 0.1 && liveSiBundlePbr.kRgb[1] < 2.0,
+    `live Gate 1 Si k(550 nm) must be physical semiconductor extinction (< 2.0, not 12.0), got ${JSON.stringify(liveSiBundlePbr.kRgb)}`);
+
+  // CPU bandGapAbsorptionCoefficientPerM must also apply ALPHA_FS so solid Si absorption stays
+  // in the physical ~1e5..1e8 m^-1 semiconductor band (matching WebGPU, never ~1e9 m^-1).
+  const siCpuRender = opticalRenderParams({ material: 'Si', phase: 'solid', properties: deriveMaterialProperties('Si') });
+  assert.ok(siCpuRender.absorptionCoefficientPerM > 1e5 && siCpuRender.absorptionCoefficientPerM < 1e8,
+    `CPU solid Si absorptionCoefficientPerM must match ALPHA_FS semiconductor scale (1e5..1e8 m^-1), got ${siCpuRender.absorptionCoefficientPerM}`);
+
+  // Zero bleed into metals & semimetals.
+  for (const sym of ['Fe', 'Au', 'Sn', 'Bi', 'As', 'Sb']) {
+    const props = deriveMaterialProperties(sym);
+    assert.equal(props.electronicGapEv ?? null, null, `metal/semimetal ${sym} must not leak electronicGapEv`);
+    const render = opticalRenderParams({ material: sym, phase: 'solid', properties: props });
+    assert.match(render.renderModel, /^conductor-drude-/, `${sym} renderModel`);
+    assert.notEqual(render.blocked, true);
+  }
+});

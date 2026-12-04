@@ -1,6 +1,7 @@
 import {
   acquireQueueOrderedPooledBuffer,
   computeBufferBinding,
+  createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
   registerQueueOrderedPooledBufferReturn,
   releaseOrDestroyQueueOrderedPooledBuffer
@@ -599,6 +600,44 @@ export function sphExactReactionLedgerLineageBuffer(device) {
   return buffer;
 }
 
+function sphExactReactionLedgerReconcilePipelineDescriptors() {
+  const bindings = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage',
+    'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage', 'storage', 'storage',
+    'read-only-storage', 'storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
+  const projectionBindings = ['storage', 'read-only-storage', 'storage', 'read-only-storage', 'storage',
+    'read-only-storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
+  const prepareBindings = ['read-only-storage', 'read-only-storage', 'storage', 'storage']
+    .map((type, binding) => computeBufferBinding(binding, type));
+  const reconcile = Object.fromEntries(['carry_ledger_control', 'reconcile_reaction_pairs',
+    'reconcile_reaction_events', 'reconcile_reaction_receivers'].map(entryPoint => [entryPoint, {
+      cacheKey: `ulg-exact-reaction-ledger-${entryPoint}.v3-residual`,
+      label: `ulg-exact-reaction-ledger-${entryPoint}`,
+      code: sphExactReactionLedgerReconcileWgsl,
+      entryPoint,
+      bindings
+    }]));
+  const prepare = {
+    cacheKey: 'ulg-exact-reaction-ledger-prepare.v2',
+    label: 'ulg-exact-reaction-ledger-prepare',
+    code: sphExactReactionLedgerPrepareWgsl,
+    entryPoint: 'prepare_reaction_ledger',
+    bindings: prepareBindings
+  };
+  const projection = {
+    cacheKey: 'ulg-exact-reaction-ledger-projection.v1',
+    label: 'ulg-exact-reaction-ledger-projection',
+    code: sphExactReactionLedgerProjectionWgsl,
+    entryPoint: 'project_reaction_ledger',
+    bindings: projectionBindings
+  };
+  return { reconcile, prepare, projection };
+}
+
+export function enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors() {
+  const { reconcile, prepare, projection } = sphExactReactionLedgerReconcilePipelineDescriptors();
+  return [...Object.values(reconcile), prepare, projection];
+}
+
 /** Prepares the ledger passes for one f32 reaction step. The placement
  * encoder calls encode() after its transactional terminal seal. The successor
  * mass family and energy record belong to the result until a continuation
@@ -658,22 +697,13 @@ export function createSphExactReactionLedgerReconcileStage({ device, particleCou
       GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
     device.queue.writeBuffer(projectionParams, 0, new Uint32Array([rowCount, 0, 0, 0]));
     const lineage = lineageCandidate?.record.buffer ?? sphExactReactionLedgerLineageBuffer(device);
-    const bindings = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage',
-      'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage', 'storage', 'storage',
-      'read-only-storage', 'storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
-    const pipelines = Object.fromEntries(['carry_ledger_control', 'reconcile_reaction_pairs',
-      'reconcile_reaction_events', 'reconcile_reaction_receivers'].map(entryPoint => [entryPoint,
-      createCachedExplicitComputePipeline(device, { cacheKey: `ulg-exact-reaction-ledger-${entryPoint}.v3-residual`,
-        label: `ulg-exact-reaction-ledger-${entryPoint}`, code: sphExactReactionLedgerReconcileWgsl, entryPoint, bindings })]));
-    const projectionBindings = ['storage', 'read-only-storage', 'storage', 'read-only-storage', 'storage',
-      'read-only-storage', 'uniform'].map((type, binding) => computeBufferBinding(binding, type));
-    const prepare = createCachedExplicitComputePipeline(device, { cacheKey: 'ulg-exact-reaction-ledger-prepare.v2',
-      label: 'ulg-exact-reaction-ledger-prepare', code: sphExactReactionLedgerPrepareWgsl,
-      entryPoint: 'prepare_reaction_ledger',
-      bindings: ['read-only-storage', 'read-only-storage', 'storage', 'storage'].map((type, binding) => computeBufferBinding(binding, type)) });
-    const projection = createCachedExplicitComputePipeline(device, { cacheKey: 'ulg-exact-reaction-ledger-projection.v1',
-      label: 'ulg-exact-reaction-ledger-projection', code: sphExactReactionLedgerProjectionWgsl,
-      entryPoint: 'project_reaction_ledger', bindings: projectionBindings });
+    const descriptors = sphExactReactionLedgerReconcilePipelineDescriptors();
+    const pipelines = Object.fromEntries(Object.entries(descriptors.reconcile).map(([entryPoint, descriptor]) => [
+      entryPoint,
+      createCachedExplicitComputePipeline(device, descriptor)
+    ]));
+    const prepare = createCachedExplicitComputePipeline(device, descriptors.prepare);
+    const projection = createCachedExplicitComputePipeline(device, descriptors.projection);
     const groups = Math.ceil(rowCount / 64);
     const stage = Object.freeze({
       get encoded() { return encoded; },
@@ -696,15 +726,24 @@ export function createSphExactReactionLedgerReconcileStage({ device, particleCou
           encoder.clearBuffer(scratch, 0, scratchWords * 4);
           encoder.clearBuffer(energyOutput, 2 * rowCount * SPH_EXACT_THERMAL_ENERGY_WORDS * 4, 16);
         }
-        const prepareGroup = device.createBindGroup({ layout: prepare.bindGroupLayout,
-          entries: [receipt, compactCount, scratch, validationBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })) });
-        const bindGroup = device.createBindGroup({ layout: pipelines.reconcile_reaction_pairs.bindGroupLayout,
+        const prepareGroup = createCachedExplicitBindGroup(device, {
+          label: 'ulg-exact-reaction-ledger-prepare-bind-group',
+          layout: prepare.bindGroupLayout,
+          entries: [receipt, compactCount, scratch, validationBuffer].map((buffer, binding) => ({ binding, resource: { buffer } }))
+        });
+        const bindGroup = createCachedExplicitBindGroup(device, {
+          label: 'ulg-exact-reaction-ledger-reconcile-bind-group',
+          layout: pipelines.reconcile_reaction_pairs.bindGroupLayout,
           entries: [rollbackState, rollbackThermo, events, state, thermo, massRead.buffer, massSuccessor.buffer,
             energy.energyBuffer, energyOutput, scratch, eventPlan, lineage, tableBuffer]
-            .map((buffer, binding) => ({ binding, resource: { buffer } })) });
-        const projectionGroup = device.createBindGroup({ layout: projection.bindGroupLayout,
+            .map((buffer, binding) => ({ binding, resource: { buffer } }))
+        });
+        const projectionGroup = createCachedExplicitBindGroup(device, {
+          label: 'ulg-exact-reaction-ledger-projection-bind-group',
+          layout: projection.bindGroupLayout,
           entries: [state, thermo, mechanics, massSuccessor.buffer, energyOutput, scratch, projectionParams]
-            .map((buffer, binding) => ({ binding, resource: { buffer } })) });
+            .map((buffer, binding) => ({ binding, resource: { buffer } }))
+        });
         const run = (pipeline, group, workgroups) => {
           const pass = encoder.beginComputePass({ label: 'ulg-exact-reaction-ledger' });
           pass.setPipeline(pipeline.pipeline); pass.setBindGroup(0, group);

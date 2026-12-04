@@ -2322,6 +2322,40 @@ function validateContinuationClaim(
  * Retire only closure-owned buffers that were not adopted by the positive
  * continuation claim. The exact same retirement call is replay-safe.
  */
+export function isPostMechanicsAuthorityBurstBlockedCleanup(authority) {
+  if (!authority) return false;
+  if (
+    Array.isArray(authority.ownedFamilies)
+    && authority.ownedFamilies.some((family) => (
+      family?.stage === 'reaction-product'
+      && !authority.releasedFamilies?.has(family)
+      && !family.output?.queueOrderedRetainedOutputFinalConsumerCapability
+    ))
+  ) {
+    return true;
+  }
+  const capture = authority.exactMassCapture;
+  if (!capture) return false;
+  if (
+    capture.selectionCleanup
+    || capture.motionCleanup
+    || capture.exchange
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(capture.seals)
+    && capture.seals.some((seal) => typeof seal?.sourceCleanupCompletion === 'function')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function hasMlsMpmPostMechanicsBurstBlockedCleanup(closure) {
+  return isPostMechanicsAuthorityBurstBlockedCleanup(POST_MECHANICS_CLOSURE_AUTHORITIES.get(closure));
+}
+
 export function retireMlsMpmPostMechanicsClosureOutputsAfter(
   closure,
   {

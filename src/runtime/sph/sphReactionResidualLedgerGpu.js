@@ -1,6 +1,7 @@
 import {
   acquireQueueOrderedPooledBuffer,
   computeBufferBinding,
+  createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
   releaseQueueOrderedPooledBuffer
 } from '../webgpuComputeLayout.js';
@@ -115,6 +116,20 @@ fn finite(v:f32)->bool {return (bitcast<u32>(v)&0x7f800000u)!=0x7f800000u;}
   atomicAdd(&history[4],1u);
 }`;
 
+const RESIDUAL_LEDGER_BINDINGS = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'uniform']
+  .map((type, binding) => computeBufferBinding(binding, type));
+const RESIDUAL_LEDGER_DESCRIPTORS = Object.freeze(['initialize', 'retain_residual'].map((entryPoint) => ({
+  code,
+  entryPoint,
+  label: `ulg-reaction-residual-${entryPoint}`,
+  cacheKey: `ulg-reaction-residual-v1-${entryPoint}`,
+  bindings: RESIDUAL_LEDGER_BINDINGS
+})));
+
+export function enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors() {
+  return [...RESIDUAL_LEDGER_DESCRIPTORS];
+}
+
 /** Sparse rows preserve the original compact event index. No compaction/count
  * alias is guessed here. History merge and native mechanics must explicitly
  * consume these quantities before a mass-bearing continuation can be admitted. */
@@ -187,13 +202,14 @@ export function createSphReactionResidualLedger({ device, capacity, generation }
         }
         if(useQueueOrderedPool) encoder.clearBuffer(buffer,0,size);
         device.queue.writeBuffer(params,0,new Uint32Array([particleCount,capacity,generation,0]));
-        for(const entryPoint of ['initialize','retain_residual']) {
-          const pipeline=createCachedExplicitComputePipeline(device,{code,entryPoint,
-            label:`ulg-reaction-residual-${entryPoint}`,cacheKey:`ulg-reaction-residual-v1-${entryPoint}`,
-            bindings:['read-only-storage','read-only-storage','read-only-storage','storage','storage','uniform']
-              .map((type,binding)=>computeBufferBinding(binding,type))});
-          const group=device.createBindGroup({layout:pipeline.bindGroupLayout,
-            entries:[scratch,events,eventPlan,energyOutput,buffer,params].map((b,binding)=>({binding,resource:{buffer:b}}))});
+        for(const descriptor of RESIDUAL_LEDGER_DESCRIPTORS) {
+          const { entryPoint } = descriptor;
+          const pipeline=createCachedExplicitComputePipeline(device, descriptor);
+          const group = createCachedExplicitBindGroup(device, {
+            label: `ulg-reaction-residual-${entryPoint}-bind-group`,
+            layout: pipeline.bindGroupLayout,
+            entries: [scratch, events, eventPlan, energyOutput, buffer, params].map((b, binding) => ({ binding, resource: { buffer: b } }))
+          });
           const pass=encoder.beginComputePass();pass.setPipeline(pipeline.pipeline);pass.setBindGroup(0,group);
           pass.dispatchWorkgroups(entryPoint==='initialize'?1:Math.max(1,Math.ceil(capacity/64)));pass.end();
         }

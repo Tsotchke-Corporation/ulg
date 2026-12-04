@@ -1178,6 +1178,7 @@ export async function solveAtomWebGpu(device, atomicNumberZ, {
     const orbMetaHost = new Float32Array(orbCount * 4);
     const auxHost = new Float32Array(n * 4);
     const vElecF64 = new Float64Array(n);
+    const vHF64 = new Float64Array(n);
 
     let statesByL = new Map();
     let scfIterations = 0;
@@ -1208,12 +1209,13 @@ export async function solveAtomWebGpu(device, atomicNumberZ, {
         auxHost[i * 4 + 2] = potData[n * 2 + i];
         auxHost[i * 4 + 3] = 0;
         vElecF64[i] = potData[n * 2 + i];
+        vHF64[i] = potData[n * 2 + i] - potData[i];
       }
 
-      // 2. Koelling-Harmon relativistic radial eigenstates
+      // 2. Koelling-Harmon relativistic radial eigenstates (smooth Hartree vH derivatives prevent GGA/PBE cusp Darwin noise)
       statesByL = new Map();
       for (const [l, count] of statesPerL) {
-        const states = radialStatesKH(vElecF64, r, dx, l, count, atomicNumberZ, prevEnergies.get(l));
+        const states = radialStatesKH(vElecF64, r, dx, l, count, atomicNumberZ, prevEnergies.get(l), 0, { vSmoothDeriv: vHF64 });
         prevEnergies.set(l, states.map((s) => s.energyHa));
         statesByL.set(l, states);
       }

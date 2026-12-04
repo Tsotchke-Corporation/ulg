@@ -15,6 +15,7 @@ import {
 } from '../runtime/material/opticalGpuBuffers.js';
 import {
   acquireQueueOrderedPooledBuffer,
+  createCachedExplicitBindGroup,
   deferSubmittedWorkCleanup,
   registerQueueOrderedPooledBufferReturn,
   releaseOrDestroyQueueOrderedPooledBuffer
@@ -515,7 +516,8 @@ export function createWorkerOwnedNativeSurfaceMaterial({
       entry.bindGroups.set(surface, binding);
     }
     if (!binding.inputs || inputs.some((buffer, index) => buffer !== binding.inputs[index])) {
-      binding.bindGroup = device.createBindGroup({
+      binding.bindGroup = createCachedExplicitBindGroup(device, {
+      label: 'ulg-worker-native-surface-material-bg',
       layout: dataLayout, entries: [
         { binding: 0, resource: { buffer: vertices.compactPositionRowsBuffer } },
         { binding: 1, resource: { buffer: surface.uniformBuffer } },

@@ -19,6 +19,72 @@ const W = format.wordCount;
 const math = `${createSphExactMassWgsl(format)}\n${createSphExactLedgerWgsl(format)}`;
 export const SPH_EXACT_FINITE_WALL_RECEIPT_MAGIC = 0x46575231;
 
+const SPH_EXACT_FINITE_WALL_REDUCE_DESCRIPTOR = Object.freeze({
+  cacheKey: 'ulg-exact-finite-wall-reduce-v1',
+  label: 'ulg-exact-finite-wall-reduce-v1',
+  entryPoint: 'main',
+  bindings: ['read-only-storage', 'storage', 'storage', 'uniform']
+    .map((type, binding) => computeBufferBinding(binding, type)),
+  code: /* wgsl */ `${math}
+@group(0) @binding(0) var<storage,read> input:array<u32>;
+@group(0) @binding(1) var<storage,read_write> output:array<u32>;
+@group(0) @binding(2) var<storage,read_write> receipt:array<atomic<u32>>;
+@group(0) @binding(3) var<uniform> counts:vec4<u32>;
+var<workgroup> sums:array<ExactMass,64>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>,
+  @builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>) {
+  var value=ExactMass();
+  if(id.x<counts.x) {for(var w=0u;w<EM_WORDS;w++) {value.words[w]=input[(id.x*6u+id.y)*EM_WORDS+w];}}
+  sums[lane]=value;workgroupBarrier();
+  for(var stride=32u;stride>0u;stride>>=1u) {
+    if(lane<stride) {let s=el_add(sums[lane],sums[lane+stride]);sums[lane]=s.value;
+      if(s.error!=0u) {atomicOr(&receipt[2],2u);}}
+    workgroupBarrier();
+  }
+  if(lane==0u) {for(var w=0u;w<EM_WORDS;w++) {output[(group.x*6u+group.y)*EM_WORDS+w]=sums[0].words[w];}}
+}`
+});
+
+const SPH_EXACT_FINITE_WALL_UPDATE_DESCRIPTOR = Object.freeze({
+  cacheKey: 'ulg-exact-finite-wall-update-v1',
+  label: 'ulg-exact-finite-wall-update-v1',
+  entryPoint: 'main',
+  bindings: ['read-only-storage', 'read-only-storage', 'storage', 'storage']
+    .map((type, binding) => computeBufferBinding(binding, type)),
+  code: /* wgsl */ `${math}
+@group(0) @binding(0) var<storage,read> source:array<u32>;
+@group(0) @binding(1) var<storage,read> delta:array<u32>;
+@group(0) @binding(2) var<storage,read_write> wall:array<u32>;
+@group(0) @binding(3) var<storage,read_write> receipt:array<atomic<u32>>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {
+  let face=id.x;var errors=0u;
+  if(source[24]!=0x46574c31u || (source[25]!=3u && source[25]!=4u)
+    || source[118]!=${SPH_FINITE_WALL_CANONICAL_MAGIC}u || source[119]!=1u) {errors|=1u;}
+  if(source[126]!=0u || source[12u+face]!=0u) {errors|=8u;}
+  var energy=ExactMass();var packet=ExactMass();
+  for(var w=0u;w<EM_WORDS;w++) {energy.words[w]=source[64u+face*EM_WORDS+w];packet.words[w]=delta[face*EM_WORDS+w];}
+  let next=el_add(energy,packet);let view=el_project_f32_bits(next.value);
+  if((next.error|view.error)!=0u) {errors|=2u;}
+  let capacity=bitcast<f32>(source[6u+face]);let initial=bitcast<f32>(source[32u+face]);
+  let total=bitcast<f32>(view.bits);let temperature=initial+total/capacity;
+  if(!(capacity>0.0) || capacity>3.402823e38 || !(initial>=0.0) || initial>3.402823e38
+    || !(temperature>=0.0) || temperature>3.402823e38 || source[26]==0xffffffffu) {errors|=4u;}
+  atomicOr(&receipt[2],errors);
+  if(errors==0u) {
+    for(var w=0u;w<EM_WORDS;w++) {wall[64u+face*EM_WORDS+w]=next.value.words[w];}
+    wall[face]=bitcast<u32>(temperature);wall[18u+face]=view.bits;
+  }
+  if(face==0u) {wall[25]=4u;wall[26]=source[26]+1u;atomicStore(&receipt[4],1u);}
+}`
+});
+
+export function enumerateSphExactFiniteWallPrewarmPipelineDescriptors() {
+  return [
+    SPH_EXACT_FINITE_WALL_REDUCE_DESCRIPTOR,
+    SPH_EXACT_FINITE_WALL_UPDATE_DESCRIPTOR
+  ];
+}
+
 export function validateSphExactFiniteWallRecord(record, device) {
   const owner = records.get(record);
   if (!owner || owner.device !== device || owner.destroyed) {
@@ -108,16 +174,15 @@ export function prepareSphExactFiniteWallCandidate({ device, state, particleCoun
     for (const buffer of retained.splice(0)) if (buffer !== owner.wallBuffer) buffer.destroy();
     owner.retireWall(); return true;
   };
-  const prepare = (label, code, buffers, types, x, y = 1) => {
-    const p = createCachedExplicitComputePipeline(device, { cacheKey: label, label, code, entryPoint: 'main',
-      bindings: types.map((type, binding) => computeBufferBinding(binding, type)) });
+  const prepare = (descriptor, buffers, x, y = 1) => {
+    const p = createCachedExplicitComputePipeline(device, descriptor);
     const group = createCachedExplicitBindGroup(device, {
-      label: `${label}-bind-group`,
+      label: `${descriptor.label}-bind-group`,
       layout: p.bindGroupLayout,
       entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } }))
     });
     return encoder => {
-      const pass = encoder.beginComputePass({ label }); pass.setPipeline(p.pipeline);
+      const pass = encoder.beginComputePass({ label: descriptor.label }); pass.setPipeline(p.pipeline);
       pass.setBindGroup(0, group); pass.dispatchWorkgroups(x, y); pass.end();
     };
   };
@@ -137,53 +202,11 @@ export function prepareSphExactFiniteWallCandidate({ device, state, particleCoun
       const output = allocate('ulg-exact-finite-wall-reduction', groups * 6 * W * 4, 128 | 4, groups === 1);
       const params = allocate('ulg-exact-finite-wall-reduction-params', 16, 64 | 8);
       device.queue.writeBuffer(params, 0, new Uint32Array([count, 0, 0, 0]));
-      reductions.push(prepare('ulg-exact-finite-wall-reduce-v1', /* wgsl */ `${math}
-@group(0) @binding(0) var<storage,read> input:array<u32>;
-@group(0) @binding(1) var<storage,read_write> output:array<u32>;
-@group(0) @binding(2) var<storage,read_write> receipt:array<atomic<u32>>;
-@group(0) @binding(3) var<uniform> counts:vec4<u32>;
-var<workgroup> sums:array<ExactMass,64>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>,
-  @builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>) {
-  var value=ExactMass();
-  if(id.x<counts.x) {for(var w=0u;w<EM_WORDS;w++) {value.words[w]=input[(id.x*6u+id.y)*EM_WORDS+w];}}
-  sums[lane]=value;workgroupBarrier();
-  for(var stride=32u;stride>0u;stride>>=1u) {
-    if(lane<stride) {let s=el_add(sums[lane],sums[lane+stride]);sums[lane]=s.value;
-      if(s.error!=0u) {atomicOr(&receipt[2],2u);}}
-    workgroupBarrier();
-  }
-  if(lane==0u) {for(var w=0u;w<EM_WORDS;w++) {output[(group.x*6u+group.y)*EM_WORDS+w]=sums[0].words[w];}}
-}`, [input, output, validationBuffer, params], ['read-only-storage', 'storage', 'storage', 'uniform'], groups, 6));
+      reductions.push(prepare(SPH_EXACT_FINITE_WALL_REDUCE_DESCRIPTOR, [input, output, validationBuffer, params], groups, 6));
       input = output; count = groups;
     } while (count > 1);
     const deltaBuffer = input;
-    const update = prepare('ulg-exact-finite-wall-update-v1', /* wgsl */ `${math}
-@group(0) @binding(0) var<storage,read> source:array<u32>;
-@group(0) @binding(1) var<storage,read> delta:array<u32>;
-@group(0) @binding(2) var<storage,read_write> wall:array<u32>;
-@group(0) @binding(3) var<storage,read_write> receipt:array<atomic<u32>>;
-@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {
-  let face=id.x;var errors=0u;
-  if(source[24]!=0x46574c31u || (source[25]!=3u && source[25]!=4u)
-    || source[118]!=${SPH_FINITE_WALL_CANONICAL_MAGIC}u || source[119]!=1u) {errors|=1u;}
-  if(source[126]!=0u || source[12u+face]!=0u) {errors|=8u;}
-  var energy=ExactMass();var packet=ExactMass();
-  for(var w=0u;w<EM_WORDS;w++) {energy.words[w]=source[64u+face*EM_WORDS+w];packet.words[w]=delta[face*EM_WORDS+w];}
-  let next=el_add(energy,packet);let view=el_project_f32_bits(next.value);
-  if((next.error|view.error)!=0u) {errors|=2u;}
-  let capacity=bitcast<f32>(source[6u+face]);let initial=bitcast<f32>(source[32u+face]);
-  let total=bitcast<f32>(view.bits);let temperature=initial+total/capacity;
-  if(!(capacity>0.0) || capacity>3.402823e38 || !(initial>=0.0) || initial>3.402823e38
-    || !(temperature>=0.0) || temperature>3.402823e38 || source[26]==0xffffffffu) {errors|=4u;}
-  atomicOr(&receipt[2],errors);
-  if(errors==0u) {
-    for(var w=0u;w<EM_WORDS;w++) {wall[64u+face*EM_WORDS+w]=next.value.words[w];}
-    wall[face]=bitcast<u32>(temperature);wall[18u+face]=view.bits;
-  }
-  if(face==0u) {wall[25]=4u;wall[26]=source[26]+1u;atomicStore(&receipt[4],1u);}
-}`, [read.buffer, deltaBuffer, buffer, validationBuffer],
-    ['read-only-storage', 'read-only-storage', 'storage', 'storage'], 6);
+    const update = prepare(SPH_EXACT_FINITE_WALL_UPDATE_DESCRIPTOR, [read.buffer, deltaBuffer, buffer, validationBuffer], 6);
     const record = Object.freeze({ device, instanceId: read.instanceId,
       originalBuffer: read.buffer, buffer, deltaBuffer, validationBuffer, particleCount });
     records.set(record, owner);

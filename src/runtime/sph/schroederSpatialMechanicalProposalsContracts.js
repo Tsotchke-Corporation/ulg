@@ -470,6 +470,30 @@ export const SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET =
     cleanupPassBudget:
       SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_CLEANUP_PASS_BUDGET
   });
+export const SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET =
+  resolveSchroederSpatialMechanicalSolverBudget({
+    jacobiIterations: SCHROEDER_SPATIAL_MECHANICAL_SOLVER_ITERATIONS,
+    cleanupPassBudget: 16
+  });
+export const SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET =
+  resolveSchroederSpatialMechanicalSolverBudget({
+    jacobiIterations: 4,
+    cleanupPassBudget: 16,
+    parallelJacobiCleanupRounds: 2
+  });
+export const SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET =
+  resolveSchroederSpatialMechanicalSolverBudget({
+    jacobiIterations: 4,
+    cleanupPassBudget: SCHROEDER_SPATIAL_MECHANICAL_BATCH_CLEANUP_PASS_BUDGET,
+    parallelJacobiCleanupRounds: 2
+  });
+export const SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET =
+  resolveSchroederSpatialMechanicalSolverBudget({
+    jacobiIterations: 4,
+    cleanupPassBudget:
+      SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_CLEANUP_PASS_BUDGET,
+    parallelJacobiCleanupRounds: 2
+  });
 
 export const SCHROEDER_SPATIAL_MECHANICAL_PROPOSAL_HEADER_LAYOUT = Object.freeze([
   'magic:u32',
@@ -5162,6 +5186,14 @@ function createSchroederSpatialMechanicalProposalV2Wgsl(source) {
     .replaceAll(
       'spatial_expectation.source_count',
       'spatial_expectation.physical_source_count'
+    )
+    .replaceAll(
+      'spatial_expectation.expected_source_capacity',
+      'spatial_expectation.expected_physical_source_capacity'
+    )
+    .replaceAll(
+      'spatial_expectation.expected_particle_to_cell_offset_words',
+      'spatial_expectation.expected_physical_to_cell_plus_one_offset_words'
     )
     .replace(
       '} else if (dispatch_ordinal >= mechanical_params.particle_count) {',

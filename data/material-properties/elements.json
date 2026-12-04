@@ -2,7 +2,7 @@
  "schema": "peercompute.ulg.material-property-bank.elements.v0",
  "schemaVersion": 1,
  "bankFamily": "elements",
- "generatorFingerprint": "ulg:f158e645",
+ "generatorFingerprint": "ulg:797151e2",
  "generatedAt": "2026-06-19T00:00:00-08:00",
  "records": [
   {
@@ -432,13 +432,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.949120630319,
-     0.930184600582
+     0,
+     1.97692852162e-15,
+     0
     ],
-    "metalness": 0.35,
+    "metalness": 0,
     "roughness": 0.55,
-    "ior": 1.5,
+    "ior": 3.23022429356,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -468,6 +468,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -532,12 +540,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.949304274023,
-     0.930401441095
+     0.977591000748,
+     0.958364379288
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 1.79510088495,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -567,6 +575,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -631,12 +647,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.949490057532,
-     0.930588757859
+     0.977591000748,
+     0.958364379288
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 1.99629637564,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -666,6 +682,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -800,12 +824,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.94996704877,
-     0.930977163482
+     0.978786046477,
+     0.947544390224
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.13761637604,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -835,6 +859,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -1296,13 +1328,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.947832246635,
-     0.928240142709
+     0.0002701066613,
+     0.0000773927447765,
+     0
     ],
-    "metalness": 0.35,
+    "metalness": 0,
     "roughness": 0.55,
-    "ior": 1.5,
+    "ior": 2.9052253402,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -1332,6 +1364,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -1396,12 +1436,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.947676315063,
-     0.927983513588
+     0.479317190985,
+     0
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.62726943802,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -1431,6 +1471,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -1495,12 +1543,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.948305625865,
-     0.928998474383
+     0.986732171517,
+     0
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.50110410612,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -1530,6 +1578,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -1594,12 +1650,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.948722674036,
-     0.929633921757
+     0.811811128473,
+     0
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.36319878539,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -1629,6 +1685,14 @@
      "units": "K, J/kg",
      "referenceState": "101325 Pa",
      "quality": "reference-seed-2026-07-04"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -3016,13 +3080,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.939729848844,
-     0.908073243075
+     0,
+     9.80285280963e-21,
+     0
     ],
-    "metalness": 0.35,
+    "metalness": 0,
     "roughness": 0.55,
-    "ior": 1.5,
+    "ior": 3.37204024833,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -3043,6 +3107,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:b5a3ee72"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -3187,12 +3259,12 @@
    "opticalPbr": {
     "baseColorSrgb": [
      1,
-     0.9460942851,
-     0.92519861665
+     0.409260540595,
+     0
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.63637176439,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -3213,6 +3285,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:95ed7c48"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -3271,13 +3351,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.945805297351,
-     0.924651944313
+     0.999541533224,
+     0.466709155824,
+     0.132541268866
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.44224927018,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -3298,6 +3378,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:9f88dfff"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -4840,13 +4928,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.942469732492,
-     0.917167269384
+     0.590539396163,
+     0.105473189906,
+     0.471098751054
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.53308869862,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -4867,6 +4955,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:95286dc0"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -7623,13 +7719,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.938228607063,
-     0.837540038138
+     0.20939452083,
+     0.00500691047883,
+     0.0217688860868
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 2.585929501,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -7650,6 +7746,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:41b4c159"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },
@@ -10360,13 +10464,13 @@
    },
    "opticalPbr": {
     "baseColorSrgb": [
-     1,
-     0.658527174443,
-     0.0612946128026
+     0.000499542199625,
+     0.00186006972354,
+     0.0256077036154
     ],
     "metalness": 0,
     "roughness": 0.7,
-    "ior": 1.5,
+    "ior": 3.33830789327,
     "emissiveHint": "blackbody-coupled"
    },
    "provenance": [
@@ -10387,6 +10491,14 @@
      "referenceState": "293.15 K, 101325 Pa",
      "quality": "bootstrap-only",
      "inputHash": "ulg:af5b52ed"
+    },
+    {
+     "family": "optical-pbr",
+     "source": "elementMaterialClosure",
+     "method": "optical-only refresh, gridPointsN=500, element-closures.pbe-kh-so-vdw-dband.v5",
+     "status": "reduced-estimate",
+     "units": "dimensionless",
+     "referenceState": "293.15 K, 101325 Pa"
     }
    ]
   },

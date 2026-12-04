@@ -2776,7 +2776,10 @@ function retireExactParticleMassOwner(record) {
   // Numeric windows retain their root independently of carrier identity. Close
   // fresh root admission; other original owners continue through held forks.
   releaseSphExactMassInventory(owner.family);
-  void releaseSphExactMassRead(owner.read, { deferInBurst: true });
+  void releaseSphExactMassRead(
+    owner.read,
+    owner.queueOrderedRetirement === true ? { confirmed: true } : { deferInBurst: true }
+  );
   if (owner.quantities && --owner.quantities.owners === 0) owner.quantities.value.quantityBuffer.destroy();
   if (owner.energy && --owner.energy.owners === 0) {
     exactMassParticleBuffers.delete(owner.energy.value.energyBuffer);
@@ -3138,14 +3141,38 @@ export async function bindSphExactMassChainPublication({closure,claim,nextPartic
   return parent.family;
 }
 
+// Release an intermediate step's pin on its immediate private predecessor after
+// the current step has encoded and submitted all same-queue reads of it.
+// The batch's privateRootSource remains pinned until batch retirement.
+export async function releaseSphExactMassChainImmediatePredecessor({closure,claim,nextParticleUploads}) {
+  const module=await import('./sphMlsMpmPostMechanicsClosure.js');
+  if(!module.validateMlsMpmChainPrivateContinuationClaim(closure,claim,{nextParticleUploads})
+    || exactMassContinuationBindings.get(closure)?.claim!==claim) {
+    throw new TypeError('Private predecessor release requires its original claim');
+  }
+  const owner=sphParticleBufferSetLifecycleRecords.get(nextParticleUploads.sphParticleUpload)?.exactMass;
+  if(!owner) throw new TypeError('Private continuation lost its particle owner');
+  owner.releasePrivateSource?.();
+  return true;
+}
+
+export function canRetireSphExactMassContinuationInsideBurst(sphParticleUpload) {
+  const owner = sphParticleBufferSetLifecycleRecords.get(sphParticleUpload)?.exactMass;
+  if (!owner) return false;
+  if (owner.publicationBorrow) return false;
+  if (owner.privateRootSource && owner.privateRootSource.owners <= 1) return false;
+  return true;
+}
+
 // Called only after the original private closure has released its stage pins
 // at the batch fence. Ordinary destroy entrances otherwise defer to that owner.
-export async function retireSphExactMassChainPrivateContinuation({closure,claim,nextParticleUploads}) {
+export async function retireSphExactMassChainPrivateContinuation({closure,claim,nextParticleUploads,queueOrdered=false}) {
   const module=await import('./sphMlsMpmPostMechanicsClosure.js');
   if(!module.validateMlsMpmChainPrivateRetirement(closure,claim,nextParticleUploads)
     || exactMassContinuationBindings.get(closure)?.claim!==claim) throw new TypeError('Private retirement requires its original claim');
   const owner=sphParticleBufferSetLifecycleRecords.get(nextParticleUploads.sphParticleUpload)?.exactMass;
   if(!owner) throw new TypeError('Private continuation lost its particle owner');
+  if(queueOrdered===true) owner.queueOrderedRetirement=true;
   owner.retireOwner=null;
   destroyMlsMpmGpuParticleBuffers(nextParticleUploads.mlsMpmParticleUpload);
   destroySphGpuParticleBuffers(nextParticleUploads.sphParticleUpload);

@@ -4,24 +4,11 @@ import { validateSphReactionResidualHistoryCandidate, SPH_REACTION_RESIDUAL_HIST
   SPH_REACTION_RESIDUAL_HISTORY_ERROR } from './sphReactionResidualHistoryGpu.js';
 import { createCachedExplicitBindGroup, createCachedExplicitComputePipeline, computeBufferBinding } from '../webgpuComputeLayout.js';
 
-// Reduce the original and candidate histories independently of their physical
-// row order. The existing closure owns all storage and the history producer.
-// A separate reduction keeps the parcel path's storage-binding limit unchanged.
-export function prepareSphReactionResidualInventory({device,history,allocate,controlBuffer}) {
-  const validate=()=>validateSphReactionResidualHistoryCandidate(history,device);
-  validate();
-  const passes=[];
-  let count=Math.max(history.capacity,history.beforeCapacity),previous=null;
-  do {
-    const first=previous===null,groups=Math.ceil(count/64);
-    if(groups>device.limits.maxComputeWorkgroupsPerDimension) {
-      throw new RangeError('Residual inventory reduction exceeds dispatch capacity');
-    }
-    const output=allocate('ulg-residual-inventory-reduction',groups*L.format.wordCount*16,128);
-    const params=allocate('ulg-residual-inventory-identities',48,64|8);
-    device.queue.writeBuffer(params,0,new Uint32Array([count,history.beforeCapacity,history.capacity,history.beforeBuffer?1:0,
-      history.beforeGeneration,history.beforeSeal,history.generation,history.seal,0,0,0,0]));
-    const code=/* wgsl */ `
+const RESIDUAL_INVENTORY_BINDINGS = ['read-only-storage', 'read-only-storage', 'storage', 'storage', 'uniform']
+  .map((type, binding) => computeBufferBinding(binding, type));
+
+function sphReactionResidualInventoryPipelineDescriptor(first) {
+  const code = /* wgsl */ `
 ${createSphExactMassWgsl(L.format)}
 ${createSphExactLedgerWgsl(L.format)}
 @group(0) @binding(0) var<storage,read> before:array<u32>;
@@ -95,11 +82,42 @@ fn header_valid(after_side:bool)->bool {
     }
   }
 }`;
-    const pipeline=createCachedExplicitComputePipeline(device,{code,entryPoint:'reduce',
-      cacheKey:`ulg-residual-inventory-v${L.version}-${first}`,label:'ulg-residual-inventory',
-      bindings:['read-only-storage','read-only-storage','storage','storage','uniform'].map((type,binding)=>computeBufferBinding(binding,type))});
+  return {
+    code,
+    entryPoint: 'reduce',
+    cacheKey: `ulg-residual-inventory-v${L.version}-${first}`,
+    label: 'ulg-residual-inventory',
+    bindings: RESIDUAL_INVENTORY_BINDINGS
+  };
+}
+
+export function enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors() {
+  return [
+    sphReactionResidualInventoryPipelineDescriptor(true),
+    sphReactionResidualInventoryPipelineDescriptor(false)
+  ];
+}
+
+// Reduce the original and candidate histories independently of their physical
+// row order. The existing closure owns all storage and the history producer.
+// A separate reduction keeps the parcel path's storage-binding limit unchanged.
+export function prepareSphReactionResidualInventory({device,history,allocate,controlBuffer}) {
+  const validate=()=>validateSphReactionResidualHistoryCandidate(history,device);
+  validate();
+  const passes=[];
+  let count=Math.max(history.capacity,history.beforeCapacity),previous=null;
+  do {
+    const first=previous===null,groups=Math.ceil(count/64);
+    if(groups>device.limits.maxComputeWorkgroupsPerDimension) {
+      throw new RangeError('Residual inventory reduction exceeds dispatch capacity');
+    }
+    const output=allocate('ulg-residual-inventory-reduction',groups*L.format.wordCount*16,128);
+    const params=allocate('ulg-residual-inventory-identities',48,64|8);
+    device.queue.writeBuffer(params,0,new Uint32Array([count,history.beforeCapacity,history.capacity,history.beforeBuffer?1:0,
+      history.beforeGeneration,history.beforeSeal,history.generation,history.seal,0,0,0,0]));
+    const pipeline=createCachedExplicitComputePipeline(device, sphReactionResidualInventoryPipelineDescriptor(first));
     const buffers=[first?history.beforeBuffer??history.buffer:previous,first?history.buffer:previous,output,controlBuffer,params];
-    const group=createCachedExplicitBindGroup(device,{layout:pipeline.bindGroupLayout,
+    const group=createCachedExplicitBindGroup(device,{label:'ulg-residual-inventory-bg',layout:pipeline.bindGroupLayout,
       entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))});
     passes.push({pipeline:pipeline.pipeline,group,groups});previous=output;count=groups;
   }while(count>1);

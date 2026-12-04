@@ -141,6 +141,7 @@ export function trackedMaterialPropertyPaths(properties = {}) {
     'molarMassKgPerMol',
     'atomsPerFormula',
     'conductionElectronDensityPerM3',
+    'electronicGapEv',
     'intrinsicColorSrgb',
     'conductorOpticalConstants',
     'gasElectronicAbsorptionCrossSection',

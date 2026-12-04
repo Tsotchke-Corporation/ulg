@@ -16,11 +16,14 @@ import {
   PHYSICAL_CONSTANTS,
   idealGasDensityKgPerM3
 } from '../materials/referenceMaterials.js';
-import { deriveElementProperties, elementMaterialClosure } from './elementClosures.js';
+import {
+  deriveElementProperties,
+  elementMaterialClosure,
+  group17HalogenOpticalClosure
+} from './elementClosures.js';
 import { latentHeatOfFusionJPerKg } from './phaseTransitions.js';
 import {
   SPHERE_OPTICAL_EFFICIENCY_MODEL,
-  spectralResponseToSrgb,
   waterVisibleSphereOpticalInputs
 } from './opticalClosure.js';
 import { atomicNumberDensity, debyeHeatCapacityJPerKgK, debyeTemperatureFromSoundSpeed, gasMixtureThermal } from './statisticalMechanics.js';
@@ -498,6 +501,11 @@ function formulaAtomicVolumes(atomCounts, options) {
     && homonuclearElement.outerPOrbitalEnergyEv < 0
     ? Math.abs(homonuclearElement.outerPOrbitalEnergyEv)
     : null;
+  const vdwOuterPSpinOrbitEv = isHomonuclearMolecularVdw
+    && Number.isFinite(homonuclearElement.outerPSpinOrbitSplittingEv)
+    && homonuclearElement.outerPSpinOrbitSplittingEv > 0
+    ? Number(homonuclearElement.outerPSpinOrbitSplittingEv)
+    : 0;
   const vdwValenceElectrons = isHomonuclearMolecularVdw
     ? (Number(homonuclearElement.valenceElectrons) || 0)
     : 0;
@@ -837,6 +845,7 @@ function formulaAtomicVolumes(atomCounts, options) {
     vdwMeltingPointK,
     vdwBoilingPointK,
     vdwOuterPBindingEv,
+    vdwOuterPSpinOrbitEv,
     vdwValenceElectrons,
     molecularLondonDispersionJ,
     isIonicCrystal,
@@ -975,9 +984,25 @@ export function deriveFormulaMaterialProperties({
     // products. Runtime band values come from reference-bank anchoring
     // (referenceBankAnchoring.js); pass options.deriveGasElectronicExcitation
     // to run the pure ΔSCF derivation here (tests, offline bank extension).
-    const gasExcitationEv = options?.deriveGasElectronicExcitation
+    let gasExcitationEv = options?.deriveGasElectronicExcitation
       ? gasVerticalExcitationEv(counts, geom)
       : null;
+    let nobleGasAtomicExcitation = false;
+    if (gasExcitationEv == null && atomsPerFormula === 1) {
+      const singleKey = Object.keys(counts)[0];
+      const numericZ = Number(singleKey);
+      const singleZ = Number.isInteger(numericZ) && numericZ >= 1 && numericZ <= 118
+        ? numericZ
+        : (singleKey ? zForSymbol(singleKey) : null);
+      if (singleZ != null) {
+        const elProps = deriveElementProperties(singleZ, options);
+        const firstExc = Number(elProps?.vdwGasProperties?.firstExcitationEv);
+        if (elProps?.bondingClass === 'noble-gas-vdw' && Number.isFinite(firstExc) && firstExc > 0) {
+          gasExcitationEv = firstExc;
+          nobleGasAtomicExcitation = true;
+        }
+      }
+    }
     return withPropertyProvenance({
       molarMassKgPerMol,
       atomsPerFormula,
@@ -1018,9 +1043,13 @@ export function deriveFormulaMaterialProperties({
         }),
         propertyProvenanceEntry({
           paths: ['gasElectronicExcitationEv', 'gasElectronicBandFwhmEv', 'gasElectronicOscillatorStrength'],
-          status: DS.PHYSICAL_LAW,
-          source: 'delta-scf-uhf-vertical-triplet-excitation',
-          method: 'UHF total-energy difference E(triplet)-E(singlet) at the breathing-mode-relaxed ground geometry; null unless derivation requested (reference-bank anchoring supplies runtime band values)'
+          status: nobleGasAtomicExcitation ? DS.DERIVED_FROM_LOWER_LEVEL : DS.PHYSICAL_LAW,
+          source: nobleGasAtomicExcitation
+            ? 'relativistic-atomic-dft-noble-gas-excitation'
+            : 'delta-scf-uhf-vertical-triplet-excitation',
+          method: nobleGasAtomicExcitation
+            ? 'closed-shell noble-gas first electronic excitation from relativistic PBE-KH atomic HOMO binding energy'
+            : 'UHF total-energy difference E(triplet)-E(singlet) at the breathing-mode-relaxed ground geometry; null unless derivation requested (reference-bank anchoring supplies runtime band values)'
         })
       ],
       notes: [`${key || resolvedFormula} gas closure is derived from formula mass and molecular statistical mechanics.`]
@@ -1097,27 +1126,12 @@ export function deriveFormulaMaterialProperties({
     && elementVolumes.vdwValenceElectrons === 7
     && elementVolumes.vdwOuterPBindingEv > 0
   ) {
-    // Single-bonded Group-17 halogen diatomics (F2, Cl2, Br2, I2, At2; 7 valence electrons)
-    // exhibit a bound-to-dissociative dipole-allowed pi* -> sigma* electronic absorption band
-    // centered at E_peak = 0.425 * |eps_p| (plus a higher-energy sigma -> sigma* UV continuum),
-    // where |eps_p| is the relativistic PBE Kohn-Sham outer p-shell binding energy.
-    // A true Gaussian band (rather than a high-pass step edge) naturally transmits both red and
-    // blue around I2's 526 nm green absorption peak (deep violet-purple) while yielding pale
-    // yellow F2, amber-yellow condensed Cl2, and reddish-brown Br2 via ULG's spectralResponseToSrgb.
-    const piSigmaPeakEv = 0.425 * elementVolumes.vdwOuterPBindingEv;
-    const bandSigmaEv = 0.40;
-    const bandOpticalDepth = 3.6;
-    const uvEdgeEv = piSigmaPeakEv + 1.35;
-    const uvWidthEv = 0.25;
-    const uvOpticalDepth = 3.0;
-    const srgb = spectralResponseToSrgb((nm) => {
-      const ePhotonEv = 1239.841984 / nm;
-      const dBand = (ePhotonEv - piSigmaPeakEv) / bandSigmaEv;
-      const tauBand = bandOpticalDepth * Math.exp(-(dBand * dBand));
-      const tauUv = uvOpticalDepth / (1 + Math.exp((uvEdgeEv - ePhotonEv) / uvWidthEv));
-      return Math.exp(-(tauBand + tauUv));
+    // Dogfood ULG's single-source-of-truth Group-17 π* -> σ* + spin-orbit continuum closure.
+    const halOpt = group17HalogenOpticalClosure({
+      outerPBindingEv: elementVolumes.vdwOuterPBindingEv,
+      spinOrbitSplittingEv: elementVolumes.vdwOuterPSpinOrbitEv
     });
-    diatomicPiSigmaColor = { color: [srgb.r, srgb.g, srgb.b], gapEv: piSigmaPeakEv };
+    diatomicPiSigmaColor = { color: halOpt.srgb, gapEv: halOpt.electronicGapEv };
   }
   const color = diatomicPiSigmaColor || homoLumoColor(geom) || {
     color: elementVolumes.conductionElectronDensityPerM3 > 0 ? [0.74, 0.74, 0.76] : [0.9, 0.92, 0.94],
@@ -1163,7 +1177,7 @@ export function deriveFormulaMaterialProperties({
       }),
       propertyProvenanceEntry({
         paths: [
-          'intrinsicColorSrgb',
+          ...(diatomicPiSigmaColor ? [] : ['intrinsicColorSrgb', ...(color.gapEv != null ? ['electronicGapEv'] : [])]),
           'phases.*.cpJPerKgK',
           'phases.*.densityKgPerM3',
           'phases.solid.debyeTemperatureK',
@@ -1178,6 +1192,14 @@ export function deriveFormulaMaterialProperties({
         source: 'generic-formula-electronic-structure+atomic-dft+statistical-mechanics',
         method: 'formula geometry/electronic energy or atomic DFT cohesion -> condensed EOS -> Debye/Lindemann phase model'
       }),
+      ...(diatomicPiSigmaColor ? [
+        propertyProvenanceEntry({
+          paths: ['intrinsicColorSrgb', 'electronicGapEv'],
+          status: DS.DERIVED_FROM_LOWER_LEVEL,
+          source: 'group17-pi-star-sigma-star+spin-orbit+cie-spectral',
+          method: 'relativistic PBE-KH+SO outer p-shell binding & <p_z|xi L.S|p_+> spin-orbit 2x2 secular closure -> Group-17 π*->σ* Gaussian + σ->σ* continuum -> CIE spectralResponseToSrgb'
+        })
+      ] : []),
       propertyProvenanceEntry({
         paths: ['phases.liquid.shearModulusPa', 'phases.gas.shearModulusPa'],
         status: DS.PHYSICAL_LAW,

@@ -63,7 +63,8 @@ export function prepareSchroederSpatialChainG2pGather({ device, publication,
       const p = createCachedExplicitComputePipeline(device, { code, entryPoint,
         cacheKey: `chain-g2p-v1-${entryPoint}-${sourceQuantities?.quantityLayout.recordWords ?? 0}`,
         bindings: types.map((type, binding) => computeBufferBinding(binding, type)) });
-      const group = createCachedExplicitBindGroup(device, { layout: p.bindGroupLayout,
+      const group = createCachedExplicitBindGroup(device, { label: `ulg-chain-g2p-${entryPoint}-bg`,
+        layout: p.bindGroupLayout,
         entries: resources.map((r, binding) => ({ binding, resource: { buffer: r.buffer ?? r } })) });
       const pass = encoder.beginComputePass(); pass.setPipeline(p.pipeline); pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(groups); pass.end();

@@ -113,3 +113,182 @@ test('chain step runtime aligns activeSourceCapacity/arena ownership with worker
   assert.match(workerSrc, /chainAdaptiveBaseDtS:\s*previousLane\?\.chainAdaptiveBaseDtS/);
   assert.match(workerSrc, /pendingChainStepCleanup/);
 });
+
+test('post-mechanics burst-blocked cleanup predicate and submit-burst state reject deadlocking authorities behaviorally', async () => {
+  const {
+    closeWorkerQueueSubmitBurst,
+    isWorkerQueueSubmitBurstOpen,
+    openWorkerQueueSubmitBurst
+  } = await import('../src/runtime/webgpuComputeLayout.js');
+  const {
+    hasMlsMpmPostMechanicsBurstBlockedCleanup,
+    isPostMechanicsAuthorityBurstBlockedCleanup
+  } = await import('../src/runtime/sph/sphMlsMpmPostMechanicsClosure.js');
+
+  const fakeDev = {
+    queue: {
+      submit() {},
+      writeBuffer() {},
+      onSubmittedWorkDone: () => Promise.resolve()
+    },
+    createCommandEncoder() { return { finish: () => ({}) }; },
+    createBuffer() { return { destroy() {} }; },
+    createBindGroup() { return {}; }
+  };
+  assert.equal(isWorkerQueueSubmitBurstOpen(fakeDev), false);
+  openWorkerQueueSubmitBurst(fakeDev);
+  assert.equal(isWorkerQueueSubmitBurstOpen(fakeDev), true);
+  closeWorkerQueueSubmitBurst(fakeDev);
+  assert.equal(isWorkerQueueSubmitBurstOpen(fakeDev), false);
+
+  // Clean / null authorities are safe for queue-ordered in-burst retirement.
+  assert.equal(hasMlsMpmPostMechanicsBurstBlockedCleanup(null), false);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup(null), false);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    ownedFamilies: [],
+    releasedFamilies: new Set(),
+    exactMassCapture: { selectionCleanup: null, motionCleanup: null, exchange: null, seals: [] }
+  }), false);
+
+  // Vapor-aerosol exchange MUST block mid-burst retirement even while cleanupCompletion is still null
+  // (cleanupCompletion is only populated later when exchange.release() runs inside retire).
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    ownedFamilies: [],
+    releasedFamilies: new Set(),
+    exactMassCapture: {
+      selectionCleanup: null,
+      motionCleanup: null,
+      exchange: { cleanupCompletion: null, release() {} },
+      seals: []
+    }
+  }), true);
+
+  // selectionCleanup, motionCleanup, and seal.sourceCleanupCompletion must each block mid-burst retirement.
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    exactMassCapture: { selectionCleanup: Promise.resolve(), motionCleanup: null, exchange: null, seals: [] }
+  }), true);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    exactMassCapture: { selectionCleanup: null, motionCleanup: Promise.resolve(), exchange: null, seals: [] }
+  }), true);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    exactMassCapture: {
+      selectionCleanup: null,
+      motionCleanup: null,
+      exchange: null,
+      seals: [{ sourceCleanupCompletion: () => Promise.resolve() }]
+    }
+  }), true);
+
+  // Unretired reaction-product family lacking queueOrderedRetainedOutputFinalConsumerCapability must block;
+  // once it carries the capability or is already in releasedFamilies, it no longer blocks.
+  const rxFamilyNoCap = { stage: 'reaction-product', output: {} };
+  const rxFamilyWithCap = { stage: 'reaction-product', output: { queueOrderedRetainedOutputFinalConsumerCapability: {} } };
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    ownedFamilies: [rxFamilyNoCap],
+    releasedFamilies: new Set(),
+    exactMassCapture: null
+  }), true);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    ownedFamilies: [rxFamilyNoCap],
+    releasedFamilies: new Set([rxFamilyNoCap]),
+    exactMassCapture: null
+  }), false);
+  assert.equal(isPostMechanicsAuthorityBurstBlockedCleanup({
+    ownedFamilies: [rxFamilyWithCap],
+    releasedFamilies: new Set(),
+    exactMassCapture: null
+  }), false);
+
+  // Local transport partial-failure retry: record 0 fails attempt 1 while record 1 retires cleanly;
+  // record 0 stays unretired & poisoned (never marked retired while arena is live), and attempt 2
+  // re-releases record 0 and destroys (never pools) it while skipping already-retired record 1.
+  const { retireLocalTransportRecords } = await import('../src/runtime/sph/schroederSpatialChainLocalTransportGpu.js');
+  const { canRetireSphExactMassContinuationInsideBurst } = await import('../src/runtime/sph/sphGpuBuffers.js');
+  assert.equal(canRetireSphExactMassContinuationInsideBurst(null), false);
+
+  let r0ReleaseCalls = 0;
+  let r0DestroyCalls = 0;
+  let r1ReleaseCalls = 0;
+  let r1DestroyCalls = 0;
+  const r0 = {
+    fineFieldCapacity: 64,
+    proposal: { released: false },
+    runtime: {
+      async releaseExecutionAfter(prop) {
+        r0ReleaseCalls += 1;
+        if (r0ReleaseCalls === 1) throw new Error('transient-release-failure');
+        prop.released = true;
+      },
+      destroy() { r0DestroyCalls += 1; return true; }
+    }
+  };
+  const r1 = {
+    fineFieldCapacity: 64,
+    proposal: { released: false },
+    runtime: {
+      async releaseExecutionAfter(prop) {
+        r1ReleaseCalls += 1;
+        prop.released = true;
+      },
+      destroy() { r1DestroyCalls += 1; return true; }
+    }
+  };
+  const fakePoolDev = {};
+  await assert.rejects(
+    () => retireLocalTransportRecords([r0, r1], { device: fakePoolDev, submitted: true, poolRuntimes: true, fence: Promise.resolve(true) }),
+    /transient-release-failure/
+  );
+  assert.equal(r0.retired, undefined, 'failed record 0 must NOT be marked retired while proposal is live');
+  assert.equal(r0.poisoned, true, 'failed record 0 must be marked poisoned so retry destroys instead of pooling');
+  assert.equal(r1.retired, true, 'healthy record 1 must still retire and pool on attempt 1');
+  assert.equal(r1DestroyCalls, 0, 'healthy pooled record 1 must not be destroyed');
+
+  const retryOk = await retireLocalTransportRecords([r0, r1], { device: fakePoolDev, submitted: true, poolRuntimes: true, fence: Promise.resolve(true) });
+  assert.equal(retryOk, true);
+  assert.equal(r0ReleaseCalls, 2, 'retry must re-run releaseExecutionAfter on record 0');
+  assert.equal(r0DestroyCalls, 1, 'poisoned record 0 must be destroyed on retry, never pooled');
+  assert.equal(r0.retired, true);
+  assert.equal(r1ReleaseCalls, 1, 'retry must skip already-retired record 1 (zero double-pooling)');
+
+  // Unreleased proposal after a non-throwing releaseExecutionAfter must poison and reject (never return true silently).
+  const stuckRecord = {
+    fineFieldCapacity: 64,
+    proposal: { released: false },
+    runtime: {
+      async releaseExecutionAfter() { /* leaves proposal.released === false */ },
+      destroy() { return true; }
+    }
+  };
+  await assert.rejects(
+    () => retireLocalTransportRecords([stuckRecord], { device: fakePoolDev, submitted: true, poolRuntimes: true, fence: Promise.resolve(true) }),
+    /proposal remained live/
+  );
+  assert.equal(stuckRecord.poisoned, true);
+  assert.equal(stuckRecord.retired, undefined);
+
+  // Pool-overflow destroy() returning false must propagate refusal and poison instead of marking retired.
+  const overflowPoolDev = {};
+  const fillRecords = Array.from({ length: 4 }, () => ({
+    fineFieldCapacity: 96,
+    proposal: { released: false },
+    runtime: {
+      async releaseExecutionAfter(prop) { prop.released = true; },
+      destroy() { return true; }
+    }
+  }));
+  await retireLocalTransportRecords(fillRecords, { device: overflowPoolDev, submitted: true, poolRuntimes: true, fence: Promise.resolve(true) });
+  const refusingOverflow = {
+    fineFieldCapacity: 96,
+    proposal: { released: false },
+    runtime: {
+      async releaseExecutionAfter(prop) { prop.released = true; },
+      destroy() { return false; }
+    }
+  };
+  await assert.rejects(
+    () => retireLocalTransportRecords([refusingOverflow], { device: overflowPoolDev, submitted: true, poolRuntimes: true, fence: Promise.resolve(true) }),
+    /refused destruction/
+  );
+  assert.equal(refusingOverflow.poisoned, true);
+  assert.equal(refusingOverflow.retired, undefined);
+});

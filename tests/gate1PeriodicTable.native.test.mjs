@@ -49,7 +49,7 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
       const { deriveElementBundleWebGpu } = await import('/src/runtime/material/periodicTableEngineWebGpu.js');
       const { validateMaterialPropertyBundle } = await import('/ulg-gpu-abi/src/materialFoundationAbi.js');
 
-      const probeZs = [1, 2, 6, 10, 11, 12, 14, 18, 26, 29, 46, 64, 79, 80, 92, 118];
+      const probeZs = [1, 2, 5, 6, 10, 11, 12, 14, 18, 26, 29, 46, 64, 79, 80, 92, 118];
       const rows = [];
       for (const Z of probeZs) {
         const res = await deriveElementBundleWebGpu(device, Z, {
@@ -100,7 +100,7 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
     assert.deepEqual(pageErrors, []);
     assert.equal(out.status, 'ok');
     assert.deepEqual(out.gpuErrors, []);
-    assert.equal(out.rows.length, 16);
+    assert.equal(out.rows.length, 17);
 
     for (const r of out.rows) {
       assert.equal(r.valid, true, `Bundle invalid for ${r.symbol}: ${r.errors}`);
@@ -117,6 +117,9 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
     assert.equal(byZ[2].isMetal, false, 'He must be insulating');
     assert.equal(byZ[10].isMetal, false, 'Ne must be insulating');
     assert.equal(byZ[18].isMetal, false, 'Ar must be insulating');
+    assert.equal(byZ[5].crystal, 'diamond', 'B (2p^1) selects covalent diamond network matching isAmbientMetalForZ(5) === false');
+    assert.equal(byZ[5].isMetal, false, 'B must be non-metallic semiconductor in live solveBulkCrystalWebGpu');
+    assert.ok(byZ[5].bandGapEv > 0.4, `B band gap=${byZ[5].bandGapEv}`);
     assert.equal(byZ[12].crystal, 'hcp', 'Mg selects hcp crystal');
     assert.equal(byZ[14].crystal, 'diamond', 'Si selects diamond crystal');
     assert.equal(byZ[26].crystal, 'bcc', 'Fe selects bcc crystal');

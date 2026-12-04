@@ -478,7 +478,59 @@ let liveTdks3dTelemetry = null;
 let liveTdks3dBusy = false;
 let livePhotonSession = null;     // 2D 128x128 Maxwell-ADE-FDTD Bulk Optical Cavity session
 let livePhotonTelemetry = null;
+let lastConvergedPhotonTelemetry = null;
+let photonSessionGen = 0;
 let livePhotonBusy = false;
+let lambdaCalTimer = null;
+
+function isConvergedPhotonTelemetry(tel) {
+  if (!tel || !Array.isArray(tel.channels) || tel.channels.length < 3) return false;
+  const step = Number(tel.stepIndex) || 0;
+  if (step < 320) return false;
+  // Require pulse wavepacket to have traversed both reflection & transmission flux planes:
+  // at step >= 320, at least 2 of the 3 RGB channels carry substantial integrated closure (R+T+A > 0.45),
+  // or by step >= 336 at least one channel exceeds 0.30 (high-n dielectrics before full exit).
+  let closedCount = 0;
+  let maxBal = 0;
+  for (let c = 0; c < 3; c += 1) {
+    const ch = tel.channels[c];
+    if (!(Number(ch?.fluxInc) > 1e-4)) continue;
+    const bal = (Number(ch?.reflectance) || 0) + (Number(ch?.transmittance) || 0) + (Number(ch?.absorption) || 0);
+    if (bal > maxBal) maxBal = bal;
+    if (bal > 0.45) closedCount += 1;
+  }
+  return closedCount >= 2 || (step >= 336 && maxBal > 0.30);
+}
+
+function photonTelemetryMatchesActiveProbe(tel) {
+  if (!tel || !Array.isArray(tel.channels) || tel.channels.length < 4) return Boolean(tel);
+  const wl = Number(tel.channels[3]?.wavelengthNm);
+  if (!Number.isFinite(wl)) return true;
+  return Math.abs(wl - Number(uiState.probeWavelengthNm)) <= 1.5;
+}
+
+function acceptConvergedPhotonTelemetry(tel) {
+  if (!isConvergedPhotonTelemetry(tel) || !photonTelemetryMatchesActiveProbe(tel)) return;
+  const prev = lastConvergedPhotonTelemetry;
+  const prevMatches = prev && photonTelemetryMatchesActiveProbe(prev);
+  if (!prevMatches || (Number(tel.stepIndex) || 0) >= (Number(prev.stepIndex) || 0)) {
+    lastConvergedPhotonTelemetry = tel;
+  }
+}
+
+function getDisplayPhotonTelemetry() {
+  const cachedValid = Boolean(lastConvergedPhotonTelemetry && photonTelemetryMatchesActiveProbe(lastConvergedPhotonTelemetry));
+  if (isConvergedPhotonTelemetry(livePhotonTelemetry) && photonTelemetryMatchesActiveProbe(livePhotonTelemetry)) {
+    if (cachedValid && (Number(lastConvergedPhotonTelemetry.stepIndex) || 0) > (Number(livePhotonTelemetry.stepIndex) || 0)) {
+      return lastConvergedPhotonTelemetry;
+    }
+    return livePhotonTelemetry;
+  }
+  if (cachedValid) {
+    return lastConvergedPhotonTelemetry;
+  }
+  return livePhotonTelemetry;
+}
 let liveTdseSession = null;       // 1D Symplectic Quantum Tunneling TDSE session
 let liveTdseTelemetry = null;
 let liveTdseBusy = false;
@@ -1224,8 +1276,9 @@ function renderBundleCard(bundle, decayChain = null) {
 function renderG7Card(bundle, g7) {
   const srgb = bundle.electromagnetic.opticalSrgb || [0.7, 0.75, 0.8];
   const cssRgb = srgbToCss(srgb);
-  const fdtdRgb = livePhotonTelemetry?.emergentReflectedSrgb
-    ? srgbToCss(livePhotonTelemetry.emergentReflectedSrgb)
+  const displayPhoton = getDisplayPhotonTelemetry();
+  const fdtdRgb = displayPhoton?.emergentReflectedSrgb
+    ? srgbToCss(displayPhoton.emergentReflectedSrgb)
     : null;
   let html = `<h3>Accuracy Tier &amp; G7 Advisory</h3>
     <div class="kv"><span>Status</span><span>${bundle.provenance.status} (scientificValidation: false)</span></div>
@@ -1777,11 +1830,16 @@ function getShellBufferForPhotonScene() {
 
 function initPhotonShellSessionForActiveSpecimen() {
   if (!gpuDevice) return;
+  photonSessionGen += 1;
+  const myGen = photonSessionGen;
+  if (lambdaCalTimer) { clearTimeout(lambdaCalTimer); lambdaCalTimer = null; }
+  livePhotonBusy = false;
   if (livePhotonSession) {
     try { livePhotonSession.destroy(); } catch {}
     livePhotonSession = null;
   }
   livePhotonTelemetry = null;
+  lastConvergedPhotonTelemetry = null;
   const em = getActiveElectromagnetic();
   if (!em) return;
   liveBlochSession = createQuantumBlochPhotonSession(em, { probeWavelengthNm: uiState.probeWavelengthNm });
@@ -1794,11 +1852,22 @@ function initPhotonShellSessionForActiveSpecimen() {
   livePhotonSession = createPhotonShellOpticsSessionWebGpu(gpuDevice, em, {
     probeWavelengthNm: uiState.probeWavelengthNm
   });
-  // Warm up 120 2D FDTD steps (5 batches of 24) so the oblique Gaussian photon wavepacket is visibly hitting the slab!
+  // Run one complete GPU Maxwell-ADE-FDTD pulse integration (14x24 = 336 steps for metals, 19x24 = 456 steps
+  // for dielectrics so transmitted wavepackets exit the slab sensor), capture the converged GPU readout on the
+  // FIFO queue, and immediately reset+warm to step 120 so live 3D animation starts cleanly at slab impact!
+  const calBatches = livePhotonSession.getParams()?.isMetal ? 14 : 19;
+  for (let w = 0; w < calBatches; w += 1) livePhotonSession.stepSync(24);
+  const calPromise = livePhotonSession.readTelemetry();
+  livePhotonSession.reset();
   for (let w = 0; w < 5; w += 1) livePhotonSession.stepSync(24);
-  livePhotonSession.readTelemetry().then((tel) => {
-    if (!tel) return;
-    livePhotonTelemetry = tel;
+  calPromise.then((tel) => {
+    if (!tel || myGen !== photonSessionGen) return;
+    acceptConvergedPhotonTelemetry(tel);
+    if (!lastConvergedPhotonTelemetry) lastConvergedPhotonTelemetry = tel;
+    if (!livePhotonTelemetry) livePhotonTelemetry = tel;
+    if (window.__ulgElementsLabState) {
+      window.__ulgElementsLabState.photonTelemetry = getDisplayPhotonTelemetry();
+    }
     const b = getActiveBundle();
     if (b) {
       registerPhotonShellOpticsClosureArtifact({
@@ -1807,6 +1876,7 @@ function initPhotonShellSessionForActiveSpecimen() {
         electromagnetic: em,
         telemetry: tel
       }).catch(() => {});
+      renderG7Card(b, activeSpecimenKind === 'element' ? currentElementRes?.g7Advisory : { hasReference: false, note: 'Backfed compound live Maxwell–FDTD optics.' });
     }
     if (currentTab === 'crystal') redrawCurrentTab();
   }).catch(() => {});
@@ -2912,8 +2982,47 @@ function renderSimControls() {
       for (let k = 0; k < 35; k += 1) liveBlochSession?.stepFs(0.08);
       liveTdks3dSession?.resetPulse({ nextProbeWavelengthNm: uiState.probeWavelengthNm, nextModeMono: true });
       liveTdks3dSession?.stepSync(34);
+      // Invalidate any in-flight reads & stale previous-wavelength converged cache immediately
+      photonSessionGen += 1;
+      const myGen = photonSessionGen;
+      livePhotonTelemetry = null;
+      lastConvergedPhotonTelemetry = null;
+      livePhotonBusy = false;
+      if (lambdaCalTimer) { clearTimeout(lambdaCalTimer); lambdaCalTimer = null; }
       livePhotonSession?.reset(null, { nextProbeWavelengthNm: uiState.probeWavelengthNm });
-      livePhotonSession?.stepSync(100);
+      for (let w = 0; w < 4; w += 1) livePhotonSession?.stepSync(24);
+      // Debounced GPU calibration for the new probe wavelength (fences off tickSimulationLoop reads & works paused!)
+      const targetWl = uiState.probeWavelengthNm;
+      lambdaCalTimer = setTimeout(() => {
+        lambdaCalTimer = null;
+        if (myGen !== photonSessionGen || !livePhotonSession) return;
+        photonSessionGen += 1;
+        const calGen = photonSessionGen;
+        livePhotonBusy = true;
+        const calBatches = livePhotonSession.getParams()?.isMetal ? 14 : 19;
+        livePhotonSession.reset(null, { nextProbeWavelengthNm: targetWl });
+        for (let w = 0; w < calBatches; w += 1) livePhotonSession.stepSync(24);
+        livePhotonSession.readTelemetry().then((tel) => {
+          if (calGen !== photonSessionGen) return;
+          if (tel) {
+            acceptConvergedPhotonTelemetry(tel);
+            if (!lastConvergedPhotonTelemetry) lastConvergedPhotonTelemetry = tel;
+            livePhotonTelemetry = tel;
+          }
+          if (livePhotonSession) {
+            livePhotonSession.reset(null, { nextProbeWavelengthNm: targetWl });
+            for (let w = 0; w < 4; w += 1) livePhotonSession.stepSync(24);
+          }
+          if (window.__ulgElementsLabState) {
+            window.__ulgElementsLabState.photonTelemetry = getDisplayPhotonTelemetry();
+          }
+          const b = getActiveBundle();
+          if (b) renderG7Card(b, activeSpecimenKind === 'element' ? currentElementRes?.g7Advisory : { hasReference: false, note: 'Backfed compound live Maxwell–FDTD optics.' });
+          if (currentTab === 'crystal') redrawCurrentTab();
+        }).catch(() => {}).finally(() => {
+          if (calGen === photonSessionGen) livePhotonBusy = false;
+        });
+      }, 140);
       // Do NOT call renderSimControls() mid-drag — preserve live slider DOM & pointer capture!
       redrawCurrentTab();
     });
@@ -2925,8 +3034,12 @@ function renderSimControls() {
         nextModeMono: uiState.photonModeMono
       });
       liveTdks3dSession?.stepSync(16);
+      photonSessionGen += 1;
+      livePhotonTelemetry = null;
+      livePhotonBusy = false;
+      if (lambdaCalTimer) { clearTimeout(lambdaCalTimer); lambdaCalTimer = null; }
       livePhotonSession?.reset(null, { nextProbeWavelengthNm: uiState.probeWavelengthNm });
-      livePhotonSession?.stepSync(60);
+      for (let w = 0; w < 3; w += 1) livePhotonSession?.stepSync(24);
       uiState.photonPlaying = true;
       renderSimControls();
       redrawCurrentTab();
@@ -3412,7 +3525,7 @@ function renderViewportSync() {
   } else if (currentTab === 'crystal') {
     const em = getActiveElectromagnetic();
     if (uiState.crystalViewMode === 'tdks-atom' && liveTdksPairCloud && liveBlochSession) {
-      const fdtdRgb = livePhotonTelemetry?.emergentReflectedSrgb;
+      const fdtdRgb = getDisplayPhotonTelemetry()?.emergentReflectedSrgb;
       const fdtdValid = Array.isArray(fdtdRgb) && (fdtdRgb[0] + fdtdRgb[1] + fdtdRgb[2] > 0.15);
       gpuRenderer.renderTdksPhotonCloudScene({
         pairCloud: liveTdksPairCloud,
@@ -3928,7 +4041,8 @@ function redrawCurrentTab() {
   } else if (currentTab === 'crystal') {
     const b = getActiveBundle();
     const em = getActiveElectromagnetic();
-    const tel = livePhotonTelemetry;
+    const tel = getDisplayPhotonTelemetry();
+    const liveWaveFs = livePhotonTelemetry?.simTimeFs ?? tel?.simTimeFs ?? 0;
     if (uiState.crystalViewMode === 'spin-llg' && b) {
       const st = liveSpinTelemetry;
       const ph = st?.magneticPhase || em?.magneticPhase || 'diamagnetic';
@@ -4026,7 +4140,7 @@ function redrawCurrentTab() {
           .map((o) => `${o.label} @ ${fmt(o.energyEv, 2)} eV`).join(' | ') || 'Drude Free-Electron Gas';
         setHud(
           `Live WebGPU 2D (128×128) Maxwell–ADE-FDTD Bulk Optical Cavity — ${b.materialKey}`,
-          `${tel.isMetal ? `Drude ω_p=${fmt(tel.plasmaEv, 2)} eV` : `Dielectric Gap=${fmt(b.electromagnetic.bandGapEv, 2)} eV`} · ${oscTxt} · t=${fmt(tel.simTimeFs, 2)} fs`
+          `${tel.isMetal ? `Drude ω_p=${fmt(tel.plasmaEv, 2)} eV` : `Dielectric Gap=${fmt(b.electromagnetic.bandGapEv, 2)} eV`} · ${oscTxt} · t=${fmt(liveWaveFs, 2)} fs`
         );
       }
       if (tel && chR && chG && chB) {
@@ -4498,8 +4612,14 @@ async function stepActiveSimulationOnce() {
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'photon-shell' && livePhotonSession) {
       uiState.photonPlaying = false;
-      const tel = await livePhotonSession.stepBatch(1, { readObs: true });
-      if (tel) livePhotonTelemetry = tel;
+      const myGen = photonSessionGen;
+      try {
+        const tel = await livePhotonSession.stepBatch(1, { readObs: true });
+        if (tel && myGen === photonSessionGen) {
+          livePhotonTelemetry = tel;
+          acceptConvergedPhotonTelemetry(tel);
+        }
+      } catch {}
       renderSimControls();
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'maxwell-3d') {
@@ -4651,30 +4771,35 @@ function tickSimulationLoop(nowMs) {
         }).catch(() => {}).finally(() => { liveTdks3dBusy = false; });
       }
     }
-    if (livePhotonSession) {
+    if (livePhotonSession && !livePhotonBusy) {
       simAccum.photon2d += 3.0 * spd;
       const nPh = Math.floor(simAccum.photon2d);
       if (nPh >= 1) {
         simAccum.photon2d -= nPh;
-        if (livePhotonSession.getStepIndex() >= 380) {
+        const resetAtSteps = livePhotonSession.getParams()?.isMetal ? 380 : 500;
+        if (livePhotonSession.getStepIndex() >= resetAtSteps) {
           livePhotonSession.reset(null, { nextProbeWavelengthNm: uiState.probeWavelengthNm });
           livePhotonSession.stepSync(24);
         } else {
           livePhotonSession.stepSync(Math.min(8, nPh));
         }
       }
-      if (!livePhotonBusy && frameCounter % 8 === 0) {
+      if (frameCounter % 8 === 0) {
+        const readGen = photonSessionGen;
         livePhotonBusy = true;
         livePhotonSession.readTelemetry({ nonBlocking: true }).then((tel) => {
-          if (!tel) return;
+          if (!tel || readGen !== photonSessionGen) return;
           livePhotonTelemetry = tel;
+          acceptConvergedPhotonTelemetry(tel);
           if (window.__ulgElementsLabState) {
-            window.__ulgElementsLabState.photonTelemetry = tel;
+            window.__ulgElementsLabState.photonTelemetry = getDisplayPhotonTelemetry();
           }
           const b = getActiveBundle();
           if (b) renderG7Card(b, activeSpecimenKind === 'element' ? currentElementRes?.g7Advisory : { hasReference: false, note: 'Backfed compound live Maxwell–FDTD optics.' });
           if (currentTab === 'crystal') redrawCurrentTab();
-        }).catch(() => {}).finally(() => { livePhotonBusy = false; });
+        }).catch(() => {}).finally(() => {
+          if (readGen === photonSessionGen) livePhotonBusy = false;
+        });
       }
     }
   }
@@ -5415,7 +5540,7 @@ function syncDebugState() {
       : null,
     atlasPolytopeCount: currentAtlas?.polytopeCount ?? 0,
     polytopeProbe: uiState.polytopeProbe,
-    photonTelemetry: livePhotonTelemetry,
+    photonTelemetry: getDisplayPhotonTelemetry(),
     tdks3dTelemetry: liveTdks3dTelemetry,
     spinTelemetry: liveSpinTelemetry,
     transportTelemetry: liveTransportTelemetry,
@@ -5592,8 +5717,17 @@ function syncDebugState() {
     getShareUrl: (opts = {}) => getShareableUrl(opts),
     stepPhotonFdtd: async (steps = 220) => {
       if (!livePhotonSession) return null;
-      const tel = await livePhotonSession.stepBatch(steps, { readObs: true });
-      if (tel) livePhotonTelemetry = tel;
+      const myGen = photonSessionGen;
+      let tel = null;
+      try {
+        tel = await livePhotonSession.stepBatch(steps, { readObs: true });
+      } catch {
+        return null;
+      }
+      if (tel && myGen === photonSessionGen) {
+        livePhotonTelemetry = tel;
+        acceptConvergedPhotonTelemetry(tel);
+      }
       redrawCurrentTab();
       syncDebugState();
       return tel;

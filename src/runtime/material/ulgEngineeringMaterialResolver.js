@@ -28,14 +28,16 @@
 
 import {
   ATOMIC_MASS_U,
-  symbolForZ,
-  valenceElectronCount,
-  zForSymbol
+  valenceElectronCount
 } from '../electronicStructure/periodicTable.js';
+import { describeChemicalFormula } from '../chemistry/formula.js';
 import {
   getCompoundBankRecord,
   getCompoundBundleFromAtlas,
   getElementRecordFromBank,
+  isOutOfRangeNumericFormulaToken,
+  isTwoUpperDiatomicFormula,
+  normalizeChemicalFormula,
   parseFormulaStoichiometry,
   resolveCanonicalMaterialElectromagnetics,
   resolveSolventThermodynamics
@@ -306,8 +308,8 @@ const RESOLVED_ENG_CACHE = new Map();
  * Resolve one pure Gate 1 element or Gate 2 compound constituent with reconciled DFT/bank values.
  */
 function resolveGate12Constituent(sym) {
-  const clean = String(sym || 'Fe').trim();
-  const z = zForSymbol(clean) || 0;
+  const clean = normalizeChemicalFormula(String(sym || 'Fe').trim()) || String(sym || 'Fe').trim();
+  const z = getElementRecordFromBank(clean)?.Z || 0;
   const isElement = z >= 1 && z <= 118;
   const dyn = resolveDynamicsMaterial(isElement ? z : clean);
   const elemRec = isElement ? getElementRecordFromBank(z) : null;
@@ -319,11 +321,19 @@ function resolveGate12Constituent(sym) {
   const em = atlas?.electromagnetic || null;
   const bankSolid = (isElement ? elemRec?.bank : compBank)?.phases?.find((p) => p?.name === 'solid') || null;
   const emc = resolveCanonicalMaterialElectromagnetics(isElement ? z : clean, { temperatureK: 298.15 });
+  const isMetalResolved = Boolean(emc.isMetal || dyn.isMetal);
   const pbr = isElement
-    ? resolveElementPbrOptics(z, { phase: 'solid', surfaceFinish: em?.isMetal ? 'machined' : 'crystal' })
+    ? resolveElementPbrOptics(z, { phase: 'solid', surfaceFinish: isMetalResolved ? 'machined' : 'crystal' })
     : resolveCompoundPbrOptics(clean, { phase: 'solid', surfaceFinish: 'crystal' });
 
-  const stoichInfo = isElement ? null : parseFormulaStoichiometry(clean);
+  const stoichFormula = compAtlas?.formula || compBank?.formula || dyn?.key || clean;
+  let stoichInfo = isElement ? null : parseFormulaStoichiometry(stoichFormula);
+  if (!isElement && (!stoichInfo || stoichInfo.totalAtoms === 0)) {
+    try {
+      const desc = describeChemicalFormula(stoichFormula);
+      if (desc?.formula) stoichInfo = parseFormulaStoichiometry(desc.formula);
+    } catch { /* fall through cleanly */ }
+  }
   const atomsPerConstituent = isElement ? 1 : Math.max(1, stoichInfo?.totalAtoms || 1);
   const molarMassKgMol = isElement
     ? (ATOMIC_MASS_U[z - 1] || z * 2.0) * 1e-3
@@ -359,7 +369,7 @@ function resolveGate12Constituent(sym) {
   );
 
   // Ambient volatile non-metal gases (T_boil < 260 K: H, He, N, O, F, Ne, Cl, Ar, Kr, Xe, Rn — zero Z-list!)
-  const isVolatileGasElem = isElement && !em?.isMetal && boilTempKEl < 260.0;
+  const isVolatileGasElem = isElement && !isMetalResolved && boilTempKEl < 260.0;
   const solidCpJKgK = isVolatileGasElem
     ? clamp((3.0 * R_GAS) / Math.max(0.001, molarMassKgMol), 450, 2500)
     : dyn.cpJKgK;
@@ -367,18 +377,19 @@ function resolveGate12Constituent(sym) {
   // Physical thermal conductivity: for metals use exact Wiedemann-Franz from Mott-Kasuya sigma + lattice phonon (~6 W/mK)
   // (avoiding stale zero/un-scattered values in pre-baked JSON!); for nonmetals use bank solid k.
   const bankK = positiveNum(bankSolid?.thermalConductivityWPerMK);
-  const wfK = em?.isMetal
+  const wfK = isMetalResolved
     ? clamp(LORENZ_NUMBER * emc.electricalConductivitySPerM * 298.15 + 6.5, 4.0, 420.0)
     : null;
-  const kWMK = em?.isMetal
+  const kWMK = isMetalResolved
     ? clamp(positiveNum(wfK, bankK, dyn.thermalCondWMK, 15.0), 4.0, 420.0)
     : clamp(positiveNum(bankK, dyn.thermalCondWMK, 8.0), 0.1, 450.0);
 
   // Debye temperature directly from upgraded Friedel EOS, Gate 1 atlas, or acoustic sound speed
-  let debyeTempK = positiveNum(friedel?.debyeTemperatureK, mech?.debyeTemperatureK);
+  const isReconciledStruct = Boolean(isElement && mech?.bulkDftVersion !== 2 && dyn.crystalStructure && dyn.crystalStructure !== mech?.crystalStructure);
+  let debyeTempK = positiveNum(friedel?.debyeTemperatureK, isReconciledStruct ? null : mech?.debyeTemperatureK);
   if (!debyeTempK) {
     const nAtomM3 = (rhoSolidEl / Math.max(0.001, molarMassKgMol / atomsPerConstituent)) * AVOGADRO;
-    const cSound = positiveNum(mech?.soundSpeedTransMPerS, dyn.bulkSoundSpeedMS * 0.62, 2200);
+    const cSound = positiveNum(isReconciledStruct ? null : mech?.soundSpeedTransMPerS, dyn.bulkSoundSpeedMS * 0.62, 2200);
     debyeTempK = clamp((HBAR_J_S / KB_J) * Math.cbrt(6.0 * Math.PI * Math.PI * nAtomM3) * cSound, 45, 2200);
   }
 
@@ -394,7 +405,7 @@ function resolveGate12Constituent(sym) {
     atomsPerConstituent,
     molarMassKgMol,
     valence: isElement ? Math.max(1, valenceElectronCount(z) || 1) : 4,
-    crystalStructure: String(friedel?.crystalStructure || mech?.crystalStructure || dyn.crystalStructure || 'condensed').toLowerCase(),
+    crystalStructure: String(friedel?.crystalStructure || (isReconciledStruct ? dyn.crystalStructure : (mech?.crystalStructure || dyn.crystalStructure)) || 'condensed').toLowerCase(),
     latticeConstantA: positiveNum(friedel?.latticeConstantA, mech?.latticeConstantA, 3.6),
     rhoSolid: rhoSolidEl,
     rhoLiquid: friedel ? rhoSolidEl * 0.91 : dyn.rhoLiquid,
@@ -417,8 +428,10 @@ function resolveGate12Constituent(sym) {
     relativePermeability: emc.relativePermeability,
     magneticPhase: emc.magneticPhase,
     curieOrNeelTempK: emc.curieOrNeelTempK,
-    isMetal: Boolean(em?.isMetal) || pbr.metallic >= 0.5,
-    bandGapEv: Number.isFinite(Number(em?.bandGapEv)) ? Number(em.bandGapEv) : (em?.isMetal ? 0 : 4.0),
+    isMetal: isMetalResolved,
+    bandGapEv: isMetalResolved
+      ? 0
+      : (Number.isFinite(Number(em?.bandGapEv)) && Number(em.bandGapEv) > 0 ? Number(em.bandGapEv) : 4.0),
     fermiEnergyEv: positiveNum(em?.fermiEnergyEv, 7.0),
     dosAtFermi: positiveNum(friedel?.dosAtFermiStatesPerEvAtom, em?.dosAtFermiStatesPerEvAtom, 0.8),
     dftUHubbardEv: positiveNum(em?.dftUHubbardEv, 0.0) || 0.0,
@@ -870,18 +883,46 @@ const RECIPE_ALIASES = Object.freeze({
 
 export function resolveUlgEngineeringMaterial(idOrRecipe) {
   const isObj = Boolean(idOrRecipe && typeof idOrRecipe === 'object' && idOrRecipe.composition);
-  const normKey = !isObj ? String(idOrRecipe || '').trim().toLowerCase() : '';
-  const aliasedId = !isObj ? (RECIPE_ALIASES[normKey] || idOrRecipe) : null;
+  const normalizedScalar = !isObj && typeof idOrRecipe === 'string' ? normalizeChemicalFormula(idOrRecipe) : '';
+  const isDegenerateScalar = !isObj && (
+    typeof idOrRecipe === 'number'
+      ? (!Number.isFinite(idOrRecipe) || Math.trunc(idOrRecipe) < 1 || Math.trunc(idOrRecipe) > 118)
+      : (typeof idOrRecipe === 'string' ? (!normalizedScalar || isOutOfRangeNumericFormulaToken(normalizedScalar)) : true)
+  );
+  const rawTrim = !isObj
+    ? (isDegenerateScalar
+      ? 'Fe'
+      : (typeof idOrRecipe === 'number' ? String(Math.trunc(idOrRecipe)) : String(idOrRecipe).trim()))
+    : '';
+  // Normalize Unicode subscripts & trailing state annotations (`Nb₃Sn` -> `Nb3Sn`, `UO₂` -> `UO2`,
+  // `Fe (solid)` -> `Fe`, `NI (gas)` -> `NI`) BEFORE alias/recipe matching while preserving genuine
+  // two-uppercase diatomic molecular formulas (`CO`, `HF`, `NO`, `CS`, `NI`) from element-recipe hijacking!
+  const cleanInput = !isObj ? (normalizeChemicalFormula(rawTrim) || rawTrim) : '';
+  const isTwoUpper = isTwoUpperDiatomicFormula(cleanInput);
+  const normKey = !isObj ? cleanInput.toLowerCase() : '';
+  const aliasedId = !isObj ? (!isTwoUpper ? (RECIPE_ALIASES[normKey] || cleanInput) : cleanInput) : null;
   const recipe = isObj
     ? idOrRecipe
-    : (ULG_ENGINEERING_RECIPES[aliasedId]
-      || ULG_ENGINEERING_RECIPES[Object.keys(ULG_ENGINEERING_RECIPES).find((k) => k.toLowerCase() === String(aliasedId || '').trim().toLowerCase())]
+    : (ULG_ENGINEERING_RECIPES[rawTrim]
+      || ULG_ENGINEERING_RECIPES[aliasedId]
+      || (!isTwoUpper
+        ? ULG_ENGINEERING_RECIPES[Object.keys(ULG_ENGINEERING_RECIPES).find((k) => k.toLowerCase() === String(aliasedId || '').trim().toLowerCase())]
+        : null)
       || null);
 
   if (!recipe) {
     // Fallback cleanly to single-constituent Gate 1-2 lookup with ALL upgraded Friedel/Mott fields overwritten!
-    const keyStr = String(idOrRecipe || 'Fe').trim();
-    const cacheKey = `raw:${keyStr.toLowerCase()}`;
+    // Preserve exact casing for genuine two-uppercase diatomic formulas (`CO`, `HF`, `NO`, `CS`) AND uncataloged compounds (`CaCO3` vs `caco3`)!
+    const keyStr = cleanInput || 'Fe';
+    const keyLower = keyStr.toLowerCase();
+    const keyIsTwoUpper = isTwoUpperDiatomicFormula(keyStr);
+    const isKnownFoldable = !keyIsTwoUpper && Boolean(
+      getElementRecordFromBank(keyStr)
+      || getCompoundBundleFromAtlas(keyStr)
+      || getCompoundBankRecord(keyStr)
+      || ['h2o', 'ch4', 'nh3', 'co2', 'h2so4'].includes(keyLower)
+    );
+    const cacheKey = isKnownFoldable ? `raw:${keyLower}` : `raw:${keyStr}`;
     if (RESOLVED_ENG_CACHE.has(cacheKey)) return RESOLVED_ENG_CACHE.get(cacheKey);
     const c = resolveGate12Constituent(keyStr);
     const slipCoeff = c.crystalStructure.includes('fcc') ? 0.0022
@@ -1172,11 +1213,14 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
         const pj = parts[j];
         const dZ = Math.abs((pi.c.Z || 26) - (pj.c.Z || 14));
         const dZEffSq = (dZ * dZ) / (1.0 + (dZ / 4.2) * (dZ / 4.2));
-        // Non-metal interstitial/precipitate solute vs open-d transition-metal pair (pure quantum-number classification!)
+        // Non-metal interstitial/precipitate solute, A15 d-p chain intermetallic (e.g. Nb3Sn 4d-5p resonant scattering),
+        // or open-d transition-metal pair — preserving dZEffSq dependence for general d-p solid solutions (e.g. Ni3Al)!
         const isInterstitialNonMetal = !pi.c.isMetal || !pj.c.isMetal;
+        const isA15DPChain = recipe.superconductorClass === 'a15-intermetallic'
+          && ((pi.c.isTransitionSolid && pj.c.pOcc > 0) || (pj.c.isTransitionSolid && pi.c.pOcc > 0));
         const isDMetalPair = pi.c.isTransitionSolid && pj.c.isTransitionSolid;
-        const kNord = isInterstitialNonMetal ? 1.5e-6 : (isDMetalPair ? 8.2e-7 : 2.1e-7);
-        deltaRhoNord += kNord * pi.x * pj.x * (isInterstitialNonMetal ? 4.5 : Math.max(1.0, dZEffSq));
+        const kNord = isInterstitialNonMetal ? 1.5e-6 : (isA15DPChain ? 1.35e-6 : (isDMetalPair ? 8.2e-7 : 2.1e-7));
+        deltaRhoNord += kNord * pi.x * pj.x * (isInterstitialNonMetal ? 4.5 : (isA15DPChain ? 4.2 : Math.max(1.0, dZEffSq)));
       }
     }
     const rhoAlloy = Math.max(1.5e-8, rhoBase + deltaRhoNord);
@@ -1412,7 +1456,7 @@ export function resolveUlgEngineeringMaterial(idOrRecipe) {
     schema: ULG_ENGINEERING_MATERIAL_SCHEMA,
     engineeringId: recipe.id,
     key: recipe.formula,
-    lookupKey: recipe.id.toLowerCase(),
+    lookupKey: String(recipe.id || recipe.formula || 'custom').toLowerCase(),
     formula: recipe.formula,
     name: recipe.name,
     family: parts.length === 1 ? (parts[0].c.isElement ? 'element' : 'compound') : 'engineering-alloy',

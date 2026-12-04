@@ -23,6 +23,7 @@ import {
   resolveThoriumMsrMaterials
 } from '../src/runtime/nuclear/thoriumMsrGpu.js';
 import {
+  FLIBE_DERIVED_EOS,
   ULG_UNIFIED_MATERIAL_BANK_SCHEMA,
   buildUnifiedMaterialClosureBank,
   getUnifiedMaterialRow
@@ -62,7 +63,8 @@ test('ULG Engineering & Unified Material Closure Bank: honest provenance, strict
   const flibe = getUnifiedMaterialRow('FLiBe');
   assert.equal(flibe.Tm, FLIBE_MELT_TEMP_K);
   assert.equal(flibe.Tb, FLIBE_BOIL_TEMP_K);
-  assert.equal(flibe.kTh, 1.10);
+  assert.equal(flibe.kTh, FLIBE_DERIVED_EOS.kThWMK);
+  assert.ok(flibe.kTh >= 0.95 && flibe.kTh <= 1.25, `FLiBe derived kTh out of physical ORNL range: ${flibe.kTh}`);
   assert.ok(getUnifiedMaterialRow('Cu').kTh > 350);
   assert.ok(getUnifiedMaterialRow('W').Tm > 3600);
   assert.ok(getUnifiedMaterialRow('Nb3Sn').TcSc > 17 && getUnifiedMaterialRow('REBCO').TcSc > 85);

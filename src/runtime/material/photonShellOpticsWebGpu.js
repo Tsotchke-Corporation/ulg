@@ -638,6 +638,7 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
   }
 
   function reset(nextElectromagnetic = null, { nextProbeWavelengthNm = null } = {}) {
+    if (destroyed) return;
     if (nextElectromagnetic || nextProbeWavelengthNm != null) {
       fdtdParams = buildOpticalFdtdParams(
         nextElectromagnetic || electromagnetic,
@@ -659,6 +660,7 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
   reset();
 
   function stepSync(numSteps = 4) {
+    if (destroyed) return;
     const count = Math.max(1, Math.min(MAX_BATCH, Math.trunc(numSteps)));
     for (let s = 0; s < count; s += 1) {
       writeUniform(stepUniformsPool[s], stepIndex + s);
@@ -687,23 +689,36 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
 
   async function readTelemetry({ nonBlocking = false } = {}) {
     if (destroyed) return null;
-    if (readPromise) {
+    while (readPromise) {
       if (nonBlocking) return null;
       try { await readPromise; } catch {}
       if (destroyed) return null;
     }
     const run = (async () => {
       if (destroyed) return null;
+      // Snapshot step index & optical params synchronously before GPU copy + async mapAsync
+      // so a subsequent reset() or stepSync() on the FIFO queue never mutates this readout's metadata!
+      const snapStepIndex = stepIndex;
+      const snapParams = fdtdParams;
       const enc = device.createCommandEncoder({ label: 'ulg-fdtd2d-read-obs' });
       enc.copyBufferToBuffer(obsAccumBuffer, 0, obsReadBuf, 0, obsBytes);
       device.queue.submit([enc.finish()]);
-      await obsReadBuf.mapAsync(GPU_BUF.MAP_READ);
+      try {
+        await obsReadBuf.mapAsync(GPU_BUF.MAP_READ);
+      } catch (err) {
+        if (destroyed || err?.name === 'AbortError') return null;
+        throw err;
+      }
       if (destroyed) {
         try { obsReadBuf.unmap(); } catch {}
         return null;
       }
-      const raw = new Float32Array(obsReadBuf.getMappedRange().slice(0, obsBytes));
-      obsReadBuf.unmap();
+      let raw;
+      try {
+        raw = new Float32Array(obsReadBuf.getMappedRange().slice(0, obsBytes));
+      } finally {
+        try { obsReadBuf.unmap(); } catch {}
+      }
 
       const channels = [];
       for (let c = 0; c < FDTD_NUM_CHANNELS; c += 1) {
@@ -723,9 +738,9 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
         const absorption = hasInc ? Math.max(0, Math.min(1.1, fluxAbs / fluxInc)) : 0;
 
         // 1. Live 2D spatial wavevector compression refractive index n_phase = k_slab / k_vac!
-        const kVacCell = fdtdParams.omegaDtChannels[c] / FDTD_COURANT;
+        const kVacCell = snapParams.omegaDtChannels[c] / FDTD_COURANT;
         let nPhaseFdtd = null;
-        if (!fdtdParams.isMetal && slabE2 > 1e-3 && slabGrad2 > 1e-6 && kVacCell > 1e-5) {
+        if (!snapParams.isMetal && slabE2 > 1e-3 && slabGrad2 > 1e-6 && kVacCell > 1e-5) {
           const kSlabCell = Math.asin(Math.min(0.99, Math.sqrt(slabGrad2 / slabE2)));
           const nRaw = kSlabCell / kVacCell;
           if (Number.isFinite(nRaw) && nRaw >= 0.95 && nRaw <= 5.5) nPhaseFdtd = nRaw;
@@ -733,7 +748,7 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
         // 2. Live Snell's Law refraction index n_snell = sin(theta_i) / sin(theta_t) from 2D Poynting angle!
         let nSnellFdtd = null;
         let refractAngleDeg = null;
-        if (!fdtdParams.isMetal && slabSx > 1e-3) {
+        if (!snapParams.isMetal && slabSx > 1e-3) {
           const thetaT = Math.atan2(Math.abs(slabSy), slabSx);
           refractAngleDeg = (thetaT * 180) / Math.PI;
           if (thetaT > 0.04) {
@@ -742,10 +757,10 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
           }
         }
 
-        const analytic = evaluateFdtdAnalyticDispersion(fdtdParams, fdtdParams.wavelengthsNm[c]);
+        const analytic = evaluateFdtdAnalyticDispersion(snapParams, snapParams.wavelengthsNm[c]);
         channels.push(Object.freeze({
-          wavelengthNm: fdtdParams.wavelengthsNm[c],
-          photonEv: HC_EV_NM / fdtdParams.wavelengthsNm[c],
+          wavelengthNm: snapParams.wavelengthsNm[c],
+          photonEv: HC_EV_NM / snapParams.wavelengthsNm[c],
           fluxInc,
           fluxRef,
           fluxTr,
@@ -771,12 +786,12 @@ export function createPhotonShellOpticsSessionWebGpu(device, electromagnetic = {
 
       return Object.freeze({
         schema: ULG_PHOTON_SHELL_OPTICS_SCHEMA,
-        stepIndex,
-        simTimeFs: stepIndex * FDTD_DT_S * 1e15,
-        isMetal: fdtdParams.isMetal,
-        plasmaEv: fdtdParams.plasmaEv,
-        drudeGammaEv: fdtdParams.drudeGammaEv,
-        oscillators: fdtdParams.oscillators,
+        stepIndex: snapStepIndex,
+        simTimeFs: snapStepIndex * FDTD_DT_S * 1e15,
+        isMetal: snapParams.isMetal,
+        plasmaEv: snapParams.plasmaEv,
+        drudeGammaEv: snapParams.drudeGammaEv,
+        oscillators: snapParams.oscillators,
         channels: Object.freeze(channels),
         emergentReflectedSrgb: Object.freeze(emergentReflectedSrgb),
         analyticReflectedSrgb: Object.freeze([

@@ -40,22 +40,29 @@ const R_GAS = 8.314462618; // J/(mol K)
  * physical (iron stiffer than ice stiffer than water). Returns { pressurePa, soundSpeedMPerS }.
  */
 export function createPhaseAwareEos(materialProperties, { soundSpeedScale = 1, cflMaxSoundSpeedMPerS = 0, minGasSoundSpeedMPerS = 0 } = {}) {
-  const phaseScale = (cReal) => (cflMaxSoundSpeedMPerS > 0
-    ? (cReal > 0 ? Math.min(1, cflMaxSoundSpeedMPerS / cReal) : 1)
-    : soundSpeedScale);
+  const safeScale = Number.isFinite(soundSpeedScale) && soundSpeedScale > 0 ? soundSpeedScale : 0;
+  const safeCflMax = Number.isFinite(cflMaxSoundSpeedMPerS) && cflMaxSoundSpeedMPerS > 0 ? cflMaxSoundSpeedMPerS : 0;
+  const safeMinGasC = Number.isFinite(minGasSoundSpeedMPerS) && minGasSoundSpeedMPerS > 0 ? minGasSoundSpeedMPerS : 0;
+  const phaseScale = (cReal) => {
+    if (safeCflMax > 0) {
+      return (cReal > 0 && Number.isFinite(cReal)) ? Math.min(1, safeCflMax / cReal) : 1;
+    }
+    return safeScale;
+  };
   return function phaseAwareEos({ density, specificInternalEnergyJPerKg, particle }) {
     const props = materialProperties[particle?.material];
-    if (!props) return { pressurePa: 0, soundSpeedMPerS: 0 };
+    if (!props || !(density > 0) || !Number.isFinite(density)) return { pressurePa: 0, soundSpeedMPerS: 0 };
     const phase = stablePhaseFromSpecificEnergy(props, specificInternalEnergyJPerKg) || 'liquid';
     const ph = props.phases.find((p) => p.name === phase) || props.phases[0];
-    const rho0 = Number.isFinite(ph.densityKgPerM3) ? ph.densityKgPerM3 : density;
+    const rho0 = Number.isFinite(ph.densityKgPerM3) && ph.densityKgPerM3 > 0 ? ph.densityKgPerM3 : density;
     if (phase === 'gas') {
       const eq = cachedParticleEquilibriumFromSpecificEnergy(props, particle, specificInternalEnergyJPerKg);
-      const Rspecific = R_GAS / props.molarMassKgPerMol;
-      const cp = ph.cpJPerKgK;
+      const Rspecific = R_GAS / Math.max(Number(props.molarMassKgPerMol) || 0.018, 1e-6);
+      const cp = Number.isFinite(Number(ph.cpJPerKgK)) ? Number(ph.cpJPerKgK) : 0;
       const gamma = cp > Rspecific ? cp / (cp - Rspecific) : 1.33; // cp/cv, cv = cp - R/M
-      const cReal = Math.sqrt(Math.max(gamma * Rspecific * eq.temperatureK, 0));
-      const c = Math.max(cReal * phaseScale(cReal), minGasSoundSpeedMPerS);
+      const tGas = Number.isFinite(Number(eq?.temperatureK)) ? Math.max(Number(eq.temperatureK), 0) : 0;
+      const cReal = Math.sqrt(Math.max(gamma * Rspecific * tGas, 0));
+      const c = Math.max(cReal * phaseScale(cReal), safeMinGasC);
       // Drives liquid-packed steam to expand toward the gas rest density.
       // Capped near the rest density so condensed-packed vapor pushes at a
       // bounded, saturation-like pressure instead of c^2*(rho_liquid - rho0).
@@ -63,21 +70,28 @@ export function createPhaseAwareEos(materialProperties, { soundSpeedScale = 1, c
       return { pressurePa: Math.max(0, c * c * (effectiveDensity - rho0)), soundSpeedMPerS: c };
     }
     // Condensed: sound speed from the bulk modulus.
-    const cReal = ph.bulkModulusPa ? Math.sqrt(ph.bulkModulusPa / rho0) : 0;
-    const c = cReal * phaseScale(cReal);
+    const cReal = Number.isFinite(ph.bulkModulusPa) && ph.bulkModulusPa > 0 ? Math.sqrt(ph.bulkModulusPa / rho0) : 0;
+    const scale = phaseScale(cReal);
+    const c = cReal * scale;
     const ratio = density / Math.max(rho0, 1e-9);
     const bulk = (rho0 * c * c) / TAIT_EXPONENT;
     // Vaporization-plateau partial pressure: the gas fraction pushes at
-    // saturation scale so the mixture inflates gradually (GPU P2G parity).
+    // saturation scale, scaled continuously by `vapScale^2` using
+    // `cVapRef = max(cReal, cGasAtBoil)` so P_vap / K stays invariant under
+    // acoustic-CFL scaling with zero discontinuity at K = 0 vs K = 0+.
     const eqForFractions = cachedParticleEquilibriumFromSpecificEnergy(props, particle, specificInternalEnergyJPerKg);
     const gasFraction = Math.min(Math.max(eqForFractions?.phaseFractions?.gas ?? 0, 0), 1);
+    const Rspecific = R_GAS / Math.max(Number(props.molarMassKgPerMol) || 0.018, 1e-6);
+    const tLocal = Number.isFinite(Number(eqForFractions?.temperatureK)) ? Math.max(Number(eqForFractions.temperatureK), 1) : 300;
+    const cGasAtBoil = Math.sqrt(1.33 * Rspecific * tLocal);
+    const vapScale = phaseScale(Math.max(cReal, cGasAtBoil));
     // Physical cavitation floor (P_gauge >= 0): a free liquid cannot sustain
     // bulk-scale negative tension — it cavitates rather than exerting
     // artificial cohesive glue that drives MLS-MPM tensile pairing ("gnocchi"
     // clumping). Volume preservation comes from positive compressive Tait
     // pressure and the implicit divergence-free pressure projection.
-    const pressurePa = Math.max(bulk * (ratio ** TAIT_EXPONENT - 1), 0)
-      + gasFraction * 101325;
+    const tait = bulk > 0 ? Math.max(bulk * (Math.min(ratio, 1e6) ** TAIT_EXPONENT - 1), 0) : 0;
+    const pressurePa = tait + gasFraction * 101325 * vapScale * vapScale;
     return { pressurePa, soundSpeedMPerS: c };
   };
 }

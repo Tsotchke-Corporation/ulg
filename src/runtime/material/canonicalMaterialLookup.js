@@ -26,9 +26,15 @@ import {
   resolveSolventIor
 } from './materialPbrOpticsBridge.js';
 import { spectralResponseToSrgb } from './opticalClosure.js';
-import { evaluateFriedelSolidEquilibriumForZ } from '../electronicStructure/periodicBulkDftWebGpu.js';
+import {
+  evaluateFriedelSolidEquilibriumForZ,
+  extractAtomDescriptorsForBulk,
+  isAmbientMetalForZ,
+  resolveSolidMetallicState
+} from '../electronicStructure/periodicBulkDftWebGpu.js';
 import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
 import {
+  computeConductionElectronCount,
   deriveGroundStateMagneticOrderForZ,
   deriveMetallicTransportAndScClosure
 } from './electromagneticClosureWebGpu.js';
@@ -52,12 +58,56 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 }
 
+function unwrapMatchingOuterParens(tok) {
+  let s = tok;
+  while (s.length >= 2 && s[0] === '(' && s[s.length - 1] === ')') {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length - 1; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0) {
+        wrapsAll = false;
+        break;
+      }
+    }
+    if (!wrapsAll || depth !== 1) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+const NUMERIC_LITERAL_RE = /^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+)$/;
+
 export function normalizeChemicalFormula(raw) {
-  if (!raw) return '';
-  const ascii = String(raw).replace(/[₀-₉]/g, (ch) => SUBSCRIPT_MAP[ch] || ch).trim();
-  // Strip trailing annotations like " / C-H-O" or " · Mg2SiO4" when picking primary formula
-  const firstToken = ascii.split(/[\s/·,+()]+/)[0] || ascii;
-  return firstToken.trim();
+  if (typeof raw !== 'string') {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return String(Math.trunc(raw));
+    return '';
+  }
+  let ascii = raw.replace(/[₀-₉]/g, (ch) => SUBSCRIPT_MAP[ch] || ch).trim();
+  if (!ascii) return '';
+  // Iteratively strip empty paren groups (`()`, `(   )`, `(( ))`, `()()`, `( ) / H2O`) without
+  // disturbing balanced chemical groups (`(NH4)2SO4`, `Ca(OH)2`) or unbalanced `((H2O)`.
+  while (/\(\s*\)/.test(ascii)) ascii = ascii.replace(/\(\s*\)/g, ' ');
+  ascii = ascii.trim();
+  if (!ascii) return '';
+  const unwrapped = unwrapMatchingOuterParens(ascii).trim();
+  if (!unwrapped) return '';
+  // Split on whitespace/slash/middle-dot/comma BEFORE `+` so signed/scientific numeric literals
+  // (`1e+5`, `+26`, `1.5e+2`) stay intact for `isOutOfRangeNumericFormulaToken`, while chemical
+  // sums (`Fe+H2O`, `Na+`) still extract their leading formula cleanly.
+  const prePlus = unwrapMatchingOuterParens(unwrapped.split(/[\s/·,]+/).find(Boolean) || '').trim();
+  if (!prePlus) return '';
+  if (NUMERIC_LITERAL_RE.test(prePlus)) return prePlus;
+  const firstToken = prePlus.split('+').find(Boolean) || '';
+  return unwrapMatchingOuterParens(firstToken).trim();
+}
+
+export function isOutOfRangeNumericFormulaToken(norm) {
+  if (typeof norm !== 'string' || !norm || !NUMERIC_LITERAL_RE.test(norm)) return false;
+  if (!/^\d+$/.test(norm)) return true;
+  const z = Math.trunc(Number(norm));
+  return z < 1 || z > 118;
 }
 
 // Index elements & compounds once at module load
@@ -69,6 +119,21 @@ for (const rec of (elementsBank?.records || [])) {
     ELEMENTS_BY_Z.set(z, rec);
     if (rec.symbol) ELEMENTS_BY_SYMBOL.set(String(rec.symbol).toLowerCase(), rec);
   }
+}
+
+/**
+ * Return true strictly for genuine two-uppercase diatomic molecular formulas whose BOTH
+ * letters are valid single-letter chemical elements (e.g. `CO`, `HF`, `NO`, `CS`, `NI`,
+ * `BN`, `CN`, `SI`, `CU`, `OS`, `PB`, `SN`). All-caps element symbols like `FE`, `AL`,
+ * `TI`, `MG`, `NA`, `LI`, `HE` return `false` so they resolve cleanly as elements!
+ */
+export function isTwoUpperDiatomicFormula(raw) {
+  const s = String(raw || '').trim();
+  if (s.length !== 2 || !/^[A-Z]{2}$/.test(s)) return false;
+  return Boolean(
+    ELEMENTS_BY_SYMBOL.has(s[0].toLowerCase())
+    && ELEMENTS_BY_SYMBOL.has(s[1].toLowerCase())
+  );
 }
 
 const ATLAS_ELEMENTS_BY_Z = new Map();
@@ -110,7 +175,14 @@ export function getCompoundBankRecord(formula) {
   if (raw && COMPOUNDS_BANK_BY_KEY.has(raw)) return COMPOUNDS_BANK_BY_KEY.get(raw);
   const norm = normalizeChemicalFormula(formula).toLowerCase();
   if (!norm) return null;
-  return COMPOUNDS_BANK_BY_KEY.get(norm) || null;
+  if (COMPOUNDS_BANK_BY_KEY.has(norm)) return COMPOUNDS_BANK_BY_KEY.get(norm);
+  // Map Hill/atlas `materialKey` aliases (`HONa` -> `NaOH`, `O3Fe2` -> `Fe2O3`, `H3N` -> `NH3`) cleanly!
+  const atlasAliasFormula = ATLAS_COMPOUNDS_BY_KEY.get(norm)?.formula;
+  if (atlasAliasFormula) {
+    const aliasLow = String(atlasAliasFormula).trim().toLowerCase();
+    if (COMPOUNDS_BANK_BY_KEY.has(aliasLow)) return COMPOUNDS_BANK_BY_KEY.get(aliasLow);
+  }
+  return null;
 }
 
 /**
@@ -154,13 +226,17 @@ export function getCompoundPolytopeAtlas(formula, { materialIndex = 0 } = {}) {
  * Look up a Gate 1 element record merging `foundation-polytope-atlas.json` and `elements.json`.
  */
 export function getElementRecordFromBank(zOrSymbol) {
-  let z = Math.trunc(Number(zOrSymbol));
-  if (!(z >= 1 && z <= 118) && typeof zOrSymbol === 'string') {
+  let z = 0;
+  if (typeof zOrSymbol === 'number' && Number.isFinite(zOrSymbol)) {
+    z = Math.trunc(zOrSymbol);
+  } else if (typeof zOrSymbol === 'string') {
     const clean = zOrSymbol.trim();
-    // Exact chemical casing distinguishes compounds like `CO` (carbon monoxide) & `NO` (nitric oxide)
-    // from elements `Co` (Cobalt, Z=27) & `No` (Nobelium, Z=102)!
-    const hasTwoUpper = clean.length >= 2 && /[A-Z]/.test(clean[0]) && /[A-Z]/.test(clean[1]);
-    if (!hasTwoUpper) {
+    if (/^\d+$/.test(clean)) {
+      z = Math.trunc(Number(clean));
+    } else if (clean && !isTwoUpperDiatomicFormula(clean)) {
+      // Genuine two-uppercase diatomic molecular formulas (`CO`, `HF`, `NO`, `CS`, `NI`) stay
+      // compounds rather than matching elements `Co`, `Hf`, `No`, `Cs`, `Ni`, while non-diatomic
+      // all-caps symbols (`FE`, `AL`, `TI`, `MG`) resolve cleanly to their elements!
       z = zForSymbol(clean) || ELEMENTS_BY_SYMBOL.get(clean.toLowerCase())?.atomicNumber || 0;
     }
   }
@@ -179,17 +255,41 @@ export function getElementRecordFromBank(zOrSymbol) {
  */
 export function parseFormulaStoichiometry(formula) {
   const clean = normalizeChemicalFormula(formula);
-  const counts = {};
+  const stack = [{}];
+  const tokenRe = /([A-Z][a-z]?)(\d*)|(\()|(\))(\d*)/g;
+  let m;
+  while ((m = tokenRe.exec(clean)) !== null) {
+    if (m[1]) {
+      const sym = m[1];
+      const n = m[2] ? Math.max(1, parseInt(m[2], 10)) : 1;
+      if (zForSymbol(sym)) {
+        const top = stack[stack.length - 1];
+        top[sym] = (top[sym] || 0) + n;
+      }
+    } else if (m[3]) {
+      stack.push({});
+    } else if (m[4]) {
+      const mult = m[5] ? Math.max(1, parseInt(m[5], 10)) : 1;
+      const group = stack.length > 1 ? stack.pop() : {};
+      const top = stack[stack.length - 1];
+      for (const [sym, cnt] of Object.entries(group)) {
+        top[sym] = (top[sym] || 0) + cnt * mult;
+      }
+    }
+  }
+  while (stack.length > 1) {
+    const group = stack.pop();
+    const top = stack[stack.length - 1];
+    for (const [sym, cnt] of Object.entries(group)) {
+      top[sym] = (top[sym] || 0) + cnt;
+    }
+  }
+  const counts = stack[0];
   let totalAtoms = 0;
   let molarMassU = 0;
-  const re = /([A-Z][a-z]?)(\d*)/g;
-  let m;
-  while ((m = re.exec(clean)) !== null) {
-    const sym = m[1];
-    const n = m[2] ? Math.max(1, parseInt(m[2], 10)) : 1;
+  for (const [sym, n] of Object.entries(counts)) {
     const z = zForSymbol(sym);
     if (!z) continue;
-    counts[sym] = (counts[sym] || 0) + n;
     totalAtoms += n;
     molarMassU += (ATOMIC_MASS_U[z - 1] || (z * 2.0)) * n;
   }
@@ -441,37 +541,76 @@ export function resolveSolventThermodynamics(formula = 'H2O', tempK = 288, press
  * `elements.json`, `materialPbrOpticsBridge.js`) — retiring ad-hoc 4-bucket lookup tables!
  */
 export function resolveCanonicalMaterialThermalOptics(sample = {}) {
-  const rawFormula = String(sample?.formula || '').trim();
-  const cleanFormula = normalizeChemicalFormula(rawFormula);
-  const compAtlas = getCompoundBundleFromAtlas(cleanFormula);
-  const compBank = COMPOUNDS_BANK_BY_KEY.get(cleanFormula.toLowerCase()) || null;
-  const primaryZ = Math.trunc(Number(sample?.primaryZ || 0));
-  const elemRec = primaryZ >= 1 && primaryZ <= 118 ? getElementRecordFromBank(primaryZ) : null;
+  const rawFormulaIn = sample?.formula;
+  const rawFormulaCandidate = typeof rawFormulaIn === 'string'
+    ? rawFormulaIn.trim()
+    : (typeof rawFormulaIn === 'number' && Number.isFinite(rawFormulaIn) && Math.trunc(rawFormulaIn) >= 1 && Math.trunc(rawFormulaIn) <= 118
+      ? String(Math.trunc(rawFormulaIn))
+      : '');
+  const normalizedCandidate = rawFormulaCandidate ? normalizeChemicalFormula(rawFormulaCandidate) : '';
+  const cleanFormula = (normalizedCandidate && !isOutOfRangeNumericFormulaToken(normalizedCandidate))
+    ? normalizedCandidate
+    : '';
+  const rawFormula = cleanFormula ? rawFormulaCandidate : '';
+  const isTwoUpperClean = isTwoUpperDiatomicFormula(cleanFormula);
+  const rawPrimaryZ = sample?.primaryZ;
+  const primaryZ = (
+    (typeof rawPrimaryZ === 'number' && Number.isFinite(rawPrimaryZ))
+    || (typeof rawPrimaryZ === 'string' && /^\d+$/.test(rawPrimaryZ.trim()))
+  ) ? Math.trunc(Number(rawPrimaryZ)) : 0;
+  const formulaElemRec = (!isTwoUpperClean && cleanFormula) ? getElementRecordFromBank(cleanFormula) : null;
+  const elemRec = formulaElemRec
+    || (primaryZ >= 1 && primaryZ <= 118 ? getElementRecordFromBank(primaryZ) : null);
+  const isElementSample = Boolean(
+    elemRec
+    && !isTwoUpperClean
+    && (
+      Boolean(formulaElemRec)
+      || !cleanFormula
+      || cleanFormula.toLowerCase() === String(elemRec.symbol || '').toLowerCase()
+    )
+  );
+  // Never fall back to elemental metal properties for explicit non-element compounds (e.g. CO, MgSO4, FeTiO3, Ca(OH)2)!
+  const effectiveElemRec = isElementSample ? elemRec : null;
+  const compAtlas = isElementSample ? null : getCompoundBundleFromAtlas(cleanFormula);
+  const compBank = isElementSample ? null : getCompoundBankRecord(cleanFormula);
 
   const pbr = compAtlas
     ? resolveCompoundPbrOptics(cleanFormula, { bundle: compAtlas })
-    : (elemRec ? resolveElementPbrOptics(primaryZ) : resolveCompoundPbrOptics('SiO2'));
+    : (effectiveElemRec
+      ? resolveElementPbrOptics(effectiveElemRec.Z)
+      : resolveCompoundPbrOptics(cleanFormula || 'SiO2'));
 
-  const thermo = compAtlas?.thermodynamic || elemRec?.atlas?.thermodynamic || null;
-  const mech = compAtlas?.mechanical || elemRec?.atlas?.mechanical || null;
-  const em = compAtlas?.electromagnetic || elemRec?.atlas?.electromagnetic || null;
+  const thermo = compAtlas?.thermodynamic || effectiveElemRec?.atlas?.thermodynamic || null;
+  const mech = compAtlas?.mechanical || effectiveElemRec?.atlas?.mechanical || null;
+  const em = compAtlas?.electromagnetic || effectiveElemRec?.atlas?.electromagnetic || null;
   const bankSolid = compBank?.phases?.find((p) => p?.name === 'solid')
-    || elemRec?.bank?.phases?.find((p) => p?.name === 'solid')
+    || (!compAtlas ? effectiveElemRec?.bank?.phases?.find((p) => p?.name === 'solid') : null)
     || null;
   const bankMelt = compBank?.transitions?.find((t) => t?.name === 'melting')
-    || elemRec?.bank?.transitions?.find((t) => t?.name === 'melting')
+    || (!compAtlas ? effectiveElemRec?.bank?.transitions?.find((t) => t?.name === 'melting') : null)
     || null;
   const bankBoil = compBank?.transitions?.find((t) => t?.name === 'boiling')
-    || elemRec?.bank?.transitions?.find((t) => t?.name === 'boiling')
+    || (!compAtlas ? effectiveElemRec?.bank?.transitions?.find((t) => t?.name === 'boiling') : null)
     || null;
 
-  const isMetal = Boolean(em?.isMetal) || pbr.metallic >= 0.55;
+  const isStaleAtlasElem = Boolean(!compAtlas && effectiveElemRec && effectiveElemRec.atlas?.mechanical?.bulkDftVersion !== 2);
+  const friedelElem = isStaleAtlasElem ? evaluateFriedelSolidEquilibriumForZ(effectiveElemRec.Z) : null;
+  const isMetal = isStaleAtlasElem
+    ? isAmbientMetalForZ(effectiveElemRec.Z)
+    : (Boolean(em?.isMetal) || pbr.metallic >= 0.55);
+  const atlasReconciledPhase = Boolean(isStaleAtlasElem && em && Boolean(em.isMetal) !== isMetal);
+  const pbrMeanF0 = (pbr.f0Rgb[0] + pbr.f0Rgb[1] + pbr.f0Rgb[2]) / 3;
   const bandGapEv = isMetal
     ? 0.0
-    : clamp(Number(em?.bandGapEv ?? (pbr.metallic < 0.2 ? 5.2 : 1.5)), 0.0, 14.0);
+    : clamp(
+      Number(atlasReconciledPhase ? 1.55 : (em?.bandGapEv ?? (pbr.metallic < 0.2 ? 5.2 : 1.5))),
+      0.0,
+      14.0
+    );
   const metallicity = clamp(pbr.metallic, 0.0, 1.0);
   const refl550 = clamp(
-    Number(em?.reflectance550Nm ?? ((pbr.f0Rgb[0] + pbr.f0Rgb[1] + pbr.f0Rgb[2]) / 3)),
+    Number(atlasReconciledPhase ? pbrMeanF0 : (em?.reflectance550Nm ?? pbrMeanF0)),
     0.02,
     0.98
   );
@@ -483,13 +622,38 @@ export function resolveCanonicalMaterialThermalOptics(sample = {}) {
       ? clamp(0.05 + (1.0 - refl550) * 0.08, 0.04, 0.14)
       : (bandGapEv > 3.2 ? clamp(0.08 + (1.0 - refl550) * 0.22, 0.06, 0.35) : clamp(0.45 + (1.0 - refl550) * 0.35, 0.30, 0.90)));
 
+  const bankMeltRaw = Number(bankMelt?.temperatureK);
+  const atlasMeltRaw = Number(thermo?.meltingPointK);
+  const bankBoilRaw = Number(bankBoil?.temperatureK);
+  const atlasBoilRaw = Number(thermo?.boilingPointK);
+  const bankRhoRaw = Number(bankSolid?.densityKgPerM3);
+  const atlasRhoRaw = Number(mech?.densityKgPerM3);
+  // Single unified legacy-unbound bank detector matching materialDynamicsBank.js:
+  // catches unphysical Tm > 4500 K (Pd/Se/Br/I/At/Ts) and unbound metal/covalent solid densities
+  // (Cd/Sr/Ce/Pm/Tb/Dy/Hf/Zr/Hg/Ge) while preserving valid molecular nonmetal transitions (N/F/P/S/Cl)!
+  const isLegacyUnboundBank = Boolean(
+    isElementSample && (
+      (Number.isFinite(bankMeltRaw) && bankMeltRaw > 4500)
+      || (isMetal && Number.isFinite(bankRhoRaw) && bankRhoRaw > 0 && bankRhoRaw < 450)
+      || ((isMetal || (Number.isFinite(atlasMeltRaw) && atlasMeltRaw > 400))
+        && Number.isFinite(bankRhoRaw) && bankRhoRaw > 0
+        && Number.isFinite(atlasRhoRaw) && atlasRhoRaw > 0
+        && atlasRhoRaw > bankRhoRaw * 2.2)
+    )
+  );
   const tMeltK = clamp(
-    Number(bankMelt?.temperatureK ?? thermo?.meltingPointK ?? 1470),
+    friedelElem?.meltingPointK
+      ?? (!isLegacyUnboundBank && Number.isFinite(bankMeltRaw) && bankMeltRaw > 0
+        ? bankMeltRaw
+        : (Number.isFinite(atlasMeltRaw) && atlasMeltRaw > 0 ? atlasMeltRaw : 1470)),
     14,
     4500
   );
   const tBoilK = clamp(
-    Number(bankBoil?.temperatureK ?? thermo?.boilingPointK ?? (tMeltK * 1.9)),
+    friedelElem?.boilingPointK
+      ?? (!isLegacyUnboundBank && Number.isFinite(bankBoilRaw) && bankBoilRaw > tMeltK
+        ? bankBoilRaw
+        : (Number.isFinite(atlasBoilRaw) && atlasBoilRaw > tMeltK ? atlasBoilRaw : (tMeltK * 1.9))),
     Math.max(20, tMeltK + 15),
     6500
   );
@@ -500,15 +664,19 @@ export function resolveCanonicalMaterialThermalOptics(sample = {}) {
     5200
   );
   const densityKgM3 = clamp(
-    Number(bankSolid?.densityKgPerM3 ?? mech?.densityKgPerM3 ?? 2900),
+    friedelElem?.densityKgPerM3
+      ?? (!isLegacyUnboundBank && Number.isFinite(bankRhoRaw) && bankRhoRaw > 0
+        ? bankRhoRaw
+        : (Number.isFinite(atlasRhoRaw) && atlasRhoRaw > 0 ? atlasRhoRaw : 2900)),
     80,
     23000
   );
 
   // Polar rotational dipole coupling derived from Onsager/Kirkwood static dielectric ε_r & molecular dipole
-  const solventAnchorKey = cleanFormula.toLowerCase();
+  const canonicalCompoundFormula = compAtlas?.formula || compBank?.formula || '';
+  const solventAnchorKey = (canonicalCompoundFormula || cleanFormula).toLowerCase();
   const solventRef = SOLVENT_COEXISTENCE_ANCHORS[solventAnchorKey]
-    ? resolveSolventThermodynamics(cleanFormula, 298.15, P_STD_PA)
+    ? resolveSolventThermodynamics(canonicalCompoundFormula || cleanFormula, 298.15, P_STD_PA)
     : null;
   const staticEr = Number(solventRef?.dielectricEr ?? em?.staticDielectricConstant ?? 4.0);
   const dipoleD = Number(compAtlas?.atomic?.dipoleDebye ?? 0);
@@ -517,13 +685,18 @@ export function resolveCanonicalMaterialThermalOptics(sample = {}) {
     : clamp(dipoleD > 0 ? (dipoleD / 2.2) : Math.tanh(Math.max(0, staticEr - 2.0) / 28.0), 0.04, 0.96);
 
   // Fundamental mid-IR stretching wavelength derived from constituent reduced mass & cohesive bond stiffness
-  const stoich = parseFormulaStoichiometry(cleanFormula || elemRec?.symbol || 'SiO2');
+  const stoichFormula = isElementSample && effectiveElemRec?.symbol
+    ? effectiveElemRec.symbol
+    : (canonicalCompoundFormula || solventRef?.formula || cleanFormula || effectiveElemRec?.symbol || 'SiO2');
+  const stoich = parseFormulaStoichiometry(stoichFormula);
   const hasH = Boolean(stoich.counts.H);
   const irVibBandUm = isMetal
     ? 8.0
     : (hasH ? (stoich.counts.O ? 3.05 : 3.35) : clamp(5.5 + Math.sqrt(Math.max(12, stoich.molarMassU / Math.max(1, stoich.totalAtoms))) * 1.05, 4.2, 16.0));
 
-  const displayFormula = rawFormula || compAtlas?.formula || elemRec?.symbol || 'SiO₂';
+  const displayFormula = (isElementSample && /^\d+$/.test(cleanFormula) && effectiveElemRec?.symbol)
+    ? effectiveElemRec.symbol
+    : (rawFormula || compAtlas?.formula || effectiveElemRec?.symbol || 'SiO₂');
   return Object.freeze({
     formula: displayFormula,
     polarDipole: Number(polarDipole.toFixed(3)),
@@ -548,7 +721,7 @@ export function resolveCanonicalMaterialThermalOptics(sample = {}) {
     xrayDesc: `Inner-shell K/L photoionization & ${displayFormula} plasma flash`,
     source: compAtlas
       ? 'foundation-polytope-atlas-compound'
-      : (elemRec ? 'foundation-polytope-atlas-element' : 'canonical-pbr-fallback'),
+      : (effectiveElemRec ? 'foundation-polytope-atlas-element' : 'canonical-pbr-fallback'),
     scientificValidation: false
   });
 }
@@ -655,20 +828,37 @@ const EPS0_F_PER_M = 8.8541878128e-12;
  * `foundation-polytope-atlas.json` and solvent thermodynamics — zero hardcoded per-material tables!
  */
 export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, temperatureK = 298.15 } = {}) {
-  const zNum = Math.trunc(Number(keyOrZ));
+  const isValidNum = typeof keyOrZ === 'number'
+    && Number.isFinite(keyOrZ)
+    && Math.trunc(keyOrZ) >= 1
+    && Math.trunc(keyOrZ) <= 118;
+  const normalizedStr = typeof keyOrZ === 'string' ? normalizeChemicalFormula(keyOrZ) : '';
+  const validStr = normalizedStr && !isOutOfRangeNumericFormulaToken(normalizedStr) ? normalizedStr : '';
+  const safeInput = isValidNum ? keyOrZ : (validStr || 'Fe');
+  const cleanKey = typeof safeInput === 'string' ? safeInput : '';
+  const zNum = typeof safeInput === 'number'
+    ? Math.trunc(safeInput)
+    : (/^\d+$/.test(cleanKey) ? Math.trunc(Number(cleanKey)) : 0);
+  const isTwoUpperClean = isTwoUpperDiatomicFormula(cleanKey);
   const elemRec = (zNum >= 1 && zNum <= 118)
     ? getElementRecordFromBank(zNum)
-    : (typeof keyOrZ === 'string' && !/\d/.test(keyOrZ.trim()) ? getElementRecordFromBank(keyOrZ.trim()) : null);
-  const compAtlas = !elemRec && typeof keyOrZ === 'string' ? getCompoundBundleFromAtlas(keyOrZ) : null;
+    : (cleanKey && !isTwoUpperClean && !/\d/.test(cleanKey) ? getElementRecordFromBank(cleanKey) : null);
+  const compAtlas = !elemRec && cleanKey ? getCompoundBundleFromAtlas(cleanKey) : null;
   const atlasRec = elemRec?.atlas || compAtlas || null;
   const em = atlasRec?.electromagnetic || null;
-  const key = elemRec?.symbol || compAtlas?.formula || normalizeChemicalFormula(keyOrZ || 'Fe') || 'Fe';
+  const key = elemRec?.symbol || compAtlas?.formula || cleanKey || 'Fe';
   const lowKey = key.toLowerCase();
   const solventRef = !elemRec && ['h2o', 'ch4', 'nh3', 'co2', 'h2so4'].includes(lowKey)
     ? resolveSolventThermodynamics(lowKey, temperatureK)
     : null;
 
-  const isMetal = Boolean(em?.isMetal);
+  // Two-way ambient metallicity reconciliation for stale pre-baked atlas elements (`bulkDftVersion !== 2`):
+  //   - n >= 5 p^2 (e.g. β-Sn): diamond insulator -> metallic close-packed transport & Drude plasma
+  //   - n = 2 p^1 (e.g. Boron): stale fcc metal -> covalent semiconductor (not 200 MS/m super-metal!)
+  const isStaleAtlasElem = Boolean(elemRec && atlasRec?.mechanical?.bulkDftVersion !== 2);
+  const isMetal = isStaleAtlasElem ? isAmbientMetalForZ(elemRec.Z) : Boolean(em?.isMetal);
+  const atlasReconciledMetal = Boolean(isStaleAtlasElem && em && !em.isMetal && isMetal);
+  const atlasReconciledNonMetal = Boolean(isStaleAtlasElem && em && em.isMetal && !isMetal);
   const tNum = Number(temperatureK);
   const tSafe = (Number.isFinite(tNum) && tNum > 0) ? Math.max(1.0, tNum) : 298.15;
 
@@ -678,18 +868,27 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
   let magOrderDerived = null;
   let nAtomEst = 8.0e28;
   let staleEmOrdered = false;
-  if (elemRec && isMetal && em && !em.mottSdKasuyaApplied) {
+  let reconciledPlasmaEv = null;
+  let reconciledDrudeGammaEv = null;
+  if (elemRec && isMetal && (!em || !em.mottSdKasuyaApplied)) {
     const friedel = evaluateFriedelSolidEquilibriumForZ(elemRec.Z);
     const mech = atlasRec?.mechanical || null;
     // Derive exact Wigner-Seitz radius from mass/density when absent in pre-baked JSON (zero 2.8 bohr hardcode!)
     let rWsFromDensity = null;
-    const rhoAtlas = Number(mech?.densityKgPerM3);
+    const bankSolidRho = Number(elemRec?.bank?.phases?.find((p) => p?.name === 'solid')?.densityKgPerM3);
+    const rhoAtlas = atlasReconciledMetal && Number.isFinite(bankSolidRho) && bankSolidRho > 50
+      ? bankSolidRho
+      : Number(mech?.densityKgPerM3);
     if (Number.isFinite(rhoAtlas) && rhoAtlas > 50) {
       const mAtomKg = (ATOMIC_MASS_U[elemRec.Z - 1] || elemRec.Z * 2.0) * 1.6605390666e-27;
       const omM3 = mAtomKg / rhoAtlas;
       rWsFromDensity = Math.cbrt((3.0 * omM3) / (4.0 * Math.PI)) / BOHR_TO_M;
     }
-    const rWsUse = friedel?.wignerSeitzRadiusBohr || mech?.wignerSeitzRadiusBohr || rWsFromDensity || 3.0;
+    const rWsUse = friedel?.wignerSeitzRadiusBohr
+      || (atlasReconciledMetal ? rWsFromDensity : null)
+      || mech?.wignerSeitzRadiusBohr
+      || rWsFromDensity
+      || 3.0;
     nAtomEst = 1.0 / Math.max(1e-32, (4.0 * Math.PI / 3.0) * Math.pow(rWsUse * BOHR_TO_M, 3));
     const dosUse = friedel?.dosAtFermiStatesPerEvAtom || em?.dosAtFermiStatesPerEvAtom || 0.8;
     magOrderDerived = deriveGroundStateMagneticOrderForZ({
@@ -709,24 +908,49 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     const reconTcK = staleEmOrdered
       ? 0
       : (magOrderDerived.curieOrNeelTempK > 0 ? magOrderDerived.curieOrNeelTempK : 0);
+    const structUse = friedel?.crystalStructure
+      || (atlasReconciledMetal ? 'fcc' : (mech?.crystalStructure || 'bcc'));
+    // For reconciled ambient metals (e.g. β-Sn previously baked as α-Sn diamond), derive metallic Debye T_D
+    // from metallic cohesion/density instead of stale diamond α-Sn's 138 K!
+    let thetaDUse = friedel?.debyeTemperatureK || mech?.debyeTemperatureK || 200;
+    if (atlasReconciledMetal && Number.isFinite(rhoAtlas) && rhoAtlas > 50) {
+      const eCohJ = Math.max(1.5, Number(mech?.cohesiveEnergyEv) || 3.1) * 1.602176634e-19;
+      const kEstPa = Math.max(1.5e10, 3.2 * eCohJ * nAtomEst);
+      const cSound = Math.sqrt(kEstPa / rhoAtlas) * 0.62;
+      thetaDUse = clamp((1.054571817e-34 / 1.380649e-23) * Math.cbrt(6.0 * Math.PI * Math.PI * nAtomEst) * cSound, 80, 600);
+    }
     reconciledTransport = deriveMetallicTransportAndScClosure({
       Z: elemRec.Z,
       isMetal: true,
-      crystalStructure: friedel?.crystalStructure || mech?.crystalStructure || 'bcc',
+      crystalStructure: structUse,
       wignerSeitzRadiusBohr: rWsUse,
-      debyeTemperatureK: friedel?.debyeTemperatureK || mech?.debyeTemperatureK || 300,
+      debyeTemperatureK: thetaDUse,
       dosAtFermiStatesPerEvAtom: dosUse,
       temperatureK: tSafe,
       magneticPhase: reconMagPhase,
       curieOrNeelTempK: reconTcK,
       dftUHubbardEv: Number(em?.dftUHubbardEv || 0)
     });
+    if (atlasReconciledMetal || !(Number(em?.plasmaEnergyEv) > 0)) {
+      const atomDesc = extractAtomDescriptorsForBulk(elemRec.Z, null);
+      const ms = resolveSolidMetallicState(atomDesc);
+      const nElecM3 = Math.max(1e26, computeConductionElectronCount(atomDesc, ms) * nAtomEst);
+      const HBAR_EV_S = 6.582119569e-16;
+      const E_C = 1.602176634e-19;
+      const M_E = 9.1093837015e-31;
+      const EPS_0 = 8.8541878128e-12;
+      reconciledPlasmaEv = clamp(HBAR_EV_S * Math.sqrt((nElecM3 * E_C * E_C) / (EPS_0 * M_E)), 2.5, 22.0);
+      const sig = Math.max(1e4, Number(reconciledTransport.electricalConductivitySPerM) || 5e6);
+      reconciledDrudeGammaEv = clamp(HBAR_EV_S * ((nElecM3 * E_C * E_C) / (M_E * sig)), 0.04, 3.0);
+    }
   }
 
   // Bloch–Grüneisen + Mott s-d/s-f T-scaling for metals; intrinsic Arrhenius for nonmetals
-  const rawSigma = reconciledTransport
-    ? reconciledTransport.electricalConductivitySPerM
-    : Number(em?.electricalConductivitySPerM);
+  const rawSigma = atlasReconciledNonMetal
+    ? 1.0e-4
+    : (reconciledTransport
+      ? reconciledTransport.electricalConductivitySPerM
+      : Number(em?.electricalConductivitySPerM));
   const baseSigma = Number.isFinite(rawSigma) && rawSigma >= 0
     ? rawSigma
     : (isMetal ? 1.0e6 : (solventRef ? 5.0e-5 : 1.0e-8));
@@ -739,16 +963,18 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
   // Guard null / Infinity staticDielectricConstant for metals in foundation-polytope-atlas.json
   const rawEps = Number(em?.staticDielectricConstant);
   const n550 = Number(em?.refractiveIndex550Nm);
-  const opticalEps = Number.isFinite(n550) && n550 >= 1.0 ? n550 * n550 : 2.1;
+  const opticalEps = (!atlasReconciledMetal && Number.isFinite(n550) && n550 >= 1.0) ? n550 * n550 : 2.1;
   const staticDielectricConstant = isMetal
-    ? Math.max(1.0, opticalEps)
-    : clamp(
-      (Number.isFinite(rawEps) && rawEps >= 1.0 && rawEps < 1e6)
-        ? rawEps
-        : (solventRef?.dielectricEr ?? opticalEps),
-      1.0,
-      250.0
-    );
+    ? (atlasReconciledMetal ? 1.0 : Math.max(1.0, opticalEps))
+    : (atlasReconciledNonMetal
+      ? 8.41
+      : clamp(
+        (Number.isFinite(rawEps) && rawEps >= 1.0 && rawEps < 1e6)
+          ? rawEps
+          : (solventRef?.dielectricEr ?? opticalEps),
+        1.0,
+        250.0
+      ));
 
   const rawCurie = Number(em?.curieOrNeelTempK);
   const derivedCurie = magOrderDerived?.curieOrNeelTempK || reconciledTransport?.curieOrNeelTempK || 0;
@@ -759,13 +985,15 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     : (magOrderDerived
       ? derivedCurie
       : (Number.isFinite(rawCurie) && rawCurie > 0 ? rawCurie : derivedCurie));
-  const groundMagPhase = staleEmOrdered
-    ? 'paramagnetic'
-    : String(
-      (magOrderDerived && magOrderDerived.groundPhase !== 'paramagnetic' ? magOrderDerived.groundPhase : null)
-        || em?.magneticPhase
-        || (isMetal ? 'paramagnetic' : 'diamagnetic')
-    );
+  const groundMagPhase = atlasReconciledNonMetal
+    ? 'diamagnetic'
+    : (staleEmOrdered
+      ? 'paramagnetic'
+      : String(
+        (magOrderDerived && magOrderDerived.groundPhase !== 'paramagnetic' ? magOrderDerived.groundPhase : null)
+          || em?.magneticPhase
+          || (isMetal ? 'paramagnetic' : 'diamagnetic')
+      ));
   const aboveCriticalMagT = (groundMagPhase === 'ferromagnetic' || groundMagPhase === 'antiferromagnetic')
     && curieOrNeelTempK > 0
     && tSafe > curieOrNeelTempK;
@@ -782,6 +1010,8 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     } else {
       chiMag = Number.isFinite(rawChi) && rawChi > 10 ? rawChi : 400.0;
     }
+  } else if (atlasReconciledNonMetal) {
+    chiMag = -1.5e-5;
   } else if (staleEmOrdered) {
     // Discard stale 5f ferromagnetic susceptibility when order was cleared!
     chiMag = 2.0e-4;
@@ -813,11 +1043,17 @@ export function resolveCanonicalMaterialElectromagnetics(keyOrZ, { freqHz = 60, 
     magneticSusceptibilitySi: chiMag,
     relativePermeability,
     curieOrNeelTempK,
-    plasmaEnergyEv: Number.isFinite(Number(em?.plasmaEnergyEv)) ? Number(em.plasmaEnergyEv) : (isMetal ? 8.5 : 0.0),
-    drudeDampingEv: Number.isFinite(Number(em?.drudeDampingEv)) ? Number(em.drudeDampingEv) : (isMetal ? 0.12 : 0.0),
-    superconductingTcK: reconciledTransport
-      ? reconciledTransport.superconductingTcK
-      : (Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0),
+    plasmaEnergyEv: !isMetal
+      ? 0.0
+      : (reconciledPlasmaEv ?? (Number.isFinite(Number(em?.plasmaEnergyEv)) && Number(em.plasmaEnergyEv) > 0 ? Number(em.plasmaEnergyEv) : 8.5)),
+    drudeDampingEv: !isMetal
+      ? 0.0
+      : (reconciledDrudeGammaEv ?? (Number.isFinite(Number(em?.drudeDampingEv)) && Number(em.drudeDampingEv) > 0 ? Number(em.drudeDampingEv) : 0.12)),
+    superconductingTcK: !isMetal
+      ? 0.0
+      : (reconciledTransport
+        ? reconciledTransport.superconductingTcK
+        : (Number.isFinite(Number(em?.superconductingTcK)) ? Number(em.superconductingTcK) : 0.0)),
     skinDepthM: Math.min(1.0e9, Math.max(1.0e-11, skinDepthM)),
     scientificValidation: false,
     source: reconciledTransport

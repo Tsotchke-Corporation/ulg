@@ -15,6 +15,17 @@ import {
   interpolateConductorOpticalConstants,
   normalIncidenceReflectanceFromComplexIndex
 } from './conductorOpticalConstants.js';
+import {
+  extractAtomDescriptorsForBulk,
+  isAmbientMetalForZ,
+  resolveSolidMetallicState
+} from '../electronicStructure/periodicBulkDftWebGpu.js';
+import { ATOMIC_MASS_U } from '../electronicStructure/periodicTable.js';
+import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
+import {
+  computeConductionElectronCount,
+  deriveMetallicTransportAndScClosure
+} from './electromagneticClosureWebGpu.js';
 
 export const ULG_MATERIAL_PBR_OPTICS_SCHEMA = 'ulg.material-pbr-optics.v1';
 
@@ -148,22 +159,196 @@ function inferKFromNormalReflectance(n, refl) {
  * from a live Gate 1/2 derived material bundle (`bundle.electromagnetic` / `bundle.bulk`)
  * or ULG's persisted `foundation-polytope-atlas.json` Gate 1-2 electromagnetic closure.
  */
+const PBR_SUBSCRIPT_MAP = Object.freeze({
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9'
+});
+
+function unwrapMatchingOuterPbrParens(tok) {
+  let s = tok;
+  while (s.length >= 2 && s[0] === '(' && s[s.length - 1] === ')') {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length - 1; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0) {
+        wrapsAll = false;
+        break;
+      }
+    }
+    if (!wrapsAll || depth !== 1) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s.trim();
+}
+
+const PBR_NUMERIC_LITERAL_RE = /^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+)$/;
+
+function parseValidAtomicZ(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const z = Math.trunc(v);
+    return (z >= 1 && z <= 118) ? z : 0;
+  }
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (/^\d+$/.test(s)) {
+      const z = Math.trunc(Number(s));
+      return (z >= 1 && z <= 118) ? z : 0;
+    }
+  }
+  return 0;
+}
+
+function normalizePbrFormulaToken(raw) {
+  if (typeof raw !== 'string') return '';
+  let ascii = raw.replace(/[₀-₉]/g, (ch) => PBR_SUBSCRIPT_MAP[ch] || ch).trim();
+  if (!ascii) return '';
+  while (/\(\s*\)/.test(ascii)) ascii = ascii.replace(/\(\s*\)/g, ' ');
+  ascii = ascii.trim();
+  if (!ascii) return '';
+  const unwrapped = unwrapMatchingOuterPbrParens(ascii);
+  if (!unwrapped) return '';
+  const prePlus = unwrapMatchingOuterPbrParens(unwrapped.split(/[\s/·,]+/).find(Boolean) || '');
+  if (!prePlus || PBR_NUMERIC_LITERAL_RE.test(prePlus)) return '';
+  const firstToken = prePlus.split('+').find(Boolean) || '';
+  const clean = unwrapMatchingOuterPbrParens(firstToken);
+  return (!clean || PBR_NUMERIC_LITERAL_RE.test(clean)) ? '' : clean;
+}
+
 export function derivePbrOpticsFromMaterialBundle(bundle, {
   phase = 'solid',
   surfaceFinish = null,
   fallbackZ = null,
-  formula = null
+  formula = null,
+  forceCompound = false
 } = {}) {
-  const formulaKey = formula ? String(formula).trim().toLowerCase()
-    : (bundle?.formula ? String(bundle.formula).trim().toLowerCase() : null);
-  const atomicZ = Math.trunc(Number(bundle?.atomic?.Z ?? bundle?.atomicNumber ?? bundle?.Z ?? fallbackZ ?? 0));
-  const elemRec = atomicZ >= 1 ? ELEMENTS_BY_Z.get(atomicZ) : null;
-  const atlasRec = (formulaKey && ATLAS_COMPOUNDS_BY_KEY.get(formulaKey))
-    || (atomicZ >= 1 ? ATLAS_ELEMENTS_BY_Z.get(atomicZ) : null)
-    || null;
-  const liveEm = bundle?.electromagnetic || null;
+  const findElementBySymbol = (tok) => {
+    if (!tok) return null;
+    const low = tok.toLowerCase();
+    for (const [z, rec] of ELEMENTS_BY_Z.entries()) {
+      if (String(rec.symbol).toLowerCase() === low) return { z, rec };
+    }
+    return null;
+  };
+  const isTwoUpperDiatomic = (tok) => (
+    tok.length === 2
+    && /^[A-Z]{2}$/.test(tok)
+    && Boolean(findElementBySymbol(tok[0]) && findElementBySymbol(tok[1]))
+  );
+
+  // Blank/whitespace/paren-only/non-string `formula` values must NOT wipe out valid fallback identity tokens.
+  const trimmedFormulaOverride = typeof formula === 'string' ? formula.trim() : '';
+  const explicitOverrideToken = trimmedFormulaOverride ? normalizePbrFormulaToken(trimmedFormulaOverride) : '';
+  const bundleFormulaToken = normalizePbrFormulaToken(bundle?.formula);
+  const bundleMatKeyToken = normalizePbrFormulaToken(bundle?.materialKey);
+  const bundleSymbolToken = normalizePbrFormulaToken(bundle?.symbol);
+
+  const bundleOwnZ = parseValidAtomicZ(bundle?.atomic?.Z)
+    || parseValidAtomicZ(bundle?.atomicNumber)
+    || parseValidAtomicZ(bundle?.Z);
+  const bundleOwnElemRec = bundleOwnZ >= 1 ? ELEMENTS_BY_Z.get(bundleOwnZ) : null;
+  const bundleToken = bundleFormulaToken || bundleMatKeyToken || bundleSymbolToken || bundleOwnElemRec?.symbol || '';
+  const bundleIsTwoUpper = isTwoUpperDiatomic(bundleToken);
+  const bundleOwnSymElemMatch = (
+    bundle
+    && bundle.family !== 'compound'
+    && !bundleIsTwoUpper
+    && !bundleOwnZ
+    && bundleToken
+  ) ? findElementBySymbol(bundleToken) : null;
+  const bundleIsElement = Boolean(
+    bundle && (bundle.family === 'element' || (bundle.family !== 'compound' && (bundleOwnZ >= 1 || Boolean(bundleOwnSymElemMatch))))
+  );
+  const bundleIdentityTokens = bundle?.family === 'compound'
+    ? [bundleFormulaToken, bundleMatKeyToken].filter(Boolean)
+    : [bundleFormulaToken, bundleMatKeyToken, bundleSymbolToken, bundleOwnElemRec?.symbol].filter(Boolean);
+
+  // Never let a conflicting element bundle's symbol seed a `forceCompound` atlas lookup (`Hf` -> `HF`)!
+  const bundleRawFormula = (forceCompound && bundleIsElement)
+    ? ''
+    : (bundleFormulaToken || bundleMatKeyToken);
+  const rawFormula = explicitOverrideToken ? trimmedFormulaOverride : bundleRawFormula;
+  const cleanRawFormula = normalizePbrFormulaToken(rawFormula);
+  const formulaKey = cleanRawFormula ? cleanRawFormula.toLowerCase() : null;
+  const isTwoUpperRaw = isTwoUpperDiatomic(cleanRawFormula);
+
+  // Resolve explicit element symbol overrides BEFORE bundle conflict classification so nameless
+  // or `materialKey`-bearing compound bundles never hijack explicit element overrides, while
+  // matching ANY of the bundle's canonical identity tokens (e.g. Hill `O2Si` <-> `SiO2`, `Copper` <-> `Cu`).
+  const overrideElemMatch = (!forceCompound && !isTwoUpperRaw && explicitOverrideToken)
+    ? findElementBySymbol(explicitOverrideToken)
+    : null;
+  const overrideMatchesAnyBundleToken = Boolean(
+    explicitOverrideToken && bundleIdentityTokens.some((tok) => (
+      explicitOverrideToken.toLowerCase() === tok.toLowerCase()
+      && (forceCompound || isTwoUpperRaw === isTwoUpperDiatomic(tok))
+    ))
+  );
+  const explicitOverrideConflictsBundle = Boolean(
+    bundle && explicitOverrideToken && (
+      (bundleIdentityTokens.length > 0 && !overrideMatchesAnyBundleToken)
+      || (bundle.family === 'compound' && Boolean(overrideElemMatch))
+      || (bundleIsElement && !overrideElemMatch)
+    )
+  );
+  const bundleElemMatch = (!forceCompound && !explicitOverrideConflictsBundle) ? bundleOwnSymElemMatch : null;
+
+  const effectiveFallbackZ = parseValidAtomicZ(fallbackZ);
+  let atomicZ = 0;
+  if (overrideElemMatch) {
+    atomicZ = overrideElemMatch.z;
+  } else if (!explicitOverrideConflictsBundle && bundleOwnZ >= 1) {
+    atomicZ = bundleOwnZ;
+  } else if (bundleElemMatch) {
+    atomicZ = bundleElemMatch.z;
+  } else if (!explicitOverrideToken && effectiveFallbackZ >= 1) {
+    atomicZ = effectiveFallbackZ;
+  } else if (explicitOverrideToken && !isTwoUpperRaw && !forceCompound && effectiveFallbackZ >= 1) {
+    const fbRec = ELEMENTS_BY_Z.get(effectiveFallbackZ);
+    if (fbRec && String(fbRec.symbol).toLowerCase() === explicitOverrideToken.toLowerCase()) {
+      atomicZ = effectiveFallbackZ;
+    }
+  }
+  const candidateElemRec = atomicZ >= 1 ? ELEMENTS_BY_Z.get(atomicZ) : null;
+  const explicitOverrideDisagrees = Boolean(
+    explicitOverrideToken
+    && (!candidateElemRec || explicitOverrideToken.toLowerCase() !== String(candidateElemRec.symbol).toLowerCase())
+  );
+  const isExplicitElement = Boolean(
+    !forceCompound
+    && !isTwoUpperRaw
+    && !explicitOverrideDisagrees
+    && (
+      (!explicitOverrideConflictsBundle && bundleIsElement)
+      || (explicitOverrideToken && candidateElemRec && explicitOverrideToken.toLowerCase() === String(candidateElemRec.symbol).toLowerCase())
+    )
+    && atomicZ >= 1
+  );
+  const isExplicitCompound = Boolean(
+    forceCompound
+    || (!explicitOverrideConflictsBundle && bundle?.family === 'compound')
+    || isTwoUpperRaw
+    || (!isExplicitElement && formulaKey && (!candidateElemRec || formulaKey !== String(candidateElemRec.symbol).toLowerCase()))
+  );
+  const isElementBundle = Boolean(!isExplicitCompound && atomicZ >= 1);
+  const elemRec = isElementBundle ? candidateElemRec : null;
+  const atlasRec = isElementBundle
+    ? (ATLAS_ELEMENTS_BY_Z.get(atomicZ) || null)
+    : (formulaKey ? (ATLAS_COMPOUNDS_BY_KEY.get(formulaKey) || null) : null);
+  const bundleConflictsWithTarget = Boolean(
+    bundle && (
+      explicitOverrideConflictsBundle
+      || (isExplicitCompound && bundleIsElement)
+      || (isElementBundle && bundle?.family === 'compound')
+    )
+  );
+  const liveEm = bundleConflictsWithTarget ? null : (bundle?.electromagnetic || null);
+  const liveMech = bundleConflictsWithTarget ? null : (bundle?.mechanical || null);
   const em = liveEm || atlasRec?.electromagnetic || null;
-  const symbol = bundle?.symbol || elemRec?.symbol || (atlasRec?.family === 'element' ? atlasRec.formula : null) || null;
+  const symbol = isElementBundle
+    ? ((!bundleConflictsWithTarget ? bundleSymbolToken : null) || elemRec?.symbol || (atlasRec?.family === 'element' ? atlasRec.formula : null) || null)
+    : null;
 
   // 1. Extract RGB complex refractive index (n_rgb, k_rgb) and spectral normal reflectance F0_rgb:
   //    - Prefer live Gate 1/2 spectral closure arrays (`spectralNRe`, `spectralKIm`, `spectralAbsorptionPerM`, `spectralReflectance`)
@@ -172,7 +357,7 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   let nRgb = null;
   let kRgb = null;
   let spectralF0Rgb = null;
-  let source = 'elements-bank-optical-pbr';
+  let source = elemRec ? 'elements-bank-optical-pbr' : 'generic-dielectric-fallback';
 
   const tryExtractSpectralEm = (srcEm, srcTag) => {
     if (!srcEm || !Array.isArray(srcEm.spectralWavelengthsNm) || !Array.isArray(srcEm.spectralNRe)) return false;
@@ -222,11 +407,23 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
     return false;
   };
 
-  if (liveEm) {
+  // Reconcile stale pre-baked atlas elements (lacking bulkDftVersion === 2 & live mottSdKasuyaApplied)
+  // in BOTH directions via the single-source-of-truth quantum-shell classifier `isAmbientMetalForZ`:
+  //   - n >= 5 p^2 elements (e.g. β-Sn): diamond insulator -> metallic Drude (n, k) derived from Gate 1 transport!
+  //   - n = 2 p^1 covalent network (e.g. B): stale fcc metal -> covalent semiconductor!
+  const isStalePrebakedBundle = Boolean(
+    isElementBundle
+    && (liveMech?.bulkDftVersion ?? atlasRec?.mechanical?.bulkDftVersion) !== 2
+    && !liveEm?.mottSdKasuyaApplied
+  );
+  const reconciledAmbientMetal = Boolean(isStalePrebakedBundle && em?.isMetal === false && isAmbientMetalForZ(atomicZ));
+  const reconciledAmbientNonMetal = Boolean(isStalePrebakedBundle && em?.isMetal === true && !isAmbientMetalForZ(atomicZ));
+
+  if (liveEm && !reconciledAmbientMetal && !reconciledAmbientNonMetal) {
     tryExtractSpectralEm(liveEm, 'gate1-electromagnetic-spectral-nk');
   }
 
-  if (!nRgb && symbol && !formulaKey) {
+  if (!nRgb && symbol && isElementBundle && !reconciledAmbientNonMetal) {
     const nkSamples = RGB_ENERGIES_EV.map((ev) => interpolateConductorOpticalConstants(symbol, ev));
     if (nkSamples.every((s) => s && Number.isFinite(s.n) && Number.isFinite(s.k))) {
       nRgb = nkSamples.map((s) => clamp(s.n, 0.05, 8.0));
@@ -235,8 +432,62 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
     }
   }
 
-  if (!nRgb && atlasRec?.electromagnetic) {
+  if (!nRgb && atlasRec?.electromagnetic && !reconciledAmbientMetal && !reconciledAmbientNonMetal) {
     tryExtractSpectralEm(atlasRec.electromagnetic, 'foundation-polytope-atlas-spectral-nk');
+  }
+  if (!nRgb && reconciledAmbientMetal) {
+    // Derive Drude plasma energy hbar*omega_p & scattering damping hbar/tau directly from atomic density,
+    // `computeConductionElectronCount`, and `deriveMetallicTransportAndScClosure` (zero hardcoded wp/gamma!).
+    const atomDesc = extractAtomDescriptorsForBulk(atomicZ, null);
+    const ms = resolveSolidMetallicState(atomDesc);
+    const bankSolidRho = Number(elemRec?.phases?.find((p) => p?.name === 'solid')?.densityKgPerM3);
+    const rhoUse = (Number.isFinite(bankSolidRho) && bankSolidRho > 50)
+      ? bankSolidRho
+      : (Number(liveMech?.densityKgPerM3 ?? atlasRec?.mechanical?.densityKgPerM3) || 7000);
+    const mAtomKg = (ATOMIC_MASS_U[atomicZ - 1] || atomicZ * 2.0) * 1.6605390666e-27;
+    const nAtomM3 = rhoUse / Math.max(1e-28, mAtomKg);
+    const rWsBohr = Math.cbrt((3.0 / Math.max(1e24, nAtomM3)) / (4.0 * Math.PI)) / BOHR_TO_M;
+    const nCond = computeConductionElectronCount(atomDesc, ms);
+    const nElecM3 = Math.max(1e26, nCond * nAtomM3);
+    const HBAR_EV_S = 6.582119569e-16;
+    const E_C = 1.602176634e-19;
+    const M_E = 9.1093837015e-31;
+    const EPS_0 = 8.8541878128e-12;
+    const wpEv = clamp(HBAR_EV_S * Math.sqrt((nElecM3 * E_C * E_C) / (EPS_0 * M_E)), 3.0, 22.0);
+    const eCohJ = Math.max(1.5, Number(liveMech?.cohesiveEnergyEv ?? atlasRec?.mechanical?.cohesiveEnergyEv) || 3.1) * E_C;
+    const kEstPa = Math.max(1.5e10, (3.2 * eCohJ) * nAtomM3);
+    const cSound = Math.sqrt(kEstPa / Math.max(200, rhoUse)) * 0.62;
+    const thetaDEst = clamp((1.054571817e-34 / 1.380649e-23) * Math.cbrt(6.0 * Math.PI * Math.PI * nAtomM3) * cSound, 80, 600);
+    const tr = deriveMetallicTransportAndScClosure({
+      Z: atomicZ,
+      isMetal: true,
+      crystalStructure: 'fcc',
+      wignerSeitzRadiusBohr: rWsBohr,
+      debyeTemperatureK: thetaDEst,
+      temperatureK: 298.15
+    });
+    const sigmaUse = Math.max(1e5, Number(tr.electricalConductivitySPerM) || 5e6);
+    const tauInv = (nElecM3 * E_C * E_C) / (M_E * sigmaUse);
+    const gEv = clamp(HBAR_EV_S * tauInv, 0.08, 2.5);
+    const wp2 = wpEv * wpEv;
+    nRgb = [];
+    kRgb = [];
+    for (const ev of RGB_ENERGIES_EV) {
+      const denom = ev * ev + gEv * gEv;
+      const epsRe = 1.0 - wp2 / denom;
+      const epsIm = (wp2 * gEv) / (ev * denom);
+      const mag = Math.hypot(epsRe, epsIm);
+      nRgb.push(clamp(Math.sqrt(Math.max(0.0025, 0.5 * (mag + epsRe))), 0.05, 8.0));
+      kRgb.push(clamp(Math.sqrt(Math.max(0.0, 0.5 * (mag - epsRe))), 0.0, 12.0));
+    }
+    source = 'gate1-reconciled-drude-metal-nk';
+  } else if (!nRgb && reconciledAmbientNonMetal) {
+    // Reconciled covalent semiconductor (e.g. Boron n=2 p^1): ignore stale 1.50 default placeholder ior
+    const rawIor = Number(elemRec?.opticalPbr?.ior);
+    const nSem = (Number.isFinite(rawIor) && rawIor > 1.65) ? clamp(rawIor, 1.65, 4.2) : 2.9;
+    nRgb = [nSem, nSem, nSem];
+    kRgb = [0.02, 0.04, 0.08];
+    source = 'gate1-reconciled-covalent-semiconductor-nk';
   }
 
   const n550 = Number(em?.refractiveIndex550Nm ?? elemRec?.opticalPbr?.ior ?? 1.48);
@@ -256,17 +507,19 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
 
   // 2. Continuous physical metallicity from optical extinction k(550 nm), band gap E_g, DC conductivity, & Gate 1 isMetal!
   const kMid = kRgb[1];
-  const bandGapEv = Number(em?.bandGapEv ?? bundle?.bulk?.bandGapEv);
+  const bandGapEv = Number(em?.bandGapEv ?? (!bundleConflictsWithTarget ? bundle?.bulk?.bandGapEv : undefined));
   const sigmaDc = Number(em?.dcConductivitySPerM ?? em?.electricalConductivitySPerM);
   let metallic;
-  if (kMid > 0.08 || Number.isFinite(bandGapEv) || Number.isFinite(sigmaDc) || typeof em?.isMetal === 'boolean') {
+  if (reconciledAmbientNonMetal) {
+    metallic = 0.0;
+  } else if (kMid > 0.08 || Number.isFinite(bandGapEv) || Number.isFinite(sigmaDc) || typeof em?.isMetal === 'boolean') {
     const kMetal = clamp01((kMid - 0.12) / 1.15);
     const gapMetal = Number.isFinite(bandGapEv) ? clamp01(1.0 - bandGapEv / 0.85) : 0;
     const sigMetal = Number.isFinite(sigmaDc) && sigmaDc > 1e2
       ? clamp01((Math.log10(sigmaDc) - 3.0) / 3.0)
       : 0;
     metallic = clamp01(Math.max(kMetal, Math.min(gapMetal, Math.max(kMetal, sigMetal * 0.95))));
-    if (em?.isMetal === true && (!Number.isFinite(bandGapEv) || bandGapEv < 0.25)) {
+    if ((em?.isMetal === true && (!Number.isFinite(bandGapEv) || bandGapEv < 0.25)) || reconciledAmbientMetal) {
       metallic = Math.max(metallic, 0.92);
     }
     if (source === 'conductor-optical-constants-nk') {
@@ -277,11 +530,13 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   }
 
   // 3. Physical base albedo sRGB & exact complex normal-incidence Fresnel F0_rgb!
-  const rawSrgb = (Array.isArray(em?.opticalSrgb) && em.opticalSrgb.length === 3)
-    ? em.opticalSrgb
-    : (Array.isArray(elemRec?.opticalPbr?.baseColorSrgb) && elemRec.opticalPbr.baseColorSrgb.length === 3
-      ? elemRec.opticalPbr.baseColorSrgb
-      : [0.68, 0.74, 0.82]);
+  const rawSrgb = reconciledAmbientNonMetal
+    ? [0.24, 0.25, 0.28]
+    : ((Array.isArray(em?.opticalSrgb) && em.opticalSrgb.length === 3)
+      ? em.opticalSrgb
+      : (Array.isArray(elemRec?.opticalPbr?.baseColorSrgb) && elemRec.opticalPbr.baseColorSrgb.length === 3
+        ? elemRec.opticalPbr.baseColorSrgb
+        : [0.68, 0.74, 0.82]));
   const albedoSrgb = [clamp01(rawSrgb[0]), clamp01(rawSrgb[1]), clamp01(rawSrgb[2])];
   const albedoLinear = [
     srgbChannelToLinear(albedoSrgb[0]),
@@ -300,7 +555,8 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   const hasSpectralComplex = Boolean(spectralF0Rgb)
     || source === 'gate1-electromagnetic-spectral-nk'
     || source === 'conductor-optical-constants-nk'
-    || source === 'foundation-polytope-atlas-spectral-nk';
+    || source === 'foundation-polytope-atlas-spectral-nk'
+    || source === 'gate1-reconciled-drude-metal-nk';
   if (metallic > 0.35 && !hasSpectralComplex) {
     const refl = clamp(Number(em?.reflectance550Nm ?? complexF0[1] ?? 0.72), 0.35, 0.98);
     const maxC = Math.max(0.15, albedoLinear[0], albedoLinear[1], albedoLinear[2]);
@@ -349,10 +605,15 @@ export function resolveElementPbrOptics(atomicNumber, {
   surfaceFinish = null,
   bundle = null
 } = {}) {
+  const z = parseValidAtomicZ(atomicNumber) || 14;
   if (bundle?.electromagnetic) {
-    return derivePbrOpticsFromMaterialBundle(bundle, { phase, surfaceFinish, fallbackZ: atomicNumber });
+    return derivePbrOpticsFromMaterialBundle(bundle, {
+      phase,
+      surfaceFinish,
+      fallbackZ: z,
+      formula: ELEMENTS_BY_Z.get(z)?.symbol || null
+    });
   }
-  const z = Math.max(1, Math.min(118, Math.trunc(Number(atomicNumber) || 14)));
   const key = `${z}|${phase}|${surfaceFinish || ''}`;
   const hit = ELEMENT_PBR_CACHE.get(key);
   if (hit) return hit;
@@ -371,14 +632,22 @@ export function resolveCompoundPbrOptics(formula, {
   bundle = null,
   fallbackZ = 14
 } = {}) {
+  const safeFormula = typeof formula === 'string' ? formula : '';
   if (bundle?.electromagnetic) {
-    return derivePbrOpticsFromMaterialBundle(bundle, { phase, surfaceFinish, fallbackZ, formula });
+    return derivePbrOpticsFromMaterialBundle(bundle, {
+      phase,
+      surfaceFinish,
+      fallbackZ,
+      formula: safeFormula || null,
+      forceCompound: true
+    });
   }
-  const normKey = String(formula || 'H2O').trim().toLowerCase();
+  const rawKey = normalizePbrFormulaToken(safeFormula) || 'H2O';
+  const normKey = rawKey.toLowerCase();
   const key = `${normKey}|${phase}|${surfaceFinish || ''}`;
   const hit = COMPOUND_PBR_CACHE.get(key);
   if (hit) return hit;
-  const out = derivePbrOpticsFromMaterialBundle(null, { phase, surfaceFinish, fallbackZ, formula: normKey });
+  const out = derivePbrOpticsFromMaterialBundle(null, { phase, surfaceFinish, fallbackZ, formula: rawKey, forceCompound: true });
   COMPOUND_PBR_CACHE.set(key, out);
   return out;
 }

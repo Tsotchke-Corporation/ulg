@@ -1583,6 +1583,9 @@ export function createUlgUniversesPhysics(device, {
   let stellarDynamoStreamlines = new Float32Array(0);
   let stellarB0 = 0.36;
   let stellarPreset = 'main-sequence-star';
+  let lastStellarHostSignature = '';
+  let stellarInitGen = 0;
+  let starSystemUnloadGen = 0;
   let stellarTelemetry = null;
   let stellarNuclearNetwork = null;
   let stellarLaneEmden = null;
@@ -2428,23 +2431,36 @@ export function createUlgUniversesPhysics(device, {
     }
   }
 
-  async function syncStellarRegimeForStar(starSpec = null, { recommendedL3Regime = null, initializeNow = false } = {}) {
+  function resolveStellarHostSpec(starSpec = null) {
     const cat = getActiveSystemCatalog();
-    const spec = starSpec
+    return starSpec
       || (cat[focusedSolarBodyIndex]?.isStar ? cat[focusedSolarBodyIndex] : cat[0])
       || null;
+  }
+
+  function buildStellarHostSignature(spec = null) {
+    const s = spec || resolveStellarHostSpec();
+    const hostZSolar = useSolReference ? 1.0 : Number(activeCausalSystem?.starSystem?.nebulaEnv?.metallicitySolar);
+    return `${useSolReference ? 'sol' : (s?.id || s?.name || 'star')}:${Number(s?.massSolar || 1).toFixed(4)}:${Math.round(Number(s?.tempK || 5778))}:${Number.isFinite(hostZSolar) ? hostZSolar.toFixed(3) : '1'}`;
+  }
+
+  async function syncStellarRegimeForStar(starSpec = null, { recommendedL3Regime = null, initializeNow = false } = {}) {
+    const cat = getActiveSystemCatalog();
+    const spec = resolveStellarHostSpec(starSpec);
     const rec = recommendedL3Regime ?? (spec?.starIndex === 0 || spec === cat[0] ? activeCausalSystem?.recommendedL3Regime : null);
     const resolved = resolveStellarRegimeForStarSpec(spec, rec);
     const modeChanged = resolved.stellarMode !== stellarMode;
     const presetChanged = resolved.stellarMode === 'fusion' && resolved.stellarPreset !== stellarPreset;
+    const hostSig = buildStellarHostSignature(spec);
+    const hostSpecChanged = resolved.stellarMode === 'fusion' && hostSig !== lastStellarHostSignature;
     stellarMode = resolved.stellarMode;
     if (resolved.stellarMode === 'fusion') {
       stellarPreset = resolved.stellarPreset;
     }
     if (initializeNow) {
       if (stellarMode === 'fusion') {
-        if (!stellarEngine || presetChanged || modeChanged) {
-          await initStellarCore({ preset: stellarPreset });
+        if (!stellarEngine || presetChanged || modeChanged || hostSpecChanged) {
+          await initStellarCore({ preset: stellarPreset, starSpec: spec });
         }
       } else {
         await setStellarMode(stellarMode);
@@ -2476,6 +2492,12 @@ export function createUlgUniversesPhysics(device, {
     disposeSession(planetaryAtmoSession); planetaryAtmoSession = null; planetaryAtmoTelemetry = null;
     disposeSession(cryoPlumeSession); cryoPlumeSession = null; cryoPlumeTelemetry = null;
     disposeSession(smbhEngine); smbhEngine = null; smbhBodies = null;
+    disposeSession(stellarEngine); stellarEngine = null; stellarTelemetry = null;
+    disposeSession(stellarDynamoSession); stellarDynamoSession = null; stellarDynamoTelemetry = null;
+    stellarDynamoStreamlines = new Float32Array(0);
+    lastStellarHostSignature = '';
+    starSystemUnloadGen += 1;
+    stellarInitGen += 1;
     planetaryInitGen += 1;
     kerrInitGen += 1;
     stellarBhInitGen += 1;
@@ -3374,7 +3396,9 @@ export function createUlgUniversesPhysics(device, {
   }
 
   // ---- L3: Hydrostatic 1st-Gen Pop III / 2nd-Gen Pop II / 3rd-Gen Pop I 3D MLS-MPM Fusion + SS Multipole Gravity ----
-  async function initStellarCore({ preset = stellarPreset, seedOverride = null } = {}) {
+  async function initStellarCore({ preset = stellarPreset, seedOverride = null, starSpec = null } = {}) {
+    if (disposed) return;
+    const myGen = ++stellarInitGen;
     const mpmClasses = [
       'pop3-first-gen',
       'pop2-second-gen',
@@ -3385,104 +3409,144 @@ export function createUlgUniversesPhysics(device, {
       'brown-dwarf'
     ];
     const allPresets = [...mpmClasses, 'solar-nebula', 'massive-supernova', 'binary-nursery'];
-    stellarPreset = allPresets.includes(preset) ? preset : 'main-sequence-star';
+    const targetPreset = allPresets.includes(preset) ? preset : 'main-sequence-star';
+    stellarPreset = targetPreset;
     if (stellarEngine) {
-      stellarEngine.dispose();
+      try { stellarEngine.dispose(); } catch {}
       stellarEngine = null;
     }
     if (stellarDynamoSession) {
-      stellarDynamoSession.dispose();
+      try { stellarDynamoSession.dispose(); } catch {}
       stellarDynamoSession = null;
     }
     if (!stellarClosureRef) {
       const reg = await registerPlasmaFusionClosureArtifact({ closureRegistry, device });
+      if (myGen !== stellarInitGen || disposed) return;
       stellarClosureRef = reg.ref;
     }
     const activeSeed = ((seedOverride ?? universeSeed) + 1939) >>> 0;
     const w = getWorkloads();
-    const isHydrostaticStar = mpmClasses.includes(stellarPreset);
-    if (isHydrostaticStar) {
-      // Pass 2 / Phase C Deep LOD Exemplar: True 3D GPU MLS-MPM + Canonical SS Scale-Atlas Multipole Stellar Fusion & Convection!
-      // Forward the active system host star's continuous physical (massSolar, surfaceTempK, metallicity Z) instead of collapsing all stars to 1 M_sun!
-      const hostStarCat = getActiveSystemCatalog()[0] || null;
-      const useHostSpec = !useSolReference && hostStarCat && Number.isFinite(Number(hostStarCat.massSolar))
-        && (stellarPreset === 'main-sequence-star' || stellarPreset === 'blue-supergiant' || stellarPreset === 'red-supergiant' || stellarPreset === 'brown-dwarf');
-      const hostZSolar = Number(activeCausalSystem?.nebulaEnv?.metallicitySolar);
-      stellarEngine = createStellarMlsMpmFusionSessionWebGpu(device, {
-        count: w.stellarParcels,
-        gridN: w.stellarGridN,
-        stellarClass: stellarPreset,
-        starMassSolar: useHostSpec ? Number(hostStarCat.massSolar) : undefined,
-        surfaceTempK: useHostSpec && Number.isFinite(Number(hostStarCat.tempK)) ? Number(hostStarCat.tempK) : undefined,
-        xZ0: useHostSpec && Number.isFinite(hostZSolar) ? Math.max(1e-5, Math.min(0.06, 0.014 * hostZSolar)) : undefined,
-        boxHalf: 7.5,
-        seed: activeSeed,
-        label: `ulg-universes-stellar-mpm-${stellarPreset}`
-      });
-      for (let wStep = 0; wStep < 6; wStep += 1) {
-        stellarTelemetry = await stellarEngine.step({
+    const isHydrostaticStar = mpmClasses.includes(targetPreset);
+    let nextEngine = null;
+    let nextDynamo = null;
+    let nextTelemetry = null;
+    let nextHostSig = '';
+    try {
+      if (isHydrostaticStar) {
+        // Pass 2 / Phase C Deep LOD Exemplar: True 3D GPU MLS-MPM + Canonical SS Scale-Atlas Multipole Stellar Fusion & Convection!
+        // Forward the active focused host star's continuous physical (massSolar, surfaceTempK, metallicity Z) instead of collapsing all stars to 1 M_sun!
+        const hostStarCat = resolveStellarHostSpec(starSpec);
+        const useHostSpec = !useSolReference && hostStarCat && Number.isFinite(Number(hostStarCat.massSolar))
+          && (targetPreset === 'main-sequence-star' || targetPreset === 'blue-supergiant' || targetPreset === 'red-supergiant' || targetPreset === 'brown-dwarf');
+        const hostZSolar = Number(activeCausalSystem?.starSystem?.nebulaEnv?.metallicitySolar);
+        nextHostSig = buildStellarHostSignature(hostStarCat);
+        nextEngine = createStellarMlsMpmFusionSessionWebGpu(device, {
+          count: w.stellarParcels,
+          gridN: w.stellarGridN,
+          stellarClass: targetPreset,
+          starMassSolar: useHostSpec ? Number(hostStarCat.massSolar) : undefined,
+          surfaceTempK: useHostSpec && Number.isFinite(Number(hostStarCat.tempK)) ? Number(hostStarCat.tempK) : undefined,
+          xZ0: useHostSpec && Number.isFinite(hostZSolar) ? Math.max(1e-5, Math.min(0.06, 0.014 * hostZSolar)) : undefined,
+          boxHalf: 7.5,
+          seed: activeSeed,
+          label: `ulg-universes-stellar-mpm-${targetPreset}`
+        });
+        for (let wStep = 0; wStep < 6; wStep += 1) {
+          nextTelemetry = await nextEngine.step({
+            dt: 0.015,
+            timeAccel: stellarTimeAccel,
+            readTelemetry: wStep === 5
+          });
+          if (myGen !== stellarInitGen || disposed) {
+            try { nextEngine.dispose(); } catch {}
+            return;
+          }
+        }
+      } else {
+        const bodies0 = createHydrogenNebulaInitialBodies({
+          count: quality.stellarParticles,
+          preset: targetPreset,
+          seed: activeSeed
+        });
+        nextHostSig = buildStellarHostSignature(resolveStellarHostSpec(starSpec));
+        nextEngine = createSelfGravitatingHydroEngine({
+          device,
+          initialBodies: bodies0,
+          closureRegistry,
+          closureRef: stellarClosureRef,
+          boxHalf: 14.0,
+          rCellFactor: 0.075,
+          softening: 0.25,
+          baseLogRho: -16.2,
+          refRhoSim: 0.08,
+          tScaleK: 7.8e5,
+          label: `ulg-universes-stellar-${targetPreset}`
+        });
+        nextTelemetry = await nextEngine.step({
           dt: 0.015,
           timeAccel: stellarTimeAccel,
-          readTelemetry: wStep === 5
+          readTelemetry: true
         });
+        if (myGen !== stellarInitGen || disposed) {
+          try { nextEngine.dispose(); } catch {}
+          return;
+        }
       }
-    } else {
-      const bodies0 = createHydrogenNebulaInitialBodies({
-        count: quality.stellarParticles,
-        preset: stellarPreset,
-        seed: activeSeed
+      // Live GPU 24^3 3D Stellar Convective Dynamo driven strictly by live stellar plasma velocities!
+      nextDynamo = createEmergent3dDynamoFieldWebGpu(device, {
+        gridN: 24,
+        boxSize: 16.0,
+        strideFloats: 16,
+        geometry: 'stellar',
+        initialB0: stellarB0,
+        alphaAmp: 0.22,
+        etaRes: 0.055,
+        bSat: 0.95,
+        velScale: 0.35,
+        label: 'ulg-universes-stellar-dynamo'
       });
-      stellarEngine = createSelfGravitatingHydroEngine({
-        device,
-        initialBodies: bodies0,
-        closureRegistry,
-        closureRef: stellarClosureRef,
-        boxHalf: 14.0,
-        rCellFactor: 0.075,
-        softening: 0.25,
-        baseLogRho: -16.2,
-        refRhoSim: 0.08,
-        tScaleK: 7.8e5,
-        label: `ulg-universes-stellar-${stellarPreset}`
+      const nextDynamoTel = await nextDynamo.step({
+        particleBuffer: nextEngine.getResidentBuffer(),
+        particleCount: nextEngine.count,
+        dt: 0.042,
+        substeps: 8,
+        readTelemetry: true,
+        readBField: true
       });
-      stellarTelemetry = await stellarEngine.step({
-        dt: 0.015,
-        timeAccel: stellarTimeAccel,
-        readTelemetry: true
-      });
+      if (myGen !== stellarInitGen || disposed) {
+        try { nextDynamo.dispose(); } catch {}
+        try { nextEngine.dispose(); } catch {}
+        return;
+      }
+      const nextStreamlines = nextDynamo.buildStreamlines({ worldScale: 1.0, alpha: 0.42 });
+      const [nucNet, le] = await Promise.all([
+        evaluateStellarNuclearNetworkWebGpu(device, [
+          { rhoKgM3: 1.5e5, temperatureK: 1.5e7, xH: 0.72, xHe: 0.26, xZ: 0.02, dtS: 1e12 },
+          { rhoKgM3: 8.0e5, temperatureK: 3.5e7, xH: 0.55, xHe: 0.42, xZ: 0.03, dtS: 1e11 },
+          { rhoKgM3: 1.2e8, temperatureK: 1.6e8, xH: 0.0, xHe: 0.96, xZ: 0.04, dtS: 1e10 }
+        ]),
+        solveLaneEmdenPolytropeWebGpu(device, [1.5, 3.0], { dXi: 0.01, maxXi: 12.0 })
+      ]);
+      if (myGen !== stellarInitGen || disposed) {
+        try { nextDynamo.dispose(); } catch {}
+        try { nextEngine.dispose(); } catch {}
+        return;
+      }
+      if (stellarEngine) { try { stellarEngine.dispose(); } catch {} }
+      if (stellarDynamoSession) { try { stellarDynamoSession.dispose(); } catch {} }
+      stellarEngine = nextEngine;
+      stellarTelemetry = nextTelemetry;
+      stellarDynamoSession = nextDynamo;
+      stellarDynamoTelemetry = nextDynamoTel;
+      stellarDynamoStreamlines = nextStreamlines;
+      lastStellarHostSignature = nextHostSig;
+      stellarNuclearNetwork = nucNet;
+      stellarLaneEmden = le;
+    } catch (err) {
+      if (nextDynamo && nextDynamo !== stellarDynamoSession) { try { nextDynamo.dispose(); } catch {} }
+      if (nextEngine && nextEngine !== stellarEngine) { try { nextEngine.dispose(); } catch {} }
+      throw err;
     }
-    // Live GPU 24^3 3D Stellar Convective Dynamo driven strictly by live stellar plasma velocities!
-    stellarDynamoSession = createEmergent3dDynamoFieldWebGpu(device, {
-      gridN: 24,
-      boxSize: 16.0,
-      strideFloats: 16,
-      geometry: 'stellar',
-      initialB0: stellarB0,
-      alphaAmp: 0.22,
-      etaRes: 0.055,
-      bSat: 0.95,
-      velScale: 0.35,
-      label: 'ulg-universes-stellar-dynamo'
-    });
-    stellarDynamoTelemetry = await stellarDynamoSession.step({
-      particleBuffer: stellarEngine.getResidentBuffer(),
-      particleCount: stellarEngine.count,
-      dt: 0.042,
-      substeps: 8,
-      readTelemetry: true,
-      readBField: true
-    });
-    stellarDynamoStreamlines = stellarDynamoSession.buildStreamlines({ worldScale: 1.0, alpha: 0.42 });
-    const [nucNet, le] = await Promise.all([
-      evaluateStellarNuclearNetworkWebGpu(device, [
-        { rhoKgM3: 1.5e5, temperatureK: 1.5e7, xH: 0.72, xHe: 0.26, xZ: 0.02, dtS: 1e12 },
-        { rhoKgM3: 8.0e5, temperatureK: 3.5e7, xH: 0.55, xHe: 0.42, xZ: 0.03, dtS: 1e11 },
-        { rhoKgM3: 1.2e8, temperatureK: 1.6e8, xH: 0.0, xHe: 0.96, xZ: 0.04, dtS: 1e10 }
-      ]),
-      solveLaneEmdenPolytropeWebGpu(device, [1.5, 3.0], { dXi: 0.01, maxXi: 12.0 })
-    ]);
-    stellarNuclearNetwork = nucNet;
-    stellarLaneEmden = le;
   }
 
   /**
@@ -4965,8 +5029,10 @@ export function createUlgUniversesPhysics(device, {
     if (level === 0 && cosmoSession) return;
     if (level === 1 && galaxyEngine) return;
     if (level === 2 && (galaxyBranch === 'smbh-core' ? smbhEngine : (solarEngine || (solarMode === 'formation' && nebularCoalescenceSession)))) return;
+    const wantPreset = opts.preset || stellarPreset;
+    const wantHostSig = buildStellarHostSignature(opts.starSpec);
     if (level === 3) {
-      if (stellarMode === 'fusion' && stellarEngine) return;
+      if (stellarMode === 'fusion' && stellarEngine && stellarPreset === wantPreset && lastStellarHostSignature === wantHostSig) return;
       if ((stellarMode === 'pulsar' || stellarMode === 'magnetar') && magnetosphereSession && magnetosphereMode === stellarMode) return;
       if (stellarMode === 'black-hole' && isStellarBhSessionCompatible(getExpectedStellarBhMassSolar())) return;
       if (stellarMode === 'white-dwarf-tov' && tovCurve) return;
@@ -4989,7 +5055,11 @@ export function createUlgUniversesPhysics(device, {
     if (level === 6 && orbitalCloud) return;
     if (level === 7 && nuclearResult) return;
 
-    const k = level === 2 ? `2:${galaxyBranch}` : (level === 4 ? `4:${targetPlanetIdx}` : String(level));
+    const k = level === 2
+      ? `2:${starSystemUnloadGen}:${galaxyBranch}`
+      : (level === 3
+        ? `3:${starSystemUnloadGen}:${stellarMode}:${stellarMode === 'fusion' ? `${wantPreset}:` : ''}${wantHostSig}`
+        : (level === 4 ? `4:${starSystemUnloadGen}:${targetPlanetIdx}` : String(level)));
     if (initInFlight.has(k)) return initInFlight.get(k);
     const p = (async () => {
       if (level === 0) await initCosmicWeb(opts);
@@ -5006,7 +5076,7 @@ export function createUlgUniversesPhysics(device, {
       else if (level === 7) await initAtomicNucleus(opts);
     })();
     initInFlight.set(k, p);
-    try { await p; } finally { initInFlight.delete(k); }
+    try { await p; } finally { if (initInFlight.get(k) === p) initInFlight.delete(k); }
   }
 
   function setQuality(nextId) {
@@ -5188,7 +5258,7 @@ export function createUlgUniversesPhysics(device, {
       if (!isStellarBhSessionCompatible(bhMass)) {
         await initStellarBlackHoleJet({ massSolar: bhMass, spinA: kerrSpinA, eddingtonRatio: 0.18 });
       }
-    } else if (!stellarEngine) {
+    } else if (!stellarEngine || lastStellarHostSignature !== buildStellarHostSignature()) {
       await initStellarCore();
     }
   }
@@ -6155,6 +6225,8 @@ export function createUlgUniversesPhysics(device, {
 
   function dispose() {
     disposed = true;
+    starSystemUnloadGen += 1;
+    stellarInitGen += 1;
     planetaryInitGen += 1;
     kerrInitGen += 1;
     stellarBhInitGen += 1;
@@ -6189,6 +6261,10 @@ export function createUlgUniversesPhysics(device, {
     try { tdseSession?.destroy(); } catch {}
     kerrJetSession = null; kerrJetTelemetry = null;
     stellarBhJetSession = null; stellarBhJetTelemetry = null;
+    stellarEngine = null; stellarTelemetry = null;
+    stellarDynamoSession = null; stellarDynamoTelemetry = null;
+    stellarDynamoStreamlines = new Float32Array(0);
+    lastStellarHostSignature = '';
     protoplanetarySession = null; protoplanetaryTelemetry = null;
     planetaryAtmoSession = null; planetaryAtmoTelemetry = null;
     planetaryDynamoSession = null; planetaryDynamoTelemetry = null;

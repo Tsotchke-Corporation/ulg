@@ -17,6 +17,10 @@ import {
   NEBULA_INITIAL_CONDITIONS,
   createHydrogenNebulaInitialBodies
 } from '../src/runtime/astrophysics/nebulaInitialConditions.js';
+import {
+  buildStellarMlsMpmInitialParcels,
+  deriveStellarHomologyCoreTempK
+} from '../src/runtime/astrophysics/stellarMlsMpmFusionGpu.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -122,4 +126,55 @@ test('Nebula initial conditions support arbitrary centerOffset translation and s
   assert.ok(leftPeakRho > -15.0 && rightPeakRho > -15.0,
     `Both binary lobes must have elevated local core density (left=${leftPeakRho}, right=${rightPeakRho})`);
   assert.ok(Math.abs(leftPeakRho - rightPeakRho) < 0.2);
+});
+
+test('L3 MLS-MPM stellar core scales coreTempK by Kippenhahn-Weigert mass homology and forwards xZ0 cleanly', () => {
+  const tM3v = deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 0.34 });
+  const tSol = deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 1.0 });
+  const tB5v = deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 5.0 });
+  assert.ok(tM3v > 7e6 && tM3v < 1.0e7, `0.34 M_sun M3V red dwarf T_c=${(tM3v / 1e6).toFixed(2)} MK must be 7..10 MK`);
+  assert.ok(Math.abs(tSol - 1.56e7) < 1e5, `1.0 M_sun solar T_c=${tSol}`);
+  assert.ok(tB5v > 2.4e7 && tB5v < 3.4e7, `5.0 M_sun B5V T_c=${(tB5v / 1e6).toFixed(2)} MK`);
+  // Explicit coreTempK override still honored verbatim; null/0/NaN inputs safely fall back to profile defaults (never 0 K!)
+  assert.equal(deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 0.34, coreTempK: 9.1e6 }), 9.1e6);
+  assert.equal(deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 1.0, coreTempK: null }), 1.56e7);
+  assert.equal(deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: null }), 1.56e7);
+  assert.equal(deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 0, coreTempK: Number.NaN }), 1.56e7);
+  assert.equal(deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: '   ', coreTempK: false }), 1.56e7);
+  assert.ok(Math.abs(deriveStellarHomologyCoreTempK({ stellarClass: 'unknown-class', starMassSolar: 0.34 }) - tM3v) < 1e-3);
+
+  // Brown dwarfs scale monotonically across 0.01..0.045..0.075 M_sun; M9V 0.08 M_sun stays below 4.2 MK
+  const tBd01 = deriveStellarHomologyCoreTempK({ stellarClass: 'brown-dwarf', starMassSolar: 0.01 });
+  const tBd45 = deriveStellarHomologyCoreTempK({ stellarClass: 'brown-dwarf', starMassSolar: 0.045 });
+  const tBd75 = deriveStellarHomologyCoreTempK({ stellarClass: 'brown-dwarf', starMassSolar: 0.075 });
+  const tM9v = deriveStellarHomologyCoreTempK({ stellarClass: 'main-sequence-star', starMassSolar: 0.08 });
+  assert.ok(tBd01 < tBd45 && tBd45 < tBd75, `Brown dwarf T_c must increase monotonically with mass (${tBd01}, ${tBd45}, ${tBd75})`);
+  assert.ok(Math.abs(tBd45 - 1.8e6) < 1e4, `0.045 M_sun brown dwarf T_c must equal profile 1.80 MK, got ${tBd45}`);
+  assert.ok(tM9v > 3.2e6 && tM9v < 4.2e6, `0.08 M_sun M9V T_c=${tM9v / 1e6} MK`);
+
+  // buildStellarMlsMpmInitialParcels honors caller (xH0, xHe0, xZ0) composition & exact X + Y + Z === 1
+  const lowZ = buildStellarMlsMpmInitialParcels({ count: 512, stellarClass: 'main-sequence-star', starMassSolar: 0.34, coreTempK: tM3v, xZ0: 0.002 });
+  const hiZ = buildStellarMlsMpmInitialParcels({ count: 512, stellarClass: 'main-sequence-star', starMassSolar: 0.34, coreTempK: tM3v, xZ0: 0.15 });
+  const nullZ = buildStellarMlsMpmInitialParcels({ count: 128, stellarClass: 'main-sequence-star', xZ0: null });
+  const measureMeans = (buf, n = 512) => {
+    let sx = 0; let sy = 0; let sz = 0;
+    for (let i = 0; i < n; i += 1) {
+      const o = i * 16;
+      const tot = buf[o + 10] + buf[o + 14] + buf[o + 12] + buf[o + 15];
+      assert.ok(Math.abs(tot - 1.0) < 1e-5, `Parcel mass fractions must sum to 1 (got ${tot})`);
+      sx += buf[o + 10]; sy += buf[o + 14]; sz += buf[o + 12] + buf[o + 15];
+    }
+    return { meanX: sx / n, meanY: sy / n, meanZ: sz / n };
+  };
+  assert.ok(Math.abs(measureMeans(lowZ).meanZ - 0.002) < 1e-4, `meanZ(lowZ) must match 0.002`);
+  assert.ok(Math.abs(measureMeans(hiZ).meanZ - 0.15) < 1e-3, `meanZ(hiZ) must match 0.15 without renormalization drift`);
+  assert.ok(measureMeans(nullZ, 128).meanZ > 0.01, `xZ0: null must keep profile metallicity, not strip metals to 0`);
+
+  // Exact (xH0, xHe0, xZ0) rescaling parity on Pop III (zero coreHeBump) & pure-He stars (no spurious 5% H floor!)
+  const pScale = measureMeans(buildStellarMlsMpmInitialParcels({ count: 128, stellarClass: 'pop3-first-gen', xH0: 0.8, xHe0: 0.4, xZ0: 0.15 }), 128);
+  assert.ok(Math.abs(pScale.meanX - (0.85 * 2 / 3)) < 1e-4 && Math.abs(pScale.meanY - (0.85 / 3)) < 1e-4 && Math.abs(pScale.meanZ - 0.15) < 1e-4,
+    `Scaled (0.8, 0.4, 0.15) must preserve 2:1 H:He ratio, got ${JSON.stringify(pScale)}`);
+  const pZeroH = measureMeans(buildStellarMlsMpmInitialParcels({ count: 128, stellarClass: 'main-sequence-star', xH0: 0, xHe0: 0, xZ0: 0.15 }), 128);
+  assert.ok(pZeroH.meanX < 1e-5 && Math.abs(pZeroH.meanY - 0.85) < 1e-4 && Math.abs(pZeroH.meanZ - 0.15) < 1e-4,
+    `(0, 0, 0.15) must remain pure He+Z without inverting to H, got ${JSON.stringify(pZeroH)}`);
 });

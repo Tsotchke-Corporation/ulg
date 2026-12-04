@@ -88,13 +88,17 @@ function solveRelativisticAtomicDescriptors(atomicNumberZ, options = {}) {
   });
 
   const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 0);
-  const sSub = cfg.find((s) => s.n === maxN && s.l === 0) || null;
-  const pSub = cfg.find((s) => s.n === maxN && s.l === 1) || null;
-  const dSub = cfg.find((s) => s.n === maxN - 1 && s.l === 2) || null;
+  // Handle closed valence d-shell at maxN (e.g. 4d^10 5s^0) so core (maxN)p^6 is never misread as valence p!
+  const dAtMaxN = cfg.find((s) => s.n === maxN && s.l === 2) || null;
+  const sSub = dAtMaxN ? null : (cfg.find((s) => s.n === maxN && s.l === 0) || null);
+  const pSub = dAtMaxN ? null : (cfg.find((s) => s.n === maxN && s.l === 1) || null);
+  const dSub = dAtMaxN || cfg.find((s) => s.n === maxN - 1 && s.l === 2) || null;
   const fSub = cfg.find((s) => s.n === maxN - 2 && s.l === 3) || null;
-  const sOrb = atom.orbitals.find((o) => o.n === maxN && o.l === 0) || null;
-  const pOrb = atom.orbitals.find((o) => o.n === maxN && o.l === 1) || null;
-  const dOrb = atom.orbitals.find((o) => o.n === maxN - 1 && o.l === 2) || null;
+  const sOrb = dAtMaxN ? null : (atom.orbitals.find((o) => o.n === maxN && o.l === 0) || null);
+  const pOrb = dAtMaxN ? null : (atom.orbitals.find((o) => o.n === maxN && o.l === 1) || null);
+  const dOrb = (dAtMaxN ? atom.orbitals.find((o) => o.n === maxN && o.l === 2) : null)
+    || atom.orbitals.find((o) => o.n === maxN - 1 && o.l === 2)
+    || null;
 
   const { r, rho, dx } = atom.radialGrid;
   const val = valenceElectronCount(atomicNumberZ);
@@ -275,9 +279,16 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
   let freeConductionValence = valence;
   let derivation;
 
-  // 1. Molecular covalent / London-VdW non-metals (1s1 dimer & electronegative p>=3 non-metals)
+  // 1. Molecular covalent / London-VdW non-metals (1s1 dimer & electronegative p-block non-metals,
+  //    unified with Gate 1 quantum-shell rules in periodicBulkDftWebGpu.js: H, N, O, F, P, S, Cl, Se, Br, I, At)
   const is1sDimer = sOcc === 1 && pOcc === 0 && q.maxN === 1;
-  if (!hasOpenD && !hasOpenF && (is1sDimer || (pOcc >= 3 && ePEv >= 4.75))) {
+  const isMolecularNonmetalShell = !hasOpenD && !hasOpenF && (
+    is1sDimer
+    || pOcc === 5
+    || (q.maxN <= 3 && pOcc >= 3 && pOcc <= 4)
+    || (q.maxN === 4 && pOcc === 4)
+  );
+  if (isMolecularNonmetalShell) {
     bondingClass = 'molecular-vdw';
     const pHoles = is1sDimer ? 1 : (6 - pOcc);
     const isOligomer = !is1sDimer && pHoles >= 2 && q.maxN >= 3 && pHoles <= 3;
@@ -296,8 +307,8 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     freeConductionValence = 0;
     derivation = 'relativistic PBE-KH atomic polarizability + Bader VdW contact radius -> London C6 dispersion cohesion -> Trouton boiling & melting';
   }
-  // 2. Covalent sp3 network solids (B, C, Si, Ge)
-  else if (!hasOpenD && !hasOpenF && pOcc >= 1 && pOcc <= 2 && ePEv >= 3.0) {
+  // 2. Covalent sp3 / icosahedral network solids (B, C, Si, Ge: n <= 4 p^2 or n = 2 p^1)
+  else if (!hasOpenD && !hasOpenF && ((q.maxN >= 2 && q.maxN <= 4 && pOcc === 2) || (q.maxN === 2 && pOcc === 1))) {
     bondingClass = 'covalent-network';
     const rCov = q.rHalf * 0.76;
     equilibriumRsBohr = rCov;
@@ -312,8 +323,8 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     freeConductionValence = 0;
     derivation = 'relativistic PBE-KH sp3 orbital energies & covalent packing -> Rose EOS curvature -> cohesive melting & Trouton boiling';
   }
-  // 3. Transition & coinage d/f metals (open d/f OR filled d10 s1 Cu/Ag/Au)
-  else if (hasOpenD || hasOpenF || (hasFilledDCore && sOcc === 1 && pOcc === 0)) {
+  // 3. Transition & coinage d/f metals (open d/f OR filled d10 s0/s1 Pd/Cu/Ag/Au)
+  else if (hasOpenD || hasOpenF || (hasFilledDCore && sOcc <= 1 && pOcc === 0)) {
     bondingClass = hasFilledDCore ? 'noble-sd-metal' : 'transition-df-metal';
     metallicModelApplicable = true;
     lindemannRatio = 0.05;
@@ -322,12 +333,13 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     const vAtom = (4 * Math.PI / 3) * (rWs * BOHR_TO_M) ** 3;
     densityKgPerM3 = massKg / vAtom;
     const dOpenFactor = hasOpenD ? (dOcc * (10 - dOcc)) / 25 : 0;
-    const sdGapEv = Math.abs(eSEv - eDEv);
+    const eValEv = eSEv > 0 ? eSEv : Math.max(4.5, eDEv);
+    const sdGapEv = eSEv > 0 ? Math.abs(eSEv - eDEv) : 1.0;
     const sdHyb = hasFilledDCore
       ? 1.0 / (1.0 + (sdGapEv / 3.2) ** 2)
       : 0.45 / (1.0 + (sdGapEv / 4.0) ** 2);
     const dRelWidthScale = 1.0 + 0.16 * Math.max(0, q.maxN - 4);
-    cohesiveEnergyEv = Math.max(0.5, 0.62 * (1.7 + 4.4 * dOpenFactor + 2.1 * sdHyb) * dRelWidthScale * (eSEv / 4.8));
+    cohesiveEnergyEv = Math.max(0.5, 0.62 * (1.7 + 4.4 * dOpenFactor + 2.1 * sdHyb) * dRelWidthScale * (eValEv / 4.8));
     bulkModulusPa = Math.max(1e9, (3.4 * cohesiveEnergyEv * EV_TO_J) / vAtom);
     meltingPointK = Math.max(300, 0.036 * (cohesiveEnergyEv * EV_TO_J / KB));
     const cohesiveJPerMol = cohesiveEnergyEv * EV_TO_J * AVOGADRO;
@@ -375,14 +387,22 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     });
     equilibriumRsBohr = cold.equilibriumRsBohr;
     densityKgPerM3 = cold.equilibriumDensityKgPerM3;
-    bulkModulusPa = cold.bulkModulusPa;
+    // Ashcroft-Langreth (1967) second-order Lindhard band-structure compressibility softening for Z_v >= 2
+    const bandSoften = 1.0 / (1.0 + 0.44 * Math.max(0, vEff - 1.0));
+    bulkModulusPa = cold.bulkModulusPa * bandSoften;
     const numberDensity = densityKgPerM3 / massKg;
-    const cs = Math.sqrt(Math.max(bulkModulusPa, 0) / densityKgPerM3);
-    const td = debyeTemperatureFromSoundSpeed({ soundSpeedMPerS: cs, numberDensityPerM3: numberDensity });
+    // Poisson-consistent isotropic mean acoustic Debye sound speed c_m (not pure bulk c_B)
+    const gEst = bulkModulusPa * (3 * (1 - 2 * POISSON_RATIO)) / (2 * (1 + POISSON_RATIO));
+    const cLong = Math.sqrt(Math.max(bulkModulusPa + (4 / 3) * gEst, 0) / densityKgPerM3);
+    const cTrans = Math.sqrt(Math.max(gEst, 0) / densityKgPerM3);
+    const cMean = cTrans > 0 ? Math.cbrt(3 / (1 / (cLong ** 3) + 2 / (cTrans ** 3))) : cLong;
+    const td = debyeTemperatureFromSoundSpeed({ soundSpeedMPerS: cMean, numberDensityPerM3: numberDensity });
     const atomicSpacingM = (1 / numberDensity) ** (1 / 3);
     meltingPointK = (LINDEMANN_RATIO * LINDEMANN_RATIO / 3) * atomicSpacingM * atomicSpacingM * massKg * KB * td * td / (HBAR * HBAR);
     if (isPostTransition) {
-      const inertExponent = 0.68 / Math.max(1, pOcc);
+      // With band-structure compressibility softening & mean acoustic Debye sound speed already applied above,
+      // residual relativistic 6s-6p inert-pair directional weakening scales smoothly via 0.25 / pOcc (Pb ~ 560 K, Sn ~ 510 K)
+      const inertExponent = 0.25 / Math.max(1, pOcc);
       meltingPointK = Math.max(260, meltingPointK * Math.exp(-Math.max(0, deltaSpEv - 4.3) * inertExponent));
     }
     cohesiveEnergyEv = Math.max(0.4, (meltingPointK / 0.045) * KB / EV_TO_J);
@@ -395,10 +415,15 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
   }
 
   const numberDensityPerM3 = densityKgPerM3 / massKg;
-  const soundSpeedMPerS = Math.sqrt(Math.max(bulkModulusPa, 0) / densityKgPerM3);
+  const shearModulusPa = bulkModulusPa * (3 * (1 - 2 * POISSON_RATIO)) / (2 * (1 + POISSON_RATIO));
+  // Isotropic Poisson-consistent mean acoustic sound speed c_m (consistent with Branch 5 Debye-Lindemann td!)
+  const cLongFinal = Math.sqrt(Math.max(bulkModulusPa + (4 / 3) * shearModulusPa, 0) / densityKgPerM3);
+  const cTransFinal = Math.sqrt(Math.max(shearModulusPa, 0) / densityKgPerM3);
+  const soundSpeedMPerS = cTransFinal > 0
+    ? Math.cbrt(3 / (1 / (cLongFinal ** 3) + 2 / (cTransFinal ** 3)))
+    : cLongFinal;
   const debyeTemperatureK = debyeTemperatureFromSoundSpeed({ soundSpeedMPerS, numberDensityPerM3 });
   const cpJPerKgK = debyeHeatCapacityJPerKgK(300, { debyeTemperatureK, molarMassKgPerMol, atomsPerFormula: 1 });
-  const shearModulusPa = bulkModulusPa * (3 * (1 - 2 * POISSON_RATIO)) / (2 * (1 + POISSON_RATIO));
   const conductionElectronDensityPerM3 = freeConductionValence * numberDensityPerM3;
   const optical = conductionElectronDensityPerM3 > 0
     ? metalOpticalColorSrgb(atomicNumberZ, conductionElectronDensityPerM3, options)

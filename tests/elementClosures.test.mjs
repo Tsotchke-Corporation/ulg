@@ -4,7 +4,8 @@ import { deriveElementProperties, elementMaterialClosure } from '../src/runtime/
 import {
   createDerivedMaterialClosure,
   deriveFormulaMaterialProperties,
-  deriveMaterialProperties
+  deriveMaterialProperties,
+  resolveMaterialSpec
 } from '../src/runtime/material/materialDerivation.js';
 import { materialDerivationSummary } from '../src/runtime/material/propertyProvenance.js';
 
@@ -134,5 +135,110 @@ test('London-dispersion molecular halogens follow physical phase ladder without 
     const closure = createDerivedMaterialClosure(key);
     assert.equal(closure.materialDerivation.fullyLowerLevelDerived, true);
     assert.equal(closure.materialDerivation.unprovenanced.length, 0);
+  }
+});
+
+test('Exact Ashcroft-Langreth polyvalent jellium & Kapustinskii atomic-DFT ionic lattice model derive realistic oxides and halides', () => {
+  const mg = deriveElementProperties(12, fast);
+  const al = deriveElementProperties(13, fast);
+  const pd = deriveElementProperties(46, { gridPointsN: 420, rMaxBohr: 40, maxScf: 120 });
+  assert.ok(mg.densityKgPerM3 > 1000 && mg.densityKgPerM3 < 2400, `Mg density=${mg.densityKgPerM3}`);
+  assert.ok(al.densityKgPerM3 > 1700 && al.densityKgPerM3 < 3500, `Al density=${al.densityKgPerM3}`);
+  assert.ok(mg.bulkModulusPa / 1e9 > 20 && mg.bulkModulusPa / 1e9 < 70, `Mg B=${mg.bulkModulusPa / 1e9} GPa`);
+  assert.ok(al.meltingPointK > 550 && al.meltingPointK < 2200, `Al Tm=${al.meltingPointK} must not exceed Tungsten`);
+  assert.ok(mg.meltingPointK > 450 && mg.meltingPointK < 1500, `Mg Tm=${mg.meltingPointK}`);
+  assert.equal(pd.metallicModelApplicable, true, 'Pd (4d10 5s0) must classify as metallic, not molecular-vdw');
+
+  const findPhase = (mat, name) => mat.phases.find((p) => p.name === name);
+  const findTrans = (mat, from, to) => mat.transitions.find((t) => t.from === from && t.to === to);
+
+  // Refractory metal oxides (e.g. MgO from Mg + O, CaO, Al2O3, SnO2) must be dense high-melting ionic ceramics, NOT 34 K cryogenic gases!
+  const mgo = deriveMaterialProperties('MgO');
+  const mgoSolid = findPhase(mgo, 'solid');
+  const mgoMelt = findTrans(mgo, 'solid', 'liquid')?.temperatureK;
+  assert.ok(mgoSolid.densityKgPerM3 > 2500 && mgoSolid.densityKgPerM3 < 4200, `MgO rho=${mgoSolid.densityKgPerM3}`);
+  assert.ok(mgoMelt > 2000 && mgoMelt < 3600, `MgO Tm=${mgoMelt}`);
+  assert.ok(mgoSolid.bulkModulusPa / 1e9 > 90 && mgoSolid.bulkModulusPa / 1e9 < 240, `MgO K=${mgoSolid.bulkModulusPa / 1e9} GPa`);
+
+  // Alkali halides (NaCl, LiCl, KBr), sulfides (FeS), polyatomic salts (KNO3, MgSO4), and Fajans-covalent AlI3
+  for (const [formula, rhoMin, tmMin, tmMax] of [
+    ['NaCl', 1700, 650, 1400],
+    ['LiCl', 1700, 650, 1400],
+    ['KBr', 2100, 600, 1300],
+    ['FeS', 3000, 1200, 3200],
+    ['KNO3', 1400, 450, 1050],
+    ['MgSO4', 1400, 800, 1800],
+    ['AlI3', 3200, 300, 750],
+    ['SnO2', 4200, 1600, 3450],
+    ['Na2O', 1900, 1100, 2200],
+    ['K2O', 1800, 900, 2000],
+    ['Mg2SiO4', 2000, 1800, 3000],
+    ['WO3', 5000, 1400, 2600]
+  ]) {
+    const mat = deriveMaterialProperties(formula);
+    const sp = findPhase(mat, 'solid');
+    const tm = findTrans(mat, 'solid', 'liquid')?.temperatureK;
+    assert.ok(sp.densityKgPerM3 > rhoMin, `${formula} solid rho=${sp.densityKgPerM3} must exceed ${rhoMin}`);
+    assert.ok(tm >= tmMin && tm <= tmMax, `${formula} Tm=${tm} must lie in [${tmMin}, ${tmMax}] K`);
+    const summary = materialDerivationSummary(mat);
+    assert.equal(summary.fullyLowerLevelDerived, true, `${formula} must remain fully lower-level derived`);
+    assert.equal(summary.unprovenanced.length, 0, `${formula} must have zero unprovenanced fields`);
+  }
+  // Antifluorite C1 geometry keeps Na2O/K2O density physical (< 2800 kg/m3, not 4700 kg/m3) & SiO4^4- stiff
+  assert.ok(findPhase(deriveFormulaMaterialProperties({ formula: 'Na2O' }), 'solid').densityKgPerM3 < 2800, 'Na2O must not over-pack above 2800 kg/m3');
+  assert.ok(findPhase(deriveFormulaMaterialProperties({ formula: 'Mg2SiO4' }), 'solid').bulkModulusPa / 1e9 > 40, 'Mg2SiO4 SiO4^4- must exceed 40 GPa');
+  // Two-uppercase diatomic molecular formulas must NOT be hijacked as elements in resolveMaterialSpec
+  for (const [mol, elem] of [['CO', 'Co'], ['HF', 'Hf'], ['NO', 'No'], ['CS', 'Cs']]) {
+    assert.equal(resolveMaterialSpec(mol).phaseModel, 'molecular-condensed', `${mol} must resolve as molecular-condensed`);
+    assert.equal(resolveMaterialSpec(elem).phaseModel, 'element', `${elem} must resolve as element`);
+  }
+  // Leading-parenthesis formulas ((NH4)2SO4, (NH4)2CO3, (NH4)3PO4, (CH3)2Hg) must resolve cleanly,
+  // while blank/null/bare-paren inputs must throw a clean Error (never a TypeError)
+  for (const [formula, expectedAtoms] of [['(NH4)2SO4', 15], ['(NH4)2CO3', 14], ['(NH4)3PO4', 20], ['(CH3)2Hg', 9]]) {
+    assert.equal(resolveMaterialSpec(formula).formula, formula, `${formula} must resolve via resolveMaterialSpec`);
+    const mat = deriveFormulaMaterialProperties({ formula });
+    assert.equal(mat.atomsPerFormula, expectedAtoms, `${formula} atomsPerFormula`);
+  }
+  for (const bad of ['', '   ', null, '()']) {
+    assert.throws(() => resolveMaterialSpec(bad), (err) => !(err instanceof TypeError) && /Cannot resolve material spec/.test(err.message));
+  }
+  // Amide H-volume expansion, divalent hydrogen phosphate stoichiometry (no double hCount subtraction), halates & PbN6 azide
+  const nanh2 = deriveFormulaMaterialProperties({ formula: 'NaNH2' });
+  const linh2 = deriveFormulaMaterialProperties({ formula: 'LiNH2' });
+  const cahpo4 = deriveFormulaMaterialProperties({ formula: 'CaHPO4' });
+  const pbn6 = deriveFormulaMaterialProperties({ formula: 'PbN6' });
+  assert.ok(findPhase(nanh2, 'solid').densityKgPerM3 < 1800 && findPhase(nanh2, 'solid').densityKgPerM3 > 1100, `NaNH2 rho=${findPhase(nanh2, 'solid').densityKgPerM3}`);
+  assert.ok(findPhase(linh2, 'solid').densityKgPerM3 < 1550 && findPhase(linh2, 'solid').densityKgPerM3 > 900, `LiNH2 rho=${findPhase(linh2, 'solid').densityKgPerM3}`);
+  assert.ok(findPhase(cahpo4, 'solid').bulkModulusPa / 1e9 > 18 && findTrans(cahpo4, 'solid', 'liquid').temperatureK > 1300, 'CaHPO4 must retain divalent HPO4^2- charge');
+  assert.ok(findPhase(pbn6, 'solid').densityKgPerM3 > 3000 && findTrans(pbn6, 'solid', 'liquid').temperatureK > 800, 'PbN6 must classify as ionic azide like BaN6');
+
+  // Negative controls: covalent p-block compounds (PCl3), volatile molecular halides/oxides/trioxohalides
+  // (TiCl4, UF6, OsO4, Mn2O7, CrO3, ReO3Cl, MnO3F, MnO3Cl, OsO3F2), organometallics (Hg(CH3)2, Al(CH3)3),
+  // borohydrides (NaBH4), metal carbonyls (Fe(CO)5), covalent carbides (Mg2C, Al4C3), and metal alloys (CuPd)
+  for (const [formula, tmCeiling, rhoCeiling, kGpaCeiling] of [
+    ['PCl3', 500, 5000, 50],
+    ['TiCl4', 500, 5000, 50],
+    ['UF6', 700, 8000, 50],
+    ['OsO4', 700, 8000, 50],
+    ['Mn2O7', 600, 5000, 50],
+    ['CrO3', 600, 5000, 50],
+    ['ReO3Cl', 600, 5000, 5],
+    ['MnO3F', 600, 4000, 5],
+    ['MnO3Cl', 600, 4000, 5],
+    ['OsO3F2', 700, 5000, 5],
+    ['Hg(CH3)2', 600, 4000, 50],
+    ['Al(CH3)3', 700, 2000, 50],
+    ['NaBH4', 700, 2500, 50],
+    ['Fe(CO)5', 600, 3000, 50],
+    ['Mg2C', 800, 3500, 50],
+    ['Al4C3', 900, 3500, 50],
+    ['CuPd', 500, 15000, 50]
+  ]) {
+    const mat = deriveFormulaMaterialProperties({ formula });
+    const sp = findPhase(mat, 'solid');
+    const tm = findTrans(mat, 'solid', 'liquid')?.temperatureK ?? 0;
+    assert.ok(tm < tmCeiling, `${formula} must NOT be misclassified as a refractory Kapustinskii crystal (Tm=${tm})`);
+    assert.ok(sp.densityKgPerM3 < rhoCeiling, `${formula} rho=${sp.densityKgPerM3} must stay below ${rhoCeiling}`);
+    assert.ok((sp.bulkModulusPa / 1e9) < kGpaCeiling, `${formula} K=${sp.bulkModulusPa / 1e9} GPa must stay below ${kGpaCeiling}`);
   }
 });

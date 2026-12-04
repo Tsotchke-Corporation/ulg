@@ -27,14 +27,13 @@ const BCC_MADELUNG = -0.895929;
 /**
  * Energy per valence electron (Ha) of a simple metal at Wigner–Seitz radius r_s (the electron-gas
  * r_s). For an ion of charge Z_v the electrostatic (Madelung) energy per electron scales as
- * Z_v^{2/3}/r_s (the ion sphere has radius Z_v^{1/3} r_s), and the empty-core repulsion scales with
- * Z_v — so polyvalent metals (Mg, Al) bind more tightly than the monovalent (Z_v=1) form. The
- * empty-core term (3 Z_v r_c^2)/(2 r_s^3) is the first-order energy from removing the electron–ion
- * attraction inside the core radius r_c.
+ * Z_v^{2/3}/r_s (the ion sphere has radius Z_v^{1/3} r_s). The Ashcroft empty-core repulsion per
+ * electron is Δv̄ = (2π Z_v r_c^2) / Ω = (2π Z_v r_c^2) / (Z_v · (4π/3) r_s^3) = 1.5 r_c^2 / r_s^3
+ * (Ashcroft & Langreth 1967, Phys. Rev. 155, 682: Z_v cancels identically per valence electron!).
  */
 export function simpleMetalEnergyPerElectronHa(rs, { emptyCoreRadiusBohr = 0, madelungCoefficient = BCC_MADELUNG, valence = 1 } = {}) {
   const madelung = (madelungCoefficient * valence ** (2 / 3)) / rs;
-  const emptyCore = (1.5 * valence * emptyCoreRadiusBohr * emptyCoreRadiusBohr) / (rs * rs * rs);
+  const emptyCore = (1.5 * emptyCoreRadiusBohr * emptyCoreRadiusBohr) / (rs * rs * rs);
   return uegEnergyPerElectronHa(rs) + madelung + emptyCore;
 }
 

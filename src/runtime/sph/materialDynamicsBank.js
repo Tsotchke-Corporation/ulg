@@ -16,6 +16,9 @@ import {
   getCompoundBankRecord,
   getCompoundBundleFromAtlas,
   getElementRecordFromBank,
+  isOutOfRangeNumericFormulaToken,
+  isTwoUpperDiatomicFormula,
+  normalizeChemicalFormula,
   resolveCanonicalMaterialElectromagnetics,
   resolveSolventThermodynamics
 } from '../material/canonicalMaterialLookup.js';
@@ -26,9 +29,16 @@ import {
   resolveSolventIor
 } from '../material/materialPbrOpticsBridge.js';
 import {
-  symbolForZ,
-  zForSymbol
+  ATOMIC_MASS_U,
+  symbolForZ
 } from '../electronicStructure/periodicTable.js';
+import {
+  computeQuantumShellElasticCorrections,
+  evaluateFriedelSolidEquilibriumForZ,
+  extractAtomDescriptorsForBulk,
+  isAmbientMetalForZ,
+  resolveSolidMetallicState
+} from '../electronicStructure/periodicBulkDftWebGpu.js';
 import {
   describeChemicalFormula,
   formulaMolarMassKgPerMol
@@ -100,51 +110,83 @@ const RESOLVED_CACHE = new Map();
  * (`H2O`, `SiO2`, `NaCl`, `Al2O3`, `Fe2O3`, `MgO`, `CO2`, `CsF`, ...) into a
  * complete first-principles mechanical + thermal + PBR optical descriptor.
  */
-function isTwoUpperFormula(raw) {
-  const s = String(raw || '').trim();
-  return s.length >= 2 && /[A-Z]/.test(s[0]) && /[A-Z]/.test(s[1]);
+const KNOWN_SOLVENT_LOWER = new Set(['h2o', 'ch4', 'nh3', 'co2', 'h2so4']);
+
+function isDegenerateDynamicsInput(keyOrZ) {
+  if (typeof keyOrZ === 'number') {
+    const z = Math.trunc(keyOrZ);
+    return !Number.isFinite(keyOrZ) || z < 1 || z > 118;
+  }
+  if (typeof keyOrZ === 'string') {
+    const norm = normalizeChemicalFormula(keyOrZ);
+    return !norm || isOutOfRangeNumericFormulaToken(norm);
+  }
+  return true;
+}
+
+function normalizeDynamicsInput(keyOrZ) {
+  if (isDegenerateDynamicsInput(keyOrZ)) {
+    return 'Fe';
+  }
+  if (typeof keyOrZ === 'string') {
+    return normalizeChemicalFormula(keyOrZ);
+  }
+  return String(Math.trunc(keyOrZ));
 }
 
 function dynamicsCacheKey(keyOrZ) {
-  const clean = String(keyOrZ ?? 'Fe').trim();
-  // Preserve exact chemical casing for two-uppercase molecular formulas (`CO` != Cobalt `Co`, `NO` != Nobelium `No`)!
-  return isTwoUpperFormula(clean) ? clean : clean.toLowerCase();
+  const clean = normalizeDynamicsInput(keyOrZ);
+  // Preserve exact casing for genuine two-uppercase diatomic formulas (`CO`, `HF`, `NO`, `CS`, `NI`) AND for
+  // uncataloged chemical formulas (`CaCO3` vs `caco3`, `KNO3` vs `kno3`) so lowercase ambiguity
+  // never poisons canonical mixed-case compounds!
+  if (isTwoUpperDiatomicFormula(clean)) return clean;
+  const lower = clean.toLowerCase();
+  if (/^\d+$/.test(clean) || getElementRecordFromBank(clean) || getCompoundBundleFromAtlas(clean) || getCompoundBankRecord(clean) || KNOWN_SOLVENT_LOWER.has(lower)) {
+    return lower;
+  }
+  return clean;
 }
 
 export function resolveDynamicsMaterial(keyOrZ) {
-  const cacheKey = dynamicsCacheKey(keyOrZ);
+  // Normalize null/undefined/blank/non-scalar/empty-normalized/out-of-range numeric inputs up front
+  // so cache key and resolution input never diverge (prevents `null`/`[]`/`'()'` from poisoning `'fe'`).
+  const safeInput = isDegenerateDynamicsInput(keyOrZ) ? 'Fe' : keyOrZ;
+  const cleanStr = typeof safeInput === 'string' ? normalizeDynamicsInput(safeInput) : null;
+  const cacheKey = dynamicsCacheKey(safeInput);
   if (RESOLVED_CACHE.has(cacheKey)) return RESOLVED_CACHE.get(cacheKey);
 
-  let z = Math.trunc(Number(keyOrZ));
-  const twoUpper = typeof keyOrZ === 'string' && isTwoUpperFormula(keyOrZ);
-  const compAtlasPre = !(z >= 1 && z <= 118) && typeof keyOrZ === 'string'
-    ? getCompoundBundleFromAtlas(keyOrZ)
+  let z = typeof safeInput === 'number'
+    ? Math.trunc(safeInput)
+    : (cleanStr !== null && /^\d+$/.test(cleanStr) ? Math.trunc(Number(cleanStr)) : 0);
+  const twoUpper = cleanStr !== null && isTwoUpperDiatomicFormula(cleanStr);
+  // Resolve canonical element symbols BEFORE case-insensitive compound lookup when `!twoUpper`
+  // so `'Hf'`/`'Hf (solid)'`/`'Co'`/`'No'`/`'Ar (gas)'` map to elements while `'HF'`/`'CO'`/`'NO'` stay compounds!
+  if (!(z >= 1 && z <= 118) && cleanStr !== null && !twoUpper) {
+    const symZ = getElementRecordFromBank(cleanStr)?.Z || 0;
+    if (symZ >= 1 && symZ <= 118) z = symZ;
+  }
+  const compAtlasPre = !(z >= 1 && z <= 118) && cleanStr !== null
+    ? getCompoundBundleFromAtlas(cleanStr)
     : null;
-  const compBankPre = !(z >= 1 && z <= 118) && typeof keyOrZ === 'string'
-    ? getCompoundBankRecord(keyOrZ)
+  const compBankPre = !(z >= 1 && z <= 118) && cleanStr !== null
+    ? getCompoundBankRecord(cleanStr)
     : null;
 
-  let elemLookup = null;
-  if (z >= 1 && z <= 118) {
-    elemLookup = getElementRecordFromBank(z);
-  } else if (typeof keyOrZ === 'string' && !compAtlasPre && !compBankPre && !twoUpper) {
-    const clean = keyOrZ.trim();
-    elemLookup = getElementRecordFromBank(clean);
-    z = elemLookup?.Z || zForSymbol(clean) || 0;
-  }
+  const elemLookup = (z >= 1 && z <= 118) ? getElementRecordFromBank(z) : null;
 
   const isElement = z >= 1 && z <= 118;
   const elemRec = isElement ? (elemLookup?.bank || null) : null;
   const atlasRec = isElement ? (elemLookup?.atlas || null) : compAtlasPre;
   const compRec = !isElement ? compBankPre : null;
-  const solventRef = !isElement && ['h2o', 'ch4', 'nh3', 'co2', 'h2so4'].includes(cacheKey)
-    ? resolveSolventThermodynamics(cacheKey, 298.15)
+  const cacheKeyLower = cacheKey.toLowerCase();
+  const canonicalSolventLower = String(atlasRec?.formula || compRec?.formula || cacheKeyLower).trim().toLowerCase();
+  const solventRef = !isElement && KNOWN_SOLVENT_LOWER.has(canonicalSolventLower)
+    ? resolveSolventThermodynamics(canonicalSolventLower, 298.15)
     : null;
 
-  const symbol = isElement ? (symbolForZ(z) || elemRec?.symbol || `Z${z}`) : (atlasRec?.formula || compRec?.formula || String(keyOrZ));
-  const name = isElement
-    ? (elemRec?.name || symbol)
-    : (compRec?.name || atlasRec?.formula || symbol);
+  const rawSymbol = isElement
+    ? (symbolForZ(z) || elemRec?.symbol || `Z${z}`)
+    : (atlasRec?.formula || compRec?.formula || solventRef?.formula || cleanStr || String(safeInput).trim());
 
   const solidPhase = (isElement ? elemRec : compRec)?.phases?.find((p) => p.name === 'solid') || null;
   const liquidPhase = (isElement ? elemRec : compRec)?.phases?.find((p) => p.name === 'liquid') || null;
@@ -160,11 +202,20 @@ export function resolveDynamicsMaterial(keyOrZ) {
   let parsedFormula = null;
   if (!isElement && !solidPhase && !mech) {
     try {
-      parsedFormula = describeChemicalFormula(symbol);
+      parsedFormula = describeChemicalFormula(rawSymbol);
     } catch {
       parsedFormula = null;
     }
   }
+  const safeParsedFormula = parsedFormula && (!twoUpper || parsedFormula.elementCount >= 2)
+    ? parsedFormula.formula
+    : null;
+  const symbol = isElement
+    ? rawSymbol
+    : (atlasRec?.formula || compRec?.formula || solventRef?.formula || safeParsedFormula || rawSymbol);
+  const name = isElement
+    ? (elemRec?.name || symbol)
+    : (compRec?.name || atlasRec?.formula || symbol);
   const hasHydroxide = Boolean(parsedFormula && parsedFormula.atomCounts?.[1] && parsedFormula.atomCounts?.[8] && parsedFormula.elementCount >= 3);
   const hasHalogen = Boolean(parsedFormula && [9, 17, 35, 53].some((hz) => parsedFormula.atomCounts?.[hz]));
   const hasOxygen = Boolean(parsedFormula && parsedFormula.atomCounts?.[8]);
@@ -190,10 +241,10 @@ export function resolveDynamicsMaterial(keyOrZ) {
     let totalVol = 0;
     let totalAtoms = 0;
     for (const el of parsedFormula.elements) {
-      const elPair = getElementRecordFromBank(el.Z);
-      const eRec = elPair?.bank || null;
-      const aRec = elPair?.atlas || null;
-      const rhoEl = positiveNum(eRec?.phases?.find((p) => p.name === 'solid')?.densityKgPerM3, aRec?.mechanical?.densityKgPerM3, 1800);
+      // Dogfood ULG's reconciled Gate 1 element density rather than raw legacy-unbound `elements.json` rows
+      // so refractory/heavy uncataloged oxides (`ZrO2`, `HfO2`, `UO2`, `ThO2`, `(CH3)2Hg`) keep realistic density!
+      const elMat = resolveDynamicsMaterial(el.Z);
+      const rhoEl = positiveNum(elMat?.rhoSolid, 1800);
       const mAtom = formulaMolarMassKgPerMol({ [el.Z]: 1 });
       totalMass += el.count * mAtom;
       totalVol += el.count * (mAtom / Math.max(400, rhoEl));
@@ -226,38 +277,97 @@ export function resolveDynamicsMaterial(keyOrZ) {
   }
 
   // 1. Densities (kg/m^3): reconcile 1-atm coexistence bank & Gate 1-2 DFT atlas.
-  //    For refractory/transition/actinide elements (e.g. Zr, Nb, Mo, Co, Y, Ba, Th, U) where legacy
-  //    elements.json carried low placeholder solid densities (< 0.45x Gate 1 DFT atlas), prefer Gate 1 DFT!
+  //    Reconcile pre-baked Gate 1 atlas transition/noble/actinide elements onto live
+  //    Friedel-Pettifor Harrison r^-5 bulk EOS (`bulkDftVersion: 2`), and for legacy
+  //    unbound elements (e.g. Zr, Nb, Mo, Co, Y, Ba, Ga, Hg, Th, U) prefer Gate 1 DFT!
+  const atomDesc = isElement ? extractAtomDescriptorsForBulk(z, null) : null;
+  const msElem = atomDesc ? resolveSolidMetallicState(atomDesc) : null;
+  const friedel = (isElement && mech?.bulkDftVersion !== 2)
+    ? evaluateFriedelSolidEquilibriumForZ(z)
+    : null;
+  const isStaleAtlasElem = Boolean(isElement && mech?.bulkDftVersion !== 2);
+  const reconciledAmbientMetal = Boolean(isStaleAtlasElem && em?.isMetal === false && isAmbientMetalForZ(z));
+  const reconciledAmbientNonMetal = Boolean(isStaleAtlasElem && em?.isMetal === true && !isAmbientMetalForZ(z));
+  const reconciledCrystalStruct = friedel?.crystalStructure
+    || (reconciledAmbientMetal
+      ? 'fcc'
+      : (reconciledAmbientNonMetal ? 'covalent-network' : (mech?.crystalStructure || (isElement ? 'condensed' : 'molecular-crystal'))));
+
   const bankSolidRho = positiveNum(solidPhase?.densityKgPerM3);
-  const atlasSolidRho = positiveNum(mech?.densityKgPerM3);
-  const isLegacyUnboundElem = Boolean(isElement && bankSolidRho && atlasSolidRho && atlasSolidRho > bankSolidRho * 2.2);
+  const atlasSolidRho = positiveNum(friedel?.densityKgPerM3, mech?.densityKgPerM3);
+  const bankMeltRaw = positiveNum(meltTrans?.temperatureK);
+  // Detect legacy corrupted/unbound element records (low-density gas-like solid OR unphysical Tm > 4500 K / >3x Friedel)
+  const isCorruptedBankMelt = Boolean(
+    isElement && bankMeltRaw
+    && (bankMeltRaw > 4500 || (friedel?.meltingPointK && (bankMeltRaw > friedel.meltingPointK * 3.0 || bankMeltRaw < friedel.meltingPointK * 0.35)))
+  );
+  const atlasMeltRef = positiveNum(friedel?.meltingPointK, thermo?.meltingPointK);
+  const isLegacyUnboundElem = Boolean(
+    isCorruptedBankMelt
+    || (isElement && (isAmbientMetalForZ(z) || (atlasMeltRef && atlasMeltRef > 400))
+      && bankSolidRho && atlasSolidRho && atlasSolidRho > bankSolidRho * 2.2)
+  );
   const reconciledSolidRho = isLegacyUnboundElem
     ? atlasSolidRho
     : positiveNum(bankSolidRho, atlasSolidRho, liquidPhase?.densityKgPerM3, solventRef?.densityKgM3, formulaDensityFallback);
   const rhoSolid = clamp(reconciledSolidRho, 80, 25000);
-  const rhoLiquid = clamp(
-    positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, solventRef?.densityKgM3, rhoSolid * 0.90),
-    60,
-    24000
+  // Liquid metals & reconciled Friedel/unbound solids expand on melting (~9% volume expansion -> rhoLiquid ~ 0.91 * rhoSolid);
+  // never inherit stale pre-reconciliation thermo.liquidDensityKgPerM3 exceeding rhoSolid for close-packed metals!
+  const rawLiquidRho = (isLegacyUnboundElem || friedel)
+    ? rhoSolid * 0.91
+    : positiveNum(liquidPhase?.densityKgPerM3, thermo?.liquidDensityKgPerM3, solventRef?.densityKgM3, rhoSolid * 0.90);
+  const isClosePackedMetalElem = Boolean(
+    isElement && isAmbientMetalForZ(z) && reconciledCrystalStruct !== 'diamond'
+    && !(atomDesc?.dOcc === 10 && (atomDesc?.pOcc === 1 || atomDesc?.pOcc === 3))
   );
+  const reconciledLiquidRho = (isClosePackedMetalElem && rawLiquidRho > rhoSolid * 1.01)
+    ? rhoSolid * 0.91
+    : rawLiquidRho;
+  const rhoLiquid = clamp(reconciledLiquidRho, 60, 24000);
 
   // 2. Elastic moduli (Pa) -> Young's modulus E = 9KG/(3K+G) & Pugh ductility ratio K/G!
-  //    Using Gate 1-2 DFT/atlas moduli primarily, falling back to bank solid phase moduli.
-  const bulkModulusPa = clamp(
-    positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, hasHydroxide ? 1.8e10 : 2.8e10),
-    1e8,
-    6e11
-  );
+  //    Reconcile stale pre-baked atlas moduli onto Gate 1 Friedel-Pettifor EOS (d/f metals),
+  //    Ashcroft-Langreth (1967) second-order band-structure compressibility (polyvalent sp-metals),
+  //    Keating/Harrison sp^3 directional stiffness (diamond C/Si/Ge), and metallic β-Sn (n >= 5 p^2)!
+  let rawBulkPa;
+  let shearRatioResolved = null;
+  let rawShearPa;
+  if (friedel) {
+    rawBulkPa = friedel.bulkModulusPa;
+    rawShearPa = friedel.shearModulusPa;
+  } else if (isElement && mech && mech.bulkDftVersion !== 2 && atomDesc && msElem) {
+    const { bulkModulusFactor, shearRatio } = computeQuantumShellElasticCorrections(reconciledCrystalStruct, atomDesc, msElem);
+    shearRatioResolved = shearRatio;
+    const atlasK = positiveNum(mech.bulkModulusPa, solidPhase?.bulkModulusPa, 2.8e10);
+    if (reconciledAmbientMetal) {
+      // Reconcile n >= 5 Group-14 element (e.g. β-Sn) previously pre-baked as diamond onto metallic bulk EOS
+      const mAtomKg = (ATOMIC_MASS_U[z - 1] || z * 2.0) * 1.6605390666e-27;
+      const vAtomM3 = mAtomKg / Math.max(200, rhoSolid);
+      const eCohEstJ = Math.max(1.5, positiveNum(mech.cohesiveEnergyEv, 3.1)) * 1.602176634e-19;
+      rawBulkPa = Math.max(1.5e10, (3.2 * eCohEstJ) / Math.max(1e-30, vAtomM3));
+    } else if (reconciledCrystalStruct === 'diamond' && !reconciledAmbientNonMetal) {
+      // Reconcile pre-baked a_Morse=2.65 diamond bulk modulus onto Keating/Harrison a_Morse=4.15 stiffness
+      rawBulkPa = atlasK * ((4.15 / 2.65) ** 2);
+    } else if (reconciledAmbientNonMetal) {
+      // Reconcile stale pre-baked fcc-metal covalent network (e.g. Boron B12) onto physical covalent modulus
+      rawBulkPa = Math.min(atlasK * bulkModulusFactor, 2.2e11);
+    } else {
+      rawBulkPa = atlasK * bulkModulusFactor;
+    }
+  } else {
+    rawBulkPa = positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, hasHydroxide ? 1.8e10 : 2.8e10);
+    rawShearPa = positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, rawBulkPa * 0.42);
+  }
+  // Clamp K first, then compute G = K * shearRatio so G/K and Poisson ratio stay exact even when K hits ceiling!
+  const bulkModulusPa = clamp(rawBulkPa, 1e8, 6e11);
   const shearModulusPa = clamp(
-    positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, bulkModulusPa * 0.42),
+    shearRatioResolved != null ? (bulkModulusPa * shearRatioResolved) : rawShearPa,
     5e7,
     5e11
   );
   const youngsModulusPa = (9 * bulkModulusPa * shearModulusPa) / Math.max(1e6, 3 * bulkModulusPa + shearModulusPa);
   const poissonRatio = clamp(
-    Number.isFinite(Number(mech?.poissonRatio))
-      ? Number(mech.poissonRatio)
-      : (3 * bulkModulusPa - 2 * shearModulusPa) / Math.max(1e6, 2 * (3 * bulkModulusPa + shearModulusPa)),
+    (3 * bulkModulusPa - 2 * shearModulusPa) / Math.max(1e6, 2 * (3 * bulkModulusPa + shearModulusPa)),
     0.05,
     0.48
   );
@@ -265,15 +375,16 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const cohesiveEv = clamp(positiveNum(mech?.cohesiveEnergyEv, hasHydroxide ? 2.8 : 3.2), 0.1, 20.0);
 
   // 3. Thermodynamics & Phase Coexistence (K, J/(kg K), W/(m K), J/kg, Pa*s, N/m)
-  //    Reconcile legacy unbound melting points (e.g. Zr 395 K, Nb 321 K, Mo 322 K, Th 265 K) against Gate 1 DFT!
+  //    Reconcile legacy unbound melting points (e.g. Zr 395 K, Nb 321 K, Mo 322 K, Ga 1806 K, Hg 2376 K, Th 265 K)
+  //    against Gate 1 DFT!
   const bankMeltK = positiveNum(meltTrans?.temperatureK);
-  const atlasMeltK = positiveNum(thermo?.meltingPointK);
+  const atlasMeltK = positiveNum(friedel?.meltingPointK, thermo?.meltingPointK);
   const reconciledMeltK = (isLegacyUnboundElem && atlasMeltK)
     ? atlasMeltK
     : positiveNum(bankMeltK, atlasMeltK, solventRef?.tMeltK, formulaMeltFallback);
   const meltTempK = clamp(reconciledMeltK, 14, 4200);
   const bankBoilK = positiveNum(boilTrans?.temperatureK);
-  const atlasBoilK = positiveNum(thermo?.boilingPointK);
+  const atlasBoilK = positiveNum(friedel?.boilingPointK, thermo?.boilingPointK);
   const reconciledBoilK = ((isLegacyUnboundElem || !bankBoilK || bankBoilK <= meltTempK + 6) && atlasBoilK && atlasBoilK > meltTempK + 6)
     ? atlasBoilK
     : positiveNum(bankBoilK, atlasBoilK, solventRef?.tBoilK, formulaBoilFallback, meltTempK * 1.9);
@@ -283,13 +394,53 @@ export function resolveDynamicsMaterial(keyOrZ) {
     100,
     15000
   );
-  const thermalCondWMK = clamp(
-    positiveNum(solidPhase?.thermalConductivityWPerMK, thermo?.thermalConductivityWPerMK, liquidPhase?.thermalConductivityWPerMK, formulaKThermFallback, 8.0),
-    0.015,
-    550
-  );
+  // 4. Canonical ULG Cook-Torrance GGX + Complex (n, k) Fresnel PBR Optics & Electromagnetics!
+  const emClosure = resolveCanonicalMaterialElectromagnetics(isElement ? z : symbol, { freqHz: 60, temperatureK: 298.15 });
+  const homologousRef = 298.15 / Math.max(20.0, meltTempK);
+  const surfaceFinish = (!reconciledAmbientNonMetal && (em?.isMetal || reconciledAmbientMetal || emClosure.isMetal))
+    ? 'machined'
+    : (homologousRef > 0.88 ? 'ice' : 'crystal');
+  const pbr = isElement
+    ? resolveElementPbrOptics(z, { phase: 'solid', surfaceFinish })
+    : resolveCompoundPbrOptics(symbol, { phase: 'solid', surfaceFinish });
+
+  const isMetal = reconciledAmbientNonMetal
+    ? false
+    : (pbr.metallic >= 0.45 || em?.isMetal === true || reconciledAmbientMetal || emClosure.isMetal === true);
+  const effectivePugh = isMetal ? Math.max(rawPugh, 2.05) : Math.min(rawPugh, 1.48);
+
+  // Reconcile thermal conductivity (W/(m·K)):
+  //   - Metals: exact Wiedemann-Franz k_e = L_0 * sigma * T + lattice phonon (~4.5 W/mK) from live Mott-Kasuya sigma
+  //     (replaces stale un-scattered pre-baked JSON values like Al=848, Zn=913, Ti=206, Hg=191, Sn=0.2!).
+  //   - Crystalline diamond-lattice covalent solids (C, Si, Ge): exact Slack (1973) / Morelli-Slack (2006)
+  //     acoustic-phonon conduction with n = 2 atoms/primitive cell (`n^(2/3) = 2^(2/3)`)!
+  const LORENZ_NUMBER = 2.443e-8;
+  const bankSolidK = positiveNum(solidPhase?.thermalConductivityWPerMK);
+  let reconciledKWMK;
+  if (isElement && isMetal && Number.isFinite(emClosure.electricalConductivitySPerM) && emClosure.electricalConductivitySPerM > 1e3) {
+    reconciledKWMK = LORENZ_NUMBER * emClosure.electricalConductivitySPerM * 298.15 + 4.5;
+  } else if (isElement && (reconciledCrystalStruct === 'diamond' || reconciledAmbientNonMetal) && !bankSolidK) {
+    const mU = ATOMIC_MASS_U[z - 1] || z * 2.0;
+    const mAtomKg = mU * 1.6605390666e-27;
+    const nAtomM3 = rhoSolid / Math.max(1e-28, mAtomKg);
+    const cLong = Math.sqrt((bulkModulusPa + (4 / 3) * shearModulusPa) / Math.max(100, rhoSolid));
+    const cTrans = Math.sqrt(shearModulusPa / Math.max(100, rhoSolid));
+    const cMean = Math.cbrt(3.0 / (1 / (cLong ** 3) + 2 / (cTrans ** 3)));
+    const thetaD = (1.054571817e-34 / 1.380649e-23) * Math.cbrt(6 * Math.PI * Math.PI * nAtomM3) * cMean;
+    const deltaA = Math.cbrt(1 / Math.max(1e24, nAtomM3)) * 1e10;
+    // Diamond Fd-3m primitive basis has n = 2 atoms/cell (gamma ~ 0.90); complex polyhedral covalent networks
+    // (e.g. icosahedral p^1 B12) have n = 12 atoms/primitive cell and higher anharmonicity (gamma ~ 1.15) -> Slack (1973)!
+    const nPrim = reconciledAmbientNonMetal ? 12.0 : 2.0;
+    const gammaLat = reconciledAmbientNonMetal ? 1.15 : 0.90;
+    const nPrimPow23 = Math.pow(nPrim, 2 / 3);
+    // Morelli & Slack (2006) single-crystal acoustic phonon conductivity (A = 3.04e-6 with M_u in g/mol, delta in A)
+    reconciledKWMK = (3.04e-6 * mU * deltaA * (thetaD ** 3)) / (gammaLat * gammaLat * nPrimPow23 * 298.15);
+  } else {
+    reconciledKWMK = positiveNum(bankSolidK, thermo?.thermalConductivityWPerMK, liquidPhase?.thermalConductivityWPerMK, formulaKThermFallback, 8.0);
+  }
+  const thermalCondWMK = clamp(reconciledKWMK, 0.015, 550);
   const latentHeatFusionJKg = clamp(
-    positiveNum(meltTrans?.latentHeatJPerKg, thermo?.latentHeatFusionJPerKg, cpJKgK * meltTempK * 0.28),
+    positiveNum(isLegacyUnboundElem ? null : meltTrans?.latentHeatJPerKg, thermo?.latentHeatFusionJPerKg, cpJKgK * meltTempK * 0.28),
     1.5e4,
     2.5e6
   );
@@ -298,26 +449,24 @@ export function resolveDynamicsMaterial(keyOrZ) {
     1e-4,
     1.0
   );
-  const surfaceTensionNM = clamp(
-    positiveNum(liquidPhase?.surfaceTensionNPerM, thermo?.surfaceTensionNPerM, 0.072),
-    0.01,
-    3.5
-  );
-
-  // 4. Canonical ULG Cook-Torrance GGX + Complex (n, k) Fresnel PBR Optics!
-  const homologousRef = 260.0 / Math.max(20.0, meltTempK);
-  const surfaceFinish = em?.isMetal
-    ? 'machined'
-    : (homologousRef > 0.88 ? 'ice' : 'crystal');
-  const pbr = isElement
-    ? resolveElementPbrOptics(z, { phase: 'solid', surfaceFinish })
-    : resolveCompoundPbrOptics(symbol, { phase: 'solid', surfaceFinish });
-
-  const isMetal = pbr.metallic >= 0.45 || em?.isMetal === true;
-  const effectivePugh = isMetal ? Math.max(rawPugh, 2.05) : Math.min(rawPugh, 1.48);
+  // Reconcile surface tension: when pre-baked atlas lacks liquid-bank gamma and carried an inflated
+  // polyvalent cohesive energy, scale Stefan surface tension (0.16 * E_coh / a^2) from Trouton boiling energy!
+  const bankSurfTension = isLegacyUnboundElem ? null : positiveNum(liquidPhase?.surfaceTensionNPerM);
+  let reconciledSurfTension = bankSurfTension ?? positiveNum(thermo?.surfaceTensionNPerM);
+  if (isElement && isMetal && !bankSurfTension && atomDesc) {
+    const mAtomKg = (ATOMIC_MASS_U[z - 1] || z * 2.0) * 1.6605390666e-27;
+    const areaAtomM2 = Math.pow(mAtomKg / Math.max(100, rhoLiquid), 2 / 3);
+    // Trouton enthalpy of vaporization (~90 J/(mol K) * T_boil) bounds liquid-metal surface energy
+    const eVapAtomJ = (90.0 * boilTempK) / 6.02214076e23;
+    const stefanTrouton = (0.165 * eVapAtomJ) / Math.max(1e-21, areaAtomM2);
+    if (!reconciledSurfTension || reconciledSurfTension > stefanTrouton * 1.35 || reconciledSurfTension < stefanTrouton * 0.45) {
+      reconciledSurfTension = stefanTrouton;
+    }
+  }
+  const surfaceTensionNM = clamp(reconciledSurfTension ?? 0.072, 0.01, 3.5);
 
   // Transmission for transparent/translucent wide-bandgap dielectrics (derived from k(550 nm) & band gap E_g!)
-  const bandGapEv = Number(em?.bandGapEv);
+  const bandGapEv = reconciledAmbientMetal ? 0 : Number(em?.bandGapEv);
   const kMid = Number(pbr.kRgb?.[1] ?? 0);
   const isWideGapDielectric = !isMetal && kMid < 0.04 && (!Number.isFinite(bandGapEv) || bandGapEv > 2.8);
   const solventIorCandidate = !isElement && liquidPhase ? resolveSolventIor(symbol) : null;
@@ -326,6 +475,11 @@ export function resolveDynamicsMaterial(keyOrZ) {
     1.05,
     3.5
   );
+  // Physically vary solid-metal surface micro-roughness with homologous softness (low-T_m soft/liquid metals
+  // polish smoother ~0.12-0.18; refractory high-T_m metals stay rougher machined ~0.26-0.32).
+  const roughness = isMetal
+    ? clamp(0.32 - 0.18 * clamp(homologousRef, 0.05, 1.0), 0.10, 0.34)
+    : pbr.roughness;
   // Wide-bandgap crystals/glasses/ice transmit light cleanly (scaled inversely with extinction k & refractive scatter)
   const transmission = isWideGapDielectric
     ? clamp(0.86 - 0.14 * Math.max(0, ior - 1.33) - kMid * 12.0, 0.25, 0.90)
@@ -371,8 +525,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
     ];
   }
 
-  // 5. Canonical Gate 1–2 Electromagnetics, Mie–Grüneisen Shock EOS, Elastoplastic Yield & Wetting Angle!
-  const emClosure = resolveCanonicalMaterialElectromagnetics(isElement ? z : symbol, { freqHz: 60, temperatureK: 298.15 });
+  // 5. Mie–Grüneisen Shock EOS, Elastoplastic Yield & Wetting Angle!
   const shockParams = deriveMieGruneisenShockParams({
     bulkModulusPa,
     densityKgPerM3: rhoSolid,
@@ -395,7 +548,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const druckerPragerMu = clamp(isMetal ? 0.14 : (0.58 - 0.12 * clamp(transmission, 0, 1)), 0.10, 0.72);
   // Young-Dupré solid-water wetting cos(theta_eq) derived continuously from surface energy & metallicity/polarity
   // Hydrophilic polar oxides/salts/clean metals -> cos(theta) > 0; covalent nonpolar carbon/wax-like surfaces -> cos(theta) < 0
-  const isNonpolarCovalent = !isMetal && !hasOxygen && !hasHalogen && (z === 6 || lowKeyForWetting(cacheKey));
+  const isNonpolarCovalent = !isMetal && !hasOxygen && !hasHalogen && (z === 6 || lowKeyForWetting(symbol.toLowerCase()));
   const contactAngleCos = clamp(
     isNonpolarCovalent
       ? -0.45
@@ -411,7 +564,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
     name,
     family: isElement ? 'element' : 'compound',
     atomicNumber: isElement ? z : null,
-    crystalStructure: mech?.crystalStructure || (isElement ? 'condensed' : 'molecular-crystal'),
+    crystalStructure: reconciledCrystalStruct,
     rhoSolid,
     rhoLiquid,
     bulkModulusPa,
@@ -451,7 +604,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
     nRgb: pbr.nRgb,
     kRgb: pbr.kRgb,
     metallic: pbr.metallic,
-    roughness: pbr.roughness,
+    roughness: Number(roughness.toFixed(3)),
     ior,
     transmission: Number(transmission.toFixed(3)),
     pbrSource: pbr.source,
@@ -480,7 +633,8 @@ export function buildDynamicsMaterialGpuTable(materialKeys = CURATED_DYNAMICS_MA
   for (let i = 0; i < count; i += 1) {
     const m = materials[i];
     indexByKey.set(m.lookupKey, i);
-    indexByKey.set(m.key.toLowerCase(), i);
+    const lowKey = m.key.toLowerCase();
+    if (!isTwoUpperDiatomicFormula(m.key) && !indexByKey.has(lowKey)) indexByKey.set(lowKey, i);
     const o = i * DYNAMICS_MAT_STRIDE_FLOATS;
     // [0]: rho_solid, rho_liquid, youngs_eff_norm, pugh_ratio
     data[o + 0] = m.rhoSolid;
@@ -621,9 +775,9 @@ export function buildDynamicsMaterialAndReactionTables(
       uniqueList.push(k);
       return;
     }
-    const raw = typeof k === 'object' && k?.key ? k.key : String(k ?? '').trim();
-    if (!raw) return;
-    const mat = resolveDynamicsMaterial(raw);
+    const candidate = (k && typeof k === 'object' && 'key' in k) ? k.key : k;
+    if (isDegenerateDynamicsInput(candidate)) return;
+    const mat = resolveDynamicsMaterial(candidate);
     const norm = dynamicsCacheKey(mat.key);
     if (seenKeys.has(norm) || uniqueList.length >= MAX_DYNAMICS_MATERIALS) return;
     seenKeys.add(norm);
@@ -677,22 +831,23 @@ export function buildDynamicsMaterialAndReactionTables(
     data[idx * 4 + 3] = 0.0;
   }
 
+  const lookupMatIdx = (k) => {
+    const clean = normalizeDynamicsInput(k);
+    const norm = normalizedKeyForTerm(clean);
+    return materialTable.indexByKey.get(norm)
+      ?? (!isTwoUpperDiatomicFormula(clean) ? materialTable.indexByKey.get(clean.toLowerCase()) : undefined);
+  };
+
   const reactions = [];
   for (const item of discoveredPairs) {
-    const idxA = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyA))
-      ?? materialTable.indexByKey.get(String(item.keyA).toLowerCase());
-    const idxB = materialTable.indexByKey.get(normalizedKeyForTerm(item.keyB))
-      ?? materialTable.indexByKey.get(String(item.keyB).toLowerCase());
+    const idxA = lookupMatIdx(item.keyA);
+    const idxB = lookupMatIdx(item.keyB);
     if (idxA === undefined || idxB === undefined || idxA === idxB) continue;
 
     const prods = item.cand.products || [];
     if (!prods.length) continue;
-    const p0Idx = materialTable.indexByKey.get(normalizedKeyForTerm(prods[0].formula))
-      ?? materialTable.indexByKey.get(String(prods[0].formula).toLowerCase());
-    const p1Idx = prods[1]
-      ? (materialTable.indexByKey.get(normalizedKeyForTerm(prods[1].formula))
-        ?? materialTable.indexByKey.get(String(prods[1].formula).toLowerCase()))
-      : p0Idx;
+    const p0Idx = lookupMatIdx(prods[0].formula);
+    const p1Idx = prods[1] ? lookupMatIdx(prods[1].formula) : p0Idx;
     if (p0Idx === undefined || p1Idx === undefined) continue;
 
     // Match reactant order in `cand.reactants` so reductant (r0) -> p0 (oxide/hydroxide/salt)

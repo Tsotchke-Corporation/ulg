@@ -584,15 +584,55 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       pistonRightForceKN,
       crankTorqueKNm: pistonRightForceKN * (LOCO_XPBD_GEOM.rCrankLp || 0.36),
       valveRightDisplacementMm: 78.0 * Math.sin(wheelAngleRad + 1.57) * cLp,
-      exhaustComposition: {
-        active: coalBurnKgS > 1e-4,
-        co2Pct: 13.8,
-        n2Pct: 75.2,
-        coPct: Math.max(0.2, 2.4 * (1 - params.damperFrac)),
-        so2Ppm: 1400,
-        noxPpm: fireboxTempK > 1450 ? Math.round((fireboxTempK - 1400) * 8) : 0,
-        sootFrac: Math.max(0.02, 0.25 * (1 - params.damperFrac))
-      }
+      exhaustComposition: (() => {
+        const active = coalBurnKgS > 1e-4 && fireboxTempK >= 650;
+        if (!active) {
+          return { active: false, co2Pct: 0, o2Pct: 20.95, n2Pct: 79.05, coPct: 0, so2Ppm: 0, noxPpm: 0, sootFrac: 0 };
+        }
+        // Exact dry-flue molar stoichiometry for Anzin bituminous coal (C H_0.68 O_0.045 S_0.003 + lambda * nu_O2 * (O2 + 3.773 N2)):
+        //   nu_O2 = 1 + 0.68/4 + 0.003 - 0.045/2 = 1.1505 mol O2 / mol C.
+        // Excess-air ratio lambda couples damper + Kylchap draft air supply against live stoker firing demand:
+        //   - Lean (lambda >= 1): CO2 + O2 + CO + N2 + SO2 === 100.00% dry; condensed H2O enriches dry N2 above 79.05%!
+        //   - Rich (lambda < 1): O2 -> 0%, incomplete combustion shifts C from CO2 -> CO while preserving exact 100.00% molar sum!
+        const damper = Math.max(0, Math.min(1, params.damperFrac));
+        const stoker = Math.max(0.05, Math.min(1.5, params.coalStokerFrac ?? 0.5));
+        const airSupply = (0.18 + 0.82 * damper) * (0.45 + 0.55 * Math.max(0, Math.min(1, kylchapDraftNorm)));
+        const fuelDemand = 0.22 + 0.78 * stoker;
+        const airRatio = Math.max(0.76, Math.min(2.2, 1.28 * (airSupply / fuelDemand)));
+        const NU_O2 = 1.1505;
+        const N2_OVER_O2 = 79.05 / 20.95; // 3.77327
+        const nN2 = N2_OVER_O2 * airRatio * NU_O2;
+        const nSo2 = 0.003;
+        let nCo2;
+        let nCo;
+        let nO2;
+        if (airRatio >= 1.0) {
+          // Trace incomplete CO from finite firebox residence time, shrinking at higher excess air
+          nCo = Math.max(0.001, Math.min(0.025, 0.004 + 0.012 * Math.exp(-3.5 * (airRatio - 1.0))));
+          nCo2 = 1.0 - nCo;
+          nO2 = (airRatio - 1.0) * NU_O2 + 0.5 * nCo;
+        } else {
+          // Fuel-rich (O2-starved): continuous at lambda = 1.0 with exact atomic-O balance (nCo2 + 0.5*nCo + nO2 + nSo2 = airRatio*NU_O2 - 0.1475)
+          const o2Deficit = (1.0 - airRatio) * NU_O2;
+          const nO2Slip = 0.008 * Math.exp(-18.0 * (1.0 - airRatio));
+          nCo = Math.max(0.016, Math.min(0.85, 2.0 * (o2Deficit + nO2Slip)));
+          nCo2 = Math.max(0.15, 1.0 - nCo);
+          nO2 = nO2Slip;
+        }
+        const nDry = Math.max(1e-6, nCo2 + nCo + nO2 + nN2 + nSo2);
+        const co2Pct = (100.0 * nCo2) / nDry;
+        const o2Pct = (100.0 * nO2) / nDry;
+        const coPct = (100.0 * nCo) / nDry;
+        const n2Pct = (100.0 * nN2) / nDry;
+        const so2Ppm = Math.round((1.0e6 * nSo2) / nDry);
+        // Extended Zeldovich thermal NOx driven directly by live [O2]^{1/2} * [N2] * exp(-38370 / T) + coal fuel-N NOx
+        const tSafe = Math.max(650, Math.min(2400, fireboxTempK));
+        const fuelNoxPpm = (95 + 145 * Math.min(1.0, Math.max(0, o2Pct / 6.0))) * Math.min(1.0, (tSafe - 650) / 450);
+        const thermalNoxPpm = 5.2e10 * Math.exp(-38370 / tSafe) * Math.sqrt(Math.max(0, o2Pct / 100.0)) * (n2Pct / 100.0);
+        const noxPpm = Math.round(Math.max(0, Math.min(1200, fuelNoxPpm + thermalNoxPpm)));
+        const sootFrac = Math.max(0.01, Math.min(0.32, 0.015 + 0.35 * Math.max(0, 1.08 - airRatio) + 0.05 * (1 - damper)));
+        return { active: true, co2Pct, o2Pct, n2Pct, coPct, so2Ppm, noxPpm, sootFrac };
+      })()
     };
   }
 

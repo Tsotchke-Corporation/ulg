@@ -54,10 +54,25 @@ function classifyValenceShellBonding(Z) {
     || (maxN === 4 && pOcc === 4)
   );
   const isCovalentTetrahedral = !dAtMaxN && (
-    (maxN >= 2 && maxN <= 5 && pOcc === 2)
+    // sp^3 covalent diamond/zincblende semiconductors occur for n <= 4 (C, Si, Ge);
+    // for n >= 5 (Sn, Pb, Fl) relativistic core screening closes the tetrahedral gap
+    // in favor of metallic close-packed/body-centered tin/lead phases at ambient 298 K.
+    (maxN >= 2 && maxN <= 4 && pOcc === 2)
     || (maxN === 2 && pOcc === 1)
   );
   return { maxN, sSub, pSub, dSub, sOcc, pOcc, dOcc, isClosedShell, isMolecularNonmetal, isCovalentTetrahedral };
+}
+
+/**
+ * Single-source-of-truth quantum-shell ambient metallicity classifier for any element Z = 1..118
+ * (zero Z-tables!): true iff the element's ground-state ambient structure is metallic
+ * (not a closed-shell noble gas, molecular van-der-Waals nonmetal, or n <= 4 sp^3 covalent network).
+ */
+export function isAmbientMetalForZ(Z) {
+  const zInt = Math.trunc(Number(Z));
+  if (!(zInt >= 1 && zInt <= 118)) return false;
+  const shell = classifyValenceShellBonding(zInt);
+  return !(shell.isClosedShell || shell.isMolecularNonmetal || shell.isCovalentTetrahedral);
 }
 
 // Exact Wigner-Seitz lattice Ewald-Madelung constants & packing metadata
@@ -279,17 +294,20 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   // Tetrahedral sp3 directional covalent network (diamond lattice: 2 full sigma bonds/atom).
   // Electrons localize in directional covalent bonds rather than a free-electron jellium gas;
   // bond dissociation scales by Harrison's universal tight-binding law V_2 ~ d^-2 with
-  // dimensionless universal Morse stiffness a_Morse * r_bond = 2.65.
+  // Keating/Harrison directional bond-stretching stiffness a_Morse * r_bond = 4.15.
   // Anchored to the constant equilibrium jellium energy zero (independent of rWs) so diamond
   // competes on the exact same total-energy scale as fcc/bcc/hcp without polluting d^2E/dV^2!
   if (structure.id === 'diamond') {
     const rBond = rWs * 1.3959;
     const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
     const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (zv / 4.0));
-    const aMorse = 2.65 / Math.max(2.5, rBondEq);
+    // Keating/Harrison directional sp^3 bond-stretching stiffness (a_Morse * r_bond ≈ 4.15 -> Si ~90 GPa, C ~420 GPa)
+    const aMorse = 4.15 / Math.max(2.5, rBondEq);
     const ex = Math.exp(-aMorse * (rBond - rBondEq));
     const isTetravalentSp3 = zv === 4 && atomDesc.sOcc === 2 && atomDesc.pOcc === 2;
-    const sp3Factor = isTetravalentSp3 ? 2.0 : 0.45;
+    const isCovalentBoron = atomDesc.maxN === 2 && atomDesc.pOcc === 1 && atomDesc.dOcc === 0;
+    const isCovalentNetwork = isTetravalentSp3 || isCovalentBoron;
+    const sp3Factor = isTetravalentSp3 ? 2.0 : (isCovalentBoron ? 1.5 : 0.45);
     const rWsRef = Math.max(1.4, rBondEq / 1.3959);
     const rsRef = rWsRef / Math.cbrt(Math.max(1, zv));
     const omRef = (4 * Math.PI / 3) * (rWsRef ** 3);
@@ -297,7 +315,7 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
       + (exchangePerElectronHa(rsRef) + correlationPerElectronHa(rsRef)) * zv
       + (-1.79175 * zv * zv) / (2 * rWsRef)
       + (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omRef;
-    const eStructDiamond = isTetravalentSp3 ? -0.35 : 0.25;
+    const eStructDiamond = isCovalentNetwork ? -0.35 : 0.25;
     return eJellRef + eStructDiamond + sp3Factor * dBondHa * (ex * ex - 2 * ex);
   }
 
@@ -442,15 +460,65 @@ function fitBirchMurnaghan3(rGrid, eGrid, evalEnergyAtR = null) {
 }
 
 /**
+ * Shared Ashcroft-Langreth (1967) second-order band-structure compressibility softening &
+ * quantum-shell Voigt-Reuss-Hill shear ratio G/K (zero Z-tables!) used by both
+ * `computeBulkMechanicsFromFit` and pre-baked atlas reconciliation.
+ */
+export function computeQuantumShellElasticCorrections(structId, atomDesc, ms) {
+  const relS = Math.max(0, Number(atomDesc?.relSContraction) || 0);
+  const sOcc = Number(atomDesc?.sOcc) || 0;
+  const pOcc = Number(atomDesc?.pOcc) || 0;
+  const dOcc = Number(atomDesc?.dOcc) || 0;
+  const fOcc = Number(atomDesc?.fOcc) || 0;
+  const isSimpleOrPostSpMetal = structId !== 'vdw-fcc'
+    && structId !== 'diamond'
+    && structId !== 'covalent-network'
+    && !ms.isTransitionSolid
+    && !ms.isNobleSolid
+    && !ms.isActinideSolid
+    && !ms.isLanthanideSolid;
+  // Ashcroft & Langreth (1967, Phys. Rev. 155, 682): bare first-order empty-core jellium
+  // omits the negative second-order Lindhard band-structure compressibility term E_bs,
+  // overestimating K_0 of polyvalent sp/post-transition metals (Z_v >= 2, e.g. Be, Mg, Al, Zn, Ga, Sn, Pb)
+  // and relativistic closed-shell 6s^2 metals (Hg, Tl, Pb) by ~1.4x-2.3x.
+  const bulkModulusFactor = isSimpleOrPostSpMetal
+    ? (1.0 / (1.0 + 0.44 * Math.max(0, (ms.zvEff || 1) - 1.0) + 0.65 * relS))
+    : 1.0;
+
+  // First-row n = 2 s-metals without a p-core (2s^1, 2s^2) exhibit directional sp-hybridization
+  // shear stiffening that grows smoothly with s-shell occupancy (sOcc = 1 -> 0.38, sOcc = 2 -> 0.82).
+  const isNoPCoreSecondRowS = Number(atomDesc?.maxN) === 2 && pOcc === 0 && dOcc === 0 && sOcc >= 1;
+  let shearRatio;
+  if (structId === 'diamond' || structId === 'covalent-network') {
+    shearRatio = 0.64;
+  } else if (structId === 'vdw-fcc') {
+    shearRatio = 0.32;
+  } else if (isNoPCoreSecondRowS) {
+    shearRatio = 0.38 + 0.44 * Math.max(0, sOcc - 1);
+  } else if (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5) {
+    shearRatio = 0.50;
+  } else if (ms.isNobleSolid) {
+    shearRatio = Math.max(0.24, 0.36 - 0.18 * relS);
+  } else if (dOcc === 10 && (pOcc >= 1 || sOcc === 2)) {
+    // Soft post-transition & closed-d^10 s^2 metals (Zn/Cd/Hg, Ga/In/Tl, Sn/Pb) soften shear under relativistic inert-pair screening
+    shearRatio = Math.max(0.18, 0.36 - 0.85 * relS);
+  } else if (dOcc === 0 && fOcc === 0) {
+    // Simple sp metals: FCC Al (~0.34), BCC alkalis Li/Na/K (~0.38), HCP Mg (~0.38)
+    shearRatio = structId === 'fcc' ? 0.35 : 0.38;
+  } else {
+    shearRatio = BULK_CRYSTAL_CANDIDATES[structId]?.shearRatioGOverK ?? 0.45;
+  }
+  return { bulkModulusFactor, shearRatio };
+}
+
+/**
  * Shared elastic, ZPE-expanded density, and Debye mechanics derived from a converged
  * Birch-Murnaghan fit so solveBulkCrystalWebGpu and evaluateFriedelSolidEquilibriumForZ
  * produce bit-identical (a_0, rho_0, K, G, Theta_D) with zero dual-path drift.
  */
-function computeBulkMechanicsFromFit(struct, fit, massKg, ms) {
-  const bulkModulusPa = Math.max(1e6, fit.bulkModulusGPa * 1e9);
-  const shearRatio = (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5)
-    ? 0.50
-    : (ms.isNobleSolid ? 0.36 : struct.shearRatioGOverK);
+function computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc = null) {
+  const { bulkModulusFactor, shearRatio } = computeQuantumShellElasticCorrections(struct.id, atomDesc, ms);
+  const bulkModulusPa = Math.max(1e6, fit.bulkModulusGPa * 1e9 * bulkModulusFactor);
   const shearModulusPa = bulkModulusPa * shearRatio;
   // First-principles quantum zero-point lattice expansion: lighter isotopes have
   // higher Debye frequency (Theta_D ~ 1/sqrt(M)) and larger zero-point volume!
@@ -652,7 +720,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     cLong,
     cTrans,
     debyeTempK
-  } = computeBulkMechanicsFromFit(struct, fit, massKg, ms);
+  } = computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc);
   // True cohesive energy referenced to neutral free atoms in the EXACT same (zvEff, rcEff)
   // metallic reference frame used by cohesiveEnergyPerAtomHa (zero zv vs zvEff mismatch!)
   let cohesiveEnergyEv;
@@ -662,7 +730,8 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     // Pure covalent sp^3 lattice binding directly equals the directional Harrison bond energy (2 bonds/atom)
     const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
     const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (atomDesc.zv / 4.0));
-    cohesiveEnergyEv = Math.max(0.5, Math.min(8.5, 2.0 * dBondHa * HA_TO_EV));
+    const bondCountFactor = (atomDesc.maxN === 2 && atomDesc.pOcc === 1 && atomDesc.dOcc === 0) ? 1.5 : 2.0;
+    cohesiveEnergyEv = Math.max(0.5, Math.min(8.5, bondCountFactor * dBondHa * HA_TO_EV));
   } else {
     const rEq = Math.max(1.2, fit.rWsEq);
     const rsEq = rEq / Math.cbrt(Math.max(1, ms.zvEff));
@@ -967,7 +1036,7 @@ export function evaluateFriedelSolidEquilibriumForZ(Z) {
 
   const { struct, fit } = best;
   const massKg = atomicMassKg(zInt);
-  const m = computeBulkMechanicsFromFit(struct, fit, massKg, ms);
+  const m = computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc);
   const rWsM = m.rWsEffBohr * BOHR_TO_M;
   // Physical Lindemann melting criterion (Gilvarry 1956: BCC ~0.086, HCP ~0.087, FCC noble ~0.095)
   const fLind = struct.id === 'bcc' ? 0.086 : (ms.isTransitionSolid ? 0.087 : (ms.isNobleSolid ? 0.095 : 0.080));

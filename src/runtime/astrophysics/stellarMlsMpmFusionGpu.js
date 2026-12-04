@@ -758,6 +758,48 @@ fn g2p_advect_burn(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+function finitePositiveOrNull(v) {
+  if (v === null || v === undefined || typeof v === 'boolean') return null;
+  if (typeof v === 'string' && v.trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function finiteNonNegOrNull(v) {
+  if (v === null || v === undefined || typeof v === 'boolean') return null;
+  if (typeof v === 'string' && v.trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function resolveStellarInitialComposition(prof, { xH0, xHe0, xZ0 } = {}) {
+  const callerH = finiteNonNegOrNull(xH0);
+  const callerHe = finiteNonNegOrNull(xHe0);
+  const callerZ = finiteNonNegOrNull(xZ0);
+  const hasCallerZ = callerZ !== null;
+  const effZ = hasCallerZ ? Math.min(0.25, callerZ) : Number(prof.xZ0 ?? 0.014);
+  const xCnoInit = hasCallerZ
+    ? effZ * 0.65
+    : (Number.isFinite(Number(prof.xCno0)) ? Number(prof.xCno0) : effZ * 0.65);
+  const xAlphaFeInit = hasCallerZ
+    ? effZ * 0.35
+    : (Number.isFinite(Number(prof.xAlphaFe0)) ? Number(prof.xAlphaFe0) : effZ * 0.35);
+  const initialZ = xCnoInit + xAlphaFeInit;
+  const hHeBudget = Math.max(0.0, 1.0 - initialZ);
+  let xHInit = callerH ?? prof.xH0;
+  let xHeInit = callerHe ?? prof.xHe0;
+  const hHeSum = xHInit + xHeInit;
+  if (hHeSum > 1e-6) {
+    const scale = hHeBudget / hHeSum;
+    xHInit *= scale;
+    xHeInit *= scale;
+  } else {
+    xHInit = 0.0;
+    xHeInit = hHeBudget;
+  }
+  return { xHInit, xHeInit, xCnoInit, xAlphaFeInit, initialZ };
+}
+
 export function buildStellarMlsMpmInitialParcels({
   count = 5120,
   stellarClass = 'main-sequence-star',
@@ -772,21 +814,12 @@ export function buildStellarMlsMpmInitialParcels({
   seed = 20261125
 } = {}) {
   const prof = STELLAR_MLS_MPM_PROFILES[stellarClass] || STELLAR_MLS_MPM_PROFILES['main-sequence-star'];
-  const mSolar = Number.isFinite(Number(starMassSolar)) ? Number(starMassSolar) : prof.starMassSolar;
-  const rS = Number.isFinite(Number(rStar)) ? Number(rStar) : prof.rStar;
-  const tCore = Number.isFinite(Number(coreTempK)) ? Number(coreTempK) : prof.coreTempK;
-  const tSurf = Number.isFinite(Number(surfaceTempK)) ? Number(surfaceTempK) : prof.surfaceTempK;
-  const xHInit = Number.isFinite(Number(xH0)) ? Number(xH0) : prof.xH0;
-  const xHeInit = Number.isFinite(Number(xHe0)) ? Number(xHe0) : prof.xHe0;
-  const hasCallerZ = Number.isFinite(Number(xZ0));
-  const effZInit = hasCallerZ ? Math.max(0.0, Number(xZ0)) : Number(prof.xZ0 ?? 0.014);
-  const xCnoInit = hasCallerZ
-    ? effZInit * 0.65
-    : (Number.isFinite(Number(prof.xCno0)) ? Number(prof.xCno0) : effZInit * 0.65);
-  const xAlphaFeInit = hasCallerZ
-    ? effZInit * 0.35
-    : (Number.isFinite(Number(prof.xAlphaFe0)) ? Number(prof.xAlphaFe0) : effZInit * 0.35);
-  const cAmp = Number.isFinite(Number(convSeedAmp)) ? Number(convSeedAmp) : prof.convSeedAmp;
+  const mSolar = finitePositiveOrNull(starMassSolar) ?? prof.starMassSolar;
+  const rS = finitePositiveOrNull(rStar) ?? prof.rStar;
+  const tCore = finitePositiveOrNull(coreTempK) ?? prof.coreTempK;
+  const tSurf = finitePositiveOrNull(surfaceTempK) ?? prof.surfaceTempK;
+  const { xHInit, xHeInit, xCnoInit, xAlphaFeInit } = resolveStellarInitialComposition(prof, { xH0, xHe0, xZ0 });
+  const cAmp = finiteNonNegOrNull(convSeedAmp) ?? prof.convSeedAmp;
   const rand = mulberry32(seed);
   const data = new Float32Array(count * 16);
   const totalSimMass = 100.0 * Math.max(0.12, Math.min(2.2, Math.pow(Math.max(0.04, mSolar), 0.22)));
@@ -828,8 +861,10 @@ export function buildStellarMlsMpmInitialParcels({
     const logT = Math.log10(tLocalK);
     const logRho = 2.18 * Math.pow(1.0 - rNorm, 1.4) - 2.6;
     const coreHeBump = prof.generation === 1 ? 0.0 : (Math.exp(-rNorm * rNorm * 14.0) * 0.14);
-    let xh = Math.max(0.05, xHInit - coreHeBump);
-    let xhe = Math.min(0.92, xHeInit + coreHeBump);
+    const minH = Math.min(0.05, xHInit);
+    const bump = Math.min(coreHeBump, Math.max(0.0, xHInit - minH));
+    let xh = xHInit - bump;
+    let xhe = xHeInit + bump;
     let xcno = Math.max(0.0, xCnoInit);
     let xafe = Math.max(0.0, xAlphaFeInit);
     const sSum = Math.max(1e-6, xh + xhe + xcno + xafe);
@@ -845,6 +880,27 @@ export function buildStellarMlsMpmInitialParcels({
   return data;
 }
 
+export function deriveStellarHomologyCoreTempK({ stellarClass = 'main-sequence-star', starMassSolar, coreTempK } = {}) {
+  const prof = STELLAR_MLS_MPM_PROFILES[stellarClass] || STELLAR_MLS_MPM_PROFILES['main-sequence-star'];
+  const explicitCoreT = finitePositiveOrNull(coreTempK);
+  if (explicitCoreT !== null) return explicitCoreT;
+  const effMass = finitePositiveOrNull(starMassSolar);
+  if (effMass === null || !(prof.starMassSolar > 0)) return prof.coreTempK;
+  const massRatio = Math.max(0.005, effMass) / prof.starMassSolar;
+  if (prof.id === 'main-sequence-star') {
+    const exp = massRatio <= 1.0 ? 0.56 : 0.34;
+    return Math.max(3.0e6, Math.min(5.0e7, prof.coreTempK * Math.pow(massRatio, exp)));
+  }
+  if (prof.id === 'brown-dwarf') {
+    // Substellar degenerate electron pressure homology: T_c ~ M^0.78 (0.01 M_sun ~ 0.56 MK, 0.045 M_sun = 1.80 MK)
+    return Math.max(3.0e5, Math.min(3.5e6, prof.coreTempK * Math.pow(massRatio, 0.78)));
+  }
+  if (prof.id === 'pop3-first-gen' || prof.id === 'pop2-second-gen') {
+    return Math.max(1.5e7, Math.min(2.5e8, prof.coreTempK * Math.pow(massRatio, 0.25)));
+  }
+  return Math.max(8.0e5, Math.min(2.5e8, prof.coreTempK * Math.pow(massRatio, 0.25)));
+}
+
 export function createStellarMlsMpmFusionSessionWebGpu(device, {
   count = 5120,
   gridN = DEFAULT_GRID_N,
@@ -854,14 +910,22 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
   boxHalf = 7.5,
   coreTempK,
   surfaceTempK,
+  xH0,
+  xHe0,
+  xZ0,
   seed = 20261125,
   label = 'ulg-stellar-mls-mpm-fusion'
 } = {}) {
   const prof = STELLAR_MLS_MPM_PROFILES[stellarClass] || STELLAR_MLS_MPM_PROFILES['main-sequence-star'];
-  const effMass = Number.isFinite(Number(starMassSolar)) ? Number(starMassSolar) : prof.starMassSolar;
-  const effRStar = Number.isFinite(Number(rStar)) ? Number(rStar) : prof.rStar;
-  const effCoreT = Number.isFinite(Number(coreTempK)) ? Number(coreTempK) : prof.coreTempK;
-  const effSurfT = Number.isFinite(Number(surfaceTempK)) ? Number(surfaceTempK) : prof.surfaceTempK;
+  const effMass = finitePositiveOrNull(starMassSolar) ?? prof.starMassSolar;
+  const effRStar = finitePositiveOrNull(rStar) ?? prof.rStar;
+  // Kippenhahn-Weigert homology core-temperature scaling when caller supplies continuous starMassSolar
+  // without an explicit coreTempK (e.g. 0.34 M_sun M3V red dwarf -> ~8.5 MK, 1.0 M_sun -> 15.6 MK, 5 M_sun -> 27 MK!)
+  const effCoreT = deriveStellarHomologyCoreTempK({ stellarClass, starMassSolar, coreTempK });
+  const effSurfT = finitePositiveOrNull(surfaceTempK) ?? prof.surfaceTempK;
+  const callerZ = finiteNonNegOrNull(xZ0);
+  const hasCallerZ = callerZ !== null;
+  const effZ0 = hasCallerZ ? Math.min(0.25, callerZ) : undefined;
   const n = Math.max(512, Math.min(32768, Math.trunc(count)));
   const effGridN = Math.max(16, Math.min(32, Math.trunc(Number(gridN) || DEFAULT_GRID_N)));
   const gridTotal = effGridN * effGridN * effGridN;
@@ -872,6 +936,9 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
     rStar: effRStar,
     coreTempK: effCoreT,
     surfaceTempK: effSurfT,
+    xH0,
+    xHe0,
+    xZ0: effZ0,
     seed
   });
   const burnConsts = getGate1StellarBurnConstants();
@@ -879,7 +946,13 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
   const qC12Alpha = gate1Net?.byId?.['c12-alpha']?.qValueThermalMeV ?? 7.16;
   const qC12AlphaJPerKg = gate1Net?.byId?.['c12-alpha']?.qValueJPerKg ?? 4.31e13;
   const q3aMeV = gate1Net?.byId?.['triple-alpha']?.qValueThermalMeV ?? 7.27;
-  const initialZ = (prof.xCno0 ?? 0) + (prof.xAlphaFe0 ?? 0);
+  const {
+    xHInit: initXH,
+    xHeInit: initXHe,
+    xCnoInit: initXCno,
+    xAlphaFeInit: initXAlphaFe,
+    initialZ
+  } = resolveStellarInitialComposition(prof, { xH0, xHe0, xZ0: effZ0 });
 
   // Dogfood ULG's quantum plasma EOS (`evaluateHydrogenPlasmaClosure`) at the star's physical core state
   // to derive radiation-pressure & electron-degeneracy support coefficients instead of arbitrary constants!
@@ -887,8 +960,8 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
   const corePlasmaEos = evaluateHydrogenPlasmaClosure({
     rhoKgM3: estCoreRhoKgM3,
     temperatureK: effCoreT,
-    xH: prof.xH0,
-    xHe: prof.xHe0,
+    xH: initXH,
+    xHe: initXHe,
     xMetals: initialZ
   });
   const derivedRadPressCoeff = Math.max(0.04, Math.min(0.75, prof.radPressCoeff * 0.65 + corePlasmaEos.pRadFraction * 0.85));
@@ -1006,10 +1079,10 @@ export function createStellarMlsMpmFusionSessionWebGpu(device, {
     coreTempK: effCoreT,
     peakTempK: effCoreT,
     peakEpsNuc: 1.0,
-    meanXH: prof.xH0,
-    meanXHe: prof.xHe0,
-    meanXCNO: prof.xCno0 ?? (prof.xZ0 * 0.65),
-    meanXAlphaFe: prof.xAlphaFe0 ?? (prof.xZ0 * 0.35),
+    meanXH: initXH,
+    meanXHe: initXHe,
+    meanXCNO: initXCno,
+    meanXAlphaFe: initXAlphaFe,
     meanXZ: initialZ,
     synthesizedMetalsDelta: 0,
     ppPowerFrac: prof.generation === 1 ? 0.1 : 0.7,

@@ -48,3 +48,38 @@ test('just-vaporized (liquid-packed) steam carries a bounded positive pressure t
   assert.ok(expanded.pressurePa < 1e3);
   assert.ok(packed.pressurePa > expanded.pressurePa);
 });
+
+test('vaporization-plateau partial pressure scales as soundSpeedScale^2 to preserve P_vap/K invariance', () => {
+  // Midpoint on water's boiling plateau (50% liquid, 50% steam -> stablePhase 'liquid', gasFraction ~ 0.5)
+  const uBoilingMid = specificInternalEnergyJPerKg(materialProperties.h2o, 373.15)
+    + 0.45 * materialProperties.h2o.transitions.find((t) => t.from === 'liquid' && t.to === 'gas').latentHeatJPerKg;
+  const unscaled = eos({ density: 1000, specificInternalEnergyJPerKg: uBoilingMid, particle: { material: 'h2o' } });
+  const scaledEos = createPhaseAwareEos(materialProperties, { soundSpeedScale: 0.1 });
+  const scaled = scaledEos({ density: 1000, specificInternalEnergyJPerKg: uBoilingMid, particle: { material: 'h2o' } });
+  assert.ok(unscaled.pressurePa > 1e4 && unscaled.pressurePa < 101325, `expected unscaled saturation push, got ${unscaled.pressurePa}`);
+  const ratio = scaled.pressurePa / unscaled.pressurePa;
+  assert.ok(Math.abs(ratio - 0.01) < 1e-6, `expected exact scale^2 = 0.01 pressure ratio, got ${ratio}`);
+
+  // Continuity across K = 0 vs K = 1e-3 under cflMaxSoundSpeedMPerS > 0, plus finite non-negative guards for degenerate inputs
+  const mpK0 = { h2o: structuredClone(materialProperties.h2o) };
+  mpK0.h2o.phases[1].bulkModulusPa = 0;
+  const mpK1 = { h2o: structuredClone(materialProperties.h2o) };
+  mpK1.h2o.phases[1].bulkModulusPa = 1e-3;
+  const pK0 = createPhaseAwareEos(mpK0, { cflMaxSoundSpeedMPerS: 20 })({ density: 1000, specificInternalEnergyJPerKg: uBoilingMid, particle: { material: 'h2o' } });
+  const pK1 = createPhaseAwareEos(mpK1, { cflMaxSoundSpeedMPerS: 20 })({ density: 1000, specificInternalEnergyJPerKg: uBoilingMid, particle: { material: 'h2o' } });
+  assert.ok(Math.abs(pK1.pressurePa - pK0.pressurePa) < 1e-3, `K=0 vs K=1e-3 pressure must be continuous (${pK0.pressurePa} vs ${pK1.pressurePa})`);
+
+  for (const [opts, density] of [
+    [{ soundSpeedScale: -0.1 }, 1000],
+    [{ soundSpeedScale: Number.NaN }, 1000],
+    [{ soundSpeedScale: 0 }, 1e60],
+    [{ soundSpeedScale: Number.NaN }, 1e60],
+    [{ soundSpeedScale: 0.1 }, 1e60],
+    [{ soundSpeedScale: 0.1 }, 0],
+    [{ soundSpeedScale: 0.1 }, -500]
+  ]) {
+    const out = createPhaseAwareEos(materialProperties, opts)({ density, specificInternalEnergyJPerKg: uBoilingMid, particle: { material: 'h2o' } });
+    assert.ok(Number.isFinite(out.pressurePa) && out.pressurePa >= 0, `degenerate EOS pressure invalid: ${JSON.stringify(out)}`);
+    assert.ok(Number.isFinite(out.soundSpeedMPerS) && out.soundSpeedMPerS >= 0, `degenerate EOS sound speed invalid: ${JSON.stringify(out)}`);
+  }
+});

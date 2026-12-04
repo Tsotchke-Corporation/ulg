@@ -445,8 +445,8 @@ export async function bootLocomotiveDemo() {
         ['Coal Combustion (C)', `${Math.round(tel.coalBurnRateKgPerHr)} kg/h · ${tel.coalThermalMW.toFixed(1)} MWth (${tel.thermalEfficiencyPct.toFixed(1)}% η)`],
         ['GPU Arrhenius C+O₂', `${(tel.gpuCo2MassKg || 0).toFixed(2)} kg CO₂ (${(tel.reactionRatePerS || 0).toFixed(0)} g/s)`],
         ['Flue Exhaust Chem', tel.exhaustComposition?.active
-          ? `CO₂ ${tel.exhaustComposition.co2Pct.toFixed(0)}% · N₂ ${tel.exhaustComposition.n2Pct.toFixed(0)}% · CO ${tel.exhaustComposition.coPct.toFixed(1)}% · SO₂ ${Math.round(tel.exhaustComposition.so2Ppm / 1000)}k · NOx ${Math.round(tel.exhaustComposition.noxPpm / 1000)}k · Soot ${Math.round(tel.exhaustComposition.sootFrac * 100)}%`
-          : 'Idle / Zero Exhaust'],
+          ? `CO₂ ${tel.exhaustComposition.co2Pct.toFixed(1)}% · O₂ ${(tel.exhaustComposition.o2Pct ?? 0).toFixed(1)}% · N₂ ${tel.exhaustComposition.n2Pct.toFixed(1)}% · CO ${tel.exhaustComposition.coPct.toFixed(2)}% · SO₂ ${Math.round(tel.exhaustComposition.so2Ppm)}ppm · NOx ${Math.round(tel.exhaustComposition.noxPpm)}ppm · Opacity ${Math.round(tel.exhaustComposition.sootFrac * 100)}%`
+          : 'Idle / Ambient Air (21% O₂ · 79% N₂)'],
         ['3D FVM Boiler H₂O', `${tel.gpuLiquidCellCount || 0} liq cells @ ${Math.round(tel.gpuAvgWaterTempK || tel.boilerWaterTempK)} K (IAPWS-97)`],
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],

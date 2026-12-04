@@ -10,7 +10,7 @@
 //   - Complex UV-Vis-IR dielectric eps(omega), n(lambda), k(lambda), R_0(lambda) & CIE sRGB
 //     directly via GPU `resolveElementOpticsWebGpu`.
 
-import { electronConfiguration, spinElectronConfiguration, valenceElectronCount } from '../electronicStructure/periodicTable.js';
+import { electronConfiguration, spinElectronConfiguration } from '../electronicStructure/periodicTable.js';
 import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
 import { extractAtomDescriptorsForBulk, resolveSolidMetallicState } from '../electronicStructure/periodicBulkDftWebGpu.js';
 import {
@@ -37,12 +37,15 @@ const HA_TO_EV = 27.211386245988;
  * transport closures (shared by deriveMetallicTransportAndScClosure & deriveElectromagneticClosureWebGpu).
  */
 export function computeConductionElectronCount(atomDesc, ms) {
-  const { sOcc = 0, pOcc = 0, dOcc = 0 } = atomDesc || {};
+  const { sOcc = 0, pOcc = 0, dOcc = 0, maxN = 3 } = atomDesc || {};
   if (ms.isTransitionSolid || ms.isNobleSolid) return 1.0;
   if (ms.isActinideSolid || ms.isLanthanideSolid) return 2.0;
   // Semimetallic p^3 (As/Sb/Bi) have small Brillouin-zone electron/hole pockets
   if (pOcc === 3 && sOcc === 2) return 0.10;
-  // Divalent closed-s^2 metals (Be/Mg/Ca/Zn/Cd/Hg) conduct via modest second-zone overlap
+  // Divalent closed-s^2 alkaline-earth metals: n = 2 (no p-core / no empty d-band) has a
+  // small semimetallic Brillouin-zone Fermi pocket (~0.34 e/atom), whereas n >= 3 alkaline earths
+  // (p-core / empty (n-1)d overlap) conduct across wide second-zone sheets (~1.15 e/atom).
+  if (pOcc === 0 && sOcc === 2 && dOcc === 0) return maxN <= 2 ? 0.34 : 1.15;
   if (pOcc === 0 && sOcc === 2) return 0.55;
   // Post-transition p-metals with filled d^10 core (Ga/In/Tl/Sn/Pb)
   if (dOcc === 10 && pOcc >= 1) return Math.max(0.6, pOcc * 0.65);
@@ -199,11 +202,14 @@ export function deriveMetallicTransportAndScClosure({
   const widthScale = isTransition ? (nD === 3 ? 1.0 : (nD === 4 ? 0.72 : 0.44)) : 1.0;
   const fHole = isTransition ? Math.max(0.18, (1.0 - dSolid / 10.0) + 0.10) : 0.0;
   const heavyRelScatter = (dOcc === 10 && (pOcc >= 1 || sOcc === 2)) ? (0.45 + 1.8 * atomDesc.relSContraction) : 0.0;
-  // Closed-s^2 alkaline-earth / divalent HCP metals (Be/Mg/Ca/Sr/Ba) have Brillouin-zone pseudogap umklapp scattering
-  const divalentZoneScatter = (pOcc === 0 && sOcc === 2 && dOcc === 0 && !isLanthanide && !isActinide) ? 0.34 : 0.0;
-  const lamSS = 0.13 + 0.06 * (300 / Math.max(80, thetaD))
+  // First-row n = 2 simple s-metals lack a p-core orthogonalization shell -> strong unscreened 2p pseudopotential scattering
+  const firstRowNoPCoreScatter = (atomDesc.maxN === 2 && pOcc === 0 && dOcc === 0) ? 0.24 : 0.0;
+  // Closed-s^2 alkaline-earth divalent metals have mild Brillouin-zone umklapp scattering
+  const divalentZoneScatter = (pOcc === 0 && sOcc === 2 && dOcc === 0 && !isLanthanide && !isActinide) ? 0.08 : 0.0;
+  const thetaPhononScale = Math.min(1.5, Math.sqrt(300 / Math.max(80, thetaD)));
+  const lamSS = 0.13 + 0.045 * thetaPhononScale
     + (pOcc > 0 || (dOcc === 10 && sOcc === 2) ? 0.24 * Math.min(3, Math.max(0.5, sOcc + pOcc - 1)) : 0)
-    + heavyRelScatter + divalentZoneScatter;
+    + heavyRelScatter + divalentZoneScatter + firstRowNoPCoreScatter;
   const lamSD = isTransition
     ? (1.25 * dosD * fHole * widthScale * (380 / Math.max(120, thetaD)))
     : ((isActinide || isLanthanide) ? 1.95 : 0.0);

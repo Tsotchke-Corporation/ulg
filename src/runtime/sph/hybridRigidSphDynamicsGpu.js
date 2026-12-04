@@ -31,8 +31,8 @@ import {
   RIGID_BODY_STRIDE_FLOATS,
   buildParticleRigidBodiesSpec
 } from './particleRigidDynamicsGpu.js';
+import { isTwoUpperDiatomicFormula, normalizeChemicalFormula } from '../material/canonicalMaterialLookup.js';
 import {
-  DYNAMICS_MAT_STRIDE_FLOATS,
   ULG_DYNAMICS_MATERIAL_BANK_SCHEMA,
   ULG_DYNAMICS_REACTION_LUT_SCHEMA,
   buildDynamicsMaterialAndReactionTables,
@@ -278,8 +278,15 @@ export function buildHybridDynamicsBuffers({
     if (typeof keyOrIdx === 'number' && Number.isInteger(keyOrIdx) && keyOrIdx >= 0 && keyOrIdx < matTable.count) {
       return keyOrIdx;
     }
-    const norm = String(keyOrIdx ?? 'fe').trim().toLowerCase();
-    return matTable.indexByKey.get(norm) ?? 0;
+    const raw = String(keyOrIdx ?? 'Fe').trim();
+    const norm = normalizeChemicalFormula(raw) || raw;
+    const isTwoUpper = isTwoUpperDiatomicFormula(norm);
+    return matTable.indexByKey.get(raw)
+      ?? matTable.indexByKey.get(norm)
+      ?? (!isTwoUpper
+        ? (matTable.indexByKey.get(norm.toLowerCase()) ?? matTable.indexByKey.get(raw.toLowerCase()))
+        : undefined)
+      ?? 0;
   };
 
   // Dogfood canonical `buildParticleRigidBodiesSpec` for exact principal-axis inertia & COM!

@@ -1362,7 +1362,7 @@ export async function mountUlgDynamicsDemo() {
         <div class="kv"><span>Conductivity k / γ</span><b>${m.thermalCondWMK.toFixed(1)} W/m·K · ${m.surfaceTensionNM.toFixed(2)} N/m</b></div>
         <div class="kv"><span>EM σ / Curie T_C</span><b>${m.electricalConductivitySPerM >= 100 ? `${(m.electricalConductivitySPerM * 1e-6).toFixed(1)} MS/m` : 'Insulator'} · ${m.curieOrNeelTempK > 0 ? `${Math.round(m.curieOrNeelTempK)} K` : m.magneticPhase}</b></div>
         <div class="kv"><span>Grüneisen γ / Wetting</span><b>γ₀=${m.gruneisenGamma.toFixed(2)} (s=${m.hugoniotSlopeS.toFixed(2)}) · cos θ=${m.contactAngleCos.toFixed(2)}</b></div>
-        <div class="kv"><span>PBR (M / R / IOR)</span><b>${m.metallic.toFixed(2)} / ${m.roughness.toFixed(2)} / n=${m.ior.toFixed(2)}</b></div>
+        <div class="kv"><span>PBR (M / R / Opt)</span><b>${m.metallic.toFixed(2)} / ${m.roughness.toFixed(2)} / ${m.isMetal && Array.isArray(m.nRgb) && Array.isArray(m.kRgb) && Number.isFinite(Number(m.nRgb[1])) && Number.isFinite(Number(m.kRgb[1])) ? `${Number(m.nRgb[1]).toFixed(2)}+${Number(m.kRgb[1]).toFixed(2)}i` : `n=${m.ior.toFixed(2)}`}</b></div>
       </div>
     `;
   }

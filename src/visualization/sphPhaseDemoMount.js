@@ -8285,6 +8285,9 @@ export async function mountSphPhaseDemoOverlay({
     return pendingMountedMechanicsStageWorkerLanePromise;
   }
 
+  let consecutiveStaleResidentSchedules = 0;
+  const MAX_CONSECUTIVE_STALE_RESIDENT_SCHEDULES = 8;
+
   function scheduleMlsMpmResidentSteps({
     stepCount = currentResidentStepsPerSchedule(),
     workerLaneProgressEverySteps = 1,
@@ -8715,48 +8718,41 @@ export async function mountSphPhaseDemoOverlay({
         );
         return execution;
       }
-      if (!execution?.schema) {
-        overlay.__mlsMpmResidentStepsError = 'resident execution did not produce a step envelope';
-        overlay.__mlsMpmResidentStepsPending = null;
-        overlay.__mlsMpmResidentStepsSlow = null;
-        publishResidentStageOrderTrace({
-          status: 'resident-execution-missing-envelope',
-          reason: overlay.__mlsMpmResidentStepsError,
-          signature,
-          scheduleToken,
-          stepCount: normalizedStepCount,
-          readbackMode,
-          continueFromResidentState: Boolean(continueFromResidentState),
-          residentExecutionPolicy,
-          generation,
-          execution
-        });
-        updateResidentPerf({
-          lastResidentMs: residentMs,
-          lastResidentBackend: execution?.backend || 'missing',
-          lastResidentReadbackMode: execution?.readbackMode || 'missing',
-          lastResidentStageTiming: null
-        });
-        renderStatus();
-        updateWarningBanner();
-        return;
-      }
       const stepSummaries = Array.isArray(execution?.stepSummaries) ? execution.stepSummaries : [];
       const lastStepSummary = stepSummaries.length ? stepSummaries[stepSummaries.length - 1] : null;
       const lastResidentStageTiming = execution?.finalStep?.stageTiming || lastStepSummary?.stageTiming || null;
       if (execution?.stale || generation !== particleSyncGeneration) {
-        scheduleLatestGeneration = true;
+        const staleReasonText = String(execution?.staleReason || execution?.reason || '');
+        const terminalStale = /known-lost device|device[- ]lost/i.test(staleReasonText);
+        if (generation !== particleSyncGeneration) {
+          consecutiveStaleResidentSchedules = 0;
+        } else {
+          consecutiveStaleResidentSchedules += 1;
+        }
+        const staleRetriesExhausted = consecutiveStaleResidentSchedules > MAX_CONSECUTIVE_STALE_RESIDENT_SCHEDULES;
+        scheduleLatestGeneration = !terminalStale && !staleRetriesExhausted;
         overlay.__mlsMpmResidentStepsPending = null;
         overlay.__mlsMpmResidentStepsSlow = null;
+        if (terminalStale || staleRetriesExhausted) {
+          overlay.__mlsMpmResidentStepsError = terminalStale
+            ? (staleReasonText || 'known-lost device rejected before resident compute')
+            : `resident schedule stalled after ${consecutiveStaleResidentSchedules} consecutive stale executions`;
+        }
         overlay.__mlsMpmResidentStepsStale = {
           schema: 'peercompute.ulg.sph-demo-stale-resident-execution.v0',
-          status: 'discarded-stale-resident-execution',
+          status: terminalStale
+            ? 'aborted-terminal-stale-resident-execution'
+            : (staleRetriesExhausted
+              ? 'aborted-stale-retry-limit-exceeded'
+              : 'discarded-stale-resident-execution'),
           requestedGeneration: generation,
           currentGeneration: particleSyncGeneration,
           backend: execution?.backend || 'missing',
           readbackMode: execution?.readbackMode || 'missing',
           residentMs,
           staleFlag: Boolean(execution?.stale),
+          staleReason: staleReasonText || null,
+          consecutiveStaleCount: consecutiveStaleResidentSchedules,
           scientificValidation: false,
           sphValidation: false,
           phaseChangeValidation: false,
@@ -8784,6 +8780,33 @@ export async function mountSphPhaseDemoOverlay({
         updateWarningBanner();
         return;
       }
+      if (!execution?.schema) {
+        overlay.__mlsMpmResidentStepsError = 'resident execution did not produce a step envelope';
+        overlay.__mlsMpmResidentStepsPending = null;
+        overlay.__mlsMpmResidentStepsSlow = null;
+        publishResidentStageOrderTrace({
+          status: 'resident-execution-missing-envelope',
+          reason: overlay.__mlsMpmResidentStepsError,
+          signature,
+          scheduleToken,
+          stepCount: normalizedStepCount,
+          readbackMode,
+          continueFromResidentState: Boolean(continueFromResidentState),
+          residentExecutionPolicy,
+          generation,
+          execution
+        });
+        updateResidentPerf({
+          lastResidentMs: residentMs,
+          lastResidentBackend: execution?.backend || 'missing',
+          lastResidentReadbackMode: execution?.readbackMode || 'missing',
+          lastResidentStageTiming: null
+        });
+        renderStatus();
+        updateWarningBanner();
+        return;
+      }
+      consecutiveStaleResidentSchedules = 0;
       overlay.__mlsMpmResidentStepsError = null;
       overlay.__mlsMpmResidentStepsPending = null;
       overlay.__mlsMpmResidentStepsSlow = null;
@@ -10616,6 +10639,7 @@ export async function mountSphPhaseDemoOverlay({
     overlay.__sphResidentPostStepPresentationProof = null;
     overlay.__sphResidentPostStepPresentationHandoff = null;
     particleSyncGeneration += 1;
+    consecutiveStaleResidentSchedules = 0;
     pendingMlsMpmResidentStepsToken += 1;
     residentInterfaceRefreshToken += 1;
     pendingResidentInterfaceRefreshPromise = null;
@@ -11294,6 +11318,7 @@ export async function mountSphPhaseDemoOverlay({
 
   function syncParticles(viewStateOverride = null, sourceMode = 'cpu-packed-state') {
     particleSyncGeneration += 1;
+    consecutiveStaleResidentSchedules = 0;
     const viewState = viewStateOverride || (driver ? createSphPhaseViewState(driver) : null);
     if (!viewState) {
       interactiveSimulationStateReady = false;

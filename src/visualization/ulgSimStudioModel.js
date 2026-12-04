@@ -139,7 +139,8 @@ export function buildStagedConfigFromPreset(presetId) {
       sceneLengthScale: scale,
       referenceBoxDimensionsM: refBox,
       referenceBaseBottomM: Number(controls.iceh ?? 0),
-      referenceDropBottomM: Number(controls.ironh ?? 0.62)
+      referenceDropBottomM: Number(controls.ironh ?? 0.62),
+      dropVelocityMPerS: [0, Number(controls.dropvy ?? 0) || 0, 0]
     }).bodies;
   }
 
@@ -659,16 +660,18 @@ export function buildLaunchParamsFromStagedConfig(config) {
       )
     )).filter((p) => Number.isFinite(p) && p > 0);
     const finePitchM = bodyPitches.length > 0 ? Math.min(...bodyPitches) : Math.min(...boxM) / 10;
-    const fineSupportRadiusM = Math.cbrt((3 * (finePitchM ** 3)) / (4 * Math.PI));
-    const twoLevelBaseDxM = Math.max(fineSupportRadiusM / 1.5, Math.max(...boxM) / 36);
+    // Quadratic B-spline MPM support spans +-1.5*dx; keeping L0 base dx >= finePitchM
+    // ensures adjacent solid/liquid particles share grid nodes (preventing mid-air
+    // slab separation) and avoids unnecessarily microscopic acoustic dt on coarse bodies.
+    const twoLevelBaseDxM = Math.max(finePitchM, Math.max(...boxM) / 36);
     const maxSceneTempK = Math.max(
       Number(config.environment.temperatureK) || 293.15,
       ...internalBodies.map((body) => Number(body.temperatureK) || 293.15)
     );
     const airAcousticSpeedMPerS = Math.max(350, Math.sqrt(1.4 * 287.05 * maxSceneTempK));
     const twoLevelAcousticDtS = roundNice(
-      Math.min(0.0002, Math.max(1e-6, (0.4 * twoLevelBaseDxM) / airAcousticSpeedMPerS)),
-      4
+      Math.min(0.0004, Math.max(1e-6, (0.4 * twoLevelBaseDxM) / airAcousticSpeedMPerS)),
+      5
     );
     if (multiLevelChainAirEnabled) {
       twoLevelAirRuntime = {

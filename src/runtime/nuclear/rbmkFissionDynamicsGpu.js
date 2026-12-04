@@ -120,23 +120,28 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       electricalPowerMWe: t.electricPowerMW || 0,
       elenaBlownOff: Boolean(t.elenaBlowoff),
       elenaDisplacementY: t.elenaHeightM || 0,
-      elenaTiltRad: t.elenaBlowoff ? 0.42 : 0.0,
+      elenaTiltRad: Number(t.elenaTiltRad) || 0,
       capHopHeightM: (hasGpu && t.steamPressureBar > 78) ? Math.min(0.35, (t.steamPressureBar - 78) * 0.015) : 0.0,
-      coreCellCount: 1000,
+      coreCellCount: t.coreCellCount || 1000,
+      fvmCellCount: t.fvmCellCount || 2000,
       leftPowerFrac: t.leftPowerFrac ?? 0.5,
       bottomPowerFrac: t.bottomPowerFrac ?? 0.5,
       axialPeakRatio: t.axialPeakRatio ?? 1.0,
       leftPumpFlowFrac: st.leftPumpFlowFrac ?? 1.0,
       rightPumpFlowFrac: st.rightPumpFlowFrac ?? 1.0,
-      flowParticleCount: 1000,
+      flowParticleCount: t.fvmCellCount || 2000,
       steamPressureMPa: hasGpu ? (t.steamPressureBar * 0.1) : 0,
-      rupturedChannels: Math.round((t.breachAreaM2 || 0) * 18),
+      hallSteamMassKg: t.hallSteamMassKg || 0,
+      upwardBreachAreaM2: t.upwardBreachAreaM2 || 0,
+      maxShellDamage: t.maxShellDamage || 0,
+      shellElementCount: t.shellElementCount || 1240,
+      rupturedChannels: t.rupturedElemCount ?? 0,
       voidFractionEffective: voidFrac,
       fuelTempK: hasGpu ? (t.coreTempK + 340.0 * Math.min(3.0, t.thermalPowerMW / 3200.0)) : 0,
       graphiteTempK: hasGpu ? (t.coreTempK + 180.0 * Math.min(3.0, t.thermalPowerMW / 3200.0)) : 0,
       xenonNorm: hasGpu ? Math.min(3.0, t.xenonConcM3 / 1e19) : 0,
       hydrogenKg: t.hydrogenMassKg || 0,
-      fracturedCount: Math.round((1 - (t.intactFrac ?? 1)) * 180)
+      fracturedCount: t.rupturedElemCount ?? 0
     };
   };
 

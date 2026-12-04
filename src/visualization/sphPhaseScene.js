@@ -22656,7 +22656,8 @@ fn main(
     gridUpdateRunner = undefined,
     g2pRunner = undefined,
     mechanicsSubmitBurstSteps = null,
-    tier0RealtimePacing = false
+    tier0RealtimePacing = false,
+    schroederSimulation = false
   } = {}) {
     if (!sphGpuParticleState || !mlsMpmGpuParticleState) {
       clearMlsMpmResidentExecutionArtifacts();
@@ -22998,7 +22999,8 @@ fn main(
             thermalClosureGraphSet: sphThermalClosureGraphBuffers,
             thermalClosureGraphBank: sphThermalClosureGraphBuffers?.graphBank ?? null,
             thermalPhaseResponseTable: sphThermalPhaseResponseTable,
-            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload
+            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload,
+            allowCompactNonSsProductPlacement: !Boolean(schroederSimulation)
           },
           cohortRanges: cohortRangesFromRenderDomainCounts(currentRenderDomainCounts),
           parityTolerances,
@@ -24966,7 +24968,8 @@ fn main(
             thermalClosureGraphSet: sphThermalClosureGraphBuffers,
             thermalClosureGraphBank: sphThermalClosureGraphBuffers?.graphBank ?? null,
             thermalPhaseResponseTable: sphThermalPhaseResponseTable,
-            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload
+            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload,
+            allowCompactNonSsProductPlacement: !requestedSchroederSimulation
           },
           cohortRanges: cohortRangesFromRenderDomainCounts(currentRenderDomainCounts),
           parityTolerances,

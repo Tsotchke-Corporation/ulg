@@ -2,7 +2,7 @@
 // (`src/runtime/unified/assemblies/rbmk1000Assembly.js`).
 //
 // Built purely on ULG's Unified First-Principles GPU Substrate:
-//   - ONE `SpatialWorld` (`ActiveGrid3D` 10x10x10 spanning the real 11.8 m x 7.0 m core, `eosMode = 0` IAPWS-97!)
+//   - ONE `SpatialWorld` (`ActiveGrid3D` 10x20x10 spanning the 11.8 m x 7.0 m core + upper vault seal + 1 atm Reactor Hall, `eosMode = 0` IAPWS-97!)
 //   - Operator 3 (`multigroupNeutronicsGpu`): True SI `v_1 = 1.9e7, v_2 = 2,200 m/s` 2-group implicit Backward-Euler
 //     diffusion, true 3D top-down B4C rods + localized 1986 graphite displacer tip band + bottom-entry USP rods,
 //     real H2O absorption -> genuine positive void reactivity, UO2 fuel-pin Doppler, Keepin U-235 precursors,
@@ -10,13 +10,14 @@
 //   - Operator 1 (`compressibleMultiphaseFvmGpu`): Exact IAPWS-97 70-bar water/steam (`rhoSatFromX(0.14)`) +
 //     independent Left/Right MCP cooling loops + Dalton 1 atm exterior air + Zr-only Baker-Just oxidation!
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Perforated `Zr2.5Nb` pressure-tube liner (`role=0, nonBarrierRole=0`)
-//     + `316LN` outer biological shield casing (`role=1`) with live FSI rupture -> 1,967 t Elena shield lift!
+//     + `316LN` outer biological shield casing & upper dome cap (`role=1`) with live FSI rupture -> 1,967 t Elena shield lift!
 
 import { createSpatialWorldGpu } from '../spatialWorldGpu.js';
 import { createUnifiedLawGraph } from '../unifiedLawGraph.js';
 import { createCompressibleMultiphaseFvmOperator } from '../operators/compressibleMultiphaseFvmGpu.js';
 import {
   buildCylinderShellSpec,
+  buildDiskShellSpec,
   mergeShellSpecs,
   compileUnifiedShellAssembly,
   createUnifiedStructuralFsiOperator
@@ -86,6 +87,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   // 1. Real SI Zr-2.5%Nb Interior Pressure-Tube Liner (role=0, nonBarrierRole=0 -> conducts heat & Zr area
   //    without sealing off the core fluid; radiusM=2.05 leaves 159 mm clearance outside `(+-1, +-1)` rods!)
   //    + 316LN Outer Containment Casing (role=1, real barrier at r=5.15 m!)
+  //    + 316LN Upper Biological Shield Cap (role=1, shallow dome at y=3.52..4.06 m strictly inside iy=10 [3.50, 4.20] m;
+  //      t=0.240 m, R_curv=19.59 m -> nominal 7 MPa membrane stress 281.6 MPa = 83% of 337.7 MPa 316LN yield stays INTACT,
+  //      while emergent AZ-5 overpressure >12 MPa yields & ruptures it -> escaping 3D FVM steam plume into Reactor Hall!)
   const zrTubeSpec = buildCylinderShellSpec({
     center: [0, 0, 0], axis: 'y', radiusM: 2.05, lengthM: 6.4, thicknessM: 0.085,
     nAxial: 10, nTheta: 24, matId: 'Zr2.5Nb', role: 0, tRefK: 560.0, initTempK: 560.0, pinEnds: 'fixed'
@@ -94,28 +98,37 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     center: [0, 0, 0], axis: 'y', radiusM: 5.15, lengthM: 6.8, thicknessM: 0.160,
     nAxial: 10, nTheta: 28, matId: '316LN', role: 1, tRefK: 420.0, initTempK: 420.0, pinEnds: 'fixed'
   });
-  const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([zrTubeSpec, outerCasingSpec]));
+  const topCapSpec = buildDiskShellSpec({
+    center: [0, 3.52, 0], radiusM: 4.60, thicknessM: 0.240, domeRiseM: 0.54,
+    nGrid: 10, matId: '316LN', role: 1, tRefK: 550.0, initTempK: 550.0, pinPerimeter: true
+  });
+  const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([zrTubeSpec, outerCasingSpec, topCapSpec]));
 
-  // 2. ActiveGrid3D (10x10x10) RBMK Core + Outer Shield Vault (13.2 m x 7.0 m, `eosMode = 0` exact IAPWS-97!)
-  //    Stamping casingTriCells strictly outside inCore ensures 0 sealed fissile core cells & 0 sameIn/sameOut FSI misses!
+  // 2. ActiveGrid3D (10x20x10) RBMK Core (iy=0..9, y in [-3.5, +3.5] m) + Upper Vault Seal (iy=10, y in [3.5, 4.2] m)
+  //    + 1 atm Central Reactor Hall (iy=11..19, y in [4.2, +10.5] m, open sky outflow at iy=19)!
+  //    Exact dy = 0.70 m keeps core physics invariant while letting ruptured steam/H2 erupt upward into the hall!
   const N = 10;
-  const nCells = N * N * N;
+  const coreNy = 10;
+  const ny = 20;
+  const nCells = N * ny * N;
   const minM = [-6.6, -3.5, -6.6];
-  const maxM = [6.6, 3.5, 6.6];
-  const dx = 13.2 / N, dy = 7.0 / N, dz = 13.2 / N;
+  const maxM = [6.6, 10.5, 6.6];
+  const dx = 13.2 / N, dy = (maxM[1] - minM[1]) / ny, dz = 13.2 / N;
 
   const casingTriCells = new Set();
-  for (const tri of outerCasingSpec.triangles) {
-    const p0 = outerCasingSpec.positions[tri.n[0]];
-    const p1 = outerCasingSpec.positions[tri.n[1]];
-    const p2 = outerCasingSpec.positions[tri.n[2]];
-    const tx = (p0[0] + p1[0] + p2[0]) / 3.0;
-    const ty = (p0[1] + p1[1] + p2[1]) / 3.0;
-    const tz = (p0[2] + p1[2] + p2[2]) / 3.0;
-    const tix = Math.max(0, Math.min(N - 1, Math.floor((tx - minM[0]) / dx)));
-    const tiy = Math.max(0, Math.min(N - 1, Math.floor((ty - minM[1]) / dy)));
-    const tiz = Math.max(0, Math.min(N - 1, Math.floor((tz - minM[2]) / dz)));
-    casingTriCells.add((tiz * N + tiy) * N + tix);
+  for (const spec of [outerCasingSpec, topCapSpec]) {
+    for (const tri of spec.triangles) {
+      const p0 = spec.positions[tri.n[0]];
+      const p1 = spec.positions[tri.n[1]];
+      const p2 = spec.positions[tri.n[2]];
+      const tx = (p0[0] + p1[0] + p2[0]) / 3.0;
+      const ty = (p0[1] + p1[1] + p2[1]) / 3.0;
+      const tz = (p0[2] + p1[2] + p2[2]) / 3.0;
+      const tix = Math.max(0, Math.min(N - 1, Math.floor((tx - minM[0]) / dx)));
+      const tiy = Math.max(0, Math.min(ny - 1, Math.floor((ty - minM[1]) / dy)));
+      const tiz = Math.max(0, Math.min(N - 1, Math.floor((tz - minM[2]) / dz)));
+      casingTriCells.add((tiz * ny + tiy) * N + tix);
+    }
   }
 
   const fluidInit = new Float32Array(nCells * 16);
@@ -131,18 +144,18 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const nFissBase = 2.40e24; // Exact homogenized 2.0%-enriched UO2 U-235 atom density (m^-3)
 
   for (let iz = 0; iz < N; iz += 1) {
-    for (let iy = 0; iy < N; iy += 1) {
+    for (let iy = 0; iy < ny; iy += 1) {
       for (let ix = 0; ix < N; ix += 1) {
-        const cellIdx = (iz * N + iy) * N + ix;
+        const cellIdx = (iz * ny + iy) * N + ix;
         const cx = minM[0] + (ix + 0.5) * dx;
         const cy = minM[1] + (iy + 0.5) * dy;
         const cz = minM[2] + (iz + 0.5) * dz;
         const r = Math.hypot(cx, cz);
         const onCasingWall = casingTriCells.has(cellIdx);
-        const inCore = r < 4.5 && !onCasingWall;
+        const inCore = iy < coreNy && r < 4.5 && !onCasingWall;
         const o = cellIdx * 16;
 
-        // Fluid cell: 70 bar exact saturated H2O/Steam in 100%-open core vs 1 atm Dalton air outside casing!
+        // Fluid cell: 70 bar exact saturated H2O/Steam in 100%-open core vs 1 atm Dalton air in vault exterior & reactor hall!
         const rho = inCore ? rhoOp : 1.18;
         fluidInit[o + 0] = rho;
         fluidInit[o + 4] = rho * (inCore ? eOp : (717.5 * 300.0));
@@ -151,9 +164,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         fluidInit[o + 9] = inCore ? tOp : 300.0;
         fluidInit[o + 10] = inCore ? xInit : 1.0;
         fluidInit[o + 11] = onCasingWall ? 0.0 : 1.0;
+        fluidInit[o + 12] = onCasingWall ? 0.0 : 1.0; // Live FSI+static openness mirror (aux.x) for volumetric renderer
         fluidInit[o + 13] = inCore ? 1.0 : 0.0; // Active MCP cooling loop port (split L/R by cx < 0 vs cx >= 0!)
 
-        // Neutron cell (exact SI thermal flux for 3,200 MWth in 480 m^3 core)
+        // Neutron cell (exact SI thermal flux for 3,200 MWth in 480 m^3 core; strictly zero in upper hall iy >= coreNy!)
         const mode = inCore
           ? Math.max(0.05, Math.cos((r / 5.4) * Math.PI * 0.5) * Math.cos((cy / 3.8) * Math.PI * 0.5))
           : 0.0;
@@ -163,7 +177,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         neutronInit[o + 0] = phi1;
         neutronInit[o + 1] = phi2;
         neutronInit[o + 2] = 0;
-        neutronInit[o + 3] = 1.0;
+        neutronInit[o + 3] = inCore ? 1.0 : 0.0;
         for (let k = 0; k < 4; k += 1) neutronInit[o + 4 + k] = (KEEPIN_U235.beta[k] / KEEPIN_U235.lambda[k]) * nuFiss;
         neutronInit[o + 8] = (KEEPIN_U235.beta[4] / KEEPIN_U235.lambda[4]) * nuFiss;
         neutronInit[o + 9] = (KEEPIN_U235.beta[5] / KEEPIN_U235.lambda[5]) * nuFiss;
@@ -179,7 +193,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
   const world = createSpatialWorldGpu(device, {
     label: 'rbmk1000-unified',
-    gridDims: [N, N, N],
+    gridDims: [N, ny, N],
     domainMinM: minM,
     domainMaxM: maxM,
     eosMode: 0, // IAPWS-97 H2O/Steam!
@@ -209,6 +223,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     uspInsertionFrac: params.uspInsertionFrac,
     batemanTimeScale: params.batemanTimeScale,
     eFissJ: u235FissJ,
+    coreNy,
     vacuumBc: true,
     fluidFeedback: true,
     sorSweeps: 14
@@ -228,7 +243,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     viscosityPaS: 0.001,
     thermalCondWMK: 0.65,
     reactionMode: 2, // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ONLY on Zr-contact cells above 1,100 K!
-    wallBcMask: 63, // 7 (closed outer X/Z/bot) | 8 (70-bar Steam Drum header) | 16 (L/R MCP loop split) | 32 (boiling DNB)
+    wallBcMask: 127, // 7 (closed outer X/Z/bot) | 8 (70-bar Steam Drum header while cap intact) | 16 (L/R MCP core split) | 32 (boiling DNB) | 64 (open 1 atm reactor-hall sky)
     outletPressurePa: pOp, // Exact 7.0 MPa RBMK Steam Separator Drum header pressure!
     // Physical RBMK-1000 riser-to-header orifice open-area fraction: vents boiling steam freely during single-loop
     // MCP trips (genuine L/R void tilt) while choking >15,000 MWth AZ-5 steam flashes past 150 bar!
@@ -252,15 +267,16 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
   let skalaReadInFlight = false;
+  let hallSteamMassKg = 0;
   let skalaSnapshot = {
-    nx: N, ny: N, nz: N, gridSize: N,
+    nx: N, ny: coreNy, nz: N, gridSize: N,
     fromGpu: false,
     channelPower: new Float32Array(N * N),
     channelVoid: new Float32Array(N * N),
     channelRupture: new Float32Array(N * N),
     cellInfo: new Float32Array(N * N * 4),
-    axialFlux: new Float32Array(N),
-    axialVoid: new Float32Array(N)
+    axialFlux: new Float32Array(coreNy),
+    axialVoid: new Float32Array(coreNy)
   };
   for (let iz = 0; iz < N; iz += 1) {
     for (let ix = 0; ix < N; ix += 1) {
@@ -289,21 +305,29 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       const chPow = new Float32Array(N * N);
       const chVoid = new Float32Array(N * N);
       const chRupt = new Float32Array(N * N);
-      const axFlux = new Float32Array(N);
-      const axVoid = new Float32Array(N);
+      const axFlux = new Float32Array(coreNy);
+      const axVoid = new Float32Array(coreNy);
       const qNom = 3200e6 / (Math.PI * 4.7 * 4.7 * 7.0); // ~6.6 MW/m^3 nominal average
       const ruptNorm = Math.min(1.0, (lastTel.breachAreaM2 || 0) * 0.4);
+      const cellVol = dx * dy * dz;
+      let escapedSteamKg = 0;
       for (let iz = 0; iz < N; iz += 1) {
         for (let ix = 0; ix < N; ix += 1) {
           let pCol = 0, vCol = 0;
-          for (let iy = 0; iy < N; iy += 1) {
-            const o = ((iz * N + iy) * N + ix) * 16;
+          for (let iy = 0; iy < coreNy; iy += 1) {
+            const o = ((iz * ny + iy) * N + ix) * 16;
             const qCell = Math.max(0, nArr[o + 2]);
             const vfCell = Math.max(0, Math.min(1, fArr[o + 10]));
-            pCol += qCell / (N * qNom);
-            vCol += vfCell / N;
+            pCol += qCell / (coreNy * qNom);
+            vCol += vfCell / coreNy;
             axFlux[iy] += qCell / (N * N * qNom);
             axVoid[iy] += vfCell / (N * N);
+          }
+          // Measure real GPU FVM H2O steam mass escaped above the upper vault seal into the Reactor Hall (iy = 11..19)
+          for (let iy = coreNy + 1; iy < ny; iy += 1) {
+            const o = ((iz * ny + iy) * N + ix) * 16;
+            const rhoH2o = Math.max(0, fArr[o + 0] - fArr[o + 6] - fArr[o + 7]);
+            escapedSteamKg += rhoH2o * cellVol;
           }
           const idx2 = iz * N + ix;
           chPow[idx2] = pCol;
@@ -311,6 +335,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
           chRupt[idx2] = skalaSnapshot.cellInfo[idx2 * 4] > 0 ? ruptNorm : 0;
         }
       }
+      hallSteamMassKg = escapedSteamKg;
       skalaSnapshot = {
         ...skalaSnapshot,
         fromGpu: true,
@@ -332,6 +357,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   let scramElapsedS = 0;
   let elenaY = 3.75;
   let elenaVy = 0;
+  let elenaTiltRad = 0.0;
+  let elenaOmega = 0.0;
+  let elenaBlownOff = false;
   let turbineRpm = 3000.0;
   let turbineAngleRad = 0.0;
   let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
@@ -370,8 +398,16 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       rightPumpFlowFrac: params.rightPumpFlowFrac,
       condenserTempK: params.condenserTempK,
       scramActive,
-      elenaHeightM: elenaY - 3.75,
-      elenaBlowoff: elenaY > 4.2,
+      elenaHeightM: Math.max(0, elenaY - 3.75),
+      elenaTiltRad,
+      elenaBlowoff: elenaBlownOff,
+      hallSteamMassKg,
+      fvmCellCount: nCells,
+      coreCellCount: N * coreNy * N,
+      shellElementCount: shellCompiled.elemCount,
+      rupturedElemCount: sTel.hasReadback ? (sTel.rupturedElemCount || 0) : 0,
+      upwardBreachAreaM2: sTel.hasReadback ? (sTel.upwardBreachAreaM2 || 0) : 0,
+      maxShellDamage: sTel.hasReadback ? (sTel.maxDamage || 0) : 0,
       turbineRpm,
       zrTubeVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       outerCasingVonMisesMPa: sTel.hasReadback ? sTel.role1MaxVonMisesMPa : 0,
@@ -404,8 +440,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
     const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const cT = Math.max(350, lastTel.coreTempK || 560);
-    const elenaLift = Math.max(0, elenaY - 3.75);
-    const tiltRad = Math.min(0.65, elenaLift * 0.22);
+    const tiltRad = elenaTiltRad;
     const qElena = [0, 0, Math.sin(tiltRad * 0.5), Math.cos(tiltRad * 0.5)];
 
     // 1. Annular Concrete Biological Shield Vault Floor ("OR" Scheme, y in [-4.67, -3.63], open r < 2.38 m central bore
@@ -485,7 +520,14 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       push(sx * 0.72, -2.65, 0, 1.85, 0.26, 0.26, mSteel, 480, 0, 3);
     }
 
-    // 5. K-1000 Steam Turbine-Generator Assembly spinning live at GPU-coupled `turbineRpm`!
+    // 5. Overhead Reactor Hall Gantry Crane Bridge (y = 8.95 m — physical inelastic impact girder for Elena!)
+    push(0, 8.95, -1.6, 7.6, 0.34, 0.34, mYellow, 315, 0, 0);
+    push(0, 8.95, 1.6, 7.6, 0.34, 0.34, mYellow, 315, 0, 0);
+    push(-7.35, 8.95, 0, 0.42, 0.42, 2.1, mSteel, 315, 0, 0);
+    push(7.35, 8.95, 0, 0.42, 0.42, 2.1, mSteel, 315, 0, 0);
+    push(2.8, 8.55, 0, 0.85, 0.32, 1.45, mRed, 320, 0, 0);
+
+    // 6. K-1000 Steam Turbine-Generator Assembly spinning live at GPU-coupled `turbineRpm`!
     const qTurb = [Math.sin(turbineAngleRad * 0.5), 0, 0, Math.cos(turbineAngleRad * 0.5)];
     push(0, -2.55, -8.2, 3.4, 0.92, 0.92, mBlue, 380, 0, 3);
     push(-1.2, -2.55, -8.2, 0.38, 1.12, 1.12, mBrass, 420, 0, 6, qTurb);
@@ -518,11 +560,20 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       rodInsertionOverride: params.controlRodInsertionFrac,
       uspInsertionFrac: params.uspInsertionFrac
     });
+    // Real Main Circulation Pump bottom-header feedwater makeup independently per Left/Right MCP loop when upper cap
+    // rupture depressurizes core below 70 bar: flashing of incoming MCP coolant sustains a real 3D FVM steam plume!
+    const capBreached = (lastTel.upwardBreachAreaM2 || 0) > 0.1;
+    const leftMakeup = capBreached ? (leftFlow * 90.0) : 0.0;
+    const rightMakeup = capBreached ? (rightFlow * 90.0) : 0.0;
     fvmOp.setParams({
       hxSinkTempK: hxSinkT,
       hxLeftHWM3K: leftFlow * 4.45e5,
       hxRightHWM3K: rightFlow * 4.45e5,
-      hxHWM3K: 0.5 * (leftFlow + rightFlow) * 4.45e5
+      hxHWM3K: 0.5 * (leftFlow + rightFlow) * 4.45e5,
+      port1MassRateKgM3S: 0.5 * (leftMakeup + rightMakeup),
+      port1LeftMassRateKgM3S: leftMakeup,
+      port1RightMassRateKgM3S: rightMakeup,
+      feedTempK: hxSinkT
     });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();
@@ -533,14 +584,53 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       await refreshSkalaFromGpuAsync();
     }
 
-    // Real Newton-Euler 1,967 t Elena upper biological shield ballistics driven by GPU steam breach!
+    // Real Newton-Euler 1,967 t Elena upper biological shield ballistics driven strictly by GPU upper-cap steam breach!
+    // Open-orifice jet pressure attenuates geometrically as Elena lifts off the core rim (r_eff ~ 1.8 m),
+    // asymmetric jet torque pitches Elena askew, and inelastic collision with the overhead gantry crane (y = 8.4 m)
+    // and shattered concrete vault collar leaves Elena permanently wedged askew (never snapping back to 0 deg!).
     const elenaMassKg = 1967000.0;
-    const breachForceN = (sTel.hasReadback ? sTel.breachAreaM2 : 0) * Math.max(0, (fTel.hasReadback ? fTel.maxPressurePa : 101325) - 101325.0) * 1.6;
+    const elenaInertiaKgM2 = 0.25 * elenaMassKg * 5.25 * 5.25;
+    const elenaPlenumAreaM2 = Math.PI * 4.60 * 4.60; // Underside vault plenum area beneath the 1,967 t shield (66.48 m^2)
+    const elenaLiftM = Math.max(0, elenaY - 3.75);
+    const jetAtten = 1.0 / (1.0 + (elenaLiftM / 1.5) * (elenaLiftM / 1.5));
+    const capBreachM2 = sTel.hasReadback ? (sTel.upwardBreachAreaM2 || 0) : 0;
+    // Physical plenum pressurization: intact cap (capBreachM2 == 0) yields EXACT 0 N;
+    // once upper cap ruptures, high-pressure core steam floods the underside plenum beneath Elena!
+    const effPlenumAreaM2 = capBreachM2 > 0.0
+      ? elenaPlenumAreaM2 * (1.0 - Math.exp(-capBreachM2 / 1.5))
+      : 0.0;
+    const breachForceN = effPlenumAreaM2 * Math.max(0, (fTel.hasReadback ? fTel.maxPressurePa : 101325) - 101325.0) * jetAtten;
     const netElenaF = breachForceN - elenaMassKg * 9.81;
-    if (elenaY > 3.75 || netElenaF > 0) {
+    const calcCollarFloorY = (tilt, blown) => (
+      blown ? (3.75 + 5.25 * Math.sin(tilt) * Math.min(1.0, Math.cos(tilt) * 1.15)) : 3.75
+    );
+    const curFloorY = calcCollarFloorY(elenaTiltRad, elenaBlownOff);
+    if (elenaY > curFloorY + 1e-4 || netElenaF > 0 || elenaBlownOff) {
       elenaVy += (netElenaF / elenaMassKg) * dt;
-      elenaY = Math.max(3.75, elenaY + elenaVy * dt);
-      if (elenaY <= 3.75) elenaVy = 0;
+      elenaY = elenaY + elenaVy * dt;
+      if (elenaY > 3.80 || elenaBlownOff) {
+        // Asymmetric off-center rupture jet torque (1.15 m lever arm on 5.25 m disk) + aerodynamic angular damping
+        const torqueNm = breachForceN * 1.15 * Math.cos(elenaTiltRad) - elenaInertiaKgM2 * 0.35 * elenaOmega;
+        elenaOmega += (torqueNm / elenaInertiaKgM2) * dt;
+        elenaTiltRad = Math.max(0.0, Math.min(1.18, elenaTiltRad + elenaOmega * dt));
+      }
+      if (elenaY > 4.20) {
+        elenaBlownOff = true;
+      }
+      if (elenaY > 8.4) {
+        elenaY = 8.4;
+        elenaVy = -Math.abs(elenaVy) * 0.25;
+        elenaOmega += 0.35;
+      }
+      const nextFloorY = calcCollarFloorY(elenaTiltRad, elenaBlownOff);
+      if (elenaY <= nextFloorY) {
+        elenaY = nextFloorY;
+        elenaVy = 0;
+        if (elenaBlownOff) {
+          // Once wedged askew on the shattered concrete collar, friction stops rotation cleanly (never snaps back to 0!)
+          elenaOmega *= Math.max(0.0, 1.0 - 6.0 * dt);
+        }
+      }
     }
 
     const targetRpm = 3000.0 * Math.min(1.15, Math.sqrt(Math.max(0, (nTel.hasReadback ? nTel.thermalPowerMW : 0) / 3200.0)));

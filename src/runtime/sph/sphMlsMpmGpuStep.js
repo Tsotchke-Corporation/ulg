@@ -11617,10 +11617,69 @@ export async function runMlsMpmResidentStepsComputeTask(data = {}) {
     resolvedFenceRequirement,
     fenceDevice
   );
+  const computeTaskQueueFence =
+    execution?.finalStep?.computeTaskQueueFence
+    || execution?.computeTaskQueueFence
+    || null;
+  const completedResidentProductMass =
+    execution?.nextParticleUploads?.residentProductMass
+    ?? execution?.nextResidentProductMass
+    ?? execution?.finalStep?.residentProductMass
+    ?? execution?.residentProductMass
+    ?? null;
+  const completedProductLiveBound =
+    completedResidentProductMass?.productEventLiveRowCountUpperBound
+    ?? completedResidentProductMass?.productEventRowCount
+    ?? 0;
+  const observedProductDevice =
+    residentProductMassDevice(completedResidentProductMass)
+    || fenceDevice
+    || null;
+  if (
+    computeTaskQueueFence?.fenceSatisfied === true
+    && computeTaskQueueFence?.completed === true
+    && observedProductDevice
+    && (!fenceDevice || observedProductDevice === fenceDevice)
+    && completedResidentProductMass
+    && completedProductLiveBound >= 32768
+  ) {
+    const productHistoryLiveBoundObservation =
+      await observeResidentProductHistoryLiveRowBound(
+        observedProductDevice,
+        completedResidentProductMass
+      );
+    if (
+      productHistoryLiveBoundObservation
+      && execution
+      && typeof execution === 'object'
+      && !Object.isFrozen(execution)
+    ) {
+      execution.productHistoryLiveBoundObservation =
+        productHistoryLiveBoundObservation;
+      if (productHistoryLiveBoundObservation.cacheHit === false) {
+        Object.assign(execution, mergeGpuReadbackTelemetry([
+          {
+            source: 'resident-execution-before-product-history-bound-observation',
+            telemetry: execution
+          },
+          {
+            source: 'product-history-live-row-bound-observation',
+            telemetry: createGpuReadbackTelemetry({
+              scope: 'mls-mpm-resident-product-history-live-row-bound',
+              mapAsyncCount: 1,
+              readbackBytes: productHistoryLiveBoundObservation.readbackByteLength || 4,
+              hostQueueFenceCount: 0
+            })
+          }
+        ], {
+          scope: 'mls-mpm-resident-compute-task'
+        }));
+      }
+    }
+  }
   mergeResidentComputeTaskFenceTelemetry(
     execution,
-    execution?.finalStep?.computeTaskQueueFence
-      || execution?.computeTaskQueueFence
+    computeTaskQueueFence
   );
   const gpuFence = createMlsMpmResidentStepGpuFenceReport(
     execution?.finalStep || execution,
@@ -22503,7 +22562,8 @@ export async function observeResidentProductHistoryLiveRowBound(
       previousUpperBound: record.liveRowCountUpperBound,
       tightenedUpperBound: tightened,
       arenaRowCapacity: record.logicalRowCount,
-      readbackByteLength: 4,
+      readbackByteLength: 0,
+      cacheHit: true,
       arenaIdentity
     };
   }
@@ -22573,6 +22633,7 @@ export async function observeResidentProductHistoryLiveRowBound(
       tightenedUpperBound: tightened,
       arenaRowCapacity: record.logicalRowCount,
       readbackByteLength: 4,
+      cacheHit: false,
       arenaIdentity
     };
   } catch {

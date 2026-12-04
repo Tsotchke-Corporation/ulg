@@ -273,6 +273,7 @@ export const SPH_PHASE_SCENARIO_PRESETS = Object.freeze([
       dropn: '3',
       basen: '5',
       ironh: '1.2',
+      dropvy: '-1.8',
       boxx: '3',
       boxy: '3',
       boxz: '3'

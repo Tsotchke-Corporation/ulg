@@ -115,7 +115,7 @@ import {
   buildSchroederDeformableSolidSurfaceMesh
 } from './sph/schroederSolidDeformableShapeGpu.js';
 
-const DEFAULT_RUNTIME_MATERIAL_KEYS = Object.freeze(['h2o', 'fe', 'air', 'h2', 'o2']);
+const DEFAULT_RUNTIME_MATERIAL_KEYS = Object.freeze(['h2o', 'air', 'h2', 'o2']);
 // Exact-rational particle quantities are disabled (user, 2026-10-27). Room
 // air's exact-mass declaration is what routed thermal, phase transfer and
 // mechanics refresh into them, so room air runs the f32 path until the

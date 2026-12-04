@@ -326,7 +326,10 @@ export function pageVisibleProductionHotLoopHostDependencyEvidence(
 export function normalizeResidentProductMassAuthorityForPublicationRevalidation(
   authority = null
 ) {
-  return authority === 'gpu-authored-filtered-live-prefix-revoked'
+  return (
+    authority === 'gpu-authored-filtered-live-prefix-revoked'
+    || authority === 'gpu-authored-filtered-live-prefix-retiring'
+  )
     ? 'gpu-authored-filtered-live-prefix'
     : authority;
 }

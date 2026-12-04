@@ -1606,7 +1606,7 @@ function waterBeerLambertAttenuation() {
 }
 
 function bandGapAbsorptionCoefficientPerM(nm, { properties, phase = 'solid' }) {
-  const gapEv = properties?.electronicGapEv;
+  const gapEv = properties?.electronicGapEv ?? properties?.gasElectronicExcitationEv;
   if (!(gapEv >= 0)) return null;
   const photonEv = 1239.841984 / nm;
   if (photonEv <= gapEv) return 0;
@@ -1620,19 +1620,43 @@ function bandGapAbsorptionCoefficientPerM(nm, { properties, phase = 'solid' }) {
   return numberDensity * geometricCrossSectionM2 * oscillatorFraction;
 }
 
-function deriveDielectricRefractiveIndex(properties) {
+function exactPhaseDensityKgPerM3(properties, phaseName) {
+  const match = (properties?.phases || []).find((p) => p?.name === phaseName);
+  const d = Number(match?.densityKgPerM3);
+  return Number.isFinite(d) && d > 0 ? d : null;
+}
+
+function deriveDielectricRefractiveIndex(properties, phase = 'solid') {
   const explicitIor = Number(properties?.ior ?? properties?.refractiveIndex);
+  let nCond = 1.4;
   if (Number.isFinite(explicitIor) && explicitIor > 1.0) {
-    return explicitIor;
+    nCond = explicitIor;
+  } else {
+    const gapEv = Number(properties?.electronicGapEv ?? properties?.gasElectronicExcitationEv);
+    if (Number.isFinite(gapEv) && gapEv > 0) {
+      // Universal Herve-Vandamme dielectric relation: n = sqrt(1 + (A / (E_g + B))^2)
+      // with hydrogen ionization energy A = 13.6 eV and B = 3.47 eV.
+      const ratio = 13.6 / (gapEv + 3.47);
+      nCond = Math.max(1.05, Math.min(3.5, Math.sqrt(1 + ratio * ratio)));
+    }
   }
-  const gapEv = Number(properties?.electronicGapEv);
-  if (Number.isFinite(gapEv) && gapEv > 0) {
-    // Universal Herve-Vandamme dielectric relation: n = sqrt(1 + (A / (E_g + B))^2)
-    // with hydrogen ionization energy A = 13.6 eV and B = 3.47 eV.
-    const ratio = 13.6 / (gapEv + 3.47);
-    return Math.max(1.05, Math.min(3.5, Math.sqrt(1 + ratio * ratio)));
+  if (phase === 'gas') {
+    // Clausius-Mossotti / Lorentz-Lorenz dilute-gas index scaling from condensed polarizability:
+    // (n^2 - 1)/(n^2 + 2) scales linearly with molecular number density rho_gas / rho_cond.
+    // Use exact phase lookup (no phases[0] fallback) so [gas, liquid] materials resolve liquid rhoCond!
+    const rhoGas = exactPhaseDensityKgPerM3(properties, 'gas')
+      ?? phaseDensityKgPerM3(properties, 'gas');
+    const rhoCond = exactPhaseDensityKgPerM3(properties, 'solid')
+      ?? exactPhaseDensityKgPerM3(properties, 'liquid')
+      ?? (Number(properties?.densityKgPerM3) > 0 ? Number(properties.densityKgPerM3) : null);
+    const densRatio = (rhoGas > 0 && rhoCond > 0 && rhoGas < rhoCond * 0.25)
+      ? (rhoGas / rhoCond)
+      : 1e-3;
+    const lorentzCond = (nCond * nCond - 1) / (nCond * nCond + 2);
+    const nGas = 1 + 1.5 * densRatio * lorentzCond;
+    return Math.max(1.00005, Math.min(1.02, nGas));
   }
-  return 1.4;
+  return nCond;
 }
 
 function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.3 }) {
@@ -1644,7 +1668,7 @@ function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.
   const opacity = opticalDepthToOpacity(opticalDepth);
   const responseColor = spectralResponseToSrgb((nm) => Math.exp(-absorptionAt(nm) * Math.max(0, pathLengthM)));
   const baseColor = properties?.intrinsicColorSrgb ?? [responseColor.r, responseColor.g, responseColor.b];
-  const n = deriveDielectricRefractiveIndex(properties);
+  const n = deriveDielectricRefractiveIndex(properties, phase);
   const fresnelR0 = ((n - 1) / (n + 1)) ** 2;
   const spectralSamples = OPTICAL_RENDER_SAMPLE_WAVELENGTHS_NM.map((nm) => absorptionSpectralSample(nm, {
     absorptionCoefficientPerM: absorptionAt(nm),
@@ -1655,7 +1679,7 @@ function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.
   }));
   return withPbrMetadata({
     metalness: 0,
-    roughness: phase === 'liquid' ? 0.1 : 0.4,
+    roughness: phase === 'gas' ? 1.0 : (phase === 'liquid' ? 0.1 : 0.4),
     transmission: Math.min(1, Math.max(0, (1 - fresnelR0) * Math.exp(-Math.min(80, opticalDepth)))),
     ior: n,
     opacity,
@@ -1669,7 +1693,12 @@ function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.
       status: 'derived',
       source: 'molecular-gap-geometric-absorption',
       method: 'electronic gap + formula density -> Herve-Vandamme dielectric index + geometric oscillator absorption -> Beer-Lambert opacity',
-      inputs: { electronicGapEv: properties?.electronicGapEv, ior: n, pathLengthM, phase },
+      inputs: {
+        electronicGapEv: properties?.electronicGapEv ?? properties?.gasElectronicExcitationEv,
+        ior: n,
+        pathLengthM,
+        phase
+      },
       validation: false
     }
   }, {

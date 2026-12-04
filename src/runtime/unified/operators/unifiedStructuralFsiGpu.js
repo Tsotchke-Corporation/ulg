@@ -302,6 +302,66 @@ export function buildFlatPlateShellSpec({
 }
 
 /**
+ * Pure-SI Circular Horizontal Disk Thin-Shell Builder (e.g. Reactor Upper Biological
+ * Shield Cap / Pressure-Vessel Head) lying in XZ at `y = center[1]` with exact +Y normal.
+ * Uses the exact elliptical square-to-disk map (u,v) -> (u*sqrt(1-v^2/2), v*sqrt(1-u^2/2))
+ * so EVERY triangle has uniform ~1:1 aspect ratio with ZERO center-pole sliver singularity!
+ */
+export function buildDiskShellSpec({
+  center = [0, 0, 0],
+  radiusM = 5.15,
+  thicknessM = 0.30,
+  domeRiseM = 0.0,
+  nGrid = 10,
+  matId = '316LN',
+  role = 1,
+  tRefK = 420.0,
+  initTempK = 420.0,
+  pinPerimeter = true
+} = {}) {
+  const nG = Math.max(2, Math.trunc(Number(nGrid) || 10));
+  const positions = [];
+  const bcFlags = [];
+  const triangles = [];
+  const r2Inv = 1.0 / Math.max(1e-6, radiusM * radiusM);
+  for (let iz = 0; iz <= nG; iz += 1) {
+    const v = (iz / nG) * 2.0 - 1.0;
+    for (let ix = 0; ix <= nG; ix += 1) {
+      const u = (ix / nG) * 2.0 - 1.0;
+      const dx = radiusM * u * Math.sqrt(Math.max(0.0, 1.0 - 0.5 * v * v));
+      const dz = radiusM * v * Math.sqrt(Math.max(0.0, 1.0 - 0.5 * u * u));
+      const x = center[0] + dx;
+      const z = center[2] + dz;
+      // Smooth parabolic dome profile y = y_rim + domeRiseM * (1 - r^2 / R^2) -> 0 at rim, domeRiseM at apex!
+      const dyDome = domeRiseM * Math.max(0.0, 1.0 - (dx * dx + dz * dz) * r2Inv);
+      const onRim = ix === 0 || ix === nG || iz === 0 || iz === nG;
+      positions.push([x, center[1] + dyDome, z]);
+      bcFlags.push(pinPerimeter && onRim ? 1 : 0);
+    }
+  }
+  const idx = (ix, iz) => iz * (nG + 1) + ix;
+  const half = nG * 0.5;
+  for (let iz = 0; iz < nG; iz += 1) {
+    for (let ix = 0; ix < nG; ix += 1) {
+      const n00 = idx(ix, iz);
+      const n10 = idx(ix + 1, iz);
+      const n11 = idx(ix + 1, iz + 1);
+      const n01 = idx(ix, iz + 1);
+      // 4-fold symmetric radial diagonal split: connects every corner vertex to an interior node
+      // (eliminates all-rim corner slivers) with exact +Y upward normal on every triangle!
+      if ((ix < half) === (iz < half)) {
+        triangles.push({ n: [n00, n01, n11], matId, role, thicknessM, tRefK, initTempK });
+        triangles.push({ n: [n00, n11, n10], matId, role, thicknessM, tRefK, initTempK });
+      } else {
+        triangles.push({ n: [n00, n01, n10], matId, role, thicknessM, tRefK, initTempK });
+        triangles.push({ n: [n10, n01, n11], matId, role, thicknessM, tRefK, initTempK });
+      }
+    }
+  }
+  return { positions, bcFlags, triangles };
+}
+
+/**
  * Pure-SI Toroidal Thin-Shell Builder (Tokamak/Stellarator vacuum vessel, divertor, TF shells).
  */
 export function buildTorusShellSpec({
@@ -518,12 +578,14 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let T_melt = mat.thermo.x;
   let cp_e = max(100.0, mat.thermo.z);
 
-  // Live deformed triangle geometry & exact outward unit normal
+  // Live deformed triangle geometry & exact outward unit normal + rest reference frame for Eulerian FSI registration
   let n_cross = cross(d1, d2);
   let n_len = max(1e-9, length(n_cross));
   let n_hat = n_cross / n_len;
   let A_live = 0.5 * n_len;
-  let cent = ((X0 + X1 + X2) + (u0 + u1 + u2)) * (1.0 / 3.0);
+  let cent0 = (X0 + X1 + X2) * (1.0 / 3.0);
+  let n_fsi_cross = cross(R1, R2);
+  let n_fsi_hat = n_fsi_cross / max(1e-9, length(n_fsi_cross));
 
   // ---- 1. Direct Local Two-Way Atomic FSI with ActiveGrid3D (or Role-Gated Uniform Pressure/Flux!) ----
   let dt = max(1e-7, sp.p0.x);
@@ -533,13 +595,14 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
   let is_barrier = (sp.p2.z < -0.5) || (role_u != u32(round(max(0.0, sp.p2.z))));
   var p_diff_pa = select(0.0, sp.p0.y, pres_match); // (P_inside - P_outside) pushing along +n_hat
   if (sp.counts.z != 0u && arrayLength(&fluid_cells) >= grid.dims.w) {
-    // Chebyshev L-infinity normalized directional step: guarantees |step_v_i / dx_i| = 1.05 > 1.0 on dominant axis
-    // so EVERY triangle (including 45 deg diagonals on anisotropic grids!) cleanly exits idx_c into interior & exterior!
-    let n_inf = max(abs(n_hat.x), max(abs(n_hat.y), abs(n_hat.z)));
-    let step_v = grid.spacing_g.xyz * (n_hat / max(0.35, n_inf)) * 1.05;
-    let idx_c = sample_fluid_cell_idx(cent);
-    let idx_in = sample_fluid_cell_idx(cent - step_v);
-    let idx_out = sample_fluid_cell_idx(cent + step_v);
+    // Anchor Eulerian FSI barrier cell & +/-normal fluid sampling to rest geometry (cent0, n_fsi_hat):
+    // guarantees shell deflection NEVER vacates static prim.w=0 barrier cells or pulls idx_in out of pressurized core,
+    // while follower pressure traction (f_pres_node) still acts along live deformed n_hat * A_live!
+    let n0_inf = max(abs(n_fsi_hat.x), max(abs(n_fsi_hat.y), abs(n_fsi_hat.z)));
+    let step_v0 = grid.spacing_g.xyz * (n_fsi_hat / max(0.35, n0_inf)) * 1.05;
+    let idx_c = sample_fluid_cell_idx(cent0);
+    let idx_in = sample_fluid_cell_idx(cent0 - step_v0);
+    let idx_out = sample_fluid_cell_idx(cent0 + step_v0);
     let c_in = fluid_cells[idx_in];
     let c_out = fluid_cells[idx_out];
     p_diff_pa = c_in.prim.x - c_out.prim.x;
@@ -947,6 +1010,7 @@ var<workgroup> sh_s0: array<vec4<f32>, 64>; // max_vm, max_disp, max_T, breach_a
 var<workgroup> sh_s1: array<vec4<f32>, 64>; // res_sq, f_ext_sq, intact_sum, thermal_energy_j
 var<workgroup> sh_s2: array<vec4<f32>, 64>; // role1_max_T, max_eq_pl, role1_intact_sum, role1_count
 var<workgroup> sh_s3: array<vec2<f32>, 64>; // (role0_max_vm, role1_max_vm)
+var<workgroup> sh_s4: array<vec4<f32>, 64>; // role1_breach_area_m2, upward_barrier_breach_area_m2, ruptured_count, max_damage
 
 @compute @workgroup_size(64)
 fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -970,14 +1034,22 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var role1_count = 0.0;
   var role0_max_vm = 0.0;
   var role1_max_vm = 0.0;
+  var role1_breach_a = 0.0;
+  var upward_breach_a = 0.0;
+  var ruptured_cnt = 0.0;
+  var max_dmg = 0.0;
 
   for (var e = lidx; e < n_elems; e = e + 64u) {
     let el = elems[e];
     let mat_id = min(el.nodes_mat.w & 0xffu, max_m);
     let role_u = (el.nodes_mat.w >> 8u) & 0xffu;
     let cp_e = max(100.0, materials[mat_id].thermo.z);
+    let rupt_a = (1.0 - el.geom1.w) * el.geom0.y;
+    let is_rupt = select(0.0, 1.0, el.geom1.w < 0.5);
+    let is_bar = (sp.p2.z < -0.5) || (role_u != u32(round(max(0.0, sp.p2.z))));
     max_vm = max(max_vm, el.state.x);
     max_eq_pl = max(max_eq_pl, el.state.y);
+    max_dmg = max(max_dmg, el.state.z);
     max_t = max(max_t, el.state.w);
     if (role_u == 0u) {
       role0_max_vm = max(role0_max_vm, el.state.x);
@@ -986,8 +1058,20 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       role1_max_t = max(role1_max_t, el.state.w);
       role1_intact_sum = role1_intact_sum + el.geom1.w;
       role1_count = role1_count + 1.0;
+      role1_breach_a = role1_breach_a + rupt_a;
     }
-    breach_a = breach_a + (1.0 - el.geom1.w) * el.geom0.y;
+    if (is_bar && el.geom1.w < 0.5) {
+      let X0 = nodes[el.nodes_mat.x].rest_m.xyz;
+      let X1 = nodes[el.nodes_mat.y].rest_m.xyz;
+      let X2 = nodes[el.nodes_mat.z].rest_m.xyz;
+      let rn = cross(X1 - X0, X2 - X0);
+      let rn_len = max(1e-9, length(rn));
+      if ((rn.y / rn_len) > 0.5) {
+        upward_breach_a = upward_breach_a + rupt_a;
+      }
+    }
+    breach_a = breach_a + rupt_a;
+    ruptured_cnt = ruptured_cnt + is_rupt;
     intact_sum = intact_sum + el.geom1.w;
     therm_e = therm_e + el.geom1.z * cp_e * el.state.w;
   }
@@ -1014,6 +1098,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_s1[lidx] = vec4<f32>(res_sq, fext_sq, intact_sum, therm_e);
   sh_s2[lidx] = vec4<f32>(role1_max_t, max_eq_pl, role1_intact_sum, role1_count);
   sh_s3[lidx] = vec2<f32>(role0_max_vm, role1_max_vm);
+  sh_s4[lidx] = vec4<f32>(role1_breach_a, upward_breach_a, ruptured_cnt, max_dmg);
   workgroupBarrier();
 
   var stride = 32u;
@@ -1024,10 +1109,12 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let a1 = sh_s1[lidx]; let b1 = sh_s1[lidx + stride];
       let a2 = sh_s2[lidx]; let b2 = sh_s2[lidx + stride];
       let a3 = sh_s3[lidx]; let b3 = sh_s3[lidx + stride];
+      let a4 = sh_s4[lidx]; let b4 = sh_s4[lidx + stride];
       sh_s0[lidx] = vec4<f32>(max(a0.x, b0.x), max(a0.y, b0.y), max(a0.z, b0.z), a0.w + b0.w);
       sh_s1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
       sh_s2[lidx] = vec4<f32>(max(a2.x, b2.x), max(a2.y, b2.y), a2.z + b2.z, a2.w + b2.w);
       sh_s3[lidx] = vec2<f32>(max(a3.x, b3.x), max(a3.y, b3.y));
+      sh_s4[lidx] = vec4<f32>(a4.x + b4.x, a4.y + b4.y, a4.z + b4.z, max(a4.w, b4.w));
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -1043,6 +1130,7 @@ fn reduce_shell_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[1] = vec4<f32>(rel_res, intact_frac, res_n, f32(n_elems));
     metrics_out[2] = vec4<f32>(sh_s1[0].w, fext_n, sh_s2[0].x, sh_s2[0].y);
     metrics_out[3] = vec4<f32>(role1_intact_frac, sh_s2[0].w, sh_s3[0].x, sh_s3[0].y);
+    metrics_out[4] = vec4<f32>(sh_s4[0].x, sh_s4[0].y, sh_s4[0].z, sh_s4[0].w);
   }
 }
 `;
@@ -1135,12 +1223,12 @@ export function createUnifiedStructuralFsiOperator(world, {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-shell-metrics`,
-    size: 64,
+    size: 80,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-shell-metrics-read`,
-    size: 64,
+    size: 80,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1202,6 +1290,10 @@ export function createUnifiedStructuralFsiOperator(world, {
     role1MaxTempK: 0,
     maxPlasticStrain: 0,
     breachAreaM2: 0,
+    role1BreachAreaM2: 0,
+    upwardBreachAreaM2: 0,
+    rupturedElemCount: 0,
+    maxDamage: 0,
     relResidual: 0,
     intactFrac: 1,
     role1IntactFrac: 1,
@@ -1267,7 +1359,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     }
     pass.end();
     if (doRead) {
-      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 64);
+      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 80);
       readInFlight = true;
       return async () => {
         try {
@@ -1282,6 +1374,10 @@ export function createUnifiedStructuralFsiOperator(world, {
             maxDispM: f[1],
             maxTempK: f[2],
             breachAreaM2: f[3],
+            role1BreachAreaM2: f[16],
+            upwardBreachAreaM2: f[17],
+            rupturedElemCount: Math.round(f[18]),
+            maxDamage: f[19],
             relResidual: f[4],
             intactFrac: f[5],
             residualNormN: f[6],

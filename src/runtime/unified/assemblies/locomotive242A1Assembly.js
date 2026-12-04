@@ -64,7 +64,7 @@ function setFluidCell(arr, idx, {
   arr[o + 9] = t;
   arr[o + 10] = phase;
   arr[o + 11] = open;
-  arr[o + 12] = t;
+  arr[o + 12] = open;
   arr[o + 13] = hxFlag;
   arr[o + 14] = qVol;
   arr[o + 15] = rxnFlag;

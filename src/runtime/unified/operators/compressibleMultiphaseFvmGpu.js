@@ -28,7 +28,7 @@ ${UNIFIED_EOS_AND_CLOSURES_WGSL}
 struct FvmParams {
   // x = sub_dt (s), y = visc_pa_s, z = k_cond_w_mk, w = rxn_mode (0=none, 1=coal_comb, 2=zr_steam)
   p0: vec4<f32>,
-  // x = wall_bc_mask (bit0=closed_x, bit1=closed_y, bit2=closed_z, bit3=open_top_outflow, bit4=twin_loop_midplane, bit5=boiling_dnb),
+  // x = wall_bc_mask (bit0=closed_x, bit1=closed_y, bit2=closed_z, bit3=open_top_outflow, bit4=twin_loop_midplane, bit5=boiling_dnb, bit6=open_sky_top),
   // y = hx_left_h_w_m3k (<0 uses p3.z), z = hx_right_h_w_m3k (<0 uses p3.z), w = outlet_p_pa
   p1: vec4<f32>,
   // x = velocity_cfl_cap, y = darcy_drag_s, z = pump_accel_y_ms2 (applied to aux.y >= 1.5 core cells), w = rxn_supply_kg_m3s
@@ -39,6 +39,8 @@ struct FvmParams {
   // y = port2_mass_rate_kg_m3s (H2O subcooled liquid feed on aux.y >= 1.5), z = feed_temp_k,
   // w = outlet_open_frac (top steam-header orifice open-area fraction in (0, 1]; <= 0 defaults to 1.0!)
   p4: vec4<f32>,
+  // x = port1_left_mass_rate_kg_m3s (< 0 uses p4.x), y = port1_right_mass_rate_kg_m3s (< 0 uses p4.x), z/w reserved
+  p5: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -132,8 +134,9 @@ fn rusanov_face_flux(
   let eos_mode_f = u32(round(grid.mode_p.x));
   // Pure solid FLiBe crystal barrier (f_liq == 0) stops convective mixing while allowing Fourier conduction;
   // cover-gas cells naturally have f_liq == 1.0 from eval_flibe_salt_eos.
+  let wall_open_f = clamp(min(openL, openR), 0.0, 1.0);
   let liq_gate = select(1.0, min(cL.prim.z, cR.prim.z), eos_mode_f == 2u);
-  let open_f = clamp(min(openL, openR) * liq_gate, 0.0, 1.0);
+  let open_f = clamp(wall_open_f * liq_gate, 0.0, 1.0);
 
   let rhoL = max(0.02, cL.cons0.x);
   let rhoR = max(0.02, cR.cons0.x);
@@ -196,7 +199,9 @@ fn rusanov_face_flux(
     }
   }
   let visc_flux = -visc * (uR - uL) / max(1e-4, d_ax) * open_f;
-  let cond_flux = -k_eff * (tR - tL) / max(1e-4, d_ax);
+  // Block direct fluid-to-fluid Fourier conduction across intact solid shell walls (wall_open_f < 0.01),
+  // while preserving conduction through solid FLiBe freeze-plug crystals (wall_open_f == 1.0, liq_gate == 0.0)!
+  let cond_flux = -k_eff * (tR - tL) / max(1e-4, d_ax) * select(1.0, 0.0, wall_open_f < 0.01);
 
   var out: FaceFlux;
   out.f0 = mix(f_wall0, f_open0, open_f) + vec4<f32>(0.0, visc_flux);
@@ -255,9 +260,10 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cR.cons0.y = -c0.cons0.y;
     }
     if ((bc_mask & 16u) != 0u) {
-      // Twin-loop hydraulic midplane partition (independent Left/Right pressure-tube loops, zero sideways water cross-flow!)
-      if (ix == (nx / 2u)) { oL = 0.0; }
-      if (ix + 1u == (nx / 2u)) { oR = 0.0; }
+      // Symmetric twin-loop hydraulic midplane partition inside pressurized core:
+      // both cells sharing ix = nx/2 agree iff BOTH have aux.y > 0.5 (exact telescopic conservation!).
+      if (ix == (nx / 2u) && c0.aux.y > 0.5 && cL.aux.y > 0.5) { oL = 0.0; }
+      if (ix + 1u == (nx / 2u) && c0.aux.y > 0.5 && cR.aux.y > 0.5) { oR = 0.0; }
     }
     let f_minus = rusanov_face_flux(cL, c0, oL, open0, 0u, dx, visc, k_th, c0.prim.x, dt);
     let f_plus  = rusanov_face_flux(c0, cR, open0, oR, 0u, dx, visc, k_th, c0.prim.x, dt);
@@ -282,6 +288,15 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       let iR = cidx(ix, iy + 1u, iz);
       cR = cells_in[iR];
       oR = cell_open_frac(iR, cR.prim.w);
+      if ((bc_mask & 8u) != 0u && c0.aux.y > 0.5 && cR.aux.y < 0.5 && oR < 0.01) {
+        // Pressurized core riser-to-steam-drum header orifice while the upper biological shield cap is intact;
+        // once FSI overpressure ruptures the cap (oR >= 0.01), exact conservative Rusanov blowdown erupts into the hall!
+        let p_out = max(1000.0, fp.p1.w);
+        cR.cons0 = vec4<f32>(c0.cons0.x, c0.cons0.y, max(0.0, c0.cons0.z), c0.cons0.w);
+        cR.cons1 = c0.cons1;
+        cR.prim = vec4<f32>(p_out, c0.prim.y, c0.prim.z, 1.0);
+        oR = select(1.0, clamp(fp.p4.w, 0.005, 1.0), fp.p4.w > 0.0);
+      }
     } else if ((bc_mask & 8u) != 0u && c0.aux.y > 0.5) {
       // Subsonic/choked Riemann pressure-regulated steam-drum header BC (Toro 2009):
       // zero-gradient (rho, E) gives exact zero spurious flux at P == p_out, while finite
@@ -291,15 +306,26 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
       cR.cons1 = c0.cons1;
       cR.prim = vec4<f32>(p_out, c0.prim.y, c0.prim.z, 1.0);
       oR = select(1.0, clamp(fp.p4.w, 0.005, 1.0), fp.p4.w > 0.0);
+    } else if ((bc_mask & 64u) != 0u) {
+      // Open 1 atm ambient sky outflow at top of hall/plume domain (uses grid ambientPressurePa & ambientTempK)
+      let p_out = max(1000.0, grid.mode_p.y);
+      let t_out = max(250.0, grid.mode_p.z);
+      let rho_out = max(0.05, p_out / (287.0 * t_out));
+      let un_out = max(0.0, c0.cons0.z / max(0.02, c0.cons0.x));
+      cR.cons0 = vec4<f32>(rho_out, 0.0, rho_out * un_out, 0.0);
+      cR.cons1 = vec4<f32>(rho_out * (717.5 * t_out + 0.5 * un_out * un_out), 0.0, rho_out, 0.0);
+      cR.prim = vec4<f32>(p_out, t_out, 1.0, 1.0);
+      oR = 1.0;
     } else if ((bc_mask & 2u) != 0u) {
       cR.cons0.z = -c0.cons0.z;
     } else if ((bc_mask & 8u) != 0u) {
-      // Consistent open atmospheric pressure ghost cell (reconstructs matching cons0 & cons1!)
+      // Consistent open atmospheric pressure ghost cell (reconstructs matching cons0 & cons1 with exact KE!)
       let p_out = max(1000.0, fp.p1.w);
       let t_out = max(250.0, grid.mode_p.z);
       let rho_out = max(0.05, p_out / (287.0 * t_out));
-      cR.cons0 = vec4<f32>(rho_out, 0.0, max(0.0, c0.cons0.z * (rho_out / max(0.02, c0.cons0.x))), 0.0);
-      cR.cons1 = vec4<f32>(rho_out * 717.5 * t_out, 0.0, rho_out, 0.0);
+      let un_out = max(0.0, c0.cons0.z / max(0.02, c0.cons0.x));
+      cR.cons0 = vec4<f32>(rho_out, 0.0, rho_out * un_out, 0.0);
+      cR.cons1 = vec4<f32>(rho_out * (717.5 * t_out + 0.5 * un_out * un_out), 0.0, rho_out, 0.0);
       cR.prim = vec4<f32>(p_out, t_out, 1.0, 1.0);
       oR = 1.0;
     }
@@ -497,18 +523,36 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Generic Open-Port Mass/Enthalpy Exchange on GPU (aux.y == 1.0 steam-dome draw; aux.y >= 1.5 liquid feedwater):
-  // Exact First-Law enthalpy flux so regulator steam withdrawal and ACFI feedwater injection directly evolve GPU water mass!
-  if (eos_mode_c == 0u && c0.aux.y > 0.5 && c0.aux.y < 1.5 && fp.p4.x < -1e-6) {
+  // Generic Open-Port Mass/Enthalpy Exchange on GPU (aux.y == 1.0 steam-dome draw / bottom-header MCP makeup; aux.y >= 1.5 liquid feedwater):
+  // Exact First-Law enthalpy flux so regulator steam withdrawal and ACFI/MCP feedwater injection directly evolve GPU water mass!
+  let port1_rate_eff = select(
+    fp.p4.x,
+    select(
+      select(fp.p4.x, fp.p5.y, fp.p5.y >= 0.0),
+      select(fp.p4.x, fp.p5.x, fp.p5.x >= 0.0),
+      ix < (nx / 2u)
+    ),
+    (bc_mask & 16u) != 0u
+  );
+  if (eos_mode_c == 0u && c0.aux.y > 0.5 && c0.aux.y < 1.5 && port1_rate_eff < -1e-6) {
     let rho_inert = cons1_n.z + select(0.0, cons1_n.y + cons1_n.w, rxn_mode == 1u);
     let rho_h2o_av = max(0.0, cons0_n.x - rho_inert);
-    let dm_out = min(min(max(0.0, rho_h2o_av - 0.10), cons0_n.x * 0.20), (-fp.p4.x) * dt);
+    let dm_out = min(min(max(0.0, rho_h2o_av - 0.10), cons0_n.x * 0.20), (-port1_rate_eff) * dt);
     if (dm_out > 0.0) {
       let rho_pre = max(0.05, cons0_n.x);
       let h_out = (cons1_n.x + c0.prim.x) / rho_pre;
       let rho_post = max(0.05, rho_pre - dm_out);
       cons0_n = vec4<f32>(rho_post, cons0_n.yzw * (rho_post / rho_pre));
       cons1_n.x = max(rho_post * 5.0e3, cons1_n.x - dm_out * h_out);
+    }
+  } else if (eos_mode_c == 0u && c0.aux.y > 0.5 && c0.aux.y < 1.5 && iy == 0u && port1_rate_eff > 1e-6 && c0.prim.x < fp.p1.w) {
+    // Bottom-header centrifugal pump makeup feedwater per loop when core pressure drops below pump discharge head (fp.p1.w)
+    let head_frac = clamp(1.0 - c0.prim.x / max(1.0e5, fp.p1.w), 0.0, 1.0);
+    let dm_in = min(max(0.0, 950.0 - cons0_n.x), port1_rate_eff * head_frac * dt);
+    if (dm_in > 0.0) {
+      let e_feed = 4186.0 * max(1.0, fp.p4.z - 273.15);
+      cons0_n.x = cons0_n.x + dm_in;
+      cons1_n.x = cons1_n.x + dm_in * e_feed;
     }
   } else if (eos_mode_c == 0u && c0.aux.y >= 1.5 && fp.p4.y > 1e-6) {
     let dm_in = min(max(0.0, 950.0 - cons0_n.x), fp.p4.y * dt);
@@ -534,7 +578,8 @@ fn step_compressible_fvm(@builtin(global_invocation_id) gid: vec3<u32>) {
   out_cell.cons0 = cons0_n;
   out_cell.cons1 = cons1_n;
   out_cell.prim = vec4<f32>(eos_f.x, eos_f.y, eos_f.z, c0.prim.w);
-  out_cell.aux = c0.aux;
+  // Publish live FSI+static cell openness open0 in aux.x (keeps static prim.w fallback and aux.y/z/w untouched!)
+  out_cell.aux = vec4<f32>(open0, c0.aux.y, c0.aux.z, c0.aux.w);
   cells_out[idx] = out_cell;
 }
 
@@ -658,7 +703,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   viscosityPaS = 0.002,
   thermalCondWMK = 0.60,
   reactionMode = 0, // 0=none, 1=coal_comb, 2=zr_steam
-  wallBcMask = 7,   // bits: 1=closed_x, 2=closed_y, 4=closed_z, 8=open_top_outflow, 16=twin_loop_midplane, 32=boiling_dnb
+  wallBcMask = 7,   // bits: 1=closed_x, 2=closed_y, 4=closed_z, 8=open_top_outflow, 16=twin_loop_midplane, 32=boiling_dnb, 64=open_sky_top
   cflAcousticCap = 360.0,
   darcyDragS = 800.0,
   substeps = 4,
@@ -692,7 +737,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-fvm-params`,
-    size: 80,
+    size: 96,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -730,7 +775,7 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   });
 
   const wgCells = Math.max(1, Math.ceil(world.grid.cellCount / 64));
-  const paramArr = new Float32Array(20);
+  const paramArr = new Float32Array(24);
   let lastMetrics = {
     hasReadback: false,
     totalMassKg: 0,
@@ -770,6 +815,8 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     hxHWM3K: 0.0,
     qVolScale: 1.0,
     port1MassRateKgM3S: 0.0,
+    port1LeftMassRateKgM3S: -1.0,
+    port1RightMassRateKgM3S: -1.0,
     port2MassRateKgM3S: 0.0,
     feedTempK: 320.0,
     outletOpenFrac
@@ -817,7 +864,11 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       opts.port1MassRateKgM3S ?? state.port1MassRateKgM3S,
       opts.port2MassRateKgM3S ?? state.port2MassRateKgM3S,
       opts.feedTempK ?? state.feedTempK,
-      opts.outletOpenFrac ?? state.outletOpenFrac
+      opts.outletOpenFrac ?? state.outletOpenFrac,
+      opts.port1LeftMassRateKgM3S ?? state.port1LeftMassRateKgM3S,
+      opts.port1RightMassRateKgM3S ?? state.port1RightMassRateKgM3S,
+      0.0,
+      0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }

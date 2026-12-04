@@ -26,21 +26,22 @@ export function withRoomAirCaloricReference(closure, material) {
       liquidReferenceEnthalpyJPerKg: 83910, vaporizationReferenceEnthalpyJPerKg: 2453500,
       liquidCpJPerKgK: liquid.cpJPerKgK, vaporCpJPerKgK: gasCp,
       liquidDensityKgPerM3: liquid.densityKgPerM3, molarMassKgPerMol,
-      // Execution domain, shared by the liquid and vapor branches. Vapor next
-      // to molten iron and hot oxide exceeds 600 K (it absorbs their
-      // radiation); past the domain a row resolves to missing properties
-      // (status 255), the ActiveSource classifier rejects it and the spatial
-      // directory and contact fail closed for the rest of the run. With the
-      // bank's constant Cps the vaporization internal-energy gap reaches zero
-      // near 1198 K, so the reduced model is self-consistent only below that;
-      // 1100 K keeps ~250 kJ/kg of gap. Liquid is bounded physically by the
-      // boiling plateau (~485 K at maxPressurePa).
+      // Coexistence/liquid execution domain stays <= 1100 K: with the bank's
+      // constant Cps the vaporization internal-energy gap reaches zero near
+      // 1198 K, so liquid/vapor coexistence is self-consistent only below that
+      // (~250 kJ/kg gap at 1100 K; liquid is physically bounded by boiling
+      // ~485 K at maxPressurePa). Single-phase superheated vapor next to
+      // exothermic reaction fronts (Na + H2O -> NaOH + H2, molten Fe/oxide)
+      // heats well past 1100 K, so the vapor-only branch extends to
+      // vaporMaxTemperatureK = 4000 K (reduced constant-Cv execution limit,
+      // scientificValidation: false) rather than resolving status 255 and
+      // failing closed the spatial directory.
       // The lower bound admits transient supercooling: meltwater touching
       // colder ice drops below T_f within a step before the phase-carrier
       // transfer's bulk fusion freezes it back at T_f (fusion stays at 273.15 K,
       // inside both branches).
-      minTemperatureK: 233.15, maxTemperatureK: 1100, maxPressurePa: 2e6,
-      provenance: `NIST steam tables at 20 C: p=0.002339 MPa, h_l=83.91 kJ/kg, h_fg=2453.5 kJ/kg (${WATER_REFERENCE}). Constant Cp and liquid density from material-property-reference-bank; reduced ideal vapor/incompressible liquid model.`,
+      minTemperatureK: 233.15, maxTemperatureK: 1100, vaporMaxTemperatureK: 4000, maxPressurePa: 2e6,
+      provenance: `NIST steam tables at 20 C: p=0.002339 MPa, h_l=83.91 kJ/kg, h_fg=2453.5 kJ/kg (${WATER_REFERENCE}). Constant Cp and liquid density from material-property-reference-bank; reduced ideal vapor (superheated execution domain up to 4000 K) / incompressible liquid (coexistence <= 1100 K) model.`,
       solidCaloric: { referenceTemperatureK: fusion.temperatureK, referencePressurePa: 101325,
         fusionEnthalpyJPerKg: fusion.latentHeatJPerKg, cpJPerKgK: solid.cpJPerKgK,
         densityKgPerM3: solid.densityKgPerM3, minTemperatureK: 200, maxTemperatureK: 600,
@@ -52,8 +53,8 @@ export function withRoomAirCaloricReference(closure, material) {
       energyBasis: 'specific-internal-energy-at-reference-temperature',
       referenceTemperatureK: 293.15, referencePressurePa: 101325, molarMassKgPerMol,
       cvJPerKgK: cv, referenceSpecificInternalEnergyJPerKg: cv * 293.15,
-      minTemperatureK: 200, maxTemperatureK: 1200, maxPressurePa: 2e6,
-      provenance: `${material}: constant ideal-gas Cv; ${material === 'ar' ? 'monatomic equipartition Cp=5R/2' : 'Cp from the existing material closure'}; explicit sensible energy convention u=Cv*T (not chemical formation enthalpy).` };
+      minTemperatureK: 200, maxTemperatureK: 4000, maxPressurePa: 2e6,
+      provenance: `${material}: constant ideal-gas Cv (reduced execution domain 200..4000 K for hot reaction plumes); ${material === 'ar' ? 'monatomic equipartition Cp=5R/2' : 'Cp from the existing material closure'}; explicit sensible energy convention u=Cv*T (not chemical formation enthalpy).` };
   }
   const model = createPhaseCaloricThermodynamics(input);
   const branches = phaseCaloricBranches(model);

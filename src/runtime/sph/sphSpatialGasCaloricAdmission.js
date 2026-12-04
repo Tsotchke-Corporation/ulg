@@ -29,6 +29,87 @@ const authorities = new WeakMap();
 const fail = (message) => { throw new TypeError(`Gas caloric authority: ${message}`); };
 const f32Positive = (value) => typeof value === 'number' && Number.isFinite(value)
   && Number.isFinite(Math.fround(value)) && Math.fround(value) > 0;
+const F32_MIN_NORMAL = Math.pow(2, -126);
+const F32_MAX_DIV_DENOM = Math.pow(2, 126);
+const F32_EXCHANGE_MAX = Math.fround(3.402823466e38);
+const F32_EXCHANGE_R = Math.fround(8.31446261815324);
+const f32ZeroOrNormal = (value) => value === 0 || Math.abs(value) >= F32_MIN_NORMAL;
+const F32_SCRATCH = new ArrayBuffer(4);
+const F32_VIEW_F = new Float32Array(F32_SCRATCH);
+const F32_VIEW_U = new Uint32Array(F32_SCRATCH);
+function nextUpF32(value) {
+  const f = Math.fround(value);
+  if (!Number.isFinite(f)) return f;
+  if (f === 0) return Math.pow(2, -149);
+  F32_VIEW_F[0] = f;
+  F32_VIEW_U[0] = f > 0 ? (F32_VIEW_U[0] + 1) : (F32_VIEW_U[0] - 1);
+  return F32_VIEW_F[0];
+}
+function nextDownF32(value) {
+  const f = Math.fround(value);
+  if (!Number.isFinite(f)) return f;
+  if (f === 0) return -Math.pow(2, -149);
+  F32_VIEW_F[0] = f;
+  F32_VIEW_U[0] = f > 0 ? (F32_VIEW_U[0] - 1) : (F32_VIEW_U[0] + 1);
+  return F32_VIEW_F[0];
+}
+function roundDownF32(value, residual = 0) {
+  if (Number.isNaN(value) || Number.isNaN(residual)) return NaN;
+  if (value === Infinity) return Infinity;
+  if (value === -Infinity) return -Infinity;
+  if (value > F32_EXCHANGE_MAX || (value === F32_EXCHANGE_MAX && residual >= 0)) {
+    return F32_EXCHANGE_MAX;
+  }
+  if (value < -F32_EXCHANGE_MAX || (value === -F32_EXCHANGE_MAX && residual < 0)) {
+    return -Infinity;
+  }
+  const f = Math.fround(value);
+  return (f > value || (f === value && residual < 0)) ? nextDownF32(f) : f;
+}
+function roundUpF32(value, residual = 0) {
+  if (Number.isNaN(value) || Number.isNaN(residual)) return NaN;
+  if (value === Infinity) return Infinity;
+  if (value === -Infinity) return -Infinity;
+  if (value > F32_EXCHANGE_MAX || (value === F32_EXCHANGE_MAX && residual > 0)) {
+    return Infinity;
+  }
+  if (value < -F32_EXCHANGE_MAX || (value === -F32_EXCHANGE_MAX && residual <= 0)) {
+    return -F32_EXCHANGE_MAX;
+  }
+  const f = Math.fround(value);
+  return (f < value || (f === value && residual > 0)) ? nextUpF32(f) : f;
+}
+function addDownF32(a, b) {
+  const s = a + b;
+  if (!Number.isFinite(s)) return s;
+  const v = s - a;
+  const e = (a - (s - v)) + (b - v);
+  return roundDownF32(s, e);
+}
+function addUpF32(a, b) {
+  const s = a + b;
+  if (!Number.isFinite(s)) return s;
+  const v = s - a;
+  const e = (a - (s - v)) + (b - v);
+  return roundUpF32(s, e);
+}
+const subDownF32 = (a, b) => addDownF32(a, -b);
+const subUpF32 = (a, b) => addUpF32(a, -b);
+function absDiffUpF32(a, b) {
+  const s = a - b;
+  if (!Number.isFinite(s)) return Infinity;
+  const v = s - a;
+  const e = (a - (s - v)) - (b + v);
+  return s >= 0 ? roundUpF32(s, e) : roundUpF32(-s, -e);
+}
+function ulpF32(value) {
+  const ax = Math.abs(value);
+  if (!Number.isFinite(ax) || ax > F32_EXCHANGE_MAX) return Infinity;
+  const f = Math.fround(ax);
+  if (!Number.isFinite(f)) return Infinity;
+  if (!(f > 0)) return F32_MIN_NORMAL;
+  return Math.max(F32_MIN_NORMAL, Math.pow(2, Math.floor(Math.log2(f)) - 23));
+}
 
 // Canonical, type-preserving snapshot of cold DATA, including metadata used
 // by the existing graph compiler. JSON alone would alias NaN/null, undefined,
@@ -255,14 +336,178 @@ export function resolveSphSpatialGasExchangeMaterials(authority, {
       }
       ready = 1;
     }
-    const cv = Math.fround((gas.eEnd - gas.eStart) / (gas.tHi - gas.tLo));
+    // Vapor-aerosol exchange shares one [tLo, tHi] lane across liquid and gas.
+    // When a condensable model declares an extended superheated vapor ceiling
+    // above its liquid/coexistence maxTemperatureK, bound the coexistence
+    // exchange row at liquid.tHi so liquid temperature inversion and surface
+    // tension checks remain exact and superheated vapor fails closed on
+    // droplet coexistence exchange. Validate the synthesized f32 coexistence
+    // upper endpoint against the same representability & EOS-inverse budgets
+    // that xgas() enforces on GPU.
+    const exchangeMaxT = liquid ? liquid.tHi : gas.tHi;
+    const truncatedCoexistenceGas = Boolean(liquid && gas.tHi > liquid.tHi);
+    const exactExchangeGasEnd = truncatedCoexistenceGas
+      ? model.vaporReferenceInternalEnergyJPerKg
+        + model.vaporCvJPerKgK * (model.maxTemperatureK - model.referenceTemperatureK)
+      : model.vaporEnergyMaxJPerKg;
+    const exchangeGasEnd = truncatedCoexistenceGas
+      ? Math.fround(exactExchangeGasEnd)
+      : gas.eEnd;
+    const exchangeSpanU = Math.fround(exchangeGasEnd - gas.eStart);
+    const exchangeSpanT = Math.fround(exchangeMaxT - gas.tLo);
+    const exchangeSlopeF32 = Math.fround(exchangeSpanT / exchangeSpanU);
+    const cv = Math.fround((exchangeGasEnd - gas.eStart) / (exchangeMaxT - gas.tLo));
     const gamma = Math.fround(1 + model.specificGasConstantJPerKgK / cv);
+    if (truncatedCoexistenceGas) {
+      const exchangeTempBudgetK = Math.max(1e-4, model.maxTemperatureK * 1e-6);
+      const gpuBudgetK = Math.max(
+        Math.fround(1e-4),
+        roundDownF32(exchangeMaxT * Math.fround(1e-6))
+      );
+      const endpointTempErrK = Math.max(
+        Math.abs(gas.eStart - model.vaporEnergyMinJPerKg) / model.vaporCvJPerKgK
+          + Math.abs(gas.tLo - model.minTemperatureK),
+        Math.abs(exchangeGasEnd - exactExchangeGasEnd) / model.vaporCvJPerKgK
+          + Math.abs(exchangeMaxT - model.maxTemperatureK)
+      );
+      const eosGasSpanU = Math.fround(gas.eEnd - gas.eStart);
+      const eosGasSpanT = Math.fround(gas.tHi - gas.tLo);
+      const eosGasCv = Math.fround(eosGasSpanU / eosGasSpanT);
+      const eosRatioF32 = Math.fround(exchangeSpanU / eosGasSpanU);
+      const molarMassF32 = Math.fround(model.molarMassKgPerMol);
+      const maxPressureF32 = Math.fround(model.maxPressurePa);
+      const liquidSpanU = liquid ? Math.fround(liquid.eEnd - liquid.eStart) : 0;
+      const liquidSpanULo = liquid ? subDownF32(liquid.eEnd, liquid.eStart) : 0;
+      const liquidSpanUHi = liquid ? subUpF32(liquid.eEnd, liquid.eStart) : 0;
+      const xSULo = subDownF32(exchangeGasEnd, gas.eStart);
+      const xSUHi = subUpF32(exchangeGasEnd, gas.eStart);
+      const eSULo = subDownF32(gas.eEnd, gas.eStart);
+      const eSUHi = subUpF32(gas.eEnd, gas.eStart);
+      const xSTLo = subDownF32(exchangeMaxT, gas.tLo);
+      const xSTHi = subUpF32(exchangeMaxT, gas.tLo);
+      const eSTLo = subDownF32(gas.tHi, gas.tLo);
+      const eSTHi = subUpF32(gas.tHi, gas.tLo);
+      const inDivDomain = (lo, hi) => lo >= F32_MIN_NORMAL && hi <= F32_MAX_DIV_DENOM;
+      const surfaceEndpointOk = (tempF32) => {
+        const prodExact = b * tempF32;
+        const prodLo = roundDownF32(prodExact);
+        const prodHi = roundUpF32(prodExact);
+        if (!Number.isFinite(prodLo) || !Number.isFinite(prodHi)) return false;
+        const ftzLo = Math.abs(prodExact) < F32_MIN_NORMAL ? Math.min(prodLo, 0) : prodLo;
+        const ftzHi = Math.abs(prodExact) < F32_MIN_NORMAL ? Math.max(prodHi, 0) : prodHi;
+        const unfusedLo = addDownF32(a, ftzLo);
+        const unfusedHi = addUpF32(a, ftzHi);
+        const fmaLo = addDownF32(a, prodExact);
+        const fmaHi = addUpF32(a, prodExact);
+        return unfusedLo >= F32_MIN_NORMAL && unfusedHi <= F32_EXCHANGE_MAX
+          && fmaLo >= F32_MIN_NORMAL && fmaHi <= F32_EXCHANGE_MAX;
+      };
+      const surfaceOk = ready !== 1 || (
+        a >= F32_MIN_NORMAL && a <= F32_EXCHANGE_MAX
+        && f32ZeroOrNormal(b)
+        && surfaceEndpointOk(gas.tLo)
+        && surfaceEndpointOk(exchangeMaxT)
+      );
+      // Verify GPU xmaterial_valid() cv & gamma checks under W3C WGSL §15.7
+      // directed rounding and 2.5-ULP division (including EXCHANGE_R / M).
+      const gpuCvLoRaw = xSULo / xSTHi;
+      const gpuCvHiRaw = xSUHi / xSTLo;
+      const gpuCvLo = roundDownF32(gpuCvLoRaw * (1 - 1e-15)) - 2.5 * ulpF32(gpuCvLoRaw);
+      const gpuCvHi = roundUpF32(gpuCvHiRaw * (1 + 1e-15)) + 2.5 * ulpF32(gpuCvHiRaw);
+      const gpuRsRaw = F32_EXCHANGE_R / molarMassF32;
+      const gpuRsLo = roundDownF32(roundDownF32(gpuRsRaw * (1 - 1e-15)) - 2.5 * ulpF32(gpuRsRaw));
+      const gpuRsHi = roundUpF32(roundUpF32(gpuRsRaw * (1 + 1e-15)) + 2.5 * ulpF32(gpuRsRaw));
+      const gpuRatioLoRaw = gpuRsLo / cv;
+      const gpuRatioHiRaw = gpuRsHi / cv;
+      const gpuRatioLo = roundDownF32(gpuRatioLoRaw * (1 - 1e-15)) - 2.5 * ulpF32(gpuRatioLoRaw);
+      const gpuRatioHi = roundUpF32(gpuRatioHiRaw * (1 + 1e-15)) + 2.5 * ulpF32(gpuRatioHiRaw);
+      const gpuGammaLo = addDownF32(1, gpuRatioLo);
+      const gpuGammaHi = addUpF32(1, gpuRatioHi);
+      const relOk = (val, ref) => {
+        if (!Number.isFinite(val) || Math.abs(val) > F32_EXCHANGE_MAX) return false;
+        const tol = roundDownF32(Math.fround(1e-5) * Math.abs(ref));
+        return absDiffUpF32(val, ref) <= (tol < F32_MIN_NORMAL ? 0 : tol);
+      };
+      // Full W3C WGSL §15.7 directed-rounding interval bound on |T_eos(u) - T_ex(u)|
+      // across all u in [gas.eStart, exchangeGasEnd], covering unspecified +/-/*
+      // rounding mode (<= 1 ULP), 2.5-ULP division in [2^-126, 2^126], FMA/unfused
+      // combinations, power-of-2 binade crossings, subnormal FTZ (< 2^-126),
+      // +Infinity overflow in xphase_t(), and xtemperature() subtraction rounding.
+      const eosInverseFused = Math.fround(gas.tLo + eosRatioF32 * eosGasSpanT);
+      const eosInverseUnfused = Math.fround(
+        gas.tLo + Math.fround(eosRatioF32 * eosGasSpanT)
+      );
+      const sterbenzExactDu = (gas.eStart >= 0 && exchangeGasEnd <= 2 * gas.eStart)
+        || (exchangeGasEnd <= 0 && gas.eStart >= 2 * exchangeGasEnd);
+      const duErr = (sterbenzExactDu ? 0 : ulpF32(xSUHi)) + F32_MIN_NORMAL;
+      const duRoundingK = duErr * ((xSTHi / xSULo) + (eSTHi / eSULo));
+      const slopeDiffMaxK = xSUHi * Math.max(
+        Math.abs((xSTHi / xSULo) - (eSTLo / eSUHi)),
+        Math.abs((eSTHi / eSULo) - (xSTLo / xSUHi))
+      ) + 1e-14 * xSUHi * ((xSTHi / xSULo) + (eSTHi / eSULo));
+      const qExMax = xSUHi / xSULo;
+      const qEosMax = xSUHi / eSULo;
+      const qExDivErr = 2.5 * ulpF32(qExMax) + F32_MIN_NORMAL;
+      const qEosDivErr = 2.5 * ulpF32(qEosMax) + F32_MIN_NORMAL;
+      const qExGpuHi = roundUpF32(qExMax * (1 + 1e-15) + qExDivErr);
+      const qEosGpuHi = roundUpF32(qEosMax * (1 + 1e-15) + qEosDivErr);
+      const prodExExactHi = qExGpuHi * xSTHi;
+      const prodEosExactHi = qEosGpuHi * eSTHi;
+      const prodExGpuHi = roundUpF32(prodExExactHi);
+      const prodEosGpuHi = roundUpF32(prodEosExactHi);
+      const tExMaxHi = Math.max(
+        addUpF32(gas.tLo, prodExGpuHi),
+        addUpF32(gas.tLo, prodExExactHi)
+      );
+      const tEosMaxHi = Math.max(
+        addUpF32(gas.tLo, prodEosGpuHi),
+        addUpF32(gas.tLo, prodEosExactHi)
+      );
+      const maxTBound = Math.max(exchangeMaxT, tExMaxHi, tEosMaxHi);
+      const prodExErr = ulpF32(prodExExactHi) + F32_MIN_NORMAL;
+      const prodEosErr = ulpF32(prodEosExactHi) + F32_MIN_NORMAL;
+      const maxInteriorRoundingK = qExDivErr * xSTHi + qEosDivErr * eSTHi
+        + prodExErr + prodEosErr
+        + 2 * (ulpF32(maxTBound) + F32_MIN_NORMAL);
+      const totalDiffBoundK = (slopeDiffMaxK + duRoundingK + maxInteriorRoundingK) * (1 + 1e-12);
+      if (!f32Positive(exchangeSpanU) || !f32Positive(exchangeSpanT)
+        || !f32Positive(exchangeSlopeF32) || !f32Positive(eosGasCv)
+        || !inDivDomain(xSULo, xSUHi) || !inDivDomain(eSULo, eSUHi)
+        || !inDivDomain(xSTLo, xSTHi) || !inDivDomain(eSTLo, eSTHi)
+        || !inDivDomain(cv, cv) || !inDivDomain(eosGasCv, eosGasCv)
+        || !inDivDomain(molarMassF32, molarMassF32)
+        || !f32ZeroOrNormal(gas.eStart) || !f32ZeroOrNormal(exchangeGasEnd) || !f32ZeroOrNormal(gas.eEnd)
+        || (liquid && (!inDivDomain(liquidSpanULo, liquidSpanUHi) || !(liquidSpanU >= F32_MIN_NORMAL)
+          || !f32ZeroOrNormal(liquid.eStart) || !f32ZeroOrNormal(liquid.eEnd)
+          || !(liquid.restDensityKgPerM3 >= F32_MIN_NORMAL)))
+        || !(gas.tLo >= F32_MIN_NORMAL && exchangeMaxT >= F32_MIN_NORMAL && gas.tHi >= F32_MIN_NORMAL)
+        || !(maxPressureF32 >= F32_MIN_NORMAL && maxPressureF32 <= F32_EXCHANGE_MAX)
+        || !surfaceOk
+        || !(exchangeSlopeF32 >= F32_MIN_NORMAL)
+        || !(eosRatioF32 >= F32_MIN_NORMAL)
+        || !(gpuRsLo >= F32_MIN_NORMAL && Number.isFinite(gpuRsHi) && gpuRsHi <= F32_EXCHANGE_MAX * 0.5)
+        || !(gpuCvLo >= F32_MIN_NORMAL && relOk(gpuCvLo, cv) && relOk(gpuCvHi, cv))
+        || !(gpuGammaLo > 1 && relOk(gpuGammaLo, gamma) && relOk(gpuGammaHi, gamma))
+        || !(Number.isFinite(maxTBound) && maxTBound <= F32_EXCHANGE_MAX)
+        || Math.fround(gas.tLo + exchangeSpanT) > exchangeMaxT
+        || endpointTempErrK > exchangeTempBudgetK
+        || !Number.isFinite(eosInverseFused) || !Number.isFinite(eosInverseUnfused)
+        || Math.abs(eosInverseFused - exchangeMaxT) > gpuBudgetK
+        || Math.abs(eosInverseUnfused - exchangeMaxT) > gpuBudgetK
+        || !Number.isFinite(totalDiffBoundK)
+        || roundUpF32(totalDiffBoundK) > gpuBudgetK
+        || Math.abs(cv - eosGasCv) > 1e-5 * Math.max(Math.abs(cv), Math.abs(eosGasCv))) {
+        fail('unrepresentable exchange material coefficients');
+      }
+    }
     // Lane 15 distinguishes a genuinely gas-only heat participant. Its liquid
     // interval/density are absent (zero), never a fabricated condensed phase.
     const row = [stableOpticalMaterialId(material), Math.fround(model.molarMassKgPerMol),
-      gas.eStart, gas.eEnd, liquid?.eStart ?? 0, liquid?.eEnd ?? 0, gas.tLo, gas.tHi,
+      gas.eStart, exchangeGasEnd, liquid?.eStart ?? 0, liquid?.eEnd ?? 0, gas.tLo, exchangeMaxT,
       liquid?.restDensityKgPerM3 ?? 0, a, b, ready, cv, gamma, Math.fround(model.maxPressurePa), liquid ? 0 : 1];
-    if (!row.every(Number.isFinite) || !(gamma > 1) || !(row[14] > 0)) {
+    if (!row.every(Number.isFinite) || !f32Positive(exchangeGasEnd - gas.eStart)
+      || !f32Positive(cv) || Math.abs(cv / model.vaporCvJPerKgK - 1) > 1e-4
+      || !(gamma > 1) || !(row[14] > 0)) {
       fail('unrepresentable exchange material coefficients');
     }
     rows.push(...row); materials.push(material);

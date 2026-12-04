@@ -292,3 +292,221 @@ test('post-mechanics burst-blocked cleanup predicate and submit-burst state reje
   assert.equal(refusingOverflow.poisoned, true);
   assert.equal(refusingOverflow.retired, undefined);
 });
+
+test('worker schedule chain-batch step advancement continues partial batches, validates 1-step tails, and poisons lane on invalid counts', async () => {
+  const { advanceWorkerScheduleChainBatchStepState } = await import(
+    '../src/services/ulgMechanicsResidentStage.worker.js'
+  );
+  // Full 16/16 batch completes the schedule immediately.
+  const full = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 1,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 16 }
+  });
+  assert.deepEqual(full, {
+    valid: true, isChainBatch: true, chainBatchAttemptedSteps: 16, chainBatchCompletedSteps: 16,
+    expectedMaxBatchSteps: 16, completedStepCount: 16, nextStepOrdinal: 16, chainBatchScheduleCompleted: true
+  });
+
+  // Partial 8/16 batch advances to ordinal 8 (not 16) so outer loop runs stepOrdinal=9 with remaining=8.
+  const partial1 = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 1,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 8 }
+  });
+  assert.equal(partial1.valid, true);
+  assert.equal(partial1.completedStepCount, 8);
+  assert.equal(partial1.nextStepOrdinal, 8);
+  assert.equal(partial1.chainBatchScheduleCompleted, false);
+
+  const partial2 = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: partial1.nextStepOrdinal + 1,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 8, chainBatchStepCount: 8 }
+  });
+  assert.equal(partial2.valid, true);
+  assert.equal(partial2.completedStepCount, 16);
+  assert.equal(partial2.nextStepOrdinal, 16);
+  assert.equal(partial2.chainBatchScheduleCompleted, true);
+
+  // 15/16 followed by 1-step tail (attempted=1): accepted=1 succeeds, accepted=0 MUST fail closed!
+  const partial15 = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 1,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 15 }
+  });
+  assert.equal(partial15.nextStepOrdinal, 15);
+  const tailOk = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 16,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 1, chainBatchStepCount: 1 }
+  });
+  assert.equal(tailOk.valid, true);
+  assert.equal(tailOk.completedStepCount, 16);
+  assert.equal(tailOk.chainBatchScheduleCompleted, true);
+  const tailZero = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 16,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 1, chainBatchStepCount: 0 }
+  });
+  assert.equal(tailZero.valid, false);
+  assert.equal(tailZero.reason, 'schedule-chain-batch-step-count-invalid');
+
+  // accepted=1 of 16 advances cleanly without infinite loop.
+  const partial1Of16 = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 1,
+    stepCount: 16,
+    residentStepSummary: { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 1 }
+  });
+  assert.equal(partial1Of16.valid, true);
+  assert.equal(partial1Of16.completedStepCount, 1);
+  assert.equal(partial1Of16.nextStepOrdinal, 1);
+  assert.equal(partial1Of16.chainBatchScheduleCompleted, false);
+
+  // Inadmissible counts (0, 17, NaN, > attempted, omitted attempted with > remaining, bad attempted) all fail closed.
+  for (const summary of [
+    { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 0 },
+    { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: 17 },
+    { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 16, chainBatchStepCount: NaN },
+    { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 4, chainBatchStepCount: 5 },
+    { levelChainMechanicsEnabled: true, chainBatchStepCount: 2 }, // remaining=1 at ordinal=16
+    { levelChainMechanicsEnabled: true, chainBatchAttemptedStepCount: 0, chainBatchStepCount: 1 }
+  ]) {
+    const res = advanceWorkerScheduleChainBatchStepState({
+      stepOrdinal: summary.chainBatchAttemptedStepCount == null ? 16 : 1,
+      stepCount: 16,
+      residentStepSummary: summary
+    });
+    assert.equal(res.valid, false, `must reject ${JSON.stringify(summary)}`);
+    assert.equal(res.reason, 'schedule-chain-batch-step-count-invalid');
+  }
+
+  // Verify worker wires advanceWorkerScheduleChainBatchStepState, lane poisoning, and proposal cleanup on chain retirement.
+  const [workerSrc, stepSrc] = await Promise.all([
+    fs.readFile(path.resolve(process.cwd(), 'src/services/ulgMechanicsResidentStage.worker.js'), 'utf8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/runtime/sph/sphMlsMpmGpuStep.js'), 'utf8')
+  ]);
+  assert.match(workerSrc, /const chainStepAdvance = advanceWorkerScheduleChainBatchStepState\(/);
+  assert.match(workerSrc, /const chainBatchStepCountLoopFailure =\s*scheduleLoopError\.residentScheduleError\?\.reason\s*===\s*'schedule-chain-batch-step-count-invalid'/);
+  assert.match(workerSrc, /\|\| chainBatchStepCountLoopFailure/);
+  assert.match(workerSrc, /partialChainBatchRequestedReactionObservation = Boolean\(\s*chainStepAdvance\.isChainBatch\s*&& !chainStepAdvance\.chainBatchScheduleCompleted/);
+  assert.match(workerSrc, /const isPresentationInterleaveBoundary = stepOrdinal === 1\s*\|\| prevBatchCrossedPresentationInterleave;/);
+  assert.match(workerSrc, /prevBatchCrossedPresentationInterleave = crossedStepInterval\(presentationInterleaveStride\);/);
+  const destroyFnIdx = stepSrc.indexOf('export function destroyMlsMpmResidentStepBuffers(');
+  const proposalDestroyIdx = stepSrc.indexOf('step?.reactionActivationObservationProposal?.destroy?.();', destroyFnIdx);
+  const chainRetireIdx = stepSrc.indexOf('if (chainRetirement) return chainRetirement;', destroyFnIdx);
+  assert.ok(proposalDestroyIdx > destroyFnIdx && proposalDestroyIdx < chainRetireIdx,
+    'destroyMlsMpmResidentStepBuffers must destroy reactionActivationObservationProposal before chainRetirement early return');
+});
+
+test('chain volume runtime pools healthy real-GPUDevice buffers and destroys rollback, wrapped-proxy, and non-GPUDevice buffers', async () => {
+  const { createSchroederSpatialChainVolumeGpu } = await import('../src/runtime/sph/schroederSpatialChainVolumeGpu.js');
+  const { WEBGPU_RAW_DEVICE_SYMBOL } = await import('../src/runtime/webgpuComputeLayout.js');
+  const prevGPUDevice = globalThis.GPUDevice;
+  class FakeRealGPUDevice {
+    constructor({ failAfterCreates = Infinity } = {}) {
+      this.created = [];
+      this.destroyed = 0;
+      this.failAfterCreates = failAfterCreates;
+      this.limits = { maxStorageBufferBindingSize: 134217728, maxBufferSize: 268435456, maxStorageBuffersPerShaderStage: 8 };
+      this.lost = new Promise(() => {});
+      this.queue = { writeBuffer() {}, submit() {}, onSubmittedWorkDone: () => Promise.resolve() };
+    }
+    createShaderModule() { return {}; }
+    createBindGroupLayout() { return {}; }
+    createPipelineLayout() { return {}; }
+    createComputePipeline() { return {}; }
+    createBuffer({ label, size, usage }) {
+      if (this.created.length >= this.failAfterCreates) {
+        throw new Error('simulated OOM during arena construction');
+      }
+      const dev = this;
+      const buf = {
+        label, size, usage, destroyed: false,
+        destroy() { if (!this.destroyed) { this.destroyed = true; dev.destroyed += 1; } }
+      };
+      this.created.push(buf);
+      return buf;
+    }
+  }
+  globalThis.GPUDevice = FakeRealGPUDevice;
+  try {
+    const dev = new FakeRealGPUDevice();
+    const retirementOwner = Object.freeze({});
+    const v1 = createSchroederSpatialChainVolumeGpu(dev, {
+      parentFieldCapacities: [8],
+      nativeFieldCapacities: [16, 8],
+      arenaCount: 1,
+      retirementOwner
+    });
+    const createdFirst = dev.created.length;
+    assert.ok(createdFirst > 0);
+    // Foreign retirement owner must be rejected before retiring or touching buffers.
+    assert.throws(() => v1.retireWithOwner({}, {}, { retireArena: true }), /original composing owner/);
+    v1.destroy();
+    v1.destroy(); // idempotent double destroy must not double-pool or throw
+    assert.equal(dev.destroyed, 0, 'healthy real-GPUDevice destroy() must pool buffers rather than destroy');
+
+    const v2 = createSchroederSpatialChainVolumeGpu(dev, {
+      parentFieldCapacities: [8],
+      nativeFieldCapacities: [16, 8],
+      arenaCount: 1
+    });
+    assert.equal(dev.created.length, createdFirst, 'second volume runtime of same shape must reuse 100% of pooled buffers');
+    v2.destroy();
+    assert.equal(dev.destroyed, 0);
+
+    // Construction rollback on OOM must destroy all partially allocated buffers (never pool!).
+    const oomDev = new FakeRealGPUDevice({ failAfterCreates: 3 });
+    assert.throws(() => createSchroederSpatialChainVolumeGpu(oomDev, {
+      parentFieldCapacities: [8],
+      nativeFieldCapacities: [16, 8],
+      arenaCount: 1
+    }), /simulated OOM/);
+    assert.equal(oomDev.created.length, 3);
+    assert.equal(oomDev.destroyed, 3, 'construction rollback must destroy all allocated buffers immediately');
+
+    // Wrapped/proxied GPUDevice tagged with WEBGPU_RAW_DEVICE_SYMBOL must destroy directly, never pool under proxy key.
+    const rawDev = new FakeRealGPUDevice();
+    const wrappedDev = new Proxy(rawDev, {
+      get(target, prop, receiver) {
+        if (prop === WEBGPU_RAW_DEVICE_SYMBOL) return target;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+    });
+    assert.equal(wrappedDev instanceof FakeRealGPUDevice, true);
+    const vWrap = createSchroederSpatialChainVolumeGpu(wrappedDev, {
+      parentFieldCapacities: [8],
+      nativeFieldCapacities: [16, 8],
+      arenaCount: 1
+    });
+    vWrap.destroy();
+    assert.equal(rawDev.destroyed, rawDev.created.length, 'wrapped proxy GPUDevice must destroy buffers directly');
+
+    // Non-GPUDevice mock must still destroy directly on destroy().
+    const plainMock = {
+      created: 0,
+      destroyed: 0,
+      limits: dev.limits,
+      createShaderModule() { return {}; },
+      createBindGroupLayout() { return {}; },
+      createPipelineLayout() { return {}; },
+      createComputePipeline() { return {}; },
+      createBuffer({ label, size, usage }) {
+        plainMock.created += 1;
+        return { label, size, usage, destroy() { plainMock.destroyed += 1; } };
+      }
+    };
+    const vMock = createSchroederSpatialChainVolumeGpu(plainMock, {
+      parentFieldCapacities: [8],
+      nativeFieldCapacities: [16, 8],
+      arenaCount: 1
+    });
+    vMock.destroy();
+    assert.equal(plainMock.destroyed, plainMock.created, 'non-GPUDevice mocks must destroy buffers immediately');
+  } finally {
+    if (prevGPUDevice === undefined) delete globalThis.GPUDevice;
+    else globalThis.GPUDevice = prevGPUDevice;
+  }
+});

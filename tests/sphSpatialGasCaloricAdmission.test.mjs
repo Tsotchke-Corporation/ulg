@@ -300,3 +300,570 @@ test('optional WGSL uses raw compact16 U/T and separate data/output bindings wit
   assert.match(sphSpatialGasCaloricAdmissionWgsl, /1\.0e-5 \* max\(mass, expected_mass\)/);
   assert.match(sphSpatialGasCaloricAdmissionWgsl, /centered_u = above_lo - anchor_above_lo/);
 });
+
+test('extended vaporMaxTemperatureK admits hot gas EOS while keeping droplet coexistence exchange on liquid.tHi', () => {
+  const rec = { ...modelRecord('h2o'), vaporMaxTemperatureK: 3200 };
+  const model = createCondensableThermodynamics(rec);
+  const properties = {
+    h2o: {
+      molarMassKgPerMol: rec.molarMassKgPerMol,
+      phases: [
+        { name: 'liquid', cpJPerKgK: rec.liquidCpJPerKgK, densityKgPerM3: rec.liquidDensityKgPerM3,
+          temperatureRange: [0, 400], bulkModulusPa: 1e8, shearModulusPa: 0 },
+        { name: 'gas', cpJPerKgK: rec.vaporCpJPerKgK,
+          densityKgPerM3: rec.referencePressurePa * rec.molarMassKgPerMol / (R * rec.referenceTemperatureK),
+          temperatureRange: [400, 3200], bulkModulusPa: null, shearModulusPa: 0 }
+      ],
+      transitions: [{ from: 'liquid', to: 'gas', temperatureK: 400, latentHeatJPerKg: rec.vaporizationReferenceEnthalpyJPerKg }]
+    }
+  };
+  const table = buildSphThermalMaterialTable(properties, { condensableThermodynamicsByMaterial: { h2o: model } });
+  const authority = createSphSpatialGasCaloricAuthority({
+    thermalMaterialTable: table,
+    condensableThermodynamicsByMaterial: { h2o: model }
+  });
+  const packedGas = resolveSphSpatialGasCaloricAuthority(authority, { thermalMaterialTable: table });
+  const rowGas = gasRow(packedGas, 'h2o');
+  assert.equal(rowGas[5], 200);
+  assert.equal(rowGas[6], 3200, 'gas caloric EOS authority must expose full superheated vaporMaxTemperatureK');
+
+  // Exchange rows share one [tLo, tHi] lane across liquid and vapor; liquid.tHi (450 K) must govern!
+  const ex = resolveSphSpatialGasExchangeMaterials(authority, {
+    thermalMaterialTable: table,
+    surfaceModels: { h2o: surface() }
+  });
+  const exRow = ex.records.slice(0, 16);
+  assert.equal(exRow[6], 200);
+  assert.equal(exRow[7], 450, 'liquid-vapor exchange row must remain bounded by coexistence liquid.tHi');
+  assert.equal(exRow[4], Math.fround(model.liquidEnergyMinJPerKg));
+  assert.equal(exRow[5], Math.fround(model.liquidEnergyMaxJPerKg));
+  const expectedGasUpper = Math.fround(model.vaporReferenceInternalEnergyJPerKg
+    + model.vaporCvJPerKgK * (450 - rec.referenceTemperatureK));
+  assert.equal(exRow[3], expectedGasUpper);
+  near((exRow[3] - exRow[2]) / (exRow[7] - exRow[6]), model.vaporCvJPerKgK, 1e-2, 'exchange gas Cv');
+
+  // resolveSphSpatialGasExchangeRates must also succeed cleanly with vaporMaxTemperatureK > maxTemperatureK.
+  const rateOut = resolveSphSpatialGasExchangeRates(authority, {
+    thermalMaterialTable: table,
+    surfaceModels: { h2o: surface() },
+    rateModels: {
+      h2o: {
+        schema: 'peercompute.ulg.near-equilibrium-onsager.v1',
+        provenance: 'manufactured extended-vapor rate model',
+        massMobilityPerAreaKg2KPerJsM2: 1e-6,
+        maxAbsAffinityJPerKgK: 100,
+        maxTemperatureDifferenceK: 1,
+        heatTransferCoefficientsWPerM2K: { h2o: 3 }
+      }
+    }
+  });
+  assert.equal(rateOut.records[0], 1);
+  assert.equal(rateOut.records[1], Math.fround(model.referenceTemperatureK));
+
+  // Unrepresentable f32 coexistence truncation must fail closed rather than admitting a row that diverges from EOS xgas().
+  const badRec = {
+    schema: CONDENSABLE_THERMODYNAMICS_SCHEMA,
+    energyBasis: 'specific-enthalpy-at-reference-pressure',
+    referenceTemperatureK: 300,
+    referencePressurePa: 3000,
+    liquidReferenceEnthalpyJPerKg: 10_000_000.2,
+    vaporizationReferenceEnthalpyJPerKg: 2_000_000,
+    liquidCpJPerKgK: 4000,
+    vaporCpJPerKgK: 200.002,
+    liquidDensityKgPerM3: 1000,
+    molarMassKgPerMol: R / 100,
+    minTemperatureK: 200,
+    maxTemperatureK: 450,
+    vaporMaxTemperatureK: 4200,
+    maxPressurePa: 2_000_000,
+    provenance: 'synthetic high-offset f32 truncation failure witness'
+  };
+  const badModel = createCondensableThermodynamics(badRec);
+  const badProps = {
+    h2o: {
+      molarMassKgPerMol: badRec.molarMassKgPerMol,
+      phases: [
+        { name: 'liquid', cpJPerKgK: badRec.liquidCpJPerKgK, densityKgPerM3: badRec.liquidDensityKgPerM3,
+          temperatureRange: [0, 400], bulkModulusPa: 1e8, shearModulusPa: 0 },
+        { name: 'gas', cpJPerKgK: badRec.vaporCpJPerKgK,
+          densityKgPerM3: 101325 / ((R / badRec.molarMassKgPerMol) * badRec.referenceTemperatureK),
+          temperatureRange: [400, 4200], bulkModulusPa: null, shearModulusPa: 0 }
+      ],
+      transitions: [{ from: 'liquid', to: 'gas', temperatureK: 400, latentHeatJPerKg: badRec.vaporizationReferenceEnthalpyJPerKg }]
+    }
+  };
+  const badTable = buildSphThermalMaterialTable(badProps, { condensableThermodynamicsByMaterial: { h2o: badModel } });
+  const badAuth = createSphSpatialGasCaloricAuthority({
+    thermalMaterialTable: badTable,
+    condensableThermodynamicsByMaterial: { h2o: badModel }
+  });
+  assert.throws(() => resolveSphSpatialGasExchangeMaterials(badAuth, {
+    thermalMaterialTable: badTable,
+    surfaceModels: { h2o: surface() }
+  }), /unrepresentable exchange material coefficients/);
+
+  // Adversarial Witness 1 (unfused f32 endpoint failure) & Witness 2 (interior FMA + unfused f32 failure):
+  // both must be rejected fail-closed so no admitted coexistence model can violate GPU xtemperature().
+  for (const witness of [
+    {
+      name: 'unfused-f32-endpoint-witness',
+      minTemperatureK: 232.44473562808707,
+      maxTemperatureK: 615.4426578548737,
+      referenceTemperatureK: 242.90223644861308,
+      vaporMaxTemperatureK: 12338.666846056003,
+      vaporCpJPerKgK: 284.10180853679776,
+      liquidCpJPerKgK: 1284.1018085367978,
+      liquidReferenceEnthalpyJPerKg: 721127.2220805647,
+      vaporizationReferenceEnthalpyJPerKg: 2421297.7144494653
+    },
+    {
+      name: 'interior-fma-and-unfused-witness',
+      minTemperatureK: 205.86522665107623,
+      maxTemperatureK: 531.42347704852,
+      referenceTemperatureK: 402.15243007684626,
+      vaporMaxTemperatureK: 12008.300131710712,
+      vaporCpJPerKgK: 218.9712525345385,
+      liquidCpJPerKgK: 1218.9712525345385,
+      liquidReferenceEnthalpyJPerKg: 7344318.651446891,
+      vaporizationReferenceEnthalpyJPerKg: 2358114.075437188
+    },
+    {
+      name: 'wgsl-subnormal-ftz-endpoint-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 201,
+      referenceTemperatureK: 200.5,
+      vaporMaxTemperatureK: 3e38,
+      vaporCpJPerKgK: 100.01,
+      liquidCpJPerKgK: 4000,
+      liquidReferenceEnthalpyJPerKg: -1_979_950,
+      vaporizationReferenceEnthalpyJPerKg: 2_000_000
+    },
+    {
+      name: 'wgsl-subnormal-ftz-interior-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 450,
+      referenceTemperatureK: 300,
+      vaporMaxTemperatureK: 3e38,
+      vaporCpJPerKgK: 100.01,
+      liquidCpJPerKgK: 4000,
+      liquidReferenceEnthalpyJPerKg: -1_970_000,
+      vaporizationReferenceEnthalpyJPerKg: 2_000_000
+    },
+    {
+      name: 'wgsl-div-2p5-ulp-room-temp-witness',
+      minTemperatureK: 217.19464876223356,
+      maxTemperatureK: 479.8582505667582,
+      referenceTemperatureK: 295.99372930359095,
+      vaporMaxTemperatureK: 7533.025317359716,
+      vaporCpJPerKgK: 457.35396610107273,
+      liquidCpJPerKgK: 1357.3539661010727,
+      liquidReferenceEnthalpyJPerKg: 4555012.550204992,
+      vaporizationReferenceEnthalpyJPerKg: 2_200_000
+    },
+    {
+      name: 'wgsl-div-denom-above-2e126-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 450,
+      referenceTemperatureK: 300,
+      vaporMaxTemperatureK: 2000,
+      vaporCpJPerKgK: 1.1e35,
+      liquidCpJPerKgK: 1.1e35,
+      liquidReferenceEnthalpyJPerKg: -(5e36 - 1e34 * 300) + 1e35 * 100,
+      vaporizationReferenceEnthalpyJPerKg: 5e36,
+      molarMassKgPerMol: R / 1e34
+    },
+    {
+      name: 'wgsl-subnormal-exchange-span-u-witness',
+      minTemperatureK: 2000,
+      maxTemperatureK: 2000.0625,
+      referenceTemperatureK: 2000,
+      vaporMaxTemperatureK: 1e7,
+      vaporCpJPerKgK: 1.1e-36,
+      liquidCpJPerKgK: 1e-31,
+      liquidReferenceEnthalpyJPerKg: Math.pow(2, -120) - 1e-31 + 1e-36 * 2000,
+      vaporizationReferenceEnthalpyJPerKg: 1e-31,
+      molarMassKgPerMol: R / 1e-36,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceMinT: 1900,
+      surfaceMaxT: 2100
+    },
+    {
+      name: 'wgsl-subnormal-exchange-span-t-witness',
+      minTemperatureK: Math.pow(2, -120),
+      maxTemperatureK: Math.fround(Math.pow(2, -120) + Math.pow(2, -127)),
+      referenceTemperatureK: Math.pow(2, -120),
+      vaporMaxTemperatureK: Math.pow(2, -110),
+      vaporCpJPerKgK: 2e35,
+      liquidCpJPerKgK: 2e35,
+      liquidReferenceEnthalpyJPerKg: -(1 - 1e35 * Math.pow(2, -120)),
+      vaporizationReferenceEnthalpyJPerKg: 1,
+      molarMassKgPerMol: R / 1e35,
+      referencePressurePa: 1,
+      maxPressurePa: 100,
+      surfaceMinT: Math.pow(2, -121),
+      surfaceMaxT: 1
+    },
+    {
+      name: 'wgsl-subnormal-du-interior-witness',
+      minTemperatureK: 2000,
+      maxTemperatureK: 2000.0625,
+      referenceTemperatureK: 2000,
+      vaporMaxTemperatureK: 1e7,
+      vaporCpJPerKgK: 1.2e-36,
+      liquidCpJPerKgK: 1e-31,
+      liquidReferenceEnthalpyJPerKg: Math.pow(2, -120) - 1e-31 + 1e-36 * 2000,
+      vaporizationReferenceEnthalpyJPerKg: 1e-31,
+      molarMassKgPerMol: R / 1e-36,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceMinT: 1900,
+      surfaceMaxT: 2100
+    },
+    {
+      name: 'wgsl-subnormal-cv-witness',
+      minTemperatureK: 1e7,
+      maxTemperatureK: 1e7 + 2,
+      referenceTemperatureK: 1e7,
+      vaporMaxTemperatureK: 2e7,
+      vaporCpJPerKgK: Math.pow(2, -122) + Math.pow(2, -127),
+      liquidCpJPerKgK: 1e-30,
+      liquidReferenceEnthalpyJPerKg: -(2e-29 - Math.pow(2, -122) * 1e7),
+      vaporizationReferenceEnthalpyJPerKg: 2e-29,
+      molarMassKgPerMol: R / Math.pow(2, -122),
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceMinT: 9e6,
+      surfaceMaxT: 1.1e7,
+      surfaceIntercept: 2000,
+      surfaceSlope: -0.0001
+    },
+    {
+      name: 'wgsl-cv-above-2e126-witness',
+      minTemperatureK: Math.fround(Math.pow(2, -126) + Math.pow(2, -149)),
+      maxTemperatureK: Math.fround(3 * Math.pow(2, -126)),
+      referenceTemperatureK: Math.fround(Math.pow(2, -126) + Math.pow(2, -149)),
+      vaporMaxTemperatureK: 10 * Math.fround(Math.pow(2, -126) + Math.pow(2, -149)),
+      vaporCpJPerKgK: 4.0 / (Math.fround(3 * Math.pow(2, -126)) - Math.fround(Math.pow(2, -126) + Math.pow(2, -149))),
+      liquidCpJPerKgK: 4.0 / (Math.fround(3 * Math.pow(2, -126)) - Math.fround(Math.pow(2, -126) + Math.pow(2, -149))),
+      liquidReferenceEnthalpyJPerKg: -(4.0 - (2.0 / (Math.fround(3 * Math.pow(2, -126)) - Math.fround(Math.pow(2, -126) + Math.pow(2, -149)))) * Math.fround(Math.pow(2, -126) + Math.pow(2, -149))),
+      vaporizationReferenceEnthalpyJPerKg: 4.0,
+      molarMassKgPerMol: R / (2.0 / (Math.fround(3 * Math.pow(2, -126)) - Math.fround(Math.pow(2, -126) + Math.pow(2, -149)))),
+      referencePressurePa: 1,
+      maxPressurePa: 10,
+      surfaceMinT: Math.pow(2, -127),
+      surfaceMaxT: 1
+    },
+    {
+      name: 'wgsl-subnormal-tlo-witness',
+      minTemperatureK: 0.75 * Math.pow(2, -126),
+      maxTemperatureK: 2.0 * Math.pow(2, -126),
+      referenceTemperatureK: 1.5 * Math.pow(2, -126),
+      vaporMaxTemperatureK: 10.0 * Math.pow(2, -126),
+      vaporCpJPerKgK: 2e36,
+      liquidCpJPerKgK: 2e36,
+      liquidReferenceEnthalpyJPerKg: -(0.05 - 1e36 * 1.5 * Math.pow(2, -126)),
+      vaporizationReferenceEnthalpyJPerKg: 0.05,
+      molarMassKgPerMol: R / 1e36,
+      referencePressurePa: 1,
+      maxPressurePa: 10,
+      surfaceMinT: 0.5 * Math.pow(2, -126),
+      surfaceMaxT: 1
+    },
+    {
+      name: 'wgsl-exchange-r-over-m-overflow-witness',
+      minTemperatureK: 0.01,
+      maxTemperatureK: 0.02,
+      referenceTemperatureK: 0.01,
+      vaporMaxTemperatureK: 0.1,
+      vaporCpJPerKgK: (R / 2e-38) + 1e37,
+      liquidCpJPerKgK: (R / 2e-38) + 1e37,
+      liquidReferenceEnthalpyJPerKg: -(1e37 - (R / 2e-38) * 0.01),
+      vaporizationReferenceEnthalpyJPerKg: 1e37,
+      molarMassKgPerMol: 2e-38,
+      referencePressurePa: 100,
+      maxPressurePa: 1000,
+      surfaceMinT: 0.005,
+      surfaceMaxT: 1
+    },
+    {
+      name: 'wgsl-directed-rounding-witness',
+      minTemperatureK: 20.123455047607422,
+      maxTemperatureK: 513,
+      referenceTemperatureK: 100,
+      vaporMaxTemperatureK: 7906.077200063415,
+      vaporCpJPerKgK: 2322.76,
+      liquidCpJPerKgK: 2272.76,
+      liquidReferenceEnthalpyJPerKg: -116945.51094161984,
+      vaporizationReferenceEnthalpyJPerKg: 50000,
+      surfaceMinT: 15,
+      surfaceMaxT: 600
+    },
+    {
+      name: 'wgsl-xphase-t-endpoint-overshoot-witness',
+      minTemperatureK: 420.8305358886719,
+      maxTemperatureK: 1023.9998168945312,
+      referenceTemperatureK: 500,
+      vaporMaxTemperatureK: 4000,
+      vaporCpJPerKgK: 1500,
+      liquidCpJPerKgK: 2000,
+      liquidReferenceEnthalpyJPerKg: 0,
+      vaporizationReferenceEnthalpyJPerKg: 2_500_000,
+      surfaceMinT: 400,
+      surfaceMaxT: 1100
+    },
+    {
+      name: 'wgsl-surface-tension-ceil-overflow-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 450,
+      referenceTemperatureK: 300,
+      vaporMaxTemperatureK: 3200,
+      vaporCpJPerKgK: 2000,
+      liquidCpJPerKgK: 4200,
+      liquidReferenceEnthalpyJPerKg: 100000,
+      vaporizationReferenceEnthalpyJPerKg: 2_200_000,
+      surfaceIntercept: Math.fround(3.402823466e38),
+      surfaceSlope: 1.0,
+      surfaceMinT: 200,
+      surfaceMaxT: 450
+    },
+    {
+      name: 'wgsl-eos-span-u-f64-absorption-above-2e126-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 450,
+      referenceTemperatureK: 200,
+      vaporMaxTemperatureK: 700,
+      liquidCpJPerKgK: Math.pow(2, 126) / 500,
+      vaporCpJPerKgK: (Math.pow(2, 126) / 500) * (1 + 1e-4),
+      molarMassKgPerMol: R / ((Math.pow(2, 126) / 500) * 1e-4),
+      vaporizationReferenceEnthalpyJPerKg: 3 * ((Math.pow(2, 126) / 500) * 1e-4) * 200,
+      liquidReferenceEnthalpyJPerKg: -1e21 - 2 * ((Math.pow(2, 126) / 500) * 1e-4) * 200,
+      surfaceMinT: 200,
+      surfaceMaxT: 450
+    },
+    {
+      name: 'wgsl-liquid-span-u-f64-absorption-above-2e126-witness',
+      minTemperatureK: 200,
+      maxTemperatureK: 450,
+      referenceTemperatureK: 200,
+      vaporMaxTemperatureK: 460,
+      liquidCpJPerKgK: Math.pow(2, 126) / 250,
+      vaporCpJPerKgK: (Math.pow(2, 126) / 300) * 1.5,
+      molarMassKgPerMol: R / ((Math.pow(2, 126) / 300) * 0.5),
+      vaporizationReferenceEnthalpyJPerKg: 1000 * ((Math.pow(2, 126) / 300) * 0.5),
+      liquidReferenceEnthalpyJPerKg: -1e21,
+      surfaceMinT: 200,
+      surfaceMaxT: 450
+    },
+    {
+      name: 'wgsl-f64-absorption-xtemperature-violation-witness',
+      minTemperatureK: 1,
+      maxTemperatureK: 60056188397551620,
+      referenceTemperatureK: 1,
+      vaporMaxTemperatureK: 82386603837751300,
+      molarMassKgPerMol: R,
+      liquidCpJPerKgK: 2.1661308476002885,
+      vaporCpJPerKgK: 3.1661308476002885,
+      vaporizationReferenceEnthalpyJPerKg: 2,
+      liquidReferenceEnthalpyJPerKg: -2,
+      referencePressurePa: 1,
+      maxPressurePa: 10,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: 1,
+      surfaceMaxT: 60056188397551620
+    },
+    {
+      name: 'wgsl-xphase-t-ceil-infinity-overflow-witness',
+      minTemperatureK: Math.fround((Math.fround(3.402823466e38) - Math.pow(2, 104)) - Math.fround(2.8 * Math.pow(2, 124))),
+      maxTemperatureK: Math.fround(3.402823466e38) - Math.pow(2, 104),
+      referenceTemperatureK: Math.fround((Math.fround(3.402823466e38) - Math.pow(2, 104)) - Math.fround(2.8 * Math.pow(2, 124))),
+      vaporMaxTemperatureK: Math.fround(3.402823466e38),
+      molarMassKgPerMol: R / 1e-30,
+      liquidCpJPerKgK: 1e-30,
+      vaporCpJPerKgK: 2e-30,
+      vaporizationReferenceEnthalpyJPerKg: 10 * 1e-30 * Math.fround((Math.fround(3.402823466e38) - Math.pow(2, 104)) - Math.fround(2.8 * Math.pow(2, 124))),
+      liquidReferenceEnthalpyJPerKg: -9 * 1e-30 * Math.fround((Math.fround(3.402823466e38) - Math.pow(2, 104)) - Math.fround(2.8 * Math.pow(2, 124))) - 1.5,
+      referencePressurePa: 1,
+      maxPressurePa: 10,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: Math.fround((Math.fround(3.402823466e38) - Math.pow(2, 104)) - Math.fround(2.8 * Math.pow(2, 124))),
+      surfaceMaxT: Math.fround(3.402823466e38) - Math.pow(2, 104)
+    },
+    {
+      name: 'wgsl-daz-subnormal-gas-endpoints-witness',
+      minTemperatureK: Math.pow(2, -126),
+      maxTemperatureK: 2 * Math.pow(2, -126),
+      referenceTemperatureK: 1.5 * Math.pow(2, -126),
+      vaporMaxTemperatureK: 2.5 * Math.pow(2, -126),
+      molarMassKgPerMol: R / 1e5,
+      vaporCpJPerKgK: 1 + 1e5,
+      liquidCpJPerKgK: 1 + 1e5,
+      vaporizationReferenceEnthalpyJPerKg: 20 * 1e5 * 1.5 * Math.pow(2, -126),
+      liquidReferenceEnthalpyJPerKg: (1e5 * 1.5 - 20 * 1e5 * 1.5 - 0.25) * Math.pow(2, -126),
+      liquidDensityKgPerM3: 1e6,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: Math.pow(2, -126),
+      surfaceMaxT: 2 * Math.pow(2, -126)
+    },
+    {
+      name: 'wgsl-daz-subnormal-gas-estart-witness',
+      minTemperatureK: Math.pow(2, -126),
+      maxTemperatureK: 2 * Math.pow(2, -126),
+      referenceTemperatureK: 1.5 * Math.pow(2, -126),
+      vaporMaxTemperatureK: 10 * Math.pow(2, -126),
+      molarMassKgPerMol: R / 1e5,
+      vaporCpJPerKgK: 1 + 1e5,
+      liquidCpJPerKgK: 1 + 1e5,
+      vaporizationReferenceEnthalpyJPerKg: 20 * 1e5 * 1.5 * Math.pow(2, -126),
+      liquidReferenceEnthalpyJPerKg: (1e5 * 1.5 - 20 * 1e5 * 1.5 + 1.0) * Math.pow(2, -126),
+      liquidDensityKgPerM3: 1e6,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: Math.pow(2, -126),
+      surfaceMaxT: 2 * Math.pow(2, -126)
+    },
+    {
+      name: 'wgsl-daz-subnormal-liquid-endpoints-witness',
+      minTemperatureK: Math.pow(2, -126),
+      maxTemperatureK: 2 * Math.pow(2, -126),
+      referenceTemperatureK: 1.5 * Math.pow(2, -126),
+      vaporMaxTemperatureK: 10 * Math.pow(2, -126),
+      molarMassKgPerMol: R / 1e5,
+      vaporCpJPerKgK: 1000 + 1e5,
+      liquidCpJPerKgK: 1.0,
+      liquidDensityKgPerM3: 1e10,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      vaporizationReferenceEnthalpyJPerKg: 2 * 1e5 * 1.5 * Math.pow(2, -126),
+      liquidReferenceEnthalpyJPerKg: 1e-35 / 1e10,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: Math.pow(2, -126),
+      surfaceMaxT: 2 * Math.pow(2, -126)
+    },
+    {
+      name: 'wgsl-daz-subnormal-gas-eend-witness',
+      minTemperatureK: Math.pow(2, -126),
+      maxTemperatureK: 2 * Math.pow(2, -126),
+      referenceTemperatureK: 1.5 * Math.pow(2, -126),
+      vaporMaxTemperatureK: 2.5 * Math.pow(2, -126),
+      molarMassKgPerMol: R / 1e5,
+      vaporCpJPerKgK: 1 + 1e5,
+      liquidCpJPerKgK: 1 + 1e5,
+      vaporizationReferenceEnthalpyJPerKg: 20 * 1e5 * 1.5 * Math.pow(2, -126),
+      liquidReferenceEnthalpyJPerKg: (1e5 * 1.5 - 20 * 1e5 * 1.5 - 1.5) * Math.pow(2, -126),
+      liquidDensityKgPerM3: 1e6,
+      referencePressurePa: 1e-35,
+      maxPressurePa: 1e-34,
+      surfaceIntercept: 1,
+      surfaceSlope: 0,
+      surfaceMinT: Math.pow(2, -126),
+      surfaceMaxT: 2 * Math.pow(2, -126)
+    }
+  ]) {
+    const {
+      surfaceMinT = 200,
+      surfaceMaxT = 700,
+      surfaceIntercept = 0.5,
+      surfaceSlope = -0.0001,
+      ...witnessFields
+    } = witness;
+    const wRec = {
+      schema: CONDENSABLE_THERMODYNAMICS_SCHEMA,
+      energyBasis: 'specific-enthalpy-at-reference-pressure',
+      referencePressurePa: 3000,
+      liquidDensityKgPerM3: 1000,
+      molarMassKgPerMol: R / 100,
+      maxPressurePa: 2_000_000,
+      provenance: witness.name,
+      ...witnessFields
+    };
+    const wModel = createCondensableThermodynamics(wRec);
+    const wProps = {
+      h2o: {
+        molarMassKgPerMol: wRec.molarMassKgPerMol,
+        phases: [
+          { name: 'liquid', cpJPerKgK: wRec.liquidCpJPerKgK, densityKgPerM3: wRec.liquidDensityKgPerM3,
+            temperatureRange: [0, wRec.referenceTemperatureK], bulkModulusPa: 1e8, shearModulusPa: 0 },
+          { name: 'gas', cpJPerKgK: wRec.vaporCpJPerKgK,
+            densityKgPerM3: 101325 / ((R / wRec.molarMassKgPerMol) * wRec.referenceTemperatureK),
+            temperatureRange: [wRec.referenceTemperatureK, wRec.vaporMaxTemperatureK], bulkModulusPa: null, shearModulusPa: 0 }
+        ],
+        transitions: [{ from: 'liquid', to: 'gas', temperatureK: wRec.referenceTemperatureK, latentHeatJPerKg: wRec.vaporizationReferenceEnthalpyJPerKg }]
+      }
+    };
+    const wTable = buildSphThermalMaterialTable(wProps, { condensableThermodynamicsByMaterial: { h2o: wModel } });
+    const wAuth = createSphSpatialGasCaloricAuthority({
+      thermalMaterialTable: wTable,
+      condensableThermodynamicsByMaterial: { h2o: wModel }
+    });
+    assert.throws(() => resolveSphSpatialGasExchangeMaterials(wAuth, {
+      thermalMaterialTable: wTable,
+      surfaceModels: { h2o: { ...surface(), interceptNPerM: surfaceIntercept, slopeNPerMK: surfaceSlope, minTemperatureK: surfaceMinT, maxTemperatureK: surfaceMaxT } }
+    }), /unrepresentable exchange material coefficients/, `${witness.name} must be rejected`);
+  }
+});
+
+test('room-air h2o [233.15, 1100, 4000] gas EOS and coexistence exchange agree within f32 xtemperature budget (both FMA and unfused) across [233.15, 1100] K', async () => {
+  const { withRoomAirCaloricReference } = await import('../src/runtime/material/roomAirCaloricReference.js');
+  const { createReferenceAnchoredMaterialClosure } = await import('../src/runtime/material/materialDerivation.js');
+  const { createPhaseCaloricThermodynamics } = await import('../src/runtime/material/condensableThermodynamics.js');
+  const h2oClosure = withRoomAirCaloricReference(createReferenceAnchoredMaterialClosure('h2o'), 'h2o');
+  const h2oModel = createPhaseCaloricThermodynamics(h2oClosure.properties.phaseCaloricModel);
+  const table = buildSphThermalMaterialTable(
+    { h2o: h2oClosure.properties },
+    { condensableThermodynamicsByMaterial: { h2o: h2oModel } }
+  );
+  const auth = createSphSpatialGasCaloricAuthority({
+    thermalMaterialTable: table,
+    condensableThermodynamicsByMaterial: { h2o: h2oModel }
+  });
+  const eos = resolveSphSpatialGasCaloricAuthority(auth, { thermalMaterialTable: table });
+  const ex = resolveSphSpatialGasExchangeMaterials(auth, {
+    thermalMaterialTable: table,
+    surfaceModels: {
+      h2o: {
+        schema: 'peercompute.ulg.linear-pure-interface.v1',
+        provenance: 'synthetic room-air sweep surface model',
+        interceptNPerM: 0.25,
+        slopeNPerMK: -0.00015,
+        minTemperatureK: 233,
+        maxTemperatureK: 1100
+      }
+    }
+  });
+  const eRow = eos.records.slice(0, 8);
+  const xRow = ex.records.slice(0, 16);
+  const budgetK = Math.max(Math.fround(1e-4), Math.fround(xRow[7] * Math.fround(1e-6)));
+  const eSpanU = Math.fround(eRow[4] - eRow[3]);
+  const eSpanT = Math.fround(eRow[6] - eRow[5]);
+  const xSpanU = Math.fround(xRow[3] - xRow[2]);
+  const xSpanT = Math.fround(xRow[7] - xRow[6]);
+  for (let i = 0; i <= 200; i += 1) {
+    const T = 233.15 + (1100 - 233.15) * (i / 200);
+    const u = Math.fround(h2oModel.vaporReferenceInternalEnergyJPerKg
+      + h2oModel.vaporCvJPerKgK * (T - h2oModel.referenceTemperatureK));
+    const qEos = Math.fround(Math.fround(u - eRow[3]) / eSpanU);
+    const qEx = Math.fround(Math.fround(u - xRow[2]) / xSpanU);
+    const tEosFma = Math.fround(eRow[5] + qEos * eSpanT);
+    const tEosUnfused = Math.fround(eRow[5] + Math.fround(qEos * eSpanT));
+    const tExFma = Math.fround(xRow[6] + qEx * xSpanT);
+    const tExUnfused = Math.fround(xRow[6] + Math.fround(qEx * xSpanT));
+    assert.ok(u >= xRow[2] && u <= xRow[3], `u(${T}) must lie in coexistence exchange domain`);
+    for (const [tEos, tEx, label] of [
+      [tEosFma, tExFma, 'fma/fma'],
+      [tEosUnfused, tExUnfused, 'unfused/unfused'],
+      [tEosFma, tExUnfused, 'fma/unfused'],
+      [tEosUnfused, tExFma, 'unfused/fma']
+    ]) {
+      assert.ok(Math.abs(tEos - tEx) <= budgetK, `T=${T} (${label}): |${tEos} - ${tEx}| <= ${budgetK}`);
+    }
+  }
+});

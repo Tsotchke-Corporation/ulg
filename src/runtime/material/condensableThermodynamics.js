@@ -43,11 +43,11 @@ function caloricInputFields(record, fields) {
 export function createPhaseCaloricThermodynamics(record) {
   caloricInputFields(record, [...commonInputFields, 'liquidReferenceEnthalpyJPerKg',
     'vaporizationReferenceEnthalpyJPerKg', 'liquidCpJPerKgK', 'vaporCpJPerKgK',
-    'liquidDensityKgPerM3', 'solidCaloric', 'cvJPerKgK', 'referenceSpecificInternalEnergyJPerKg']);
+    'liquidDensityKgPerM3', 'vaporMaxTemperatureK', 'solidCaloric', 'cvJPerKgK', 'referenceSpecificInternalEnergyJPerKg']);
   if (record?.schema === CONDENSABLE_THERMODYNAMICS_SCHEMA) {
     caloricInputFields(record, [...commonInputFields, 'liquidReferenceEnthalpyJPerKg',
       'vaporizationReferenceEnthalpyJPerKg', 'liquidCpJPerKgK', 'vaporCpJPerKgK',
-      'liquidDensityKgPerM3', 'solidCaloric']);
+      'liquidDensityKgPerM3', 'vaporMaxTemperatureK', 'solidCaloric']);
     if (record.solidCaloric !== undefined) caloricInputFields(record.solidCaloric,
       ['referenceTemperatureK', 'referencePressurePa', 'fusionEnthalpyJPerKg', 'cpJPerKgK',
         'densityKgPerM3', 'minTemperatureK', 'maxTemperatureK', 'provenance']);
@@ -103,6 +103,17 @@ export function createCondensableThermodynamics(record) {
     || model.maxPressurePa < model.referencePressurePa) {
     throw new RangeError('Reference state must be inside the declared validity domain');
   }
+  const vaporMaxDescriptor = Object.getOwnPropertyDescriptor(record, 'vaporMaxTemperatureK');
+  if ('vaporMaxTemperatureK' in record && (!vaporMaxDescriptor || !Object.hasOwn(vaporMaxDescriptor, 'value'))) {
+    throw new TypeError('vaporMaxTemperatureK must be an own data property');
+  }
+  const rawVaporMaxTemperatureK = vaporMaxDescriptor?.value;
+  model.vaporMaxTemperatureK = rawVaporMaxTemperatureK === undefined
+    ? model.maxTemperatureK
+    : positive(rawVaporMaxTemperatureK, 'vaporMaxTemperatureK');
+  if (model.vaporMaxTemperatureK < model.maxTemperatureK) {
+    throw new RangeError('vaporMaxTemperatureK must be at least maxTemperatureK');
+  }
   model.specificGasConstantJPerKgK =
     CONDENSABLE_UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K / model.molarMassKgPerMol;
   model.liquidCvJPerKgK = model.liquidCpJPerKgK;
@@ -143,8 +154,9 @@ export function createCondensableThermodynamics(record) {
   for (const phase of ['liquid', 'vapor']) {
     const referenceEnergy = model[`${phase}ReferenceInternalEnergyJPerKg`];
     const cv = model[`${phase}CvJPerKgK`];
+    const maxTemperatureK = phase === 'vapor' ? model.vaporMaxTemperatureK : model.maxTemperatureK;
     const lo = referenceEnergy + cv * (model.minTemperatureK - model.referenceTemperatureK);
-    const hi = referenceEnergy + cv * (model.maxTemperatureK - model.referenceTemperatureK);
+    const hi = referenceEnergy + cv * (maxTemperatureK - model.referenceTemperatureK);
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo < hi)) {
       throw new RangeError('Unrepresentable phase caloric basis or collapsed energy domain');
     }
@@ -191,6 +203,15 @@ export function createCondensableThermodynamics(record) {
     for (const temperatureK of [model.minTemperatureK, model.maxTemperatureK]) {
       for (const totalPressurePa of [0, model.maxPressurePa]) {
         evaluateCondensableThermodynamics(model, { temperatureK, totalPressurePa });
+      }
+    }
+    if (model.vaporMaxTemperatureK > model.maxTemperatureK) {
+      for (const totalPressurePa of [0, model.maxPressurePa]) {
+        resolveCondensableCaloricState(model, {
+          phase: 'gas',
+          specificInternalEnergyJPerKg: model.vaporEnergyMaxJPerKg,
+          totalPressurePa
+        });
       }
     }
   } catch (cause) {
@@ -255,11 +276,14 @@ export function phaseCaloricBranches(model) {
   const phases = isCondensableThermodynamics(model) ? ['liquid', 'gas'] : ['gas'];
   const rows = phases.map((phase) => {
     const prefix = phase === 'gas' ? 'vapor' : 'liquid';
+    const maxTemperatureK = phase === 'gas' && isCondensableThermodynamics(model)
+      ? model.vaporMaxTemperatureK
+      : model.maxTemperatureK;
     return Object.freeze({ phase, referenceTemperatureK: model.referenceTemperatureK,
       referenceInternalEnergyJPerKg: model[`${prefix}ReferenceInternalEnergyJPerKg`],
       cpJPerKgK: model[`${prefix}CpJPerKgK`], cvJPerKgK: model[`${prefix}CvJPerKgK`],
       energyMinJPerKg: model[`${prefix}EnergyMinJPerKg`], energyMaxJPerKg: model[`${prefix}EnergyMaxJPerKg`],
-      minTemperatureK: model.minTemperatureK, maxTemperatureK: model.maxTemperatureK,
+      minTemperatureK: model.minTemperatureK, maxTemperatureK,
       densityKgPerM3: phase === 'gas'
         ? GAS_MECHANICS_REFERENCE_PRESSURE_PA / (model.specificGasConstantJPerKgK * model.referenceTemperatureK)
         : model.liquidDensityKgPerM3 });
@@ -301,19 +325,36 @@ export function resolveCondensableCaloricState(model, {
   const cv = liquid ? model.liquidCvJPerKgK : model.vaporCvJPerKgK;
   const energyMinJPerKg = liquid ? model.liquidEnergyMinJPerKg : model.vaporEnergyMinJPerKg;
   const energyMaxJPerKg = liquid ? model.liquidEnergyMaxJPerKg : model.vaporEnergyMaxJPerKg;
+  const maxTemperatureK = liquid ? model.maxTemperatureK : model.vaporMaxTemperatureK;
   if (specificInternalEnergyJPerKg < energyMinJPerKg || specificInternalEnergyJPerKg > energyMaxJPerKg) {
     throw new RangeError('Phase-specific energy outside declared caloric domain');
   }
   const temperatureK = specificInternalEnergyJPerKg === energyMinJPerKg ? model.minTemperatureK
-    : specificInternalEnergyJPerKg === energyMaxJPerKg ? model.maxTemperatureK
+    : specificInternalEnergyJPerKg === energyMaxJPerKg ? maxTemperatureK
       : model.referenceTemperatureK + (specificInternalEnergyJPerKg - referenceEnergy) / cv;
-  const properties = evaluateCondensableThermodynamics(model, { temperatureK, totalPressurePa });
+  if (!Number.isFinite(temperatureK) || temperatureK < model.minTemperatureK || temperatureK > maxTemperatureK) {
+    throw new RangeError('Condensable state outside declared temperature/pressure domain');
+  }
+  let specificEnthalpyJPerKg;
+  if (!liquid && temperatureK > model.maxTemperatureK) {
+    finite(totalPressurePa, 'totalPressurePa');
+    if (totalPressurePa < 0 || totalPressurePa > model.maxPressurePa) {
+      throw new RangeError('Condensable state outside declared temperature/pressure domain');
+    }
+    specificEnthalpyJPerKg = finite(
+      specificInternalEnergyJPerKg + model.specificGasConstantJPerKgK * temperatureK,
+      'specific enthalpy'
+    );
+  } else {
+    const properties = evaluateCondensableThermodynamics(model, { temperatureK, totalPressurePa });
+    specificEnthalpyJPerKg = liquid
+      ? properties.liquidSpecificEnthalpyJPerKg : properties.vaporSpecificEnthalpyJPerKg;
+  }
   return Object.freeze({
     phase, temperatureK, specificInternalEnergyJPerKg,
     cvJPerKgK: cv,
     energyMinJPerKg, energyMaxJPerKg,
-    specificEnthalpyJPerKg: liquid
-      ? properties.liquidSpecificEnthalpyJPerKg : properties.vaporSpecificEnthalpyJPerKg
+    specificEnthalpyJPerKg
   });
 }
 

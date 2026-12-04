@@ -102,7 +102,12 @@ import {
   createCondensedDispersedMediumOpticalClosure
 } from '../runtime/material/condensedDispersedOpticalReferences.js';
 import { CONDUCTOR_OPTICAL_CONSTANTS_BANK } from '../runtime/material/conductorOpticalConstants.js';
-import { deriveElementProperties } from '../runtime/material/elementClosures.js';
+import {
+  ELEMENT_CLOSURE_GENERATOR_FINGERPRINT,
+  deriveElementProperties,
+  group17HalogenOpticalClosure,
+  nonmetalBandGapOpticalClosure
+} from '../runtime/material/elementClosures.js';
 import {
   createH2oDispersedMediumOpticalClosure,
   createReferenceAnchoredMaterialClosure,
@@ -329,7 +334,10 @@ const PEER_CLOSURE_CACHE_GENERATOR_DESCRIPTOR = Object.freeze({
     deriveMaterialProperties: deriveMaterialProperties.toString(),
     resolveMaterialSpec: resolveMaterialSpec.toString(),
     deriveFormulaMaterialProperties: deriveFormulaMaterialProperties.toString(),
+    elementClosureGeneratorFingerprint: ELEMENT_CLOSURE_GENERATOR_FINGERPRINT,
     deriveElementProperties: deriveElementProperties.toString(),
+    nonmetalBandGapOpticalClosure: nonmetalBandGapOpticalClosure.toString(),
+    group17HalogenOpticalClosure: group17HalogenOpticalClosure.toString(),
     deriveCompoundClosure: deriveCompoundClosure.toString(),
     materialDerivationSummary: materialDerivationSummary.toString()
   },

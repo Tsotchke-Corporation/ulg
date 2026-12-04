@@ -32,6 +32,7 @@ export const ULG_MATERIAL_PBR_OPTICS_SCHEMA = 'ulg.material-pbr-optics.v1';
 // Visible RGB center photon energies: R = 650 nm (1.907 eV), G = 550 nm (2.254 eV), B = 450 nm (2.755 eV)
 const RGB_WAVELENGTHS_NM = Object.freeze([650, 550, 450]);
 const RGB_ENERGIES_EV = Object.freeze([1239.84193 / 650, 1239.84193 / 550, 1239.84193 / 450]);
+const NOBLE_GAS_Z = new Set([2, 10, 18, 36, 54, 86, 118]);
 
 const ELEMENTS_BY_Z = new Map();
 const ELEMENTS_BY_SYMBOL = new Map();
@@ -486,12 +487,19 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   );
   const reconciledAmbientMetal = Boolean(isStalePrebakedBundle && em?.isMetal === false && isAmbientMetalForZ(atomicZ));
   const reconciledAmbientNonMetal = Boolean(isStalePrebakedBundle && em?.isMetal === true && !isAmbientMetalForZ(atomicZ));
+  const reconciledStaleNonMetalElement = Boolean(
+    isStalePrebakedBundle
+    && !isAmbientMetalForZ(atomicZ)
+    && (!liveEm || reconciledAmbientNonMetal)
+  );
+  let reconciledNonmetalSrgb = null;
+  let reconciledNonmetalGapEv = null;
 
   if (liveEm && !reconciledAmbientMetal && !reconciledAmbientNonMetal) {
     tryExtractSpectralEm(liveEm, 'gate1-electromagnetic-spectral-nk');
   }
 
-  if (!nRgb && symbol && isElementBundle && !reconciledAmbientNonMetal) {
+  if (!nRgb && symbol && isElementBundle && !reconciledStaleNonMetalElement) {
     const nkSamples = RGB_ENERGIES_EV.map((ev) => interpolateConductorOpticalConstants(symbol, ev));
     if (nkSamples.every((s) => s && Number.isFinite(s.n) && Number.isFinite(s.k))) {
       nRgb = nkSamples.map((s) => clamp(s.n, 0.05, 8.0));
@@ -500,7 +508,7 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
     }
   }
 
-  if (!nRgb && atlasRec?.electromagnetic && !reconciledAmbientMetal && !reconciledAmbientNonMetal) {
+  if (!nRgb && atlasRec?.electromagnetic && !reconciledAmbientMetal && !reconciledStaleNonMetalElement) {
     tryExtractSpectralEm(atlasRec.electromagnetic, 'foundation-polytope-atlas-spectral-nk');
   }
   if (!nRgb && reconciledAmbientMetal) {
@@ -549,13 +557,46 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
       kRgb.push(clamp(Math.sqrt(Math.max(0.0, 0.5 * (mag - epsRe))), 0.0, 12.0));
     }
     source = 'gate1-reconciled-drude-metal-nk';
-  } else if (!nRgb && reconciledAmbientNonMetal) {
-    // Reconciled covalent semiconductor (e.g. Boron n=2 p^1): ignore stale 1.50 default placeholder ior
-    const rawIor = Number(elemRec?.opticalPbr?.ior);
-    const nSem = (Number.isFinite(rawIor) && rawIor > 1.65) ? clamp(rawIor, 1.65, 4.2) : 2.9;
-    nRgb = [nSem, nSem, nSem];
-    kRgb = [0.02, 0.04, 0.08];
-    source = 'gate1-reconciled-covalent-semiconductor-nk';
+  } else if (!nRgb && reconciledStaleNonMetalElement) {
+    // Reconcile stale pre-baked nonmetal/semiconductor/noble-gas atlas entries from the
+    // derived Gate 1 elements.json opticalPbr bank (zero synchronous CPU SCF stall on page load!).
+    const bankOpt = elemRec?.opticalPbr;
+    const bankIor = Number(bankOpt?.ior);
+    const hasBankColor = Array.isArray(bankOpt?.baseColorSrgb) && bankOpt.baseColorSrgb.length === 3;
+    if (NOBLE_GAS_Z.has(atomicZ)) {
+      // Closed-shell noble gases (He, Ne, Ar, Kr, Xe, Rn, Og)
+      const nGas = Number.isFinite(bankIor) && bankIor >= 1.0 && bankIor <= 1.8
+        ? bankIor
+        : clamp(Number(atlasRec?.electromagnetic?.refractiveIndex550Nm) || 1.0005, 1.0, 1.8);
+      nRgb = [nGas, nGas, nGas];
+      kRgb = [0.0, 0.0, 0.0];
+      reconciledNonmetalSrgb = hasBankColor ? bankOpt.baseColorSrgb : [0.96, 0.98, 1.0];
+      source = 'gate1-reconciled-noble-gas-vdw-nk';
+    } else if (bankOpt && bankOpt.ior != null && Number.isFinite(bankIor) && hasBankColor && bankIor >= 1.0 && bankIor <= 1.02) {
+      // Ambient dilute molecular gases (e.g. H2, O2) carrying Clausius-Mossotti gas IORs (~1.0001..1.0003)
+      const nGas = clamp(bankIor, 1.0, 1.02);
+      nRgb = [nGas, nGas, nGas];
+      kRgb = [0.0, 0.0, 0.0];
+      reconciledNonmetalSrgb = bankOpt.baseColorSrgb;
+      source = 'gate1-reconciled-molecular-gas-nk';
+    } else if (bankOpt && Number.isFinite(bankIor) && hasBankColor && bankIor > 1.02) {
+      const nHv = clamp(bankIor, 1.05, 3.5);
+      // Invert Herve-Vandamme n = sqrt(1 + (13.6/(E_g + 3.47))^2) for consistent above-gap k(lambda)
+      const derivedGapEv = Math.max(0.2, 13.6 / Math.sqrt(Math.max(1e-4, nHv * nHv - 1)) - 3.47);
+      reconciledNonmetalGapEv = derivedGapEv;
+      nRgb = [nHv, nHv, nHv];
+      kRgb = RGB_ENERGIES_EV.map((ev) => (
+        ev > derivedGapEv ? clamp(0.08 * Math.sqrt(ev - derivedGapEv) * (ev - derivedGapEv), 0.0, 0.85) : 0.0
+      ));
+      reconciledNonmetalSrgb = bankOpt.baseColorSrgb;
+      source = 'gate1-reconciled-nonmetal-harrison-nk';
+    } else if (atlasRec?.electromagnetic) {
+      const nAtlas = clamp(Number(atlasRec.electromagnetic.refractiveIndex550Nm) || 1.15, 1.05, 1.8);
+      nRgb = [nAtlas, nAtlas, nAtlas];
+      kRgb = [0.0, 0.0, 0.0];
+      reconciledNonmetalSrgb = [0.96, 0.98, 1.0];
+      source = 'gate1-reconciled-nonmetal-atlas-nk';
+    }
   }
 
   const n550 = Number(em?.refractiveIndex550Nm ?? elemRec?.opticalPbr?.ior ?? 1.48);
@@ -575,10 +616,12 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
 
   // 2. Continuous physical metallicity from optical extinction k(550 nm), band gap E_g, DC conductivity, & Gate 1 isMetal!
   const kMid = kRgb[1];
-  const bandGapEv = Number(em?.bandGapEv ?? (!bundleConflictsWithTarget ? bundle?.bulk?.bandGapEv : undefined));
+  const bandGapEv = reconciledNonmetalGapEv != null
+    ? reconciledNonmetalGapEv
+    : Number(em?.bandGapEv ?? (!bundleConflictsWithTarget ? bundle?.bulk?.bandGapEv : undefined));
   const sigmaDc = Number(em?.dcConductivitySPerM ?? em?.electricalConductivitySPerM);
   let metallic;
-  if (reconciledAmbientNonMetal) {
+  if (reconciledStaleNonMetalElement || (em?.isMetal === false && !reconciledAmbientMetal)) {
     metallic = 0.0;
   } else if (kMid > 0.08 || Number.isFinite(bandGapEv) || Number.isFinite(sigmaDc) || typeof em?.isMetal === 'boolean') {
     const kMetal = clamp01((kMid - 0.12) / 1.15);
@@ -598,8 +641,8 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   }
 
   // 3. Physical base albedo sRGB & exact complex normal-incidence Fresnel F0_rgb!
-  const rawSrgb = reconciledAmbientNonMetal
-    ? [0.24, 0.25, 0.28]
+  const rawSrgb = reconciledNonmetalSrgb
+    ? reconciledNonmetalSrgb
     : ((Array.isArray(em?.opticalSrgb) && em.opticalSrgb.length === 3)
       ? em.opticalSrgb
       : (Array.isArray(elemRec?.opticalPbr?.baseColorSrgb) && elemRec.opticalPbr.baseColorSrgb.length === 3

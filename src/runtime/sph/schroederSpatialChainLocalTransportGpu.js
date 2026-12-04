@@ -44,10 +44,13 @@ function releasePooledLocalTransportRuntime(device, fineFieldCapacity, runtime, 
     byCap.set(fineFieldCapacity, bucket);
   }
   const bucketLimit = (typeof globalThis.GPUDevice === 'function' && keyDevice instanceof globalThis.GPUDevice) ? 8 : 4;
+  if (bucket.includes(runtime)) {
+    return true;
+  }
   if (bucket.length < bucketLimit) {
     bucket.push(runtime);
-  } else {
-    runtime.destroy();
+  } else if (runtime.destroy() === false) {
+    return false;
   }
   while (byCap.size > LOCAL_TRANSPORT_POOL_MAX_CAPACITIES) {
     const oldestCap = byCap.keys().next().value;
@@ -71,6 +74,53 @@ export function resolveSchroederChainLocalTransport(handle, device, transaction,
   return handle;
 }
 
+export async function retireLocalTransportRecords(records, {
+  device,
+  submitted = false,
+  poolRuntimes = false,
+  fence
+} = {}) {
+  let firstError = null;
+  for (const record of records) {
+    if (record.retired) continue;
+    let healthy = true;
+    try {
+      if (record.proposal && !record.proposal.released) {
+        if (submitted) await record.runtime.releaseExecutionAfter(record.proposal, fence);
+        else record.runtime.releaseExecution(record.proposal, { discardedEncoder: true });
+      }
+    } catch (err) {
+      healthy = false;
+      record.poisoned = true;
+      firstError ??= err;
+    }
+    if (!healthy) {
+      continue;
+    }
+    if (record.proposal && !record.proposal.released) {
+      record.poisoned = true;
+      firstError ??= new Error('Local transport proposal remained live after release');
+      continue;
+    }
+    try {
+      const released = releasePooledLocalTransportRuntime(device, record.fineFieldCapacity, record.runtime, {
+        destroy: Boolean(record.poisoned) || !submitted || poolRuntimes !== true
+      });
+      if (released !== false) {
+        record.retired = true;
+      } else {
+        record.poisoned = true;
+        firstError ??= new Error('Local transport runtime refused destruction while arena remained live');
+      }
+    } catch (err) {
+      record.poisoned = true;
+      firstError ??= err;
+    }
+  }
+  if (firstError) throw firstError;
+  return true;
+}
+
 // Native S9-C heads describe co-located native fields only. They do not claim
 // inherited/composite interface or reflux authority. The composite owner keeps
 // these original topology producers alive through all native consumers.
@@ -87,21 +137,7 @@ export async function prepareSchroederChainLocalTransport(device, transaction, e
     if (!fence?.then) throw new TypeError('Native topology retirement requires its consumer fence');
     await fence;
     owner.retired = true;
-    for (const record of records) {
-      let healthy = true;
-      try {
-        if (record.proposal && !record.proposal.released) {
-          if (submitted) await record.runtime.releaseExecutionAfter(record.proposal, fence);
-          else record.runtime.releaseExecution(record.proposal, { discardedEncoder: true });
-        }
-      } catch (err) {
-        healthy = false;
-        try { record.runtime.destroy(); } catch {}
-        throw err;
-      }
-      releasePooledLocalTransportRuntime(device, record.fineFieldCapacity, record.runtime, { destroy: !healthy || !submitted || poolRuntimes !== true });
-    }
-    return true;
+    return retireLocalTransportRecords(records, { device, submitted, poolRuntimes, fence });
   };
   try {
     for (const [index, view] of chain.mechanicsLevelViews.entries()) {

@@ -1,4 +1,4 @@
-import { computeBufferBinding, createCachedExplicitComputePipeline } from '../webgpuComputeLayout.js';
+import { computeBufferBinding, createCachedExplicitBindGroup, createCachedExplicitComputePipeline } from '../webgpuComputeLayout.js';
 import { resolveSolventIor } from '../material/materialPbrOpticsBridge.js';
 
 // G2 integer ledger, Phase 6 optics (plan/todo/g2-integer-ledger-proposal.md):
@@ -116,8 +116,11 @@ export function encodeSphLedgerParcelOpticsWebGpu({ device, encoder, parcels, fi
   f.set([fieldPadding, refEdgeM, SPH_LEDGER_PARCEL_OPTICS.wavelengthM, effIor], 4);
   f.set([SPH_LEDGER_PARCEL_OPTICS.asymmetry, gasCellM, 0, 0], 8);
   device.queue.writeBuffer(params, 0, words);
-  const bindGroup = device.createBindGroup({ layout: pipeline.bindGroupLayout,
-    entries: [params, parcels.paramsBuffer, fieldRowsBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+  const bindGroup = createCachedExplicitBindGroup(device, {
+    label: 'ulg-ledger-parcel-optics-bind-group',
+    layout: pipeline.bindGroupLayout,
+    entries: [params, parcels.paramsBuffer, fieldRowsBuffer].map((buffer, binding) => ({ binding, resource: { buffer } }))
+  });
   const pass = encoder.beginComputePass({ label: 'ulg-ledger-parcel-optics' });
   pass.setPipeline(pipeline.pipeline); pass.setBindGroup(0, bindGroup);
   pass.dispatchWorkgroups(Math.ceil(resolution ** 3 / 64)); pass.end();

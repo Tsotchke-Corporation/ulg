@@ -159,17 +159,18 @@ fn project_exact_history_p2g(@builtin(global_invocation_id) id:vec3<u32>){
 `;
   const stages = ['prepare_exact_history_p2g', 'calculate_exact_history_p2g', 'project_exact_history_p2g'];
   const key = `${gasViews ? 'gas' : mechanicsViews ? 'mechanics' : 'p2g'}:${l.massWordCount}:${l.format.quantumExponent}:${l.rationalWordCount}:${l.rowWords}`;
-  const pipelines = [];
-  for (const entryPoint of stages) {
-    source.validate();
-    const pipeline = await prewarmCachedExplicitComputePipeline(device, { label: entryPoint,
+  source.validate();
+  const pipelines = await Promise.all(stages.map((entryPoint) =>
+    prewarmCachedExplicitComputePipeline(device, { label: entryPoint,
       cacheKey: `ulg-exact-history-views-v5:${key}`, code, entryPoint,
       bindings: ['read-only-storage','read-only-storage','storage','storage','storage','uniform','uniform',
         ...(entryPoint === stages[0] ? ['storage', ...(mechanicsViews ? ['storage'] : [])] : [])]
-        .map((type, binding) => computeBufferBinding(binding, type)) });
-    if (!pipeline.pipeline) throw pipeline.error ?? new Error(`Exact history pipeline unavailable: ${entryPoint}`);
-    source.validate(); pipelines.push(pipeline);
-  }
+        .map((type, binding) => computeBufferBinding(binding, type)) })));
+  source.validate();
+  stages.forEach((entryPoint, index) => {
+    const pipeline = pipelines[index];
+    if (!pipeline?.pipeline) throw pipeline?.error ?? new Error(`Exact history pipeline unavailable: ${entryPoint}`);
+  });
   const group = (pipeline, instruction) => createCachedExplicitBindGroup(device, { layout: pipeline.bindGroupLayout, entries: [
     { binding: 0, resource: { buffer: source.buffer } },
     { binding: 1, resource: { buffer: count.controlBuffer, offset: count.controlOffsetBytes, size: 64 } },

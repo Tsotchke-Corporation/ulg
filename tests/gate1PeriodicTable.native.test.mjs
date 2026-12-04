@@ -51,6 +51,7 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
 
       const probeZs = [1, 2, 5, 6, 10, 11, 12, 14, 18, 26, 29, 46, 64, 79, 80, 92, 118];
       const rows = [];
+      let liveSiBundle = null;
       for (const Z of probeZs) {
         const res = await deriveElementBundleWebGpu(device, Z, {
           runNuclearGpuVolume: Z === 26 || Z === 92, // prove GPU nuclear volume & chart on Fe & U
@@ -60,6 +61,7 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
           nuclearVolDim: 16,
           blochGridN: 16
         });
+        if (Z === 14) liveSiBundle = res.bundle;
         const val = validateMaterialPropertyBundle(res.bundle);
         rows.push({
           Z,
@@ -87,13 +89,53 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
           mdPressureGPa: res.bundle.thermodynamic.mdPressureGPa,
           mdMsdA2: res.bundle.thermodynamic.mdMsdA2,
           opticalSrgb: res.bundle.electromagnetic.opticalSrgb,
+          maxSpectralAbsorptionPerM: Array.isArray(res.bundle.electromagnetic.spectralAbsorptionPerM)
+            ? Math.max(...res.bundle.electromagnetic.spectralAbsorptionPerM)
+            : 0,
           oscillatorSource: res.bundle.electromagnetic.oscillatorSource,
           blochPeak: res.visualData.bulk.blochDensity3d ? Math.max(...res.visualData.bulk.blochDensity3d) : 0,
           g7: res.g7Advisory
         });
       }
+      // Verify live Gate 1 semiconductor bundles (Si, B) pass through materialPbrOpticsBridge as
+      // dielectrics (metallic === 0, physical k < 2.0) AND live compound Fe2O3 gets non-zero
+      // spectralAbsorptionPerM (not [0..0] / white [1,1,1]).
+      const { resolveElementPbrOptics, derivePbrOpticsFromMaterialBundle } = await import('/src/runtime/material/materialPbrOpticsBridge.js');
+      const { deriveCompoundBundleWebGpu } = await import('/src/runtime/material/recursiveCompoundPipeline.js');
+      const liveSiPbr = resolveElementPbrOptics(14, { surfaceFinish: 'crystal', bundle: liveSiBundle });
+      const liveFe2o3Res = await deriveCompoundBundleWebGpu(device, 'Fe2O3', { runLiveMd: false });
+      const liveFe2o3Pbr = derivePbrOpticsFromMaterialBundle(liveFe2o3Res.bundle, { surfaceFinish: 'crystal' });
+      const liveNonmetalSeamCheck = {
+        siMetallic: liveSiPbr.metallic,
+        siKRgb: [...liveSiPbr.kRgb],
+        fe2o3BandGapEv: liveFe2o3Res.bundle.electromagnetic.bandGapEv,
+        fe2o3MaxAbsPerM: Array.isArray(liveFe2o3Res.bundle.electromagnetic.spectralAbsorptionPerM)
+          ? Math.max(...liveFe2o3Res.bundle.electromagnetic.spectralAbsorptionPerM)
+          : 0,
+        fe2o3Srgb: [...liveFe2o3Res.bundle.electromagnetic.opticalSrgb],
+        fe2o3Metallic: liveFe2o3Pbr.metallic
+      };
+
+      // Verify MaterialResolverPipeline WebGPU nonmetal path preserves Group-17 Iodine violet-purple
+      // and never mutates the shared cached elementMaterialClosure object in place.
+      const { createMaterialResolverPipeline } = await import('/src/runtime/material/materialResolverPipeline.js');
+      const { elementMaterialClosure } = await import('/src/runtime/material/elementClosures.js');
+      const cachedIodineBefore = elementMaterialClosure(53, { gridPointsN: 420 });
+      const cachedPropsRefBefore = cachedIodineBefore.properties;
+      const cachedRgbBefore = [...cachedIodineBefore.properties.intrinsicColorSrgb];
+      const pipeline = createMaterialResolverPipeline({ device });
+      const resolvedIodine = await pipeline.resolveElement(53, { gridPointsN: 420, includeClosure: true });
+      const iodinePipelineCheck = {
+        backend: resolvedIodine.derivedBackend,
+        mutatedCachedPropsRef: cachedIodineBefore.properties !== cachedPropsRefBefore,
+        cachedHasWebgpuDerived: Boolean(cachedIodineBefore.properties.webgpuDerived),
+        resolvedHasWebgpuDerived: Boolean(resolvedIodine.closure?.properties?.webgpuDerived),
+        resolvedRgb: resolvedIodine.closure?.properties?.intrinsicColorSrgb ?? null,
+        resolvedOpticalRgb: resolvedIodine.closure?.properties?.opticalColorSrgb ?? null,
+        cachedRgbBefore
+      };
       device.destroy();
-      return { status: 'ok', gpuErrors, rows };
+      return { status: 'ok', gpuErrors, rows, iodinePipelineCheck, liveNonmetalSeamCheck };
     });
     await ctx.close();
 
@@ -130,6 +172,26 @@ test('Gate 1 native Vulkan proof: complete 5-domain WebGPU Periodic Table engine
     assert.equal(byZ[79].crystal, 'fcc', 'Au selects fcc crystal');
     assert.equal(byZ[64].crystal, 'hcp', 'Gd selects hcp crystal');
     assert.ok(byZ[14].bandGapEv > 0.4, `Si band gap=${byZ[14].bandGapEv}`);
+    assert.ok(byZ[14].maxSpectralAbsorptionPerM > 1e5 && byZ[14].maxSpectralAbsorptionPerM < 1e8,
+      `Si spectralAbsorptionPerM must be physical solid scale (1e5..1e8 m^-1), got ${byZ[14].maxSpectralAbsorptionPerM}`);
+    assert.ok(byZ[5].maxSpectralAbsorptionPerM > 1e5 && byZ[5].maxSpectralAbsorptionPerM < 1e8,
+      `B spectralAbsorptionPerM must be physical solid scale (1e5..1e8 m^-1), got ${byZ[5].maxSpectralAbsorptionPerM}`);
+    assert.equal(out.liveNonmetalSeamCheck.siMetallic, 0,
+      `Live Gate 1 Si bundle passed to resolveElementPbrOptics must stay metallic=0, got ${JSON.stringify(out.liveNonmetalSeamCheck)}`);
+    assert.ok(out.liveNonmetalSeamCheck.siKRgb[1] > 0.05 && out.liveNonmetalSeamCheck.siKRgb[1] < 2.0,
+      `Live Gate 1 Si kRgb[1] must be physical semiconductor extinction (< 2.0), got ${JSON.stringify(out.liveNonmetalSeamCheck.siKRgb)}`);
+    assert.ok(out.liveNonmetalSeamCheck.fe2o3MaxAbsPerM > 1e5 && out.liveNonmetalSeamCheck.fe2o3MaxAbsPerM < 1e8,
+      `Live Gate 2 Fe2O3 compound must derive non-zero spectralAbsorptionPerM (1e5..1e8 m^-1), got ${JSON.stringify(out.liveNonmetalSeamCheck)}`);
+    assert.equal(out.liveNonmetalSeamCheck.fe2o3Metallic, 0,
+      `Live Gate 2 Fe2O3 semiconductor must stay metallic=0 in PBR bridge, got ${JSON.stringify(out.liveNonmetalSeamCheck)}`);
+    assert.ok(out.liveNonmetalSeamCheck.fe2o3Srgb[2] < 0.9,
+      `Live Gate 2 Fe2O3 compound must absorb blue/shortwave (not flat white [1,1,1]), got ${JSON.stringify(out.liveNonmetalSeamCheck.fe2o3Srgb)}`);
+    assert.equal(out.iodinePipelineCheck.backend, 'hybrid-webgpu-atomic-optical-cpu-bulk', 'resolveElement(53) must execute real WebGPU atomic+optical path');
+    assert.equal(out.iodinePipelineCheck.mutatedCachedPropsRef, false, 'resolveElement must not mutate shared cached elementMaterialClosure.properties');
+    assert.equal(out.iodinePipelineCheck.cachedHasWebgpuDerived, false, 'shared cached elementMaterialClosure must not be polluted with webgpuDerived');
+    assert.equal(out.iodinePipelineCheck.resolvedHasWebgpuDerived, true, 'resolved closure copy must carry webgpuDerived');
+    assert.equal(out.iodinePipelineCheck.resolvedOpticalRgb, null, 'nonmetal GPU optical resolver must not clobber Group-17 Iodine opticalColorSrgb');
+    assert.deepEqual(out.iodinePipelineCheck.resolvedRgb, out.iodinePipelineCheck.cachedRgbBefore, 'resolved Iodine must keep Group-17 violet-purple intrinsicColorSrgb');
     assert.equal(byZ[26].magPhase, 'ferromagnetic', 'Fe must be emergent ferromagnetic');
     assert.equal(byZ[64].magPhase, 'ferromagnetic', 'Gd must be emergent ferromagnetic');
     assert.equal(byZ[29].isMetal, true, 'Cu must be metallic');

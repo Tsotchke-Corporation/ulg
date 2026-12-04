@@ -1,4 +1,4 @@
-import { flushWorkerQueueSubmitBurst } from '../webgpuComputeLayout.js';
+import { flushWorkerQueueSubmitBurst, isWorkerQueueSubmitBurstOpen } from '../webgpuComputeLayout.js';
 import { normalizeSchroederChainSubcyclePlan } from './schroederSpatialChainSubcycling.js';
 
 // The existing resident sequence/ComputeManager owns scheduling and admission.
@@ -199,6 +199,10 @@ export async function runSchroederSpatialChainResidentBatchWebGpu({ stepCount, .
           mlsMpmParticleUpload: args.mlsMpmParticleUpload
         }
       };
+      const hasBorrowedInitialSpatialEpoch = Boolean(
+        isFirstAttempt && args.prebuiltInitialSpatialEpoch
+      );
+      const rollingRetireIndex = hasBorrowedInitialSpatialEpoch ? 1 : 0;
       for (let index = 0; index < effectiveStepCount; index++) {
         const next = await runSchroederSpatialChainStepWebGpu({
           ...args, mechanicsLevels, classificationPolicy, forceInputs: attemptForceInputs, mechanicsOptions,
@@ -206,10 +210,11 @@ export async function runSchroederSpatialChainResidentBatchWebGpu({ stepCount, .
           sphParticleState: current.sphParticleState,
           mlsMpmParticleState: current.mlsMpmParticleState,
           sourceFamilyConsumerLease: index === 0 ? args.sourceFamilyConsumerLease ?? null : null,
-          prebuiltSpatialEpoch: isFirstAttempt && index === 0 ? args.prebuiltInitialSpatialEpoch ?? null : null,
+          prebuiltSpatialEpoch: hasBorrowedInitialSpatialEpoch && index === 0 ? args.prebuiltInitialSpatialEpoch : null,
           spatialEpochLaneId,
           spatialEpochDirectArenaCount,
           allowClockSegmentReset: index === 0 && allowAdaptiveDtRefinement,
+          queueOrderedImmediateStageRetirement: true,
           device,
           closureOptions: isFirstAttempt && index === 0
             ? closureOptions
@@ -217,6 +222,24 @@ export async function runSchroederSpatialChainResidentBatchWebGpu({ stepCount, .
           retainForPublication: index === effectiveStepCount - 1
         });
         privateSteps.push(next);
+        // Rolling ping-pong step retirement: once step `index` has submitted
+        // all same-queue GPU reads of its immediate private predecessor `prev`,
+        // release `next`'s predecessor borrow pin and return `prev`'s pooled
+        // transient buffers to the device pool right away (keeping step 0
+        // intact when it borrowed the caller's prebuiltInitialSpatialEpoch so
+        // its gas-pressure consumer never waits on the outer epoch fence,
+        // keeping `privateRootSource` pinned on `args.sphParticleUpload`, and
+        // skipping mid-burst retirement whenever `prev` carries burst-deferred
+        // confirmed cleanups so an open submit burst can never deadlock).
+        const prevIndex = privateSteps.length - 2;
+        if (prevIndex >= rollingRetireIndex) {
+          const prev = privateSteps[prevIndex];
+          if (!isWorkerQueueSubmitBurstOpen(device) || prev.canRetireQueueOrderedInsideBurst?.() === true) {
+            await next.releaseImmediatePredecessor?.();
+            await prev.retire(Promise.resolve(true), { queueOrdered: true });
+            privateSteps.splice(prevIndex, 1);
+          }
+        }
         current = next;
       }
       publication = await publishSchroederSpatialChainBatchWebGpu({

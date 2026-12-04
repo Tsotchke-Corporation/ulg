@@ -3,11 +3,18 @@ import test from 'node:test';
 
 import {
   SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_PROJECTION_VARIANTS,
+  SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
   enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors,
   schroederSpatialMechanicalPipelineDescriptors
 } from '../src/runtime/sph/schroederSpatialMechanicalProposalsGpu.js';
+import {
+  resolveSchroederSpatialMechanicalSolverBudget
+} from '../src/runtime/sph/schroederSpatialMechanicalProposalsContracts.js';
 import {
   enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors,
   schroederSpatialReactionDiscoveryPipelineDescriptors
@@ -477,4 +484,102 @@ test('worker lane-admission hook reports an empty enumeration as a skip', async 
   );
   assert.equal(summary.requestedCount, 0);
   assert.equal(summary.firedCount, 0);
+});
+
+test('worker lane prewarm hits live Studio j16.p16 / j4.p16.pj2 budgets and all exact-ledger/residual/closure runtime variants with 0 sync compiles', async () => {
+  const descriptors = enumerateWorkerSchroederLanePrewarmPipelineDescriptors();
+  const keys = new Set(descriptors.map((descriptor) => descriptor.cacheKey));
+  const studioFineSuffix = `.${SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET.cacheKey}`;
+  const studioCoarseSuffix = `.${SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET.cacheKey}`;
+  assert.ok([...keys].some((key) => key.endsWith(studioFineSuffix)), 'Studio fine j16.p16 prewarmed');
+  assert.ok([...keys].some((key) => key.endsWith(studioCoarseSuffix)), 'Studio coarse j4.p16.pj2 prewarmed');
+  for (const requiredKey of [
+    'ulg-exact-reaction-ledger-reconcile_reaction_pairs.v3-residual',
+    'ulg-exact-reaction-ledger-prepare.v2',
+    'ulg-exact-reaction-ledger-projection.v1',
+    'ulg-exact-phase-ledger-reconcile_phase_ledger.v1',
+    'ulg-reaction-residual-v1-retain_residual',
+    'ulg-residual-history-v2-scatter',
+    'ulg-residual-inventory-v2-true',
+    'ulg-exact-finite-wall-reduce-v1',
+    'ulg-exact-finite-wall-update-v1',
+    'ulg-chain-inventory-v4-history-true-true-true-true',
+    'ulg-chain-inventory-v4-history-false-true-true-true',
+    'ulg-chain-inventory-history-compare-v1',
+    'ulg-chain-history-v2-check-false-false-false',
+    'ulg-chain-history-v2-check-true-true-true',
+    'ulg-chain-history-v2-restore_count-true-true-true',
+    'ulg-chain-closure-v6-refinement-parcels-v1',
+    'ulg-chain-closure-v6-refinement-finite-walls-v1',
+    'ulg-chain-closure-v6-refinement-reaction-lineage-v1'
+  ]) {
+    assert.ok(keys.has(requiredKey), `missing prewarm cacheKey: ${requiredKey}`);
+  }
+  const device = fakeDevice();
+  const summary = await prewarmWorkerSchroederLaneComputePipelines(device);
+  assert.equal(summary.failedCount, 0);
+
+  // Non-tautological runtime-path verification: construct exact runtime descriptors
+  // for Studio L0 (j16.p16), coarse Studio L1/L2 (j4.p16.pj2), fine/coarse batch
+  // (j16.p1024, j4.p1024.pj2), and fine/coarse interactive (j16.p512, j4.p512.pj2)
+  // across BOTH aggregate & flat projection modes AND BOTH live directory ABIs (v1 & v2),
+  // confirming 100% cache hit (0 sync compiles).
+  const runtimeBudgets = [
+    resolveSchroederSpatialMechanicalSolverBudget({ jacobiIterations: 16, cleanupPassBudget: 16 }),
+    resolveSchroederSpatialMechanicalSolverBudget({ jacobiIterations: 4, cleanupPassBudget: 16, parallelJacobiCleanupRounds: 2 }),
+    SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET
+  ];
+  const collectTableDescriptors = (value, out = []) => {
+    if (!value || typeof value !== 'object') return out;
+    if (typeof value.cacheKey === 'string' && typeof value.entryPoint === 'string') {
+      out.push(value);
+      return out;
+    }
+    for (const nested of Object.values(value)) {
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        collectTableDescriptors(nested, out);
+      }
+    }
+    return out;
+  };
+  for (const solverBudget of runtimeBudgets) {
+    for (const mechanicalProjectionVariant of ['aggregate', 'flat']) {
+      for (const directoryAbiVersion of [1, 2]) {
+        const runtimeTable = schroederSpatialMechanicalPipelineDescriptors({
+          solverBudget,
+          mechanicalProjectionVariant,
+          directoryAbiVersion,
+          diagnosticTrace: false
+        });
+        for (const runtimeDescriptor of collectTableDescriptors(runtimeTable)) {
+          const hit = createCachedExplicitComputePipeline(device, runtimeDescriptor);
+          assert.equal(hit.cacheStatus, 'pipeline-cache-hit',
+            `runtime descriptor ${runtimeDescriptor.cacheKey} (ABI v${directoryAbiVersion}) must hit prewarmed cache`);
+        }
+      }
+    }
+  }
+  assert.equal(device.counters.sync, 0, 'runtime mechanical descriptors (ABI v1 & v2, all 6 canonical budgets) must trigger zero sync compiles');
+
+  // Verify every ABI v2 build shader references only valid SchroederSpatialExactNearExpectationV2 fields (catches v1/v2 struct drift).
+  for (const variant of ['aggregate', 'flat', 'active-rank']) {
+    const v2Table = schroederSpatialMechanicalPipelineDescriptors({
+      solverBudget: SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
+      mechanicalProjectionVariant: variant,
+      directoryAbiVersion: 2,
+      diagnosticTrace: false
+    });
+    const code = v2Table.reduction.code;
+    const structMatch = code.match(/struct SchroederSpatialExactNearExpectationV2 \{([\s\S]*?)\};/);
+    assert.ok(structMatch, `ABI v2 ${variant} WGSL must declare SchroederSpatialExactNearExpectationV2`);
+    const v2Fields = new Set([...structMatch[1].matchAll(/^\s*(\w+)\s*:/gm)].map((m) => m[1]));
+    for (const [, field] of code.matchAll(/spatial_expectation\.(\w+)/g)) {
+      assert.ok(v2Fields.has(field), `ABI v2 ${variant} WGSL references unknown field spatial_expectation.${field}`);
+    }
+  }
 });

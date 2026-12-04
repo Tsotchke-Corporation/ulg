@@ -4,6 +4,7 @@ import {
 } from '../../../ulg-gpu-abi/src/index.js';
 import {
   computeBufferBinding,
+  createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
   deferSubmittedWorkCleanup
 } from '../webgpuComputeLayout.js';
@@ -1499,7 +1500,8 @@ export async function buildSphRenderFieldSourceLocalWebGpu(options = {}) {
       computeBufferBinding(7, 'uniform')
     ]
   });
-  const splatBindGroup = device.createBindGroup({
+  const splatBindGroup = createCachedExplicitBindGroup(device, {
+    label: 'ulg-sph-render-field-source-local-shadow-splat-bg',
     layout: splatPipelineState.bindGroupLayout,
     entries: [
       { binding: 0, resource: { buffer: sourceRowsBuffer } },
@@ -1526,7 +1528,8 @@ export async function buildSphRenderFieldSourceLocalWebGpu(options = {}) {
       computeBufferBinding(5, 'uniform')
     ]
   });
-  const resolveBindGroup = device.createBindGroup({
+  const resolveBindGroup = createCachedExplicitBindGroup(device, {
+    label: 'ulg-sph-render-field-source-local-shadow-resolve-bg',
     layout: resolvePipelineState.bindGroupLayout,
     entries: [
       { binding: 0, resource: { buffer: surfaceBuffer } },
@@ -1548,7 +1551,8 @@ export async function buildSphRenderFieldSourceLocalWebGpu(options = {}) {
     Math.max(1, Math.ceil(Math.max(1, surfaceTable.maxFieldCellCount) / 64)),
     Math.max(1, surfaceTable.surfaceCount)
   ];
-  const splatBindGroupForParams = (phaseParamsBuffer) => device.createBindGroup({
+  const splatBindGroupForParams = (phaseParamsBuffer) => createCachedExplicitBindGroup(device, {
+    label: 'ulg-sph-render-field-source-local-shadow-splat-phase-bg',
     layout: splatPipelineState.bindGroupLayout,
     entries: [
       { binding: 0, resource: { buffer: sourceRowsBuffer } },
@@ -1633,7 +1637,8 @@ export async function buildSphRenderFieldSourceLocalWebGpu(options = {}) {
         computeBufferBinding(6, 'uniform')
       ]
     });
-    const productBindGroup = device.createBindGroup({
+    const productBindGroup = createCachedExplicitBindGroup(device, {
+      label: 'ulg-sph-render-field-source-local-product-splat-bg',
       layout: productPipelineState.bindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: productSourceBuffer } },

@@ -11,6 +11,7 @@ import {
 import {
   acquireQueueOrderedPooledBuffer,
   computeBufferBinding,
+  createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
   deferSubmittedWorkCleanup,
   registerQueueOrderedPooledBufferReturn,
@@ -3718,7 +3719,10 @@ export async function buildWebGpuMarchingCubesExtensionSurfaceRowsWebGpu({
     });
   } else {
     const { pipeline, bindGroupLayout } = translationPipeline;
-    bindGroup = device.createBindGroup({
+    bindGroup = createCachedExplicitBindGroup(device, {
+      label: directCompactPositionDraw
+        ? 'ulg-sph-extension-surface-translation-compact-bg'
+        : 'ulg-sph-extension-surface-translation-bg',
       layout: bindGroupLayout,
       entries: directCompactPositionDraw
         ? [

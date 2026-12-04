@@ -749,6 +749,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
           mode: OPTICAL_RESOLVER_MODE_BAND_GAP,
           electronicGapEv: Math.max(0.25, bandGapEv),
           refractiveIndex: opticalRefractiveIndex550,
+          densityCrossSectionPerM: 7.2973525693e-3 * Math.cbrt(Math.max(1e24, formulaNumDensityM3)),
           pathLengthM: 0.2
         };
     const batch = await resolveOpticalBatchWebGpu(device, [req]);
@@ -964,7 +965,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       spectralWavelengthsNm: optics?.spectralSamples?.map((s) => s.wavelengthNm) ?? null,
       spectralReflectance: optics?.spectralSamples?.map((s) => s.reflectance ?? 0) ?? null,
       spectralNRe: optics?.spectralSamples?.map((s) => s.nRe ?? derivedIor550) ?? null,
-      spectralAbsorptionPerM: optics?.spectralSamples?.map((s) => s.absorptionPerM ?? 0) ?? null
+      spectralAbsorptionPerM: optics?.spectralSamples?.map((s) => s.absorptionCoefficientPerM ?? s.absorptionPerM ?? 0) ?? null
     },
     mechanical: {
       crystalStructure,

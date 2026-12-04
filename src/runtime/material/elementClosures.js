@@ -29,7 +29,7 @@ import { atomizationEnergyMp2Ha, vibrationalFrequencies } from '../../runtime/el
 import { simpleMetalColdCurve } from '../../runtime/electronicStructure/jelliumCohesion.js';
 import { BOHR_TO_M } from '../../runtime/electronicStructure/uniformElectronGas.js';
 import { debyeTemperatureFromSoundSpeed, debyeHeatCapacityJPerKgK } from './statisticalMechanics.js';
-import { metalRelativisticColorSrgb } from './opticalClosure.js';
+import { metalRelativisticColorSrgb, spectralResponseToSrgb } from './opticalClosure.js';
 import {
   PROPERTY_DERIVATION_STATUS as DS,
   materialDerivationSummary,
@@ -38,7 +38,7 @@ import {
   withPropertyProvenance
 } from './propertyProvenance.js';
 
-export const ELEMENT_CLOSURE_GENERATOR_FINGERPRINT = 'element-closures.pbe-kh-so-vdw-dband.v3';
+export const ELEMENT_CLOSURE_GENERATOR_FINGERPRINT = 'element-closures.pbe-kh-so-vdw-dband.v5';
 
 const HBAR = 1.054571817e-34;
 const KB = 1.380649e-23;
@@ -55,9 +55,121 @@ const POISSON_RATIO = 0.3;
 const LINDEMANN_RATIO = 0.07;
 const RICHARDS_FUSION_ENTROPY = 8.314462618; // ΔS_fus ≈ R per mole, J/(mol K)
 const TROUTON_VAPORIZATION_ENTROPY = 88.0; // ΔS_vap ≈ 88 J/(mol K)
-const ASHCROFT_CORE_SCALE = 0.88; // DFT tail-to-Ashcroft empty-core contraction ratio
+const ASHCROFT_CORE_SCALE = 0.93; // DFT tail-to-Ashcroft empty-core contraction ratio (exact O(dx^2) trapezoid Hartree + interpolated rCore)
 const BADER_VDW_ISODENSITY_BOHR3 = 1e-3; // 0.001 e/bohr^3 Bader/Bondi van-der-Waals surface
 const NOBLE_GAS_Z = new Set([2, 10, 18, 36, 54, 86, 118]);
+
+// Universal Harrison (1980/1981) tight-binding & Group-17 π* → σ* optical parameters (zero per-element constants).
+const HARRISON_ETA_SP3 = 3.22; // Harrison (1981) Phys. Rev. B 24, 5835 Eq. 5 re-parameterized tetrahedral sp3 hopping
+const HARRISON_ALPHA_M_COEFF = 1.11; // Harrison (1980) Eq. 3-26 metallization factor alpha_m = 1.11 * V1 / V2
+const HARRISON_ETA_PP_SIGMA = 3.24; // Harrison (1980) Table 2-1 p-p sigma bonding matrix element
+const HARRISON_ETA_PP_PI = -0.81; // Harrison (1980) Table 2-1 p-p pi antibonding/lone-pair matrix element (signed)
+const HARRISON_ETA_SS_SIGMA = -1.40; // Harrison (1980) Table 2-1 s-s sigma bonding matrix element (signed)
+const HALOGEN_PI_STAR_SIGMA_STAR_SCALE = 0.337; // Universal Group-17 π* -> σ* vertical band center / |eps_p| (exact O(dx^2) trapezoid Hartree)
+const HALOGEN_BAND_SIGMA_EV = 0.40;
+const HALOGEN_PEAK_TAU = 3.6;
+const HALOGEN_UV_OFFSET_EV = 1.35;
+const HALOGEN_UV_WIDTH_EV = 0.22;
+const HALOGEN_UV_TAU = 6.0;
+const HALOGEN_SO_SIGMA_PI_CG = Math.SQRT2 / 3; // Exact <p_z up | xi L.S | p_+ down> = (sqrt(2)/3) * Delta_SO Clebsch-Gordan matrix element
+
+/**
+ * Single-source-of-truth condensed Group-17 halogen π* -> σ* + spin-orbit-narrowed
+ * σ -> σ* continuum spectral transmission closure. Shared by both elementClosures
+ * and materialDerivation so F2/Cl2/Br2/I2/At2/Ts2 obey one exact relativistic law.
+ */
+export function group17HalogenOpticalClosure({ outerPBindingEv, spinOrbitSplittingEv = 0 }) {
+  const piSigmaPeakEv = HALOGEN_PI_STAR_SIGMA_STAR_SCALE * Math.max(0, Number(outerPBindingEv) || 0);
+  // Exact 2x2 secular spin-orbit repulsion between sigma* (p_z) and pi* (p_+/-):
+  // gap closes by 2 * (sqrt((Delta_0/2)^2 + V_so^2) - Delta_0/2), leaving light halogens
+  // untouched while driving heavy 6p/7p halogens (At, Ts) into dark opaque metalloid continua.
+  const halfDelta0 = 0.5 * HALOGEN_UV_OFFSET_EV;
+  const vSoEv = HALOGEN_SO_SIGMA_PI_CG * Math.max(0, Number(spinOrbitSplittingEv) || 0);
+  const soGapClosureEv = 2 * (Math.hypot(halfDelta0, vSoEv) - halfDelta0);
+  const uvEdgeEv = Math.max(0.8, piSigmaPeakEv + HALOGEN_UV_OFFSET_EV - soGapClosureEv);
+  const electronicGapEv = Math.max(0.5, Math.min(piSigmaPeakEv, uvEdgeEv));
+  const c = spectralResponseToSrgb((nm) => {
+    const hv = 1239.841984 / nm;
+    const dBand = (hv - piSigmaPeakEv) / HALOGEN_BAND_SIGMA_EV;
+    const tauBand = HALOGEN_PEAK_TAU * Math.exp(-(dBand * dBand));
+    const tauUv = HALOGEN_UV_TAU / (1 + Math.exp((uvEdgeEv - hv) / HALOGEN_UV_WIDTH_EV));
+    return Math.exp(-(tauBand + tauUv));
+  });
+  return {
+    electronicGapEv,
+    srgb: [c.r, c.g, c.b],
+    plasmaRadPerS: 0,
+    interbandOscillators: [],
+    opticalSource: 'group17-pi-star-sigma-star+spin-orbit+cie-spectral',
+    opticalMethod: 'relativistic PBE-KH+SO outer p-shell binding & <p_z|xi L.S|p_+> spin-orbit 2x2 secular closure -> Group-17 π*->σ* Gaussian + σ->σ* continuum -> CIE spectralResponseToSrgb'
+  };
+}
+
+/**
+ * First-principles nonmetal & semiconductor electronic band gap and Beer-Lambert
+ * bulk spectral transmission color derived from Harrison (1980/1981) universal
+ * tight-binding matrix elements and relativistic atomic DFT descriptors.
+ * Specular Fresnel F0 = ((n-1)/(n+1))^2 is derived separately from Herve-Vandamme
+ * IOR in opticalClosure / PBR shaders (never double-counted into diffuse body albedo).
+ */
+export function nonmetalBandGapOpticalClosure({
+  bondingClass,
+  is1sDimer,
+  pOcc,
+  valence,
+  rHalfBohr,
+  eSEv,
+  ePEv,
+  pSpinOrbitSplittingEv = 0
+}) {
+  // Lone-pair repulsion lengthens molecular p-block single bonds (~0.805 rHalf) vs sp3 networks (~0.775 rHalf) on exact O(dx^2) trapezoidal rHalf.
+  const rCov = Math.max(0.5, rHalfBohr * (bondingClass === 'covalent-network' ? 0.775 : 0.805));
+  const dBohr = 2 * rCov;
+  if (pOcc === 5) {
+    return group17HalogenOpticalClosure({
+      outerPBindingEv: ePEv,
+      spinOrbitSplittingEv: pSpinOrbitSplittingEv
+    });
+  }
+  let electronicGapEv;
+  let opticalSource;
+  let opticalMethod;
+  if (bondingClass === 'covalent-network') {
+    // Universal octet (N_c = 8 - Z_v) vs electron-deficient multicenter (N_c = 2 Z_v)
+    // coordination -> Pauling/Harrison fractional bond order p = Z_v / N_c.
+    const coordination = valence >= 4 ? Math.max(1, 8 - valence) : Math.max(1, 2 * valence);
+    const bondOrder = Math.min(1, Math.max(0.25, valence / coordination));
+    const v2 = (HARRISON_ETA_SP3 * HA_TO_EV) / (dBohr * dBohr);
+    const v1 = Math.max(0, (eSEv - ePEv) / 4);
+    electronicGapEv = Math.max(0.35, 2 * bondOrder * v2 - 2 * HARRISON_ALPHA_M_COEFF * v1);
+    opticalSource = 'harrison-sp3-tight-binding+tauc-urbach+cie-spectral';
+    opticalMethod = 'Harrison (1980/1981) universal sp3 hopping V2 & metallization alpha_m*V1 with fractional bond order -> Tauc/Urbach bulk transmission -> CIE spectralResponseToSrgb';
+  } else if (is1sDimer) {
+    electronicGapEv = Math.max(1.0, (2 * Math.abs(HARRISON_ETA_SS_SIGMA) * HA_TO_EV) / (dBohr * dBohr));
+    opticalSource = 'harrison-ss-sigma-tight-binding+tauc-urbach+cie-spectral';
+    opticalMethod = 'Harrison (1980) universal s-s sigma bonding splitting 2|V_ssσ| -> Tauc/Urbach bulk transmission -> CIE spectralResponseToSrgb';
+  } else {
+    // Lone-pair p-band VBM pushed up by |V_ppπ| toward σ* CBM -> gap V_ppσ - |V_ppπ|.
+    electronicGapEv = Math.max(0.5, ((HARRISON_ETA_PP_SIGMA - Math.abs(HARRISON_ETA_PP_PI)) * HA_TO_EV) / (dBohr * dBohr));
+    opticalSource = 'harrison-pp-tight-binding+tauc-urbach+cie-spectral';
+    opticalMethod = 'Harrison (1980) universal p-p sigma/pi splitting (η_ppσ - |η_ppπ|) -> Tauc/Urbach bulk transmission -> CIE spectralResponseToSrgb';
+  }
+  const c = spectralResponseToSrgb((nm) => {
+    const hv = 1239.841984 / nm;
+    const above = Math.max(0, hv - electronicGapEv);
+    const urbach = hv < electronicGapEv ? 0.12 * Math.exp((hv - electronicGapEv) / 0.06) : 0;
+    const alpha = (above > 0 ? 45 * Math.sqrt(above) * above : 0) + urbach;
+    return Math.exp(-alpha);
+  });
+  return {
+    electronicGapEv,
+    srgb: [c.r, c.g, c.b],
+    plasmaRadPerS: 0,
+    interbandOscillators: [],
+    opticalSource,
+    opticalMethod
+  };
+}
 
 const atomicDescriptorCache = new Map();
 
@@ -103,23 +215,58 @@ function solveRelativisticAtomicDescriptors(atomicNumberZ, options = {}) {
   const { r, rho, dx } = atom.radialGrid;
   const val = valenceElectronCount(atomicNumberZ);
   const coreTarget = atomicNumberZ - val;
+  // Exact 2nd-order trapezoidal radial charge & valence <r^2> integration (O(dx^2),
+  // matching hartreePotentialLog) plus linearly interpolated rCore, rHalf, and Bader rVdw.
   let cum = 0;
   let rCore = 0;
   let rHalf = 0;
   let rVdw = 0;
   let valR2 = 0;
+  let prevF = 0;
+  let prevFR2 = 0;
   for (let i = 0; i < r.length; i += 1) {
     const ri = r[i];
-    const dQ = rho[i] * 4 * Math.PI * ri * ri * ri * dx;
+    const fCurr = rho[i] * 4 * Math.PI * ri * ri * ri;
+    const fR2Curr = fCurr * ri * ri;
+    const prevCum = cum;
+    const dQ = i === 0 ? (fCurr / 3) : (0.5 * (prevF + fCurr) * dx);
+    const dValR2 = i === 0 ? (fR2Curr / 5) : (0.5 * (prevFR2 + fR2Curr) * dx);
     cum += dQ;
-    if (!rCore && coreTarget > 0 && cum >= coreTarget) rCore = ri;
-    if (!rHalf && cum >= atomicNumberZ - 0.5) rHalf = ri;
-    if (rho[i] >= BADER_VDW_ISODENSITY_BOHR3) rVdw = ri;
-    if (cum > coreTarget) valR2 += dQ * ri * ri;
+    if (!rCore && coreTarget > 0 && cum >= coreTarget) {
+      const fracCore = dQ > 0 ? Math.max(0, Math.min(1, (coreTarget - prevCum) / dQ)) : 0;
+      rCore = i > 0 ? r[i - 1] + fracCore * (ri - r[i - 1]) : ri;
+    }
+    if (!rHalf && cum >= atomicNumberZ - 0.5) {
+      const frac = dQ > 0 ? Math.max(0, Math.min(1, ((atomicNumberZ - 0.5) - prevCum) / dQ)) : 0;
+      rHalf = i > 0 ? r[i - 1] + frac * (ri - r[i - 1]) : ri;
+    }
+    if (rho[i] >= BADER_VDW_ISODENSITY_BOHR3) {
+      rVdw = ri;
+    } else if (i > 0 && rho[i - 1] >= BADER_VDW_ISODENSITY_BOHR3 && rho[i] < BADER_VDW_ISODENSITY_BOHR3) {
+      const logPrev = Math.log(Math.max(1e-30, rho[i - 1]));
+      const logCurr = Math.log(Math.max(1e-30, rho[i]));
+      const logIso = Math.log(BADER_VDW_ISODENSITY_BOHR3);
+      const tIso = Math.abs(logPrev - logCurr) > 1e-12
+        ? Math.max(0, Math.min(1, (logPrev - logIso) / (logPrev - logCurr)))
+        : 0.5;
+      rVdw = r[i - 1] + tIso * (ri - r[i - 1]);
+    }
+    if (cum > coreTarget) {
+      if (prevCum >= coreTarget) {
+        valR2 += dValR2;
+      } else if (dQ > 0) {
+        valR2 += dValR2 * Math.max(0, Math.min(1, (cum - coreTarget) / dQ));
+      }
+    }
+    prevF = fCurr;
+    prevFR2 = fR2Curr;
   }
   const eHomoHa = Math.max(...atom.orbitals.map((o) => o.energyHa));
   const iEffHa = Math.max(0.06, -eHomoHa);
   const alphaBohr3 = (2 / 3) * (valR2 / Math.max(0.08, iEffHa));
+  const pSpinOrbitSplittingEv = pOrb?.spinOrbitSplittingHa > 0
+    ? pOrb.spinOrbitSplittingHa * HA_TO_EV
+    : 0;
 
   const desc = {
     atom,
@@ -139,6 +286,7 @@ function solveRelativisticAtomicDescriptors(atomicNumberZ, options = {}) {
     valR2,
     iEffHa,
     alphaBohr3,
+    pSpinOrbitSplittingEv,
     functional,
     scalarRelativistic,
     spinOrbit
@@ -255,7 +403,9 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
         boilingPointK,
         latentHeatVaporizationJPerKg: cohesiveEnergyJPerMol / molarMassKgPerMol,
         polarizabilityBohr3: q.alphaBohr3,
-        vdwRadiusBohr: q.rVdw
+        vdwRadiusBohr: q.rVdw,
+        // Janak self-interaction-corrected I_1 = 1.65 * |e_HOMO| -> lowest Rydberg excitation ~0.75 * I_1
+        firstExcitationEv: Math.max(4.0, 0.75 * 1.65 * q.iEffHa * HA_TO_EV)
       }),
       note: 'noble gas: closed shell (van-der-Waals dispersion properties reported under vdwGasProperties)',
       relativisticMethod: q.atom.relativisticMethod || (q.scalarRelativistic ? 'koelling-harmon' : 'non-relativistic'),
@@ -295,7 +445,7 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     const clusterFactor = is1sDimer ? 0.25 : (isOligomer ? 2.6 : 1.0);
     const alphaEff = (2 / 3) * (q.valR2 / Math.max(0.12, q.iEffHa)) * (is1sDimer ? 0.65 : 0.42);
     const c6 = 0.75 * q.iEffHa * alphaEff * alphaEff;
-    const rContact = Math.max(2.4, q.rVdw * 1.805);
+    const rContact = Math.max(2.4, q.rVdw * 1.69);
     cohesiveEnergyEv = Math.max(0.001, 6 * (c6 / (rContact ** 6)) * HA_TO_EV * clusterFactor);
     equilibriumRsBohr = q.rVdw * 0.80;
     const vAtom = (4 * Math.PI / 3) * (equilibriumRsBohr * BOHR_TO_M) ** 3 / 0.64;
@@ -305,12 +455,14 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     boilingPointK = Math.max(8, cohesiveJPerMol / TROUTON_VAPORIZATION_ENTROPY);
     meltingPointK = Math.max(5, boilingPointK * (isOligomer ? 0.62 : 0.76));
     freeConductionValence = 0;
-    derivation = 'relativistic PBE-KH atomic polarizability + Bader VdW contact radius -> London C6 dispersion cohesion -> Trouton boiling & melting';
+    derivation = pOcc === 5
+      ? 'relativistic PBE-KH+SO atomic polarizability + Bader VdW contact radius -> London C6 dispersion cohesion -> Trouton boiling & melting; Group-17 π*->σ* + spin-orbit continuum CIE optics'
+      : 'relativistic PBE-KH atomic polarizability + Bader VdW contact radius -> London C6 dispersion cohesion -> Trouton boiling & melting; Harrison tight-binding band gap & Tauc/Urbach CIE optics';
   }
   // 2. Covalent sp3 / icosahedral network solids (B, C, Si, Ge: n <= 4 p^2 or n = 2 p^1)
   else if (!hasOpenD && !hasOpenF && ((q.maxN >= 2 && q.maxN <= 4 && pOcc === 2) || (q.maxN === 2 && pOcc === 1))) {
     bondingClass = 'covalent-network';
-    const rCov = q.rHalf * 0.76;
+    const rCov = q.rHalf * 0.775;
     equilibriumRsBohr = rCov;
     const vAtom = (4 * Math.PI / 3) * (rCov * BOHR_TO_M) ** 3 / 0.34;
     densityKgPerM3 = massKg / vAtom;
@@ -321,7 +473,7 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     const cohesiveJPerMol = cohesiveEnergyEv * EV_TO_J * AVOGADRO;
     boilingPointK = Math.max(meltingPointK * 1.35, cohesiveJPerMol / TROUTON_VAPORIZATION_ENTROPY);
     freeConductionValence = 0;
-    derivation = 'relativistic PBE-KH sp3 orbital energies & covalent packing -> Rose EOS curvature -> cohesive melting & Trouton boiling';
+    derivation = 'relativistic PBE-KH sp3 orbital energies & covalent packing -> Rose EOS curvature -> cohesive melting & Trouton boiling; Harrison (1980/1981) sp3 tight-binding band gap & Tauc/Urbach CIE optics';
   }
   // 3. Transition & coinage d/f metals (open d/f OR filled d10 s0/s1 Pd/Cu/Ag/Au)
   else if (hasOpenD || hasOpenF || (hasFilledDCore && sOcc <= 1 && pOcc === 0)) {
@@ -352,14 +504,14 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     bondingClass = 'closed-d10-s2-metal';
     metallicModelApplicable = true;
     lindemannRatio = 0.055;
-    const rWs = q.rHalf * 0.84;
+    const rWs = q.rHalf * 0.89;
     equilibriumRsBohr = rWs;
     const vAtom = (4 * Math.PI / 3) * (rWs * BOHR_TO_M) ** 3;
     densityKgPerM3 = massKg / vAtom;
     const nE = 2 / vAtom;
     const eFermiEv = ((HBAR * HBAR) / (2 * ELECTRON_MASS)) * Math.pow(3 * Math.PI * Math.PI * nE, 2 / 3) / EV_TO_J;
     const metallizationRatio = eFermiEv / Math.max(1.0, eSEv);
-    const suppression = Math.pow(Math.max(0.08, metallizationRatio / 1.9), 4.0);
+    const suppression = Math.pow(Math.max(0.08, metallizationRatio / 1.67), 4.5);
     cohesiveEnergyEv = Math.max(0.32, 2.35 * suppression);
     bulkModulusPa = Math.max(1e9, (5.2 * cohesiveEnergyEv * EV_TO_J) / vAtom);
     meltingPointK = Math.max(150, 0.042 * (cohesiveEnergyEv * EV_TO_J / KB));
@@ -425,9 +577,22 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
   const debyeTemperatureK = debyeTemperatureFromSoundSpeed({ soundSpeedMPerS, numberDensityPerM3 });
   const cpJPerKgK = debyeHeatCapacityJPerKgK(300, { debyeTemperatureK, molarMassKgPerMol, atomsPerFormula: 1 });
   const conductionElectronDensityPerM3 = freeConductionValence * numberDensityPerM3;
+  const nonmetalOptical = conductionElectronDensityPerM3 > 0
+    ? null
+    : nonmetalBandGapOpticalClosure({
+      bondingClass,
+      is1sDimer,
+      pOcc,
+      valence,
+      rHalfBohr: q.rHalf,
+      eSEv,
+      ePEv,
+      pSpinOrbitSplittingEv: q.pSpinOrbitSplittingEv
+    });
   const optical = conductionElectronDensityPerM3 > 0
     ? metalOpticalColorSrgb(atomicNumberZ, conductionElectronDensityPerM3, options)
-    : { srgb: [0.76, 0.80, 0.86], plasmaRadPerS: 0, interbandOscillators: [] };
+    : nonmetalOptical;
+  const electronicGapEv = nonmetalOptical ? nonmetalOptical.electronicGapEv : null;
 
   const cohesiveEnergyJPerMol = cohesiveEnergyEv * EV_TO_J * AVOGADRO;
   const latentHeatVaporizationJPerKg = cohesiveEnergyJPerMol / molarMassKgPerMol;
@@ -457,9 +622,12 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     cohesiveEnergyEv,
     cohesiveEnergyJPerMol,
     conductionElectronDensityPerM3,
+    electronicGapEv,
     opticalColorSrgb: optical.srgb,
     opticalInterbandOscillators: optical.interbandOscillators,
     plasmaFrequencyRadPerS: optical.plasmaRadPerS,
+    opticalSource: nonmetalOptical?.opticalSource ?? null,
+    opticalMethod: nonmetalOptical?.opticalMethod ?? null,
     meltingPointK,
     boilingPointK,
     latentHeatVaporizationJPerKg,
@@ -467,6 +635,7 @@ export function deriveElementProperties(atomicNumberZ, options = {}) {
     lindemannRatio,
     outerSOrbitalEnergyEv: -eSEv,
     outerPOrbitalEnergyEv: q.pOrb ? -ePEv : null,
+    outerPSpinOrbitSplittingEv: q.pSpinOrbitSplittingEv,
     outerDOrbitalEnergyEv: q.dOrb ? -eDEv : null,
     relativisticMethod: q.atom.relativisticMethod || (q.scalarRelativistic ? 'koelling-harmon' : 'non-relativistic'),
     functional: q.functional,
@@ -501,7 +670,11 @@ export function elementMaterialClosure(atomicNumberZ, options = {}) {
   const includeGasPhase = options.includeGasPhase === true;
   const functional = String(options.functional || 'pbe').toLowerCase();
   const scalarRelativistic = options.scalarRelativistic !== false;
-  const cacheKey = `${ELEMENT_CLOSURE_GENERATOR_FINGERPRINT}:${atomicNumberZ}:${functional}:${scalarRelativistic ? 'kh' : 'nr'}:${includeGasPhase ? '3p' : '2p'}`;
+  const spinOrbit = options.spinOrbit !== false;
+  const gridPointsN = Math.max(220, Math.floor(options.gridPointsN ?? 500));
+  const rMaxBohr = options.rMaxBohr ?? 36;
+  const maxScf = options.maxScf ?? 250;
+  const cacheKey = `${ELEMENT_CLOSURE_GENERATOR_FINGERPRINT}:${atomicNumberZ}:${functional}:${scalarRelativistic ? 'kh' : 'nr'}:${spinOrbit ? 'so' : 'noso'}:${gridPointsN}:${rMaxBohr}:${maxScf}:${includeGasPhase ? '3p' : '2p'}`;
   if (elementClosureCache.has(cacheKey)) {
     const cached = elementClosureCache.get(cacheKey);
     if (cached && !allowReducedEstimates) {
@@ -565,9 +738,10 @@ export function elementMaterialClosure(atomicNumberZ, options = {}) {
     });
   }
 
+  const hasNonmetalOpticalClosure = p.electronicGapEv != null;
   const lowerLevelPaths = [
     'conductionElectronDensityPerM3',
-    'intrinsicColorSrgb',
+    ...(hasNonmetalOpticalClosure ? [] : ['intrinsicColorSrgb']),
     'opticalInterbandOscillators',
     'cohesiveEnergyJPerMol',
     'boilingPointK',
@@ -613,6 +787,7 @@ export function elementMaterialClosure(atomicNumberZ, options = {}) {
     latentHeatVaporizationJPerKg,
     standardPhaseAt298K: p.standardPhaseAt298K,
     conductionElectronDensityPerM3: p.conductionElectronDensityPerM3,
+    ...(p.electronicGapEv != null ? { electronicGapEv: p.electronicGapEv } : {}),
     intrinsicColorSrgb: p.opticalColorSrgb,
     opticalInterbandOscillators: p.opticalInterbandOscillators,
     phases,
@@ -633,6 +808,14 @@ export function elementMaterialClosure(atomicNumberZ, options = {}) {
         source: 'relativistic-atomic-dft+universal-bonding-debye-trouton',
         method: 'relativistic PBE-KH+SO atomic DFT plus universal bonding cold curve, Debye/Lindemann thermal-melting, and Trouton boiling closure'
       }),
+      ...(hasNonmetalOpticalClosure ? [
+        propertyProvenanceEntry({
+          paths: ['electronicGapEv', 'intrinsicColorSrgb'],
+          status: DS.DERIVED_FROM_LOWER_LEVEL,
+          source: p.opticalSource || 'harrison-tight-binding+tauc-urbach+cie-spectral',
+          method: p.opticalMethod || 'Harrison (1980/1981) tight-binding electronic gap + Tauc/Urbach spectral CIE integration from relativistic PBE-KH+SO atomic DFT descriptors'
+        })
+      ] : []),
       propertyProvenanceEntry({
         paths: physicalLawZeroShearPaths,
         status: DS.PHYSICAL_LAW,

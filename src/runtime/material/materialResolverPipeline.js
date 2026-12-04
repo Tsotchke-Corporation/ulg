@@ -13,6 +13,7 @@ import {
   solveAtomWebGpu
 } from '../electronicStructure/radialKohnShamWebGpu.js';
 import {
+  OPTICAL_RESOLVER_MODE_BAND_GAP,
   OPTICAL_RESOLVER_MODE_CHERENKOV,
   OPTICAL_RESOLVER_WEBGPU_PROGRAM_HASH,
   resolveMetalOpticalWebGpu,
@@ -164,11 +165,27 @@ export function createMaterialResolverPipeline({
           interbandOscillators: properties.opticalInterbandOscillators || null,
           interbandOptions: options.opticalInterbandOptions || {}
         });
+      } else if (
+        Number.isFinite(properties.electronicGapEv)
+        && properties.electronicGapEv > 0
+        && properties.densityKgPerM3 > 0
+        && properties.molarMassKgPerMol > 0
+      ) {
+        const numberDensity = (properties.densityKgPerM3 / properties.molarMassKgPerMol) * 6.02214076e23;
+        const batch = await resolveOpticalBatchWebGpu(gpuDevice, [{
+          mode: OPTICAL_RESOLVER_MODE_BAND_GAP,
+          electronicGapEv: properties.electronicGapEv,
+          densityCrossSectionPerM: 7.2973525693e-3 * Math.cbrt(numberDensity),
+          pathLengthM: 0.3
+        }]);
+        gpuOptical = batch.results?.[0] || null;
       }
       const enrichedProperties = {
         ...properties,
         ...(gpuOptical ? {
-          opticalColorSrgb: gpuOptical.baseColorSrgb,
+          opticalColorSrgb: properties.conductionElectronDensityPerM3 > 0
+            ? gpuOptical.baseColorSrgb
+            : (properties.opticalColorSrgb ?? gpuOptical.baseColorSrgb),
           webgpuOptical: gpuOptical
         } : {}),
         webgpuAtomicStructure: {
@@ -188,7 +205,7 @@ export function createMaterialResolverPipeline({
         }),
         webgpuDerived: true
       };
-      const closure = includeClosure
+      const baseClosure = includeClosure
         ? elementMaterialClosure(atomicNumberZ, {
           ...options,
           functional,
@@ -197,14 +214,19 @@ export function createMaterialResolverPipeline({
           gridPointsN
         })
         : null;
-      if (closure && gpuOptical) {
-        closure.properties = {
-          ...closure.properties,
-          opticalColorSrgb: gpuOptical.baseColorSrgb,
-          webgpuOptical: gpuOptical,
-          webgpuDerived: true
-        };
-      }
+      const closure = baseClosure && gpuOptical
+        ? {
+          ...baseClosure,
+          properties: {
+            ...baseClosure.properties,
+            ...(properties.conductionElectronDensityPerM3 > 0
+              ? { intrinsicColorSrgb: gpuOptical.baseColorSrgb }
+              : {}),
+            webgpuOptical: gpuOptical,
+            webgpuDerived: true
+          }
+        }
+        : baseClosure;
       derived = {
         properties: enrichedProperties,
         closure,

@@ -253,6 +253,7 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
       spectralWavelengthsNm: em.spectralWavelengthsNm,
       spectralReflectance: em.spectralReflectance,
       spectralNRe: em.spectralNRe,
+      spectralAbsorptionPerM: em.spectralAbsorptionPerM,
       oscillatorSource: em.provenance?.oscillatorSource ?? 'none'
     },
     mechanical: {

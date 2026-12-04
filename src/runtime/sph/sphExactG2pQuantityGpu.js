@@ -61,16 +61,22 @@ export async function prepareSphExactG2pNumericQuantities({ device, quantityBuff
   ];
   // Each immutable instruction selects its own arithmetic pipeline. A runtime
   // switch combines four wide call graphs and excessive private storage.
-  for (const { key, entryPoint, label = entryPoint, kind = null } of descriptors) {
+  const g2pBindings = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage',
+    'storage', 'storage', 'storage', 'uniform', 'uniform', 'storage']
+    .map((type, binding) => computeBufferBinding(binding, type));
+  validate();
+  const warmed = await Promise.all(descriptors.map(({ entryPoint, label = entryPoint, kind = null }) => {
     const code = createSphExactG2pQuantityWgsl(format, layout, program, kind);
-    const pipeline = await prewarmCachedExplicitComputePipeline(device, { code, entryPoint,
+    return prewarmCachedExplicitComputePipeline(device, { code, entryPoint,
       label: `ulg-${label}`, cacheKey: `${label}-v3-${format.wordCount}-${format.quantumExponent}-${layout.scalar.wordCount}`,
-      bindings: ['read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage',
-        'storage', 'storage', 'storage', 'uniform', 'uniform', 'storage']
-        .map((type, binding) => computeBufferBinding(binding, type)) });
-    if (!pipeline.pipeline) throw pipeline.error ?? new Error(`Exact G2P pipeline unavailable: ${entryPoint}`);
-    validate(); pipelines.set(key, pipeline);
-  }
+      bindings: g2pBindings });
+  }));
+  validate();
+  descriptors.forEach(({ key, entryPoint }, index) => {
+    const pipeline = warmed[index];
+    if (!pipeline?.pipeline) throw pipeline?.error ?? new Error(`Exact G2P pipeline unavailable: ${entryPoint}`);
+    pipelines.set(key, pipeline);
+  });
   return { quantityBuffer, quantityLayout: layout, format, validationBuffer, original, projectionBuffer: projection,
     transientBuffers: [scratch, params, instructions],
     encode(encoder, { stateBuffer, mechanicsBuffer, outStateBuffer, outMechanicsBuffer }) {

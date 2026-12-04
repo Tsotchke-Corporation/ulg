@@ -22,6 +22,10 @@ import {
   ULG_SCHROEDER_SPATIAL_EPOCH_V2_SCHEMA
 } from '../../../ulg-gpu-abi/src/schroederSpatialEpoch.js';
 import {
+  createCachedExplicitBindGroup,
+  getCachedPipelineBindGroupLayout
+} from '../webgpuComputeLayout.js';
+import {
   createWebGpuStableRadixScanUnique
 } from '../webgpuRadixScanUnique.js';
 import {
@@ -974,9 +978,9 @@ export function createSchroederSpatialMechanicsFieldPairGpu(device, {
   }
 
   function createBindings(pipelineObject, resources, bindings, bindLabel) {
-    return device.createBindGroup({
+    return createCachedExplicitBindGroup(device, {
       label: bindLabel,
-      layout: pipelineObject.getBindGroupLayout(0),
+      layout: getCachedPipelineBindGroupLayout(pipelineObject, 0) ?? pipelineObject.getBindGroupLayout(0),
       entries: bindings.map((binding) => ({
         binding,
         resource: resources.get(binding)

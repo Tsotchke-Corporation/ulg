@@ -280,6 +280,24 @@ fn populated_valid(kind:u32,row:u32,m:ExactMass)->bool {
   if(atomicLoad(&control[2])!=0u){write_count(source_count());}
 }`;
 
+const RESIDUAL_HISTORY_ENTRY_POINTS = Object.freeze([
+  'initialize', 'mark_rows', 'decide', 'scatter', 'check', 'require_empty', 'restore_rows', 'restore_count'
+]);
+const RESIDUAL_HISTORY_BINDINGS = [
+  'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage', 'storage', 'storage', 'uniform',
+  'read-only-storage', 'read-only-storage'
+].map((type, binding) => computeBufferBinding(binding, type));
+
+export function enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors() {
+  return RESIDUAL_HISTORY_ENTRY_POINTS.map((entryPoint) => ({
+    code,
+    entryPoint,
+    label: `ulg-residual-history-${entryPoint}`,
+    cacheKey: `ulg-residual-history-v${L.version}-${entryPoint}`,
+    bindings: RESIDUAL_HISTORY_BINDINGS
+  }));
+}
+
 /** Stable parallel compaction into a bounded private history. The predecessor
  * stays immutable, and every physical/count/quantity row rolls back together.
  * This numeric owner does not authorize native transport or public admission. */
@@ -400,15 +418,13 @@ export function prepareSphReactionResidualHistory({device,source=null,emitted=nu
       beforeGeneration:source?.generation??0,beforeSeal:source?.seal??0,
       physicalPublicationAdmitted:false});
     candidates.set(record,owner);
-    const types=['read-only-storage','read-only-storage','storage','read-only-storage','storage','storage','uniform',
-      'read-only-storage','read-only-storage'];
     const fallback=sourceRead?.buffer??emittedRead.buffer;
     const bindings=[fallback,emittedRead?.buffer??sourceRead.buffer,flags,prefix,buffer,controlBuffer,params,
       transported?.buffer??fallback,transported?.controlBuffer??fallback];
-    const passes=Object.fromEntries(['initialize','mark_rows','decide','scatter','check','require_empty','restore_rows','restore_count'].map(entryPoint=>{
-      const p=createCachedExplicitComputePipeline(device,{code,entryPoint,label:`ulg-residual-history-${entryPoint}`,
-        cacheKey:`ulg-residual-history-v${L.version}-${entryPoint}`,bindings:types.map((type,binding)=>computeBufferBinding(binding,type))});
-      const group=createCachedExplicitBindGroup(device,{layout:p.bindGroupLayout,entries:bindings.map((b,binding)=>({binding,resource:{buffer:b}}))});
+    const passes=Object.fromEntries(enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors().map(descriptor=>{
+      const { entryPoint } = descriptor;
+      const p=createCachedExplicitComputePipeline(device, descriptor);
+      const group=createCachedExplicitBindGroup(device,{label:`ulg-residual-history-${entryPoint}-bg`,layout:p.bindGroupLayout,entries:bindings.map((b,binding)=>({binding,resource:{buffer:b}}))});
       return[entryPoint,(encoder,count)=>{const pass=encoder.beginComputePass();pass.setPipeline(p.pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(count);pass.end();}];
     }));
     const groups=Math.ceil(Math.max(source?.capacity??0,scanCount)/64);

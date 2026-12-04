@@ -93,10 +93,14 @@ import {
   SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_CLEANUP_PASS_BUDGET_MAX,
   SCHROEDER_SPATIAL_MECHANICAL_CLEANUP_PASS_BUDGET_MIN,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_CONSUMERS,
   SCHROEDER_SPATIAL_MECHANICAL_EVIDENCE_LAYOUT,
   SCHROEDER_SPATIAL_MECHANICAL_GRAPH_CONTROL_VERSION,
   SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_JACOBI_ITERATIONS_MAX,
   SCHROEDER_SPATIAL_MECHANICAL_JACOBI_ITERATIONS_MIN,
   SCHROEDER_SPATIAL_MECHANICAL_MATCHING_CLEANUP_OWNER_HEADER_WORDS,
@@ -203,7 +207,11 @@ export {
   SCHROEDER_SPATIAL_MECHANICAL_PARALLEL_JACOBI_CLEANUP_ROUNDS_DEFAULT,
   resolveSchroederSpatialMechanicalSolverBudget,
   SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
   SCHROEDER_SPATIAL_MECHANICAL_PROPOSAL_HEADER_LAYOUT,
   SCHROEDER_SPATIAL_MECHANICAL_EVIDENCE_LAYOUT,
   SCHROEDER_SPATIAL_MECHANICAL_GRAPH_STAGE,
@@ -867,19 +875,25 @@ export function schroederSpatialMechanicalPipelineDescriptors({
 // the canonical solver budgets and the live projection/ABI variants into a
 // deduplicated list of exact prewarmCachedExplicitComputePipeline arguments.
 //
-// Defaults are deliberately the LANE-HOT configuration: both canonical solver
-// budgets (batch j16.p1024 and interactive j16.p512 -- the only budgets any
-// production caller selects), the aggregate and flat projection variants (a
-// lane runs 'aggregate' when its epoch commits an aggregate view and 'flat'
-// otherwise; 'active-rank' stays opt-in), directory ABI v1 (the only version
-// the epoch stage admits today), and no diagnostic-trace variants.
+// Defaults are deliberately the LANE-HOT configuration: canonical headless
+// budgets (fine batch j16.p1024, fine interactive j16.p512, coarse batch
+// j4.p1024.pj2, coarse interactive j4.p512.pj2) plus live Studio budgets
+// (fine j16.p16 and coarse chain j4.p16.pj2), the aggregate and flat projection
+// variants (a lane runs 'aggregate' when its epoch commits an aggregate view
+// and 'flat' otherwise; 'active-rank' stays opt-in), both live directory ABIs
+// (v1 and v2, matching reaction-discovery and canonical-summary prewarms),
+// and no diagnostic-trace variants.
 export function enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors({
   solverBudgets = [
     SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
-    SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET
+    SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+    SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET
   ],
   mechanicalProjectionVariants = ['aggregate', 'flat'],
-  directoryAbiVersions = [1],
+  directoryAbiVersions = [1, 2],
   diagnosticTrace = false
 } = {}) {
   const descriptorsByCacheKey = new Map();

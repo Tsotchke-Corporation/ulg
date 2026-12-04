@@ -137,18 +137,21 @@ export async function prepareSphExactMechanicsRefresh(args) {
     const params = allocate('ulg-exact-mechanics-refresh-params', 16, 64 | 8, transient, 'ulg-exact-mechanics-refresh-params');
     const scratch = allocate('ulg-exact-mechanics-refresh-scratch', count * 5 * layout.scalar.recordWords * 4, 128 | 8, transient, 'ulg-exact-mechanics-refresh-scratch');
     const code = createSphExactMechanicsQuantityRefreshWgsl(format, layout);
-    const pipelines = [];
-    for (const entryPoint of ['prepare_exact_mechanics_refresh', 'divide_exact_mechanics_reference',
+    const entryPoints = ['prepare_exact_mechanics_refresh', 'divide_exact_mechanics_reference',
       'normalize_exact_mechanics_operands', 'divide_exact_mechanics_ratio',
       'project_exact_mechanics_scalar', 'finalize_exact_mechanics_quantities',
-      'commit_or_restore_exact_mechanics_quantities']) {
-      const pipeline = await prewarmCachedExplicitComputePipeline(device, { code, entryPoint,
+      'commit_or_restore_exact_mechanics_quantities'];
+    const bindings = ['read-only-storage', 'read-only-storage', 'storage', 'storage', 'storage', 'uniform', 'storage']
+      .map((type, binding) => computeBufferBinding(binding, type));
+    const pipelines = await Promise.all(entryPoints.map(entryPoint =>
+      prewarmCachedExplicitComputePipeline(device, { code, entryPoint,
         label: `ulg-${entryPoint}`, cacheKey: `ulg-${entryPoint}-v8-${format.wordCount}-${format.quantumExponent}-${layout.scalar.wordCount}`,
-        bindings: ['read-only-storage', 'read-only-storage', 'storage', 'storage', 'storage', 'uniform', 'storage']
-          .map((type, binding) => computeBufferBinding(binding, type)) });
-      if (!pipeline.pipeline) throw pipeline.error ?? new Error(`Exact mechanics refresh unavailable: ${entryPoint}`);
-      pipelines.push(pipeline); validate();
-    }
+        bindings })));
+    validate();
+    entryPoints.forEach((entryPoint, index) => {
+      const pipeline = pipelines[index];
+      if (!pipeline?.pipeline) throw pipeline?.error ?? new Error(`Exact mechanics refresh unavailable: ${entryPoint}`);
+    });
     device.queue.writeBuffer(params, 0, new Uint32Array([count, 0, 0, 0]));
     let groups;
     return {

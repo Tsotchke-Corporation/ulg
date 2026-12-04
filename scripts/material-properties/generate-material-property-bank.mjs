@@ -7,6 +7,7 @@ import {
   zForSymbol
 } from '../../src/runtime/electronicStructure/periodicTable.js';
 import {
+  ELEMENT_CLOSURE_GENERATOR_FINGERPRINT,
   condensedElementSymbols,
   elementMaterialClosure
 } from '../../src/runtime/material/elementClosures.js';
@@ -22,6 +23,8 @@ const bankPath = path.join(repoDir, 'data', 'material-properties', 'elements.jso
 const args = new Set(process.argv.slice(2));
 const write = args.has('--write');
 const regenerate = args.has('--regenerate');
+const mergeExisting = args.has('--merge');
+const opticalOnly = args.has('--optical-only');
 const progress = args.has('--progress');
 const gridArg = process.argv.find((arg) => arg.startsWith('--grid='));
 const gridPointsN = Number.parseInt(gridArg?.split('=')[1] ?? '120', 10);
@@ -150,7 +153,8 @@ function recordCacheKey(symbol) {
   const metadata = categoryMetadata(symbol);
   return hashPayload({
     generator: 'scripts/material-properties/generate-material-property-bank.mjs',
-    cacheVersion: 1,
+    cacheVersion: 2,
+    elementClosureFingerprint: ELEMENT_CLOSURE_GENERATOR_FINGERPRINT,
     recordSchema: MATERIAL_PROPERTY_BANK_RECORD_SCHEMA,
     bankSchemaVersion: MATERIAL_PROPERTY_BANK_SCHEMA_VERSION,
     symbol,
@@ -219,6 +223,13 @@ function recordForSymbol(symbol) {
   const properties = closure.properties;
   const color = properties.intrinsicColorSrgb || [0.8, 0.8, 0.8];
   const category = metadata.category;
+  const isMetal = properties.conductionElectronDensityPerM3 > 0;
+  const gapEv = Number(properties.electronicGapEv);
+  const derivedIor = isMetal
+    ? null
+    : (Number.isFinite(gapEv) && gapEv > 0
+      ? cleanNumber(Math.max(1.05, Math.min(3.5, Math.sqrt(1 + (13.6 / (gapEv + 3.47)) ** 2))), 1.5)
+      : 1.5);
   return {
     schema: MATERIAL_PROPERTY_BANK_RECORD_SCHEMA,
     symbol,
@@ -240,9 +251,9 @@ function recordForSymbol(symbol) {
         clamp01(color[1], 0.8),
         clamp01(color[2], 0.8)
       ],
-      metalness: pbrMetalness(category),
+      metalness: isMetal ? pbrMetalness(category) : 0,
       roughness: pbrRoughness(category),
-      ior: pbrMetalness(category) > 0.5 ? null : 1.5,
+      ior: derivedIor,
       emissiveHint: 'blackbody-coupled'
     },
     provenance: [
@@ -290,8 +301,12 @@ async function recordForSymbolCached(symbol) {
   return record;
 }
 
-const existingBank = normalizeMaterialPropertyBank(await readJson(bankPath));
-const existingBySymbol = new Map(existingBank.records.map((record) => [record.symbol, record]));
+const rawExistingText = await readFile(bankPath, 'utf8');
+const indentMatch = rawExistingText.match(/\n([ ]+)"schema"/);
+const jsonIndent = indentMatch ? indentMatch[1].length : 2;
+const rawExistingJson = JSON.parse(rawExistingText);
+normalizeMaterialPropertyBank(rawExistingJson);
+const existingBySymbol = new Map(rawExistingJson.records.map((record) => [record.symbol, record]));
 const allTargetSymbols = condensedElementSymbols().map((entry) => entry.symbol);
 const targetSymbols = requestedSymbols
   ? allTargetSymbols.filter((symbol) => requestedSymbols.has(symbol))
@@ -300,7 +315,7 @@ const generated = [];
 const preserved = [];
 const records = [];
 for (const symbol of targetSymbols) {
-  if (!regenerate && existingBySymbol.has(symbol)) {
+  if (!regenerate && !opticalOnly && existingBySymbol.has(symbol)) {
     const record = existingBySymbol.get(symbol);
     preserved.push(symbol);
     records.push(record);
@@ -310,7 +325,40 @@ for (const symbol of targetSymbols) {
   const record = await recordForSymbolCached(symbol);
   if (!record) continue;
   generated.push(symbol);
-  records.push(record);
+  if (opticalOnly && existingBySymbol.has(symbol)) {
+    const existing = existingBySymbol.get(symbol);
+    const existingIor = Number(existing?.opticalPbr?.ior);
+    const preserveAmbientGasIor = Number.isFinite(existingIor) && existingIor > 1.0 && existingIor <= 1.02;
+    const existingProv = Array.isArray(existing.provenance)
+      ? existing.provenance.filter((entry) => entry?.family !== 'optical-pbr')
+      : [];
+    const opticalProv = {
+      family: 'optical-pbr',
+      source: 'elementMaterialClosure',
+      method: `optical-only refresh, gridPointsN=${gridPointsN}, ${ELEMENT_CLOSURE_GENERATOR_FINGERPRINT}`,
+      status: 'reduced-estimate',
+      units: 'dimensionless',
+      referenceState: '293.15 K, 101325 Pa'
+    };
+    records.push({
+      ...existing,
+      opticalPbr: preserveAmbientGasIor
+        ? { ...record.opticalPbr, ior: existing.opticalPbr.ior }
+        : record.opticalPbr,
+      provenance: [...existingProv, opticalProv]
+    });
+  } else {
+    records.push(record);
+  }
+}
+if (mergeExisting || opticalOnly) {
+  const included = new Set(records.map((record) => record.symbol));
+  for (const existingRecord of rawExistingJson.records) {
+    if (!included.has(existingRecord.symbol)) {
+      preserved.push(existingRecord.symbol);
+      records.push(existingRecord);
+    }
+  }
 }
 records.sort((left, right) => left.atomicNumber - right.atomicNumber);
 const covered = new Set(records.map((record) => record.symbol));
@@ -322,7 +370,9 @@ const bank = {
   bankFamily: 'elements',
   generatorFingerprint: hashPayload({
     generator: 'scripts/material-properties/generate-material-property-bank.mjs',
+    elementClosureFingerprint: ELEMENT_CLOSURE_GENERATOR_FINGERPRINT,
     mode: regenerate ? 'regenerate-all-selectable' : 'preserve-existing-fill-selectable',
+    opticalOnly,
     gridPointsN,
     targetSymbols
   }),
@@ -331,7 +381,7 @@ const bank = {
 };
 normalizeMaterialPropertyBank(bank);
 
-const output = `${JSON.stringify(bank, null, 2)}\n`;
+const output = `${JSON.stringify(bank, null, jsonIndent)}\n`;
 if (write) {
   await writeFile(bankPath, output);
 }

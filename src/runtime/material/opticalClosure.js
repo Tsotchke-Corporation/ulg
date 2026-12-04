@@ -205,6 +205,9 @@ function opticalRenderCacheKey({ material, phase = 'liquid', pathLengthM = 0.3, 
     stableObjectKey(opticalState),
     stableNumber(conductionElectronDensityPerM3 ?? properties?.conductionElectronDensityPerM3),
     stableNumber(phaseDensityKgPerM3(properties, phase)),
+    stableNumber(exactPhaseDensityKgPerM3(properties, 'gas')),
+    stableNumber(properties?.molarMassKgPerMol),
+    stableNumber(resolvedBoilingPointK(properties)),
     stableNumber(properties?.electronicGapEv),
     stableNumber(properties?.ior ?? properties?.refractiveIndex),
     stableNumber(properties?.gasElectronicExcitationEv),
@@ -1249,20 +1252,68 @@ function rawRelativisticInterbandTransitions(atomicNumberZ, options = {}) {
   });
   const occupied = atom.orbitals.filter((orbital) => orbital.occupancy > 0);
   const targets = atom.orbitals.filter((orbital) => orbital.occupancy < subshellCapacity(orbital.l));
+  const maxOccupiedN = occupied.reduce((m, o) => Math.max(m, o.n), 1);
+  const outerPOcc = atom.orbitals
+    .filter((o) => o.l === 1 && o.n === maxOccupiedN)
+    .reduce((sum, o) => sum + (o.occupancy || 0), 0);
   const transitions = [];
   for (const from of occupied) {
     if (from.l < 2) continue;
     // Upper spin-orbit edge j = l + 1/2 (e.g., 5d_5/2 in Au) governs the visible absorption onset.
-    const fromEnergyHa = Number.isFinite(from.energyJPlusHa) ? from.energyJPlusHa : from.energyHa;
+    const hasSoEdge = Number.isFinite(from.energyJPlusHa);
+    const fromEnergyHa = hasSoEdge ? from.energyJPlusHa : from.energyHa;
+    const capFrom = subshellCapacity(from.l);
+    const filled = Math.min(1, Math.max(0, from.occupancy / capFrom));
+
+    // Solid-state Bloch s-p hybridized conduction-band transition strictly for outermost
+    // closed d^10 valence shells with an open (n+1)s^1 band and zero occupied (n+1)p
+    // (unified with electromagneticClosureWebGpu.js: (n-1)d^10(j) -> n(sp)(E_F)).
+    let emittedSpConduction = false;
+    if (from.l === 2 && from.occupancy >= capFrom && outerPOcc === 0) {
+      const condS = atom.orbitals.find((o) => o.l === 0 && o.n === from.n + 1);
+      const occS = condS ? (condS.occupancy || 0) : 0;
+      if (condS && condS.n === maxOccupiedN && occS >= 1 && occS < 2) {
+        const spVacancy = 1 - occS / 2;
+        const angularSp = from.l / (2 * from.l + 1);
+        const hasSoDoublet = hasSoEdge && Number.isFinite(from.energyJMinusHa)
+          && Math.abs(from.energyJPlusHa - from.energyJMinusHa) > 1e-4;
+        const soComponents = hasSoDoublet
+          ? [
+              { eHa: from.energyJPlusHa, frac: (from.l + 1) / (2 * from.l + 1), sub: `(${2 * from.l + 1}/2)` },
+              { eHa: from.energyJMinusHa, frac: from.l / (2 * from.l + 1), sub: `(${2 * from.l - 1}/2)` }
+            ]
+          : [{ eHa: fromEnergyHa, frac: 1, sub: hasSoEdge ? `(${2 * from.l + 1}/2)` : '' }];
+        for (const comp of soComponents) {
+          if (!(condS.energyHa > comp.eHa)) continue;
+          const rawEnergyEv = (condS.energyHa - comp.eHa) * HARTREE_EV;
+          if (!(rawEnergyEv > 0) || rawEnergyEv > INTERBAND_MAX_RAW_EV) continue;
+          const strengthWeight = filled * spVacancy * angularSp * comp.frac * 5.2;
+          if (!(strengthWeight > 0)) continue;
+          transitions.push({
+            from: `${orbitalLabel(from)}${comp.sub}`,
+            to: `${condS.n}sp(E_F)`,
+            fromL: from.l,
+            toL: 1,
+            occupancy: from.occupancy,
+            targetOccupancy: occS,
+            rawEnergyEv,
+            strengthWeight,
+            isBlochSpConduction: true
+          });
+          emittedSpConduction = true;
+        }
+      }
+    }
+
     for (const to of targets) {
       if (to.n === from.n && to.l === from.l) continue;
       if (Math.abs(to.l - from.l) !== 1 || to.energyHa <= fromEnergyHa) continue;
+      if (emittedSpConduction && to.l === 1 && to.n === from.n + 1) continue;
       const rawEnergyEv = (to.energyHa - fromEnergyHa) * HARTREE_EV;
       if (!(rawEnergyEv > 0) || rawEnergyEv > INTERBAND_MAX_RAW_EV) continue;
       const angular = to.l > from.l
         ? (from.l + 1) / (2 * from.l + 1)
         : from.l / (2 * from.l + 1);
-      const filled = Math.min(1, Math.max(0, from.occupancy / subshellCapacity(from.l)));
       const vacancy = Math.min(1, Math.max(0, 1 - to.occupancy / subshellCapacity(to.l)));
       const localizedWeight = from.l >= 2 ? 1 : 0.35;
       const strengthWeight = filled * vacancy * angular * localizedWeight;
@@ -1286,26 +1337,27 @@ function rawRelativisticInterbandTransitions(atomicNumberZ, options = {}) {
   return compact;
 }
 
-function thomasFermiWavevectorBohr(conductionElectronDensityPerM3) {
-  const nBohr = Math.max(0, conductionElectronDensityPerM3) * BOHR_M ** 3;
-  if (!(nBohr > 0)) return 0;
-  const kF = (3 * Math.PI * Math.PI * nBohr) ** (1 / 3);
-  return Math.sqrt((4 * kF) / Math.PI);
-}
-
 export function relativisticInterbandOscillators({ atomicNumberZ, conductionElectronDensityPerM3, options = {} } = {}) {
   if (!(atomicNumberZ > 0) || !(conductionElectronDensityPerM3 > 0)) return [];
-  const kTf = thomasFermiWavevectorBohr(conductionElectronDensityPerM3);
+  const nBohr = Math.max(0, conductionElectronDensityPerM3) * BOHR_M ** 3;
+  const kF = (3 * Math.PI * Math.PI * nBohr) ** (1 / 3);
+  const kTf = Math.sqrt((4 * kF) / Math.PI);
   const electronGasEnergyEv = 0.5 * HARTREE_EV * kTf * kTf;
+  const eFermiCondEv = 0.5 * HARTREE_EV * kF * kF;
   return rawRelativisticInterbandTransitions(atomicNumberZ, options)
     .map((transition) => {
-      const rawHa = transition.rawEnergyEv / HARTREE_EV;
+      const energyEv = transition.isBlochSpConduction
+        ? transition.rawEnergyEv + 0.45 * eFermiCondEv
+        : transition.rawEnergyEv;
+      const rawHa = energyEv / HARTREE_EV;
       const transitionWavevectorBohr = Math.sqrt(Math.max(rawHa, 1e-6));
       const thomasFermiScreeningRatio = Math.sqrt(1 + (kTf / transitionWavevectorBohr) ** 2);
       const bandBroadeningEv = INTERBAND_ELECTRON_GAS_BROADENING_SCALE
         * electronGasEnergyEv
         * Math.sqrt(Math.max(transition.strengthWeight, 0));
-      const energyEv = transition.rawEnergyEv;
+      const dampingEv = transition.isBlochSpConduction
+        ? Math.max(0.26, 0.14 * energyEv + 0.028 * electronGasEnergyEv * Math.sqrt(Math.max(transition.strengthWeight, 0)))
+        : Math.max(INTERBAND_MIN_DAMPING_EV, INTERBAND_DAMPING_FRACTION * energyEv + bandBroadeningEv);
       return {
         ...transition,
         energyEv,
@@ -1313,7 +1365,7 @@ export function relativisticInterbandOscillators({ atomicNumberZ, conductionElec
         electronGasEnergyEv,
         bandBroadeningEv,
         thomasFermiWavevectorBohr: kTf,
-        dampingEv: Math.max(INTERBAND_MIN_DAMPING_EV, INTERBAND_DAMPING_FRACTION * energyEv + bandBroadeningEv)
+        dampingEv
       };
     })
     .filter((osc) => osc.energyEv > 0.15 && osc.energyEv < 8)
@@ -1573,6 +1625,27 @@ export function intrinsicColorSrgb({ material, phase = 'solid', pathLengthM = 3,
     // Rayleigh scattering ∝ 1/λ^4 over a thin parcel: nearly transparent, very faint blue.
     return spectralResponseToSrgb((nm) => 0.85 + 0.15 * (450 / nm) ** 4);
   }
+  if (phase === 'gas' && Number.isFinite(Number(properties?.electronicGapEv)) && Number(properties?.electronicGapEv) > 0) {
+    const gasGap = compoundGapRenderParams({ properties, phase: 'gas', pathLengthM: Math.min(pathLengthM, 0.3) });
+    if (gasGap?.baseColorSrgb) {
+      const [r, g, b] = gasGap.baseColorSrgb;
+      return { r, g, b };
+    }
+  }
+  if (phase !== 'gas' && phase !== 'plasma') {
+    if (Array.isArray(properties?.intrinsicColorSrgb) && properties.intrinsicColorSrgb.length === 3
+      && properties.intrinsicColorSrgb.every((ch) => Number.isFinite(ch))) {
+      const [r, g, b] = properties.intrinsicColorSrgb;
+      return { r, g, b };
+    }
+    if (Number.isFinite(Number(properties?.electronicGapEv)) && Number(properties?.electronicGapEv) > 0) {
+      const solidGap = compoundGapRenderParams({ properties, phase, pathLengthM });
+      if (solidGap?.baseColorSrgb) {
+        const [r, g, b] = solidGap.baseColorSrgb;
+        return { r, g, b };
+      }
+    }
+  }
   return { r: 0.7, g: 0.7, b: 0.7 };
 }
 
@@ -1605,19 +1678,54 @@ function waterBeerLambertAttenuation() {
   return { attenuationColor: [c.r, c.g, c.b], attenuationDistanceM };
 }
 
+function resolvedBoilingPointK(properties) {
+  const topLevel = Number(properties?.boilingPointK);
+  if (Number.isFinite(topLevel) && topLevel > 0) return topLevel;
+  const transition = Number(properties?.transitions?.find((t) => t?.to === 'gas')?.temperatureK);
+  if (Number.isFinite(transition) && transition > 0) return transition;
+  return null;
+}
+
+function gasNumberDensityPerM3(properties) {
+  const molarMass = Number(properties?.molarMassKgPerMol);
+  if (!Number.isFinite(molarMass) || !(molarMass > 0)) return null;
+  const exactGasDensity = exactPhaseDensityKgPerM3(properties, 'gas');
+  if (exactGasDensity > 0) {
+    return (exactGasDensity / molarMass) * 6.02214076e23;
+  }
+  // 1-atm ideal-gas fallback at max(298.15 K, T_boil) — never fall back to condensed solid density!
+  const boilingK = resolvedBoilingPointK(properties) || 298.15;
+  return 101325 / (1.380649e-23 * Math.max(298.15, boilingK));
+}
+
 function bandGapAbsorptionCoefficientPerM(nm, { properties, phase = 'solid' }) {
-  const gapEv = properties?.electronicGapEv ?? properties?.gasElectronicExcitationEv;
-  if (!(gapEv >= 0)) return null;
+  const rawGapEv = properties?.electronicGapEv ?? properties?.gasElectronicExcitationEv;
+  if (typeof rawGapEv !== 'number' && typeof rawGapEv !== 'string') return null;
+  if (typeof rawGapEv === 'string' && rawGapEv.trim() === '') return null;
+  const gapEv = Number(rawGapEv);
+  if (!Number.isFinite(gapEv) || gapEv < 0) return null;
   const photonEv = 1239.841984 / nm;
   if (photonEv <= gapEv) return 0;
-  const density = phaseDensityKgPerM3(properties, phase);
   const molarMass = properties?.molarMassKgPerMol;
-  if (!(density > 0) || !(molarMass > 0)) return null;
+  if (!(molarMass > 0)) return null;
+  const oscillatorFraction = Math.min(1, Math.max(0, (photonEv - gapEv) / Math.max(1, photonEv)));
+  if (phase === 'gas') {
+    const numberDensity = gasNumberDensityPerM3(properties);
+    if (!(numberDensity > 0)) return null;
+    const bandwidthHz = Math.max(0.5, gapEv) * EV_TO_HZ;
+    const sigmaGasM2 = (TRK_INTEGRATED_CROSS_SECTION_M2_HZ * GAS_CONTINUUM_OSCILLATOR_STRENGTH) / bandwidthHz;
+    return numberDensity * sigmaGasM2 * oscillatorFraction;
+  }
+  const density = phaseDensityKgPerM3(properties, phase);
+  if (!(density > 0)) return null;
   const numberDensity = (density / molarMass) * 6.02214076e23;
   const volumePerFormulaM3 = 1 / numberDensity;
   const geometricCrossSectionM2 = volumePerFormulaM3 ** (2 / 3);
-  const oscillatorFraction = Math.min(1, Math.max(0, (photonEv - gapEv) / Math.max(1, photonEv)));
-  return numberDensity * geometricCrossSectionM2 * oscillatorFraction;
+  // Scale condensed-phase interband cross-section by the fine-structure constant
+  // alpha_FS = e^2 / (4 pi eps_0 hbar c) ~ 1/137.036, matching the WebGPU
+  // electromagnetic closure (alpha_0 ~ 1e7..3e7 m^-1, physical semiconductor k ~ 0.05..1.0).
+  const ALPHA_FS = 7.2973525693e-3;
+  return ALPHA_FS * numberDensity * geometricCrossSectionM2 * oscillatorFraction;
 }
 
 function exactPhaseDensityKgPerM3(properties, phaseName) {
@@ -1667,7 +1775,8 @@ function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.
   const opticalDepth = absorptionCoefficientPerM * Math.max(0, pathLengthM);
   const opacity = opticalDepthToOpacity(opticalDepth);
   const responseColor = spectralResponseToSrgb((nm) => Math.exp(-absorptionAt(nm) * Math.max(0, pathLengthM)));
-  const baseColor = properties?.intrinsicColorSrgb ?? [responseColor.r, responseColor.g, responseColor.b];
+  const useCondensedColor = phase !== 'gas' && Array.isArray(properties?.intrinsicColorSrgb) && properties.intrinsicColorSrgb.length === 3;
+  const baseColor = useCondensedColor ? properties.intrinsicColorSrgb : [responseColor.r, responseColor.g, responseColor.b];
   const n = deriveDielectricRefractiveIndex(properties, phase);
   const fresnelR0 = ((n - 1) / (n + 1)) ** 2;
   const spectralSamples = OPTICAL_RENDER_SAMPLE_WAVELENGTHS_NM.map((nm) => absorptionSpectralSample(nm, {
@@ -1683,7 +1792,7 @@ function compoundGapRenderParams({ properties, phase = 'solid', pathLengthM = 0.
     transmission: Math.min(1, Math.max(0, (1 - fresnelR0) * Math.exp(-Math.min(80, opticalDepth)))),
     ior: n,
     opacity,
-    attenuationColor: properties?.intrinsicColorSrgb ?? [responseColor.r, responseColor.g, responseColor.b],
+    attenuationColor: baseColor,
     attenuationDistanceM: absorptionCoefficientPerM > 0 ? 1 / absorptionCoefficientPerM : Infinity,
     condensationScatter: 0,
     internalScatter: 0,
@@ -1768,10 +1877,8 @@ function interpolateGasAbsorptionCrossSectionM2(nm, spectrum) {
 function molecularGasBandRenderParams({ properties, pathLengthM = 0.3 }) {
   const excitationEv = properties?.gasElectronicExcitationEv;
   if (!(excitationEv > 0)) return null;
-  const density = phaseDensityKgPerM3(properties, 'gas');
-  const molarMass = properties?.molarMassKgPerMol;
-  if (!(density > 0) || !(molarMass > 0)) return null;
-  const numberDensityPerM3 = (density / molarMass) * 6.02214076e23;
+  const numberDensityPerM3 = gasNumberDensityPerM3(properties);
+  if (!(numberDensityPerM3 > 0)) return null;
   const bandSigmaEv = properties?.gasElectronicBandFwhmEv > 0
     ? properties.gasElectronicBandFwhmEv * GAUSSIAN_FWHM_TO_SIGMA
     : null;

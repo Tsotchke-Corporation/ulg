@@ -17,6 +17,9 @@ import {
   schroederSpatialAggregateStacklessTraversalWgsl
 } from '../../../ulg-gpu-abi/src/schroederSpatialAggregateViewWgsl.js';
 import {
+  createCachedExplicitBindGroup
+} from '../webgpuComputeLayout.js';
+import {
   tagWebGpuBufferDevice,
   webGpuBufferMatchesDevice,
   webGpuDeviceId
@@ -500,8 +503,8 @@ export function createSchroederSpatialAggregateTraversalGpu(device, {
           device.queue.writeBuffer(arena.dispatchBuffer, 0, dispatchData(count));
         }
         encoder.clearBuffer(arena.summaryBuffer);
-        const bindGroup = device.createBindGroup({
-          label: `${label}-bind-group-${arena.arenaIndex}-${arena.generation}`,
+        const bindGroup = createCachedExplicitBindGroup(device, {
+          label: `${label}-bind-group-${arena.arenaIndex}`,
           layout: bindGroupLayout,
           entries: [
             { binding: 0, resource: { buffer: aggregateView.aggregateViewBuffer } },

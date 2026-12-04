@@ -1716,6 +1716,10 @@ export function openWorkerQueueSubmitBurst(device, {
   return record;
 }
 
+export function isWorkerQueueSubmitBurstOpen(device) {
+  return Boolean(workerQueueSubmitBurstRecords.get(device)?.open);
+}
+
 export function workerQueueSubmitBurstFlushState(device) {
   const record = workerQueueSubmitBurstRecords.get(device);
   if (!record) {

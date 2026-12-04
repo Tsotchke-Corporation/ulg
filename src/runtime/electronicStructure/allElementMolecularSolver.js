@@ -121,7 +121,7 @@ function pairParameters(left, right) {
   const capacity = Math.sqrt(left.bondingElectrons * right.bondingElectrons);
   const depthHa = Math.max(
     0.005,
-    chiMean * (0.05 + 0.04 * polarity) * Math.min(3, capacity) / 2
+    chiMean * (0.043 + 0.034 * polarity) * Math.min(3, capacity) / 2
   );
   const stiffness = 1.55 / Math.max(equilibriumBohr, 0.9);
   return { equilibriumBohr, depthHa, stiffness, polarity, capacity };

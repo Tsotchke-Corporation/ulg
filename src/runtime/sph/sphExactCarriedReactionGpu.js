@@ -213,13 +213,17 @@ fn finalize_carried_product_energy(@builtin(global_invocation_id) id: vec3<u32>)
     ...['add', 'subtract', 'multiply', 'divide'].map((name, kind) => ({ key: kind, kind,
       entryPoint: 'execute_carried_reaction', label: `execute_carried_reaction_${name}` }))
   ];
-  for (const { key, entryPoint, label = entryPoint, kind = 0 } of descriptors) {
-    const pipeline = await prewarmCachedExplicitComputePipeline(device, { code: createCode(kind), entryPoint, bindings,
+  validate();
+  const warmed = await Promise.all(descriptors.map(({ entryPoint, label = entryPoint, kind = 0 }) =>
+    prewarmCachedExplicitComputePipeline(device, { code: createCode(kind), entryPoint, bindings,
       cacheKey: `ulg-${label}-v2-${n}-${format.quantumExponent}-${r}-${caloricWordCount}`,
-      label: `ulg-${label}` });
-    if (!pipeline.pipeline) throw pipeline.error ?? new Error(`Carried reaction ${entryPoint} unavailable`);
-    validate(); pipelines.set(key, pipeline);
-  }
+      label: `ulg-${label}` })));
+  validate();
+  descriptors.forEach(({ key, entryPoint }, index) => {
+    const pipeline = warmed[index];
+    if (!pipeline?.pipeline) throw pipeline?.error ?? new Error(`Carried reaction ${entryPoint} unavailable`);
+    pipelines.set(key, pipeline);
+  });
   device.queue.writeBuffer(instructions, 0, words);
   const groups = new Map();
   const dispatch = (encoder, entryPoint, instruction = 0) => {

@@ -613,6 +613,8 @@ export async function deriveElectromagneticClosureWebGpu(device, {
         mode: OPTICAL_RESOLVER_MODE_BAND_GAP,
         atomicNumberZ: Z,
         electronicGapEv: Math.max(0.2, bulkResult.bandGapEv),
+        // Interband optical absorption scale alpha_0 = alpha_FS * n_atom^(1/3) (~2-3e7 m^-1 for solid semiconductors)
+        densityCrossSectionPerM: 7.2973525693e-3 * Math.cbrt(Math.max(1e24, nAtom)),
         pathLengthM: 0.1
       };
     const batch = await resolveOpticalBatchWebGpu(device, [req]);
@@ -664,7 +666,7 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     spectralWavelengthsNm: optics?.spectralSamples?.map((s) => s.wavelengthNm) ?? null,
     spectralReflectance: optics?.spectralSamples?.map((s) => s.reflectance ?? 0) ?? null,
     spectralNRe: optics?.spectralSamples?.map((s) => s.nRe ?? 1) ?? null,
-    spectralAbsorptionPerM: optics?.spectralSamples?.map((s) => s.absorptionPerM ?? 0) ?? null,
+    spectralAbsorptionPerM: optics?.spectralSamples?.map((s) => s.absorptionCoefficientPerM ?? s.absorptionPerM ?? 0) ?? null,
     accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
     provenance: Object.freeze({
       status: optics ? (optics.resolverStatus || 'webgpu-derived') : 'reduced-estimate',

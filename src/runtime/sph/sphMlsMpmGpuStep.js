@@ -26124,11 +26124,11 @@ export async function createMlsMpmChainPrivateContinuation(postMechanicsClosure)
       nextStep:sphParticleState.step??0,nextTime:sphParticleState.time??0}});
   if(!nextParticleUploads) throw new TypeError('Private chain has no complete retained particle family');
   const claim=closureModule.claimMlsMpmChainPrivateContinuation(postMechanicsClosure,{nextParticleUploads});
-  let after=null,retirement=null;
+  let after=null,retirement=null,queueOrderedRetire=false;
   const retireOwner=()=>{
     if(!after) throw new TypeError('Private chain retirement requires the owning batch fence');
     if(!retirement) retirement=closureModule.retireMlsMpmPostMechanicsClosureOutputsAfter(postMechanicsClosure,{after})
-      .then(()=>buffers.retireSphExactMassChainPrivateContinuation({closure:postMechanicsClosure,claim,nextParticleUploads}))
+      .then(()=>buffers.retireSphExactMassChainPrivateContinuation({closure:postMechanicsClosure,claim,nextParticleUploads,queueOrdered:queueOrderedRetire}))
       .catch(error=>{retirement=null;throw error;});
     return retirement;
   };
@@ -26141,9 +26141,16 @@ export async function createMlsMpmChainPrivateContinuation(postMechanicsClosure)
     pendingBatchAdmission:true,nextParticleUploads,claim,clock:source.clock,
     sphParticleState:nextState(sphParticleState,nextParticleUploads.sphParticleUpload),
     mlsMpmParticleState:nextState(mlsMpmParticleState,nextParticleUploads.mlsMpmParticleUpload),
-    retire(batchFence) {
+    releaseImmediatePredecessor() {
+      return buffers.releaseSphExactMassChainImmediatePredecessor({closure:postMechanicsClosure,claim,nextParticleUploads});
+    },
+    retire(batchFence, { queueOrdered = false } = {}) {
       if(!batchFence || typeof batchFence.then!=='function') throw new TypeError('Private chain retirement requires a batch completion promise');
-      if(!retirement) after=batchFence;return retireOwner();
+      if(!retirement) {
+        after=batchFence;
+        queueOrderedRetire=queueOrdered===true;
+      }
+      return retireOwner();
     }});
 }
 

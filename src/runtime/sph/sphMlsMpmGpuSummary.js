@@ -17,7 +17,7 @@ import {
   SPH_GPU_PARTICLE_THERMO_FLOATS
 } from './sphGpuBuffers.js';
 import { stableOpticalMaterialId } from '../material/opticalGpuBuffers.js';
-import { computeBufferBinding, createCachedExplicitComputePipeline } from '../webgpuComputeLayout.js';
+import { computeBufferBinding, createCachedExplicitBindGroup, createCachedExplicitComputePipeline } from '../webgpuComputeLayout.js';
 import {
   addResidentBufferLease,
   createResidentBufferLeaseLedger,
@@ -844,7 +844,8 @@ export async function runMlsMpmResidentSummaryWebGpu({
         computeBufferBinding(7, 'read-only-storage')
       ]
     });
-    const partialsBindGroup = device.createBindGroup({
+    const partialsBindGroup = createCachedExplicitBindGroup(device, {
+      label: 'ulg-mls-mpm-resident-summary-partials-bind-group',
       layout: partialsBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: sourceStateBuffer } },
@@ -868,7 +869,8 @@ export async function runMlsMpmResidentSummaryWebGpu({
         computeBufferBinding(2, 'uniform')
       ]
     });
-  const finalizeBindGroup = device.createBindGroup({
+  const finalizeBindGroup = createCachedExplicitBindGroup(device, {
+      label: 'ulg-mls-mpm-resident-summary-finalize-bind-group',
       layout: finalizeBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: partialsBuffer } },
@@ -892,7 +894,8 @@ export async function runMlsMpmResidentSummaryWebGpu({
         ]
       });
       activeGridPlanPipeline = planPipelineInfo.pipeline;
-      activeGridPlanBindGroup = device.createBindGroup({
+      activeGridPlanBindGroup = createCachedExplicitBindGroup(device, {
+        label: 'ulg-mls-mpm-active-grid-summary-dispatch-plan-bind-group',
         layout: planPipelineInfo.bindGroupLayout,
         entries: [
           { binding: 0, resource: { buffer: summaryBuffer } },

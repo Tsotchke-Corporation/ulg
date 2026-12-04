@@ -101,3 +101,133 @@ test('elementMaterialClosure supports 3-phase vaporization (solid->liquid->gas) 
   assert.equal(third.resolverStatus, 'cpu-derived');
   assert.equal(pipeline.stats().staleEvictions, 1);
 });
+
+test('first-principles Harrison tight-binding nonmetal & Group-17 spin-orbit gaps, multi-grid stability, parity & tracked provenance', async () => {
+  const { deriveMaterialProperties } = await import('../src/runtime/material/materialDerivation.js');
+  const { trackedMaterialPropertyPaths, provenanceEntriesForPath } = await import('../src/runtime/material/propertyProvenance.js');
+
+  const h = deriveElementProperties(1, FAST);
+  const s = deriveElementProperties(16, FAST);
+  const p = deriveElementProperties(15, FAST);
+  const se = deriveElementProperties(34, FAST);
+  const c = deriveElementProperties(6, FAST);
+  const si = deriveElementProperties(14, FAST);
+  const b = deriveElementProperties(5, FAST);
+  const ge = deriveElementProperties(32, FAST);
+  const cl = deriveElementProperties(17, { gridPointsN: 500, rMaxBohr: 36, maxScf: 250 });
+  const br = deriveElementProperties(35, { gridPointsN: 500, rMaxBohr: 36, maxScf: 250 });
+  const io = deriveElementProperties(53, { gridPointsN: 500, rMaxBohr: 36, maxScf: 250 });
+  const at = deriveElementProperties(85, { gridPointsN: 500, rMaxBohr: 36, maxScf: 250 });
+  const ts = deriveElementProperties(117, { gridPointsN: 500, rMaxBohr: 36, maxScf: 250 });
+  const fe = deriveElementProperties(26, FAST);
+  const ar = deriveElementProperties(18, FAST);
+
+  // Metals carry conduction electrons and no insulator gap; noble gases expose deep-UV firstExcitationEv.
+  assert.equal(fe.electronicGapEv, null);
+  assert.ok(fe.conductionElectronDensityPerM3 > 1e28);
+  assert.ok(ar.vdwGasProperties.firstExcitationEv > 6.0, `Ar firstExcitationEv ${ar.vdwGasProperties.firstExcitationEv}`);
+
+  // 1s1 H2 dimer uses Harrison eta_ss_sigma -> deep-UV wide gap (> 10 eV).
+  assert.ok(h.electronicGapEv > 10 && h.electronicGapEv < 22, `H2 gap ${h.electronicGapEv} eV`);
+
+  // Covalent networks: wide-gap diamond C > Si > B > Ge (Ge stays well above 0.35 floor!).
+  assert.ok(c.electronicGapEv > 4.5 && c.electronicGapEv < 6.5, `diamond C gap ${c.electronicGapEv} eV`);
+  assert.ok(si.electronicGapEv > 1.0 && si.electronicGapEv < 1.9, `Si gap ${si.electronicGapEv} eV`);
+  assert.ok(b.electronicGapEv > 0.8 && b.electronicGapEv < 1.8, `B gap ${b.electronicGapEv} eV`);
+  assert.ok(ge.electronicGapEv > 0.55 && ge.electronicGapEv < 1.1, `Ge gap ${ge.electronicGapEv} eV`);
+  assert.ok(c.electronicGapEv > si.electronicGapEv && si.electronicGapEv > ge.electronicGapEv);
+
+  // Molecular p-block chalcogens/pnictogens: S (~2.5 eV lemon yellow) > P (~2.2 eV amber) > Se (~2.1 eV crimson).
+  assert.ok(s.electronicGapEv > 2.3 && s.electronicGapEv < 2.8, `S gap ${s.electronicGapEv} eV`);
+  assert.ok(se.electronicGapEv > 1.9 && se.electronicGapEv < 2.3, `Se gap ${se.electronicGapEv} eV`);
+  assert.ok(p.electronicGapEv > 1.9 && p.electronicGapEv < 2.5, `P gap ${p.electronicGapEv} eV`);
+
+  // Multi-grid stability (exact O(dx^2) trapezoid Hartree + trapezoidal cum/valR2 + interpolated rCore/rHalf/rVdw
+  // eliminates grid drift across N=360, 420, 500, 700 for BOTH covalent/chalcogen nonmetals AND all 6 Group-17 halogens!):
+  const iGaps = [];
+  const geGaps = [];
+  const sTms = [];
+  const hgTms = [];
+  for (const gridPointsN of [360, 420, 500, 700]) {
+    const gridOpts = { gridPointsN, rMaxBohr: 36, maxScf: 250 };
+    const geG = deriveElementProperties(32, gridOpts);
+    const sG = deriveElementProperties(16, gridOpts);
+    const seG = deriveElementProperties(34, gridOpts);
+    const hgG = deriveElementProperties(80, gridOpts);
+    const fG = deriveElementProperties(9, gridOpts);
+    const clG = deriveElementProperties(17, gridOpts);
+    const brG = deriveElementProperties(35, gridOpts);
+    const iG = deriveElementProperties(53, gridOpts);
+    const atG = deriveElementProperties(85, gridOpts);
+    const tsG = deriveElementProperties(117, gridOpts);
+    iGaps.push(iG.electronicGapEv);
+    geGaps.push(geG.electronicGapEv);
+    sTms.push(sG.meltingPointK);
+    hgTms.push(hgG.meltingPointK);
+    assert.ok(geG.electronicGapEv > 0.55, `Ge N=${gridPointsN} gap=${geG.electronicGapEv}`);
+    assert.ok(sG.opticalColorSrgb[0] > 0.9 && sG.opticalColorSrgb[1] > 0.9 && sG.opticalColorSrgb[2] < 0.4,
+      `S N=${gridPointsN} yellow rgb=${sG.opticalColorSrgb}`);
+    assert.ok(seG.opticalColorSrgb[0] > 0.9 && seG.opticalColorSrgb[0] > seG.opticalColorSrgb[1] * 1.8 && seG.opticalColorSrgb[2] < 0.1,
+      `Se N=${gridPointsN} warm red rgb=${seG.opticalColorSrgb}`);
+    assert.ok(fG.opticalColorSrgb[0] > 0.9 && fG.opticalColorSrgb[1] > 0.9 && fG.opticalColorSrgb[2] > 0.6,
+      `F N=${gridPointsN} pale yellow-white rgb=${fG.opticalColorSrgb}`);
+    assert.ok(clG.opticalColorSrgb[0] > 0.9 && clG.opticalColorSrgb[1] > 0.8 && clG.opticalColorSrgb[2] < 0.2,
+      `Cl N=${gridPointsN} yellow-green rgb=${clG.opticalColorSrgb}`);
+    assert.ok(brG.opticalColorSrgb[0] > 0.9 && brG.opticalColorSrgb[2] < 0.15 && brG.opticalColorSrgb[0] > brG.opticalColorSrgb[1] * 1.3,
+      `Br N=${gridPointsN} red-brown rgb=${brG.opticalColorSrgb}`);
+    assert.ok(iG.opticalColorSrgb[0] > iG.opticalColorSrgb[1] + 0.3 && iG.opticalColorSrgb[2] > iG.opticalColorSrgb[1] + 0.25,
+      `I N=${gridPointsN} violet-purple rgb=${iG.opticalColorSrgb}`);
+    assert.ok(atG.opticalColorSrgb[0] < 0.30 && atG.opticalColorSrgb[1] < 0.15 && atG.opticalColorSrgb[2] < 0.15,
+      `At N=${gridPointsN} dark opaque rgb=${atG.opticalColorSrgb}`);
+    assert.ok(tsG.opticalColorSrgb.every((ch) => ch < 0.15),
+      `Ts N=${gridPointsN} dark opaque rgb=${tsG.opticalColorSrgb}`);
+  }
+  assert.ok((Math.max(...iGaps) - Math.min(...iGaps)) / Math.min(...iGaps) < 0.01,
+    `I electronicGapEv must converge within 1% across N=360..700, got ${JSON.stringify(iGaps)}`);
+  assert.ok((Math.max(...geGaps) - Math.min(...geGaps)) / Math.min(...geGaps) < 0.05,
+    `Ge electronicGapEv must converge within 5% across N=360..700, got ${JSON.stringify(geGaps)}`);
+  assert.ok((Math.max(...sTms) - Math.min(...sTms)) / Math.min(...sTms) < 0.02,
+    `S meltingPointK must converge within 2% across N=360..700, got ${JSON.stringify(sTms)}`);
+  assert.ok((Math.max(...hgTms) - Math.min(...hgTms)) / Math.min(...hgTms) < 0.03,
+    `Hg meltingPointK must converge within 3% across N=360..700, got ${JSON.stringify(hgTms)}`);
+
+  // Group-17 halogens: yellow-green Cl, red-brown Br, deep violet-purple I, dark spin-orbit-collapsed At/Ts (no neon blue!)
+  assert.ok(cl.opticalColorSrgb[0] > 0.9 && cl.opticalColorSrgb[1] > 0.8 && cl.opticalColorSrgb[2] < 0.2, `Cl yellow-green ${cl.opticalColorSrgb}`);
+  assert.ok(br.opticalColorSrgb[0] > 0.9 && br.opticalColorSrgb[2] < 0.15, `Br red-brown ${br.opticalColorSrgb}`);
+  assert.ok(io.opticalColorSrgb[0] > io.opticalColorSrgb[1] + 0.3 && io.opticalColorSrgb[2] > io.opticalColorSrgb[1] + 0.25, `I violet-purple ${io.opticalColorSrgb}`);
+  assert.ok(at.opticalColorSrgb[0] < 0.30 && at.opticalColorSrgb[1] < 0.15 && at.opticalColorSrgb[2] < 0.15,
+    `At dark opaque (zero neon blue/cyan) ${at.opticalColorSrgb}`);
+  assert.ok(ts.opticalColorSrgb.every((ch) => ch < 0.15), `Ts dark opaque ${ts.opticalColorSrgb}`);
+
+  // Single-source-of-truth parity + truthful Group-17 provenance between elementClosures and materialDerivation for Br & I.
+  const brMat = deriveMaterialProperties('Br');
+  const iMat = deriveMaterialProperties('I');
+  assert.equal(brMat.electronicGapEv, br.electronicGapEv, 'Br electronicGapEv must match single source of truth');
+  assert.deepEqual(brMat.intrinsicColorSrgb, br.opticalColorSrgb, 'Br sRGB must match single source of truth');
+  assert.equal(iMat.electronicGapEv, io.electronicGapEv, 'I electronicGapEv must match single source of truth');
+  assert.deepEqual(iMat.intrinsicColorSrgb, io.opticalColorSrgb, 'I sRGB must match single source of truth');
+  const iMatProv = provenanceEntriesForPath(iMat, 'electronicGapEv');
+  assert.equal(iMatProv.length, 1);
+  assert.equal(iMatProv[0].status, 'derived-from-lower-level');
+  assert.equal(iMatProv[0].source, 'group17-pi-star-sigma-star+spin-orbit+cie-spectral');
+
+  // Non-vacuous tracked provenance completeness on nonmetal elementMaterialClosure.
+  const sClosure = elementMaterialClosure(16, { ...FAST, includeGasPhase: true });
+  assert.ok(sClosure.properties.electronicGapEv > 2.3);
+  assert.ok(trackedMaterialPropertyPaths(sClosure.properties).includes('electronicGapEv'),
+    'electronicGapEv must be tracked by propertyProvenance');
+  const gapProv = provenanceEntriesForPath(sClosure.properties, 'electronicGapEv');
+  assert.equal(gapProv.length, 1);
+  assert.equal(gapProv[0].status, 'derived-from-lower-level');
+  assert.match(gapProv[0].source, /harrison/);
+  const summary = materialDerivationSummary(sClosure.properties);
+  assert.equal(summary.fullyLowerLevelDerived, true);
+  assert.equal(summary.hasReducedEstimates, false);
+  assert.deepEqual(summary.unprovenanced, []);
+
+  // elementClosureCache must differentiate gridPointsN so callers at different grid resolutions
+  // never receive a stale-grid cached closure.
+  const ge360Closure = elementMaterialClosure(32, { gridPointsN: 360 });
+  const ge500Closure = elementMaterialClosure(32, { gridPointsN: 500 });
+  assert.notEqual(ge360Closure, ge500Closure, 'elementClosureCache must separate distinct gridPointsN entries');
+});

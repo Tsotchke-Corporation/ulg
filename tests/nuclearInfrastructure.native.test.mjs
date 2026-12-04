@@ -97,12 +97,12 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       for (let i = 0; i < 6; i += 1) accQuenchTel = await accQuench.step({ dtMacroS: 0.04, readTelemetry: i === 5 });
       accQuench.dispose();
 
-      // 3. Chernobyl RBMK-1000: Critical Steam Cycle + Live 3D Rod Reactivity + Left-MCP Tilt + Bottom USP!
+      // 3. Chernobyl RBMK-1000: Critical Steam Cycle (100 sustained steady steps -> zero nominal self-rupture!) + Live 3D Rod Reactivity + Left-MCP Tilt + Bottom USP!
       const rbmkNom = createRbmkFissionDynamicsSessionWebGpu(device, {
         rodInsertionFrac: 0.60, uspInsertionFrac: 0.0, coolantFlowFrac: 1.0, initialPowerMW: 3200
       });
       let rbmkNomTel;
-      for (let i = 0; i < 10; i += 1) rbmkNomTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 9 });
+      for (let i = 0; i < 100; i += 1) rbmkNomTel = await rbmkNom.step({ dtMacroS: 0.06, readTelemetry: i === 99 });
       const rbmkSkalaGpu = rbmkNom.getSkalaSnapshot();
       // Test live bottom-entry USP absorber lowering bottomPowerFrac & Left-MCP trip creating L/R asymmetry at power!
       rbmkNom.setRuntimeParams({ rodInsertionFrac: 0.55, uspInsertionFrac: 1.0, leftPumpFlowFrac: 0.0, rightPumpFlowFrac: 1.0 });
@@ -115,6 +115,22 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       let rbmkLoweredTel;
       for (let i = 0; i < 4; i += 1) rbmkLoweredTel = await rbmkNom.step({ dtMacroS: 0.04, readTelemetry: i === 3 });
       rbmkNom.dispose();
+
+      // 3b. Chernobyl 1986 AZ-5 Emergent FSI Top-Cap Rupture + Real 3D FVM Escaping Reactor-Hall Steam Plume!
+      const rbmkAz5 = createRbmkFissionDynamicsSessionWebGpu(device, {
+        rodInsertionFrac: 0.04, uspInsertionFrac: 0.0, coolantFlowFrac: 0.42,
+        initialPowerMW: 200, initialVoidFrac: 0.22, xenonLoadFrac: 0.85, graphiteTippedRods: true
+      });
+      rbmkAz5.triggerAz5Scram();
+      let rbmkAz5Tel = rbmkAz5.getTelemetry();
+      let rbmkAz5PeakHallSteamKg = 0;
+      let rbmkAz5PeakElenaM = 0;
+      for (let i = 0; i < 72; i += 1) {
+        rbmkAz5Tel = await rbmkAz5.step({ dtMacroS: 0.06, readTelemetry: i % 4 === 3 });
+        if (rbmkAz5Tel.hallSteamMassKg > rbmkAz5PeakHallSteamKg) rbmkAz5PeakHallSteamKg = rbmkAz5Tel.hallSteamMassKg;
+        if (rbmkAz5Tel.elenaDisplacementY > rbmkAz5PeakElenaM) rbmkAz5PeakElenaM = rbmkAz5Tel.elenaDisplacementY;
+      }
+      rbmkAz5.dispose();
 
       // 4. Thorium LFTR/MSR: Start SOLID at 715 K -> Verify Solid (zero core freeze!) -> Passive Station Blackout (ZERO 900 K heater!) -> Melt + Drain + Subcritical k_eff!
       const msrSess = createThoriumMsrSessionWebGpu(device, {
@@ -134,6 +150,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
         stelOkTel, stelNullTel, stelQuenchImm, stelRestoreImm, stelLowIotaTel,
         accLhcTel, accLepTel, accQuadFailTel, accQuenchTel,
         rbmkNomTel, rbmkRaisedTel, rbmkLoweredTel, rbmkUspTiltTel, rbmkSkalaFromGpu: Boolean(rbmkSkalaGpu?.fromGpu),
+        rbmkAz5Tel, rbmkAz5PeakHallSteamKg, rbmkAz5PeakElenaM,
         msrNomTel, msrDrainTel
       };
     });
@@ -193,6 +210,24 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     assert.ok(gpuProof.rbmkNomTel.steamPressureMPa > 5.0 && gpuProof.rbmkNomTel.steamPressureMPa < 10.5,
       `RBMK operating steam pressure must sit near 7 MPa (not 15 MPa detonation!), got ${gpuProof.rbmkNomTel.steamPressureMPa} MPa`);
     assert.equal(gpuProof.rbmkNomTel.elenaBlownOff, false);
+    assert.equal(gpuProof.rbmkNomTel.breachAreaM2, 0,
+      `Nominal 7 MPa steady RBMK must NEVER self-rupture over 100 steps (breach=${gpuProof.rbmkNomTel.breachAreaM2} m^2)`);
+    assert.ok(gpuProof.rbmkNomTel.maxShellDamage < 0.05,
+      `Nominal 7 MPa RBMK top cap must stay elastic over 100 steps (maxDmg=${gpuProof.rbmkNomTel.maxShellDamage})`);
+    assert.equal(gpuProof.rbmkNomTel.hallSteamMassKg, 0,
+      `Nominal intact RBMK upper cap must seal reactor hall from steam (got ${gpuProof.rbmkNomTel.hallSteamMassKg} kg)`);
+    assert.ok(gpuProof.rbmkAz5Tel.upwardBreachAreaM2 > 1.0 && gpuProof.rbmkAz5Tel.breachAreaM2 > 1.0,
+      `1986 AZ-5 overpressure must emergently rupture upper vault cap (capBreach=${gpuProof.rbmkAz5Tel.upwardBreachAreaM2}, total=${gpuProof.rbmkAz5Tel.breachAreaM2} m^2)`);
+    assert.ok(gpuProof.rbmkAz5PeakElenaM > 0.5 && gpuProof.rbmkAz5PeakElenaM <= 5.0,
+      `1986 AZ-5 breach must launch Elena physically inside hall (peak=${gpuProof.rbmkAz5PeakElenaM} m)`);
+    assert.equal(gpuProof.rbmkAz5Tel.elenaBlownOff, true,
+      '1986 AZ-5 Elena blowoff must stay latched post-vent (never revert to INTACT!)');
+    assert.ok(gpuProof.rbmkAz5Tel.elenaTiltRad > 0.25 && gpuProof.rbmkAz5Tel.elenaDisplacementY > 0.5,
+      `1986 AZ-5 Elena must remain wedged askew post-blowoff (tilt=${gpuProof.rbmkAz5Tel.elenaTiltRad} rad, y=${gpuProof.rbmkAz5Tel.elenaDisplacementY} m)`);
+    assert.ok(gpuProof.rbmkAz5PeakHallSteamKg > 50.0,
+      `1986 AZ-5 FSI rupture must vent real 3D FVM steam into Reactor Hall (peak=${gpuProof.rbmkAz5PeakHallSteamKg} kg)`);
+    assert.ok(gpuProof.rbmkAz5Tel.hallSteamMassKg > 5.0,
+      `Sustained MCP feedwater flashing on ruptured hot core must keep visible steam escaping into hall (tail=${gpuProof.rbmkAz5Tel.hallSteamMassKg} kg)`);
     assert.ok(gpuProof.rbmkRaisedTel.reactivityDollars > gpuProof.rbmkLoweredTel.reactivityDollars + 1.0,
       `RBMK live GPU rod reactivity shift (${gpuProof.rbmkRaisedTel.reactivityDollars} vs ${gpuProof.rbmkLoweredTel.reactivityDollars} $)`);
     assert.ok(gpuProof.rbmkUspTiltTel.bottomPowerFrac < gpuProof.rbmkNomTel.bottomPowerFrac - 0.02,

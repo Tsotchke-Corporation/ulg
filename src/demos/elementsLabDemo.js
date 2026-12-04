@@ -308,15 +308,12 @@ function renderAboutModalContent(mode = 'sim') {
         <ul>${ABOUT_ULG_DOC.architectureBullets.map((b) => `<li>${b}</li>`).join('')}</ul>
       </div>
       <div class="about-block">
-        <h4>Other ULG Demos &amp; Source Repositories</h4>
+        <h4>Source Repositories</h4>
         <div class="about-links-row">
           <a href="${ULG_LINKS.githubUlg}" target="_blank" rel="noopener noreferrer">↗ GitHub: ULG</a>
           <a href="${ULG_LINKS.githubPeerCompute}" target="_blank" rel="noopener noreferrer">↗ PeerCompute</a>
           <a href="${ULG_LINKS.githubEshkol}" target="_blank" rel="noopener noreferrer">↗ Eshkol</a>
           <a href="${ULG_LINKS.githubMoonlab}" target="_blank" rel="noopener noreferrer">↗ Moonlab</a>
-        </div>
-        <div class="about-links-row" style="margin-top:7px;">
-          ${ULG_LINKS.demos.map((d) => `<a href="${d.href}" title="${d.desc}">${d.title} (${d.scale})</a>`).join('')}
         </div>
       </div>
       <div style="font-size:10.5px;color:var(--muted);">${ABOUT_ULG_DOC.honestyNote}</div>`;

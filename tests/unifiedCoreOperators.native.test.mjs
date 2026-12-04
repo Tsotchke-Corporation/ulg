@@ -436,18 +436,20 @@ test('Unified Core Operators 1 & 2: Strict-SI FVM Conservation, IAPWS Boiling, S
           uniformPressurePa: P,
           rayleighDamp: 400.0,
           enableDamage: false,
-          forceScaleQ: 10.0,
+          forceScaleQ: 100.0,
           substeps: 24
         });
         graph.registerOperator(shell);
         let stepRes = null;
-        for (let s = 0; s < 55; s += 1) {
-          stepRes = await graph.executeStep(0.005, { readTelemetry: s === 54 });
+        for (let s = 0; s < 65; s += 1) {
+          stepRes = await graph.executeStep(0.005, { readTelemetry: s === 64 });
         }
         const tel = stepRes.telemetry[shell.id];
-        // Exact analytical plane-strain Lamé Von Mises stress for axially constrained cylinder:
-        // sigma_theta = P*R/h, sigma_x = nu*sigma_theta -> sigma_VM = sigma_theta * sqrt(1 - nu + nu^2)
-        const K = 168e9, G = 80e9;
+        // Exact analytical plane-strain Lamé Von Mises stress for axially constrained cylinder
+        // using Gate 1-2 Fe97Ni3 moduli: sigma_theta = P*R/h, sigma_x = nu*sigma_theta
+        const { getUnifiedMaterialRow } = await import('/src/runtime/unified/materialClosureBank.js');
+        const fe97 = getUnifiedMaterialRow('Fe97Ni3');
+        const K = fe97.K, G = fe97.G;
         const nu = (3 * K - 2 * G) / (6 * K + 2 * G);
         const lameHoopMPa = (P * R / h) * 1e-6;
         const lameMPa = lameHoopMPa * Math.sqrt(1 - nu + nu * nu);

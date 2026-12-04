@@ -851,9 +851,15 @@ export function createResidentProductMassHandle(reactionSummary = null) {
     === ULG_SPH_GPU_REACTION_PRODUCT_PLACEMENT_SUMMARY_SCHEMA
     ? { ...reactionSummary.productPlacementProvenance }
     : null;
+  const compactNonSsPlacementSubmitted =
+    reactionSummary.compactNonSsProductPlacement?.status === 'compact-product-placement-submitted';
   const prePlacementUnplacedProductMassKg = Number(reactionSummary.ledgerUnplacedProductMassKg)
     || Number(productEvents?.unplacedMassKg)
     || sumProductInventoryMass(productInventory, 'unplacedMassKg');
+  // Compact non-SS placement executes asynchronously on GPU with zero host readback:
+  // never fabricate 0 kg post-placement residuals without observation (Star Spec Rule 2).
+  // Retain the conservative pre-placement upper bound in unplacedProductMassKg and mark
+  // post-placement fields explicitly unobserved when no GPU readback provenance exists.
   const unplacedProductMassKg = productPlacementProvenance?.available
     ? (Number(productPlacementProvenance.unplacedMassKg) || 0)
     : prePlacementUnplacedProductMassKg;
@@ -864,6 +870,12 @@ export function createResidentProductMassHandle(reactionSummary = null) {
   const unplacedGasProductMassKg = productPlacementProvenance?.available
     ? (Number(productPlacementProvenance.gasUnplacedMassKg) || 0)
     : (Number(reactionSummary.ledgerUnplacedGasProductMassKg) || 0);
+  const postPlacementObserved = Boolean(productPlacementProvenance?.available);
+  const postPlacementMassAccountingStatus = postPlacementObserved
+    ? 'observed-post-placement-readback'
+    : (compactNonSsPlacementSubmitted
+      ? 'unobserved-compact-gpu-placement-upper-bound'
+      : 'pre-placement-host-summary');
   const gasSpeciesLedger = mergeResidentGasSpeciesLedgers(reactionSummary.gasSpeciesLedger);
   const strictReactionGate = strictReactionGateIsClassified(reactionSummary.strictReactionGate)
     ? {
@@ -925,9 +937,23 @@ export function createResidentProductMassHandle(reactionSummary = null) {
     visibleProductMassKg,
     prePlacementVisibleProductMassKg: visibleProductMassKg,
     prePlacementUnplacedProductMassKg,
-    postPlacementPlacedProductMassKg: placedProductMassKg,
-    postPlacementMergedProductMassKg: mergedProductMassKg,
-    postPlacementUnplacedProductMassKg: unplacedProductMassKg,
+    postPlacementMassAccountingStatus,
+    postPlacementReadbackObserved: postPlacementObserved,
+    compactNonSsProductPlacement: compactNonSsPlacementSubmitted
+      ? {
+          ...reactionSummary.compactNonSsProductPlacement,
+          postPlacementReadbackObserved: false
+        }
+      : null,
+    postPlacementPlacedProductMassKg: postPlacementObserved
+      ? placedProductMassKg
+      : (compactNonSsPlacementSubmitted ? null : placedProductMassKg),
+    postPlacementMergedProductMassKg: postPlacementObserved
+      ? mergedProductMassKg
+      : (compactNonSsPlacementSubmitted ? null : mergedProductMassKg),
+    postPlacementUnplacedProductMassKg: postPlacementObserved
+      ? unplacedProductMassKg
+      : (compactNonSsPlacementSubmitted ? null : unplacedProductMassKg),
     placedProductMassKg,
     mergedProductMassKg,
     unplacedProductMassKg,

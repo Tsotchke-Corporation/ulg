@@ -21,6 +21,10 @@ import {
   createCondensedDispersedMediumOpticalClosure
 } from './condensedDispersedOpticalReferences.js';
 import { deriveFormulaMaterialProperties } from './materialDerivation.js';
+import {
+  estimateCompoundBandGapEvFromGate1Atlas,
+  resolveAtlasCompoundOpticalClosure
+} from './materialPbrOpticsBridge.js';
 import { anchorDerivedMaterialProperties } from './referenceBankAnchoring.js';
 import {
   PROPERTY_DERIVATION_STATUS as DS,
@@ -290,14 +294,60 @@ function deriveReducedCompoundProperties({ key, label, atomCounts, reactants = [
       atomCounts,
       densityKgPerM3
     });
+  const atlasOptics =
+    resolveAtlasCompoundOpticalClosure(label || key)
+    || resolveAtlasCompoundOpticalClosure(key);
+  const estimatedGapEv = atlasOptics
+    ? atlasOptics.bandGapEv
+    : estimateCompoundBandGapEvFromGate1Atlas(atomCounts);
+  const electronicGapEv = Number.isFinite(estimatedGapEv) && estimatedGapEv >= 0
+    ? estimatedGapEv
+    : undefined;
+  const atlasIor = atlasOptics?.refractiveIndex550Nm ?? undefined;
+  const intrinsicColorSrgb = Number.isFinite(electronicGapEv)
+    ? compoundColorFromGapEv(electronicGapEv)
+    : [0.78, 0.80, 0.82];
+  const opticalProvenanceEntry = atlasOptics
+    ? propertyProvenanceEntry({
+        paths: [
+          'intrinsicColorSrgb',
+          'electronicGapEv',
+          ...(atlasIor !== undefined ? ['ior'] : [])
+        ],
+        status: DS.DERIVED_FROM_LOWER_LEVEL,
+        source: 'ulg-gate2-foundation-polytope-atlas',
+        method: 'Gate 2 recursive-compound DFT + Kubo-Greenwood electromagnetic closure band gap and refractive index',
+        inputs: [
+          `product=${atlasOptics.formula || key || label}`,
+          `bandGapEv=${atlasOptics.bandGapEv}`,
+          ...(atlasIor !== undefined ? [`refractiveIndex550Nm=${atlasIor}`] : []),
+          ...(atlasOptics.closureHash ? [`closureHash=${atlasOptics.closureHash}`] : [])
+        ]
+      })
+    : propertyProvenanceEntry({
+        paths: [
+          'intrinsicColorSrgb',
+          ...(electronicGapEv !== undefined ? ['electronicGapEv'] : [])
+        ],
+        status: DS.REDUCED_ESTIMATE,
+        source: 'reactant-packed-product-closure',
+        method: 'reduced electronic band-gap and absorption-edge sRGB color estimate from Gate 1 elemental work functions and gaps',
+        inputs: [
+          `product=${key || label}`,
+          ...Object.entries(atomCounts).map(([Z, count]) => `Z=${Z}:count=${count}`)
+        ],
+        blockers: ['reaction-product-first-principles-closure-skipped-for-interactive-runtime']
+      });
   const reduced = withPropertyProvenance({
     molarMassKgPerMol,
     atomsPerFormula,
     label,
     compound: true,
     closureBacked: true,
-    derivation: 'reduced-reaction-product-closure: exact formula mass; reactant-packed density, bulk, and conductivity estimates',
-    intrinsicColorSrgb: [0.78, 0.80, 0.82],
+    derivation: 'reduced-reaction-product-closure: exact formula mass; reactant-packed density, bulk, and conductivity estimates; Gate 1-2 optical gap closure',
+    intrinsicColorSrgb,
+    ...(electronicGapEv !== undefined ? { electronicGapEv } : {}),
+    ...(atlasIor !== undefined ? { ior: atlasIor } : {}),
     dispersedMediumOpticalClosure,
     phases: [{
       name: 'liquid',
@@ -324,9 +374,9 @@ function deriveReducedCompoundProperties({ key, label, atomCounts, reactants = [
         method: 'formula molar mass and atom count from product atom counts',
         inputs: Object.entries(atomCounts).map(([Z, count]) => `Z=${Z}:count=${count}`)
       }),
+      opticalProvenanceEntry,
       propertyProvenanceEntry({
         paths: [
-          'intrinsicColorSrgb',
           'phases.liquid.cpJPerKgK',
           'phases.liquid.densityKgPerM3',
           'phases.liquid.temperatureRange',

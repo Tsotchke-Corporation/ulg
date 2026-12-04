@@ -546,18 +546,26 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
     let i001 = cidx(x0, y0, z1); let i101 = cidx(x1, y0, z1);
     let i011 = cidx(x0, y1, z1); let i111 = cidx(x1, y1, z1);
 
-    var sample_rgb = vec3<f32>(0.0);
-    var sample_a = 0.0;
+    var sample_c_sigma = vec3<f32>(0.0);
+    var sample_tau = 0.0;
 
     if ((vol_mode == 1u || vol_mode == 3u) && has_f) {
-      let c00 = mix(vec4<f32>(fluid_cells[i000].cons0.x, fluid_cells[i000].prim.y, fluid_cells[i000].prim.z, fluid_cells[i000].prim.w),
-                    vec4<f32>(fluid_cells[i100].cons0.x, fluid_cells[i100].prim.y, fluid_cells[i100].prim.z, fluid_cells[i100].prim.w), fx);
-      let c10 = mix(vec4<f32>(fluid_cells[i010].cons0.x, fluid_cells[i010].prim.y, fluid_cells[i010].prim.z, fluid_cells[i010].prim.w),
-                    vec4<f32>(fluid_cells[i110].cons0.x, fluid_cells[i110].prim.y, fluid_cells[i110].prim.z, fluid_cells[i110].prim.w), fx);
-      let c01 = mix(vec4<f32>(fluid_cells[i001].cons0.x, fluid_cells[i001].prim.y, fluid_cells[i001].prim.z, fluid_cells[i001].prim.w),
-                    vec4<f32>(fluid_cells[i101].cons0.x, fluid_cells[i101].prim.y, fluid_cells[i101].prim.z, fluid_cells[i101].prim.w), fx);
-      let c11 = mix(vec4<f32>(fluid_cells[i011].cons0.x, fluid_cells[i011].prim.y, fluid_cells[i011].prim.z, fluid_cells[i011].prim.w),
-                    vec4<f32>(fluid_cells[i111].cons0.x, fluid_cells[i111].prim.y, fluid_cells[i111].prim.z, fluid_cells[i111].prim.w), fx);
+      let o000 = max(fluid_cells[i000].prim.w, clamp(fluid_cells[i000].aux.x, 0.0, 1.0));
+      let o100 = max(fluid_cells[i100].prim.w, clamp(fluid_cells[i100].aux.x, 0.0, 1.0));
+      let o010 = max(fluid_cells[i010].prim.w, clamp(fluid_cells[i010].aux.x, 0.0, 1.0));
+      let o110 = max(fluid_cells[i110].prim.w, clamp(fluid_cells[i110].aux.x, 0.0, 1.0));
+      let o001 = max(fluid_cells[i001].prim.w, clamp(fluid_cells[i001].aux.x, 0.0, 1.0));
+      let o101 = max(fluid_cells[i101].prim.w, clamp(fluid_cells[i101].aux.x, 0.0, 1.0));
+      let o011 = max(fluid_cells[i011].prim.w, clamp(fluid_cells[i011].aux.x, 0.0, 1.0));
+      let o111 = max(fluid_cells[i111].prim.w, clamp(fluid_cells[i111].aux.x, 0.0, 1.0));
+      let c00 = mix(vec4<f32>(fluid_cells[i000].cons0.x, fluid_cells[i000].prim.y, fluid_cells[i000].prim.z, o000),
+                    vec4<f32>(fluid_cells[i100].cons0.x, fluid_cells[i100].prim.y, fluid_cells[i100].prim.z, o100), fx);
+      let c10 = mix(vec4<f32>(fluid_cells[i010].cons0.x, fluid_cells[i010].prim.y, fluid_cells[i010].prim.z, o010),
+                    vec4<f32>(fluid_cells[i110].cons0.x, fluid_cells[i110].prim.y, fluid_cells[i110].prim.z, o110), fx);
+      let c01 = mix(vec4<f32>(fluid_cells[i001].cons0.x, fluid_cells[i001].prim.y, fluid_cells[i001].prim.z, o001),
+                    vec4<f32>(fluid_cells[i101].cons0.x, fluid_cells[i101].prim.y, fluid_cells[i101].prim.z, o101), fx);
+      let c11 = mix(vec4<f32>(fluid_cells[i011].cons0.x, fluid_cells[i011].prim.y, fluid_cells[i011].prim.z, o011),
+                    vec4<f32>(fluid_cells[i111].cons0.x, fluid_cells[i111].prim.y, fluid_cells[i111].prim.z, o111), fx);
       let fc_s = mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
       let rho = fc_s.x;
       let T = fc_s.y;
@@ -579,13 +587,23 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
         let rho_non_h2o = mix(mix(nc00, nc10, fy), mix(nc01, nc11, fy), fz);
         let rho_h2o_s = max(0.0, rho - rho_non_h2o);
         let liq_w = clamp((rho_h2o_s - 40.0) / 650.0, 0.0, 1.0) * (1.0 - ph) * open_w;
-        let vap_w = clamp(ph * (rho_h2o_s / 8.0), 0.0, 1.0) * open_w;
+        // Physical Beer-Lambert / Mie optical-depth saturation: dry air (rho_h2o_s == 0) stays 100% transparent,
+        // while 1 atm escaping steam (~0.6 kg/m^3) scatters visibly and 70-bar core steam saturates smoothly to 1.0.
+        let vap_w = clamp(ph * (1.0 - exp(-rho_h2o_s * 1.85)), 0.0, 1.0) * open_w;
         let flame_w = select(vec3<f32>(0.0), ulg_planck_emission_lin(T) * open_w, T > 850.0);
+        let flame_mag = length(flame_w);
         // Scale deep-core nuclear coolant opacity by physical world has_n (invariant to toggling neutron overlay!)
         let liq_a = select(0.56, 0.22, has_n);
-        let vap_a = select(0.44, 0.24, has_n);
-        sample_rgb += vec3<f32>(0.06, 0.48, 0.90) * liq_w + vec3<f32>(0.92, 0.96, 1.0) * vap_w + flame_w * 1.05;
-        sample_a += (liq_w * liq_a + vap_w * vap_a + length(flame_w) * 0.16) * gain * dt_ray;
+        let vap_a = select(0.46, 0.34, has_n);
+        let tau_liq = liq_w * liq_a * gain * dt_ray;
+        let tau_vap = vap_w * vap_a * gain * dt_ray;
+        let tau_flm = flame_mag * 0.16 * gain * dt_ray;
+        // Radiative transfer source function S = j / sigma: pure albedo weighted by optical depth (zero dark fringe!)
+        sample_c_sigma += vec3<f32>(0.06, 0.48, 0.90) * tau_liq + vec3<f32>(0.94, 0.97, 1.0) * tau_vap;
+        if (flame_mag > 1e-4) {
+          sample_c_sigma += (flame_w / flame_mag) * 1.45 * tau_flm;
+        }
+        sample_tau += tau_liq + tau_vap + tau_flm;
       } else if (eos_mode == 2u) {
         // Continuous FLiBe salt volume fraction (zero 1250 kg/m^3 visual cutoff — half-filled dump-tank cells remain visible!)
         let ar00 = mix(fluid_cells[i000].cons1.z, fluid_cells[i100].cons1.z, fx);
@@ -594,13 +612,18 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
         let ar11 = mix(fluid_cells[i011].cons1.z, fluid_cells[i111].cons1.z, fx);
         let rho_ar_s = mix(mix(ar00, ar10, fy), mix(ar01, ar11, fy), fz);
         let salt_w = clamp(max(0.0, rho - rho_ar_s) / 1964.0, 0.0, 1.0) * open_w;
-        let c_salt = mix(vec3<f32>(0.38, 0.72, 0.92), vec3<f32>(0.98, 0.56, 0.14), ph);
-        sample_rgb += c_salt * salt_w + ulg_planck_emission_lin(T) * 0.45 * salt_w;
-        sample_a += salt_w * 0.095 * gain * dt_ray;
+        let c_salt = mix(vec3<f32>(0.38, 0.72, 0.92), vec3<f32>(0.98, 0.56, 0.14), ph) + ulg_planck_emission_lin(T) * 0.45;
+        let tau_salt = salt_w * 0.095 * gain * dt_ray;
+        sample_c_sigma += c_salt * tau_salt;
+        sample_tau += tau_salt;
       } else {
         let flame = ulg_planck_emission_lin(T);
-        sample_rgb += flame * 1.05;
-        sample_a += length(flame) * 0.14 * gain * dt_ray;
+        let f_mag = length(flame);
+        let tau_f = f_mag * 0.14 * gain * dt_ray;
+        if (f_mag > 1e-4) {
+          sample_c_sigma += (flame / f_mag) * 1.45 * tau_f;
+          sample_tau += tau_f;
+        }
       }
     }
 
@@ -618,8 +641,9 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
         let p_col = mix(vec3<f32>(0.68, 0.18, 1.0), vec3<f32>(1.0, 0.72, 0.96), clamp(hot, 0.0, 1.0));
         let q_col = mix(p_col, vec3<f32>(0.18, 0.92, 0.64), clamp(nw_frac * 200.0, 0.0, 0.85));
         let dens = clamp((ne20 - 0.05) * (0.24 + hot * 0.65), 0.0, 1.0);
-        sample_rgb += q_col * (1.2 + hot * 2.2) * dens;
-        sample_a += dens * 0.11 * gain * dt_ray;
+        let tau_p = dens * 0.11 * gain * dt_ray;
+        sample_c_sigma += q_col * (1.2 + hot * 2.2) * tau_p;
+        sample_tau += tau_p;
       }
     }
 
@@ -631,14 +655,20 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
       let phi2 = mix(mix(n00, n10, fy), mix(n01, n11, fy), fz);
       let flux_norm = clamp(log(1.0 + phi2 * 1e-17) * 0.22, 0.0, 1.0);
       if (flux_norm > 0.04) {
-        sample_rgb += vec3<f32>(0.10, 0.56, 1.0) * flux_norm * 1.45;
-        sample_a += flux_norm * 0.075 * gain * dt_ray;
+        let tau_n = flux_norm * 0.075 * gain * dt_ray;
+        sample_c_sigma += vec3<f32>(0.10, 0.56, 1.0) * 1.45 * tau_n;
+        sample_tau += tau_n;
       }
     }
 
-    let w_a = min(1.0 - accum_a, max(0.0, sample_a));
-    accum_rgb += sample_rgb * w_a;
-    accum_a += w_a;
+    if (sample_tau > 1e-6) {
+      // Exact Beer-Lambert exponential transmittance (preserves deep volume features without premature saturation!)
+      let seg_rgb = sample_c_sigma / sample_tau;
+      let seg_a = 1.0 - exp(-sample_tau);
+      let w_a = (1.0 - accum_a) * seg_a;
+      accum_rgb += seg_rgb * w_a;
+      accum_a += w_a;
+    }
   }
 
   if (accum_a < 0.005) { discard; }

@@ -94,6 +94,74 @@ export function resolveSolventIor(solvent = 'H2O') {
   return 1.333;
 }
 
+/**
+ * Resolve ULG Gate 2 foundation-polytope-atlas optical closure (band gap,
+ * 550 nm refractive index, and sRGB reflectance) for a compound formula or key.
+ */
+export function resolveAtlasCompoundOpticalClosure(formulaOrKey) {
+  if (typeof formulaOrKey !== 'string') return null;
+  const rawLower = formulaOrKey.trim().toLowerCase();
+  const normalized = normalizePbrFormulaToken(formulaOrKey).toLowerCase();
+  const rec = (normalized ? ATLAS_COMPOUNDS_BY_KEY.get(normalized) : null)
+    || (rawLower ? ATLAS_COMPOUNDS_BY_KEY.get(rawLower) : null)
+    || null;
+  if (!rec) return null;
+  const bandGapEv = Number(rec?.electromagnetic?.bandGapEv);
+  if (!Number.isFinite(bandGapEv) || bandGapEv < 0) return null;
+  const rawN = Number(rec?.electromagnetic?.refractiveIndex550Nm);
+  const refractiveIndex550Nm = (Number.isFinite(rawN) && rawN > 1.0 && rawN <= 3.5) ? rawN : null;
+  const opticalSrgb = Array.isArray(rec?.electromagnetic?.opticalSrgb) && rec.electromagnetic.opticalSrgb.length === 3
+    ? rec.electromagnetic.opticalSrgb.map((v) => clamp01(Number(v)))
+    : null;
+  return {
+    formula: rec.formula || rec.materialKey || normalized || rawLower,
+    materialKey: rec.materialKey || normalized || rawLower,
+    bandGapEv,
+    refractiveIndex550Nm,
+    opticalSrgb,
+    closureHash: rec.closureHash || null,
+    accuracyTier: rec.accuracyTier || null
+  };
+}
+
+/**
+ * Estimate a compound's electronic band gap (eV) from Gate 1 periodic-table
+ * atomic/solid work functions and elemental gaps when an interactive reaction
+ * product is not yet cached in the Gate 2 compound atlas.
+ * Pure metal-metal alloys close the gap (0 eV); metal-nonmetal / polar
+ * compounds open a Phillips-Van Vechten charge-transfer gap from ΔΦ_WF.
+ */
+export function estimateCompoundBandGapEvFromGate1Atlas(atomCounts = {}) {
+  if (!atomCounts || typeof atomCounts !== 'object') return null;
+  const zList = Object.entries(atomCounts)
+    .filter(([, count]) => Number(count) > 0)
+    .map(([z]) => Math.trunc(Number(z)))
+    .filter((z) => z >= 1 && z <= 118);
+  if (zList.length === 0) return null;
+  let allMetals = true;
+  let minWf = Infinity;
+  let maxWf = -Infinity;
+  let maxElemGap = 0;
+  for (const z of zList) {
+    const rec = ATLAS_ELEMENTS_BY_Z.get(z);
+    const isMetal = rec?.electromagnetic?.isMetal ?? isAmbientMetalForZ(z);
+    if (!isMetal) allMetals = false;
+    const wf = Number(rec?.electromagnetic?.workFunctionEv);
+    if (Number.isFinite(wf) && wf > 0) {
+      if (wf < minWf) minWf = wf;
+      if (wf > maxWf) maxWf = wf;
+    }
+    const g = Number(rec?.electromagnetic?.bandGapEv);
+    if (Number.isFinite(g) && g > maxElemGap) maxElemGap = g;
+  }
+  if (allMetals) return 0;
+  const deltaWf = (Number.isFinite(minWf) && Number.isFinite(maxWf) && maxWf >= minWf)
+    ? (maxWf - minWf)
+    : 0;
+  const baseGap = maxElemGap > 0 ? maxElemGap : 3.0;
+  return clamp(baseGap + 1.8 * deltaWf, 0.2, 10.5);
+}
+
 function clamp01(v) {
   return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
 }

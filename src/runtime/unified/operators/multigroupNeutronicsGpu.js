@@ -66,6 +66,8 @@ struct NeutronicsParams {
   // x=rod_override (<0 uses per-cell comp.w; >=0 true 3D top-down axial rod insertion), y=usp_bottom_ins (>=0 bottom-entry USP),
   // z=xe_sparge_rate_s (1/s online He sparging), w=e_fiss_j (Gate 1 binding defect energy/fission in Joules)
   ctrl: vec4<f32>,
+  // x=core_ny (<=0 uses full grid.dims.y; >0 bounds active fissile axial domain [0, core_ny) when hall air extends above core!)
+  geom: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -227,9 +229,14 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
   var nc = n_prev[idx];
   if (np.beta1.w > 0.5 && arrayLength(&fluid_cells) >= grid.dims.w) {
     let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+    let core_ny = select(ny, min(ny, u32(round(np.geom.x))), np.geom.x > 0.5);
     let ix = idx % nx;
     let iy = (idx / nx) % ny;
     let iz = idx / (nx * ny);
+    if (iy >= core_ny) {
+      n_curr[idx] = nc;
+      return;
+    }
     let fc = fluid_cells[idx];
     // Strictly symmetric per-face telescopic upwind advection: dt_face = min(dt_adv(self), dt_adv(neighbor))
     // guarantees BIT-EXACT 0.0000% interior precursor conservation at ANY velocity / CFL, while open boundaries
@@ -242,17 +249,17 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let ux_p = select(max(0.0, uc.x), 0.5 * (uc.x + fluid_cells[cidx(min(ix + 1u, nx - 1u), iy, iz)].cons0.y / max(0.05, fluid_cells[cidx(min(ix + 1u, nx - 1u), iy, iz)].cons0.x)), ix + 1u < nx);
     let ux_m = select(min(0.0, uc.x), 0.5 * (uc.x + fluid_cells[cidx(select(0u, ix - 1u, ix > 0u), iy, iz)].cons0.y / max(0.05, fluid_cells[cidx(select(0u, ix - 1u, ix > 0u), iy, iz)].cons0.x)), ix > 0u);
-    let uy_p = select(max(0.0, uc.y), 0.5 * (uc.y + fluid_cells[cidx(ix, min(iy + 1u, ny - 1u), iz)].cons0.z / max(0.05, fluid_cells[cidx(ix, min(iy + 1u, ny - 1u), iz)].cons0.x)), iy + 1u < ny);
+    let uy_p = select(max(0.0, uc.y), 0.5 * (uc.y + fluid_cells[cidx(ix, min(iy + 1u, core_ny - 1u), iz)].cons0.z / max(0.05, fluid_cells[cidx(ix, min(iy + 1u, core_ny - 1u), iz)].cons0.x)), iy + 1u < core_ny);
     let uy_m = select(min(0.0, uc.y), 0.5 * (uc.y + fluid_cells[cidx(ix, select(0u, iy - 1u, iy > 0u), iz)].cons0.z / max(0.05, fluid_cells[cidx(ix, select(0u, iy - 1u, iy > 0u), iz)].cons0.x)), iy > 0u);
     let uz_p = select(max(0.0, uc.z), 0.5 * (uc.z + fluid_cells[cidx(ix, iy, min(iz + 1u, nz - 1u))].cons0.w / max(0.05, fluid_cells[cidx(ix, iy, min(iz + 1u, nz - 1u))].cons0.x)), iz + 1u < nz);
     let uz_m = select(min(0.0, uc.z), 0.5 * (uc.z + fluid_cells[cidx(ix, iy, select(0u, iz - 1u, iz > 0u))].cons0.w / max(0.05, fluid_cells[cidx(ix, iy, select(0u, iz - 1u, iz > 0u))].cons0.x)), iz > 0u);
 
-    let dt_self = cell_dt_adv_safe(ix, iy, iz, nx, ny, nz, dt);
+    let dt_self = cell_dt_adv_safe(ix, iy, iz, nx, core_ny, nz, dt);
     var dp0 = vec4<f32>(0.0);
     var dp1 = vec4<f32>(0.0);
 
     if (ix + 1u < nx) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix + 1u, iy, iz, nx, ny, nz, dt));
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix + 1u, iy, iz, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix + 1u, iy, iz)];
       let f0 = select(ux_p * nb.prec0, ux_p * nc.prec0, ux_p >= 0.0);
       let f1 = select(ux_p * nb.prec1, ux_p * nc.prec1, ux_p >= 0.0);
@@ -263,7 +270,7 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp1 = dp1 - (dt_self / dx) * (ux_p * nc.prec1);
     }
     if (ix > 0u) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix - 1u, iy, iz, nx, ny, nz, dt));
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix - 1u, iy, iz, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix - 1u, iy, iz)];
       let f0 = select(ux_m * nc.prec0, ux_m * nb.prec0, ux_m >= 0.0);
       let f1 = select(ux_m * nc.prec1, ux_m * nb.prec1, ux_m >= 0.0);
@@ -273,8 +280,8 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp0 = dp0 + (dt_self / dx) * (ux_m * nc.prec0);
       dp1 = dp1 + (dt_self / dx) * (ux_m * nc.prec1);
     }
-    if (iy + 1u < ny) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy + 1u, iz, nx, ny, nz, dt));
+    if (iy + 1u < core_ny) {
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy + 1u, iz, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix, iy + 1u, iz)];
       let f0 = select(uy_p * nb.prec0, uy_p * nc.prec0, uy_p >= 0.0);
       let f1 = select(uy_p * nb.prec1, uy_p * nc.prec1, uy_p >= 0.0);
@@ -285,7 +292,7 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp1 = dp1 - (dt_self / dy) * (uy_p * nc.prec1);
     }
     if (iy > 0u) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy - 1u, iz, nx, ny, nz, dt));
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy - 1u, iz, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix, iy - 1u, iz)];
       let f0 = select(uy_m * nc.prec0, uy_m * nb.prec0, uy_m >= 0.0);
       let f1 = select(uy_m * nc.prec1, uy_m * nb.prec1, uy_m >= 0.0);
@@ -296,7 +303,7 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp1 = dp1 + (dt_self / dy) * (uy_m * nc.prec1);
     }
     if (iz + 1u < nz) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy, iz + 1u, nx, ny, nz, dt));
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy, iz + 1u, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix, iy, iz + 1u)];
       let f0 = select(uz_p * nb.prec0, uz_p * nc.prec0, uz_p >= 0.0);
       let f1 = select(uz_p * nb.prec1, uz_p * nc.prec1, uz_p >= 0.0);
@@ -307,7 +314,7 @@ fn advect_precursors(@builtin(global_invocation_id) gid: vec3<u32>) {
       dp1 = dp1 - (dt_self / dz) * (uz_p * nc.prec1);
     }
     if (iz > 0u) {
-      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy, iz - 1u, nx, ny, nz, dt));
+      let dt_f = min(dt_self, cell_dt_adv_safe(ix, iy, iz - 1u, nx, core_ny, nz, dt));
       let nb = n_prev[cidx(ix, iy, iz - 1u)];
       let f0 = select(uz_m * nc.prec0, uz_m * nb.prec0, uz_m >= 0.0);
       let f1 = select(uz_m * nc.prec1, uz_m * nb.prec1, uz_m >= 0.0);
@@ -332,11 +339,19 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (idx >= grid.dims.w) { return; }
 
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let core_ny = select(ny, min(ny, u32(round(np.geom.x))), np.geom.x > 0.5);
   let ix = idx % nx;
   let iy = (idx / nx) % ny;
   let iz = idx / (nx * ny);
   let color = u32(round(np.p0.z));
   if (((ix + iy + iz) & 1u) != color) { return; }
+
+  if (iy >= core_ny) {
+    var nc_hall = n_curr[idx];
+    nc_hall.phi_p = vec4<f32>(0.0);
+    n_curr[idx] = nc_hall;
+    return;
+  }
 
   let dt = max(1e-7, np.p0.x);
   let omega = clamp(np.p0.y, 0.5, 1.85);
@@ -345,7 +360,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nc_old = n_prev[idx];
   var nc = n_curr[idx];
   let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-  let xs = eval_cell_xs(nc, fc, iy, ny);
+  let xs = eval_cell_xs(nc, fc, iy, core_ny);
 
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
   let inv_dx2 = 1.0 / (dx * dx);
@@ -360,7 +375,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // X neighbors
   if (ix > 0u) {
     let nb = n_curr[cidx(ix - 1u, iy, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -371,7 +386,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (ix + 1u < nx) {
     let nb = n_curr[cidx(ix + 1u, iy, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -384,7 +399,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Y neighbors
   if (iy > 0u) {
     let nb = n_curr[cidx(ix, iy - 1u, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -393,9 +408,9 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
     diag_diff1 += xs.d1 / (dy * (0.5 * dy + 2.1312 * xs.d1));
     diag_diff2 += xs.d2 / (dy * (0.5 * dy + 2.1312 * xs.d2));
   }
-  if (iy + 1u < ny) {
+  if (iy + 1u < core_ny) {
     let nb = n_curr[cidx(ix, iy + 1u, iz)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -408,7 +423,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Z neighbors
   if (iz > 0u) {
     let nb = n_curr[cidx(ix, iy, iz - 1u)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -419,7 +434,7 @@ fn sor_sweep_2group(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (iz + 1u < nz) {
     let nb = n_curr[cidx(ix, iy, iz + 1u)];
-    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+    let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
     let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
     let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
     diag_diff1 += c1; nb_sum1 += c1 * nb.phi_p.x;
@@ -473,13 +488,19 @@ fn commit_precursors_and_power(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (idx >= grid.dims.w) { return; }
 
   let nx = grid.dims.x; let ny = grid.dims.y;
+  let core_ny = select(ny, min(ny, u32(round(np.geom.x))), np.geom.x > 0.5);
   let iy = (idx / nx) % ny;
   var nc = n_curr[idx];
+  if (iy >= core_ny) {
+    nc.phi_p = vec4<f32>(0.0);
+    n_curr[idx] = nc;
+    return;
+  }
   let dt = max(1e-7, np.p0.x);
   let dt_bat = dt * max(0.0, np.p0.w); // 1.0 = exact 1:1 SI physical time!
   let has_fluid = np.lam1.w > 0.5 && arrayLength(&fluid_cells) >= grid.dims.w;
   let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-  let xs = eval_cell_xs(nc, fc, iy, ny);
+  let xs = eval_cell_xs(nc, fc, iy, core_ny);
 
   let phi1 = nc.phi_p.x;
   let phi2 = nc.phi_p.y;
@@ -542,6 +563,8 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let lidx = lid.x;
   let n_cells = grid.dims.w;
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let core_ny = select(ny, min(ny, u32(round(np.geom.x))), np.geom.x > 0.5);
+  let core_cells = nx * core_ny * nz;
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
   let vol = dx * dy * dz;
   let inv_dx2 = 1.0 / (dx * dx);
@@ -567,18 +590,19 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   for (var idx = lidx; idx < n_cells; idx = idx + 64u) {
     let ix = idx % nx;
     let iy = (idx / nx) % ny;
+    if (iy >= core_ny) { continue; }
     let iz = idx / (nx * ny);
     let nc = n_curr[idx];
     let nc_old = n_prev[idx];
     let fc = fluid_cells[min(idx, max(1u, arrayLength(&fluid_cells)) - 1u)];
-    let xs = eval_cell_xs(nc, fc, iy, ny);
+    let xs = eval_cell_xs(nc, fc, iy, core_ny);
 
     let p1 = nc.phi_p.x;
     let p2 = nc.phi_p.y;
     let cell_pow = nc.phi_p.z * vol;
     pow_w += cell_pow;
     if (ix < nx / 2u) { left_pow_w += cell_pow; }
-    if (iy < ny / 2u) { bot_pow_w += cell_pow; }
+    if (iy < core_ny / 2u) { bot_pow_w += cell_pow; }
     peak_q = max(peak_q, nc.phi_p.z);
     peak_phi2 = max(peak_phi2, p2);
     xe_sum += nc.prec1.w;
@@ -595,7 +619,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     if (ix > 0u) {
       let nb = n_curr[cidx(ix - 1u, iy, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix - 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -608,7 +632,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (ix + 1u < nx) {
       let nb = n_curr[cidx(ix + 1u, iy, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix + 1u, iy, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dx2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dx2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -621,7 +645,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iy > 0u) {
       let nb = n_curr[cidx(ix, iy - 1u, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy - 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy - 1u, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -632,9 +656,9 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       leak1 += c1 * p1; leak2 += c2 * p2;
       diff_op1 += c1 * p1; diff_op2 += c2 * p2;
     }
-    if (iy + 1u < ny) {
+    if (iy + 1u < core_ny) {
       let nb = n_curr[cidx(ix, iy + 1u, iz)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy + 1u, iz), max(1u, arrayLength(&fluid_cells)) - 1u)], iy + 1u, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dy2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dy2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -647,7 +671,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iz > 0u) {
       let nb = n_curr[cidx(ix, iy, iz - 1u)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz - 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -660,7 +684,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
     if (iz + 1u < nz) {
       let nb = n_curr[cidx(ix, iy, iz + 1u)];
-      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, ny);
+      let nb_xs = eval_cell_xs(nb, fluid_cells[min(cidx(ix, iy, iz + 1u), max(1u, arrayLength(&fluid_cells)) - 1u)], iy, core_ny);
       let c1 = (2.0 * xs.d1 * nb_xs.d1 / max(1e-8, xs.d1 + nb_xs.d1)) * inv_dz2;
       let c2 = (2.0 * xs.d2 * nb_xs.d2 / max(1e-8, xs.d2 + nb_xs.d2)) * inv_dz2;
       diff_op1 += c1 * (p1 - nb.phi_p.x);
@@ -704,7 +728,7 @@ fn reduce_neutronics_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   if (lidx == 0u) {
     let k_eff = select(0.0, sh_n0[0].y / sh_n0[0].z, sh_n0[0].z > 1e-6);
     let rel_res = sqrt(sh_n1[0].x / max(1.0, sh_n1[0].y));
-    let mean_xe = sh_n1[0].z / max(1.0, f32(n_cells));
+    let mean_xe = sh_n1[0].z / max(1.0, f32(core_cells));
     let tot_p = max(1e-6, sh_n0[0].x);
     let left_f = sh_n2[0].x / tot_p;
     let bot_f = sh_n2[0].y / tot_p;
@@ -744,7 +768,8 @@ export function createMultigroupNeutronicsOperator(world, {
   batemanTimeScale = 1.0, // Strict 1:1 SI physical time by default!
   sorSweeps = 16,
   sorOmega = 1.50,
-  eFissJ = 3.20435e-11 // Overridden by Gate 1 deriveGate1FissionQMeV binding mass defect!
+  eFissJ = 3.20435e-11, // Overridden by Gate 1 deriveGate1FissionQMeV binding mass defect!
+  coreNy = 0 // <=0 uses full grid.dims.y; >0 bounds axial core cells [0, coreNy)
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-neutronics-wgsl`, code: NEUTRONICS_WGSL });
@@ -782,8 +807,8 @@ export function createMultigroupNeutronicsOperator(world, {
     compute: { module: mod, entryPoint: 'reduce_neutronics_metrics' }
   });
 
-  // Two 160-byte param buffers (one with color=0 Red, one with color=1 Black) so ALL Red-Black sweeps run in ONE submit!
-  const paramBytes = 160;
+  // Two 176-byte param buffers (one with color=0 Red, one with color=1 Black) so ALL Red-Black sweeps run in ONE submit!
+  const paramBytes = 176;
   const paramsRedBuf = device.createBuffer({
     label: `${world.label}-nuc-params-red`,
     size: paramBytes,
@@ -841,7 +866,8 @@ export function createMultigroupNeutronicsOperator(world, {
     rodInsertionOverride: -1.0,
     uspInsertionFrac,
     xeSpargeRateS,
-    eFissJ
+    eFissJ,
+    coreNy
   };
   let lastMetrics = {
     hasReadback: false,
@@ -857,8 +883,8 @@ export function createMultigroupNeutronicsOperator(world, {
     batemanTimeScale
   };
   let readInFlight = false;
-  const arrRed = new Float32Array(40);
-  const arrBlack = new Float32Array(40);
+  const arrRed = new Float32Array(44);
+  const arrBlack = new Float32Array(44);
 
   function fillParamArray(arr, dtS, colorBit, opts) {
     const k = opts.keepin || state.keepin;
@@ -876,7 +902,8 @@ export function createMultigroupNeutronicsOperator(world, {
       opts.rodInsertionOverride ?? state.rodInsertionOverride,
       opts.uspInsertionFrac ?? state.uspInsertionFrac,
       opts.xeSpargeRateS ?? state.xeSpargeRateS,
-      opts.eFissJ ?? state.eFissJ
+      opts.eFissJ ?? state.eFissJ,
+      opts.coreNy ?? state.coreNy, 0.0, 0.0, 0.0
     ]);
   }
 

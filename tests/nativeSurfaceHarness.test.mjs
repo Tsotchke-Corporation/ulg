@@ -133,6 +133,12 @@ test('resident publication revalidation accepts only the expected consumed GPU-c
   );
   assert.equal(
     normalizeResidentProductMassAuthorityForPublicationRevalidation(
+      'gpu-authored-filtered-live-prefix-retiring'
+    ),
+    'gpu-authored-filtered-live-prefix'
+  );
+  assert.equal(
+    normalizeResidentProductMassAuthorityForPublicationRevalidation(
       'gpu-authored-filtered-live-prefix'
     ),
     'gpu-authored-filtered-live-prefix'

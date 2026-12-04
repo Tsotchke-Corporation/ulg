@@ -604,14 +604,15 @@
           <button id="active-specimen-pill" class="specimen-pill" type="button" title="Active element or backfed compound — click to open the 18-column IUPAC Periodic Table">Loading Fe-56…</button>
         </div>
         <div class="header-actions">
+          <a class="hdr-btn ulg-hide-when-embedded" href="./index.html" style="text-decoration:none;" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">←<span class="hdr-lbl"> Hub</span></a>
           <button id="share-link-btn" class="hdr-btn green" type="button" title="Copy a direct shareable link encoding the current element/compound, simulation view, parameters, speed &amp; 3D camera">🔗<span class="hdr-lbl"> Share</span></button>
           <button id="data-dock-toggle-btn" class="hdr-btn" type="button" title="Show or hide the right-hand Live Graphs &amp; Data docking panel">📊<span class="hdr-lbl"> Data</span></button>
-          <button id="help-menu-btn" class="hdr-btn help-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Help, About ULG, GitHub and Other Demos" title="Help, About ULG, GitHub repository &amp; links to other ULG multiscale demos">?</button>
+          <button id="help-menu-btn" class="hdr-btn help-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Help, About ULG and GitHub" title="Help, About ULG &amp; GitHub repository">?</button>
         </div>
       </header>
 
-      <!-- `?` Help, About ULG, GitHub & Other Demos Popover Menu -->
-      <div id="help-menu-popover" class="help-popover" role="menu" aria-label="Help, About ULG, GitHub and Demos">
+      <!-- `?` Help, About ULG & GitHub Popover Menu -->
+      <div id="help-menu-popover" class="help-popover" role="menu" aria-label="Help, About ULG and GitHub">
         <div class="help-section-lbl">Documentation</div>
         <button id="menu-about-sim" class="help-item" type="button" role="menuitem" title="Read what the active simulation is showing, what equations run on your GPU, and why it exists in ULG">
           <span class="help-item-top"><span>ⓘ About Current Simulation</span><small id="menu-about-sim-badge">Active</small></span>
@@ -621,28 +622,6 @@
           <span class="help-item-top"><span>✦ About ULG &amp; This Lab</span><small>40-OOM Engine</small></span>
           <span class="help-item-desc">First-principles browser-native WebGPU physics spanning nuclei (10⁻¹⁵ m) to cosmic web (10⁺²⁵ m).</span>
         </button>
-        <div class="help-divider"></div>
-        <div class="help-section-lbl">Other ULG Multiscale Demos</div>
-        <a class="help-item ulg-hide-when-embedded" href="./desktop.html" role="menuitem" title="Open all 5 ULG WebGPU labs inside the retro ExoWebTUI Desktop Interface">
-          <span class="help-item-top"><span>▣ ExoWebTUI Multi-Lab Desktop ↗</span><small>WINDOWED</small></span>
-          <span class="help-item-desc">Run all 5 ULG labs simultaneously in draggable, tileable retro desktop windows.</span>
-        </a>
-        <a class="help-item" href="./index.html" role="menuitem" title="Open ULG Studio Continuum — macroscopic 3D WebGPU MLS-MPM fluids, phase transitions, refraction &amp; reactions">
-          <span class="help-item-top"><span>Studio Continuum</span><small>10⁻³ → 10⁺² m</small></span>
-          <span class="help-item-desc">3D WebGPU MLS-MPM fluid, phase change, optics &amp; reactive continuum studio.</span>
-        </a>
-        <a class="help-item" href="./organic-lab.html" role="menuitem" title="Open ULG Organic Chemistry Lab — GPU Hückel π-MOs, chirality R↔S, H-bonds, SN2, Diels-Alder &amp; Frank chiral symmetry breaking">
-          <span class="help-item-top"><span>Organic Chemistry Lab ↗</span><small>10⁻¹⁰ → 10⁻⁶ m</small></span>
-          <span class="help-item-desc">GPU π-MO orbitals, chirality, reactive bond-order MD, pKa &amp; autocatalytic networks.</span>
-        </a>
-        <a class="help-item" href="./life-lab.html" role="menuitem" title="Open ULG Biophysics &amp; Emergent Life Lab — amphiphile protocells, biopolymer folding, Eigen threshold, Hodgkin-Huxley &amp; Turing active matter">
-          <span class="help-item-top"><span>Biophysics &amp; Life Lab ↗</span><small>10⁻⁹ → 10⁻² m</small></span>
-          <span class="help-item-desc">Self-assembling vesicles, folding catalysis, evolution, chemiosmosis &amp; active morphogenesis.</span>
-        </a>
-        <a class="help-item" href="./universes.html" role="menuitem" title="Open ULG Universes — interactive 40-order-of-magnitude WebGPU cosmos from Cosmic Web (10²⁵ m) to Atomic Nucleus (10⁻¹⁵ m)">
-          <span class="help-item-top"><span>ULG Universes ↗</span><small>10⁺²⁵ → 10⁻¹⁵ m</small></span>
-          <span class="help-item-desc">Interactive 40-OOM WebGPU explorer: FLRW Cosmic Web, Galaxy + SMBH Lensing, Star Systems, Stellar Fusion, Planetary Cutaways, MD, Dirac–KS &amp; Nuclei.</span>
-        </a>
         <div class="help-divider"></div>
         <div class="help-section-lbl">Source Code &amp; Triad</div>
         <a id="github-ulg-link" class="help-item" href="https://github.com/Tsotchke-Corporation/ulg" target="_blank" rel="noopener noreferrer" role="menuitem" title="Open the Universal Law Graph (ULG) source code repository on GitHub">

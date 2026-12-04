@@ -50,6 +50,7 @@ import {
   registerMachineMaterialsClosure,
   registerMachineMaterialsModule
 } from '../runtime/nuclear/infrastructureMachineMaterialsGpu.js';
+import { getUnifiedMaterialRow } from '../runtime/unified/materialClosureBank.js';
 import { createUlgNuclearInfrastructureRenderer } from './ulgNuclearInfrastructureRenderer.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
 import { createSimulationModuleRegistry } from '../runtime/simulationModuleRegistry.js';
@@ -208,7 +209,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'rbmk',
     name: 'RBMK-1000 Nominal Steam Cycle (3,200 MWth)',
     tag: 'IAPWS-97 FVM',
-    summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Unified 10×10×10 2-Group Implicit Neutronics + IAPWS-97 70-bar FVM Steam + Kirchhoff–Love Zr-2.5%Nb pressure tubes! Raise or lower control rods and monitor live 3D SKALA flux & void.',
+    summary: 'Cutaway Chernobyl RBMK-1000 powered by ULG Unified 10×20×10 2-Group Implicit Neutronics + IAPWS-97 70-bar FVM Steam + Kirchhoff–Love Zr-2.5%Nb & 316LN FSI! Raise or lower control rods and monitor live 3D SKALA flux & void.',
     rodInsertionFrac: 0.56, uspInsertionFrac: 0.45, coolantPumpFlowFrac: 1.0, condenserTempK: 310.0,
     initialPowerMW: 3200.0, initialXenonNorm: 0.55, initialVoidFrac: 0.18, initialFuelTempK: 920.0,
     autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
@@ -219,7 +220,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     name: 'April 26 Low-Power Xenon-135 Pit (260 MWth)',
     tag: 'Xe PIT · ORM LOW',
     summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM, AR OFF). Manually raise/lower rods, trip the Main Circulation Pumps, or press AZ-5 Scram (with 1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
-    rodInsertionFrac: 0.08, coolantPumpFlowFrac: 0.65, condenserTempK: 310.0,
+    rodInsertionFrac: 0.08, uspInsertionFrac: 0.0, coolantPumpFlowFrac: 0.65, condenserTempK: 310.0,
     initialPowerMW: 260.0, initialXenonNorm: 0.98, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
@@ -229,7 +230,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     name: 'Chernobyl Unit 4 AZ-5 Steam Excursion',
     tag: 'AZ-5 · VOID +4.7β',
     summary: 'AZ-5 drives the graphite-tipped control rods down into the poisoned low-ORM core: graphite displacers enter the bottom water column FIRST → prompt-critical spike → violent GPU IAPWS-97 FVM steam flash → channel rupture blasts the 2,000-tonne "Elena" shield!',
-    rodInsertionFrac: 0.06, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
+    rodInsertionFrac: 0.06, uspInsertionFrac: 0.0, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
     initialPowerMW: 420.0, initialXenonNorm: 0.85, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: true, cutawayDeg: 235
   },
@@ -917,9 +918,9 @@ export async function bootNuclearInfrastructureDemo() {
       camera.distance = 19.0;
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'rbmk') {
-      camera.yaw = 2.35; camera.pitch = 0.30;
-      camera.distance = 23.0;
-      camera.target = [0.0, 0.2, 0];
+      camera.yaw = 2.35; camera.pitch = 0.26;
+      camera.distance = 25.5;
+      camera.target = [0.0, 1.4, 0];
     } else if (p.facility === 'msr') {
       camera.yaw = 2.35; camera.pitch = 0.28;
       camera.distance = 10.6;
@@ -960,9 +961,26 @@ export async function bootNuclearInfrastructureDemo() {
     const st = sess?.getStateParams?.() || {};
     const world = sess?.getWorld?.();
     const isMag = isMagneticFacility(fac);
-    const stressMPa = Number(tel.vesselVonMisesMPa ?? tel.collarVonMisesMPa ?? tel.zrTubeVonMisesMPa ?? 0);
-    const yieldMPa = fac === 'rbmk' ? 380.0 : (fac === 'msr' ? 310.0 : 280.0);
-    const peakStressRatio = Math.min(2.5, stressMPa / yieldMPa);
+    const yield316MPa = Math.max(1.0, (getUnifiedMaterialRow('316LN')?.yieldPa || 337.7e6) * 1e-6);
+    const yieldZrMPa = Math.max(1.0, (getUnifiedMaterialRow('Zr2.5Nb')?.yieldPa || 229.3e6) * 1e-6);
+    const yieldHastelloyMPa = Math.max(1.0, (getUnifiedMaterialRow('HastelloyN')?.yieldPa || 205.9e6) * 1e-6);
+    const breachM2 = Number(tel.breachAreaM2 ?? 0);
+    let rawStressRatio = 0;
+    if (fac === 'rbmk') {
+      rawStressRatio = Math.max(
+        Number(tel.outerCasingVonMisesMPa ?? 0) / yield316MPa,
+        Number(tel.zrTubeVonMisesMPa ?? 0) / yieldZrMPa
+      );
+    } else if (fac === 'msr') {
+      rawStressRatio = Number(tel.vesselVonMisesMPa ?? 0) / yieldHastelloyMPa;
+    } else {
+      const stressMPa = Math.max(
+        Number(tel.vesselVonMisesMPa ?? 0),
+        Number(tel.collarVonMisesMPa ?? 0)
+      );
+      rawStressRatio = stressMPa / yield316MPa;
+    }
+    const peakStressRatio = Math.min(2.5, rawStressRatio);
     const qFrac = Number(tel.scQuenchFrac ?? (tel.scQuenched ? 1.0 : 0.0));
     const maxWallK = Number(tel.divertorTempK ?? tel.collimatorTempK ?? tel.vesselTempK ?? tel.coreTempK ?? 300.0);
     return {
@@ -977,7 +995,7 @@ export async function bootNuclearInfrastructureDemo() {
       cryoCoolPowerFrac: Number.isFinite(st.cryoCoolPowerFrac) ? st.cryoCoolPowerFrac : 1.0,
       statusLabel: isMag
         ? (qFrac > 0.05 ? 'QUENCHING' : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'SUPERCONDUCTING'))
-        : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'INTACT')
+        : (breachM2 > 0.05 ? `RUPTURED (${breachM2.toFixed(1)} m²)` : (peakStressRatio > 0.95 ? 'HIGH STRESS' : 'INTACT'))
     };
   }
 
@@ -1588,10 +1606,10 @@ export async function bootNuclearInfrastructureDemo() {
         ['4 Rod Banks (ORM)', `RR ${Math.round((tel.rrRodIns ?? tel.rodInsertionFrac) * 100)}% · USP ${Math.round((tel.uspRodIns ?? 0) * 100)}% · AR ${Math.round((tel.arRodIns ?? 0) * 100)}% (${tel.ormRods}/211)`],
         ['AZ-5 Graphite Tip', `${tel.graphiteTippedRods ? '1986 Tip' : 'Safe B₄C'} · AZ5 ${Math.round((tel.az5RodIns ?? 0) * 100)}%${tel.rodsJammed ? ' JAM!' : ''}`],
         ['Elena Shield (Newton)', capState],
-        ['2-Loop MCPs & Flow', `L ${Math.round((tel.leftPumpFlowFrac ?? 1) * 100)}% · R ${Math.round((tel.rightPumpFlowFrac ?? 1) * 100)}% · ${(tel.flowParticleCount || 0).toLocaleString()} GPU flow`],
-        ['Steam Drum / Rupture', `${tel.steamPressureMPa.toFixed(2)} MPa · ${tel.rupturedChannels || 0} ruptured ch · ${(tel.voidFractionEffective * 100).toFixed(0)}% void`],
+        ['2-Loop MCPs & FVM', `L ${Math.round((tel.leftPumpFlowFrac ?? 1) * 100)}% · R ${Math.round((tel.rightPumpFlowFrac ?? 1) * 100)}% · ${(tel.fvmCellCount || tel.flowParticleCount || 2000).toLocaleString()} GPU cells`],
+        ['Steam Drum / Hall Steam', `${tel.steamPressureMPa.toFixed(2)} MPa · ${(tel.hallSteamMassKg || 0).toFixed(1)} kg hall · ${(tel.voidFractionEffective * 100).toFixed(0)}% void`],
         ['Fuel / Graphite Temp', `${Math.round(tel.fuelTempK)} K / ${Math.round(tel.graphiteTempK)} K`],
-        ['Xe-135 / Zr–H₂ Shards', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.fracturedCount} Shards`]
+        ['Xe-135 / H₂ / Shell FSI', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.fracturedCount}/${tel.shellElementCount || 1240} rupt`]
       ]);
       const skala = session.getSkalaSnapshot?.();
       if (skala) {

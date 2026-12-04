@@ -49,7 +49,6 @@ import {
   supportedIsotopesForMaterial
 } from '../runtime/sph/sphNuclearCherenkovBridge.js';
 import { createLawIrWorkbenchController } from './ulgLawIrWorkbenchModal.js';
-import { openMaterialDynamicsFromContinuum } from '../runtime/sph/dynamicsContinuumBridge.js';
 import {
   adaptStudioLaunchParamsForCapabilities,
   probeUlgCapabilities,
@@ -281,7 +280,7 @@ export function mountUlgSimStudioApp({
         ${capabilityPanelHtml}
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
           <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-primary" type="button">[ ▶ Mesoscale Continuum Solver (MLS-MPM) ]</button>
-          <a id="ulg-launch-exowebtui-btn" class="ulg-btn ulg-btn-subtle ulg-hide-when-embedded" href="./desktop.html" style="text-decoration:none;">▣ Open in ExoWebTUI Desktop</a>
+          <a id="ulg-back-hub-btn" class="ulg-btn ulg-btn-subtle ulg-hide-when-embedded" href="./index.html" style="text-decoration:none;">← Back to Hub</a>
         </div>
       </div>
     `
@@ -340,6 +339,7 @@ export function mountUlgSimStudioApp({
     </div>
     <div id="ulg-mini-hud" class="ulg-mini-hud" hidden>idle</div>
     <div id="ulg-playback-bar" class="ulg-playback-bar" hidden>
+      <a id="ulg-playback-back-hub" class="ulg-btn ulg-btn-subtle ulg-hide-when-embedded" href="./index.html" style="text-decoration:none;" title="Back to ULG Landing Hub">← Hub</a>
       <button id="ulg-play-btn" class="ulg-btn ulg-btn-primary" type="button">Play</button>
       <button id="ulg-step-btn" class="ulg-btn ulg-btn-subtle" type="button">Step</button>
       <button id="ulg-law-ir-btn" class="ulg-btn ulg-btn-subtle" type="button" title="Open Live Eshkol Law-IR → WGSL Hot-Swap Workbench">λ Law-IR</button>
@@ -354,6 +354,7 @@ export function mountUlgSimStudioApp({
       <section id="ulg-settings-modal" class="ulg-modal" role="dialog" aria-modal="true" aria-labelledby="ulg-modal-heading">
         <header class="ulg-modal-header">
           <div class="ulg-modal-brand">
+            <a id="ulg-modal-back-hub" class="ulg-btn ulg-btn-subtle ulg-btn-sm ulg-hide-when-embedded" href="./index.html" style="text-decoration:none;" title="Back to ULG Landing Hub">← Hub</a>
             <h2 id="ulg-modal-heading" class="ulg-modal-title">Simulation Setup</h2>
             <span id="ulg-status-pill" class="ulg-status-pill" data-state="idle">Unallocated</span>
           </div>
@@ -391,22 +392,15 @@ export function mountUlgSimStudioApp({
           <pre id="ulg-diagnostics-pre" class="ulg-diagnostics-pre"></pre>
         </div>
         <footer class="ulg-modal-footer">
-          <div class="ulg-footer-group">
+          <div class="ulg-footer-group ulg-footer-tools">
             <button id="ulg-stop-btn" class="ulg-btn ulg-btn-subtle ulg-btn-danger" type="button" hidden>Unload</button>
             <button id="ulg-diagnostics-toggle" class="ulg-btn ulg-btn-subtle" type="button" aria-expanded="false">Diagnostics</button>
-            <button id="ulg-modal-law-ir-btn" class="ulg-btn ulg-btn-subtle" type="button" title="Author & Hot-Swap Live Eshkol Law-IR Shaders">λ Law-IR Workbench</button>
-            <a id="ulg-elements-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">Material Physics Lab ↗</a>
-            <a id="ulg-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Open in Material Dynamics ↗</a>
-            <a id="ulg-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./nuclear-infrastructure.html" style="text-decoration:none;">☢ Nuclear Infrastructure ↗</a>
-            <a id="ulg-locomotive-link" class="ulg-btn ulg-btn-subtle" href="./locomotive.html" style="text-decoration:none;">🚂 SNCF 242 A 1 Steam ↗</a>
-            <a id="ulg-universes-link" class="ulg-btn ulg-btn-subtle" href="./universes.html" style="text-decoration:none;">Astrophysics · ULG Universes ↗</a>
-            <a id="ulg-organic-lab-link" class="ulg-btn ulg-btn-subtle" href="./organic-lab.html" style="text-decoration:none;">Organic Chemistry Lab ↗</a>
-            <a id="ulg-life-lab-link" class="ulg-btn ulg-btn-subtle" href="./life-lab.html" style="text-decoration:none;">Emergent Biology Lab ↗</a>
+            <button id="ulg-modal-law-ir-btn" class="ulg-btn ulg-btn-subtle" type="button" title="Author & Hot-Swap Live Eshkol Law-IR Shaders">λ Law-IR</button>
           </div>
-          <div class="ulg-footer-group">
+          <div class="ulg-footer-group ulg-footer-launch">
             <label class="ulg-autoplay-label">
               <input id="ulg-autoplay-toggle" type="checkbox" />
-              Play automatically when ready
+              Autoplay
             </label>
             <button id="ulg-launch-btn" class="ulg-btn ulg-btn-primary" type="button">Launch Simulation</button>
           </div>
@@ -2245,10 +2239,6 @@ export function mountUlgSimStudioApp({
   });
   root.querySelector('#ulg-modal-law-ir-btn')?.addEventListener('click', () => {
     lawIrWorkbench.open();
-  });
-  root.querySelector('#ulg-dynamics-link')?.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    openMaterialDynamicsFromContinuum(stagedConfig, exoBridge);
   });
   stopBtn.addEventListener('click', () => {
     unloadActiveSimulation();

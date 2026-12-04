@@ -100,6 +100,9 @@ import {
   createSchroederSpatialReactionProductPlacementAuthorityWebGpu
 } from './schroederSpatialReactionProductPlacementGpu.js';
 import {
+  runCompactReactionProductPlacementWebGpu
+} from './sphCompactReactionPlacementGpu.js';
+import {
   acquireSphReactionWarmArenaWithBackpressureWebGpu,
   createSphReactionResolvePositionInvariantCertificate,
   finalizeSchroederSpatialReactionPlacementPositionEpochFloor,
@@ -639,8 +642,36 @@ function interfaceFluxKgPerM2S(term, materialProperties = {}) {
     * Math.exp(-clausius * (1 / temperatureK - 1 / boilingK));
   const vaporDensityKgPerM3 = (vaporPressurePa * molarMassKgPerMol)
     / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * temperatureK);
-  if (!(vaporDensityKgPerM3 > 0)) return 0;
-  return (vaporDensityKgPerM3 * meanSpeedMPerS) / 4;
+  if (!Number.isFinite(vaporDensityKgPerM3) || !(vaporDensityKgPerM3 > 0)) return 0;
+  // Direct condensed-liquid wetting contact: when a volatile reactant is
+  // liquid at T_ref (T_m <= T_ref < T_b), condensed liquid directly wets the
+  // reactive interface rather than diffusing across a dry 20 C vapor gap.
+  // The interfacial kinetic flux is bounded by the 1-atm boiling-point
+  // saturation density rho_boil = P_atm M / (R T_b) (Hertz-Knudsen limit at
+  // the boiling film) and vanishes continuously with sqrt(rho_liq * rho_vap)
+  // as volatility -> 0, leaving gases and solids unchanged.
+  const melting = (properties?.transitions || []).find(
+    (transition) => transition?.from === 'solid' && transition?.to === 'liquid'
+  );
+  const meltingK = finiteNumber(melting?.temperatureK, 0);
+  const liquidPhase = phases.find((phase) => phase?.name === 'liquid');
+  const liquidDensityKgPerM3 = finiteNumber(liquidPhase?.densityKgPerM3, 0);
+  const boilingVaporDensityKgPerM3 = (STANDARD_ATMOSPHERE_PA * molarMassKgPerMol)
+    / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * boilingK);
+  const ambientLiquidContact = meltingK > 0
+    && meltingK <= temperatureK
+    && temperatureK < boilingK
+    && liquidDensityKgPerM3 > vaporDensityKgPerM3
+    && Number.isFinite(boilingVaporDensityKgPerM3)
+    && boilingVaporDensityKgPerM3 > vaporDensityKgPerM3;
+  const transportDensityKgPerM3 = ambientLiquidContact
+    ? Math.min(
+        boilingVaporDensityKgPerM3,
+        liquidDensityKgPerM3,
+        Math.sqrt(liquidDensityKgPerM3 * vaporDensityKgPerM3)
+      )
+    : vaporDensityKgPerM3;
+  return (transportDensityKgPerM3 * meanSpeedMPerS) / 4;
 }
 
 function termIsGas(term, materialProperties = {}) {
@@ -3823,7 +3854,10 @@ export async function runSphReactionStepWebGpu({
   exactReactionSourceSelection = null,
   // G2 integer energy ledger: { thermalSeal, sourceRead } from the captured
   // thermal step. The f32 heat-proxy reaction runs, then its exact reconcile.
-  exactLedger = null
+  exactLedger = null,
+  // Compact <=5-storage-binding GPU product placement for non-SS / mobile
+  // single-device lanes (ss=0, maxStorageBuffersPerShaderStage <= 8).
+  allowCompactNonSsProductPlacement = false
 } = {}) {
   if (exactLedger != null && exactReactionSourceSelection != null) {
     throw new TypeError('A reaction is either exact-rational or ledger, not both');
@@ -4753,6 +4787,40 @@ export async function runSphReactionStepWebGpu({
         queueOrderedProducerClaims:
           scratchCleanupClaim ? [scratchCleanupClaim] : []
       });
+      if (
+        allowCompactNonSsProductPlacement === true
+        && !canonicalReactionProductPlacementAuthority
+        && !reactionLedgerStage
+        && continuationStateBuffer
+        && continuationThermoBuffer
+        && continuationMechanicsBuffer
+        && reactionSummary?.productEventBuffer
+        && (reactionSummary.productEventBufferByteLength ?? 0) > 0
+      ) {
+        const compactEventCount = Math.floor(
+          reactionSummary.productEventBufferByteLength
+          / (SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS * Float32Array.BYTES_PER_ELEMENT)
+        );
+        if (compactEventCount > 0) {
+          const smoothingLenM = Number(sphParticleState?.smoothingLengthM);
+          const compactPlacement = runCompactReactionProductPlacementWebGpu({
+            device,
+            productEventBuffer: reactionSummary.productEventBuffer,
+            eventCount: compactEventCount,
+            particleCount: sphParticleState.particleCount,
+            nextStateBuffer: continuationStateBuffer,
+            nextThermoBuffer: continuationThermoBuffer,
+            nextMechanicsBuffer: continuationMechanicsBuffer,
+            boxDimsM,
+            mergeRadiusM: Number.isFinite(smoothingLenM) && smoothingLenM > 0
+              ? smoothingLenM * 2.5
+              : 0
+          });
+          if (compactPlacement && reactionSummary && typeof reactionSummary === 'object') {
+            reactionSummary.compactNonSsProductPlacement = compactPlacement;
+          }
+        }
+      }
       if (reactionLedgerStage) {
         // The placement encoder ran the reconcile after its terminal seal and
         // the summary submitted it; without that the ledger cannot continue.
@@ -4811,6 +4879,13 @@ export async function runSphReactionStepWebGpu({
       }
       reactionSummarySuccessful = true;
     } catch (error) {
+      if (typeof reactionSummary?.destroyProductEventBuffer === 'function') {
+        try {
+          reactionSummary.destroyProductEventBuffer();
+        } catch {
+          // Best-effort cleanup of retained productEventBuffer on any post-summary throw.
+        }
+      }
       scratchFinalConsumer =
         scratchFinalConsumer
         ?? error?.queueOrderedFinalConsumerCapability

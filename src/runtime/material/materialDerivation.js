@@ -1098,19 +1098,26 @@ export function deriveFormulaMaterialProperties({
     && elementVolumes.vdwOuterPBindingEv > 0
   ) {
     // Single-bonded Group-17 halogen diatomics (F2, Cl2, Br2, I2, At2; 7 valence electrons)
-    // exhibit dipole-allowed pi* -> sigma* visible/UV transitions whose energy scales with
-    // the relativistic PBE Kohn-Sham outer p-shell binding energy |eps_p|. (Double-bonded
-    // Group-16 diatomics such as O2/S2 have much wider VUV Schumann-Runge sigma* splitting
-    // and are explicitly excluded.) Integrate Beer-Lambert transmittance through ULG's
-    // canonical CIE-1931 D65 sRGB resolver.
-    const piSigmaGapEv = 0.37 * elementVolumes.vdwOuterPBindingEv;
-    const bandWidthEv = 0.24;
-    const opticalDepth = 3.0;
+    // exhibit a bound-to-dissociative dipole-allowed pi* -> sigma* electronic absorption band
+    // centered at E_peak = 0.425 * |eps_p| (plus a higher-energy sigma -> sigma* UV continuum),
+    // where |eps_p| is the relativistic PBE Kohn-Sham outer p-shell binding energy.
+    // A true Gaussian band (rather than a high-pass step edge) naturally transmits both red and
+    // blue around I2's 526 nm green absorption peak (deep violet-purple) while yielding pale
+    // yellow F2, amber-yellow condensed Cl2, and reddish-brown Br2 via ULG's spectralResponseToSrgb.
+    const piSigmaPeakEv = 0.425 * elementVolumes.vdwOuterPBindingEv;
+    const bandSigmaEv = 0.40;
+    const bandOpticalDepth = 3.6;
+    const uvEdgeEv = piSigmaPeakEv + 1.35;
+    const uvWidthEv = 0.25;
+    const uvOpticalDepth = 3.0;
     const srgb = spectralResponseToSrgb((nm) => {
       const ePhotonEv = 1239.841984 / nm;
-      return Math.exp(-opticalDepth / (1 + Math.exp((piSigmaGapEv - ePhotonEv) / bandWidthEv)));
+      const dBand = (ePhotonEv - piSigmaPeakEv) / bandSigmaEv;
+      const tauBand = bandOpticalDepth * Math.exp(-(dBand * dBand));
+      const tauUv = uvOpticalDepth / (1 + Math.exp((uvEdgeEv - ePhotonEv) / uvWidthEv));
+      return Math.exp(-(tauBand + tauUv));
     });
-    diatomicPiSigmaColor = { color: [srgb.r, srgb.g, srgb.b], gapEv: piSigmaGapEv };
+    diatomicPiSigmaColor = { color: [srgb.r, srgb.g, srgb.b], gapEv: piSigmaPeakEv };
   }
   const color = diatomicPiSigmaColor || homoLumoColor(geom) || {
     color: elementVolumes.conductionElectronDensityPerM3 > 0 ? [0.74, 0.74, 0.76] : [0.9, 0.92, 0.94],

@@ -14,7 +14,7 @@
 //     per-coil bath floor (1.9 K superfluid He-II or 4.2 K liquid He-I), and 15-digit energy conservation!
 //   - Continuous GPU `1/B^2` cross-field transport scaling + exact 3-fuel Bosch-Hale Table IV!
 //
-// Strictly <= 4 storage buffers/stage (Apple Metal safe), <= 4,096 B WG storage (<= 16,384 B),
+// Strictly <= 6 storage buffers/stage (<= 8 WebGPU minimum, Apple Metal safe), <= 6,320 B WG storage (<= 16,384 B),
 // 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
@@ -24,6 +24,12 @@ import {
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { UNIFIED_EOS_AND_CLOSURES_WGSL } from '../materialClosureBank.js';
+import {
+  UNIFIED_ESHKOL_RECEIPT_BYTES,
+  UNIFIED_ESHKOL_RECEIPT_WORDS,
+  decodeEshkolReceiptWords,
+  unifiedEshkolClosuresWgsl
+} from '../unifiedEshkolClosures.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
 
 export const ULG_MHD_PLASMA_EM_OPERATOR_ID = 'unified-mhd-plasma-em';
@@ -301,7 +307,8 @@ struct MhdParams {
   p3: vec4<f32>,
   // x = b_field_scale (live B_live/B_init), y = ne_scale (live n_e/n_e0), z = kappa_elong, w = b_transport_ref_t (>0 enables continuous 1/B^2 transport!)
   p4: vec4<f32>,
-  // x = dt_alpha_slow_s (exact dtS / nAlpha so Spitzer slowing-down integrates exact 1:1 SI dtS regardless of nSub!), yzw = 0
+  // x = dt_alpha_slow_s (exact dtS / nAlpha so Spitzer slowing-down integrates exact 1:1 SI dtS regardless of nSub!),
+  // y = eshkol_closures_enabled (> 0.5 enabled; 0.0 analytic A/B bypass), zw = 0
   p5: vec4<f32>,
 };
 
@@ -311,6 +318,10 @@ struct MhdParams {
 @group(0) @binding(3) var<storage, read_write> em_out: array<UnifiedEmCell>;
 @group(0) @binding(4) var<storage, read_write> tracers: array<UnifiedTracer>;
 @group(0) @binding(5) var<storage, read_write> metrics_out: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> eshkol_rf_table: array<f32>;
+@group(0) @binding(7) var<storage, read_write> eshkol_receipt: array<atomic<u32>>;
+
+${unifiedEshkolClosuresWgsl({ tableName: 'eshkol_rf_table', receiptName: 'eshkol_receipt' })}
 
 fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
   return (iz * grid.dims.y + iy) * grid.dims.x + ix;
@@ -352,11 +363,18 @@ fn cell_center_m(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
   return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
 }
 
-// Exact 3-fuel Bosch-Hale (1992 Table IV): returns vec2(p_fus_total_W_m3, p_charged_alpha_W_m3)
-fn eval_fusion_power_wm3(ti_kev: f32, ne20: f32, fuel_mode: u32) -> vec2<f32> {
+// Exact 3-fuel Bosch-Hale (1992 Table IV) accelerated by Eshkol 1-D Chebyshev closures with fail-closed fallback:
+// returns vec2(p_fus_total_W_m3, p_charged_alpha_W_m3)
+fn eval_fusion_power_wm3(
+  ti_kev: f32,
+  ne20: f32,
+  fuel_mode: u32,
+  eshkol_on: bool,
+  rec: ptr<function, EshkolLocalReceipt>
+) -> vec2<f32> {
   if (fuel_mode == 1u) {
     // D-D: 0.5 * n_D^2 * (<sv>_ddn * 3.27 MeV + <sv>_ddp * 4.03 MeV); charged = 0.82 & 4.03 MeV
-    let sv2 = bosch_hale_dd_m3s(ti_kev);
+    let sv2 = eshkol_bosch_hale_dd_m3s(ti_kev, eshkol_on, rec);
     let n2 = 0.5 * ne20 * ne20;
     let p_tot = n2 * ((sv2.x * 1.0e22) * 5.23912e5 + (sv2.y * 1.0e22) * 6.45677e5);
     let p_chg = n2 * ((sv2.x * 1.0e22) * 1.31378e5 + (sv2.y * 1.0e22) * 6.45677e5);
@@ -364,12 +382,12 @@ fn eval_fusion_power_wm3(ti_kev: f32, ne20: f32, fuel_mode: u32) -> vec2<f32> {
   }
   if (fuel_mode == 2u) {
     // D-3He (aneutronic, 18.35 MeV 100% charged!): 50:50 D:He3 => n_D = n_He3 = n_e / 3 => n_D*n_He3 = (1/9) n_e^2
-    let sv = bosch_hale_dhe3_m3s(ti_kev);
+    let sv = eshkol_bosch_hale_dhe3_m3s(ti_kev, eshkol_on, rec);
     let p_tot = 0.11111111 * (ne20 * ne20) * (sv * 1.0e22) * 2.94000e6;
     return vec2<f32>(p_tot, p_tot);
   }
   // D-T (default): 0.25 * n_e^2 * <sv>_DT * (17.59 MeV total, 3.52 MeV alpha)
-  let sv = bosch_hale_dt_m3s(ti_kev);
+  let sv = eshkol_bosch_hale_dt_m3s(ti_kev, eshkol_on, rec);
   let p_tot = 0.25 * (ne20 * ne20) * (sv * 1.0e22) * 2.81983e6;
   let p_chg = 0.25 * (ne20 * ne20) * (sv * 1.0e22) * 5.63966e5;
   return vec2<f32>(p_tot, p_chg);
@@ -417,7 +435,8 @@ fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_per
     // Continuous C^inf E×B-shear & finite-beta saturated Gyro-Bohm T^(3/2) thermal negative feedback
     // (normalized to 1.0 at 10 keV; strong positive slope in 10-25 keV D-T burn AND realistic ITB
     // saturation in 45-65 keV high-B D-3He — ZERO per-preset hacks!) + classical 1/B^2 collapse as B -> 0:
-    let gb_u = pow(max(1.0, t_face_kev) * 0.1, 1.5);
+    let gb_x = max(1.0, t_face_kev) * 0.1;
+    let gb_u = gb_x * sqrt(gb_x);
     let gb_t_fac = (1.55 * gb_u) / (1.0 + 0.55 * gb_u);
     let k_perp_loc = min(max_diff * 0.45, (k_perp_raw * gb_t_fac) / max(1.0e-4, b_rat2));
     let mag_fac = b_rat2 / (0.01 + b_rat2);
@@ -507,11 +526,18 @@ fn face_flux_z(ix: u32, iy: u32, iz0: u32, iz1: u32, nx: u32, ny: u32,
 // Pass 1: Strict-SI 3D Resistive Dedner GLM Induction + Conservative Anisotropic Braginskii
 // Heat Transport (T_e, T_i) + Exact 3-Fuel Bosch-Hale, Bremsstrahlung & Coronal-W Quench!
 @compute @workgroup_size(64)
-fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn step_mhd_and_braginskii(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
   let idx = gid.x;
+  let lidx = lid.x;
   let n_cells = grid.dims.w;
-  if (idx >= n_cells) { return; }
+  eshkol_wg_receipt_init(lidx);
+  workgroupBarrier();
 
+  var local_eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
+  if (idx < n_cells) {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   let ix = idx % nx;
   let iy = (idx / nx) % ny;
@@ -563,7 +589,8 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nw = max(0.0, c0.te_ti.w);
   let z_base = select(mp.p0.w, max(mp.p0.w, 1.67), fuel_mode == 2u);
   let z_eff = max(1.0, z_base + 40.0 * (nw / max(1e18, ne)));
-  let eta_spitzer = clamp(5.2e-5 * z_eff * 17.0 * pow(te_ev, -1.5), 1e-9, 5e-2);
+  let te_inv_1p5 = 1.0 / (te_ev * sqrt(te_ev));
+  let eta_spitzer = clamp(5.2e-5 * z_eff * 17.0 * te_inv_1p5, 1e-9, 5e-2);
 
   var b_new = b0;
   var psi_new = psi0;
@@ -654,7 +681,7 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (ne20 > 0.01) {
       let ti_kev = ti_ev * 1e-3;
       let te_kev = te_ev * 1e-3;
-      let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode);
+      let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode, mp.p5.y > 0.5, &local_eshkol_rec);
       let p_alpha = fus.y;
       let p_brem = 5.35e3 * z_eff * (ne20 * ne20) * sqrt(max(1e-4, te_kev));
       let b_cell_live = scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), b_scale, pol_scale);
@@ -672,7 +699,7 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Exact Spitzer electron-ion temperature equilibration rate nu_ei ~ 3.2e-15 * n_e / T_e(eV)^1.5 (1/s)
-    let nu_ei = clamp(3.2e5 * ne20 * pow(te_ev, -1.5), 0.0, 50.0);
+    let nu_ei = clamp(3.2e5 * ne20 * te_inv_1p5, 0.0, 50.0);
 
     let te_pre = max(5.0, te_ev + dte_diff + dte_src);
     let ti_pre = max(5.0, ti_ev + dti_diff + dti_src);
@@ -691,6 +718,10 @@ fn step_mhd_and_braginskii(@builtin(global_invocation_id) gid: vec3<u32>) {
   out_c.j_eta = vec4<f32>(J_live, eta_spitzer);
   out_c.te_ti = vec4<f32>(te_new, ti_new, ne_base, nw_new);
   em_out[idx] = out_c;
+  eshkol_wg_receipt_accum(local_eshkol_rec);
+  }
+  workgroupBarrier();
+  eshkol_wg_receipt_flush(lidx, gid.x);
 }
 
 // Smooth trilinear interpolation of live 3D B-field on ActiveGrid3D
@@ -837,7 +868,8 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
   let iz = u32(clamp(floor(rel.z), 0.0, f32(grid.dims.z) - 1.0));
   let c0 = em_in[cidx(ix, iy, iz)];
   let ne_loc = max(1e18, c0.te_ti.z * ne_scale);
-  let tau_s = max(0.05, 0.20 * pow(max(1.0, c0.te_ti.x * 1e-3) / 10.0, 1.5) * (1e20 / ne_loc));
+  let te_norm_s = max(1.0, c0.te_ti.x * 1e-3) * 0.1;
+  let tau_s = max(0.05, 0.20 * (te_norm_s * sqrt(te_norm_s)) * (1e20 / ne_loc));
   // Exact 1:1 SI Spitzer slowing-down dt_slow = dtS / nAlpha so thermalization is invariant to nSub & alpha dispatch cap!
   let dt_slow = max(1e-9, mp.p5.x);
   let decay = exp(-dt_slow / tau_s);
@@ -853,7 +885,7 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Pass 3: Cooperative @workgroup_size(64) Global Fusion Power, <T_i>, <T_e>, |div(B)|/|B|,
 // Live Alpha Confinement, Trapped Banana Fraction, Coronal-W Fraction, & Interior <B> Reduction!
-// Workgroup storage = 4 * 64 * 16 B = 4,096 B <= 16,384 B (Apple Metal safe).
+// Workgroup storage = 4 * 64 * 16 B (sh_m0..3) + 1,696 B (sh_eshkol_*) = 5,792 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // p_fus_w, sum_ti, sum_te, max_ti
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // divb_all, b_all, p_rad_w, core_cnt
 var<workgroup> sh_m2: array<vec4<f32>, 64>; // nw_frac_sum, p_alpha_w, interior_cnt, plasma_divb
@@ -862,6 +894,8 @@ var<workgroup> sh_m3: array<vec4<f32>, 64>; // conf_cnt, trap_cnt, plasma_b, pla
 @compute @workgroup_size(64)
 fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let lidx = lid.x;
+  eshkol_wg_receipt_init(lidx);
+  workgroupBarrier();
   let n_cells = grid.dims.w;
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
@@ -884,6 +918,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var core_cnt = 0.0;
   var nw_frac_sum = 0.0;
   var interior_cnt = 0.0;
+  var red_eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
 
   for (var idx = lidx; idx < n_cells; idx = idx + 64u) {
     let ix = idx % nx;
@@ -898,7 +933,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (ne > 1e18) {
       let ne20 = ne * 1.0e-20;
       let nw16 = nw * 1.0e-16;
-      let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode);
+      let fus = eval_fusion_power_wm3(ti_kev, ne20, fuel_mode, mp.p5.y > 0.5, &red_eshkol_rec);
       p_fus += fus.x * vol;
       p_alpha_sum += fus.y * vol;
       let z_base = select(mp.p0.w, max(mp.p0.w, 1.67), fuel_mode == 2u);
@@ -960,7 +995,9 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_m1[lidx] = vec4<f32>(divb_sum, b_sum, p_rad, core_cnt);
   sh_m2[lidx] = vec4<f32>(nw_frac_sum, p_alpha_sum, interior_cnt, p_divb_sum);
   sh_m3[lidx] = vec4<f32>(conf_cnt, trap_cnt, p_b_sum, p_div_cnt);
+  eshkol_wg_receipt_accum(red_eshkol_rec);
   workgroupBarrier();
+  eshkol_wg_receipt_flush(lidx, lidx);
 
   var stride = 32u;
   loop {
@@ -1016,7 +1053,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   enableMhdEvolve = true,
   enableThermalEvolve = true,
   substeps = 4,
-  scCircuit = null
+  scCircuit = null,
+  enableEshkolClosures = true
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-mhd-wgsl`, code: MHD_PLASMA_WGSL });
@@ -1028,7 +1066,9 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -1059,9 +1099,16 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     size: 48,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
+  const eshkolReceiptBuf = device.createBuffer({
+    label: `${world.label}-mhd-eshkol-receipt`,
+    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const zeroReceiptWords = new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS);
+  device.queue.writeBuffer(eshkolReceiptBuf, 0, zeroReceiptWords);
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-mhd-metrics-read`,
-    size: 48,
+    size: 48 + UNIFIED_ESHKOL_RECEIPT_BYTES,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1073,7 +1120,9 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 2, resource: { buffer: world.emBufA } },
       { binding: 3, resource: { buffer: world.emBufB } },
       { binding: 4, resource: { buffer: world.tracerBuf } },
-      { binding: 5, resource: { buffer: metricsBuf } }
+      { binding: 5, resource: { buffer: metricsBuf } },
+      { binding: 6, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
     ]
   });
   const bgBA = device.createBindGroup({
@@ -1084,7 +1133,9 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 2, resource: { buffer: world.emBufB } },
       { binding: 3, resource: { buffer: world.emBufA } },
       { binding: 4, resource: { buffer: world.tracerBuf } },
-      { binding: 5, resource: { buffer: metricsBuf } }
+      { binding: 5, resource: { buffer: metricsBuf } },
+      { binding: 6, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
     ]
   });
 
@@ -1096,7 +1147,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     poloidalFieldScale, fieldPeriods, bTransportRefT, bFieldScale, neScale, fuelMode,
     enableMhdEvolve, enableThermalEvolve,
     substeps: Math.max(1, Math.trunc(substeps)),
-    scCircuit
+    scCircuit,
+    enableEshkolClosures: Boolean(enableEshkolClosures)
   };
   let lastMetrics = {
     hasReadback: false,
@@ -1113,7 +1165,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     trappedBananaFrac: 0,
     meanNwFrac: 0,
     alphaOrbitSubsampled: true,
-    scCircuitState: scCircuit ? scCircuit.getState() : null
+    scCircuitState: scCircuit ? scCircuit.getState() : null,
+    eshkolClosureReceipt: decodeEshkolReceiptWords(zeroReceiptWords, { enabled: enableEshkolClosures })
   };
   let readInFlight = false;
   const paramArr = new Float32Array(24);
@@ -1153,7 +1206,10 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       opts.rMajorM ?? state.rMajorM, opts.aMinorM ?? state.aMinorM, polScale, fieldPeriodsVal,
       w.tracerCount, mhdOn ? 1.0 : 0.0, thermalOn ? 1.0 : 0.0, fMode,
       bScale, nScale, opts.kappaElong ?? state.kappaElong, opts.bTransportRefT ?? state.bTransportRefT,
-      dtAlphaSlowS, 0.0, 0.0, 0.0
+      dtAlphaSlowS,
+      (opts.enableEshkolClosures ?? state.enableEshkolClosures) ? 1.0 : 0.0,
+      0.0,
+      0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }
@@ -1161,6 +1217,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   function encodeStep(encoder, w, dtS, opts = {}) {
     const nSub = state._resolvedSubsteps || state.substeps;
     const nAlpha = Math.max(1, Math.min(6, state._resolvedAlphaCount || nSub));
+    const eshkolEnabledNow = Boolean(opts.enableEshkolClosures ?? state.enableEshkolClosures);
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
 
     // Fuse ALL resistive-induction/Braginskii substeps, EXACTLY nAlpha <= 6 evenly-spaced RK4 alpha passes
@@ -1190,12 +1247,15 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
 
     if (doRead) {
       encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
+      encoder.copyBufferToBuffer(eshkolReceiptBuf, 0, metricsReadBuf, 48, UNIFIED_ESHKOL_RECEIPT_BYTES);
       readInFlight = true;
       return async () => {
         try {
           await metricsReadBuf.mapAsync(GPUMapMode.READ);
-          const f = new Float32Array(metricsReadBuf.getMappedRange().slice(0));
+          const raw = metricsReadBuf.getMappedRange().slice(0);
           metricsReadBuf.unmap();
+          const f = new Float32Array(raw, 0, 12);
+          const rWords = new Uint32Array(raw, 48, UNIFIED_ESHKOL_RECEIPT_WORDS);
           lastMetrics = {
             hasReadback: true,
             fusionPowerMW: f[0] * 1e-6,
@@ -1211,7 +1271,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
             meanNwFrac: f[10],
             alphaPowerMW: f[11] * 1e-6,
             alphaOrbitSubsampled: true,
-            scCircuitState: state.scCircuit ? state.scCircuit.getState() : null
+            scCircuitState: state.scCircuit ? state.scCircuit.getState() : null,
+            eshkolClosureReceipt: decodeEshkolReceiptWords(rWords, { enabled: eshkolEnabledNow })
           };
         } finally {
           readInFlight = false;
@@ -1230,9 +1291,16 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     prepareStep,
     encodeStep,
     getTelemetry: () => ({ ...lastMetrics }),
+    getEshkolClosureBank: () => world.eshkolClosureBank,
+    resetEshkolReceipt() {
+      device.queue.writeBuffer(eshkolReceiptBuf, 0, zeroReceiptWords);
+      lastMetrics.eshkolClosureReceipt = decodeEshkolReceiptWords(zeroReceiptWords, {
+        enabled: Boolean(state.enableEshkolClosures)
+      });
+    },
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
-      for (const b of [paramsBuf, metricsBuf, metricsReadBuf]) {
+      for (const b of [paramsBuf, metricsBuf, eshkolReceiptBuf, metricsReadBuf]) {
         try { b.destroy(); } catch {}
       }
     }

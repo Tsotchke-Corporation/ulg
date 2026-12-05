@@ -10,9 +10,11 @@
 //   - Complex UV-Vis-IR dielectric eps(omega), n(lambda), k(lambda), R_0(lambda) & CIE sRGB
 //     directly via GPU `resolveElementOpticsWebGpu`.
 
-import { electronConfiguration, spinElectronConfiguration } from '../electronicStructure/periodicTable.js';
+import { electronConfiguration, spinElectronConfiguration, valenceElectronCount } from '../electronicStructure/periodicTable.js';
 import { BOHR_TO_M } from '../electronicStructure/uniformElectronGas.js';
 import { extractAtomDescriptorsForBulk, resolveSolidMetallicState } from '../electronicStructure/periodicBulkDftWebGpu.js';
+import { describeIsotopologueFormula } from '../chemistry/formula.js';
+import { ICE9_BONDING_TOPOLOGIES } from './ice9CrystalCompendium.js';
 import {
   OPTICAL_RESOLVER_MODE_BAND_GAP,
   OPTICAL_RESOLVER_MODE_DRUDE_LORENTZ,
@@ -36,7 +38,9 @@ const HA_TO_EV = 27.211386245988;
  * Single-source-of-truth free conduction electron count per atom for metallic Drude &
  * transport closures (shared by deriveMetallicTransportAndScClosure & deriveElectromagneticClosureWebGpu).
  */
-export function computeConductionElectronCount(atomDesc, ms) {
+export function computeConductionElectronCount(atomDesc, ms, { bondingTopology = null } = {}) {
+  if (bondingTopology === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) return 0.055;
+  if (bondingTopology === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS) return 0.065;
   const { sOcc = 0, pOcc = 0, dOcc = 0, maxN = 3 } = atomDesc || {};
   if (ms.isTransitionSolid || ms.isNobleSolid) return 1.0;
   if (ms.isActinideSolid || ms.isLanthanideSolid) return 2.0;
@@ -139,7 +143,8 @@ export function deriveMetallicTransportAndScClosure({
   temperatureK = 298.15,
   magneticPhase = 'paramagnetic',
   curieOrNeelTempK = 0,
-  dftUHubbardEv = 0
+  dftUHubbardEv = 0,
+  bondingTopology = null
 } = {}) {
   const safePhaseIn = String(magneticPhase || 'paramagnetic');
   if (!isMetal) {
@@ -195,7 +200,7 @@ export function deriveMetallicTransportAndScClosure({
 
   const omegaAtomM3 = (4 * Math.PI / 3) * ((rWsSafe * BOHR_TO_M) ** 3);
   const nAtom = 1 / Math.max(1e-32, omegaAtomM3);
-  const nCondAtom = computeConductionElectronCount(atomDesc, ms);
+  const nCondAtom = computeConductionElectronCount(atomDesc, ms, { bondingTopology });
   const nElecCond = nCondAtom * nAtom;
 
   // Bloch-Grüneisen s-s + Mott (1936) s-d / s-f interband scattering + Kasuya spin-disorder scattering
@@ -234,10 +239,12 @@ export function deriveMetallicTransportAndScClosure({
   const isParamagnon = isTransition && dSolid >= 7.5;
   const isEarlyHcp = isTransition && dSolid <= 3.1;
   const isSemiMetalP3 = pOcc === 3 && sOcc === 2;
+  const isLowDosSemimetal = bondingTopology === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED
+    || bondingTopology === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS;
   const muStar = (isTransition && nD === 3) ? 0.22 : (isTransition && dSolid >= 6.5 ? 0.19 : 0.13);
   const zValSp = sOcc + pOcc;
   let superconductingTcK = 0;
-  if (!isGroundOrdered && !isNoble && !isParamagnon && !isSemiMetalP3) {
+  if (!isGroundOrdered && !isNoble && !isParamagnon && !isSemiMetalP3 && !isLowDosSemimetal) {
     let lambdaBcs = 0;
     if (isTransition) {
       lambdaBcs = Math.min(1.18, 0.08 + 0.39 * dosD * (isEarlyHcp ? 0.48 : 1.0) * Math.pow(350 / Math.max(120, thetaD), 0.35));
@@ -270,7 +277,8 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   Z,
   atomResult,
   bulkResult,
-  temperatureK = 300
+  temperatureK = 300,
+  oxideFilmThicknessNm = null
 } = {}) {
   const tempSafeK = Number.isFinite(Number(temperatureK)) && Number(temperatureK) > 0
     ? Math.max(1.0, Number(temperatureK))
@@ -291,7 +299,8 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   // Unified free conduction electron count matching deriveMetallicTransportAndScClosure
   const atomDescEm = extractAtomDescriptorsForBulk(Z, atomResult);
   const msEm = resolveSolidMetallicState(atomDescEm);
-  const nCondPerAtom = computeConductionElectronCount(atomDescEm, msEm);
+  const bondingTopo = bulkResult?.bondingTopology || null;
+  const nCondPerAtom = computeConductionElectronCount(atomDescEm, msEm, { bondingTopology: bondingTopo });
 
   const omegaAtomM3 = (4 * Math.PI / 3) * ((bulkResult.wignerSeitzRadiusBohr * BOHR_TO_M) ** 3);
   const nAtom = 1 / Math.max(1e-32, omegaAtomM3);
@@ -356,7 +365,13 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     }
   }
   const omegaOptM3 = (4 * Math.PI / 3) * ((rWsOpticalBohr * BOHR_TO_M) ** 3);
-  const nElecOpt = bulkResult.isMetal ? nCondPerAtom / Math.max(1e-32, omegaOptM3) : 0;
+  // In Peierls-distorted p-block semimetals (A7 Bi/Sb/As), DC carriers sit in tiny pockets (nCondPerAtom ~ 0.065),
+  // whereas visible photons (1.8..3.1 eV) far exceed the ~0.04 eV Peierls pseudogap and drive the full p-valence
+  // optical f-sum-rule plasma response!
+  const nCondOptical = bondingTopo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS
+    ? Math.max(0.75, (pOcc || 3) * 0.34)
+    : (bondingTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED ? 0.55 : nCondPerAtom);
+  const nElecOpt = bulkResult.isMetal ? nCondOptical / Math.max(1e-32, omegaOptM3) : 0;
   const optBarePlasmaEv = bulkResult.isMetal
     ? (HBAR * Math.sqrt((nElecOpt * E_CHARGE * E_CHARGE) / (EPS_0 * M_ELECTRON))) / EV_TO_J
     : 0;
@@ -405,10 +420,16 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   const chiPauli = bulkResult.isMetal
     ? (MU_0 * MU_B * MU_B * (bulkResult.dosAtFermiStatesPerEvAtom / EV_TO_J) * nAtom)
     : 0;
-  // In tetrahedral sp^3 covalent-network insulators/semiconductors (diamond / zincblende lattice),
-  // atomic open p-shell electrons pair into closed-shell sigma covalent bonds (zero local spin moment!).
+  // In tetrahedral sp^3 covalent-network insulators/semiconductors (diamond / zincblende lattice)
+  // or sp^2-bonded graphite/amorphous carbon networks, atomic valence p-electrons pair into sigma/pi bonds!
   const isCovalentPairedCrystal = !bulkResult.isMetal && (
-    bulkResult.crystalStructure === 'diamond' || bulkResult.crystalStructure === 'zincblende'
+    bulkResult.crystalStructure === 'diamond'
+    || bulkResult.crystalStructure === 'diamond-A4'
+    || bulkResult.crystalStructure === 'lonsdaleite-2H'
+    || bulkResult.crystalStructure === 'zincblende'
+    || bondingTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3
+    || bondingTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK
+    || bondingTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
   );
   const effectiveUnpaired = isCovalentPairedCrystal ? 0 : unpaired;
 
@@ -458,7 +479,8 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     temperatureK: tempSafeK,
     magneticPhase,
     curieOrNeelTempK,
-    dftUHubbardEv
+    dftUHubbardEv,
+    bondingTopology: bondingTopo
   });
   const lambdaEp = metalTransport.lambdaEp;
   let electricalConductivitySPerM = metalTransport.electricalConductivitySPerM;
@@ -592,18 +614,36 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     gpuInterbandOscillators.sort((a, b) => a.energyEv - b.energyEv || b.strengthWeight - a.strengthWeight);
   }
 
-  // Drude damping from Bloch-Gruneisen scattering rate + open-d-band interband damping
+  // Drude damping from Bloch-Gruneisen scattering rate + open-d-band / layered pi-band interband damping
+  const layeredPiDampEv = bondingTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED
+    ? 1.65
+    : (bondingTopo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS ? 0.65 : 0);
+  if (bulkResult.isMetal && bondingTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED && gpuInterbandOscillators.length < 4) {
+    // Universal sp2 honeycomb pi -> pi* saddle-point (M-point) interband absorption oscillator
+    gpuInterbandOscillators.push(Object.freeze({
+      energyEv: 4.55,
+      dampingEv: 1.45,
+      strengthWeight: 2.8,
+      transitionLabel: 'π→π*(M)'
+    }));
+  }
   const drudeScatterEv = bulkResult.isMetal
-    ? Math.max(0.08, Math.min(2.6, (HBAR * (nElecCond * E_CHARGE * E_CHARGE) / Math.max(1e-20, M_ELECTRON * electricalConductivitySPerM)) / EV_TO_J + (dOcc > 0 && dOcc < 10 ? 0.55 : 0)))
+    ? Math.max(0.08, Math.min(2.8, (HBAR * (nElecCond * E_CHARGE * E_CHARGE) / Math.max(1e-20, M_ELECTRON * electricalConductivitySPerM)) / EV_TO_J + (dOcc > 0 && dOcc < 10 ? 0.55 : 0) + layeredPiDampEv))
     : 0.25;
 
   let optics = null;
   if (device && typeof device.createBuffer === 'function') {
+    const isAmorphousLowPack = bondingTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3;
+    // Clausius-Mossotti open-packing dielectric index reduction for low-density amorphous random networks
+    const amorphPackFrac = Math.max(0.10, Math.min(0.45, Number(bulkResult?.packingFactor) || 0.142));
+    const amorphIor = isAmorphousLowPack
+      ? Math.max(1.35, Math.min(1.95, Math.sqrt(1.0 + 4.8 * (amorphPackFrac / 0.3401))))
+      : null;
     const req = bulkResult.isMetal
       ? {
         mode: OPTICAL_RESOLVER_MODE_DRUDE_LORENTZ,
         atomicNumberZ: Z,
-        conductionElectronDensityPerM3: Math.max(1e27, nElecCond),
+        conductionElectronDensityPerM3: Math.max(1e27, nElecOpt),
         plasmaEnergyEv: Math.max(1.0, plasmaEnergyEv),
         dampingEv: drudeScatterEv,
         interbandOscillators: gpuInterbandOscillators,
@@ -613,8 +653,10 @@ export async function deriveElectromagneticClosureWebGpu(device, {
         mode: OPTICAL_RESOLVER_MODE_BAND_GAP,
         atomicNumberZ: Z,
         electronicGapEv: Math.max(0.2, bulkResult.bandGapEv),
+        ...(amorphIor ? { refractiveIndex: amorphIor } : {}),
         // Interband optical absorption scale alpha_0 = alpha_FS * n_atom^(1/3) (~2-3e7 m^-1 for solid semiconductors)
-        densityCrossSectionPerM: 7.2973525693e-3 * Math.cbrt(Math.max(1e24, nAtom)),
+        densityCrossSectionPerM: 7.2973525693e-3 * Math.cbrt(Math.max(1e24, nAtom))
+          * (isAmorphousLowPack ? 1.65 : 1.0),
         pathLengthM: 0.1
       };
     const batch = await resolveOpticalBatchWebGpu(device, [req]);
@@ -633,6 +675,38 @@ export async function deriveElectromagneticClosureWebGpu(device, {
   const derivedReflectance550 = Number.isFinite(sample550?.reflectance)
     ? sample550.reflectance
     : (Number.isFinite(optics?.reflectance) ? optics.reflectance : (bulkResult.isMetal ? 0.72 : 0.04));
+
+  // First-principles Airy multi-beam thin-film interference when an Ice9 crystal carries
+  // a native thermal oxide film geometry (e.g. Bi2O3 on rhombohedral-A7-hopper Bismuth).
+  let thinFilmOptics = null;
+  const nativeOx = bulkResult?.nativeOxideFilm || null;
+  if (nativeOx && nativeOx.oxideFormula) {
+    const reqThickness = oxideFilmThicknessNm != null && Number.isFinite(Number(oxideFilmThicknessNm))
+      ? Math.max(0, Number(oxideFilmThicknessNm))
+      : Math.max(0, Number(nativeOx.defaultThicknessNm) || 0);
+    const wlArr = optics?.spectralSamples?.map((s) => s.wavelengthNm)
+      || Array.from({ length: 41 }, (_, i) => 380 + i * 10);
+    const nSubArr = optics?.spectralSamples?.map((s) => (Number.isFinite(s.nRe) && s.nRe > 0 ? s.nRe : derivedIor550))
+      || wlArr.map(() => derivedIor550);
+    const kSubArr = optics?.spectralSamples?.map((s) => {
+      if (Number.isFinite(s.kIm) && s.kIm >= 0) return s.kIm;
+      const alpha = Number(s.absorptionCoefficientPerM ?? s.absorptionPerM ?? 0);
+      if (alpha > 0) return (alpha * s.wavelengthNm * 1e-9) / (4 * Math.PI);
+      const r = Math.max(0, Math.min(0.99, Number(s.reflectance ?? derivedReflectance550)));
+      const nv = Math.max(0.1, Number(s.nRe ?? derivedIor550));
+      const num = r * (nv + 1) * (nv + 1) - (nv - 1) * (nv - 1);
+      return num > 0 ? Math.sqrt(num / Math.max(1e-4, 1 - r)) : 0;
+    }) || wlArr.map(() => (bulkResult.isMetal ? 3.2 : 0));
+    thinFilmOptics = computeAiryThinFilmReflectanceSpectrum({
+      substrateWavelengthsNm: wlArr,
+      substrateNRe: nSubArr,
+      substrateKIm: kSubArr,
+      oxideFormula: nativeOx.oxideFormula,
+      filmThicknessNm: reqThickness,
+      terraceGradientNm: Number(nativeOx.terraceGradientNm) || 0,
+      incidenceAngleDeg: 18
+    });
+  }
 
   return Object.freeze({
     schema: ULG_ELECTROMAGNETIC_CLOSURE_SCHEMA,
@@ -663,6 +737,7 @@ export async function deriveElectromagneticClosureWebGpu(device, {
     opticalSrgb: derivedSrgb,
     refractiveIndex550Nm: derivedIor550,
     reflectance550Nm: derivedReflectance550,
+    thinFilmOptics,
     spectralWavelengthsNm: optics?.spectralSamples?.map((s) => s.wavelengthNm) ?? null,
     spectralReflectance: optics?.spectralSamples?.map((s) => s.reflectance ?? 0) ?? null,
     spectralNRe: optics?.spectralSamples?.map((s) => s.nRe ?? 1) ?? null,
@@ -674,5 +749,287 @@ export async function deriveElectromagneticClosureWebGpu(device, {
       scientificValidation: false,
       model: 'stoner-bloch-gruneisen-kubo-drude-mcmillan'
     })
+  });
+}
+
+// ============================================================================
+// First-Principles Airy Multi-Beam Thin-Film Interference Closure
+// (Derives oxide refractive index dispersion n_ox(lambda) strictly from
+//  stoichiometry + shell polarizability + Penn gap, ZERO hardcoded colors!)
+// ============================================================================
+
+function complexAdd(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+function complexSub(a, b) { return [a[0] - b[0], a[1] - b[1]]; }
+function complexMul(a, b) { return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]; }
+function complexDiv(a, b) {
+  const den = Math.max(1e-24, b[0] * b[0] + b[1] * b[1]);
+  return [(a[0] * b[0] + a[1] * b[1]) / den, (a[1] * b[0] - a[0] * b[1]) / den];
+}
+function complexSqrt(z) {
+  const r = Math.hypot(z[0], z[1]);
+  const re = Math.sqrt(Math.max(0, 0.5 * (r + z[0])));
+  const im = Math.sqrt(Math.max(0, 0.5 * (r - z[0]))) * (z[1] < 0 ? -1 : 1);
+  return [re, im];
+}
+function complexExp(z) {
+  const er = Math.exp(Math.max(-50, Math.min(50, z[0])));
+  return [er * Math.cos(z[1]), er * Math.sin(z[1])];
+}
+
+// CIE-1931 2-deg analytic Gaussian fit (Wyman-Sloan-Shirley 2013) -> linear sRGB
+function wavelengthToCieXyz(wlNm) {
+  const t1 = (wlNm - 442.0) * (wlNm < 442.0 ? 0.0624 : 0.0374);
+  const t2 = (wlNm - 599.8) * (wlNm < 599.8 ? 0.0264 : 0.0323);
+  const t3 = (wlNm - 501.1) * (wlNm < 501.1 ? 0.0490 : 0.0382);
+  const X = 0.362 * Math.exp(-0.5 * t1 * t1) + 1.056 * Math.exp(-0.5 * t2 * t2) - 0.065 * Math.exp(-0.5 * t3 * t3);
+  const u1 = (wlNm - 568.8) * (wlNm < 568.8 ? 0.0213 : 0.0247);
+  const u2 = (wlNm - 530.9) * (wlNm < 530.9 ? 0.0613 : 0.0322);
+  const Y = 0.821 * Math.exp(-0.5 * u1 * u1) + 0.286 * Math.exp(-0.5 * u2 * u2);
+  const v1 = (wlNm - 437.0) * (wlNm < 437.0 ? 0.0845 : 0.0278);
+  const v2 = (wlNm - 459.0) * (wlNm < 459.0 ? 0.0385 : 0.0725);
+  const Z = 1.217 * Math.exp(-0.5 * v1 * v1) + 0.681 * Math.exp(-0.5 * v2 * v2);
+  return [Math.max(0, X), Math.max(0, Y), Math.max(0, Z)];
+}
+
+/**
+ * Derive an oxide/dielectric film's optical refractive index n_ox(lambda) and
+ * Cauchy dispersion strictly from its stoichiometric formula's atomic valence
+ * shells & Penn electronic oscillator model (zero hardcoded film tables!).
+ */
+export function deriveOxideFilmOpticalDispersion(oxideFormula) {
+  const desc = describeIsotopologueFormula(String(oxideFormula || 'SiO2').trim());
+  const elems = desc.elements || [];
+  let sumN = 0;
+  let sumVal = 0;
+  let totalAtoms = 0;
+  let heavyPolarizabilityBoost = 0;
+  let minShellZ = 999;
+  let maxShellZ = 0;
+  for (const el of elems) {
+    const cfg = electronConfiguration(el.Z);
+    const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
+    const zv = Math.max(1, valenceElectronCount(el.Z));
+    sumN += maxN * el.count;
+    sumVal += zv * el.count;
+    totalAtoms += el.count;
+    if (el.Z < minShellZ) minShellZ = el.Z;
+    if (el.Z > maxShellZ) maxShellZ = el.Z;
+    // Heavy post-transition / lone-pair cations (e.g. 6s^2 Bi3+, Pb2+, Ti4+ d0) carry high electronic polarizability
+    if (maxN >= 5) {
+      heavyPolarizabilityBoost += (0.28 * (maxN - 3)) * el.count;
+    } else if (cfg.some((s) => s.l === 2 && s.occupancy > 0 && s.occupancy < 10)) {
+      heavyPolarizabilityBoost += 0.35 * el.count;
+    }
+  }
+  const avgN = totalAtoms > 0 ? sumN / totalAtoms : 2.5;
+  const meanPolBoost = totalAtoms > 0 ? heavyPolarizabilityBoost / totalAtoms : 0;
+  // Penn average optical resonance energy decreases with heavy polarizable cations (Bi2O3 ~ 4.9 eV, TiO2 ~ 4.8 eV, SiO2 ~ 11.5 eV)
+  const ePennEv = Math.max(4.1, Math.min(12.0, 10.6 / Math.max(1.0, 0.52 * avgN + 1.15 * meanPolBoost)));
+  const eGapEv = Math.max(2.6, Math.min(8.8, ePennEv * 0.62));
+  const plasmaEffEv = Math.max(8.5, Math.min(19.5, 11.0 + 1.45 * (sumVal / Math.max(1, totalAtoms)) + 2.2 * meanPolBoost));
+  const evalIndexAtNm = (wlNm) => {
+    const ePh = 1239.84193 / Math.max(250, wlNm);
+    const denom = Math.max(0.35, 1.0 - (ePh / ePennEv) ** 2);
+    const epsInf = 1.0 + 0.30 * ((plasmaEffEv / ePennEv) ** 2) / Math.pow(denom, 0.62);
+    const nRe = Math.max(1.25, Math.min(3.15, Math.sqrt(epsInf)));
+    const kIm = ePh > eGapEv ? Math.min(0.45, 0.045 * Math.pow(ePh - eGapEv, 1.5)) : 0.0;
+    return [nRe, kIm];
+  };
+  const [n650, k650] = evalIndexAtNm(650);
+  const [n550, k550] = evalIndexAtNm(550);
+  const [n450, k450] = evalIndexAtNm(450);
+  return Object.freeze({
+    oxideFormula: String(oxideFormula || desc.canonicalFormula || 'SiO2').trim(),
+    canonicalFormula: desc.canonicalFormula || String(oxideFormula),
+    ePennEv,
+    eGapEv,
+    nRgb: Object.freeze([n650, n550, n450]),
+    kRgb: Object.freeze([k650, k550, k450]),
+    n550,
+    evalIndexAtNm
+  });
+}
+
+function interpolateOpticalTable(srcWl, srcVal, targetWl, fallbackVal) {
+  if (!Array.isArray(srcWl) || !Array.isArray(srcVal) || srcWl.length === 0) return fallbackVal;
+  if (srcWl.length === 1) {
+    const v0 = Number(srcVal[0]);
+    return Number.isFinite(v0) ? v0 : fallbackVal;
+  }
+  if (targetWl <= srcWl[0]) {
+    const v0 = Number(srcVal[0]);
+    return Number.isFinite(v0) ? v0 : fallbackVal;
+  }
+  const last = srcWl.length - 1;
+  if (targetWl >= srcWl[last]) {
+    const vl = Number(srcVal[last]);
+    return Number.isFinite(vl) ? vl : fallbackVal;
+  }
+  for (let i = 0; i < last; i += 1) {
+    const w0 = Number(srcWl[i]);
+    const w1 = Number(srcWl[i + 1]);
+    if (targetWl >= w0 && targetWl <= w1 && w1 > w0) {
+      const t = (targetWl - w0) / (w1 - w0);
+      const a = Number(srcVal[i]);
+      const b = Number(srcVal[i + 1]);
+      if (Number.isFinite(a) && Number.isFinite(b)) return a + t * (b - a);
+      return Number.isFinite(a) ? a : (Number.isFinite(b) ? b : fallbackVal);
+    }
+  }
+  return fallbackVal;
+}
+
+/**
+ * Evaluate exact unpolarized Airy multi-beam thin-film interference reflectance
+ *   r_tot(lambda) = (r01 + r12 * exp(i * delta)) / (1 + r01 * r12 * exp(i * delta))
+ * across visible wavelengths for an arbitrary oxide film over a complex (n, k) substrate,
+ * and integrate to CIE-1931 D65 sRGB (strictly wave-optical, ZERO hardcoded rainbow tables!).
+ */
+export function computeAiryThinFilmReflectanceSpectrum({
+  substrateWavelengthsNm,
+  substrateNRe,
+  substrateKIm,
+  oxideFormula = 'Bi2O3',
+  filmThicknessNm = 98,
+  terraceGradientNm = 0,
+  incidenceAngleDeg = 18
+} = {}) {
+  const film = deriveOxideFilmOpticalDispersion(oxideFormula);
+  const rawD = Number(filmThicknessNm);
+  const dNm = Number.isFinite(rawD) ? Math.max(0, rawD) : 0;
+  const rawAngle = Number(incidenceAngleDeg);
+  const theta0Rad = (Math.max(0, Math.min(85, Number.isFinite(rawAngle) ? rawAngle : 0)) * Math.PI) / 180;
+  const sin0 = Math.sin(theta0Rad);
+  const cos0 = Math.cos(theta0Rad);
+
+  // Filter & sort (wavelength, n, k) tuples together so non-finite entries or descending
+  // wavelength tables never misalign indices or break monotone linear interpolation!
+  let sortedTable = null;
+  if (Array.isArray(substrateWavelengthsNm) && substrateWavelengthsNm.length > 0) {
+    const tuples = [];
+    for (let idx = 0; idx < substrateWavelengthsNm.length; idx += 1) {
+      const wVal = Number(substrateWavelengthsNm[idx]);
+      if (!Number.isFinite(wVal) || wVal <= 0) continue;
+      const nVal = Number(substrateNRe?.[idx]);
+      const kVal = Number(substrateKIm?.[idx]);
+      tuples.push({
+        w: wVal,
+        n: Number.isFinite(nVal) ? Math.max(0.05, nVal) : 1.8,
+        k: Number.isFinite(kVal) ? Math.max(0, kVal) : 2.8
+      });
+    }
+    if (tuples.length > 0) {
+      tuples.sort((a, b) => a.w - b.w);
+      sortedTable = {
+        wl: tuples.map((t) => t.w),
+        n: tuples.map((t) => t.n),
+        k: tuples.map((t) => t.k)
+      };
+    }
+  }
+  const srcWl = sortedTable?.wl || null;
+  const srcNRe = sortedTable?.n || null;
+  const srcKIm = sortedTable?.k || null;
+  // Always evaluate Airy interference & CIE-1931 color integration on a dense <= 10 nm grid
+  // (resampling coarse 50 nm / 9-sample optical batches linearly so Airy fringes and narrow CIE z-bar never alias!)
+  const needsDenseResample = !srcWl || srcWl.length < 35
+    || (srcWl.length >= 2 && (srcWl[srcWl.length - 1] - srcWl[0]) / Math.max(1, srcWl.length - 1) > 12);
+  const wlList = needsDenseResample
+    ? Array.from({ length: 81 }, (_, i) => 380 + i * 5)
+    : srcWl;
+
+  const reflOut = [];
+  let sumX = 0; let sumY = 0; let sumZ = 0;
+  let normY = 0;
+
+  for (let i = 0; i < wlList.length; i += 1) {
+    const rawWl = Number(wlList[i]);
+    const wl = Math.max(300, Number.isFinite(rawWl) ? rawWl : 550);
+    const n1 = film.evalIndexAtNm(wl);
+    const rawN2 = needsDenseResample && srcWl
+      ? interpolateOpticalTable(srcWl, srcNRe, wl, 1.8)
+      : Number(srcNRe?.[i]);
+    const rawK2 = needsDenseResample && srcWl
+      ? interpolateOpticalTable(srcWl, srcKIm, wl, 2.8)
+      : Number(srcKIm?.[i]);
+    const n2 = [
+      Math.max(0.05, Number.isFinite(rawN2) ? rawN2 : 1.8),
+      Math.max(0, Number.isFinite(rawK2) ? rawK2 : 2.8)
+    ];
+    const n0 = [1.0, 0.0];
+    // Snell cosines: cos(theta_j) = sqrt(1 - (sin(theta0) / n_j)^2)
+    const invN1 = complexDiv([sin0, 0], n1);
+    const cos1 = complexSqrt(complexSub([1, 0], complexMul(invN1, invN1)));
+    const invN2 = complexDiv([sin0, 0], n2);
+    const cos2 = complexSqrt(complexSub([1, 0], complexMul(invN2, invN2)));
+
+    // s-polarization Fresnel amplitudes
+    const n0c0 = [n0[0] * cos0, 0];
+    const n1c1 = complexMul(n1, cos1);
+    const n2c2 = complexMul(n2, cos2);
+    const r01s = complexDiv(complexSub(n0c0, n1c1), complexAdd(n0c0, n1c1));
+    const r12s = complexDiv(complexSub(n1c1, n2c2), complexAdd(n1c1, n2c2));
+
+    // p-polarization Fresnel amplitudes
+    const n1c0 = [n1[0] * cos0, n1[1] * cos0];
+    const n0c1 = complexMul(n0, cos1);
+    const n2c1 = complexMul(n2, cos1);
+    const n1c2 = complexMul(n1, cos2);
+    const r01p = complexDiv(complexSub(n1c0, n0c1), complexAdd(n1c0, n0c1));
+    const r12p = complexDiv(complexSub(n2c1, n1c2), complexAdd(n2c1, n1c2));
+
+    // Round-trip optical phase delta = (4 * pi / lambda) * n1 * d * cos1
+    const kPhase = (4 * Math.PI * dNm) / wl;
+    const delta = [n1c1[0] * kPhase, n1c1[1] * kPhase];
+    // exp(i * delta) = exp(-Im(delta) + i * Re(delta))
+    const phaseExp = complexExp([-delta[1], delta[0]]);
+
+    const numS = complexAdd(r01s, complexMul(r12s, phaseExp));
+    const denS = complexAdd([1, 0], complexMul(complexMul(r01s, r12s), phaseExp));
+    const rTotS = complexDiv(numS, denS);
+
+    const numP = complexAdd(r01p, complexMul(r12p, phaseExp));
+    const denP = complexAdd([1, 0], complexMul(complexMul(r01p, r12p), phaseExp));
+    const rTotP = complexDiv(numP, denP);
+
+    const Rs = rTotS[0] * rTotS[0] + rTotS[1] * rTotS[1];
+    const Rp = rTotP[0] * rTotP[0] + rTotP[1] * rTotP[1];
+    const R = Math.max(0, Math.min(1, 0.5 * (Rs + Rp)));
+    reflOut.push(R);
+
+    if (wl >= 380 && wl <= 780) {
+      const [cx, cy, cz] = wavelengthToCieXyz(wl);
+      sumX += R * cx;
+      sumY += R * cy;
+      sumZ += R * cz;
+      normY += cy;
+    }
+  }
+
+  const invY = normY > 1e-6 ? 1.0 / normY : 1.0;
+  const X = sumX * invY;
+  const Y = sumY * invY;
+  const Z = sumZ * invY;
+  const linToSrgb = (c) => {
+    const v = Number.isFinite(c) ? Math.max(0, Math.min(1, c)) : 0;
+    return v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+  };
+  const rLin = 3.2406 * X - 1.5372 * Y - 0.4986 * Z;
+  const gLin = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
+  const bLin = 0.0557 * X - 0.2040 * Y + 1.0570 * Z;
+  const thinFilmSrgb = Object.freeze([linToSrgb(rLin), linToSrgb(gLin), linToSrgb(bLin)]);
+
+  return Object.freeze({
+    oxideFormula: film.oxideFormula,
+    oxideIor550: film.n550,
+    oxideIorRgb: film.nRgb,
+    oxideKImRgb: film.kRgb,
+    oxideGapEv: film.eGapEv,
+    thicknessNm: dNm,
+    terraceGradientNm: Number.isFinite(Number(terraceGradientNm)) ? Math.max(0, Number(terraceGradientNm)) : 0,
+    incidenceAngleDeg: Number.isFinite(rawAngle) ? Math.max(0, Math.min(85, rawAngle)) : 0,
+    spectralWavelengthsNm: Object.freeze([...wlList]),
+    spectralReflectanceThinFilm: Object.freeze(reflOut),
+    thinFilmSrgb
   });
 }

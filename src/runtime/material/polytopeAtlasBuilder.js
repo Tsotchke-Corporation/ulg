@@ -8,6 +8,7 @@
 // directly into `ulg.polytope-atlas-gpu-buffer.v1` for Gate 3 & Gate 5!).
 
 import { createMaterialPolytopeRegistry } from './materialPolytopeRegistry.js';
+import { getSharedIce9RootNode } from './ice9CrystalCompendium.js';
 import { fitConvexPolytopeWebGpu } from '../gpuMath/chebyshevPolytopeFitGpu.js';
 import {
   getSharedPolytopeAtlasPersistentCache,
@@ -284,12 +285,13 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
         materialKey: bundle.materialKey,
         family: bundle.family,
         closureHash: bundle.closureHash,
-        generatorFingerprint: `${bundle.generatorFingerprint || 'ulg-foundation-v1'}:murnaghan-covol-v2`,
+        generatorFingerprint: `${bundle.generatorFingerprint || 'ulg-foundation-v1'}:murnaghan-covol-v3`,
         pressureRangePa: resolvedPressureRangePa,
         degrees,
         relativeTolerance,
         maxBisectDepth,
-        materialIndex
+        materialIndex,
+        activeIce9StructureId: bundle.mechanical?.ice9StructureId ?? null
       })
     : null;
 
@@ -319,6 +321,9 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
     closureHash: bundle.closureHash,
     crystalStructure: {
       id: bundle.mechanical.crystalStructure,
+      ice9StructureId: bundle.mechanical.ice9StructureId ?? null,
+      bondingTopology: bundle.mechanical.bondingTopology ?? null,
+      habitKind: bundle.mechanical.habitKind ?? null,
       spaceGroup: bundle.mechanical.spaceGroup,
       latticeConstantA: bundle.mechanical.latticeConstantA
     },
@@ -349,6 +354,13 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
 
   let cacheStatus = 'bypass';
   let cacheBackend = null;
+  const ice9Lookup = getSharedIce9RootNode().listPolymorphsForMaterial(bundle.materialKey);
+  const ice9PolymorphBands = Object.freeze((ice9Lookup?.knownPolymorphs || []).map((p) => Object.freeze({
+    structureId: p.structureId,
+    label: p.label,
+    regime: p.regime,
+    pressureBandPa: Object.freeze([p.pressureBandPa[0], p.pressureBandPa[1]])
+  })));
   const atlasBase = {
     schema: ULG_POLYTOPE_ATLAS_SCHEMA,
     builderSchema: ULG_POLYTOPE_ATLAS_BUILDER_SCHEMA,
@@ -357,6 +369,8 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
     accuracyTier: bundle.accuracyTier,
     closureHash: bundle.closureHash,
     pressureRangePa: resolvedPressureRangePa,
+    activeIce9StructureId: bundle.mechanical?.ice9StructureId ?? null,
+    ice9PolymorphBands,
     polytopeCount: allFitted.length,
     polytopes: Object.freeze(allFitted),
     packedGpuAtlas,

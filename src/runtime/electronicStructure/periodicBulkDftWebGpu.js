@@ -25,6 +25,11 @@ import {
 import { solveSymmetricEigenBatchedWebGpu } from '../gpuMath/batchedSymmetricEigensolverGpu.js';
 import { fft3dWebGpu } from '../gpuMath/fft3dWebGpu.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import {
+  ICE9_BONDING_TOPOLOGIES,
+  getSharedIce9RootNode,
+  isIonicIce9Topology
+} from '../material/ice9CrystalCompendium.js';
 
 export const ULG_PERIODIC_BULK_DFT_GPU_SCHEMA = 'ulg.electronic.periodic-bulk-dft-webgpu.v1';
 const HA_TO_EV = 27.211386245988;
@@ -110,6 +115,66 @@ export const BULK_CRYSTAL_CANDIDATES = Object.freeze({
   })
 });
 
+function defaultIce9IdForBulkId(bulkId) {
+  switch (bulkId) {
+    case 'fcc': return 'fcc-A1';
+    case 'bcc': return 'bcc-A2';
+    case 'hcp': return 'hcp-A3';
+    case 'diamond': return 'diamond-A4';
+    case 'vdw-fcc': return 'vdw-fcc';
+    default: return bulkId;
+  }
+}
+
+/**
+ * Convert any pure-geometry Ice9 crystal compendium record into a bulk DFT
+ * structural descriptor (zero hardcoded element or material properties).
+ */
+export function buildBulkCandidateFromIce9Structure(ice9Struct) {
+  if (!ice9Struct) return null;
+  const topo = String(ice9Struct.bondingTopology || ICE9_BONDING_TOPOLOGIES.METALLIC_CLOSE_PACKED);
+  const isAmorphousStruct = topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+    || (ice9Struct.disorderCorrelationLengthA != null && Number(ice9Struct.disorderCorrelationLengthA) > 0);
+  let shearRatioGOverK = 0.45;
+  if (isAmorphousStruct) shearRatioGOverK = 0.36;
+  else if (topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3 || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK) shearRatioGOverK = 0.72;
+  else if (topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) shearRatioGOverK = 0.38;
+  else if (topo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS) shearRatioGOverK = 0.40;
+  else if (topo === ICE9_BONDING_TOPOLOGIES.METALLIC_TETRAGONAL) shearRatioGOverK = 0.34;
+  else if (topo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR || topo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK) shearRatioGOverK = 0.32;
+  else if (isIonicIce9Topology(topo)) shearRatioGOverK = 0.56;
+  // Monatomic Wigner-Seitz jellium Madelung alpha is bounded strictly below by the -9/5 = -1.80
+  // sphere limit (FCC -1.79175, BCC -1.79186, Diamond -1.67085, Graphite -1.52, Amorphous -1.35).
+  // Positive catalog values are multi-species ionic Born-Lande Madelung constants and MUST NOT be
+  // negated directly into monatomic jellium; map them physically from packing factor instead!
+  const packClamped = Math.max(0.08, Math.min(0.82, Number(ice9Struct.packingFactor) || 0.5));
+  const rawMad = Number(ice9Struct.madelungAlpha);
+  const madelungAlpha = (Number.isFinite(rawMad) && rawMad < 0)
+    ? Math.max(-1.792, Math.min(-1.35, rawMad))
+    : Math.max(-1.792, Math.min(-1.35, -(1.35 + 0.44175 * Math.max(0, Math.min(1, (packClamped - 0.14) / 0.60)))));
+  return Object.freeze({
+    id: ice9Struct.id,
+    ice9StructureId: ice9Struct.id,
+    spaceGroup: `${ice9Struct.spaceGroup?.symbol || 'P1'} (${ice9Struct.spaceGroup?.number || 1})`,
+    madelungAlpha,
+    coord: Math.max(1, Math.trunc(Number(ice9Struct.coordinationNumber) || 4)),
+    secondShellCoord: Math.trunc(Number(ice9Struct.secondShellCoord) || 0),
+    atomsPerConv: Math.max(1, Math.trunc(Number(ice9Struct.atomsPerConventionalCell) || 4)),
+    packingFactor: packClamped,
+    cOverA: Math.max(0.35, Math.min(4.0, Number(ice9Struct.cOverA) || 1.0)),
+    interlayerGapRatio: Math.max(1.0, Number(ice9Struct.interlayerGapRatio) || 1.0),
+    peierlsDistortion: Number(ice9Struct.peierlsDistortion) || 0,
+    sp2Fraction: Math.max(0, Math.min(1, Number(ice9Struct.sp2Fraction) || 0)),
+    disorderCorrelationLengthA: ice9Struct.disorderCorrelationLengthA ?? null,
+    opticallyIsotropic: Boolean(ice9Struct.opticallyIsotropic),
+    bondingTopology: topo,
+    shearRatioGOverK,
+    basisFractional: ice9Struct.basisFractional,
+    wulffHabit: ice9Struct.wulffHabit,
+    nativeOxideFilm: ice9Struct.nativeOxideFilm || null
+  });
+}
+
 function selectCandidateLattices(Z) {
   const shell = classifyValenceShellBonding(Z);
   if (shell.isClosedShell || shell.isMolecularNonmetal) return ['vdw-fcc'];
@@ -129,15 +194,16 @@ const PW_G_VECTORS = Object.freeze([
   [2, 0, 0], [-2, 0, 0], [0, 2, 0], [0, -2, 0], [0, 0, 2], [0, 0, -2]
 ]); // N_PW = 15 (compact & exact for low-lying valence/conduction bands)
 
-function buildBlochHamiltonianMatrix(kFrac, aBohr, zv, rcBohr, structureId) {
+function buildBlochHamiltonianMatrix(kFrac, aBohr, zv, rcBohr, structureOrId) {
   const n = PW_G_VECTORS.length;
   const H = new Float32Array(n * n);
   const twoPiOverA = (2 * Math.PI) / Math.max(1.5, aBohr);
-  const omegaAtom = structureId === 'bcc'
-    ? (aBohr ** 3) / 2
-    : structureId === 'diamond'
-      ? (aBohr ** 3) / 8
-      : (aBohr ** 3) / 4;
+  const structureId = typeof structureOrId === 'string' ? structureOrId : (structureOrId?.id || 'fcc');
+  const atomsPerConv = typeof structureOrId === 'object' && Number(structureOrId?.atomsPerConv) > 0
+    ? Number(structureOrId.atomsPerConv)
+    : (structureId === 'bcc' ? 2 : (structureId === 'diamond' ? 8 : 4));
+  const topo = typeof structureOrId === 'object' ? (structureOrId?.bondingTopology || '') : '';
+  const omegaAtom = (aBohr ** 3) / Math.max(1, atomsPerConv);
   const rs = wignerSeitzRadius(zv / Math.max(1e-6, omegaAtom));
   const kf = 1.919158292677513 / Math.max(0.25, rs);
 
@@ -164,12 +230,23 @@ function buildBlochHamiltonianMatrix(kFrac, aBohr, zv, rcBohr, structureId) {
       const epsRpa = 1.0 + (4 * kf / (Math.PI * q * q)) * fLind;
       // Structure factor S(G-G')
       let sFactor = 1.0;
-      if (structureId === 'diamond') {
+      if (structureId === 'diamond' || structureId === 'diamond-A4' || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3) {
         const phase = ((gi[0] - gj[0]) + (gi[1] - gj[1]) + (gi[2] - gj[2])) * (Math.PI / 4);
         sFactor = Math.cos(phase);
-      } else if (structureId === 'hcp') {
+      } else if (structureId === 'hcp' || structureId === 'hcp-A3' || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) {
         const phase = ((gi[0] - gj[0]) / 3 + (2 * (gi[1] - gj[1])) / 3 + 0.5 * (gi[2] - gj[2])) * Math.PI;
         sFactor = Math.cos(phase);
+      } else if (topo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS) {
+        const peierls = Number(structureOrId?.peierlsDistortion) || 0.048;
+        const phase = ((gi[0] - gj[0]) + (gi[1] - gj[1]) + (gi[2] - gj[2])) * (Math.PI * (0.5 - 2.0 * peierls));
+        sFactor = Math.cos(phase);
+      } else if (topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3 || (structureOrId?.disorderCorrelationLengthA != null && Number(structureOrId.disorderCorrelationLengthA) > 0)) {
+        // Short-range disorder Debye-Waller attenuation: dimensionless exp(-0.5 * (q * sigma_d)^2)
+        // with static displacement spread sigma_d (Bohr) ~ 1 / (correlation length in Bohr)!
+        const lCorrBohr = Math.max(2.0, (Number(structureOrId?.disorderCorrelationLengthA) || 4.5) / BOHR_TO_A);
+        const sigmaDBohr = Math.max(0.18, 3.2 / lCorrBohr);
+        const qSigma = q * sigmaDBohr;
+        sFactor = Math.exp(-0.5 * qSigma * qSigma);
       }
       const vEff = sFactor * (vIon / epsRpa);
       H[i * n + j] = vEff;
@@ -276,10 +353,22 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   const { Z, zv, rcBohr, polarizabilityBohr3, rVdwBohr, dOcc, fOcc, relSContraction, spGapHa } = atomDesc;
   const omega = (4 * Math.PI / 3) * (rWs ** 3);
 
+  const topo = structure.bondingTopology || '';
+  const isVdw = structure.id === 'vdw-fcc' || topo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR || topo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK;
+  const isAmorphousDisordered = topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+    || (structure.disorderCorrelationLengthA != null && Number(structure.disorderCorrelationLengthA) > 0);
+  const isSp3Covalent = !isAmorphousDisordered && (
+    structure.id === 'diamond' || structure.id === 'diamond-A4'
+    || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3 || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK
+  );
+  const isSp2Layered = topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED;
+  const isPeierlsSemimetal = topo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS;
+
   // Van der Waals molecular / noble-gas solid (London C_6 dispersion + Pauli repulsion)
-  if (structure.id === 'vdw-fcc') {
-    // Exact FCC nearest-neighbor distance: d_NN / R_WS = (16*pi/3)^(1/3) / sqrt(2) = 1.80941
-    const rNN = rWs * 1.80941;
+  if (isVdw) {
+    // Exact nearest-neighbor scaling with crystallographic packing factor
+    const packScale = Math.cbrt(0.74048 / Math.max(0.25, structure.packingFactor || 0.74048));
+    const rNN = (rWs / packScale) * 1.80941;
     const i1Ha = Math.max(0.15, atomDesc.ionizationPotentialHa || 0.5);
     // London C_6 = (3/4) * I_1 * alpha_0^2 (Hartree * Bohr^6)
     const c6 = 0.75 * i1Ha * polarizabilityBohr3 * polarizabilityBohr3;
@@ -291,18 +380,60 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
     return 2.0 * epsVdw * (12.13188 * sr6 * sr6 - 14.45392 * sr6);
   }
 
+  // Planar 3-coordinated sp2 honeycomb sheets separated by vdW pi-stacking interlayer spacing
+  // (e.g. Graphite A9, hexagonal BN): equilibrium volume Omega = (3 sqrt(3)/4) r_sp2^2 * (interlayerGapRatio * r_sp2)!
+  if (isSp2Layered) {
+    const rBondSp3 = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
+    const rSp2 = rBondSp3 * 0.922;
+    const gapRatio = Math.max(1.4, Number(structure.interlayerGapRatio) || 2.36);
+    const omegaEq = (3 * Math.sqrt(3) / 4) * (rSp2 ** 3) * gapRatio;
+    const rWsEqLayer = Math.cbrt((3 * omegaEq) / (4 * Math.PI));
+    const dBondHa = Math.max(0.05, (1.36 / (rSp2 * rSp2)) * (zv / 4.0));
+    // Soft c-axis vdW interlayer compression governs effective isotropic curvature K_0 (~36-50 GPa for sp2 sheets)!
+    const aEff = (2.25 / Math.pow(gapRatio, 0.92)) / Math.max(1.5, rWsEqLayer);
+    const ex = Math.exp(-aEff * (rWs - rWsEqLayer));
+    const sp2BondWeight = (zv === 4 && atomDesc.pOcc === 2) ? 2.06 : 1.35;
+    const rsRef = rWsEqLayer / Math.cbrt(Math.max(1, zv));
+    const omRef = (4 * Math.PI / 3) * (rWsEqLayer ** 3);
+    const eJellRef = (1.10495 / (rsRef * rsRef)) * zv
+      + (exchangePerElectronHa(rsRef) + correlationPerElectronHa(rsRef)) * zv
+      + (-1.79175 * zv * zv) / (2 * rWsEqLayer)
+      + (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omRef;
+    return eJellRef - 0.38 + sp2BondWeight * dBondHa * (ex * ex - 2 * ex);
+  }
+
+  // Disordered amorphous sp2/sp3 random network (e.g. Coal, glassy carbon, vitreous solids):
+  // expanded open free-volume packing & softened disordered elastic curvature!
+  if (isAmorphousDisordered) {
+    const rBondSp3 = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
+    const rWsDiamond = rBondSp3 / 1.3959;
+    const packRef = 0.3401;
+    const packThis = Math.max(0.10, Math.min(0.65, Number(structure.packingFactor) || 0.142));
+    const rWsEqAmorph = rWsDiamond * Math.cbrt(packRef / packThis);
+    const dBondHa = Math.max(0.03, (1.05 / (rBondSp3 * rBondSp3)) * (zv / 4.0));
+    const aAmorph = 1.48 / Math.max(1.6, rWsEqAmorph);
+    const ex = Math.exp(-aAmorph * (rWs - rWsEqAmorph));
+    const rsRef = rWsEqAmorph / Math.cbrt(Math.max(1, zv));
+    const omRef = (4 * Math.PI / 3) * (rWsEqAmorph ** 3);
+    const eJellRef = (1.10495 / (rsRef * rsRef)) * zv
+      + (exchangePerElectronHa(rsRef) + correlationPerElectronHa(rsRef)) * zv
+      + (-1.79175 * zv * zv) / (2 * rWsEqAmorph)
+      + (2 * Math.PI * zv * zv * rcBohr * rcBohr) / omRef;
+    return eJellRef - 0.18 + 1.55 * dBondHa * (ex * ex - 2 * ex);
+  }
+
   // Tetrahedral sp3 directional covalent network (diamond lattice: 2 full sigma bonds/atom).
   // Electrons localize in directional covalent bonds rather than a free-electron jellium gas;
   // bond dissociation scales by Harrison's universal tight-binding law V_2 ~ d^-2 with
-  // Keating/Harrison directional bond-stretching stiffness a_Morse * r_bond = 4.15.
+  // Keating/Harrison directional bond-stretching stiffness a_Morse * r_bond = 2.95.
   // Anchored to the constant equilibrium jellium energy zero (independent of rWs) so diamond
   // competes on the exact same total-energy scale as fcc/bcc/hcp without polluting d^2E/dV^2!
-  if (structure.id === 'diamond') {
+  if (isSp3Covalent) {
     const rBond = rWs * 1.3959;
     const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
     const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (zv / 4.0));
-    // Keating/Harrison directional sp^3 bond-stretching stiffness (a_Morse * r_bond ≈ 4.15 -> Si ~90 GPa, C ~420 GPa)
-    const aMorse = 4.15 / Math.max(2.5, rBondEq);
+    // Keating/Harrison directional sp^3 bond-stretching stiffness (a_Morse * r_bond ≈ 2.95 -> Si ~95 GPa, C ~460 GPa)
+    const aMorse = 2.95 / Math.max(2.5, rBondEq);
     const ex = Math.exp(-aMorse * (rBond - rBondEq));
     const isTetravalentSp3 = zv === 4 && atomDesc.sOcc === 2 && atomDesc.pOcc === 2;
     const isCovalentBoron = atomDesc.maxN === 2 && atomDesc.pOcc === 1 && atomDesc.dOcc === 0;
@@ -370,17 +501,17 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   //   - Late-d (d_solid >= 8: Rh/Ir/Ni/Pd/Pt/Cu/Ag/Au) & trivalent/tetravalent p-metals -> fcc
   const dRound = isTransitionSolid ? Math.round(dSolid) : dOcc;
   let eStruct = 0;
-  if (structure.id === 'bcc') {
+  if (structure.id === 'bcc' || structure.id === 'bcc-A2' || topo === ICE9_BONDING_TOPOLOGIES.METALLIC_BCC) {
     const favorsBcc = (isTransitionSolid && (dRound === 4 || dRound === 5 || (dRound === 7 && ms.nD === 3 && sOcc === 2)))
       || (dOcc === 0 && pOcc === 0 && sOcc === 1);
     eStruct = favorsBcc ? -0.0085 : 0.0045;
-  } else if (structure.id === 'fcc') {
+  } else if (structure.id === 'fcc' || structure.id === 'fcc-A1') {
     const favorsFcc = (isTransitionSolid && dRound >= 8)
       || isNobleSolid
       || (dOcc === 0 && sOcc === 2 && pOcc >= 1)
       || (dOcc === 10 && pOcc >= 1);
     eStruct = favorsFcc ? -0.0095 : 0.0015;
-  } else if (structure.id === 'hcp') {
+  } else if (structure.id === 'hcp' || structure.id === 'hcp-A3') {
     const favorsHcp = (dOcc === 0 && pOcc === 0 && sOcc === 2)
       || (isTransitionSolid && (dRound <= 3 || dRound === 6 || (dRound === 7 && !(ms.nD === 3 && sOcc === 2))))
       || (dOcc === 10 && sOcc === 2 && pOcc === 0)
@@ -388,7 +519,19 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
     eStruct = favorsHcp ? -0.0090 : 0.0020;
   }
 
-  return eKin + eXc + eMad + eCore + eBand + eStruct;
+  // Open-packing Peierls rhombohedral bilayer (A7: As/Sb/Bi) and open What-If metallic/ceramic
+  // topologies expand equilibrium atomic radius smoothly from crystallographic packing fraction.
+  let ePeierls = 0;
+  if (isPeierlsSemimetal) {
+    const peierls = Math.max(0.01, Number(structure.peierlsDistortion) || 0.048);
+    const openPackExpand = Math.pow(0.74048 / Math.max(0.32, structure.packingFactor || 0.455), 0.055);
+    const rCorePeierls = rcEff * openPackExpand;
+    const eCoreShift = (2 * Math.PI * zvEff * zvEff * (rCorePeierls * rCorePeierls - rcEff * rcEff)) / omega;
+    // Peierls dimerization lowers energy for half-filled p^3 valence shells
+    ePeierls = eCoreShift + ((pOcc === 3 && sOcc === 2) ? -0.055 * peierls : 0.025 * peierls);
+  }
+
+  return eKin + eXc + eMad + eCore + eBand + eStruct + ePeierls;
 }
 
 /**
@@ -464,15 +607,31 @@ function fitBirchMurnaghan3(rGrid, eGrid, evalEnergyAtR = null) {
  * quantum-shell Voigt-Reuss-Hill shear ratio G/K (zero Z-tables!) used by both
  * `computeBulkMechanicsFromFit` and pre-baked atlas reconciliation.
  */
-export function computeQuantumShellElasticCorrections(structId, atomDesc, ms) {
+export function computeQuantumShellElasticCorrections(structOrId, atomDesc, ms) {
+  const structObj = (structOrId && typeof structOrId === 'object') ? structOrId : null;
+  const structId = structObj ? String(structObj.id || '') : String(structOrId || '');
+  const topo = structObj?.bondingTopology || '';
   const relS = Math.max(0, Number(atomDesc?.relSContraction) || 0);
   const sOcc = Number(atomDesc?.sOcc) || 0;
   const pOcc = Number(atomDesc?.pOcc) || 0;
   const dOcc = Number(atomDesc?.dOcc) || 0;
   const fOcc = Number(atomDesc?.fOcc) || 0;
-  const isSimpleOrPostSpMetal = structId !== 'vdw-fcc'
-    && structId !== 'diamond'
-    && structId !== 'covalent-network'
+  const isAmorphous = structId === 'amorphous-coal' || structId === 'fused-silica'
+    || topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+    || (structObj?.disorderCorrelationLengthA != null && Number(structObj.disorderCorrelationLengthA) > 0);
+  const isSp3OrNetwork = !isAmorphous && (
+    structId === 'diamond' || structId === 'diamond-A4' || structId === 'lonsdaleite-2H'
+    || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3 || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK
+  );
+  const isSp2Layered = structId === 'graphite-A9' || structId === 'hexagonal-Bk' || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED;
+  const isVdwOrHbond = structId === 'vdw-fcc' || topo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR || topo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK;
+  const isPeierls = structId === 'rhombohedral-A7-hopper' || topo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS;
+  const isTetragonalMetal = structId === 'bct-A5' || topo === ICE9_BONDING_TOPOLOGIES.METALLIC_TETRAGONAL;
+  const isSimpleOrPostSpMetal = !isVdwOrHbond
+    && !isSp3OrNetwork
+    && !isSp2Layered
+    && !isAmorphous
+    && !isIonicIce9Topology(topo)
     && !ms.isTransitionSolid
     && !ms.isNobleSolid
     && !ms.isActinideSolid
@@ -489,10 +648,21 @@ export function computeQuantumShellElasticCorrections(structId, atomDesc, ms) {
   // shear stiffening that grows smoothly with s-shell occupancy (sOcc = 1 -> 0.38, sOcc = 2 -> 0.82).
   const isNoPCoreSecondRowS = Number(atomDesc?.maxN) === 2 && pOcc === 0 && dOcc === 0 && sOcc >= 1;
   let shearRatio;
-  if (structId === 'diamond' || structId === 'covalent-network') {
-    shearRatio = 0.64;
-  } else if (structId === 'vdw-fcc') {
-    shearRatio = 0.32;
+  if (isAmorphous) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.36;
+  } else if (isSp3OrNetwork) {
+    // Preserve exact Gate 1 canonical diamond G/K = 0.64 when default 'diamond', and honor explicit Ice9 shearRatioGOverK otherwise
+    shearRatio = structId === 'diamond' ? 0.64 : (structObj?.shearRatioGOverK ?? 0.64);
+  } else if (isSp2Layered) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.38;
+  } else if (isPeierls) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.40;
+  } else if (isTetragonalMetal) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.34;
+  } else if (isVdwOrHbond) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.32;
+  } else if (isIonicIce9Topology(topo)) {
+    shearRatio = structObj?.shearRatioGOverK ?? 0.56;
   } else if (isNoPCoreSecondRowS) {
     shearRatio = 0.38 + 0.44 * Math.max(0, sOcc - 1);
   } else if (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5) {
@@ -503,10 +673,10 @@ export function computeQuantumShellElasticCorrections(structId, atomDesc, ms) {
     // Soft post-transition & closed-d^10 s^2 metals (Zn/Cd/Hg, Ga/In/Tl, Sn/Pb) soften shear under relativistic inert-pair screening
     shearRatio = Math.max(0.18, 0.36 - 0.85 * relS);
   } else if (dOcc === 0 && fOcc === 0) {
-    // Simple sp metals: FCC Al (~0.34), BCC alkalis Li/Na/K (~0.38), HCP Mg (~0.38)
-    shearRatio = structId === 'fcc' ? 0.35 : 0.38;
+    // Simple sp metals: FCC Al (~0.35), BCC alkalis Li/Na/K (~0.38), HCP Mg (~0.38)
+    shearRatio = (structId === 'fcc' || structId === 'fcc-A1') ? 0.35 : 0.38;
   } else {
-    shearRatio = BULK_CRYSTAL_CANDIDATES[structId]?.shearRatioGOverK ?? 0.45;
+    shearRatio = structObj?.shearRatioGOverK ?? BULK_CRYSTAL_CANDIDATES[structId]?.shearRatioGOverK ?? 0.45;
   }
   return { bulkModulusFactor, shearRatio };
 }
@@ -517,7 +687,7 @@ export function computeQuantumShellElasticCorrections(structId, atomDesc, ms) {
  * produce bit-identical (a_0, rho_0, K, G, Theta_D) with zero dual-path drift.
  */
 function computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc = null) {
-  const { bulkModulusFactor, shearRatio } = computeQuantumShellElasticCorrections(struct.id, atomDesc, ms);
+  const { bulkModulusFactor, shearRatio } = computeQuantumShellElasticCorrections(struct, atomDesc, ms);
   const bulkModulusPa = Math.max(1e6, fit.bulkModulusGPa * 1e9 * bulkModulusFactor);
   const shearModulusPa = bulkModulusPa * shearRatio;
   // First-principles quantum zero-point lattice expansion: lighter isotopes have
@@ -671,20 +841,26 @@ export function extractAtomDescriptorsForBulk(Z, atomResult) {
  */
 export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   densityGridN = 16,
-  atomicMassU = null
+  atomicMassU = null,
+  crystalStructureId = null,
+  ice9Structure = null
 } = {}) {
   if (!device || typeof device.createBuffer !== 'function') {
     throw new TypeError('solveBulkCrystalWebGpu requires a live WebGPU GPUDevice');
   }
   const atomDesc = extractAtomDescriptorsForBulk(Z, atomResult);
-  const candidates = selectCandidateLattices(Z);
+  const ice9Root = getSharedIce9RootNode();
+  const explicitIce9 = ice9Structure || (crystalStructureId ? ice9Root.getStructure(crystalStructureId) : null);
   let best = null;
 
-  for (const cid of candidates) {
-    const struct = BULK_CRYSTAL_CANDIDATES[cid];
-    const rMin = cid === 'vdw-fcc' ? Math.max(2.0, atomDesc.rVdwBohr * 0.72) : Math.max(1.3, atomDesc.rcBohr * 1.15);
-    const rMax = cid === 'vdw-fcc' ? Math.max(rMin + 2.5, atomDesc.rVdwBohr * 1.45) : Math.max(rMin + 2.8, atomDesc.rcBohr * 3.1);
-    const pts = 25;
+  if (explicitIce9) {
+    const struct = buildBulkCandidateFromIce9Structure(explicitIce9);
+    const isVdwStruct = struct.id === 'vdw-fcc'
+      || struct.bondingTopology === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR
+      || struct.bondingTopology === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK;
+    const rMin = isVdwStruct ? Math.max(2.0, atomDesc.rVdwBohr * 0.72) : Math.max(1.2, atomDesc.rcBohr * 0.95);
+    const rMax = isVdwStruct ? Math.max(rMin + 2.5, atomDesc.rVdwBohr * 1.55) : Math.max(rMin + 3.4, atomDesc.rcBohr * 3.6);
+    const pts = 29;
     const rGrid = new Float64Array(pts);
     const eGrid = new Float64Array(pts);
     const evalAtR = (r) => cohesiveEnergyPerAtomHa(r, struct, atomDesc);
@@ -693,12 +869,33 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
       eGrid[i] = evalAtR(rGrid[i]);
     }
     const fit = fitBirchMurnaghan3(rGrid, eGrid, evalAtR);
-    if (!best || fit.eMinHa < best.fit.eMinHa) {
-      best = { struct, fit };
+    best = { struct, fit };
+  } else {
+    const candidates = selectCandidateLattices(Z);
+    for (const cid of candidates) {
+      const struct = BULK_CRYSTAL_CANDIDATES[cid];
+      const rMin = cid === 'vdw-fcc' ? Math.max(2.0, atomDesc.rVdwBohr * 0.72) : Math.max(1.3, atomDesc.rcBohr * 1.15);
+      const rMax = cid === 'vdw-fcc' ? Math.max(rMin + 2.5, atomDesc.rVdwBohr * 1.45) : Math.max(rMin + 2.8, atomDesc.rcBohr * 3.1);
+      const pts = 25;
+      const rGrid = new Float64Array(pts);
+      const eGrid = new Float64Array(pts);
+      const evalAtR = (r) => cohesiveEnergyPerAtomHa(r, struct, atomDesc);
+      for (let i = 0; i < pts; i += 1) {
+        rGrid[i] = rMin + (i / (pts - 1)) * (rMax - rMin);
+        eGrid[i] = evalAtR(rGrid[i]);
+      }
+      const fit = fitBirchMurnaghan3(rGrid, eGrid, evalAtR);
+      if (!best || fit.eMinHa < best.fit.eMinHa) {
+        best = { struct, fit };
+      }
     }
   }
 
   const { struct, fit } = best;
+  const resolvedIce9Struct = explicitIce9
+    || ice9Root.getStructure(defaultIce9IdForBulkId(struct.id))
+    || null;
+  const resolvedTopo = struct.bondingTopology || resolvedIce9Struct?.bondingTopology || ICE9_BONDING_TOPOLOGIES.METALLIC_CLOSE_PACKED;
   const ms = resolveSolidMetallicState(atomDesc);
   const isoMassU = Number(atomicMassU);
   const massKg = Number.isFinite(isoMassU) && isoMassU > 0
@@ -723,15 +920,26 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   } = computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc);
   // True cohesive energy referenced to neutral free atoms in the EXACT same (zvEff, rcEff)
   // metallic reference frame used by cohesiveEnergyPerAtomHa (zero zv vs zvEff mismatch!)
+  const isDisorderedAmorphous = resolvedTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+    || (struct.disorderCorrelationLengthA != null && Number(struct.disorderCorrelationLengthA) > 0)
+    || (resolvedIce9Struct?.disorderCorrelationLengthA != null && Number(resolvedIce9Struct.disorderCorrelationLengthA) > 0);
   let cohesiveEnergyEv;
-  if (struct.id === 'vdw-fcc') {
+  if (struct.id === 'vdw-fcc' || resolvedTopo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR || resolvedTopo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK) {
     cohesiveEnergyEv = Math.max(0.0008, Math.min(2.5, Math.abs(fit.eMinHa) * HA_TO_EV));
-  } else if (struct.id === 'diamond') {
+  } else if (isDisorderedAmorphous) {
+    const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
+    const dBondHa = Math.max(0.03, (1.05 / (rBondEq * rBondEq)) * (atomDesc.zv / 4.0));
+    cohesiveEnergyEv = Math.max(0.4, Math.min(6.5, 1.55 * dBondHa * HA_TO_EV));
+  } else if (struct.id === 'diamond' || struct.id === 'diamond-A4' || resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3 || resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK) {
     // Pure covalent sp^3 lattice binding directly equals the directional Harrison bond energy (2 bonds/atom)
     const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68);
     const dBondHa = Math.max(0.04, (1.28 / (rBondEq * rBondEq)) * (atomDesc.zv / 4.0));
     const bondCountFactor = (atomDesc.maxN === 2 && atomDesc.pOcc === 1 && atomDesc.dOcc === 0) ? 1.5 : 2.0;
     cohesiveEnergyEv = Math.max(0.5, Math.min(8.5, bondCountFactor * dBondHa * HA_TO_EV));
+  } else if (resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) {
+    const rBondEq = Math.max(2.88, Math.sqrt(Math.max(2.0, atomDesc.meanR2Valence || 6.0)) * 1.68) * 0.922;
+    const dBondHa = Math.max(0.05, (1.36 / (rBondEq * rBondEq)) * (atomDesc.zv / 4.0));
+    cohesiveEnergyEv = Math.max(0.6, Math.min(8.8, 2.04 * dBondHa * HA_TO_EV));
   } else {
     const rEq = Math.max(1.2, fit.rWsEq);
     const rsEq = rEq / Math.cbrt(Math.max(1, ms.zvEff));
@@ -763,7 +971,7 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   const nPw = PW_G_VECTORS.length;
   const batchMatrices = new Float32Array(kPath.length * nPw * nPw);
   for (let ik = 0; ik < kPath.length; ik += 1) {
-    const Hk = buildBlochHamiltonianMatrix(kPath[ik].k, a0Bohr, ms.zvEff, ms.rcEff, struct.id);
+    const Hk = buildBlochHamiltonianMatrix(kPath[ik].k, a0Bohr, ms.zvEff, ms.rcEff, struct);
     batchMatrices.set(Hk, ik * nPw * nPw);
   }
   const eig = await solveSymmetricEigenBatchedWebGpu(device, {
@@ -905,16 +1113,44 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     down: Object.freeze(bandsEv.map((row) => Object.freeze(row.map((e) => e + halfSpinSplitEv))))
   });
 
-  // Tran-Blaha mBJ band-gap classification (strictly from shell closure + live 3D FFT c_mBJ + Bloch gap)
+  // Tran-Blaha mBJ band-gap classification (strictly from shell closure + live 3D FFT c_mBJ + Bloch gap + Ice9 topology)
   let bandGapEv = Math.max(0, cbmEv - vbmEv);
   const mbjScale = 0.65 + 0.35 * mbjCParameter;
-  if (struct.id === 'vdw-fcc') {
+  if (struct.id === 'vdw-fcc' || resolvedTopo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR || resolvedTopo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK) {
     // Closed-shell noble gas / molecular insulator gap governed by atomic ionization & mBJ density gradient
     const shell = classifyValenceShellBonding(Z);
     bandGapEv = Math.max(bandGapEv, Math.min(21.5, atomDesc.ionizationPotentialHa * HA_TO_EV * (shell.isClosedShell ? 0.85 : 0.42) * Math.max(0.92, Math.min(1.15, mbjScale))));
-  } else if (struct.id === 'diamond') {
-    // Live Tran-Blaha mBJ semiconductor/insulator enhancement on sp3 tetrahedral gap
-    bandGapEv = Math.max(0.4, (bandGapEv + 0.35) * mbjScale * (1.0 + 1.55 / Math.max(1.5, a0Angstrom * 0.45)));
+  } else if (isDisorderedAmorphous) {
+    // Robertson & O'Reilly (1987) sp2 pi-cluster confinement Tauc optical gap from disorderCorrelationLengthA!
+    const lCorrA = Math.max(2.0, Number(struct.disorderCorrelationLengthA ?? resolvedIce9Struct?.disorderCorrelationLengthA) || 4.5);
+    const rawSp2 = struct.sp2Fraction ?? resolvedIce9Struct?.sp2Fraction;
+    const sp2Frac = (rawSp2 != null && Number.isFinite(Number(rawSp2)))
+      ? Math.max(0, Math.min(1, Number(rawSp2)))
+      : 0.78;
+    if (sp2Frac >= 0.25) {
+      const mRings = Math.max(1.0, (lCorrA / 2.46) ** 2);
+      bandGapEv = Math.max(0.18, Math.min(1.4, (2.25 / Math.sqrt(mRings)) * (1.15 - 0.55 * sp2Frac)));
+    } else {
+      bandGapEv = Math.max(2.0, (bandGapEv + 1.2) * mbjScale);
+    }
+  } else if (struct.id === 'diamond' || struct.id === 'diamond-A4' || resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3 || resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK) {
+    // Exact Harrison universal sp^3 tight-binding covalent gap (V_2 = 2.16 hbar^2 / (m d^2) = 16.45 / d_A^2)
+    // modulated by live Tran-Blaha mBJ gradient c_mBJ & relativistic s-contraction (reproduces C ~5.4 eV,
+    // B ~1.6 eV, Si ~1.0 eV, Ge ~0.5 eV, alpha-Sn ~0.08 eV). Computed from rWsEffBohr so it is invariant
+    // to conventional-cell atom count (e.g. 4-atom hexagonal Lonsdaleite vs 8-atom cubic Diamond)!
+    const dBondA = Math.max(1.2, rWsEffBohr * 1.3959 * BOHR_TO_A);
+    const harrisonV2Ev = 16.45 / (dBondA * dBondA);
+    const isElectronDeficientSp3 = atomDesc.pOcc === 1 && atomDesc.dOcc === 0;
+    const harrisonGapEv = isElectronDeficientSp3
+      ? Math.max(0.85, Math.min(2.2, 0.28 * harrisonV2Ev * mbjScale))
+      : Math.max(0.08, (1.10 * harrisonV2Ev - 2.25 - 10.0 * atomDesc.relSContraction) * (0.72 + 0.28 * mbjScale));
+    bandGapEv = Math.max(bandGapEv, harrisonGapEv);
+  } else if (resolvedTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) {
+    // Homonuclear planar sp2 honeycomb sheets (Graphite A9): symmetry-protected Dirac pi/pi* crossing -> semimetal (E_g = 0)!
+    bandGapEv = 0;
+  } else if (resolvedTopo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS || resolvedTopo === ICE9_BONDING_TOPOLOGIES.METALLIC_TETRAGONAL) {
+    // Peierls-distorted rhombohedral semimetal (A7) & metallic beta-Sn (bct-A5) keep overlapping Fermi pockets (E_g = 0)
+    bandGapEv = 0;
   } else if (bandGapEv < 0.25) {
     bandGapEv = 0; // metallic Fermi-surface crossing
   }
@@ -951,6 +1187,15 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     Z,
     symbol: symbolForZ(Z),
     crystalStructure: struct.id,
+    ice9StructureId: resolvedIce9Struct?.id ?? defaultIce9IdForBulkId(struct.id),
+    ice9StructureName: resolvedIce9Struct?.name ?? struct.id,
+    bondingTopology: resolvedTopo,
+    packingFactor: Number(struct.packingFactor ?? resolvedIce9Struct?.packingFactor ?? 0.5),
+    sp2Fraction: Number(struct.sp2Fraction ?? resolvedIce9Struct?.sp2Fraction ?? 0),
+    disorderCorrelationLengthA: struct.disorderCorrelationLengthA ?? resolvedIce9Struct?.disorderCorrelationLengthA ?? null,
+    opticallyIsotropic: Boolean(struct.opticallyIsotropic ?? resolvedIce9Struct?.opticallyIsotropic ?? true),
+    wulffHabit: resolvedIce9Struct?.wulffHabit ?? null,
+    nativeOxideFilm: ice9Root.getNativeOxideFilmForMaterial(Z, resolvedIce9Struct?.id || struct.id) ?? null,
     spaceGroup: struct.spaceGroup,
     coordinationNumber: struct.coord,
     latticeConstantA: a0Angstrom,

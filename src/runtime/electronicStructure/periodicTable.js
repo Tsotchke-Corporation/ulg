@@ -176,3 +176,50 @@ export function valenceElectronCount(Z, options) {
     .filter((s) => s.n === maxN && (s.l === 0 || s.l === 1))
     .reduce((sum, s) => sum + s.occupancy, 0);
 }
+
+const BOHR_TO_ANGSTROM_PT = 0.529177210903;
+
+/**
+ * Approximate Slater-screened covalent/atomic shell radius in Bohr derived
+ * strictly from quantum shell numbers (shared single source of truth across
+ * Gate 1-2 compound & Ice9 crystallography modules; zero Z-tables).
+ */
+export function shellRadiusBohr(Z) {
+  const cfg = electronConfiguration(Z);
+  const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
+  const zv = Math.max(1, valenceElectronCount(Z));
+  const zEff = 1 + 0.55 * (zv - 1) + (maxN > 3 ? 0.8 : 0);
+  return Math.max(0.65, Math.min(4.8, (maxN * maxN) / zEff * 0.72));
+}
+
+/** Approximate Slater-screened atomic shell radius in Angstrom. */
+export function shellRadiusAngstrom(Z) {
+  return Math.max(0.42, Math.min(2.3, shellRadiusBohr(Z) * BOHR_TO_ANGSTROM_PT));
+}
+
+/**
+ * Slater shielding + Allred-Rochow electronegativity derived purely from
+ * `electronConfiguration(Z)` quantum numbers with C^1-smooth high-tail
+ * compression so period-2 nonmetals preserve strict ordering chi(C) < chi(N) < chi(O) < chi(F)
+ * without saturating identically at 4.0 (zero Z-tables!).
+ */
+export function mullikenElectronegativity(Z) {
+  const cfg = electronConfiguration(Z);
+  const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
+  if (maxN === 1) return Z === 1 ? 2.20 : 3.20;
+  let sameShell = 0;
+  let innerN1 = 0;
+  let deeperCore = 0;
+  for (const s of cfg) {
+    if (s.n === maxN && (s.l === 0 || s.l === 1)) sameShell += s.occupancy;
+    else if (s.n === maxN - 1) innerN1 += s.occupancy;
+    else deeperCore += s.occupancy;
+  }
+  const sigma = 0.35 * Math.max(0, sameShell - 1) + 0.85 * innerN1 + 1.0 * deeperCore;
+  const zEff = Math.max(1.0, Z - sigma);
+  const nEff = maxN <= 3 ? maxN : (3.4 + 0.3 * (maxN - 3));
+  const rCovA = Math.max(0.55, Math.min(2.6, (0.385 * nEff * nEff) / Math.pow(zEff, 0.68)));
+  const raw = 0.359 * (zEff / (rCovA * rCovA)) + 0.744;
+  if (raw <= 3.0) return Math.max(0.7, raw);
+  return 3.0 + 1.05 * Math.tanh((raw - 3.0) / 2.2);
+}

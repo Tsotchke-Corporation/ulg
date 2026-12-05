@@ -2529,6 +2529,358 @@ function visualRadiusBohrForZ(Z) {
   return 1.14;
 }
 
+// 3D Ice9 Wulff / Hopper Faceted Crystal Polytope PBR Renderer
+// Consumes ULG_MATERIAL_PBR_WGSL (Cook-Torrance GGX + Complex (n, k) Fresnel) +
+// inline complex Airy multi-beam thin-film interference (for native oxides like Bi2O3) +
+// Snell RGB chromatic dispersion / internal reflection (for transparent dielectrics like
+// Diamond, AlON Transparent Aluminum, Sapphire, Ice IX, Quartz, Rutile)!
+const CRYSTAL_HABIT_PBR_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+
+struct CrystalHabitUniforms {
+  cam0: vec4<f32>,         // (w, h, yaw, pitch)
+  cam1: vec4<f32>,         // (cam_dist, temp_k, crystal_cx, crystal_cy)
+  albedo_rough: vec4<f32>, // (albedo_lin.rgb, roughness)
+  f0_met: vec4<f32>,       // (f0_rgb.rgb, metallic)
+  n_trans: vec4<f32>,      // (n_rgb.rgb, transmission)
+  k_disp: vec4<f32>,       // (k_rgb.rgb, dispersion_dn)
+  film0: vec4<f32>,        // (thickness_nm, terrace_grad_nm, film_n_r, film_n_g)
+  film1: vec4<f32>,        // (film_n_b, optically_isotropic, edge_alpha, crystal_cz)
+  film_k: vec4<f32>,       // (film_k_r, film_k_g, film_k_b, reserved_pad)
+};
+
+@group(0) @binding(0) var<uniform> u: CrystalHabitUniforms;
+@group(0) @binding(1) var<storage, read> crystal_verts: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> crystal_edges: array<f32>;
+
+struct BgOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+struct HabitOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_n: vec3<f32>,
+  @location(2) facet_info: vec4<f32>, // (terrace_frac, fam_idx, edge_dist, 1.0)
+};
+
+struct WireOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) color: vec4<f32>,
+};
+
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-8);
+}
+
+fn crystal_world_to_cam(p: vec3<f32>) -> vec3<f32> {
+  let cy = cos(u.cam0.z); let sy = sin(u.cam0.z);
+  let cp = cos(u.cam0.w); let sp = sin(u.cam0.w);
+  let x1 = p.x * cy - p.z * sy;
+  let z1 = p.x * sy + p.z * cy;
+  let y2 = p.y * cp + z1 * sp;
+  let z2 = -p.y * sp + z1 * cp + u.cam1.x;
+  return vec3<f32>(x1, y2, z2);
+}
+
+fn crystal_cam_pos_world() -> vec3<f32> {
+  let cy = cos(u.cam0.z); let sy = sin(u.cam0.z);
+  let cp = cos(u.cam0.w); let sp = sin(u.cam0.w);
+  let d = u.cam1.x;
+  // Inverse of crystal_world_to_cam for camera origin (0, 0, 0) in camera space
+  let y1 = d * sp;
+  let z1 = -d * cp;
+  return vec3<f32>(z1 * sy, y1, z1 * cy);
+}
+
+// True homogeneous perspective projection (w = c.z) for perspective-correct fragment
+// interpolation and hardware near/far frustum clipping!
+fn crystal_project(p: vec3<f32>, z_bias: f32) -> vec4<f32> {
+  let c = crystal_world_to_cam(p);
+  let aspect = u.cam0.x / max(1.0, u.cam0.y);
+  let fov = 1.85;
+  let z_near = 0.25;
+  let z_far = 14.25;
+  let clip_x = (c.x * fov) / aspect;
+  let clip_y = c.y * fov;
+  let clip_z = (z_far * (c.z - z_near)) / (z_far - z_near) - z_bias * max(0.25, c.z);
+  return vec4<f32>(clip_x, clip_y, clip_z, c.z);
+}
+
+// Calibrated optical-bench studio environment sampled identically by backdrop & refractive rays!
+fn sample_crystal_studio_env(dir_in: vec3<f32>) -> vec3<f32> {
+  let d = safe_normalize(dir_in, vec3<f32>(0.0, 1.0, 0.0));
+  let sky_zen = vec3<f32>(0.09, 0.16, 0.30);
+  let sky_hor = vec3<f32>(0.22, 0.30, 0.44);
+  let floor_col = vec3<f32>(0.035, 0.052, 0.090);
+  var col = select(
+    mix(sky_hor, floor_col, clamp(-d.y * 1.8, 0.0, 1.0)),
+    mix(sky_hor, sky_zen, pow(clamp(d.y, 0.0, 1.0), 0.72)),
+    d.y >= 0.0
+  );
+  // Dual overhead studio softboxes for sharp faceted specular glint & transparent crystal refraction
+  let box1 = smoothstep(0.76, 0.96, dot(d, normalize(vec3<f32>(0.55, 0.72, 0.42))));
+  let box2 = smoothstep(0.80, 0.97, dot(d, normalize(vec3<f32>(-0.68, 0.48, -0.55))));
+  let rim = smoothstep(0.82, 0.98, dot(d, normalize(vec3<f32>(0.08, 0.22, -0.97))));
+  col = col + vec3<f32>(1.65, 1.72, 1.85) * box1 + vec3<f32>(0.78, 0.96, 1.32) * box2 + vec3<f32>(0.55, 0.75, 1.10) * rim;
+  // Subtle optical-bench calibration grid below horizon so refractive/transparent crystals (AlON, Diamond, Ice)
+  // show unmistakable Snell bending and optical clarity against the studio floor!
+  if (d.y < -0.05) {
+    let t_plane = -1.35 / min(-0.05, d.y);
+    let hit_xz = d.xz * t_plane;
+    let g_xy = abs(fract(hit_xz * 1.45 - 0.5) - 0.5) / max(vec2<f32>(0.025), abs(d.xz) * 0.14 + vec2<f32>(0.025));
+    let line = 1.0 - clamp(min(g_xy.x, g_xy.y), 0.0, 1.0);
+    let fade = exp(-0.14 * dot(hit_xz, hit_xz));
+    col = col + vec3<f32>(0.16, 0.34, 0.54) * line * fade * 0.75;
+  }
+  return col;
+}
+
+@vertex
+fn vs_crystal_backdrop(@builtin(vertex_index) vid: u32) -> BgOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0)
+  );
+  var out: BgOut;
+  out.clip_pos = vec4<f32>(pts[vid], 0.99995, 1.0);
+  out.uv = pts[vid];
+  return out;
+}
+
+@fragment
+fn fs_crystal_backdrop(inp: BgOut) -> @location(0) vec4<f32> {
+  let aspect = u.cam0.x / max(1.0, u.cam0.y);
+  let cy = cos(u.cam0.z); let sy = sin(u.cam0.z);
+  let cp = cos(u.cam0.w); let sp = sin(u.cam0.w);
+  let ray_cam = normalize(vec3<f32>(inp.uv.x * aspect / 1.85, inp.uv.y / 1.85, 1.0));
+  // Rotate ray_cam into world coordinates matching camera orbit
+  let y1 = ray_cam.y * cp - ray_cam.z * sp;
+  let z1 = ray_cam.y * sp + ray_cam.z * cp;
+  let ray_w = normalize(vec3<f32>(ray_cam.x * cy + z1 * sy, y1, -ray_cam.x * sy + z1 * cy));
+  let bg_lin = sample_crystal_studio_env(ray_w) * 0.36;
+  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(bg_lin)), 1.0);
+}
+
+// Complex arithmetic helpers for exact Airy multi-beam thin-film interference in WGSL
+fn c_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+fn c_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+  let den = max(1e-12, dot(b, b));
+  return vec2<f32>(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) / den;
+}
+fn c_sqrt(z: vec2<f32>) -> vec2<f32> {
+  let r = length(z);
+  let re = sqrt(max(0.0, 0.5 * (r + z.x)));
+  let im = sqrt(max(0.0, 0.5 * (r - z.x))) * select(1.0, -1.0, z.y < 0.0);
+  return vec2<f32>(re, im);
+}
+fn c_exp(z: vec2<f32>) -> vec2<f32> {
+  let er = exp(clamp(z.x, -40.0, 40.0));
+  return vec2<f32>(er * cos(z.y), er * sin(z.y));
+}
+
+// Exact complex unpolarized Airy multi-beam interference (matches JS computeAiryThinFilmReflectanceSpectrum 1:1,
+// including complex oxide film index n1 = n1_re + i * n1_im and complex substrate n2 = n2_re + i * n2_im!)
+fn eval_airy_channel(wl_nm: f32, d_nm: f32, cos0: f32, n1_re: f32, n1_im: f32, n2_re: f32, n2_im: f32) -> f32 {
+  let sin0 = sqrt(max(0.0, 1.0 - cos0 * cos0));
+  let n1 = vec2<f32>(max(1.05, n1_re), max(0.0, n1_im));
+  let n2 = vec2<f32>(max(0.05, n2_re), max(0.0, n2_im));
+  let inv_n1 = c_div(vec2<f32>(sin0, 0.0), n1);
+  let cos1 = c_sqrt(vec2<f32>(1.0, 0.0) - c_mul(inv_n1, inv_n1));
+  let inv_n2 = c_div(vec2<f32>(sin0, 0.0), n2);
+  let cos2 = c_sqrt(vec2<f32>(1.0, 0.0) - c_mul(inv_n2, inv_n2));
+
+  let n0c0 = vec2<f32>(cos0, 0.0);
+  let n1c1 = c_mul(n1, cos1);
+  let n2c2 = c_mul(n2, cos2);
+  let r01s = c_div(n0c0 - n1c1, n0c0 + n1c1);
+  let r12s = c_div(n1c1 - n2c2, n1c1 + n2c2);
+
+  let n1c0 = vec2<f32>(n1.x * cos0, n1.y * cos0);
+  let n0c1 = cos1;
+  let n2c1 = c_mul(n2, cos1);
+  let n1c2 = c_mul(n1, cos2);
+  let r01p = c_div(n1c0 - n0c1, n1c0 + n0c1);
+  let r12p = c_div(n2c1 - n1c2, n2c1 + n1c2);
+
+  let k_phase = (4.0 * ULG_PI * d_nm) / max(320.0, wl_nm);
+  let delta = n1c1 * k_phase;
+  let ex = c_exp(vec2<f32>(-delta.y, delta.x));
+
+  let rs = c_div(r01s + c_mul(r12s, ex), vec2<f32>(1.0, 0.0) + c_mul(c_mul(r01s, r12s), ex));
+  let rp = c_div(r01p + c_mul(r12p, ex), vec2<f32>(1.0, 0.0) + c_mul(c_mul(r01p, r12p), ex));
+  return clamp(0.5 * (dot(rs, rs) + dot(rp, rp)), 0.0, 1.0);
+}
+
+// Evaluate RGB Airy reflectance at exact uploaded dispersion channels [650, 550, 450] nm
+fn eval_airy_rgb(d_nm: f32, cos_angle: f32) -> vec3<f32> {
+  let r_r = eval_airy_channel(650.0, d_nm, cos_angle, u.film0.z, u.film_k.x, u.n_trans.x, u.k_disp.x);
+  let r_g = eval_airy_channel(550.0, d_nm, cos_angle, u.film0.w, u.film_k.y, u.n_trans.y, u.k_disp.y);
+  let r_b = eval_airy_channel(450.0, d_nm, cos_angle, u.film1.x, u.film_k.z, u.n_trans.z, u.k_disp.z);
+  return clamp(vec3<f32>(r_r, r_g, r_b), vec3<f32>(0.015), vec3<f32>(0.99));
+}
+
+// Single-Fresnel Cook-Torrance GGX direct BRDF: when a thin film is active, evaluates exact
+// Airy reflectance directly at the microfacet half-angle cos(theta_d) = vdh (ZERO double Schlick!).
+fn crystal_direct_brdf(
+  n: vec3<f32>,
+  v: vec3<f32>,
+  l: vec3<f32>,
+  diff_albedo: vec3<f32>,
+  f0_base: vec3<f32>,
+  metallic: f32,
+  rough: f32,
+  radiance: vec3<f32>,
+  has_film: bool,
+  d_local: f32
+) -> vec3<f32> {
+  if (!has_film) {
+    return ulg_pbr_direct(n, v, l, diff_albedo, f0_base, metallic, rough, radiance);
+  }
+  let ndl = max(dot(n, l), 0.0);
+  if (ndl <= 0.0) { return vec3<f32>(0.0); }
+  let ndv = max(dot(n, v), 1e-4);
+  let h = safe_normalize(v + l, n);
+  let ndh = max(dot(n, h), 0.0);
+  let vdh = max(dot(v, h), 0.02);
+  let d_ggx = ulg_d_ggx(ndh, rough);
+  let v_smith = ulg_v_smith_ggx(ndv, ndl, rough);
+  let f_airy = eval_airy_rgb(d_local, vdh);
+  let spec = d_ggx * v_smith * f_airy;
+  let k_d = (vec3<f32>(1.0) - f_airy) * (1.0 - metallic);
+  return (k_d * diff_albedo / ULG_PI + spec) * radiance * ndl;
+}
+
+@vertex
+fn vs_crystal_habit(@builtin(vertex_index) vid: u32) -> HabitOut {
+  let v0 = crystal_verts[vid * 3u + 0u];
+  let v1 = crystal_verts[vid * 3u + 1u];
+  let v2 = crystal_verts[vid * 3u + 2u];
+  let pos = v0.xyz;
+  let norm = safe_normalize(vec3<f32>(v0.w, v1.x, v1.y), vec3<f32>(0.0, 1.0, 0.0));
+  var out: HabitOut;
+  out.clip_pos = crystal_project(pos, 0.0);
+  out.world_pos = pos;
+  out.world_n = norm;
+  out.facet_info = vec4<f32>(v1.z, v1.w, v2.z, 1.0);
+  return out;
+}
+
+@fragment
+fn fs_crystal_habit(inp: HabitOut) -> @location(0) vec4<f32> {
+  let cam_pos = crystal_cam_pos_world();
+  let v = safe_normalize(cam_pos - inp.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+  var n = safe_normalize(inp.world_n, vec3<f32>(0.0, 1.0, 0.0));
+  if (dot(n, v) < 0.0) { n = -n; }
+  let ndv = max(0.02, dot(n, v));
+
+  let albedo_lin = u.albedo_rough.rgb;
+  let rough = clamp(u.albedo_rough.w, 0.04, 0.96);
+  let metallic = clamp(u.f0_met.w, 0.0, 1.0);
+  let trans = clamp(u.n_trans.w, 0.0, 0.96);
+  let disp_dn = clamp(u.k_disp.w, 0.0, 0.16);
+  let crystal_center = vec3<f32>(u.cam1.z, u.cam1.w, u.film1.w);
+
+  // Subtle ambient occlusion inside recessed hopper terraces (facet_info.z = edge_dist in [0.25..1.0])
+  let cavity_ao = mix(0.62, 1.0, clamp(inp.facet_info.z, 0.0, 1.0));
+
+  // Smooth native oxide thickness across hopper terraces (smoothly scales gradient to 0 as d0 -> 0 nm!)
+  let film_d0 = u.film0.x;
+  let film_grad = u.film0.y;
+  let has_film = film_d0 > 0.05 && u.film0.z > 1.01;
+  let grad_eff = film_grad * smoothstep(0.0, 20.0, film_d0);
+  let d_local = max(0.0, film_d0 + (inp.facet_info.x - 0.35) * grad_eff);
+  let f0_base = u.f0_met.rgb;
+
+  let l1 = normalize(vec3<f32>(0.55, 0.72, 0.42));
+  let l2 = normalize(vec3<f32>(-0.68, 0.48, -0.55));
+  let l3 = normalize(vec3<f32>(0.12, -0.25, -0.92));
+
+  // Energy conservation: transparent dielectrics transmit (1 - F) * trans instead of scattering as opaque chalk!
+  let diff_albedo = albedo_lin * (1.0 - trans);
+  var lo = crystal_direct_brdf(n, v, l1, diff_albedo, f0_base, metallic, rough, vec3<f32>(2.45, 2.50, 2.65), has_film, d_local);
+  lo = lo + crystal_direct_brdf(n, v, l2, diff_albedo, f0_base, metallic, rough, vec3<f32>(1.15, 1.32, 1.65), has_film, d_local);
+  lo = lo + crystal_direct_brdf(n, v, l3, diff_albedo, f0_base, metallic, rough, vec3<f32>(0.62, 0.76, 1.02), has_film, d_local);
+
+  // Studio environment IBL (specular reflections for metals/facets + diffuse bounce for matte coal/ceramics)
+  let r_dir = reflect(-v, n);
+  let env_spec = sample_crystal_studio_env(r_dir);
+  let env_diff = sample_crystal_studio_env(n);
+  let f_env = select(ulg_fresnel_schlick_rough(ndv, f0_base, rough), eval_airy_rgb(d_local, ndv), has_film);
+  let k_d = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * (1.0 - trans);
+  let spec_atten = 1.0 - rough * 0.40;
+  lo = lo + (k_d * albedo_lin * env_diff * 0.48 + f_env * env_spec * spec_atten * 0.85) * cavity_ao;
+
+  // Transparent crystalline refraction + internal TIR reflection + Cauchy chromatic dispersion
+  // Strictly translation-invariant relative to crystal_center, NaN-free, and radiance-energy-conserving!
+  if (trans > 0.04 && metallic < 0.99) {
+    let ior_g = max(1.05, u.n_trans.y);
+    let ior_r = max(1.03, ior_g - disp_dn * 0.55);
+    let ior_b = max(1.06, ior_g + disp_dn * 0.65);
+
+    let t_r = safe_normalize(refract(-v, n, 1.0 / ior_r), -v);
+    let t_g = safe_normalize(refract(-v, n, 1.0 / ior_g), -v);
+    let t_b = safe_normalize(refract(-v, n, 1.0 / ior_b), -v);
+
+    // Translation-invariant chord across crystal bounding volume: |p_rel + chord * t_g| == |p_rel| > 0!
+    let p_rel = inp.world_pos - crystal_center;
+    let chord = max(0.25, -2.0 * dot(p_rel, t_g));
+    let exit_vec = p_rel + t_g * chord;
+    let back_n = safe_normalize(exit_vec, -n);
+    let sin_int = length(cross(t_g, back_n));
+    let tir_weight = smoothstep(0.72, 1.04, sin_int * ior_g);
+
+    // Sample refracted exit rays & internally reflected rays separately, then mix RADIANCES (never directions!)
+    let refr_pass = vec3<f32>(
+      sample_crystal_studio_env(t_r).r,
+      sample_crystal_studio_env(t_g).g,
+      sample_crystal_studio_env(t_b).b
+    );
+    let rr_r = safe_normalize(reflect(t_r, -back_n), -t_r);
+    let rr_g = safe_normalize(reflect(t_g, -back_n), -t_g);
+    let rr_b = safe_normalize(reflect(t_b, -back_n), -t_b);
+    let tir_pass = vec3<f32>(
+      sample_crystal_studio_env(rr_r).r,
+      sample_crystal_studio_env(rr_g).g,
+      sample_crystal_studio_env(rr_b).b
+    );
+    let internal_rgb = mix(refr_pass, tir_pass, tir_weight);
+    // Calibrated optical-bench transmission contrast with crystal-body tint & optical-isotropy transmission factor
+    let body_tint = mix(vec3<f32>(1.0), clamp(albedo_lin * 1.25 + vec3<f32>(0.22), vec3<f32>(0.25), vec3<f32>(1.0)), 0.25);
+    let iso_boost = mix(0.46, 0.62, u.film1.y);
+    let refr_contrib = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * trans * internal_rgb * iso_boost * body_tint;
+    lo = lo + refr_contrib;
+  }
+
+  // Kirchhoff-Planck thermal incandescence if heated above 760 K
+  lo = lo + ulg_thermal_emission_lin(u.cam1.y, trans);
+
+  let mapped = ulg_linear_to_srgb(ulg_aces_filmic(lo * 0.92));
+  return vec4<f32>(mapped, 1.0);
+}
+
+@vertex
+fn vs_crystal_wire(@builtin(vertex_index) vid: u32) -> WireOut {
+  let base = vid * 3u;
+  let pos = vec3<f32>(crystal_edges[base + 0u], crystal_edges[base + 1u], crystal_edges[base + 2u]);
+  var out: WireOut;
+  out.clip_pos = crystal_project(pos, 0.0012);
+  let alpha = clamp(u.film1.z, 0.0, 0.95);
+  out.color = vec4<f32>(0.68, 0.88, 1.0, alpha);
+  return out;
+}
+
+@fragment
+fn fs_crystal_wire(inp: WireOut) -> @location(0) vec4<f32> {
+  return inp.color;
+}
+`;
+
 export function createElementsLabWebGpuRenderer(device, canvas) {
   const ctx = canvas.getContext('webgpu');
   if (!ctx) {
@@ -2822,6 +3174,40 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   });
   const poly3dUniformBuf = device.createBuffer({ size: 80, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
 
+  const crystalHabitModule = device.createShaderModule({ label: 'ulg-lab-crystal-habit-pbr', code: CRYSTAL_HABIT_PBR_WGSL });
+  const crystalBgPipe = device.createRenderPipeline({
+    label: 'ulg-lab-crystal-bg-pipe',
+    layout: 'auto',
+    vertex: { module: crystalHabitModule, entryPoint: 'vs_crystal_backdrop' },
+    fragment: { module: crystalHabitModule, entryPoint: 'fs_crystal_backdrop', targets: [{ format }] },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
+  });
+  const crystalHabitPipe = device.createRenderPipeline({
+    label: 'ulg-lab-crystal-habit-pipe',
+    layout: 'auto',
+    vertex: { module: crystalHabitModule, entryPoint: 'vs_crystal_habit' },
+    fragment: { module: crystalHabitModule, entryPoint: 'fs_crystal_habit', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+  const crystalWirePipe = device.createRenderPipeline({
+    label: 'ulg-lab-crystal-wire-pipe',
+    layout: 'auto',
+    vertex: { module: crystalHabitModule, entryPoint: 'vs_crystal_wire' },
+    fragment: { module: crystalHabitModule, entryPoint: 'fs_crystal_wire', targets: [{ format, blend: alphaBlend }] },
+    primitive: { topology: 'line-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const crystalHabitUniformBuf = device.createBuffer({ size: 144, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  let cachedCrystalVertBuf = null;
+  let cachedCrystalVertSize = 0;
+  let cachedCrystalEdgeBuf = null;
+  let cachedCrystalEdgeSize = 0;
+  let cachedCrystalVertSrc = null;
+  let cachedCrystalEdgeSrc = null;
+  let cachedCrystalCentroid = [0, 0, 0];
+
   // Reusable uniforms & dummy placeholder buffers
   const volUniformBuf = device.createBuffer({ size: 48, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
   const atomUniformBuf = device.createBuffer({ size: 112, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
@@ -2967,6 +3353,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
     showFermiIso = false
   }) {
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     let vBuf = dummyVec4Buf;
     let sBuf = dummyScalarBuf;
     if (channels === 4) {
@@ -3058,6 +3445,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!positionsBuffer || !velocitiesBuffer || !(atomCount > 0)) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const lx = Number(boxLengthsA?.[0] || 10);
     const ly = Number(boxLengthsA?.[1] || lx);
     const lz = Number(boxLengthsA?.[2] || lx);
@@ -3295,9 +3683,18 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       pass.end();
       enc.copyBufferToBuffer(polyProbeOutBuf, 0, polyProbeReadBuf, 0, 16);
       device.queue.submit([enc.finish()]);
-      await polyProbeReadBuf.mapAsync(GPU_BUFFER_USAGE.MAP_READ);
+      try {
+        await polyProbeReadBuf.mapAsync(GPU_BUFFER_USAGE.MAP_READ);
+      } catch (err) {
+        if (destroyed) return null;
+        throw err;
+      }
+      if (destroyed) {
+        try { polyProbeReadBuf?.unmap?.(); } catch {}
+        return null;
+      }
       const out = new Float32Array(polyProbeReadBuf.getMappedRange().slice(0, 16));
-      polyProbeReadBuf.unmap();
+      try { polyProbeReadBuf.unmap(); } catch {}
       const hit = out[3] > 0.5;
       const phaseCode = Math.round(out[2]);
       const phaseNames = ['solid', 'liquid', 'gas', 'plasma'];
@@ -3383,6 +3780,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!pointsBuffer || !(pointCount > 0)) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     device.queue.writeBuffer(cloudUniformBuf, 0, new Float32Array([
       w, h, yaw, pitch,
       camDist, pointSize, opacity, alternateShellColors ? 1.0 : 0.0,
@@ -3453,6 +3851,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!photonSession?.ezFieldBuffer || !photonSession?.shellStateBuffer) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const maxPts = shellPointsBuffer ? Math.floor(shellPointsBuffer.size / 16) : 0;
     const ptsPerAtom = Math.max(256, Math.min(2000, maxPts, Math.trunc(shellPointCount)));
     const atomSites = 20; // 4 x 5 atomic Dirac-KS electron shells inside the slab
@@ -3527,6 +3926,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!pairCloud?.posBuffer || !pairCloud?.ampBuffer || !blochSession) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
 
     const chDrive = modeMono ? blochSession.channels[3] : blochSession.channels[2];
     const chR = blochSession.channels[0];
@@ -3617,6 +4017,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!spinsBuffer) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const [nx, ny, nz] = dims;
     const arrowScale = 1.65 / Math.max(nx, ny, nz);
     device.queue.writeBuffer(spinUniformBuf, 0, new Float32Array([
@@ -3670,6 +4071,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!posBuffer || !velBuffer || !(carrierCount > 0)) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     device.queue.writeBuffer(trUniformBuf, 0, new Float32Array([
       w, h, yaw, pitch,
       camDist, phononVibAmp, timeS, isSuperconducting ? 1.0 : 0.0,
@@ -3745,6 +4147,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!Array.isArray(atoms) || atoms.length === 0) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const nA = atoms.length;
     const vibSin = displacements ? Math.sin(vibPhase) * vibAmplitude : 0;
     const posList = atoms.map((a, i) => {
@@ -3946,6 +4349,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!crystal?.positions || !(crystal.atomCount > 0)) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const nA = crystal.atomCount;
     const nB = crystal.bondCount || 0;
     const lx = crystal.boxLengthsA?.[0] || 8;
@@ -4054,6 +4458,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
   }) {
     if (!posBuffer || !velBuffer || !(moleculeCount > 0)) return;
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     device.queue.writeBuffer(rxUniformBuf, 0, new Float32Array([
       w, h, yaw, pitch,
       camDist, 0.078, 1.0, 0.0
@@ -4112,6 +4517,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       return;
     }
     const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
     const polyBuf = ensurePolytopeBuffer(atlas);
     const { minLt, maxLt, minLp, maxLp } = getPolytopeAxisBounds(atlas);
     const probeActive = probe && Number.isFinite(probe.fx) && Number.isFinite(probe.fy) ? 1.0 : 0.0;
@@ -4196,25 +4602,236 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
     device.queue.submit([enc.finish()]);
   }
 
+  function renderCrystalHabitScene({
+    mesh,
+    pbrOptics = null,
+    oxideFilmThicknessNm = null,
+    showWireframe = true,
+    temperatureK = 300,
+    yaw = 0.58,
+    pitch = 0.34,
+    camDist = 3.05
+  }) {
+    if (!(mesh?.vertices instanceof Float32Array) || !(mesh.vertexCount > 0)) return;
+    const safeVertCount = Math.min(Math.trunc(mesh.vertexCount), Math.floor(mesh.vertices.length / 12));
+    if (safeVertCount <= 0) return;
+    const rawEdgeVerts = mesh.edgeVertices instanceof Float32Array ? mesh.edgeVertices : null;
+    const safeEdgeCount = rawEdgeVerts
+      ? Math.min(Math.trunc(mesh.edgeVertexCount || 0), Math.floor(rawEdgeVerts.length / 3))
+      : 0;
+    const maxStorageBytes = Number(device.limits?.maxStorageBufferBindingSize) || (128 * 1024 * 1024);
+    const align16 = (bytes) => Math.max(16, Math.ceil(bytes / 16) * 16);
+    const vertBytes = align16(Math.max(48, safeVertCount * 12 * 4));
+    const edgeBytes = align16(Math.max(16, safeEdgeCount * 3 * 4));
+    if (vertBytes > maxStorageBytes || edgeBytes > maxStorageBytes) return;
+
+    const { w, h } = ensureCanvasSize();
+    if (!depthTex) return;
+    const vertChanged = cachedCrystalVertSrc !== mesh.vertices;
+    const edgeChanged = cachedCrystalEdgeSrc !== rawEdgeVerts;
+    if (!cachedCrystalVertBuf || vertBytes > cachedCrystalVertSize) {
+      if (cachedCrystalVertBuf) cachedCrystalVertBuf.destroy();
+      cachedCrystalVertBuf = device.createBuffer({
+        label: 'ulg-lab-crystal-habit-verts',
+        size: vertBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+      });
+      cachedCrystalVertSize = vertBytes;
+      cachedCrystalVertSrc = null;
+    }
+    if (!cachedCrystalEdgeBuf || edgeBytes > cachedCrystalEdgeSize) {
+      if (cachedCrystalEdgeBuf) cachedCrystalEdgeBuf.destroy();
+      cachedCrystalEdgeBuf = device.createBuffer({
+        label: 'ulg-lab-crystal-habit-edges',
+        size: edgeBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+      });
+      cachedCrystalEdgeSize = edgeBytes;
+      cachedCrystalEdgeSrc = null;
+    }
+    if (vertChanged || cachedCrystalVertSrc !== mesh.vertices) {
+      device.queue.writeBuffer(cachedCrystalVertBuf, 0, mesh.vertices.buffer, mesh.vertices.byteOffset, safeVertCount * 12 * 4);
+      cachedCrystalVertSrc = mesh.vertices;
+      // Compute dynamic mesh centroid so exit-chord refraction is strictly translation-invariant!
+      let cx = 0; let cy = 0; let cz = 0;
+      for (let i = 0; i < safeVertCount; i += 1) {
+        cx += mesh.vertices[i * 12 + 0];
+        cy += mesh.vertices[i * 12 + 1];
+        cz += mesh.vertices[i * 12 + 2];
+      }
+      cachedCrystalCentroid = [cx / safeVertCount, cy / safeVertCount, cz / safeVertCount];
+    }
+    if (rawEdgeVerts && safeEdgeCount > 0 && (edgeChanged || cachedCrystalEdgeSrc !== rawEdgeVerts)) {
+      device.queue.writeBuffer(cachedCrystalEdgeBuf, 0, rawEdgeVerts.buffer, rawEdgeVerts.byteOffset, safeEdgeCount * 3 * 4);
+      cachedCrystalEdgeSrc = rawEdgeVerts;
+    }
+
+    const safeF = (val, fallback) => {
+      const num = Number(val);
+      return Number.isFinite(num) ? num : fallback;
+    };
+    const opt = pbrOptics || resolveElementPbrOptics(26, { surfaceFinish: 'crystal' });
+    const alb = opt.albedoLinear || [0.5, 0.54, 0.6];
+    const f0 = opt.f0Rgb || [0.06, 0.06, 0.06];
+    const iorFallback = safeF(opt.ior, 1.5);
+    const nRgb = opt.nRgb || [iorFallback, iorFallback, iorFallback];
+    const kRgb = opt.kRgb || [0, 0, 0];
+    const rough = safeF(opt.roughness, 0.18);
+    const metallic = safeF(opt.metallic, 0.0);
+    const trans = safeF(opt.transmission, 0.0);
+    const dispDn = safeF(opt.dispersionDeltaN, 0.0);
+    const tf = opt.thinFilmOptics || null;
+    const hasDerivedFilmIor = Array.isArray(tf?.oxideIorRgb)
+      && tf.oxideIorRgb.length === 3
+      && tf.oxideIorRgb.every((v) => Number.isFinite(Number(v)) && Number(v) > 1.01);
+    const filmThickNm = hasDerivedFilmIor
+      ? (oxideFilmThicknessNm != null && Number.isFinite(Number(oxideFilmThicknessNm))
+        ? Math.max(0, Number(oxideFilmThicknessNm))
+        : Math.max(0, safeF(tf.thicknessNm, 0)))
+      : 0;
+    const filmGradNm = hasDerivedFilmIor ? Math.max(0, safeF(tf.terraceGradientNm, 0)) : 0;
+    const filmNRgb = hasDerivedFilmIor
+      ? [safeF(tf.oxideIorRgb[0], 1.5), safeF(tf.oxideIorRgb[1], 1.5), safeF(tf.oxideIorRgb[2], 1.5)]
+      : [0.0, 0.0, 0.0];
+    const filmKRgb = (hasDerivedFilmIor && Array.isArray(tf?.oxideKImRgb) && tf.oxideKImRgb.length === 3)
+      ? [Math.max(0, safeF(tf.oxideKImRgb[0], 0)), Math.max(0, safeF(tf.oxideKImRgb[1], 0)), Math.max(0, safeF(tf.oxideKImRgb[2], 0))]
+      : [0.0, 0.0, 0.0];
+    const isoFlag = opt.opticallyIsotropic === false ? 0.0 : 1.0;
+    const edgeAlpha = showWireframe ? (trans > 0.3 ? 0.42 : 0.28) : 0.0;
+
+    device.queue.writeBuffer(crystalHabitUniformBuf, 0, new Float32Array([
+      safeF(w, 640), safeF(h, 480), safeF(yaw, 0.58), safeF(pitch, 0.34),
+      safeF(camDist, 3.05), safeF(temperatureK, 300), safeF(cachedCrystalCentroid[0], 0), safeF(cachedCrystalCentroid[1], 0),
+      safeF(alb[0], 0.5), safeF(alb[1], 0.54), safeF(alb[2], 0.6), rough,
+      safeF(f0[0], 0.06), safeF(f0[1], 0.06), safeF(f0[2], 0.06), metallic,
+      safeF(nRgb[0], 1.5), safeF(nRgb[1], 1.5), safeF(nRgb[2], 1.5), trans,
+      safeF(kRgb[0], 0), safeF(kRgb[1], 0), safeF(kRgb[2], 0), dispDn,
+      filmThickNm, filmGradNm, filmNRgb[0], filmNRgb[1],
+      filmNRgb[2], isoFlag, edgeAlpha, safeF(cachedCrystalCentroid[2], 0),
+      filmKRgb[0], filmKRgb[1], filmKRgb[2], 0.0
+    ]));
+
+    const bgBg = device.createBindGroup({
+      layout: crystalBgPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: crystalHabitUniformBuf } }]
+    });
+    const habitBg = device.createBindGroup({
+      layout: crystalHabitPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: crystalHabitUniformBuf } },
+        { binding: 1, resource: { buffer: cachedCrystalVertBuf } }
+      ]
+    });
+    const wireBg = (showWireframe && safeEdgeCount > 1)
+      ? device.createBindGroup({
+        layout: crystalWirePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: crystalHabitUniformBuf } },
+          { binding: 2, resource: { buffer: cachedCrystalEdgeBuf } }
+        ]
+      })
+      : null;
+
+    const enc = device.createCommandEncoder({ label: 'ulg-lab-render-crystal-habit' });
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{
+        view: ctx.getCurrentTexture().createView(),
+        loadOp: 'clear',
+        storeOp: 'store',
+        clearValue: { r: 0.015, g: 0.024, b: 0.048, a: 1 }
+      }],
+      depthStencilAttachment: {
+        view: depthTex.createView(),
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 1.0
+      }
+    });
+    pass.setPipeline(crystalBgPipe);
+    pass.setBindGroup(0, bgBg);
+    pass.draw(3);
+    pass.setPipeline(crystalHabitPipe);
+    pass.setBindGroup(0, habitBg);
+    pass.draw(safeVertCount);
+    if (wireBg) {
+      pass.setPipeline(crystalWirePipe);
+      pass.setBindGroup(0, wireBg);
+      pass.draw(safeEdgeCount);
+    }
+    pass.end();
+    device.queue.submit([enc.finish()]);
+  }
+
+  let destroyed = false;
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    const bufs = [
+      cloudUniformBuf, psUniformBuf, compNucPosBuf, compNucMetaBuf,
+      spinUniformBuf, trUniformBuf, tdksUniformBuf, molUniformBuf,
+      rxUniformBuf, poly3dUniformBuf, crystalHabitUniformBuf,
+      volUniformBuf, atomUniformBuf, refWireUniformBuf, polyUniformBuf,
+      polyProbeUniformBuf, polyProbeOutBuf, polyProbeReadBuf,
+      compNucParamsBuf, dummyVec4Buf, dummyScalarBuf, elementPbrLutBuf,
+      atomicParamsBuf,
+      molAtomsPosBuf, molAtomsMetaBuf, molSegABuf, molSegBBuf,
+      cachedCrystalVertBuf, cachedCrystalEdgeBuf, cachedCompNucVolBuf,
+      cachedVolBuf, cachedScalarBuf, cachedPolyBuf, cachedAtomicVolBuf,
+      cachedAtomicRBuf, cachedAtomicRhoBuf, cachedLatticePosBuf, cachedLatticeVelBuf
+    ];
+    for (const b of bufs) {
+      try { b?.destroy?.(); } catch {}
+    }
+    try { depthTex?.destroy?.(); } catch {}
+    depthTex = null;
+    depthW = 0;
+    depthH = 0;
+    molAtomsPosBuf = null;
+    molAtomsMetaBuf = null;
+    molSegABuf = null;
+    molSegBBuf = null;
+    cachedCrystalVertBuf = null;
+    cachedCrystalVertSize = 0;
+    cachedCrystalEdgeBuf = null;
+    cachedCrystalEdgeSize = 0;
+    cachedCrystalVertSrc = null;
+    cachedCrystalEdgeSrc = null;
+    cachedCompNucVolBuf = null;
+    cachedVolBuf = null;
+    cachedScalarBuf = null;
+    cachedPolyBuf = null;
+    cachedAtomicVolBuf = null;
+    cachedAtomicRBuf = null;
+    cachedAtomicRhoBuf = null;
+    cachedLatticePosBuf = null;
+    cachedLatticeVelBuf = null;
+  }
+
+  const guardSync = (fn) => (...args) => (destroyed ? null : fn(...args));
+  const guardAsync = (fn) => async (...args) => (destroyed ? null : fn(...args));
+
   return Object.freeze({
     backend: 'webgpu',
     format,
-    buildAtomicVolumeOnGpu,
-    buildCompositeNuclearVolumeOnGpu,
-    renderVolume3D,
-    renderOrbitalPointCloud,
-    renderPhotonShellScene,
-    renderTdksPhotonCloudScene,
-    renderSpinLatticeScene,
-    renderElectronTransportScene,
-    renderMoleculeScene,
-    renderMultiSpeciesCrystalScene,
-    renderReactiveMdScene,
-    renderLiveMd,
-    renderStaticCrystalLattice,
-    renderPolytopeAtlas,
-    renderPolytopeAtlas3D,
-    probePolytopeAtlasOnGpu,
-    getPolytopeAxisBounds
+    buildAtomicVolumeOnGpu: guardSync(buildAtomicVolumeOnGpu),
+    buildCompositeNuclearVolumeOnGpu: guardSync(buildCompositeNuclearVolumeOnGpu),
+    renderVolume3D: guardSync(renderVolume3D),
+    renderOrbitalPointCloud: guardSync(renderOrbitalPointCloud),
+    renderPhotonShellScene: guardSync(renderPhotonShellScene),
+    renderTdksPhotonCloudScene: guardSync(renderTdksPhotonCloudScene),
+    renderSpinLatticeScene: guardSync(renderSpinLatticeScene),
+    renderElectronTransportScene: guardSync(renderElectronTransportScene),
+    renderMoleculeScene: guardSync(renderMoleculeScene),
+    renderMultiSpeciesCrystalScene: guardSync(renderMultiSpeciesCrystalScene),
+    renderCrystalHabitScene: guardSync(renderCrystalHabitScene),
+    renderReactiveMdScene: guardSync(renderReactiveMdScene),
+    renderLiveMd: guardSync(renderLiveMd),
+    renderStaticCrystalLattice: guardSync(renderStaticCrystalLattice),
+    renderPolytopeAtlas: guardSync(renderPolytopeAtlas),
+    renderPolytopeAtlas3D: guardSync(renderPolytopeAtlas3D),
+    probePolytopeAtlasOnGpu: guardAsync(probePolytopeAtlasOnGpu),
+    getPolytopeAxisBounds,
+    destroy
   });
 }

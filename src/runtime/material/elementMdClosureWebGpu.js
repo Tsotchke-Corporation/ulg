@@ -13,8 +13,12 @@ import { atomicMassKg, ATOMIC_MASS_U, electronConfiguration } from '../electroni
 import {
   MD_POTENTIAL_MODELS,
   buildCrystalMdState,
-  createMolecularDynamicsSessionWebGpu
+  computeCrystalMdMetrics,
+  computeMinSafeMdCellsVec,
+  createMolecularDynamicsSessionWebGpu,
+  resolveCrystalMdTemplate
 } from '../gpuMath/molecularDynamicsWebGpu.js';
+import { ICE9_BONDING_TOPOLOGIES } from './ice9CrystalCompendium.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 
 export const ULG_ELEMENT_MD_CLOSURE_SCHEMA = 'ulg.thermodynamic.element-md-webgpu.v1';
@@ -49,18 +53,46 @@ export function debyeHeatCapacityJPerKgK(temperatureK, debyeTempK, massKg) {
  * Fit interatomic potential parameters strictly from Stage P1.3 GPU Bulk DFT
  * observables (`crystalStructure`, `latticeConstantA`, `cohesiveEnergyEv`, `bulkModulusPa`).
  */
-export function fitAbInitioInteratomicPotential({ Z, bulkResult }) {
+export function fitAbInitioInteratomicPotential({ Z, bulkResult, targetVolumePerSiteA3 = null, mdCellsPerSide = 3 }) {
   const struct = bulkResult.crystalStructure;
-  const aA = Math.max(2.0, bulkResult.latticeConstantA);
+  const topo = bulkResult.bondingTopology || '';
   const eCoh = Math.max(0.005, bulkResult.cohesiveEnergyEv);
   const coord = bulkResult.coordinationNumber || 12;
-  const rNN = struct === 'bcc'
-    ? aA * Math.sqrt(3) / 2
-    : struct === 'diamond'
-      ? aA * Math.sqrt(3) / 4
-      : aA / Math.SQRT2;
+  const isBccStruct = struct === 'bcc' || struct === 'bcc-A2' || topo === ICE9_BONDING_TOPOLOGIES.METALLIC_BCC;
+  const isVdwStruct = struct === 'vdw-fcc'
+    || topo === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR
+    || topo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK;
+  const isSp3Struct = struct === 'diamond' || struct === 'diamond-A4' || struct === 'lonsdaleite-2H'
+    || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3
+    || topo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK;
+  const isSp2OrAmorph = topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED
+    || topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+    || struct === 'graphite-A9' || struct === 'amorphous-coal';
 
-  if (struct === 'vdw-fcc') {
+  const atomicVolA3 = Number.isFinite(Number(targetVolumePerSiteA3)) && Number(targetVolumePerSiteA3) > 0
+    ? Number(targetVolumePerSiteA3)
+    : (Number.isFinite(Number(bulkResult.wignerSeitzRadiusBohr)) && bulkResult.wignerSeitzRadiusBohr > 0
+      ? (4 * Math.PI / 3) * ((bulkResult.wignerSeitzRadiusBohr * 0.529177210903) ** 3)
+      : null);
+  const mdMetrics = computeCrystalMdMetrics({
+    crystalStructure: struct,
+    latticeConstantA: Math.max(2.0, bulkResult.latticeConstantA),
+    targetVolumePerSiteA3: atomicVolA3
+  });
+  const tpl = resolveCrystalMdTemplate(struct);
+  const aA = mdMetrics.latticeConstantA;
+  const rNN = mdMetrics.rNearestNeighborA;
+  const cells = Math.max(2, Math.trunc(Number(mdCellsPerSide) || 3));
+  const mdCellsVec = computeMinSafeMdCellsVec(struct, cells, 1.25);
+  const minHalfBoxScale = Math.min(
+    mdCellsVec[0] * tpl.cellScale[0],
+    mdCellsVec[1] * tpl.cellScale[1],
+    mdCellsVec[2] * tpl.cellScale[2]
+  );
+  // Strict minimum-image convention bound: rcut <= 0.48 * L_min < 0.5 * L_min while guaranteeing rcut >= 1.25 * rNN!
+  const minImageMaxRcutA = Math.max(1.2, 0.48 * minHalfBoxScale * aA);
+
+  if (isVdwStruct) {
     const sigma = rNN / Math.pow(2, 1 / 6);
     const epsilonEv = Math.max(0.0005, eCoh / 8.61); // FCC LJ cohesive energy = 8.61 * eps
     return Object.freeze({
@@ -69,34 +101,38 @@ export function fitAbInitioInteratomicPotential({ Z, bulkResult }) {
       epsilonEv,
       sigmaOrR0A: sigma,
       alphaOrLambda: 0,
-      rcutA: Math.min(aA * 1.45, sigma * 2.5),
+      rcutA: Math.min(aA * 1.45, sigma * 2.5, minImageMaxRcutA),
       eamAEv: 0,
       eamBeta: 0,
       swGamma: 0,
-      rNearestNeighborA: rNN
+      rNearestNeighborA: rNN,
+      mdLatticeConstantA: aA,
+      mdCellsVec: Object.freeze(mdCellsVec)
     });
   }
 
-  if (struct === 'diamond') {
+  if (isSp3Struct || isSp2OrAmorph) {
     const sigma = rNN / 1.1225;
-    const epsilonEv = Math.max(0.2, eCoh / 2.0);
+    const epsilonEv = Math.max(0.2, eCoh / (isSp2OrAmorph ? 2.4 : 2.0));
     return Object.freeze({
       potentialModel: MD_POTENTIAL_MODELS.STILLINGER_WEBER,
-      modelName: 'stillinger-weber-sp3',
+      modelName: isSp2OrAmorph ? 'stillinger-weber-sp2-network' : 'stillinger-weber-sp3',
       epsilonEv,
       sigmaOrR0A: sigma,
-      alphaOrLambda: 21.0,
-      rcutA: Math.min(aA * 1.35, sigma * 1.80),
+      alphaOrLambda: isSp2OrAmorph ? 14.0 : 21.0,
+      rcutA: Math.min(aA * 1.35, sigma * 1.80, minImageMaxRcutA),
       eamAEv: 0,
       eamBeta: 0,
       swGamma: 1.2,
-      rNearestNeighborA: rNN
+      rNearestNeighborA: rNN,
+      mdLatticeConstantA: aA,
+      mdCellsVec: Object.freeze(mdCellsVec)
     });
   }
 
   // Metallic Morse + Finnis-Sinclair EAM potential fitted to (E_coh, r_NN, K_0)
   const kEvPerA3 = (bulkResult.bulkModulusPa || 50e9) / 160.2176634e9;
-  const omegaA3 = (aA ** 3) / (struct === 'bcc' ? 2 : 4);
+  const omegaA3 = atomicVolA3 || ((aA ** 3) / (isBccStruct ? 2 : mdMetrics.basisCount));
   const ePair = (0.55 * eCoh) / (0.5 * coord);
   const eamAEv = 0.45 * eCoh / Math.sqrt(coord);
   // Universal open-f shell anharmonic softness derived strictly from principal shell & l=3 filling
@@ -109,20 +145,51 @@ export function fitAbInitioInteratomicPotential({ Z, bulkResult }) {
   // Stiffness scaling: alpha = sqrt(9 * K * Omega / (2 * coord * ePair * rNN^2)) * fShellSoftness
   const rawAlpha = Math.sqrt(Math.max(0.08, (9 * kEvPerA3 * omegaA3) / Math.max(1e-4, 2 * coord * ePair * rNN * rNN)));
   const alpha = Math.max(0.85, Math.min(2.25, rawAlpha * fShellSoftness));
-  const rcutA = Math.min(aA * 1.45, rNN * 1.85);
+  const rcutA = Math.min(aA * 1.45, rNN * 1.85, minImageMaxRcutA);
   const eamBeta = alpha * 1.05;
-  // Solve exact multi-shell zero-virial crystal equilibrium r0Balanced = rNN + deltaR for
-  // the GPU smoothed Morse + Finnis-Sinclair EAM force law so Σ_s N_s * r_s * f(r_s) = 0
-  // across ALL neighbor shells inside rcutA (eliminating both repulsive blowup AND 2nd/3rd-shell
-  // tensile stress in soft long-ranged 5f actinides like Pu/Am/Bk!).
-  const crystalShells = struct === 'bcc'
-    ? [[8, 1.0], [6, 2 / Math.sqrt(3)], [12, Math.sqrt(8 / 3)], [24, Math.sqrt(11 / 3)]]
-    : (struct === 'hcp'
-      ? [[12, 1.0], [6, Math.SQRT2], [2, Math.sqrt(8 / 3)], [18, Math.sqrt(3)]]
-      : [[12, 1.0], [6, Math.SQRT2], [24, Math.sqrt(3)]]);
-  const activeShells = crystalShells
-    .map(([count, ratio]) => ({ count, r: rNN * ratio }))
-    .filter((s) => s.r < rcutA - 1e-4);
+  // Solve exact multi-shell zero-virial crystal equilibrium r0Balanced directly from the actual
+  // periodic MD template basis & cellScale so EVERY crystal (FCC, BCC, HCP, BCT-A5, A7 hopper)
+  // starts at zero hydrostatic virial stress across ALL neighbor shells inside rcutA!
+  const shellBins = new Map();
+  const [sx, sy, sz] = tpl.cellScale;
+  const nxSearch = Math.max(1, Math.ceil(rcutA / Math.max(0.5, sx * aA)));
+  const nySearch = Math.max(1, Math.ceil(rcutA / Math.max(0.5, sy * aA)));
+  const nzSearch = Math.max(1, Math.ceil(rcutA / Math.max(0.5, sz * aA)));
+  const basisLen = Math.max(1, tpl.basis.length);
+  for (let i = 0; i < basisLen; i += 1) {
+    const bi = tpl.basis[i];
+    for (let j = 0; j < basisLen; j += 1) {
+      const bj = tpl.basis[j];
+      for (let ox = -nxSearch; ox <= nxSearch; ox += 1) {
+        for (let oy = -nySearch; oy <= nySearch; oy += 1) {
+          for (let oz = -nzSearch; oz <= nzSearch; oz += 1) {
+            if (i === j && ox === 0 && oy === 0 && oz === 0) continue;
+            const dx = (bj[0] + ox - bi[0]) * sx * aA;
+            const dy = (bj[1] + oy - bi[1]) * sy * aA;
+            const dz = (bj[2] + oz - bi[2]) * sz * aA;
+            const r = Math.hypot(dx, dy, dz);
+            if (r > 1e-4 && r < rcutA - 1e-4) {
+              const key = Math.round(r * 1000);
+              const entry = shellBins.get(key);
+              if (entry) {
+                entry.sumR += r;
+                entry.totalPairs += 1;
+              } else {
+                shellBins.set(key, { sumR: r, totalPairs: 1 });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const activeShells = [...shellBins.values()].map((s) => ({
+    count: s.totalPairs / basisLen,
+    r: s.sumR / s.totalPairs
+  }));
+  if (activeShells.length === 0) {
+    activeShells.push({ count: Math.max(4, coord), r: rNN });
+  }
 
   const virialAtR0 = (r0) => {
     let rhoTot = 0;
@@ -167,6 +234,8 @@ export function fitAbInitioInteratomicPotential({ Z, bulkResult }) {
     eamBeta,
     swGamma: 0,
     rNearestNeighborA: rNN,
+    mdLatticeConstantA: aA,
+    mdCellsVec: Object.freeze(mdCellsVec),
     fShellSoftness
   });
 }
@@ -193,7 +262,15 @@ export async function deriveElementThermodynamicsWebGpu(device, {
     : (ATOMIC_MASS_U[Z - 1] || (atomicMassKg(Z) / 1.6605390666e-27));
   const massKg = massU * 1.6605390666e-27;
   const molarMassKg = massU * 1e-3;
-  const pot = fitAbInitioInteratomicPotential({ Z, bulkResult });
+  const targetVolPerAtomA3 = (massKg / Math.max(1, bulkResult.densityKgPerM3)) * 1e30;
+  const pot = fitAbInitioInteratomicPotential({ Z, bulkResult, targetVolumePerSiteA3: targetVolPerAtomA3, mdCellsPerSide });
+  const isVdwCrystal = bulkResult.crystalStructure === 'vdw-fcc'
+    || bulkResult.bondingTopology === ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR
+    || bulkResult.bondingTopology === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK;
+  const isDiamondCrystal = bulkResult.crystalStructure === 'diamond'
+    || bulkResult.crystalStructure === 'diamond-A4'
+    || bulkResult.crystalStructure === 'lonsdaleite-2H'
+    || bulkResult.bondingTopology === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3;
 
   // Characteristic melting & boiling scales from cohesive energy, Debye stiffness & quantum zero-point softening
   const thetaD = Math.max(15, bulkResult.debyeTemperatureK);
@@ -201,7 +278,7 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   const rNNM = pot.rNearestNeighborA * 1e-10;
   // Lindemann-Gilvarry solid instability coupled to DFT cohesive energy
   const tLindemann = (massKg * (KB * thetaD / (1.054571817e-34)) ** 2 * (0.095 * rNNM) ** 2) / (9 * KB);
-  const tCohMelt = bulkResult.crystalStructure === 'vdw-fcc'
+  const tCohMelt = isVdwCrystal
     ? (0.68 * pot.epsilonEv * EV_TO_J) / KB
     : (0.032 * eCohJ) / KB;
   // Quantum zero-point lattice kinetic energy:
@@ -210,7 +287,7 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   //   - For metals/covalent solids, zero-point shift scales with Debye Theta_D (~1/sqrt(M))!
   const zpeMeltShiftK = Math.min(0.35 * tCohMelt, 0.085 * thetaD);
   let baseMeltK;
-  if (bulkResult.crystalStructure === 'vdw-fcc') {
+  if (isVdwCrystal) {
     const epsJ = Math.max(1e-24, pot.epsilonEv * EV_TO_J);
     const sigM = Math.max(1.5e-10, pot.sigmaOrR0A * 1e-10);
     const deBoerLambda = (6.62607015e-34) / (sigM * Math.sqrt(Math.max(1e-50, massKg * epsJ)));
@@ -220,8 +297,8 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   }
   const meltingPointK = Math.max(1.05, Math.min(4200, baseMeltK));
   // Trouton + cohesive boiling point (clamped strictly above meltingPointK)
-  const enthalpyVaporizationJPerMol = Math.max(50, eCohJ * AVOGADRO * (bulkResult.crystalStructure === 'vdw-fcc' ? 0.92 : 0.88));
-  const troutonEntropyJPerMolK = bulkResult.crystalStructure === 'vdw-fcc' ? 88.0 : 104.0;
+  const enthalpyVaporizationJPerMol = Math.max(50, eCohJ * AVOGADRO * (isVdwCrystal ? 0.92 : 0.88));
+  const troutonEntropyJPerMolK = isVdwCrystal ? 88.0 : 104.0;
   const boilingPointK = Math.max(meltingPointK * 1.15 + 2, enthalpyVaporizationJPerMol / troutonEntropyJPerMolK);
   const latentHeatFusionJPerKg = (R_GAS * 1.15 * meltingPointK) / molarMassKg;
   const latentHeatVaporizationJPerKg = enthalpyVaporizationJPerMol / molarMassKg;
@@ -232,7 +309,7 @@ export async function deriveElementThermodynamicsWebGpu(device, {
     ? (Math.PI * Math.PI / 3) * KB * KB * ((bulkResult.dosAtFermiStatesPerEvAtom || 0.5) / EV_TO_J) / massKg
     : 0;
   const heatCapacityCvJPerKgK = cvLattice + gammaSomm * temperatureK;
-  const gruneisenGamma = bulkResult.crystalStructure === 'diamond' ? 0.85 : 1.75;
+  const gruneisenGamma = isDiamondCrystal ? 0.85 : 1.75;
   const thermalExpansionVolPerK = (gruneisenGamma * heatCapacityCvJPerKgK * bulkResult.densityKgPerM3)
     / Math.max(1e6, bulkResult.bulkModulusPa);
   const heatCapacityCpJPerKgK = heatCapacityCvJPerKgK
@@ -240,14 +317,16 @@ export async function deriveElementThermodynamicsWebGpu(device, {
     / Math.max(1, bulkResult.densityKgPerM3);
 
   // Representative live WebGPU MD probe at T_probe (clamped below 0.65 T_m for crystal stability test)
-  // Uses exact Bravais/covalent crystal symmetry (`fcc`/`bcc`/`hcp`/`diamond`/`vdw-fcc`) at equilibrium a_0.
+  // Uses exact Bravais/covalent/Ice9 crystal symmetry at exact target atomic volume (1.000x density!).
   let mdTelemetry = null;
   if (runLiveMd && device && typeof device.createBuffer === 'function') {
     const tProbe = Math.max(10, Math.min(temperatureK, 0.65 * meltingPointK));
     const init = buildCrystalMdState({
       crystalStructure: bulkResult.crystalStructure,
+      cellsVec: pot.mdCellsVec,
       cellsPerSide: mdCellsPerSide,
-      latticeConstantA: Math.max(2.2, bulkResult.latticeConstantA),
+      latticeConstantA: pot.mdLatticeConstantA || Math.max(2.2, bulkResult.latticeConstantA),
+      targetVolumePerSiteA3: targetVolPerAtomA3,
       massU,
       temperatureK: tProbe
     });
@@ -291,7 +370,7 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   const finalBoilingPointK = Math.max(finalMeltingPointK * 1.15 + 2, boilingPointK);
 
   // Liquid density, Andrade/Eyring liquid viscosity, Stefan surface tension & thermal conductivity
-  const liquidDensityKgPerM3 = bulkResult.densityKgPerM3 * (bulkResult.crystalStructure === 'diamond' ? 1.05 : 0.92);
+  const liquidDensityKgPerM3 = bulkResult.densityKgPerM3 * (isDiamondCrystal ? 1.05 : 0.92);
   const tLiqRef = Math.max(temperatureK, meltingPointK * 1.05);
   // Andrade viscosity at melting + Arrhenius T-dependence
   const dynamicViscosityLiquidPaS = Math.max(1e-5,
@@ -309,9 +388,15 @@ export async function deriveElementThermodynamicsWebGpu(device, {
   const kElectronic = emResult?.isMetal
     ? LORENZ_NUMBER * (emResult.electricalConductivitySPerM || 0) * temperatureK
     : 0;
+  // Disorder-limited minimum phonon mean free path (Cahill-Watson-Pohl) when an amorphous Ice9 structure
+  // specifies a finite `disorderCorrelationLengthA` (e.g. coal, fused silica)!
+  const lCorrA = Number(bulkResult.disorderCorrelationLengthA);
+  const disorderPhononFactor = (Number.isFinite(lCorrA) && lCorrA > 0)
+    ? Math.max(0.015, Math.min(1.0, (lCorrA / 32.0) * (lCorrA / 32.0)))
+    : 1.0;
   const kPhonon = Math.max(0.02,
-    (3.1e-8 * massU * Math.cbrt(massKg / Math.max(1, bulkResult.densityKgPerM3)) * 1e10 * (thetaD ** 3))
-    / Math.max(1, gruneisenGamma * gruneisenGamma * temperatureK)
+    ((3.1e-8 * massU * Math.cbrt(massKg / Math.max(1, bulkResult.densityKgPerM3)) * 1e10 * (thetaD ** 3))
+    / Math.max(1, gruneisenGamma * gruneisenGamma * temperatureK)) * disorderPhononFactor
   );
   const thermalConductivityWPerMK = Math.min(2500, kElectronic + Math.min(400, kPhonon));
 

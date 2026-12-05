@@ -23,6 +23,12 @@ import {
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
 import {
+  MPM_FLAGS,
+  seedMpmBoxBody,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
+import {
   iapwsSatTempK,
   iapwsRhoLiqKgM3,
   iapwsRhoVapKgM3,
@@ -71,11 +77,23 @@ function setFluidCell(arr, idx, {
 }
 
 export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
+  const hpCutInit = Number.isFinite(options.hpCutoffFrac)
+    ? options.hpCutoffFrac
+    : (Number.isFinite(options.cutoffFrac) ? options.cutoffFrac : 0.42);
+  const lpCutInit = Number.isFinite(options.lpCutoffFrac)
+    ? options.lpCutoffFrac
+    : (Number.isFinite(options.cutoffFrac) ? Math.sign(options.cutoffFrac || 1) * Math.min(0.75, Math.abs(options.cutoffFrac) + 0.10) : 0.52);
+  const stokerInit = Number.isFinite(options.coalStokerFrac)
+    ? options.coalStokerFrac
+    : (Number.isFinite(options.firingRateFrac) ? options.firingRateFrac : 0.80);
+  const waterInit = Number.isFinite(options.initialWaterLevelFrac)
+    ? options.initialWaterLevelFrac
+    : (Number.isFinite(options.boilerWaterLevelFrac) ? options.boilerWaterLevelFrac : 0.74);
   const params = {
     regulatorFrac: Number.isFinite(options.regulatorFrac) ? options.regulatorFrac : 0.78,
-    hpCutoffFrac: Number.isFinite(options.hpCutoffFrac) ? options.hpCutoffFrac : 0.42,
-    lpCutoffFrac: Number.isFinite(options.lpCutoffFrac) ? options.lpCutoffFrac : 0.52,
-    coalStokerFrac: Number.isFinite(options.coalStokerFrac) ? options.coalStokerFrac : 0.80,
+    hpCutoffFrac: hpCutInit,
+    lpCutoffFrac: lpCutInit,
+    coalStokerFrac: stokerInit,
     damperFrac: Number.isFinite(options.damperFrac) ? options.damperFrac : 0.88,
     injectorFrac: Number.isFinite(options.injectorFrac) ? options.injectorFrac : 0.46,
     brakeFrac: Number.isFinite(options.brakeFrac) ? options.brakeFrac : 0.0,
@@ -87,7 +105,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     initialBoilerBar: Number.isFinite(options.initialBoilerBar) ? options.initialBoilerBar : 19.8,
     initialFireboxTempK: Number.isFinite(options.initialFireboxTempK) ? options.initialFireboxTempK : 1580.0,
     initialSpeedKmh: Number.isFinite(options.initialSpeedKmh) ? options.initialSpeedKmh : 118.0,
-    initialWaterLevelFrac: Number.isFinite(options.initialWaterLevelFrac) ? options.initialWaterLevelFrac : 0.74
+    initialWaterLevelFrac: waterInit
   };
 
   const coldInit = params.initialFireboxTempK < 720.0;
@@ -269,6 +287,26 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     }
   }
 
+  // 2b. Live GPU MLS-MPM Elastoplastic / Stefan-Melting Belpaire Fire-Side Copper Crown Lining & Fusible Plugs!
+  //     Positioned cleanly beneath crownSpec (y = 3.12..3.22 vs shell at 3.285 -> zero Z-fighting), honoring
+  //     the longitudinal boiler cutaway (MPM_FLAGS.HONOR_CUTAWAY). Pinned along the staybolt perimeter until
+  //     Cu reaches T_melt (1,341 K), when exact Stefan melting collapses G_eff -> 0 & drips liquid Cu onto coal grate!
+  const crownMpmPts = seedMpmBoxBody({
+    minM: [-4.12, 3.12, -0.56],
+    maxM: [-2.70, 3.22, 0.56],
+    spacingM: 0.16,
+    matId: 'Cu',
+    bodyId: 0,
+    tempK: crownInitT,
+    flagsFn: (x, _y, z) => (
+      (Math.abs(x + 3.41) > 0.54 || Math.abs(z) > 0.42)
+        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+        : (MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+    ),
+    radiusScale: 0.62
+  });
+  const mpmPacked = packMpmBodies(crownMpmPts, { spareCapacity: 384 });
+
   const world = createSpatialWorldGpu(device, {
     label: 'sncf-242a1-unified',
     gridDims: [nx, ny, nz],
@@ -280,9 +318,16 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     gravityY: -9.81,
     enableFluid: true,
     enableSolid: true,
+    enableMpm: true,
     fluidCellsInit: fluidInit,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [24, 14, 12],
+    mpmDomainMinM: [-4.8, 1.9, -1.6],
+    mpmDomainMaxM: [4.0, 4.5, 1.6],
     tracerCount: 256 // Live Kylchap chimney + safety-valve + cylinder drain buoyant exhaust steam plume!
   });
 
@@ -310,8 +355,26 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     cflAcousticCap: 220.0,
     substeps: 4
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [fvmOp.id],
+    substeps: 16,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: 2.18, // Coal-bed centerline atop firebrick arch (< barrelSpec bottom 2.21 m, > dom_min.y 2.12 m -> 0 clamped!)
+    muFriction: 0.45,
+    velDragS1: 0.15,
+    ambientTempK: 300.0,
+    extHeatFluxWM2: initFireFluxWM2,
+    extHeatThickM: 0.008, // 8 mm fire-side copper lining / fusible plug facing 1,750 K coal flame directly
+    coolHWM2K: 3200.0,
+    useFluidCoolingForExt: true,
+    spawnRoleMask: 1, // Only role-0 steel boiler barrel ruptures spawn spare debris (role-1 Cu lining is live MPM!)
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(shellOp);
   lawGraph.registerOperator(fvmOp);
+  lawGraph.registerOperator(mpmOp);
 
   const baseCoalRate = Math.max(0.1, params.coalStokerFrac * (0.25 + 0.75 * params.damperFrac));
   // Real SNCF 242 A 1 Chapelon 5.0 m^2 grate firing (~0.28 kg/(m^3*s) across the live 3D firebox volume -> ~2,200 kg/h = ~20 MWth!)
@@ -361,6 +424,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     steamPuffLife[idx] = lifeS;
     steamPuffVz[idx] = vz;
   }
+  let disposed = false;
   function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen, { upload = true } = {}) {
     const dt = Math.max(1e-4, Math.min(0.15, dtS));
     // Smooth continuous ambient breeze + true relative slipstream (C-infinity across speedMs = 0, reverses cleanly!)
@@ -441,7 +505,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       const alpha = 0.70 * Math.pow(1.0 - u, 1.35) * Math.min(1.0, u * 6.0 + 0.35);
       steamPuffBuf[o + 6] = 2.0 + alpha;
     }
-    if (upload && world.tracerBuf) {
+    if (!disposed && upload && world.tracerBuf) {
       device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
     }
   }
@@ -455,7 +519,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
   }
 
-  let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05);
+  let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05, mpmOp.getTelemetry());
 
   function buildPvLoop(pAdmBar, pExhBar, cutoff) {
     const pts = [];
@@ -475,8 +539,9 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     return pts;
   }
 
-  function buildTelemetry(boilerGaugeBar, waterTempK, sTel, fTel, dtS) {
-    const hasGpu = Boolean(fTel.hasReadback && sTel.hasReadback);
+  function buildTelemetry(boilerGaugeBar, waterTempK, sTel, fTel, dtS, mTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mTel?.hasReadback);
+    const hasGpu = Boolean(fTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const pGauge = hasGpu ? Math.max(0, boilerGaugeBar) : 0;
     const pAdmHpBar = pGauge * Math.max(0, Math.min(1, params.regulatorFrac)) * 0.94;
     // Chapelon compound starting valve admits throttled live steam downstream of the regulator into the LP receiver,
@@ -581,6 +646,11 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       boilerBreachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       shellIntactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
       materialElementCount: shellCompiled.elemCount,
+      mpmActiveParticles: hasMpmTel ? mTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mTel.moltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mTel.fracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mTel.maxTempK : 0,
       pistonRightForceKN,
       crankTorqueKNm: pistonRightForceKN * (LOCO_XPBD_GEOM.rCrankLp || 0.36),
       valveRightDisplacementMm: 78.0 * Math.sin(wheelAngleRad + 1.57) * cLp,
@@ -806,6 +876,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   }
 
   async function step({ dtS = 0.05, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(0.15, Number(dtS) || 0.05));
     if (coalShovelBoostS > 0) coalShovelBoostS = Math.max(0, coalShovelBoostS - dt);
 
@@ -848,14 +919,21 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       uniformHeatFluxWM2: qFireWM2,
       convectiveHWM2K: 3200.0
     });
+    mpmOp.setParams({
+      extHeatFluxWM2: qFireWM2,
+      coolHWM2K: 3200.0,
+      ambientTempK: ignited ? Math.max(480.0, tFbLive * 0.85) : Math.max(300.0, tFbLive)
+    });
 
-    // Execute ONE unified GPU step (Op 2 Kirchhoff-Love shells + Op 1 IAPWS FVM & Arrhenius coal) in 1 submit!
+    // Execute ONE unified GPU step (Op 2 Kirchhoff-Love shells + Op 1 IAPWS FVM & Arrhenius coal + Op 6 MLS-MPM!) in 1 submit!
     // Hydrate real GPU readback on step 0 so live train-pressure coupling never runs blind at 0 bar!
     const doRead = Boolean(readTelemetry) || !lastTel.hasGpuTelemetry;
     elapsedSinceCo2ReadS += dt;
     const res = await lawGraph.executeStep(dt, { readTelemetry: doRead });
+    if (disposed) return lastTel;
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
+    const mTel = res.telemetry[mpmOp.id] || mpmOp.getTelemetry();
 
     // Update fireboxTempK & CO2 synthesis strictly from live GPU FVM readback (exact mass-conserving chimney balance:
     // dM_CO2/dt_prod = dM_CO2/dt_net + fireboxCo2VentRateKgS matching Op 1 6.0/s flue draft + overpressure chimney relief!)
@@ -882,7 +960,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
 
     tenderCoalKg = Math.max(0, tenderCoalKg - lastCo2RateKgS * dt * (12.011 / 44.009));
 
-    const tmpTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt);
+    const tmpTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt, mTel);
     const totalMassKg = SNCF_242A1_UNIFIED_SPECS.locoMassKg + params.trainConsistTonnes * 1000.0;
     const effTractiveN = Math.sign(tmpTel.indicatedTractiveKN) * Math.min(Math.abs(tmpTel.indicatedTractiveKN), tmpTel.railAdhesionKN) * 1000.0;
     const gradeN = totalMassKg * 9.81 * (params.trackGradePermille * 1e-3);
@@ -907,7 +985,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       boilerWaterLevelFrac = Math.min(massFrac, liqCellFrac);
     }
 
-    lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt);
+    lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt, mTel);
     stepSteamPlume(dt, boilerBar, lastTel.steamFlowKgS, lastTel.coalBurnRateKgPerHr / 3600.0, lastTel.safetyValveOpen);
     return lastTel;
   }
@@ -922,16 +1000,24 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     getRigidInstances,
     step,
     setParams(patch = {}) {
-      if (Number.isFinite(patch.cutoffFrac)) {
-        params.hpCutoffFrac = patch.cutoffFrac;
-        params.lpCutoffFrac = Math.sign(patch.cutoffFrac || 1) * Math.min(0.75, Math.abs(patch.cutoffFrac) + 0.10);
+      if (!patch || typeof patch !== 'object') return;
+      const cleanPatch = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) cleanPatch[k] = v;
       }
-      Object.assign(params, patch);
+      Object.assign(params, cleanPatch);
+      if (Number.isFinite(cleanPatch.cutoffFrac)) {
+        params.hpCutoffFrac = cleanPatch.cutoffFrac;
+        params.lpCutoffFrac = Math.sign(cleanPatch.cutoffFrac || 1) * Math.min(0.75, Math.abs(cleanPatch.cutoffFrac) + 0.10);
+      }
+      if (Number.isFinite(cleanPatch.firingRateFrac) && !Number.isFinite(cleanPatch.coalStokerFrac)) {
+        params.coalStokerFrac = cleanPatch.firingRateFrac;
+      }
       const sTel = shellOp.getTelemetry();
       const fTel = fvmOp.getTelemetry();
       const liveBar = fTel.hasReadback ? Math.max(0, (fTel.hxZoneMeanPressurePa - 101325.0) * 1e-5) : (lastTel.boilerPressureGaugeBar ?? 0);
       const liveT = fTel.hasReadback ? Math.max(300.0, fTel.hxZoneMeanTempK || fTel.meanTempK) : (lastTel.boilerWaterTempK ?? 300.0);
-      lastTel = buildTelemetry(liveBar, liveT, sTel, fTel, 0.05);
+      lastTel = buildTelemetry(liveBar, liveT, sTel, fTel, 0.05, mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
@@ -939,6 +1025,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       coalShovelBoostS = Math.min(10.0, coalShovelBoostS + kg * 0.05);
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       lawGraph.dispose();
       world.dispose();
     }

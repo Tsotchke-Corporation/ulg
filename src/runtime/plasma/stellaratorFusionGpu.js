@@ -9,6 +9,7 @@
 //   - Operator 2 (`unifiedStructuralFsiGpu`): Twisted 3D 45 mm 316LN stellarator vacuum vessel shell!
 
 import { createStellaratorUnifiedAssembly } from '../unified/assemblies/stellaratorAssembly.js';
+import { ULG_MPM_CONTINUUM_OPERATOR_ID } from '../unified/operators/unifiedMlsMpmContinuumGpu.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
 import { UNIFIED_TRACER_BYTES, UNIFIED_TRACER_FLOATS } from '../unified/unifiedAbi.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
@@ -20,7 +21,7 @@ export const STELLARATOR_PARTICLE_STRIDE_BYTES = UNIFIED_TRACER_BYTES;
 export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   id: 'stellarator-unified-mhd-shell-law',
   spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
-  operators: Object.freeze(['unified-mhd-plasma-em', 'unified-structural-shell-fsi']),
+  operators: Object.freeze(['unified-mhd-plasma-em', 'unified-structural-shell-fsi', ULG_MPM_CONTINUUM_OPERATOR_ID]),
   scientificValidation: false
 });
 
@@ -128,7 +129,7 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
       betaPct: Math.min(20, betaPct),
       confinementFrac: t.confinementFrac || 0,
       trappedHelicalFrac: t.trappedHelicalFrac || 0,
-      divertorTempK: t.vesselTempK || 0,
+      divertorTempK: t.hasGpuTelemetry ? (t.mpmMaxTempK || t.vesselTempK || 0) : 0,
       divertorHeatFluxMWm2: t.hasGpuTelemetry ? (pDivMW / divAreaM2) : 0
     };
   };
@@ -163,6 +164,7 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
       return lastMapped;
     },
     setRuntimeParams(patch = {}) {
+      if (!patch || typeof patch !== 'object') return;
       assembly.setParams(patch);
       lastMapped = mapTelemetry(assembly.getTelemetry());
     },

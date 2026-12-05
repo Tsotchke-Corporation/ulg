@@ -608,8 +608,10 @@ export function buildUnifiedMaterialClosureBank() {
     const rho0 = def.isLiquidSolvent ? (h2oSolvent?.densityKgM3 || 997.0) : eng.rhoSolid;
     // Liquid H2O bulk modulus from Gate 2 crystalline ice-Ih H-bond network softening (0.38 * K_ice ~ 2.16 GPa)
     const K = def.isLiquidSolvent ? (eng.bulkModulusPa * 0.38) : eng.bulkModulusPa;
-    const G = (def.isLiquidSolvent || def.isMoltenSalt) ? 0.0 : eng.shearModulusPa;
-    const yieldPa = (def.isLiquidSolvent || def.isMoltenSalt) ? 0.0 : (eng.yieldMPa * 1.0e6);
+    // Preserve Gate 1-2 solid crystalline shear modulus & yield for salts (e.g. solid FLiBe below 734.6 K);
+    // MPM Stefan melting smoothly collapses G_eff -> 0 once melt_frac -> 1 above T_melt!
+    const G = def.isLiquidSolvent ? 0.0 : eng.shearModulusPa;
+    const yieldPa = def.isLiquidSolvent ? 0.0 : (eng.yieldMPa * 1.0e6);
     const Tm = def.isLiquidSolvent ? (h2oSolvent?.tMeltK || 273.15) : eng.meltTempK;
     const Tb = def.isLiquidSolvent ? (h2oSolvent?.tBoilK || 373.15) : eng.boilTempK;
     const cp = def.isLiquidSolvent ? (h2oSolvent?.cpJPerKgK || 4186.0) : eng.cpJKgK;

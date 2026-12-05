@@ -19,6 +19,7 @@ import {
   FLIBE_BOIL_K,
   createThoriumMsrUnifiedAssembly
 } from '../unified/assemblies/thoriumMsrAssembly.js';
+import { ULG_MPM_CONTINUUM_OPERATOR_ID } from '../unified/operators/unifiedMlsMpmContinuumGpu.js';
 import {
   buildUnifiedMaterialClosureBank,
   deriveGate1FissionQMeV
@@ -43,7 +44,8 @@ export const MSR_LAW_ADAPTER = Object.freeze({
   operators: Object.freeze([
     ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
     'unified-structural-shell-fsi',
-    'unified-compressible-multiphase-fvm'
+    'unified-compressible-multiphase-fvm',
+    ULG_MPM_CONTINUUM_OPERATOR_ID
   ]),
   scientificValidation: false
 });
@@ -139,7 +141,11 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
       return lastMapped;
     },
     setRuntimeParams(patch = {}) {
-      const mapped = { ...patch };
+      if (!patch || typeof patch !== 'object') return;
+      const mapped = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) mapped[k] = v;
+      }
       if (patch.stationBlackout !== undefined) {
         const nextBlackout = Boolean(patch.stationBlackout);
         stationBlackout = nextBlackout;

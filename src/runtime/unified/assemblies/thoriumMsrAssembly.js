@@ -24,6 +24,13 @@ import {
   KEEPIN_U233,
   createMultigroupNeutronicsOperator
 } from '../operators/multigroupNeutronicsGpu.js';
+import {
+  MPM_FLAGS,
+  seedMpmDiskBody,
+  seedMpmRingBody,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
 import { UNIFIED_MAT_IDS, FLIBE_DERIVED_EOS, deriveGate1FissionQMeV } from '../materialClosureBank.js';
 
 export const FLIBE_MELT_K = FLIBE_DERIVED_EOS.tmK;
@@ -157,6 +164,39 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     }
   }
 
+  // 2b. Live GPU MLS-MPM Solid FLiBe Freeze-Plug Core (body 0, FLiBe, T_init = 715 K < 734.6 K,
+  //     pinned to drain neck wall while solid, melts via exact Stefan enthalpy on Station Blackout
+  //     and pours under -9.81 m/s^2 gravity onto dump tank floor!) + Hastelloy-N Drain Collar (body 1)
+  //     + 256 spare slots for any ruptured/melted Hastelloy-N vessel triangles!
+  const plugMpmPts = seedMpmDiskBody({
+    centerM: [0, -1.16, 0],
+    radiusM: 0.36,
+    heightM: 0.36,
+    spacingM: 0.14,
+    matId: 'FLiBe',
+    bodyId: 0,
+    tempK: 715.0,
+    flagsFn: (_x, _y, _z, r) => (
+      r > 0.20
+        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX)
+        : MPM_FLAGS.EXT_HEAT_FLUX
+    ),
+    radiusScale: 0.68
+  });
+  const neckCollarPts = seedMpmRingBody({
+    centerM: [0, -1.16, 0],
+    innerRM: 0.38,
+    outerRM: 0.48,
+    heightM: 0.24,
+    spacingM: 0.14,
+    matId: 'HastelloyN',
+    bodyId: 1,
+    tempK: 680.0,
+    flagsFn: () => MPM_FLAGS.PINNED,
+    radiusScale: 0.60
+  });
+  const mpmPacked = packMpmBodies([...plugMpmPts, ...neckCollarPts], { spareCapacity: 256 });
+
   const world = createSpatialWorldGpu(device, {
     label: 'thorium-msr-unified',
     gridDims: [nx, ny, nz],
@@ -169,10 +209,17 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     enableFluid: true,
     enableSolid: true,
     enableNeutrons: true,
+    enableMpm: true,
     fluidCellsInit: fluidInit,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
-    neutronCellsInit: neutronInit
+    neutronCellsInit: neutronInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [16, 18, 16],
+    mpmDomainMinM: [-2.2, -2.85, -2.2],
+    mpmDomainMaxM: [2.2, 2.85, 2.2]
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'msr-dag' });
@@ -212,18 +259,37 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     darcyDragS: 800.0,
     substeps: 4
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [fvmOp.id],
+    substeps: 32,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: -2.42, // Subcritical dump tank floor
+    muFriction: 0.40,
+    velDragS1: 0.25,
+    ambientTempK: 580.0,
+    extHeatFluxWM2: 0.0,
+    extHeatThickM: 0.04,
+    coolHWM2K: 2.8e5,
+    coolSinkTempK: 715.0,
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(nucOp);
   lawGraph.registerOperator(shellOp);
   lawGraph.registerOperator(fvmOp);
+  lawGraph.registerOperator(mpmOp);
 
   const baseLowerMassFrac = initLowerMass / Math.max(1e-6, initTotalMass);
   let th232InventoryKg = 78400.0;
   let pa233InventoryKg = 48.5;
   let u233InventoryKg = 1120.0;
-  let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+  let disposed = false;
+  let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
 
-  function buildTel(nTel, fTel, sTel) {
-    const hasGpu = Boolean(nTel.hasReadback && fTel.hasReadback && sTel.hasReadback);
+  function buildTel(nTel, fTel, sTel, mTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mTel?.hasReadback);
+    const hasGpu = Boolean(nTel.hasReadback && fTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const gpuPlugT = fTel.hasReadback ? fTel.hxZoneMeanTempK : 0;
     const plugLiquidFrac = fTel.hasReadback ? Math.max(0, Math.min(1, fTel.hxZoneMeanPhaseFrac)) : 0;
     const plugMelted = fTel.hasReadback && (plugLiquidFrac >= 0.5 || gpuPlugT >= FLIBE_MELT_K);
@@ -253,7 +319,13 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       saltPumpFlowFrac: params.saltPumpFlowFrac,
       freezePlugCoolingOn: params.freezePlugCoolingOn,
       hxRemovalMW: params.hxRemovalMW,
-      xeSpargeRate: params.xeSpargeRate
+      xeSpargeRate: params.xeSpargeRate,
+      mpmActiveParticles: hasMpmTel ? mTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mTel.moltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mTel.fracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mTel.maxTempK : 0,
+      mpmPlugComY: hasMpmTel ? mTel.body0Com[1] : 0
     };
   }
 
@@ -271,7 +343,6 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     };
     const mHast = UNIFIED_MAT_IDS.HastelloyN;
     const mGraph = UNIFIED_MAT_IDS.C_graphite;
-    const mFlibe = UNIFIED_MAT_IDS.FLiBe;
     const mBlue = UNIFIED_MAT_IDS.CoAl2O4_enamel;
     const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
@@ -301,9 +372,8 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       push(hx, 0.80, hz, 0.16, 1.32, 0.16, mGraph, saltT * 0.94, 2);
     }
 
-    // 3. Freeze Plug Drain Neck (100% honest Planck emission at live GPU plugT!) + Side Air-Blast Cooling Blower Duct
-    push(0, -1.16, 0, 0.38, 0.38, 0.38, mFlibe, plugT, 2);
-    push(0, -1.16, 0, 0.46, 0.24, 0.46, plugFrozen && params.freezePlugCoolingOn ? mBlue : mBrass, plugT * 0.85, 5);
+    // 3. Freeze Plug Outer Cooling Collar Flange (inner bore 0.72*0.72 = 0.518 m > 0.502 m outer edge of MPM neckCollarPts -> zero clip!) + Side Blower Duct
+    push(0, -1.16, 0, 0.72, 0.24, 0.72, plugFrozen && params.freezePlugCoolingOn ? mBlue : mBrass, plugT * 0.85, 5);
     // Air-blast cooling blower duct pointed at Freeze Plug throat
     push(-1.35, -1.16, 0, 0.68, 0.18, 0.18, mBlue, 320, 3);
     push(-2.05, -1.16, 0, 0.28, 0.36, 0.36, mBlack, 310, 3);
@@ -329,6 +399,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   }
 
   async function step({ dtMacroS = 0.12, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(1.0, Number(dtMacroS) || 0.12));
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
@@ -345,10 +416,20 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0
     });
+    const fPrev = fvmOp.getTelemetry();
+    const livePlugSinkK = fPrev.hasReadback && Number.isFinite(fPrev.hxZoneMeanTempK) && fPrev.hxZoneMeanTempK > 250.0
+      ? fPrev.hxZoneMeanTempK
+      : 715.0;
+    mpmOp.setParams({
+      extHeatFluxWM2: 0.0,
+      coolHWM2K: 2.8e5,
+      coolSinkTempK: livePlugSinkK
+    });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
+    const mTel = res.telemetry[mpmOp.id] || mpmOp.getTelemetry();
 
     // Evolve Th-232 -> Pa-233 -> U-233 inventory from live GPU thermal fission power & breeding ratio
     if (nTel.hasReadback && nTel.thermalPowerMW > 0 && params.batemanTimeScale > 0) {
@@ -361,7 +442,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       u233InventoryKg = Math.max(0.0, u233InventoryKg - u233BurnKg + paDecayKg);
     }
 
-    lastTel = buildTel(nTel, fTel, sTel);
+    lastTel = buildTel(nTel, fTel, sTel, mTel);
     return lastTel;
   }
 
@@ -374,20 +455,25 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     triggerStationBlackout() {
       params.saltPumpFlowFrac = 0.0;
       params.freezePlugCoolingOn = false;
-      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
     },
     triggerFreezePlugDrain() {
       // Simply cuts the Freeze Plug air blower — real passive core-salt heat melts the solid plug on GPU!
       params.freezePlugCoolingOn = false;
-      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
     },
     setParams(patch = {}) {
-      Object.assign(params, patch);
-      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+      if (!patch || typeof patch !== 'object') return;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) params[k] = v;
+      }
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       lawGraph.dispose();
       world.dispose();
     }

@@ -27,6 +27,15 @@ import {
   createMultigroupNeutronicsOperator
 } from '../operators/multigroupNeutronicsGpu.js';
 import {
+  MPM_FLAGS,
+  seedMpmBoxBody,
+  seedMpmDiskBody,
+  seedMpmRingBody,
+  seedMpmCylinderColumns,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
+import {
   UNIFIED_MAT_IDS,
   deriveGate1FissionQMeV,
   iapwsSatTempK,
@@ -191,6 +200,73 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     }
   }
 
+  // 2b. Live GPU MLS-MPM Elastoplastic / Fracturing / Stefan-Melting Continuum Bodies:
+  //     - body 0: 1,967-tonne "Elena" Upper Biological Shield (SerpentiniteSteel + 316LN steel rim, PLENUM_LIFT!)
+  //     - body 1: Overhead Reactor Hall Yellow Gantry Crane Girders (FeOOH_enamel) + Off-Center Red Trolley (Fe2O3_enamel)
+  //     - body 2: Concrete Biological Shield Upper Vault Collar (Concrete, pinned base, free fracturable rim!)
+  //     - body 3: Core UO2 / Zr-2.5%Nb Fuel-Pin Continuum Columns (FISSION_HEATED -> melts to flowing corium on LOCA/AZ-5!)
+  //     + 512 spare slots for ruptured/melted Zr & 316LN shell fragments!
+  const elenaInitY = 4.32;
+  const elenaPts = seedMpmDiskBody({
+    centerM: [0, elenaInitY, 0], radiusM: 5.35, heightM: 1.24, spacingM: 0.60,
+    matId: 'SerpentiniteSteel',
+    matIdFn: (_x, _y, _z, r) => (r > 4.45 ? '316LN' : 'SerpentiniteSteel'),
+    bodyId: 0, tempK: 365.0, totalMassKg: 1967000.0,
+    flagsFn: () => MPM_FLAGS.PLENUM_LIFT,
+    radiusScale: 0.68
+  });
+  const girderNorthPts = seedMpmBoxBody({
+    minM: [-6.6, 8.35, -2.10], maxM: [6.6, 9.55, -1.10], spacingM: 0.54,
+    matId: 'FeOOH_enamel',
+    bodyId: 1, tempK: 315.0,
+    flagsFn: (x) => (Math.abs(x) >= 4.7 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    radiusScale: 0.64
+  });
+  const girderSouthPts = seedMpmBoxBody({
+    minM: [-6.6, 8.35, 1.10], maxM: [6.6, 9.55, 2.10], spacingM: 0.54,
+    matId: 'FeOOH_enamel',
+    bodyId: 1, tempK: 315.0,
+    flagsFn: (x) => (Math.abs(x) >= 4.7 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    radiusScale: 0.64
+  });
+  const trolleyPts = seedMpmBoxBody({
+    minM: [1.55, 9.55, -1.95], maxM: [3.45, 10.25, 1.95], spacingM: 0.52,
+    matId: 'Fe2O3_enamel',
+    bodyId: 1, tempK: 320.0,
+    flagsFn: () => MPM_FLAGS.NONE,
+    radiusScale: 0.64
+  });
+  const collarPts = seedMpmRingBody({
+    centerM: [0, 3.05, 0], innerRM: 3.70, outerRM: 5.85, heightM: 1.40, spacingM: 0.50,
+    matId: 'Concrete',
+    matIdFn: (_x, y) => (y < 3.25 ? '316LN' : 'Concrete'),
+    bodyId: 2, tempK: 335.0,
+    flagsFn: (_x, y) => (y < 3.30 ? (MPM_FLAGS.PINNED | MPM_FLAGS.HONOR_CUTAWAY) : MPM_FLAGS.HONOR_CUTAWAY),
+    radiusScale: 0.66
+  });
+  const fuelCols = [];
+  for (let ix = -2; ix <= 2; ix += 1) {
+    for (let iz = -2; iz <= 2; iz += 1) {
+      if ((ix + iz) % 2 === 0 && (Math.abs(ix) + Math.abs(iz)) <= 4) continue;
+      if (Math.abs(ix) + Math.abs(iz) === 1) continue;
+      const fx = ix * 1.24;
+      const fz = iz * 1.24;
+      if (Math.hypot(fx, fz) <= 3.7) fuelCols.push([fx, fz]);
+    }
+  }
+  const fuelPts = seedMpmCylinderColumns({
+    columns: fuelCols, yMinM: -2.75, yMaxM: 2.55, spacingM: 0.62, colRadiusM: 0.24,
+    matId: 'UO2',
+    matIdFn: (_x, _y, _z, _c, iy) => (iy % 3 === 0 ? 'Zr2.5Nb' : 'UO2'),
+    bodyId: 3, tempK: 820.0,
+    flagsFn: (_x, y) => (y < -2.25 ? (MPM_FLAGS.PINNED | MPM_FLAGS.FISSION_HEATED) : MPM_FLAGS.FISSION_HEATED),
+    radiusScale: 0.68
+  });
+  const mpmPacked = packMpmBodies(
+    [...elenaPts, ...girderNorthPts, ...girderSouthPts, ...trolleyPts, ...collarPts, ...fuelPts],
+    { spareCapacity: 512 }
+  );
+
   const world = createSpatialWorldGpu(device, {
     label: 'rbmk1000-unified',
     gridDims: [N, ny, N],
@@ -203,10 +279,17 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     enableFluid: true,
     enableSolid: true,
     enableNeutrons: true,
+    enableMpm: true,
     fluidCellsInit: fluidInit,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
-    neutronCellsInit: neutronInit
+    neutronCellsInit: neutronInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [20, 25, 20],
+    mpmDomainMinM: [-7.8, -4.46, -7.8],
+    mpmDomainMaxM: [7.8, 11.4, 7.8]
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'rbmk1000-dag' });
@@ -251,9 +334,31 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     cflAcousticCap: 220.0,
     substeps: 3
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [fvmOp.id],
+    substeps: 44,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: -3.45,
+    muFriction: 0.55,
+    velDragS1: 0.14,
+    plenumY0M: elenaInitY,
+    plenumAttenLenM: 1.15,
+    plenumAsymX: 0.24,
+    plenumCenterX: 0.0,
+    plenumCenterZ: 0.0,
+    plenumRMax: 5.45,
+    ambientTempK: 315.0,
+    nucHeatScale: 2.35,
+    decayHeatWM3: 0.0,
+    fluidCoolHWM3K: 6.5e4,
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(nucOp);
   lawGraph.registerOperator(shellOp);
   lawGraph.registerOperator(fvmOp);
+  lawGraph.registerOperator(mpmOp);
 
   // Live GPU-backed SKALA 3D channel snapshot buffers (zero analytic cosine fakes!)
   const skalaNReadBuf = device.createBuffer({
@@ -287,8 +392,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     }
   }
 
+  let disposed = false;
   function refreshSkalaFromGpuAsync() {
-    if (skalaReadInFlight || skalaNReadBuf.mapState !== 'unmapped' || skalaFReadBuf.mapState !== 'unmapped') return Promise.resolve();
+    if (disposed || skalaReadInFlight || skalaNReadBuf.mapState !== 'unmapped' || skalaFReadBuf.mapState !== 'unmapped') return Promise.resolve();
     skalaReadInFlight = true;
     const enc = device.createCommandEncoder({ label: 'rbmk-skala-copy' });
     enc.copyBufferToBuffer(world.neutronReadBuf, 0, skalaNReadBuf, 0, nCells * 64);
@@ -298,6 +404,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       skalaNReadBuf.mapAsync(GPUMapMode.READ),
       skalaFReadBuf.mapAsync(GPUMapMode.READ)
     ]).then(() => {
+      if (disposed) {
+        try { if (skalaNReadBuf.mapState === 'mapped') skalaNReadBuf.unmap(); } catch {}
+        try { if (skalaFReadBuf.mapState === 'mapped') skalaFReadBuf.unmap(); } catch {}
+        return;
+      }
       const nArr = new Float32Array(skalaNReadBuf.getMappedRange().slice(0));
       const fArr = new Float32Array(skalaFReadBuf.getMappedRange().slice(0));
       skalaNReadBuf.unmap();
@@ -355,17 +466,19 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
   let scramActive = false;
   let scramElapsedS = 0;
-  let elenaY = 3.75;
-  let elenaVy = 0;
+  let elenaComX = 0.0;
+  let elenaComY = mpmPacked.body0InitComY;
+  let elenaComZ = 0.0;
+  let elenaTiltZRad = 0.0;
   let elenaTiltRad = 0.0;
-  let elenaOmega = 0.0;
   let elenaBlownOff = false;
   let turbineRpm = 3000.0;
   let turbineAngleRad = 0.0;
-  let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+  let lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
 
-  function buildTel(nTel, fTel, sTel) {
-    const hasGpu = Boolean(nTel.hasReadback && fTel.hasReadback && sTel.hasReadback);
+  function buildTel(nTel, fTel, sTel, mTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mTel?.hasReadback);
+    const hasGpu = Boolean(nTel.hasReadback && fTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const pBar = fTel.hasReadback ? Math.max(0, fTel.hxZoneMeanPressurePa * 1e-5) : 0;
     const kEff = nTel.hasReadback ? nTel.kEff : 0;
     const voidFrac = fTel.hasReadback ? Math.max(0, Math.min(1, fTel.hxZoneMeanPhaseFrac)) : 0;
@@ -373,6 +486,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const elecMW = Math.min(1000.0, powerMW * 0.312 * (turbineRpm / 3000.0));
     const leftPowerFrac = nTel.hasReadback ? nTel.leftPowerFrac : 0.5;
     const bottomPowerFrac = nTel.hasReadback ? nTel.bottomPowerFrac : 0.5;
+    const elenaHeightM = Math.max(0, elenaComY - mpmPacked.body0InitComY);
     return {
       schema: 'ulg.unified.rbmk1000.v1',
       spatialAuthority: world.spatialAuthority,
@@ -398,7 +512,8 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       rightPumpFlowFrac: params.rightPumpFlowFrac,
       condenserTempK: params.condenserTempK,
       scramActive,
-      elenaHeightM: Math.max(0, elenaY - 3.75),
+      elenaHeightM,
+      elenaComY,
       elenaTiltRad,
       elenaBlowoff: elenaBlownOff,
       hallSteamMassKg,
@@ -413,7 +528,16 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       outerCasingVonMisesMPa: sTel.hasReadback ? sTel.role1MaxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       intactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
-      linearResidual: nTel.hasReadback ? nTel.linearResidual : 0
+      linearResidual: nTel.hasReadback ? nTel.linearResidual : 0,
+      mpmActiveParticles: hasMpmTel ? mTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mTel.moltenMassKg : 0,
+      mpmCoriumMassKg: hasMpmTel ? mTel.body3MoltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mTel.fracturedCount : 0,
+      mpmGantryFracturedCount: hasMpmTel ? mTel.body1FracturedCount : 0,
+      mpmCollarFracturedCount: hasMpmTel ? mTel.body2FracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mTel.maxTempK : 0,
+      mpmMaxDamage: hasMpmTel ? mTel.maxDamage : 0
     };
   }
 
@@ -430,7 +554,6 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       n += 1;
     };
     const mSteel = UNIFIED_MAT_IDS['316LN'];
-    const mSerp = UNIFIED_MAT_IDS.SerpentiniteSteel;
     const mGraph = UNIFIED_MAT_IDS.C_graphite;
     const mB4C = UNIFIED_MAT_IDS.B4C;
     const mConc = UNIFIED_MAT_IDS.Concrete;
@@ -440,7 +563,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
     const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const cT = Math.max(350, lastTel.coreTempK || 560);
-    const tiltRad = elenaTiltRad;
+    const tiltRad = elenaTiltZRad;
     const qElena = [0, 0, Math.sin(tiltRad * 0.5), Math.cos(tiltRad * 0.5)];
 
     // 1. Annular Concrete Biological Shield Vault Floor ("OR" Scheme, y in [-4.67, -3.63], open r < 2.38 m central bore
@@ -454,16 +577,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     // Recessed sub-reactor steel USP drive caisson strictly flush between vault deck (-4.67) and pit pad (-7.10), cutaway-locked!
     push(0, -5.885, 0, 2.36, 1.215, 2.36, mSteel, 340, 0, 2, [0, 0, 0, 1], 1.0);
     push(0, -7.34, 0, 2.65, 0.24, 2.65, mConc, 315, 0, 2);
-    push(0, 3.40, 0, 5.65, 0.28, 5.65, mConc, 330, 0, 5, [0, 0, 0, 1], 1.0);
 
-    // 2. Authentic Chernobyl "Elena" 1,967-tonne Upper Biological Shield + Unified Coaxial Channel Lattice!
-    push(0, elenaY, 0, 5.25, 0.42, 5.25, mSerp, Math.max(340, cT * 0.58), 0, 2, qElena);
-    push(0, elenaY + 0.04, 0, 5.42, 0.48, 5.42, mSteel, 350, 0, 5, qElena);
-
-    // 3. ONE Shared Coaxial RBMK Channel Lattice (pitch = 1.24 m, r <= 4.35 m):
-    //    - Every Elena cap, graphite column, top B4C + 1986 graphite-displacer rod, and bottom USP rod
-    //      shares the EXACT same (rx, rz) channel axis!
-    //    - Vertical rod travel matches GPU neutronics y in [-3.5, +3.5] m 1:1 with ZERO coaxial overlap!
+    // 2. Elena 1,967-tonne shield, concrete upper vault collar, & yellow overhead gantry crane girders
+    //    are rendered 100% directly from live GPU MLS-MPM continuum buffers (ZERO duplicate rigid ghost meshes!).
+    //    Only the iconic colored RBMK channel cap markers track Elena's live GPU body-0 COM & eigenvector tilt!
     const latticePitch = 1.24;
     const ctE = Math.cos(tiltRad);
     const stE = Math.sin(tiltRad);
@@ -487,10 +604,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         else if (isTopControl) capMat = mRed;
         else if (isBottomUsp) capMat = mYellow;
 
-        // Elena channel cap coaxial with (rx, rz), rotating cleanly with Elena blowoff tilt!
-        const capX = rx * ctE - 0.48 * stE;
-        const capY = elenaY + rx * stE + 0.48 * ctE;
-        push(capX, capY, rz, 0.46, 0.08, 0.46, capMat, 350, 0, 0, qElena);
+        // Elena channel cap marker sits flush atop Elena's 2-layer MPM surface (+0.74 m), slaved to live GPU body-0 COM & tilt!
+        const capOff = 0.74;
+        const capX = elenaComX + rx * ctE - capOff * stE;
+        const capY = elenaComY + rx * stE + capOff * ctE;
+        push(capX, capY, elenaComZ + rz, 0.40, 0.06, 0.40, capMat, 350, 0, 0, qElena);
 
         if (isTopControl) {
           // Top-entry B4C control rod passing coaxially through its Elena drive channel into core [-3.5, +3.5] m
@@ -502,8 +620,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
           // Bottom-entry shortened USP absorber rod rising coaxially from sub-reactor drive pit into lower core
           push(rx, rodGeom.uspCenterY, rz, 0.090, rodGeom.uspHalfH, 0.090, mYellow, 385, 0, 2);
         } else {
-          // Coaxial graphite moderator & fuel-channel column spanning [-3.40, +3.40] m (zero rod overlap!)
-          push(rx, 0.0, rz, 0.25, 3.40, 0.25, mGraph, cT * 0.90, 0, 0);
+          // Outer-ring graphite moderator columns (r > 3.7 m); inner core columns are live melting GPU MLS-MPM!
+          if (Math.hypot(rx, rz) > 3.7) {
+            push(rx, 0.0, rz, 0.25, 3.40, 0.25, mGraph, cT * 0.90, 0, 0);
+          }
         }
       }
     }
@@ -520,12 +640,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       push(sx * 0.72, -2.65, 0, 1.85, 0.26, 0.26, mSteel, 480, 0, 3);
     }
 
-    // 5. Overhead Reactor Hall Gantry Crane Bridge (y = 8.95 m — physical inelastic impact girder for Elena!)
-    push(0, 8.95, -1.6, 7.6, 0.34, 0.34, mYellow, 315, 0, 0);
-    push(0, 8.95, 1.6, 7.6, 0.34, 0.34, mYellow, 315, 0, 0);
-    push(-7.35, 8.95, 0, 0.42, 0.42, 2.1, mSteel, 315, 0, 0);
-    push(7.35, 8.95, 0, 0.42, 0.42, 2.1, mSteel, 315, 0, 0);
-    push(2.8, 8.55, 0, 0.85, 0.32, 1.45, mRed, 320, 0, 0);
+    // 5. Fixed Crane Runway Wall End-Trucks (supporting the live fracturing GPU MLS-MPM gantry girders!)
+    push(-7.25, 9.15, 0, 0.45, 0.58, 2.25, mSteel, 315, 0, 0);
+    push(7.25, 9.15, 0, 0.45, 0.58, 2.25, mSteel, 315, 0, 0);
 
     // 6. K-1000 Steam Turbine-Generator Assembly spinning live at GPU-coupled `turbineRpm`!
     const qTurb = [Math.sin(turbineAngleRad * 0.5), 0, 0, Math.cos(turbineAngleRad * 0.5)];
@@ -538,6 +655,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   }
 
   async function step({ dtMacroS = 0.06, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(0.15, Number(dtMacroS) || 0.06));
     if (scramActive) {
       scramElapsedS += dt;
@@ -575,61 +693,46 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       port1RightMassRateKgM3S: rightMakeup,
       feedTempK: hxSinkT
     });
+
+    // Live GPU FSI breach -> underside plenum blast acceleration on 1,967-tonne MLS-MPM Elena shield!
+    // Strictly 0 m/s^2 when upper vault cap is intact; once breached, pressurized core steam accelerates
+    // MPM Elena into the overhead MPM yellow gantry girders & red trolley (ZERO kinematic bounce hacks!)
+    const prevS = shellOp.getTelemetry();
+    const prevF = fvmOp.getTelemetry();
+    const capBreachM2 = prevS.hasReadback ? (prevS.upwardBreachAreaM2 || 0) : 0;
+    const elenaPlenumAreaM2 = Math.PI * 4.60 * 4.60;
+    // Choked-orifice sub-lid plenum expansion discharge factor (~0.50) from core rupture into 66 m^2 vault plenum
+    const effPlenumAreaM2 = capBreachM2 > 0.0
+      ? 0.50 * elenaPlenumAreaM2 * (1.0 - Math.exp(-capBreachM2 / 1.5))
+      : 0.0;
+    const breachForceN = effPlenumAreaM2 * Math.max(0, (prevF.hasReadback ? prevF.maxPressurePa : 101325) - 101325.0);
+    const plenumAccelY = breachForceN / 1967000.0;
+    mpmOp.setParams({
+      plenumAccelY,
+      decayHeatWM3: capBreached ? 9.5e6 : 0.0
+    });
+
     const res = await lawGraph.executeStep(dt, { readTelemetry });
+    if (disposed) return lastTel;
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
+    const mTel = res.telemetry[mpmOp.id] || mpmOp.getTelemetry();
 
-    if (readTelemetry) {
+    if (readTelemetry && !disposed) {
       await refreshSkalaFromGpuAsync();
     }
+    if (disposed) return lastTel;
 
-    // Real Newton-Euler 1,967 t Elena upper biological shield ballistics driven strictly by GPU upper-cap steam breach!
-    // Open-orifice jet pressure attenuates geometrically as Elena lifts off the core rim (r_eff ~ 1.8 m),
-    // asymmetric jet torque pitches Elena askew, and inelastic collision with the overhead gantry crane (y = 8.4 m)
-    // and shattered concrete vault collar leaves Elena permanently wedged askew (never snapping back to 0 deg!).
-    const elenaMassKg = 1967000.0;
-    const elenaInertiaKgM2 = 0.25 * elenaMassKg * 5.25 * 5.25;
-    const elenaPlenumAreaM2 = Math.PI * 4.60 * 4.60; // Underside vault plenum area beneath the 1,967 t shield (66.48 m^2)
-    const elenaLiftM = Math.max(0, elenaY - 3.75);
-    const jetAtten = 1.0 / (1.0 + (elenaLiftM / 1.5) * (elenaLiftM / 1.5));
-    const capBreachM2 = sTel.hasReadback ? (sTel.upwardBreachAreaM2 || 0) : 0;
-    // Physical plenum pressurization: intact cap (capBreachM2 == 0) yields EXACT 0 N;
-    // once upper cap ruptures, high-pressure core steam floods the underside plenum beneath Elena!
-    const effPlenumAreaM2 = capBreachM2 > 0.0
-      ? elenaPlenumAreaM2 * (1.0 - Math.exp(-capBreachM2 / 1.5))
-      : 0.0;
-    const breachForceN = effPlenumAreaM2 * Math.max(0, (fTel.hasReadback ? fTel.maxPressurePa : 101325) - 101325.0) * jetAtten;
-    const netElenaF = breachForceN - elenaMassKg * 9.81;
-    const calcCollarFloorY = (tilt, blown) => (
-      blown ? (3.75 + 5.25 * Math.sin(tilt) * Math.min(1.0, Math.cos(tilt) * 1.15)) : 3.75
-    );
-    const curFloorY = calcCollarFloorY(elenaTiltRad, elenaBlownOff);
-    if (elenaY > curFloorY + 1e-4 || netElenaF > 0 || elenaBlownOff) {
-      elenaVy += (netElenaF / elenaMassKg) * dt;
-      elenaY = elenaY + elenaVy * dt;
-      if (elenaY > 3.80 || elenaBlownOff) {
-        // Asymmetric off-center rupture jet torque (1.15 m lever arm on 5.25 m disk) + aerodynamic angular damping
-        const torqueNm = breachForceN * 1.15 * Math.cos(elenaTiltRad) - elenaInertiaKgM2 * 0.35 * elenaOmega;
-        elenaOmega += (torqueNm / elenaInertiaKgM2) * dt;
-        elenaTiltRad = Math.max(0.0, Math.min(1.18, elenaTiltRad + elenaOmega * dt));
-      }
-      if (elenaY > 4.20) {
+    // Derive Elena COM, lift height, eigenvector tilt angle & blowoff latch 100% from live GPU MLS-MPM body-0 reduction!
+    if (mTel.hasReadback && mTel.body0MassKg > 1000.0) {
+      elenaComX = mTel.body0Com[0];
+      elenaComY = mTel.body0Com[1];
+      elenaComZ = mTel.body0Com[2];
+      elenaTiltZRad = mTel.body0TiltZRad;
+      elenaTiltRad = mTel.body0TiltRad;
+      if ((elenaComY - mpmPacked.body0InitComY) > 0.45) {
         elenaBlownOff = true;
-      }
-      if (elenaY > 8.4) {
-        elenaY = 8.4;
-        elenaVy = -Math.abs(elenaVy) * 0.25;
-        elenaOmega += 0.35;
-      }
-      const nextFloorY = calcCollarFloorY(elenaTiltRad, elenaBlownOff);
-      if (elenaY <= nextFloorY) {
-        elenaY = nextFloorY;
-        elenaVy = 0;
-        if (elenaBlownOff) {
-          // Once wedged askew on the shattered concrete collar, friction stops rotation cleanly (never snaps back to 0!)
-          elenaOmega *= Math.max(0.0, 1.0 - 6.0 * dt);
-        }
       }
     }
 
@@ -637,7 +740,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     turbineRpm += (targetRpm - turbineRpm) * Math.min(1.0, dt * 0.25);
     turbineAngleRad = (turbineAngleRad + (turbineRpm / 60.0) * Math.PI * 2 * dt * 0.04) % (Math.PI * 2);
 
-    lastTel = buildTel(nTel, fTel, sTel);
+    lastTel = buildTel(nTel, fTel, sTel, mTel);
     return lastTel;
   }
 
@@ -650,19 +753,26 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     step,
     triggerAz5Scram() {
       scramActive = true;
-      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
     },
     setParams(patch = {}) {
-      if (Number.isFinite(patch.coolantFlowFrac) && !Number.isFinite(patch.leftPumpFlowFrac) && !Number.isFinite(patch.rightPumpFlowFrac)) {
-        params.leftPumpFlowFrac = patch.coolantFlowFrac;
-        params.rightPumpFlowFrac = patch.coolantFlowFrac;
+      if (!patch || typeof patch !== 'object') return;
+      const cleanPatch = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) cleanPatch[k] = v;
       }
-      Object.assign(params, patch);
-      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry());
+      Object.assign(params, cleanPatch);
+      if (Number.isFinite(cleanPatch.coolantFlowFrac) && !Number.isFinite(cleanPatch.leftPumpFlowFrac) && !Number.isFinite(cleanPatch.rightPumpFlowFrac)) {
+        params.leftPumpFlowFrac = cleanPatch.coolantFlowFrac;
+        params.rightPumpFlowFrac = cleanPatch.coolantFlowFrac;
+      }
+      lastTel = buildTel(nucOp.getTelemetry(), fvmOp.getTelemetry(), shellOp.getTelemetry(), mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       try { skalaNReadBuf.destroy(); } catch {}
       try { skalaFReadBuf.destroy(); } catch {}
       lawGraph.dispose();

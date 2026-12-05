@@ -23,6 +23,12 @@ import {
   compileUnifiedShellAssembly,
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
+import {
+  MPM_FLAGS,
+  seedMpmRingBody,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
 import {
   UNIFIED_TRACER_BYTES,
@@ -191,6 +197,35 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     tracerInit[o + 7] = 0.0; // mirror bounce count
   }
 
+  // 3b. Live GPU MLS-MPM Tungsten Lower Divertor Monoblock Armor Ring (body 0, W, EXT_HEAT_FLUX)
+  //     seated cleanly atop the divertorSpec structural cassette (2 vertical layers: lower backing pinned
+  //     until melt_f >= 0.55, upper plasma-facing armor free to melt & drip at 3,695 K!) + 256 spare slots
+  //     for role-0 316LN vacuum vessel ruptures (spawnRoleMask: 1 -> zero duplicate role-1 W spawning!).
+  const divY = -a0 * kappa * 0.92;
+  const armorH = Math.max(0.24, a0 * 0.16);
+  const armorCenterY = divY + a0 * 0.24 * 0.55 + 0.5 * armorH;
+  const armorSpacing = Math.min(Math.max(0.24, a0 * 0.20), armorH * 0.45);
+  const wArmorPts = seedMpmRingBody({
+    centerM: [0, armorCenterY, 0],
+    innerRM: Math.max(0.5, R0 - a0 * 0.22),
+    outerRM: R0 + a0 * 0.22,
+    heightM: armorH,
+    spacingM: armorSpacing,
+    matId: 'W',
+    bodyId: 0,
+    tempK: 1150.0,
+    flagsFn: (_x, _y, _z, _r, ly) => (
+      ly < 0.0
+        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+        : (MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+    ),
+    radiusScale: 0.60
+  });
+  const mpmPacked = packMpmBodies(wArmorPts, { spareCapacity: 256 });
+  // Expand MPM active domain cleanly beyond the 1.1*dx B-spline guard so both W divertor armor and ruptured outboard role-0 vessel triangles stay unclamped across ITER / SPARC / D-He3!
+  const mpmHalfR = halfR * 1.14;
+  const mpmHalfY = halfY * 1.15;
+
   const world = createSpatialWorldGpu(device, {
     label: 'tokamak-unified',
     gridDims: [nx, ny, nz],
@@ -199,9 +234,16 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     ambientTempK: 420.0,
     enableSolid: true,
     enableEm: true,
+    enableMpm: true,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
     emCellsInit: emInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [18, 14, 18],
+    mpmDomainMinM: [-mpmHalfR, -mpmHalfY, -mpmHalfR],
+    mpmDomainMaxM: [mpmHalfR, mpmHalfY, mpmHalfR],
     tracerCount
   });
   device.queue.writeBuffer(world.tracerBuf, 0, tracerInit);
@@ -250,18 +292,38 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     forceScaleQ: 1.0,
     substeps: 16
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [shellOp.id],
+    substeps: 12,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: -a0 * kappa * 1.24,
+    muFriction: 0.45,
+    velDragS1: 0.15,
+    ambientTempK: 420.0,
+    extHeatFluxWM2: 4.5e6,
+    extHeatThickM: 0.025,
+    coolHWM2K: 9500.0,
+    coolSinkTempK: 480.0,
+    spawnRoleMask: 1, // Only role-0 316LN vessel ruptures spawn spare MPM debris (role-1 W is already live MPM!)
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(mhdOp);
   lawGraph.registerOperator(shellOp);
+  lawGraph.registerOperator(mpmOp);
 
-  let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
+  let disposed = false;
+  let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), null, mpmOp.getTelemetry());
 
   function currentLiveFieldT(sc) {
     const scFac = iNom > 1 ? Math.abs(sc.currents[0]) / iNom : (params.quenchCoil0 ? 0.0 : 1.0);
     return params.toroidalFieldB0T * scFac;
   }
 
-  function buildTel(mTel, sTel, scOverride = null) {
-    const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback);
+  function buildTel(mTel, sTel, scOverride = null, mpmTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mpmTel?.hasReadback);
+    const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const sc = scOverride || mTel.scCircuitState || scCircuit.getState();
     const bLive = currentLiveFieldT(sc);
     const q95 = params.plasmaCurrentMA > 0.05
@@ -296,7 +358,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       trappedBananaFrac: mTel.hasReadback ? mTel.trappedBananaFrac : 0,
       alphaOrbitSubsampled: Boolean(mTel.alphaOrbitSubsampled),
       tungstenImpurityFrac: mTel.hasReadback ? mTel.meanNwFrac : 0,
-      divertorTempK: sTel.hasReadback ? sTel.role1MaxTempK : 0,
+      divertorTempK: hasGpu ? Math.max(sTel.role1MaxTempK, mpmTel.maxTempK) : 0,
       vesselVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       breachAreaM2: sTel.hasReadback ? sTel.breachAreaM2 : 0,
       intactFrac: sTel.hasReadback ? sTel.intactFrac : 1.0,
@@ -306,7 +368,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       eddyCurrentKA: (sc.currents[nCoils] || 0) * 1e-3,
       scQuenched: Boolean(params.quenchCoil0) || (sc.quenchFracs[0] || 0) > 0.05,
       scQuenchFrac: Math.max(sc.quenchFracs[0] || 0, params.quenchCoil0 ? 0.15 : 0),
-      scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6
+      scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6,
+      mpmActiveParticles: hasMpmTel ? mpmTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mpmTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mpmTel.moltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mpmTel.fracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mpmTel.maxTempK : 0,
+      mpmDivertorInitY: mpmPacked.body0InitComY,
+      mpmDivertorComY: hasMpmTel ? mpmTel.body0Com[1] : 0
     };
   }
 
@@ -396,9 +465,10 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
   let sampleInFlight = false;
   let lastSample = new Float32Array(0);
   async function readParticleSample(maxCount = 512) {
-    if (!world.tracerBuf || world.tracerCount <= 0) return new Float32Array(0);
+    if (disposed || !world.tracerBuf || world.tracerCount <= 0) return lastSample;
     if (sampleInFlight) return lastSample;
     sampleInFlight = true;
+    let buf = null;
     try {
       const count = Math.max(1, Math.min(world.tracerCount, Math.trunc(Number(maxCount) || 512)));
       const bytes = count * UNIFIED_TRACER_BYTES;
@@ -411,20 +481,30 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         });
         sampleStagingCap = bytes;
       }
+      buf = sampleStagingBuf;
+      if (disposed || !buf || buf.mapState !== 'unmapped') return lastSample;
       const enc = device.createCommandEncoder();
-      enc.copyBufferToBuffer(world.tracerBuf, 0, sampleStagingBuf, 0, bytes);
+      enc.copyBufferToBuffer(world.tracerBuf, 0, buf, 0, bytes);
       device.queue.submit([enc.finish()]);
-      await sampleStagingBuf.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(sampleStagingBuf.getMappedRange(0, bytes).slice(0));
-      sampleStagingBuf.unmap();
+      await buf.mapAsync(GPUMapMode.READ);
+      if (disposed) {
+        try { if (buf.mapState === 'mapped') buf.unmap(); } catch {}
+        return lastSample;
+      }
+      const out = new Float32Array(buf.getMappedRange(0, bytes).slice(0));
+      buf.unmap();
       lastSample = out;
       return out;
+    } catch {
+      try { if (buf && buf.mapState === 'mapped') buf.unmap(); } catch {}
+      return lastSample;
     } finally {
       sampleInFlight = false;
     }
   }
 
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
     const scPrev = scCircuit.getState();
     const bLivePrev = currentLiveFieldT(scPrev);
@@ -484,6 +564,11 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       uniformHeatFluxWM2: solHeatFluxWM2,
       uniformPressurePa: vesselPressPa
     });
+    mpmOp.setParams({
+      extHeatFluxWM2: solHeatFluxWM2,
+      coolHWM2K: 9500.0,
+      coolSinkTempK: 480.0
+    });
 
     const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;
     const cryoW = new Float64Array(nCoils + 1).fill(params.cryoCoolPowerFrac * 18000.0);
@@ -492,7 +577,12 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       readTelemetry,
       operatorParams: { [mhdOp.id]: { circuitOpts: { dumpSwitchOpen: dumpOpen, cryoCoolingW: cryoW } } }
     });
-    lastTel = buildTel(res.telemetry[mhdOp.id] || mhdOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry());
+    lastTel = buildTel(
+      res.telemetry[mhdOp.id] || mhdOp.getTelemetry(),
+      res.telemetry[shellOp.id] || shellOp.getTelemetry(),
+      null,
+      res.telemetry[mpmOp.id] || mpmOp.getTelemetry()
+    );
     return lastTel;
   }
 
@@ -507,7 +597,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       params.quenchCoil0 = true;
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], scQuenchInitK);
       scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     restoreCryo() {
       params.quenchCoil0 = false;
@@ -518,15 +608,20 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
         scCircuit.quenchFracs[k] = 0;
       }
       scCircuit.currents[nCoils] = 0;
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     setParams(patch = {}) {
-      Object.assign(params, patch);
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      if (!patch || typeof patch !== 'object') return;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) params[k] = v;
+      }
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       try { sampleStagingBuf?.destroy?.(); } catch {}
       sampleStagingBuf = null;
       lawGraph.dispose();

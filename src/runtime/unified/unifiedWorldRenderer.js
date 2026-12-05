@@ -21,6 +21,7 @@ import {
   UNIFIED_NEUTRON_ABI_WGSL,
   UNIFIED_BEAM_ABI_WGSL,
   UNIFIED_TRACER_ABI_WGSL,
+  UNIFIED_MPM_ABI_WGSL,
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
@@ -438,6 +439,137 @@ fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(
   if (in.rstate.z > 0.01) {
     col += vec3<f32>(0.10, 0.45, 0.95) * in.rstate.z;
   }
+  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
+}
+`;
+
+// ---- Shader 2b: Direct-Buffer GPU MLS-MPM Elastoplastic / Fracturing / Melting Continuum PBR Pass ----
+// Strictly 3 storage buffers (materials, mpm_particles, mpm_meta — Apple Metal safe!)
+const UNIFIED_MPM_RENDER_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_MPM_ABI_WGSL}
+
+struct RenderUniforms {
+  vp: mat4x4<f32>,
+  inv_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  cutaway: vec4<f32>,
+  env0: vec4<f32>,
+  env1: vec4<f32>,
+  env2: vec4<f32>,
+  extra: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> ru: RenderUniforms;
+@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(2) var<storage, read> mpm_particles: array<UnifiedMpmParticle>;
+@group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
+
+struct MpmVsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) world_n: vec3<f32>,
+  @location(2) @interpolate(flat) mat_flags: vec2<u32>,
+  @location(3) mstate: vec4<f32>, // x=temp_k, y=melt_frac, z=damage, w=eq_plastic
+};
+
+@vertex
+fn vs_mpm(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) iid: u32
+) -> MpmVsOut {
+  var out: MpmVsOut;
+  let max_i = max(1u, arrayLength(&mpm_particles)) - 1u;
+  let idx = min(iid, max_i);
+  let p = mpm_particles[idx];
+  if (p.pos_m.w <= 0.0) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.world_pos = vec3<f32>(0.0);
+    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
+    out.mat_flags = vec2<u32>(0u, 0u);
+    out.mstate = vec4<f32>(300.0, 0.0, 0.0, 0.0);
+    return out;
+  }
+  let mt = mpm_meta[min(idx, max(1u, arrayLength(&mpm_meta)) - 1u)];
+  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
+  let dmg = clamp(p.c1_dm.w, 0.0, 1.0);
+  let rad = max(0.015, p.f2_r.w) * mix(1.0, 1.14, melt_f);
+  let wp = p.pos_m.xyz + local_pos * rad;
+  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
+  out.world_pos = wp;
+  out.world_n = normalize(local_n);
+  out.mat_flags = vec2<u32>(min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u), mt.flags);
+  out.mstate = vec4<f32>(p.c2_t.w, melt_f, dmg, p.f1_ep.w);
+  return out;
+}
+
+fn mpm_stress_colormap(u_in: f32) -> vec3<f32> {
+  let u = clamp(u_in, 0.0, 1.2);
+  let c0 = vec3<f32>(0.08, 0.25, 0.65);
+  let c1 = vec3<f32>(0.10, 0.72, 0.52);
+  let c2 = vec3<f32>(0.95, 0.78, 0.12);
+  let c3 = vec3<f32>(0.96, 0.14, 0.08);
+  if (u < 0.35) { return mix(c0, c1, u / 0.35); }
+  if (u < 0.75) { return mix(c1, c2, (u - 0.35) / 0.40); }
+  return mix(c2, c3, clamp((u - 0.75) / 0.35, 0.0, 1.0));
+}
+
+@fragment
+fn fs_mpm(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+  if ((in.mat_flags.y & 16u) != 0u) {
+    let cut_mode = u32(round(ru.cutaway.x));
+    if (cut_mode == 1u) {
+      let ang = atan2(in.world_pos.z - ru.extra.y, in.world_pos.x - ru.extra.x);
+      let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
+      if (ang_pos > ru.cutaway.y) { discard; }
+    } else if (cut_mode == 2u) {
+      if (in.world_pos.z > ru.cutaway.y) { discard; }
+    }
+  }
+
+  let mat = materials[in.mat_flags.x];
+  let n_raw = normalize(in.world_n);
+  let n = select(-n_raw, n_raw, is_front);
+  let v = normalize(ru.cam_pos.xyz - in.world_pos);
+  let li = ru.cutaway.w;
+  let melt_f = in.mstate.y;
+  let dmg = in.mstate.z;
+
+  var albedo = mat.pbr0.xyz;
+  var f0 = mat.pbr1.xyz;
+  var metallic = mat.pbr0.w;
+  var roughness = clamp(mat.pbr1.w, 0.08, 0.92);
+
+  if (ru.cutaway.z > 0.5) {
+    let heat_or_dmg = max(max(dmg, clamp(in.mstate.w * 4.5, 0.0, 1.1)), melt_f * 1.15);
+    albedo = mix(albedo, mpm_stress_colormap(heat_or_dmg), 0.85);
+    f0 = mix(f0, vec3<f32>(0.04), 0.85);
+    metallic = 0.25;
+    roughness = 0.35;
+  } else {
+    if (dmg > 0.05) {
+      // Torn / fractured concrete & sheared steel darkens & roughens physically
+      albedo *= mix(1.0, 0.58, dmg);
+      roughness = clamp(roughness + dmg * 0.42, 0.12, 0.96);
+    }
+    if (melt_f > 0.02) {
+      // Liquid melt transitions to smooth specular molten pool/droplet surface without overriding Gate 1-2 metallicity!
+      roughness = mix(roughness, 0.09, melt_f);
+    }
+  }
+
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
+          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
+          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
+          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
+
+  // Exact Kirchhoff-Planck blackbody incandescence at live GPU particle temperature (ZERO fake boost!)
+  col += ulg_planck_emission_lin(in.mstate.x);
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
 }
 `;
@@ -960,6 +1092,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const normMod = device.createShaderModule({ label: 'unified-shell-normals', code: UNIFIED_SHELL_NORMALS_WGSL });
   const shellMod = device.createShaderModule({ label: 'unified-shell-render', code: UNIFIED_SHELL_RENDER_WGSL });
   const rigidMod = device.createShaderModule({ label: 'unified-rigid-render', code: UNIFIED_RIGID_RENDER_WGSL });
+  const mpmMod = device.createShaderModule({ label: 'unified-mpm-render', code: UNIFIED_MPM_RENDER_WGSL });
   const volMod = device.createShaderModule({ label: 'unified-vol-render', code: UNIFIED_VOLUME_RENDER_WGSL });
   const beamMod = device.createShaderModule({ label: 'unified-beam-render', code: UNIFIED_BEAM_RENDER_WGSL });
 
@@ -995,6 +1128,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     makeVertBuf('unified-rigid-sphere', buildUnitSphereVertexData(24, 14)),
     makeVertBuf('unified-rigid-wheel', buildSpokedWheelZVertexData(14))
   ];
+  const mpmSphereMesh = makeVertBuf('unified-mpm-sphere', buildUnitSphereVertexData(12, 8));
 
   const rigidInstBuf = device.createBuffer({
     label: 'unified-rigid-instances',
@@ -1037,6 +1171,14 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const mpmBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
   const volBgl = device.createBindGroupLayout({
@@ -1087,6 +1229,25 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       }]
     },
     fragment: { module: rigidMod, entryPoint: 'fs_rigid', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil
+  });
+
+  const mpmPipe = device.createRenderPipeline({
+    label: 'unified-mpm-pipe',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [mpmBgl] }),
+    vertex: {
+      module: mpmMod,
+      entryPoint: 'vs_mpm',
+      buffers: [{
+        arrayStride: 24,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }
+        ]
+      }]
+    },
+    fragment: { module: mpmMod, entryPoint: 'fs_mpm', targets: [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil
   });
@@ -1194,6 +1355,15 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
             { binding: 2, resource: { buffer: rigidInstBuf } }
           ]
         })),
+        mpm: device.createBindGroup({
+          layout: mpmBgl,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: world.materialBuf } },
+            { binding: 2, resource: { buffer: world.mpmParticlesBuf } },
+            { binding: 3, resource: { buffer: world.mpmMetaBuf } }
+          ]
+        }),
         beam: device.createBindGroup({
           layout: beamBgl,
           entries: [
@@ -1333,6 +1503,13 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       pass.draw(world.solidElemCount * 3);
     }
 
+    if (world.hasMpm && world.mpmCapacity > 0) {
+      pass.setPipeline(mpmPipe);
+      pass.setBindGroup(0, bgs.mpm);
+      pass.setVertexBuffer(0, mpmSphereMesh.buf);
+      pass.draw(mpmSphereMesh.count, world.mpmCapacity);
+    }
+
     if (nRigids > 0) {
       pass.setPipeline(rigidPipe);
       for (let p = 0; p < rigidPassCount; p += 1) {
@@ -1382,7 +1559,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       }
       ownedNormBufs.clear();
       normBufQueue.length = 0;
-      for (const b of [normParamsBuf, rigidInstBuf, ...uniformPassBufs, ...rigidMeshes.map((m) => m.buf)]) {
+      for (const b of [normParamsBuf, rigidInstBuf, mpmSphereMesh.buf, ...uniformPassBufs, ...rigidMeshes.map((m) => m.buf)]) {
         try { b.destroy(); } catch {}
       }
     }

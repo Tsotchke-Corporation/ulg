@@ -23,6 +23,9 @@ import {
   UNIFIED_NEUTRON_CELL_BYTES,
   UNIFIED_BEAM_PARTICLE_BYTES,
   UNIFIED_TRACER_BYTES,
+  UNIFIED_MPM_PARTICLE_BYTES,
+  UNIFIED_MPM_META_BYTES,
+  UNIFIED_MPM_GRID_NODE_BYTES,
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
@@ -49,6 +52,7 @@ export function createSpatialWorldGpu(device, {
   enableEm = false,
   enableNeutrons = false,
   enableBeam = false,
+  enableMpm = false,
   enableFftN = 0, // Power of 2 (e.g., 16 or 32) if periodic 3D FFT solver is needed
   solidNodesInit = null, // Float32Array (N * 16)
   solidElemsInit = null, // ArrayBuffer (E * 80)
@@ -56,6 +60,12 @@ export function createSpatialWorldGpu(device, {
   emCellsInit = null,    // Float32Array (nx*ny*nz * 12)
   neutronCellsInit = null, // Float32Array (nx*ny*nz * 16)
   beamParticlesInit = null, // Float32Array (B * 12)
+  mpmParticlesInit = null, // Float32Array (M * 32)
+  mpmMetaInit = null,      // Uint32Array (M * 4)
+  mpmCapacity = 0,         // Total MPM capacity (>= initCount, extra slots = spare pool for shell rupture/melt)
+  mpmGridDims = null,      // Optional [mnx, mny, mnz] for MPM Eulerian transfer grid
+  mpmDomainMinM = null,    // Optional [x, y, z] min for MPM grid (defaults to domainMinM)
+  mpmDomainMaxM = null,    // Optional [x, y, z] max for MPM grid (defaults to domainMaxM)
   tracerCount = 0
 } = {}) {
   if (!device || typeof device.createBuffer !== 'function') {
@@ -229,6 +239,65 @@ export function createSpatialWorldGpu(device, {
     Math.max(UNIFIED_TRACER_BYTES, safeTracerCount * UNIFIED_TRACER_BYTES)
   );
 
+  // 8b. Unified GPU MLS-MPM Elastoplastic / Fracturing / Stefan-Melting Continuum Buffers
+  const maxMpmParticlesByLimit = Math.max(1, Math.floor(maxBind / UNIFIED_MPM_PARTICLE_BYTES));
+  const rawMpmInitCount = mpmParticlesInit ? Math.floor(mpmParticlesInit.byteLength / UNIFIED_MPM_PARTICLE_BYTES) : 0;
+  const safeMpmCap = Math.min(maxMpmParticlesByLimit, Math.max(rawMpmInitCount, Math.max(0, Math.trunc(Number(mpmCapacity) || 0))));
+  const mpmInitCount = Math.min(safeMpmCap, rawMpmInitCount);
+  const hasMpm = Boolean((enableMpm || mpmInitCount > 0) && safeMpmCap > 0);
+  const mpmNx = Math.max(4, Math.trunc(Number(mpmGridDims?.[0]) || Math.max(12, nx)));
+  const mpmNy = Math.max(4, Math.trunc(Number(mpmGridDims?.[1]) || Math.max(12, ny)));
+  const mpmNz = Math.max(4, Math.trunc(Number(mpmGridDims?.[2]) || Math.max(12, nz)));
+  const mpmGridNodeCount = mpmNx * mpmNy * mpmNz;
+  if (hasMpm && mpmGridNodeCount * UNIFIED_MPM_GRID_NODE_BYTES > maxBind) {
+    throw new RangeError(`SpatialWorld MPM grid (${mpmNx}x${mpmNy}x${mpmNz}) exceeds maxStorageBufferBindingSize (${maxBind})`);
+  }
+  const mpmMin = [
+    Number.isFinite(mpmDomainMinM?.[0]) ? mpmDomainMinM[0] : minM[0],
+    Number.isFinite(mpmDomainMinM?.[1]) ? mpmDomainMinM[1] : minM[1],
+    Number.isFinite(mpmDomainMinM?.[2]) ? mpmDomainMinM[2] : minM[2]
+  ];
+  const mpmMax = [
+    Number.isFinite(mpmDomainMaxM?.[0]) ? mpmDomainMaxM[0] : maxM[0],
+    Number.isFinite(mpmDomainMaxM?.[1]) ? mpmDomainMaxM[1] : maxM[1],
+    Number.isFinite(mpmDomainMaxM?.[2]) ? mpmDomainMaxM[2] : maxM[2]
+  ];
+  const mpmDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / Math.max(1, mpmNx - 1));
+  const mpmDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / Math.max(1, mpmNy - 1));
+  const mpmDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / Math.max(1, mpmNz - 1));
+  const mpmParticlesBuf = allocStorage(
+    'mpm-particles',
+    hasMpm ? (safeMpmCap * UNIFIED_MPM_PARTICLE_BYTES) : UNIFIED_MPM_PARTICLE_BYTES
+  );
+  const mpmMetaBuf = allocStorage(
+    'mpm-meta',
+    hasMpm ? (safeMpmCap * UNIFIED_MPM_META_BYTES) : UNIFIED_MPM_META_BYTES
+  );
+  const mpmGridBuf = allocStorage(
+    'mpm-grid',
+    hasMpm ? (mpmGridNodeCount * UNIFIED_MPM_GRID_NODE_BYTES) : UNIFIED_MPM_GRID_NODE_BYTES
+  );
+  const mpmHeaderBuf = allocStorage('mpm-header', 16);
+  const mpmSpawnStateBuf = allocStorage('mpm-spawn-state', Math.max(16, Math.max(1, solidElemCount) * 4));
+  if (hasMpm) {
+    const hdrInit = new Uint32Array([mpmInitCount >>> 0, safeMpmCap >>> 0, 0, 0]);
+    device.queue.writeBuffer(mpmHeaderBuf, 0, hdrInit);
+    if (mpmParticlesInit && mpmInitCount > 0) {
+      const pBytes = Math.min(mpmParticlesInit.byteLength, mpmInitCount * UNIFIED_MPM_PARTICLE_BYTES);
+      const pView = ArrayBuffer.isView(mpmParticlesInit)
+        ? new Uint8Array(mpmParticlesInit.buffer, mpmParticlesInit.byteOffset, pBytes)
+        : new Uint8Array(mpmParticlesInit, 0, pBytes);
+      device.queue.writeBuffer(mpmParticlesBuf, 0, pView);
+    }
+    if (mpmMetaInit && mpmInitCount > 0) {
+      const mBytes = Math.min(mpmMetaInit.byteLength, mpmInitCount * UNIFIED_MPM_META_BYTES);
+      const mView = ArrayBuffer.isView(mpmMetaInit)
+        ? new Uint8Array(mpmMetaInit.buffer, mpmMetaInit.byteOffset, mBytes)
+        : new Uint8Array(mpmMetaInit, 0, mBytes);
+      device.queue.writeBuffer(mpmMetaBuf, 0, mView);
+    }
+  }
+
   // 9. Optional Canonical Gate-0 3D FFT Workspace
   const fftWorkspace = (enableFftN && (enableFftN & (enableFftN - 1)) === 0 && enableFftN >= 4)
     ? createFft3dWorkspaceWebGpu(device, enableFftN, { label: `${label}-fft3d` })
@@ -247,7 +316,8 @@ export function createSpatialWorldGpu(device, {
     solidNodesBuf, solidElemsBuf, solidAdjElemsBuf,
     emBufA, emBufB,
     neutronBufA, neutronBufB,
-    beamBuf, tracerBuf
+    beamBuf, tracerBuf,
+    mpmParticlesBuf, mpmMetaBuf, mpmGridBuf, mpmHeaderBuf, mpmSpawnStateBuf
   ];
 
   return {
@@ -274,9 +344,18 @@ export function createSpatialWorldGpu(device, {
     hasEm,
     hasNeutrons,
     hasBeam,
+    hasMpm,
     solidNodeCount,
     solidElemCount,
     beamParticleCount,
+    mpmInitCount,
+    mpmCapacity: hasMpm ? safeMpmCap : 0,
+    mpmGrid: Object.freeze({
+      nx: mpmNx, ny: mpmNy, nz: mpmNz, nodeCount: mpmGridNodeCount,
+      domainMinM: Object.freeze([...mpmMin]),
+      domainMaxM: Object.freeze([...mpmMax]),
+      dx: mpmDx, dy: mpmDy, dz: mpmDz
+    }),
     tracerCount: safeTracerCount,
     fftWorkspace,
 
@@ -312,6 +391,11 @@ export function createSpatialWorldGpu(device, {
 
     get beamBuf() { return beamBuf; },
     get tracerBuf() { return tracerBuf; },
+    get mpmParticlesBuf() { return mpmParticlesBuf; },
+    get mpmMetaBuf() { return mpmMetaBuf; },
+    get mpmGridBuf() { return mpmGridBuf; },
+    get mpmHeaderBuf() { return mpmHeaderBuf; },
+    get mpmSpawnStateBuf() { return mpmSpawnStateBuf; },
 
     get simTimeS() { return simTimeS; },
     get stepIndex() { return stepIndex; },

@@ -255,12 +255,23 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       const dr = u * ct - v * st;
       const dy = u * st + v * ct;
       const r = R0 + dr;
+      // Exact 3D helical tangent vector along twisted island-divertor baffle curve
+      const drDphi = -0.5 * Np * v * ct;
+      const dyDphi = 0.5 * Np * v * (-st);
+      const tx = drDphi * cp - r * sp;
+      const ty = dyDphi;
+      const tz = drDphi * sp + r * cp;
+      const tLen = Math.hypot(tx, ty, tz) || 1.0;
       wBafflePts.push({
         pos: [r * cp, dy, r * sp],
         vel: [0, 0, 0],
         vol0: baffleVol,
         massKg: wRow.rho0 * baffleVol,
         radiusVis: baffleVisR,
+        halfExt: [0.5 * arcStep * 1.04, 0.5 * baffleThick, 0.5 * baffleWidth],
+        shapeKind: 0,
+        orient: [tx / tLen, ty / tLen, tz / tLen, 0.0],
+        bondPitchM: Math.max(arcStep, baffleWidth),
         tempK: 680.0,
         matId: 'W',
         bodyId: 0,
@@ -289,6 +300,9 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     emCellsInit: emInit,
     mpmParticlesInit: mpmPacked.particlesInit,
     mpmMetaInit: mpmPacked.metaInit,
+    mpmGeomInit: mpmPacked.geomInit,
+    mpmBondsInit: mpmPacked.bondsInit,
+    mpmBondCount: mpmPacked.bondCount,
     mpmCapacity: mpmPacked.capacity,
     mpmGridDims: [18, 12, 18],
     mpmDomainMinM: [-mpmHalfR, -mpmHalfY, -mpmHalfR],

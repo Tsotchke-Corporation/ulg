@@ -319,3 +319,92 @@ test('Day/Night Cycle & Dark-Side Landing Fidelity: Earth dark-side, sunset/sunr
   assert.ok(eyeDark0.primarySunElevDeg < -50 && eyeDark12h.primarySunElevDeg < -50,
     `Star-locked eyeball dark side must stay in perpetual night (${eyeDark0.primarySunElevDeg}, ${eyeDark12h.primarySunElevDeg})`);
 });
+
+test('Hot Arid Polar Frost Regression & Nyquist Anti-Aliased Surface Snow Specular Glint', () => {
+  // 1. Scorching 445 K arid world (e.g. Ceti-320 b, dry color1 + atm > 0.12) at 78 deg polar latitude
+  //    must enter the dry-arid branch (isOcean === false) and NEVER condense a polar frost cap!
+  const hotAridBody = {
+    id: 'ceti-320-b',
+    name: 'Ceti-320 b (Arid World)',
+    type: 'rocky',
+    tempK: 445,
+    gravityMS2: 8.18,
+    radiusKm: 6100,
+    massEarth: 0.92,
+    pressureAtm: 0.004,
+    atm: 0.25,
+    color0: [0.68, 0.44, 0.28],
+    color1: [0.50, 0.22, 0.14],
+    hasOcean: false
+  };
+  const polarNormal = [0.2079, 0.9781, 0.0]; // ~78 deg N
+  const site = sampleOrbitalBodySurfaceAtNormal(polarNormal, hotAridBody, 3.14, [1, 0, 0]);
+  assert.equal(site.isOcean, false, 'Dry arid body must exercise the dry-land branch (not ocean branch)');
+  assert.equal(site.isPolarIce, false, '445 K arid world at 78 deg latitude must NOT form polar ice/frost');
+  assert.ok(!/Polar Frost Cap/i.test(site.biomeLabel || ''), `445 K arid world must NOT be labeled Polar Frost Cap (got ${site.biomeLabel})`);
+  // Same body cooled to 220 K MUST form genuine dry polar frost (mutation proof that dry-polar branch is active!)
+  const coldAridSite = sampleOrbitalBodySurfaceAtNormal(polarNormal, { ...hotAridBody, tempK: 220 }, 3.14, [1, 0, 0]);
+  assert.equal(coldAridSite.isOcean, false);
+  assert.equal(coldAridSite.isPolarIce, true, 'Cold 220 K arid world with atm > 0.12 must condense dry polar frost');
+  assert.match(coldAridSite.biomeLabel, /Polar Frost Cap/i);
+
+  // Explicit hasOcean: false must override blue-ish color1 fallback cleanly!
+  const explicitNoOcean = sampleOrbitalBodySurfaceAtNormal(polarNormal, { ...hotAridBody, color1: [0.1, 0.25, 0.55], hasOcean: false }, 3.14, [1, 0, 0]);
+  assert.equal(explicitNoOcean.isOcean, false, 'Explicit hasOcean: false must stay non-oceanic');
+  assert.equal(explicitNoOcean.isPolarIce, false);
+
+  const env = deriveSurfaceEnvironmentState(hotAridBody, { landingSite: site });
+  const hotCatalog = [{ id: 'star', massSolar: 0.9, aAu: 0 }, { ...hotAridBody, parent: 0, aAu: 0.45 }];
+  const hotEngine = makeMockSolarEngine(hotCatalog, { 0: [0, 0, 0], 1: [0.45, 0, 0] });
+  const hotSky = buildLiveSurfaceCelestialSky({ solarEngine: hotEngine, catalog: hotCatalog, focusIdx: 1, env, surfaceSimSec: 0, landingSite: site });
+  assert.ok(hotSky.climate.snowlineM > 400, `445 K arid world sky.climate.snowlineM must stay well above 120 m terrain peaks (got ${hotSky.climate.snowlineM})`);
+  const surfGpuSrc = readFileSync(new URL('../src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js', import.meta.url), 'utf8');
+  assert.match(surfGpuSrc, /hasActualPolarIce/, 'planetarySurfaceVehiclesGpu must gate polar ice elevation on freezing temperature');
+
+  // 1b. null / "" / 0 tempK, temp, or solventMeltTempK must NEVER coerce to 0 K on dry-arid OR ocean worlds!
+  const earthSpec = REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'earth');
+  for (const badVal of [null, '', '   ', 0]) {
+    const dryBadTempK = sampleOrbitalBodySurfaceAtNormal(polarNormal, { ...hotAridBody, tempK: badVal, temp: 445, solventMeltTempK: badVal }, 3.14, [1, 0, 0]);
+    assert.equal(dryBadTempK.isOcean, false);
+    assert.equal(dryBadTempK.isPolarIce, false, `Dry arid tempK=${JSON.stringify(badVal)} with temp=445 must NOT coerce to 0 K`);
+    const dryBadBoth = sampleOrbitalBodySurfaceAtNormal(polarNormal, { ...hotAridBody, tempK: badVal, temp: badVal, solventMeltTempK: badVal }, 3.14, [1, 0, 0]);
+    assert.equal(dryBadBoth.isPolarIce, true, `Dry arid missing temp defaults to 288 K <= 295.15 K (tempK/temp=${JSON.stringify(badVal)})`);
+    const oceanBadMelt = sampleOrbitalBodySurfaceAtNormal(polarNormal, { ...earthSpec, solventMeltTempK: badVal }, 3.14, [1, 0, 0]);
+    assert.equal(oceanBadMelt.isPolarIce, true, `Earth solventMeltTempK=${JSON.stringify(badVal)} must default to 273.15 K (never 0 K)`);
+  }
+
+  // 1c. buildLiveSurfaceCelestialSky must NOT coerce omitted altitudeKm (null) or landingSite.solarLonOffsetRad (null) to 0!
+  const jupIdx = REAL_SOLAR_SYSTEM_CATALOG.findIndex((b) => b.id === 'jupiter');
+  const jupSpec = REAL_SOLAR_SYSTEM_CATALOG[jupIdx];
+  const jupEnv = deriveSurfaceEnvironmentState(jupSpec);
+  const jupEngine = makeMockSolarEngine(REAL_SOLAR_SYSTEM_CATALOG, { 0: [0, 0, 0], [jupIdx]: [5.2, 0, 0] });
+  const jupOmittedAlt = buildLiveSurfaceCelestialSky({ solarEngine: jupEngine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: jupIdx, env: jupEnv, surfaceSimSec: 0 });
+  const jup35KmAlt = buildLiveSurfaceCelestialSky({ solarEngine: jupEngine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: jupIdx, env: jupEnv, surfaceSimSec: 0, altitudeKm: 35.0 });
+  const jup0KmAlt = buildLiveSurfaceCelestialSky({ solarEngine: jupEngine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: jupIdx, env: jupEnv, surfaceSimSec: 0, altitudeKm: 0.0 });
+  assert.ok(Math.abs(jupOmittedAlt.gasGiantSkyTransmittance - jup35KmAlt.gasGiantSkyTransmittance) < 1e-6,
+    `Omitted gas-giant altitudeKm must use 35 km default (${jupOmittedAlt.gasGiantSkyTransmittance} vs ${jup35KmAlt.gasGiantSkyTransmittance})`);
+  assert.ok(jupOmittedAlt.gasGiantSkyTransmittance > jup0KmAlt.gasGiantSkyTransmittance * 1.5,
+    `Omitted gas-giant altitudeKm must NOT coerce null to 0 km (${jupOmittedAlt.gasGiantSkyTransmittance} vs ${jup0KmAlt.gasGiantSkyTransmittance})`);
+
+  const earthIdx = REAL_SOLAR_SYSTEM_CATALOG.findIndex((b) => b.id === 'earth');
+  const earthEnv = deriveSurfaceEnvironmentState(earthSpec);
+  const earthEngine = makeMockSolarEngine(REAL_SOLAR_SYSTEM_CATALOG, { 0: [0, 0, 0], [earthIdx]: [1.0, 0, 0] });
+  const noLightSite = sampleOrbitalBodySurfaceAtNormal([1, 0, 0], earthSpec, 0, null);
+  assert.equal(noLightSite.solarLonOffsetRad, null);
+  const skyNullOffset = buildLiveSurfaceCelestialSky({ solarEngine: earthEngine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 0, landingSite: noLightSite });
+  const skyZeroOffset = buildLiveSurfaceCelestialSky({ solarEngine: earthEngine, catalog: REAL_SOLAR_SYSTEM_CATALOG, focusIdx: earthIdx, env: earthEnv, surfaceSimSec: 0, landingSite: { ...noLightSite, solarLonOffsetRad: 0 } });
+  assert.ok(Math.abs(skyNullOffset.climate.localHour - skyZeroOffset.climate.localHour) > 1.0,
+    `landingSite.solarLonOffsetRad === null must use defaultSolarOffset (-0.52), not coerce to 0 (${skyNullOffset.climate.localHour} vs ${skyZeroOffset.climate.localHour})`);
+
+  // 2. Cold Mars polar latitude (~210 K) CAN still condense polar frost genuinely from temperature!
+  const marsSpec = REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'mars');
+  assert.ok(marsSpec);
+  const marsPole = sampleOrbitalBodySurfaceAtNormal(polarNormal, marsSpec, 3.14, [1, 0, 0]);
+  assert.equal(marsPole.isPolarIce, true, 'Cold Mars (~210 K) polar latitude should preserve genuine polar frost cap');
+
+  // 3. SURFACE_MESH_WGSL must bandlimit rock grain & snow_sparkle via fwidth + sunlit specular alignment (zero dark-hill TV static!)
+  const rendSrc = readFileSync(new URL('../src/demos/ulgUniversesRenderer.js', import.meta.url), 'utf8');
+  assert.match(rendSrc, /let\s+footprint_m\s*=\s*length\(fwidth\(in\.world_pos\.xz\)\)/, 'SURFACE_MESH_WGSL must compute screen-space Nyquist footprint_m');
+  assert.match(rendSrc, /let\s+sparkle_aa\s*=.*footprint_m.*smoothstep\(4\.0,\s*22\.0,\s*dist\)/, 'snow_sparkle must be Nyquist & near-field bandlimited');
+  assert.match(rendSrc, /let\s+spec_glint\s*=\s*ndl\s*\*\s*pow\(/, 'snow_sparkle must be gated by sunlit specular reflection (0 in shadows)');
+});

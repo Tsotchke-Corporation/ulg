@@ -498,6 +498,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let raw_h = in.surf_info.z;
 
   // Rotated tri-scale analytical C2 micro-normal relief + stratigraphic cliff banding on natural terrain!
+  // Screen-space Nyquist footprint filter prevents single-pixel high-frequency grain/snow static aliasing!
+  let footprint_m = length(fwidth(in.world_pos.xz));
   var base_col = in.albedo;
   if (tag < 3.5 && (tag < 1.5 || tag > 2.5)) {
     let p_xz = in.world_pos.xz;
@@ -506,17 +508,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n1 = surf_noise_d(p_xz * 0.32);
     let n2 = surf_noise_d(rot1 * 1.15 + vec2<f32>(11.3, -7.1));
     let n3 = surf_noise_d(rot2 * 3.40 - vec2<f32>(5.7, 13.4));
+    let aa_n2 = 1.0 - smoothstep(0.22, 0.75, footprint_m);
+    let aa_n3 = 1.0 - smoothstep(0.08, 0.28, footprint_m);
     // Transform rotated analytical gradients back into world XZ frame
-    let d2_x = n2.y * 0.80 + n2.z * 0.60;
-    let d2_z = -n2.y * 0.60 + n2.z * 0.80;
-    let d3_x = n3.y * 0.36 - n3.z * 0.93;
-    let d3_z = n3.y * 0.93 + n3.z * 0.36;
+    let d2_x = (n2.y * 0.80 + n2.z * 0.60) * aa_n2;
+    let d2_z = (-n2.y * 0.60 + n2.z * 0.80) * aa_n2;
+    let d3_x = (n3.y * 0.36 - n3.z * 0.93) * aa_n3;
+    let d3_z = (n3.y * 0.93 + n3.z * 0.36) * aa_n3;
     let bump_fade = 1.0 - smoothstep(14.0, 78.0, dist);
     let bump_s = select(0.14, 0.08, tag > 0.5 && tag < 1.5) * bump_fade;
     let gx = n1.y * 0.55 + d2_x * 0.32 + d3_x * 0.13;
     let gz = n1.z * 0.55 + d2_z * 0.32 + d3_z * 0.13;
     n = normalize(n - vec3<f32>(gx * bump_s, 0.0, gz * bump_s));
-    let grain = 0.87 + 0.14 * n1.x + 0.09 * n2.x + 0.05 * n3.x;
+    let grain = 0.87 + 0.14 * n1.x + 0.09 * mix(0.5, n2.x, aa_n2) + 0.05 * mix(0.5, n3.x, aa_n3);
     // Geological sedimentary / basaltic strata bands on steeper canyon/crater walls
     let slope_w = smoothstep(0.12, 0.44, 1.0 - n.y);
     let strata = 0.90 + 0.16 * sin(raw_h * 3.4 + n1.x * 2.6);
@@ -603,7 +607,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let rough_t = select(select(0.78, clamp(cam.surf_pbr.y, 0.16, 0.94), has_spbr), 0.34, is_ice_snow);
     let ior_t = select(select(1.52, cam.surf_pbr.w, has_spbr && cam.surf_pbr.w > 1.01), 1.31, is_ice_snow);
     let f0_t = mix(vec3<f32>(ulg_dielectric_f0(ior_t)), clamp(base_lin * 1.15, vec3<f32>(0.22), vec3<f32>(0.96)), met_t);
-    let snow_sparkle = select(0.0, smoothstep(0.88, 0.98, surf_noise(in.world_pos.xz * 7.5 + v.xz * 1.4)) * 0.42 * sun_day, is_ice_snow);
+    // Physically Nyquist-filtered sunlit crystalline snow micro-glint:
+    // strictly zero in shadows (ndl * specular alignment), zero on dark rock/basalt, and strictly bandlimited
+    // by screen-space footprint_m & near-field distance so distant hills NEVER alias into staticy snow speckles!
+    let sparkle_aa = (1.0 - smoothstep(0.04, 0.18, footprint_m)) * (1.0 - smoothstep(4.0, 22.0, dist));
+    let snow_albedo_w = smoothstep(0.42, 0.72, dot(in.albedo, vec3<f32>(0.3333)));
+    let spec_glint = ndl * pow(max(0.0, dot(n, half_v)), 24.0);
+    let snow_sparkle = select(
+      0.0,
+      smoothstep(0.84, 0.97, surf_noise(in.world_pos.xz * 6.0 + v.xz * 1.2)) * 0.30 * sun_day * sparkle_aa * spec_glint * snow_albedo_w,
+      is_ice_snow
+    );
     lit = ulg_pbr_direct(n, v, sun_dir, base_lin, f0_t, met_t, rough_t, sun_rad)
       + ulg_pbr_env_hemi(n, v, base_lin, f0_t, met_t, rough_t, env_zen, env_hor, env_gnd)
       + base_lin * (amb_sky * amb_gain * 0.35 + vec3<f32>(0.12, 0.84, 0.52) * night_pool)

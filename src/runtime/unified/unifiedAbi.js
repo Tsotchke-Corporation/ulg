@@ -38,6 +38,18 @@ export const UNIFIED_MPM_PARTICLE_BYTES = 128; // 8 x vec4<f32>
 export const UNIFIED_MPM_META_U32S = 4;
 export const UNIFIED_MPM_META_BYTES = 16; // 1 x vec4<u32>
 
+export const UNIFIED_MPM_GEOM_FLOATS = 8;
+export const UNIFIED_MPM_GEOM_BYTES = 32; // 2 x vec4<f32> (half_ext_kind, orient_rmid)
+
+export const UNIFIED_MPM_BOND_WORDS = 8;
+export const UNIFIED_MPM_BOND_BYTES = 32; // vec4<u32> (a, b, flags, packed deg_a|deg_b<<16) + vec4<f32> (L0, area, plastic, dmg)
+
+export const UNIFIED_MPM_XPBD_ACCUM_WORDS = 8;
+export const UNIFIED_MPM_XPBD_ACCUM_BYTES = 32; // 8 x atomic<u32> per particle
+
+export const UNIFIED_MPM_MELT_VOXEL_WORDS = 4;
+export const UNIFIED_MPM_MELT_VOXEL_BYTES = 16; // 4 x atomic<u32> (phi, phi*T, max_mat_packed, cutaway)
+
 export const UNIFIED_MPM_GRID_NODE_WORDS = 8;
 export const UNIFIED_MPM_GRID_NODE_BYTES = 32; // 8 x atomic<u32> (IEEE-754 f32 CAS words + u32 flags)
 
@@ -141,6 +153,16 @@ struct UnifiedMpmMeta {
   body_id: u32,         // logical body ID (0=primary structural body, 1..3=assemblies, 4+=ruptured shell debris)
   flags: u32,           // bit0=pinned, bit1=plenum_lift_receiver, bit2=fission_heated, bit3=ext_heat_flux_receiver, bit4=honor_cutaway
   source_elem_idx: u32, // 0xffffffffu for pre-seeded continuum bodies, else source UnifiedShellElem index
+};
+
+struct UnifiedMpmCellGeom {
+  half_ext: vec4<f32>,  // xyz = rest local half-extents (box: hx,hy,hz; cyl_wedge: dr/2,dy/2,dth/2; col: r,hy,r), w = shape_kind (0=box, 1=cyl_wedge, 2=cyl_col)
+  orient: vec4<f32>,    // xyz = rest local radial/u unit axis, w = r_mid for cyl_wedge (else 0)
+};
+
+struct UnifiedMpmBond {
+  ij_flags: vec4<u32>,  // x = idx_a, y = idx_b, z = flags (bit0=intact, bit1=diagonal), w = (deg_a & 0xffff) | ((deg_b & 0xffff) << 16)
+  rest: vec4<f32>,      // x = rest_len_m, y = area_eff_m2, z = plastic_stretch_m, w = damage_01
 };
 `;
 

@@ -6498,18 +6498,18 @@ fn main(
   let velocity_before_wall = velocity;
   let node = field_node_position(field_index);
   let epsilon = max(1.0e-7, abs(params.grid_spacing_m) * 1.0e-6);
-  if (node.x <= params.grid_spacing_m + epsilon) {
+  if (node.x < params.grid_spacing_m - epsilon) {
     velocity.x = field_wall_corrected_normal_velocity(
       velocity.x,
       mass,
-      max(0.0, node.x - params.grid_spacing_m + epsilon)
+      max(0.0, node.x)
     );
   }
-  if (node.x >= params.box_x - params.grid_spacing_m - epsilon) {
+  if (node.x > params.box_x - params.grid_spacing_m + epsilon) {
     velocity.x = -field_wall_corrected_normal_velocity(
       -velocity.x,
       mass,
-      max(0.0, params.box_x - params.grid_spacing_m - node.x + epsilon)
+      max(0.0, params.box_x - node.x)
     );
   }
   if (node.y < params.grid_spacing_m - epsilon) {
@@ -6519,25 +6519,25 @@ fn main(
       max(0.0, node.y)
     );
   }
-  if (node.y >= params.box_y - params.grid_spacing_m - epsilon) {
+  if (node.y > params.box_y - params.grid_spacing_m + epsilon) {
     velocity.y = -field_wall_corrected_normal_velocity(
       -velocity.y,
       mass,
-      max(0.0, params.box_y - params.grid_spacing_m - node.y + epsilon)
+      max(0.0, params.box_y - node.y)
     );
   }
-  if (node.z <= params.grid_spacing_m + epsilon) {
+  if (node.z < params.grid_spacing_m - epsilon) {
     velocity.z = field_wall_corrected_normal_velocity(
       velocity.z,
       mass,
-      max(0.0, node.z - params.grid_spacing_m + epsilon)
+      max(0.0, node.z)
     );
   }
-  if (node.z >= params.box_z - params.grid_spacing_m - epsilon) {
+  if (node.z > params.box_z - params.grid_spacing_m + epsilon) {
     velocity.z = -field_wall_corrected_normal_velocity(
       -velocity.z,
       mass,
-      max(0.0, params.box_z - params.grid_spacing_m - node.z + epsilon)
+      max(0.0, params.box_z - node.z)
     );
   }
   velocity = field_clamp_velocity_to_speed(velocity, vmax);

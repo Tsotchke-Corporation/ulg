@@ -517,9 +517,9 @@ fn ip_project(node_row: vec4<f32>, v_in: vec3<f32>) -> vec3<f32> {
   let h = params.grid_spacing_m;
   let eps = max(1.0e-7, abs(h) * 1.0e-6);
   let pos = node_row.xyz;
-  if (pos.y < h - eps || pos.y >= params.box_y - h - eps) { v.y = 0.0; }
-  if (pos.x <= h + eps || pos.x >= params.box_x - h - eps) { v.x = 0.0; }
-  if (pos.z <= h + eps || pos.z >= params.box_z - h - eps) { v.z = 0.0; }
+  if (pos.y < h - eps || pos.y > params.box_y - h + eps) { v.y = 0.0; }
+  if (pos.x < h - eps || pos.x > params.box_x - h + eps) { v.x = 0.0; }
+  if (pos.z < h - eps || pos.z > params.box_z - h + eps) { v.z = 0.0; }
   return v;
 }
 

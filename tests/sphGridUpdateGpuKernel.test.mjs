@@ -590,7 +590,7 @@ test('CPU MLS-MPM CFL reference clamps diagonal and square-overflow velocities',
   assert.ok(hugeSpeed <= 4e19);
 });
 
-test('CPU MLS-MPM grid update leaves the first interior floor row free for liquid spreading', () => {
+test('CPU MLS-MPM grid update leaves first interior wall rows free and mirror-symmetric across all 6 faces', () => {
   const floorInterior = updateMlsMpmGridCpu({
     p2gGridProjection: manualP2gProjection({ momentum: [4, -4, 0], nodePosition: [2, 1, 2] }),
     dt: 0.1,
@@ -612,13 +612,57 @@ test('CPU MLS-MPM grid update leaves the first interior floor row free for liqui
     boxDimsM: [5, 5, 5],
     cflFactor: 10
   });
+  const upperGuard = updateMlsMpmGridCpu({
+    p2gGridProjection: manualP2gProjection({ momentum: [0, 4, 0], nodePosition: [2, 5, 2] }),
+    dt: 0.1,
+    gravityMPerS2: [0, 0, 0],
+    boxDimsM: [5, 5, 5],
+    cflFactor: 10
+  });
+  const leftInterior = updateMlsMpmGridCpu({
+    p2gGridProjection: manualP2gProjection({ momentum: [-4, 0, -4], nodePosition: [1, 2, 1] }),
+    dt: 0.1,
+    gravityMPerS2: [0, 0, 0],
+    boxDimsM: [5, 5, 5],
+    cflFactor: 10
+  });
+  const rightInterior = updateMlsMpmGridCpu({
+    p2gGridProjection: manualP2gProjection({ momentum: [4, 0, 4], nodePosition: [4, 2, 4] }),
+    dt: 0.1,
+    gravityMPerS2: [0, 0, 0],
+    boxDimsM: [5, 5, 5],
+    cflFactor: 10
+  });
+  const leftGuard = updateMlsMpmGridCpu({
+    p2gGridProjection: manualP2gProjection({ momentum: [-4, 0, -4], nodePosition: [0, 2, 0] }),
+    dt: 0.1,
+    gravityMPerS2: [0, 0, 0],
+    boxDimsM: [5, 5, 5],
+    cflFactor: 10
+  });
+  const rightGuard = updateMlsMpmGridCpu({
+    p2gGridProjection: manualP2gProjection({ momentum: [4, 0, 4], nodePosition: [5, 2, 5] }),
+    dt: 0.1,
+    gravityMPerS2: [0, 0, 0],
+    boxDimsM: [5, 5, 5],
+    cflFactor: 10
+  });
 
   nearlyEqual(floorInterior.updatedGridNodes[1], 2);
   nearlyEqual(floorInterior.updatedGridNodes[2], -2);
   nearlyEqual(floorGuard.updatedGridNodes[1], 0);
   nearlyEqual(floorGuard.updatedGridNodes[2], 0);
   nearlyEqual(floorGuard.updatedGridNodes[3], 0);
-  nearlyEqual(upperInterior.updatedGridNodes[2], 0);
+  nearlyEqual(upperInterior.updatedGridNodes[2], 2);
+  nearlyEqual(upperGuard.updatedGridNodes[2], 0);
+  nearlyEqual(leftInterior.updatedGridNodes[1], -2);
+  nearlyEqual(leftInterior.updatedGridNodes[3], -2);
+  nearlyEqual(rightInterior.updatedGridNodes[1], 2);
+  nearlyEqual(rightInterior.updatedGridNodes[3], 2);
+  nearlyEqual(leftGuard.updatedGridNodes[1], 0);
+  nearlyEqual(leftGuard.updatedGridNodes[3], 0);
+  nearlyEqual(rightGuard.updatedGridNodes[1], 0);
+  nearlyEqual(rightGuard.updatedGridNodes[3], 0);
 });
 
 // Notification-only WebGPU sentinels: no CPU reconstruction or numerical parity.

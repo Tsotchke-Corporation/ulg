@@ -1246,39 +1246,39 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
       // tunable liquid wall damping in G2P instead.
       velocity.y = wall_barrier_corrected_normal_velocity(velocity.y, mass, floor_gap_m);
     }
-    if (node_pos.x <= params.grid_spacing_m + boundary_epsilon_m && velocity.x < 0.0) {
+    if (node_pos.x < params.grid_spacing_m - boundary_epsilon_m && velocity.x < 0.0) {
       velocity.x = wall_barrier_corrected_normal_velocity(
         velocity.x,
         mass,
-        max(0.0, node_pos.x - params.grid_spacing_m + boundary_epsilon_m)
+        max(0.0, node_pos.x)
       );
     }
-    if (node_pos.x >= params.box_x - params.grid_spacing_m - boundary_epsilon_m && velocity.x > 0.0) {
+    if (node_pos.x > params.box_x - params.grid_spacing_m + boundary_epsilon_m && velocity.x > 0.0) {
       velocity.x = -wall_barrier_corrected_normal_velocity(
         -velocity.x,
         mass,
-        max(0.0, params.box_x - params.grid_spacing_m - node_pos.x + boundary_epsilon_m)
+        max(0.0, params.box_x - node_pos.x)
       );
     }
-    if (node_pos.y >= params.box_y - params.grid_spacing_m - boundary_epsilon_m && velocity.y > 0.0) {
+    if (node_pos.y > params.box_y - params.grid_spacing_m + boundary_epsilon_m && velocity.y > 0.0) {
       velocity.y = -wall_barrier_corrected_normal_velocity(
         -velocity.y,
         mass,
-        max(0.0, params.box_y - params.grid_spacing_m - node_pos.y + boundary_epsilon_m)
+        max(0.0, params.box_y - node_pos.y)
       );
     }
-    if (node_pos.z <= params.grid_spacing_m + boundary_epsilon_m && velocity.z < 0.0) {
+    if (node_pos.z < params.grid_spacing_m - boundary_epsilon_m && velocity.z < 0.0) {
       velocity.z = wall_barrier_corrected_normal_velocity(
         velocity.z,
         mass,
-        max(0.0, node_pos.z - params.grid_spacing_m + boundary_epsilon_m)
+        max(0.0, node_pos.z)
       );
     }
-    if (node_pos.z >= params.box_z - params.grid_spacing_m - boundary_epsilon_m && velocity.z > 0.0) {
+    if (node_pos.z > params.box_z - params.grid_spacing_m + boundary_epsilon_m && velocity.z > 0.0) {
       velocity.z = -wall_barrier_corrected_normal_velocity(
         -velocity.z,
         mass,
-        max(0.0, params.box_z - params.grid_spacing_m - node_pos.z + boundary_epsilon_m)
+        max(0.0, params.box_z - node_pos.z)
       );
     }
     velocity = grid_update_clamp_velocity_to_speed(velocity, vmax);

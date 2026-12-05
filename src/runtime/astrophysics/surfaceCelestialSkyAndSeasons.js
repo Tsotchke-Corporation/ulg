@@ -12,6 +12,12 @@
 import { AU_METERS } from './solarSystemNBodyGpu.js';
 import { appendStarVisuals } from './starlightAndExoticOptics.js';
 
+function finiteNumOrNull(v) {
+  if (v === null || v === undefined || typeof v === 'boolean') return null;
+  if (typeof v === 'string' && v.trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
 function norm3(v) {
   const l = Math.hypot(v[0], v[1], v[2]) || 1;
   return [v[0] / l, v[1] / l, v[2] / l];
@@ -140,7 +146,16 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
   let floraDensityScale = 1.0;
   let elev = 0.5;
   let detail = 0.5;
-  let hasOcean = !isGasGiant && (c1[2] > c1[0] + 0.14);
+  let hasOcean = !isGasGiant && (typeof bodySpec.hasOcean === 'boolean' ? bodySpec.hasOcean : (c1[2] > c1[0] + 0.14));
+  const rawTempK = finiteNumOrNull(bodySpec.tempK);
+  const rawTemp = finiteNumOrNull(bodySpec.temp);
+  const bodyTempK = (rawTempK !== null && rawTempK > 0)
+    ? rawTempK
+    : ((rawTemp !== null && rawTemp > 0) ? rawTemp : 288);
+  const rawMeltK = finiteNumOrNull(bodySpec.solventMeltTempK);
+  const tMeltK = (rawMeltK !== null && rawMeltK > 0) ? rawMeltK : 273.15;
+  const canCondenseOceanPolarIce = bodyTempK <= (tMeltK + 47.0);
+  const canCondenseDryPolarFrost = bodyTempK <= (tMeltK + 22.0);
 
   if (hasSph) {
     // 1-to-1 EXACT read from the live GPU 3D SPH spherical geology map rendered on screen!
@@ -158,7 +173,7 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
       ampScale = 1.15;
     } else if (hasOcean) {
       const polar = smoothstepJs(0.77, 0.91, Math.abs(n[1]) + elevSph * 0.08);
-      if (polar > 0.48) {
+      if (polar > 0.48 && canCondenseOceanPolarIce) {
         isPolarIce = true;
         biomeLabel = 'Polar Ice Cap & Glaciers (SPH)';
         tempOffsetK = -34;
@@ -194,7 +209,7 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
       }
     } else {
       const polar = smoothstepJs(0.84, 0.94, Math.abs(n[1]));
-      if (polar > 0.45 && (bodySpec.atm ?? 0) > 0.12) {
+      if (polar > 0.45 && (bodySpec.atm ?? 0) > 0.12 && canCondenseDryPolarFrost) {
         isPolarIce = true;
         biomeLabel = 'Polar Frost Cap (SPH)';
         tempOffsetK = -30;
@@ -250,7 +265,7 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
     tempOffsetK = bandPhase > 0.15 ? -10 : 14;
   } else if (hasOcean) {
     const polar = smoothstepJs(0.76, 0.90, Math.abs(n[1]) + (detail - 0.5) * 0.14);
-    if (polar > 0.48) {
+    if (polar > 0.48 && canCondenseOceanPolarIce) {
       isPolarIce = true;
       biomeLabel = 'Polar Ice Cap & Glaciers';
       tempOffsetK = -34;
@@ -293,7 +308,7 @@ export function sampleOrbitalBodySurfaceAtNormal(nHit, bodySpec = {}, seedFloat 
     }
   } else {
     const polar = smoothstepJs(0.84, 0.94, Math.abs(n[1]) + (detail - 0.5) * 0.08);
-    if (polar > 0.45 && (bodySpec.atm ?? 0) > 0.12) {
+    if (polar > 0.45 && (bodySpec.atm ?? 0) > 0.12 && canCondenseDryPolarFrost) {
       isPolarIce = true;
       biomeLabel = 'Polar Frost Cap';
       tempOffsetK = -30;
@@ -412,11 +427,10 @@ export function computeOrbitalSeasonalState({
   toStarUnit = [1, 0, 0]
 } = {}) {
   const isLocked = Boolean(bodySpec?.tidallyLocked);
-  const rawObl = bodySpec?.axialObliquityDeg;
-  const obliquityDeg = isLocked
-    ? 0.0
-    : (Number.isFinite(Number(rawObl)) ? Number(rawObl) : 23.44);
-  const spinLonDeg = Number.isFinite(Number(bodySpec?.spinAxisLonDeg)) ? Number(bodySpec.spinAxisLonDeg) : 90.0;
+  const rawObl = finiteNumOrNull(bodySpec?.axialObliquityDeg);
+  const obliquityDeg = isLocked ? 0.0 : (rawObl !== null ? rawObl : 23.44);
+  const rawSpinLon = finiteNumOrNull(bodySpec?.spinAxisLonDeg);
+  const spinLonDeg = rawSpinLon !== null ? rawSpinLon : 90.0;
   const deg = Math.PI / 180;
   const obl = obliquityDeg * deg;
   const lon = spinLonDeg * deg;
@@ -541,7 +555,8 @@ export function buildLiveSurfaceCelestialSky({
     450.0,
     Number(navRadiusM) || Number(env.tinyPlanetCurvatureRadiusM) || (focusSpec.isMinorBody ? 1100.0 : 2800.0)
   );
-  const baseLatDeg = Number.isFinite(Number(landingSite?.latDeg)) ? Number(landingSite.latDeg) : observerLatDeg;
+  const rawBaseLat = finiteNumOrNull(landingSite?.latDeg);
+  const baseLatDeg = rawBaseLat !== null ? rawBaseLat : observerLatDeg;
   const dLatDeg = -(posForNav[2] / effNavRadiusM) * (180 / Math.PI);
   const effLatDeg = Math.max(-85, Math.min(85, baseLatDeg + dLatDeg));
   const cosLatSafe = Math.max(0.25, Math.cos((effLatDeg * Math.PI) / 180));
@@ -564,9 +579,8 @@ export function buildLiveSurfaceCelestialSky({
   const sEqA = dot3(toStar0Unit, baseBasis0.eqA);
   const sEqB = dot3(toStar0Unit, baseBasis0.eqB);
   const defaultSolarOffset = isStarLocked ? 0.35 : -0.52;
-  const chosenSolarOffset = Number.isFinite(Number(landingSite?.solarLonOffsetRad))
-    ? Number(landingSite.solarLonOffsetRad)
-    : defaultSolarOffset;
+  const rawSolarOffset = finiteNumOrNull(landingSite?.solarLonOffsetRad);
+  const chosenSolarOffset = rawSolarOffset !== null ? rawSolarOffset : defaultSolarOffset;
   const lamSun = isStarLocked ? 0.0 : Math.atan2(sEqB, sEqA);
   const baseMeridOffset = lamSun + chosenSolarOffset;
   const spinAngleRad = isStarLocked
@@ -599,7 +613,8 @@ export function buildLiveSurfaceCelestialSky({
   const horizonDip = isGasGiantEnv
     ? -0.015
     : -Math.min(0.08, Math.max(0.012, Math.sqrt((2.0 * craftAltM) / bodyRadiusM)));
-  const effAltKm = Number.isFinite(Number(altitudeKm)) ? Number(altitudeKm) : (isGasGiantEnv ? 35.0 : 0.03);
+  const rawAltKm = finiteNumOrNull(altitudeKm);
+  const effAltKm = rawAltKm !== null ? rawAltKm : (isGasGiantEnv ? 35.0 : 0.03);
   const optDepthAtmo = Math.max(0, Math.min(1.0, Number(env.skyOpticalDepth) || 0));
   // Vertical column optical depth of overlying cloud decks in gas giants / thick super-dense atmospheres (Venus/Jupiter)
   const verticalCloudTau = isGasGiantEnv
@@ -754,7 +769,7 @@ export function buildLiveSurfaceCelestialSky({
     0.00035,
     Math.min(0.025, (Number(env.dryLapseKPerKm) || ((Number(env.gravityMS2) || 9.81) / 1.004)) / 1000.0)
   ) * 18.0; // scaled to 40-80 m mountain relief!
-  const snowlineM = Math.max(-12.0, Math.min(120.0, (seasonalTempK - tMeltK) / lapseKPerM + 5.0));
+  const snowlineM = Math.max(-12.0, Math.min(2000.0, (seasonalTempK - tMeltK) / lapseKPerM + 5.0));
   // Sea-ice freeze-thaw fraction (smooth freezing below T_melt; >= 0.72 freezes winter seas walkable/drivable!)
   const iceCoverFrac = env.hasLiquidOcean
     ? Math.max(0, Math.min(1, (tMeltK - seasonalTempK + 2.5) / 12.0))

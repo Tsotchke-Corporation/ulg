@@ -523,11 +523,13 @@ export function mountUlgExoWebTuiDesktop() {
   }
 
   // --- Full PeerCompute / @exotui 5-Pass Desktop Shader Stack ---
+  const crtScreenEl = document.getElementById('exo-crt-screen');
   let shaderStack = null;
   shaderStack = createUlgDesktopShaderStackController({
     presenterShader: presenterRef?.shader || null,
     overlayEl: shaderOverlayEl,
     workspaceEl: windowsLayer,
+    screenEl: crtScreenEl,
     onStateChange(snap) {
       const anyOn = snap.enabled.length > 0;
       const crtNow = snap.enabled.includes('crt') || snap.enabled.includes('scanlines');

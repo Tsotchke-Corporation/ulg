@@ -231,7 +231,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'AZ-5 · VOID +4.7β',
     summary: 'AZ-5 drives the graphite-tipped control rods down into the poisoned low-ORM core: graphite displacers enter the bottom water column FIRST → prompt-critical spike → violent GPU IAPWS-97 FVM steam flash → channel rupture blasts the 2,000-tonne "Elena" shield!',
     rodInsertionFrac: 0.06, uspInsertionFrac: 0.0, coolantPumpFlowFrac: 0.42, condenserTempK: 340.0,
-    initialPowerMW: 420.0, initialXenonNorm: 0.85, initialVoidFrac: 0.24, initialFuelTempK: 860.0,
+    initialPowerMW: 2400.0, initialXenonNorm: 0.40, initialVoidFrac: 0.12, initialFuelTempK: 860.0,
     autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: true, cutawayDeg: 235
   },
 

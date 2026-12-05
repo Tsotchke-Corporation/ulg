@@ -210,27 +210,44 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   const elenaPts = seedMpmDiskBody({
     centerM: [0, elenaInitY, 0], radiusM: 5.35, heightM: 1.24, spacingM: 0.60,
     matId: 'SerpentiniteSteel',
-    matIdFn: (_x, _y, _z, r) => (r > 4.45 ? '316LN' : 'SerpentiniteSteel'),
+    matIdFn: (x, _y, z, r, ly) => {
+      if (r > 4.45) return '316LN';
+      if (ly > 0.0) {
+        // Bake iconic RBMK-1000 colored channel-cap mosaic directly onto Elena's live GPU top-layer cells!
+        const ix = Math.round(x / 1.24);
+        const iz = Math.round(z / 1.24);
+        const absSum = Math.abs(ix) + Math.abs(iz);
+        const isTopCtrl = ((ix + iz) % 2 === 0) && (absSum <= 4);
+        const isBotUsp = (absSum === 1);
+        const isAz5 = isTopCtrl && (ix % 2 === 0) && (iz % 2 === 0);
+        const isLar = isTopCtrl && !isAz5 && (Math.abs(ix) >= 2 || Math.abs(iz) >= 2);
+        if (isAz5 || isBotUsp) return 'FeOOH_enamel';
+        if (isLar) return 'CoAl2O4_enamel';
+        if (isTopCtrl) return 'Fe2O3_enamel';
+        return '316LN';
+      }
+      return 'SerpentiniteSteel';
+    },
     bodyId: 0, tempK: 365.0, totalMassKg: 1967000.0,
     flagsFn: () => MPM_FLAGS.PLENUM_LIFT,
     radiusScale: 0.68
   });
   const girderNorthPts = seedMpmBoxBody({
-    minM: [-6.6, 8.35, -2.10], maxM: [6.6, 9.55, -1.10], spacingM: 0.54,
+    minM: [-6.6, 8.35, -2.10], maxM: [6.6, 9.65, -1.10], spacingM: 0.56,
     matId: 'FeOOH_enamel',
     bodyId: 1, tempK: 315.0,
-    flagsFn: (x) => (Math.abs(x) >= 4.7 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    flagsFn: (x) => (Math.abs(x) >= 4.4 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.64
   });
   const girderSouthPts = seedMpmBoxBody({
-    minM: [-6.6, 8.35, 1.10], maxM: [6.6, 9.55, 2.10], spacingM: 0.54,
+    minM: [-6.6, 8.35, 1.10], maxM: [6.6, 9.65, 2.10], spacingM: 0.56,
     matId: 'FeOOH_enamel',
     bodyId: 1, tempK: 315.0,
-    flagsFn: (x) => (Math.abs(x) >= 4.7 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    flagsFn: (x) => (Math.abs(x) >= 4.4 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.64
   });
   const trolleyPts = seedMpmBoxBody({
-    minM: [1.55, 9.55, -1.95], maxM: [3.45, 10.25, 1.95], spacingM: 0.52,
+    minM: [1.55, 9.72, -1.95], maxM: [3.45, 10.35, 1.95], spacingM: 0.56,
     matId: 'Fe2O3_enamel',
     bodyId: 1, tempK: 320.0,
     flagsFn: () => MPM_FLAGS.NONE,
@@ -286,6 +303,9 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     neutronCellsInit: neutronInit,
     mpmParticlesInit: mpmPacked.particlesInit,
     mpmMetaInit: mpmPacked.metaInit,
+    mpmGeomInit: mpmPacked.geomInit,
+    mpmBondsInit: mpmPacked.bondsInit,
+    mpmBondCount: mpmPacked.bondCount,
     mpmCapacity: mpmPacked.capacity,
     mpmGridDims: [20, 25, 20],
     mpmDomainMinM: [-7.8, -4.46, -7.8],
@@ -336,21 +356,26 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   });
   const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
     after: [fvmOp.id],
-    substeps: 44,
+    substeps: 22,
+    xpbdIters: 10,
     massRefKg: mpmPacked.meanMassKg,
     floorYM: -3.45,
+    obsCylCenterX: 0.0,
+    obsCylCenterZ: 0.0,
+    obsCylRMax: 4.95,
+    obsCylYMax: 2.60,
     muFriction: 0.55,
     velDragS1: 0.14,
     plenumY0M: elenaInitY,
-    plenumAttenLenM: 1.15,
-    plenumAsymX: 0.24,
+    plenumAttenLenM: 1.25,
+    plenumAsymX: 0.30,
     plenumCenterX: 0.0,
     plenumCenterZ: 0.0,
     plenumRMax: 5.45,
     ambientTempK: 315.0,
-    nucHeatScale: 2.35,
+    nucHeatScale: 8.5,
     decayHeatWM3: 0.0,
-    fluidCoolHWM3K: 6.5e4,
+    fluidCoolHWM3K: 2.4e5,
     body0InitProlate: mpmPacked.body0InitProlate,
     body0ProlateXY: mpmPacked.body0ProlateXY,
     body0ProlateZY: mpmPacked.body0ProlateZY
@@ -466,10 +491,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
   let scramActive = false;
   let scramElapsedS = 0;
-  let elenaComX = 0.0;
   let elenaComY = mpmPacked.body0InitComY;
-  let elenaComZ = 0.0;
-  let elenaTiltZRad = 0.0;
   let elenaTiltRad = 0.0;
   let elenaBlownOff = false;
   let turbineRpm = 3000.0;
@@ -557,14 +579,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const mGraph = UNIFIED_MAT_IDS.C_graphite;
     const mB4C = UNIFIED_MAT_IDS.B4C;
     const mConc = UNIFIED_MAT_IDS.Concrete;
-    const mRed = UNIFIED_MAT_IDS.Fe2O3_enamel;
     const mYellow = UNIFIED_MAT_IDS.FeOOH_enamel;
     const mBlue = UNIFIED_MAT_IDS.CoAl2O4_enamel;
     const mBrass = UNIFIED_MAT_IDS.Cu70Zn30;
     const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const cT = Math.max(350, lastTel.coreTempK || 560);
-    const tiltRad = elenaTiltZRad;
-    const qElena = [0, 0, Math.sin(tiltRad * 0.5), Math.cos(tiltRad * 0.5)];
 
     // 1. Annular Concrete Biological Shield Vault Floor ("OR" Scheme, y in [-4.67, -3.63], open r < 2.38 m central bore
     //    so all 4 bottom USP rods at r = 1.24 m clear with > 1.0 m margin — ZERO concrete punch-through!),
@@ -578,12 +597,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     push(0, -5.885, 0, 2.36, 1.215, 2.36, mSteel, 340, 0, 2, [0, 0, 0, 1], 1.0);
     push(0, -7.34, 0, 2.65, 0.24, 2.65, mConc, 315, 0, 2);
 
-    // 2. Elena 1,967-tonne shield, concrete upper vault collar, & yellow overhead gantry crane girders
-    //    are rendered 100% directly from live GPU MLS-MPM continuum buffers (ZERO duplicate rigid ghost meshes!).
-    //    Only the iconic colored RBMK channel cap markers track Elena's live GPU body-0 COM & eigenvector tilt!
+    // 2. Elena 1,967-tonne shield (with top colored channel-cap mosaic baked directly into its GPU cells),
+    //    concrete upper vault collar, & yellow overhead gantry crane girders are rendered 100% directly from
+    //    live GPU MLS-MPM/XPBD continuum buffers (ZERO duplicate floating rigid caps or ghost rod clipping!).
     const latticePitch = 1.24;
-    const ctE = Math.cos(tiltRad);
-    const stE = Math.sin(tiltRad);
     const rodGeom = computeRbmkRodVerticalGeometry(params.controlRodInsertionFrac, params.uspInsertionFrac);
 
     for (let ix = -3; ix <= 3; ix += 1) {
@@ -595,26 +612,22 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         const absSum = Math.abs(ix) + Math.abs(iz);
         const isTopControl = ((ix + iz) % 2 === 0) && (absSum <= 4);
         const isBottomUsp = (absSum === 1); // 4 symmetric inner-ring bottom USP channels: (+-1,0), (0,+-1)
-        const isAz5 = isTopControl && (ix % 2 === 0) && (iz % 2 === 0);
-        const isLar = isTopControl && !isAz5 && (Math.abs(ix) >= 2 || Math.abs(iz) >= 2);
-
-        let capMat = mSteel;
-        if (isAz5) capMat = mYellow;
-        else if (isLar) capMat = mBlue;
-        else if (isTopControl) capMat = mRed;
-        else if (isBottomUsp) capMat = mYellow;
-
-        // Elena channel cap marker sits flush atop Elena's 2-layer MPM surface (+0.74 m), slaved to live GPU body-0 COM & tilt!
-        const capOff = 0.74;
-        const capX = elenaComX + rx * ctE - capOff * stE;
-        const capY = elenaComY + rx * stE + capOff * ctE;
-        push(capX, capY, elenaComZ + rz, 0.40, 0.06, 0.40, capMat, 350, 0, 0, qElena);
 
         if (isTopControl) {
-          // Top-entry B4C control rod passing coaxially through its Elena drive channel into core [-3.5, +3.5] m
-          push(rx, rodGeom.b4cCenterY, rz, 0.095, rodGeom.b4cHalfH, 0.095, mB4C, 390, 0, 2);
+          // Clip top-entry B4C control rod strictly inside core cavity y <= 3.45 m (below Elena's upper shear plane -> ZERO static poles piercing flying/tilted Elena!)
+          const b4cVisTopY = Math.min(rodGeom.b4cTopY, 3.45);
+          const b4cVisBotY = Math.max(-3.50, rodGeom.b4cBottomY);
+          const b4cVisH = b4cVisTopY - b4cVisBotY;
+          if (b4cVisH > 0.06) {
+            push(rx, 0.5 * (b4cVisBotY + b4cVisTopY), rz, 0.095, 0.5 * b4cVisH, 0.095, mB4C, 390, 0, 2);
+          }
           if (params.scramDesign === '1986-graphite-tip' && rodGeom.dispVisible) {
-            push(rx, rodGeom.dispCenterY, rz, 0.090, rodGeom.dispHalfH, 0.090, mGraph, 470, 0, 2);
+            const dispVisTopY = Math.min(rodGeom.dispTopY, 3.45);
+            const dispVisBotY = Math.max(-3.50, rodGeom.dispBotY);
+            const dispVisH = dispVisTopY - dispVisBotY;
+            if (dispVisH > 0.04) {
+              push(rx, 0.5 * (dispVisBotY + dispVisTopY), rz, 0.090, 0.5 * dispVisH, 0.090, mGraph, 470, 0, 2);
+            }
           }
         } else if (isBottomUsp) {
           // Bottom-entry shortened USP absorber rod rising coaxially from sub-reactor drive pit into lower core
@@ -672,15 +685,29 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     // Feedwater-heated RBMK inlet (~270 C = 543 K at 310 K turbine condenser) balances 3,200 MWth / 486 m^3 at 70 bar!
     const hxSinkT = Math.max(525.0, Math.min(565.0, 543.0 + (params.condenserTempK - 310.0) * 0.12));
 
+    // Live GPU core-disassembly feedback: strictly 0 when core & cap are intact; rises continuously as upper vault
+    // ruptures, Elena lifts off, and GPU MPM UO2/Zr fuel melts into corium — shutting down prompt-critical excursions physically!
+    const prevS = shellOp.getTelemetry();
+    const prevF = fvmOp.getTelemetry();
+    const prevM = mpmOp.getTelemetry();
+    const capBreachM2 = prevS.hasReadback ? (prevS.upwardBreachAreaM2 || 0) : 0;
+    const liveElenaLiftM = Math.max(0, elenaComY - mpmPacked.body0InitComY);
+    const liveCoriumKg = prevM.hasReadback ? (prevM.body3MoltenMassKg || 0) : 0;
+    const breachDisasm = Math.min(0.45, capBreachM2 * 0.08);
+    const liftDisasm = Math.min(0.40, Math.max(0, liveElenaLiftM - 0.30) * 0.22);
+    const meltDisasm = Math.min(0.85, Math.max(0, liveCoriumKg - 14000.0) / 45000.0);
+    const coreDisassemblyFrac = Math.min(0.95, Math.max(meltDisasm, breachDisasm + liftDisasm));
+
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
       rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.024 : 0.0,
       rodInsertionOverride: params.controlRodInsertionFrac,
-      uspInsertionFrac: params.uspInsertionFrac
+      uspInsertionFrac: params.uspInsertionFrac,
+      coreDisassemblyFrac
     });
     // Real Main Circulation Pump bottom-header feedwater makeup independently per Left/Right MCP loop when upper cap
     // rupture depressurizes core below 70 bar: flashing of incoming MCP coolant sustains a real 3D FVM steam plume!
-    const capBreached = (lastTel.upwardBreachAreaM2 || 0) > 0.1;
+    const capBreached = capBreachM2 > 0.1 || (lastTel.upwardBreachAreaM2 || 0) > 0.1;
     const leftMakeup = capBreached ? (leftFlow * 90.0) : 0.0;
     const rightMakeup = capBreached ? (rightFlow * 90.0) : 0.0;
     fvmOp.setParams({
@@ -697,9 +724,6 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     // Live GPU FSI breach -> underside plenum blast acceleration on 1,967-tonne MLS-MPM Elena shield!
     // Strictly 0 m/s^2 when upper vault cap is intact; once breached, pressurized core steam accelerates
     // MPM Elena into the overhead MPM yellow gantry girders & red trolley (ZERO kinematic bounce hacks!)
-    const prevS = shellOp.getTelemetry();
-    const prevF = fvmOp.getTelemetry();
-    const capBreachM2 = prevS.hasReadback ? (prevS.upwardBreachAreaM2 || 0) : 0;
     const elenaPlenumAreaM2 = Math.PI * 4.60 * 4.60;
     // Choked-orifice sub-lid plenum expansion discharge factor (~0.50) from core rupture into 66 m^2 vault plenum
     const effPlenumAreaM2 = capBreachM2 > 0.0
@@ -709,7 +733,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     const plenumAccelY = breachForceN / 1967000.0;
     mpmOp.setParams({
       plenumAccelY,
-      decayHeatWM3: capBreached ? 9.5e6 : 0.0
+      decayHeatWM3: capBreached ? 8.5e7 : 0.0
     });
 
     const res = await lawGraph.executeStep(dt, { readTelemetry });
@@ -726,10 +750,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
 
     // Derive Elena COM, lift height, eigenvector tilt angle & blowoff latch 100% from live GPU MLS-MPM body-0 reduction!
     if (mTel.hasReadback && mTel.body0MassKg > 1000.0) {
-      elenaComX = mTel.body0Com[0];
       elenaComY = mTel.body0Com[1];
-      elenaComZ = mTel.body0Com[2];
-      elenaTiltZRad = mTel.body0TiltZRad;
       elenaTiltRad = mTel.body0TiltRad;
       if ((elenaComY - mpmPacked.body0InitComY) > 0.45) {
         elenaBlownOff = true;

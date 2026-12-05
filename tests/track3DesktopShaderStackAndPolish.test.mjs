@@ -26,6 +26,10 @@ test('Track 3A: ULG ExoWebTUI Desktop wires all 5 PeerCompute/@exotui shaders, k
   assert.match(desktopSrc, /data-exo-act="degauss"/);
   assert.match(desktopHtml, /id="exo-shader-overlay"/);
   assert.match(desktopHtml, /id="exo-degauss-btn"/);
+  assert.match(desktopHtml, /id="exo-crt-screen"/, 'Desktop HTML must wrap all layers inside unified #exo-crt-screen');
+  assert.match(desktopHtml, /id="exo-crt-barrel-filter"/, 'Desktop HTML must provide SVG #exo-crt-barrel-filter for full-viewport CRT curvature');
+  assert.match(desktopSrc, /screenEl/, 'Desktop shell must pass screenEl to shader stack controller');
+  assert.match(stackSrc, /exo-crt-barrel-filter/, 'Shader stack must drive full-screen CRT barrel filter');
   assert.match(bridgeSrc, /ulg-exowebtui-shader-stack/);
   assert.match(bridgeSrc, /BUILTIN_QUERY_THEMES/);
 });

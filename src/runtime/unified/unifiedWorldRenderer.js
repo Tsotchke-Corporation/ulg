@@ -443,9 +443,11 @@ fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(
 }
 `;
 
-// ---- Shader 2b: Direct-Buffer GPU MLS-MPM Elastoplastic / Fracturing / Melting Continuum PBR Pass ----
-// Strictly 3 storage buffers (materials, mpm_particles, mpm_meta — Apple Metal safe!)
-const UNIFIED_MPM_RENDER_WGSL = /* wgsl */ `
+// ---- Shader 2b: Direct-Buffer GPU MLS-MPM Solid Continuum Mesh PBR Pass (4 storage buffers, ZERO spheres!) ----
+// Renders intact & fracturing continuum solids as GPU-deformed machined boxes, curved cylindrical annular wedges,
+// vertical fuel columns, and ruptured shell plate shards oriented by live SO(3) Higham polar rotation R(F).
+// Smoothly hands off melting cells (melt_f in [0.25, 0.55]) to Pass 2c's depth-writing 3D molten isosurface!
+const UNIFIED_MPM_SOLID_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
@@ -465,6 +467,7 @@ struct RenderUniforms {
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(2) var<storage, read> mpm_particles: array<UnifiedMpmParticle>;
 @group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(4) var<storage, read> mpm_geom: array<UnifiedMpmCellGeom>;
 
 struct MpmVsOut {
   @builtin(position) clip_pos: vec4<f32>,
@@ -474,8 +477,44 @@ struct MpmVsOut {
   @location(3) mstate: vec4<f32>, // x=temp_k, y=melt_frac, z=damage, w=eq_plastic
 };
 
+fn mpm_mat3_det(m: mat3x3<f32>) -> f32 {
+  return dot(m[0], cross(m[1], m[2]));
+}
+
+fn mpm_mat3_frob(m: mat3x3<f32>) -> f32 {
+  return sqrt(max(1.0e-12, dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2])));
+}
+
+fn mpm_polar_rot3(f: mat3x3<f32>) -> mat3x3<f32> {
+  let eye = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+  var r = f;
+  let d0 = mpm_mat3_det(r);
+  if (!(abs(d0) > 1.0e-5)) { return eye; }
+  if (d0 < 0.0) { r = mat3x3<f32>(-r[0], r[1], r[2]); }
+  let s0 = 1.0 / max(0.2, pow(abs(d0), 1.0 / 3.0));
+  r = mat3x3<f32>(r[0] * s0, r[1] * s0, r[2] * s0);
+  for (var it = 0u; it < 3u; it = it + 1u) {
+    let c0 = cross(r[1], r[2]);
+    let c1 = cross(r[2], r[0]);
+    let c2 = cross(r[0], r[1]);
+    let d = dot(r[0], c0);
+    if (!(abs(d) > 1.0e-5)) { return eye; }
+    let inv_d = 1.0 / d;
+    let ri_t = mat3x3<f32>(c0 * inv_d, c1 * inv_d, c2 * inv_d);
+    let g = clamp(sqrt(mpm_mat3_frob(ri_t) / mpm_mat3_frob(r)), 0.25, 4.0);
+    let ig = 1.0 / g;
+    r = mat3x3<f32>(
+      0.5 * (g * r[0] + ig * ri_t[0]),
+      0.5 * (g * r[1] + ig * ri_t[1]),
+      0.5 * (g * r[2] + ig * ri_t[2])
+    );
+  }
+  if (mpm_mat3_det(r) > 0.25) { return r; }
+  return eye;
+}
+
 @vertex
-fn vs_mpm(
+fn vs_mpm_solid(
   @location(0) local_pos: vec3<f32>,
   @location(1) local_n: vec3<f32>,
   @builtin(instance_index) iid: u32
@@ -484,7 +523,9 @@ fn vs_mpm(
   let max_i = max(1u, arrayLength(&mpm_particles)) - 1u;
   let idx = min(iid, max_i);
   let p = mpm_particles[idx];
-  if (p.pos_m.w <= 0.0) {
+  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
+  // Clip inactive spare slots & fully-molten particles (molten phase rendered as continuous GPU 3D isosurface!)
+  if (p.pos_m.w <= 0.0 || melt_f >= 0.55) {
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.world_pos = vec3<f32>(0.0);
     out.world_n = vec3<f32>(0.0, 1.0, 0.0);
@@ -492,14 +533,65 @@ fn vs_mpm(
     out.mstate = vec4<f32>(300.0, 0.0, 0.0, 0.0);
     return out;
   }
+
   let mt = mpm_meta[min(idx, max(1u, arrayLength(&mpm_meta)) - 1u)];
-  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
   let dmg = clamp(p.c1_dm.w, 0.0, 1.0);
-  let rad = max(0.015, p.f2_r.w) * mix(1.0, 1.14, melt_f);
-  let wp = p.pos_m.xyz + local_pos * rad;
+  let solid_scale = (1.0 - smoothstep(0.25, 0.55, melt_f)) * select(1.0, 1.008, dmg < 0.05 && melt_f < 0.05);
+  let F = mat3x3<f32>(p.f0_j.xyz, p.f1_ep.xyz, p.f2_r.xyz);
+  let R = mpm_polar_rot3(F);
+
+  var p_local = vec3<f32>(0.0);
+  var n_local = normalize(local_n);
+
+  if (mt.source_elem_idx != 0xffffffffu) {
+    // Dynamically spawned ruptured shell plate shard: flat crisp angular fragment sized from p.f2_r.w
+    let rad = max(0.02, p.f2_r.w);
+    let h_ext = vec3<f32>(rad * 1.15, rad * 0.28, rad * 1.05);
+    p_local = local_pos * h_ext;
+    n_local = normalize(local_n / max(vec3<f32>(1.0e-4), h_ext));
+  } else {
+    let g = mpm_geom[min(idx, max(1u, arrayLength(&mpm_geom)) - 1u)];
+    let shape_kind = u32(round(max(0.0, g.half_ext.w)));
+    if (shape_kind == 1u) {
+      // Exact watertight curved cylindrical annular wedge (Elena shield, vault collar, Tokamak divertor, MSR plug)
+      let e_r0 = normalize(select(vec3<f32>(1.0, 0.0, 0.0), g.orient.xyz, length(g.orient.xyz) > 0.2));
+      let e_t0 = vec3<f32>(-e_r0.z, 0.0, e_r0.x);
+      let r_mid = max(0.0, g.orient.w);
+      let r_v = max(0.0, r_mid + local_pos.x * g.half_ext.x);
+      let d_ang = local_pos.z * g.half_ext.z;
+      let ca = cos(d_ang);
+      let sa = sin(d_ang);
+      let u_r = r_v * ca - r_mid;
+      let u_y = local_pos.y * g.half_ext.y;
+      let u_t = r_v * sa;
+      p_local = e_r0 * u_r + vec3<f32>(0.0, u_y, 0.0) + e_t0 * u_t;
+      if (abs(local_n.y) > 0.5) {
+        n_local = vec3<f32>(0.0, local_n.y, 0.0);
+      } else if (abs(local_n.x) > 0.5) {
+        n_local = (e_r0 * ca + e_t0 * sa) * local_n.x;
+      } else {
+        n_local = (-e_r0 * sa + e_t0 * ca) * local_n.z;
+      }
+    } else {
+      // Crisp oriented machined box/plate (shape_kind == 0) or vertical fuel assembly column (shape_kind == 2)
+      let h_ext = max(vec3<f32>(0.005), g.half_ext.xyz);
+      let o_len = length(g.orient.xyz);
+      let e_x = select(vec3<f32>(1.0, 0.0, 0.0), g.orient.xyz / max(1.0e-5, o_len), o_len > 0.2);
+      let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(e_x.y) > 0.95);
+      let e_z = normalize(cross(e_x, up_ref));
+      let e_y = cross(e_z, e_x);
+      let s_pos = local_pos * h_ext;
+      p_local = e_x * s_pos.x + e_y * s_pos.y + e_z * s_pos.z;
+      let n_s = normalize(local_n / h_ext);
+      n_local = normalize(e_x * n_s.x + e_y * n_s.y + e_z * n_s.z);
+    }
+  }
+
+  let wp = p.pos_m.xyz + (R * (p_local * solid_scale));
+  let wn = normalize(R * n_local);
   out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
   out.world_pos = wp;
-  out.world_n = normalize(local_n);
+  out.world_n = wn;
   out.mat_flags = vec2<u32>(min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u), mt.flags);
   out.mstate = vec4<f32>(p.c2_t.w, melt_f, dmg, p.f1_ep.w);
   return out;
@@ -517,7 +609,7 @@ fn mpm_stress_colormap(u_in: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fs_mpm(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
   if ((in.mat_flags.y & 16u) != 0u) {
     let cut_mode = u32(round(ru.cutaway.x));
     if (cut_mode == 1u) {
@@ -550,13 +642,11 @@ fn fs_mpm(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) v
     roughness = 0.35;
   } else {
     if (dmg > 0.05) {
-      // Torn / fractured concrete & sheared steel darkens & roughens physically
-      albedo *= mix(1.0, 0.58, dmg);
-      roughness = clamp(roughness + dmg * 0.42, 0.12, 0.96);
+      albedo *= mix(1.0, 0.54, dmg);
+      roughness = clamp(roughness + dmg * 0.44, 0.12, 0.96);
     }
     if (melt_f > 0.02) {
-      // Liquid melt transitions to smooth specular molten pool/droplet surface without overriding Gate 1-2 metallicity!
-      roughness = mix(roughness, 0.09, melt_f);
+      roughness = mix(roughness, 0.12, melt_f);
     }
   }
 
@@ -568,9 +658,239 @@ fn fs_mpm(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) v
           + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
           + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
 
-  // Exact Kirchhoff-Planck blackbody incandescence at live GPU particle temperature (ZERO fake boost!)
   col += ulg_planck_emission_lin(in.mstate.x);
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
+}
+`;
+
+// ---- Shader 2c: Continuous Depth-Writing GPU 3D Raycasted Molten-Phase Smooth Isosurface (2 storage buffers!) ----
+// Raymarches world.mpmMeltFieldBuf (48x48x48 scalar phi, phi*T, dominant mat_id, cutaway weight),
+// bisects exact phi == 0.38, evaluates analytical central-difference normals, shades with Gate 1-2
+// Cook-Torrance GGX PBR + Planck incandescence, and writes exact @builtin(frag_depth)!
+const UNIFIED_MELT_ISO_RENDER_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${UNIFIED_MAT_ROW_WGSL}
+
+struct RenderUniforms {
+  vp: mat4x4<f32>,
+  inv_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  cutaway: vec4<f32>,
+  env0: vec4<f32>,
+  env1: vec4<f32>,
+  env2: vec4<f32>,
+  extra: vec4<f32>,
+};
+
+struct MeltGridUniform {
+  dims: vec4<u32>,  // x=nx, y=ny, z=nz, w=voxel_count
+  bmin: vec4<f32>,  // xyz=domain_min, w=iso_level (0.38)
+  bmax: vec4<f32>,  // xyz=domain_max, w=0
+  step: vec4<f32>,  // xyz=dx,dy,dz, w=0
+};
+
+@group(0) @binding(0) var<uniform> ru: RenderUniforms;
+@group(0) @binding(1) var<uniform> mgrid: MeltGridUniform;
+@group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(3) var<storage, read> melt_field: array<u32>;
+
+struct MeltVsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+
+struct MeltFragOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+};
+
+@vertex
+fn vs_melt_iso(@builtin(vertex_index) vid: u32) -> MeltVsOut {
+  let pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var out: MeltVsOut;
+  out.ndc = pts[vid];
+  out.clip_pos = vec4<f32>(pts[vid], 0.0, 1.0);
+  return out;
+}
+
+fn melt_vidx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return ((iz * mgrid.dims.y + iy) * mgrid.dims.x + ix) * 4u;
+}
+
+fn melt_cut_clipped(p: vec3<f32>) -> bool {
+  let cut_mode = u32(round(ru.cutaway.x));
+  if (cut_mode == 1u) {
+    let ang = atan2(p.z - ru.extra.y, p.x - ru.extra.x);
+    let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
+    return ang_pos > ru.cutaway.y;
+  } else if (cut_mode == 2u) {
+    return p.z > ru.cutaway.y;
+  }
+  return false;
+}
+
+fn sample_melt_trilin(p: vec3<f32>) -> vec3<f32> {
+  // Returns (phi_effective, phi_temp, phi_cut)
+  let rel = (p - mgrid.bmin.xyz) / max(vec3<f32>(1.0e-4), mgrid.step.xyz) - vec3<f32>(0.5);
+  let gx = clamp(rel.x, 0.0, f32(mgrid.dims.x - 1u));
+  let gy = clamp(rel.y, 0.0, f32(mgrid.dims.y - 1u));
+  let gz = clamp(rel.z, 0.0, f32(mgrid.dims.z - 1u));
+  let x0 = u32(floor(gx)); let x1 = min(x0 + 1u, mgrid.dims.x - 1u); let fx = gx - f32(x0);
+  let y0 = u32(floor(gy)); let y1 = min(y0 + 1u, mgrid.dims.y - 1u); let fy = gy - f32(y0);
+  let z0 = u32(floor(gz)); let z1 = min(z0 + 1u, mgrid.dims.z - 1u); let fz = gz - f32(z0);
+
+  let i000 = melt_vidx(x0, y0, z0); let i100 = melt_vidx(x1, y0, z0);
+  let i010 = melt_vidx(x0, y1, z0); let i110 = melt_vidx(x1, y1, z0);
+  let i001 = melt_vidx(x0, y0, z1); let i101 = melt_vidx(x1, y0, z1);
+  let i011 = melt_vidx(x0, y1, z1); let i111 = melt_vidx(x1, y1, z1);
+
+  let v000 = vec3<f32>(bitcast<f32>(melt_field[i000]), bitcast<f32>(melt_field[i000 + 1u]), bitcast<f32>(melt_field[i000 + 3u]));
+  let v100 = vec3<f32>(bitcast<f32>(melt_field[i100]), bitcast<f32>(melt_field[i100 + 1u]), bitcast<f32>(melt_field[i100 + 3u]));
+  let v010 = vec3<f32>(bitcast<f32>(melt_field[i010]), bitcast<f32>(melt_field[i010 + 1u]), bitcast<f32>(melt_field[i010 + 3u]));
+  let v110 = vec3<f32>(bitcast<f32>(melt_field[i110]), bitcast<f32>(melt_field[i110 + 1u]), bitcast<f32>(melt_field[i110 + 3u]));
+  let v001 = vec3<f32>(bitcast<f32>(melt_field[i001]), bitcast<f32>(melt_field[i001 + 1u]), bitcast<f32>(melt_field[i001 + 3u]));
+  let v101 = vec3<f32>(bitcast<f32>(melt_field[i101]), bitcast<f32>(melt_field[i101 + 1u]), bitcast<f32>(melt_field[i101 + 3u]));
+  let v011 = vec3<f32>(bitcast<f32>(melt_field[i011]), bitcast<f32>(melt_field[i011 + 1u]), bitcast<f32>(melt_field[i011 + 3u]));
+  let v111 = vec3<f32>(bitcast<f32>(melt_field[i111]), bitcast<f32>(melt_field[i111 + 1u]), bitcast<f32>(melt_field[i111 + 3u]));
+
+  var s = mix(
+    mix(mix(v000, v100, fx), mix(v010, v110, fx), fy),
+    mix(mix(v001, v101, fx), mix(v011, v111, fx), fy),
+    fz
+  );
+  if (s.x > 1.0e-5 && (s.z / s.x) > 0.5 && melt_cut_clipped(p)) {
+    s = vec3<f32>(0.0);
+  }
+  return s;
+}
+
+@fragment
+fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
+  var out: MeltFragOut;
+  let p_near4 = ru.inv_vp * vec4<f32>(in.ndc, 0.0, 1.0);
+  let p_far4 = ru.inv_vp * vec4<f32>(in.ndc, 1.0, 1.0);
+  let ro = ru.cam_pos.xyz;
+  let rd = normalize((p_far4.xyz / p_far4.w) - (p_near4.xyz / p_near4.w));
+
+  let inv_d = vec3<f32>(1.0) / select(rd, vec3<f32>(1.0e-6), abs(rd) < vec3<f32>(1.0e-6));
+  let t0 = (mgrid.bmin.xyz - ro) * inv_d;
+  let t1 = (mgrid.bmax.xyz - ro) * inv_d;
+  let tmin_v = min(t0, t1);
+  let tmax_v = max(t0, t1);
+  let t_enter = max(0.05, max(tmin_v.x, max(tmin_v.y, tmin_v.z)));
+  let t_exit = min(tmax_v.x, min(tmax_v.y, tmax_v.z));
+  if (t_exit <= t_enter) { discard; }
+
+  let iso = max(0.05, mgrid.bmin.w);
+  let steps = 48u;
+  let dt_ray = (t_exit - t_enter) / f32(steps);
+
+  var hit = false;
+  var t_lo = t_enter;
+  var t_hi = t_enter;
+  var prev_t = t_enter;
+
+  for (var s = 0u; s <= steps; s = s + 1u) {
+    let t_s = min(t_exit, t_enter + f32(s) * dt_ray);
+    let p_s = ro + rd * t_s;
+    let val = sample_melt_trilin(p_s);
+    if (val.x >= iso) {
+      t_lo = prev_t;
+      t_hi = t_s;
+      hit = true;
+      break;
+    }
+    prev_t = t_s;
+  }
+  if (!hit) { discard; }
+
+  // 4-step bisection locking tightly onto phi == iso
+  for (var b = 0u; b < 4u; b = b + 1u) {
+    let tm = 0.5 * (t_lo + t_hi);
+    let vm = sample_melt_trilin(ro + rd * tm);
+    if (vm.x >= iso) { t_hi = tm; } else { t_lo = tm; }
+  }
+  let t_hit = 0.5 * (t_lo + t_hi);
+  let p_hit = ro + rd * t_hit;
+  // Evaluate temperature & material strictly at t_hi (bisection-guaranteed unclipped with phi >= iso!)
+  // so cutaway faces never divide zeroed/clipped phi*T or fall back to empty boundary voxels.
+  let p_in = ro + rd * t_hi;
+  let s_in = sample_melt_trilin(p_in);
+  let t_k = clamp(s_in.y / max(1.0e-5, s_in.x), 300.0, 9000.0);
+
+  // Smooth analytical central-difference surface normal from scalar field phi
+  let eps = mgrid.step.xyz * 0.65;
+  let gx_p = sample_melt_trilin(p_hit + vec3<f32>(eps.x, 0.0, 0.0)).x - sample_melt_trilin(p_hit - vec3<f32>(eps.x, 0.0, 0.0)).x;
+  let gy_p = sample_melt_trilin(p_hit + vec3<f32>(0.0, eps.y, 0.0)).x - sample_melt_trilin(p_hit - vec3<f32>(0.0, eps.y, 0.0)).x;
+  let gz_p = sample_melt_trilin(p_hit + vec3<f32>(0.0, 0.0, eps.z)).x - sample_melt_trilin(p_hit - vec3<f32>(0.0, 0.0, eps.z)).x;
+  let grad = vec3<f32>(gx_p, gy_p, gz_p);
+  let g_len = length(grad);
+  var n = select(-rd, -grad / max(1.0e-6, g_len), g_len > 1.0e-4);
+  if (dot(n, -rd) < 0.0) { n = -n; }
+
+  // Dominant Gate 1-2 material row at p_in (falling back to 8-corner trilinear max if nearest voxel is empty!)
+  let rel_n = (p_in - mgrid.bmin.xyz) / max(vec3<f32>(1.0e-4), mgrid.step.xyz) - vec3<f32>(0.5);
+  let ix = u32(clamp(i32(round(rel_n.x)), 0, i32(mgrid.dims.x) - 1));
+  let iy = u32(clamp(i32(round(rel_n.y)), 0, i32(mgrid.dims.y) - 1));
+  let iz = u32(clamp(i32(round(rel_n.z)), 0, i32(mgrid.dims.z) - 1));
+  var packed_m = melt_field[melt_vidx(ix, iy, iz) + 2u];
+  if (packed_m == 0u) {
+    let cx0 = u32(clamp(i32(floor(rel_n.x)), 0, i32(mgrid.dims.x) - 1));
+    let cy0 = u32(clamp(i32(floor(rel_n.y)), 0, i32(mgrid.dims.y) - 1));
+    let cz0 = u32(clamp(i32(floor(rel_n.z)), 0, i32(mgrid.dims.z) - 1));
+    let cx1 = min(cx0 + 1u, mgrid.dims.x - 1u);
+    let cy1 = min(cy0 + 1u, mgrid.dims.y - 1u);
+    let cz1 = min(cz0 + 1u, mgrid.dims.z - 1u);
+    packed_m = max(
+      max(
+        max(melt_field[melt_vidx(cx0, cy0, cz0) + 2u], melt_field[melt_vidx(cx1, cy0, cz0) + 2u]),
+        max(melt_field[melt_vidx(cx0, cy1, cz0) + 2u], melt_field[melt_vidx(cx1, cy1, cz0) + 2u])
+      ),
+      max(
+        max(melt_field[melt_vidx(cx0, cy0, cz1) + 2u], melt_field[melt_vidx(cx1, cy0, cz1) + 2u]),
+        max(melt_field[melt_vidx(cx0, cy1, cz1) + 2u], melt_field[melt_vidx(cx1, cy1, cz1) + 2u])
+      )
+    );
+  }
+  let mat_id = min(packed_m & 0xffu, max(1u, arrayLength(&materials)) - 1u);
+  let mat = materials[mat_id];
+
+  let v = -rd;
+  let li = ru.cutaway.w;
+  var albedo = mat.pbr0.xyz;
+  var f0 = mat.pbr1.xyz;
+  var metallic = mat.pbr0.w;
+  var roughness = 0.09; // Smooth liquid specular surface preserving Gate 1-2 metallicity & Fresnel!
+
+  if (ru.cutaway.z > 0.5) {
+    albedo = vec3<f32>(0.96, 0.18, 0.08);
+    f0 = vec3<f32>(0.04);
+    metallic = 0.25;
+    roughness = 0.25;
+  }
+
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
+          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
+          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
+          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
+
+  // Spectral Kirchhoff's Law of Thermal Radiation: directional emissivity eps_rgb(theta) = 1 - R_Fresnel_rgb(theta),
+  // combined with chromaticity-preserving exposure knee so 6,400 K molten W & 3,200 K corium retain
+  // rich 3D liquid-metal Fresnel rim shading and glowing interior gradient instead of clipping flat white!
+  let ndv = clamp(dot(n, v), 0.0, 1.0);
+  let f_graz = f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
+  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.02), vec3<f32>(1.0));
+  let em_raw = ulg_planck_emission_lin(t_k);
+  let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  let em_tone = em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
+  col += em_tone;
+  let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
+  out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
+  out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);
+  return out;
 }
 `;
 
@@ -1092,13 +1412,19 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
   const normMod = device.createShaderModule({ label: 'unified-shell-normals', code: UNIFIED_SHELL_NORMALS_WGSL });
   const shellMod = device.createShaderModule({ label: 'unified-shell-render', code: UNIFIED_SHELL_RENDER_WGSL });
   const rigidMod = device.createShaderModule({ label: 'unified-rigid-render', code: UNIFIED_RIGID_RENDER_WGSL });
-  const mpmMod = device.createShaderModule({ label: 'unified-mpm-render', code: UNIFIED_MPM_RENDER_WGSL });
+  const mpmSolidMod = device.createShaderModule({ label: 'unified-mpm-solid-render', code: UNIFIED_MPM_SOLID_RENDER_WGSL });
+  const meltIsoMod = device.createShaderModule({ label: 'unified-melt-iso-render', code: UNIFIED_MELT_ISO_RENDER_WGSL });
   const volMod = device.createShaderModule({ label: 'unified-vol-render', code: UNIFIED_VOLUME_RENDER_WGSL });
   const beamMod = device.createShaderModule({ label: 'unified-beam-render', code: UNIFIED_BEAM_RENDER_WGSL });
 
   const normParamsBuf = device.createBuffer({
     label: 'unified-shell-norm-params',
     size: 16,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const meltGridUniformBuf = device.createBuffer({
+    label: 'unified-melt-grid-uniform',
+    size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1128,7 +1454,6 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     makeVertBuf('unified-rigid-sphere', buildUnitSphereVertexData(24, 14)),
     makeVertBuf('unified-rigid-wheel', buildSpokedWheelZVertexData(14))
   ];
-  const mpmSphereMesh = makeVertBuf('unified-mpm-sphere', buildUnitSphereVertexData(12, 8));
 
   const rigidInstBuf = device.createBuffer({
     label: 'unified-rigid-instances',
@@ -1173,12 +1498,21 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
     ]
   });
-  const mpmBgl = device.createBindGroupLayout({
+  const mpmSolidBgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+    ]
+  });
+  const meltIsoBgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }
     ]
   });
   const volBgl = device.createBindGroupLayout({
@@ -1233,12 +1567,12 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     depthStencil
   });
 
-  const mpmPipe = device.createRenderPipeline({
-    label: 'unified-mpm-pipe',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [mpmBgl] }),
+  const mpmSolidPipe = device.createRenderPipeline({
+    label: 'unified-mpm-solid-pipe',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [mpmSolidBgl] }),
     vertex: {
-      module: mpmMod,
-      entryPoint: 'vs_mpm',
+      module: mpmSolidMod,
+      entryPoint: 'vs_mpm_solid',
       buffers: [{
         arrayStride: 24,
         attributes: [
@@ -1247,7 +1581,16 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
         ]
       }]
     },
-    fragment: { module: mpmMod, entryPoint: 'fs_mpm', targets: [{ format }] },
+    fragment: { module: mpmSolidMod, entryPoint: 'fs_mpm_solid', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil
+  });
+
+  const meltIsoPipe = device.createRenderPipeline({
+    label: 'unified-melt-iso-pipe',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [meltIsoBgl] }),
+    vertex: { module: meltIsoMod, entryPoint: 'vs_melt_iso' },
+    fragment: { module: meltIsoMod, entryPoint: 'fs_melt_iso', targets: [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil
   });
@@ -1296,6 +1639,9 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
 
   const uniformF32 = new Float32Array(64);
   const normCountsU32 = new Uint32Array(4);
+  const meltGridAb = new ArrayBuffer(64);
+  const meltGridU32 = new Uint32Array(meltGridAb);
+  const meltGridF32 = new Float32Array(meltGridAb);
   const bgCache = new WeakMap();
   const ownedNormBufs = new Set();
   const normBufQueue = [];
@@ -1355,13 +1701,23 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
             { binding: 2, resource: { buffer: rigidInstBuf } }
           ]
         })),
-        mpm: device.createBindGroup({
-          layout: mpmBgl,
+        mpmSolid: device.createBindGroup({
+          layout: mpmSolidBgl,
           entries: [
             { binding: 0, resource: { buffer: uniformBuf } },
             { binding: 1, resource: { buffer: world.materialBuf } },
             { binding: 2, resource: { buffer: world.mpmParticlesBuf } },
-            { binding: 3, resource: { buffer: world.mpmMetaBuf } }
+            { binding: 3, resource: { buffer: world.mpmMetaBuf } },
+            { binding: 4, resource: { buffer: world.mpmGeomBuf } }
+          ]
+        }),
+        meltIso: device.createBindGroup({
+          layout: meltIsoBgl,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuf } },
+            { binding: 1, resource: { buffer: meltGridUniformBuf } },
+            { binding: 2, resource: { buffer: world.materialBuf } },
+            { binding: 3, resource: { buffer: world.mpmMeltFieldBuf } }
           ]
         }),
         beam: device.createBindGroup({
@@ -1458,6 +1814,26 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     if (rigidInstances && nRigids > 0) {
       device.queue.writeBuffer(rigidInstBuf, 0, rigidInstances.subarray(0, nRigids * 16));
     }
+    if (world.hasMpm && world.mpmCapacity > 0 && world.mpmMeltGrid) {
+      const mg = world.mpmMeltGrid;
+      meltGridU32[0] = mg.nx >>> 0;
+      meltGridU32[1] = mg.ny >>> 0;
+      meltGridU32[2] = mg.nz >>> 0;
+      meltGridU32[3] = mg.voxelCount >>> 0;
+      meltGridF32[4] = mg.domainMinM[0];
+      meltGridF32[5] = mg.domainMinM[1];
+      meltGridF32[6] = mg.domainMinM[2];
+      meltGridF32[7] = 0.38;
+      meltGridF32[8] = mg.domainMaxM[0];
+      meltGridF32[9] = mg.domainMaxM[1];
+      meltGridF32[10] = mg.domainMaxM[2];
+      meltGridF32[11] = 0.0;
+      meltGridF32[12] = mg.dx;
+      meltGridF32[13] = mg.dy;
+      meltGridF32[14] = mg.dz;
+      meltGridF32[15] = 0.0;
+      device.queue.writeBuffer(meltGridUniformBuf, 0, meltGridAb);
+    }
 
     const bgs = getWorldBindGroups(world, dView, dGen);
     const clearCol = lightMode
@@ -1504,10 +1880,16 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     }
 
     if (world.hasMpm && world.mpmCapacity > 0) {
-      pass.setPipeline(mpmPipe);
-      pass.setBindGroup(0, bgs.mpm);
-      pass.setVertexBuffer(0, mpmSphereMesh.buf);
-      pass.draw(mpmSphereMesh.count, world.mpmCapacity);
+      pass.setPipeline(mpmSolidPipe);
+      pass.setBindGroup(0, bgs.mpmSolid);
+      pass.setVertexBuffer(0, rigidMeshes[0].buf);
+      pass.draw(rigidMeshes[0].count, world.mpmCapacity);
+
+      if (world.mpmMeltGrid) {
+        pass.setPipeline(meltIsoPipe);
+        pass.setBindGroup(0, bgs.meltIso);
+        pass.draw(3);
+      }
     }
 
     if (nRigids > 0) {
@@ -1559,7 +1941,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
       }
       ownedNormBufs.clear();
       normBufQueue.length = 0;
-      for (const b of [normParamsBuf, rigidInstBuf, mpmSphereMesh.buf, ...uniformPassBufs, ...rigidMeshes.map((m) => m.buf)]) {
+      for (const b of [normParamsBuf, meltGridUniformBuf, rigidInstBuf, ...uniformPassBufs, ...rigidMeshes.map((m) => m.buf)]) {
         try { b.destroy(); } catch {}
       }
     }

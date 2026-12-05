@@ -25,8 +25,12 @@ import {
 import { createSphExactMassWgsl } from './sphExactMassWgsl.js';
 import { createSphExactLedgerWgsl } from './sphExactLedgerWgsl.js';
 import {
+  SPH_EXACT_THERMAL_ENERGY_CONTROL_WORDS,
+  SPH_EXACT_THERMAL_ENERGY_ERROR,
   SPH_EXACT_THERMAL_ENERGY_FORMAT,
-  SPH_EXACT_THERMAL_ENERGY_WORDS
+  SPH_EXACT_THERMAL_ENERGY_STATUS_MECHANICS_HEAT,
+  SPH_EXACT_THERMAL_ENERGY_WORDS,
+  sphExactMechanicsHeatPacketWgsl
 } from './sphExactThermalEnergyWgsl.js';
 import {
   ULG_NATIVE_REFRACTION_TRANSPORT_WGSL
@@ -62,29 +66,34 @@ const SHADER_STAGE = Object.freeze({
 });
 
 // Layout of `cherenkov_sources` GPU storage buffer:
-//   vec4[0]: [source_count_f32, 0, 0, 0]
+//   vec4[0]: [source_count_f32, n_650, n_550, n_450]
 //   for s in 0..15:
 //     vec4[1 + s * 2]: [center_x_m, center_y_m, center_z_m, radius_m]
 //     vec4[2 + s * 2]: [beta, attenuation_range_m, radiance_scale, active_flag]
 const CHERENKOV_SOURCES_VEC4_COUNT = 1 + SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * 2;
 const CHERENKOV_SOURCES_BYTES = CHERENKOV_SOURCES_VEC4_COUNT * 16;
 
-// Layout of `source_specs` input storage buffer (per source: 2 vec4s):
+// Layout of `source_specs` input storage buffer (per source: 2 vec4s = 32 bytes):
 //   vec4[s * 2 + 0]: [domain_id_f32, delta_specific_energy_j_per_kg, fallback_radius_m, beta]
-//   vec4[s * 2 + 1]: [attenuation_range_m, radiance_scale, active_flag, exact_energy_quantum_lo_u32_as_f32]
-const SOURCE_SPECS_BYTES = SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * 32;
+//   vec4[s * 2 + 1]: [attenuation_range_m, radiance_scale, active_flag, rigid_body_index_or_neg1]
+const SOURCE_SPECS_FLOATS_PER_SOURCE = 8;
+const SOURCE_SPECS_BYTES = SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * SOURCE_SPECS_FLOATS_PER_SOURCE * 4;
 
-// Layout of `centroid_accum` atomic<i32> buffer (per source: 6 atomic<i32>):
-//   [mass_q, mx_q, my_q, mz_q, r2_q, particle_count]
+// Layout of `centroid_accum` atomic<u32> buffer (per source: 6 atomic<u32>):
+//   [mass_f32_bits, mx_f32_bits, my_f32_bits, mz_f32_bits, overflow_flag_u32, particle_count_u32]
+//   IEEE-754 +0.0 == 0u, accumulated via workgroup SRAM reduction + atomic f32 CAS
+//   (scale-invariant across 10^-35..10^+35 kg and arbitrary 3D translations; zero i32 wraparound).
 const CENTROID_ACCUM_BYTES = SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * 6 * 4;
 
 // Exact 2^-149 signed energy ledger format for bit-exact U/S synchronization
 const EXACT_ENERGY_FORMAT = SPH_EXACT_THERMAL_ENERGY_FORMAT;
 const EXACT_ENERGY_WORDS = SPH_EXACT_THERMAL_ENERGY_WORDS;
+const EXACT_ENERGY_CONTROL_WORDS = SPH_EXACT_THERMAL_ENERGY_CONTROL_WORDS;
 
 export const sphNuclearDecayAndCentroidWgsl = /* wgsl */ `
 ${createSphExactMassWgsl(EXACT_ENERGY_FORMAT)}
 ${createSphExactLedgerWgsl(EXACT_ENERGY_FORMAT)}
+${sphExactMechanicsHeatPacketWgsl()}
 
 struct NuclearTickParams {
   particle_count: u32,
@@ -106,25 +115,54 @@ struct SourceSpec {
 @group(0) @binding(1) var<storage, read> source_specs: array<SourceSpec>;
 @group(0) @binding(2) var<storage, read_write> state_rows: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> identity_rows: array<u32>;
-@group(0) @binding(4) var<storage, read_write> centroid_accum: array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read_write> centroid_accum: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> cherenkov_sources: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> exact_energy_rows: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read> rigid_frames: array<vec4<f32>>;
 
-const Q_MASS: f32 = 1024.0;
-const Q_POS: f32 = 1024.0;
+var<workgroup> wg_src_idx: array<u32, 64>;
+var<workgroup> wg_mom_mass: array<vec4<f32>, 64>;
+
+fn snc_finite_f32(v: f32) -> bool {
+  return (v == v) && (abs(v) <= 3.4028234e38);
+}
+
+fn snc_finite_vec3(v: vec3<f32>) -> bool {
+  return snc_finite_f32(v.x) && snc_finite_f32(v.y) && snc_finite_f32(v.z);
+}
+
+fn snc_atomic_add_f32(slot: u32, overflow_slot: u32, delta: f32) {
+  if (!snc_finite_f32(delta)) {
+    atomicOr(&centroid_accum[overflow_slot], 1u);
+    return;
+  }
+  if (delta == 0.0) { return; }
+  var old_bits = atomicLoad(&centroid_accum[slot]);
+  loop {
+    let old_val = bitcast<f32>(old_bits);
+    let next_val = old_val + delta;
+    if (!snc_finite_f32(next_val)) {
+      atomicOr(&centroid_accum[overflow_slot], 1u);
+      break;
+    }
+    let next_bits = bitcast<u32>(next_val);
+    let res = atomicCompareExchangeWeak(&centroid_accum[slot], old_bits, next_bits);
+    if (res.exchanged) { break; }
+    old_bits = res.old_value;
+  }
+}
 
 @compute @workgroup_size(16)
 fn snc_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
   let s = gid.x;
   if (s >= ${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u) { return; }
   let base = s * 6u;
-  atomicStore(&centroid_accum[base + 0u], 0);
-  atomicStore(&centroid_accum[base + 1u], 0);
-  atomicStore(&centroid_accum[base + 2u], 0);
-  atomicStore(&centroid_accum[base + 3u], 0);
-  atomicStore(&centroid_accum[base + 4u], 0);
-  atomicStore(&centroid_accum[base + 5u], 0);
+  atomicStore(&centroid_accum[base + 0u], 0u);
+  atomicStore(&centroid_accum[base + 1u], 0u);
+  atomicStore(&centroid_accum[base + 2u], 0u);
+  atomicStore(&centroid_accum[base + 3u], 0u);
+  atomicStore(&centroid_accum[base + 4u], 0u);
+  atomicStore(&centroid_accum[base + 5u], 0u);
   if (s == 0u) {
     cherenkov_sources[0u] = vec4<f32>(f32(params.source_count), params.n_650, params.n_550, params.n_450);
   }
@@ -145,59 +183,128 @@ fn snc_energy_store(word: u32, value: ExactMass) {
 }
 
 @compute @workgroup_size(64)
-fn snc_deposit_and_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn snc_deposit_and_reduce(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
   let idx = gid.x;
-  if (idx >= params.particle_count) { return; }
-  let pos_mass = state_rows[idx * 2u];
-  let m = pos_mass.w;
-  if (!(m > 0.0)) { return; }
-  let domain_id = identity_rows[idx];
-  if (domain_id == 0u) { return; }
-
+  let lid = lid_v.x;
   let scount = min(params.source_count, ${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u);
-  for (var s = 0u; s < scount; s = s + 1u) {
-    let spec = source_specs[s];
-    let src_domain = u32(max(0.0, round(spec.meta0.x)));
-    if (domain_id != src_domain) { continue; }
 
-    // 1. Deposit exact nuclear decay specific internal energy directly into GPU particle state
-    let delta_u = spec.meta0.y;
-    if (params.apply_thermal_heat != 0u && delta_u > 0.0) {
-      var vel_u = state_rows[idx * 2u + 1u];
-      var next_u = vel_u.w + delta_u;
+  var my_src = 0xffffffffu;
+  var my_mom_mass = vec4<f32>(0.0);
 
-      // Keep exact 2^-149 energy ledger (both U and S source limbs) bit-invariant:
-      // sum(U - S) never changes because identical nuclear heat is booked to U and S.
-      let required_words = 2u * params.particle_count * EM_WORDS;
-      if (params.exact_energy_enabled != 0u && arrayLength(&exact_energy_rows) >= required_words) {
-        let exact_du = el_from_f32_bits(bitcast<u32>(m * delta_u));
-        let u_word = idx * EM_WORDS;
-        let s_word = params.particle_count * EM_WORDS + u_word;
-        let sum_u = el_add(snc_energy_load(u_word), exact_du.value);
-        let sum_s = el_add(snc_energy_load(s_word), exact_du.value);
-        let proj = el_project_f32_bits(sum_u.value);
-        if ((exact_du.error | sum_u.error | sum_s.error | proj.error) == 0u) {
-          snc_energy_store(u_word, sum_u.value);
-          snc_energy_store(s_word, sum_s.value);
-          next_u = bitcast<f32>(proj.bits) / m;
+  if (
+    idx < params.particle_count
+    && idx < arrayLength(&identity_rows)
+    && (idx * 2u + 1u) < arrayLength(&state_rows)
+  ) {
+    let pos_mass = state_rows[idx * 2u];
+    let m = pos_mass.w;
+    let domain_id = identity_rows[idx];
+    if (domain_id != 0u && snc_finite_f32(m) && m > 0.0) {
+      for (var s = 0u; s < scount; s = s + 1u) {
+        let spec = source_specs[s];
+        let domain_f = spec.meta0.x;
+        if (!snc_finite_f32(domain_f) || domain_f < 0.5 || domain_f > 4294967040.0) { continue; }
+        let src_domain = u32(round(domain_f));
+        if (domain_id != src_domain) { continue; }
+
+        // 1. Deposit exact nuclear decay specific internal energy directly into GPU particle state
+        let delta_u = spec.meta0.y;
+        if (params.apply_thermal_heat != 0u && snc_finite_f32(delta_u) && delta_u > 0.0) {
+          var vel_u = state_rows[idx * 2u + 1u];
+          if (params.exact_energy_enabled != 0u) {
+            // Keep exact 2^-149 energy ledger (both U and S source limbs) bit-invariant:
+            // reconcile any prior unbooked mechanics/phase heat packet first, then add exact_du
+            // to both U and S. Fail closed (never mutate state_rows out of sync) on any ledger error.
+            let required_words = 2u * params.particle_count * EM_WORDS;
+            let ctrl_word = required_words;
+            let has_ledger_capacity = arrayLength(&exact_energy_rows) >= (required_words + ${EXACT_ENERGY_CONTROL_WORDS}u);
+            let du_extensive = m * delta_u;
+            if (has_ledger_capacity && snc_finite_f32(du_extensive) && snc_finite_f32(vel_u.w)) {
+              let u_word = idx * EM_WORDS;
+              let s_word = params.particle_count * EM_WORDS + u_word;
+              let ledger_u = snc_energy_load(u_word);
+              let ledger_s = snc_energy_load(s_word);
+              let heat = mechanics_heat_packet(ledger_u, m, vel_u.w);
+              let exact_du = el_from_f32_bits(bitcast<u32>(du_extensive));
+              let with_heat_u = el_add(ledger_u, heat.value);
+              let with_heat_s = el_add(ledger_s, heat.value);
+              let sum_u = el_add(with_heat_u.value, exact_du.value);
+              let sum_s = el_add(with_heat_s.value, exact_du.value);
+              let proj = el_project_f32_bits(sum_u.value);
+              let projected_u = bitcast<f32>(proj.bits) / m;
+              let err = heat.error | exact_du.error | with_heat_u.error | with_heat_s.error | sum_u.error | sum_s.error | proj.error;
+              if (err == 0u && snc_finite_f32(projected_u)) {
+                if (heat.recorded != 0u) {
+                  atomicOr(&exact_energy_rows[ctrl_word + 1u], ${SPH_EXACT_THERMAL_ENERGY_STATUS_MECHANICS_HEAT}u);
+                }
+                snc_energy_store(u_word, sum_u.value);
+                snc_energy_store(s_word, sum_s.value);
+                vel_u.w = projected_u;
+                state_rows[idx * 2u + 1u] = vel_u;
+              } else {
+                atomicOr(&exact_energy_rows[ctrl_word], ${SPH_EXACT_THERMAL_ENERGY_ERROR.ARITHMETIC}u);
+              }
+            } else if (ctrl_word < arrayLength(&exact_energy_rows)) {
+              atomicOr(&exact_energy_rows[ctrl_word], ${SPH_EXACT_THERMAL_ENERGY_ERROR.ARITHMETIC}u);
+            }
+          } else {
+            let next_u = vel_u.w + delta_u;
+            if (snc_finite_f32(next_u)) {
+              vel_u.w = next_u;
+              state_rows[idx * 2u + 1u] = vel_u;
+            }
+          }
         }
-      }
-      vel_u.w = next_u;
-      state_rows[idx * 2u + 1u] = vel_u;
-    }
 
-    // 2. Atomically accumulate live 3D mass-weighted centroid directly from GPU particle positions
-    let base = s * 6u;
-    let mq = i32(clamp(m * Q_MASS, -1e8, 1e8));
-    let mxq = i32(clamp(m * pos_mass.x * Q_POS, -1e8, 1e8));
-    let myq = i32(clamp(m * pos_mass.y * Q_POS, -1e8, 1e8));
-    let mzq = i32(clamp(m * pos_mass.z * Q_POS, -1e8, 1e8));
-    atomicAdd(&centroid_accum[base + 0u], mq);
-    atomicAdd(&centroid_accum[base + 1u], mxq);
-    atomicAdd(&centroid_accum[base + 2u], myq);
-    atomicAdd(&centroid_accum[base + 3u], mzq);
-    atomicAdd(&centroid_accum[base + 5u], 1);
-    break;
+        // 2. Stage finite mass-weighted 3D position for workgroup SRAM reduction
+        if (snc_finite_vec3(pos_mass.xyz)) {
+          let mom = pos_mass.xyz * m;
+          if (snc_finite_vec3(mom)) {
+            my_src = s;
+            my_mom_mass = vec4<f32>(mom, m);
+          } else {
+            atomicOr(&centroid_accum[s * 6u + 4u], 1u);
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  wg_src_idx[lid] = my_src;
+  wg_mom_mass[lid] = my_mom_mass;
+  workgroupBarrier();
+
+  // Reduce per-source sums inside workgroup SRAM (1 thread per active source -> <= 1 atomic CAS per workgroup).
+  // Any non-finite overflow sets centroid_accum[base + 4u] so snc_finalize fails closed (never publishes biased COM).
+  if (lid < scount) {
+    var sum_mom = vec3<f32>(0.0);
+    var sum_m = 0.0;
+    var sum_cnt = 0u;
+    for (var k = 0u; k < 64u; k = k + 1u) {
+      if (wg_src_idx[k] == lid) {
+        let v = wg_mom_mass[k];
+        sum_mom = sum_mom + v.xyz;
+        sum_m = sum_m + v.w;
+        sum_cnt = sum_cnt + 1u;
+      }
+    }
+    if (sum_cnt > 0u) {
+      let base = lid * 6u;
+      let overflow_slot = base + 4u;
+      if (snc_finite_f32(sum_m) && sum_m > 0.0 && snc_finite_vec3(sum_mom)) {
+        snc_atomic_add_f32(base + 0u, overflow_slot, sum_m);
+        snc_atomic_add_f32(base + 1u, overflow_slot, sum_mom.x);
+        snc_atomic_add_f32(base + 2u, overflow_slot, sum_mom.y);
+        snc_atomic_add_f32(base + 3u, overflow_slot, sum_mom.z);
+        atomicAdd(&centroid_accum[base + 5u], sum_cnt);
+      } else {
+        atomicOr(&centroid_accum[overflow_slot], 1u);
+      }
+    }
   }
 }
 
@@ -215,14 +322,15 @@ fn snc_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let spec = source_specs[s];
   let base = s * 6u;
-  var total_m = f32(atomicLoad(&centroid_accum[base + 0u])) / Q_MASS;
+  var accum_overflow = atomicLoad(&centroid_accum[base + 4u]) != 0u;
+  var total_m = bitcast<f32>(atomicLoad(&centroid_accum[base + 0u]));
   var total_mom = vec3<f32>(
-    f32(atomicLoad(&centroid_accum[base + 1u])) / Q_POS,
-    f32(atomicLoad(&centroid_accum[base + 2u])) / Q_POS,
-    f32(atomicLoad(&centroid_accum[base + 3u])) / Q_POS
+    bitcast<f32>(atomicLoad(&centroid_accum[base + 1u])),
+    bitcast<f32>(atomicLoad(&centroid_accum[base + 2u])),
+    bitcast<f32>(atomicLoad(&centroid_accum[base + 3u]))
   );
   let p_cnt = atomicLoad(&centroid_accum[base + 5u]);
-  if (!(total_m > 1e-6 && p_cnt > 0)) {
+  if (accum_overflow || !(snc_finite_f32(total_m) && total_m > 0.0 && snc_finite_vec3(total_mom) && p_cnt > 0u)) {
     total_m = 0.0;
     total_mom = vec3<f32>(0.0);
   }
@@ -230,20 +338,31 @@ fn snc_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Combine with live GPU A5 rigid-body center-of-mass when this radioactive source
   // is carried by ULG's coherent rigid-solid lane (zero CPU readback!).
   let rigid_idx_f = spec.meta1.w;
-  if (rigid_idx_f >= 0.0 && params.rigid_body_count > 0u) {
+  if (
+    !accum_overflow
+    && snc_finite_f32(rigid_idx_f)
+    && rigid_idx_f >= 0.0
+    && params.rigid_body_count > 0u
+    && rigid_idx_f < f32(params.rigid_body_count)
+  ) {
     let ridx = u32(round(rigid_idx_f));
     if (ridx < params.rigid_body_count && (ridx * 8u) < arrayLength(&rigid_frames)) {
       let frame0 = rigid_frames[ridx * 8u];
-      if (frame0.w > 1e-6) {
-        total_m = total_m + frame0.w;
-        total_mom = total_mom + frame0.xyz * frame0.w;
+      if (snc_finite_f32(frame0.w) && frame0.w > 0.0 && snc_finite_vec3(frame0.xyz)) {
+        let next_m = total_m + frame0.w;
+        let next_mom = total_mom + frame0.xyz * frame0.w;
+        if (snc_finite_f32(next_m) && snc_finite_vec3(next_mom)) {
+          total_m = next_m;
+          total_mom = next_mom;
+        } else {
+          accum_overflow = true;
+        }
       }
     }
   }
 
-  if (total_m > 1e-6) {
-    let inv_m = 1.0 / total_m;
-    let cpos = total_mom * inv_m;
+  let cpos = select(vec3<f32>(0.0), total_mom / total_m, !accum_overflow && snc_finite_f32(total_m) && total_m > 0.0);
+  if (!accum_overflow && snc_finite_f32(total_m) && total_m > 0.0 && snc_finite_vec3(cpos)) {
     cherenkov_sources[out_pos_idx] = vec4<f32>(cpos, max(0.02, spec.meta0.z));
     cherenkov_sources[out_phys_idx] = vec4<f32>(
       spec.meta0.w, // beta
@@ -252,9 +371,10 @@ fn snc_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
       spec.meta1.z // active_flag
     );
   } else {
-    // Keep prior fallback position if no live particles matched yet, or fail closed if inactive
+    // Fail closed cleanly if no valid finite live source mass exists
     let prev_pos = cherenkov_sources[out_pos_idx];
-    cherenkov_sources[out_pos_idx] = vec4<f32>(prev_pos.xyz, max(0.02, spec.meta0.z));
+    let safe_prev = select(vec3<f32>(0.0), prev_pos.xyz, snc_finite_vec3(prev_pos.xyz));
+    cherenkov_sources[out_pos_idx] = vec4<f32>(safe_prev, max(0.02, spec.meta0.z));
     cherenkov_sources[out_phys_idx] = vec4<f32>(
       spec.meta0.w,
       max(0.02, spec.meta1.x),
@@ -461,8 +581,16 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOut {
   return out;
 }
 
+fn cvol_finite_f32(v: f32) -> bool {
+  return (v == v) && (abs(v) <= 3.4028234e38);
+}
+
+fn cvol_finite_vec3(v: vec3<f32>) -> bool {
+  return cvol_finite_f32(v.x) && cvol_finite_f32(v.y) && cvol_finite_f32(v.z);
+}
+
 fn id_equal(a: f32, b: f32) -> bool {
-  return abs(round(a) - round(b)) < 0.5;
+  return cvol_finite_f32(a) && cvol_finite_f32(b) && abs(round(a) - round(b)) < 0.5;
 }
 
 struct DielectricOptical {
@@ -483,14 +611,24 @@ fn lookup_dielectric_optical(material_id: f32, phase_id: f32, optical_state_id: 
       let row1 = optical_records[i * 6u + 1u];
       let row2 = optical_records[i * 6u + 2u];
       let row3 = optical_records[i * 6u + 3u];
-      let blocked = row5.y > 0.5 || abs(row5.z - 255.0) < 0.5;
+      let fields_finite = cvol_finite_f32(row1.w)
+        && cvol_finite_f32(row2.y)
+        && cvol_finite_f32(row2.w)
+        && cvol_finite_vec3(row3.xyz)
+        && cvol_finite_f32(row3.w)
+        && cvol_finite_f32(row5.y)
+        && cvol_finite_f32(row5.z);
+      let blocked = !fields_finite || row5.y > 0.5 || abs(row5.z - 255.0) < 0.5;
+      if (blocked) {
+        return DielectricOptical(1.0, 0.0, 1.0, vec3<f32>(1.0), 1.0, 0.0);
+      }
       return DielectricOptical(
         max(row2.w, 1.0),
         clamp(row2.y, 0.0, 1.0),
         clamp(row1.w, 0.0, 1.0),
         clamp(row3.xyz, vec3<f32>(1.0e-5), vec3<f32>(1.0)),
         max(row3.w, 1.0e-5),
-        select(1.0, 0.0, blocked)
+        1.0
       );
     }
   }
@@ -503,33 +641,54 @@ fn wyman_gauss(x: f32, mu: f32, s1: f32, s2: f32) -> f32 {
   return exp(-0.5 * t * t);
 }
 
-// First-principles spectral Frank-Tamm d^2N / (dx dlambda) ~ lambda^-2 * (1 - 1 / (beta^2 * n(lambda)^2))
-// with live Cauchy chromatic dispersion n(lambda) derived from the dielectric's (n_650, n_550, n_450)
-// integrated against Wyman 2013 CIE 1931 color matching functions -> linear sRGB!
-fn frank_tamm_linear_rgb(beta: f32, ior: f32, n_rgb: vec3<f32>) -> vec3<f32> {
-  // Cauchy dispersion B = (n_450 - n_650) / (450^-2 - 650^-2), centered strictly at surface ior (550 nm)
-  let has_disp = n_rgb.x > 1.0001 && n_rgb.z > 1.0001;
+// First-principles spectral Frank-Tamm radiant energy d^2E / (dx dlambda) ~ lambda^-3 * sin^2(theta_c)
+// multiplied by in-medium Rayleigh volumetric scattering (sigma_R ~ lambda^-4 -> net lambda^-7) into
+// the observer's line of sight, with live Cauchy chromatic dispersion n(lambda) gated strictly on
+// same-medium match (abs(n_rgb.y - ior) < 0.05), and van Norren & Vos ocular/camera UV-cut +
+// macular absorption below ~445 nm, integrated against Wyman 2013 CIE 1931 -> vec4(linear_rgb, mean_sin2).
+// Beer-Lambert dielectric attenuation is applied strictly ONCE along the true physical ray chord.
+fn frank_tamm_spectrum_rgb_sin2(
+  beta: f32,
+  ior: f32,
+  n_rgb: vec3<f32>
+) -> vec4<f32> {
+  if (!(cvol_finite_f32(beta) && beta > 0.0 && beta <= 1.0 && cvol_finite_f32(ior) && ior > 1.000001 && ior < 100.0)) {
+    return vec4<f32>(0.0);
+  }
+  // Apply scene-wide Cauchy dispersion ONLY when its 550 nm anchor matches THIS dielectric surface's IOR
+  let has_disp = cvol_finite_vec3(n_rgb)
+    && n_rgb.x > 1.0001 && n_rgb.y > 1.0001 && n_rgb.z > 1.0001
+    && abs(n_rgb.y - ior) < 0.05;
   let inv_l2_450 = 1.0 / (450.0 * 450.0);
   let inv_l2_550 = 1.0 / (550.0 * 550.0);
   let inv_l2_650 = 1.0 / (650.0 * 650.0);
   let cauchy_b = select(0.0, clamp((n_rgb.z - n_rgb.x) / (inv_l2_450 - inv_l2_650), -2.5e4, 2.5e4), has_disp);
-  let n_max = max(ior, ior + max(0.0, cauchy_b) * (1.0 / (380.0 * 380.0) - inv_l2_550));
+  let n_380 = max(1.0, ior + cauchy_b * (1.0 / (380.0 * 380.0) - inv_l2_550));
+  let n_780 = max(1.0, ior + cauchy_b * (1.0 / (780.0 * 780.0) - inv_l2_550));
+  let n_max = max(ior, max(n_380, n_780));
   if (!(1.0 - 1.0 / max(1.0e-6, beta * beta * n_max * n_max) > 0.0)) {
-    return vec3<f32>(0.0);
+    return vec4<f32>(0.0);
   }
   var cx = 0.0;
   var cy = 0.0;
   var cz = 0.0;
   var norm = 0.0;
-  let peak_inv_l3 = 1.0 / (380.0 * 380.0 * 380.0);
-  // 10 nm CIE 1931 spectral quadrature of Frank-Tamm radiant energy power
-  // d^2E / (dx dlambda) = (hc/lambda) * d^2N / (dx dlambda) ~ lambda^-3 * max(0, 1 - 1/(beta^2 * n(lambda)^2))
+  var sin2_weighted = 0.0;
+  var weight_sum = 0.0;
+  // 10 nm CIE 1931 spectral quadrature of volumetric Frank-Tamm emission scattered in the dielectric
   for (var k = 0u; k < 41u; k = k + 1u) {
     let nm = 380.0 + f32(k) * 10.0;
     let n_nm = max(1.0, ior + cauchy_b * (1.0 / (nm * nm) - inv_l2_550));
     let sin2_nm = max(0.0, 1.0 - 1.0 / max(1.0e-6, beta * beta * n_nm * n_nm));
+    let lens_t = 1.0 / (1.0 + exp(-(nm - 445.0) * 0.125));
+    let rel_inv = 450.0 / nm;
+    let rel_inv2 = rel_inv * rel_inv;
+    let rel_inv4 = rel_inv2 * rel_inv2;
+    let base_w = (rel_inv4 * rel_inv2 * rel_inv) * lens_t;
+    weight_sum += base_w;
     if (sin2_nm <= 0.0) { continue; }
-    let spec = ((1.0 / (nm * nm * nm)) / peak_inv_l3) * sin2_nm;
+    let spec = base_w * sin2_nm;
+    sin2_weighted += spec;
     let wx = 1.056 * wyman_gauss(nm, 599.8, 37.9, 31.0)
       + 0.362 * wyman_gauss(nm, 442.0, 16.0, 26.7)
       - 0.065 * wyman_gauss(nm, 501.1, 20.4, 26.2);
@@ -542,7 +701,7 @@ fn frank_tamm_linear_rgb(beta: f32, ior: f32, n_rgb: vec3<f32>) -> vec3<f32> {
     cz += spec * wz;
     norm += wy;
   }
-  if (!(norm > 0.0)) { return vec3<f32>(0.0); }
+  if (!(norm > 0.0 && sin2_weighted > 0.0 && weight_sum > 0.0)) { return vec4<f32>(0.0); }
   cx /= norm; cy /= norm; cz /= norm;
   // Exact XYZ -> linear sRGB matrix (IEC 61966-2-1), preserving true Frank-Tamm chromaticity
   let lin = vec3<f32>(
@@ -551,21 +710,35 @@ fn frank_tamm_linear_rgb(beta: f32, ior: f32, n_rgb: vec3<f32>) -> vec3<f32> {
     max(0.0, 0.0557 * cx - 0.2040 * cy + 1.0570 * cz)
   );
   let max_c = max(max(lin.r, lin.g), max(lin.b, 1.0e-5));
-  return lin / max_c;
+  let mean_sin2 = sin2_weighted / weight_sum;
+  return vec4<f32>(lin / max_c, mean_sin2);
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-  if (arrayLength(&cherenkov_sources) < 3u) {
+  let source_buf_len = arrayLength(&cherenkov_sources);
+  if (source_buf_len < 3u) {
     discard;
   }
-  let source_count = min(u32(max(0.0, round(cherenkov_sources[0u].x))), ${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u);
+  let raw_sc = cherenkov_sources[0u].x;
+  if (!cvol_finite_f32(raw_sc)) {
+    discard;
+  }
+  let max_buf_sources = (source_buf_len - 1u) / 2u;
+  let max_sources_u = min(${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u, max_buf_sources);
+  let source_count = u32(clamp(round(raw_sc), 0.0, f32(max_sources_u)));
   if (source_count == 0u) {
     discard;
   }
   let opt = lookup_dielectric_optical(in.material_id, in.phase_id, in.optical_state_id);
-  // Strictly fail closed for opaque conductors, vacuum, or non-transmissive media!
-  if (!(opt.valid > 0.5) || opt.metalness >= 0.1 || opt.transmission <= 0.01 || opt.ior <= 1.000001) {
+  // Strictly fail closed (negated-positive predicates reject NaN/Inf!) for opaque conductors,
+  // vacuum, or non-transmissive media!
+  if (
+    !(opt.valid > 0.5)
+    || !(opt.metalness < 0.1)
+    || !(opt.transmission > 0.01)
+    || !(opt.ior > 1.000001 && opt.ior < 100.0)
+  ) {
     discard;
   }
 
@@ -583,7 +756,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     back_depth,
     camera_data.inverse_view_projection
   );
-  if (!(back_point.valid > 0.5)) {
+  if (!(back_point.valid > 0.5) || !cvol_finite_vec3(back_point.world_position)) {
     discard;
   }
   let entry_world = in.world_position;
@@ -592,8 +765,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     camera_data.camera_position_y_m,
     camera_data.camera_position_z_m
   );
-  let view_dir = normalize(cam_pos - entry_world);
-  let normal = normalize(in.normal);
+  if (!cvol_finite_vec3(entry_world) || !cvol_finite_vec3(cam_pos) || !cvol_finite_vec3(in.normal)) {
+    discard;
+  }
+  let view_vec = cam_pos - entry_world;
+  let view_len = length(view_vec);
+  let norm_len = length(in.normal);
+  if (!(view_len > 1.0e-6) || !(norm_len > 1.0e-6)) {
+    discard;
+  }
+  let view_dir = view_vec / view_len;
+  let normal = in.normal / norm_len;
   let max_chord = max(0.01, select(2.0 * camera_data.bounds_radius_m, 2.5, !(camera_data.bounds_radius_m > 1.0e-5)));
   let rear_valid = refraction_rear_surface_admitted(
     in.position.z,
@@ -604,6 +786,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     view_dir,
     max_chord
   );
+  if (!(rear_valid > 0.5)) {
+    discard;
+  }
   let refracted_dir = refract(-view_dir, normal, 1.0 / opt.ior);
   let snell_path = refracted_path_to_back_plane(
     entry_world,
@@ -615,11 +800,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   );
   var exit_world = back_point.world_position;
   var raw_chord = length(exit_world - entry_world);
-  if (snell_path.valid > 0.5 && snell_path.path_m > 1.0e-4) {
+  if (snell_path.valid > 0.5 && snell_path.path_m > 1.0e-4 && cvol_finite_vec3(snell_path.exit_world)) {
     exit_world = snell_path.exit_world;
     raw_chord = snell_path.path_m;
   }
-  if (!(raw_chord > 1.0e-4)) {
+  if (!(raw_chord > 1.0e-4 && cvol_finite_f32(raw_chord))) {
     discard;
   }
   let path_m = min(raw_chord, max_chord);
@@ -637,21 +822,33 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   for (var s = 0u; s < source_count; s = s + 1u) {
     let pos_rad = cherenkov_sources[1u + s * 2u];
     let phys = cherenkov_sources[2u + s * 2u];
+    if (
+      !cvol_finite_vec3(pos_rad.xyz)
+      || !cvol_finite_f32(pos_rad.w)
+      || !cvol_finite_f32(phys.x)
+      || !cvol_finite_f32(phys.y)
+      || !cvol_finite_f32(phys.z)
+      || !cvol_finite_f32(phys.w)
+    ) {
+      continue;
+    }
     let beta = phys.x;
-    let range_m = max(0.02, phys.y);
-    let scale = max(0.0, phys.z);
+    let range_m = phys.y;
+    let scale = phys.z;
     let active_flag = phys.w;
-    if (!(active_flag > 0.5) || !(scale > 0.0)) {
+    if (!(active_flag > 0.5 && scale > 0.0 && beta > 0.0 && beta <= 1.0 && range_m > 0.0 && pos_rad.w > 0.0)) {
       continue;
     }
-    let spec_rgb = frank_tamm_linear_rgb(beta, opt.ior, header_disp);
-    if (dot(spec_rgb, spec_rgb) <= 1.0e-8) {
+    let spec_sin2 = frank_tamm_spectrum_rgb_sin2(beta, opt.ior, header_disp);
+    let spec_rgb = spec_sin2.rgb;
+    let sin2_theta = spec_sin2.w;
+    if (!(sin2_theta > 0.0) || dot(spec_rgb, spec_rgb) <= 1.0e-8) {
       continue;
     }
-    let sin2_theta = max(0.02, 1.0 - 1.0 / max(1.0e-6, beta * beta * opt.ior * opt.ior));
     let src_center = pos_rad.xyz;
     let src_radius = max(0.02, pos_rad.w);
-    let falloff_r = max(0.07, src_radius * 0.85 + 0.04);
+    let r_eff = max(0.08, src_radius * 1.15);
+    let safe_range = max(0.02, range_m);
 
     // 12-point midpoint volumetric integral along the true 3D ray chord inside the dielectric
     var integral = vec3<f32>(0.0);
@@ -660,8 +857,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     for (var k = 0u; k < steps; k = k + 1u) {
       let t = (f32(k) + 0.5) / f32(steps);
       let sample_pos = mix(entry_world, clamped_exit, t);
-      let d_surface = max(0.0, length(sample_pos - src_center) - src_radius);
-      let geom = exp(-d_surface / range_m) / (1.0 + (d_surface / falloff_r) * (d_surface / falloff_r));
+      let dist = length(sample_pos - src_center);
+      if (!cvol_finite_f32(dist)) { continue; }
+      let d_surface = max(0.0, dist - src_radius);
+      let u_r = d_surface / r_eff;
+      let geom = exp(-d_surface / safe_range) / ((1.0 + u_r) * (1.0 + u_r));
       let beer_lambert = exp(-sigma_abs * (t * path_m));
       integral += spec_rgb * beer_lambert * (geom * ds);
     }
@@ -670,15 +870,24 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   let transmitted_radiance = volume_radiance * (1.0 - fresnel) * opt.transmission;
   let peak_rad = max(transmitted_radiance.r, max(transmitted_radiance.g, transmitted_radiance.b));
-  if (!(peak_rad > 1.0e-4)) {
+  if (!cvol_finite_vec3(transmitted_radiance) || !(peak_rad > 1.0e-4)) {
     discard;
   }
-  // Luminance-preserving Reinhard rolloff keeps true Frank-Tamm CIE chromaticity without desaturating to white
-  let lum = max(1.0e-5, dot(transmitted_radiance, vec3<f32>(0.2126, 0.7152, 0.0722)));
-  let mapped = transmitted_radiance * (0.68 / (1.0 + lum * 0.85));
-  let clamped = clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
-  let display = pow(clamped, vec3<f32>(1.0 / 2.2));
-  return vec4<f32>(display, 1.0);
+  // Strictly monotonic energy-conserving screen-additive volumetric emission:
+  // linear CIE-1931 Frank-Tamm emission is display-encoded (gamma 1/2.2 on non-sRGB targets,
+  // matching nativeSurfaceMaterialWgsl.js) so emitted Cherenkov light preserves exact cyan-blue
+  // chromaticity and NEVER darkens specular highlights or bright refracted underwater features.
+  let norm_rgb = transmitted_radiance / max(peak_rad, 1.0e-5);
+  let core_bloom = max(0.0, (peak_rad - 2.6) / (peak_rad + 5.0)) * 0.28;
+  let linear_hue = clamp(
+    norm_rgb + vec3<f32>(core_bloom) * (vec3<f32>(1.0) - norm_rgb),
+    vec3<f32>(0.0),
+    vec3<f32>(1.0)
+  );
+  let emit_strength = clamp(1.0 - exp(-peak_rad * 1.4), 0.0, 0.96);
+  let emitted_linear = clamp(linear_hue * emit_strength, vec3<f32>(0.0), vec3<f32>(1.0));
+  let emitted_display = pow(emitted_linear, vec3<f32>(1.0 / 2.2));
+  return vec4<f32>(emitted_display, 1.0);
 }
 `;
 
@@ -699,7 +908,7 @@ function ensureNuclearGpuState(device) {
       computeBufferBinding(7, 'read-only-storage')
     ];
     const mk = (entryPoint) => createCachedExplicitComputePipeline(keyDevice, {
-      cacheKey: `ulg-sph-nuclear-cherenkov-${entryPoint}.v2`,
+      cacheKey: `ulg-sph-nuclear-cherenkov-${entryPoint}.v5`,
       label: `ulg-sph-nuclear-cherenkov-${entryPoint}`,
       code: sphNuclearDecayAndCentroidWgsl,
       entryPoint,
@@ -757,12 +966,54 @@ function ensureNuclearGpuState(device) {
       maxNucleonRelError: 0,
       medium: 'vacuum',
       refractiveIndex: 1.0,
+      descriptorSignature: null,
       remainingAtomsByKey: new Map(),
       lastSnapshot: null
     };
     deviceStateCache.set(keyDevice, state);
   }
   return state;
+}
+
+function parseLocalDepositionFraction(raw) {
+  if (
+    raw == null
+    || typeof raw === 'boolean'
+    || (typeof raw === 'string' && raw.trim() === '')
+    || (typeof raw !== 'number' && typeof raw !== 'string')
+  ) {
+    return 0.5;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5;
+}
+
+export function nuclearCherenkovDescriptorSignature(nuclearDescriptor) {
+  const sources = Array.isArray(nuclearDescriptor?.sources) ? nuclearDescriptor.sources : [];
+  if (sources.length === 0) return '';
+  const nRgb = Array.isArray(nuclearDescriptor?.refractiveIndexRgb)
+    ? nuclearDescriptor.refractiveIndexRgb.slice(0, 3).map((v) => Number(v || 0).toFixed(5)).join(',')
+    : '';
+  const srcSig = sources.slice(0, SPH_NUCLEAR_CHERENKOV_MAX_SOURCES).map((s) => {
+    const c = Array.isArray(s?.centerM) ? s.centerM : [0, 0, 0];
+    const depFrac = parseLocalDepositionFraction(s?.localDepositionFraction);
+    return [
+      String(s?.bodyId ?? ''),
+      Number(s?.domainId) || 0,
+      String(s?.material ?? ''),
+      String(s?.isotope ?? ''),
+      Number(s?.massKg || 0).toPrecision(6),
+      Number(s?.initialAtomCount || 0).toPrecision(6),
+      Number(s?.lambdaPerS || 0).toPrecision(6),
+      Number(s?.qValueMeV || 0).toPrecision(6),
+      depFrac.toFixed(4),
+      Number(s?.beta || 0).toFixed(5),
+      Number(s?.radiusM || 0).toFixed(4),
+      Number(s?.attenuationRangeM || 0).toFixed(4),
+      `${Number(c[0] || 0).toFixed(4)},${Number(c[1] || 0).toFixed(4)},${Number(c[2] || 0).toFixed(4)}`
+    ].join(':');
+  }).join('|');
+  return `${String(nuclearDescriptor?.medium || 'vacuum')}|${Number(nuclearDescriptor?.refractiveIndex || 1).toFixed(5)}|${nRgb}|${srcSig}`;
 }
 
 export function latestSphNuclearCherenkovState(device) {
@@ -782,6 +1033,9 @@ export function clearSphNuclearCherenkovState(device) {
   state.totalDepositedThermalEnergyJ = 0;
   state.thermalPowerW = 0;
   state.maxNucleonRelError = 0;
+  state.medium = 'vacuum';
+  state.refractiveIndex = 1.0;
+  state.descriptorSignature = null;
   state.remainingAtomsByKey.clear();
   state.lastSnapshot = null;
   const zeros = new Float32Array(CHERENKOV_SOURCES_VEC4_COUNT * 4);
@@ -896,6 +1150,7 @@ export function seedSphNuclearCherenkovSources(device, {
   state.sources = clamped.map((s) => ({ ...s, centerM: [...(s.centerM || [0, 0, 0])] }));
   state.medium = nuclearDescriptor.medium || 'vacuum';
   state.refractiveIndex = Number(nuclearDescriptor.refractiveIndex) || 1.0;
+  state.descriptorSignature = nuclearCherenkovDescriptorSignature(nuclearDescriptor);
   state.elapsedS = 0;
   state.totalDecays = 0;
   state.totalDepositedThermalEnergyJ = 0;
@@ -913,7 +1168,7 @@ export function seedSphNuclearCherenkovSources(device, {
   initBuf[3] = Number(nRgbInit[2]) || 0;
   for (let i = 0; i < clamped.length; i += 1) {
     const s = clamped[i];
-    const key = `${s.bodyId}:${s.domainId}:${s.isotope}`;
+    const key = `${i}:${s.bodyId ?? ''}:${s.domainId ?? 0}:${s.isotope ?? ''}`;
     state.remainingAtomsByKey.set(key, Number(s.initialAtomCount) || 0);
     const base = (1 + i * 2) * 4;
     initBuf[base + 0] = Number(s.centerM?.[0]) || 0;
@@ -1000,26 +1255,42 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
   const state = ensureNuclearGpuState(device);
   const clamped = sources.slice(0, SPH_NUCLEAR_CHERENKOV_MAX_SOURCES);
   const dt = Math.max(0, Number(dtS) || 0);
+  const wantSig = nuclearCherenkovDescriptorSignature(nuclearDescriptor);
+  if (state.descriptorSignature && wantSig && state.descriptorSignature !== wantSig) {
+    state.elapsedS = 0;
+    state.totalDecays = 0;
+    state.totalDepositedThermalEnergyJ = 0;
+    state.thermalPowerW = 0;
+    state.maxNucleonRelError = 0;
+    state.medium = 'vacuum';
+    state.refractiveIndex = 1.0;
+    state.remainingAtomsByKey.clear();
+    state.sources = clamped.map((s) => ({ ...s, centerM: [...(s.centerM || [0, 0, 0])] }));
+  } else if (state.sources.length !== clamped.length || !state.descriptorSignature) {
+    if (!state.descriptorSignature) {
+      state.medium = 'vacuum';
+      state.refractiveIndex = 1.0;
+    }
+    state.sources = clamped.map((s) => ({ ...s, centerM: [...(s.centerM || [0, 0, 0])] }));
+  }
+  state.descriptorSignature = wantSig;
   state.activeSourceCount = clamped.length;
   state.medium = nuclearDescriptor.medium || state.medium;
   state.refractiveIndex = Number(nuclearDescriptor.refractiveIndex) || state.refractiveIndex;
-  if (state.sources.length !== clamped.length) {
-    state.sources = clamped.map((s) => ({ ...s, centerM: [...(s.centerM || [0, 0, 0])] }));
-  }
 
   const validRigid = rigidFamily && !rigidFamily.destroyed && rigidFamily.frameBuffer && rigidFamily.bodyCount > 0
     ? rigidFamily
     : null;
   const usedRigidIndices = new Set();
 
-  const specs = new Float32Array(SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * 8);
+  const specs = new Float32Array(SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * SOURCE_SPECS_FLOATS_PER_SOURCE);
   let stepDecays = 0;
   let stepDepositedJ = 0;
   let stepPowerW = 0;
 
   for (let i = 0; i < clamped.length; i += 1) {
     const src = clamped[i];
-    const key = `${src.bodyId}:${src.domainId}:${src.isotope}`;
+    const key = `${i}:${src.bodyId ?? ''}:${src.domainId ?? 0}:${src.isotope ?? ''}`;
     const prevAtoms = state.remainingAtomsByKey.has(key)
       ? state.remainingAtomsByKey.get(key)
       : (Number(src.initialAtomCount) || 0);
@@ -1034,9 +1305,11 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
     if (nucleonErr > state.maxNucleonRelError) state.maxNucleonRelError = nucleonErr;
     state.remainingAtomsByKey.set(key, remaining);
 
-    const energyReleasedJ = decayed * (Number(src.qValueMeV) || 0) * MEV_TO_JOULE;
-    const depositedJ = energyReleasedJ * (Number(src.localDepositionFraction) || 0.5);
-    const massKg = Math.max(1e-9, Number(src.massKg) || 1);
+    const qMeV = Math.max(0, Number(src.qValueMeV) || 0);
+    const depFrac = parseLocalDepositionFraction(src.localDepositionFraction);
+    const energyReleasedJ = decayed * qMeV * MEV_TO_JOULE;
+    const depositedJ = energyReleasedJ * depFrac;
+    const massKg = Math.max(1e-12, Number(src.massKg) || 1);
     const deltaSpecificEnergyJPerKg = depositedJ / massKg;
     stepDecays += decayed;
     stepDepositedJ += depositedJ;
@@ -1048,8 +1321,11 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
       : 0;
     const rigidIdx = resolveRigidBodyIndexForSource(src, validRigid, usedRigidIndices);
 
-    const b = i * 8;
-    specs[b + 0] = Number(src.domainId) || 0;
+    const b = i * SOURCE_SPECS_FLOATS_PER_SOURCE;
+    const rawDomainId = Number(src.domainId);
+    specs[b + 0] = Number.isFinite(rawDomainId) && rawDomainId >= 0.5 && rawDomainId <= 4294967040
+      ? Math.round(rawDomainId)
+      : 0;
     specs[b + 1] = deltaSpecificEnergyJPerKg;
     specs[b + 2] = Math.max(0.02, Number(src.radiusM) || 0.12);
     specs[b + 3] = Number(src.beta) || 0;
@@ -1127,9 +1403,16 @@ export function createSphCherenkovVolumetricRenderer(device, {
   depthFormat = 'depth24plus'
 } = {}) {
   const keyDevice = unwrapWebGpuCacheDevice(device);
+  const isSrgbTarget = String(colorFormat || '').toLowerCase().endsWith('-srgb');
+  const shaderCode = isSrgbTarget
+    ? SPH_CHERENKOV_DIELECTRIC_VOLUME_WGSL.replace(
+        'let emitted_display = pow(emitted_linear, vec3<f32>(1.0 / 2.2));',
+        'let emitted_display = emitted_linear;'
+      )
+    : SPH_CHERENKOV_DIELECTRIC_VOLUME_WGSL;
   const shader = keyDevice.createShaderModule({
     label: 'ulg-sph-cherenkov-dielectric-volume',
-    code: SPH_CHERENKOV_DIELECTRIC_VOLUME_WGSL
+    code: shaderCode
   });
   const dataLayout = keyDevice.createBindGroupLayout({
     label: 'ulg-sph-cherenkov-vol-data-layout',
@@ -1158,7 +1441,7 @@ export function createSphCherenkovVolumetricRenderer(device, {
       entryPoint: 'fs_main',
       targets: [{
         format: colorFormat,
-        // Energy-bounded screen-like additive blend inside 3D dielectric pixels only
+        // Strictly monotonic energy-conserving screen-additive volumetric emission inside 3D dielectric pixels only
         blend: {
           color: { srcFactor: 'one', dstFactor: 'one-minus-src', operation: 'add' },
           alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' }
@@ -1178,33 +1461,65 @@ export function createSphCherenkovVolumetricRenderer(device, {
     size: 16,
     usage: GPU_BUFFER_USAGE.STORAGE
   });
+  // Initialize via mappedAtCreation so renderer construction issues ZERO queue.writeBuffer calls
+  // (preserves strict transactional staging isolation before candidate admission).
+  const emptyPackedNormals = keyDevice.createBuffer({
+    label: 'ulg-sph-cherenkov-empty-packed-normals',
+    size: 16,
+    usage: GPU_BUFFER_USAGE.STORAGE,
+    mappedAtCreation: true
+  });
+  new Uint32Array(emptyPackedNormals.getMappedRange()).set([
+    0x80008000, 0x80008000, 0x80008000, 0x80008000
+  ]);
+  emptyPackedNormals.unmap();
   const zeroMotionUniform = keyDevice.createBuffer({
     label: 'ulg-sph-cherenkov-zero-motion-uniform',
     size: WORKER_NATIVE_SURFACE_MOTION_UNIFORM_BYTES,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   let disposed = false;
+  let cachedBg1 = null;
+  let cachedBg1BackDepthView = null;
+  let cachedBg1SourcesBuffer = null;
 
   function draw(pass, {
     compactPositionRowsBuffer,
-    compactNormalRowsBuffer,
+    compactNormalRowsBuffer = null,
     drawIndirectRowsBuffer,
+    drawIndirectOffsetBytes = 0,
     cameraUniformBuffer,
     opticalRecordsBuffer,
     motionFieldBuffer = null,
     motionUniformBuffer = null,
     backDepthView,
-    cherenkovSourcesBuffer
+    cherenkovSourcesBuffer,
+    cacheBg1 = true
   }) {
+    if (
+      drawIndirectOffsetBytes == null
+      || typeof drawIndirectOffsetBytes === 'boolean'
+      || (typeof drawIndirectOffsetBytes === 'string' && drawIndirectOffsetBytes.trim() === '')
+      || (typeof drawIndirectOffsetBytes !== 'number' && typeof drawIndirectOffsetBytes !== 'string')
+    ) {
+      return false;
+    }
+    const indirectOffset = Number(drawIndirectOffsetBytes);
+    const indirectBufferSize = typeof drawIndirectRowsBuffer?.size === 'number'
+      ? drawIndirectRowsBuffer.size
+      : null;
     if (
       disposed
       || !compactPositionRowsBuffer
-      || !compactNormalRowsBuffer
       || !drawIndirectRowsBuffer
       || !cameraUniformBuffer
       || !opticalRecordsBuffer
       || !backDepthView
       || !cherenkovSourcesBuffer
+      || !Number.isInteger(indirectOffset)
+      || indirectOffset < 0
+      || (indirectOffset % 4) !== 0
+      || (indirectBufferSize !== null && (indirectOffset + 16) > indirectBufferSize)
     ) {
       return false;
     }
@@ -1215,23 +1530,44 @@ export function createSphCherenkovVolumetricRenderer(device, {
         { binding: 0, resource: { buffer: compactPositionRowsBuffer } },
         { binding: 1, resource: { buffer: cameraUniformBuffer } },
         { binding: 2, resource: { buffer: opticalRecordsBuffer } },
-        { binding: 3, resource: { buffer: compactNormalRowsBuffer } },
+        { binding: 3, resource: { buffer: compactNormalRowsBuffer || emptyPackedNormals } },
         { binding: 4, resource: { buffer: motionFieldBuffer || emptyMotion } },
         { binding: 5, resource: { buffer: motionUniformBuffer || zeroMotionUniform } }
       ]
     });
-    const bg1 = keyDevice.createBindGroup({
-      label: 'ulg-sph-cherenkov-vol-bg1',
-      layout: volLayout,
-      entries: [
-        { binding: 0, resource: backDepthView },
-        { binding: 1, resource: { buffer: cherenkovSourcesBuffer } }
-      ]
-    });
+    let bg1 = null;
+    if (cacheBg1) {
+      if (
+        !cachedBg1
+        || cachedBg1BackDepthView !== backDepthView
+        || cachedBg1SourcesBuffer !== cherenkovSourcesBuffer
+      ) {
+        cachedBg1 = keyDevice.createBindGroup({
+          label: 'ulg-sph-cherenkov-vol-bg1',
+          layout: volLayout,
+          entries: [
+            { binding: 0, resource: backDepthView },
+            { binding: 1, resource: { buffer: cherenkovSourcesBuffer } }
+          ]
+        });
+        cachedBg1BackDepthView = backDepthView;
+        cachedBg1SourcesBuffer = cherenkovSourcesBuffer;
+      }
+      bg1 = cachedBg1;
+    } else {
+      bg1 = keyDevice.createBindGroup({
+        label: 'ulg-sph-cherenkov-vol-bg1-ephemeral',
+        layout: volLayout,
+        entries: [
+          { binding: 0, resource: backDepthView },
+          { binding: 1, resource: { buffer: cherenkovSourcesBuffer } }
+        ]
+      });
+    }
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bg0);
     pass.setBindGroup(1, bg1);
-    pass.drawIndirect(drawIndirectRowsBuffer, 0);
+    pass.drawIndirect(drawIndirectRowsBuffer, indirectOffset);
     return true;
   }
 
@@ -1240,7 +1576,11 @@ export function createSphCherenkovVolumetricRenderer(device, {
     dispose() {
       if (disposed) return;
       disposed = true;
+      cachedBg1 = null;
+      cachedBg1BackDepthView = null;
+      cachedBg1SourcesBuffer = null;
       emptyMotion.destroy();
+      emptyPackedNormals.destroy();
       zeroMotionUniform.destroy();
     }
   };

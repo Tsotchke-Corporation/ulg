@@ -1263,20 +1263,34 @@ fn write_phase_slot(
     // collapsed to a flat 101325 Pa -- no hydrostatic gradient at all, and so
     // no buoyancy for a generated gas cohort to rise on.
     //
-    // V0 still retracks to the target's rest volume: V0 follows mass, J carries
-    // strain, and current volume is their product.
+    // Preserve the paired (J, V0) state for continuing carriers: V0 scales
+    // linearly with carried mass so thermal-expansion / Tier-1 Polytope Atlas
+    // updates to V0 stay consistent with J instead of resetting V0 to static
+    // mass / record0.z and ratcheting J every step.
     let template_row0 = out_mechanics[target_index * 8u];
     let template_row1 = out_mechanics[target_index * 8u + 1u];
     let template_row2 = out_mechanics[target_index * 8u + 2u];
     let old4 = out_mechanics[target_index * 8u + 4u];
     let preserved_volume_ratio_j = max(old4.z, params.mass_epsilon);
+    let raw_preserved_rest_volume = old4.w * (aggregate.mass / max(template_source_mass, params.mass_epsilon));
+    let v0_lo = select(0.5, 0.05, target_phase == 3u);
+    let v0_hi = select(2.0, 20.0, target_phase == 3u);
+    let preserved_rest_volume = select(
+      rest_volume,
+      raw_preserved_rest_volume,
+      old4.w > 0.0
+        && template_source_mass > params.mass_epsilon
+        && finite_f32(raw_preserved_rest_volume)
+        && raw_preserved_rest_volume >= rest_volume * v0_lo
+        && raw_preserved_rest_volume <= rest_volume * v0_hi
+    );
     out_mechanics[target_index * 8u] = template_row0;
     out_mechanics[target_index * 8u + 1u] = template_row1;
     out_mechanics[target_index * 8u + 2u] = template_row2;
     out_mechanics[target_index * 8u + 4u] = vec4<f32>(
       old4.xy,
       preserved_volume_ratio_j,
-      rest_volume
+      preserved_rest_volume
     );
   }
   out_mechanics[target_index * 8u + 5u] = vec4<f32>(record2.x, record2.y, record0.w, record1.x);

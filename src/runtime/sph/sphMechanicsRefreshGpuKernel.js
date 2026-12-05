@@ -1015,31 +1015,205 @@ ${evaluatePolytopeAtlasWgsl}
 
 @group(0) @binding(${polytopeBindingSlot}) var<storage, read> polytope_atlas: array<f32>;
 
+// Evaluate a single polytope cell at (temperature_k, log_p) inside the bank.
+fn eval_polytope_cell_at(
+  atlas: ptr<storage, array<f32>, read>,
+  base_off: u32,
+  cell_idx: u32,
+  temperature_k: f32,
+  log_p: f32
+) -> f32 {
+  let r = base_off + 4u + cell_idx * 16u;
+  let coeff_off_f = (*atlas)[r + 9u];
+  if (coeff_off_f < 0.0) {
+    return 0.0;
+  }
+  let t_min = (*atlas)[r + 2u];
+  let t_max = (*atlas)[r + 3u];
+  let lp_min = (*atlas)[r + 4u];
+  let lp_max = (*atlas)[r + 5u];
+  let c0 = u32((*atlas)[r + 6u]) + 1u;
+  let c1 = u32((*atlas)[r + 7u]) + 1u;
+  let coeff_off = base_off + u32(coeff_off_f);
+  let u0 = clamp(2.0 * (temperature_k - t_min) / max(t_max - t_min, 1.0e-30) - 1.0, -1.0, 1.0);
+  let u1 = clamp(2.0 * (log_p - lp_min) / max(lp_max - lp_min, 1.0e-30) - 1.0, -1.0, 1.0);
+  var b1 = 0.0;
+  var b2 = 0.0;
+  let two_u0 = 2.0 * u0;
+  var val = 0.0;
+  for (var step = 0u; step < c0; step = step + 1u) {
+    let k0 = c0 - 1u - step;
+    let row_val = polytope_clenshaw_1d(atlas, u1, coeff_off + k0 * c1, c1);
+    if (k0 == 0u) {
+      val = row_val + u0 * b1 - b2;
+    } else {
+      let b0 = row_val + two_u0 * b1 - b2;
+      b2 = b1;
+      b1 = b0;
+    }
+  }
+  let valid_mode = (*atlas)[r + 14u];
+  return select(val, exp(clamp(val, -80.0, 80.0)), valid_mode > 1.5);
+}
+
+// Compute the exact feasible temperature interval [t_lo, t_hi] of a polytope cell at log_p
+// by intersecting ALL of its half-space facets (including slanted Clausius-Clapeyron coexistence
+// boundaries a_t * T + a_lp * log_p <= b). Returns vec3(t_lo, t_hi, valid_flag).
+fn polytope_cell_feasible_t_interval(
+  atlas: ptr<storage, array<f32>, read>,
+  base_off: u32,
+  cell_idx: u32,
+  log_p: f32
+) -> vec3<f32> {
+  let r = base_off + 4u + cell_idx * 16u;
+  var t_lo = (*atlas)[r + 2u];
+  var t_hi = (*atlas)[r + 3u];
+  let facet_count = u32((*atlas)[r + 1u]);
+  let facet_off = base_off + u32((*atlas)[r + 8u]);
+  for (var f = 0u; f < facet_count; f = f + 1u) {
+    let fo = facet_off + f * 4u;
+    let a_t = (*atlas)[fo + 0u];
+    let a_lp = (*atlas)[fo + 1u];
+    let b_val = (*atlas)[fo + 2u];
+    let rhs = b_val - a_lp * log_p;
+    if (a_t > 1.0e-12) {
+      t_hi = min(t_hi, rhs / a_t);
+    } else if (a_t < -1.0e-12) {
+      t_lo = max(t_lo, rhs / a_t);
+    } else if (rhs < 0.0) {
+      return vec3<f32>(0.0, 0.0, 0.0);
+    }
+  }
+  if (!(t_lo <= t_hi + 1.0e-4)) {
+    return vec3<f32>(0.0, 0.0, 0.0);
+  }
+  let lo_safe = min(t_lo, t_hi);
+  let hi_safe = max(t_lo, t_hi);
+  return vec3<f32>(lo_safe, hi_safe, 1.0);
+}
+
+// Single-pass bank lookup returning vec4(rho(T, p_ref), rho(T_anchor, p_ref), phase_code, hit_flag).
+// T_anchor is chosen ONCE canonically across ALL cells of the matched phase_code at log_p by
+// intersecting every cell's slanted half-space facets and selecting the feasible point closest to
+// 293.15 K. This guarantees:
+//   1. Zero extrapolation past slanted Clausius-Clapeyron facets (strictly inside A x <= b).
+//   2. Zero discontinuous density jumps across multi-subcell T partitions (e.g. N2/Ar/Cl/H2O gas).
+//   3. Zero step-1 ambient Chebyshev residual shock across solid, liquid, and gas phases.
+fn eval_polytope_atlas_bank_2d_with_ref(
+  atlas: ptr<storage, array<f32>, read>,
+  material_id: f32,
+  temperature_k: f32,
+  pressure_pa: f32
+) -> vec4<f32> {
+  let mat_count = u32((*atlas)[0u]);
+  if (mat_count == 0u || !(pressure_pa > 0.0) || !(temperature_k > 0.0)) {
+    return vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  }
+  var base_off = 0xffffffffu;
+  for (var m = 0u; m < mat_count; m = m + 1u) {
+    let d = 4u + m * 4u;
+    if (abs((*atlas)[d + 0u] - material_id) < 0.5) {
+      base_off = u32((*atlas)[d + 1u]);
+      break;
+    }
+  }
+  if (base_off == 0xffffffffu) {
+    return vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  }
+  let count = u32((*atlas)[base_off]);
+  if (count == 0u) {
+    return vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  }
+  let log_p = log2(pressure_pa) * 0.3010299956639812;
+  var best_idx = 0xffffffffu;
+  var best_margin = -1.0e30;
+  for (var i = 0u; i < count; i = i + 1u) {
+    let r = base_off + 4u + i * 16u;
+    if ((*atlas)[r + 14u] < 0.5) { continue; }
+    let facet_count = u32((*atlas)[r + 1u]);
+    let facet_off = base_off + u32((*atlas)[r + 8u]);
+    var inside = true;
+    var min_margin = 1.0e30;
+    for (var f = 0u; f < facet_count; f = f + 1u) {
+      let fo = facet_off + f * 4u;
+      let a_t = (*atlas)[fo + 0u];
+      let a_lp = (*atlas)[fo + 1u];
+      let b_val = (*atlas)[fo + 2u];
+      let sc = max(1.0e-6, (*atlas)[fo + 3u]);
+      let slack = b_val - (a_t * temperature_k + a_lp * log_p);
+      if (slack < 0.0) {
+        inside = false;
+        break;
+      }
+      min_margin = min(min_margin, slack / sc);
+    }
+    if (inside && min_margin > best_margin) {
+      best_margin = min_margin;
+      best_idx = i;
+    }
+  }
+  if (best_idx == 0xffffffffu) {
+    return vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  }
+  let r_best = base_off + 4u + best_idx * 16u;
+  let phase_code = (*atlas)[r_best + 0u];
+  if ((*atlas)[r_best + 9u] < 0.0) {
+    return vec4<f32>(0.0, 0.0, phase_code, 1.0);
+  }
+  let out_val = eval_polytope_cell_at(atlas, base_off, best_idx, temperature_k, log_p);
+
+  // Locate the single canonical facet-feasible anchor cell across ALL cells of this phase_code
+  // at log_p, picking the feasible temperature closest to 293.15 K.
+  var anchor_idx = best_idx;
+  var anchor_t = temperature_k;
+  var anchor_dist = 1.0e30;
+  for (var i = 0u; i < count; i = i + 1u) {
+    let ri = base_off + 4u + i * 16u;
+    if ((*atlas)[ri + 14u] < 0.5 || (*atlas)[ri + 9u] < 0.0) { continue; }
+    if (abs((*atlas)[ri + 0u] - phase_code) >= 0.5) { continue; }
+    let iv = polytope_cell_feasible_t_interval(atlas, base_off, i, log_p);
+    if (iv.z < 0.5) { continue; }
+    let t_cand = clamp(293.15, iv.x, iv.y);
+    let dist = abs(t_cand - 293.15);
+    if (dist < anchor_dist) {
+      anchor_dist = dist;
+      anchor_idx = i;
+      anchor_t = t_cand;
+    }
+  }
+  let out_ref = eval_polytope_cell_at(atlas, base_off, anchor_idx, anchor_t, log_p);
+  return vec4<f32>(out_val, out_ref, phase_code, 1.0);
+}
+
 fn eval_tier1_polytope_refresh(
   material_id: f32,
   phase_id: f32,
   temperature_k: f32,
-  current_density: f32,
-  sound_speed: f32,
-  volume_ratio_j: f32,
   base_rest_density: f32
 ) -> f32 {
-  let c_safe = max(sound_speed, 100.0);
-  let j_safe = clamp(select(1.0, volume_ratio_j, volume_ratio_j > 0.0 && mechanics_refresh_finite(volume_ratio_j)), 0.25, 4.0);
-  let inv_j = 1.0 / j_safe;
-  let inv_j2 = inv_j * inv_j;
-  let inv_j7 = inv_j2 * inv_j2 * inv_j2 * inv_j;
-  let bulk_tait = current_density * c_safe * c_safe * 0.14285714;
-  let p_mech = max(0.0, bulk_tait * (inv_j7 - 1.0));
-  let p_est = clamp(101325.0 + p_mech, 100.0, 1.0e10);
-  let pa = eval_polytope_atlas_bank_2d(&polytope_atlas, material_id, temperature_k, p_est);
+  // Query the stress-free reference density at ambient pressure (101,325 Pa).
+  // Feeding live mechanical compression p_mech(J) back into rest_density double-counts
+  // volumetric strain already modeled by the MLS-MPM Tait EOS (J = V / V0) and can
+  // trigger positive-feedback instability wherever a global log10(P) Chebyshev fit
+  // exhibits local Gibbs ringing (d_rho/dP < 0).
+  let p_ref = 101325.0;
+  let pa = eval_polytope_atlas_bank_2d_with_ref(&polytope_atlas, material_id, temperature_k, p_ref);
   if (pa.w >= 0.5 && pa.x > 0.0 && mechanics_refresh_finite(pa.x)) {
     atomicAdd(&authority_validation[1u], 1u);
     atomicStore(&authority_validation[7u], u32(polytope_atlas[2u]));
     let atlas_phase = select(select(select(0.0, 1.0, phase_id >= 1.5 && phase_id < 2.5), 2.0, phase_id >= 2.5 && phase_id < 3.5), 3.0, phase_id >= 3.5);
     if (abs(pa.z - atlas_phase) < 0.5) {
       atomicAdd(&authority_validation[8u], 1u);
-      return clamp(pa.x, base_rest_density * 0.85, base_rest_density * 1.15);
+      // Anchor thermal expansion ratios to the phase's single canonical
+      // facet-feasible anchor T_anchor from eval_polytope_atlas_bank_2d_with_ref
+      // (nearest to 293.15 K across all subcells of the phase at p_ref) so
+      // Chebyshev residual never injects a step-1 shock or internal seam jump.
+      let resolved_density = select(
+        pa.x,
+        base_rest_density * (pa.x / max(pa.y, 1.0e-30)),
+        pa.y > 0.0 && mechanics_refresh_finite(pa.y)
+      );
+      return clamp(resolved_density, base_rest_density * 0.85, base_rest_density * 1.15);
     }
     atomicAdd(&authority_validation[9u], 1u);
     return base_rest_density;
@@ -1050,7 +1224,7 @@ fn eval_tier1_polytope_refresh(
   if (claimed.exchanged) {
     atomicStore(&authority_validation[4u], u32(max(0.0, floor(material_id + 0.5))));
     atomicStore(&authority_validation[5u], bitcast<u32>(temperature_k));
-    atomicStore(&authority_validation[6u], bitcast<u32>(p_est));
+    atomicStore(&authority_validation[6u], bitcast<u32>(p_ref));
   }
   return base_rest_density;
 }
@@ -1076,7 +1250,7 @@ fn eval_tier1_polytope_refresh(
     composedSlots.push({
       slot: 'tier1-polytope-rest-density',
       match: '  let rest_density = thermo0.w;',
-      code: '  let prev_j_poly = out_mechanics[mechanics_base + 4u].z;\n  let rest_density = eval_tier1_polytope_refresh(thermo0.x, thermo0.y, thermo0.z, thermo0.w, phase_mechanics.sound_speed, prev_j_poly, thermo0.w);'
+      code: '  let rest_density = eval_tier1_polytope_refresh(thermo0.x, thermo0.y, thermo0.z, thermo0.w);'
     });
   }
   if (useTriadEnvelopes) {
@@ -1161,10 +1335,15 @@ fn eval_tier1_polytope_refresh(
       : []),
     ...(exact && usePolytopeAtlas ? [{ binding: 12, resource: { buffer: polytopeBinding.atlasBuffer } }] : [])
   ];
-  // Dedicated 5-storage-buffer (<= 8 Apple Metal safe!) Universal A3 Mechanics Overlay pipeline
+  // Dedicated 5..6 storage-buffer (<= 8 Apple Metal / Pixel 9 Pro safe!) Universal A3 Mechanics Overlay pipeline.
+  // When Tier-1 Polytope Atlas is active, binding(6) lets A3 verify exact per-particle Polytope coverage
+  // so A3 never double-applies thermal expansion around T_ref (no fragile volume-delta threshold!).
+  const a3OverlayHasPolytope = Boolean(useUniversalA3MechOverlay && usePolytopeAtlas);
   const universalA3MechOverlayPipeline = useUniversalA3MechOverlay
     ? createCachedExplicitComputePipeline(device, {
-        cacheKey: 'ulg-mls-mpm-mechanics-universal-a3-overlay.v1',
+        cacheKey: a3OverlayHasPolytope
+          ? 'ulg-mls-mpm-mechanics-universal-a3-overlay.poly.v2'
+          : 'ulg-mls-mpm-mechanics-universal-a3-overlay.base.v2',
         label: 'ulg-mls-mpm-mechanics-universal-a3-overlay',
         code: /* wgsl */ `
 struct RefreshOverlayParams {
@@ -1179,6 +1358,22 @@ struct RefreshOverlayParams {
 @group(0) @binding(3) var<storage, read_write> out_mechanics: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> a3_uni_mech_buf: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> authority_validation: array<u32>;
+${a3OverlayHasPolytope ? `${evaluatePolytopeAtlasWgsl}
+@group(0) @binding(6) var<storage, read> polytope_atlas: array<f32>;
+
+fn a3_overlay_polytope_applied(material_id: f32, phase_id: f32, temperature_k: f32) -> bool {
+  if (authority_validation[8u] == 0u) { return false; }
+  let pa = eval_polytope_atlas_bank_2d(&polytope_atlas, material_id, temperature_k, 101325.0);
+  if (!(pa.w >= 0.5 && pa.x > 0.0 && pa.x == pa.x && abs(pa.x) <= 3.4028234e38)) { return false; }
+  let atlas_phase = select(select(select(0.0, 1.0, phase_id >= 1.5 && phase_id < 2.5), 2.0, phase_id >= 2.5 && phase_id < 3.5), 3.0, phase_id >= 3.5);
+  return abs(pa.z - atlas_phase) < 0.5;
+}
+` : `
+fn a3_overlay_polytope_applied(material_id: f32, phase_id: f32, temperature_k: f32) -> bool {
+  let _unused = material_id + phase_id + temperature_k;
+  return false;
+}
+`}
 
 @compute @workgroup_size(64)
 fn apply_universal_a3_mechanics_overlay(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1202,10 +1397,9 @@ fn apply_universal_a3_mechanics_overlay(@builtin(global_invocation_id) gid: vec3
   var row6 = out_mechanics[mb + 6u];
   var row7 = out_mechanics[mb + 7u];
 
-  // 1. Live Universal A3 thermal expansion alpha_V(T, P) ONLY when Tier-1 Polytope Atlas did not already adjust rest volume!
+  // 1. Live Universal A3 thermal expansion alpha_V(T, P) ONLY when Tier-1 Polytope Atlas did not already cover this particle!
   if (state0.w > 0.0 && thermo0.w > 0.0 && row4.z > 0.0 && row4.w > 0.0 && th.z >= 0.0 && th.z == th.z) {
-    let base_rest_vol = state0.w / thermo0.w;
-    let polytope_applied = (authority_validation[8u] > 0u) && (abs(row4.w - base_rest_vol) > base_rest_vol * 1.0e-4);
+    let polytope_applied = a3_overlay_polytope_applied(thermo0.x, thermo0.y, thermo0.z);
     if (!polytope_applied) {
       let alpha_v = clamp(th.z * 1.0e-6, 0.0, 2.0e-3);
       let exp_factor = clamp(1.0 + alpha_v * (thermo0.z - 293.15), 0.78, 1.28);
@@ -1254,7 +1448,8 @@ fn apply_universal_a3_mechanics_overlay(@builtin(global_invocation_id) gid: vec3
           computeBufferBinding(2, 'read-only-storage'),
           computeBufferBinding(3, 'storage'),
           computeBufferBinding(4, 'read-only-storage'),
-          computeBufferBinding(5, 'read-only-storage')
+          computeBufferBinding(5, 'read-only-storage'),
+          ...(a3OverlayHasPolytope ? [computeBufferBinding(6, 'read-only-storage')] : [])
         ]
       })
     : null;
@@ -1268,7 +1463,8 @@ fn apply_universal_a3_mechanics_overlay(@builtin(global_invocation_id) gid: vec3
           { binding: 2, resource: { buffer: thermoBuffer } },
           { binding: 3, resource: { buffer: outMechanicsBuffer } },
           { binding: 4, resource: { buffer: a3MechBinding.radiativeFluxBuffer } },
-          { binding: 5, resource: { buffer: authorityValidationBuffer } }
+          { binding: 5, resource: { buffer: authorityValidationBuffer } },
+          ...(a3OverlayHasPolytope ? [{ binding: 6, resource: { buffer: polytopeBinding.atlasBuffer } }] : [])
         ]
       })
     : null;

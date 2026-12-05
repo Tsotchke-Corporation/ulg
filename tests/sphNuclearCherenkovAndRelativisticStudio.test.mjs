@@ -17,6 +17,13 @@ import {
   supportedIsotopesForMaterial
 } from '../src/runtime/sph/sphNuclearCherenkovBridge.js';
 import {
+  clearSphNuclearCherenkovState,
+  createSphCherenkovVolumetricRenderer,
+  latestSphNuclearCherenkovState,
+  nuclearCherenkovDescriptorSignature,
+  seedSphNuclearCherenkovSources
+} from '../src/runtime/sph/sphNuclearCherenkovGpu.js';
+import {
   STUDIO_CUSTOM_TEMPLATES,
   buildLaunchParamsFromStagedConfig,
   buildStagedConfigFromCustomTemplate,
@@ -97,8 +104,7 @@ test('Phase 8 general dielectric closure: arbitrary non-water dielectrics (ethan
     mechanics: 'sph',
     initialBodies: chCfg.bodies.map((b) => ({
       ...b,
-      centerM: [b.centerM[0] + 1, b.centerM[1], b.centerM[2] + 1],
-      particlesPerEdge: [2, 2, 2]
+      centerM: [b.centerM[0] + 1, b.centerM[1], b.centerM[2] + 1]
     })),
     physicalLawGroups: { reactions: false }
   });
@@ -229,4 +235,178 @@ test('Phase 8 general dielectric closure: arbitrary non-water dielectrics (ethan
   });
   assert.equal(tritiumCtrl.getSnapshot().cherenkovActive, false, 'H-3 beta (0.14) < 1/n must fail closed');
   assert.deepEqual([...tritiumCtrl.getSnapshot().cherenkovSrgb], [0, 0, 0]);
+});
+
+test('Cherenkov runtime regression gates: descriptor signature stability, ambient Polytope refresh, V0/J phase-transfer preservation, rigid-body fused-sequence block, and page-native mobile Cherenkov wiring', () => {
+  assert.equal(nuclearCherenkovDescriptorSignature(null), '');
+  assert.equal(nuclearCherenkovDescriptorSignature({ sources: [] }), '');
+  const descA = {
+    medium: 'h2o-liquid',
+    refractiveIndex: 1.333,
+    refractiveIndexRgb: [1.331, 1.333, 1.339],
+    sources: [{
+      bodyId: 'cobalt-60-source',
+      domainId: 2,
+      material: 'Co',
+      isotope: 'Co-60',
+      massKg: 240,
+      initialAtomCount: 2.4e26,
+      beta: 0.944,
+      radiusM: 0.15,
+      attenuationRangeM: 0.22,
+      centerM: [0, 1.07, 0]
+    }]
+  };
+  const sigA1 = nuclearCherenkovDescriptorSignature(descA);
+  const sigA2 = nuclearCherenkovDescriptorSignature(structuredClone(descA));
+  assert.equal(sigA1, sigA2, 'Identical nuclear descriptors must yield identical signatures');
+  const descB = structuredClone(descA);
+  descB.sources[0].isotope = 'Cs-137';
+  assert.notEqual(sigA1, nuclearCherenkovDescriptorSignature(descB), 'Isotope switch must invalidate descriptor signature');
+  const descC = structuredClone(descA);
+  descC.medium = 'ethanol-liquid';
+  descC.refractiveIndex = 1.361;
+  assert.notEqual(sigA1, nuclearCherenkovDescriptorSignature(descC), 'Medium change must invalidate descriptor signature');
+  const descD = structuredClone(descA);
+  descD.sources[0].lambdaPerS = 1e-8;
+  assert.notEqual(sigA1, nuclearCherenkovDescriptorSignature(descD), 'Decay rate lambdaPerS change must invalidate descriptor signature');
+  const descE = structuredClone(descA);
+  descE.sources[0].qValueMeV = 1.175;
+  assert.notEqual(sigA1, nuclearCherenkovDescriptorSignature(descE), 'Q-value change must invalidate descriptor signature');
+  const descF = structuredClone(descA);
+  descF.sources[0].localDepositionFraction = 0.0;
+  assert.notEqual(sigA1, nuclearCherenkovDescriptorSignature(descF), 'localDepositionFraction=0 change must invalidate descriptor signature');
+  // null / empty localDepositionFraction must default to 0.5 (never coerce to 0!)
+  const descNull = structuredClone(descA);
+  descNull.sources[0].localDepositionFraction = null;
+  const descDefault = structuredClone(descA);
+  descDefault.sources[0].localDepositionFraction = 0.5;
+  assert.equal(
+    nuclearCherenkovDescriptorSignature(descNull),
+    nuclearCherenkovDescriptorSignature(descDefault),
+    'localDepositionFraction: null must default to 0.5, not coerce to 0'
+  );
+  const descEmpty = structuredClone(descA);
+  descEmpty.sources[0].localDepositionFraction = '';
+  assert.equal(
+    nuclearCherenkovDescriptorSignature(descEmpty),
+    nuclearCherenkovDescriptorSignature(descDefault),
+    'localDepositionFraction: "" must default to 0.5, not coerce to 0'
+  );
+
+  // Behavioral host proof of createSphCherenkovVolumetricRenderer:
+  //   - ZERO queue.writeBuffer calls on construction (mappedAtCreation preserves transactional staging isolation)
+  //   - cacheBg1: false creates ephemeral bind groups without mutating cachedBg1
+  //   - rejects null / '' / misaligned / past-buffer-size drawIndirectOffsetBytes
+  //   - selects linear output on -srgb colorFormat and gamma-encoded output on non-sRGB targets
+  let ctorWriteBufferCalls = 0;
+  let createBindGroupCalls = 0;
+  const createdShaders = [];
+  const mockDevice = {
+    createShaderModule({ code }) {
+      createdShaders.push(code);
+      return { code };
+    },
+    createBindGroupLayout(desc) { return desc; },
+    createPipelineLayout(desc) { return desc; },
+    createRenderPipeline(desc) { return desc; },
+    createBuffer(desc) {
+      const ab = new ArrayBuffer(desc.size);
+      return {
+        size: desc.size,
+        mappedAtCreation: Boolean(desc.mappedAtCreation),
+        getMappedRange: () => ab,
+        unmap() {},
+        destroy() {}
+      };
+    },
+    createBindGroup(desc) {
+      createBindGroupCalls += 1;
+      return { id: createBindGroupCalls, desc };
+    },
+    queue: {
+      writeBuffer() { ctorWriteBufferCalls += 1; }
+    }
+  };
+  const chSrgb = createSphCherenkovVolumetricRenderer(mockDevice, { colorFormat: 'bgra8unorm-srgb', depthFormat: 'depth24plus' });
+  const chUnorm = createSphCherenkovVolumetricRenderer(mockDevice, { colorFormat: 'bgra8unorm', depthFormat: 'depth24plus' });
+  assert.equal(ctorWriteBufferCalls, 0, 'createSphCherenkovVolumetricRenderer must issue ZERO queue.writeBuffer calls during construction');
+  assert.ok(createdShaders[0].includes('let emitted_display = emitted_linear;'), '-srgb target must output linear emission');
+  assert.ok(createdShaders[1].includes('pow(emitted_linear, vec3<f32>(1.0 / 2.2))'), 'non-sRGB target must gamma-encode emission');
+
+  const dummyBuf = (size = 64) => ({ size, destroy() {} });
+  const passDraws = [];
+  const mockPass = {
+    setPipeline() {},
+    setBindGroup() {},
+    drawIndirect(_b, off) { passDraws.push(off); }
+  };
+  const baseDrawArgs = {
+    compactPositionRowsBuffer: dummyBuf(64),
+    compactNormalRowsBuffer: null,
+    drawIndirectRowsBuffer: dummyBuf(32),
+    cameraUniformBuffer: dummyBuf(320),
+    opticalRecordsBuffer: dummyBuf(128),
+    backDepthView: { id: 'view-live' },
+    cherenkovSourcesBuffer: dummyBuf(528)
+  };
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: null }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: '' }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: '   ' }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: false }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: [] }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: 2 }), false);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: 20 }), false, 'offset+16 > buffer.size must fail closed');
+  // Whitespace, boolean, and empty-array localDepositionFraction must default to 0.5 (not coerce to 0)
+  const sigDefault = nuclearCherenkovDescriptorSignature({ ...descA, sources: [{ ...descA.sources[0], localDepositionFraction: 0.5 }] });
+  assert.equal(nuclearCherenkovDescriptorSignature({ ...descA, sources: [{ ...descA.sources[0], localDepositionFraction: '   ' }] }), sigDefault);
+  assert.equal(nuclearCherenkovDescriptorSignature({ ...descA, sources: [{ ...descA.sources[0], localDepositionFraction: false }] }), sigDefault);
+  assert.equal(nuclearCherenkovDescriptorSignature({ ...descA, sources: [{ ...descA.sources[0], localDepositionFraction: [] }] }), sigDefault);
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: 16 }), true);
+  const bgCallsAfterLive = createBindGroupCalls;
+  // Ephemeral staging draw (cacheBg1: false) with a DIFFERENT backDepthView must NOT clobber cachedBg1
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, backDepthView: { id: 'view-staged' }, drawIndirectOffsetBytes: 0, cacheBg1: false }), true);
+  assert.equal(createBindGroupCalls, bgCallsAfterLive + 1);
+  // Subsequent live draw with original view-live must still hit cachedBg1 (0 new bind groups!)
+  assert.equal(chUnorm.draw(mockPass, { ...baseDrawArgs, drawIndirectOffsetBytes: 0, cacheBg1: true }), true);
+  assert.equal(createBindGroupCalls, bgCallsAfterLive + 1, 'cacheBg1: false must not evict live cachedBg1');
+  assert.deepEqual(passDraws, [16, 0, 0]);
+  chSrgb.dispose();
+  chUnorm.dispose();
+
+  // Behavioral check: clearSphNuclearCherenkovState resets medium & refractiveIndex to vacuum/1.0
+  const mockStateDevice = {
+    ...mockDevice,
+    createComputePipeline(desc) { return desc; },
+    queue: { writeBuffer() {}, submit() {} }
+  };
+  seedSphNuclearCherenkovSources(mockStateDevice, { nuclearDescriptor: descA });
+  assert.equal(latestSphNuclearCherenkovState(mockStateDevice).medium, 'h2o-liquid');
+  assert.equal(latestSphNuclearCherenkovState(mockStateDevice).refractiveIndex, 1.333);
+  clearSphNuclearCherenkovState(mockStateDevice);
+  assert.equal(latestSphNuclearCherenkovState(mockStateDevice).medium, 'vacuum');
+  assert.equal(latestSphNuclearCherenkovState(mockStateDevice).refractiveIndex, 1.0);
+  assert.equal(latestSphNuclearCherenkovState(mockStateDevice).descriptorSignature, null);
+
+  // Polytope refresh must evaluate stress-free ambient pressure (101325.0 Pa), never feeding p_mech(J) back into rest_density
+  const refreshSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/sph/sphMechanicsRefreshGpuKernel.js'), 'utf8');
+  assert.ok(refreshSrc.includes('let p_ref = 101325.0;'), 'eval_tier1_polytope_refresh must query stress-free ambient pressure 101325.0 Pa');
+  assert.ok(!refreshSrc.includes('let p_est = clamp(101325.0 + p_mech'), 'eval_tier1_polytope_refresh must not double-count mechanical pressure p_mech into rest_density');
+
+  // Phase carrier transfer preserve_deformation branch must preserve V0 alongside J
+  const transferSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/sph/sphPhaseCarrierTransferGpu.js'), 'utf8');
+  assert.ok(transferSrc.includes('let preserved_rest_volume ='), 'sphPhaseCarrierTransferGpu must preserve continuing-carrier rest volume V0 alongside J');
+
+  // Fused no-full mechanics sequence must block when rigidBodies or deformableSolidSurfaces are present
+  const mlsStepSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/sph/sphMlsMpmGpuStep.js'), 'utf8');
+  assert.ok(mlsStepSrc.includes("'rigid-solid-bodies-require-per-step-lane'"), 'fusedSequenceCustomRunnerBlockers must block when rigidBodies are active');
+  assert.ok(mlsStepSrc.includes("'deformable-solid-surfaces-require-per-step-lane'"), 'fusedSequenceCustomRunnerBlockers must block when deformableSolidSurfaces are active');
+
+  // Page-native / mobile single-device scene must tick nuclear decay and draw volumetric Cherenkov
+  // with transactional staging isolation and compact-position layout guarding
+  const sceneSrc = fs.readFileSync(path.join(ROOT, 'src/visualization/sphPhaseScene.js'), 'utf8');
+  assert.ok(sceneSrc.includes('encodeSphNuclearDecayAndCherenkovTick'), 'sphPhaseScene.js must tick GPU nuclear decay on page-native/mobile route');
+  assert.ok(sceneSrc.includes('createSphCherenkovVolumetricRenderer'), 'sphPhaseScene.js must render 3D volumetric Cherenkov on page-native/mobile route');
+  assert.ok(sceneSrc.includes('!nuclearStagingIsolated || (!needsSeed && preExistingMatchingRenderer)'), 'sphPhaseScene.js must enforce transactional staging isolation');
+  assert.ok(sceneSrc.includes('activeBridgeStillUsesCherenkovDevice'), 'sphPhaseScene.js must preserve active Cherenkov renderer on non-active bridge release');
 });

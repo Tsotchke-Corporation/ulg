@@ -56,6 +56,7 @@ import {
   clearSphNuclearCherenkovState,
   createSphCherenkovVolumetricRenderer,
   latestSphNuclearCherenkovState,
+  nuclearCherenkovDescriptorSignature,
   seedSphNuclearCherenkovSources
 } from '../runtime/sph/sphNuclearCherenkovGpu.js';
 import {
@@ -1577,6 +1578,35 @@ export function createWorkerOwnedIsosurfacePresenter({
         // Each condensed surface gets its own rear-depth map and scene-color
         // snapshot. Front and rear passes use the same camera and motion age.
         // The native fragment writes alpha one with depth, not an alpha shell.
+        // Synchronize nuclear Cherenkov GPU state ONCE per frame (before any
+        // refractive surface loop) so switching to an all-opaque preset still
+        // clears stale nuclear buffers and multi-surface scenes never repeat work.
+        const reqNuclear = frame?.request?.nuclearCherenkovSources;
+        let activeNuclearState = null;
+        if (frame?.request && 'nuclearCherenkovSources' in frame.request && !(reqNuclear?.sources?.length > 0)) {
+          if (latestSphNuclearCherenkovState(device)?.activeSourceCount > 0) {
+            clearSphNuclearCherenkovState(device);
+          }
+        } else {
+          let nuclearState = latestSphNuclearCherenkovState(device);
+          const wantNuclearSig = reqNuclear?.sources?.length > 0
+            ? nuclearCherenkovDescriptorSignature(reqNuclear)
+            : '';
+          if (
+            reqNuclear?.sources?.length > 0
+            && (
+              !(nuclearState?.activeSourceCount > 0)
+              || (wantNuclearSig && nuclearState?.descriptorSignature !== wantNuclearSig)
+            )
+          ) {
+            seedSphNuclearCherenkovSources(device, { nuclearDescriptor: reqNuclear });
+            nuclearState = latestSphNuclearCherenkovState(device);
+          }
+          if (nuclearState?.activeSourceCount > 0 && nuclearState.cherenkovSourcesBuffer) {
+            activeNuclearState = nuclearState;
+          }
+        }
+
         const refractiveSurfaces = orderedSurfaces.filter(surface =>
           workerNativeSurfaceKind(surface) === 'refractive');
         if (refractiveSurfaces.length) passOrder.push('refractive-isosurface');
@@ -1607,38 +1637,26 @@ export function createWorkerOwnedIsosurfacePresenter({
           });
           try {
             drawNative(frontPass, surface, { refractive: true, hasOpaqueDepth: copiedOpaqueDepth });
-            const reqNuclear = frame?.request?.nuclearCherenkovSources;
-            if (frame?.request && 'nuclearCherenkovSources' in frame.request && !(reqNuclear?.sources?.length > 0)) {
-              if (latestSphNuclearCherenkovState(device)?.activeSourceCount > 0) {
-                clearSphNuclearCherenkovState(device);
-              }
-            } else {
-              let nuclearState = latestSphNuclearCherenkovState(device);
-              if (reqNuclear?.sources?.length > 0 && !(nuclearState?.activeSourceCount > 0)) {
-                seedSphNuclearCherenkovSources(device, { nuclearDescriptor: reqNuclear });
-                nuclearState = latestSphNuclearCherenkovState(device);
-              }
-              if (nuclearState?.activeSourceCount > 0 && nuclearState.cherenkovSourcesBuffer) {
-                cherenkovVolumetricRenderer ??= createSphCherenkovVolumetricRenderer(device, {
-                  colorFormat: format,
-                  depthFormat
+            if (activeNuclearState) {
+              cherenkovVolumetricRenderer ??= createSphCherenkovVolumetricRenderer(device, {
+                colorFormat: format,
+                depthFormat
+              });
+              const res = material.getSurfaceDrawResources?.(frame, surface);
+              const vertices = surface.translation?.surfaceVertices;
+              const indirect = surface.translation?.surfaceDraw?.drawIndirectRowsBuffer;
+              if (res?.opticalRecordsBuffer && vertices && indirect && surface.uniformBuffer) {
+                cherenkovVolumetricRenderer.draw(frontPass, {
+                  compactPositionRowsBuffer: vertices.compactPositionRowsBuffer,
+                  compactNormalRowsBuffer: vertices.compactNormalRowsBuffer,
+                  drawIndirectRowsBuffer: indirect,
+                  cameraUniformBuffer: surface.uniformBuffer,
+                  opticalRecordsBuffer: res.opticalRecordsBuffer,
+                  motionFieldBuffer: frame.motionField?.buffer ?? null,
+                  motionUniformBuffer: res.motionUniformBuffer ?? null,
+                  backDepthView: material.backDepthView(),
+                  cherenkovSourcesBuffer: activeNuclearState.cherenkovSourcesBuffer
                 });
-                const res = material.getSurfaceDrawResources?.(frame, surface);
-                const vertices = surface.translation?.surfaceVertices;
-                const indirect = surface.translation?.surfaceDraw?.drawIndirectRowsBuffer;
-                if (res?.opticalRecordsBuffer && vertices && indirect && surface.uniformBuffer) {
-                  cherenkovVolumetricRenderer.draw(frontPass, {
-                    compactPositionRowsBuffer: vertices.compactPositionRowsBuffer,
-                    compactNormalRowsBuffer: vertices.compactNormalRowsBuffer,
-                    drawIndirectRowsBuffer: indirect,
-                    cameraUniformBuffer: surface.uniformBuffer,
-                    opticalRecordsBuffer: res.opticalRecordsBuffer,
-                    motionFieldBuffer: frame.motionField?.buffer ?? null,
-                    motionUniformBuffer: res.motionUniformBuffer ?? null,
-                    backDepthView: material.backDepthView(),
-                    cherenkovSourcesBuffer: nuclearState.cherenkovSourcesBuffer
-                  });
-                }
               }
             }
           }

@@ -581,8 +581,10 @@
         }
         #gpu-hud-title { font-size: 10px; line-height: 1.2; }
       }
+      #ice9-crystal-select { flex: 1; min-width: 0; font-size: 10.5px; }
       @media (max-width: 767px) {
-        input[type="text"], input[type="number"], input[type="search"], select { font-size: 16px; min-height: 36px; }
+        input[type="text"], input[type="number"], input[type="search"], select, #ice9-crystal-select { font-size: 16px; min-height: 36px; }
+        #ice9-view-habit-btn { min-height: 36px; }
         .acc-sim-controls .ctrl-group select { font-size: 13px; min-height: 30px; }
         .pt-modal { padding: 6px; }
         .pt-modal-panel { padding: 10px; max-height: 96dvh; }
@@ -594,7 +596,7 @@
         .canvas-stage { min-height: 220px; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/elementsLab-DGLgR-aU.js"></script>
+    <script type="module" crossorigin src="./assets/elementsLab-ilH_Xk5t.js"></script>
   </head>
   <body>
     <div class="shell">
@@ -668,6 +670,13 @@
             <button id="reset-a-btn" class="action" title="Reset mass number A to the most stable isotope A* for this element">A*</button>
             <button id="solve-z-btn" class="action" style="flex:1;" title="Run the complete 5-domain first-principles WebGPU derivation for this (Z, A) isotope">Solve GPU</button>
           </div>
+          <div class="row" title="Ice9 Root-Node Crystal &amp; Polymorph Compendium: select a crystal lattice or Wulff polytope to backfeed through Gate 1–2 DFT, optics, MD &amp; 3D rendering">
+            <label for="ice9-crystal-select" style="font-size:10px;color:var(--accent);font-weight:700;white-space:nowrap;">❄ Ice9</label>
+            <select id="ice9-crystal-select" aria-label="Ice9 crystal structure or polymorph">
+              <option value="auto">Auto (Ground-State DFT)</option>
+            </select>
+            <button id="ice9-view-habit-btn" class="action" type="button" aria-label="Open 3D Ice9 Crystal Polytope view" title="Jump to the 3D WebGPU Ice9 Crystal Polytope &amp; Thin-Film PBR view">3D</button>
+          </div>
           <div class="sidebar-speed-box">
             <div class="speed-head">
               <span title="Controls physical timestep (dt) scaling for MD, LLG &amp; transport and exact CFL step pacing for FDTD &amp; TDSE">⏱ Sim Speed &amp; Timestep (dt)</span>
@@ -698,6 +707,12 @@
             <div class="acc-body">
               <div class="hero-chips" id="hero-presets">
                 <button class="chip gold" data-hero-z="79" data-hero-tab="crystal" title="Gold (Z=79): watch relativistic 5d–6s contraction absorb blue light and reflect metallic gold">Au Gold Color</button>
+                <button class="chip gold" type="button" data-hero-z="83" data-hero-crystal="rhombohedral-A7-hopper" data-hero-tab="crystal" data-hero-cview="habit" title="Bismuth (Z=83, Ice9 Rhombohedral A7 Hopper): stepped hopper crystal with first-principles Bi₂O₃ Airy thin-film iridescence">Bi Hopper 🌈</button>
+                <button class="chip" type="button" data-hero-z="6" data-hero-crystal="diamond-A4" data-hero-tab="crystal" data-hero-cview="habit" title="Carbon (Z=6, Ice9 Diamond A4): tetrahedral sp³ crystal with high refractive index, Cauchy dispersion &amp; 420+ GPa bulk modulus">C Diamond 💎</button>
+                <button class="chip" type="button" data-hero-z="6" data-hero-crystal="graphite-A9" data-hero-tab="crystal" data-hero-cview="habit" title="Carbon (Z=6, Ice9 Graphite A9): layered planar sp² honeycomb sheets with semimetallic sheen &amp; soft interlayer modulus">C Graphite</button>
+                <button class="chip" type="button" data-hero-z="6" data-hero-crystal="amorphous-coal" data-hero-tab="crystal" data-hero-cview="habit" title="Carbon (Z=6, Ice9 Amorphous Coal): disordered sp²/sp³ network with narrow π-cluster gap, low density &amp; matte black absorption">C Coal</button>
+                <button class="chip green" type="button" data-hero-compound="AlON" data-hero-crystal="cubic-spinel-H11" data-hero-tab="crystal" data-hero-cview="habit" title="Transparent Aluminum (AlON = Al₂₃O₂₇N₅, Ice9 Cubic Spinel H11): optically isotropic wide-gap cubic ceramic window">AlON Transp. Al</button>
+                <button class="chip green" type="button" data-hero-compound="H2O" data-hero-crystal="ice-IX" data-hero-tab="crystal" data-hero-cview="habit" title="Water Ice IX (H₂O, Ice9 Tetragonal P4₁2₁2): dense proton-ordered tetragonal ice polymorph">H₂O Ice IX ❄</button>
                 <button class="chip gold" data-hero-z="55" data-hero-tab="crystal" title="Cesium (Z=55): pale golden alkali metal from low screened Drude plasma edge (~2.7 eV)">Cs Pale Gold</button>
                 <button class="chip" data-hero-z="47" data-hero-tab="crystal" title="Silver (Z=47): UV interband gap reflects red, green, and blue equally">Ag Silver</button>
                 <button class="chip" data-hero-z="29" data-hero-tab="crystal" title="Copper (Z=29): 3d→4p absorption edge reflects warm reddish-copper">Cu Copper</button>
@@ -750,6 +765,7 @@
               <span class="acc-chev">▸</span>
             </button>
             <div class="acc-body">
+              <button class="acc-item-btn" type="button" data-nav-tab="crystal" data-nav-sub="habit" title="3D WebGPU Ice9 Wulff/Hopper crystal polytope with Cook–Torrance GGX PBR, Airy oxide thin-film iridescence &amp; dispersive refraction"><span>3D Crystal Polytope (Ice9)</span><small>Wulff / Airy</small></button>
               <button class="acc-item-btn" data-nav-tab="crystal" data-nav-sub="photon-shell" title="2D 128×128 symplectic Maxwell–ADE-FDTD optical slab showing metallic color &amp; Snell refraction"><span>2D Maxwell Optical Slab</span><small>Snell / Au</small></button>
               <button class="acc-item-btn" data-nav-tab="crystal" data-nav-sub="maxwell-3d" title="3D 32³ WebGPU Yee–Taflove Maxwell–FDTD cavity + relativistic Boris-pusher Lorentz PIC + eddy-current skin depth"><span>3D Maxwell–Lorentz Cavity</span><small>3D Yee + PIC</small></button>
               <button class="acc-item-btn" data-nav-tab="crystal" data-nav-sub="lattice" title="3D multi-species Wyckoff crystal unit cell with species radii, charges &amp; coordination bonds"><span>3D Multi-Species Crystal</span><small>Unit Cell</small></button>

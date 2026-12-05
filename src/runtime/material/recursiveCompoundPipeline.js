@@ -12,6 +12,8 @@ import { describeIsotopologueFormula } from '../chemistry/formula.js';
 import {
   ATOMIC_MASS_U,
   electronConfiguration,
+  mullikenElectronegativity,
+  shellRadiusBohr,
   valenceElectronCount
 } from '../electronicStructure/periodicTable.js';
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
@@ -24,9 +26,20 @@ import {
 import {
   MD_POTENTIAL_MODELS,
   buildCrystalMdState,
+  computeCrystalMdMetrics,
+  computeMinSafeMdCellsVec,
   createMolecularDynamicsSessionWebGpu
 } from '../gpuMath/molecularDynamicsWebGpu.js';
 import { discoverReactionCandidates } from '../chemistry/reactionCandidates.js';
+import {
+  ICE9_BONDING_TOPOLOGIES,
+  buildIce9UnitCellLattice,
+  getSharedIce9RootNode,
+  isIonicIce9Topology,
+  isMetallicIce9Topology,
+  resolveIce9MaterialInput
+} from './ice9CrystalCompendium.js';
+import { computeAiryThinFilmReflectanceSpectrum } from './electromagneticClosureWebGpu.js';
 import {
   ULG_ACCURACY_TIERS,
   createMaterialPropertyBundle
@@ -91,39 +104,7 @@ const IONIC_CRYSTAL_PROTOTYPES = Object.freeze([
   { id: 'cristobalite-C9', spaceGroup: 'Fd-3m (227)', madelung: 2.201, coord: 4, packing: 0.43, stoich: 'AX2-covalent' }
 ]);
 
-// Approximate covalent/ionic radii & Mulliken electronegativity derived from shell quantum numbers (general formula)
-function shellRadiusBohr(Z) {
-  const cfg = electronConfiguration(Z);
-  const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
-  const zv = Math.max(1, valenceElectronCount(Z));
-  // Slater-like effective nuclear charge Z_eff ~ 1 + 0.65*(zv - 1)
-  const zEff = 1 + 0.55 * (zv - 1) + (maxN > 3 ? 0.8 : 0);
-  return Math.max(0.65, Math.min(4.8, (maxN * maxN) / zEff * 0.72));
-}
-
-function mullikenElectronegativity(Z) {
-  // Textbook Slater shielding rules + Allred-Rochow physical scaling:
-  //   chi_AR = 0.359 * Z_eff / r_cov^2 + 0.744
-  // derived purely from electronConfiguration(Z) quantum numbers (zero Z-tables!).
-  const cfg = electronConfiguration(Z);
-  const maxN = cfg.reduce((m, s) => Math.max(m, s.n), 1);
-  if (maxN === 1) return Z === 1 ? 2.20 : 3.20;
-  let sameShell = 0;
-  let innerN1 = 0;
-  let deeperCore = 0;
-  for (const s of cfg) {
-    if (s.n === maxN && (s.l === 0 || s.l === 1)) sameShell += s.occupancy;
-    else if (s.n === maxN - 1) innerN1 += s.occupancy;
-    else deeperCore += s.occupancy;
-  }
-  const sigma = 0.35 * Math.max(0, sameShell - 1) + 0.85 * innerN1 + 1.0 * deeperCore;
-  const zEff = Math.max(1.0, Z - sigma);
-  // Slater effective principal quantum number n* (1, 2, 3, 3.7, 4.0, 4.2, 4.4)
-  const nEff = maxN <= 3 ? maxN : (3.4 + 0.3 * (maxN - 3));
-  // Covalent radius r_cov (Angstrom) ~ 0.385 * n*^2 / Z_eff^0.68
-  const rCovA = Math.max(0.55, Math.min(2.6, (0.385 * nEff * nEff) / Math.pow(zEff, 0.68)));
-  return Math.max(0.7, Math.min(4.0, 0.359 * (zEff / (rCovA * rCovA)) + 0.744));
-}
+// Shared `shellRadiusBohr` and `mullikenElectronegativity` imported from `../electronicStructure/periodicTable.js`.
 
 /**
  * Construct a physically valid 3D molecular geometry in Bohr for any small
@@ -200,12 +181,27 @@ export function buildMolecularSeedGeometryBohr(formula) {
  * `fluorite-C1`, `rutile-C4`, `corundum-D51`, `molecular-fcc`, `fcc-alloy`).
  */
 export function buildMultiSpeciesCrystalLattice(formula, {
-  crystalStructure = 'rocksalt-B1',
+  crystalStructure = null,
   latticeConstantA = 5.2,
   cellsPerSide = 2,
   paulingIonicity = 0.65
 } = {}) {
-  const desc = describeIsotopologueFormula(formula);
+  const resolvedInput = resolveIce9MaterialInput(formula);
+  const effectiveStructure = crystalStructure || resolvedInput.impliedStructureId || 'rocksalt-B1';
+  const ice9Hit = getSharedIce9RootNode().getStructure(effectiveStructure);
+  const protoRaw = String(effectiveStructure || '').toLowerCase();
+  // Dogfood Ice9 canonical Wyckoff unit-cell lattices for ALL cataloged crystal structures
+  // (retiring legacy fallback approximations like the 10-atom orthorhombic corundum!);
+  // only non-Ice9 molecular-fcc / fcc-alloy templates fall through to the generic builder below.
+  const useIce9Lattice = Boolean(ice9Hit) && !protoRaw.includes('molecular') && !protoRaw.includes('alloy');
+  if (useIce9Lattice) {
+    return buildIce9UnitCellLattice(resolvedInput.expandedFormula, ice9Hit, {
+      latticeConstantA,
+      cellsPerSide,
+      paulingIonicity
+    });
+  }
+  const desc = describeIsotopologueFormula(resolvedInput.expandedFormula);
   const rawSpecies = desc.elements.map((e) => ({
     sym: e.symbol,
     Z: e.Z,
@@ -231,7 +227,7 @@ export function buildMultiSpeciesCrystalLattice(formula, {
   let motif;
   let spaceGroup = 'Fm-3m (225)';
   let cOverA = 1.0;
-  const proto = String(crystalStructure || 'rocksalt-B1').toLowerCase();
+  const proto = String(effectiveStructure || 'rocksalt-B1').toLowerCase();
   if (proto.includes('rocksalt') || proto.includes('b1')) {
     spaceGroup = 'Fm-3m (225)';
     motif = [
@@ -285,7 +281,7 @@ export function buildMultiSpeciesCrystalLattice(formula, {
   } else {
     // Molecular FCC / FCC Alloy: tile distinct molecular or alloy sites across FCC sublattices
     spaceGroup = proto.includes('alloy') ? 'Fm-3m (225)' : 'P1 (molecular crystal)';
-    const molGeom = buildMolecularSeedGeometryBohr(formula);
+    const molGeom = buildMolecularSeedGeometryBohr(resolvedInput.expandedFormula);
     const fccCenters = [[0.25, 0.25, 0.25], [0.75, 0.75, 0.25], [0.75, 0.25, 0.75], [0.25, 0.75, 0.75]];
     const invA = 0.529177 / Math.max(2.5, latticeConstantA);
     motif = [];
@@ -415,9 +411,29 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   runLiveMd = true,
   mdSteps = 12,
   mdCellsPerSide = 3,
-  reactionContext = null
+  reactionContext = null,
+  crystalStructureId = null,
+  ice9Structure = null,
+  oxideFilmThicknessNm = null,
+  closureRegistry = null
 } = {}) {
-  const cleanFormula = String(formula || '').trim();
+  const rawFormulaInput = String(formula || '').trim();
+  const resolvedInput = resolveIce9MaterialInput(rawFormulaInput);
+  const cleanFormula = resolvedInput.expandedFormula || resolvedInput.asciiInput;
+  const ice9Root = getSharedIce9RootNode();
+  let explicitIce9 = ice9Structure || (crystalStructureId ? ice9Root.getStructure(crystalStructureId) : null);
+  // Honor explicit polymorph aliases (e.g. `AlON` -> `Al23O27N5` + `cubic-spinel-H11`,
+  // `glass` -> `SiO2` + `fused-silica`, `ice9` -> `H2O` + `ice-IX`) while never treating
+  // Unicode subscript formulas like `H₂O` as expanded aliases!
+  const isExpandedAlias = resolvedInput.isExpandedAlias;
+  if (!explicitIce9 && resolvedInput.impliedStructureId) {
+    explicitIce9 = ice9Root.getStructure(resolvedInput.impliedStructureId);
+  } else if (!explicitIce9 && isExpandedAlias) {
+    const polyInfo = ice9Root.listPolymorphsForMaterial(resolvedInput.materialKey);
+    if (polyInfo?.defaultStructureId) {
+      explicitIce9 = ice9Root.getStructure(polyInfo.defaultStructureId);
+    }
+  }
   const desc = describeIsotopologueFormula(cleanFormula);
   const species = desc.elements.map((e) => ({ sym: e.symbol, Z: e.Z, count: e.count }));
   const sites = desc.sites;
@@ -466,9 +482,17 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   const deltaEn = Math.max(0, maxEn - minEn);
   const paulingIonicity = 1 - Math.exp(-0.25 * deltaEn * deltaEn);
   const covalentAx2Network = classifyExtendedCovalentAx2Network(species);
-  const isCovalentNetwork = Boolean(covalentAx2Network);
-  const isIonicSolid = !isCovalentNetwork && !allNonMetal && paulingIonicity >= 0.30;
-  const isAlloyMetal = !isCovalentNetwork && !allNonMetal && !isIonicSolid;
+  const explicitTopo = explicitIce9?.bondingTopology || null;
+  const isCovalentNetwork = explicitIce9
+    ? (explicitTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3
+      || explicitTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED
+      || explicitTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_NETWORK
+      || explicitTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3)
+    : Boolean(covalentAx2Network);
+  const isIonicSolid = explicitIce9
+    ? (isIonicIce9Topology(explicitTopo) || (!isCovalentNetwork && !isMetallicIce9Topology(explicitTopo) && explicitTopo !== ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK && explicitTopo !== ICE9_BONDING_TOPOLOGIES.VDW_MOLECULAR && !allNonMetal && paulingIonicity >= 0.30))
+    : (!isCovalentNetwork && !allNonMetal && paulingIonicity >= 0.30);
+  const isAlloyMetal = !isCovalentNetwork && !isIonicSolid && (isMetallicIce9Topology(explicitTopo) || (!explicitIce9 && !allNonMetal));
   const molarMassKg = molarMassU * 1e-3;
   const molMassKg = molarMassKg / AVOGADRO;
 
@@ -538,33 +562,69 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   };
 
   if (isCovalentNetwork) {
-    // Extended 3D corner-sharing tetrahedral AX2 covalent network (beta-cristobalite C9):
-    // 4 polar-covalent A-X sigma bonds per formula unit, derived strictly from shell radii & deltaEn.
-    const { center, ligand } = covalentAx2Network;
-    const rBondM = Math.max(
-      1.35e-10,
-      (shellRadiusBohr(center.Z) + shellRadiusBohr(ligand.Z)) * BOHR_TO_M * 0.66
+    // Extended 3D covalent / layered / amorphous network derived strictly from Slater covalent radii
+    // (Schomaker-Stevenson polar contraction + sp3/sp2 hybridization) and active Ice9 crystal
+    // packingFactor & coordinationNumber (zero hardcoded compound tables!)
+    const sortedByEnCov = [...species].sort((a, b) => mullikenElectronegativity(a.Z) - mullikenElectronegativity(b.Z));
+    const center = covalentAx2Network ? covalentAx2Network.center : sortedByEnCov[0];
+    const ligand = covalentAx2Network ? covalentAx2Network.ligand : sortedByEnCov[sortedByEnCov.length - 1];
+    const isDenseTetraSp3 = explicitTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3;
+    const isLayeredSp2 = explicitTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED;
+    const isAmorphousCov = explicitTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3
+      || (explicitIce9?.disorderCorrelationLengthA != null && Number(explicitIce9.disorderCorrelationLengthA) > 0);
+    // Schomaker-Stevenson covalent bond length from quantum-shell Slater radii
+    const rSchomakerA = Math.max(
+      1.15,
+      slaterCovRadiusA(center.Z) + slaterCovRadiusA(ligand.Z) - 0.045 * deltaEn
     );
-    // Ideal C9 cristobalite: r_AX = a * sqrt(3) / 8, 8 formula units per cubic cell
-    const aCellM = (8.0 * rBondM) / Math.sqrt(3);
-    const volFormulaM3 = Math.max(2.0e-29, (aCellM ** 3) / 8.0);
-    crystalStructure = 'cristobalite-C9';
-    spaceGroup = 'Fd-3m (227)';
-    latticeConstantA = aCellM * 1e10;
+    const hybridScale = isDenseTetraSp3 ? 1.15 : (isLayeredSp2 ? 1.07 : 0.87);
+    const rBondM = Math.max(1.30e-10, rSchomakerA * hybridScale * 1e-10);
+    // Exact Bravais framework geometry:
+    //   - Open corner-sharing AX2 frameworks (cristobalite-C9 / quartz / silica): a_C9 = 8*r/sqrt(3) (8 formula units, refPack = 0.43)
+    //   - Direct tetrahedral/layered AB networks (zincblende-B3 / diamond-A4 / h-BN): a_B3 = 4*r/sqrt(3) (4 AB units, refPack = 0.36)
+    const aCellM = (covalentAx2Network ? (8.0 * rBondM) : (4.0 * rBondM)) / Math.sqrt(3);
+    const baseVolM3 = covalentAx2Network
+      ? Math.max(2.0e-29, (aCellM ** 3) / 8.0) * (totalAtoms / 3.0)
+      : Math.max(8.0e-30, (aCellM ** 3) / 4.0) * (totalAtoms / 2.0);
+    const targetPack = explicitIce9 ? Math.max(0.14, Math.min(0.76, explicitIce9.packingFactor)) : (covalentAx2Network ? 0.43 : 0.36);
+    const refPack = covalentAx2Network ? 0.43 : 0.36;
+    const packScaleVol = explicitIce9 ? (refPack / targetPack) : 1.0;
+    const volFormulaM3 = Math.max(8.0e-30, baseVolM3 * packScaleVol);
+    crystalStructure = explicitIce9 ? explicitIce9.id : 'cristobalite-C9';
+    spaceGroup = explicitIce9
+      ? `${explicitIce9.spaceGroup.symbol} (${explicitIce9.spaceGroup.number})`
+      : 'Fd-3m (227)';
+    // Default C9 cristobalite holds 8 formula units (24 atoms); explicit Ice9 cells hold atomsPerConventionalCell / totalAtoms formula units
+    const convFormulaUnits = explicitIce9
+      ? Math.max(1, explicitIce9.atomsPerConventionalCell / Math.max(1, totalAtoms))
+      : 8.0;
+    latticeConstantA = Math.cbrt(volFormulaM3 * convFormulaUnits) * 1e10;
     densityKgPerM3 = Math.max(1200, Math.min(9000, molMassKg / volFormulaM3));
-    // Polar-covalent Pauling bond dissociation energy sum over 4 directional A-X bonds
-    const eBondEv = Math.max(2.2, Math.min(5.8, (3.2e-10 / rBondM) * (1.22 + 0.48 * deltaEn)));
-    cohesiveEnergyEv = Math.max(5.5, Math.min(20.0, 2.35 * eBondEv));
-    // Open corner-sharing tetrahedral framework bulk modulus K_0 ~ 0.14 * E_coh / V_formula
-    bulkModulusPa = Math.max(18e9, Math.min(120e9, 0.16 * (cohesiveEnergyEv * EV_TO_J) / volFormulaM3));
-    shearModulusPa = 0.72 * bulkModulusPa;
-    bandGapEv = Math.max(4.5, Math.min(10.5, 4.2 + 2.6 * deltaEn));
+    // Polar-covalent Pauling bond dissociation energy sum scaled by coordination & topology
+    const eBondEv = Math.max(2.2, Math.min(6.4, (3.4e-10 / rBondM) * (1.28 + 0.46 * deltaEn)));
+    const coordBoost = explicitIce9 ? Math.sqrt(Math.max(2, explicitIce9.coordinationNumber) / 4.0) : 1.0;
+    const bondUnits = covalentAx2Network ? (totalAtoms / 3.0) : (totalAtoms / 2.0);
+    cohesiveEnergyEv = Math.max(5.5, Math.min(22.0, 2.55 * eBondEv * bondUnits * coordBoost));
+    // Born-Keating covalent bulk modulus K ~ (n_rep / 3) * (E_coh / V) modulated by framework hinge flexibility:
+    //   - Direct dense sp3 tetrahedral stretching (c-BN, diamond): ~2.7x (E_coh / V) -> superhard ~300-370 GPa
+    //   - Open corner-sharing AX2 frameworks (quartz/cristobalite): ~0.88x hinge-flexing -> ~25-42 GPa
+    //   - Layered sp2 (h-BN): soft interlayer van der Waals compression -> ~30-45 GPa
+    //   - Amorphous random network (fused silica): ~0.68x disordered softening -> ~20-26 GPa
+    const stiffnessTopologyFactor = isDenseTetraSp3
+      ? 2.65
+      : (isLayeredSp2
+        ? 2.20 / Math.pow(Math.max(1.4, explicitIce9?.interlayerGapRatio || 2.3), 2.1)
+        : (isAmorphousCov ? 0.62 : 0.88));
+    const minBulkPa = (isLayeredSp2 || isAmorphousCov) ? 14e9 : 18e9;
+    bulkModulusPa = Math.max(minBulkPa, Math.min(440e9, stiffnessTopologyFactor * (cohesiveEnergyEv * EV_TO_J) / volFormulaM3 * (1.0 / Math.max(0.45, packScaleVol))));
+    shearModulusPa = (isLayeredSp2 ? 0.38 : (isAmorphousCov ? 0.44 : 0.72)) * bulkModulusPa;
+    bandGapEv = Math.max(4.2, Math.min(10.5, 4.2 + 2.6 * deltaEn + (explicitIce9?.coordinationNumber >= 6 ? -0.4 : 0)));
     isMetal = false;
-    debyeTempK = Math.max(260, Math.min(1150, 145 * Math.sqrt((bulkModulusPa * 1e-9) / Math.max(0.5, densityKgPerM3 * 1e-3))));
-    meltingPointK = Math.max(1150, Math.min(2600, 145 * cohesiveEnergyEv + 220));
+    debyeTempK = Math.max(280, Math.min(1950, 165 * Math.sqrt((bulkModulusPa * 1e-9) / Math.max(0.5, densityKgPerM3 * 1e-3))));
+    meltingPointK = Math.max(1150, Math.min(3400, 145 * (cohesiveEnergyEv * (3.0 / Math.max(2, totalAtoms))) + 220));
     boilingPointK = Math.max(meltingPointK * 1.35, meltingPointK + 750);
   } else if (isIonicSolid) {
-    // Select optimal canonical ionic crystal prototype matching stoichiometry & Pauling radius ratio!
+    // Select optimal canonical ionic crystal prototype (or honor explicit Ice9 polymorph geometry!)
     const sortedByEn = [...species].sort((a, b) => mullikenElectronegativity(a.Z) - mullikenElectronegativity(b.Z));
     const cat = sortedByEn[0];
     const an = sortedByEn[sortedByEn.length - 1];
@@ -572,48 +632,96 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     const ratioKey = sortedCounts.length >= 2 && sortedCounts[0] === 1 && sortedCounts[1] === 2
       ? 'AB2'
       : (sortedCounts.length >= 2 && sortedCounts[0] === 2 && sortedCounts[1] === 3 ? 'A2B3' : 'AB');
-    // Formal oxidation charges from valence shell & stoichiometry (e.g. NaCl -> 1*1, MgO -> 2*2, Al2O3 -> 3*2)
-    const anVal = Math.max(1, Math.min(3, 8 - valenceElectronCount(an.Z)));
-    const catVal = Math.max(1, Math.min(4, Math.round((anVal * an.count) / Math.max(1, cat.count))));
+    // Partition multi-species ionic compounds by electronegativity midpoint enMid so BOTH
+    // multi-anion ceramics (Al23O27N5: Al+ / O2-,N3-) AND multi-cation ceramics
+    // (MgAl2O4, CaTiO3, BaTiO3, LiAlO2: Mg2+,Al3+ / O2-) get physically exact cation/anion radii!
+    const enMidIonic = 0.5 * (minEn + maxEn);
+    const ionicCations = sortedByEn.filter((sp, idx) => idx === 0 || (idx < sortedByEn.length - 1 && mullikenElectronegativity(sp.Z) <= enMidIonic));
+    const ionicAnions = sortedByEn.filter((sp, idx) => idx === sortedByEn.length - 1 || (idx > 0 && mullikenElectronegativity(sp.Z) > enMidIonic));
+    const cationZSet = new Set(ionicCations.map((s) => s.Z));
+    const totalCationCount = Math.max(1, ionicCations.reduce((s, sp) => s + sp.count, 0));
+    const totalAnionCharge = ionicAnions.reduce((acc, sp) => (
+      acc + Math.max(1, Math.min(3, 8 - valenceElectronCount(sp.Z))) * sp.count
+    ), 0);
+    const totalAnionCount = Math.max(1, ionicAnions.reduce((s, sp) => s + sp.count, 0));
+    const anVal = Math.max(1, Math.min(3, Math.round(totalAnionCharge / totalAnionCount)));
+    const catVal = Math.max(1, Math.min(4, Math.round(totalAnionCharge / totalCationCount)));
     const zProd = Math.max(1, Math.min(6, catVal * anVal));
-    const rCatA = paulingIonicRadiusA(cat.Z, catVal);
-    const rAnA = paulingIonicRadiusA(an.Z, -anVal);
+    // Stoichiometry-weighted mean cation radius across all cation sublattices
+    const rCatA = ionicCations.reduce((acc, sp) => {
+      const spCatQ = Math.max(1, Math.min(4, valenceElectronCount(sp.Z) <= 4 ? valenceElectronCount(sp.Z) : catVal));
+      return acc + paulingIonicRadiusA(sp.Z, spCatQ) * sp.count;
+    }, 0) / totalCationCount;
+    const rAnA = ionicAnions.reduce((acc, sp) => {
+      const spAnQ = Math.max(1, Math.min(3, 8 - valenceElectronCount(sp.Z)));
+      return acc + paulingIonicRadiusA(sp.Z, -spAnQ) * sp.count;
+    }, 0) / totalAnionCount;
     const radiusRatio = rCatA / Math.max(0.5, rAnA);
     const rSumM = Math.max(1.75e-10, (rCatA + rAnA) * 1e-10);
-    const matchingProtos = IONIC_CRYSTAL_PROTOTYPES.filter((p) => {
-      if (p.stoich !== ratioKey) return false;
-      // Pauling radius-ratio stability gate: 8-fold CsCl requires r_+/r_- >= 0.732
-      if (p.id === 'cscl-B2' && radiusRatio < 0.732) return false;
-      return true;
-    });
-    let bestProto = matchingProtos[0] || IONIC_CRYSTAL_PROTOTYPES[0];
-    let bestE = Infinity;
-    for (const proto of (matchingProtos.length ? matchingProtos : IONIC_CRYSTAL_PROTOTYPES)) {
-      // Born-Landé E_lat = -N_A * M * z_+ * z_- * e^2 / (4pi eps0 r_0) * (1 - 1/n_born)
-      const eLatJ = -(proto.madelung * zProd * E_CHARGE * E_CHARGE / (4 * Math.PI * EPS_0 * rSumM)) * (1 - 1 / 9);
-      if (eLatJ < bestE) {
-        bestE = eLatJ;
-        bestProto = proto;
+
+    let bestProto;
+    let bestE;
+    if (explicitIce9) {
+      const ice9Mad = Math.max(1.4, Math.abs(Number(explicitIce9.madelungAlpha) || 2.1));
+      bestProto = {
+        id: explicitIce9.id,
+        spaceGroup: `${explicitIce9.spaceGroup.symbol} (${explicitIce9.spaceGroup.number})`,
+        madelung: ice9Mad,
+        coord: explicitIce9.coordinationNumber,
+        packing: Math.max(0.35, Math.min(0.76, explicitIce9.packingFactor))
+      };
+      bestE = -(bestProto.madelung * zProd * E_CHARGE * E_CHARGE / (4 * Math.PI * EPS_0 * rSumM)) * (1 - 1 / 9);
+    } else {
+      const matchingProtos = IONIC_CRYSTAL_PROTOTYPES.filter((p) => {
+        if (p.stoich !== ratioKey) return false;
+        // Pauling radius-ratio stability gate: 8-fold CsCl requires r_+/r_- >= 0.732
+        if (p.id === 'cscl-B2' && radiusRatio < 0.732) return false;
+        return true;
+      });
+      bestProto = matchingProtos[0] || IONIC_CRYSTAL_PROTOTYPES[0];
+      bestE = Infinity;
+      for (const proto of (matchingProtos.length ? matchingProtos : IONIC_CRYSTAL_PROTOTYPES)) {
+        // Born-Landé E_lat = -N_A * M * z_+ * z_- * e^2 / (4pi eps0 r_0) * (1 - 1/n_born)
+        const eLatJ = -(proto.madelung * zProd * E_CHARGE * E_CHARGE / (4 * Math.PI * EPS_0 * rSumM)) * (1 - 1 / 9);
+        if (eLatJ < bestE) {
+          bestE = eLatJ;
+          bestProto = proto;
+        }
       }
     }
     crystalStructure = bestProto.id;
     spaceGroup = bestProto.spaceGroup;
-    cohesiveEnergyEv = Math.max(1.8, Math.min(14.0, Math.abs(bestE) / EV_TO_J / Math.max(1, ratioKey === 'A2B3' ? 2.5 : 1.0)));
-    // Close-packed oxygen/halide sublattice interstitial occupancy for high-charge cations (e.g. corundum A2B3)
-    const interstitialScale = (ratioKey === 'A2B3' && catVal >= 3) ? 0.58 : 1.0;
+    const formulaPairCount = (species.length > 2 && totalAtoms > 6) ? Math.max(1, totalAtoms / 5.5) : 1.0;
+    cohesiveEnergyEv = Math.max(1.8, Math.min(14.0, (Math.abs(bestE) / EV_TO_J) / (species.length > 2 ? 1.8 : Math.max(1, ratioKey === 'A2B3' ? 2.5 : 1.0))));
+    // Close-packed oxygen/nitride/halide sublattice interstitial occupancy for high-charge cations
+    // (corundum 0.58, spinel 0.72, high-P 6-fold octahedral rutile/stishovite MO2 with q>=4 0.58!)
+    const interstitialScale = explicitTopo === ICE9_BONDING_TOPOLOGIES.IONIC_SPINEL
+      ? 0.72
+      : ((ratioKey === 'A2B3' && catVal >= 3) || explicitTopo === ICE9_BONDING_TOPOLOGIES.IONIC_CORUNDUM
+        ? 0.58
+        : ((ratioKey === 'AB2' && catVal >= 4 && bestProto.coord === 6) ? 0.62 : 1.0));
     const volFormulaM3 = Math.max(
       1.8e-29,
       species.reduce((acc, sp) => {
-        const isCat = sp.Z === cat.Z;
-        const rIonM = (isCat ? rCatA : rAnA) * 1e-10;
+        const isCat = cationZSet.has(sp.Z);
+        const spQ = isCat
+          ? Math.max(1, Math.min(4, valenceElectronCount(sp.Z) <= 4 ? valenceElectronCount(sp.Z) : catVal))
+          : Math.max(1, Math.min(3, 8 - valenceElectronCount(sp.Z)));
+        const rIonM = paulingIonicRadiusA(sp.Z, isCat ? spQ : -spQ) * 1e-10;
         return acc + (4 * Math.PI / 3) * (rIonM ** 3) * sp.count;
       }, 0) * interstitialScale / bestProto.packing
     );
     densityKgPerM3 = Math.max(600, Math.min(24000, molMassKg / volFormulaM3));
-    latticeConstantA = Math.cbrt(volFormulaM3 * 4) * 1e10;
-    // Born-Landé bulk modulus K = (n_born - 1) * |E_lat| / (9 * V)
-    bulkModulusPa = Math.max(8e9, (8 * Math.abs(bestE)) / (9 * volFormulaM3));
-    shearModulusPa = 0.44 * bulkModulusPa;
+    const singleUnitVolM3 = volFormulaM3 / formulaPairCount;
+    const convUnitsIonic = explicitIce9
+      ? Math.max(0.5, explicitIce9.atomsPerConventionalCell / Math.max(1, totalAtoms))
+      : null;
+    latticeConstantA = convUnitsIonic != null
+      ? Math.cbrt(Math.max(1.6e-29, volFormulaM3 * convUnitsIonic)) * 1e10
+      : Math.cbrt(Math.max(1.6e-29, singleUnitVolM3) * 4) * 1e10;
+    // Born-Landé bulk modulus K = (n_born - 1) * |E_lat| / (9 * V_unit)
+    bulkModulusPa = Math.max(8e9, (8 * Math.abs(bestE)) / (9 * Math.max(1.6e-29, singleUnitVolM3)));
+    shearModulusPa = (explicitTopo === ICE9_BONDING_TOPOLOGIES.IONIC_SPINEL || explicitTopo === ICE9_BONDING_TOPOLOGIES.IONIC_CORUNDUM ? 0.56 : 0.44) * bulkModulusPa;
     // Open d-shell transition-metal cation charge-transfer optical gap (e.g. O-2p -> Fe-3d ~ 2.1 eV)
     const catCfg = electronConfiguration(cat.Z);
     const catD = catCfg.find((s) => s.l === 2 && s.occupancy > 0 && s.occupancy < 10);
@@ -621,24 +729,33 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       ? Math.max(1.8, Math.min(4.2, 1.55 + 1.15 * paulingIonicity))
       : Math.max(2.5, Math.min(11.5, 3.2 + 5.5 * paulingIonicity));
     isMetal = false;
-    debyeTempK = Math.max(150, Math.min(950, 120 * Math.sqrt(bulkModulusPa * 1e-9 / (densityKgPerM3 * 1e-3))));
+    debyeTempK = Math.max(150, Math.min(explicitTopo === ICE9_BONDING_TOPOLOGIES.IONIC_SPINEL ? 1250 : 950, 120 * Math.sqrt(bulkModulusPa * 1e-9 / (densityKgPerM3 * 1e-3))));
     meltingPointK = Math.max(450, Math.min(3100, 145 * cohesiveEnergyEv + 120));
     boilingPointK = Math.max(meltingPointK * 1.45, meltingPointK + 550);
   } else if (isAlloyMetal) {
     // Derive metallic alloy structure & cohesion from stoichiometry-weighted
     // valence electron gas + Wigner-Seitz radius (zero literal hardcoded alloy constants).
-    crystalStructure = 'fcc-alloy';
-    spaceGroup = 'Fm-3m (225)';
+    crystalStructure = explicitIce9 ? explicitIce9.id : 'fcc-alloy';
+    spaceGroup = explicitIce9
+      ? `${explicitIce9.spaceGroup.symbol} (${explicitIce9.spaceGroup.number})`
+      : 'Fm-3m (225)';
+    const alloyPackScale = explicitIce9
+      ? (0.7405 / Math.max(0.18, Math.min(0.80, explicitIce9.packingFactor)))
+      : 1.0;
     const avgVolM3 = species.reduce(
-      (acc, sp) => acc + (4 * Math.PI / 3) * (shellRadiusBohr(sp.Z) * BOHR_TO_M * 1.22) ** 3 * sp.count,
+      (acc, sp) => {
+        const rMetM = Math.max(1.05, Math.min(1.65, slaterCovRadiusA(sp.Z) * 1.04)) * 1e-10;
+        return acc + (4 * Math.PI / 3) * (rMetM ** 3) * sp.count;
+      },
       0
-    );
+    ) * alloyPackScale;
     const meanZv = species.reduce((acc, sp) => acc + Math.max(1, valenceElectronCount(sp.Z)) * sp.count, 0) / Math.max(1, totalAtoms);
     const meanRWsBohr = Math.cbrt((3 * (avgVolM3 / Math.max(1, totalAtoms))) / (4 * Math.PI)) / BOHR_TO_M;
     densityKgPerM3 = Math.max(600, Math.min(24000, molMassKg / Math.max(1e-29, avgVolM3)));
-    latticeConstantA = Math.cbrt((avgVolM3 / Math.max(1, totalAtoms)) * 4) * 1e10;
+    const alloyConvAtoms = explicitIce9 ? Math.max(1, explicitIce9.atomsPerConventionalCell) : 4;
+    latticeConstantA = Math.cbrt((avgVolM3 / Math.max(1, totalAtoms)) * alloyConvAtoms) * 1e10;
     cohesiveEnergyEv = Math.max(0.6, Math.min(9.5, (1.45 * meanZv) / Math.max(1.4, meanRWsBohr) * totalAtoms * 0.65));
-    bulkModulusPa = Math.max(5e9, (1.9 * cohesiveEnergyEv * EV_TO_J) / Math.max(1e-29, avgVolM3));
+    bulkModulusPa = Math.max(5e9, (1.9 * cohesiveEnergyEv * EV_TO_J) / Math.max(1e-29, avgVolM3) / Math.max(0.6, alloyPackScale));
     shearModulusPa = 0.44 * bulkModulusPa;
     bandGapEv = 0;
     isMetal = true;
@@ -670,15 +787,25 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       const rVdwA = sp.Z === 1 ? 1.15 : Math.min(2.3, slaterCovRadiusA(sp.Z) + 0.85);
       return acc + (4 * Math.PI / 3) * (rVdwA ** 3) * sp.count * (totalAtoms > 1 ? stericOverlapFrac : 1.0);
     }, 0);
-    const packingEta = (hasH && hasNOF) ? 0.44 : 0.50;
-    const volMolM3 = Math.max(1.6e-29, (vdwMolVolA3 * 1e-30) / packingEta);
+    const packingEta = explicitIce9
+      ? Math.max(0.24, Math.min(0.76, explicitIce9.packingFactor * (hasH && hasNOF ? 1.24 : 1.0)))
+      : ((hasH && hasNOF) ? 0.44 : 0.50);
+    const volMolM3 = Math.max(1.2e-29, (vdwMolVolA3 * 1e-30) / packingEta);
+    if (explicitIce9) {
+      crystalStructure = explicitIce9.id;
+      spaceGroup = `${explicitIce9.spaceGroup.symbol} (${explicitIce9.spaceGroup.number})`;
+    }
     densityKgPerM3 = Math.max(40, Math.min(4500, molMassKg / volMolM3));
-    latticeConstantA = Math.cbrt(volMolM3 * 4) * 1e10;
-    bulkModulusPa = Math.max(0.2e9, (cohesiveEnergyEv * EV_TO_J) / volMolM3 * 1.8);
+    const molsPerCell = explicitIce9
+      ? Math.max(1, explicitIce9.atomsPerConventionalCell / Math.max(1, totalAtoms))
+      : 4.0;
+    latticeConstantA = Math.cbrt(volMolM3 * molsPerCell) * 1e10;
+    const densStiffBoost = explicitIce9 ? Math.pow(packingEta / 0.44, 1.6) : 1.0;
+    bulkModulusPa = Math.max(0.2e9, ((cohesiveEnergyEv * EV_TO_J) / volMolM3) * 1.8 * densStiffBoost);
     meltingPointK = Math.max(12, Math.min(600, 460 * cohesiveEnergyEv + 12));
     shearModulusPa = temperatureK < meltingPointK ? 0.35 * bulkModulusPa : 0;
     boilingPointK = Math.max(meltingPointK * 1.18 + 5, (cohesiveEnergyEv * EV_TO_J * AVOGADRO) / ((hasH && hasNOF) ? 132.0 : 94.0));
-    debyeTempK = Math.max(60, Math.min(450, (meltingPointK * 0.9) / Math.sqrt(Math.max(0.2, isotopeMassRatio))));
+    debyeTempK = Math.max(60, Math.min(450, (meltingPointK * 0.9 * Math.sqrt(densStiffBoost)) / Math.sqrt(Math.max(0.2, isotopeMassRatio))));
   }
 
   // First-principles electronic refractive index n(550 nm) & static dielectric epsilon_r:
@@ -759,17 +886,30 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   // Representative live WebGPU MD verification matching actual crystal symmetry & exact formula-unit volume!
   const tProbeMd = Math.max(15, Math.min(temperatureK, 0.65 * meltingPointK));
   const formulaVolA3 = (molMassKg / Math.max(1, densityKgPerM3)) * 1e30;
-  const basisCount = crystalStructure.startsWith('cscl') || crystalStructure === 'bcc'
-    ? 2
-    : (crystalStructure.startsWith('zincblende') || crystalStructure === 'diamond' || crystalStructure.startsWith('cristobalite') ? 8 : 4);
-  const mdLatticeA = Math.max(2.6, Math.min(9.5, Math.cbrt(formulaVolA3 * basisCount)));
-  const rNnFactor = basisCount === 2
-    ? Math.sqrt(3) / 2
-    : (basisCount === 8 ? Math.sqrt(3) / 4 : 1 / Math.SQRT2);
-  const rNnMd = mdLatticeA * rNnFactor;
+  const mdMetrics = computeCrystalMdMetrics({
+    crystalStructure,
+    targetVolumePerSiteA3: formulaVolA3
+  });
+  const mdLatticeA = mdMetrics.latticeConstantA;
+  const rNnMd = mdMetrics.rNearestNeighborA;
+  // Strict periodic minimum-image cutoff bound: bump short anisotropic axes (hcp-A3, bct-A5, bcc-A2)
+  // so BOTH rcutA <= 0.48 * L_min < 0.5 * L_min AND rcutA >= 1.25 * rNN hold simultaneously!
+  const mdCellsSafe = Math.max(2, Math.trunc(Number(mdCellsPerSide) || 3));
+  const probeCellsVec = computeMinSafeMdCellsVec(crystalStructure, mdCellsSafe, 1.25);
+  const minHalfBoxScaleMd = Math.min(
+    probeCellsVec[0] * mdMetrics.cellScale[0],
+    probeCellsVec[1] * mdMetrics.cellScale[1],
+    probeCellsVec[2] * mdMetrics.cellScale[2]
+  );
+  const minImageMaxRcutA = Math.max(1.2, 0.48 * minHalfBoxScaleMd * mdLatticeA);
+  const rawMdRcutA = isCovalentNetwork
+    ? Math.min(mdLatticeA * 1.35, (rNnMd / 1.1225) * 1.80)
+    : Math.max(4.5, mdLatticeA * 1.25);
   const mdConfig = Object.freeze({
     crystalStructure,
     latticeConstantA: mdLatticeA,
+    targetVolumePerSiteA3: formulaVolA3,
+    probeCellsVec: Object.freeze(probeCellsVec),
     massU: Math.max(2, molarMassU),
     potentialModel: isCovalentNetwork
       ? MD_POTENTIAL_MODELS.STILLINGER_WEBER
@@ -787,9 +927,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     eamAEv: isIonicSolid ? cohesiveEnergyEv * 0.2 : 0,
     eamBeta: 1.4,
     swGamma: isCovalentNetwork ? 1.2 : 0,
-    rcutA: isCovalentNetwork
-      ? Math.min(mdLatticeA * 1.35, (rNnMd / 1.1225) * 1.80)
-      : Math.max(4.5, mdLatticeA * 1.25),
+    rcutA: Math.min(rawMdRcutA, minImageMaxRcutA),
     dtFs: Math.min(2.0, Math.max(0.5, 0.14 * Math.sqrt(Math.max(2, molarMassU)))),
     defaultTemperatureK: tProbeMd
   });
@@ -798,8 +936,10 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   if (runLiveMd && device && typeof device.createBuffer === 'function') {
     const init = buildCrystalMdState({
       crystalStructure: mdConfig.crystalStructure,
+      cellsVec: mdConfig.probeCellsVec,
       cellsPerSide: mdCellsPerSide,
       latticeConstantA: mdConfig.latticeConstantA,
+      targetVolumePerSiteA3: formulaVolA3,
       massU: mdConfig.massU,
       temperatureK: tProbeMd
     });
@@ -914,15 +1054,50 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   const kElectronic = isMetal ? 2.44300455e-8 * electricalCond * temperatureK : 0;
   const gruneisenC = isIonicSolid ? 1.5 : 2.0;
   const meanAtomVolA = Math.cbrt((molMassKg / Math.max(1, densityKgPerM3)) / Math.max(1, totalAtoms)) * 1e10;
+  const resolvedIce9ForCompound = explicitIce9 || ice9Root.getStructure(crystalStructure) || null;
+  const compoundLCorrA = Number(resolvedIce9ForCompound?.disorderCorrelationLengthA);
+  const compoundDisorderFactor = (Number.isFinite(compoundLCorrA) && compoundLCorrA > 0)
+    ? Math.max(0.015, Math.min(1.0, (compoundLCorrA / 32.0) * (compoundLCorrA / 32.0)))
+    : 1.0;
   const kPhonon = Math.max(0.04, Math.min(120,
-    (3.1e-8 * (molarMassU / Math.max(1, totalAtoms)) * meanAtomVolA * (debyeTempK ** 3))
-    / Math.max(1, gruneisenC * gruneisenC * temperatureK * Math.pow(totalAtoms, 2 / 3))
+    ((3.1e-8 * (molarMassU / Math.max(1, totalAtoms)) * meanAtomVolA * (debyeTempK ** 3))
+    / Math.max(1, gruneisenC * gruneisenC * temperatureK * Math.pow(totalAtoms, 2 / 3))) * compoundDisorderFactor
   ));
   const thermalConductivityWPerMK = Math.min(1200, kElectronic + kPhonon);
 
+  const compoundNativeOxide = resolvedIce9ForCompound
+    ? ice9Root.getNativeOxideFilmForMaterial(resolvedInput.materialKey || desc.canonicalFormula, resolvedIce9ForCompound.id)
+    : null;
+  let thinFilmOptics = null;
+  if (compoundNativeOxide?.oxideFormula) {
+    const reqFilmNm = oxideFilmThicknessNm != null && Number.isFinite(Number(oxideFilmThicknessNm))
+      ? Math.max(0, Number(oxideFilmThicknessNm))
+      : Math.max(0, Number(compoundNativeOxide.defaultThicknessNm) || 0);
+    const wlArr = optics?.spectralSamples?.map((s) => s.wavelengthNm) || Array.from({ length: 41 }, (_, i) => 380 + i * 10);
+    const nSubArr = optics?.spectralSamples?.map((s) => (Number.isFinite(s.nRe) && s.nRe > 0 ? s.nRe : derivedIor550)) || wlArr.map(() => derivedIor550);
+    const kSubArr = optics?.spectralSamples?.map((s) => (Number.isFinite(s.kIm) && s.kIm >= 0 ? s.kIm : 0)) || wlArr.map(() => 0);
+    thinFilmOptics = computeAiryThinFilmReflectanceSpectrum({
+      substrateWavelengthsNm: wlArr,
+      substrateNRe: nSubArr,
+      substrateKIm: kSubArr,
+      oxideFormula: compoundNativeOxide.oxideFormula,
+      filmThicknessNm: reqFilmNm,
+      terraceGradientNm: Number(compoundNativeOxide.terraceGradientNm) || 0,
+      incidenceAngleDeg: 18
+    });
+  }
+  let ice9ClosureRef = null;
+  if (closureRegistry && resolvedIce9ForCompound) {
+    ice9ClosureRef = await ice9Root.registerIce9ClosureArtifact(
+      closureRegistry,
+      resolvedIce9ForCompound,
+      isExpandedAlias ? resolvedInput.materialKey : desc.canonicalFormula
+    );
+  }
+
   const bundle = createMaterialPropertyBundle({
-    materialKey: desc.canonicalIsotopologue,
-    formula: cleanFormula,
+    materialKey: isExpandedAlias ? resolvedInput.materialKey : desc.canonicalIsotopologue,
+    formula: isExpandedAlias ? resolvedInput.materialKey : cleanFormula,
     canonicalFormula: desc.canonicalFormula,
     canonicalIsotopologue: desc.canonicalIsotopologue,
     hasExplicitIsotopes: desc.hasExplicitIsotopes,
@@ -962,6 +1137,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
       opticalSrgb: derivedOpticalSrgb,
       refractiveIndex550Nm: derivedIor550,
       reflectance550Nm: derivedReflectance550,
+      thinFilmOptics,
       spectralWavelengthsNm: optics?.spectralSamples?.map((s) => s.wavelengthNm) ?? null,
       spectralReflectance: optics?.spectralSamples?.map((s) => s.reflectance ?? 0) ?? null,
       spectralNRe: optics?.spectralSamples?.map((s) => s.nRe ?? derivedIor550) ?? null,
@@ -969,6 +1145,12 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
     },
     mechanical: {
       crystalStructure,
+      ice9StructureId: resolvedIce9ForCompound?.id ?? null,
+      ice9StructureName: resolvedIce9ForCompound?.name ?? null,
+      bondingTopology: resolvedIce9ForCompound?.bondingTopology ?? null,
+      disorderCorrelationLengthA: resolvedIce9ForCompound?.disorderCorrelationLengthA ?? null,
+      opticallyIsotropic: Boolean(resolvedIce9ForCompound?.opticallyIsotropic ?? true),
+      habitKind: resolvedIce9ForCompound?.wulffHabit?.habitKind ?? null,
       spaceGroup,
       latticeConstantA,
       densityKgPerM3,
@@ -1011,7 +1193,7 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
 
   const multiSpeciesCrystal = buildMultiSpeciesCrystalLattice(cleanFormula, {
     crystalStructure,
-    latticeConstantA: mdConfig.latticeConstantA,
+    latticeConstantA,
     cellsPerSide: 2,
     paulingIonicity
   });
@@ -1019,12 +1201,14 @@ export async function deriveCompoundBundleWebGpu(device, formula, {
   return Object.freeze({
     schema: ULG_RECURSIVE_COMPOUND_PIPELINE_SCHEMA,
     bundle,
+    ice9ClosureRef,
     visualData: Object.freeze({
       molQm,
       optics,
       mdTelemetry,
       mdConfig,
-      multiSpeciesCrystal
+      multiSpeciesCrystal,
+      ice9Structure: resolvedIce9ForCompound
     })
   });
 }

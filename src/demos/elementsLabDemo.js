@@ -13,9 +13,11 @@ import {
   ATOMIC_MASS_U,
   ELEMENT_SYMBOLS,
   electronConfiguration,
-  symbolForZ
+  symbolForZ,
+  zForSymbol
 } from '../runtime/electronicStructure/periodicTable.js';
 import {
+  buildOrganicMolecularGraph,
   solvePiMolecularOrbitalsWebGpu,
   solveQeqCharges
 } from '../runtime/organic/organicMolecularGraphGpu.js';
@@ -32,6 +34,14 @@ import {
 } from '../runtime/material/nuclearCherenkovClosure.js';
 import { deriveElementBundleWebGpu } from '../runtime/material/periodicTableEngineWebGpu.js';
 import { derivePbrOpticsFromMaterialBundle } from '../runtime/material/materialPbrOpticsBridge.js';
+import { computeAiryThinFilmReflectanceSpectrum } from '../runtime/material/electromagneticClosureWebGpu.js';
+import {
+  buildIce9WulffPolytopeMesh,
+  getSharedIce9RootNode,
+  normalizeIce9StructureId,
+  registerIce9CrystalSimulationModule,
+  resolveIce9MaterialInput
+} from '../runtime/material/ice9CrystalCompendium.js';
 import { resolveCanonicalMaterialElectromagnetics } from '../runtime/material/canonicalMaterialLookup.js';
 import {
   buildInductionCoilSourceGrid,
@@ -118,8 +128,10 @@ import {
 import {
   MD_EXPERIMENT_MODES,
   buildCrystalMdState,
+  computeMinSafeMdCellsVec,
   computePhononVdosFromVacf,
   createMolecularDynamicsSessionWebGpu,
+  getCrystalMdBasisCount,
   registerMdSimulationModules
 } from '../runtime/gpuMath/molecularDynamicsWebGpu.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
@@ -141,6 +153,7 @@ try {
   registerReactionPathwaySimulationModule(defaultSimulationModuleRegistry);
   registerMolecularVibrationsSimulationModule(defaultSimulationModuleRegistry);
   registerReactiveChemistrySimulationModule(defaultSimulationModuleRegistry);
+  registerIce9CrystalSimulationModule(defaultSimulationModuleRegistry);
 } catch {
   // Already registered in hot-reload session
 }
@@ -177,6 +190,8 @@ const zInput = document.getElementById('z-input');
 const aInput = document.getElementById('a-input');
 const resetABtn = document.getElementById('reset-a-btn');
 const solveZBtn = document.getElementById('solve-z-btn');
+const ice9CrystalSelect = document.getElementById('ice9-crystal-select');
+const ice9ViewHabitBtn = document.getElementById('ice9-view-habit-btn');
 const reactantAInput = document.getElementById('reactant-a');
 const reactantBInput = document.getElementById('reactant-b');
 const runReactionBtn = document.getElementById('run-reaction-btn');
@@ -598,9 +613,13 @@ const uiState = {
   autoRotate: false,              // Fixed camera by default (cameraAutoSpin: false!)
   cloudSeed: 1,
   molOrbitalMode: 0,              // 0 = Total rho, 1 = HOMO, 2 = LUMO
-  // Tab 3: Optics (2D Maxwell Crystal Slab & Single-Atom TD-KS), 3D Bloch, Multi-Species Crystal Cell, Spin-Lattice LLG & Transport
-  crystalViewMode: 'photon-shell', // 'photon-shell' | 'bloch' | 'lattice' | 'tdks-atom' | 'spin-llg' | 'transport'
+  // Tab 3: Optics (2D Maxwell Crystal Slab & Single-Atom TD-KS), 3D Ice9 Crystal Polytope, 3D Bloch, Multi-Species Crystal Cell, Spin-Lattice LLG & Transport
+  crystalViewMode: 'photon-shell', // 'habit' | 'photon-shell' | 'maxwell-3d' | 'bloch' | 'lattice' | 'tdks-atom' | 'spin-llg' | 'transport'
   crystalColorMode: 0,             // 0 = CPK species, 1 = formal charge MEP
+  ice9CrystalId: null,             // null = Auto (ground-state DFT), or explicit Ice9 structure ID
+  oxideFilmThicknessNm: null,      // null = structure default native oxide thickness, or interactive slider value (nm)
+  crystalShowWireframe: true,
+  crystalHabitTempK: 300,
   photonPlaying: true,
   photonModeMono: false,          // false = RGB White Light, true = Single-lambda probe
   probeWavelengthNm: 440,
@@ -762,6 +781,15 @@ function resolveTdksOrbitalSpec(Z, atomResult, preset = 'valence') {
   return chooseDipoleTransitionPair(Z, atomResult);
 }
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function setHud(title, sub) {
   if (hudTitle) hudTitle.textContent = title;
   if (hudSub) hudSub.textContent = sub;
@@ -787,26 +815,23 @@ function renderSpecimenBar() {
   const css = srgbToCss(srgb);
   const isComp = activeSpecimenKind === 'compound';
   activeSpecimenPill.className = `specimen-pill${isComp ? ' backfed' : ''}`;
+  const safeStruct = escapeHtml(b.mechanical.crystalStructure);
+  const gapStr = b.electromagnetic.isMetal ? 'Metal' : `Gap ${fmt(b.electromagnetic.bandGapEv, 2)} eV`;
   activeSpecimenPill.innerHTML = `<i class="swatch" style="background:${css};"></i>` +
     (isComp
-      ? `<span>BACKFED COMPOUND: ${b.materialKey}</span> <span style="opacity:0.75;font-weight:400;">(${b.mechanical.crystalStructure} · ${b.electromagnetic.isMetal ? 'Metal' : `Gap ${fmt(b.electromagnetic.bandGapEv, 2)} eV`})</span>`
-      : `<span>ELEMENT: ${b.nuclear.isotope} (Z=${b.atomicNumber})</span> <span style="opacity:0.75;font-weight:400;">(${b.mechanical.crystalStructure} · ${b.electromagnetic.isMetal ? 'Metal' : `Gap ${fmt(b.electromagnetic.bandGapEv, 2)} eV`})</span>`);
+      ? `<span>BACKFED COMPOUND: ${escapeHtml(b.materialKey)}</span> <span style="opacity:0.75;font-weight:400;">(${safeStruct} · ${gapStr})</span>`
+      : `<span>ELEMENT: ${escapeHtml(b.nuclear.isotope)} (Z=${b.atomicNumber})</span> <span style="opacity:0.75;font-weight:400;">(${safeStruct} · ${gapStr})</span>`);
 
   specimenHistoryEl.innerHTML = specimenHistory.map((h, i) =>
-    `<button class="chip${h.kind === 'compound' ? ' react' : ''}" data-hist-idx="${i}">${h.label}</button>`
+    `<button class="chip${h.kind === 'compound' ? ' react' : ''}" type="button" data-hist-idx="${i}">${escapeHtml(h.label)}</button>`
   ).join('');
   for (const btn of specimenHistoryEl.querySelectorAll('[data-hist-idx]')) {
     btn.addEventListener('click', () => {
       const item = specimenHistory[Number(btn.dataset.histIdx)];
       if (!item) return;
       if (item.kind === 'element') {
-        selectedZ = item.Z;
-        selectedA = item.A ?? null;
-        zInput.value = String(selectedZ);
-        if (aInput) aInput.value = String(selectedA ?? mostStableMassNumberForZ(selectedZ));
-        runElementDerivation(selectedZ, selectedA);
+        runElementDerivation(item.Z, item.A ?? null);
       } else {
-        compoundInput.value = item.formula;
         runCompoundDerivation(item.formula, { backfeedAllTabs: true });
       }
     });
@@ -818,7 +843,7 @@ function renderSpecimenBar() {
 // ============================================================================
 
 async function handlePolytopePointer(e, isClick = false) {
-  if (currentTab !== 'polytope' || !currentAtlas || !gpuRenderer) return;
+  if (pageUnloading || currentTab !== 'polytope' || !currentAtlas || !gpuRenderer) return;
   const rect = canvas.getBoundingClientRect();
   let fx = 0.5;
   let fy = 0.5;
@@ -863,13 +888,19 @@ async function handlePolytopePointer(e, isClick = false) {
     fx = (u - 0.06) / 0.90;
     fy = (v - 0.08) / 0.82;
   }
-  const bounds = gpuRenderer.getPolytopeAxisBounds(currentAtlas);
+  const atlasSnap = currentAtlas;
+  const bounds = gpuRenderer.getPolytopeAxisBounds(atlasSnap);
   const logT = bounds.minLt + fx * (bounds.maxLt - bounds.minLt);
   const logP = bounds.minLp + fy * (bounds.maxLp - bounds.minLp);
   const T = 10 ** logT;
   const P = 10 ** logP;
-  const res = await gpuRenderer.probePolytopeAtlasOnGpu(currentAtlas, T, P);
-  if (!res) return;
+  let res = null;
+  try {
+    res = await gpuRenderer.probePolytopeAtlasOnGpu(atlasSnap, T, P);
+  } catch {
+    return;
+  }
+  if (pageUnloading || !res || !gpuRenderer || currentAtlas !== atlasSnap) return;
   const activeBundle = getActiveBundle();
   const eosRho = (res.hit && activeBundle)
     ? evaluateBundleDensityEos(activeBundle, res.phase, T, P)
@@ -1046,10 +1077,6 @@ function buildPeriodicTableButtons() {
       const rawA = ptModalAInput?.value?.trim();
       const parsedA = rawA ? Math.trunc(Number(rawA)) : null;
       const useA = parsedA && parsedA >= entry.Z && parsedA <= 310 ? parsedA : null;
-      selectedZ = entry.Z;
-      selectedA = useA;
-      zInput.value = String(entry.Z);
-      aInput.value = String(useA ?? mostStableMassNumberForZ(entry.Z));
       openPeriodicTableModal(false);
       setMobileDrawerOpen(false);
       runElementDerivation(entry.Z, useA);
@@ -1126,9 +1153,21 @@ function buildPeriodicTableButtons() {
           if (sub === 'reactive-md' && !liveReactiveMdSession) {
             initReactiveMdForActiveReaction();
           } else if (sub === 'vibrations' && !currentVibrations) {
+            const clickSpecGen = specimenDerivationGen;
+            const clickCommitGen = specimenCommitGen;
             setActiveTab(tab);
             await ensureCompoundForTab5();
-            await runGeometryOptAndVibrationsWebGpu();
+            if (
+              !pageUnloading
+              && currentTab === 'compound'
+              && uiState.chemViewMode === 'vibrations'
+              && currentCompoundRes
+              && !currentVibrations
+              && clickSpecGen === specimenDerivationGen
+              && clickCommitGen === specimenCommitGen
+            ) {
+              await runGeometryOptAndVibrationsWebGpu();
+            }
             return;
           } else if (!currentCompoundRes && sub !== 'reactive-md') {
             setActiveTab(tab);
@@ -1232,7 +1271,192 @@ function syncAccordionState() {
 // Sidebar Bundle & G7 Readouts
 // ============================================================================
 
+const ice9RootNode = getSharedIce9RootNode();
+let currentIce9Mesh = null;
+let currentIce9StructRef = null;
+let cachedLiveThinFilmKey = '';
+let cachedLiveThinFilmEmRef = null;
+let cachedLiveThinFilmStructRef = null;
+let cachedLiveThinFilmVal = null;
+let specimenDerivationGen = 0;
+let specimenCommitGen = 0;
+let previewDerivationGen = 0;
+let pendingTab5PreviewPromise = null;
+let vibrationsGen = 0;
+let deltaScfGen = 0;
+let atlasRebuildGen = 0;
+
+function resolveKnownIce9Id(rawId) {
+  const norm = normalizeIce9StructureId(rawId);
+  if (!norm) return null;
+  const st = ice9RootNode.getStructure(norm);
+  return st ? st.id : null;
+}
+
+function getActiveIce9Structure() {
+  const b = getActiveBundle();
+  return (uiState.ice9CrystalId ? ice9RootNode.getStructure(uiState.ice9CrystalId) : null)
+    || (b?.mechanical?.ice9StructureId ? ice9RootNode.getStructure(b.mechanical.ice9StructureId) : null)
+    || (b?.mechanical?.crystalStructure ? ice9RootNode.getStructure(b.mechanical.crystalStructure) : null)
+    || ice9RootNode.getStructure('fcc-A1');
+}
+
+function getActiveMaterialKeyForIce9() {
+  const b = getActiveBundle();
+  if (activeSpecimenKind === 'compound' && b) {
+    return b.formula || b.materialKey || '';
+  }
+  return b?.symbol || symbolForZ(selectedZ);
+}
+
+function getActiveNativeOxideSpec(materialKeyOverride = null, structureIdOverride = null) {
+  const mk = materialKeyOverride || getActiveMaterialKeyForIce9();
+  const sid = structureIdOverride || getActiveIce9Structure()?.id || null;
+  if (!mk || !sid) return null;
+  return ice9RootNode.getNativeOxideFilmForMaterial(mk, sid);
+}
+
+function getActiveIce9Mesh() {
+  const s = getActiveIce9Structure();
+  if (!s) return null;
+  if (currentIce9Mesh && currentIce9StructRef === s) return currentIce9Mesh;
+  currentIce9Mesh = buildIce9WulffPolytopeMesh(s, { scale: 1.0 });
+  currentIce9StructRef = s;
+  return currentIce9Mesh;
+}
+
+function populateIce9SelectorForSpecimen(materialKey) {
+  if (!ice9CrystalSelect) return;
+  const info = ice9RootNode.listPolymorphsForMaterial(materialKey);
+  const activeBundle = getActiveBundle();
+  const autoStructId = activeBundle?.mechanical?.ice9StructureId || activeBundle?.mechanical?.crystalStructure || 'auto';
+  const curVal = resolveKnownIce9Id(uiState.ice9CrystalId) || 'auto';
+  ice9CrystalSelect.textContent = '';
+
+  const autoOpt = document.createElement('option');
+  autoOpt.value = 'auto';
+  autoOpt.textContent = `Auto DFT (${autoStructId})`;
+  ice9CrystalSelect.appendChild(autoOpt);
+
+  if (info.knownPolymorphs.length > 0) {
+    const knownGroup = document.createElement('optgroup');
+    knownGroup.label = `Known Polymorphs (${info.materialKey})`;
+    for (const p of info.knownPolymorphs) {
+      const opt = document.createElement('option');
+      opt.value = p.structureId;
+      opt.textContent = `${p.label} [${p.structure.spaceGroup.symbol}]`;
+      knownGroup.appendChild(opt);
+    }
+    ice9CrystalSelect.appendChild(knownGroup);
+  }
+
+  const allGroup = document.createElement('optgroup');
+  allGroup.label = 'All Ice9 Structures (What-If)';
+  for (const s of info.allWhatIfStructures) {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = `${s.name} (${s.strukturbericht})`;
+    allGroup.appendChild(opt);
+  }
+  ice9CrystalSelect.appendChild(allGroup);
+
+  ice9CrystalSelect.value = curVal;
+  if (ice9CrystalSelect.selectedIndex < 0) {
+    ice9CrystalSelect.value = 'auto';
+  }
+}
+
+function getLiveThinFilmOpticsForActiveSpecimen() {
+  const em = getActiveElectromagnetic();
+  const struct = getActiveIce9Structure();
+  const baseTf = em?.thinFilmOptics || null;
+  const nativeSpec = getActiveNativeOxideSpec(null, struct?.id);
+  const oxideFormula = baseTf?.oxideFormula || nativeSpec?.oxideFormula || null;
+  if (!oxideFormula) {
+    cachedLiveThinFilmKey = '';
+    cachedLiveThinFilmEmRef = null;
+    cachedLiveThinFilmStructRef = null;
+    cachedLiveThinFilmVal = null;
+    return null;
+  }
+  const maxNm = nativeSpec?.thicknessRangeNm?.[1] ?? 360;
+  const filmNm = uiState.oxideFilmThicknessNm != null && Number.isFinite(Number(uiState.oxideFilmThicknessNm))
+    ? Math.max(0, Math.min(maxNm, Number(uiState.oxideFilmThicknessNm)))
+    : (baseTf ? Number(baseTf.thicknessNm) : Number(nativeSpec?.defaultThicknessNm || 0));
+  if (baseTf && Math.abs(filmNm - Number(baseTf.thicknessNm || 0)) < 0.25) return baseTf;
+
+  const cacheKey = `${oxideFormula}:${filmNm.toFixed(2)}:${Number(baseTf?.terraceGradientNm ?? nativeSpec?.terraceGradientNm ?? 0).toFixed(2)}`;
+  if (
+    cachedLiveThinFilmVal
+    && cachedLiveThinFilmKey === cacheKey
+    && cachedLiveThinFilmEmRef === em
+    && cachedLiveThinFilmStructRef === struct
+  ) {
+    return cachedLiveThinFilmVal;
+  }
+
+  const wl = em?.spectralWavelengthsNm || Array.from({ length: 41 }, (_, i) => 380 + i * 10);
+  const nArr = em?.spectralNRe || wl.map(() => Number(em?.refractiveIndex550Nm) || 1.8);
+  const reflArr = em?.spectralReflectance || wl.map(() => Number(em?.reflectance550Nm) || 0.6);
+  const kArr = wl.map((w, i) => {
+    const alpha = Number(em?.spectralAbsorptionPerM?.[i] || 0);
+    if (alpha > 0) return (alpha * w * 1e-9) / (4 * Math.PI);
+    const nv = Math.max(0.1, Number(nArr[i]) || 1.8);
+    const rv = Math.max(0, Math.min(0.99, Number(reflArr[i]) || 0.6));
+    const num = rv * (nv + 1) * (nv + 1) - (nv - 1) * (nv - 1);
+    return num > 0 ? Math.sqrt(num / Math.max(1e-4, 1 - rv)) : 0;
+  });
+  const computed = computeAiryThinFilmReflectanceSpectrum({
+    substrateWavelengthsNm: wl,
+    substrateNRe: nArr,
+    substrateKIm: kArr,
+    oxideFormula,
+    filmThicknessNm: filmNm,
+    terraceGradientNm: Number(baseTf?.terraceGradientNm ?? nativeSpec?.terraceGradientNm ?? 0),
+    incidenceAngleDeg: 18
+  });
+  cachedLiveThinFilmKey = cacheKey;
+  cachedLiveThinFilmEmRef = em;
+  cachedLiveThinFilmStructRef = struct;
+  cachedLiveThinFilmVal = computed;
+  return computed;
+}
+
+async function applyIce9CrystalSelection(rawId, { switchToHabit = false, filmNm = null } = {}) {
+  const resolvedId = resolveKnownIce9Id(rawId);
+  const mk = getActiveMaterialKeyForIce9();
+  const nativeSpec = resolvedId ? ice9RootNode.getNativeOxideFilmForMaterial(mk, resolvedId) : null;
+  const targetFilmNm = (nativeSpec && filmNm != null && Number.isFinite(Number(filmNm)))
+    ? Math.max(0, Math.min(nativeSpec.thicknessRangeNm[1], Number(filmNm)))
+    : (nativeSpec ? nativeSpec.defaultThicknessNm : null);
+  const targetTab = switchToHabit ? 'crystal' : null;
+  const requestedCrystalViewMode = switchToHabit ? 'habit' : undefined;
+  if (activeSpecimenKind === 'compound' && currentCompoundRes?.bundle) {
+    const f = currentCompoundRes.bundle.formula || currentCompoundRes.bundle.materialKey;
+    await runCompoundDerivation(f, {
+      backfeedAllTabs: true,
+      switchToTab: targetTab || currentTab,
+      preserveCrystalSelection: true,
+      preserveOxideFilm: true,
+      requestedCrystalId: resolvedId,
+      requestedFilmNm: targetFilmNm,
+      requestedCrystalViewMode
+    });
+  } else {
+    await runElementDerivation(selectedZ, selectedA, {
+      preserveQuantumNumbers: true,
+      preserveCrystalSelection: true,
+      preserveOxideFilm: true,
+      requestedCrystalId: resolvedId,
+      requestedFilmNm: targetFilmNm,
+      requestedCrystalViewMode,
+      switchToTab: targetTab
+    });
+  }
+}
+
 function renderBundleCard(bundle, decayChain = null) {
+  if (!bundle) return;
   const nucSpin = bundle.nuclear.dominantMode
     ? `${bundle.nuclear.spinI}${bundle.nuclear.parity} (μ=${fmt(bundle.nuclear.magneticMomentMuN, 2)} μ_N) · ${bundle.nuclear.dominantMode}`
     : `M=${fmt(bundle.nuclear.molarMassU, 3)} u`;
@@ -1248,6 +1472,7 @@ function renderBundleCard(bundle, decayChain = null) {
   const skinTxt = Number.isFinite(emSkin.skinDepthM) && emSkin.skinDepthM < 1e4
     ? (emSkin.skinDepthM < 1e-2 ? `${fmt(emSkin.skinDepthM * 1e3, 2)} mm` : `${fmt(emSkin.skinDepthM, 2)} m`)
     : 'Dielectric (∞)';
+  const liveTfCard = getLiveThinFilmOpticsForActiveSpecimen() || bundle.electromagnetic.thinFilmOptics || null;
   const rows = [
     ['Specimen / Family', `${bundle.materialKey} (${bundle.family})`],
     ['Accuracy Tier', bundle.accuracyTier],
@@ -1257,6 +1482,8 @@ function renderBundleCard(bundle, decayChain = null) {
     ['Quantum Solver', bundle.atomic.totalEnergyHa != null ? `${fmt(bundle.atomic.totalEnergyHa, 2)} Ha (${bundle.atomic.relativisticMethod || 'GPU RHF'})` : 'Ionic/Covalent DFT'],
     ...(Number.isFinite(hfsVal) ? [['Isotope HFS / NMS', `${fmt(hfsVal * 1e-6, 2)} MHz · ΔE=${fmt(bundle.atomic.isotopeMassShiftHa, 2)} Ha`]] : []),
     ['Crystal / Density', `${bundle.mechanical.crystalStructure} · ${fmt(bundle.mechanical.densityKgPerM3, 0)} kg/m³`],
+    ...(bundle.mechanical.ice9StructureName ? [['Ice9 Compendium', `${bundle.mechanical.ice9StructureName} (${bundle.mechanical.bondingTopology || 'crystal'})`]] : []),
+    ...(liveTfCard ? [['Native Oxide Film', `${liveTfCard.oxideFormula} · d=${fmt(liveTfCard.thicknessNm, 0)} nm (n=${fmt(liveTfCard.oxideIor550, 2)})`]] : []),
     ['Moduli / Debye', `K=${fmt(bundle.mechanical.bulkModulusPa * 1e-9, 1)} GPa · Θ_D=${fmt(bundle.mechanical.debyeTemperatureK, 0)} K`],
     ['EM / Band Gap', `${bundle.electromagnetic.isMetal ? `Metal (ω_p=${fmt(bundle.electromagnetic.plasmaEnergyEv, 1)} eV)` : `Gap ${fmt(bundle.electromagnetic.bandGapEv, 2)} eV`} · σ=${fmt(bundle.electromagnetic.electricalConductivitySPerM)} S/m`],
     ['Skin Depth (25 kHz)', `${skinTxt} · ε_r=${emSkin.isMetal ? 'Drude' : fmt(emSkin.staticDielectricConstant, 2)} · μ_r=${fmt(emSkin.relativePermeability, 2)}`],
@@ -1266,8 +1493,8 @@ function renderBundleCard(bundle, decayChain = null) {
     ['Melting / Boiling', `${fmt(bundle.thermodynamic.meltingPointK, 1)} K / ${fmt(bundle.thermodynamic.boilingPointK, 1)} K`],
     ['Thermal k / C_p', `${fmt(bundle.thermodynamic.thermalConductivityWPerMK, 2)} W/mK · ${fmt(bundle.thermodynamic.heatCapacityCpJPerKgK, 0)} J/kgK`]
   ];
-  bundleReadout.innerHTML = `<h3>5-Domain Bundle (${bundle.materialKey})</h3>` +
-    rows.map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('');
+  bundleReadout.innerHTML = `<h3>5-Domain Bundle (${escapeHtml(bundle.materialKey)})</h3>` +
+    rows.map(([k, v]) => `<div class="kv"><span>${escapeHtml(k)}</span><span>${escapeHtml(v)}</span></div>`).join('');
 }
 
 function renderG7Card(bundle, g7) {
@@ -1278,8 +1505,8 @@ function renderG7Card(bundle, g7) {
     ? srgbToCss(displayPhoton.emergentReflectedSrgb)
     : null;
   let html = `<h3>Accuracy Tier &amp; G7 Advisory</h3>
-    <div class="kv"><span>Status</span><span>${bundle.provenance.status} (scientificValidation: false)</span></div>
-    <div class="kv"><span>Tier</span><span>${bundle.accuracyTier}</span></div>
+    <div class="kv"><span>Status</span><span>${escapeHtml(bundle.provenance.status)} (scientificValidation: false)</span></div>
+    <div class="kv"><span>Tier</span><span>${escapeHtml(bundle.accuracyTier)}</span></div>
     <div class="kv"><span>GPU Optical Color</span><span><i class="swatch" style="background:${cssRgb};"></i> ${cssRgb}</span></div>`;
   if (fdtdRgb) {
     html += `<div class="kv"><span>FDTD Reflected Color</span><span><i class="swatch" style="background:${fdtdRgb};"></i> ${fdtdRgb}</span></div>`;
@@ -1288,9 +1515,9 @@ function renderG7Card(bundle, g7) {
     html += `
       <div class="kv"><span>G7 B/A Error</span><span>${fmt(g7.bindingPerNucleonRelErr * 100, 2)}%</span></div>
       <div class="kv"><span>G7 Density Error</span><span>${fmt(g7.densityRelErr * 100, 1)}%</span></div>
-      <div class="kv"><span>G7 Magnetic Match</span><span>${g7.magneticPhaseMatch ? 'YES' : 'DIFF'} (ref: ${g7.reference.mag})</span></div>`;
+      <div class="kv"><span>G7 Magnetic Match</span><span>${g7.magneticPhaseMatch ? 'YES' : 'DIFF'} (ref: ${escapeHtml(g7.reference.mag)})</span></div>`;
   } else if (g7?.note) {
-    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:4px;">${g7.note}</div>`;
+    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:4px;">${escapeHtml(g7.note)}</div>`;
   }
   g7Card.innerHTML = html;
 }
@@ -1653,6 +1880,51 @@ function drawPolytopeDiagram(cv, atlas, probe = null) {
       ctx.stroke();
     }
   }
+  // Overlay Ice9 solid-phase polymorph pressure bands directly onto the (T, log10 P) polytope diagram!
+  if (Array.isArray(atlas.ice9PolymorphBands) && atlas.ice9PolymorphBands.length > 0) {
+    const solidPolys = atlas.polytopes.filter((p) => p.phase === 'solid');
+    const solidMaxT = solidPolys.length ? Math.max(...solidPolys.map((p) => p.axes[0].max)) : (10 ** (minLt + 0.35 * (maxLt - minLt)));
+    const xSolidRight = Math.min(w - padR - 4, Math.max(padL + 36, mapX(solidMaxT)));
+    ctx.save();
+    ctx.font = '8.5px Inter, sans-serif';
+    const placedLabelYs = [];
+    for (const band of atlas.ice9PolymorphBands) {
+      const lpLo = Math.max(minLp, Math.log10(Math.max(1e-3, band.pressureBandPa[0])));
+      const lpHi = Math.min(maxLp, Math.log10(Math.max(1e-3, band.pressureBandPa[1])));
+      if (lpHi <= lpLo + 0.05) continue;
+      const isActiveBand = Boolean(atlas.activeIce9StructureId && band.structureId === atlas.activeIce9StructureId);
+      const yTop = mapY(lpHi);
+      const yBot = mapY(lpLo);
+      if (lpLo > minLp + 0.05) {
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = isActiveBand ? 'rgba(250, 204, 21, 0.85)' : 'rgba(148, 163, 184, 0.45)';
+        ctx.lineWidth = isActiveBand ? 1.4 : 0.9;
+        ctx.beginPath();
+        ctx.moveTo(padL, yBot);
+        ctx.lineTo(xSolidRight, yBot);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = isActiveBand ? '#fde047' : 'rgba(203, 213, 225, 0.78)';
+      let yLabel = 0.5 * (yTop + yBot) + 3;
+      // Stagger colliding labels (e.g. ice-Ih/ice-Ic or bcc-A2/fcc-A1 sharing a pressure band)
+      // so text never overdraws vertically!
+      for (let tries = 0; tries < 6; tries += 1) {
+        const collision = placedLabelYs.some((py) => Math.abs(py - yLabel) < 9.5);
+        if (!collision) break;
+        const stepOffset = (tries % 2 === 0 ? 1 : -1) * (Math.floor(tries / 2) + 1) * 10;
+        const candidate = 0.5 * (yTop + yBot) + 3 + stepOffset;
+        if (candidate > padT + 8 && candidate < h - padB - 4) {
+          yLabel = candidate;
+        }
+      }
+      if (yLabel > padT + 8 && yLabel < h - padB - 4) {
+        placedLabelYs.push(yLabel);
+        ctx.fillText(band.structureId, padL + 4, yLabel);
+      }
+    }
+    ctx.restore();
+  }
   if (probe) {
     const px = mapX(probe.temperatureK);
     const py = mapY(Math.log10(Math.max(1e-6, probe.pressurePa)));
@@ -1664,7 +1936,8 @@ function drawPolytopeDiagram(cv, atlas, probe = null) {
   }
   ctx.fillStyle = '#a5bce0';
   ctx.font = '9.5px Inter, sans-serif';
-  ctx.fillText(`A x <= b (${atlas.materialKey}, ${atlas.polytopeCount} cells)`, padL, 12);
+  const ice9Tag = atlas.activeIce9StructureId ? ` · Ice9:${atlas.activeIce9StructureId}` : '';
+  ctx.fillText(`A x <= b (${atlas.materialKey}, ${atlas.polytopeCount} cells${ice9Tag})`, padL, 12);
   ctx.fillText(`T: ${Math.round(10 ** minLt)}..${Math.round(10 ** maxLt)} K`, padL, h - 5);
   ctx.fillText(`log10 P: ${minLp.toFixed(0)}..${maxLp.toFixed(0)}`, w - 102, h - 5);
 }
@@ -1778,8 +2051,10 @@ function rebuildTdksPairAnd3dGrid({ resetField = true } = {}) {
     try { liveTdks3dSession.destroy(); } catch {}
     liveTdks3dSession = null;
   }
+  liveTdks3dBusy = false;
   liveTdks3dTelemetry = null;
   if (em) {
+    const matKeySnap = getActiveBundle()?.materialKey || null;
     liveTdks3dSession = createAtomTdks3dSessionWebGpu(gpuDevice, em, {
       Z: repZ,
       n0: pairSpec.n0,
@@ -1799,15 +2074,15 @@ function rebuildTdksPairAnd3dGrid({ resetField = true } = {}) {
     });
     if (resetField) {
       // Advance 34 Yee-FDTD steps so the 3D photon wavepacket is visibly hitting & scattering off the 3D orbital lobes on frame 1!
-      liveTdks3dSession.stepSync(34);
-      liveTdks3dSession.readTelemetry().then((tel) => {
-        if (!tel) return;
+      const sessSnap = liveTdks3dSession;
+      sessSnap.stepSync(34);
+      sessSnap.readTelemetry().then((tel) => {
+        if (pageUnloading || !tel || liveTdks3dSession !== sessSnap) return;
         liveTdks3dTelemetry = tel;
-        const b = getActiveBundle();
-        if (b) {
+        if (matKeySnap) {
           registerAtomTdks3dClosureArtifact({
             closureRegistry: labClosureRegistry,
-            materialKey: b.materialKey,
+            materialKey: matKeySnap,
             telemetry: tel
           }).catch(() => {});
         }
@@ -1858,7 +2133,7 @@ function initPhotonShellSessionForActiveSpecimen() {
   livePhotonSession.reset();
   for (let w = 0; w < 5; w += 1) livePhotonSession.stepSync(24);
   calPromise.then((tel) => {
-    if (!tel || myGen !== photonSessionGen) return;
+    if (pageUnloading || !tel || myGen !== photonSessionGen) return;
     acceptConvergedPhotonTelemetry(tel);
     if (!lastConvergedPhotonTelemetry) lastConvergedPhotonTelemetry = tel;
     if (!livePhotonTelemetry) livePhotonTelemetry = tel;
@@ -1885,6 +2160,7 @@ function initNuclearTdseForActiveElement() {
     try { liveTdseSession.destroy(); } catch {}
     liveTdseSession = null;
   }
+  liveTdseBusy = false;
   liveTdseTelemetry = null;
   const nuc = currentElementRes?.visualData?.nuclear;
   if (!nuc) return;
@@ -1945,25 +2221,38 @@ function updateStarkStateForActiveElement() {
 }
 
 async function toggleDeltaScfIonization(enableCation) {
-  if (!gpuDevice || activeSpecimenKind !== 'element' || !currentElementRes?.visualData?.atom) return;
-  uiState.ionizedCation = Boolean(enableCation);
-  if (uiState.ionizedCation && (!liveDeltaScfResult || liveDeltaScfResult.Z !== selectedZ)) {
+  if (pageUnloading || !gpuDevice || activeSpecimenKind !== 'element' || !currentElementRes?.visualData?.atom) return;
+  const myGen = specimenDerivationGen;
+  const myDeltaGen = ++deltaScfGen;
+  const wantIonized = Boolean(enableCation);
+  if (wantIonized && (!liveDeltaScfResult || liveDeltaScfResult.Z !== selectedZ)) {
     statusBadge.textContent = `Solving ΔSCF ${symbolForZ(selectedZ)}⁺…`;
     const baseAtom = currentElementRes.visualData.atom;
     const nuc = currentElementRes.visualData.nuclear;
-    liveDeltaScfResult = await solveDeltaScfIonizationWebGpu(gpuDevice, {
-      Z: selectedZ,
-      solveAtomFullWebGpu,
-      baseConfiguration: electronConfiguration(selectedZ),
-      baseAtomResult: baseAtom,
-      functional: uiState.functional,
-      scalarRelativistic: uiState.relativisticSpinOrbit,
-      spinOrbit: uiState.relativisticSpinOrbit,
-      nuclearChargeRadiusBohr: nuc?.chargeRadiusBohr,
-      nuclearMassU: nuc?.atomicMassU
-    });
-    statusBadge.textContent = `${symbolForZ(selectedZ)}⁺ I₁=${fmt(liveDeltaScfResult?.ionizationEnergyEv, 2)} eV`;
+    try {
+      const deltaRes = await solveDeltaScfIonizationWebGpu(gpuDevice, {
+        Z: selectedZ,
+        solveAtomFullWebGpu,
+        baseConfiguration: electronConfiguration(selectedZ),
+        baseAtomResult: baseAtom,
+        functional: uiState.functional,
+        scalarRelativistic: uiState.relativisticSpinOrbit,
+        spinOrbit: uiState.relativisticSpinOrbit,
+        nuclearChargeRadiusBohr: nuc?.chargeRadiusBohr,
+        nuclearMassU: nuc?.atomicMassU
+      });
+      if (pageUnloading || !gpuDevice || myGen !== specimenDerivationGen || myDeltaGen !== deltaScfGen) return;
+      liveDeltaScfResult = deltaRes;
+      statusBadge.textContent = `${symbolForZ(selectedZ)}⁺ I₁=${fmt(liveDeltaScfResult?.ionizationEnergyEv, 2)} eV`;
+    } catch (err) {
+      if (pageUnloading || myGen !== specimenDerivationGen || myDeltaGen !== deltaScfGen) return;
+      statusBadge.textContent = `ΔSCF err: ${err.message}`;
+      renderSimControls();
+      return;
+    }
   }
+  if (pageUnloading || !gpuDevice || myGen !== specimenDerivationGen || myDeltaGen !== deltaScfGen) return;
+  uiState.ionizedCation = wantIonized;
   // Re-sample 3D orbital point cloud directly from contracted cation (or neutral) GPU KS wavefunction!
   const srcAtom = (uiState.ionizedCation && liveDeltaScfResult?.cationAtom)
     ? liveDeltaScfResult.cationAtom
@@ -2002,6 +2291,7 @@ function initSpinLatticeForActiveSpecimen() {
     try { liveSpinSession.destroy(); } catch {}
     liveSpinSession = null;
   }
+  liveSpinBusy = false;
   liveSpinTelemetry = null;
   liveSpinHistory = [];
   const b = getActiveBundle();
@@ -2017,8 +2307,9 @@ function initSpinLatticeForActiveSpecimen() {
     temperatureK: uiState.spinTempK,
     fieldBZTesla: uiState.spinFieldBTesla
   });
-  liveSpinSession.stepBatch(18, { readObs: true }).then((tel) => {
-    if (!tel) return;
+  const sessSnap = liveSpinSession;
+  sessSnap.stepBatch(18, { readObs: true }).then((tel) => {
+    if (pageUnloading || !tel || liveSpinSession !== sessSnap) return;
     liveSpinTelemetry = tel;
     liveSpinHistory.push({ B: tel.fieldBZTesla, Mz: tel.magnetizationZ, Mmag: tel.magnetizationMag, Mstag: tel.staggeredOrderMag, T: tel.temperatureK });
     registerSpinLatticeClosureArtifact({
@@ -2039,6 +2330,7 @@ function initElectronTransportForActiveSpecimen(overrideTempK = null) {
     try { liveTransportSession.destroy(); } catch {}
     liveTransportSession = null;
   }
+  liveTransportBusy = false;
   liveTransportTelemetry = null;
   liveTransportHistory = [];
   const b = getActiveBundle();
@@ -2057,8 +2349,9 @@ function initElectronTransportForActiveSpecimen(overrideTempK = null) {
     temperatureK: uiState.transportTempK,
     eFieldVPerM: uiState.transportEFieldVPerM
   });
-  liveTransportSession.stepBatch(16, { readObs: true }).then((tel) => {
-    if (!tel) return;
+  const sessSnap = liveTransportSession;
+  sessSnap.stepBatch(16, { readObs: true }).then((tel) => {
+    if (pageUnloading || !tel || liveTransportSession !== sessSnap) return;
     liveTransportTelemetry = tel;
     liveTransportHistory.push({ T: tel.temperatureK, drift: tel.meanDriftNorm, scatter: tel.measuredScatterRateFrac, sigma: tel.sigmaGpuSPerM });
     registerElectronTransportClosureArtifact({
@@ -2079,6 +2372,7 @@ function initMaxwell3dForActiveSpecimen() {
     try { liveMaxwell3dSession.dispose(); } catch {}
     liveMaxwell3dSession = null;
   }
+  liveMaxwell3dBusy = false;
   liveMaxwell3dTelemetry = null;
   const b = getActiveBundle();
   if (!b) return;
@@ -2128,7 +2422,9 @@ function initMaxwell3dForActiveSpecimen() {
     label: `ulg-lab-maxwell3d-${b.materialKey}`
   });
   registerMaxwellFdtdBorisPicClosure(labClosureRegistry, { materialKeys: [b.materialKey] }).catch(() => {});
-  liveMaxwell3dSession.step({ substeps: 8, readTelemetry: true }).then((tel) => {
+  const sessSnap = liveMaxwell3dSession;
+  sessSnap.step({ substeps: 8, readTelemetry: true }).then((tel) => {
+    if (pageUnloading || !tel || liveMaxwell3dSession !== sessSnap) return;
     liveMaxwell3dTelemetry = tel;
     if (window.__ulgElementsLabState) window.__ulgElementsLabState.maxwell3dTelemetry = tel;
     if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d') redrawCurrentTab();
@@ -2136,31 +2432,33 @@ function initMaxwell3dForActiveSpecimen() {
 }
 
 function chooseMdCellsForMode(crystalStructure, modeKey, sizePreset = 'medium') {
-  const s = String(crystalStructure || 'fcc').toLowerCase();
-  const isBcc = s === 'bcc' || s.startsWith('cscl');
-  const isDia = s === 'diamond' || s.startsWith('zincblende');
+  const basisCount = getCrystalMdBasisCount(crystalStructure);
+  const isBcc = basisCount === 2;
+  const isDia = basisCount >= 8;
   const tierMap = { small: 0, medium: 1, '2k': 2, '10k': 3, '50k': 4, '100k': 5, large: 2 };
   const tier = tierMap[sizePreset] ?? 1;
 
+  let rawVec;
   if (modeKey === 'acoustic') {
-    if (isBcc) return [[6, 2, 2], [9, 3, 3], [16, 6, 5], [27, 10, 9], [46, 17, 16], [58, 21, 21]][tier];
-    if (isDia) return [[5, 2, 2], [7, 2, 2], [10, 4, 4], [17, 7, 6], [30, 11, 10], [37, 13, 13]][tier];
-    return [[6, 2, 2], [8, 3, 3], [13, 5, 4], [22, 8, 7], [37, 13, 13], [46, 17, 16]][tier];
+    if (isBcc) rawVec = [[6, 2, 2], [9, 3, 3], [16, 6, 5], [27, 10, 9], [46, 17, 16], [58, 21, 21]][tier];
+    else if (isDia) rawVec = [[5, 2, 2], [7, 2, 2], [10, 4, 4], [17, 7, 6], [30, 11, 10], [37, 13, 13]][tier];
+    else rawVec = [[6, 2, 2], [8, 3, 3], [13, 5, 4], [22, 8, 7], [37, 13, 13], [46, 17, 16]][tier];
+  } else if (modeKey === 'thermal') {
+    if (isBcc) rawVec = [[5, 3, 3], [8, 3, 3], [15, 6, 6], [25, 10, 10], [42, 17, 17], [53, 22, 22]][tier];
+    else if (isDia) rawVec = [[4, 2, 2], [6, 2, 2], [9, 4, 4], [16, 7, 6], [26, 11, 11], [33, 14, 14]][tier];
+    else rawVec = [[4, 2, 2], [6, 3, 3], [12, 5, 5], [20, 8, 8], [34, 14, 14], [42, 17, 17]][tier];
+  } else if (modeKey === 'surface') {
+    if (isBcc) rawVec = [[4, 4, 4], [5, 5, 5], [10, 10, 10], [17, 17, 17], [29, 29, 30], [37, 37, 37]][tier];
+    else if (isDia) rawVec = [[2, 2, 2], [3, 3, 3], [6, 6, 6], [11, 11, 11], [18, 18, 19], [23, 23, 24]][tier];
+    else rawVec = [[3, 3, 3], [4, 4, 4], [8, 8, 8], [14, 14, 13], [23, 23, 24], [29, 29, 30]][tier];
+  } else {
+    // equilibrium, strain, shear: ~200 / ~500 / ~2K / ~10K / ~50K / ~100K atoms!
+    if (isBcc) rawVec = [[4, 4, 4], [6, 6, 6], [10, 10, 10], [17, 17, 17], [29, 29, 30], [37, 37, 37]][tier];
+    else if (isDia) rawVec = [[3, 3, 3], [4, 4, 4], [6, 6, 6], [11, 11, 11], [18, 18, 19], [23, 23, 24]][tier];
+    else rawVec = [[3, 3, 3], [5, 5, 5], [8, 8, 8], [14, 14, 13], [23, 23, 24], [29, 29, 30]][tier];
   }
-  if (modeKey === 'thermal') {
-    if (isBcc) return [[5, 3, 3], [8, 3, 3], [15, 6, 6], [25, 10, 10], [42, 17, 17], [53, 22, 22]][tier];
-    if (isDia) return [[4, 2, 2], [6, 2, 2], [9, 4, 4], [16, 7, 6], [26, 11, 11], [33, 14, 14]][tier];
-    return [[4, 2, 2], [6, 3, 3], [12, 5, 5], [20, 8, 8], [34, 14, 14], [42, 17, 17]][tier];
-  }
-  if (modeKey === 'surface') {
-    if (isBcc) return [[4, 4, 4], [5, 5, 5], [10, 10, 10], [17, 17, 17], [29, 29, 30], [37, 37, 37]][tier];
-    if (isDia) return [[2, 2, 2], [3, 3, 3], [6, 6, 6], [11, 11, 11], [18, 18, 19], [23, 23, 24]][tier];
-    return [[3, 3, 3], [4, 4, 4], [8, 8, 8], [14, 14, 13], [23, 23, 24], [29, 29, 30]][tier];
-  }
-  // equilibrium, strain, shear: ~200 / ~500 / ~2K / ~10K / ~50K / ~100K atoms!
-  if (isBcc) return [[4, 4, 4], [6, 6, 6], [10, 10, 10], [17, 17, 17], [29, 29, 30], [37, 37, 37]][tier];
-  if (isDia) return [[3, 3, 3], [4, 4, 4], [6, 6, 6], [11, 11, 11], [18, 18, 19], [23, 23, 24]][tier];
-  return [[3, 3, 3], [5, 5, 5], [8, 8, 8], [14, 14, 13], [23, 23, 24], [29, 29, 30]][tier];
+  const minSafe = computeMinSafeMdCellsVec(crystalStructure, 2, 1.25);
+  return rawVec.map((c, ax) => Math.max(c, minSafe[ax]));
 }
 
 function computeMdPhaseTemperatures(tMeltRaw, tBoilRaw, potentialModel = 1) {
@@ -2238,18 +2536,21 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
       chamberScale,
       vacancyFraction,
       latticeConstantA: cfg.latticeConstantA,
+      targetVolumePerSiteA3: cfg.targetVolumePerSiteA3 ?? null,
       massU: cfg.massU,
       temperatureK: tTarget
     });
+    const safeCompoundRcutA = Math.min(cfg.rcutA, 0.48 * Math.min(...init.boxLengthsA));
     liveMdSession = createMolecularDynamicsSessionWebGpu(gpuDevice, {
       ...init,
       potentialModel: cfg.potentialModel,
       epsilonEv: cfg.epsilonEv,
       sigmaOrR0A: cfg.sigmaOrR0A,
       alphaOrLambda: cfg.alphaOrLambda,
-      rcutA: cfg.rcutA,
+      rcutA: safeCompoundRcutA,
       eamAEv: cfg.eamAEv,
       eamBeta: cfg.eamBeta,
+      swGamma: cfg.swGamma ?? 0,
       dtFs: cfg.dtFs,
       targetTemperatureK: tTarget,
       thermostatCouplingFs: 18,
@@ -2263,7 +2564,7 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
       crystalStructure: cfg.crystalStructure,
       modelName: cfg.modelName,
       potentialModel: cfg.potentialModel,
-      rcutA: cfg.rcutA,
+      rcutA: safeCompoundRcutA,
       dtFs: cfg.dtFs,
       meltingPointK: tMelt,
       boilingPointK: tBoil,
@@ -2290,23 +2591,26 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
     const cellsVec = chooseMdCellsForMode(bulk.crystalStructure, modeKey, uiState.mdSizePreset);
     const bulkModGPa = Math.max(1.0, Number(bulk.bulkModulusPa || 40e9) / 1e9);
     const eCohEv = Math.max(0.05, Number(bulk.cohesiveEnergyEv || 2.0));
+    const targetVolPerAtomA3 = ((massU * 1.6605390666e-27) / Math.max(1, Number(bulk.densityKgPerM3 || b.mechanical.densityKgPerM3 || 2000))) * 1e30;
     const init = buildCrystalMdState({
       crystalStructure: bulk.crystalStructure,
       cellsVec,
       vacuumZFactor,
       chamberScale,
       vacancyFraction,
-      latticeConstantA: Math.max(2.4, Number(bulk.latticeConstantA || 3.6)),
+      latticeConstantA: pot.mdLatticeConstantA || Math.max(2.4, Number(bulk.latticeConstantA || 3.6)),
+      targetVolumePerSiteA3: targetVolPerAtomA3,
       massU,
       temperatureK: tTarget
     });
+    const safeElemRcutA = Math.min(pot.rcutA, 0.48 * Math.min(...init.boxLengthsA));
     liveMdSession = createMolecularDynamicsSessionWebGpu(gpuDevice, {
       ...init,
       potentialModel: pot.potentialModel,
       epsilonEv: pot.epsilonEv,
       sigmaOrR0A: pot.sigmaOrR0A,
       alphaOrLambda: pot.alphaOrLambda,
-      rcutA: pot.rcutA,
+      rcutA: safeElemRcutA,
       eamAEv: pot.eamAEv,
       eamBeta: pot.eamBeta,
       swGamma: pot.swGamma,
@@ -2323,7 +2627,7 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
       crystalStructure: bulk.crystalStructure,
       modelName: pot.modelName,
       potentialModel: pot.potentialModel,
-      rcutA: pot.rcutA,
+      rcutA: safeElemRcutA,
       dtFs,
       meltingPointK: tMelt,
       boilingPointK: tBoil,
@@ -2365,11 +2669,12 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
 }
 
 function initReactiveMdForActiveReaction(overrideOpts = {}) {
-  if (!gpuDevice) return;
+  if (pageUnloading || !gpuDevice) return;
   if (liveReactiveMdSession) {
     try { liveReactiveMdSession.destroy(); } catch {}
     liveReactiveMdSession = null;
   }
+  liveReactiveMdBusy = false;
   liveReactiveMdTelemetry = null;
   liveReactiveMdHistory = [];
 
@@ -2400,8 +2705,9 @@ function initReactiveMdForActiveReaction(overrideOpts = {}) {
     catalystEnabled: uiState.rxMdCatalyst,
     thermostatEnabled: uiState.rxMdThermostat
   });
-  liveReactiveMdSession.stepBatch(6, { readObs: true }).then((tel) => {
-    if (!tel) return;
+  const sessSnap = liveReactiveMdSession;
+  sessSnap.stepBatch(6, { readObs: true }).then((tel) => {
+    if (pageUnloading || !tel || liveReactiveMdSession !== sessSnap) return;
     liveReactiveMdTelemetry = tel;
     liveReactiveMdHistory.push({
       step: tel.stepIndex,
@@ -2422,83 +2728,122 @@ function initReactiveMdForActiveReaction(overrideOpts = {}) {
 }
 
 async function ensureCompoundForTab5() {
-  if (currentCompoundRes || !gpuDevice) return currentCompoundRes;
-  if (activeSpecimenKind === 'element') {
-    // Preview a simple 3D molecule featuring the active element WITHOUT replacing the active element!
-    const preview = defaultChemistryPreviewForElement(selectedZ);
-    if (reactantAInput) reactantAInput.value = preview.reactA;
-    if (reactantBInput) reactantBInput.value = preview.reactB;
-    if (compoundInput) compoundInput.value = preview.formula;
-    await runCompoundDerivation(preview.formula, { backfeedAllTabs: false, switchToTab: 'compound', previewOnly: true });
+  if (pageUnloading || currentCompoundRes || !gpuDevice) return currentCompoundRes;
+  if (pendingTab5PreviewPromise) return pendingTab5PreviewPromise;
+  const runPromise = (async () => {
+    if (activeSpecimenKind === 'element') {
+      // Preview a simple 3D molecule featuring the active element WITHOUT replacing the active element!
+      const preview = defaultChemistryPreviewForElement(selectedZ);
+      if (reactantAInput) reactantAInput.value = preview.reactA;
+      if (reactantBInput) reactantBInput.value = preview.reactB;
+      if (compoundInput) compoundInput.value = preview.formula;
+      await runCompoundDerivation(preview.formula, { backfeedAllTabs: false, switchToTab: 'compound', previewOnly: true });
+      return currentCompoundRes;
+    }
+    await runCompoundDerivation(compoundInput?.value || 'H2O', { backfeedAllTabs: false, switchToTab: 'compound' });
     return currentCompoundRes;
-  }
-  await runCompoundDerivation(compoundInput?.value || 'H2O', { backfeedAllTabs: false, switchToTab: 'compound' });
-  return currentCompoundRes;
+  })().finally(() => {
+    if (pendingTab5PreviewPromise === runPromise) pendingTab5PreviewPromise = null;
+  });
+  pendingTab5PreviewPromise = runPromise;
+  return runPromise;
 }
 
 async function runGeometryOptAndVibrationsWebGpu({ deuterated = uiState.vibIsotopeDeuterated } = {}) {
-  if (!gpuDevice) return null;
+  if (pageUnloading || !gpuDevice) return null;
+  const myVibGen = ++vibrationsGen;
+  const mySpecGen = specimenDerivationGen;
+  const myCommitGen = specimenCommitGen;
   await ensureCompoundForTab5();
-  const mqm = currentCompoundRes?.visualData?.molQm;
-  const formula = currentCompoundRes?.bundle?.materialKey || 'H2O';
+  if (
+    pageUnloading
+    || !gpuDevice
+    || myVibGen !== vibrationsGen
+    || mySpecGen !== specimenDerivationGen
+    || myCommitGen !== specimenCommitGen
+  ) {
+    return null;
+  }
+  const compoundSnap = currentCompoundRes;
+  const mqm = compoundSnap?.visualData?.molQm;
+  const formula = compoundSnap?.bundle?.materialKey || 'H2O';
   if (!mqm?.atoms?.length || mqm.atoms.length < 2) {
     return null;
   }
-  uiState.vibIsotopeDeuterated = Boolean(deuterated);
-  // Dogfood `organicMolecularGraphGpu` (`solveQeqCharges` + `solvePiMolecularOrbitalsWebGpu`) for
-  // polyatomic molecules > 6 atoms instead of hitting a dead-end cliff!
+  const wantDeuterated = Boolean(deuterated);
+  const isVibStale = () => (
+    pageUnloading
+    || !gpuDevice
+    || myVibGen !== vibrationsGen
+    || mySpecGen !== specimenDerivationGen
+    || myCommitGen !== specimenCommitGen
+    || currentCompoundRes !== compoundSnap
+  );
+  // Dogfood `organicMolecularGraphGpu` (`buildOrganicMolecularGraph` + `solveQeqCharges` + `solvePiMolecularOrbitalsWebGpu`)
+  // for polyatomic molecules > 6 atoms instead of hitting a dead-end cliff!
   if (mqm.atoms.length > 6) {
     statusBadge.textContent = `QEq/π-MO Bond Modes (${formula}, ${mqm.atoms.length} atoms)…`;
     try {
-      const atoms = mqm.atoms.map((a, idx) => ({
-        idx,
-        Z: a.Z,
-        symbol: a.symbol || symbolForZ(a.Z),
-        pos: a.position.map((v) => v * 0.529177), // Bohr -> Angstrom
-        hybridization: 'sp3',
-        isPi: a.Z === 6 || a.Z === 7 || a.Z === 8
-      }));
-      const bonds = (mqm.bonds || []).map((b) => ({
-        a: b.i ?? b.a ?? 0,
-        b: b.j ?? b.b ?? 1,
-        order: b.order || 1
-      }));
-      const graph = { formula, atoms, bonds };
+      const rawAtoms = mqm.atoms.map((a) => {
+        const coords = Array.isArray(a.position)
+          ? a.position
+          : [Number(a.x) || 0, Number(a.y) || 0, Number(a.z) || 0];
+        return {
+          Z: a.Z,
+          pos: coords.map((v) => v * 0.529177) // Bohr -> Angstrom
+        };
+      });
+      const rawBonds = (mqm.bonds || [])
+        .map((b) => ({
+          a: b.i ?? b.a ?? 0,
+          b: b.j ?? b.b ?? 1,
+          order: b.order || 1
+        }))
+        .filter((b) => b.a >= 0 && b.a < rawAtoms.length && b.b >= 0 && b.b < rawAtoms.length && b.a !== b.b);
+      const graph = buildOrganicMolecularGraph({ name: formula, atoms: rawAtoms, bonds: rawBonds });
       const qeq = solveQeqCharges(graph, { dielectricEr: 1.0 });
       await solvePiMolecularOrbitalsWebGpu(gpuDevice, graph).catch(() => null);
-      const modes = bonds.slice(0, 12).map((b, mIdx) => {
-        const ai = atoms[b.a]; const aj = atoms[b.b];
-        const mA = (ai?.Z === 1 && deuterated) ? 2.01410178 : (ATOMIC_MASS_U[(ai?.Z || 6) - 1] || 12);
-        const mB = (aj?.Z === 1 && deuterated) ? 2.01410178 : (ATOMIC_MASS_U[(aj?.Z || 6) - 1] || 12);
+      if (isVibStale()) return null;
+      const modes = graph.bonds.slice(0, 12).map((b, mIdx) => {
+        const ai = graph.atoms[b.a];
+        const aj = graph.atoms[b.b];
+        const symA = ai?.sym || symbolForZ(ai?.Z || 6);
+        const symB = aj?.sym || symbolForZ(aj?.Z || 6);
+        const mA = (ai?.Z === 1 && wantDeuterated) ? 2.01410178 : (ATOMIC_MASS_U[(ai?.Z || 6) - 1] || 12);
+        const mB = (aj?.Z === 1 && wantDeuterated) ? 2.01410178 : (ATOMIC_MASS_U[(aj?.Z || 6) - 1] || 12);
         const mu = (mA * mB) / Math.max(0.5, mA + mB);
         const kNPerM = 440 * Math.max(0.8, b.order || 1.0);
         const freqCm1 = Math.round(130.28 * Math.sqrt(kNPerM / Math.max(0.5, mu)));
         const dq = Math.abs((qeq.charges[b.a] || 0) - (qeq.charges[b.b] || 0));
         const dx = (aj.pos[0] - ai.pos[0]); const dy = (aj.pos[1] - ai.pos[1]); const dz = (aj.pos[2] - ai.pos[2]);
         const dl = Math.hypot(dx, dy, dz) || 1;
-        const displ = atoms.map((_, idx) => {
+        const displ = graph.atoms.map((_, idx) => {
           if (idx === b.a) return [-dx / dl * 0.45, -dy / dl * 0.45, -dz / dl * 0.45];
           if (idx === b.b) return [dx / dl * 0.45, dy / dl * 0.45, dz / dl * 0.45];
           return [0, 0, 0];
         });
         return {
           modeIndex: mIdx,
-          frequencyCm1: freqCm1,
-          irIntensity: Math.max(0.05, Math.min(1.0, dq * 1.4 + 0.12)),
+          freqCm1,
+          irIntensityKmPerMol: Math.max(5.0, Math.min(250.0, (dq * 1.4 + 0.12) * 160.0)),
           ramanActivity: 0.45,
-          label: `${ai.symbol}–${aj.symbol} stretch`,
-          displacementBohr: displ
+          label: `${symA}–${symB} stretch`,
+          displacements: displ
         };
       });
-      const totalZpeEv = modes.reduce((s, m) => s + 0.5 * m.frequencyCm1 * 1.23984e-4, 0);
+      const totalZpeEv = modes.reduce((s, m) => s + 0.5 * m.freqCm1 * 1.23984e-4, 0);
       currentVibrations = {
         formula,
-        deuterated: uiState.vibIsotopeDeuterated,
+        deuterated: wantDeuterated,
         atoms: mqm.atoms,
+        bonds: mqm.bonds || [],
+        basisUsed: 'QEq/π-MO',
         modes,
         totalZpeEv,
+        totalZpeKjPerMol: totalZpeEv * 96.4853,
         solver: 'organic-qeq-bond-normal-modes'
       };
+      uiState.vibIsotopeDeuterated = wantDeuterated;
       uiState.vibModeIdx = Math.min(uiState.vibModeIdx, Math.max(0, modes.length - 1));
       statusBadge.textContent = `${formula} · ${modes.length} QEq/Force-Field Modes (ZPE=${fmt(totalZpeEv, 2)} eV)`;
       renderSimControls();
@@ -2506,11 +2851,13 @@ async function runGeometryOptAndVibrationsWebGpu({ deuterated = uiState.vibIsoto
       syncDebugState();
       return currentVibrations;
     } catch (err) {
+      if (isVibStale()) return null;
       statusBadge.textContent = `Vib err: ${err.message}`;
+      renderSimControls();
       return null;
     }
   }
-  statusBadge.textContent = `GPU Opt & Hessian (${formula}${deuterated ? ' [D]' : ''})…`;
+  statusBadge.textContent = `GPU Opt & Hessian (${formula}${wantDeuterated ? ' [D]' : ''})…`;
   try {
     // 1. Optimize geometry on WebGPU (or reuse already-optimized coords if only isotope mass toggled!)
     if (!currentGeomOpt || currentGeomOpt.formula !== formula) {
@@ -2518,32 +2865,38 @@ async function runGeometryOptAndVibrationsWebGpu({ deuterated = uiState.vibIsoto
         maxSteps: mqm.atoms.length <= 3 ? 6 : 4,
         basisName: mqm.basisUsed || 'auto'
       });
+      if (isVibStale()) return null;
       currentGeomOpt = { ...opt, formula };
     }
     // 2. Compute isotope-mass-weighted GPU Hessian & IR/Raman normal modes
     const optAtoms = currentGeomOpt.atoms;
     const massesU = optAtoms.map((a) => {
-      if (a.Z === 1 && uiState.vibIsotopeDeuterated) return 2.01410178; // Deuterium substitution!
+      if (a.Z === 1 && wantDeuterated) return 2.01410178; // Deuterium substitution!
       return null;
     });
     const vibs = await computeVibrationalModesWebGpu(gpuDevice, optAtoms, {
       massesU,
       basisName: currentGeomOpt.basisUsed || 'auto'
     });
-    currentVibrations = { ...vibs, formula, deuterated: uiState.vibIsotopeDeuterated };
-    uiState.vibModeIdx = Math.min(uiState.vibModeIdx, Math.max(0, vibs.modes.length - 1));
+    if (isVibStale()) return null;
     await registerMolecularVibrationsClosureArtifact({
       closureRegistry: labClosureRegistry,
-      formula: `${formula}${deuterated ? '-D' : ''}`,
+      formula: `${formula}${wantDeuterated ? '-D' : ''}`,
       vibrations: vibs
     }).catch(() => {});
+    if (isVibStale()) return null;
+    currentVibrations = { ...vibs, formula, deuterated: wantDeuterated };
+    uiState.vibIsotopeDeuterated = wantDeuterated;
+    uiState.vibModeIdx = Math.min(uiState.vibModeIdx, Math.max(0, vibs.modes.length - 1));
     statusBadge.textContent = `${formula} · ${vibs.modes.length} GPU Modes (ZPE=${fmt(vibs.totalZpeEv, 2)} eV)`;
     renderSimControls();
     redrawCurrentTab();
     syncDebugState();
     return currentVibrations;
   } catch (err) {
+    if (isVibStale()) return null;
     statusBadge.textContent = `Vib err: ${err.message}`;
+    renderSimControls();
     return null;
   }
 }
@@ -2732,18 +3085,26 @@ function renderSimControls() {
         const rn = 2 + Math.floor(Math.random() * 5);
         const rl = Math.floor(Math.random() * rn);
         const rm = Math.floor(Math.random() * (2 * rl + 1)) - rl;
-        selectedZ = rz; selectedA = null;
-        zInput.value = String(rz);
-        uiState.n = rn; uiState.l = rl; uiState.m = rm;
-        runElementDerivation(rz, null, { preserveQuantumNumbers: true });
+        runElementDerivation(rz, null, {
+          preserveQuantumNumbers: true,
+          requestedQuantumNumbers: { n: rn, l: rl, m: rm }
+        });
       });
       document.getElementById('ctrl-xc')?.addEventListener('change', (e) => {
-        uiState.functional = e.target.value;
-        runElementDerivation(selectedZ, selectedA, { preserveQuantumNumbers: true });
+        runElementDerivation(selectedZ, selectedA, {
+          preserveQuantumNumbers: true,
+          preserveCrystalSelection: true,
+          preserveOxideFilm: true,
+          requestedFunctional: e.target.value
+        });
       });
       document.getElementById('ctrl-rel')?.addEventListener('change', (e) => {
-        uiState.relativisticSpinOrbit = Boolean(e.target.checked);
-        runElementDerivation(selectedZ, selectedA, { preserveQuantumNumbers: true });
+        runElementDerivation(selectedZ, selectedA, {
+          preserveQuantumNumbers: true,
+          preserveCrystalSelection: true,
+          preserveOxideFilm: true,
+          requestedRelativisticSpinOrbit: Boolean(e.target.checked)
+        });
       });
       document.getElementById('ctrl-pts')?.addEventListener('change', (e) => {
         uiState.pointCount = Number(e.target.value);
@@ -2802,10 +3163,45 @@ function renderSimControls() {
     const spinTMax = Math.max(1200, Math.round(tcMag * 2.2));
     const tcSup = Number(em?.superconductingTcK) || 0;
     const isOptics = uiState.crystalViewMode === 'tdks-atom' || uiState.crystalViewMode === 'photon-shell';
+    const isHabit = uiState.crystalViewMode === 'habit';
     const isSpin = uiState.crystalViewMode === 'spin-llg';
     const isTrans = uiState.crystalViewMode === 'transport';
+    const activeIce9 = getActiveIce9Structure();
+    const activeBundleHabit = getActiveBundle();
+    const polyInfoHabit = ice9RootNode.listPolymorphsForMaterial(activeBundleHabit?.materialKey || symbolForZ(selectedZ));
+    const nativeOxideSpec = getActiveNativeOxideSpec(null, activeIce9?.id);
+    const hasNativeOxide = Boolean(nativeOxideSpec?.oxideFormula || em?.thinFilmOptics);
+    const filmMaxNm = Math.max(240, Math.round(nativeOxideSpec?.thicknessRangeNm?.[1] ?? 360));
+    const activeFilmNm = hasNativeOxide
+      ? Math.max(0, Math.min(filmMaxNm, Math.round(uiState.oxideFilmThicknessNm ?? em?.thinFilmOptics?.thicknessNm ?? nativeOxideSpec?.defaultThicknessNm ?? 0)))
+      : 0;
+    const oxideLabelSafe = escapeHtml(nativeOxideSpec?.oxideFormula || em?.thinFilmOptics?.oxideFormula || 'Oxide');
 
     simControls.innerHTML = `${aboutBtnHtml}
+      ${isHabit ? `
+      <div class="ctrl-group">
+        <div class="ctrl-row">
+          <label title="Toggle crystallographic {hkl} Wulff facet edge wireframe overlay"><input id="ctrl-ice9-wire" type="checkbox" ${uiState.crystalShowWireframe ? 'checked' : ''} /> {hkl} Facet Edges</label>
+          <button id="ctrl-ice9-to-lattice" class="action" type="button" title="Inspect the atomic Wyckoff unit cell for this exact Ice9 crystal structure">Unit Cell</button>
+          <button id="ctrl-ice9-to-md" class="action" type="button" title="Run live WebGPU Molecular Dynamics on this Ice9 crystal polymorph">Run MD</button>
+        </div>
+        ${hasNativeOxide ? `
+        <div class="ctrl-row">
+          <label for="ctrl-ice9-film" title="Native thermal oxide film thickness d (nm) driving Airy multi-beam wave interference">${oxideLabelSafe} d=<b id="lbl-ice9-film">${activeFilmNm}</b>nm</label>
+          <input id="ctrl-ice9-film" type="range" min="0" max="${filmMaxNm}" step="1" value="${activeFilmNm}" aria-label="Native oxide film thickness in nanometers" title="Drag oxide thickness from 0 nm (bare metal) to ${filmMaxNm} nm to shift Airy interference rainbows live" />
+        </div>` : ''}
+        <div class="ctrl-row">
+          <label for="ctrl-ice9-temp" title="Crystal temperature T (K) for Kirchhoff–Planck blackbody incandescence above 760 K">T=<b id="lbl-ice9-temp">${Math.round(uiState.crystalHabitTempK)}</b>K</label>
+          <input id="ctrl-ice9-temp" type="range" min="100" max="2400" step="20" value="${Math.round(uiState.crystalHabitTempK)}" aria-label="Crystal temperature in Kelvin" title="Heat crystal past 760 K Draper point to inspect Kirchhoff–Planck blackbody glow" />
+        </div>
+        ${polyInfoHabit.knownPolymorphs.length > 1 ? `
+        <div class="hero-chips" style="margin-top:2px;">
+          ${polyInfoHabit.knownPolymorphs.map((p) => {
+            const isActPoly = activeIce9?.id === p.structureId;
+            return `<button class="chip${isActPoly ? ' gold' : ''}" type="button" aria-pressed="${isActPoly ? 'true' : 'false'}" data-ice9-poly="${escapeHtml(p.structureId)}" title="Switch ${escapeHtml(polyInfoHabit.materialKey)} to ${escapeHtml(p.label)} (${escapeHtml(p.structure.spaceGroup.symbol)})">${escapeHtml(p.label)}</button>`;
+          }).join('')}
+        </div>` : ''}
+      </div>` : ''}
       ${isOptics ? `
       <div class="ctrl-group">
         <div class="ctrl-row">
@@ -2888,6 +3284,39 @@ function renderSimControls() {
         <button id="ctrl-tr-play" class="action" title="Play or pause 3D electron transport integration">${uiState.transportPlaying ? 'Pause' : 'Play'}</button>
       </div>` : ''}`;
 
+    document.getElementById('ctrl-ice9-wire')?.addEventListener('change', (e) => {
+      uiState.crystalShowWireframe = Boolean(e.target.checked);
+      redrawCurrentTab();
+    });
+    document.getElementById('ctrl-ice9-to-lattice')?.addEventListener('click', () => {
+      uiState.crystalViewMode = 'lattice';
+      syncAccordionState();
+      renderSimControls();
+      redrawCurrentTab();
+    });
+    document.getElementById('ctrl-ice9-to-md')?.addEventListener('click', () => {
+      setActiveTab('md');
+    });
+    document.getElementById('ctrl-ice9-film')?.addEventListener('input', (e) => {
+      uiState.oxideFilmThicknessNm = Number(e.target.value);
+      const lbl = document.getElementById('lbl-ice9-film');
+      if (lbl) lbl.textContent = String(Math.round(uiState.oxideFilmThicknessNm));
+      renderBundleCard(getActiveBundle(), activeSpecimenKind === 'element' ? currentDecayChain : null);
+      redrawCurrentTab();
+      syncDebugState();
+    });
+    document.getElementById('ctrl-ice9-temp')?.addEventListener('input', (e) => {
+      uiState.crystalHabitTempK = Number(e.target.value);
+      const lbl = document.getElementById('lbl-ice9-temp');
+      if (lbl) lbl.textContent = String(Math.round(uiState.crystalHabitTempK));
+      redrawCurrentTab();
+      syncDebugState();
+    });
+    for (const pbtn of simControls.querySelectorAll('[data-ice9-poly]')) {
+      pbtn.addEventListener('click', () => {
+        applyIce9CrystalSelection(pbtn.dataset.ice9Poly, { switchToHabit: true });
+      });
+    }
     document.getElementById('ctrl-spin-t')?.addEventListener('input', (e) => {
       uiState.spinTempK = Number(e.target.value);
       document.getElementById('lbl-spin-t').textContent = String(Math.round(uiState.spinTempK));
@@ -2992,24 +3421,23 @@ function renderSimControls() {
       const targetWl = uiState.probeWavelengthNm;
       lambdaCalTimer = setTimeout(() => {
         lambdaCalTimer = null;
-        if (myGen !== photonSessionGen || !livePhotonSession) return;
+        if (pageUnloading || myGen !== photonSessionGen || !livePhotonSession) return;
         photonSessionGen += 1;
         const calGen = photonSessionGen;
+        const sessSnap = livePhotonSession;
         livePhotonBusy = true;
-        const calBatches = livePhotonSession.getParams()?.isMetal ? 14 : 19;
-        livePhotonSession.reset(null, { nextProbeWavelengthNm: targetWl });
-        for (let w = 0; w < calBatches; w += 1) livePhotonSession.stepSync(24);
-        livePhotonSession.readTelemetry().then((tel) => {
-          if (calGen !== photonSessionGen) return;
+        const calBatches = sessSnap.getParams()?.isMetal ? 14 : 19;
+        sessSnap.reset(null, { nextProbeWavelengthNm: targetWl });
+        for (let w = 0; w < calBatches; w += 1) sessSnap.stepSync(24);
+        sessSnap.readTelemetry().then((tel) => {
+          if (pageUnloading || calGen !== photonSessionGen || livePhotonSession !== sessSnap) return;
           if (tel) {
             acceptConvergedPhotonTelemetry(tel);
             if (!lastConvergedPhotonTelemetry) lastConvergedPhotonTelemetry = tel;
             livePhotonTelemetry = tel;
           }
-          if (livePhotonSession) {
-            livePhotonSession.reset(null, { nextProbeWavelengthNm: targetWl });
-            for (let w = 0; w < 4; w += 1) livePhotonSession.stepSync(24);
-          }
+          sessSnap.reset(null, { nextProbeWavelengthNm: targetWl });
+          for (let w = 0; w < 4; w += 1) sessSnap.stepSync(24);
           if (window.__ulgElementsLabState) {
             window.__ulgElementsLabState.photonTelemetry = getDisplayPhotonTelemetry();
           }
@@ -3017,7 +3445,7 @@ function renderSimControls() {
           if (b) renderG7Card(b, activeSpecimenKind === 'element' ? currentElementRes?.g7Advisory : { hasReference: false, note: 'Backfed compound live Maxwell–FDTD optics.' });
           if (currentTab === 'crystal') redrawCurrentTab();
         }).catch(() => {}).finally(() => {
-          if (calGen === photonSessionGen) livePhotonBusy = false;
+          if (calGen === photonSessionGen && livePhotonSession === sessSnap) livePhotonBusy = false;
         });
       }, 140);
       // Do NOT call renderSimControls() mid-drag — preserve live slider DOM & pointer capture!
@@ -3056,8 +3484,12 @@ function renderSimControls() {
       redrawCurrentTab();
     });
     document.getElementById('ctrl-ps-rel')?.addEventListener('change', (e) => {
-      uiState.relativisticSpinOrbit = Boolean(e.target.checked);
-      runElementDerivation(selectedZ, selectedA, { preserveQuantumNumbers: true });
+      runElementDerivation(selectedZ, selectedA, {
+        preserveQuantumNumbers: true,
+        preserveCrystalSelection: true,
+        preserveOxideFilm: true,
+        requestedRelativisticSpinOrbit: Boolean(e.target.checked)
+      });
     });
   } else if (currentTab === 'md') {
     const temps = computeMdPhaseTemperatures(
@@ -3269,7 +3701,7 @@ function renderSimControls() {
         </div>
       </div>` : ''}
       ${currentCompoundRes && cm === 'molecule' ? `<div class="ctrl-group">
-        <button id="ctrl-backfeed-now" class="action gold-btn" style="width:100%;" title="Promote ${formula} as the active specimen across ALL 6 labs (Nuclear, Orbital, Crystal/Optics, MD &amp; 3D Polytope)">Backfeed ${formula} → All Tabs</button>
+        <button id="ctrl-backfeed-now" class="action gold-btn" type="button" style="width:100%;" title="Promote ${escapeHtml(formula)} as the active specimen across ALL 6 labs (Nuclear, Orbital, Crystal/Optics, MD &amp; 3D Polytope)">Backfeed ${escapeHtml(formula)} → All Tabs</button>
       </div>` : ''}`;
 
     document.getElementById('ctrl-mol-cpk')?.addEventListener('click', () => { uiState.molColorMode = 0; renderSimControls(); redrawCurrentTab(); });
@@ -3346,7 +3778,9 @@ function renderSimControls() {
       redrawCurrentTab();
     });
     document.getElementById('ctrl-backfeed-now')?.addEventListener('click', () => {
-      activateCompoundBackfeed(currentCompoundRes, 'crystal');
+      activateCompoundBackfeed(currentCompoundRes, 'crystal', {
+        preserveCrystalSelection: !compoundIsElementPreview
+      });
     });
   } else if (currentTab === 'polytope') {
     const pm = uiState.polytopeViewMode;
@@ -3403,7 +3837,7 @@ function renderSimControls() {
 // ============================================================================
 
 function renderViewportSync() {
-  if (!gpuRenderer) return;
+  if (pageUnloading || !gpuRenderer) return;
 
   if (currentTab === 'nuclear') {
     if (activeSpecimenKind === 'compound' && currentCompoundNuclearVolGpu) {
@@ -3521,7 +3955,30 @@ function renderViewportSync() {
     }
   } else if (currentTab === 'crystal') {
     const em = getActiveElectromagnetic();
-    if (uiState.crystalViewMode === 'tdks-atom' && liveTdksPairCloud && liveBlochSession) {
+    if (uiState.crystalViewMode === 'habit') {
+      const mesh = getActiveIce9Mesh();
+      const activeBundle = getActiveBundle();
+      const basePbr = derivePbrOpticsFromMaterialBundle(activeBundle, {
+        surfaceFinish: 'crystal',
+        fallbackZ: selectedZ,
+        formula: activeSpecimenKind === 'compound' ? activeBundle?.formula : null,
+        forceCompound: activeSpecimenKind === 'compound'
+      });
+      const liveTf = getLiveThinFilmOpticsForActiveSpecimen();
+      const pbrOptics = liveTf ? { ...basePbr, thinFilmOptics: liveTf } : basePbr;
+      if (mesh) {
+        gpuRenderer.renderCrystalHabitScene({
+          mesh,
+          pbrOptics,
+          oxideFilmThicknessNm: liveTf ? liveTf.thicknessNm : 0,
+          showWireframe: uiState.crystalShowWireframe,
+          temperatureK: uiState.crystalHabitTempK,
+          yaw: camYaw,
+          pitch: camPitch,
+          camDist: Math.max(1.85, Math.min(5.2, camDist + 0.12))
+        });
+      }
+    } else if (uiState.crystalViewMode === 'tdks-atom' && liveTdksPairCloud && liveBlochSession) {
       const fdtdRgb = getDisplayPhotonTelemetry()?.emergentReflectedSrgb;
       const fdtdValid = Array.isArray(fdtdRgb) && (fdtdRgb[0] + fdtdRgb[1] + fdtdRgb[2] > 0.15);
       gpuRenderer.renderTdksPhotonCloudScene({
@@ -3814,7 +4271,10 @@ function buildCurrentUrlDescriptor() {
       ? uiState.spinTempK
       : (currentTab === 'crystal' && uiState.crystalViewMode === 'transport'
         ? uiState.transportTempK
-        : (currentTab === 'compound' && uiState.chemViewMode === 'reactive-md' ? uiState.rxMdTempK : null)));
+        : (currentTab === 'crystal' && uiState.crystalViewMode === 'habit'
+          ? uiState.crystalHabitTempK
+          : (currentTab === 'compound' && uiState.chemViewMode === 'reactive-md' ? uiState.rxMdTempK : null))));
+  const hasActiveOxideFilm = Boolean(getLiveThinFilmOpticsForActiveSpecimen());
   return {
     specimenKind,
     Z: selectedZ,
@@ -3841,6 +4301,8 @@ function buildCurrentUrlDescriptor() {
     polytopeRegime: uiState.polytopeRegime,
     simSpeed: uiState.simSpeed,
     mdGravity: uiState.mdGravity,
+    crystalStructureId: resolveKnownIce9Id(uiState.ice9CrystalId),
+    oxideFilmThicknessNm: hasActiveOxideFilm ? uiState.oxideFilmThicknessNm : null,
     camera: { yaw: camYaw, pitch: camPitch, dist: camDist }
   };
 }
@@ -4040,7 +4502,87 @@ function redrawCurrentTab() {
     const em = getActiveElectromagnetic();
     const tel = getDisplayPhotonTelemetry();
     const liveWaveFs = livePhotonTelemetry?.simTimeFs ?? tel?.simTimeFs ?? 0;
-    if (uiState.crystalViewMode === 'spin-llg' && b) {
+    if (uiState.crystalViewMode === 'habit' && b) {
+      const s = getActiveIce9Structure();
+      const liveTf = getLiveThinFilmOpticsForActiveSpecimen();
+      const pbrH = derivePbrOpticsFromMaterialBundle(b, {
+        surfaceFinish: 'crystal',
+        fallbackZ: selectedZ,
+        formula: activeSpecimenKind === 'compound' ? b?.formula : null,
+        forceCompound: activeSpecimenKind === 'compound'
+      });
+      const tfTxt = liveTf && liveTf.thicknessNm > 0.5
+        ? ` · ${liveTf.oxideFormula} Airy Film d=${Math.round(liveTf.thicknessNm)} nm (n=${fmt(liveTf.oxideIor550, 2)})`
+        : '';
+      const transTxt = pbrH.transmission > 0.05 ? ` · Trans=${Math.round(pbrH.transmission * 100)}% (Δn=${fmt(pbrH.dispersionDeltaN, 3)})` : '';
+      setHud(
+        `Ice9 3D Crystal Polytope — ${b.materialKey} · ${s?.name || b.mechanical.crystalStructure}`,
+        `${s?.spaceGroup?.symbol || b.mechanical.spaceGroup} · ρ=${fmt(b.mechanical.densityKgPerM3, 0)} kg/m³ · K=${fmt(b.mechanical.bulkModulusPa * 1e-9, 1)} GPa · E_g=${fmt(em?.bandGapEv, 2)} eV · n=${fmt(pbrH.ior, 2)}${transTxt}${tfTxt}`
+      );
+      const dispSrgb = (liveTf && liveTf.thicknessNm > 0.5) ? liveTf.thinFilmSrgb : (em?.opticalSrgb || pbrH.albedoSrgb);
+      const swatchCss = srgbToCss(dispSrgb);
+      setBottomOverlay(
+        `<div class="live-meter">Ice9: <b>${escapeHtml(s?.id)}</b> (${escapeHtml(s?.bondingTopology)}) · ${getActiveIce9Mesh()?.activeFaces?.length || 0} Wulff {hkl} facets · Rough=${fmt(pbrH.roughness, 2)} · Metal=${fmt(pbrH.metallic, 2)}</div>` +
+        `<div class="live-meter"><i class="swatch" style="background:${swatchCss};"></i> ${liveTf && liveTf.thicknessNm > 0.5 ? `Airy Thin-Film Color (${Math.round(liveTf.thicknessNm)} nm)` : 'Gate 1–2 Derived PBR Color'}</div>`
+      );
+      if (liveTf && liveTf.thicknessNm > 0.5) {
+        plot1Title.textContent = `Airy Multi-Beam Interference R(λ) — ${liveTf.oxideFormula} (d=${Math.round(liveTf.thicknessNm)} nm)`;
+        const xs = Array.from(liveTf.spectralWavelengthsNm);
+        const series = [
+          { xs, ys: Array.from(liveTf.spectralReflectanceThinFilm).map((v) => v * 100), color: '#38bdf8', width: 2.2 }
+        ];
+        if (
+          Array.isArray(em?.spectralWavelengthsNm)
+          && Array.isArray(em?.spectralReflectance)
+          && em.spectralWavelengthsNm.length === em.spectralReflectance.length
+          && em.spectralReflectance.length >= 2
+        ) {
+          series.push({
+            xs: Array.from(em.spectralWavelengthsNm),
+            ys: em.spectralReflectance.map((v) => v * 100),
+            color: '#94a3b8',
+            width: 1.4
+          });
+        }
+        drawMultiLinePlot(plot1, series, {
+          label: `Airy Thin-Film R% (cyan) vs Bare Substrate R% (gray) · 380–780 nm`,
+          yMin: 0, yMax: 105
+        });
+      } else if (activeSpecimenKind === 'element' && currentElementRes?.visualData?.bulk) {
+        const bulk = currentElementRes.visualData.bulk;
+        plot1Title.textContent = 'All Brillouin Bands E_n(k) & Fermi Level E_F';
+        const nBands = bulk.bandsEv[0]?.length || 1;
+        const kXs = bulk.bandsEv.map((_, i) => i);
+        const palette = ['#56c2ff', '#a78bfa', '#34d399', '#f472b6', '#fb923c', '#38bdf8', '#c084fc', '#94a3b8'];
+        const bandSeries = Array.from({ length: nBands }, (_, bi) => ({
+          xs: kXs, ys: bulk.bandsEv.map((row) => row[bi]), color: palette[bi % palette.length], width: bi < 4 ? 1.7 : 1.15
+        }));
+        const ticks = (bulk.kPathLabels || []).map((lbl, idx) => (lbl ? { x: idx, label: lbl } : null)).filter(Boolean);
+        drawMultiLinePlot(plot1, bandSeries, {
+          label: `${nBands} Bloch Bands (eV) · E_F=${fmt(bulk.fermiEnergyEv, 1)} eV`,
+          hLine: { y: bulk.fermiEnergyEv, color: '#facc15', label: 'E_F' },
+          xTicks: ticks
+        });
+      } else {
+        plot1Title.textContent = `Derived Optical Dispersion n(λ) & R(λ) — ${b.materialKey}`;
+        const wl = Array.isArray(em?.spectralWavelengthsNm) && em.spectralWavelengthsNm.length >= 2
+          ? em.spectralWavelengthsNm
+          : [400, 450, 500, 550, 600, 650, 700, 750];
+        const nYs = Array.isArray(em?.spectralNRe) && em.spectralNRe.length === wl.length
+          ? em.spectralNRe
+          : wl.map(() => pbrH.ior || 1.5);
+        const rYs = Array.isArray(em?.spectralReflectance) && em.spectralReflectance.length === wl.length
+          ? em.spectralReflectance.map((v) => v * 100)
+          : wl.map(() => (em?.reflectance550Nm ?? 0.05) * 100);
+        drawMultiLinePlot(plot1, [
+          { xs: wl, ys: rYs, color: '#38bdf8', width: 2.0 },
+          { xs: wl, ys: nYs.map((v) => v * 25), color: '#a78bfa', width: 1.7 }
+        ], {
+          label: `R% (cyan) & 25·n(λ) (violet) · n(550)=${fmt(pbrH.ior, 2)} · Δn=${fmt(pbrH.dispersionDeltaN, 3)} · T=${Math.round(pbrH.transmission * 100)}%`,
+          yMin: 0, yMax: 105
+        });
+      }
+    } else if (uiState.crystalViewMode === 'spin-llg' && b) {
       const st = liveSpinTelemetry;
       const ph = st?.magneticPhase || em?.magneticPhase || 'diamagnetic';
       setHud(
@@ -4513,18 +5055,24 @@ function redrawCurrentTab() {
     const modeLabel = pm === '3d-surface'
       ? '3D Convex Phase Surface (log₁₀ T, log₁₀ P, log₁₀ ρ)'
       : (pm === 'residual-map' ? 'GPU Chebyshev Fit Residual Error Map' : '2D Exact GPU Facet Map');
+    const ice9HudSuffix = currentAtlas.activeIce9StructureId
+      ? ` · Ice9 ${currentAtlas.activeIce9StructureId}${currentAtlas.ice9PolymorphBands?.length ? ` (${currentAtlas.ice9PolymorphBands.length} polymorph bands)` : ''}`
+      : '';
     setHud(
-      `WebGPU ${modeLabel} — ${currentAtlas.materialKey} (${currentAtlas.polytopeCount} Cells · ${uiState.polytopeRegime === 'planetary' ? '1 TPa' : '10 GPa'})`,
+      `WebGPU ${modeLabel} — ${currentAtlas.materialKey} (${currentAtlas.polytopeCount} Cells · ${uiState.polytopeRegime === 'planetary' ? '1 TPa' : '10 GPa'}${ice9HudSuffix})`,
       pm === '3d-surface'
         ? `Drag to 3D orbit · Tap/Click or slide (log₁₀T, log₁₀P) to drop glowing GPU probe pin · Cyan pin = Live MD state · Red skirt = fail-closed`
         : `Slanted Clausius–Clapeyron A x <= b · Live GPU eval_polytope_atlas_2d · Hover/Tap to probe`
     );
     if (p) {
       if (p.hit) {
-        setBottomOverlay(`<div class="live-meter">GPU Probe (${fmt(p.temperatureK, 1)} K, ${fmt(p.pressurePa * 1e-5, 2)} bar): Phase=<b>${p.phase.toUpperCase()}</b> · ρ_GPU=<b>${fmt(p.densityKgPerM3, 2)} kg/m³</b>${p.eosRho ? ` (EOS ${fmt(p.eosRho, 2)}, err ${fmt(p.relErrPct, 2)}%)` : ''} · margin=${fmt(p.margin, 3)}</div>`);
+        setBottomOverlay(`<div class="live-meter">GPU Probe (${fmt(p.temperatureK, 1)} K, ${fmt(p.pressurePa * 1e-5, 2)} bar): Phase=<b>${escapeHtml(p.phase.toUpperCase())}</b> · ρ_GPU=<b>${fmt(p.densityKgPerM3, 2)} kg/m³</b>${p.eosRho ? ` (EOS ${fmt(p.eosRho, 2)}, err ${fmt(p.relErrPct, 2)}%)` : ''} · margin=${fmt(p.margin, 3)}${currentAtlas.activeIce9StructureId ? ` · Ice9=<b>${escapeHtml(currentAtlas.activeIce9StructureId)}</b>` : ''}</div>`);
       } else {
         setBottomOverlay(`<div class="live-meter fail-closed">GPU Probe (${fmt(p.temperatureK, 1)} K, ${fmt(p.pressurePa * 1e-5, 2)} bar): <b>OUT OF DOMAIN (FAIL-CLOSED · hitFlag=0)</b> — triggers Tier-2/3 synthesis, never silent extrapolation!</div>`);
       }
+    } else if (currentAtlas.ice9PolymorphBands?.length) {
+      const bandSummary = currentAtlas.ice9PolymorphBands.map((pb) => pb.structureId).join(' · ');
+      setBottomOverlay(`<div class="live-meter">Ice9 Active: <b>${escapeHtml(currentAtlas.activeIce9StructureId || 'auto')}</b> · Solid Polymorph Bands: ${escapeHtml(bandSummary)}</div>`);
     }
     plot1Title.textContent = `Convex Polytopes (${currentAtlas.materialKey}): ${currentAtlas.polytopeCount} Cells`;
     drawPolytopeDiagram(plot1, currentAtlas, p);
@@ -4584,6 +5132,7 @@ function setSimSpeed(nextSpeed) {
 }
 
 async function stepActiveSimulationOnce() {
+  if (pageUnloading || !gpuDevice) return;
   const dtScale = Math.max(0.05, Math.min(1.0, uiState.simSpeed));
   if (currentTab === 'nuclear') {
     if (uiState.nuclearViewMode === 'fission' && activeSpecimenKind === 'element') {
@@ -4594,8 +5143,14 @@ async function stepActiveSimulationOnce() {
       redrawCurrentTab();
     } else if (liveTdseSession) {
       uiState.tdsePlaying = false;
-      const tel = await liveTdseSession.stepBatch(1);
-      if (tel) liveTdseTelemetry = tel;
+      const sessSnap = liveTdseSession;
+      try {
+        const tel = await sessSnap.stepBatch(1);
+        if (pageUnloading || liveTdseSession !== sessSnap) return;
+        if (tel) liveTdseTelemetry = tel;
+      } catch {
+        if (pageUnloading || liveTdseSession !== sessSnap) return;
+      }
       renderSimControls();
       redrawCurrentTab();
     }
@@ -4603,88 +5158,128 @@ async function stepActiveSimulationOnce() {
     if (uiState.crystalViewMode === 'tdks-atom' && liveTdks3dSession) {
       uiState.photonPlaying = false;
       liveBlochSession?.stepFs(0.065 * dtScale);
-      const tel = await liveTdks3dSession.stepBatch(1, { readObs: true });
-      if (tel) liveTdks3dTelemetry = tel;
+      const sessSnap = liveTdks3dSession;
+      try {
+        const tel = await sessSnap.stepBatch(1, { readObs: true });
+        if (pageUnloading || liveTdks3dSession !== sessSnap) return;
+        if (tel) liveTdks3dTelemetry = tel;
+      } catch {
+        if (pageUnloading || liveTdks3dSession !== sessSnap) return;
+      }
       renderSimControls();
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'photon-shell' && livePhotonSession) {
       uiState.photonPlaying = false;
       const myGen = photonSessionGen;
+      const sessSnap = livePhotonSession;
       try {
-        const tel = await livePhotonSession.stepBatch(1, { readObs: true });
-        if (tel && myGen === photonSessionGen) {
+        const tel = await sessSnap.stepBatch(1, { readObs: true });
+        if (pageUnloading || myGen !== photonSessionGen || livePhotonSession !== sessSnap) return;
+        if (tel) {
           livePhotonTelemetry = tel;
           acceptConvergedPhotonTelemetry(tel);
         }
-      } catch {}
+      } catch {
+        if (pageUnloading || myGen !== photonSessionGen || livePhotonSession !== sessSnap) return;
+      }
       renderSimControls();
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'maxwell-3d') {
       uiState.photonPlaying = false;
       if (!liveMaxwell3dSession) initMaxwell3dForActiveSpecimen();
       if (liveMaxwell3dSession) {
-        const tel = await liveMaxwell3dSession.step({ substeps: 2, readTelemetry: true });
-        if (tel) liveMaxwell3dTelemetry = tel;
+        const sessSnap = liveMaxwell3dSession;
+        try {
+          const tel = await sessSnap.step({ substeps: 2, readTelemetry: true });
+          if (pageUnloading || liveMaxwell3dSession !== sessSnap) return;
+          if (tel) liveMaxwell3dTelemetry = tel;
+        } catch {
+          if (pageUnloading || liveMaxwell3dSession !== sessSnap) return;
+        }
       }
       renderSimControls();
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'spin-llg' && liveSpinSession) {
       uiState.spinPlaying = false;
-      const tel = await liveSpinSession.stepBatch(1, {
-        temperatureK: uiState.spinTempK,
-        fieldBZTesla: uiState.spinFieldBTesla,
-        readObs: true,
-        dtScale
-      });
-      if (tel) {
-        liveSpinTelemetry = tel;
-        liveSpinHistory.push({ B: tel.fieldBZTesla, Mz: tel.magnetizationZ, Mmag: tel.magnetizationMag, Mstag: tel.staggeredOrderMag, T: tel.temperatureK });
+      const sessSnap = liveSpinSession;
+      try {
+        const tel = await sessSnap.stepBatch(1, {
+          temperatureK: uiState.spinTempK,
+          fieldBZTesla: uiState.spinFieldBTesla,
+          readObs: true,
+          dtScale
+        });
+        if (pageUnloading || liveSpinSession !== sessSnap) return;
+        if (tel) {
+          liveSpinTelemetry = tel;
+          liveSpinHistory.push({ B: tel.fieldBZTesla, Mz: tel.magnetizationZ, Mmag: tel.magnetizationMag, Mstag: tel.staggeredOrderMag, T: tel.temperatureK });
+        }
+      } catch {
+        if (pageUnloading || liveSpinSession !== sessSnap) return;
       }
       renderSimControls();
       redrawCurrentTab();
     } else if (uiState.crystalViewMode === 'transport' && liveTransportSession) {
       uiState.transportPlaying = false;
-      const tel = await liveTransportSession.stepBatch(1, {
-        temperatureK: uiState.transportTempK,
-        eFieldVPerM: uiState.transportEFieldVPerM,
-        readObs: true,
-        dtScale
-      });
-      if (tel) {
-        liveTransportTelemetry = tel;
-        liveTransportHistory.push({ T: tel.temperatureK, drift: tel.meanDriftNorm, scatter: tel.measuredScatterRateFrac, sigma: tel.sigmaGpuSPerM });
+      const sessSnap = liveTransportSession;
+      try {
+        const tel = await sessSnap.stepBatch(1, {
+          temperatureK: uiState.transportTempK,
+          eFieldVPerM: uiState.transportEFieldVPerM,
+          readObs: true,
+          dtScale
+        });
+        if (pageUnloading || liveTransportSession !== sessSnap) return;
+        if (tel) {
+          liveTransportTelemetry = tel;
+          liveTransportHistory.push({ T: tel.temperatureK, drift: tel.meanDriftNorm, scatter: tel.measuredScatterRateFrac, sigma: tel.sigmaGpuSPerM });
+        }
+      } catch {
+        if (pageUnloading || liveTransportSession !== sessSnap) return;
       }
       renderSimControls();
       redrawCurrentTab();
     }
   } else if (currentTab === 'md' && liveMdSession) {
     uiState.mdPlaying = false;
+    const sessSnap = liveMdSession;
     const nptTarget = (uiState.mdMode === 'strain' || (uiState.mdMode === 'equilibrium' && uiState.mdChamberMode === 'bulk' && uiState.mdNptBarostat)) ? 0.0 : null;
-    const tel = await liveMdSession.stepBatch(1, {
-      readTelemetry: true,
-      temperatureK: uiState.mdTargetTempK,
-      nptBarostatGPa: nptTarget,
-      dtScale
-    });
-    if (tel) {
-      liveMdTelemetry = tel;
-      liveMdHistory.push({ t: tel.timeFs, T: tel.temperatureK, msd: tel.msdA2 });
+    try {
+      const tel = await sessSnap.stepBatch(1, {
+        readTelemetry: true,
+        temperatureK: uiState.mdTargetTempK,
+        nptBarostatGPa: nptTarget,
+        dtScale
+      });
+      if (pageUnloading || liveMdSession !== sessSnap) return;
+      if (tel) {
+        liveMdTelemetry = tel;
+        liveMdHistory.push({ t: tel.timeFs, T: tel.temperatureK, msd: tel.msdA2 });
+      }
+    } catch {
+      if (pageUnloading || liveMdSession !== sessSnap) return;
     }
     renderSimControls();
     redrawCurrentTab();
   } else if (currentTab === 'compound') {
     if (uiState.chemViewMode === 'reactive-md' && liveReactiveMdSession) {
       uiState.rxMdPlaying = false;
-      const tel = await liveReactiveMdSession.stepBatch(1, {
-        temperatureK: uiState.rxMdTempK,
-        catalyst: uiState.rxMdCatalyst,
-        thermostat: uiState.rxMdThermostat,
-        readObs: true,
-        dtScale
-      });
-      if (tel) {
-        liveReactiveMdTelemetry = tel;
-        liveReactiveMdHistory.push({ step: tel.stepIndex, fA: tel.fracA, fB: tel.fracB, fC: tel.fracC, fD: tel.fracD, T: tel.temperatureK });
+      const sessSnap = liveReactiveMdSession;
+      try {
+        const tel = await sessSnap.stepBatch(1, {
+          temperatureK: uiState.rxMdTempK,
+          catalyst: uiState.rxMdCatalyst,
+          thermostat: uiState.rxMdThermostat,
+          readObs: true,
+          dtScale
+        });
+        if (pageUnloading || liveReactiveMdSession !== sessSnap) return;
+        if (tel) {
+          liveReactiveMdTelemetry = tel;
+          liveReactiveMdHistory.push({ step: tel.stepIndex, fA: tel.fracA, fB: tel.fracB, fC: tel.fracC, fD: tel.fracD, T: tel.temperatureK });
+        }
+      } catch {
+        if (pageUnloading || liveReactiveMdSession !== sessSnap) return;
       }
       renderSimControls();
       redrawCurrentTab();
@@ -4703,7 +5298,7 @@ async function stepActiveSimulationOnce() {
       redrawCurrentTab();
     }
   }
-  syncDebugState();
+  if (!pageUnloading) syncDebugState();
 }
 
 // ============================================================================
@@ -4712,16 +5307,17 @@ async function stepActiveSimulationOnce() {
 
 let frameCounter = 0;
 let rafId = null;
+let pageUnloading = false;
 let lastLoopMs = performance.now();
 
 function scheduleNextFrame() {
-  if (document.hidden || rafId != null) return;
+  if (pageUnloading || document.hidden || rafId != null) return;
   rafId = requestAnimationFrame(tickSimulationLoop);
 }
 
 function tickSimulationLoop(nowMs) {
   rafId = null;
-  if (document.hidden) return;
+  if (pageUnloading || document.hidden) return;
   frameCounter += 1;
   const dtLoopSec = Math.max(0.004, Math.min(0.05, ((nowMs || performance.now()) - lastLoopMs) * 0.001));
   lastLoopMs = nowMs || performance.now();
@@ -4759,13 +5355,16 @@ function tickSimulationLoop(nowMs) {
         }
       }
       if (!liveTdks3dBusy && frameCounter % 8 === 0) {
+        const sessSnap = liveTdks3dSession;
         liveTdks3dBusy = true;
-        liveTdks3dSession.readTelemetry({ nonBlocking: true }).then((tel) => {
-          if (!tel) return;
+        sessSnap.readTelemetry({ nonBlocking: true }).then((tel) => {
+          if (pageUnloading || !tel || liveTdks3dSession !== sessSnap) return;
           liveTdks3dTelemetry = tel;
           if (window.__ulgElementsLabState) window.__ulgElementsLabState.tdks3dTelemetry = tel;
           if (currentTab === 'crystal' && uiState.crystalViewMode === 'tdks-atom') redrawCurrentTab();
-        }).catch(() => {}).finally(() => { liveTdks3dBusy = false; });
+        }).catch(() => {}).finally(() => {
+          if (liveTdks3dSession === sessSnap) liveTdks3dBusy = false;
+        });
       }
     }
     if (livePhotonSession && !livePhotonBusy) {
@@ -4783,9 +5382,10 @@ function tickSimulationLoop(nowMs) {
       }
       if (frameCounter % 8 === 0) {
         const readGen = photonSessionGen;
+        const sessSnap = livePhotonSession;
         livePhotonBusy = true;
-        livePhotonSession.readTelemetry({ nonBlocking: true }).then((tel) => {
-          if (!tel || readGen !== photonSessionGen) return;
+        sessSnap.readTelemetry({ nonBlocking: true }).then((tel) => {
+          if (pageUnloading || !tel || readGen !== photonSessionGen || livePhotonSession !== sessSnap) return;
           livePhotonTelemetry = tel;
           acceptConvergedPhotonTelemetry(tel);
           if (window.__ulgElementsLabState) {
@@ -4795,7 +5395,7 @@ function tickSimulationLoop(nowMs) {
           if (b) renderG7Card(b, activeSpecimenKind === 'element' ? currentElementRes?.g7Advisory : { hasReference: false, note: 'Backfed compound live Maxwell–FDTD optics.' });
           if (currentTab === 'crystal') redrawCurrentTab();
         }).catch(() => {}).finally(() => {
-          if (readGen === photonSessionGen) livePhotonBusy = false;
+          if (readGen === photonSessionGen && livePhotonSession === sessSnap) livePhotonBusy = false;
         });
       }
     }
@@ -4803,15 +5403,19 @@ function tickSimulationLoop(nowMs) {
 
   // 1a. Live WebGPU 3D Yee-Taflove Maxwell-FDTD + Boris PIC Cavity on Tab 3!
   if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d' && liveMaxwell3dSession && uiState.photonPlaying && !liveMaxwell3dBusy) {
+    const sessSnap = liveMaxwell3dSession;
     liveMaxwell3dBusy = true;
     const wantTel = (frameCounter % 6 === 0);
-    liveMaxwell3dSession.step({ substeps: 2, readTelemetry: wantTel }).then((tel) => {
+    sessSnap.step({ substeps: 2, readTelemetry: wantTel }).then((tel) => {
+      if (pageUnloading || liveMaxwell3dSession !== sessSnap) return;
       if (wantTel && tel) {
         liveMaxwell3dTelemetry = tel;
         if (window.__ulgElementsLabState) window.__ulgElementsLabState.maxwell3dTelemetry = tel;
         if (currentTab === 'crystal' && uiState.crystalViewMode === 'maxwell-3d') redrawCurrentTab();
       }
-    }).catch(() => {}).finally(() => { liveMaxwell3dBusy = false; });
+    }).catch(() => {}).finally(() => {
+      if (liveMaxwell3dSession === sessSnap) liveMaxwell3dBusy = false;
+    });
   }
 
   // 1b. Live WebGPU 3D Stochastic LLG Spin-Lattice Magnetism on Tab 3! (Scales true GPU dtScale!)
@@ -4825,42 +5429,48 @@ function tickSimulationLoop(nowMs) {
       const bSl = document.getElementById('ctrl-spin-b');
       if (bSl) bSl.value = String(uiState.spinFieldBTesla.toFixed(1));
     }
+    const sessSnap = liveSpinSession;
     liveSpinBusy = true;
     const spinSteps = spd > 1.0 ? Math.min(16, Math.round(8 * spd)) : 8;
-    liveSpinSession.stepBatch(spinSteps, {
+    sessSnap.stepBatch(spinSteps, {
       temperatureK: uiState.spinTempK,
       fieldBZTesla: uiState.spinFieldBTesla,
       readObs: true,
       nonBlocking: true,
       dtScale
     }).then((tel) => {
-      if (!tel) return;
+      if (pageUnloading || !tel || liveSpinSession !== sessSnap) return;
       liveSpinTelemetry = tel;
       liveSpinHistory.push({ B: tel.fieldBZTesla, Mz: tel.magnetizationZ, Mmag: tel.magnetizationMag, Mstag: tel.staggeredOrderMag, T: tel.temperatureK });
       if (liveSpinHistory.length > 90) liveSpinHistory.shift();
       if (window.__ulgElementsLabState) window.__ulgElementsLabState.spinTelemetry = tel;
       if (currentTab === 'crystal' && uiState.crystalViewMode === 'spin-llg') redrawCurrentTab();
-    }).catch(() => {}).finally(() => { liveSpinBusy = false; });
+    }).catch(() => {}).finally(() => {
+      if (liveSpinSession === sessSnap) liveSpinBusy = false;
+    });
   }
 
   // 1c. Live WebGPU 3D Drude-Boltzmann & BCS Electron Transport on Tab 3! (Scales true GPU dtScale + Poisson scatter!)
   if (currentTab === 'crystal' && uiState.crystalViewMode === 'transport' && liveTransportSession && uiState.transportPlaying && !liveTransportBusy && frameCounter % 2 === 0) {
+    const sessSnap = liveTransportSession;
     liveTransportBusy = true;
     const trSteps = spd > 1.0 ? Math.min(8, Math.round(3 * spd)) : 3;
-    liveTransportSession.stepBatch(trSteps, {
+    sessSnap.stepBatch(trSteps, {
       temperatureK: uiState.transportTempK,
       eFieldVPerM: uiState.transportEFieldVPerM,
       readObs: true,
       nonBlocking: true,
       dtScale
     }).then((tel) => {
-      if (!tel) return;
+      if (pageUnloading || !tel || liveTransportSession !== sessSnap) return;
       liveTransportTelemetry = tel;
       liveTransportHistory.push({ T: tel.temperatureK, drift: tel.meanDriftNorm, scatter: tel.measuredScatterRateFrac, sigma: tel.sigmaGpuSPerM });
       if (liveTransportHistory.length > 70) liveTransportHistory.shift();
       if (window.__ulgElementsLabState) window.__ulgElementsLabState.transportTelemetry = tel;
       if (currentTab === 'crystal' && uiState.crystalViewMode === 'transport') redrawCurrentTab();
-    }).catch(() => {}).finally(() => { liveTransportBusy = false; });
+    }).catch(() => {}).finally(() => {
+      if (liveTransportSession === sessSnap) liveTransportBusy = false;
+    });
   }
 
   // 2. Live WebGPU 1D Symplectic Quantum Tunneling TDSE / 3D Fission Playback on Tab 1!
@@ -4879,11 +5489,12 @@ function tickSimulationLoop(nowMs) {
     const nTdse = Math.floor(simAccum.tdse);
     if (nTdse >= 1 && (frameCounter % 3 === 0 || nTdse >= 14)) {
       simAccum.tdse -= nTdse;
+      const sessSnap = liveTdseSession;
       liveTdseBusy = true;
-      liveTdseSession.stepBatch(Math.min(28, nTdse), { nonBlocking: true }).then((tel) => {
-        if (!tel) return;
+      sessSnap.stepBatch(Math.min(28, nTdse), { nonBlocking: true }).then((tel) => {
+        if (pageUnloading || !tel || liveTdseSession !== sessSnap) return;
         liveTdseTelemetry = tel;
-        if (tel.stepCount >= 1400) liveTdseSession.resetWavepacket();
+        if (tel.stepCount >= 1400) sessSnap.resetWavepacket();
         if (window.__ulgElementsLabState) {
           window.__ulgElementsLabState.tdseTelemetry = {
             stepCount: tel.stepCount,
@@ -4893,7 +5504,9 @@ function tickSimulationLoop(nowMs) {
           };
         }
         if (currentTab === 'nuclear') redrawCurrentTab();
-      }).catch(() => {}).finally(() => { liveTdseBusy = false; });
+      }).catch(() => {}).finally(() => {
+        if (liveTdseSession === sessSnap) liveTdseBusy = false;
+      });
     }
   }
 
@@ -4918,7 +5531,7 @@ function tickSimulationLoop(nowMs) {
       dtScale
     })
       .then((tel) => {
-        if (!tel || liveMdSession !== sessionRef) return;
+        if (pageUnloading || !tel || liveMdSession !== sessionRef) return;
         liveMdTelemetry = tel;
         liveMdHistory.push({ t: tel.timeFs, T: tel.temperatureK, msd: tel.msdA2 });
         if (liveMdHistory.length > 80) liveMdHistory.shift();
@@ -4956,9 +5569,10 @@ function tickSimulationLoop(nowMs) {
       }
     }
     if (uiState.chemViewMode === 'reactive-md' && liveReactiveMdSession && uiState.rxMdPlaying && !liveReactiveMdBusy && frameCounter % 2 === 0) {
+      const sessSnap = liveReactiveMdSession;
       liveReactiveMdBusy = true;
       const rxSteps = spd > 1.0 ? Math.min(8, Math.round(3 * spd)) : 3;
-      liveReactiveMdSession.stepBatch(rxSteps, {
+      sessSnap.stepBatch(rxSteps, {
         temperatureK: uiState.rxMdTempK,
         catalyst: uiState.rxMdCatalyst,
         thermostat: uiState.rxMdThermostat,
@@ -4967,7 +5581,7 @@ function tickSimulationLoop(nowMs) {
         dtScale
       })
         .then((tel) => {
-          if (!tel) return;
+          if (pageUnloading || !tel || liveReactiveMdSession !== sessSnap) return;
           liveReactiveMdTelemetry = tel;
           liveReactiveMdHistory.push({
             step: tel.stepIndex,
@@ -4979,7 +5593,9 @@ function tickSimulationLoop(nowMs) {
           if (currentTab === 'compound' && uiState.chemViewMode === 'reactive-md') redrawCurrentTab();
         })
         .catch(() => {})
-        .finally(() => { liveReactiveMdBusy = false; });
+        .finally(() => {
+          if (liveReactiveMdSession === sessSnap) liveReactiveMdBusy = false;
+        });
     }
   }
 
@@ -4990,15 +5606,34 @@ function tickSimulationLoop(nowMs) {
 // High-Level Derivation, Reaction Discovery & Compound Backfeed Flows
 // ============================================================================
 
+async function buildPolytopeAtlasForActiveRegime(bundle, { materialIndex = 0, myGen } = {}) {
+  let fittedRegime = uiState.polytopeRegime;
+  while (!pageUnloading && gpuDevice && myGen === specimenDerivationGen) {
+    const pMax = fittedRegime === 'planetary' ? 1e12 : 1e10;
+    const atlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, bundle, {
+      degrees: [4, 3],
+      relativeTolerance: 0.05,
+      maxBisectDepth: 2,
+      pressureRangePa: [1e2, pMax],
+      materialIndex,
+      useSharedPersistentCache: true
+    });
+    if (pageUnloading || myGen !== specimenDerivationGen) return null;
+    if (uiState.polytopeRegime === fittedRegime) return atlas;
+    fittedRegime = uiState.polytopeRegime;
+  }
+  return null;
+}
+
 async function rebuildPolytopeAtlasForRegime(regime) {
   const b = getActiveBundle();
-  if (!gpuDevice || !b) return;
-  uiState.polytopeRegime = regime;
-  uiState.polytopeProbe = null;
+  if (pageUnloading || !gpuDevice || !b) return null;
+  const myGen = specimenDerivationGen;
+  const myAtlasGen = ++atlasRebuildGen;
   statusBadge.textContent = `Fitting ${b.materialKey} ${regime} Atlas…`;
   try {
     const pMax = regime === 'planetary' ? 1e12 : 1e10;
-    currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, b, {
+    const nextAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, b, {
       degrees: [4, 3],
       relativeTolerance: 0.05,
       maxBisectDepth: 2,
@@ -5006,6 +5641,10 @@ async function rebuildPolytopeAtlasForRegime(regime) {
       materialIndex: b.atomicNumber || 0,
       useSharedPersistentCache: true
     });
+    if (pageUnloading || myGen !== specimenDerivationGen || myAtlasGen !== atlasRebuildGen || getActiveBundle() !== b) return null;
+    uiState.polytopeRegime = regime;
+    uiState.polytopeProbe = null;
+    currentAtlas = nextAtlas;
     if (window.__ulgElementsLabState) {
       window.__ulgElementsLabState.atlasPolytopeCount = currentAtlas.polytopeCount;
       window.__ulgElementsLabState.lastAtlasCacheStatus = currentAtlas.cacheStatus || 'bypass';
@@ -5021,28 +5660,45 @@ async function rebuildPolytopeAtlasForRegime(regime) {
     syncDebugState();
     return currentAtlas;
   } catch (err) {
+    if (pageUnloading || myGen !== specimenDerivationGen || myAtlasGen !== atlasRebuildGen || getActiveBundle() !== b) return null;
     statusBadge.textContent = `Atlas err: ${err.message}`;
     return null;
   }
 }
 
-async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumbers = false, switchToTab = null } = {}) {
-  if (!gpuDevice) return;
+async function runElementDerivation(Z, massNumberA = null, {
+  preserveQuantumNumbers = false,
+  preserveCrystalSelection = false,
+  preserveOxideFilm = preserveCrystalSelection,
+  requestedCrystalId = undefined,
+  requestedFilmNm = undefined,
+  requestedQuantumNumbers = null,
+  requestedCrystalViewMode = undefined,
+  requestedNuclearViewMode = undefined,
+  requestedFissionBeta2 = undefined,
+  requestedFunctional = undefined,
+  requestedRelativisticSpinOrbit = undefined,
+  switchToTab = null
+} = {}) {
+  if (pageUnloading || !gpuDevice || !gpuRenderer) return;
+  const myGen = ++specimenDerivationGen;
+  const targetFunctional = requestedFunctional !== undefined ? String(requestedFunctional) : uiState.functional;
+  const targetRel = requestedRelativisticSpinOrbit !== undefined
+    ? Boolean(requestedRelativisticSpinOrbit)
+    : uiState.relativisticSpinOrbit;
+  const targetCrystalId = requestedCrystalId !== undefined
+    ? resolveKnownIce9Id(requestedCrystalId)
+    : (preserveCrystalSelection ? resolveKnownIce9Id(uiState.ice9CrystalId) : null);
+  const targetFilmNm = requestedFilmNm !== undefined
+    ? requestedFilmNm
+    : (preserveOxideFilm ? uiState.oxideFilmThicknessNm : null);
   const resolvedA = massNumberA != null && Number.isFinite(Number(massNumberA))
     ? Math.max(Z, Math.min(310, Math.trunc(Number(massNumberA))))
     : null;
   const label = resolvedA != null ? `${symbolForZ(Z)}-${resolvedA}` : `${symbolForZ(Z)} (Z=${Z})`;
   statusBadge.textContent = `Solving ${label}…`;
-  lastReactionPair = null;
-  activeSpecimenKind = 'element';
-  currentCompoundRes = null;
-  currentGeomOpt = null;
-  currentVibrations = null;
-  currentNebBarrier = null;
-  compoundIsElementPreview = false;
-  updateActiveElementButton();
   try {
-    currentElementRes = await deriveElementBundleWebGpu(gpuDevice, Z, {
+    const derivedRes = await deriveElementBundleWebGpu(gpuDevice, Z, {
       massNumberA: resolvedA,
       runNuclearGpuVolume: true,
       runLiveMd: true,
@@ -5050,14 +5706,61 @@ async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumb
       atomicMaxScf: 50,
       nuclearVolDim: 24,
       blochGridN: 16,
-      functional: uiState.functional,
-      scalarRelativistic: uiState.relativisticSpinOrbit,
-      spinOrbit: uiState.relativisticSpinOrbit,
-      returnOrbitalWavefunctions: true
+      functional: targetFunctional,
+      scalarRelativistic: targetRel,
+      spinOrbit: targetRel,
+      returnOrbitalWavefunctions: true,
+      crystalStructureId: targetCrystalId,
+      oxideFilmThicknessNm: targetFilmNm,
+      closureRegistry: labClosureRegistry
     });
+    if (pageUnloading || myGen !== specimenDerivationGen || !gpuRenderer) return;
+
+    const derivedAtlas = await buildPolytopeAtlasForActiveRegime(derivedRes.bundle, { materialIndex: Z, myGen });
+    if (pageUnloading || myGen !== specimenDerivationGen || !derivedAtlas || !gpuRenderer) return;
+
+    // Commit specimen state atomically after all awaits succeed for the latest generation!
+    specimenCommitGen += 1;
+    previewDerivationGen += 1;
+    pendingTab5PreviewPromise = null;
+    vibrationsGen += 1;
+    deltaScfGen += 1;
+    selectedZ = Z;
+    selectedA = resolvedA;
+    zInput.value = String(Z);
+    uiState.functional = targetFunctional;
+    uiState.relativisticSpinOrbit = targetRel;
+    uiState.ice9CrystalId = targetCrystalId;
+    uiState.oxideFilmThicknessNm = derivedRes.bundle.electromagnetic?.thinFilmOptics
+      ? (targetFilmNm != null && Number.isFinite(Number(targetFilmNm)) ? Number(targetFilmNm) : derivedRes.bundle.electromagnetic.thinFilmOptics.thicknessNm)
+      : null;
+    if (!preserveCrystalSelection) {
+      uiState.crystalHabitTempK = 300;
+    }
+    if (requestedCrystalViewMode) uiState.crystalViewMode = requestedCrystalViewMode;
+    if (requestedNuclearViewMode) uiState.nuclearViewMode = requestedNuclearViewMode;
+    if (requestedFissionBeta2 != null && Number.isFinite(Number(requestedFissionBeta2))) {
+      uiState.fissionBeta2 = Number(requestedFissionBeta2);
+    }
+    lastReactionPair = null;
+    activeSpecimenKind = 'element';
+    currentCompoundRes = null;
+    currentGeomOpt = null;
+    currentVibrations = null;
+    currentReactionPathway = null;
+    currentNebBarrier = null;
+    commitNebImageClouds([]);
+    compoundIsElementPreview = false;
+    currentElementRes = derivedRes;
+    atlasRebuildGen += 1;
+    currentAtlas = derivedAtlas;
     const atom = currentElementRes.visualData.atom;
     const unpaired = currentElementRes.bundle.atomic.unpairedElectrons || 0;
-    if (!preserveQuantumNumbers) {
+    if (requestedQuantumNumbers) {
+      uiState.n = requestedQuantumNumbers.n;
+      uiState.l = requestedQuantumNumbers.l;
+      uiState.m = requestedQuantumNumbers.m;
+    } else if (!preserveQuantumNumbers) {
       const defQ = defaultValenceQuantumNumbers(Z);
       uiState.n = defQ.n;
       uiState.l = defQ.l;
@@ -5078,7 +5781,7 @@ async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumb
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
-  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
+    if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initNuclearTdseForActiveElement();
 
     const actualA = currentElementRes.bundle.nuclear.A;
@@ -5086,15 +5789,19 @@ async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumb
     currentDecayChain = deriveNuclearDecayChain(Z, actualA, { maxDepth: 12 });
     liveBatemanSeries = computeBatemanDecayCurves(currentDecayChain);
     updateNuclearFissionVolume();
-    const pMax = uiState.polytopeRegime === 'planetary' ? 1e12 : 1e10;
-    currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, currentElementRes.bundle, {
-      degrees: [4, 3], relativeTolerance: 0.05, maxBisectDepth: 2, pressureRangePa: [1e2, pMax], materialIndex: Z, useSharedPersistentCache: true
-    });
     uiState.polytopeProbe = null;
     try {
+      const ice9ElemStruct = ice9RootNode.getStructure(
+        currentElementRes.bundle.mechanical.ice9StructureId || currentElementRes.bundle.mechanical.crystalStructure
+      );
+      const elemMassU = Math.max(1, Number(currentElementRes.bundle.nuclear.atomicMassU || 28));
+      const elemVAtomA3 = ((elemMassU * 1.6605390666e-27) / Math.max(1, Number(currentElementRes.bundle.mechanical.densityKgPerM3 || 2000))) * 1e30;
+      const elemConvA = ice9ElemStruct
+        ? Math.cbrt(elemVAtomA3 * ice9ElemStruct.atomsPerConventionalCell)
+        : currentElementRes.bundle.mechanical.latticeConstantA;
       currentElementCrystal = buildMultiSpeciesCrystalLattice(currentElementRes.bundle.symbol || symbolForZ(Z), {
         crystalStructure: currentElementRes.bundle.mechanical.crystalStructure,
-        latticeConstantA: currentElementRes.bundle.mechanical.latticeConstantA,
+        latticeConstantA: elemConvA,
         cellsPerSide: 2,
         paulingIonicity: 0
       });
@@ -5102,48 +5809,72 @@ async function runElementDerivation(Z, massNumberA = null, { preserveQuantumNumb
       currentElementCrystal = null;
     }
     initLiveMdForActiveSpecimen();
+    populateIce9SelectorForSpecimen(currentElementRes.bundle.symbol || symbolForZ(Z));
     updateActiveElementButton();
     renderBundleCard(currentElementRes.bundle, currentDecayChain);
     renderG7Card(currentElementRes.bundle, currentElementRes.g7Advisory);
     pushSpecimenHistory({ kind: 'element', Z, A: actualA, label: currentElementRes.bundle.nuclear.isotope });
-    if (switchToTab) setActiveTab(switchToTab);
-    else {
-      renderSimControls();
-      redrawCurrentTab();
-    }
+    setActiveTab(switchToTab || currentTab);
     statusBadge.textContent = `${currentElementRes.bundle.nuclear.isotope} · WebGPU OK`;
     syncDebugState();
   } catch (err) {
+    if (pageUnloading || myGen !== specimenDerivationGen) return;
     statusBadge.textContent = `Error: ${err.message}`;
+    syncIce9SelectValue();
+    renderSimControls();
     console.error(err);
   }
 }
 
-async function rebuildNebImageClouds() {
-  for (const c of currentNebImageClouds) {
+function syncIce9SelectValue() {
+  if (!ice9CrystalSelect) return;
+  ice9CrystalSelect.value = resolveKnownIce9Id(uiState.ice9CrystalId) || 'auto';
+  if (ice9CrystalSelect.selectedIndex < 0) ice9CrystalSelect.value = 'auto';
+}
+
+function destroyOrbitalCloudList(clouds) {
+  if (!Array.isArray(clouds)) return;
+  for (const c of clouds) {
     if (c?.pointsBuffer) {
       try { c.pointsBuffer.destroy(); } catch {}
     }
   }
-  currentNebImageClouds = [];
-  const srcParams = currentReactionPathway?.imageOrbitalParams || currentNebBarrier?.imageOrbitalParams || [];
-  if (!gpuDevice || !srcParams.length) return;
-  for (const params of srcParams) {
-    const cloud = sampleMolecularOrbitalCloudWebGpu(gpuDevice, {
-      posZeta: params.posZeta,
-      weights: params.weights,
-      boxHalfBohr: params.boxHalfBohr,
-      mode: uiState.molOrbitalMode,
-      pointCount: IS_MOBILE_GPU_PROFILE ? 45000 : 95000,
-      seed: 1
-    });
-    currentNebImageClouds.push(cloud);
+}
+
+function sampleNebImageCloudsLocal(srcParams) {
+  const out = [];
+  if (pageUnloading || !gpuDevice || !Array.isArray(srcParams) || !srcParams.length) return out;
+  try {
+    for (const params of srcParams) {
+      out.push(sampleMolecularOrbitalCloudWebGpu(gpuDevice, {
+        posZeta: params.posZeta,
+        weights: params.weights,
+        boxHalfBohr: params.boxHalfBohr,
+        mode: uiState.molOrbitalMode,
+        pointCount: IS_MOBILE_GPU_PROFILE ? 45000 : 95000,
+        seed: 1
+      }));
+    }
+    return out;
+  } catch (err) {
+    destroyOrbitalCloudList(out);
+    throw err;
   }
+}
+
+function commitNebImageClouds(nextClouds) {
+  destroyOrbitalCloudList(currentNebImageClouds);
+  currentNebImageClouds = Array.isArray(nextClouds) ? nextClouds : [];
+}
+
+async function rebuildNebImageClouds() {
+  const srcParams = currentReactionPathway?.imageOrbitalParams || currentNebBarrier?.imageOrbitalParams || [];
+  commitNebImageClouds(sampleNebImageCloudsLocal(srcParams));
 }
 
 async function computeLiveCiNebBarrierWebGpu(compoundRes) {
   const atoms = compoundRes?.visualData?.molQm?.atoms;
-  if (!gpuDevice || !Array.isArray(atoms) || atoms.length < 2 || atoms.length > 6) return null;
+  if (pageUnloading || !gpuDevice || !Array.isArray(atoms) || atoms.length < 2 || atoms.length > 6) return null;
   const reactant = atoms.map((a) => ({ Z: a.Z, position: [a.x, a.y, a.z] }));
   let product;
   let pathwayLabel;
@@ -5212,80 +5943,178 @@ function buildCompositeNuclearForCompound(compoundRes) {
  * Backfeed ANY derived or reaction-discovered compound directly into ALL 6
  * property, quantum orbital, photon-shell optics, live MD & Polytope Atlas sims!
  */
-async function activateCompoundBackfeed(compoundRes, targetTab = 'crystal') {
-  if (!gpuDevice || !compoundRes) return;
-  lastReactionPair = null;
-  currentCompoundRes = compoundRes;
-  const pMax = uiState.polytopeRegime === 'planetary' ? 1e12 : 1e10;
-  currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, compoundRes.bundle, {
-    degrees: [4, 3], relativeTolerance: 0.05, maxBisectDepth: 2, pressureRangePa: [1e2, pMax], useSharedPersistentCache: true
-  });
-  uiState.polytopeProbe = null;
-  activeSpecimenKind = 'compound';
-  updateActiveElementButton();
-  currentCompoundNuclearVolGpu = buildCompositeNuclearForCompound(compoundRes);
-  if (!compoundRes.visualData?.multiSpeciesCrystal) {
-    try {
-      const ms = buildMultiSpeciesCrystalLattice(compoundRes.bundle.canonicalFormula || compoundRes.bundle.formula || compoundRes.bundle.materialKey, {
-        crystalStructure: compoundRes.bundle.mechanical.crystalStructure,
-        latticeConstantA: Math.max(2.6, Number(compoundRes.bundle.mechanical.latticeConstantA || 4.2)),
-        cellsPerSide: 2,
-        paulingIonicity: Number(compoundRes.bundle.atomic?.paulingIonicity || 0.25)
-      });
-      if (ms && compoundRes.visualData) compoundRes.visualData.multiSpeciesCrystal = ms;
-    } catch {}
+async function activateCompoundBackfeed(compoundRes, targetTab = 'crystal', { preserveCrystalSelection = false } = {}) {
+  if (pageUnloading || !gpuDevice || !gpuRenderer || !compoundRes) return;
+  const myGen = ++specimenDerivationGen;
+  statusBadge.textContent = `Backfeeding ${compoundRes.bundle.materialKey}…`;
+  try {
+    const derivedAtlas = await buildPolytopeAtlasForActiveRegime(compoundRes.bundle, {
+      materialIndex: compoundRes.bundle?.atomicNumber || 0,
+      myGen
+    });
+    if (pageUnloading || myGen !== specimenDerivationGen || !derivedAtlas || !gpuRenderer) return;
+
+    specimenCommitGen += 1;
+    previewDerivationGen += 1;
+    pendingTab5PreviewPromise = null;
+    vibrationsGen += 1;
+    deltaScfGen += 1;
+    const changedCompound = currentCompoundRes !== compoundRes;
+    if (!preserveCrystalSelection) {
+      uiState.ice9CrystalId = null;
+      uiState.oxideFilmThicknessNm = null;
+      uiState.crystalHabitTempK = 300;
+    }
+    lastReactionPair = null;
+    currentCompoundRes = compoundRes;
+    compoundIsElementPreview = false;
+    if (compoundInput) compoundInput.value = compoundRes.bundle.materialKey;
+    if (changedCompound) {
+      currentGeomOpt = null;
+      currentVibrations = null;
+      currentReactionPathway = null;
+      currentNebBarrier = null;
+      uiState.nebImageIdx = 0;
+      commitNebImageClouds([]);
+    }
+    atlasRebuildGen += 1;
+    currentAtlas = derivedAtlas;
+    uiState.polytopeProbe = null;
+    activeSpecimenKind = 'compound';
+    updateActiveElementButton();
+    currentCompoundNuclearVolGpu = buildCompositeNuclearForCompound(compoundRes);
+    if (!compoundRes.visualData?.multiSpeciesCrystal) {
+      try {
+        const ms = buildMultiSpeciesCrystalLattice(compoundRes.bundle.canonicalFormula || compoundRes.bundle.formula || compoundRes.bundle.materialKey, {
+          crystalStructure: compoundRes.bundle.mechanical.crystalStructure,
+          latticeConstantA: Math.max(2.6, Number(compoundRes.bundle.mechanical.latticeConstantA || 4.2)),
+          cellsPerSide: 2,
+          paulingIonicity: Number(compoundRes.bundle.atomic?.paulingIonicity || 0.25)
+        });
+        if (ms && compoundRes.visualData) compoundRes.visualData.multiSpeciesCrystal = ms;
+      } catch {}
+    }
+    currentCompoundLattice = buildCrystalMdState({
+      crystalStructure: compoundRes.bundle.mechanical.crystalStructure,
+      cellsPerSide: 2,
+      latticeConstantA: compoundRes.visualData?.mdConfig?.latticeConstantA || Math.max(2.6, Number(compoundRes.bundle.mechanical.latticeConstantA || 4.2)),
+      targetVolumePerSiteA3: compoundRes.visualData?.mdConfig?.targetVolumePerSiteA3 ?? null,
+      massU: Math.max(2, Number(compoundRes.bundle.nuclear.molarMassU || 28)),
+      temperatureK: 300
+    });
+    rebuildOrbitalPointCloud();
+    initPhotonShellSessionForActiveSpecimen();
+    initSpinLatticeForActiveSpecimen();
+    initElectronTransportForActiveSpecimen();
+    if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
+    initLiveMdForActiveSpecimen();
+    populateIce9SelectorForSpecimen(compoundRes.bundle.formula || compoundRes.bundle.materialKey);
+    renderBundleCard(compoundRes.bundle);
+    renderG7Card(compoundRes.bundle, { hasReference: false, note: 'Backfed compound running live across Nuclear, RHF QM, Maxwell Photon–Shell Optics, WebGPU MD & Polytope Atlas.' });
+    pushSpecimenHistory({ kind: 'compound', formula: compoundRes.bundle.materialKey, label: compoundRes.bundle.materialKey });
+    setActiveTab(targetTab);
+    statusBadge.textContent = `${compoundRes.bundle.materialKey} · Backfed OK`;
+    syncDebugState();
+  } catch (err) {
+    if (pageUnloading || myGen !== specimenDerivationGen) return;
+    statusBadge.textContent = `Backfeed err: ${err.message}`;
+    syncIce9SelectValue();
+    renderSimControls();
+    console.error(err);
   }
-  currentCompoundLattice = buildCrystalMdState({
-    crystalStructure: compoundRes.bundle.mechanical.crystalStructure,
-    cellsPerSide: 2,
-    latticeConstantA: Math.max(2.6, Number(compoundRes.bundle.mechanical.latticeConstantA || 4.2)),
-    massU: Math.max(2, Number(compoundRes.bundle.nuclear.molarMassU || 28)),
-    temperatureK: 300
-  });
-  rebuildOrbitalPointCloud();
-  initPhotonShellSessionForActiveSpecimen();
-  initSpinLatticeForActiveSpecimen();
-  initElectronTransportForActiveSpecimen();
-  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
-  initLiveMdForActiveSpecimen();
-  renderBundleCard(compoundRes.bundle);
-  renderG7Card(compoundRes.bundle, { hasReference: false, note: 'Backfed compound running live across Nuclear, RHF QM, Maxwell Photon–Shell Optics, WebGPU MD & Polytope Atlas.' });
-  pushSpecimenHistory({ kind: 'compound', formula: compoundRes.bundle.materialKey, label: compoundRes.bundle.materialKey });
-  setActiveTab(targetTab);
-  statusBadge.textContent = `${compoundRes.bundle.materialKey} · Backfed OK`;
-  syncDebugState();
 }
 
-async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchToTab = 'compound', previewOnly = false } = {}) {
-  if (!gpuDevice) return;
-  if (!previewOnly) lastReactionPair = null;
+async function runCompoundDerivation(formula, {
+  backfeedAllTabs = false,
+  switchToTab = 'compound',
+  previewOnly = false,
+  preserveCrystalSelection = false,
+  preserveOxideFilm = preserveCrystalSelection,
+  requestedCrystalId = undefined,
+  requestedFilmNm = undefined,
+  requestedCrystalViewMode = undefined,
+  requestedChemViewMode = undefined
+} = {}) {
+  if (pageUnloading || !gpuDevice || (!previewOnly && !gpuRenderer)) return;
+  if (!previewOnly) {
+    const resolvedInput = resolveIce9MaterialInput(formula);
+    const singleElZ = zForSymbol(resolvedInput?.expandedFormula || '');
+    if (singleElZ != null && singleElZ >= 1) {
+      const elCrystalId = requestedCrystalId !== undefined
+        ? resolveKnownIce9Id(requestedCrystalId)
+        : (preserveCrystalSelection
+          ? resolveKnownIce9Id(uiState.ice9CrystalId)
+          : resolveKnownIce9Id(resolvedInput?.impliedStructureId));
+      const elFilmNm = requestedFilmNm !== undefined
+        ? requestedFilmNm
+        : (preserveOxideFilm
+          ? uiState.oxideFilmThicknessNm
+          : (ice9RootNode.getNativeOxideFilmForMaterial(singleElZ, elCrystalId)?.defaultThicknessNm ?? null));
+      return runElementDerivation(singleElZ, null, {
+        switchToTab: backfeedAllTabs ? switchToTab : 'crystal',
+        preserveCrystalSelection,
+        preserveOxideFilm,
+        requestedCrystalId: elCrystalId,
+        requestedFilmNm: elFilmNm,
+        requestedCrystalViewMode: requestedCrystalViewMode ?? (backfeedAllTabs ? undefined : 'habit')
+      });
+    }
+  }
+  const myGen = previewOnly ? specimenDerivationGen : ++specimenDerivationGen;
+  const myCommitGen = specimenCommitGen;
+  const myPreviewGen = previewOnly ? ++previewDerivationGen : previewDerivationGen;
+  const isPreviewStale = () => (
+    previewOnly
+    && (myPreviewGen !== previewDerivationGen || myCommitGen !== specimenCommitGen || activeSpecimenKind !== 'element')
+  );
+  const targetCrystalId = previewOnly
+    ? null
+    : (requestedCrystalId !== undefined
+      ? resolveKnownIce9Id(requestedCrystalId)
+      : (preserveCrystalSelection
+        ? resolveKnownIce9Id(uiState.ice9CrystalId)
+        : resolveKnownIce9Id(resolveIce9MaterialInput(formula)?.impliedStructureId)));
+  const targetFilmNm = previewOnly
+    ? null
+    : (requestedFilmNm !== undefined
+      ? requestedFilmNm
+      : (preserveOxideFilm ? uiState.oxideFilmThicknessNm : null));
   statusBadge.textContent = previewOnly ? `Chemistry preview ${formula}…` : `Deriving ${formula}…`;
+  let localNebClouds = [];
   try {
-    currentCompoundRes = await deriveCompoundBundleWebGpu(gpuDevice, formula, {
+    const derivedCompoundRes = await deriveCompoundBundleWebGpu(gpuDevice, formula, {
       runLiveMd: !previewOnly,
       mdSteps: 10,
       mdCellsPerSide: 2,
-      reactionContext: { source: 'elements-lab-interactive' }
+      reactionContext: { source: 'elements-lab-interactive' },
+      crystalStructureId: targetCrystalId,
+      oxideFilmThicknessNm: targetFilmNm,
+      closureRegistry: previewOnly ? null : labClosureRegistry
     });
-    compoundIsElementPreview = Boolean(previewOnly);
-    currentGeomOpt = null;
-    currentVibrations = null;
-    currentReactionPathway = null;
+    if (pageUnloading || myGen !== specimenDerivationGen || isPreviewStale()) return;
+
     // Run fast GPU CI-NEB eagerly for small <= 9-bf molecules (e.g. H2O < 0.5 s); larger molecules compute lazily on Reaction Path tab!
-    const molAtomsList = currentCompoundRes?.visualData?.molQm?.atoms || [];
+    let derivedNeb = null;
+    const molAtomsList = derivedCompoundRes?.visualData?.molQm?.atoms || [];
     const estBf = molAtomsList.reduce((s, a) => s + (a.Z <= 2 ? 1 : (a.Z <= 10 ? 5 : 9)), 0);
     if (!previewOnly && estBf > 0 && estBf <= 10 && (!backfeedAllTabs || switchToTab === 'compound')) {
-      currentNebBarrier = await computeLiveCiNebBarrierWebGpu(currentCompoundRes);
-      uiState.nebImageIdx = currentNebBarrier ? currentNebBarrier.saddleImageIndex : 0;
-      await rebuildNebImageClouds();
-    } else {
-      currentNebBarrier = null;
-      uiState.nebImageIdx = 0;
+      derivedNeb = await computeLiveCiNebBarrierWebGpu(derivedCompoundRes);
+      if (pageUnloading || myGen !== specimenDerivationGen) return;
+      localNebClouds = sampleNebImageCloudsLocal(derivedNeb?.imageOrbitalParams || []);
     }
-    if (!backfeedAllTabs) uiState.chemViewMode = 'molecule';
 
     if (previewOnly) {
+      if (pageUnloading || myGen !== specimenDerivationGen || isPreviewStale()) return;
       // Preserve active element across Tabs 1-4 & 6; show this molecule strictly in Tab 5 until user clicks Backfeed/Derive/React!
+      currentCompoundRes = derivedCompoundRes;
+      compoundIsElementPreview = true;
+      currentGeomOpt = null;
+      currentVibrations = null;
+      currentReactionPathway = null;
+      currentNebBarrier = null;
+      uiState.nebImageIdx = 0;
+      commitNebImageClouds([]);
+      if (!uiState.chemViewMode) uiState.chemViewMode = 'molecule';
       if (currentTab === 'compound') {
         renderSimControls();
         redrawCurrentTab();
@@ -5295,6 +6124,43 @@ async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchT
       return;
     }
 
+    const derivedAtlas = await buildPolytopeAtlasForActiveRegime(derivedCompoundRes.bundle, {
+      materialIndex: derivedCompoundRes.bundle?.atomicNumber || 0,
+      myGen
+    });
+    if (pageUnloading || myGen !== specimenDerivationGen || !derivedAtlas || !gpuRenderer) {
+      destroyOrbitalCloudList(localNebClouds);
+      return;
+    }
+
+    // Commit ALL compound & UI state atomically after all awaits succeed for the latest generation!
+    specimenCommitGen += 1;
+    previewDerivationGen += 1;
+    pendingTab5PreviewPromise = null;
+    vibrationsGen += 1;
+    deltaScfGen += 1;
+    currentCompoundRes = derivedCompoundRes;
+    compoundIsElementPreview = false;
+    if (compoundInput) compoundInput.value = currentCompoundRes.bundle.materialKey;
+    currentGeomOpt = null;
+    currentVibrations = null;
+    currentReactionPathway = null;
+    currentNebBarrier = derivedNeb;
+    uiState.nebImageIdx = currentNebBarrier ? currentNebBarrier.saddleImageIndex : 0;
+    commitNebImageClouds(localNebClouds);
+    localNebClouds = [];
+    if (requestedCrystalViewMode) uiState.crystalViewMode = requestedCrystalViewMode;
+    if (requestedChemViewMode) uiState.chemViewMode = requestedChemViewMode;
+    else if (!backfeedAllTabs) uiState.chemViewMode = 'molecule';
+
+    lastReactionPair = null;
+    uiState.ice9CrystalId = targetCrystalId;
+    uiState.oxideFilmThicknessNm = currentCompoundRes.bundle.electromagnetic?.thinFilmOptics
+      ? (targetFilmNm != null && Number.isFinite(Number(targetFilmNm)) ? Number(targetFilmNm) : currentCompoundRes.bundle.electromagnetic.thinFilmOptics.thicknessNm)
+      : null;
+    if (!preserveCrystalSelection) {
+      uiState.crystalHabitTempK = 300;
+    }
     currentCompoundNuclearVolGpu = buildCompositeNuclearForCompound(currentCompoundRes);
     if (!currentCompoundRes.visualData?.multiSpeciesCrystal) {
       try {
@@ -5310,15 +6176,14 @@ async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchT
     currentCompoundLattice = buildCrystalMdState({
       crystalStructure: currentCompoundRes.bundle.mechanical.crystalStructure,
       cellsPerSide: 2,
-      latticeConstantA: Math.max(2.6, Number(currentCompoundRes.bundle.mechanical.latticeConstantA || 4.2)),
+      latticeConstantA: currentCompoundRes.visualData?.mdConfig?.latticeConstantA || Math.max(2.6, Number(currentCompoundRes.bundle.mechanical.latticeConstantA || 4.2)),
+      targetVolumePerSiteA3: currentCompoundRes.visualData?.mdConfig?.targetVolumePerSiteA3 ?? null,
       massU: Math.max(2, Number(currentCompoundRes.bundle.nuclear.molarMassU || 28)),
       temperatureK: 300
     });
 
-    const pMax = uiState.polytopeRegime === 'planetary' ? 1e12 : 1e10;
-    currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, currentCompoundRes.bundle, {
-      degrees: [4, 3], relativeTolerance: 0.05, maxBisectDepth: 2, pressureRangePa: [1e2, pMax], useSharedPersistentCache: true
-    });
+    atlasRebuildGen += 1;
+    currentAtlas = derivedAtlas;
     uiState.polytopeProbe = null;
 
     activeSpecimenKind = 'compound';
@@ -5327,8 +6192,9 @@ async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchT
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
-  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
+    if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initLiveMdForActiveSpecimen();
+    populateIce9SelectorForSpecimen(currentCompoundRes.bundle.formula || currentCompoundRes.bundle.materialKey);
 
     renderBundleCard(currentCompoundRes.bundle);
     renderG7Card(currentCompoundRes.bundle, { hasReference: false, note: 'Recursive compound feedback bundle (zero hardcoded compound table).' });
@@ -5337,39 +6203,95 @@ async function runCompoundDerivation(formula, { backfeedAllTabs = false, switchT
     statusBadge.textContent = `${formula} · Compound OK`;
     syncDebugState();
   } catch (err) {
+    destroyOrbitalCloudList(localNebClouds);
+    if (pageUnloading || myGen !== specimenDerivationGen || isPreviewStale()) return;
     statusBadge.textContent = `Error: ${err.message}`;
+    syncIce9SelectValue();
+    renderSimControls();
     console.error(err);
   }
 }
 
 async function runReactionCombiner(aRaw, bRaw) {
-  if (!gpuDevice) return;
+  if (pageUnloading || !gpuDevice || !gpuRenderer) return;
   const a = String(aRaw || '').trim();
   const b = String(bRaw || '').trim();
   if (!a || !b) return;
+  const myGen = ++specimenDerivationGen;
   statusBadge.textContent = `Reacting ${a} + ${b}…`;
+  let localNebClouds = [];
   try {
     const rxn = await discoverAndDeriveReactionProductsWebGpu(gpuDevice, [a, b], {
       runLiveMd: true,
       mdSteps: 10,
       mdCellsPerSide: 2
     });
-    currentReactionRes = rxn;
+    if (pageUnloading || myGen !== specimenDerivationGen) return;
     if (!rxn.derivedProducts.length) {
-      reactionResultsEl.innerHTML = `<div class="product-card" style="border-color:rgba(248,113,113,0.45);">No balanced reaction candidate found for <b>${a} + ${b}</b>. Try e.g. Na+H2O, H2+O2, Na+Cl2, Fe+O2, Cs+F2.</div>`;
+      currentReactionRes = rxn;
+      reactionResultsEl.innerHTML = `<div class="product-card" style="border-color:rgba(248,113,113,0.45);">No balanced reaction candidate found for <b>${escapeHtml(a)} + ${escapeHtml(b)}</b>. Try e.g. Na+H2O, H2+O2, Na+Cl2, Fe+O2, Cs+F2.</div>`;
       statusBadge.textContent = 'No reaction candidate';
       return;
     }
     const cand = rxn.candidates?.[0];
+    const primary = rxn.derivedProducts[0];
+
+    // Solve REAL multi-molecule GPU CI-NEB pathway (A + B -> TS‡ -> C + D) + Polytope Atlas
+    // strictly into local variables BEFORE mutating any global specimen/UI/GPU state!
+    let derivedPathway = null;
+    if (cand) {
+      try {
+        statusBadge.textContent = `Solving GPU CI-NEB (${cand.equation})…`;
+        const pathway = await solveReactionPathwayWebGpu(gpuDevice, {
+          candidate: cand,
+          nImages: 5,
+          sampleVolumes: true
+        });
+        if (pageUnloading || myGen !== specimenDerivationGen) return;
+        derivedPathway = pathway;
+        await registerReactionPathwayClosureArtifact({
+          closureRegistry: labClosureRegistry,
+          equation: cand.equation,
+          pathway: derivedPathway
+        }).catch(() => {});
+        if (pageUnloading || myGen !== specimenDerivationGen) return;
+      } catch {
+        if (pageUnloading || myGen !== specimenDerivationGen) return;
+        derivedPathway = null;
+      }
+    }
+    const nebRes = derivedPathway || await computeLiveCiNebBarrierWebGpu(primary);
+    if (pageUnloading || myGen !== specimenDerivationGen) return;
+    localNebClouds = sampleNebImageCloudsLocal(
+      derivedPathway?.imageOrbitalParams || nebRes?.imageOrbitalParams || []
+    );
+    const rxnAtlas = await buildPolytopeAtlasForActiveRegime(primary.bundle, {
+      materialIndex: primary.bundle?.atomicNumber || 0,
+      myGen
+    });
+    if (pageUnloading || myGen !== specimenDerivationGen || !rxnAtlas || !gpuRenderer) {
+      destroyOrbitalCloudList(localNebClouds);
+      return;
+    }
+
+    // Atomic commit after ALL reaction awaits succeed for the active generation!
+    specimenCommitGen += 1;
+    previewDerivationGen += 1;
+    pendingTab5PreviewPromise = null;
+    vibrationsGen += 1;
+    deltaScfGen += 1;
+    currentReactionRes = rxn;
     const dHKj = cand?.energetics?.reactionEnthalpyJPerBalancedEquation != null
       ? `${fmt(cand.energetics.reactionEnthalpyJPerBalancedEquation * 1e-3, 1)} kJ/mol`
       : 'derived';
+    const eqLabel = escapeHtml(cand?.equation || `${a} + ${b} → ${rxn.productFormulas.join(' + ')}`);
+    const famLabel = escapeHtml(cand?.familyLabel || 'Stoichiometric discovery');
     let html = `<div class="product-card">
-      <div style="font-weight:700;color:#e9d5ff;margin-bottom:3px;">${cand?.equation || `${a} + ${b} → ${rxn.productFormulas.join(' + ')}`}</div>
-      <div style="font-size:10px;color:var(--muted);margin-bottom:4px;">${cand?.familyLabel || 'Stoichiometric discovery'} · ΔH = ${dHKj}</div>`;
+      <div style="font-weight:700;color:#e9d5ff;margin-bottom:3px;">${eqLabel}</div>
+      <div style="font-size:10px;color:var(--muted);margin-bottom:4px;">${famLabel} · ΔH = ${escapeHtml(dHKj)}</div>`;
     rxn.derivedProducts.forEach((prodRes, idx) => {
       const pb = prodRes.bundle;
-      html += `<button class="action backfeed-btn" data-bf-idx="${idx}">Backfeed ${pb.materialKey} (ρ=${fmt(pb.mechanical.densityKgPerM3, 0)} · T_m=${fmt(pb.thermodynamic.meltingPointK, 0)}K · n=${fmt(pb.electromagnetic.refractiveIndex550Nm, 2)}) → All Sims</button>`;
+      html += `<button class="action backfeed-btn" type="button" data-bf-idx="${idx}">Backfeed ${escapeHtml(pb.materialKey)} (ρ=${fmt(pb.mechanical.densityKgPerM3, 0)} · T_m=${fmt(pb.thermodynamic.meltingPointK, 0)}K · n=${fmt(pb.electromagnetic.refractiveIndex550Nm, 2)}) → All Sims</button>`;
     });
     html += `</div>`;
     reactionResultsEl.innerHTML = html;
@@ -5380,56 +6302,43 @@ async function runReactionCombiner(aRaw, bRaw) {
         if (prod) activateCompoundBackfeed(prod, 'crystal');
       });
     }
-    // Load the first discovered product into Tab 5 (with CI-NEB) AND let user one-click backfeed any product!
+    uiState.ice9CrystalId = null;
+    uiState.oxideFilmThicknessNm = null;
+    uiState.crystalHabitTempK = 300;
     lastReactionPair = [a, b];
-    const primary = rxn.derivedProducts[0];
     compoundInput.value = primary.bundle.materialKey;
     currentCompoundRes = primary;
+    compoundIsElementPreview = false;
+    currentGeomOpt = null;
+    currentVibrations = null;
+    currentReactionPathway = derivedPathway;
+    currentNebBarrier = nebRes;
+    uiState.nebImageIdx = currentNebBarrier ? currentNebBarrier.saddleImageIndex : 0;
+    uiState.chemViewMode = currentReactionPathway ? 'reaction-path' : 'molecule';
+    commitNebImageClouds(localNebClouds);
+    localNebClouds = [];
     currentCompoundNuclearVolGpu = buildCompositeNuclearForCompound(primary);
     currentCompoundLattice = buildCrystalMdState({
       crystalStructure: primary.bundle.mechanical.crystalStructure,
       cellsPerSide: 2,
-      latticeConstantA: Math.max(2.6, Number(primary.bundle.mechanical.latticeConstantA || 4.2)),
+      latticeConstantA: primary.visualData?.mdConfig?.latticeConstantA || Math.max(2.6, Number(primary.bundle.mechanical.latticeConstantA || 4.2)),
+      targetVolumePerSiteA3: primary.visualData?.mdConfig?.targetVolumePerSiteA3 ?? null,
       massU: Math.max(2, Number(primary.bundle.nuclear.molarMassU || 28)),
       temperatureK: 300
     });
-    // Solve REAL multi-molecule GPU CI-NEB pathway (A + B -> TS‡ -> C + D) + seed Reactive MD chamber!
-    currentGeomOpt = null;
-    currentVibrations = null;
-    currentReactionPathway = null;
-    if (cand) {
-      try {
-        statusBadge.textContent = `Solving GPU CI-NEB (${cand.equation})…`;
-        currentReactionPathway = await solveReactionPathwayWebGpu(gpuDevice, {
-          candidate: cand,
-          nImages: 5,
-          sampleVolumes: true
-        });
-        await registerReactionPathwayClosureArtifact({
-          closureRegistry: labClosureRegistry,
-          equation: cand.equation,
-          pathway: currentReactionPathway
-        }).catch(() => {});
-      } catch {
-        currentReactionPathway = null;
-      }
-    }
-    currentNebBarrier = currentReactionPathway || await computeLiveCiNebBarrierWebGpu(primary);
-    uiState.nebImageIdx = currentNebBarrier ? currentNebBarrier.saddleImageIndex : 0;
-    uiState.chemViewMode = currentReactionPathway ? 'reaction-path' : 'molecule';
-    await rebuildNebImageClouds();
     initReactiveMdForActiveReaction();
     activeSpecimenKind = 'compound';
+    atlasRebuildGen += 1;
+    currentAtlas = rxnAtlas;
+    uiState.polytopeProbe = null;
     updateActiveElementButton();
     rebuildOrbitalPointCloud();
     initPhotonShellSessionForActiveSpecimen();
     initSpinLatticeForActiveSpecimen();
     initElectronTransportForActiveSpecimen();
-  if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
+    if (liveMaxwell3dSession || uiState.crystalViewMode === 'maxwell-3d') initMaxwell3dForActiveSpecimen();
     initLiveMdForActiveSpecimen();
-    currentAtlas = await buildMaterialPolytopeAtlasWebGpu(gpuDevice, primary.bundle, {
-      degrees: [4, 3], relativeTolerance: 0.05, maxBisectDepth: 2
-    });
+    populateIce9SelectorForSpecimen(primary.bundle.formula || primary.bundle.materialKey);
     renderBundleCard(primary.bundle);
     renderG7Card(primary.bundle, { hasReference: false, note: `Discovered from ${a} + ${b}; click Backfeed to run across all tabs.` });
     pushSpecimenHistory({ kind: 'compound', formula: primary.bundle.materialKey, label: primary.bundle.materialKey });
@@ -5437,7 +6346,11 @@ async function runReactionCombiner(aRaw, bRaw) {
     statusBadge.textContent = `${a}+${b} → ${rxn.productFormulas.join('+')} OK`;
     syncDebugState();
   } catch (err) {
+    destroyOrbitalCloudList(localNebClouds);
+    if (pageUnloading || myGen !== specimenDerivationGen) return;
     statusBadge.textContent = `Reaction err: ${err.message}`;
+    syncIce9SelectValue();
+    renderSimControls();
     console.error(err);
   }
 }
@@ -5554,10 +6467,28 @@ function syncDebugState() {
       : null,
     registeredModules: defaultSimulationModuleRegistry.listModules().map((m) => m.methodKey),
     closureCount: labClosureStore.size,
+    ice9State: (() => {
+      const actStruct = getActiveIce9Structure();
+      const liveTfSnap = getLiveThinFilmOpticsForActiveSpecimen();
+      return {
+        selectedCrystalId: uiState.ice9CrystalId,
+        activeStructureId: actStruct?.id ?? null,
+        activeStructureName: actStruct?.name ?? null,
+        bondingTopology: actStruct?.bondingTopology ?? null,
+        habitKind: actStruct?.wulffHabit?.habitKind ?? null,
+        oxideFilmThicknessNm: liveTfSnap?.thicknessNm ?? null,
+        thinFilmSrgb: liveTfSnap?.thinFilmSrgb ?? null,
+        crystalHabitTempK: uiState.crystalHabitTempK,
+        meshVertexCount: getActiveIce9Mesh()?.vertexCount ?? 0,
+        catalogCount: ice9RootNode.structureCount()
+      };
+    })(),
     lastAtlasCacheStatus: currentAtlas?.cacheStatus || 'bypass',
     lastAtlasCacheBackend: currentAtlas?.cacheBackend || null,
     lastAtlasCacheKey: currentAtlas?.cacheKey || null,
     lastAtlasPressureRangePa: currentAtlas?.pressureRangePa ? Array.from(currentAtlas.pressureRangePa) : null,
+    lastAtlasActiveIce9StructureId: currentAtlas?.activeIce9StructureId ?? null,
+    lastAtlasIce9PolymorphBands: currentAtlas?.ice9PolymorphBands ? Array.from(currentAtlas.ice9PolymorphBands) : [],
     polytopeCacheStats: getSharedPolytopeAtlasPersistentCache().getStats(),
     g7Advisory: isComp ? null : currentElementRes?.g7Advisory
   };
@@ -5592,10 +6523,12 @@ function syncDebugState() {
     setHelpMenuOpen: (open = true) => setHelpMenuOpen(open),
     openPeriodicTableModal: (open = true, opts = {}) => openPeriodicTableModal(open, opts),
     setChemViewMode: async (mode) => {
+      if (pageUnloading) return;
       uiState.chemViewMode = mode;
-      if (mode === 'reactive-md' && !liveReactiveMdSession) initReactiveMdForActiveReaction();
-      if (mode === 'vibrations' && !currentVibrations) await runGeometryOptAndVibrationsWebGpu();
       setActiveTab('compound');
+      if (mode === 'vibrations' && !currentVibrations) {
+        await runGeometryOptAndVibrationsWebGpu();
+      }
     },
     setMoleculeStyle: ({ colorMode = null, showDipole = null, showOrbitalOverlay = null } = {}) => {
       if (colorMode != null) uiState.molColorMode = Number(colorMode);
@@ -5614,18 +6547,26 @@ function syncDebugState() {
     },
     runGeometryOptAndVibrations: (opts = {}) => runGeometryOptAndVibrationsWebGpu(opts),
     stepReactiveMd: async (steps = 24, { spark = 0, catalyst = null, thermostat = null, temperatureK = null } = {}) => {
+      if (pageUnloading || !gpuDevice) return null;
       if (!liveReactiveMdSession) initReactiveMdForActiveReaction();
       if (!liveReactiveMdSession) return null;
       if (temperatureK != null) uiState.rxMdTempK = temperatureK;
       if (catalyst != null) uiState.rxMdCatalyst = Boolean(catalyst);
       if (thermostat != null) uiState.rxMdThermostat = Boolean(thermostat);
-      if (spark > 0) liveReactiveMdSession.igniteSpark(spark);
-      const tel = await liveReactiveMdSession.stepBatch(steps, {
-        temperatureK: uiState.rxMdTempK,
-        catalyst: uiState.rxMdCatalyst,
-        thermostat: uiState.rxMdThermostat,
-        readObs: true
-      });
+      const sessSnap = liveReactiveMdSession;
+      if (spark > 0) sessSnap.igniteSpark(spark);
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps, {
+          temperatureK: uiState.rxMdTempK,
+          catalyst: uiState.rxMdCatalyst,
+          thermostat: uiState.rxMdThermostat,
+          readObs: true
+        });
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveReactiveMdSession !== sessSnap) return null;
       if (tel) {
         liveReactiveMdTelemetry = tel;
         liveReactiveMdHistory.push({ step: tel.stepIndex, fA: tel.fracA, fB: tel.fracB, fC: tel.fracC, fD: tel.fracD, T: tel.temperatureK });
@@ -5641,16 +6582,13 @@ function syncDebugState() {
       redrawCurrentTab();
       syncDebugState();
     },
-    solveElement: (Z, A = null, opts = {}) => {
-      selectedZ = Z; selectedA = A;
-      zInput.value = String(Z);
-      if (aInput) aInput.value = String(A ?? mostStableMassNumberForZ(Z));
-      return runElementDerivation(Z, A, opts);
-    },
-    setRelativistic: (enabled) => {
-      uiState.relativisticSpinOrbit = Boolean(enabled);
-      return runElementDerivation(selectedZ, selectedA, { preserveQuantumNumbers: true });
-    },
+    solveElement: (Z, A = null, opts = {}) => runElementDerivation(Z, A, opts),
+    setRelativistic: (enabled) => runElementDerivation(selectedZ, selectedA, {
+      preserveQuantumNumbers: true,
+      preserveCrystalSelection: true,
+      preserveOxideFilm: true,
+      requestedRelativisticSpinOrbit: Boolean(enabled)
+    }),
     setOrbital: (n, l, m) => {
       uiState.n = n; uiState.l = l; uiState.m = m;
       rebuildOrbitalPointCloud();
@@ -5663,6 +6601,30 @@ function syncDebugState() {
       renderSimControls();
       redrawCurrentTab();
     },
+    setCrystalStructure: async (structureId, { switchToHabit = false, filmNm = null } = {}) => {
+      await applyIce9CrystalSelection(structureId, { switchToHabit, filmNm });
+      return window.__ulgElementsLabState?.ice9State ?? null;
+    },
+    setOxideFilmNm: (filmNm) => {
+      const activeSpec = getActiveNativeOxideSpec();
+      const baseTf = getActiveElectromagnetic()?.thinFilmOptics || null;
+      if (!activeSpec && !baseTf) {
+        uiState.oxideFilmThicknessNm = null;
+        return null;
+      }
+      const maxNm = activeSpec?.thicknessRangeNm?.[1] ?? 360;
+      uiState.oxideFilmThicknessNm = Math.max(0, Math.min(maxNm, Number(filmNm) || 0));
+      renderBundleCard(getActiveBundle(), activeSpecimenKind === 'element' ? currentDecayChain : null);
+      renderSimControls();
+      redrawCurrentTab();
+      syncDebugState();
+      return getLiveThinFilmOpticsForActiveSpecimen();
+    },
+    listIce9Structures: (materialKey = null) => (
+      materialKey
+        ? ice9RootNode.listPolymorphsForMaterial(materialKey)
+        : ice9RootNode.listAllStructures()
+    ),
     stepTdks: (steps = 40) => {
       if (!liveBlochSession) return null;
       for (let i = 0; i < steps; i += 1) liveBlochSession.stepFs(0.065);
@@ -5696,8 +6658,15 @@ function syncDebugState() {
       syncDebugState();
     },
     stepTdks3d: async (steps = 34) => {
-      if (!liveTdks3dSession) return null;
-      const tel = await liveTdks3dSession.stepBatch(steps, { readObs: true });
+      if (pageUnloading || !gpuDevice || !liveTdks3dSession) return null;
+      const sessSnap = liveTdks3dSession;
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps, { readObs: true });
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveTdks3dSession !== sessSnap) return null;
       if (tel) liveTdks3dTelemetry = tel;
       redrawCurrentTab();
       syncDebugState();
@@ -5713,15 +6682,17 @@ function syncDebugState() {
     },
     getShareUrl: (opts = {}) => getShareableUrl(opts),
     stepPhotonFdtd: async (steps = 220) => {
-      if (!livePhotonSession) return null;
+      if (pageUnloading || !gpuDevice || !livePhotonSession) return null;
+      const sessSnap = livePhotonSession;
       const myGen = photonSessionGen;
       let tel = null;
       try {
-        tel = await livePhotonSession.stepBatch(steps, { readObs: true });
+        tel = await sessSnap.stepBatch(steps, { readObs: true });
       } catch {
         return null;
       }
-      if (tel && myGen === photonSessionGen) {
+      if (pageUnloading || livePhotonSession !== sessSnap || myGen !== photonSessionGen) return null;
+      if (tel) {
         livePhotonTelemetry = tel;
         acceptConvergedPhotonTelemetry(tel);
       }
@@ -5730,8 +6701,15 @@ function syncDebugState() {
       return tel;
     },
     stepTdse: async (steps = 120) => {
-      if (!liveTdseSession) return null;
-      const tel = await liveTdseSession.stepBatch(steps);
+      if (pageUnloading || !gpuDevice || !liveTdseSession) return null;
+      const sessSnap = liveTdseSession;
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps);
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveTdseSession !== sessSnap) return null;
       if (tel) liveTdseTelemetry = tel;
       redrawCurrentTab();
       syncDebugState();
@@ -5740,9 +6718,16 @@ function syncDebugState() {
     runReaction: (a, b) => runReactionCombiner(a, b),
     backfeedCompound: (formula, tab = 'crystal') => runCompoundDerivation(formula, { backfeedAllTabs: true, switchToTab: tab }),
     probePolytope: async (T, P) => {
-      if (!currentAtlas || !gpuRenderer) return null;
-      const res = await gpuRenderer.probePolytopeAtlasOnGpu(currentAtlas, T, P);
-      const bounds = gpuRenderer.getPolytopeAxisBounds(currentAtlas);
+      if (pageUnloading || !currentAtlas || !gpuRenderer) return null;
+      const atlasSnap = currentAtlas;
+      let res = null;
+      try {
+        res = await gpuRenderer.probePolytopeAtlasOnGpu(atlasSnap, T, P);
+      } catch {
+        return null;
+      }
+      if (pageUnloading || !res || !gpuRenderer || currentAtlas !== atlasSnap) return null;
+      const bounds = gpuRenderer.getPolytopeAxisBounds(atlasSnap);
       const fx = (Math.log10(Math.max(1, T)) - bounds.minLt) / Math.max(1e-6, bounds.maxLt - bounds.minLt);
       const fy = (Math.log10(Math.max(1e-6, P)) - bounds.minLp) / Math.max(1e-6, bounds.maxLp - bounds.minLp);
       uiState.polytopeProbe = { ...res, fx, fy };
@@ -5779,11 +6764,19 @@ function syncDebugState() {
       return liveDeltaScfResult ? { ionizationEnergyEv: liveDeltaScfResult.ionizationEnergyEv, removedShell: liveDeltaScfResult.removedShell } : null;
     },
     stepSpinLattice: async (steps = 48, { temperatureK = null, fieldBZTesla = null } = {}) => {
+      if (pageUnloading || !gpuDevice) return null;
       if (!liveSpinSession) initSpinLatticeForActiveSpecimen();
       if (!liveSpinSession) return null;
       if (temperatureK != null) uiState.spinTempK = temperatureK;
       if (fieldBZTesla != null) uiState.spinFieldBTesla = fieldBZTesla;
-      const tel = await liveSpinSession.stepBatch(steps, { temperatureK: uiState.spinTempK, fieldBZTesla: uiState.spinFieldBTesla, readObs: true });
+      const sessSnap = liveSpinSession;
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps, { temperatureK: uiState.spinTempK, fieldBZTesla: uiState.spinFieldBTesla, readObs: true });
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveSpinSession !== sessSnap) return null;
       if (tel) {
         liveSpinTelemetry = tel;
         liveSpinHistory.push({ B: tel.fieldBZTesla, Mz: tel.magnetizationZ, Mmag: tel.magnetizationMag, Mstag: tel.staggeredOrderMag, T: tel.temperatureK });
@@ -5793,11 +6786,19 @@ function syncDebugState() {
       return tel;
     },
     stepElectronTransport: async (steps = 32, { temperatureK = null, eFieldVPerM = null } = {}) => {
+      if (pageUnloading || !gpuDevice) return null;
       if (!liveTransportSession) initElectronTransportForActiveSpecimen(temperatureK);
       if (!liveTransportSession) return null;
       if (temperatureK != null) uiState.transportTempK = temperatureK;
       if (eFieldVPerM != null) uiState.transportEFieldVPerM = eFieldVPerM;
-      const tel = await liveTransportSession.stepBatch(steps, { temperatureK: uiState.transportTempK, eFieldVPerM: uiState.transportEFieldVPerM, readObs: true });
+      const sessSnap = liveTransportSession;
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps, { temperatureK: uiState.transportTempK, eFieldVPerM: uiState.transportEFieldVPerM, readObs: true });
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveTransportSession !== sessSnap) return null;
       if (tel) {
         liveTransportTelemetry = tel;
         liveTransportHistory.push({ T: tel.temperatureK, drift: tel.meanDriftNorm, scatter: tel.measuredScatterRateFrac, sigma: tel.sigmaGpuSPerM });
@@ -5845,15 +6846,22 @@ function syncDebugState() {
       return { phase, targetTempK: tgtT, ...temps };
     },
     stepMd: async (steps = 16, { strainX = 0, shearXY = 0, pulse = null, npt = false, temperatureK = null } = {}) => {
-      if (!liveMdSession) return null;
+      if (pageUnloading || !gpuDevice || !liveMdSession) return null;
       if (temperatureK != null) uiState.mdTargetTempK = Number(temperatureK);
-      if (strainX || shearXY) liveMdSession.applyStrain({ strainX, shearXY });
-      if (pulse) liveMdSession.injectAcousticPulse({ polarization: pulse, amplitude: 0.40 });
-      const tel = await liveMdSession.stepBatch(steps, {
-        readTelemetry: true,
-        temperatureK: uiState.mdTargetTempK,
-        nptBarostatGPa: npt ? 0.0 : null
-      });
+      const sessSnap = liveMdSession;
+      if (strainX || shearXY) sessSnap.applyStrain({ strainX, shearXY });
+      if (pulse) sessSnap.injectAcousticPulse({ polarization: pulse, amplitude: 0.40 });
+      let tel = null;
+      try {
+        tel = await sessSnap.stepBatch(steps, {
+          readTelemetry: true,
+          temperatureK: uiState.mdTargetTempK,
+          nptBarostatGPa: npt ? 0.0 : null
+        });
+      } catch {
+        return null;
+      }
+      if (pageUnloading || liveMdSession !== sessSnap) return null;
       if (tel) {
         liveMdTelemetry = tel;
         liveMdHistory.push({ t: tel.timeFs, T: tel.temperatureK, msd: tel.msdA2 });
@@ -5872,6 +6880,82 @@ function syncDebugState() {
 // ============================================================================
 
 async function boot() {
+  let resizeTimer = null;
+  let resizeObserver = null;
+  const teardownLabGpuOnUnload = () => {
+    pageUnloading = true;
+    specimenDerivationGen += 1;
+    specimenCommitGen += 1;
+    previewDerivationGen += 1;
+    pendingTab5PreviewPromise = null;
+    vibrationsGen += 1;
+    deltaScfGen += 1;
+    atlasRebuildGen += 1;
+    photonSessionGen += 1;
+    liveTdks3dBusy = false;
+    livePhotonBusy = false;
+    liveMaxwell3dBusy = false;
+    liveSpinBusy = false;
+    liveTransportBusy = false;
+    liveTdseBusy = false;
+    liveMdBusy = false;
+    liveReactiveMdBusy = false;
+    if (lambdaCalTimer) {
+      clearTimeout(lambdaCalTimer);
+      lambdaCalTimer = null;
+    }
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
+    if (rafId != null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    try { resizeObserver?.disconnect?.(); } catch {}
+    resizeObserver = null;
+    try { orbitControls?.dispose?.(); } catch {}
+    orbitControls = null;
+    const destroySafe = (obj) => {
+      try { obj?.destroy?.(); } catch {}
+      try { obj?.dispose?.(); } catch {}
+      try { obj?.buffer?.destroy?.(); } catch {}
+      try { obj?.pointsBuffer?.destroy?.(); } catch {}
+      try { obj?.posBuffer?.destroy?.(); } catch {}
+      try { obj?.ampBuffer?.destroy?.(); } catch {}
+    };
+    const sessions = [
+      liveMdSession, livePhotonSession, liveTdks3dSession, liveTdseSession,
+      liveSpinSession, liveTransportSession, liveMaxwell3dSession,
+      liveReactiveMdSession, liveBlochSession,
+      liveOrbitalCloud, liveMolOrbitalCloud, liveTdksPairCloud, liveFissionVolGpu
+    ];
+    liveMdSession = null;
+    livePhotonSession = null;
+    liveTdks3dSession = null;
+    liveTdseSession = null;
+    liveSpinSession = null;
+    liveTransportSession = null;
+    liveMaxwell3dSession = null;
+    liveReactiveMdSession = null;
+    liveBlochSession = null;
+    liveOrbitalCloud = null;
+    liveMolOrbitalCloud = null;
+    liveTdksPairCloud = null;
+    liveFissionVolGpu = null;
+    currentAtomicVolGpu = null;
+    currentCompoundNuclearVolGpu = null;
+    for (const s of sessions) destroySafe(s);
+    destroyOrbitalCloudList(currentNebImageClouds);
+    currentNebImageClouds = [];
+    const r = gpuRenderer;
+    gpuRenderer = null;
+    gpuDevice = null;
+    try { r?.destroy?.(); } catch {}
+  };
+  window.addEventListener('beforeunload', teardownLabGpuOnUnload);
+  window.addEventListener('pagehide', teardownLabGpuOnUnload);
+
   buildPeriodicTableButtons();
   attachCanvasInteractions();
 
@@ -5944,13 +7028,20 @@ async function boot() {
       const a = chip.dataset.heroA ? Number(chip.dataset.heroA) : null;
       const tab = chip.dataset.heroTab || null;
       const cview = chip.dataset.heroCview || null;
-      selectedZ = z; selectedA = a;
-      zInput.value = String(z);
-      if (aInput) aInput.value = String(a ?? mostStableMassNumberForZ(z));
-      if (tab === 'crystal') uiState.crystalViewMode = cview || 'photon-shell';
-      if (tab === 'nuclear' && z >= 90) { uiState.nuclearViewMode = 'fission'; uiState.fissionBeta2 = 0.72; }
+      const heroCrystal = resolveKnownIce9Id(chip.dataset.heroCrystal || null);
+      const nativeSpec = heroCrystal ? ice9RootNode.getNativeOxideFilmForMaterial(z, heroCrystal) : null;
+      const heroFilmNm = nativeSpec ? nativeSpec.defaultThicknessNm : null;
       setMobileDrawerOpen(false);
-      runElementDerivation(z, a, { switchToTab: tab });
+      runElementDerivation(z, a, {
+        switchToTab: tab,
+        preserveCrystalSelection: false,
+        preserveOxideFilm: false,
+        requestedCrystalId: heroCrystal,
+        requestedFilmNm: heroFilmNm,
+        requestedCrystalViewMode: tab === 'crystal' ? (cview || 'photon-shell') : undefined,
+        requestedNuclearViewMode: (tab === 'nuclear' && z >= 90) ? 'fission' : undefined,
+        requestedFissionBeta2: (tab === 'nuclear' && z >= 90) ? 0.72 : undefined
+      });
     });
   }
   for (const chip of document.querySelectorAll('#hero-presets [data-hero-compound], #mobile-quick-presets [data-hero-compound]')) {
@@ -5959,13 +7050,31 @@ async function boot() {
       const tab = chip.dataset.heroTab || 'crystal';
       const cview = chip.dataset.heroCview || null;
       const chem = chip.dataset.heroChem || null;
-      compoundInput.value = f;
-      if (tab === 'crystal') uiState.crystalViewMode = cview || 'photon-shell';
-      if (tab === 'compound' && chem) uiState.chemViewMode = chem;
+      const heroCrystal = resolveKnownIce9Id(chip.dataset.heroCrystal || null);
+      const nativeSpec = heroCrystal ? ice9RootNode.getNativeOxideFilmForMaterial(f, heroCrystal) : null;
+      const heroFilmNm = nativeSpec ? nativeSpec.defaultThicknessNm : null;
       setMobileDrawerOpen(false);
-      runCompoundDerivation(f, { backfeedAllTabs: true, switchToTab: tab });
+      runCompoundDerivation(f, {
+        backfeedAllTabs: true,
+        switchToTab: tab,
+        preserveCrystalSelection: false,
+        preserveOxideFilm: false,
+        requestedCrystalId: heroCrystal,
+        requestedFilmNm: heroFilmNm,
+        requestedCrystalViewMode: tab === 'crystal' ? (cview || 'photon-shell') : undefined,
+        requestedChemViewMode: (tab === 'compound' && chem) ? chem : undefined
+      });
     });
   }
+  ice9CrystalSelect?.addEventListener('change', () => {
+    setMobileDrawerOpen(false);
+    applyIce9CrystalSelection(ice9CrystalSelect.value, { switchToHabit: currentTab === 'crystal' && uiState.crystalViewMode === 'habit' });
+  });
+  ice9ViewHabitBtn?.addEventListener('click', () => {
+    uiState.crystalViewMode = 'habit';
+    setMobileDrawerOpen(false);
+    setActiveTab('crystal');
+  });
   for (const chip of document.querySelectorAll('#hero-presets [data-hero-react], #mobile-quick-presets [data-hero-react]')) {
     chip.addEventListener('click', () => {
       const [a, b] = chip.dataset.heroReact.split('|');
@@ -5989,15 +7098,12 @@ async function boot() {
     const z = Math.max(1, Math.min(118, Math.trunc(Number(zInput.value) || 26)));
     const aRaw = aInput?.value?.trim();
     const parsedA = aRaw ? Math.trunc(Number(aRaw)) : null;
-    selectedZ = z;
-    selectedA = parsedA && parsedA >= z && parsedA <= 310 ? parsedA : null;
+    const useA = parsedA && parsedA >= z && parsedA <= 310 ? parsedA : null;
     setMobileDrawerOpen(false);
-    runElementDerivation(z, selectedA);
+    runElementDerivation(z, useA);
   });
   resetABtn?.addEventListener('click', () => {
     const z = Math.max(1, Math.min(118, Math.trunc(Number(zInput.value) || selectedZ)));
-    selectedZ = z; selectedA = null;
-    if (aInput) aInput.value = String(mostStableMassNumberForZ(z));
     setMobileDrawerOpen(false);
     runElementDerivation(z, null);
   });
@@ -6020,11 +7126,7 @@ async function boot() {
     const nClick = Math.round(((cx - 12) / Math.max(1, plot1.width - 24)) * maxN);
     const zClick = Math.round(((plot1.height - 12 - cy) / Math.max(1, plot1.height - 24)) * maxZ);
     if (zClick >= 1 && zClick <= maxZ && nClick >= 0 && nClick < maxN) {
-      selectedZ = zClick;
-      selectedA = zClick + nClick;
-      zInput.value = String(selectedZ);
-      if (aInput) aInput.value = String(selectedA);
-      runElementDerivation(selectedZ, selectedA);
+      runElementDerivation(zClick, zClick + nClick);
     }
   });
 
@@ -6038,8 +7140,13 @@ async function boot() {
   }
   try {
     const acquired = await requestCompatibleWebGpuDevice({ label: 'ulg-elements-lab', retries: 8, retryDelayMs: 200 });
+    if (pageUnloading) {
+      try { acquired.device?.destroy?.(); } catch {}
+      return;
+    }
     gpuDevice = acquired.device;
   } catch (err) {
+    if (pageUnloading) return;
     statusBadge.textContent = 'WebGPU adapter/device unavailable';
     showWebGpuFallback(
       'WebGPU Initialization Failed',
@@ -6047,9 +7154,11 @@ async function boot() {
     );
     return;
   }
+  if (pageUnloading) return;
   hideWebGpuFallback();
   gpuDevice.addEventListener('uncapturederror', (e) => console.error('WebGPU error:', e.error?.message || String(e.error)));
   gpuDevice.lost?.then((info) => {
+    if (pageUnloading) return;
     statusBadge.textContent = 'WebGPU context lost';
     showWebGpuFallback(
       'WebGPU Context Paused / Lost',
@@ -6059,8 +7168,8 @@ async function boot() {
   gpuRenderer = createElementsLabWebGpuRenderer(gpuDevice, canvas);
 
   // ResizeObserver & orientation change sync for crisp mobile/tablet viewport + 2D plots
-  let resizeTimer = null;
   const handleViewportResize = () => {
+    if (pageUnloading) return;
     if (!isDrawerMode()) {
       setMobileDrawerOpen(false);
       document.body.classList.remove('data-dock-open');
@@ -6070,16 +7179,18 @@ async function boot() {
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
+      if (pageUnloading) return;
       redrawCurrentTab();
     }, 60);
   };
   if (typeof ResizeObserver === 'function' && canvas.parentElement) {
-    new ResizeObserver(handleViewportResize).observe(canvas.parentElement);
+    resizeObserver = new ResizeObserver(handleViewportResize);
+    resizeObserver.observe(canvas.parentElement);
   }
   window.addEventListener('resize', handleViewportResize, { passive: true });
   window.addEventListener('orientationchange', handleViewportResize, { passive: true });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
+    if (!pageUnloading && !document.hidden) {
       redrawCurrentTab();
       scheduleNextFrame();
     }
@@ -6131,6 +7242,12 @@ async function boot() {
   if (urlState.molShowOrbitalOverlay != null) uiState.molShowOrbitalOverlay = urlState.molShowOrbitalOverlay;
   if (urlState.vibDeuterated != null) uiState.vibIsotopeDeuterated = urlState.vibDeuterated;
   if (urlState.polytopeRegime) uiState.polytopeRegime = urlState.polytopeRegime;
+  const validatedUrlCrystalId = urlState.crystalStructureId ? resolveKnownIce9Id(urlState.crystalStructureId) : null;
+  if (validatedUrlCrystalId) uiState.ice9CrystalId = validatedUrlCrystalId;
+  if (urlState.oxideFilmThicknessNm != null) uiState.oxideFilmThicknessNm = urlState.oxideFilmThicknessNm;
+  if (urlState.tab === 'crystal' && urlState.view === 'habit' && urlState.tempK != null) {
+    uiState.crystalHabitTempK = Math.max(100, Math.min(2400, Number(urlState.tempK)));
+  }
   setSimSpeed(urlState.simSpeed != null ? urlState.simSpeed : uiState.simSpeed);
   if (urlState.mdGravity != null) uiState.mdGravity = Boolean(urlState.mdGravity);
   if (urlState.hasExplicitQuantumNumbers) {
@@ -6163,67 +7280,109 @@ async function boot() {
     const [ra, rb] = urlState.reactants;
     if (reactantAInput) reactantAInput.value = ra;
     if (reactantBInput) reactantBInput.value = rb;
+    const bootExpectedGen = specimenDerivationGen + 1;
+    const bootExpectedCommitGen = specimenCommitGen + 1;
     await runReactionCombiner(ra, rb);
-    if (urlState.tab === 'compound' && urlState.view) {
-      uiState.chemViewMode = urlState.view;
-      if (urlState.view === 'reactive-md') {
-        if (urlState.tempK != null) uiState.rxMdTempK = urlState.tempK;
-        initReactiveMdForActiveReaction();
-      } else if (urlState.view === 'vibrations') {
-        await runGeometryOptAndVibrationsWebGpu({ deuterated: uiState.vibIsotopeDeuterated });
+    if (pageUnloading) return;
+    if (specimenDerivationGen === bootExpectedGen && specimenCommitGen === bootExpectedCommitGen) {
+      if (urlState.tab === 'compound' && urlState.view) {
+        uiState.chemViewMode = urlState.view;
+        if (urlState.view === 'reactive-md') {
+          if (urlState.tempK != null) uiState.rxMdTempK = urlState.tempK;
+          initReactiveMdForActiveReaction();
+          setActiveTab('compound');
+        } else if (urlState.view === 'vibrations') {
+          setActiveTab('compound');
+          await runGeometryOptAndVibrationsWebGpu({ deuterated: uiState.vibIsotopeDeuterated });
+          if (pageUnloading) return;
+        } else {
+          setActiveTab('compound');
+        }
+      } else if (urlState.tab && urlState.tab !== 'compound') {
+        setActiveTab(urlState.tab);
       }
-      setActiveTab('compound');
-    } else if (urlState.tab && urlState.tab !== 'compound') {
-      setActiveTab(urlState.tab);
     }
   } else if (urlState.specimenKind === 'compound' && urlState.formula) {
     if (compoundInput) compoundInput.value = urlState.formula;
     const targetTab = urlState.tab || 'compound';
-    await runCompoundDerivation(urlState.formula, { backfeedAllTabs: true, switchToTab: targetTab });
-    if (targetTab === 'compound' && urlState.view) {
-      uiState.chemViewMode = urlState.view;
-      if (urlState.view === 'vibrations') {
-        await runGeometryOptAndVibrationsWebGpu({ deuterated: uiState.vibIsotopeDeuterated });
-      } else if (urlState.view === 'reactive-md') {
-        if (urlState.tempK != null) uiState.rxMdTempK = urlState.tempK;
-        initReactiveMdForActiveReaction();
+    const bootExpectedGen = specimenDerivationGen + 1;
+    const bootExpectedCommitGen = specimenCommitGen + 1;
+    await runCompoundDerivation(urlState.formula, {
+      backfeedAllTabs: true,
+      switchToTab: targetTab,
+      preserveCrystalSelection: Boolean(validatedUrlCrystalId),
+      preserveOxideFilm: urlState.oxideFilmThicknessNm != null,
+      requestedCrystalId: validatedUrlCrystalId,
+      requestedFilmNm: urlState.oxideFilmThicknessNm
+    });
+    if (pageUnloading) return;
+    if (specimenDerivationGen === bootExpectedGen && specimenCommitGen === bootExpectedCommitGen) {
+      if (targetTab === 'compound' && urlState.view) {
+        uiState.chemViewMode = urlState.view;
+        if (urlState.view === 'vibrations') {
+          setActiveTab('compound');
+          await runGeometryOptAndVibrationsWebGpu({ deuterated: uiState.vibIsotopeDeuterated });
+          if (pageUnloading) return;
+        } else if (urlState.view === 'reactive-md') {
+          if (urlState.tempK != null) uiState.rxMdTempK = urlState.tempK;
+          initReactiveMdForActiveReaction();
+          setActiveTab('compound');
+        } else {
+          setActiveTab('compound');
+        }
+      } else if (targetTab === 'md' && urlState.tempK != null) {
+        initLiveMdForActiveSpecimen(urlState.tempK, urlState.view || uiState.mdMode);
+        setActiveTab('md');
+      } else if (targetTab === 'crystal' && urlState.view === 'transport' && urlState.tempK != null) {
+        initElectronTransportForActiveSpecimen(urlState.tempK);
+        setActiveTab('crystal');
+      } else if (targetTab === 'crystal' && urlState.view === 'spin-llg' && urlState.tempK != null) {
+        uiState.spinTempK = urlState.tempK;
+        setActiveTab('crystal');
+      } else if (targetTab === 'crystal' && urlState.view === 'habit' && urlState.tempK != null) {
+        uiState.crystalHabitTempK = Math.max(100, Math.min(2400, Number(urlState.tempK)));
+        setActiveTab('crystal');
       }
-      setActiveTab('compound');
-    } else if (targetTab === 'md' && urlState.tempK != null) {
-      initLiveMdForActiveSpecimen(urlState.tempK, urlState.view || uiState.mdMode);
-      setActiveTab('md');
-    } else if (targetTab === 'crystal' && urlState.view === 'transport' && urlState.tempK != null) {
-      initElectronTransportForActiveSpecimen(urlState.tempK);
-      setActiveTab('crystal');
-    } else if (targetTab === 'crystal' && urlState.view === 'spin-llg' && urlState.tempK != null) {
-      uiState.spinTempK = urlState.tempK;
-      setActiveTab('crystal');
     }
   } else {
-    selectedZ = urlState.Z;
-    selectedA = urlState.A;
-    zInput.value = String(selectedZ);
-    if (aInput) aInput.value = String(selectedA ?? mostStableMassNumberForZ(selectedZ));
-    urlSyncSuppressed = false;
-    await runElementDerivation(selectedZ, selectedA, {
+    zInput.value = String(urlState.Z);
+    if (aInput) aInput.value = String(urlState.A ?? mostStableMassNumberForZ(urlState.Z));
+    const bootExpectedGen = specimenDerivationGen + 1;
+    const bootExpectedCommitGen = specimenCommitGen + 1;
+    await runElementDerivation(urlState.Z, urlState.A, {
       preserveQuantumNumbers: urlState.hasExplicitQuantumNumbers,
+      preserveCrystalSelection: Boolean(validatedUrlCrystalId),
+      preserveOxideFilm: urlState.oxideFilmThicknessNm != null,
+      requestedCrystalId: validatedUrlCrystalId,
+      requestedFilmNm: urlState.oxideFilmThicknessNm,
       switchToTab: urlState.tab || null
     });
-    if (urlState.tab === 'nuclear' && urlState.view === 'fission') {
-      updateNuclearFissionVolume();
-      redrawCurrentTab();
-    } else if (urlState.tab === 'md' && urlState.tempK != null) {
-      initLiveMdForActiveSpecimen(urlState.tempK, urlState.view || uiState.mdMode);
-      redrawCurrentTab();
-    } else if (urlState.tab === 'crystal' && urlState.view === 'transport' && urlState.tempK != null) {
-      initElectronTransportForActiveSpecimen(urlState.tempK);
-      redrawCurrentTab();
-    } else if (urlState.tab === 'crystal' && urlState.view === 'spin-llg' && urlState.tempK != null) {
-      uiState.spinTempK = urlState.tempK;
-      redrawCurrentTab();
+    if (pageUnloading) return;
+    if (specimenDerivationGen === bootExpectedGen && specimenCommitGen === bootExpectedCommitGen) {
+      if (urlState.tab === 'nuclear' && urlState.view === 'fission') {
+        updateNuclearFissionVolume();
+        redrawCurrentTab();
+      } else if (urlState.tab === 'md' && urlState.tempK != null) {
+        initLiveMdForActiveSpecimen(urlState.tempK, urlState.view || uiState.mdMode);
+        renderSimControls();
+        redrawCurrentTab();
+      } else if (urlState.tab === 'crystal' && urlState.view === 'transport' && urlState.tempK != null) {
+        initElectronTransportForActiveSpecimen(urlState.tempK);
+        renderSimControls();
+        redrawCurrentTab();
+      } else if (urlState.tab === 'crystal' && urlState.view === 'spin-llg' && urlState.tempK != null) {
+        uiState.spinTempK = urlState.tempK;
+        renderSimControls();
+        redrawCurrentTab();
+      } else if (urlState.tab === 'crystal' && urlState.view === 'habit' && urlState.tempK != null) {
+        uiState.crystalHabitTempK = Math.max(100, Math.min(2400, Number(urlState.tempK)));
+        renderSimControls();
+        redrawCurrentTab();
+      }
     }
   }
 
+  if (pageUnloading) return;
   urlSyncSuppressed = false;
   syncBrowserUrl({ force: true });
   syncDebugState();

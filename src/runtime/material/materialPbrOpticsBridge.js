@@ -26,6 +26,8 @@ import {
   computeConductionElectronCount,
   deriveMetallicTransportAndScClosure
 } from './electromagneticClosureWebGpu.js';
+import { describeIsotopologueFormula } from '../chemistry/formula.js';
+import { ICE9_BONDING_TOPOLOGIES } from './ice9CrystalCompendium.js';
 
 export const ULG_MATERIAL_PBR_OPTICS_SCHEMA = 'ulg.material-pbr-optics.v1';
 
@@ -329,9 +331,20 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   const bundleIsElement = Boolean(
     bundle && (bundle.family === 'element' || (bundle.family !== 'compound' && (bundleOwnZ >= 1 || Boolean(bundleOwnSymElemMatch))))
   );
+  const canonicalFormulaTokenFor = (tok) => {
+    if (!tok) return '';
+    try {
+      const desc = describeIsotopologueFormula(tok);
+      return normalizePbrFormulaToken(desc?.canonicalFormula || '');
+    } catch {
+      return '';
+    }
+  };
+  const bundleCanonicalToken = normalizePbrFormulaToken(bundle?.canonicalFormula)
+    || (bundle?.family === 'compound' ? canonicalFormulaTokenFor(bundleFormulaToken || bundleMatKeyToken) : '');
   const bundleIdentityTokens = bundle?.family === 'compound'
-    ? [bundleFormulaToken, bundleMatKeyToken].filter(Boolean)
-    : [bundleFormulaToken, bundleMatKeyToken, bundleSymbolToken, bundleOwnElemRec?.symbol].filter(Boolean);
+    ? [bundleFormulaToken, bundleMatKeyToken, bundleCanonicalToken].filter(Boolean)
+    : [bundleFormulaToken, bundleMatKeyToken, bundleCanonicalToken, bundleSymbolToken, bundleOwnElemRec?.symbol].filter(Boolean);
 
   // Never let a conflicting element bundle's symbol seed a `forceCompound` atlas lookup (`Hf` -> `HF`)!
   const bundleRawFormula = (forceCompound && bundleIsElement)
@@ -344,15 +357,26 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
 
   // Resolve explicit element symbol overrides BEFORE bundle conflict classification so nameless
   // or `materialKey`-bearing compound bundles never hijack explicit element overrides, while
-  // matching ANY of the bundle's canonical identity tokens (e.g. Hill `O2Si` <-> `SiO2`, `Copper` <-> `Cu`).
+  // matching ANY of the bundle's canonical identity tokens (e.g. Hill `O2Si` <-> `SiO2`, `Al23N5O27` <-> `N5O27Al23` <-> `AlON`).
   const overrideElemMatch = (!forceCompound && !isTwoUpperRaw && explicitOverrideToken)
     ? findElementBySymbol(explicitOverrideToken)
     : null;
+  const overrideCanonicalToken = (explicitOverrideToken && !overrideElemMatch)
+    ? canonicalFormulaTokenFor(explicitOverrideToken)
+    : '';
   const overrideMatchesAnyBundleToken = Boolean(
-    explicitOverrideToken && bundleIdentityTokens.some((tok) => (
-      explicitOverrideToken.toLowerCase() === tok.toLowerCase()
-      && (forceCompound || isTwoUpperRaw === isTwoUpperDiatomic(tok))
-    ))
+    explicitOverrideToken && (
+      bundleIdentityTokens.some((tok) => (
+        explicitOverrideToken.toLowerCase() === tok.toLowerCase()
+        && (forceCompound || isTwoUpperRaw === isTwoUpperDiatomic(tok))
+      ))
+      || (
+        overrideCanonicalToken
+        && bundleCanonicalToken
+        && overrideCanonicalToken.toLowerCase() === bundleCanonicalToken.toLowerCase()
+        && (forceCompound || (!bundleIsElement && !overrideElemMatch))
+      )
+    )
   );
   const explicitOverrideConflictsBundle = Boolean(
     bundle && explicitOverrideToken && (
@@ -683,13 +707,42 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   }
 
   const baseRough = Number(elemRec?.opticalPbr?.roughness);
-  const roughness = clamp(
-    surfaceFinish
-      ? defaultRoughnessFor({ phase, metallic, surfaceFinish })
-      : (Number.isFinite(baseRough) ? baseRough : defaultRoughnessFor({ phase, metallic })),
+  const mechTopo = (!bundleConflictsWithTarget ? bundle?.mechanical?.bondingTopology : null) || null;
+  const mechHabit = (!bundleConflictsWithTarget ? bundle?.mechanical?.habitKind : null) || null;
+  const isAmorphousMatte = mechTopo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3 || mechHabit === 'nodular-amorphous';
+  let roughness = clamp(
+    isAmorphousMatte
+      ? 0.84
+      : (surfaceFinish
+        ? defaultRoughnessFor({ phase, metallic, surfaceFinish })
+        : (Number.isFinite(baseRough) ? baseRough : defaultRoughnessFor({ phase, metallic }))),
     0.04,
     0.96
   );
+  if (mechTopo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED && metallic > 0.4) {
+    // Cleaved graphite basal planes have moderate semimetallic sheen
+    roughness = clamp(Math.max(roughness, 0.34), 0.04, 0.96);
+  }
+
+  // First-principles dielectric crystal transparency (transmission in [0, 1]) & optical dispersion
+  // derived strictly from bandGapEv, extinction k(550 nm), optical isotropy, and crystallinity!
+  const opticallyIsotropic = (!bundleConflictsWithTarget && bundle?.mechanical?.opticallyIsotropic === false) ? false : true;
+  const thinFilmOptics = (!bundleConflictsWithTarget ? em?.thinFilmOptics : null) || null;
+  const gapForTrans = Number.isFinite(bandGapEv) ? bandGapEv : 0;
+  let transmission = 0.0;
+  if (metallic < 0.08 && !isAmorphousMatte && gapForTrans > 2.95 && kMid < 0.025) {
+    // Wide-gap crystalline dielectrics (Diamond 5.5 eV, AlON 6.2 eV, Al2O3 8.8 eV, SiO2 8.9 eV, H2O Ice ~8 eV)
+    // transmit visible light with clarity modulated by isotropic grain-boundary scattering (AlON = cubic isotropic!)
+    const gapClarity = clamp01((gapForTrans - 2.95) / 1.85);
+    const isoFactor = opticallyIsotropic ? 0.96 : 0.86;
+    transmission = clamp(gapClarity * isoFactor * Math.exp(-kMid * 40.0), 0.0, 0.96);
+  }
+  // Physical Cauchy chromatic dispersion (dn between blue 450 nm and red 650 nm) from nRgb or Penn gap
+  const nSpread = Math.max(0, (nRgb[2] - nRgb[0]));
+  const iorMid = clamp(nRgb[1], 1.0, 4.0);
+  const dispersionDeltaN = nSpread > 0.002
+    ? clamp(nSpread, 0.0, 0.18)
+    : (transmission > 0.15 ? clamp(((iorMid - 1.0) * (iorMid - 1.0)) / Math.max(2.5, gapForTrans * 4.5), 0.004, 0.085) : 0.0);
 
   return Object.freeze({
     schema: ULG_MATERIAL_PBR_OPTICS_SCHEMA,
@@ -701,7 +754,11 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
     f0Rgb: Object.freeze(f0Rgb),
     metallic: Number(metallic.toFixed(4)),
     roughness: Number(roughness.toFixed(4)),
-    ior: Number(clamp(nRgb[1], 1.0, 4.0).toFixed(4))
+    ior: Number(iorMid.toFixed(4)),
+    transmission: Number(transmission.toFixed(4)),
+    dispersionDeltaN: Number(dispersionDeltaN.toFixed(5)),
+    opticallyIsotropic,
+    thinFilmOptics
   });
 }
 

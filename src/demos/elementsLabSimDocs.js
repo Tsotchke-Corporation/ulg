@@ -2,7 +2,7 @@
 // (`src/demos/elementsLabSimDocs.js`).
 //
 // Powers the `?` Help / About ULG modal and every individual simulation's
-// `ⓘ About` button across all 24 live WebGPU simulations in `elements-lab.html`.
+// `ⓘ About` button across all 26 live WebGPU simulations in `elements-lab.html`.
 
 export const ULG_LINKS = Object.freeze({
   githubUlg: 'https://github.com/Tsotchke-Corporation/ulg',
@@ -135,6 +135,22 @@ export const SIMULATION_DOCS = Object.freeze({
       'Toggle Relativistic+SO on heavy elements like Au (Z=79) or switch XC between PBE GGA, LDA, and Bare Z to see screening expand the cloud.'
     ]
   },
+  'crystal:habit': {
+    title: '3D Ice9 Crystal Polytope, Airy Thin-Film & Dispersive PBR',
+    scale: '10⁻⁹ → 10⁻³ m (Crystallography)',
+    moduleKey: 'ice9-crystal-compendium@1',
+    whatYouSee:
+      'An exact 3D Wulff {hkl} or kinetic step-terraced hopper crystal polytope compiled from ULG’s Ice9 Root-Node Crystal Compendium, shaded strictly from Gate 1–2 derived optical constants (n, k), Cook–Torrance GGX PBR, complex Airy multi-beam thin-film interference, and Cauchy dispersive refraction.',
+    gpuPhysics:
+      'Selecting any polymorph in the Ice9 picker backfeeds pure crystallographic geometry (space group, coordination, packing factor, interlayer ratio, disorder correlation length, native oxide geometry) into WebGPU Periodic Bulk DFT, Electromagnetic/Airy Optics, WebGPU MD, and the Convex Polytope Atlas — zero hardcoded crystal colors or material tables.',
+    whyInUlg:
+      'Ice9 serves as ULG’s root-node crystal compendium so the exact same atomic composition (e.g. Carbon as Diamond vs Graphite vs Coal, Water as Ice Ih vs Ice IX vs Ice VII, Bismuth as Rhombohedral A7 Hopper + Bi₂O₃ film, or AlON as isotropic Cubic Spinel Transparent Aluminum) manifests authentic emergent mechanical, optical, and thermodynamic properties across all scales.',
+    tryThis: [
+      'Click Bi Hopper 🌈 and drag the Native Bi₂O₃ Film slider from 0 nm (bare silvery metal) through 60–220 nm to watch Airy wave interference shift rainbow colors across the stepped hopper terraces!',
+      'Select Carbon (Z=6) and switch the Ice9 dropdown between Diamond (A4), Graphite (A9), and Amorphous Coal — watch density, bulk modulus, band gap, transparency, and 3D habit transform from first principles.',
+      'Click AlON Transp. Al to inspect optically isotropic cubic spinel transparent aluminum refracting the studio optical bench.'
+    ]
+  },
   'crystal:photon-shell': {
     title: '2D Maxwell–ADE-FDTD Optical Slab (Snell & Metal Color)',
     scale: '10⁻⁹ → 10⁻⁷ m (Optics)',
@@ -221,6 +237,20 @@ export const SIMULATION_DOCS = Object.freeze({
     tryThis: [
       'Click Pb Supercond in Quick Showcases and click Cryo T < T_c to watch Lead condense into frictionless cyan Cooper pairs (ρ = 0 Ω·m)!',
       'Click Si Semi and slide Temperature from 80 K up to 900 K to watch thermal e⁻/h⁺ carriers flood the conduction band.'
+    ]
+  },
+  'crystal:maxwell-3d': {
+    title: '3D Maxwell–Lorentz Cavity (Yee FDTD + Boris PIC)',
+    scale: '10⁻⁶ → 10⁻³ m (Electrodynamics)',
+    moduleKey: 'maxwell-fdtd-boris-pic@1',
+    whatYouSee:
+      'A 3D electromagnetic cavity solved on a staggered Yee grid with live E/B wavefields, conducting/dielectric/superconducting specimen voxels derived from the active bundle’s permittivity ε_r, conductivity σ, and permeability μ_r, plus relativistic Boris-pushed charged particles.',
+    gpuPhysics:
+      'Steps full 3D Maxwell curl equations ∂B/∂t = −∇×E and ε ∂E/∂t = ∇×H − σ E − J_src with leapfrog Yee FDTD and coupled Boris-push Lorentz trajectories on WebGPU, using ULG’s canonical Gate 1–2 electromagnetic closures.',
+    whyInUlg:
+      'Bridges atomic/solid dielectric & conductivity closures directly to 3D electromagnetic wave propagation, skin-depth reflection, eddy currents, and Meissner shielding.',
+    tryThis: [
+      'Switch between Dielectric, Metal, and Superconductor specimens or click Pulse Coil to launch a 3D electromagnetic wavepacket across the voxelized specimen.'
     ]
   },
   'md:equilibrium': {

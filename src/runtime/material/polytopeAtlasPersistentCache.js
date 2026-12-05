@@ -58,6 +58,7 @@ export function normalizePolytopeAtlasCacheDescriptor(descriptor = {}) {
   const relativeTolerance = Number(descriptor.relativeTolerance ?? 2e-2);
   const maxBisectDepth = Math.max(0, Math.trunc(Number(descriptor.maxBisectDepth ?? 3)));
   const materialIndex = Math.max(0, Math.trunc(Number(descriptor.materialIndex ?? 0)));
+  const activeIce9StructureId = descriptor.activeIce9StructureId ? String(descriptor.activeIce9StructureId) : null;
 
   const canonical = {
     schema: ULG_POLYTOPE_ATLAS_CACHE_SCHEMA,
@@ -70,7 +71,8 @@ export function normalizePolytopeAtlasCacheDescriptor(descriptor = {}) {
     degrees: [degT, degP],
     relativeTolerance,
     maxBisectDepth,
-    materialIndex
+    materialIndex,
+    ...(activeIce9StructureId ? { activeIce9StructureId } : {})
   };
   const digest = fnv1a64Hex(JSON.stringify(canonical));
   const cacheKey = `${sanitizeKeySegment(materialKey)}-${digest}`;
@@ -139,6 +141,15 @@ export function serializePolytopeAtlasEnvelope(descriptor, atlas) {
     relativeTolerance: norm.relativeTolerance,
     maxBisectDepth: norm.maxBisectDepth,
     materialIndex: norm.materialIndex,
+    activeIce9StructureId: atlas.activeIce9StructureId ?? norm.activeIce9StructureId ?? null,
+    ice9PolymorphBands: Array.isArray(atlas.ice9PolymorphBands)
+      ? atlas.ice9PolymorphBands.map((b) => ({
+          structureId: String(b.structureId || ''),
+          label: String(b.label || b.structureId || ''),
+          regime: String(b.regime || 'ambient'),
+          pressureBandPa: [Number(b.pressureBandPa?.[0] ?? 1e2), Number(b.pressureBandPa?.[1] ?? 1e10)]
+        }))
+      : [],
     polytopeCount: atlas.polytopes.length,
     polytopes: atlas.polytopes.map(serializePolytope),
     packedGpuAtlas: {
@@ -266,6 +277,35 @@ export function validateAndRehydrateCachedAtlas(rawEnvelope, expectedDescriptor,
   const registry = createMaterialPolytopeRegistry();
   registry.registerMaterialPolytopes(norm.materialKey, rehydratedPolytopes);
 
+  const expectedIce9Id = norm.activeIce9StructureId ?? null;
+  const cachedIce9Id = rawEnvelope.activeIce9StructureId != null ? String(rawEnvelope.activeIce9StructureId) : null;
+  if (cachedIce9Id !== expectedIce9Id) {
+    return { ok: false, reason: 'ice9-structure-mismatch' };
+  }
+  if (rawEnvelope.ice9PolymorphBands != null && !Array.isArray(rawEnvelope.ice9PolymorphBands)) {
+    return { ok: false, reason: 'invalid-ice9-bands-type' };
+  }
+  const rehydratedIce9Bands = [];
+  if (Array.isArray(rawEnvelope.ice9PolymorphBands)) {
+    for (let i = 0; i < rawEnvelope.ice9PolymorphBands.length; i += 1) {
+      const b = rawEnvelope.ice9PolymorphBands[i];
+      if (!b || typeof b !== 'object' || !b.structureId) {
+        return { ok: false, reason: `invalid-ice9-band:${i}` };
+      }
+      const p0 = Number(b.pressureBandPa?.[0]);
+      const p1 = Number(b.pressureBandPa?.[1]);
+      if (!Number.isFinite(p0) || !Number.isFinite(p1) || !(p0 > 0) || !(p1 >= p0)) {
+        return { ok: false, reason: `invalid-ice9-band-pressure:${i}` };
+      }
+      rehydratedIce9Bands.push(Object.freeze({
+        structureId: String(b.structureId),
+        label: String(b.label || b.structureId),
+        regime: String(b.regime || 'ambient'),
+        pressureBandPa: Object.freeze([p0, p1])
+      }));
+    }
+  }
+
   const atlas = Object.freeze({
     schema: rawEnvelope.atlasSchema || ULG_POLYTOPE_ATLAS_SCHEMA,
     builderSchema: norm.builderSchema,
@@ -274,6 +314,8 @@ export function validateAndRehydrateCachedAtlas(rawEnvelope, expectedDescriptor,
     accuracyTier: rawEnvelope.accuracyTier,
     closureHash: norm.closureHash,
     pressureRangePa: norm.pressureRangePa,
+    activeIce9StructureId: cachedIce9Id ?? expectedIce9Id,
+    ice9PolymorphBands: Object.freeze(rehydratedIce9Bands),
     polytopeCount: rehydratedPolytopes.length,
     polytopes: Object.freeze(rehydratedPolytopes),
     packedGpuAtlas: Object.freeze({

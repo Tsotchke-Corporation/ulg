@@ -22,6 +22,7 @@ import { solveAtomFullWebGpu } from '../electronicStructure/radialKohnShamWebGpu
 import { solveBulkCrystalWebGpu } from '../electronicStructure/periodicBulkDftWebGpu.js';
 import { deriveElectromagneticClosureWebGpu } from './electromagneticClosureWebGpu.js';
 import { deriveElementThermodynamicsWebGpu } from './elementMdClosureWebGpu.js';
+import { getSharedIce9RootNode } from './ice9CrystalCompendium.js';
 import {
   ULG_ACCURACY_TIERS,
   createMaterialPropertyBundle
@@ -91,7 +92,11 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
   functional = 'pbe',
   scalarRelativistic = true,
   spinOrbit = true,
-  returnOrbitalWavefunctions = false
+  returnOrbitalWavefunctions = false,
+  crystalStructureId = null,
+  ice9Structure = null,
+  oxideFilmThicknessNm = null,
+  closureRegistry = null
 } = {}) {
   const Z = Math.trunc(Number(atomicNumberZ));
   if (!(Z >= 1 && Z <= 118)) {
@@ -139,19 +144,29 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
     returnOrbitalWavefunctions
   });
 
-  // Stage P1.3a: GPU Periodic Plane-Wave Bulk Solid DFT + 3D Bloch Density (isotope mass propagated!)
+  // Stage P1.3a: GPU Periodic Plane-Wave Bulk Solid DFT + 3D Bloch Density (isotope mass + Ice9 crystal propagated!)
   const bulk = await solveBulkCrystalWebGpu(device, Z, atom, {
     densityGridN: blochGridN,
-    atomicMassU: nuclear.atomicMassU
+    atomicMassU: nuclear.atomicMassU,
+    crystalStructureId,
+    ice9Structure
   });
 
-  // Stage P1.3b: Electromagnetic, Magnetic, Electrical, Dielectric & Optical Closures
+  // Stage P1.3b: Electromagnetic, Magnetic, Electrical, Dielectric, Optical & Airy Thin-Film Closures
   const em = await deriveElectromagneticClosureWebGpu(device, {
     Z,
     atomResult: atom,
     bulkResult: bulk,
-    temperatureK
+    temperatureK,
+    oxideFilmThicknessNm
   });
+
+  // Optional Ice9 Root-Node ClosureRegistry registration (zero-overhead when registry omitted)
+  let ice9ClosureRef = null;
+  if (closureRegistry && bulk.ice9StructureId) {
+    ice9ClosureRef = await getSharedIce9RootNode()
+      .registerIce9ClosureArtifact(closureRegistry, bulk.ice9StructureId, symbol);
+  }
 
   // Stage P1.4: Quasi-Harmonic Phonons + Representative WebGPU MD Thermodynamics (isotope mass propagated!)
   const thermo = await deriveElementThermodynamicsWebGpu(device, {
@@ -250,6 +265,7 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
       opticalSrgb: em.opticalSrgb,
       refractiveIndex550Nm: em.refractiveIndex550Nm,
       reflectance550Nm: em.reflectance550Nm,
+      thinFilmOptics: em.thinFilmOptics ?? null,
       spectralWavelengthsNm: em.spectralWavelengthsNm,
       spectralReflectance: em.spectralReflectance,
       spectralNRe: em.spectralNRe,
@@ -259,6 +275,12 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
     mechanical: {
       bulkDftVersion: bulk.bulkDftVersion ?? 2,
       crystalStructure: bulk.crystalStructure,
+      ice9StructureId: bulk.ice9StructureId ?? null,
+      ice9StructureName: bulk.ice9StructureName ?? null,
+      bondingTopology: bulk.bondingTopology ?? null,
+      disorderCorrelationLengthA: bulk.disorderCorrelationLengthA ?? null,
+      opticallyIsotropic: Boolean(bulk.opticallyIsotropic ?? true),
+      habitKind: bulk.wulffHabit?.habitKind ?? null,
       spaceGroup: bulk.spaceGroup,
       coordinationNumber: bulk.coordinationNumber,
       latticeConstantA: bulk.latticeConstantA,
@@ -308,6 +330,7 @@ export async function deriveElementBundleWebGpu(device, atomicNumberZ, {
   return Object.freeze({
     bundle,
     g7Advisory,
+    ice9ClosureRef,
     visualData: Object.freeze({
       nuclear,
       atom,

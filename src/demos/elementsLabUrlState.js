@@ -6,8 +6,9 @@
 // into concise shareable query strings (and parses both modern `?el=Au&view=...`
 // links and legacy `?z=79&a=197&tab=atomic` links seamlessly).
 
-import { ELEMENT_SYMBOLS, symbolForZ } from '../runtime/electronicStructure/periodicTable.js';
+import { ELEMENT_SYMBOLS, symbolForZ, zForSymbol } from '../runtime/electronicStructure/periodicTable.js';
 import { mostStableMassNumberForZ } from '../runtime/nuclear/nuclearStructureGpu.js';
+import { resolveIce9MaterialInput } from '../runtime/material/ice9CrystalCompendium.js';
 
 export const VALID_TABS = Object.freeze([
   'nuclear', 'atomic', 'crystal', 'md', 'compound', 'polytope'
@@ -16,7 +17,7 @@ export const VALID_TABS = Object.freeze([
 export const TAB_VIEWS = Object.freeze({
   nuclear: Object.freeze(['tdse', 'fission', 'bateman']),
   atomic: Object.freeze(['cloud', 'volume']),
-  crystal: Object.freeze(['photon-shell', 'lattice', 'bloch', 'tdks-atom', 'spin-llg', 'transport']),
+  crystal: Object.freeze(['habit', 'photon-shell', 'maxwell-3d', 'lattice', 'bloch', 'tdks-atom', 'spin-llg', 'transport']),
   md: Object.freeze(['equilibrium', 'strain', 'acoustic', 'shear', 'thermal', 'surface']),
   compound: Object.freeze(['molecule', 'reaction-path', 'vibrations', 'reactive-md']),
   polytope: Object.freeze(['3d-surface', '2d-facets', 'residual-map'])
@@ -79,6 +80,10 @@ function sanitizeFormulaToken(raw) {
   const s = normalizeFormulaSubscripts(raw).trim();
   if (!s || s.length > 48) return null;
   if (!/^[A-Za-z0-9()[\]\s+\-.,]+$/.test(s)) return null;
+  const ice9Resolved = resolveIce9MaterialInput(s);
+  if (ice9Resolved?.isExpandedAlias && ice9Resolved.materialKey) {
+    return ice9Resolved.materialKey;
+  }
   return s.replace(/\s+/g, '');
 }
 
@@ -99,6 +104,10 @@ export function parseElementsLabUrlState(search = '') {
   const params = new URLSearchParams(String(search || '').replace(/^\?/, ''));
 
   const reactPair = parseReactantsParam(params.get('react'));
+  const rawCompoundParam = normalizeFormulaSubscripts(params.get('compound') || params.get('formula') || '').trim();
+  const compoundIce9 = (rawCompoundParam && rawCompoundParam.length <= 48 && /^[A-Za-z0-9()[\]\s+\-.,]+$/.test(rawCompoundParam))
+    ? resolveIce9MaterialInput(rawCompoundParam)
+    : null;
   const compoundRaw = sanitizeFormulaToken(params.get('compound') || params.get('formula'));
   const elRaw = params.get('el') || params.get('element') || params.get('z');
   const parsedZ = resolveAtomicNumberToken(elRaw);
@@ -109,18 +118,26 @@ export function parseElementsLabUrlState(search = '') {
   let A = null;
   let formula = null;
   let reactants = null;
+  let impliedCrystalId = null;
 
   if (reactPair) {
     specimenKind = 'reaction';
     reactants = reactPair;
   } else if (compoundRaw) {
     const bareElZ = !/\d/.test(compoundRaw) ? SYMBOL_TO_Z.get(compoundRaw.toLowerCase()) : null;
+    const aliasElZ = compoundIce9?.expandedFormula ? zForSymbol(compoundIce9.expandedFormula) : null;
     if (bareElZ != null) {
       specimenKind = 'element';
       Z = bareElZ;
+      impliedCrystalId = compoundIce9?.impliedStructureId || null;
+    } else if (aliasElZ != null && aliasElZ >= 1) {
+      specimenKind = 'element';
+      Z = aliasElZ;
+      impliedCrystalId = compoundIce9?.impliedStructureId || null;
     } else {
       specimenKind = 'compound';
       formula = compoundRaw;
+      impliedCrystalId = compoundIce9?.impliedStructureId || null;
     }
   } else {
     specimenKind = 'element';
@@ -212,6 +229,15 @@ export function parseElementsLabUrlState(search = '') {
   const mdGravity = gravRaw != null
     ? (gravRaw === '1' || gravRaw.toLowerCase() === 'true')
     : null;
+  const crystalRaw = String(params.get('crystal') || params.get('ice9') || '').trim();
+  const explicitCrystalId = (crystalRaw && crystalRaw.toLowerCase() !== 'auto' && /^[A-Za-z0-9_-]{2,40}$/.test(crystalRaw))
+    ? crystalRaw
+    : null;
+  const crystalStructureId = explicitCrystalId || (crystalRaw ? null : impliedCrystalId);
+  const filmRaw = params.get('filmNm');
+  const oxideFilmThicknessNm = filmRaw != null && filmRaw.trim() !== '' && Number.isFinite(Number(filmRaw))
+    ? Math.max(0, Math.min(360, Math.round(Number(filmRaw))))
+    : null;
 
   // Optional 3D camera framing (`cam=yaw,pitch,dist`)
   let camera = null;
@@ -254,6 +280,8 @@ export function parseElementsLabUrlState(search = '') {
     polytopeRegime,
     simSpeed,
     mdGravity,
+    crystalStructureId,
+    oxideFilmThicknessNm,
     camera
   });
 }
@@ -289,6 +317,8 @@ export function serializeElementsLabUrlState({
   polytopeRegime = 'lab',
   simSpeed = 1.0,
   mdGravity = false,
+  crystalStructureId = null,
+  oxideFilmThicknessNm = null,
   camera = null
 } = {}, { includeCamera = false } = {}) {
   const params = new URLSearchParams();
@@ -311,6 +341,12 @@ export function serializeElementsLabUrlState({
   const allowed = TAB_VIEWS[safeTab] || [];
   if (view && allowed.includes(view)) {
     params.set('view', view);
+  }
+  if (crystalStructureId && String(crystalStructureId).trim() && String(crystalStructureId).trim().toLowerCase() !== 'auto') {
+    params.set('crystal', String(crystalStructureId).trim());
+  }
+  if (oxideFilmThicknessNm != null && Number.isFinite(Number(oxideFilmThicknessNm)) && safeTab === 'crystal' && view === 'habit') {
+    params.set('filmNm', String(Math.max(0, Math.min(360, Math.round(Number(oxideFilmThicknessNm))))));
   }
 
   if (safeTab === 'nuclear') {
@@ -336,7 +372,7 @@ export function serializeElementsLabUrlState({
       if (photonModeMono) params.set('lam', String(Math.round(probeWavelengthNm || 440)));
     } else if (view === 'photon-shell') {
       if (photonModeMono) params.set('lam', String(Math.round(probeWavelengthNm || 440)));
-    } else if (view === 'spin-llg' || view === 'transport') {
+    } else if (view === 'spin-llg' || view === 'transport' || view === 'habit') {
       if (Number.isFinite(tempK) && Math.abs(tempK - 300) >= 1) {
         params.set('T', tempK < 20 ? Number(tempK).toFixed(1) : String(Math.round(tempK)));
       }
@@ -392,6 +428,8 @@ export function formatElementsLabPageTitle({
     cloud: '3D Dirac–KS Orbital',
     volume: 'Spin Volume',
     'photon-shell': '2D Maxwell Optical Slab',
+    'maxwell-3d': '3D Maxwell–Lorentz Cavity',
+    habit: '3D Crystal Polytope (Ice9)',
     lattice: '3D Crystal Cell',
     bloch: '3D Bloch Bands',
     'tdks-atom': '3D Maxwell–KS Atom',

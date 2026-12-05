@@ -1453,7 +1453,7 @@ export async function bootNuclearInfrastructureDemo() {
 
   // ---- Telemetry & Scope Updater for All 5 Facilities ----
 
-  function setKvRows(rows) {
+  function setKvRows(rows, tel = null) {
     if (!kvGridEl) return;
     const allRows = [...rows];
     if (simulateMachineMaterials) {
@@ -1469,6 +1469,22 @@ export async function bootNuclearInfrastructureDemo() {
           ['ULG Unified Shell', `${mt.statusLabel} · ${mt.elementCount.toLocaleString()} GPU elements`],
           ['Max Wall Temp / Hoop σ', `${Math.round(mt.maxElementTempK)} K · ${(mt.peakStressRatio * 100).toFixed(0)}% σ_y`]
         );
+      }
+    }
+    const tLive = tel || session.getTelemetry?.();
+    if (tLive) {
+      if (tLive.hasGpuTelemetry && Number(tLive.mpmActiveParticles) > 0) {
+        const mPts = Math.round(Number(tLive.mpmActiveParticles) || 0);
+        const mFrac = Math.round(Number(tLive.mpmFracturedCount) || 0);
+        const mMeltKg = Number(tLive.mpmMoltenMassKg) || 0;
+        const mTempK = Math.round(Number(tLive.mpmMaxTempK) || 0);
+        const meltLabel = mMeltKg >= 1000 ? `${(mMeltKg * 1e-3).toFixed(2)} t` : `${mMeltKg.toFixed(1)} kg`;
+        allRows.push([
+          'GPU MLS-MPM Solid/Melt',
+          `${mPts.toLocaleString()} pts · ${mFrac} frac · ${meltLabel} melt · ${mTempK} K`
+        ]);
+      } else {
+        allRows.push(['GPU MLS-MPM Solid/Melt', 'Pending GPU…']);
       }
     }
     kvGridEl.innerHTML = allRows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
@@ -1500,7 +1516,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['W Divertor (Z=74)', `${Math.round(tel.divertorTempK)} K / ${Math.round(tel.divertorMeltTempK)} K`],
         ['W Impurity f_W', `${(tel.tungstenImpurityFrac * 1e4).toFixed(2)}×10⁻⁴`],
         ['⁶Li Tritium TBR', tel.tritiumBreedingRatio > 0 ? `TBR = ${tel.tritiumBreedingRatio.toFixed(2)}` : 'Aneutronic']
-      ]);
+      ], tel);
       if (recordHistory) {
         lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
         if (lawsonTrail.length > 60) lawsonTrail.shift();
@@ -1526,7 +1542,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['Sudo Density n/n_S', `${tel.sudoFraction.toFixed(2)} (n_S=${tel.sudoLimit1e20.toFixed(2)}e20)`],
         ['GPU Confinement', `${(tel.confinementFrac * 100).toFixed(1)}% (Trap ${(tel.trappedHelicalFrac * 100).toFixed(1)}%)`],
         ['Island Divertor T', `${Math.round(tel.divertorTempK)} K (${tel.divertorHeatFluxMWm2.toFixed(1)} MW/m²)`]
-      ]);
+      ], tel);
       if (recordHistory) {
         lawsonTrail.push([tel.coreTempKev, tel.lawsonTriple]);
         if (lawsonTrail.length > 60) lawsonTrail.shift();
@@ -1563,7 +1579,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['Stored Beam Energy', `${tel.storedEnergyMJ.toFixed(1)} MJ · f_rev=${(tel.fRevHz / 1e3).toFixed(2)} kHz`],
         ['GPU Beam Survival', `${(tel.beamSurvivalFrac * 100).toFixed(1)}% (Turns ${tel.meanTurns.toFixed(1)})`],
         ['W Collimator Temp', `${Math.round(tel.collimatorTempK)} K / ${Math.round(tel.collimatorMeltTempK)} K`]
-      ]);
+      ], tel);
       if (recordHistory) {
         historyA.push(tel.beamSurvivalFrac * 100);
         historyB.push(Math.min(100, Math.log10(1 + tel.syncLossMeVPerTurn) * 28));
@@ -1605,12 +1621,12 @@ export async function bootNuclearInfrastructureDemo() {
         ['Reactivity ρ ($)', `${tel.reactivityDollars >= 0 ? '+' : ''}$${tel.reactivityDollars.toFixed(2)} (Void +$${tel.rhoVoidDollars.toFixed(2)})`],
         ['4 Rod Banks (ORM)', `RR ${Math.round((tel.rrRodIns ?? tel.rodInsertionFrac) * 100)}% · USP ${Math.round((tel.uspRodIns ?? 0) * 100)}% · AR ${Math.round((tel.arRodIns ?? 0) * 100)}% (${tel.ormRods}/211)`],
         ['AZ-5 Graphite Tip', `${tel.graphiteTippedRods ? '1986 Tip' : 'Safe B₄C'} · AZ5 ${Math.round((tel.az5RodIns ?? 0) * 100)}%${tel.rodsJammed ? ' JAM!' : ''}`],
-        ['Elena Shield (Newton)', capState],
+        ['Elena Shield (MLS-MPM)', capState],
         ['2-Loop MCPs & FVM', `L ${Math.round((tel.leftPumpFlowFrac ?? 1) * 100)}% · R ${Math.round((tel.rightPumpFlowFrac ?? 1) * 100)}% · ${(tel.fvmCellCount || tel.flowParticleCount || 2000).toLocaleString()} GPU cells`],
         ['Steam Drum / Hall Steam', `${tel.steamPressureMPa.toFixed(2)} MPa · ${(tel.hallSteamMassKg || 0).toFixed(1)} kg hall · ${(tel.voidFractionEffective * 100).toFixed(0)}% void`],
         ['Fuel / Graphite Temp', `${Math.round(tel.fuelTempK)} K / ${Math.round(tel.graphiteTempK)} K`],
-        ['Xe-135 / H₂ / Shell FSI', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.fracturedCount}/${tel.shellElementCount || 1240} rupt`]
-      ]);
+        ['Xe-135 / H₂ / Shell FSI', `${tel.xenonNorm.toFixed(2)}× Xe · ${tel.hydrogenKg.toFixed(0)} kg H₂ · ${tel.rupturedChannels || 0}/${tel.shellElementCount || 1240} rupt`]
+      ], tel);
       const skala = session.getSkalaSnapshot?.();
       if (skala) {
         drawRbmkSkalaCoreMapScope(scope1Canvas, skala, tel);
@@ -1643,7 +1659,7 @@ export async function bootNuclearInfrastructureDemo() {
         ['FVM Core/Dump/Solid', `Core ${(tel.coreSaltFraction * 100).toFixed(0)}% · Dump ${(tel.drainedFraction * 100).toFixed(0)}% · Solid ${(tel.frozenFraction * 100).toFixed(0)}%`],
         ['He-Sparged ¹³⁵Xe', `${tel.xenonNorm.toFixed(3)}× (Zero Xenon Pit!)`],
         ['²³²Th / ²³³Pa / ²³³U', `${Math.round(tel.th232InventoryKg)} / ${tel.pa233InventoryKg.toFixed(1)} / ${Math.round(tel.u233InventoryKg)} kg`]
-      ]);
+      ], tel);
       if (recordHistory) {
         historyA.push(tel.saltTempK);
         historyB.push(tel.thermalPowerMW);
@@ -2021,6 +2037,11 @@ export async function bootNuclearInfrastructureDemo() {
         });
       }
       return tel;
+    },
+    setPaused: (p) => {
+      paused = Boolean(p);
+      if (btnPause) btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
+      return paused;
     },
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {

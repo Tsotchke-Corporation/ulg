@@ -20,6 +20,7 @@ import {
   SNCF_242A1_UNIFIED_SPECS,
   createLocomotive242A1UnifiedAssembly
 } from '../unified/assemblies/locomotive242A1Assembly.js';
+import { ULG_MPM_CONTINUUM_OPERATOR_ID } from '../unified/operators/unifiedMlsMpmContinuumGpu.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
 import { UNIFIED_SOLID_NODE_BYTES, UNIFIED_SOLID_NODE_FLOATS } from '../unified/unifiedAbi.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
@@ -46,7 +47,7 @@ export const LOCO_MAT_IDS = UNIFIED_MAT_IDS;
 export const LOCOMOTIVE_LAW_ADAPTER = Object.freeze({
   id: 'locomotive-242a1-unified-law',
   spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
-  operators: Object.freeze(['unified-structural-shell-fsi', 'unified-compressible-multiphase-fvm']),
+  operators: Object.freeze(['unified-structural-shell-fsi', 'unified-compressible-multiphase-fvm', ULG_MPM_CONTINUUM_OPERATOR_ID]),
   scientificValidation: false
 });
 

@@ -19,7 +19,12 @@ import {
   compileUnifiedShellAssembly,
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
-import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
+import {
+  MPM_FLAGS,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
+import { UNIFIED_MAT_IDS, buildUnifiedMaterialClosureBank } from '../materialClosureBank.js';
 import {
   UNIFIED_TRACER_BYTES,
   UNIFIED_TRACER_FLOATS,
@@ -227,6 +232,49 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     tracerInit[o + 7] = 0.0;
   }
 
+  // 2b. Live GPU MLS-MPM Helical Tungsten Island-Divertor Target Baffles (body 0, W)
+  //     Following the EXACT twisted 3D stellarator cross-section (twist = 0.5 * Np * phi) strictly INSIDE
+  //     the vacuum vessel: lower helical backing layer pinned until melt_f >= 0.55, inner plasma-facing
+  //     armor layer free to heat, deform & melt at 3,695 K! + 256 spare slots for vessel spall!
+  const wBafflePts = [];
+  const nPhiBaffle = Math.max(36, Np * 10);
+  const arcStep = (2.0 * Math.PI * R0) / nPhiBaffle;
+  const baffleThick = Math.max(0.10, a0 * 0.11);
+  const baffleWidth = Math.max(0.22, a0 * 0.28);
+  const baffleVol = Math.max(1e-4, arcStep * baffleThick * baffleWidth);
+  const baffleVisR = Math.max(0.06, Math.min(0.20, Math.cbrt(baffleVol) * 0.56));
+  const wRow = buildUnifiedMaterialClosureBank().rows[UNIFIED_MAT_IDS.W];
+  for (let ip = 0; ip < nPhiBaffle; ip += 1) {
+    const phi = (ip / nPhiBaffle) * Math.PI * 2;
+    const twist = 0.5 * Np * phi;
+    const ct = Math.cos(twist), st = Math.sin(twist);
+    const cp = Math.cos(phi), sp = Math.sin(phi);
+    for (const [layerIdx, vFrac] of [[0, -1.00], [1, -0.88]]) {
+      const u = 0.0;
+      const v = a0 * kappa * vFrac;
+      const dr = u * ct - v * st;
+      const dy = u * st + v * ct;
+      const r = R0 + dr;
+      wBafflePts.push({
+        pos: [r * cp, dy, r * sp],
+        vel: [0, 0, 0],
+        vol0: baffleVol,
+        massKg: wRow.rho0 * baffleVol,
+        radiusVis: baffleVisR,
+        tempK: 680.0,
+        matId: 'W',
+        bodyId: 0,
+        flags: layerIdx === 0
+          ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+          : (MPM_FLAGS.EXT_HEAT_FLUX | MPM_FLAGS.HONOR_CUTAWAY)
+      });
+    }
+  }
+  const mpmPacked = packMpmBodies(wBafflePts, { spareCapacity: 256 });
+  // Expand MPM active domain cleanly beyond the 1.1*dx B-spline guard so ALL helical W baffles & ruptured vessel triangles stay unclamped across W7-X / HELIAS 5-B / LHD!
+  const mpmHalfR = halfR * 1.24;
+  const mpmHalfY = halfY * 1.18;
+
   const world = createSpatialWorldGpu(device, {
     label: 'stellarator-unified',
     gridDims: [nx, ny, nz],
@@ -235,9 +283,16 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     ambientTempK: 410.0,
     enableSolid: true,
     enableEm: true,
+    enableMpm: true,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
     emCellsInit: emInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [18, 12, 18],
+    mpmDomainMinM: [-mpmHalfR, -mpmHalfY, -mpmHalfR],
+    mpmDomainMaxM: [mpmHalfR, mpmHalfY, mpmHalfR],
     tracerCount
   });
   device.queue.writeBuffer(world.tracerBuf, 0, tracerInit);
@@ -245,6 +300,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
   const lawGraph = createUnifiedLawGraph(world, { label: 'stellarator-dag' });
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));
+  const divAreaM2 = Math.max(12.0, 2.4 * Np * a0 * R0 * 0.45);
   // Universal Taroni-Erba Bohm + Gyro-Bohm base cross-field diffusivity at 10 keV + neoclassical ripple (ZERO per-preset hacks!)
   const kappaPerpGeom = 1.65 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 4.2 / (a0 * bInitRefT * bInitRefT);
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
@@ -280,18 +336,37 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
     forceScaleQ: 1.0,
     substeps: 16
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [shellOp.id],
+    substeps: 10,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: -a0 * kappa * 1.35,
+    muFriction: 0.45,
+    velDragS1: 0.15,
+    ambientTempK: 410.0,
+    extHeatFluxWM2: (0.65 * params.auxHeatingMW * 1e6) / divAreaM2,
+    extHeatThickM: 0.025,
+    coolHWM2K: 11000.0,
+    coolSinkTempK: 450.0,
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(mhdOp);
   lawGraph.registerOperator(shellOp);
+  lawGraph.registerOperator(mpmOp);
 
-  let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry());
+  let disposed = false;
+  let lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), null, mpmOp.getTelemetry());
 
   function currentLiveFieldT(sc) {
     const scFac = iNom > 1 ? Math.abs(sc.currents[0]) / iNom : (params.quenchCoil0 ? 0.0 : 1.0);
     return params.toroidalFieldB0T * scFac;
   }
 
-  function buildTel(mTel, sTel, scOverride = null) {
-    const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback);
+  function buildTel(mTel, sTel, scOverride = null, mpmTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mpmTel?.hasReadback);
+    const hasGpu = Boolean(mTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const sc = scOverride || mTel.scCircuitState || scCircuit.getState();
     const bLive = currentLiveFieldT(sc);
     const pFusMW = mTel.hasReadback ? mTel.fusionPowerMW : 0;
@@ -325,7 +400,14 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       scQuenched: Boolean(params.quenchCoil0) || (sc.quenchFracs[0] || 0) > 0.05,
       scQuenchFrac: Math.max(sc.quenchFracs[0] || 0, params.quenchCoil0 ? 0.15 : 0),
       scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6,
-      disruptionFree: true
+      disruptionFree: true,
+      mpmActiveParticles: hasMpmTel ? mpmTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mpmTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mpmTel.moltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mpmTel.fracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mpmTel.maxTempK : 0,
+      mpmDivertorInitY: mpmPacked.body0InitComY,
+      mpmDivertorComY: hasMpmTel ? mpmTel.body0Com[1] : 0
     };
   }
 
@@ -392,9 +474,10 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
   let sampleInFlight = false;
   let lastSample = new Float32Array(0);
   async function readParticleSample(maxCount = 512) {
-    if (!world.tracerBuf || world.tracerCount <= 0) return new Float32Array(0);
+    if (disposed || !world.tracerBuf || world.tracerCount <= 0) return lastSample;
     if (sampleInFlight) return lastSample;
     sampleInFlight = true;
+    let buf = null;
     try {
       const count = Math.max(1, Math.min(world.tracerCount, Math.trunc(Number(maxCount) || 512)));
       const bytes = count * UNIFIED_TRACER_BYTES;
@@ -407,20 +490,30 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         });
         sampleStagingCap = bytes;
       }
+      buf = sampleStagingBuf;
+      if (disposed || !buf || buf.mapState !== 'unmapped') return lastSample;
       const enc = device.createCommandEncoder();
-      enc.copyBufferToBuffer(world.tracerBuf, 0, sampleStagingBuf, 0, bytes);
+      enc.copyBufferToBuffer(world.tracerBuf, 0, buf, 0, bytes);
       device.queue.submit([enc.finish()]);
-      await sampleStagingBuf.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(sampleStagingBuf.getMappedRange(0, bytes).slice(0));
-      sampleStagingBuf.unmap();
+      await buf.mapAsync(GPUMapMode.READ);
+      if (disposed) {
+        try { if (buf.mapState === 'mapped') buf.unmap(); } catch {}
+        return lastSample;
+      }
+      const out = new Float32Array(buf.getMappedRange(0, bytes).slice(0));
+      buf.unmap();
       lastSample = out;
       return out;
+    } catch {
+      try { if (buf && buf.mapState === 'mapped') buf.unmap(); } catch {}
+      return lastSample;
     } finally {
       sampleInFlight = false;
     }
   }
 
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
     const scPrev = scCircuit.getState();
     const bLivePrev = currentLiveFieldT(scPrev);
@@ -448,6 +541,11 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       // the remaining 65% of P_sep is channelled into the island divertor (P_wall + P_div === P_alpha + P_aux identically!).
       uniformHeatFluxWM2: Math.min(8.0e6, (pRadW + 0.35 * pSepW) / vesselAreaM2)
     });
+    mpmOp.setParams({
+      extHeatFluxWM2: Math.min(3.5e8, (0.65 * pSepW) / divAreaM2),
+      coolHWM2K: 11000.0,
+      coolSinkTempK: 450.0
+    });
 
     const dumpOpen = Boolean(params.quenchCoil0) || (scCircuit.quenchFracs[0] || 0) > 0.05;
     const cryoW = new Float64Array(nCoils).fill(params.cryoCoolPowerFrac * 12000.0);
@@ -455,7 +553,12 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       readTelemetry,
       operatorParams: { [mhdOp.id]: { circuitOpts: { dumpSwitchOpen: dumpOpen, cryoCoolingW: cryoW } } }
     });
-    lastTel = buildTel(res.telemetry[mhdOp.id] || mhdOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry());
+    lastTel = buildTel(
+      res.telemetry[mhdOp.id] || mhdOp.getTelemetry(),
+      res.telemetry[shellOp.id] || shellOp.getTelemetry(),
+      null,
+      res.telemetry[mpmOp.id] || mpmOp.getTelemetry()
+    );
     return lastTel;
   }
 
@@ -470,7 +573,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       params.quenchCoil0 = true;
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 14.0);
       scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     restoreCryo() {
       params.quenchCoil0 = false;
@@ -480,15 +583,20 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
         scCircuit.currents[k] = iNom;
         scCircuit.quenchFracs[k] = 0;
       }
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     setParams(patch = {}) {
-      Object.assign(params, patch);
-      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      if (!patch || typeof patch !== 'object') return;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) params[k] = v;
+      }
+      lastTel = buildTel(mhdOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       try { sampleStagingBuf?.destroy?.(); } catch {}
       sampleStagingBuf = null;
       lawGraph.dispose();

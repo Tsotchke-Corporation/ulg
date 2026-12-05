@@ -32,6 +32,12 @@ import {
   compileUnifiedShellAssembly,
   createUnifiedStructuralFsiOperator
 } from '../operators/unifiedStructuralFsiGpu.js';
+import {
+  MPM_FLAGS,
+  seedMpmBoxBody,
+  packMpmBodies,
+  createUnifiedMlsMpmContinuumOperator
+} from '../operators/unifiedMlsMpmContinuumGpu.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
 import {
   UNIFIED_BEAM_PARTICLE_BYTES,
@@ -96,7 +102,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     nPhi: 48, nPol: 16, matId: '316LN', role: 0, initTempK: 300.0, pinInnerEquator: true
   });
   const collimatorSpec = buildFlatPlateShellSpec({
-    center: [visualR, 0.0, 0.0], widthX: 0.55, widthZ: 0.85, thicknessM: 0.025,
+    center: [0.0, -0.35, -visualR], widthX: 0.85, widthZ: 0.55, thicknessM: 0.025,
     nx: 4, nz: 4, matId: 'W', role: 1, initTempK: 310.0, pinPerimeter: true
   });
   const shellCompiled = compileUnifiedShellAssembly(mergeShellSpecs([pipeCollarSpec, collimatorSpec]));
@@ -138,6 +144,39 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     sigmaDelta: spObj.sigmaDelta || 1.1e-4
   });
 
+  // 3b. Live GPU MLS-MPM Tungsten Primary Collimator Jaws at Point 7 (k=18 -> [0, 0, -visualR],
+  //     beam travels along +/-X, so inner/outer W jaws flank the beam radially along +/-Z!
+  //     Stays cool solid 310 K on nominal LHC/LEP; melts at 3,695 K & drips onto tunnel floor on quench!)
+  const collInnerJaw = seedMpmBoxBody({
+    minM: [-0.42, -0.28, -visualR - 0.42],
+    maxM: [0.42, 0.28, -visualR - 0.08],
+    spacingM: 0.14,
+    matId: 'W',
+    bodyId: 0,
+    tempK: 310.0,
+    flagsFn: (_x, _y, z) => (
+      z < (-visualR - 0.28)
+        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX)
+        : MPM_FLAGS.EXT_HEAT_FLUX
+    ),
+    radiusScale: 0.62
+  });
+  const collOuterJaw = seedMpmBoxBody({
+    minM: [-0.42, -0.28, -visualR + 0.08],
+    maxM: [0.42, 0.28, -visualR + 0.42],
+    spacingM: 0.14,
+    matId: 'W',
+    bodyId: 0,
+    tempK: 310.0,
+    flagsFn: (_x, _y, z) => (
+      z > (-visualR + 0.28)
+        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX)
+        : MPM_FLAGS.EXT_HEAT_FLUX
+    ),
+    radiusScale: 0.62
+  });
+  const mpmPacked = packMpmBodies([...collInnerJaw, ...collOuterJaw], { spareCapacity: 256 });
+
   const world = createSpatialWorldGpu(device, {
     label: `accel-${spObj.id}-unified`,
     gridDims: [4, 4, 4],
@@ -145,9 +184,16 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     domainMaxM: [7.5, 2.0, 7.5],
     enableSolid: true,
     enableBeam: true,
+    enableMpm: true,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
-    beamParticlesInit: beamInit
+    beamParticlesInit: beamInit,
+    mpmParticlesInit: mpmPacked.particlesInit,
+    mpmMetaInit: mpmPacked.metaInit,
+    mpmCapacity: mpmPacked.capacity,
+    mpmGridDims: [22, 12, 22],
+    mpmDomainMinM: [-8.0, -1.75, -8.0],
+    mpmDomainMaxM: [8.0, 1.95, 8.0]
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'accel-dag' });
@@ -178,10 +224,29 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     forceScaleQ: 1.0,
     substeps: 6
   });
+  const mpmOp = createUnifiedMlsMpmContinuumOperator(world, {
+    after: [shellOp.id],
+    substeps: 10,
+    massRefKg: mpmPacked.meanMassKg,
+    floorYM: -1.02, // Concrete LHC tunnel floor
+    muFriction: 0.48,
+    velDragS1: 0.18,
+    ambientTempK: 300.0,
+    extHeatFluxWM2: 0.0,
+    extHeatThickM: 0.025,
+    coolHWM2K: 1500.0,
+    coolSinkTempK: 310.0,
+    spawnRoleMask: 1, // Only role-0 collar ruptures spawn spare debris (role-1 W jaws are live MPM!)
+    body0InitProlate: mpmPacked.body0InitProlate,
+    body0ProlateXY: mpmPacked.body0ProlateXY,
+    body0ProlateZY: mpmPacked.body0ProlateZY
+  });
   lawGraph.registerOperator(accOp);
   lawGraph.registerOperator(shellOp);
+  lawGraph.registerOperator(mpmOp);
 
-  let lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+  let disposed = false;
+  let lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
 
   function computeLiveDipoleT(sc) {
     const bCmd = Math.max(0.0, Number(params.dipoleFieldT) || 0.0);
@@ -191,8 +256,9 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     return Math.min(bFromCurrent, bQuenchCap);
   }
 
-  function buildTel(aTel, sTel, sc) {
-    const hasGpu = Boolean(aTel.hasReadback && sTel.hasReadback);
+  function buildTel(aTel, sTel, sc, mTel = mpmOp.getTelemetry()) {
+    const hasMpmTel = Boolean(mTel?.hasReadback);
+    const hasGpu = Boolean(aTel.hasReadback && sTel.hasReadback && hasMpmTel);
     const bLive = computeLiveDipoleT(sc);
     return {
       schema: 'ulg.unified.accelerator.v1',
@@ -214,7 +280,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       luminosityCm2S: aTel.hasReadback ? aTel.luminosityCm2S : 0,
       stepCollimatorEnergyJ: aTel.hasReadback ? aTel.stepCollimatorEnergyJ : 0,
       collimatorEnergyJ: aTel.hasReadback ? aTel.collimatorEnergyJ : 0,
-      collimatorTempK: sTel.hasReadback ? sTel.role1MaxTempK : 0,
+      collimatorTempK: hasGpu ? Math.max(sTel.role1MaxTempK, hasMpmTel ? mTel.maxTempK : 0) : 0,
       collarVonMisesMPa: sTel.hasReadback ? sTel.role0MaxVonMisesMPa : 0,
       meanTurns: aTel.hasReadback ? aTel.meanTurns : 0,
       betatronTuneQ: aTel.betatronTuneQ ?? 0,
@@ -227,7 +293,12 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       eddyCurrentKA: (sc.currents[1] || 0) * 1e-3,
       scQuenched: (sc.quenchFracs[0] || 0) > 0.05 || params.dipoleQuenchFrac > 0.02,
       scQuenchFrac: Math.max(sc.quenchFracs[0] || 0, params.dipoleQuenchFrac),
-      scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6
+      scMagEnergyMJ: (sc.magEnergyJ || 0) * 1e-6,
+      mpmActiveParticles: hasMpmTel ? mTel.activeCount : 0,
+      mpmMoltenCount: hasMpmTel ? mTel.moltenCount : 0,
+      mpmMoltenMassKg: hasMpmTel ? mTel.moltenMassKg : 0,
+      mpmFracturedCount: hasMpmTel ? mTel.fracturedCount : 0,
+      mpmMaxTempK: hasMpmTel ? mTel.maxTempK : 0
     };
   }
 
@@ -242,7 +313,6 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     const mSteel = UNIFIED_MAT_IDS['316LN'];
     const mBlack = UNIFIED_MAT_IDS.Fe3O4;
     const mConc = UNIFIED_MAT_IDS.Concrete;
-    const mW = UNIFIED_MAT_IDS.W;
     const coilTempK = sc.temps[0] || 1.9;
     const collTempK = Math.max(310, lastTel.collimatorTempK || 310);
 
@@ -296,9 +366,10 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
         }
         push(cx, 0.72, cz, 0.20, 0.36, 0.20, mSteel, q, 300, 0, 2);
       } else if (k === 18) {
-        // Point 7: Tungsten Primary Collimator Station (heats visibly when beam scrapes!)
-        push(cx, 0, cz, 0.74, 0.74, 0.68, mSteel, q, Math.max(300, collTempK * 0.6), 0, 0, 1.0);
-        push(cx, 0, cz, 0.54, 0.54, 0.74, mW, q, collTempK, 0, 1);
+        // Point 7: Open top/bottom collimator mounting frame plates leaving both live GPU MLS-MPM W jaws unobstructed!
+        push(cx, 0.44, cz, 0.56, 0.08, 0.58, mSteel, q, Math.max(300, collTempK * 0.6), 0, 0);
+        push(cx, -0.44, cz, 0.56, 0.08, 0.58, mSteel, q, Math.max(300, collTempK * 0.6), 0, 0);
+        push(cx, -0.78, cz, 0.24, 0.34, 0.38, mConc, q, 295, 0, 0);
       } else if (k % 4 === 2) {
         // FODO Superconducting Quadrupole Magnet (Amber Goethite Enamel + Steel Flange Rings)
         push(cx, 0, cz, 0.56, 0.56, 0.55, mAmber, q, coilTempK, 0, 1);
@@ -320,9 +391,10 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
   let sampleInFlight = false;
   let lastSample = new Float32Array(0);
   async function readParticleSample(maxCount = 520) {
-    if (!world.beamBuf || world.beamParticleCount <= 0) return new Float32Array(0);
+    if (disposed || !world.beamBuf || world.beamParticleCount <= 0) return lastSample;
     if (sampleInFlight) return lastSample;
     sampleInFlight = true;
+    let buf = null;
     try {
       const count = Math.max(1, Math.min(world.beamParticleCount, Math.trunc(Number(maxCount) || 520)));
       const bytes = count * UNIFIED_BEAM_PARTICLE_BYTES;
@@ -335,20 +407,30 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
         });
         sampleStagingCap = bytes;
       }
+      buf = sampleStagingBuf;
+      if (disposed || !buf || buf.mapState !== 'unmapped') return lastSample;
       const enc = device.createCommandEncoder();
-      enc.copyBufferToBuffer(world.beamBuf, 0, sampleStagingBuf, 0, bytes);
+      enc.copyBufferToBuffer(world.beamBuf, 0, buf, 0, bytes);
       device.queue.submit([enc.finish()]);
-      await sampleStagingBuf.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(sampleStagingBuf.getMappedRange(0, bytes).slice(0));
-      sampleStagingBuf.unmap();
+      await buf.mapAsync(GPUMapMode.READ);
+      if (disposed) {
+        try { if (buf.mapState === 'mapped') buf.unmap(); } catch {}
+        return lastSample;
+      }
+      const out = new Float32Array(buf.getMappedRange(0, bytes).slice(0));
+      buf.unmap();
       lastSample = out;
       return out;
+    } catch {
+      try { if (buf && buf.mapState === 'mapped') buf.unmap(); } catch {}
+      return lastSample;
     } finally {
       sampleInFlight = false;
     }
   }
 
   async function step({ dtMacroS = 0.04, readTelemetry = false } = {}) {
+    if (disposed) return lastTel;
     const dt = Math.max(1e-4, Math.min(0.1, Number(dtMacroS) || 0.04));
     const cryoW = new Float64Array([params.cryoCoolPowerFrac * 6000.0, 0.0]);
     const sc = scCircuit.step(dt, {
@@ -382,9 +464,19 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       uniformPressurePa: (bLive * bLive) / (2 * 4e-7 * Math.PI),
       uniformHeatFluxWM2: scrapeHeatWM2
     });
+    mpmOp.setParams({
+      extHeatFluxWM2: scrapeHeatWM2,
+      coolHWM2K: 1500.0,
+      coolSinkTempK: 310.0
+    });
 
     const res = await lawGraph.executeStep(dt, { readTelemetry });
-    lastTel = buildTel(res.telemetry[accOp.id] || accOp.getTelemetry(), res.telemetry[shellOp.id] || shellOp.getTelemetry(), sc);
+    lastTel = buildTel(
+      res.telemetry[accOp.id] || accOp.getTelemetry(),
+      res.telemetry[shellOp.id] || shellOp.getTelemetry(),
+      sc,
+      res.telemetry[mpmOp.id] || mpmOp.getTelemetry()
+    );
     return lastTel;
   }
 
@@ -399,7 +491,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       params.dipoleQuenchFrac = Math.max(0.08, params.dipoleQuenchFrac);
       scCircuit.temps[0] = Math.max(scCircuit.temps[0], 14.0);
       scCircuit.quenchFracs[0] = Math.max(scCircuit.quenchFracs[0], 0.15);
-      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     triggerCoilQuench() {
       this.triggerMagnetQuench();
@@ -411,11 +503,12 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       scCircuit.currents[0] = 11850.0 * (Math.max(0.0, Number(params.dipoleFieldT) || 0.0) / 8.33);
       scCircuit.quenchFracs[0] = 0.0;
       scCircuit.currents[1] = 0.0;
-      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     setParams(patch = {}) {
+      if (!patch || typeof patch !== 'object') return;
       for (const [k, v] of Object.entries(patch)) {
-        if (k === 'bendingRadiusM' || k === 'dipoleFieldT' || k === 'species') continue;
+        if (v === undefined || k === 'bendingRadiusM' || k === 'dipoleFieldT' || k === 'species') continue;
         params[k] = v;
       }
       if (patch.bendingRadiusM !== undefined && Number.isFinite(patch.bendingRadiusM) && Number(patch.bendingRadiusM) > 10) {
@@ -431,11 +524,13 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
           scCircuit.currents[0] = 11850.0 * (params.dipoleFieldT / 8.33);
         }
       }
-      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState());
+      lastTel = buildTel(accOp.getTelemetry(), shellOp.getTelemetry(), scCircuit.getState(), mpmOp.getTelemetry());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       try { sampleStagingBuf?.destroy?.(); } catch {}
       sampleStagingBuf = null;
       lawGraph.dispose();

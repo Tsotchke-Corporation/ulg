@@ -32,6 +32,15 @@ export const UNIFIED_BEAM_PARTICLE_BYTES = 48; // 3 x vec4<f32>
 export const UNIFIED_TRACER_FLOATS = 8;
 export const UNIFIED_TRACER_BYTES = 32; // 2 x vec4<f32>
 
+export const UNIFIED_MPM_PARTICLE_FLOATS = 32;
+export const UNIFIED_MPM_PARTICLE_BYTES = 128; // 8 x vec4<f32>
+
+export const UNIFIED_MPM_META_U32S = 4;
+export const UNIFIED_MPM_META_BYTES = 16; // 1 x vec4<u32>
+
+export const UNIFIED_MPM_GRID_NODE_WORDS = 8;
+export const UNIFIED_MPM_GRID_NODE_BYTES = 32; // 8 x atomic<u32> (IEEE-754 f32 CAS words + u32 flags)
+
 // Shared WGSL struct definitions imported identically by all compute and render shaders
 export const UNIFIED_MAT_ROW_WGSL = /* wgsl */ `
 struct UnifiedMatRow {
@@ -112,6 +121,36 @@ export const UNIFIED_TRACER_ABI_WGSL = /* wgsl */ `
 struct UnifiedTracer {
   pos_t: vec4<f32>,  // xyz = position (m), w = temperature (K) or energy (keV)
   vel_k: vec4<f32>,  // xyz = velocity (m/s), w = species/kind tag
+};
+`;
+
+export const UNIFIED_MPM_ABI_WGSL = /* wgsl */ `
+struct UnifiedMpmParticle {
+  pos_m: vec4<f32>,  // xyz = world position (m), w = mass_kg (<= 0 means inactive spare slot)
+  vel_v0: vec4<f32>, // xyz = velocity (m/s), w = rest volume V0 (m^3)
+  f0_j: vec4<f32>,   // xyz = deformation gradient F col 0, w = det(F) = J
+  f1_ep: vec4<f32>,  // xyz = deformation gradient F col 1, w = equivalent plastic strain
+  f2_r: vec4<f32>,   // xyz = deformation gradient F col 2, w = visual sphere radius (m)
+  c0_mf: vec4<f32>,  // xyz = APIC C col 0 (1/s), w = Stefan melt fraction in [0, 1]
+  c1_dm: vec4<f32>,  // xyz = APIC C col 1 (1/s), w = continuum fracture damage in [0, 1]
+  c2_t: vec4<f32>,   // xyz = APIC C col 2 (1/s), w = temperature (K)
+};
+
+struct UnifiedMpmMeta {
+  mat_id: u32,          // index into UnifiedMatRow (Gate 1-2 derived bank)
+  body_id: u32,         // logical body ID (0=primary structural body, 1..3=assemblies, 4+=ruptured shell debris)
+  flags: u32,           // bit0=pinned, bit1=plenum_lift_receiver, bit2=fission_heated, bit3=ext_heat_flux_receiver, bit4=honor_cutaway
+  source_elem_idx: u32, // 0xffffffffu for pre-seeded continuum bodies, else source UnifiedShellElem index
+};
+`;
+
+// Compute-only header struct containing atomic counters (kept separate from graphics WGSL stages!)
+export const UNIFIED_MPM_HEADER_WGSL = /* wgsl */ `
+struct UnifiedMpmHeader {
+  active_count: atomic<u32>,
+  capacity: u32,
+  spawned_count: atomic<u32>,
+  pad: u32,
 };
 `;
 

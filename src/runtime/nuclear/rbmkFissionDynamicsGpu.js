@@ -14,6 +14,7 @@ import {
   ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID
 } from '../unified/operators/multigroupNeutronicsGpu.js';
 import { createRbmk1000UnifiedAssembly } from '../unified/assemblies/rbmk1000Assembly.js';
+import { ULG_MPM_CONTINUUM_OPERATOR_ID } from '../unified/operators/unifiedMlsMpmContinuumGpu.js';
 import {
   buildUnifiedMaterialClosureBank,
   deriveGate1FissionQMeV
@@ -33,7 +34,8 @@ export const RBMK_LAW_ADAPTER = Object.freeze({
   operators: Object.freeze([
     ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
     'unified-structural-shell-fsi',
-    'unified-compressible-multiphase-fvm'
+    'unified-compressible-multiphase-fvm',
+    ULG_MPM_CONTINUUM_OPERATOR_ID
   ]),
   scientificValidation: false
 });
@@ -74,7 +76,9 @@ export function evaluateRbmkReactivity({
 }
 
 export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
-  const initFlow = options.coolantFlowFrac ?? options.coolantPumpFlowFrac ?? 1.0;
+  const initFlow = options.coolantFlowFrac ?? options.coolantPumpFlowFrac ?? options.pumpFlowFrac ?? 1.0;
+  const scramDesignInit = options.scramDesign
+    ?? (options.graphiteTippedRods === false ? 'post-1986-baz' : '1986-graphite-tip');
   const assembly = createRbmk1000UnifiedAssembly(device, {
     controlRodInsertionFrac: options.rodInsertionFrac ?? options.controlRodInsertionFrac ?? 0.64,
     uspInsertionFrac: options.uspInsertionFrac ?? options.uspRodIns ?? 0.25,
@@ -83,14 +87,14 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
     rightPumpFlowFrac: options.rightPumpFlowFrac ?? initFlow,
     condenserTempK: options.condenserTempK ?? 310.0,
     autoRegulatorEnabled: options.autoRegulatorEnabled === true,
-    scramDesign: options.graphiteTippedRods === false ? 'post-1986-baz' : '1986-graphite-tip',
+    scramDesign: scramDesignInit,
     batemanTimeScale: options.batemanTimeScale ?? 1.0,
     initialPowerMW: options.initialPowerMW ?? 3200.0,
     initialVoidFrac: options.initialVoidFrac ?? 0.14,
     xenonLoadFrac: options.xenonLoadFrac ?? options.initialXenonNorm ?? 0.55
   });
 
-  let graphiteTippedRods = options.graphiteTippedRods !== false;
+  let graphiteTippedRods = scramDesignInit === '1986-graphite-tip';
   let az5Triggered = false;
   let rodsJammed = false;
 
@@ -141,7 +145,15 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       graphiteTempK: hasGpu ? (t.coreTempK + 180.0 * Math.min(3.0, t.thermalPowerMW / 3200.0)) : 0,
       xenonNorm: hasGpu ? Math.min(3.0, t.xenonConcM3 / 1e19) : 0,
       hydrogenKg: t.hydrogenMassKg || 0,
-      fracturedCount: t.rupturedElemCount ?? 0
+      fracturedCount: (t.rupturedElemCount ?? 0) + (t.mpmFracturedCount ?? 0),
+      mpmActiveParticles: t.mpmActiveParticles ?? 0,
+      mpmMoltenCount: t.mpmMoltenCount ?? 0,
+      mpmMoltenMassKg: t.mpmMoltenMassKg ?? 0,
+      mpmCoriumMassKg: t.mpmCoriumMassKg ?? 0,
+      mpmFracturedCount: t.mpmFracturedCount ?? 0,
+      mpmGantryFracturedCount: t.mpmGantryFracturedCount ?? 0,
+      mpmCollarFracturedCount: t.mpmCollarFracturedCount ?? 0,
+      mpmMaxTempK: t.mpmMaxTempK ?? 0
     };
   };
 
@@ -172,11 +184,17 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
       return lastMapped;
     },
     setRuntimeParams(patch = {}) {
-      if (patch.graphiteTippedRods !== undefined) graphiteTippedRods = Boolean(patch.graphiteTippedRods);
+      if (!patch || typeof patch !== 'object') return;
+      if (patch.graphiteTippedRods !== undefined) {
+        graphiteTippedRods = Boolean(patch.graphiteTippedRods);
+      } else if (patch.scramDesign !== undefined) {
+        graphiteTippedRods = patch.scramDesign === '1986-graphite-tip';
+      }
       const mapped = { ...patch };
       if (Number.isFinite(patch.rodInsertionFrac)) mapped.controlRodInsertionFrac = patch.rodInsertionFrac;
       if (Number.isFinite(patch.uspRodIns)) mapped.uspInsertionFrac = patch.uspRodIns;
       if (Number.isFinite(patch.coolantPumpFlowFrac)) mapped.coolantFlowFrac = patch.coolantPumpFlowFrac;
+      else if (Number.isFinite(patch.pumpFlowFrac)) mapped.coolantFlowFrac = patch.pumpFlowFrac;
       mapped.scramDesign = graphiteTippedRods ? '1986-graphite-tip' : 'post-1986-baz';
       assembly.setParams(mapped);
       lastMapped = mapTelemetry(assembly.getTelemetry());

@@ -451,7 +451,10 @@ export async function bootLocomotiveDemo() {
         ['Firebox / Kylchap', `${Math.round(tel.fireboxTempK)} K · Draft ${(tel.kylchapDraftNorm * 100).toFixed(0)}% · ${tel.steamFlowKgS.toFixed(2)} kg/s`],
         ['Water / Tender Coal', `Boiler ${Math.round(tel.boilerWaterLevelFrac * 100)}% · ${(tel.tenderCoalKg * 1e-3).toFixed(2)} t C · ${(tel.tenderWaterKg * 1e-3).toFixed(1)} m³`],
         ['Cu Crown / Fe Barrel', `Cu ${Math.round(tel.gpuMaxCopperFireboxK)} K · Fe ${Math.round(tel.gpuMaxSteelBoilerK)} K (${Math.round(tel.gpuPeakHoopStressNorm * 100)}% σ_y)`],
-        ['Kirchhoff-Love Shell', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}× · ${(tel.materialElementCount || 0).toLocaleString()} el`]
+        ['Kirchhoff-Love Shell', `σ_θ ${(tel.boilerFeaAvgHoopMPa ?? 0).toFixed(1)} MPa · σ_vM ${(tel.boilerFeaMaxVonMisesMPa ?? 0).toFixed(1)} MPa · ΔR ${(tel.boilerFeaRadialExpansionMm ?? 0).toFixed(2)} mm · SF ${(tel.boilerFeaSafetyFactor ?? 99).toFixed(1)}× · ${(tel.materialElementCount || 0).toLocaleString()} el`],
+        ['GPU MLS-MPM Cu Crown', tel.hasGpuTelemetry
+          ? `${(tel.mpmActiveParticles || 0).toLocaleString()} pts · ${tel.mpmFracturedCount || 0} frac · ${(tel.mpmMoltenMassKg || 0).toFixed(1)} kg melt · ${Math.round(tel.mpmMaxTempK || 0)} K`
+          : 'Pending GPU…']
       ];
       kvGridEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
     }
@@ -704,6 +707,11 @@ export async function bootLocomotiveDemo() {
       const out = stepPromise.then(runOnce, runOnce);
       stepPromise = out.catch(() => {});
       return out;
+    },
+    setPaused: (p) => {
+      paused = Boolean(p);
+      if (btnPause) btnPause.textContent = paused ? '▶ Play' : '⏸ Pause';
+      return paused;
     },
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {

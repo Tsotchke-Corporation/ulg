@@ -51,7 +51,24 @@ function stripInterfaceFrontExtension(source) {
     [/\n    var fraction = max\(fractions\[target_phase - 1u\], 0\.0\);[\s\S]*?aggregate\.temperature_mass = aggregate\.temperature_mass \+ component_temperature \* component_mass;\n/, ORIGINAL_PHASE_AGGREGATE_COMPONENT],
     [/  let retained_vapor_condensate = retained_vapor_condensate_fraction\([\s\S]*?\n  \);\n/, ''],
     [/  out_thermo\[target_index \* 3u \+ 1u\] = select\([\s\S]*?retained_vapor_condensate > params\.fraction_activation_epsilon\n  \);/, '  out_thermo[target_index * 3u + 1u] = one_hot(target_phase);'],
-    [/  for \(var phase_id = 1u; phase_id <= 4u; phase_id = phase_id \+ 1u\) \{\n    let source = phase_lane_index\(lineage_index, phase_id\);\n    if \(skin_front_conversion[\s\S]*?\n    \}\n  \}\n/, '']
+    [/  for \(var phase_id = 1u; phase_id <= 4u; phase_id = phase_id \+ 1u\) \{\n    let source = phase_lane_index\(lineage_index, phase_id\);\n    if \(skin_front_conversion[\s\S]*?\n    \}\n  \}\n/, ''],
+    // Paired (J, V0) preservation for continuing phase carriers (prevents
+    // multiplicative V0/J ratcheting against Tier-1 Polytope Atlas & A3 thermal expansion).
+    [/    \/\/ Preserve the paired \(J, V0\) state for continuing carriers[\s\S]*?    let preserved_volume_ratio_j = max\(old4\.z, params\.mass_epsilon\);\n    let raw_preserved_rest_volume =[\s\S]*?    out_mechanics\[target_index \* 8u \+ 4u\] = vec4<f32>\(\n      old4\.xy,\n      preserved_volume_ratio_j,\n      preserved_rest_volume\n    \);/, `    // V0 still retracks to the target's rest volume: V0 follows mass, J carries
+    // strain, and current volume is their product.
+    let template_row0 = out_mechanics[target_index * 8u];
+    let template_row1 = out_mechanics[target_index * 8u + 1u];
+    let template_row2 = out_mechanics[target_index * 8u + 2u];
+    let old4 = out_mechanics[target_index * 8u + 4u];
+    let preserved_volume_ratio_j = max(old4.z, params.mass_epsilon);
+    out_mechanics[target_index * 8u] = template_row0;
+    out_mechanics[target_index * 8u + 1u] = template_row1;
+    out_mechanics[target_index * 8u + 2u] = template_row2;
+    out_mechanics[target_index * 8u + 4u] = vec4<f32>(
+      old4.xy,
+      preserved_volume_ratio_j,
+      rest_volume
+    );`]
   ];
   let stripped = source;
   for (const [pattern, replacement] of steps) {

@@ -425,12 +425,14 @@ export function createWorkerOwnedNativeSurfaceMaterial({
     }
     if (!targets || targets.width !== width || targets.height !== height) {
       if (targets) retire([targets.color, targets.backDepth, targets.opaqueDepth]);
+      const backDepth = own(device.createTexture({ label: 'ulg-worker-native-back-depth',
+        size: [width, height], format: 'depth32float', usage: TEXTURE_RENDER_BINDING }));
       targets = {
         width, height,
         color: own(device.createTexture({ label: 'ulg-worker-native-scene-copy',
           size: [width, height], format, usage: TEXTURE_BINDING_COPY_DST })),
-        backDepth: own(device.createTexture({ label: 'ulg-worker-native-back-depth',
-          size: [width, height], format: 'depth32float', usage: TEXTURE_RENDER_BINDING })),
+        backDepth,
+        backDepthView: backDepth.createView(),
         opaqueDepth: own(device.createTexture({ label: 'ulg-worker-native-opaque-depth',
           size: [width, height], format: depthFormat, usage: TEXTURE_BINDING_COPY_DST }))
       };
@@ -467,7 +469,7 @@ export function createWorkerOwnedNativeSurfaceMaterial({
       { binding: 1, resource: sampler },
       { binding: 2, resource: environment.createView() },
       { binding: 3, resource: environmentSampler },
-      { binding: 4, resource: targets.backDepth.createView() },
+      { binding: 4, resource: targets.backDepthView },
       { binding: 5, resource: targets.opaqueDepth.createView() }
       ] });
       entry.opticsBindGroupNoOpaqueDepth = device.createBindGroup({ layout: opticsLayout, entries: [
@@ -475,7 +477,7 @@ export function createWorkerOwnedNativeSurfaceMaterial({
       { binding: 1, resource: sampler },
       { binding: 2, resource: environment.createView() },
       { binding: 3, resource: environmentSampler },
-      { binding: 4, resource: targets.backDepth.createView() },
+      { binding: 4, resource: targets.backDepthView },
       { binding: 5, resource: dummyOpaqueDepth.createView() }
       ] });
       entry.opaqueOpticsBindGroup = device.createBindGroup({ layout: opticsLayout, entries: [
@@ -619,7 +621,7 @@ export function createWorkerOwnedNativeSurfaceMaterial({
         [targets.width, targets.height]);
       return true;
     },
-    backDepthView() { return targets.backDepth.createView(); },
+    backDepthView() { return targets.backDepthView; },
     dispose() {
       if (disposed) return;
       disposed = true;

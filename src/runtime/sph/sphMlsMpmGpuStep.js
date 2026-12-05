@@ -13,7 +13,9 @@ import {
   ensureSchroederDeformableSolidSurfaceFamilyForUpload,
   ensureSchroederSolidRigidFamilyForUpload,
   runSchroederDeformableSolidSurfaceLaneStep,
-  runSchroederSolidRigidLaneStep
+  runSchroederSolidRigidLaneStep,
+  schroederDeformableSolidSurfaceFamilyForUpload,
+  schroederSolidRigidFamilyForUpload
 } from './schroederSolidRigidLane.js';
 import {
   detectMixedSolidLiquidContinuumState,
@@ -33100,6 +33102,14 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
     args.p2gStageRunner ? 'custom-p2g-stage-runner' : null,
     args.gridUpdateStageRunner ? 'custom-grid-update-stage-runner' : null,
     args.g2pStageRunner ? 'custom-g2p-stage-runner' : null,
+    (Array.isArray(sphParticleState?.rigidBodies?.bodies) && sphParticleState.rigidBodies.bodies.length > 0)
+      || Boolean(schroederSolidRigidFamilyForUpload(sphParticleUpload))
+      ? 'rigid-solid-bodies-require-per-step-lane'
+      : null,
+    (Array.isArray(sphParticleState?.deformableSolidSurfaces?.surfaces) && sphParticleState.deformableSolidSurfaces.surfaces.length > 0)
+      || Boolean(schroederDeformableSolidSurfaceFamilyForUpload(sphParticleUpload))
+      ? 'deformable-solid-surfaces-require-per-step-lane'
+      : null,
     canonicalSpatialIntent ? 'canonical-spatial-single-step-executor-required' : null
   ];
   const phaseCarrierFamily = exactPhaseCarrierFamilyDescriptors({

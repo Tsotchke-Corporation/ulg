@@ -55,11 +55,23 @@ import {
   mlsMpmGpuParticleUploadMatchesDevice,
   sphGpuParticleStateHasGasCandidateIndication,
   sphGpuParticleUploadAdvertisesDispersedMediumOptics,
+  sphGpuParticleUploadExactEnergyRows,
   sphGpuParticleUploadMatchesDevice,
   sphParticleStateRequiresExplicitIdentity,
   uploadMlsMpmGpuParticleBuffers,
   uploadSphGpuParticleBuffers
 } from '../runtime/sph/sphGpuBuffers.js';
+import {
+  clearSphNuclearCherenkovState,
+  createSphCherenkovVolumetricRenderer,
+  encodeSphNuclearDecayAndCherenkovTick,
+  latestSphNuclearCherenkovState,
+  nuclearCherenkovDescriptorSignature,
+  seedSphNuclearCherenkovSources
+} from '../runtime/sph/sphNuclearCherenkovGpu.js';
+import {
+  schroederSolidRigidFamilyForUpload
+} from '../runtime/sph/schroederSolidRigidLane.js';
 import { exportSphExactParticleMassColdInput } from '../runtime/sph/sphExactMassParticleSeed.js';
 import {
   SCHROEDER_SPATIAL_MECHANICAL_CLEANUP_PASS_BUDGET_MAX,
@@ -289,7 +301,8 @@ import {
   releaseSubmittedWorkCleanupQueueOrdered,
   sealQueueOrderedFinalConsumerCapability,
   submitQueueOrderedWork,
-  submitQueueOrderedFinalConsumerWork
+  submitQueueOrderedFinalConsumerWork,
+  unwrapWebGpuCacheDevice
 } from '../runtime/webgpuComputeLayout.js';
 import {
   resolveSphThermalEnvironmentAuthority,
@@ -3362,6 +3375,131 @@ export function createSphPhaseScene(container, {
     SCHROEDER_REACTION_ACTIVATION_POLICY_SHADOW;
   let currentSurfaceTensionLawAdmission = null;
   let currentNuclearCherenkovSources = null;
+  let sphNativeNuclearSeedResetPending = false;
+  const sphNativeNuclearDevices = new Set();
+  let sphNativeCherenkovVolumetricRenderer = null;
+  let sphNativeCherenkovVolumetricRendererDevice = null;
+  let sphNativeCherenkovVolumetricRendererKey = null;
+
+  function disposeSphNativeCherenkovVolumetricRenderer() {
+    const rendererToDispose = sphNativeCherenkovVolumetricRenderer;
+    sphNativeCherenkovVolumetricRenderer = null;
+    sphNativeCherenkovVolumetricRendererDevice = null;
+    sphNativeCherenkovVolumetricRendererKey = null;
+    try {
+      rendererToDispose?.dispose?.();
+    } catch {
+      // Ignore teardown errors on lost/poisoned devices.
+    }
+  }
+
+  function ensureSphNativeCherenkovVolumetricRenderer(activeDevice, colorFormat, depthFormat) {
+    if (!activeDevice || !colorFormat || !depthFormat) return null;
+    const unwrappedDevice = unwrapWebGpuCacheDevice(activeDevice);
+    const key = `${colorFormat}:${depthFormat}`;
+    if (
+      sphNativeCherenkovVolumetricRenderer
+      && sphNativeCherenkovVolumetricRendererDevice === unwrappedDevice
+      && sphNativeCherenkovVolumetricRendererKey === key
+    ) {
+      return sphNativeCherenkovVolumetricRenderer;
+    }
+    disposeSphNativeCherenkovVolumetricRenderer();
+    const created = createSphCherenkovVolumetricRenderer(unwrappedDevice, {
+      colorFormat,
+      depthFormat
+    });
+    sphNativeCherenkovVolumetricRenderer = created;
+    sphNativeCherenkovVolumetricRendererDevice = unwrappedDevice;
+    sphNativeCherenkovVolumetricRendererKey = key;
+    return created;
+  }
+
+  function clearAllPageNativeNuclearDevices() {
+    for (const trackedDevice of sphNativeNuclearDevices) {
+      try {
+        clearSphNuclearCherenkovState(trackedDevice);
+      } catch {
+        // Ignore teardown-race clear errors on lost devices.
+      }
+    }
+    sphNativeNuclearDevices.clear();
+  }
+
+  function tickPageNativeNuclearCherenkovForExecution(activeDevice, executionResult, totalDtS) {
+    const sphUpload =
+      executionResult?.nextParticleUploads?.sphParticleUpload
+      ?? executionResult?.finalStep?.nextParticleUploads?.sphParticleUpload
+      ?? executionResult?.sphParticleUpload
+      ?? null;
+    const resolvedDevice = sphUpload?.device || activeDevice;
+    if (!resolvedDevice) return null;
+    const unwrappedDevice = unwrapWebGpuCacheDevice(resolvedDevice);
+    const hasSources = Boolean(
+      currentNuclearCherenkovSources
+      && Array.isArray(currentNuclearCherenkovSources.sources)
+      && currentNuclearCherenkovSources.sources.length > 0
+    );
+    if (!hasSources) {
+      if (latestSphNuclearCherenkovState(unwrappedDevice)?.activeSourceCount > 0) {
+        clearSphNuclearCherenkovState(unwrappedDevice);
+      }
+      sphNativeNuclearDevices.delete(unwrappedDevice);
+      sphNativeNuclearSeedResetPending = false;
+      return null;
+    }
+    if (
+      !sphUpload?.stateBuffer
+      || !sphUpload?.identityBuffer
+      || !(Number(sphUpload.particleCount) > 0)
+      || !sphGpuParticleUploadMatchesDevice(sphUpload, resolvedDevice)
+    ) {
+      return null;
+    }
+    try {
+      sphNativeNuclearDevices.add(unwrappedDevice);
+      // Rely strictly on the rigid family bound to THIS upload (never fall back to
+      // a stale cross-preset global family that hasn't been GC-finalized yet).
+      const activeRigidFamily = schroederSolidRigidFamilyForUpload(sphUpload) ?? null;
+      const wantSig = nuclearCherenkovDescriptorSignature(currentNuclearCherenkovSources);
+      const existingState = latestSphNuclearCherenkovState(unwrappedDevice);
+      if (
+        sphNativeNuclearSeedResetPending
+        || !(existingState?.activeSourceCount > 0)
+        || (wantSig && existingState?.descriptorSignature !== wantSig)
+      ) {
+        seedSphNuclearCherenkovSources(unwrappedDevice, {
+          nuclearDescriptor: currentNuclearCherenkovSources
+        });
+        sphNativeNuclearSeedResetPending = false;
+      }
+      const exactEnergyRec = sphGpuParticleUploadExactEnergyRows(sphUpload);
+      const nuclearEncoder = unwrappedDevice.createCommandEncoder({
+        label: 'ulg-page-native-nuclear-decay-and-cherenkov-step-tick'
+      });
+      const nuclearStatus = encodeSphNuclearDecayAndCherenkovTick(
+        unwrappedDevice,
+        nuclearEncoder,
+        {
+          stateBuffer: sphUpload.stateBuffer,
+          identityBuffer: sphUpload.identityBuffer,
+          exactEnergyBuffer: exactEnergyRec?.energyBuffer ?? null,
+          rigidFamily: activeRigidFamily,
+          particleCount: sphUpload.particleCount,
+          dtS: Math.max(0, Number(totalDtS) || 0),
+          nuclearDescriptor: currentNuclearCherenkovSources
+        }
+      );
+      if (nuclearStatus) {
+        unwrappedDevice.queue.submit([nuclearEncoder.finish()]);
+        scene.userData.sphNuclearCherenkovStatus = nuclearStatus;
+        globalThis.__ulgNuclearCherenkovStatus = nuclearStatus;
+      }
+      return nuclearStatus;
+    } catch {
+      return latestSphNuclearCherenkovState(unwrappedDevice)?.lastSnapshot ?? null;
+    }
+  }
   let sphResidentMaterialInterfaceState = null;
   let sphResidentRenderState = null;
   let sphResidentPressureInterfaceState = null;
@@ -5130,6 +5268,7 @@ export function createSphPhaseScene(container, {
           bindGroup,
           cameraBuffer,
           surfaceInputBuffer: nativeDrawInput.buffer,
+          packedNormalBuffer: nativeDrawInput.normalBuffer || null,
           surfaceGenerationId: execution.compactPositionRowsSurfaceGenerationId ?? null,
           temperatureBuffer: nativeDrawInput.temperatureBuffer || null,
           temperatureBufferByteLength: nativeDrawInput.temperatureBufferByteLength || 0,
@@ -9124,6 +9263,24 @@ export function createSphPhaseScene(container, {
       renderBridge.offscreenValidationReadbackBuffer = null;
       renderBridge.renderRowsBuffer = null;
       renderBridge.renderRowsBufferOwned = false;
+      const releasedBridgeDevice = renderBridge.device
+        ? unwrapWebGpuCacheDevice(renderBridge.device)
+        : null;
+      const activeBridgeStillUsesCherenkovDevice = Boolean(
+        sphResidentSurfaceDrawRenderBridge
+        && sphResidentSurfaceDrawRenderBridge !== renderBridge
+        && sphResidentSurfaceDrawRenderBridge.device
+        && unwrapWebGpuCacheDevice(sphResidentSurfaceDrawRenderBridge.device)
+          === sphNativeCherenkovVolumetricRendererDevice
+      );
+      if (
+        releasedBridgeDevice
+        && sphNativeCherenkovVolumetricRendererDevice
+        && releasedBridgeDevice === sphNativeCherenkovVolumetricRendererDevice
+        && !activeBridgeStillUsesCherenkovDevice
+      ) {
+        disposeSphNativeCherenkovVolumetricRenderer();
+      }
       renderBridge.device = null;
       renderBridge.status = status;
       renderBridge.lastRenderStatus = status;
@@ -20173,6 +20330,8 @@ fn main(
           : (refractionTargetsRequired
               ? 'native-refractive-backface-depth-required-unavailable'
               : 'native-refractive-backface-depth-not-required');
+        let stagedCherenkovRendererUsed = null;
+        let stagedCherenkovSourcesBufferUsed = null;
         if ((
           refractiveDraws.length > 0
           || additionalRefractiveDraws.length > 0
@@ -20202,6 +20361,107 @@ fn main(
           for (const additionalDraw of additionalRefractiveDraws) {
             refractivePass.setBindGroup(0, additionalDraw.bindGroup);
             refractivePass.drawIndirect(additionalDraw.drawIndirectRowsBuffer, 0);
+          }
+          if (
+            refractionBackfaceView
+            && depthView
+            && bridge.device
+            && bridge.format
+            && bridge.opticalGpuBuffers?.recordsBuffer
+          ) {
+            const hasPageNativeNuclearSources = Boolean(
+              currentNuclearCherenkovSources
+              && Array.isArray(currentNuclearCherenkovSources.sources)
+              && currentNuclearCherenkovSources.sources.length > 0
+            );
+            const nuclearStagingIsolated = Boolean(stageOnly || deferStageSubmitUntilValidation);
+            const unwrappedBridgeDevice = unwrapWebGpuCacheDevice(bridge.device);
+            if (!hasPageNativeNuclearSources) {
+              if (!nuclearStagingIsolated && latestSphNuclearCherenkovState(unwrappedBridgeDevice)?.activeSourceCount > 0) {
+                clearSphNuclearCherenkovState(unwrappedBridgeDevice);
+                sphNativeNuclearDevices.delete(unwrappedBridgeDevice);
+              }
+            } else {
+              let nuclearState = latestSphNuclearCherenkovState(unwrappedBridgeDevice);
+              const wantNuclearSig = nuclearCherenkovDescriptorSignature(
+                currentNuclearCherenkovSources
+              );
+              const needsSeed = Boolean(
+                sphNativeNuclearSeedResetPending
+                || !(nuclearState?.activeSourceCount > 0)
+                || (wantNuclearSig && nuclearState?.descriptorSignature !== wantNuclearSig)
+              );
+              if (needsSeed && !nuclearStagingIsolated) {
+                sphNativeNuclearDevices.add(unwrappedBridgeDevice);
+                seedSphNuclearCherenkovSources(unwrappedBridgeDevice, {
+                  nuclearDescriptor: currentNuclearCherenkovSources
+                });
+                sphNativeNuclearSeedResetPending = false;
+                nuclearState = latestSphNuclearCherenkovState(unwrappedBridgeDevice);
+              }
+              const wantRendererKey = `${bridge.format}:${SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT}`;
+              const preExistingMatchingRenderer = Boolean(
+                sphNativeCherenkovVolumetricRenderer
+                && sphNativeCherenkovVolumetricRendererDevice === unwrappedBridgeDevice
+                && sphNativeCherenkovVolumetricRendererKey === wantRendererKey
+              );
+              // During transactional staging (stageOnly / deferStageSubmitUntilValidation), never
+              // mutate live nuclear state, allocate/dispose renderers, or render stale pre-reset
+              // centroids; only reuse an already-pre-existing matching renderer with ephemeral bg1.
+              const nuclearStateReady = Boolean(
+                nuclearState?.activeSourceCount > 0
+                && nuclearState.cherenkovSourcesBuffer
+                && (!nuclearStagingIsolated || (!needsSeed && preExistingMatchingRenderer))
+              );
+              if (nuclearStateReady) {
+                const chRenderer = nuclearStagingIsolated
+                  ? sphNativeCherenkovVolumetricRenderer
+                  : ensureSphNativeCherenkovVolumetricRenderer(
+                      unwrappedBridgeDevice,
+                      bridge.format,
+                      SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT
+                    );
+                if (chRenderer) {
+                  let drewCherenkov = false;
+                  if (drawState.surfaceInputLayout === 'webgpu-marching-cubes-compact-position-rows') {
+                    for (const draw of refractiveDraws) {
+                      if (chRenderer.draw(refractivePass, {
+                        compactPositionRowsBuffer: drawState.surfaceInputBuffer,
+                        compactNormalRowsBuffer: drawState.packedNormalBuffer || null,
+                        drawIndirectRowsBuffer: drawState.drawIndirectRowsBuffer,
+                        drawIndirectOffsetBytes: draw.indirectOffsetBytes,
+                        cameraUniformBuffer: bridge.cameraBuffer,
+                        opticalRecordsBuffer: bridge.opticalGpuBuffers.recordsBuffer,
+                        backDepthView: refractionBackfaceView,
+                        cherenkovSourcesBuffer: nuclearState.cherenkovSourcesBuffer,
+                        cacheBg1: !nuclearStagingIsolated
+                      })) {
+                        drewCherenkov = true;
+                      }
+                    }
+                  }
+                  for (const additionalDraw of additionalRefractiveDraws) {
+                    if (chRenderer.draw(refractivePass, {
+                      compactPositionRowsBuffer: additionalDraw.surfaceInputBuffer,
+                      compactNormalRowsBuffer: additionalDraw.packedNormalBuffer || null,
+                      drawIndirectRowsBuffer: additionalDraw.drawIndirectRowsBuffer,
+                      drawIndirectOffsetBytes: 0,
+                      cameraUniformBuffer: additionalDraw.cameraBuffer,
+                      opticalRecordsBuffer: bridge.opticalGpuBuffers.recordsBuffer,
+                      backDepthView: refractionBackfaceView,
+                      cherenkovSourcesBuffer: nuclearState.cherenkovSourcesBuffer,
+                      cacheBg1: !nuclearStagingIsolated
+                    })) {
+                      drewCherenkov = true;
+                    }
+                  }
+                  if (drewCherenkov) {
+                    stagedCherenkovRendererUsed = chRenderer;
+                    stagedCherenkovSourcesBufferUsed = nuclearState.cherenkovSourcesBuffer;
+                  }
+                }
+              }
+            }
           }
           refractivePass.end();
         }
@@ -20352,6 +20612,7 @@ fn main(
               bindGroup: draw?.bindGroup ?? null,
               cameraBuffer: draw?.cameraBuffer ?? null,
               surfaceInputBuffer: draw?.surfaceInputBuffer ?? null,
+              packedNormalBuffer: draw?.packedNormalBuffer ?? null,
               temperatureBuffer: draw?.temperatureBuffer ?? null,
               drawIndirectRowsBuffer:
                 draw?.drawIndirectRowsBuffer ?? null,
@@ -20397,6 +20658,10 @@ fn main(
             backgroundImageUniformBuffer:
               bridge.backgroundImageRenderer?.uniformBuffer ?? null,
             environmentTexture: bridge.envMapTexture,
+            opticalRecordsBuffer: bridge.opticalGpuBuffers?.recordsBuffer ?? null,
+            packedNormalBuffer: drawState.packedNormalBuffer ?? null,
+            cherenkovVolumetricRenderer: stagedCherenkovRendererUsed,
+            cherenkovSourcesBuffer: stagedCherenkovSourcesBufferUsed,
             schroederProxyPlan: candidateSchroederProxyPlan,
             schroederProxyExecutor,
             schroederProxyDrawCommands:
@@ -20561,6 +20826,14 @@ fn main(
               backgroundImageUniformBuffer:
                 bridge.backgroundImageRenderer?.uniformBuffer ?? null,
               environmentTexture: bridge.envMapTexture,
+              opticalRecordsBuffer: bridge.opticalGpuBuffers?.recordsBuffer ?? null,
+              packedNormalBuffer: drawState.packedNormalBuffer ?? null,
+              cherenkovVolumetricRenderer: stagedCherenkovRendererUsed
+                ? sphNativeCherenkovVolumetricRenderer
+                : null,
+              cherenkovSourcesBuffer: stagedCherenkovSourcesBufferUsed && bridge.device
+                ? (latestSphNuclearCherenkovState(unwrapWebGpuCacheDevice(bridge.device))?.cherenkovSourcesBuffer ?? null)
+                : null,
               schroederProxyPlan:
                 bridge.nativeSurfaceCandidateSchroederProxyPlan,
               schroederProxyExecutor:
@@ -20592,6 +20865,7 @@ fn main(
                   || draw?.bindGroup !== entry.bindGroup
                   || draw?.cameraBuffer !== entry.cameraBuffer
                   || draw?.surfaceInputBuffer !== entry.surfaceInputBuffer
+                  || draw?.packedNormalBuffer !== entry.packedNormalBuffer
                   || draw?.temperatureBuffer !== entry.temperatureBuffer
                   || draw?.drawIndirectRowsBuffer
                     !== entry.drawIndirectRowsBuffer
@@ -23097,6 +23371,11 @@ fn main(
             ?? null
         });
         publishMlsMpmResidentStepArtifacts(execution, signature);
+        tickPageNativeNuclearCherenkovForExecution(
+          device || resolvedDeviceResult?.device || null,
+          execution,
+          Math.max(0, Number(effectiveDt) || 0)
+        );
         return execution;
       } finally {
         pressureForceRowsBorrow?.release('released-after-mls-mpm-resident-step-cleanup');
@@ -27690,6 +27969,14 @@ fn main(
                 readbackMode: requestedReadbackMode
               }).currentResultQueueOrderedCleanupEligible
         });
+        if (!workerLaneRouteExecution) {
+          tickPageNativeNuclearCherenkovForExecution(
+            device || resolvedDeviceResult?.device || null,
+            execution,
+            Math.max(0, Number(effectiveDt) || 0)
+              * Math.max(0, Number(execution?.completedStepCount) || 0)
+          );
+        }
         residentStepsMarkStage('artifactPublishMs', artifactPublishStartedAtMs);
         markResidentStepsProgress('resident-steps-published', {
           backend: execution?.backend ?? null,
@@ -29572,6 +29859,11 @@ fn main(
       nuclearCherenkovSources && Array.isArray(nuclearCherenkovSources.sources) && nuclearCherenkovSources.sources.length > 0
         ? nuclearCherenkovSources
         : null;
+    sphNativeNuclearSeedResetPending = true;
+    if (!currentNuclearCherenkovSources && sphNativeNuclearDevices.size > 0) {
+      clearAllPageNativeNuclearDevices();
+      sphNativeNuclearSeedResetPending = false;
+    }
     scene.userData.sphNuclearCherenkovStatus = nuclearCherenkovSnapshot ?? null;
     globalThis.__ulgNuclearCherenkovStatus = nuclearCherenkovSnapshot ?? null;
     const collectiveOpticalInputs = measure(
@@ -38627,6 +38919,9 @@ fn main(
     }
     workerOffscreenPresentationBridge?.dispose?.();
     workerOffscreenPresentationBridge = null;
+    disposeSphNativeCherenkovVolumetricRenderer();
+    clearAllPageNativeNuclearDevices();
+    sphNativeNuclearSeedResetPending = false;
     currentNuclearCherenkovSources = null;
     scene.userData.sphNuclearCherenkovStatus = null;
     globalThis.__ulgNuclearCherenkovStatus = null;

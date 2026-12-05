@@ -352,10 +352,10 @@ export function buildStagedConfigFromCustomTemplate(templateId) {
         id: 'moderator-water',
         domainId: 1,
         material: 'h2o',
-        sizeM: [0.8, 0.8, 0.8],
+        sizeM: [1.2, 0.8, 1.2],
         centerM: [0, 0.4, 0],
         temperatureK: 293.15,
-        particlesPerEdge: [4, 4, 4],
+        particlesPerEdge: [6, 4, 6],
         velocityMPerS: [0, 0, 0]
       },
       {
@@ -363,11 +363,11 @@ export function buildStagedConfigFromCustomTemplate(templateId) {
         domainId: 2,
         material: 'Co',
         isotope: 'Co-60',
-        sizeM: [0.4, 0.4, 0.4],
-        centerM: [0, 1.12, 0],
+        sizeM: [0.36, 0.36, 0.36],
+        centerM: [0, 1.0, 0],
         temperatureK: 293.15,
         particlesPerEdge: [3, 3, 3],
-        velocityMPerS: [0, 0, 0]
+        velocityMPerS: [0, -1.6, 0]
       }
     ];
     return base;

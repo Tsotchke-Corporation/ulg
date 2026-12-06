@@ -2274,46 +2274,46 @@ fn update_predictor_state(base: u32, node: vec3<f32>, predictor_dt: f32) {
   let speed2 = dot(velocity, velocity);
   if (speed2 > vmax * vmax) { velocity = velocity * (vmax / sqrt(speed2)); }
   let epsilon = max(1.0e-7, abs(params.coarse_spacing_m) * 1.0e-6);
-  if (node.x <= params.coarse_spacing_m + epsilon) {
+  if (node.x < params.coarse_spacing_m - epsilon) {
     velocity.x = wall_correct(
       velocity.x,
       mass,
-      node.x - params.coarse_spacing_m + epsilon,
+      max(0.0, node.x),
       predictor_dt
     );
   }
-  if (node.x >= params.box_x - params.coarse_spacing_m - epsilon) {
+  if (node.x > params.box_x - params.coarse_spacing_m + epsilon) {
     velocity.x = -wall_correct(
       -velocity.x,
       mass,
-      params.box_x - params.coarse_spacing_m - node.x + epsilon,
+      max(0.0, params.box_x - node.x),
       predictor_dt
     );
   }
   if (node.y < params.coarse_spacing_m - epsilon) {
-    velocity.y = wall_correct(velocity.y, mass, node.y, predictor_dt);
+    velocity.y = wall_correct(velocity.y, mass, max(0.0, node.y), predictor_dt);
   }
-  if (node.y >= params.box_y - params.coarse_spacing_m - epsilon) {
+  if (node.y > params.box_y - params.coarse_spacing_m + epsilon) {
     velocity.y = -wall_correct(
       -velocity.y,
       mass,
-      params.box_y - params.coarse_spacing_m - node.y + epsilon,
+      max(0.0, params.box_y - node.y),
       predictor_dt
     );
   }
-  if (node.z <= params.coarse_spacing_m + epsilon) {
+  if (node.z < params.coarse_spacing_m - epsilon) {
     velocity.z = wall_correct(
       velocity.z,
       mass,
-      node.z - params.coarse_spacing_m + epsilon,
+      max(0.0, node.z),
       predictor_dt
     );
   }
-  if (node.z >= params.box_z - params.coarse_spacing_m - epsilon) {
+  if (node.z > params.box_z - params.coarse_spacing_m + epsilon) {
     velocity.z = -wall_correct(
       -velocity.z,
       mass,
-      params.box_z - params.coarse_spacing_m - node.z + epsilon,
+      max(0.0, params.box_z - node.z),
       predictor_dt
     );
   }

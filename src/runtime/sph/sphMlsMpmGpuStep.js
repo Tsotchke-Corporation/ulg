@@ -3118,6 +3118,9 @@ async function runFusedNoFullMlsMpmMechanicsWebGpu({
     mlsMpmParticleState.particleCount * (mlsMpmParticleState.mechanicsStrideBytes
       ?? MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS * Float32Array.BYTES_PER_ELEMENT)
   );
+  const implicitPressureOptions = normalizeSphImplicitPressureOptions(
+    mlsMpmParticleState?.implicitPressure
+  );
   const schroederActiveNodeFilter = createFusedSchroederActiveNodeBinding({
     device,
     schroederSpatialEpochGeneration,
@@ -3126,7 +3129,7 @@ async function runFusedNoFullMlsMpmMechanicsWebGpu({
     selectedLevel: schroederSelectedLevel,
     particleStateBuffer: sphParticleUpload.stateBuffer,
     particleIdentityBuffer: sphParticleUpload.identityBuffer,
-    consumeCompactMechanicsView,
+    consumeCompactMechanicsView: implicitPressureOptions ? false : consumeCompactMechanicsView,
     labelPrefix: 'ulg-mls-mpm-fused'
   });
   const canonicalSpatialAuthority = schroederActiveNodeFilter.enabled === true;
@@ -4201,6 +4204,24 @@ async function runFusedNoFullMlsMpmMechanicsWebGpu({
       );
     }
     if (!mechanicsFieldProductionPass) gridUpdatePass.end();
+    if (implicitPressureOptions && !mechanicsFieldProductionPass && !compactMechanicsViewEnabled) {
+      const tap = (globalThis.__ulgImplicitPressure ??= { sequences: 0, steps: 0, options: null });
+      tap.options = implicitPressureOptions;
+      encodeSphImplicitPressureSolve(device, encoder, {
+        options: implicitPressureOptions,
+        stateBuffer: sphParticleUpload.stateBuffer,
+        thermoBuffer: sphParticleUpload.thermoBuffer,
+        mechanicsBuffer: mlsMpmParticleUpload.mechanicsBuffer,
+        gridBuffer: updatedGridBuffer,
+        gridSpec,
+        particleCount,
+        dt: dtSeconds,
+        internalPressureScale: finiteNumber(internalPressureScale, 1),
+        cflFactor: finiteNumber(cflFactor, DEFAULT_CFL_FACTOR),
+        scheduleId: `mls-mpm-single:${tap.steps}`
+      });
+      tap.steps += 1;
+    }
     if (mechanicsFieldViewEnabled) {
       const contactPass = mechanicsFieldProductionPass;
       contactPass.setPipeline(mechanicsFieldContactPipelineInfo.pipeline);

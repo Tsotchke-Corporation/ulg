@@ -352,10 +352,10 @@ export function buildStagedConfigFromCustomTemplate(templateId) {
         id: 'moderator-water',
         domainId: 1,
         material: 'h2o',
-        sizeM: [1.2, 0.8, 1.2],
-        centerM: [0, 0.4, 0],
+        sizeM: [1.6, 0.96, 1.6],
+        centerM: [0, 0.48, 0],
         temperatureK: 293.15,
-        particlesPerEdge: [6, 4, 6],
+        particlesPerEdge: [10, 6, 10],
         velocityMPerS: [0, 0, 0]
       },
       {
@@ -364,12 +364,21 @@ export function buildStagedConfigFromCustomTemplate(templateId) {
         material: 'Co',
         isotope: 'Co-60',
         sizeM: [0.36, 0.36, 0.36],
-        centerM: [0, 1.0, 0],
+        centerM: [0, 1.24, 0],
         temperatureK: 293.15,
         particlesPerEdge: [3, 3, 3],
-        velocityMPerS: [0, -1.6, 0]
+        velocityMPerS: [0, -2.2, 0]
       }
     ];
+    base.presetRuntimeOverlay = {
+      ...base.presetRuntimeOverlay,
+      sdt: '0.001',
+      cfl: '0.6',
+      cflSafety: '0.4',
+      avAlpha: '0',
+      submitBurstSteps: '8',
+      residentStepsPerSchedule: '64'
+    };
     return base;
   }
   return base;

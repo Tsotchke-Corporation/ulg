@@ -31,7 +31,7 @@
         height: 100%;
         height: 100dvh;
         overflow: hidden;
-        background: var(--exo-bg);
+        background: #020305;
         color: var(--exo-text);
         font-family: var(--exo-mono);
         user-select: none;
@@ -39,9 +39,25 @@
         overscroll-behavior: none;
       }
 
+      /* Unified full-desktop CRT screen container (curves topbar, wallpaper, icons, windows, iframes & scanlines together) */
+      #exo-crt-screen {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        background: var(--exo-bg);
+        transform-origin: center center;
+      }
+      #exo-crt-svg-defs {
+        position: fixed;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+
       /* Real ExoWebTUI animated TUI cell-canvas wallpaper layer */
       #exotui-canvas-root {
-        position: fixed;
+        position: absolute;
         inset: var(--exo-bar-h) 0 0 0;
         z-index: 1;
         overflow: hidden;
@@ -55,7 +71,7 @@
 
       /* Top ExoWebTUI Taskbar / Shelf */
       #exo-topbar {
-        position: fixed;
+        position: absolute;
         top: 0;
         left: 0;
         right: 0;
@@ -164,7 +180,7 @@
 
       /* Desktop Empty-State Quick Launcher Icons (visible behind/when all windows minimized) */
       #exo-desktop-icons {
-        position: fixed;
+        position: absolute;
         top: calc(var(--exo-bar-h) + 14px);
         left: 14px;
         z-index: 5;
@@ -203,7 +219,7 @@
 
       /* Multi-Window Layer */
       #exo-windows-layer {
-        position: fixed;
+        position: absolute;
         top: var(--exo-bar-h);
         left: 0;
         right: 0;
@@ -459,7 +475,7 @@
 
       /* Unified full-desktop Shader Stack overlay (scanlines, CRT vignette/bezel, phosphor, VHS/degauss FX) */
       #exo-shader-overlay {
-        position: fixed;
+        position: absolute;
         inset: 0;
         z-index: 2600;
         pointer-events: none;
@@ -508,7 +524,7 @@
 
       /* Floating Start Menu (box-drawing ExoWebTUI aesthetic over all windows) */
       #exo-start-menu {
-        position: fixed;
+        position: absolute;
         top: calc(var(--exo-bar-h) + 4px);
         left: 6px;
         z-index: 2200;
@@ -628,7 +644,7 @@
           display: none;
         }
         #exo-mobile-dock {
-          position: fixed;
+          position: absolute;
           left: 0;
           right: 0;
           bottom: 0;
@@ -675,35 +691,51 @@
           border-right: 0;
         }
       }
+      /* Desktop renders its own unified curved CRT scanline/vignette layer inside #exo-crt-screen */
+      html[data-ulg-lab="desktop"]::after {
+        display: none;
+      }
     </style>
   </head>
   <body>
-    <header id="exo-topbar" role="toolbar" aria-label="ExoWebTUI Taskbar">
-      <button id="exo-start-btn" class="exo-bar-btn primary" type="button" aria-haspopup="menu" aria-expanded="false">⏻ ULG</button>
-      <span id="exo-mobile-active-title" style="display:none;">ULG // EXOWEB TUI</span>
-      <div id="exo-tab-strip" role="tablist" aria-label="Open Lab Windows"></div>
-      <div class="exo-bar-tools">
-        <button id="exo-tile-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Tile all open lab windows side-by-side">⊞ TILE</button>
-        <button id="exo-cascade-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Cascade floating lab windows">❐ FLOAT</button>
-        <button id="exo-crt-btn" class="exo-bar-btn" type="button" title="Toggle Trinitron CRT / Shader Stack">FX</button>
-        <button id="exo-degauss-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Fire Trinitron Degauss Coil">⚡ DEGAUSS</button>
-        <button id="exo-cap-btn" class="exo-bar-btn exo-desktop-only" type="button" title="PeerCompute Hardware &amp; WebGPU Capabilities">⚡ GPU:…</button>
-        <button id="exo-console-btn" class="exo-bar-btn" type="button" title="Themes, Shaders, Wallpapers &amp; Window Manager">⚙</button>
-        <span id="exo-clock" aria-hidden="true">--:--</span>
-      </div>
-    </header>
+    <svg id="exo-crt-svg-defs" width="0" height="0" aria-hidden="true">
+      <defs>
+        <filter id="exo-crt-barrel-filter" x="0" y="0" width="1280" height="800" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+          <feImage id="exo-crt-disp-image" x="0" y="0" width="1280" height="800" preserveAspectRatio="none" result="dispMap" />
+          <feDisplacementMap id="exo-crt-disp-map" in="SourceGraphic" in2="dispMap" scale="0" xChannelSelector="R" yChannelSelector="G" result="warped" />
+          <feComposite in="warped" in2="dispMap" operator="in" />
+        </filter>
+      </defs>
+    </svg>
 
-    <div id="exotui-canvas-root" aria-hidden="true"></div>
+    <div id="exo-crt-screen">
+      <header id="exo-topbar" role="toolbar" aria-label="ExoWebTUI Taskbar">
+        <button id="exo-start-btn" class="exo-bar-btn primary" type="button" aria-haspopup="menu" aria-expanded="false">⏻ ULG</button>
+        <span id="exo-mobile-active-title" style="display:none;">ULG // EXOWEB TUI</span>
+        <div id="exo-tab-strip" role="tablist" aria-label="Open Lab Windows"></div>
+        <div class="exo-bar-tools">
+          <button id="exo-tile-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Tile all open lab windows side-by-side">⊞ TILE</button>
+          <button id="exo-cascade-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Cascade floating lab windows">❐ FLOAT</button>
+          <button id="exo-crt-btn" class="exo-bar-btn" type="button" title="Toggle Trinitron CRT / Shader Stack">FX</button>
+          <button id="exo-degauss-btn" class="exo-bar-btn exo-desktop-only" type="button" title="Fire Trinitron Degauss Coil">⚡ DEGAUSS</button>
+          <button id="exo-cap-btn" class="exo-bar-btn exo-desktop-only" type="button" title="PeerCompute Hardware &amp; WebGPU Capabilities">⚡ GPU:…</button>
+          <button id="exo-console-btn" class="exo-bar-btn" type="button" title="Themes, Shaders, Wallpapers &amp; Window Manager">⚙</button>
+          <span id="exo-clock" aria-hidden="true">--:--</span>
+        </div>
+      </header>
 
-    <div id="exo-desktop-icons" aria-label="ULG Lab Desktop Shortcuts"></div>
+      <div id="exotui-canvas-root" aria-hidden="true"></div>
 
-    <main id="exo-windows-layer" aria-label="ExoWebTUI Workspace"></main>
+      <div id="exo-desktop-icons" aria-label="ULG Lab Desktop Shortcuts"></div>
 
-    <nav id="exo-mobile-dock" aria-label="Mobile Lab Switcher"></nav>
+      <main id="exo-windows-layer" aria-label="ExoWebTUI Workspace"></main>
 
-    <aside id="exo-start-menu" role="menu" aria-label="ULG ExoWebTUI Start Menu"></aside>
+      <nav id="exo-mobile-dock" aria-label="Mobile Lab Switcher"></nav>
 
-    <div id="exo-shader-overlay" aria-hidden="true"></div>
+      <aside id="exo-start-menu" role="menu" aria-label="ULG ExoWebTUI Start Menu"></aside>
+
+      <div id="exo-shader-overlay" aria-hidden="true"></div>
+    </div>
 
     <script type="module" src="/src/demos/ulgExoWebTuiDesktop.js"></script>
   </body>

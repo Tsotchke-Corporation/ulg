@@ -1767,40 +1767,40 @@ export function updateMlsMpmGridCpu({
           dampTangential: true
         });
       }
-      if (nodePosition[0] <= gridSpacingM + boundaryEpsilonM && velocity[0] < 0) applyWallBarrierNormal({
+      if (nodePosition[0] < gridSpacingM - boundaryEpsilonM && velocity[0] < 0) applyWallBarrierNormal({
         velocity,
         axis: 0,
         normalSign: 1,
         nodeMassKg: mass,
-        gapM: Math.max(0, nodePosition[0] - gridSpacingM + boundaryEpsilonM)
+        gapM: Math.max(0, nodePosition[0])
       });
-      if (nodePosition[0] >= dims[0] - gridSpacingM - boundaryEpsilonM && velocity[0] > 0) applyWallBarrierNormal({
+      if (nodePosition[0] > dims[0] - gridSpacingM + boundaryEpsilonM && velocity[0] > 0) applyWallBarrierNormal({
         velocity,
         axis: 0,
         normalSign: -1,
         nodeMassKg: mass,
-        gapM: Math.max(0, dims[0] - gridSpacingM - nodePosition[0] + boundaryEpsilonM)
+        gapM: Math.max(0, dims[0] - nodePosition[0])
       });
-      if (nodePosition[1] >= dims[1] - gridSpacingM - boundaryEpsilonM && velocity[1] > 0) applyWallBarrierNormal({
+      if (nodePosition[1] > dims[1] - gridSpacingM + boundaryEpsilonM && velocity[1] > 0) applyWallBarrierNormal({
         velocity,
         axis: 1,
         normalSign: -1,
         nodeMassKg: mass,
-        gapM: Math.max(0, dims[1] - gridSpacingM - nodePosition[1] + boundaryEpsilonM)
+        gapM: Math.max(0, dims[1] - nodePosition[1])
       });
-      if (nodePosition[2] <= gridSpacingM + boundaryEpsilonM && velocity[2] < 0) applyWallBarrierNormal({
+      if (nodePosition[2] < gridSpacingM - boundaryEpsilonM && velocity[2] < 0) applyWallBarrierNormal({
         velocity,
         axis: 2,
         normalSign: 1,
         nodeMassKg: mass,
-        gapM: Math.max(0, nodePosition[2] - gridSpacingM + boundaryEpsilonM)
+        gapM: Math.max(0, nodePosition[2])
       });
-      if (nodePosition[2] >= dims[2] - gridSpacingM - boundaryEpsilonM && velocity[2] > 0) applyWallBarrierNormal({
+      if (nodePosition[2] > dims[2] - gridSpacingM + boundaryEpsilonM && velocity[2] > 0) applyWallBarrierNormal({
         velocity,
         axis: 2,
         normalSign: -1,
         nodeMassKg: mass,
-        gapM: Math.max(0, dims[2] - gridSpacingM - nodePosition[2] + boundaryEpsilonM)
+        gapM: Math.max(0, dims[2] - nodePosition[2])
       });
       velocity = clampMlsMpmVelocityToCfl(velocity, vmax);
       status = 1;

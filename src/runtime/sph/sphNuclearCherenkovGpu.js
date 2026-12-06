@@ -875,16 +875,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   }
   // Strictly monotonic energy-conserving screen-additive volumetric emission:
   // linear CIE-1931 Frank-Tamm emission is display-encoded (gamma 1/2.2 on non-sRGB targets,
-  // matching nativeSurfaceMaterialWgsl.js) so emitted Cherenkov light preserves exact cyan-blue
-  // chromaticity and NEVER darkens specular highlights or bright refracted underwater features.
+  // matching nativeSurfaceMaterialWgsl.js) with smooth physical depth-graded core incandescence
+  // so Cherenkov light grades naturally from an intense luminous electric-blue core around the
+  // submerged source out into deep sapphire-blue water without flat-clamping to a uniform patch.
   let norm_rgb = transmitted_radiance / max(peak_rad, 1.0e-5);
-  let core_bloom = max(0.0, (peak_rad - 2.6) / (peak_rad + 5.0)) * 0.28;
+  let core_bloom = clamp((peak_rad - 1.2) / (peak_rad + 4.5), 0.0, 0.56);
   let linear_hue = clamp(
     norm_rgb + vec3<f32>(core_bloom) * (vec3<f32>(1.0) - norm_rgb),
     vec3<f32>(0.0),
     vec3<f32>(1.0)
   );
-  let emit_strength = clamp(1.0 - exp(-peak_rad * 1.4), 0.0, 0.96);
+  let emit_strength = clamp(1.0 - exp(-peak_rad * 1.15), 0.0, 0.94);
   let emitted_linear = clamp(linear_hue * emit_strength, vec3<f32>(0.0), vec3<f32>(1.0));
   let emitted_display = pow(emitted_linear, vec3<f32>(1.0 / 2.2));
   return vec4<f32>(emitted_display, 1.0);

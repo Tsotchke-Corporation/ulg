@@ -29,8 +29,8 @@
   --ulg-retro-glow: 0 0 14px rgba(86, 240, 184, 0.16);
 }
 
-/* Optional lightweight CRT phosphor scanline mask (single layer only — embedded iframes defer to parent ExoWebTUI overlay!) */
-html[data-ulg-crt="1"]:not([data-ulg-embedded="exowebtui"])::after {
+/* Optional lightweight CRT phosphor scanline mask (single layer only — desktop & embedded iframes defer to ExoWebTUI overlay inside #exo-crt-screen!) */
+html[data-ulg-crt="1"]:not([data-ulg-embedded="exowebtui"]):not([data-ulg-lab="desktop"])::after {
   content: "";
   position: fixed;
   inset: 0;

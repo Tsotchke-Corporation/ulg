@@ -120,6 +120,7 @@ export function createUlgDesktopShaderStackController({
   presenterShader = null,
   overlayEl = null,
   workspaceEl = null,
+  screenEl = null,
   onStateChange = null
 } = {}) {
   let state = getDefaultShaderStackState();
@@ -129,6 +130,137 @@ export function createUlgDesktopShaderStackController({
   let thumpSeq = 0;
   let rafId = 0;
   let disposed = false;
+
+  // Full-desktop Trinitron barrel-curvature SVG displacement map cache
+  const targetScreenEl = screenEl || workspaceEl;
+  const barrelFilterEl = typeof document !== 'undefined' ? document.getElementById('exo-crt-barrel-filter') : null;
+  const barrelImgEl = typeof document !== 'undefined' ? document.getElementById('exo-crt-disp-image') : null;
+  const barrelDispEl = typeof document !== 'undefined' ? document.getElementById('exo-crt-disp-map') : null;
+  let dispMapCanvas = null;
+  let dispMapCtx = null;
+  let lastBarrelKey = '';
+  let barrelActive = false;
+  let resizeRafId = 0;
+
+  function clearBarrelSvgResources() {
+    if (barrelDispEl) barrelDispEl.setAttribute('scale', '0');
+    if (barrelImgEl) {
+      barrelImgEl.removeAttribute('href');
+      barrelImgEl.removeAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href');
+    }
+    barrelActive = false;
+    lastBarrelKey = '';
+  }
+
+  function updateDesktopBarrelDisplacement(curve) {
+    if (!barrelFilterEl || !barrelImgEl || !barrelDispEl || !targetScreenEl || typeof document === 'undefined') {
+      barrelActive = false;
+      return false;
+    }
+    if (!(curve > 0.001)) {
+      if (barrelActive) {
+        clearBarrelSvgResources();
+      }
+      return false;
+    }
+    const vw = Math.max(320, Math.round(targetScreenEl.clientWidth || window.innerWidth || 1280));
+    const vh = Math.max(240, Math.round(targetScreenEl.clientHeight || window.innerHeight || 800));
+    const key = `${curve.toFixed(4)}|${vw}x${vh}`;
+    if (key === lastBarrelKey && barrelActive) return true;
+    lastBarrelKey = key;
+
+    // Exact @exotui (`canvas_shader.ts`) Trinitron barrel curvature formula:
+    //   c = uv * 2 - 1;  c_src = c * (1 + curve * (dot(c, c) - 1));  uv_src = (c_src + 1) * 0.5
+    // Tangent at all 4 edge midpoints (r = 1), pulling corners smoothly into a curved CRT tube bezel!
+    const mw = Math.min(640, vw);
+    const mh = Math.max(180, Math.min(480, Math.round((mw * vh) / vw)));
+    if (!dispMapCanvas) {
+      dispMapCanvas = document.createElement('canvas');
+      dispMapCtx = dispMapCanvas.getContext('2d');
+    }
+    if (!dispMapCtx) return false;
+    if (dispMapCanvas.width !== mw || dispMapCanvas.height !== mh) {
+      dispMapCanvas.width = mw;
+      dispMapCanvas.height = mh;
+    }
+
+    // Pass 1: find exact maximum pixel displacement across strictly in-tube pixels so the 8-bit R/G
+    // channels span the tightest possible dynamic range (~0.25-0.45 px precision for razor-sharp text!).
+    let maxDispPx = 1.0;
+    for (let py = 0; py < mh; py += 1) {
+      const v = (py + 0.5) / mh;
+      const cy = v * 2.0 - 1.0;
+      const cy2 = cy * cy;
+      for (let px = 0; px < mw; px += 1) {
+        const u = (px + 0.5) / mw;
+        const cx = u * 2.0 - 1.0;
+        const factor = 1.0 + curve * (cx * cx + cy2 - 1.0);
+        const uSrc = 0.5 * (cx * factor + 1.0);
+        const vSrc = 0.5 * (cy * factor + 1.0);
+        if (uSrc >= 0.0 && uSrc <= 1.0 && vSrc >= 0.0 && vSrc <= 1.0) {
+          const dx = Math.abs((uSrc - u) * vw);
+          const dy = Math.abs((vSrc - v) * vh);
+          if (dx > maxDispPx) maxDispPx = dx;
+          if (dy > maxDispPx) maxDispPx = dy;
+        }
+      }
+    }
+    const scalePx = Math.max(2.0, Math.ceil(maxDispPx * 2.02));
+    const invScale = 1.0 / scalePx;
+    const minDim = Math.min(vw, vh);
+    const imgData = dispMapCtx.createImageData(mw, mh);
+    const data = imgData.data;
+
+    for (let py = 0; py < mh; py += 1) {
+      const v = (py + 0.5) / mh;
+      const cy = v * 2.0 - 1.0;
+      const cy2 = cy * cy;
+      for (let px = 0; px < mw; px += 1) {
+        const u = (px + 0.5) / mw;
+        const cx = u * 2.0 - 1.0;
+        const factor = 1.0 + curve * (cx * cx + cy2 - 1.0);
+        const uSrc = 0.5 * (cx * factor + 1.0);
+        const vSrc = 0.5 * (cy * factor + 1.0);
+        const dxPx = (clamp(uSrc, 0.0, 1.0) - u) * vw;
+        const dyPx = (clamp(vSrc, 0.0, 1.0) - v) * vh;
+        const rByte = Math.round(clamp(0.5 + dxPx * invScale, 0.0, 1.0) * 255);
+        const gByte = Math.round(clamp(0.5 + dyPx * invScale, 0.0, 1.0) * 255);
+        // Smooth 2 px anti-aliased CRT glass bezel alpha mask along exact curved boundary uSrc, vSrc in [0, 1]
+        const edgePx = Math.min(uSrc, 1.0 - uSrc, vSrc, 1.0 - vSrc) * minDim;
+        const aByte = Math.round(clamp((edgePx + 0.75) / 2.0, 0.0, 1.0) * 255);
+        const off = (py * mw + px) * 4;
+        data[off + 0] = rByte;
+        data[off + 1] = gByte;
+        data[off + 2] = 128;
+        data[off + 3] = aByte;
+      }
+    }
+    dispMapCtx.putImageData(imgData, 0, 0);
+
+    const dataUrl = dispMapCanvas.toDataURL('image/png');
+    barrelFilterEl.setAttribute('width', String(vw));
+    barrelFilterEl.setAttribute('height', String(vh));
+    barrelImgEl.setAttribute('width', String(vw));
+    barrelImgEl.setAttribute('height', String(vh));
+    barrelImgEl.setAttribute('href', dataUrl);
+    barrelImgEl.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', dataUrl);
+    barrelDispEl.setAttribute('scale', scalePx.toFixed(2));
+    barrelActive = true;
+    return true;
+  }
+
+  const onViewportResize = () => {
+    if (disposed || !barrelActive || resizeRafId) return;
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = 0;
+      if (disposed || !barrelActive) return;
+      lastBarrelKey = '';
+      applyDesktopVisualOverlay(performance.now());
+    });
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onViewportResize);
+  }
 
   // Lightweight animated overlay canvas for VHS tracking band + grain + Trinitron degauss sweep ring
   let fxCanvas = null;
@@ -143,11 +275,18 @@ export function createUlgDesktopShaderStackController({
 
   function syncToPresenterShader() {
     if (!presenterShader) return;
+    const desktopCurvesWholeScreen = Boolean(targetScreenEl && barrelFilterEl && barrelImgEl && barrelDispEl);
     try {
       for (const def of CANVAS_SHADERS) {
         const opts = state.options[def.id] || {};
         for (const opt of (def.options ?? [])) {
-          const val = Number(opts[opt.key] ?? opt.value);
+          let val = Number(opts[opt.key] ?? opt.value);
+          // When the unified full-desktop CRT screen curves the entire desktop (topbar + wallpaper +
+          // icons + windows + lab iframes), zero presenterShader's wallpaper-only curve so the
+          // background circuit board is NOT double-warped relative to foreground windows!
+          if (desktopCurvesWholeScreen && def.id === 'crt' && opt.key === 'curve') {
+            val = 0;
+          }
           presenterShader.setOption(def.id, opt.key, val);
         }
       }
@@ -201,8 +340,14 @@ export function createUlgDesktopShaderStackController({
     st.setProperty('--exo-phosphor-glow', glow.toFixed(3));
     st.setProperty('--exo-degauss-stain', stain.toFixed(3));
 
-    if (workspaceEl) {
+    const barrelEnabled = updateDesktopBarrelDisplacement(curve);
+    root.dataset.ulgCrtCurved = barrelEnabled ? '1' : '0';
+
+    if (targetScreenEl) {
       const filters = [];
+      if (barrelEnabled) {
+        filters.push('url(#exo-crt-barrel-filter)');
+      }
       if (en.has('phosphor') && glow > 0.02) {
         const bright = 1.0 + glow * 0.06;
         const sat = 1.0 + glow * 0.12;
@@ -214,7 +359,7 @@ export function createUlgDesktopShaderStackController({
           filters.push(`contrast(${(1.0 + bleed * 0.03).toFixed(3)})`);
         }
       }
-      workspaceEl.style.filter = filters.length ? filters.join(' ') : '';
+      targetScreenEl.style.filter = filters.length ? filters.join(' ') : '';
 
       if (thumpActive) {
         const settle = Math.exp(-2.6 * thumpAgeS);
@@ -222,13 +367,13 @@ export function createUlgDesktopShaderStackController({
         const rotDeg = wob * 1.8;
         const scale = 1.0 + wob * 0.022;
         const skewDeg = Math.cos(thumpAgeS * 27.0) * settle * 1.4;
-        workspaceEl.style.transform = `scale(${scale.toFixed(4)}) rotate(${rotDeg.toFixed(3)}deg) skewX(${skewDeg.toFixed(3)}deg)`;
+        targetScreenEl.style.transform = `scale(${scale.toFixed(4)}) rotate(${rotDeg.toFixed(3)}deg) skewX(${skewDeg.toFixed(3)}deg)`;
       } else if (en.has('degauss') && mag > 0.08) {
         const t = nowMs * 0.001;
         const driftRot = mag * 0.45 * Math.sin(t * 0.4);
-        workspaceEl.style.transform = `rotate(${driftRot.toFixed(3)}deg)`;
+        targetScreenEl.style.transform = `rotate(${driftRot.toFixed(3)}deg)`;
       } else {
-        workspaceEl.style.transform = '';
+        targetScreenEl.style.transform = '';
       }
     }
 
@@ -446,6 +591,25 @@ export function createUlgDesktopShaderStackController({
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = 0;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', onViewportResize);
+      }
+      clearBarrelSvgResources();
+      if (dispMapCanvas) {
+        dispMapCanvas.width = 0;
+        dispMapCanvas.height = 0;
+        dispMapCanvas = null;
+        dispMapCtx = null;
+      }
+      if (targetScreenEl) {
+        targetScreenEl.style.filter = '';
+        targetScreenEl.style.transform = '';
+      }
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.dataset.ulgCrtCurved = '0';
+      }
       if (fxCanvas) fxCanvas.remove();
     }
   };

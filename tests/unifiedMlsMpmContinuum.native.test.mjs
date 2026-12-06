@@ -83,6 +83,9 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
           enableMpm: true,
           mpmParticlesInit: packed.particlesInit,
           mpmMetaInit: packed.metaInit,
+          mpmGeomInit: packed.geomInit,
+          mpmBondsInit: packed.bondsInit,
+          mpmBondCount: packed.bondCount,
           mpmCapacity: packed.capacity,
           mpmGridDims: [20, 16, 12],
           mpmDomainMinM: [-3.0, 0.0, -1.6],
@@ -137,6 +140,9 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
           enableMpm: true,
           mpmParticlesInit: packed.particlesInit,
           mpmMetaInit: packed.metaInit,
+          mpmGeomInit: packed.geomInit,
+          mpmBondsInit: packed.bondsInit,
+          mpmBondCount: packed.bondCount,
           mpmCapacity: packed.capacity,
           mpmGridDims: [14, 12, 12],
           mpmDomainMinM: [xOffset - 3.0, 0.0, -2.5],
@@ -178,6 +184,9 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
         enableMpm: true,
         mpmParticlesInit: cuPacked.particlesInit,
         mpmMetaInit: cuPacked.metaInit,
+        mpmGeomInit: cuPacked.geomInit,
+        mpmBondsInit: cuPacked.bondsInit,
+        mpmBondCount: cuPacked.bondCount,
         mpmCapacity: cuPacked.capacity,
         mpmGridDims: [14, 16, 14],
         mpmDomainMinM: [-1.6, 0.0, -1.6],
@@ -229,6 +238,7 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
       let rbmkPeakElenaM = 0;
       let rbmkPeakGantryFrac = 0;
       let rbmkPeakCoriumKg = 0;
+      let rbmkAz5PeakPowerMW = 0;
       for (let i = 0; i < 96; i += 1) {
         const t = await rbmkAz5.step({ dtMacroS: 0.08, readTelemetry: i % 4 === 3 });
         if (i % 4 === 3) {
@@ -236,9 +246,26 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
           rbmkPeakElenaM = Math.max(rbmkPeakElenaM, t.elenaDisplacementY || 0);
           rbmkPeakGantryFrac = Math.max(rbmkPeakGantryFrac, t.mpmGantryFracturedCount || 0);
           rbmkPeakCoriumKg = Math.max(rbmkPeakCoriumKg, t.mpmCoriumMassKg || 0);
+          rbmkAz5PeakPowerMW = Math.max(rbmkAz5PeakPowerMW, t.thermalPowerMW || 0);
         }
       }
       rbmkAz5.dispose();
+
+      // 3b. RBMK RR=0% Rod Withdrawal Runaway must peak physically and shut down via core disassembly (NEVER 131 TW!)
+      const rbmkRr0 = createRbmkFissionDynamicsSessionWebGpu(device, {
+        rodInsertionFrac: 0.0, autoRegulatorEnabled: false, uspInsertionFrac: 0.45,
+        coolantPumpFlowFrac: 1.0, initialPowerMW: 3200, graphiteTippedRods: true
+      });
+      let rbmkRr0Tel = null;
+      let rbmkRr0PeakMW = 0;
+      for (let i = 0; i < 64; i += 1) {
+        const t = await rbmkRr0.step({ dtMacroS: 0.08, readTelemetry: i % 4 === 3 });
+        if (i % 4 === 3) {
+          rbmkRr0Tel = t;
+          rbmkRr0PeakMW = Math.max(rbmkRr0PeakMW, t.thermalPowerMW || 0);
+        }
+      }
+      rbmkRr0.dispose();
 
       // ---- 4. SNCF 242 A 1 Steam Locomotive Express Cruise vs Low-Water Dry Crown Melt ----
       const locoNom = createLocomotive242A1SessionWebGpu(device, {
@@ -356,6 +383,9 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
         rbmkPeakElenaM,
         rbmkPeakGantryFrac,
         rbmkPeakCoriumKg,
+        rbmkAz5PeakPowerMW,
+        rbmkRr0Tel,
+        rbmkRr0PeakMW,
         locoNomTel,
         locoDryTel,
         locoDryPeakMeltCount,
@@ -397,6 +427,11 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
       rbmkAz5TotalFrac: proof.rbmkAz5Tel.mpmFracturedCount,
       rbmkAz5CoriumKg: Math.round(proof.rbmkPeakCoriumKg),
       rbmkAz5MaxK: Math.round(proof.rbmkAz5Tel.mpmMaxTempK),
+      rbmkAz5PeakMW: Math.round(proof.rbmkAz5PeakPowerMW),
+      rbmkAz5EndMW: Math.round(proof.rbmkAz5Tel.thermalPowerMW),
+      rbmkRr0PeakMW: Math.round(proof.rbmkRr0PeakMW),
+      rbmkRr0EndMW: Math.round(proof.rbmkRr0Tel.thermalPowerMW),
+      rbmkRr0EndK: +proof.rbmkRr0Tel.kEff.toFixed(3),
       locoNomMeltKg: +proof.locoNomTel.mpmMoltenMassKg.toFixed(1),
       locoDryMeltKg: +proof.locoDryPeakMeltKg.toFixed(1),
       locoDryMaxK: Math.round(proof.locoDryPeakTempK),
@@ -449,6 +484,19 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
     assert.ok(proof.rbmkAz5Tel.elenaTiltRad > 0.25 && proof.rbmkAz5Tel.elenaDisplacementY > 0.5,
       `AZ-5 Elena must remain tilted askew on collar (tilt=${proof.rbmkAz5Tel.elenaTiltRad} rad, y=${proof.rbmkAz5Tel.elenaDisplacementY} m)`);
     assert.ok(proof.rbmkPeakCoriumKg > 100, `AZ-5 uncooled UO2/Zr core must melt into corium (coriumKg=${proof.rbmkPeakCoriumKg})`);
+    assert.ok(proof.rbmkAz5PeakPowerMW > 4000 && proof.rbmkAz5PeakPowerMW < 200000,
+      `AZ-5 excursion must spike past nominal and self-limit physically via core disassembly (peakMW=${proof.rbmkAz5PeakPowerMW})`);
+    assert.equal(proof.rbmkRr0Tel.hasGpuTelemetry, true, 'RR=0% runaway must report live GPU telemetry');
+    assert.ok(
+      proof.rbmkRr0PeakMW > 4000 && proof.rbmkRr0PeakMW < 200000
+      && proof.rbmkRr0Tel.thermalPowerMW < 50000
+      && proof.rbmkRr0Tel.thermalPowerMW < proof.rbmkRr0PeakMW * 0.75,
+      `RR=0% runaway must spike realistically and shut down physically via UO2 dispersal/core disassembly (peak=${proof.rbmkRr0PeakMW} MW, end=${proof.rbmkRr0Tel.thermalPowerMW} MW, k=${proof.rbmkRr0Tel.kEff})`
+    );
+    // Verify renderer retired mpmSphereMesh completely (zero big-balls continuum rendering!)
+    const rendererSrc = fs.readFileSync(path.resolve('src/runtime/unified/unifiedWorldRenderer.js'), 'utf8');
+    assert.equal(rendererSrc.includes('mpmSphereMesh'), false, 'unifiedWorldRenderer.js must NOT render MPM continuum with mpmSphereMesh!');
+    assert.equal(rendererSrc.includes('UNIFIED_MELT_ISO_RENDER_WGSL'), true, 'unifiedWorldRenderer.js must render molten phase as a GPU 3D isosurface!');
 
     // 4. SNCF 242 A 1 Steam Locomotive Express vs Dry Crown Copper Melt (peak before steam blowdown quenches firebox!)
     assert.equal(proof.locoNomTel.mpmMoltenMassKg, 0, 'Express cruise Cu crown must stay solid');

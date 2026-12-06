@@ -67,6 +67,7 @@ struct NeutronicsParams {
   // z=xe_sparge_rate_s (1/s online He sparging), w=e_fiss_j (Gate 1 binding defect energy/fission in Joules)
   ctrl: vec4<f32>,
   // x=core_ny (<=0 uses full grid.dims.y; >0 bounds active fissile axial domain [0, core_ny) when hall air extends above core!)
+  // y=core_disassembly_frac (0=intact lattice, 0..0.96=ruptured/melted solid-fuel core dispersal -> reduces fissile lattice utilization & boosts streaming leakage!)
   geom: vec4<f32>,
 };
 
@@ -100,23 +101,30 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
   let has_fluid = np.lam1.w > 0.5;
   let rho_cool = select(0.0, max(0.0, fc.cons0.x), has_fluid);
 
+  // Real UO2 fuel-pin Doppler temperature: T_fuel = T_coolant + q''' * R_th_pin (responds to power even at boiling saturation!)
+  let t_cool = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
+  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 9000.0), t_cool, np.beta1.w > 0.5);
+
+  // Solid-fuel core disassembly & high-pressure UO2 vaporization/hydrodynamic dispersal (beta1.w < 0.5 ONLY;
+  // liquid-fuel MSR shuts down via salt drainage): strictly 0.0 when nominal intact (t_fuel < 6,400 K && geom.y == 0),
+  // shutting down prompt-critical excursions physically once UO2 vaporizes/disperses or the reactor vault blows open!
+  let local_fuel_melt = select(clamp((t_fuel - 6400.0) / 2600.0, 0.0, 0.85), 0.0, np.beta1.w > 0.5);
+  let disasm = select(clamp(max(np.geom.y, local_fuel_melt), 0.0, 0.96), 0.0, np.beta1.w > 0.5);
+  let solid_fuel_scale = 1.0 - 0.72 * disasm;
+
   // Liquid-fuel MSR (beta1.w > 0.5): dissolved U-233 & Th-232 density scales linearly with actual FLiBe salt
   // density rho_salt = max(0, rho_total - rho_argon) / 1964 kg/m^3 — allowing BOTH cooling contraction (>1.0
   // for passive rod-free load-following!) and hot expansion/drainage (<1.0 for passive shutdown)!
   let rho_salt_loc = max(0.0, fc.cons0.x - fc.cons1.z);
   let liquid_fuel_scale = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.15), np.beta1.w > 0.5 && has_fluid);
-  let n_fiss = max(0.0, nc.comp.x) * liquid_fuel_scale;
-  let n_fert = max(0.0, nc.comp.y) * liquid_fuel_scale;
+  let n_fiss = max(0.0, nc.comp.x) * liquid_fuel_scale * solid_fuel_scale;
+  let n_fert = max(0.0, nc.comp.y) * liquid_fuel_scale * solid_fuel_scale;
   let n_pois = max(0.0, nc.comp.z);
   let n_xe = max(0.0, nc.prec1.w);
 
-  // Real UO2 fuel-pin Doppler temperature: T_fuel = T_coolant + q''' * R_th_pin (responds to power even at boiling saturation!)
-  let t_cool = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
-  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 3600.0), t_cool, np.beta1.w > 0.5);
-
   // Exact Doppler resonance absorption broadening: sqrt(T_fuel) - sqrt(T_ref) on fertile/resonance capture!
   let dopp = 1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z)));
-  let dopp_clamped = clamp(dopp, 0.5, 2.5);
+  let dopp_clamped = clamp(dopp, 0.5, 2.35);
 
   // Exact H2O mass density (subtracting non-condensable Dalton air cons1.z in exterior cells):
   // every H2O molecule absorbs thermal neutrons regardless of phase; true void reactivity arises strictly
@@ -153,8 +161,9 @@ fn eval_cell_xs(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, iy: u32, ny: u32) 
     tip_mod = tip_window * np.xs3.z;
   }
 
-  xs.d1 = max(1e-4, np.xs0.x);
-  xs.d2 = max(1e-4, np.xs0.y);
+  let leak_scale = 1.0 + 2.2 * disasm;
+  xs.d1 = max(1e-4, np.xs0.x * leak_scale);
+  xs.d2 = max(1e-4, np.xs0.y * leak_scale);
   xs.ss12 = max(0.0, np.xs0.z + mod_cool + tip_mod);
   xs.sf1 = n_fiss * np.xs1.x;
   xs.sf2 = n_fiss * np.xs1.y;
@@ -174,12 +183,15 @@ fn eval_cell_breed_burn_rates(nc: UnifiedNeutronCell, fc: UnifiedFluidCell, has_
   let rho_salt_loc = max(0.0, fc.cons0.x - fc.cons1.z);
   let liq_f = select(1.0, clamp(rho_salt_loc / 1964.0, 0.0, 1.15), np.beta1.w > 0.5 && has_fluid);
   let t_cool = select(np.xs2.z, clamp(fc.prim.y, 280.0, 4500.0), has_fluid);
-  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 3600.0), t_cool, np.beta1.w > 0.5);
-  let dopp_clamped = clamp(1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z))), 0.5, 2.5);
+  let t_fuel = select(clamp(t_cool + nc.phi_p.z * 1.4e-5, t_cool, 9000.0), t_cool, np.beta1.w > 0.5);
+  let dopp_clamped = clamp(1.0 + np.xs2.y * (sqrt(t_fuel) - sqrt(max(100.0, np.xs2.z))), 0.5, 2.35);
+  let local_fuel_melt = select(clamp((t_fuel - 6400.0) / 2600.0, 0.0, 0.85), 0.0, np.beta1.w > 0.5);
+  let disasm = select(clamp(max(np.geom.y, local_fuel_melt), 0.0, 0.96), 0.0, np.beta1.w > 0.5);
+  let solid_fuel_scale = 1.0 - 0.72 * disasm;
   let p1 = nc.phi_p.x;
   let p2 = nc.phi_p.y;
-  let breed = (SIGMA_TH232_C_M2 * p2 + np.xs1.z * 0.18 * dopp_clamped * p1) * (max(0.0, nc.comp.y) * liq_f);
-  let burn = (np.xs1.z * p1 + np.xs1.w * p2) * (max(0.0, nc.comp.x) * liq_f);
+  let breed = (SIGMA_TH232_C_M2 * p2 + np.xs1.z * 0.18 * dopp_clamped * p1) * (max(0.0, nc.comp.y) * liq_f * solid_fuel_scale);
+  let burn = (np.xs1.z * p1 + np.xs1.w * p2) * (max(0.0, nc.comp.x) * liq_f * solid_fuel_scale);
   return vec2<f32>(breed, burn);
 }
 
@@ -769,7 +781,8 @@ export function createMultigroupNeutronicsOperator(world, {
   sorSweeps = 16,
   sorOmega = 1.50,
   eFissJ = 3.20435e-11, // Overridden by Gate 1 deriveGate1FissionQMeV binding mass defect!
-  coreNy = 0 // <=0 uses full grid.dims.y; >0 bounds axial core cells [0, coreNy)
+  coreNy = 0, // <=0 uses full grid.dims.y; >0 bounds axial core cells [0, coreNy)
+  coreDisassemblyFrac = 0.0 // 0=intact solid lattice; 0..0.96=physical breach/melt core dispersal feedback
 } = {}) {
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-neutronics-wgsl`, code: NEUTRONICS_WGSL });
@@ -867,7 +880,8 @@ export function createMultigroupNeutronicsOperator(world, {
     uspInsertionFrac,
     xeSpargeRateS,
     eFissJ,
-    coreNy
+    coreNy,
+    coreDisassemblyFrac
   };
   let lastMetrics = {
     hasReadback: false,
@@ -903,7 +917,9 @@ export function createMultigroupNeutronicsOperator(world, {
       opts.uspInsertionFrac ?? state.uspInsertionFrac,
       opts.xeSpargeRateS ?? state.xeSpargeRateS,
       opts.eFissJ ?? state.eFissJ,
-      opts.coreNy ?? state.coreNy, 0.0, 0.0, 0.0
+      opts.coreNy ?? state.coreNy,
+      Math.max(0.0, Math.min(0.96, Number(opts.coreDisassemblyFrac ?? state.coreDisassemblyFrac) || 0.0)),
+      0.0, 0.0
     ]);
   }
 

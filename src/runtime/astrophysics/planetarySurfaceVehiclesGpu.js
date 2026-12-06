@@ -870,7 +870,7 @@ export function sampleLocalPlanetaryMaterial(env, vehiclePos = [0, 0, 0], {
   const tMeltSolventK = Number(env.solventMeltTempK) || 273.15;
   const effectiveSnowlineM = (snowlineM != null && Number.isFinite(Number(snowlineM)))
     ? Number(snowlineM)
-    : Math.max(-12.0, Math.min(120.0, (baseSurfTempK - tMeltSolventK) / Math.max(1e-4, reliefLapseKPerM) + 5.0));
+    : Math.max(-12.0, Math.min(2000.0, (baseSurfTempK - tMeltSolventK) / Math.max(1e-4, reliefLapseKPerM) + 5.0));
   const isWaterSolvent = !env.solvent || env.solvent === 'H2O' || env.solvent?.id === 'H2O';
   const aboveAlpineSnowline = env.hasLiquidOcean && isWaterSolvent && h >= effectiveSnowlineM && localAirTempK <= tMeltSolventK + 2.0;
   if (env.isCryoMoon || aboveAlpineSnowline || (baseSurfTempK < 155 && hNorm > 0.56)) {
@@ -1365,10 +1365,10 @@ fn generate_surface_terrain_mesh(@builtin(global_invocation_id) gid: vec3<u32>) 
   }
 
   if (!is_solid) {
-    // Gas giant cloud bands
+    // Gas giant cloud bands (diffuse atmospheric deck — tag=0, never crystalline ice/snow!)
     let band = 0.5 + 0.5 * sin(wz * 0.04 + fbm2(wx * 0.02, wz * 0.02, params.seed_f) * 3.5);
     col = mix(params.col0_pad.rgb, params.col1_pad.rgb, band);
-    tag = 1.0;
+    tag = 0.0;
   } else if (is_ocean) {
     if (ice_cover >= 0.72) {
       // Frozen winter sea ice: bright pale-cyan pressure ridges, Rover-drivable!
@@ -3068,9 +3068,10 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   }
 
   const initReliefLapseKPerM = (Math.max(0.35, Math.min(18.0, Number(env.dryLapseKPerKm) || 6.5)) / 1000.0) * 18.0;
-  const initSnowlineM = Math.max(-12.0, Math.min(120.0, (env.tempK - (Number(env.solventMeltTempK) || 273.15)) / Math.max(1e-4, initReliefLapseKPerM) + 5.0));
-  let liveSeaIceFrac = landingSite?.isPolarIce ? 0.95 : 0.0;
-  let liveSnowlineM = landingSite?.isPolarIce ? -45.0 : initSnowlineM;
+  const initSnowlineM = Math.max(-12.0, Math.min(2000.0, (env.tempK - (Number(env.solventMeltTempK) || 273.15)) / Math.max(1e-4, initReliefLapseKPerM) + 5.0));
+  const hasActualPolarIce = Boolean(landingSite?.isPolarIce) && (Number(env.tempK) || 288) <= (Number(env.solventMeltTempK) || 273.15) + 12.0;
+  let liveSeaIceFrac = hasActualPolarIce ? 0.95 : 0.0;
+  let liveSnowlineM = hasActualPolarIce ? -45.0 : initSnowlineM;
   let liveAutumnShift = 0.0;
   let lastClimate = null;
 
@@ -3083,10 +3084,10 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
 
     if (climate && typeof climate === 'object') {
       if (Number.isFinite(Number(climate.iceCoverFrac))) {
-        liveSeaIceFrac = Math.max(landingSite?.isPolarIce ? 0.90 : 0, Math.min(1, Number(climate.iceCoverFrac)));
+        liveSeaIceFrac = Math.max(hasActualPolarIce ? 0.90 : 0, Math.min(1, Number(climate.iceCoverFrac)));
       }
       if (Number.isFinite(Number(climate.snowlineM))) {
-        liveSnowlineM = landingSite?.isPolarIce ? Math.min(-35.0, Number(climate.snowlineM)) : Number(climate.snowlineM);
+        liveSnowlineM = hasActualPolarIce ? Math.min(-35.0, Number(climate.snowlineM)) : Number(climate.snowlineM);
       }
       if (Number.isFinite(Number(climate.autumnShift))) liveAutumnShift = Math.max(0, Math.min(1, Number(climate.autumnShift)));
     }

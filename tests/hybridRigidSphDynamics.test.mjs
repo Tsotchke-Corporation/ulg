@@ -18,11 +18,18 @@ import {
   registerHybridRigidSphDynamicsModule
 } from '../src/runtime/sph/hybridRigidSphDynamicsGpu.js';
 import {
+  CONTACT_SOLVER_MODES,
+  PPF_CONTACT_SOLVER_LAW_ADAPTER,
+  normalizeContactSolverMode,
+  registerPpfContactSolverModule
+} from '../src/runtime/sph/ppfContactSolverGpu.js';
+import {
   buildPresetBaselineParams,
   parseDynamicsUrlParams,
   serializeDynamicsUrlParams
 } from '../src/demos/ulgDynamicsUrlParams.js';
 import { createSimulationModuleRegistry } from '../src/runtime/simulationModuleRegistry.js';
+import { ULG_SERVICE_IDS, ULG_TASK_KINDS } from '../ulg-gpu-abi/src/serviceContract.js';
 import { ClosureRegistry } from '../src/runtime/ClosureRegistry.js';
 import { getCompoundBundleFromAtlas, getElementRecordFromBank, normalizeChemicalFormula, parseFormulaStoichiometry, resolveCanonicalMaterialElectromagnetics, resolveCanonicalMaterialThermalOptics } from '../src/runtime/material/canonicalMaterialLookup.js';
 import { resolveUlgEngineeringMaterial } from '../src/runtime/material/ulgEngineeringMaterialResolver.js';
@@ -85,7 +92,7 @@ test('Material Dynamics Bank dogfoods Gate 1-2 densities, melting ladder, Pugh d
   assert.equal(table.data.length, table.count * DYNAMICS_MAT_STRIDE_FLOATS);
 });
 
-test('Hybrid Rigid-SPH body builder preserves exact translation invariance and registers on SimulationModuleRegistry', () => {
+test('Hybrid Rigid-SPH body builder preserves exact translation invariance and registers on SimulationModuleRegistry', async () => {
   const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'Au']);
   const tet = buildToychestShapeParticles({ shape: 'Tetris_T', resolution: 2, particleRadius: 0.15, material: 'Au' });
   const box = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.15, material: 'H2O' });
@@ -117,18 +124,68 @@ test('Hybrid Rigid-SPH body builder preserves exact translation invariance and r
   }
   assert.ok(base.bodiesData[3] > base.bodiesData[HYBRID_BODY_STRIDE_FLOATS + 3] * 10, 'Au Tetris must be >10x heavier than H2O Box');
 
-  // Module registration & Law Adapter contract
+  // Module registration, idempotency, Law Adapter contract & live stepCapsule dispatch
   const reg = createSimulationModuleRegistry();
   const desc = registerHybridRigidSphDynamicsModule(reg);
   assert.ok(desc);
   assert.equal(reg.hasModule('hybrid-rigid-sph-dynamics@1'), true);
   assert.equal(HYBRID_RIGID_SPH_LAW_ADAPTER.id, 'hybrid-rigid-sph-dynamics');
+
+  const ppfDesc1 = registerPpfContactSolverModule(reg);
+  const ppfDesc2 = registerPpfContactSolverModule(reg);
+  assert.ok(ppfDesc1);
+  assert.strictEqual(ppfDesc1, ppfDesc2, 'registerPpfContactSolverModule must be idempotent');
+  assert.equal(reg.hasModule('ppf-contact-solver@1'), true);
+  assert.equal(PPF_CONTACT_SOLVER_LAW_ADAPTER.id, 'ppf-contact-solver');
+
+  const ppfDispatch = await reg.dispatchSimulationStepCapsule({
+    serviceId: ULG_SERVICE_IDS.ulgRuntime,
+    taskKind: ULG_TASK_KINDS.simulationStep,
+    taskId: 'test-ppf-step-1',
+    method: { model: 'ppf-contact-solver', version: 1 },
+    methodHash: 'hash-method-ppf',
+    inputHash: 'hash-input-ppf',
+    provenance: { source: 'unit-test' },
+    input: { parameters: { dt: 1 / 240, iterations: 10, barrierGap: 0.02 } }
+  });
+  assert.equal(ppfDispatch.matched, true);
+  assert.ok(ppfDispatch.artifact?.artifactId?.includes('ppf-contact-solver'), 'stepCapsule must emit valid ULG artifactId');
+  assert.equal(ppfDispatch.artifact?.taskKind, 'simulation.step');
+  assert.equal(ppfDispatch.artifact?.outputs?.iterations, 10);
+  assert.equal(ppfDispatch.artifact?.outputs?.barrierGap, 0.02);
+
+  // Direct stepCapsule call tests whitespace-only fallback (not 0 -> 1 / 0.004) & canonical 'simulation.step' taskKind default!
+  const ppfEntry = reg.resolveModule('ppf-contact-solver@1');
+  const ppfWsArt = await ppfEntry.stepCapsule(
+    { taskId: 'test-ppf-ws', input: { parameters: { dt: '   ', iterations: ' \t ', barrierGap: '\n ' } } },
+    { createSimulationArtifact: (x) => x, device: null }
+  );
+  assert.equal(ppfWsArt.taskKind, 'simulation.step', 'stepCapsule default taskKind must be canonical simulation.step');
+  assert.equal(ppfWsArt.outputs?.iterations, 8, 'Whitespace iterations must fall back to default 8');
+  assert.equal(ppfWsArt.outputs?.barrierGap, 0.016, 'Whitespace barrierGap must fall back to default 0.016');
+  assert.ok(Math.abs(ppfWsArt.outputs?.dt - 1 / 240) < 1e-6, 'Whitespace dt must fall back to 1/240');
+
+  const ppfNullArt = await ppfEntry.stepCapsule(null, { createSimulationArtifact: (x) => x, device: null });
+  assert.equal(ppfNullArt.taskKind, 'simulation.step', 'Null capsule must safely default to canonical simulation.step');
+  assert.equal(ppfNullArt.outputs?.iterations, 8);
+
+  // Verify canonical shapeId: null or whitespace falls back to ENGINEERING_SHAPE_IDS (not silent 0=Box!)
+  const gearTestBuilt = buildHybridDynamicsBuffers({
+    materialTable: matTable,
+    rigidBodySpecs: [
+      { position: [0, 2, 0], materialKey: 'Fe', shape: 'Gear', shapeId: null, renderScale: 1.0, particles: box.particles },
+      { position: [2, 2, 0], materialKey: 'Fe', shape: 'Gear', shapeId: '   ', renderScale: 1.0, particles: box.particles }
+    ]
+  });
+  assert.equal(gearTestBuilt.bodiesData[21], 10, 'shape: Gear with shapeId: null must resolve to ENGINEERING_SHAPE_IDS.Gear (10)');
+  assert.equal(gearTestBuilt.bodiesData[HYBRID_BODY_STRIDE_FLOATS + 21], 10, 'shape: Gear with whitespace shapeId must resolve to ENGINEERING_SHAPE_IDS.Gear (10)');
 });
 
 test('Zero-hack Star Spec & Apple Metal/Safari WGSL safety audit on Hybrid Dynamics stack', () => {
   const files = [
     'src/runtime/sph/materialDynamicsBank.js',
     'src/runtime/sph/hybridRigidSphDynamicsGpu.js',
+    'src/runtime/sph/ppfContactSolverGpu.js',
     'src/demos/ulgDynamicsRenderer.js'
   ];
   for (const rel of files) {
@@ -143,6 +200,27 @@ test('Zero-hack Star Spec & Apple Metal/Safari WGSL safety audit on Hybrid Dynam
   assert.ok(rendererSrc.includes('ULG_MATERIAL_PBR_WGSL'), 'renderer must dogfood canonical ULG_MATERIAL_PBR_WGSL');
   assert.ok(rendererSrc.includes('ulg_aces_filmic'), 'renderer must apply canonical ACES filmic tonemapping');
   assert.ok(rendererSrc.includes('valid_refr'), 'fluid composite must enforce foreground depth-rejection');
+
+  const ppfSrc = fs.readFileSync('src/runtime/sph/ppfContactSolverGpu.js', 'utf8');
+  assert.ok(ppfSrc.includes('fn ppf_cubic_gradient('), 'PPF solver must implement PeerCompute Ando (2024) cubic_gradient');
+  assert.ok(ppfSrc.includes('fn solve_obb_pair_emit('), 'PPF solver must implement exact canonical OBB-vs-OBB SAT manifold');
+  assert.ok(ppfSrc.includes('fn ppf_iter_contacts('), 'PPF solver must execute indirect contact-manifold iteration loop');
+  assert.ok(ppfSrc.includes('fn bcsr_scan_local('), 'PPF solver must use overflow-free Blelloch coarse body CSR broadphase');
+
+  const htmlSrc = fs.readFileSync('dynamics.html', 'utf8');
+  for (const id of ['ctrl-contact-solver', 'ctrl-ppf-iters', 'ctrl-ppf-gap', 'hud-solver-chip']) {
+    assert.ok(htmlSrc.includes(`id="${id}"`), `dynamics.html must expose #${id} control/HUD`);
+  }
+
+  const reg = createSimulationModuleRegistry();
+  const ppfDesc = registerPpfContactSolverModule(reg);
+  assert.ok(ppfDesc);
+  assert.equal(reg.hasModule('ppf-contact-solver@1'), true);
+  assert.equal(PPF_CONTACT_SOLVER_LAW_ADAPTER.id, 'ppf-contact-solver');
+  assert.equal(normalizeContactSolverMode('ppf'), CONTACT_SOLVER_MODES.PPF);
+  assert.equal(normalizeContactSolverMode('cubic-barrier'), CONTACT_SOLVER_MODES.PPF);
+  assert.equal(normalizeContactSolverMode('hertz-mindlin'), CONTACT_SOLVER_MODES.HERTZ_MINDLIN);
+  assert.equal(normalizeContactSolverMode('penalty'), CONTACT_SOLVER_MODES.HERTZ_MINDLIN);
 });
 
 test('Gate 2 pairwise chemical reaction LUT dogfoods canonical ULG reaction discovery (alkali+water, thermite, inert exclusions)', () => {
@@ -219,6 +297,9 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
     spawnMaterialMode: 'selected-only',
     selectedMaterial: 'Cs',
     renderMode: 2,
+    contactSolver: 'hertz-mindlin',
+    ppfIterations: 14,
+    ppfBarrierGap: 0.028,
     mainLight: false,
     waterBath: true,
     waterBathLayers: 10,
@@ -247,6 +328,11 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(sp.get('bathChem'), '1');
   assert.equal(sp.get('ceilT'), '260');
   assert.equal(sp.get('light'), '0');
+  assert.equal(sp.get('solver'), 'hertz-mindlin');
+  assert.equal(sp.get('ppfIter'), '14');
+  assert.equal(sp.get('ppfGap'), '0.028');
+  assert.equal(base.contactSolver, 'ppf');
+  assert.equal(base.ppfIterations, 8);
   assert.equal(base.ceilingTempK, 180);
   assert.equal(base.mainLight, true);
 
@@ -272,7 +358,7 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(bathBuilt.localPartData[8 + 4], -1);
 
   // Out-of-range/malformed URL values clamp safely (incl. 2x raised thermalGain max=120 & bathDepth max=24)
-  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=1&bathDepth=99&floorT=99999&grav=-999&therm=999&shape=Evil', base, { maxBodyCount: 3200 });
+  const clamped = parseDynamicsUrlParams('?count=999999&res=99&bath=1&bathDepth=99&floorT=99999&grav=-999&therm=999&ppfIter=99&ppfGap=5&solver=penalty&shape=Evil', base, { maxBodyCount: 3200 });
   assert.equal(clamped.objectCount, 3200);
   assert.equal(clamped.resolution, 3);
   assert.equal(clamped.waterBath, true);
@@ -280,9 +366,48 @@ test('Dynamics URL parameter persistence round-trips all controls, emits clean d
   assert.equal(clamped.floorTempK, 2200);
   assert.equal(clamped.gravityY, -24);
   assert.equal(clamped.thermalGain, 120);
+  assert.equal(clamped.contactSolver, 'hertz-mindlin');
+  assert.equal(clamped.ppfIterations, 24);
+  assert.equal(clamped.ppfBarrierGap, 0.08);
   assert.equal(clamped.spawnShape, 'Box');
   const invalidBath = parseDynamicsUrlParams('?bath=invalid', base, { maxBodyCount: 3200 });
   assert.equal(invalidBath.waterBath, false);
+
+  // Canonical solver alias parity & adversarial numeric/whitespace sanitization
+  assert.equal(normalizeContactSolverMode('dem', 'ppf'), CONTACT_SOLVER_MODES.HERTZ_MINDLIN);
+  assert.equal(normalizeContactSolverMode('0', 'ppf'), CONTACT_SOLVER_MODES.HERTZ_MINDLIN);
+  assert.equal(normalizeContactSolverMode('peercompute-ppf', 'hertz-mindlin'), CONTACT_SOLVER_MODES.PPF);
+  assert.equal(normalizeContactSolverMode('1', 'hertz-mindlin'), CONTACT_SOLVER_MODES.PPF);
+  assert.equal(normalizeContactSolverMode('nonsense', 'hertz-mindlin'), CONTACT_SOLVER_MODES.HERTZ_MINDLIN);
+
+  const aliasDem = parseDynamicsUrlParams('?solver=dem', base, { maxBodyCount: 3200 });
+  assert.equal(aliasDem.contactSolver, 'hertz-mindlin', '?solver=dem must map via canonical normalizeContactSolverMode');
+  const aliasPeer = parseDynamicsUrlParams('?solver=peercompute-ppf', { ...base, contactSolver: 'hertz-mindlin' }, { maxBodyCount: 3200 });
+  assert.equal(aliasPeer.contactSolver, 'ppf', '?solver=peercompute-ppf must map to ppf');
+
+  const advBad = parseDynamicsUrlParams('?solver=invalid&ppfIter=NaN&ppfGap=abc', base, { maxBodyCount: 3200 });
+  assert.equal(advBad.contactSolver, 'ppf');
+  assert.equal(advBad.ppfIterations, 8);
+  assert.equal(advBad.ppfBarrierGap, 0.016);
+
+  const advWs = parseDynamicsUrlParams('?ppfIter=%20&ppfGap=%20', base, { maxBodyCount: 3200 });
+  assert.equal(advWs.ppfIterations, 8, 'Whitespace-only ?ppfIter must fall back to default, not clamp to 1');
+  assert.equal(advWs.ppfBarrierGap, 0.016, 'Whitespace-only ?ppfGap must fall back to default, not clamp to 0.004');
+
+  const advLow = parseDynamicsUrlParams('?ppfIter=-5&ppfGap=0', base, { maxBodyCount: 3200 });
+  assert.equal(advLow.ppfIterations, 1);
+  assert.equal(advLow.ppfBarrierGap, 0.004);
+
+  const advZeroIter = parseDynamicsUrlParams('?ppfIter=0&ppfGap=Infinity', base, { maxBodyCount: 3200 });
+  assert.equal(advZeroIter.ppfIterations, 1);
+  assert.equal(advZeroIter.ppfBarrierGap, 0.016);
+
+  // serializeDynamicsUrlParams must fall back to baseSolver (not hardcoded 'ppf') when params.contactSolver is omitted or invalid
+  const hertzBase = { ...base, contactSolver: 'hertz-mindlin' };
+  const serMissingSolver = new URLSearchParams(serializeDynamicsUrlParams({ ...hertzBase, contactSolver: undefined }, hertzBase, ''));
+  assert.equal(serMissingSolver.get('solver'), null, 'Missing params.contactSolver must default to baseline solver and not emit spurious solver=ppf');
+  const serBadSolver = new URLSearchParams(serializeDynamicsUrlParams({ ...hertzBase, contactSolver: 'bogus' }, hertzBase, ''));
+  assert.equal(serBadSolver.get('solver'), null, 'Invalid params.contactSolver must fall back to baseline solver');
 });
 
 test('Strict ULG Dogfooding & Backfeed Audit: shared PBR thermal/point-light WGSL, canonicalMaterialLookup & ClosureRegistry', async () => {

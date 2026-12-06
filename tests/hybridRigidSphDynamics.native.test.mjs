@@ -55,7 +55,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         createHybridRigidSphSessionWebGpu
       } = await import('/src/runtime/sph/hybridRigidSphDynamicsGpu.js');
 
-      const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'SiO2', 'Au', 'Sn', 'Li']);
+      const matTable = buildDynamicsMaterialGpuTable(['Fe', 'H2O', 'SiO2', 'Au', 'Sn', 'Li', 'Al', 'W']);
       const rxnTables = buildDynamicsMaterialAndReactionTables(['Na', 'Cs', 'H2O', 'Al', 'Fe2O3', 'Fe', 'Au']);
 
       // 1. Translation Invariance (+25, +12, -19 shift)
@@ -455,6 +455,295 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       liqSnVol /= Math.max(1, liqSnCnt);
       freezeSnSess.dispose();
 
+      // 8. PeerCompute PPF Non-Interpenetration Proof:
+      //    (a) 36x heavy-on-light vertical 4-box stack (Li 534 -> Ice 917 -> Al 2700 -> W 19300 kg/m³!)
+      //        comparing PPF vs Hertz-Mindlin overlap under full gravity.
+      //    (b) Dense 24-body mixed-shape pile (Box + Cylinder + Sphere + Tetris_T) stability & wall/floor clearance.
+      const runHeavyLightStack = async (solverMode) => {
+        const prS = 0.17;
+        const hBox = prS * 2.0; // 0.34 m half-extent -> 0.68 m side!
+        const mats = ['Li', 'H2O', 'Al', 'W'];
+        const specs = mats.map((mk, idx) => {
+          const sh = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: prS, material: mk });
+          return {
+            position: [0, hBox + 0.02 + idx * (2 * hBox + 0.03), 0],
+            materialKey: mk,
+            shape: 'Box',
+            renderScale: sh.renderScale,
+            temperatureK: 255,
+            particles: sh.particles
+          };
+        });
+        const stackSess = createHybridRigidSphSessionWebGpu(device, {
+          materialTable: matTable,
+          rigidBodySpecs: specs,
+          boxMin: [-3, 0, -3],
+          boxMax: [3, 10, 3],
+          sphereRadius: 0,
+          floorTempK: 255,
+          ambientTempK: 255,
+          thermalGain: 0.1,
+          fractureGain: 0,
+          contactSolver: solverMode,
+          ppfIterations: 10,
+          ppfBarrierGap: 0.016
+        });
+        let tel = null;
+        for (let i = 0; i < 60; i += 1) {
+          tel = await stackSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 59 });
+        }
+        const snap = await stackSess.readSnapshot();
+        const ys = [];
+        let maxPen = 0;
+        let maxFloorPen = 0;
+        for (let b = 0; b < 4; b += 1) {
+          const o = b * 32;
+          const by = snap.bodies[o + 1];
+          ys.push(by);
+          maxFloorPen = Math.max(maxFloorPen, Math.max(0, hBox - by));
+        }
+        for (let a = 0; a < 4; a += 1) {
+          const oa = a * 32;
+          for (let b = a + 1; b < 4; b += 1) {
+            const ob = b * 32;
+            const dx = Math.abs(snap.bodies[oa + 0] - snap.bodies[ob + 0]);
+            const dy = Math.abs(snap.bodies[oa + 1] - snap.bodies[ob + 1]);
+            const dz = Math.abs(snap.bodies[oa + 2] - snap.bodies[ob + 2]);
+            const ovX = Math.max(0, 2 * hBox - dx);
+            const ovY = Math.max(0, 2 * hBox - dy);
+            const ovZ = Math.max(0, 2 * hBox - dz);
+            const pen = Math.min(ovX, ovY, ovZ);
+            if (pen > maxPen) maxPen = pen;
+          }
+        }
+        stackSess.dispose();
+        return { ys, maxPen, maxFloorPen, ke: tel.kineticEnergy, solver: tel.contactSolver };
+      };
+      const stackPpf = await runHeavyLightStack('ppf');
+      const stackHertz = await runHeavyLightStack('hertz-mindlin');
+
+      // 8a-ii. Mid-session live solver switch (hertz-mindlin -> ppf) + zero-friction (ppfFrictionScale: 0) GPU proof!
+      const switchSpecs = ['Li', 'W'].map((mk, idx) => {
+        const sh = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.17, material: mk });
+        return {
+          position: [0, 0.36 + idx * 0.72, 0],
+          materialKey: mk,
+          shape: 'Box',
+          renderScale: sh.renderScale,
+          temperatureK: 255,
+          particles: sh.particles
+        };
+      });
+      const switchSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        rigidBodySpecs: switchSpecs,
+        boxMin: [-3, 0, -3],
+        boxMax: [3, 10, 3],
+        sphereRadius: 0,
+        floorTempK: 255,
+        ambientTempK: 255,
+        thermalGain: 0.1,
+        fractureGain: 0,
+        contactSolver: 'hertz-mindlin'
+      });
+      for (let i = 0; i < 15; i += 1) {
+        await switchSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 14 });
+      }
+      const telBeforeSwitch = switchSess.getTelemetry();
+      switchSess.setRuntimeParams({ contactSolver: 'ppf', ppfIterations: 10, ppfBarrierGap: 0.016 });
+      const telImmediateAfterSwitch = switchSess.getTelemetry();
+      for (let i = 0; i < 30; i += 1) {
+        await switchSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 29 });
+      }
+      const switchSnap = await switchSess.readSnapshot();
+      const switchSepY = switchSnap.bodies[32 + 1] - switchSnap.bodies[1];
+      switchSess.dispose();
+
+      // Frictionless (ppfFrictionScale: 0) vs high-friction (ppfFrictionScale: 1.5) sliding proof!
+      const runSlide = async (fricScale) => {
+        const bx = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.16, material: 'Fe' });
+        const s = createHybridRigidSphSessionWebGpu(device, {
+          materialTable: matTable,
+          rigidBodySpecs: [{
+            position: [-2.0, 0.34, 0],
+            velocity: [5.0, 0, 0],
+            materialKey: 'Fe',
+            shape: 'Box',
+            renderScale: bx.renderScale,
+            temperatureK: 293,
+            particles: bx.particles
+          }],
+          boxMin: [-4, 0, -4],
+          boxMax: [4, 8, 4],
+          sphereRadius: 0,
+          dragLinear: 0.0,
+          thermalGain: 0,
+          fractureGain: 0,
+          contactSolver: 'ppf',
+          ppfFrictionScale: fricScale
+        });
+        for (let i = 0; i < 20; i += 1) await s.step({ dt: 1 / 240, substeps: 4 });
+        const snap = await s.readSnapshot();
+        const vx = snap.bodies[8] / Math.max(1e-4, snap.bodies[3]);
+        s.dispose();
+        return vx;
+      };
+      const slideVxFrictionless = await runSlide(0.0);
+      const slideVxHighFriction = await runSlide(1.5);
+
+      // 8b. Dense 24-body mixed-shape pile (Box + Cylinder + Sphere + Tetris_T) under PPF with pairwise separation proof
+      const mixedSpecs = [];
+      const mixShapes = ['Box', 'Cylinder', 'Sphere', 'Tetris_T'];
+      const mixMats = ['W', 'Au', 'Fe', 'Al', 'H2O', 'Li'];
+      for (let k = 0; k < 24; k += 1) {
+        const shName = mixShapes[k % mixShapes.length];
+        const mk = mixMats[k % mixMats.length];
+        const builtSh = buildToychestShapeParticles({ shape: shName, resolution: 2, particleRadius: 0.14, material: mk });
+        const gx = (k % 3) - 1;
+        const gz = (Math.floor(k / 3) % 2) * 2 - 1;
+        const ly = Math.floor(k / 6);
+        mixedSpecs.push({
+          position: [gx * 1.15, 0.9 + ly * 1.25, gz * 0.95],
+          materialKey: mk,
+          shape: shName,
+          renderScale: builtSh.renderScale,
+          temperatureK: 255,
+          particles: builtSh.particles
+        });
+      }
+      const mixPpfSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        rigidBodySpecs: mixedSpecs,
+        boxMin: [-2.8, 0, -2.8],
+        boxMax: [2.8, 12, 2.8],
+        sphereRadius: 0,
+        floorTempK: 255,
+        ambientTempK: 255,
+        thermalGain: 0.1,
+        fractureGain: 0,
+        contactSolver: 'ppf',
+        ppfIterations: 8,
+        ppfBarrierGap: 0.016
+      });
+      let mixPpfTel = null;
+      for (let i = 0; i < 65; i += 1) {
+        mixPpfTel = await mixPpfSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 64 });
+      }
+      const mixPpfSnap = await mixPpfSess.readSnapshot();
+      let mixPpfAllFinite = true;
+      let mixPpfOutOfBounds = 0;
+      let mixPpfDeepOverlaps = 0;
+      for (let b = 0; b < 24; b += 1) {
+        const o = b * 32;
+        const x = mixPpfSnap.bodies[o + 0];
+        const y = mixPpfSnap.bodies[o + 1];
+        const z = mixPpfSnap.bodies[o + 2];
+        const sb = mixPpfSnap.bodies[o + 26] || 0.28;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) mixPpfAllFinite = false;
+        if (y < 0.22 || Math.abs(x) > 2.75 || Math.abs(z) > 2.75) mixPpfOutOfBounds += 1;
+        for (let b2 = b + 1; b2 < 24; b2 += 1) {
+          const o2 = b2 * 32;
+          const s2 = mixPpfSnap.bodies[o2 + 26] || 0.28;
+          const d = Math.hypot(x - mixPpfSnap.bodies[o2 + 0], y - mixPpfSnap.bodies[o2 + 1], z - mixPpfSnap.bodies[o2 + 2]);
+          if (d < 0.65 * (sb + s2)) mixPpfDeepOverlaps += 1;
+        }
+      }
+      mixPpfSess.dispose();
+
+      // 8c. Exact Newton's-3rd-Law Unequal-Mass (W vs Li ~36x) Zero-G Elastic Collision Momentum Conservation Proof!
+      const wBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.14, material: 'W' });
+      const liBox = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.14, material: 'Li' });
+      const momSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        rigidBodySpecs: [
+          { position: [-0.60, 3.0, 0.0], velocity: [6.0, 0.0, 0.0], materialKey: 'W', shape: 'Box', renderScale: wBox.renderScale, temperatureK: 293, particles: wBox.particles },
+          { position: [0.60, 3.0, 0.0], velocity: [0.0, 0.0, 0.0], materialKey: 'Li', shape: 'Box', renderScale: liBox.renderScale, temperatureK: 293, particles: liBox.particles }
+        ],
+        boxMin: [-12, -6, -12],
+        boxMax: [12, 12, 12],
+        gravity: [0, 0, 0],
+        dragLinear: 0.0,
+        sphereRadius: 0,
+        thermalGain: 0,
+        fractureGain: 0,
+        contactSolver: 'ppf',
+        ppfIterations: 8,
+        ppfBarrierGap: 0.016,
+        ppfFrictionScale: 0.0
+      });
+      const momSnap0 = await momSess.readSnapshot();
+      const mW = momSnap0.bodies[3];
+      const mLi = momSnap0.bodies[32 + 3];
+      const pInitX = momSnap0.bodies[8] + momSnap0.bodies[32 + 8];
+      const keInit = 0.5 * (momSnap0.bodies[8] ** 2) / Math.max(1e-6, mW);
+      for (let i = 0; i < 14; i += 1) await momSess.step({ dt: 1 / 240, substeps: 4 });
+      const momSnap1 = await momSess.readSnapshot();
+      const pAfterX = momSnap1.bodies[8] + momSnap1.bodies[32 + 8];
+      const vxWAfter = momSnap1.bodies[8] / Math.max(1e-6, mW);
+      const vxLiAfter = momSnap1.bodies[32 + 8] / Math.max(1e-6, mLi);
+      const keAfter = 0.5 * (momSnap1.bodies[8] ** 2) / Math.max(1e-6, mW) + 0.5 * (momSnap1.bodies[32 + 8] ** 2) / Math.max(1e-6, mLi);
+      const momRelErr = Math.abs(pAfterX - pInitX) / Math.max(1e-4, Math.abs(pInitX));
+      momSess.dispose();
+
+      // 8d. SO(3) Rotation Invariance on Tilted 4-Corner Flat Face Collision (17.5 deg Z + 22 deg Y, 0 friction -> 0 sideways deflection!)
+      const feTilt = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.14, material: 'Fe' });
+      const thZ = 17.5 * Math.PI / 180;
+      const thY = 22.0 * Math.PI / 180;
+      const qz = [0, 0, Math.sin(thZ / 2), Math.cos(thZ / 2)];
+      const qy = [0, Math.sin(thY / 2), 0, Math.cos(thY / 2)];
+      // q_tilt = qy * qz
+      const qTilt = [
+        qy[3] * qz[0] + qy[0] * qz[3] + qy[1] * qz[2] - qy[2] * qz[1],
+        qy[3] * qz[1] - qy[0] * qz[2] + qy[1] * qz[3] + qy[2] * qz[0],
+        qy[3] * qz[2] + qy[0] * qz[1] - qy[1] * qz[0] + qy[2] * qz[3],
+        qy[3] * qz[3] - qy[0] * qz[0] - qy[1] * qz[1] - qy[2] * qz[2]
+      ];
+      // Rotated local +X axis: n_tilt = qTilt * (1, 0, 0) * qTilt^-1
+      const nTilt = [
+        1 - 2 * (qTilt[1] * qTilt[1] + qTilt[2] * qTilt[2]),
+        2 * (qTilt[0] * qTilt[1] + qTilt[2] * qTilt[3]),
+        2 * (qTilt[0] * qTilt[2] - qTilt[1] * qTilt[3])
+      ];
+      const tiltSess = createHybridRigidSphSessionWebGpu(device, {
+        materialTable: matTable,
+        rigidBodySpecs: [
+          {
+            position: [-0.55 * nTilt[0], 3.0 - 0.55 * nTilt[1], -0.55 * nTilt[2]],
+            quaternion: qTilt,
+            velocity: [3.0 * nTilt[0], 3.0 * nTilt[1], 3.0 * nTilt[2]],
+            materialKey: 'Fe', shape: 'Box', renderScale: feTilt.renderScale, temperatureK: 293, particles: feTilt.particles
+          },
+          {
+            position: [0.55 * nTilt[0], 3.0 + 0.55 * nTilt[1], 0.55 * nTilt[2]],
+            quaternion: qTilt,
+            velocity: [-3.0 * nTilt[0], -3.0 * nTilt[1], -3.0 * nTilt[2]],
+            materialKey: 'Fe', shape: 'Box', renderScale: feTilt.renderScale, temperatureK: 293, particles: feTilt.particles
+          }
+        ],
+        boxMin: [-12, -6, -12],
+        boxMax: [12, 12, 12],
+        gravity: [0, 0, 0],
+        dragLinear: 0.0,
+        sphereRadius: 0,
+        thermalGain: 0,
+        fractureGain: 0,
+        contactSolver: 'ppf',
+        ppfIterations: 8,
+        ppfBarrierGap: 0.016,
+        ppfFrictionScale: 0.0
+      });
+      for (let i = 0; i < 16; i += 1) await tiltSess.step({ dt: 1 / 240, substeps: 4 });
+      const tiltSnap = await tiltSess.readSnapshot();
+      const mFe0 = Math.max(1e-6, tiltSnap.bodies[3]);
+      const v0Tilt = [tiltSnap.bodies[8] / mFe0, tiltSnap.bodies[9] / mFe0, tiltSnap.bodies[10] / mFe0];
+      const v0Along = v0Tilt[0] * nTilt[0] + v0Tilt[1] * nTilt[1] + v0Tilt[2] * nTilt[2];
+      const tiltPerpSpeed = Math.hypot(
+        v0Tilt[0] - v0Along * nTilt[0],
+        v0Tilt[1] - v0Along * nTilt[1],
+        v0Tilt[2] - v0Along * nTilt[2]
+      );
+      tiltSess.dispose();
+
       device.destroy();
 
       return {
@@ -498,7 +787,25 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         frozenSnVol,
         liqSnCnt,
         liqSnY,
-        liqSnVol
+        liqSnVol,
+        stackPpf,
+        stackHertz,
+        telBeforeSwitchSolver: telBeforeSwitch.contactSolver,
+        telAfterSwitchSolver: telImmediateAfterSwitch.contactSolver,
+        telAfterSwitchIter: telImmediateAfterSwitch.ppfIterations,
+        switchSepY,
+        slideVxFrictionless,
+        slideVxHighFriction,
+        mixPpfAllFinite,
+        mixPpfOutOfBounds,
+        mixPpfDeepOverlaps,
+        mixPpfKe: mixPpfTel.kineticEnergy,
+        momRelErr,
+        vxWAfter,
+        vxLiAfter,
+        keRatio: keAfter / Math.max(1e-6, keInit),
+        tiltPerpSpeed,
+        v0Along
       };
     });
 
@@ -540,6 +847,52 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       gpuProof.frozenSnY < gpuProof.frozenSnInitY - 0.35 && gpuProof.frozenSnY < gpuProof.frozenIceY - 0.15,
       `Frozen Sn (started at top y=${gpuProof.frozenSnInitY.toFixed(3)}, final y=${gpuProof.frozenSnY.toFixed(3)}) must SINK cleanly relative to molten Sn & floating H2O ice (iceY=${gpuProof.frozenIceY.toFixed(3)})!`
     );
+    // 8. PeerCompute PPF Non-Interpenetration & 36x Heavy-on-Light Stack Proof
+    assert.equal(gpuProof.stackPpf.solver, 'ppf');
+    assert.equal(gpuProof.stackHertz.solver, 'hertz-mindlin');
+    assert.ok(
+      gpuProof.stackPpf.maxPen < 0.018 && gpuProof.stackPpf.maxFloorPen < 0.015,
+      `PPF 36x heavy-on-light stack (W on Al on Ice on Li) must stay non-interpenetrating (maxPen=${gpuProof.stackPpf.maxPen.toFixed(4)} m, maxFloorPen=${gpuProof.stackPpf.maxFloorPen.toFixed(4)} m vs hertz maxPen=${gpuProof.stackHertz.maxPen.toFixed(4)} m, ys=${gpuProof.stackPpf.ys.map((v) => v.toFixed(3)).join(',')})`
+    );
+    assert.ok(
+      gpuProof.stackPpf.ys[3] > gpuProof.stackPpf.ys[2] + 0.58
+      && gpuProof.stackPpf.ys[2] > gpuProof.stackPpf.ys[1] + 0.58
+      && gpuProof.stackPpf.ys[1] > gpuProof.stackPpf.ys[0] + 0.58,
+      `PPF 4-high 36x stack must preserve strict stacked vertical separation (ys=${gpuProof.stackPpf.ys.map((v) => v.toFixed(3)).join(', ')})`
+    );
+    assert.ok(
+      gpuProof.stackPpf.maxPen <= gpuProof.stackHertz.maxPen + 0.005,
+      `PPF overlap (${gpuProof.stackPpf.maxPen.toFixed(4)} m) must match or beat Hertz-Mindlin (${gpuProof.stackHertz.maxPen.toFixed(4)} m)`
+    );
+    assert.ok(Number.isFinite(gpuProof.stackPpf.ke) && gpuProof.stackPpf.ke < 1e5, `Settled PPF stack must stay calm (KE=${gpuProof.stackPpf.ke})`);
+    assert.equal(gpuProof.telBeforeSwitchSolver, 'hertz-mindlin');
+    assert.equal(gpuProof.telAfterSwitchSolver, 'ppf', 'setRuntimeParams must refresh getTelemetry().contactSolver immediately');
+    assert.equal(gpuProof.telAfterSwitchIter, 10, 'setRuntimeParams must refresh getTelemetry().ppfIterations immediately');
+    assert.ok(gpuProof.switchSepY > 0.60, `Mid-session hertz->ppf switch must hold W above Li cleanly (sepY=${gpuProof.switchSepY.toFixed(3)})`);
+    assert.ok(
+      gpuProof.slideVxFrictionless > gpuProof.slideVxHighFriction + 0.5,
+      `ppfFrictionScale=0 (${gpuProof.slideVxFrictionless.toFixed(2)} m/s) must slide faster than ppfFrictionScale=1.5 (${gpuProof.slideVxHighFriction.toFixed(2)} m/s)`
+    );
+    assert.equal(gpuProof.mixPpfAllFinite, true, '24-body mixed-shape PPF pile must stay 100% finite');
+    assert.equal(gpuProof.mixPpfOutOfBounds, 0, `24-body mixed-shape PPF pile had ${gpuProof.mixPpfOutOfBounds} out-of-bounds bodies`);
+    assert.equal(gpuProof.mixPpfDeepOverlaps, 0, `24-body mixed-shape PPF pile had ${gpuProof.mixPpfDeepOverlaps} deep body-body overlaps`);
+    assert.ok(Number.isFinite(gpuProof.mixPpfKe) && gpuProof.mixPpfKe < 2.5e5, `24-body mixed-shape PPF pile must stay energetically calm (KE=${gpuProof.mixPpfKe})`);
+    assert.ok(
+      gpuProof.momRelErr < 5e-3,
+      `36x unequal-mass (W vs Li) PPF pairwise restitution must conserve linear momentum (momRelErr=${gpuProof.momRelErr.toFixed(6)})`
+    );
+    assert.ok(
+      gpuProof.vxLiAfter > gpuProof.vxWAfter + 0.5,
+      `36x unequal-mass PPF collision must bounce apart via pairwise restitution (vxLi=${gpuProof.vxLiAfter.toFixed(3)}, vxW=${gpuProof.vxWAfter.toFixed(3)})`
+    );
+    assert.ok(
+      gpuProof.keRatio <= 1.005,
+      `PPF pairwise restitution must remain strictly energy-passive (keRatio=${gpuProof.keRatio.toFixed(4)})`
+    );
+    assert.ok(
+      gpuProof.tiltPerpSpeed < 0.01 && gpuProof.v0Along < -0.20,
+      `SO(3) 3x3 Contact Gram must produce ~0 sideways deflection on 17.5 deg + 22 deg tilted frictionless face collision (tiltPerpSpeed=${gpuProof.tiltPerpSpeed.toFixed(5)} m/s, v0Along=${gpuProof.v0Along.toFixed(3)} m/s)`
+    );
 
     // ---- Part 5: Live `dynamics.html` Multi-Preset, Theme, Motion & Mobile Audit ----
     const uiErrors = [];
@@ -565,6 +918,8 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       return { state: window.__ulgDynamicsDemo.getState(), tel0, tel1, png0Len: png0.length, png1Len: png1.length, changed: png0 !== png1 };
     });
     assert.equal(s0.state.moduleRegistered, true);
+    assert.equal(s0.state.ppfModuleRegistered, true, 'ppf-contact-solver@1 must be registered on SimulationModuleRegistry');
+    assert.equal(s0.state.params.contactSolver, 'ppf', 'Toychest must default to PeerCompute PPF contact solver');
     assert.ok(s0.state.closureCount >= 3, `Expected >= 3 ClosureRegistry entries (got ${s0.state.closureCount})`);
     assert.ok(s0.state.closureIds.includes('sph-phase-incandescence-radiation-closure'), 'Radiation closure must be registered on ClosureRegistry');
     assert.deepEqual(s0.state.gpuErrors, []);
@@ -752,6 +1107,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         spawnMaterialMode: 'selected-only',
         selectedMaterial: 'Cs',
         renderMode: 1,
+        contactSolver: 'hertz-mindlin',
+        ppfIterations: 12,
+        ppfBarrierGap: 0.024,
         mainLight: false,
         waterBath: true,
         waterBathLayers: 9,
@@ -791,6 +1149,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(restored.state.params.spawnMaterialMode, 'selected-only');
     assert.equal(restored.state.params.selectedMaterial, 'Cs');
     assert.equal(restored.state.params.renderMode, 1);
+    assert.equal(restored.state.params.contactSolver, 'hertz-mindlin', 'URL solver=hertz-mindlin must round-trip across reload');
+    assert.equal(restored.state.params.ppfIterations, 12, 'URL ppfIter=12 must round-trip across reload');
+    assert.ok(Math.abs(restored.state.params.ppfBarrierGap - 0.024) < 0.001, `URL ppfGap=0.024 must round-trip (got ${restored.state.params.ppfBarrierGap})`);
     assert.equal(restored.state.params.mainLight, false);
     assert.equal(restored.state.params.waterBath, true);
     assert.equal(restored.state.params.waterBathLayers, 9);
@@ -805,6 +1166,96 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.equal(restored.tel.bodyCount, 128);
     assert.ok(restored.tel.sphLiquidCount > 300, `Restored bath=1 URL must boot with live water bath (got ${restored.tel.sphLiquidCount})`);
     assert.deepEqual(restored.state.gpuErrors, []);
+
+    // Live DOM interaction on Contact Solver card: disable/enable sliders, HUD chip sync, preset & reset persistence, invalid setParams guard!
+    const solverDomCheck = await page.evaluate(async () => {
+      const sel = document.getElementById('ctrl-contact-solver');
+      const itersEl = document.getElementById('ctrl-ppf-iters');
+      const gapEl = document.getElementById('ctrl-ppf-gap');
+      const chip = document.getElementById('hud-solver-chip');
+
+      const hertzDisabledIters = Boolean(itersEl?.disabled);
+      const hertzDisabledGap = Boolean(gapEl?.disabled);
+      const hertzChip = chip?.textContent?.trim() || '';
+
+      // Invalid solver & undefined/null/array/whitespace guards via setParams
+      window.__ulgDynamicsDemo.setParams(null);
+      window.__ulgDynamicsDemo.setParams(['ppf']);
+      window.__ulgDynamicsDemo.setParams({ contactSolver: undefined, ppfIterations: '   ', ppfBarrierGap: '\t' });
+      const afterNullWs = window.__ulgDynamicsDemo.getState().params;
+      const hadArrayLeak = Object.prototype.hasOwnProperty.call(afterNullWs, '0');
+      window.__ulgDynamicsDemo.setParams({ contactSolver: 'bogus-mode', ppfIterations: 0, ppfBarrierGap: 0 });
+      const afterInvalid = window.__ulgDynamicsDemo.getState().params;
+
+      // Preset switch must load real preset 'brittle-impact' AND preserve user solver selection (hertz-mindlin)
+      window.__ulgDynamicsDemo.setPreset('brittle-impact');
+      const afterPresetState = window.__ulgDynamicsDemo.getState();
+
+      // Live DOM select switch back to PPF -> re-enables sliders & updates HUD chip + telemetry immediately
+      sel.value = 'ppf';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const ppfEnabledIters = !itersEl?.disabled;
+      const ppfEnabledGap = !gapEl?.disabled;
+      const ppfChip = chip?.textContent?.trim() || '';
+      const ppfTelSolver = window.__ulgDynamicsDemo.getState().telemetry?.contactSolver;
+
+      // Live DOM range 'input' events on #ctrl-ppf-iters and #ctrl-ppf-gap propagate end-to-end!
+      itersEl.value = '14';
+      itersEl.dispatchEvent(new Event('input', { bubbles: true }));
+      gapEl.value = '0.022';
+      gapEl.dispatchEvent(new Event('input', { bubbles: true }));
+      const afterSlidersState = window.__ulgDynamicsDemo.getState();
+      const afterSlidersChip = chip?.textContent?.trim() || '';
+
+      // Reset button preserves PPF solver choice
+      document.getElementById('btn-reset')?.click();
+      const afterResetSolver = window.__ulgDynamicsDemo.getState().params.contactSolver;
+
+      return {
+        hertzDisabledIters,
+        hertzDisabledGap,
+        hertzChip,
+        afterNullWsSolver: afterNullWs.contactSolver,
+        afterNullWsIter: afterNullWs.ppfIterations,
+        afterNullWsGap: afterNullWs.ppfBarrierGap,
+        hadArrayLeak,
+        afterInvalidSolver: afterInvalid.contactSolver,
+        afterInvalidIter: afterInvalid.ppfIterations,
+        afterInvalidGap: afterInvalid.ppfBarrierGap,
+        afterPresetId: afterPresetState.presetId,
+        afterPresetSolver: afterPresetState.params.contactSolver,
+        ppfEnabledIters,
+        ppfEnabledGap,
+        ppfChip,
+        ppfTelSolver,
+        afterSlidersIter: afterSlidersState.params.ppfIterations,
+        afterSlidersGap: afterSlidersState.params.ppfBarrierGap,
+        afterSlidersTelIter: afterSlidersState.telemetry?.ppfIterations,
+        afterSlidersChip,
+        afterResetSolver
+      };
+    });
+    assert.equal(solverDomCheck.hertzDisabledIters, true, 'PPF iterations slider must be disabled under Hertz-Mindlin');
+    assert.equal(solverDomCheck.hertzDisabledGap, true, 'PPF barrier gap slider must be disabled under Hertz-Mindlin');
+    assert.ok(solverDomCheck.hertzChip.includes('Hertz'), `HUD chip must reflect Hertz mode (got ${solverDomCheck.hertzChip})`);
+    assert.equal(solverDomCheck.afterNullWsSolver, 'hertz-mindlin', 'null/undefined/array setParams must preserve current solver');
+    assert.equal(solverDomCheck.hadArrayLeak, false, 'Array passed to setParams must not leak index keys into params');
+    assert.equal(solverDomCheck.afterNullWsIter, 12, 'Whitespace setParams ppfIterations must preserve current value');
+    assert.ok(Math.abs(solverDomCheck.afterNullWsGap - 0.024) < 0.001, `Whitespace setParams ppfBarrierGap must preserve current value (got ${solverDomCheck.afterNullWsGap})`);
+    assert.equal(solverDomCheck.afterInvalidSolver, 'hertz-mindlin', 'Invalid setParams contactSolver must preserve prior valid solver');
+    assert.equal(solverDomCheck.afterInvalidIter, 1, 'setParams ppfIterations: 0 must clamp monotonically to 1');
+    assert.equal(solverDomCheck.afterInvalidGap, 0.004, 'setParams ppfBarrierGap: 0 must clamp monotonically to 0.004');
+    assert.equal(solverDomCheck.afterPresetId, 'brittle-impact', 'setPreset must switch to real preset brittle-impact');
+    assert.equal(solverDomCheck.afterPresetSolver, 'hertz-mindlin', 'Preset switch must preserve user solver choice');
+    assert.equal(solverDomCheck.ppfEnabledIters, true, 'Switching back to PPF must re-enable iterations slider');
+    assert.equal(solverDomCheck.ppfEnabledGap, true, 'Switching back to PPF must re-enable barrier gap slider');
+    assert.ok(solverDomCheck.ppfChip.includes('PPF'), `HUD chip must update to PPF (got ${solverDomCheck.ppfChip})`);
+    assert.equal(solverDomCheck.ppfTelSolver, 'ppf', 'Live DOM switch must update telemetry.contactSolver immediately');
+    assert.equal(solverDomCheck.afterSlidersIter, 14, 'Live DOM input on #ctrl-ppf-iters must update params.ppfIterations');
+    assert.ok(Math.abs(solverDomCheck.afterSlidersGap - 0.022) < 1e-4, `Live DOM input on #ctrl-ppf-gap must update params.ppfBarrierGap (got ${solverDomCheck.afterSlidersGap})`);
+    assert.equal(solverDomCheck.afterSlidersTelIter, 14, 'Live DOM input on #ctrl-ppf-iters must refresh telemetry.ppfIterations');
+    assert.ok(solverDomCheck.afterSlidersChip.includes('14'), `HUD chip must reflect updated iterations 14 (got ${solverDomCheck.afterSlidersChip})`);
+    assert.equal(solverDomCheck.afterResetSolver, 'ppf', 'Reset must preserve active contactSolver');
 
     // Mobile 390x844 overflow check
     const mobCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });

@@ -42,6 +42,17 @@ export const ARTICULATED_JOINT_TYPES = Object.freeze({
 export const JOINT_ROW_STRIDE_FLOATS = 24;
 export const JOINT_ROW_STRIDE_BYTES = 96;
 
+function finiteNumOpt(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function quatRotateJs(q, v) {
   const tx = 2 * (q[1] * v[2] - q[2] * v[1]);
   const ty = 2 * (q[2] * v[0] - q[0] * v[2]);
@@ -158,9 +169,11 @@ export function buildArticulatedJointsBuffer(jointSpecs = [], bodiesData = null,
       : norm3(j.axisB || j.axisA || [0, 0, 1], [0, 0, 1]);
 
     // Defaults: limitMin > limitMax disables limits; for spring-damper, limitMin = restLength!
+    // Rigid joints default to exact zero compliance (`0.0`) so heavy Gate 1-2 metal bodies
+    // (Cu/Fe/W with `inv_m ~ 1e-4`) stay strictly pinned without gravity sag!
     const complianceOrStiff = jType === ARTICULATED_JOINT_TYPES.SPRING_DAMPER
       ? Math.max(0.1, Number(j.stiffness ?? 60.0))
-      : Math.max(0.0, Number(j.compliance ?? 1e-5));
+      : Math.max(0.0, Number(j.compliance ?? 0.0));
     const breakImpulse = Math.max(0.0, Number(j.breakImpulse ?? 0.0)); // 0 = unbreakable except by melt
     const limitMin = jType === ARTICULATED_JOINT_TYPES.SPRING_DAMPER
       ? Math.max(0.0, Number(j.restLength ?? 1.5))
@@ -680,9 +693,10 @@ export function createArticulatedJointSolverWebGpu(device, {
   }
 
   const wgJoints = Math.max(1, Math.ceil(jointCount / 64));
+  let disposed = false;
 
   function encodeIntoPass(pass, dt) {
-    if (jointCount === 0 || colorCount === 0) return;
+    if (disposed || jointCount === 0 || colorCount === 0) return;
     syncParams(dt);
     pass.setPipeline(pipe.pipeline);
     let slot = 0;
@@ -696,12 +710,15 @@ export function createArticulatedJointSolverWebGpu(device, {
   }
 
   function setJointMotor(jointIdx, { targetVel = 0, maxTorque = null, maxForce = null, damping = null } = {}) {
-    if (jointIdx < 0 || jointIdx >= jointCount) return;
+    if (disposed || jointIdx < 0 || jointIdx >= jointCount) return;
     const o = jointIdx * JOINT_ROW_STRIDE_FLOATS;
+    const tvNum = finiteNumOpt(targetVel);
+    const maxNum = finiteNumOpt(maxTorque ?? maxForce);
+    const dampNum = finiteNumOpt(damping);
     const row = new Float32Array([
-      Number.isFinite(Number(targetVel)) ? Number(targetVel) : built.data[o + 20],
-      Number.isFinite(Number(maxTorque ?? maxForce)) ? Math.max(0, Number(maxTorque ?? maxForce)) : built.data[o + 21],
-      Number.isFinite(Number(damping)) ? Math.max(0, Number(damping)) : built.data[o + 22],
+      tvNum !== null ? tvNum : built.data[o + 20],
+      maxNum !== null ? Math.max(0, maxNum) : built.data[o + 21],
+      dampNum !== null ? Math.max(0, dampNum) : built.data[o + 22],
       built.data[o + 23]
     ]);
     built.data[o + 20] = row[0];
@@ -711,6 +728,8 @@ export function createArticulatedJointSolverWebGpu(device, {
   }
 
   function dispose() {
+    if (disposed) return;
+    disposed = true;
     try { jointsBuf.destroy(); } catch {}
     for (const pb of paramsBufs) {
       try { pb.destroy(); } catch {}

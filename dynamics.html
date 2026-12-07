@@ -90,6 +90,7 @@
       .ctrl-head { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
       .ctrl-head b { color: var(--text); font-family: ui-monospace, monospace; }
       input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+      input[type="range"]:disabled { cursor: not-allowed; }
       select, input[type="number"] {
         width: 100%; background: rgba(7, 13, 20, 0.88); color: var(--text);
         border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font-size: 11px;
@@ -286,6 +287,27 @@
         </div>
 
         <div class="card">
+          <h3>Contact Solver (PeerCompute PPF)</h3>
+          <div class="ctrl-row">
+            <div class="ctrl-head"><label for="ctrl-contact-solver">Rigid / Solid Contact Method</label></div>
+            <select id="ctrl-contact-solver" aria-label="Rigid and solid contact solver method" title="Switch live between PeerCompute Ando (2024) Cubic-Barrier PPF non-interpenetrating solver and explicit Hertz-Mindlin penalty springs">
+              <option value="ppf" selected>PPF Cubic-Barrier (PeerCompute)</option>
+              <option value="hertz-mindlin">Hertz–Mindlin Penalty</option>
+            </select>
+          </div>
+          <div id="ppf-subopts" style="display:flex;flex-direction:column;gap:5px;padding-left:10px;border-left:2px solid var(--border);margin-top:2px;">
+            <div class="ctrl-row">
+              <div class="ctrl-head"><label for="ctrl-ppf-iters">PPF Solver Iterations</label><b id="val-ppf-iters">8</b></div>
+              <input id="ctrl-ppf-iters" type="range" min="1" max="24" step="1" value="8" aria-label="PPF solver iterations" />
+            </div>
+            <div class="ctrl-row">
+              <div class="ctrl-head"><label for="ctrl-ppf-gap">PPF Barrier Gap ĝ</label><b id="val-ppf-gap">16 mm</b></div>
+              <input id="ctrl-ppf-gap" type="range" min="0.004" max="0.08" step="0.001" value="0.016" aria-label="PPF barrier gap in meters" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
           <h3>Thermal &amp; Kinetic Actuator</h3>
           <div class="ctrl-row">
             <div class="ctrl-head"><span>Floor Plate Temp</span><b id="val-floor-temp">293 K</b></div>
@@ -351,6 +373,7 @@
           <div class="stat-chip">FPS <b id="hud-fps">60</b></div>
           <div class="stat-chip">Bodies <b id="hud-bodies">0</b></div>
           <div class="stat-chip">Particles <b id="hud-particles">0</b></div>
+          <div id="hud-solver-chip" class="stat-chip" data-active="1">PPF <b id="hud-solver-badge">8×</b></div>
           <div id="hud-sph-status" class="stat-chip" data-active="0">SPH DORMANT (0)</div>
           <div id="hud-rxn-chip" class="stat-chip" data-active="0">RXN <b id="hud-rxn-badge">0</b></div>
         </div>
@@ -405,7 +428,7 @@
       <div class="help-card">
         <h2>ULG Material Dynamics Toychest — First-Principles GPU Engine</h2>
         <p>Every compound shape (Boxes, Cylinders, Spheres, and 3D Tetris polyominoes) is assembled from real GPU contact particles whose mass, principal inertia tensor, elastic modulus (E, K, G), Pugh ductility ratio (K/G), melting/boiling coexistence (Tₘ, T_b, ΔH_fus), thermal conductivity (k), viscosity (η), surface tension (γ), and Cook-Torrance GGX + complex (n, k) Fresnel PBR optics are derived directly from ULG's Gate 1–2 material physics banks.</p>
-        <p><strong>Localized SPH Activation:</strong> Rigid bodies integrate via Dullweber–Leimkuhler–McLachlan (1997) 5-stage symplectic principal-axis free rotation inside an overflow-free Blelloch-scan CSR spatial directory. When local Fourier heating crosses Tₘ + latent heat, surface particles smoothly transition into localized Weakly-Compressible SPH liquid with two-way Akinci Archimedes buoyancy and bilateral-smoothed Snell-refracting fluid surfaces. When contact impact stress exceeds a brittle material's Pugh-derived toughness, blocks shatter into granular shards.</p>
+        <p><strong>PeerCompute PPF Contact &amp; Localized SPH Activation:</strong> Rigid bodies integrate via Dullweber–Leimkuhler–McLachlan (1997) 5-stage symplectic principal-axis free rotation inside an overflow-free Blelloch-scan CSR spatial directory, and resolve non-interpenetrating collisions with the PeerCompute Ando (2024) Cubic-Barrier PPF SE(3) solver (switchable live to explicit Hertz–Mindlin penalty springs in the Contact Solver card). When local Fourier heating crosses Tₘ + latent heat, surface particles smoothly transition into localized Weakly-Compressible SPH liquid with two-way Akinci Archimedes buoyancy and bilateral-smoothed Snell-refracting fluid surfaces. When contact impact stress exceeds a brittle material's Pugh-derived toughness, blocks shatter into granular shards.</p>
         <div class="btn-row">
           <button id="btn-help-close" class="hdr-btn" type="button">Close</button>
         </div>

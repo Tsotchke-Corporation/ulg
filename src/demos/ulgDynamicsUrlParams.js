@@ -7,6 +7,11 @@
 //   2. Preserving all unrelated params (`theme`, `embedded`, `crt`, `cap*`, etc.)
 //   3. Strictly validating and clamping every numeric/enum/boolean parameter!
 
+import {
+  CONTACT_SOLVER_MODES,
+  normalizeContactSolverMode
+} from '../runtime/sph/ppfContactSolverGpu.js';
+
 export const DYNAMICS_DEFAULT_SEED = 20284884;
 
 const VALID_SHAPES = new Set(['Mix', 'Box', 'Cylinder', 'Sphere', 'Tetris', 'Gear', 'Torus', 'Crucible', 'Arch', 'GripperJaw', 'CustomObj']);
@@ -22,6 +27,9 @@ export const DYNAMICS_OWNED_URL_KEYS = Object.freeze([
   'mats',
   'source',
   'view',
+  'solver',
+  'ppfIter',
+  'ppfGap',
   'light',
   'bath',
   'bathDepth',
@@ -50,8 +58,16 @@ function normalizeMaterialToken(raw) {
 }
 
 function clampNum(raw, lo, hi, fallback) {
-  if (raw === null || raw === undefined || raw === '') return fallback;
-  const n = Number(raw);
+  let n = NaN;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    n = Number(trimmed);
+  } else {
+    return fallback;
+  }
   if (!Number.isFinite(n)) return fallback;
   return Math.max(lo, Math.min(hi, n));
 }
@@ -93,6 +109,9 @@ export function buildPresetBaselineParams(preset, { maxBodyCount = 3200, isMobil
     sourceLabel: '',
     spawnMaterialMode: 'preset-mix',
     renderMode: 0,
+    contactSolver: normalizeContactSolverMode(preset.contactSolver, CONTACT_SOLVER_MODES.PPF),
+    ppfIterations: clampInt(preset.ppfIterations, 1, 24, 8),
+    ppfBarrierGap: clampNum(preset.ppfBarrierGap, 0.004, 0.08, 0.016),
     mainLight: true,
     waterBath: Boolean(preset.initialFluidPool),
     waterBathLayers: isMobile ? Math.min(8, preset.poolLayers || 8) : (preset.poolLayers || 8),
@@ -167,6 +186,11 @@ export function parseDynamicsUrlParams(
     }
   }
   if (sp.has('view')) out.renderMode = clampInt(sp.get('view'), 0, 3, out.renderMode);
+  if (sp.has('solver')) {
+    out.contactSolver = normalizeContactSolverMode(sp.get('solver'), out.contactSolver);
+  }
+  if (sp.has('ppfIter')) out.ppfIterations = clampInt(sp.get('ppfIter'), 1, 24, out.ppfIterations);
+  if (sp.has('ppfGap')) out.ppfBarrierGap = clampNum(sp.get('ppfGap'), 0.004, 0.08, out.ppfBarrierGap);
   if (sp.has('light')) out.mainLight = parseBool(sp.get('light'), out.mainLight);
   if (sp.has('bath')) out.waterBath = parseBool(sp.get('bath'), out.waterBath);
   if (sp.has('bathDepth')) out.waterBathLayers = clampInt(sp.get('bathDepth'), 3, 24, out.waterBathLayers);
@@ -225,6 +249,21 @@ export function serializeDynamicsUrlParams(params, baseline, existingSearch = ''
   }
   if (Math.trunc(params.renderMode) !== Math.trunc(baseline.renderMode)) {
     sp.set('view', String(Math.trunc(params.renderMode)));
+  }
+  const baseSolver = normalizeContactSolverMode(baseline.contactSolver, CONTACT_SOLVER_MODES.PPF);
+  const normSolver = normalizeContactSolverMode(params.contactSolver, baseSolver);
+  if (normSolver !== baseSolver) {
+    sp.set('solver', normSolver);
+  }
+  const serIter = clampInt(params.ppfIterations, 1, 24, clampInt(baseline.ppfIterations, 1, 24, 8));
+  const baseIter = clampInt(baseline.ppfIterations, 1, 24, 8);
+  if (serIter !== baseIter) {
+    sp.set('ppfIter', String(serIter));
+  }
+  const serGap = clampNum(params.ppfBarrierGap, 0.004, 0.08, clampNum(baseline.ppfBarrierGap, 0.004, 0.08, 0.016));
+  const baseGap = clampNum(baseline.ppfBarrierGap, 0.004, 0.08, 0.016);
+  if (!approxEq(serGap, baseGap, 0.0005)) {
+    sp.set('ppfGap', fmtCompact(serGap, 3));
   }
   if (Boolean(params.mainLight) !== Boolean(baseline.mainLight)) {
     sp.set('light', params.mainLight ? '1' : '0');

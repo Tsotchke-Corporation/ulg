@@ -40,6 +40,11 @@ import {
   ARTICULATED_JOINT_TYPES,
   registerArticulatedConstraintsModule
 } from '../runtime/sph/articulatedConstraintsGpu.js';
+import {
+  CONTACT_SOLVER_MODES,
+  normalizeContactSolverMode,
+  registerPpfContactSolverModule
+} from '../runtime/sph/ppfContactSolverGpu.js';
 import { createLawIrWorkbenchController } from '../visualization/ulgLawIrWorkbenchModal.js';
 import { openContinuumStudioFromDynamics } from '../runtime/sph/dynamicsContinuumBridge.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
@@ -474,9 +479,10 @@ export async function mountUlgDynamicsDemo() {
     console.error('[ulg-dynamics] WebGPU error:', e.error);
   });
 
-  // Register our canonical hybrid dynamics & articulated constraints modules on ULG's registries
+  // Register our canonical hybrid dynamics, PPF contact & articulated constraints modules on ULG's registries
   const moduleRegistry = createSimulationModuleRegistry();
   registerHybridRigidSphDynamicsModule(moduleRegistry);
+  registerPpfContactSolverModule(moduleRegistry);
   registerArticulatedConstraintsModule(moduleRegistry);
   const lawIrWorkbench = createLawIrWorkbenchController({
     getDevice: () => device,
@@ -525,6 +531,24 @@ export async function mountUlgDynamicsDemo() {
     maxBodyCount,
     resolveMaterialKey: (raw) => resolveDynamicsMaterial(raw).key
   });
+  const finiteOpt = (v) => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (!trimmed) return null;
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  };
+  let worldGen = 0;
+  let rafStepPending = false;
+  let rafStepToken = 0;
+  let manualStepDepth = 0;
+  let lastSolverChipKey = '';
+  let onKeyDown = null;
+  let onPageHide = null;
+
   const params = {
     presetId: activePreset.id,
     objectCount: hydrated.objectCount,
@@ -556,6 +580,9 @@ export async function mountUlgDynamicsDemo() {
     boxHeight: activePreset.boxHeight,
     boxHalfZ: activePreset.boxHalfZ,
     renderMode: hydrated.renderMode, // 0=Physical PBR, 1=Thermal (K), 2=Phase/SPH Map, 3=Raw Particles
+    contactSolver: normalizeContactSolverMode(hydrated.contactSolver, CONTACT_SOLVER_MODES.PPF),
+    ppfIterations: Math.max(1, Math.min(24, Math.trunc(finiteOpt(hydrated.ppfIterations) ?? 8))),
+    ppfBarrierGap: Math.max(0.004, Math.min(0.08, finiteOpt(hydrated.ppfBarrierGap) ?? 0.016)),
     mainLight: hydrated.mainLight,
     paused: hydrated.paused,
     seed: hydrated.seed ?? DYNAMICS_DEFAULT_SEED,
@@ -1243,6 +1270,9 @@ export async function mountUlgDynamicsDemo() {
   }
 
   function rebuildWorld() {
+    worldGen += 1;
+    rafStepPending = false;
+    rafStepToken += 1;
     if (session) {
       session.dispose();
       session = null;
@@ -1272,6 +1302,9 @@ export async function mountUlgDynamicsDemo() {
       thermalGain: params.thermalGain,
       fractureGain: params.fractureGain,
       reactionGain: params.reactionGain,
+      contactSolver: params.contactSolver,
+      ppfIterations: params.ppfIterations,
+      ppfBarrierGap: params.ppfBarrierGap,
       waterBathThermal: params.waterBathThermal,
       waterBathChemical: params.waterBathChemical,
       shockEosGain: params.shockEosGain,
@@ -1309,6 +1342,9 @@ export async function mountUlgDynamicsDemo() {
       thermalGain: params.thermalGain,
       fractureGain: params.fractureGain,
       reactionGain: params.reactionGain,
+      contactSolver: params.contactSolver,
+      ppfIterations: params.ppfIterations,
+      ppfBarrierGap: params.ppfBarrierGap,
       waterBathThermal: params.waterBathThermal,
       waterBathChemical: params.waterBathChemical,
       shockEosGain: params.shockEosGain,
@@ -1385,6 +1421,18 @@ export async function mountUlgDynamicsDemo() {
     set('hud-temp', `${Math.round(tel.avgTempK)} K`);
     set('hud-ke', tel.kineticEnergy >= 1e6 ? `${(tel.kineticEnergy / 1e6).toFixed(2)} MJ` : `${(tel.kineticEnergy / 1e3).toFixed(1)} kJ`);
 
+    const solverChip = document.getElementById('hud-solver-chip');
+    if (solverChip) {
+      const isPpf = params.contactSolver === CONTACT_SOLVER_MODES.PPF;
+      const chipKey = isPpf ? `ppf:${params.ppfIterations}` : 'hertz';
+      if (chipKey !== lastSolverChipKey) {
+        lastSolverChipKey = chipKey;
+        solverChip.dataset.active = isPpf ? '1' : '0';
+        solverChip.innerHTML = isPpf
+          ? `PPF <b id="hud-solver-badge">${params.ppfIterations}×</b>`
+          : 'Hertz <b id="hud-solver-badge">DEM</b>';
+      }
+    }
     const sphPill = document.getElementById('hud-sph-status');
     if (sphPill) {
       const active = tel.sphLiquidCount > 0 || tel.vaporCount > 0;
@@ -1451,6 +1499,19 @@ export async function mountUlgDynamicsDemo() {
     bindVal('ctrl-shape', params.spawnShape);
     bindVal('ctrl-mat-mode', params.spawnMaterialMode);
     bindVal('ctrl-render-mode', params.renderMode);
+    bindVal('ctrl-contact-solver', params.contactSolver);
+    bindVal('ctrl-ppf-iters', params.ppfIterations, 'val-ppf-iters', (v) => `${Math.round(v)}`);
+    bindVal('ctrl-ppf-gap', params.ppfBarrierGap, 'val-ppf-gap', (v) => `${Math.round(Number(v) * 1000)} mm`);
+    const isPpfMode = params.contactSolver === CONTACT_SOLVER_MODES.PPF;
+    const ppfSub = document.getElementById('ppf-subopts');
+    if (ppfSub) {
+      ppfSub.style.opacity = isPpfMode ? '1' : '0.45';
+      ppfSub.setAttribute('aria-disabled', String(!isPpfMode));
+    }
+    const ctrlPpfIters = document.getElementById('ctrl-ppf-iters');
+    if (ctrlPpfIters) ctrlPpfIters.disabled = !isPpfMode;
+    const ctrlPpfGap = document.getElementById('ctrl-ppf-gap');
+    if (ctrlPpfGap) ctrlPpfGap.disabled = !isPpfMode;
     bindVal('ctrl-floor-temp', params.floorTempK, 'val-floor-temp', (v) => `${Math.round(v)} K`);
     bindVal('ctrl-ceil-temp', params.ceilingTempK, 'val-ceil-temp', (v) => `${Math.round(v)} K`);
     bindVal('ctrl-sphere-temp', params.sphereTempK, 'val-sphere-temp', (v) => `${Math.round(v)} K`);
@@ -1520,6 +1581,9 @@ export async function mountUlgDynamicsDemo() {
     params.spawnShape = base.spawnShape;
     params.spawnMaterialMode = base.spawnMaterialMode;
     params.renderMode = base.renderMode;
+    if (p.contactSolver !== undefined) params.contactSolver = base.contactSolver;
+    if (p.ppfIterations !== undefined) params.ppfIterations = base.ppfIterations;
+    if (p.ppfBarrierGap !== undefined) params.ppfBarrierGap = base.ppfBarrierGap;
     params.mainLight = base.mainLight;
     params.floorTempK = base.floorTempK;
     params.ceilingTempK = base.ceilingTempK;
@@ -1578,6 +1642,27 @@ export async function mountUlgDynamicsDemo() {
     on('ctrl-shape', 'change', (e) => { params.spawnShape = e.target.value; syncUrlFromParams(); rebuildWorld(); });
     on('ctrl-mat-mode', 'change', (e) => { params.spawnMaterialMode = e.target.value; syncUrlFromParams(); rebuildWorld(); });
     on('ctrl-render-mode', 'change', (e) => { params.renderMode = Number(e.target.value) || 0; syncUrlFromParams(); });
+    on('ctrl-contact-solver', 'change', (e) => {
+      params.contactSolver = normalizeContactSolverMode(e.target.value, params.contactSolver);
+      syncSlidersFromParams();
+      syncRuntimeKnobs();
+      updateTelemetryUi(session?.getTelemetry());
+    });
+    on('ctrl-ppf-iters', 'input', (e) => {
+      const n = finiteOpt(e.target.value);
+      if (n === null) return;
+      params.ppfIterations = Math.max(1, Math.min(24, Math.trunc(n)));
+      syncSlidersFromParams();
+      syncRuntimeKnobs();
+      updateTelemetryUi(session?.getTelemetry());
+    });
+    on('ctrl-ppf-gap', 'input', (e) => {
+      const n = finiteOpt(e.target.value);
+      if (n === null) return;
+      params.ppfBarrierGap = Math.max(0.004, Math.min(0.08, n));
+      syncSlidersFromParams();
+      syncRuntimeKnobs();
+    });
     on('ctrl-main-light', 'change', (e) => {
       params.mainLight = Boolean(e.target.checked);
       syncSlidersFromParams();
@@ -1730,7 +1815,7 @@ export async function mountUlgDynamicsDemo() {
       cam.dist = clampCamDist(cam.dist * factor);
     };
 
-    window.addEventListener('keydown', (e) => {
+    onKeyDown = (e) => {
       if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
       if (e.key === '+' || e.key === '=') applyZoomFactor(0.84);
       else if (e.key === '-' || e.key === '_') applyZoomFactor(1.19);
@@ -1738,7 +1823,8 @@ export async function mountUlgDynamicsDemo() {
         params.mainLight = !params.mainLight;
         syncSlidersFromParams();
       }
-    });
+    };
+    window.addEventListener('keydown', onKeyDown);
 
     // Multi-Touch 3D Orbit + Two-Finger Pinch-to-Zoom & Pan + Mouse Wheel + Shift-Drag Wrecking Sphere
     const activePointers = new Map();
@@ -1892,27 +1978,39 @@ export async function mountUlgDynamicsDemo() {
   window.addEventListener('resize', resizeCanvas);
   resizeCanvas();
 
+  function recordPresentedFrame(now = performance.now()) {
+    frameCounter += 1;
+    if (now - lastFpsStamp >= 500) {
+      fpsAvg = (frameCounter * 1000) / Math.max(1, now - lastFpsStamp);
+      frameCounter = 0;
+      lastFpsStamp = now;
+    }
+  }
+
   let telTick = 0;
   async function stepOneFrame(dtFrame, forceTel = false) {
     if (!session || disposed) return;
+    const gen = worldGen;
+    const activeSession = session;
     simClock += dtFrame;
     if (params.oscillate && params.sphereRadius > 0) {
       const sx = Math.sin(simClock * 1.9) * params.ampX;
       const sz = Math.cos(simClock * 1.35) * params.ampZ;
       const sy = Math.max(params.sphereRadius * 0.82, 1.4 + Math.sin(simClock * 2.8) * params.ampY);
-      session.setRuntimeParams({ spherePos: [sx, sy, sz], sphereDt: dtFrame });
+      activeSession.setRuntimeParams({ spherePos: [sx, sy, sz], sphereDt: dtFrame });
     } else {
-      session.setRuntimeParams({ spherePos: manualSpherePos, sphereDt: dtFrame });
+      activeSession.setRuntimeParams({ spherePos: manualSpherePos, sphereDt: dtFrame });
     }
 
     telTick += 1;
     const readTel = forceTel || (telTick % 6 === 0);
-    const heavySwarm = session.particleCount > 18_000;
-    const tel = await session.step({
+    const heavySwarm = activeSession.particleCount > 18_000;
+    const tel = await activeSession.step({
       dt: heavySwarm ? 1 / 180 : 1 / 240,
       substeps: heavySwarm ? 3 : 4,
       readTelemetry: readTel
     });
+    if (disposed || gen !== worldGen) return;
     if (readTel) updateTelemetryUi(tel);
 
     resizeCanvas();
@@ -1925,6 +2023,7 @@ export async function mountUlgDynamicsDemo() {
       particleScale: 1.0,
       timeSec: simClock
     });
+    recordPresentedFrame();
   }
 
   function loop(now) {
@@ -1932,15 +2031,17 @@ export async function mountUlgDynamicsDemo() {
     rafId = requestAnimationFrame(loop);
     const dt = Math.min(0.05, Math.max(0.004, (now - lastFrameStamp) * 0.001));
     lastFrameStamp = now;
-    frameCounter += 1;
-    if (now - lastFpsStamp >= 500) {
-      fpsAvg = (frameCounter * 1000) / Math.max(1, now - lastFpsStamp);
-      frameCounter = 0;
-      lastFpsStamp = now;
-    }
-    if (!params.paused && session) {
-      void stepOneFrame(dt, false);
-    } else if (session) {
+    if (!params.paused && session && !rafStepPending && manualStepDepth === 0) {
+      rafStepPending = true;
+      const myToken = ++rafStepToken;
+      const gen = worldGen;
+      stepOneFrame(dt, false)
+        .then(() => (disposed || gen !== worldGen ? null : device.queue.onSubmittedWorkDone()))
+        .catch(() => {})
+        .finally(() => {
+          if (rafStepToken === myToken) rafStepPending = false;
+        });
+    } else if (session && params.paused) {
       resizeCanvas();
       renderer.render({
         cameraPos: getCameraPos(),
@@ -1951,6 +2052,7 @@ export async function mountUlgDynamicsDemo() {
         particleScale: 1.0,
         timeSec: simClock
       });
+      recordPresentedFrame(now);
     }
   }
 
@@ -1974,6 +2076,7 @@ export async function mountUlgDynamicsDemo() {
       cameraDist: cam.dist,
       discoveredReactions: activeReactions,
       moduleRegistered: moduleRegistry.hasModule('hybrid-rigid-sph-dynamics@1'),
+      ppfModuleRegistered: moduleRegistry.hasModule('ppf-contact-solver@1'),
       closureCount: closureRegistry.list().length,
       closureIds: [...registeredClosureIds]
     }),
@@ -1984,9 +2087,21 @@ export async function mountUlgDynamicsDemo() {
     },
     setPreset: (id) => { applyPreset(id); return api.getState(); },
     setParams: (patch = {}) => {
-      Object.assign(params, patch);
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return api.getState();
+      const prevSolver = params.contactSolver;
+      const prevIter = params.ppfIterations;
+      const prevGap = params.ppfBarrierGap;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) params[k] = v;
+      }
+      params.contactSolver = normalizeContactSolverMode(params.contactSolver, prevSolver);
+      const iterNum = finiteOpt(params.ppfIterations);
+      params.ppfIterations = iterNum !== null ? Math.max(1, Math.min(24, Math.trunc(iterNum))) : prevIter;
+      const gapNum = finiteOpt(params.ppfBarrierGap);
+      params.ppfBarrierGap = gapNum !== null ? Math.max(0.004, Math.min(0.08, gapNum)) : prevGap;
       syncSlidersFromParams();
       syncRuntimeKnobs();
+      updateTelemetryUi(session?.getTelemetry());
       if (
         patch.objectCount !== undefined ||
         patch.resolution !== undefined ||
@@ -2004,10 +2119,15 @@ export async function mountUlgDynamicsDemo() {
       return api.getState();
     },
     stepOnce: async (n = 1) => {
-      for (let i = 0; i < n; i += 1) {
-        await stepOneFrame(1 / 60, i === n - 1);
+      manualStepDepth += 1;
+      try {
+        for (let i = 0; i < n; i += 1) {
+          await stepOneFrame(1 / 60, i === n - 1);
+        }
+        return session?.getTelemetry() || null;
+      } finally {
+        manualStepDepth = Math.max(0, manualStepDepth - 1);
       }
-      return session?.getTelemetry() || null;
     },
     readSnapshot: () => session?.readSnapshot?.() || null,
     getMaterialTable: () => session?.materialTable || null,
@@ -2026,13 +2146,23 @@ export async function mountUlgDynamicsDemo() {
       return canvas.toDataURL('image/png');
     },
     dispose: () => {
+      if (disposed) return;
       disposed = true;
+      rafStepPending = false;
+      rafStepToken += 1;
       cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resizeCanvas);
+      if (onKeyDown) window.removeEventListener('keydown', onKeyDown);
+      if (onPageHide) window.removeEventListener('pagehide', onPageHide);
       session?.dispose();
+      session = null;
       renderer.dispose();
       bridge?.dispose?.();
+      lawIrWorkbench?.dispose?.();
     }
   });
+  onPageHide = () => api.dispose();
+  window.addEventListener('pagehide', onPageHide);
   window.__ulgDynamicsDemo = api;
   return api;
 }

@@ -42,10 +42,29 @@ import {
 import {
   createArticulatedJointSolverWebGpu
 } from './articulatedConstraintsGpu.js';
+import { ENGINEERING_SHAPE_IDS } from './meshToRigidParticles.js';
+import {
+  CONTACT_SOLVER_MODES,
+  createPpfContactSolverWebGpu,
+  normalizeContactSolverMode
+} from './ppfContactSolverGpu.js';
 import { MIE_GRUNEISEN_WGSL_SNIPPET } from '../material/gruneisenEos.js';
+
+export { CONTACT_SOLVER_MODES, normalizeContactSolverMode };
 import { createRadiationClosure } from '../material/radiationClosure.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 import { createMaterialClosureArtifact, hashPayload } from '../../../ulg-gpu-abi/src/index.js';
+
+function finiteNumOpt(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
 
 export const ULG_HYBRID_RIGID_SPH_SCHEMA = 'peercompute.ulg.hybrid-rigid-sph-dynamics-gpu.v1';
 
@@ -314,9 +333,10 @@ export function buildHybridDynamicsBuffers({
     const matIdx = resolveMatIdx(spec.materialId ?? spec.materialKey ?? 'Fe');
     const mat = matTable.materials[matIdx];
     const initTempK = Number.isFinite(Number(spec.temperatureK)) ? Number(spec.temperatureK) : 293.15;
-    const shapeId = Number.isFinite(Number(spec.shapeId))
-      ? Number(spec.shapeId)
-      : (DYNAMICS_SHAPE_IDS[spec.shape] ?? 0);
+    const shapeIdNum = finiteNumOpt(spec.shapeId);
+    const shapeId = shapeIdNum !== null
+      ? shapeIdNum
+      : (DYNAMICS_SHAPE_IDS[spec.shape] ?? ENGINEERING_SHAPE_IDS[spec.shape] ?? 0);
     const renderScale = Number(spec.renderScale) || 0.28;
 
     // Copy pos_m, quat, lin_mom_drag, ang_mom_drag, inertia_r
@@ -490,7 +510,7 @@ struct HybridParams {
   bath_flags: vec4<f32>,      // x = bath_thermal_on (1/0), y = bath_chem_gain, z = bath_conv_nu, w = ceiling_temp_k
   em_shock_flags: vec4<f32>,  // x = shock_eos_gain, y = capillary_wetting_gain, z = em_coil_current_a, w = em_freq_hz
   em_coil_pos_r: vec4<f32>,   // xyz = induction coil center, w = coil radius (<=0 disables analytical coil)
-  fourier_scale_pad: vec4<f32>, // x = explicit Fourier length-scale factor (1.0 for 1:1 full-scale machines; 1/L^2 ONLY for 10cm tabletop!), yzw = pad
+  fourier_scale_pad: vec4<f32>, // x = explicit Fourier length-scale factor (1.0 for 1:1 full-scale machines; 1/L^2 ONLY for 10cm tabletop!), y = contact_solver_mode (0=Hertz-Mindlin, 1=PPF), zw = pad
 };
 
 struct MaterialRow {
@@ -983,6 +1003,8 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat_i = materials[min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u)];
 
   let is_rigid_i = (reg_i == 0u && bi_f >= 0.0);
+  let is_rigid_outer = (reg_i == 0u);
+  let ppf_active = (params.fourier_scale_pad.y > 0.5);
   var lever_i = vec3<f32>(0.0);
   var omega_i = vec3<f32>(0.0);
   if (is_rigid_i) {
@@ -1066,9 +1088,15 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             let r_pair = 0.5 * (ri + rj);
             let area_eff = PI_F * r_pair * r_pair;
             var G_pair = 0.0;
-            if (dist < r_sum * 1.38) {
+            if (dist < r_sum * 1.42) {
               let k_eff = (2.0 * k_cond_i * mat_j.thermo.w) / max(0.05, k_cond_i + mat_j.thermo.w);
-              let contact_w = clamp(1.38 - dist / max(1e-4, r_sum), 0.0, 1.0);
+              let ratio_d = dist / max(1e-4, r_sum);
+              let rigid_ppf_pair = ppf_active && reg_i == 0u && reg_j == 0u;
+              let contact_w = select(
+                clamp(1.38 - ratio_d, 0.0, 1.0),
+                clamp((1.42 - ratio_d) * 1.65, 0.0, 1.0),
+                rigid_ppf_pair
+              );
               let v_rel_th = length(vi - wp_j.vel_b.xyz);
               // Wall-to-bath interface carries full nucleate-boiling Nusselt (bath_nu), while bulk
               // bath-to-bath liquid uses bounded natural convection (min(bath_nu, 8.0)) so boiling
@@ -1170,11 +1198,22 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let mu_sf = (mat_i.phase.y * 20.0 + 0.08) * params.box_min.w;
             let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
+            // Exact Newton's-3rd-law Akinci (2013) Young-Dupre solid-fluid wetting adhesion:
+            // self-melt crystal wetting (same_mat -> 1.0) & Gate 1-2 contact_angle_cos prevent high-gamma
+            // liquid metals (Sn 0.49, Cu 1.3, Fe 1.8 N/m) from unphysically expelling their own denser solid phase!
+            let same_mat_sf = (min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u) == min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u));
+            let wet_w = select(clamp(0.5 * (1.0 + mat_j.plast_eos.w), 0.0, 1.0), 1.0, same_mat_sf);
+            let u_sf = dist / max(1e-4, h);
+            let om_sf = max(0.0, 1.0 - u_sf);
+            let u3_sf = u_sf * u_sf * u_sf;
+            let om3_sf = om_sf * om_sf * om_sf;
+            let coh_k_sf = select(2.0 * om3_sf * u3_sf - (1.0 / 64.0), om3_sf * u3_sf, u_sf > 0.5);
+            let f_coh_sf = -(mat_i.phase.z * params.box_max.w) * wet_w * min(mi, mj) * 10.0 * clamp(coh_k_sf, -0.012, 0.045) * n;
             var f_rep = vec3<f32>(0.0);
-            // Smooth fluid-scale volume exclusion (1.02 for rigid bodies; 0.88 with low hydrodynamic slip damping for free frozen/shattered grains
-            // so BOTH small-Δρ/ρ buoyant H2O ice (-8.3%) floats cleanly to the surface AND dense frozen Sn (+3.9%) sinks cleanly through molten Sn!)
+            // Smooth fluid-scale volume exclusion (1.02 for rigid bodies; 0.72 matching fluid-fluid f_core with low hydrodynamic slip damping
+            // for free frozen/shattered grains so small-Δρ/ρ buoyant H2O ice floats & dense frozen Sn sinks strictly by Archimedes buoyancy!)
             let is_free_sol_j = reg_j == 2u;
-            let r_excl = r_sum * select(1.02, 0.84, is_free_sol_j);
+            let r_excl = r_sum * select(1.02, 0.72, is_free_sol_j);
             if (dist < r_excl) {
               let ov = min(r_excl - dist, 0.65 * r_sum);
               let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
@@ -1186,7 +1225,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_j));
               f_rep = f_n * n + f_d;
             }
-            f_sum = f_sum + f_arch_react + f_v + f_rep;
+            f_sum = f_sum + f_arch_react + f_v + f_coh_sf + f_rep;
             continue;
           }
           if (is_solid_i && is_fluid_j) {
@@ -1203,9 +1242,18 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let mu_sf = (mat_j.phase.y * 20.0 + 0.08) * params.box_min.w;
             let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
+            // Exact Newton's-3rd-law Akinci (2013) Young-Dupre solid-fluid wetting adhesion (bit-exact -f_coh_sf of fluid-solid pair!)
+            let same_mat_sf = (min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u) == min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u));
+            let wet_w = select(clamp(0.5 * (1.0 + mat_i.plast_eos.w), 0.0, 1.0), 1.0, same_mat_sf);
+            let u_sf = dist / max(1e-4, h);
+            let om_sf = max(0.0, 1.0 - u_sf);
+            let u3_sf = u_sf * u_sf * u_sf;
+            let om3_sf = om_sf * om_sf * om_sf;
+            let coh_k_sf = select(2.0 * om3_sf * u3_sf - (1.0 / 64.0), om3_sf * u3_sf, u_sf > 0.5);
+            let f_coh_sf = -(mat_j.phase.z * params.box_max.w) * wet_w * min(mi, mj) * 10.0 * clamp(coh_k_sf, -0.012, 0.045) * n;
             var f_rep = vec3<f32>(0.0);
             let is_free_sol_i = reg_i == 2u;
-            let r_excl = r_sum * select(1.02, 0.84, is_free_sol_i);
+            let r_excl = r_sum * select(1.02, 0.72, is_free_sol_i);
             if (dist < r_excl) {
               let ov = min(r_excl - dist, 0.65 * r_sum);
               let m_eff_sf = (mi * mj) / max(1e-5, mi + mj);
@@ -1217,7 +1265,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_i));
               f_rep = f_n * n + f_d;
             }
-            let f_fluid = f_arch + f_v + f_rep;
+            let f_fluid = f_arch + f_v + f_coh_sf + f_rep;
             f_sum = f_sum + f_fluid;
             if (is_rigid_i) {
               t_sum = t_sum + cross(lever_i - ri * n, f_fluid);
@@ -1226,7 +1274,11 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
           }
 
           // 4. SOLID <-> SOLID REDUCED-MASS HERTZ-MINDLIN + COULOMB FRICTION + VON MISES PLASTICITY + MIE-GRUNEISEN SHOCK
-          if (dist < r_sum && reg_i != 3u && reg_j != 3u) {
+          //    When PeerCompute PPF is active, rigid-rigid contacts (reg 0u <-> 0u) run in PPF's exact analytic SE(3)
+          //    solver; free continuum/granular solid pairs (reg 2u <-> 2u and two-way reg 0u <-> 2u) remain force-coupled
+          //    in the SPH pass for exact Newton's-3rd-law momentum conservation & rigid support over grain beds!
+          let pair_handled_by_ppf = ppf_active && (reg_i == 0u && reg_j == 0u);
+          if (!pair_handled_by_ppf && dist < r_sum && reg_i != 3u && reg_j != 3u) {
             let overlap = min(r_sum - dist, 0.55 * r_sum);
             var is_static_j = false;
             var omega_j = vec3<f32>(0.0);
@@ -1330,7 +1382,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
 
       let touch_eff = select(touch_r, sp_r + ri * 1.06, reg_i == 1u);
-      if (d_s < touch_eff) {
+      if (d_s < touch_eff && (!ppf_active || !is_rigid_outer)) {
         let ov = min(touch_eff - d_s, 0.72 * ri);
         let v_rel = (vi + cross(omega_i, -ri * n_s)) - params.sphere_vel_t.xyz;
         let vn = dot(v_rel, n_s);
@@ -1410,38 +1462,40 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
 
-    for (var ax = 0u; ax < 3u; ax = ax + 1u) {
-      let c = pi[ax];
-      if (c - ri < bmin[ax]) {
-        let ov = min((bmin[ax] + ri) - c, ri);
-        var n = vec3<f32>(0.0); n[ax] = 1.0;
-        let vc = vi + cross(omega_i, -ri * n);
-        let vn = dot(vc, n);
-        let fn_w = max(0.0, k_wall * ov + select(0.0, -c_wall * vn, vn < 0.0));
-        let vt = vc - vn * n;
-        let vtm = length(vt);
-        let ft = select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mu_wall * fn_w, c_wall * 1.4 * vtm), vtm > 1e-5);
-        let fw = fn_w * n + ft;
-        f_sum = f_sum + fw;
-        if (is_rigid_i) {
-          t_sum = t_sum + cross(lever_i - ri * n, fw);
-        }
-        if (ax == 1u) {
-          peak_stress = max(peak_stress, max(0.0, -vn) * 0.14 * params.fracture_gain);
-        }
-      } else if (c + ri > bmax[ax]) {
-        let ov = min((c + ri) - bmax[ax], ri);
-        var n = vec3<f32>(0.0); n[ax] = -1.0;
-        let vc = vi + cross(omega_i, -ri * n);
-        let vn = dot(vc, n);
-        let fn_w = max(0.0, k_wall * ov + select(0.0, -c_wall * vn, vn < 0.0));
-        let vt = vc - vn * n;
-        let vtm = length(vt);
-        let ft = select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mu_wall * fn_w, c_wall * 1.4 * vtm), vtm > 1e-5);
-        let fw = fn_w * n + ft;
-        f_sum = f_sum + fw;
-        if (is_rigid_i) {
-          t_sum = t_sum + cross(lever_i - ri * n, fw);
+    if (!ppf_active || !is_rigid_outer) {
+      for (var ax = 0u; ax < 3u; ax = ax + 1u) {
+        let c = pi[ax];
+        if (c - ri < bmin[ax]) {
+          let ov = min((bmin[ax] + ri) - c, ri);
+          var n = vec3<f32>(0.0); n[ax] = 1.0;
+          let vc = vi + cross(omega_i, -ri * n);
+          let vn = dot(vc, n);
+          let fn_w = max(0.0, k_wall * ov + select(0.0, -c_wall * vn, vn < 0.0));
+          let vt = vc - vn * n;
+          let vtm = length(vt);
+          let ft = select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mu_wall * fn_w, c_wall * 1.4 * vtm), vtm > 1e-5);
+          let fw = fn_w * n + ft;
+          f_sum = f_sum + fw;
+          if (is_rigid_i) {
+            t_sum = t_sum + cross(lever_i - ri * n, fw);
+          }
+          if (ax == 1u) {
+            peak_stress = max(peak_stress, max(0.0, -vn) * 0.14 * params.fracture_gain);
+          }
+        } else if (c + ri > bmax[ax]) {
+          let ov = min((c + ri) - bmax[ax], ri);
+          var n = vec3<f32>(0.0); n[ax] = -1.0;
+          let vc = vi + cross(omega_i, -ri * n);
+          let vn = dot(vc, n);
+          let fn_w = max(0.0, k_wall * ov + select(0.0, -c_wall * vn, vn < 0.0));
+          let vt = vc - vn * n;
+          let vtm = length(vt);
+          let ft = select(vec3<f32>(0.0), -(vt / max(1e-5, vtm)) * min(mu_wall * fn_w, c_wall * 1.4 * vtm), vtm > 1e-5);
+          let fw = fn_w * n + ft;
+          f_sum = f_sum + fw;
+          if (is_rigid_i) {
+            t_sum = t_sum + cross(lever_i - ri * n, fw);
+          }
         }
       }
     }
@@ -2237,6 +2291,11 @@ export function createHybridRigidSphSessionWebGpu(device, {
   enableBoxBounds = true,
   gravity = [0, -9.81, 0],
   contactOmega = 62.0,
+  contactSolver = CONTACT_SOLVER_MODES.PPF,
+  ppfIterations = 8,
+  ppfBarrierGap = 0.016,
+  ppfStiffnessScale = 1.0,
+  ppfFrictionScale = 1.0,
   sphSoundSpeed = 22.0,
   sphViscScale = 1.0,
   sphTensionScale = 1.0,
@@ -2316,6 +2375,11 @@ export function createHybridRigidSphSessionWebGpu(device, {
     boxMin: [...boxMin],
     boxMax: [...boxMax],
     contactOmega,
+    contactSolver: normalizeContactSolverMode(contactSolver, CONTACT_SOLVER_MODES.PPF),
+    ppfIterations: Math.max(1, Math.min(24, Math.trunc(finiteNumOpt(ppfIterations) ?? 8))),
+    ppfBarrierGap: Math.max(0.004, Math.min(0.12, finiteNumOpt(ppfBarrierGap) ?? 0.016)),
+    ppfStiffnessScale: Math.max(0.1, Math.min(10.0, finiteNumOpt(ppfStiffnessScale) ?? 1.0)),
+    ppfFrictionScale: Math.max(0.0, Math.min(2.5, finiteNumOpt(ppfFrictionScale) ?? 1.0)),
     sphSoundSpeed,
     sphViscScale,
     sphTensionScale,
@@ -2429,7 +2493,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v20',
+    cacheKey: 'ulg-hybrid-coupled-forces.v35',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2628,6 +2692,22 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 7, resource: { buffer: activeCntBuf } }
     ]
   });
+  // Compute exact max visual/particle bounding radius across all bodies so coarse body CSR is 100% lossless!
+  let maxBodyBoundRadius = Math.max(0.35, rMax * 2.5);
+  for (let b = 0; b < bodyCount; b += 1) {
+    const o = b * HYBRID_BODY_STRIDE_FLOATS;
+    const sid = Math.round(built.bodiesData[o + 21]);
+    const s = built.bodiesData[o + 26] || 0.28;
+    const partBound = built.bodiesData[o + 19] || s;
+    let visBound = partBound;
+    if (sid === 0) visBound = s * 1.7321;
+    else if (sid === 1) visBound = s * 1.4143;
+    else if (sid === 2) visBound = s;
+    else if (sid === 3) visBound = s * 2.13;
+    else if (sid >= 4 && sid <= 9) visBound = s * 2.06;
+    maxBodyBoundRadius = Math.max(maxBodyBoundRadius, visBound, partBound, s);
+  }
+
   const jointSolver = Array.isArray(jointSpecs) && jointSpecs.length > 0
     ? createArticulatedJointSolverWebGpu(device, {
       bodiesBuf,
@@ -2639,6 +2719,34 @@ export function createHybridRigidSphSessionWebGpu(device, {
       label: `${label}-joints`
     })
     : null;
+
+  const ppfSolver = createPpfContactSolverWebGpu(device, {
+    bodiesBuf,
+    localPartBuf,
+    worldPartBuf,
+    matLutBuf,
+    cellOffsetBuf,
+    sortedIdxBuf,
+    activeCntBuf,
+    jointsBuf: jointSolver?.getResidentJointsBuffer() || null,
+    jointCount: jointSolver?.jointCount || 0,
+    bodyCount,
+    particleCount,
+    matCount,
+    maxBodyBoundRadius,
+    boxMin,
+    boxMax,
+    pGridOrigin: gridOrigin,
+    pCellSize: cellSize,
+    pGridX: gridX,
+    pGridY: gridY,
+    pGridZ: gridZ,
+    iterations: state.ppfIterations,
+    barrierGap: state.ppfBarrierGap,
+    stiffnessScale: state.ppfStiffnessScale,
+    frictionScale: state.ppfFrictionScale,
+    label: `${label}-ppf`
+  });
   const bgRxn = createCachedExplicitBindGroup(device, {
     layout: rxnPipe.bindGroupLayout,
     label: `${label}-bg-rxn`,
@@ -2706,6 +2814,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
     hotLightPos: Object.freeze([0, 0, 0]),
     hotLightTempK: 0,
     cellCount,
+    contactSolver: state.contactSolver,
+    ppfIterations: state.ppfIterations,
+    ppfBarrierGap: state.ppfBarrierGap,
     accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
     scientificValidation: false
   });
@@ -2750,17 +2861,55 @@ export function createHybridRigidSphSessionWebGpu(device, {
       state.waterBathThermal ? 1.0 : 0.0, bathChemGain, state.waterBathThermal ? state.bathConvectionNu : 1.0, state.ceilingTempK,
       state.shockEosGain, state.capillaryWettingGain, state.emCoilCurrentA, state.emFreqHz,
       state.emCoilPos[0], state.emCoilPos[1], state.emCoilPos[2], state.emCoilRadius,
-      state.fourierScale, 0.0, 0.0, 0.0
+      state.fourierScale, state.contactSolver === CONTACT_SOLVER_MODES.PPF ? 1.0 : 0.0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
+    if (state.contactSolver === CONTACT_SOLVER_MODES.PPF) {
+      ppfSolver.writeParams(dt, state);
+    }
   }
 
   function setRuntimeParams(patch = {}) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
     if (Array.isArray(patch.gravity)) state.gravity = [...patch.gravity];
     if (Array.isArray(patch.boxMin)) state.boxMin = [...patch.boxMin];
     if (Array.isArray(patch.boxMax)) state.boxMax = [...patch.boxMax];
     if (patch.enableBoxBounds !== undefined) state.enableBoxBounds = Boolean(patch.enableBoxBounds);
     if (Number.isFinite(Number(patch.contactOmega))) state.contactOmega = Number(patch.contactOmega);
+    let solverMetaChanged = false;
+    if (patch.contactSolver !== undefined) {
+      const nextSolver = normalizeContactSolverMode(patch.contactSolver, state.contactSolver);
+      if (nextSolver !== state.contactSolver) solverMetaChanged = true;
+      state.contactSolver = nextSolver;
+    }
+    const ppfIterNum = finiteNumOpt(patch.ppfIterations);
+    if (ppfIterNum !== null) {
+      const nextIter = Math.max(1, Math.min(24, Math.trunc(ppfIterNum)));
+      if (nextIter !== state.ppfIterations) solverMetaChanged = true;
+      state.ppfIterations = nextIter;
+    }
+    const ppfGapNum = finiteNumOpt(patch.ppfBarrierGap);
+    if (ppfGapNum !== null) {
+      const nextGap = Math.max(0.004, Math.min(0.12, ppfGapNum));
+      if (nextGap !== state.ppfBarrierGap) solverMetaChanged = true;
+      state.ppfBarrierGap = nextGap;
+    }
+    const ppfStiffNum = finiteNumOpt(patch.ppfStiffnessScale);
+    if (ppfStiffNum !== null) {
+      state.ppfStiffnessScale = Math.max(0.1, Math.min(10.0, ppfStiffNum));
+    }
+    const ppfFricNum = finiteNumOpt(patch.ppfFrictionScale);
+    if (ppfFricNum !== null) {
+      state.ppfFrictionScale = Math.max(0.0, Math.min(2.5, ppfFricNum));
+    }
+    if (solverMetaChanged) {
+      lastTelemetry = Object.freeze({
+        ...lastTelemetry,
+        contactSolver: state.contactSolver,
+        ppfIterations: state.ppfIterations,
+        ppfBarrierGap: state.ppfBarrierGap
+      });
+    }
     if (Number.isFinite(Number(patch.sphSoundSpeed))) state.sphSoundSpeed = Number(patch.sphSoundSpeed);
     if (Number.isFinite(Number(patch.sphViscScale))) state.sphViscScale = Number(patch.sphViscScale);
     if (Number.isFinite(Number(patch.sphTensionScale))) state.sphTensionScale = Number(patch.sphTensionScale);
@@ -2858,13 +3007,22 @@ export function createHybridRigidSphSessionWebGpu(device, {
         pass.dispatchWorkgroups(wgPart);
       }
 
-      // 7-8. Update particle chemistry/enthalpy/phase/fracture + free advection -> DLM rigid body integration
+      // 7-8. Snapshot pre-step poses (when PPF active) -> update phase/advect free particles -> DLM rigid integration
+      const ppfActive = state.contactSolver === CONTACT_SOLVER_MODES.PPF;
+      if (ppfActive) {
+        ppfSolver.encodePreStepSnapshot(pass);
+      }
       pass.setBindGroup(0, bgIntegrate);
       pass.setPipeline(updatePartsPipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
       if (bodyCount > 0) {
         pass.setPipeline(intBodiesPipe.pipeline);
         pass.dispatchWorkgroups(wgBody);
+      }
+
+      // 8a. PeerCompute PPF (Ando 2024 Cubic-Barrier) Multi-Iteration SE(3) Contact Solver
+      if (ppfActive) {
+        ppfSolver.encodeSolveIntoPass(pass);
       }
 
       // 8b. GPU Parallel Graph-Colored Articulated Constraints & Motors (0 work when jointCount == 0!)
@@ -2918,6 +3076,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
             hotLightPos: Object.freeze([f[12], f[13], f[14]]),
             hotLightTempK: f[15],
             cellCount,
+            contactSolver: state.contactSolver,
+            ppfIterations: state.ppfIterations,
+            ppfBarrierGap: state.ppfBarrierGap,
             accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
             scientificValidation: false
           });
@@ -2963,6 +3124,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { ppfSolver?.dispose(); } catch {}
     try { jointSolver?.dispose(); } catch {}
     for (const b of [
       paramsBuf, matLutBuf, rxnLutBuf, bodiesBuf, localPartBuf, worldPartBuf,

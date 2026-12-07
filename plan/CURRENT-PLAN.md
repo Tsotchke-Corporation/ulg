@@ -34,10 +34,30 @@ governs**.
    material tables, zero un-uploaded derived fields, zero legacy fallbacks when
    a canonical ULG solver exists; run a mandatory cross-layer dogfooding audit
    before every deploy.
-2. **Star Spec physics-first:** Macroscopic behavior emerges from activated laws
-   and validity-checked closures. Zero per-preset/material/element physics
-   branches, zero scripted animations or CSS visual fakes, zero `(0,0,0)` origin
-   anchors. Never remove or demote a physical law.
+2. **Pure Emergent First-Principles Physics Only (Zero Role-Tag / Lumped-JS /
+   Abstract-Constraint Hacks):** Macroscopic behavior and machine function MUST
+   emerge strictly from activated ULG GPU laws, material properties (`Z=1..118`
+   & compounds), 3D geometry, contact/continuum mechanics, and validity-checked
+   closures — zero per-preset/material/element branches, zero functional part
+   `role` tags (`battery`/`motor`/`fission-core`/`fusion-core`/`steam-engine`/
+   `ic-engine`), zero lumped JS multiphysics sidecars, zero abstract
+   `Wire Bus`/`Hinge`/`Slider`/`Ball`/`Spring`/`Weld` crutches, zero scripted
+   animations or CSS visual fakes, and zero `(0,0,0)` origin anchors. Every new
+   mechanism must pass the **Strip-All-Labels Litmus Test**: remove all part
+   names/labels/tags and the machine must still work from pure ULG materials +
+   real GPU operators (`src/runtime/unified/operators/*`, `ppfContactSolverGpu`,
+   `hybridRigidSphDynamicsGpu`, Gate 2 reactions, Eshkol closures) alone.
+   Never remove or demote a physical law.
+3. **Mandatory Full-Capacity ICC Control Plane:** Engage ICC before planning or
+   editing (`bin/icc doctor --repo ulg`, `codebase_assistant_status`,
+   `codebase_source_drift`, `codebase_adr`, `codebase_nogood_memory`,
+   `codebase_long_memory`, `codebase_architecture_summary`,
+   `codebase_pack_symbols`, CLI `bin/icc work`), honor `.icc/agent-enforcement.yaml`
+   stamps and `agent-preflight`/`agent-session` leases, record decisions in
+   `.icc/adrs/` and attempts in `task-attempt`/`patch-effectiveness`, pass
+   `codebase_guard_diff` + `codebase_production_audit` before commit, and
+   refresh via CLI `reindex --full` + `build-git-history` + `freshness` after
+   every commit.
 3. **GPU-native validation only:** No production CPU mirror solvers, no CPU
    parity acceptance gates, no full-state hot-loop readback/reupload. Validate
    via GPU manufactured states, mathematical invariants, metamorphic/same-device

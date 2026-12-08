@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en" data-ulg-app="workshop" data-ulg-retro-css-loaded="1">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070d14" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d14'/%3E%3Crect x='12' y='20' width='20' height='24' rx='3' fill='none' stroke='%2356f0b8' stroke-width='3.5'/%3E%3Ccircle cx='44' cy='32' r='12' fill='none' stroke='%2356c2ff' stroke-width='3.5'/%3E%3Ccircle cx='44' cy='32' r='5' fill='none' stroke='%23f59e0b' stroke-width='3'/%3E%3C/svg%3E" />
+    <title>ULG — 3D Emergent Material Assembly & Machine Workshop</title>
+    <style>
+      :root {
+        --bg: #070d14;
+        --panel: rgba(10, 17, 28, 0.96);
+        --card: rgba(16, 26, 42, 0.88);
+        --border: rgba(86, 240, 184, 0.24);
+        --accent: #56f0b8;
+        --cyan: #56c2ff;
+        --amber: #f59e0b;
+        --danger: #f87171;
+        --text: #e6f4f0;
+        --muted: #8fb2aa;
+        --input-bg: rgba(7, 13, 20, 0.85);
+      }
+      html[data-ulg-theme="paper-light"],
+      html[data-ulg-theme="paper"],
+      html[data-ulg-theme-mode="light"] {
+        --bg: #eceae3;
+        --panel: rgba(244, 242, 236, 0.97);
+        --card: rgba(255, 254, 250, 0.94);
+        --border: rgba(26, 56, 48, 0.22);
+        --accent: #0c7a57;
+        --cyan: #0369a1;
+        --amber: #b45309;
+        --danger: #b91c1c;
+        --text: #15221e;
+        --muted: #4b615a;
+        --input-bg: #ffffff;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0; padding: 0; height: 100%; width: 100%;
+        background: var(--bg); color: var(--text);
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      .hidden { display: none !important; }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh; width: 100vw; max-width: 100vw; overflow: hidden;
+      }
+      header {
+        flex-shrink: 0;
+        display: flex; align-items: center; justify-content: space-between;
+        padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
+        background: var(--panel); border-bottom: 1px solid var(--border);
+        gap: 8px; min-width: 0; z-index: 40; min-height: 46px;
+      }
+      .workspace-body {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        display: grid;
+        grid-template-columns: 312px 1fr 316px;
+        overflow: hidden;
+      }
+      .hdr-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
+      header h1 { font-size: 12.5px; font-weight: 800; margin: 0; letter-spacing: 0.05em; color: var(--accent); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .mode-tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; flex-shrink: 0; }
+      .mode-tab {
+        background: transparent; border: none; color: var(--muted);
+        padding: 5px 11px; font-size: 11px; font-weight: 700; cursor: pointer;
+      }
+      .mode-tab.active { background: rgba(86, 240, 184, 0.22); color: var(--text); }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .mode-tab.active,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .mode-tab.active,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-tab.active,
+      html[data-ulg-theme="paper-light"] .mode-tab.active,
+      html[data-ulg-theme="paper"] .mode-tab.active,
+      html[data-ulg-theme-mode="light"] .mode-tab.active {
+        background-color: rgba(12, 122, 87, 0.20) !important;
+        color: #0b4f3a !important;
+        border-color: var(--accent) !important;
+      }
+      .hdr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        background: rgba(86, 240, 184, 0.10); border: 1px solid var(--border);
+        color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 700;
+        cursor: pointer; min-height: 28px; white-space: nowrap; text-decoration: none;
+      }
+      .btn:hover:not(:disabled) { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn:hover:not(:disabled),
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn:hover:not(:disabled),
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn:hover:not(:disabled),
+      html[data-ulg-theme="paper-light"] .btn:hover:not(:disabled),
+      html[data-ulg-theme="paper"] .btn:hover:not(:disabled),
+      html[data-ulg-theme-mode="light"] .btn:hover:not(:disabled) {
+        filter: brightness(0.92);
+        border-color: var(--accent) !important;
+      }
+      .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .btn.primary { background: rgba(86, 240, 184, 0.24); border-color: var(--accent); }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.primary,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.primary,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.primary,
+      html[data-ulg-theme="paper-light"] .btn.primary,
+      html[data-ulg-theme="paper"] .btn.primary,
+      html[data-ulg-theme-mode="light"] .btn.primary {
+        background-color: rgba(12, 122, 87, 0.18) !important;
+        border-color: var(--accent) !important;
+        color: #0b4f3a !important;
+      }
+      .btn.cyan { background: rgba(86, 194, 255, 0.16); border-color: rgba(86, 194, 255, 0.45); }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.cyan,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.cyan,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.cyan,
+      html[data-ulg-theme="paper-light"] .btn.cyan,
+      html[data-ulg-theme="paper"] .btn.cyan,
+      html[data-ulg-theme-mode="light"] .btn.cyan {
+        background-color: rgba(3, 105, 161, 0.14) !important;
+        border-color: rgba(3, 105, 161, 0.48) !important;
+        color: #03456b !important;
+      }
+      .btn.danger { background: rgba(127, 29, 29, 0.42); border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+      .btn.danger:hover:not(:disabled) { background: rgba(153, 27, 27, 0.62); border-color: #f87171; }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.danger,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.danger,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.danger,
+      html[data-ulg-theme="paper-light"] .btn.danger,
+      html[data-ulg-theme="paper"] .btn.danger,
+      html[data-ulg-theme-mode="light"] .btn.danger {
+        background-color: rgba(185, 28, 28, 0.10) !important;
+        border-color: rgba(185, 28, 28, 0.45) !important;
+        color: #991b1b !important;
+      }
+      .btn.active { background: rgba(86, 194, 255, 0.28); border-color: var(--cyan); }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.active,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.active,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.active,
+      html[data-ulg-theme="paper-light"] .btn.active,
+      html[data-ulg-theme="paper"] .btn.active,
+      html[data-ulg-theme-mode="light"] .btn.active {
+        background-color: rgba(3, 105, 161, 0.22) !important;
+        border-color: var(--cyan) !important;
+        color: #03456b !important;
+      }
+      .mobile-only { display: none; }
+      .drawer-hdr {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--accent);
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .mobile-backdrop {
+        position: absolute;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.48);
+        z-index: 30;
+      }
+
+      .sidebar, .right-dock {
+        background: var(--panel);
+        padding: 9px 9px max(9px, env(safe-area-inset-bottom)) 9px;
+        overflow-y: auto;
+        display: flex; flex-direction: column; gap: 8px; min-height: 0;
+      }
+      .sidebar { border-right: 1px solid var(--border); }
+      .right-dock { border-left: 1px solid var(--border); }
+
+      .viewport {
+        position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
+      }
+      #ws-canvas {
+        display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
+      }
+      #ws-canvas:active { cursor: grabbing; }
+      .hud-bar {
+        position: absolute; left: 10px; top: 10px; right: 10px;
+        display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; z-index: 10;
+      }
+      .hud-chip {
+        background: rgba(7, 13, 20, 0.78); border: 1px solid var(--border);
+        border-radius: 6px; padding: 3px 8px; font-size: 10.5px;
+        font-family: ui-monospace, monospace; color: var(--text);
+      }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .hud-chip,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .hud-chip,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .hud-chip,
+      html[data-ulg-theme="paper-light"] .hud-chip,
+      html[data-ulg-theme="paper"] .hud-chip,
+      html[data-ulg-theme-mode="light"] .hud-chip {
+        background: rgba(255, 254, 250, 0.90);
+        color: var(--text);
+      }
+      .toast-msg {
+        position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent);
+        color: var(--text); border-radius: 7px; padding: 6px 12px; font-size: 11px;
+        font-weight: 600; z-index: 38; pointer-events: none; max-width: 90%; text-align: center;
+      }
+      html[data-ulg-theme="paper-light"] .toast-msg,
+      html[data-ulg-theme="paper"] .toast-msg,
+      html[data-ulg-theme-mode="light"] .toast-msg {
+        background: rgba(255, 254, 250, 0.96);
+      }
+
+      .card {
+        background: var(--card); border: 1px solid var(--border);
+        border-radius: 8px; padding: 8px 9px; font-size: 11px;
+        display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+      }
+      .card h3 {
+        margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.06em;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+      .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .field-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .field-row label { font-size: 9.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+      input[type="text"], input[type="number"], select, textarea {
+        width: 100%; background: var(--input-bg); border: 1px solid var(--border);
+        color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: 11px;
+        font-family: ui-monospace, monospace;
+      }
+      .part-form { display: flex; flex-direction: column; gap: 6px; }
+      .parts-list, .tpl-list {
+        display: flex; flex-direction: column; gap: 4px; max-height: 185px; overflow-y: auto;
+      }
+      .list-item {
+        display: flex; align-items: center; justify-content: space-between; gap: 5px;
+        padding: 4px 6px; border-radius: 6px; border: 1px solid transparent;
+        background: rgba(255, 255, 255, 0.03); cursor: pointer; font-size: 10.5px;
+      }
+      .list-item:focus-visible { outline: 2px solid var(--cyan); outline-offset: -1px; }
+      html[data-ulg-theme="paper-light"] .list-item,
+      html[data-ulg-theme="paper"] .list-item,
+      html[data-ulg-theme-mode="light"] .list-item {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .list-item.selected { border-color: var(--accent); background: rgba(86, 240, 184, 0.14); }
+      .list-item.multi-selected { border-color: var(--cyan); background: rgba(86, 194, 255, 0.14); }
+      html[data-ulg-theme="paper-light"] .list-item.selected,
+      html[data-ulg-theme="paper"] .list-item.selected,
+      html[data-ulg-theme-mode="light"] .list-item.selected {
+        border-color: var(--accent);
+        background: rgba(12, 122, 87, 0.16);
+      }
+      html[data-ulg-theme="paper-light"] .list-item.multi-selected,
+      html[data-ulg-theme="paper"] .list-item.multi-selected,
+      html[data-ulg-theme-mode="light"] .list-item.multi-selected {
+        border-color: var(--cyan);
+        background: rgba(3, 105, 161, 0.16);
+      }
+      .badge {
+        font-family: ui-monospace, monospace; font-size: 9.5px; padding: 1px 5px;
+        border-radius: 4px; background: rgba(7, 13, 20, 0.78); color: #8cd8ff;
+        border: 1px solid rgba(86, 194, 255, 0.38);
+      }
+      html[data-ulg-theme="paper-light"] .badge,
+      html[data-ulg-theme="paper"] .badge,
+      html[data-ulg-theme-mode="light"] .badge {
+        background: rgba(255, 254, 250, 0.88);
+        color: #03456b;
+        border: 1px solid rgba(3, 105, 161, 0.30);
+      }
+      .mat-readout {
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
+        background: rgba(0, 0, 0, 0.18); border-radius: 5px; padding: 5px 6px; line-height: 1.45;
+      }
+      html[data-ulg-theme="paper-light"] .mat-readout,
+      html[data-ulg-theme="paper"] .mat-readout,
+      html[data-ulg-theme-mode="light"] .mat-readout {
+        background: rgba(0, 0, 0, 0.04);
+      }
+      .tel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: ui-monospace, monospace; font-size: 10px; }
+      .tel-box { padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.14); }
+      html[data-ulg-theme="paper-light"] .tel-box,
+      html[data-ulg-theme="paper"] .tel-box,
+      html[data-ulg-theme-mode="light"] .tel-box {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .tel-k { font-size: 9px; color: var(--muted); display: block; }
+      .tel-v { font-size: 11px; font-weight: 700; color: var(--text); }
+      .note-muted { font-size: 10px; color: var(--muted); line-height: 1.35; }
+      .json-io-box { display: flex; flex-direction: column; gap: 5px; }
+
+      @media (min-width: 981px) {
+        .mobile-backdrop { display: none !important; }
+      }
+
+      @media (max-width: 980px) {
+        header {
+          flex-wrap: wrap;
+          padding: max(5px, env(safe-area-inset-top)) max(7px, env(safe-area-inset-right)) 5px max(7px, env(safe-area-inset-left));
+          gap: 4px; height: auto;
+        }
+        html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-lab="workshop"] header h1,
+        html[data-ulg-app="workshop"][data-ulg-lab="workshop"] header h1,
+        html[data-ulg-app="workshop"] header h1,
+        header h1 { font-size: 11px; letter-spacing: 0.02em; }
+        .mode-tab { padding: 4px 7px; font-size: 10px; }
+        .hdr-left { width: 100%; justify-content: space-between; gap: 6px; }
+        .hdr-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 4px; }
+        .hdr-actions .btn { padding: 3px 7px; font-size: 10px; min-height: 26px; }
+        .mobile-only { display: inline-flex; }
+        .drawer-hdr { display: flex; }
+        .workspace-body { grid-template-columns: 1fr; }
+        .sidebar, .right-dock {
+          position: absolute; top: 0; bottom: 0; width: min(90vw, 340px); z-index: 35;
+          display: none; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+        }
+        .sidebar { left: 0; }
+        .right-dock { right: 0; }
+        .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/workshop-B-dN7UHm.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div class="hdr-left">
+          <h1>ULG 3D MATERIAL WORKSHOP</h1>
+          <div class="mode-tabs" role="tablist" aria-label="Workshop Mode">
+            <button id="btn-mode-build" class="mode-tab active" type="button" role="tab" aria-selected="true">Build CAD</button>
+            <button id="btn-mode-sim" class="mode-tab" type="button" role="tab" aria-selected="false">Simulate GPU</button>
+          </div>
+        </div>
+        <div class="hdr-actions">
+          <button id="btn-mobile-parts" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-left">Parts</button>
+          <button id="btn-mobile-insp" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-right">Inspect</button>
+          <button id="btn-sim-play" class="btn primary hidden" type="button" aria-pressed="true">Pause</button>
+          <button id="btn-sim-step" class="btn hidden" type="button">Step</button>
+          <button id="btn-sim-reset" class="btn hidden" type="button">Reset</button>
+          <button id="btn-theme-toggle" class="btn" type="button" aria-pressed="false">Theme</button>
+          <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <div id="mobile-backdrop" class="mobile-backdrop hidden" aria-hidden="true"></div>
+
+        <aside id="panel-left" class="sidebar" aria-label="Workbench, Primitives, Parts and Templates">
+          <div class="drawer-hdr">
+            <span>Parts &amp; Workbench</span>
+            <button id="btn-close-left" class="btn" type="button" aria-label="Close Parts Drawer">×</button>
+          </div>
+          <section class="card">
+            <h3><span>Workbench &amp; Machines</span></h3>
+            <div class="row">
+              <select id="sel-preset" aria-label="Example Machine Preset"></select>
+            </div>
+            <div class="grid-2">
+              <button id="btn-load-preset" class="btn primary" type="button">Load Machine</button>
+              <button id="btn-empty-canvas" class="btn cyan" type="button">+ Empty Canvas</button>
+            </div>
+            <div id="preset-desc" class="note-muted"></div>
+          </section>
+
+          <section class="card">
+            <h3><span>Add Pure Material Primitive</span></h3>
+            <div class="grid-4" id="shape-palette">
+              <button class="btn" type="button" data-add-shape="Box">Box</button>
+              <button class="btn" type="button" data-add-shape="Cylinder">Cyl</button>
+              <button class="btn" type="button" data-add-shape="Tube">Tube</button>
+              <button class="btn" type="button" data-add-shape="Sphere">Sphere</button>
+              <button class="btn" type="button" data-add-shape="Cone">Cone</button>
+              <button class="btn" type="button" data-add-shape="Torus">Torus</button>
+              <button class="btn" type="button" data-add-shape="Gear">Gear</button>
+              <button class="btn" type="button" data-add-shape="Blade">Blade</button>
+            </div>
+            <div class="row">
+              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                <input id="chk-grid-snap" type="checkbox" checked /> Gizmo Snap 0.05 m
+              </label>
+              <button id="btn-snap-concentric" class="btn" type="button" title="Align selected part concentrically inside previous part bore">Center in Prev</button>
+              <button id="btn-snap-flush" class="btn" type="button" title="Snap selected part flush against previous part +X face">Flush +X</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <h3><span>Parts &amp; Weld Groups</span><span id="parts-count-badge" class="badge">0</span></h3>
+            <div id="parts-list" class="parts-list" role="listbox" aria-multiselectable="true" aria-label="Assembly Parts"></div>
+            <div class="grid-2">
+              <button id="btn-weld-selected" class="btn cyan" type="button">Weld Selected</button>
+              <button id="btn-unweld-selected" class="btn" type="button">Unweld</button>
+              <button id="btn-dup-part" class="btn" type="button">Duplicate</button>
+              <button id="btn-del-part" class="btn danger" type="button">Delete</button>
+            </div>
+            <div class="note-muted">Shift-click parts in list to multi-select for Welding into one rigid piece. Relative motion emerges from Tube/Cylinder/Gear contact.</div>
+          </section>
+
+          <section class="card">
+            <h3><span>Reusable Templates &amp; Eshkol</span></h3>
+            <div class="row">
+              <input id="inp-tpl-name" type="text" placeholder="Template name..." aria-label="Template Name" />
+            </div>
+            <div class="grid-2">
+              <button id="btn-save-tpl" class="btn primary" type="button">Save Template</button>
+              <button id="btn-distill-eshkol" class="btn cyan" type="button">Distill Eshkol</button>
+            </div>
+            <div id="eshkol-status" class="note-muted"></div>
+            <div id="tpl-list" class="tpl-list" aria-label="Saved Templates"></div>
+            <div class="grid-2">
+              <button id="btn-export-json" class="btn" type="button">Export JSON</button>
+              <button id="btn-import-json" class="btn" type="button">Import JSON</button>
+            </div>
+            <div id="json-io-box" class="json-io-box hidden">
+              <textarea id="txt-json-io" rows="3" aria-label="Assembly JSON" placeholder="Paste assembly JSON here and click Apply Import..."></textarea>
+              <div class="grid-2">
+                <button id="btn-apply-import" class="btn primary hidden" type="button">Apply Import</button>
+                <button id="btn-close-json" class="btn" type="button">Close JSON</button>
+              </div>
+            </div>
+          </section>
+        </aside>
+
+        <main class="viewport">
+          <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
+          <div class="hud-bar">
+            <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
+            <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
+            <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
+            <div id="hud-fps" class="hud-chip">READY</div>
+          </div>
+          <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
+        </main>
+
+        <aside id="panel-right" class="right-dock" aria-label="Physical Primitive Inspector and Telemetry">
+          <div class="drawer-hdr">
+            <span>Inspector &amp; Telemetry</span>
+            <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
+          </div>
+          <section id="card-inspector" class="card">
+            <h3><span>Physical Primitive Inspector</span></h3>
+            <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its material, geometry, and physical initial conditions.</div>
+            <div id="part-form" class="part-form hidden">
+              <div class="field-row">
+                <label for="inp-part-name">Label (Cosmetic Only)</label>
+                <input id="inp-part-name" type="text" />
+              </div>
+              <div class="grid-2">
+                <div class="field-row">
+                  <label for="sel-part-shape">Shape</label>
+                  <select id="sel-part-shape"></select>
+                </div>
+                <div class="field-row">
+                  <label for="sel-part-mat">ULG Gate 1–2 Material</label>
+                  <select id="sel-part-mat"></select>
+                </div>
+              </div>
+              <div id="mat-physics-readout" class="mat-readout"></div>
+              <div class="grid-2">
+                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input id="chk-part-static" type="checkbox" /> Anchored / Bolted
+                </label>
+                <div class="field-row">
+                  <label for="inp-part-weld">Weld Group</label>
+                  <input id="inp-part-weld" type="text" placeholder="(standalone)" />
+                </div>
+              </div>
+              <div class="grid-3">
+                <div class="field-row"><label for="inp-px">Pos X (m)</label><input id="inp-px" type="number" step="0.02" /></div>
+                <div class="field-row"><label for="inp-py">Pos Y (m)</label><input id="inp-py" type="number" step="0.02" /></div>
+                <div class="field-row"><label for="inp-pz">Pos Z (m)</label><input id="inp-pz" type="number" step="0.02" /></div>
+              </div>
+              <div class="grid-3">
+                <div class="field-row"><label for="inp-sx">Half X (m)</label><input id="inp-sx" type="number" step="0.01" min="0.015" /></div>
+                <div class="field-row"><label for="inp-sy">Half Y (m)</label><input id="inp-sy" type="number" step="0.01" min="0.015" /></div>
+                <div class="field-row"><label for="inp-sz">Half Z (m)</label><input id="inp-sz" type="number" step="0.01" min="0.015" /></div>
+              </div>
+              <div class="grid-3">
+                <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>
+                <div class="field-row"><label for="inp-ry">Rot Y (°)</label><input id="inp-ry" type="number" step="5" /></div>
+                <div class="field-row"><label for="inp-rz">Rot Z (°)</label><input id="inp-rz" type="number" step="5" /></div>
+              </div>
+              <div class="grid-2">
+                <div class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
+                <div class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
+              </div>
+              <div class="grid-2">
+                <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
+                <div class="field-row"><label for="inp-wz">Init Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
+              </div>
+              <div class="grid-3">
+                <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
+                <div class="field-row"><label for="inp-my">Mag My (T)</label><input id="inp-my" type="number" step="0.1" /></div>
+                <div class="field-row"><label for="inp-mz">Mag Mz (T)</label><input id="inp-mz" type="number" step="0.1" /></div>
+              </div>
+              <div class="grid-2">
+                <div class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
+                <div class="field-row">
+                  <label for="sel-cavity">Cavity Fill</label>
+                  <select id="sel-cavity">
+                    <option value="none">None (Air)</option>
+                    <option value="h2o">H₂O Water / Steam</option>
+                    <option value="fuel_air">Fuel + Air (C₈H₁₈+O₂)</option>
+                    <option value="dt_plasma">D–T Fusion Plasma</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h3><span>Environment &amp; Interactive Tools</span></h3>
+            <div class="field-row">
+              <label for="sel-env">Drop Arena Environment</label>
+              <select id="sel-env"></select>
+            </div>
+            <div class="field-row">
+              <label for="sel-overlay">3D Volumetric Field Overlay</label>
+              <select id="sel-overlay">
+                <option value="0">Auto (All Active Fields)</option>
+                <option value="1">EM Current |J|, |B| &amp; Plasma</option>
+                <option value="2">FVM Steam &amp; Combustion</option>
+                <option value="3">Cherenkov / Neutron Flux</option>
+                <option value="4">Off (Solids Only)</option>
+              </select>
+            </div>
+            <div class="grid-4" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
+              <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>
+              <button class="btn" type="button" data-tool="grab" aria-pressed="false">Grab</button>
+              <button class="btn" type="button" data-tool="heat" aria-pressed="false">Torch</button>
+              <button class="btn" type="button" data-tool="cryo" aria-pressed="false">Cryo</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <h3><span>Live GPU Multiphysics Telemetry</span></h3>
+            <div class="tel-grid">
+              <div class="tel-box"><span class="tel-k">Kinetic E</span><span id="tel-ke" class="tel-v">0.00 J</span></div>
+              <div class="tel-box"><span class="tel-k">Max ω / v</span><span id="tel-vel" class="tel-v">0.0 rad/s</span></div>
+              <div class="tel-box"><span class="tel-k">Peak T Solid</span><span id="tel-temp" class="tel-v">300 K</span></div>
+              <div class="tel-box"><span class="tel-k">PPF Contacts</span><span id="tel-contacts" class="tel-v">0</span></div>
+              <div class="tel-box"><span class="tel-k">EM |J| / |B|</span><span id="tel-em" class="tel-v">0 A/m²</span></div>
+              <div class="tel-box"><span class="tel-k">Lorentz τ</span><span id="tel-tau" class="tel-v">0.00 N·m</span></div>
+              <div class="tel-box"><span class="tel-k">FVM P / Comb</span><span id="tel-fvm" class="tel-v">1.01 bar</span></div>
+              <div class="tel-box"><span class="tel-k">Nuc / Fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+
+  </body>
+</html>

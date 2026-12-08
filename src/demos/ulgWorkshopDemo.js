@@ -205,6 +205,13 @@ export async function mountUlgWorkshopDemo() {
   const inpTemp = $('inp-temp'); const inpWz = $('inp-wz');
   const inpMx = $('inp-mx'); const inpMy = $('inp-my'); const inpMz = $('inp-mz');
   const inpCoil = $('inp-coil'); const selCavity = $('sel-cavity');
+  const rowShapeExtras = $('row-shape-extras');
+  const fieldInner = $('field-inner');
+  const fieldTeeth = $('field-teeth');
+  const rowEmMag = $('row-em-mag');
+  const rowEmCoilCavity = $('row-em-coil-cavity');
+  const fieldCoil = $('field-coil');
+  const fieldCavity = $('field-cavity');
   const selEnv = $('sel-env'); const selOverlay = $('sel-overlay');
 
   const hudMode = $('hud-mode');
@@ -285,6 +292,7 @@ export async function mountUlgWorkshopDemo() {
   let partSeq = 1;
   let inspectorDirty = false;
   let dragState = null;
+  let gizmoHoverAxis = -1;
 
   let assembly = startEmpty
     ? normalizeWorkshopAssembly({ id: 'empty-workbench', name: 'Empty Workbench', description: 'Build from pure material primitives.', environment: 'earth_lab', parts: [] })
@@ -389,6 +397,20 @@ export async function mountUlgWorkshopDemo() {
     btnMobileInsp.setAttribute('aria-expanded', rightOpen ? 'true' : 'false');
   }
 
+  function updateCanvasCursor() {
+    if (dragState) {
+      canvas.style.cursor = dragState.kind === 'interact' ? 'crosshair' : 'grabbing';
+      return;
+    }
+    if (mode === 'simulate' && activeTool !== 'orbit') {
+      canvas.style.cursor = 'crosshair';
+    } else if (mode === 'build' && gizmoHoverAxis >= 0) {
+      canvas.style.cursor = 'pointer';
+    } else {
+      canvas.style.cursor = 'grab';
+    }
+  }
+
   function clearDrag() {
     if (dragState && dragState.pointerId !== undefined) {
       try {
@@ -399,6 +421,7 @@ export async function mountUlgWorkshopDemo() {
     }
     dragState = null;
     if (session) session.setInteraction(null);
+    updateCanvasCursor();
   }
 
   function frameCameraToAssembly() {
@@ -436,6 +459,9 @@ export async function mountUlgWorkshopDemo() {
         : `WARN: UNCERTIFIED Eshkol fit — ${c.observable} err ${errPct}% > 25% (fail-closed to GPU PDEs, sciVal=false)`;
     } else {
       eshkolStatus.textContent = 'No distilled Tier-1 closure attached yet (runs full GPU PDEs).';
+    }
+    if (mode === 'build') {
+      resetTelemetryDomToBuildPreview();
     }
   }
 
@@ -555,8 +581,21 @@ export async function mountUlgWorkshopDemo() {
     if (Number.isInteger(idx)) selectPartIndex(idx, { multi: ev.shiftKey });
   }, { signal: sig });
 
+  function syncSnapButtonHints() {
+    const hasPrev = selectedIdx >= 0 && prevSelectedIdx >= 0 && prevSelectedIdx !== selectedIdx && prevSelectedIdx < assembly.parts.length;
+    if (hasPrev) {
+      const prevName = assembly.parts[prevSelectedIdx].name;
+      btnSnapConcentric.title = `Align selected part concentrically with "${prevName}"`;
+      btnSnapFlush.title = `Snap selected part flush against "${prevName}" (+X face)`;
+    } else {
+      btnSnapConcentric.title = 'Align selected part concentrically inside previous part bore';
+      btnSnapFlush.title = 'Snap selected part flush against previous part +X face';
+    }
+  }
+
   function syncInspectorFromSelection() {
     inspectorDirty = false;
+    syncSnapButtonHints();
     const p = selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null;
     if (!p) {
       noSelMsg.classList.remove('hidden');
@@ -595,9 +634,30 @@ export async function mountUlgWorkshopDemo() {
 
     const m = resolveWorkshopMaterial(p.material);
     const isFerro = m.mSatT > 0.01;
+    const hasMagVal = Math.hypot(p.magnetizationT?.[0] || 0, p.magnetizationT?.[1] || 0, p.magnetizationT?.[2] || 0) > 1e-4;
     inpMx.disabled = !isFerro;
     inpMy.disabled = !isFerro;
     inpMz.disabled = !isFerro;
+
+    // Contextual inspector rows: show only physically applicable fields for the selected shape & material
+    const showInner = p.shape === 'Tube';
+    const showTeeth = p.shape === 'Gear';
+    fieldInner?.classList.toggle('hidden', !showInner);
+    fieldTeeth?.classList.toggle('hidden', !showTeeth);
+    rowShapeExtras?.classList.toggle('hidden', !showInner && !showTeeth);
+    rowShapeExtras?.classList.toggle('single-col', showInner !== showTeeth);
+
+    rowEmMag?.classList.toggle('hidden', !isFerro && !hasMagVal);
+
+    const isConductor = m.sigmaSPerM > 10 || m.tcScK > 1;
+    const showCoil = (isConductor && (p.shape === 'Torus' || p.shape === 'Tube' || p.shape === 'Cylinder'))
+      || Math.abs(p.coilCurrentA || 0) > 0;
+    const showCavity = p.shape === 'Tube' || p.shape === 'Torus' || (p.cavityFill && p.cavityFill !== 'none');
+    fieldCoil?.classList.toggle('hidden', !showCoil);
+    fieldCavity?.classList.toggle('hidden', !showCavity);
+    rowEmCoilCavity?.classList.toggle('hidden', !showCoil && !showCavity);
+    rowEmCoilCavity?.classList.toggle('single-col', showCoil !== showCavity);
+
     matPhysicsReadout.textContent =
       `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
       + (isFerro ? ` · Ferromagnet B_r≤${m.mSatT.toFixed(2)}T (Tc=${Math.round(m.curieTK)}K)` : '')
@@ -756,6 +816,25 @@ export async function mountUlgWorkshopDemo() {
     }
   }, { signal: sig });
 
+  function resetTelemetryDomToBuildPreview() {
+    const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
+    const ambientK = Number(env.ambientTempK) || 300;
+    const ambientBar = (Number(env.ambientPressurePa) || 101325) / 1e5;
+    let peakTempK = assembly.parts.length > 0 ? 0 : ambientK;
+    for (const p of assembly.parts) {
+      if (Number.isFinite(p.tempK) && p.tempK > peakTempK) peakTempK = p.tempK;
+    }
+    if (peakTempK <= 0) peakTempK = ambientK;
+    telKe.textContent = '0.00 J';
+    telVel.textContent = '0.0 r/s · 0.00 m/s';
+    telTemp.textContent = `${Math.round(peakTempK)} K`;
+    telContacts.textContent = '0';
+    telEm.textContent = '0 A/m² · 0.00 T';
+    telTau.textContent = '0.00 N·m';
+    telFvm.textContent = `${fmtNum(ambientBar, 2)} bar · 0 W`;
+    telNuc.textContent = '0 W';
+  }
+
   function updateTelemetryDom(tel) {
     if (!tel) return;
     telKe.textContent = fmtSi(tel.totalKeJ, 'J');
@@ -781,6 +860,7 @@ export async function mountUlgWorkshopDemo() {
       session.dispose();
       session = null;
     }
+    resetTelemetryDomToBuildPreview();
   }
 
   function restartSimulation() {
@@ -811,6 +891,9 @@ export async function mountUlgWorkshopDemo() {
     if (target === mode && (target === 'build' || session !== null)) return;
     clearDrag();
     mode = target;
+    gizmoHoverAxis = -1;
+    panelRight?.setAttribute('data-mode', mode);
+    if (panelRight) panelRight.scrollTop = 0;
     btnModeBuild.classList.toggle('active', mode === 'build');
     btnModeSim.classList.toggle('active', mode === 'simulate');
     btnModeBuild.setAttribute('aria-selected', mode === 'build' ? 'true' : 'false');
@@ -826,6 +909,7 @@ export async function mountUlgWorkshopDemo() {
       stopSimulation();
       recompilePreview();
     }
+    updateCanvasCursor();
   }
 
   function loadAssembly(nextAsm) {
@@ -878,6 +962,7 @@ export async function mountUlgWorkshopDemo() {
       showToast(`Cannot add ${defaultMat} ${shapeName}: exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit.`);
       return;
     }
+    const wasSim = mode === 'simulate';
     setMode('build');
     const defaultScale = shapeName === 'Tube'
       ? [0.16, 0.14, 0.16]
@@ -909,7 +994,9 @@ export async function mountUlgWorkshopDemo() {
     multiSelected.add(selectedIdx);
     markAssemblyMutated({ refreshList: true, refreshInspector: true });
     closeMobileDrawers();
-    showToast(`Added ${nextPart.material} ${shapeName}`);
+    showToast(wasSim
+      ? `Switched to Build CAD — added ${nextPart.material} ${shapeName}`
+      : `Added ${nextPart.material} ${shapeName}`);
   }
 
   // ---- Wire Controls with AbortController signal ----
@@ -1053,6 +1140,7 @@ export async function mountUlgWorkshopDemo() {
       showToast(`Reached maximum of ${MAX_WORKSHOP_BODIES} rigid bodies.`);
       return;
     }
+    const wasSim = mode === 'simulate';
     setMode('build');
     const seq = partSeq++;
     const copy = normalizeWorkshopPrimitive({
@@ -1067,18 +1155,26 @@ export async function mountUlgWorkshopDemo() {
     multiSelected.clear();
     multiSelected.add(selectedIdx);
     markAssemblyMutated({ refreshList: true, refreshInspector: true });
+    showToast(wasSim
+      ? `Switched to Build CAD — duplicated "${src.name}"`
+      : `Duplicated "${src.name}"`);
   }, { signal: sig });
 
   btnDelPart.addEventListener('click', () => {
     if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) return;
+    const delName = assembly.parts[selectedIdx].name;
+    const wasSim = mode === 'simulate';
     inspectorDirty = false;
     setMode('build');
     assembly.parts.splice(selectedIdx, 1);
     selectedIdx = Math.min(selectedIdx, assembly.parts.length - 1);
-    prevSelectedIdx = -1;
+    prevSelectedIdx = selectedIdx > 0 ? selectedIdx - 1 : -1;
     multiSelected.clear();
     if (selectedIdx >= 0) multiSelected.add(selectedIdx);
     markAssemblyMutated({ refreshList: true, refreshInspector: true });
+    showToast(wasSim
+      ? `Switched to Build CAD — deleted "${delName}"`
+      : `Deleted "${delName}"`);
   }, { signal: sig });
 
   // Inspector commit handlers (track dirty on `input`, commit on `change`)
@@ -1111,6 +1207,7 @@ export async function mountUlgWorkshopDemo() {
         b.classList.toggle('active', isOn);
         b.setAttribute('aria-pressed', isOn ? 'true' : 'false');
       }
+      updateCanvasCursor();
     }, { signal: sig });
   }
 
@@ -1216,6 +1313,32 @@ export async function mountUlgWorkshopDemo() {
     return { ndcX: x, ndcY: y, aspect: Math.max(0.2, r.width / Math.max(1, r.height)) };
   }
 
+  // Scale Torch/Cryo thermal flux to local body heat capacity (capped by lightest body in beam so small parts never spike!)
+  function computeToolInteractionStrength(sess, toolCode, bodyIdx, hitPos) {
+    if (toolCode === 1) return 65;
+    const bodies = sess?.compiled?.bodies || [];
+    const mats = sess?.compiled?.materialBank?.materials || [];
+    const liveBodies = sess?.getTelemetry?.()?.bodies || [];
+    const bodyCap = (b) => {
+      if (!b) return 1200;
+      const mat = mats[b.primaryMatIdx];
+      const cp = Math.max(120, Number(mat?.heatCapacityJKgK) || 450);
+      const mKg = Math.max(0.05, Number(b.initMass) || Number(b.mass) || 1.0);
+      return Math.max(50, mKg * cp);
+    };
+    let effCapJK = bodyIdx >= 0 && bodies[bodyIdx] ? bodyCap(bodies[bodyIdx]) : (bodies[0] ? bodyCap(bodies[0]) : 1200);
+    if (Array.isArray(hitPos)) {
+      for (const lb of liveBodies) {
+        const d = Math.hypot(lb.pos[0] - hitPos[0], lb.pos[1] - hitPos[1], lb.pos[2] - hitPos[2]);
+        if (d < 0.45 && bodies[lb.bodyIdx]) {
+          effCapJK = Math.min(effCapJK, bodyCap(bodies[lb.bodyIdx]));
+        }
+      }
+    }
+    const targetRateKS = toolCode === 2 ? 480 : 420;
+    return Math.max(45_000, Math.min(8.0e7, effCapJK * targetRateKS));
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     if (dragState && dragState.pointerId !== ev.pointerId) return;
     // Commit any active inspector edit BEFORE changing selection!
@@ -1279,15 +1402,24 @@ export async function mountUlgWorkshopDemo() {
       }
       const distT = Number.isFinite(bestT) ? bestT : camera.distance;
       const hitPos = [ray.origin[0] + ray.dir[0] * distT, Math.max(0.05, ray.origin[1] + ray.dir[1] * distT), ray.origin[2] + ray.dir[2] * distT];
+      if (bestBi < 0 && Array.isArray(tel.bodies) && tel.bodies.length > 0) {
+        let nearDist = 0.72;
+        for (const b of tel.bodies) {
+          const d = Math.hypot(b.pos[0] - hitPos[0], b.pos[1] - hitPos[1], b.pos[2] - hitPos[2]);
+          if (d < nearDist) { nearDist = d; bestBi = b.bodyIdx; }
+        }
+      }
       const toolCode = activeTool === 'grab' ? 1 : (activeTool === 'heat' ? 2 : 3);
+      const strength = computeToolInteractionStrength(session, toolCode, bestBi, hitPos);
       session.setInteraction({
         mode: toolCode,
         bodyIdx: bestBi,
         pos: hitPos,
-        strength: toolCode === 1 ? 65 : 18000,
+        strength,
         radius: 0.42
       });
-      dragState = { pointerId: ev.pointerId, kind: 'interact', bodyIdx: bestBi, distT, toolCode };
+      dragState = { pointerId: ev.pointerId, kind: 'interact', bodyIdx: bestBi, distT, toolCode, strength, pos: hitPos };
+      updateCanvasCursor();
       return;
     }
 
@@ -1300,10 +1432,27 @@ export async function mountUlgWorkshopDemo() {
       startPitch: camera.pitch,
       startTarget: [...camera.target]
     };
+    updateCanvasCursor();
   }, { signal: sig });
 
   canvas.addEventListener('pointermove', (ev) => {
-    if (!dragState || ev.pointerId !== dragState.pointerId) return;
+    if (!dragState) {
+      if (mode === 'build' && selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
+        const { ndcX, ndcY, aspect } = canvasNdc(ev);
+        const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
+        const ax = pickGizmoAxis(ray, assembly.parts[selectedIdx].pos);
+        const nextHover = ax === null ? -1 : ax;
+        if (nextHover !== gizmoHoverAxis) {
+          gizmoHoverAxis = nextHover;
+          updateCanvasCursor();
+        }
+      } else if (gizmoHoverAxis !== -1) {
+        gizmoHoverAxis = -1;
+        updateCanvasCursor();
+      }
+      return;
+    }
+    if (ev.pointerId !== dragState.pointerId) return;
     if (dragState.kind === 'orbit') {
       const dx = ev.clientX - dragState.startX;
       const dy = ev.clientY - dragState.startY;
@@ -1337,13 +1486,21 @@ export async function mountUlgWorkshopDemo() {
         Math.max(0.05, ray.origin[1] + ray.dir[1] * dragState.distT),
         ray.origin[2] + ray.dir[2] * dragState.distT
       ];
+      dragState.pos = pos;
       session.setInteraction({
         mode: dragState.toolCode,
         bodyIdx: dragState.bodyIdx,
         pos,
-        strength: dragState.toolCode === 1 ? 65 : 18000,
+        strength: dragState.strength,
         radius: 0.42
       });
+    }
+  }, { signal: sig });
+
+  canvas.addEventListener('pointerleave', () => {
+    if (!dragState && gizmoHoverAxis !== -1) {
+      gizmoHoverAxis = -1;
+      updateCanvasCursor();
     }
   }, { signal: sig });
 
@@ -1417,12 +1574,18 @@ export async function mountUlgWorkshopDemo() {
     const gizmoPos = mode === 'build' && selectedIdx >= 0 && selectedIdx < assembly.parts.length
       ? assembly.parts[selectedIdx].pos
       : null;
+    const activeGizmoAxis = dragState?.kind === 'gizmo' ? dragState.axis : gizmoHoverAxis;
+    const toolIndicator = mode === 'simulate' && dragState?.kind === 'interact' && Array.isArray(dragState.pos)
+      ? { pos: dragState.pos, code: dragState.toolCode }
+      : null;
     renderer.render({
       camera,
       compiled: compiledPreview,
       session: mode === 'simulate' ? session : null,
       selectedSubIdx: activeSubIdx,
       gizmoPos,
+      gizmoHoverAxis: activeGizmoAxis,
+      toolIndicator,
       overlayMode,
       lightTheme: isLightThemeNow()
     });

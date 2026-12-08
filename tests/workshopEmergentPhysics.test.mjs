@@ -1,0 +1,576 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  MAX_WORKSHOP_MATERIALS,
+  WORKSHOP_MAT_ROW_FLOATS,
+  buildWorkshopMaterialGpuBank,
+  deriveCombustionEnthalpyJKg,
+  deriveElectrochemicalPotentialV,
+  resolveWorkshopMaterial
+} from '../src/runtime/unified/workshopMaterialPhysics.js';
+import {
+  MAX_IMPORT_JSON_BYTES,
+  MAX_WORKSHOP_BODIES,
+  MAX_WORKSHOP_SUB_PRIMS,
+  ULG_WORKSHOP_TEMPLATE_STORAGE_KEY,
+  WORKSHOP_BODY_FLOATS,
+  WORKSHOP_SUB_FLOATS,
+  buildWorkshopPresets,
+  compileWorkshopAssembly,
+  deleteTemplateFromStorage,
+  deleteTemplateFromStorageWithStatus,
+  dropTemplateIntoAssembly,
+  eulerDegToQuat,
+  loadSavedTemplates,
+  normalizeWorkshopAssembly,
+  normalizeWorkshopPrimitive,
+  parseWorkshopAssemblyJson,
+  quatRotateVec,
+  quatToEulerDeg,
+  saveTemplateToStorage,
+  saveTemplateToStorageWithStatus,
+  serializeWorkshopAssemblyJson,
+  stripAllCosmeticLabels
+} from '../src/runtime/unified/workshopAssemblyCompiler.js';
+import {
+  ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA,
+  evaluateDistilledWorkshopClosure
+} from '../src/runtime/unified/workshopEshkolDistiller.js';
+import {
+  buildGearMesh,
+  pickPartAtRay
+} from '../src/demos/ulgWorkshopRenderer.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('Gate 1-2 Workshop material bank derives Mulliken E°, electrolytes, ferromagnets, alloys, NIST combustion & nuclear XS honestly', () => {
+  const li = resolveWorkshopMaterial('Li');
+  const zn = resolveWorkshopMaterial('Zn');
+  const cu = resolveWorkshopMaterial('Cu');
+  const fe = resolveWorkshopMaterial('Fe');
+  const brass = resolveWorkshopMaterial('Brass');
+  const steel = resolveWorkshopMaterial('Steel');
+  const s316 = resolveWorkshopMaterial('316LN');
+  const coo2 = resolveWorkshopMaterial('CoO2');
+  const fe2o3 = resolveWorkshopMaterial('Fe2O3');
+  const lif = resolveWorkshopMaterial('LiF');
+  const sio2 = resolveWorkshopMaterial('SiO2');
+  const nd = resolveWorkshopMaterial('Nd');
+  const ndFeb = resolveWorkshopMaterial('Nd2Fe14B');
+  const uo2 = resolveWorkshopMaterial('UO2');
+  const b4c = resolveWorkshopMaterial('B4C');
+  const cGraph = resolveWorkshopMaterial('C');
+
+  // Mulliken electrochemical ordering strictly from Gate 1 electronic configuration!
+  assert.ok(li.stdPotentialV < zn.stdPotentialV, `Expected E°(Li)=${li.stdPotentialV} < E°(Zn)=${zn.stdPotentialV}`);
+  assert.ok(coo2.stdPotentialV - li.stdPotentialV >= 2.0, `Expected Li|CoO2 cell EMF >= 2.0V, got ${coo2.stdPotentialV - li.stdPotentialV}`);
+
+  // Ionic electrolytes vs electronic conductors vs dielectric insulators (Fe2O3 MUST stay insulating!)
+  assert.equal(lif.isElectrolyte, true);
+  assert.equal(sio2.isElectrolyte, false);
+  assert.equal(cu.isElectrolyte, false);
+  assert.ok(cu.sigmaSPerM > 1e6 && sio2.sigmaSPerM < 1e-1);
+  assert.ok(fe2o3.sigmaSPerM < 1e-1, `Fe2O3 rust must stay insulating, got sigma=${fe2o3.sigmaSPerM}`);
+  assert.ok(cGraph.sigmaSPerM > 1e3, `Graphite C must be conductive, got sigma=${cGraph.sigmaSPerM}`);
+
+  // Alias canonicalization: Brass -> Cu70Zn30 (non-ferromagnetic alloy != Fe), Steel -> Fe97Ni3
+  assert.ok(brass.mSatT === 0 && brass.rhoSolid > 8000 && Math.abs(brass.rhoSolid - fe.rhoSolid) > 100, `Brass (${brass.rhoSolid} kg/m³, mSat=${brass.mSatT}) should reflect Cu70Zn30, not Fe (${fe.rhoSolid})`);
+  assert.ok(steel.rhoSolid > 7000 && steel.rhoSolid < 9000);
+
+  // Ferromagnetism & permeability strictly gated by Gate 1 Stoner/4f order: Nd2Fe14B & Fe ferromagnetic; 316LN paramagnetic!
+  assert.ok(ndFeb.mSatT > 1.0 && ndFeb.curieTK > 500, `Nd2Fe14B should be strong room-T ferromagnet, got Br=${ndFeb.mSatT}, Tc=${ndFeb.curieTK}`);
+  assert.ok(fe.mSatT > 1.0 && fe.curieTK > 700);
+  assert.equal(s316.mSatT, 0, 'Austenitic 316LN steel must be non-ferromagnetic');
+  assert.ok(s316.relativePermeability < 1.1, `Austenitic 316LN must be paramagnetic (mu_r ~ 1.003), got ${s316.relativePermeability}`);
+  assert.ok(s316.name.includes('316LN'), `316LN display name should reflect 316LN, got "${s316.name}"`);
+  assert.ok(resolveWorkshopMaterial('FLiBe').name.includes('FLiBe'));
+  assert.equal(fe2o3.mSatT, 0, 'Fe2O3 must not be ferromagnetic');
+  assert.equal(nd.mSatT, 0, 'Elemental Nd (TN=19.9K) must have zero room-T ferromagnetism');
+  assert.equal(cu.mSatT, 0);
+  assert.equal(sio2.mSatT, 0);
+
+  // Opaque metals, superconductors, fuel ceramics & conductive cathodes MUST have transmission === 0 (never glass fallback 0.839!)
+  for (const opaqueKey of ['Nb3Sn', 'UO2', 'B4C', 'CoO2', 'Fe', 'Cu']) {
+    const om = resolveWorkshopMaterial(opaqueKey);
+    assert.equal(om.transmission, 0, `Opaque material ${opaqueKey} must have transmission=0 (got ${om.transmission})`);
+  }
+  assert.ok(sio2.transmission > 0.5, 'Wide-bandgap SiO2 glass remains optically translucent');
+  assert.ok(lif.transmission > 0.5, 'Wide-bandgap ionic salt LiF must remain optically translucent (ionic conduction != Drude opacity)');
+  assert.ok(resolveWorkshopMaterial('FLiBe').transmission > 0.5, 'Wide-bandgap ionic salt FLiBe must remain optically translucent');
+
+  // Log-space Mulliken E° must never overflow on large stoichiometry formulas like C200H402
+  const bigAlkaneE0 = deriveElectrochemicalPotentialV([{ Z: 6, count: 200 }, { Z: 1, count: 402 }]);
+  const smallAlkaneE0 = deriveElectrochemicalPotentialV([{ Z: 6, count: 20 }, { Z: 1, count: 42 }]);
+  assert.ok(Number.isFinite(bigAlkaneE0) && Math.abs(bigAlkaneE0 - smallAlkaneE0) < 0.05, `Log-space E° overflowed: ${bigAlkaneE0} vs ${smallAlkaneE0}`);
+
+  // Prototype-pollution safety on resolver
+  const protoSafe = resolveWorkshopMaterial('toString');
+  assert.ok(Number.isFinite(protoSafe.rhoSolid) && protoSafe.rhoSolid > 0);
+  const ctorSafe = resolveWorkshopMaterial('constructor');
+  assert.ok(Number.isFinite(ctorSafe.rhoSolid) && ctorSafe.rhoSolid > 0);
+
+  // Nuclear cross-sections strictly from Gate 1 binding energy, ENDF unified bank & actinide barrier (Th-232 fertile, Pu supercritical!)
+  const th = resolveWorkshopMaterial('Th');
+  const pu = resolveWorkshopMaterial('Pu');
+  assert.equal(th.nuclear.macroSigF2, 0, `Fertile Th-232 must have macroSigF2=0 (got ${th.nuclear.macroSigF2})`);
+  const puEta2 = (pu.nuclear.nuFiss * pu.nuclear.macroSigF2) / Math.max(1e-6, pu.nuclear.macroSigA2);
+  assert.ok(puEta2 > 1.8, `Fissile Pu must preserve supercritical eta_2 > 1.8 under clamping (got ${puEta2})`);
+  assert.ok(uo2.nuclear.macroSigF2 > 1.0 && uo2.nuclear.nuFiss > 2.0);
+  assert.ok(b4c.nuclear.macroSigA2 > 1000);
+  assert.ok(cGraph.nuclear.macroSigS12 > 0.1 && cGraph.nuclear.macroSigF2 === 0);
+
+  // GPU material bank packing stride check + >64 material overflow RangeError
+  const bank = buildWorkshopMaterialGpuBank(['Cu', 'Li', 'LiF', 'CoO2', 'Nd2Fe14B', 'UO2', 'B4C']);
+  assert.equal(bank.packed.length, bank.count * WORKSHOP_MAT_ROW_FLOATS);
+  for (let i = 0; i < bank.packed.length; i += 1) {
+    assert.ok(Number.isFinite(bank.packed[i]), `Non-finite material bank float at ${i}`);
+  }
+  const tooMany = Array.from({ length: 65 }, (_, i) => `CustomMat${i}`);
+  assert.throws(() => buildWorkshopMaterialGpuBank(tooMany), RangeError);
+
+  // Gate 2 NIST-JANAF / Benson combustion enthalpy derivation check (zero hardcoded fallback table + safe invalid-formula fallback!)
+  const lhvOctane = deriveCombustionEnthalpyJKg('C8H18');
+  const lhvMethane = deriveCombustionEnthalpyJKg('CH4');
+  const lhvHydrogen = deriveCombustionEnthalpyJKg('H2');
+  const lhvCarbon = deriveCombustionEnthalpyJKg('C');
+  assert.ok(lhvOctane > 4.2e7 && lhvOctane < 4.9e7, `Expected realistic C8H18 LHV ~44.4 MJ/kg, got ${lhvOctane}`);
+  assert.ok(lhvMethane > 4.8e7 && lhvMethane < 5.6e7, `Expected realistic CH4 LHV ~50 MJ/kg, got ${lhvMethane}`);
+  assert.ok(lhvHydrogen > 1.15e8 && lhvHydrogen < 1.45e8, `Expected realistic H2 LHV ~120 MJ/kg, got ${lhvHydrogen}`);
+  assert.ok(lhvCarbon > 3.0e7 && lhvCarbon < 3.6e7, `Expected realistic C LHV ~32.8 MJ/kg, got ${lhvCarbon}`);
+  assert.ok(Math.abs(deriveCombustionEnthalpyJKg('bogus!!!') - lhvMethane) < 1e3, 'Invalid fuel string must safely fall back to NIST CH4');
+  assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C2H5OH') - lhvMethane) < 1e3, 'Oxygenate must not enter pure-alkane homologous series');
+  assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C2H2') - lhvMethane) < 1e3, 'Unsaturated alkyne C2H2 must not enter saturated alkane homologous series');
+  assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C6H6') - lhvMethane) < 1e3, 'Aromatic C6H6 must not enter saturated alkane homologous series');
+});
+
+test('Workshop compiler: all 8 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
+  const presets = buildWorkshopPresets();
+  assert.equal(presets.length, 8);
+
+  for (const preset of presets) {
+    assert.ok(preset.parts.length >= 4, `Preset ${preset.id} should have multiple primitives`);
+    assert.equal('joints' in preset, false, `Preset ${preset.id} must have zero abstract joints`);
+    for (const part of preset.parts) {
+      assert.equal('role' in part, false, `Part ${part.id} in ${preset.id} must have zero role tag`);
+    }
+
+    const origCompiled = compileWorkshopAssembly(preset);
+    const strippedCompiled = compileWorkshopAssembly(stripAllCosmeticLabels(preset));
+
+    assert.equal(origCompiled.bodyCount, strippedCompiled.bodyCount, `Body count diverged on ${preset.id}`);
+    assert.equal(origCompiled.subCount, strippedCompiled.subCount, `Sub count diverged on ${preset.id}`);
+    assert.deepEqual(origCompiled.activePhysics, strippedCompiled.activePhysics, `Active laws diverged on ${preset.id}`);
+    assert.equal(origCompiled.bodiesPacked.length, origCompiled.bodyCount * WORKSHOP_BODY_FLOATS);
+    assert.equal(origCompiled.subsPacked.length, origCompiled.subCount * WORKSHOP_SUB_FLOATS);
+    assert.deepEqual(Array.from(origCompiled.bodiesPacked), Array.from(strippedCompiled.bodiesPacked), `bodiesPacked not bit-identical on ${preset.id}`);
+    assert.deepEqual(Array.from(origCompiled.subsPacked), Array.from(strippedCompiled.subsPacked), `subsPacked not bit-identical on ${preset.id}`);
+    assert.deepEqual(Array.from(origCompiled.materialBank.packed), Array.from(strippedCompiled.materialBank.packed), `materialBank not bit-identical on ${preset.id}`);
+  }
+
+  // Honest EM dormant gating: pure mechanical Fe/Cu/Al gear bench MUST NOT run EM passes,
+  // while a bimetallic Seebeck thermal gradient (Cu 600 K + Fe 300 K) MUST activate EM!
+  const gearCompiled = compileWorkshopAssembly(presets.find((p) => p.id === 'gear-bearing-bench'));
+  assert.equal(gearCompiled.activePhysics.em, false, 'Pure mechanical Fe/Cu/Al gear bench must keep EM dormant');
+  assert.equal(gearCompiled.activePhysics.neutronics, false);
+  assert.equal(gearCompiled.activePhysics.fluid, false);
+  const seebeckCompiled = compileWorkshopAssembly({
+    id: 'seebeck-loop',
+    parts: [
+      { id: 'hot-cu', shape: 'Box', material: 'Cu', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], tempK: 600, isStatic: true },
+      { id: 'cold-fe', shape: 'Box', material: 'Fe', pos: [0.2, 0.2, 0], scale: [0.1, 0.1, 0.1], tempK: 300, isStatic: true }
+    ]
+  });
+  assert.equal(seebeckCompiled.activePhysics.em, true, 'Bimetallic Seebeck thermal gradient must activate EM');
+
+  // Tokamak TF coil orientation proof: every coil normal must align strictly with +phiHat!
+  const tokamak = presets.find((p) => p.id === 'fusion-tokamak');
+  const coils = tokamak.parts.filter((p) => p.id.startsWith('tf-coil-'));
+  assert.equal(coils.length, 8);
+  for (const coil of coils) {
+    const q = eulerDegToQuat(coil.rotDeg);
+    const n = quatRotateVec(q, [0, 1, 0]);
+    const r = Math.hypot(coil.pos[0], coil.pos[2]);
+    const phiHat = [-coil.pos[2] / r, 0, coil.pos[0] / r];
+    const dot = n[0] * phiHat[0] + n[1] * phiHat[1] + n[2] * phiHat[2];
+    assert.ok(dot > 0.999, `TF coil ${coil.id} misaligned with +phiHat: dot=${dot}`);
+  }
+
+  // Exact extrinsic XYZ / intrinsic ZYX (Rz * Ry * Rx) quatToEulerDeg round-trip across general & ry = ±90° gimbal-lock angles!
+  const testAngles = [
+    [0, 0, 0], [30, -45, 60], [-25, 110, -35], [90, 45, 0], [-90, -135, 0], [90, -180, 0],
+    [25, 90, -40], [-15, -90, 60], [0, 90, 0], [0, -90, 0]
+  ];
+  for (const e of testAngles) {
+    const q1 = eulerDegToQuat(e);
+    const eBack = quatToEulerDeg(q1);
+    const q2 = eulerDegToQuat(eBack);
+    const qDot = Math.abs(q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3]);
+    assert.ok(qDot > 0.9999, `Euler extrinsic-XYZ round-trip failed for [${e}] -> [${eBack}] (dot=${qDot})`);
+  }
+
+  // 4-Stroke timing gears (8T crank gear + 16T cam gear) MUST physically engage inside addendum mesh band!
+  const ic4 = presets.find((p) => p.id === 'four-stroke-engine');
+  const gCrank = ic4.parts.find((p) => p.id === 'ic4-gear-crank');
+  const gCam = ic4.parts.find((p) => p.id === 'ic4-gear-cam');
+  const gDist = Math.hypot(gCam.pos[0] - gCrank.pos[0], gCam.pos[1] - gCrank.pos[1]);
+  const rTipSum = gCrank.scale[0] + gCam.scale[0];
+  const rPitchSum = 0.90 * rTipSum;
+  assert.ok(gDist > rPitchSum && gDist < rTipSum, `4-Stroke 8T/16T timing gears must engage: dist=${gDist.toFixed(4)} vs [${rPitchSum.toFixed(4)}, ${rTipSum.toFixed(4)}]`);
+
+  // 2-Stroke & 4-Stroke spark plugs & valves MUST sit above piston kinematic TDC (1.4067 m) so full stroke is unobstructed!
+  const ic2 = presets.find((p) => p.id === 'two-stroke-engine');
+  const ic2Plug = ic2.parts.find((p) => p.id === 'ic2-plug-tip');
+  assert.ok(ic2Plug.pos[1] - ic2Plug.scale[1] > 1.407, `ic2-plug-tip bottom (${ic2Plug.pos[1] - ic2Plug.scale[1]}) blocks piston TDC 1.4067 m`);
+  const ic4Spark = ic4.parts.find((p) => p.id === 'ic4-spark');
+  assert.ok(ic4Spark.pos[1] - ic4Spark.scale[1] > 1.407, `ic4-spark bottom (${ic4Spark.pos[1] - ic4Spark.scale[1]}) blocks piston TDC 1.4067 m`);
+  for (const vid of ['ic4-valve-in', 'ic4-valve-ex']) {
+    const v = ic4.parts.find((p) => p.id === vid);
+    assert.ok(v.pos[1] - v.scale[1] > 1.407, `${vid} bottom (${v.pos[1] - v.scale[1]}) blocks piston TDC 1.4067 m`);
+  }
+
+  // Steam engine feed pipe MUST enter stm-boiler cleanly below stm-boiler-lid!
+  const stm = presets.find((p) => p.id === 'steam-piston-engine');
+  const stmPipe = stm.parts.find((p) => p.id === 'stm-pipe');
+  const stmLid = stm.parts.find((p) => p.id === 'stm-boiler-lid');
+  assert.ok(stmPipe.pos[1] + stmPipe.scale[0] < stmLid.pos[1] - stmLid.scale[1] + 1e-3, 'stm-pipe must enter boiler below solid lid');
+
+  // Non-ferromagnetic magnetization clamping proof: trying to magnetize Cu yields strictly 0 magnetization!
+  const fakeMagCu = compileWorkshopAssembly({
+    id: 'cu-test',
+    name: 'Cu Magnet Attempt',
+    parts: [{ id: 'c1', shape: 'Box', material: 'Cu', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], magnetizationT: [0, 0, 1.5] }]
+  });
+  assert.deepEqual(fakeMagCu.subPrims[0].magLocal, [0, 0, 0], 'Non-ferromagnetic Cu must clamp remanent M to 0');
+
+  // Isotropic Sphere inertia parity with sub_solid_sdf_local / vs_solid / pickPartAtRay: r = (sx + sy + sz) / 3!
+  const anisoSphere = compileWorkshopAssembly({
+    id: 'aniso-sphere',
+    parts: [{ id: 's1', shape: 'Sphere', material: 'Fe', pos: [0, 0.3, 0], scale: [0.06, 0.12, 0.18] }]
+  });
+  const sBody = anisoSphere.bodies[0];
+  const rIso = (0.06 + 0.12 + 0.18) / 3;
+  assert.ok(Math.abs(sBody.boundR - rIso) < 1e-6, `Expected isotropic Sphere boundR=${rIso}, got ${sBody.boundR}`);
+  assert.ok(
+    Math.abs(sBody.inertiaPrin[0] - sBody.inertiaPrin[1]) < 1e-9
+    && Math.abs(sBody.inertiaPrin[1] - sBody.inertiaPrin[2]) < 1e-9,
+    `Expected isotropic Sphere inertia Ixx===Iyy===Izz, got ${JSON.stringify(sBody.inertiaPrin)}`
+  );
+  assert.ok(
+    Math.abs(sBody.inertiaPrin[0] - 0.4 * sBody.mass * rIso * rIso) < 1e-7,
+    `Expected I = 0.4 * m * r^2, got ${sBody.inertiaPrin[0]} vs ${0.4 * sBody.mass * rIso * rIso}`
+  );
+});
+
+test('Renderer mesh & ray picking: parameterized Gear normals are finite & outward; Tube ray pick passes cleanly through hollow bore', () => {
+  for (const teeth of [8, 12, 16]) {
+    const mesh = buildGearMesh(teeth);
+    assert.ok(mesh.vertices.length > 0 && mesh.drawCount > 0);
+    for (let i = 0; i < mesh.vertices.length; i += 8) {
+      const nx = mesh.vertices[i + 3];
+      const ny = mesh.vertices[i + 4];
+      const nz = mesh.vertices[i + 5];
+      assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz), `Non-finite gear normal at vert ${i / 8} (${teeth}T)`);
+      const nLen = Math.hypot(nx, ny, nz);
+      assert.ok(Math.abs(nLen - 1.0) < 1e-4, `Unnormalized gear normal length ${nLen}`);
+      // Every side face (flank, tip, root) has strictly positive outward projection x*nx + z*nz > 0!
+      if (Math.abs(ny) < 0.1) {
+        const px = mesh.vertices[i + 0];
+        const pz = mesh.vertices[i + 2];
+        assert.ok(px * nx + pz * nz > 0.01, `Gear side normal points inward at (${px},${pz}) n=(${nx},${nz})`);
+      }
+    }
+  }
+
+  // Ray passing straight down the center of a hollow vertical Tube must miss the Tube and pick the inner Cylinder!
+  const parts = [
+    normalizeWorkshopPrimitive({ id: 'outer', shape: 'Tube', material: 'Fe', pos: [0, 1.0, 0], scale: [0.30, 0.40, 0.30], innerRadiusRatio: 0.75 }, 0),
+    normalizeWorkshopPrimitive({ id: 'inner', shape: 'Cylinder', material: 'Al', pos: [0, 0.95, 0], scale: [0.10, 0.10, 0.10] }, 1)
+  ];
+  const boreRay = { origin: [0, 2.5, 0], dir: [0, -1, 0] };
+  assert.equal(pickPartAtRay(boreRay, parts), 1, 'Ray straight through hollow Tube bore must pick inner Cylinder');
+  const wallRay = { origin: [0.26, 2.5, 0], dir: [0, -1, 0] };
+  assert.equal(pickPartAtRay(wallRay, parts), 0, 'Ray hitting Tube annular rim must pick outer Tube');
+});
+
+test('Workshop template library, adversarial JSON/localStorage hardening & fail-closed Eshkol closure evaluation', () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v))
+  };
+
+  const base = {
+    id: 'tpl-cell',
+    name: 'Galvanic Cell',
+    environment: 'earth_lab',
+    parts: [
+      { id: 'a', name: 'Anode', shape: 'Box', material: 'Li', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'cell' },
+      { id: 'e', name: 'Electrolyte', shape: 'Box', material: 'LiF', pos: [0.2, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'cell' },
+      { id: 'c', name: 'Cathode', shape: 'Box', material: 'CoO2', pos: [0.4, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'cell' }
+    ]
+  };
+  saveTemplateToStorage(base, mockStorage);
+  const loaded = loadSavedTemplates(mockStorage);
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].parts.length, 3);
+
+  // Corrupt entry resilience in localStorage on the ACTUAL storage key: skip null/strings while recovering valid templates!
+  mockStorage.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify([null, 'corrupt', 42, base]));
+  const recovered = loadSavedTemplates(mockStorage);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].id, 'tpl-cell');
+  // Unparseable JSON recovery in localStorage
+  mockStorage.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, '{not-valid-json');
+  assert.deepEqual(loadSavedTemplates(mockStorage), []);
+  saveTemplateToStorage(base, mockStorage);
+
+  // Drop saved template into another scene (including duplicate tagPrefix -> auto-deduped weld groups!)
+  const combined = dropTemplateIntoAssembly(base, loaded[0], { offset: [0, 0.3, 0], tagPrefix: 'stack2' });
+  assert.equal(combined.parts.length, 6);
+  const idSet = new Set(combined.parts.map((p) => p.id));
+  assert.equal(idSet.size, 6);
+  assert.notEqual(combined.parts[0].weldGroupId, combined.parts[3].weldGroupId);
+  const combinedAgain = dropTemplateIntoAssembly(combined, loaded[0], { offset: [0.6, 0, 0], tagPrefix: 'stack2' });
+  assert.equal(new Set(combinedAgain.parts.map((p) => p.weldGroupId)).size, 3, 'Repeated same-prefix drops must never merge weld groups');
+
+  // 48-char truncation collision immunity: two 46-char weldGroupIds sharing a 45-char prefix MUST stay distinct across repeated drops!
+  const longTpl = {
+    id: 'long-wg',
+    name: 'Long Weld Groups',
+    parts: [
+      { id: 'la', shape: 'Box', material: 'Fe', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: `${'a'.repeat(45)}1` },
+      { id: 'lb', shape: 'Box', material: 'Cu', pos: [0.3, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: `${'a'.repeat(45)}2` }
+    ]
+  };
+  const dropLong1 = dropTemplateIntoAssembly({ id: 'e', parts: [] }, longTpl, { tagPrefix: 'drop1' });
+  assert.equal(new Set(dropLong1.parts.map((p) => p.weldGroupId)).size, 2, 'Long-prefix weld groups must stay distinct after 48-char cap');
+  const dropLong2 = dropTemplateIntoAssembly(dropLong1, longTpl, { tagPrefix: 'drop1' });
+  assert.equal(new Set(dropLong2.parts.map((p) => p.weldGroupId)).size, 4, 'Re-dropping long-prefix template must never collide with existing 48-char weld groups');
+  for (const p of dropLong2.parts) {
+    assert.ok(p.weldGroupId.length <= 48, `Dropped weldGroupId exceeded 48 chars: ${p.weldGroupId.length}`);
+  }
+
+  // Multi-word trailing-whitespace boundary collision immunity + stale eshkolClosure invalidation on drop!
+  const spaceTpl = {
+    id: 'space-wg',
+    name: 'Space Weld Groups',
+    parts: [
+      { id: 'sa', shape: 'Box', material: 'Fe', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'left front bearing frame assembly module' },
+      { id: 'sb', shape: 'Box', material: 'Cu', pos: [0.3, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'left front bearing frame assembly module 1' }
+    ]
+  };
+  const dropSpace = dropTemplateIntoAssembly({
+    id: 'with-closure',
+    eshkolClosure: { schema: ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA, validityBox: [300, 900], degree: 2, maxRelError: 0.05, coefficients: [10, 1] },
+    parts: [{ id: 't0', shape: 'Box', material: 'Fe', pos: [0, 0.2, 0], scale: [0.1, 0.1, 0.1], weldGroupId: 'drop12-left front bearing frame assembly module  x' }]
+  }, spaceTpl, { tagPrefix: 'drop12' });
+  assert.equal(new Set(dropSpace.parts.map((p) => p.weldGroupId)).size, 3, 'Space-boundary truncation must never merge target or sibling rigid bodies');
+  assert.equal(dropSpace.eshkolClosure, null, 'dropTemplateIntoAssembly must clear stale eshkolClosure when parts are added');
+
+  // Tampered localStorage entries violating MAX_WORKSHOP_BODIES or MAX_WORKSHOP_MATERIALS are filtered cleanly by loadSavedTemplates!
+  const oversizedMatsStored = {
+    id: 'bad-mats',
+    parts: Array.from({ length: MAX_WORKSHOP_MATERIALS }, (_, i) => ({ id: `x${i}`, shape: 'Box', material: `CustomMat${i}`, weldGroupId: 'w' }))
+  };
+  const oversizedBodiesStored = {
+    id: 'bad-bodies',
+    parts: Array.from({ length: MAX_WORKSHOP_BODIES + 1 }, (_, i) => ({ id: `y${i}`, shape: 'Box', material: 'Fe' }))
+  };
+  mockStorage.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify([oversizedMatsStored, oversizedBodiesStored, base]));
+  const filteredStored = loadSavedTemplates(mockStorage);
+  assert.equal(filteredStored.length, 1);
+  assert.equal(filteredStored[0].id, 'tpl-cell');
+
+  // Idempotency of normalizeWorkshopAssembly & sanitizeEshkolClosure across space-boundary truncation + dedup/delete!
+  const boundaryId = `${'a'.repeat(63)} b`;
+  const boundaryAsm = {
+    id: boundaryId,
+    name: `${'N'.repeat(79)} x`,
+    description: `${'D'.repeat(319)} z`,
+    parts: [{ id: 'p0', shape: 'Box', material: 'Fe' }],
+    eshkolClosure: {
+      schema: ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA,
+      lawId: `${'L'.repeat(127)} q`,
+      axisName: `${'A'.repeat(47)} w`,
+      validityBox: [300, 900],
+      degree: 2,
+      maxRelError: 0.05,
+      coefficients: [10, 1]
+    }
+  };
+  const n1 = normalizeWorkshopAssembly(boundaryAsm);
+  const n2 = normalizeWorkshopAssembly(n1);
+  assert.deepEqual(n2, n1, 'normalizeWorkshopAssembly & sanitizeEshkolClosure must be strictly idempotent');
+  const dupStoreMap = new Map();
+  const dupStore = {
+    getItem: (k) => dupStoreMap.get(k) ?? null,
+    setItem: (k, v) => dupStoreMap.set(k, String(v))
+  };
+  saveTemplateToStorage(boundaryAsm, dupStore);
+  const deduped = saveTemplateToStorage(boundaryAsm, dupStore);
+  assert.equal(deduped.length, 1, 'Repeated saveTemplateToStorage with space-boundary ID must deduplicate cleanly');
+  const afterDel = deleteTemplateFromStorage(deduped[0].id, dupStore);
+  assert.equal(afterDel.length, 0, 'deleteTemplateFromStorage must match space-boundary ID cleanly');
+
+  // Sandboxed iframe / blocked globalThis.localStorage & QuotaExceededError must preserve prior session templates!
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() { throw new Error('SecurityError: storage blocked'); }
+    });
+    assert.deepEqual(loadSavedTemplates(), []);
+    const s1 = saveTemplateToStorageWithStatus(base, undefined, []);
+    assert.equal(s1.persisted, false);
+    assert.equal(s1.templates.length, 1);
+    const s2 = saveTemplateToStorageWithStatus({ ...base, id: 'tpl-cell-2', name: 'Cell 2' }, undefined, s1.templates);
+    assert.equal(s2.persisted, false);
+    assert.equal(s2.templates.length, 2, 'Blocked storage must preserve prior session templates via fallbackList');
+    assert.equal(deleteTemplateFromStorage('tpl-cell', undefined, s2.templates).length, 1);
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'localStorage', origDesc);
+    else delete globalThis.localStorage;
+  }
+  const quotaStore = {
+    getItem: () => JSON.stringify([base]),
+    setItem: () => { throw new Error('QuotaExceededError'); }
+  };
+  const q1 = saveTemplateToStorageWithStatus({ ...base, id: 'tpl-q1', name: 'Q1' }, quotaStore, [base]);
+  assert.equal(q1.persisted, false);
+  assert.equal(q1.templates.length, 2);
+  const q2 = saveTemplateToStorageWithStatus({ ...base, id: 'tpl-q2', name: 'Q2' }, quotaStore, q1.templates);
+  assert.equal(q2.persisted, false);
+  assert.equal(q2.templates.length, 3, 'QuotaExceededError on non-empty storage must still preserve prior session-only templates');
+  // Delete-then-save under QuotaExceededError must NEVER resurrect the deleted template from stale storage!
+  const delQ = deleteTemplateFromStorageWithStatus('tpl-cell', quotaStore, q2.templates);
+  assert.equal(delQ.persisted, false);
+  assert.equal(delQ.templates.some((t) => t.id === 'tpl-cell'), false);
+  const q3 = saveTemplateToStorageWithStatus({ ...base, id: 'tpl-q3', name: 'Q3' }, quotaStore, delQ.templates);
+  assert.equal(q3.templates.some((t) => t.id === 'tpl-cell'), false, 'Deleted template must not be resurrected by subsequent save under QuotaExceededError');
+
+  // JSON round-trip + adversarial boundary rejection (including >64 materials & __proto__ hardening!)
+  const rt = parseWorkshopAssemblyJson(serializeWorkshopAssemblyJson(combined));
+  assert.equal(rt.parts.length, 6);
+  const protoImport = parseWorkshopAssemblyJson('{"__proto__":{"hacked":1},"id":"p","parts":[]}');
+  assert.equal(protoImport.parts.length, 0);
+  assert.equal(({}).hacked, undefined);
+
+  assert.throws(() => parseWorkshopAssemblyJson('['), /Invalid Workshop assembly JSON|Unexpected end/);
+  assert.throws(() => parseWorkshopAssemblyJson('[]'), /expected object with parts/);
+  assert.throws(() => parseWorkshopAssemblyJson('null'), /expected object with parts/);
+  assert.throws(() => parseWorkshopAssemblyJson('x'.repeat(MAX_IMPORT_JSON_BYTES + 10)), /byte limit/);
+  const tooManyParts = {
+    id: 'big',
+    parts: Array.from({ length: MAX_WORKSHOP_SUB_PRIMS + 1 }, (_, i) => ({ id: `p${i}`, shape: 'Box', material: 'Fe' }))
+  };
+  assert.throws(() => parseWorkshopAssemblyJson(JSON.stringify(tooManyParts)), /primitive limit/);
+  const tooManyBodies = {
+    id: 'bodies',
+    parts: Array.from({ length: MAX_WORKSHOP_BODIES + 1 }, (_, i) => ({ id: `b${i}`, shape: 'Box', material: 'Fe' }))
+  };
+  assert.throws(() => parseWorkshopAssemblyJson(JSON.stringify(tooManyBodies)), /rigid body limit/);
+  const tooManyMats = {
+    id: 'mats',
+    parts: Array.from({ length: MAX_WORKSHOP_MATERIALS }, (_, i) => ({ id: `m${i}`, shape: 'Box', material: `CustomMat${i}`, weldGroupId: 'one' }))
+  };
+  assert.throws(() => parseWorkshopAssemblyJson(JSON.stringify(tooManyMats)), /unique material limit/);
+
+  // Null/NaN/Infinity/whitespace/long-ID sanitization & negative maxRelError eshkolClosure stripping
+  const sanitized = normalizeWorkshopAssembly({
+    id: '  ' + 'a'.repeat(120),
+    parts: [null, 'bad', { id: '   ', material: '   ', pos: [Infinity, NaN, -999], scale: [0, -5, Infinity] }],
+    eshkolClosure: { schema: ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA, validityBox: [300, 900], degree: 2, maxRelError: -5, certifiedWithinTolerance: true, coefficients: [100, 10] }
+  });
+  assert.equal(sanitized.id.length <= 64, true);
+  assert.equal(sanitized.parts.length, 1);
+  assert.equal(sanitized.parts[0].material, 'Fe');
+  assert.equal(sanitized.eshkolClosure, null, 'Negative maxRelError must be rejected by sanitizeEshkolClosure');
+  assert.equal(({}).hacked, undefined);
+
+  // Delete template
+  assert.equal(deleteTemplateFromStorage('tpl-cell', mockStorage).length, 0);
+
+  // Fail-closed Eshkol Tier-1 closure evaluator (domain, NaN, null/empty coercion, corrupt coeffs, fingerprint mismatch!)
+  const syntheticClosure = {
+    schema: ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA,
+    validityBox: [300, 900],
+    outputUnit: 'W',
+    geometryFingerprint: 'fp-machine-a',
+    coefficients: [100, 25, 0] // f(u) = 100 + 25*u -> f(300)=75, f(600)=100, f(900)=125
+  };
+  const zeroDomainClosure = { ...syntheticClosure, validityBox: [0, 12] };
+  assert.equal(evaluateDistilledWorkshopClosure(zeroDomainClosure, null).admitted, false, 'null must fail closed on [0, 12] domain');
+  assert.equal(evaluateDistilledWorkshopClosure(zeroDomainClosure, '').admitted, false, 'empty string must fail closed on [0, 12] domain');
+  assert.equal(
+    evaluateDistilledWorkshopClosure({ ...syntheticClosure, certifiedWithinTolerance: false }, 600).admitted,
+    false,
+    'Uncertified closure (certifiedWithinTolerance === false) must fail closed'
+  );
+  assert.equal(
+    evaluateDistilledWorkshopClosure({ ...syntheticClosure, certifiedWithinTolerance: null }, 600).admitted,
+    false,
+    'Falsy non-boolean certifiedWithinTolerance must fail closed'
+  );
+  assert.equal(
+    evaluateDistilledWorkshopClosure({ ...syntheticClosure, maxRelError: 0.42 }, 600).admitted,
+    false,
+    'Out-of-tolerance closure (maxRelError > 0.25) must fail closed'
+  );
+  assert.equal(
+    evaluateDistilledWorkshopClosure({ ...syntheticClosure, maxRelError: Number.NaN }, 600).admitted,
+    false,
+    'NaN maxRelError must fail closed'
+  );
+  assert.equal(
+    evaluateDistilledWorkshopClosure({ ...syntheticClosure, maxRelError: Number.POSITIVE_INFINITY }, 600).admitted,
+    false,
+    'Infinite maxRelError must fail closed'
+  );
+  const mid = evaluateDistilledWorkshopClosure(syntheticClosure, 600, { expectedGeometryFingerprint: 'fp-machine-a' });
+  assert.equal(mid.admitted, true);
+  assert.equal(mid.fallbackRequired, false);
+  assert.ok(Math.abs(mid.value - 100) < 1e-6);
+  const hi = evaluateDistilledWorkshopClosure(syntheticClosure, 900);
+  assert.equal(hi.admitted, true);
+  assert.ok(Math.abs(hi.value - 125) < 1e-6);
+  // Out-of-domain, NaN, fingerprint mismatch & bad coefficients MUST fail closed!
+  assert.equal(evaluateDistilledWorkshopClosure(syntheticClosure, 250).admitted, false);
+  assert.equal(evaluateDistilledWorkshopClosure(syntheticClosure, 950).admitted, false);
+  assert.equal(evaluateDistilledWorkshopClosure(syntheticClosure, Number.NaN).admitted, false);
+  assert.equal(evaluateDistilledWorkshopClosure(syntheticClosure, 600, { expectedGeometryFingerprint: 'fp-machine-b' }).admitted, false);
+  assert.equal(evaluateDistilledWorkshopClosure({ ...syntheticClosure, validityBox: [900, 300] }, 600).admitted, false);
+  assert.equal(evaluateDistilledWorkshopClosure({ ...syntheticClosure, coefficients: [1, NaN] }, 600).admitted, false);
+});
+
+test('ADR-0001 static anti-shortcut, security & WGSL Metal safety gate across all Workshop source files', () => {
+  const files = [
+    'src/runtime/unified/workshopMaterialPhysics.js',
+    'src/runtime/unified/workshopAssemblyCompiler.js',
+    'src/runtime/unified/workshopMultiphysicsGpu.js',
+    'src/runtime/unified/workshopEshkolDistiller.js',
+    'src/demos/ulgWorkshopRenderer.js',
+    'src/demos/ulgWorkshopDemo.js',
+    'workshop.html'
+  ];
+
+  const forbiddenPatterns = [
+    { name: 'functional role tag', re: /['"](?:fission-core|fusion-core|steam-engine|ic-engine|wire-bus|em-coil)['"]/i },
+    { name: 'abstract joint class', re: /\b(?:HingeJoint|SliderJoint|BallJoint|SpringJoint|WeldJoint)\b/ },
+    { name: 'single-thread workgroup_size(1)', re: /@workgroup_size\s*\(\s*1(?:\s*,\s*1(?:\s*,\s*1)?)?\s*\)/ },
+    { name: 'AI co-author attribution', re: /Co-Authored-By:|Generated by Claude|Generated by Codex/i }
+  ];
+
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    for (const rule of forbiddenPatterns) {
+      assert.equal(rule.re.test(src), false, `Forbidden ${rule.name} found in ${rel}`);
+    }
+    if (rel === 'src/demos/ulgWorkshopDemo.js') {
+      assert.equal(/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML\b/.test(src), false, 'Zero HTML string injection allowed in ulgWorkshopDemo.js');
+    }
+  }
+});

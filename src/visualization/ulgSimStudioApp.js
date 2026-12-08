@@ -297,7 +297,7 @@ export function mountUlgSimStudioApp({
 
         <div class="ulg-exowebtui-prompt-box">
           <p class="ulg-exowebtui-prompt-q">❯ Would you like to launch ULG within the ExoWebTUI Desktop Interface?</p>
-          <p class="ulg-exowebtui-prompt-sub">Opens ULG Universes, Continuum Studio, Elements Lab, Organic Chemistry Lab &amp; Biophysics Lab as draggable, tileable, minimizable windows inside the shared ExoWebTUI workspace.</p>
+          <p class="ulg-exowebtui-prompt-sub">Opens ULG Universes, Continuum Studio, Material Dynamics Toychest, 3D Emergent Material Workshop, Nuclear Infrastructure, SNCF 242 A 1 Steam, Elements Lab, Organic Chemistry Lab &amp; Biophysics Lab as draggable, tileable, minimizable windows inside the shared ExoWebTUI workspace.</p>
           <div class="ulg-exowebtui-cta-row">
             <a id="ulg-launch-exowebtui-btn" class="ulg-btn ulg-btn-primary" href="./desktop.html" style="text-decoration:none;">[ ▣ YES — LAUNCH EXOWEB TUI DESKTOP ]</a>
             <a id="ulg-launch-exowebtui-dual-btn" class="ulg-btn ulg-btn-subtle" href="./desktop.html?open=universes,elements&amp;layout=tile" style="text-decoration:none;">[ ⊞ TILED MULTI-LAB DESKTOP ]</a>
@@ -310,6 +310,7 @@ export function mountUlgSimStudioApp({
           <a id="ulg-empty-universes-link" class="ulg-btn ulg-btn-subtle ulg-landing-span-2" href="./universes.html" style="text-decoration:none;">✦ Astrophysics · ULG Universes (40-OOM Cosmos) ↗</a>
           <button id="ulg-empty-open-btn" class="ulg-btn ulg-btn-subtle" type="button">◈ Mesoscale Continuum Solver (MLS-MPM)</button>
           <a id="ulg-empty-dynamics-link" class="ulg-btn ulg-btn-subtle" href="./dynamics.html" style="text-decoration:none;">◫ Material Dynamics Toychest ↗</a>
+          <a id="ulg-empty-workshop-link" class="ulg-btn ulg-btn-subtle" href="./workshop.html" style="text-decoration:none;">🔧 3D Emergent Material Workshop ↗</a>
           <a id="ulg-empty-tokamak-link" class="ulg-btn ulg-btn-subtle" href="./nuclear-infrastructure.html" style="text-decoration:none;">☢ Nuclear Infrastructure ↗</a>
           <a id="ulg-empty-locomotive-link" class="ulg-btn ulg-btn-subtle" href="./locomotive.html" style="text-decoration:none;">🚂 SNCF 242 A 1 Steam ↗</a>
           <a id="ulg-empty-lab-link" class="ulg-btn ulg-btn-subtle" href="./elements-lab.html" style="text-decoration:none;">⚛ Material Physics Lab ↗</a>

@@ -1,0 +1,33 @@
+{
+  "consequences": "All future demos, labs, and Workshop machines consume or extend ULG canonical WebGPU PDE, continuum, contact, EM, neutronics, and multiphase FVM operators directly; any shortcut PR or commit failing the Strip-All-Labels Litmus Test must be rejected and discarded.",
+  "context": "Repeated shortcut regressions occurred when building complex engineering demos (nuclear infrastructure initially, and the discarded feat/workshop-3d-assembly-sandbox build) by authoring JS lumped physics sidecars keyed on functional part role tags (battery, motor, fission-core, fusion-core, steam-engine, ic-engine) and abstract Hinge/Slider/Ball/Spring/Wire Bus constraints instead of using ULG real GPU multiphysics operators.",
+  "created_at": "2026-12-07T21:24:40Z",
+  "decision": "Every machine, reactor, motor, battery, engine, fusion device, and mechanical bearing MUST pass the Strip-All-Labels Pre-Code Litmus Test: deleting every part name, label, and role tag and passing ONLY pure ULG Gate 1-2 materials (Z=1..118 and compounds) with 3D geometry, positions, velocities, temperatures, and physical boundary conditions must still run strictly on ULG real GPU operators (src/runtime/unified/operators/*, ppfContactSolverGpu, hybridRigidSphDynamicsGpu, Gate 2 reactions, Eshkol closures). Zero functional role physics tags, zero lumped JS physics evaluators, and zero abstract joint or wire-bus crutches.",
+  "id": "ADR-0001",
+  "links": {
+    "audit_policy_refs": [
+      ".icc/production-audit.yaml"
+    ],
+    "graph_nodes": [
+      "src/runtime/sph/ppfContactSolverGpu.js",
+      "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js",
+      "src/runtime/unified/operators/multigroupNeutronicsGpu.js",
+      "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js",
+      "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js",
+      "src/runtime/unified/spatialWorldGpu.js"
+    ],
+    "release_streams": [],
+    "tasks": [
+      "ulg-workshop-emergent-first-principles"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "anti-regression",
+    "first-principles",
+    "star-spec"
+  ],
+  "title": "Pure Emergent First-Principles Material Physics Only \u2014 Ban Role-Tagged Lumped Physics & Abstract Joint Crutches",
+  "updated_at": "2026-12-07T21:24:40Z"
+}

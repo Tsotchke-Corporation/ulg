@@ -28,24 +28,22 @@
    MUST consume ULG's own canonical engines, derived physical closures, and
    shared WebGPU substrates rather than re-inventing approximations, hardcoded
    tables, legacy fallbacks, or disconnected silos:
-   - **Materials, Thermodynamics & PBR Optics:** Never hardcode element/compound
-     colors, CPK palettes, densities, melting/boiling points, refractive indices
-     `n`, extinction `k`, reflectance `R_0`, or Blinn-Phong shading where ULG's
-     Gate 1–2 material physics layer (`periodicTableEngineWebGpu`,
+   - **Materials, Thermodynamics & PBR Optics:** Never hardcode colors, CPK
+     palettes, densities, melting/boiling points, `(n, k)`, `R_0`, or Blinn-Phong
+     where ULG's Gate 1–2 layer (`periodicTableEngineWebGpu`,
      `recursiveCompoundPipeline`, `electromagneticClosureWebGpu`,
      `polytopeAtlasBuilder`, `elements.json`/`compounds.json`,
-     `materialPbrOpticsBridge`, `ulgMaterialPbrWgsl`) already derives them. All
-     ULG-derived materials MUST render with energy-conserving PBR (Cook-Torrance
-     GGX + complex `(n, k)` Fresnel) in consistent linear color space, with
-     derived fields actually uploaded and consumed by the GPU shader.
+     `materialPbrOpticsBridge`, `ulgMaterialPbrWgsl`) derives them. Render all
+     ULG materials with energy-conserving linear GGX PBR + complex `(n, k)`
+     Fresnel, with derived fields uploaded and consumed by the GPU shader.
    - **Physics, Chemistry, Nuclear, Optics & Biology Solvers:** Never duplicate
-     ad-hoc nuclear Q-values, atomic radii/electronegativities, molecular/QEq
-     solvers, solvent thermodynamics, or retired fixed anatomy/flora templates
-     where ULG's canonical GPU solvers (`nuclearStructureGpu`,
-     `radialKohnShamWebGpu`, `photonShellOpticsWebGpu`,
+     nuclear Q-values, atomic/molecular/QEq solvers, solvent thermodynamics, or
+     fixed anatomy/flora templates where ULG's canonical GPU solvers
+     (`nuclearStructureGpu`, `radialKohnShamWebGpu`, `photonShellOpticsWebGpu`,
      `molecularHartreeFockWebGpu`, `organicMolecularGraphGpu`,
      `organismSdfMorphogenesisGpu`, `evolutionaryCladogenesisGpu`,
-     `surfaceEcosystemGpu`) already exist.
+     `surfaceEcosystemGpu`, `src/runtime/unified/operators/*`,
+     `ppfContactSolverGpu`) already exist.
    - **Spatial, Closures & Compute Spine:** Always dogfood `SchroederScaleAtlas`
      (`SS`), `fft3dWebGpu` / `gpuMath`, `ClosureRegistry`,
      `SimulationModuleRegistry`, `LawDagEpochScheduler`, Tier 0–3 closures
@@ -55,6 +53,39 @@
      seams (dead derived fields, hardcoded physics constants, legacy template
      fallbacks, non-PBR/color-space mismatches, or broken cross-app bridges) and
      fix them before shipping.
+7. **PURE EMERGENT FIRST-PRINCIPLES ONLY — ZERO ROLE-TAG / LUMPED-JS /
+   ABSTRACT-CONSTRAINT HACKS (UNFORGETTABLE MANDATE):** Never simulate machines,
+   reactors, motors, batteries, engines, fusion, or joints with functional part
+   role tags (`role: 'battery' | 'motor' | 'fission-core' | 'fusion-core' |
+   'steam-engine' | 'ic-engine'`), lumped JS physics sidecars, or abstract
+   `Wire Bus`/`Hinge`/`Slider`/`Ball`/`Spring`/`Weld` crutches.
+   **Mandatory Pre-Code Strip-All-Labels Litmus Test:** *"If I delete every part
+   name, label, and role tag and pass the GPU solver ONLY pure ULG Gate 1–2
+   materials (`Z = 1..118` + compounds) with 3D geometry, positions, velocities,
+   temperatures, and physical boundary conditions — does the machine STILL work
+   strictly from ULG's real GPU operators (`src/runtime/unified/operators/*`,
+   `ppfContactSolverGpu`, `hybridRigidSphDynamicsGpu`, Gate 2 reactions, Eshkol
+   closures)?"* If **NO -> STOP** and wire or extend the real GPU PDE/contact
+   operator; never fake it.
+8. **MANDATORY FULL-CAPACITY ICC CONTROL PLANE (NON-NEGOTIABLE):** Never start
+   substantive planning, design, editing, debugging, or shipping without driving
+   ICC (`/home/cos/projects/infinite_context_coder/bin/icc` + `icc` MCP) to full
+   capacity:
+   - **Start/Resume:** Run `bin/icc doctor --repo ulg`, `codebase_assistant_status`,
+     `codebase_source_drift`, `codebase_adr(list)`, `codebase_nogood_memory`,
+     `codebase_long_memory`, `codebase_architecture_summary`, and
+     `codebase_pack_symbols`; persist new work via CLI `bin/icc work --repo ulg`.
+   - **Enforce & Lease:** Satisfy `.icc/agent-enforcement.yaml` (`status`,
+     `architecture-summary`, `pack-symbols`, `task` -> `agent-enforcement stamp`
+     + `check --intent edit --enforce`) before editing; use `agent-preflight` &
+     non-overlapping `agent-session` leases for parallel edits (`--end` on exit).
+   - **Query & Govern:** Prefer ICC symbol/caller/impact search over raw grep;
+     persist architectural mandates in `.icc/adrs/` (`bin/icc adr add`) and
+     log failed/verified attempts (`task-attempt`, `patch-effectiveness`) and
+     gates (`task-plan`).
+   - **Verify & Refresh:** Pass `codebase_guard_diff`, `codebase_production_audit`,
+     and `codebase_find_stubbed_prod_paths` before commit; run `reindex --full`,
+     `build-git-history`, and `freshness` after every commit.
 
 ---
 
@@ -63,9 +94,10 @@
 At session start and immediately after every context compaction:
 
 1. Read [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md) (single active routing
-   document: unified 40-OOM Foundation-First Scale-Ladder Roadmap `Gate 0–5` +
-   accepted `G5`/`G7`, Section 3 GPU budgets, and next prioritized work queue).
-2. Read the top ~40 lines of [`plan/STATUS.md`](plan/STATUS.md).
+   document) and the top ~40 lines of [`plan/STATUS.md`](plan/STATUS.md).
+2. Engage ICC to full capacity per Rule 8 (`bin/icc doctor --repo ulg`,
+   `codebase_assistant_status`, `codebase_adr(list)`, `codebase_nogood_memory`,
+   and enforcement stamp check before any edit).
 3. Consult the **`plan/` Directory Routing Map** in Section 8 below before
    searching or editing. **Do not** load `plan/log.md`, `plan/plan.md`,
    `plan/implementation-status.md`, or `plan/notes/` wholesale unless auditing a
@@ -166,10 +198,12 @@ preset behavior.
 
 ## 4. Star Spec Anti-Shortcut Pre-Code Gate (Verify Before Every Edit)
 
-1. **General physics, zero preset/material hacks:** Never add per-preset IDs,
-   material-name branches, or discrete `phase_mode` shortcuts to physics or
-   optics solvers. Behavior must emerge from continuous EOS, closures, and
-   initial conditions.
+1. **General physics, zero role/preset/material/joint hacks:** Never add
+   per-preset IDs, material-name branches, functional part `role` physics tags,
+   lumped JS evaluators, abstract `Hinge`/`Slider`/`Wire Bus` crutches, or
+   discrete `phase_mode` shortcuts. Every mechanism must pass the **Strip-All-Labels
+   Litmus Test** (Rule 7) using ULG's real GPU operators, continuous EOS,
+   closures, contact/continuum mechanics, and initial/boundary conditions.
 2. **Translation & multi-body invariance:** Never anchor forces, pressure
    support, or optical effects to `(0, 0, 0)` or screen center (`50% 54%`).
    Shifting any body off-origin or splitting it into multiple bodies must
@@ -236,11 +270,9 @@ preset behavior.
 
 ## 7. ICC Control Plane & Known ULG Caveats
 
-Engage ICC (`codebase_work`, `codebase_assistant_status`, `codebase_find_symbol`,
-`codebase_trace_callers`, `codebase_impact_analysis`, `codebase_source_drift`)
-before raw grep for structural code search, architecture lookups, and durable
-state. Treat the `icc` MCP server as query-only; refresh indexes via CLI after
-local commits:
+Follow **Section 1 Rule 8** (full-capacity ICC engagement, `.icc/agent-enforcement.yaml`
+stamps, `.icc/adrs/`, `task-attempt`, `guard-diff`, and `production-audit`).
+Treat the `icc` MCP server as query-only; refresh indexes via CLI after commits:
 
 ```bash
 /home/cos/projects/infinite_context_coder/bin/icc reindex --repo ulg --full && \

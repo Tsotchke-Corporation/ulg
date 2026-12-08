@@ -1,0 +1,1368 @@
+// Pure Material-Geometry Assembly Model, Weld-Group Steiner Inertia Compiler,
+// Reusable Template Library & Emergent Machine Presets (`src/runtime/unified/workshopAssemblyCompiler.js`).
+//
+// Strictly complies with ADR-0001 & AGENTS.md Rule 7 (Strip-All-Labels Mandate):
+//   - ZERO functional part `role` physics tags (no `battery`, `motor`, `fission-core`, etc.)
+//   - ZERO abstract `Hinge`, `Slider`, `Ball`, `Spring`, or `Wire Bus` constraint crutches
+//   - Every part is defined strictly by 3D primitive geometry, transform, weld group (physical
+//     solid continuity), ULG Gate 1-2 material, and physical initial/boundary conditions.
+//   - Relative motion (bearings, axles, pistons, con-rods, meshing gears, valves) emerges
+//     exclusively from analytic GPU PPF surface contact (`Tube` inner bore vs `Cylinder`,
+//     flanged collars, `Gear` teeth, `Box` guides).
+
+import {
+  MAX_WORKSHOP_MATERIALS,
+  buildWorkshopMaterialGpuBank,
+  countDistinctWorkshopMaterials,
+  resolveWorkshopMaterial
+} from './workshopMaterialPhysics.js';
+
+export const ULG_WORKSHOP_ASSEMBLY_SCHEMA = 'ulg.workshop.emergent-assembly.v1';
+export const ULG_WORKSHOP_TEMPLATE_STORAGE_KEY = 'ulg_workshop_emergent_templates_v1';
+export const ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA_REF = 'ulg.workshop.eshkol-distilled-closure.v1';
+
+// Hard architectural & GPU buffer bounds (shared by compiler, JSON importer, renderer, & UI)
+export const MAX_WORKSHOP_BODIES = 96;
+export const MAX_WORKSHOP_SUB_PRIMS = 384;
+export const MAX_IMPORT_JSON_BYTES = 512_000;
+export const MAX_SAVED_TEMPLATES = 32;
+
+// Exact GPU binary strides (all 16-byte vec4 aligned)
+export const WORKSHOP_BODY_FLOATS = 32; // 8 x vec4<f32> = 128 B
+export const WORKSHOP_BODY_BYTES = 128;
+export const WORKSHOP_SUB_FLOATS = 24;  // 6 x vec4<f32> = 96 B
+export const WORKSHOP_SUB_BYTES = 96;
+
+export const WORKSHOP_SHAPE_IDS = Object.freeze({
+  Box: 0,
+  Cylinder: 1,
+  Sphere: 2,
+  Tube: 3,
+  Cone: 4,
+  Torus: 5,
+  Gear: 6,
+  Blade: 7
+});
+
+export const WORKSHOP_SHAPE_LIST = Object.freeze([
+  'Box', 'Cylinder', 'Sphere', 'Tube', 'Cone', 'Torus', 'Gear', 'Blade'
+]);
+
+export const CAVITY_FILL_IDS = Object.freeze({
+  none: 0,
+  h2o: 1,
+  fuel_air: 2,
+  dt_plasma: 3
+});
+
+export const WORKSHOP_ENVIRONMENTS = Object.freeze({
+  earth_lab: Object.freeze({ id: 'earth_lab', label: 'Earth Lab (1 atm Air, 9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0 }),
+  moon_vac: Object.freeze({ id: 'moon_vac', label: 'Lunar Vacuum (0 Pa, 1.62 m/s²)', gravityY: -1.62, ambientPressurePa: 100, ambientTempK: 250, floorMuScale: 1.0 }),
+  mars_atmo: Object.freeze({ id: 'mars_atmo', label: 'Mars Bench (610 Pa, 3.72 m/s²)', gravityY: -3.72, ambientPressurePa: 610, ambientTempK: 240, floorMuScale: 1.0 }),
+  zero_g: Object.freeze({ id: 'zero_g', label: 'Orbital Micro-G (1 atm, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0 }),
+  high_grip: Object.freeze({ id: 'high_grip', label: 'High-Traction Test Track (9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.65 })
+});
+
+export function finiteNumOpt(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const t = value.trim();
+    if (!t) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function finiteNum(value, fallback) {
+  const n = finiteNumOpt(value);
+  return n === null ? fallback : n;
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
+}
+
+// ---- Exact Quaternion / SO(3) & 3x3 Symmetric Jacobi Eigensolver ----
+
+export function eulerDegToQuat(deg = [0, 0, 0]) {
+  const rx = (finiteNum(deg[0], 0) * Math.PI) / 180;
+  const ry = (finiteNum(deg[1], 0) * Math.PI) / 180;
+  const rz = (finiteNum(deg[2], 0) * Math.PI) / 180;
+  const cx = Math.cos(rx * 0.5), sx = Math.sin(rx * 0.5);
+  const cy = Math.cos(ry * 0.5), sy = Math.sin(ry * 0.5);
+  const cz = Math.cos(rz * 0.5), sz = Math.sin(rz * 0.5);
+  // Extrinsic XYZ (intrinsic ZYX) CAD convention: q = Rz(rz) * Ry(ry) * Rx(rx).
+  // E.g. [90, 0, 15] tilts a Y-axis gear onto +Z then cleanly clocks it 15 deg around +Z!
+  const qx = cz * cy * sx - sz * sy * cx;
+  const qy = cz * sy * cx + sz * cy * sx;
+  const qz = sz * cy * cx - cz * sy * sx;
+  const qw = cz * cy * cx + sz * sy * sx;
+  const len = Math.hypot(qx, qy, qz, qw) || 1;
+  return [qx / len, qy / len, qz / len, qw / len];
+}
+
+export function quatToEulerDeg(q = [0, 0, 0, 1]) {
+  // Exact inverse of `eulerDegToQuat` (R = Rz(rz) * Ry(ry) * Rx(rx))!
+  const R = quatToMat3(quatNorm(q));
+  const sinY = clamp(-R[6], -1, 1); // -R[2][0]
+  const ry = Math.asin(sinY);
+  let rx = 0;
+  let rz = 0;
+  if (Math.abs(sinY) < 0.99999) {
+    rx = Math.atan2(R[7], R[8]); // R[2][1], R[2][2]
+    rz = Math.atan2(R[3], R[0]); // R[1][0], R[0][0]
+  } else {
+    // Gimbal lock (|ry| = 90 deg): absorb remaining roll cleanly into rx with rz = 0
+    rx = Math.atan2(Math.sign(sinY) * R[1], R[4]); // ±R[0][1], R[1][1]
+    rz = 0;
+  }
+  const radToDeg = 180 / Math.PI;
+  return [
+    Number((rx * radToDeg).toFixed(2)),
+    Number((ry * radToDeg).toFixed(2)),
+    Number((rz * radToDeg).toFixed(2))
+  ];
+}
+
+export function quatMul(a, b) {
+  return [
+    a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - a[0] * b[2],
+    a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - a[1] * b[0],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+  ];
+}
+
+export function quatConj(q) {
+  return [-q[0], -q[1], -q[2], q[3]];
+}
+
+export function quatNorm(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  return l > 1e-8 ? [q[0] / l, q[1] / l, q[2] / l, q[3] / l] : [0, 0, 0, 1];
+}
+
+export function quatRotateVec(q, v) {
+  const tx = 2 * (q[1] * v[2] - q[2] * v[1]);
+  const ty = 2 * (q[2] * v[0] - q[0] * v[2]);
+  const tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+  return [
+    v[0] + q[3] * tx + (q[1] * tz - q[2] * ty),
+    v[1] + q[3] * ty + (q[2] * tx - q[0] * tz),
+    v[2] + q[3] * tz + (q[0] * ty - q[1] * tx)
+  ];
+}
+
+function quatToMat3(q) {
+  const [x, y, z, w] = q;
+  const x2 = x + x, y2 = y + y, z2 = z + z;
+  const xx = x * x2, xy = x * y2, xz = x * z2;
+  const yy = y * y2, yz = y * z2, zz = z * z2;
+  const wx = w * x2, wy = w * y2, wz = w * z2;
+  return [
+    1 - (yy + zz), xy - wz, xz + wy,
+    xy + wz, 1 - (xx + zz), yz - wx,
+    xz - wy, yz + wx, 1 - (xx + yy)
+  ];
+}
+
+function mat3ToQuat(m) {
+  // Ensure right-handed orthonormal determinant > 0
+  const det = m[0] * (m[4] * m[8] - m[5] * m[7])
+    - m[1] * (m[3] * m[8] - m[5] * m[6])
+    + m[2] * (m[3] * m[7] - m[4] * m[6]);
+  const s = det < 0 ? -1 : 1;
+  const r00 = m[0], r01 = m[1], r02 = m[2] * s;
+  const r10 = m[3], r11 = m[4], r12 = m[5] * s;
+  const r20 = m[6], r21 = m[7], r22 = m[8] * s;
+  const tr = r00 + r11 + r22;
+  let qx, qy, qz, qw;
+  if (tr > 0) {
+    const S = Math.sqrt(tr + 1.0) * 2;
+    qw = 0.25 * S;
+    qx = (r21 - r12) / S;
+    qy = (r02 - r20) / S;
+    qz = (r10 - r01) / S;
+  } else if (r00 > r11 && r00 > r22) {
+    const S = Math.sqrt(1.0 + r00 - r11 - r22) * 2;
+    qw = (r21 - r12) / S;
+    qx = 0.25 * S;
+    qy = (r01 + r10) / S;
+    qz = (r02 + r20) / S;
+  } else if (r11 > r22) {
+    const S = Math.sqrt(1.0 + r11 - r00 - r22) * 2;
+    qw = (r02 - r20) / S;
+    qx = (r01 + r10) / S;
+    qy = 0.25 * S;
+    qz = (r12 + r21) / S;
+  } else {
+    const S = Math.sqrt(1.0 + r22 - r00 - r11) * 2;
+    qw = (r10 - r01) / S;
+    qx = (r02 + r20) / S;
+    qy = (r12 + r21) / S;
+    qz = 0.25 * S;
+  }
+  return quatNorm([qx, qy, qz, qw]);
+}
+
+function jacobiSymmetric3x3(I) {
+  const A = [I[0], I[1], I[2], I[3], I[4], I[5], I[6], I[7], I[8]];
+  const V = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const pairs = [[0, 1], [0, 2], [1, 2]];
+  for (let sweep = 0; sweep < 8; sweep += 1) {
+    for (const [p, q] of pairs) {
+      const apq = A[p * 3 + q];
+      if (Math.abs(apq) < 1e-12) continue;
+      const app = A[p * 3 + p];
+      const aqq = A[q * 3 + q];
+      const tau = (aqq - app) / (2 * apq);
+      const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+      const c = 1 / Math.sqrt(1 + t * t);
+      const s = t * c;
+      A[p * 3 + p] = app - t * apq;
+      A[q * 3 + q] = aqq + t * apq;
+      A[p * 3 + q] = 0;
+      A[q * 3 + p] = 0;
+      const r = 3 - p - q;
+      const arp = A[r * 3 + p];
+      const arq = A[r * 3 + q];
+      A[r * 3 + p] = c * arp - s * arq;
+      A[p * 3 + r] = A[r * 3 + p];
+      A[r * 3 + q] = s * arp + c * arq;
+      A[q * 3 + r] = A[r * 3 + q];
+      for (let i = 0; i < 3; i += 1) {
+        const vip = V[i * 3 + p];
+        const viq = V[i * 3 + q];
+        V[i * 3 + p] = c * vip - s * viq;
+        V[i * 3 + q] = s * vip + c * viq;
+      }
+    }
+  }
+  return {
+    diag: [Math.max(1e-5, A[0]), Math.max(1e-5, A[4]), Math.max(1e-5, A[8])],
+    quat: mat3ToQuat(V)
+  };
+}
+
+// ---- Exact Primitive Volume & Local Inertia Tensor ----
+
+export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
+  const shape = prim.shape || 'Box';
+  const sx = Math.max(0.015, finiteNum(prim.scale?.[0], 0.12));
+  const sy = Math.max(0.015, finiteNum(prim.scale?.[1], 0.12));
+  const sz = Math.max(0.015, finiteNum(prim.scale?.[2], 0.12));
+  const innerR = clamp(finiteNum(prim.innerRadiusRatio, 0.65), 0.15, 0.92);
+  let vol = 0;
+  let ix = 0, iy = 0, iz = 0;
+
+  if (shape === 'Sphere') {
+    const r = Math.max(0.015, (sx + sy + sz) / 3);
+    vol = (4 / 3) * Math.PI * r * r * r;
+    const m = Math.max(1e-4, vol * rhoSolid);
+    ix = 0.4 * m * r * r;
+    iy = ix;
+    iz = ix;
+    return { vol, mass: m, inertiaLocal: [ix, iy, iz], boundR: r };
+  }
+  if (shape === 'Cylinder' || shape === 'Gear') {
+    const r = 0.5 * (sx + sz);
+    const h = 2 * sy;
+    vol = Math.PI * r * r * h * (shape === 'Gear' ? 0.92 : 1.0);
+    const m = Math.max(1e-4, vol * rhoSolid);
+    iy = 0.5 * m * r * r;
+    ix = (1 / 12) * m * (3 * r * r + h * h);
+    iz = ix;
+    return { vol, mass: m, inertiaLocal: [ix, iy, iz], boundR: Math.hypot(r, sy) };
+  }
+  if (shape === 'Tube') {
+    const rOut = 0.5 * (sx + sz);
+    const rIn = rOut * innerR;
+    const h = 2 * sy;
+    vol = Math.max(1e-6, Math.PI * (rOut * rOut - rIn * rIn) * h);
+    const m = Math.max(1e-4, vol * rhoSolid);
+    iy = 0.5 * m * (rOut * rOut + rIn * rIn);
+    ix = (1 / 12) * m * (3 * (rOut * rOut + rIn * rIn) + h * h);
+    iz = ix;
+    return { vol, mass: m, inertiaLocal: [ix, iy, iz], boundR: Math.hypot(rOut, sy) };
+  }
+  if (shape === 'Torus') {
+    const R = Math.max(0.02, 0.5 * (sx + sz) * 0.72);
+    const rMinor = Math.max(0.012, Math.min(sy, 0.5 * (sx + sz) * 0.28));
+    vol = 2 * Math.PI * Math.PI * R * rMinor * rMinor;
+    const m = Math.max(1e-4, vol * rhoSolid);
+    iy = m * (R * R + 0.75 * rMinor * rMinor);
+    ix = m * (0.5 * R * R + 0.625 * rMinor * rMinor);
+    iz = ix;
+    return { vol, mass: m, inertiaLocal: [ix, iy, iz], boundR: Math.hypot(R + rMinor, rMinor) };
+  }
+  if (shape === 'Cone') {
+    const r = 0.5 * (sx + sz);
+    const h = 2 * sy;
+    vol = (1 / 3) * Math.PI * r * r * h;
+    const m = Math.max(1e-4, vol * rhoSolid);
+    // Exact centroidal moments of a solid right circular cone (COM at h/4 above base => y = -0.5 * sy)
+    iy = 0.3 * m * r * r;
+    ix = 0.15 * m * r * r + 0.0375 * m * h * h;
+    iz = ix;
+    return { vol, mass: m, inertiaLocal: [ix, iy, iz], comLocal: [0, -0.5 * sy, 0], boundR: Math.hypot(r, 1.5 * sy) };
+  }
+  // Box or Blade (solid rectangular cuboid of half-extents sx, sy, sz)
+  vol = 8 * sx * sy * sz;
+  const m = Math.max(1e-4, vol * rhoSolid);
+  ix = (1 / 3) * m * (sy * sy + sz * sz);
+  iy = (1 / 3) * m * (sx * sx + sz * sz);
+  iz = (1 / 3) * m * (sx * sx + sy * sy);
+  return { vol, mass: m, inertiaLocal: [ix, iy, iz], comLocal: [0, 0, 0], boundR: Math.hypot(sx, sy, sz) };
+}
+
+function trimClamp(raw, maxLen, fallback = '') {
+  if (typeof raw !== 'string') return fallback;
+  const s = raw.trim().slice(0, maxLen).trim();
+  return s || fallback;
+}
+
+/**
+ * Strictly sanitize an imported or persisted distilled Eshkol Tier-1 closure object.
+ * Drops unknown/__proto__ keys and rejects malformed validity boxes, non-finite/empty
+ * coefficients, or schema mismatches cleanly by returning `null`.
+ */
+export function sanitizeEshkolClosure(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.schema !== ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA_REF) return null;
+  if (!Array.isArray(raw.validityBox) || raw.validityBox.length < 2) return null;
+  const lo = finiteNumOpt(raw.validityBox[0]);
+  const hi = finiteNumOpt(raw.validityBox[1]);
+  if (lo === null || hi === null || !(hi > lo)) return null;
+  if (!Array.isArray(raw.coefficients) || raw.coefficients.length === 0 || raw.coefficients.length > 64) return null;
+  const coefficients = [];
+  for (let i = 0; i < raw.coefficients.length; i += 1) {
+    const c = finiteNumOpt(raw.coefficients[i]);
+    if (c === null) return null;
+    coefficients.push(c);
+  }
+  const degree = finiteNumOpt(raw.degree);
+  const maxRelError = finiteNumOpt(raw.maxRelError);
+  const maxAbsError = finiteNumOpt(raw.maxAbsError);
+  if (degree === null || maxRelError === null || maxRelError < 0) return null;
+  const axisName = trimClamp(raw.axisName, 48, 'temperatureK');
+  const axisUnit = trimClamp(raw.axisUnit, 16, '');
+  const observable = trimClamp(raw.observable, 48, 'observable');
+  const outputUnit = trimClamp(raw.outputUnit, 16, '');
+  const geometryFingerprint = trimClamp(raw.geometryFingerprint, 128, '');
+  const packedGpuTable = Array.isArray(raw.packedGpuTable) && raw.packedGpuTable.length <= 256
+    ? raw.packedGpuTable.map((v) => finiteNum(v, 0))
+    : [];
+  return Object.freeze({
+    schema: ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA_REF,
+    lawId: trimClamp(raw.lawId, 128, `workshop-distilled:${observable}`),
+    sourceHash: trimClamp(raw.sourceHash, 128, ''),
+    domainHash: trimClamp(raw.domainHash, 128, ''),
+    invalidationKey: trimClamp(raw.invalidationKey, 128, ''),
+    geometryFingerprint,
+    axisName,
+    axisUnit,
+    observable,
+    outputUnit,
+    validityBox: Object.freeze([lo, hi]),
+    degree: Math.max(1, Math.min(32, Math.trunc(degree))),
+    coefficients: Object.freeze(coefficients),
+    packedGpuTable: Object.freeze(packedGpuTable),
+    maxAbsError: maxAbsError === null ? 0 : Math.max(0, maxAbsError),
+    maxRelError: Math.max(0, maxRelError),
+    certifiedWithinTolerance: Boolean(raw.certifiedWithinTolerance && maxRelError <= 0.25),
+    fallbackPolicy: 'strict',
+    scientificValidation: false,
+    distilledAtIso: trimClamp(raw.distilledAtIso, 40, '')
+  });
+}
+
+/**
+ * Normalize one pure-material primitive descriptor.
+ * Strictly drops any forbidden functional `role` or abstract joint property!
+ */
+export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
+  const raw = rawIn && typeof rawIn === 'object' && !Array.isArray(rawIn) ? rawIn : {};
+  const shape = WORKSHOP_SHAPE_LIST.includes(raw.shape) ? raw.shape : 'Box';
+  const cavityRaw = String(raw.cavityFill || 'none').trim().toLowerCase();
+  const cavityFill = Object.prototype.hasOwnProperty.call(CAVITY_FILL_IDS, cavityRaw) ? cavityRaw : 'none';
+  const rawId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64).trim() : '';
+  const id = rawId || `part-${index + 1}`;
+  const rawMat = typeof raw.material === 'string' ? raw.material.trim().slice(0, 24).trim() : '';
+  const material = rawMat || 'Fe';
+  const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 64).trim() : '';
+  const name = rawName || `${material} ${shape} ${index + 1}`;
+  const rawWeld = typeof raw.weldGroupId === 'string' ? raw.weldGroupId.trim().slice(0, 48).trim() : '';
+  const weldGroupId = rawWeld || null;
+  const posArr = Array.isArray(raw.pos) ? raw.pos : [];
+  const rotArr = Array.isArray(raw.rotDeg) ? raw.rotDeg : [];
+  const scArr = Array.isArray(raw.scale) ? raw.scale : [];
+  const mag = Array.isArray(raw.magnetizationT) ? raw.magnetizationT : [0, 0, 0];
+  const iv = Array.isArray(raw.initVel) ? raw.initVel : [0, 0, 0];
+  const iw = Array.isArray(raw.initAngVel) ? raw.initAngVel : [0, 0, 0];
+  return {
+    id,
+    name,
+    shape,
+    material,
+    pos: [
+      clamp(finiteNum(posArr[0], 0), -12, 12),
+      clamp(finiteNum(posArr[1], 0.3), 0.02, 12),
+      clamp(finiteNum(posArr[2], 0), -12, 12)
+    ],
+    rotDeg: [
+      clamp(finiteNum(rotArr[0], 0), -360, 360),
+      clamp(finiteNum(rotArr[1], 0), -360, 360),
+      clamp(finiteNum(rotArr[2], 0), -360, 360)
+    ],
+    scale: [
+      clamp(finiteNum(scArr[0], 0.14), 0.015, 4.0),
+      clamp(finiteNum(scArr[1], 0.14), 0.015, 4.0),
+      clamp(finiteNum(scArr[2], 0.14), 0.015, 4.0)
+    ],
+    innerRadiusRatio: clamp(finiteNum(raw.innerRadiusRatio, 0.68), 0.18, 0.90),
+    teeth: Math.max(6, Math.min(24, Math.round(finiteNum(raw.teeth, 12)))),
+    weldGroupId,
+    isStatic: Boolean(raw.isStatic),
+    tempK: clamp(finiteNum(raw.tempK, 300), 1.8, 180000000),
+    initVel: [
+      clamp(finiteNum(iv[0], 0), -50, 50),
+      clamp(finiteNum(iv[1], 0), -50, 50),
+      clamp(finiteNum(iv[2], 0), -50, 50)
+    ],
+    initAngVel: [
+      clamp(finiteNum(iw[0], 0), -120, 120),
+      clamp(finiteNum(iw[1], 0), -120, 120),
+      clamp(finiteNum(iw[2], 0), -120, 120)
+    ],
+    magnetizationT: [
+      clamp(finiteNum(mag[0], 0), -2.5, 2.5),
+      clamp(finiteNum(mag[1], 0), -2.5, 2.5),
+      clamp(finiteNum(mag[2], 0), -2.5, 2.5)
+    ],
+    coilCurrentA: clamp(finiteNum(raw.coilCurrentA, 0), -5e6, 5e6),
+    cavityFill
+  };
+}
+
+export function normalizeWorkshopAssembly(rawIn = {}) {
+  const raw = rawIn && typeof rawIn === 'object' && !Array.isArray(rawIn) ? rawIn : {};
+  const partsIn = Array.isArray(raw.parts)
+    ? raw.parts.filter((p) => p && typeof p === 'object' && !Array.isArray(p)).slice(0, MAX_WORKSHOP_SUB_PRIMS)
+    : [];
+  const usedIds = new Set();
+  const parts = partsIn.map((p, idx) => {
+    const norm = normalizeWorkshopPrimitive(p, idx);
+    let uid = norm.id;
+    let n = 1;
+    while (usedIds.has(uid)) {
+      uid = `${norm.id.slice(0, 56)}-${n}`;
+      n += 1;
+    }
+    usedIds.add(uid);
+    return { ...norm, id: uid };
+  });
+  const envId = typeof raw.environment === 'string' && Object.prototype.hasOwnProperty.call(WORKSHOP_ENVIRONMENTS, raw.environment)
+    ? raw.environment
+    : 'earth_lab';
+  const rawAsmId = trimClamp(raw.id, 64, '');
+  const rawAsmName = trimClamp(raw.name, 80, '');
+  return {
+    schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
+    id: rawAsmId || 'custom-assembly',
+    name: rawAsmName || 'Untitled Assembly',
+    description: trimClamp(raw.description, 320, ''),
+    environment: envId,
+    parts,
+    eshkolClosure: sanitizeEshkolClosure(raw.eshkolClosure)
+  };
+}
+
+/**
+ * Strip-All-Labels Litmus Test helper:
+ * Strips EVERY cosmetic name, title, description, preset id, and weld-group name from an
+ * assembly, leaving ONLY pure Gate 1-2 materials, 3D geometry, numeric weld equivalence classes,
+ * and physical initial/boundary conditions. Running physics on the stripped vs original assembly
+ * MUST produce bit-identical GPU buffers and trajectories!
+ */
+export function stripAllCosmeticLabels(assembly) {
+  const norm = normalizeWorkshopAssembly(assembly);
+  const groupMap = new Map();
+  let gNext = 0;
+  return {
+    schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
+    id: 'anon',
+    name: 'anon',
+    description: '',
+    environment: norm.environment,
+    eshkolClosure: null,
+    parts: norm.parts.map((p, idx) => {
+      let gId = null;
+      if (p.weldGroupId) {
+        if (!groupMap.has(p.weldGroupId)) {
+          groupMap.set(p.weldGroupId, `g${gNext}`);
+          gNext += 1;
+        }
+        gId = groupMap.get(p.weldGroupId);
+      }
+      return {
+        ...p,
+        id: `p${idx}`,
+        name: `p${idx}`,
+        weldGroupId: gId
+      };
+    })
+  };
+}
+
+/**
+ * Compile a pure-material Workshop Assembly into GPU-ready rigid bodies (`WorkshopBody[]`),
+ * sub-primitive geometries (`WorkshopSubPrim[]`), Gate 1-2 material LUT, and dynamic
+ * ActiveGrid3D domain + active law flags!
+ */
+export function compileWorkshopAssembly(assemblyIn, {
+  gridDims = [24, 18, 24],
+  domainPaddingM = 0.55
+} = {}) {
+  const assembly = normalizeWorkshopAssembly(assemblyIn);
+  const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
+  const matKeys = assembly.parts.map((p) => p.material);
+  const materialBank = buildWorkshopMaterialGpuBank(matKeys);
+
+  // Group welded parts into single coherent rigid bodies (unwelded parts -> standalone rigid bodies)
+  const groups = [];
+  const weldBuckets = new Map();
+  for (let i = 0; i < assembly.parts.length; i += 1) {
+    const p = assembly.parts[i];
+    if (p.weldGroupId) {
+      let g = weldBuckets.get(p.weldGroupId);
+      if (!g) {
+        g = { key: p.weldGroupId, partIndices: [] };
+        weldBuckets.set(p.weldGroupId, g);
+        groups.push(g);
+      }
+      g.partIndices.push(i);
+    } else {
+      groups.push({ key: p.id, partIndices: [i] });
+    }
+  }
+
+  const bodies = [];
+  const subPrims = [];
+  let minX = Infinity, minY = 0, minZ = Infinity;
+  let maxX = -Infinity, maxY = 1.6, maxZ = -Infinity;
+
+  let hasFissile = false;
+  let hasEmActive = false;
+  let hasFluidActive = false;
+  let hasPlasmaActive = false;
+  let hasFuelAir = false;
+  let hasH2o = false;
+  let minCondTempK = Infinity;
+  let maxCondTempK = -Infinity;
+
+  for (let bIdx = 0; bIdx < groups.length; bIdx += 1) {
+    const grp = groups[bIdx];
+    const members = grp.partIndices.map((idx) => {
+      const part = assembly.parts[idx];
+      const matIdx = materialBank.keyToIndex.get(part.material) ?? 0;
+      const mat = materialBank.materials[matIdx];
+      const geom = computePrimitiveVolumeAndInertia(part, mat.rhoSolid);
+      const qWorld = eulerDegToQuat(part.rotDeg);
+      return { partIndex: idx, part, matIdx, mat, geom, qWorld };
+    });
+
+    const isStatic = members.some((m) => m.part.isStatic);
+    let totalMass = 0;
+    let cx = 0, cy = 0, cz = 0;
+    let avgTemp = 0;
+    let vx = 0, vy = 0, vz = 0;
+    let wx = 0, wy = 0, wz = 0;
+    for (const m of members) {
+      const comOff = m.geom.comLocal ? quatRotateVec(m.qWorld, m.geom.comLocal) : [0, 0, 0];
+      m.posCm = [m.part.pos[0] + comOff[0], m.part.pos[1] + comOff[1], m.part.pos[2] + comOff[2]];
+      totalMass += m.geom.mass;
+      cx += m.geom.mass * m.posCm[0];
+      cy += m.geom.mass * m.posCm[1];
+      cz += m.geom.mass * m.posCm[2];
+      avgTemp += m.geom.mass * m.part.tempK;
+      vx += m.geom.mass * m.part.initVel[0];
+      vy += m.geom.mass * m.part.initVel[1];
+      vz += m.geom.mass * m.part.initVel[2];
+      wx += m.geom.mass * m.part.initAngVel[0];
+      wy += m.geom.mass * m.part.initAngVel[1];
+      wz += m.geom.mass * m.part.initAngVel[2];
+      // Activate physics laws strictly from active physical sources (dormant=0 passes on pure-mechanical Fe!)
+      const magLen = Math.hypot(m.part.magnetizationT[0], m.part.magnetizationT[1], m.part.magnetizationT[2]);
+      if (m.mat.nuclear.macroSigF2 > 1e-4 || m.mat.nuclear.macroSigF1 > 1e-4) hasFissile = true;
+      if (m.mat.isElectrolyte || (m.mat.mSatT > 0.05 && magLen > 1e-4) || Math.abs(m.part.coilCurrentA) > 1.0) hasEmActive = true;
+      if (!m.mat.isElectrolyte && m.mat.sigmaSPerM > 10.0) {
+        if (m.part.tempK < minCondTempK) minCondTempK = m.part.tempK;
+        if (m.part.tempK > maxCondTempK) maxCondTempK = m.part.tempK;
+      }
+      if (m.part.cavityFill === 'h2o') { hasFluidActive = true; hasH2o = true; }
+      if (m.part.cavityFill === 'fuel_air') { hasFluidActive = true; hasFuelAir = true; }
+      if (m.part.cavityFill === 'dt_plasma') { hasEmActive = true; hasPlasmaActive = true; }
+    }
+    const invM = 1 / Math.max(1e-6, totalMass);
+    cx *= invM; cy *= invM; cz *= invM;
+    avgTemp *= invM;
+    vx *= invM; vy *= invM; vz *= invM;
+    wx *= invM; wy *= invM; wz *= invM;
+
+    // Exact 3x3 Steiner parallel-axis inertia tensor in world frame (using true Cone COM & Blade -0.45 rad Y twist!)
+    const BLADE_TWIST_QUAT = [0, Math.sin(-0.225), 0, Math.cos(-0.225)];
+    const Iworld = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (const m of members) {
+      const qInert = m.part.shape === 'Blade' ? quatNorm(quatMul(m.qWorld, BLADE_TWIST_QUAT)) : m.qWorld;
+      m.qInertia = qInert;
+      const R = quatToMat3(qInert);
+      const [ilx, ily, ilz] = m.geom.inertiaLocal;
+      // R * diag(il) * R^T
+      for (let r = 0; r < 3; r += 1) {
+        for (let c = 0; c < 3; c += 1) {
+          Iworld[r * 3 + c] +=
+            R[r * 3 + 0] * ilx * R[c * 3 + 0]
+            + R[r * 3 + 1] * ily * R[c * 3 + 1]
+            + R[r * 3 + 2] * ilz * R[c * 3 + 2];
+        }
+      }
+      const dx = m.posCm[0] - cx;
+      const dy = m.posCm[1] - cy;
+      const dz = m.posCm[2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      Iworld[0] += m.geom.mass * (d2 - dx * dx);
+      Iworld[1] += m.geom.mass * (-dx * dy);
+      Iworld[2] += m.geom.mass * (-dx * dz);
+      Iworld[3] += m.geom.mass * (-dy * dx);
+      Iworld[4] += m.geom.mass * (d2 - dy * dy);
+      Iworld[5] += m.geom.mass * (-dy * dz);
+      Iworld[6] += m.geom.mass * (-dz * dx);
+      Iworld[7] += m.geom.mass * (-dz * dy);
+      Iworld[8] += m.geom.mass * (d2 - dz * dz);
+    }
+
+    const { diag: inertiaPrin, quat: bodyQuat } = members.length === 1
+      ? { diag: members[0].geom.inertiaLocal, quat: members[0].qInertia }
+      : jacobiSymmetric3x3(Iworld);
+    const invBodyQuat = quatConj(bodyQuat);
+
+    const subOff = subPrims.length;
+    let boundR = 0.05;
+    for (const m of members) {
+      const dpWorld = [m.part.pos[0] - cx, m.part.pos[1] - cy, m.part.pos[2] - cz];
+      const localPos = quatRotateVec(invBodyQuat, dpWorld);
+      const localQuat = quatNorm(quatMul(invBodyQuat, m.qWorld));
+      const rSub = Math.hypot(localPos[0], localPos[1], localPos[2]) + m.geom.boundR;
+      if (rSub > boundR) boundR = rSub;
+
+      minX = Math.min(minX, m.part.pos[0] - m.geom.boundR);
+      maxX = Math.max(maxX, m.part.pos[0] + m.geom.boundR);
+      maxY = Math.max(maxY, m.part.pos[1] + m.geom.boundR);
+      minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
+      maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
+
+      // Remanent magnetization physically capped by Gate 1 material mSatT (0 for non-ferromagnets!)
+      const rawM = m.part.magnetizationT;
+      const rawMLen = Math.hypot(rawM[0], rawM[1], rawM[2]);
+      const magScale = m.mat.mSatT > 1e-4 && rawMLen > 1e-6
+        ? Math.min(rawMLen, m.mat.mSatT) / rawMLen
+        : 0.0;
+      const magWorld = [rawM[0] * magScale, rawM[1] * magScale, rawM[2] * magScale];
+      const magLocal = quatRotateVec(quatConj(m.qWorld), magWorld);
+
+      subPrims.push({
+        partIndex: m.partIndex,
+        partId: m.part.id,
+        bodyIdx: bIdx,
+        shapeId: WORKSHOP_SHAPE_IDS[m.part.shape] ?? 0,
+        matIdx: m.matIdx,
+        localPos,
+        localQuat,
+        scale: [...m.part.scale],
+        innerRadiusRatio: m.part.innerRadiusRatio,
+        teeth: m.part.teeth,
+        cavityFillId: CAVITY_FILL_IDS[m.part.cavityFill] ?? 0,
+        magLocal,
+        coilCurrentA: m.part.coilCurrentA,
+        tempK: m.part.tempK
+      });
+    }
+
+    // World angular momentum L = R * (I_prin * (R^T * w))
+    const wLocal = quatRotateVec(invBodyQuat, [wx, wy, wz]);
+    const lLocal = [inertiaPrin[0] * wLocal[0], inertiaPrin[1] * wLocal[1], inertiaPrin[2] * wLocal[2]];
+    const lWorld = quatRotateVec(bodyQuat, lLocal);
+
+    bodies.push({
+      bodyIdx: bIdx,
+      key: grp.key,
+      isStatic,
+      pos: [cx, cy, cz],
+      quat: bodyQuat,
+      mass: isStatic ? 0 : totalMass,
+      initMass: totalMass,
+      linMom: isStatic ? [0, 0, 0] : [totalMass * vx, totalMass * vy, totalMass * vz],
+      angMom: isStatic ? [0, 0, 0] : lWorld,
+      inertiaPrin: [Math.max(1e-5, inertiaPrin[0]), Math.max(1e-5, inertiaPrin[1]), Math.max(1e-5, inertiaPrin[2])],
+      boundR,
+      subOff,
+      subCnt: members.length,
+      primaryMatIdx: members[0].matIdx,
+      avgTempK: avgTemp
+    });
+  }
+
+  // Pack GPU Float32Arrays
+  const bodyCount = bodies.length;
+  const subCount = subPrims.length;
+  const bodiesPacked = new Float32Array(Math.max(1, bodyCount) * WORKSHOP_BODY_FLOATS);
+  for (let i = 0; i < bodyCount; i += 1) {
+    const b = bodies[i];
+    const o = i * WORKSHOP_BODY_FLOATS;
+    // [0] pos_m: xyz = COM, w = mass (0 = static)
+    bodiesPacked[o + 0] = b.pos[0];
+    bodiesPacked[o + 1] = b.pos[1];
+    bodiesPacked[o + 2] = b.pos[2];
+    bodiesPacked[o + 3] = b.mass;
+    // [1] quat: principal -> world
+    bodiesPacked[o + 4] = b.quat[0];
+    bodiesPacked[o + 5] = b.quat[1];
+    bodiesPacked[o + 6] = b.quat[2];
+    bodiesPacked[o + 7] = b.quat[3];
+    // [2] lin_mom_drag: xyz = P, w = linear damping
+    bodiesPacked[o + 8] = b.linMom[0];
+    bodiesPacked[o + 9] = b.linMom[1];
+    bodiesPacked[o + 10] = b.linMom[2];
+    bodiesPacked[o + 11] = 0.015;
+    // [3] ang_mom_drag: xyz = L, w = angular damping
+    bodiesPacked[o + 12] = b.angMom[0];
+    bodiesPacked[o + 13] = b.angMom[1];
+    bodiesPacked[o + 14] = b.angMom[2];
+    bodiesPacked[o + 15] = 0.012;
+    // [4] inertia_r: xyz = I_prin, w = boundR
+    bodiesPacked[o + 16] = b.inertiaPrin[0];
+    bodiesPacked[o + 17] = b.inertiaPrin[1];
+    bodiesPacked[o + 18] = b.inertiaPrin[2];
+    bodiesPacked[o + 19] = b.boundR;
+    // [5] info: x = subOff, y = subCnt, z = primaryMatIdx, w = flags (bit0=static)
+    bodiesPacked[o + 20] = b.subOff;
+    bodiesPacked[o + 21] = b.subCnt;
+    bodiesPacked[o + 22] = b.primaryMatIdx;
+    bodiesPacked[o + 23] = b.isStatic ? 1.0 : 0.0;
+    // [6] thermo: x = avgTempK, y = intactFrac, z = initMass, w = meltFrac
+    bodiesPacked[o + 24] = b.avgTempK;
+    bodiesPacked[o + 25] = 1.0;
+    bodiesPacked[o + 26] = b.initMass;
+    bodiesPacked[o + 27] = 0.0;
+    // [7] diag: x = emTorqueMag, y = fsiForceMag, z = powerW, w = contactCount
+    bodiesPacked[o + 28] = 0.0;
+    bodiesPacked[o + 29] = 0.0;
+    bodiesPacked[o + 30] = 0.0;
+    bodiesPacked[o + 31] = 0.0;
+  }
+
+  const subsPacked = new Float32Array(Math.max(1, subCount) * WORKSHOP_SUB_FLOATS);
+  for (let i = 0; i < subCount; i += 1) {
+    const s = subPrims[i];
+    const o = i * WORKSHOP_SUB_FLOATS;
+    // [0] lpos_shape: xyz = localPos, w = shapeId
+    subsPacked[o + 0] = s.localPos[0];
+    subsPacked[o + 1] = s.localPos[1];
+    subsPacked[o + 2] = s.localPos[2];
+    subsPacked[o + 3] = s.shapeId;
+    // [1] lquat: local -> body principal
+    subsPacked[o + 4] = s.localQuat[0];
+    subsPacked[o + 5] = s.localQuat[1];
+    subsPacked[o + 6] = s.localQuat[2];
+    subsPacked[o + 7] = s.localQuat[3];
+    // [2] scale_inner: xyz = half-extents, w = innerRadiusRatio
+    subsPacked[o + 8] = s.scale[0];
+    subsPacked[o + 9] = s.scale[1];
+    subsPacked[o + 10] = s.scale[2];
+    subsPacked[o + 11] = s.innerRadiusRatio;
+    // [3] meta: x = bodyIdx, y = matIdx, z = teeth, w = cavityFillId
+    subsPacked[o + 12] = s.bodyIdx;
+    subsPacked[o + 13] = s.matIdx;
+    subsPacked[o + 14] = s.teeth;
+    subsPacked[o + 15] = s.cavityFillId;
+    // [4] mag_curr: xyz = remanent magnetization local (T), w = coilCurrentA
+    subsPacked[o + 16] = s.magLocal[0];
+    subsPacked[o + 17] = s.magLocal[1];
+    subsPacked[o + 18] = s.magLocal[2];
+    subsPacked[o + 19] = s.coilCurrentA;
+    // [5] state: x = tempK, y = initBodyAvgTempK (baseline for live per-sub dT tracking!), z = meltFrac, w = liveJMag
+    subsPacked[o + 20] = s.tempK;
+    subsPacked[o + 21] = bodies[s.bodyIdx]?.avgTempK ?? s.tempK;
+    subsPacked[o + 22] = 0.0;
+    subsPacked[o + 23] = 0.0;
+  }
+
+  // Dynamic translation-invariant ActiveGrid3D domain covering the assembly cleanly!
+  if (!Number.isFinite(minX)) {
+    minX = -1.2; maxX = 1.2; minZ = -1.2; maxZ = 1.2; maxY = 1.8;
+  }
+  const spanX = Math.max(2.2, (maxX - minX) + 2 * domainPaddingM);
+  const spanY = Math.max(1.8, maxY + domainPaddingM);
+  const spanZ = Math.max(2.2, (maxZ - minZ) + 2 * domainPaddingM);
+  const midX = 0.5 * (minX + maxX);
+  const midZ = 0.5 * (minZ + maxZ);
+  // Extra +X runway when assembly is an unanchored vehicle/mechanism
+  const domainMinM = [midX - 0.5 * spanX - 0.25, 0.0, midZ - 0.5 * spanZ];
+  const domainMaxM = [midX + 0.5 * spanX + 0.75, spanY, midZ + 0.5 * spanZ];
+
+  const eosMode = hasH2o ? 0 : (hasFuelAir ? 1 : 0);
+
+  if (Number.isFinite(minCondTempK) && Number.isFinite(maxCondTempK) && (maxCondTempK - minCondTempK) > 10.0) {
+    hasEmActive = true; // Active bimetallic Seebeck thermoelectric gradient (E_sb = -S * grad T)
+  }
+
+  return {
+    schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
+    assembly,
+    environment: env,
+    materialBank,
+    bodies,
+    subPrims,
+    bodyCount,
+    subCount,
+    bodiesPacked,
+    subsPacked,
+    gridDims: [...gridDims],
+    domainMinM,
+    domainMaxM,
+    eosMode,
+    activePhysics: Object.freeze({
+      mechanics: bodyCount > 0,
+      em: hasEmActive,
+      neutronics: hasFissile,
+      fluid: hasFluidActive || hasFissile,
+      plasma: hasPlasmaActive,
+      fuelAir: hasFuelAir,
+      h2o: hasH2o
+    })
+  };
+}
+
+// ============================================================================
+// 8 Pure Material-Geometry Emergent Example Machine Presets
+// ZERO role tags! ZERO abstract joints! Every mechanism works strictly from
+// Gate 1-2 material properties + 3D geometry + real ULG GPU PDEs.
+// ============================================================================
+
+export function buildWorkshopPresets() {
+  // 1. Emergent Gear & Journal Bearing Bench (pure mechanical PPF showcase)
+  // Straddle-mounted twin Tube bearings flanking each centered Gear (zero cantilever tilt!)
+  const gearBearingBench = {
+    id: 'gear-bearing-bench',
+    name: '1. Emergent Bearing & Gear Bench',
+    description: 'Zero abstract joints: Cu cylinder shafts spin smoothly inside bolted straddle-mounted Fe Tube journal bearings with tooth-on-tooth meshing Fe/Cu gears.',
+    environment: 'earth_lab',
+    parts: [
+      // Bolted Fe base (top y=0.08 -> 5 cm clear below r=0.35 gears at y_bot=0.13!) + flush stanchions & twin Tube journal bearings
+      { id: 'base', name: 'Fe Base Plate', shape: 'Box', material: 'Fe', pos: [0, 0.04, 0], scale: [0.88, 0.04, 0.45], weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-lf', name: 'Left Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-lr', name: 'Left Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-rf', name: 'Right Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-rr', name: 'Right Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'post-lf', name: 'Left Front Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.21, 0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-lr', name: 'Left Rear Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.21, -0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-rf', name: 'Right Front Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.21, 0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-rr', name: 'Right Rear Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.21, -0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
+      // Left spinning shaft + centered meshing drive gear (zero cantilever overhang!)
+      { id: 'shaft-l', name: 'Left Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.078, 0.28, 0.078], weldGroupId: 'rotor-l', initAngVel: [0, 0, 8.0] },
+      { id: 'gear-l', name: 'Drive Gear (12T)', shape: 'Gear', material: 'Fe', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.35, 0.055, 0.35], teeth: 12, weldGroupId: 'rotor-l', initAngVel: [0, 0, 8.0] },
+      // Right driven shaft + centered meshing gear (zero initial spin -> counter-rotated solely by Gear tooth PPF contact!)
+      { id: 'shaft-r', name: 'Right Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.078, 0.28, 0.078], weldGroupId: 'rotor-r' },
+      { id: 'gear-r', name: 'Driven Gear (12T)', shape: 'Gear', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 15], scale: [0.35, 0.055, 0.35], teeth: 12, weldGroupId: 'rotor-r' }
+    ]
+  };
+
+  // 2. First-Principles Electric Motor Cart (Li|LiF|CoO2 galvanic stack -> touching Cu conductors -> Faraday Cu rotor in Nd magnet -> spinning axle in Al2O3 insulating Tube bearings!)
+  const electricMotorCart = {
+    id: 'electric-motor-cart',
+    name: '2. Electric Motor Cart (Li-Ion + Faraday Rotor)',
+    description: '100% emergent: Li|LiF|CoO₂ galvanic stack creates real Mulliken voltage on an insulating Al₂O₃ chassis; touching Cu bus bars & C brushes conduct 3D current J radially through a Cu Faraday disk between permanent Nd stator magnets; J×B Lorentz torque spins the rear axle inside Tube bearings and drives the cart across the floor.',
+    environment: 'high_grip',
+    parts: [
+      // Insulating Al2O3 ceramic chassis deck & twin side rails (zero overlap with rotor-disk or wheels!) + 4 Tube journal bearings
+      { id: 'chassis', name: 'Al₂O₃ Ceramic Chassis', shape: 'Box', material: 'Al2O3', pos: [0.22, 0.56, 0], scale: [0.46, 0.035, 0.30], weldGroupId: 'cart-frame' },
+      { id: 'rail-l', name: 'Al₂O₃ Left Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.56, 0.24], scale: [0.58, 0.035, 0.045], weldGroupId: 'cart-frame' },
+      { id: 'rail-r', name: 'Al₂O₃ Right Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.56, -0.24], scale: [0.58, 0.035, 0.045], weldGroupId: 'cart-frame' },
+      { id: 'bear-rl', name: 'Rear-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-rr', name: 'Rear-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-fl', name: 'Front-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-fr', name: 'Front-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      // Onboard Li | LiF | CoO2 electrochemical galvanic battery stack sitting cleanly on the Al2O3 deck (isolated in z=[-0.16, +0.04])!
+      { id: 'bat-anode', name: 'Li Anode Block', shape: 'Box', material: 'Li', pos: [0.00, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
+      { id: 'bat-elec', name: 'LiF Electrolyte Layer', shape: 'Box', material: 'LiF', pos: [0.24, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
+      { id: 'bat-cath', name: 'CoO₂ Cathode Block', shape: 'Box', material: 'CoO2', pos: [0.48, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
+      // Physical touching Cu bus bars & sliding C graphite brushes with zero initial PPF overlap (> ghat = 12 mm) and full EM voxel contact!
+      { id: 'bus-neg', name: 'Cu Bus Bar (-)', shape: 'Box', material: 'Cu', pos: [-0.26, 0.72, -0.04], scale: [0.22, 0.08, 0.08], weldGroupId: 'cart-frame' },
+      { id: 'brush-rim', name: 'Graphite Rim Brush', shape: 'Box', material: 'C', pos: [-0.46, 0.60, 0.00], scale: [0.10, 0.082, 0.06], weldGroupId: 'cart-frame' },
+      { id: 'bus-pos-stub', name: 'Cu Cathode Tap (+)', shape: 'Box', material: 'Cu', pos: [0.56, 0.72, 0.16], scale: [0.09, 0.08, 0.24], weldGroupId: 'cart-frame' },
+      { id: 'bus-pos', name: 'Cu Return Rail (+)', shape: 'Box', material: 'Cu', pos: [0.05, 0.72, 0.34], scale: [0.56, 0.08, 0.06], weldGroupId: 'cart-frame' },
+      { id: 'brush-hub', name: 'Graphite Shaft Brush', shape: 'Box', material: 'C', pos: [-0.46, 0.54, 0.34], scale: [0.10, 0.184, 0.05], weldGroupId: 'cart-frame' },
+      // Permanent Nd2Fe14B rare-earth stator pole shoes flanking the upper current-carrying quadrant of the Cu Faraday disk
+      { id: 'mag-n', name: 'Nd₂Fe₁₄B Stator Magnet (+Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, 0.13], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
+      { id: 'mag-s', name: 'Nd₂Fe₁₄B Stator Magnet (-Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, -0.13], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
+      // Rear drive axle + Cu Faraday rotor disk + left/right wheels (spins freely inside bear-rl / bear-rr with clean 12.2 mm clearance!)
+      { id: 'axle-rear', name: 'Rear Cu Drive Axle', shape: 'Cylinder', material: 'Cu', pos: [-0.46, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.056, 0.50, 0.056], weldGroupId: 'rear-wheels' },
+      { id: 'rotor-disk', name: 'Cu Faraday Rotor Disk', shape: 'Cylinder', material: 'Cu', pos: [-0.46, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.22, 0.042, 0.22], weldGroupId: 'rear-wheels' },
+      { id: 'wheel-rl', name: 'Rear Left Wheel', shape: 'Cylinder', material: 'Fe', pos: [-0.46, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'rear-wheels' },
+      { id: 'wheel-rr', name: 'Rear Right Wheel', shape: 'Cylinder', material: 'Fe', pos: [-0.46, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'rear-wheels' },
+      // Front passive axle + left/right wheels (spins freely inside bear-fl / bear-fr!)
+      { id: 'axle-front', name: 'Front Fe Axle', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.056, 0.50, 0.056], weldGroupId: 'front-wheels' },
+      { id: 'wheel-fl', name: 'Front Left Wheel', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'front-wheels' },
+      { id: 'wheel-fr', name: 'Front Right Wheel', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'front-wheels' }
+    ]
+  };
+
+  // 3. Boiling-Water Fission Reactor + Steam Turbine-Generator
+  const fissionReactor = {
+    id: 'fission-reactor-turbine',
+    name: '3. Nuclear Fission Reactor & Steam Turbine',
+    description: 'UO₂ fuel rods + C graphite moderator inside a water-filled 316LN pressure vessel go critical via GPU 2-group neutronics; drag the physical B₄C control rod down to SCRAM! Fission heat boils H₂O (Eshkol IAPWS-97 FVM) and steam drives a bladed Fe turbine + Cu/Nd generator.',
+    environment: 'earth_lab',
+    parts: [
+      // 316LN steel vessel base + hollow barrel filled with H2O + bolted top pressure lid + open steam nozzle
+      { id: 'rx-base', name: '316LN Reactor Base', shape: 'Cylinder', material: '316LN', pos: [-0.45, 0.08, 0], scale: [0.58, 0.08, 0.58], weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-wall', name: '316LN Pressure Vessel', shape: 'Tube', material: '316LN', pos: [-0.45, 0.62, 0], scale: [0.56, 0.48, 0.56], innerRadiusRatio: 0.80, cavityFill: 'h2o', tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-lid', name: '316LN Vessel Head Lid', shape: 'Tube', material: '316LN', pos: [-0.45, 1.13, 0], scale: [0.58, 0.04, 0.58], innerRadiusRatio: 0.26, tempK: 540, weldGroupId: 'reactor-vessel', isStatic: true },
+      // Symmetric hexagonal UO2 fuel + C graphite moderator ring around the central B4C control-rod channel (-0.45, 0)
+      // (3.5+ cm radial clearance between B4C rod r=0.095, UO2 bundles r=0.115 at R=0.245, C moderators r=0.095 at R=0.305, and vessel bore r_in=0.448!)
+      { id: 'mod-1', name: 'C Graphite Moderator 1', shape: 'Cylinder', material: 'C', pos: [-0.45, 0.56, 0.305], scale: [0.095, 0.36, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'mod-2', name: 'C Graphite Moderator 2', shape: 'Cylinder', material: 'C', pos: [-0.714, 0.56, -0.153], scale: [0.095, 0.36, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'mod-3', name: 'C Graphite Moderator 3', shape: 'Cylinder', material: 'C', pos: [-0.186, 0.56, -0.153], scale: [0.095, 0.36, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'fuel-1', name: 'UO₂ Fuel Bundle A', shape: 'Cylinder', material: 'UO2', pos: [-0.238, 0.56, 0.123], scale: [0.115, 0.36, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'fuel-2', name: 'UO₂ Fuel Bundle B', shape: 'Cylinder', material: 'UO2', pos: [-0.662, 0.56, 0.123], scale: [0.115, 0.36, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'fuel-3', name: 'UO₂ Fuel Bundle C', shape: 'Cylinder', material: 'UO2', pos: [-0.45, 0.56, -0.245], scale: [0.115, 0.36, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
+      // Movable physical B4C control rod cluster centered concentrically inside rx-lid bore (r_in=0.151 > rod-guide 0.135 > b4c 0.095)!
+      { id: 'rod-guide', name: '316LN Rod Guide Tube', shape: 'Tube', material: '316LN', pos: [-0.45, 1.30, 0], scale: [0.135, 0.20, 0.135], innerRadiusRatio: 0.74, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'b4c-rod', name: 'B₄C Control Rod Cluster', shape: 'Cylinder', material: 'B4C', pos: [-0.45, 1.50, 0], scale: [0.095, 0.34, 0.095], tempK: 340, isStatic: true },
+      // Steam duct nozzle piercing rx-wall (x=-0.08..+0.40: 4.3 cm clear of fuel-1 AND 2 cm clear of blade-4!)
+      { id: 'steam-duct', name: '316LN Steam Duct', shape: 'Tube', material: '316LN', pos: [0.16, 0.94, 0.24], rotDeg: [0, 0, 90], scale: [0.13, 0.24, 0.13], innerRadiusRatio: 0.78, cavityFill: 'h2o', tempK: 580, weldGroupId: 'reactor-vessel', isStatic: true },
+      // Turbine bearing housing + Nd generator stator magnets (cleanly clear of spinning shaft, blades & generator disk!)
+      { id: 'turb-stand', name: 'Fe Turbine Pedestal', shape: 'Box', material: 'Fe', pos: [0.84, 0.37, 0], scale: [0.14, 0.37, 0.11], weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'turb-bear', name: 'Fe Turbine Bearing', shape: 'Tube', material: 'Fe', pos: [0.84, 0.86, 0], rotDeg: [90, 0, 0], scale: [0.12, 0.12, 0.12], innerRadiusRatio: 0.62, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'gen-mag', name: 'Nd₂Fe₁₄B Generator Stator', shape: 'Box', material: 'Nd2Fe14B', pos: [0.84, 0.86, -0.38], scale: [0.22, 0.22, 0.05], magnetizationT: [0, 0, 1.3], weldGroupId: 'reactor-vessel', isStatic: true },
+      // Spinning bladed Ti steam turbine + Cu generator disk on one shaft (spins freely from live FVM steam jet!)
+      { id: 'turb-shaft', name: 'Fe Turbine Shaft', shape: 'Cylinder', material: 'Fe', pos: [0.84, 0.86, 0.02], rotDeg: [90, 0, 0], scale: [0.062, 0.30, 0.062], weldGroupId: 'turbine-rotor' },
+      { id: 'blade-1', name: 'Turbine Blade 1', shape: 'Blade', material: 'Ti', pos: [0.84, 1.12, 0.24], rotDeg: [0, 0, 0], scale: [0.03, 0.16, 0.055], weldGroupId: 'turbine-rotor' },
+      { id: 'blade-2', name: 'Turbine Blade 2', shape: 'Blade', material: 'Ti', pos: [0.84, 0.60, 0.24], rotDeg: [0, 0, 0], scale: [0.03, 0.16, 0.055], weldGroupId: 'turbine-rotor' },
+      { id: 'blade-3', name: 'Turbine Blade 3', shape: 'Blade', material: 'Ti', pos: [1.10, 0.86, 0.24], rotDeg: [0, 0, 90], scale: [0.03, 0.16, 0.055], weldGroupId: 'turbine-rotor' },
+      { id: 'blade-4', name: 'Turbine Blade 4', shape: 'Blade', material: 'Ti', pos: [0.58, 0.86, 0.24], rotDeg: [0, 0, 90], scale: [0.03, 0.16, 0.055], weldGroupId: 'turbine-rotor' },
+      { id: 'gen-disk', name: 'Cu Generator Disk', shape: 'Cylinder', material: 'Cu', pos: [0.84, 0.86, -0.22], rotDeg: [90, 0, 0], scale: [0.24, 0.035, 0.24], weldGroupId: 'turbine-rotor' }
+    ]
+  };
+
+  // 4. Magnetic Confinement Fusion Tokamak (Cryo Nb3Sn TF coils -> 3D B-field -> confines D-T plasma -> Eshkol Bosch-Hale fusion!)
+  const tokamakParts = [
+    { id: 'cryo-base', name: '316LN Cryostat Base', shape: 'Cylinder', material: '316LN', pos: [0, 0.07, 0], scale: [1.15, 0.07, 1.15], weldGroupId: 'tokamak-body', isStatic: true },
+    { id: 'solenoid', name: 'Nb₃Sn Central Solenoid', shape: 'Cylinder', material: 'Nb3Sn', pos: [0, 0.82, 0], scale: [0.24, 0.68, 0.24], tempK: 4.2, coilCurrentA: 4.5e5, weldGroupId: 'tokamak-body', isStatic: true },
+    { id: 'plasma-vessel', name: 'W/316LN Plasma Torus Chamber', shape: 'Torus', material: 'W', pos: [0, 0.82, 0], scale: [0.95, 0.30, 0.95], innerRadiusRatio: 0.68, tempK: 900, cavityFill: 'dt_plasma', weldGroupId: 'tokamak-body', isStatic: true },
+    { id: 'blanket-outer', name: 'Li Breeding Blanket Ring', shape: 'Tube', material: 'Li', pos: [0, 0.82, 0], scale: [1.14, 0.34, 1.14], innerRadiusRatio: 0.88, tempK: 650, weldGroupId: 'tokamak-body', isStatic: true }
+  ];
+  // 8 symmetric cryogenic Nb3Sn toroidal field coils generating a coherent +phi toroidal 3D B-field!
+  // Under extrinsic XYZ (`Rz * Ry * Rx`) `eulerDegToQuat`, `rotDeg: [90, -degY, 0]` aligns every Torus hole axis strictly with phiHat = (-sin(ang), 0, cos(ang))!
+  for (let k = 0; k < 8; k += 1) {
+    const ang = (k / 8) * Math.PI * 2;
+    const degY = (k / 8) * 360;
+    const rCoil = 0.68;
+    tokamakParts.push({
+      id: `tf-coil-${k + 1}`,
+      name: `Nb₃Sn TF Coil ${k + 1}`,
+      shape: 'Torus',
+      material: 'Nb3Sn',
+      pos: [Math.cos(ang) * rCoil, 0.82, Math.sin(ang) * rCoil],
+      rotDeg: [90, -degY, 0],
+      scale: [0.46, 0.10, 0.46],
+      tempK: 4.2,
+      coilCurrentA: 8.5e5,
+      weldGroupId: 'tokamak-body',
+      isStatic: true
+    });
+  }
+  const fusionTokamak = {
+    id: 'fusion-tokamak',
+    name: '4. Magnetic Fusion Tokamak (Nb₃Sn + D-T)',
+    description: '8 cryogenic Nb₃Sn superconducting Torus coils (4.2 K < Tc) generate a real 3D toroidal B-field via GPU Ampere PDE; live 1/B² Braginskii confinement sustains Eshkol Chebyshev Bosch-Hale D-T fusion inside the W/Li torus. Heat a coil above Tc with the Torch to trigger a real quench!',
+    environment: 'earth_lab',
+    parts: tokamakParts
+  };
+
+  // Helper: build an emergent reciprocating piston + Tube-eyelet con-rod + crankshaft + Tube main bearings!
+  function buildReciprocatingEngineCore({
+    prefix,
+    cylMat = 'Fe',
+    pistonMat = 'Al',
+    cavityFill = 'fuel_air',
+    cylTempK = 380,
+    pistonY = 0.96,
+    crankY = 0.38,
+    crankR = 0.16,
+    flywheelR = 0.30,
+    initOmega = 5.5,
+    crankPinSign = 1,
+    initPistonVy = 0,
+    headInnerRadiusRatio = 0,
+    extraParts = []
+  }) {
+    const crankPinX = crankPinSign * crankR;
+    const crankPinY = crankY;
+    const rodLen = Math.hypot(crankPinX, pistonY - crankPinY);
+    const rodMidX = 0.5 * crankPinX;
+    const rodMidY = 0.5 * (crankPinY + pistonY);
+    const rodTiltDeg = (Math.atan2(crankPinX, pistonY - crankPinY) * 180) / Math.PI;
+    return [
+      // Open-sump engine bed rails + cross-ties (zero flywheel/con-rod interference!) + flush stanchions + twin Tube main bearings
+      { id: `${prefix}-base-l`, name: `${cylMat} Bed Rail L`, shape: 'Box', material: cylMat, pos: [-0.40, 0.06, 0], scale: [0.18, 0.06, 0.32], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-base-r`, name: `${cylMat} Bed Rail R`, shape: 'Box', material: cylMat, pos: [0.40, 0.06, 0], scale: [0.18, 0.06, 0.32], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-tie-f`, name: 'Front Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.055, 0.24], scale: [0.24, 0.055, 0.08], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-tie-r`, name: 'Rear Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.055, -0.24], scale: [0.24, 0.055, 0.08], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-mb-f`, name: 'Front Main Bearing', shape: 'Tube', material: cylMat, pos: [0, crankY, 0.24], rotDeg: [90, 0, 0], scale: [0.13, 0.08, 0.13], innerRadiusRatio: 0.62, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-mb-r`, name: 'Rear Main Bearing', shape: 'Tube', material: cylMat, pos: [0, crankY, -0.24], rotDeg: [90, 0, 0], scale: [0.13, 0.08, 0.13], innerRadiusRatio: 0.62, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-col-f`, name: 'Front Block Post', shape: 'Box', material: cylMat, pos: [0, 0.18, 0.24], scale: [0.10, 0.07, 0.08], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-col-r`, name: 'Rear Block Post', shape: 'Box', material: cylMat, pos: [0, 0.18, -0.24], scale: [0.10, 0.07, 0.08], weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-cyl`, name: `${cylMat} Cylinder Bore`, shape: 'Tube', material: cylMat, pos: [0, 1.04, 0], scale: [0.27, 0.40, 0.27], innerRadiusRatio: 0.74, cavityFill, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      headInnerRadiusRatio > 0
+        ? { id: `${prefix}-head`, name: `${cylMat} Cylinder Head`, shape: 'Tube', material: cylMat, pos: [0, 1.56, 0], scale: [0.30, 0.12, 0.30], innerRadiusRatio: headInnerRadiusRatio, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true }
+        : { id: `${prefix}-head`, name: `${cylMat} Cylinder Head`, shape: 'Cylinder', material: cylMat, pos: [0, 1.56, 0], scale: [0.30, 0.12, 0.30], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      // Crankshaft (main journal + crank web + offset crankpin + heavy Fe flywheel) — spins inside Tube bearings!
+      { id: `${prefix}-cj-f`, name: 'Crankshaft Journal F', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, 0.24], rotDeg: [90, 0, 0], scale: [0.072, 0.14, 0.072], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-cj-r`, name: 'Crankshaft Journal R', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, -0.28], rotDeg: [90, 0, 0], scale: [0.072, 0.17, 0.072], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-web-f`, name: 'Crank Web Front', shape: 'Box', material: 'Fe', pos: [0.5 * crankPinX, crankY, 0.10], scale: [0.55 * crankR + 0.05, 0.065, 0.03], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-web-r`, name: 'Crank Web Rear', shape: 'Box', material: 'Fe', pos: [0.5 * crankPinX, crankY, -0.10], scale: [0.55 * crankR + 0.05, 0.065, 0.03], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-cpin`, name: 'Crankpin', shape: 'Cylinder', material: 'Fe', pos: [crankPinX, crankPinY, 0], rotDeg: [90, 0, 0], scale: [0.050, 0.105, 0.050], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-fly`, name: 'Fe Flywheel', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, -0.42], rotDeg: [90, 0, 0], scale: [flywheelR, 0.055, flywheelR], weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      // Connecting Rod (thick-walled big-end Tube eyelet around crankpin + beam + small-end Tube eyelet around wrist-pin!)
+      { id: `${prefix}-rod-big`, name: 'Con-Rod Big-End Eyelet', shape: 'Tube', material: 'Fe', pos: [crankPinX, crankPinY, 0], rotDeg: [90, 0, 0], scale: [0.115, 0.055, 0.115], innerRadiusRatio: 0.56, weldGroupId: `${prefix}-conrod`, initVel: [0, initPistonVy * 0.65, 0] },
+      { id: `${prefix}-rod-arm`, name: 'Con-Rod Beam', shape: 'Box', material: 'Fe', pos: [rodMidX, rodMidY, 0], rotDeg: [0, 0, rodTiltDeg], scale: [0.036, Math.max(0.06, 0.5 * rodLen - 0.095), 0.040], weldGroupId: `${prefix}-conrod`, initVel: [0, initPistonVy * 0.65, 0] },
+      { id: `${prefix}-rod-sm`, name: 'Con-Rod Small-End Eyelet', shape: 'Tube', material: 'Fe', pos: [0, pistonY, 0], rotDeg: [90, 0, 0], scale: [0.095, 0.050, 0.095], innerRadiusRatio: 0.56, weldGroupId: `${prefix}-conrod`, initVel: [0, initPistonVy * 0.65, 0] },
+      // Sliding Piston (Cylinder crown clear of rod-sm eyelet by 2 cm + wrist pin inside small-end eyelet!)
+      { id: `${prefix}-piston`, name: `${pistonMat} Piston Crown`, shape: 'Cylinder', material: pistonMat, pos: [0, pistonY + 0.19, 0], scale: [0.185, 0.075, 0.185], weldGroupId: `${prefix}-piston`, initVel: [0, initPistonVy, 0] },
+      { id: `${prefix}-wpin`, name: 'Piston Wrist Pin', shape: 'Cylinder', material: 'Fe', pos: [0, pistonY, 0], rotDeg: [90, 0, 0], scale: [0.042, 0.13, 0.042], weldGroupId: `${prefix}-piston`, initVel: [0, initPistonVy, 0] },
+      { id: `${prefix}-skirt-f`, name: 'Piston Boss F', shape: 'Box', material: pistonMat, pos: [0, pistonY + 0.095, 0.11], scale: [0.06, 0.095, 0.028], weldGroupId: `${prefix}-piston`, initVel: [0, initPistonVy, 0] },
+      { id: `${prefix}-skirt-r`, name: 'Piston Boss R', shape: 'Box', material: pistonMat, pos: [0, pistonY + 0.095, -0.11], scale: [0.06, 0.095, 0.028], weldGroupId: `${prefix}-piston`, initVel: [0, initPistonVy, 0] },
+      ...extraParts
+    ];
+  }
+
+  // 5. Reciprocating Steam Engine
+  const steamEngine = {
+    id: 'steam-piston-engine',
+    name: '5. Reciprocating Steam Engine',
+    description: 'Glowing C firebox conducts heat into a sealed Cu/Fe H₂O boiler; Eshkol IAPWS-97 FVM boils high-pressure steam through the open Cu feed pipe to drive the sliding Al piston, physical Tube-eyelet connecting rod, and crankshaft.',
+    environment: 'earth_lab',
+    parts: buildReciprocatingEngineCore({
+      prefix: 'stm',
+      cylMat: 'Fe',
+      pistonMat: 'Al',
+      cavityFill: 'h2o',
+      cylTempK: 520,
+      initOmega: 4.5,
+      extraParts: [
+        // Hot firebox + enclosed Cu water boiler + bore-carved Cu steam feed pipe into cylinder!
+        { id: 'stm-firebox', name: 'Hot Carbon Firebox', shape: 'Box', material: 'C', pos: [-0.78, 0.24, 0], scale: [0.28, 0.18, 0.26], tempK: 1450, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-boiler', name: 'Cu Steam Boiler Vessel', shape: 'Tube', material: 'Cu', pos: [-0.78, 0.82, 0], scale: [0.32, 0.36, 0.32], innerRadiusRatio: 0.78, cavityFill: 'h2o', tempK: 540, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-boiler-lid', name: 'Cu Boiler Pressure Cap', shape: 'Cylinder', material: 'Cu', pos: [-0.78, 1.21, 0], scale: [0.33, 0.04, 0.33], tempK: 530, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-pipe', name: 'Cu Steam Feed Pipe', shape: 'Tube', material: 'Cu', pos: [-0.41, 1.04, 0], rotDeg: [0, 0, 90], scale: [0.12, 0.19, 0.12], innerRadiusRatio: 0.78, cavityFill: 'h2o', tempK: 530, weldGroupId: 'stm-block', isStatic: true }
+      ]
+    })
+  };
+
+  // 6. 2-Stroke Combustion Engine (real Li|LiF|CoO2 ignition stack -> W glow/spark electrode + side exhaust port + fuel-air FVM!)
+  const twoStrokeEngine = {
+    id: 'two-stroke-engine',
+    name: '6. 2-Stroke Combustion Engine',
+    description: 'Al cylinder bore with fuel-air charge, an onboard Li|LiF|CoO₂ galvanic ignition stack wired via Cu bus to a hot W electrode inside a SiO₂ insulator, open Fe exhaust port, and GPU Arrhenius combustion driving piston, con-rod, and crankshaft.',
+    environment: 'earth_lab',
+    parts: buildReciprocatingEngineCore({
+      prefix: 'ic2',
+      cylMat: 'Al',
+      pistonMat: 'Al',
+      cavityFill: 'fuel_air',
+      cylTempK: 520,
+      pistonY: 0.88,
+      initOmega: 6.5,
+      headInnerRadiusRatio: 0.30,
+      extraParts: [
+        // Side-mounted Al2O3 battery pedestal resting flush on ic2-base-l (y=0.121..0.699, 6.5 cm clear of crankpin & con-rod!)
+        { id: 'ic2-ign-pad', name: 'Al₂O₃ Battery Pedestal', shape: 'Box', material: 'Al2O3', pos: [-0.70, 0.41, 0], scale: [0.36, 0.289, 0.14], weldGroupId: 'ic2-block', isStatic: true },
+        // Unshorted Li | LiF | CoO2 galvanic ignition stack atop Al2O3 pedestal (LiF touches ONLY Li, CoO2, Al2O3!)
+        { id: 'ic2-ign-an', name: 'Li Ignition Anode', shape: 'Box', material: 'Li', pos: [-0.46, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-ign-el', name: 'LiF Ignition Electrolyte', shape: 'Box', material: 'LiF', pos: [-0.70, 0.82, 0], scale: [0.119, 0.119, 0.119], weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-ign-ca', name: 'CoO₂ Ignition Cathode', shape: 'Box', material: 'CoO2', pos: [-0.94, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic2-block', isStatic: true },
+        // Closed 3D galvanic ignition circuit: Cu ground lug (Li -> Al cyl) + high-clearance Cu HT riser & lead (y=2.02, ZERO air-gap short to Al head!)
+        { id: 'ic2-ign-gnd', name: 'Cu Ground Return Strap', shape: 'Box', material: 'Cu', pos: [-0.295, 0.82, 0], scale: [0.055, 0.08, 0.08], weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-ign-riser', name: 'Cu HT Ignition Riser', shape: 'Box', material: 'Cu', pos: [-0.94, 1.455, 0], scale: [0.055, 0.515, 0.055], weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-ign-bus', name: 'Cu Ignition Lead', shape: 'Box', material: 'Cu', pos: [-0.52, 2.02, 0], scale: [0.475, 0.05, 0.055], weldGroupId: 'ic2-block', isStatic: true },
+        // Concentric SiO2 ceramic insulator (r_out=0.088 < head bore 0.090, r_in=0.050 > W electrode 0.048) leaving lower chamber bore open!
+        { id: 'ic2-plug-iso', name: 'SiO₂ Spark Insulator', shape: 'Tube', material: 'SiO2', pos: [0, 1.77, 0], scale: [0.088, 0.15, 0.088], innerRadiusRatio: 0.57, weldGroupId: 'ic2-block', isStatic: true },
+        // Grounded W spark return strap bridging Al head inner bore (x=0.090) cleanly to W center electrode tip above TDC (y=1.42 > TDC 1.33 m!)
+        { id: 'ic2-plug-gnd', name: 'W Spark Ground Electrode', shape: 'Box', material: 'W', pos: [0.069, 1.49, 0], scale: [0.021, 0.07, 0.045], tempK: 1650, weldGroupId: 'ic2-block', isStatic: true },
+        // W central spark/glow electrode spanning firing chamber (y_bot=1.42 > TDC 1.33, touching open fuel-air voxels!) up to HT lead (y=2.06)!
+        { id: 'ic2-plug-tip', name: 'W Spark Electrode', shape: 'Cylinder', material: 'W', pos: [0, 1.74, 0], scale: [0.048, 0.32, 0.048], tempK: 1750, weldGroupId: 'ic2-plug', isStatic: true },
+        { id: 'ic2-exhaust', name: 'Fe Side Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.36, 1.02, 0], rotDeg: [0, 0, 90], scale: [0.09, 0.12, 0.09], innerRadiusRatio: 0.72, weldGroupId: 'ic2-block', isStatic: true }
+      ]
+    })
+  };
+
+  // 7. 4-Stroke Timing-Gear Combustion Engine (meshing 2:1 8T/16T timing gears + camshaft bearing + overhead valve ports + W igniter!)
+  const fourStrokeEngine = {
+    id: 'four-stroke-engine',
+    name: '7. 4-Stroke Combustion Engine (2:1 Timing Gears)',
+    description: 'Physical piston-conrod-crankshaft mechanically coupled via tooth-meshing 2:1 (8T→16T) timing Gears to a half-speed Fe camshaft in a Tube bearing, with Ti intake/exhaust valve seats and W spark electrode igniting GPU Arrhenius fuel-air combustion.',
+    environment: 'earth_lab',
+    parts: buildReciprocatingEngineCore({
+      prefix: 'ic4',
+      cylMat: 'Al',
+      pistonMat: 'Al',
+      cavityFill: 'fuel_air',
+      cylTempK: 520,
+      initOmega: 6.0,
+      extraParts: [
+        // Crank timing gear (8T) welded to crankshaft + meshing 2:1 cam gear (16T) at dist = 0.430 m (inside [0.414, 0.460] mesh band!)
+        { id: 'ic4-gear-crank', name: 'Crank Timing Gear (8T)', shape: 'Gear', material: 'Fe', pos: [0, 0.38, 0.40], rotDeg: [90, 0, 0], scale: [0.16, 0.045, 0.16], teeth: 8, weldGroupId: 'ic4-crank', initAngVel: [0, 0, 6.0] },
+        { id: 'ic4-cam-bear', name: 'Camshaft Tube Bearing', shape: 'Tube', material: 'Al', pos: [0.41, 0.51, 0.24], rotDeg: [90, 0, 0], scale: [0.10, 0.08, 0.10], innerRadiusRatio: 0.62, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-cam-shaft', name: 'Fe Camshaft', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.24], rotDeg: [90, 0, 0], scale: [0.055, 0.20, 0.055], weldGroupId: 'ic4-cam', initAngVel: [0, 0, -3.0] },
+        { id: 'ic4-gear-cam', name: 'Cam Timing Gear (16T)', shape: 'Gear', material: 'Cu', pos: [0.41, 0.51, 0.40], rotDeg: [90, 0, 11.25], scale: [0.30, 0.045, 0.30], teeth: 16, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -3.0] },
+        { id: 'ic4-valve-in', name: 'Ti Intake Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [-0.09, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.06, 0.09, 0.06], weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-valve-ex', name: 'Ti Exhaust Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [0.09, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.06, 0.09, 0.06], weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-spark', name: 'W Spark Electrode', shape: 'Cylinder', material: 'W', pos: [0, 1.44, 0], scale: [0.06, 0.025, 0.06], tempK: 1750, weldGroupId: 'ic4-block', isStatic: true }
+      ]
+    })
+  };
+
+  // 8. Diesel Compression-Ignition Engine (cool 395 K initial charge, ZERO spark plug, high-compression adiabatic auto-ignition!)
+  const dieselEngine = {
+    id: 'diesel-engine',
+    name: '8. Diesel Compression-Ignition Engine',
+    description: 'Zero spark plug! Warm 395 K fuel-air charge inside a high-compression Fe cylinder is compressed adiabatically by an upward-stroking heavy Fe piston & flywheel until GPU FVM compression heating crosses Arrhenius auto-ignition (~490 K).',
+    environment: 'earth_lab',
+    parts: buildReciprocatingEngineCore({
+      prefix: 'dsl',
+      cylMat: 'Fe',
+      pistonMat: 'Fe',
+      cavityFill: 'fuel_air',
+      cylTempK: 395,
+      pistonY: 0.90,
+      crankR: 0.18,
+      flywheelR: 0.34,
+      initOmega: 23.0,
+      crankPinSign: 1,
+      initPistonVy: 4.14,
+      extraParts: [
+        // Heavy cast-iron flywheel counterweight ring (r=0.34 m clears floor by 4 cm & rear bearing by 4.5 cm; keeps con-rod seated!)
+        { id: 'dsl-fly-ring', name: 'Fe Heavy Flywheel Rim', shape: 'Cylinder', material: 'Fe', pos: [0, 0.38, -0.52], rotDeg: [90, 0, 0], scale: [0.34, 0.07, 0.34], weldGroupId: 'dsl-crank', initAngVel: [0, 0, 23.0] },
+        // Pure mechanical fuel injector nozzle at ambient warm block temperature (NO spark plug, NO hot igniter!)
+        { id: 'dsl-inj', name: 'W High-Pressure Injector', shape: 'Cone', material: 'W', pos: [0, 1.70, 0], rotDeg: [180, 0, 0], scale: [0.055, 0.10, 0.055], tempK: 395, weldGroupId: 'dsl-block', isStatic: true }
+      ]
+    })
+  };
+
+  return Object.freeze([
+    gearBearingBench,
+    electricMotorCart,
+    fissionReactor,
+    fusionTokamak,
+    steamEngine,
+    twoStrokeEngine,
+    fourStrokeEngine,
+    dieselEngine
+  ].map((p) => normalizeWorkshopAssembly(p)));
+}
+
+// ---- Reusable Template Persistence & Drop-Into-Scene Helpers ----
+
+function getDefaultStorage() {
+  try {
+    return typeof globalThis !== 'undefined' ? globalThis.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSavedTemplates(storage = undefined) {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store || typeof store.getItem !== 'function') return [];
+  try {
+    const raw = store.getItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY);
+    if (!raw || raw.length > MAX_IMPORT_JSON_BYTES * 8) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid = [];
+    for (let i = 0; i < parsed.length && valid.length < MAX_SAVED_TEMPLATES; i += 1) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      try {
+        const norm = normalizeWorkshopAssembly(item);
+        const bodyKeys = new Set();
+        for (let pi = 0; pi < norm.parts.length; pi += 1) {
+          const p = norm.parts[pi];
+          bodyKeys.add(p.weldGroupId ? `w:${p.weldGroupId}` : `s:${pi}`);
+        }
+        if (bodyKeys.size > MAX_WORKSHOP_BODIES) continue;
+        if (countDistinctWorkshopMaterials(norm.parts) > MAX_WORKSHOP_MATERIALS) continue;
+        valid.push(norm);
+      } catch {
+        // Skip single corrupt or oversized entry without dropping valid saved templates
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+export function saveTemplateToStorageWithStatus(assembly, storage = undefined, fallbackList = null) {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  const norm = normalizeWorkshopAssembly(assembly);
+  const base = [];
+  const seen = new Set();
+  const seed = Array.isArray(fallbackList)
+    ? fallbackList.filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    : (store ? loadSavedTemplates(store) : []);
+  for (let i = 0; i < seed.length; i += 1) {
+    const item = normalizeWorkshopAssembly(seed[i]);
+    if (item.id === norm.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    base.push(item);
+  }
+  base.unshift(norm);
+  const trimmed = base.slice(0, MAX_SAVED_TEMPLATES);
+  let persisted = false;
+  if (store && typeof store.setItem === 'function') {
+    try {
+      store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify(trimmed));
+      persisted = true;
+    } catch {
+      persisted = false;
+    }
+  }
+  return { templates: trimmed, persisted };
+}
+
+export function saveTemplateToStorage(assembly, storage = undefined, fallbackList = null) {
+  return saveTemplateToStorageWithStatus(assembly, storage, fallbackList).templates;
+}
+
+export function deleteTemplateFromStorageWithStatus(templateId, storage = undefined, fallbackList = null) {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  const normId = trimClamp(templateId, 64, '');
+  const base = Array.isArray(fallbackList)
+    ? fallbackList.filter((item) => item && typeof item === 'object' && !Array.isArray(item)).map((item) => normalizeWorkshopAssembly(item))
+    : (store ? loadSavedTemplates(store) : []);
+  const list = base.filter((t) => t.id !== normId && t.id !== templateId);
+  let persisted = false;
+  if (store && typeof store.setItem === 'function') {
+    try {
+      store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify(list));
+      persisted = true;
+    } catch {
+      persisted = false;
+    }
+  }
+  return { templates: list, persisted };
+}
+
+export function deleteTemplateFromStorage(templateId, storage = undefined, fallbackList = null) {
+  return deleteTemplateFromStorageWithStatus(templateId, storage, fallbackList).templates;
+}
+
+/**
+ * Drop a saved template into an existing assembly at an offset, cloning all part IDs
+ * and weld-group IDs cleanly so multiple dropped sub-assemblies stay distinct!
+ */
+export function dropTemplateIntoAssembly(targetAssembly, templateAssembly, {
+  offset = [0.8, 0, 0],
+  tagPrefix = null
+} = {}) {
+  const target = normalizeWorkshopAssembly(targetAssembly);
+  const tpl = normalizeWorkshopAssembly(templateAssembly);
+  const basePrefix = String(tagPrefix || `drop${Date.now().toString(36).slice(-4)}`).trim().slice(0, 12).trim() || 'drop';
+  const existingIds = new Set(target.parts.map((p) => p.id));
+  const usedWelds = new Set(target.parts.map((p) => p.weldGroupId).filter(Boolean));
+  // Per-drop 48-char-safe, whitespace-idempotent weld-group allocator: preserves distinct rigid bodies
+  // even across multi-word space boundaries, 45-char shared prefixes, and repeated nested template drops!
+  const weldMap = new Map();
+  for (const p of tpl.parts) {
+    if (!p.weldGroupId || weldMap.has(p.weldGroupId)) continue;
+    const rawWg = p.weldGroupId;
+    const maxTail = Math.max(1, 48 - basePrefix.length - 1);
+    let cand = `${basePrefix}-${rawWg.slice(0, maxTail).trim()}`.slice(0, 48).trim();
+    let k = 1;
+    while (usedWelds.has(cand)) {
+      const suf = `-${k}`;
+      const headLen = Math.max(1, 48 - basePrefix.length - 1 - suf.length);
+      cand = `${basePrefix}-${rawWg.slice(0, headLen).trim()}${suf}`.slice(0, 48).trim();
+      k += 1;
+    }
+    usedWelds.add(cand);
+    weldMap.set(rawWg, cand);
+  }
+  const ox = finiteNum(offset[0], 0);
+  const oy = finiteNum(offset[1], 0);
+  const oz = finiteNum(offset[2], 0);
+
+  const cloned = tpl.parts.map((p) => {
+    const maxIdTail = Math.max(1, 64 - basePrefix.length - 1);
+    let uid = `${basePrefix}-${p.id.slice(0, maxIdTail).trim()}`.slice(0, 64).trim();
+    let k = 1;
+    while (existingIds.has(uid)) {
+      const suf = `-${k}`;
+      const tailLen = Math.max(1, 64 - basePrefix.length - 1 - suf.length);
+      uid = `${basePrefix}-${p.id.slice(0, tailLen).trim()}${suf}`.slice(0, 64).trim();
+      k += 1;
+    }
+    existingIds.add(uid);
+    return {
+      ...p,
+      id: uid,
+      pos: [
+        Number((p.pos[0] + ox).toFixed(4)),
+        Math.max(0.03, Number((p.pos[1] + oy).toFixed(4))),
+        Number((p.pos[2] + oz).toFixed(4))
+      ],
+      weldGroupId: p.weldGroupId ? weldMap.get(p.weldGroupId) : null
+    };
+  });
+  return normalizeWorkshopAssembly({
+    ...target,
+    eshkolClosure: cloned.length > 0 ? null : target.eshkolClosure,
+    parts: [...target.parts, ...cloned]
+  });
+}
+
+export function serializeWorkshopAssemblyJson(assembly) {
+  return JSON.stringify(normalizeWorkshopAssembly(assembly), null, 2);
+}
+
+export function parseWorkshopAssemblyJson(jsonText) {
+  const text = String(jsonText || '');
+  if (text.length > MAX_IMPORT_JSON_BYTES) {
+    throw new Error(`Workshop assembly JSON exceeds ${MAX_IMPORT_JSON_BYTES} byte limit`);
+  }
+  const parsed = JSON.parse(text || '{}');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.parts)) {
+    throw new Error('Invalid Workshop assembly JSON: expected object with parts[]');
+  }
+  if (parsed.parts.length > MAX_WORKSHOP_SUB_PRIMS) {
+    throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_SUB_PRIMS} primitive limit (got ${parsed.parts.length})`);
+  }
+  const norm = normalizeWorkshopAssembly(parsed);
+  // Count distinct rigid weld bodies cleanly before accepting
+  const bodyKeys = new Set();
+  for (let i = 0; i < norm.parts.length; i += 1) {
+    const p = norm.parts[i];
+    bodyKeys.add(p.weldGroupId ? `w:${p.weldGroupId}` : `s:${i}`);
+  }
+  if (bodyKeys.size > MAX_WORKSHOP_BODIES) {
+    throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_BODIES} rigid body limit (got ${bodyKeys.size})`);
+  }
+  const matCount = countDistinctWorkshopMaterials(norm.parts);
+  if (matCount > MAX_WORKSHOP_MATERIALS) {
+    throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit (got ${matCount})`);
+  }
+  return norm;
+}

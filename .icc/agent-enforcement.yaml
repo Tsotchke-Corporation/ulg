@@ -1,0 +1,12 @@
+required: true
+agent: generic
+ttl_seconds: 14400
+required_commands:
+  - status
+  - architecture-summary
+  - pack-symbols
+  - task
+intents:
+  - edit
+  - write
+  - commit

@@ -66,6 +66,16 @@ export const ULG_DESKTOP_APPS = Object.freeze([
     defaultRect: { x: 0.11, y: 0.07, w: 0.72, h: 0.84 }
   },
   {
+    id: 'workshop',
+    shortLabel: 'Workshop',
+    title: '3D Emergent Material Workshop (CAD + Multiphysics)',
+    icon: '🔧',
+    scale: '10⁻² → 10⁺¹ m',
+    desc: 'Build machines strictly from pure Gate 1-2 material primitives (zero role tags, zero abstract joints): emergent Tube bearings, meshing Gears, Maxwell/Galvanic EM, 2-group Neutronics, IAPWS-97 Steam & Arrhenius Combustion + Eshkol closure distillation.',
+    src: './workshop.html?embedded=exowebtui',
+    defaultRect: { x: 0.10, y: 0.06, w: 0.74, h: 0.85 }
+  },
+  {
     id: 'nuclear',
     shortLabel: 'Nuclear',
     title: 'Nuclear Infrastructure (Fusion · Collider · Fission)',

@@ -43,7 +43,7 @@
 
 ---
 
-## Remaining Standing Architecture Specs & Post-1.0 Operational Stretches (`7` Docs)
+## Remaining Standing Architecture Specs & Post-1.0 Operational Stretches (`8` Docs)
 
 | File | Category | Live-Code Reality (2026-11-27) & Remaining Scope |
 |---|---|---|
@@ -54,3 +54,4 @@
 | [`first-class-air.md`](first-class-air.md) | Post-1.0 Continuum Stretch | 3-level `air3` verified within Section 3 GPU budgets (`2.28 steps/s`, `1.56 submits/step`, `8.22 passes/step`, `2.60 indirect/step`, `0` errors) + `O(A)` phase-slot split/merge & Chapman–Enskog transport live; optional future stretch: promote multi-level room air to default-ON across all presets and retire the single-level implicit-atmosphere stand-in. |
 | [`a6-remote-derivation.md`](a6-remote-derivation.md) | Post-1.0 Operational (Excluded per User) | Localhost 2-browser WebRTC `RTCDataChannel` proof + slim `peercompute/core.js` + OPFS/PeerCompute hot-swap loop verified; remaining operational stretch: physical 2-machine WAN/NAT/STUN/TURN/ICE validation. |
 | [`distributed-peercompute-network-stack-plan.md`](distributed-peercompute-network-stack-plan.md) & [`peercompute-wan-runbook.md`](peercompute-wan-runbook.md) | Post-1.0 Operational (Single-Host Forced-TURN Verified) | Self-contained RFC 5389 STUN + RFC 5766 TURN UDP relay (`localStunTurnServer.js`), `peerIceConfig.js`, ICE/TURN/policy/role plumbing across Universes & Studio, `scripts/peercompute-wan-dev-stack.mjs`, and 3-browser forced-TURN + 5-failure-mode native proof (`distributedPeerComputeWanStack.native.test.mjs`) verified; remaining operational stretch: physical 2-machine WAN test across two computers. |
+| [`auto-eshkol-component-closure-distillation.md`](auto-eshkol-component-closure-distillation.md) | Active Roadmap Todo (2026-12-07) | Automate Eshkol first-principles derivation & multidimensional Chebyshev component approximation from observed GPU multiphysics trajectories (canonical label-stripped fingerprint → background PeerCompute+Eshkol Chebyshev-Lobatto distillation → OPFS/CAS epoch-fenced hot-swap → live Tier-1 GPU evaluation with strict `A x <= b` fail-closed demotion back to full GPU PDEs on any perturbation or out-of-envelope query). |

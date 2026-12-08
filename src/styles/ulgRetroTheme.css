@@ -336,11 +336,12 @@ html[data-ulg-retro="1"][data-ulg-lab="universes"] .uv-dot {
   border-radius: 1px;
 }
 
-/* ===== RETRO OVERRIDES FOR ELEMENTS, ORGANIC, BIO & DYNAMICS LABS ===== */
+/* ===== RETRO OVERRIDES FOR ELEMENTS, ORGANIC, BIO, DYNAMICS & WORKSHOP LABS ===== */
 html[data-ulg-retro="1"][data-ulg-lab="elements"],
 html[data-ulg-retro="1"][data-ulg-lab="organic"],
 html[data-ulg-retro="1"][data-ulg-lab="life"],
-html[data-ulg-retro="1"][data-ulg-lab="dynamics"] {
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"],
+html[data-ulg-retro="1"][data-ulg-lab="workshop"] {
   --bg: var(--ulg-retro-bg);
   --panel: var(--ulg-retro-surface);
   --card: var(--ulg-retro-surface-strong);
@@ -348,12 +349,15 @@ html[data-ulg-retro="1"][data-ulg-lab="dynamics"] {
   --accent: var(--ulg-retro-accent);
   --text: var(--ulg-retro-text);
   --muted: var(--ulg-retro-muted);
+  --danger: var(--ulg-retro-danger);
+  --input-bg: var(--ulg-retro-bg);
 }
 
 html[data-ulg-retro="1"][data-ulg-lab="elements"] header,
 html[data-ulg-retro="1"][data-ulg-lab="organic"] header,
 html[data-ulg-retro="1"][data-ulg-lab="life"] header,
-html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header {
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header,
+html[data-ulg-retro="1"][data-ulg-lab="workshop"] header {
   background: var(--ulg-retro-surface-strong);
   border-bottom: 1px solid var(--ulg-retro-border-hi);
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.7);
@@ -362,7 +366,8 @@ html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header {
 html[data-ulg-retro="1"][data-ulg-lab="elements"] header h1,
 html[data-ulg-retro="1"][data-ulg-lab="organic"] header h1,
 html[data-ulg-retro="1"][data-ulg-lab="life"] header h1,
-html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header h1 {
+html[data-ulg-retro="1"][data-ulg-lab="dynamics"] header h1,
+html[data-ulg-retro="1"][data-ulg-lab="workshop"] header h1 {
   font-family: var(--ulg-retro-font-mono);
   text-transform: uppercase;
   letter-spacing: 0.08em;

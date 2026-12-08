@@ -35,6 +35,7 @@ export const ULG_PEERCOMPUTE_CAPABILITY_PROFILE_SCHEMA =
 const LAB_SPECS = Object.freeze([
   Object.freeze({ id: 'studio', label: 'Continuum Studio (MLS-MPM)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'dynamics', label: 'Material Dynamics Toychest', minStorageSlots: 8, supportsCompact8: true }),
+  Object.freeze({ id: 'workshop', label: '3D Emergent Material Workshop', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'nuclear', label: 'Nuclear Infrastructure (Fusion/Fission/Collider)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'tokamak', label: 'Nuclear Infrastructure (Tokamak Alias)', minStorageSlots: 8, supportsCompact8: true }),
   Object.freeze({ id: 'locomotive', label: 'SNCF 242 A 1 Steam Locomotive (Coal & Steam)', minStorageSlots: 8, supportsCompact8: true }),

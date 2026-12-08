@@ -1,0 +1,29 @@
+{
+  "consequences": "No substantive plan or edit begins without fresh ICC evidence and an active enforcement stamp; architectural rules and failed shortcut approaches remain permanently queryable across sessions and compactions.",
+  "context": "Skipping ICC preflight, ADR lookup, long-memory, and task tracking led to architectural amnesia and repeated shortcut regressions that ICC control-plane memory is designed to prevent.",
+  "created_at": "2026-12-07T21:24:40Z",
+  "decision": "Enable repo-local .icc/agent-enforcement.yaml (required: true) and mandate full-capacity ICC usage on every substantive task: doctor, assistant-status, source-drift, adr list, nogood-memory, long-memory, architecture-summary, pack-symbols, persistent CLI work task, enforcement stamp and edit-intent check, agent-preflight and non-overlapping agent-session leases for parallel edits, ADR and task-attempt/patch-effectiveness records, guard-diff and production-audit gates pre-commit, and full CLI reindex + build-git-history + freshness post-commit.",
+  "id": "ADR-0002",
+  "links": {
+    "audit_policy_refs": [
+      ".icc/production-audit.yaml"
+    ],
+    "graph_nodes": [
+      ".icc/agent-enforcement.yaml",
+      "AGENTS.md"
+    ],
+    "release_streams": [],
+    "tasks": [
+      "ulg-workshop-emergent-first-principles"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "anti-regression",
+    "enforcement",
+    "icc-governance"
+  ],
+  "title": "Mandatory Full-Capacity ICC Control-Plane Engagement & Repo-Local Agent Enforcement",
+  "updated_at": "2026-12-07T21:24:40Z"
+}

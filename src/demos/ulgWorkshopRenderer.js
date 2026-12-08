@@ -25,6 +25,7 @@ import {
   GPU_BUFFER_USAGE
 } from '../runtime/unified/unifiedAbi.js';
 import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
+import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
@@ -340,38 +341,29 @@ function buildTorusMesh(radSeg = 28, tubSeg = 16) {
   return { vertices: new Float32Array(v), indices: p.indices, drawCount: p.drawCount };
 }
 
-// Parameterized Toothed Spur Gear mesh (`teeth` in 6..24) with exact outward side normals!
+// Parameterized Toothed Spur Gear mesh (`teeth` in 6..24) sharing exact 1:1 profile with `workshopMeshPpfGpu.js`!
 export function buildGearMesh(teethIn = 12) {
-  const teeth = Math.max(6, Math.min(24, Math.round(Number(teethIn) || 12)));
-  const seg = teeth * 4;
-  const rRoot = 0.80, rTip = 1.00;
-  const radAt = (i) => ((i % 4 === 1 || i % 4 === 2) ? rTip : rRoot);
+  const ring = buildSymmetricGearProfile2D(teethIn, 1.0);
+  const seg = ring.length;
   const v = [];
   const idx = [];
   // Top face
   v.push(0, 1, 0, 0, 1, 0, 0, 0);
   for (let i = 0; i < seg; i += 1) {
-    const a = (i / seg) * Math.PI * 2;
-    const r = radAt(i);
-    v.push(Math.sin(a) * r, 1, Math.cos(a) * r, 0, 1, 0, 0, 0);
+    v.push(ring[i][0], 1, ring[i][1], 0, 1, 0, 0, 0);
   }
   for (let i = 0; i < seg; i += 1) idx.push(0, i + 1, ((i + 1) % seg) + 1);
   // Bottom face
   const bo = v.length / 8;
   v.push(0, -1, 0, 0, -1, 0, 0, 0);
   for (let i = 0; i < seg; i += 1) {
-    const a = (i / seg) * Math.PI * 2;
-    const r = radAt(i);
-    v.push(Math.sin(a) * r, -1, Math.cos(a) * r, 0, -1, 0, 0, 0);
+    v.push(ring[i][0], -1, ring[i][1], 0, -1, 0, 0, 0);
   }
   for (let i = 0; i < seg; i += 1) idx.push(bo, bo + ((i + 1) % seg) + 1, bo + i + 1);
-  // Tooth sides with exact outward flat normals `normalize3([-dz, 0, dx])`!
+  // Tooth sides with exact outward flat normals `normalize3([-dz, 0, dx])` -> verify outward sign via CCW!
   for (let i = 0; i < seg; i += 1) {
-    const a0 = (i / seg) * Math.PI * 2;
-    const a1 = ((i + 1) / seg) * Math.PI * 2;
-    const r0 = radAt(i), r1 = radAt((i + 1) % seg);
-    const x0 = Math.sin(a0) * r0, z0 = Math.cos(a0) * r0;
-    const x1 = Math.sin(a1) * r1, z1 = Math.cos(a1) * r1;
+    const x0 = ring[i][0], z0 = ring[i][1];
+    const x1 = ring[(i + 1) % seg][0], z1 = ring[(i + 1) % seg][1];
     const dx = x1 - x0, dz = z1 - z0;
     const [nx, ny, nz] = normalize3([-dz, 0, dx]);
     const o = v.length / 8;

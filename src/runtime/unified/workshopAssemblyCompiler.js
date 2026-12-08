@@ -856,25 +856,25 @@ export function buildWorkshopPresets() {
   const gearBearingBench = {
     id: 'gear-bearing-bench',
     name: '1. Emergent Bearing & Gear Bench',
-    description: 'Zero abstract joints: Cu cylinder shafts spin smoothly inside bolted straddle-mounted Fe Tube journal bearings with tooth-on-tooth meshing Fe/Cu gears.',
+    description: 'Zero abstract joints: Cu cylinder shafts spin smoothly inside bolted straddle-mounted Fe Tube journal bearings with tooth-on-tooth meshing W/Ti gears.',
     environment: 'earth_lab',
     parts: [
-      // Bolted Fe base (top y=0.08 -> 5 cm clear below r=0.35 gears at y_bot=0.13!) + flush stanchions & twin Tube journal bearings
+      // Bolted Fe base (top y=0.08 -> 3.5 cm clear below r=0.365 gears!) + flush stanchions & slender twin Tube journal bearings
       { id: 'base', name: 'Fe Base Plate', shape: 'Box', material: 'Fe', pos: [0, 0.04, 0], scale: [0.88, 0.04, 0.45], weldGroupId: 'frame', isStatic: true },
-      { id: 'bear-lf', name: 'Left Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
-      { id: 'bear-lr', name: 'Left Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
-      { id: 'bear-rf', name: 'Right Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
-      { id: 'bear-rr', name: 'Right Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.14, 0.06, 0.14], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
-      { id: 'post-lf', name: 'Left Front Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.21, 0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
-      { id: 'post-lr', name: 'Left Rear Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.21, -0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
-      { id: 'post-rf', name: 'Right Front Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.21, 0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
-      { id: 'post-rr', name: 'Right Rear Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.21, -0.18], scale: [0.09, 0.13, 0.06], weldGroupId: 'frame', isStatic: true },
-      // Left spinning shaft + centered meshing drive gear (zero cantilever overhang!)
-      { id: 'shaft-l', name: 'Left Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.078, 0.28, 0.078], weldGroupId: 'rotor-l', initAngVel: [0, 0, 8.0] },
-      { id: 'gear-l', name: 'Drive Gear (12T)', shape: 'Gear', material: 'Fe', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.35, 0.055, 0.35], teeth: 12, weldGroupId: 'rotor-l', initAngVel: [0, 0, 8.0] },
-      // Right driven shaft + centered meshing gear (zero initial spin -> counter-rotated solely by Gear tooth PPF contact!)
-      { id: 'shaft-r', name: 'Right Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.078, 0.28, 0.078], weldGroupId: 'rotor-r' },
-      { id: 'gear-r', name: 'Driven Gear (12T)', shape: 'Gear', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 15], scale: [0.35, 0.055, 0.35], teeth: 12, weldGroupId: 'rotor-r' }
+      { id: 'bear-lf', name: 'Left Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.095, 0.06, 0.095], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-lr', name: 'Left Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [-0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.095, 0.06, 0.095], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-rf', name: 'Right Front Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, 0.18], rotDeg: [90, 0, 0], scale: [0.095, 0.06, 0.095], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'bear-rr', name: 'Right Rear Tube Bearing', shape: 'Tube', material: 'Fe', pos: [0.34, 0.48, -0.18], rotDeg: [90, 0, 0], scale: [0.095, 0.06, 0.095], innerRadiusRatio: 0.65, weldGroupId: 'frame', isStatic: true },
+      { id: 'post-lf', name: 'Left Front Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.2325, 0.18], scale: [0.075, 0.1525, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-lr', name: 'Left Rear Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.2325, -0.18], scale: [0.075, 0.1525, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-rf', name: 'Right Front Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.2325, 0.18], scale: [0.075, 0.1525, 0.06], weldGroupId: 'frame', isStatic: true },
+      { id: 'post-rr', name: 'Right Rear Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.2325, -0.18], scale: [0.075, 0.1525, 0.06], weldGroupId: 'frame', isStatic: true },
+      // Left spinning slender Cu shaft + centered meshing heavy W flywheel drive gear (sustains passive coasting torque!)
+      { id: 'shaft-l', name: 'Left Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.048, 0.28, 0.048], weldGroupId: 'rotor-l', initAngVel: [0, 0, 9.0] },
+      { id: 'gear-l', name: 'Drive Gear (12T W)', shape: 'Gear', material: 'W', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.365, 0.055, 0.365], teeth: 12, weldGroupId: 'rotor-l', initAngVel: [0, 0, 9.0] },
+      // Right driven slender Cu shaft + centered meshing Ti gear (zero initial spin -> counter-rotated solely by real 3D Gear tooth mesh PPF contact!)
+      { id: 'shaft-r', name: 'Right Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.048, 0.28, 0.048], weldGroupId: 'rotor-r' },
+      { id: 'gear-r', name: 'Driven Gear (12T)', shape: 'Gear', material: 'Ti', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 15], scale: [0.365, 0.055, 0.365], teeth: 12, weldGroupId: 'rotor-r' }
     ]
   };
 
@@ -885,36 +885,36 @@ export function buildWorkshopPresets() {
     description: '100% emergent: Li|LiF|CoO₂ galvanic stack creates real Mulliken voltage on an insulating Al₂O₃ chassis; touching Cu bus bars & C brushes conduct 3D current J radially through a Cu Faraday disk between permanent Nd stator magnets; J×B Lorentz torque spins the rear axle inside Tube bearings and drives the cart across the floor.',
     environment: 'high_grip',
     parts: [
-      // Insulating Al2O3 ceramic chassis deck & twin side rails (zero overlap with rotor-disk or wheels!) + 4 Tube journal bearings
-      { id: 'chassis', name: 'Al₂O₃ Ceramic Chassis', shape: 'Box', material: 'Al2O3', pos: [0.22, 0.56, 0], scale: [0.46, 0.035, 0.30], weldGroupId: 'cart-frame' },
-      { id: 'rail-l', name: 'Al₂O₃ Left Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.56, 0.24], scale: [0.58, 0.035, 0.045], weldGroupId: 'cart-frame' },
-      { id: 'rail-r', name: 'Al₂O₃ Right Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.56, -0.24], scale: [0.58, 0.035, 0.045], weldGroupId: 'cart-frame' },
-      { id: 'bear-rl', name: 'Rear-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
-      { id: 'bear-rr', name: 'Rear-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
-      { id: 'bear-fl', name: 'Front-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
-      { id: 'bear-fr', name: 'Front-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.11, 0.055, 0.11], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      // Lightweight insulating Al2O3 ceramic chassis deck & twin side rails + 4 slender Al2O3 Tube journal bearings
+      { id: 'chassis', name: 'Al₂O₃ Ceramic Chassis', shape: 'Box', material: 'Al2O3', pos: [0.22, 0.573, 0], scale: [0.46, 0.022, 0.30], weldGroupId: 'cart-frame' },
+      { id: 'rail-l', name: 'Al₂O₃ Left Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.573, 0.24], scale: [0.58, 0.022, 0.045], weldGroupId: 'cart-frame' },
+      { id: 'rail-r', name: 'Al₂O₃ Right Frame Rail', shape: 'Box', material: 'Al2O3', pos: [0.03, 0.573, -0.24], scale: [0.58, 0.022, 0.045], weldGroupId: 'cart-frame' },
+      { id: 'bear-rl', name: 'Rear-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.09, 0.045, 0.09], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-rr', name: 'Rear-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [-0.46, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.09, 0.045, 0.09], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-fl', name: 'Front-L Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, 0.24], rotDeg: [90, 0, 0], scale: [0.09, 0.045, 0.09], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
+      { id: 'bear-fr', name: 'Front-R Tube Bearing', shape: 'Tube', material: 'Al2O3', pos: [0.52, 0.28, -0.24], rotDeg: [90, 0, 0], scale: [0.09, 0.045, 0.09], innerRadiusRatio: 0.62, weldGroupId: 'cart-frame' },
       // Onboard Li | LiF | CoO2 electrochemical galvanic battery stack sitting cleanly on the Al2O3 deck (isolated in z=[-0.16, +0.04])!
       { id: 'bat-anode', name: 'Li Anode Block', shape: 'Box', material: 'Li', pos: [0.00, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
       { id: 'bat-elec', name: 'LiF Electrolyte Layer', shape: 'Box', material: 'LiF', pos: [0.24, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
       { id: 'bat-cath', name: 'CoO₂ Cathode Block', shape: 'Box', material: 'CoO2', pos: [0.48, 0.72, -0.06], scale: [0.12, 0.12, 0.10], weldGroupId: 'cart-frame' },
-      // Physical touching Cu bus bars & sliding C graphite brushes with zero initial PPF overlap (> ghat = 12 mm) and full EM voxel contact!
+      // Physical touching Cu bus bars & sliding C graphite brushes with zero initial PPF overlap (> ghat) and full EM voxel contact!
       { id: 'bus-neg', name: 'Cu Bus Bar (-)', shape: 'Box', material: 'Cu', pos: [-0.26, 0.72, -0.04], scale: [0.22, 0.08, 0.08], weldGroupId: 'cart-frame' },
       { id: 'brush-rim', name: 'Graphite Rim Brush', shape: 'Box', material: 'C', pos: [-0.46, 0.60, 0.00], scale: [0.10, 0.082, 0.06], weldGroupId: 'cart-frame' },
       { id: 'bus-pos-stub', name: 'Cu Cathode Tap (+)', shape: 'Box', material: 'Cu', pos: [0.56, 0.72, 0.16], scale: [0.09, 0.08, 0.24], weldGroupId: 'cart-frame' },
       { id: 'bus-pos', name: 'Cu Return Rail (+)', shape: 'Box', material: 'Cu', pos: [0.05, 0.72, 0.34], scale: [0.56, 0.08, 0.06], weldGroupId: 'cart-frame' },
-      { id: 'brush-hub', name: 'Graphite Shaft Brush', shape: 'Box', material: 'C', pos: [-0.46, 0.54, 0.34], scale: [0.10, 0.184, 0.05], weldGroupId: 'cart-frame' },
-      // Permanent Nd2Fe14B rare-earth stator pole shoes flanking the upper current-carrying quadrant of the Cu Faraday disk
-      { id: 'mag-n', name: 'Nd₂Fe₁₄B Stator Magnet (+Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, 0.13], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
-      { id: 'mag-s', name: 'Nd₂Fe₁₄B Stator Magnet (-Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, -0.13], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
-      // Rear drive axle + Cu Faraday rotor disk + left/right wheels (spins freely inside bear-rl / bear-rr with clean 12.2 mm clearance!)
-      { id: 'axle-rear', name: 'Rear Cu Drive Axle', shape: 'Cylinder', material: 'Cu', pos: [-0.46, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.056, 0.50, 0.056], weldGroupId: 'rear-wheels' },
+      { id: 'brush-hub', name: 'Graphite Shaft Brush', shape: 'Box', material: 'C', pos: [-0.46, 0.53, 0.34], scale: [0.10, 0.190, 0.05], weldGroupId: 'cart-frame' },
+      // Permanent Nd2Fe14B rare-earth stator pole shoes flanking the upper current-carrying quadrant of the Cu Faraday disk (21 mm clear air gap)
+      { id: 'mag-n', name: 'Nd₂Fe₁₄B Stator Magnet (+Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, 0.095], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
+      { id: 'mag-s', name: 'Nd₂Fe₁₄B Stator Magnet (-Z)', shape: 'Box', material: 'Nd2Fe14B', pos: [-0.46, 0.42, -0.095], scale: [0.16, 0.055, 0.032], magnetizationT: [0, 0, 1.38], weldGroupId: 'cart-frame' },
+      // Rear slender Cu drive axle + Cu Faraday rotor disk + lightweight Al wheels (spins freely inside bear-rl / bear-rr with 13.8 mm clearance!)
+      { id: 'axle-rear', name: 'Rear Cu Drive Axle', shape: 'Cylinder', material: 'Cu', pos: [-0.46, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.042, 0.50, 0.042], weldGroupId: 'rear-wheels' },
       { id: 'rotor-disk', name: 'Cu Faraday Rotor Disk', shape: 'Cylinder', material: 'Cu', pos: [-0.46, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.22, 0.042, 0.22], weldGroupId: 'rear-wheels' },
-      { id: 'wheel-rl', name: 'Rear Left Wheel', shape: 'Cylinder', material: 'Fe', pos: [-0.46, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'rear-wheels' },
-      { id: 'wheel-rr', name: 'Rear Right Wheel', shape: 'Cylinder', material: 'Fe', pos: [-0.46, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'rear-wheels' },
-      // Front passive axle + left/right wheels (spins freely inside bear-fl / bear-fr!)
-      { id: 'axle-front', name: 'Front Fe Axle', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.056, 0.50, 0.056], weldGroupId: 'front-wheels' },
-      { id: 'wheel-fl', name: 'Front Left Wheel', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'front-wheels' },
-      { id: 'wheel-fr', name: 'Front Right Wheel', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.055, 0.28], weldGroupId: 'front-wheels' }
+      { id: 'wheel-rl', name: 'Rear Left Wheel', shape: 'Cylinder', material: 'Al', pos: [-0.46, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.035, 0.28], weldGroupId: 'rear-wheels' },
+      { id: 'wheel-rr', name: 'Rear Right Wheel', shape: 'Cylinder', material: 'Al', pos: [-0.46, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.035, 0.28], weldGroupId: 'rear-wheels' },
+      // Front passive axle + lightweight Al wheels (spins freely inside bear-fl / bear-fr!)
+      { id: 'axle-front', name: 'Front Fe Axle', shape: 'Cylinder', material: 'Fe', pos: [0.52, 0.28, 0], rotDeg: [90, 0, 0], scale: [0.042, 0.50, 0.042], weldGroupId: 'front-wheels' },
+      { id: 'wheel-fl', name: 'Front Left Wheel', shape: 'Cylinder', material: 'Al', pos: [0.52, 0.28, 0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.035, 0.28], weldGroupId: 'front-wheels' },
+      { id: 'wheel-fr', name: 'Front Right Wheel', shape: 'Cylinder', material: 'Al', pos: [0.52, 0.28, -0.47], rotDeg: [90, 0, 0], scale: [0.28, 0.035, 0.28], weldGroupId: 'front-wheels' }
     ]
   };
 
@@ -1126,7 +1126,7 @@ export function buildWorkshopPresets() {
         { id: 'ic4-gear-crank', name: 'Crank Timing Gear (8T)', shape: 'Gear', material: 'Fe', pos: [0, 0.38, 0.40], rotDeg: [90, 0, 0], scale: [0.16, 0.045, 0.16], teeth: 8, weldGroupId: 'ic4-crank', initAngVel: [0, 0, 6.0] },
         { id: 'ic4-cam-bear', name: 'Camshaft Tube Bearing', shape: 'Tube', material: 'Al', pos: [0.41, 0.51, 0.24], rotDeg: [90, 0, 0], scale: [0.10, 0.08, 0.10], innerRadiusRatio: 0.62, weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-cam-shaft', name: 'Fe Camshaft', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.24], rotDeg: [90, 0, 0], scale: [0.055, 0.20, 0.055], weldGroupId: 'ic4-cam', initAngVel: [0, 0, -3.0] },
-        { id: 'ic4-gear-cam', name: 'Cam Timing Gear (16T)', shape: 'Gear', material: 'Cu', pos: [0.41, 0.51, 0.40], rotDeg: [90, 0, 11.25], scale: [0.30, 0.045, 0.30], teeth: 16, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -3.0] },
+        { id: 'ic4-gear-cam', name: 'Cam Timing Gear (16T)', shape: 'Gear', material: 'Cu', pos: [0.41, 0.51, 0.40], rotDeg: [90, 0, 15], scale: [0.30, 0.045, 0.30], teeth: 16, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -3.0] },
         { id: 'ic4-valve-in', name: 'Ti Intake Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [-0.09, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.06, 0.09, 0.06], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-valve-ex', name: 'Ti Exhaust Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [0.09, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.06, 0.09, 0.06], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-spark', name: 'W Spark Electrode', shape: 'Cylinder', material: 'W', pos: [0, 1.44, 0], scale: [0.06, 0.025, 0.06], tempK: 1750, weldGroupId: 'ic4-block', isStatic: true }

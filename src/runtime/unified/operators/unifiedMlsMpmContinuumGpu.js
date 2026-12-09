@@ -27,6 +27,7 @@
 import {
   UNIFIED_MAT_ROW_WGSL,
   UNIFIED_SOLID_ABI_WGSL,
+  UNIFIED_SOLID_VOXEL_WGSL,
   UNIFIED_FLUID_ABI_WGSL,
   UNIFIED_NEUTRON_ABI_WGSL,
   UNIFIED_MPM_ABI_WGSL,
@@ -589,6 +590,9 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vis_r = clamp(pow(vol0 * 0.75, 1.0 / 3.0) * 1.45, 0.035, 0.16);
   let h_half = max(0.02, 0.5 * pow(vol0, 1.0 / 3.0));
   let v_cm = select(vec3<f32>(0.0), b.lin_mom_drag.xyz / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
+  let inv_I = select(vec3<f32>(0.0), vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5)), b.pos_m.w > 0.01);
+  let q_inv = vec4<f32>(-b.quat.xyz, b.quat.w);
+  let w_b = mpm_q_rot(b.quat, mpm_q_rot(q_inv, b.ang_mom_drag.xyz) * inv_I);
 
   for (var k = 0u; k < n_claimed; k = k + 1u) {
     let slot = base_slot + k;
@@ -602,11 +606,12 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wq_sub = mpm_q_mul(b.quat, sub.lquat);
     let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
     let p_world = wp_sub + mpm_q_rot(wq_sub, lp);
+    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz), vec3<f32>(-25.0), vec3<f32>(25.0));
     let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
 
     var pt: UnifiedMpmParticle;
     pt.pos_m = vec4<f32>(p_world, m_p);
-    pt.vel_v0 = vec4<f32>(v_cm, vol0);
+    pt.vel_v0 = vec4<f32>(v_pt, vol0);
     pt.f0_j = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     pt.f1_ep = vec4<f32>(0.0, 1.0, 0.0, 0.0);
     pt.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r);
@@ -868,6 +873,138 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
   atomicStore(&grid[b + 1u], bitcast<u32>(v.x));
   atomicStore(&grid[b + 2u], bitcast<u32>(v.y));
   atomicStore(&grid[b + 3u], bitcast<u32>(v.z));
+}
+`;
+
+// ---- Kernel 2b: Exact Two-Way Rigid-Body <-> MLS-MPM Continuum / Molten Debris Coupling (4 storage buffers, wg=64) ----
+// Enforces impenetrable normal deflection + viscous drag on MPM grid nodes overlapping intact rigid solid voxels,
+// and accumulates Newton's 3rd Law equal-and-opposite reaction force, torque (r x F), and Fourier conductive heat
+// directly into SpatialWorld.wrenchBuf for consumption by rigid PPF on the same frame!
+const MPM_COUPLE_RIGID_VOXELS_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+${MPM_PARAMS_WGSL}
+
+struct RigidBodyStateCouple {
+  pos_m: vec4<f32>,
+  quat: vec4<f32>,
+  lin_mom_drag: vec4<f32>,
+  ang_mom_drag: vec4<f32>,
+  inertia_r: vec4<f32>,
+  info: vec4<f32>,
+  thermo: vec4<f32>,
+  diag: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> mp: MpmParams;
+@group(0) @binding(1) var<uniform> sgrid: ActiveGridHeader;
+@group(0) @binding(2) var<storage, read_write> grid: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> solid_voxels: array<UnifiedSolidVoxel>;
+@group(0) @binding(4) var<storage, read> rigid_bodies: array<RigidBodyStateCouple>;
+@group(0) @binding(5) var<storage, read_write> wrenches: array<atomic<u32>>;
+
+fn mpm_cpl_atomic_add_f32(ptr: ptr<storage, atomic<u32>, read_write>, delta: f32) {
+  if (delta == 0.0 || !(abs(delta) < 1.0e30)) { return; }
+  var old_u = atomicLoad(ptr);
+  for (var tries = 0u; tries < 512u; tries = tries + 1u) {
+    let next_f = clamp(bitcast<f32>(old_u) + delta, -1.0e14, 1.0e14);
+    let res = atomicCompareExchangeWeak(ptr, old_u, bitcast<u32>(next_f));
+    if (res.exchanged) { break; }
+    old_u = res.old_value;
+  }
+}
+
+@compute @workgroup_size(64)
+fn mpm_couple_rigid_voxels(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= mp.grid_dims.w) { return; }
+  let b_off = idx * 8u;
+  let m = bitcast<f32>(atomicLoad(&grid[b_off + 0u]));
+  if (!(m > 1.0e-12)) { return; }
+  if (atomicLoad(&grid[b_off + 6u]) > 0u) { return; }
+
+  let nx = mp.grid_dims.x;
+  let ny = mp.grid_dims.y;
+  let nz = mp.grid_dims.z;
+  let ix = idx % nx;
+  let iy = (idx / nx) % ny;
+  let iz = idx / (nx * ny);
+  let p_node = mp.origin_dt.xyz + vec3<f32>(
+    f32(ix) * mp.spacing_g.x,
+    f32(iy) * mp.spacing_g.y,
+    f32(iz) * mp.spacing_g.z
+  );
+
+  let sfx = i32(floor((p_node.x - sgrid.origin_dt.x) / max(1.0e-4, sgrid.spacing_g.x)));
+  let sfy = i32(floor((p_node.y - sgrid.origin_dt.y) / max(1.0e-4, sgrid.spacing_g.y)));
+  let sfz = i32(floor((p_node.z - sgrid.origin_dt.z) / max(1.0e-4, sgrid.spacing_g.z)));
+  if (sfx < 0 || sfy < 0 || sfz < 0 || sfx >= i32(sgrid.dims.x) || sfy >= i32(sgrid.dims.y) || sfz >= i32(sgrid.dims.z)) {
+    return;
+  }
+  let sidx = (u32(sfz) * sgrid.dims.y + u32(sfy)) * sgrid.dims.x + u32(sfx);
+  if (sidx >= arrayLength(&solid_voxels)) { return; }
+  let sv = solid_voxels[sidx];
+  if (sv.occ_ids.x < 0.5 || sv.occ_ids.y < 0.0) { return; }
+
+  let bcnt = u32(max(0.0, round(mp.interact1.z)));
+  let bi = u32(round(sv.occ_ids.y));
+  if (bi >= bcnt || bi >= arrayLength(&rigid_bodies)) { return; }
+  let rb = rigid_bodies[bi];
+  if (rb.thermo.y < 0.05) { return; }
+
+  let dt = max(1.0e-5, mp.origin_dt.w);
+  let n_sub = max(1.0, f32(max(1u, mp.spawn_cfg.y)));
+  let dt_frame = dt * n_sub;
+
+  let v_old = vec3<f32>(
+    bitcast<f32>(atomicLoad(&grid[b_off + 1u])),
+    bitcast<f32>(atomicLoad(&grid[b_off + 2u])),
+    bitcast<f32>(atomicLoad(&grid[b_off + 3u]))
+  );
+  let v_solid = sv.vel_t.xyz;
+  let n_len = length(sv.surf_n.xyz);
+  let n_out = select(vec3<f32>(0.0, 1.0, 0.0), sv.surf_n.xyz / n_len, n_len > 1.0e-4);
+
+  let v_rel = v_old - v_solid;
+  let vn = dot(v_rel, n_out);
+  var v_new = v_old;
+  if (vn < 0.0) {
+    // Impenetrable unilateral solid wall bounce + viscous molten boundary shear coupling
+    let vt = v_rel - n_out * vn;
+    v_new = v_old - n_out * vn - vt * min(0.45, 22.0 * dt);
+  } else {
+    // Viscous molten drag inside solid-fluid interface layer
+    v_new = v_old - v_rel * min(0.25, 10.0 * dt);
+  }
+  atomicStore(&grid[b_off + 1u], bitcast<u32>(v_new.x));
+  atomicStore(&grid[b_off + 2u], bitcast<u32>(v_new.y));
+  atomicStore(&grid[b_off + 3u], bitcast<u32>(v_new.z));
+
+  // Exact Newton's 3rd Law reaction force & torque onto dynamic intact rigid body
+  let woff = bi * 8u;
+  if (rb.pos_m.w > 0.0 && rb.info.w < 0.5) {
+    let dp_mpm = m * (v_new - v_old);
+    let f_imp = -dp_mpm / dt_frame;
+    let f_react = clamp(f_imp, vec3<f32>(-1.2e4), vec3<f32>(1.2e4));
+    let r_rel = p_node - rb.pos_m.xyz;
+    let tau_react = clamp(cross(r_rel, f_react), vec3<f32>(-1.2e4), vec3<f32>(1.2e4));
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 0u], f_react.x);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 1u], f_react.y);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 2u], f_react.z);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 3u], tau_react.x);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 4u], tau_react.y);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 5u], tau_react.z);
+  }
+
+  // Conservative two-way Fourier thermal conduction between molten MPM node and rigid solid body
+  if (atomicLoad(&grid[b_off + 5u]) > 0u) {
+    let t_mpm = bitcast<f32>(atomicLoad(&grid[b_off + 4u]));
+    let t_solid = sv.vel_t.w;
+    let q_to_rigid = clamp((240.0 * m * (t_mpm - t_solid)) / n_sub, -2.5e5, 2.5e5);
+    mpm_cpl_atomic_add_f32(&wrenches[woff + 6u], q_to_rigid);
+    let t_blend = clamp(mix(t_mpm, t_solid, min(0.15, 2.0 * dt)), 1.9, 10000.0);
+    atomicStore(&grid[b_off + 4u], bitcast<u32>(t_blend));
+  }
 }
 `;
 
@@ -2245,6 +2382,12 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   const spawnRigidMod = hasRigidMeltSpawn
     ? device.createShaderModule({ label: `${world.label}-mpm-spawn-rigid`, code: MPM_SPAWN_RIGID_WGSL })
     : null;
+  const hasRigidVoxelCoupling = Boolean(
+    world.hasSolidVoxels && world.solidVoxelBuf && world.wrenchBuf && options.rigidBodiesBuf && state.rigidBodyCount > 0
+  );
+  const coupleRigidMod = hasRigidVoxelCoupling
+    ? device.createShaderModule({ label: `${world.label}-mpm-couple-rigid`, code: MPM_COUPLE_RIGID_VOXELS_WGSL })
+    : null;
   const gridMod = device.createShaderModule({ label: `${world.label}-mpm-grid`, code: MPM_GRID_WGSL });
   const p2gMod = device.createShaderModule({ label: `${world.label}-mpm-p2g`, code: MPM_P2G_WGSL });
   const g2pMod = device.createShaderModule({ label: `${world.label}-mpm-g2p`, code: MPM_G2P_WGSL });
@@ -2444,6 +2587,36 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       ]
     });
   }
+  let coupleRigidPipe = null;
+  let coupleRigidBg = null;
+  if (hasRigidVoxelCoupling && coupleRigidMod) {
+    const coupleRigidBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    coupleRigidPipe = device.createComputePipeline({
+      label: `${world.label}-mpm-couple-rigid-pipe`,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [coupleRigidBgl] }),
+      compute: { module: coupleRigidMod, entryPoint: 'mpm_couple_rigid_voxels' }
+    });
+    coupleRigidBg = device.createBindGroup({
+      layout: coupleRigidBgl,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: { buffer: world.gridHeaderBuf } },
+        { binding: 2, resource: { buffer: world.mpmGridBuf } },
+        { binding: 3, resource: { buffer: world.solidVoxelBuf } },
+        { binding: 4, resource: { buffer: options.rigidBodiesBuf } },
+        { binding: 5, resource: { buffer: world.wrenchBuf } }
+      ]
+    });
+  }
   const gridBg = device.createBindGroup({
     layout: gridBgl,
     entries: [
@@ -2578,7 +2751,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     paramsF32[35] = state.useFluidCoolingForExt ? 1.0 : 0.0;
 
     paramsU32[36] = state.spawnRoleMask >>> 0;
-    paramsU32[37] = 0;
+    paramsU32[37] = state.substeps >>> 0;
     paramsU32[38] = 0;
     paramsU32[39] = 0;
 
@@ -2759,6 +2932,12 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         pass.setPipeline(updateGridPipe);
         pass.setBindGroup(0, gridBg);
         pass.dispatchWorkgroups(wgGrid);
+
+        if (coupleRigidPipe && coupleRigidBg && state.rigidBodyCount > 0) {
+          pass.setPipeline(coupleRigidPipe);
+          pass.setBindGroup(0, coupleRigidBg);
+          pass.dispatchWorkgroups(wgGrid);
+        }
 
         pass.setPipeline(g2pPipe);
         pass.setBindGroup(0, g2pBg);

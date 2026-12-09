@@ -1588,18 +1588,10 @@ export function createSchroederSpatialEpochGpu(device, {
     && resolvedCellCapacity <= MAX_INCREMENTAL_MIGRATION_CELL_CAPACITY
     && incrementalMigrationEncoderFactory
   );
-  let incrementalMigrationEncoder = incrementalMigrationSupported
-    ? incrementalMigrationEncoderFactory(device, {
-        maxSourceCount: resolvedMaxSourceCount,
-        cellCapacity: resolvedCellCapacity,
-        maxMovedMembers: Math.min(16384, Math.max(1024, resolvedActiveSourceCapacity)),
-        allowMembershipDelta: true,
-        enforceCellJumpLimit: false,
-        maxDisplacementSpacingMultiple: 0,
-        targetDirectoryBuffers: arenas.map((arena) => arena.directoryBuffer),
-        label: `${label}-a2-incremental`
-      })
-    : null;
+  // Defer A2 incremental migration encoder creation until the first incremental
+  // reuse attempt (ensureIncrementalMigrationEncoder); Step 1 always performs a
+  // full radix build, so eager compilation adds 34 unnecessary sync pipelines on cold boot.
+  let incrementalMigrationEncoder = null;
   const lastAdmittedSnapshotsByKey = new Map();
   let lastAdmittedSnapshot = null;
   const snapshotKeyForPlan = (plan) => `${plan.sourceFamilyId}:${plan.sortMode}`;

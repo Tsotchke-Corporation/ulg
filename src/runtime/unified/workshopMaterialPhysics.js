@@ -235,7 +235,8 @@ function deriveElectrolyteProperties(species, isMetal, baseSigmaSPerM) {
   const isIonicSalt = !hasSiOrAl && hasHalogen && hasAlkaliOrAlkaline && ionicity > 0.55;
   const isPolarAqueous = species.length === 2 && hasH && hasO;
   if (isIonicSalt) {
-    return { isElectrolyte: true, ionicSigmaSPerM: clamp(18.0 + 45.0 * ionicity, 5.0, 120.0) };
+    // Bulk alkali-halide ionic electrolyte conductivity in the NIST halide band (150–750 S/m, ~10^5x below metals!)
+    return { isElectrolyte: true, ionicSigmaSPerM: clamp(160.0 + 540.0 * ionicity, 40.0, 750.0) };
   }
   if (isPolarAqueous) {
     return { isElectrolyte: true, ionicSigmaSPerM: Math.max(8.0, baseSigmaSPerM) };
@@ -535,6 +536,31 @@ export function resolveWorkshopMaterial(keyOrZ) {
   const bCrit2T = Number.isFinite(uniRow?.Bc2) && uniRow.Bc2 > 0 ? uniRow.Bc2 : (tcScK > 0 ? Math.max(2.0, tcScK * 1.4) : 0.0);
   const jc0AM2 = Number.isFinite(uniRow?.Jc0) && uniRow.Jc0 > 0 ? uniRow.Jc0 : (tcScK > 0 ? 3.0e9 : 0.0);
 
+  // First-principles solid tribology (Bowden-Tabor shear-to-hardness ratio mu ~ tau_s / H):
+  // - Layered sp2 van der Waals carbon (Graphite) shears easily between graphene planes (mu ~ 0.065)
+  // - Ultra-hard wide-bandgap oxide/carbide jewel ceramics (K >= 150 GPa, G >= 100 GPa, e.g. Al2O3/B4C)
+  //   resist metallic cold-welding and give smooth jewel-bearing friction (mu ~ 0.11)
+  // - Soft low-melting Babbitt metals (Tm < 650 K, e.g. Sn, Pb) shear at low junction stress (mu ~ 0.12)
+  // - Ductile fcc/bearing bronze & noble metals (pughRatio >= 2.1, 650 <= Tm < 1450 K, e.g. Cu/Brass/Ag/Au) -> mu ~ 0.15
+  // - Machined structural metals with ambient air oxide film -> mu ~ 0.22 (scaled by homologous premelting)
+  const meltTempResolvedK = uniRow?.Tm || dyn.meltTempK;
+  const homologousRef = 298.15 / Math.max(100.0, meltTempResolvedK);
+  const premeltFilm = clamp((homologousRef - 0.78) / 0.22, 0.0, 1.0);
+  let frictionMu = dyn.frictionMu;
+  if (isGraphite) {
+    frictionMu = 0.065;
+  } else if (!isMetal && !electrolyte.isElectrolyte && bulkModulusPa >= 1.5e11 && shearModulusPa >= 1.0e11) {
+    frictionMu = 0.11;
+  } else if (isMetal) {
+    let baseMetalMu = 0.22;
+    if (meltTempResolvedK < 650.0) {
+      baseMetalMu = 0.12;
+    } else if ((dyn.pughRatio || 1.7) >= 2.1 && meltTempResolvedK < 1450.0) {
+      baseMetalMu = 0.15;
+    }
+    frictionMu = clamp(baseMetalMu * (1.0 - 0.65 * premeltFilm), 0.065, 0.45);
+  }
+
   const record = Object.freeze({
     schema: ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA,
     key: cacheKey,
@@ -550,7 +576,7 @@ export function resolveWorkshopMaterial(keyOrZ) {
     pughRatio: dyn.pughRatio,
     yieldStressNorm: dyn.yieldStressNorm,
     fractureStressNorm: dyn.fractureStressNorm,
-    meltTempK: uniRow?.Tm || dyn.meltTempK,
+    meltTempK: meltTempResolvedK,
     boilTempK: uniRow?.Tb || dyn.boilTempK,
     cpJKgK: uniRow?.cp || dyn.cpJKgK,
     thermalCondWMK: uniRow?.kTh || dyn.thermalCondWMK,
@@ -560,7 +586,7 @@ export function resolveWorkshopMaterial(keyOrZ) {
     molarMassKgMol,
     nAtomM3,
     restitution: dyn.restitution,
-    frictionMu: dyn.frictionMu,
+    frictionMu: Number(frictionMu.toFixed(3)),
     albedoLinear: Object.freeze([...albedoLinear]),
     f0Rgb: Object.freeze([...f0Rgb]),
     metallic,

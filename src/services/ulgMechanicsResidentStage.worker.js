@@ -4978,9 +4978,14 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
     'laneSeed.levelAssignment.assignmentBuffer',
     execution.assignmentBuffer
   );
-  // Lane admission waits for the concurrent prewarm set to settle. Compilation
-  // failures remain fail-open and are sealed in the returned summary.
-  const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device);
+  // Lane admission waits for the scoped concurrent prewarm set to settle.
+  // Compilation failures remain fail-open and are sealed in the returned summary.
+  const prewarmScope = seedOptions.prewarmScope && typeof seedOptions.prewarmScope === 'object'
+    ? seedOptions.prewarmScope
+    : null;
+  const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device, {
+    prewarmScope
+  });
   return {
     schema: ULG_WORKER_SCHROEDER_LANE_SEED_STAGE_SCHEMA,
     status: 'worker-schroeder-lane-seeded',

@@ -1,7 +1,13 @@
 // Extracted from ulgMechanicsResidentStage.worker.js (Gate 6 Phase D mechanical decomposition).
 
 import {
-  enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors
+  enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors,
+  SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+  SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET
 } from '../runtime/sph/schroederSpatialMechanicalProposalsGpu.js';
 import {
   enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors
@@ -61,44 +67,96 @@ import {
 // Fail-open but completion-truthful: descriptors compile concurrently and the
 // lane seed awaits their settled summaries. A failed compile never rejects
 // lane admission, but "completed" now means the async work actually settled.
-export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors() {
+function resolveScopedMechanicalPrewarmOptions(prewarmScope = null) {
+  if (!prewarmScope || typeof prewarmScope !== 'object') {
+    return {};
+  }
+  const options = {};
+  if (Array.isArray(prewarmScope.directoryAbiVersions) && prewarmScope.directoryAbiVersions.length > 0) {
+    options.directoryAbiVersions = prewarmScope.directoryAbiVersions;
+  }
+  if (Array.isArray(prewarmScope.mechanicalProjectionVariants) && prewarmScope.mechanicalProjectionVariants.length > 0) {
+    options.mechanicalProjectionVariants = prewarmScope.mechanicalProjectionVariants;
+  }
+  const includeCoarse = prewarmScope.includeCoarseLevels !== false;
+  const profile = String(prewarmScope.solverBudgetProfile || '').trim().toLowerCase();
+  if (profile === 'studio') {
+    options.solverBudgets = includeCoarse
+      ? [
+          SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET,
+          SCHROEDER_SPATIAL_MECHANICAL_COARSE_STUDIO_SOLVER_BUDGET
+        ]
+      : [SCHROEDER_SPATIAL_MECHANICAL_STUDIO_SOLVER_BUDGET];
+  } else if (profile === 'interactive') {
+    options.solverBudgets = includeCoarse
+      ? [
+          SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET,
+          SCHROEDER_SPATIAL_MECHANICAL_COARSE_INTERACTIVE_SOLVER_BUDGET
+        ]
+      : [SCHROEDER_SPATIAL_MECHANICAL_INTERACTIVE_SOLVER_BUDGET];
+  } else if (profile === 'batch') {
+    options.solverBudgets = includeCoarse
+      ? [
+          SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET,
+          SCHROEDER_SPATIAL_MECHANICAL_COARSE_BATCH_SOLVER_BUDGET
+        ]
+      : [SCHROEDER_SPATIAL_MECHANICAL_BATCH_SOLVER_BUDGET];
+  }
+  return options;
+}
+
+export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors(prewarmScope = null) {
   // These are fixed algorithm/ABI variants, never chemical-law or scenario
   // specializations. Exact duplicate descriptors are harmless: the shared
   // prewarm primitive coalesces them using the same full identity as the live
   // pipeline cache (cache key + label + entry point + bindings).
-  return [
-    ...enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors(),
-    ...enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors(),
-    ...enumerateSphReactionStepPrewarmPipelineDescriptors(),
-    ...enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors(),
-    ...enumerateSphReactionProductPlacementSegmentedPrewarmPipelineDescriptors(),
+  const includeReactions = prewarmScope?.includeReactions !== false;
+  const includeChainLevels = prewarmScope?.includeCoarseLevels !== false;
+  const mechOptions = resolveScopedMechanicalPrewarmOptions(prewarmScope);
+  const descriptors = [
+    ...enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors(mechOptions),
     ...enumerateWebGpuStableRadixPrewarmPipelineDescriptors(),
     ...enumerateSphPhaseCarrierOneToFourPrewarmPipelineDescriptors(),
-    ...enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors(),
     ...enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors(),
-    ...enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors(),
-    ...enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors(),
-    ...enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors(),
-    ...enumerateSphExactFiniteWallPrewarmPipelineDescriptors(),
-    ...enumerateSchroederChainInventoryPrewarmPipelineDescriptors(),
-    ...enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors(),
-    ...enumerateSchroederSpatialChainClosurePrewarmPipelineDescriptors()
+    ...enumerateSphExactFiniteWallPrewarmPipelineDescriptors()
   ];
+  if (includeChainLevels) {
+    descriptors.push(
+      ...enumerateSchroederChainInventoryPrewarmPipelineDescriptors(),
+      ...enumerateSchroederSpatialChainClosurePrewarmPipelineDescriptors()
+    );
+  }
+  if (includeReactions) {
+    descriptors.push(
+      ...enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionStepPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionProductPlacementSegmentedPrewarmPipelineDescriptors(),
+      ...enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors(),
+      ...enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors(),
+      ...enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors()
+    );
+  }
+  return descriptors;
 }
 
 export async function prewarmWorkerSchroederLaneComputePipelines(device, {
-  enumeratePipelines = enumerateWorkerSchroederLanePrewarmPipelineDescriptors
+  enumeratePipelines = enumerateWorkerSchroederLanePrewarmPipelineDescriptors,
+  prewarmScope = null
 } = {}) {
   let descriptors;
   try {
     descriptors = typeof enumeratePipelines === 'function'
-      ? (enumeratePipelines() || [])
+      ? (enumeratePipelines(prewarmScope) || [])
       : [];
   } catch (error) {
     return {
       schema: 'peercompute.ulg.worker-schroeder-lane-pipeline-prewarm.v0',
       status: 'worker-lane-pipeline-prewarm-skipped-enumeration-failed',
       reason: error instanceof Error ? error.message : String(error),
+      prewarmScope: prewarmScope ? { ...prewarmScope } : null,
       requestedCount: 0,
       firedCount: 0
     };
@@ -108,6 +166,7 @@ export async function prewarmWorkerSchroederLaneComputePipelines(device, {
       schema: 'peercompute.ulg.worker-schroeder-lane-pipeline-prewarm.v0',
       status: 'worker-lane-pipeline-prewarm-skipped-no-enumeration',
       reason: 'the pipeline enumeration produced no descriptors',
+      prewarmScope: prewarmScope ? { ...prewarmScope } : null,
       requestedCount: 0,
       firedCount: 0
     };
@@ -130,6 +189,7 @@ export async function prewarmWorkerSchroederLaneComputePipelines(device, {
     schema: 'peercompute.ulg.worker-schroeder-lane-pipeline-prewarm.v0',
     status: 'worker-lane-pipeline-prewarm-completed',
     reason: null,
+    prewarmScope: prewarmScope ? { ...prewarmScope } : null,
     requestedCount: descriptors.length,
     firedCount: descriptors.length,
     settledCount: results.length,

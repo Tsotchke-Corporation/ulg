@@ -219,6 +219,13 @@ capabilities:
     dependency_constructor: "createSchroederSpatialDirectoryBuilderGpu"
     dependency_paths: ["src/runtime/unified/*.js", "src/runtime/sph/hybridRigidSphDynamicsGpu.js", "src/runtime/sph/ppfContactSolverGpu.js", "src/runtime/sph/particleRigidDynamicsGpu.js"]
 
+  - id: mlsmpm-95pct-and-workshop-machines
+    feature: "MLS-MPM Studio cold boot clears 95% fast across all presets and Workshop emergent machines achieve tight bearings, full rotations, forward cart drive with spinning passive front wheels, and two-way rigid-MPM molten debris coupling"
+    arming: { kind: other, path: "src/runtime/unified/workshopMultiphysicsGpu.js", pattern: "createWorkshopMultiphysicsSessionWebGpu" }
+    dependencies: [canonical-gpu-operators, workshop-app]
+    dependency_constructor: "createUnifiedMlsMpmContinuumOperator"
+    dependency_paths: ["src/runtime/unified/workshopMultiphysicsGpu.js", "src/runtime/unified/workshopMeshPpfGpu.js", "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js", "src/visualization/sphPhaseDemoMount.js"]
+
 invariants:
   # ---- 1. Canonical Unified Facilities (proves real operator wiring passes cleanly) ----
   - id: facilities-use-unified-law-graph-and-mlsmpm
@@ -691,3 +698,61 @@ invariants:
     evidence:
       trace_event_kind: "test_result"
       trace_name_pattern: "ss-unification-directory-and-ppf"
+
+  # ---- 10. MLS-MPM Studio 95% Cold Boot & Emergent Workshop Machines Invariants ----
+  - id: studio-cold-boot-first-frame-bootstrap
+    kind: authority
+    severity: critical
+    incident: "Dec 8 MLS-MPM Studio 95% hang incident: Schedule #1 ran 16 cold 3-level Schroeder steps (18-35+ s) and immediately fired Schedule #2 before workerVisualReady presented frame 1, starving the first isosurface draw."
+    config:
+      name: "workerVisualReady"
+    decision:
+      path: "src/visualization/sphPhaseDemoMount.js"
+
+  - id: studio-scoped-lane-seed-prewarm
+    kind: authority
+    severity: high
+    incident: "Dec 8 MLS-MPM Studio 95% hang incident: schroederLaneSeed synchronously compiled 261 compute pipelines across all 6 solver budgets and both ABIs before rendering frame 1."
+    config:
+      name: "prewarmScope"
+    decision:
+      path: "src/services/ulgMechanicsResidentStagePrewarm.js"
+
+  - id: workshop-ppf-analytic-smooth-wheel-floor
+    kind: authority
+    severity: critical
+    incident: "Dec 8 Workshop cart incident: 32-gon Cylinder wheel flat chords and Ericson closest_pt_triangle cancellation imposed rocking resistance & phantom 7.2-deg screw-thread normals, locking passive front wheels and breaking (+8,0,-6) shift invariance. Resolved with pure shape-agnostic 64-segment Cylinder/Tube meshes, cancellation-free orthogonal closest_pt_triangle, and 4-buffer mesh_ppf_floor_verts (zero sid== branches)."
+    config:
+      name: "mesh_ppf_floor_verts"
+    decision:
+      path: "src/runtime/unified/workshopMeshPpfGpu.js"
+    forbidden_override:
+      pattern: "sid == [0-9]+u|shape_id =="
+
+  - id: workshop-ppf-knuth-twosum-translation-invariance
+    kind: authority
+    severity: high
+    incident: "Dec 8 Workshop translation-invariance incident: 16-iteration f32 accumulation on world pos_m and (pos - p_prev)/dt velocity recovery suffered catastrophic cancellation at (+8, 0, -6) m. Resolved via substep displacement accumulator + Knuth TwoSum double-float commit."
+    config:
+      name: "load_body_vec3_bits"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-mpm-two-way-rigid-debris-coupling
+    kind: authority
+    severity: critical
+    incident: "Dec 8 Workshop molten wheel incident: unifiedMlsMpmContinuumGpu never read solidVoxelBuf or wrote wrenchBuf, so molten MLS-MPM wheel debris passed straight through intact rigid bodies with zero buoyancy/drag/contact force."
+    config:
+      name: "mpm_couple_rigid_voxels"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js"
+
+  - id: workshop-machines-and-studio-boot-runtime-exercise
+    kind: exercise
+    severity: high
+    incident: "Dec 8 MLS-MPM 95% stall & stalled Workshop machines incident: real Vulkan runtime receipts must prove Studio 100% cold boot across presets plus full-rotation Workshop machines, forward cart with spinning passive front wheels, and rigid-MPM molten debris coupling."
+    capability: mlsmpm-95pct-and-workshop-machines
+    window_days: 14
+    evidence:
+      trace_event_kind: "test_result"
+      trace_name_pattern: "workshop-emergent-machines-full-rotation"

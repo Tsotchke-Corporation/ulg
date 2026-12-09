@@ -436,7 +436,7 @@ export function createSolidWorldRasterizerOperator(world, {
   let disposed = false;
   return Object.freeze({
     id: ULG_SOLID_WORLD_RASTERIZER_OPERATOR_ID,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     isActive: (w) => Boolean(w.hasSolidVoxels && bodyCount > 0 && subCount > 0),
     encodeStep(encoder) {

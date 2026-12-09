@@ -37,7 +37,7 @@ export const ACCELERATOR_SPECIES = Object.freeze({
 
 export const ACCELERATOR_LAW_ADAPTER = Object.freeze({
   id: 'accelerator-unified-6d-symplectic-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze([
     'unified-relativistic-accelerator-optics',
     'unified-structural-shell-fsi',
@@ -167,7 +167,7 @@ export function createParticleAcceleratorSessionWebGpu(device, options = {}) {
 
   return Object.freeze({
     schema: ULG_PARTICLE_ACCELERATOR_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,

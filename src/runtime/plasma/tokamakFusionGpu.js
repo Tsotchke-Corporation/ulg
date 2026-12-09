@@ -28,7 +28,7 @@ export const TOKAMAK_FUELS = Object.freeze({
 
 export const TOKAMAK_LAW_ADAPTER = Object.freeze({
   id: 'tokamak-unified-mhd-shell-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze(['unified-mhd-plasma-em', 'unified-structural-shell-fsi', ULG_MPM_CONTINUUM_OPERATOR_ID]),
   scientificValidation: false
 });
@@ -164,7 +164,7 @@ export function createTokamakFusionSessionWebGpu(device, options = {}) {
 
   return Object.freeze({
     schema: ULG_TOKAMAK_FUSION_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,

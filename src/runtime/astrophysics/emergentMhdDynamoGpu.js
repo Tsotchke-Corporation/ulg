@@ -27,6 +27,7 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { createSchroederScaleChartDescriptor } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 
 export const ULG_EMERGENT_DYNAMO_SCHEMA = 'ulg.astrophysics.emergent-3d-mhd-dynamo-webgpu.v1';
 
@@ -35,8 +36,8 @@ export const EMERGENT_MHD_DYNAMO_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-emergent-3d-mhd-dynamo',
   orderConstraint: 'after:galactic-mhd-evolution',
   adapterMode: LAW_ADAPTER_MODES.AGGREGATE_FAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
-  reads: Object.freeze(['plasma-particle-velocities', 'magnetic-field-glm-grid']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['plasma-particle-velocities', 'magnetic-field-glm-grid', 'canonical-ss-epoch']),
   writes: Object.freeze(['magnetic-field-glm-grid']),
   accumulates: Object.freeze(['magnetic-energy-divb-telemetry']),
   pairedVolumeState: 'not-applicable',
@@ -655,6 +656,20 @@ export function createEmergent3dDynamoFieldWebGpu(device, {
   const n = Math.max(12, Math.min(32, Math.trunc(gridN)));
   const total = n * n * n;
   const dx = boxSize / n;
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: 0,
+    localMaxLevel: 2,
+    referenceSpacingM: Math.max(1e-4, dx),
+    localBaseSpacingM: Math.max(1e-4, dx),
+    originInParentUnits: [
+      (Number(centerOffset?.[0]) || 0) - 0.5 * boxSize,
+      (Number(centerOffset?.[1]) || 0) - 0.5 * boxSize,
+      (Number(centerOffset?.[2]) || 0) - 0.5 * boxSize
+    ],
+    label: `${label}-ss-chart`
+  });
   let currentB0 = Number(initialB0) || 0;
   const seedB = buildDivergenceFreeSeedBField({ gridN: n, boxSize, initialB0: currentB0, geometry });
 
@@ -956,6 +971,9 @@ export function createEmergent3dDynamoFieldWebGpu(device, {
 
   return Object.freeze({
     schema: ULG_EMERGENT_DYNAMO_SCHEMA,
+    lawAdapter: EMERGENT_MHD_DYNAMO_LAW_ADAPTER,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
     get gridN() { return n; },
     get boxSize() { return boxSize; },
     get geometry() { return geometry; },

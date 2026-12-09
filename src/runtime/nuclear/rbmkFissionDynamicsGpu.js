@@ -30,7 +30,7 @@ export const RBMK_PROMPT_GEN_TIME_S = 5.0e-4;
 
 export const RBMK_LAW_ADAPTER = Object.freeze({
   id: 'rbmk1000-unified-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze([
     ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
     'unified-structural-shell-fsi',
@@ -161,7 +161,7 @@ export function createRbmkFissionDynamicsSessionWebGpu(device, options = {}) {
 
   return Object.freeze({
     schema: ULG_RBMK_FISSION_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,

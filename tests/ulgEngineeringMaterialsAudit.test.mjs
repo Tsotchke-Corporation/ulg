@@ -113,7 +113,7 @@ test('Strict Static Anti-Hardcode & Single-ABI Audit across Unified Renderer & R
   ]) {
     const src = readRel(rel);
     assert.ok(!src.includes('@workgroup_size(1)'), `${rel} must have ZERO @workgroup_size(1) kernels`);
-    assert.ok(src.includes('UNIFIED_ACTIVE_GRID_3D'), `${rel} must declare truthful UNIFIED_ACTIVE_GRID_3D spatialAuthority`);
+    assert.ok(src.includes('CANONICAL_SS_EPOCH'), `${rel} must declare canonical Schroeder CANONICAL_SS_EPOCH spatialAuthority`);
   }
 
   // Confirm ALL 10 deleted legacy Frankenstein files + orphaned convexSolidPrimitives remain deleted

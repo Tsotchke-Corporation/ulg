@@ -103,7 +103,7 @@ test('ULG Tokamak Fusion Reactor native Vulkan proof: ITER burn, B0=0 collapse, 
     }));
 
     // ITER burning plasma assertions (strictly live GPU telemetry + RK2 alpha confinement!)
-    assert.equal(gpuProof.iterTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.iterTel.spatialAuthority, 'canonical-ss-epoch');
     assert.equal(gpuProof.iterTel.hasGpuTelemetry, true, 'Tokamak must report live GPU readback');
     assert.ok(gpuProof.iterTel.fusionPowerMW > 200, `ITER P_fus=${gpuProof.iterTel.fusionPowerMW} MW`);
     assert.ok(gpuProof.iterTel.fusionGainQ > 4.0, `ITER Q=${gpuProof.iterTel.fusionGainQ}`);

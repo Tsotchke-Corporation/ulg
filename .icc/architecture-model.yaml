@@ -73,6 +73,33 @@ components:
       - { path: "src/runtime/unified/workshopAssemblyCompiler.js", symbol: "compileWorkshopAssembly" }
     description: "Interactive 3D Material Workshop — must compose ULG canonical operators rather than forking private rigid/PDE silos."
 
+  - id: schroeder-spatial-regime
+    role: canonical-ss-authority
+    modules:
+      - "ulg-gpu-abi/src/schroederSpatialEpoch.js"
+      - "ulg-gpu-abi/src/schroederSpatialScaleAtlas.js"
+      - "src/runtime/sph/schroederSpatialDirectoryGpu.js"
+      - "src/runtime/sph/lawDagEpochScheduler.js"
+      - "src/runtime/sph/ppfCoreWgsl.js"
+    entry_points:
+      - { path: "src/runtime/sph/schroederSpatialDirectoryGpu.js", symbol: "createSchroederSpatialDirectoryBuilderGpu" }
+      - { path: "src/runtime/sph/lawDagEpochScheduler.js", symbol: "createLawDagEpochScheduler" }
+      - { path: "ulg-gpu-abi/src/schroederSpatialScaleAtlas.js", symbol: "createSchroederScaleChartDescriptor" }
+    description: "ONE canonical GPU Schroeder (SS) spatial directory (0x53534531 SSE1), 48-OOM scale chart atlas, Law-DAG epoch scheduler, and shared PPF cubic-barrier core."
+
+  - id: dynamics-toychest
+    role: rigid-sph-dynamics
+    modules:
+      - "src/runtime/sph/hybridRigidSphDynamicsGpu.js"
+      - "src/runtime/sph/ppfContactSolverGpu.js"
+      - "src/runtime/sph/particleRigidDynamicsGpu.js"
+      - "src/runtime/sph/sphSolidLiquidVelocitySeparationGpu.js"
+    entry_points:
+      - { path: "src/runtime/sph/hybridRigidSphDynamicsGpu.js", symbol: "createHybridRigidSphSessionWebGpu" }
+      - { path: "src/runtime/sph/ppfContactSolverGpu.js", symbol: "createPpfContactSolverWebGpu" }
+      - { path: "src/runtime/sph/particleRigidDynamicsGpu.js", symbol: "createParticleRigidDynamicsSessionWebGpu" }
+    description: "Rigid-SPH, PPF contact, particle-rigid, and solid-liquid slip solvers unified onto canonical Schroeder (SS) spatial directories."
+
 dataflows:
   - id: canonical-operators-to-facilities
     producer: canonical-gpu-operators
@@ -94,6 +121,20 @@ dataflows:
     produces: ["reaction_candidates", "stoichiometric_enthalpy"]
     consumes: ["discoverReactionCandidates"]
     key_space: { kind: module_path, identifier: "src/runtime/chemistry" }
+
+  - id: schroeder-regime-to-unified
+    producer: schroeder-spatial-regime
+    consumer: unified-spatial-world
+    produces: ["schroeder_scale_chart", "sse1_spatial_directory", "law_dag_scheduler"]
+    consumes: ["createSchroederScaleChartDescriptor", "createLawDagEpochScheduler"]
+    key_space: { kind: module_path, identifier: "src/runtime/sph" }
+
+  - id: schroeder-regime-to-dynamics
+    producer: schroeder-spatial-regime
+    consumer: dynamics-toychest
+    produces: ["sse1_spatial_directory", "ppf_cubic_barrier_core"]
+    consumes: ["createSchroederSpatialDirectoryBuilderGpu", "PPF_CUBIC_BARRIER_CORE_WGSL"]
+    key_space: { kind: module_path, identifier: "src/runtime/sph" }
 
 capabilities:
   - id: workshop-law-graph
@@ -137,6 +178,13 @@ capabilities:
     dependencies: [gate2-chemistry]
     dependency_constructor: "discoverReactionCandidates"
     dependency_paths: ["src/runtime/unified/workshop*.js", "src/runtime/unified/operators/*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: schroeder-spatial-unification
+    feature: "All ULG physics engines (Studio, Unified Facilities & Workshop, Dynamics Toychest, Particle-Rigid, Planetary Surface MPM) share ONE canonical Schroeder (SS) spatial directory & Law-DAG regime"
+    arming: { kind: other, path: "src/runtime/unified/spatialWorldGpu.js", pattern: "createSpatialWorldGpu" }
+    dependencies: [schroeder-spatial-regime]
+    dependency_constructor: "createSchroederSpatialDirectoryBuilderGpu"
+    dependency_paths: ["src/runtime/unified/*.js", "src/runtime/sph/hybridRigidSphDynamicsGpu.js", "src/runtime/sph/ppfContactSolverGpu.js", "src/runtime/sph/particleRigidDynamicsGpu.js"]
 
 invariants:
   # ---- 1. Canonical Unified Facilities (proves real operator wiring passes cleanly) ----
@@ -495,3 +543,118 @@ invariants:
       path: "src/runtime/unified/assemblies/locomotive242A1Assembly.js"
     forbidden_override:
       pattern: "Math\\.sin\\(wheelAngleRad\\)"
+
+  # ---- 9. Option B Repo-Wide Schroeder (SS) Spatial Unification Invariants (ADR-0003) ----
+  - id: spatial-world-uses-canonical-ss-epoch
+    kind: authority
+    severity: critical
+    incident: "ADR-0003 Option B spatial unification: SpatialWorld ran a standalone UNIFIED_ACTIVE_GRID_3D authority instead of anchoring to canonical Schroeder (SS) scale charts and SSE1 spatial directories."
+    config:
+      name: "createSchroederScaleChartDescriptor"
+    decision:
+      path: "src/runtime/unified/spatialWorldGpu.js"
+    forbidden_override:
+      pattern: "UNIFIED_ACTIVE_GRID_3D"
+
+  - id: unified-law-graph-uses-ss-epoch-scheduler
+    kind: authority
+    severity: critical
+    incident: "ADR-0003 Option B spatial unification: UnifiedLawGraph rejected CANONICAL_SS_EPOCH and bypassed LawDagEpochScheduler validation, view hoisting, and GPU resource lease tracking."
+    config:
+      name: "createLawDagEpochScheduler"
+    decision:
+      path: "src/runtime/unified/unifiedLawGraph.js"
+    forbidden_override:
+      pattern: "UNIFIED_ACTIVE_GRID_3D"
+
+  - id: workshop-mesh-ppf-uses-ss-directory-broadphase
+    kind: authority
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: Workshop triangle-mesh PPF scanned all sub-primitives brute-force O(N^2) instead of querying the canonical SSE1 coarse-body Schroeder directory."
+    config:
+      name: "createSchroederSpatialDirectoryBuilderGpu"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-shares-canonical-ppf-core
+    kind: authority
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: Workshop duplicated Ando cubic-barrier and 3x3 Contact Gram Jacobi WGSL separately from Toychest PPF."
+    config:
+      name: "PPF_CUBIC_BARRIER_CORE_WGSL"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: hybrid-rigid-sph-retires-private-csr
+    kind: authority
+    severity: critical
+    incident: "ADR-0003 Option B spatial unification: hybridRigidSphDynamicsGpu built a private Blelloch CSR grid (CSR_CELL_DIRECTORY) instead of consuming canonical SSE1 SchroederSpatialDirectoryGpu."
+    config:
+      name: "createSchroederSpatialDirectoryBuilderGpu"
+    decision:
+      path: "src/runtime/sph/hybridRigidSphDynamicsGpu.js"
+    forbidden_override:
+      pattern: "CSR_CELL_DIRECTORY"
+
+  - id: ppf-contact-retires-private-bcsr
+    kind: authority
+    severity: critical
+    incident: "ADR-0003 Option B spatial unification: ppfContactSolverGpu built a second private coarse-body Blelloch CSR grid (bcsr_scan_local) instead of canonical SSE1 SchroederSpatialDirectoryGpu."
+    config:
+      name: "createSchroederSpatialDirectoryBuilderGpu"
+    decision:
+      path: "src/runtime/sph/ppfContactSolverGpu.js"
+    forbidden_override:
+      pattern: "bcsr_scan_local"
+
+  - id: ppf-contact-shares-canonical-ppf-core
+    kind: authority
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: ppfContactSolverGpu and workshopMultiphysicsGpu must share ONE canonical Ando cubic-barrier + 3x3 Contact Gram Jacobi WGSL core."
+    config:
+      name: "PPF_CUBIC_BARRIER_CORE_WGSL"
+    decision:
+      path: "src/runtime/sph/ppfContactSolverGpu.js"
+
+  - id: particle-rigid-retires-private-csr
+    kind: authority
+    severity: critical
+    incident: "ADR-0003 Option B spatial unification: particleRigidDynamicsGpu built a third private Blelloch CSR grid (CSR_CELL_DIRECTORY) instead of canonical SSE1 SchroederSpatialDirectoryGpu."
+    config:
+      name: "createSchroederSpatialDirectoryBuilderGpu"
+    decision:
+      path: "src/runtime/sph/particleRigidDynamicsGpu.js"
+    forbidden_override:
+      pattern: "CSR_CELL_DIRECTORY"
+
+  - id: solid-liquid-slip-uses-canonical-ss
+    kind: authority
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: sphSolidLiquidVelocitySeparationGpu remained tagged PRIVATE_3D_GRID instead of CANONICAL_SS_EPOCH."
+    config:
+      name: "CANONICAL_SS_EPOCH"
+    decision:
+      path: "src/runtime/sph/sphSolidLiquidVelocitySeparationGpu.js"
+    forbidden_override:
+      pattern: "PRIVATE_3D_GRID"
+
+  - id: surface-mpm-anchored-to-ss-chart
+    kind: authority
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: surfaceDeformationMpmGpu used unanchored PRIVATE_3D_GRID instead of SchroederScaleChartDescriptor + CANONICAL_SS_EPOCH."
+    config:
+      name: "createSchroederScaleChartDescriptor"
+    decision:
+      path: "src/runtime/astrophysics/surfaceDeformationMpmGpu.js"
+    forbidden_override:
+      pattern: "PRIVATE_3D_GRID"
+
+  - id: ss-unification-directory-runtime-exercise
+    kind: exercise
+    severity: high
+    incident: "ADR-0003 Option B spatial unification: canonical SSE1 directory builder, shared PPF core, and unified SS broadphase must be proven on real Vulkan hardware."
+    capability: schroeder-spatial-unification
+    window_days: 14
+    evidence:
+      trace_event_kind: "test_result"
+      trace_name_pattern: "ss-unification-directory-and-ppf"

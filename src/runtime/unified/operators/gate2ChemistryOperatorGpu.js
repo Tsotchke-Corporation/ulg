@@ -978,7 +978,7 @@ export function createGate2ChemistryOperator(world, {
   return Object.freeze({
     id,
     schema: ULG_GATE2_CHEMISTRY_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     compiled,
     isActive: (w) => Boolean((w.hasFluid || w.hasMpm) && compiled.ruleCount > 0),

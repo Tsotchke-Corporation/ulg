@@ -22,6 +22,7 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { createSchroederScaleChartDescriptor } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 import { resolveDynamicsMaterial } from '../sph/materialDynamicsBank.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
 
@@ -30,8 +31,8 @@ export const SURFACE_DEFORMATION_MPM_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-surface-deformation-mpm',
   orderConstraint: 'after:planetary-surface-vehicles',
   adapterMode: LAW_ADAPTER_MODES.EXACT_NEAR,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
-  reads: Object.freeze(['surface-deform-field', 'mpm-ejecta-points', 'rigid-boulder-poses']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['surface-deform-field', 'mpm-ejecta-points', 'rigid-boulder-poses', 'canonical-ss-epoch']),
   writes: Object.freeze(['surface-deform-field', 'mpm-ejecta-points', 'rigid-boulder-vertices']),
   accumulates: Object.freeze(['crater-thermal-ledger', 'mpm-momentum-grid']),
   pairedVolumeState: 'not-applicable',
@@ -135,6 +136,16 @@ export function createSparseDeformChunkLruManager({
   onLoadChunk = null
 } = {}) {
   const slots = new Map(); // key "cx,cz" -> { cx, cz, key, stamps, dirty, lastUsedTick }
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: 0,
+    localMaxLevel: 3,
+    referenceSpacingM: Math.max(1.0, chunkSizeM / DEFORM_GRID_N),
+    localBaseSpacingM: Math.max(1.0, chunkSizeM / DEFORM_GRID_N),
+    originInParentUnits: [-0.5 * chunkSizeM, 0.0, -0.5 * chunkSizeM],
+    label: 'surface-deform-lru-ss-chart'
+  });
   let tick = 0;
   let centerChunk = { cx: 0, cz: 0 };
 
@@ -223,6 +234,8 @@ export function createSparseDeformChunkLruManager({
   return Object.freeze({
     chunkSizeM,
     maxSlots,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
     updateCenterWorldXZ,
     recordStamp,
     getActiveStampsInWindow,
@@ -1831,7 +1844,21 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     }
   }
 
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: -1,
+    localMaxLevel: 3,
+    referenceSpacingM: 2.5,
+    localBaseSpacingM: 2.5,
+    originInParentUnits: [-DEFORM_PATCH_HALF_M, 0.0, -DEFORM_PATCH_HALF_M],
+    label: `${label}-ss-chart`
+  });
+
   return Object.freeze({
+    lawAdapter: SURFACE_DEFORMATION_MPM_LAW_ADAPTER,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
     getResidentDeformBuffer: () => deformBuf,
     getResidentMpmPointsBuffer: () => mpmPointsBuf,
     getResidentBoulderVertBuffer: () => boulderVertBuf,

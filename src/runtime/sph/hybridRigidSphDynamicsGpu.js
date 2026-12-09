@@ -27,6 +27,14 @@ import {
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
 } from './lawAdapterContract.js';
+import { createLawDagEpochScheduler } from './lawDagEpochScheduler.js';
+import {
+  SS_ACTIVE_FILTER,
+  SS_INGESTION_MODES,
+  buildSchroederDirectoryLookupWgsl,
+  createSchroederSpatialDirectoryBuilderGpu
+} from './schroederSpatialDirectoryGpu.js';
+import { createSchroederScaleChartDescriptor } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 import {
   RIGID_BODY_STRIDE_FLOATS,
   buildParticleRigidBodiesSpec
@@ -45,6 +53,7 @@ import {
 import { ENGINEERING_SHAPE_IDS } from './meshToRigidParticles.js';
 import {
   CONTACT_SOLVER_MODES,
+  PPF_CONTACT_SOLVER_LAW_ADAPTER,
   createPpfContactSolverWebGpu,
   normalizeContactSolverMode
 } from './ppfContactSolverGpu.js';
@@ -141,8 +150,8 @@ export const HYBRID_RIGID_SPH_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:hybrid-rigid-sph-dynamics',
   orderConstraint: 'after:material-polytope-lut-pack',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CSR_CELL_DIRECTORY,
-  reads: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'gate12-material-lut', 'private-csr-cell-directory']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'gate12-material-lut', 'canonical-ss-epoch']),
   writes: Object.freeze(['hybrid-rigid-frames', 'hybrid-world-particles', 'sph-density-pressure']),
   accumulates: Object.freeze(['particle-wrenches', 'hybrid-dynamics-telemetry']),
   pairedVolumeState: Object.freeze({ v0Lane: 'local-particles.rest_vol', jLane: 'sph-density-pressure.rho' }),
@@ -605,22 +614,13 @@ fn dlm_free_rotate(q_in: vec4<f32>, I_prin: vec3<f32>, L_world: vec3<f32>, dt: f
   q = normalize(quat_mul(q, r0b));
   return q;
 }
-
-fn cell_coords_for_pos(p: vec3<f32>, params: HybridParams) -> vec3<i32> {
-  let rel = (p - params.grid_origin_inv.xyz) * params.grid_origin_inv.w;
-  return clamp(
-    vec3<i32>(floor(rel)),
-    vec3<i32>(0),
-    vec3<i32>(i32(params.grid_x) - 1, i32(params.grid_y) - 1, i32(params.grid_z) - 1)
-  );
-}
-
-fn cell_linear_idx(c: vec3<i32>, params: HybridParams) -> u32 {
-  return u32(c.x) + u32(c.y) * params.grid_x + u32(c.z) * params.grid_x * params.grid_y;
-}
 `;
 
-// ---- Stage 1 & 2: Clear CSR cells + Scatter rigid particles + Count per cell ----
+const HYBRID_SS_DIR_LOOKUP_WGSL = buildSchroederDirectoryLookupWgsl({ bufferName: 'ss_dir' });
+
+// ---- Stage 1 & 2: Clear Regime Counters + Scatter Rigid Particle Poses ----
+// Spatial directory construction is delegated to ULG's ONE canonical SSE1 Schroeder
+// Spatial Directory Builder (`createSchroederSpatialDirectoryBuilderGpu`) — ZERO private CSR!
 const CLEAR_AND_SCATTER_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
@@ -628,15 +628,11 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(1) var<storage, read> bodies: array<HybridBody>;
 @group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(3) var<storage, read_write> world_parts: array<WorldPart>;
-@group(0) @binding(4) var<storage, read_write> cell_counts: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> active_counters: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> active_counters: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn clear_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn clear_active_counters(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c = gid.x;
-  if (c < params.cell_count + 1u) {
-    atomicStore(&cell_counts[c], 0u);
-  }
   if (c < 5u) {
     // Clear per-substep regime counts [0..3] and step reaction count [4]; preserve [5] cumulative reaction count!
     atomicStore(&active_counters[c], 0u);
@@ -644,7 +640,7 @@ fn clear_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn scatter_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn scatter_world_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= params.particle_count) { return; }
 
@@ -688,157 +684,10 @@ fn scatter_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     atomicAdd(&active_counters[3], 1u);
   }
-
-  let cc = cell_coords_for_pos(wp.pos_r.xyz, params);
-  let cid = cell_linear_idx(cc, params);
-  atomicAdd(&cell_counts[cid], 1u);
 }
 `;
 
-// ---- Stage 3: Exact Parallel 2-Level Blelloch Exclusive Prefix Sum (ZERO WG(1)!) ----
-// Handles up to 256 * 512 = 131,072 CSR cells in 3 workgroup-parallel dispatches!
-const CSR_BLELLOCH_SCAN_WGSL = /* wgsl */ `
-${HYBRID_SHARED_STRUCTS_WGSL}
-
-@group(0) @binding(0) var<uniform> params: HybridParams;
-@group(0) @binding(1) var<storage, read> cell_counts: array<u32>;
-@group(0) @binding(2) var<storage, read_write> cell_offsets: array<u32>;
-@group(0) @binding(3) var<storage, read_write> cell_cursors: array<u32>;
-@group(0) @binding(4) var<storage, read_write> block_sums: array<u32>;
-
-var<workgroup> smem: array<u32, 512>;
-
-@compute @workgroup_size(256)
-fn scan_cells_local(
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(workgroup_id) wid: vec3<u32>
-) {
-  let tid = lid.x;
-  let base = wid.x * 512u;
-  let total = params.cell_count + 1u;
-  let i0 = base + tid;
-  let i1 = base + tid + 256u;
-
-  smem[tid] = select(0u, cell_counts[i0], i0 < total);
-  smem[tid + 256u] = select(0u, cell_counts[i1], i1 < total);
-
-  // Up-sweep (reduce)
-  var offset = 1u;
-  for (var d = 256u; d > 0u; d = d >> 1u) {
-    workgroupBarrier();
-    if (tid < d) {
-      let ai = offset * (2u * tid + 1u) - 1u;
-      let bi = offset * (2u * tid + 2u) - 1u;
-      smem[bi] = smem[bi] + smem[ai];
-    }
-    offset = offset << 1u;
-  }
-
-  if (tid == 0u) {
-    block_sums[wid.x] = smem[511];
-    smem[511] = 0u;
-  }
-
-  // Down-sweep
-  for (var d = 1u; d < 512u; d = d << 1u) {
-    offset = offset >> 1u;
-    workgroupBarrier();
-    if (tid < d) {
-      let ai = offset * (2u * tid + 1u) - 1u;
-      let bi = offset * (2u * tid + 2u) - 1u;
-      let t = smem[ai];
-      smem[ai] = smem[bi];
-      smem[bi] = smem[bi] + t;
-    }
-  }
-  workgroupBarrier();
-
-  if (i0 < total) { cell_offsets[i0] = smem[tid]; }
-  if (i1 < total) { cell_offsets[i1] = smem[tid + 256u]; }
-}
-
-@compute @workgroup_size(256)
-fn scan_block_sums(@builtin(local_invocation_id) lid: vec3<u32>) {
-  let tid = lid.x;
-  let n_blocks = (params.cell_count + 1u + 511u) / 512u;
-  smem[tid] = select(0u, block_sums[tid], tid < n_blocks);
-  smem[tid + 256u] = select(0u, block_sums[tid + 256u], tid + 256u < n_blocks);
-
-  var offset = 1u;
-  for (var d = 256u; d > 0u; d = d >> 1u) {
-    workgroupBarrier();
-    if (tid < d) {
-      let ai = offset * (2u * tid + 1u) - 1u;
-      let bi = offset * (2u * tid + 2u) - 1u;
-      smem[bi] = smem[bi] + smem[ai];
-    }
-    offset = offset << 1u;
-  }
-  if (tid == 0u) { smem[511] = 0u; }
-  for (var d = 1u; d < 512u; d = d << 1u) {
-    offset = offset >> 1u;
-    workgroupBarrier();
-    if (tid < d) {
-      let ai = offset * (2u * tid + 1u) - 1u;
-      let bi = offset * (2u * tid + 2u) - 1u;
-      let t = smem[ai];
-      smem[ai] = smem[bi];
-      smem[bi] = smem[bi] + t;
-    }
-  }
-  workgroupBarrier();
-
-  if (tid < n_blocks) { block_sums[tid] = smem[tid]; }
-  if (tid + 256u < n_blocks) { block_sums[tid + 256u] = smem[tid + 256u]; }
-}
-
-@compute @workgroup_size(256)
-fn scan_cells_add(
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(workgroup_id) wid: vec3<u32>
-) {
-  let tid = lid.x;
-  let base = wid.x * 512u;
-  let total = params.cell_count + 1u;
-  let add_val = block_sums[wid.x];
-  let i0 = base + tid;
-  let i1 = base + tid + 256u;
-  if (i0 < total) {
-    let v = cell_offsets[i0] + add_val;
-    cell_offsets[i0] = v;
-    cell_cursors[i0] = v;
-  }
-  if (i1 < total) {
-    let v = cell_offsets[i1] + add_val;
-    cell_offsets[i1] = v;
-    cell_cursors[i1] = v;
-  }
-}
-`;
-
-// ---- Stage 4: Overflow-Free CSR Particle Scatter ----
-const BIN_CSR_WGSL = /* wgsl */ `
-${HYBRID_SHARED_STRUCTS_WGSL}
-
-@group(0) @binding(0) var<uniform> params: HybridParams;
-@group(0) @binding(1) var<storage, read> world_parts: array<WorldPart>;
-@group(0) @binding(2) var<storage, read_write> cell_cursors: array<atomic<u32>>;
-@group(0) @binding(3) var<storage, read_write> sorted_indices: array<u32>;
-
-@compute @workgroup_size(64)
-fn bin_particles_csr(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let i = gid.x;
-  if (i >= params.particle_count) { return; }
-  let cc = cell_coords_for_pos(world_parts[i].pos_r.xyz, params);
-  let cid = cell_linear_idx(cc, params);
-  let slot = atomicAdd(&cell_cursors[cid], 1u);
-  if (slot < params.particle_count) {
-    sorted_indices[slot] = i;
-  }
-}
-`;
-
-// ---- Stage 5: Localized SPH Density & Tait/Polytope Pressure (Dormant when active_sph == 0!) ----
+// ---- Stage 5: Localized SPH Density & Tait/Polytope Pressure via Canonical SSE1 (6 storage bufs!) ----
 const SPH_DENSITY_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
@@ -846,10 +695,10 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
 @group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
-@group(0) @binding(4) var<storage, read> cell_offsets: array<u32>;
-@group(0) @binding(5) var<storage, read> sorted_indices: array<u32>;
-@group(0) @binding(6) var<storage, read_write> sph_state: array<vec4<f32>>; // (rho, pressure, neighbor_cnt, boundary_psi)
-@group(0) @binding(7) var<storage, read> active_counters: array<u32>;
+@group(0) @binding(4) var<storage, read> ss_dir: array<u32>;
+@group(0) @binding(5) var<storage, read_write> sph_state: array<vec4<f32>>; // (rho, pressure, neighbor_cnt, boundary_psi)
+@group(0) @binding(6) var<storage, read> active_counters: array<u32>;
+${HYBRID_SS_DIR_LOOKUP_WGSL}
 
 @compute @workgroup_size(64)
 fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -877,7 +726,11 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
   let poly6_c = 315.0 / (64.0 * PI_F * max(1e-9, h9));
 
   let pi = wp_i.pos_r.xyz;
-  let cc = cell_coords_for_pos(pi, params);
+  if (!ss_dir_is_valid()) {
+    sph_state[i] = vec4<f32>(0.0);
+    return;
+  }
+  let cc = ss_dir_pos_to_cell_clamped(pi);
 
   var sigma = 0.0;
   var w_liq_vol = 0.0;
@@ -885,19 +738,13 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
   var n_cnt = 0.0;
 
   for (var dz = -1; dz <= 1; dz = dz + 1) {
-    let nz = cc.z + dz;
-    if (nz < 0 || nz >= i32(params.grid_z)) { continue; }
     for (var dy = -1; dy <= 1; dy = dy + 1) {
-      let ny = cc.y + dy;
-      if (ny < 0 || ny >= i32(params.grid_y)) { continue; }
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let nx = cc.x + dx;
-        if (nx < 0 || nx >= i32(params.grid_x)) { continue; }
-        let cid = cell_linear_idx(vec3<i32>(nx, ny, nz), params);
-        let start = cell_offsets[cid];
-        let end = cell_offsets[cid + 1u];
-        for (var s = start; s < end; s = s + 1u) {
-          let j = sorted_indices[s];
+        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+        let rng = ss_dir_cell_member_range(compact_cell);
+        for (var s = rng.x; s < rng.y; s = s + 1u) {
+          let j = ss_dir_member_at(s);
           let wp_j = world_parts[j];
           let reg_j = u32(round(wp_j.thermo.w));
           if (reg_j == 3u) { continue; } // Vapor does not pressurize liquid hydrostatic density!
@@ -928,7 +775,13 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
       sph_state[i] = vec4<f32>(0.0);
       return;
     }
-    let w_avail = max(0.08, 0.26 - w_sol_vol * 0.50);
+    // Exact SPH partition-of-unity submersion fraction:
+    // In bulk fluid, self_w + w_liq_vol + w_sol_vol ~= 0.92..1.00. Subtracting self_w and neighboring
+    // solid volume w_sol_vol yields exact available liquid kernel volume for BOTH multi-particle rigid
+    // bodies (reg == 0u, high w_sol_vol) and isolated free grains (reg == 2u, low w_sol_vol), preventing
+    // half-exposed free-surface grains from receiving 100% full-submersion Archimedes buoyancy!
+    let self_w = lp_i.pmeta.w * poly6_c * h2 * h2 * h2;
+    let w_avail = max(0.08, (0.92 - self_w) - w_sol_vol);
     let sub_frac = clamp(w_liq_vol / w_avail, 0.0, 1.0);
     sph_state[i] = vec4<f32>(0.0, sub_frac, w_liq_vol, n_cnt);
     return;
@@ -956,7 +809,7 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 // ---- Stage 6: Unified Coupled Contact + Localized SPH + Thermal Conduction + Impact Stress ----
-// Exactly 8 storage buffers (mat_lut, bodies, local_parts, world_parts, cell_offsets, sorted_indices, sph_state, part_wrench)!
+// Strictly 7 storage buffers (mat_lut, bodies, local_parts, world_parts, ss_dir, sph_state, part_wrench) — Apple Metal safe!
 const COUPLED_FORCES_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
@@ -965,10 +818,10 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(2) var<storage, read> bodies: array<HybridBody>;
 @group(0) @binding(3) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(4) var<storage, read> world_parts: array<WorldPart>;
-@group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
-@group(0) @binding(6) var<storage, read> sorted_indices: array<u32>;
-@group(0) @binding(7) var<storage, read> sph_state: array<vec4<f32>>;
-@group(0) @binding(8) var<storage, read_write> part_wrench: array<PartWrench>;
+@group(0) @binding(5) var<storage, read> ss_dir: array<u32>;
+@group(0) @binding(6) var<storage, read> sph_state: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read_write> part_wrench: array<PartWrench>;
+${HYBRID_SS_DIR_LOOKUP_WGSL}
 `;
 
 // Wait: count storage bindings above carefully!
@@ -1034,7 +887,6 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fourier_sc = max(0.01, params.fourier_scale_pad.x);
   let th_dt_scale = params.dt * params.thermal_gain * fourier_sc;
 
-  let cc = cell_coords_for_pos(pi, params);
   let omega_n = params.contact_omega;
   let k_cond_i = mat_i.thermo.w;
   let is_bath_i = (lp_i.pmeta.x < -1.5);
@@ -1042,21 +894,17 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bath_nu = max(1.0, params.bath_flags.z);
   let thermo_active_i = (!is_bath_i) || bath_thermo_on;
 
-  for (var dz = -1; dz <= 1; dz = dz + 1) {
-    let nz = cc.z + dz;
-    if (nz < 0 || nz >= i32(params.grid_z)) { continue; }
+  let dir_ok = ss_dir_is_valid();
+  let cc = select(vec3<i32>(0), ss_dir_pos_to_cell_clamped(pi), dir_ok);
+  for (var dz = -1; dz <= 1 && dir_ok; dz = dz + 1) {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
-      let ny = cc.y + dy;
-      if (ny < 0 || ny >= i32(params.grid_y)) { continue; }
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let nx = cc.x + dx;
-        if (nx < 0 || nx >= i32(params.grid_x)) { continue; }
-        let cid = cell_linear_idx(vec3<i32>(nx, ny, nz), params);
-        let start = cell_offsets[cid];
-        let end = cell_offsets[cid + 1u];
+        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+        let rng = ss_dir_cell_member_range(compact_cell);
 
-        for (var s = start; s < end; s = s + 1u) {
-          let j = sorted_indices[s];
+        for (var s = rng.x; s < rng.y; s = s + 1u) {
+          let j = ss_dir_member_at(s);
           if (j == i) { continue; }
 
           let wp_j = world_parts[j];
@@ -1580,7 +1428,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 // ---- Stage 6a: Explicit Curvature-Driven Capillary Surface Tension (CSF) + Young-Dupre Wetting ----
-// Strictly <= 8 storage buffers! Dormant early-out when active_sph == 0 or capillary_wetting_gain <= 0.
+// Strictly 6 storage buffers via canonical SSE1! Dormant early-out when active_sph == 0 or capillary_wetting_gain <= 0.
 const CAPILLARY_WETTING_WGSL = /* wgsl */ `
 ${HYBRID_SHARED_STRUCTS_WGSL}
 
@@ -1588,10 +1436,10 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
 @group(0) @binding(2) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(3) var<storage, read> world_parts: array<WorldPart>;
-@group(0) @binding(4) var<storage, read> cell_offsets: array<u32>;
-@group(0) @binding(5) var<storage, read> sorted_indices: array<u32>;
-@group(0) @binding(6) var<storage, read_write> part_wrench: array<PartWrench>;
-@group(0) @binding(7) var<storage, read> active_counters: array<u32>;
+@group(0) @binding(4) var<storage, read> ss_dir: array<u32>;
+@group(0) @binding(5) var<storage, read_write> part_wrench: array<PartWrench>;
+@group(0) @binding(6) var<storage, read> active_counters: array<u32>;
+${HYBRID_SS_DIR_LOOKUP_WGSL}
 
 @compute @workgroup_size(64)
 fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1619,25 +1467,20 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h6 = h2 * h2 * h2;
   let spiky_grad_c = -45.0 / (PI_F * max(1e-9, h6));
 
-  let cc = cell_coords_for_pos(pi, params);
+  if (!ss_dir_is_valid()) { return; }
+  let cc = ss_dir_pos_to_cell_clamped(pi);
   var grad_c = vec3<f32>(0.0);
   var lap_c = 0.0;
   var f_wet = vec3<f32>(0.0);
 
   for (var dz = -1; dz <= 1; dz = dz + 1) {
-    let nz = cc.z + dz;
-    if (nz < 0 || nz >= i32(params.grid_z)) { continue; }
     for (var dy = -1; dy <= 1; dy = dy + 1) {
-      let ny = cc.y + dy;
-      if (ny < 0 || ny >= i32(params.grid_y)) { continue; }
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let nx = cc.x + dx;
-        if (nx < 0 || nx >= i32(params.grid_x)) { continue; }
-        let cid = cell_linear_idx(vec3<i32>(nx, ny, nz), params);
-        let start = cell_offsets[cid];
-        let end = cell_offsets[cid + 1u];
-        for (var s = start; s < end; s = s + 1u) {
-          let j = sorted_indices[s];
+        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+        let rng = ss_dir_cell_member_range(compact_cell);
+        for (var s = rng.x; s < rng.y; s = s + 1u) {
+          let j = ss_dir_member_at(s);
           if (j == i) { continue; }
           let wp_j = world_parts[j];
           let reg_j = u32(round(wp_j.thermo.w));
@@ -1699,7 +1542,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// ---- Stage 6b: Canonical Gate 2 Pairwise Arrhenius Chemical Reactions (<= 8 Storage Buffers!) ----
+// ---- Stage 6b: Canonical Gate 2 Pairwise Arrhenius Chemical Reactions via SSE1 (7 Storage Buffers!) ----
 // Dormant early-out when `params.env_thermo.w <= 0.0`. Reads directional N x N `reaction_lut`
 // compiled from ULG's canonical `discoverReactionCandidates` + `standardReactionEnthalpyReference`!
 const CHEMICAL_REACTIONS_WGSL = /* wgsl */ `
@@ -1710,10 +1553,10 @@ ${HYBRID_SHARED_STRUCTS_WGSL}
 @group(0) @binding(2) var<storage, read> reaction_lut: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> local_parts: array<LocalPart>;
 @group(0) @binding(4) var<storage, read> world_parts: array<WorldPart>;
-@group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
-@group(0) @binding(6) var<storage, read> sorted_indices: array<u32>;
-@group(0) @binding(7) var<storage, read_write> part_wrench: array<PartWrench>;
-@group(0) @binding(8) var<storage, read_write> active_counters: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> ss_dir: array<u32>;
+@group(0) @binding(6) var<storage, read_write> part_wrench: array<PartWrench>;
+@group(0) @binding(7) var<storage, read_write> active_counters: array<atomic<u32>>;
+${HYBRID_SS_DIR_LOOKUP_WGSL}
 
 fn rxn_hash01(a: u32, b: u32, s: u32) -> f32 {
   // Symmetric pair hash so BOTH reactants (i, j) and (j, i) evaluate identical reaction probability!
@@ -1732,6 +1575,7 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   let general_rxn_gain = params.env_thermo.w;
   let bath_rxn_gain = params.bath_flags.y;
   if (general_rxn_gain <= 0.0001 && bath_rxn_gain <= 0.0001) { return; }
+  if (!ss_dir_is_valid()) { return; }
 
   let wp_i = world_parts[i];
   let lp_i = local_parts[i];
@@ -1742,7 +1586,7 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pi = wp_i.pos_r.xyz;
   let ri = wp_i.pos_r.w;
   let Ti = wp_i.thermo.x;
-  let cc = cell_coords_for_pos(pi, params);
+  let cc = ss_dir_pos_to_cell_clamped(pi);
 
   var triggered = false;
   var chosen_mat = -1.0;
@@ -1750,19 +1594,13 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   var recoil_f = vec3<f32>(0.0);
 
   for (var dz = -1; dz <= 1 && !triggered; dz = dz + 1) {
-    let nz = cc.z + dz;
-    if (nz < 0 || nz >= i32(params.grid_z)) { continue; }
     for (var dy = -1; dy <= 1 && !triggered; dy = dy + 1) {
-      let ny = cc.y + dy;
-      if (ny < 0 || ny >= i32(params.grid_y)) { continue; }
       for (var dx = -1; dx <= 1 && !triggered; dx = dx + 1) {
-        let nx = cc.x + dx;
-        if (nx < 0 || nx >= i32(params.grid_x)) { continue; }
-        let cid = cell_linear_idx(vec3<i32>(nx, ny, nz), params);
-        let start = cell_offsets[cid];
-        let end = cell_offsets[cid + 1u];
-        for (var s = start; s < end; s = s + 1u) {
-          let j = sorted_indices[s];
+        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+        let rng = ss_dir_cell_member_range(compact_cell);
+        for (var s = rng.x; s < rng.y; s = s + 1u) {
+          let j = ss_dir_member_at(s);
           if (j == i) { continue; }
           let lp_j = local_parts[j];
           let is_bath_j = (lp_j.pmeta.x < -1.5);
@@ -2389,7 +2227,28 @@ export function createHybridRigidSphSessionWebGpu(device, {
   }
   const cellCount = gridX * gridY * gridZ;
   const gridOrigin = [boxMin[0] - sphH, boxMin[1] - sphH, boxMin[2] - sphH];
-  const scanBlocks = Math.ceil((cellCount + 1) / 512);
+
+  // Validate Toychest stages through ULG's canonical LawDagEpochScheduler (ADR-0003)!
+  const epochScheduler = createLawDagEpochScheduler({
+    epochId: label,
+    epochGeneration: 1,
+    stages: [HYBRID_RIGID_SPH_LAW_ADAPTER, PPF_CONTACT_SOLVER_LAW_ADAPTER],
+    requiredStageOrder: [HYBRID_RIGID_SPH_LAW_ADAPTER.id, PPF_CONTACT_SOLVER_LAW_ADAPTER.id],
+    requireExtendedMetadata: true,
+    requireCanonicalSsAuthority: true
+  });
+
+  // Canonical 48-OOM Schroeder Scale Chart anchoring BOTH particle-level (L0) and coarse-body (L1) SSE1 directories!
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: 0,
+    localMaxLevel: 2,
+    referenceSpacingM: cellSize,
+    localBaseSpacingM: cellSize,
+    originInParentUnits: gridOrigin,
+    label: `${label}-ss-chart`
+  });
 
   // Mutable live runtime knobs (updated cleanly with 0 pipeline rebuilds!)
   const state = {
@@ -2432,74 +2291,31 @@ export function createHybridRigidSphSessionWebGpu(device, {
     sphereTempK
   };
 
-  // Create explicit cached compute pipelines (all <= 8 storage buffers!)
+  // Create explicit cached compute pipelines (strictly <= 7 storage buffers/stage — Apple Metal safe!)
   const clearScatterBindings = [
     computeBufferBinding(0, 'uniform'),
     computeBufferBinding(1, 'read-only-storage'),
     computeBufferBinding(2, 'read-only-storage'),
     computeBufferBinding(3, 'storage'),
-    computeBufferBinding(4, 'storage'),
-    computeBufferBinding(5, 'storage')
+    computeBufferBinding(4, 'storage')
   ];
   const clearPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-clear-cells.v4',
-    label: `${label}-clear-cells`,
+    cacheKey: 'ulg-hybrid-clear-active-sse1.v1',
+    label: `${label}-clear-active`,
     code: CLEAR_AND_SCATTER_WGSL,
-    entryPoint: 'clear_cells',
+    entryPoint: 'clear_active_counters',
     bindings: clearScatterBindings
   });
   const scatterPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scatter-count.v4',
-    label: `${label}-scatter-count`,
+    cacheKey: 'ulg-hybrid-scatter-world-sse1.v1',
+    label: `${label}-scatter-world`,
     code: CLEAR_AND_SCATTER_WGSL,
-    entryPoint: 'scatter_and_count',
+    entryPoint: 'scatter_world_parts',
     bindings: clearScatterBindings
   });
 
-  const scanBindings = [
-    computeBufferBinding(0, 'uniform'),
-    computeBufferBinding(1, 'read-only-storage'),
-    computeBufferBinding(2, 'storage'),
-    computeBufferBinding(3, 'storage'),
-    computeBufferBinding(4, 'storage')
-  ];
-  const scanLocalPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-local.v4',
-    label: `${label}-scan-local`,
-    code: CSR_BLELLOCH_SCAN_WGSL,
-    entryPoint: 'scan_cells_local',
-    bindings: scanBindings
-  });
-  const scanBlocksPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-blocks.v4',
-    label: `${label}-scan-blocks`,
-    code: CSR_BLELLOCH_SCAN_WGSL,
-    entryPoint: 'scan_block_sums',
-    bindings: scanBindings
-  });
-  const scanAddPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-scan-add.v4',
-    label: `${label}-scan-add`,
-    code: CSR_BLELLOCH_SCAN_WGSL,
-    entryPoint: 'scan_cells_add',
-    bindings: scanBindings
-  });
-
-  const binPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-bin-csr.v4',
-    label: `${label}-bin-csr`,
-    code: BIN_CSR_WGSL,
-    entryPoint: 'bin_particles_csr',
-    bindings: [
-      computeBufferBinding(0, 'uniform'),
-      computeBufferBinding(1, 'read-only-storage'),
-      computeBufferBinding(2, 'storage'),
-      computeBufferBinding(3, 'storage')
-    ]
-  });
-
   const sphDensPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-sph-dens.v13',
+    cacheKey: 'ulg-hybrid-sph-dens-sse1.v1',
     label: `${label}-sph-dens`,
     code: SPH_DENSITY_WGSL,
     entryPoint: 'sph_density_pressure',
@@ -2509,14 +2325,13 @@ export function createHybridRigidSphSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'read-only-storage'),
-      computeBufferBinding(6, 'storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(5, 'storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces.v35',
+    cacheKey: 'ulg-hybrid-coupled-forces-sse1.v1',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2528,13 +2343,12 @@ export function createHybridRigidSphSessionWebGpu(device, {
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
       computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'read-only-storage'),
-      computeBufferBinding(8, 'storage')
+      computeBufferBinding(7, 'storage')
     ]
   });
 
   const capPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-capillary-wetting.v1',
+    cacheKey: 'ulg-hybrid-capillary-wetting-sse1.v1',
     label: `${label}-capillary-wetting`,
     code: CAPILLARY_WETTING_WGSL,
     entryPoint: 'solve_capillary_wetting',
@@ -2544,14 +2358,13 @@ export function createHybridRigidSphSessionWebGpu(device, {
       computeBufferBinding(2, 'read-only-storage'),
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
-      computeBufferBinding(5, 'read-only-storage'),
-      computeBufferBinding(6, 'storage'),
-      computeBufferBinding(7, 'read-only-storage')
+      computeBufferBinding(5, 'storage'),
+      computeBufferBinding(6, 'read-only-storage')
     ]
   });
 
   const rxnPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-chem-rxn.v4',
+    cacheKey: 'ulg-hybrid-chem-rxn-sse1.v1',
     label: `${label}-chem-rxn`,
     code: CHEMICAL_REACTIONS_WGSL,
     entryPoint: 'evaluate_chemical_reactions',
@@ -2562,9 +2375,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
       computeBufferBinding(3, 'read-only-storage'),
       computeBufferBinding(4, 'read-only-storage'),
       computeBufferBinding(5, 'read-only-storage'),
-      computeBufferBinding(6, 'read-only-storage'),
-      computeBufferBinding(7, 'storage'),
-      computeBufferBinding(8, 'storage')
+      computeBufferBinding(6, 'storage'),
+      computeBufferBinding(7, 'storage')
     ]
   });
 
@@ -2577,14 +2389,14 @@ export function createHybridRigidSphSessionWebGpu(device, {
     computeBufferBinding(5, 'read-only-storage')
   ];
   const updatePartsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-update-parts.v6',
+    cacheKey: 'ulg-hybrid-update-parts-sse1.v1',
     label: `${label}-update-parts`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'update_particles_and_phase',
     bindings: intBindings
   });
   const intBodiesPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-integrate-bodies.v5',
+    cacheKey: 'ulg-hybrid-integrate-bodies-sse1.v1',
     label: `${label}-integrate-bodies`,
     code: INTEGRATE_AND_PHASE_WGSL,
     entryPoint: 'integrate_rigid_bodies',
@@ -2592,7 +2404,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const telPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-telemetry.v5',
+    cacheKey: 'ulg-hybrid-telemetry-sse1.v1',
     label: `${label}-telemetry`,
     code: TELEMETRY_WGSL,
     entryPoint: 'reduce_telemetry',
@@ -2617,11 +2429,6 @@ export function createHybridRigidSphSessionWebGpu(device, {
   const bodiesBuf = device.createBuffer({ label: `${label}-bodies`, size: safeSize(built.bodiesData.byteLength, 128), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
   const localPartBuf = device.createBuffer({ label: `${label}-local-parts`, size: safeSize(built.localPartData.byteLength, 32), usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
   const worldPartBuf = device.createBuffer({ label: `${label}-world-parts`, size: safeSize(built.worldPartData.byteLength, 48), usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
-  const cellCountBuf = device.createBuffer({ label: `${label}-cell-counts`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
-  const cellOffsetBuf = device.createBuffer({ label: `${label}-cell-offsets`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
-  const cellCursorBuf = device.createBuffer({ label: `${label}-cell-cursors`, size: safeSize((cellCount + 1) * 4, 16), usage: GPU_BUF.STORAGE });
-  const blockSumsBuf = device.createBuffer({ label: `${label}-block-sums`, size: Math.max(2048, scanBlocks * 4), usage: GPU_BUF.STORAGE });
-  const sortedIdxBuf = device.createBuffer({ label: `${label}-sorted-idx`, size: safeSize(particleCount * 4, 16), usage: GPU_BUF.STORAGE });
   const sphStateBuf = device.createBuffer({ label: `${label}-sph-state`, size: safeSize(particleCount * 16, 16), usage: GPU_BUF.STORAGE });
   const partWrenchBuf = device.createBuffer({ label: `${label}-part-wrench`, size: safeSize(particleCount * 48, 48), usage: GPU_BUF.STORAGE });
   const activeCntBuf = device.createBuffer({ label: `${label}-active-cnt`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
@@ -2638,6 +2445,24 @@ export function createHybridRigidSphSessionWebGpu(device, {
   device.queue.writeBuffer(worldPartBuf, 0, built.worldPartData);
   device.queue.writeBuffer(activeCntBuf, 0, new Uint32Array(8));
 
+  // Canonical GPU SSE1 particle Schroeder Spatial Directory (replaces private Blelloch CSR completely!)
+  const particleDirectory = createSchroederSpatialDirectoryBuilderGpu(device, {
+    label: `${label}-particles-ss`,
+    chart: scaleChart,
+    level: 0,
+    domainMinM: gridOrigin,
+    domainMaxM: [boxMax[0] + sphH, boxMax[1] + sphH, boxMax[2] + sphH],
+    cellSizeM: cellSize,
+    tileDims: [gridX, gridY, gridZ],
+    entityBuf: worldPartBuf,
+    entityCount: particleCount,
+    entityCapacity: Math.max(1, particleCount),
+    entityStrideFloats: HYBRID_WORLD_PART_STRIDE_FLOATS,
+    posFloatOffset: 0,
+    ingestionMode: SS_INGESTION_MODES.POINTS,
+    activeFilter: SS_ACTIVE_FILTER.ALWAYS
+  });
+
   // Pre-build static bind groups once (ZERO per-step bind-group allocation churn!)
   const bgClearScatter = createCachedExplicitBindGroup(device, {
     layout: clearPipe.bindGroupLayout,
@@ -2647,29 +2472,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 1, resource: { buffer: bodiesBuf } },
       { binding: 2, resource: { buffer: localPartBuf } },
       { binding: 3, resource: { buffer: worldPartBuf } },
-      { binding: 4, resource: { buffer: cellCountBuf } },
-      { binding: 5, resource: { buffer: activeCntBuf } }
-    ]
-  });
-  const bgScan = createCachedExplicitBindGroup(device, {
-    layout: scanLocalPipe.bindGroupLayout,
-    label: `${label}-bg-scan`,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: cellCountBuf } },
-      { binding: 2, resource: { buffer: cellOffsetBuf } },
-      { binding: 3, resource: { buffer: cellCursorBuf } },
-      { binding: 4, resource: { buffer: blockSumsBuf } }
-    ]
-  });
-  const bgBin = createCachedExplicitBindGroup(device, {
-    layout: binPipe.bindGroupLayout,
-    label: `${label}-bg-bin`,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: worldPartBuf } },
-      { binding: 2, resource: { buffer: cellCursorBuf } },
-      { binding: 3, resource: { buffer: sortedIdxBuf } }
+      { binding: 4, resource: { buffer: activeCntBuf } }
     ]
   });
   const bgSphDens = createCachedExplicitBindGroup(device, {
@@ -2680,10 +2483,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 1, resource: { buffer: matLutBuf } },
       { binding: 2, resource: { buffer: localPartBuf } },
       { binding: 3, resource: { buffer: worldPartBuf } },
-      { binding: 4, resource: { buffer: cellOffsetBuf } },
-      { binding: 5, resource: { buffer: sortedIdxBuf } },
-      { binding: 6, resource: { buffer: sphStateBuf } },
-      { binding: 7, resource: { buffer: activeCntBuf } }
+      { binding: 4, resource: { buffer: particleDirectory.directoryBuf } },
+      { binding: 5, resource: { buffer: sphStateBuf } },
+      { binding: 6, resource: { buffer: activeCntBuf } }
     ]
   });
   const bgForces = createCachedExplicitBindGroup(device, {
@@ -2695,10 +2497,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 2, resource: { buffer: bodiesBuf } },
       { binding: 3, resource: { buffer: localPartBuf } },
       { binding: 4, resource: { buffer: worldPartBuf } },
-      { binding: 5, resource: { buffer: cellOffsetBuf } },
-      { binding: 6, resource: { buffer: sortedIdxBuf } },
-      { binding: 7, resource: { buffer: sphStateBuf } },
-      { binding: 8, resource: { buffer: partWrenchBuf } }
+      { binding: 5, resource: { buffer: particleDirectory.directoryBuf } },
+      { binding: 6, resource: { buffer: sphStateBuf } },
+      { binding: 7, resource: { buffer: partWrenchBuf } }
     ]
   });
   const bgCapillary = createCachedExplicitBindGroup(device, {
@@ -2709,13 +2510,12 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 1, resource: { buffer: matLutBuf } },
       { binding: 2, resource: { buffer: localPartBuf } },
       { binding: 3, resource: { buffer: worldPartBuf } },
-      { binding: 4, resource: { buffer: cellOffsetBuf } },
-      { binding: 5, resource: { buffer: sortedIdxBuf } },
-      { binding: 6, resource: { buffer: partWrenchBuf } },
-      { binding: 7, resource: { buffer: activeCntBuf } }
+      { binding: 4, resource: { buffer: particleDirectory.directoryBuf } },
+      { binding: 5, resource: { buffer: partWrenchBuf } },
+      { binding: 6, resource: { buffer: activeCntBuf } }
     ]
   });
-  // Compute exact max visual/particle bounding radius across all bodies so coarse body CSR is 100% lossless!
+  // Compute exact max visual/particle bounding radius across all bodies so coarse body SS directory is 100% lossless!
   let maxBodyBoundRadius = Math.max(0.35, rMax * 2.5);
   for (let b = 0; b < bodyCount; b += 1) {
     const o = b * HYBRID_BODY_STRIDE_FLOATS;
@@ -2748,8 +2548,8 @@ export function createHybridRigidSphSessionWebGpu(device, {
     localPartBuf,
     worldPartBuf,
     matLutBuf,
-    cellOffsetBuf,
-    sortedIdxBuf,
+    particleDirectoryBuf: particleDirectory.directoryBuf,
+    scaleChart,
     activeCntBuf,
     jointsBuf: jointSolver?.getResidentJointsBuffer() || null,
     jointCount: jointSolver?.jointCount || 0,
@@ -2779,10 +2579,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
       { binding: 2, resource: { buffer: rxnLutBuf } },
       { binding: 3, resource: { buffer: localPartBuf } },
       { binding: 4, resource: { buffer: worldPartBuf } },
-      { binding: 5, resource: { buffer: cellOffsetBuf } },
-      { binding: 6, resource: { buffer: sortedIdxBuf } },
-      { binding: 7, resource: { buffer: partWrenchBuf } },
-      { binding: 8, resource: { buffer: activeCntBuf } }
+      { binding: 5, resource: { buffer: particleDirectory.directoryBuf } },
+      { binding: 6, resource: { buffer: partWrenchBuf } },
+      { binding: 7, resource: { buffer: activeCntBuf } }
     ]
   });
   const bgIntegrate = createCachedExplicitBindGroup(device, {
@@ -2811,7 +2610,6 @@ export function createHybridRigidSphSessionWebGpu(device, {
     ]
   });
 
-  const wgCells = Math.max(1, Math.ceil((cellCount + 1) / 64));
   const wgPart = Math.max(1, Math.ceil(particleCount / 64));
   const wgBody = Math.max(1, Math.ceil(Math.max(1, bodyCount) / 64));
 
@@ -2887,6 +2685,10 @@ export function createHybridRigidSphSessionWebGpu(device, {
       state.fourierScale, state.contactSolver === CONTACT_SOLVER_MODES.PPF ? 1.0 : 0.0, 0.0, 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
+    particleDirectory.writeParams({
+      chartOrigin: [state.boxMin[0] - sphH, state.boxMin[1] - sphH, state.boxMin[2] - sphH],
+      tileMin: [0, 0, 0]
+    });
     if (state.contactSolver === CONTACT_SOLVER_MODES.PPF) {
       ppfSolver.writeParams(dt, state);
     }
@@ -2985,26 +2787,13 @@ export function createHybridRigidSphSessionWebGpu(device, {
     const pass = enc.beginComputePass({ label: `${label}-pass` });
 
     for (let s = 0; s < nSub; s += 1) {
-      // 1-2. Clear CSR + scatter rigid poses + count per cell
+      // 1-2. Clear regime counters + scatter rigid poses -> build canonical SSE1 particle Schroeder Directory!
       pass.setBindGroup(0, bgClearScatter);
       pass.setPipeline(clearPipe.pipeline);
-      pass.dispatchWorkgroups(wgCells);
+      pass.dispatchWorkgroups(1);
       pass.setPipeline(scatterPipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
-
-      // 3. Exact 2-level Blelloch exclusive prefix sum -> CSR cell_offsets
-      pass.setBindGroup(0, bgScan);
-      pass.setPipeline(scanLocalPipe.pipeline);
-      pass.dispatchWorkgroups(scanBlocks);
-      pass.setPipeline(scanBlocksPipe.pipeline);
-      pass.dispatchWorkgroups(1);
-      pass.setPipeline(scanAddPipe.pipeline);
-      pass.dispatchWorkgroups(scanBlocks);
-
-      // 4. Bin particle indices into CSR
-      pass.setBindGroup(0, bgBin);
-      pass.setPipeline(binPipe.pipeline);
-      pass.dispatchWorkgroups(wgPart);
+      particleDirectory.encodeBuildInPass(pass);
 
       // 5. Localized SPH density & Tait pressure (early-outs when 0 fluid/vapor particles!)
       pass.setBindGroup(0, bgSphDens);
@@ -3060,7 +2849,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     // Final rigid scatter + telemetry reduction so render buffers match committed poses zero-copy!
     pass.setBindGroup(0, bgClearScatter);
     pass.setPipeline(clearPipe.pipeline);
-    pass.dispatchWorkgroups(wgCells);
+    pass.dispatchWorkgroups(1);
     pass.setPipeline(scatterPipe.pipeline);
     pass.dispatchWorkgroups(wgPart);
 
@@ -3149,9 +2938,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
     disposed = true;
     try { ppfSolver?.dispose(); } catch {}
     try { jointSolver?.dispose(); } catch {}
+    try { particleDirectory?.dispose(); } catch {}
     for (const b of [
       paramsBuf, matLutBuf, rxnLutBuf, bodiesBuf, localPartBuf, worldPartBuf,
-      cellCountBuf, cellOffsetBuf, cellCursorBuf, blockSumsBuf, sortedIdxBuf,
       sphStateBuf, partWrenchBuf, activeCntBuf, telBuf, telReadBuf, bodiesReadBuf, worldReadBuf, localReadBuf
     ]) {
       try { b?.destroy(); } catch {}
@@ -3161,6 +2950,9 @@ export function createHybridRigidSphSessionWebGpu(device, {
   return Object.freeze({
     schema: ULG_HYBRID_RIGID_SPH_SCHEMA,
     lawAdapter: HYBRID_RIGID_SPH_LAW_ADAPTER,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
+    epochScheduler,
     get bodyCount() { return bodyCount; },
     get particleCount() { return particleCount; },
     get jointCount() { return jointSolver?.jointCount || 0; },
@@ -3179,6 +2971,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
     getResidentWorldParticlesBuffer: () => worldPartBuf,
     getResidentMaterialLutBuffer: () => matLutBuf,
     getResidentSphStateBuffer: () => sphStateBuf,
+    getResidentSpatialDirectoryBuffer: () => particleDirectory.directoryBuf,
     getResidentJointsBuffer: () => jointSolver?.getResidentJointsBuffer() || null,
     setJointMotor: (jointIdx, opts) => jointSolver?.setJointMotor(jointIdx, opts),
     getTelemetry: () => lastTelemetry,

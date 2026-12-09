@@ -17,11 +17,17 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import os
 import socketserver
+import subprocess
 import sys
 import threading
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+
+try:
+    from playwright.sync_api import sync_playwright
+except ModuleNotFoundError:
+    sync_playwright = None
 
 WT = Path(__file__).resolve().parents[2]
 
@@ -99,7 +105,11 @@ async function runHarness() {
   };
 
   // 3. Studio Engine Toggle default-OFF vs ?engine=eshkol-sse1 + WebGPU adapter probe
-  const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  let adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+  if (!adapter && navigator.gpu) {
+    await new Promise((r) => setTimeout(r, 150));
+    adapter = await navigator.gpu.requestAdapter();
+  }
   const toggleDefault = createStudioEngineToggle({
     search: '',
     supportsWebGpu: Boolean(adapter),
@@ -185,86 +195,194 @@ def main() -> int:
     thread.start()
 
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(
-                channel="chrome",
-                headless=True,
-                args=["--enable-unsafe-webgpu"],
-            )
-            context = browser.new_context()
+        is_linux = sys.platform.startswith("linux")
+        chrome_args = (
+            [
+                "--headless=new",
+                "--use-angle=vulkan",
+                "--enable-features=Vulkan,UseSkiaRenderer",
+                "--enable-unsafe-webgpu",
+                "--ignore-gpu-blocklist",
+                "--disable-gpu-sandbox",
+                "--no-sandbox",
+            ]
+            if is_linux
+            else ["--enable-unsafe-webgpu"]
+        )
+        if sync_playwright is not None:
+            with sync_playwright() as p:
+                launch_kwargs = {"headless": True, "args": chrome_args}
+                if is_linux and os.path.exists("/usr/bin/google-chrome"):
+                    launch_kwargs["executable_path"] = "/usr/bin/google-chrome"
+                else:
+                    launch_kwargs["channel"] = "chrome"
+                browser = p.chromium.launch(**launch_kwargs)
+                context = browser.new_context()
 
-            # --- Part A: OPFS + <ulg-sim> + Studio toggle ---
-            page = context.new_page()
-            page_errors: list[str] = []
-            console_errors: list[str] = []
-            external_reqs: list[str] = []
-            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
-            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-            page.on("request", lambda req: external_reqs.append(req.url) if not req.url.startswith(f"http://127.0.0.1:{port}/") and not req.url.startswith("data:") else None)
+                # --- Part A: OPFS + <ulg-sim> + Studio toggle ---
+                page = context.new_page()
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                external_reqs: list[str] = []
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                page.on("request", lambda req: external_reqs.append(req.url) if not req.url.startswith(f"http://127.0.0.1:{port}/") and not req.url.startswith("data:") else None)
 
-            page.goto(f"http://127.0.0.1:{port}/__ulg2_browser_e2e__.html", wait_until="networkidle")
-            page.wait_for_function("() => window.__ULG2_BROWSER_E2E__ !== undefined", timeout=15000)
-            pkg_res = page.evaluate("() => window.__ULG2_BROWSER_E2E__")
+                page.goto(f"http://127.0.0.1:{port}/__ulg2_browser_e2e__.html", wait_until="networkidle")
+                page.wait_for_function("() => window.__ULG2_BROWSER_E2E__ !== undefined", timeout=15000)
+                pkg_res = page.evaluate("() => window.__ULG2_BROWSER_E2E__")
 
-            # --- Part B: Quantum Chip Lab interactive UI ---
-            qpage = context.new_page()
-            q_page_errors: list[str] = []
-            q_console_errors: list[str] = []
-            q_external_reqs: list[str] = []
-            qpage.on("pageerror", lambda exc: q_page_errors.append(str(exc)))
-            qpage.on("console", lambda msg: q_console_errors.append(msg.text) if msg.type == "error" else None)
-            qpage.on("request", lambda req: q_external_reqs.append(req.url) if not req.url.startswith(f"http://127.0.0.1:{port}/") and not req.url.startswith("data:") else None)
+                # --- Part B: Quantum Chip Lab interactive UI ---
+                qpage = context.new_page()
+                q_page_errors: list[str] = []
+                q_console_errors: list[str] = []
+                q_external_reqs: list[str] = []
+                qpage.on("pageerror", lambda exc: q_page_errors.append(str(exc)))
+                qpage.on("console", lambda msg: q_console_errors.append(msg.text) if msg.type == "error" else None)
+                qpage.on("request", lambda req: q_external_reqs.append(req.url) if not req.url.startswith(f"http://127.0.0.1:{port}/") and not req.url.startswith("data:") else None)
 
-            qpage.goto(f"http://127.0.0.1:{port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html", wait_until="networkidle")
-            qpage.wait_for_timeout(400)
-            q_res = qpage.evaluate("""() => {
-                const ids = ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl'];
-                const canvases = {};
-                for (const id of ids) {
-                    const c = document.getElementById(id);
-                    const ctx = c ? c.getContext('2d') : null;
-                    const data = ctx ? ctx.getImageData(0, 0, c.width, c.height).data : null;
-                    let nonZero = 0;
-                    if (data) {
-                        for (let i = 0; i < data.length; i += 4) {
-                            if (data[i] + data[i+1] + data[i+2] > 20) nonZero += 1;
+                qpage.goto(f"http://127.0.0.1:{port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html", wait_until="networkidle")
+                qpage.wait_for_timeout(400)
+                q_res = qpage.evaluate("""() => {
+                    const ids = ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl'];
+                    const canvases = {};
+                    for (const id of ids) {
+                        const c = document.getElementById(id);
+                        const ctx = c ? c.getContext('2d') : null;
+                        const data = ctx ? ctx.getImageData(0, 0, c.width, c.height).data : null;
+                        let nonZero = 0;
+                        if (data) {
+                            for (let i = 0; i < data.length; i += 4) {
+                                if (data[i] + data[i+1] + data[i+2] > 20) nonZero += 1;
+                            }
                         }
+                        canvases[id] = { present: Boolean(c), nonZeroPixels: nonZero };
                     }
-                    canvases[id] = { present: Boolean(c), nonZeroPixels: nonZero };
-                }
-                return {
-                    title: document.title,
-                    canvases,
-                    allCanvasesRendered: ids.every((id) => canvases[id].present && canvases[id].nonZeroPixels > 100)
-                };
-            }""")
+                    return {
+                        title: document.title,
+                        canvases,
+                        allCanvasesRendered: ids.every((id) => canvases[id].present && canvases[id].nonZeroPixels > 100)
+                    };
+                }""")
 
-            # Test live ?engine=eshkol-sse1 URL opt-in on Quantum Chip Lab
-            qpage.goto(f"http://127.0.0.1:{port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html?engine=eshkol-sse1", wait_until="networkidle")
-            qpage.wait_for_timeout(250)
-            q_optin_text = qpage.locator("body").inner_text()
-            q_res["eshkolSse1OptInRendered"] = ("eshkol-sse1" in q_optin_text.lower() or "sse1" in q_optin_text.lower())
+                # Test live ?engine=eshkol-sse1 URL opt-in on Quantum Chip Lab
+                qpage.goto(f"http://127.0.0.1:{port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html?engine=eshkol-sse1", wait_until="networkidle")
+                qpage.wait_for_timeout(250)
+                q_optin_text = qpage.locator("body").inner_text()
+                q_res["eshkolSse1OptInRendered"] = ("eshkol-sse1" in q_optin_text.lower() or "sse1" in q_optin_text.lower())
 
-            browser.close()
+                browser.close()
 
-        summary = {
-            "ok": bool(
-                pkg_res.get("ok")
-                and q_res.get("allCanvasesRendered")
-                and q_res.get("eshkolSse1OptInRendered")
-                and len(page_errors) == 0
-                and len(console_errors) == 0
-                and len(external_reqs) == 0
-                and len(q_page_errors) == 0
-                and len(q_console_errors) == 0
-                and len(q_external_reqs) == 0
-            ),
-            "pkgAndOpfs": pkg_res,
-            "quantumChipLab": q_res,
-            "pageErrors": page_errors + q_page_errors,
-            "consoleErrors": console_errors + q_console_errors,
-            "externalRequests": external_reqs + q_external_reqs,
-        }
+            summary = {
+                "ok": bool(
+                    pkg_res.get("ok")
+                    and q_res.get("allCanvasesRendered")
+                    and q_res.get("eshkolSse1OptInRendered")
+                    and len(page_errors) == 0
+                    and len(console_errors) == 0
+                    and len(external_reqs) == 0
+                    and len(q_page_errors) == 0
+                    and len(q_console_errors) == 0
+                    and len(q_external_reqs) == 0
+                ),
+                "pkgAndOpfs": pkg_res,
+                "quantumChipLab": q_res,
+                "pageErrors": page_errors + q_page_errors,
+                "consoleErrors": console_errors + q_console_errors,
+                "externalRequests": external_reqs + q_external_reqs,
+            }
+        else:
+            node_driver = r"""
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+const [wt, portStr, argsJson] = process.argv.slice(1);
+const port = Number(portStr);
+const chromeArgs = JSON.parse(argsJson);
+const req = createRequire(wt + '/package.json');
+const pw = req('playwright');
+const chromePath = process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : '/usr/bin/google-chrome';
+const browser = await pw.chromium.launch({
+  executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+  headless: true,
+  args: chromeArgs
+});
+try {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const pageErrors = [], consoleErrors = [], externalReqs = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(`http://127.0.0.1:${port}/`) && !u.startsWith('data:')) externalReqs.push(u);
+  });
+  await page.goto(`http://127.0.0.1:${port}/__ulg2_browser_e2e__.html`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => window.__ULG2_BROWSER_E2E__ !== undefined, null, { timeout: 15000 });
+  const pkgRes = await page.evaluate(() => window.__ULG2_BROWSER_E2E__);
+
+  const qpage = await context.newPage();
+  const qPageErrors = [], qConsoleErrors = [], qExternalReqs = [];
+  qpage.on('pageerror', (e) => qPageErrors.push(String(e)));
+  qpage.on('console', (m) => { if (m.type() === 'error') qConsoleErrors.push(m.text()); });
+  qpage.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(`http://127.0.0.1:${port}/`) && !u.startsWith('data:')) qExternalReqs.push(u);
+  });
+  await qpage.goto(`http://127.0.0.1:${port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html`, { waitUntil: 'networkidle' });
+  await qpage.waitForTimeout(400);
+  const qRes = await qpage.evaluate(() => {
+    const ids = ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl'];
+    const canvases = {};
+    for (const id of ids) {
+      const c = document.getElementById(id);
+      const ctx = c ? c.getContext('2d') : null;
+      const data = ctx ? ctx.getImageData(0, 0, c.width, c.height).data : null;
+      let nonZero = 0;
+      if (data) {
+        for (let i = 0; i < data.length; i += 4) if (data[i] + data[i+1] + data[i+2] > 20) nonZero += 1;
+      }
+      canvases[id] = { present: Boolean(c), nonZeroPixels: nonZero };
+    }
+    return {
+      title: document.title,
+      canvases,
+      allCanvasesRendered: ids.every((id) => canvases[id].present && canvases[id].nonZeroPixels > 100)
+    };
+  });
+  await qpage.goto(`http://127.0.0.1:${port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html?engine=eshkol-sse1`, { waitUntil: 'networkidle' });
+  await qpage.waitForTimeout(250);
+  const optText = await qpage.locator('body').innerText();
+  qRes.eshkolSse1OptInRendered = optText.toLowerCase().includes('eshkol-sse1') || optText.toLowerCase().includes('sse1');
+
+  const summary = {
+    ok: Boolean(
+      pkgRes?.ok &&
+      qRes.allCanvasesRendered &&
+      qRes.eshkolSse1OptInRendered &&
+      pageErrors.length === 0 && consoleErrors.length === 0 && externalReqs.length === 0 &&
+      qPageErrors.length === 0 && qConsoleErrors.length === 0 && qExternalReqs.length === 0
+    ),
+    pkgAndOpfs: pkgRes,
+    quantumChipLab: qRes,
+    pageErrors: [...pageErrors, ...qPageErrors],
+    consoleErrors: [...consoleErrors, ...qConsoleErrors],
+    externalRequests: [...externalReqs, ...qExternalReqs]
+  };
+  console.log(JSON.stringify(summary));
+} finally {
+  await browser.close();
+}
+"""
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_driver, str(WT), str(port), json.dumps(chrome_args)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(proc.stdout.strip().splitlines()[-1])
+
         print(json.dumps(summary, indent=2))
         return 0 if summary["ok"] else 1
     finally:

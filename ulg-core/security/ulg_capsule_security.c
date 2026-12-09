@@ -7,6 +7,8 @@
 #define __STDC_WANT_LIB_EXT1__ 1
 #if defined(__APPLE__)
 #  define _DARWIN_C_SOURCE
+#elif defined(__linux__)
+#  define _DEFAULT_SOURCE
 #endif
 
 #include "ulg_capsule_security.h"

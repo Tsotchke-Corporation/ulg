@@ -519,11 +519,17 @@ async function verifySf64LiveChromeWebGpu() {
   const { port } = server.address();
 
   const pw = await loadPlaywright();
-  const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const chromeCandidates = process.platform === 'darwin'
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const chromePath = chromeCandidates.find((p) => fs.existsSync(p));
+  const launchArgs = process.platform === 'linux'
+    ? ['--headless=new', '--use-angle=vulkan', '--enable-features=Vulkan,UseSkiaRenderer', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-gpu-sandbox', '--no-sandbox']
+    : ['--headless=new', '--enable-unsafe-webgpu', '--enable-features=WebGPU'];
   const browser = await pw.chromium.launch({
-    executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+    executablePath: chromePath,
     headless: true,
-    args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-features=WebGPU']
+    args: launchArgs
   });
 
   const pageErrors = [];

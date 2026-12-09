@@ -26,6 +26,7 @@ verifies with `gpuErrorCount === 0`:
 """
 import http.server
 import json
+import os
 import shutil
 import socketserver
 import subprocess
@@ -33,7 +34,11 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+
+try:
+    from playwright.sync_api import sync_playwright
+except ModuleNotFoundError:
+    sync_playwright = None
 
 WT = Path(__file__).resolve().parents[2]
 OPS_DIR = WT / "ulg-core/operators"
@@ -78,7 +83,11 @@ async function fetchText(url) {
 
 window.__RUN_PHASE2_WEBGPU__ = async () => {
   if (!navigator.gpu) throw new Error('WebGPU unavailable');
-  const adapter = await navigator.gpu.requestAdapter();
+  let adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) {
+    await new Promise((r) => setTimeout(r, 200));
+    adapter = await navigator.gpu.requestAdapter();
+  }
   if (!adapter) throw new Error('WebGPU adapter unavailable');
   const device = await adapter.requestDevice();
 
@@ -641,14 +650,83 @@ window.__RUN_PHASE2_WEBGPU__ = async () => {
 """
 
 
+def _find_cc():
+    for cand in [os.environ.get("CC"), "clang", "gcc"]:
+        if cand and shutil.which(cand):
+            return cand
+    raise RuntimeError("No C99 compiler found (set CC or install clang/gcc)")
+
+
+def _emit_dec_wgsl_fallback(wgsl_dir: Path):
+    cc = _find_cc()
+    comp_dir = WT / "ulg-core/compiler"
+    emit_c = wgsl_dir / "_emit_dec.c"
+    emit_bin = wgsl_dir / "_emit_dec"
+    emit_c.write_text(
+        '#include "eshkol_multiphysics_emitter.h"\n'
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+        "int main(int argc, char** argv) {\n"
+        '  if (argc < 3) return 2;\n'
+        '  FILE* f = fopen(argv[1], "rb"); if (!f) return 3;\n'
+        "  fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);\n"
+        "  char* src = (char*)malloc((size_t)sz + 1u); size_t n = fread(src, 1, (size_t)sz, f); fclose(f); src[n] = 0;\n"
+        "  char* w = eshkol_mp_compile_dec_wgsl_alloc(src); free(src); if (!w) return 4;\n"
+        '  FILE* o = fopen(argv[2], "wb"); if (!o) { free(w); return 5; }\n'
+        "  fwrite(w, 1, strlen(w), o); fclose(o); free(w); return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off",
+            f"-I{comp_dir}",
+            str(comp_dir / "vm_wgsl_emitter.c"),
+            str(comp_dir / "eshkol_multiphysics_emitter.c"),
+            str(emit_c), "-lm", "-o", str(emit_bin),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [str(emit_bin), str(OPS_DIR / "dec_maxwell_mhd.esk"), str(wgsl_dir / "dec_maxwell_mhd.wgsl")],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _ensure_fac_bin():
+    if FAC_BIN.is_file():
+        return
+    cc = _find_cc()
+    comp_dir = WT / "ulg-core/compiler"
+    FAC_BIN.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off",
+            f"-I{comp_dir}",
+            str(comp_dir / "vm_wgsl_emitter.c"),
+            str(comp_dir / "eshkol_multiphysics_emitter.c"),
+            str(comp_dir / "eshkol_facilities_emitter.c"),
+            str(WT / "ulg-core/tests/test_phase2_facilities.c"),
+            "-lm", "-o", str(FAC_BIN),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
 def main():
     wgsl_dir = Path(tempfile.mkdtemp(prefix="ulg2-phase2-wgsl-"))
     try:
-        subprocess.run(
-            [str(STEP5_BIN), "--emit-only", "--ops-dir", str(OPS_DIR), "--emit-wgsl-dir", str(wgsl_dir)],
-            check=True,
-            capture_output=True,
-        )
+        if STEP5_BIN.is_file():
+            subprocess.run(
+                [str(STEP5_BIN), "--emit-only", "--ops-dir", str(OPS_DIR), "--emit-wgsl-dir", str(wgsl_dir)],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            _emit_dec_wgsl_fallback(wgsl_dir)
+        _ensure_fac_bin()
         subprocess.run(
             [str(FAC_BIN), "--emit-only", "--ops-dir", str(OPS_DIR), "--emit-wgsl-dir", str(wgsl_dir)],
             check=True,
@@ -695,25 +773,76 @@ def main():
         t.start()
 
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    headless=True,
-                    channel="chrome",
-                    args=[
-                        "--enable-unsafe-webgpu",
-                        "--enable-features=Vulkan",
-                    ],
+            is_linux = sys.platform.startswith("linux")
+            chrome_args = (
+                [
+                    "--headless=new",
+                    "--use-angle=vulkan",
+                    "--enable-features=Vulkan,UseSkiaRenderer",
+                    "--enable-unsafe-webgpu",
+                    "--ignore-gpu-blocklist",
+                    "--disable-gpu-sandbox",
+                    "--no-sandbox",
+                ]
+                if is_linux
+                else ["--enable-unsafe-webgpu", "--enable-features=Vulkan"]
+            )
+            if sync_playwright is not None:
+                with sync_playwright() as p:
+                    launch_kwargs = {"headless": True, "args": chrome_args}
+                    if is_linux and os.path.exists("/usr/bin/google-chrome"):
+                        launch_kwargs["executable_path"] = "/usr/bin/google-chrome"
+                    else:
+                        launch_kwargs["channel"] = "chrome"
+                    browser = p.chromium.launch(**launch_kwargs)
+                    page = browser.new_page()
+                    console_errs = []
+                    page.on("pageerror", lambda err: console_errs.append(str(err)))
+                    page.goto(f"http://127.0.0.1:{port}/verify.html", wait_until="networkidle")
+                    page.wait_for_function("() => typeof window.__RUN_PHASE2_WEBGPU__ === 'function'", timeout=15000)
+                    res = page.evaluate("() => window.__RUN_PHASE2_WEBGPU__()")
+                    browser.close()
+                    if console_errs:
+                        raise RuntimeError(f"Page errors: {console_errs}")
+            else:
+                node_driver = r"""
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+const [wt, portStr, argsJson] = process.argv.slice(1);
+const port = Number(portStr);
+const chromeArgs = JSON.parse(argsJson);
+const req = createRequire(wt + '/package.json');
+const pw = req('playwright');
+const chromePath = process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : '/usr/bin/google-chrome';
+const browser = await pw.chromium.launch({
+  executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+  headless: true,
+  args: chromeArgs
+});
+const consoleErrs = [];
+try {
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => consoleErrs.push(String(e)));
+  await page.goto(`http://127.0.0.1:${port}/verify.html`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => typeof window.__RUN_PHASE2_WEBGPU__ === 'function', null, { timeout: 15000 });
+  const res = await page.evaluate(() => window.__RUN_PHASE2_WEBGPU__());
+  if (consoleErrs.length) throw new Error('Page errors: ' + JSON.stringify(consoleErrs));
+  console.log(JSON.stringify(res));
+} finally {
+  await browser.close();
+}
+"""
+                proc = subprocess.run(
+                    ["node", "--input-type=module", "-e", node_driver, str(WT), str(port), json.dumps(chrome_args)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
                 )
-                page = browser.new_page()
-                console_errs = []
-                page.on("pageerror", lambda err: console_errs.append(str(err)))
-                page.goto(f"http://127.0.0.1:{port}/verify.html", wait_until="domcontentloaded")
-                res = page.evaluate("() => window.__RUN_PHASE2_WEBGPU__()")
-                browser.close()
-                if console_errs:
-                    raise RuntimeError(f"Page errors: {console_errs}")
-                print(json.dumps(res, indent=2))
-                assert res.get("pass") is True and res.get("gpuErrorCount") == 0
+                res = json.loads(proc.stdout.strip().splitlines()[-1])
+            print(json.dumps(res, indent=2))
+            assert res.get("pass") is True and res.get("gpuErrorCount") == 0
         finally:
             httpd.shutdown()
             httpd.server_close()

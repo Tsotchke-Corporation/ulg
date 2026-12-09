@@ -2,7 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CC="${CC:-clang}"
+if [[ -z "${CC:-}" ]]; then
+  CC="$(command -v clang || command -v gcc)"
+fi
 
 "${CC}" -std=c11 -O2 -Wall -Wextra -Werror -fPIC \
   -c "${SCRIPT_DIR}/headless_offscreen.c" -o "${SCRIPT_DIR}/headless_offscreen.o"

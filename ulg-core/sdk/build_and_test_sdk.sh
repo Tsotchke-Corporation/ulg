@@ -28,7 +28,13 @@ if [[ "$(basename "${SIBLING_BASE}")" == ".worktrees" ]]; then
   SIBLING_BASE="$(cd "${SIBLING_BASE}/../.." && pwd)"
 fi
 
-MOONLAB_ROOT="${MOONLAB_ROOT:-${SIBLING_BASE}/quantum_simulator}"
+if [[ -z "${MOONLAB_ROOT:-}" ]]; then
+  if [[ -d "${SIBLING_BASE}/quantum_simulator" ]]; then
+    MOONLAB_ROOT="${SIBLING_BASE}/quantum_simulator"
+  else
+    MOONLAB_ROOT="${SIBLING_BASE}/moonlab"
+  fi
+fi
 TENSORCORE_ROOT="${TENSORCORE_ROOT:-${SIBLING_BASE}/tensorcore}"
 LIBIRREP_ROOT="${LIBIRREP_ROOT:-${SIBLING_BASE}/libirrep}"
 SBNN_ROOT="${SBNN_ROOT:-${SIBLING_BASE}/spin_based_neural_network}"

@@ -51,9 +51,16 @@ if [[ "$(basename "$SIBLING_BASE")" == ".worktrees" ]]; then
 fi
 TENSORCORE_ROOT="${TENSORCORE_ROOT:-$SIBLING_BASE/tensorcore}"
 LIBIRREP_ROOT="${LIBIRREP_ROOT:-$SIBLING_BASE/libirrep}"
-MOONLAB_ROOT="${MOONLAB_ROOT:-$SIBLING_BASE/quantum_simulator}"
+if [[ -z "${MOONLAB_ROOT:-}" ]]; then
+  if [[ -d "$SIBLING_BASE/quantum_simulator" ]]; then
+    MOONLAB_ROOT="$SIBLING_BASE/quantum_simulator"
+  else
+    MOONLAB_ROOT="$SIBLING_BASE/moonlab"
+  fi
+fi
 SBNN_ROOT="${SBNN_ROOT:-$SIBLING_BASE/spin_based_neural_network}"
-ESHKOL_BIN="${ESHKOL_BIN:-/usr/local/bin/eshkol-run}"
+ESHKOL_BIN="${ESHKOL_BIN:-$(command -v eshkol-run 2>/dev/null || echo /usr/local/bin/eshkol-run)}"
+CC="${CC:-$(command -v clang 2>/dev/null || command -v gcc)}"
 
 # Resolve Python >= 3.10 for cross-repo Phase 4B bridges (dataclasses(slots=True))
 PYTHON3_MODERN=""

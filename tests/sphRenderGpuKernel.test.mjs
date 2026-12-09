@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import {
   SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS,
   SPH_DISPERSED_MEDIUM_OPTICS_STATUS,

@@ -722,7 +722,18 @@ int main(int argc, char** argv) {
 }
 `);
 
-    execFileSync('clang', [
+    const ccCandidates = [process.env.CC, 'clang', 'gcc'].filter(Boolean);
+    let ccBin = null;
+    for (const cand of ccCandidates) {
+      try {
+        execFileSync(cand, ['--version'], { stdio: 'ignore' });
+        ccBin = cand;
+        break;
+      } catch {}
+    }
+    if (!ccBin) throw new Error('No C99 compiler found (set CC or install clang/gcc)');
+
+    execFileSync(ccBin, [
       '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
       `-I${compilerDir}`,
       path.join(compilerDir, 'eshkol_mpm_advanced_emitter.c'),
@@ -805,17 +816,52 @@ window.__RUN_STEP4_VERIFY__ = async () => {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
 
-    const pyScript = `
-import json, sys
+    let pw = null;
+    try {
+      const mod = await import('playwright');
+      pw = mod?.chromium ? mod : mod?.default;
+    } catch {}
+
+    if (pw?.chromium) {
+      const chromeCandidates = process.platform === 'darwin'
+        ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+        : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+      const executablePath = chromeCandidates.find((p) => fs.existsSync(p));
+      const launchArgs = process.platform === 'linux'
+        ? ['--headless=new', '--use-angle=vulkan', '--enable-features=Vulkan,UseSkiaRenderer', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-gpu-sandbox', '--no-sandbox']
+        : ['--headless=new', '--enable-unsafe-webgpu', '--enable-features=WebGPU'];
+      const browser = await pw.chromium.launch({ executablePath, headless: true, args: launchArgs });
+      const errors = [];
+      try {
+        const page = await browser.newPage();
+        page.on('pageerror', (e) => errors.push(`PAGEERROR: ${e}`));
+        page.on('console', (m) => { if (m.type() === 'error') errors.push(`CONSOLE[${m.type()}]: ${m.text()}`); });
+        await page.goto(`http://127.0.0.1:${port}/verify.html`, { waitUntil: 'networkidle' });
+        const result = await page.evaluate(() => window.__RUN_STEP4_VERIFY__());
+        const ok = errors.length === 0 && (result?.gpuErrorCount ?? 1) === 0;
+        console.log(JSON.stringify({ ok, errors, result }, null, 2));
+        if (!ok) process.exitCode = 1;
+      } finally {
+        await browser.close();
+      }
+    } else {
+      const pyScript = `
+import json, os, sys
 from playwright.sync_api import sync_playwright
 
 port = int(sys.argv[1])
 errors = []
+is_linux = sys.platform.startswith("linux")
+chrome_path = "/usr/bin/google-chrome" if is_linux else "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+args = (
+    ["--headless=new", "--use-angle=vulkan", "--enable-features=Vulkan,UseSkiaRenderer", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]
+    if is_linux else ["--headless=new", "--enable-unsafe-webgpu", "--enable-features=WebGPU"]
+)
 with sync_playwright() as p:
     browser = p.chromium.launch(
-        executable_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        executable_path=chrome_path if os.path.exists(chrome_path) else None,
         headless=True,
-        args=["--headless=new", "--enable-unsafe-webgpu", "--enable-features=WebGPU"]
+        args=args
     )
     page = browser.new_page()
     page.on("pageerror", lambda e: errors.append(f"PAGEERROR: {e}"))
@@ -833,17 +879,18 @@ with sync_playwright() as p:
         browser.close()
 `;
 
-    const exitCode = await new Promise((resolve, reject) => {
-      const child = spawn('/usr/bin/python3', ['-c', pyScript, String(port)], {
-        stdio: ['ignore', 'pipe', 'pipe']
+      const exitCode = await new Promise((resolve, reject) => {
+        const child = spawn('/usr/bin/python3', ['-c', pyScript, String(port)], {
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        child.stdout.on('data', (chunk) => process.stdout.write(chunk));
+        child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code ?? 1));
       });
-      child.stdout.on('data', (chunk) => process.stdout.write(chunk));
-      child.stderr.on('data', (chunk) => process.stderr.write(chunk));
-      child.on('error', reject);
-      child.on('close', (code) => resolve(code ?? 1));
-    });
-    if (exitCode !== 0) {
-      process.exitCode = exitCode;
+      if (exitCode !== 0) {
+        process.exitCode = exitCode;
+      }
     }
   } finally {
     if (server) {

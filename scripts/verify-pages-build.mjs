@@ -18,6 +18,7 @@ const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'organic-lab.html',
   'life-lab.html',
   'universes.html',
+  'ulg-apps/quantum-chip-lab/quantum-chip-lab.html',
   'plan/background-1.jpeg',
   'plan/background-2.jpg',
   'plan/background-3.jpg',

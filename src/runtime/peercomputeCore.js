@@ -3,29 +3,12 @@
 // entrypoint — zero AI-inference (onnxruntime-web / transformers / wllama /
 // sf3d / diffusion) modules are imported on this boundary.
 //
-// Supports both main-checkout sibling resolution (`../../../peercompute/...`)
-// and nested git worktrees (`.worktrees/<name>/` and `.claude/worktrees/<name>/`)
-// seamlessly under Node ESM and Vite.
+// Must remain a synchronous static ES re-export (no top-level `await`):
+// top-level `await` makes module workers (`ulgRuntime.worker.js`, etc.) yield
+// before registering `self.addEventListener('message', ...)`, dropping early
+// `{ type: 'init' }` handshakes and hanging Studio cold boot at 44%.
 
-async function loadPeerComputeCore() {
-  try {
-    return await import('../../../peercompute/peercompute/src/peercompute/core.js');
-  } catch (primaryError) {
-    for (const prefix of ['../../../../../', '../../../../../../']) {
-      const candidate = `${prefix}peercompute/peercompute/src/peercompute/core.js`;
-      try {
-        return await import(/* @vite-ignore */ candidate);
-      } catch {
-        // Probe next worktree depth.
-      }
-    }
-    throw primaryError;
-  }
-}
-
-const peercomputeCore = await loadPeerComputeCore();
-
-export const {
+export {
   NodeKernel,
   REMOTE_COMPUTE_REQUEST_SCHEMA,
   REMOTE_COMPUTE_RESULT_SCHEMA,
@@ -82,6 +65,6 @@ export const {
   sizeWorkload,
   RuntimeBudgetGovernor,
   createRuntimeBudgetGovernor
-} = peercomputeCore;
+} from '../../../peercompute/peercompute/src/peercompute/core.js';
 
 export const PEERCOMPUTE_CORE_ENTRYPOINT_SCHEMA = 'peercompute.ulg.peercompute-core.v1';

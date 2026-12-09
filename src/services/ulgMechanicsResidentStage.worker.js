@@ -14012,16 +14012,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       });
       scheduleLastStepEndedAtMs = workerResidentScheduleNowMs();
       armSubmitCensus();
-      // Only clamp to 1 step/flush when a presentation boundary is actually ready
-      // to launch (`!pendingCanonicalPresentation`). While a presentation frame is
-      // already in flight, honor `resolveSubmitBurstEligibility().stepsPerFlush` so
-      // physics keeps batching instead of starving the GPU under CPUQuota!
       const effectiveStepsPerFlush = (
         canonicalPresentationRequested
-        && !pendingCanonicalPresentation
-        && !canonicalPresentationAudit.disabledAfterTimeout
-        && !state.cancelRequested
-        && canonicalPresentationSourceReady()
         && typeof globalThis.GPUDevice === 'function'
         && state.workerDevice instanceof globalThis.GPUDevice
       )

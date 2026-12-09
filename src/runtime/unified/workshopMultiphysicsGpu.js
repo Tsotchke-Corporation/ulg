@@ -408,12 +408,12 @@ struct ContactStreamRead {
 const GRAM_DP_SCALE: f32 = 1.0e5;
 const GRAM_DW_SCALE: f32 = 6.0e4;
 const GRAM_M_SCALE: f32  = 3.2768e4;
-// Scaled so <= 64 simultaneous contacts at REST_IMP_PER_CONTACT_CAP cannot overflow i32:
-// 64 * 2.0e4 * 1.0e3 = 1.28e9 < INT32_MAX (2.147e9)
-const GRAM_DV_SCALE: f32 = 1.0e3;
-const GRAM_TAU_SCALE: f32 = 1.0e3;
-const REST_IMP_PER_CONTACT_CAP: f32 = 2.0e4;
-const REST_TAU_PER_CONTACT_CAP: f32 = 2.0e4;
+// Exact power-of-2 scales (2^14 = 16384 -> exact IEEE-754 inv = 2^-14, zero division rounding)
+// 64 * 2.0e3 * 16384 = 2.097e9 < INT32_MAX (2.147e9) while preserving 6.1e-5 N*s / N*m*s precision
+const GRAM_DV_SCALE: f32 = 16384.0;
+const GRAM_TAU_SCALE: f32 = 16384.0;
+const REST_IMP_PER_CONTACT_CAP: f32 = 2.0e3;
+const REST_TAU_PER_CONTACT_CAP: f32 = 2.0e3;
 const MAX_PAIRWISE_LIN_SPEED: f32 = 28.0;
 const MAX_PAIRWISE_ANG_SPEED: f32 = 45.0;
 
@@ -503,6 +503,65 @@ fn load_body_vec3_bits(bi: u32, slot: u32) -> vec3<f32> {
     bitcast<f32>(atomicLoad(&gram_accum[off + 1u])),
     bitcast<f32>(atomicLoad(&gram_accum[off + 2u]))
   );
+}
+
+@compute @workgroup_size(64)
+fn ppf_count_restitution(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let ci = gid.x;
+  let total = min(u.counts.w, contact_stream.count);
+  if (ci >= total) { return; }
+  let row = contact_stream.rows[ci];
+  let ba_i = i32(round(row.cinfo.x));
+  let bb_i = i32(round(row.cinfo.y));
+  if (ba_i < 0 || u32(ba_i) >= u.counts.x) { return; }
+
+  let ba = bodies[u32(ba_i)];
+  if (ba.thermo.y < 0.05) { return; }
+  let dyn_a = is_dynamic_body(ba);
+  let ra_w = q_rot(ba.quat, row.ra_rest.xyz);
+  let inv_ma = select(0.0, 1.0 / ba.pos_m.w, dyn_a);
+  let prev_a_p = prev_bodies[u32(ba_i) * 4u + 0u].xyz;
+  let dx_a = load_body_vec3_bits(u32(ba_i), 26u);
+  let lo_a = load_body_vec3_bits(u32(ba_i), 29u);
+
+  var rb_w = vec3<f32>(0.0);
+  var inv_mb = 0.0;
+  var pa_minus_pb = vec3<f32>(0.0, (prev_a_p.y + lo_a.y + dx_a.y) + ra_w.y, 0.0);
+  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
+    let bb = bodies[u32(bb_i)];
+    if (bb.thermo.y < 0.05) { return; }
+    rb_w = q_rot(bb.quat, row.rb_kind.xyz);
+    let prev_b_p = prev_bodies[u32(bb_i) * 4u + 0u].xyz;
+    let dx_b = load_body_vec3_bits(u32(bb_i), 26u);
+    let lo_b = load_body_vec3_bits(u32(bb_i), 29u);
+    pa_minus_pb = (prev_a_p - prev_b_p) + (lo_a - lo_b) + (dx_a - dx_b) + (ra_w - rb_w);
+    if (is_dynamic_body(bb)) {
+      inv_mb = 1.0 / bb.pos_m.w;
+    }
+  }
+  if (inv_ma + inv_mb <= 0.0) { return; }
+
+  let n = safe_norm3(row.n_ref.xyz, vec3<f32>(0.0, 1.0, 0.0));
+  let g = dot(pa_minus_pb, n);
+  let delta_n = ppf_barrier_step(g, u.env_p.w, row.cinfo.z);
+  if (delta_n <= 1.0e-7) { return; }
+
+  let va_pre = prev_bodies[u32(ba_i) * 4u + 2u].xyz;
+  let wa_pre = prev_bodies[u32(ba_i) * 4u + 3u].xyz;
+  var vb_pre = vec3<f32>(0.0);
+  var wb_pre = vec3<f32>(0.0);
+  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
+    vb_pre = prev_bodies[u32(bb_i) * 4u + 2u].xyz;
+    wb_pre = prev_bodies[u32(bb_i) * 4u + 3u].xyz;
+  }
+  let v_rel_n = dot((va_pre + cross(wa_pre, ra_w)) - (vb_pre + cross(wb_pre, rb_w)), n);
+  let rest_val = clamp(row.ra_rest.w, 0.0, 0.92);
+  let v_excess = max(0.0, (-v_rel_n) - 0.35);
+  let g_rest = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.5 * u.env_p.w), 0.0, 1.0);
+  if (v_excess > 1.0e-4 && rest_val > 0.05 && g_rest > 0.0) {
+    if (inv_ma > 0.0) { atomicAdd(&gram_accum[u32(ba_i) * 32u + 16u], 1i); }
+    if (bb_i >= 0 && inv_mb > 0.0) { atomicAdd(&gram_accum[u32(bb_i) * 32u + 16u], 1i); }
+  }
 }
 
 @compute @workgroup_size(64)
@@ -604,7 +663,13 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rest_val = clamp(row.ra_rest.w, 0.0, 0.92);
   let v_excess = max(0.0, (-v_rel_n) - 0.35);
   let g_rest = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.5 * u.env_p.w), 0.0, 1.0);
-  let j_rest_raw = select(0.0, (rest_val * v_excess * g_rest) / max(1.0e-5, k_a + k_b), u.flags.x < 0.5 && v_excess > 1.0e-4 && rest_val > 0.05 && g_rest > 0.0);
+  // Symmetric pairwise multiplicity max(mult_a, mult_b) guarantees BOTH exact Newton's 3rd Law
+  // (Delta P = 0, Delta J = 0 even on asymmetric 1vN contacts) AND global energy passivity (KE_final <= KE_pre)
+  // across multi-point triangle-mesh gear/bearing contact manifolds (matching ppfContactSolverGpu.js).
+  let mult_a = select(0i, atomicLoad(&gram_accum[u32(ba_i) * 32u + 16u]), inv_ma > 0.0);
+  let mult_b = select(0i, atomicLoad(&gram_accum[u32(bb_i) * 32u + 16u]), bb_i >= 0 && u32(bb_i) < u.counts.x && inv_mb > 0.0);
+  let mult_pair = f32(max(1i, max(mult_a, mult_b)));
+  let j_rest_raw = select(0.0, (rest_val * v_excess * g_rest) / (max(1.0e-5, k_a + k_b) * mult_pair), u.flags.x < 0.5 && v_excess > 1.0e-4 && rest_val > 0.05 && g_rest > 0.0);
   let max_inv_m_pair = max(inv_ma, inv_mb);
   let r_arm_max = max(length(ra_w), length(rb_w));
   let j_tau_safe_cap = REST_TAU_PER_CONTACT_CAP / max(1.0, r_arm_max);
@@ -694,7 +759,6 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (q_tax != 0i) { atomicAdd(&gram_accum[off + 23u], q_tax); }
       if (q_tay != 0i) { atomicAdd(&gram_accum[off + 24u], q_tay); }
       if (q_taz != 0i) { atomicAdd(&gram_accum[off + 25u], q_taz); }
-      atomicAdd(&gram_accum[off + 16u], 1i);
     }
   }
   if (bb_i >= 0 && inv_mb > 0.0) {
@@ -746,7 +810,6 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (q_tbx != 0i) { atomicAdd(&gram_accum[off + 23u], q_tbx); }
       if (q_tby != 0i) { atomicAdd(&gram_accum[off + 24u], q_tby); }
       if (q_tbz != 0i) { atomicAdd(&gram_accum[off + 25u], q_tbz); }
-      atomicAdd(&gram_accum[off + 16u], 1i);
     }
   }
 }
@@ -1046,6 +1109,7 @@ function getOrCreateWorkshopPpfPipelines(device) {
     ppfPrepIndirect: mkPipe(mPrepInd, 'ppf_prepare_indirect', bglPrepInd),
     ppfContactHeat: mkPipe(mContactHeat, 'ppf_contact_heat', bglContactHeat),
     ppfClearSubstepRest: mkPipe(mPpfSolve, 'ppf_clear_substep_rest', bglPpfSolve),
+    ppfCountRest: mkPipe(mPpfSolve, 'ppf_count_restitution', bglPpfSolve),
     ppfClearGram: mkPipe(mPpfSolve, 'ppf_clear_gram', bglPpfSolve),
     ppfAccum: mkPipe(mPpfSolve, 'ppf_accumulate_contacts', bglPpfSolve),
     ppfApply: mkPipe(mPpfSolve, 'ppf_apply_deltas', bglPpfSolve),
@@ -1600,6 +1664,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         pass.setPipeline(pipelines.ppfClearSubstepRest);
         pass.setBindGroup(0, bgPpfSolve);
         pass.dispatchWorkgroups(wgBodies);
+        pass.setPipeline(pipelines.ppfCountRest);
+        pass.setBindGroup(0, bgPpfSolve);
+        pass.dispatchWorkgroupsIndirect(indirectArgsBuf, 0);
         for (let k = 0; k < nItersFixed; k += 1) {
           pass.setPipeline(pipelines.ppfClearGram);
           pass.setBindGroup(0, bgPpfSolve);

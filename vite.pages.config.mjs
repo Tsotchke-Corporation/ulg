@@ -111,6 +111,9 @@ export default defineConfig({
         organicLab: fileURLToPath(new URL('./organic-lab.html', import.meta.url)),
         lifeLab: fileURLToPath(new URL('./life-lab.html', import.meta.url)),
         universes: fileURLToPath(new URL('./universes.html', import.meta.url)),
+        quantumChipLab: fileURLToPath(
+          new URL('./ulg-apps/quantum-chip-lab/quantum-chip-lab.html', import.meta.url)
+        ),
         peercomputeComputeWorker: resolve(
           pagesPeercomputeRoot,
           'src/peercompute/computeManager/computeWorker.js'

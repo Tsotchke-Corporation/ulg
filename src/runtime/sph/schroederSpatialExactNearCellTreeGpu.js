@@ -26,6 +26,7 @@ import {
   webGpuBufferMatchesDevice,
   webGpuDeviceId
 } from './sphGpuDeviceIdentity.js';
+import { createCachedAutoComputePipeline } from '../webgpuComputeLayout.js';
 
 const UINT32_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 const TREE_PARAMS_BYTES = 32;
@@ -364,37 +365,30 @@ export function createSchroederSpatialExactNearCellTreeGpu(device, {
   }
 
   function createPipelines(version, code) {
-    const module = device.createShaderModule({
-      label: `${label}-v${version}-shader`,
-      code
+    const autoPipe = (suffix, entryPoint) => createCachedAutoComputePipeline(device, {
+      label: `${label}-v${version}-${suffix}-pipeline`,
+      code,
+      entryPoint
     });
     return Object.freeze({
-      initialize: device.createComputePipeline({
-        label: `${label}-v${version}-initialize-pipeline`,
-        layout: 'auto',
-        compute: { module, entryPoint: 'initialize_exact_near_cell_tree' }
-      }),
-      leaves: device.createComputePipeline({
-        label: `${label}-v${version}-leaves-pipeline`,
-        layout: 'auto',
-        compute: { module, entryPoint: 'build_exact_near_cell_tree_leaves' }
-      }),
-      reduce: device.createComputePipeline({
-        label: `${label}-v${version}-reduce-pipeline`,
-        layout: 'auto',
-        compute: { module, entryPoint: 'reduce_exact_near_cell_tree_level' }
-      }),
-      finalize: device.createComputePipeline({
-        label: `${label}-v${version}-finalize-pipeline`,
-        layout: 'auto',
-        compute: { module, entryPoint: 'finalize_exact_near_cell_tree' }
-      })
+      initialize: autoPipe('initialize', 'initialize_exact_near_cell_tree'),
+      leaves: autoPipe('leaves', 'build_exact_near_cell_tree_leaves'),
+      reduce: autoPipe('reduce', 'reduce_exact_near_cell_tree_level'),
+      finalize: autoPipe('finalize', 'finalize_exact_near_cell_tree')
     });
   }
-  const pipelineSets = Object.freeze({
-    1: createPipelines(1, schroederSpatialExactNearCellTreeWgsl),
-    2: createPipelines(2, schroederSpatialExactNearCellTreeV2Wgsl)
-  });
+  let v1CellTreePipelines = null;
+  let v2CellTreePipelines = null;
+  const pipelineSets = {
+    get 1() {
+      if (!v1CellTreePipelines) v1CellTreePipelines = createPipelines(1, schroederSpatialExactNearCellTreeWgsl);
+      return v1CellTreePipelines;
+    },
+    get 2() {
+      if (!v2CellTreePipelines) v2CellTreePipelines = createPipelines(2, schroederSpatialExactNearCellTreeV2Wgsl);
+      return v2CellTreePipelines;
+    }
+  };
 
   const deviceId = webGpuDeviceId(device);
   let destroyed = false;

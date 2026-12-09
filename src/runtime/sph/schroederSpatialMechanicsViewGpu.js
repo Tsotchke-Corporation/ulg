@@ -29,7 +29,7 @@ import {
   validateSchroederSpatialActiveSourceViewDescriptor
 } from '../../../ulg-gpu-abi/src/schroederSpatialActiveSourceView.js';
 import { createWebGpuU32ExclusiveScan } from '../webgpuRadixScanUnique.js';
-import { createCachedExplicitBindGroup, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
+import { createCachedAutoComputePipeline, createCachedExplicitBindGroup, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
 import {
   tagWebGpuBufferDevice,
   webGpuBufferMatchesDevice,
@@ -278,38 +278,28 @@ export function createSchroederSpatialMechanicsViewGpu(device, {
     );
   }
 
-  const v1Module = device.createShaderModule({
-    label: `${label}-v1-shader`,
-    code: schroederSpatialMechanicsViewV1Wgsl
-  });
   const pipelines = Object.freeze({
-    markV1: device.createComputePipeline({
+    markV1: createCachedAutoComputePipeline(device, {
       label: `${label}-v1-mark-pipeline`,
-      layout: 'auto',
-      compute: {
-        module: v1Module,
-        entryPoint: 'mark_mechanics_nodes',
-        constants: { MECHANICS_DIRECTORY_ABI_VERSION: 1 }
-      }
+      code: schroederSpatialMechanicsViewV1Wgsl,
+      entryPoint: 'mark_mechanics_nodes',
+      constants: { MECHANICS_DIRECTORY_ABI_VERSION: 1 }
     }),
-    count: device.createComputePipeline({
+    count: createCachedAutoComputePipeline(device, {
       label: `${label}-count-pipeline`,
-      layout: 'auto',
-      compute: { module: v1Module, entryPoint: 'count_occupied_words' }
+      code: schroederSpatialMechanicsViewV1Wgsl,
+      entryPoint: 'count_occupied_words'
     }),
-    scatter: device.createComputePipeline({
+    scatter: createCachedAutoComputePipeline(device, {
       label: `${label}-scatter-pipeline`,
-      layout: 'auto',
-      compute: { module: v1Module, entryPoint: 'scatter_mechanics_nodes' }
+      code: schroederSpatialMechanicsViewV1Wgsl,
+      entryPoint: 'scatter_mechanics_nodes'
     }),
-    finalizeV1: device.createComputePipeline({
+    finalizeV1: createCachedAutoComputePipeline(device, {
       label: `${label}-v1-finalize-pipeline`,
-      layout: 'auto',
-      compute: {
-        module: v1Module,
-        entryPoint: 'finalize_mechanics_view',
-        constants: { MECHANICS_DIRECTORY_ABI_VERSION: 1 }
-      }
+      code: schroederSpatialMechanicsViewV1Wgsl,
+      entryPoint: 'finalize_mechanics_view',
+      constants: { MECHANICS_DIRECTORY_ABI_VERSION: 1 }
     })
   });
   let retainedV2Pipelines = null;
@@ -320,28 +310,18 @@ export function createSchroederSpatialMechanicsViewGpu(device, {
         'directory-v2 compact mechanics view requires five storage bindings'
       );
     }
-    const v2Module = device.createShaderModule({
-      label: `${label}-v2-shader`,
-      code: schroederSpatialMechanicsViewV2Wgsl
-    });
     retainedV2Pipelines = Object.freeze({
-      mark: device.createComputePipeline({
+      mark: createCachedAutoComputePipeline(device, {
         label: `${label}-v2-mark-pipeline`,
-        layout: 'auto',
-        compute: {
-          module: v2Module,
-          entryPoint: 'mark_mechanics_nodes',
-          constants: { MECHANICS_DIRECTORY_ABI_VERSION: 2 }
-        }
+        code: schroederSpatialMechanicsViewV2Wgsl,
+        entryPoint: 'mark_mechanics_nodes',
+        constants: { MECHANICS_DIRECTORY_ABI_VERSION: 2 }
       }),
-      finalize: device.createComputePipeline({
+      finalize: createCachedAutoComputePipeline(device, {
         label: `${label}-v2-finalize-pipeline`,
-        layout: 'auto',
-        compute: {
-          module: v2Module,
-          entryPoint: 'finalize_mechanics_view',
-          constants: { MECHANICS_DIRECTORY_ABI_VERSION: 2 }
-        }
+        code: schroederSpatialMechanicsViewV2Wgsl,
+        entryPoint: 'finalize_mechanics_view',
+        constants: { MECHANICS_DIRECTORY_ABI_VERSION: 2 }
       })
     });
     return retainedV2Pipelines;

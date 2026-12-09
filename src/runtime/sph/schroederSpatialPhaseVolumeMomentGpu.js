@@ -27,7 +27,7 @@ import {
   webGpuBufferMatchesDevice,
   webGpuDeviceId
 } from './sphGpuDeviceIdentity.js';
-import { getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
+import { createCachedAutoComputePipeline, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
 
 const UINT32_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 const FIELD_VIEW_DISPATCH_OFFSET_BYTES = 60 * UINT32_BYTES;
@@ -296,37 +296,39 @@ export function createSchroederSpatialPhaseVolumeMomentGpu(device, {
     throw new RangeError('phase-volume moment candidate dispatch exceeds the WebGPU limit');
   }
 
-  const modules = Object.freeze({
-    v1: device.createShaderModule({
-      label: `${label}-v1-shader`,
-      code: createSchroederSpatialPhaseVolumeMomentWgsl(layout, {
-        sourceAuthorityVersion:
-          SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V1
-      })
+  const codes = Object.freeze({
+    v1: createSchroederSpatialPhaseVolumeMomentWgsl(layout, {
+      sourceAuthorityVersion:
+        SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V1
     }),
-    v2: device.createShaderModule({
-      label: `${label}-v2-shader`,
-      code: createSchroederSpatialPhaseVolumeMomentWgsl(layout, {
-        sourceAuthorityVersion:
-          SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V2
-      })
+    v2: createSchroederSpatialPhaseVolumeMomentWgsl(layout, {
+      sourceAuthorityVersion:
+        SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V2
     })
   });
-  const pipeline = (entryPoint, route, module) => device.createComputePipeline({
+  const pipeline = (entryPoint, route, code) => createCachedAutoComputePipeline(device, {
     label: `${label}-${route}-${entryPoint.replaceAll('_', '-')}-pipeline`,
-    layout: 'auto',
-    compute: { module, entryPoint }
+    code,
+    entryPoint
   });
-  const createPipelineSet = (route, module) => Object.freeze({
-    emit: pipeline('emit_phase_volume_moment_contributions', route, module),
-    ranges: pipeline('materialize_phase_volume_moment_ranges', route, module),
-    reduce: pipeline('reduce_phase_volume_moments', route, module),
-    finalize: pipeline('finalize_phase_volume_moments', route, module)
+  const createPipelineSet = (route, code) => Object.freeze({
+    emit: pipeline('emit_phase_volume_moment_contributions', route, code),
+    ranges: pipeline('materialize_phase_volume_moment_ranges', route, code),
+    reduce: pipeline('reduce_phase_volume_moments', route, code),
+    finalize: pipeline('finalize_phase_volume_moments', route, code)
   });
-  const pipelineSets = Object.freeze({
-    v1: createPipelineSet('v1', modules.v1),
-    v2: createPipelineSet('v2', modules.v2)
-  });
+  let v1PipelinesCache = null;
+  let v2PipelinesCache = null;
+  const pipelineSets = {
+    get v1() {
+      if (!v1PipelinesCache) v1PipelinesCache = createPipelineSet('v1', codes.v1);
+      return v1PipelinesCache;
+    },
+    get v2() {
+      if (!v2PipelinesCache) v2PipelinesCache = createPipelineSet('v2', codes.v2);
+      return v2PipelinesCache;
+    }
+  };
   const deviceId = webGpuDeviceId(device);
   let destroyed = false;
   let deviceLossObserved = false;
@@ -1296,8 +1298,7 @@ export function createSchroederSpatialPhaseVolumeMomentGpu(device, {
     fieldCapacity: resolvedFieldCapacity,
     arenaCount: resolvedArenaCount,
     layout,
-    pipelineCount: Object.values(pipelineSets)
-      .reduce((count, set) => count + Object.keys(set).length, 0),
+    pipelineCount: 8,
     retainedGpuBufferBytes,
     normalHotLoopReadbackFree: true,
     encode,

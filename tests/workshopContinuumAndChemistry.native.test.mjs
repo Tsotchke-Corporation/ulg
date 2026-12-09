@@ -58,7 +58,7 @@ test('workshop-continuum-deformation-melting: ductile Cu vs brittle SiO2 fractur
     const gpuErrors = [];
     device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
 
-    const { normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
+    const { buildWorkshopPresets, normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
     const { createWorkshopMultiphysicsSessionWebGpu } = await import('/src/runtime/unified/workshopMultiphysicsGpu.js');
 
     async function runImpact(material) {
@@ -169,6 +169,45 @@ test('workshop-continuum-deformation-melting: ductile Cu vs brittle SiO2 fractur
       colSess.dispose();
     }
 
+    // 4. Two-Way Rigid-Body <-> MLS-MPM Molten Debris Interaction (`mpm_couple_rigid_voxels`):
+    //    Torch electric-motor-cart front wheels into a molten Al MLS-MPM puddle, turn torch OFF,
+    //    and verify the intact cart chassis physically interacts (buoyancy/drag + post-torch Fourier heat)
+    //    while continuing to drive forward (+X) on its rear wheels!
+    const cartPreset = buildWorkshopPresets().find((p) => p.id === 'electric-motor-cart');
+    const cartSess = createWorkshopMultiphysicsSessionWebGpu(device, cartPreset, { gridDims: [20, 16, 20] });
+    let cartInitX = 0;
+    let cartTorchOff = null;
+    let cartAfterCoast = null;
+    let cartPeakMolten = 0;
+    let cartPeakMoltenKg = 0;
+    try {
+      const t0 = await cartSess.step(1 / 60, { readTelemetry: true });
+      cartInitX = t0.bodies[0]?.pos?.[0] ?? 0;
+      let meltedAt = -1;
+      for (let s = 1; s < 190; s += 1) {
+        const read = (s % 4 === 0) || s === 189;
+        if (meltedAt < 0 && s < 115) {
+          const p = (cartTorchOff?.bodies?.[2]?.pos) || [0.50, 0.28, 0.0];
+          cartSess.setInteraction({ mode: 2, bodyIdx: 2, pos: [p[0], p[1], p[2]], strength: 7.5e7, radius: 0.65 });
+        } else {
+          cartSess.setInteraction({ mode: 0, bodyIdx: -1, pos: [0, 0, 0], strength: 0, radius: 0.35 });
+        }
+        const tel = await cartSess.step(1 / 60, { readTelemetry: read });
+        if (read && tel) {
+          cartPeakMolten = Math.max(cartPeakMolten, tel.mpm?.moltenCount || 0);
+          cartPeakMoltenKg = Math.max(cartPeakMoltenKg, tel.mpm?.moltenMassKg || 0);
+          if (meltedAt < 0 && (tel.bodies[2]?.intactFrac ?? 1) < 0.05) {
+            meltedAt = s;
+            cartTorchOff = tel;
+          }
+          if (meltedAt < 0) cartTorchOff = tel;
+          cartAfterCoast = tel;
+        }
+      }
+    } finally {
+      cartSess.dispose();
+    }
+
     device.destroy();
     return {
       status: 'ok',
@@ -190,6 +229,16 @@ test('workshop-continuum-deformation-melting: ductile Cu vs brittle SiO2 fractur
         feY: colAfter.bodies[1]?.pos?.[1],
         mpmMolten: colAfter.mpm?.moltenCount,
         mpmMoltenKg: colAfter.mpm?.moltenMassKg
+      },
+      cartMelt: {
+        frontIntact: cartAfterCoast?.bodies?.[2]?.intactFrac ?? 1,
+        peakMolten: cartPeakMolten,
+        peakMoltenKg: cartPeakMoltenKg,
+        frameDxM: (cartAfterCoast?.bodies?.[0]?.pos?.[0] ?? cartInitX) - cartInitX,
+        frameY: cartAfterCoast?.bodies?.[0]?.pos?.[1] ?? 0,
+        frameTempAtTorchOffK: cartTorchOff?.bodies?.[0]?.tempK ?? 300,
+        frameTempAfterCoastK: cartAfterCoast?.bodies?.[0]?.tempK ?? 300,
+        mpmKeJ: cartAfterCoast?.mpm?.kineticEnergyJ ?? 0
       }
     };
   }));
@@ -203,7 +252,15 @@ test('workshop-continuum-deformation-melting: ductile Cu vs brittle SiO2 fractur
     snSolid: { molt: res.snSolid.moltenCount, y: +res.snSolid.body0Com[1].toFixed(3), T: +res.snSolid.maxTempK.toFixed(1) },
     snMolten: { molt: res.snMolten.moltenCount, kg: +res.snMolten.moltenMassKg.toFixed(1), y: +res.snMolten.body0Com[1].toFixed(3), T: +res.snMolten.maxTempK.toFixed(1), meltVox: res.nonZeroMeltVoxels },
     snRefrozen: { molt: res.snRefrozen.moltenCount, kg: +res.snRefrozen.moltenMassKg.toFixed(1), T: +res.snRefrozen.maxTempK.toFixed(1) },
-    collapse: { before: res.colBefore, after: res.colAfter }
+    collapse: { before: res.colBefore, after: res.colAfter },
+    cartMelt: {
+      frontIntact: res.cartMelt.frontIntact,
+      peakMolten: res.cartMelt.peakMolten,
+      peakMoltenKg: +res.cartMelt.peakMoltenKg.toFixed(1),
+      frameDxM: +res.cartMelt.frameDxM.toFixed(4),
+      frameY: +res.cartMelt.frameY.toFixed(3),
+      dTPostTorchK: +(res.cartMelt.frameTempAfterCoastK - res.cartMelt.frameTempAtTorchOffK).toFixed(2)
+    }
   }));
 
   // 1. Ductile Cu plasticity vs Brittle SiO2 Pugh/Pettifor fracture
@@ -238,6 +295,21 @@ test('workshop-continuum-deformation-melting: ductile Cu vs brittle SiO2 fractur
     res.colAfter.feY < res.colBefore.feY - 0.30,
     `Fe block must drop cleanly under gravity once Sn support melts! beforeY=${res.colBefore.feY}, afterY=${res.colAfter.feY}`
   );
+
+  // 4. Two-way rigid-body <-> MLS-MPM molten cart-wheel debris interaction (`mpm_couple_rigid_voxels`)
+  assert.equal(res.cartMelt.frontIntact, 0, `Torched front-wheels must melt into MPM continuum (got intactFrac=${res.cartMelt.frontIntact})`);
+  assert.ok(
+    res.cartMelt.peakMolten >= 15 && res.cartMelt.peakMoltenKg > 5.0,
+    `Melted cart wheels must spawn flowing molten MLS-MPM debris (got count=${res.cartMelt.peakMolten}, kg=${res.cartMelt.peakMoltenKg})`
+  );
+  assert.ok(
+    res.cartMelt.frameDxM > 0.01 && res.cartMelt.frameY > 0.25 && res.cartMelt.frameY < 1.2,
+    `Intact cart chassis must stay physically supported and keep advancing forward (+X) over molten debris! dx=${res.cartMelt.frameDxM}, y=${res.cartMelt.frameY}`
+  );
+  assert.ok(
+    res.cartMelt.frameTempAfterCoastK > res.cartMelt.frameTempAtTorchOffK + 0.05,
+    `Two-way rigid-MPM coupling must conduct real post-torch Fourier heat from molten wheel debris into the intact cart chassis! torchOff=${res.cartMelt.frameTempAtTorchOffK}K, afterCoast=${res.cartMelt.frameTempAfterCoastK}K`
+  );
 });
 
 test('workshop-gate2-chemistry-reactions: Na+H2O, C+O2, 2Al+Fe2O3 thermite reactant depletion/gas/dH_rxn & Au+H2O inert control', {
@@ -255,7 +327,7 @@ test('workshop-gate2-chemistry-reactions: Na+H2O, C+O2, 2Al+Fe2O3 thermite react
     const gpuErrors = [];
     device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
 
-    const { normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
+    const { buildWorkshopPresets, normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
     const { createWorkshopMultiphysicsSessionWebGpu } = await import('/src/runtime/unified/workshopMultiphysicsGpu.js');
 
     async function runChemCase(asm, steps = 28) {

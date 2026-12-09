@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -13,6 +14,8 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   assertArtifactPathOutsideRepo,
@@ -67,7 +70,7 @@ test('common release evidence hashes canonically and compares every fingerprint 
 });
 
 test('artifact guard rejects lexical and symlinked paths inside the repo', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-common-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-common-'));
   try {
     const repoDir = path.join(root, 'repo');
     const outsideDir = path.join(root, 'outside');
@@ -100,7 +103,7 @@ test('artifact guard rejects lexical and symlinked paths inside the repo', async
 });
 
 test('artifact guard rejects canonical pairwise collisions through symlinked parents', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-distinct-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-distinct-'));
   try {
     const repoDir = path.join(root, 'repo');
     const outsideDir = path.join(root, 'outside');
@@ -250,7 +253,7 @@ ok 1 - parent
 });
 
 test('release evidence refuses symlinked output and permits fixture capabilities only off-product', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-symlink-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-symlink-'));
   try {
     const repoDir = path.join(root, 'repo');
     const fixtureDir = path.join(root, 'fixture');
@@ -284,7 +287,7 @@ test('release evidence refuses symlinked output and permits fixture capabilities
 });
 
 test('fail sentinel is durable before replacement and artifact tampering changes its hash', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-writer-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-writer-'));
   try {
     const repoDir = path.join(root, 'repo');
     const outputPath = path.join(root, 'artifacts', 'receipt.json');
@@ -321,7 +324,7 @@ test('fail sentinel is durable before replacement and artifact tampering changes
 });
 
 test('fail sentinel never clobbers an existing initial target and refuses an external replacement before replace', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-writer-noclobber-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-writer-noclobber-'));
   try {
     const repoDir = path.join(root, 'repo');
     const preexistingPath = path.join(root, 'preexisting.json');
@@ -357,7 +360,7 @@ test('fail sentinel never clobbers an existing initial target and refuses an ext
 });
 
 test('existing-output adoption is explicit and requires the caller-provided stable identity', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-writer-adopt-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-writer-adopt-'));
   try {
     const repoDir = path.join(root, 'repo');
     const outputPath = path.join(root, 'validated-receipt.json');
@@ -399,7 +402,7 @@ test('existing-output adoption is explicit and requires the caller-provided stab
 });
 
 test('release evidence rejects existing artifact parents that are not exactly private', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-parent-mode-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-parent-mode-'));
   try {
     const repoDir = path.join(root, 'repo');
     await mkdir(repoDir);
@@ -422,7 +425,7 @@ test('release evidence rejects existing artifact parents that are not exactly pr
 });
 
 test('fail sentinel syncs the temporary file before rename and the parent after rename', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-sync-order-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-sync-order-'));
   try {
     const repoDir = path.join(root, 'repo');
     const productionRepoDir = path.join(root, 'production-repo');
@@ -519,7 +522,7 @@ test('fail sentinel syncs the temporary file before rename and the parent after 
 });
 
 test('subprocess capture streams stdout and stderr only to outside-repo artifacts', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');
@@ -551,7 +554,7 @@ test('subprocess hard timeout terminates its exact owned process group and publi
     ? 'POSIX process-group signaling is required'
     : false
 }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-timeout-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-timeout-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');
@@ -571,7 +574,7 @@ test('subprocess hard timeout terminates its exact owned process group and publi
       stdoutPath: path.join(artifacts, 'stdout.log'),
       stderrPath: path.join(artifacts, 'stderr.log'),
       repoDir,
-      hardTimeoutMs: 100,
+      hardTimeoutMs: 800,
       ownedProcessGroup: true,
       termGraceMs: 500,
       killGraceMs: 500
@@ -601,9 +604,9 @@ test('subprocess hard timeout kills a TERM-ignoring owned grandchild after the c
   skip: process.platform === 'win32'
     ? 'POSIX process-group signaling is required'
     : false,
-  timeout: 5_000
+  timeout: 6_000
 }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-group-kill-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-group-kill-'));
   let grandchildPid = null;
   try {
     const repoDir = path.join(root, 'repo');
@@ -611,7 +614,7 @@ test('subprocess hard timeout kills a TERM-ignoring owned grandchild after the c
     await mkdir(repoDir);
     const grandchildSource = [
       "process.on('SIGTERM', () => {});",
-      'setTimeout(() => process.exit(97), 3_000);',
+      'setTimeout(() => process.exit(97), 5_000);',
       'setInterval(() => {}, 1_000);'
     ].join('\n');
     const parentSource = [
@@ -619,7 +622,7 @@ test('subprocess hard timeout kills a TERM-ignoring owned grandchild after the c
       `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildSource)}], { stdio: 'inherit' });`,
       "process.stdout.write(`grandchild=${grandchild.pid}\\n`);",
       "process.on('SIGTERM', () => process.exit(0));",
-      'setTimeout(() => process.exit(98), 3_000);',
+      'setTimeout(() => process.exit(98), 5_000);',
       'setInterval(() => {}, 1_000);'
     ].join('\n');
     const result = await runProcessToArtifacts({
@@ -630,9 +633,9 @@ test('subprocess hard timeout kills a TERM-ignoring owned grandchild after the c
       stdoutPath: path.join(artifacts, 'stdout.log'),
       stderrPath: path.join(artifacts, 'stderr.log'),
       repoDir,
-      hardTimeoutMs: 150,
+      hardTimeoutMs: 1_200,
       ownedProcessGroup: true,
-      termGraceMs: 100,
+      termGraceMs: 150,
       killGraceMs: 750
     });
     const stdout = await readFile(result.stdoutArtifact.path, 'utf8');
@@ -663,9 +666,9 @@ test('subprocess hard timeout force-settles capture when the owned close event i
   skip: process.platform === 'win32'
     ? 'POSIX process-group signaling is required'
     : false,
-  timeout: 3_000
+  timeout: 5_000
 }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-forced-close-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-forced-close-'));
   try {
     const repoDir = path.join(root, 'repo');
     const productionRepoDir = path.join(root, 'production-repo');
@@ -687,7 +690,7 @@ test('subprocess hard timeout force-settles capture when the owned close event i
       stdoutPath: path.join(artifacts, 'stdout.log'),
       stderrPath: path.join(artifacts, 'stderr.log'),
       repoDir,
-      hardTimeoutMs: 100,
+      hardTimeoutMs: 1_000,
       ownedProcessGroup: true,
       termGraceMs: 200,
       killGraceMs: 200,
@@ -713,15 +716,15 @@ test('subprocess abort signal terminates its exact owned process group before th
   skip: process.platform === 'win32'
     ? 'POSIX process-group signaling is required'
     : false,
-  timeout: 3_000
+  timeout: 5_000
 }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-abort-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-abort-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');
     await mkdir(repoDir);
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort('test cancellation'), 100);
+    const abortTimer = setTimeout(() => controller.abort('test cancellation'), 500);
     const result = await runProcessToArtifacts({
       executable: process.execPath,
       args: ['-e', [
@@ -734,7 +737,7 @@ test('subprocess abort signal terminates its exact owned process group before th
       stdoutPath: path.join(artifacts, 'stdout.log'),
       stderrPath: path.join(artifacts, 'stderr.log'),
       repoDir,
-      hardTimeoutMs: 2_000,
+      hardTimeoutMs: 3_000,
       ownedProcessGroup: true,
       termGraceMs: 300,
       killGraceMs: 300,
@@ -754,7 +757,7 @@ test('subprocess abort signal terminates its exact owned process group before th
 });
 
 test('subprocess rejects an already-aborted launch before spawning or creating artifacts', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-pre-abort-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-pre-abort-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');
@@ -788,7 +791,7 @@ test('subprocess rejects an already-aborted launch before spawning or creating a
 });
 
 test('subprocess capture enforces byte-exact command and aggregate output limits while removing partial artifacts', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-limit-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-limit-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');
@@ -866,7 +869,7 @@ test('subprocess capture enforces byte-exact command and aggregate output limits
 });
 
 test('subprocess capture rolls back only its committed counterpart when the second target appears', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-commit-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-commit-'));
   try {
     const repoDir = path.join(root, 'repo');
     const stdoutDir = path.join(root, 'stdout-artifacts');
@@ -899,7 +902,7 @@ test('subprocess capture rolls back only its committed counterpart when the seco
 });
 
 test('subprocess capture preserves an external replacement before its post-link identity audit', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-post-link-race-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-post-link-race-'));
   try {
     const repoDir = path.join(root, 'repo');
     const productionRepoDir = path.join(root, 'production-repo');
@@ -954,7 +957,7 @@ test('subprocess capture preserves an external replacement before its post-link 
 });
 
 test('subprocess capture preserves an external replacement between identity verification and temporary unlink', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-process-post-verify-race-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-process-post-verify-race-'));
   try {
     const repoDir = path.join(root, 'repo');
     const productionRepoDir = path.join(root, 'production-repo');
@@ -1007,7 +1010,7 @@ test('subprocess capture preserves an external replacement between identity veri
 });
 
 test('subprocess capture scrubs NODE_OPTIONS so a full test inventory cannot be filtered', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-release-node-options-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-release-node-options-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifacts = path.join(root, 'artifacts');

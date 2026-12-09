@@ -43,7 +43,15 @@ except ImportError:
 @dataclass
 class UlgAdjointStepSpec:
     """
-    Immutable physics context for a differentiable single continuum step.
+    Immutable physics context for a differentiable single continuum step (`substeps=1`).
+
+    `ulg_world_adjoint_step` computes the exact reverse-mode symbolic-AD
+    sensitivities of one native C continuum step (`UlgWorld.step(dt, substeps=1)`)
+    with respect to `(pos0, vel0, params)` for the pre-step `(enthalpy,
+    temperature, J)` state captured in this spec. Use `step_snapshot(...)` to
+    retrieve the exact post-step `(pos, vel, enthalpy, temperature, J)` arrays
+    and an updated `UlgAdjointStepSpec` matching `UlgWorld.step(dt, substeps=1)`
+    bit-for-bit.
 
     `param_scales` multiplies the 3-element differentiable material parameter
     tensor `[p_k_vol, p_mu_shear, p_k_thermal]` before passing SI values to
@@ -159,6 +167,65 @@ class UlgAdjointStepSpec:
             w.close()
             raise
         return w
+
+    def step_snapshot(
+        self,
+        pos0_np: np.ndarray,
+        vel0_np: np.ndarray,
+        params_np: np.ndarray,
+    ) -> tuple[UlgAdjointStepSpec, dict[str, np.ndarray]]:
+        """
+        Execute one exact native C continuum step (`substeps=1`) and return
+        `(next_spec, state)` with evolved `(pos, vel, enthalpy, temperature, J)`
+        matching `UlgWorld.step(self.dt, substeps=1)` bit-for-bit.
+        """
+        w = self.build_pre_world(pos0_np, vel0_np, params_np)
+        try:
+            w.step(self.dt, substeps=1)
+            parts = w.get_particles()
+            pos1 = np.stack(
+                [
+                    np.asarray(parts["pos_x"], dtype=np.float64),
+                    np.asarray(parts["pos_y"], dtype=np.float64),
+                    np.asarray(parts["pos_z"], dtype=np.float64),
+                ],
+                axis=1,
+            )
+            vel1 = np.stack(
+                [
+                    np.asarray(parts["vel_x"], dtype=np.float64),
+                    np.asarray(parts["vel_y"], dtype=np.float64),
+                    np.asarray(parts["vel_z"], dtype=np.float64),
+                ],
+                axis=1,
+            )
+            h1 = np.asarray(parts["enthalpy"], dtype=np.float64)
+            t1 = np.asarray(parts["temperature"], dtype=np.float64)
+            j1 = np.asarray(parts["J"], dtype=np.float64)
+            next_spec = UlgAdjointStepSpec(
+                dt=self.dt,
+                mass=self.mass,
+                enthalpy=tuple(float(v) for v in h1.tolist()),
+                temperature=tuple(float(v) for v in t1.tolist()),
+                J=tuple(float(v) for v in j1.tolist()),
+                material_id=self.material_id,
+                grid_n=self.grid_n,
+                domain_size=self.domain_size,
+                gravity=self.gravity,
+                temp_ref_k=self.temp_ref_k,
+                param_scales=self.param_scales,
+                enable_moonlab_materials=self.enable_moonlab_materials,
+                template_world=self.template_world,
+            )
+            return next_spec, {
+                "pos": pos1,
+                "vel": vel1,
+                "enthalpy": h1,
+                "temperature": t1,
+                "J": j1,
+            }
+        finally:
+            w.close()
 
 
 def _native_forward_numpy(
@@ -442,12 +509,15 @@ class UlgJaxVjpCallable:
             finally:
                 w_pre.close()
 
-        @jax.custom_vjp
-        def step_fn(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
+        def _fwd_impl(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
             return jax.pure_callback(_fwd_cb, out_struct, pos0, vel0, params)
 
+        @jax.custom_vjp
+        def step_fn(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
+            return _fwd_impl(pos0, vel0, params)
+
         def step_fwd(pos0: Any, vel0: Any, params: Any) -> tuple[tuple[Any, Any], tuple[Any, Any, Any]]:
-            out = step_fn(pos0, vel0, params)
+            out = _fwd_impl(pos0, vel0, params)
             return out, (pos0, vel0, params)
 
         def step_bwd(res: tuple[Any, Any, Any], cotangents: tuple[Any, Any]) -> tuple[Any, Any, Any]:

@@ -138,6 +138,9 @@ function fieldString(num, s) {
 export function encodeOffloadWorldV2Capsule(payload = {}) {
   const step = BigInt(payload.step ?? 0);
   const simTimeS = Number(payload.simTimeS ?? 0.0);
+  if (!Number.isFinite(simTimeS)) {
+    throw new RangeError(`[ulgClusterOffloadBridge] Non-finite simTimeS: ${payload.simTimeS}`);
+  }
   const particleCount = Number(payload.particleCount ?? 0) >>> 0;
   const materialCount = Number(payload.materialCount ?? 0) >>> 0;
   const metaBytes = new TextEncoder().encode(JSON.stringify(payload.metadata || payload));
@@ -191,10 +194,21 @@ const EXPECTED_WIRE_TYPE_BY_FIELD = Object.freeze({
   21: 2  // bytes envelope_sha256
 });
 
+function hasRawBinaryControlBytes(u8) {
+  for (let i = 0; i < u8.byteLength; i++) {
+    const b = u8[i];
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Decode and cryptographically verify a `ulg.world.v2` Protobuf offload capsule.
  */
-export function decodeOffloadWorldV2Capsule(wireBytes) {
+export function decodeOffloadWorldV2Capsule(wireBytes, options = {}) {
+  const requireJsonMetadata = Boolean(options?.requireJsonMetadata);
   const buf = wireBytes instanceof Uint8Array ? wireBytes : new Uint8Array(wireBytes);
   if (buf.byteLength === 0) {
     throw new Error('[ulgClusterOffloadBridge] Empty ulg.world.v2 protobuf capsule');
@@ -203,6 +217,10 @@ export function decodeOffloadWorldV2Capsule(wireBytes) {
   let pos = 0;
   let envStart = -1;
   let seenEnvelope = false;
+  let seenStateSha256 = false;
+  let seenMaterialsBlob = false;
+  const seenFields = new Set();
+  const rawSoaChunks = [];
   const out = {
     schema: ULG2_WORLD_SCHEMA,
     abiVersion: 0,
@@ -237,6 +255,10 @@ export function decodeOffloadWorldV2Capsule(wireBytes) {
         `[ulgClusterOffloadBridge] Invalid wireType=${wireType} for field ${fieldNum} (expected ${expectedWireType})`
       );
     }
+    if (seenFields.has(fieldNum)) {
+      throw new Error(`[ulgClusterOffloadBridge] Duplicate ulg.world.v2 protobuf field ${fieldNum} forbidden`);
+    }
+    seenFields.add(fieldNum);
 
     if (wireType === 0) {
       const v = decodeVarint(buf, pos);
@@ -261,21 +283,21 @@ export function decodeOffloadWorldV2Capsule(wireBytes) {
       if (fieldNum === 2) {
         out.abiFingerprint = dec.decode(slice);
       } else if (fieldNum === 19) {
+        seenStateSha256 = true;
         out.stateSha256 = dec.decode(slice);
       } else if (fieldNum === 20) {
+        seenMaterialsBlob = true;
         out.materialsBlob = Uint8Array.from(slice);
-        try {
-          out.metadata = JSON.parse(dec.decode(slice));
-        } catch {
-          out.metadata = null;
-        }
       } else if (fieldNum === 21) {
         seenEnvelope = true;
         envStart = start;
         envBytes = Uint8Array.from(slice);
         out.envelopeSha256Hex = Buffer.from(slice).toString('hex');
-      } else if (fieldNum >= 7 && fieldNum <= 18 && fieldNum !== 17 && slice.byteLength % 8 !== 0) {
-        throw new Error(`[ulgClusterOffloadBridge] Malformed packed double field ${fieldNum}`);
+      } else if (fieldNum >= 7 && fieldNum <= 18) {
+        if (fieldNum !== 17 && slice.byteLength % 8 !== 0) {
+          throw new Error(`[ulgClusterOffloadBridge] Malformed packed double field ${fieldNum}`);
+        }
+        rawSoaChunks.push(buf.subarray(start, pos));
       }
     }
   }
@@ -290,6 +312,70 @@ export function decodeOffloadWorldV2Capsule(wireBytes) {
   if (!crypto.timingSafeEqual(expected, Buffer.from(envBytes))) {
     throw new Error('[ulgClusterOffloadBridge] envelope_sha256 tamper detected');
   }
+  if (!Number.isFinite(out.simTimeS)) {
+    throw new Error(`[ulgClusterOffloadBridge] Non-finite sim_time_s: ${out.simTimeS}`);
+  }
+
+  // Verify state_sha256 (field 19) against hashed state payload (SoA chunks + materials_blob)
+  if (seenStateSha256) {
+    if (typeof out.stateSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(out.stateSha256)) {
+      throw new Error('[ulgClusterOffloadBridge] Malformed state_sha256 (field 19)');
+    }
+    const statePayload = rawSoaChunks.length > 0
+      ? concatBytes([...rawSoaChunks, out.materialsBlob])
+      : out.materialsBlob;
+    const expectedStateSha = crypto.createHash('sha256').update(statePayload).digest('hex');
+    if (
+      !crypto.timingSafeEqual(
+        Buffer.from(out.stateSha256.toLowerCase(), 'utf8'),
+        Buffer.from(expectedStateSha, 'utf8')
+      )
+    ) {
+      throw new Error('[ulgClusterOffloadBridge] state_sha256 mismatch');
+    }
+  }
+
+  // Decode field 20 metadata: preserve raw binary materials_blob (non-UTF-8 / binary C structs),
+  // but fail closed on corrupt/invalid JSON whenever JSON-encoded (or required).
+  if (seenMaterialsBlob && out.materialsBlob.byteLength > 0) {
+    let text = null;
+    try {
+      text = dec.decode(out.materialsBlob);
+    } catch {
+      if (requireJsonMetadata) {
+        throw new Error('[ulgClusterOffloadBridge] Expected UTF-8 JSON metadata in field 20');
+      }
+      out.metadata = null;
+    }
+    if (text !== null) {
+      const trimmed = text.trim();
+      const looksJsonEncoded =
+        trimmed.startsWith('{') ||
+        trimmed.startsWith('[') ||
+        !hasRawBinaryControlBytes(out.materialsBlob);
+      if (looksJsonEncoded || requireJsonMetadata) {
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (err) {
+          throw new Error(`[ulgClusterOffloadBridge] Invalid JSON metadata in field 20: ${err.message}`);
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('[ulgClusterOffloadBridge] JSON metadata in field 20 must be an object');
+        }
+        out.metadata = parsed;
+      } else {
+        out.metadata = null;
+      }
+    }
+  } else if (requireJsonMetadata) {
+    throw new Error('[ulgClusterOffloadBridge] Missing JSON metadata in field 20');
+  }
+
+  if (out.metadata !== null && !seenStateSha256) {
+    throw new Error('[ulgClusterOffloadBridge] Missing state_sha256 (field 19) for JSON metadata capsule');
+  }
+
   return out;
 }
 

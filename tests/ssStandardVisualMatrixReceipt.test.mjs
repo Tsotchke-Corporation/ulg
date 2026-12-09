@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -15,6 +16,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   STANDARD_VISUAL_CAPTURE_SCHEMA,
@@ -1019,7 +1022,7 @@ async function createVisualFixture({
   fingerprintProvider = async () => fingerprint(),
   stabilityHook = null
 } = {}) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-standard-visual-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-standard-visual-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const capturePath = path.join(root, 'receipts', 'capture.json');
@@ -1808,7 +1811,7 @@ test('finalization independently re-hashes stream artifacts', async () => {
 });
 
 test('capture writes durable fail sentinels when execution aborts', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-visual-fail-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-visual-fail-'));
   try {
     const repoDir = path.join(root, 'repo');
     await mkdir(repoDir);
@@ -1847,7 +1850,7 @@ test('fixture executor cannot certify the source repository', async () => {
     /cannot certify the source repository/u
   );
   assert.equal(invoked, false);
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-visual-source-link-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-visual-source-link-'));
   try {
     const sourceLink = path.join(root, 'source-repo-link');
     await symlink(sourceRepoDir, sourceLink, 'dir');
@@ -1884,9 +1887,9 @@ test('production visual APIs reject injected fingerprint providers and stability
   );
   await assert.rejects(
     runStandardVisualFinalize({
-      capturePath: path.join(os.tmpdir(), 'ulg-production-capture.json'),
-      reviewPath: path.join(os.tmpdir(), 'ulg-production-review.json'),
-      receiptPath: path.join(os.tmpdir(), 'ulg-production-receipt.json'),
+      capturePath: path.join(CANONICAL_TMPDIR, 'ulg-production-capture.json'),
+      reviewPath: path.join(CANONICAL_TMPDIR, 'ulg-production-review.json'),
+      receiptPath: path.join(CANONICAL_TMPDIR, 'ulg-production-receipt.json'),
       repoDir: productionRepoDir,
       fingerprintProvider: injectedFingerprintProvider
     }),
@@ -1894,9 +1897,9 @@ test('production visual APIs reject injected fingerprint providers and stability
   );
   await assert.rejects(
     runStandardVisualFinalize({
-      capturePath: path.join(os.tmpdir(), 'ulg-production-capture.json'),
-      reviewPath: path.join(os.tmpdir(), 'ulg-production-review.json'),
-      receiptPath: path.join(os.tmpdir(), 'ulg-production-receipt.json'),
+      capturePath: path.join(CANONICAL_TMPDIR, 'ulg-production-capture.json'),
+      reviewPath: path.join(CANONICAL_TMPDIR, 'ulg-production-review.json'),
+      receiptPath: path.join(CANONICAL_TMPDIR, 'ulg-production-receipt.json'),
       repoDir: productionRepoDir,
       stabilityHook: injectedStabilityHook
     }),
@@ -2304,7 +2307,7 @@ test('finalization preserves an identity-swapped receipt before adoption', async
 });
 
 test('visual producers reject colliding or repository-local outputs before execution', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-visual-paths-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-visual-paths-'));
   try {
     const repoDir = path.join(root, 'repo');
     const artifactDir = path.join(root, 'artifacts');

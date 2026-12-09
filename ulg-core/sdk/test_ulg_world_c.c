@@ -3,9 +3,14 @@
  * @brief Comprehensive C11 verification suite for `libulg_core`.
  */
 
+#ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1
+#else
+#define _POSIX_C_SOURCE 200809L
+#endif
 
 #include "ulg_world_abi.h"
+#include "ulg_world_gpu_backend.h"
 #include "tensorcore/determinism.h"
 #include "tensorcore/device.h"
 #include "tensorcore/status.h"
@@ -926,34 +931,133 @@ int main(void) {
     }
     printf("[PASS] 12. Eshkol ABI-v2 fingerprint + ulg.world.v2 Protobuf checkpoint round-trip & corruption rejection verified\n");
 
-    /* 13. Native Metal GPU Execution, CPU f64 Parity, Roofline Telemetry & Fail-Closed CUDA/Vulkan */
+    /* 13. Live Tri-GPU Execution (Metal / CUDA / Vulkan), CPU f64 Parity, Roofline & Fail-Closed Checks */
     {
         char dev_name[128];
         memset(dev_name, 0, sizeof(dev_name));
         CHECK(ulg_gpu_backend_available(ULG_BACKEND_CPU_F64, dev_name, sizeof(dev_name)) == 1,
               "CPU f64 backend must always be available");
-        CHECK(ulg_gpu_backend_available(ULG_BACKEND_CUDA_GPU, dev_name, sizeof(dev_name)) == 0,
-              "Unwired CUDA backend probe must return 0");
-        CHECK(ulg_gpu_backend_available(ULG_BACKEND_VULKAN_GPU, dev_name, sizeof(dev_name)) == 0,
-              "Unwired Vulkan backend probe must return 0");
 
-        /* CUDA & Vulkan must fail closed cleanly with ULG_ERR_UNAVAILABLE when ICD/driver absent */
-        ulg_world_t* w_fc = NULL;
-        CHECK(ulg_world_fork(w, &w_fc) == ULG_OK && w_fc != NULL, "fork for fail-closed GPU check failed");
-        ulg_world_stats_t s_before_fc, s_after_fc;
-        CHECK(ulg_world_get_stats(w_fc, &s_before_fc) == ULG_OK, "stats pre fail-closed failed");
+        char cuda_dev[128];
+        char vk_dev[128];
+        memset(cuda_dev, 0, sizeof(cuda_dev));
+        memset(vk_dev, 0, sizeof(vk_dev));
+        const int cuda_avail = ulg_gpu_backend_available(ULG_BACKEND_CUDA_GPU, cuda_dev, sizeof(cuda_dev));
+        const int vk_avail   = ulg_gpu_backend_available(ULG_BACKEND_VULKAN_GPU, vk_dev, sizeof(vk_dev));
 
-        ulg_gpu_telemetry_t unused_telem;
-        memset(&unused_telem, 0, sizeof(unused_telem));
-        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_CUDA_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
-              "CUDA backend must fail closed with ULG_ERR_UNAVAILABLE when driver/PTX absent");
-        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_VULKAN_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
-              "Vulkan backend must fail closed with ULG_ERR_UNAVAILABLE when ICD/SPIR-V absent");
-        CHECK(ulg_world_get_stats(w_fc, &s_after_fc) == ULG_OK, "stats post fail-closed failed");
-        CHECK(strcmp(s_before_fc.state_sha256, s_after_fc.state_sha256) == 0 &&
-              s_before_fc.step == s_after_fc.step,
-              "Failed GPU dispatch must leave committed world state bit-identical");
-        ulg_world_destroy(w_fc);
+        /* Fail-closed verification for any unavailable GPU backend */
+        {
+            ulg_world_t* w_fc = NULL;
+            CHECK(ulg_world_fork(w, &w_fc) == ULG_OK && w_fc != NULL, "fork for fail-closed GPU check failed");
+            ulg_world_stats_t s_before_fc, s_after_fc;
+            CHECK(ulg_world_get_stats(w_fc, &s_before_fc) == ULG_OK, "stats pre fail-closed failed");
+
+            ulg_gpu_telemetry_t unused_telem;
+            memset(&unused_telem, 0, sizeof(unused_telem));
+            if (!cuda_avail) {
+                CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_CUDA_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                      "CUDA backend must fail closed with ULG_ERR_UNAVAILABLE when driver/NVRTC absent");
+            }
+            if (!vk_avail) {
+                CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_VULKAN_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                      "Vulkan backend must fail closed with ULG_ERR_UNAVAILABLE when Vulkan 1.3 ICD absent");
+            }
+#ifndef __APPLE__
+            CHECK(ulg_gpu_backend_available(ULG_BACKEND_METAL_GPU, dev_name, sizeof(dev_name)) == 0,
+                  "Metal backend must be unavailable on non-Apple host");
+            CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_METAL_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                  "Metal backend must fail closed with ULG_ERR_UNAVAILABLE on non-Apple host");
+#endif
+            CHECK(ulg_world_get_stats(w_fc, &s_after_fc) == ULG_OK, "stats post fail-closed failed");
+            CHECK(strcmp(s_before_fc.state_sha256, s_after_fc.state_sha256) == 0 &&
+                  s_before_fc.step == s_after_fc.step,
+                  "Failed GPU dispatch must leave committed world state bit-identical");
+            ulg_world_destroy(w_fc);
+        }
+
+        /* Live CUDA Driver/NVRTC GPU parity test when NVIDIA GPU + NVRTC are present */
+        if (cuda_avail) {
+            ulg_world_t* w_cpu = NULL;
+            ulg_world_t* w_cu  = NULL;
+            CHECK(ulg_world_fork(w, &w_cpu) == ULG_OK && w_cpu != NULL, "fork w_cpu for CUDA failed");
+            CHECK(ulg_world_fork(w, &w_cu) == ULG_OK && w_cu != NULL, "fork w_cu failed");
+            const double gpu_dt = 2.0e-6;
+            const uint32_t gpu_substeps = 4u;
+            ulg_gpu_telemetry_t telem_cpu, telem_cu;
+            memset(&telem_cpu, 0, sizeof(telem_cpu));
+            memset(&telem_cu, 0, sizeof(telem_cu));
+            CHECK(ulg_world_step_gpu_backend(w_cpu, ULG_BACKEND_CPU_F64, gpu_substeps, gpu_dt, &telem_cpu) == ULG_OK,
+                  "CPU reference step for CUDA failed");
+            CHECK(ulg_world_step_gpu_backend(w_cu, ULG_BACKEND_CUDA_GPU, gpu_substeps, gpu_dt, &telem_cu) == ULG_OK,
+                  "Live CUDA ulg_world_step_gpu_backend failed");
+            CHECK(telem_cu.backend_kind == (uint32_t)ULG_BACKEND_CUDA_GPU, "expected CUDA backend kind");
+            CHECK(telem_cu.active_particles == N && telem_cu.substeps_executed == gpu_substeps,
+                  "CUDA telemetry counts mismatch");
+            CHECK(telem_cu.flops_executed > 0u && telem_cu.bytes_moved > 0u && telem_cu.host_time_ns > 0u,
+                  "CUDA telemetry counters invalid");
+            ulg_particle_soa_view_t vc, vg;
+            CHECK(ulg_world_get_particles(w_cpu, &vc) == ULG_OK &&
+                  ulg_world_get_particles(w_cu, &vg) == ULG_OK, "get_particles CUDA parity failed");
+            double max_dx = 0.0, max_dv = 0.0, max_dT = 0.0;
+            for (uint32_t i = 0u; i < N; ++i) {
+                double ex = fmax(fabs(vg.pos_x[i] - vc.pos_x[i]),
+                                 fmax(fabs(vg.pos_y[i] - vc.pos_y[i]), fabs(vg.pos_z[i] - vc.pos_z[i])));
+                double ev = fmax(fabs(vg.vel_x[i] - vc.vel_x[i]),
+                                 fmax(fabs(vg.vel_y[i] - vc.vel_y[i]), fabs(vg.vel_z[i] - vc.vel_z[i])));
+                double eT = fabs(vg.temperature[i] - vc.temperature[i]);
+                if (ex > max_dx) max_dx = ex;
+                if (ev > max_dv) max_dv = ev;
+                if (eT > max_dT) max_dT = eT;
+            }
+            CHECK(max_dx < 1.0e-4 && max_dv < 1.0e-2 && max_dT < 0.5, "CUDA vs CPU f64 parity exceeded tolerance");
+            printf("[PASS] 13a. Live CUDA Driver/NVRTC GPU (%s): max|x_cu-x_cpu|=%.3e m, %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns)\n",
+                   telem_cu.device_name, max_dx, telem_cu.achieved_gflops, telem_cu.achieved_gbps,
+                   (unsigned long long)telem_cu.gpu_time_ns);
+            ulg_world_destroy(w_cpu);
+            ulg_world_destroy(w_cu);
+        }
+
+        /* Live Vulkan 1.3 SPIR-V compute parity test when Vulkan 1.3 ICD is present */
+        if (vk_avail) {
+            ulg_world_t* w_cpu = NULL;
+            ulg_world_t* w_vk  = NULL;
+            CHECK(ulg_world_fork(w, &w_cpu) == ULG_OK && w_cpu != NULL, "fork w_cpu for Vulkan failed");
+            CHECK(ulg_world_fork(w, &w_vk) == ULG_OK && w_vk != NULL, "fork w_vk failed");
+            const double gpu_dt = 2.0e-6;
+            const uint32_t gpu_substeps = 4u;
+            ulg_gpu_telemetry_t telem_cpu, telem_vk;
+            memset(&telem_cpu, 0, sizeof(telem_cpu));
+            memset(&telem_vk, 0, sizeof(telem_vk));
+            CHECK(ulg_world_step_gpu_backend(w_cpu, ULG_BACKEND_CPU_F64, gpu_substeps, gpu_dt, &telem_cpu) == ULG_OK,
+                  "CPU reference step for Vulkan failed");
+            CHECK(ulg_world_step_gpu_backend(w_vk, ULG_BACKEND_VULKAN_GPU, gpu_substeps, gpu_dt, &telem_vk) == ULG_OK,
+                  "Live Vulkan ulg_world_step_gpu_backend failed");
+            CHECK(telem_vk.backend_kind == (uint32_t)ULG_BACKEND_VULKAN_GPU, "expected Vulkan backend kind");
+            CHECK(telem_vk.active_particles == N && telem_vk.substeps_executed == gpu_substeps,
+                  "Vulkan telemetry counts mismatch");
+            CHECK(telem_vk.flops_executed > 0u && telem_vk.bytes_moved > 0u && telem_vk.host_time_ns > 0u,
+                  "Vulkan telemetry counters invalid");
+            ulg_particle_soa_view_t vc, vg;
+            CHECK(ulg_world_get_particles(w_cpu, &vc) == ULG_OK &&
+                  ulg_world_get_particles(w_vk, &vg) == ULG_OK, "get_particles Vulkan parity failed");
+            double max_dx = 0.0, max_dv = 0.0, max_dT = 0.0;
+            for (uint32_t i = 0u; i < N; ++i) {
+                double ex = fmax(fabs(vg.pos_x[i] - vc.pos_x[i]),
+                                 fmax(fabs(vg.pos_y[i] - vc.pos_y[i]), fabs(vg.pos_z[i] - vc.pos_z[i])));
+                double ev = fmax(fabs(vg.vel_x[i] - vc.vel_x[i]),
+                                 fmax(fabs(vg.vel_y[i] - vc.vel_y[i]), fabs(vg.vel_z[i] - vc.vel_z[i])));
+                double eT = fabs(vg.temperature[i] - vc.temperature[i]);
+                if (ex > max_dx) max_dx = ex;
+                if (ev > max_dv) max_dv = ev;
+                if (eT > max_dT) max_dT = eT;
+            }
+            CHECK(max_dx < 1.0e-4 && max_dv < 1.0e-2 && max_dT < 0.5, "Vulkan vs CPU f64 parity exceeded tolerance");
+            printf("[PASS] 13b. Live Vulkan 1.3 SPIR-V GPU (%s): max|x_vk-x_cpu|=%.3e m, %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns)\n",
+                   telem_vk.device_name, max_dx, telem_vk.achieved_gflops, telem_vk.achieved_gbps,
+                   (unsigned long long)telem_vk.gpu_time_ns);
+            ulg_world_destroy(w_cpu);
+            ulg_world_destroy(w_vk);
+        }
 
 #ifdef __APPLE__
         memset(dev_name, 0, sizeof(dev_name));
@@ -1078,22 +1182,65 @@ int main(void) {
               "Metal roofline throughput must be > 0");
         printf("[PASS] 13. Native Metal GPU (%s, unified=%u): max|x_gpu-x_cpu|=%.3e m, "
                "2048p x 8 substeps -> %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns, host=%llu ns); "
-               "CUDA/Vulkan fail-closed ULG_ERR_UNAVAILABLE verified\n",
+               "CUDA(avail=%d)/Vulkan(avail=%d) probes verified\n",
                telem_bench.device_name,
                telem_bench.zero_copy_unified_memory,
                max_pos_err,
                telem_bench.achieved_gflops,
                telem_bench.achieved_gbps,
                (unsigned long long)telem_bench.gpu_time_ns,
-               (unsigned long long)telem_bench.host_time_ns);
+               (unsigned long long)telem_bench.host_time_ns,
+               cuda_avail, vk_avail);
         ulg_world_destroy(wb);
 #else
-        printf("[PASS] 13. GPU dispatch fail-closed CUDA/Vulkan/Metal probes verified (non-Apple host)\n");
+        printf("[PASS] 13. Tri-GPU dispatch probes verified on non-Apple host (cuda=%d, vulkan=%d, metal=0)\n",
+               cuda_avail, vk_avail);
 #endif
+    }
+
+    /* 14. Embedded CUDA Kernel Source & Precompiled Vulkan 1.3 SPIR-V 1.3 Integrity */
+    {
+        const char* cuda_src = ulg_cuda_get_mpm_kernel_source();
+        CHECK(cuda_src != NULL && strlen(cuda_src) > 4096u, "CUDA kernel source missing");
+        CHECK(strstr(cuda_src, "ulg_cuda_mpm_grid_clear") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_p2g_scatter") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_grid_normalize") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_fourier_conduction") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_thermal_g2p_and_force") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_grid_vel_update") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_g2p_advect") != NULL &&
+              strstr(cuda_src, "ULG_CUDA_F64") != NULL,
+              "CUDA kernel source missing required 7 stages or f64 mode");
+
+        CHECK(ulg_vulkan_get_shader_count() == ULG_VULKAN_MPM_SHADER_COUNT,
+              "Vulkan shader count must be 7");
+        size_t total_spv_bytes = 0u;
+        for (uint32_t s = 0u; s < ULG_VULKAN_MPM_SHADER_COUNT; ++s) {
+            const char* sname = ulg_vulkan_get_shader_name(s);
+            const char* glsl  = ulg_vulkan_get_shader_glsl(s);
+            size_t wc = 0u;
+            const uint32_t* words = ulg_vulkan_get_shader_spv(s, &wc);
+            CHECK(sname != NULL && glsl != NULL && words != NULL && wc >= 5u,
+                  "Vulkan shader metadata or SPIR-V missing");
+            CHECK(strstr(glsl, "#version 450") != NULL &&
+                  strstr(glsl, "local_size_x = 64") != NULL,
+                  "Vulkan GLSL 450 header or local_size_x = 64 missing");
+            CHECK(words[0] == 0x07230203u, "SPIR-V magic number mismatch");
+            CHECK(ulg_vulkan_validate_spirv_words(words, wc) == 1,
+                  "Embedded SPIR-V 1.3 binary failed structural validation");
+            total_spv_bytes += wc * sizeof(uint32_t);
+        }
+        uint32_t bad_magic[5] = { 0xdeadbeefu, 0x00010600u, 0u, 16u, 0u };
+        CHECK(ulg_vulkan_validate_spirv_words(bad_magic, 5u) == 0,
+              "SPIR-V validator must reject bad magic");
+        CHECK(ulg_vulkan_validate_spirv_words(bad_magic, 3u) == 0,
+              "SPIR-V validator must reject truncated binary");
+        printf("[PASS] 14. Embedded CUDA 7-kernel C source (%zu B, f32+f64) & 7/7 Vulkan 1.3 SPIR-V binaries (%zu B) verified\n",
+               strlen(cuda_src), total_spv_bytes);
     }
 
     ulg_world_destroy(w);
     (void)tc_shutdown(pre_tc);
-    printf("=== ALL 14 C11 ABI + GPU TESTS PASSED ===\n");
+    printf("=== ALL 15 C11 ABI + TRI-GPU TESTS PASSED ===\n");
     return 0;
 }

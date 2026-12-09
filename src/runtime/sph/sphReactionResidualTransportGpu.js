@@ -1,4 +1,4 @@
-import { forkSphReactionResidualHistoryRead, SPH_REACTION_RESIDUAL_HISTORY_LAYOUT as H } from './sphReactionResidualHistoryGpu.js';
+import { forkSphReactionResidualHistoryRead, SPH_REACTION_RESIDUAL_HISTORY_LAYOUT as H } from './sphReactionResidualShared.js';
 import { createSphExactMassWgsl } from './sphExactMassWgsl.js';
 import { createSphExactLedgerWgsl } from './sphExactLedgerWgsl.js';
 import { sphExactMechanicsHeatPacketWgsl } from './sphExactThermalEnergyWgsl.js';

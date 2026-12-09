@@ -25,8 +25,44 @@ import {
   unifiedEshkolClosuresWgsl
 } from '../unifiedEshkolClosures.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  ULG2_FACILITIES_OPERATORS_SCHEMA,
+  createHllcMultiphaseFvmOperator
+} from '../../../../ulg-core/operators/facilitiesOperatorsGpu.js';
+import {
+  ULG2_HELMHOLTZ_PHASE_EOS_SCHEMA,
+  DEFAULT_WATER_HELMHOLTZ_EOS_PARAMS,
+  createHelmholtzPhaseEosOperator,
+  evaluateHelmholtzPhaseEosF64
+} from '../../../../ulg-core/operators/helmholtzPhaseEosGpu.js';
 
 export const ULG_COMPRESSIBLE_FVM_OPERATOR_ID = 'unified-compressible-multiphase-fvm';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'eshkol-fvm-hllc-muscl-helmholtz-eos@2',
+  schema: ULG2_FACILITIES_OPERATORS_SCHEMA,
+  eosSchema: ULG2_HELMHOLTZ_PHASE_EOS_SCHEMA,
+  targetModules: Object.freeze([
+    'ulg-core/operators/facilitiesOperatorsGpu.js',
+    'ulg-core/operators/helmholtzPhaseEosGpu.js'
+  ]),
+  capabilities: Object.freeze([
+    'hllc-approximate-riemann-solver',
+    'muscl-hancock-vanleer-tvd',
+    'positivity-preserving-rho-p',
+    'helmholtz-phase-eos-c1-cavitation'
+  ])
+});
+
+export function createCanonicalHllcMultiphaseFvmSolver(device, options = {}) {
+  return createHllcMultiphaseFvmOperator(device, options);
+}
+
+export function createCanonicalHelmholtzPhaseEosSolver(device, options = {}) {
+  return createHelmholtzPhaseEosOperator(device, options);
+}
+
+export { DEFAULT_WATER_HELMHOLTZ_EOS_PARAMS, evaluateHelmholtzPhaseEosF64 };
 
 const FVM_COMPUTE_WGSL = /* wgsl */ `
 ${UNIFIED_FLUID_ABI_WGSL}
@@ -1404,11 +1440,15 @@ export function createCompressibleMultiphaseFvmOperator(world, {
 
   return Object.freeze({
     id,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasFluid),
     prepareStep,
     encodeStep,
+    createCanonicalHllcFvmOperator: (fvmOpts = {}) => createHllcMultiphaseFvmOperator(device, fvmOpts),
+    createCanonicalHelmholtzEosOperator: (eosOpts = {}) => createHelmholtzPhaseEosOperator(device, eosOpts),
+    evaluateHelmholtzPhaseEosF64,
     getTelemetry: () => ({ ...lastMetrics }),
     getEshkolClosureBank: () => world.eshkolClosureBank,
     resetEshkolReceipt() {

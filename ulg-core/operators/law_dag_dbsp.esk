@@ -1,0 +1,138 @@
+;; ULG 2.0 — DBSP Incremental Law-DAG Operator (`ulg-core/operators/law_dag_dbsp.esk`)
+;;
+;; Uses Eshkol's canonical `core.dbsp` Z-set incrementalization calculus
+;; (Budiu et al., VLDB 2023; Eshkol ADR-0009) to maintain ULG's active
+;; Spatial-Substrate cell <-> Material-Closure <-> Polytope-Atlas dispatch set
+;; incrementally without rescanning unchanged cells.
+;;
+;; Proves exact DBSP batch equivalence:
+;;   I(incremental_law_dag(dCells, dMats))[t] == batch_law_dag(I(dCells)[t], I(dMats)[t])
+;; across 10 ticks, including:
+;;   - active cell insertions & retractions (+1 / -1 weights)
+;;   - material-closure version invalidations (retract old closure, insert new)
+;;   - quiet ticks with ZERO redundant cell dispatches
+
+(require core.dbsp)
+
+;; Canonical aliases matching ULG's Z-set operator vocabulary
+(define (zset-diff a b) (zset-sub a b))
+(define (zset-integrate delta-stream) (stream-I delta-stream))
+
+;; Row accessors:
+;;   cell row: (cell-id mat-id)
+;;   mat  row: (mat-id closure-ver law-tag)
+(define (cell-row-mat r) (cadr r))
+(define (mat-row-id r) (car r))
+(define (emit-dispatch-row cell-r mat-r)
+  (list (car cell-r) (car mat-r) (cadr mat-r) (caddr mat-r)))
+
+;; Batch Law-DAG query: distinct(Cells ⋈_{mat-id} Mats)
+(define (batch-law-dag cells-zs mats-zs)
+  (zset-distinct
+   (zset-join cells-zs mats-zs cell-row-mat mat-row-id emit-dispatch-row)))
+
+;; Incremental Law-DAG circuit: incremental-distinct . incremental-join
+;; Computes only delta dispatch invalidations:
+;;   d(C ⋈ M) = (dC ⋈ M0) + (C0 ⋈ dM) + (dC ⋈ dM)
+(define (incremental-law-dag dcells-stream dmats-stream)
+  (incremental-distinct
+   (incremental-join dcells-stream dmats-stream
+                     cell-row-mat mat-row-id emit-dispatch-row)))
+
+;; 10-tick delta stream of Spatial-Substrate active cells: (weight (cell-id mat-id))
+(define dcells-10
+  (list
+   ;; Tick 0: initial iron (mat 0) + ice/water (mat 1) cells
+   (zset-from-weighted '((1 (101 0)) (1 (102 0)) (1 (201 1)) (1 (202 1))))
+   ;; Tick 1: quiet tick (no cell occupancy changes)
+   (zset-empty)
+   ;; Tick 2: particle enters cell 103 (iron) and second particle enters 101 (multiplicity 1->2)
+   (zset-from-weighted '((1 (103 0)) (1 (101 0))))
+   ;; Tick 3: quiet tick (material closure updates only on this tick)
+   (zset-empty)
+   ;; Tick 4: one particle leaves cell 101 (multiplicity 2->1 -> stays active!) and cell 202 empties (1->0)
+   (zset-from-weighted '((-1 (101 0)) (-1 (202 1))))
+   ;; Tick 5: quiet tick (no cell or material changes -> 0 dispatches!)
+   (zset-empty)
+   ;; Tick 6: melt/quench boundary activates steam cell 301 (mat 2) & re-activates 202 (mat 1)
+   (zset-from-weighted '((1 (301 2)) (1 (202 1))))
+   ;; Tick 7: quiet cell tick (steam closure updates)
+   (zset-empty)
+   ;; Tick 8: cell 102 evacuates (1->0) and cell 104 activates (mat 0)
+   (zset-from-weighted '((-1 (102 0)) (1 (104 0))))
+   ;; Tick 9: final quiet tick (0 dispatches!)
+   (zset-empty)))
+
+;; 10-tick delta stream of Material Closures: (weight (mat-id closure-ver law-tag))
+(define dmats-10
+  (list
+   ;; Tick 0: initial closures for iron (0), water (1), steam (2)
+   (zset-from-weighted '((1 (0 1 neohookean)) (1 (1 1 tait-eos)) (1 (2 1 ideal-gas))))
+   ;; Tick 1: quiet
+   (zset-empty)
+   ;; Tick 2: quiet
+   (zset-empty)
+   ;; Tick 3: MoonLab closure revision for material 0 (v1 -> v2): invalidates ONLY iron cells!
+   (zset-from-weighted '((-1 (0 1 neohookean)) (1 (0 2 neohookean-moonlab))))
+   ;; Tick 4: quiet
+   (zset-empty)
+   ;; Tick 5: quiet
+   (zset-empty)
+   ;; Tick 6: quiet
+   (zset-empty)
+   ;; Tick 7: Polytope Atlas closure update for steam (mat 2 v1 -> v2): invalidates ONLY cell 301!
+   (zset-from-weighted '((-1 (2 1 ideal-gas)) (1 (2 2 stefan-vapor))))
+   ;; Tick 8: quiet
+   (zset-empty)
+   ;; Tick 9: quiet
+   (zset-empty)))
+
+;; Run both batch and incremental paths and verify tick-by-tick exact equivalence
+(define cells-snapshots (zset-integrate dcells-10))
+(define mats-snapshots  (zset-integrate dmats-10))
+(define batch-snapshots (map batch-law-dag cells-snapshots mats-snapshots))
+(define inc-deltas      (incremental-law-dag dcells-10 dmats-10))
+(define inc-snapshots   (zset-integrate inc-deltas))
+
+;; Also verify zset-diff (D) round-trip: D(I(inc-deltas)) == inc-deltas
+(define roundtrip-deltas
+  (let loop ((cur inc-snapshots) (prev (zset-empty)) (acc '()))
+    (if (null? cur)
+        (reverse acc)
+        (loop (cdr cur) (car cur) (cons (zset-diff (car cur) prev) acc)))))
+
+(define (verify-ticks bs is ds rds idx all-ok quiet-zero total-inc-ops total-batch-ops)
+  (if (null? bs)
+      (list all-ok quiet-zero total-inc-ops total-batch-ops)
+      (let* ((eq-snap (zset=? (car bs) (car is)))
+             (eq-diff (zset=? (car ds) (car rds)))
+             (d-sz (zset-size (car ds)))
+             (b-sz (zset-size (car bs)))
+             (is-quiet (or (= idx 1) (= idx 5) (= idx 9)))
+             (q-ok (if is-quiet (= d-sz 0) #t)))
+        (verify-ticks (cdr bs) (cdr is) (cdr ds) (cdr rds)
+                      (+ idx 1)
+                      (and all-ok eq-snap eq-diff)
+                      (and quiet-zero q-ok)
+                      (+ total-inc-ops d-sz)
+                      (+ total-batch-ops b-sz)))))
+
+(let* ((res (verify-ticks batch-snapshots inc-snapshots inc-deltas roundtrip-deltas 0 #t #t 0 0))
+       (all-ok (car res))
+       (quiet-zero (cadr res))
+       (inc-ops (caddr res))
+       (batch-ops (cadddr res)))
+  (if (and all-ok quiet-zero)
+      (begin
+        (display "LAW_DAG_DBSP_VERIFY status=PASS ticks=10 I_incremental_eq_batch=true quiet_tick_dispatches=0 inc_delta_ops=")
+        (display inc-ops)
+        (display " batch_total_ops=")
+        (display batch-ops)
+        (newline))
+      (begin
+        (display "LAW_DAG_DBSP_VERIFY status=FAIL all_ok=")
+        (display all-ok)
+        (display " quiet_zero=")
+        (display quiet-zero)
+        (newline)
+        (error "DBSP Law-DAG batch equivalence failed"))))

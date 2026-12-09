@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ulg-core"
+version = "2.0.0"
+description = "ULG 2.0 native continuum world-model SDK, GPU telemetry, DLPack, Gymnasium envs, and PyTorch/JAX exact adjoints"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+dependencies = []
+
+[project.optional-dependencies]
+torch = ["torch>=2.1", "numpy>=1.24"]
+jax = ["jax>=0.4", "numpy>=1.24"]
+all = ["torch>=2.1", "jax>=0.4", "numpy>=1.24"]
+
+[tool.setuptools]
+packages = ["ulg"]
+py-modules = ["ulg_world", "ulg_autograd"]

@@ -1,13 +1,13 @@
-import { deriveSphReactionStrictGateStaticBlockerFlags } from './sphReactionGpuSummary.js';
+import { deriveSphReactionStrictGateStaticBlockerFlags } from './sphSharedContracts.js';
 import { createSphReactionStrictGateFinalizeParams, SPH_REACTION_STRICT_GATE_PARAMS_INDEX as EXACT_POLICY_INDEX }
   from '../../../ulg-gpu-abi/src/sphReactionStrictGate.js';
-import { acquireSphExactReactionSourceSelectionRead } from './sphExactReactionSourceGpu.js';
+import { acquireSphExactReactionSourceSelectionRead } from './sphRetiredExactStubs.js';
 import { createSphExactReactionRoutingWgsl, sphExactReactionRoutingLayout }
   from './sphExactReactionRoutingWgsl.js';
 import { computeBufferBinding, prewarmCachedExplicitComputePipeline,
   deferConfirmedSubmittedWorkCleanup } from '../webgpuComputeLayout.js';
 import { tagWebGpuBufferDevice } from './sphGpuDeviceIdentity.js';
-import { runSphExactReactionOutputCandidateWebGpu } from './sphExactReactionOutputGpu.js';
+import { runSphExactReactionOutputCandidateWebGpu } from './sphRetiredExactStubs.js';
 
 export const SPH_EXACT_REACTION_ROUTING_SCHEMA = 'peercompute.ulg.exact-reaction-routing-candidate.v1';
 const RECORDS = new WeakMap();

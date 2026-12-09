@@ -37,8 +37,30 @@ import {
   unifiedEshkolClosuresWgsl
 } from '../unifiedEshkolClosures.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  ULG2_DEC_MAXWELL_MHD_SCHEMA,
+  createDecMaxwellMhdOperator,
+  computeMaxwellStressF64Reference,
+  solvePotentialF64Reference
+} from '../../../../ulg-core/operators/decMaxwellMhdGpu.js';
 
 export const ULG_MHD_PLASMA_EM_OPERATOR_ID = 'unified-mhd-plasma-em';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'dec-maxwell-mhd-sf64-amg-pcg@2',
+  schema: ULG2_DEC_MAXWELL_MHD_SCHEMA,
+  targetModule: 'ulg-core/operators/decMaxwellMhdGpu.js',
+  capabilities: Object.freeze([
+    'dec-staggered-yee-d2-exact',
+    'maxwell-stress-tensor-continuous-traction',
+    'sf64-amg-pcg-1e12-conductivity-jump',
+    'stockham-3d-fft-coulomb-biot-savart'
+  ])
+});
+
+export function createCanonicalDecMaxwellMhdSolver(device, options = {}) {
+  return createDecMaxwellMhdOperator(device, options);
+}
 
 const MU0_SI = 4.0 * Math.PI * 1e-7;
 
@@ -2882,11 +2904,21 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
 
   return Object.freeze({
     id,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasEm),
     prepareStep,
     encodeStep,
+    createCanonicalDecMhdOperator: (decOpts = {}) => createDecMaxwellMhdOperator(device, {
+      nx: world.grid.nx,
+      ny: world.grid.ny,
+      nz: world.grid.nz,
+      domainLengths: [world.grid.lx, world.grid.ly, world.grid.lz],
+      ...decOpts
+    }),
+    computeMaxwellStressF64Reference,
+    solvePotentialF64Reference,
     getTelemetry: () => ({ ...lastMetrics }),
     getEshkolClosureBank: () => world.eshkolClosureBank,
     resetEshkolReceipt() {

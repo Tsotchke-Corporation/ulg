@@ -1,0 +1,25 @@
+{
+  "name": "@tsotchkecorp/ulg-core",
+  "version": "2.0.0",
+  "description": "ULG 2.0 universal continuum physics Web Component (<ulg-sim>), OPFS binary ULGMB01 material bank, and Eshkol-aligned continuum operators.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./web-component": "./ulg-sim-element.js",
+    "./material-bank": "./opfsMaterialBank.js",
+    "./operators": "./operators.js"
+  },
+  "files": [
+    "index.js",
+    "ulg-sim-element.js",
+    "opfsMaterialBank.js",
+    "operators.js",
+    "materials.ulgmb01"
+  ],
+  "sideEffects": ["./ulg-sim-element.js"],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Proprietary"
+}

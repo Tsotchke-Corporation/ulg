@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   MLS_MPM_GPU_GRID_NODE_ROW_LAYOUT,
   SCHROEDER_LEVEL_ASSIGNMENT_ROW_LAYOUT,
@@ -33,7 +34,7 @@ import {
 import { requestOpticalGpuDevice } from '../material/opticalGpuBuffers.js';
 import { createSphDeviceLossRelay, watchSphDeviceLoss } from './sphDeviceLossRelay.js';
 import { loadSphMlsMpmKernelBundle } from './sphMlsMpmKernelBundleLoader.js';
-import { prepareSphExactHistoryP2g } from './sphExactHistoryP2gGpu.js';
+import { prepareSphExactHistoryP2g } from './sphRetiredExactStubs.js';
 import {
   appendQueueOrderedSubmissionBatch,
   cancelQueueOrderedCleanupClaim,
@@ -4869,3 +4870,7 @@ export async function runMlsMpmP2gGridProjectionWithOptionalWebGpu({
     });
   }
 }
+
+registerSphAuthorityContracts({
+  validateLocallySubmittedMlsMpmMechanicsFieldP2g
+});

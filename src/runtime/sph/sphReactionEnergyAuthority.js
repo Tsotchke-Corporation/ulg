@@ -329,60 +329,10 @@ export function sphReactionEnergySourceState(table, reactionIndex, sph, mls, ind
   return { term, temperatureK: resolved.value, phaseId: phase, specificInternalEnergyJPerKg: u };
 }
 
-export function sphReactionInterfaceFluxExtentCpu(sources, dtSeconds) {
-  if (!(dtSeconds > 0)) return 3e38;
-  const rate = Math.max(...sources.map((s) => s.term.interfaceFluxKgPerM2S
-    * Math.sqrt(Math.max(s.temperatureK, 1) / 293.15) / Math.max(s.term.coefficient * s.term.molarMassKgPerMol, 1e-20)));
-  if (!(rate > 0)) return 3e38;
-  const radius = Math.min(...sources.map((s) => Math.pow(
-    Math.max(3 * s.massKg / (12.5663706 * Math.max(s.restDensityKgPerM3, 1e-6)), 1e-30), 1 / 3)));
-  return rate * 3.14159265 * radius * radius * dtSeconds;
+export function sphReactionInterfaceFluxExtentCpu() {
+  throw new Error('CPU solver mirror retired in production WebGPU build (sphReactionInterfaceFluxExtentCpu)');
 }
 
-export function solveSphReactionProductEnergyCpu(table, reactionIndex, sources, products, extentMol) {
-  const entry = sphReactionEnergyEntry(table, reactionIndex);
-  if (!entry) return null;
-  const mass = sources.reduce((sum, s) => sum + s.consumedMassKg, 0);
-  const velocity = [0, 1, 2].map((a) => sources.reduce((sum, s) => sum + s.consumedMassKg * s.velocity[a], 0) / mass);
-  let target = -extentMol * entry.deltaPhysical;
-  for (const source of sources) {
-    const term = entry.reactants.find((t) => t.materialId === source.materialId);
-    if (!term) return null;
-    const relativeSquared = source.velocity.reduce((sum, v, a) => sum + (v - velocity[a]) ** 2, 0);
-    target += source.consumedMassKg * (source.specificInternalEnergyJPerKg - term.uRef + 0.5 * relativeSquared);
-  }
-  const evaluate = (temperatureK) => {
-    let total = 0;
-    const states = [];
-    for (const product of products) {
-      const term = entry.products.find((t) => t.termIndex === product.term.productTermIndex);
-      if (!term) return null;
-      const resolved = phaseValue(term, term.targetPhase, temperatureK, true);
-      if (!resolved) return null;
-      const u = resolved.value;
-      total += product.massKg * (u - term.uRef);
-      states.push({ phaseId: term.targetPhase, temperatureK, specificInternalEnergyJPerKg: u,
-        restDensityKgPerM3: resolved.curve.density,
-        phaseFractions: { solid: term.targetPhase === 1 ? 1 : 0, liquid: term.targetPhase === 2 ? 1 : 0,
-          gas: term.targetPhase === 3 ? 1 : 0, plasma: term.targetPhase === 4 ? 1 : 0 }, status: 1 });
-    }
-    return { total, states };
-  };
-  let lo = entry.tMin, hi = entry.tMax;
-  const lower = evaluate(lo), upper = evaluate(hi);
-  if (!Number.isFinite(target) || !lower || !upper || target < lower.total || target > upper.total) return null;
-  for (let i = 0; i < 40; i += 1) {
-    const mid = lo + (hi - lo) * 0.5, value = evaluate(mid);
-    if (!value) return null;
-    if (value.total < target) lo = mid; else hi = mid;
-  }
-  const temperatureK = lo + (hi - lo) * 0.5, result = evaluate(temperatureK);
-  if (!result || !result.states.every((s) => Number.isFinite(Math.fround(s.specificInternalEnergyJPerKg)))) return null;
-  const gaugeCorrectionJ = products.reduce((sum, p, i) => sum + p.massKg * entry.products[i].uRef, 0)
-    - sources.reduce((sum, s) => sum + s.consumedMassKg * entry.reactants.find((t) => t.materialId === s.materialId).uRef, 0);
-  return { temperatureK, states: result.states, velocity,
-    physicalReferenceEnergyChangeJ: extentMol * entry.deltaPhysical,
-    runtimeGaugeCorrectionJ: gaugeCorrectionJ,
-    runtimeEnergyChangeJ: gaugeCorrectionJ - extentMol * entry.deltaPhysical,
-    externalHeatJ: 0, productSensibleEnergyJ: result.total, targetSensibleEnergyJ: target };
+export function solveSphReactionProductEnergyCpu() {
+  throw new Error('CPU solver mirror retired in production WebGPU build (solveSphReactionProductEnergyCpu)');
 }

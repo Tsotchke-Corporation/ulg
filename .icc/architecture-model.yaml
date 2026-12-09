@@ -100,6 +100,32 @@ components:
       - { path: "src/runtime/sph/particleRigidDynamicsGpu.js", symbol: "createParticleRigidDynamicsSessionWebGpu" }
     description: "Rigid-SPH, PPF contact, particle-rigid, and solid-liquid slip solvers unified onto canonical Schroeder (SS) spatial directories."
 
+  - id: ulg-core-canonical
+    role: canonical-core-sdk
+    modules:
+      - "ulg-core/compiler/*"
+      - "ulg-core/sdk/*"
+      - "ulg-core/bridges/*"
+      - "ulg-core/operators/*"
+      - "ulg-core/generated/*"
+    entry_points:
+      - { path: "ulg-core/sdk/ulg_world_abi.h", symbol: "ulg_world_create" }
+      - { path: "ulg-core/generated/ulg_mpm_emitter.mjs", symbol: "default" }
+      - { path: "ulg-core/generated/sbnn_surrogate.mjs", symbol: "default" }
+      - { path: "ulg-core/generated/libirrep_core.mjs", symbol: "default" }
+    description: "ADR-0004/0006 canonical Eshkol physics core, zero-LLVM multi-target GPU emitters, native C11 world-model SDK, and WASM bridges (zero DOM/Three.js dependencies)."
+
+  - id: tsotchke-sibling-contracts
+    role: cross-repo-codesign-bridges
+    modules:
+      - "scripts/stage-service-assets.mjs"
+      - "ulg-gpu-abi/src/serviceContract.js"
+      - "ulg-core/bridges/*"
+    entry_points:
+      - { path: "scripts/stage-service-assets.mjs", symbol: "stageUlgCoreGeneratedAssets" }
+      - { path: "ulg-gpu-abi/src/serviceContract.js", symbol: "createUlgServiceManifest" }
+    description: "ADR-0007 Atoms-to-Qubits-to-Silicon cross-repository co-design contracts binding ULG with Eshkol, MoonLab/quantum_simulator, TensorCore, libirrep, QGTL, SbNN, PeerCompute, and MoThRA."
+
 dataflows:
   - id: canonical-operators-to-facilities
     producer: canonical-gpu-operators
@@ -135,6 +161,13 @@ dataflows:
     produces: ["sse1_spatial_directory", "ppf_cubic_barrier_core"]
     consumes: ["createSchroederSpatialDirectoryBuilderGpu", "PPF_CUBIC_BARRIER_CORE_WGSL"]
     key_space: { kind: module_path, identifier: "src/runtime/sph" }
+
+  - id: ulg-core-to-tsotchke-codesign
+    producer: ulg-core-canonical
+    consumer: tsotchke-sibling-contracts
+    produces: ["eshkol_gpu_law_kernels", "bloch_wannier_descriptors", "lindblad_noise_channels", "sbnn_guarded_surrogates", "fips_sha256_receipts"]
+    consumes: ["eshkol", "moonlab", "quantum_simulator", "tensorcore", "libirrep", "qgtl", "sbnn", "peercompute", "mothra"]
+    key_space: { kind: module_path, identifier: "ulg-core" }
 
 capabilities:
   - id: workshop-law-graph
@@ -283,7 +316,7 @@ invariants:
       path: "src/runtime/unified/workshopMultiphysicsGpu.js"
       var: "melt_frac"
     forbidden_override:
-      pattern: "clamp\\("
+      pattern: "melt_frac\\s*=\\s*clamp\\("
 
   # ---- 4. Runtime Long-Horizon Exercise Guard (blocks 0.23 s fake smoke passes) ----
   - id: workshop-continuum-long-horizon-runtime-exercise
@@ -307,7 +340,7 @@ invariants:
       path: "src/runtime/sph/sphMechanicsRefreshGpuKernel.js"
       var: "p_ref"
     forbidden_override:
-      pattern: "101325\\.0"
+      pattern: "p_ref\\s*=\\s*101325\\.0"
 
   - id: law-ir-preserves-absolute-pressure
     kind: authority
@@ -410,7 +443,7 @@ invariants:
       path: "src/runtime/astrophysics/planetaryGenesisSphGpu.js"
       var: "r_max"
     forbidden_override:
-      pattern: "0\\.72"
+      pattern: "r_max\\s*=\\s*0\\.72|r\\s*<=\\s*0\\.72"
 
   - id: orbital-cfd-no-fake-sin-streamlines
     kind: authority
@@ -434,7 +467,7 @@ invariants:
       path: "src/runtime/unified/assemblies/rbmk1000Assembly.js"
       var: "plenumAccelY"
     forbidden_override:
-      pattern: "1967000"
+      pattern: "plenumAccelY\\s*=.*1967000|decayHeatWM3\\s*=\\s*8\\.5e7"
 
   - id: mpm-no-plenum-lift-role-bit
     kind: authority

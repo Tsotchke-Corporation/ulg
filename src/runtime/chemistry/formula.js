@@ -2,7 +2,7 @@ import {
   canonicalFormula as canonicalFormulaFromCounts,
   formulaMolarMassKgPerMol,
   parseChemicalFormula
-} from '../material/materialDerivation.js';
+} from './formulaCore.js';
 import { ATOMIC_MASS_U, ELEMENT_SYMBOLS, symbolForZ } from '../electronicStructure/periodicTable.js';
 import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 

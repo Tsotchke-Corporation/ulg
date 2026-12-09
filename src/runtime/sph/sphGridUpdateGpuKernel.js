@@ -1,3 +1,5 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
+import { invokeSphCpuTestMirror } from './sphTestCpuMirrorHook.js';
 import { resolveSchroederNativePublicationStage } from './schroederSpatialCompositeMechanicsGpu.js';
 import { schroederSpatialNativePublicationWgsl } from '../../../ulg-gpu-abi/src/schroederSpatialNativePublicationWgsl.js';
 import {
@@ -1647,195 +1649,31 @@ function clampMlsMpmVelocityToCfl(velocity, maxSpeedMPerS) {
   return [...velocity];
 }
 
-export function updateMlsMpmGridCpu({
-  p2gGridProjection,
-  dt = p2gGridProjection?.dt ?? 0,
-  gravityMPerS2 = DEFAULT_GRAVITY_M_PER_S2,
-  boxDimsM = DEFAULT_BOX_DIMS_M,
-  cflFactor = DEFAULT_CFL_FACTOR,
-  pressureInterfaceForceSolver = null,
-  pressureInterfaceGridForceAdmission = null,
-  wallBarrierElasticStiffnessNPerM = DEFAULT_WALL_BARRIER_ELASTIC_STIFFNESS_N_PER_M,
-  wallBarrierMaterialBulkModulusPa = 0,
-  wallBarrierMaterialShearModulusPa = 0,
-  algorithmMaterialContactRows = null,
-  wallBarrierContactScale = DEFAULT_WALL_BARRIER_CONTACT_SCALE,
-  wallBarrierMinGapM = DEFAULT_WALL_BARRIER_MIN_GAP_M
-} = {}) {
-  const dtSeconds = finiteNumber(dt, 0);
-  const gravity = finiteVector3(gravityMPerS2, DEFAULT_GRAVITY_M_PER_S2);
-  const dims = finiteVector3(boxDimsM, DEFAULT_BOX_DIMS_M);
-  const cfl = finiteNumber(cflFactor, DEFAULT_CFL_FACTOR);
-  const gridSpacingM = finiteNumber(p2gGridProjection.gridSpacingM, 0);
-  const boundaryEpsilonM = Math.max(1e-7, Math.abs(gridSpacingM) * 1e-6);
-  const floorNoSlipLimitM = gridSpacingM - boundaryEpsilonM;
-  const vmax = dtSeconds > 0 ? (cfl * gridSpacingM) / dtSeconds : Number.POSITIVE_INFINITY;
-  const source = p2gGridProjection.gridNodes;
-  const updatedGridNodes = new Float32Array(p2gGridProjection.gridNodeCount * MLS_MPM_GPU_GRID_VELOCITY_FLOATS);
-  const pressureForceApplicationApproved = pressureInterfaceForceSolverAllowsGridApplication(pressureInterfaceForceSolver)
-    && pressureInterfaceGridForceAdmissionAllowsApplication({
-      pressureInterfaceGridForceAdmission,
-      pressureInterfaceForceSolver,
-      forceRowCount: pressureInterfaceForceSolver?.forceRowCount ?? 0
-    }).approved === true;
-  const pressureForceRows = pressureForceApplicationApproved
-    ? pressureForceRowsFromSolver(pressureInterfaceForceSolver)
-    : null;
-  const pressureForceRowCount = pressureForceApplicationApproved
-    ? pressureForceRowCountFromSolver(pressureInterfaceForceSolver, pressureForceRows)
-    : 0;
-  const appliedImpulseNSeconds = [0, 0, 0];
-  const elasticStiffness = resolveWallBarrierElasticStiffness({
-    wallBarrierElasticStiffnessNPerM,
-    wallBarrierMaterialBulkModulusPa,
-    wallBarrierMaterialShearModulusPa,
-    supportLengthM: gridSpacingM,
-    algorithmMaterialContactRows
-  });
-  const wallBarrierContact = createWallBarrierContactSummary({
-    status: 'wall-barrier-contact-applied-cpu-reference',
-    wallBarrierElasticStiffnessNPerM: elasticStiffness.elasticNormalStiffnessNPerM,
-    elasticStiffnessSource: elasticStiffness.source,
-    materialPolicy: elasticStiffness.materialPolicy,
-    bulkModulusPa: elasticStiffness.bulkModulusPa,
-    shearModulusPa: elasticStiffness.shearModulusPa,
-    supportLengthM: elasticStiffness.supportLengthM,
-    wallBarrierContactScale: clamp01(wallBarrierContactScale),
-    wallBarrierMinGapM: Math.max(1e-12, Math.abs(finiteNumber(wallBarrierMinGapM, DEFAULT_WALL_BARRIER_MIN_GAP_M)))
-  });
-
-  const applyWallBarrierNormal = ({ velocity, axis, normalSign, gapM, nodeMassKg, dampTangential = false }) => {
-    const beforeNormalVelocity = velocity[axis] * normalSign;
-    const response = mlsMpmWallBarrierContactResponse({
-      gapM,
-      normalVelocityMPerS: beforeNormalVelocity,
-      nodeMassKg,
-      dtSeconds,
-      elasticNormalStiffnessNPerM: wallBarrierContact.wallBarrierElasticStiffnessNPerM,
-      minGapM: wallBarrierContact.wallBarrierMinGapM,
-      stiffnessScale: wallBarrierContact.wallBarrierContactScale
-    });
-    recordWallBarrierContact(wallBarrierContact, response);
-    velocity[axis] = response.correctedNormalVelocityMPerS * normalSign;
-    if (dampTangential && response.responseAlpha > 0) {
-      const keep = 1 - response.responseAlpha;
-      for (let component = 0; component < 3; component += 1) {
-        if (component !== axis) velocity[component] *= keep;
-      }
-      if (response.responseAlpha >= 1 - 1e-6) {
-        for (let component = 0; component < 3; component += 1) {
-          if (component !== axis) velocity[component] = 0;
-        }
-      }
-    }
-  };
-
-  for (let offset = 0; offset < source.length; offset += MLS_MPM_GPU_GRID_NODE_FLOATS) {
-    const mass = source[offset];
-    const out = offset;
-    const nodePosition = [source[offset + 4], source[offset + 5], source[offset + 6]];
-    const pressureImpulse = mass > 0
-      ? pressureInterfaceImpulseForNode({
-        nodePosition,
-        gridSpacingM,
-        dtSeconds,
-        forceRows: pressureForceRows,
-        forceRowCount: pressureForceRowCount
-      })
-      : [0, 0, 0];
-    if (mass > 0) {
-      appliedImpulseNSeconds[0] += pressureImpulse[0];
-      appliedImpulseNSeconds[1] += pressureImpulse[1];
-      appliedImpulseNSeconds[2] += pressureImpulse[2];
-    }
-    let velocity = [0, 0, 0];
-    let status = 0;
-    if (mass > 0) {
-      velocity = [
-        (source[offset + 1] + pressureImpulse[0]) / mass + dtSeconds * gravity[0],
-        (source[offset + 2] + pressureImpulse[1]) / mass + dtSeconds * gravity[1],
-        (source[offset + 3] + pressureImpulse[2]) / mass + dtSeconds * gravity[2]
-      ];
-      velocity = clampMlsMpmVelocityToCfl(velocity, vmax);
-      if (nodePosition[1] < floorNoSlipLimitM) {
-        applyWallBarrierNormal({
-          velocity,
-          axis: 1,
-          normalSign: 1,
-          nodeMassKg: mass,
-          gapM: Math.max(0, nodePosition[1]),
-          dampTangential: true
-        });
-      }
-      if (nodePosition[0] < gridSpacingM - boundaryEpsilonM && velocity[0] < 0) applyWallBarrierNormal({
-        velocity,
-        axis: 0,
-        normalSign: 1,
-        nodeMassKg: mass,
-        gapM: Math.max(0, nodePosition[0])
-      });
-      if (nodePosition[0] > dims[0] - gridSpacingM + boundaryEpsilonM && velocity[0] > 0) applyWallBarrierNormal({
-        velocity,
-        axis: 0,
-        normalSign: -1,
-        nodeMassKg: mass,
-        gapM: Math.max(0, dims[0] - nodePosition[0])
-      });
-      if (nodePosition[1] > dims[1] - gridSpacingM + boundaryEpsilonM && velocity[1] > 0) applyWallBarrierNormal({
-        velocity,
-        axis: 1,
-        normalSign: -1,
-        nodeMassKg: mass,
-        gapM: Math.max(0, dims[1] - nodePosition[1])
-      });
-      if (nodePosition[2] < gridSpacingM - boundaryEpsilonM && velocity[2] < 0) applyWallBarrierNormal({
-        velocity,
-        axis: 2,
-        normalSign: 1,
-        nodeMassKg: mass,
-        gapM: Math.max(0, nodePosition[2])
-      });
-      if (nodePosition[2] > dims[2] - gridSpacingM + boundaryEpsilonM && velocity[2] > 0) applyWallBarrierNormal({
-        velocity,
-        axis: 2,
-        normalSign: -1,
-        nodeMassKg: mass,
-        gapM: Math.max(0, dims[2] - nodePosition[2])
-      });
-      velocity = clampMlsMpmVelocityToCfl(velocity, vmax);
-      status = 1;
-    }
-    updatedGridNodes.set([
-      mass,
-      velocity[0],
-      velocity[1],
-      velocity[2],
-      nodePosition[0],
-      nodePosition[1],
-      nodePosition[2],
-      status
-    ], out);
-  }
-
-  return outputEnvelope({
-    backend: 'cpu-reference',
-    p2gGridProjection,
-    updatedGridNodes,
-    dt: dtSeconds,
-    gravityMPerS2: gravity,
-    boxDimsM: dims,
-    cflFactor: cfl,
-    pressureInterfaceForceSolver,
-    wallBarrierContact,
-    pressureInterfaceForceApplication: pressureInterfaceForceApplicationSummary({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission,
-      forceRowCount: pressureForceRowCount,
-      appliedImpulseNSeconds,
-      appliedImpulseSource: 'grid-node-distributed-impulse',
-      impulseProofStatus: 'actual-grid-node-impulse',
-      applicationApproved: pressureForceApplicationApproved
-    })
+export function updateMlsMpmGridCpu(args = {}) {
+  return invokeSphCpuTestMirror('updateMlsMpmGridCpu', args, {
+    finiteNumber,
+    finiteVector3,
+    DEFAULT_GRAVITY_M_PER_S2,
+    DEFAULT_BOX_DIMS_M,
+    DEFAULT_CFL_FACTOR,
+    DEFAULT_WALL_BARRIER_ELASTIC_STIFFNESS_N_PER_M,
+    DEFAULT_WALL_BARRIER_CONTACT_SCALE,
+    DEFAULT_WALL_BARRIER_MIN_GAP_M,
+    MLS_MPM_GPU_GRID_NODE_FLOATS,
+    MLS_MPM_GPU_GRID_VELOCITY_FLOATS,
+    pressureInterfaceForceSolverAllowsGridApplication,
+    pressureInterfaceGridForceAdmissionAllowsApplication,
+    pressureForceRowsFromSolver,
+    pressureForceRowCountFromSolver,
+    resolveWallBarrierElasticStiffness,
+    createWallBarrierContactSummary,
+    clamp01,
+    mlsMpmWallBarrierContactResponse,
+    recordWallBarrierContact,
+    pressureInterfaceImpulseForNode,
+    clampMlsMpmVelocityToCfl,
+    outputEnvelope,
+    pressureInterfaceForceApplicationSummary
   });
 }
 
@@ -5048,3 +4886,7 @@ export async function runMlsMpmGridUpdateWithOptionalWebGpu({
     });
   }
 }
+
+registerSphAuthorityContracts({
+  validateLocallySubmittedMlsMpmMechanicsFieldGridUpdate
+});

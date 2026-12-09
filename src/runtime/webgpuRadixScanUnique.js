@@ -1044,26 +1044,32 @@ fn scatter_unique(
   unique_output_offsets[unique_index] = sorted_position;
 }
 
-@compute @workgroup_size(1)
-fn finalize_unique() {
+@compute @workgroup_size(64)
+fn finalize_unique(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lane = lid.x;
   var unique_count = 0u;
   if (unique_params.element_count > 0u) {
     let last = unique_params.element_count - 1u;
     unique_count = unique_head_offsets[last] + unique_head_flags[last];
   }
-  unique_output_offsets[unique_count] = unique_params.element_count;
-  unique_evidence[0] = unique_params.generation_id;
-  unique_evidence[1] = unique_params.element_count;
-  unique_evidence[2] = unique_count;
-  unique_evidence[3] = 1u;
-  unique_evidence[4] = 0u;
-  unique_evidence[5] = unique_params.key_word_count;
-  unique_evidence[6] = unique_params.key_stride_words;
-  unique_evidence[7] = 1u;
-  unique_dispatch[0] = (unique_count + unique_params.consumer_workgroup_size - 1u)
-    / unique_params.consumer_workgroup_size;
-  unique_dispatch[1] = 1u;
-  unique_dispatch[2] = 1u;
+  switch (lane) {
+    case 0u: { unique_evidence[0] = unique_params.generation_id; }
+    case 1u: { unique_evidence[1] = unique_params.element_count; }
+    case 2u: { unique_evidence[2] = unique_count; }
+    case 3u: { unique_evidence[3] = 1u; }
+    case 4u: { unique_evidence[4] = 0u; }
+    case 5u: { unique_evidence[5] = unique_params.key_word_count; }
+    case 6u: { unique_evidence[6] = unique_params.key_stride_words; }
+    case 7u: { unique_evidence[7] = 1u; }
+    case 8u: {
+      unique_dispatch[0] = (unique_count + unique_params.consumer_workgroup_size - 1u)
+        / unique_params.consumer_workgroup_size;
+    }
+    case 9u: { unique_dispatch[1] = 1u; }
+    case 10u: { unique_dispatch[2] = 1u; }
+    case 11u: { unique_output_offsets[unique_count] = unique_params.element_count; }
+    default: {}
+  }
 }
 `;
 
@@ -1198,8 +1204,9 @@ fn prepare_scan(
   }
 }
 
-@compute @workgroup_size(1)
-fn prepare_gpu_count() {
+@compute @workgroup_size(64)
+fn prepare_gpu_count(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lane = lid.x;
   let observed_count =
     gpu_count_authority[gpu_count_config.authority_count_word];
   let observed_seal =
@@ -1241,79 +1248,76 @@ fn prepare_gpu_count() {
   );
   let histogram_count = radix_group_count * 16u;
 
-  gpu_count_control[CONTROL_MAGIC] = GPU_COUNT_MAGIC;
-  gpu_count_control[CONTROL_ABI_VERSION] = GPU_COUNT_ABI_VERSION;
-  gpu_count_control[CONTROL_STATUS] = status;
-  gpu_count_control[CONTROL_EXPECTED_SEAL] =
-    gpu_count_config.expected_generation_seal;
-  gpu_count_control[CONTROL_OBSERVED_SEAL] = observed_seal;
-  gpu_count_control[CONTROL_LIVE_COUNT] = live_count;
-  gpu_count_control[CONTROL_MAX_COUNT] =
-    gpu_count_config.maximum_element_count;
-  gpu_count_control[CONTROL_OVERFLOW_COUNT] = select(
-    0u,
-    observed_count - gpu_count_config.maximum_element_count,
-    overflowed
-  );
-  gpu_count_control[CONTROL_KEY_WORD_COUNT] =
-    gpu_count_config.key_word_count;
-  gpu_count_control[CONTROL_KEY_STRIDE] =
-    gpu_count_config.key_stride_words;
-  gpu_count_control[CONTROL_RADIX_GROUP_COUNT] = radix_group_count;
-  gpu_count_control[CONTROL_HISTOGRAM_COUNT] = histogram_count;
-  gpu_count_control[CONTROL_CONSUMER_WORKGROUP_SIZE] =
-    gpu_count_config.consumer_workgroup_size;
-  gpu_count_control[CONTROL_GENERATION_ID] =
-    gpu_count_config.generation_id;
-  gpu_count_control[CONTROL_HISTOGRAM_LEVEL_COUNT] =
-    gpu_count_config.histogram_scan_level_count;
-  gpu_count_control[CONTROL_HEAD_LEVEL_COUNT] =
-    gpu_count_config.head_scan_level_count;
-  gpu_count_control[CONTROL_AUTHORITY_COUNT_WORD] =
-    gpu_count_config.authority_count_word;
-  gpu_count_control[CONTROL_AUTHORITY_SEAL_WORD] =
-    gpu_count_config.authority_seal_word;
-  gpu_count_control[CONTROL_INDIRECT_ROW_COUNT] =
-    gpu_count_config.indirect_row_count;
-  gpu_count_control[CONTROL_COMPLETION_SEAL] = select(
-    0u,
-    gpu_count_config.expected_generation_seal,
-    admitted
-  );
-  gpu_count_control[CONTROL_RADIX_DISPATCH_WORD] =
-    gpu_count_config.radix_dispatch_word;
-  gpu_count_control[CONTROL_HISTOGRAM_COUNT_WORD] =
-    gpu_count_config.histogram_scan_count_word;
-  gpu_count_control[CONTROL_HEAD_COUNT_WORD] =
-    gpu_count_config.head_scan_count_word;
-  gpu_count_control[CONTROL_HISTOGRAM_DISPATCH_WORD] =
-    gpu_count_config.histogram_scan_dispatch_word;
-  gpu_count_control[CONTROL_HEAD_DISPATCH_WORD] =
-    gpu_count_config.head_scan_dispatch_word;
-  gpu_count_control[CONTROL_WORD_COUNT] =
-    gpu_count_config.control_word_count;
-  gpu_count_control[CONTROL_DISPATCH_X_LIMIT] =
-    gpu_count_config.dispatch_x_limit;
-
-  write_dispatch(
-    gpu_count_config.radix_dispatch_word,
-    radix_group_count,
-    admitted && live_count > 0u
-  );
-  prepare_scan(
-    gpu_count_config.histogram_scan_count_word,
-    gpu_count_config.histogram_scan_dispatch_word,
-    gpu_count_config.histogram_scan_level_count,
-    histogram_count,
-    admitted
-  );
-  prepare_scan(
-    gpu_count_config.head_scan_count_word,
-    gpu_count_config.head_scan_dispatch_word,
-    gpu_count_config.head_scan_level_count,
-    live_count,
-    admitted
-  );
+  // Cooperative workgroup parallel writes: lanes 0..26 populate control header,
+  // lane 27 writes radix dispatch, lane 28 prepares histogram scan hierarchy,
+  // lane 29 prepares head scan hierarchy.
+  switch (lane) {
+    case 0u: { gpu_count_control[CONTROL_MAGIC] = GPU_COUNT_MAGIC; }
+    case 1u: { gpu_count_control[CONTROL_ABI_VERSION] = GPU_COUNT_ABI_VERSION; }
+    case 2u: { gpu_count_control[CONTROL_STATUS] = status; }
+    case 3u: { gpu_count_control[CONTROL_EXPECTED_SEAL] = gpu_count_config.expected_generation_seal; }
+    case 4u: { gpu_count_control[CONTROL_OBSERVED_SEAL] = observed_seal; }
+    case 5u: { gpu_count_control[CONTROL_LIVE_COUNT] = live_count; }
+    case 6u: { gpu_count_control[CONTROL_MAX_COUNT] = gpu_count_config.maximum_element_count; }
+    case 7u: {
+      gpu_count_control[CONTROL_OVERFLOW_COUNT] = select(
+        0u,
+        observed_count - gpu_count_config.maximum_element_count,
+        overflowed
+      );
+    }
+    case 8u: { gpu_count_control[CONTROL_KEY_WORD_COUNT] = gpu_count_config.key_word_count; }
+    case 9u: { gpu_count_control[CONTROL_KEY_STRIDE] = gpu_count_config.key_stride_words; }
+    case 10u: { gpu_count_control[CONTROL_RADIX_GROUP_COUNT] = radix_group_count; }
+    case 11u: { gpu_count_control[CONTROL_HISTOGRAM_COUNT] = histogram_count; }
+    case 12u: { gpu_count_control[CONTROL_CONSUMER_WORKGROUP_SIZE] = gpu_count_config.consumer_workgroup_size; }
+    case 13u: { gpu_count_control[CONTROL_GENERATION_ID] = gpu_count_config.generation_id; }
+    case 14u: { gpu_count_control[CONTROL_HISTOGRAM_LEVEL_COUNT] = gpu_count_config.histogram_scan_level_count; }
+    case 15u: { gpu_count_control[CONTROL_HEAD_LEVEL_COUNT] = gpu_count_config.head_scan_level_count; }
+    case 16u: { gpu_count_control[CONTROL_AUTHORITY_COUNT_WORD] = gpu_count_config.authority_count_word; }
+    case 17u: { gpu_count_control[CONTROL_AUTHORITY_SEAL_WORD] = gpu_count_config.authority_seal_word; }
+    case 18u: { gpu_count_control[CONTROL_INDIRECT_ROW_COUNT] = gpu_count_config.indirect_row_count; }
+    case 19u: {
+      gpu_count_control[CONTROL_COMPLETION_SEAL] = select(
+        0u,
+        gpu_count_config.expected_generation_seal,
+        admitted
+      );
+    }
+    case 20u: { gpu_count_control[CONTROL_RADIX_DISPATCH_WORD] = gpu_count_config.radix_dispatch_word; }
+    case 21u: { gpu_count_control[CONTROL_HISTOGRAM_COUNT_WORD] = gpu_count_config.histogram_scan_count_word; }
+    case 22u: { gpu_count_control[CONTROL_HEAD_COUNT_WORD] = gpu_count_config.head_scan_count_word; }
+    case 23u: { gpu_count_control[CONTROL_HISTOGRAM_DISPATCH_WORD] = gpu_count_config.histogram_scan_dispatch_word; }
+    case 24u: { gpu_count_control[CONTROL_HEAD_DISPATCH_WORD] = gpu_count_config.head_scan_dispatch_word; }
+    case 25u: { gpu_count_control[CONTROL_WORD_COUNT] = gpu_count_config.control_word_count; }
+    case 26u: { gpu_count_control[CONTROL_DISPATCH_X_LIMIT] = gpu_count_config.dispatch_x_limit; }
+    case 27u: {
+      write_dispatch(
+        gpu_count_config.radix_dispatch_word,
+        radix_group_count,
+        admitted && live_count > 0u
+      );
+    }
+    case 28u: {
+      prepare_scan(
+        gpu_count_config.histogram_scan_count_word,
+        gpu_count_config.histogram_scan_dispatch_word,
+        gpu_count_config.histogram_scan_level_count,
+        histogram_count,
+        admitted
+      );
+    }
+    case 29u: {
+      prepare_scan(
+        gpu_count_config.head_scan_count_word,
+        gpu_count_config.head_scan_dispatch_word,
+        gpu_count_config.head_scan_level_count,
+        live_count,
+        admitted
+      );
+    }
+    default: {}
+  }
 }
 `;
 
@@ -2105,8 +2109,9 @@ fn write_consumer_dispatch(unique_count: u32, admitted: bool) {
   unique_dispatch[2u] = select(0u, 1u, shape_admitted);
 }
 
-@compute @workgroup_size(1)
-fn finalize_gpu_count_unique() {
+@compute @workgroup_size(64)
+fn finalize_gpu_count_unique(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let lane = lid.x;
   let expected_seal =
     gpu_count_control[CONTROL_EXPECTED_SEAL];
   let authority_count = gpu_count_authority[
@@ -2142,23 +2147,19 @@ fn finalize_gpu_count_unique() {
     unique_count =
       unique_head_offsets[last] + unique_head_flags[last];
   }
-  unique_output_offsets[unique_count] = count;
-  unique_evidence[0u] =
-    gpu_count_control[CONTROL_GENERATION_ID];
-  unique_evidence[1u] = select(authority_count, count, admitted);
-  unique_evidence[2u] = unique_count;
-  unique_evidence[3u] = select(0u, 1u, admitted);
-  unique_evidence[4u] = select(
-    0u,
-    1u,
-    (status & STATUS_COUNT_OVERFLOW) != 0u
-  );
-  unique_evidence[5u] =
-    gpu_count_control[CONTROL_KEY_WORD_COUNT];
-  unique_evidence[6u] =
-    gpu_count_control[CONTROL_KEY_STRIDE];
-  unique_evidence[7u] = status;
-  write_consumer_dispatch(unique_count, admitted);
+  switch (lane) {
+    case 0u: { unique_evidence[0u] = gpu_count_control[CONTROL_GENERATION_ID]; }
+    case 1u: { unique_evidence[1u] = select(authority_count, count, admitted); }
+    case 2u: { unique_evidence[2u] = unique_count; }
+    case 3u: { unique_evidence[3u] = select(0u, 1u, admitted); }
+    case 4u: { unique_evidence[4u] = select(0u, 1u, (status & STATUS_COUNT_OVERFLOW) != 0u); }
+    case 5u: { unique_evidence[5u] = gpu_count_control[CONTROL_KEY_WORD_COUNT]; }
+    case 6u: { unique_evidence[6u] = gpu_count_control[CONTROL_KEY_STRIDE]; }
+    case 7u: { unique_evidence[7u] = status; }
+    case 8u: { unique_output_offsets[unique_count] = count; }
+    case 9u: { write_consumer_dispatch(unique_count, admitted); }
+    default: {}
+  }
 }
 `;
 

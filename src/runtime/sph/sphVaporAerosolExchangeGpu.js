@@ -11,9 +11,9 @@ import { registerResidentProductEventCountAuthority, productEventLiveCountCopyDe
 import { sphVaporAerosolExchangeWgsl } from './sphVaporAerosolExchangeWgsl.js';
 import { validateSphParticleExactMassRead, forkSphParticleExactMassRead, releaseSphParticleExactMassRead,
   markSphExactMassDerivedBuffers } from './sphGpuBuffers.js';
-import { prepareSphExactHistoryGasViews } from './sphExactHistoryP2gGpu.js';
-import { prepareSphExactVaporAerosolQuantities } from './sphExactVaporAerosolQuantitiesGpu.js';
-import { prepareSphExactVaporAerosolEndpoints } from './sphExactVaporAerosolEndpointsGpu.js';
+import { prepareSphExactHistoryGasViews } from './sphRetiredExactStubs.js';
+import { prepareSphExactVaporAerosolQuantities } from './sphRetiredExactStubs.js';
+import { prepareSphExactVaporAerosolEndpoints } from './sphRetiredExactStubs.js';
 import { createSphExactVaporAerosolExchangeWgsl } from './sphExactVaporAerosolExchangeWgsl.js';
 import { SPH_VAPOR_AEROSOL_EXCHANGE_MAGIC, SPH_VAPOR_AEROSOL_EXCHANGE_VERSION,
   SPH_VAPOR_AEROSOL_EXCHANGE_PARAM_WORDS, SPH_VAPOR_AEROSOL_EXCHANGE_EDGE_WORDS,

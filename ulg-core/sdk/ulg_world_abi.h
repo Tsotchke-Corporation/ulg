@@ -16,7 +16,17 @@
 #ifndef ULG_CORE_SDK_ULG_WORLD_ABI_H
 #define ULG_CORE_SDK_ULG_WORLD_ABI_H
 
+#if defined(__has_include)
+#if __has_include("../bridges/ulg_material_abi.h")
 #include "../bridges/ulg_material_abi.h"
+#elif __has_include("ulg_material_abi.h")
+#include "ulg_material_abi.h"
+#else
+#include "../bridges/ulg_material_abi.h"
+#endif
+#else
+#include "../bridges/ulg_material_abi.h"
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -27,6 +37,10 @@ extern "C" {
 
 /** Semantic ABI version encoded as 0xMMMMmmmm (v2.0 = 0x00020000). */
 #define ULG_WORLD_ABI_VERSION 0x00020000u
+
+/** Eshkol ABI-v2 cache tag matching inc/eshkol/abi_fingerprint.h (v2: h=32, s=6, a=16). */
+#define ULG_ESHKOL_ABI_V2_CACHE_TAG "abi2h32s6a16"
+#define ULG_WORLD_ABI_FINGERPRINT   "ulg-world-v2:" ULG_ESHKOL_ABI_V2_CACHE_TAG
 
 /** Maximum number of material rows resident in a world table. */
 #define ULG_MAX_MATERIALS 16u
@@ -40,8 +54,32 @@ typedef enum ulg_status_t {
     ULG_ERR_CAPACITY           = -4,
     ULG_ERR_ENVELOPE_EXIT      = -5,
     ULG_ERR_CONSERVATION_DRIFT = -6,
-    ULG_ERR_IO                 = -7
+    ULG_ERR_IO                 = -7,
+    ULG_ERR_UNAVAILABLE        = -8
 } ulg_status_t;
+
+/** Compute execution backend selector for `ulg_world_step_gpu*`. */
+typedef enum ulg_gpu_backend_kind_t {
+    ULG_BACKEND_CPU_F64    = 0,
+    ULG_BACKEND_METAL_GPU  = 1,
+    ULG_BACKEND_CUDA_GPU   = 2,
+    ULG_BACKEND_VULKAN_GPU = 3
+} ulg_gpu_backend_kind_t;
+
+/** Hardware GPU timestamp & roofline telemetry snapshot. */
+typedef struct ulg_gpu_telemetry_t {
+    uint32_t backend_kind;             /**< ulg_gpu_backend_kind_t actually executed */
+    uint32_t zero_copy_unified_memory; /**< 1 if MTLStorageModeShared / unified zero-copy */
+    uint32_t active_particles;         /**< Number of active particles stepped */
+    uint32_t substeps_executed;        /**< Number of substeps executed in call */
+    uint64_t gpu_time_ns;              /**< GPU execution time (GPUStart/GPUEnd or fallback) */
+    uint64_t host_time_ns;             /**< Monotonic host dispatch + sync time (ns) */
+    uint64_t flops_executed;           /**< Exact analytical FLOPs across all kernels */
+    uint64_t bytes_moved;              /**< Total memory traffic (bytes read + written) */
+    double   achieved_gflops;          /**< Achieved throughput (GFLOP/s) */
+    double   achieved_gbps;            /**< Achieved bandwidth (GB/s) */
+    char     device_name[128];         /**< Hardware GPU or CPU identifier */
+} ulg_gpu_telemetry_t;
 
 /** Opaque world handle. */
 typedef struct ulg_world_t ulg_world_t;
@@ -179,6 +217,8 @@ typedef struct ulg_dl_managed_tensor_t {
 /* ---- Core World ABI ---- */
 
 uint32_t    ulg_world_abi_version(void);
+const char* ulg_world_abi_fingerprint(void);
+int         ulg_world_abi_fingerprint_compatible(const char* eshkol_abi_cache_tag);
 const char* ulg_status_string(ulg_status_t st);
 void        ulg_world_config_init(ulg_world_config_t* cfg);
 
@@ -189,6 +229,28 @@ ulg_status_t ulg_world_set_particles(ulg_world_t* w, const ulg_particle_soa_view
 ulg_status_t ulg_world_get_particles(const ulg_world_t* w, ulg_particle_soa_view_t* out_view);
 
 ulg_status_t ulg_world_step(ulg_world_t* w, double dt, uint32_t substeps);
+
+/* ---- Native GPU Execution & Roofline Telemetry ---- */
+
+const char*  ulg_gpu_backend_name(ulg_gpu_backend_kind_t backend);
+int          ulg_gpu_backend_available(
+    ulg_gpu_backend_kind_t backend,
+    char* device_name_buf,
+    size_t cap
+);
+ulg_status_t ulg_world_step_gpu(
+    ulg_world_t* w,
+    uint32_t substeps,
+    double dt,
+    ulg_gpu_telemetry_t* out_telem
+);
+ulg_status_t ulg_world_step_gpu_backend(
+    ulg_world_t* w,
+    ulg_gpu_backend_kind_t backend,
+    uint32_t substeps,
+    double dt,
+    ulg_gpu_telemetry_t* out_telem
+);
 
 ulg_status_t ulg_world_fork(const ulg_world_t* src, ulg_world_t** out_fork);
 int          ulg_world_is_cow_shared(const ulg_world_t* w);
@@ -212,6 +274,10 @@ ulg_status_t ulg_world_adjoint_step(
 
 ulg_status_t ulg_world_checkpoint_save(const ulg_world_t* w, const char* path);
 ulg_status_t ulg_world_checkpoint_load(const char* path, ulg_world_t** out_world);
+
+/* Protobuf wire-format (`ulg.world.v2.UlgWorldCheckpointV2`) checkpoints */
+ulg_status_t ulg_world_checkpoint_save_proto(const ulg_world_t* w, const char* path);
+ulg_status_t ulg_world_checkpoint_load_proto(const char* path, ulg_world_t** out_world);
 
 ulg_status_t ulg_world_receipt_json(const ulg_world_t* w, char* buf, size_t cap);
 ulg_status_t ulg_world_get_stats(const ulg_world_t* w, ulg_world_stats_t* out_stats);

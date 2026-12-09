@@ -59,7 +59,8 @@ import {
 } from '../../../ulg-gpu-abi/src/schroederSpatialMechanicalPairGraph.js';
 import {
   computeBufferBinding,
-  createCachedExplicitComputePipeline
+  createCachedExplicitComputePipeline,
+  createRingSlotArenaTracker
 } from '../webgpuComputeLayout.js';
 import { createWebGpuU32ExclusiveScan } from '../webgpuRadixScanUnique.js';
 import {
@@ -1039,6 +1040,10 @@ function destroyMechanicalProposalPoolSlot(slot) {
   }
   slot.sourceCountScan?.destroy?.();
   slot.destroyed = true;
+  if (slot.ringTracker && slot.ringEpoch > 0) {
+    slot.ringTracker.markSlotCompleted(slot.ringSlotIndex, slot.ringEpoch);
+    slot.ringEpoch = 0;
+  }
   slot.inUseGenerationId = null;
   slot.generation = null;
   return true;
@@ -1215,6 +1220,18 @@ function mechanicalProposalPoolSlot(
     solverBudget.jacobiIterations
   );
   let slot = devicePools.get(key);
+  if (
+    slot?.inUseGenerationId != null
+    && slot.ringTracker
+    && slot.ringEpoch > 0
+    && slot.ringTracker.isSlotReady(slot.ringSlotIndex)
+  ) {
+    // Non-blocking monotonic ring-slot reclamation: slotEpoch[slot] <= completedEpoch
+    slot.inUseGenerationId = null;
+    slot.ringEpoch = 0;
+    slot.generation = null;
+    slot.releaseScheduled = false;
+  }
   if (slot?.inUseGenerationId != null) {
     throw new Error(
       `mechanical proposal arena ${exactArenaIndex} is still leased by generation ${slot.inUseGenerationId}`
@@ -1410,6 +1427,9 @@ function mechanicalProposalPoolSlot(
       sourceCountScan,
       destroyed: false,
       inUseGenerationId: null,
+      ringSlotIndex: exactArenaIndex % 4,
+      ringEpoch: 0,
+      ringTracker: null,
       generation: null,
       releaseScheduled: false,
       totalBufferCreationCount: priorAllocationCount
@@ -2259,9 +2279,15 @@ export function runSchroederSpatialMechanicalProposalWebGpu({
     released = true;
     lifecycleStatus = 'released';
     if (pool.inUseGenerationId === authority.execution.generationId) {
+      const slotIdx = pool.ringSlotIndex;
+      const slotEp = pool.ringEpoch;
+      pool.ringEpoch = 0;
       pool.inUseGenerationId = null;
       pool.generation = null;
       pool.releaseScheduled = false;
+      if (pool.ringTracker && slotEp > 0) {
+        pool.ringTracker.markSlotCompleted(slotIdx, slotEp);
+      }
     }
     return true;
   };
@@ -2271,13 +2297,17 @@ export function runSchroederSpatialMechanicalProposalWebGpu({
     releaseScheduled = true;
     lifecycleStatus = 'submission-observed';
     pool.releaseScheduled = true;
-    const fence = typeof device?.queue?.onSubmittedWorkDone === 'function'
-      ? Promise.resolve(device.queue.onSubmittedWorkDone())
-      : Promise.resolve();
-    const scanRelease = preparedScan
-      ? pool.sourceCountScan.releasePreparedAfter(preparedScan, fence)
+    const fence = pool.ringTracker
+      ? Promise.resolve(
+        pool.ringTracker.attachDeviceFence(device, pool.ringEpoch, { autoAdvanceEpoch: false })
+      )
+      : (typeof device?.queue?.onSubmittedWorkDone === 'function'
+        ? Promise.resolve(device.queue.onSubmittedWorkDone())
+        : Promise.resolve());
+    const releaseWait = preparedScan
+      ? Promise.all([fence, pool.sourceCountScan.releasePreparedAfter(preparedScan, fence)])
       : fence;
-    releasePromise = Promise.all([fence, scanRelease]).then(
+    releasePromise = releaseWait.then(
       () => {
         preparedScan = null;
         return releaseLease();
@@ -2292,6 +2322,10 @@ export function runSchroederSpatialMechanicalProposalWebGpu({
         throw error;
       }
     );
+    // Attach detached rejection sink so an unawaited device-loss rejection never
+    // triggers an unhandledRejection while callers awaiting releasePromise still
+    // observe the exact error.
+    releasePromise.catch(() => {});
     return true;
   };
   const markSubmittedWork = () => {
@@ -3637,6 +3671,12 @@ export function runSchroederSpatialMechanicalProposalWebGpu({
     get submissionObserved() { return submissionObserved; }
   };
   Object.freeze(artifact);
+  if (!pool.ringTracker) {
+    pool.ringTracker = createRingSlotArenaTracker({ kSlots: 4 });
+  }
+  const assignedRing = pool.ringTracker.assignSlot(pool.ringSlotIndex);
+  pool.ringSlotIndex = assignedRing.slot;
+  pool.ringEpoch = assignedRing.epochId;
   pool.inUseGenerationId = authority.execution.generationId;
   pool.generation = generation;
   pool.releaseScheduled = false;

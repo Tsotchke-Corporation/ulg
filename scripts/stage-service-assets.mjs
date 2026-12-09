@@ -14,16 +14,53 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
+const strictMode = args.includes('--strict');
 const jsonOutput = args.includes('--json');
 const moonlabOnly = args.includes('--moonlab-only');
 const eshkolOnly = args.includes('--eshkol-only');
-const projectsRoot = valueFor('--projects-root')
-  || process.env.ULG_PROJECTS_ROOT
-  || path.resolve(repoRoot, '..');
+const SIBLING_ROOT_CANDIDATES = Object.freeze(['../', '../../../', '../../../../']);
+
+function resolveProjectsRoot() {
+  const explicit = valueFor('--projects-root') || process.env.ULG_PROJECTS_ROOT;
+  if (explicit) return path.resolve(explicit);
+  for (const rel of SIBLING_ROOT_CANDIDATES) {
+    const candidate = path.resolve(repoRoot, rel);
+    if (
+      existsSync(path.join(candidate, 'eshkol'))
+      || existsSync(path.join(candidate, 'moonlab'))
+      || existsSync(path.join(candidate, 'quantum_simulator'))
+      || existsSync(path.join(candidate, 'peercompute'))
+    ) {
+      return candidate;
+    }
+  }
+  return path.resolve(repoRoot, '..');
+}
+
+function resolveMoonLabCoreRoot(rootDir) {
+  const candidates = [
+    path.join(rootDir, 'moonlab', 'bindings', 'javascript', 'packages', 'core'),
+    path.join(rootDir, 'quantum_simulator', 'bindings', 'javascript', 'packages', 'core')
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(path.join(candidate, 'dist', 'moonlab.wasm')) || existsSync(path.join(candidate, 'references'))) {
+      return candidate;
+    }
+  }
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+const projectsRoot = resolveProjectsRoot();
 const createdAt = valueFor('--created-at') || process.env.ULG_STAGE_CREATED_AT || null;
 
-const moonlabCoreRoot = path.join(projectsRoot, 'moonlab', 'bindings', 'javascript', 'packages', 'core');
+const moonlabCoreRoot = resolveMoonLabCoreRoot(projectsRoot);
 const eshkolRoot = path.join(projectsRoot, 'eshkol');
+const ulgCoreGeneratedDir = path.join(repoRoot, 'ulg-core', 'generated');
+const ulgCoreTargetDir = path.join(repoRoot, 'public', 'service-assets', 'ulg-core');
+const eshkolServiceRootDir = path.join(repoRoot, 'public', 'service-assets', 'eshkol');
 const moonlabTargetDir = path.join(repoRoot, 'public', 'service-assets', 'moonlab');
 const moonlabReferenceSuiteTarget = path.join(moonlabTargetDir, 'magnetar-reference-contracts.json');
 const moonlabWebGpuParityScopeTarget = path.join(moonlabTargetDir, 'webgpu-complex64-parity-scope.json');
@@ -69,8 +106,20 @@ function ensureFile(filePath, label) {
   }
 }
 
-function copyAsset(source, target, label) {
-  ensureFile(source, label);
+function copyAsset(source, target, label, { optional = false } = {}) {
+  if (!existsSync(source)) {
+    if (optional && !strictMode) {
+      return {
+        label,
+        source,
+        target,
+        byteLength: null,
+        action: 'skipped-optional-missing',
+        reason: `${label} not built/present at ${source}`
+      };
+    }
+    ensureFile(source, label);
+  }
   if (!dryRun) {
     mkdirSync(path.dirname(target), { recursive: true });
     copyFileSync(source, target);
@@ -82,6 +131,20 @@ function copyAsset(source, target, label) {
     byteLength: statSync(source).size,
     action: dryRun ? 'would-copy' : 'copied'
   };
+}
+
+function stageUlgCoreGeneratedAssets() {
+  const assets = [
+    ['ulg_mpm_emitter.mjs', path.join(eshkolServiceRootDir, 'ulg_mpm_emitter.mjs'), 'ULG Eshkol MPM emitter JS loader'],
+    ['ulg_mpm_emitter.wasm', path.join(eshkolServiceRootDir, 'ulg_mpm_emitter.wasm'), 'ULG Eshkol MPM emitter WASM'],
+    ['sbnn_surrogate.mjs', path.join(ulgCoreTargetDir, 'sbnn_surrogate.mjs'), 'ULG SBNN surrogate JS loader'],
+    ['sbnn_surrogate.wasm', path.join(ulgCoreTargetDir, 'sbnn_surrogate.wasm'), 'ULG SBNN surrogate WASM'],
+    ['libirrep_core.mjs', path.join(ulgCoreTargetDir, 'libirrep_core.mjs'), 'ULG libirrep_core JS loader'],
+    ['libirrep_core.wasm', path.join(ulgCoreTargetDir, 'libirrep_core.wasm'), 'ULG libirrep_core WASM']
+  ];
+  return assets.map(([fileName, target, label]) =>
+    copyAsset(path.join(ulgCoreGeneratedDir, fileName), target, label, { optional: false })
+  );
 }
 
 function sha256File(filePath) {
@@ -412,21 +475,55 @@ function stageMoonLabWebGpuParityHandoffSummary() {
 }
 
 function stageMoonLabAssets() {
+  const loaderSource = path.join(moonlabCoreRoot, 'dist', 'moonlab.js');
+  const wasmSource = path.join(moonlabCoreRoot, 'dist', 'moonlab.wasm');
+  const refInput = path.join(moonlabCoreRoot, 'references', 'magnetar-calibrated-reference-contracts.json');
+  const parityScript = path.join(moonlabCoreRoot, 'scripts', 'webgpu-complex64-browser-smoke.mjs');
+
   const staged = [
     copyAsset(
-      path.join(moonlabCoreRoot, 'dist', 'moonlab.js'),
+      loaderSource,
       path.join(moonlabTargetDir, 'moonlab.js'),
-      'MoonLab browser loader'
+      'MoonLab browser loader',
+      { optional: true }
     ),
     copyAsset(
-      path.join(moonlabCoreRoot, 'dist', 'moonlab.wasm'),
+      wasmSource,
       path.join(moonlabTargetDir, 'moonlab.wasm'),
-      'MoonLab WASM module'
+      'MoonLab WASM module',
+      { optional: true }
     )
   ];
-  staged.push(stageMoonLabReferenceSuite());
-  staged.push(stageMoonLabWebGpuParityScope());
-  staged.push(stageMoonLabWebGpuParityHandoffSummary());
+  if (existsSync(refInput) || strictMode) {
+    staged.push(stageMoonLabReferenceSuite());
+  } else {
+    staged.push({
+      label: 'MoonLab normalized magnetar reference suite',
+      source: refInput,
+      target: moonlabReferenceSuiteTarget,
+      action: 'skipped-optional-missing',
+      reason: `MoonLab reference contracts not found at ${refInput}`
+    });
+  }
+  if (existsSync(parityScript) || strictMode) {
+    staged.push(stageMoonLabWebGpuParityScope());
+    staged.push(stageMoonLabWebGpuParityHandoffSummary());
+  } else {
+    staged.push({
+      label: 'MoonLab WebGPU complex64 parity scope',
+      source: parityScript,
+      target: moonlabWebGpuParityScopeTarget,
+      action: 'skipped-optional-missing',
+      reason: `MoonLab WebGPU parity script not found at ${parityScript}`
+    });
+    staged.push({
+      label: 'MoonLab WebGPU complex64 parity handoff summary',
+      source: parityScript,
+      target: moonlabWebGpuParityHandoffSummaryTarget,
+      action: 'skipped-optional-missing',
+      reason: `MoonLab WebGPU parity script not found at ${parityScript}`
+    });
+  }
   return staged;
 }
 
@@ -435,6 +532,15 @@ function stageEshkolAssets() {
   const input = path.join(eshkolRoot, 'examples', 'magnetar_closure.esk');
   const metadata = path.join(eshkolRoot, 'examples', 'magnetar_closure.ulg-metadata.json');
   const eshkolRun = valueFor('--eshkol-run') || process.env.ESHKOL_RUN || path.join(eshkolRoot, 'build', 'eshkol-run');
+  if (!strictMode && (!existsSync(helper) || !existsSync(input) || !existsSync(metadata) || !existsSync(eshkolRun))) {
+    return {
+      label: 'Eshkol magnetar closure descriptor bundle',
+      source: input,
+      target: eshkolTargetDir,
+      action: 'skipped-optional-missing',
+      reason: `Optional external sibling Eshkol magnetar closure toolchain not built under ${eshkolRoot} (in-repo ulg_mpm_emitter WASM staged directly)`
+    };
+  }
   ensureFile(helper, 'Eshkol closure bundle helper');
   ensureFile(input, 'Eshkol magnetar closure source');
   ensureFile(metadata, 'Eshkol magnetar closure metadata');
@@ -970,6 +1076,7 @@ function main() {
     throw new Error('choose at most one of --moonlab-only or --eshkol-only');
   }
   const staged = [];
+  if (!moonlabOnly) staged.push(...stageUlgCoreGeneratedAssets());
   if (!eshkolOnly) staged.push(...stageMoonLabAssets());
   if (!moonlabOnly) staged.push(stageEshkolAssets());
 
@@ -977,6 +1084,7 @@ function main() {
     schema: 'ulg.service-assets.staging.v0',
     repoRoot,
     projectsRoot,
+    strictMode,
     createdAt,
     dryRun,
     staged

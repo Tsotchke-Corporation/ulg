@@ -364,7 +364,7 @@ import {
   SPH_GPU_REACTION_PRODUCT_PLACEMENT_SUMMARY_FLOATS,
   strictReactionGateIsClassified
 } from './sphReactionGpuSummary.js';
-import { createSphExactResidentProductHistoryAppendWgsl } from './sphExactResidentProductHistoryWgsl.js';
+import { createSphExactResidentProductHistoryAppendWgsl } from './sphRetiredExactStubs.js';
 import {
   computeResidentProductHistoryParallelBlockPlan,
   encodeResidentProductHistoryParallelAppendPass

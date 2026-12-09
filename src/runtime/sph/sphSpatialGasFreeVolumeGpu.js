@@ -34,8 +34,8 @@ import {
   releaseSphAerosolSpatialGenerationRead,
   validateSphAerosolSpatialGenerationRead
 } from './sphAerosolSpatialBinding.js';
-import { resolveSphSpatialGasHistoryVolumeInput, resolveSphSpatialGasChainPressureInput } from './sphSpatialGasLedgerEosGpu.js';
-import { createSphExactHistoryGasVolumeWgsl } from './sphExactHistoryGasVolumeWgsl.js';
+import { resolveSphSpatialGasHistoryVolumeInput, resolveSphSpatialGasChainPressureInput } from './sphSharedContracts.js';
+import { createSphExactHistoryGasVolumeWgsl } from './sphRetiredExactStubs.js';
 import { createSchroederSpatialChainVolumeGpu } from './schroederSpatialChainVolumeGpu.js';
 import { SCHROEDER_SPATIAL_MAX_CONTIGUOUS_CHAIN_LEVELS } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 import { createCachedExplicitBindGroup, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';

@@ -103,6 +103,36 @@ goals:
     reason: "Accepted 2026-11-18: original G7 oracle 3/3 PASS on one exact reviewed receipt bundle; eight tests pass, real cached NIST/PubChem audit and independent source/artifact review pass. Evidence: /home/cos/.cache/icc/repos/ulg/g5-g7-acceptance-20261118/. Offline advisory tooling only; no physics or broader campaign acceptance."
     tags: [ulg-campaign, accepted]
 
+  - id: ulg2-phase0-hygiene-and-governance
+    task_id: ulg2-phase0-hygiene-and-governance
+    priority: high
+    status: in_progress
+    goal: "ULG 2.0 Phase 0: Fix workshopMultiphysicsGpu Newton's 3rd Law restitution bug, delete 41 retired 63-limb modules and Vite regex-strip hacks, break all circular SCCs across src/runtime/ to 0, fix worktree-safe stage-service-assets.mjs, archive orphan plan/ docs, reconcile .icc/ governance, and author ADR-0006 & ADR-0007"
+    oracle: ulg2-phase0-hygiene-and-governance
+    depends_on: [gate6-architecture-1-0]
+    reason: "Active Phase 0 engineering tranche on ulg2-proof-slice-mpm worktree prior to Phase 1-4A ULG-Core/View/Apps separation and sibling Tsotchke co-design integration."
+    tags: [ulg2, phase0, hygiene, newton3, zero-scc, adr-0006, adr-0007]
+
+  - id: ulg2-core-view-apps-separation
+    task_id: ulg2-core-view-apps-separation
+    priority: high
+    status: pending
+    goal: "ULG 2.0 ADR-0006: Enforce strict 3-layer ulg-core -> ulg-view -> ulg-apps unidirectional architecture, lock versioned C11/WASM/WebGPU Public ABI, and decompose remaining tracked >2000-LOC legacy monoliths in Phases 2 & 4A"
+    oracle: ulg2-core-view-apps-separation
+    depends_on: [ulg2-phase0-hygiene-and-governance]
+    reason: "Queued behind Phase 0 completion; tracked modularity decomposition boundaries recorded in .icc/modularity-justifications.json."
+    tags: [ulg2, adr-0006, public-abi, modularity]
+
+  - id: ulg2-atoms-to-qubits-to-silicon-codesign
+    task_id: ulg2-atoms-to-qubits-to-silicon-codesign
+    priority: high
+    status: pending
+    goal: "ULG 2.0 ADR-0007: Verify closed-loop Atoms-to-Qubits-to-Silicon co-design contracts across ULG and Tsotchke sibling repositories (eshkol, moonlab/quantum_simulator, tensorcore, libirrep, qgtl, sbnn, peercompute, mothra) with conservation-gated surrogates and FIPS 180-4 SHA-256 receipts"
+    oracle: ulg2-atoms-to-qubits-to-silicon-codesign
+    depends_on: [ulg2-phase0-hygiene-and-governance]
+    reason: "Cross-repo co-design contracts authored in ADR-0007 and registered in .icc/architecture-model.yaml; end-to-end multi-repo receipts pending sibling build alignment."
+    tags: [ulg2, adr-0007, codesign, eshkol, moonlab, libirrep, qgtl, tensorcore, sbnn, peercompute, mothra]
+
 # Preserved historical granular campaign goals (superseded as active gates by
 # Gate 0..Gate 5 above on 2026-11-22; kept for lineage only).
 legacy_campaign_goals:

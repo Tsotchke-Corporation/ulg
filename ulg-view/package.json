@@ -1,0 +1,18 @@
+{
+  "name": "@tsotchkecorp/ulg-view",
+  "version": "2.0.0",
+  "description": "Decoupled read-only view frame contract, browser WebGPU/Canvas2D multi-pass viewer, Studio engine switcher, and native offscreen/Cocoa backends for ULG 2.0.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./renderContract": "./renderContract.js",
+    "./browserWebGpuView": "./browserWebGpuView.js",
+    "./sphPhaseSceneAdapter": "./sphPhaseSceneAdapter.js"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

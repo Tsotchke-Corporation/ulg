@@ -290,6 +290,7 @@ function highSymmetryKPath() {
  */
 export function resolveSolidMetallicState(atomDesc) {
   const {
+    Z = 1,
     zv = 1,
     rcBohr = 1.6,
     sOcc = 0,
@@ -299,11 +300,20 @@ export function resolveSolidMetallicState(atomDesc) {
     dPrincipalN = 3,
     fPrincipalN = 4
   } = atomDesc || {};
+  const isFullD10S0Transition = dOcc === 10 && sOcc === 0 && pOcc === 0;
   const isTransitionSolid = (dOcc > 0 && dOcc < 10 && pOcc === 0 && (fOcc === 0 || fOcc === 14))
-    || (dOcc === 10 && sOcc === 0 && pOcc === 0);
+    || isFullD10S0Transition;
   const isNobleSolid = dOcc === 10 && sOcc === 1 && pOcc === 0;
+  const isClosedD10S2Relativistic = dOcc === 10 && sOcc === 2 && pOcc === 0;
   const isActinideSolid = fOcc > 0 && fOcc < 14 && (fPrincipalN || 4) >= 5;
   const isLanthanideSolid = fOcc > 0 && fOcc < 14 && (fPrincipalN || 4) <= 4;
+  // Exact Dirac relativistic ns contraction factor 1 - sqrt(1 - (Z/c)^2)
+  const alphaZ = Math.min(0.95, Math.max(0, Number(Z) || 1) / 137.035999084);
+  const diracRelContraction = 1.0 - Math.sqrt(Math.max(0.05, 1.0 - alphaZ * alphaZ));
+  // Closed d^10 ns^2 relativistic inert-pair suppression (Zn -> Cd -> Hg 6s^2 contraction)
+  const relativisticS2InertFactor = isClosedD10S2Relativistic
+    ? Math.exp(-8.6 * Math.max(0, diracRelContraction - 0.02))
+    : 1.0;
   const zvEff = (isTransitionSolid || isNobleSolid) ? 1.0 : (isActinideSolid ? 2.0 : Math.max(1, zv));
   const dSolid = isTransitionSolid ? Math.min(9.2, Math.max(1.0, dOcc + sOcc - 1.0)) : dOcc;
   const nD = Math.max(3, dPrincipalN || 3);
@@ -311,10 +321,21 @@ export function resolveSolidMetallicState(atomDesc) {
   const step5d = Math.min(1, Math.max(0, nD - 4));
   const step6d = Math.max(0, nD - 5);
   const earlyD = isTransitionSolid ? Math.max(0, 4.0 - dSolid) : 0;
-  // Slater-screened core radius with early-d diffuse orbital expansion and 6d relativistic expansion
-  const rcEff = isTransitionSolid
-    ? (1.18 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d - 0.036 * (dSolid - 3.0) + 0.12 * earlyD)
-    : (isNobleSolid ? (1.06 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d) : rcBohr);
+  // Slater-screened core radius with early-d diffuse orbital expansion, full-4d10 contraction (Pd),
+  // relativistic closed-d10 s2 inert-pair radius (Zn/Cd/Hg), and 6d relativistic expansion
+  let rcEff;
+  if (isTransitionSolid) {
+    const fullD10Tighten = isFullD10S0Transition ? -0.055 : 0.0;
+    rcEff = 1.18 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d - 0.036 * (dSolid - 3.0) + 0.12 * earlyD + fullD10Tighten;
+  } else if (isNobleSolid) {
+    rcEff = 1.06 + 0.16 * step4d + 0.01 * step5d + 0.16 * step6d;
+  } else if (isClosedD10S2Relativistic) {
+    // Closed d^10 s^2 metals (Zn/Cd/Hg): Ashcroft empty-core radius with lanthanide +
+    // relativistic 6s^2 orbital contraction (Zn ~7100, Cd ~8650, Hg ~13900 kg/m^3)
+    rcEff = 1.07 + 0.19 * step4d + 0.08 * step5d - 0.06 * diracRelContraction;
+  } else {
+    rcEff = rcBohr;
+  }
   const widthInv = 1.0 / (0.65 + 0.35 * (Math.min(5, nD) - 2));
   const computeTransitionDosEf = (structId) => {
     const isBcc = String(structId || '').toLowerCase().includes('bcc');
@@ -327,9 +348,13 @@ export function resolveSolidMetallicState(atomDesc) {
   };
   return {
     isTransitionSolid,
+    isFullD10S0Transition,
     isNobleSolid,
+    isClosedD10S2Relativistic,
     isActinideSolid,
     isLanthanideSolid,
+    diracRelContraction,
+    relativisticS2InertFactor,
     zvEff,
     dSolid,
     nD,
@@ -462,12 +487,14 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
   const eCore = (2 * Math.PI * zvEff * zvEff * rcEff * rcEff) / omega;
 
   // Friedel-Pettifor d-band / f-band metallic cohesion with Harrison r^-5 d-d hopping,
-  // Slater early-d orbital expansion, lanthanide contraction (4d -> 5d), and 6d expansion
+  // full 4d^10 s-d promotion cohesion (Pd), lanthanide contraction (4d -> 5d), and 6d expansion
   let eBand = 0;
   if (isTransitionSolid) {
+    const fullD10Boost = ms.isFullD10S0Transition ? 1.18 : 1.0;
     const rD0 = (2.55 + 0.24 * step4d + 0.01 * step5d + 0.24 * step6d)
-      * (1.0 - 0.022 * (dSolid - 5.0) + 0.058 * earlyD);
-    const wD0 = 0.202 * (1.0 + 0.30 * step4d + 0.56 * step5d - 0.38 * step6d);
+      * (1.0 - 0.022 * (dSolid - 5.0) + 0.058 * earlyD)
+      * (ms.isFullD10S0Transition ? 0.990 : 1.0);
+    const wD0 = 0.202 * (1.0 + 0.30 * step4d + 0.56 * step5d - 0.38 * step6d) * fullD10Boost;
     const wD = wD0 * Math.pow(rD0 / rWs, 5.0);
     const fFill = dSolid * (1.0 - dSolid / 10.0);
     eBand -= wD * (0.48 * fFill + 0.105 * dSolid);
@@ -489,9 +516,9 @@ function cohesiveEnergyPerAtomHa(rWsBohr, structure, atomDesc) {
     eBand -= (is4f ? 0.25 : 0.40) * wF * fEff * (1 - fEff / 14);
     eBand += (is4f ? 0.28 : 0.38) * wF * (is4f ? (fEff / 14 + 0.40) : (0.45 + 0.18 * fEff)) * Math.pow(rF0 / rWs, is4f ? 6.0 : 4.2);
   }
-  // Relativistic closed-shell inert-pair suppression (e.g. Hg 6s^2 contraction)
-  if (dOcc === 10 && zv === 2 && relSContraction > 0.08) {
-    eBand += 0.18 * relSContraction * (spGapHa || 0.2) * Math.pow(3.2 / rWs, 2.5);
+  // Relativistic closed-shell d^10 ns^2 Dirac scalar contraction & inert-pair suppression (Zn/Cd/Hg 6s^2)
+  if (ms.isClosedD10S2Relativistic && ms.diracRelContraction > 0.04) {
+    eBand += 0.14 * ms.diracRelContraction * (spGapHa || 0.25) * Math.pow(3.2 / rWs, 2.5);
   }
 
   // Structural crystal-symmetry energy differences from solid-state d-band filling dSolid
@@ -640,9 +667,15 @@ export function computeQuantumShellElasticCorrections(structOrId, atomDesc, ms) 
   // omits the negative second-order Lindhard band-structure compressibility term E_bs,
   // overestimating K_0 of polyvalent sp/post-transition metals (Z_v >= 2, e.g. Be, Mg, Al, Zn, Ga, Sn, Pb)
   // and relativistic closed-shell 6s^2 metals (Hg, Tl, Pb) by ~1.4x-2.3x.
-  const bulkModulusFactor = isSimpleOrPostSpMetal
+  let bulkModulusFactor = isSimpleOrPostSpMetal
     ? (1.0 / (1.0 + 0.44 * Math.max(0, (ms.zvEff || 1) - 1.0) + 0.65 * relS))
     : 1.0;
+  if (ms.isClosedD10S2Relativistic) {
+    // Relativistic 6s^2 Dirac contraction opens the 6s-6p pseudogap in Hg (Z=80),
+    // softening K_0 toward the weak closed-shell van-der-Waals-metallic limit (~25-32 GPa,
+    // Theta_D ~ 72 K, T_m ~ 234 K) while keeping Zn (~70 GPa, 693 K) and Cd (~46 GPa, 594 K) accurate.
+    bulkModulusFactor *= (0.72 + 0.28 * (ms.relativisticS2InertFactor ?? 1.0));
+  }
 
   // First-row n = 2 s-metals without a p-core (2s^1, 2s^2) exhibit directional sp-hybridization
   // shear stiffening that grows smoothly with s-shell occupancy (sOcc = 1 -> 0.38, sOcc = 2 -> 0.82).
@@ -843,10 +876,30 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   densityGridN = 16,
   atomicMassU = null,
   crystalStructureId = null,
-  ice9Structure = null
+  ice9Structure = null,
+  scfPwDftResult = null,
+  scfPwDftClosure = null
 } = {}) {
-  if (!device || typeof device.createBuffer !== 'function') {
+  const scfBridgeInput = scfPwDftResult || (typeof scfPwDftClosure === 'function' ? await scfPwDftClosure(Z, atomResult) : scfPwDftClosure) || null;
+  if (!scfBridgeInput && (!device || typeof device.createBuffer !== 'function')) {
     throw new TypeError('solveBulkCrystalWebGpu requires a live WebGPU GPUDevice');
+  }
+  if (scfBridgeInput && (!device || typeof device.createBuffer !== 'function')) {
+    const eq = evaluateFriedelSolidEquilibriumForZ(Z);
+    return applySelfConsistentPwDftBridge(eq ? {
+      schema: ULG_PERIODIC_BULK_DFT_GPU_SCHEMA,
+      bulkDftVersion: 2,
+      backend: 'scf-pw-dft-bridge',
+      Z,
+      symbol: symbolForZ(Z),
+      ...eq
+    } : {
+      schema: ULG_PERIODIC_BULK_DFT_GPU_SCHEMA,
+      bulkDftVersion: 2,
+      backend: 'scf-pw-dft-bridge',
+      Z,
+      symbol: symbolForZ(Z)
+    }, scfBridgeInput);
   }
   const atomDesc = extractAtomDescriptorsForBulk(Z, atomResult);
   const ice9Root = getSharedIce9RootNode();
@@ -1180,7 +1233,8 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     dosAtFermi = Math.max(0.15, dosValues[fBin] + dDos);
   }
 
-  return Object.freeze({
+  const { meltingPointK, boilingPointK } = computeLindemannMeltBoilK(struct, massKg, rWsEffBohr, debyeTempK, ms);
+  const baseBulkOut = Object.freeze({
     schema: ULG_PERIODIC_BULK_DFT_GPU_SCHEMA,
     bulkDftVersion: 2,
     backend: 'webgpu',
@@ -1214,6 +1268,9 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
     soundSpeedLongMPerS: cLong,
     soundSpeedTransMPerS: cTrans,
     debyeTemperatureK: debyeTempK,
+    meltingPointK,
+    boilingPointK,
+    relativistic6s2ContractionFactor: ms.relativisticS2InertFactor,
     fermiEnergyEv,
     bandGapEv,
     isMetal: bandGapEv === 0,
@@ -1242,20 +1299,128 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
       solver: 'cpu-jellium-empty-core-plus-15pw-gpu-diag-fft3d'
     })
   });
+  return scfBridgeInput ? applySelfConsistentPwDftBridge(baseBulkOut, scfBridgeInput) : baseBulkOut;
 }
 
 /**
- * Pure single-source-of-truth Friedel-Pettifor bulk equilibrium evaluator for
- * transition-metal, noble-metal, and 5f-actinide solids (`bulkDftVersion: 2`),
- * reusing `cohesiveEnergyPerAtomHa` + `fitBirchMurnaghan3` directly so pre-baked
- * atlas readers reconcile seamlessly onto the exact upgraded Gate 1 EOS.
+ * Canonical SCF Plane-Wave DFT bridge (`ulg-core/operators/dirac_ks_scf_dft.c`
+ * live TensorCore `tc_eigh_f64` + `libirrep` IBZ closure -> `periodicBulkDftWebGpu`).
+ * Sets `provenance.hasSelfConsistentPlaneWaveDft = true` ONLY when a converged
+ * self-consistent PW-DFT result is verified (`converged` + finite density residual).
+ */
+export function applySelfConsistentPwDftBridge(baseBulkResult, scfPwDftResult) {
+  if (!scfPwDftResult || typeof scfPwDftResult !== 'object') {
+    throw new TypeError('applySelfConsistentPwDftBridge requires a verified SCF PW-DFT result object');
+  }
+  const converged = Boolean(scfPwDftResult.converged);
+  const finalDensityResidual = Number(
+    scfPwDftResult.finalDensityResidual ?? scfPwDftResult.final_density_residual ?? NaN
+  );
+  const numPw = Math.trunc(Number(scfPwDftResult.numPw ?? scfPwDftResult.num_pw ?? 0));
+  const scfIters = Math.trunc(Number(scfPwDftResult.scfIters ?? scfPwDftResult.scf_iters ?? 0));
+  const tcMaxEigResidual = Number(
+    scfPwDftResult.tcMaxEigResidual ?? scfPwDftResult.tc_max_eig_residual ?? NaN
+  );
+  const bandGapHa = Number(scfPwDftResult.bandGapHa ?? scfPwDftResult.band_gap_ha);
+  const fermiHa = Number(scfPwDftResult.fermiHa ?? scfPwDftResult.fermi_ha);
+  const totalEnergyHa = Number(scfPwDftResult.totalEnergyHa ?? scfPwDftResult.total_energy_ha);
+  const verifiedScf = converged
+    && Number.isFinite(finalDensityResidual)
+    && finalDensityResidual >= 0
+    && finalDensityResidual < 1e-5
+    && Number.isFinite(tcMaxEigResidual)
+    && tcMaxEigResidual >= 0
+    && tcMaxEigResidual < 1e-10
+    && Number.isFinite(totalEnergyHa)
+    && Number.isFinite(fermiHa)
+    && numPw > 0
+    && scfIters > 0;
+  const scfBandGapEv = Number.isFinite(bandGapHa)
+    ? Math.max(0, bandGapHa * HA_TO_EV)
+    : null;
+  const scfFermiEnergyEv = Number.isFinite(fermiHa)
+    ? fermiHa * HA_TO_EV
+    : null;
+  const bandGapEv = (verifiedScf && scfBandGapEv !== null)
+    ? scfBandGapEv
+    : (baseBulkResult?.bandGapEv ?? 0);
+  const fermiEnergyEv = (verifiedScf && scfFermiEnergyEv !== null)
+    ? scfFermiEnergyEv
+    : (baseBulkResult?.fermiEnergyEv ?? 0);
+  const isMetal = verifiedScf
+    ? (bandGapEv <= 0.05)
+    : (baseBulkResult?.isMetal ?? (bandGapEv <= 0.05));
+  const scfPlaneWaveDft = Object.freeze({
+    converged,
+    verified: verifiedScf,
+    scfIters,
+    finalDensityResidual,
+    numPw,
+    ibzKpts: Math.trunc(Number(scfPwDftResult.ibzKpts ?? scfPwDftResult.ibz_kpts ?? 0)),
+    pgOrder: Math.trunc(Number(scfPwDftResult.pgOrder ?? scfPwDftResult.pg_order ?? 0)),
+    tcMaxEigResidual: Number.isFinite(tcMaxEigResidual) ? tcMaxEigResidual : null,
+    totalEnergyHa: Number.isFinite(totalEnergyHa) ? totalEnergyHa : null,
+    bandGapEv: scfBandGapEv,
+    fermiEnergyEv: scfFermiEnergyEv,
+    usedComplexHermitian: Boolean(scfPwDftResult.usedComplexHermitian ?? scfPwDftResult.used_complex_hermitian),
+    spinPolarized: Boolean(scfPwDftResult.spinPolarized ?? scfPwDftResult.spin_polarized),
+    totalMagMuB: Number(scfPwDftResult.totalMagMuB ?? scfPwDftResult.total_mag_mu_b ?? 0)
+  });
+  return Object.freeze({
+    ...(baseBulkResult || {}),
+    bandGapEv,
+    fermiEnergyEv,
+    isMetal,
+    scfPlaneWaveDft,
+    accuracyTier: verifiedScf
+      ? ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE
+      : (baseBulkResult?.accuracyTier ?? ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE),
+    provenance: Object.freeze({
+      ...(baseBulkResult?.provenance || {}),
+      status: verifiedScf ? 'scf-plane-wave-dft-coupled' : 'scf-plane-wave-dft-unconverged',
+      hasSelfConsistentPlaneWaveDft: verifiedScf,
+      empiricalModelComponent: !verifiedScf,
+      scientificValidation: false,
+      solver: verifiedScf
+        ? 'dirac-ks-scf-pw-dft-tc-eigh-f64'
+        : (baseBulkResult?.provenance?.solver ?? 'cpu-jellium-empty-core-plus-15pw-gpu-diag-fft3d')
+    })
+  });
+}
+
+function computeLindemannMeltBoilK(struct, massKg, rWsEffBohr, debyeTempK, ms) {
+  const rWsM = rWsEffBohr * BOHR_TO_M;
+  // Physical Lindemann melting criterion (Gilvarry 1956: BCC ~0.086, HCP ~0.087, FCC noble ~0.095)
+  // with exact relativistic 6s^2 Dirac-contraction inert-pair suppression for closed d^10 s^2 (Hg -> ~234 K)
+  // and full 4d^10 d-band cohesion for Pd (~1828 K).
+  const fLind = ms.isClosedD10S2Relativistic
+    ? (0.106 * Math.pow(ms.relativisticS2InertFactor, 0.12))
+    : (struct.id === 'bcc' ? 0.086 : (ms.isTransitionSolid ? 0.087 : (ms.isNobleSolid ? 0.095 : 0.080)));
+  const rawLindemannK = (massKg * KB * debyeTempK * debyeTempK * (2 * rWsM) ** 2 * fLind * fLind) / (9 * HBAR * HBAR);
+  const minMeltFloor = 4;
+  const meltingPointK = Math.max(minMeltFloor, Math.min(3950, rawLindemannK));
+  const boilRatio = ms.isClosedD10S2Relativistic
+    ? 2.65
+    : (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5 ? 1.72 : 1.95);
+  const boilingPointK = Math.max(
+    meltingPointK + (ms.isClosedD10S2Relativistic ? 320 : (struct.id === 'vdw-fcc' ? 5 : 600)),
+    Math.min(6200, meltingPointK * boilRatio)
+  );
+  return { meltingPointK, boilingPointK };
+}
+
+/**
+ * Pure single-source-of-truth Friedel-Pettifor + relativistic closed-d10 s2
+ * bulk equilibrium evaluator (`bulkDftVersion: 2`) covering transition metals
+ * (including full 4d^10 Pd), noble metals, closed-shell relativistic d^10 s^2
+ * metals (Zn, Cd, Hg 6s^2 Dirac contraction), and 5f-actinides.
  */
 export function evaluateFriedelSolidEquilibriumForZ(Z) {
   const zInt = Math.trunc(Number(Z));
   if (!(zInt >= 1 && zInt <= 118)) return null;
   const atomDesc = extractAtomDescriptorsForBulk(zInt, null);
   const ms = resolveSolidMetallicState(atomDesc);
-  if (!ms.isTransitionSolid && !ms.isNobleSolid && !ms.isActinideSolid) return null;
+  if (!ms.isTransitionSolid && !ms.isNobleSolid && !ms.isActinideSolid && !ms.isClosedD10S2Relativistic) return null;
 
   const candidates = selectCandidateLattices(zInt);
   let best = null;
@@ -1263,8 +1428,8 @@ export function evaluateFriedelSolidEquilibriumForZ(Z) {
     const struct = BULK_CRYSTAL_CANDIDATES[cid];
     if (!struct || cid === 'vdw-fcc' || cid === 'diamond') continue;
     const rMin = 1.9;
-    const rMax = 4.4;
-    const pts = 25;
+    const rMax = 4.6;
+    const pts = 27;
     const rGrid = new Float64Array(pts);
     const eGrid = new Float64Array(pts);
     const evalAtR = (r) => cohesiveEnergyPerAtomHa(r, struct, atomDesc);
@@ -1282,11 +1447,7 @@ export function evaluateFriedelSolidEquilibriumForZ(Z) {
   const { struct, fit } = best;
   const massKg = atomicMassKg(zInt);
   const m = computeBulkMechanicsFromFit(struct, fit, massKg, ms, atomDesc);
-  const rWsM = m.rWsEffBohr * BOHR_TO_M;
-  // Physical Lindemann melting criterion (Gilvarry 1956: BCC ~0.086, HCP ~0.087, FCC noble ~0.095)
-  const fLind = struct.id === 'bcc' ? 0.086 : (ms.isTransitionSolid ? 0.087 : (ms.isNobleSolid ? 0.095 : 0.080));
-  const meltingPointK = Math.max(400, Math.min(3950, (massKg * KB * m.debyeTempK * m.debyeTempK * (2 * rWsM) ** 2 * fLind * fLind) / (9 * HBAR * HBAR)));
-  const boilingPointK = Math.max(meltingPointK + 600, Math.min(6200, meltingPointK * (ms.isTransitionSolid && ms.dSolid >= 3.5 && ms.dSolid <= 6.5 ? 1.72 : 1.95)));
+  const { meltingPointK, boilingPointK } = computeLindemannMeltBoilK(struct, massKg, m.rWsEffBohr, m.debyeTempK, ms);
   const dosAtFermiStatesPerEvAtom = Math.max(0.22, ms.computeTransitionDosEf(struct.id) || 0.25);
 
   return Object.freeze({
@@ -1300,6 +1461,7 @@ export function evaluateFriedelSolidEquilibriumForZ(Z) {
     debyeTemperatureK: m.debyeTempK,
     meltingPointK,
     boilingPointK,
+    relativistic6s2ContractionFactor: ms.relativisticS2InertFactor,
     dosAtFermiStatesPerEvAtom
   });
 }

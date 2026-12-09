@@ -1,0 +1,15 @@
+{
+  "name": "@tsotchkecorp/ulg-app-quantum-chip-lab",
+  "version": "2.0.0",
+  "description": "Interactive Quantum Materials & Hardware Co-Design Workbench (Wannier90 + BdG -> QGTL FHS/QGT/QFI -> Lindblad/libirrep QEC -> vMTJ/Superconducting/Photonic RTL-Physics Co-Sim).",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./workbench": "./quantumChipWorkbench.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

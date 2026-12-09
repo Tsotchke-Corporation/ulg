@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   SCHROEDER_SPATIAL_MECHANICS_FIELD_STATE_ENCODING_EMPTY,
   SCHROEDER_SPATIAL_MECHANICS_FIELD_STATE_ENCODING_MASS_MOMENTUM_GRADIENT,
@@ -21,15 +22,15 @@ import {
 } from './sphGpuDeviceIdentity.js';
 import {
   validateLocallySubmittedMlsMpmMechanicsFieldP2g
-} from './sphGridGpuKernel.js';
+} from './sphSharedContracts.js';
 import {
   validateLocallySubmittedMlsMpmMechanicsFieldGridUpdate
-} from './sphGridUpdateGpuKernel.js';
+} from './sphSharedContracts.js';
 import {
   validateLocallyOwnedSchroederCrossLevelRefluxLedgerGpu,
   validateLocallySubmittedSchroederSpatialParentFieldCoarseTerminalGpu,
   validateLocallySubmittedSchroederSpatialParentFieldFineCorrectionGpu
-} from './schroederSpatialParentFieldMechanicsWorkspaceGpu.js';
+} from './sphSharedContracts.js';
 import {
   claimLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutput,
   claimLocallySubmittedMlsMpmFusedG2pOutputForContinuation,
@@ -38,7 +39,7 @@ import {
   retireLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutputAfter,
   validateClaimedLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutput,
   validateLocallySubmittedMlsMpmFusedG2p
-} from './sphG2pGpuKernel.js';
+} from './sphSharedContracts.js';
 import {
   validateSchroederSpatialEpochTransactionCommit,
   validateSchroederSpatialEpochTransactionSourceFamily,
@@ -5957,3 +5958,8 @@ export function schroederFusedCoarseTerminalTransactionState(
 
 export const SCHROEDER_FUSED_COARSE_TERMINAL_STAGE_ORDER =
   COARSE_TERMINAL_STAGE_ORDER;
+
+registerSphAuthorityContracts({
+  acquireSchroederPrivateParticleExactMassAssociation,
+  acquireSchroederPublicParticleExactMassAssociation
+});

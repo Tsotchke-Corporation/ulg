@@ -21,8 +21,27 @@ import {
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  ULG2_FACILITIES_OPERATORS_SCHEMA,
+  createRelativisticVayBorisOperator
+} from '../../../../ulg-core/operators/facilitiesOperatorsGpu.js';
 
 export const ULG_ACCELERATOR_OPTICS_OPERATOR_ID = 'unified-relativistic-accelerator-optics';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'eshkol-relativistic-vay-boris-optics@2',
+  schema: ULG2_FACILITIES_OPERATORS_SCHEMA,
+  targetModule: 'ulg-core/operators/facilitiesOperatorsGpu.js',
+  capabilities: Object.freeze([
+    'relativistic-vay-boris-lorentz-pusher',
+    'symplectic-kick-drift-kick',
+    'exact-pure-b-gamma-conservation'
+  ])
+});
+
+export function createCanonicalRelativisticVayBorisSolver(device, options = {}) {
+  return createRelativisticVayBorisOperator(device, options);
+}
 
 export const CERN_RING_CONSTANTS = Object.freeze({
   circumferenceM: 26658.883,
@@ -764,11 +783,13 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
 
   return Object.freeze({
     id,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasBeam && w.beamParticleCount > 0),
     prepareStep,
     encodeStep,
+    createCanonicalVayBorisOperator: (accOpts = {}) => createRelativisticVayBorisOperator(device, accOpts),
     getTelemetry: () => ({ ...lastMetrics }),
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {

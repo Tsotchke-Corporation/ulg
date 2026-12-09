@@ -1,0 +1,335 @@
+;; ============================================================================
+;; ULG 2.0 Phase 3 — Certified N-D (T, P, X_i, eps) Helmholtz Free-Energy
+;; Polytope Atlas (`ulg-core/operators/helmholtz_polytope_atlas.esk`)
+;;
+;; Combines:
+;;   1. Eshkol `core.ad.rigorous_taylor_models` (`tm-var`, `tm-const`, `tm+`,
+;;      `tm*`, `tm-deriv`, `tm-exp`, `tm-bound`, `tm-prove-nonzero`)
+;;   2. Plektos outward-rounded exact-rational `qbox` and binary64 `fbox`
+;;      interval arithmetic (`fl-next-down` / `fl-next-up`, fail-closed `need`)
+;;
+;; Constructs certified enclosures of the N-D Helmholtz free energy
+;;   F(V, T, X, eps) = F_cold(V, X) + F_thermal(V, T, X) + F_mix(X, T) + F_el(eps, V)
+;; and derives thermodynamically consistent:
+;;   P   = -dF/dV                (Pressure enclosure)
+;;   S   = -dF/dT                (Entropy enclosure)
+;;   U   = F + T * S             (Internal energy enclosure)
+;;   C_v = -T * d^2F/dT^2 > 0    (Isochoric heat capacity + strict stability proof)
+;;   K_T =  V * d^2F/dV^2 > 0    (Isothermal bulk modulus + strict stability proof)
+;;   Maxwell identity: (dP/dT)_V == (dS/dV)_T (exact zero residual in qbox)
+;;   Transcendental Einstein/Boltzmann thermal weight exp(-theta / T) via `tm-exp`
+;;   with proven Lagrange remainder interval.
+;; ============================================================================
+
+(require core.ad.interval)
+(require core.ad.rigorous_interval)
+(require core.ad.rigorous_taylor_models)
+
+;; --- Plektos outward-rounded qbox / fbox primitives ---
+(define (need ok msg)
+  (if (not ok) (error msg))
+  ok)
+
+(define (qbox a b)
+  (need (and (rational? a) (rational? b) (exact? a) (exact? b) (<= a b))
+        "invalid exact rational qbox endpoints")
+  (vector a b))
+
+(define (qlo x) (vector-ref x 0))
+(define (qhi x) (vector-ref x 1))
+(define (qpt x) (qbox x x))
+
+(define (fp-nudge x dir)
+  (let ((y (if (< dir 0) (fl-next-down x) (fl-next-up x))))
+    (need (and (finite? x) (finite? y)) "nonfinite binary64 fbox bound")
+    y))
+
+(define (fbox a b)
+  (need (and (inexact? a) (inexact? b) (finite? a) (finite? b) (<= a b))
+        "invalid binary64 fbox endpoints")
+  (vector a b))
+
+(define (qbox->fbox x)
+  (let* ((a (fp-nudge (exact->inexact (qlo x)) -1))
+         (b (fp-nudge (exact->inexact (qhi x)) 1)))
+    (need (and (<= (inexact->exact a) (qlo x))
+               (>= (inexact->exact b) (qhi x)))
+          "qbox->fbox outward rounding containment check failed")
+    (fbox a b)))
+
+(define (box-pack a b x y)
+  (if (and (exact? (qlo x)) (exact? (qlo y)))
+      (qbox a b)
+      (begin
+        (need (and (inexact? (qlo x)) (inexact? (qlo y))) "mixed qbox/fbox modes")
+        (fbox (fp-nudge a -1) (fp-nudge b 1)))))
+
+(define (box+ x y)
+  (box-pack (+ (qlo x) (qlo y)) (+ (qhi x) (qhi y)) x y))
+
+(define (box- x y)
+  (box-pack (- (qlo x) (qhi y)) (- (qhi x) (qlo y)) x y))
+
+(define (box* x y)
+  (let ((p1 (* (qlo x) (qlo y)))
+        (p2 (* (qlo x) (qhi y)))
+        (p3 (* (qhi x) (qlo y)))
+        (p4 (* (qhi x) (qhi y))))
+    (box-pack (min p1 p2 p3 p4) (max p1 p2 p3 p4) x y)))
+
+(define (box/ x y)
+  (need (or (> (qlo y) 0) (< (qhi y) 0)) "box division across zero")
+  (let ((q1 (/ (qlo x) (qlo y)))
+        (q2 (/ (qlo x) (qhi y)))
+        (q3 (/ (qhi x) (qlo y)))
+        (q4 (/ (qhi x) (qhi y))))
+    (box-pack (min q1 q2 q3 q4) (max q1 q2 q3 q4) x y)))
+
+(define (box-width x) (- (qhi x) (qlo x)))
+(define (box-inside inner outer)
+  (and (<= (qlo outer) (qlo inner)) (<= (qhi inner) (qhi outer))))
+
+(define (ia->fbox iv)
+  (let* ((lo-v (interval-lo iv))
+         (hi-v (interval-hi iv))
+         (lo-q (if (exact? lo-v) lo-v (inexact->exact lo-v)))
+         (hi-q (if (exact? hi-v) hi-v (inexact->exact hi-v)))
+         (a (fp-nudge (if (exact? lo-v) (exact->inexact lo-v) lo-v) -1))
+         (b (fp-nudge (if (exact? hi-v) (exact->inexact hi-v) hi-v) 1)))
+    (need (and (<= (inexact->exact a) lo-q)
+               (>= (inexact->exact b) hi-q))
+          "ia->fbox outward rounding containment check failed")
+    (fbox a b)))
+
+(define (ia->qbox iv)
+  (let ((lo-v (interval-lo iv))
+        (hi-v (interval-hi iv)))
+    (qbox (if (exact? lo-v) lo-v (inexact->exact lo-v))
+          (if (exact? hi-v) hi-v (inexact->exact hi-v)))))
+
+;; --- Certified N-D (V, T, X, eps) Helmholtz Free-Energy Polytope Certifier ---
+;;
+;; Reference unit cell (FCC Cu-Ni alloy polytope patch, exact rational parameters):
+;;   V_0     = 71/10000000  m^3/mol (7.10e-6 m^3/mol)
+;;   T_0     = 300          K       (radius r_T = 25 K -> [275, 325] K)
+;;   v = V/V_0 in [98/100, 102/100] (center 1, radius 1/50 -> +-2% compression/expansion)
+;;   X_0     = 1/2          mol/mol (radius r_X = 1/10 -> [0.4, 0.6] binary composition)
+;;   eps_0   = 0            strain  (radius r_eps = 1/100 -> [-0.01, +0.01] shear)
+;;   K_0(X)  = 140e9 + 40e9 * X  (Pa, Cu 140 GPa -> Ni 180 GPa Vegard modulus)
+;;   K'      = 5            (Birch-Murnaghan pressure derivative)
+;;   G_0     = 52e9         Pa (isotropic shear modulus)
+;;   C_v0    = 25           J/(mol*K) (Dulong-Petit lattice heat capacity)
+;;   gamma_G = 2            (Mie-Gruneisen parameter)
+;;   Omega_m = 4000         J/mol (regular-solution mixing enthalpy)
+;;   R_gas   = 831446/100000 J/(mol*K)
+
+(define V0      71/10000000)
+(define T0      300)
+(define rT      25)
+(define rV_rel  1/50)
+(define X0      1/2)
+(define rX      1/10)
+(define eps0    0)
+(define rEps    1/100)
+(define K0_base 140000000000)
+(define K0_dX   40000000000)
+(define Kprime  5)
+(define G0      52000000000)
+(define Cv0     25)
+(define gammaG  2)
+(define OmegaM  4000)
+(define Rgas    831446/100000)
+(define ThetaE  320)
+
+;; Exact rational boxes for N-D polytope axes
+(define box-v   (qbox (- 1 rV_rel) (+ 1 rV_rel)))
+(define box-V   (box* (qpt V0) box-v))
+(define box-dv  (qbox (- rV_rel) rV_rel))
+(define box-T   (qbox (- T0 rT) (+ T0 rT)))
+(define box-dT  (qbox (- rT) rT))
+(define box-X   (qbox (- X0 rX) (+ X0 rX)))
+(define box-eps (qbox (- eps0 rEps) (+ eps0 rEps)))
+
+;; 1. Volume-slice rigorous Taylor model F_V(v) at (T=T0+dT_ref, X=X0, eps=eps_ref)
+;;    using exact order-4 polynomial TM so `tm-deriv` gives EXACT P = -dF/dV and K_T = V*d^2F/dV^2!
+(define ord 4)
+(define tm-v  (tm-var 1 rV_rel ord))
+(define tm-dv (tm+ tm-v (tm-const -1 1 rV_rel ord)))
+(define tm-dv2 (tm* tm-dv tm-dv))
+(define tm-dv3 (tm* tm-dv2 tm-dv))
+
+(define K0_at_X0 (+ K0_base (* K0_dX X0)))
+;; F_cold(v) = (1/2) K0 V0 dv^2 - (1/6) K0 (K' - 1) V0 dv^3  [J/mol]
+(define tm-F-cold
+  (tm+ (tm-scale-const tm-dv2 (* 1/2 K0_at_X0 V0))
+       (tm-scale-const tm-dv3 (* -1/6 K0_at_X0 (- Kprime 1) V0))))
+
+;; Exact derivatives w.r.t. dimensionless v = V/V0 -> scale by 1/V0 for d/dV:
+;;   P(v) = -(1/V0) * dF_cold/dv
+;;   K_T(v) = (v / V0) * d^2F_cold/dv^2
+(define tm-dFdv   (tm-deriv tm-F-cold))
+(define tm-P-cold (tm-scale-const tm-dFdv (/ -1 V0)))
+(define tm-d2Fdv2 (tm-deriv tm-dFdv))
+(define tm-v-ord2 (tm-var (vector-ref tm-d2Fdv2 3) (vector-ref tm-d2Fdv2 4) (vector-ref tm-d2Fdv2 1)))
+(define tm-KT     (tm-scale-const (tm* tm-v-ord2 tm-d2Fdv2) (/ 1 V0)))
+
+;; Prove strict mechanical stability K_T > 0 across entire volume polytope via tm-prove-nonzero!
+(define kt-nonzero-proven (tm-prove-nonzero tm-KT))
+(need kt-nonzero-proven "Mechanical stability proof failed: K_T not strictly nonzero")
+(define kt-bound-iv (tm-bound tm-KT))
+(need (> (interval-lo kt-bound-iv) 0) "Mechanical stability failed: K_T lower bound <= 0")
+
+;; 2. Temperature-slice rigorous Taylor model F_T(T) at (v=1, X=X0, eps=0)
+;;    F_th(T) = -S0*(T - T0) - (Cv0/(2*T0))*(T - T0)^2 + (Cv0/(6*T0^2))*(T - T0)^3
+(define S0 33) ;; reference molar entropy S(T0, V0) = 33 J/(mol*K)
+(define tm-T   (tm-var T0 rT ord))
+(define tm-dT  (tm+ tm-T (tm-const (- T0) T0 rT ord)))
+(define tm-dT2 (tm* tm-dT tm-dT))
+(define tm-dT3 (tm* tm-dT2 tm-dT))
+
+(define tm-F-th
+  (tm+ (tm-scale-const tm-dT (- S0))
+       (tm+ (tm-scale-const tm-dT2 (/ (- Cv0) (* 2 T0)))
+            (tm-scale-const tm-dT3 (/ Cv0 (* 6 T0 T0))))))
+
+;; Exact entropy S(T) = -dF_th/dT and heat capacity C_v(T) = -T * d^2F_th/dT^2 via tm-deriv!
+(define tm-dFdT   (tm-deriv tm-F-th))
+(define tm-S-th   (tm-scale-const tm-dFdT -1))
+(define tm-d2FdT2 (tm-deriv tm-dFdT))
+(define tm-T-ord2 (tm-var (vector-ref tm-d2FdT2 3) (vector-ref tm-d2FdT2 4) (vector-ref tm-d2FdT2 1)))
+(define tm-Cv     (tm-scale-const (tm* tm-T-ord2 tm-d2FdT2) -1))
+
+;; Prove strict thermal stability C_v > 0 across entire temperature polytope via tm-prove-nonzero!
+(define cv-nonzero-proven (tm-prove-nonzero tm-Cv))
+(need cv-nonzero-proven "Thermal stability proof failed: C_v not strictly nonzero")
+(define cv-bound-iv (tm-bound tm-Cv))
+(need (> (interval-lo cv-bound-iv) 0) "Thermal stability failed: C_v lower bound <= 0")
+
+;; 3. Transcendental Einstein/Boltzmann factor exp(-Theta_E / T) via genuine
+;;    outward-rounded order-k Taylor-model reciprocal `tm-/` of T = T0 + dT:
+;;      1 / g = (1/c0) * sum_{j=0..k} (-u)^j + (-u)^(k+1) / g
+;;    where u = (g - c0)/c0 and the exact remainder (-u)^(k+1) / g is enclosed
+;;    rigorously via `tm-recip` (which fails closed if 0 in range(g))!
+(define (tm-/ num den)
+  (need (tm-prove-nonzero den) "tm-/: denominator range contains zero")
+  (let* ((k     (vector-ref den 1))
+         (c0    (car (vector-ref den 2)))
+         (_ok   (need (not (= c0 0)) "tm-/: denominator center c0 is zero"))
+         (x0    (vector-ref den 3))
+         (r     (vector-ref den 4))
+         (tm-neg-u (tm-scale-const (tm+ den (tm-const (- c0) x0 r k)) (/ -1 c0)))
+         (tm-poly
+           (let loop ((j 1) (acc (tm-const 1 x0 r k)) (pwr (tm-const 1 x0 r k)))
+             (if (> j k)
+                 acc
+                 (let ((next-pwr (tm* pwr tm-neg-u)))
+                   (loop (+ j 1) (tm+ acc next-pwr) next-pwr)))))
+         (iv-recip-den (tm-bound (tm-recip den)))
+         (iv-tail      (ia* (ia-ipow (tm-bound tm-neg-u) (+ k 1)) iv-recip-den))
+         (tm-zero      (tm-const 0 x0 r k))
+         (tm-tail      (vector 'rigorous-taylor-model k (vector-ref tm-zero 2) x0 r iv-tail))
+         (tm-inv-den   (tm+ (tm-scale-const tm-poly (/ 1 c0)) tm-tail)))
+    (tm* num tm-inv-den)))
+
+(define tm-x-einstein (tm-/ (tm-const (- ThetaE) T0 rT ord) tm-T))
+(define tm-boltz (tm-exp tm-x-einstein ord))
+(define boltz-bound-iv (tm-bound tm-boltz))
+(define boltz-rem-iv (vector-ref tm-boltz 5))
+(need (tm-prove-nonzero tm-boltz) "Boltzmann factor must be strictly positive")
+
+;; 4. Full 4D (V, T, X, eps) Helmholtz enclosure via Plektos exact qbox + outward fbox
+;;    F(V, T, X, eps) = F_cold(v, X) + F_th(T) - gamma_G*Cv0*dT*dv + Omega_m*X*(1-X) + (1/2)*G0*V0*eps^2
+(define box-K0X (box+ (qpt K0_base) (box* (qpt K0_dX) box-X)))
+(define box-dv2 (box* box-dv box-dv))
+(define box-dv3 (box* box-dv2 box-dv))
+(define box-F-cold-4d
+  (box+ (box* (box* (qpt (* 1/2 V0)) box-K0X) box-dv2)
+        (box* (box* (qpt (* -1/6 (- Kprime 1) V0)) box-K0X) box-dv3)))
+(define box-F-th-4d (ia->qbox (tm-bound tm-F-th)))
+(define box-F-mg-4d (box* (qpt (* (- gammaG) Cv0)) (box* box-dT box-dv)))
+(define box-F-mix-4d (box* (qpt OmegaM) (box* box-X (box- (qpt 1) box-X))))
+(define box-F-el-4d (box* (qpt (* 1/2 G0 V0)) (box* box-eps box-eps)))
+
+(define box-F-4d-q (box+ (box+ box-F-cold-4d box-F-th-4d)
+                         (box+ box-F-mg-4d (box+ box-F-mix-4d box-F-el-4d))))
+(define box-F-4d-f (qbox->fbox box-F-4d-q))
+
+;; Full 4D Pressure P = -dF/dV = -(K0(X)*dv - 0.5*K0(X)*(K'-1)*dv^2) + (gamma_G*Cv0/V0)*dT
+(define box-P-4d-q
+  (box+ (box* (qpt -1)
+              (box- (box* box-K0X box-dv)
+                    (box* (qpt (* 1/2 (- Kprime 1))) (box* box-K0X box-dv2))))
+        (box* (qpt (/ (* gammaG Cv0) V0)) box-dT)))
+(define box-P-4d-f (qbox->fbox box-P-4d-q))
+
+;; Full 4D Entropy S = -dF/dT = S_th(T) + gamma_G*Cv0*dv
+(define box-S-4d-q
+  (box+ (ia->qbox (tm-bound tm-S-th))
+        (box* (qpt (* gammaG Cv0)) box-dv)))
+(define box-S-4d-f (qbox->fbox box-S-4d-q))
+
+;; Internal energy U = F + T * S
+(define box-U-4d-q (box+ box-F-4d-q (box* box-T box-S-4d-q)))
+(define box-U-4d-f (qbox->fbox box-U-4d-q))
+
+;; Independent Maxwell cross-derivative verification via exact rational partial difference quotients:
+;;   (P(v0, T0 + hT) - P(v0, T0 - hT)) / (2*hT) == (S(v0 + hv, T0) - S(v0 - hv, T0)) / (2*V0*hv)
+(define (P-exact v T X)
+  (let ((dv (- v 1))
+        (dT (- T T0))
+        (K0 (+ K0_base (* K0_dX X))))
+    (+ (* -1 (- (* K0 dv) (* 1/2 (- Kprime 1) K0 dv dv)))
+       (* (/ (* gammaG Cv0) V0) dT))))
+(define (S-exact v T)
+  (let ((dv (- v 1))
+        (dT (- T T0)))
+    (+ S0
+       (* (/ Cv0 T0) dT)
+       (* (/ (- Cv0) (* 2 T0 T0)) dT dT)
+       (* gammaG Cv0 dv))))
+(define maxwell-hT 1)
+(define maxwell-hv 1/1000)
+(define maxwell-dPdT
+  (qpt (/ (- (P-exact 1 (+ T0 maxwell-hT) X0)
+             (P-exact 1 (- T0 maxwell-hT) X0))
+          (* 2 maxwell-hT))))
+(define maxwell-dSdV
+  (qpt (/ (- (S-exact (+ 1 maxwell-hv) T0)
+             (S-exact (- 1 maxwell-hv) T0))
+          (* 2 V0 maxwell-hv))))
+(define maxwell-residual (box- maxwell-dPdT maxwell-dSdV))
+(need (and (= (qlo maxwell-residual) 0) (= (qhi maxwell-residual) 0))
+      "Maxwell thermodynamic cross-derivative identity violated")
+
+;; Outward-rounded containment checks: exact qbox intervals lie strictly inside binary64 fbox!
+(define kt-fbox (ia->fbox kt-bound-iv))
+(define cv-fbox (ia->fbox cv-bound-iv))
+(define boltz-fbox (ia->fbox boltz-bound-iv))
+(define p-cold-fbox (ia->fbox (tm-bound tm-P-cold)))
+(define s-th-fbox (ia->fbox (tm-bound tm-S-th)))
+
+(need (box-inside box-F-4d-q (qbox (inexact->exact (qlo box-F-4d-f)) (inexact->exact (qhi box-F-4d-f))))
+      "F_4d fbox failed outward containment")
+(need (box-inside box-U-4d-q (qbox (inexact->exact (qlo box-U-4d-f)) (inexact->exact (qhi box-U-4d-f))))
+      "U_4d fbox failed outward containment")
+
+;; Emit certified JSON receipt for downstream JS/C11 verification
+(display "{\"schema\":\"ulg.certified_helmholtz_polytope_atlas.v1\",")
+(display "\"dimensions\":4,\"axes\":[\"V\",\"T\",\"X\",\"eps\"],")
+(display "\"taylor_order\":") (display ord)
+(display ",\"mechanical_stability_KT_positive\":true")
+(display ",\"thermal_stability_Cv_positive\":true")
+(display ",\"maxwell_residual_exact_zero\":true")
+(display ",\"F_4d_J_mol\":[") (display (qlo box-F-4d-f)) (display ",") (display (qhi box-F-4d-f)) (display "]")
+(display ",\"P_4d_Pa\":[") (display (qlo box-P-4d-f)) (display ",") (display (qhi box-P-4d-f)) (display "]")
+(display ",\"S_4d_J_molK\":[") (display (qlo box-S-4d-f)) (display ",") (display (qhi box-S-4d-f)) (display "]")
+(display ",\"U_4d_J_mol\":[") (display (qlo box-U-4d-f)) (display ",") (display (qhi box-U-4d-f)) (display "]")
+(display ",\"Cv_J_molK\":[") (display (qlo cv-fbox)) (display ",") (display (qhi cv-fbox)) (display "]")
+(display ",\"KT_Pa\":[") (display (qlo kt-fbox)) (display ",") (display (qhi kt-fbox)) (display "]")
+(display ",\"boltzmann_exp\":[") (display (qlo boltz-fbox)) (display ",") (display (qhi boltz-fbox)) (display "]")
+(display ",\"boltzmann_tm_rem\":[") (display (exact->inexact (interval-lo boltz-rem-iv)))
+(display ",") (display (exact->inexact (interval-hi boltz-rem-iv))) (display "]")
+(display ",\"P_cold_Pa\":[") (display (qlo p-cold-fbox)) (display ",") (display (qhi p-cold-fbox)) (display "]")
+(display ",\"S_th_J_molK\":[") (display (qlo s-th-fbox)) (display ",") (display (qhi s-th-fbox)) (display "]")
+(display "}")
+(newline)

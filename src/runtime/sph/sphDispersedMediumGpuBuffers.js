@@ -15,7 +15,7 @@ import {
 } from './sphGpuDeviceIdentity.js';
 import {
   consumeSphDispersedMediumOpticsProducerAdoptionClaim
-} from './sphDispersedMediumOpticsProducerGpu.js';
+} from './sphSharedContracts.js';
 import { releaseOrDestroyQueueOrderedPooledBuffer } from '../webgpuComputeLayout.js';
 
 const GPU_BUFFER_USAGE = {

@@ -53,6 +53,7 @@ MAX_PARTICLES = 4096
 MIN_GRID_N = 6
 MAX_GRID_N = 64
 MAX_SUBSTEPS = 10000
+MAX_STDIO_LINE_BYTES = 16 * 1024 * 1024
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -427,7 +428,7 @@ class UlgMcpServer:
             )
             max_particles = max(num_particles, raw_max)
             grid_n = _require_int(args, "grid_n", default=16, min_val=MIN_GRID_N, max_val=MAX_GRID_N)
-            domain_size = _require_finite_float(args, "domain_size", default=1.0, gt=0.0)
+            domain_size = _require_finite_float(args, "domain_size", default=1.0, ge=1e-12)
             conservation_tol = _require_finite_float(args, "conservation_tol", default=1e-3, ge=0.0)
             enable_moonlab = _require_bool(args, "enable_moonlab_materials", default=True)
             enable_sbnn = _require_bool(args, "enable_sbnn_surrogate", default=False)
@@ -718,7 +719,27 @@ class UlgMcpServer:
 def run_stdio_loop() -> int:
     server = UlgMcpServer()
     try:
-        for raw_line in sys.stdin:
+        while True:
+            raw_line = sys.stdin.readline(MAX_STDIO_LINE_BYTES + 1)
+            if not raw_line:
+                break
+            if len(raw_line) > MAX_STDIO_LINE_BYTES and not raw_line.endswith("\n"):
+                # Drain remainder of oversized line safely before rejecting
+                while True:
+                    chunk = sys.stdin.readline(65536)
+                    if not chunk or chunk.endswith("\n"):
+                        break
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Invalid Request: line exceeds {MAX_STDIO_LINE_BYTES} byte limit",
+                    },
+                }
+                sys.stdout.write(json.dumps(err_resp, allow_nan=False) + "\n")
+                sys.stdout.flush()
+                continue
             line = raw_line.strip()
             if not line:
                 continue

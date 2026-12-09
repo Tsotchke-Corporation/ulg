@@ -105,9 +105,11 @@ export const CRC_ELEMENT_SOLID_BENCHMARKS = Object.freeze([
   { symbol: 'Si', crystal: 'diamond', a0A: 5.431, bulkGPa: 98.0,  debyeK: 645, mag: 'diamagnetic' },
   { symbol: 'Fe', crystal: 'bcc',     a0A: 2.866, bulkGPa: 170.0, debyeK: 470, mag: 'ferromagnetic' },
   { symbol: 'Cu', crystal: 'fcc',     a0A: 3.615, bulkGPa: 140.0, debyeK: 343, mag: 'diamagnetic' },
+  { symbol: 'Pd', crystal: 'fcc',     a0A: 3.891, bulkGPa: 180.0, debyeK: 274, mag: 'paramagnetic', tMeltK: 1828.05 },
   { symbol: 'Ag', crystal: 'fcc',     a0A: 4.085, bulkGPa: 100.0, debyeK: 225, mag: 'diamagnetic' },
   { symbol: 'W',  crystal: 'bcc',     a0A: 3.165, bulkGPa: 310.0, debyeK: 400, mag: 'paramagnetic' },
-  { symbol: 'Au', crystal: 'fcc',     a0A: 4.078, bulkGPa: 180.0, debyeK: 165, mag: 'diamagnetic' }
+  { symbol: 'Au', crystal: 'fcc',     a0A: 4.078, bulkGPa: 180.0, debyeK: 165, mag: 'diamagnetic' },
+  { symbol: 'Hg', crystal: 'hcp',     a0A: 4.615, bulkGPa: 25.0,  debyeK: 72,  mag: 'diamagnetic',  tMeltK: 234.32 }
 ]);
 
 // 3. NIST Chemistry WebBook / IAPWS-95 Compound Physical Benchmarks
@@ -492,6 +494,15 @@ export async function runCrossScaleScientificValidation({
         source: 'CRC/Kittel', physicsTag: 'element-density-eos'
       })
     );
+    if (ref.tMeltK != null) {
+      domainBuckets.bulkSolidsAndPhase.push(
+        makeComparison({
+          domain: 'bulkSolidsAndPhase', subject: ref.symbol, observable: 'T_melt_CRC', unit: 'K',
+          simulated: el.thermodynamic?.meltingPointK, reference: ref.tMeltK, relTol: 0.25,
+          source: 'CRC/MaterialsProject', physicsTag: 'element-phase-tm-tb'
+        })
+      );
+    }
   }
 
   // Relativistic Optical Dispersion Audit (Au yellow-gold shift vs Ag neutral silver from Gate 1 GPU optics)

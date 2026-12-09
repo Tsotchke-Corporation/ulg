@@ -21,8 +21,32 @@ import {
 } from '../unifiedAbi.js';
 import { UNIFIED_MAT_IDS } from '../materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  DEFAULT_6GROUP_U235_XS,
+  ULG2_FACILITIES_OPERATORS_SCHEMA,
+  createSixGroupNeutronicsOperator,
+  packSixGroupXsTable
+} from '../../../../ulg-core/operators/facilitiesOperatorsGpu.js';
 
 export const ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID = 'unified-multigroup-neutronics';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'eshkol-6group-sn-neutronics@2',
+  schema: ULG2_FACILITIES_OPERATORS_SCHEMA,
+  targetModule: 'ulg-core/operators/facilitiesOperatorsGpu.js',
+  capabilities: Object.freeze([
+    '6-group-discrete-ordinates-sn-p1',
+    '6-delayed-precursor-families',
+    'fission-source-keff-iteration',
+    'deterministic-wg64-tree-reduction'
+  ])
+});
+
+export function createCanonicalSixGroupNeutronicsSolver(device, options = {}) {
+  return createSixGroupNeutronicsOperator(device, options);
+}
+
+export { DEFAULT_6GROUP_U235_XS, packSixGroupXsTable };
 
 // Exact Keepin (1965) 6-group delayed neutron data for U-235 (RBMK) & U-233 (MSR)
 export const KEEPIN_U235 = Object.freeze({
@@ -1408,11 +1432,13 @@ export function createMultigroupNeutronicsOperator(world, {
 
   return Object.freeze({
     id,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasNeutrons),
     prepareStep,
     encodeStep,
+    createCanonicalSixGroupOperator: (nucOpts = {}) => createSixGroupNeutronicsOperator(device, nucOpts),
     getTelemetry: () => ({ ...lastMetrics }),
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {

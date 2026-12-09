@@ -1,26 +1,26 @@
 import { isSphExactReactionLedgerReconcileStage } from './sphExactReactionLedgerReconcileGpu.js';
-import {sphExactPlacementEventDispositionLayout,sphExactPlacementEventPipelineDescriptors,createSphExactPlacementPrivateCompanionRecoveryWgsl} from './sphExactPlacementEventDispositionWgsl.js';
+import {sphExactPlacementEventDispositionLayout,sphExactPlacementEventPipelineDescriptors,createSphExactPlacementPrivateCompanionRecoveryWgsl} from './sphRetiredExactStubs.js';
 import { sphExactPlacementPhysicalEvidenceLayout, planSphExactPlacementPhysicalEvidenceDispatch,
-  createSphExactPlacementPhysicalEvidenceWgsl } from './sphExactPlacementPhysicalEvidenceWgsl.js';
-import { encodeSphExactPlacementCaloricMetadata } from './sphExactPlacementCaloricMetadata.js';
+  createSphExactPlacementPhysicalEvidenceWgsl } from './sphRetiredExactStubs.js';
+import { encodeSphExactPlacementCaloricMetadata } from './sphRetiredExactStubs.js';
 import { sphExactPlacementReceiverCaloricLayout, encodeSphExactPlacementReceiverCaloricParams,
-  createSphExactPlacementReceiverCaloricWgsl, SPH_EXACT_RECEIVER_PREPARATION_STAGES } from './sphExactPlacementReceiverCaloricWgsl.js';
+  createSphExactPlacementReceiverCaloricWgsl, SPH_EXACT_RECEIVER_PREPARATION_STAGES } from './sphRetiredExactStubs.js';
 import { sphExactPlacementPhysicalApplyLayout, assertSphExactPlacementPhysicalApplyDeviceLimits,
   encodeSphExactPlacementPhysicalApplyParams, planSphExactPlacementPhysicalApplyDispatches,
-  createSphExactPlacementPhysicalApplyWgsl, SPH_EXACT_PHYSICAL_PREPARATION_STAGES } from './sphExactPlacementPhysicalApplyWgsl.js';
+  createSphExactPlacementPhysicalApplyWgsl, SPH_EXACT_PHYSICAL_PREPARATION_STAGES } from './sphRetiredExactStubs.js';
 import { assertSphMechanicsGasLayout } from '../../../ulg-gpu-abi/src/sphGasConstitutive.js';
-import { encodeSphExactReactionChemistryMetadata } from './sphExactReactionChemistryBudgetMetadata.js';
+import { encodeSphExactReactionChemistryMetadata } from './sphRetiredExactStubs.js';
 import { sphExactReactionChemistryBudgetLayout, planSphExactReactionChemistryBudgetDispatch,
-  sphExactReactionChemistryBudgetPipelineDescriptors } from './sphExactReactionChemistryBudgetWgsl.js';
-import { createSphExactPlacementChemistryConsumeWgsl } from './sphExactPlacementChemistryConsumeWgsl.js';
+  sphExactReactionChemistryBudgetPipelineDescriptors } from './sphRetiredExactStubs.js';
+import { createSphExactPlacementChemistryConsumeWgsl } from './sphRetiredExactStubs.js';
 import { createSphExactPlacementPhysicalTerminalWgsl, createSphExactPlacementQuantityTerminalWgsl,
   createSphExactPlacementMassTerminalWgsl, createSphExactPlacementResidualPhysicalTerminalWgsl,
   createSphExactPlacementLedgerTerminalWgsl, planSphExactPlacementTerminalWorkgroups }
-  from './sphExactPlacementTerminalWgsl.js';
+  from './sphRetiredExactStubs.js';
 import { sphExactPlacementCaptureLayout, sphExactPlacementCapturePipelineDescriptors,
-  planSphExactPlacementCaptureWorkgroups } from './sphExactPlacementCaptureWgsl.js';
+  planSphExactPlacementCaptureWorkgroups } from './sphRetiredExactStubs.js';
 import { sphExactPlacementCaptureMergeLayout, createSphExactPlacementCaptureMergeWgsl }
-  from './sphExactPlacementCaptureMergeWgsl.js';
+  from './sphRetiredExactStubs.js';
 import { createSphReactionProductEventCompactWgsl } from '../../../ulg-gpu-abi/src/wgsl.js';
 import { cachedWebGpuBindGroup } from '../webgpuBindGroupCache.js';
 import { assertSphLegacyMassPathAllowed } from './sphGpuBuffers.js';

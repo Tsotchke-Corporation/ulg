@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   ULG_MLS_MPM_GPU_GRID_UPDATE_SCHEMA
 } from '../../../ulg-gpu-abi/src/index.js';
@@ -4761,3 +4762,9 @@ export {
   ULG_SCHROEDER_SPATIAL_PARENT_FIELD_MECHANICS_WORKSPACE_SCHEMA,
   schroederSpatialParentFieldMechanicsWorkspaceWgsl
 };
+
+registerSphAuthorityContracts({
+  validateLocallyOwnedSchroederCrossLevelRefluxLedgerGpu,
+  validateLocallySubmittedSchroederSpatialParentFieldCoarseTerminalGpu,
+  validateLocallySubmittedSchroederSpatialParentFieldFineCorrectionGpu
+});

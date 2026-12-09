@@ -16,28 +16,51 @@
  *      and `mothra_wasm_ca_should_migrate`.
  */
 
-import {
-  loadMothraPolicyWasm,
-  admitTileWithWasm,
-  decodeBlockMask,
-  MOTHRA_BLOCK_BITS,
-  peerCapabilitiesFromWebGPU,
-  reconcileCrdtTileReceipts,
-} from '../../../../../mothra/packages/peercompute-mothra/src/index.mjs';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export {
-  loadMothraPolicyWasm,
-  admitTileWithWasm,
-  decodeBlockMask,
-  MOTHRA_BLOCK_BITS,
-  peerCapabilitiesFromWebGPU,
-  reconcileCrdtTileReceipts,
-};
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const DEFAULT_MOTHRA_WASM_URL = new URL(
-  '../../../../../mothra/packages/peercompute-mothra/wasm/mothra_portable_policy.wasm',
-  import.meta.url
+function resolveSiblingPath(envVar, relativeCandidates, fallbackRel) {
+  if (envVar && process.env[envVar]) {
+    const envPath = path.resolve(process.env[envVar]);
+    if (fsSync.existsSync(envPath)) return envPath;
+  }
+  const parentHops = ['../..', '../../..', '../../../..', '../../../../..'];
+  for (const hop of parentHops) {
+    for (const rel of relativeCandidates) {
+      const candidate = path.resolve(__dirname, hop, rel);
+      if (fsSync.existsSync(candidate)) return candidate;
+    }
+  }
+  return path.resolve(__dirname, fallbackRel);
+}
+
+const RESOLVED_MOTHRA_INDEX_PATH = resolveSiblingPath(
+  'ULG_MOTHRA_INDEX_PATH',
+  ['mothra/packages/peercompute-mothra/src/index.mjs'],
+  '../../../../../mothra/packages/peercompute-mothra/src/index.mjs'
 );
+
+const RESOLVED_MOTHRA_WASM_PATH = resolveSiblingPath(
+  'ULG_MOTHRA_WASM_PATH',
+  ['mothra/packages/peercompute-mothra/wasm/mothra_portable_policy.wasm'],
+  '../../../../../mothra/packages/peercompute-mothra/wasm/mothra_portable_policy.wasm'
+);
+
+const mothraSdk = await import(pathToFileURL(RESOLVED_MOTHRA_INDEX_PATH).href);
+
+export const {
+  loadMothraPolicyWasm,
+  admitTileWithWasm,
+  decodeBlockMask,
+  MOTHRA_BLOCK_BITS,
+  peerCapabilitiesFromWebGPU,
+  reconcileCrdtTileReceipts,
+} = mothraSdk;
+
+export const DEFAULT_MOTHRA_WASM_URL = pathToFileURL(RESOLVED_MOTHRA_WASM_PATH);
 
 let cachedMothraWasmPromise = null;
 
@@ -164,9 +187,23 @@ export function admitUlgMpmSlab(wasm, slab, peer, options = {}) {
     required_buffer_bytes: footprint.requiredBufferBytes,
   };
 
+  const rawVramBudget = peer.vramBudgetBytes ?? peer.vram_budget_bytes;
+  const rawVramUsed = peer.vramUsedBytes ?? peer.vram_used_bytes ?? 0;
+  let effectiveVramBudget = rawVramBudget;
+  if (rawVramUsed !== 0) {
+    if (
+      typeof rawVramBudget !== 'number' || !Number.isFinite(rawVramBudget) || rawVramBudget < 0 ||
+      typeof rawVramUsed !== 'number' || !Number.isFinite(rawVramUsed) || rawVramUsed < 0
+    ) {
+      effectiveVramBudget = Number.NaN;
+    } else {
+      effectiveVramBudget = Math.max(0, Math.floor(rawVramBudget - rawVramUsed));
+    }
+  }
+
   const normalizedPeer = {
     peer_id: String(peer.peerId ?? peer.peer_id ?? 'peer-0'),
-    vram_budget_bytes: peer.vramBudgetBytes ?? peer.vram_budget_bytes,
+    vram_budget_bytes: effectiveVramBudget,
     host_ram_budget_bytes: peer.hostRamBudgetBytes ?? peer.host_ram_budget_bytes ?? 0,
     max_buffer_bytes: peer.maxBufferBytes ?? peer.max_buffer_bytes,
   };

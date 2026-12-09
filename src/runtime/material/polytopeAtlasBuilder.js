@@ -27,9 +27,43 @@ import {
   ULG_POLYTOPE_ATLAS_SCHEMA,
   packPolytopeAtlasForGpu
 } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import {
+  ULG_CERTIFIED_HELMHOLTZ_ATLAS_SCHEMA,
+  ULG_ERR_ENVELOPE_EXIT,
+  buildCertifiedHelmholtzPolytopeAtlas,
+  evaluateCertifiedHelmholtzAtlas
+} from '../../../ulg-core/operators/certifiedHelmholtzAtlas.js';
 
 export const ULG_POLYTOPE_ATLAS_BUILDER_SCHEMA = 'ulg.polytope-atlas-builder.v1';
 const R_GAS = 8.314462618;
+
+function validateMaterialBundleForAtlas(bundle, fnName) {
+  if (!bundle || typeof bundle !== 'object') {
+    throw new TypeError(`${fnName} requires a validated material bundle object`);
+  }
+  if (!bundle.thermodynamic || typeof bundle.thermodynamic !== 'object' ||
+      !bundle.mechanical || typeof bundle.mechanical !== 'object') {
+    throw new TypeError(`${fnName} requires bundle.thermodynamic and bundle.mechanical domains`);
+  }
+  const tMelt = Number(bundle.thermodynamic.meltingPointK);
+  const tBoil = Number(bundle.thermodynamic.boilingPointK);
+  if (!Number.isFinite(tMelt) || !(tMelt > 0) || !Number.isFinite(tBoil) || !(tBoil > tMelt)) {
+    throw new RangeError(`${fnName} requires finite thermodynamic bounds 0 < meltingPointK < boilingPointK (got ${tMelt}, ${tBoil})`);
+  }
+  const rho0 = Number(bundle.mechanical.densityKgPerM3);
+  const k0 = Number(bundle.mechanical.bulkModulusPa);
+  if (!Number.isFinite(rho0) || !(rho0 > 0) || !Number.isFinite(k0) || !(k0 > 0)) {
+    throw new RangeError(`${fnName} requires finite positive mechanical densityKgPerM3 and bulkModulusPa (got ${rho0}, ${k0})`);
+  }
+  return { tMelt, tBoil, rho0, k0 };
+}
+
+function stableJsonStringify(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(stableJsonStringify).join(',')}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(val[k])}`).join(',')}}`;
+}
 
 /**
  * Compile Eshkol Higher-Order Law objects, AD partial derivatives, Chebyshev
@@ -43,8 +77,9 @@ export function compilePolytopeEshkolHigherOrderLaws(bundle, {
   degrees = [6, 8],
   relativeTolerance = 2e-2
 } = {}) {
-  const tMelt = Math.max(15, Number(bundle.thermodynamic.meltingPointK ?? 300));
-  const tBoil = Math.max(tMelt + 20, Number(bundle.thermodynamic.boilingPointK ?? 1000));
+  const { tMelt: rawTMelt, tBoil: rawTBoil } = validateMaterialBundleForAtlas(bundle, 'compilePolytopeEshkolHigherOrderLaws');
+  const tMelt = Math.max(15, rawTMelt);
+  const tBoil = Math.max(tMelt + 20, rawTBoil);
   const tRange = temperatureRangeK || (
     phase === 'solid'
       ? [Math.max(10, tMelt * 0.15), Math.max(20, tMelt * 0.95)]
@@ -213,8 +248,17 @@ export async function publishPolytopeBundleToTriadGpuRegistry(device, bundle, op
  * a validated `ulg.material-property-bundle.v1` (zero hardcoded material IDs).
  */
 export function evaluateBundleDensityEos(bundle, phase, temperatureK, pressurePa) {
-  const T = Math.max(1, Number(temperatureK));
-  const P = Math.max(1e-3, Number(pressurePa));
+  if (!bundle || typeof bundle !== 'object') {
+    throw new TypeError('evaluateBundleDensityEos requires a validated material bundle');
+  }
+  const T = Number(temperatureK);
+  const P = Number(pressurePa);
+  if (!Number.isFinite(T) || !(T > 0)) {
+    throw new RangeError(`evaluateBundleDensityEos requires finite temperatureK > 0 (got ${temperatureK})`);
+  }
+  if (!Number.isFinite(P) || !(P > 0)) {
+    throw new RangeError(`evaluateBundleDensityEos requires finite pressurePa > 0 (got ${pressurePa})`);
+  }
   const rho0 = Math.max(1, Number(bundle?.mechanical?.densityKgPerM3 ?? 1000));
   const K0 = Math.max(1e6, Number(bundle?.mechanical?.bulkModulusPa ?? 2e9));
   const alphaV = Math.max(1e-6, Math.min(5e-3, Number(bundle?.thermodynamic?.thermalExpansionVolPerK ?? 4e-5)));
@@ -270,14 +314,25 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
   materialIndex = 0,
   pressureRangePa = [1e2, 1e10],
   persistentCache = null,
-  useSharedPersistentCache = false
+  useSharedPersistentCache = false,
+  includeCertifiedHelmholtzAtlas = false,
+  certifiedHelmholtzOptions = null
 } = {}) {
   if (!device || typeof device.createBuffer !== 'function') {
     throw new TypeError('buildMaterialPolytopeAtlasWebGpu requires a live WebGPU GPUDevice');
   }
-  const minPressurePa = Math.max(1e-3, Number(pressureRangePa?.[0] ?? 1e2));
-  const maxPressurePa = Math.max(minPressurePa * 10, Number(pressureRangePa?.[1] ?? 1e10));
+  const { tMelt, tBoil } = validateMaterialBundleForAtlas(bundle, 'buildMaterialPolytopeAtlasWebGpu');
+  const rawPMin = Number(pressureRangePa?.[0]);
+  const rawPMax = Number(pressureRangePa?.[1]);
+  if (!Number.isFinite(rawPMin) || !(rawPMin > 0) || !Number.isFinite(rawPMax) || !(rawPMax > rawPMin)) {
+    throw new RangeError(`buildMaterialPolytopeAtlasWebGpu requires finite 0 < pressureRangePa[0] < pressureRangePa[1] (got ${JSON.stringify(pressureRangePa)})`);
+  }
+  const minPressurePa = rawPMin;
+  const maxPressurePa = rawPMax;
   const resolvedPressureRangePa = Object.freeze([minPressurePa, maxPressurePa]);
+  const certTag = includeCertifiedHelmholtzAtlas
+    ? `:certH=1:${stableJsonStringify(certifiedHelmholtzOptions || {})}`
+    : ':certH=0';
   const cache = persistentCache || (useSharedPersistentCache ? getSharedPolytopeAtlasPersistentCache() : null);
   const cacheDescriptor = cache
     ? normalizePolytopeAtlasCacheDescriptor({
@@ -285,7 +340,7 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
         materialKey: bundle.materialKey,
         family: bundle.family,
         closureHash: bundle.closureHash,
-        generatorFingerprint: `${bundle.generatorFingerprint || 'ulg-foundation-v1'}:murnaghan-covol-v3`,
+        generatorFingerprint: `${bundle.generatorFingerprint || 'ulg-foundation-v1'}:murnaghan-covol-v3${certTag}`,
         pressureRangePa: resolvedPressureRangePa,
         degrees,
         relativeTolerance,
@@ -298,13 +353,18 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
   if (cache && cacheDescriptor) {
     const cachedAtlas = await cache.get(cacheDescriptor);
     if (cachedAtlas) {
+      if (includeCertifiedHelmholtzAtlas && !cachedAtlas.certifiedHelmholtzAtlas) {
+        const rebuiltCert = buildCertifiedNdHelmholtzPolytopeAtlas(bundle, {
+          pressureRangePa: resolvedPressureRangePa,
+          ...(certifiedHelmholtzOptions || {})
+        });
+        return Object.freeze({ ...cachedAtlas, certifiedHelmholtzAtlas: rebuiltCert });
+      }
       return cachedAtlas;
     }
   }
 
   const registry = createMaterialPolytopeRegistry();
-  const tMelt = Number(bundle.thermodynamic.meltingPointK);
-  const tBoil = Number(bundle.thermodynamic.boilingPointK);
   const tIon = Math.max(tBoil * 2.5, 6500);
   const basePolytopes = registry.discoverMaterialPolytopes({
     materialKey: bundle.materialKey,
@@ -361,6 +421,12 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
     regime: p.regime,
     pressureBandPa: Object.freeze([p.pressureBandPa[0], p.pressureBandPa[1]])
   })));
+  const certifiedHelmholtzAtlas = includeCertifiedHelmholtzAtlas
+    ? buildCertifiedNdHelmholtzPolytopeAtlas(bundle, {
+        pressureRangePa: resolvedPressureRangePa,
+        ...(certifiedHelmholtzOptions || {})
+      })
+    : null;
   const atlasBase = {
     schema: ULG_POLYTOPE_ATLAS_SCHEMA,
     builderSchema: ULG_POLYTOPE_ATLAS_BUILDER_SCHEMA,
@@ -374,7 +440,8 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
     polytopeCount: allFitted.length,
     polytopes: Object.freeze(allFitted),
     packedGpuAtlas,
-    registry
+    registry,
+    ...(certifiedHelmholtzAtlas ? { certifiedHelmholtzAtlas } : {})
   };
 
   if (cache && cacheDescriptor) {
@@ -390,3 +457,69 @@ export async function buildMaterialPolytopeAtlasWebGpu(device, bundle, {
     cacheKey: cacheDescriptor?.cacheKey ?? null
   });
 }
+
+/**
+ * Opt-in Certified N-D `(T, P, X_i, eps)` Helmholtz Free-Energy Polytope Atlas
+ * builder hook wired directly to `ulg-core/operators/certifiedHelmholtzAtlas.js`
+ * (bit-identical f32 boundary normals + fail-closed `ULG_ERR_ENVELOPE_EXIT`).
+ */
+export function buildCertifiedNdHelmholtzPolytopeAtlas(bundle, {
+  phase = 'solid',
+  temperatureRangeK = null,
+  pressureRangePa = [1e2, 1e9],
+  compositionRange = [0.0, 1.0],
+  shearStrainRange = [-0.02, 0.02],
+  extraFacets = [],
+  eshkolCertificate = null
+} = {}) {
+  const { tMelt: rawTMelt, tBoil: rawTBoil, rho0: rawRho0, k0: rawK0 } = validateMaterialBundleForAtlas(
+    bundle,
+    'buildCertifiedNdHelmholtzPolytopeAtlas'
+  );
+  const tMelt = Math.max(20, rawTMelt);
+  const tBoil = Math.max(tMelt + 20, rawTBoil);
+  const tBounds = temperatureRangeK || (
+    phase === 'solid'
+      ? [Math.max(10, tMelt * 0.15), Math.max(25, tMelt * 0.95)]
+      : [tMelt * 1.02, Math.max(tMelt * 1.15, tBoil * 0.96)]
+  );
+  const loP = Number(pressureRangePa?.[0]);
+  const hiP = Number(pressureRangePa?.[1]);
+  if (!Number.isFinite(loP) || !(loP > 0) || !Number.isFinite(hiP) || !(hiP > loP)) {
+    throw new RangeError(`buildCertifiedNdHelmholtzPolytopeAtlas requires finite 0 < pressureRangePa[0] < pressureRangePa[1] (got ${JSON.stringify(pressureRangePa)})`);
+  }
+  const rho0 = Math.max(10, rawRho0);
+  const molarMassKg = (Number(
+    bundle.nuclear?.atomicMassU ?? bundle.nuclear?.molarMassU ?? bundle.molarMassU ?? 63.546
+  )) * 1e-3;
+  const v0M3PerMol = Math.max(1e-7, molarMassKg / rho0);
+  const k0BasePa = Math.max(1e8, rawK0);
+  const g0Pa = Math.max(1e7, Number(bundle.mechanical?.shearModulusPa ?? k0BasePa * 0.38));
+  const cpJPerKgK = Math.max(100, Number(bundle.thermodynamic?.heatCapacityCpJPerKgK ?? 385));
+  const cv0JPerMolK = Math.max(5.0, cpJPerKgK * molarMassKg);
+
+  return buildCertifiedHelmholtzPolytopeAtlas({
+    materialKey: String(bundle.materialKey || 'mat'),
+    phase,
+    axes: [
+      { name: 'temperatureK', unit: 'K', min: tBounds[0], max: tBounds[1] },
+      { name: 'log10PressurePa', unit: 'log10(Pa)', min: Math.log10(loP), max: Math.log10(hiP) },
+      { name: 'compositionX', unit: 'mol/mol', min: compositionRange[0], max: compositionRange[1] },
+      { name: 'shearStrainEps', unit: '1', min: shearStrainRange[0], max: shearStrainRange[1] }
+    ],
+    extraFacets,
+    v0M3PerMol,
+    t0K: 0.5 * (tBounds[0] + tBounds[1]),
+    k0BasePa,
+    k0DxPa: k0BasePa * 0.15,
+    g0Pa,
+    cv0JPerMolK,
+    eshkolCertificate
+  });
+}
+
+export {
+  ULG_CERTIFIED_HELMHOLTZ_ATLAS_SCHEMA,
+  ULG_ERR_ENVELOPE_EXIT,
+  evaluateCertifiedHelmholtzAtlas
+};

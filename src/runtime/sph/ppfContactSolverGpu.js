@@ -47,8 +47,32 @@ import {
   createSchroederSpatialDirectoryBuilderGpu
 } from './schroederSpatialDirectoryGpu.js';
 import { MIE_GRUNEISEN_WGSL_SNIPPET } from '../material/gruneisenEos.js';
+import {
+  IPC_STATUS_BITS,
+  computeRigidSystemInvariants,
+  createIpcPpfContactOperator
+} from '../../../ulg-core/operators/ipcPpfContactGpu.js';
 
 export const ULG_PPF_CONTACT_SOLVER_SCHEMA = 'peercompute.ulg.ppf-contact-solver-gpu.v1';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'ipc-ppf-contact-zero-cas@2',
+  schema: 'ulg2.ipc-ppf-contact-zero-cas.v2',
+  targetModule: 'ulg-core/operators/ipcPpfContactGpu.js',
+  ipcStatusBits: IPC_STATUS_BITS,
+  capabilities: Object.freeze([
+    'ipc-c2-log-barrier-symbolic-ad',
+    'zero-cas-colored-gauss-seidel',
+    'newton3-linear-angular-conservation',
+    'fail-closed-err-capacity'
+  ])
+});
+
+export function createCanonicalIpcPpfContactSolver(device, options = {}) {
+  return createIpcPpfContactOperator(device, options);
+}
+
+export { IPC_STATUS_BITS, computeRigidSystemInvariants };
 
 export const CONTACT_SOLVER_MODES = Object.freeze({
   HERTZ_MINDLIN: 'hertz-mindlin',
@@ -2956,8 +2980,10 @@ export function createPpfContactSolverWebGpu(device, {
 
   return Object.freeze({
     schema: ULG_PPF_CONTACT_SOLVER_SCHEMA,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     lawAdapter: PPF_CONTACT_SOLVER_LAW_ADAPTER,
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    createCanonicalIpcContactOperator: (ipcOpts = {}) => createIpcPpfContactOperator(device, ipcOpts),
     get bCellCount() { return bCellCount; },
     get maxContacts() { return maxContacts; },
     get iterations() { return curIterations; },

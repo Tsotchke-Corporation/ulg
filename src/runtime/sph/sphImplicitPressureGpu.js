@@ -45,6 +45,27 @@ import {
 import { assertBindGroupMatchesLawDescriptor } from './lawAdapterContract.js';
 import { getCanonicalLawAdapterDescriptor } from './lawDagEpochScheduler.js';
 import { createGpuResourceLeaseScope } from './gpuResourceLease.js';
+import {
+  createScalarPressureMgPcgOperator,
+  splitEmittedWgslModules
+} from '../../../ulg-core/operators/scalarPressureMgPcgGpu.js';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'scalar-pressure-mg-pcg@2',
+  schema: 'ulg2.scalar-pressure-mg-pcg.v2',
+  targetModule: 'ulg-core/operators/scalarPressureMgPcgGpu.js',
+  capabilities: Object.freeze([
+    'geometric-multigrid-vcycle-pcg',
+    '3x-dof-reduction-scalar-pressure',
+    'zero-workgroup-size-1'
+  ])
+});
+
+export function createCanonicalScalarPressureMgPcgSolver(device, options = {}) {
+  return createScalarPressureMgPcgOperator(device, options);
+}
+
+export { splitEmittedWgslModules };
 
 export const SPH_IMPLICIT_PRESSURE_LAW_ADAPTER_DESCRIPTOR =
   getCanonicalLawAdapterDescriptor('implicit-pressure-solve');

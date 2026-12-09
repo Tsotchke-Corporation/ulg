@@ -2854,3 +2854,9 @@ export function releaseOrDestroyQueueOrderedPooledBuffer(
   queueOrderedDestroyedBuffers.add(buffer);
   return false;
 }
+
+export {
+  MONOTONIC_RING_EPOCH_SCHEDULER_SCHEMA,
+  createMonotonicRingEpochScheduler,
+  createRingSlotArenaTracker
+} from '../../ulg-core/operators/ringEpochScheduler.js';

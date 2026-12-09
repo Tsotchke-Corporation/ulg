@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   SPH_GPU_REACTION_ATOM_TERM_ROW_LAYOUT,
   SPH_GPU_REACTION_ATOM_RESIDUAL_ROW_LAYOUT,
@@ -124,7 +125,7 @@ import {
   createGpuReadbackTelemetryAccumulator
 } from './sphGpuReadbackTelemetry.js';
 import { sphExactResidentProductHistoryLayout, createSphExactResidentProductHistoryPackWgsl }
-  from './sphExactResidentProductHistoryWgsl.js';
+  from './sphRetiredExactStubs.js';
 import { createResidentProductEventCountControlWords, registerResidentProductEventCountAuthority,
   resolveResidentProductEventCountAuthority, revokeResidentProductEventCountAuthority }
   from './sphResidentProductHistoryGpu.js';
@@ -4745,3 +4746,7 @@ export async function runSphReactionSummaryWebGpu({
     }
   }
 }
+
+registerSphAuthorityContracts({
+  deriveSphReactionStrictGateStaticBlockerFlags
+});

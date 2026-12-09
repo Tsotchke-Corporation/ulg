@@ -25,13 +25,25 @@
 (define (biot-savart-greens mu0 k2)
   (/ mu0 k2))
 
+;; Maxwell stress magnetic pressure: p_mag = (1 / (2 * mu0)) * |B|^2
+(define (maxwell-magnetic-pressure b2 inv_mu0)
+  (* 0.5 (* inv_mu0 b2)))
+
+;; Harmonic-mean face conductivity for 10^12:1 material contrast jumps
+(define (harmonic-face-sigma sigma_a sigma_b)
+  (/ (* 2.0 (* sigma_a sigma_b)) (+ sigma_a sigma_b)))
+
 ;; Native self-check when executed directly via `eshkol-run`
 (let* ((h_fe (hodge-dual-h 1.5 795774.7154594767 5000.0))
        (b_next (faraday-edge-update 1.0 0.001 0.25))
        (e_next (ampere-face-update 0.0 0.001 1.0 2.0 0.5))
-       (g_k (biot-savart-greens 1.0 39.47841760435743)))
+       (g_k (biot-savart-greens 1.0 39.47841760435743))
+       (p_mag (maxwell-magnetic-pressure 1.0 795774.7154594767))
+       (sig_f (harmonic-face-sigma 5.96e7 5.96e-5)))
   (display "ESHKOL_DEC_MAXWELL_CHECK h_fe=") (display h_fe)
   (display " b_next=") (display b_next)
   (display " e_next=") (display e_next)
   (display " g_k=") (display g_k)
+  (display " p_mag=") (display p_mag)
+  (display " sig_f=") (display sig_f)
   (newline))

@@ -18,11 +18,14 @@ import json
 import math
 import os
 import random
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
 ULG_WORLD_ABI_VERSION = 0x00020000
+ULG_ESHKOL_ABI_V2_CACHE_TAG = "abi2h32s6a16"
+ULG_WORLD_ABI_FINGERPRINT = "ulg-world-v2:abi2h32s6a16"
 
 # Fail-closed status codes matching ulg_world_abi.h
 ULG_OK = 0
@@ -33,6 +36,13 @@ ULG_ERR_CAPACITY = -4
 ULG_ERR_ENVELOPE_EXIT = -5
 ULG_ERR_CONSERVATION_DRIFT = -6
 ULG_ERR_IO = -7
+ULG_ERR_UNAVAILABLE = -8
+
+# Hardware execution backend kinds matching ulg_gpu_backend_kind_t
+ULG_BACKEND_CPU_F64 = 0
+ULG_BACKEND_METAL_GPU = 1
+ULG_BACKEND_CUDA_GPU = 2
+ULG_BACKEND_VULKAN_GPU = 3
 
 
 class UlgError(RuntimeError):
@@ -71,6 +81,10 @@ class UlgIOError(UlgError):
     pass
 
 
+class UlgUnavailableError(UlgError):
+    pass
+
+
 _STATUS_ERROR_MAP: dict[int, type[UlgError]] = {
     ULG_ERR_INVALID_ARG: UlgInvalidArgError,
     ULG_ERR_ABI_MISMATCH: UlgAbiMismatchError,
@@ -79,6 +93,7 @@ _STATUS_ERROR_MAP: dict[int, type[UlgError]] = {
     ULG_ERR_ENVELOPE_EXIT: UlgEnvelopeExitError,
     ULG_ERR_CONSERVATION_DRIFT: UlgConservationDriftError,
     ULG_ERR_IO: UlgIOError,
+    ULG_ERR_UNAVAILABLE: UlgUnavailableError,
 }
 
 
@@ -197,6 +212,22 @@ class UlgWorldStats(ctypes.Structure):
     ]
 
 
+class UlgGpuTelemetry(ctypes.Structure):
+    _fields_ = [
+        ("backend_kind", ctypes.c_uint32),
+        ("zero_copy_unified_memory", ctypes.c_uint32),
+        ("active_particles", ctypes.c_uint32),
+        ("substeps_executed", ctypes.c_uint32),
+        ("gpu_time_ns", ctypes.c_uint64),
+        ("host_time_ns", ctypes.c_uint64),
+        ("flops_executed", ctypes.c_uint64),
+        ("bytes_moved", ctypes.c_uint64),
+        ("achieved_gflops", ctypes.c_double),
+        ("achieved_gbps", ctypes.c_double),
+        ("device_name", ctypes.c_char * 128),
+    ]
+
+
 # ---- Standard DLPack v0.8/v1.0 C Structs ----
 
 
@@ -242,6 +273,7 @@ DLManagedTensor._fields_ = [
 # ---- Library Loader & PyCapsule Plumbing ----
 
 _LIB_SINGLETON: ctypes.CDLL | None = None
+_LIB_CACHE: dict[str, ctypes.CDLL] = {}
 _CAPSULE_NAME_DLTENSOR = b"dltensor"
 _UINT32_MAX = (1 << 32) - 1
 
@@ -281,7 +313,18 @@ def _default_lib_path() -> Path:
     env_override = os.environ.get("ULG_CORE_LIB")
     if env_override:
         return Path(env_override)
-    return Path(__file__).resolve().parent.parent / "libulg_core.dylib"
+    base_dir = Path(__file__).resolve().parent.parent
+    if sys.platform == "darwin":
+        candidates = ("libulg_core.dylib", "libulg_core.so", "ulg_core.dll", "libulg_core.dll")
+    elif sys.platform.startswith("win"):
+        candidates = ("ulg_core.dll", "libulg_core.dll", "libulg_core.so", "libulg_core.dylib")
+    else:
+        candidates = ("libulg_core.so", "libulg_core.dylib", "ulg_core.dll", "libulg_core.dll")
+    for name in candidates:
+        cand = base_dir / name
+        if cand.exists():
+            return cand
+    return base_dir / candidates[0]
 
 
 def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
@@ -293,10 +336,23 @@ def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
     if not resolved.exists():
         raise FileNotFoundError(f"libulg_core shared library not found: {resolved}")
 
-    lib = ctypes.CDLL(str(resolved))
+    cache_key = os.path.realpath(str(resolved))
+    cached = _LIB_CACHE.get(cache_key)
+    if cached is not None:
+        if lib_path is None:
+            _LIB_SINGLETON = cached
+        return cached
+
+    lib = ctypes.CDLL(cache_key)
 
     lib.ulg_world_abi_version.argtypes = []
     lib.ulg_world_abi_version.restype = ctypes.c_uint32
+
+    lib.ulg_world_abi_fingerprint.argtypes = []
+    lib.ulg_world_abi_fingerprint.restype = ctypes.c_char_p
+
+    lib.ulg_world_abi_fingerprint_compatible.argtypes = [ctypes.c_char_p]
+    lib.ulg_world_abi_fingerprint_compatible.restype = ctypes.c_int
 
     lib.ulg_status_string.argtypes = [ctypes.c_int32]
     lib.ulg_status_string.restype = ctypes.c_char_p
@@ -327,6 +383,33 @@ def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
 
     lib.ulg_world_step.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_uint32]
     lib.ulg_world_step.restype = ctypes.c_int32
+
+    lib.ulg_gpu_backend_name.argtypes = [ctypes.c_int32]
+    lib.ulg_gpu_backend_name.restype = ctypes.c_char_p
+
+    lib.ulg_gpu_backend_available.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    lib.ulg_gpu_backend_available.restype = ctypes.c_int
+
+    lib.ulg_world_step_gpu.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_double,
+        ctypes.POINTER(UlgGpuTelemetry),
+    ]
+    lib.ulg_world_step_gpu.restype = ctypes.c_int32
+
+    lib.ulg_world_step_gpu_backend.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+        ctypes.c_double,
+        ctypes.POINTER(UlgGpuTelemetry),
+    ]
+    lib.ulg_world_step_gpu_backend.restype = ctypes.c_int32
 
     lib.ulg_world_fork.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     lib.ulg_world_fork.restype = ctypes.c_int32
@@ -363,6 +446,15 @@ def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.ulg_world_checkpoint_load.restype = ctypes.c_int32
+
+    lib.ulg_world_checkpoint_save_proto.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.ulg_world_checkpoint_save_proto.restype = ctypes.c_int32
+
+    lib.ulg_world_checkpoint_load_proto.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.ulg_world_checkpoint_load_proto.restype = ctypes.c_int32
 
     lib.ulg_world_receipt_json.argtypes = [
         ctypes.c_void_p,
@@ -422,6 +514,7 @@ def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
             f"ABI version mismatch: expected 0x{ULG_WORLD_ABI_VERSION:08x}, got 0x{abi:08x}",
         )
 
+    _LIB_CACHE[cache_key] = lib
     if lib_path is None:
         _LIB_SINGLETON = lib
     return lib
@@ -438,15 +531,21 @@ def _check_status(lib: ctypes.CDLL, rc: int, op: str) -> None:
 
 # Module-level capsule destructor (never GC'd while interpreter is alive)
 @_PYCAPSULE_DESTRUCTOR_CFUNC
-def _dlpack_capsule_destructor(capsule_ptr: int) -> None:
+def _dlpack_capsule_destructor(
+    capsule_ptr: int,
+    _pyapi: Any = _PYAPI,
+    _ctypes: Any = ctypes,
+    _dl_t: Any = DLManagedTensor,
+    _cap_name: bytes = _CAPSULE_NAME_DLTENSOR,
+) -> None:
     if not capsule_ptr:
         return
     # Only free if consumer did NOT rename the capsule from "dltensor" to "used_dltensor".
     # Invoke the C DLManagedTensor.deleter directly so custom lib_path never leaks.
-    if _PYAPI.PyCapsule_IsValid(capsule_ptr, _CAPSULE_NAME_DLTENSOR):
-        ptr = _PYAPI.PyCapsule_GetPointer(capsule_ptr, _CAPSULE_NAME_DLTENSOR)
+    if _pyapi.PyCapsule_IsValid(capsule_ptr, _cap_name):
+        ptr = _pyapi.PyCapsule_GetPointer(capsule_ptr, _cap_name)
         if ptr:
-            mt_ptr = ctypes.cast(ptr, ctypes.POINTER(DLManagedTensor))
+            mt_ptr = _ctypes.cast(ptr, _ctypes.POINTER(_dl_t))
             deleter = mt_ptr.contents.deleter
             if deleter:
                 deleter(mt_ptr)
@@ -598,6 +697,15 @@ class UlgWorld:
     ) -> None:
         self._lib = _lib if _lib is not None else load_libulg_core(lib_path)
         self._handle: ctypes.c_void_p | None = None
+        self._grid_n: int = int(grid_n)
+        self._domain_size: float = float(domain_size)
+        self._gravity: tuple[float, float, float] = (
+            float(gravity[0]),
+            float(gravity[1]),
+            float(gravity[2]),
+        )
+        self._temp_ref_k: float = float(temp_ref_k)
+        self._enable_moonlab_materials: bool = bool(enable_moonlab_materials)
 
         if _handle is not None:
             self._handle = _handle
@@ -625,6 +733,11 @@ class UlgWorld:
             cfg.surrogate_weight_scale = float(surrogate_weight_scale)
         else:
             cfg = config
+            self._grid_n = int(cfg.grid_nx)
+            self._domain_size = float(cfg.domain_size)
+            self._gravity = (float(cfg.gravity[0]), float(cfg.gravity[1]), float(cfg.gravity[2]))
+            self._temp_ref_k = float(cfg.temp_ref_k)
+            self._enable_moonlab_materials = bool(cfg.enable_moonlab_materials)
 
         out_ptr = ctypes.c_void_p()
         rc = self._lib.ulg_world_create(ctypes.byref(cfg), ctypes.byref(out_ptr))
@@ -741,12 +854,70 @@ class UlgWorld:
         rc = self._lib.ulg_world_step(self._handle, float(dt), substeps_u32)
         _check_status(self._lib, rc, "ulg_world_step")
 
+    @staticmethod
+    def _telemetry_to_dict(telem: UlgGpuTelemetry, lib: ctypes.CDLL) -> dict[str, Any]:
+        bname = lib.ulg_gpu_backend_name(int(telem.backend_kind))
+        return {
+            "backend_kind": int(telem.backend_kind),
+            "backend_name": bname.decode("utf-8", errors="replace") if bname else "unknown",
+            "device_name": telem.device_name.decode("utf-8", errors="replace"),
+            "zero_copy_unified_memory": bool(telem.zero_copy_unified_memory),
+            "active_particles": int(telem.active_particles),
+            "substeps_executed": int(telem.substeps_executed),
+            "gpu_time_ns": int(telem.gpu_time_ns),
+            "host_time_ns": int(telem.host_time_ns),
+            "flops_executed": int(telem.flops_executed),
+            "bytes_moved": int(telem.bytes_moved),
+            "achieved_gflops": float(telem.achieved_gflops),
+            "achieved_gbps": float(telem.achieved_gbps),
+        }
+
+    @classmethod
+    def gpu_backend_available(
+        cls, backend: int, *, lib_path: str | Path | None = None
+    ) -> tuple[bool, str]:
+        lib = load_libulg_core(lib_path)
+        buf = ctypes.create_string_buffer(128)
+        ok = bool(lib.ulg_gpu_backend_available(int(backend), buf, 128))
+        return ok, buf.value.decode("utf-8", errors="replace")
+
+    def step_gpu(self, dt: float, substeps: int = 1) -> dict[str, Any]:
+        self._ensure_open()
+        substeps_u32 = _to_uint32(substeps, "substeps")
+        telem = UlgGpuTelemetry()
+        rc = self._lib.ulg_world_step_gpu(
+            self._handle, substeps_u32, float(dt), ctypes.byref(telem)
+        )
+        _check_status(self._lib, rc, "ulg_world_step_gpu")
+        return self._telemetry_to_dict(telem, self._lib)
+
+    def step_gpu_backend(
+        self, backend: int, dt: float, substeps: int = 1
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        substeps_u32 = _to_uint32(substeps, "substeps")
+        telem = UlgGpuTelemetry()
+        rc = self._lib.ulg_world_step_gpu_backend(
+            self._handle, int(backend), substeps_u32, float(dt), ctypes.byref(telem)
+        )
+        _check_status(self._lib, rc, "ulg_world_step_gpu_backend")
+        return self._telemetry_to_dict(telem, self._lib)
+
     def fork(self) -> UlgWorld:
         self._ensure_open()
         out_ptr = ctypes.c_void_p()
         rc = self._lib.ulg_world_fork(self._handle, ctypes.byref(out_ptr))
         _check_status(self._lib, rc, "ulg_world_fork")
-        return UlgWorld(_handle=out_ptr, _lib=self._lib)
+        child = UlgWorld(
+            _handle=out_ptr,
+            _lib=self._lib,
+            grid_n=self._grid_n,
+            domain_size=self._domain_size,
+            gravity=self._gravity,
+            temp_ref_k=self._temp_ref_k,
+            enable_moonlab_materials=self._enable_moonlab_materials,
+        )
+        return child
 
     def is_cow_shared(self) -> bool:
         self._ensure_open()
@@ -757,6 +928,11 @@ class UlgWorld:
         snapshot._ensure_open()
         rc = self._lib.ulg_world_restore(self._handle, snapshot._handle)
         _check_status(self._lib, rc, "ulg_world_restore")
+        self._grid_n = snapshot._grid_n
+        self._domain_size = snapshot._domain_size
+        self._gravity = snapshot._gravity
+        self._temp_ref_k = snapshot._temp_ref_k
+        self._enable_moonlab_materials = snapshot._enable_moonlab_materials
 
     def query_field(self, xyz: Sequence[float]) -> dict[str, float]:
         self._ensure_open()
@@ -799,7 +975,14 @@ class UlgWorld:
             )
         c_pos = (ctypes.c_double * (3 * n))(*[float(v) for v in dL_dpos])
         c_vel = (ctypes.c_double * (3 * n))(*[float(v) for v in dL_dvel])
+        c_pos_all = (ctypes.c_double * (3 * n))() if n > 0 else None
+        c_vel_all = (ctypes.c_double * (3 * n))() if n > 0 else None
+        c_j_all = (ctypes.c_double * n)() if n > 0 else None
         grad = UlgAdjointGrad()
+        if n > 0:
+            grad.dL_dpos_all = c_pos_all
+            grad.dL_dvel_all = c_vel_all
+            grad.dL_dJ_all = c_j_all
         rc = self._lib.ulg_world_adjoint_step(
             self._handle, c_pos, c_vel, float(dt), ctypes.byref(grad)
         )
@@ -811,6 +994,9 @@ class UlgWorld:
             "dL_dpos_0": [float(grad.dL_dpos_0[i]) for i in range(3)],
             "dL_dJ_0": float(grad.dL_dJ_0),
             "dP_dJ_0": float(grad.dP_dJ_0),
+            "dL_dpos_all": [float(c_pos_all[i]) for i in range(3 * n)] if c_pos_all is not None else [],
+            "dL_dvel_all": [float(c_vel_all[i]) for i in range(3 * n)] if c_vel_all is not None else [],
+            "dL_dJ_all": [float(c_j_all[i]) for i in range(n)] if c_j_all is not None else [],
         }
 
     def checkpoint_save(self, path: str | Path) -> None:
@@ -825,6 +1011,30 @@ class UlgWorld:
         rc = lib.ulg_world_checkpoint_load(str(path).encode("utf-8"), ctypes.byref(out_ptr))
         _check_status(lib, rc, "ulg_world_checkpoint_load")
         return cls(_handle=out_ptr, _lib=lib)
+
+    def checkpoint_save_proto(self, path: str | Path) -> None:
+        self._ensure_open()
+        rc = self._lib.ulg_world_checkpoint_save_proto(self._handle, str(path).encode("utf-8"))
+        _check_status(self._lib, rc, "ulg_world_checkpoint_save_proto")
+
+    @classmethod
+    def checkpoint_load_proto(cls, path: str | Path, *, lib_path: str | Path | None = None) -> UlgWorld:
+        lib = load_libulg_core(lib_path)
+        out_ptr = ctypes.c_void_p()
+        rc = lib.ulg_world_checkpoint_load_proto(str(path).encode("utf-8"), ctypes.byref(out_ptr))
+        _check_status(lib, rc, "ulg_world_checkpoint_load_proto")
+        return cls(_handle=out_ptr, _lib=lib)
+
+    @classmethod
+    def abi_fingerprint(cls, *, lib_path: str | Path | None = None) -> str:
+        lib = load_libulg_core(lib_path)
+        raw = lib.ulg_world_abi_fingerprint()
+        return raw.decode("utf-8") if raw else ""
+
+    @classmethod
+    def abi_fingerprint_compatible(cls, tag: str, *, lib_path: str | Path | None = None) -> bool:
+        lib = load_libulg_core(lib_path)
+        return bool(lib.ulg_world_abi_fingerprint_compatible(tag.encode("utf-8")))
 
     def receipt_json(self) -> str:
         self._ensure_open()

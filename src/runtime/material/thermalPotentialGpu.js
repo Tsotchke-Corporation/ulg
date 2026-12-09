@@ -1,5 +1,5 @@
 import { responseFunctionGpuWgsl } from './responseFunctionGpu.js';
-import { thermalResponseGraphUploadMatchesDevice } from '../sph/sphThermalGpuKernel.js';
+import { thermalResponseGraphUploadMatchesDevice } from '../sph/sphThermalGraphUploadShared.js';
 import { THERMAL_POTENTIAL_WORKER_CANDIDATE, THERMAL_POTENTIAL_WORKER_ACK,
   isThermalPotentialWorkerCandidate, thermalPotentialWorkerCandidateEquals } from './thermalPotentialWorkerProtocol.js';
 

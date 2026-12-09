@@ -507,6 +507,8 @@ test('Workshop template library, adversarial JSON/localStorage hardening & fail-
     validityBox: [300, 900],
     outputUnit: 'W',
     geometryFingerprint: 'fp-machine-a',
+    certifiedWithinTolerance: true,
+    maxRelError: 0,
     coefficients: [100, 25, 0] // f(u) = 100 + 25*u -> f(300)=75, f(600)=100, f(900)=125
   };
   const zeroDomainClosure = { ...syntheticClosure, validityBox: [0, 12] };

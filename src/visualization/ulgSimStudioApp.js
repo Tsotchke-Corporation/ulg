@@ -54,6 +54,7 @@ import {
   probeUlgCapabilities,
   runUlgCapabilityBenchmark
 } from '../runtime/ulgPeerComputeCapabilities.js';
+import { createStudioEngineToggle } from '../../ulg-view/browserWebGpuView.js';
 
 export {
   buildBlankCustomConfig,
@@ -128,12 +129,19 @@ function openPeriodicTableDialog({ root, currentValue, title, onSelect }) {
   head.className = 'ulg-section-head';
   head.style.marginBottom = '0';
   const heading = document.createElement('div');
-  heading.innerHTML = `<div class="ulg-modal-title">Periodic Table · ${title}</div><div class="ulg-section-help" style="margin:2px 0 0;">Every element resolves from first-principles atomic &amp; electronic closures.</div>`;
+  const modalTitleEl = document.createElement('div');
+  modalTitleEl.className = 'ulg-modal-title';
+  modalTitleEl.textContent = `Periodic Table · ${String(title ?? '')}`;
+  const modalHelpEl = document.createElement('div');
+  modalHelpEl.className = 'ulg-section-help';
+  modalHelpEl.style.margin = '2px 0 0';
+  modalHelpEl.textContent = 'Every element resolves from first-principles atomic & electronic closures.';
+  heading.append(modalTitleEl, modalHelpEl);
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ulg-modal-close';
   closeBtn.setAttribute('aria-label', 'Close periodic table');
-  closeBtn.innerHTML = '✕';
+  closeBtn.textContent = '✕';
   head.append(heading, closeBtn);
 
   const search = document.createElement('input');
@@ -148,7 +156,7 @@ function openPeriodicTableDialog({ root, currentValue, title, onSelect }) {
   scroll.appendChild(grid);
 
   const close = () => {
-    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('keydown', onKey, true);
     backdrop.remove();
   };
   const onKey = (event) => {
@@ -220,6 +228,14 @@ export function mountUlgSimStudioApp({
   );
   const exoBridge = initUlgExoWebTuiBridge({ labId: 'studio', title: 'ULG Continuum Studio' });
   const lawIrWorkbench = createLawIrWorkbenchController({ useWorkerBroadcast: true });
+  const studioEngineToggle = createStudioEngineToggle({
+    search: typeof window !== 'undefined' ? window.location.search : '',
+    supportsWebGpu: Boolean(typeof navigator !== 'undefined' && navigator?.gpu),
+    requireWebGpu: true
+  });
+  if (typeof globalThis === 'object' && globalThis) {
+    globalThis.__ulgStudioEngineToggle = studioEngineToggle;
+  }
 
   const initialUrlParsed = typeof window !== 'undefined'
     ? parseStagedConfigFromUrlSearchParams(window.location.search)
@@ -535,6 +551,7 @@ export function mountUlgSimStudioApp({
       const keep = new URLSearchParams();
       if (isEmbeddedExo) keep.set('embedded', 'exowebtui');
       if (isDirectStudioEntry) keep.set('studio', '1');
+      if (studioEngineToggle.isEshkolSse1Active()) keep.set('engine', 'eshkol-sse1');
       const keepQs = keep.toString();
       const targetUrl = `${window.location.pathname}${keepQs ? `?${keepQs}` : ''}`;
       if (window.location.pathname + window.location.search !== targetUrl) {
@@ -553,6 +570,7 @@ export function mountUlgSimStudioApp({
       });
       if (isEmbeddedExo) params.set('embedded', 'exowebtui');
       if (isDirectStudioEntry) params.set('studio', '1');
+      if (studioEngineToggle.isEshkolSse1Active()) params.set('engine', 'eshkol-sse1');
       const qs = params.toString();
       const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
       if (window.location.pathname + window.location.search !== nextUrl) {
@@ -1022,13 +1040,19 @@ export function mountUlgSimStudioApp({
       const count = body.particlesPerEdge.reduce((p, n) => p * n, 1);
       const cardHead = document.createElement('div');
       cardHead.className = 'ulg-body-card-head';
-      cardHead.innerHTML = `
-        <div class="ulg-body-meta">
-          <span class="ulg-body-name">${body.id}</span>
-          <span class="ulg-chip">${count.toLocaleString()} particles</span>
-          <span class="ulg-chip">${fmtMeters(body.sizeM[0])} × ${fmtMeters(body.sizeM[1])} × ${fmtMeters(body.sizeM[2])} m</span>
-        </div>
-      `;
+      const bodyMeta = document.createElement('div');
+      bodyMeta.className = 'ulg-body-meta';
+      const bodyNameEl = document.createElement('span');
+      bodyNameEl.className = 'ulg-body-name';
+      bodyNameEl.textContent = String(body.id ?? '');
+      const bodyCountChip = document.createElement('span');
+      bodyCountChip.className = 'ulg-chip';
+      bodyCountChip.textContent = `${count.toLocaleString()} particles`;
+      const bodySizeChip = document.createElement('span');
+      bodySizeChip.className = 'ulg-chip';
+      bodySizeChip.textContent = `${fmtMeters(body.sizeM[0])} × ${fmtMeters(body.sizeM[1])} × ${fmtMeters(body.sizeM[2])} m`;
+      bodyMeta.append(bodyNameEl, bodyCountChip, bodySizeChip);
+      cardHead.appendChild(bodyMeta);
 
       const actions = document.createElement('div');
       actions.className = 'ulg-body-actions';
@@ -2132,6 +2156,10 @@ export function mountUlgSimStudioApp({
     } else if (launchParams.adaptiveSync == null) {
       launchParams.adaptiveSync = '1';
     }
+    if (studioEngineToggle.isEshkolSse1Active()) {
+      launchParams.engine = 'eshkol-sse1';
+      launchParams.eshkolSse1Engine = '1';
+    }
     const presetEntry = sphPhaseScenarioPresetById(snapshot.presetId);
     const customTemplateEntry = STUDIO_CUSTOM_TEMPLATES.find((t) => t.id === snapshot.customTemplateId) || null;
     const label = presetEntry ? presetEntry.label : (customTemplateEntry ? customTemplateEntry.label : 'Custom');
@@ -2195,7 +2223,7 @@ export function mountUlgSimStudioApp({
   modalBackdrop.addEventListener('click', (event) => {
     if (event.target === modalBackdrop) setModalOpen(false);
   });
-  window.addEventListener('keydown', (event) => {
+  const onWindowKeydown = (event) => {
     if (event.key === 'Escape' && modalOpen && !root.querySelector('.ulg-pt-backdrop')) {
       setModalOpen(false);
     } else if (
@@ -2212,7 +2240,8 @@ export function mountUlgSimStudioApp({
         updateChromeAndStatus();
       }
     }
-  });
+  };
+  window.addEventListener('keydown', onWindowKeydown);
 
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
@@ -2322,12 +2351,29 @@ export function mountUlgSimStudioApp({
     },
     getStagedConfig: () => structuredClone(stagedConfig),
     setStagedConfig(updater) {
-      const next = typeof updater === 'function' ? updater(structuredClone(stagedConfig)) : updater;
+      const prev = stagedConfig;
+      const next = typeof updater === 'function' ? updater(structuredClone(prev)) : updater;
+      if (!next || typeof next !== 'object') {
+        return { valid: false, errors: ['Staged config must be a valid object'], bodyErrors: new Map() };
+      }
+      let validation;
+      try {
+        validation = validateStagedSimulationConfig(next);
+      } catch (err) {
+        return {
+          valid: false,
+          errors: [err instanceof Error ? err.message : String(err)],
+          bodyErrors: new Map()
+        };
+      }
+      if (!validation?.valid) {
+        return validation;
+      }
       stagedConfig = next;
       syncUrlFromStagedConfig();
       renderAllTabs();
       updateChromeAndStatus();
-      return validateStagedSimulationConfig(stagedConfig);
+      return validation;
     },
     launch: (opts) => launchFromStaged(opts),
     unload: unloadActiveSimulation,
@@ -2342,6 +2388,7 @@ export function mountUlgSimStudioApp({
       return p;
     }),
     dispose() {
+      window.removeEventListener('keydown', onWindowKeydown);
       window.clearInterval(diagnosticsPollTimer);
       unloadActiveSimulation();
       root.remove();

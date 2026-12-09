@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   acquireSphAerosolParcelRead,
   forkSphAerosolParcelRead,
@@ -5,12 +6,12 @@ import {
   validateSphAerosolParcelRead,
   sphAerosolParcelFamilyMatchesDevice,
   validateSphAerosolCondensateTransition
-} from './sphAerosolParcelGpu.js';
+} from './sphSharedContracts.js';
 import {
   validateSchroederSpatialEpochTransactionSourceFamily
 } from './schroederSpatialEpochTransaction.js';
-import { validateMlsMpmPostMechanicsContinuationClaim } from './sphMlsMpmPostMechanicsClosure.js';
-import { acquireSchroederSpatialSuccessorAerosolRead } from './schroederSpatialSuccessorSourceFamily.js';
+import { validateMlsMpmPostMechanicsContinuationClaim } from './sphSharedContracts.js';
+import { acquireSchroederSpatialSuccessorAerosolRead } from './sphSharedContracts.js';
 
 const GENERATIONS = new WeakMap();
 const READS = new WeakMap();
@@ -291,3 +292,11 @@ export function releaseSphAerosolSpatialGenerationRead(read) {
   releaseSphAerosolParcelRead(record.parcelRead);
   return true;
 }
+
+registerSphAuthorityContracts({
+  captureSphAerosolSpatialGeneration,
+  assertSphAerosolSpatialContinuation,
+  releaseSphAerosolSpatialTransaction,
+  sphAerosolSourceFamily,
+  sphAerosolCondensateTransitionForUploads
+});

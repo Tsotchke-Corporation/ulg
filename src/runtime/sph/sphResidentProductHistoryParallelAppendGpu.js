@@ -9,7 +9,7 @@ import {
 } from './sphResidentProductHistoryGpu.js';
 import {
   createSphExactResidentProductHistorySourceRowChecksWgsl
-} from './sphExactResidentProductHistoryWgsl.js';
+} from './sphRetiredExactStubs.js';
 
 export const RESIDENT_PRODUCT_HISTORY_PARALLEL_BLOCK_ROWS = 256;
 export const RESIDENT_PRODUCT_HISTORY_PARALLEL_MIN_BLOCKS = 3;

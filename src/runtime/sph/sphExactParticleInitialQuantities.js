@@ -1,5 +1,5 @@
 import { encodeSphExactMass, decodeSphExactMass } from '../../../ulg-gpu-abi/src/sphExactMassInventory.js';
-import { sphExactPlacementQuantityLayout } from './sphExactPlacementQuantityWgsl.js';
+import { sphExactPlacementQuantityLayout } from './sphRetiredExactStubs.js';
 
 // Cold numeric codec only. Its caller binds the original SPH and MLS uploads;
 // these bytes do not confer a continuing inventory or publication capability.

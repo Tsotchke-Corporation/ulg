@@ -121,6 +121,7 @@ import {
   computeBufferBinding,
   createCachedExplicitBindGroup,
   createCachedExplicitComputePipeline,
+  createRingSlotArenaTracker,
   deferSubmittedWorkCleanup
 } from '../webgpuComputeLayout.js';
 import {
@@ -1567,6 +1568,9 @@ function createRuntimeEntry(
     ownedBuffers: new Set(Object.values(buffers)),
     destroyers: Object.values(buffers).map(destroyOnce),
     inUseGenerationId: null,
+    ringSlotIndex: arenaIndex % 4,
+    ringEpoch: 0,
+    ringTracker: null,
     releaseScheduled: false
   };
 }
@@ -1670,11 +1674,26 @@ function acquireRuntimeEntry(device, execution, particleCount) {
   const capacity = positiveCapacity(particleCount);
   let runtime = thermalRuntimeByDevice.get(device);
   if (!runtime) {
-    runtime = { entries: new Map(), allocationCount: 0 };
+    runtime = {
+      entries: new Map(),
+      allocationCount: 0,
+      ringTracker: createRingSlotArenaTracker({ kSlots: 4 })
+    };
     thermalRuntimeByDevice.set(device, runtime);
   }
   let entry = runtime.entries.get(entryKey) || null;
   let cacheHit = Boolean(entry && entry.capacity >= capacity);
+  if (
+    entry?.inUseGenerationId != null
+    && entry.ringTracker
+    && entry.ringEpoch > 0
+    && entry.ringTracker.isSlotReady(entry.ringSlotIndex)
+  ) {
+    // Non-blocking monotonic ring-slot reclamation: slotEpoch[slot] <= completedEpoch
+    entry.inUseGenerationId = null;
+    entry.ringEpoch = 0;
+    entry.releaseScheduled = false;
+  }
   if (entry?.inUseGenerationId != null) {
     throw new Error(
       `Thermal proposal arena ${arenaIndex} is still leased by generation ${entry.inUseGenerationId}`
@@ -1687,6 +1706,10 @@ function acquireRuntimeEntry(device, execution, particleCount) {
     runtime.allocationCount += Object.keys(entry.buffers).length;
     cacheHit = false;
   }
+  const assigned = runtime.ringTracker.assignSlot(entry.ringSlotIndex);
+  entry.ringTracker = runtime.ringTracker;
+  entry.ringSlotIndex = assigned.slot;
+  entry.ringEpoch = assigned.epochId;
   entry.inUseGenerationId = execution.generationId;
   entry.releaseScheduled = false;
   return { runtime, entry, cacheHit };
@@ -1755,9 +1778,22 @@ function acquireClassicThermalRuntimeEntry(device, particleCount) {
     runtime = {
       entries: [],
       allocationCount: 0,
-      nextGenerationId: 1
+      nextGenerationId: 1,
+      ringTracker: createRingSlotArenaTracker({ kSlots: 4 })
     };
     classicThermalRuntimeByDevice.set(device, runtime);
+  }
+  for (const candidate of runtime.entries) {
+    if (
+      candidate.inUseGenerationId != null
+      && candidate.ringTracker
+      && candidate.ringEpoch > 0
+      && candidate.ringTracker.isSlotReady(candidate.ringSlotIndex)
+    ) {
+      candidate.inUseGenerationId = null;
+      candidate.ringEpoch = 0;
+      candidate.releaseScheduled = false;
+    }
   }
   let entry = runtime.entries.find((candidate) => (
     candidate.inUseGenerationId == null && candidate.capacity >= capacity
@@ -1781,6 +1817,10 @@ function acquireClassicThermalRuntimeEntry(device, particleCount) {
   runtime.nextGenerationId = generationId === 0xffff_ffff
     ? 1
     : generationId + 1;
+  const assigned = runtime.ringTracker.assignSlot(entry.ringSlotIndex);
+  entry.ringTracker = runtime.ringTracker;
+  entry.ringSlotIndex = assigned.slot;
+  entry.ringEpoch = assigned.epochId;
   entry.inUseGenerationId = generationId;
   entry.releaseScheduled = false;
   return {
@@ -4255,11 +4295,15 @@ fn finalize_conductivity(
   thermal_prepass_finalize_conductivity_row(row_offset, response_index);
 }
 
-@compute @workgroup_size(1)
+var<workgroup> thermal_finalize_checks: array<u32, 64>;
+
+@compute @workgroup_size(64)
 fn finalize_active_dispatch(
-  @builtin(global_invocation_id) global_id: vec3<u32>
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+  @builtin(workgroup_id) workgroup_id: vec3<u32>
 ) {
-  if (global_id.x != 0u) { return; }
+  if (workgroup_id.x != 0u) { return; }
+  let lane = local_id.x;
   let projection_mode = thermal_params.active_member_projection_enabled;
   if (
     projection_mode == THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_ACTIVE_SOURCE
@@ -4270,18 +4314,21 @@ fn finalize_active_dispatch(
       preflight_spatial_aggregate_view[18u],
       admitted
     );
-    atomicStore(
-      &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
-      select(
-        THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
-        THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
-        admitted
-      )
-    );
-    atomicStore(
-      &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
-      dispatch_source_count
-    );
+    if (lane == 0u) {
+      atomicStore(
+        &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
+        select(
+          THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
+          THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
+          admitted
+        )
+      );
+    } else if (lane == 1u) {
+      atomicStore(
+        &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
+        dispatch_source_count
+      );
+    }
     return;
   }
   if (projection_mode != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_LOCAL) {
@@ -4293,73 +4340,128 @@ fn finalize_active_dispatch(
   let materialized_active_count = atomicLoad(
     &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_SOURCE_RANK_COUNT_WORD]
   );
-  let admitted = atomicLoad(&thermal_derived[1u]) == 0u
-    && current_active_count == materialized_active_count
-    && current_active_count <= thermal_params.particle_count;
+  var check = 1u;
+  if (lane == 0u) {
+    check = select(0u, 1u, atomicLoad(&thermal_derived[1u]) == 0u);
+  } else if (lane == 1u) {
+    check = select(0u, 1u, current_active_count == materialized_active_count);
+  } else if (lane == 2u) {
+    check = select(0u, 1u, current_active_count <= thermal_params.particle_count);
+  }
+  thermal_finalize_checks[lane] = check;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    if (lane < stride) {
+      thermal_finalize_checks[lane] =
+        thermal_finalize_checks[lane] & thermal_finalize_checks[lane + stride];
+    }
+    workgroupBarrier();
+  }
+  let admitted = thermal_finalize_checks[0u] != 0u;
   let dispatch_source_count = select(0u, current_active_count, admitted);
-  atomicStore(
-    &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
-    select(
-      THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
-      THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
-      admitted
-    )
-  );
-  atomicStore(
-    &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
-    dispatch_source_count
-  );
   let dispatch_workgroups = max(
     1u,
     dispatch_source_count / 64u
       + select(0u, 1u, dispatch_source_count % 64u != 0u)
   );
-  atomicStore(&thermal_active_dispatch[0u], dispatch_workgroups);
-  atomicStore(&thermal_active_dispatch[1u], 1u);
-  atomicStore(&thermal_active_dispatch[2u], 1u);
+  if (lane == 0u) {
+    atomicStore(
+      &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
+      select(
+        THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
+        THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
+        admitted
+      )
+    );
+  } else if (lane == 1u) {
+    atomicStore(
+      &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
+      dispatch_source_count
+    );
+  } else if (lane == 2u) {
+    atomicStore(&thermal_active_dispatch[0u], dispatch_workgroups);
+  } else if (lane == 3u) {
+    atomicStore(&thermal_active_dispatch[1u], 1u);
+  } else if (lane == 4u) {
+    atomicStore(&thermal_active_dispatch[2u], 1u);
+  }
 }
 
-@compute @workgroup_size(1)
+@compute @workgroup_size(64)
 fn finalize_active_topology(
-  @builtin(global_invocation_id) global_id: vec3<u32>
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+  @builtin(workgroup_id) workgroup_id: vec3<u32>
 ) {
   if (
-    global_id.x != 0u
+    workgroup_id.x != 0u
     || thermal_params.active_member_projection_enabled
       != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_ACTIVE_SOURCE
   ) { return; }
+  let lane = local_id.x;
   let header_admitted = thermal_prepass_active_source_view_admitted();
   let expected_active_count = select(
     0u,
     preflight_spatial_aggregate_view[18u],
     header_admitted
   );
-  let topology_admitted = header_admitted
-    && atomicLoad(
-      &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD]
-    ) == THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED
-    && atomicLoad(&thermal_derived[1u]) == 0u
-    && atomicLoad(
-      &thermal_derived[THERMAL_PREFLIGHT_PHYSICAL_TOPOLOGY_MISMATCH_WORD]
-    ) == 0u
-    && atomicLoad(
-      &thermal_derived[THERMAL_PREFLIGHT_CURRENT_ACTIVE_SOURCE_COUNT_WORD]
-    ) == expected_active_count
-    && atomicLoad(
-      &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_SOURCE_RANK_COUNT_WORD]
-    ) == expected_active_count;
-  atomicStore(
-    &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
-    select(
-      THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
-      THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
-      topology_admitted
-    )
-  );
-  atomicStore(
-    &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
-    expected_active_count
-  );
+  var check = 1u;
+  if (lane == 0u) {
+    check = select(0u, 1u, header_admitted);
+  } else if (lane == 1u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD])
+        == THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED
+    );
+  } else if (lane == 2u) {
+    check = select(0u, 1u, atomicLoad(&thermal_derived[1u]) == 0u);
+  } else if (lane == 3u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_PREFLIGHT_PHYSICAL_TOPOLOGY_MISMATCH_WORD]) == 0u
+    );
+  } else if (lane == 4u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_PREFLIGHT_CURRENT_ACTIVE_SOURCE_COUNT_WORD])
+        == expected_active_count
+    );
+  } else if (lane == 5u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_PREFLIGHT_ACTIVE_SOURCE_RANK_COUNT_WORD])
+        == expected_active_count
+    );
+  }
+  thermal_finalize_checks[lane] = check;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    if (lane < stride) {
+      thermal_finalize_checks[lane] =
+        thermal_finalize_checks[lane] & thermal_finalize_checks[lane + stride];
+    }
+    workgroupBarrier();
+  }
+  let topology_admitted = thermal_finalize_checks[0u] != 0u;
+  if (lane == 0u) {
+    atomicStore(
+      &thermal_derived[THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMISSION_WORD],
+      select(
+        THERMAL_PREFLIGHT_ACTIVE_MEMBER_REJECTED,
+        THERMAL_PREFLIGHT_ACTIVE_MEMBER_ADMITTED,
+        topology_admitted
+      )
+    );
+  } else if (lane == 1u) {
+    atomicStore(
+      &thermal_derived[THERMAL_PREFLIGHT_EXPECTED_ACTIVE_MEMBER_COUNT_WORD],
+      expected_active_count
+    );
+  }
 }
 
 @compute @workgroup_size(64)
@@ -4717,29 +4819,55 @@ fn thermal_fail_active_projection_global_seal() {
   thermal_evidence_add(5u, 1u, false);
 }
 
-@compute @workgroup_size(1)
+var<workgroup> zero_proj_checks: array<u32, 64>;
+
+@compute @workgroup_size(64)
 fn finalize_zero_active_projection(
-  @builtin(global_invocation_id) global_id: vec3<u32>
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+  @builtin(workgroup_id) workgroup_id: vec3<u32>
 ) {
   if (
-    global_id.x != 0u
+    workgroup_id.x != 0u
     || thermal_params.active_member_projection_enabled
       != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_ACTIVE_SOURCE
   ) { return; }
+  let lane = local_id.x;
   let expected_active_count = atomicLoad(
     &thermal_derived[THERMAL_EXPECTED_ACTIVE_MEMBER_COUNT_WORD]
   );
+  var check = 1u;
+  if (lane == 0u) {
+    check = select(0u, 1u, thermal_active_member_projection_admitted());
+  } else if (lane == 1u) {
+    check = select(0u, 1u, atomicLoad(&thermal_derived[1u]) == 0u);
+  } else if (lane == 2u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_CURRENT_ACTIVE_SOURCE_COUNT_WORD]) == 0u
+    );
+  } else if (lane == 3u) {
+    check = select(
+      0u,
+      1u,
+      atomicLoad(&thermal_derived[THERMAL_ACTIVE_SOURCE_RANK_COUNT_WORD]) == 0u
+    );
+  }
+  zero_proj_checks[lane] = check;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    if (lane < stride) {
+      zero_proj_checks[lane] =
+        zero_proj_checks[lane] & zero_proj_checks[lane + stride];
+    }
+    workgroupBarrier();
+  }
   if (expected_active_count != 0u) { return; }
-  let admitted = thermal_active_member_projection_admitted()
-    && atomicLoad(&thermal_derived[1u]) == 0u
-    && atomicLoad(
-      &thermal_derived[THERMAL_CURRENT_ACTIVE_SOURCE_COUNT_WORD]
-    ) == 0u
-    && atomicLoad(
-      &thermal_derived[THERMAL_ACTIVE_SOURCE_RANK_COUNT_WORD]
-    ) == 0u;
+  let admitted = zero_proj_checks[0u] != 0u;
   if (!admitted) {
-    thermal_fail_active_projection_global_seal();
+    if (lane == 0u) {
+      thermal_fail_active_projection_global_seal();
+    }
     return;
   }
   // A canonical proposal still publishes one inert row per physical slot.
@@ -4747,8 +4875,10 @@ fn finalize_zero_active_projection(
   // physical preflight authenticated every cleared dormant output row, so
   // proposal completeness is P while source invocation/admission counts stay
   // truthfully zero.
-  thermal_publish_dormant_projection_rows(0u, true);
-  thermal_publish_dormant_projection_rows(0u, false);
+  if (lane == 0u) {
+    thermal_publish_dormant_projection_rows(0u, true);
+    thermal_publish_dormant_projection_rows(0u, false);
+  }
 }
 
 fn thermal_traverse_exact_source_rank(
@@ -9980,8 +10110,15 @@ fn build_source_cell_batch(
   }
 }
 
-@compute @workgroup_size(1)
-fn finalize_source_cell_batch() {
+var<workgroup> source_batch_checks: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn finalize_source_cell_batch(
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+  @builtin(workgroup_id) workgroup_id: vec3<u32>
+) {
+  if (workgroup_id.x != 0u) { return; }
+  let lane = local_id.x;
   let cell_count = spatial_directory[SS_EXACT_NEAR_HEADER_CELL_COUNT];
   let projection_mode = thermal_params.active_member_projection_enabled;
   let expected_projected_count = select(
@@ -9992,52 +10129,74 @@ fn finalize_source_cell_batch() {
     projection_mode == THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_NONE
   );
   let maximum_members = thermal_source_cell_batch_load(26u);
-  var admitted = thermal_source_cell_batch_static_header_admitted()
-    && thermal_source_cell_batch_load(2u)
-      == THERMAL_SOURCE_CELL_BATCH_BUILDING
-    && ss_exact_near_directory_admitted(conduction_expectation)
-    && ss_exact_near_directory_admitted(radiation_expectation)
-    && ss_exact_cell_tree_admitted(conduction_expectation)
-    && ss_exact_cell_tree_admitted(radiation_expectation)
-    && atomicLoad(&thermal_derived[1u]) == 0u
-    && thermal_source_cell_batch_load(20u)
-      == THERMAL_SOURCE_CELL_BATCH_NODE_CAPACITY
-    && thermal_source_cell_batch_load(21u) == 0u
-    && thermal_source_cell_batch_load(22u) == cell_count
-    && thermal_source_cell_batch_load(23u) == 0u
-    && thermal_source_cell_batch_load(24u) == expected_projected_count
-    && thermal_source_cell_batch_load(25u) == 0u
-    && maximum_members > 0u
-    && maximum_members <= THERMAL_SOURCE_CELL_BATCH_SOURCE_CAPACITY
-    && cell_count > 0u
-    && cell_count <= THERMAL_SOURCE_CELL_BATCH_CELL_CAPACITY;
-  if (projection_mode != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_NONE) {
-    admitted = admitted
-      && thermal_active_member_projection_admitted()
-      && atomicLoad(
-        &thermal_derived[THERMAL_ACTIVE_SOURCE_RANK_COUNT_WORD]
-      ) == expected_projected_count;
+  var check = 1u;
+  switch (lane) {
+    case 0u: { check = select(0u, 1u, thermal_source_cell_batch_static_header_admitted()); }
+    case 1u: { check = select(0u, 1u, thermal_source_cell_batch_load(2u) == THERMAL_SOURCE_CELL_BATCH_BUILDING); }
+    case 2u: { check = select(0u, 1u, ss_exact_near_directory_admitted(conduction_expectation)); }
+    case 3u: { check = select(0u, 1u, ss_exact_near_directory_admitted(radiation_expectation)); }
+    case 4u: { check = select(0u, 1u, ss_exact_cell_tree_admitted(conduction_expectation)); }
+    case 5u: { check = select(0u, 1u, ss_exact_cell_tree_admitted(radiation_expectation)); }
+    case 6u: { check = select(0u, 1u, atomicLoad(&thermal_derived[1u]) == 0u); }
+    case 7u: { check = select(0u, 1u, thermal_source_cell_batch_load(20u) == THERMAL_SOURCE_CELL_BATCH_NODE_CAPACITY); }
+    case 8u: { check = select(0u, 1u, thermal_source_cell_batch_load(21u) == 0u); }
+    case 9u: { check = select(0u, 1u, thermal_source_cell_batch_load(22u) == cell_count); }
+    case 10u: { check = select(0u, 1u, thermal_source_cell_batch_load(23u) == 0u); }
+    case 11u: { check = select(0u, 1u, thermal_source_cell_batch_load(24u) == expected_projected_count); }
+    case 12u: { check = select(0u, 1u, thermal_source_cell_batch_load(25u) == 0u); }
+    case 13u: { check = select(0u, 1u, maximum_members > 0u && maximum_members <= THERMAL_SOURCE_CELL_BATCH_SOURCE_CAPACITY); }
+    case 14u: { check = select(0u, 1u, cell_count > 0u && cell_count <= THERMAL_SOURCE_CELL_BATCH_CELL_CAPACITY); }
+    case 15u: {
+      check = select(
+        1u,
+        select(0u, 1u, thermal_active_member_projection_admitted()),
+        projection_mode != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_NONE
+      );
+    }
+    case 16u: {
+      check = select(
+        1u,
+        select(
+          0u,
+          1u,
+          atomicLoad(&thermal_derived[THERMAL_ACTIVE_SOURCE_RANK_COUNT_WORD]) == expected_projected_count
+        ),
+        projection_mode != THERMAL_ACTIVE_SOURCE_PROJECTION_MODE_NONE
+      );
+    }
+    default: { check = 1u; }
   }
+  source_batch_checks[lane] = check;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    if (lane < stride) {
+      source_batch_checks[lane] =
+        source_batch_checks[lane] & source_batch_checks[lane + stride];
+    }
+    workgroupBarrier();
+  }
+  let admitted = source_batch_checks[0u] != 0u;
   if (!admitted) {
-    thermal_source_cell_batch_store(
-      2u,
-      THERMAL_SOURCE_CELL_BATCH_REJECTED
-    );
-    thermal_source_cell_batch_store(16u, 1u);
-    thermal_source_cell_batch_store(17u, 1u);
-    thermal_source_cell_batch_store(18u, 1u);
+    if (lane == 0u) {
+      thermal_source_cell_batch_store(2u, THERMAL_SOURCE_CELL_BATCH_REJECTED);
+    } else if (lane == 1u) {
+      thermal_source_cell_batch_store(16u, 1u);
+    } else if (lane == 2u) {
+      thermal_source_cell_batch_store(17u, 1u);
+    } else if (lane == 3u) {
+      thermal_source_cell_batch_store(18u, 1u);
+    }
     return;
   }
-  thermal_source_cell_batch_store(16u, cell_count);
-  thermal_source_cell_batch_store(
-    17u,
-    (maximum_members + 63u) / 64u
-  );
-  thermal_source_cell_batch_store(18u, 1u);
-  thermal_source_cell_batch_store(
-    2u,
-    THERMAL_SOURCE_CELL_BATCH_READY
-  );
+  if (lane == 0u) {
+    thermal_source_cell_batch_store(16u, cell_count);
+  } else if (lane == 1u) {
+    thermal_source_cell_batch_store(17u, (maximum_members + 63u) / 64u);
+  } else if (lane == 2u) {
+    thermal_source_cell_batch_store(18u, 1u);
+  } else if (lane == 3u) {
+    thermal_source_cell_batch_store(2u, THERMAL_SOURCE_CELL_BATCH_READY);
+  }
 }
 `;
 }
@@ -12844,7 +13003,9 @@ export function runSchroederSpatialThermalProposalWebGpu({
       ) {
         const submissionFence = queueOrdered
           ? Promise.resolve(true)
-          : device.queue.onSubmittedWorkDone();
+          : (entry.ringTracker
+            ? entry.ringTracker.attachDeviceFence(device, entry.ringEpoch, { autoAdvanceEpoch: false })
+            : Promise.resolve(device.queue.onSubmittedWorkDone()));
         if (artifactRecord.thermalPotentialLease) {
           submissionFence.then(() => artifactRecord.thermalPotentialLease.release(),
             () => artifactRecord.thermalPotentialLease.release());
@@ -12865,6 +13026,19 @@ export function runSchroederSpatialThermalProposalWebGpu({
           releaseSchroederSpatialEpochGenerationConsumerLeaseAfter(
             proposalGenerationConsumerLease,
             submissionFence
+          );
+        }
+        if (entry.ringTracker && entry.ringEpoch > 0 && !queueOrdered) {
+          const slotIdx = entry.ringSlotIndex;
+          const slotEp = entry.ringEpoch;
+          entry.ringEpoch = 0;
+          submissionFence.then(
+            () => {
+              entry.ringTracker.markSlotCompleted(slotIdx, slotEp);
+            },
+            () => {
+              entry.ringTracker.markSlotCompleted(slotIdx, slotEp);
+            }
           );
         }
       } else {
@@ -12888,6 +13062,10 @@ export function runSchroederSpatialThermalProposalWebGpu({
           );
         }
       }
+    }
+    if (entry.ringTracker && entry.ringEpoch > 0) {
+      entry.ringTracker.markSlotCompleted(entry.ringSlotIndex, entry.ringEpoch);
+      entry.ringEpoch = 0;
     }
     entry.inUseGenerationId = null;
     entry.releaseScheduled = false;
@@ -14650,7 +14828,13 @@ export function createSchroederSpatialMatchedTimeThermalProposalEncoderStage({
             === record.execution;
         const submissionFence = queueOrderedAuthority
           ? Promise.resolve(true)
-          : device.queue.onSubmittedWorkDone();
+          : (record.entry?.ringTracker
+            ? record.entry.ringTracker.attachDeviceFence(
+              device,
+              record.entry.ringEpoch,
+              { autoAdvanceEpoch: false }
+            )
+            : device.queue.onSubmittedWorkDone());
         if (treeLeaseActive) {
           sourceCellTreeShadow.tree.ownerRuntime
             .releaseExecutionConsumerLeaseAfter(
@@ -15137,6 +15321,10 @@ export function createClassicThermalProposalWebGpuEncoderStage({
       released = true;
       entry.inUseGenerationId = null;
       entry.releaseScheduled = false;
+      if (entry.ringTracker && entry.ringEpoch > 0) {
+        entry.ringTracker.markSlotCompleted(entry.ringSlotIndex, entry.ringEpoch);
+        entry.ringEpoch = 0;
+      }
       return true;
     };
     return Object.freeze({
@@ -15205,6 +15393,10 @@ export function createClassicThermalProposalWebGpuEncoderStage({
       get released() { return released; }
     });
   } catch (error) {
+    if (entry.ringTracker && entry.ringEpoch > 0) {
+      entry.ringTracker.markSlotCompleted(entry.ringSlotIndex, entry.ringEpoch);
+      entry.ringEpoch = 0;
+    }
     entry.inUseGenerationId = null;
     entry.releaseScheduled = false;
     throw error;

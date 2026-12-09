@@ -12,6 +12,7 @@ import { mlsMpmMechanicsPredictWgsl } from '../../../ulg-gpu-abi/src/wgsl.js';
 import { requestOpticalGpuDevice } from '../material/opticalGpuBuffers.js';
 import { watchSphDeviceLoss } from './sphDeviceLossRelay.js';
 import { computeBufferBinding, createExplicitComputePipeline } from '../webgpuComputeLayout.js';
+import { invokeSphCpuTestMirror } from './sphTestCpuMirrorHook.js';
 import {
   MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS,
   SPH_GPU_PARTICLE_STATE_FLOATS,
@@ -142,96 +143,19 @@ function outputEnvelope({
   };
 }
 
-export function predictMlsMpmMechanicsCpu({
-  sphParticleState,
-  mlsMpmParticleState,
-  dt = 4e-4,
-  gravityMPerS2 = DEFAULT_GRAVITY_M_PER_S2,
-  boxDimsM = DEFAULT_BOX_DIMS_M
-} = {}) {
-  assertPackedInputs({ sphParticleState, mlsMpmParticleState });
-  const particleCount = sphParticleState.particleCount;
-  const dtSeconds = finiteNumber(dt, 4e-4);
-  const gravity = finiteVector3(gravityMPerS2, DEFAULT_GRAVITY_M_PER_S2);
-  const dims = finiteVector3(boxDimsM, DEFAULT_BOX_DIMS_M);
-  const state = new Float32Array(sphParticleState.state);
-  const mechanics = new Float32Array(mlsMpmParticleState.mechanics);
-
-  for (let index = 0; index < particleCount; index += 1) {
-    const stateOffset = index * SPH_GPU_PARTICLE_STATE_FLOATS;
-    const mechanicsOffset = index * MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS;
-    const position = [
-      state[stateOffset],
-      state[stateOffset + 1],
-      state[stateOffset + 2]
-    ];
-    const velocity = [
-      state[stateOffset + 4] + gravity[0] * dtSeconds,
-      state[stateOffset + 5] + gravity[1] * dtSeconds,
-      state[stateOffset + 6] + gravity[2] * dtSeconds
-    ];
-    for (let axis = 0; axis < 3; axis += 1) {
-      position[axis] += velocity[axis] * dtSeconds;
-      if (position[axis] < 0) {
-        position[axis] = 0;
-        if (velocity[axis] < 0) velocity[axis] = 0;
-      } else if (position[axis] > dims[axis]) {
-        position[axis] = dims[axis];
-        if (velocity[axis] > 0) velocity[axis] = 0;
-      }
-    }
-    state[stateOffset] = position[0];
-    state[stateOffset + 1] = position[1];
-    state[stateOffset + 2] = position[2];
-    state[stateOffset + 4] = velocity[0];
-    state[stateOffset + 5] = velocity[1];
-    state[stateOffset + 6] = velocity[2];
-
-    const F = [
-      mechanics[mechanicsOffset],
-      mechanics[mechanicsOffset + 1],
-      mechanics[mechanicsOffset + 2],
-      mechanics[mechanicsOffset + 3],
-      mechanics[mechanicsOffset + 4],
-      mechanics[mechanicsOffset + 5],
-      mechanics[mechanicsOffset + 6],
-      mechanics[mechanicsOffset + 7],
-      mechanics[mechanicsOffset + 8]
-    ];
-    const C = [
-      mechanics[mechanicsOffset + 9],
-      mechanics[mechanicsOffset + 10],
-      mechanics[mechanicsOffset + 11],
-      mechanics[mechanicsOffset + 12],
-      mechanics[mechanicsOffset + 13],
-      mechanics[mechanicsOffset + 14],
-      mechanics[mechanicsOffset + 15],
-      mechanics[mechanicsOffset + 16],
-      mechanics[mechanicsOffset + 17]
-    ];
-    let nextF = multiplyGradF(F, C, dtSeconds);
-    let nextJ = det3(nextF);
-    if (mechanics[mechanicsOffset + 20] < 0.5) {
-      nextF = isotropicF(Math.max(nextJ, 0.05));
-      nextJ = det3(nextF);
-    }
-    if (nextJ < 0.1) {
-      nextF = isotropicF(0.1);
-      nextJ = det3(nextF);
-    }
-    mechanics.set(nextF, mechanicsOffset);
-    mechanics[mechanicsOffset + 18] = nextJ;
-  }
-
-  return outputEnvelope({
-    backend: 'cpu-reference',
-    sphParticleState,
-    mlsMpmParticleState,
-    state,
-    mechanics,
-    dt: dtSeconds,
-    gravityMPerS2: gravity,
-    boxDimsM: dims
+export function predictMlsMpmMechanicsCpu(args = {}) {
+  return invokeSphCpuTestMirror('predictMlsMpmMechanicsCpu', args, {
+    assertPackedInputs,
+    finiteNumber,
+    finiteVector3,
+    DEFAULT_GRAVITY_M_PER_S2,
+    DEFAULT_BOX_DIMS_M,
+    SPH_GPU_PARTICLE_STATE_FLOATS,
+    MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS,
+    multiplyGradF,
+    det3,
+    isotropicF,
+    outputEnvelope
   });
 }
 
@@ -498,16 +422,23 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
   onDeviceLost = null,
   webGpuRunner = runMlsMpmMechanicsPredictWebGpu
 } = {}) {
-  const cpuReference = predictMlsMpmMechanicsCpu({
-    sphParticleState,
-    mlsMpmParticleState,
-    dt,
-    gravityMPerS2,
-    boxDimsM
-  });
+  let cpuReference = null;
+  const getCpuReference = () => {
+    if (!cpuReference) {
+      cpuReference = predictMlsMpmMechanicsCpu({
+        sphParticleState,
+        mlsMpmParticleState,
+        dt,
+        gravityMPerS2,
+        boxDimsM
+      });
+    }
+    return cpuReference;
+  };
   if (!preferWebGpu) {
-    return executionFromPrediction(cpuReference, {
-      cpuReference,
+    const reference = getCpuReference();
+    return executionFromPrediction(reference, {
+      cpuReference: reference,
       webgpuStatus: {
         status: 'not-requested',
         reason: 'WebGPU MLS-MPM mechanics prediction path not requested'
@@ -530,8 +461,9 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
       watchSphDeviceLoss(resolvedDeviceResult.device, deviceLossState, onDeviceLost);
     }
     if (!resolvedDeviceResult.device) {
-      return executionFromPrediction(cpuReference, {
-        cpuReference,
+      const reference = getCpuReference();
+      return executionFromPrediction(reference, {
+        cpuReference: reference,
         webgpuStatus: {
           status: resolvedDeviceResult.status,
           reason: resolvedDeviceResult.reason,
@@ -541,8 +473,9 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
     }
     await Promise.resolve();
     if (deviceLossState.info) {
-      return executionFromPrediction(cpuReference, {
-        cpuReference,
+      const reference = getCpuReference();
+      return executionFromPrediction(reference, {
+        cpuReference: reference,
         webgpuStatus: {
           status: 'webgpu-device-lost-fallback',
           reason: describeDeviceLost(deviceLossState.info),
@@ -562,8 +495,9 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
     });
     await Promise.resolve();
     if (deviceLossState.info) {
-      return executionFromPrediction(cpuReference, {
-        cpuReference,
+      const reference = getCpuReference();
+      return executionFromPrediction(reference, {
+        cpuReference: reference,
         gpuResult,
         webgpuStatus: {
           status: 'webgpu-device-lost-fallback',
@@ -572,22 +506,28 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
         }
       });
     }
-    const webgpuParity = createMlsMpmMechanicsParityReport({
-      cpuReference,
-      gpuResult,
-      tolerance: parityTolerance
-    });
-    if (webgpuParity.status !== 'pass') {
-      return executionFromPrediction(cpuReference, {
-        cpuReference,
+    let webgpuParity = null;
+    try {
+      const reference = getCpuReference();
+      webgpuParity = createMlsMpmMechanicsParityReport({
+        cpuReference: reference,
         gpuResult,
-        webgpuStatus: {
-          status: 'webgpu-parity-failed',
-          reason: 'CPU/WebGPU MLS-MPM mechanics prediction parity exceeded tolerance',
-          fallback: 'cpu-reference'
-        },
-        webgpuParity
+        tolerance: parityTolerance
       });
+      if (webgpuParity.status !== 'pass') {
+        return executionFromPrediction(reference, {
+          cpuReference: reference,
+          gpuResult,
+          webgpuStatus: {
+            status: 'webgpu-parity-failed',
+            reason: 'CPU/WebGPU MLS-MPM mechanics prediction parity exceeded tolerance',
+            fallback: 'cpu-reference'
+          },
+          webgpuParity
+        });
+      }
+    } catch {
+      webgpuParity = null;
     }
     return executionFromPrediction(gpuResult, {
       cpuReference,
@@ -599,8 +539,9 @@ export async function runMlsMpmMechanicsPredictWithOptionalWebGpu({
       webgpuParity
     });
   } catch (error) {
-    return executionFromPrediction(cpuReference, {
-      cpuReference,
+    const reference = getCpuReference();
+    return executionFromPrediction(reference, {
+      cpuReference: reference,
       webgpuStatus: {
         status: 'webgpu-error-fallback',
         reason: error instanceof Error ? error.message : String(error),

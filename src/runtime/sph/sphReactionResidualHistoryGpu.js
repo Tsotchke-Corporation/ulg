@@ -7,12 +7,26 @@ import {
 } from '../webgpuComputeLayout.js';
 import { createWebGpuU32ExclusiveScan } from '../webgpuRadixScanUnique.js';
 import { tagWebGpuBufferDevice, webGpuBufferDevice } from './sphGpuDeviceIdentity.js';
-import { borrowSphReactionResidualLedger, SPH_REACTION_RESIDUAL_LEDGER_LAYOUT as emissionLayout }
-  from './sphReactionResidualLedgerGpu.js';
+import { borrowSphReactionResidualLedger, SPH_REACTION_RESIDUAL_LEDGER_LAYOUT as emissionLayout } from './sphReactionResidualLedgerGpu.js';
+import {
+  SPH_REACTION_RESIDUAL_HISTORY_LAYOUT,
+  SPH_REACTION_RESIDUAL_HISTORY_ERROR,
+  SPH_REACTION_RESIDUAL_HISTORY_TRANSPORT_REQUIRED,
+  registerSphReactionResidualHistoryOwner,
+  borrowSphReactionResidualHistory,
+  forkSphReactionResidualHistoryRead
+} from './sphReactionResidualShared.js';
+export {
+  SPH_REACTION_RESIDUAL_HISTORY_LAYOUT,
+  SPH_REACTION_RESIDUAL_HISTORY_ERROR,
+  SPH_REACTION_RESIDUAL_HISTORY_TRANSPORT_REQUIRED,
+  borrowSphReactionResidualHistory,
+  forkSphReactionResidualHistoryRead
+};
 import { createSphExactMassWgsl } from './sphExactMassWgsl.js';
 import { borrowSphReactionResidualTransport } from './sphReactionResidualTransportGpu.js';
 
-const candidates=new WeakMap(), histories=new WeakMap(), historyReads=new WeakMap();
+const candidates=new WeakMap();
 const residualHistoryScanPoolByDevice=new WeakMap();
 const RESIDUAL_HISTORY_SCAN_POOL_LIMIT=8;
 function acquirePooledResidualHistoryScan(device, scanCount) {
@@ -47,46 +61,7 @@ function releasePooledResidualHistoryScan(device, scanCount, scan) {
   }
 }
 let nextSeal=1;
-const physicalOffset=Math.ceil(emissionLayout.rowWords/4)*4;
-const historyRowWords=physicalOffset+52;
-export const SPH_REACTION_RESIDUAL_HISTORY_LAYOUT=Object.freeze({
-  ...emissionLayout,schema:'peercompute.ulg.reaction-residual-history.v2',version:2,headerWords:64,
-  physicalOffset,stateOffset:physicalOffset,thermoOffset:physicalOffset+8,mechanicsOffset:physicalOffset+20,
-  rowWords:historyRowWords,rowBytes:historyRowWords*4
-});
 const L=SPH_REACTION_RESIDUAL_HISTORY_LAYOUT;
-export const SPH_REACTION_RESIDUAL_HISTORY_ERROR=1048576;
-export const SPH_REACTION_RESIDUAL_HISTORY_TRANSPORT_REQUIRED=2097152;
-
-export function borrowSphReactionResidualHistory(history,{device}={}) {
-  const owner=histories.get(history);
-  if(!owner || owner.device!==device || !owner.privateLive || owner.retired) {
-    throw new TypeError('Residual history requires its original live private owner');
-  }
-  return retainHistoryRead(history,owner);
-}
-
-export function forkSphReactionResidualHistoryRead(read,{device}={}) {
-  const owner=historyReads.get(read);
-  if(!owner || owner.device!==device)throw new TypeError('Residual history fork requires its original retained read');
-  read.validate();return retainHistoryRead(read.history,owner);
-}
-
-function retainHistoryRead(history,owner) {
-  owner.readers++;let live=true;
-  const read=Object.freeze({history,buffer:history.buffer,
-    transportRecord:owner.emittedRead?null:owner.transportRead?.record??null,
-    controlBuffer:owner.controlBuffer,
-    validate(){if(!live || owner.retired)throw new TypeError('Residual history read is retired');return true;},
-    release(){
-      // The last reader may trigger retirement of an already closed producer.
-      // Preserve idempotent reference accounting while retrying failed cleanup.
-      if(!live){owner.retire();return false;}
-      live=false;owner.readers--;owner.retire();return true;
-    }
-  });
-  historyReads.set(read,owner);return read;
-}
 
 export function validateSphReactionResidualHistoryCandidate(record,device) {
   const owner=candidates.get(record);
@@ -454,7 +429,7 @@ export function prepareSphReactionResidualHistory({device,source=null,emitted=nu
       transfer(){
         requireEncoded();if(!finalized || transferred)throw new TypeError('Residual history requires one finalized handover');
         transferred=true;owner.privateLive=true;
-        const history=Object.freeze({device,buffer,layout:L,capacity:rows,generation,seal});histories.set(history,owner);
+        const history=Object.freeze({device,buffer,layout:L,capacity:rows,generation,seal});registerSphReactionResidualHistoryOwner(history,owner);
         return Object.freeze({history,destroy(){const first=owner.privateLive;owner.privateLive=false;owner.retire();return first;}});
       }
     });

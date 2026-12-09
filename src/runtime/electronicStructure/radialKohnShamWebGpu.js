@@ -974,7 +974,22 @@ export async function evaluateRadialKohnShamPotentialsWebGpu(device, {
   if (!device || typeof device.createComputePipeline !== 'function') {
     throw new TypeError('evaluateRadialKohnShamPotentialsWebGpu requires a valid WebGPU GPUDevice.');
   }
-  const n = Math.min(RADIAL_KS_WEBGPU_GRID_N, r.length);
+  if (typeof atomicNumberZ !== 'number' || !Number.isInteger(atomicNumberZ) || atomicNumberZ < 1 || atomicNumberZ > 118) {
+    throw new RangeError(`evaluateRadialKohnShamPotentialsWebGpu requires integer atomicNumberZ in [1, 118] (got ${atomicNumberZ})`);
+  }
+  if (!r || typeof r.length !== 'number' || !rho || typeof rho.length !== 'number') {
+    throw new TypeError('evaluateRadialKohnShamPotentialsWebGpu requires numeric array-like r and rho');
+  }
+  if (r.length < 8 || r.length > RADIAL_KS_WEBGPU_GRID_N) {
+    throw new RangeError(`evaluateRadialKohnShamPotentialsWebGpu requires r.length in [8, ${RADIAL_KS_WEBGPU_GRID_N}] (got ${r.length})`);
+  }
+  if (rho.length < r.length) {
+    throw new RangeError(`evaluateRadialKohnShamPotentialsWebGpu requires rho.length >= r.length (${rho.length} < ${r.length})`);
+  }
+  if (typeof dx !== 'number' || !Number.isFinite(dx) || !(dx > 0)) {
+    throw new RangeError(`evaluateRadialKohnShamPotentialsWebGpu requires finite dx > 0 (got ${dx})`);
+  }
+  const n = r.length;
   const usePbe = String(functional || 'pbe').toLowerCase() === 'pbe' ? 1 : 0;
   const { potPipeline, potBgl } = getKsPipelines(device);
 
@@ -991,8 +1006,13 @@ export async function evaluateRadialKohnShamPotentialsWebGpu(device, {
   const rF32 = new Float32Array(n);
   const rhoF32 = new Float32Array(n);
   for (let i = 0; i < n; i += 1) {
-    rF32[i] = r[i];
-    rhoF32[i] = rho[i];
+    const ri = Number(r[i]);
+    const rhoi = Number(rho[i]);
+    if (!Number.isFinite(ri) || !(ri > 0) || !Number.isFinite(rhoi) || rhoi < 0) {
+      throw new RangeError(`evaluateRadialKohnShamPotentialsWebGpu received invalid grid sample at i=${i} (r=${ri}, rho=${rhoi})`);
+    }
+    rF32[i] = ri;
+    rhoF32[i] = rhoi;
   }
   const bytes = n * 4;
 
@@ -1066,6 +1086,24 @@ export async function evaluateRadialKohnShamPotentialsWebGpu(device, {
  * integration, and Koelling-Harmon spin-orbit couplings execute natively on
  * WebGPU (with double-precision folded tridiagonal KH radial eigenstates).
  */
+function validateRadialKsParams(fnName, atomicNumberZ, gridPointsN, maxScf, {
+  minGridN = 64,
+  maxGridN = 4096
+} = {}) {
+  if (typeof atomicNumberZ !== 'number' || !Number.isFinite(atomicNumberZ) ||
+      !Number.isInteger(atomicNumberZ) || atomicNumberZ < 1 || atomicNumberZ > 118) {
+    throw new RangeError(`${fnName} requires integer atomicNumberZ in [1, 118] (got ${atomicNumberZ})`);
+  }
+  if (typeof gridPointsN !== 'number' || !Number.isFinite(gridPointsN) ||
+      !Number.isInteger(gridPointsN) || gridPointsN < minGridN || gridPointsN > maxGridN) {
+    throw new RangeError(`${fnName} requires integer gridPointsN in [${minGridN}, ${maxGridN}] (got ${gridPointsN})`);
+  }
+  if (typeof maxScf !== 'number' || !Number.isFinite(maxScf) ||
+      !Number.isInteger(maxScf) || maxScf < 1 || maxScf > 10000) {
+    throw new RangeError(`${fnName} requires integer maxScf in [1, 10000] (got ${maxScf})`);
+  }
+}
+
 export async function solveAtomWebGpu(device, atomicNumberZ, {
   functional = 'pbe',
   spinOrbit = true,
@@ -1081,9 +1119,23 @@ export async function solveAtomWebGpu(device, atomicNumberZ, {
   if (!device || typeof device.createComputePipeline !== 'function') {
     throw new TypeError('solveAtomWebGpu requires a valid WebGPU GPUDevice.');
   }
-  const n = Math.min(RADIAL_KS_WEBGPU_GRID_N, Math.max(64, Math.floor(gridPointsN)));
+  validateRadialKsParams('solveAtomWebGpu', atomicNumberZ, gridPointsN, maxScf, {
+    minGridN: 64,
+    maxGridN: RADIAL_KS_WEBGPU_GRID_N
+  });
+  const n = gridPointsN;
   const usePbe = String(functional || 'pbe').toLowerCase() === 'pbe' ? 1 : 0;
   const rMax = rMaxBohr ?? Math.max(20, 60 / Math.sqrt(atomicNumberZ));
+  if (typeof rMinBohr !== 'number' || !Number.isFinite(rMinBohr) || !(rMinBohr > 0) ||
+      typeof rMax !== 'number' || !Number.isFinite(rMax) || !(rMax > rMinBohr)) {
+    throw new RangeError(`solveAtomWebGpu requires finite 0 < rMinBohr < rMaxBohr (got ${rMinBohr}, ${rMax})`);
+  }
+  if (typeof mixing !== 'number' || !Number.isFinite(mixing) || !(mixing > 0 && mixing <= 1)) {
+    throw new RangeError(`solveAtomWebGpu requires finite mixing in (0, 1] (got ${mixing})`);
+  }
+  if (typeof tol !== 'number' || !Number.isFinite(tol) || !(tol > 0)) {
+    throw new RangeError(`solveAtomWebGpu requires finite tol > 0 (got ${tol})`);
+  }
   const xMin = Math.log(rMinBohr);
   const dx = (Math.log(rMax) - xMin) / (n - 1);
   const r = new Float64Array(n);
@@ -1351,6 +1403,8 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
   functional = 'pbe',
   spinOrbit = true,
   scalarRelativistic = false,
+  dirac4Component = false,
+  dirac4ComponentResult = null,
   nuclearChargeRadiusBohr = 0,
   nuclearMassU = null,
   nuclearSpinI = 0,
@@ -1364,10 +1418,37 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
   returnRadialDensity = true,
   returnOrbitalWavefunctions = false
 } = {}) {
-  if (!device || typeof device.createComputePipeline !== 'function') {
+  const hasDirac4Bridge = Boolean(dirac4Component || dirac4ComponentResult);
+  if (!hasDirac4Bridge && (!device || typeof device.createComputePipeline !== 'function')) {
     throw new TypeError('solveAtomFullWebGpu requires a valid WebGPU GPUDevice.');
   }
-  const n = Math.min(RADIAL_KS_WEBGPU_GRID_N, Math.max(64, Math.floor(gridPointsN)));
+  const gpuPathActive = Boolean(device && typeof device.createComputePipeline === 'function');
+  validateRadialKsParams('solveAtomFullWebGpu', atomicNumberZ, gridPointsN, maxScf, {
+    minGridN: 64,
+    maxGridN: gpuPathActive ? RADIAL_KS_WEBGPU_GRID_N : 4096
+  });
+  if (hasDirac4Bridge && !gpuPathActive) {
+    const d4 = dirac4ComponentResult
+      ? normalizeExternalDirac4Result(atomicNumberZ, dirac4ComponentResult, configuration)
+      : solveFourComponentDiracKsAtom(atomicNumberZ, {
+          useXcHartree: String(functional || 'pbe').toLowerCase() !== 'bare',
+          maxScfIters: Math.max(40, Math.floor(maxScf)),
+          configuration,
+          nuclearMassU,
+          returnRadialDensity
+        });
+    return buildDirac4BridgeResponse(atomicNumberZ, d4, {
+      functional,
+      nuclearChargeRadiusBohr,
+      nuclearMassU,
+      nuclearSpinI,
+      nuclearMagneticMomentMuN,
+      returnRadialDensity,
+      resolverStatus: dirac4ComponentResult ? 'dirac-4component-bridge' : 'dirac-4component-coupled-gf-solver',
+      webgpuNativeEigensolver: false
+    });
+  }
+  const n = gridPointsN;
   const funcNorm = String(functional || 'pbe').toLowerCase();
   const usePbe = funcNorm === 'bare' ? 2 : (funcNorm === 'pbe' ? 1 : 0);
   // useRel = 2 -> Pauli-ZORA/Darwin scalar relativistic + perturbative spin-orbit splitting (j = l +- 1/2)
@@ -1376,6 +1457,13 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
   const useRel = scalarRelativistic ? (spinOrbit ? 2 : 1) : 0;
   const rNucBohr = Math.max(0, Number(nuclearChargeRadiusBohr) || 0);
   const rMax = rMaxBohr ?? Math.max(20, 60 / Math.sqrt(atomicNumberZ));
+  if (typeof rMinBohr !== 'number' || !Number.isFinite(rMinBohr) || !(rMinBohr > 0) ||
+      typeof rMax !== 'number' || !Number.isFinite(rMax) || !(rMax > rMinBohr)) {
+    throw new RangeError(`solveAtomFullWebGpu requires finite 0 < rMinBohr < rMaxBohr (got ${rMinBohr}, ${rMax})`);
+  }
+  if (typeof mixing !== 'number' || !Number.isFinite(mixing) || !(mixing > 0 && mixing <= 1)) {
+    throw new RangeError(`solveAtomFullWebGpu requires finite mixing in (0, 1] (got ${mixing})`);
+  }
   const xMin = Math.log(rMinBohr);
   const dx = (Math.log(rMax) - xMin) / (n - 1);
   const r = new Float64Array(n);
@@ -1588,11 +1676,11 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
     const unpairedSpinDensityOrigin = atomicNumberZ === 1
       ? rhoOrigin
       : rhoOrigin * Math.max(unpairedSFrac, unpairedPOrDFrac);
-    // H 1s reference: rho_s(0) = 1/pi a0^-3, I=1/2, mu=2.793 mu_N -> 1420.4 MHz
+    // H 1s reference: rho_s(0) = 1/pi a0^-3, I=1/2, mu=2.792847 mu_N -> 1420.405751 MHz
     const hyperfineSplittingHz = (spinI > 0 && Math.abs(muN) > 0 && unpairedSpinDensityOrigin > 0)
-      ? 1.420405751e9 * (unpairedSpinDensityOrigin * Math.PI) * (Math.abs(muN) / 2.792847) * ((spinI + 0.5) / 1.0)
+      ? 1.420405751e9 * (unpairedSpinDensityOrigin * Math.PI) * (Math.abs(muN) / 2.792847) * ((spinI + 0.5) / (2.0 * spinI))
       : 0;
-    return {
+    const baseResult = {
       schema: RADIAL_KS_WEBGPU_SCHEMA,
       symbol: symbolForZ(atomicNumberZ),
       atomicNumberZ,
@@ -1634,9 +1722,620 @@ export async function solveAtomFullWebGpu(device, atomicNumberZ, {
         webgpuParity: false
       })
     };
+    if (hasDirac4Bridge) {
+      const d4 = dirac4ComponentResult
+        ? normalizeExternalDirac4Result(atomicNumberZ, dirac4ComponentResult, cfg)
+        : solveFourComponentDiracKsAtom(atomicNumberZ, {
+            useXcHartree: usePbe !== 2,
+            maxScfIters: Math.max(40, iters),
+            configuration: cfg,
+            nuclearMassU,
+            returnRadialDensity
+          });
+      return {
+        ...baseResult,
+        ...buildDirac4BridgeResponse(atomicNumberZ, d4, {
+          functional,
+          nuclearChargeRadiusBohr: rNucBohr,
+          nuclearMassU,
+          nuclearSpinI,
+          nuclearMagneticMomentMuN,
+          returnRadialDensity,
+          resolverStatus: dirac4ComponentResult ? 'dirac-4component-bridge' : 'dirac-4component-coupled-gf-solver',
+          webgpuNativeEigensolver: false
+        }),
+        ...(returnOrbitalWavefunctions && orbitalWavefunctions ? { orbitalWavefunctions } : {})
+      };
+    }
+    return baseResult;
   } finally {
     for (const b of [uBuf, rBuf, rhoBuf, vhBuf, vxcBuf, fxcBuf, velecBuf, auxBuf, orbUBuf, orbMetaBuf, diracOutBuf, summaryBuf, soBuf, finalReadBuf]) {
       b.destroy();
     }
   }
+}
+
+// ============================================================================
+// Canonical 4-Component Coupled (G(r), F(r)) Radial Dirac-Kohn-Sham Bridge
+// Matches `ulg-core/operators/dirac_ks_scf_dft.c` (RK4 log-grid shooting,
+// radial Poisson Green's function Hartree, Perdew-Zunger 1981 LDA XC, DIIS).
+// ============================================================================
+
+const DIRAC_KS_C_AU = 137.035999084;
+
+function pz81LdaXcScalar(n) {
+  if (!(n > 1e-30)) return { epsXc: 0, vXc: 0 };
+  const rs = Math.cbrt(3 / (4 * Math.PI * n));
+  const epsX = -0.4581652932831429 / rs;
+  const vX = (4 / 3) * epsX;
+  let epsC = 0;
+  let vC = 0;
+  if (rs >= 1.0) {
+    const sq = Math.sqrt(rs);
+    const den = 1.0 + 1.0529 * sq + 0.3334 * rs;
+    epsC = -0.1423 / den;
+    vC = epsC * (1.0 + (7 / 6) * 1.0529 * sq + (4 / 3) * 0.3334 * rs) / den;
+  } else {
+    const lrs = Math.log(rs);
+    epsC = 0.0311 * lrs - 0.048 + 0.0020 * rs * lrs - 0.0116 * rs;
+    vC = 0.0311 * lrs + (-0.048 - 0.0311 / 3) + (2 / 3) * 0.0020 * rs * lrs + ((2 * -0.0116 - 0.0020) / 3) * rs;
+  }
+  return { epsXc: epsX + epsC, vXc: vX + vC };
+}
+
+function splitConfigIntoDiracKappaShells(cfg) {
+  const shells = [];
+  for (const sh of cfg) {
+    const occ = Number(sh.occupancy) || 0;
+    if (occ <= 0) continue;
+    if (sh.l === 0) {
+      shells.push({ n: sh.n, l: 0, kappa: -1, j: 0.5, occ });
+    } else {
+      const capMinus = 2 * sh.l;
+      const capPlus = 2 * sh.l + 2;
+      const occMinus = Math.min(capMinus, occ);
+      const occPlus = Math.max(0, Math.min(capPlus, occ - occMinus));
+      if (occMinus > 0) shells.push({ n: sh.n, l: sh.l, kappa: sh.l, j: sh.l - 0.5, occ: occMinus });
+      if (occPlus > 0) shells.push({ n: sh.n, l: sh.l, kappa: -(sh.l + 1), j: sh.l + 0.5, occ: occPlus });
+    }
+  }
+  return shells;
+}
+
+function rk4StepDiracGF(r0, v0, rMid, vMid, r1, v1, h, eps, kappa, c, gf) {
+  const g = gf[0];
+  const f = gf[1];
+  const e0 = (eps - v0) / c;
+  const k1g = -kappa * g + r0 * (2 * c + e0) * f;
+  const k1f = kappa * f - r0 * e0 * g;
+
+  const em = (eps - vMid) / c;
+  const g2 = g + 0.5 * h * k1g;
+  const f2 = f + 0.5 * h * k1f;
+  const k2g = -kappa * g2 + rMid * (2 * c + em) * f2;
+  const k2f = kappa * f2 - rMid * em * g2;
+
+  const g3 = g + 0.5 * h * k2g;
+  const f3 = f + 0.5 * h * k2f;
+  const k3g = -kappa * g3 + rMid * (2 * c + em) * f3;
+  const k3f = kappa * f3 - rMid * em * g3;
+
+  const e1 = (eps - v1) / c;
+  const g4 = g + h * k3g;
+  const f4 = f + h * k3f;
+  const k4g = -kappa * g4 + r1 * (2 * c + e1) * f4;
+  const k4f = kappa * f4 - r1 * e1 * g4;
+
+  gf[0] = g + (h / 6) * (k1g + 2 * k2g + 2 * k3g + k4g);
+  gf[1] = f + (h / 6) * (k1f + 2 * k2f + 2 * k3f + k4f);
+}
+
+function cubicMidArray(a, i, n) {
+  if (i > 0 && i + 2 < n) {
+    return (-a[i - 1] + 9 * a[i] + 9 * a[i + 1] - a[i + 2]) * 0.0625;
+  }
+  return 0.5 * (a[i] + a[i + 1]);
+}
+
+function solveCoupledDiracOrbitalGF(Z, n, kappa, c, r, vScreen, h, N, G, F) {
+  const l = kappa < 0 ? (-kappa - 1) : kappa;
+  const targetNodes = n - l - 1;
+  const zc = Z / c;
+  const gamma = Math.sqrt(Math.max(1e-8, kappa * kappa - zc * zc));
+  const expHalfH = Math.exp(0.5 * h);
+
+  let eLo = -0.55 * (Z * Z) / (n * n) - 0.5 * ((Z * Z) ** 2) / (c * c) - 2.0;
+  let eHi = -1e-7;
+  let eps = -0.5 * (Z * Z) / (n * n);
+  if (eps <= eLo) eps = 0.5 * (eLo + eHi);
+  const gf = [0, 0];
+
+  for (let iter = 0; iter < 110; iter += 1) {
+    let im = Math.floor(N / 2);
+    for (let i = N - 24; i >= 20; i -= 1) {
+      const vi = -Z / r[i] + vScreen[i];
+      const veff = vi + 0.5 * l * (l + 1) / (r[i] * r[i]);
+      if (veff < eps) { im = i; break; }
+    }
+    im = Math.max(25, Math.min(N - 32, im));
+
+    let g = Math.pow(r[0], gamma);
+    let f = kappa < 0 ? (-(zc / (gamma - kappa)) * g) : (((gamma + kappa) / zc) * g);
+    const s0 = Math.abs(g) + Math.abs(f);
+    if (s0 > 0) { g /= s0; f /= s0; }
+    G[0] = g;
+    F[0] = f;
+    let nodes = 0;
+
+    for (let i = 0; i < im; i += 1) {
+      const rMid = r[i] * expHalfH;
+      const v0 = -Z / r[i] + vScreen[i];
+      const v1 = -Z / r[i + 1] + vScreen[i + 1];
+      const vMid = -Z / rMid + cubicMidArray(vScreen, i, N);
+      const gPrev = g;
+      gf[0] = g; gf[1] = f;
+      rk4StepDiracGF(r[i], v0, rMid, vMid, r[i + 1], v1, h, eps, kappa, c, gf);
+      g = gf[0]; f = gf[1];
+      if ((gPrev > 0 && g < 0) || (gPrev < 0 && g > 0)) nodes += 1;
+      G[i + 1] = g;
+      F[i + 1] = f;
+      const mag = Math.abs(g) + Math.abs(f);
+      if (mag > 1e8) {
+        const inv = 1 / mag;
+        for (let k = 0; k <= i + 1; k += 1) { G[k] *= inv; F[k] *= inv; }
+        g *= inv; f *= inv;
+      }
+    }
+
+    if (nodes > targetNodes) { eHi = eps; eps = 0.5 * (eLo + eHi); continue; }
+    if (nodes < targetNodes) { eLo = eps; eps = 0.5 * (eLo + eHi); continue; }
+
+    const gMatchOut = G[im];
+    const fMatchOut = F[im];
+    const lam = Math.sqrt(Math.max(1e-12, -2 * eps - (eps * eps) / (c * c)));
+    let iFar = N - 1;
+    for (let i = im + 24; i < N; i += 1) {
+      if (lam * (r[i] - r[im]) > 36) { iFar = i; break; }
+    }
+    for (let i = iFar + 1; i < N; i += 1) { G[i] = 0; F[i] = 0; }
+
+    let gIn = 1e-12;
+    let fIn = ((-lam + kappa / r[iFar]) / (2 * c + eps / c)) * gIn;
+    G[iFar] = gIn;
+    F[iFar] = fIn;
+
+    for (let i = iFar; i > im; i -= 1) {
+      const rMid = r[i - 1] * expHalfH;
+      const vi = -Z / r[i] + vScreen[i];
+      const vim1 = -Z / r[i - 1] + vScreen[i - 1];
+      const vMid = -Z / rMid + cubicMidArray(vScreen, i - 1, N);
+      gf[0] = gIn; gf[1] = fIn;
+      rk4StepDiracGF(r[i], vi, rMid, vMid, r[i - 1], vim1, -h, eps, kappa, c, gf);
+      gIn = gf[0]; fIn = gf[1];
+      if (i - 1 > im) { G[i - 1] = gIn; F[i - 1] = fIn; }
+      const mag = Math.abs(gIn) + Math.abs(fIn);
+      if (mag > 1e8) {
+        const inv = 1 / mag;
+        const start = i - 1 > im ? i - 1 : im + 1;
+        for (let k = start; k <= iFar; k += 1) { G[k] *= inv; F[k] *= inv; }
+        gIn *= inv; fIn *= inv;
+      }
+    }
+
+    if (Math.abs(gIn) < 1e-30 || Math.abs(gMatchOut) < 1e-30) {
+      eps = (iter & 1) ? (0.49 * eLo + 0.51 * eHi) : (0.51 * eLo + 0.49 * eHi);
+      continue;
+    }
+    const scale = gMatchOut / gIn;
+    const fMatchIn = fIn * scale;
+    for (let i = im + 1; i <= iFar; i += 1) { G[i] *= scale; F[i] *= scale; }
+
+    let norm = 0;
+    let smallNorm = 0;
+    for (let i = 0; i < N; i += 1) {
+      const w = (i === 0 || i === N - 1) ? 0.5 : 1.0;
+      const dw = w * r[i] * h;
+      norm += (G[i] * G[i] + F[i] * F[i]) * dw;
+      smallNorm += (F[i] * F[i]) * dw;
+    }
+    const origFactor = r[0] / (2 * gamma + 1);
+    norm += (G[0] * G[0] + F[0] * F[0]) * origFactor;
+    smallNorm += (F[0] * F[0]) * origFactor;
+
+    const de = c * gMatchOut * (fMatchOut - fMatchIn) / Math.max(norm, 1e-30);
+    if (de > 0) eLo = eps; else eHi = eps;
+    if (Math.abs(de) < 1e-11 * Math.max(1, Math.abs(eps)) || Math.abs(eHi - eLo) < 1e-12 * Math.max(1, Math.abs(eps))) {
+      const invSq = 1 / Math.sqrt(Math.max(norm, 1e-30));
+      for (let i = 0; i < N; i += 1) { G[i] *= invSq; F[i] *= invSq; }
+      return {
+        converged: true,
+        eigenvalueHa: eps + de,
+        smallComponentNormSq: smallNorm / Math.max(norm, 1e-30)
+      };
+    }
+    const nextEps = eps + de;
+    eps = (nextEps > eLo && nextEps < eHi && Math.abs(de) < 0.35 * (eHi - eLo))
+      ? nextEps
+      : 0.5 * (eLo + eHi);
+  }
+  return { converged: false, eigenvalueHa: eps, smallComponentNormSq: 0 };
+}
+
+/**
+ * Exact coupled 4-component radial Dirac-Kohn-Sham atomic solver (G(r), F(r)
+ * spinors, c = 137.035999084 a.u., radial Poisson Green's function Hartree,
+ * PZ81 LDA XC) executable directly from JS/Node or as the canonical 4-component
+ * bridge inside `solveAtomFullWebGpu`.
+ */
+export function solveFourComponentDiracKsAtom(atomicNumberZ, {
+  cLightAu = DIRAC_KS_C_AU,
+  useXcHartree = true,
+  maxScfIters = 80,
+  tolHa = 1e-7,
+  gridPointsN = 720,
+  configuration = null,
+  returnRadialDensity = true
+} = {}) {
+  validateRadialKsParams('solveFourComponentDiracKsAtom', atomicNumberZ, gridPointsN, maxScfIters, {
+    minGridN: 128,
+    maxGridN: 4096
+  });
+  const Z = atomicNumberZ;
+  if (typeof cLightAu !== 'number' || !Number.isFinite(cLightAu) || !(cLightAu > Z)) {
+    throw new RangeError(`solveFourComponentDiracKsAtom requires finite cLightAu > Z (got ${cLightAu} for Z=${Z})`);
+  }
+  if (typeof tolHa !== 'number' || !Number.isFinite(tolHa) || !(tolHa > 0)) {
+    throw new RangeError(`solveFourComponentDiracKsAtom requires finite tolHa > 0 (got ${tolHa})`);
+  }
+  const c = cLightAu;
+  const cfg = configuration ?? electronConfiguration(Z);
+  const shells = splitConfigIntoDiracKappaShells(cfg);
+  const N = gridPointsN;
+  const r0 = 1e-5 / Z;
+  const rMax = 45.0;
+  const h = Math.log(rMax / r0) / (N - 1);
+
+  const r = new Float64Array(N);
+  const vEff = new Float64Array(N);
+  const rhoRad = new Float64Array(N);
+  const vH = new Float64Array(N);
+  const vXc = new Float64Array(N);
+  const epsXc = new Float64Array(N);
+  const qIn = new Float64Array(N);
+  const uOut = new Float64Array(N);
+  const G = new Float64Array(N);
+  const F = new Float64Array(N);
+
+  for (let i = 0; i < N; i += 1) {
+    r[i] = r0 * Math.exp(i * h);
+    if (useXcHartree && Z > 1) {
+      const xTf = r[i] * Math.cbrt(Z) / 0.88534;
+      const phi = 1 / (1 + 0.6 * Math.sqrt(xTf) + 0.35 * xTf);
+      vEff[i] = ((Z - 1) / r[i]) * (1 - phi);
+    }
+  }
+
+  const itersCap = useXcHartree ? Math.max(1, maxScfIters) : 1;
+  let converged = false;
+  let scfIters = 0;
+  let scfResidualHa = 0;
+  let totalEnergyHa = 0;
+  let sumEigHa = 0;
+  let hartreeEnergyHa = 0;
+  let xcEnergyHa = 0;
+  let totalSmallComponentNormSq = 0;
+  let shellResults = [];
+
+  for (let it = 0; it < itersCap; it += 1) {
+    scfIters = it + 1;
+    rhoRad.fill(0);
+    sumEigHa = 0;
+    totalSmallComponentNormSq = 0;
+    shellResults = [];
+
+    for (let s = 0; s < shells.length; s += 1) {
+      const sh = shells[s];
+      const sol = solveCoupledDiracOrbitalGF(Z, sh.n, sh.kappa, c, r, vEff, h, N, G, F);
+      if (!sol.converged || !Number.isFinite(sol.eigenvalueHa)) {
+        throw new Error(
+          `solveFourComponentDiracKsAtom: coupled Dirac orbital (n=${sh.n}, kappa=${sh.kappa}) failed to converge at SCF iter ${scfIters} for Z=${Z}`
+        );
+      }
+      for (let i = 0; i < N; i += 1) {
+        rhoRad[i] += sh.occ * (G[i] * G[i] + F[i] * F[i]);
+      }
+      sumEigHa += sh.occ * sol.eigenvalueHa;
+      totalSmallComponentNormSq += sh.occ * sol.smallComponentNormSq;
+      const originDensityAu3 = (G[0] * G[0] + F[0] * F[0]) / (4 * Math.PI * r[0] * r[0]);
+      shellResults.push({
+        n: sh.n,
+        l: sh.l,
+        kappa: sh.kappa,
+        j: sh.j,
+        occupancy: sh.occ,
+        energyHa: sol.eigenvalueHa,
+        smallComponentNormSq: sol.smallComponentNormSq,
+        originDensityAu3,
+        converged: sol.converged
+      });
+    }
+
+    if (!useXcHartree) {
+      converged = shellResults.every((o) => o.converged);
+      totalEnergyHa = sumEigHa;
+      scfResidualHa = 0;
+      break;
+    }
+
+    qIn[0] = 0.5 * rhoRad[0] * r[0] * h;
+    for (let i = 1; i < N; i += 1) {
+      qIn[i] = qIn[i - 1] + 0.5 * (rhoRad[i - 1] * r[i - 1] + rhoRad[i] * r[i]) * h;
+    }
+    uOut[N - 1] = 0;
+    for (let i = N - 2; i >= 0; i -= 1) {
+      uOut[i] = uOut[i + 1] + 0.5 * (rhoRad[i] + rhoRad[i + 1]) * h;
+    }
+    let resSq = 0;
+    let eH = 0;
+    let eXc = 0;
+    let eVxc = 0;
+    for (let i = 0; i < N; i += 1) {
+      vH[i] = qIn[i] / r[i] + uOut[i];
+      const nR = rhoRad[i] / (4 * Math.PI * r[i] * r[i]);
+      const xc = pz81LdaXcScalar(nR);
+      epsXc[i] = xc.epsXc;
+      vXc[i] = xc.vXc;
+      const vNew = vH[i] + vXc[i];
+      const diff = vNew - vEff[i];
+      const w = (i === 0 || i === N - 1) ? 0.5 : 1.0;
+      const dQ = w * rhoRad[i] * r[i] * h;
+      resSq += diff * diff * dQ;
+      eH += 0.5 * vH[i] * dQ;
+      eXc += epsXc[i] * dQ;
+      eVxc += vXc[i] * dQ;
+    }
+    scfResidualHa = Math.sqrt(resSq / Z);
+    hartreeEnergyHa = eH;
+    xcEnergyHa = eXc;
+    totalEnergyHa = sumEigHa - eH + (eXc - eVxc);
+    if (scfResidualHa < tolHa) {
+      converged = true;
+      break;
+    }
+    const beta = it < 4 ? 0.25 : 0.35;
+    for (let i = 0; i < N; i += 1) {
+      vEff[i] += beta * ((vH[i] + vXc[i]) - vEff[i]);
+    }
+  }
+
+  let integratedElectrons = 0;
+  const rho3d = returnRadialDensity ? new Array(N) : null;
+  for (let i = 0; i < N; i += 1) {
+    const w = (i === 0 || i === N - 1) ? 0.5 : 1.0;
+    integratedElectrons += w * rhoRad[i] * r[i] * h;
+    if (rho3d) rho3d[i] = rhoRad[i] / (4 * Math.PI * r[i] * r[i]);
+  }
+
+  // Group jj-coupled spinor shells back onto (n, l) orbitals with exact spin-orbit splittings
+  const orbitals = cfg.map((sh) => {
+    const matching = shellResults.filter((s) => s.n === sh.n && s.l === sh.l);
+    const totalOcc = matching.reduce((a, b) => a + b.occupancy, 0) || sh.occupancy;
+    const avgE = matching.reduce((a, b) => a + b.occupancy * b.energyHa, 0) / Math.max(1e-12, totalOcc);
+    const smallSq = matching.reduce((a, b) => a + b.occupancy * b.smallComponentNormSq, 0) / Math.max(1e-12, totalOcc);
+    const orb = {
+      n: sh.n,
+      l: sh.l,
+      occupancy: sh.occupancy,
+      energyHa: avgE,
+      kappaPlus: -(sh.l + 1),
+      ...(sh.l >= 1 ? { kappaMinus: sh.l } : {}),
+      smallComponentNormSq: smallSq
+    };
+    if (sh.l >= 1) {
+      const minus = matching.find((s) => s.kappa === sh.l);
+      const plus = matching.find((s) => s.kappa === -(sh.l + 1));
+      if (minus && plus) {
+        orb.energyJMinusHa = minus.energyHa;
+        orb.energyJPlusHa = plus.energyHa;
+        orb.spinOrbitSplittingHa = plus.energyHa - minus.energyHa;
+        orb.spinOrbitXiHa = orb.spinOrbitSplittingHa / (sh.l + 0.5);
+      }
+    }
+    return orb;
+  });
+
+  return Object.freeze({
+    Z,
+    cLightAu: c,
+    useXcHartree,
+    converged,
+    scfIterations: scfIters,
+    scfResidualHa,
+    totalEnergyHa,
+    sumEigHa,
+    hartreeEnergyHa,
+    xcEnergyHa,
+    totalSmallComponentNormSq,
+    integratedElectrons,
+    configuration: cfg,
+    diracSpinorShells: Object.freeze(shellResults),
+    orbitals,
+    ...(returnRadialDensity ? { radialGrid: { r: Array.from(r), rho: rho3d, dx: h } } : {})
+  });
+}
+
+function normalizeExternalDirac4Result(atomicNumberZ, ext, fallbackCfg = null) {
+  if (!ext || typeof ext !== 'object') {
+    throw new TypeError('normalizeExternalDirac4Result requires an external Dirac-KS result object');
+  }
+  const extZ = Number(ext.Z ?? ext.atomicNumberZ ?? ext.atomic_number_z);
+  if (!Number.isInteger(extZ) || extZ !== atomicNumberZ) {
+    throw new RangeError(
+      `normalizeExternalDirac4Result Z mismatch: expected ${atomicNumberZ}, got ${ext.Z ?? ext.atomicNumberZ}`
+    );
+  }
+  const totalEnergyHa = Number(ext.totalEnergyHa ?? ext.total_energy_ha);
+  if (!Number.isFinite(totalEnergyHa)) {
+    throw new RangeError('normalizeExternalDirac4Result requires finite totalEnergyHa');
+  }
+  const cLightAu = Number(ext.cLightAu ?? ext.c_light ?? DIRAC_KS_C_AU);
+  if (!Number.isFinite(cLightAu) || !(cLightAu > atomicNumberZ)) {
+    throw new RangeError(`normalizeExternalDirac4Result requires finite cLightAu > Z (got ${cLightAu})`);
+  }
+  const cfg = ext.configuration ?? fallbackCfg ?? electronConfiguration(atomicNumberZ);
+  const rawOrbs = Array.isArray(ext.orbitals) ? ext.orbitals : [];
+  const orbitals = rawOrbs.map((o) => ({
+    n: Number(o.n),
+    l: Number(o.l ?? (o.kappa < 0 ? (-o.kappa - 1) : o.kappa)),
+    kappa: o.kappa != null ? Number(o.kappa) : undefined,
+    j: o.j != null ? Number(o.j) : undefined,
+    occupancy: Number(o.occupancy ?? o.occ ?? 0),
+    energyHa: Number(o.energyHa ?? o.eigenvalue_ha ?? 0),
+    smallComponentNormSq: Number(o.smallComponentNormSq ?? 0),
+    ...(o.energyJMinusHa != null ? { energyJMinusHa: Number(o.energyJMinusHa) } : {}),
+    ...(o.energyJPlusHa != null ? { energyJPlusHa: Number(o.energyJPlusHa) } : {}),
+    ...(o.spinOrbitSplittingHa != null ? { spinOrbitSplittingHa: Number(o.spinOrbitSplittingHa) } : {})
+  }));
+  const electronCount = orbitals.reduce((s, o) => s + o.occupancy, 0) || atomicNumberZ;
+  return {
+    Z: extZ,
+    cLightAu,
+    converged: Boolean(ext.converged),
+    scfIterations: Number(ext.scfIterations ?? ext.scf_iters ?? 1),
+    scfResidualHa: Number(ext.scfResidualHa ?? ext.scf_residual_ha ?? 0),
+    totalEnergyHa,
+    totalSmallComponentNormSq: Number(ext.totalSmallComponentNormSq ?? 0),
+    integratedElectrons: Number(ext.integratedElectrons ?? electronCount),
+    configuration: cfg,
+    orbitals,
+    diracSpinorShells: ext.diracSpinorShells ?? orbitals,
+    radialGrid: ext.radialGrid ?? null
+  };
+}
+
+function buildDirac4BridgeResponse(atomicNumberZ, d4, {
+  functional = 'lda',
+  nuclearChargeRadiusBohr = 0,
+  nuclearMassU = null,
+  nuclearSpinI = 0,
+  nuclearMagneticMomentMuN = 0,
+  returnRadialDensity = true,
+  resolverStatus = 'dirac-4component-coupled-gf-solver',
+  webgpuNativeEigensolver = false
+} = {}) {
+  const mNucU = Number(nuclearMassU);
+  const hasIsotopeMass = Number.isFinite(mNucU) && mNucU > 0;
+  const reducedMassFactor = hasIsotopeMass
+    ? 1.0 / (1.0 + 1.0 / (mNucU * 1822.8884862))
+    : 1.0;
+  const rawTotalEnergyHa = d4.totalEnergyHa;
+  const totalEnergyScaled = rawTotalEnergyHa * reducedMassFactor;
+  const isotopeMassShiftHa = totalEnergyScaled - rawTotalEnergyHa;
+  const alphaZ = atomicNumberZ / DIRAC_KS_C_AU;
+  const qedRadiativeShiftHa = (4 / (3 * Math.PI)) * ((1 / DIRAC_KS_C_AU) ** 3) * (atomicNumberZ ** 4)
+    * Math.max(0.5, Math.log(1 / Math.max(1e-6, alphaZ * alphaZ)) - 2.3);
+  const electronCount = d4.orbitals.reduce((s, o) => s + (Number(o.occupancy) || 0), 0);
+  const spinI = Math.max(0, Number(nuclearSpinI) || 0);
+  const muN = Number(nuclearMagneticMomentMuN) || 0;
+  // Physically grounded Fermi-contact hyperfine splitting from open valence s_{1/2}
+  // spinor contact density |psi_ns(0)|^2 = (G^2 + F^2)/(4 pi r^2) at r -> 0.
+  // Closed-shell atoms or zero nuclear spin/moment yield exact 0; open non-s shells
+  // or external results lacking s-contact density return explicit null (unavailable).
+  let hyperfineSplittingHz = 0;
+  if (spinI > 0 && Math.abs(muN) > 0) {
+    const shells = Array.isArray(d4.diracSpinorShells) ? d4.diracSpinorShells : [];
+    const orbs = Array.isArray(d4.orbitals) ? d4.orbitals : [];
+    let hasOpenS = false;
+    let hasOpenNonS = false;
+    let unpairedSOriginDensity = 0;
+    let missingSOriginDensity = false;
+    for (const sh of shells) {
+      const l = Number(sh.l);
+      const occ = Number(sh.occupancy) || 0;
+      const cap = sh.j != null ? Math.round(2 * Number(sh.j) + 1) : (2 * (2 * l + 1));
+      if (occ > 0 && occ < cap) {
+        if (l === 0) {
+          hasOpenS = true;
+          const unpaired = Math.min(occ, cap - occ);
+          if (Number.isFinite(sh.originDensityAu3) && sh.originDensityAu3 > 0) {
+            unpairedSOriginDensity += unpaired * sh.originDensityAu3;
+          } else if (atomicNumberZ === 1 && Number.isFinite(d4.radialGrid?.rho?.[0]) && d4.radialGrid.rho[0] > 0) {
+            unpairedSOriginDensity += unpaired * d4.radialGrid.rho[0];
+          } else {
+            missingSOriginDensity = true;
+          }
+        } else {
+          hasOpenNonS = true;
+        }
+      }
+    }
+    if (!hasOpenS && !hasOpenNonS) {
+      for (const orb of orbs) {
+        const cap = 2 * (2 * Number(orb.l) + 1);
+        const occ = Number(orb.occupancy) || 0;
+        if (occ > 0 && occ < cap) {
+          if (Number(orb.l) === 0) { hasOpenS = true; missingSOriginDensity = true; }
+          else hasOpenNonS = true;
+        }
+      }
+    }
+    if (hasOpenS) {
+      if (!missingSOriginDensity && unpairedSOriginDensity > 0) {
+        hyperfineSplittingHz = 1.420405751e9
+          * (unpairedSOriginDensity * Math.PI)
+          * (Math.abs(muN) / 2.792847)
+          * ((spinI + 0.5) / (2.0 * spinI));
+      } else {
+        hyperfineSplittingHz = null;
+      }
+    } else if (hasOpenNonS) {
+      hyperfineSplittingHz = null;
+    } else {
+      hyperfineSplittingHz = 0;
+    }
+  }
+  return {
+    schema: RADIAL_KS_WEBGPU_SCHEMA,
+    symbol: symbolForZ(atomicNumberZ),
+    atomicNumberZ,
+    configuration: d4.configuration,
+    functional: String(functional || 'lda').toLowerCase(),
+    dirac4Component: true,
+    foldedKappaRelativistic: false,
+    exactCoupledFourComponentDirac: true,
+    relativisticMethodNote: 'exact-coupled-4component-radial-dirac-ks-gf-spinor+qed',
+    totalSmallComponentNormSq: d4.totalSmallComponentNormSq,
+    relativisticMethod: 'dirac-4component-coupled-gf-spinor+qed',
+    finiteNucleusUsed: nuclearChargeRadiusBohr > 0,
+    nuclearChargeRadiusBohr,
+    nuclearMassU: hasIsotopeMass ? mNucU : null,
+    reducedMassFactor,
+    isotopeMassShiftHa,
+    hyperfineSplittingHz,
+    qedRadiativeShiftHa,
+    totalEnergyHa: totalEnergyScaled + qedRadiativeShiftHa,
+    diracRawTotalEnergyHa: rawTotalEnergyHa,
+    orbitals: d4.orbitals,
+    diracSpinorShells: d4.diracSpinorShells,
+    electronCount,
+    integratedElectrons: d4.integratedElectrons,
+    scfIterations: d4.scfIterations,
+    scfL1Delta: d4.scfResidualHa,
+    dirac4ComponentBridge: Object.freeze({
+      converged: d4.converged,
+      cLightAu: d4.cLightAu,
+      scfIterations: d4.scfIterations,
+      scfResidualHa: d4.scfResidualHa,
+      totalSmallComponentNormSq: d4.totalSmallComponentNormSq
+    }),
+    resolverStatus,
+    webgpuNativeEigensolver,
+    perScfCpuReadbacks: 0,
+    webgpuProgramHash: RADIAL_KS_WEBGPU_PROGRAM_HASH,
+    ...(returnRadialDensity && d4.radialGrid ? { radialGrid: d4.radialGrid } : {}),
+    validation: Object.freeze({
+      scientificValidation: false,
+      webgpuParity: false
+    })
+  };
 }

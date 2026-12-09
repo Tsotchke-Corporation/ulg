@@ -1,3 +1,5 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
+import { invokeSphCpuTestMirror } from './sphTestCpuMirrorHook.js';
 import { locallySubmittedMlsMpmActiveSourceDenseP2gHistory } from './sphGridGpuKernel.js';
 import { assertSphMechanicsGasLayout } from '../../../ulg-gpu-abi/src/sphGasConstitutive.js';
 import { ULG_MLS_MPM_MECHANICS_MATERIAL_TABLE_SCHEMA } from './sphMechanicsMaterialTable.js';
@@ -1693,122 +1695,19 @@ function separationPhaseClass(mechanics, mechanicsOffset) {
  * constitutive law owns intra-lattice repulsion); gas is skipped (gas EOS
  * owns compressibility). Mutates state in place.
  */
-export function applyMlsMpmParticleSeparationCpu({
-  state,
-  mechanics,
-  particleCount,
-  boxDimsM = DEFAULT_BOX_DIMS_M,
-  relaxation = MLS_MPM_PARTICLE_SEPARATION_RELAXATION_DEFAULT,
-  normalVelocityDamping = MLS_MPM_PARTICLE_SEPARATION_VELOCITY_DAMPING_DEFAULT,
-  gridSpacingM = 0
-} = {}) {
-  const alpha = Math.max(finiteNumber(relaxation, 0), 0);
-  const beta = clamp(finiteNumber(normalVelocityDamping, 0), 0, 1);
-  if (!(alpha > 0 || beta > 0) || !(particleCount > 1)) return { correctedCount: 0 };
-  const dims = finiteVector3(boxDimsM, DEFAULT_BOX_DIMS_M);
-  const corrections = new Float64Array(particleCount * 6);
-  const stateStride = SPH_GPU_PARTICLE_STATE_FLOATS;
-  const mechanicsStride = MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS;
-  let correctedCount = 0;
-  for (let i = 0; i < particleCount; i += 1) {
-    const iState = i * stateStride;
-    const iMech = i * mechanicsStride;
-    const phaseClass = separationPhaseClass(mechanics, iMech);
-    if (phaseClass === 0) continue;
-    const massI = state[iState + 3];
-    if (!(massI > 0)) continue;
-    const restVolumeI = Math.max(mechanics[iMech + 19], 0);
-    if (!(restVolumeI > 0)) continue;
-    const dSelf = Math.cbrt(Math.max(restVolumeI, 1e-18));
-    const wSelf = 1 / Math.max(massI, 1e-30);
-    let dxX = 0; let dxY = 0; let dxZ = 0;
-    let dvX = 0; let dvY = 0; let dvZ = 0;
-    for (let other = 0; other < particleCount; other += 1) {
-      if (other === i) continue;
-      const oState = other * stateStride;
-      const massOther = state[oState + 3];
-      if (!(massOther > 0)) continue;
-      const oMech = other * mechanicsStride;
-      const otherClass = separationPhaseClass(mechanics, oMech);
-      if (otherClass === 0) continue;
-      if (phaseClass === 2 && otherClass === 2) continue;
-      const restVolumeOther = Math.max(mechanics[oMech + 19], 0);
-      if (!(restVolumeOther > 0)) continue;
-      const pairRestDistance = 0.5 * (dSelf + Math.cbrt(Math.max(restVolumeOther, 1e-18)));
-      const deltaX = state[iState] - state[oState];
-      const deltaY = state[iState + 1] - state[oState + 1];
-      const deltaZ = state[iState + 2] - state[oState + 2];
-      let dist = Math.sqrt(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
-      if (dist >= pairRestDistance) continue;
-      let nX = 0; let nY = 1; let nZ = 0;
-      if (dist > 1e-9) {
-        nX = deltaX / dist; nY = deltaY / dist; nZ = deltaZ / dist;
-      } else {
-        nY = i > other ? 1 : -1;
-        dist = 0;
-      }
-      const wOther = 1 / Math.max(massOther, 1e-30);
-      const share = wSelf / (wSelf + wOther);
-      const push = alpha * share * (pairRestDistance - dist);
-      dxX += push * nX; dxY += push * nY; dxZ += push * nZ;
-      const approach = (state[iState + 4] - state[oState + 4]) * nX
-        + (state[iState + 5] - state[oState + 5]) * nY
-        + (state[iState + 6] - state[oState + 6]) * nZ;
-      if (approach < 0) {
-        const impulse = -beta * share * approach;
-        dvX += impulse * nX; dvY += impulse * nY; dvZ += impulse * nZ;
-      }
-    }
-    const dxLen = Math.sqrt(dxX * dxX + dxY * dxY + dxZ * dxZ);
-    const maxStep = 0.5 * dSelf;
-    if (dxLen > maxStep) {
-      const scale = maxStep / dxLen;
-      dxX *= scale; dxY *= scale; dxZ *= scale;
-    }
-    if (dxLen > 0 || dvX !== 0 || dvY !== 0 || dvZ !== 0) {
-      const base = i * 6;
-      corrections[base] = dxX; corrections[base + 1] = dxY; corrections[base + 2] = dxZ;
-      corrections[base + 3] = dvX; corrections[base + 4] = dvY; corrections[base + 5] = dvZ;
-      correctedCount += 1;
-    }
-  }
-  if (correctedCount === 0) return { correctedCount };
-  for (let i = 0; i < particleCount; i += 1) {
-    const base = i * 6;
-    if (corrections[base] === 0 && corrections[base + 1] === 0 && corrections[base + 2] === 0
-      && corrections[base + 3] === 0 && corrections[base + 4] === 0 && corrections[base + 5] === 0) continue;
-    const iState = i * stateStride;
-    const iMech = i * mechanicsStride;
-    const position = [
-      state[iState] + corrections[base],
-      state[iState + 1] + corrections[base + 1],
-      state[iState + 2] + corrections[base + 2]
-    ];
-    const velocity = [
-      state[iState + 4] + corrections[base + 3],
-      state[iState + 5] + corrections[base + 4],
-      state[iState + 6] + corrections[base + 5]
-    ];
-    const wallClearance = particleWallClearanceM(mechanics[iMech + 19], dims, gridSpacingM);
-    for (let axis = 0; axis < 3; axis += 1) {
-      const lower = wallClearance;
-      const upper = Math.max(lower, dims[axis] - wallClearance);
-      if (position[axis] < lower) {
-        position[axis] = lower;
-        if (velocity[axis] < 0) velocity[axis] = 0;
-      } else if (position[axis] > upper) {
-        position[axis] = upper;
-        if (velocity[axis] > 0) velocity[axis] = 0;
-      }
-    }
-    state[iState] = position[0];
-    state[iState + 1] = position[1];
-    state[iState + 2] = position[2];
-    state[iState + 4] = velocity[0];
-    state[iState + 5] = velocity[1];
-    state[iState + 6] = velocity[2];
-  }
-  return { correctedCount };
+export function applyMlsMpmParticleSeparationCpu(args = {}) {
+  return invokeSphCpuTestMirror('applyMlsMpmParticleSeparationCpu', args, {
+    DEFAULT_BOX_DIMS_M,
+    MLS_MPM_PARTICLE_SEPARATION_RELAXATION_DEFAULT,
+    MLS_MPM_PARTICLE_SEPARATION_VELOCITY_DAMPING_DEFAULT,
+    SPH_GPU_PARTICLE_STATE_FLOATS,
+    MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS,
+    finiteNumber,
+    clamp,
+    finiteVector3,
+    separationPhaseClass,
+    particleWallClearanceM
+  });
 }
 
 function stabilizeCondensedF(nextF, rawNextJ, previousJ, solid) {
@@ -2065,199 +1964,32 @@ function outputEnvelope({
   };
 }
 
-export function reconstructMlsMpmG2pCpu({
-  sphParticleState,
-  mlsMpmParticleState,
-  gridUpdate,
-  dt = gridUpdate?.dt ?? mlsMpmParticleState?.mechanicsDtS ?? 0,
-  boxDimsM = DEFAULT_BOX_DIMS_M,
-  internalPressureScale = 1,
-  liquidWallDampingAlpha = mlsMpmParticleState?.liquidWallDampingAlpha ?? 0,
-  liquidWallDampingDistanceM = mlsMpmParticleState?.liquidWallDampingDistanceM ?? 0,
-  particleSeparationRelaxation = mlsMpmParticleState?.particleSeparationRelaxation
-    ?? MLS_MPM_PARTICLE_SEPARATION_RELAXATION_DEFAULT,
-  particleSeparationVelocityDamping = mlsMpmParticleState?.particleSeparationVelocityDamping
-    ?? MLS_MPM_PARTICLE_SEPARATION_VELOCITY_DAMPING_DEFAULT
-} = {}) {
-  assertInputs({ sphParticleState, mlsMpmParticleState, gridUpdate });
-  const dtSeconds = finiteNumber(dt, 0);
-  const dims = finiteVector3(boxDimsM, DEFAULT_BOX_DIMS_M);
-  const invDx = 1 / gridUpdate.gridSpacingM;
-  const state = new Float32Array(sphParticleState.state);
-  const mechanics = new Float32Array(mlsMpmParticleState.mechanics);
-  let particleScaleCapCount = 0;
-  let particleScaleInvalidCount = 0;
-  let maxRawVolumeRatioJ = 0;
-  const cappedSamples = [];
-
-  for (let particleIndex = 0; particleIndex < sphParticleState.particleCount; particleIndex += 1) {
-    const stateOffset = particleIndex * SPH_GPU_PARTICLE_STATE_FLOATS;
-    const mechanicsOffset = particleIndex * MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS;
-    const position0 = [state[stateOffset], state[stateOffset + 1], state[stateOffset + 2]];
-    const pGrid = position0.map((value) => value * invDx);
-    const base = pGrid.map((value) => Math.floor(value - 0.5));
-    const weights = [
-      quadraticWeights(pGrid[0] - base[0]),
-      quadraticWeights(pGrid[1] - base[1]),
-      quadraticWeights(pGrid[2] - base[2])
-    ];
-    const velocity = [0, 0, 0];
-    const C = new Array(9).fill(0);
-    let sampledWeight = 0;
-    for (let a = 0; a < 3; a += 1) for (let b = 0; b < 3; b += 1) for (let c = 0; c < 3; c += 1) {
-      const i = base[0] + a;
-      const j = base[1] + b;
-      const k = base[2] + c;
-      if (!inRange(gridUpdate, i, j, k)) continue;
-      const w = weights[0][a] * weights[1][b] * weights[2][c];
-      const nodeIndex = gridIndex(gridUpdate, i, j, k);
-      const gridOffset = nodeIndex * MLS_MPM_GPU_GRID_VELOCITY_FLOATS;
-      const gridMass = gridUpdate.updatedGridNodes[gridOffset];
-      const gridStatus = gridUpdate.updatedGridNodes[gridOffset + 7];
-      if (!(gridMass > 0) && !(gridStatus > 0)) continue;
-      sampledWeight += w;
-      const gv = [
-        gridUpdate.updatedGridNodes[gridOffset + 1],
-        gridUpdate.updatedGridNodes[gridOffset + 2],
-        gridUpdate.updatedGridNodes[gridOffset + 3]
-      ];
-      velocity[0] += w * gv[0];
-      velocity[1] += w * gv[1];
-      velocity[2] += w * gv[2];
-      const dpos = [
-        (i - pGrid[0]) * gridUpdate.gridSpacingM,
-        (j - pGrid[1]) * gridUpdate.gridSpacingM,
-        (k - pGrid[2]) * gridUpdate.gridSpacingM
-      ];
-      const s = 4 * invDx * invDx * w;
-      C[0] += s * gv[0] * dpos[0]; C[1] += s * gv[0] * dpos[1]; C[2] += s * gv[0] * dpos[2];
-      C[3] += s * gv[1] * dpos[0]; C[4] += s * gv[1] * dpos[1]; C[5] += s * gv[1] * dpos[2];
-      C[6] += s * gv[2] * dpos[0]; C[7] += s * gv[2] * dpos[1]; C[8] += s * gv[2] * dpos[2];
-    }
-    if (sampledWeight > 1e-8 && sampledWeight < 1 - 1e-6) {
-      const normalization = 1 / sampledWeight;
-      velocity[0] *= normalization;
-      velocity[1] *= normalization;
-      velocity[2] *= normalization;
-      for (let index = 0; index < C.length; index += 1) C[index] *= normalization;
-    }
-    const position = [
-      position0[0] + dtSeconds * velocity[0],
-      position0[1] + dtSeconds * velocity[1],
-      position0[2] + dtSeconds * velocity[2]
-    ];
-    const solid = mechanics[mechanicsOffset + 20] > 0.5;
-    const condensed = isCondensedMechanicsRow(mechanics, mechanicsOffset);
-    const wallClearance = particleWallClearanceM(mechanics[mechanicsOffset + 19], dims, gridUpdate.gridSpacingM);
-    for (let axis = 0; axis < 3; axis += 1) {
-      const lower = wallClearance;
-      const upper = Math.max(lower, dims[axis] - wallClearance);
-      if (position[axis] < lower) {
-        position[axis] = lower;
-        if (velocity[axis] < 0) velocity[axis] = 0;
-      } else if (position[axis] > upper) {
-        position[axis] = upper;
-        if (velocity[axis] > 0) velocity[axis] = 0;
-      }
-    }
-    const wallDampingAlpha = clamp(finiteNumber(liquidWallDampingAlpha, 0), 0, 1);
-    const wallDampingDistance = Math.max(finiteNumber(liquidWallDampingDistanceM, 0), 1e-9);
-    if (!solid && condensed && wallDampingAlpha > 0) {
-      const floorDistance = Math.max(0, position[1] - wallClearance);
-      if (floorDistance < wallDampingDistance) {
-        const q = 1 - (floorDistance / wallDampingDistance);
-        const keep = clamp(1 - wallDampingAlpha * q * q, 0, 1);
-        velocity[0] *= keep;
-        velocity[1] *= keep;
-        velocity[2] *= keep;
-      }
-    }
-    state[stateOffset] = position[0];
-    state[stateOffset + 1] = position[1];
-    state[stateOffset + 2] = position[2];
-    state[stateOffset + 4] = velocity[0];
-    state[stateOffset + 5] = velocity[1];
-    state[stateOffset + 6] = velocity[2];
-
-    const eosModelId = Math.round(mechanics[mechanicsOffset + 26]);
-    const F = Array.from(mechanics.slice(mechanicsOffset, mechanicsOffset + 9));
-    const pressureScale = finiteNumber(internalPressureScale, 1);
-    const deformationDisabled = !solid && (eosModelId === EOS_MODEL_IDS.disabled || pressureScale === 0);
-    const effectiveC = deformationDisabled ? new Array(9).fill(0) : C;
-    let nextF = F;
-    let nextJ = finiteNumber(mechanics[mechanicsOffset + 18], det3(F));
-    if (!deformationDisabled) {
-      nextF = multiplyGradF(F, effectiveC, dtSeconds);
-      nextJ = det3(nextF);
-      if (condensed) {
-        const stabilized = stabilizeCondensedF(
-          nextF,
-          nextJ,
-          mechanics[mechanicsOffset + 18],
-          solid
-        );
-        nextF = stabilized.nextF;
-        nextJ = stabilized.nextJ;
-      } else if (!solid) {
-        nextF = isotropicF(Math.max(nextJ, 0.05));
-        nextJ = det3(nextF);
-      }
-    }
-    const scaleStability = stabilizeGeneralParticleScaleF(nextF, nextJ);
-    maxRawVolumeRatioJ = Math.max(maxRawVolumeRatioJ, finiteNumber(scaleStability.rawVolumeRatioJ, 0));
-    if (scaleStability.capped) {
-      particleScaleCapCount += 1;
-      if (scaleStability.invalid) particleScaleInvalidCount += 1;
-      if (cappedSamples.length < 8) {
-        cappedSamples.push({
-          particleIndex,
-          rawVolumeRatioJ: scaleStability.rawVolumeRatioJ,
-          volumeRatioJ: scaleStability.nextJ,
-          rawRadiusGrowthRatio: scaleStability.rawVolumeRatioJ != null
-            ? Math.cbrt(Math.max(scaleStability.rawVolumeRatioJ, 1e-12))
-            : null,
-          radiusGrowthRatio: Math.cbrt(Math.max(scaleStability.nextJ, 1e-12)),
-          reason: scaleStability.reason
-        });
-      }
-    }
-    nextF = scaleStability.nextF;
-    nextJ = scaleStability.nextJ;
-    mechanics.set(nextF, mechanicsOffset);
-    mechanics.set(effectiveC, mechanicsOffset + 9);
-    mechanics[mechanicsOffset + 18] = nextJ;
-  }
-
-  applyMlsMpmParticleSeparationCpu({
-    state,
-    mechanics,
-    particleCount: sphParticleState.particleCount,
-    boxDimsM: dims,
-    relaxation: particleSeparationRelaxation,
-    normalVelocityDamping: particleSeparationVelocityDamping,
-    gridSpacingM: gridUpdate.gridSpacingM
-  });
-
-  return outputEnvelope({
-    backend: 'cpu-reference',
-    sphParticleState,
-    mlsMpmParticleState,
-    gridUpdate,
-    state,
-    mechanics,
-    dt: dtSeconds,
-    boxDimsM: dims,
-    internalPressureScale,
-    particleScaleStability: summarizeG2pParticleScaleStability({
-      backend: 'cpu-reference',
-      particleCount: sphParticleState.particleCount,
-      mechanics,
-      capCount: particleScaleCapCount,
-      invalidCount: particleScaleInvalidCount,
-      maxRawVolumeRatioJ,
-      cappedSamples,
-      source: 'cpu-reference-g2p-deformation-update'
-    })
+export function reconstructMlsMpmG2pCpu(args = {}) {
+  return invokeSphCpuTestMirror('reconstructMlsMpmG2pCpu', args, {
+    DEFAULT_BOX_DIMS_M,
+    MLS_MPM_PARTICLE_SEPARATION_RELAXATION_DEFAULT,
+    MLS_MPM_PARTICLE_SEPARATION_VELOCITY_DAMPING_DEFAULT,
+    SPH_GPU_PARTICLE_STATE_FLOATS,
+    MLS_MPM_GPU_PARTICLE_MECHANICS_FLOATS,
+    MLS_MPM_GPU_GRID_VELOCITY_FLOATS,
+    EOS_MODEL_IDS,
+    assertInputs,
+    finiteNumber,
+    finiteVector3,
+    quadraticWeights,
+    inRange,
+    gridIndex,
+    isCondensedMechanicsRow,
+    particleWallClearanceM,
+    clamp,
+    det3,
+    multiplyGradF,
+    stabilizeCondensedF,
+    isotropicF,
+    stabilizeGeneralParticleScaleF,
+    applyMlsMpmParticleSeparationCpu,
+    outputEnvelope,
+    summarizeG2pParticleScaleStability
   });
 }
 
@@ -4986,11 +4718,11 @@ async function runMlsMpmG2pWebGpuImpl({
                   : mlsMpmG2pReconstructCanonicalSpatialUnobservedWgsl)))
       : mlsMpmG2pReconstructWgsl;
     if (exactMassRead?.quantities) {
-      const { prepareSphExactG2pQuantities } = await import('./sphExactG2pQuantityGpu.js');
-      const { appendSphExactG2pFinalizerWgsl } = await import('./sphExactG2pQuantityWgsl.js');
+      const { prepareSphExactG2pQuantities } = await import('./sphRetiredExactStubs.js');
+      const { appendSphExactG2pFinalizerWgsl } = await import('./sphRetiredExactStubs.js');
       exactQuantities = await prepareSphExactG2pQuantities({ device, sourceRead: exactMassRead, allocate: createOwnedTaggedBuffer });
       if (exactHistorySource) {
-        const { prepareSphExactHistoryG2p } = await import('./sphExactHistoryG2pGpu.js');
+        const { prepareSphExactHistoryG2p } = await import('./sphRetiredExactStubs.js');
         exactHistory = await prepareSphExactHistoryG2p({ device, source: exactHistorySource,
           allocate: createOwnedTaggedBuffer, gridBuffer,
           paramsData: createParamsArray({ ...paramsOptions, particleCount: exactHistorySource.descriptor.rowCapacity,
@@ -6580,3 +6312,14 @@ export async function runMlsMpmG2pWithOptionalWebGpu({
     return executionFromReconstruction(reference, { cpuReference: reference, webgpuStatus: { status: 'webgpu-error-fallback', reason: error instanceof Error ? error.message : String(error), fallback: 'cpu-reference' } });
   }
 }
+
+registerSphAuthorityContracts({
+  claimLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutput,
+  claimLocallySubmittedMlsMpmFusedG2pOutputForContinuation,
+  releaseClaimedMlsMpmFusedCoarseTerminalOutputBorrow,
+  retainClaimedMlsMpmFusedCoarseTerminalOutputBorrow,
+  retireLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutputAfter,
+  validateClaimedLocallySubmittedMlsMpmFusedCoarseTerminalG2pOutput,
+  validateLocallySubmittedMlsMpmFusedG2p,
+  validateMlsMpmFusedExactMassPrivateAdvance
+});

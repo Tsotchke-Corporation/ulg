@@ -25,8 +25,40 @@ import {
 } from '../unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from '../materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  IPC_STATUS_BITS,
+  computeRigidSystemInvariants,
+  createIpcPpfContactOperator
+} from '../../../../ulg-core/operators/ipcPpfContactGpu.js';
+import {
+  STUDIO_ESHKOL_SSE1_ADAPTER_SCHEMA,
+  runStudioEshkolSse1ResidentSequenceWebGpu
+} from '../../../../ulg-core/operators/studioSse1Adapter.js';
 
 export const ULG_STRUCTURAL_FSI_OPERATOR_ID = 'unified-structural-shell-fsi';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'ipc-ppf-contact-and-sse1-mpm-fsi@2',
+  schema: STUDIO_ESHKOL_SSE1_ADAPTER_SCHEMA,
+  targetModules: Object.freeze([
+    'ulg-core/operators/ipcPpfContactGpu.js',
+    'ulg-core/operators/studioSse1Adapter.js'
+  ]),
+  ipcStatusBits: IPC_STATUS_BITS,
+  capabilities: Object.freeze([
+    'ipc-c2-log-barrier-zero-cas',
+    'svd-qr-locked-eshkol-sse1-mpm-fsi'
+  ])
+});
+
+export function createCanonicalStructuralFsiSolvers(device, options = {}) {
+  return Object.freeze({
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
+    createIpcContactOperator: (ipcOpts = {}) => createIpcPpfContactOperator(device, { ...options, ...ipcOpts }),
+    runSse1MpmFsiSteps: (sse1Opts = {}) => runStudioEshkolSse1ResidentSequenceWebGpu({ device, ...sse1Opts }),
+    computeRigidSystemInvariants
+  });
+}
 
 // ---- Pure-JS Shell Mesh Compiler (Exact Adjacent Opposite Vertices, Dihedrals & Real Mass) ----
 
@@ -1406,11 +1438,15 @@ export function createUnifiedStructuralFsiOperator(world, {
 
   return Object.freeze({
     id,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasSolid && w.solidElemCount > 0),
     prepareStep,
     encodeStep,
+    createCanonicalIpcContactOperator: (ipcOpts = {}) => createIpcPpfContactOperator(device, ipcOpts),
+    runCanonicalSse1MpmFsiSteps: (sse1Opts = {}) => runStudioEshkolSse1ResidentSequenceWebGpu({ device, ...sse1Opts }),
+    computeRigidSystemInvariants,
     getTelemetry: () => ({ ...lastMetrics }),
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {

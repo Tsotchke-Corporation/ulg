@@ -1186,3 +1186,69 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under canonical SS directory or unified operators"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # ULG 2.0 Phase 0 Hygiene, Core/View/Apps Separation (ADR-0006) &
+  # Atoms-to-Qubits-to-Silicon Co-Design Contracts (ADR-0007)
+  # =========================================================================
+  - name: ulg2-phase0-hygiene-and-governance
+    aliases: [phase0, ulg2-phase0, newton3-zero-scc]
+    tier: development
+    planes: [source, tests, governance]
+    subject_model: "ULG 2.0 Phase 0 repo hygiene, Newton's 3rd Law pairwise restitution conservation, 0 circular SCCs, worktree-safe asset staging, and ADR-0006/0007 governance"
+    authored: "2026-12-09"
+    review_by: "2027-03-01"
+    criteria:
+      - id: phase0-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "ULG architecture model holds with scoped forbidden_override regexes and ULG-Core/sibling contract registrations"
+        action: fix_architecture_model_invariants
+      - id: phase0-hygiene-and-newton3-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [ulg2-phase0-hygiene-and-newton3]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "test_phase0_hygiene_and_newton3 proves |Delta P| < 1e-6 on asymmetric 1v3 contacts, 0 static circular SCCs in src/runtime/, 0 retired 63-limb files, 0 Vite regex hacks, clean stage-service-assets.mjs, and valid ADR-0006/0007 JSONs"
+        action: run_phase0_hygiene_and_newton3_tests
+
+  - name: ulg2-core-view-apps-separation
+    aliases: [adr-0006, core-view-apps]
+    tier: development
+    planes: [source, tests, abi]
+    subject_model: "ADR-0006 strict ulg-core / ulg-view / ulg-apps unidirectional separation and versioned Public ABI"
+    authored: "2026-12-09"
+    review_by: "2027-03-01"
+    criteria:
+      - <<: *ulg_campaign_receipt
+        id: ulg2-core-zero-dom-dependency
+        label: "ulg-core compiles and tests with zero DOM, Three.js, visualization, or demo imports and zero circular SCCs"
+        event_names: [core-zero-dom-dependency]
+        event_contract_ids: [ulg2.core-view-apps-separation.v1]
+      - <<: *ulg_campaign_receipt
+        id: ulg2-public-abi-parity
+        label: "Versioned C11 (ulg_world_abi.h), WASM, and WebGPU SSE1/SoA public ABIs pass host and cross-backend parity tests"
+        event_names: [public-abi-parity]
+        event_contract_ids: [ulg2.core-view-apps-separation.v1]
+
+  - name: ulg2-atoms-to-qubits-to-silicon-codesign
+    aliases: [adr-0007, atoms-to-qubits-to-silicon]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "ADR-0007 Atoms-to-Qubits-to-Silicon cross-repository co-design contracts across ULG and Tsotchke sibling repos"
+    authored: "2026-12-09"
+    review_by: "2027-03-01"
+    criteria:
+      - <<: *ulg_campaign_receipt
+        id: ulg2-atomic-symmetry-qgtl-contract
+        label: "ULG Gate 1 DFT/MD exports bind cleanly to libirrep IBZ irreps and QGTL Berry/Fubini-Study/QFI metrics with provenance"
+        event_names: [atomic-symmetry-qgtl-contract]
+        event_contract_ids: [ulg2.atoms-to-qubits-to-silicon.v1]
+      - <<: *ulg_campaign_receipt
+        id: ulg2-materials-qubit-silicon-codesign
+        label: "Physical phonon/EM noise channels drive MoonLab/quantum_simulator QEC and cycle-coupled RTL-thermal co-simulation with conservation-gated SbNN fallback and SHA-256 receipts"
+        event_names: [materials-qubit-silicon-codesign]
+        event_contract_ids: [ulg2.atoms-to-qubits-to-silicon.v1]

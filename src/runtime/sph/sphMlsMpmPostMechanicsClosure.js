@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import { runSphLedgerParcelCandidateWebGpu, resolveSphLedgerParcelCandidateSourceCapture,
   retainedSphLedgerParcelCandidateBuffers } from './sphLedgerParcelCandidateGpu.js';
 import { resolveSphWallReservoirAuthority } from '../thermalEnvironmentAuthority.js';
@@ -3255,7 +3256,7 @@ export async function runMlsMpmPostMechanicsClosureWebGpu({
     reactionLedgerMode = Boolean(massCapture && massCapture.seals[0]?.exactEnergy && !massCapture.seals[0]?.exactThermal
       && massCapture.g2p.sourceRead.energy && !reactionTable?.energyAuthority);
     if (massCapture && !reactionLedgerMode) {
-      const { runSphExactReactionSourceSelectionWebGpu } = await import('./sphExactReactionSourceGpu.js');
+      const { runSphExactReactionSourceSelectionWebGpu } = await import('./sphRetiredExactStubs.js');
       exactReactionSelection = await runSphExactReactionSourceSelectionWebGpu({ device,
         thermalResult: thermalStep, thermalSourceCapture: massCapture.tokens.get('thermalStep'),
         g2pResult: postMechanicsG2pResult, transaction: schroederSpatialEpochTransaction,
@@ -4456,3 +4457,7 @@ export async function runMlsMpmPostMechanicsClosureWebGpu({
     throw error;
   }
 }
+
+registerSphAuthorityContracts({
+  validateMlsMpmPostMechanicsContinuationClaim
+});

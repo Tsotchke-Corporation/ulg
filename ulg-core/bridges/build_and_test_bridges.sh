@@ -67,6 +67,29 @@ echo "==> [2/4] Compiling Phase 4 bridges & test suite with -Wall -Wextra -Werro
   -c "${SCRIPT_DIR}/test_tsotchke_stack_bridges.c" \
   -o "${BUILD_DIR}/test_tsotchke_stack_bridges.o"
 
+MOONLAB_LIB_DIR="${MOONLAB_LIB_DIR:-}"
+if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
+  for cand in \
+    "${MOONLAB_ROOT}/build-tensorcore" \
+    "${MOONLAB_ROOT}/build" \
+    "/usr/local/lib" \
+    "/opt/homebrew/lib"; do
+    if [[ -f "${cand}/libquantumsim.dylib" || -f "${cand}/libquantumsim.so" ]]; then
+      MOONLAB_LIB_DIR="${cand}"
+      break
+    fi
+  done
+fi
+if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
+  echo "ERROR: libquantumsim not found under ${MOONLAB_ROOT} or /usr/local/lib" >&2
+  exit 1
+fi
+
+LIBOMP_RPATH_ARGS=()
+if [[ -d "/opt/homebrew/opt/libomp/lib" ]]; then
+  LIBOMP_RPATH_ARGS=(-Wl,-rpath,"/opt/homebrew/opt/libomp/lib")
+fi
+
 "${CC}" ${STRICT_CFLAGS} \
   "${BUILD_DIR}/test_tsotchke_stack_bridges.o" \
   "${BUILD_DIR}/ulg_quantum_materials_bridge.o" \
@@ -77,9 +100,10 @@ echo "==> [2/4] Compiling Phase 4 bridges & test suite with -Wall -Wextra -Werro
   "${BUILD_DIR}/sbnn_llg.o" \
   "${BUILD_DIR}/vm_wgsl_emitter.o" \
   "${BUILD_DIR}/eshkol_mpm_emitter.o" \
-  -L"${MOONLAB_ROOT}/build-tensorcore" -Wl,-rpath,"${MOONLAB_ROOT}/build-tensorcore" -lquantumsim \
   -L"${TENSORCORE_ROOT}/build" -Wl,-rpath,"${TENSORCORE_ROOT}/build" -ltensorcore \
   -L"${LIBIRREP_ROOT}/release/1.4.0/lib/macos-arm64" -Wl,-rpath,"${LIBIRREP_ROOT}/release/1.4.0/lib/macos-arm64" -llibirrep \
+  "${MOONLAB_LIB_DIR}/libquantumsim.dylib" -Wl,-rpath,"${MOONLAB_LIB_DIR}" \
+  "${LIBOMP_RPATH_ARGS[@]}" \
   -lm \
   -o "${BUILD_DIR}/test_tsotchke_stack_bridges"
 

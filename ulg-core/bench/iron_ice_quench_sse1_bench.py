@@ -23,15 +23,32 @@ Verifies live in real Chrome WebGPU:
 """
 import http.server
 import json
+import os
 import socketserver
 import sys
 import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-WT = Path("/Users/tyr/Desktop/ULG/.worktrees/ulg2-proof-slice-mpm")
-PEERCOMPUTE_ROOT = Path("/Users/tyr/Desktop/peercompute/peercompute/src/peercompute")
-MC_ROOT = Path("/Users/tyr/.gemini/antigravity-cli/brain/452f1891-47e1-4438-8b42-903b6c3d6e8a/scratch/webgpu-marching-cubes/src")
+
+def _discover_sibling_path(env_var: str, rel_subpath: str, base_dir: Path) -> Path:
+    env_val = os.environ.get(env_var)
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    for rel_prefix in ("..", "../../..", "../../../.."):
+        candidate = (base_dir / rel_prefix / rel_subpath).resolve()
+        if candidate.exists():
+            return candidate
+    return (base_dir / ".." / rel_subpath).resolve()
+
+
+WT = Path(os.environ.get("ULG_WORKTREE", str(Path(__file__).resolve().parents[2]))).resolve()
+PEERCOMPUTE_ROOT = _discover_sibling_path(
+    "ULG_PEERCOMPUTE_SRC", "peercompute/peercompute/src/peercompute", WT
+)
+MC_ROOT = _discover_sibling_path(
+    "ULG_WEBGPU_MC_SRC", "webgpu-marching-cubes/src", WT
+)
 
 BENCH_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>ULG 2.0 iron-ice-quench SSE1 + Marching-Cubes Benchmark</title></head>

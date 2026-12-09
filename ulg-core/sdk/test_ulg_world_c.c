@@ -806,8 +806,294 @@ int main(void) {
     }
     printf("[PASS] 11. M1 non-zero gravity momentum impulse check verified\n");
 
+    /* 12. Eshkol ABI-v2 fingerprint + ulg.world.v2 Protobuf checkpoint round-trip & corruption rejection */
+    {
+        const char* fp = ulg_world_abi_fingerprint();
+        CHECK(fp != NULL && strcmp(fp, "ulg-world-v2:abi2h32s6a16") == 0,
+              "ulg_world_abi_fingerprint must return ulg-world-v2:abi2h32s6a16");
+        CHECK(ulg_world_abi_fingerprint_compatible("abi2h32s6a16") == 1,
+              "must accept Eshkol ABI-v2 cache tag abi2h32s6a16");
+        CHECK(ulg_world_abi_fingerprint_compatible("ulg-world-v2:abi2h32s6a16") == 1,
+              "must accept full ABI-v2 fingerprint");
+        CHECK(ulg_world_abi_fingerprint_compatible("abi1h8s0a8") == 0,
+              "must reject stale ABI-v1 cache tag");
+        CHECK(ulg_world_abi_fingerprint_compatible(NULL) == 0 &&
+              ulg_world_abi_fingerprint_compatible("") == 0,
+              "must fail closed on NULL/empty ABI tag");
+
+        char pb_path[256];
+        snprintf(pb_path, sizeof(pb_path), "/tmp/ulg_world_v2_test_%ld.pb", (long)getpid());
+        CHECK(ulg_world_checkpoint_save_proto(w, pb_path) == ULG_OK,
+              "ulg_world_checkpoint_save_proto failed");
+
+        ulg_world_t* pb_loaded = NULL;
+        CHECK(ulg_world_checkpoint_load_proto(pb_path, &pb_loaded) == ULG_OK && pb_loaded != NULL,
+              "ulg_world_checkpoint_load_proto failed");
+
+        ulg_world_stats_t s_orig, s_pb;
+        CHECK(ulg_world_get_stats(w, &s_orig) == ULG_OK, "stats orig failed");
+        CHECK(ulg_world_get_stats(pb_loaded, &s_pb) == ULG_OK, "stats pb_loaded failed");
+        CHECK(s_orig.step == s_pb.step && s_orig.particle_count == s_pb.particle_count &&
+              s_orig.sim_time_s == s_pb.sim_time_s &&
+              strcmp(s_orig.state_sha256, s_pb.state_sha256) == 0,
+              "Protobuf round-trip must preserve exact step, sim_time_s, count, and TensorCore SHA-256");
+
+        ulg_particle_soa_view_t v_orig, v_pb;
+        CHECK(ulg_world_get_particles(w, &v_orig) == ULG_OK &&
+              ulg_world_get_particles(pb_loaded, &v_pb) == ULG_OK,
+              "get_particles for protobuf parity failed");
+        CHECK(v_orig.count == v_pb.count, "particle count mismatch after protobuf load");
+        for (uint32_t i = 0u; i < v_orig.count; ++i) {
+            CHECK(v_orig.pos_x[i] == v_pb.pos_x[i] && v_orig.pos_y[i] == v_pb.pos_y[i] &&
+                  v_orig.pos_z[i] == v_pb.pos_z[i] && v_orig.vel_x[i] == v_pb.vel_x[i] &&
+                  v_orig.enthalpy[i] == v_pb.enthalpy[i] && v_orig.J[i] == v_pb.J[i] &&
+                  v_orig.material_id[i] == v_pb.material_id[i],
+                  "bit-exact particle SoA mismatch after protobuf load");
+        }
+        ulg_world_destroy(pb_loaded);
+
+        /* Corruption rejection 1: flip a single byte in payload */
+        FILE* cf = fopen(pb_path, "r+b");
+        CHECK(cf != NULL, "open pb for corruption test");
+        CHECK(fseek(cf, 48, SEEK_SET) == 0, "seek pb");
+        int orig_b = fgetc(cf);
+        CHECK(orig_b != EOF, "read pb byte");
+        CHECK(fseek(cf, 48, SEEK_SET) == 0, "seek back pb");
+        fputc(orig_b ^ 0xFF, cf);
+        fclose(cf);
+
+        ulg_world_t* corrupt_w = NULL;
+        CHECK(ulg_world_checkpoint_load_proto(pb_path, &corrupt_w) != ULG_OK && corrupt_w == NULL,
+              "corrupted protobuf checkpoint must be rejected fail-closed");
+
+        /* Corruption rejection 2: truncated file */
+        FILE* tf = fopen(pb_path, "wb");
+        CHECK(tf != NULL, "open truncated pb");
+        const uint8_t trunc_bytes[4] = { 0x08u, 0x80u, 0x80u, 0x80u };
+        fwrite(trunc_bytes, 1u, sizeof(trunc_bytes), tf);
+        fclose(tf);
+        CHECK(ulg_world_checkpoint_load_proto(pb_path, &corrupt_w) == ULG_ERR_IO && corrupt_w == NULL,
+              "truncated varint protobuf must fail closed");
+
+        /* Corruption rejection 3: embedded NUL in F_ABI_FINGERPRINT (Audit 1 M5) */
+        {
+            const char* fp = ulg_world_abi_fingerprint();
+            size_t fplen = strlen(fp);
+            uint8_t nul_pb[128];
+            size_t np = 0u;
+            /* Field 1 (abi_version = ULG_WORLD_ABI_VERSION) */
+            nul_pb[np++] = (1u << 3u) | 0u;
+            uint64_t av = (uint64_t)ULG_WORLD_ABI_VERSION;
+            while (av > 0x7Fu) { nul_pb[np++] = (uint8_t)((av & 0x7Fu) | 0x80u); av >>= 7u; }
+            nul_pb[np++] = (uint8_t)av;
+            /* Field 2 (abi_fingerprint with embedded NUL + trailing bytes) */
+            nul_pb[np++] = (2u << 3u) | 2u;
+            nul_pb[np++] = (uint8_t)(fplen + 5u);
+            memcpy(nul_pb + np, fp, fplen); np += fplen;
+            nul_pb[np++] = '\0';
+            memcpy(nul_pb + np, "evil", 4u); np += 4u;
+            FILE* nf = fopen(pb_path, "wb");
+            CHECK(nf != NULL, "open embedded-NUL pb");
+            fwrite(nul_pb, 1u, np, nf);
+            fclose(nf);
+            CHECK(ulg_world_checkpoint_load_proto(pb_path, &corrupt_w) == ULG_ERR_IO && corrupt_w == NULL,
+                  "embedded NUL byte in F_ABI_FINGERPRINT must fail closed");
+        }
+
+        /* Corruption rejection 4: non-regular file (/dev/null) fails fstat S_ISREG check */
+        CHECK(ulg_world_checkpoint_load_proto("/dev/null", &corrupt_w) == ULG_ERR_IO && corrupt_w == NULL,
+              "non-regular file /dev/null must fail closed in checkpoint_load_proto");
+
+        /* Config guards: domain_size < 1e-12 and fno_bins > 65536 rejected */
+        {
+            ulg_world_config_t bad_cfg;
+            ulg_world_config_init(&bad_cfg);
+            bad_cfg.enable_moonlab_materials = 0u;
+            bad_cfg.domain_size = 1e-15;
+            ulg_world_t* bw = NULL;
+            CHECK(ulg_world_create(&bad_cfg, &bw) == ULG_ERR_INVALID_ARG && bw == NULL,
+                  "domain_size < 1e-12 must fail closed");
+            ulg_world_config_init(&bad_cfg);
+            bad_cfg.enable_moonlab_materials = 0u;
+            bad_cfg.enable_sbnn_surrogate = 1u;
+            bad_cfg.fno_bins = 131072u;
+            bad_cfg.fno_modes = 8u;
+            CHECK(ulg_world_create(&bad_cfg, &bw) == ULG_ERR_INVALID_ARG && bw == NULL,
+                  "fno_bins > 65536 must fail closed");
+        }
+
+        (void)remove(pb_path);
+    }
+    printf("[PASS] 12. Eshkol ABI-v2 fingerprint + ulg.world.v2 Protobuf checkpoint round-trip & corruption rejection verified\n");
+
+    /* 13. Native Metal GPU Execution, CPU f64 Parity, Roofline Telemetry & Fail-Closed CUDA/Vulkan */
+    {
+        char dev_name[128];
+        memset(dev_name, 0, sizeof(dev_name));
+        CHECK(ulg_gpu_backend_available(ULG_BACKEND_CPU_F64, dev_name, sizeof(dev_name)) == 1,
+              "CPU f64 backend must always be available");
+        CHECK(ulg_gpu_backend_available(ULG_BACKEND_CUDA_GPU, dev_name, sizeof(dev_name)) == 0,
+              "Unwired CUDA backend probe must return 0");
+        CHECK(ulg_gpu_backend_available(ULG_BACKEND_VULKAN_GPU, dev_name, sizeof(dev_name)) == 0,
+              "Unwired Vulkan backend probe must return 0");
+
+        /* CUDA & Vulkan must fail closed cleanly with ULG_ERR_UNAVAILABLE when ICD/driver absent */
+        ulg_world_t* w_fc = NULL;
+        CHECK(ulg_world_fork(w, &w_fc) == ULG_OK && w_fc != NULL, "fork for fail-closed GPU check failed");
+        ulg_world_stats_t s_before_fc, s_after_fc;
+        CHECK(ulg_world_get_stats(w_fc, &s_before_fc) == ULG_OK, "stats pre fail-closed failed");
+
+        ulg_gpu_telemetry_t unused_telem;
+        memset(&unused_telem, 0, sizeof(unused_telem));
+        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_CUDA_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+              "CUDA backend must fail closed with ULG_ERR_UNAVAILABLE when driver/PTX absent");
+        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_VULKAN_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+              "Vulkan backend must fail closed with ULG_ERR_UNAVAILABLE when ICD/SPIR-V absent");
+        CHECK(ulg_world_get_stats(w_fc, &s_after_fc) == ULG_OK, "stats post fail-closed failed");
+        CHECK(strcmp(s_before_fc.state_sha256, s_after_fc.state_sha256) == 0 &&
+              s_before_fc.step == s_after_fc.step,
+              "Failed GPU dispatch must leave committed world state bit-identical");
+        ulg_world_destroy(w_fc);
+
+#ifdef __APPLE__
+        memset(dev_name, 0, sizeof(dev_name));
+        CHECK(ulg_gpu_backend_available(ULG_BACKEND_METAL_GPU, dev_name, sizeof(dev_name)) == 1 &&
+              dev_name[0] != '\0',
+              "Apple Silicon Metal GPU backend must be available on macOS");
+
+        /* Compare live Metal GPU step vs exact CPU f64 reference */
+        ulg_world_t* w_cpu = NULL;
+        ulg_world_t* w_gpu = NULL;
+        CHECK(ulg_world_fork(w, &w_cpu) == ULG_OK && w_cpu != NULL, "fork w_cpu failed");
+        CHECK(ulg_world_fork(w, &w_gpu) == ULG_OK && w_gpu != NULL, "fork w_gpu failed");
+
+        const double gpu_dt = 2.0e-6;
+        const uint32_t gpu_substeps = 4u;
+        ulg_gpu_telemetry_t telem_cpu, telem_gpu;
+        memset(&telem_cpu, 0, sizeof(telem_cpu));
+        memset(&telem_gpu, 0, sizeof(telem_gpu));
+
+        CHECK(ulg_world_step_gpu_backend(w_cpu, ULG_BACKEND_CPU_F64, gpu_substeps, gpu_dt, &telem_cpu) == ULG_OK,
+              "CPU reference step failed");
+        CHECK(ulg_world_step_gpu(w_gpu, gpu_substeps, gpu_dt, &telem_gpu) == ULG_OK,
+              "Live Metal ulg_world_step_gpu failed");
+
+        CHECK(telem_gpu.backend_kind == (uint32_t)ULG_BACKEND_METAL_GPU, "expected Metal backend kind");
+        CHECK(telem_gpu.zero_copy_unified_memory == 1u, "expected Apple Silicon unified memory zero-copy");
+        CHECK(telem_gpu.active_particles == N && telem_gpu.substeps_executed == gpu_substeps,
+              "Metal telemetry counts mismatch");
+        CHECK(telem_gpu.gpu_time_ns > 0u && telem_gpu.host_time_ns > 0u,
+              "Metal telemetry timings must be positive");
+        CHECK(telem_gpu.flops_executed > 0u && telem_gpu.bytes_moved > 0u,
+              "Metal telemetry FLOP/byte counters must be positive");
+        CHECK(isfinite(telem_gpu.achieved_gflops) && telem_gpu.achieved_gflops > 0.0 &&
+              isfinite(telem_gpu.achieved_gbps) && telem_gpu.achieved_gbps > 0.0,
+              "Metal roofline GFLOP/s and GB/s must be strictly positive and finite");
+
+        ulg_particle_soa_view_t vc, vg;
+        CHECK(ulg_world_get_particles(w_cpu, &vc) == ULG_OK &&
+              ulg_world_get_particles(w_gpu, &vg) == ULG_OK,
+              "get_particles for GPU vs CPU parity failed");
+        double max_pos_err = 0.0;
+        double max_vel_err = 0.0;
+        double max_temp_err = 0.0;
+        for (uint32_t i = 0u; i < N; ++i) {
+            double ex = fabs(vg.pos_x[i] - vc.pos_x[i]);
+            double ey = fabs(vg.pos_y[i] - vc.pos_y[i]);
+            double ez = fabs(vg.pos_z[i] - vc.pos_z[i]);
+            double ev = fmax(fabs(vg.vel_x[i] - vc.vel_x[i]),
+                             fmax(fabs(vg.vel_y[i] - vc.vel_y[i]), fabs(vg.vel_z[i] - vc.vel_z[i])));
+            double eT = fabs(vg.temperature[i] - vc.temperature[i]);
+            if (ex > max_pos_err) max_pos_err = ex;
+            if (ey > max_pos_err) max_pos_err = ey;
+            if (ez > max_pos_err) max_pos_err = ez;
+            if (ev > max_vel_err) max_vel_err = ev;
+            if (eT > max_temp_err) max_temp_err = eT;
+        }
+        CHECK(max_pos_err < 1.0e-4, "Metal f32 vs CPU f64 position error exceeded 1e-4");
+        CHECK(max_vel_err < 1.0e-2, "Metal f32 vs CPU f64 velocity error exceeded 1e-2");
+        CHECK(max_temp_err < 0.5,   "Metal f32 vs CPU f64 temperature error exceeded 0.5 K");
+        ulg_world_destroy(w_cpu);
+        ulg_world_destroy(w_gpu);
+
+        /* Larger 2048-particle roofline probe (< 2 MiB unified Metal buffers) */
+        ulg_world_config_t bcfg;
+        ulg_world_config_init(&bcfg);
+        bcfg.max_particles            = 2048u;
+        bcfg.grid_nx                  = 20u;
+        bcfg.grid_ny                  = 20u;
+        bcfg.grid_nz                  = 20u;
+        bcfg.enable_moonlab_materials = 0u;
+        bcfg.enable_sbnn_surrogate    = 0u;
+
+        ulg_world_t* wb = NULL;
+        CHECK(ulg_world_create(&bcfg, &wb) == ULG_OK && wb != NULL, "roofline world create failed");
+        const uint32_t NB = 2048u;
+        double* bpx = (double*)calloc(NB, sizeof(double));
+        double* bpy = (double*)calloc(NB, sizeof(double));
+        double* bpz = (double*)calloc(NB, sizeof(double));
+        double* bvx = (double*)calloc(NB, sizeof(double));
+        double* bvy = (double*)calloc(NB, sizeof(double));
+        double* bvz = (double*)calloc(NB, sizeof(double));
+        double* bm  = (double*)calloc(NB, sizeof(double));
+        double* bh  = (double*)calloc(NB, sizeof(double));
+        double* bT  = (double*)calloc(NB, sizeof(double));
+        double* bJ  = (double*)calloc(NB, sizeof(double));
+        uint32_t* bmid = (uint32_t*)calloc(NB, sizeof(uint32_t));
+        CHECK(bpx && bpy && bpz && bvx && bvy && bvz && bm && bh && bT && bJ && bmid, "roofline alloc failed");
+        UlgUnifiedMatRow r0;
+        CHECK(ulg_world_get_material_row(wb, 0u, &r0) == ULG_OK, "get_material_row failed");
+        double cp0 = (double)r0.thermo[2];
+        for (uint32_t i = 0u; i < NB; ++i) {
+            uint32_t gx = i % 16u;
+            uint32_t gy = (i / 16u) % 16u;
+            uint32_t gz = i / 256u;
+            bpx[i] = 0.25 + 0.50 * ((double)gx / 15.0);
+            bpy[i] = 0.25 + 0.50 * ((double)gy / 15.0);
+            bpz[i] = 0.25 + 0.50 * ((double)gz / 7.0);
+            bvx[i] = 0.05 * ((double)gx / 15.0 - 0.5);
+            bvy[i] = -0.04 * ((double)gy / 15.0 - 0.5);
+            bvz[i] = 0.03 * ((double)gz / 7.0 - 0.5);
+            bm[i]  = 0.01;
+            bT[i]  = 310.0 + 40.0 * ((double)gx / 15.0);
+            bh[i]  = cp0 * bT[i];
+            bJ[i]  = 0.999;
+            bmid[i] = 0u;
+        }
+        ulg_particle_soa_view_t bview;
+        memset(&bview, 0, sizeof(bview));
+        bview.count = NB; bview.capacity = NB;
+        bview.pos_x = bpx; bview.pos_y = bpy; bview.pos_z = bpz;
+        bview.vel_x = bvx; bview.vel_y = bvy; bview.vel_z = bvz;
+        bview.mass = bm; bview.enthalpy = bh; bview.temperature = bT;
+        bview.J = bJ; bview.material_id = bmid;
+        CHECK(ulg_world_set_particles(wb, &bview) == ULG_OK, "roofline set_particles failed");
+        free(bpx); free(bpy); free(bpz); free(bvx); free(bvy); free(bvz);
+        free(bm); free(bh); free(bT); free(bJ); free(bmid);
+
+        ulg_gpu_telemetry_t telem_bench;
+        memset(&telem_bench, 0, sizeof(telem_bench));
+        CHECK(ulg_world_step_gpu(wb, 8u, 4.0e-6, &telem_bench) == ULG_OK, "Metal roofline step failed");
+        CHECK(telem_bench.achieved_gflops > 0.0 && telem_bench.achieved_gbps > 0.0,
+              "Metal roofline throughput must be > 0");
+        printf("[PASS] 13. Native Metal GPU (%s, unified=%u): max|x_gpu-x_cpu|=%.3e m, "
+               "2048p x 8 substeps -> %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns, host=%llu ns); "
+               "CUDA/Vulkan fail-closed ULG_ERR_UNAVAILABLE verified\n",
+               telem_bench.device_name,
+               telem_bench.zero_copy_unified_memory,
+               max_pos_err,
+               telem_bench.achieved_gflops,
+               telem_bench.achieved_gbps,
+               (unsigned long long)telem_bench.gpu_time_ns,
+               (unsigned long long)telem_bench.host_time_ns);
+        ulg_world_destroy(wb);
+#else
+        printf("[PASS] 13. GPU dispatch fail-closed CUDA/Vulkan/Metal probes verified (non-Apple host)\n");
+#endif
+    }
+
     ulg_world_destroy(w);
     (void)tc_shutdown(pre_tc);
-    printf("=== ALL 12 C11 ABI TESTS PASSED ===\n");
+    printf("=== ALL 14 C11 ABI + GPU TESTS PASSED ===\n");
     return 0;
 }

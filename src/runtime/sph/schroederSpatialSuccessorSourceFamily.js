@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import { watchSphDeviceLossFor } from './sphDeviceLossRelay.js';
 import {
   validateSchroederSpatialTopologyTransitionReceipt
@@ -3351,3 +3352,9 @@ export function resolveSchroederSpatialSuccessorSourceFamily(
     levelAssignmentSeal: record.successorLevelAssignmentSeal ?? null
   });
 }
+
+registerSphAuthorityContracts({
+  acquireSchroederSpatialSuccessorExactMassRead,
+  acquireSchroederSpatialSuccessorAerosolRead,
+  validateSchroederSpatialAerosolPublicationWindow
+});

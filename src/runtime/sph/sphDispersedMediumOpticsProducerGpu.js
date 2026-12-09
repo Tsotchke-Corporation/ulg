@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import {
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_ROW_FLOATS,
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_ROW_LANES,
@@ -4373,3 +4374,7 @@ export function runSphDispersedMediumOpticsProducerWebGpu(args = {}) {
     throw error;
   }
 }
+
+registerSphAuthorityContracts({
+  consumeSphDispersedMediumOpticsProducerAdoptionClaim
+});

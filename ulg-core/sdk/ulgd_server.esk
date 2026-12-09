@@ -1,0 +1,247 @@
+;; ============================================================================
+;; ULG 2.0 — Canonical Eshkol-Native `ulgd` HTTP + Protobuf Server Module
+;; File: ulg-core/sdk/ulgd_server.esk
+;;
+;; Imports Eshkol stdlib `core.http_server` & `core.protobuf`, binds directly
+;; to `libulg_core.dylib` (ABI v2.0 = 0x00020000, fingerprint
+;; `ulg-world-v2:abi2h32s6a16`, matching `ulg_core.esk`), defines the canonical
+;; `ulg.world.v2` Protobuf receipt/checkpoint schema and HTTP route table
+;; (`/health`, `/rpc`, `/checkpoint.pb`, `/ws`), and runs a live self-test
+;; verifying route dispatch + binary Protobuf round-trip + native `libulg_core`
+;; world stepping.
+;; ============================================================================
+
+(require core.http_server)
+(require core.protobuf)
+(require core.json)
+
+;; ---- Native C11 FFI Declarations (`libulg_core`, matching `ulg_core.esk`) ----
+
+(extern i32 __ulgd-abi-version :real ulg_world_abi_version)
+(extern ptr __ulgd-world-create-default i32 i32 i32 :real ulg_eshkol_world_create_default)
+(extern void __ulgd-world-destroy ptr :real ulg_eshkol_world_destroy)
+(extern i32 __ulgd-world-step ptr double i32 :real ulg_eshkol_world_step)
+(extern i64 __ulgd-world-step-count ptr :real ulg_eshkol_world_step_count)
+(extern i32 __ulgd-world-rlvr-pass ptr :real ulg_eshkol_world_rlvr_pass)
+(extern double __ulgd-world-total-mass ptr :real ulg_eshkol_world_total_mass)
+(extern double __ulgd-world-total-energy ptr :real ulg_eshkol_world_total_energy)
+(extern double __ulgd-world-conservation-drift ptr :real ulg_eshkol_world_conservation_drift)
+(extern double __ulgd-world-moonlab-z ptr :real ulg_eshkol_world_moonlab_z)
+
+(define ULGD-ABI-VERSION 131072) ;; 0x00020000
+(define ULGD-ABI-FINGERPRINT "ulg-world-v2:abi2h32s6a16")
+
+;; ---- Canonical `ulg.world.v2` Protobuf Schema (core.protobuf) ----
+
+(define ulgd-proto-schema
+  (protobuf-schema
+    '((message UlgWorldReceiptV2
+        (field 1 abi_version uint32)
+        (field 2 abi_fingerprint string)
+        (field 3 step uint64)
+        (field 4 total_mass_kg double)
+        (field 5 total_energy_j double)
+        (field 6 conservation_drift_rel double)
+        (field 7 moonlab_dmft_z double)
+        (field 8 rlvr_pass bool))
+      (message UlgWorldCheckpointHeaderV2
+        (field 1 abi_version uint32)
+        (field 2 abi_fingerprint string)
+        (field 3 step uint64)
+        (field 4 sim_time_s double)
+        (field 5 particle_count uint32)
+        (field 6 material_count uint32)))))
+
+(define (ulgd-encode-world-receipt-pb world)
+  (let ((msg
+          (protobuf-message 'UlgWorldReceiptV2
+            (list
+              (list 'abi_version (__ulgd-abi-version))
+              (list 'abi_fingerprint ULGD-ABI-FINGERPRINT)
+              (list 'step (__ulgd-world-step-count world))
+              (list 'total_mass_kg (__ulgd-world-total-mass world))
+              (list 'total_energy_j (__ulgd-world-total-energy world))
+              (list 'conservation_drift_rel (__ulgd-world-conservation-drift world))
+              (list 'moonlab_dmft_z (__ulgd-world-moonlab-z world))
+              (list 'rlvr_pass (= (__ulgd-world-rlvr-pass world) 1))))))
+    (protobuf-encode ulgd-proto-schema 'UlgWorldReceiptV2 msg)))
+
+(define (ulgd-decode-world-receipt-pb wire-bytes)
+  (protobuf-decode ulgd-proto-schema 'UlgWorldReceiptV2 wire-bytes))
+
+;; ---- Canonical HTTP + Protobuf Route Table (`core.http_server`) ----
+
+(define (ulgd-json-id->string id-val)
+  (cond
+    ((string? id-val) (json-stringify id-val))
+    ((number? id-val) (number->string id-val))
+    (else "null")))
+
+(define (ulgd-dispatch-rpc world body-str)
+  (let ((parsed (json-try-parse body-str)))
+    (if (not (json-result-ok? parsed))
+        (http-response
+          200
+          "application/json"
+          "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}")
+        (let* ((obj (json-result-value parsed))
+               (method (json-get obj "method" ""))
+               (req-id (json-get obj "id" #f))
+               (id-json (ulgd-json-id->string req-id)))
+          (cond
+            ((not (string? method))
+             (http-response
+               200
+               "application/json"
+               (string-append "{\"jsonrpc\":\"2.0\",\"id\":" id-json
+                              ",\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")))
+            ((string=? method "ping")
+             (http-response
+               200
+               "application/json"
+               (string-append "{\"jsonrpc\":\"2.0\",\"id\":" id-json ",\"result\":{}}")))
+            ((string=? method "world_receipt")
+             (http-response
+               200
+               "application/json"
+               (string-append
+                 "{\"jsonrpc\":\"2.0\",\"id\":" id-json
+                 ",\"result\":{\"abi_version\":" (number->string (__ulgd-abi-version))
+                 ",\"abi_fingerprint\":\"" ULGD-ABI-FINGERPRINT "\""
+                 ",\"step\":" (number->string (__ulgd-world-step-count world))
+                 ",\"rlvr_pass\":" (if (= (__ulgd-world-rlvr-pass world) 1) "true" "false")
+                 "}}")))
+            ((string=? method "world_step")
+             (let ((rc (__ulgd-world-step world 0.000001 2)))
+               (if (= rc 0)
+                   (http-response
+                     200
+                     "application/json"
+                     (string-append
+                       "{\"jsonrpc\":\"2.0\",\"id\":" id-json
+                       ",\"result\":{\"step\":" (number->string (__ulgd-world-step-count world))
+                       ",\"rlvr_pass\":" (if (= (__ulgd-world-rlvr-pass world) 1) "true" "false")
+                       "}}"))
+                   (http-response
+                     500
+                     "application/json"
+                     (string-append
+                       "{\"jsonrpc\":\"2.0\",\"id\":" id-json
+                       ",\"error\":{\"code\":-32000,\"message\":\"step failed\"}}")))))
+            (else
+             (http-response
+               200
+               "application/json"
+               (string-append
+                 "{\"jsonrpc\":\"2.0\",\"id\":" id-json
+                 ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"))))))))
+
+(define (ulgd-make-routes world)
+  (list
+    (http-route "GET" "/health"
+      (lambda (req)
+        (http-response
+          200
+          "application/json"
+          (string-append
+            "{\"status\":\"ok\",\"server\":\"ulgd-eshkol\",\"abi_fingerprint\":\""
+            ULGD-ABI-FINGERPRINT
+            "\",\"abi_version\":"
+            (number->string (__ulgd-abi-version))
+            ",\"rlvr_pass\":"
+            (if (= (__ulgd-world-rlvr-pass world) 1) "true" "false")
+            "}"))))
+
+    (http-route "POST" "/rpc"
+      (lambda (req)
+        (ulgd-dispatch-rpc world (http-request-body req))))
+
+    (http-route "GET" "/checkpoint.pb"
+      (lambda (req)
+        (let ((wire (ulgd-encode-world-receipt-pb world)))
+          (http-response
+            200
+            "application/x-protobuf"
+            wire))))
+
+    (http-route "GET" "/ws"
+      (lambda (req)
+        (http-response 426 "text/plain" "Upgrade Required: websocket\n")))))
+
+;; ---- Self-Verification of Eshkol HTTP + Protobuf + libulg_core Server ----
+
+(define (ulgd-server-self-verify)
+  (let ((w (__ulgd-world-create-default 8 1 0)))
+    (if (null? w)
+        (begin
+          (display "ESHKOL_ULGD_SERVER_VERIFY status=FAIL reason=world_create_null")
+          (newline)
+          1)
+        (let* ((routes (ulgd-make-routes w))
+               (r-health (http-route-request "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" routes))
+               (rpc-body "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"world_step\",\"params\":{}}")
+               (r-rpc    (http-route-request
+                           (string-append
+                             "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: "
+                             (number->string (string-length rpc-body))
+                             "\r\n\r\n"
+                             rpc-body)
+                           routes))
+               (bad-rpc-body "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"no_such_method\"}")
+               (r-bad-rpc (http-route-request
+                            (string-append
+                              "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: "
+                              (number->string (string-length bad-rpc-body))
+                              "\r\n\r\n"
+                              bad-rpc-body)
+                            routes))
+               (r-pb     (http-route-request "GET /checkpoint.pb HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" routes))
+               (r-ws     (http-route-request "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" routes))
+               (pb-body  (http-response-body r-pb))
+               (decoded  (ulgd-decode-world-receipt-pb pb-body))
+               (dec-abi  (protobuf-ref ulgd-proto-schema decoded 'abi_version))
+               (dec-fp   (protobuf-ref ulgd-proto-schema decoded 'abi_fingerprint))
+               (dec-step (protobuf-ref ulgd-proto-schema decoded 'step))
+               (dec-rlvr (protobuf-ref ulgd-proto-schema decoded 'rlvr_pass))
+               (rpc-res  (json-try-parse (http-response-body r-rpc)))
+               (rpc-ok   (and (json-result-ok? rpc-res)
+                              (= (json-get (json-result-value rpc-res) "id" -1) 7)))
+               (bad-res  (json-try-parse (http-response-body r-bad-rpc)))
+               (bad-ok   (and (json-result-ok? bad-res)
+                              (= (json-get (json-result-value bad-res) "id" -1) 9)
+                              (= (json-get (json-get (json-result-value bad-res) "error" #f) "code" 0) -32601)))
+               (all-ok   (and (= (http-response-status r-health) 200)
+                              (= (http-response-status r-rpc) 200)
+                              rpc-ok
+                              (= (http-response-status r-bad-rpc) 200)
+                              bad-ok
+                              (= (http-response-status r-pb) 200)
+                              (= (http-response-status r-ws) 426)
+                              (string=? (http-response-content-type r-pb) "application/x-protobuf")
+                              (bytevector? pb-body)
+                              (> (bytevector-length pb-body) 32)
+                              (= dec-abi ULGD-ABI-VERSION)
+                              (string=? dec-fp ULGD-ABI-FINGERPRINT)
+                              (= dec-step 1)
+                              dec-rlvr)))
+          (display "ESHKOL_ULGD_SERVER_VERIFY status=")
+          (display (if all-ok "PASS" "FAIL"))
+          (display " routes=4 health=") (display (http-response-status r-health))
+          (display " rpc=") (display (http-response-status r-rpc))
+          (display " pb_status=") (display (http-response-status r-pb))
+          (display " pb_bytes=") (display (bytevector-length pb-body))
+          (display " step=") (display dec-step)
+          (display " abi=") (display dec-abi)
+          (newline)
+          (__ulgd-world-destroy w)
+          (if all-ok 0 1)))))
+
+(define (ulgd-should-self-verify?)
+  (let ((args (command-line))
+        (env  (getenv "ULGD_SELF_VERIFY")))
+    (or (and (pair? args) (if (member "--verify" args) #t #f))
+        (and (string? env) (string=? env "1")))))
+
+(if (ulgd-should-self-verify?)
+    (ulgd-server-self-verify)
+    0)

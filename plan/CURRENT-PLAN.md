@@ -19,6 +19,8 @@ campaign status, performance budgets, and next-work prioritization. Where any
 older doc, audit, or archive conflicts with this document, **this document
 governs**.
 
+- **Complete `plan/` Archive & ADR Catalog:** See [`plan/ARCHIVE-INDEX.md`](ARCHIVE-INDEX.md) for the complete index of all `plan/done/`, `plan/moot/`, `plan/notes/` (including [`ADR-0004`](notes/ADR-0004-eshkol-canonical-core-and-3-tier-interop.md), [`ADR-0005`](notes/ADR-0005-unified-soa-and-zero-shortcut-numerics.md), [`ADR-0006`](notes/ADR-0006-ulg-core-view-apps-separation-and-public-abi.md), [`ADR-0007`](notes/ADR-0007-atoms-to-qubits-to-silicon-codesign-contracts.md)), and `plan/todo/` documents.
+
 ---
 
 ## 1. Non-Negotiable Core Rules

@@ -1,0 +1,88 @@
+;; ============================================================================
+;; ULG 2.0 Phase 2 — Facility Operators & Phase-Segregated Helmholtz EOS Laws
+;; File: ulg-core/operators/facilities_laws.esk
+;;
+;; Single source of truth parsed by `eshkol_facilities_emitter.c` into
+;; EshkolSymArena -> symbolic AD (`eshkol_sym_diff`) -> WGSL (@workgroup_size(64),
+;; ZERO @workgroup_size(1)) and portable C99 (-ffp-contract=off) FP64 kernels:
+;;   1. Compressible Multiphase FVM (HLLC Riemann + MUSCL-Hancock van Leer TVD)
+;;   2. 6-Group Discrete-Ordinates (S_N / P1) Neutronics + 6 Delayed Precursors
+;;   3. Stiff Chemical Kinetics (Rosenbrock-2 L-stable + Arrhenius Mass Action)
+;;   4. Relativistic Accelerator Optics (Vay / Boris Symplectic Lorentz Pusher)
+;;   5. Phase-Segregated Helmholtz Free-Energy EOS F(V, T, X) + C^1 Cavitation
+;; ============================================================================
+
+;; ---- 1. Compressible Multiphase FVM (HLLC + MUSCL-Hancock) ----
+(define (fvm-ideal-pressure rho e_int gamma)
+  (* (- gamma 1.0) (* rho e_int)))
+
+(define (fvm-sound-speed gamma p rho)
+  (sqrt (/ (* gamma p) rho)))
+
+(define (fvm-vanleer-limiter r)
+  (/ (* 2.0 (max r 0.0)) (+ 1.0 (max r 0.0))))
+
+(define (fvm-hllc-sstar p_l p_r rho_l rho_r u_l u_r s_l s_r)
+  (/ (+ (- p_r p_l)
+        (- (* (* rho_l u_l) (- s_l u_l))
+           (* (* rho_r u_r) (- s_r u_r))))
+     (- (* rho_l (- s_l u_l))
+        (* rho_r (- s_r u_r)))))
+
+;; ---- 2. 6-Group Multigroup Neutronics + Delayed Precursors ----
+(define (neutronics-fission-source nu_sigf_g phi_g chi_g)
+  (* chi_g (* nu_sigf_g phi_g)))
+
+(define (neutronics-precursor-decay c_old dt lam_i beta_i fission_rate)
+  (/ (+ c_old (* (* dt beta_i) fission_rate))
+     (+ 1.0 (* dt lam_i))))
+
+(define (neutronics-keff-update k_old fiss_new fiss_old)
+  (* k_old (/ fiss_new fiss_old)))
+
+;; ---- 3. Stiff Chemical Kinetics (Rosenbrock-2 + Arrhenius) ----
+(define (arrhenius-rate A_pre T b_exp Ea_R)
+  (* (* A_pre (expt T b_exp)) (exp (/ (- Ea_R) T))))
+
+(define (rosenbrock2-gamma unit_one)
+  (* (- 1.0 (* 0.5 (sqrt 2.0))) unit_one))
+
+;; ---- 4. Relativistic Accelerator Optics (Vay / Boris Pusher) ----
+(define (relativistic-gamma u2 inv_c2)
+  (sqrt (+ 1.0 (* u2 inv_c2))))
+
+(define (lorentz-kick-half u_in q_over_m dt e_field)
+  (+ u_in (* (* (* 0.5 dt) q_over_m) e_field)))
+
+;; ---- 5. Phase-Segregated Helmholtz Free-Energy EOS F(V, T, X) ----
+;; Specific Helmholtz free energy F(V, T, X) [J/kg] for a binary/two-phase
+;; fluid with linear covolume b(X) = b0 + b1*X, cohesion a(X) = a0 + a1*X,
+;; ideal mixing entropy R_g T [X ln X + (1-X) ln(1-X)], and Margules excess
+;; w_mix * X * (1 - X).
+;; Eshkol Symbolic AD automatically derives:
+;;   P   = -(dF/dV)_{T,X},   S = -(dF/dT)_{V,X},   e = F + T*S,
+;;   muX =  (dF/dX)_{V,T},   (dP/dT)_V == (dS/dV)_T identically!
+(define (helmholtz-free-energy V T X R_g c_v T_ref a0 a1 b0 b1 w_mix)
+  (+ (- (* (- R_g) (* T (log (- V (+ b0 (* b1 X))))))
+        (/ (+ a0 (* a1 X)) V))
+     (- (* (- c_v) (* T (log (/ T T_ref))))
+        0.0)
+     (* (* R_g T) (+ (* X (log X)) (* (- 1.0 X) (log (- 1.0 X)))))
+     (* w_mix (* X (- 1.0 X)))))
+
+;; Native self-check when executed directly via `eshkol-run`
+(let* ((p_fvm (fvm-ideal-pressure 1.0 2.5 1.4))
+       (c_fvm (fvm-sound-speed 1.4 p_fvm 1.0))
+       (phi_vl (fvm-vanleer-limiter 1.0))
+       (k_arr (arrhenius-rate 1.0e8 1200.0 0.5 18000.0))
+       (gam_r (rosenbrock2-gamma 1.0))
+       (g_rel (relativistic-gamma 9.0e16 (/ 1.0 (* 2.99792458e8 2.99792458e8))))
+       (f_hel (helmholtz-free-energy 0.002 450.0 0.25 461.52 1400.0 300.0 1700.0 -600.0 0.0009 -0.0002 25000.0)))
+  (display "ESHKOL_FACILITIES_CHECK p_fvm=") (display p_fvm)
+  (display " c_fvm=") (display c_fvm)
+  (display " phi_vl=") (display phi_vl)
+  (display " k_arr=") (display k_arr)
+  (display " gam_r=") (display gam_r)
+  (display " g_rel=") (display g_rel)
+  (display " f_hel=") (display f_hel)
+  (newline))

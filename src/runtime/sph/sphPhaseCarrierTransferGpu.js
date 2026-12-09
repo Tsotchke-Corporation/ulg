@@ -2271,7 +2271,7 @@ export async function runSphPhaseCarrierTransferWebGpu(args = {}) {
     validatePhaseLedgerInput(args, exactLedger, token);
   }
   const stage = exactRequested
-    ? await (await import('./sphExactPhaseCarrierStageGpu.js')).prepareSphExactPhaseCarrierStage(args)
+    ? await (await import('./sphRetiredExactStubs.js')).prepareSphExactPhaseCarrierStage(args)
     : createSphPhaseCarrierTransferWebGpuEncoderStage(args, exactLedger ? PHASE_LEDGER_AUTHORITY : null);
   let ledgerStage = null;
   if (exactLedger) {

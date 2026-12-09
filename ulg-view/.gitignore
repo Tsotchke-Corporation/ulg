@@ -1,0 +1,6 @@
+native/*.o
+native/*.dylib
+native/*.so
+native/test_headless_offscreen
+__pycache__/
+*.pyc

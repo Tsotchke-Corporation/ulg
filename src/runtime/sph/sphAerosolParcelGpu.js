@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import { assertSphLegacyMassPathAllowed, markSphExactMassDerivedBuffers } from './sphGpuBuffers.js';
 import {
   ULG_SPH_AEROSOL_PARCEL_SCHEMA,
@@ -23,10 +24,10 @@ import {
 } from './sphAerosolCondensateExtractionWgsl.js';
 import { packSphPhaseCarrierClosureRows, validateSphPhaseCarrierPlan } from './sphPhaseCarrierTransferGpu.js';
 import { validateSchroederSpatialEpochTransactionSourceFamily } from './schroederSpatialEpochTransaction.js';
-import { validateSchroederSpatialAerosolPublicationWindow } from './schroederSpatialSuccessorSourceFamily.js';
+import { validateSchroederSpatialAerosolPublicationWindow } from './sphSharedContracts.js';
 import { sphAerosolSourceFamily } from './sphAerosolSpatialBinding.js';
 import { ULG_MLS_MPM_MECHANICS_MATERIAL_TABLE_SCHEMA } from './sphMechanicsMaterialTable.js';
-import { encodeSphExactAerosolInitialQuantities, sphExactAerosolQuantityLayout } from './sphExactAerosolQuantities.js';
+import { encodeSphExactAerosolInitialQuantities, sphExactAerosolQuantityLayout } from './sphRetiredExactStubs.js';
 import { validateSphExactMassFormat } from '../../../ulg-gpu-abi/src/sphExactMassInventory.js';
 
 const FAMILIES = new WeakMap();
@@ -1140,3 +1141,12 @@ export function mergeSphAerosolInventoryIntoResidentSummary(summary, inventory) 
     internalPlusTranslationalKineticEnergyDeltaJ:
       terminal.internalPlusTranslationalKineticEnergyJ - source.internalPlusTranslationalKineticEnergyJ };
 }
+
+registerSphAuthorityContracts({
+  acquireSphAerosolParcelRead,
+  forkSphAerosolParcelRead,
+  releaseSphAerosolParcelRead,
+  validateSphAerosolParcelRead,
+  sphAerosolParcelFamilyMatchesDevice,
+  validateSphAerosolCondensateTransition
+});

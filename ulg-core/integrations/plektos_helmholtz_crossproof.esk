@@ -1,0 +1,48 @@
+;; ============================================================================
+;; ULG 2.0 <-> Plektos Helmholtz EOS Outward-Rounded qbox/fbox Cross-Proof
+;; File: ulg-core/integrations/plektos_helmholtz_crossproof.esk
+;;
+;; Resolves Plektos's canonical outward-rounded qbox/fbox cross-proof campaign
+;; via `$ESHKOL_PATH` (no hardcoded `.worktrees/` paths) and cross-verifies
+;; live ULG 4D (V, T, X, eps) Helmholtz enclosures (F_4d, P_4d, S_4d, U_4d)
+;; against Plektos's outward-rounded binary64 fbox enclosures using exact
+;; rational `inside` + `lift` (no stale static floats, no round-to-nearest).
+;; ============================================================================
+
+(load "helmholtz_qbox_crossproof.esk")
+
+;; Live ULG 4D (V, T, X, eps) Taylor-model + exact-rational enclosure reconstruction
+;; (mirrors `ulg-core/operators/helmholtz_polytope_atlas.esk` without static literals)
+(define ulg-q-F-cold-live (ia->qbox (tm-bound tm-F-cold)))
+(define ulg-q-F-th-live   (ia->qbox (tm-bound tm-F-th)))
+(define ulg-q-F-mg-live   (i* (pt (* (- gammaG) Cv0))
+                              (i* (i- q-T-healthy (pt T0))
+                                  (i- q-v-healthy (pt 1)))))
+(define ulg-q-F-mix-live  (i* (pt OmegaM) (i* q-X-healthy (i- (pt 1) q-X-healthy))))
+(define ulg-q-F-el-live   (i* (pt (* 1/2 G0 V0)) (i* q-eps-healthy q-eps-healthy)))
+(define ulg-q-F-4d-live
+  (i+ (i+ ulg-q-F-cold-live ulg-q-F-th-live)
+      (i+ ulg-q-F-mg-live (i+ ulg-q-F-mix-live ulg-q-F-el-live))))
+
+(define ulg-q-P-4d-live
+  (i+ ulg-q-Pcold
+      (i* (pt (/ (* gammaG Cv0) V0)) (i- q-T-healthy (pt T0)))))
+(define ulg-q-S-4d-live
+  (i+ ulg-q-Sth
+      (i* (pt (* gammaG Cv0)) (i- q-v-healthy (pt 1)))))
+(define ulg-q-U-4d-live
+  (i+ ulg-q-F-4d-live (i* q-T-healthy ulg-q-S-4d-live)))
+
+;; Exact rational containment: live ULG 4D enclosures lie strictly inside lifted Plektos fbox
+(define ulg-F-4d-check (qbox-in-fbox? ulg-q-F-4d-live plek-f-F))
+(define ulg-P-4d-check (qbox-in-fbox? ulg-q-P-4d-live plek-f-P))
+(define ulg-S-4d-check (qbox-in-fbox? ulg-q-S-4d-live plek-f-S))
+(define ulg-U-4d-check (qbox-in-fbox? ulg-q-U-4d-live plek-f-U))
+
+(need ulg-F-4d-check "ULG->Plektos live 4D F exact containment failed")
+(need ulg-P-4d-check "ULG->Plektos live 4D P exact containment failed")
+(need ulg-S-4d-check "ULG->Plektos live 4D S exact containment failed")
+(need ulg-U-4d-check "ULG->Plektos live 4D U exact containment failed")
+
+(display "ULG_PLEKTOS_CROSSPROOF status=PASS Cv_pos=#t KT_pos=#t maxwell_ok=#t spinodal_rejected=#t contain_4d=#t")
+(newline)

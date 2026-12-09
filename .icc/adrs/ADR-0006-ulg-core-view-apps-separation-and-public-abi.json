@@ -1,0 +1,30 @@
+{
+  "consequences": "Separates ULG into three strict, unidirectional dependency layers — (1) ulg-core (pure Eshkol/C11/WASM/GPU physics & world-model ABI, zero DOM/Three.js/UI dependencies), (2) ulg-view (GPU-resident visualization, PBR/isosurface/volumetric rendering, and offscreen canvas adapters consuming read-only ulg-core GPU buffers & snapshots), and (3) ulg-apps (Studio, Workshop, Elements/Organic/Life Labs, Infrastructure, Dynamics, Universes, ExoTUI, and external Python/MCP/Gymnasium clients). Locks the versioned public ABI across C11 (ulg_world_abi.h), WASM (ulg_mpm_emitter/sbnn_surrogate/libirrep_core), WebGPU SSE1/SoA storage layouts, and JSON-RPC/DLPack so browser, desktop, HPC, and agentic hosts execute identical laws without duplicated solver code or circular runtime imports.",
+  "context": "ULG 1.0 grew organic cross-layer couplings between physics kernels, Three.js scene/DOM adapters, and demo entrypoints, producing multi-file circular SCCs in src/runtime/sph/, monolithic >10K-LOC integration files, and brittle build-time Vite regex-stripping hacks for retired 63-limb routes and CPU mirrors. Splitting core physics from visualization and application shells requires an explicit public ABI boundary and unidirectional module graph.",
+  "created_at": "2026-12-09T14:55:00Z",
+  "decision": "Establish a strict 3-layer separation and versioned Public ABI for ULG 2.0: (1) ulg-core owns canonical Eshkol .esk law specifications, zero-LLVM multi-target GPU emitters (WGSL/MSL/CUDA/Vulkan/C99), C11 libulg_core world-model runtime (CoW fork/restore, symbolic AD adjoints, SHA-256 receipts), canonical SSE1/SST1/SoA GPU operators, and zero-SCC pure runtime libraries — strictly forbidding any import of DOM, Three.js, visualization, or demo code; (2) ulg-view owns WebGPU/Three.js renderers, offscreen presentation workers, and camera/picking layers that read committed GPU buffers or immutable telemetry contracts from ulg-core without mutating solver invariants; (3) ulg-apps owns HTML labs, interactive editors, preset compilers, and external SDK hosts (Python DLPack/Gymnasium, MCP ulgd, CLI) consuming ulg-core and ulg-view exclusively through published versioned ABIs. Retire all Vite build-time regex-strip hacks and maintain 0 static circular SCCs across src/runtime/.",
+  "id": "ADR-0006",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "ulg2-phase0-hygiene-and-governance",
+      "ulg2-core-view-apps-separation"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "architecture",
+    "public-abi",
+    "ulg-core",
+    "ulg-view",
+    "ulg-apps",
+    "modularity",
+    "zero-scc",
+    "c11-abi"
+  ],
+  "title": "ULG-Core, ULG-View, and ULG-Apps Architectural Separation and Versioned Public ABI",
+  "updated_at": "2026-12-09T14:55:00Z"
+}

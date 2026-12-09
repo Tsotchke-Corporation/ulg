@@ -4,14 +4,14 @@ import {
 } from './sphGpuDeviceIdentity.js';
 import { captureSphAerosolSpatialGeneration,
   assertSphAerosolSpatialContinuation, releaseSphAerosolSpatialTransaction,
-  sphAerosolSourceFamily, sphAerosolCondensateTransitionForUploads } from './sphAerosolSpatialBinding.js';
+  sphAerosolSourceFamily, sphAerosolCondensateTransitionForUploads } from './sphSharedContracts.js';
 import { sphGpuParticleUploadAdvertisesExactMass, acquireSphParticleExactMassRead,
   validateSphParticleExactMassRead, forkSphParticleExactMassRead, releaseSphParticleExactMassRead,
   validateSphExactMassSpatialCommit } from './sphGpuBuffers.js';
-import { acquireSchroederSpatialSuccessorExactMassRead } from './schroederSpatialSuccessorSourceFamily.js';
+import { acquireSchroederSpatialSuccessorExactMassRead } from './sphSharedContracts.js';
 import { acquireSchroederPrivateParticleExactMassAssociation,
-  acquireSchroederPublicParticleExactMassAssociation } from './schroederFusedFineSubstepGpu.js';
-import { validateMlsMpmFusedExactMassPrivateAdvance } from './sphG2pGpuKernel.js';
+  acquireSchroederPublicParticleExactMassAssociation } from './sphSharedContracts.js';
+import { validateMlsMpmFusedExactMassPrivateAdvance } from './sphSharedContracts.js';
 import {
   SCHROEDER_SPATIAL_SUPPORT_PROFILE_MATERIAL_INTERFACE_LOCAL_V1,
   SCHROEDER_SPATIAL_SUPPORT_PROFILE_PRESSURE_CONTACT_V1,

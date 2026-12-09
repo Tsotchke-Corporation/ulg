@@ -1,5 +1,7 @@
 build/
 bridges/build/
+security/build/
+security/test_capsule_security
 sdk/libulg_core.dylib
 sdk/test_ulg_world_c
 verify/receipts/*.log

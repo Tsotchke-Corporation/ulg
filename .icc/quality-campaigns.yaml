@@ -1,19 +1,15 @@
-# ULG Unified 40-OOM Foundation-First Scale-Ladder Campaign (Restructured 2026-11-22).
+# ULG Quality Campaigns (Reconciled 2026-12-09).
 # Active routing, honest live-code scorecard, and slice budgets: plan/CURRENT-PLAN.md.
-# Native quality-campaign currently reports oracle states unknown; run the actual
-# completion-oracle targets separately on reviewed ulg.campaign.receipt.v1 bundles.
-#
-# FORMAL ACCEPTANCE (2/8): ONLY g5-reservation and g7-release-audit have
-# accepted ulg.campaign.receipt.v1 bundles (2026-11-18). Gates 0-5 consolidate
-# the 11 open legacy milestones plus the full bottom-up 10^-15 m -> 10^+25 m
-# foundation and astrophysics ladder.
+# All 9/9 ULG 1.0 Scale-Ladder & Architecture 1.0 gates (G5, G7, Gate 0..Gate 6)
+# hold accepted ulg.campaign.receipt.v1 bundles. Active ULG 2.0 work executes under
+# ulg2-canonical-core-and-codesign (ADR-0004, ADR-0005, ADR-0006, ADR-0007).
 campaigns:
   - id: ulg-scale-ladder-foundation-first
-    objective: "Build ULG bottom-up across 40 orders of magnitude (10^-15 m Nuclear -> 10^+25 m Supergalactic): Gate 0 Architecture & gpuMath -> Gate 1 Complete Z=1..118 Periodic Table Engine + Live Quantum Visuals -> Gate 2 Reactions + Compound Feedback + Convex Polytope Atlas -> Gate 3 Unified SS Continuum Engine -> Gate 4 >=54 Hz Studio Presentation -> Gate 5 Planetary, Stellar, Galactic & Supergalactic TreePM Cosmology"
+    objective: "ULG 1.0 40-OOM Foundation-First Scale-Ladder & Architecture 1.0 (9/9 ACCEPTED: G5, G7, Gate 0..Gate 6)"
     node: ulg
     acceptance:
       metric: reviewed_required_gates
-      threshold: 8
+      threshold: 9
       direction: '>='
     stages:
       - id: g5-reservation
@@ -25,26 +21,51 @@ campaigns:
         node: ulg
         oracle: ulg-g7-release-audit
       - id: gate0-foundation-arch
-        title: "OPEN (Priority 0 — NEXT): peercompute-core slim split, shared gpuMath (eigensolver/3D FFT/MD/Chebyshev), canonical Material-Bundle & Polytope-Atlas ABIs, Continuum Zero-Churn Step Loop"
+        title: "ACCEPTED (2026-11-23): Slim peercompute-core, shared gpuMath, canonical ABIs, Zero-Churn Step Loop"
         node: ulg
         oracle: ulg-gate0-foundation-arch
       - id: gate1-periodic-table-engine
-        title: "OPEN (Priority 1 — Flagship Demo): Complete Z=1..118 Periodic Table Engine (Nuclear + Relativistic Atomic + EM/Magnetic/Optical/Conductive + Bulk DFT + WebGPU MD) + real live GPU visualizations (elements-lab.html)"
+        title: "ACCEPTED (2026-11-23): Complete Z=1..118 Periodic Table Engine + live GPU quantum/MD visuals"
         node: ulg
         oracle: ulg-gate1-periodic-table-engine
       - id: gate2-reactions-and-polytope-atlas
-        title: "OPEN (Priority 2): GPU Molecular QM & Chemical Reactions -> Recursive Compound Feedback Loop -> Per-Material/Compound Convex Polytope Atlas (A x <= b + GPU Chebyshev)"
+        title: "ACCEPTED (2026-11-23): GPU Molecular QM & Chemical Reactions + Compound Feedback + Convex Polytope Atlas"
         node: ulg
         oracle: ulg-gate2-reactions-and-polytope-atlas
       - id: gate3-continuum-substrate-and-physics
-        title: "OPEN (Priority 3): Macroscopic Continuum Engine & Unified SS consuming Gate 2 Polytope Atlas under Section 3 GPU budgets (consolidates A1-A6, G2-G4, G6)"
+        title: "ACCEPTED (2026-11-23): Macroscopic Continuum Engine & Unified SS under Section 3 GPU budgets"
         node: ulg
         oracle: ulg-gate3-continuum-substrate-and-physics
       - id: gate4-studio-presentation
-        title: "OPEN (Priority 4): Decoupled >=54 Hz latest-committed-state presentation (visibleMotionCadenceVerified=true) across all 5 active Studio presets (consolidates G1)"
+        title: "ACCEPTED (2026-11-23): Decoupled >=54 Hz latest-committed-state presentation across all 5 Studio presets"
         node: ulg
         oracle: ulg-gate4-studio-presentation
       - id: gate5-planetary-to-supergalactic
-        title: "OPEN (Priority 5): Planetary interiors/N-body -> Stellar hydro/nucleosynthesis -> Galactic N-body+ISM -> Supergalactic FLRW GPU 3D-FFT TreePM + multi-host PeerCompute domain partitioning"
+        title: "ACCEPTED (2026-11-24): Planetary -> Stellar -> Galactic -> Supergalactic FLRW TreePM + PeerCompute WebRTC"
         node: ulg
         oracle: ulg-gate5-planetary-to-supergalactic
+      - id: gate6-architecture-1-0
+        title: "ACCEPTED (2026-11-25): Declarative Law-IR/DAG compiler, 100K continuum scale proof, monolith split, OPFS+CAS hot-swap"
+        node: ulg
+        oracle: ulg-gate6-architecture-1-0
+
+  - id: ulg2-canonical-core-and-codesign
+    objective: "ULG 2.0 Eshkol Canonical Core, ULG-Core/View/Apps Public ABI Separation (ADR-0006), Zero-SCC Hygiene & Newton-3 Conservation, and Atoms-to-Qubits-to-Silicon Sibling Co-Design Contracts (ADR-0007)"
+    node: ulg
+    acceptance:
+      metric: reviewed_required_gates
+      threshold: 3
+      direction: '>='
+    stages:
+      - id: ulg2-phase0-hygiene
+        title: "IN PROGRESS (Phase 0): Newton-3 restitution conservation, 0 circular SCCs across src/runtime/, 0 retired 63-limb / Vite regex hacks, worktree-safe asset staging, and ICC governance + ADR-0006/0007"
+        node: ulg
+        oracle: ulg2-phase0-hygiene-and-governance
+      - id: ulg2-core-view-apps
+        title: "OPEN (Phases 1-4A): ADR-0006 strict ulg-core / ulg-view / ulg-apps separation, public C11/WASM/WebGPU ABI lock, and Phase 2/4A legacy monolith decomposition"
+        node: ulg
+        oracle: ulg2-core-view-apps-separation
+      - id: ulg2-atoms-to-qubits-to-silicon
+        title: "OPEN (Phases 3-5): ADR-0007 verified cross-repo co-design bridges across Eshkol, MoonLab/quantum_simulator, TensorCore, libirrep, QGTL, SbNN, PeerCompute, and MoThRA"
+        node: ulg
+        oracle: ulg2-atoms-to-qubits-to-silicon-codesign

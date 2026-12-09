@@ -11,6 +11,8 @@
 #define _DARWIN_C_SOURCE 1
 
 #include "ulg_world_abi.h"
+#include "ulg_world_gpu_backend.h"
+#include "ulg_world_protobuf.h"
 #include "../bridges/ulg_quantum_materials_bridge.h"
 #include "neural_operator/neural_operator.h"
 #include "tensorcore/determinism.h"
@@ -27,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---- Internal Constants & Structures ---- */
@@ -553,28 +556,52 @@ static void apply_fno_scale(fno_layer_t* layer, double scale) {
     }
 }
 
-static ulg_status_t init_world_fno(ulg_world_t* w) {
-    fno_layer_free(w->fno_rho);   w->fno_rho   = NULL;
-    fno_layer_free(w->fno_mom_x); w->fno_mom_x = NULL;
-    fno_layer_free(w->fno_enth);  w->fno_enth  = NULL;
-
-    if (!w->cfg.enable_sbnn_surrogate) {
+static ulg_status_t stage_world_fno(
+    const ulg_world_config_t* cfg,
+    fno_layer_t** out_rho,
+    fno_layer_t** out_mom_x,
+    fno_layer_t** out_enth
+) {
+    *out_rho   = NULL;
+    *out_mom_x = NULL;
+    *out_enth  = NULL;
+    if (!cfg || !cfg->enable_sbnn_surrogate) {
         return ULG_OK;
     }
-    int n = (int)w->cfg.fno_bins;
-    int m = (int)w->cfg.fno_modes;
-    w->fno_rho   = fno_layer_create(n, m);
-    w->fno_mom_x = fno_layer_create(n, m);
-    w->fno_enth  = fno_layer_create(n, m);
-    if (!w->fno_rho || !w->fno_mom_x || !w->fno_enth) {
-        fno_layer_free(w->fno_rho);   w->fno_rho   = NULL;
-        fno_layer_free(w->fno_mom_x); w->fno_mom_x = NULL;
-        fno_layer_free(w->fno_enth);  w->fno_enth  = NULL;
+    int n = (int)cfg->fno_bins;
+    int m = (int)cfg->fno_modes;
+    fno_layer_t* rho   = fno_layer_create(n, m);
+    fno_layer_t* mom_x = fno_layer_create(n, m);
+    fno_layer_t* enth  = fno_layer_create(n, m);
+    if (!rho || !mom_x || !enth) {
+        fno_layer_free(rho);
+        fno_layer_free(mom_x);
+        fno_layer_free(enth);
         return ULG_ERR_OOM;
     }
-    apply_fno_scale(w->fno_rho,   w->cfg.surrogate_weight_scale);
-    apply_fno_scale(w->fno_mom_x, w->cfg.surrogate_weight_scale);
-    apply_fno_scale(w->fno_enth,  w->cfg.surrogate_weight_scale);
+    apply_fno_scale(rho,   cfg->surrogate_weight_scale);
+    apply_fno_scale(mom_x, cfg->surrogate_weight_scale);
+    apply_fno_scale(enth,  cfg->surrogate_weight_scale);
+    *out_rho   = rho;
+    *out_mom_x = mom_x;
+    *out_enth  = enth;
+    return ULG_OK;
+}
+
+static ulg_status_t init_world_fno(ulg_world_t* w) {
+    fno_layer_t* new_rho   = NULL;
+    fno_layer_t* new_mom_x = NULL;
+    fno_layer_t* new_enth  = NULL;
+    ulg_status_t st = stage_world_fno(&w->cfg, &new_rho, &new_mom_x, &new_enth);
+    if (st != ULG_OK) {
+        return st;
+    }
+    fno_layer_free(w->fno_rho);
+    fno_layer_free(w->fno_mom_x);
+    fno_layer_free(w->fno_enth);
+    w->fno_rho   = new_rho;
+    w->fno_mom_x = new_mom_x;
+    w->fno_enth  = new_enth;
     return ULG_OK;
 }
 
@@ -1134,8 +1161,6 @@ static ulg_status_t eval_sbnn_fno_surrogate_gate(
     int rc2 = fno_layer_apply(w->fno_mom_x, px_in,  px_out);
     int rc3 = fno_layer_apply(w->fno_enth,  h_in,   h_out);
 
-    w->surrogate_calls++;
-
     bool finite_ok = (rc1 == 0 && rc2 == 0 && rc3 == 0);
     double m_in = 0.0, m_out = 0.0;
     double p_in = 0.0, p_out = 0.0;
@@ -1180,6 +1205,25 @@ uint32_t ulg_world_abi_version(void) {
     return ULG_WORLD_ABI_VERSION;
 }
 
+const char* ulg_world_abi_fingerprint(void) {
+#ifdef ESHKOL_OBJECT_ABI_CACHE_TAG
+    _Static_assert(sizeof(ESHKOL_OBJECT_ABI_CACHE_TAG) == sizeof(ULG_ESHKOL_ABI_V2_CACHE_TAG),
+                   "ESHKOL_OBJECT_ABI_CACHE_TAG size mismatch with ABI-v2");
+#endif
+    return ULG_WORLD_ABI_FINGERPRINT;
+}
+
+int ulg_world_abi_fingerprint_compatible(const char* eshkol_abi_cache_tag) {
+    if (!eshkol_abi_cache_tag || eshkol_abi_cache_tag[0] == '\0') {
+        return 0;
+    }
+    if (strcmp(eshkol_abi_cache_tag, ULG_ESHKOL_ABI_V2_CACHE_TAG) == 0 ||
+        strcmp(eshkol_abi_cache_tag, ULG_WORLD_ABI_FINGERPRINT) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 const char* ulg_status_string(ulg_status_t st) {
     switch (st) {
     case ULG_OK:                     return "ULG_OK";
@@ -1190,6 +1234,7 @@ const char* ulg_status_string(ulg_status_t st) {
     case ULG_ERR_ENVELOPE_EXIT:      return "ULG_ERR_ENVELOPE_EXIT";
     case ULG_ERR_CONSERVATION_DRIFT: return "ULG_ERR_CONSERVATION_DRIFT";
     case ULG_ERR_IO:                 return "ULG_ERR_IO";
+    case ULG_ERR_UNAVAILABLE:        return "ULG_ERR_UNAVAILABLE";
     default:                         return "ULG_ERR_UNKNOWN";
     }
 }
@@ -1239,7 +1284,7 @@ static ulg_status_t validate_config(const ulg_world_config_t* cfg) {
     if (cfg->max_particles == 0u || cfg->max_particles > ULG_MAX_PARTICLES ||
         cfg->reserved0 != 0u ||
         !compute_grid_nodes(cfg->grid_nx, cfg->grid_ny, cfg->grid_nz, &G) ||
-        !isfinite(cfg->domain_size) || cfg->domain_size <= 0.0 ||
+        !isfinite(cfg->domain_size) || cfg->domain_size < 1e-12 ||
         !isfinite(cfg->temp_ref_k) || cfg->temp_ref_k < 0.0 ||
         !isfinite(cfg->temp_min_k) || !isfinite(cfg->temp_max_k) ||
         cfg->temp_min_k <= 0.0 || cfg->temp_max_k <= cfg->temp_min_k ||
@@ -1257,7 +1302,8 @@ static ulg_status_t validate_config(const ulg_world_config_t* cfg) {
     }
     (void)G;
     if (cfg->enable_sbnn_surrogate) {
-        if (cfg->fno_bins < 8u || !is_power_of_two_u32(cfg->fno_bins) ||
+        if (cfg->fno_bins < 8u || cfg->fno_bins > 65536u ||
+            !is_power_of_two_u32(cfg->fno_bins) ||
             cfg->fno_modes == 0u || cfg->fno_modes > (cfg->fno_bins / 2u + 1u)) {
             return ULG_ERR_INVALID_ARG;
         }
@@ -1320,7 +1366,9 @@ ulg_status_t ulg_world_create(const ulg_world_config_t* cfg, ulg_world_t** out_w
         sync_mat_f64_from_row(&derived_f64, &closure.mat_row);
         if (!validate_mat_row(&closure.mat_row) || !validate_mat_f64(&derived_f64) ||
             !isfinite(closure.dmft_quasiparticle_z) ||
-            !isfinite(closure.superfluid_weight_geom_ev)) {
+            closure.dmft_quasiparticle_z <= 0.0 || closure.dmft_quasiparticle_z > 1.0 ||
+            !isfinite(closure.superfluid_weight_geom_ev) ||
+            closure.superfluid_weight_geom_ev < 0.0) {
             grid_scratch_free(&w->grid);
             state_buf_release(w->state);
             free(w);
@@ -1458,6 +1506,8 @@ ulg_status_t ulg_world_step(ulg_world_t* w, double dt, uint32_t substeps) {
 
     const double sub_dt = dt / (double)substeps;
     double step_max_drift = 0.0;
+    uint64_t staged_surrogate_calls = 0u;
+    uint64_t staged_surrogate_fallbacks = 0u;
 
     for (uint32_t s_idx = 0u; s_idx < substeps; ++s_idx) {
         /* Optional live SbNN FNO surrogate gate */
@@ -1470,8 +1520,9 @@ ulg_status_t ulg_world_step(ulg_world_t* w, double dt, uint32_t substeps) {
                 state_buf_release(work_out);
                 return sst;
             }
+            staged_surrogate_calls++;
             if (!surr_ok) {
-                w->surrogate_fallbacks++;
+                staged_surrogate_fallbacks++;
                 if (w->cfg.strict_conservation_fail) {
                     w->conservation_drift_rel = surr_drift;
                     w->rlvr_pass = 0u;
@@ -1575,8 +1626,203 @@ ulg_status_t ulg_world_step(ulg_world_t* w, double dt, uint32_t substeps) {
     w->step                   += 1u;
     w->sim_time_s             += dt;
     w->conservation_drift_rel  = step_max_drift;
+    w->surrogate_calls        += staged_surrogate_calls;
+    w->surrogate_fallbacks    += staged_surrogate_fallbacks;
     w->rlvr_pass               = (step_max_drift <= w->cfg.conservation_tol) ? 1u : 0u;
     return ULG_OK;
+}
+
+/* ---- Native GPU Execution & Roofline Telemetry ---- */
+
+static uint64_t ulg_monotonic_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0u;
+    }
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+ulg_status_t ulg_world_step_gpu_backend(
+    ulg_world_t* w,
+    ulg_gpu_backend_kind_t backend,
+    uint32_t substeps,
+    double dt,
+    ulg_gpu_telemetry_t* out_telem
+) {
+    if (!w || !w->state || !isfinite(dt) || dt <= 0.0 || substeps == 0u) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    if ((uint32_t)backend >= 4u) {
+        return ULG_ERR_INVALID_ARG;
+    }
+
+    if (backend == ULG_BACKEND_CPU_F64) {
+        const uint64_t t0 = ulg_monotonic_now_ns();
+        ulg_status_t st = ulg_world_step(w, dt, substeps);
+        const uint64_t t1 = ulg_monotonic_now_ns();
+        if (st != ULG_OK) return st;
+        if (out_telem) {
+            const uint64_t host_ns = (t1 > t0) ? (t1 - t0) : 1u;
+            const uint64_t N = (uint64_t)w->state->count;
+            const uint64_t G = (uint64_t)w->grid.num_nodes;
+            const uint64_t flops = (2659ull * N + 133ull * G) * (uint64_t)substeps;
+            const uint64_t bytes = (3580ull * N + 288ull * G) * (uint64_t)substeps;
+            memset(out_telem, 0, sizeof(*out_telem));
+            out_telem->backend_kind             = (uint32_t)ULG_BACKEND_CPU_F64;
+            out_telem->zero_copy_unified_memory = 1u;
+            out_telem->active_particles         = w->state->count;
+            out_telem->substeps_executed        = substeps;
+            out_telem->gpu_time_ns              = 0u;
+            out_telem->host_time_ns             = host_ns;
+            out_telem->flops_executed           = flops;
+            out_telem->bytes_moved              = bytes;
+            out_telem->achieved_gflops          = (double)flops / (double)host_ns;
+            out_telem->achieved_gbps            = (double)bytes / (double)host_ns;
+            snprintf(out_telem->device_name, sizeof(out_telem->device_name), "CPU-f64-MLS-MPM");
+        }
+        return ULG_OK;
+    }
+
+    /* Fail-closed pre-step envelope check */
+    ulg_status_t est = check_state_envelope(w, w->state);
+    if (est != ULG_OK) {
+        w->rlvr_pass = 0u;
+        return est;
+    }
+
+    if (!w->baseline_set) {
+        compute_conserved_totals(w, w->state, &w->total_mass_0, &w->total_energy_0, w->total_mom_0);
+        w->baseline_set = 1u;
+    }
+
+    double M_prev = 0.0, E_prev = 0.0, P_prev[3] = { 0.0, 0.0, 0.0 };
+    compute_conserved_totals(w, w->state, &M_prev, &E_prev, P_prev);
+    (void)E_prev;
+
+    /* Candidate buffer so GPU failure or envelope exit leaves committed state intact */
+    ulg_state_buf_t* cand = state_buf_clone(w->state);
+    if (!cand) return ULG_ERR_OOM;
+
+    ulg_gpu_step_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.grid_nx        = w->cfg.grid_nx;
+    desc.grid_ny        = w->cfg.grid_ny;
+    desc.grid_nz        = w->cfg.grid_nz;
+    desc.substeps       = substeps;
+    desc.domain_size    = w->cfg.domain_size;
+    desc.dt             = dt;
+    desc.gravity[0]     = w->cfg.gravity[0];
+    desc.gravity[1]     = w->cfg.gravity[1];
+    desc.gravity[2]     = w->cfg.gravity[2];
+    desc.temp_ref_k     = w->cfg.temp_ref_k;
+    desc.materials      = w->materials;
+    desc.material_count = w->material_count;
+    desc.particle_count = cand->count;
+    desc.pos_x          = cand->pos_x;
+    desc.pos_y          = cand->pos_y;
+    desc.pos_z          = cand->pos_z;
+    desc.vel_x          = cand->vel_x;
+    desc.vel_y          = cand->vel_y;
+    desc.vel_z          = cand->vel_z;
+    desc.mass           = cand->mass;
+    desc.enthalpy       = cand->enthalpy;
+    desc.temperature    = cand->temperature;
+    desc.J              = cand->J;
+    desc.material_id    = cand->material_id;
+    desc.apic_c         = cand->apic_c;
+
+    ulg_status_t dst = ulg_gpu_dispatch_step(backend, &desc, out_telem);
+    if (dst != ULG_OK) {
+        state_buf_release(cand);
+        return dst;
+    }
+
+    ulg_status_t post_env = check_state_envelope(w, cand);
+    if (post_env != ULG_OK) {
+        w->rlvr_pass = 0u;
+        state_buf_release(cand);
+        return post_env;
+    }
+
+    double M1 = 0.0, E1 = 0.0, P1[3] = { 0.0, 0.0, 0.0 };
+    compute_conserved_totals(w, cand, &M1, &E1, P1);
+
+    double rel_m = fabs(M1 - w->total_mass_0) / fmax(fabs(w->total_mass_0), 1e-30);
+    double rel_e = fabs(E1 - w->total_energy_0) / fmax(fabs(w->total_energy_0), 1e-30);
+    double dp_norm = sqrt(
+        (P1[0] - w->total_mom_0[0]) * (P1[0] - w->total_mom_0[0]) +
+        (P1[1] - w->total_mom_0[1]) * (P1[1] - w->total_mom_0[1]) +
+        (P1[2] - w->total_mom_0[2]) * (P1[2] - w->total_mom_0[2])
+    );
+    double p0_norm = sqrt(
+        w->total_mom_0[0] * w->total_mom_0[0] +
+        w->total_mom_0[1] * w->total_mom_0[1] +
+        w->total_mom_0[2] * w->total_mom_0[2]
+    );
+    double g_norm = sqrt(
+        w->cfg.gravity[0] * w->cfg.gravity[0] +
+        w->cfg.gravity[1] * w->cfg.gravity[1] +
+        w->cfg.gravity[2] * w->cfg.gravity[2]
+    );
+    double rel_p = 0.0;
+    if (g_norm > 0.0) {
+        double P_exp[3] = {
+            P_prev[0] + M_prev * w->cfg.gravity[0] * dt,
+            P_prev[1] + M_prev * w->cfg.gravity[1] * dt,
+            P_prev[2] + M_prev * w->cfg.gravity[2] * dt
+        };
+        double err_p = sqrt(
+            (P1[0] - P_exp[0]) * (P1[0] - P_exp[0]) +
+            (P1[1] - P_exp[1]) * (P1[1] - P_exp[1]) +
+            (P1[2] - P_exp[2]) * (P1[2] - P_exp[2])
+        );
+        double p_exp_norm = sqrt(
+            P_exp[0] * P_exp[0] +
+            P_exp[1] * P_exp[1] +
+            P_exp[2] * P_exp[2]
+        );
+        double impulse_norm = M_prev * g_norm * dt;
+        double denom = fmax(fmax(p_exp_norm, impulse_norm), 1e-12);
+        rel_p = err_p / denom;
+    } else {
+        rel_p = dp_norm / fmax(p0_norm, 1.0);
+    }
+
+    if (!isfinite(rel_m) || !isfinite(rel_e) || !isfinite(rel_p)) {
+        w->rlvr_pass = 0u;
+        state_buf_release(cand);
+        return ULG_ERR_ENVELOPE_EXIT;
+    }
+
+    double step_max_drift = fmax(rel_m, fmax(rel_e, rel_p));
+    if (w->cfg.strict_conservation_fail && step_max_drift > w->cfg.conservation_tol) {
+        w->conservation_drift_rel = step_max_drift;
+        w->rlvr_pass = 0u;
+        state_buf_release(cand);
+        return ULG_ERR_CONSERVATION_DRIFT;
+    }
+
+    state_buf_release(w->state);
+    w->state = cand;
+
+    w->step                   += 1u;
+    w->sim_time_s             += dt;
+    w->conservation_drift_rel  = step_max_drift;
+    w->rlvr_pass               = (step_max_drift <= w->cfg.conservation_tol) ? 1u : 0u;
+    return ULG_OK;
+}
+
+ulg_status_t ulg_world_step_gpu(
+    ulg_world_t* w,
+    uint32_t substeps,
+    double dt,
+    ulg_gpu_telemetry_t* out_telem
+) {
+    ulg_gpu_backend_kind_t backend = ulg_gpu_select_default_backend();
+    if (backend == ULG_BACKEND_CPU_F64) {
+        return ULG_ERR_UNAVAILABLE;
+    }
+    return ulg_world_step_gpu_backend(w, backend, substeps, dt, out_telem);
 }
 
 /* ---- O(1) Copy-on-Write World Fork & Restore ---- */
@@ -1646,19 +1892,42 @@ ulg_status_t ulg_world_restore(ulg_world_t* dst, const ulg_world_t* snapshot) {
     if (!dst || !snapshot || !snapshot->state) return ULG_ERR_INVALID_ARG;
     if (dst == snapshot) return ULG_OK;
 
-    if (dst->cfg.grid_nx != snapshot->cfg.grid_nx ||
-        dst->cfg.grid_ny != snapshot->cfg.grid_ny ||
-        dst->cfg.grid_nz != snapshot->cfg.grid_nz) {
+    /* Stage ALL fallible allocations (grid + FNO layers) BEFORE mutating dst! */
+    int need_new_grid = (dst->cfg.grid_nx != snapshot->cfg.grid_nx ||
+                         dst->cfg.grid_ny != snapshot->cfg.grid_ny ||
+                         dst->cfg.grid_nz != snapshot->cfg.grid_nz);
+    ulg_grid_scratch_t new_grid;
+    memset(&new_grid, 0, sizeof(new_grid));
+    if (need_new_grid) {
         size_t G = 0u;
         if (!compute_grid_nodes(snapshot->cfg.grid_nx, snapshot->cfg.grid_ny, snapshot->cfg.grid_nz, &G)) {
             return ULG_ERR_INVALID_ARG;
         }
-        ulg_grid_scratch_t new_grid;
         ulg_status_t gst = grid_scratch_init(&new_grid, G);
         if (gst != ULG_OK) return gst;
+    }
+
+    fno_layer_t* new_fno_rho   = NULL;
+    fno_layer_t* new_fno_mom_x = NULL;
+    fno_layer_t* new_fno_enth  = NULL;
+    ulg_status_t fst = stage_world_fno(&snapshot->cfg, &new_fno_rho, &new_fno_mom_x, &new_fno_enth);
+    if (fst != ULG_OK) {
+        if (need_new_grid) grid_scratch_free(&new_grid);
+        return fst;
+    }
+
+    /* Commit atomically (infallible from this point onward) */
+    if (need_new_grid) {
         grid_scratch_free(&dst->grid);
         dst->grid = new_grid;
     }
+
+    fno_layer_free(dst->fno_rho);
+    fno_layer_free(dst->fno_mom_x);
+    fno_layer_free(dst->fno_enth);
+    dst->fno_rho   = new_fno_rho;
+    dst->fno_mom_x = new_fno_mom_x;
+    dst->fno_enth  = new_fno_enth;
 
     state_buf_retain(snapshot->state);
     state_buf_release(dst->state);
@@ -1686,7 +1955,7 @@ ulg_status_t ulg_world_restore(ulg_world_t* dst, const ulg_world_t* snapshot) {
     dst->surrogate_fallbacks    = snapshot->surrogate_fallbacks;
     dst->rlvr_pass              = snapshot->rlvr_pass;
 
-    return init_world_fno(dst);
+    return ULG_OK;
 }
 
 /* ---- Quadratic B-Spline Spatial Field Query ---- */
@@ -2614,6 +2883,445 @@ ulg_status_t ulg_world_checkpoint_load(const char* path, ulg_world_t** out_world
     return ULG_OK;
 }
 
+/* ---- Internal Protobuf v2 Snapshot Bridge (used by ulg_world_protobuf.c) ---- */
+
+ulg_status_t ulg_world_internal_sha256(
+    const void* data,
+    size_t len,
+    uint8_t out_digest[32],
+    char out_hex[65]
+) {
+    return ulg_tensorcore_sha256(data, len, out_digest, out_hex);
+}
+
+/* Portable explicit little-endian wire encoding for F_MATERIALS_BLOB (no host struct dump/padding) */
+static const uint8_t ULG_META_WIRE_MAGIC[8] = { 'U', 'L', 'G', 'M', 'W', '1', 0u, 0u };
+#define ULG_META_WIRE_BYTES (8u + 20u * 4u + 3u * 8u + 25u * 8u + ULG_MAX_MATERIALS * (32u * 4u + 11u * 8u))
+
+static void meta_put_le32(uint8_t** p, uint32_t v) {
+    (*p)[0] = (uint8_t)(v & 0xFFu);
+    (*p)[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    (*p)[2] = (uint8_t)((v >> 16u) & 0xFFu);
+    (*p)[3] = (uint8_t)((v >> 24u) & 0xFFu);
+    *p += 4u;
+}
+
+static void meta_put_le64(uint8_t** p, uint64_t v) {
+    for (unsigned i = 0u; i < 8u; ++i) {
+        (*p)[i] = (uint8_t)((v >> (8u * i)) & 0xFFu);
+    }
+    *p += 8u;
+}
+
+static void meta_put_f32(uint8_t** p, float f) {
+    uint32_t bits = 0u;
+    memcpy(&bits, &f, sizeof(bits));
+    meta_put_le32(p, bits);
+}
+
+static void meta_put_f64(uint8_t** p, double d) {
+    uint64_t bits = 0u;
+    memcpy(&bits, &d, sizeof(bits));
+    meta_put_le64(p, bits);
+}
+
+static uint32_t meta_get_le32(const uint8_t** p) {
+    uint32_t v = (uint32_t)(*p)[0] | ((uint32_t)(*p)[1] << 8u) |
+                 ((uint32_t)(*p)[2] << 16u) | ((uint32_t)(*p)[3] << 24u);
+    *p += 4u;
+    return v;
+}
+
+static uint64_t meta_get_le64(const uint8_t** p) {
+    uint64_t v = 0u;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        v |= ((uint64_t)(*p)[i]) << (8u * i);
+    }
+    *p += 8u;
+    return v;
+}
+
+static float meta_get_f32(const uint8_t** p) {
+    uint32_t bits = meta_get_le32(p);
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static double meta_get_f64(const uint8_t** p) {
+    uint64_t bits = meta_get_le64(p);
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+static void encode_ckpt_meta_le(const ulg_ckpt_meta_t* m, uint8_t out[ULG_META_WIRE_BYTES]) {
+    uint8_t* p = out;
+    memcpy(p, ULG_META_WIRE_MAGIC, 8u); p += 8u;
+
+    meta_put_le32(&p, m->cfg.abi_version);
+    meta_put_le32(&p, m->cfg.struct_size);
+    meta_put_le32(&p, m->cfg.max_particles);
+    meta_put_le32(&p, m->cfg.grid_nx);
+    meta_put_le32(&p, m->cfg.grid_ny);
+    meta_put_le32(&p, m->cfg.grid_nz);
+    meta_put_f64(&p, m->cfg.domain_size);
+    meta_put_f64(&p, m->cfg.gravity[0]);
+    meta_put_f64(&p, m->cfg.gravity[1]);
+    meta_put_f64(&p, m->cfg.gravity[2]);
+    meta_put_f64(&p, m->cfg.temp_ref_k);
+    meta_put_f64(&p, m->cfg.temp_min_k);
+    meta_put_f64(&p, m->cfg.temp_max_k);
+    meta_put_f64(&p, m->cfg.j_min);
+    meta_put_f64(&p, m->cfg.j_max);
+    meta_put_f64(&p, m->cfg.conservation_tol);
+    meta_put_le32(&p, m->cfg.enable_moonlab_materials);
+    meta_put_le32(&p, m->cfg.enable_sbnn_surrogate);
+    meta_put_le32(&p, m->cfg.strict_conservation_fail);
+    meta_put_le32(&p, m->cfg.fno_bins);
+    meta_put_le32(&p, m->cfg.fno_modes);
+    meta_put_le32(&p, m->cfg.reserved0);
+    meta_put_f64(&p, m->cfg.surrogate_weight_scale);
+    meta_put_f64(&p, m->cfg.moonlab_hubbard_u_ev);
+    meta_put_f64(&p, m->cfg.moonlab_hopping_t_ev);
+    meta_put_f64(&p, m->cfg.moonlab_beta_inv_ev);
+    meta_put_f64(&p, m->cfg.moonlab_qwz_mass_m);
+    meta_put_f64(&p, m->cfg.moonlab_pairing_delta_ev);
+    meta_put_le32(&p, m->cfg.moonlab_bz_nk);
+    meta_put_le32(&p, m->cfg.moonlab_z2_nk);
+
+    meta_put_le64(&p, m->step);
+    meta_put_f64(&p, m->sim_time_s);
+    meta_put_f64(&p, m->total_mass_0);
+    meta_put_f64(&p, m->total_energy_0);
+    meta_put_f64(&p, m->total_mom_0[0]);
+    meta_put_f64(&p, m->total_mom_0[1]);
+    meta_put_f64(&p, m->total_mom_0[2]);
+    meta_put_le32(&p, m->baseline_set);
+    meta_put_le32(&p, m->rlvr_pass);
+    meta_put_f64(&p, m->conservation_drift_rel);
+    meta_put_le64(&p, m->surrogate_calls);
+    meta_put_le64(&p, m->surrogate_fallbacks);
+    meta_put_le32(&p, m->material_count);
+    meta_put_le32(&p, m->moonlab_active);
+    meta_put_le32(&p, (uint32_t)m->moonlab_qwz_chern);
+    meta_put_le32(&p, m->particle_count);
+    meta_put_f64(&p, m->moonlab_dmft_z);
+    meta_put_f64(&p, m->moonlab_superfluid_weight_ev);
+
+    for (uint32_t i = 0u; i < ULG_MAX_MATERIALS; ++i) {
+        const UlgUnifiedMatRow* r = &m->materials[i];
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->mech[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->thermo[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->phase[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->em[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->nuc[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->nuc2[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->pbr0[k]);
+        for (int k = 0; k < 4; ++k) meta_put_f32(&p, r->pbr1[k]);
+
+        const ulg_mat_f64_t* f = &m->mat_f64[i];
+        meta_put_f64(&p, f->rho0);
+        meta_put_f64(&p, f->k_vol);
+        meta_put_f64(&p, f->mu_shear);
+        meta_put_f64(&p, f->yield_sigma);
+        meta_put_f64(&p, f->t_melt);
+        meta_put_f64(&p, f->t_boil);
+        meta_put_f64(&p, f->cp);
+        meta_put_f64(&p, f->k_th);
+        meta_put_f64(&p, f->dh_fus);
+        meta_put_f64(&p, f->dh_vap);
+        meta_put_f64(&p, f->alpha_th);
+    }
+}
+
+static int decode_ckpt_meta_le(const uint8_t* blob, size_t blob_len, ulg_ckpt_meta_t* m) {
+    if (!blob || blob_len != ULG_META_WIRE_BYTES || !m) return 0;
+    if (memcmp(blob, ULG_META_WIRE_MAGIC, 8u) != 0) return 0;
+    memset(m, 0, sizeof(*m));
+    const uint8_t* p = blob + 8u;
+
+    m->cfg.abi_version              = meta_get_le32(&p);
+    m->cfg.struct_size              = meta_get_le32(&p);
+    m->cfg.max_particles            = meta_get_le32(&p);
+    m->cfg.grid_nx                  = meta_get_le32(&p);
+    m->cfg.grid_ny                  = meta_get_le32(&p);
+    m->cfg.grid_nz                  = meta_get_le32(&p);
+    m->cfg.domain_size              = meta_get_f64(&p);
+    m->cfg.gravity[0]               = meta_get_f64(&p);
+    m->cfg.gravity[1]               = meta_get_f64(&p);
+    m->cfg.gravity[2]               = meta_get_f64(&p);
+    m->cfg.temp_ref_k               = meta_get_f64(&p);
+    m->cfg.temp_min_k               = meta_get_f64(&p);
+    m->cfg.temp_max_k               = meta_get_f64(&p);
+    m->cfg.j_min                    = meta_get_f64(&p);
+    m->cfg.j_max                    = meta_get_f64(&p);
+    m->cfg.conservation_tol         = meta_get_f64(&p);
+    m->cfg.enable_moonlab_materials = meta_get_le32(&p);
+    m->cfg.enable_sbnn_surrogate    = meta_get_le32(&p);
+    m->cfg.strict_conservation_fail = meta_get_le32(&p);
+    m->cfg.fno_bins                 = meta_get_le32(&p);
+    m->cfg.fno_modes                = meta_get_le32(&p);
+    m->cfg.reserved0                = meta_get_le32(&p);
+    m->cfg.surrogate_weight_scale   = meta_get_f64(&p);
+    m->cfg.moonlab_hubbard_u_ev     = meta_get_f64(&p);
+    m->cfg.moonlab_hopping_t_ev     = meta_get_f64(&p);
+    m->cfg.moonlab_beta_inv_ev      = meta_get_f64(&p);
+    m->cfg.moonlab_qwz_mass_m       = meta_get_f64(&p);
+    m->cfg.moonlab_pairing_delta_ev = meta_get_f64(&p);
+    m->cfg.moonlab_bz_nk            = meta_get_le32(&p);
+    m->cfg.moonlab_z2_nk            = meta_get_le32(&p);
+
+    m->step                         = meta_get_le64(&p);
+    m->sim_time_s                   = meta_get_f64(&p);
+    m->total_mass_0                 = meta_get_f64(&p);
+    m->total_energy_0               = meta_get_f64(&p);
+    m->total_mom_0[0]               = meta_get_f64(&p);
+    m->total_mom_0[1]               = meta_get_f64(&p);
+    m->total_mom_0[2]               = meta_get_f64(&p);
+    m->baseline_set                 = meta_get_le32(&p);
+    m->rlvr_pass                    = meta_get_le32(&p);
+    m->conservation_drift_rel       = meta_get_f64(&p);
+    m->surrogate_calls              = meta_get_le64(&p);
+    m->surrogate_fallbacks          = meta_get_le64(&p);
+    m->material_count               = meta_get_le32(&p);
+    m->moonlab_active               = meta_get_le32(&p);
+    m->moonlab_qwz_chern            = (int32_t)meta_get_le32(&p);
+    m->particle_count               = meta_get_le32(&p);
+    m->moonlab_dmft_z               = meta_get_f64(&p);
+    m->moonlab_superfluid_weight_ev = meta_get_f64(&p);
+
+    for (uint32_t i = 0u; i < ULG_MAX_MATERIALS; ++i) {
+        UlgUnifiedMatRow* r = &m->materials[i];
+        for (int k = 0; k < 4; ++k) r->mech[k]   = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->thermo[k] = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->phase[k]  = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->em[k]     = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->nuc[k]    = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->nuc2[k]   = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->pbr0[k]   = meta_get_f32(&p);
+        for (int k = 0; k < 4; ++k) r->pbr1[k]   = meta_get_f32(&p);
+
+        ulg_mat_f64_t* f = &m->mat_f64[i];
+        f->rho0        = meta_get_f64(&p);
+        f->k_vol       = meta_get_f64(&p);
+        f->mu_shear    = meta_get_f64(&p);
+        f->yield_sigma = meta_get_f64(&p);
+        f->t_melt      = meta_get_f64(&p);
+        f->t_boil      = meta_get_f64(&p);
+        f->cp          = meta_get_f64(&p);
+        f->k_th        = meta_get_f64(&p);
+        f->dh_fus      = meta_get_f64(&p);
+        f->dh_vap      = meta_get_f64(&p);
+        f->alpha_th    = meta_get_f64(&p);
+    }
+    return (size_t)(p - blob) == ULG_META_WIRE_BYTES;
+}
+
+ulg_status_t ulg_world_internal_export_proto_snapshot(
+    const ulg_world_t* w,
+    ulg_proto_world_snapshot_t* out_snap,
+    uint8_t** out_materials_blob,
+    size_t* out_materials_blob_len
+) {
+    if (!w || !w->state || !out_snap || !out_materials_blob || !out_materials_blob_len) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    *out_materials_blob = NULL;
+    *out_materials_blob_len = 0u;
+    memset(out_snap, 0, sizeof(*out_snap));
+
+    ulg_ckpt_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.cfg                          = w->cfg;
+    meta.step                         = w->step;
+    meta.sim_time_s                   = w->sim_time_s;
+    meta.total_mass_0                 = w->total_mass_0;
+    meta.total_energy_0               = w->total_energy_0;
+    meta.total_mom_0[0]               = w->total_mom_0[0];
+    meta.total_mom_0[1]               = w->total_mom_0[1];
+    meta.total_mom_0[2]               = w->total_mom_0[2];
+    meta.baseline_set                 = w->baseline_set;
+    meta.rlvr_pass                    = w->rlvr_pass;
+    meta.conservation_drift_rel       = w->conservation_drift_rel;
+    meta.surrogate_calls              = w->surrogate_calls;
+    meta.surrogate_fallbacks          = w->surrogate_fallbacks;
+    meta.material_count               = w->material_count;
+    meta.moonlab_active               = w->moonlab_active;
+    meta.moonlab_qwz_chern            = w->moonlab_qwz_chern;
+    meta.particle_count               = w->state->count;
+    meta.moonlab_dmft_z               = w->moonlab_dmft_z;
+    meta.moonlab_superfluid_weight_ev = w->moonlab_superfluid_weight_ev;
+    memcpy(meta.materials, w->materials, sizeof(meta.materials));
+    memcpy(meta.mat_f64,   w->mat_f64,   sizeof(meta.mat_f64));
+
+    uint8_t* wire_blob = (uint8_t*)malloc(ULG_META_WIRE_BYTES);
+    if (!wire_blob) return ULG_ERR_OOM;
+    encode_ckpt_meta_le(&meta, wire_blob);
+
+    char hex[65];
+    memset(hex, 0, sizeof(hex));
+    ulg_status_t hst = compute_state_sha256(w, NULL, hex);
+    if (hst != ULG_OK) {
+        free(wire_blob);
+        return hst;
+    }
+
+    out_snap->abi_version    = ULG_WORLD_ABI_VERSION;
+    snprintf(out_snap->abi_fingerprint, sizeof(out_snap->abi_fingerprint),
+             "%s", ulg_world_abi_fingerprint());
+    out_snap->step           = w->step;
+    out_snap->sim_time_s     = w->sim_time_s;
+    out_snap->particle_count = w->state->count;
+    out_snap->material_count = w->material_count;
+    out_snap->pos_x          = w->state->pos_x;
+    out_snap->pos_y          = w->state->pos_y;
+    out_snap->pos_z          = w->state->pos_z;
+    out_snap->vel_x          = w->state->vel_x;
+    out_snap->vel_y          = w->state->vel_y;
+    out_snap->vel_z          = w->state->vel_z;
+    out_snap->mass           = w->state->mass;
+    out_snap->enthalpy       = w->state->enthalpy;
+    out_snap->temperature    = w->state->temperature;
+    out_snap->J              = w->state->J;
+    out_snap->material_id    = w->state->material_id;
+    out_snap->apic_c         = w->state->apic_c;
+    memcpy(out_snap->state_sha256, hex, 65u);
+
+    *out_materials_blob     = wire_blob;
+    *out_materials_blob_len = ULG_META_WIRE_BYTES;
+    return ULG_OK;
+}
+
+ulg_status_t ulg_world_internal_import_proto_snapshot(
+    const ulg_proto_world_snapshot_t* snap,
+    const uint8_t* materials_blob,
+    size_t materials_blob_len,
+    ulg_world_t** out_world
+) {
+    if (!snap || !materials_blob || materials_blob_len != ULG_META_WIRE_BYTES || !out_world) {
+        return ULG_ERR_IO;
+    }
+    *out_world = NULL;
+
+    ulg_ckpt_meta_t meta;
+    if (!decode_ckpt_meta_le(materials_blob, materials_blob_len, &meta)) {
+        return ULG_ERR_IO;
+    }
+
+    if (validate_config(&meta.cfg) != ULG_OK ||
+        meta.particle_count != snap->particle_count ||
+        meta.material_count != snap->material_count ||
+        meta.step != snap->step ||
+        meta.particle_count > meta.cfg.max_particles ||
+        meta.material_count == 0u || meta.material_count > ULG_MAX_MATERIALS ||
+        meta.baseline_set > 1u || meta.rlvr_pass > 1u || meta.moonlab_active > 1u ||
+        !isfinite(snap->sim_time_s) || snap->sim_time_s < 0.0 ||
+        !isfinite(meta.sim_time_s) || meta.sim_time_s != snap->sim_time_s ||
+        !isfinite(meta.total_mass_0) || meta.total_mass_0 < 0.0 ||
+        !isfinite(meta.total_energy_0) ||
+        !isfinite(meta.total_mom_0[0]) ||
+        !isfinite(meta.total_mom_0[1]) ||
+        !isfinite(meta.total_mom_0[2]) ||
+        !isfinite(meta.conservation_drift_rel) || meta.conservation_drift_rel < 0.0 ||
+        !isfinite(meta.moonlab_dmft_z) ||
+        !isfinite(meta.moonlab_superfluid_weight_ev)) {
+        return ULG_ERR_IO;
+    }
+    if (meta.moonlab_active != 0u) {
+        if (meta.moonlab_dmft_z <= 0.0 || meta.moonlab_dmft_z > 1.0 ||
+            meta.moonlab_superfluid_weight_ev < 0.0) {
+            return ULG_ERR_IO;
+        }
+    }
+    for (uint32_t m = 0u; m < meta.material_count; ++m) {
+        if (!validate_mat_f64(&meta.mat_f64[m]) || !validate_mat_row(&meta.materials[m])) {
+            return ULG_ERR_IO;
+        }
+    }
+
+    size_t G = 0u;
+    if (!compute_grid_nodes(meta.cfg.grid_nx, meta.cfg.grid_ny, meta.cfg.grid_nz, &G)) {
+        return ULG_ERR_IO;
+    }
+
+    ulg_world_t* w = (ulg_world_t*)calloc(1u, sizeof(*w));
+    if (!w) return ULG_ERR_OOM;
+
+    w->cfg   = meta.cfg;
+    w->state = state_buf_alloc(meta.cfg.max_particles);
+    if (!w->state) {
+        free(w);
+        return ULG_ERR_OOM;
+    }
+    if (grid_scratch_init(&w->grid, G) != ULG_OK) {
+        state_buf_release(w->state);
+        free(w);
+        return ULG_ERR_OOM;
+    }
+
+    w->step                         = meta.step;
+    w->sim_time_s                   = meta.sim_time_s;
+    w->total_mass_0                 = meta.total_mass_0;
+    w->total_energy_0               = meta.total_energy_0;
+    w->total_mom_0[0]               = meta.total_mom_0[0];
+    w->total_mom_0[1]               = meta.total_mom_0[1];
+    w->total_mom_0[2]               = meta.total_mom_0[2];
+    w->baseline_set                 = meta.baseline_set;
+    w->rlvr_pass                    = meta.rlvr_pass;
+    w->conservation_drift_rel       = meta.conservation_drift_rel;
+    w->surrogate_calls              = meta.surrogate_calls;
+    w->surrogate_fallbacks          = meta.surrogate_fallbacks;
+    w->material_count               = meta.material_count;
+    w->moonlab_active               = meta.moonlab_active;
+    w->moonlab_qwz_chern            = meta.moonlab_qwz_chern;
+    w->moonlab_dmft_z               = meta.moonlab_dmft_z;
+    w->moonlab_superfluid_weight_ev = meta.moonlab_superfluid_weight_ev;
+    memcpy(w->materials, meta.materials, sizeof(w->materials));
+    memcpy(w->mat_f64,   meta.mat_f64,   sizeof(w->mat_f64));
+
+    const size_t n = (size_t)snap->particle_count;
+    w->state->count = snap->particle_count;
+    if (n > 0u) {
+        memcpy(w->state->pos_x,       snap->pos_x,       n * sizeof(double));
+        memcpy(w->state->pos_y,       snap->pos_y,       n * sizeof(double));
+        memcpy(w->state->pos_z,       snap->pos_z,       n * sizeof(double));
+        memcpy(w->state->vel_x,       snap->vel_x,       n * sizeof(double));
+        memcpy(w->state->vel_y,       snap->vel_y,       n * sizeof(double));
+        memcpy(w->state->vel_z,       snap->vel_z,       n * sizeof(double));
+        memcpy(w->state->mass,        snap->mass,        n * sizeof(double));
+        memcpy(w->state->enthalpy,    snap->enthalpy,    n * sizeof(double));
+        memcpy(w->state->temperature, snap->temperature, n * sizeof(double));
+        memcpy(w->state->J,           snap->J,           n * sizeof(double));
+        memcpy(w->state->material_id, snap->material_id, n * sizeof(uint32_t));
+        memcpy(w->state->apic_c,      snap->apic_c,      n * 9u * sizeof(double));
+    }
+
+    if (check_state_envelope(w, w->state) != ULG_OK || init_world_fno(w) != ULG_OK) {
+        ulg_world_destroy(w);
+        return ULG_ERR_IO;
+    }
+
+    /* Verify live TensorCore state SHA-256 matches the decoded state_sha256 field */
+    char recomputed_hex[65];
+    memset(recomputed_hex, 0, sizeof(recomputed_hex));
+    if (compute_state_sha256(w, NULL, recomputed_hex) != ULG_OK) {
+        ulg_world_destroy(w);
+        return ULG_ERR_IO;
+    }
+    uint8_t diff = 0u;
+    for (size_t i = 0u; i < 64u; ++i) {
+        diff |= (uint8_t)(recomputed_hex[i] ^ snap->state_sha256[i]);
+    }
+    if (diff != 0u) {
+        ulg_world_destroy(w);
+        return ULG_ERR_IO;
+    }
+
+    *out_world = w;
+    return ULG_OK;
+}
+
 /* ---- Receipts & Telemetry ---- */
 
 ulg_status_t ulg_world_get_stats(const ulg_world_t* w, ulg_world_stats_t* out_stats) {
@@ -2677,6 +3385,7 @@ ulg_status_t ulg_world_receipt_json(const ulg_world_t* w, char* buf, size_t cap)
         cap,
         "{"
         "\"abi_version\":\"0x%08x\","
+        "\"abi_fingerprint\":\"%s\","
         "\"step\":%llu,"
         "\"sim_time_s\":%.17g,"
         "\"particle_count\":%u,"
@@ -2694,6 +3403,7 @@ ulg_status_t ulg_world_receipt_json(const ulg_world_t* w, char* buf, size_t cap)
         "\"rlvr_pass\":%s"
         "}",
         ULG_WORLD_ABI_VERSION,
+        ulg_world_abi_fingerprint(),
         (unsigned long long)st.step,
         st.sim_time_s,
         st.particle_count,
@@ -2769,7 +3479,9 @@ ulg_status_t ulg_world_bind_moonlab_material(
     sync_mat_f64_from_row(&derived_f64, &closure.mat_row);
     if (!validate_mat_row(&closure.mat_row) || !validate_mat_f64(&derived_f64) ||
         !isfinite(closure.dmft_quasiparticle_z) ||
-        !isfinite(closure.superfluid_weight_geom_ev)) {
+        closure.dmft_quasiparticle_z <= 0.0 || closure.dmft_quasiparticle_z > 1.0 ||
+        !isfinite(closure.superfluid_weight_geom_ev) ||
+        closure.superfluid_weight_geom_ev < 0.0) {
         return ULG_ERR_ENVELOPE_EXIT;
     }
 

@@ -1303,6 +1303,7 @@ export async function mountSphPhaseDemoOverlay({
       el.value = previous;
     }
   }
+  let activeEshkolSse1EngineEnabled = false;
   function applyUrlToControls() {
     const query = (studioManaged || launchParams != null)
       ? new URLSearchParams()
@@ -1310,6 +1311,13 @@ export async function mountSphPhaseDemoOverlay({
     const hash = (studioManaged || launchParams != null)
       ? new URLSearchParams(launchParams || {})
       : new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const rawEngineParam = String(hash.get('engine') ?? query.get('engine') ?? '').trim().toLowerCase();
+    const rawSse1Param = hash.get('eshkolSse1Engine') ?? query.get('eshkolSse1Engine');
+    activeEshkolSse1EngineEnabled = (
+      rawEngineParam === 'eshkol-sse1'
+      || (rawSse1Param != null && rawSse1Param !== '' && !['0', 'false', 'off', 'no'].includes(String(rawSse1Param).trim().toLowerCase()))
+    );
+    overlay.__sphEshkolSse1EngineEnabled = activeEshkolSse1EngineEnabled;
     // Same fallback as the mount-time preset: a `custom` hash (written by a
     // control edit) shadows the query's preset id but is not itself a preset.
     const requestedPreset = sphPhaseScenarioPresetById(hash.get('scenario'))
@@ -1771,6 +1779,19 @@ export async function mountSphPhaseDemoOverlay({
   const initialHash = (studioManaged || launchParams != null)
     ? new URLSearchParams(launchParams || {})
     : new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const initialEngineParam = String(
+    initialHash.get('engine')
+      ?? initialQuery.get('engine')
+      ?? ''
+  ).trim().toLowerCase();
+  const initialEshkolSse1Param = initialHash.get('eshkolSse1Engine') ?? initialQuery.get('eshkolSse1Engine');
+  activeEshkolSse1EngineEnabled = (
+    initialEngineParam === 'eshkol-sse1'
+    || (initialEshkolSse1Param != null
+      && initialEshkolSse1Param !== ''
+      && !['0', 'false', 'off', 'no'].includes(String(initialEshkolSse1Param).trim().toLowerCase()))
+  );
+  overlay.__sphEshkolSse1EngineEnabled = activeEshkolSse1EngineEnabled;
   // The hash's scenario wins, but a control edit rewrites it to `custom`
   // (not a preset id). The query still names the preset the page was opened
   // with, so fall back to it — otherwise "Preset defaults" on an edited
@@ -2521,7 +2542,14 @@ export async function mountSphPhaseDemoOverlay({
       contactCleanupProfileReadback:
         initialContactCleanupProfileReadbackEnabled,
       reactionParticleBinMetadataReadback:
-        initialReactionBinMetadataReadbackEnabled
+        initialReactionBinMetadataReadbackEnabled,
+      ...(activeEshkolSse1EngineEnabled
+        ? {
+            engine: 'eshkol-sse1',
+            backend: 'eshkol-sse1',
+            eshkolSse1Engine: true
+          }
+        : {})
     };
   }
   function schroederResidentExecutionOptionsFromConfig(
@@ -3685,6 +3713,13 @@ export async function mountSphPhaseDemoOverlay({
         : {}),
       ...(initialHydrostaticInitialization != null
         ? { hydrostaticInitialization: initialHydrostaticInitialization }
+        : {}),
+      ...(activeEshkolSse1EngineEnabled
+        ? {
+            engine: 'eshkol-sse1',
+            backend: 'eshkol-sse1',
+            eshkolSse1Engine: true
+          }
         : {})
     };
   }

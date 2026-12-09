@@ -1,3 +1,4 @@
+import { registerSphAuthorityContracts } from './sphSharedContracts.js';
 import { validateSphTransportPacketMode } from './sphConservativeTransferPacketWgsl.js';
 import { evaluatePolytopeAtlasWgsl } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 import { getFoundationPolytopeGpuBinding } from '../material/foundationPolytopeAtlasGpuBridge.js';
@@ -89,7 +90,7 @@ import {
   ensureSphGpuParticleBufferSetBorrowLifecycle,
   acquireSphParticleExactMassRead, releaseSphParticleExactMassRead
 } from './sphGpuBuffers.js';
-import { prepareSphExactHistoryGasViews } from './sphExactHistoryP2gGpu.js';
+import { prepareSphExactHistoryGasViews } from './sphRetiredExactStubs.js';
 import {
   cancelQueueOrderedCleanupClaim,
   computeBufferBinding,
@@ -1939,7 +1940,29 @@ function eosParams({
   return new Uint8Array(data);
 }
 
-export const sphSpatialGasLedgerCandidateUnionAdapterWgsl = /* wgsl */ `
+export function createSphSpatialGasLedgerCandidateUnionAdapterWgsl({ exactHistory = false } = {}) {
+  const exactValidationBinding = exactHistory
+    ? '@group(0) @binding(9) var<storage, read> exact_history_validation: array<u32>;\n'
+    : '';
+  const exactHistoryAuthorityCheck = exactHistory
+    ? '  if (exact_history_validation[0u] != 0u || exact_history_validation[1u] != 0x48503247u) { return false; }\n'
+    : '';
+  const completeOccupancyCondition = exactHistory
+    ? `params.require_complete_occupancy != 0u && !(routing == 0.0 && source_status == 1.0 && (product_events[source + 11u] == 1.0 || product_events[source + 11u] == 2.0))`
+    : 'params.require_complete_occupancy != 0u';
+  const classifyResidualFractionExpr = exactHistory
+    ? 'select(-1.0, 1.0, unplaced_mass == total_mass)'
+    : 'unplaced_mass / total_mass';
+  const classifyResidualVolumeExpr = exactHistory
+    ? 'product_events[source + 23u]'
+    : 'unplaced_mass / density';
+  const scatterResidualFractionExpr = exactHistory
+    ? 'select(-1.0, 1.0, unplaced_mass == total_mass)'
+    : 'clamp(unplaced_mass / total_mass, 0.0, 1.0)';
+  const scatterResidualVolumeExpr = exactHistory
+    ? 'product_events[source + 23u]'
+    : 'unplaced_mass / product_events[source + 17u]';
+  return /* wgsl */ `
 struct SpatialGasAdapterParams {
   product_history_magic: u32,
   product_history_version: u32,
@@ -1985,7 +2008,7 @@ struct SpatialGasAdapterParams {
 @group(0) @binding(7) var<storage, read> particle_state: array<f32>;
 @group(0) @binding(8) var<storage, read> particle_thermo: array<f32>;
 
-const CONTROL_MAGIC: u32 = 0x53474133u;
+${exactValidationBinding}const CONTROL_MAGIC: u32 = 0x53474133u;
 const CONTROL_VERSION: u32 = ${SPH_SPATIAL_GAS_AUTHORITY_CONTROL_VERSION}u;
 const STATUS_INITIALIZED: u32 = 1u;
 const STATUS_COMPACT_READY: u32 = 2u;
@@ -2004,7 +2027,7 @@ fn finite_f32(value: f32) -> bool {
 }
 
 fn product_history_authority_ready() -> bool {
-  return params.product_source_present == 0u || (
+${exactHistoryAuthorityCheck}  return params.product_source_present == 0u || (
     params.product_history_magic
       == params.expected_product_history_magic
     && params.product_history_version
@@ -2134,7 +2157,7 @@ fn classify_gas_candidates(@builtin(global_invocation_id) global_id: vec3<u32>) 
     // Current-stage free volume includes carrier V0*J and retained parcels,
     // but not independent unplaced condensed products. Reject that domain;
     // silently omitting its occupied volume would overstate the gas space.
-    if (params.require_complete_occupancy != 0u) {
+    if (${completeOccupancyCondition}) {
       let residual_mass = product_events[source + 13u];
       if (!finite_f32(residual_mass) || residual_mass != 0.0) {
         atomicOr(&authority[3u], ERROR_INVALID_CANDIDATE);
@@ -2179,9 +2202,9 @@ fn classify_gas_candidates(@builtin(global_invocation_id) global_id: vec3<u32>) 
   );
   let material_id = product_events[source + 4u];
   let product_term = product_events[source + 5u];
-  let residual_fraction = unplaced_mass / total_mass;
+  let residual_fraction = ${classifyResidualFractionExpr};
   let residual_moles = total_moles * residual_fraction;
-  let residual_volume = unplaced_mass / density;
+  let residual_volume = ${classifyResidualVolumeExpr};
   let candidate_valid = total_mass > 0.0 && total_moles > 0.0
     && all(vec3<bool>(
       finite_f32(position.x),
@@ -2313,9 +2336,9 @@ fn scatter_compact_rows(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let source = source_index * params.product_event_stride;
     let total_mass = product_events[source + 3u];
     let unplaced_mass = product_events[source + 13u];
-    let residual_fraction = clamp(unplaced_mass / total_mass, 0.0, 1.0);
+    let residual_fraction = ${scatterResidualFractionExpr};
     let residual_moles = product_events[source + 9u] * residual_fraction;
-    let residual_volume = unplaced_mass / product_events[source + 17u];
+    let residual_volume = ${scatterResidualVolumeExpr};
     if (
       !finite_f32(residual_fraction) || !(residual_fraction > 0.0)
       || !finite_f32(residual_moles) || !(residual_moles > 0.0)
@@ -2406,6 +2429,10 @@ fn scatter_compact_rows(@builtin(global_invocation_id) global_id: vec3<u32>) {
   active_nodes[active_base + 15u] = f32(params.chart_id);
 }
 `;
+}
+
+export const sphSpatialGasLedgerCandidateUnionAdapterWgsl =
+  createSphSpatialGasLedgerCandidateUnionAdapterWgsl({ exactHistory: false });
 
 // Compatibility export for downstream shader-contract probes authored before
 // particle candidates joined the retained source domain.
@@ -3099,31 +3126,8 @@ export const sphSpatialGasLedgerEosWgsl = gasLedgerEosWgsl();
 export const sphSpatialGasLedgerEosPolytopeWgsl = gasLedgerEosWgsl(null, true);
 
 function adapterPipelines(device, exactHistory = false) {
-  // The genuine source/count ABI stays unchanged. Only the numeric binding
-  // is residual-only, and a failed projection invalidates the entire union.
-  let code = sphSpatialGasLedgerCandidateUnionAdapterWgsl;
-  if (exactHistory) {
-    for (const [before, after] of [
-      ['const CONTROL_MAGIC:', '@group(0) @binding(9) var<storage,read> exact_history_validation:array<u32>;\nconst CONTROL_MAGIC:'],
-      ['fn product_history_authority_ready() -> bool {',
-        'fn product_history_authority_ready() -> bool {\n  if(exact_history_validation[0u]!=0u || exact_history_validation[1u]!=0x48503247u){return false;}'],
-      ['let residual_volume = unplaced_mass / density;', 'let residual_volume = product_events[source + 23u];'],
-      ['let residual_volume = unplaced_mass / product_events[source + 17u];', 'let residual_volume = product_events[source + 23u];'],
-      // The exact projection already contains ONLY current residual mass and
-      // moles. Re-dividing identical f32 masses may yield 1-ulp on a native
-      // reciprocal implementation, silently debiting the projected moles.
-      ['let residual_fraction = unplaced_mass / total_mass;',
-        'let residual_fraction = select(-1.0, 1.0, unplaced_mass == total_mass);'],
-      ['let residual_fraction = clamp(unplaced_mass / total_mass, 0.0, 1.0);',
-        'let residual_fraction = select(-1.0, 1.0, unplaced_mass == total_mass);'],
-      ['if (params.require_complete_occupancy != 0u) {',
-        `if (params.require_complete_occupancy != 0u && !(routing==0.0 && source_status==1.0
-          && (product_events[source+11u]==1.0 || product_events[source+11u]==2.0))) {`]
-    ]) {
-      if (code.split(before).length !== 2) throw new Error(`Original gas adapter changed: ${before}`);
-      code = code.replace(before, after);
-    }
-  }
+  // Parameterized WGSL template replaces brittle runtime string-patching.
+  const code = createSphSpatialGasLedgerCandidateUnionAdapterWgsl({ exactHistory });
   const variant = exactHistory ? 'exact-history.v3' : 'v6';
   const validationBinding = exactHistory ? [computeBufferBinding(9, 'read-only-storage')] : [];
   return {
@@ -7074,3 +7078,8 @@ if (
 ) {
   throw new Error('Spatial gas ledger/EOS WGSL requires Schroeder spatial epoch ABI v1');
 }
+
+registerSphAuthorityContracts({
+  resolveSphSpatialGasHistoryVolumeInput,
+  resolveSphSpatialGasChainPressureInput
+});

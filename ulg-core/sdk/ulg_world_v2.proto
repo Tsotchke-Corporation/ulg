@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package ulg.world.v2;
+
+// Canonical Protobuf wire schema for libulg_core deterministic checkpoints.
+// Wire-compatible with Eshkol's `inc/eshkol/core/protobuf_wire.h` and
+// `lib/core/protobuf.esk` (base-128 varints, little-endian fixed64 IEEE-754
+// doubles, length-delimited packed repeated scalars, UTF-8 strings, bytes).
+message UlgWorldCheckpointV2 {
+  uint32 abi_version            = 1;   // Must equal 0x00020000 (ULG_WORLD_ABI_VERSION)
+  string abi_fingerprint        = 2;   // "ulg-world-v2:abi2h32s6a16" (Eshkol ABI-v2 tag)
+  uint64 step                   = 3;   // Discrete continuum simulation step
+  double sim_time_s             = 4;   // Physical simulation time (seconds, fixed64)
+  uint32 particle_count         = 5;   // Active SoA particle count
+  uint32 material_count         = 6;   // Active material rows in materials_blob
+
+  // Packed repeated IEEE-754 binary64 SoA fields (length = particle_count)
+  repeated double pos_x         = 7  [packed = true];
+  repeated double pos_y         = 8  [packed = true];
+  repeated double pos_z         = 9  [packed = true];
+  repeated double vel_x         = 10 [packed = true];
+  repeated double vel_y         = 11 [packed = true];
+  repeated double vel_z         = 12 [packed = true];
+  repeated double mass          = 13 [packed = true];
+  repeated double enthalpy      = 14 [packed = true];
+  repeated double temperature   = 15 [packed = true];
+  repeated double J             = 16 [packed = true];
+  repeated uint32 material_id   = 17 [packed = true];
+  repeated double apic_c        = 18 [packed = true]; // 9 * particle_count
+
+  // Live TensorCore FIPS 180-4 SHA-256 hex digest of canonical world state
+  string state_sha256           = 19;
+
+  // Canonical metadata & material closure payload (config, baselines, MoonLab, rows)
+  bytes  materials_blob         = 20;
+
+  // Live TensorCore FIPS 180-4 SHA-256 (32 bytes) authenticating serialized fields 1..20
+  bytes  envelope_sha256        = 21;
+}

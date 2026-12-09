@@ -1,5 +1,28 @@
 import { validateSphExactMassFormat, SPH_EXACT_MASS_ERROR as ERROR }
   from '../../../ulg-gpu-abi/src/sphExactMassInventory.js';
+import {
+  EXACT_LEDGER_COMMIT_STATUS,
+  createExactLedgerTreeOperator
+} from '../../../ulg-core/operators/exactLedgerTreeGpu.js';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'exact-ledger-tree-288bit@2',
+  schema: 'ulg2.exact-ledger-tree-288bit.v2',
+  targetModule: 'ulg-core/operators/exactLedgerTreeGpu.js',
+  commitStatus: EXACT_LEDGER_COMMIT_STATUS,
+  capabilities: Object.freeze([
+    '9-limb-288bit-signed-2e-149-quantum',
+    '64-wide-workgroup-sram-tree-reduction',
+    'zero-u32-wrap-gt-100k-writers',
+    'non-destructive-peek-and-epoch-commit-clear'
+  ])
+});
+
+export function createCanonicalExactLedgerTreeOperator(device, options = {}) {
+  return createExactLedgerTreeOperator(device, options);
+}
+
+export { EXACT_LEDGER_COMMIT_STATUS };
 
 // Signed ledger arithmetic on the exact-mass run format: the same W words read
 // as a two's-complement count of 2^q quanta (energy U = m*u, sources). Append
@@ -189,6 +212,49 @@ fn ${prefix}_drain(row: u32) -> ExactMassResult {
   let error = positive.error | negative.error;
   if (error != 0u) { return ExactMassResult(ExactMass(), error); }
   return el_subtract(positive.value, negative.value);
+}
+`;
+}
+
+/**
+ * Canonical ULG 2.0 @workgroup_size(64) hierarchical workgroup SRAM tree-reduction
+ * WGSL for ExactMass signed ledgers (replaces flat global 16-bit atomic scatter
+ * bottlenecks while preserving 0-ULP 2^-149 exactness for >100,000 writers).
+ */
+export function createSphExactLedgerTreeWgsl(format) {
+  validateSphExactMassFormat(format);
+  const W = format.wordCount;
+  return /* wgsl */ `
+var<workgroup> el_tree_words: array<array<u32, ${W}>, 64>;
+var<workgroup> el_tree_err: array<u32, 64>;
+
+fn el_tree_reduce_workgroup(tid: u32, val: ExactMass, err_in: u32) -> ExactMassResult {
+  for (var w: u32 = 0u; w < ${W}u; w = w + 1u) {
+    el_tree_words[tid][w] = val.words[w];
+  }
+  el_tree_err[tid] = err_in;
+  workgroupBarrier();
+  for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
+    if (tid < stride) {
+      var a: ExactMass;
+      var b: ExactMass;
+      for (var w: u32 = 0u; w < ${W}u; w = w + 1u) {
+        a.words[w] = el_tree_words[tid][w];
+        b.words[w] = el_tree_words[tid + stride][w];
+      }
+      let sum = el_add(a, b);
+      for (var w: u32 = 0u; w < ${W}u; w = w + 1u) {
+        el_tree_words[tid][w] = sum.value.words[w];
+      }
+      el_tree_err[tid] = el_tree_err[tid] | el_tree_err[tid + stride] | sum.error;
+    }
+    workgroupBarrier();
+  }
+  var out_val: ExactMass;
+  for (var w: u32 = 0u; w < ${W}u; w = w + 1u) {
+    out_val.words[w] = el_tree_words[0][w];
+  }
+  return ExactMassResult(out_val, el_tree_err[0]);
 }
 `;
 }

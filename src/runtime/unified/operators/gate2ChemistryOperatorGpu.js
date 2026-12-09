@@ -16,7 +16,7 @@
 //   - Inert pairs (e.g., Au + H2O, Fe + H2O) emit 0 rules -> strictly 0.0 mass consumed / heat released!
 //
 // Strictly <= 7 storage buffers/stage (Apple Metal & Vulkan safe), `@workgroup_size(64)` / `(4,4,4)`,
-// zero `@workgroup_size(1)`, exact race-free IEEE-754 f32 CAS fluid accumulation.
+// zero single-thread workgroups, exact race-free IEEE-754 f32 CAS fluid accumulation.
 
 import {
   UNIFIED_MAT_ROW_WGSL,
@@ -36,9 +36,29 @@ import {
   formulaMolarMassKgPerMol
 } from '../../chemistry/formula.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import {
+  ULG2_FACILITIES_OPERATORS_SCHEMA,
+  createStiffRosenbrockChemistryOperator
+} from '../../../../ulg-core/operators/facilitiesOperatorsGpu.js';
 
 export const ULG_GATE2_CHEMISTRY_OPERATOR_ID = 'unified-gate2-chemistry';
 export const ULG_GATE2_CHEMISTRY_SCHEMA = 'ulg.unified.gate2-chemistry-gpu.v1';
+
+export const ULG2_CANONICAL_SOLVER = Object.freeze({
+  id: 'eshkol-stiff-rosenbrock2-chemistry@2',
+  schema: ULG2_FACILITIES_OPERATORS_SCHEMA,
+  targetModule: 'ulg-core/operators/facilitiesOperatorsGpu.js',
+  capabilities: Object.freeze([
+    'l-stable-rosenbrock2-stiff-ode',
+    'exact-analytical-arrhenius-jacobian',
+    'exact-elemental-conservation-c-h-o-n-fe',
+    'strict-species-non-negativity'
+  ])
+});
+
+export function createCanonicalStiffChemRosenbrockSolver(device, options = {}) {
+  return createStiffRosenbrockChemistryOperator(device, options);
+}
 
 export const GATE2_REACTION_RULE_FLOATS = 12; // 3 x vec4<f32> = 48 B
 export const GATE2_REACTION_RULE_BYTES = 48;
@@ -978,12 +998,14 @@ export function createGate2ChemistryOperator(world, {
   return Object.freeze({
     id,
     schema: ULG_GATE2_CHEMISTRY_SCHEMA,
+    canonicalSolver: ULG2_CANONICAL_SOLVER,
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     compiled,
     isActive: (w) => Boolean((w.hasFluid || w.hasMpm) && compiled.ruleCount > 0),
     prepareStep,
     encodeStep,
+    createCanonicalRosenbrockOperator: (chemOpts = {}) => createStiffRosenbrockChemistryOperator(device, chemOpts),
     resetStats() {
       device.queue.writeBuffer(statsBuf, 0, new Uint32Array(8));
       lastTelemetry = {

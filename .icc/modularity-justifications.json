@@ -132,6 +132,68 @@
       "reason": "These modules remain an intentionally cohesive temporary co-location of opaque authority issuance and consumption, exact schedule-transition validation, worker-lane one-use witnesses, and same-device watch resource lifetime while authenticated dynamic-law routing is first enabled. Splitting those boundaries before the validation framework freezes their schemas would create cross-module mutation and cleanup seams in the security-critical predecessor/successor transaction.",
       "mitigation": "Add no unrelated physics or presentation behavior here. During the validation-framework and throughput follow-on, extract stable pure normalization and receipt-format helpers behind the existing exported contracts while keeping token mutation, worker witness consumption, and GPU resource retirement cohesive and covered by replay, cancellation, device-loss, native, and visible-route gates.",
       "migration_evidence": "The campaign already extracted authority fingerprints, the routing tuple, worker schedule-route evidence, phase-carrier materialization, canonical contact bounds, motion-envelope math, and the mounted presentation provenance fix into focused modules. Full Node, native phase-carrier and reaction-index proofs, and the four-preset desktop receipt cover the retained integration boundaries."
+    },
+    {
+      "path_patterns": [
+        "src/demos/ulgUniversesDemo.js",
+        "src/demos/ulgUniversesPhysics.js",
+        "src/demos/ulgUniversesRenderer.js",
+        "src/demos/elementsLabDemo.js",
+        "src/demos/elementsLabWebGpuRenderer.js",
+        "src/demos/ulgDynamicsDemo.js",
+        "src/demos/ulgDynamicsRenderer.js",
+        "src/demos/lifeLabDemo.js",
+        "src/demos/ulgNuclearInfrastructureDemo.js",
+        "src/visualization/sphPhaseSceneContracts.js",
+        "src/visualization/sphPhaseDemoMountHelpers.js",
+        "src/visualization/ulgSimStudioApp.js",
+        "src/services/workerOwnedIsosurfacePresenter.js"
+      ],
+      "status": "tracked_phase4a_view_apps_decomposition",
+      "task_id": "ulg2-core-view-apps-separation",
+      "reason": "Legacy ULG 1.0 interactive lab shells, WebGPU renderers, and Studio UI controllers currently exceed 2,000 lines while unifying browser DOM state, camera/HUD controls, and GPU buffer bindings prior to ADR-0006 Phase 4A ulg-view / ulg-apps decomposition.",
+      "mitigation": "Split each lab into focused ulg-view renderer modules and thin ulg-apps shells during Phase 4A without moving physics laws into UI code; add no new solver logic to demo or visualization files.",
+      "migration_evidence": "ADR-0006 establishes the target ulg-core -> ulg-view -> ulg-apps boundary; Phase 0 cleared static circular SCCs across src/runtime/ and retired Vite build-time regex hacks."
+    },
+    {
+      "path_patterns": [
+        "src/runtime/sph/schroederSpatialMechanicalProposalsWgsl.js",
+        "src/runtime/sph/schroederSpatialMechanicalProposalsContracts.js",
+        "src/runtime/sph/schroederHierarchyPlans.js",
+        "src/runtime/sph/schroederHierarchyStageRunners.js",
+        "src/runtime/sph/sphMlsMpmWgslVariants.js",
+        "src/runtime/sph/sphMlsMpmStepContracts.js",
+        "src/runtime/sph/sphDispersedMediumOpticsProducerGpu.js",
+        "src/runtime/sph/sphGpuBuffers.js",
+        "src/runtime/sph/hybridRigidSphDynamicsGpu.js",
+        "src/runtime/sph/ppfContactSolverGpu.js",
+        "src/runtime/sph/schroederSpatialMechanicsFieldPairGpu.js",
+        "src/runtime/sph/sphPhaseCarrierTransferGpu.js",
+        "src/runtime/sph/schroederIncrementalSpatialMigrationGpu.js",
+        "src/runtime/sph/schroederFrozenLevelAssignmentRefreshGpu.js",
+        "src/runtime/sph/sphSpatialGasFreeVolumeGpu.js",
+        "src/runtime/sph/sphRenderFieldSpatialGridGpu.js",
+        "src/runtime/sph/sphRenderFieldSourceLocalGpu.js",
+        "src/runtime/webgpuComputeLayout.js",
+        "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js",
+        "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js",
+        "src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js",
+        "src/runtime/astrophysics/planetaryGenesisSphGpu.js",
+        "src/runtime/astrophysics/supergalacticTreePmGpu.js",
+        "src/runtime/electronicStructure/molecularHartreeFock.js",
+        "src/runtime/electronicStructure/radialKohnShamWebGpu.js",
+        "src/runtime/material/opticalClosure.js",
+        "ulg-gpu-abi/src/schroederHierarchyWgsl.js",
+        "ulg-gpu-abi/src/sphReactionWgsl.js",
+        "ulg-gpu-abi/src/mlsMpmWgsl.js",
+        "ulg-gpu-abi/src/schroederSpatialMechanicsFieldPairWgsl.js",
+        "ulg-gpu-abi/src/sphRenderWgsl.js"
+      ],
+      "status": "tracked_phase2_eshkol_core_decomposition",
+      "task_id": "ulg2-eshkol-canonical-core",
+      "reason": "Legacy JS/WGSL continuum, astrophysics, electronic-structure, and ABI shader modules exceed 2,000 lines pending Phase 2 migration into canonical Eshkol (.esk) law specifications and multi-target generated WGSL/MSL/CUDA/C99 kernels under ADR-0004 and ADR-0005.",
+      "mitigation": "Migrate physics equations into ulg-core/compiler/ .esk sources and generated shader artifacts during Phase 2 while preserving zero static circular SCCs and zero CPU mirrors in production src/.",
+      "migration_evidence": "Phase 0 deleted all 41 retired 63-limb modules, removed all inline CPU solver mirror bodies, refactored brittle WGSL string patching in sphSpatialGasLedgerEosGpu.js, and eliminated all circular SCCs across src/runtime/."
     }
   ]
 }

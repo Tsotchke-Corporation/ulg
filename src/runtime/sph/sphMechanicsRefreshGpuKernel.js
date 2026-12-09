@@ -6,8 +6,8 @@ import {
 import { mlsMpmMechanicsRefreshWgsl } from '../../../ulg-gpu-abi/src/wgsl.js';
 import { composeWgslVariantFromSource } from '../../../ulg-gpu-abi/src/wgslComposer.js';
 import { evaluatePolytopeAtlasWgsl } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
-import { createSphExactMechanicsRefreshWgsl } from './sphExactMechanicsRefreshWgsl.js';
-import { prepareSphExactMechanicsRefresh } from './sphExactMechanicsRefreshGpu.js';
+import { createSphExactMechanicsRefreshWgsl } from './sphRetiredExactStubs.js';
+import { prepareSphExactMechanicsRefresh } from './sphRetiredExactStubs.js';
 import {
   getTriadClosureGpuBinding,
   registerGasResponseTableOnDevice,

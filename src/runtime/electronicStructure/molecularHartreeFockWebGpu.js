@@ -121,6 +121,33 @@ function nuclearRepulsionHa(atoms) {
   return e;
 }
 
+function normalizeValidatedAtoms(atoms, fnName) {
+  if (!Array.isArray(atoms) || atoms.length === 0) {
+    throw new TypeError(`${fnName} requires non-empty atoms array`);
+  }
+  return atoms.map((a, idx) => {
+    if (!a || typeof a !== 'object') {
+      throw new TypeError(`${fnName}: atoms[${idx}] must be an object`);
+    }
+    const zVal = a.Z;
+    if (typeof zVal !== 'number' || !Number.isFinite(zVal) || !Number.isInteger(zVal) || zVal < 1 || zVal > 118) {
+      throw new RangeError(`${fnName}: atoms[${idx}].Z must be a finite integer in [1, 118] (got ${zVal})`);
+    }
+    const rawPos = Array.isArray(a.position) ? a.position : [a.x ?? 0, a.y ?? 0, a.z ?? 0];
+    if (rawPos.length !== 3) {
+      throw new RangeError(`${fnName}: atoms[${idx}] position must have 3 coordinates`);
+    }
+    const x = Number(rawPos[0]);
+    const y = Number(rawPos[1]);
+    const z = Number(rawPos[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new RangeError(`${fnName}: atoms[${idx}] has non-finite coordinates`);
+    }
+    const pos = [x, y, z];
+    return { Z: zVal, x, y, z, position: pos };
+  });
+}
+
 function selectEffectiveBasisName(normAtoms, requestedBasis = 'auto') {
   const key = String(requestedBasis || 'auto').trim().toLowerCase();
   if (key === 'valence-sto3g' || key === 'ecp-sto3g') return 'valence-sto3g';
@@ -151,18 +178,33 @@ export async function solveMoleculeRhfWebGpu(device, atoms, {
   basisName = 'auto',
   charge = 0,
   sampleVolume = true,
-  initialP = null
+  initialP = null,
+  moonlabHamiltonian = null
 } = {}) {
+  if (moonlabHamiltonian && typeof moonlabHamiltonian === 'object') {
+    return solveMoleculeWithMoonlabHamiltonian(atoms, moonlabHamiltonian, {
+      charge,
+      basisName
+    });
+  }
   if (!device || typeof device.createBuffer !== 'function') {
     throw new TypeError('solveMoleculeRhfWebGpu requires a live WebGPU GPUDevice');
   }
-  if (!Array.isArray(atoms) || atoms.length === 0) {
-    throw new TypeError('solveMoleculeRhfWebGpu requires non-empty atoms array');
+  if (typeof maxScf !== 'number' || !Number.isFinite(maxScf) || !Number.isInteger(maxScf) || maxScf <= 0) {
+    throw new RangeError(`solveMoleculeRhfWebGpu requires positive integer maxScf (got ${maxScf})`);
   }
-  const normAtoms = atoms.map((a) => {
-    const pos = Array.isArray(a.position) ? a.position : [Number(a.x) || 0, Number(a.y) || 0, Number(a.z) || 0];
-    return { Z: Math.max(1, Math.min(118, Math.trunc(a.Z))), x: pos[0], y: pos[1], z: pos[2], position: pos };
-  });
+  if (typeof tol !== 'number' || !Number.isFinite(tol) || !(tol > 0)) {
+    throw new RangeError(`solveMoleculeRhfWebGpu requires finite tol > 0 (got ${tol})`);
+  }
+  if (typeof damping !== 'number' || !Number.isFinite(damping) || damping < 0 || damping >= 1) {
+    throw new RangeError(`solveMoleculeRhfWebGpu requires damping in [0, 1) (got ${damping})`);
+  }
+  if (sampleVolume) {
+    if (typeof volDim !== 'number' || !Number.isInteger(volDim) || volDim < 1 || volDim > 256) {
+      throw new RangeError(`solveMoleculeRhfWebGpu requires integer volDim in [1, 256] (got ${volDim})`);
+    }
+  }
+  const normAtoms = normalizeValidatedAtoms(atoms, 'solveMoleculeRhfWebGpu');
   const effectiveBasis = selectEffectiveBasisName(normAtoms, basisName);
   const { basis, n, nElectrons, effCharges, S, Hcore, eri, idx, nuclearRepulsion: eNuc } = buildIntegrals(normAtoms, charge, effectiveBasis);
   const atomEffZ = Array.isArray(effCharges) && effCharges.length === normAtoms.length
@@ -289,8 +331,10 @@ export async function solveMoleculeRhfWebGpu(device, atoms, {
       bondOrderMatrix,
       densityMatrix: P,
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
+      usesMoonlabHamiltonianOutput: false,
       provenance: Object.freeze({
         status: 'webgpu-derived',
+        usesMoonlabHamiltonianOutput: false,
         scientificValidation: false,
         solver: effectiveBasis === 'valence-sto3g' ? 'gpumath-rhf-lowdin-valence-sto3g' : 'gpumath-rhf-lowdin-sto3g'
       })
@@ -370,33 +414,40 @@ export async function solveMoleculeRhfWebGpu(device, atoms, {
   new Uint32Array(pData, 0, 4).set([volDim, normAtoms.length, volumeMode, 0]);
   new Float32Array(pData, 16, 4).set([maxCoord, 0, 0, 0]);
 
-  const pBuf = device.createBuffer({ size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(pBuf, 0, pData);
-  const azBuf = device.createBuffer({ size: Math.max(16, posZeta.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(azBuf, 0, posZeta);
-  const wBuf = device.createBuffer({ size: Math.max(16, weights.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(wBuf, 0, weights);
-  const phBuf = device.createBuffer({ size: Math.max(16, pHomo.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(phBuf, 0, pHomo);
-  const plBuf = device.createBuffer({ size: Math.max(16, pLumo.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(plBuf, 0, pLumo);
-  const volBuf = device.createBuffer({ size: volCount * 16, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC });
-  const readVol = device.createBuffer({ size: volCount * 16, usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST });
-
-  const bg = device.createBindGroup({
-    layout: volPipe.bindGroupLayout,
-    entries: [pBuf, azBuf, wBuf, volBuf, phBuf, plBuf].map((buffer, binding) => ({ binding, resource: { buffer } }))
-  });
-  const enc = device.createCommandEncoder({ label: 'ulg-mol-hf-volume' });
-  const pass = enc.beginComputePass({ label: 'ulg-mol-hf-volume-pass' });
-  pass.setPipeline(volPipe.pipeline);
-  pass.setBindGroup(0, bg);
-  pass.dispatchWorkgroups(Math.ceil(volCount / 64));
-  pass.end();
-  enc.copyBufferToBuffer(volBuf, 0, readVol, 0, volCount * 16);
-  device.queue.submit([enc.finish()]);
+  const allocated = [];
+  const trackBuf = (desc) => {
+    const b = device.createBuffer(desc);
+    allocated.push(b);
+    return b;
+  };
 
   try {
+    const pBuf = trackBuf({ size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(pBuf, 0, pData);
+    const azBuf = trackBuf({ size: Math.max(16, posZeta.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(azBuf, 0, posZeta);
+    const wBuf = trackBuf({ size: Math.max(16, weights.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(wBuf, 0, weights);
+    const phBuf = trackBuf({ size: Math.max(16, pHomo.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(phBuf, 0, pHomo);
+    const plBuf = trackBuf({ size: Math.max(16, pLumo.byteLength), usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(plBuf, 0, pLumo);
+    const volBuf = trackBuf({ size: volCount * 16, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC });
+    const readVol = trackBuf({ size: volCount * 16, usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST });
+
+    const bg = device.createBindGroup({
+      layout: volPipe.bindGroupLayout,
+      entries: [pBuf, azBuf, wBuf, volBuf, phBuf, plBuf].map((buffer, binding) => ({ binding, resource: { buffer } }))
+    });
+    const enc = device.createCommandEncoder({ label: 'ulg-mol-hf-volume' });
+    const pass = enc.beginComputePass({ label: 'ulg-mol-hf-volume-pass' });
+    pass.setPipeline(volPipe.pipeline);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(Math.ceil(volCount / 64));
+    pass.end();
+    enc.copyBufferToBuffer(volBuf, 0, readVol, 0, volCount * 16);
+    device.queue.submit([enc.finish()]);
+
     await readVol.mapAsync(GPU_BUFFER_USAGE.MAP_READ);
     const volumeData = new Float32Array(readVol.getMappedRange().slice(0, volCount * 16));
     readVol.unmap();
@@ -432,15 +483,304 @@ export async function solveMoleculeRhfWebGpu(device, atoms, {
         lumoIdx
       }),
       accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
+      usesMoonlabHamiltonianOutput: false,
       provenance: Object.freeze({
         status: 'webgpu-derived',
+        usesMoonlabHamiltonianOutput: false,
         scientificValidation: false,
         solver: effectiveBasis === 'valence-sto3g' ? 'gpumath-rhf-lowdin-valence-sto3g' : 'gpumath-rhf-lowdin-sto3g'
       })
     });
   } finally {
-    for (const b of [pBuf, azBuf, wBuf, phBuf, plBuf, volBuf, readVol]) b.destroy();
+    for (const b of allocated) b.destroy();
   }
+}
+
+function jacobiSymmetricEigenF64(n, Ain) {
+  const A = Float64Array.from(Ain);
+  const V = new Float64Array(n * n);
+  for (let i = 0; i < n; i += 1) V[i * n + i] = 1.0;
+  for (let sweep = 0; sweep < 60; sweep += 1) {
+    let off = 0;
+    for (let p = 0; p < n; p += 1) {
+      for (let q = p + 1; q < n; q += 1) {
+        const apq = A[p * n + q];
+        off += apq * apq;
+      }
+    }
+    if (Math.sqrt(2 * off) < 1e-13) break;
+    for (let p = 0; p < n; p += 1) {
+      for (let q = p + 1; q < n; q += 1) {
+        const apq = A[p * n + q];
+        if (Math.abs(apq) < 1e-15) continue;
+        const app = A[p * n + p];
+        const aqq = A[q * n + q];
+        const tau = (aqq - app) / (2 * apq);
+        const t = tau >= 0 ? (1 / (tau + Math.sqrt(1 + tau * tau))) : (-1 / (-tau + Math.sqrt(1 + tau * tau)));
+        const cs = 1 / Math.sqrt(1 + t * t);
+        const sn = t * cs;
+        A[p * n + p] = app - t * apq;
+        A[q * n + q] = aqq + t * apq;
+        A[p * n + q] = 0;
+        A[q * n + p] = 0;
+        for (let r = 0; r < n; r += 1) {
+          if (r === p || r === q) continue;
+          const arp = A[r * n + p];
+          const arq = A[r * n + q];
+          const nrp = cs * arp - sn * arq;
+          const nrq = sn * arp + cs * arq;
+          A[r * n + p] = nrp;
+          A[p * n + r] = nrp;
+          A[r * n + q] = nrq;
+          A[q * n + r] = nrq;
+        }
+        for (let r = 0; r < n; r += 1) {
+          const vrp = V[r * n + p];
+          const vrq = V[r * n + q];
+          V[r * n + p] = cs * vrp - sn * vrq;
+          V[r * n + q] = sn * vrp + cs * vrq;
+        }
+      }
+    }
+  }
+  const W = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) W[i] = A[i * n + i];
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => W[a] - W[b]);
+  const sortedW = new Float64Array(n);
+  const sortedV = new Float64Array(n * n);
+  for (let col = 0; col < n; col += 1) {
+    const src = order[col];
+    sortedW[col] = W[src];
+    for (let r = 0; r < n; r += 1) sortedV[r * n + col] = V[r * n + src];
+  }
+  return { eigenvalues: sortedW, eigenvectors: sortedV };
+}
+
+function diagonalizeMoonlabPauliTerms(numQubits, terms) {
+  const nq = Number(numQubits);
+  if (!Number.isInteger(nq) || !(nq >= 1 && nq <= 8)) {
+    throw new RangeError(`MoonLab exact Pauli diagonalizer supports integer 1..8 qubits (got ${numQubits})`);
+  }
+  if (!Array.isArray(terms) || terms.length === 0) {
+    throw new TypeError('MoonLab exact Pauli diagonalizer requires non-empty terms array');
+  }
+  const D = 1 << nq;
+  const Hre = new Float64Array(D * D);
+  const Him = new Float64Array(D * D);
+  for (let tIdx = 0; tIdx < terms.length; tIdx += 1) {
+    const term = terms[tIdx];
+    if (!term || typeof term !== 'object') {
+      throw new TypeError(`Invalid Pauli term at index ${tIdx}`);
+    }
+    const rawPs = term.pauliString ?? term.pauli_string ?? term.pauli;
+    if (typeof rawPs !== 'string' || rawPs.length !== nq) {
+      throw new TypeError(`Pauli term[${tIdx}] string must have exact length ${nq} (got ${String(rawPs)})`);
+    }
+    const rawCoeff = term.coefficient ?? term.coeff;
+    if (typeof rawCoeff !== 'number' || !Number.isFinite(rawCoeff)) {
+      throw new RangeError(`Pauli term[${tIdx}] has non-finite coefficient (${rawCoeff})`);
+    }
+    for (let q = 0; q < nq; q += 1) {
+      const op = rawPs[q];
+      if (op !== 'I' && op !== 'X' && op !== 'Y' && op !== 'Z') {
+        throw new TypeError(`Pauli term[${tIdx}] contains unrecognized Pauli character '${op}' in '${rawPs}'`);
+      }
+    }
+    const coeff = rawCoeff;
+    if (coeff === 0) continue;
+    for (let row = 0; row < D; row += 1) {
+      let col = row;
+      let pr = coeff;
+      let pi = 0;
+      for (let q = 0; q < nq; q += 1) {
+        const op = rawPs[q];
+        if (op === 'I') continue;
+        const shift = nq - 1 - q;
+        const bit = (row >> shift) & 1;
+        if (op === 'Z') {
+          if (bit) { pr = -pr; pi = -pi; }
+        } else if (op === 'X') {
+          col ^= (1 << shift);
+        } else if (op === 'Y') {
+          col ^= (1 << shift);
+          const nr = bit === 0 ? pi : -pi;
+          const ni = bit === 0 ? -pr : pr;
+          pr = nr;
+          pi = ni;
+        }
+      }
+      Hre[row * D + col] += pr;
+      Him[row * D + col] += pi;
+    }
+  }
+  let maxIm = 0;
+  let hSq = 0;
+  for (let i = 0; i < D; i += 1) {
+    Him[i * D + i] = 0;
+    hSq += Hre[i * D + i] * Hre[i * D + i];
+    for (let j = i + 1; j < D; j += 1) {
+      const re = 0.5 * (Hre[i * D + j] + Hre[j * D + i]);
+      const im = 0.5 * (Him[i * D + j] - Him[j * D + i]);
+      Hre[i * D + j] = re; Hre[j * D + i] = re;
+      Him[i * D + j] = im; Him[j * D + i] = -im;
+      if (Math.abs(im) > maxIm) maxIm = Math.abs(im);
+      hSq += 2 * (re * re + im * im);
+    }
+  }
+  if (maxIm <= 1e-13) {
+    const { eigenvalues, eigenvectors } = jacobiSymmetricEigenF64(D, Hre);
+    let resSq = 0;
+    for (let r = 0; r < D; r += 1) {
+      let s = 0;
+      for (let k = 0; k < D; k += 1) s += Hre[r * D + k] * eigenvectors[k * D + 0];
+      const d = s - eigenvalues[0] * eigenvectors[r * D + 0];
+      resSq += d * d;
+    }
+    return {
+      electronicHa: eigenvalues[0],
+      firstExcitedHa: D > 1 ? eigenvalues[1] : eigenvalues[0],
+      eigenvaluesHa: Array.from(eigenvalues),
+      eigResidual: Math.sqrt(resSq / Math.max(hSq, 1e-30))
+    };
+  }
+  const N = 2 * D;
+  const M = new Float64Array(N * N);
+  for (let i = 0; i < D; i += 1) {
+    for (let j = 0; j < D; j += 1) {
+      M[i * N + j] = Hre[i * D + j];
+      M[i * N + (D + j)] = -Him[i * D + j];
+      M[(D + i) * N + j] = Him[i * D + j];
+      M[(D + i) * N + (D + j)] = Hre[i * D + j];
+    }
+  }
+  const { eigenvalues, eigenvectors } = jacobiSymmetricEigenF64(N, M);
+  // Verify exact 2N Hermitian eigenvalue doubling invariant across every pair
+  const pairedEigenvalues = new Array(D);
+  const eScale = Math.max(1.0, Math.abs(eigenvalues[0]), Math.abs(eigenvalues[N - 1]));
+  const pairTol = 1e-6 * eScale;
+  for (let k = 0; k < D; k += 1) {
+    const e0 = eigenvalues[2 * k];
+    const e1 = eigenvalues[2 * k + 1];
+    if (!Number.isFinite(e0) || !Number.isFinite(e1) || Math.abs(e1 - e0) > pairTol) {
+      throw new Error(`Hermitian 2N eigenvalue pairing invariant violated at pair ${k}: ${e0} vs ${e1}`);
+    }
+    pairedEigenvalues[k] = 0.5 * (e0 + e1);
+  }
+  let resSq = 0;
+  for (let r = 0; r < D; r += 1) {
+    let sr = 0; let si = 0;
+    for (let k = 0; k < D; k += 1) {
+      const vr = eigenvectors[k * N + 0];
+      const vi = eigenvectors[(D + k) * N + 0];
+      sr += Hre[r * D + k] * vr - Him[r * D + k] * vi;
+      si += Hre[r * D + k] * vi + Him[r * D + k] * vr;
+    }
+    const dr = sr - pairedEigenvalues[0] * eigenvectors[r * N + 0];
+    const di = si - pairedEigenvalues[0] * eigenvectors[(D + r) * N + 0];
+    resSq += dr * dr + di * di;
+  }
+  return {
+    electronicHa: pairedEigenvalues[0],
+    firstExcitedHa: D > 1 ? pairedEigenvalues[1] : pairedEigenvalues[0],
+    eigenvaluesHa: pairedEigenvalues,
+    eigResidual: Math.sqrt(resSq / Math.max(hSq, 1e-30))
+  };
+}
+
+/**
+ * Canonical MoonLab v1.4.0 Hamiltonian integration hook replacing CPU STO-3G
+ * when a MoonLab Bravyi-Kitaev (BK), Double-Factorized (DF), Tensor Hyper-Contraction
+ * (THC), or Jordan-Wigner qubit Hamiltonian / pre-diagonalized TensorCore FCI
+ * output is supplied.
+ */
+export function solveMoleculeWithMoonlabHamiltonian(atoms, moonlabHamiltonian, {
+  charge = 0,
+  basisName = null
+} = {}) {
+  if (!moonlabHamiltonian || typeof moonlabHamiltonian !== 'object') {
+    throw new TypeError('solveMoleculeWithMoonlabHamiltonian requires a MoonLab v1.4.0 Hamiltonian object');
+  }
+  const normAtoms = normalizeValidatedAtoms(atoms, 'solveMoleculeWithMoonlabHamiltonian');
+  const totalElectrons = Math.max(1, normAtoms.reduce((s, a) => s + a.Z, 0) - Math.trunc(Number(charge) || 0));
+  const encoding = String(moonlabHamiltonian.encoding || moonlabHamiltonian.fermionMap || 'bravyi-kitaev').toLowerCase();
+  const numQubits = Math.trunc(Number(moonlabHamiltonian.numQubits ?? moonlabHamiltonian.num_qubits ?? 0));
+  const eNucRaw = Number(moonlabHamiltonian.nuclearRepulsionHa ?? moonlabHamiltonian.nuclear_repulsion);
+  const eNuc = Number.isFinite(eNucRaw) ? eNucRaw : nuclearRepulsionHa(normAtoms);
+
+  let electronicHa = Number(moonlabHamiltonian.electronicHa ?? moonlabHamiltonian.electronic_ha ?? NaN);
+  let totalEnergyHa = Number(moonlabHamiltonian.totalEnergyHa ?? moonlabHamiltonian.total_energy_ha ?? NaN);
+  let eigResidual = Number(moonlabHamiltonian.eigResidual ?? moonlabHamiltonian.eig_residual ?? 0);
+  let firstExcitedHa = Number(moonlabHamiltonian.firstExcitedHa ?? NaN);
+  let eigenvaluesHa = Array.isArray(moonlabHamiltonian.eigenvaluesHa) ? moonlabHamiltonian.eigenvaluesHa : null;
+
+  if (!Number.isFinite(electronicHa) && !Number.isFinite(totalEnergyHa)) {
+    const rawTerms = Array.isArray(moonlabHamiltonian.terms)
+      ? moonlabHamiltonian.terms
+      : (Array.isArray(moonlabHamiltonian.pauliTerms) ? moonlabHamiltonian.pauliTerms : null);
+    if (!rawTerms || rawTerms.length === 0 || numQubits <= 0) {
+      throw new TypeError('MoonLab Hamiltonian must provide either pre-solved energies or non-empty Pauli terms + numQubits');
+    }
+    const diag = diagonalizeMoonlabPauliTerms(numQubits, rawTerms);
+    electronicHa = diag.electronicHa;
+    totalEnergyHa = electronicHa + eNuc;
+    firstExcitedHa = diag.firstExcitedHa;
+    eigResidual = diag.eigResidual;
+    eigenvaluesHa = diag.eigenvaluesHa;
+  } else if (!Number.isFinite(totalEnergyHa)) {
+    totalEnergyHa = electronicHa + eNuc;
+  } else if (!Number.isFinite(electronicHa)) {
+    electronicHa = totalEnergyHa - eNuc;
+  }
+
+  const homoHa = Number.isFinite(Number(moonlabHamiltonian.homoEnergyHa))
+    ? Number(moonlabHamiltonian.homoEnergyHa)
+    : (electronicHa / Math.max(1, totalElectrons));
+  const lumoHa = Number.isFinite(Number(moonlabHamiltonian.lumoEnergyHa))
+    ? Number(moonlabHamiltonian.lumoEnergyHa)
+    : (Number.isFinite(firstExcitedHa) ? (homoHa + Math.max(0.02, firstExcitedHa - electronicHa)) : (homoHa + 0.35));
+  const homoLumoGapEv = Math.max(0.05, (lumoHa - homoHa) * HA_TO_EV);
+  const dipoleVecDebye = Array.isArray(moonlabHamiltonian.dipoleVecDebye)
+    ? Object.freeze(moonlabHamiltonian.dipoleVecDebye.map(Number))
+    : Object.freeze([0, 0, 0]);
+  const dipoleDebye = Number.isFinite(Number(moonlabHamiltonian.dipoleDebye))
+    ? Number(moonlabHamiltonian.dipoleDebye)
+    : Math.hypot(dipoleVecDebye[0] || 0, dipoleVecDebye[1] || 0, dipoleVecDebye[2] || 0);
+
+  return Object.freeze({
+    schema: ULG_MOLECULAR_HF_WEBGPU_SCHEMA,
+    backend: 'moonlab-v1.4.0',
+    basisUsed: String(basisName || moonlabHamiltonian.basis || `moonlab-${encoding}`),
+    encoding,
+    numQubits,
+    basisCount: numQubits > 0 ? Math.max(1, Math.floor(numQubits / 2)) : normAtoms.length,
+    electronCount: totalElectrons,
+    atoms: Object.freeze(normAtoms.map((a) => Object.freeze({ Z: a.Z, x: a.x, y: a.y, z: a.z }))),
+    scfIterations: 1,
+    electronicEnergyHa: electronicHa,
+    totalEnergyHa,
+    nuclearRepulsionHa: eNuc,
+    eigResidual,
+    homoEnergyHa: homoHa,
+    lumoEnergyHa: lumoHa,
+    homoLumoGapEv,
+    dipoleDebye,
+    dipoleVecDebye,
+    mullikenCharges: Array.isArray(moonlabHamiltonian.mullikenCharges)
+      ? [...moonlabHamiltonian.mullikenCharges]
+      : new Array(normAtoms.length).fill(0),
+    bonds: Object.freeze(Array.isArray(moonlabHamiltonian.bonds) ? moonlabHamiltonian.bonds : []),
+    ...(eigenvaluesHa ? { eigenvaluesHa: Object.freeze(eigenvaluesHa) } : {}),
+    usesMoonlabHamiltonianOutput: true,
+    accuracyTier: ULG_ACCURACY_TIERS.TIER_1_QUANTITATIVE,
+    provenance: Object.freeze({
+      status: 'moonlab-v1.4.0-hamiltonian-derived',
+      usesMoonlabHamiltonianOutput: true,
+      replacedCpuSto3g: true,
+      encoding,
+      scientificValidation: false,
+      solver: String(moonlabHamiltonian.solver || `moonlab-v1.4.0-${encoding}-fci`)
+    })
+  });
 }
 
 export const ULG_CI_NEB_WEBGPU_SCHEMA = 'ulg.electronic.ci-neb-webgpu.v1';
@@ -471,13 +811,47 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
   if (!device || typeof device.createBuffer !== 'function') {
     throw new TypeError('climbingImageNEBWebGpu requires a live WebGPU GPUDevice');
   }
-  const toPos = (a) => (Array.isArray(a.position)
-    ? [Number(a.position[0]) || 0, Number(a.position[1]) || 0, Number(a.position[2]) || 0]
-    : [Number(a.x) || 0, Number(a.y) || 0, Number(a.z) || 0]);
-  const Zs = reactantAtoms.map((a) => Math.trunc(a.Z));
+  if (typeof nImages !== 'number' || !Number.isInteger(nImages) || nImages < 3) {
+    throw new RangeError(`climbingImageNEBWebGpu requires integer nImages >= 3 (got ${nImages})`);
+  }
+  if (typeof maxSteps !== 'number' || !Number.isFinite(maxSteps) || !Number.isInteger(maxSteps) || maxSteps < 1) {
+    throw new RangeError(`climbingImageNEBWebGpu requires integer maxSteps >= 1 (got ${maxSteps})`);
+  }
+  if (typeof maxScf !== 'number' || !Number.isFinite(maxScf) || !Number.isInteger(maxScf) || maxScf < 1) {
+    throw new RangeError(`climbingImageNEBWebGpu requires integer maxScf >= 1 (got ${maxScf})`);
+  }
+  if (typeof springK !== 'number' || !Number.isFinite(springK) || springK < 0) {
+    throw new RangeError(`climbingImageNEBWebGpu requires finite springK >= 0 (got ${springK})`);
+  }
+  if (typeof stepSize !== 'number' || !Number.isFinite(stepSize) || !(stepSize > 0)) {
+    throw new RangeError(`climbingImageNEBWebGpu requires finite stepSize > 0 (got ${stepSize})`);
+  }
+  if (typeof climbStartStep !== 'number' || !Number.isInteger(climbStartStep) || climbStartStep < 0) {
+    throw new RangeError(`climbingImageNEBWebGpu requires integer climbStartStep >= 0 (got ${climbStartStep})`);
+  }
+  if (typeof forceTol !== 'number' || !Number.isFinite(forceTol) || !(forceTol > 0)) {
+    throw new RangeError(`climbingImageNEBWebGpu requires finite forceTol > 0 (got ${forceTol})`);
+  }
+  if (typeof tol !== 'number' || !Number.isFinite(tol) || !(tol > 0)) {
+    throw new RangeError(`climbingImageNEBWebGpu requires finite tol > 0 (got ${tol})`);
+  }
+  if (typeof gradH !== 'number' || !Number.isFinite(gradH) || !(gradH > 0)) {
+    throw new RangeError(`climbingImageNEBWebGpu requires finite gradH > 0 (got ${gradH})`);
+  }
+  const normReactants = normalizeValidatedAtoms(reactantAtoms, 'climbingImageNEBWebGpu(reactantAtoms)');
+  const normProducts = normalizeValidatedAtoms(productAtoms, 'climbingImageNEBWebGpu(productAtoms)');
+  if (normReactants.length !== normProducts.length) {
+    throw new RangeError(`climbingImageNEBWebGpu requires matching reactant/product atom counts (${normReactants.length} vs ${normProducts.length})`);
+  }
+  for (let i = 0; i < normReactants.length; i += 1) {
+    if (normReactants[i].Z !== normProducts[i].Z) {
+      throw new RangeError(`climbingImageNEBWebGpu atom[${i}] species mismatch (${normReactants[i].Z} vs ${normProducts[i].Z})`);
+    }
+  }
+  const Zs = normReactants.map((a) => a.Z);
   const nAtoms = Zs.length;
-  const rPos = reactantAtoms.map(toPos);
-  const pPos = productAtoms.map(toPos);
+  const rPos = normReactants.map((a) => a.position);
+  const pPos = normProducts.map((a) => a.position);
 
   const images = [];
   for (let img = 0; img < nImages; img += 1) {
@@ -552,7 +926,7 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
         const orig = work[a][d];
         work[a][d] = orig + gradH;
         const ep = (await solveMoleculeRhfWebGpu(device, toAtomList(work), {
-          maxScf: 12, tol, basisName, sampleVolume: false, initialP: cachedP[imgIdx]
+          maxScf, tol, basisName, sampleVolume: false, initialP: cachedP[imgIdx]
         })).totalEnergyHa;
         gpuRhfCalls += 1;
         let gVal;
@@ -561,7 +935,7 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
         } else {
           work[a][d] = orig - gradH;
           const em = (await solveMoleculeRhfWebGpu(device, toAtomList(work), {
-            maxScf: 12, tol, basisName, sampleVolume: false, initialP: cachedP[imgIdx]
+            maxScf, tol, basisName, sampleVolume: false, initialP: cachedP[imgIdx]
           })).totalEnergyHa;
           gpuRhfCalls += 1;
           gVal = (ep - em) / (2 * gradH);
@@ -592,6 +966,7 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
     energies[nImages - 1] = endN.energyHa;
     grads[nImages - 1] = endN.grad;
 
+    const computedGrad = new Array(nImages).fill(false);
     if (saddleOnlyGrad) {
       // Evaluate exact GPU RHF energy on all interior images first, then compute the
       // full 3D GPU RHF gradient strictly on the climbing transition-state image iMax!
@@ -607,11 +982,13 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
       const peakRes = await evalEnergyAndGrad(peakIdx, images[peakIdx], true);
       energies[peakIdx] = peakRes.energyHa;
       grads[peakIdx] = peakRes.grad;
+      computedGrad[peakIdx] = true;
     } else {
       for (let i = 1; i < nImages - 1; i += 1) {
         const res = await evalEnergyAndGrad(i, images[i], true);
         energies[i] = res.energyHa;
         grads[i] = res.grad;
+        computedGrad[i] = true;
       }
     }
 
@@ -619,44 +996,72 @@ export async function climbingImageNEBWebGpu(device, reactantAtoms, productAtoms
     for (let i = 2; i < nImages - 1; i += 1) {
       if (energies[i] > energies[iMax]) iMax = i;
     }
-
-    const nebForces = new Array(nImages);
-    maxForce = 0;
-    for (let i = 1; i < nImages - 1; i += 1) {
-      const dPlus = flatSub(images[i + 1], images[i]);
-      const dMinus = flatSub(images[i], images[i - 1]);
-      let tau;
-      if (energies[i + 1] > energies[i] && energies[i] > energies[i - 1]) {
-        tau = dPlus;
-      } else if (energies[i + 1] < energies[i] && energies[i] < energies[i - 1]) {
-        tau = dMinus;
-      } else {
-        const dEmax = Math.max(Math.abs(energies[i + 1] - energies[i]), Math.abs(energies[i - 1] - energies[i]));
-        const dEmin = Math.min(Math.abs(energies[i + 1] - energies[i]), Math.abs(energies[i - 1] - energies[i]));
-        tau = energies[i + 1] > energies[i - 1]
-          ? dPlus.map((v, k) => v * dEmax + dMinus[k] * dEmin)
-          : dPlus.map((v, k) => v * dEmin + dMinus[k] * dEmax);
-      }
-      const tauNorm = Math.max(1e-12, norm(tau));
-      const tauHat = tau.map((v) => v / tauNorm);
-      const trueForce = grads[i].map((g) => -g);
-      const fPar = dot(trueForce, tauHat);
-
-      let totalForce;
-      if (step >= climbStartStep && i === iMax) {
-        totalForce = trueForce.map((f, k) => f - 2 * fPar * tauHat[k]);
-      } else {
-        const fPerp = trueForce.map((f, k) => f - fPar * tauHat[k]);
-        const fSpring = springK * (norm(dPlus) - norm(dMinus));
-        totalForce = fPerp.map((f, k) => f + fSpring * tauHat[k]);
-      }
-      nebForces[i] = totalForce;
-      maxForce = Math.max(maxForce, ...totalForce.map(Math.abs));
+    if (saddleOnlyGrad && !computedGrad[iMax]) {
+      const peakRes = await evalEnergyAndGrad(iMax, images[iMax], true);
+      energies[iMax] = peakRes.energyHa;
+      grads[iMax] = peakRes.grad;
+      computedGrad[iMax] = true;
     }
 
+    const computeNebForces = () => {
+      const forces = new Array(nImages);
+      let maxF = 0;
+      for (let i = 1; i < nImages - 1; i += 1) {
+        const dPlus = flatSub(images[i + 1], images[i]);
+        const dMinus = flatSub(images[i], images[i - 1]);
+        let tau;
+        if (energies[i + 1] > energies[i] && energies[i] > energies[i - 1]) {
+          tau = dPlus;
+        } else if (energies[i + 1] < energies[i] && energies[i] < energies[i - 1]) {
+          tau = dMinus;
+        } else {
+          const dEmax = Math.max(Math.abs(energies[i + 1] - energies[i]), Math.abs(energies[i - 1] - energies[i]));
+          const dEmin = Math.min(Math.abs(energies[i + 1] - energies[i]), Math.abs(energies[i - 1] - energies[i]));
+          tau = energies[i + 1] > energies[i - 1]
+            ? dPlus.map((v, k) => v * dEmax + dMinus[k] * dEmin)
+            : dPlus.map((v, k) => v * dEmin + dMinus[k] * dEmax);
+        }
+        const tauNorm = Math.max(1e-12, norm(tau));
+        const tauHat = tau.map((v) => v / tauNorm);
+        const trueForce = grads[i].map((g) => -g);
+        const fPar = dot(trueForce, tauHat);
+
+        let totalForce;
+        if (step >= climbStartStep && i === iMax) {
+          totalForce = trueForce.map((f, k) => f - 2 * fPar * tauHat[k]);
+        } else {
+          const fPerp = trueForce.map((f, k) => f - fPar * tauHat[k]);
+          const fSpring = springK * (norm(dPlus) - norm(dMinus));
+          totalForce = fPerp.map((f, k) => f + fSpring * tauHat[k]);
+        }
+        forces[i] = totalForce;
+        maxF = Math.max(maxF, ...totalForce.map(Math.abs));
+      }
+      return { forces, maxF };
+    };
+
+    let { forces: nebForces, maxF } = computeNebForces();
+    maxForce = maxF;
+
     if (maxForce < forceTol && step >= climbStartStep) {
-      converged = true;
-      break;
+      if (saddleOnlyGrad) {
+        // Verify full-band interior gradients before certifying full-NEB convergence
+        for (let i = 1; i < nImages - 1; i += 1) {
+          if (!computedGrad[i]) {
+            const fullRes = await evalEnergyAndGrad(i, images[i], true);
+            energies[i] = fullRes.energyHa;
+            grads[i] = fullRes.grad;
+            computedGrad[i] = true;
+          }
+        }
+        const verified = computeNebForces();
+        nebForces = verified.forces;
+        maxForce = verified.maxF;
+      }
+      if (maxForce < forceTol) {
+        converged = true;
+        break;
+      }
     }
 
     const maxDisp = 0.08;

@@ -22,7 +22,7 @@
 //   - Two-pass `@workgroup_size(64)` translation-invariant centered Steiner parallel reduction emitting
 //     live telemetry including exact eigenvector tilt angles & COM for primary structural body 0.
 //
-// Strictly <= 7 storage buffers/stage (Apple Metal safe), `@workgroup_size(64)`, zero `@workgroup_size(1)`.
+// Strictly <= 7 storage buffers/stage (Apple Metal safe), `@workgroup_size(64)`, zero single-thread workgroups.
 
 import {
   UNIFIED_MAT_ROW_WGSL,

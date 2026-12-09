@@ -8,6 +8,7 @@ BUILD_DIR="${SCRIPT_DIR}/build"
 mkdir -p "${BUILD_DIR}" "${GENERATED_DIR}"
 
 MOONLAB_ROOT="${MOONLAB_ROOT:-/Users/tyr/Desktop/quantum_simulator}"
+TENSORCORE_ROOT="${TENSORCORE_ROOT:-/Users/tyr/Desktop/tensorcore}"
 LIBIRREP_ROOT="${LIBIRREP_ROOT:-/Users/tyr/Desktop/libirrep}"
 SBNN_ROOT="${SBNN_ROOT:-/Users/tyr/Desktop/spin_based_neural_network}"
 QGTL_ROOT="${QGTL_ROOT:-/Users/tyr/Desktop/quantum_geometric_tensor}"
@@ -89,6 +90,16 @@ echo "==> [4/6] Compiling external SbNN & libirrep QEC object files for Step 8..
   -c "${LIBIRREP_ROOT}/src/bp_decoder.c" \
   -o "${BUILD_DIR}/libirrep_bp_decoder.o"
 
+"${CC}" -std=c11 -O2 -Wall -Wextra \
+  -I"${LIBIRREP_ROOT}/include" \
+  -c "${LIBIRREP_ROOT}/src/hypergraph_product.c" \
+  -o "${BUILD_DIR}/libirrep_hypergraph_product.o"
+
+"${CC}" -std=c11 -O2 -Wall -Wextra \
+  -I"${LIBIRREP_ROOT}/include" \
+  -c "${LIBIRREP_ROOT}/src/color_codes_2d.c" \
+  -o "${BUILD_DIR}/libirrep_color_codes_2d.o"
+
 echo "==> [5/6] Compiling Step 8 C11 bridges & test binary under -std=c11 -O2 -Wall -Wextra -Werror..."
 "${CC}" ${STRICT_CFLAGS} \
   -I"${SCRIPT_DIR}" \
@@ -106,6 +117,7 @@ echo "==> [5/6] Compiling Step 8 C11 bridges & test binary under -std=c11 -O2 -W
 "${CC}" ${STRICT_CFLAGS} \
   -I"${SCRIPT_DIR}" \
   -I"${MOONLAB_ROOT}/src" \
+  -I"${TENSORCORE_ROOT}/include" \
   -I"${LIBIRREP_ROOT}/include" \
   -c "${SCRIPT_DIR}/ulg_noise_channel_bridge.c" \
   -o "${BUILD_DIR}/ulg_noise_channel_bridge.o"
@@ -125,6 +137,29 @@ echo "==> [5/6] Compiling Step 8 C11 bridges & test binary under -std=c11 -O2 -W
   -c "${SCRIPT_DIR}/test_step7_8_bridges.c" \
   -o "${BUILD_DIR}/test_step7_8_bridges.o"
 
+MOONLAB_LIB_DIR="${MOONLAB_LIB_DIR:-}"
+if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
+  for cand in \
+    "${MOONLAB_ROOT}/build-tensorcore" \
+    "${MOONLAB_ROOT}/build" \
+    "/usr/local/lib" \
+    "/opt/homebrew/lib"; do
+    if [[ -f "${cand}/libquantumsim.dylib" || -f "${cand}/libquantumsim.so" ]]; then
+      MOONLAB_LIB_DIR="${cand}"
+      break
+    fi
+  done
+fi
+if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
+  echo "ERROR: libquantumsim not found under ${MOONLAB_ROOT} or /usr/local/lib" >&2
+  exit 1
+fi
+
+LIBOMP_RPATH_ARGS=()
+if [[ -d "/opt/homebrew/opt/libomp/lib" ]]; then
+  LIBOMP_RPATH_ARGS=(-Wl,-rpath,"/opt/homebrew/opt/libomp/lib")
+fi
+
 "${CC}" ${STRICT_CFLAGS} \
   "${BUILD_DIR}/test_step7_8_bridges.o" \
   "${BUILD_DIR}/ulg_wannier_export.o" \
@@ -136,9 +171,13 @@ echo "==> [5/6] Compiling Step 8 C11 bridges & test binary under -std=c11 -O2 -W
   "${BUILD_DIR}/sbnn_photonic_herald_fsm.o" \
   "${BUILD_DIR}/libirrep_bivariate_bicycle.o" \
   "${BUILD_DIR}/libirrep_bp_decoder.o" \
-  -L"${MOONLAB_ROOT}/build-tensorcore" -Wl,-rpath,"${MOONLAB_ROOT}/build-tensorcore" -lquantumsim \
+  "${BUILD_DIR}/libirrep_hypergraph_product.o" \
+  "${BUILD_DIR}/libirrep_color_codes_2d.o" \
+  -L"${TENSORCORE_ROOT}/build" -Wl,-rpath,"${TENSORCORE_ROOT}/build" -ltensorcore \
   -L"${LIBIRREP_ROOT}/release/1.4.0/lib/macos-arm64" -Wl,-rpath,"${LIBIRREP_ROOT}/release/1.4.0/lib/macos-arm64" -llibirrep \
   -L"${QGTL_LIB_DIR}" -Wl,-rpath,"${QGTL_LIB_DIR}" -lquantum_geometric \
+  "${MOONLAB_LIB_DIR}/libquantumsim.dylib" -Wl,-rpath,"${MOONLAB_LIB_DIR}" \
+  "${LIBOMP_RPATH_ARGS[@]}" \
   -lm \
   -o "${BUILD_DIR}/test_step7_8_bridges"
 

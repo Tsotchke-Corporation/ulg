@@ -1,0 +1,33 @@
+{
+  "consequences": "Establishes machine-verifiable, conservation-checked data and execution contracts linking every layer of the Tsotchke technology stack from atomic/electronic first principles to quantum devices and physical silicon: ULG (atoms, DFT/Dirac-KS, MD, continuum thermo-mechanics, EM/MHD) <-> libirrep (space-group irreps, Oh IBZ k-point folding, topological band indices, QEC noise symmetries) <-> QGTL (Berry curvature, Fubini-Study quantum geometric tensor, quantum Fisher information) <-> MoonLab/quantum_simulator (open-system Lindblad/statevector/tensor-network qubit evolution & noise channels) <-> TensorCore (FP64 linear algebra, FIPS 180-4 SHA-256 receipts) <-> Eshkol (canonical symbolic AD & multi-target GPU law compiler) <-> SbNN (conservation-gated neural surrogates) <-> PeerCompute/MoThRA (multi-host spatial tile leasing & fail-closed admission). Eliminates hand-tuned phenomenological parameters between scales and enables closed-loop atoms-to-qubits-to-silicon hardware co-design.",
+  "context": "Hardware co-design spanning physical materials (gate oxides, superconductors, spin defects, interconnects), quantum information devices (decoherence channels, topological invariants, QEC thresholds), and silicon RTL/thermal-mechanical reliability traditionally fragments across disconnected simulators with incompatible units, hand-fitted noise rates, and unverifiable handoffs. ULG 2.0 and its Tsotchke sibling repositories (eshkol, quantum_simulator/moonlab, tensorcore, libirrep, qgtl, sbnn, peercompute, mothra) already implement the constituent engines but lacked unified, versioned cross-repository co-design contracts.",
+  "created_at": "2026-12-09T14:55:00Z",
+  "decision": "Define and enforce the Atoms-to-Qubits-to-Silicon Co-Design Contract suite across ULG 2.0 and Tsotchke sibling repositories: (1) Atomic/Electronic -> Symmetry & Quantum Geometry Contract: ULG Gate 1 Dirac-KS/plane-wave DFT & Wannier90/MD disorder exports supply Hamiltonian/Bloch/phonon descriptors to libirrep (IBZ folding, symmetry irreps) and QGTL (Berry curvature, Fubini-Study metric, QFI) in strict SI/Hartree units with explicit provenance; (2) Materials/Noise -> Qubit & QEC Contract: ULG phonon bath, TLS/charge noise, and thermal-EM field spectra map to physical Lindblad/Kraus open-system noise operators consumed by MoonLab/quantum_simulator and libirrep QEC decoders — forbidding hardcoded synthetic T1/T2 constants when derived spectra are bound; (3) Continuum Thermo-EM-Mechanics -> Silicon RTL Co-Simulation Contract: ULG GPU MPM/thermal/DEC-Maxwell solvers exchange cycle-coupled power-density maps, temperature fields, electromigration/stress tensors, and timing-derate feedback with silicon RTL/package models; (4) Conservation-Gated Surrogate & Receipt Contract: Every SbNN acceleration path enforces online mass/momentum/energy/charge residual guards with automatic fallback to exact Eshkol/ULG GPU laws, and every cross-repo handoff emits deterministic SHA-256 content-addressed receipts (TensorCore FIPS 180-4) with fail-closed out-of-domain admission (MoThRA/PeerCompute).",
+  "id": "ADR-0007",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "ulg2-atoms-to-qubits-to-silicon-codesign",
+      "ulg2-eshkol-canonical-core"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "codesign",
+    "atoms-to-qubits",
+    "silicon",
+    "eshkol",
+    "moonlab",
+    "libirrep",
+    "qgtl",
+    "tensorcore",
+    "sbnn",
+    "peercompute",
+    "mothra"
+  ],
+  "title": "Atoms-to-Qubits-to-Silicon Cross-Repository Co-Design Contracts",
+  "updated_at": "2026-12-09T14:55:00Z"
+}

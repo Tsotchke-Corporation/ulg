@@ -1,6 +1,6 @@
 # ULG Workshop Canonical Architecture
 
-The ULG Material Workshop in [`workshop.html`](../workshop.html) runs through [`src/runtime/unified/workshopMultiphysicsGpu.js`](../src/runtime/unified/workshopMultiphysicsGpu.js) on ULG's canonical unified WebGPU operators and Gate 1-2 physical closures.
+The ULG Material Workshop in `workshop.html` runs through [`src/runtime/unified/workshopMultiphysicsGpu.js`](../src/runtime/unified/workshopMultiphysicsGpu.js) on ULG's canonical unified WebGPU operators and Gate 1-2 physical closures.
 
 ## Spatial Authority & Executing Law Graph
 
@@ -21,5 +21,5 @@ The ULG Material Workshop in [`workshop.html`](../workshop.html) runs through [`
 ## Direct-Buffer Rendering & UI Shell
 
 - [`src/demos/ulgWorkshopRenderer.js`](../src/demos/ulgWorkshopRenderer.js) exports `createWorkshopRendererWebGpu`, consuming the molten-isosurface and solid continuum WGSL renderers from [`src/runtime/unified/unifiedWorldRenderer.js`](../src/runtime/unified/unifiedWorldRenderer.js) (`createUnifiedWorldRenderer`) alongside Cook-Torrance GGX PBR rigid solids and depth-occluded 3D volumetric fields.
-- [`src/demos/ulgWorkshopDemo.js`](../src/demos/ulgWorkshopDemo.js) exports `mountUlgWorkshopDemo` for the interactive build and simulate workspace in [`workshop.html`](../workshop.html).
+- [`src/demos/ulgWorkshopDemo.js`](../src/demos/ulgWorkshopDemo.js) exports `mountUlgWorkshopDemo` for the interactive build and simulate workspace in `workshop.html`.
 - Native Vulkan proofs live in [`tests/workshopEmergentPhysics.native.test.mjs`](../tests/workshopEmergentPhysics.native.test.mjs) and [`tests/workshopContinuumAndChemistry.native.test.mjs`](../tests/workshopContinuumAndChemistry.native.test.mjs).

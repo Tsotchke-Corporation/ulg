@@ -167,12 +167,16 @@
 
       .sidebar, .right-dock {
         background: var(--panel);
-        padding: 9px 9px max(9px, env(safe-area-inset-bottom)) 9px;
+        padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 8px;
         overflow-y: auto;
-        display: flex; flex-direction: column; gap: 8px; min-height: 0;
+        display: flex; flex-direction: column; gap: 7px; min-height: 0;
       }
       .sidebar { border-right: 1px solid var(--border); }
       .right-dock { border-left: 1px solid var(--border); }
+      .right-dock[data-mode="simulate"] .drawer-hdr { order: -3; }
+      .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
+      .right-dock[data-mode="simulate"] #card-tools { order: -1; }
+      .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
 
       .viewport {
         position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
@@ -213,8 +217,8 @@
 
       .card {
         background: var(--card); border: 1px solid var(--border);
-        border-radius: 8px; padding: 8px 9px; font-size: 11px;
-        display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+        border-radius: 8px; padding: 7px 8px; font-size: 11px;
+        display: flex; flex-direction: column; gap: 5px; flex-shrink: 0;
       }
       .card h3 {
         margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
@@ -222,6 +226,7 @@
         display: flex; align-items: center; justify-content: space-between;
       }
       .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .grid-2.single-col { grid-template-columns: 1fr; }
       .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
       .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
       .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -232,9 +237,12 @@
         color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: 11px;
         font-family: ui-monospace, monospace;
       }
-      .part-form { display: flex; flex-direction: column; gap: 6px; }
-      .parts-list, .tpl-list {
-        display: flex; flex-direction: column; gap: 4px; max-height: 185px; overflow-y: auto;
+      .part-form { display: flex; flex-direction: column; gap: 5px; }
+      .parts-list {
+        display: flex; flex-direction: column; gap: 3px; max-height: 145px; overflow-y: auto;
+      }
+      .tpl-list {
+        display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow-y: auto;
       }
       .list-item {
         display: flex; align-items: center; justify-content: space-between; gap: 5px;
@@ -324,7 +332,7 @@
         .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-B-dN7UHm.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-DUyW2cta.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -384,6 +392,8 @@
               <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
                 <input id="chk-grid-snap" type="checkbox" checked /> Gizmo Snap 0.05 m
               </label>
+            </div>
+            <div class="grid-2">
               <button id="btn-snap-concentric" class="btn" type="button" title="Align selected part concentrically inside previous part bore">Center in Prev</button>
               <button id="btn-snap-flush" class="btn" type="button" title="Snap selected part flush against previous part +X face">Flush +X</button>
             </div>
@@ -437,7 +447,7 @@
           <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
         </main>
 
-        <aside id="panel-right" class="right-dock" aria-label="Physical Primitive Inspector and Telemetry">
+        <aside id="panel-right" class="right-dock" data-mode="build" aria-label="Physical Primitive Inspector and Telemetry">
           <div class="drawer-hdr">
             <span>Inspector &amp; Telemetry</span>
             <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
@@ -485,22 +495,22 @@
                 <div class="field-row"><label for="inp-ry">Rot Y (°)</label><input id="inp-ry" type="number" step="5" /></div>
                 <div class="field-row"><label for="inp-rz">Rot Z (°)</label><input id="inp-rz" type="number" step="5" /></div>
               </div>
-              <div class="grid-2">
-                <div class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
-                <div class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
+              <div id="row-shape-extras" class="grid-2">
+                <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
+                <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
               </div>
               <div class="grid-2">
                 <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
                 <div class="field-row"><label for="inp-wz">Init Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
               </div>
-              <div class="grid-3">
+              <div id="row-em-mag" class="grid-3">
                 <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
                 <div class="field-row"><label for="inp-my">Mag My (T)</label><input id="inp-my" type="number" step="0.1" /></div>
                 <div class="field-row"><label for="inp-mz">Mag Mz (T)</label><input id="inp-mz" type="number" step="0.1" /></div>
               </div>
-              <div class="grid-2">
-                <div class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
-                <div class="field-row">
+              <div id="row-em-coil-cavity" class="grid-2">
+                <div id="field-coil" class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
+                <div id="field-cavity" class="field-row">
                   <label for="sel-cavity">Cavity Fill</label>
                   <select id="sel-cavity">
                     <option value="none">None (Air)</option>
@@ -513,7 +523,7 @@
             </div>
           </section>
 
-          <section class="card">
+          <section id="card-tools" class="card">
             <h3><span>Environment &amp; Interactive Tools</span></h3>
             <div class="field-row">
               <label for="sel-env">Drop Arena Environment</label>
@@ -537,7 +547,7 @@
             </div>
           </section>
 
-          <section class="card">
+          <section id="card-telemetry" class="card">
             <h3><span>Live GPU Multiphysics Telemetry</span></h3>
             <div class="tel-grid">
               <div class="tel-box"><span class="tel-k">Kinetic E</span><span id="tel-ke" class="tel-v">0.00 J</span></div>

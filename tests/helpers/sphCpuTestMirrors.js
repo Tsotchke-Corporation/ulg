@@ -3288,6 +3288,494 @@ export function finalizeSphReactionStrictGateCpu({
   });
 }
 
+function extractSphRenderRowsCpuTestImpl({
+  sphParticleState,
+  mlsMpmParticleState = null,
+  renderDomainBaseCount = 0,
+  renderDomainDropCount = 0
+} = {}, {
+  RENDER_SCOPE,
+  SPH_GPU_PARTICLE_STATE_FLOATS,
+  SPH_GPU_PARTICLE_THERMO_FLOATS,
+  SPH_GPU_RENDER_ROW_FLOATS,
+  SPH_GPU_RENDER_ROW_LAYOUT,
+  SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO,
+  SPH_RENDER_ROW_MAX_SUPPORT_RADIUS_SMOOTHING_RATIO,
+  ULG_SPH_GPU_RENDER_ROWS_SCHEMA,
+  assertPackedSphParticleState,
+  createParticleScaleStabilitySummary,
+  finiteNumber,
+  renderDomainIdForParticleIndex,
+  renderVolumeStateForParticle,
+  trackParticleScaleStability
+}) {
+  
+  assertPackedSphParticleState(sphParticleState);
+  const renderRows = new Float32Array(sphParticleState.particleCount * SPH_GPU_RENDER_ROW_FLOATS);
+  const maxSupportRadiusM = finiteNumber(sphParticleState.smoothingLengthM, 0)
+    * SPH_RENDER_ROW_MAX_SUPPORT_RADIUS_SMOOTHING_RATIO;
+  const maxGasRadiusM = finiteNumber(sphParticleState.smoothingLengthM, 0)
+    * SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO;
+  const particleScaleStability = createParticleScaleStabilitySummary({
+    particleCount: sphParticleState.particleCount,
+    rowProducer: 'cpu-reference',
+    maxSupportRadiusM,
+    maxGasRadiusM
+  });
+  for (let index = 0; index < sphParticleState.particleCount; index += 1) {
+    const stateOffset = index * SPH_GPU_PARTICLE_STATE_FLOATS;
+    const thermoOffset = index * SPH_GPU_PARTICLE_THERMO_FLOATS;
+    const renderOffset = index * SPH_GPU_RENDER_ROW_FLOATS;
+    const massKg = sphParticleState.state[stateOffset + 3];
+    const materialId = sphParticleState.thermo[thermoOffset];
+    const phaseId = sphParticleState.thermo[thermoOffset + 1];
+    const restDensityKgPerM3 = sphParticleState.thermo[thermoOffset + 3];
+    const visualParticleRadiusM = sphParticleState.thermo[thermoOffset + 11];
+    const volumeState = renderVolumeStateForParticle({
+      sphParticleState,
+      mlsMpmParticleState,
+      particleIndex: index,
+      massKg,
+      restDensityKgPerM3,
+      visualParticleRadiusM,
+      phaseId,
+      maxSupportRadiusM,
+      maxGasRadiusM
+    });
+    trackParticleScaleStability(particleScaleStability, volumeState, {
+      index,
+      materialId,
+      phaseId
+    });
+    renderRows.set([
+      sphParticleState.state[stateOffset],
+      sphParticleState.state[stateOffset + 1],
+      sphParticleState.state[stateOffset + 2],
+      massKg,
+      materialId,
+      phaseId,
+      sphParticleState.thermo[thermoOffset + 2],
+      sphParticleState.thermo[thermoOffset + 10],
+      restDensityKgPerM3,
+      sphParticleState.thermo[thermoOffset + 6],
+      sphParticleState.thermo[thermoOffset + 9],
+      renderDomainIdForParticleIndex(index, {
+        renderDomainBaseCount,
+        renderDomainDropCount,
+        particleIdentity: sphParticleState.identity
+      }),
+      volumeState.currentVolumeM3,
+      volumeState.particleRadiusM,
+      volumeState.volumeRatioJ,
+      volumeState.pressurePa,
+      sphParticleState.thermo[thermoOffset + 4],
+      0,
+      0,
+      0
+    ], renderOffset);
+  }
+  return {
+    schema: ULG_SPH_GPU_RENDER_ROWS_SCHEMA,
+    backend: 'cpu-reference',
+    status: 'render-rows-extracted',
+    kernelScope: RENDER_SCOPE,
+    particleCount: sphParticleState.particleCount,
+    rowLayout: [...SPH_GPU_RENDER_ROW_LAYOUT],
+    rowStrideFloats: SPH_GPU_RENDER_ROW_FLOATS,
+    renderRows,
+    renderRowByteLength: renderRows.byteLength,
+    particleScaleStability,
+    scientificValidation: false,
+    sphValidation: false,
+    phaseChangeValidation: false,
+    fullPhysicsValidation: false
+  };
+}
+
+function buildSphRenderFieldCpuTestImpl({
+  renderRows,
+  dispersedMediumOpticsRows = null,
+  productEventRows = null,
+  surfaceTable,
+  particleCount = null,
+  productEventCount = null,
+  fieldPadding = 0.22,
+  refEdgeM = 10,
+  renderSmearDtS = 0
+} = {}, {
+  RENDER_FIELD_SCOPE,
+  SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS,
+  SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS,
+  SPH_GPU_RENDER_FIELD_CELL_FLOATS,
+  SPH_GPU_RENDER_FIELD_CELL_ROW_LAYOUT,
+  SPH_GPU_RENDER_ROW_FLOATS,
+  ULG_SPH_GPU_RENDER_FIELD_SCHEMA,
+  accumulateFiniteSignedScale,
+  accumulateFiniteWeightedTemperature,
+  accumulateMetaballSample,
+  assertDispersedMediumFieldCellScale,
+  assertDispersedMediumRows,
+  assertRenderFieldSurfaceTable,
+  assertUniqueDispersedMediumSurfaceRoutes,
+  canonicalRenderFieldPhysicalDomain,
+  canonicalU32Count,
+  clamp,
+  dispersedMediumOpticalDepthSample,
+  dispersedMediumRowIsReady,
+  finiteNumber,
+  finiteSignedScaleSum,
+  finiteWeightedTemperatureMean,
+  metaballSupportNorm,
+  normalizedPositionFromRenderRow,
+  phaseMatchesEventSurface,
+  phasePartitionedMetaballStrength,
+  renderBulkPhaseWeight,
+  renderDomainMatchesSurface,
+  renderPhaseWeightForSurface,
+  saturatingNonnegativeAdd,
+  saturatingNonnegativeProduct,
+  splitSphRenderFieldBySurface
+}) {
+  
+  if (!(renderRows instanceof Float32Array)) {
+    throw new TypeError('buildSphRenderFieldCpu requires Float32Array render rows');
+  }
+  if (renderRows.length % SPH_GPU_RENDER_ROW_FLOATS !== 0) {
+    throw new RangeError('SPH render rows length must align to the render row stride');
+  }
+  if (productEventRows && (!(productEventRows instanceof Float32Array) || productEventRows.length % SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS !== 0)) {
+    throw new RangeError('SPH product-event rows length must align to the product-event row stride');
+  }
+  assertRenderFieldSurfaceTable(surfaceTable);
+  ({ fieldPadding, refEdgeM } = canonicalRenderFieldPhysicalDomain(
+    fieldPadding,
+    refEdgeM
+  ));
+  const renderRowCount = renderRows.length / SPH_GPU_RENDER_ROW_FLOATS;
+  const resolvedParticleCount = canonicalU32Count(
+    particleCount ?? renderRowCount,
+    'particleCount'
+  );
+  if (resolvedParticleCount !== renderRowCount) {
+    throw new RangeError(
+      'particleCount must exactly match the particle-aligned host render rows'
+    );
+  }
+  const hostProductEventRowCount = productEventRows?.length
+    ? productEventRows.length / SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS
+    : 0;
+  const resolvedProductEventCount = canonicalU32Count(
+    productEventCount ?? hostProductEventRowCount,
+    'productEventCount'
+  );
+  if (resolvedProductEventCount !== hostProductEventRowCount) {
+    throw new RangeError(
+      'productEventCount must exactly match the host product-event rows'
+    );
+  }
+  const dispersedMediumReadyOpticalStateIds =
+    assertDispersedMediumRows(
+      dispersedMediumOpticsRows,
+      resolvedParticleCount
+    );
+  // Positive IDs are globally reserved for collective dispersed-medium
+  // routes, so duplicate routing is invalid even before a sidecar is present.
+  assertUniqueDispersedMediumSurfaceRoutes(surfaceTable);
+  if (dispersedMediumOpticsRows) {
+    assertUniqueDispersedMediumSurfaceRoutes(
+      surfaceTable,
+      dispersedMediumReadyOpticalStateIds
+    );
+    assertDispersedMediumFieldCellScale(
+      surfaceTable,
+      fieldPadding,
+      refEdgeM,
+      dispersedMediumReadyOpticalStateIds
+    );
+  }
+  const fieldRows = new Float32Array(surfaceTable.totalFieldCells * SPH_GPU_RENDER_FIELD_CELL_FLOATS);
+  for (const surface of surfaceTable.metadata) {
+    const resolution = surface.resolution;
+    const supportNorm = Math.sqrt(Math.abs(surface.strength) / Math.max(surface.subtract, 1e-12));
+    const particleRadiusScale = Math.max(0, finiteNumber(surface.particleRadiusScale, 0));
+    const particleRadiusFloorNorm = Math.max(0, finiteNumber(surface.particleRadiusFloorNorm, 0));
+    const fieldSpan = 1 - 2 * fieldPadding;
+    const fieldRefEdgeM = Math.max(refEdgeM, 1e-12);
+    const particleRadiusNormScale = (particleRadiusScale * fieldSpan) / fieldRefEdgeM;
+    for (let cellIndex = 0; cellIndex < surface.fieldCellCount; cellIndex += 1) {
+      const xy = resolution * resolution;
+      const z = Math.floor(cellIndex / xy);
+      const rem = cellIndex - z * xy;
+      const y = Math.floor(rem / resolution);
+      const x = rem - y * resolution;
+      const cell = [x / resolution, y / resolution, z / resolution];
+      let density = 0;
+      let palette = [0, 0, 0];
+      let temperatureWeighted = 0;
+      let temperatureWeight = 0;
+      // Every positive optical-state surface is reserved as an exclusive
+      // collective-medium route, including before its authenticated sidecar is
+      // available. An absent, unmatched, or blocked route is intentionally
+      // empty; it must not fall through and duplicate the carrier as legacy
+      // material geometry. Ordinary material surfaces use opticalStateId 0.
+      const dispersedSurfaceActive = surface.opticalStateId > 0;
+      let dispersedScatteringOpticalDepth = 0;
+      let dispersedAbsorptionOpticalDepth = 0;
+      let dispersedScatteringAsymmetryState = {
+        positive: { mantissa: 0, exponent: 0, nonzero: false },
+        negative: { mantissa: 0, exponent: 0, nonzero: false }
+      };
+      let dispersedTemperatureState = {
+        weight: { mantissa: 0, exponent: 0, nonzero: false },
+        weightedTemperature: { mantissa: 0, exponent: 0, nonzero: false }
+      };
+      if (dispersedMediumOpticsRows) {
+        for (let particleIndex = 0; particleIndex < resolvedParticleCount; particleIndex += 1) {
+          const dispersedOffset = particleIndex * SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS;
+          if (
+            !dispersedMediumRowIsReady(dispersedMediumOpticsRows, dispersedOffset)
+            || dispersedMediumOpticsRows[dispersedOffset + 2] !== surface.opticalStateId
+          ) continue;
+          // A positive optical-state id is the exact collective-medium route.
+          // Constituent material/phase remain in the sidecar for closure
+          // provenance and deliberately need not match the aligned carrier.
+          const renderOffset = particleIndex * SPH_GPU_RENDER_ROW_FLOATS;
+          const particle = normalizedPositionFromRenderRow(
+            renderRows,
+            renderOffset,
+            fieldPadding,
+            refEdgeM
+          );
+          const sample = dispersedMediumOpticalDepthSample({
+            rows: dispersedMediumOpticsRows,
+            offset: dispersedOffset,
+            cellIndex: [x, y, z],
+            particle,
+            resolution,
+            fieldPadding,
+            refEdgeM
+          });
+          if (!sample) continue;
+          dispersedScatteringOpticalDepth = saturatingNonnegativeAdd(
+            dispersedScatteringOpticalDepth,
+            sample.scattering
+          );
+          dispersedAbsorptionOpticalDepth = saturatingNonnegativeAdd(
+            dispersedAbsorptionOpticalDepth,
+            sample.absorption
+          );
+          dispersedScatteringAsymmetryState = accumulateFiniteSignedScale(
+            dispersedScatteringAsymmetryState,
+            sample.scatteringAsymmetry
+          );
+          // Treat scattering and absorption as independent extensive
+          // contributions. Summing them in f32 first would clip max+max to
+          // max and bias the extinction-weighted temperature.
+          dispersedTemperatureState = accumulateFiniteWeightedTemperature(
+            dispersedTemperatureState,
+            renderRows[renderOffset + 6],
+            sample.scattering
+          );
+          dispersedTemperatureState = accumulateFiniteWeightedTemperature(
+            dispersedTemperatureState,
+            renderRows[renderOffset + 6],
+            sample.absorption
+          );
+        }
+      }
+      const dispersedScatteringAsymmetryOpticalDepth = clamp(
+        finiteSignedScaleSum(dispersedScatteringAsymmetryState),
+        -dispersedScatteringOpticalDepth,
+        dispersedScatteringOpticalDepth
+      );
+      // Velocity moments for the splash-shard smear correction (weights =
+      // positive metaball values, same convention as temperature): dispersion
+      // is zero for coherent or single-particle cells, so only bridging cells
+      // between diverging droplets are corrected.
+      let velocityWeighted = [0, 0, 0];
+      let velocitySqWeighted = 0;
+      // A dispersion-corrected pass may replace the particle sums, so the
+      // particle pass is a closure over a smear term (0 = uncorrected).
+      const particlePass = (smearSq) => {
+        const pass = { density: 0, palette: [0, 0, 0], temperatureWeighted: 0, temperatureWeight: 0, accumulateMoments: smearSq === 0 };
+        for (let particleIndex = 0; particleIndex < resolvedParticleCount; particleIndex += 1) {
+          const renderOffset = particleIndex * SPH_GPU_RENDER_ROW_FLOATS;
+          const materialId = renderRows[renderOffset + 4];
+          const phaseId = renderRows[renderOffset + 5];
+          const renderDomainId = renderRows[renderOffset + 11];
+          if (
+            materialId !== surface.materialId
+            || !renderDomainMatchesSurface(renderDomainId, surface.renderDomainId)
+          ) continue;
+          const phaseWeight = renderBulkPhaseWeight({
+            phaseWeight: renderPhaseWeightForSurface(
+              surface.phaseId,
+              phaseId,
+              renderRows[renderOffset + 9],
+              renderRows[renderOffset + 16]
+            ),
+            materialId,
+            surfacePhaseId: surface.phaseId,
+            carrierMassKg: renderRows[renderOffset + 3],
+            dispersedRows: dispersedMediumOpticsRows,
+            offset: particleIndex * SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS
+          });
+          if (phaseWeight <= 0) continue;
+          const particle = normalizedPositionFromRenderRow(renderRows, renderOffset, fieldPadding, refEdgeM);
+          const particleRadiusM = finiteNumber(renderRows[renderOffset + 13], 0);
+          const particleRadiusNorm = particleRadiusScale > 0 && particleRadiusM > 0
+            ? Math.max(particleRadiusM * particleRadiusNormScale, particleRadiusFloorNorm)
+            : 0;
+          const fullParticleStrength = particleRadiusNorm > 0
+            ? (surface.isolation + surface.subtract) * particleRadiusNorm ** 2
+            : surface.strength;
+          const particleStrength = phasePartitionedMetaballStrength({
+            fullStrength: fullParticleStrength,
+            phaseWeight,
+            isolation: surface.isolation,
+            subtract: surface.subtract
+          });
+          const particleSupportNorm = metaballSupportNorm(
+            particleStrength,
+            surface.subtract
+          );
+          const accumulated = accumulateMetaballSample({
+            cell,
+            position: particle,
+            strength: particleStrength,
+            subtract: surface.subtract,
+            supportNorm: particleSupportNorm,
+            color: surface.colorLinear,
+            density: pass.density,
+            palette: pass.palette,
+            distanceSqOffset: smearSq
+          });
+          const sampleValue = accumulated.density - pass.density;
+          if (sampleValue > 0) {
+            pass.temperatureWeighted += renderRows[renderOffset + 6] * sampleValue;
+            pass.temperatureWeight += sampleValue;
+            if (pass.accumulateMoments) {
+              const vx = renderRows[renderOffset + 17];
+              const vy = renderRows[renderOffset + 18];
+              const vz = renderRows[renderOffset + 19];
+              velocityWeighted[0] += vx * sampleValue;
+              velocityWeighted[1] += vy * sampleValue;
+              velocityWeighted[2] += vz * sampleValue;
+              velocitySqWeighted += (vx * vx + vy * vy + vz * vz) * sampleValue;
+            }
+          }
+          pass.density = accumulated.density;
+          pass.palette = accumulated.palette;
+        }
+        return pass;
+      };
+      const dispersedTotalOpticalDepth = saturatingNonnegativeAdd(
+        dispersedScatteringOpticalDepth,
+        dispersedAbsorptionOpticalDepth
+      );
+      let particleSums = dispersedSurfaceActive
+        ? {
+            density: saturatingNonnegativeProduct(
+              Math.max(0, surface.isolation),
+              dispersedTotalOpticalDepth
+            ),
+            palette: dispersedTotalOpticalDepth > 0
+              ? [...surface.colorLinear]
+              : [0, 0, 0],
+            temperatureWeighted: 0,
+            temperatureWeight: dispersedTemperatureState.weight.nonzero
+              ? dispersedTemperatureState.weight.mantissa
+              : 0
+          }
+        : particlePass(0);
+      if (!dispersedSurfaceActive && particleSums.temperatureWeight > 0 && renderSmearDtS > 0) {
+        const w = particleSums.temperatureWeight;
+        const meanV = [velocityWeighted[0] / w, velocityWeighted[1] / w, velocityWeighted[2] / w];
+        const dispersionSqMs = Math.max(0, velocitySqWeighted / w - (meanV[0] ** 2 + meanV[1] ** 2 + meanV[2] ** 2));
+        const span = 1 - 2 * fieldPadding;
+        const smearNorm = Math.sqrt(dispersionSqMs) * renderSmearDtS * span / Math.max(refEdgeM, 1e-12);
+        const smearSq = smearNorm * smearNorm;
+        // fp-noise guard (L < 1e-5 of the field edge), mirrors the GPU kernel.
+        if (smearSq > 1e-10) {
+          particleSums = particlePass(smearSq);
+        }
+      }
+      density = particleSums.density;
+      palette = particleSums.palette;
+      temperatureWeighted = particleSums.temperatureWeighted;
+      temperatureWeight = particleSums.temperatureWeight;
+      for (let eventIndex = 0; !dispersedSurfaceActive && eventIndex < resolvedProductEventCount; eventIndex += 1) {
+        if (!productEventRows) break;
+        const eventOffset = eventIndex * SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS;
+        const status = productEventRows[eventOffset + 18];
+        const materialId = productEventRows[eventOffset + 4];
+        const phaseId = productEventRows[eventOffset + 11];
+        const unplacedMassKg = productEventRows[eventOffset + 13];
+        if (
+          status !== 1
+          || !(unplacedMassKg > 0)
+          || materialId !== surface.materialId
+          || !phaseMatchesEventSurface(phaseId, surface.phaseId)
+        ) {
+          continue;
+        }
+        const eventPosition = [
+          clamp(fieldPadding + (productEventRows[eventOffset] / Math.max(refEdgeM, 1e-12)) * (1 - 2 * fieldPadding), 0.001, 0.999),
+          clamp(fieldPadding + (productEventRows[eventOffset + 1] / Math.max(refEdgeM, 1e-12)) * (1 - 2 * fieldPadding), 0.001, 0.999),
+          clamp(fieldPadding + (productEventRows[eventOffset + 2] / Math.max(refEdgeM, 1e-12)) * (1 - 2 * fieldPadding), 0.001, 0.999)
+        ];
+        const accumulated = accumulateMetaballSample({
+          cell,
+          position: eventPosition,
+          strength: surface.strength,
+          subtract: surface.subtract,
+          supportNorm,
+          color: surface.colorLinear,
+          density,
+          palette
+        });
+        density = accumulated.density;
+        palette = accumulated.palette;
+      }
+      const fieldOffset = (surface.fieldOffset + cellIndex) * SPH_GPU_RENDER_FIELD_CELL_FLOATS;
+      fieldRows[fieldOffset] = density;
+      fieldRows[fieldOffset + 1] = palette[0];
+      fieldRows[fieldOffset + 2] = palette[1];
+      fieldRows[fieldOffset + 3] = palette[2];
+      fieldRows[fieldOffset + 4] = dispersedSurfaceActive
+        ? finiteWeightedTemperatureMean(dispersedTemperatureState)
+        : (temperatureWeight > 0 ? temperatureWeighted / temperatureWeight : 0);
+      fieldRows[fieldOffset + 5] = dispersedScatteringOpticalDepth;
+      fieldRows[fieldOffset + 6] = dispersedAbsorptionOpticalDepth;
+      fieldRows[fieldOffset + 7] = dispersedScatteringAsymmetryOpticalDepth;
+    }
+  }
+  return {
+    schema: ULG_SPH_GPU_RENDER_FIELD_SCHEMA,
+    backend: 'cpu-reference',
+    status: 'render-field-built',
+    kernelScope: RENDER_FIELD_SCOPE,
+    particleCount: resolvedParticleCount,
+    dispersedMediumOpticsBound: Boolean(dispersedMediumOpticsRows),
+    dispersedMediumOpticsRowCount: dispersedMediumOpticsRows ? resolvedParticleCount : 0,
+    productEventCount: resolvedProductEventCount,
+    surfaceCount: surfaceTable.surfaceCount,
+    totalFieldCells: surfaceTable.totalFieldCells,
+    maxFieldCellCount: surfaceTable.maxFieldCellCount,
+    surfaceTable,
+    rowLayout: [...SPH_GPU_RENDER_FIELD_CELL_ROW_LAYOUT],
+    rowStrideFloats: SPH_GPU_RENDER_FIELD_CELL_FLOATS,
+    fieldRows,
+    fieldRowByteLength: fieldRows.byteLength,
+    fieldPadding,
+    refEdgeM,
+    scientificValidation: false,
+    sphValidation: false,
+    phaseChangeValidation: false,
+    fullPhysicsValidation: false
+  };
+}
+
 let registered = false;
 export function registerSphCpuTestMirrors() {
   if (registered) return;
@@ -3302,6 +3790,8 @@ export function registerSphCpuTestMirrors() {
   registerSphCpuTestMirror('solveSphReactionProductEnergyCpu', solveSphReactionProductEnergyCpu);
   registerSphCpuTestMirror('runSphReactionStepCpu', runSphReactionStepCpu);
   registerSphCpuTestMirror('finalizeSphReactionStrictGateCpu', finalizeSphReactionStrictGateCpu);
+  registerSphCpuTestMirror('extractSphRenderRowsCpu', extractSphRenderRowsCpuTestImpl);
+  registerSphCpuTestMirror('buildSphRenderFieldCpu', buildSphRenderFieldCpuTestImpl);
 }
 
 registerSphCpuTestMirrors();

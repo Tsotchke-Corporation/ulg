@@ -13,10 +13,21 @@ fi
 
 ESHKOL_ROOT="${ESHKOL_ROOT:-${SIBLING_BASE}/eshkol}"
 TENSORCORE_ROOT="${TENSORCORE_ROOT:-${SIBLING_BASE}/tensorcore}"
-MOONLAB_ROOT="${MOONLAB_ROOT:-${SIBLING_BASE}/quantum_simulator}"
+if [[ -z "${MOONLAB_ROOT:-}" ]]; then
+  if [[ -d "${SIBLING_BASE}/quantum_simulator" ]]; then
+    MOONLAB_ROOT="${SIBLING_BASE}/quantum_simulator"
+  else
+    MOONLAB_ROOT="${SIBLING_BASE}/moonlab"
+  fi
+fi
+SBNN_ROOT="${SBNN_ROOT:-${SIBLING_BASE}/spin_based_neural_network}"
 
-CC="${CC:-clang}"
-CXX="${CXX:-clang++}"
+if [[ -z "${CC:-}" ]]; then
+  CC="$(command -v clang || command -v gcc)"
+fi
+if [[ -z "${CXX:-}" ]]; then
+  CXX="$(command -v clang++ || command -v g++)"
+fi
 STRICT_CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror"
 
 echo "==> [1/4] Compiling Eshkol process-local capability_policy.cpp..."
@@ -49,15 +60,26 @@ if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
   exit 1
 fi
 
-echo "==> [3/4] Linking libulg_capsule_security.dylib against MoonLab libquantumsim (${MOONLAB_LIB_DIR}) + Eshkol capability_policy..."
-"${CXX}" -dynamiclib \
-  -install_name "@rpath/libulg_capsule_security.dylib" \
-  "${BUILD_DIR}/ulg_capsule_security.o" \
-  "${BUILD_DIR}/capability_policy.o" \
-  -L"${MOONLAB_LIB_DIR}" \
-  -Wl,-rpath,"${MOONLAB_LIB_DIR}" \
-  -lquantumsim \
-  -o "${SCRIPT_DIR}/libulg_capsule_security.dylib"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "==> [3/4] Linking libulg_capsule_security.dylib against MoonLab libquantumsim (${MOONLAB_LIB_DIR}) + Eshkol capability_policy..."
+  "${CXX}" -dynamiclib \
+    -install_name "@rpath/libulg_capsule_security.dylib" \
+    "${BUILD_DIR}/ulg_capsule_security.o" \
+    "${BUILD_DIR}/capability_policy.o" \
+    -L"${MOONLAB_LIB_DIR}" \
+    -Wl,-rpath,"${MOONLAB_LIB_DIR}" \
+    -lquantumsim \
+    -o "${SCRIPT_DIR}/libulg_capsule_security.dylib"
+else
+  echo "==> [3/4] Linking libulg_capsule_security.so against MoonLab libquantumsim (${MOONLAB_LIB_DIR}) + Eshkol capability_policy..."
+  "${CXX}" -shared \
+    "${BUILD_DIR}/ulg_capsule_security.o" \
+    "${BUILD_DIR}/capability_policy.o" \
+    -L"${MOONLAB_LIB_DIR}" \
+    -Wl,-rpath,"${MOONLAB_LIB_DIR}" \
+    -lquantumsim \
+    -o "${SCRIPT_DIR}/libulg_capsule_security.so"
+fi
 
 echo "==> [4/4] Building & running test_capsule_security (-std=c11 -Wall -Wextra -Werror)..."
 "${CC}" ${STRICT_CFLAGS} \

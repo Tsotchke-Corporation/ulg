@@ -1,3 +1,4 @@
+import { invokeSphCpuTestMirror } from './sphTestCpuMirrorHook.js';
 import {
   SPH_GPU_RENDER_MARCHING_CUBE_CELL_ROW_LAYOUT,
   SPH_GPU_RENDER_SURFACE_DRAW_INDIRECT_ROW_LAYOUT,
@@ -1660,8 +1661,23 @@ function renderVolumeStateForParticle({
   };
 }
 
-export function extractSphRenderRowsCpu() {
-  throw new Error('CPU solver mirror retired in production WebGPU build (extractSphRenderRowsCpu)');
+export function extractSphRenderRowsCpu(args = {}) {
+  return invokeSphCpuTestMirror('extractSphRenderRowsCpu', args, {
+    RENDER_SCOPE,
+    SPH_GPU_PARTICLE_STATE_FLOATS,
+    SPH_GPU_PARTICLE_THERMO_FLOATS,
+    SPH_GPU_RENDER_ROW_FLOATS,
+    SPH_GPU_RENDER_ROW_LAYOUT,
+    SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO,
+    SPH_RENDER_ROW_MAX_SUPPORT_RADIUS_SMOOTHING_RATIO,
+    ULG_SPH_GPU_RENDER_ROWS_SCHEMA,
+    assertPackedSphParticleState,
+    createParticleScaleStabilitySummary,
+    finiteNumber,
+    renderDomainIdForParticleIndex,
+    renderVolumeStateForParticle,
+    trackParticleScaleStability
+  });
 }
 
 function writeStorageBuffer(device, label, data, extraUsage = 0) {
@@ -3187,8 +3203,41 @@ function accumulateMetaballSample({
   };
 }
 
-export function buildSphRenderFieldCpu() {
-  throw new Error('CPU solver mirror retired in production WebGPU build (buildSphRenderFieldCpu)');
+export function buildSphRenderFieldCpu(args = {}) {
+  return invokeSphCpuTestMirror('buildSphRenderFieldCpu', args, {
+    RENDER_FIELD_SCOPE,
+    SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS,
+    SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS,
+    SPH_GPU_RENDER_FIELD_CELL_FLOATS,
+    SPH_GPU_RENDER_FIELD_CELL_ROW_LAYOUT,
+    SPH_GPU_RENDER_ROW_FLOATS,
+    ULG_SPH_GPU_RENDER_FIELD_SCHEMA,
+    accumulateFiniteSignedScale,
+    accumulateFiniteWeightedTemperature,
+    accumulateMetaballSample,
+    assertDispersedMediumFieldCellScale,
+    assertDispersedMediumRows,
+    assertRenderFieldSurfaceTable,
+    assertUniqueDispersedMediumSurfaceRoutes,
+    canonicalRenderFieldPhysicalDomain,
+    canonicalU32Count,
+    clamp,
+    dispersedMediumOpticalDepthSample,
+    dispersedMediumRowIsReady,
+    finiteNumber,
+    finiteSignedScaleSum,
+    finiteWeightedTemperatureMean,
+    metaballSupportNorm,
+    normalizedPositionFromRenderRow,
+    phaseMatchesEventSurface,
+    phasePartitionedMetaballStrength,
+    renderBulkPhaseWeight,
+    renderDomainMatchesSurface,
+    renderPhaseWeightForSurface,
+    saturatingNonnegativeAdd,
+    saturatingNonnegativeProduct,
+    splitSphRenderFieldBySurface
+  });
 }
 
 export function splitSphRenderFieldBySurface(renderField) {
@@ -5339,6 +5388,7 @@ export async function summarizeSphRenderFieldSurfacesWithOptionalWebGpu({
 } = {}) {
   const canBuildCpu = renderField?.fieldRows instanceof Float32Array && renderField.fieldRows.length > 0;
   const cpuReference = canBuildCpu ? summarizeSphRenderFieldSurfacesCpu(renderField, { isolationScale }) : null;
+  const getCpuReference = () => cpuReference;
   if (!preferWebGpu) {
     return {
       schema: ULG_SPH_GPU_RENDER_FIELD_SURFACE_SUMMARY_EXECUTION_SCHEMA,
@@ -5682,6 +5732,7 @@ export async function deriveSphRenderMarchingCubeCellsWithOptionalWebGpu({
 } = {}) {
   const canBuildCpu = renderField?.fieldRows instanceof Float32Array && renderField.fieldRows.length > 0;
   const cpuReference = canBuildCpu ? deriveSphRenderMarchingCubeCellsCpu(renderField, { isolationScale }) : null;
+  const getCpuReference = () => cpuReference;
   if (!preferWebGpu) {
     return {
       schema: ULG_SPH_GPU_RENDER_MARCHING_CUBE_CELLS_EXECUTION_SCHEMA,
@@ -6410,6 +6461,7 @@ export async function deriveSphRenderSurfaceVerticesWithOptionalWebGpu({
 } = {}) {
   const canBuildCpu = renderField?.fieldRows instanceof Float32Array && renderField.fieldRows.length > 0;
   const cpuReference = canBuildCpu ? deriveSphRenderSurfaceVerticesCpu(renderField, { isolationScale }) : null;
+  const getCpuReference = () => cpuReference;
   if (!preferWebGpu) {
     return {
       schema: ULG_SPH_GPU_RENDER_SURFACE_VERTICES_EXECUTION_SCHEMA,
@@ -7353,6 +7405,7 @@ export async function deriveSphRenderSurfaceDrawMetadataWithOptionalWebGpu({
   const cpuReference = surfaceVertices?.vertexRows instanceof Float32Array
     ? deriveSphRenderSurfaceDrawMetadataCpu(surfaceVertices)
     : null;
+  const getCpuReference = () => cpuReference;
   if (!preferWebGpu) {
     return {
       schema: ULG_SPH_GPU_RENDER_SURFACE_DRAW_EXECUTION_SCHEMA,
@@ -7680,6 +7733,7 @@ export async function deriveSphMaterialInterfaceCandidateFieldWithOptionalWebGpu
   parityTolerance = 1e-6
 } = {}) {
   const cpuReference = deriveSphMaterialInterfaceCandidateField(renderField, { isolationScale });
+  const getCpuReference = () => cpuReference;
   if (!preferWebGpu) {
     return {
       schema: ULG_SPH_MATERIAL_INTERFACE_CANDIDATE_FIELD_EXECUTION_SCHEMA,

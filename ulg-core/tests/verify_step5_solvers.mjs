@@ -65,13 +65,74 @@ async function loadPlaywright() {
 }
 
 function emitLiveWgslToTempDir() {
-  if (!fs.existsSync(C_BIN)) {
-    throw new Error(`Missing compiled C emitter binary: ${C_BIN}`);
-  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ulg2-step5-wgsl-'));
-  execFileSync(C_BIN, ['--emit-only', '--ops-dir', OPS_DIR, '--emit-wgsl-dir', tmpDir], {
-    stdio: 'pipe'
-  });
+  if (fs.existsSync(C_BIN)) {
+    execFileSync(C_BIN, ['--emit-only', '--ops-dir', OPS_DIR, '--emit-wgsl-dir', tmpDir], {
+      stdio: 'pipe'
+    });
+    return tmpDir;
+  }
+  const compilerDir = path.join(WORKTREE, 'ulg-core/compiler');
+  const ccCandidates = [process.env.CC, 'clang', 'gcc'].filter(Boolean);
+  let ccBin = null;
+  for (const cand of ccCandidates) {
+    try {
+      execFileSync(cand, ['--version'], { stdio: 'ignore' });
+      ccBin = cand;
+      break;
+    } catch {}
+  }
+  if (!ccBin) {
+    throw new Error(`Missing compiled C emitter binary (${C_BIN}) and no C99 compiler found`);
+  }
+  const emitC = path.join(tmpDir, 'emit_step5_wgsl.c');
+  const emitBin = path.join(tmpDir, 'emit_step5_wgsl');
+  fs.writeFileSync(emitC, `
+#include "eshkol_multiphysics_emitter.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static char* read_all(const char* p) {
+  FILE* f = fopen(p, "rb"); if (!f) return NULL;
+  fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+  if (sz <= 0) { fclose(f); return NULL; }
+  char* b = (char*)malloc((size_t)sz + 1u); if (!b) { fclose(f); return NULL; }
+  size_t n = fread(b, 1, (size_t)sz, f); fclose(f); b[n] = '\\0'; return b;
+}
+static int write_all(const char* p, const char* s) {
+  FILE* f = fopen(p, "wb"); if (!f) return 0;
+  size_t len = strlen(s); size_t n = fwrite(s, 1, len, f); fclose(f); return n == len;
+}
+int main(int argc, char** argv) {
+  if (argc < 3) return 2;
+  char p1[512], p2[512], p3[512], p4[512], out[512];
+  snprintf(p1, sizeof(p1), "%s/pressure_mg_pcg.esk", argv[1]);
+  snprintf(p2, sizeof(p2), "%s/ipc_ppf_contact.esk", argv[1]);
+  snprintf(p3, sizeof(p3), "%s/dec_maxwell_mhd.esk", argv[1]);
+  snprintf(p4, sizeof(p4), "%s/exact_ledger_tree.esk", argv[1]);
+  char *s1 = read_all(p1), *s2 = read_all(p2), *s3 = read_all(p3), *s4 = read_all(p4);
+  if (!s1 || !s2 || !s3 || !s4) return 3;
+  char *w1 = eshkol_mp_compile_pressure_wgsl_alloc(s1);
+  char *w2 = eshkol_mp_compile_ipc_wgsl_alloc(s2);
+  char *w3 = eshkol_mp_compile_dec_wgsl_alloc(s3);
+  char *w4 = eshkol_mp_compile_ledger_wgsl_alloc(s4);
+  if (!w1 || !w2 || !w3 || !w4) return 4;
+  snprintf(out, sizeof(out), "%s/pressure_mg_pcg.wgsl", argv[2]); write_all(out, w1);
+  snprintf(out, sizeof(out), "%s/ipc_ppf_contact.wgsl", argv[2]); write_all(out, w2);
+  snprintf(out, sizeof(out), "%s/dec_maxwell_mhd.wgsl", argv[2]); write_all(out, w3);
+  snprintf(out, sizeof(out), "%s/exact_ledger_tree.wgsl", argv[2]); write_all(out, w4);
+  free(w1); free(w2); free(w3); free(w4); free(s1); free(s2); free(s3); free(s4);
+  return 0;
+}
+`);
+  execFileSync(ccBin, [
+    '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
+    `-I${compilerDir}`,
+    path.join(compilerDir, 'vm_wgsl_emitter.c'),
+    path.join(compilerDir, 'eshkol_multiphysics_emitter.c'),
+    emitC, '-lm', '-o', emitBin
+  ], { stdio: 'pipe' });
+  execFileSync(emitBin, [OPS_DIR, tmpDir], { stdio: 'pipe' });
   return tmpDir;
 }
 
@@ -723,11 +784,17 @@ async function main() {
   const { port } = server.address();
 
   const pw = await loadPlaywright();
-  const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const chromeCandidates = process.platform === 'darwin'
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const chromePath = chromeCandidates.find((p) => fs.existsSync(p));
+  const launchArgs = process.platform === 'linux'
+    ? ['--headless=new', '--use-angle=vulkan', '--enable-features=Vulkan,UseSkiaRenderer', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-gpu-sandbox', '--no-sandbox']
+    : ['--headless=new', '--enable-unsafe-webgpu', '--enable-features=WebGPU'];
   const browser = await pw.chromium.launch({
-    executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+    executablePath: chromePath,
     headless: true,
-    args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-features=WebGPU']
+    args: launchArgs
   });
 
   const pageErrors = [];

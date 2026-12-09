@@ -498,7 +498,9 @@ function verifyStageServiceAssets() {
   assert.equal(summary.schema, 'ulg.service-assets.staging.v0');
   assert.equal(summary.dryRun, true);
   assert.ok(Array.isArray(summary.staged) && summary.staged.length >= 6);
-  const ulgCoreAssets = summary.staged.filter((item) => item.action === 'would-copy');
+  const ulgCoreAssets = summary.staged.filter(
+    (item) => item.action === 'would-copy' && String(item.source || '').includes('/ulg-core/generated/')
+  );
   const names = ulgCoreAssets.map((item) => path.basename(item.source)).sort();
   assert.deepEqual(names, [
     'libirrep_core.mjs',

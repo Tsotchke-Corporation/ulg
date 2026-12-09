@@ -25,11 +25,17 @@ Verifies live in real Chrome WebGPU:
 """
 import http.server
 import json
+import os
 import socketserver
+import subprocess
 import sys
 import threading
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+
+try:
+    from playwright.sync_api import sync_playwright
+except ModuleNotFoundError:
+    sync_playwright = None
 
 WT = Path(__file__).resolve().parents[2]
 _SIBLING_ROOT = WT.parents[2] if WT.parent.name == ".worktrees" else WT.parent
@@ -53,7 +59,11 @@ function assert(cond, msg) {
 }
 
 async function run() {
-  const adapter = await navigator.gpu?.requestAdapter();
+  let adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter && navigator.gpu) {
+    await new Promise((r) => setTimeout(r, 200));
+    adapter = await navigator.gpu.requestAdapter();
+  }
   if (!adapter) throw new Error('WebGPU adapter unavailable');
   const device = await adapter.requestDevice({
     requiredLimits: {
@@ -402,24 +412,80 @@ def main():
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                channel="chrome",
-                args=["--enable-unsafe-webgpu", "--enable-features=Vulkan"]
+        is_linux = sys.platform.startswith("linux")
+        chrome_args = (
+            [
+                "--headless=new",
+                "--use-angle=vulkan",
+                "--enable-features=Vulkan,UseSkiaRenderer",
+                "--enable-unsafe-webgpu",
+                "--ignore-gpu-blocklist",
+                "--disable-gpu-sandbox",
+                "--no-sandbox",
+            ]
+            if is_linux
+            else ["--enable-unsafe-webgpu", "--enable-features=Vulkan"]
+        )
+        console_msgs = []
+        if sync_playwright is not None:
+            with sync_playwright() as p:
+                launch_kwargs = {"headless": True, "args": chrome_args}
+                if is_linux and os.path.exists("/usr/bin/google-chrome"):
+                    launch_kwargs["executable_path"] = "/usr/bin/google-chrome"
+                else:
+                    launch_kwargs["channel"] = "chrome"
+                browser = p.chromium.launch(**launch_kwargs)
+                page = browser.new_page()
+                page.on("console", lambda m: console_msgs.append(f"[{m.type}] {m.text}"))
+                page.on("pageerror", lambda e: console_msgs.append(f"[pageerror] {e}"))
+                page.goto(f"http://127.0.0.1:{port}/test.html", wait_until="domcontentloaded")
+                try:
+                    page.wait_for_function("() => window.__RESULT__ !== undefined", timeout=20000)
+                    res = page.evaluate("() => window.__RESULT__")
+                except Exception as exc:
+                    print("\n".join(console_msgs), file=sys.stderr)
+                    raise exc
+                browser.close()
+        else:
+            node_driver = r"""
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+const [wt, portStr, argsJson] = process.argv.slice(1);
+const port = Number(portStr);
+const chromeArgs = JSON.parse(argsJson);
+const req = createRequire(wt + '/package.json');
+const pw = req('playwright');
+const chromePath = process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : '/usr/bin/google-chrome';
+const browser = await pw.chromium.launch({
+  executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+  headless: true,
+  args: chromeArgs
+});
+const consoleMsgs = [];
+try {
+  const page = await browser.newPage();
+  page.on('console', (m) => consoleMsgs.push(`[${m.type()}] ${m.text()}`));
+  page.on('pageerror', (e) => consoleMsgs.push(`[pageerror] ${e}`));
+  await page.goto(`http://127.0.0.1:${port}/test.html`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__RESULT__ !== undefined, null, { timeout: 20000 });
+  const res = await page.evaluate(() => window.__RESULT__);
+  console.log(JSON.stringify(res));
+} catch (err) {
+  console.error(consoleMsgs.join('\n'));
+  throw err;
+} finally {
+  await browser.close();
+}
+"""
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_driver, str(WT), str(port), json.dumps(chrome_args)],
+                check=True,
+                capture_output=True,
+                text=True,
             )
-            page = browser.new_page()
-            console_msgs = []
-            page.on("console", lambda m: console_msgs.append(f"[{m.type}] {m.text}"))
-            page.on("pageerror", lambda e: console_msgs.append(f"[pageerror] {e}"))
-            page.goto(f"http://127.0.0.1:{port}/test.html", wait_until="domcontentloaded")
-            try:
-                page.wait_for_function("() => window.__RESULT__ !== undefined", timeout=20000)
-                res = page.evaluate("() => window.__RESULT__")
-            except Exception as exc:
-                print("\n".join(console_msgs), file=sys.stderr)
-                raise exc
-            browser.close()
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
         print(json.dumps(res, indent=2))
         if not res.get("pass"):
             print("\n".join(console_msgs), file=sys.stderr)

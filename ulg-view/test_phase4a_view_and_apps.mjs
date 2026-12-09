@@ -416,12 +416,13 @@ function runAllTests() {
   };
 
   /* =========================================================================
-   * 4. NATIVE HEADLESS OFFSCREEN + COCOA/METAL DYLIB VERIFICATION
+   * 4. NATIVE HEADLESS OFFSCREEN + PLATFORM SHARED LIBRARY VERIFICATION
    * ========================================================================= */
   const nativeDir = path.join(__dirname, 'native');
-  const nativeDylib = path.join(nativeDir, 'libulg_view_native.dylib');
+  const nativeLibName = process.platform === 'darwin' ? 'libulg_view_native.dylib' : 'libulg_view_native.so';
+  const nativeLib = path.join(nativeDir, nativeLibName);
   const nativeBin = path.join(nativeDir, 'test_headless_offscreen');
-  assert.ok(fs.existsSync(nativeDylib), `Missing compiled native dylib: ${nativeDylib}`);
+  assert.ok(fs.existsSync(nativeLib), `Missing compiled native library: ${nativeLib}`);
   assert.ok(fs.existsSync(nativeBin), `Missing compiled native test binary: ${nativeBin}`);
   const nativeStdout = execFileSync(nativeBin, [], { encoding: 'utf8' }).trim();
   assert.ok(nativeStdout.includes('PASS test_headless_offscreen'), nativeStdout);

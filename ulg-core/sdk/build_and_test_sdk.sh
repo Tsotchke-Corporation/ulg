@@ -14,7 +14,13 @@ if [[ "$(basename "${SIBLING_BASE}")" == ".worktrees" ]]; then
   SIBLING_BASE="$(cd "${SIBLING_BASE}/../.." && pwd)"
 fi
 
-MOONLAB_ROOT="${MOONLAB_ROOT:-${SIBLING_BASE}/quantum_simulator}"
+if [[ -z "${MOONLAB_ROOT:-}" ]]; then
+  if [[ -d "${SIBLING_BASE}/quantum_simulator" ]]; then
+    MOONLAB_ROOT="${SIBLING_BASE}/quantum_simulator"
+  else
+    MOONLAB_ROOT="${SIBLING_BASE}/moonlab"
+  fi
+fi
 TENSORCORE_ROOT="${TENSORCORE_ROOT:-${SIBLING_BASE}/tensorcore}"
 LIBIRREP_ROOT="${LIBIRREP_ROOT:-${SIBLING_BASE}/libirrep}"
 SBNN_ROOT="${SBNN_ROOT:-${SIBLING_BASE}/spin_based_neural_network}"
@@ -38,7 +44,9 @@ if [[ -z "${MOONLAB_LIB_DIR}" ]]; then
   exit 1
 fi
 
-CC="${CC:-clang}"
+if [[ -z "${CC:-}" ]]; then
+  CC="$(command -v clang || command -v gcc)"
+fi
 STRICT_CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror"
 
 echo "==> [1/7] Compiling live SbNN FNO & MoonLab quantum materials objects..."

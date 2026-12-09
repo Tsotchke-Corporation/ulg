@@ -775,7 +775,13 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
       sph_state[i] = vec4<f32>(0.0);
       return;
     }
-    let w_avail = max(0.08, 0.26 - w_sol_vol * 0.50);
+    // Exact SPH partition-of-unity submersion fraction:
+    // In bulk fluid, self_w + w_liq_vol + w_sol_vol ~= 0.92..1.00. Subtracting self_w and neighboring
+    // solid volume w_sol_vol yields exact available liquid kernel volume for BOTH multi-particle rigid
+    // bodies (reg == 0u, high w_sol_vol) and isolated free grains (reg == 2u, low w_sol_vol), preventing
+    // half-exposed free-surface grains from receiving 100% full-submersion Archimedes buoyancy!
+    let self_w = lp_i.pmeta.w * poly6_c * h2 * h2 * h2;
+    let w_avail = max(0.08, (0.92 - self_w) - w_sol_vol);
     let sub_frac = clamp(w_liq_vol / w_avail, 0.0, 1.0);
     sph_state[i] = vec4<f32>(0.0, sub_frac, w_liq_vol, n_cnt);
     return;

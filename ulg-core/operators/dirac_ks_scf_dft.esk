@@ -1,0 +1,49 @@
+;; ============================================================================
+;; ULG 2.0 Step 5 — 4-Component Dirac-KS & SCF Plane-Wave DFT Laws
+;; File: ulg-core/operators/dirac_ks_scf_dft.esk
+;;
+;; Single source of truth for Perdew-Zunger 1981 (PZ81) LDA exchange-correlation
+;; energy density (with exact chemical potential V_xc = eps_xc - (rs/3)*d(eps_xc)/drs
+;; verifiable via symbolic AD), exact analytical hydrogenic Dirac 1s reference,
+;; and local ionic pseudopotential form factor in reciprocal space.
+;; ============================================================================
+
+;; Dirac/Slater LDA exchange energy per electron eps_x(rs) = -(3/4)*(9/(4*pi^2))^(1/3) / rs
+(define (slater-exchange-eps rs)
+  (/ -0.4581652932831429 rs))
+
+;; Perdew-Zunger (1981) unpolarized LDA correlation energy density for rs >= 1
+(define (pz81-corr-high-rs rs)
+  (/ -0.1423 (+ 1.0 (+ (* 1.0529 (sqrt rs)) (* 0.3334 rs)))))
+
+;; Perdew-Zunger (1981) unpolarized LDA correlation energy density for rs < 1
+(define (pz81-corr-low-rs rs)
+  (+ (* 0.0311 (log rs))
+     (+ -0.048
+        (+ (* 0.0020 (* rs (log rs)))
+           (* -0.0116 rs)))))
+
+;; Exact analytical 4-component Dirac 1s_1/2 binding energy (a.u.):
+;;   E_1s = c^2 * (sqrt(1 - (Z/c)^2) - 1)
+;; For H (Z=1, c=137.035999084): E_1s = -0.50000665659 Ha
+(define (dirac-hydrogen-1s Z c_light)
+  (* (* c_light c_light)
+     (- (sqrt (- 1.0 (/ (* Z Z) (* c_light c_light)))) 1.0)))
+
+;; Local ionic pseudopotential form factor V_loc(G) = -(4*pi*Zv)/(omega*g2) * cos(sqrt(g2)*rc)
+(define (local-pseudopotential-g Zv omega g2 rc)
+  (* (/ (* -12.566370614359172 Zv) (* omega g2))
+     (cos (* (sqrt g2) rc))))
+
+;; Native self-check when executed directly via `eshkol-run`
+(let* ((e_h_1s (dirac-hydrogen-1s 1.0 137.035999084))
+       (ex_2 (slater-exchange-eps 2.0))
+       (ec_2 (pz81-corr-high-rs 2.0))
+       (ec_half (pz81-corr-low-rs 0.5))
+       (vloc (local-pseudopotential-g 4.0 270.0 1.5 1.07)))
+  (display "ESHKOL_DIRAC_DFT_CHECK e_h_1s=") (display e_h_1s)
+  (display " ex_2=") (display ex_2)
+  (display " ec_2=") (display ec_2)
+  (display " ec_half=") (display ec_half)
+  (display " vloc=") (display vloc)
+  (newline))

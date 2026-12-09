@@ -160,7 +160,7 @@ struct UnifiedMpmMeta {
 };
 
 inline float eshkol_iso_pressure(float J, float k_vol) {
-  return ((k_vol * (J - 1.0f)) * J);
+  return (k_vol * ((J - 1.0f) * J));
 }
 
 inline float3 bspline_w(float f) {

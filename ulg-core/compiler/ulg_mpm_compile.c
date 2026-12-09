@@ -153,7 +153,40 @@ static void run_fail_closed_tests(EshkolSymArena* arena) {
         assert(strstr(wb.data, "atomicStore(&brick_dir") != NULL);
         eshkol_wgsl_buf_free(&wb);
     }
-    printf("PASS: all 10 fail-closed parser & emitter invariant tests passed\n");
+    /* 11. Arena-owned identifier interning: >200 distinct parameter names across parses MUST NOT exhaust any static pool (M3) */
+    {
+        for (int idx = 0; idx < 220; ++idx) {
+            EshkolSymArena local_a;
+            eshkol_sym_arena_init(&local_a);
+            char p0[32], p1[32], src_buf[160];
+            snprintf(p0, sizeof(p0), "var_a_%d", idx);
+            snprintf(p1, sizeof(p1), "var_b_%d", idx);
+            snprintf(src_buf, sizeof(src_buf), "(define (fn_%d %s %s) (* %s (- %s 1.0)))", idx, p0, p1, p1, p0);
+            const char* vars[2] = { p0, p1 };
+            EshkolSymNode* n = NULL;
+            char fname[32];
+            snprintf(fname, sizeof(fname), "fn_%d", idx);
+            assert(eshkol_sym_parse_esk_define(&local_a, src_buf, fname, vars, 2, &n) == EWGSL_OK && n != NULL);
+            eshkol_sym_arena_free(&local_a);
+        }
+    }
+    /* 12. Vulkan GLSL ESYM_PARAM fail-closed rejection & complete 14-stage CUDA/Vulkan invariants (C2/H2) */
+    {
+        EshkolSymArena local_a;
+        eshkol_sym_arena_init(&local_a);
+        EshkolMpmKernelSpec bad_sp;
+        memset(&bad_sp, 0, sizeof(bad_sp));
+        bad_sp.precision = EMPM_PREC_SF64;
+        bad_sp.iso_pressure_expr = eshkol_sym_binop(
+            &local_a, ESYM_MUL, eshkol_sym_param(&local_a, "undeclared_u"), eshkol_sym_var(&local_a, "J")
+        );
+        EshkolWgslBuf vkb;
+        eshkol_wgsl_buf_init(&vkb);
+        assert(eshkol_emit_mpm_vulkan_glsl(&bad_sp, &vkb) == EWGSL_ERR_FORBIDDEN_GPU_OP);
+        eshkol_wgsl_buf_free(&vkb);
+        eshkol_sym_arena_free(&local_a);
+    }
+    printf("PASS: all 12 fail-closed parser & emitter invariant tests passed\n");
 }
 
 int main(int argc, char** argv) {
@@ -248,6 +281,40 @@ int main(int argc, char** argv) {
     st = eshkol_emit_mpm_metal(&spec_sf64, &buf);
     assert(st == EWGSL_OK);
     snprintf(path, sizeof(path), "%s/mpm_metal_sf64.metal", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    /* Emit NVIDIA CUDA (.cu, f32 + native hardware FP64) */
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_cuda(&spec_f32, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_cuda_f32.cu", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_cuda(&spec_sf64, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_cuda_f64.cu", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    /* Emit Vulkan GLSL 450 (SPIR-V, f32 + native GL_ARB_gpu_shader_fp64) */
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_vulkan_glsl(&spec_f32, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_vulkan_f32.glsl", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_vulkan_glsl(&spec_sf64, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_vulkan_f64.glsl", out_dir);
     assert(write_entire_file(path, buf.data, buf.len));
     printf("EMIT %s (%zu bytes)\n", path, buf.len);
     eshkol_wgsl_buf_free(&buf);

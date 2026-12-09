@@ -1,0 +1,48 @@
+;; ============================================================================
+;; ULG 2.0 Step 5 — Scalar Pressure-Space Geometric Multigrid PCG Laws
+;; File: ulg-core/operators/pressure_mg_pcg.esk
+;;
+;; Single source of truth consumed by:
+;;   1. Native Eshkol (`eshkol-run`) for direct CPU reference evaluation
+;;   2. C99 Multiphysics Emitter (`eshkol_multiphysics_emitter.c`) ->
+;;      WebGPU WGSL (Red-Black GS + Full-Weighting Restrict + Trilinear
+;;      Prolong + PCG + MAC Projection) and C99 FP64 MMS verification.
+;; ============================================================================
+
+;; Harmonic-mean face mobility 1/rho_{i+1/2} for variable-density Poisson/Helmholtz
+;; operator -div((1/rho) grad p) + sigma * p = -(1/dt) div(v*)
+(define (face-mobility inv_rho_a inv_rho_b)
+  (/ (* 2.0 (* inv_rho_a inv_rho_b)) (+ inv_rho_a inv_rho_b)))
+
+;; Diagonal coefficient of 7-point scalar Helmholtz stencil on cell-centered grid
+(define (helmholtz-diag inv_h2 mob_sum sigma)
+  (+ (* inv_h2 mob_sum) sigma))
+
+;; Face velocity correction step: dv = (dt / rho_face) * (dp / h)
+(define (pressure-flux-step inv_rho_face dp dt inv_h)
+  (* (* dt inv_rho_face) (* dp inv_h)))
+
+;; Method of Manufactured Solutions exact scalar pressure p(x,y,z)
+;; p(x,y,z) = sin(2*pi*x) * sin(2*pi*y) * sin(2*pi*z)
+(define (mms-analytic-pressure x y z)
+  (* (sin (* 6.283185307179586 x))
+     (* (sin (* 6.283185307179586 y))
+        (sin (* 6.283185307179586 z)))))
+
+;; Exact analytical Laplacian RHS -div(grad p) = 12 * pi^2 * p(x,y,z)
+(define (mms-analytic-rhs x y z)
+  (* 118.4352528130723
+     (* (sin (* 6.283185307179586 x))
+        (* (sin (* 6.283185307179586 y))
+           (sin (* 6.283185307179586 z))))))
+
+;; Native self-check when executed directly via `eshkol-run`
+(let* ((mob (face-mobility 1.0 0.001))
+       (diag (helmholtz-diag 1024.0 6.0 0.0))
+       (p_mms (mms-analytic-pressure 0.25 0.25 0.25))
+       (f_mms (mms-analytic-rhs 0.25 0.25 0.25)))
+  (display "ESHKOL_PRESSURE_MG_CHECK mob=") (display mob)
+  (display " diag=") (display diag)
+  (display " p_mms=") (display p_mms)
+  (display " f_mms=") (display f_mms)
+  (newline))

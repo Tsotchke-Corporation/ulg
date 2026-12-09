@@ -1,0 +1,31 @@
+{
+  "consequences": "Eliminates global atomic spin-loops, non-deterministic scatter races, 65,537-writer 16-bit ledger wraps, serial @workgroup_size(1) GPU dispatches, explicit Fourier stability clamps on high-diffusivity metals, velocity-space 3N pressure oversolving, catastrophic f32 orbital cancellation, and unverified ML surrogates. All GPU physics operators run on canonical ADR-0003 SSE1/SST1 + SoA particle buffers with zero mid-step CPU readbacks and mandatory fail-closed capacity/envelope/conservation receipts.",
+  "context": "ULG's legacy GPU continuum, pressure, contact, Maxwell/MHD, ledger, and DFT solvers exhibited severe numerical and systems hazards: AoS memory striding on GPU, global atomicCompareExchangeWeak spin-locks in P2G and contact, 16-bit chunk atomic scatter wrapping u32 at 65,537 writers, destructive read-and-clear ledger drains, 3N velocity-space Jacobi-PCG pressure projection, explicit Fo <= 0.20 thermal clamping, non-structural div(B) drift and bounded mu_r, single-precision coordinate collapse across 40 orders of magnitude, and missing relativistic Dirac-KS / IBZ symmetry folding.",
+  "created_at": "2026-12-09T09:10:00Z",
+  "decision": "Mandate Unified SoA particle/field layouts and zero-shortcut first-principles numerical methods across all ULG 2.0 solvers: (1) Workgroup-SRAM cell-reduced MLS-MPM P2G + SST1 O(1) node collect + full-state 48-53 bit sf64 (hi+lo) precision tier + 1-pass coalesced implicit thermal PCG + conservative gradient-driven adaptive split/merge representative sampling, (2) Scalar N-DOF pressure-space Geometric Multigrid PCG with O(h^2) MMS proof, (3) Graph-colored CSR IPC-PPF contact with symmetric Delassus restitution and fail-closed ERR_CAPACITY, (4) DEC Maxwell/MHD with structural d^2=0 (|div B| < 1e-12), unbounded mu_r, and 3D FFT Biot-Savart with zero @workgroup_size(1), (5) Two-level 64-wide workgroup tree-reduced 9-limb exact ledger with non-destructive peek-before-clear, (6) 4-component Dirac-KS and real SCF plane-wave DFT linked to TensorCore FP64 and libirrep Oh IBZ k-point reduction, and (7) Mandatory conservation-gated fallback on every SbNN neural surrogate.",
+  "id": "ADR-0005",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "ulg2-unified-soa",
+      "ulg2-zero-shortcut-numerics",
+      "ulg2-4tier-vv"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "soa-layout",
+    "sf64",
+    "multigrid",
+    "ipc-ppf",
+    "dec-maxwell",
+    "exact-ledger",
+    "dirac-ks",
+    "conservation"
+  ],
+  "title": "Unified SoA GPU Layouts and Zero-Shortcut First-Principles Numerical Architecture",
+  "updated_at": "2026-12-09T09:10:00Z"
+}

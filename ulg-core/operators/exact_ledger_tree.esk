@@ -1,0 +1,35 @@
+;; ============================================================================
+;; ULG 2.0 Step 5 — 9-Limb Exact Ledger Workgroup Tree-Reduction Laws
+;; File: ulg-core/operators/exact_ledger_tree.esk
+;;
+;; Single source of truth for ULG's 288-bit (9 x u32 limbs, 2^-149 quantum)
+;; exact signed conservation ledger matching `sphExactMassInventory.js`.
+;; Replaces legacy 16-bit atomic chunk scatter (which wraps at 65,537 writers)
+;; with a 2-level 64-wide workgroup tree-reduction + carry-propagated 288-bit
+;; accumulation and epoch-fenced non-destructive peek-before-clear drain.
+;; ============================================================================
+
+;; Fixed-format specification laws parsed by `eshkol_multiphysics_emitter.c`
+(define (ledger-limb-count unit_one)
+  (* 9.0 unit_one))
+
+(define (ledger-quantum-exponent unit_one)
+  (* -149.0 unit_one))
+
+(define (ledger-workgroup-width unit_one)
+  (* 64.0 unit_one))
+
+;; Diagnostic conservation drift between peeked and reference exact totals
+(define (ledger-conservation-drift total_after total_before)
+  (abs (- total_after total_before)))
+
+;; Native self-check when executed directly via `eshkol-run`
+(let* ((limbs (ledger-limb-count 1.0))
+       (qexp (ledger-quantum-exponent 1.0))
+       (wg (ledger-workgroup-width 1.0))
+       (drift (ledger-conservation-drift 1.0 1.0)))
+  (display "ESHKOL_EXACT_LEDGER_CHECK limbs=") (display limbs)
+  (display " qexp=") (display qexp)
+  (display " wg=") (display wg)
+  (display " drift=") (display drift)
+  (newline))

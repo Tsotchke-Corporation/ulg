@@ -12475,6 +12475,13 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
             : null;
         const tier0Execution = await runTier0FusedResidentSequence({
           ...residentStepOptions,
+          ...((commonOptions.eshkolSse1Engine === true || commonOptions.backend === 'eshkol-sse1')
+            ? {
+              eshkolSse1Engine: true,
+              backend: 'eshkol-sse1',
+              eshkolSse1Options: commonOptions.eshkolSse1Options ?? residentStepOptions.eshkolSse1Options ?? null
+            }
+            : {}),
           sphParticleState: tier0SphParticleState,
           mlsMpmParticleState: tier0MlsMpmParticleState,
           sphParticleUpload: lane.sphParticleUpload,

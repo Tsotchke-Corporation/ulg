@@ -1,0 +1,30 @@
+{
+  "consequences": "Physics laws, constitutive models, symbolic AD derivatives, and GPU kernels are authored once in Eshkol (.esk) and compiled deterministically via the zero-LLVM C99/WASM emitter to WebGPU WGSL (f32 + 53-bit IEEE-754 sf64), Apple Metal MSL 3.0, NVIDIA CUDA (f32 + native f64), Vulkan 1.3 GLSL/SPIR-V (f32 + native fp64), and C99 (-ffp-contract=off). Browser and desktop share one canonical 3-tier interop ABI (Native C11 libulg_core + Emscripten WASM + WebGPU/PeerCompute GPUHub) with live bridges to TensorCore, MoonLab, libirrep, QGTL, SbNN, and MoThRA.",
+  "context": "ULG historically implemented constitutive physics, linear algebra, and shader generation directly in JavaScript strings, splitting Studio and Unified runtimes and preventing native HPC/desktop reuse, symbolic AD, hardware co-design, and integration with Eshkol v1.4.0, MoonLab v1.4.0, TensorCore 0.2.x, libirrep, QGTL, and SbNN.",
+  "created_at": "2026-12-09T09:10:00Z",
+  "decision": "Adopt Eshkol v1.4.0 (forward-compatible with v1.4.1/v2.0-starlight ABI) as the single canonical physics and law-kernel authoring language for ULG 2.0 across a 3-tier Browser <-> Desktop/HPC interoperability architecture: (1) Canonical Eshkol Law-Kernel Compiler (zero-LLVM C99/WASM + eshkol-gpu-emit / eshkol-run --emit-*), (2) Unified Native World-Model SDK (libulg_core C11 ABI with CoW fork/restore, symbolic AD adjoints, FIPS 180-4 TensorCore SHA-256 receipts, Python DLPack/Gymnasium, MCP JSON-RPC ulgd), and (3) Browser WebAssembly/WebGPU + PeerCompute GPUHub/SpatialTileLeaseBroker + MoThRA portable policy admission.",
+  "id": "ADR-0004",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "ulg2-eshkol-canonical-core",
+      "ulg2-three-tier-interop"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "eshkol",
+    "compiler-interop",
+    "world-model-sdk",
+    "webgpu",
+    "metal",
+    "cuda",
+    "vulkan",
+    "peercompute"
+  ],
+  "title": "Eshkol v1.4.0 Canonical Physics Core and 3-Tier Browser-Desktop Interoperability Architecture",
+  "updated_at": "2026-12-09T09:10:00Z"
+}

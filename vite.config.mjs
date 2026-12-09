@@ -13,7 +13,7 @@ const repoRoot = fileURLToPath(new URL('.', import.meta.url));
 // Resolve to a real path so vite's fs.allow prefix check matches the
 // canonical /@fs module URLs.
 const siblingRoot = (relativePath) => {
-  for (const base of ['../', '../../../../']) {
+  for (const base of ['../', '../../../', '../../../../']) {
     const candidate = fileURLToPath(new URL(base + relativePath, import.meta.url));
     if (existsSync(candidate)) {
       return realpathSync(candidate);
@@ -588,7 +588,8 @@ function compactLargeDevJsonPlugin() {
 export default defineConfig({
   resolve: {
     alias: {
-      '@exotui': exotuiRoot
+      '@exotui': exotuiRoot,
+      '../../../peercompute/peercompute/src/peercompute/core.js': resolve(peercomputeRoot, 'src/peercompute/core.js')
     },
     dedupe: ['three']
   },
@@ -600,6 +601,7 @@ export default defineConfig({
     copyPlanBackgroundsPlugin()
   ],
   build: {
+    target: 'es2022',
     modulePreload: false,
     rollupOptions: {
       input: {

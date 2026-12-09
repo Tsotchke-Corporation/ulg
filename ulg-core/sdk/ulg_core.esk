@@ -1,0 +1,176 @@
+;; ============================================================================
+;; ULG 2.0 — Native Eshkol FFI Module for `libulg_core` + Selene/Noesis RLVR
+;; File: ulg-core/sdk/ulg_core.esk
+;;
+;; Binds directly to `libulg_core.dylib` (ABI v2.0 = 0x00020000) via Eshkol's
+;; native `(extern ...)` FFI and implements the Selene/Noesis RLVR conservation,
+;; MoonLab quantum closure, CoW fork/restore, and TensorCore SHA-256 checkpoint
+;; receipt verification predicates.
+;; ============================================================================
+
+;; ---- Native C11 FFI Declarations (`libulg_core`) ----
+
+(extern i32 __ulg-abi-version :real ulg_world_abi_version)
+(extern ptr __ulg-world-create-default i32 i32 i32 :real ulg_eshkol_world_create_default)
+(extern void __ulg-world-destroy ptr :real ulg_eshkol_world_destroy)
+(extern i32 __ulg-world-step ptr double i32 :real ulg_eshkol_world_step)
+(extern ptr __ulg-world-fork ptr :real ulg_eshkol_world_fork)
+(extern i32 __ulg-world-is-cow-shared ptr :real ulg_eshkol_world_is_cow_shared)
+(extern i32 __ulg-world-restore ptr ptr :real ulg_eshkol_world_restore)
+(extern i64 __ulg-world-step-count ptr :real ulg_eshkol_world_step_count)
+(extern i32 __ulg-world-rlvr-pass ptr :real ulg_eshkol_world_rlvr_pass)
+(extern double __ulg-world-total-mass ptr :real ulg_eshkol_world_total_mass)
+(extern double __ulg-world-total-energy ptr :real ulg_eshkol_world_total_energy)
+(extern double __ulg-world-conservation-drift ptr :real ulg_eshkol_world_conservation_drift)
+(extern double __ulg-world-moonlab-z ptr :real ulg_eshkol_world_moonlab_z)
+(extern i32 __ulg-world-moonlab-chern ptr :real ulg_eshkol_world_moonlab_chern)
+(extern double __ulg-world-query-temp ptr double double double :real ulg_eshkol_world_query_temp)
+(extern double __ulg-world-query-density ptr double double double :real ulg_eshkol_world_query_density)
+(extern i32 __ulg-world-sha256-matches ptr ptr :real ulg_eshkol_world_sha256_matches)
+(extern i32 __ulg-world-checkpoint-roundtrip-ok ptr ptr :real ulg_eshkol_world_checkpoint_roundtrip_ok)
+(extern i32 __ulg-c-getpid :real getpid)
+(extern i32 __ulg-c-remove ptr :real remove)
+
+;; ---- Idiomatic Eshkol World-Model Surface ----
+
+(define ULG-WORLD-ABI-VERSION 131072) ;; 0x00020000
+
+(define (ulg-world-valid? world)
+  (not (null? world)))
+
+(define (ulg-make-temp-ckpt-path)
+  (let ((tmp (getenv "TMPDIR")))
+    (string-append
+      (if (and (string? tmp) (> (string-length tmp) 0)) tmp "/tmp")
+      "/ulg_eshkol_ckpt_"
+      (number->string (__ulg-c-getpid))
+      ".bin")))
+
+(define (ulg-abi-version)
+  (__ulg-abi-version))
+
+(define (ulg-world-create n-particles moonlab? sbnn?)
+  (__ulg-world-create-default n-particles (if moonlab? 1 0) (if sbnn? 1 0)))
+
+(define (ulg-world-destroy world)
+  (__ulg-world-destroy world))
+
+(define (ulg-world-step world dt substeps)
+  (__ulg-world-step world dt substeps))
+
+(define (ulg-world-fork world)
+  (__ulg-world-fork world))
+
+(define (ulg-world-cow-shared? world)
+  (= (__ulg-world-is-cow-shared world) 1))
+
+(define (ulg-world-restore dst snap)
+  (__ulg-world-restore dst snap))
+
+(define (ulg-world-step-count world)
+  (__ulg-world-step-count world))
+
+(define (ulg-world-total-mass world)
+  (__ulg-world-total-mass world))
+
+(define (ulg-world-total-energy world)
+  (__ulg-world-total-energy world))
+
+(define (ulg-world-conservation-drift world)
+  (__ulg-world-conservation-drift world))
+
+(define (ulg-world-moonlab-z world)
+  (__ulg-world-moonlab-z world))
+
+(define (ulg-world-moonlab-chern world)
+  (__ulg-world-moonlab-chern world))
+
+(define (ulg-world-query-temp world x y z)
+  (__ulg-world-query-temp world x y z))
+
+(define (ulg-world-query-density world x y z)
+  (__ulg-world-query-density world x y z))
+
+(define (ulg-world-sha256-equal? w1 w2)
+  (= (__ulg-world-sha256-matches w1 w2) 1))
+
+(define (ulg-world-checkpoint-verified? world path)
+  (= (__ulg-world-checkpoint-roundtrip-ok world path) 1))
+
+;; ---- Selene / Noesis RLVR Verifier Receipt Check ----
+;; Fail-closed conjunction over:
+;;   1. Exact ABI v2.0 match (0x00020000)
+;;   2. Core `rlvr_pass == 1` (envelope + finite state + SHA-256)
+;;   3. Relative conservation drift strictly within `max-drift`
+;;   4. Strictly positive conserved mass and energy
+;;   5. Valid MoonLab correlated quasiparticle weight Z in (0, 1]
+
+(define (ulg-selene-noesis-rlvr-pass? world max-drift)
+  (if (not (ulg-world-valid? world))
+      #f
+      (let* ((abi-ok (= (ulg-abi-version) ULG-WORLD-ABI-VERSION))
+             (core-ok (= (__ulg-world-rlvr-pass world) 1))
+             (drift (ulg-world-conservation-drift world))
+             (mass (ulg-world-total-mass world))
+             (energy (ulg-world-total-energy world))
+             (z (ulg-world-moonlab-z world))
+             (drift-ok (<= drift max-drift))
+             (mass-ok (> mass 0.0))
+             (energy-ok (> energy 0.0))
+             (moonlab-ok (and (> z 0.0) (<= z 1.0))))
+        (and abi-ok core-ok drift-ok mass-ok energy-ok moonlab-ok))))
+
+;; ---- Executable Live FFI Self-Verification ----
+
+(define (ulg-core-self-verify)
+  (let ((w (ulg-world-create 8 #t #t)))
+    (if (not (ulg-world-valid? w))
+        (begin
+          (display "ESHKOL_ULG_CORE_VERIFY status=FAIL reason=world_create_null")
+          (newline)
+          1)
+        (let* ((rc1 (ulg-world-step w 0.000002 4))
+               (f (ulg-world-fork w)))
+          (if (not (ulg-world-valid? f))
+              (begin
+                (ulg-world-destroy w)
+                (display "ESHKOL_ULG_CORE_VERIFY status=FAIL reason=world_fork_null")
+                (newline)
+                1)
+              (let* ((shared-before (ulg-world-cow-shared? f))
+                     (sha-same-fork (ulg-world-sha256-equal? w f))
+                     (rc2 (ulg-world-step f 0.000002 4))
+                     (shared-after (ulg-world-cow-shared? f))
+                     (sha-diff-after (not (ulg-world-sha256-equal? w f)))
+                     (rc3 (ulg-world-restore f w))
+                     (sha-same-restore (ulg-world-sha256-equal? w f))
+                     (ckpt-path (ulg-make-temp-ckpt-path))
+                     (ckpt-ok (ulg-world-checkpoint-verified? w ckpt-path))
+                     (rm-rc (__ulg-c-remove ckpt-path))
+                     (rlvr-ok (ulg-selene-noesis-rlvr-pass? w 0.001))
+                     (temp-c (ulg-world-query-temp w 0.5 0.5 0.5))
+                     (rho-c (ulg-world-query-density w 0.5 0.5 0.5))
+                     (z-val (ulg-world-moonlab-z w))
+                     (chern-val (ulg-world-moonlab-chern w))
+                     (drift-val (ulg-world-conservation-drift w))
+                     (all-ok (and (= rc1 0) (= rc2 0) (= rc3 0)
+                                  shared-before (not shared-after)
+                                  sha-same-fork sha-diff-after sha-same-restore
+                                  ckpt-ok (= rm-rc 0) rlvr-ok
+                                  (> temp-c 300.0) (> rho-c 0.0))))
+                (display "ESHKOL_ULG_CORE_VERIFY status=")
+                (display (if all-ok "PASS" "FAIL"))
+                (display " abi=") (display (ulg-abi-version))
+                (display " steps=") (display (ulg-world-step-count w))
+                (display " moonlab_Z=") (display z-val)
+                (display " chern=") (display chern-val)
+                (display " T_mid=") (display temp-c)
+                (display " rho_mid=") (display rho-c)
+                (display " drift=") (display drift-val)
+                (display " rlvr_pass=") (display rlvr-ok)
+                (newline)
+                (ulg-world-destroy f)
+                (ulg-world-destroy w)
+                (if all-ok 0 1)))))))
+
+(ulg-core-self-verify)

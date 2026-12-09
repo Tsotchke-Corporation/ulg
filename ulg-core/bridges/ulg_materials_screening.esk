@@ -1,0 +1,140 @@
+;;; ulg_materials_screening.esk
+;;; Hardware Co-Design Materials Screening Scorecard in Eshkol
+;;;
+;;; Evaluates candidate quantum/cryogenic/spintronic hardware materials
+;;; (Cu, Si, Nb, NbTiN, Bi2Se3) across:
+;;;   1. Thermal diffusivity alpha = k / (rho * c_p)
+;;;   2. Debye / superconducting Tc viability margin
+;;;   3. Berry curvature / Chern / Z2 topological protection
+;;;   4. QEC threshold headroom against [[72, 12, 6]] BB code threshold (p_th = 0.007)
+;;;
+;;; Emits a structured JSON scorecard to stdout.
+
+(define (clamp01 x)
+  (if (< x 0.0)
+      0.0
+      (if (> x 1.0) 1.0 x)))
+
+(define (thermal-diffusivity k-th rho cp)
+  (/ k-th (* rho cp)))
+
+(define (thermal-score alpha-m2s)
+  ;; Log-scaled diffusivity normalized across [1e-7, 1e-3] m^2/s
+  (let ((scaled (/ (- (log alpha-m2s) (log 1.0e-7))
+                   (- (log 1.0e-3) (log 1.0e-7)))))
+    (clamp01 scaled)))
+
+(define (debye-tc-score t-debye t-c)
+  ;; Combines lattice Debye stiffness (normalized to 650 K) and Tc margin (normalized to 16 K)
+  (let ((debye-part (clamp01 (/ t-debye 650.0)))
+        (tc-part    (clamp01 (/ t-c 16.0))))
+    (clamp01 (+ (* 0.35 debye-part) (* 0.65 tc-part)))))
+
+(define (topology-score abs-chern z2-inv berry-metric)
+  ;; Scores quantized topological invariants + Fubini-Study quantum metric activity
+  (let ((inv-bonus (if (> (+ abs-chern z2-inv) 0.0) 0.70 0.0))
+        (geom-part (* 0.30 (clamp01 (/ berry-metric 2.0)))))
+    (clamp01 (+ inv-bonus geom-part))))
+
+(define (qec-headroom-score p-phys p-thresh)
+  ;; Relative threshold headroom: 1 - p_phys / p_thresh
+  (clamp01 (- 1.0 (/ p-phys p-thresh))))
+
+(define (composite-score s-th s-dt s-topo s-qec)
+  (+ (* 0.25 s-th)
+     (* 0.25 s-dt)
+     (* 0.20 s-topo)
+     (* 0.30 s-qec)))
+
+(define (display-json-escaped s)
+  (let ((n (string-length s)))
+    (let loop ((i 0))
+      (if (< i n)
+          (let ((c (string-ref s i)))
+            (cond
+              ((char=? c #\") (display "\\\""))
+              ((char=? c #\\) (display "\\\\"))
+              ((char=? c #\newline) (display "\\n"))
+              ((char=? c #\return) (display "\\r"))
+              ((char=? c #\tab) (display "\\t"))
+              (else (display c)))
+            (loop (+ i 1)))
+          0))))
+
+(define (emit-material-json name role k-th rho cp t-debye t-c abs-chern z2-inv berry-metric p-phys p-thresh trailing-comma)
+  (let* ((alpha  (thermal-diffusivity k-th rho cp))
+         (s-th   (thermal-score alpha))
+         (s-dt   (debye-tc-score t-debye t-c))
+         (s-topo (topology-score abs-chern z2-inv berry-metric))
+         (s-qec  (qec-headroom-score p-phys p-thresh))
+         (total  (composite-score s-th s-dt s-topo s-qec)))
+    (display "    {\"material\": \"")
+    (display-json-escaped name)
+    (display "\", \"role\": \"")
+    (display-json-escaped role)
+    (display "\", \"thermal_diffusivity_m2_s\": ")
+    (display alpha)
+    (display ", \"debye_temp_k\": ")
+    (display t-debye)
+    (display ", \"tc_sc_k\": ")
+    (display t-c)
+    (display ", \"abs_chern\": ")
+    (display abs-chern)
+    (display ", \"z2_invariant\": ")
+    (display z2-inv)
+    (display ", \"p_phys_est\": ")
+    (display p-phys)
+    (display ", \"scores\": {\"thermal\": ")
+    (display s-th)
+    (display ", \"debye_tc\": ")
+    (display s-dt)
+    (display ", \"topology\": ")
+    (display s-topo)
+    (display ", \"qec_headroom\": ")
+    (display s-qec)
+    (display "}, \"composite_score\": ")
+    (display total)
+    (if trailing-comma
+        (display "},\n")
+        (display "}\n"))
+    total))
+
+(define (run-screening)
+  (let ((p-thresh 0.007))
+    (display "{\n")
+    (display "  \"schema\": \"ulg.materials_screening_scorecard.v1\",\n")
+    (display "  \"qec_code\": \"IBM_BB_72_12_6\",\n")
+    (display "  \"qec_threshold_p\": ")
+    (display p-thresh)
+    (display ",\n")
+    (display "  \"candidates\": [\n")
+    (let* ((s-cu     (emit-material-json "Cu"     "THERMAL_BUS_INTERCONNECT"     401.0 8960.0 385.0 343.0  0.00 0.0 0.0 0.12 0.0065 p-thresh #t))
+           (s-si     (emit-material-json "Si"     "SUBSTRATE_PHOTONIC_CANDIDATE" 148.0 2329.0 700.0 645.0  0.00 0.0 0.0 0.18 0.0028 p-thresh #t))
+           (s-nb     (emit-material-json "Nb"     "SUPERCONDUCTING_RESONATOR"     53.7 8570.0 265.0 275.0  9.25 0.0 0.0 0.45 0.0014 p-thresh #t))
+           (s-nbtin  (emit-material-json "NbTiN"  "SUPERCONDUCTING_QEC_CANDIDATE" 28.0 7650.0 310.0 380.0 15.20 0.0 0.0 0.62 0.0008 p-thresh #t))
+           (s-bi2se3 (emit-material-json "Bi2Se3" "TOPOLOGICAL_PLATFORM"           2.4 7510.0 205.0 182.0  0.00 0.0 1.0 1.85 0.0022 p-thresh #f))
+           (best-name
+             (if (and (>= s-nbtin s-cu) (>= s-nbtin s-si) (>= s-nbtin s-nb) (>= s-nbtin s-bi2se3))
+                 "NbTiN"
+                 (if (and (>= s-bi2se3 s-cu) (>= s-bi2se3 s-si) (>= s-bi2se3 s-nb))
+                     "Bi2Se3"
+                     (if (and (>= s-nb s-cu) (>= s-nb s-si))
+                         "Nb"
+                         (if (>= s-si s-cu) "Si" "Cu")))))
+           (best-score
+             (if (and (>= s-nbtin s-cu) (>= s-nbtin s-si) (>= s-nbtin s-nb) (>= s-nbtin s-bi2se3))
+                 s-nbtin
+                 (if (and (>= s-bi2se3 s-cu) (>= s-bi2se3 s-si) (>= s-bi2se3 s-nb))
+                     s-bi2se3
+                     (if (and (>= s-nb s-cu) (>= s-nb s-si))
+                         s-nb
+                         (if (>= s-si s-cu) s-si s-cu))))))
+      (display "  ],\n")
+      (display "  \"top_candidate\": \"")
+      (display-json-escaped best-name)
+      (display "\",\n")
+      (display "  \"top_composite_score\": ")
+      (display best-score)
+      (display "\n}\n"))))
+
+(run-screening)

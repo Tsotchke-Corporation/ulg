@@ -1,0 +1,72 @@
+;; ULG 2.0 Step 4 — Full-State sf64 MPM, Unclamped Implicit Thermal PCG,
+;; and Gradient-Driven Adaptive Representative Sampling Eshkol Laws
+;; File: ulg-core/operators/mpm_full_sf64_laws.esk
+;;
+;; Single source of truth executed natively by `eshkol-run` and compiled by
+;; `eshkol_mpm_advanced_emitter.c` into WebGPU WGSL compute modules:
+;;   1. Full-state double-single (hi + lo) MPM with Stefan enthalpy & 40-OOM coords
+;;   2. Unclamped 3D matrix-free Jacobi-PCG implicit thermal diffusion (no Fo <= 0.20 clamp)
+;;   3. Conservative gradient-driven adaptive Split/Merge representative LOD
+
+(define (neohookean-iso-pressure J k_vol)
+  (* k_vol (- J 1.0) J))
+
+(define (tait-eos-pressure j_val stiffnessPa gamma)
+  (* stiffnessPa (- (expt (/ 1.0 j_val) gamma) 1.0)))
+
+(define (stefan-melt-fraction h_spec h_sol dh_fus)
+  (min 1.0 (max 0.0 (/ (- h_spec h_sol) dh_fus))))
+
+(define (stefan-enthalpy-to-temp h_spec cp_mat T_melt dh_fus)
+  (let* ((h_sol (* cp_mat T_melt))
+         (h_liq (+ h_sol dh_fus))
+         (h_sens (+ (min h_spec h_sol) (max 0.0 (- h_spec h_liq)))))
+    (/ h_sens cp_mat)))
+
+;; Harmonic face thermal conductance G_face = (2 * k_a * k_b / (k_a + k_b)) * dx [W/K]
+;; Unclamped: drives implicit (M_th + dt * L_th) T^{n+1} = M_th T^n + dt * Q_src
+(define (implicit-thermal-face-cond k_a k_b dx)
+  (/ (* 2.0 (* k_a k_b) dx) (max 1.0e-12 (+ k_a k_b))))
+
+;; Unclamped physical cell Fourier number (explicit Fo <= 0.20 clamp removed)
+(define (implicit-fourier-number k_th rho0 cp_mat dt dx)
+  (/ (* k_th dt) (* (* rho0 cp_mat) (* dx dx))))
+
+;; Physical representative radius scaling r_rep = r_phys * cbrt(rep_w)
+(define (adaptive-rep-radius r_phys rep_w)
+  (* r_phys (expt (max 1.0 rep_w) (/ 1.0 3.0))))
+
+;; Exact energy-conserving merge specific enthalpy including relative kinetic
+;; dissipation: h = (m_a*h_a + m_b*h_b + 0.5*(m_a*m_b/(m_a+m_b))*|v_a - v_b|^2) / (m_a + m_b)
+(define (adaptive-merge-enthalpy m_a m_b h_a h_b dv2)
+  (let* ((m_sum (+ m_a m_b))
+         (m_red (/ (* m_a m_b) m_sum)))
+    (/ (+ (+ (* m_a h_a) (* m_b h_b)) (* 0.5 (* m_red dv2))) m_sum)))
+
+(define (bspline-w0 f) (* 0.5 (- 1.5 f) (- 1.5 f)))
+(define (bspline-w1 f) (- 0.75 (* (- f 1.0) (- f 1.0))))
+(define (bspline-w2 f) (* 0.5 (- f 0.5) (- f 0.5)))
+
+;; Native Eshkol self-check when executed directly via `eshkol-run -r`
+(let* ((p_fe (neohookean-iso-pressure 0.96 1.7e11))
+       (p_h2o (tait-eos-pressure 0.98 2.2e9 7.0))
+       (h_sol_ice (* 2100.0 273.15))
+       (mf_mid (stefan-melt-fraction (+ h_sol_ice 167000.0) h_sol_ice 334000.0))
+       (t_mushy (stefan-enthalpy-to-temp (+ h_sol_ice 167000.0) 2100.0 273.15 334000.0))
+       (g_diamond (implicit-thermal-face-cond 2000.0 2000.0 0.002))
+       (fo_cu (implicit-fourier-number 401.0 8960.0 385.0 2.0 0.002))
+       (fo_diamond (implicit-fourier-number 2000.0 3515.0 509.0 2.0 0.002))
+       (r_rep8 (adaptive-rep-radius 0.001 8.0))
+       (h_merge (adaptive-merge-enthalpy 2.0 2.0 525000.0 525000.0 16.0))
+       (wsum (+ (bspline-w0 0.72) (bspline-w1 0.72) (bspline-w2 0.72))))
+  (display "ESHKOL_STEP4_CHECK p_fe=") (display p_fe)
+  (display " p_h2o=") (display p_h2o)
+  (display " mf_mid=") (display mf_mid)
+  (display " t_mushy=") (display t_mushy)
+  (display " g_diamond=") (display g_diamond)
+  (display " fo_cu=") (display fo_cu)
+  (display " fo_diamond=") (display fo_diamond)
+  (display " r_rep8=") (display r_rep8)
+  (display " h_merge=") (display h_merge)
+  (display " wsum=") (display wsum)
+  (newline))

@@ -1,0 +1,56 @@
+{
+  "checkpoint_id": "ulg2-4tier-vv-530b56ba",
+  "measurements": {
+    "adaptive_lod_rel_energy_err": 7.936977871404737e-11,
+    "claims_count": 6,
+    "dec_maxwell_max_divB": 2.384185791015625e-07,
+    "dirac_h_1s_err_ha": 3.793e-13,
+    "ipc_2body_dP": 3.116871050643435e-07,
+    "orbital_sf64_rel_err": 1.7762184113291613e-05,
+    "pressure_mg_order_16_32": 2.0084024545237056,
+    "pressure_mg_order_32_64": 2.001235607534131,
+    "quench_600sub_rel_energy_err": 1.5479243056127074e-09,
+    "step4_gpu_errors": 0,
+    "step5_gpu_errors": 0,
+    "studio_sse1_max_disp_m": 0.002489501301842069,
+    "studio_sse1_particles": 1216,
+    "studio_sse1_rel_mass_err": 2.868912387441792e-08,
+    "studio_sse1_sparse_bricks": 64,
+    "studio_sse1_submit_wall_ms": 0.19999992847442627,
+    "thermal_pcg_cu_rel_res": 9.604147924839856e-08
+  },
+  "observed_tiers": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "provenance": {
+    "argv": [
+      "bash",
+      "ulg-core/verify/run_4tier_vv.sh"
+    ],
+    "binary_sha256": "0daef4e659061d50dddbc596f2335f2bdf4681ebafa256b4e2af19f3f6d27c8f",
+    "code_sha": "530b56ba5d59d5515295f8c13038a5cd99ef8c34",
+    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+step5_multiphysics+si_cu_dft",
+    "dataset_sha256": "eafeb64c855c4d4e40e8b1aba28050283dff100ec9152159a13a088100e7573e",
+    "harness_sha": "c087ee8354575fd7751c5aa701161c1e4616f2144ef58fdde68d42ad6ac5f9b5",
+    "instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0",
+    "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0",
+    "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
+    "model_id": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
+    "node": "Atlas",
+    "platform": "Darwin arm64",
+    "timestamp_utc": "2026-12-09T10:05:44Z"
+  },
+  "requested_tiers": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "schema": "ulg2.icc.checkpoint_receipt.v1",
+  "state_sha256": "166f6c208c0f0c8c89391dbe042d02938b9d0ef886b8cedbb4288ffacd4b0d4e",
+  "status": "PASS",
+  "vv_bundle_sha256": "42cb5c7ff46e754bf84dce0a33732eef3cad22fcba2058e73badb87619adf391"
+}

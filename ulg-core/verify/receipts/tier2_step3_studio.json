@@ -1,0 +1,16 @@
+{
+  "pass": true,
+  "particleCount": 1216,
+  "bursts": 2,
+  "totalSubsteps": 16,
+  "relMassErr": 2.868912387441792e-08,
+  "maxDispM": 0.002489501301842069,
+  "tailPreserved": 1216,
+  "persistedThermoCount": 1216,
+  "cleanupRegistrationsAccepted": 1,
+  "rejectedCleanups": 0,
+  "step65Rejected": true,
+  "sparseBrickTotalBricks": 64,
+  "submitWallMs": 0.19999992847442627,
+  "gpuErrorCount": 0
+}

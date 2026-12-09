@@ -2,8 +2,30 @@
 // Re-exports strictly from PeerCompute's official dependency-free `core.js`
 // entrypoint — zero AI-inference (onnxruntime-web / transformers / wllama /
 // sf3d / diffusion) modules are imported on this boundary.
+//
+// Supports both main-checkout sibling resolution (`../../../peercompute/...`)
+// and nested git worktrees (`.worktrees/<name>/` and `.claude/worktrees/<name>/`)
+// seamlessly under Node ESM and Vite.
 
-export {
+async function loadPeerComputeCore() {
+  try {
+    return await import('../../../peercompute/peercompute/src/peercompute/core.js');
+  } catch (primaryError) {
+    for (const prefix of ['../../../../../', '../../../../../../']) {
+      const candidate = `${prefix}peercompute/peercompute/src/peercompute/core.js`;
+      try {
+        return await import(/* @vite-ignore */ candidate);
+      } catch {
+        // Probe next worktree depth.
+      }
+    }
+    throw primaryError;
+  }
+}
+
+const peercomputeCore = await loadPeerComputeCore();
+
+export const {
   NodeKernel,
   REMOTE_COMPUTE_REQUEST_SCHEMA,
   REMOTE_COMPUTE_RESULT_SCHEMA,
@@ -60,6 +82,6 @@ export {
   sizeWorkload,
   RuntimeBudgetGovernor,
   createRuntimeBudgetGovernor
-} from '../../../peercompute/peercompute/src/peercompute/core.js';
+} = peercomputeCore;
 
 export const PEERCOMPUTE_CORE_ENTRYPOINT_SCHEMA = 'peercompute.ulg.peercompute-core.v1';

@@ -1,4 +1,13 @@
 build/
 bridges/build/
+sdk/libulg_core.dylib
+sdk/test_ulg_world_c
+verify/receipts/*.log
+verify/receipts/emitted_shaders/
+__pycache__/
+*.pyc
 *.air
+*.metallib
 *.o
+*.dylib
+

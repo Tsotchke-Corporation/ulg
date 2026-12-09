@@ -1,0 +1,1188 @@
+"""
+ULG 2.0 Native Python World-Model SDK (`libulg_core`).
+
+Provides:
+  - Direct ctypes binding to `libulg_core.dylib` (ABI v2.0 = 0x00020000)
+  - Zero-copy DLPack v0.8/v1.0 tensor wrapper (`UlgDLPackTensor`) backed by
+    CoW-pinned `DLManagedTensor` C memory with native deleter
+  - `UlgWorld` lifecycle, deterministic stepping, O(1) CoW fork/restore,
+    quadratic B-spline field queries, reverse-mode adjoint sensitivity,
+    SHA-256 verified checkpoints, and TensorCore JSON receipts
+  - Gymnasium-compatible `UlgWorldEnv` and vectorized `UlgBatchedWorldEnv`
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import math
+import os
+import random
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+ULG_WORLD_ABI_VERSION = 0x00020000
+
+# Fail-closed status codes matching ulg_world_abi.h
+ULG_OK = 0
+ULG_ERR_INVALID_ARG = -1
+ULG_ERR_ABI_MISMATCH = -2
+ULG_ERR_OOM = -3
+ULG_ERR_CAPACITY = -4
+ULG_ERR_ENVELOPE_EXIT = -5
+ULG_ERR_CONSERVATION_DRIFT = -6
+ULG_ERR_IO = -7
+
+
+class UlgError(RuntimeError):
+    """Base exception for fail-closed libulg_core status codes."""
+
+    def __init__(self, status_code: int, message: str = "") -> None:
+        self.status_code = int(status_code)
+        super().__init__(message or f"libulg_core error (status={self.status_code})")
+
+
+class UlgInvalidArgError(UlgError):
+    pass
+
+
+class UlgAbiMismatchError(UlgError):
+    pass
+
+
+class UlgOomError(UlgError):
+    pass
+
+
+class UlgCapacityError(UlgError):
+    pass
+
+
+class UlgEnvelopeExitError(UlgError):
+    pass
+
+
+class UlgConservationDriftError(UlgError):
+    pass
+
+
+class UlgIOError(UlgError):
+    pass
+
+
+_STATUS_ERROR_MAP: dict[int, type[UlgError]] = {
+    ULG_ERR_INVALID_ARG: UlgInvalidArgError,
+    ULG_ERR_ABI_MISMATCH: UlgAbiMismatchError,
+    ULG_ERR_OOM: UlgOomError,
+    ULG_ERR_CAPACITY: UlgCapacityError,
+    ULG_ERR_ENVELOPE_EXIT: UlgEnvelopeExitError,
+    ULG_ERR_CONSERVATION_DRIFT: UlgConservationDriftError,
+    ULG_ERR_IO: UlgIOError,
+}
+
+
+# ---- C Struct Mirrors ----
+
+
+class UlgUnifiedMatRow(ctypes.Structure):
+    _fields_ = [
+        ("mech", ctypes.c_float * 4),
+        ("thermo", ctypes.c_float * 4),
+        ("phase", ctypes.c_float * 4),
+        ("em", ctypes.c_float * 4),
+        ("nuc", ctypes.c_float * 4),
+        ("nuc2", ctypes.c_float * 4),
+        ("pbr0", ctypes.c_float * 4),
+        ("pbr1", ctypes.c_float * 4),
+    ]
+
+
+class UlgWorldConfig(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint32),
+        ("struct_size", ctypes.c_uint32),
+        ("max_particles", ctypes.c_uint32),
+        ("grid_nx", ctypes.c_uint32),
+        ("grid_ny", ctypes.c_uint32),
+        ("grid_nz", ctypes.c_uint32),
+        ("domain_size", ctypes.c_double),
+        ("gravity", ctypes.c_double * 3),
+        ("temp_ref_k", ctypes.c_double),
+        ("temp_min_k", ctypes.c_double),
+        ("temp_max_k", ctypes.c_double),
+        ("j_min", ctypes.c_double),
+        ("j_max", ctypes.c_double),
+        ("conservation_tol", ctypes.c_double),
+        ("enable_moonlab_materials", ctypes.c_uint32),
+        ("enable_sbnn_surrogate", ctypes.c_uint32),
+        ("strict_conservation_fail", ctypes.c_uint32),
+        ("fno_bins", ctypes.c_uint32),
+        ("fno_modes", ctypes.c_uint32),
+        ("reserved0", ctypes.c_uint32),
+        ("surrogate_weight_scale", ctypes.c_double),
+        ("moonlab_hubbard_u_ev", ctypes.c_double),
+        ("moonlab_hopping_t_ev", ctypes.c_double),
+        ("moonlab_beta_inv_ev", ctypes.c_double),
+        ("moonlab_qwz_mass_m", ctypes.c_double),
+        ("moonlab_pairing_delta_ev", ctypes.c_double),
+        ("moonlab_bz_nk", ctypes.c_uint32),
+        ("moonlab_z2_nk", ctypes.c_uint32),
+    ]
+
+
+class UlgParticleSoAView(ctypes.Structure):
+    _fields_ = [
+        ("count", ctypes.c_uint32),
+        ("capacity", ctypes.c_uint32),
+        ("pos_x", ctypes.POINTER(ctypes.c_double)),
+        ("pos_y", ctypes.POINTER(ctypes.c_double)),
+        ("pos_z", ctypes.POINTER(ctypes.c_double)),
+        ("vel_x", ctypes.POINTER(ctypes.c_double)),
+        ("vel_y", ctypes.POINTER(ctypes.c_double)),
+        ("vel_z", ctypes.POINTER(ctypes.c_double)),
+        ("mass", ctypes.POINTER(ctypes.c_double)),
+        ("enthalpy", ctypes.POINTER(ctypes.c_double)),
+        ("temperature", ctypes.POINTER(ctypes.c_double)),
+        ("J", ctypes.POINTER(ctypes.c_double)),
+        ("material_id", ctypes.POINTER(ctypes.c_uint32)),
+    ]
+
+
+class UlgFieldSample(ctypes.Structure):
+    _fields_ = [
+        ("density", ctypes.c_double),
+        ("vel_x", ctypes.c_double),
+        ("vel_y", ctypes.c_double),
+        ("vel_z", ctypes.c_double),
+        ("pressure", ctypes.c_double),
+        ("temperature", ctypes.c_double),
+        ("enthalpy", ctypes.c_double),
+        ("melt_fraction", ctypes.c_double),
+        ("weight_sum", ctypes.c_double),
+    ]
+
+
+class UlgAdjointGrad(ctypes.Structure):
+    _fields_ = [
+        ("dL_dk_vol", ctypes.c_double),
+        ("dL_dmu_shear", ctypes.c_double),
+        ("dL_dk_thermal", ctypes.c_double),
+        ("dL_dpos_0", ctypes.c_double * 3),
+        ("dL_dJ_0", ctypes.c_double),
+        ("dP_dJ_0", ctypes.c_double),
+        ("dL_dpos_all", ctypes.POINTER(ctypes.c_double)),
+        ("dL_dvel_all", ctypes.POINTER(ctypes.c_double)),
+        ("dL_dJ_all", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
+class UlgWorldStats(ctypes.Structure):
+    _fields_ = [
+        ("step", ctypes.c_uint64),
+        ("sim_time_s", ctypes.c_double),
+        ("particle_count", ctypes.c_uint32),
+        ("rlvr_pass", ctypes.c_uint32),
+        ("total_mass_kg", ctypes.c_double),
+        ("total_energy_j", ctypes.c_double),
+        ("momentum_xyz", ctypes.c_double * 3),
+        ("conservation_drift_rel", ctypes.c_double),
+        ("surrogate_calls", ctypes.c_uint64),
+        ("surrogate_fallbacks", ctypes.c_uint64),
+        ("moonlab_active", ctypes.c_uint32),
+        ("moonlab_qwz_chern", ctypes.c_int32),
+        ("moonlab_dmft_z", ctypes.c_double),
+        ("moonlab_superfluid_weight_ev", ctypes.c_double),
+        ("state_sha256", ctypes.c_char * 65),
+    ]
+
+
+# ---- Standard DLPack v0.8/v1.0 C Structs ----
+
+
+class DLDevice(ctypes.Structure):
+    _fields_ = [
+        ("device_type", ctypes.c_int32),  # 1 = kDLCPU
+        ("device_id", ctypes.c_int32),    # 0
+    ]
+
+
+class DLDataType(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint8),   # 0=int, 1=uint, 2=float
+        ("bits", ctypes.c_uint8),   # 64 or 32
+        ("lanes", ctypes.c_uint16), # 1
+    ]
+
+
+class DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class DLManagedTensor(ctypes.Structure):
+    pass
+
+
+_DL_DELETER_CFUNC = ctypes.CFUNCTYPE(None, ctypes.POINTER(DLManagedTensor))
+DLManagedTensor._fields_ = [
+    ("dl_tensor", DLTensor),
+    ("manager_ctx", ctypes.c_void_p),
+    ("deleter", _DL_DELETER_CFUNC),
+]
+
+
+# ---- Library Loader & PyCapsule Plumbing ----
+
+_LIB_SINGLETON: ctypes.CDLL | None = None
+_CAPSULE_NAME_DLTENSOR = b"dltensor"
+_UINT32_MAX = (1 << 32) - 1
+
+
+def _to_uint32(val: Any, name: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise UlgInvalidArgError(
+            ULG_ERR_INVALID_ARG,
+            f"{name} must be an integer in [0, {_UINT32_MAX}], got {val!r}",
+        )
+    if val < 0 or val > _UINT32_MAX:
+        raise UlgInvalidArgError(
+            ULG_ERR_INVALID_ARG,
+            f"{name} out of uint32 range [0, {_UINT32_MAX}]: {val}",
+        )
+    return val
+
+
+def _reject_nonfinite(constant: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {constant}")
+
+# Private PyDLL handle (isolated from third-party mutations to ctypes.pythonapi, e.g. PyTorch)
+_PYAPI = ctypes.PyDLL(ctypes.pythonapi._name)
+_PYCAPSULE_DESTRUCTOR_CFUNC = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+_PYAPI.PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, _PYCAPSULE_DESTRUCTOR_CFUNC]
+_PYAPI.PyCapsule_New.restype = ctypes.py_object
+
+_PYAPI.PyCapsule_IsValid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+_PYAPI.PyCapsule_IsValid.restype = ctypes.c_int
+
+_PYAPI.PyCapsule_GetPointer.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+_PYAPI.PyCapsule_GetPointer.restype = ctypes.c_void_p
+
+
+def _default_lib_path() -> Path:
+    env_override = os.environ.get("ULG_CORE_LIB")
+    if env_override:
+        return Path(env_override)
+    return Path(__file__).resolve().parent.parent / "libulg_core.dylib"
+
+
+def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
+    global _LIB_SINGLETON
+    if _LIB_SINGLETON is not None and lib_path is None:
+        return _LIB_SINGLETON
+
+    resolved = Path(lib_path) if lib_path is not None else _default_lib_path()
+    if not resolved.exists():
+        raise FileNotFoundError(f"libulg_core shared library not found: {resolved}")
+
+    lib = ctypes.CDLL(str(resolved))
+
+    lib.ulg_world_abi_version.argtypes = []
+    lib.ulg_world_abi_version.restype = ctypes.c_uint32
+
+    lib.ulg_status_string.argtypes = [ctypes.c_int32]
+    lib.ulg_status_string.restype = ctypes.c_char_p
+
+    lib.ulg_world_config_init.argtypes = [ctypes.POINTER(UlgWorldConfig)]
+    lib.ulg_world_config_init.restype = None
+
+    lib.ulg_world_create.argtypes = [
+        ctypes.POINTER(UlgWorldConfig),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.ulg_world_create.restype = ctypes.c_int32
+
+    lib.ulg_world_destroy.argtypes = [ctypes.c_void_p]
+    lib.ulg_world_destroy.restype = None
+
+    lib.ulg_world_set_particles.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(UlgParticleSoAView),
+    ]
+    lib.ulg_world_set_particles.restype = ctypes.c_int32
+
+    lib.ulg_world_get_particles.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(UlgParticleSoAView),
+    ]
+    lib.ulg_world_get_particles.restype = ctypes.c_int32
+
+    lib.ulg_world_step.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_uint32]
+    lib.ulg_world_step.restype = ctypes.c_int32
+
+    lib.ulg_world_fork.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.ulg_world_fork.restype = ctypes.c_int32
+
+    lib.ulg_world_is_cow_shared.argtypes = [ctypes.c_void_p]
+    lib.ulg_world_is_cow_shared.restype = ctypes.c_int
+
+    lib.ulg_world_restore.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.ulg_world_restore.restype = ctypes.c_int32
+
+    lib.ulg_world_query_field.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(UlgFieldSample),
+    ]
+    lib.ulg_world_query_field.restype = ctypes.c_int32
+
+    lib.ulg_world_adjoint_step.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_double,
+        ctypes.POINTER(UlgAdjointGrad),
+    ]
+    lib.ulg_world_adjoint_step.restype = ctypes.c_int32
+
+    lib.ulg_world_checkpoint_save.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.ulg_world_checkpoint_save.restype = ctypes.c_int32
+
+    lib.ulg_world_checkpoint_load.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.ulg_world_checkpoint_load.restype = ctypes.c_int32
+
+    lib.ulg_world_receipt_json.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    lib.ulg_world_receipt_json.restype = ctypes.c_int32
+
+    lib.ulg_world_get_stats.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(UlgWorldStats),
+    ]
+    lib.ulg_world_get_stats.restype = ctypes.c_int32
+
+    lib.ulg_world_get_material_row.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(UlgUnifiedMatRow),
+    ]
+    lib.ulg_world_get_material_row.restype = ctypes.c_int32
+
+    lib.ulg_world_set_material_params.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.ulg_world_set_material_params.restype = ctypes.c_int32
+
+    lib.ulg_world_set_surrogate_scale.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.ulg_world_set_surrogate_scale.restype = ctypes.c_int32
+
+    lib.ulg_world_apply_control.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.ulg_world_apply_control.restype = ctypes.c_int32
+
+    lib.ulg_world_dlpack_export.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.POINTER(DLManagedTensor)),
+    ]
+    lib.ulg_world_dlpack_export.restype = ctypes.c_int32
+
+    lib.ulg_world_dlpack_free.argtypes = [ctypes.POINTER(DLManagedTensor)]
+    lib.ulg_world_dlpack_free.restype = None
+
+    abi = lib.ulg_world_abi_version()
+    if abi != ULG_WORLD_ABI_VERSION:
+        raise UlgAbiMismatchError(
+            ULG_ERR_ABI_MISMATCH,
+            f"ABI version mismatch: expected 0x{ULG_WORLD_ABI_VERSION:08x}, got 0x{abi:08x}",
+        )
+
+    if lib_path is None:
+        _LIB_SINGLETON = lib
+    return lib
+
+
+def _check_status(lib: ctypes.CDLL, rc: int, op: str) -> None:
+    if rc == ULG_OK:
+        return
+    label_bytes = lib.ulg_status_string(rc)
+    label = label_bytes.decode("utf-8", errors="replace") if label_bytes else str(rc)
+    exc_cls = _STATUS_ERROR_MAP.get(rc, UlgError)
+    raise exc_cls(rc, f"{op} failed with {label} ({rc})")
+
+
+# Module-level capsule destructor (never GC'd while interpreter is alive)
+@_PYCAPSULE_DESTRUCTOR_CFUNC
+def _dlpack_capsule_destructor(capsule_ptr: int) -> None:
+    if not capsule_ptr:
+        return
+    # Only free if consumer did NOT rename the capsule from "dltensor" to "used_dltensor".
+    # Invoke the C DLManagedTensor.deleter directly so custom lib_path never leaks.
+    if _PYAPI.PyCapsule_IsValid(capsule_ptr, _CAPSULE_NAME_DLTENSOR):
+        ptr = _PYAPI.PyCapsule_GetPointer(capsule_ptr, _CAPSULE_NAME_DLTENSOR)
+        if ptr:
+            mt_ptr = ctypes.cast(ptr, ctypes.POINTER(DLManagedTensor))
+            deleter = mt_ptr.contents.deleter
+            if deleter:
+                deleter(mt_ptr)
+
+
+# ---- Zero-Copy DLPack Tensor Wrapper ----
+
+
+class UlgDLPackTensor:
+    """
+    Zero-copy DLPack v0.8/v1.0 tensor view directly over `libulg_core` C memory.
+
+    Implements `__dlpack__` (returning a real `PyCapsule("dltensor", ...)`) and
+    `__dlpack_device__` returning `(1, 0)` (kDLCPU, device 0). Each exported
+    capsule pins the underlying CoW state buffer via C refcounting so even if
+    the parent `UlgWorld` steps or closes, the tensor stays immutable and safe.
+    """
+
+    VALID_FIELDS = (
+        "pos_x",
+        "pos_y",
+        "pos_z",
+        "vel_x",
+        "vel_y",
+        "vel_z",
+        "mass",
+        "enthalpy",
+        "temperature",
+        "J",
+        "material_id",
+    )
+
+    def __init__(self, world: UlgWorld, field_name: str) -> None:
+        if field_name not in self.VALID_FIELDS:
+            raise UlgInvalidArgError(
+                ULG_ERR_INVALID_ARG, f"Unknown particle field for DLPack: {field_name!r}"
+            )
+        self._world = world
+        self._field_name = field_name
+
+    @property
+    def field_name(self) -> str:
+        return self._field_name
+
+    @property
+    def shape(self) -> tuple[int]:
+        view = self._world._get_raw_view()
+        return (int(view.count),)
+
+    @property
+    def dtype_str(self) -> str:
+        return "uint32" if self._field_name == "material_id" else "float64"
+
+    @property
+    def data_ptr(self) -> int:
+        view = self._world._get_raw_view()
+        ptr = getattr(view, self._field_name)
+        return int(ctypes.cast(ptr, ctypes.c_void_p).value or 0)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (1, 0)  # (kDLCPU, device_id=0)
+
+    def __dlpack__(
+        self,
+        *,
+        stream: Any = None,
+        max_version: tuple[int, int] | None = None,
+        dl_device: tuple[int, int] | None = None,
+        copy: bool | None = None,
+    ) -> Any:
+        del stream, max_version
+        if dl_device is not None and tuple(dl_device) != (1, 0):
+            raise BufferError(f"Only CPU DLPack device (1, 0) is supported, got {dl_device}")
+        if copy is True:
+            raise BufferError("UlgDLPackTensor is zero-copy; copy=True is unsupported")
+
+        self._world._ensure_open()
+        lib = self._world._lib
+        mt_ptr = ctypes.POINTER(DLManagedTensor)()
+        rc = lib.ulg_world_dlpack_export(
+            self._world._handle,
+            self._field_name.encode("utf-8"),
+            ctypes.byref(mt_ptr),
+        )
+        _check_status(lib, rc, f"ulg_world_dlpack_export({self._field_name})")
+        raw_addr = ctypes.cast(mt_ptr, ctypes.c_void_p).value
+        return _PYAPI.PyCapsule_New(raw_addr, _CAPSULE_NAME_DLTENSOR, _dlpack_capsule_destructor)
+
+    def inspect_raw_dlpack(self) -> dict[str, Any]:
+        """Inspect raw C DLManagedTensor struct fields directly via ctypes and release."""
+        self._world._ensure_open()
+        lib = self._world._lib
+        mt_ptr = ctypes.POINTER(DLManagedTensor)()
+        rc = lib.ulg_world_dlpack_export(
+            self._world._handle,
+            self._field_name.encode("utf-8"),
+            ctypes.byref(mt_ptr),
+        )
+        _check_status(lib, rc, f"ulg_world_dlpack_export({self._field_name})")
+        try:
+            mt = mt_ptr.contents
+            dt = mt.dl_tensor
+            ndim = int(dt.ndim)
+            shape = [int(dt.shape[i]) for i in range(ndim)]
+            strides = [int(dt.strides[i]) for i in range(ndim)]
+            return {
+                "data_ptr": int(dt.data or 0),
+                "device_type": int(dt.device.device_type),
+                "device_id": int(dt.device.device_id),
+                "ndim": ndim,
+                "dtype_code": int(dt.dtype.code),
+                "dtype_bits": int(dt.dtype.bits),
+                "dtype_lanes": int(dt.dtype.lanes),
+                "shape": shape,
+                "strides": strides,
+                "byte_offset": int(dt.byte_offset),
+                "has_deleter": bool(mt.deleter),
+                "has_manager_ctx": bool(mt.manager_ctx),
+            }
+        finally:
+            lib.ulg_world_dlpack_free(mt_ptr)
+
+
+# ---- Core UlgWorld Python Class ----
+
+
+class UlgWorld:
+    """High-level Python binding for an opaque `ulg_world_t*` handle."""
+
+    def __init__(
+        self,
+        config: UlgWorldConfig | None = None,
+        *,
+        max_particles: int = 256,
+        grid_n: int = 16,
+        domain_size: float = 1.0,
+        gravity: Sequence[float] = (0.0, 0.0, 0.0),
+        temp_ref_k: float = 300.0,
+        conservation_tol: float = 1e-3,
+        enable_moonlab_materials: bool = True,
+        enable_sbnn_surrogate: bool = False,
+        strict_conservation_fail: bool = False,
+        fno_bins: int = 16,
+        fno_modes: int = 9,
+        surrogate_weight_scale: float = 1.0,
+        lib_path: str | Path | None = None,
+        _handle: ctypes.c_void_p | None = None,
+        _lib: ctypes.CDLL | None = None,
+    ) -> None:
+        self._lib = _lib if _lib is not None else load_libulg_core(lib_path)
+        self._handle: ctypes.c_void_p | None = None
+
+        if _handle is not None:
+            self._handle = _handle
+            return
+
+        if config is None:
+            cfg = UlgWorldConfig()
+            self._lib.ulg_world_config_init(ctypes.byref(cfg))
+            cfg.max_particles = _to_uint32(max_particles, "max_particles")
+            grid_n_u32 = _to_uint32(grid_n, "grid_n")
+            cfg.grid_nx = grid_n_u32
+            cfg.grid_ny = grid_n_u32
+            cfg.grid_nz = grid_n_u32
+            cfg.domain_size = float(domain_size)
+            cfg.gravity[0] = float(gravity[0])
+            cfg.gravity[1] = float(gravity[1])
+            cfg.gravity[2] = float(gravity[2])
+            cfg.temp_ref_k = float(temp_ref_k)
+            cfg.conservation_tol = float(conservation_tol)
+            cfg.enable_moonlab_materials = 1 if enable_moonlab_materials else 0
+            cfg.enable_sbnn_surrogate = 1 if enable_sbnn_surrogate else 0
+            cfg.strict_conservation_fail = 1 if strict_conservation_fail else 0
+            cfg.fno_bins = _to_uint32(fno_bins, "fno_bins")
+            cfg.fno_modes = _to_uint32(fno_modes, "fno_modes")
+            cfg.surrogate_weight_scale = float(surrogate_weight_scale)
+        else:
+            cfg = config
+
+        out_ptr = ctypes.c_void_p()
+        rc = self._lib.ulg_world_create(ctypes.byref(cfg), ctypes.byref(out_ptr))
+        _check_status(self._lib, rc, "ulg_world_create")
+        self._handle = out_ptr
+
+    def _ensure_open(self) -> None:
+        if not self._handle:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "UlgWorld handle is closed")
+
+    def close(self) -> None:
+        if self._handle:
+            self._lib.ulg_world_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> UlgWorld:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _get_raw_view(self) -> UlgParticleSoAView:
+        self._ensure_open()
+        view = UlgParticleSoAView()
+        rc = self._lib.ulg_world_get_particles(self._handle, ctypes.byref(view))
+        _check_status(self._lib, rc, "ulg_world_get_particles")
+        return view
+
+    def set_particles(
+        self,
+        *,
+        pos_x: Sequence[float],
+        pos_y: Sequence[float],
+        pos_z: Sequence[float],
+        vel_x: Sequence[float],
+        vel_y: Sequence[float],
+        vel_z: Sequence[float],
+        mass: Sequence[float],
+        enthalpy: Sequence[float],
+        temperature: Sequence[float],
+        J: Sequence[float],
+        material_id: Sequence[int] | None = None,
+    ) -> None:
+        self._ensure_open()
+        n = _to_uint32(len(pos_x), "particle count")
+        mat_ids = list(material_id) if material_id is not None else [0] * n
+        fields = (pos_y, pos_z, vel_x, vel_y, vel_z, mass, enthalpy, temperature, J, mat_ids)
+        if any(len(arr) != n for arr in fields):
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "All particle arrays must share length")
+
+        arr_d = ctypes.c_double * n
+        arr_u = ctypes.c_uint32 * n
+
+        c_px = arr_d(*[float(v) for v in pos_x])
+        c_py = arr_d(*[float(v) for v in pos_y])
+        c_pz = arr_d(*[float(v) for v in pos_z])
+        c_vx = arr_d(*[float(v) for v in vel_x])
+        c_vy = arr_d(*[float(v) for v in vel_y])
+        c_vz = arr_d(*[float(v) for v in vel_z])
+        c_m = arr_d(*[float(v) for v in mass])
+        c_h = arr_d(*[float(v) for v in enthalpy])
+        c_T = arr_d(*[float(v) for v in temperature])
+        c_J = arr_d(*[float(v) for v in J])
+        c_mid = arr_u(*[_to_uint32(v, "material_id") for v in mat_ids])
+
+        view = UlgParticleSoAView(
+            count=n,
+            capacity=n,
+            pos_x=c_px,
+            pos_y=c_py,
+            pos_z=c_pz,
+            vel_x=c_vx,
+            vel_y=c_vy,
+            vel_z=c_vz,
+            mass=c_m,
+            enthalpy=c_h,
+            temperature=c_T,
+            J=c_J,
+            material_id=c_mid,
+        )
+        rc = self._lib.ulg_world_set_particles(self._handle, ctypes.byref(view))
+        _check_status(self._lib, rc, "ulg_world_set_particles")
+
+    def get_particles(self) -> dict[str, list[float] | list[int]]:
+        view = self._get_raw_view()
+        n = int(view.count)
+        return {
+            "pos_x": [float(view.pos_x[i]) for i in range(n)],
+            "pos_y": [float(view.pos_y[i]) for i in range(n)],
+            "pos_z": [float(view.pos_z[i]) for i in range(n)],
+            "vel_x": [float(view.vel_x[i]) for i in range(n)],
+            "vel_y": [float(view.vel_y[i]) for i in range(n)],
+            "vel_z": [float(view.vel_z[i]) for i in range(n)],
+            "mass": [float(view.mass[i]) for i in range(n)],
+            "enthalpy": [float(view.enthalpy[i]) for i in range(n)],
+            "temperature": [float(view.temperature[i]) for i in range(n)],
+            "J": [float(view.J[i]) for i in range(n)],
+            "material_id": [int(view.material_id[i]) for i in range(n)],
+        }
+
+    def dlpack(self, field_name: str) -> UlgDLPackTensor:
+        self._ensure_open()
+        return UlgDLPackTensor(self, field_name)
+
+    def step(self, dt: float, substeps: int = 1) -> None:
+        self._ensure_open()
+        substeps_u32 = _to_uint32(substeps, "substeps")
+        rc = self._lib.ulg_world_step(self._handle, float(dt), substeps_u32)
+        _check_status(self._lib, rc, "ulg_world_step")
+
+    def fork(self) -> UlgWorld:
+        self._ensure_open()
+        out_ptr = ctypes.c_void_p()
+        rc = self._lib.ulg_world_fork(self._handle, ctypes.byref(out_ptr))
+        _check_status(self._lib, rc, "ulg_world_fork")
+        return UlgWorld(_handle=out_ptr, _lib=self._lib)
+
+    def is_cow_shared(self) -> bool:
+        self._ensure_open()
+        return bool(self._lib.ulg_world_is_cow_shared(self._handle))
+
+    def restore(self, snapshot: UlgWorld) -> None:
+        self._ensure_open()
+        snapshot._ensure_open()
+        rc = self._lib.ulg_world_restore(self._handle, snapshot._handle)
+        _check_status(self._lib, rc, "ulg_world_restore")
+
+    def query_field(self, xyz: Sequence[float]) -> dict[str, float]:
+        self._ensure_open()
+        if len(xyz) != 3:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "xyz must be a 3-sequence")
+        sample = UlgFieldSample()
+        rc = self._lib.ulg_world_query_field(
+            self._handle,
+            float(xyz[0]),
+            float(xyz[1]),
+            float(xyz[2]),
+            ctypes.byref(sample),
+        )
+        _check_status(self._lib, rc, "ulg_world_query_field")
+        return {
+            "density": float(sample.density),
+            "vel_x": float(sample.vel_x),
+            "vel_y": float(sample.vel_y),
+            "vel_z": float(sample.vel_z),
+            "pressure": float(sample.pressure),
+            "temperature": float(sample.temperature),
+            "enthalpy": float(sample.enthalpy),
+            "melt_fraction": float(sample.melt_fraction),
+            "weight_sum": float(sample.weight_sum),
+        }
+
+    def adjoint_step(
+        self,
+        dL_dpos: Sequence[float],
+        dL_dvel: Sequence[float],
+        dt: float,
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        view = self._get_raw_view()
+        n = int(view.count)
+        if len(dL_dpos) != 3 * n or len(dL_dvel) != 3 * n:
+            raise UlgInvalidArgError(
+                ULG_ERR_INVALID_ARG,
+                f"Expected dL_dpos and dL_dvel of length {3 * n}, got {len(dL_dpos)} and {len(dL_dvel)}",
+            )
+        c_pos = (ctypes.c_double * (3 * n))(*[float(v) for v in dL_dpos])
+        c_vel = (ctypes.c_double * (3 * n))(*[float(v) for v in dL_dvel])
+        grad = UlgAdjointGrad()
+        rc = self._lib.ulg_world_adjoint_step(
+            self._handle, c_pos, c_vel, float(dt), ctypes.byref(grad)
+        )
+        _check_status(self._lib, rc, "ulg_world_adjoint_step")
+        return {
+            "dL_dk_vol": float(grad.dL_dk_vol),
+            "dL_dmu_shear": float(grad.dL_dmu_shear),
+            "dL_dk_thermal": float(grad.dL_dk_thermal),
+            "dL_dpos_0": [float(grad.dL_dpos_0[i]) for i in range(3)],
+            "dL_dJ_0": float(grad.dL_dJ_0),
+            "dP_dJ_0": float(grad.dP_dJ_0),
+        }
+
+    def checkpoint_save(self, path: str | Path) -> None:
+        self._ensure_open()
+        rc = self._lib.ulg_world_checkpoint_save(self._handle, str(path).encode("utf-8"))
+        _check_status(self._lib, rc, "ulg_world_checkpoint_save")
+
+    @classmethod
+    def checkpoint_load(cls, path: str | Path, *, lib_path: str | Path | None = None) -> UlgWorld:
+        lib = load_libulg_core(lib_path)
+        out_ptr = ctypes.c_void_p()
+        rc = lib.ulg_world_checkpoint_load(str(path).encode("utf-8"), ctypes.byref(out_ptr))
+        _check_status(lib, rc, "ulg_world_checkpoint_load")
+        return cls(_handle=out_ptr, _lib=lib)
+
+    def receipt_json(self) -> str:
+        self._ensure_open()
+        cap = 4096
+        buf = ctypes.create_string_buffer(cap)
+        rc = self._lib.ulg_world_receipt_json(self._handle, buf, cap)
+        _check_status(self._lib, rc, "ulg_world_receipt_json")
+        return buf.value.decode("utf-8")
+
+    def receipt(self) -> dict[str, Any]:
+        return json.loads(self.receipt_json(), parse_constant=_reject_nonfinite)
+
+    def rlvr_verify(self) -> dict[str, Any]:
+        rec = self.receipt()
+        sha = rec.get("state_sha256", "")
+        sha_ok = isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
+        mass_ok = math.isfinite(rec.get("total_mass_kg", float("nan"))) and rec["total_mass_kg"] >= 0.0
+        energy_ok = math.isfinite(rec.get("total_energy_j", float("nan")))
+        drift = rec.get("conservation_drift_rel", float("inf"))
+        passed = bool(rec.get("rlvr_pass", False)) and sha_ok and mass_ok and energy_ok and math.isfinite(drift)
+        return {
+            "rlvr_pass": passed,
+            "sha256_valid": sha_ok,
+            "state_sha256": sha,
+            "step": rec.get("step", 0),
+            "conservation_drift_rel": drift,
+            "surrogate_calls": rec.get("surrogate_calls", 0),
+            "surrogate_fallbacks": rec.get("surrogate_fallbacks", 0),
+            "moonlab_active": rec.get("moonlab_active", False),
+            "receipt": rec,
+        }
+
+    def get_material_row(self, mat_id: int = 0) -> dict[str, list[float]]:
+        self._ensure_open()
+        mat_id_u32 = _to_uint32(mat_id, "mat_id")
+        row = UlgUnifiedMatRow()
+        rc = self._lib.ulg_world_get_material_row(self._handle, mat_id_u32, ctypes.byref(row))
+        _check_status(self._lib, rc, "ulg_world_get_material_row")
+        return {
+            "mech": [float(row.mech[i]) for i in range(4)],
+            "thermo": [float(row.thermo[i]) for i in range(4)],
+            "phase": [float(row.phase[i]) for i in range(4)],
+            "em": [float(row.em[i]) for i in range(4)],
+        }
+
+    def set_material_params(
+        self, mat_id: int, k_vol: float, mu_shear: float, k_thermal: float
+    ) -> None:
+        self._ensure_open()
+        mat_id_u32 = _to_uint32(mat_id, "mat_id")
+        rc = self._lib.ulg_world_set_material_params(
+            self._handle, mat_id_u32, float(k_vol), float(mu_shear), float(k_thermal)
+        )
+        _check_status(self._lib, rc, "ulg_world_set_material_params")
+
+    def set_surrogate_scale(self, weight_scale: float) -> None:
+        self._ensure_open()
+        rc = self._lib.ulg_world_set_surrogate_scale(self._handle, float(weight_scale))
+        _check_status(self._lib, rc, "ulg_world_set_surrogate_scale")
+
+    def apply_control(
+        self, dvx: float, dvy: float, dvz: float, d_enthalpy: float
+    ) -> None:
+        self._ensure_open()
+        rc = self._lib.ulg_world_apply_control(
+            self._handle, float(dvx), float(dvy), float(dvz), float(d_enthalpy)
+        )
+        _check_status(self._lib, rc, "ulg_world_apply_control")
+
+
+# ---- Gymnasium-Compatible World-Model Environments ----
+
+
+@dataclass(frozen=True)
+class BoxSpace:
+    """Lightweight Gymnasium-compatible Box space descriptor."""
+
+    low: tuple[float, ...]
+    high: tuple[float, ...]
+    shape: tuple[int, ...]
+    dtype: str = "float64"
+
+
+class UlgWorldEnv:
+    """
+    Gymnasium-compatible continuum world-model environment backed by `libulg_core`.
+
+    Observation (8-D):
+      [mean_x, mean_y, mean_z, mean_vx, mean_vy, mean_vz, mean_temp_k, total_energy_j]
+    Action (4-D):
+      [dvx, dvy, dvz, d_enthalpy]
+    """
+
+    def __init__(
+        self,
+        *,
+        num_particles: int = 8,
+        dt: float = 5e-7,
+        substeps: int = 2,
+        max_steps: int = 200,
+        target_temp_k: float = 350.0,
+        enable_moonlab_materials: bool = True,
+        enable_sbnn_surrogate: bool = False,
+        conservation_tol: float = 1e-3,
+        _world: UlgWorld | None = None,
+    ) -> None:
+        self.num_particles = _to_uint32(num_particles, "num_particles")
+        self.dt = float(dt)
+        self.substeps = _to_uint32(substeps, "substeps")
+        self.max_steps = int(max_steps)
+        self.target_temp_k = float(target_temp_k)
+        self._enable_moonlab = bool(enable_moonlab_materials)
+        self._enable_sbnn = bool(enable_sbnn_surrogate)
+        self._conservation_tol = float(conservation_tol)
+        self._elapsed_steps = 0
+
+        self.observation_space = BoxSpace(
+            low=(-1e6,) * 8, high=(1e6,) * 8, shape=(8,)
+        )
+        self.action_space = BoxSpace(
+            low=(-1.0, -1.0, -1.0, -5000.0),
+            high=(1.0, 1.0, 1.0, 5000.0),
+            shape=(4,),
+        )
+
+        if _world is not None:
+            self._world = _world
+        else:
+            self._world = UlgWorld(
+                max_particles=max(32, self.num_particles),
+                enable_moonlab_materials=self._enable_moonlab,
+                enable_sbnn_surrogate=self._enable_sbnn,
+                conservation_tol=self._conservation_tol,
+            )
+            self._seed_state(seed=0)
+
+    def _seed_state(self, seed: int | None = None) -> None:
+        rng = random.Random(0 if seed is None else int(seed))
+        row0 = self._world.get_material_row(0)
+        cp0 = row0["thermo"][2]
+        n = self.num_particles
+        px, py, pz = [], [], []
+        vx, vy, vz = [], [], []
+        m, h, T, J = [], [], [], []
+        for i in range(n):
+            frac = i / max(1, n - 1)
+            px.append(0.35 + 0.25 * frac + rng.uniform(-0.005, 0.005))
+            py.append(0.45 + 0.10 * ((i % 2) - 0.5) + rng.uniform(-0.005, 0.005))
+            pz.append(0.50 + rng.uniform(-0.005, 0.005))
+            vx.append(0.08 * (frac - 0.5))
+            vy.append(0.02 * ((i % 2) - 0.5))
+            vz.append(0.0)
+            m.append(0.05)
+            temp_i = 330.0 + 40.0 * frac + rng.uniform(-2.0, 2.0)
+            T.append(temp_i)
+            h.append(cp0 * temp_i)
+            J.append(0.996 + 0.004 * frac)
+        self._world.set_particles(
+            pos_x=px,
+            pos_y=py,
+            pos_z=pz,
+            vel_x=vx,
+            vel_y=vy,
+            vel_z=vz,
+            mass=m,
+            enthalpy=h,
+            temperature=T,
+            J=J,
+            material_id=[0] * n,
+        )
+
+    def _observe(self) -> tuple[list[float], dict[str, Any]]:
+        parts = self._world.get_particles()
+        n = max(1, len(parts["pos_x"]))
+        rec = self._world.receipt()
+        obs = [
+            sum(parts["pos_x"]) / n,
+            sum(parts["pos_y"]) / n,
+            sum(parts["pos_z"]) / n,
+            sum(parts["vel_x"]) / n,
+            sum(parts["vel_y"]) / n,
+            sum(parts["vel_z"]) / n,
+            sum(parts["temperature"]) / n,
+            float(rec["total_energy_j"]),
+        ]
+        info = {
+            "receipt": rec,
+            "rlvr_pass": bool(rec["rlvr_pass"]),
+            "state_sha256": rec["state_sha256"],
+            "conservation_drift_rel": float(rec["conservation_drift_rel"]),
+        }
+        return obs, info
+
+    def reset(
+        self,
+        *,
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> tuple[list[float], dict[str, Any]]:
+        del options
+        self._elapsed_steps = 0
+        self._seed_state(seed=seed)
+        return self._observe()
+
+    def step(
+        self, action: Sequence[float]
+    ) -> tuple[list[float], float, bool, bool, dict[str, Any]]:
+        if len(action) != 4:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "Action must have length 4")
+        raw_action = [float(a) for a in action]
+        if not all(math.isfinite(a) for a in raw_action):
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "Action elements must be finite")
+        dvx = max(-1.0, min(1.0, raw_action[0]))
+        dvy = max(-1.0, min(1.0, raw_action[1]))
+        dvz = max(-1.0, min(1.0, raw_action[2]))
+        dh = max(-5000.0, min(5000.0, raw_action[3]))
+
+        try:
+            if dvx != 0.0 or dvy != 0.0 or dvz != 0.0 or dh != 0.0:
+                self._world.apply_control(dvx, dvy, dvz, dh)
+            self._world.step(self.dt, self.substeps)
+        except UlgError as exc:
+            obs, info = self._observe()
+            info["error"] = str(exc)
+            info["rlvr_pass"] = False
+            return obs, -100.0, True, False, info
+
+        self._elapsed_steps += 1
+        obs, info = self._observe()
+        temp_err = abs(obs[6] - self.target_temp_k) / max(1.0, self.target_temp_k)
+        drift_pen = 10.0 * info["conservation_drift_rel"]
+        reward = -temp_err - drift_pen
+        terminated = not info["rlvr_pass"]
+        truncated = self._elapsed_steps >= self.max_steps
+        return obs, float(reward), bool(terminated), bool(truncated), info
+
+    def fork(self) -> UlgWorldEnv:
+        forked = UlgWorldEnv(
+            num_particles=self.num_particles,
+            dt=self.dt,
+            substeps=self.substeps,
+            max_steps=self.max_steps,
+            target_temp_k=self.target_temp_k,
+            enable_moonlab_materials=self._enable_moonlab,
+            enable_sbnn_surrogate=self._enable_sbnn,
+            conservation_tol=self._conservation_tol,
+            _world=self._world.fork(),
+        )
+        forked._elapsed_steps = self._elapsed_steps
+        return forked
+
+    def restore(self, snap: UlgWorldEnv) -> None:
+        self._world.restore(snap._world)
+        self._elapsed_steps = snap._elapsed_steps
+
+    def query_field(self, xyz: Sequence[float]) -> dict[str, float]:
+        return self._world.query_field(xyz)
+
+    def adjoint_sensitivity(
+        self,
+        dL_dpos: Sequence[float],
+        dL_dvel: Sequence[float],
+        dt: float | None = None,
+    ) -> dict[str, Any]:
+        return self._world.adjoint_step(dL_dpos, dL_dvel, self.dt if dt is None else float(dt))
+
+    def receipt(self) -> dict[str, Any]:
+        return self._world.receipt()
+
+    def dlpack(self, field_name: str) -> UlgDLPackTensor:
+        return self._world.dlpack(field_name)
+
+    def is_cow_shared(self) -> bool:
+        return self._world.is_cow_shared()
+
+    def close(self) -> None:
+        self._world.close()
+
+    def __enter__(self) -> UlgWorldEnv:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+class UlgBatchedWorldEnv:
+    """Vectorized / batched world-model environment for parallel CoW rollouts."""
+
+    def __init__(
+        self,
+        num_envs: int = 4,
+        *,
+        _envs: list[UlgWorldEnv] | None = None,
+        **env_kwargs: Any,
+    ) -> None:
+        if num_envs <= 0:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "num_envs must be >= 1")
+        self.num_envs = int(num_envs)
+        if _envs is not None:
+            self.envs = _envs
+        else:
+            # Build one base world (runs live MoonLab once) and O(1) CoW fork replicas
+            base = UlgWorldEnv(**env_kwargs)
+            self.envs = [base] + [base.fork() for _ in range(self.num_envs - 1)]
+
+    def reset(
+        self,
+        *,
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> tuple[list[list[float]], list[dict[str, Any]]]:
+        obs_list: list[list[float]] = []
+        info_list: list[dict[str, Any]] = []
+        for idx, env in enumerate(self.envs):
+            env_seed = None if seed is None else int(seed) + idx
+            o, info = env.reset(seed=env_seed, options=options)
+            obs_list.append(o)
+            info_list.append(info)
+        return obs_list, info_list
+
+    def step(
+        self, actions: Sequence[Sequence[float]]
+    ) -> tuple[list[list[float]], list[float], list[bool], list[bool], list[dict[str, Any]]]:
+        if len(actions) != self.num_envs:
+            raise UlgInvalidArgError(
+                ULG_ERR_INVALID_ARG,
+                f"Expected {self.num_envs} actions, got {len(actions)}",
+            )
+        obs_b, rew_b, term_b, trunc_b, info_b = [], [], [], [], []
+        for env, act in zip(self.envs, actions):
+            o, r, tm, tr, inf = env.step(act)
+            obs_b.append(o)
+            rew_b.append(r)
+            term_b.append(tm)
+            trunc_b.append(tr)
+            info_b.append(inf)
+        return obs_b, rew_b, term_b, trunc_b, info_b
+
+    def fork(self) -> UlgBatchedWorldEnv:
+        return UlgBatchedWorldEnv(
+            num_envs=self.num_envs, _envs=[env.fork() for env in self.envs]
+        )
+
+    def restore(self, snaps: UlgBatchedWorldEnv) -> None:
+        if snaps.num_envs != self.num_envs:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "Batch size mismatch on restore")
+        for dst, src in zip(self.envs, snaps.envs):
+            dst.restore(src)
+
+    def receipts(self) -> list[dict[str, Any]]:
+        return [env.receipt() for env in self.envs]
+
+    def close(self) -> None:
+        for env in self.envs:
+            env.close()
+
+    def __enter__(self) -> UlgBatchedWorldEnv:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()

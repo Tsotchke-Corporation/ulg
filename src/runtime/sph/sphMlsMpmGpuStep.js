@@ -33006,6 +33006,17 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
   ...args
 } = {}) {
   const count = Math.max(1, Math.round(finiteNumber(stepCount, 1)));
+  if (args.eshkolSse1Engine === true || args.backend === 'eshkol-sse1') {
+    const { runStudioEshkolSse1ResidentSequenceWebGpu } = await import('../../../ulg-core/operators/studioSse1Adapter.js');
+    return runStudioEshkolSse1ResidentSequenceWebGpu({
+      ...args,
+      stepCount: count,
+      compactSummaryMode,
+      compactSummaryScope,
+      activeGridDispatchPlanRefreshMode,
+      retainIntermediateSteps
+    });
+  }
   if (args.schroederSpatialChain != null) {
     return runSchroederSpatialChainResidentBatchWebGpu({...args,stepCount:count});
   }

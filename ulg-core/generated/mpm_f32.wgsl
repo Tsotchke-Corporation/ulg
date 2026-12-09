@@ -36,7 +36,7 @@ struct UnifiedMpmParticleAoS {
 };
 
 fn eshkol_iso_pressure(J: f32, k_vol: f32) -> f32 {
-  return ((k_vol * (J - 1.0)) * J);
+  return (k_vol * ((J - 1.0) * J));
 }
 
 fn bspline_w(f: f32) -> vec3<f32> {

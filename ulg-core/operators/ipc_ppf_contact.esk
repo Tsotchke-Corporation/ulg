@@ -1,0 +1,37 @@
+;; ============================================================================
+;; ULG 2.0 Step 5 — Unified IPC-PPF Contact Solver Laws
+;; File: ulg-core/operators/ipc_ppf_contact.esk
+;;
+;; Single source of truth for smooth C^2 IPC logarithmic barrier potential,
+;; symbolic 1st/2nd derivatives (derived automatically by `eshkol_sym_diff`),
+;; implicit barrier damping, and symmetric Delassus restitution impulse.
+;; Zero CAS spin loops: emitted to deterministic graph-colored Gauss-Seidel
+;; and CSR gather kernels with explicit fail-closed ERR_CAPACITY reporting.
+;; ============================================================================
+
+;; Smooth C^2 IPC log-barrier potential for active contact gap 0 < d < d_hat:
+;;   b(d, d_hat) = -(d - d_hat)^2 * ln(d / d_hat)
+;; Symbolic AD automatically derives:
+;;   b'(d)  = -2*(d - d_hat)*ln(d / d_hat) - (d - d_hat)^2 / d
+;;   b''(d) = -2*ln(d / d_hat) - 3 + 2*(d_hat / d) + (d_hat / d)^2
+(define (ipc-log-barrier d d_hat)
+  (- (* (* (- d d_hat) (- d d_hat)) (log (/ d d_hat)))))
+
+;; Implicit backward-Euler denominator for stiff IPC barrier stabilization:
+;;   denom = 1 + dt^2 * kappa * b''(d) * w_nn
+(define (ipc-implicit-step-denom dt kappa hess w_nn)
+  (+ 1.0 (* (* dt dt) (* kappa (* hess w_nn)))))
+
+;; Symmetric Delassus normal restitution impulse:
+;;   j_n = max(0, -(1 + restitution) * vn / w_nn)
+(define (delassus-restitution-impulse vn restitution w_nn)
+  (max 0.0 (/ (* (- (+ 1.0 restitution)) vn) w_nn)))
+
+;; Native self-check when executed directly via `eshkol-run`
+(let* ((b0 (ipc-log-barrier 0.005 0.02))
+       (den (ipc-implicit-step-denom 0.001 1.0e4 25.0 2.0))
+       (jn (delassus-restitution-impulse -2.5 0.8 2.0)))
+  (display "ESHKOL_IPC_PPF_CHECK b=") (display b0)
+  (display " denom=") (display den)
+  (display " jn=") (display jn)
+  (newline))

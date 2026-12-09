@@ -24,7 +24,12 @@ import {
   UNIFIED_NEUTRON_ABI_WGSL,
   GPU_BUFFER_USAGE
 } from '../runtime/unified/unifiedAbi.js';
+import {
+  UNIFIED_MPM_SOLID_RENDER_WGSL,
+  UNIFIED_MELT_ISO_RENDER_WGSL
+} from '../runtime/unified/unifiedWorldRenderer.js';
 import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
+import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
@@ -340,38 +345,29 @@ function buildTorusMesh(radSeg = 28, tubSeg = 16) {
   return { vertices: new Float32Array(v), indices: p.indices, drawCount: p.drawCount };
 }
 
-// Parameterized Toothed Spur Gear mesh (`teeth` in 6..24) with exact outward side normals!
+// Parameterized Toothed Spur Gear mesh (`teeth` in 6..24) sharing exact 1:1 profile with `workshopMeshPpfGpu.js`!
 export function buildGearMesh(teethIn = 12) {
-  const teeth = Math.max(6, Math.min(24, Math.round(Number(teethIn) || 12)));
-  const seg = teeth * 4;
-  const rRoot = 0.80, rTip = 1.00;
-  const radAt = (i) => ((i % 4 === 1 || i % 4 === 2) ? rTip : rRoot);
+  const ring = buildSymmetricGearProfile2D(teethIn, 1.0);
+  const seg = ring.length;
   const v = [];
   const idx = [];
   // Top face
   v.push(0, 1, 0, 0, 1, 0, 0, 0);
   for (let i = 0; i < seg; i += 1) {
-    const a = (i / seg) * Math.PI * 2;
-    const r = radAt(i);
-    v.push(Math.sin(a) * r, 1, Math.cos(a) * r, 0, 1, 0, 0, 0);
+    v.push(ring[i][0], 1, ring[i][1], 0, 1, 0, 0, 0);
   }
   for (let i = 0; i < seg; i += 1) idx.push(0, i + 1, ((i + 1) % seg) + 1);
   // Bottom face
   const bo = v.length / 8;
   v.push(0, -1, 0, 0, -1, 0, 0, 0);
   for (let i = 0; i < seg; i += 1) {
-    const a = (i / seg) * Math.PI * 2;
-    const r = radAt(i);
-    v.push(Math.sin(a) * r, -1, Math.cos(a) * r, 0, -1, 0, 0, 0);
+    v.push(ring[i][0], -1, ring[i][1], 0, -1, 0, 0, 0);
   }
   for (let i = 0; i < seg; i += 1) idx.push(bo, bo + ((i + 1) % seg) + 1, bo + i + 1);
-  // Tooth sides with exact outward flat normals `normalize3([-dz, 0, dx])`!
+  // Tooth sides with exact outward flat normals `normalize3([-dz, 0, dx])` -> verify outward sign via CCW!
   for (let i = 0; i < seg; i += 1) {
-    const a0 = (i / seg) * Math.PI * 2;
-    const a1 = ((i + 1) / seg) * Math.PI * 2;
-    const r0 = radAt(i), r1 = radAt((i + 1) % seg);
-    const x0 = Math.sin(a0) * r0, z0 = Math.cos(a0) * r0;
-    const x1 = Math.sin(a1) * r1, z1 = Math.cos(a1) * r1;
+    const x0 = ring[i][0], z0 = ring[i][1];
+    const x1 = ring[(i + 1) % seg][0], z1 = ring[(i + 1) % seg][1];
     const dx = x1 - x0, dz = z1 - z0;
     const [nx, ny, nz] = normalize3([-dz, 0, dx]);
     const o = v.length / 8;
@@ -390,6 +386,165 @@ function buildBladeMesh() {
   return buildBoxMesh();
 }
 
+// Solid 3D X/Y/Z axis arrow gizmo (cylinder shafts + cone arrowheads + center hub; tag.x = axisId 0..2 or 3 hub)
+function buildGizmoArrowMesh() {
+  const v = [];
+  const idx = [];
+  const pushV = (px, py, pz, nx, ny, nz, axisId, tipFlag) => {
+    const id = v.length / 8;
+    v.push(px, py, pz, nx, ny, nz, axisId, tipFlag);
+    return id;
+  };
+  const addAxisArrow = (axisId, dir, u, w) => {
+    const seg = 12;
+    const t0 = 0.028;
+    const tShaft = 0.33;
+    const rShaft = 0.015;
+    const tConeBase = 0.315;
+    const tConeTip = 0.46;
+    const rCone = 0.044;
+    const pt = (t, r, c, s) => [
+      dir[0] * t + (u[0] * c + w[0] * s) * r,
+      dir[1] * t + (u[1] * c + w[1] * s) * r,
+      dir[2] * t + (u[2] * c + w[2] * s) * r
+    ];
+    // Cylinder shaft (outward CCW around +dir)
+    const sBase = v.length / 8;
+    for (let i = 0; i <= seg; i += 1) {
+      const a = (i / seg) * Math.PI * 2;
+      const c = Math.cos(a), s = Math.sin(a);
+      const nr = [u[0] * c + w[0] * s, u[1] * c + w[1] * s, u[2] * c + w[2] * s];
+      const p0 = pt(t0, rShaft, c, s);
+      const p1 = pt(tShaft, rShaft, c, s);
+      pushV(p0[0], p0[1], p0[2], nr[0], nr[1], nr[2], axisId, 0);
+      pushV(p1[0], p1[1], p1[2], nr[0], nr[1], nr[2], axisId, 0);
+    }
+    for (let i = 0; i < seg; i += 1) {
+      const a0 = sBase + i * 2;
+      idx.push(a0, a0 + 2, a0 + 3, a0, a0 + 3, a0 + 1);
+    }
+    // Arrowhead cone sides
+    const dh = tConeTip - tConeBase;
+    const invLen = 1 / Math.hypot(dh, rCone);
+    const tipP = [dir[0] * tConeTip, dir[1] * tConeTip, dir[2] * tConeTip];
+    for (let i = 0; i < seg; i += 1) {
+      const a0 = (i / seg) * Math.PI * 2;
+      const a1 = ((i + 1) / seg) * Math.PI * 2;
+      const am = 0.5 * (a0 + a1);
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const cm = Math.cos(am), sm = Math.sin(am);
+      const p0 = pt(tConeBase, rCone, c0, s0);
+      const p1 = pt(tConeBase, rCone, c1, s1);
+      const n0 = [
+        ((u[0] * c0 + w[0] * s0) * dh + dir[0] * rCone) * invLen,
+        ((u[1] * c0 + w[1] * s0) * dh + dir[1] * rCone) * invLen,
+        ((u[2] * c0 + w[2] * s0) * dh + dir[2] * rCone) * invLen
+      ];
+      const n1 = [
+        ((u[0] * c1 + w[0] * s1) * dh + dir[0] * rCone) * invLen,
+        ((u[1] * c1 + w[1] * s1) * dh + dir[1] * rCone) * invLen,
+        ((u[2] * c1 + w[2] * s1) * dh + dir[2] * rCone) * invLen
+      ];
+      const nm = [
+        ((u[0] * cm + w[0] * sm) * dh + dir[0] * rCone) * invLen,
+        ((u[1] * cm + w[1] * sm) * dh + dir[1] * rCone) * invLen,
+        ((u[2] * cm + w[2] * sm) * dh + dir[2] * rCone) * invLen
+      ];
+      const i0 = pushV(p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], axisId, 1);
+      const i1 = pushV(p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], axisId, 1);
+      const it = pushV(tipP[0], tipP[1], tipP[2], nm[0], nm[1], nm[2], axisId, 1);
+      idx.push(i0, i1, it);
+    }
+    // Cone base cap (outward -dir)
+    const bc = pushV(dir[0] * tConeBase, dir[1] * tConeBase, dir[2] * tConeBase, -dir[0], -dir[1], -dir[2], axisId, 1);
+    const bRing = v.length / 8;
+    for (let i = 0; i < seg; i += 1) {
+      const a = (i / seg) * Math.PI * 2;
+      const p = pt(tConeBase, rCone, Math.cos(a), Math.sin(a));
+      pushV(p[0], p[1], p[2], -dir[0], -dir[1], -dir[2], axisId, 1);
+    }
+    for (let i = 0; i < seg; i += 1) {
+      idx.push(bc, bRing + ((i + 1) % seg), bRing + i);
+    }
+  };
+
+  addAxisArrow(0, [1, 0, 0], [0, 1, 0], [0, 0, 1]);
+  addAxisArrow(1, [0, 1, 0], [0, 0, 1], [1, 0, 0]);
+  addAxisArrow(2, [0, 0, 1], [1, 0, 0], [0, 1, 0]);
+
+  // Center hub cube (axisId = 3)
+  const h = 0.030;
+  const hubBox = buildBoxMesh();
+  const hBase = v.length / 8;
+  for (let i = 0; i < hubBox.vertices.length; i += 8) {
+    v.push(
+      hubBox.vertices[i] * h, hubBox.vertices[i + 1] * h, hubBox.vertices[i + 2] * h,
+      hubBox.vertices[i + 3], hubBox.vertices[i + 4], hubBox.vertices[i + 5],
+      3, 0
+    );
+  }
+  for (let i = 0; i < hubBox.drawCount; i += 1) {
+    idx.push(hBase + hubBox.indices[i]);
+  }
+  const p = padIndices(idx);
+  return { vertices: new Float32Array(v), indices: p.indices, drawCount: p.drawCount };
+}
+
+// World-space 3D interactive tool reticle (orthogonal rings + inner core sphere; tag.x = 0 ring, 1 core)
+function buildToolReticleMesh() {
+  const v = [];
+  const idx = [];
+  const addRing = (axisY) => {
+    const majSeg = 24;
+    const minSeg = 8;
+    const R = 0.23;
+    const r = 0.013;
+    const base = v.length / 8;
+    for (let i = 0; i <= majSeg; i += 1) {
+      const u = (i / majSeg) * Math.PI * 2;
+      const cu = Math.cos(u), su = Math.sin(u);
+      for (let j = 0; j <= minSeg; j += 1) {
+        const th = (j / minSeg) * Math.PI * 2;
+        const ct = Math.cos(th), st = Math.sin(th);
+        const rr = R + r * ct;
+        const x = rr * cu, y = r * st, z = rr * su;
+        const nx = ct * cu, ny = st, nz = ct * su;
+        if (axisY) {
+          v.push(x, y, z, nx, ny, nz, 0, 0);
+        } else {
+          v.push(x, z, y, nx, nz, ny, 0, 0);
+        }
+      }
+    }
+    const stride = minSeg + 1;
+    for (let i = 0; i < majSeg; i += 1) {
+      for (let j = 0; j < minSeg; j += 1) {
+        const a = base + i * stride + j;
+        const b = a + stride;
+        idx.push(a, b, b + 1, a, b + 1, a + 1);
+      }
+    }
+  };
+  addRing(true);
+  addRing(false);
+  const core = buildSphereMesh(12, 8);
+  const cBase = v.length / 8;
+  const cr = 0.052;
+  for (let i = 0; i < core.vertices.length; i += 8) {
+    v.push(
+      core.vertices[i] * cr, core.vertices[i + 1] * cr, core.vertices[i + 2] * cr,
+      core.vertices[i + 3], core.vertices[i + 4], core.vertices[i + 5],
+      1, 0
+    );
+  }
+  for (let i = 0; i < core.drawCount; i += 1) {
+    idx.push(cBase + core.indices[i]);
+  }
+  const p = padIndices(idx);
+  return { vertices: new Float32Array(v), indices: p.indices, drawCount: p.drawCount };
+}
+
 // ---- WGSL Shaders ----
 
 const WORKSHOP_RENDER_UNIFORMS_WGSL = /* wgsl */ `
@@ -402,7 +557,8 @@ struct FrameUniforms {
   domain_min: vec4<f32>,   // xyz = minM, w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
   domain_max: vec4<f32>,   // xyz = maxM, w = selected_sub_idx (-1 none)
   gizmo_pos: vec4<f32>,    // xyz = selected part world pos, w = gizmo_visible (0/1)
-  cam_target: vec4<f32>,   // xyz = camera target world pos (translation-invariant floor center), w = unused
+  cam_target: vec4<f32>,   // xyz = camera target world pos (translation-invariant floor center), w = gizmo_hover_axis (-1 none, 0/1/2)
+  tool_ind: vec4<f32>,     // xyz = interactive tool world pos, w = tool_code (0 none, 1 grab, 2 torch, 3 cryo)
 };
 `;
 
@@ -467,6 +623,17 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   let s = subs[sub_idx];
   let bi = min(u32(max(0.0, round(s.sub_meta.x))), max(1u, arrayLength(&bodies)) - 1u);
   let b = bodies[bi];
+  // Rigid bodies whose mass transferred to MLS-MPM molten continuum (intactFrac < 0.05) render strictly via UNIFIED_MELT_ISO_RENDER_WGSL!
+  if (b.thermo.y < 0.05) {
+    var hidden: VsOut;
+    hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    hidden.wpos = vec3<f32>(0.0);
+    hidden.wnorm = vec3<f32>(0.0, 1.0, 0.0);
+    hidden.mat_idx = 0u;
+    hidden.temp_k = 300.0;
+    hidden.selected = 0.0;
+    return hidden;
+  }
   let wp_sub = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
   let wq_sub = normalize(q_mul(b.quat, s.lquat));
   let sid = u32(round(s.lpos_shape.w));
@@ -532,9 +699,9 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   let l2 = normalize(vec3<f32>(-0.65, 0.55, -0.52));
   let is_light = fr.light_dir.w > 0.5;
 
-  let sky_zen = select(vec3<f32>(0.16, 0.24, 0.36), vec3<f32>(0.38, 0.48, 0.62), is_light);
-  let sky_hor = select(vec3<f32>(0.08, 0.11, 0.16), vec3<f32>(0.58, 0.57, 0.54), is_light);
-  let ground = select(vec3<f32>(0.04, 0.05, 0.06), vec3<f32>(0.22, 0.21, 0.19), is_light);
+  let sky_zen = select(vec3<f32>(0.16, 0.24, 0.36), vec3<f32>(0.34, 0.44, 0.58), is_light);
+  let sky_hor = select(vec3<f32>(0.08, 0.11, 0.16), vec3<f32>(0.46, 0.48, 0.48), is_light);
+  let ground = select(vec3<f32>(0.04, 0.05, 0.06), vec3<f32>(0.16, 0.16, 0.15), is_light);
 
   let direct1 = ulg_pbr_direct(n, v, l1, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(2.85, 2.75, 2.55));
   let direct2 = ulg_pbr_direct(n, v, l2, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(0.95, 1.05, 1.25));
@@ -544,7 +711,11 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   var col = direct1 + direct2 + env + thermal_em;
   if (in.selected > 0.5) {
     let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.0);
-    col = col + vec3<f32>(0.22, 0.65, 1.0) * (0.28 + 1.15 * rim);
+    if (is_light) {
+      col = mix(col, vec3<f32>(0.02, 0.36, 0.78), 0.28 + 0.52 * rim);
+    } else {
+      col = col + vec3<f32>(0.22, 0.65, 1.0) * (0.28 + 1.15 * rim);
+    }
   }
   let mapped = ulg_linear_to_srgb(ulg_aces_filmic(col));
   let alpha = select(1.0, clamp(1.0 - m.optics.y * 0.48, 0.45, 0.96), m.optics.y > 0.05);
@@ -766,40 +937,84 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 }
 `;
 
-// Build-mode 3D X/Y/Z axis gizmo lines (Red +X, Green +Y, Blue +Z)
+// Build-mode 3D Solid X/Y/Z Axis Arrow Gizmo + Simulate-mode 3D World-Space Tool Reticle
 const WORKSHOP_GIZMO_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
 
+struct GIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) norm: vec3<f32>,
+  @location(2) tag: vec2<f32>,
+};
+
 struct GOut {
   @builtin(position) clip: vec4<f32>,
-  @location(0) col: vec3<f32>,
+  @location(0) wnorm: vec3<f32>,
+  @location(1) @interpolate(flat) tag_x: f32,
 };
 
 @vertex
-fn vs_gizmo(@builtin(vertex_index) vid: u32) -> GOut {
-  let o = fr.gizmo_pos.xyz;
-  let L = 0.42;
-  let dirs = array<vec3<f32>, 6>(
-    vec3<f32>(0.0), vec3<f32>(L, 0.0, 0.0),
-    vec3<f32>(0.0), vec3<f32>(0.0, L, 0.0),
-    vec3<f32>(0.0), vec3<f32>(0.0, 0.0, L)
-  );
-  let cols = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.24, 0.24), vec3<f32>(1.0, 0.24, 0.24),
-    vec3<f32>(0.24, 0.96, 0.42), vec3<f32>(0.24, 0.96, 0.42),
-    vec3<f32>(0.28, 0.58, 1.0), vec3<f32>(0.28, 0.58, 1.0)
-  );
+fn vs_gizmo(in: GIn) -> GOut {
   var out: GOut;
-  out.clip = fr.vp * vec4<f32>(o + dirs[vid], 1.0);
-  out.col = cols[vid];
+  out.clip = fr.vp * vec4<f32>(fr.gizmo_pos.xyz + in.pos, 1.0);
+  out.wnorm = in.norm;
+  out.tag_x = in.tag.x;
   return out;
 }
 
 @fragment
 fn fs_gizmo(in: GOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(in.col, 1.0);
+  let is_light = fr.light_dir.w > 0.5;
+  let aid = u32(round(in.tag_x));
+  var base = select(vec3<f32>(0.94, 0.96, 1.0), vec3<f32>(0.18, 0.20, 0.24), is_light);
+  if (aid == 0u) {
+    base = select(vec3<f32>(1.0, 0.24, 0.24), vec3<f32>(0.86, 0.14, 0.14), is_light);
+  } else if (aid == 1u) {
+    base = select(vec3<f32>(0.22, 0.94, 0.42), vec3<f32>(0.08, 0.62, 0.24), is_light);
+  } else if (aid == 2u) {
+    base = select(vec3<f32>(0.26, 0.60, 1.0), vec3<f32>(0.10, 0.36, 0.86), is_light);
+  }
+  let hovered = (fr.cam_target.w >= -0.25) && (abs(in.tag_x - fr.cam_target.w) < 0.25);
+  if (hovered) {
+    base = mix(base, vec3<f32>(1.0, 0.95, 0.55), 0.55);
+  }
+  let n = normalize(in.wnorm);
+  let l = normalize(fr.light_dir.xyz);
+  let shade = 0.58 + 0.42 * max(0.0, dot(n, l));
+  return vec4<f32>(clamp(base * shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+@vertex
+fn vs_reticle(in: GIn) -> GOut {
+  let t = fr.eye_time.w;
+  let is_core = in.tag.x > 0.5;
+  let pulse = select(1.0 + 0.08 * sin(t * 14.0), 1.0 + 0.15 * sin(t * 18.0), is_core);
+  var out: GOut;
+  out.clip = fr.vp * vec4<f32>(fr.tool_ind.xyz + in.pos * pulse, 1.0);
+  out.wnorm = in.norm;
+  out.tag_x = in.tag.x;
+  return out;
+}
+
+@fragment
+fn fs_reticle(in: GOut) -> @location(0) vec4<f32> {
+  let code = u32(round(fr.tool_ind.w));
+  let is_core = in.tag_x > 0.5;
+  var col = vec3<f32>(0.20, 0.96, 0.68);
+  if (code == 2u) {
+    col = select(vec3<f32>(1.0, 0.44, 0.06), vec3<f32>(1.0, 0.92, 0.55), is_core);
+  } else if (code == 3u) {
+    col = select(vec3<f32>(0.16, 0.84, 1.0), vec3<f32>(0.84, 0.97, 1.0), is_core);
+  } else {
+    col = select(vec3<f32>(0.18, 0.96, 0.64), vec3<f32>(0.76, 1.0, 0.90), is_core);
+  }
+  let n = normalize(in.wnorm);
+  let l = normalize(fr.light_dir.xyz);
+  let shade = 0.64 + 0.36 * max(0.0, dot(n, l));
+  let alpha = select(0.84, 0.95, is_core);
+  return vec4<f32>(clamp(col * shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
 }
 `;
 
@@ -832,6 +1047,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     mkMeshGpu(buildBladeMesh())      // 7 Blade
   ];
   const gearMeshCache = new Map([[12, baseMeshes[6]]]);
+  const gizmoMesh = mkMeshGpu(buildGizmoArrowMesh());
+  const reticleMesh = mkMeshGpu(buildToolReticleMesh());
 
   function getGearMeshGpu(teethIn) {
     const teeth = Math.max(6, Math.min(24, Math.round(Number(teethIn) || 12)));
@@ -847,6 +1064,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgMod = device.createShaderModule({ label: 'ulg-ws-bg-floor', code: WORKSHOP_FLOOR_BACKDROP_WGSL });
   const volMod = device.createShaderModule({ label: 'ulg-ws-vol', code: WORKSHOP_VOLUMETRIC_WGSL });
   const gizMod = device.createShaderModule({ label: 'ulg-ws-gizmo', code: WORKSHOP_GIZMO_WGSL });
+  const mpmSolidMod = device.createShaderModule({ label: 'ulg-ws-mpm-solid', code: UNIFIED_MPM_SOLID_RENDER_WGSL });
+  const meltIsoMod = device.createShaderModule({ label: 'ulg-ws-melt-iso', code: UNIFIED_MELT_ISO_RENDER_WGSL });
 
   const solidBgl = device.createBindGroupLayout({
     label: 'ulg-ws-solid-bgl',
@@ -935,16 +1154,78 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     primitive: { topology: 'triangle-list' }
   });
 
+  const gizmoVertexBuffers = [{
+    arrayStride: 32,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x2' }
+    ]
+  }];
+
   const gizmoPipe = device.createRenderPipeline({
     layout: 'auto',
-    vertex: { module: gizMod, entryPoint: 'vs_gizmo' },
+    vertex: { module: gizMod, entryPoint: 'vs_gizmo', buffers: gizmoVertexBuffers },
     fragment: { module: gizMod, entryPoint: 'fs_gizmo', targets: [{ format }] },
-    primitive: { topology: 'line-list' },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
   });
 
+  const toolReticlePipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: gizMod, entryPoint: 'vs_reticle', buffers: gizmoVertexBuffers },
+    fragment: {
+      module: gizMod,
+      entryPoint: 'fs_reticle',
+      targets: [{
+        format,
+        blend: {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
+  });
+
+  // Canonical ULG MLS-MPM Solid Continuum & Depth-Writing 3D Molten Isosurface Pipelines
+  const mpmSolidPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: mpmSolidMod,
+      entryPoint: 'vs_mpm_solid',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }
+        ]
+      }]
+    },
+    fragment: { module: mpmSolidMod, entryPoint: 'fs_mpm_solid', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+
+  const meltIsoPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: meltIsoMod, entryPoint: 'vs_melt_iso' },
+    fragment: { module: meltIsoMod, entryPoint: 'fs_melt_iso', targets: [{ format }] },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+
   const frameUniformBuf = device.createBuffer({
-    size: 240,
+    size: 256,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const mpmRenderUniformBuf = device.createBuffer({
+    size: 224,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const meltGridUniformBuf = device.createBuffer({
+    size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -972,6 +1253,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgBg = device.createBindGroup({ layout: bgPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgFloor = device.createBindGroup({ layout: floorPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgGizmo = device.createBindGroup({ layout: gizmoPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
+  const bgReticle = device.createBindGroup({ layout: toolReticlePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
 
   let depthTex = null;
   let depthW = 0;
@@ -981,6 +1263,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedSolidBg = null;
   let cachedVolKey = null;
   let cachedVolBg = null;
+  let cachedMpmKey = null;
+  let cachedMpmSolidBg = null;
+  let cachedMeltIsoBg = null;
 
   function ensureDepth(w, h) {
     if (depthTex && depthW === w && depthH === h) return depthTex;
@@ -1003,6 +1288,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     session = null,
     selectedSubIdx = -1,
     gizmoPos = null,
+    gizmoHoverAxis = -1,
+    toolIndicator = null,
     overlayMode = 0,
     lightTheme = false
   }) {
@@ -1067,8 +1354,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       device.queue.writeBuffer(drawListBuf, 0, drawOrderScratch.buffer, 0, writeOff * 4);
     }
 
-    // Pack FrameUniforms (240 B)
-    const ab = new ArrayBuffer(240);
+    // Pack FrameUniforms (256 B)
+    const ab = new ArrayBuffer(256);
     const f32 = new Float32Array(ab);
     const u32 = new Uint32Array(ab);
     f32.set(vp, 0);
@@ -1086,7 +1373,12 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     f32[56] = camera.target[0] || 0;
     f32[57] = camera.target[1] || 0;
     f32[58] = camera.target[2] || 0;
-    f32[59] = 0.0;
+    f32[59] = Number.isInteger(gizmoHoverAxis) ? gizmoHoverAxis : -1;
+    const showTool = Boolean(session && toolIndicator && toolIndicator.code > 0 && Array.isArray(toolIndicator.pos));
+    f32[60] = showTool ? toolIndicator.pos[0] : 0;
+    f32[61] = showTool ? toolIndicator.pos[1] : 0;
+    f32[62] = showTool ? toolIndicator.pos[2] : 0;
+    f32[63] = showTool ? toolIndicator.code : 0;
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 
     if (!cachedSolidBg || cachedSolidKey?.b !== bodiesBuf || cachedSolidKey?.s !== subsBuf || cachedSolidKey?.m !== matBuf) {
@@ -1138,6 +1430,66 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass1.drawIndexed(d.mesh.drawCount, d.count, 0, 0, d.first);
       }
     }
+
+    // Canonical ULG MLS-MPM Deforming/Fracturing Solids + Depth-Writing 3D Molten Isosurface!
+    const wld = session?.world;
+    if (wld?.hasMpm && wld.mpmCapacity > 0) {
+      const mru = new Float32Array(56);
+      mru.set(vp, 0);
+      mru.set(invVp, 16);
+      mru[32] = eye[0]; mru[33] = eye[1]; mru[34] = eye[2]; mru[35] = 0;
+      mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = 1.0; // cutaway disabled, li=1.0
+      const envZen = lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36];
+      const envHor = lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16];
+      const envGnd = lightTheme ? [0.16, 0.16, 0.15] : [0.04, 0.05, 0.06];
+      mru[40] = envZen[0]; mru[41] = envZen[1]; mru[42] = envZen[2]; mru[43] = 0;
+      mru[44] = envHor[0]; mru[45] = envHor[1]; mru[46] = envHor[2]; mru[47] = 0;
+      mru[48] = envGnd[0]; mru[49] = envGnd[1]; mru[50] = envGnd[2]; mru[51] = 0;
+      device.queue.writeBuffer(mpmRenderUniformBuf, 0, mru);
+
+      const mg = wld.mpmMeltGrid;
+      const mgAb = new ArrayBuffer(64);
+      const mgU = new Uint32Array(mgAb, 0, 4);
+      const mgF = new Float32Array(mgAb, 16, 12);
+      mgU[0] = mg.nx; mgU[1] = mg.ny; mgU[2] = mg.nz; mgU[3] = mg.voxelCount;
+      mgF[0] = mg.domainMinM[0]; mgF[1] = mg.domainMinM[1]; mgF[2] = mg.domainMinM[2]; mgF[3] = 0.38;
+      mgF[4] = mg.domainMaxM[0]; mgF[5] = mg.domainMaxM[1]; mgF[6] = mg.domainMaxM[2]; mgF[7] = 0.0;
+      mgF[8] = mg.dx; mgF[9] = mg.dy; mgF[10] = mg.dz; mgF[11] = 0.0;
+      device.queue.writeBuffer(meltGridUniformBuf, 0, mgAb);
+
+      if (cachedMpmKey !== wld) {
+        cachedMpmKey = wld;
+        cachedMpmSolidBg = device.createBindGroup({
+          layout: mpmSolidPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
+            { binding: 1, resource: { buffer: wld.materialBuf } },
+            { binding: 2, resource: { buffer: wld.mpmParticlesBuf } },
+            { binding: 3, resource: { buffer: wld.mpmMetaBuf } },
+            { binding: 4, resource: { buffer: wld.mpmGeomBuf } }
+          ]
+        });
+        cachedMeltIsoBg = device.createBindGroup({
+          layout: meltIsoPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
+            { binding: 1, resource: { buffer: meltGridUniformBuf } },
+            { binding: 2, resource: { buffer: wld.materialBuf } },
+            { binding: 3, resource: { buffer: wld.mpmMeltFieldBuf } }
+          ]
+        });
+      }
+
+      pass1.setPipeline(mpmSolidPipe);
+      pass1.setBindGroup(0, cachedMpmSolidBg);
+      pass1.setVertexBuffer(0, baseMeshes[0].vb);
+      pass1.setIndexBuffer(baseMeshes[0].ib, 'uint16');
+      pass1.drawIndexed(baseMeshes[0].drawCount, wld.mpmCapacity, 0, 0, 0);
+
+      pass1.setPipeline(meltIsoPipe);
+      pass1.setBindGroup(0, cachedMeltIsoBg);
+      pass1.draw(3);
+    }
     pass1.end();
 
     // Render Pass 2: Depth-Occluded 3D Volumetric Multiphysics Overlay (Simulate Mode)
@@ -1165,8 +1517,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids (tested against opaque depth, depthWrite=false) + Build Axis Gizmo
-    if (transDraws.length > 0 || (!session && gizmoPos)) {
+    // Render Pass 3: Translucent Dielectric Solids (tested against opaque depth, depthWrite=false) + Solid 3D Axis Gizmo / Tool Reticle
+    if (transDraws.length > 0 || (!session && gizmoPos) || showTool) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -1187,7 +1539,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       if (!session && gizmoPos) {
         pass3.setPipeline(gizmoPipe);
         pass3.setBindGroup(0, bgGizmo);
-        pass3.draw(6);
+        pass3.setVertexBuffer(0, gizmoMesh.vb);
+        pass3.setIndexBuffer(gizmoMesh.ib, 'uint16');
+        pass3.drawIndexed(gizmoMesh.drawCount);
+      }
+      if (showTool) {
+        pass3.setPipeline(toolReticlePipe);
+        pass3.setBindGroup(0, bgReticle);
+        pass3.setVertexBuffer(0, reticleMesh.vb);
+        pass3.setIndexBuffer(reticleMesh.ib, 'uint16');
+        pass3.drawIndexed(reticleMesh.drawCount);
       }
       pass3.end();
     }
@@ -1202,17 +1563,20 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedSolidKey = null;
     cachedVolBg = null;
     cachedVolKey = null;
+    cachedMpmKey = null;
+    cachedMpmSolidBg = null;
+    cachedMeltIsoBg = null;
     try { depthTex?.destroy(); } catch {}
     depthTex = null;
     const destroyed = new Set();
-    for (const m of [...baseMeshes, ...gearMeshCache.values()]) {
+    for (const m of [...baseMeshes, ...gearMeshCache.values(), gizmoMesh, reticleMesh]) {
       if (destroyed.has(m)) continue;
       destroyed.add(m);
       try { m.vb.destroy(); } catch {}
       try { m.ib.destroy(); } catch {}
     }
     gearMeshCache.clear();
-    for (const b of [drawListBuf, frameUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }

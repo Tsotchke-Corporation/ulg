@@ -67,41 +67,42 @@
    `ppfContactSolverGpu`, `hybridRigidSphDynamicsGpu`, Gate 2 reactions, Eshkol
    closures)?"* If **NO -> STOP** and wire or extend the real GPU PDE/contact
    operator; never fake it.
-8. **MANDATORY FULL-CAPACITY ICC CONTROL PLANE (NON-NEGOTIABLE):** Never start
-   substantive planning, design, editing, debugging, or shipping without driving
-   ICC (`/home/cos/projects/infinite_context_coder/bin/icc` + `icc` MCP) to full
-   capacity:
-   - **Start/Resume:** Run `bin/icc doctor --repo ulg`, `codebase_assistant_status`,
-     `codebase_source_drift`, `codebase_adr(list)`, `codebase_nogood_memory`,
-     `codebase_long_memory`, `codebase_architecture_summary`, and
-     `codebase_pack_symbols`; persist new work via CLI `bin/icc work --repo ulg`.
-   - **Enforce & Lease:** Satisfy `.icc/agent-enforcement.yaml` (`status`,
-     `architecture-summary`, `pack-symbols`, `task` -> `agent-enforcement stamp`
-     + `check --intent edit --enforce`) before editing; use `agent-preflight` &
-     non-overlapping `agent-session` leases for parallel edits (`--end` on exit).
-   - **Query & Govern:** Prefer ICC symbol/caller/impact search over raw grep;
-     persist architectural mandates in `.icc/adrs/` (`bin/icc adr add`) and
-     log failed/verified attempts (`task-attempt`, `patch-effectiveness`) and
-     gates (`task-plan`).
-   - **Verify & Refresh:** Pass `codebase_guard_diff`, `codebase_production_audit`,
-     and `codebase_find_stubbed_prod_paths` before commit; run `reindex --full`,
-     `build-git-history`, and `freshness` after every commit.
+8. **MANDATORY FULL-CAPACITY ICC CONTROL PLANE (NON-NEGOTIABLE — NO CEREMONY):**
+   Read the `icc-control-plane` skill AND its `references/*.md` guides; never
+   treat a discovery stamp as verification:
+   - **Start/Resume & Architecture Gate:** Run `doctor`, `assistant-status`,
+     `status --check-staleness`, `source-drift`, `architecture-summary`,
+     `pack-symbols`, `task --context-only`, and `architecture-verify --model .icc/architecture-model.yaml --emit-trace`;
+     satisfy `.icc/agent-enforcement.yaml` (`stamp` + `check --intent edit --enforce`)
+     and acquire `agent-session` leases (`--end` on exit). Persist tasks via CLI `work`.
+   - **Author Executable Invariants & Oracles FIRST:** Encode every architectural
+     contract and past failure class in `.icc/architecture-model.yaml` (`incident:`
+     invariants) and `.icc/completion-oracles.yaml` (`model_verified` +
+     `event_source_policy: exact_clean_current` `test_result` criteria validated
+     via `completion-oracle --validate`). Never weaken or drop a failing invariant
+     or oracle criterion to force a green verdict.
+   - **Prove via Receipts, Not Prose:** Emit long-horizon (`>= 10 s`) runtime
+     receipts via `test-execution-oracle`; log `task-plan` gates & real
+     `task-attempt` entries (never ship with `Attempts: 0`); pass
+     `architecture-verify`, `completion-oracle`, `gate-semantics-audit`,
+     `doc-typed-claims`, `guard-diff`, `production-audit`, and
+     `pre-commit-check --architecture-model .icc/architecture-model.yaml`.
+   - **Refresh:** Run `reindex --full`, `build-git-history`, and `freshness`
+     after every commit.
 
 ---
 
 ## 2. Mandatory Session-Start & Post-Compaction Checklist
 
-At session start and immediately after every context compaction:
-
-1. Read [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md) (single active routing
-   document) and the top ~40 lines of [`plan/STATUS.md`](plan/STATUS.md).
-2. Engage ICC to full capacity per Rule 8 (`bin/icc doctor --repo ulg`,
-   `codebase_assistant_status`, `codebase_adr(list)`, `codebase_nogood_memory`,
-   and enforcement stamp check before any edit).
-3. Consult the **`plan/` Directory Routing Map** in Section 8 below before
-   searching or editing. **Do not** load `plan/log.md`, `plan/plan.md`,
-   `plan/implementation-status.md`, or `plan/notes/` wholesale unless auditing a
-   specific historical failure.
+At session start and after every context compaction:
+1. Read [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md) and the latest top
+   entries of [`plan/STATUS.md`](plan/STATUS.md).
+2. Engage ICC `v0.10.0` per Rule 8 (`doctor`, `assistant-status`,
+   `architecture-verify --model .icc/architecture-model.yaml`, `adr list`, and
+   `.icc/agent-enforcement.yaml` stamp + `check --intent edit --enforce`).
+3. Use the Section 8 **`plan/` Routing Map** before searching/editing; never
+   load `plan/log.md`, `plan/plan.md`, `plan/implementation-status.md`, or
+   `plan/notes/` wholesale unless auditing a specific historical failure.
 
 ---
 
@@ -270,9 +271,8 @@ preset behavior.
 
 ## 7. ICC Control Plane & Known ULG Caveats
 
-Follow **Section 1 Rule 8** (full-capacity ICC engagement, `.icc/agent-enforcement.yaml`
-stamps, `.icc/adrs/`, `task-attempt`, `guard-diff`, and `production-audit`).
-Treat the `icc` MCP server as query-only; refresh indexes via CLI after commits:
+Follow **Section 1 Rule 8** and keep the `icc` MCP server query-only; refresh
+derived stores via CLI after commits:
 
 ```bash
 /home/cos/projects/infinite_context_coder/bin/icc reindex --repo ulg --full && \
@@ -280,13 +280,11 @@ Treat the `icc` MCP server as query-only; refresh indexes via CLI after commits:
 ```
 
 **Known ULG-specific ICC caveats (always apply):**
-1. **Confirm `"0 callers / dead code"` with `grep -rna`:** Giant closure
-   functions in `src/visualization/sphPhaseScene.js` and
-   `src/visualization/sphPhaseDemoMount.js`, plus the raw NUL byte at
-   `src/runtime/sphPhaseViewStateTransport.js:98`, can hide callers from symbol
-   and text indexers.
-2. **Never overwrite structured campaign tasks** via `codebase_work` write mode;
-   keep `.icc/assistant-goals.yaml` strictly honest against disk receipts.
+1. **Confirm `"0 callers / dead code"` with `grep -rna`:** Giant closures in
+   `sphPhaseScene.js` / `sphPhaseDemoMount.js` and the raw NUL byte at
+   `sphPhaseViewStateTransport.js:98` can hide callers from indexers.
+2. **Never overwrite structured campaign tasks** via `codebase_work`; keep
+   `.icc/assistant-goals.yaml` strictly honest against disk receipts.
 3. **Trust live `git status` / `git diff`** over ICC attempt diff summaries.
 
 ---
@@ -295,7 +293,7 @@ Treat the `icc` MCP server as query-only; refresh indexes via CLI after commits:
 
 | Category | Exact Path(s) | Purpose & When to Read |
 |---|---|---|
-| **Active Authority** | [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md), [`plan/STATUS.md`](plan/STATUS.md) (top ~40 lines), [`.icc/completion-oracles.yaml`](.icc/completion-oracles.yaml), [`.icc/assistant-goals.yaml`](.icc/assistant-goals.yaml) | Read at every session start / post-compaction. Single source of truth for execution order, scorecard, budgets, and oracle criteria. |
+| **Active Authority** | [`plan/CURRENT-PLAN.md`](plan/CURRENT-PLAN.md), [`plan/STATUS.md`](plan/STATUS.md) (latest top entries), [`.icc/completion-oracles.yaml`](.icc/completion-oracles.yaml), [`.icc/assistant-goals.yaml`](.icc/assistant-goals.yaml) | Read at every session start / post-compaction. Single source of truth for execution order, scorecard, budgets, and oracle criteria. |
 | **Architecture Reference** | [`plan/project-orientation.md`](plan/project-orientation.md), [`plan/ss-law-architecture-assessment.md`](plan/ss-law-architecture-assessment.md), [`plan/solver-law-inventory.md`](plan/solver-law-inventory.md), [`plan/ULG_Triad_Current_Plan_Addendum.html`](plan/ULG_Triad_Current_Plan_Addendum.html) (authoritative diagram addendum over `plan/ULG_Triad_v0.5_Pretty_Diagrams.pdf`) | Consult when designing or refactoring SS, laws, closures, or Triad boundaries. |
 | **Active Work Index** | [`plan/todo/README.md`](plan/todo/README.md) | Scale-Ladder index of all 33 active `plan/todo/*.md` and `plan/todo/SS/*.md` files (`Gate 0` Foundation → `Gate 1` Periodic Table `Z=1..118` → `Gate 2` Reactions & Polytope Atlas → `Gate 3–4` Continuum & Studio → `Gate 5` Planetary to Supergalactic). |
 | **Completed Archive** | `plan/done/` (incl. `done/g5-reservation.md`, `done/g7-release-audit.md`, `done/SS/`, `done/handoffs/`, `done/audits/`, `done/refactor/`) | Completed items, accepted G5/G7 records, archived handoffs, critiques, and audits. Do not load unless verifying history. |

@@ -29,6 +29,8 @@ import {
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
+  partitionPhysicalWeldGroups,
+  primitivesPhysicallyTouch,
   quatRotateVec,
   quatToEulerDeg,
   saveTemplateToStorage,
@@ -40,6 +42,11 @@ import {
   ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA,
   evaluateDistilledWorkshopClosure
 } from '../src/runtime/unified/workshopEshkolDistiller.js';
+import {
+  buildRawSubPrimitiveMesh,
+  buildWorkshopMeshPpfWgsl,
+  compileWorkshopCollisionMeshes
+} from '../src/runtime/unified/workshopMeshPpfGpu.js';
 import {
   buildGearMesh,
   pickPartAtRay
@@ -550,6 +557,7 @@ test('ADR-0001 static anti-shortcut, security & WGSL Metal safety gate across al
   const files = [
     'src/runtime/unified/workshopMaterialPhysics.js',
     'src/runtime/unified/workshopAssemblyCompiler.js',
+    'src/runtime/unified/workshopMeshPpfGpu.js',
     'src/runtime/unified/workshopMultiphysicsGpu.js',
     'src/runtime/unified/workshopEshkolDistiller.js',
     'src/demos/ulgWorkshopRenderer.js',
@@ -572,5 +580,176 @@ test('ADR-0001 static anti-shortcut, security & WGSL Metal safety gate across al
     if (rel === 'src/demos/ulgWorkshopDemo.js') {
       assert.equal(/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML\b/.test(src), false, 'Zero HTML string injection allowed in ulgWorkshopDemo.js');
     }
+  }
+});
+
+test('Unified Mesh PPF compiler: all 8 shapes produce watertight closed manifolds with exact Euler characteristic, positive volume & Baerentzen-Aanaes pseudonormals', () => {
+  const cases = [
+    { name: 'Box', sub: { shapeId: 0, scale: [0.2, 0.15, 0.3] }, chi: 2 },
+    { name: 'Cylinder', sub: { shapeId: 1, scale: [0.18, 0.25, 0.18] }, chi: 2 },
+    { name: 'Sphere', sub: { shapeId: 2, scale: [0.22, 0.22, 0.22] }, chi: 2 },
+    { name: 'Tube', sub: { shapeId: 3, scale: [0.20, 0.30, 0.20], innerRadiusRatio: 0.72 }, chi: 0 },
+    { name: 'Cone', sub: { shapeId: 4, scale: [0.20, 0.28, 0.20] }, chi: 2 },
+    { name: 'Torus', sub: { shapeId: 5, scale: [0.35, 0.08, 0.35] }, chi: 0 },
+    { name: 'Gear-12T', sub: { shapeId: 6, scale: [0.35, 0.055, 0.35], teeth: 12 }, chi: 2 },
+    { name: 'Blade', sub: { shapeId: 7, scale: [0.25, 0.04, 0.10] }, chi: 2 }
+  ];
+  for (const c of cases) {
+    const { verts, tris } = buildRawSubPrimitiveMesh(c.sub);
+    const directed = new Set();
+    const undirected = new Set();
+    let vol6 = 0;
+    for (const [a, b, d] of tris) {
+      assert.ok(a !== b && b !== d && a !== d, `${c.name}: degenerate triangle`);
+      for (const [u, v] of [[a, b], [b, d], [d, a]]) {
+        const dk = `${u}->${v}`;
+        assert.equal(directed.has(dk), false, `${c.name}: duplicate directed half-edge ${dk} (flipped winding!)`);
+        directed.add(dk);
+        undirected.add(u < v ? `${u}_${v}` : `${v}_${u}`);
+      }
+      const p0 = verts[a], p1 = verts[b], p2 = verts[d];
+      vol6 += p0[0] * (p1[1] * p2[2] - p1[2] * p2[1])
+        + p0[1] * (p1[2] * p2[0] - p1[0] * p2[2])
+        + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0]);
+    }
+    // Every directed half-edge MUST have its exact opposite half-edge (100% closed watertight manifold!)
+    for (const dk of directed) {
+      const [u, v] = dk.split('->');
+      assert.equal(directed.has(`${v}->${u}`), true, `${c.name}: open boundary half-edge ${dk}`);
+    }
+    const euler = verts.length - undirected.size + tris.length;
+    assert.equal(euler, c.chi, `${c.name}: expected Euler characteristic chi=${c.chi}, got V=${verts.length} E=${undirected.size} F=${tris.length} -> ${euler}`);
+    assert.ok(vol6 > 1e-6, `${c.name}: expected strictly positive outward signed volume, got ${vol6 / 6}`);
+  }
+
+  // Compile all 8 full machine presets through compileWorkshopCollisionMeshes and verify unit finite pseudonormals
+  // AND exact matProps parity with WorkshopMatRow (stride = 40 floats, zero shifted material properties!).
+  for (const preset of buildWorkshopPresets()) {
+    const compiled = compileWorkshopAssembly(preset);
+    const meshes = compileWorkshopCollisionMeshes(compiled);
+    assert.equal(meshes.subCount, compiled.subCount);
+    assert.ok(meshes.vertCount > 0 && meshes.triCount > 0 && meshes.edgeCount > 0);
+    for (let si = 0; si < meshes.subDescs.length; si += 1) {
+      const sd = meshes.subDescs[si];
+      const mat = compiled.materialBank.materials[sd.matIdx];
+      assert.ok(mat, `${preset.id}: missing materialBank entry for matIdx=${sd.matIdx}`);
+      assert.ok(Math.abs(sd.matProps[0] - mat.youngsEffNorm) < 1e-5, `${preset.id} sub ${si} (${mat.key}): eNorm mismatch ${sd.matProps[0]} vs ${mat.youngsEffNorm}`);
+      assert.ok(Math.abs(sd.matProps[1] - mat.frictionMu) < 1e-5, `${preset.id} sub ${si} (${mat.key}): frictionMu mismatch ${sd.matProps[1]} vs ${mat.frictionMu}`);
+      assert.ok(Math.abs(sd.matProps[2] - mat.restitution) < 1e-5, `${preset.id} sub ${si} (${mat.key}): restitution mismatch ${sd.matProps[2]} vs ${mat.restitution}`);
+      assert.ok(Math.abs(sd.matProps[3] - mat.thermalCondWMK) < 1e-3, `${preset.id} sub ${si} (${mat.key}): thermalCondWMK mismatch ${sd.matProps[3]} vs ${mat.thermalCondWMK}`);
+    }
+    for (let i = 0; i < meshes.vertCount; i += 1) {
+      const o = i * 8;
+      const nl = Math.hypot(meshes.vertsF32[o + 4], meshes.vertsF32[o + 5], meshes.vertsF32[o + 6]);
+      assert.ok(Math.abs(nl - 1.0) < 1e-4, `${preset.id}: unnormalized vertex pseudonormal ${nl} at vert ${i}`);
+    }
+  }
+
+  // Static WGSL contract gate on all 6 Mesh-PPF shaders:
+  //   1. ZERO per-shape branches (`sid ==`, `shape_id ==`, `shapeId ==`) in narrowphase WGSL!
+  //   2. <= 7 storage buffers per compute stage (Apple Metal / WebGPU 8-storage-buffer safe)!
+  //   3. Zero `@workgroup_size(1)` serial compute bottlenecks!
+  const wgslPack = buildWorkshopMeshPpfWgsl('');
+  const shaderEntries = Object.entries(wgslPack);
+  assert.equal(shaderEntries.length, 6, 'Expected 6 unified mesh-PPF WGSL modules');
+  for (const [name, code] of shaderEntries) {
+    assert.equal(/\b(?:sid|shape_id|shapeId)\s*[!=]=/.test(code), false, `${name}: forbidden shape-ID branch inside unified mesh-PPF WGSL`);
+    assert.equal(/@workgroup_size\s*\(\s*1(?:\s*,\s*1(?:\s*,\s*1)?)?\s*\)/.test(code), false, `${name}: forbidden @workgroup_size(1)`);
+    const storageBindings = code.match(/var<storage\b/g) || [];
+    assert.ok(storageBindings.length <= 7, `${name}: ${storageBindings.length} storage buffers exceeds Apple Metal <= 7 safety cap`);
+  }
+});
+
+test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 8 presets & hanger removal physically detaches front cart bearings', () => {
+  const presets = buildWorkshopPresets();
+  for (const preset of presets) {
+    const compiled = compileWorkshopAssembly(preset);
+    assert.equal(
+      compiled.disconnectedWeldSplits.length,
+      0,
+      `${preset.id}: contains floating air-gap welded parts: ${JSON.stringify(compiled.disconnectedWeldSplits)}`
+    );
+    // Every structural static weld group must either touch the floor (y <= 0.02 m) OR be physically seated/supported inside another floor-grounded static body (e.g., B4C rod inside guide bore or spark electrode inside ceramic insulator)!
+    const staticBounds = new Map();
+    for (const b of compiled.bodies) {
+      if (!b.isStatic) continue;
+      const bSubPrims = compiled.subPrims.filter((s) => s.bodyIdx === b.bodyIdx);
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (const s of bSubPrims) {
+        const part = preset.parts[s.partIndex];
+        const raw = buildRawSubPrimitiveMesh(s);
+        const q = eulerDegToQuat(part.rotDeg);
+        for (const v of raw.verts) {
+          const r = quatRotateVec(q, v);
+          for (let k = 0; k < 3; k += 1) {
+            const c = r[k] + part.pos[k];
+            if (c < lo[k]) lo[k] = c;
+            if (c > hi[k]) hi[k] = c;
+          }
+        }
+      }
+      staticBounds.set(b.bodyIdx, { b, lo, hi });
+    }
+    const groundedIds = new Set([...staticBounds.values()].filter((e) => e.lo[1] <= 0.02).map((e) => e.b.bodyIdx));
+    for (const entry of staticBounds.values()) {
+      if (groundedIds.has(entry.b.bodyIdx)) continue;
+      const supportedByGrounded = [...groundedIds].some((gid) => {
+        const g = staticBounds.get(gid);
+        return entry.lo[0] <= g.hi[0] + 0.01 && entry.hi[0] >= g.lo[0] - 0.01
+          && entry.lo[1] <= g.hi[1] + 0.01 && entry.hi[1] >= g.lo[1] - 0.01
+          && entry.lo[2] <= g.hi[2] + 0.01 && entry.hi[2] >= g.lo[2] - 0.01;
+      });
+      assert.ok(supportedByGrounded, `${preset.id}: static body "${entry.b.key}" floats in mid-air without floor or grounded support (minY=${entry.lo[1].toFixed(3)} m)`);
+    }
+  }
+
+  // Causality detachment proof: deleting the front bearing hangers on electric-motor-cart MUST physically split
+  // bear-fl and bear-fr off cart-frame into separate rigid bodies (ZERO telekinetic motion across empty air!).
+  const cart = presets.find((p) => p.id === 'electric-motor-cart');
+  const cartIntact = compileWorkshopAssembly(cart);
+  assert.equal(cartIntact.bodyCount, 3);
+  const cartNoFrontHangers = {
+    ...cart,
+    parts: cart.parts.filter((p) => p.id !== 'hang-fl' && p.id !== 'hang-fr')
+  };
+  const cartDetached = compileWorkshopAssembly(cartNoFrontHangers);
+  assert.equal(cartDetached.disconnectedWeldSplits.length, 1, 'Removing front hangers must split cart-frame');
+  assert.equal(cartDetached.bodyCount, 5, 'bear-fl and bear-fr must detach into 2 independent rigid bodies');
+
+  // Bearing clearance non-welding proof: an axle centered inside a hollow Tube bearing (6.5 mm clearance > 4 mm weld tol)
+  // MUST NOT falsely merge even if assigned the same weldGroupId!
+  const bearAndAxle = [
+    cart.parts.find((p) => p.id === 'bear-fl'),
+    cart.parts.find((p) => p.id === 'axle-front')
+  ];
+  assert.equal(primitivesPhysicallyTouch(bearAndAxle[0], bearAndAxle[1]), false, 'Axle inside hollow Tube bearing clearance must not falsely weld');
+  const splitCheck = partitionPhysicalWeldGroups(bearAndAxle.map((p) => ({ ...p, weldGroupId: 'fake-weld' })));
+  assert.equal(splitCheck.groups.length, 2, 'Non-touching axle and Tube bearing must split into 2 physical bodies');
+
+  // Reactor axial steam turbine coaxial alignment + identical chiral blade pitch verification!
+  const rx = presets.find((p) => p.id === 'fission-reactor-turbine');
+  const duct = rx.parts.find((p) => p.id === 'steam-duct');
+  const shaft = rx.parts.find((p) => p.id === 'turb-shaft');
+  const blades = rx.parts.filter((p) => p.shape === 'Blade');
+  assert.equal(blades.length, 6, 'Expected 6 symmetric axial turbine blades');
+  const ductAxis = quatRotateVec(eulerDegToQuat(duct.rotDeg), [0, 1, 0]);
+  const shaftAxis = quatRotateVec(eulerDegToQuat(shaft.rotDeg), [0, 1, 0]);
+  assert.ok(Math.abs(ductAxis[0]) > 0.99 && Math.abs(shaftAxis[0]) > 0.99, `Steam duct and turbine shaft must be parallel along +X: duct=${ductAxis}, shaft=${shaftAxis}`);
+  const radialNozzleOff = Math.hypot(duct.pos[1] - shaft.pos[1], duct.pos[2] - shaft.pos[2]);
+  assert.ok(radialNozzleOff >= 0.12 && radialNozzleOff <= 0.28, `De Laval steam nozzle must aim through the swept blade ring (0.12..0.28 m off shaft axis), not dead-center on solid hub! got ${radialNozzleOff}`);
+  const bladeFaceLocal = [Math.cos(0.45), 0, Math.sin(0.45)];
+  const chiralDots = blades.map((b) => {
+    const q = eulerDegToQuat(b.rotDeg);
+    const rVec = [0, b.pos[1] - shaft.pos[1], b.pos[2] - shaft.pos[2]];
+    const rLen = Math.hypot(rVec[1], rVec[2]);
+    const rHat = [0, rVec[1] / rLen, rVec[2] / rLen];
+    const tHat = [0, -rHat[2], rHat[1]]; // +X right-hand tangent
+    const nW = quatRotateVec(q, bladeFaceLocal);
+    return { axial: nW[0], tang: nW[1] * tHat[1] + nW[2] * tHat[2] };
+  });
+  for (let i = 0; i < chiralDots.length; i += 1) {
+    assert.ok(Math.abs(chiralDots[i].axial - Math.cos(0.45)) < 1e-3, `Blade ${i + 1} axial pitch mismatch: ${chiralDots[i].axial}`);
+    assert.ok(Math.abs(chiralDots[i].tang - Math.sin(0.45)) < 1e-3, `Blade ${i + 1} chiral tangential pitch mismatch: ${chiralDots[i].tang}`);
   }
 });

@@ -756,8 +756,9 @@ export function mountUlgSimStudioApp({
         }
         const dagEpoch = globalThis.__ulgLawDagEpochStatus;
         if (dagEpoch) {
-          const irLive = dagEpoch.compiledLawIr;
-          archLines.push(`Law-DAG Epoch: valid=${Boolean(dagEpoch.valid)} stages=${dagEpoch.stageCount ?? 0} hoisted=${dagEpoch.hoistedViewBuilds ?? 0} reuses=${dagEpoch.hoistedViewReuses ?? 0} lawIr=${Boolean(irLive?.valid)} (gpuDispatches=${irLive?.liveDispatchCount ?? 0})`);
+          const irLive = dagEpoch.compiledLawIrLive ?? dagEpoch.compiledLawIr;
+          const liveDispatches = Number(dagEpoch.compiledLawIrLive?.liveDispatchCount ?? dagEpoch.compiledLawIr?.liveDispatchCount ?? 0);
+          archLines.push(`Law-DAG Epoch: valid=${Boolean(dagEpoch.valid)} stages=${dagEpoch.stageCount ?? 0} mode=${dagEpoch.executionMode ?? 'procedural'} lawIr=${Boolean(dagEpoch.compiledLawIr?.valid)} (gpuDispatches=${liveDispatches})`);
         }
         const lawWatch = globalThis.__ulgLawEnvelopeWatchStatus;
         if (lawWatch) {

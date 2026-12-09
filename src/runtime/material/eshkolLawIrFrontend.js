@@ -451,13 +451,14 @@ export function compileEshkolOrJsonLawIr(sourceText, {
       { op: 'let', name: 'p_raw', expr: pressureAst },
       { op: 'letDerivative', name: 'dp_dj', ofVar: 'p_raw', wrtVar: 'j_checked' },
       { op: 'let', name: 'p_gauge', expr: irBin('max', irConst(0), irVar('p_raw')) },
+      { op: 'let', name: 'p_abs_out', expr: irBin('add', irVar('p_gauge'), irConst(101325)) },
       {
         op: 'let',
         name: 'p_out',
         expr: Object.freeze({
           op: 'select',
           cond: irBin('gt', irVar('is_tait_liquid'), irConst(0.5)),
-          whenTrue: irVar('p_gauge'),
+          whenTrue: irVar('p_abs_out'),
           whenFalse: irVar('p_old')
         })
       },

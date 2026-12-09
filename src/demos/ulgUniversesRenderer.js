@@ -2590,8 +2590,12 @@ fn fs_main(in: VsOut) -> FsOut {
   let vdh = max(0.0, dot(view_dir, half_v));
   // Consume per-body ULG material-physics PBR parameters directly from SphereInstance storage buffer!
   let sp_pbr0 = spheres[in.inst_id].pbr0; // (f0_r, f0_g, f0_b, metallic)
-  let sp_pbr1 = spheres[in.inst_id].pbr1; // (roughness, ocean_ior, crust_ior, has_pbr)
-  let has_sp_pbr = sp_pbr1.w > 0.5;
+  let sp_pbr1 = spheres[in.inst_id].pbr1; // (roughness, ocean_ior, crust_ior, surf_flags_mask)
+  let sp_surf_flags = u32(round(max(0.0, sp_pbr1.w)));
+  let has_sp_pbr = (sp_surf_flags & 1u) != 0u;
+  let sp_has_ocean = (sp_surf_flags & 2u) != 0u;
+  let sp_is_sulfur_volc = (sp_surf_flags & 4u) != 0u;
+  let sp_is_cryo_volc = (sp_surf_flags & 8u) != 0u;
   let ocean_ior = select(1.333, sp_pbr1.y, has_sp_pbr && sp_pbr1.y > 1.01);
   // Physical Cook-Torrance GGX ocean/solvent specular lobe driven by solvent refractive index!
   let spec_f0_water = vec3<f32>(ulg_dielectric_f0(ocean_ior));
@@ -2743,7 +2747,7 @@ fn fs_main(in: VsOut) -> FsOut {
     // (real differentiated continents, subduction mountain chains, craters & eroded river basins — ZERO Perlin blobs!),
     // with distant multi-body fallback for tiny un-focused background planets in L2.
     let live_sph_geo = cam.sph_geo.x > 1.5 && in.inst_id == u32(round(cam.sph_geo.z));
-    let has_ocean = select(in.color1.b > in.color1.r + 0.14, cam.sph_geo.w > -1.2, live_sph_geo);
+    let has_ocean = select(sp_has_ocean, cam.sph_geo.w > -1.2, live_sph_geo);
     var surf = in.color0.rgb;
     var water_spec = 0.0;
     var bump_strength = 0.0;
@@ -2855,7 +2859,7 @@ fn fs_main(in: VsOut) -> FsOut {
         // Dynamic CO2 / water-ice seasonal polar cap expansion & sublimation on atmosphere-bearing dry worlds (e.g. Mars!)
         let polar = smoothstep(0.79, 0.91, abs(n_hit.y) + lat_winter * 0.62 + micro_g) * bio_cool_f;
         surf = mix(surf, vec3<f32>(0.90, 0.92, 0.96), polar * select(0.0, 0.88, in.color1.w > 0.12));
-        let is_sulfur_volc = (in.color0.r > 0.85 && in.color0.g > 0.72 && in.color0.b < 0.45 && in.color1.w < 0.05);
+        let is_sulfur_volc = sp_is_sulfur_volc;
         let dry_cool_rift = cool_heat * clamp(cool_crack * 1.15 + max(0.0, thermal_v - 0.58) * 0.45, 0.0, 1.0);
         if (is_sulfur_volc) {
           let caldera = smoothstep(0.26, 0.42, thermal_v + micro_g * 1.4);
@@ -2906,7 +2910,7 @@ fn fs_main(in: VsOut) -> FsOut {
         surf = mix(in.color1.rgb, in.color0.rgb, clamp(elev * 1.15 - 0.1 + 0.25 * crater, 0.0, 1.0));
         let polar = smoothstep(0.80, 0.92, abs(n_hit.y) + lat_win_fb * 0.58 + (detail - 0.5) * 0.08);
         surf = mix(surf, vec3<f32>(0.88, 0.90, 0.94), polar * select(0.0, 0.85, in.color1.w > 0.12));
-        let is_sulfur_volc = (in.color0.r > 0.85 && in.color0.g > 0.72 && in.color0.b < 0.45 && in.color1.w < 0.05);
+        let is_sulfur_volc = sp_is_sulfur_volc;
         if (is_sulfur_volc) {
           let cald_n = fbm5(n_hit * 19.0 + seed_v * 2.1);
           let caldera = smoothstep(0.74, 0.86, cald_n);
@@ -3118,11 +3122,11 @@ fn fs_main(in: VsOut) -> FsOut {
       let ig_band = 0.5 + 0.32 * sin(n_hit.y * 14.0 + n1 * 1.4) + 0.18 * fbm5(n_hit * vec3<f32>(3.0, 11.0, 3.0) + seed_v);
       let rocky_mix = clamp(0.2 + 0.7 * n1 + 0.25 * n2, 0.0, 1.0);
       base = mix(in.color1.rgb, in.color0.rgb, mix(clamp(ig_band, 0.18, 0.92), rocky_mix, crater_w));
-      if (in.color0.b > 0.68 && in.color1.w < 0.12) {
+      if (sp_is_cryo_volc) {
         let l1 = abs(fbm5(n_hit * 8.5 + seed_v) - 0.5);
         let l2 = abs(fbm5(n_hit * 13.5 - seed_v * 1.6) - 0.5);
         let crack = max(1.0 - smoothstep(0.008, 0.032, l1), 1.0 - smoothstep(0.008, 0.028, l2));
-        let stain_col = mix(vec3<f32>(0.54, 0.30, 0.20), vec3<f32>(0.36, 0.72, 0.96), smoothstep(0.88, 0.96, in.color0.b));
+        let stain_col = mix(vec3<f32>(0.54, 0.30, 0.20), vec3<f32>(0.36, 0.72, 0.96), clamp(in.color1.b, 0.0, 1.0));
         base = mix(base, stain_col, crack * 0.62);
       }
     }
@@ -4943,7 +4947,12 @@ export function createUlgUniversesRenderer(device, canvas) {
         sphereStaging[o + 18] = Number(s.dysonCoverage) || 0.0;
         sphereStaging[o + 19] = Number(s.dysonWasteTempK || s.flags) || 0.0;
         const pbr = s.pbrOptics || null;
-        if (pbr && Array.isArray(pbr.f0Rgb)) {
+        const hasPbr = Boolean(pbr && Array.isArray(pbr.f0Rgb));
+        const surfMask = (hasPbr ? 1 : 0)
+          | (s.hasOcean ? 2 : 0)
+          | (s.isSulfurVolcanic ? 4 : 0)
+          | (s.isCryoVolcanic ? 8 : 0);
+        if (hasPbr) {
           sphereStaging[o + 20] = Number(pbr.f0Rgb[0]) || 0.04;
           sphereStaging[o + 21] = Number(pbr.f0Rgb[1]) || 0.04;
           sphereStaging[o + 22] = Number(pbr.f0Rgb[2]) || 0.04;
@@ -4951,7 +4960,7 @@ export function createUlgUniversesRenderer(device, canvas) {
           sphereStaging[o + 24] = Number(pbr.roughness) || 0.72;
           sphereStaging[o + 25] = Number(pbr.oceanIor) || 1.333;
           sphereStaging[o + 26] = Number(pbr.crustIor ?? pbr.ior) || 1.52;
-          sphereStaging[o + 27] = 1.0;
+          sphereStaging[o + 27] = surfMask;
         } else {
           sphereStaging[o + 20] = 0.04;
           sphereStaging[o + 21] = 0.04;
@@ -4960,7 +4969,7 @@ export function createUlgUniversesRenderer(device, canvas) {
           sphereStaging[o + 24] = 0.72;
           sphereStaging[o + 25] = 1.333;
           sphereStaging[o + 26] = 1.52;
-          sphereStaging[o + 27] = 0.0;
+          sphereStaging[o + 27] = surfMask;
         }
       }
       device.queue.writeBuffer(sphereBuf, 0, sphereStaging.subarray(0, sphereCount * 28));

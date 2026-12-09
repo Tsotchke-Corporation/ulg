@@ -30,6 +30,8 @@ import {
   UNIFIED_MPM_XPBD_ACCUM_BYTES,
   UNIFIED_MPM_MELT_VOXEL_BYTES,
   UNIFIED_MPM_GRID_NODE_BYTES,
+  UNIFIED_SOLID_VOXEL_BYTES,
+  UNIFIED_WRENCH_BYTES,
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
@@ -74,6 +76,10 @@ export function createSpatialWorldGpu(device, {
   mpmMeltGridDims = null,  // Optional [nx, ny, nz] for GPU molten-phase smooth isosurface grid (default [48,48,48])
   mpmDomainMinM = null,    // Optional [x, y, z] min for MPM grid (defaults to domainMinM)
   mpmDomainMaxM = null,    // Optional [x, y, z] max for MPM grid (defaults to domainMaxM)
+  customMaterialPacked = null, // Optional Float32Array of arbitrary Gate 1-2 UnifiedMatRow (32 floats/row)
+  customMaterialBank = null,   // Optional metadata bank companion for customMaterialPacked
+  enableSolidVoxels = false,   // Optional ActiveGrid3D-aligned UnifiedSolidVoxel field (96 B/cell)
+  solidBodyCount = 0,          // Optional rigid-body wrench accumulator count (32 B/body)
   tracerCount = 0
 } = {}) {
   if (!device || typeof device.createBuffer !== 'function') {
@@ -101,10 +107,12 @@ export function createSpatialWorldGpu(device, {
     });
   };
 
-  // 1. Canonical Material Closure Bank (128 B/mat) + Eshkol Multidimensional Chebyshev Closure Table
-  const materialBank = buildUnifiedMaterialClosureBank();
-  const materialBuf = allocStorage('materials', materialBank.packed.byteLength);
-  device.queue.writeBuffer(materialBuf, 0, materialBank.packed);
+  // 1. Canonical Material Closure Bank (128 B/mat — supports arbitrary Gate 1-2 Z=1..118 + compound banks!)
+  const defaultMaterialBank = customMaterialPacked ? null : buildUnifiedMaterialClosureBank();
+  const materialBank = customMaterialBank || defaultMaterialBank;
+  const materialPacked = customMaterialPacked || defaultMaterialBank.packed;
+  const materialBuf = allocStorage('materials', materialPacked.byteLength);
+  device.queue.writeBuffer(materialBuf, 0, materialPacked);
 
   const eshkolClosureBank = buildUnifiedEshkolClosureBank();
   const eshkolTableBuf = allocStorage('eshkol-closures', eshkolClosureBank.packed.data.byteLength);
@@ -372,6 +380,29 @@ export function createSpatialWorldGpu(device, {
     }
   }
 
+  // 8c. Optional Shared ActiveGrid3D Solid-Component Voxel Field + Body Wrench Accumulators + EM Potential Buffer
+  const hasSolidVoxels = Boolean(enableSolidVoxels);
+  const safeSolidBodyCount = Math.max(0, Math.trunc(Number(solidBodyCount) || 0));
+  const solidVoxelBuf = allocStorage(
+    'solid-voxels',
+    hasSolidVoxels ? (cellCount * UNIFIED_SOLID_VOXEL_BYTES) : UNIFIED_SOLID_VOXEL_BYTES
+  );
+  const wrenchBuf = allocStorage(
+    'body-wrenches',
+    Math.max(1, safeSolidBodyCount) * UNIFIED_WRENCH_BYTES
+  );
+  const emPotBuf = allocStorage(
+    'em-potentials',
+    (hasEm && hasSolidVoxels) ? (cellCount * 16) : 64
+  );
+  // 16-byte GPU-to-GPU plasma/EM boundary exhaust uniform (x = wallExhaustW, y = pAlphaW, z = pRadW, w = pFusW)
+  const plasmaExhaustBuf = device.createBuffer({
+    label: `${label}-plasma-exhaust`,
+    size: 16,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  device.queue.writeBuffer(plasmaExhaustBuf, 0, new Float32Array(4));
+
   // 9. Optional Canonical Gate-0 3D FFT Workspace
   const fftWorkspace = (enableFftN && (enableFftN & (enableFftN - 1)) === 0 && enableFftN >= 4)
     ? createFft3dWorkspaceWebGpu(device, enableFftN, { label: `${label}-fft3d` })
@@ -392,7 +423,8 @@ export function createSpatialWorldGpu(device, {
     neutronBufA, neutronBufB,
     beamBuf, tracerBuf,
     mpmParticlesBuf, mpmMetaBuf, mpmGeomBuf, mpmBondsBuf, mpmXpbdAccumBuf, mpmMeltFieldBuf,
-    mpmGridBuf, mpmHeaderBuf, mpmSpawnStateBuf
+    mpmGridBuf, mpmHeaderBuf, mpmSpawnStateBuf,
+    solidVoxelBuf, wrenchBuf, emPotBuf, plasmaExhaustBuf
   ];
 
   return {
@@ -420,6 +452,8 @@ export function createSpatialWorldGpu(device, {
     hasNeutrons,
     hasBeam,
     hasMpm,
+    hasSolidVoxels,
+    solidBodyCount: safeSolidBodyCount,
     solidNodeCount,
     solidElemCount,
     beamParticleCount,
@@ -482,6 +516,10 @@ export function createSpatialWorldGpu(device, {
     get mpmGridBuf() { return mpmGridBuf; },
     get mpmHeaderBuf() { return mpmHeaderBuf; },
     get mpmSpawnStateBuf() { return mpmSpawnStateBuf; },
+    get solidVoxelBuf() { return solidVoxelBuf; },
+    get wrenchBuf() { return wrenchBuf; },
+    get emPotBuf() { return emPotBuf; },
+    get plasmaExhaustBuf() { return plasmaExhaustBuf; },
 
     get simTimeS() { return simTimeS; },
     get stepIndex() { return stepIndex; },

@@ -424,34 +424,18 @@ export function buildInitialPlanetarySphParcels(genesisParams, {
     );
   }
 
-  // 3. Buoyant Felsic Continental Crust / C-SiC / Ice-I Crust parcels (r = 0.88..1.03)
-  //    Nucleate preferentially over cold convective downwellings (true cratonic aggregation)
-  //    while remaining 24% form oceanic island arcs; GPU SPH convection rafts & thickens them!
-  const coldPlumes = plumes.filter((pl) => pl.sign < 0);
-  const cratonSeeds = (coldPlumes.length > 0 ? coldPlumes : plumes).slice(0, genesisParams.hasOcean ? 4 : 5);
+  // 3. Buoyant Felsic Continental Crust / C-SiC / Ice-I Crust parcels
+  //    Distributed isotropically on the outer shell with zero hand-seeded craton clusters;
+  //    continents aggregate organically via GPU Rayleigh-Benard mantle convection & tangential rafting!
   for (let i = 0; i < nFelsic; i += 1) {
-    let d;
-    if (rand() < (genesisParams.hasOcean ? 0.90 : 0.78) && cratonSeeds.length > 0) {
-      const seedP = cratonSeeds[i % cratonSeeds.length];
-      const jit = randUnitSphere();
-      // Cohesive continental cratonic shields (0.24..0.58 rad) assembling into 3-4 broad continents
-      // (~32% land / ~68% open deep sapphire oceans — NEVER fragmented potholes or empty waterworlds!)
-      const spread = genesisParams.hasOcean ? (0.24 + Math.pow(rand(), 1.15) * 0.34) : (0.28 + rand() * 0.44);
-      const sx = seedP.dir[0] + jit[0] * spread;
-      const sy = seedP.dir[1] + jit[1] * spread;
-      const sz = seedP.dir[2] + jit[2] * spread;
-      const sl = Math.hypot(sx, sy, sz) || 1;
-      d = [sx / sl, sy / sl, sz / sl];
-    } else {
-      d = randUnitSphere();
-    }
-    const r = 0.90 + rand() * 0.12;
+    const d = randUnitSphere();
+    const r = 0.84 + rand() * 0.18;
     let plumeT = 0.0;
     for (const pl of plumes) {
       const dot = d[0] * pl.dir[0] + d[1] * pl.dir[1] + d[2] * pl.dir[2];
       plumeT += pl.sign * Math.exp(-Math.pow(Math.max(0, 1.0 - dot) / pl.width, 1.5));
     }
-    const thick0 = 0.38 + rand() * 0.26;
+    const thick0 = 0.34 + rand() * 0.24;
     const t0 = genesisParams.isMagmaOcean ? 0.72 : (0.18 + Math.max(0, plumeT) * 0.22);
     let [fx, fy, fz] = genesisParams.isMinorBody ? applyMinorLobe(d, r) : [d[0] * r, d[1] * r, d[2] * r];
     writeParcel(
@@ -779,11 +763,22 @@ fn advect_sph_parcels(@builtin(global_invocation_id) gid: vec3<u32>) {
   let grad_rho = vec3<f32>(gx_p.x - gx_m.x, gy_p.x - gy_m.x, gz_p.x - gz_m.x) / (2.0 * dx);
   let div_v = ((gx_p.y - gx_m.y) + (gy_p.z - gy_m.z) + (gz_p.w - gz_m.w)) / (2.0 * dx);
 
-  // 2B. Inline Gate 2 Convex Polytope Atlas EOS evaluation (fail-closed):
-  //     Query packed (T_K, P_Pa) Chebyshev density surface per species to derive real compressibility & buoyancy!
+  // 2B. Inline Gate 2 Convex Polytope Atlas EOS evaluation (fail-closed) using radially integrated
+  //     hydrostatic overburden column mass from live GPU radial_bins[0..31] (zero analytic 1-r^2 guess!):
   let t_phys_k = clamp(180.0 + temp * 3800.0, 50.0, 6000.0);
-  let depth_frac = clamp(1.0 - r * r, 0.0, 1.0);
-  let p_phys_pa = max(1.0e5, 1.0e5 + depth_frac * 2.4e11 * max(0.3, rho0 / 3.4));
+  let rbin_cur = min(31u, u32(floor(clamp(r / 1.45, 0.0, 0.999) * 32.0)));
+  var m_total_col = 0.0;
+  var m_above_col = 0.0;
+  for (var rb = 0u; rb < 32u; rb = rb + 1u) {
+    let mb = max(0.0, f32(atomicLoad(&radial_bins[rb])) / Q_M);
+    m_total_col = m_total_col + mb;
+    if (rb >= rbin_cur) {
+      let r_shell = (f32(rb) + 0.5) * (1.45 / 32.0);
+      m_above_col = m_above_col + mb / max(0.18, r_shell * r_shell);
+    }
+  }
+  let overburden_frac = clamp(m_above_col / max(1.0, m_total_col * 1.45), 0.0, 1.8);
+  let p_phys_pa = max(1.0e5, 1.0e5 + overburden_frac * 2.2e11 * max(0.3, rho0 / 3.4));
   let poly_eval = eval_polytope_atlas_bank_2d(&polytope_atlas_bank, round(species), t_phys_k, p_phys_pa);
   let eos_rho_gcc = select(rho0, clamp(poly_eval.x * 1e-3, 0.5, 18.0), poly_eval.w > 0.5 && poly_eval.x > 50.0);
   let eos_phase = select(1.0, poly_eval.z, poly_eval.w > 0.5);
@@ -873,8 +868,9 @@ fn advect_sph_parcels(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (spd > 3.2) { vel = vel * (3.2 / spd); }
   pos = pos + vel * dt;
 
-  // Soft COM-relative radial confinement to planetary volume (strictly translation-invariant!)
-  // Sub-hydrostatic minor bodies (bit 16u: asteroids/comets < 550 km) retain irregular non-spherical 3D lobes!
+  // Uniform outer escape-domain guard (identical for ALL species — ZERO species-specific shell clamps!):
+  // Iron core, silicate mantle, felsic crust, and volatile oceans differentiate strictly by Gate 2 Polytope
+  // EOS density buoyancy + hydrostatic pressure + SS self-gravity!
   var rel_new = pos - ss_com;
   let r_new = length(rel_new);
   if (is_minor && species < 2.5) {
@@ -886,19 +882,12 @@ fn advect_sph_parcels(@builtin(global_invocation_id) gid: vec3<u32>) {
       vel = vel * 0.20;
     }
   } else if (species < 2.5 || abs(species - 4.0) < 0.3) {
-    let r_max = select(select(1.06, 1.12, abs(species - 2.0) < 0.3), 0.72, species < 0.5);
+    let r_max = 1.24;
     if (r_new > r_max) {
       let nr = rel_new / max(1e-5, r_new);
       pos = ss_com + nr * r_max;
       let vr_out = dot(vel, nr);
       if (vr_out > 0.0) { vel = vel - nr * (vr_out * 1.15); }
-    }
-    // Keep surface crust & ocean parcels right on the lithospheric shell
-    if (abs(species - 2.0) < 0.3 && r_new < 0.86) {
-      pos = ss_com + (rel_new / max(1e-5, r_new)) * 0.86;
-    }
-    if (abs(species - 4.0) < 0.3 && r_new < 0.94) {
-      pos = ss_com + (rel_new / max(1e-5, r_new)) * 0.94;
     }
   }
 

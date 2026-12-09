@@ -850,6 +850,7 @@ export function createPlanetaryAtmosphereElectricSessionWebGpu(device, {
   const emB = device.createBuffer({ label: `${label}-em-b`, size: emInit.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST | GPU_BUF.COPY_SRC });
   const telBuf = device.createBuffer({ label: `${label}-tel`, size: 32, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC });
   const telReadBuf = device.createBuffer({ label: `${label}-tel-read`, size: 32, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
+  const velReadBuf = device.createBuffer({ label: `${label}-vel-read`, size: emInit.byteLength, usage: GPU_BUF.MAP_READ | GPU_BUF.COPY_DST });
 
   device.queue.writeBuffer(atmoA, 0, atmoInit);
   device.queue.writeBuffer(atmoB, 0, atmoInit);
@@ -880,6 +881,8 @@ export function createPlanetaryAtmosphereElectricSessionWebGpu(device, {
   let ePing = 0;
   let stepIndex = 0;
   let mapInFlight = false;
+  let velMapInFlight = false;
+  let latestVelocityField = null;
   let disposed = false;
   let lastTelemetry = Object.freeze({
     schema: ULG_PLANETARY_ATMO_EM_SCHEMA,
@@ -1030,7 +1033,33 @@ export function createPlanetaryAtmosphereElectricSessionWebGpu(device, {
       mapInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 32);
     }
+    const doVel = !velMapInFlight && velReadBuf.mapState === 'unmapped' && (!latestVelocityField || (stepIndex % 4 === 0));
+    if (doVel) {
+      velMapInFlight = true;
+      enc.copyBufferToBuffer(ePing === 0 ? emA : emB, 0, velReadBuf, 0, emInit.byteLength);
+    }
     device.queue.submit([enc.finish()]);
+
+    if (doVel) {
+      velReadBuf.mapAsync(GPU_BUF.MAP_READ).then(() => {
+        if (!disposed) {
+          const raw = new Float32Array(velReadBuf.getMappedRange(0, emInit.byteLength));
+          const count = W * H;
+          const uEast = new Float32Array(count);
+          const vNorth = new Float32Array(count);
+          for (let ci = 0; ci < count; ci += 1) {
+            uEast[ci] = raw[ci * 12 + 8];
+            vNorth[ci] = raw[ci * 12 + 9];
+          }
+          latestVelocityField = Object.freeze({ width: W, height: H, uEast, vNorth, stepIndex });
+        }
+        try { velReadBuf.unmap(); } catch {}
+      }).catch(() => {
+        try { if (velReadBuf.mapState === 'mapped') velReadBuf.unmap(); } catch {}
+      }).finally(() => {
+        velMapInFlight = false;
+      });
+    }
 
     if (doTel) {
       try {
@@ -1074,7 +1103,7 @@ export function createPlanetaryAtmosphereElectricSessionWebGpu(device, {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    for (const b of [paramsBuf, atmoA, atmoB, emA, emB, telBuf, telReadBuf]) {
+    for (const b of [paramsBuf, atmoA, atmoB, emA, emB, telBuf, telReadBuf, velReadBuf]) {
       try { b.destroy(); } catch {}
     }
   }
@@ -1089,6 +1118,7 @@ export function createPlanetaryAtmosphereElectricSessionWebGpu(device, {
     get enableTriboelectric() { return triboEnabled; },
     // Zero-copy live GPU buffer sampled directly by LIT_SPHERE_WGSL!
     getResidentEmVisBuffer: () => (ePing === 0 ? emA : emB),
+    getLatestVelocityField: () => latestVelocityField,
     getTelemetry: () => lastTelemetry,
     setEnableTriboelectric,
     step,

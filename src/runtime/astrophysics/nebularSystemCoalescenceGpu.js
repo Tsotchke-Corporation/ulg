@@ -157,10 +157,10 @@ fn eval_disk_temp_k(r_au: f32) -> f32 {
 // Conserves total parcel mass budget p.pos_m.w: uncondensed species remain in vapor/gas phase until crossing
 // their condensation front (Fe-Ni 1380 K, Silicate 1200 K, Carbon/SiC 920 K, H2O Snow Line 170 K, CO/CH4 65 K).
 fn eval_condensate_weights(temp_k: f32, c_to_o: f32, met: f32) -> vec4<f32> {
-  let f_fe  = smoothstep(1480.0, 1280.0, temp_k);
-  let f_sil = smoothstep(1300.0, 1100.0, temp_k);
-  let f_c   = smoothstep(1040.0, 820.0, temp_k);
-  let f_h2o = smoothstep(192.0, 148.0, temp_k);
+  let f_fe  = 1.0 - smoothstep(1280.0, 1480.0, temp_k);
+  let f_sil = 1.0 - smoothstep(1100.0, 1300.0, temp_k);
+  let f_c   = 1.0 - smoothstep(820.0, 1040.0, temp_k);
+  let f_h2o = 1.0 - smoothstep(148.0, 192.0, temp_k);
 
   // Chemical elemental partitioning controlled smoothly by C/O ratio:
   // High C/O (> 0.78) locks O into CO gas, starving H2O/SiO2 and enriching refractory C/SiC!
@@ -196,7 +196,7 @@ fn deposit_annuli(@builtin(global_invocation_id) gid: vec3<u32>) {
   let met = max(0.015, params.metallicity_solar);
   let w4 = eval_condensate_weights(temp_k, params.c_to_o, met);
   // Super-volatile CO2/NH3/CH4/CO ice condensation in outer disk (< 72 K)
-  let f_svol = smoothstep(82.0, 44.0, temp_k);
+  let f_svol = 1.0 - smoothstep(44.0, 82.0, temp_k);
   let w_svol = f_svol * (0.36 + 0.24 * smoothstep(0.55, 0.95, params.c_to_o)) * clamp(0.45 + 0.55 * met, 0.08, 2.6);
 
   // Conserved parcel total nebular mass budget lives in p.pos_m.w (NEVER overwritten with non-conserved weights!)
@@ -214,7 +214,7 @@ fn deposit_annuli(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Host-star XUV photoevaporative outer-disk gas dispersal scaled cleanly over the 10x coalescence horizon!
   let xuv_decay = exp(-f32(params.step_index) * 0.00014 * pow(max(0.05, params.star_lum_solar), 0.18));
-  let gas_local = params.gas_fraction * m_budget * xuv_decay * pow(max(0.15, r_au), -0.35) * smoothstep(params.r_max_au * 1.05, params.r_max_au * 0.55, r_au);
+  let gas_local = params.gas_fraction * m_budget * xuv_decay * pow(max(0.15, r_au), -0.35) * (1.0 - smoothstep(params.r_max_au * 0.55, params.r_max_au * 1.05, r_au));
 
   p.thermo = vec4<f32>(temp_k, ice_f, p.thermo.z, r_au);
   p.info = vec4<f32>(fe_f, sil_f, c_f, 1.0);
@@ -265,7 +265,7 @@ fn finalize_annuli(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Runaway H2/He gas envelope capture when coalesced solid core crosses critical mass threshold
   // outside or near the snow line (Mizuno-Pollack core-accretion instability)!
-  let cold_capture = smoothstep(460.0, 145.0, temp_k);
+  let cold_capture = 1.0 - smoothstep(145.0, 460.0, temp_k);
   let core_excess = smoothstep(26.0, 96.0, m_sol * (0.55 + 0.65 * cold_capture));
   let gas_env_frac = clamp(core_excess * clamp(m_gas / (cnt_n * 0.22 + 1.0), 0.0, 1.0) * 0.88, 0.0, 0.92);
 

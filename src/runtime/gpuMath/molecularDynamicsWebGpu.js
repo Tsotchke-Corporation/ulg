@@ -19,6 +19,7 @@ import {
   computeBufferBinding,
   createCachedExplicitComputePipeline
 } from '../webgpuComputeLayout.js';
+import { getSharedIce9RootNode } from '../material/ice9CrystalCompendium.js';
 
 export const ULG_GPU_MD_SCHEMA = 'ulg.gpumath.molecular-dynamics-webgpu.v1';
 export const MD_POTENTIAL_MODELS = Object.freeze({
@@ -1601,7 +1602,81 @@ function periodicMinBasisDistanceRatio(basis, cellScale) {
  * distance ratio `rNnPerA` across all canonical and Ice9 crystal structures.
  */
 export function resolveCrystalMdTemplate(crystalStructure = 'fcc') {
-  const struct = String(crystalStructure || 'fcc').toLowerCase();
+  const rawName = String(crystalStructure || 'fcc').trim();
+  const struct = rawName.toLowerCase();
+
+  // First check ULG's canonical Ice9 Root-Node Compendium so ALL 27 crystal polymorphs
+  // (cubic spinel AlON, corundum, fluorite, rutile, perovskite, Ice Ih/IX/VII, alpha-quartz,
+  // rhombohedral A7 Bi hopper, graphite A9, zincblende, rocksalt, etc.) feed their real
+  // Wyckoff fractional sites & crystallographic c/a metric directly into GPU MD!
+  const ice9Node = getSharedIce9RootNode();
+  const ice9Struct = ice9Node?.getStructure?.(rawName) || null;
+  if (ice9Struct && Array.isArray(ice9Struct.basisFractional) && ice9Struct.basisFractional.length > 0
+    && struct !== 'fcc' && struct !== 'bcc' && struct !== 'hcp' && struct !== 'diamond'
+    && struct !== 'fcc-a1' && struct !== 'bcc-a2' && struct !== 'hcp-a3' && struct !== 'diamond-a4'
+  ) {
+    const cOverA = Math.max(0.45, Math.min(3.5, Number(ice9Struct.cOverA) || 1.0));
+    const isHexTrig = ice9Struct.crystalSystem === 'hexagonal' || ice9Struct.crystalSystem === 'trigonal';
+    const basis = [];
+    const fracWrap = (v) => ((v % 1) + 1) % 1;
+    if (isHexTrig) {
+      // Exact orthorhombic C-centered doubling of a gamma=120 deg hexagonal/trigonal cell:
+      // x_orth = u - 0.5 * v, y_orth = v (scaled by sqrt(3)/2 along y -> aspect [1, sqrt(3), c/a])
+      const seen = new Set();
+      const pushUnique = (x, y, z) => {
+        const fx = fracWrap(x);
+        const fy = fracWrap(y);
+        const fz = fracWrap(z);
+        const key = `${Math.round(fx * 1000)}:${Math.round(fy * 1000)}:${Math.round(fz * 1000)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          basis.push([fx, fy, fz]);
+        }
+      };
+      for (const site of ice9Struct.basisFractional) {
+        const u = Number(site[0]) || 0;
+        const v = Number(site[1]) || 0;
+        const w = Number(site[2]) || 0;
+        // Convert hexagonal (u, v) into orthorhombic cell with a_orth = a, b_orth = sqrt(3)*a:
+        // x_cart = (u - 0.5*v)*a -> x_frac = u - 0.5*v; y_cart = (sqrt(3)/2)*v*a -> y_frac = 0.5*v
+        pushUnique(u - 0.5 * v, 0.5 * v, w);
+        pushUnique(u - 0.5 * v + 0.5, 0.5 * v + 0.5, w);
+      }
+      const cellScale = normalizeAspectScale([1.0, Math.SQRT3 || Math.sqrt(3), cOverA]);
+      const rNn = periodicMinBasisDistanceRatio(basis, cellScale);
+      if (basis.length > 0 && Number.isFinite(rNn) && rNn > 0.08) {
+        return {
+          basis,
+          basisCount: basis.length,
+          cellScale,
+          rNnPerA: rNn,
+          idealCoordination: Math.max(2, Math.trunc(Number(ice9Struct.coordinationNumber) || 6) + Math.max(0, Math.trunc(Number(ice9Struct.secondShellCoord) || 0))),
+          ice9StructureId: ice9Struct.id
+        };
+      }
+    } else {
+      for (const site of ice9Struct.basisFractional) {
+        basis.push([
+          fracWrap(Number(site[0]) || 0),
+          fracWrap(Number(site[1]) || 0),
+          fracWrap(Number(site[2]) || 0)
+        ]);
+      }
+      const cellScale = normalizeAspectScale([1.0, 1.0, cOverA]);
+      const rNn = periodicMinBasisDistanceRatio(basis, cellScale);
+      if (basis.length > 0 && Number.isFinite(rNn) && rNn > 0.08) {
+        return {
+          basis,
+          basisCount: basis.length,
+          cellScale,
+          rNnPerA: rNn,
+          idealCoordination: Math.max(2, Math.trunc(Number(ice9Struct.coordinationNumber) || 6) + Math.max(0, Math.trunc(Number(ice9Struct.secondShellCoord) || 0))),
+          ice9StructureId: ice9Struct.id
+        };
+      }
+    }
+  }
+
   if (struct === 'bcc' || struct === 'bcc-a2' || struct.startsWith('cscl') || struct === 'ice-vii') {
     const basis = [[0, 0, 0], [0.5, 0.5, 0.5]];
     const cellScale = [1, 1, 1];

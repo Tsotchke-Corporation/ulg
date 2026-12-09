@@ -804,9 +804,9 @@ export function elementMaterialClosure(atomicNumberZ, options = {}) {
       }),
       propertyProvenanceEntry({
         paths: lowerLevelPaths,
-        status: DS.LOWER_LEVEL_SIMULATION,
+        status: DS.DERIVED_FROM_LOWER_LEVEL,
         source: 'relativistic-atomic-dft+universal-bonding-debye-trouton',
-        method: 'relativistic PBE-KH+SO atomic DFT plus universal bonding cold curve, Debye/Lindemann thermal-melting, and Trouton boiling closure'
+        method: 'analytical universal bonding cold curve, Debye/Lindemann thermal-melting, and Trouton boiling closures derived from relativistic PBE-KH+SO atomic DFT'
       }),
       ...(hasNonmetalOpticalClosure ? [
         propertyProvenanceEntry({

@@ -716,7 +716,10 @@ fn emit_static_contact(
   n_to_a: vec3<f32>, mat: MaterialRow, kind: f32, man_cnt: u32, ref_len: f32
 ) {
   let slot = atomicAdd(&contact_meta[0], 1u);
-  if (slot >= ppf.max_contacts) { return; }
+  if (slot >= ppf.max_contacts) {
+    atomicAdd(&contact_meta[3], 1u);
+    return;
+  }
   let ra_loc = q_rot_inv(b.quat, p_a_world - b.pos_m.xyz);
   let kind_pack = f32((u32(round(kind)) & 15u) | (max(1u, man_cnt) << 4u));
   contacts[slot] = ContactRow(
@@ -894,6 +897,7 @@ fn check_body_plane(
 fn ppf_clear_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x == 0u) {
     atomicStore(&contact_meta[0], 0u);
+    atomicStore(&contact_meta[3], 0u);
   }
 }
 
@@ -990,7 +994,10 @@ fn emit_pair_contact(
   e_pair: f32, mu_pair: f32, restit_pair: f32, man_cnt: u32, ref_len: f32
 ) {
   let slot = atomicAdd(&contact_meta[0], 1u);
-  if (slot >= ppf.max_contacts) { return; }
+  if (slot >= ppf.max_contacts) {
+    atomicAdd(&contact_meta[3], 1u);
+    return;
+  }
   let ra_loc = q_rot_inv(ba.quat, p_a_w - ba.pos_m.xyz);
   let rb_loc = q_rot_inv(bb.quat, p_b_w - bb.pos_m.xyz);
   let kind_pack = f32(max(1u, man_cnt) << 4u);
@@ -1776,8 +1783,13 @@ fn ppf_iter_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let br_a = select(1.0, clamp(dot(br_a_vec, -n), 0.0, 1.0), a_dyn);
   let br_b = select(1.0, clamp(dot(br_b_vec, n), 0.0, 1.0), b_dyn);
 
-  let share_a = mix(1.0, 0.06, br_a);
-  let share_b = mix(1.0, 0.06, br_b);
+  // Exact Newton's 3rd Law on all free/glancing dynamic-dynamic pairs (share_a == share_b == 1.0 -> j_n_a == -j_n_b).
+  // Only when a body is directly braced against an infinite-mass static floor along -n (br >= 0.72), bounded
+  // Guendelman-Bridson static-support shock propagation transfers the excess normal reaction to the static floor!
+  let br_a_strong = smoothstep(0.72, 0.96, br_a);
+  let br_b_strong = smoothstep(0.72, 0.96, br_b);
+  let share_a = mix(1.0, 0.25, br_a_strong);
+  let share_b = mix(1.0, 0.25, br_b_strong);
   let wa_eff = wa_raw * share_a;
   let wb_eff = wb_raw * share_b;
   let w_tot = wa_eff + wb_eff;
@@ -2382,8 +2394,9 @@ fn ppf_recover_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s_hug = max(0.8, mat.plast_eos.y);
     let gamma_mg = max(0.3, mat.em_shock.w);
     let eta_shock = clamp(imp_v * 0.0045, 0.0, 0.38);
+    // Rankine-Hugoniot specific shock internal energy dE_RH = 0.5 * P_H * eta / rho0 [J/kg] -> dT = dE_RH / cp [K]
     let p_mg = eval_mie_gruneisen_shock_pressure(eta_shock, rho0, c0, s_hug, gamma_mg, 0.0, 0.0).x;
-    dT_impact = dT_impact + clamp((0.5 * p_mg * eta_shock / rho0) * 0.025 * ppf.shock_eos_gain * ppf.thermal_gain * dt / cp, 0.0, 85.0);
+    dT_impact = dT_impact + clamp((0.5 * p_mg * eta_shock / rho0) * 0.025 * ppf.shock_eos_gain * ppf.thermal_gain / cp, 0.0, 85.0);
   }
 
   if (do_frac || dT_impact > 0.001) {
@@ -2771,7 +2784,7 @@ export function createPpfContactSolverWebGpu(device, {
   const contactsBuf = device.createBuffer({ label: `${label}-contacts`, size: safeSize(rawMaxContacts * 64, 64), usage: GPU_BUF.STORAGE });
   const maxBsorted = Math.min(rawMaxBsorted, Math.floor(bSortedIdxBuf.size / 4));
   const maxContacts = Math.min(rawMaxContacts, Math.floor(contactsBuf.size / 64));
-  const contactMetaBuf = device.createBuffer({ label: `${label}-contact-meta`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
+  const contactMetaBuf = device.createBuffer({ label: `${label}-contact-meta`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST });
   const indirectArgsBuf = device.createBuffer({ label: `${label}-indirect-args`, size: 16, usage: GPU_BUF.STORAGE | GPU_BUF.INDIRECT | GPU_BUF.COPY_DST });
   const dummyJointsBuf = jointsBuf ? null : device.createBuffer({ label: `${label}-dummy-joints`, size: 96, usage: GPU_BUF.STORAGE });
   const effectiveJointsBuf = jointsBuf || dummyJointsBuf;
@@ -3124,7 +3137,8 @@ export function createPpfContactSolverWebGpu(device, {
   const wgPart = Math.max(1, Math.ceil(Math.max(1, particleCount) / 64));
   const wgBcells = Math.max(1, Math.ceil((bCellCount + 1) / 64));
 
-  let curIterations = Math.max(1, Math.min(24, Math.trunc(finiteNum(iterations, 8))));
+  // Hard Section 3 indirect dispatch budget: curIterations + 2 restitution indirect dispatches <= 16 ALWAYS!
+  let curIterations = Math.max(1, Math.min(14, Math.trunc(finiteNum(iterations, 8))));
   let curGhat = Math.max(0.004, Math.min(0.12, finiteNum(barrierGap, 0.016)));
   let curStiffness = Math.max(0.1, Math.min(10.0, finiteNum(stiffnessScale, 1.0)));
   let curFrictionEps = Math.max(1e-4, Math.min(0.05, finiteNum(frictionEps, 0.002)));
@@ -3133,7 +3147,7 @@ export function createPpfContactSolverWebGpu(device, {
 
   function writeParams(dt, runtimeState) {
     if (disposed) return;
-    curIterations = Math.max(1, Math.min(24, Math.trunc(finiteNum(runtimeState.ppfIterations, curIterations))));
+    curIterations = Math.max(1, Math.min(14, Math.trunc(finiteNum(runtimeState.ppfIterations, curIterations))));
     curGhat = Math.max(0.004, Math.min(0.12, finiteNum(runtimeState.ppfBarrierGap, curGhat)));
     curStiffness = Math.max(0.1, Math.min(10.0, finiteNum(runtimeState.ppfStiffnessScale, curStiffness)));
     curFrictionScale = Math.max(0.0, Math.min(2.5, finiteNum(runtimeState.ppfFrictionScale, curFrictionScale)));
@@ -3312,7 +3326,7 @@ export function registerPpfContactSolverModule(registry) {
     },
     parameterSchema: {
       dt: { type: 'number', min: 1e-4, max: 0.012, required: false },
-      iterations: { type: 'number', min: 1, max: 24, required: false },
+      iterations: { type: 'number', min: 1, max: 14, required: false },
       barrierGap: { type: 'number', min: 0.004, max: 0.12, required: false }
     },
     stateLayout: {
@@ -3326,10 +3340,11 @@ export function registerPpfContactSolverModule(registry) {
     scaleRangeM: [1e-2, 1e2],
     async stepCapsule(capsule, { createSimulationArtifact, device } = {}) {
       const p = capsule?.input?.parameters || {};
-      const resolvedIterations = Math.max(1, Math.min(24, Math.trunc(finiteNum(p.iterations, 8))));
+      const resolvedIterations = Math.max(1, Math.min(14, Math.trunc(finiteNum(p.iterations, 8))));
       const resolvedBarrierGap = Math.max(0.004, Math.min(0.12, finiteNum(p.barrierGap, 0.016)));
       const resolvedDt = Math.max(1e-4, Math.min(0.012, finiteNum(p.dt, 1 / 240)));
       const taskId = capsule?.taskId || 'ppf-contact-solver';
+      const hasLiveGpuDevice = Boolean(device && typeof device.createBuffer === 'function');
       return createSimulationArtifact({
         artifactId: `${taskId}:ppf-contact-solver:iter-${resolvedIterations}`,
         taskKind: capsule?.taskKind || 'simulation.step',
@@ -3344,15 +3359,17 @@ export function registerPpfContactSolverModule(registry) {
           dt: resolvedDt,
           iterations: resolvedIterations,
           barrierGap: resolvedBarrierGap,
-          gpuReady: Boolean(device)
+          gpuReady: hasLiveGpuDevice,
+          indirectDispatchesPerSubstep: resolvedIterations + 2
         },
         execution: { backend: 'webgpu-ppf-contact-solver', placement: 'local' },
         validity: {
           finite: Number.isFinite(resolvedDt) && Number.isFinite(resolvedBarrierGap),
-          withinDomain: resolvedBarrierGap >= 0.004 && resolvedBarrierGap <= 0.12
+          withinDomain: hasLiveGpuDevice && resolvedBarrierGap >= 0.004 && resolvedBarrierGap <= 0.12
         },
         validation: {
-          status: 'pass',
+          status: hasLiveGpuDevice ? 'pass' : 'blocked',
+          reason: hasLiveGpuDevice ? 'live-webgpu-device-present' : 'webgpu-device-required',
           validationMode: 'gpu-ppf-contact-solver',
           scientificValidation: false,
           fullPhysicsValidation: false

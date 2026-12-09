@@ -288,7 +288,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     pressureRole: 0, // Atmospheric + plasma kinetic + Faraday eddy-current load on 316LN vacuum vessel (role=0)!
     heatFluxRole: 1, // SOL strike heat flux heats ONLY W divertor ring (role=1)!
     uniformPressurePa: initPlasmaPressPa,
-    uniformHeatFluxWM2: 4.5e6,
+    uniformHeatFluxWM2: 0.0,
+    heatFluxAreaM2: divertorAreaM2,
     convectiveHWM2K: 9500.0,
     rayleighDamp: 350.0,
     enableDamage: true,
@@ -307,7 +308,8 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     muFriction: 0.45,
     velDragS1: 0.15,
     ambientTempK: 420.0,
-    extHeatFluxWM2: 4.5e6,
+    extHeatFluxWM2: 0.0,
+    extHeatAreaM2: divertorAreaM2,
     extHeatThickM: 0.025,
     coolHWM2K: 9500.0,
     coolSinkTempK: 480.0,
@@ -520,36 +522,15 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       : 99.0;
     const kink = params.plasmaCurrentMA > 0.5 && q95Live < 2.0;
 
-    // 2-Way closed-loop plasma <-> W divertor coupling driven strictly by live GPU power & W temperature!
-    const sPrev = shellOp.getTelemetry();
+    // Explicit external control inputs only — ZERO host-side disruption kink overrides, synthetic W influx,
+    // or host plasma-to-divertor heat flux coupling (shellOp & mpmOp consume live GPU plasmaExhaustBuf directly!)
     const mPrev = mhdOp.getTelemetry();
-    const wTempPrev = sPrev.hasReadback ? sPrev.role1MaxTempK : 1150.0;
-    const wInflux = ((sPrev.hasReadback && sPrev.breachAreaM2 > 0.01) || wTempPrev > 3300.0) ? 4.5e18 : 0.0;
-
-    // Continuous physical separatrix power -> W divertor strike flux (W/m^2 over circumference-scaled wetted strike zone)
-    const pAlphaPrevMW = mPrev.hasReadback ? mPrev.alphaPowerMW : 0;
-    const pRadPrevMW = mPrev.hasReadback ? mPrev.radiatedPowerMW : 0;
-    const pSepW = Math.max(0, (pAlphaPrevMW + params.auxHeatingMW - pRadPrevMW) * 1e6);
-    const kinkExcess = Math.max(0.0, 2.0 - q95Live);
-    // Stored plasma thermal energy W_th PLUS real poloidal magnetic disruption energy W_mag = 0.5 * L_p * I_p^2
-    // dumped onto the W divertor during a q_95 < 2 Kruskal-Shafranov kink & current quench (strictly 0 when q_95 >= 2!)
     const tiPrevKeV = mPrev.hasReadback ? Math.max(0.1, mPrev.meanTiKeV) : params.initialCoreTempKev;
-    const wThJ = 3.0 * (params.electronDensity1e20 * 1e20) * (tiPrevKeV * 1e3 * 1.602176634e-19) * plasmaVolM3 * 0.4;
-    const lPlasmaH = 4e-7 * Math.PI * R0 * Math.max(0.5, Math.log((8.0 * R0) / Math.max(0.1, a0)) - 1.75);
-    const iPlasmaA = params.plasmaCurrentMA * 1e6;
-    const wMagJ = 0.5 * lPlasmaH * iPlasmaA * iPlasmaA;
-    const kinkFluxWM2 = kink
-      ? Math.min(3.4e8, ((wThJ / 0.12) + (0.28 * wMagJ / 0.40)) / divertorAreaM2 * Math.min(1.0, 0.55 + kinkExcess))
-      : 0.0;
-    const solHeatFluxWM2 = Math.min(3.5e8, (pSepW / divertorAreaM2) + kinkFluxWM2);
 
-    // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport + live I_p poloidal B scaling + MHD kink ergodization
     const bScale = Math.max(1e-4, bLivePrev / bInitRefT);
     const polScale = Math.max(1e-4, params.plasmaCurrentMA / ipInitRefMA);
     const bPolLiveT = Math.max(0.25, (0.2 * Math.max(0.1, params.plasmaCurrentMA)) / (a0 * Math.sqrt(Math.max(1.0, kappa))));
     const kappaPerpLive = 44.0 / (Math.sqrt(Math.max(0.25, a0)) * bInitRefT * bInitRefT * Math.pow(bPolLiveT, 0.65));
-    const kPerpMhd = kappaPerpLive + (kink ? 240.0 * Math.min(1.0, 0.25 + kinkExcess) : 0.0);
-    // Real vacuum vessel structural pressure: atmospheric + plasma kinetic + live Faraday eddy-current Lorentz load (TF coils carry static B^2/2mu0!)
     const iEddyAbsA = Math.abs(scPrev.currents[nCoils] || 0);
     const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));
     const eddyLoopLenM = 2.0 * Math.PI * (a0 * 1.25);
@@ -562,17 +543,19 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       fieldPeriods: 0,
       neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: kPerpMhd,
-      wImpurityInfluxM3S: wInflux
+      kappaPerp: kappaPerpLive,
+      wImpurityInfluxM3S: 0.0
     });
     shellOp.setParams({
       pressureRole: 0,
       heatFluxRole: 1,
-      uniformHeatFluxWM2: solHeatFluxWM2,
+      uniformHeatFluxWM2: 0.0,
+      heatFluxAreaM2: divertorAreaM2,
       uniformPressurePa: vesselPressPa
     });
     mpmOp.setParams({
-      extHeatFluxWM2: solHeatFluxWM2,
+      extHeatFluxWM2: 0.0,
+      extHeatAreaM2: divertorAreaM2,
       coolHWM2K: 9500.0,
       coolSinkTempK: 480.0
     });

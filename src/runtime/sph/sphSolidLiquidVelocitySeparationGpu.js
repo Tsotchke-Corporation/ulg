@@ -34,7 +34,8 @@ import { createGpuResourceLeaseScope } from './gpuResourceLease.js';
 import {
   computeBufferBinding,
   createCachedExplicitBindGroup,
-  createCachedExplicitComputePipeline
+  createCachedExplicitComputePipeline,
+  unwrapWebGpuCacheDevice
 } from '../webgpuComputeLayout.js';
 
 export const ULG_SOLID_LIQUID_SLIP_SCHEMA =
@@ -335,8 +336,8 @@ fn g2p_apply_separated_velocities(@builtin(global_invocation_id) id: vec3<u32>) 
 }
 `;
 
-const mixedContinuumDetectCache = new WeakMap();
 const cachedDeviceSlipStages = new WeakMap();
+const cachedDeviceSlipLostHooks = new WeakSet();
 
 const SOLID_FLAG_OFFSET = MLS_MPM_GPU_PARTICLE_MECHANICS_ROW_LAYOUT.findIndex((s) => s.startsWith('solidFlag:'));
 const EOS_MODEL_OFFSET = MLS_MPM_GPU_PARTICLE_MECHANICS_ROW_LAYOUT.findIndex((s) => s.startsWith('eosModelId:'));
@@ -344,17 +345,16 @@ const MECHANICS_STRIDE = MLS_MPM_GPU_PARTICLE_MECHANICS_ROW_LAYOUT.length;
 const STATE_STRIDE = SPH_GPU_PARTICLE_STATE_ROW_LAYOUT.length;
 
 /**
- * Memoized O(1) steady-state check whether a packed continuum particle set
- * contains BOTH solid (`solidFlag > 0.5`) and liquid (`!solid && eos == 1`)
- * continuum MPM carriers, plus a representative particle mass for fixed-point
- * accumulator scaling.
+ * Live check whether a packed continuum particle set contains BOTH solid
+ * (`solidFlag > 0.5`) and liquid (`!solid && eos == 1`) continuum MPM carriers,
+ * plus a representative particle mass for fixed-point accumulator scaling.
+ * Scans live `mechanics` without freezing stale results across in-place phase
+ * transitions (melting/solidification).
  */
 export function detectMixedSolidLiquidContinuumState(mlsMpmParticleState, sphParticleState = null) {
   if (!mlsMpmParticleState || typeof mlsMpmParticleState !== 'object') {
     return { hasMixedSolidLiquid: false, refParticleMassKg: 1.0 };
   }
-  const cached = mixedContinuumDetectCache.get(mlsMpmParticleState);
-  if (cached) return cached;
   const mechanics = mlsMpmParticleState.mechanics;
   const count = Math.max(0, Math.trunc(mlsMpmParticleState.particleCount ?? sphParticleState?.particleCount ?? 0));
   let hasSolid = false;
@@ -387,9 +387,7 @@ export function detectMixedSolidLiquidContinuumState(mlsMpmParticleState, sphPar
     }
     if (massCount > 0) refMass = massSum / massCount;
   }
-  const info = Object.freeze({ hasMixedSolidLiquid: hasSolid && hasLiquid, refParticleMassKg: refMass });
-  mixedContinuumDetectCache.set(mlsMpmParticleState, info);
-  return info;
+  return Object.freeze({ hasMixedSolidLiquid: hasSolid && hasLiquid, refParticleMassKg: refMass });
 }
 
 export function resolveSolidLiquidSlipFixedScale(refParticleMassKg = 1.0) {
@@ -526,10 +524,24 @@ export function runCachedSphSolidLiquidVelocitySeparationStep({
   const maxBinding = device.limits?.maxStorageBufferBindingSize ?? (128 * 1024 * 1024);
   if (nodeCount * 32 > maxBinding) return false;
 
-  let byDims = cachedDeviceSlipStages.get(device);
+  const cacheDevice = unwrapWebGpuCacheDevice(device) ?? device;
+  let byDims = cachedDeviceSlipStages.get(cacheDevice);
   if (!byDims) {
     byDims = new Map();
-    cachedDeviceSlipStages.set(device, byDims);
+    cachedDeviceSlipStages.set(cacheDevice, byDims);
+    if (!cachedDeviceSlipLostHooks.has(cacheDevice) && typeof cacheDevice?.lost?.then === 'function') {
+      cachedDeviceSlipLostHooks.add(cacheDevice);
+      cacheDevice.lost.then(() => {
+        const entries = cachedDeviceSlipStages.get(cacheDevice);
+        if (entries) {
+          for (const cachedStage of entries.values()) {
+            try { cachedStage.destroy(); } catch {}
+          }
+          entries.clear();
+          cachedDeviceSlipStages.delete(cacheDevice);
+        }
+      }).catch(() => {});
+    }
   }
   const key = `${nx}x${ny}x${nz}`;
   let stage = byDims.get(key);

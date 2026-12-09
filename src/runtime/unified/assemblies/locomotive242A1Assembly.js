@@ -37,11 +37,10 @@ import {
 } from '../materialClosureBank.js';
 import {
   LOCO_AXLE_LAYOUT,
-  LOCO_XPBD_GEOM,
-  ULG_DERIVED_DRY_RAIL_MU,
-  ULG_STEAM_R_J_KGK,
-  computeExactSliderCrossheadX
+  LOCO_XPBD_GEOM
 } from '../../steam/locomotiveMechanicsXpbd.js';
+import { createLocomotiveSteamXpbdSession } from '../../steam/locomotiveSteamXpbdGpu.js';
+import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
 
 export const SNCF_242A1_UNIFIED_SPECS = Object.freeze({
   name: 'SNCF 242 A 1 (André Chapelon, 1946)',
@@ -375,15 +374,58 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     body0ProlateXY: mpmPacked.body0ProlateXY,
     body0ProlateZY: mpmPacked.body0ProlateZY
   });
+  // Operator 7 — 100% GPU Kinetic 3D Cylinder Steam + 2-Way Coupled XPBD Slider-Crank & 20-Body Walschaerts Valve Gear!
+  // Executes inside the SAME UnifiedLawGraph GPU submit (zero CPU Math.sin kinematics or lumped JS drivetrain ODEs!).
+  const steamXpbdSession = createLocomotiveSteamXpbdSession(device, {
+    particleCount: 6144,
+    initialBoilerBar: coldInit ? 0.0 : params.initialBoilerBar,
+    initialSuperheatK: coldInit ? 300.0 : (tSatInit + 165.0),
+    initialSpeedMs: params.initialSpeedKmh / 3.6,
+    initialCutoffFrac: params.hpCutoffFrac,
+    label: 'sncf-242a1-steam-xpbd'
+  });
+  let xpbdStepInput = {
+    boilerPressureGaugeBar: coldInit ? 0.0 : params.initialBoilerBar,
+    superheatTempK: coldInit ? 300.0 : (tSatInit + 165.0)
+  };
+  const steamXpbdOp = Object.freeze({
+    id: 'locomotive-steam-xpbd',
+    after: Object.freeze([mpmOp.id]),
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    isActive: () => true,
+    prepareStep() {},
+    encodeStep(encoder, _w, dtStepS, { readTelemetry = false } = {}) {
+      const doRead = steamXpbdSession.encodeStep(encoder, {
+        dtTotalS: dtStepS,
+        boilerPressureGaugeBar: xpbdStepInput.boilerPressureGaugeBar,
+        superheatTempK: xpbdStepInput.superheatTempK,
+        regulatorFrac: params.regulatorFrac,
+        cutoffFrac: params.hpCutoffFrac,
+        lpCutoffFrac: params.lpCutoffFrac,
+        brakeFrac: params.brakeFrac,
+        gradePermille: params.trackGradePermille,
+        railWetness: params.wetRails ? 1.0 : 0.0,
+        sandingOn: params.sandingEnabled,
+        startingValveOpen: params.startingValveOpen,
+        trainMassTonnes: params.trainConsistTonnes,
+        locoMassTonnes: SNCF_242A1_UNIFIED_SPECS.locoMassKg * 1e-3,
+        adhesiveWeightTonnes: SNCF_242A1_UNIFIED_SPECS.adhesiveMassKg * 1e-3,
+        requestReadback: Boolean(readTelemetry)
+      });
+      return doRead ? () => steamXpbdSession.finishReadback() : null;
+    },
+    getTelemetry: () => steamXpbdSession.getSnapshot(),
+    dispose: () => steamXpbdSession.dispose()
+  });
+
   lawGraph.registerOperator(shellOp);
   lawGraph.registerOperator(fvmOp);
   lawGraph.registerOperator(mpmOp);
+  lawGraph.registerOperator(steamXpbdOp);
 
   const baseCoalRate = Math.max(0.1, params.coalStokerFrac * (0.25 + 0.75 * params.damperFrac));
   // Real SNCF 242 A 1 Chapelon 5.0 m^2 grate firing (~0.28 kg/(m^3*s) across the live 3D firebox volume -> ~2,200 kg/h = ~20 MWth!)
   const refCoalBurnKgS = Math.max(1e-4, baseCoalRate * 0.28 * Math.max(0.5, fireboxVolM3));
-  let speedMs = params.initialSpeedKmh / 3.6;
-  let wheelAngleRad = 0;
   let boilerWaterLevelFrac = params.initialWaterLevelFrac;
   let fireboxTempK = params.initialFireboxTempK;
   let tenderCoalKg = 11500.0;
@@ -428,15 +470,15 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     steamPuffVz[idx] = vz;
   }
   let disposed = false;
-  function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen, { upload = true } = {}) {
+  function stepSteamPlume(dtS, bar, steamFlowKgS, coalBurnKgS, safetyOpen, { upload = true, lpBlastNorm = 0.0, trainSpeedMs = 0.0 } = {}) {
     const dt = Math.max(1e-4, Math.min(0.15, dtS));
-    // Smooth continuous ambient breeze + true relative slipstream (C-infinity across speedMs = 0, reverses cleanly!)
-    const slipstreamVx = -0.6 - speedMs * 0.28;
-    // Emit live Kylchap chimney exhaust proportional to live GPU steamFlowKgS & coalBurnKgS (0 when cold!)
+    // Smooth continuous ambient breeze + true relative slipstream from GPU XPBD trainSpeedMs (zero CPU kinematics!)
+    const slipstreamVx = -0.6 - trainSpeedMs * 0.28;
+    // Emit live Kylchap chimney exhaust proportional to live GPU steamFlowKgS, coalBurnKgS, & GPU LP valve exhaust blast!
     const activeSteam = bar > 0.25 && steamFlowKgS > 0.04;
     const activeSmoke = fireboxTempK > 720.0 && coalBurnKgS > 0.004;
     if (activeSteam || activeSmoke) {
-      const chuff = 0.75 + 0.55 * Math.abs(Math.sin(2.0 * wheelAngleRad));
+      const chuff = 0.70 + 0.65 * Math.max(0.0, Math.min(1.8, lpBlastNorm));
       const nEmit = activeSteam ? Math.min(6, Math.max(2, Math.round((steamFlowKgS * 0.6 + 1.5) * chuff))) : 1;
       const purity = activeSteam
         ? Math.max(0.55, Math.min(1.0, steamFlowKgS / (steamFlowKgS + coalBurnKgS * 0.75 + 0.08)))
@@ -514,66 +556,42 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   }
   if (!coldInit && params.initialBoilerBar > 1.0) {
     // Pre-develop 1.4 s of steady chimney exhaust on initial hot express load (gated by actual regulator/stoker; ONE upload!)
+    const initSpeed = params.initialSpeedKmh / 3.6;
     for (let k = 0; k < 28; k += 1) {
-      stepSteamPlume(0.05, params.initialBoilerBar, params.regulatorFrac * 5.0, params.coalStokerFrac * 0.4, false, { upload: false });
+      stepSteamPlume(0.05, params.initialBoilerBar, params.regulatorFrac * 5.0, params.coalStokerFrac * 0.4, false, {
+        upload: false,
+        lpBlastNorm: params.regulatorFrac * 0.85,
+        trainSpeedMs: initSpeed
+      });
     }
   }
   if (world.tracerBuf) {
     device.queue.writeBuffer(world.tracerBuf, 0, steamPuffBuf);
   }
 
-  let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05, mpmOp.getTelemetry());
+  let lastTel = buildTelemetry(0, 300.0, shellOp.getTelemetry(), fvmOp.getTelemetry(), 0.05, mpmOp.getTelemetry(), steamXpbdSession.getSnapshot());
 
-  function buildPvLoop(pAdmBar, pExhBar, cutoff) {
-    const pts = [];
-    const n = 28;
-    const c = Math.max(0.08, Math.min(0.82, Math.abs(cutoff)));
-    for (let i = 0; i < n; i += 1) {
-      const th = (i / n) * Math.PI * 2;
-      const u = 0.5 * (1 - Math.cos(th));
-      let p = pExhBar;
-      if (th <= Math.PI) {
-        p = u <= c ? pAdmBar : Math.max(pExhBar, pAdmBar * Math.pow(c / Math.max(c, u), 1.3));
-      } else {
-        p = pExhBar + (u < 0.12 ? (0.12 - u) * 3.5 * pExhBar : 0);
-      }
-      pts.push([u, p]);
-    }
-    return pts;
-  }
-
-  function buildTelemetry(boilerGaugeBar, waterTempK, sTel, fTel, dtS, mTel = mpmOp.getTelemetry()) {
+  function buildTelemetry(boilerGaugeBar, waterTempK, sTel, fTel, dtS, mTel = mpmOp.getTelemetry(), xSnap = steamXpbdSession.getSnapshot()) {
     const hasMpmTel = Boolean(mTel?.hasReadback);
-    const hasGpu = Boolean(fTel.hasReadback && sTel.hasReadback && hasMpmTel);
+    const hasXpbdTel = Boolean(xSnap?.hasGpuReadback);
+    const hasGpu = Boolean(fTel.hasReadback && sTel.hasReadback && hasMpmTel && hasXpbdTel);
     const pGauge = hasGpu ? Math.max(0, boilerGaugeBar) : 0;
     const pAdmHpBar = pGauge * Math.max(0, Math.min(1, params.regulatorFrac)) * 0.94;
-    // Chapelon compound starting valve admits throttled live steam downstream of the regulator into the LP receiver,
-    // strictly bounded below pAdmHpBar so P_boiler > P_adm_HP > P_receiver > P_exhaust at ALL regulator openings!
-    const pReceiverBar = params.startingValveOpen
-      ? pAdmHpBar * 0.58
-      : pAdmHpBar * 0.36;
+    const pReceiverBar = hasXpbdTel ? Math.max(0, xSnap.receiverPressureBar || 0) : 0;
     const pExhLpBar = 0.18 + 0.08 * params.regulatorFrac;
-    const cHp = Math.max(0.05, Math.min(0.75, Math.abs(params.hpCutoffFrac)));
-    const cLp = Math.max(0.05, Math.min(0.75, Math.abs(params.lpCutoffFrac)));
-    const hpMepBar = Math.max(0, (pAdmHpBar * cHp * (1 + Math.log(1 / cHp)) - pReceiverBar) * 0.85);
-    const lpMepBar = Math.max(0, (pReceiverBar * cLp * (1 + Math.log(1 / cLp)) - pExhLpBar) * 0.88);
 
-    const dDriver = SNCF_242A1_UNIFIED_SPECS.driverDiameterM;
-    const dirSign = params.hpCutoffFrac >= 0 ? 1 : -1;
-    const wheelRpm = (Math.abs(speedMs) / (Math.PI * dDriver)) * 60.0;
-    const freqHz = Math.max(0.15, wheelRpm / 60.0);
-    const volHp = Math.PI * 0.30 * 0.30 * 0.72;
-    const volLp = Math.PI * 0.34 * 0.34 * 0.72;
-    const pHpW = 2.0 * (hpMepBar * 1e5) * volHp * freqHz;
-    const pLpW = 4.0 * (lpMepBar * 1e5) * volLp * freqHz;
-    const indicatedPowerKW = (pHpW + pLpW) * 1e-3;
-    const indicatedHP = indicatedPowerKW / 0.7457;
-    const indicatedTractiveKN = (2.0 * (hpMepBar * 1e5) * volHp + 4.0 * (lpMepBar * 1e5) * volLp) / (Math.PI * dDriver) * 1e-3 * dirSign;
-
-    const muRail = (params.wetRails ? 0.115 : ULG_DERIVED_DRY_RAIL_MU) + (params.sandingEnabled ? 0.075 : 0);
-    const railAdhesionKN = SNCF_242A1_UNIFIED_SPECS.adhesiveMassKg * 9.81 * muRail * 1e-3;
-    const wheelSlipRatio = Math.max(0, (Math.abs(indicatedTractiveKN) - railAdhesionKN) / Math.max(10, railAdhesionKN));
-    const drawbarHP = Math.max(0, indicatedHP * 0.86 - params.brakeFrac * 1800);
+    // 100% live GPU Kinetic Steam + 2-Way XPBD Slider-Crank & Walschaerts telemetry (ZERO lumped JS equations!)
+    const speedMs = Number.isFinite(xSnap?.trainSpeedMs) ? xSnap.trainSpeedMs : (params.initialSpeedKmh / 3.6);
+    const wheelRpm = Number.isFinite(xSnap?.wheelRpm) ? xSnap.wheelRpm : 0;
+    const liveWheelAngleRad = Number.isFinite(xSnap?.wheelAngleRad) ? xSnap.wheelAngleRad : 0.35;
+    const hpMepBar = hasXpbdTel ? Math.max(0, xSnap.hpMepBar || 0) : 0;
+    const lpMepBar = hasXpbdTel ? Math.max(0, xSnap.lpMepBar || 0) : 0;
+    const indicatedPowerKW = hasXpbdTel ? Math.max(0, xSnap.indicatedPowerKW || 0) : 0;
+    const indicatedHP = hasXpbdTel ? Math.max(0, xSnap.indicatedHP || 0) : 0;
+    const drawbarHP = hasXpbdTel ? Math.max(0, xSnap.drawbarHP || 0) : 0;
+    const indicatedTractiveKN = hasXpbdTel ? (xSnap.tractiveEffortKN || 0) : 0;
+    const railAdhesionKN = Number.isFinite(xSnap?.railAdhesionKN) ? xSnap.railAdhesionKN : 0;
+    const wheelSlipRatio = hasXpbdTel ? Math.max(0, xSnap.wheelSlipRatio || 0) : 0;
 
     // 100% live GPU CO2 production (fTel.totalSpecies2Kg) from real GPU Arrhenius C + O2 -> CO2 + chimney turnover!
     const gpuCo2Kg = hasGpu ? Math.max(0, fTel.totalSpecies2Kg) : 0;
@@ -581,7 +599,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const coalBurnKgS = co2RateKgS * (12.011 / 44.009); // Exact C/CO2 molar ratio!
     const coalThermalMW = coalBurnKgS * 32.79; // Exact 32.79 MJ/kg C enthalpy!
     const reactionEventCount = Math.round(cumGpuCo2Kg * 1000.0); // 1 event = 1 gram GPU CO2 synthesized!
-    const steamFlowKgS = Math.max(0, (indicatedPowerKW / 560.0) + (pGauge > 20.4 ? 1.2 : 0));
+    const xpbdSteamKgS = hasXpbdTel ? Math.max(0, xSnap.steamUsedKgS || 0) : 0;
+    const steamFlowKgS = Math.max(0, xpbdSteamKgS + (pGauge > 20.4 ? 1.2 : 0));
     const steamEnthalpyFlowMW = steamFlowKgS * 2.85; // Superheated boiler steam enthalpy (~2.85 MJ/kg) drawn from firebox + accumulator
     const thermalInputMW = Math.max(coalThermalMW, steamEnthalpyFlowMW);
     const kylchapDraftNorm = Math.min(1.0, params.damperFrac * (0.25 + 0.75 * Math.min(1, steamFlowKgS / 5.5)));
@@ -597,15 +616,19 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     // Flag overheat if live Cu crown exceeds 950 K OR role-1 Cu crown has already breached after >750 K overheat
     // (whose 20-bar steam blowdown subsequently quenched the firebox fire!)
     const crownHot = sTel.hasReadback && (cuMaxK > 950.0 || (cuIntact < 0.999 && peakCrownTempK > 750.0));
-    const pistonRightForceKN = lpMepBar * 1e5 * (Math.PI * 0.34 * 0.34) * 1e-3;
+    const pistonRightForceKN = hasXpbdTel ? (xSnap.pistonRightForceKN || 0) : 0;
 
     return {
       schema: 'ulg.unified.locomotive-242a1.v1',
       spatialAuthority: world.spatialAuthority,
       hasGpuTelemetry: hasGpu,
+      gpuSteamXpbdActive: Boolean(xSnap?.gpuSteamXpbdActive),
+      gpuPistonCollisionCount: hasXpbdTel ? (xSnap.gpuPistonCollisionCount || 0) : 0,
+      gpuTotalPistonCollisions: hasXpbdTel ? (xSnap.gpuTotalPistonCollisions || 0) : 0,
+      maxXpbdErrorM: hasXpbdTel ? (xSnap.maxXpbdErrorM || 0) : 0,
       speedKmh: speedMs * 3.6,
       wheelRpm,
-      wheelAngleRad,
+      wheelAngleRad: liveWheelAngleRad,
       boilerPressureGaugeBar: pGauge,
       boilerWaterTempK: waterTempK,
       superheatTempC,
@@ -622,8 +645,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       pExhLpBar,
       hpMepBar,
       lpMepBar,
-      hpPvLoop: buildPvLoop(pAdmHpBar, pReceiverBar, params.hpCutoffFrac),
-      lpPvLoop: buildPvLoop(pReceiverBar, pExhLpBar, params.lpCutoffFrac),
+      hpPvLoop: xSnap?.hpPvLoop || [],
+      lpPvLoop: xSnap?.lpPvLoop || [],
       coalBurnRateKgPerHr: coalBurnKgS * 3600,
       coalThermalMW,
       thermalEfficiencyPct: thermalInputMW > 0.05 ? Math.min(44.0, (indicatedPowerKW * 1e-3 / thermalInputMW) * 100) : 0,
@@ -655,8 +678,8 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       mpmFracturedCount: hasMpmTel ? mTel.fracturedCount : 0,
       mpmMaxTempK: hasMpmTel ? mTel.maxTempK : 0,
       pistonRightForceKN,
-      crankTorqueKNm: pistonRightForceKN * (LOCO_XPBD_GEOM.rCrankLp || 0.36),
-      valveRightDisplacementMm: 78.0 * Math.sin(wheelAngleRad + 1.57) * cLp,
+      crankTorqueKNm: hasXpbdTel ? (xSnap.crankTorqueKNm || 0) : 0,
+      valveRightDisplacementMm: hasXpbdTel ? (xSnap.valveRightDisplacementMm || 0) : 0,
       exhaustComposition: (() => {
         const active = coalBurnKgS > 1e-4 && fireboxTempK >= 650;
         if (!active) {
@@ -815,10 +838,15 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     push(-8.85, 3.65, 0.0, 1.85, 0.34, 0.95, mCoal, [0, 0, 0, 1], 300, 0, 9);
     push(-13.18, 1.15, 0.0, 0.12, 0.28, 1.32, mRed);
 
-    // 7. 24 Authentic Spoked Counterweighted Crimson Wheels + Polished Steel Tires (live wheelAngleRad!)
-    for (const ax of LOCO_AXLE_LAYOUT) {
-      const [axX, r, gear] = ax;
-      const qWheel = qRotZ(-(wheelAngleRad * gear));
+    // 7. 24 Authentic Spoked Counterweighted Crimson Wheels + Polished Steel Tires (live GPU XPBD wheelAngleRad!)
+    const xSnap = steamXpbdSession.getSnapshot();
+    const xpbdAngle = Number.isFinite(xSnap?.wheelAngleRad) ? xSnap.wheelAngleRad : 0.35;
+    const xpbdDistM = Number.isFinite(xSnap?.distanceM) ? xSnap.distanceM : 0.0;
+    for (let ai = 0; ai < LOCO_AXLE_LAYOUT.length; ai += 1) {
+      const [axX, r, gear] = LOCO_AXLE_LAYOUT[ai];
+      // Driven axles 0..3 roll with GPU XPBD coupled drivers; carrying axles 4..11 roll strictly with train distance on rail!
+      const axleAng = ai < 4 ? -(xpbdAngle * gear) : -(xpbdDistM / Math.max(0.25, r));
+      const qWheel = qRotZ(axleAng);
       const wy = r + 0.12;
       // Steel axle connecting left & right wheels
       push(axX, wy, 0.0, 0.11, 0.11, 0.78, mBlack, qWheel, 320, 0, 1);
@@ -830,26 +858,40 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       }
     }
 
-    // 8. Full Articulated Outside Compound LP Cylinders, Valve Chests & Walschaerts Motion (BOTH sides!)
-    //    LOCO_AXLE_LAYOUT[0..3] = 4 coupled 1,950 mm driving axles (-2.75, -0.70, +1.35, +3.40 m)!
-    const rC = LOCO_XPBD_GEOM.rCrankLp || 0.36;
-    const driverY = 0.975 + 0.12; // 1.095 m center of 1,950 mm driving wheels
+    // 8. Full Articulated Outside Compound LP Cylinders, Valve Chests & 100% GPU XPBD-Solved 90°-Quartered Walschaerts Motion!
+    const railOffsetY = 0.12;
+    const driverY = 0.975 + railOffsetY;
     const crankX = LOCO_AXLE_LAYOUT[2][0]; // 3rd coupled axle (+1.35 m) main outside LP crankpin
-    const lMainLp = LOCO_XPBD_GEOM.lMainLp || 2.40;
-    const pinX = crankX + rC * Math.cos(-wheelAngleRad);
-    const pinY = driverY + rC * Math.sin(-wheelAngleRad);
-    const xCross = computeExactSliderCrossheadX(crankX, rC, lMainLp, -wheelAngleRad); // Reciprocates cleanly in [3.26, 3.98] m!
-    const dxRod = pinX - xCross;
-    const dyRod = pinY - driverY;
-    const mainRodLen = Math.hypot(dxRod, dyRod);
-    const mainRodAng = Math.atan2(dyRod, dxRod);
     const xDrvMin = LOCO_AXLE_LAYOUT[0][0]; // -2.75 m
     const xDrvMax = LOCO_AXLE_LAYOUT[3][0]; // +3.40 m
     const coupMidX = 0.5 * (xDrvMin + xDrvMax);
-    const coupHalfSpan = 0.5 * Math.abs(xDrvMax - xDrvMin) + 0.18; // Strictly positive +3.255 m spanning ALL 4 drivers!
-    const valveShift = 0.095 * Math.sin(wheelAngleRad + 1.57) * Math.max(0.15, Math.abs(params.hpCutoffFrac));
+    const coupHalfSpan = 0.5 * Math.abs(xDrvMax - xDrvMin) + 0.18;
+    const linkPoses = xSnap?.xpbdLinkPoses || [];
 
-    for (const side of [-1, 1]) {
+    for (const [side, cylIdx] of [[1, 0], [-1, 1]]) {
+      const lp = linkPoses[cylIdx];
+      const pinX = lp ? lp.pPinX : (crankX + 0.36);
+      const pinY = (lp ? lp.pPinY : 0.975) + railOffsetY;
+      const xCross = lp ? lp.pCrossX : 3.62;
+      const uValve = lp ? lp.uValveM : 0.0;
+      const eccX = lp ? lp.pEccX : crankX;
+      const eccY = (lp ? lp.pEccY : 1.12) + railOffsetY;
+      const footX = lp ? lp.pFootX : 2.55;
+      const footY = (lp ? lp.pFootY : 1.18) + railOffsetY;
+      const linkTopX = lp ? lp.pLinkTopX : 2.55;
+      const linkTopY = (lp ? lp.pLinkTopY : 1.78) + railOffsetY;
+
+      const dxRod = pinX - xCross;
+      const dyRod = pinY - driverY;
+      const mainRodLen = Math.hypot(dxRod, dyRod);
+      const mainRodAng = Math.atan2(dyRod, dxRod);
+      const linkDx = linkTopX - footX;
+      const linkDy = linkTopY - footY;
+      const linkHalfLen = Math.max(0.18, Math.hypot(linkDx, linkDy) * 0.5);
+      const linkAng = Math.atan2(linkDy, linkDx) - Math.PI * 0.5;
+      const eDx = footX - eccX;
+      const eDy = footY - eccY;
+
       const zCyl = side * 0.96;
       const zRod = side * 0.93;
       const zMain = side * 1.02;
@@ -858,22 +900,19 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       push(5.48, driverY, zCyl, 0.04, 0.38, 0.38, mBrass, [0, 0, 0, 1], 430, 0, 3);
       push(4.85, driverY + 0.56, zCyl, 0.52, 0.22, 0.22, mBlack, [0, 0, 0, 1], 450, 0, 3);
       push(5.38, driverY + 0.56, zCyl, 0.035, 0.20, 0.20, mBrass, [0, 0, 0, 1], 440, 0, 3);
-      // Slidebars ([3.05..4.25 m]), Piston Rod & Reciprocating Crosshead ([3.26..3.98 m] strictly inside slidebars!)
+      // Slidebars ([3.05..4.25 m]), Piston Rod & GPU XPBD-Solved Reciprocating Crosshead!
       push(3.65, driverY + 0.16, zMain, 0.60, 0.032, 0.04, mSteel);
       push(3.65, driverY - 0.16, zMain, 0.60, 0.032, 0.04, mSteel);
       push(0.5 * (xCross + 4.35), driverY, zMain, Math.max(0.15, Math.abs(4.35 - xCross) * 0.5), 0.042, 0.042, mSteel, [0, 0, 0, 1], 360, 0, 3);
       push(xCross, driverY, zMain, 0.18, 0.15, 0.10, mBrass);
-      // Coupling Rod spanning ALL 4 coupled 1,950 mm driving axles [-2.75..+3.40 m]!
-      push(coupMidX + rC * Math.cos(-wheelAngleRad), pinY, zRod, coupHalfSpan, 0.068, 0.035, mSteel);
-      // Articulated Main Connecting Rod connecting crankpin (axle 2) -> crosshead!
+      // Coupling Rod spanning ALL 4 coupled 1,950 mm driving axles driven by GPU XPBD crankpin!
+      push(coupMidX + (pinX - crankX), pinY, zRod, coupHalfSpan, 0.068, 0.035, mSteel);
+      // Articulated Main Connecting Rod connecting GPU XPBD crankpin -> GPU XPBD crosshead!
       push(0.5 * (xCross + pinX), 0.5 * (driverY + pinY), zMain, mainRodLen * 0.5, 0.072, 0.038, mBrass, qRotZ(mainRodAng));
-      // Walschaerts Valve Spindle, Expansion Link & Return Eccentric Rod
-      push(3.55 + valveShift, driverY + 0.56, zMain, 0.80, 0.030, 0.025, mSteel);
-      push(2.55, driverY + 0.42, zMain + side * 0.05, 0.055, 0.34, 0.03, mBrass, qRotZ(0.22 * Math.sin(wheelAngleRad)));
-      const eccX = pinX - 0.14 * Math.sin(-wheelAngleRad);
-      const eccY = pinY + 0.14 * Math.cos(-wheelAngleRad);
-      const eDx = 2.55 - eccX, eDy = (driverY + 0.15) - eccY;
-      push(0.5 * (eccX + 2.55), 0.5 * (eccY + driverY + 0.15), zMain + side * 0.06, Math.hypot(eDx, eDy) * 0.5, 0.028, 0.022, mSteel, qRotZ(Math.atan2(eDy, eDx)));
+      // 100% GPU XPBD-Solved Walschaerts Valve Spindle, Expansion Link & Return Eccentric Rod!
+      push(3.55 + uValve, driverY + 0.56, zMain, 0.80, 0.030, 0.025, mSteel);
+      push(0.5 * (footX + linkTopX), 0.5 * (footY + linkTopY), zMain + side * 0.05, 0.055, linkHalfLen, 0.03, mBrass, qRotZ(linkAng));
+      push(0.5 * (eccX + footX), 0.5 * (eccY + footY), zMain + side * 0.06, Math.hypot(eDx, eDy) * 0.5, 0.028, 0.022, mSteel, qRotZ(Math.atan2(eDy, eDx)));
     }
     return { instances: rigidBuf, count: n };
   }
@@ -928,8 +967,20 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       ambientTempK: ignited ? Math.max(480.0, tFbLive * 0.85) : Math.max(300.0, tFbLive)
     });
 
-    // Execute ONE unified GPU step (Op 2 Kirchhoff-Love shells + Op 1 IAPWS FVM & Arrhenius coal + Op 6 MLS-MPM!) in 1 submit!
-    // Hydrate real GPU readback on step 0 so live train-pressure coupling never runs blind at 0 bar!
+    // Feed live GPU FVM boiler pressure & superheat into the GPU Kinetic Steam + XPBD drivetrain operator!
+    const fPrev = fvmOp.getTelemetry();
+    const prevBoilerBar = fPrev.hasReadback
+      ? Math.max(0.0, (fPrev.hxZoneMeanPressurePa - 101325.0) * 1e-5)
+      : (coldInit ? 0.0 : params.initialBoilerBar);
+    const prevSupK = lastTel.hasGpuTelemetry
+      ? Math.max(300.0, (lastTel.superheatTempC || 27.0) + 273.15)
+      : (coldInit ? 300.0 : (tSatInit + 165.0));
+    xpbdStepInput = {
+      boilerPressureGaugeBar: prevBoilerBar,
+      superheatTempK: prevSupK
+    };
+
+    // Execute ONE unified GPU step (Op 2 Kirchhoff-Love shells + Op 1 IAPWS FVM & Arrhenius coal + Op 6 MLS-MPM + Op 7 Kinetic Steam XPBD!) in 1 submit!
     const doRead = Boolean(readTelemetry) || !lastTel.hasGpuTelemetry;
     elapsedSinceCo2ReadS += dt;
     const res = await lawGraph.executeStep(dt, { readTelemetry: doRead });
@@ -937,6 +988,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
     const sTel = res.telemetry[shellOp.id] || shellOp.getTelemetry();
     const fTel = res.telemetry[fvmOp.id] || fvmOp.getTelemetry();
     const mTel = res.telemetry[mpmOp.id] || mpmOp.getTelemetry();
+    const xSnap = res.telemetry[steamXpbdOp.id] || steamXpbdSession.getSnapshot();
 
     // Update fireboxTempK & CO2 synthesis strictly from live GPU FVM readback (exact mass-conserving chimney balance:
     // dM_CO2/dt_prod = dM_CO2/dt_net + fireboxCo2VentRateKgS matching Op 1 6.0/s flue draft + overpressure chimney relief!)
@@ -963,19 +1015,6 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
 
     tenderCoalKg = Math.max(0, tenderCoalKg - lastCo2RateKgS * dt * (12.011 / 44.009));
 
-    const tmpTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt, mTel);
-    const totalMassKg = SNCF_242A1_UNIFIED_SPECS.locoMassKg + params.trainConsistTonnes * 1000.0;
-    const effTractiveN = Math.sign(tmpTel.indicatedTractiveKN) * Math.min(Math.abs(tmpTel.indicatedTractiveKN), tmpTel.railAdhesionKN) * 1000.0;
-    const gradeN = totalMassKg * 9.81 * (params.trackGradePermille * 1e-3);
-    const dragN = (14.0 + 0.25 * Math.abs(speedMs) + 0.008 * speedMs * speedMs) * (totalMassKg * 1e-3) * Math.sign(speedMs || 1);
-    const brakeN = params.brakeFrac * totalMassKg * 0.95 * Math.sign(speedMs || 1);
-    const netF = effTractiveN - gradeN - (Math.abs(speedMs) > 0.05 ? (dragN + brakeN) : 0);
-    speedMs = Math.max(-25.0, Math.min(50.0, speedMs + (netF / totalMassKg) * dt));
-    if (params.brakeFrac > 0.5 && Math.abs(speedMs) < 0.25) speedMs = 0;
-
-    const slipOmega = tmpTel.wheelSlipRatio > 0.05 ? (1.0 + tmpTel.wheelSlipRatio * 1.4) : 1.0;
-    wheelAngleRad = (wheelAngleRad + (speedMs / (SNCF_242A1_UNIFIED_SPECS.driverDiameterM * 0.5)) * slipOmega * dt) % (Math.PI * 2);
-
     const waterFeedKg = (!coldInit && tenderWaterKg > 1.0) ? (params.injectorFrac * 7.5 * dt) : 0.0;
     tenderWaterKg = Math.max(0, tenderWaterKg - waterFeedKg);
     // Derive boiler water level directly from live GPU liquid inventory & mass conservation (tracks injector=0 & blowdown!)
@@ -988,8 +1027,11 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       boilerWaterLevelFrac = Math.min(massFrac, liqCellFrac);
     }
 
-    lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt, mTel);
-    stepSteamPlume(dt, boilerBar, lastTel.steamFlowKgS, lastTel.coalBurnRateKgPerHr / 3600.0, lastTel.safetyValveOpen);
+    lastTel = buildTelemetry(boilerBar, waterT, sTel, fTel, dt, mTel, xSnap);
+    stepSteamPlume(dt, boilerBar, lastTel.steamFlowKgS, lastTel.coalBurnRateKgPerHr / 3600.0, lastTel.safetyValveOpen, {
+      lpBlastNorm: xSnap?.lpExhaustBlastNorm || 0.0,
+      trainSpeedMs: xSnap?.trainSpeedMs || 0.0
+    });
     return lastTel;
   }
 
@@ -1020,7 +1062,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
       const fTel = fvmOp.getTelemetry();
       const liveBar = fTel.hasReadback ? Math.max(0, (fTel.hxZoneMeanPressurePa - 101325.0) * 1e-5) : (lastTel.boilerPressureGaugeBar ?? 0);
       const liveT = fTel.hasReadback ? Math.max(300.0, fTel.hxZoneMeanTempK || fTel.meanTempK) : (lastTel.boilerWaterTempK ?? 300.0);
-      lastTel = buildTelemetry(liveBar, liveT, sTel, fTel, 0.05, mpmOp.getTelemetry());
+      lastTel = buildTelemetry(liveBar, liveT, sTel, fTel, 0.05, mpmOp.getTelemetry(), steamXpbdSession.getSnapshot());
     },
     getStateParams: () => ({ ...params }),
     getTelemetry: () => ({ ...lastTel }),

@@ -356,7 +356,10 @@ export function resolveDynamicsMaterial(keyOrZ) {
     }
   } else {
     rawBulkPa = positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, hasHydroxide ? 1.8e10 : 2.8e10);
-    rawShearPa = positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, rawBulkPa * 0.42);
+    // Born-Lande ionic/covalent crystals have directional/Coulomb shear stiffness G/K ~ 0.64 (nu ~ 0.23, brittle);
+    // metallic alloys have isotropic metallic bonding G/K ~ 0.42 (nu ~ 0.315, ductile).
+    const defaultGOverK = (hasHalogen || hasOxygen || hasHydroxide || !isElement) ? 0.64 : 0.42;
+    rawShearPa = positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, rawBulkPa * defaultGOverK);
   }
   // Clamp K first, then compute G = K * shearRatio so G/K and Poisson ratio stay exact even when K hits ceiling!
   const bulkModulusPa = clamp(rawBulkPa, 1e8, 6e11);
@@ -407,7 +410,8 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const isMetal = reconciledAmbientNonMetal
     ? false
     : (pbr.metallic >= 0.45 || em?.isMetal === true || reconciledAmbientMetal || emClosure.isMetal === true);
-  const effectivePugh = isMetal ? Math.max(rawPugh, 2.05) : Math.min(rawPugh, 1.48);
+  // Preserve Gate 1-2 derived Pugh ratio K/G directly (never artificially clamp brittle metals or ductile nonmetals!)
+  const effectivePugh = clamp(rawPugh, 0.45, 8.0);
 
   // Reconcile thermal conductivity (W/(m·K)):
   //   - Metals: exact Wiedemann-Franz k_e = L_0 * sigma * T + lattice phonon (~4.5 W/mK) from live Mott-Kasuya sigma
@@ -494,9 +498,10 @@ export function resolveDynamicsMaterial(keyOrZ) {
   // Brittle dielectrics/crystals (K/G < 1.75) cleave with low K_Ic (~0.1-1 MPa*m^1/2) and shatter
   // on high-speed impact, whereas ductile FCC/BCC metals (K/G >= 1.75) blunt crack tips plastically
   // with ~5-10x higher brittle-fracture threshold!
-  const ductilityBoost = effectivePugh >= 1.75
+  const isDuctile = isMetal && effectivePugh >= 1.75;
+  const ductilityBoost = isDuctile
     ? (9.5 + 6.0 * (effectivePugh - 1.75))
-    : (0.58 + 0.28 * effectivePugh);
+    : (0.58 + 0.28 * Math.min(effectivePugh, 2.0));
   const fractureStressNorm = clamp(
     0.42 * Math.pow(cohesiveEv / 3.5, 0.55) * Math.pow(shearModulusPa / 2.0e10, 0.22) * ductilityBoost,
     0.28,
@@ -546,13 +551,18 @@ export function resolveDynamicsMaterial(keyOrZ) {
   );
   // Drucker-Prager internal friction coefficient (higher for brittle silicates/ionic granules, low for ductile metals)
   const druckerPragerMu = clamp(isMetal ? 0.14 : (0.58 - 0.12 * clamp(transmission, 0, 1)), 0.10, 0.72);
-  // Young-Dupré solid-water wetting cos(theta_eq) derived continuously from surface energy & metallicity/polarity
-  // Hydrophilic polar oxides/salts/clean metals -> cos(theta) > 0; covalent nonpolar carbon/wax-like surfaces -> cos(theta) < 0
-  const isNonpolarCovalent = !isMetal && !hasOxygen && !hasHalogen && (z === 6 || lowKeyForWetting(symbol.toLowerCase()));
+  // Young-Dupré solid-water wetting cos(theta_eq) derived continuously from Gate 1-2 electronic
+  // polarity (dielectric constant, surface energy, bond ionicity/H-bonding, metallicity) — zero material-name lists!
+  const epsStatic = Number.isFinite(emClosure.staticDielectricConstant) ? emClosure.staticDielectricConstant : 1.0;
+  const isPolarDielectric = !isMetal && (hasOxygen || hasHalogen || hasHydroxide || epsStatic >= 8.0);
+  const polarScore = clamp(Math.log10(Math.max(1.0, epsStatic)) / 1.8, 0.0, 1.0);
+  const surfEnergyScore = clamp((surfaceTensionNM - 0.025) / 0.65, 0.0, 1.0);
   const contactAngleCos = clamp(
-    isNonpolarCovalent
-      ? -0.45
-      : (isMetal ? 0.38 : (0.68 - 0.22 * clamp((ior - 1.33) / 1.5, 0, 1))),
+    isMetal
+      ? (0.28 + 0.24 * surfEnergyScore)
+      : (isPolarDielectric
+        ? (0.48 + 0.36 * polarScore - 0.14 * clamp((ior - 1.33) / 1.5, 0, 1))
+        : (-0.52 + 0.38 * polarScore + 0.20 * surfEnergyScore)),
     -0.85,
     0.92
   );
@@ -572,7 +582,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
     youngsModulusPa,
     poissonRatio,
     pughRatio: Number(effectivePugh.toFixed(3)),
-    isDuctile: effectivePugh >= 1.75,
+    isDuctile,
     isMetal,
     cohesiveEv,
     meltTempK,
@@ -613,10 +623,6 @@ export function resolveDynamicsMaterial(keyOrZ) {
   });
   RESOLVED_CACHE.set(cacheKey, out);
   return out;
-}
-
-function lowKeyForWetting(k) {
-  return k === 'ch4' || k === 'c' || k === 'si' || k === 's' || k === 'co2';
 }
 
 /**

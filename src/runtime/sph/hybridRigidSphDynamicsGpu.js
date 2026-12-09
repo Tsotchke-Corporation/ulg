@@ -1158,21 +1158,26 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
             let lap_w = visc_lap_c * q;
             let f_visc = Vi * Vj * mu_eff * (wp_j.vel_b.xyz - vi) * lap_w;
 
-            // Akinci (2013) surface tension cohesion scaled by real Gate 1-2 gamma_surf (N/m)!
+            // Akinci (2013) surface tension cohesion scaled by real Gate 1-2 gamma_surf (N/m) with exact
+            // Newton's 3rd Law mass symmetry min(mi, mj) and zero-pow Metal-safe polynomial evaluation!
             let gamma_pair = 0.5 * (mat_i.phase.z + mat_j.phase.z) * params.box_max.w;
-            let u = dist / h;
+            let u = clamp(dist / max(1e-4, h), 0.0, 1.0);
+            let om = max(0.0, 1.0 - u);
+            let u3 = u * u * u;
+            let om3 = om * om * om;
             let coh_k = select(
-              2.0 * pow(max(0.0, 1.0 - u), 3.0) * pow(u, 3.0) - (1.0 / 64.0),
-              pow(max(0.0, 1.0 - u), 3.0) * pow(u, 3.0),
+              2.0 * om3 * u3 - (1.0 / 64.0),
+              om3 * u3,
               u > 0.5
             );
-            let f_coh = -gamma_pair * mi * 10.0 * clamp(coh_k, -0.012, 0.045) * n;
+            let m_pair_ff = min(mi, mj);
+            let f_coh = -gamma_pair * m_pair_ff * 10.0 * clamp(coh_k, -0.012, 0.045) * n;
 
-            // Mild core separation preventing complete overlap under heavy compression
+            // Mild core separation preventing complete overlap under heavy compression (symmetric m_pair_ff!)
             var f_core = vec3<f32>(0.0);
             if (dist < r_sum * 0.72) {
               let ov = r_sum * 0.72 - dist;
-              f_core = n * (mi * omega_n * omega_n * 0.35 * ov);
+              f_core = n * (m_pair_ff * omega_n * omega_n * 0.35 * ov);
             }
             f_sum = f_sum + f_press + f_visc + f_coh + f_core;
             continue;
@@ -1597,7 +1602,9 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let wp_i = world_parts[i];
   let reg_i = u32(round(wp_i.thermo.w));
-  if (reg_i != 1u) { return; } // Fluid continuum particles only
+  let is_fluid_i = reg_i == 1u;
+  let is_solid_i = reg_i == 0u || reg_i == 2u;
+  if (!is_fluid_i && !is_solid_i) { return; }
 
   let lp_i = local_parts[i];
   let mi = max(1e-4, lp_i.pmeta.y);
@@ -1640,23 +1647,39 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
           let dist = sqrt(d2);
           let n = dp / dist;
           let lp_j = local_parts[j];
+          let mj = max(1e-4, lp_j.pmeta.y);
           let Vj = max(1e-6, lp_j.pmeta.w);
           let q = h - dist;
 
-          if (reg_j == 1u) {
+          if (is_fluid_i && reg_j == 1u) {
             // Color-field gradient & discrete Laplacian -> CSF capillary curvature f_csf = -gamma * kappa * grad_c!
             let gw = spiky_grad_c * q * q;
             grad_c = grad_c + Vj * gw * n;
             lap_c = lap_c + Vj * (45.0 / (PI_F * max(1e-9, h6))) * q;
-          } else if (reg_j == 0u || reg_j == 2u) {
-            // Young-Dupre wetting adhesion / hydrophobic beading driven by Gate 1-2 solid contact_angle_cos!
-            let mat_s = materials[min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u)];
-            let cos_theta = mat_s.plast_eos.w; // >0 hydrophilic pull, <0 hydrophobic beading push
-            let u = clamp(dist / h, 0.0, 1.0);
-            let one_m_u = max(0.0, 1.0 - u);
-            let adh_w = one_m_u * one_m_u * u;
-            // Pull fluid toward hydrophilic solid (-n) or repel off hydrophobic solid (+n)
-            f_wet = f_wet - n * (gamma_i * cos_theta * mi * 22.0 * adh_w);
+          } else {
+            // Foreign-substrate Young-Dupre wetting adhesion / hydrophobic beading (exact Newton's-3rd-law pair!).
+            // Skip same-substance crystal-in-own-melt pairs (mat_id_i == mat_id_j), which are already balanced
+            // symmetrically against fluid-fluid Akinci cohesion in solve_coupled_forces (same_mat_sf -> wet_w = 1.0).
+            let mat_id_i = min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u);
+            let mat_id_j = min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u);
+            if (mat_id_i != mat_id_j) {
+              if (is_fluid_i && (reg_j == 0u || reg_j == 2u)) {
+                let mat_s = materials[mat_id_j];
+                let cos_theta = mat_s.plast_eos.w;
+                let u = clamp(dist / h, 0.0, 1.0);
+                let one_m_u = max(0.0, 1.0 - u);
+                let adh_w = one_m_u * one_m_u * u;
+                f_wet = f_wet - n * (gamma_i * cos_theta * min(mi, mj) * 22.0 * adh_w);
+              } else if (is_solid_i && reg_j == 1u) {
+                let mat_f = materials[mat_id_j];
+                let gamma_f = max(0.01, mat_f.phase.z) * params.box_max.w * cap_gain;
+                let cos_theta = mat_i.plast_eos.w;
+                let u = clamp(dist / h, 0.0, 1.0);
+                let one_m_u = max(0.0, 1.0 - u);
+                let adh_w = one_m_u * one_m_u * u;
+                f_wet = f_wet - n * (gamma_f * cos_theta * min(mi, mj) * 22.0 * adh_w);
+              }
+            }
           }
         }
       }
@@ -1665,7 +1688,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let gn = length(grad_c);
   var f_csf = vec3<f32>(0.0);
-  if (gn > 0.25) {
+  if (is_fluid_i && gn > 0.25) {
     // Explicit discrete CSF curvature force pulling free-surface crests smoothly inward toward spherical minimum energy
     let kappa = clamp(-lap_c / max(0.5, gn), -12.0 / max(0.05, h), 12.0 / max(0.05, h));
     let n_surf = grad_c / gn;

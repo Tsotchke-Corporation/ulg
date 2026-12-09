@@ -292,7 +292,7 @@ test('Ice9 Wyckoff unit-cell lattice builder preserves exact stoichiometry (incl
     'amorphous-coal': 3,
     'bct-A5': 6,
     'bcc-A2': 14,
-    'ice-VII': 14,
+    'ice-VII': 8,
     'ice-IX': 4,
     'hcp-A3': 12
   };

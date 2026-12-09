@@ -58,7 +58,7 @@ export function registerSurfaceDeformationMpmModule(registry) {
     method: { model: 'surface-deformation-mpm', version: 1 },
     kernel: {
       sourceModule: 'src/runtime/astrophysics/surfaceDeformationMpmGpu.js',
-      entryPoint: 'mpm_g2p_advect',
+      entryPoint: 'g2p_mpm_ejecta',
       workgroupSize: 64
     },
     parameterSchema: {
@@ -76,8 +76,11 @@ export function registerSurfaceDeformationMpmModule(registry) {
     accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
     lawAdapter: SURFACE_DEFORMATION_MPM_LAW_ADAPTER,
     async stepCapsule(capsule, { createSimulationArtifact, device }) {
+      if (!device || typeof device.createBuffer !== 'function') {
+        throw new Error('surface-deformation-mpm@1 requires an active WebGPU GPUDevice');
+      }
       const p = capsule.input?.parameters || {};
-      const session = createSurfaceDeformationMpmSessionWebGpu(device, {
+      const session = createSurfaceDeformationAndBouldersGpu(device, {
         env: { gravityMS2: Number(p.gravityMS2 ?? 9.81), tempK: 288, hasSolidCrust: true }
       });
       try {
@@ -273,6 +276,10 @@ struct DeformParams {
   mpm_origin_z: f32,
   mpm_cell_m: f32,
   mpm_floor_y: f32,
+  deform_origin_x: f32,
+  deform_origin_z: f32,
+  solvent_melt_k: f32,
+  pad_f: f32,
 };
 
 // Persistent 128x128 deformation field:
@@ -312,8 +319,8 @@ fn update_surface_deform_field(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.y * n + gid.x;
   let u = (f32(gid.x) / f32(n - 1u)) * 2.0 - 1.0;
   let v = (f32(gid.y) / f32(n - 1u)) * 2.0 - 1.0;
-  let wx = u * dp.patch_half_m;
-  let wz = v * dp.patch_half_m;
+  let wx = dp.deform_origin_x + u * dp.patch_half_m;
+  let wz = dp.deform_origin_z + v * dp.patch_half_m;
 
   var cell = deform_field[idx];
   if (cell.y < 10.0) { cell.y = dp.ambient_temp_k; }
@@ -348,13 +355,14 @@ fn update_surface_deform_field(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 2. Stefan-Boltzmann T^4 radiative cooling back toward planetary ambient temperature
-  //    + physical re-freezing of melted cryo / winter sea-ice polynyas once T drops below 273.15 K!
+  //    + physical re-freezing of melted cryo / winter sea-ice polynyas once T drops below planetary solventMeltTempK!
   if (cell.y > dp.ambient_temp_k + 0.5) {
     let t_norm = clamp((cell.y - dp.ambient_temp_k) / 2000.0, 0.0, 8.0);
     let cool = (18.0 + 420.0 * t_norm * t_norm) * dp.dt;
     cell.y = max(dp.ambient_temp_k, cell.y - cool);
   }
-  let freeze_rate = select(0.015, 0.055, cell.y < 273.15);
+  let melt_k = max(50.0, dp.solvent_melt_k);
+  let freeze_rate = select(0.015, 0.055, cell.y < melt_k);
   cell.z = max(0.0, cell.z - dp.dt * freeze_rate);
   deform_field[idx] = cell;
 }
@@ -397,6 +405,12 @@ fn p2g_mpm_ejecta(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let mass = max(0.1, pt.meta0.z);
   let vel = pt.vel_age.xyz;
+  // Granular/molten continuum EOS stress (isotropic volumetric pressure + viscous momentum coupling)
+  // derived from local cell packing so MLS-MPM ejecta clouds expand and resist over-compression physically!
+  let cell_c = clamp(base + vec3<i32>(1), vec3<i32>(0), vec3<i32>(i32(MPM_GX_U) - 1, i32(MPM_GY_U) - 1, i32(MPM_GZ_U) - 1));
+  let rho_est = max(0.0, f32(atomicLoad(&mpm_grid[mpm_grid_idx(u32(cell_c.x), u32(cell_c.y), u32(cell_c.z))].mass_i)) / MPM_FIXED_SCALE);
+  let p_gran = clamp(max(0.0, rho_est - 4.0) * 6.5, 0.0, 120.0);
+  let stress_scale = (4.0 * inv_dx * inv_dx) * dp.dt * p_gran;
   for (var i = 0; i < 3; i = i + 1) {
     let gx = base.x + i;
     if (gx < 0 || gx >= i32(MPM_GX_U)) { continue; }
@@ -408,12 +422,14 @@ fn p2g_mpm_ejecta(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (gz < 0 || gz >= i32(MPM_GZ_U)) { continue; }
         let w = wx[i] * wy[j] * wz[k];
         if (w <= 1e-4) { continue; }
+        let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * dp.mpm_cell_m;
+        let p_vec = vel * mass + dpos * stress_scale;
         let wm = w * mass;
         let idx = mpm_grid_idx(u32(gx), u32(gy), u32(gz));
         atomicAdd(&mpm_grid[idx].mass_i, i32(clamp(wm * MPM_FIXED_SCALE, 1.0, 2000000.0)));
-        atomicAdd(&mpm_grid[idx].px_i, i32(clamp(wm * vel.x * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
-        atomicAdd(&mpm_grid[idx].py_i, i32(clamp(wm * vel.y * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
-        atomicAdd(&mpm_grid[idx].pz_i, i32(clamp(wm * vel.z * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
+        atomicAdd(&mpm_grid[idx].px_i, i32(clamp(w * p_vec.x * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
+        atomicAdd(&mpm_grid[idx].py_i, i32(clamp(w * p_vec.y * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
+        atomicAdd(&mpm_grid[idx].pz_i, i32(clamp(w * p_vec.z * MPM_FIXED_SCALE, -2000000.0, 2000000.0)));
       }
     }
   }
@@ -554,12 +570,12 @@ const CRATER_REPLAY_WGSL = /* wgsl */ `
 struct ReplayParams {
   grid_n: u32,
   stamp_count: u32,
-  pad0: u32,
+  clear_first: u32,
   pad1: u32,
   patch_half_m: f32,
   ambient_temp_k: f32,
-  pad2: f32,
-  pad3: f32,
+  origin_x: f32,
+  origin_z: f32,
 };
 
 struct CraterStampRec {
@@ -578,10 +594,10 @@ fn replay_crater_stamps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.y * n + gid.x;
   let u = (f32(gid.x) / f32(n - 1u)) * 2.0 - 1.0;
   let v = (f32(gid.y) / f32(n - 1u)) * 2.0 - 1.0;
-  let wx = u * rp.patch_half_m;
-  let wz = v * rp.patch_half_m;
+  let wx = rp.origin_x + u * rp.patch_half_m;
+  let wz = rp.origin_z + v * rp.patch_half_m;
 
-  var cell = deform_field[idx];
+  var cell = select(deform_field[idx], vec4<f32>(0.0, rp.ambient_temp_k, 0.0, 0.0), rp.clear_first != 0u);
   if (cell.y < 10.0) { cell.y = rp.ambient_temp_k; }
 
   for (var i = 0u; i < rp.stamp_count; i = i + 1u) {
@@ -820,7 +836,7 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
   });
   const paramsBuf = device.createBuffer({
     label: `${label}-params`,
-    size: 80,
+    size: 96,
     usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   });
   const maxBoulderVerts = MAX_SKIN_SLOTS * ICO_FACES.length * 3;
@@ -946,6 +962,9 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
 
   // Sparse host crater stamp table (up to 512 stamps) for O(1) Rover/Boulder collision + OPFS persistence!
   const craterStamps = [];
+  let deformOriginX = 0.0;
+  let deformOriginZ = 0.0;
+  const solventMeltTempK = Math.max(50.0, Number(env?.solventMeltTempK) || 273.15);
   let pendingStamp = null;
   let deformDirtyTimerS = 0;
   let mpmActiveTimerS = 0;
@@ -961,6 +980,42 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
   let lastSkinRefX = 0;
   let lastSkinRefZ = 0;
   let lastSkinCurvInv2R = 0;
+
+  function recenterDeformPatch(originX = 0, originZ = 0, stampsList = []) {
+    if (disposed) return 0;
+    deformOriginX = Number(originX) || 0;
+    deformOriginZ = Number(originZ) || 0;
+    const list = Array.isArray(stampsList) ? stampsList : [];
+    const count = Math.min(MAX_CRATER_STAMPS, list.length);
+    if (count > 0) {
+      const packed = new Float32Array(count * 8);
+      for (let i = 0; i < count; i += 1) {
+        const s = list[i];
+        const o = i * 8;
+        packed[o + 0] = Number(s.x) || 0;
+        packed[o + 1] = Number(s.z) || 0;
+        packed[o + 2] = Math.max(0.5, Number(s.radiusM) || 10);
+        packed[o + 3] = Math.max(0.02, Number(s.depthM) || 3);
+        packed[o + 4] = Number(s.tempK) || ambT;
+        packed[o + 5] = Number(s.melt) || 0.6;
+        packed[o + 6] = Number(s.char) || 0.7;
+        packed[o + 7] = Math.max(1, Math.min(3, Math.trunc(Number(s.kind) || 1)));
+      }
+      device.queue.writeBuffer(replayStampsBuf, 0, packed);
+    }
+    const rAb = new ArrayBuffer(32);
+    new Uint32Array(rAb, 0, 4).set([DEFORM_GRID_N, count, 1, 0]);
+    new Float32Array(rAb, 16, 4).set([DEFORM_PATCH_HALF_M, ambT, deformOriginX, deformOriginZ]);
+    device.queue.writeBuffer(replayParamsBuf, 0, rAb);
+    const enc = device.createCommandEncoder({ label: `${label}-recenter-enc` });
+    const pass = enc.beginComputePass({ label: `${label}-recenter-pass` });
+    pass.setPipeline(replayPipe.pipeline);
+    pass.setBindGroup(0, replayBg);
+    pass.dispatchWorkgroups(Math.ceil(DEFORM_GRID_N / 8), Math.ceil(DEFORM_GRID_N / 8));
+    pass.end();
+    device.queue.submit([enc.finish()]);
+    return count;
+  }
 
   // 1-Submit GPU Crater Replay on landing when persisted OPFS/IDB stamps exist!
   function replayInitialCraterStamps(stampsList = []) {
@@ -995,7 +1050,7 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     device.queue.writeBuffer(replayStampsBuf, 0, packed);
     const rAb = new ArrayBuffer(32);
     new Uint32Array(rAb, 0, 4).set([DEFORM_GRID_N, count, 0, 0]);
-    new Float32Array(rAb, 16, 4).set([DEFORM_PATCH_HALF_M, ambT, 0, 0]);
+    new Float32Array(rAb, 16, 4).set([DEFORM_PATCH_HALF_M, ambT, deformOriginX, deformOriginZ]);
     device.queue.writeBuffer(replayParamsBuf, 0, rAb);
     const enc = device.createCommandEncoder({ label: `${label}-replay-enc` });
     const pass = enc.beginComputePass({ label: `${label}-replay-pass` });
@@ -1705,7 +1760,7 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     const runMpm = mpmActiveTimerS > 0;
     if (!runDeform && !runMpm) return;
 
-    const uBuf = new ArrayBuffer(80);
+    const uBuf = new ArrayBuffer(96);
     const u32 = new Uint32Array(uBuf);
     const f32 = new Float32Array(uBuf);
     u32[0] = DEFORM_GRID_N;
@@ -1728,6 +1783,10 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     f32[17] = mpmOrigin[2];
     f32[18] = 2.5; // 2.5 m MLS-MPM cells -> 80 m x 60 m x 80 m active blast bubble!
     f32[19] = mpmFloorY;
+    f32[20] = deformOriginX;
+    f32[21] = deformOriginZ;
+    f32[22] = solventMeltTempK;
+    f32[23] = 0.0;
     device.queue.writeBuffer(paramsBuf, 0, uBuf);
     pendingStamp = null;
 
@@ -1793,6 +1852,8 @@ export function createSurfaceDeformationAndBouldersGpu(device, {
     spawnFacetedShards,
     spawnFrozenSplashShards,
     getCraterStamps: () => craterStamps.map((s) => ({ ...s })),
+    getDeformOrigin: () => [deformOriginX, deformOriginZ],
+    recenterDeformPatch,
     applyRemoteCraterStamp,
     evaluateDeformationOffset,
     evaluateGroundHeight,

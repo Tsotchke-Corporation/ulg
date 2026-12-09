@@ -64,8 +64,10 @@ import {
   evaluateLaserMaterialInteraction
 } from './ufoWeaponsAndPhysicsGpu.js';
 import {
+  DEFORM_CHUNK_SIZE_M,
   DEFORM_GRID_N,
   DEFORM_PATCH_HALF_M,
+  createSparseDeformChunkLruManager,
   createSurfaceDeformationAndBouldersGpu
 } from './surfaceDeformationMpmGpu.js';
 import {
@@ -1071,6 +1073,8 @@ struct SurfaceParams {
   ocean_rgb_ice: vec4<f32>, // rgb = active solvent ocean albedo, w = seaIceCoverFrac [0..1]
   climate_aux: vec4<f32>,   // x = snowlineM, y = outerCellSizeM, z = tectWorldSpanM, w = outerCenterX
   clip_aux: vec4<f32>,      // x = outerCenterZ, y = tectAmpScale, z = oceanPatchHalfM, w = autumnShift
+  deform_origin: vec4<f32>, // x = deformOriginX, y = deformOriginZ, z = deformHalfM, w = solventMeltTempK
+  flora_tint: vec4<f32>,    // rgb = host-star photobiology pigmentRgb (or abiotic rock), w = hasBiosphere (0/1)
 };
 
 // 48-byte mesh vertex matching SURFACE_MESH_WGSL:
@@ -1177,13 +1181,15 @@ fn crater_field(x: f32, z: f32, scale: f32, s: f32) -> f32 {
 }
 
 fn sample_deform_field(x: f32, z: f32) -> vec4<f32> {
-  let half_m = 384.0;
-  if (abs(x) >= half_m || abs(z) >= half_m) {
+  let half_m = max(64.0, params.deform_origin.z);
+  let lx = x - params.deform_origin.x;
+  let lz = z - params.deform_origin.y;
+  if (abs(lx) >= half_m || abs(lz) >= half_m) {
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
   }
-  let edge_fade = (1.0 - smoothstep(half_m - 16.0, half_m, abs(x))) * (1.0 - smoothstep(half_m - 16.0, half_m, abs(z)));
-  let u = clamp((x / half_m) * 0.5 + 0.5, 0.0, 0.9999);
-  let v = clamp((z / half_m) * 0.5 + 0.5, 0.0, 0.9999);
+  let edge_fade = (1.0 - smoothstep(half_m - 16.0, half_m, abs(lx))) * (1.0 - smoothstep(half_m - 16.0, half_m, abs(lz)));
+  let u = clamp((lx / half_m) * 0.5 + 0.5, 0.0, 0.9999);
+  let v = clamp((lz / half_m) * 0.5 + 0.5, 0.0, 0.9999);
   let gf = vec2<f32>(u * 127.0, v * 127.0);
   let i0 = vec2<u32>(u32(floor(gf.x)), u32(floor(gf.y)));
   let i1 = vec2<u32>(min(127u, i0.x + 1u), min(127u, i0.y + 1u));
@@ -1405,7 +1411,10 @@ fn generate_surface_terrain_mesh(@builtin(global_invocation_id) gid: vec3<u32>) 
     let river = riv_raw * (1.0 - smoothstep(0.05, 0.22, slope)) * (1.0 - snow * 0.85);
     let autumn = clamp(params.clip_aux.w, 0.0, 1.0);
     let dry_col = vec3<f32>(0.62, 0.52, 0.34);
-    let lush_col = mix(vec3<f32>(0.14, 0.44, 0.18), vec3<f32>(0.50, 0.36, 0.15), autumn * 0.55);
+    let has_bio = params.flora_tint.w > 0.5;
+    let pigment_base = clamp(params.flora_tint.rgb, vec3<f32>(0.04), vec3<f32>(0.92));
+    let lush_bio = mix(pigment_base, pigment_base * vec3<f32>(1.18, 0.78, 0.52) + vec3<f32>(0.18, 0.09, 0.02), autumn * 0.55);
+    let lush_col = select(mix(dry_col, params.col0_pad.rgb, 0.55), lush_bio, has_bio);
     let biome_base = mix(dry_col, lush_col, smoothstep(0.20, 0.68, moisture));
     let rock_col = mix(vec3<f32>(0.42, 0.38, 0.34), vec3<f32>(0.30, 0.28, 0.26), tect.w);
     col = mix(biome_base, rock_col, clamp(slope * 2.1 + smoothstep(0.54, 0.86, h_norm) * 0.55, 0.0, 1.0));
@@ -2057,7 +2066,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   const plumePipe = mkPipe('step_surface_plume_particles');
   const telPipe = mkPipe('reduce_surface_telemetry');
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 192, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 224, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const terrainVertBuf = device.createBuffer({ label: `${label}-terrain-verts`, size: totalVertCount * 48, usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX });
   const terrainIdxBuf = device.createBuffer({ label: `${label}-terrain-idx`, size: indices.byteLength, usage: GPU_BUF.INDEX | GPU_BUF.COPY_DST });
   const plumesBuf = device.createBuffer({ label: `${label}-plumes`, size: initPlumes.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
@@ -2070,12 +2079,33 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   const vehicleVertBuf = device.createBuffer({ label: `${label}-veh-verts`, size: MAX_VEHICLE_VERTS * 48, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
   const fxVertBuf = device.createBuffer({ label: `${label}-fx-verts`, size: MAX_FX_VERTS * 48, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
 
+  // Sparse planet-wide 3x3 deformable terrain chunk LRU manager (768 m chunks following craft across the entire world!)
+  const archivedDeformChunks = new Map();
+  const deformChunkLru = createSparseDeformChunkLruManager({
+    chunkSizeM: DEFORM_CHUNK_SIZE_M,
+    onEvictChunk: (chunkKey, stamps) => {
+      archivedDeformChunks.set(chunkKey, stamps);
+    },
+    onLoadChunk: (chunkKey) => archivedDeformChunks.get(chunkKey) || []
+  });
+  if (Array.isArray(initialCraterStamps)) {
+    for (const s of initialCraterStamps) {
+      deformChunkLru.recordStamp(s);
+    }
+  }
+  const handleCraterStamp = (rec) => {
+    deformChunkLru.recordStamp(rec);
+    if (typeof onCraterStamp === 'function') {
+      try { onCraterStamp(rec); } catch {}
+    }
+  };
+
   // Active-Zone Hybrid GPU MLS-MPM Deformable Terrain + 64 GPU SE(3) DLM Rigid-Body Boulders + Persistent Crater Replay!
   const deformMpm = createSurfaceDeformationAndBouldersGpu(device, {
     env,
     baseHeightFn: (x, z) => evaluatePlanetaryCrustElevation(x, z, env),
     initialCraterStamps,
-    onCraterStamp,
+    onCraterStamp: handleCraterStamp,
     seed,
     label: `${label}-mpm`
   });
@@ -2219,93 +2249,101 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   const xeno = env.xenobiology;
   const isGasCloudBio = !env.hasSolidCrust && xeno?.solvent === 'H2-He-cloud' && (xeno?.species?.length || 0) > 0;
   const isSolidSurfaceBio = env.hasSolidCrust && !env.isMagmaOcean && (xeno?.biosphereViability ?? 0) >= 0.22 && (xeno?.species?.length || 0) > 0;
-  if (isGasCloudBio) {
-    // Gas-giant cloud deck: spawn floating aero-gasbag leviathans, wing-gliders & radial aerial drifters!
-    const airSpecies = xeno.species.filter((s) => s.kingdom === 'fauna');
-    const nAir = 10;
-    for (let oi = 0; oi < nAir; oi += 1) {
-      const sp = airSpecies[oi % Math.max(1, airSpecies.length)] || xeno.species[0];
-      const ang = ((oi * 2.399963) + (seed % 97) * 0.1) % (Math.PI * 2);
-      const rad = 24.0 + (oi % 5) * 20.0;
-      surfaceOrganisms.push({
-        id: `org-air-${oi}`,
-        kind: 'fauna',
-        kingdom: 'fauna',
-        bodyPlan: sp.bodyPlan,
-        morph: sp.bodyPlan === 'aero-gasbag' || sp.bodyPlan === 'wing-glider' ? 'glider' : sp.bodyPlan,
-        trophicGuild: sp.trophicGuild,
-        speciesRecord: sp,
-        developmentalGenome: sp.developmentalGenome || null,
-        pos: [Math.cos(ang) * rad, 8.0 + ((oi % 4) - 1.5) * 7.5, Math.sin(ang) * rad],
-        yaw: ang + 1.1,
-        speed: sp.bodyPlan === 'wing-glider' ? 6.2 : 3.2,
-        phase: oi * 1.47,
-        scale: (sp.traits?.scaleBase || 1.6) * (0.85 + (oi % 3) * 0.22),
-        primaryRgb: sp.primaryRgb,
-        secondaryRgb: sp.secondaryRgb,
-        accentRgb: sp.accentRgb,
-        biolumRgb: sp.biolumRgb,
-        biolumIntensity: sp.biolumIntensity,
-        traits: sp.traits,
-        abducting: false,
-        abducted: false,
-        seed: (sp.seed ^ Math.imul(oi + 17, 2654435761)) >>> 0
-      });
+  const populateSurfaceOrganismsFromSpecies = (speciesList, { preserveAbductedIds = null } = {}) => {
+    surfaceOrganisms.length = 0;
+    if (!Array.isArray(speciesList) || speciesList.length === 0) return;
+    if (isGasCloudBio) {
+      const airSpecies = speciesList.filter((s) => s.kingdom === 'fauna');
+      const nAir = 10;
+      for (let oi = 0; oi < nAir; oi += 1) {
+        const sp = airSpecies[oi % Math.max(1, airSpecies.length)] || speciesList[0];
+        const ang = ((oi * 2.399963) + (seed % 97) * 0.1) % (Math.PI * 2);
+        const rad = 24.0 + (oi % 5) * 20.0;
+        const orgId = `org-air-${oi}`;
+        surfaceOrganisms.push({
+          id: orgId,
+          kind: 'fauna',
+          kingdom: 'fauna',
+          bodyPlan: sp.bodyPlan,
+          morph: sp.bodyPlan === 'aero-gasbag' || sp.bodyPlan === 'wing-glider' ? 'glider' : sp.bodyPlan,
+          trophicGuild: sp.trophicGuild,
+          speciesRecord: sp,
+          developmentalGenome: sp.developmentalGenome || null,
+          pos: [Math.cos(ang) * rad, 8.0 + ((oi % 4) - 1.5) * 7.5, Math.sin(ang) * rad],
+          yaw: ang + 1.1,
+          speed: sp.bodyPlan === 'wing-glider' ? 6.2 : 3.2,
+          phase: oi * 1.47,
+          scale: (sp.traits?.scaleBase || 1.6) * (0.85 + (oi % 3) * 0.22),
+          primaryRgb: sp.primaryRgb,
+          secondaryRgb: sp.secondaryRgb,
+          accentRgb: sp.accentRgb,
+          biolumRgb: sp.biolumRgb,
+          biolumIntensity: sp.biolumIntensity,
+          traits: sp.traits,
+          abducting: false,
+          abducted: Boolean(preserveAbductedIds?.has(orgId)),
+          seed: (sp.seed ^ Math.imul(oi + 17, 2654435761)) >>> 0
+        });
+      }
+    } else if (isSolidSurfaceBio) {
+      const floraPool = speciesList.filter((s) => s.kingdom === 'flora');
+      const fungiPool = speciesList.filter((s) => s.kingdom === 'fungi');
+      const faunaPool = speciesList.filter((s) => s.kingdom === 'fauna');
+      const buck = Math.max(0.65, Math.min(1.85, xeno.bucklingHeightScale || 1.0));
+      const nFauna = landingSite?.isPolarIce ? 7 : 14;
+      const nFungi = landingSite?.isPolarIce ? 3 : 7;
+      const nFlora = landingSite?.isPolarIce || landingSite?.isOcean ? 5 : 12;
+      const total = nFauna + nFungi + nFlora;
+      for (let oi = 0; oi < total; oi += 1) {
+        const isFauna = oi < nFauna;
+        const isFungi = !isFauna && oi < nFauna + nFungi;
+        const pool = isFauna ? faunaPool : (isFungi ? fungiPool : floraPool);
+        const sp = pool[oi % Math.max(1, pool.length)] || speciesList[0];
+        if (!sp) continue;
+        const ang = ((oi * 2.399963) + (seed % 97) * 0.1) % (Math.PI * 2);
+        const rad = isFauna ? (10.0 + (oi % 6) * 14.0 + (oi >= 6 ? 14 : 0)) : (12.0 + ((oi - nFauna) % 8) * 14.5);
+        const ox = Math.cos(ang) * rad;
+        const oz = Math.sin(ang) * rad;
+        const gh = evaluatePlanetaryCrustElevation(ox, oz, env);
+        const isAerial = sp.bodyPlan === 'aero-gasbag' || sp.bodyPlan === 'wing-glider';
+        const isAquatic = sp.bodyPlan === 'aquatic-swimmer';
+        const inWater = env.hasLiquidOcean && gh < env.seaLevelM + 0.5;
+        if (isAquatic && !inWater) continue;
+        if (!isAerial && !isAquatic && inWater) continue;
+        const baseH = evaluatePlanetaryTerrainHeight(ox, oz, env);
+        const ySpawn = isAerial ? (baseH + 8.5 + (oi % 4) * 3.0) : (isAquatic ? (env.seaLevelM - 0.85) : baseH);
+        const orgId = `org-${sp.kingdom}-${oi}`;
+        surfaceOrganisms.push({
+          id: orgId,
+          kind: sp.kingdom,
+          kingdom: sp.kingdom,
+          bodyPlan: sp.bodyPlan,
+          morph: isAerial ? 'glider' : sp.bodyPlan,
+          trophicGuild: sp.trophicGuild,
+          speciesRecord: sp,
+          developmentalGenome: sp.developmentalGenome || null,
+          pos: [ox, ySpawn, oz],
+          yaw: ang + 1.1,
+          speed: isFauna ? (isAerial ? 5.2 : (sp.trophicGuild.includes('predator') ? 4.4 : 2.8 + (oi % 3) * 0.6)) : 0,
+          phase: oi * 1.37,
+          scale: isFauna
+            ? (sp.traits?.scaleBase || 1.0) * (0.82 + (oi % 4) * 0.14)
+            : (0.82 + (oi % 5) * 0.16) * (isFungi ? Math.sqrt(buck) : buck),
+          primaryRgb: sp.primaryRgb,
+          secondaryRgb: sp.secondaryRgb,
+          accentRgb: sp.accentRgb,
+          biolumRgb: sp.biolumRgb,
+          biolumIntensity: sp.biolumIntensity,
+          traits: sp.traits,
+          abducting: false,
+          abducted: Boolean(preserveAbductedIds?.has(orgId)),
+          seed: (sp.seed ^ Math.imul(oi + 17, 2654435761)) >>> 0
+        });
+      }
     }
-  } else if (isSolidSurfaceBio) {
-    const floraPool = xeno.species.filter((s) => s.kingdom === 'flora');
-    const fungiPool = xeno.species.filter((s) => s.kingdom === 'fungi');
-    const faunaPool = xeno.species.filter((s) => s.kingdom === 'fauna');
-    const buck = Math.max(0.65, Math.min(1.85, xeno.bucklingHeightScale || 1.0));
-    const nFauna = landingSite?.isPolarIce ? 7 : 14;
-    const nFungi = landingSite?.isPolarIce ? 3 : 7;
-    const nFlora = landingSite?.isPolarIce || landingSite?.isOcean ? 5 : 12;
-    const total = nFauna + nFungi + nFlora;
-    for (let oi = 0; oi < total; oi += 1) {
-      const isFauna = oi < nFauna;
-      const isFungi = !isFauna && oi < nFauna + nFungi;
-      const pool = isFauna ? faunaPool : (isFungi ? fungiPool : floraPool);
-      const sp = pool[oi % Math.max(1, pool.length)] || xeno.species[0];
-      if (!sp) continue;
-      const ang = ((oi * 2.399963) + (seed % 97) * 0.1) % (Math.PI * 2);
-      const rad = isFauna ? (10.0 + (oi % 6) * 14.0 + (oi >= 6 ? 14 : 0)) : (12.0 + ((oi - nFauna) % 8) * 14.5);
-      const ox = Math.cos(ang) * rad;
-      const oz = Math.sin(ang) * rad;
-      const gh = evaluatePlanetaryCrustElevation(ox, oz, env);
-      const isAerial = sp.bodyPlan === 'aero-gasbag' || sp.bodyPlan === 'wing-glider';
-      const isAquatic = sp.bodyPlan === 'aquatic-swimmer';
-      const inWater = env.hasLiquidOcean && gh < env.seaLevelM + 0.5;
-      if (isAquatic && !inWater) continue;
-      if (!isAerial && !isAquatic && inWater) continue;
-      const baseH = evaluatePlanetaryTerrainHeight(ox, oz, env);
-      const ySpawn = isAerial ? (baseH + 8.5 + (oi % 4) * 3.0) : (isAquatic ? (env.seaLevelM - 0.85) : baseH);
-      surfaceOrganisms.push({
-        id: `org-${sp.kingdom}-${oi}`,
-        kind: sp.kingdom,
-        kingdom: sp.kingdom,
-        bodyPlan: sp.bodyPlan,
-        morph: isAerial ? 'glider' : sp.bodyPlan,
-        trophicGuild: sp.trophicGuild,
-        speciesRecord: sp,
-        developmentalGenome: sp.developmentalGenome || null,
-        pos: [ox, ySpawn, oz],
-        yaw: ang + 1.1,
-        speed: isFauna ? (isAerial ? 5.2 : (sp.trophicGuild.includes('predator') ? 4.4 : 2.8 + (oi % 3) * 0.6)) : 0,
-        phase: oi * 1.37,
-        scale: isFauna
-          ? (sp.traits?.scaleBase || 1.0) * (0.82 + (oi % 4) * 0.14)
-          : (0.82 + (oi % 5) * 0.16) * (isFungi ? Math.sqrt(buck) : buck),
-        primaryRgb: sp.primaryRgb,
-        secondaryRgb: sp.secondaryRgb,
-        accentRgb: sp.accentRgb,
-        biolumRgb: sp.biolumRgb,
-        biolumIntensity: sp.biolumIntensity,
-        traits: sp.traits,
-        abducting: false,
-        abducted: false,
-        seed: (sp.seed ^ Math.imul(oi + 17, 2654435761)) >>> 0
-      });
-    }
+  };
+  if (isGasCloudBio || isSolidSurfaceBio) {
+    populateSurfaceOrganismsFromSpecies(xeno.species);
   }
 
   // Live WebGPU Multi-Trophic Surface Ecosystem AI (`surfaceEcosystemGpu.js`) &
@@ -2313,7 +2351,8 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
   const surfaceEcoGpu = surfaceOrganisms.length > 0
     ? createSurfaceEcosystemGpu(device, { maxAgents: Math.max(32, surfaceOrganisms.length), label: `${label}-eco-ai` })
     : null;
-  if (surfaceEcoGpu) {
+  const seedEcoFromOrganisms = () => {
+    if (!surfaceEcoGpu || surfaceOrganisms.length === 0) return;
     surfaceEcoGpu.seedAgents(surfaceOrganisms.map((o, idx) => ({
       pos: o.pos,
       yaw: o.yaw,
@@ -2324,12 +2363,86 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       medium: o.developmentalGenome?.medium || (o.bodyPlan === 'aquatic-swimmer' ? 'aquatic' : ((o.bodyPlan === 'aero-gasbag' || o.bodyPlan === 'wing-glider') ? 'aerial' : 'terrestrial')),
       speciesIndex: idx,
       senseRangeM: 34.0,
-      abducted: false
+      abducted: Boolean(o.abducted)
     })));
-  }
+  };
+  seedEcoFromOrganisms();
   let disposed = false;
   const bakedFaunaMeshMap = new Map();
-  let gpuCladogenesisVerified = false;
+  let gpuCladogenesisVerified = xeno?.cladogenesisBackend === 'webgpu';
+  let gpuCladogenesisSpeciesCount = gpuCladogenesisVerified ? (xeno?.species?.length || 0) : 0;
+
+  const bakeHeroOrganismMeshes = async (orgs) => {
+    const uniqueSpecies = [];
+    const seenKeys = new Set();
+    for (const org of orgs) {
+      const sp = org.speciesRecord;
+      const key = sp?.id || sp?.speciesName || null;
+      if (!sp?.developmentalGenome || !key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      uniqueSpecies.push({ key, sp });
+      if (uniqueSpecies.length >= 16) break;
+    }
+    for (const { key, sp } of uniqueSpecies) {
+      if (disposed) break;
+      try {
+        const isAerialOrSwim = sp.medium === 'aerial' || sp.medium === 'buoyant' || sp.medium === 'aquatic'
+          || sp.developmentalGenome?.medium === 'aerial' || sp.developmentalGenome?.medium === 'buoyant' || sp.developmentalGenome?.medium === 'aquatic';
+        const baked = await bakeOrganismMeshWebGpu(device, sp.developmentalGenome, {
+          gridDim: 24,
+          turingDim: 20,
+          turingSteps: 28,
+          maxVerts: 4200,
+          scaleOut: sp.kingdom === 'flora' ? 1.15 : 0.95,
+          offset: [0, isAerialOrSwim ? 0.25 : 0.72, 0],
+          formatMode: 0
+        });
+        if (!disposed && baked?.vertsF32 && baked.vertCount >= 3) {
+          bakedFaunaMeshMap.set(key, { vertsF32: baked.vertsF32, vertCount: baked.vertCount });
+        }
+      } catch {}
+    }
+  };
+
+  /**
+   * Consume the live WebGPU-evolved cladogenesis biosphere result directly into the landed world:
+   * updates `env.xenobiology`, rebuilds `surfaceOrganisms` (preserving abducted specimens),
+   * re-seeds `surfaceEcoGpu`, and re-bakes both `floraGpu` atlas and `bakedFaunaMeshMap`!
+   */
+  const applyGpuCladogenesisResult = (gpuBiosphere) => {
+    if (disposed || !gpuBiosphere || !Array.isArray(gpuBiosphere.species) || gpuBiosphere.species.length === 0) {
+      return false;
+    }
+    const prevAbducted = new Set(surfaceOrganisms.filter((o) => o.abducted).map((o) => o.id));
+    if (env.xenobiology && typeof env.xenobiology === 'object') {
+      try {
+        env.xenobiology = {
+          ...env.xenobiology,
+          species: gpuBiosphere.species,
+          cladogenesisBackend: 'webgpu',
+          trophicBiomass: gpuBiosphere.trophicBiomass || env.xenobiology.trophicBiomass
+        };
+      } catch {}
+    }
+    populateSurfaceOrganismsFromSpecies(gpuBiosphere.species, { preserveAbductedIds: prevAbducted });
+    seedEcoFromOrganisms();
+    gpuCladogenesisVerified = true;
+    gpuCladogenesisSpeciesCount = gpuBiosphere.species.length;
+    if (isSolidSurfaceBio && gpuBiosphere.species.some((s) => s.developmentalGenome)) {
+      bakePlanetaryFloraAtlasWebGpu(device, gpuBiosphere.species, {
+        gridDim: 20,
+        maxVertsPerSpecies: 1200,
+        settlementFloats: buildSettlementTemplateFloats()
+      }).then((atlas) => {
+        if (!disposed && atlas?.floats?.length >= 24) {
+          floraGpu.replaceTemplateMesh(atlas.floats, atlas.bakedSpeciesCount || 6);
+        }
+      }).catch(() => {});
+    }
+    bakeHeroOrganismMeshes(surfaceOrganisms).catch(() => {});
+    return true;
+  };
+
   if (isSolidSurfaceBio && Array.isArray(xeno?.species) && xeno.species.some((s) => s.developmentalGenome)) {
     // Non-blocking GPU bake of THIS planet's unique developmental-genome flora/fungi into the hardware-instanced atlas!
     bakePlanetaryFloraAtlasWebGpu(device, xeno.species, {
@@ -2343,38 +2456,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     }).catch(() => {});
   }
   if ((isSolidSurfaceBio || isGasCloudBio) && surfaceOrganisms.length > 0) {
-    // Non-blocking GPU SDF + 3D Turing mesh bake for EVERY unique landed hero fauna/fungi/flora species!
-    const uniqueSpecies = [];
-    const seenKeys = new Set();
-    for (const org of surfaceOrganisms) {
-      const sp = org.speciesRecord;
-      const key = sp?.id || sp?.speciesName || null;
-      if (!sp?.developmentalGenome || !key || seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      uniqueSpecies.push({ key, sp });
-      if (uniqueSpecies.length >= 16) break;
-    }
-    (async () => {
-      for (const { key, sp } of uniqueSpecies) {
-        if (disposed) break;
-        try {
-          const isAerialOrSwim = sp.medium === 'aerial' || sp.medium === 'buoyant' || sp.medium === 'aquatic'
-            || sp.developmentalGenome?.medium === 'aerial' || sp.developmentalGenome?.medium === 'buoyant' || sp.developmentalGenome?.medium === 'aquatic';
-          const baked = await bakeOrganismMeshWebGpu(device, sp.developmentalGenome, {
-            gridDim: 24,
-            turingDim: 20,
-            turingSteps: 28,
-            maxVerts: 4200,
-            scaleOut: sp.kingdom === 'flora' ? 1.15 : 0.95,
-            offset: [0, isAerialOrSwim ? 0.25 : 0.72, 0],
-            formatMode: 0
-          });
-          if (!disposed && baked?.vertsF32 && baked.vertCount >= 3) {
-            bakedFaunaMeshMap.set(key, { vertsF32: baked.vertsF32, vertCount: baked.vertCount });
-          }
-        } catch {}
-      }
-    })();
+    bakeHeroOrganismMeshes(surfaceOrganisms).catch(() => {});
     if (xeno?.cladogenesisBackend !== 'webgpu') {
       runPlanetaryCladogenesisWebGpu(device, {
         worldName: bodySpec?.name || xeno?.worldName || 'Exoplanet',
@@ -2389,8 +2471,8 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         stellarTeffK: xeno?.stellarTeffK ?? 5778,
         uvFluxNorm: xeno?.uvFluxNorm ?? 1.0,
         seed: xeno?.seed ?? seed
-      }, { epochs: 200, targetSpeciesCount: 14 }).then(() => {
-        if (!disposed) gpuCladogenesisVerified = true;
+      }, { epochs: 200, targetSpeciesCount: 14 }).then((gpuBiosphere) => {
+        applyGpuCladogenesisResult(gpuBiosphere);
       }).catch(() => {});
     }
   }
@@ -3094,6 +3176,21 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
 
     const { windX, windZ } = integrateVehicles(dtSafe, controls);
     const focus = activeVehicle === 'ufo' ? ufo.pos : (activeVehicle === 'drone' ? drone.pos : rover.pos);
+    // Advance sparse 3x3 deformable terrain chunk LRU window around live craft position!
+    const chunkUpdate = deformChunkLru.updateCenterWorldXZ(focus[0], focus[2]);
+    if (chunkUpdate.changed) {
+      deformMpm.recenterDeformPatch(
+        chunkUpdate.cx * DEFORM_CHUNK_SIZE_M,
+        chunkUpdate.cz * DEFORM_CHUNK_SIZE_M,
+        deformChunkLru.getActiveStampsInWindow()
+      );
+    }
+    const [defOriginX, defOriginZ] = deformMpm.getDeformOrigin();
+    const liveBio = env.xenobiology;
+    const hasLiveBio = Boolean(liveBio && (liveBio.biosphereViability ?? 0) >= 0.22 && (liveBio.species?.length || 0) > 0);
+    const pigmentRgb = Array.isArray(liveBio?.pigmentRgb) && liveBio.pigmentRgb.length >= 3
+      ? liveBio.pigmentRgb
+      : env.color0;
     // Snap inner (+-608 m) & outer (+-6 km) clipmap origins to integer cell multiples so mountains NEVER shimmer!
     const snapX = Math.round(focus[0] / cellSizeM) * cellSizeM;
     const snapZ = Math.round(focus[2] / cellSizeM) * cellSizeM;
@@ -3114,9 +3211,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       ? (1.0 / (2.0 * env.tinyPlanetCurvatureRadiusM))
       : (1.0 / (2.0 * 9500.0));
 
-    const ab = new ArrayBuffer(192);
+    const ab = new ArrayBuffer(224);
     new Uint32Array(ab, 0, 4).set([n, pCount, modeFlags, stepIndex]);
-    new Float32Array(ab, 16, 44).set([
+    new Float32Array(ab, 16, 52).set([
       snapX, snapZ, cellSizeM, seedF,
       env.terrainAmpM, env.craterStrength, effectiveSeaLevelM, effectiveCurvInv2R,
       env.gravityMS2, env.rhoAtmKgM3, windX, windZ,
@@ -3127,7 +3224,9 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       env.color1[0], env.color1[1], env.color1[2], focus[2],
       env.oceanRgb[0], env.oceanRgb[1], env.oceanRgb[2], liveSeaIceFrac,
       liveSnowlineM, outerCellSizeM, activeGeoWorldSpanM, outerSnapX,
-      outerSnapZ, hasSphPatch ? (env.sphSeaLevelNorm || 0.0) : 0.42, OCEAN_PATCH_HALF_M, liveAutumnShift
+      outerSnapZ, hasSphPatch ? (env.sphSeaLevelNorm || 0.0) : 0.42, OCEAN_PATCH_HALF_M, liveAutumnShift,
+      defOriginX, defOriginZ, DEFORM_PATCH_HALF_M, Number(env.solventMeltTempK) || 273.15,
+      Number(pigmentRgb[0]) || 0.3, Number(pigmentRgb[1]) || 0.45, Number(pigmentRgb[2]) || 0.25, hasLiveBio ? 1.0 : 0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, ab);
 
@@ -3791,6 +3890,10 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       sphGeologyActive: Boolean(hasSphPatch),
       mpmActive: deformMpm.mpmActive,
       mpmDispatches: deformMpm.totalMpmDispatches,
+      gpuCladogenesisVerified,
+      gpuCladogenesisSpeciesCount,
+      deformChunkCenter: deformChunkLru.getCenterChunk(),
+      deformActiveChunks: deformChunkLru.getActiveChunkCount(),
       cfdActive: runCfd,
       cfdAvailable: Boolean(cfdSession),
       cfdTelemetry: lastCfdTelemetry,

@@ -235,7 +235,7 @@ fn step_tidal_roche(@builtin(global_invocation_id) gid: vec3<u32>) {
       vel = tang * (v_circ * v_fac) + normalize(loc) * select(-0.35, 0.58, is_unbound);
       age_t = 0.0;
     }
-    let flare_t = clamp(0.42 + 1.55 * in_shock + 0.35 * smoothstep(2.5, 0.8, r_tde), 0.22, 2.0);
+    let flare_t = clamp(0.42 + 1.55 * in_shock + 0.35 * (1.0 - smoothstep(0.8, 2.5, r_tde)), 0.22, 2.0);
     p.pos_m = vec4<f32>(loc + params.center_offset.xyz, p.pos_m.w);
     p.vel_bond = vec4<f32>(vel, 0.0);
     p.therm_id = vec4<f32>(flare_t, 3.2 * (1.0 + in_shock), p.therm_id.z, age_t);

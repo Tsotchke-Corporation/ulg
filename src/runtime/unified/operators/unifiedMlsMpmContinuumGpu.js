@@ -45,8 +45,6 @@ export const ULG_MPM_CONTINUUM_OPERATOR_ID = 'unified-mlsmpm-continuum';
 export const MPM_FLAGS = Object.freeze({
   NONE: 0,
   PINNED: 1,
-  PLENUM_LIFT: 2,
-  FISSION_HEATED: 4,
   EXT_HEAT_FLUX: 8,
   HONOR_CUTAWAY: 16
 });
@@ -484,14 +482,158 @@ struct MpmParams {
   origin_dt: vec4<f32>,    // xyz=mpm_min (m), w=dt_sub (s)
   spacing_g: vec4<f32>,    // xyz=dx,dy,dz (m), w=gravity_y (m/s^2)
   scale_fric: vec4<f32>,   // x=mass_ref_kg, y=floor_y_m, z=mu_friction, w=vel_drag_s1
-  plenum0: vec4<f32>,      // x=plenum_accel_y (m/s^2), y=plenum_y0_m, z=plenum_atten_len_m, w=plenum_asym_x (1/m)
-  plenum1: vec4<f32>,      // x=plenum_cx, y=plenum_cz, z=plenum_r_max, w=ambient_temp_k
+  fsi0: vec4<f32>,         // x=fluid_fsi_drag_cd (default 1.15), y=fluid_fsi_max_accel (m/s^2), zw=reserved
+  fsi1: vec4<f32>,         // xyz=reserved, w=ambient_temp_k
   heat0: vec4<f32>,        // x=ext_heat_flux_wm2, y=ext_heat_thick_m, z=cool_h_wm2k, w=cool_sink_temp_k
-  heat1: vec4<f32>,        // x=nuc_heat_scale, y=decay_heat_wm3, z=fluid_cool_h_wm3k, w=use_fluid_cooling_for_ext (0/1)
+  heat1: vec4<f32>,        // x=nuc_heat_scale, y=ext_heat_area_m2 (>0 couples GPU plasma_exhaust.x / area), z=fluid_cool_h_wm3k, w=use_fluid_cooling_for_ext (0/1)
   spawn_cfg: vec4<u32>,    // x=spawn_role_mask (bit r enables spawning from shell role r), yzw=reserved
   obs0: vec4<f32>,         // x=cyl_cx, y=cyl_cz, z=cyl_r_max (<=0 disabled), w=cyl_y_max
   melt_cfg: vec4<u32>,     // x=melt_nx, y=melt_ny, z=melt_nz, w=bond_count
+  interact0: vec4<f32>,    // xyz=tool world pos (m), w=mode (0=none, 1=grab, 2=torch, 3=cryo)
+  interact1: vec4<f32>,    // x=power_w, y=radius_m, z=rigid_body_count, w=rigid_sub_count
 };
+`;
+
+// ---- Kernel 1b: Mass/Energy-Conserving Rigid-Body-to-MPM Melting Transition Spawner (7 storage buffers, wg=64) ----
+const MPM_SPAWN_RIGID_WGSL = /* wgsl */ `
+${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_MPM_ABI_WGSL}
+${UNIFIED_MPM_HEADER_WGSL}
+${MPM_PARAMS_WGSL}
+
+struct RigidBodyStateMpm {
+  pos_m: vec4<f32>,
+  quat: vec4<f32>,
+  lin_mom_drag: vec4<f32>,
+  ang_mom_drag: vec4<f32>,
+  inertia_r: vec4<f32>,
+  info: vec4<f32>,   // x=subOff, y=subCnt, z=primaryMatIdx, w=flags
+  thermo: vec4<f32>, // x=avgTempK, y=intactFrac, z=initMassKg, w=reserved
+  diag: vec4<f32>,
+};
+
+struct RigidSubPrimMpm {
+  lpos_shape: vec4<f32>,
+  lquat: vec4<f32>,
+  scale_inner: vec4<f32>,
+  sub_meta: vec4<f32>, // x=bodyIdx, y=matIdx, z=teeth, w=cavityFill
+  mag_curr: vec4<f32>,
+  state: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> mp: MpmParams;
+@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(2) var<storage, read_write> rigid_bodies: array<RigidBodyStateMpm>;
+@group(0) @binding(3) var<storage, read> rigid_subs: array<RigidSubPrimMpm>;
+@group(0) @binding(4) var<storage, read_write> mpm_header: UnifiedMpmHeader;
+@group(0) @binding(5) var<storage, read_write> particles: array<UnifiedMpmParticle>;
+@group(0) @binding(6) var<storage, read_write> mpm_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(7) var<storage, read_write> mpm_geom: array<UnifiedMpmCellGeom>;
+
+fn mpm_q_rot(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+  let t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+fn mpm_q_mul(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+  return vec4<f32>(
+    a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz),
+    a.w * b.w - dot(a.xyz, b.xyz)
+  );
+}
+
+@compute @workgroup_size(64)
+fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let bi = gid.x;
+  let bcnt = u32(max(0.0, round(mp.interact1.z)));
+  if (bi >= bcnt || bi >= arrayLength(&rigid_bodies)) { return; }
+  var b = rigid_bodies[bi];
+  // Already melted & transferred to continuum (or inactive)
+  if (b.thermo.y < 0.05) { return; }
+
+  let max_m = max(1u, arrayLength(&materials)) - 1u;
+  let mat_id = min(max_m, u32(max(0.0, round(b.info.z))));
+  let mat = materials[mat_id];
+  let t_melt = max(250.0, mat.thermo.x);
+  // Trigger mass-conserving rigid -> flowing MPM molten liquid transition strictly once body reaches Gate 1-2 T_melt!
+  if (b.thermo.x < t_melt) { return; }
+
+  let sub_off = u32(max(0.0, round(b.info.x)));
+  let sub_cnt = max(1u, u32(max(0.0, round(b.info.y))));
+  let max_subs = arrayLength(&rigid_subs);
+  if (sub_off >= max_subs) { return; }
+
+  let cap_lim = min(mp.counts.x, mpm_header.capacity);
+  let want = 27u;
+  var base_slot = cap_lim;
+  var n_claimed = 0u;
+  loop {
+    let cur = atomicLoad(&mpm_header.active_count);
+    if (cur >= cap_lim) { break; }
+    let avail = min(want, cap_lim - cur);
+    let claim = atomicCompareExchangeWeak(&mpm_header.active_count, cur, cur + avail);
+    if (claim.exchanged) {
+      base_slot = cur;
+      n_claimed = avail;
+      break;
+    }
+  }
+  if (n_claimed == 0u) { return; }
+  atomicAdd(&mpm_header.spawned_count, n_claimed);
+
+  let mass_tot = max(0.05, select(b.thermo.z, b.pos_m.w, b.pos_m.w > 0.01));
+  let m_p = mass_tot / f32(n_claimed);
+  let rho0 = max(100.0, mat.mech.x);
+  let vol0 = m_p / rho0;
+  let vis_r = clamp(pow(vol0 * 0.75, 1.0 / 3.0) * 1.45, 0.035, 0.16);
+  let h_half = max(0.02, 0.5 * pow(vol0, 1.0 / 3.0));
+  let v_cm = select(vec3<f32>(0.0), b.lin_mom_drag.xyz / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
+
+  for (var k = 0u; k < n_claimed; k = k + 1u) {
+    let slot = base_slot + k;
+    let si = min(max_subs - 1u, sub_off + (k % sub_cnt));
+    let sub = rigid_subs[si];
+    let ix = k % 3u;
+    let iy = (k / 3u) % 3u;
+    let iz = (k / 9u) % 3u;
+    let f3 = vec3<f32>(f32(ix) - 1.0, f32(iy) - 1.0, f32(iz) - 1.0) * 0.55;
+    let wp_sub = b.pos_m.xyz + mpm_q_rot(b.quat, sub.lpos_shape.xyz);
+    let wq_sub = mpm_q_mul(b.quat, sub.lquat);
+    let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
+    let p_world = wp_sub + mpm_q_rot(wq_sub, lp);
+    let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
+
+    var pt: UnifiedMpmParticle;
+    pt.pos_m = vec4<f32>(p_world, m_p);
+    pt.vel_v0 = vec4<f32>(v_cm, vol0);
+    pt.f0_j = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    pt.f1_ep = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+    pt.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r);
+    pt.c0_mf = vec4<f32>(0.0, 0.0, 0.0, 1.0); // Molten liquid continuum phase!
+    pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(t_melt + 5.0, b.thermo.x));
+    particles[slot] = pt;
+
+    var mt: UnifiedMpmMeta;
+    mt.mat_id = s_mat_id;
+    mt.body_id = 4u + bi;
+    mt.flags = 0u;
+    mt.source_elem_idx = 0xffffffffu;
+    mpm_meta[slot] = mt;
+
+    var gm: UnifiedMpmCellGeom;
+    gm.half_ext = vec4<f32>(h_half, h_half, h_half, 0.0);
+    gm.orient = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    mpm_geom[slot] = gm;
+  }
+
+  // Zero rigid body intactness & mass so PPF contact + voxel raster + rigid renderer immediately hand off to flowing MPM!
+  b.thermo.y = 0.0;
+  b.pos_m.w = 0.0;
+  b.lin_mom_drag = vec4<f32>(0.0);
+  b.ang_mom_drag = vec4<f32>(0.0);
+  rigid_bodies[bi] = b;
+}
 `;
 
 // ---- Kernel 1: Shell-to-MPM Fracture / Melt Spawner (7 storage buffers, wg=64) ----
@@ -569,7 +711,7 @@ fn mpm_spawn_from_shells(@builtin(global_invocation_id) gid: vec3<u32>) {
   p.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r);
   p.c0_mf = vec4<f32>(0.0, 0.0, 0.0, melt_f);
   p.c1_dm = vec4<f32>(0.0, 0.0, 0.0, dmg);
-  p.c2_t = vec4<f32>(0.0, 0.0, 0.0, select(max(1.9, mp.plenum1.w), t_e, t_e >= 1.9));
+  p.c2_t = vec4<f32>(0.0, 0.0, 0.0, select(max(1.9, mp.fsi1.w), t_e, t_e >= 1.9));
   particles[slot] = p;
 
   var m: UnifiedMpmMeta;
@@ -618,7 +760,7 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicStore(&grid[b + 1u], 0u);
     atomicStore(&grid[b + 2u], 0u);
     atomicStore(&grid[b + 3u], 0u);
-    atomicStore(&grid[b + 4u], bitcast<u32>(mp.plenum1.w));
+    atomicStore(&grid[b + 4u], bitcast<u32>(mp.fsi1.w));
     atomicStore(&grid[b + 5u], 0u);
     return;
   }
@@ -649,7 +791,7 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicStore(&grid[b + 4u], bitcast<u32>(t_node));
     atomicStore(&grid[b + 5u], 1u);
   } else {
-    atomicStore(&grid[b + 4u], bitcast<u32>(mp.plenum1.w));
+    atomicStore(&grid[b + 4u], bitcast<u32>(mp.fsi1.w));
     atomicStore(&grid[b + 5u], 0u);
   }
 
@@ -728,9 +870,10 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// ---- Kernel 3: Quadratic B-Spline APIC/MLS-MPM P2G with IEEE-754 CAS Atomics (4 storage buffers, wg=64) ----
+// ---- Kernel 3: Quadratic B-Spline APIC/MLS-MPM P2G + Real 3D FVM Fluid-Pressure FSI (5 storage buffers <= 8, wg=64) ----
 const MPM_P2G_WGSL = /* wgsl */ `
 ${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
 ${MPM_PARAMS_WGSL}
 
@@ -739,6 +882,138 @@ ${MPM_PARAMS_WGSL}
 @group(0) @binding(2) var<storage, read> particles: array<UnifiedMpmParticle>;
 @group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
 @group(0) @binding(4) var<storage, read_write> grid: array<atomic<u32>>;
+@group(0) @binding(5) var<uniform> fgrid: ActiveGridHeader;
+@group(0) @binding(6) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
+
+fn fluid_p2g_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * fgrid.dims.y + iy) * fgrid.dims.x + ix;
+}
+
+// Universal 3D GPU Fluid-Structure Pressure-Gradient + Aerodynamic Drag FSI Acceleration (ZERO role bits!).
+// Computes a_fsi = (-grad_open(P) * V_geom + 0.5 * Cd * rho_f * |u_f - v| * (u_f - v) * A_proj) / m_p
+// strictly across OPEN FVM fluid faces (aux.x >= 0.05) — sealed solid shells (aux.x < 0.05) transmit zero force!
+fn fluid_pressure_fsi_accel(pos: vec3<f32>, vel: vec3<f32>, mass: f32, vol0: f32, r_vis: f32, melt_f: f32) -> vec3<f32> {
+  if (mp.counts.z == 0u || arrayLength(&fluid_cells) < fgrid.dims.w) {
+    return vec3<f32>(0.0);
+  }
+  let fx_f = (pos.x - fgrid.origin_dt.x) / max(1.0e-4, fgrid.spacing_g.x);
+  let fy_f = (pos.y - fgrid.origin_dt.y) / max(1.0e-4, fgrid.spacing_g.y);
+  let fz_f = (pos.z - fgrid.origin_dt.z) / max(1.0e-4, fgrid.spacing_g.z);
+  let fnx = fgrid.dims.x;
+  let fny = fgrid.dims.y;
+  let fnz = fgrid.dims.z;
+  if (fx_f < 0.0 || fy_f < 0.0 || fz_f < 0.0 || fx_f >= f32(fnx) || fy_f >= f32(fny) || fz_f >= f32(fnz)) {
+    return vec3<f32>(0.0);
+  }
+  let ix = min(fnx - 1u, u32(floor(fx_f)));
+  let iy = min(fny - 1u, u32(floor(fy_f)));
+  let iz = min(fnz - 1u, u32(floor(fz_f)));
+  let fc = fluid_cells[fluid_p2g_idx(ix, iy, iz)];
+  let fdx = max(1.0e-4, fgrid.spacing_g.x);
+  let fdy = max(1.0e-4, fgrid.spacing_g.y);
+  let fdz = max(1.0e-4, fgrid.spacing_g.z);
+
+  // Sample the particle's own lower boundary (pos.y - r_vis) so solid bodies resting directly atop
+  // a ruptured shell interface (open_bot >= 0.02) experience the true surface pressure jump across the breach,
+  // while remaining identically 0.0 when the underlying shell is intact (open_bot < 0.02)!
+  let fy_bot = (pos.y - r_vis - fgrid.origin_dt.y) / fdy;
+  let iy_bot = u32(clamp(i32(floor(fy_bot)), 0, i32(fny) - 1));
+  let fc_bot = fluid_cells[fluid_p2g_idx(ix, iy_bot, iz)];
+  let open_c = clamp(fc.aux.x, 0.0, 1.0);
+  let open_b = clamp(fc_bot.aux.x, 0.0, 1.0);
+  if (open_c < 0.02 && open_b < 0.02) {
+    return vec3<f32>(0.0);
+  }
+  let open_eff = select(open_c, max(open_c, open_b), iy_bot != iy && open_b >= 0.02);
+  let open_w = smoothstep(0.02, 0.25, open_eff);
+  let p_c = fc.prim.x;
+
+  // Strictly open-face pressure gradient (Neumann dP/dn = 0 at sealed solid walls with aux.x < 0.02!)
+  let iy_h = select(iy, iy_bot, iy_bot < iy && open_b >= 0.02);
+  let p_h = select(p_c, fc_bot.prim.x, iy_bot < iy && open_b >= 0.02);
+  var p_xm = p_h; var s_x = 0.0;
+  var p_xp = p_h;
+  if (ix > 0u) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix - 1u, iy_h, iz)];
+    if (c_nb.aux.x >= 0.02) { p_xm = c_nb.prim.x; s_x += fdx; }
+  }
+  if (ix + 1u < fnx) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix + 1u, iy_h, iz)];
+    if (c_nb.aux.x >= 0.02) { p_xp = c_nb.prim.x; s_x += fdx; }
+  }
+  var p_ym = p_c; var s_y = 0.0;
+  var p_yp = p_c;
+  if (iy_bot < iy && open_b >= 0.02) {
+    // Particle bottom face straddles a lower cell: evaluate exact lower pressure across open throat!
+    // Only sample beneath a ruptured thin-shell barrier cell (fc_bot.prim.w < 0.5) with matching distance s_y!
+    p_ym = fc_bot.prim.x;
+    s_y += fdy;
+    if (iy_bot > 0u && fc_bot.prim.w < 0.5) {
+      let c_sub = fluid_cells[fluid_p2g_idx(ix, iy_bot - 1u, iz)];
+      if (c_sub.aux.x >= 0.02 && c_sub.prim.x > p_ym) {
+        p_ym = c_sub.prim.x;
+        s_y += fdy;
+      }
+    }
+  } else if (iy > 0u) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix, iy - 1u, iz)];
+    if (c_nb.aux.x >= 0.02) { p_ym = c_nb.prim.x; s_y += fdy; }
+  }
+  if (iy + 1u < fny) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix, iy + 1u, iz)];
+    if (c_nb.aux.x >= 0.02) { p_yp = c_nb.prim.x; s_y += fdy; }
+  }
+  var p_zm = p_c; var s_z = 0.0;
+  var p_zp = p_c;
+  if (iz > 0u) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix, iy, iz - 1u)];
+    if (c_nb.aux.x >= 0.02) { p_zm = c_nb.prim.x; s_z += fdz; }
+  }
+  if (iz + 1u < fnz) {
+    let c_nb = fluid_cells[fluid_p2g_idx(ix, iy, iz + 1u)];
+    if (c_nb.aux.x >= 0.02) { p_zp = c_nb.prim.x; s_z += fdz; }
+  }
+
+  let grad_p = vec3<f32>(
+    select(0.0, (p_xp - p_xm) / s_x, s_x > 1.0e-4),
+    select(0.0, (p_yp - p_ym) / s_y, s_y > 1.0e-4),
+    select(0.0, (p_zp - p_zm) / s_z, s_z > 1.0e-4)
+  );
+
+  // Pure continuum Archimedes/pressure-gradient volume integral F_press = -grad(P) * vol0.
+  // In an identical-phase molten salt bath (eos_mode == 2), once a salt parcel melts (melt_f >= 0.20)
+  // it belongs to the same incompressible liquid phase as the FVM bath and settles under gravity without
+  // double-counting self-pressure or counter-current cover-gas jet drag!
+  let eos_mode_fsi = u32(round(fgrid.mode_p.x));
+  if (eos_mode_fsi == 2u && melt_f >= 0.20) {
+    return vec3<f32>(0.0);
+  }
+  let a_press = (-grad_p * (vol0 * open_w)) / max(1.0e-4, mass);
+
+  // Pure compressible bluff-body Rayleigh-Pitot jet impingement + quadratic drag along live 3D FVM relative velocity:
+  // identically 0 in quiescent/hydrostatic pressurized fluid (v_rel == 0 -> jet_fac == 0); compressible gas/vapor
+  // stagnation overpressure (P - P_amb)*jet_fac applies strictly to compressible gas/steam (eos_mode != 2)!
+  var fc_jet = fc;
+  if (iy_bot < iy && open_b >= 0.02 && fc_bot.prim.x > fc.prim.x) {
+    fc_jet = fc_bot;
+  }
+  let rho_f = max(0.02, fc_jet.cons0.x);
+  let u_f = fc_jet.cons0.yzw / rho_f;
+  let v_rel = u_f - vel;
+  let v_rel_len = length(v_rel);
+  let cd = max(0.0, mp.fsi0.x);
+  let p_amb = max(1000.0, fgrid.mode_p.y);
+  let jet_fac = select(0.0, 1.0 - exp(-v_rel_len / 28.0), eos_mode_fsi != 2u);
+  let dp_stag = max(0.0, fc_jet.prim.x - p_amb) * jet_fac + 0.5 * cd * rho_f * v_rel_len * v_rel_len;
+  let u_rel_dir = select(vec3<f32>(0.0), v_rel / max(1.0e-5, v_rel_len), v_rel_len > 1.0e-3);
+  let area_p = max(3.14159265 * r_vis * r_vis, pow(max(1.0e-7, vol0), 0.6666667));
+  let a_drag = (u_rel_dir * (dp_stag * area_p * open_w)) / max(1.0e-4, mass);
+
+  let a_tot = a_press + a_drag;
+  let a_cap = max(10.0, mp.fsi0.y);
+  let a_len = length(a_tot);
+  return select(a_tot, a_tot * (a_cap / a_len), a_len > a_cap);
+}
 
 fn atomic_add_f32(ptr: ptr<storage, atomic<u32>, read_write>, delta: f32) {
   if (delta == 0.0 || !(abs(delta) < 1.0e30)) { return; }
@@ -836,18 +1111,12 @@ fn mpm_p2g(@builtin(global_invocation_id) gid: vec3<u32>) {
   );
   let tau = mat3x3<f32>(tau0, tau1, tau2);
 
-  // External breach-plenum aerodynamic lift acceleration for plenum-coupled bodies (flags & 2u)
+  // Universal 3D GPU FVM fluid-pressure gradient & aerodynamic steam-jet FSI acceleration (ZERO role bits!)
+  let is_pinned_pre = ((mt.flags & 1u) != 0u) && (melt_f < 0.55);
   var ext_dv = vec3<f32>(0.0);
-  if ((mt.flags & 2u) != 0u && mp.plenum0.x > 1.0e-4) {
-    let lift_h = max(0.0, p.pos_m.y - mp.plenum0.y);
-    let atten_l = max(0.1, mp.plenum0.z);
-    let atten = 1.0 / (1.0 + (lift_h / atten_l) * (lift_h / atten_l));
-    let rx = p.pos_m.x - mp.plenum1.x;
-    let rz = p.pos_m.z - mp.plenum1.y;
-    let r_horiz = length(vec2<f32>(rx, rz));
-    let r_mask = select(0.0, 1.0, r_horiz <= mp.plenum1.z);
-    let asym = clamp(1.0 + mp.plenum0.w * rx, 0.0, 2.25);
-    ext_dv.y = mp.plenum0.x * atten * asym * r_mask * dt;
+  if (!is_pinned_pre && mp.counts.z > 0u) {
+    let a_fsi = fluid_pressure_fsi_accel(p.pos_m.xyz, p.vel_v0.xyz, mass, vol0, max(0.02, p.f2_r.w), melt_f);
+    ext_dv = a_fsi * dt;
   }
 
   let v_eff = p.vel_v0.xyz + ext_dv;
@@ -926,6 +1195,7 @@ ${MPM_PARAMS_WGSL}
 @group(0) @binding(5) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
 @group(0) @binding(6) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(7) var<storage, read> neutron_cells: array<UnifiedNeutronCell>;
+@group(0) @binding(8) var<uniform> plasma_exhaust: vec4<f32>;
 
 fn mat3_det(m: mat3x3<f32>) -> f32 {
   return dot(m[0], cross(m[1], m[2]));
@@ -1084,17 +1354,22 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     dh_total += cp_mat * (t_grid - t_p) * cond_frac;
   }
 
-  // 1b. Volumetric nuclear fission + decay heating & unconditionally stable FVM liquid coolant rejection (flags & 4u)
-  if ((mt.flags & 4u) != 0u) {
-    var q_fiss = 0.0;
-    if (mp.counts.w > 0u) {
-      let nc = neutron_cells[fluid_cell_index(p.pos_m.xyz)];
-      q_fiss = max(0.0, nc.phi_p.z);
-    }
-    let q_nuc = max(0.0, q_fiss * max(0.0, mp.heat1.x) + max(0.0, mp.heat1.y));
+  // 1b. Gate 1-2 fissile material nuclear fission + GPU fission-product decay heat (ZERO role bits or host decay hacks!)
+  let is_fissile_mat = (mat.nuc.w > 1.0e-28 || mat.nuc.y > 1.0e-28);
+  if (is_fissile_mat && mp.counts.w > 0u) {
+    let nc = neutron_cells[fluid_cell_index(p.pos_m.xyz)];
+    let q_fiss = max(0.0, nc.phi_p.z);
+    // ANS-5.1 / Way-Wigner fission-product decay heat (~6.5% of recent fission inventory from GPU I-135 Bateman state)
+    let e_fiss_j = select(3.20435e-11, mat.nuc2.z, mat.nuc2.z > 1.0e-12);
+    let fiss_eq_i135 = max(0.0, nc.prec1.z) * (2.93e-5 / 0.0639);
+    let q_decay_fp = fiss_eq_i135 * e_fiss_j * 0.065;
+    let q_nuc = (q_fiss + q_decay_fp) * max(0.0, mp.heat1.x);
     dh_total += (q_nuc / rho0) * dt;
-    if (mp.counts.z > 0u) {
-      let fc = fluid_cells[fluid_cell_index(p.pos_m.xyz)];
+  }
+  // Universal open-fluid convective heat exchange for immersed continuum bodies when fluid_cool_h_wm3k > 0
+  if (mp.counts.z > 0u && mp.heat1.z > 0.0 && (mt.flags & 8u) == 0u) {
+    let fc = fluid_cells[fluid_cell_index(p.pos_m.xyz)];
+    if (fc.aux.x >= 0.05) {
       let t_fl = clamp(fc.prim.y, 1.9, 3500.0);
       let eos_mode = u32(round(fgrid.mode_p.x));
       let liq_f = select(
@@ -1103,8 +1378,9 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
         eos_mode == 0u
       );
       let h_cool_vol = max(0.0, mp.heat1.z) * max(0.03, 0.04 + 0.96 * liq_f);
-      let h_sink = cp_mat * t_fl + select(0.0, dh_fus, t_fl > t_melt);
-      let raw_dh = (h_cool_vol * (t_fl - t_p) / rho0) * dt;
+      let h_sink = cp_mat * t_fl + select(select(0.0, dh_fus, t_fl > t_melt), liq_f * dh_fus, eos_mode == 2u);
+      let dt_drive = select(t_fl - t_p, (h_sink - h_cur) / max(100.0, cp_mat), eos_mode == 2u);
+      let raw_dh = (h_cool_vol * dt_drive / rho0) * dt;
       let lim_dh = h_sink - (h_cur + dh_total);
       dh_total += select(max(raw_dh, min(0.0, lim_dh)), min(raw_dh, max(0.0, lim_dh)), raw_dh >= 0.0);
     }
@@ -1113,7 +1389,8 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   // 1c. External radiant / SOL / beam surface heat flux & unconditionally stable convective exchange (flags & 8u)
   if ((mt.flags & 8u) != 0u) {
     let thick = max(1.0e-3, mp.heat0.y);
-    let q_in = max(0.0, mp.heat0.x);
+    let q_plasma_wm2 = select(0.0, min(3.5e8, max(0.0, plasma_exhaust.x) / max(1.0, mp.heat1.y)), mp.heat1.y > 0.5);
+    let q_in = max(max(0.0, mp.heat0.x), q_plasma_wm2);
     dh_total += (q_in / (rho0 * thick)) * dt;
     if (mp.heat1.w > 0.5 && mp.counts.z > 0u) {
       let sample_pos = p.pos_m.xyz + vec3<f32>(0.0, fgrid.spacing_g.y, 0.0);
@@ -1140,10 +1417,27 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 1d. Universal Kirchhoff-Stefan-Boltzmann blackbody radiation cooling to ambient
-  let t_amb = max(1.9, mp.plenum1.w);
+  let t_amb = max(1.9, mp.fsi1.w);
   let r_char = max(0.04, p.f2_r.w);
   let q_rad = 0.72 * 5.670374419e-8 * (t_p * t_p * t_p * t_p - t_amb * t_amb * t_amb * t_amb);
   dh_total -= (q_rad / (rho0 * r_char * 4.0)) * dt;
+
+  // 1e. Optional Interactive Torch (2), Cryo (3), & Grab (1) Tool Boundary Condition (0 = no-op on facilities!)
+  let imode = u32(round(max(0.0, mp.interact0.w)));
+  if (imode > 0u) {
+    let to_tool = mp.interact0.xyz - p.pos_m.xyz;
+    let dist_t = length(to_tool);
+    let r_tool = max(0.25, mp.interact1.y);
+    if (dist_t < r_tool) {
+      let falloff = exp(-1.8 * (dist_t / r_tool) * (dist_t / r_tool));
+      if (imode == 2u || imode == 3u) {
+        let q_per_kg = (max(0.0, mp.interact1.x) / max(0.5, mass * 8.0)) * falloff;
+        dh_total += select(-q_per_kg, q_per_kg, imode == 2u) * dt;
+      } else if (imode == 1u) {
+        v_new += clamp(to_tool * (18.0 * falloff) - v_new * (3.5 * falloff), vec3<f32>(-25.0), vec3<f32>(25.0)) * dt;
+      }
+    }
+  }
 
   // ---- 2. Kinematics, Deformation Gradient F, SO(3) J2 Plasticity & Pugh/Pettifor Continuum Fracture ----
   let is_pinned_solid = ((mt.flags & 1u) != 0u) && (melt_f < 0.55);
@@ -1906,20 +2200,15 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     floorYM: Number.isFinite(options.floorYM) ? options.floorYM : world.mpmGrid.domainMinM[1],
     muFriction: Number.isFinite(options.muFriction) ? Math.max(0.0, options.muFriction) : 0.45,
     velDragS1: Number.isFinite(options.velDragS1) ? Math.max(0.0, options.velDragS1) : 0.12,
-    plenumAccelY: Number.isFinite(options.plenumAccelY) ? options.plenumAccelY : 0.0,
-    plenumY0M: Number.isFinite(options.plenumY0M) ? options.plenumY0M : 0.0,
-    plenumAttenLenM: Number.isFinite(options.plenumAttenLenM) ? Math.max(0.1, options.plenumAttenLenM) : 1.8,
-    plenumAsymX: Number.isFinite(options.plenumAsymX) ? options.plenumAsymX : 0.0,
-    plenumCenterX: Number.isFinite(options.plenumCenterX) ? options.plenumCenterX : 0.0,
-    plenumCenterZ: Number.isFinite(options.plenumCenterZ) ? options.plenumCenterZ : 0.0,
-    plenumRMax: Number.isFinite(options.plenumRMax) ? Math.max(0.0, options.plenumRMax) : 100.0,
+    fluidFsiDragCd: Number.isFinite(options.fluidFsiDragCd) ? Math.max(0.0, options.fluidFsiDragCd) : 1.15,
+    fluidFsiMaxAccelMs2: Number.isFinite(options.fluidFsiMaxAccelMs2) ? Math.max(10.0, options.fluidFsiMaxAccelMs2) : 120.0,
     ambientTempK: Number.isFinite(options.ambientTempK) ? Math.max(1.9, options.ambientTempK) : Math.max(1.9, world.ambientTempK),
     extHeatFluxWM2: Number.isFinite(options.extHeatFluxWM2) ? Math.max(0.0, options.extHeatFluxWM2) : 0.0,
+    extHeatAreaM2: Number.isFinite(options.extHeatAreaM2) ? Math.max(0.0, options.extHeatAreaM2) : 0.0,
     extHeatThickM: Number.isFinite(options.extHeatThickM) ? Math.max(1e-3, options.extHeatThickM) : 0.025,
     coolHWM2K: Number.isFinite(options.coolHWM2K) ? Math.max(0.0, options.coolHWM2K) : 0.0,
     coolSinkTempK: Number.isFinite(options.coolSinkTempK) ? Math.max(1.9, options.coolSinkTempK) : 400.0,
     nucHeatScale: Number.isFinite(options.nucHeatScale) ? Math.max(0.0, options.nucHeatScale) : 1.0,
-    decayHeatWM3: Number.isFinite(options.decayHeatWM3) ? Math.max(0.0, options.decayHeatWM3) : 0.0,
     fluidCoolHWM3K: Number.isFinite(options.fluidCoolHWM3K) ? Math.max(0.0, options.fluidCoolHWM3K) : 0.0,
     useFluidCoolingForExt: Boolean(options.useFluidCoolingForExt),
     enableShellSpawning: options.enableShellSpawning !== false,
@@ -1931,10 +2220,22 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     obsCylYMax: Number.isFinite(options.obsCylYMax) ? options.obsCylYMax : 0.0,
     body0InitProlate: Boolean(options.body0InitProlate),
     body0ProlateXY: options.body0ProlateXY !== undefined ? Boolean(options.body0ProlateXY) : Boolean(options.body0InitProlate),
-    body0ProlateZY: options.body0ProlateZY !== undefined ? Boolean(options.body0ProlateZY) : Boolean(options.body0InitProlate)
+    body0ProlateZY: options.body0ProlateZY !== undefined ? Boolean(options.body0ProlateZY) : Boolean(options.body0InitProlate),
+    interactMode: 0,
+    interactPosX: 0,
+    interactPosY: 0,
+    interactPosZ: 0,
+    interactPowerW: 0,
+    interactRadiusM: 0.45,
+    rigidBodyCount: Math.max(0, Math.trunc(Number(options.rigidBodyCount) || 0)),
+    rigidSubCount: Math.max(0, Math.trunc(Number(options.rigidSubCount) || 0))
   };
 
   const spawnMod = device.createShaderModule({ label: `${world.label}-mpm-spawn`, code: MPM_SPAWN_WGSL });
+  const hasRigidMeltSpawn = Boolean(options.rigidBodiesBuf && options.rigidSubsBuf && state.rigidBodyCount > 0);
+  const spawnRigidMod = hasRigidMeltSpawn
+    ? device.createShaderModule({ label: `${world.label}-mpm-spawn-rigid`, code: MPM_SPAWN_RIGID_WGSL })
+    : null;
   const gridMod = device.createShaderModule({ label: `${world.label}-mpm-grid`, code: MPM_GRID_WGSL });
   const p2gMod = device.createShaderModule({ label: `${world.label}-mpm-p2g`, code: MPM_P2G_WGSL });
   const g2pMod = device.createShaderModule({ label: `${world.label}-mpm-g2p`, code: MPM_G2P_WGSL });
@@ -1944,7 +2245,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-mpm-params`,
-    size: 192,
+    size: 224,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -1983,7 +2284,9 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const g2pBgl = device.createBindGroupLayout({
@@ -1995,7 +2298,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }
     ]
   });
   const redBgl = device.createBindGroupLayout({
@@ -2097,6 +2401,40 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 7, resource: { buffer: world.mpmMetaBuf } }
     ]
   });
+  let spawnRigidPipe = null;
+  let spawnRigidBg = null;
+  if (hasRigidMeltSpawn && spawnRigidMod) {
+    const spawnRigidBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    spawnRigidPipe = device.createComputePipeline({
+      label: `${world.label}-mpm-spawn-rigid-pipe`,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [spawnRigidBgl] }),
+      compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_melted_rigid' }
+    });
+    spawnRigidBg = device.createBindGroup({
+      layout: spawnRigidBgl,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: { buffer: world.materialBuf } },
+        { binding: 2, resource: { buffer: options.rigidBodiesBuf } },
+        { binding: 3, resource: { buffer: options.rigidSubsBuf } },
+        { binding: 4, resource: { buffer: world.mpmHeaderBuf } },
+        { binding: 5, resource: { buffer: world.mpmParticlesBuf } },
+        { binding: 6, resource: { buffer: world.mpmMetaBuf } },
+        { binding: 7, resource: { buffer: world.mpmGeomBuf } }
+      ]
+    });
+  }
   const gridBg = device.createBindGroup({
     layout: gridBgl,
     entries: [
@@ -2113,16 +2451,28 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 3, resource: { buffer: metricsBuf } }
     ]
   });
-  const p2gBg = device.createBindGroup({
-    layout: p2gBgl,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: world.materialBuf } },
-      { binding: 2, resource: { buffer: world.mpmParticlesBuf } },
-      { binding: 3, resource: { buffer: world.mpmMetaBuf } },
-      { binding: 4, resource: { buffer: world.mpmGridBuf } }
-    ]
-  });
+  // Cache P2G bind groups per fluid ping-pong buffer (max 2 entries, zero per-step churn!)
+  const p2gBgCache = new Map();
+  function getP2gBg() {
+    const key = world.fluidPing;
+    let bg = p2gBgCache.get(key);
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: p2gBgl,
+        entries: [
+          { binding: 0, resource: { buffer: paramsBuf } },
+          { binding: 1, resource: { buffer: world.materialBuf } },
+          { binding: 2, resource: { buffer: world.mpmParticlesBuf } },
+          { binding: 3, resource: { buffer: world.mpmMetaBuf } },
+          { binding: 4, resource: { buffer: world.mpmGridBuf } },
+          { binding: 5, resource: { buffer: world.gridHeaderBuf } },
+          { binding: 6, resource: { buffer: world.fluidReadBuf } }
+        ]
+      });
+      p2gBgCache.set(key, bg);
+    }
+    return bg;
+  }
   const xpbdBg = device.createBindGroup({
     layout: xpbdBgl,
     entries: [
@@ -2159,7 +2509,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
           { binding: 4, resource: { buffer: world.mpmParticlesBuf } },
           { binding: 5, resource: { buffer: world.mpmMetaBuf } },
           { binding: 6, resource: { buffer: world.fluidReadBuf } },
-          { binding: 7, resource: { buffer: world.neutronReadBuf } }
+          { binding: 7, resource: { buffer: world.neutronReadBuf } },
+          { binding: 8, resource: { buffer: world.plasmaExhaustBuf } }
         ]
       });
       g2pBgCache.set(key, bg);
@@ -2167,7 +2518,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     return bg;
   }
 
-  const paramsAb = new ArrayBuffer(192);
+  const paramsAb = new ArrayBuffer(224);
   const paramsU32 = new Uint32Array(paramsAb);
   const paramsF32 = new Float32Array(paramsAb);
 
@@ -2197,14 +2548,14 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     paramsF32[18] = state.muFriction;
     paramsF32[19] = state.velDragS1;
 
-    paramsF32[20] = state.plenumAccelY;
-    paramsF32[21] = state.plenumY0M;
-    paramsF32[22] = state.plenumAttenLenM;
-    paramsF32[23] = state.plenumAsymX;
+    paramsF32[20] = state.fluidFsiDragCd;
+    paramsF32[21] = state.fluidFsiMaxAccelMs2;
+    paramsF32[22] = 0.0;
+    paramsF32[23] = 0.0;
 
-    paramsF32[24] = state.plenumCenterX;
-    paramsF32[25] = state.plenumCenterZ;
-    paramsF32[26] = state.plenumRMax;
+    paramsF32[24] = 0.0;
+    paramsF32[25] = 0.0;
+    paramsF32[26] = 0.0;
     paramsF32[27] = state.ambientTempK;
 
     paramsF32[28] = state.extHeatFluxWM2;
@@ -2213,7 +2564,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     paramsF32[31] = state.coolSinkTempK;
 
     paramsF32[32] = state.nucHeatScale;
-    paramsF32[33] = state.decayHeatWM3;
+    paramsF32[33] = Math.max(0.0, Number(state.extHeatAreaM2) || 0.0);
     paramsF32[34] = state.fluidCoolHWM3K;
     paramsF32[35] = state.useFluidCoolingForExt ? 1.0 : 0.0;
 
@@ -2231,6 +2582,15 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     paramsU32[45] = (world.mpmMeltGrid?.ny ?? 32) >>> 0;
     paramsU32[46] = (world.mpmMeltGrid?.nz ?? 32) >>> 0;
     paramsU32[47] = (world.mpmBondCount || 0) >>> 0;
+
+    paramsF32[48] = state.interactPosX;
+    paramsF32[49] = state.interactPosY;
+    paramsF32[50] = state.interactPosZ;
+    paramsF32[51] = state.interactMode;
+    paramsF32[52] = state.interactPowerW;
+    paramsF32[53] = state.interactRadiusM;
+    paramsF32[54] = state.rigidBodyCount;
+    paramsF32[55] = state.rigidSubCount;
 
     device.queue.writeBuffer(paramsBuf, 0, paramsAb);
   }
@@ -2338,12 +2698,11 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
           else if (k === 'massRefKg') state[k] = Math.max(1e-4, num);
           else if (k === 'spawnRoleMask') state[k] = (Math.trunc(num) >>> 0);
           else if (k === 'extHeatThickM') state[k] = Math.max(1e-3, num);
-          else if (k === 'plenumAttenLenM') state[k] = Math.max(0.1, num);
+          else if (k === 'fluidFsiMaxAccelMs2') state[k] = Math.max(10.0, num);
           else if (k === 'ambientTempK' || k === 'coolSinkTempK') state[k] = Math.max(1.9, num);
           else if (
-            k === 'muFriction' || k === 'velDragS1' || k === 'plenumRMax' || k === 'obsCylRMax' ||
-            k === 'extHeatFluxWM2' || k === 'coolHWM2K' || k === 'nucHeatScale' ||
-            k === 'decayHeatWM3' || k === 'fluidCoolHWM3K'
+            k === 'muFriction' || k === 'velDragS1' || k === 'fluidFsiDragCd' || k === 'obsCylRMax' ||
+            k === 'extHeatFluxWM2' || k === 'coolHWM2K' || k === 'nucHeatScale' || k === 'fluidCoolHWM3K'
           ) state[k] = Math.max(0.0, num);
           else state[k] = num;
         }
@@ -2364,14 +2723,20 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       const bondCount = w.mpmBondCount || 0;
       const wgBonds = bondCount > 0 ? Math.max(1, Math.ceil(bondCount / 64)) : 0;
       const wgMelt = Math.max(1, Math.ceil((w.mpmMeltGrid?.voxelCount || 32768) / 64));
+      const p2gBg = getP2gBg();
       const g2pBg = getG2pBg();
 
-      // Fuse ALL shell-spawn + MPM/XPBD substeps + molten isosurface splat + telemetry reduction into ONE ComputePassEncoder!
+      // Fuse ALL shell-spawn + rigid-melt-spawn + MPM/XPBD substeps + molten isosurface splat + telemetry reduction into ONE ComputePassEncoder!
       const pass = encoder.beginComputePass({ label: `${w.label}-mpm-step` });
       if (state.enableShellSpawning && w.hasSolid && w.solidElemCount > 0) {
         pass.setPipeline(spawnPipe);
         pass.setBindGroup(0, spawnBg);
         pass.dispatchWorkgroups(Math.max(1, Math.ceil(w.solidElemCount / 64)));
+      }
+      if (spawnRigidPipe && spawnRigidBg && state.rigidBodyCount > 0) {
+        pass.setPipeline(spawnRigidPipe);
+        pass.setBindGroup(0, spawnRigidBg);
+        pass.dispatchWorkgroups(Math.max(1, Math.ceil(state.rigidBodyCount / 64)));
       }
       for (let s = 0; s < state.substeps; s += 1) {
         pass.setPipeline(clearGridPipe);
@@ -2453,10 +2818,106 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      p2gBgCache.clear();
       g2pBgCache.clear();
       for (const b of [paramsBuf, metricsBuf, metricsReadBuf]) {
         try { b.destroy(); } catch {}
       }
     }
+  });
+}
+
+export const ULG_MPM_FSI_OBSTRUCTION_OPERATOR_ID = 'unified-mpm-fsi-obstruction';
+
+const MPM_FSI_OBSTRUCTION_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_MPM_ABI_WGSL}
+
+@group(0) @binding(0) var<uniform> fgrid: ActiveGridHeader;
+@group(0) @binding(1) var<storage, read> particles: array<UnifiedMpmParticle>;
+@group(0) @binding(2) var<storage, read_write> fsi_coup: array<atomic<i32>>;
+
+@compute @workgroup_size(64)
+fn mpm_couple_fsi_obstruction(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let pi = gid.x;
+  if (pi >= arrayLength(&particles)) { return; }
+  let p = particles[pi];
+  if (p.pos_m.w <= 0.0) { return; }
+  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
+  let dmg = clamp(p.c1_dm.w, 0.0, 1.0);
+  // Only coherent solid MPM mass throttles breached shell openings; molten or shattered debris flows freely!
+  if (melt_f >= 0.50 || dmg >= 0.90) { return; }
+
+  let fnx = fgrid.dims.x;
+  let fny = fgrid.dims.y;
+  let fnz = fgrid.dims.z;
+  let fdx = max(1.0e-4, fgrid.spacing_g.x);
+  let fdy = max(1.0e-4, fgrid.spacing_g.y);
+  let fdz = max(1.0e-4, fgrid.spacing_g.z);
+  let r_vis = max(0.02, p.f2_r.w);
+
+  // Rasterize coherent solid MPM volume fraction (vol0 / V_cell) into open FVM cells (tot_t <= 0)
+  // so the 3D compressible FVM solver physically deflects fluid jets around moving solid bodies (2-way FSI!).
+  let fx = (p.pos_m.x - fgrid.origin_dt.x) / fdx;
+  let fy = (p.pos_m.y - fgrid.origin_dt.y) / fdy;
+  let fz = (p.pos_m.z - fgrid.origin_dt.z) / fdz;
+  if (fx < 0.0 || fy < 0.0 || fz < 0.0 || fx >= f32(fnx) || fy >= f32(fny) || fz >= f32(fnz)) { return; }
+
+  let ix = min(fnx - 1u, u32(floor(fx)));
+  let iy = min(fny - 1u, u32(floor(fy)));
+  let iz = min(fnz - 1u, u32(floor(fz)));
+  let cell_idx = (iz * fny + iy) * fnx + ix;
+  let b = cell_idx * 4u;
+  let tot_t = atomicLoad(&fsi_coup[b + 2u]);
+  // Never overwrite thin-shell barrier cells (tot_t > 0); only obstruct open fluid cells (tot_t <= 0)!
+  if (tot_t <= 0i) {
+    let v_cell = max(1.0e-5, fdx * fdy * fdz);
+    let vol_milli = clamp(i32(round(1000.0 * max(1.0e-5, p.vel_v0.w) / v_cell)), 1i, 900i);
+    atomicStore(&fsi_coup[b + 2u], -1000i);
+    atomicAdd(&fsi_coup[b + 1u], vol_milli);
+  }
+}
+`;
+
+export function createMpmFsiObstructionOperator(world, {
+  after = []
+} = {}) {
+  const { device } = world;
+  const mod = device.createShaderModule({ label: `${world.label}-mpm-fsi-obs`, code: MPM_FSI_OBSTRUCTION_WGSL });
+  const bgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const pipe = device.createComputePipeline({
+    label: `${world.label}-mpm-fsi-obs-pipe`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    compute: { module: mod, entryPoint: 'mpm_couple_fsi_obstruction' }
+  });
+  const bg = device.createBindGroup({
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+      { binding: 1, resource: { buffer: world.mpmParticlesBuf } },
+      { binding: 2, resource: { buffer: world.fsiCellCouplingBuf } }
+    ]
+  });
+  return Object.freeze({
+    id: ULG_MPM_FSI_OBSTRUCTION_OPERATOR_ID,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    after: Object.freeze([...after]),
+    isActive: (w) => Boolean(w.hasMpm && w.mpmCapacity > 0 && w.hasFluid && w.hasSolid),
+    encodeStep(encoder, w) {
+      if (!w.hasMpm || w.mpmCapacity <= 0 || !w.hasFluid || !w.hasSolid) return null;
+      const pass = encoder.beginComputePass({ label: `${w.label}-mpm-fsi-obs` });
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(w.mpmCapacity / 64)));
+      pass.end();
+      return null;
+    },
+    dispose() {}
   });
 }

@@ -42,6 +42,7 @@ import {
   buildUnifiedMaterialClosureBank,
   deriveGate1FissionQMeV
 } from './materialClosureBank.js';
+import { UNIFIED_MAT_ROW_FLOATS } from './unifiedAbi.js';
 import {
   standardFormationEnthalpyReference,
   standardReactionEnthalpyReference
@@ -521,6 +522,19 @@ export function resolveWorkshopMaterial(keyOrZ) {
         : (cacheKey === '316LN' ? '316LN Austenitic Steel'
           : (cacheKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)' : (dyn.name || cacheKey)))));
 
+  const molarMassKgMol = Math.max(
+    1e-3,
+    species.reduce((acc, s) => acc + (Number(s.count) || 1) * (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1) * 1e-3, 0)
+  );
+  const nAtomM3 = (Math.max(10, rhoSolid) / molarMassKgMol) * N_AVOGADRO;
+  const bulkModulusPa = Math.max(1e8, uniRow?.K || dyn.bulkModulusPa || 4e10);
+  const shearModulusPa = Math.max(0, uniRow?.G ?? dyn.shearModulusPa ?? (bulkModulusPa / Math.max(0.5, dyn.pughRatio || 1.8)));
+  const yieldPa = Math.max(1e6, uniRow?.yieldSigma || (dyn.yieldStressNorm * 2.5e8) || 1.5e8);
+  const latentHeatVapJKg = Math.max(2e5, uniRow?.dhVap || (uniRow?.dhFus || dyn.latentHeatFusionJKg || 1.5e5) * 12.0);
+  const thermalExpK1 = Number.isFinite(uniRow?.alphaTh) && uniRow.alphaTh > 0 ? uniRow.alphaTh : 1.2e-5;
+  const bCrit2T = Number.isFinite(uniRow?.Bc2) && uniRow.Bc2 > 0 ? uniRow.Bc2 : (tcScK > 0 ? Math.max(2.0, tcScK * 1.4) : 0.0);
+  const jc0AM2 = Number.isFinite(uniRow?.Jc0) && uniRow.Jc0 > 0 ? uniRow.Jc0 : (tcScK > 0 ? 3.0e9 : 0.0);
+
   const record = Object.freeze({
     schema: ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA,
     key: cacheKey,
@@ -528,6 +542,9 @@ export function resolveWorkshopMaterial(keyOrZ) {
     name: displayName,
     species: Object.freeze(species.map((s) => Object.freeze({ ...s }))),
     rhoSolid,
+    bulkModulusPa,
+    shearModulusPa,
+    yieldPa,
     youngsModulusPa: dyn.youngsModulusPa,
     youngsEffNorm: dyn.youngsEffNorm,
     pughRatio: dyn.pughRatio,
@@ -538,6 +555,10 @@ export function resolveWorkshopMaterial(keyOrZ) {
     cpJKgK: uniRow?.cp || dyn.cpJKgK,
     thermalCondWMK: uniRow?.kTh || dyn.thermalCondWMK,
     latentHeatFusionJKg: uniRow?.dhFus || dyn.latentHeatFusionJKg,
+    latentHeatVapJKg,
+    thermalExpK1,
+    molarMassKgMol,
+    nAtomM3,
     restitution: dyn.restitution,
     frictionMu: dyn.frictionMu,
     albedoLinear: Object.freeze([...albedoLinear]),
@@ -552,6 +573,8 @@ export function resolveWorkshopMaterial(keyOrZ) {
     stdPotentialV: Number(stdPotentialV.toFixed(4)),
     seebeckVK,
     tcScK,
+    bCrit2T,
+    jc0AM2,
     mSatT: Number(mSatT.toFixed(4)),
     curieTK,
     relativePermeability,
@@ -672,6 +695,64 @@ export function buildWorkshopMaterialGpuBank(materialKeys = []) {
     materials: Object.freeze(materials),
     packed
   });
+}
+
+/**
+ * Pack ANY Gate 1-2 resolved material bank into ULG's canonical 128-byte `UnifiedMatRow`
+ * (`32` floats / `8 x vec4<f32>`) buffer layout consumed directly by `SpatialWorld.materialBuf`,
+ * `unifiedMlsMpmContinuumGpu`, `multigroupNeutronicsGpu`, `unifiedMhdPlasmaEmGpu`,
+ * `compressibleMultiphaseFvmGpu`, `gate2ChemistryOperatorGpu`, and `unifiedWorldRenderer`.
+ */
+export function packWorkshopMaterialsAsUnifiedMatRows(materialBank) {
+  const mats = materialBank?.materials || [];
+  const count = Math.max(1, mats.length);
+  const packed = new Float32Array(count * UNIFIED_MAT_ROW_FLOATS);
+  for (let i = 0; i < mats.length; i += 1) {
+    const m = mats[i];
+    const o = i * UNIFIED_MAT_ROW_FLOATS;
+    const invN = 1.0 / Math.max(1e20, m.nAtomM3 || 5e28);
+    // [0] mech: rho0, K, G, yield_sigma
+    packed[o + 0] = m.rhoSolid;
+    packed[o + 1] = m.bulkModulusPa;
+    packed[o + 2] = m.shearModulusPa;
+    packed[o + 3] = m.yieldPa;
+    // [1] thermo: T_melt, T_boil, cp, k_th
+    packed[o + 4] = m.meltTempK;
+    packed[o + 5] = m.boilTempK;
+    packed[o + 6] = m.cpJKgK;
+    packed[o + 7] = m.thermalCondWMK;
+    // [2] phase: dh_fus, dh_vap, alpha_th, molar_mass
+    packed[o + 8] = m.latentHeatFusionJKg;
+    packed[o + 9] = m.latentHeatVapJKg;
+    packed[o + 10] = m.thermalExpK1;
+    packed[o + 11] = m.molarMassKgMol;
+    // [3] em: sigma_e, T_c_sc, B_c2, J_c0
+    packed[o + 12] = m.sigmaSPerM;
+    packed[o + 13] = m.tcScK;
+    packed[o + 14] = m.bCrit2T;
+    packed[o + 15] = m.jc0AM2;
+    // [4] nuc: microscopic sigma_a1, sigma_f1, sigma_a2, sigma_f2 (m^2)
+    packed[o + 16] = (m.nuclear?.macroSigA1 || 0) * invN;
+    packed[o + 17] = (m.nuclear?.macroSigF1 || 0) * invN;
+    packed[o + 18] = (m.nuclear?.macroSigA2 || 0) * invN;
+    packed[o + 19] = (m.nuclear?.macroSigF2 || 0) * invN;
+    // [5] nuc2: sigma_s12 (m^2), nu_fiss, E_fiss (J), n_atom_0 (m^-3)
+    packed[o + 20] = (m.nuclear?.macroSigS12 || 0) * invN;
+    packed[o + 21] = m.nuclear?.nuFiss || 0;
+    packed[o + 22] = m.nuclear?.eFissJ || 0;
+    packed[o + 23] = m.nAtomM3 || 5e28;
+    // [6] pbr0: albedo_linear.rgb, metallic
+    packed[o + 24] = m.albedoLinear[0];
+    packed[o + 25] = m.albedoLinear[1];
+    packed[o + 26] = m.albedoLinear[2];
+    packed[o + 27] = m.metallic;
+    // [7] pbr1: f0_rgb, roughness
+    packed[o + 28] = m.f0Rgb[0];
+    packed[o + 29] = m.f0Rgb[1];
+    packed[o + 30] = m.f0Rgb[2];
+    packed[o + 31] = m.roughness;
+  }
+  return packed;
 }
 
 // Null-prototype reaction lookup table consuming ULG's NIST-JANAF `standardReactionEnthalpyReference`!

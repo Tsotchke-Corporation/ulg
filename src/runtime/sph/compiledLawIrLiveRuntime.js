@@ -353,11 +353,11 @@ export async function validateAndHotSwapCompiledLawIrOnDevice(device, sourceOrCo
     const failures = [];
     if ((recWords[4] ?? 0) > 0) failures.push(`nonFiniteViolations=${recWords[4]}`);
     if ((recWords[5] ?? 0) > 0) failures.push(`debtCount=${recWords[5]}`);
-    if (!Number.isFinite(pCompressed) || !(pCompressed > 0)) {
-      failures.push(`compressed P(J=0.82) must be positive finite (got ${pCompressed})`);
+    if (!Number.isFinite(pCompressed) || !(pCompressed > 101325.0)) {
+      failures.push(`compressed P_abs(J=0.82) must exceed ambient 101325 Pa (got ${pCompressed})`);
     }
-    if (!Number.isFinite(pCavitated) || pCavitated < -1e-3) {
-      failures.push(`cavitated P(J=1.25) violated P >= 0 cavitation floor (got ${pCavitated})`);
+    if (!Number.isFinite(pCavitated) || pCavitated < 101325.0 - 1e-3) {
+      failures.push(`cavitated P_abs(J=1.25) violated P_abs >= 101325 Pa ambient cavitation floor (got ${pCavitated})`);
     }
     if (Math.abs(pSolid - 123456.0) > 1e-3) {
       failures.push(`solid row pressure mutated (${pSolid} !== 123456)`);

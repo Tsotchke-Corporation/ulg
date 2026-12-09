@@ -18,12 +18,18 @@
 // 1 fused ComputePassEncoder per step, zero single-thread workgroups.
 
 import {
+  UNIFIED_MAT_ROW_WGSL,
   UNIFIED_FLUID_ABI_WGSL,
   UNIFIED_EM_ABI_WGSL,
   UNIFIED_TRACER_ABI_WGSL,
+  UNIFIED_SOLID_VOXEL_WGSL,
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
-import { UNIFIED_EOS_AND_CLOSURES_WGSL } from '../materialClosureBank.js';
+import {
+  UNIFIED_EOS_AND_CLOSURES_WGSL,
+  UNIFIED_MAT_IDS,
+  buildUnifiedMaterialClosureBank
+} from '../materialClosureBank.js';
 import {
   UNIFIED_ESHKOL_RECEIPT_BYTES,
   UNIFIED_ESHKOL_RECEIPT_WORDS,
@@ -176,6 +182,16 @@ export function createCoupledScEddyCircuit({
     return x;
   }
 
+  const matBank = buildUnifiedMaterialClosureBank();
+  const row316 = matBank.rows[UNIFIED_MAT_IDS['316LN']];
+  const rowCu = matBank.rows[UNIFIED_MAT_IDS.Cu];
+  const rowNb3Sn = matBank.rows[UNIFIED_MAT_IDS.Nb3Sn];
+  const rhoVesselRef = 1.0 / Math.max(1.0e3, row316?.sigmaE || 1.2e6);
+  const rhoCuRef = 1.0 / Math.max(1.0e5, rowCu?.sigmaE || 5.8e7);
+  const tcDefault = rowNb3Sn?.TcSc || 18.3;
+  const bc2Default = rowNb3Sn?.Bc2 || 28.0;
+  const jc0Default = rowNb3Sn?.Jc0 || 3.0e9;
+
   function step(dtS, {
     coilHeatInputW = null,
     cryoCoolingW = null,
@@ -191,23 +207,26 @@ export function createCoupledScEddyCircuit({
       const areaM2 = Math.max(1e-5, Number(c.crossSectionM2) || 0.02);
       const lenM = 2.0 * Math.PI * Math.max(0.05, Number(c.radiusM) || 1.0) * Math.max(1, Number(c.turns) || 1);
       if (c.isEddy) {
-        // 316LN steel vacuum vessel: rho_e(T) = 7.4e-7 * (1 + 8e-4 * (T - 300)) Ohm*m
-        const rhoE = 7.4e-7 * (1.0 + 8e-4 * Math.max(-250, temps[i] - 300.0));
+        // Gate 1-2 derived vacuum vessel alloy resistivity rho_e(T) from world material bank (316LN / HastelloyN)
+        const matRow = c.matId ? matBank.rows[matBank.ids[c.matId]] : row316;
+        const rho0 = matRow ? (1.0 / Math.max(1.0e3, matRow.sigmaE)) : rhoVesselRef;
+        const rhoE = rho0 * (1.0 + 8e-4 * Math.max(-250, temps[i] - 300.0));
         resistances[i] = rhoE * lenM / areaM2;
         internalResistances[i] = resistances[i];
         quenchFracs[i] = 0.0;
       } else {
-        const Tc = Number(c.tcK) || 18.3;
-        const Bc2 = Number(c.bc2T) || 28.0;
-        const Jc0 = Number(c.jc0AM2) || 3.0e9;
+        const scRow = c.matSc ? matBank.rows[matBank.ids[c.matSc]] : rowNb3Sn;
+        const Tc = Number(c.tcK) || (scRow?.TcSc || tcDefault);
+        const Bc2 = Number(c.bc2T) || (scRow?.Bc2 || bc2Default);
+        const Jc0 = Number(c.jc0AM2) || (scRow?.Jc0 || jc0Default);
         const bLoc = Math.max(0.1, Number(c.bLocalT) || 6.0);
         const tRat = Math.min(1.0, temps[i] / Tc);
         const bRat = Math.min(1.0, bLoc / Bc2);
         const jc = (tRat < 1.0 && bRat < 1.0) ? Jc0 * Math.pow(1.0 - tRat * tRat, 1.5) * (1.0 - bRat) : 0.0;
         const iCrit = jc * areaM2 * 0.35; // 35% superconductor, 65% Cu stabilizer
         const absI = Math.abs(currents[i]);
-        // Exact parallel SC || Cu current sharing: excess above I_c flows in Cu stabilizer
-        const rhoCu = 1.7e-8 * Math.max(0.01, (temps[i] / 293.0)); // RRR=100 Cu at cryo
+        // Exact parallel SC || Cu current sharing using Gate 1-2 Cu resistivity (RRR=100 at cryo)
+        const rhoCu = rhoCuRef * Math.max(0.01, (temps[i] / 293.0));
         const rCuFull = (rhoCu * lenM) / (areaM2 * 0.65);
         const qFrac = iCrit <= 1e-3 ? 1.0 : Math.max(0.0, Math.min(1.0, (absI - iCrit) / Math.max(1.0, absI)));
         quenchFracs[i] = qFrac;
@@ -291,6 +310,7 @@ export function createCoupledScEddyCircuit({
 
 // ---- Strict-SI 3D Resistive Dedner GLM Induction + Conservative Anisotropic Braginskii + 3-Fuel Bosch-Hale + RK4 Alphas ----
 const MHD_PLASMA_WGSL = /* wgsl */ `
+${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_TRACER_ABI_WGSL}
@@ -308,7 +328,8 @@ struct MhdParams {
   // x = b_field_scale (live B_live/B_init), y = ne_scale (live n_e/n_e0), z = kappa_elong, w = b_transport_ref_t (>0 enables continuous 1/B^2 transport!)
   p4: vec4<f32>,
   // x = dt_alpha_slow_s (exact dtS / nAlpha so Spitzer slowing-down integrates exact 1:1 SI dtS regardless of nSub!),
-  // y = eshkol_closures_enabled (> 0.5 enabled; 0.0 analytic A/B bypass), zw = 0
+  // y = eshkol_closures_enabled (> 0.5 enabled; 0.0 analytic A/B bypass),
+  // z = vessel_mat_id (world.materialBuf index for vacuum vessel wall), w = divertor_mat_id (world.materialBuf index for first-wall reflectivity)
   p5: vec4<f32>,
 };
 
@@ -320,6 +341,7 @@ struct MhdParams {
 @group(0) @binding(5) var<storage, read_write> metrics_out: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> eshkol_rf_table: array<f32>;
 @group(0) @binding(7) var<storage, read_write> eshkol_receipt: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read> materials: array<UnifiedMatRow>;
 
 ${unifiedEshkolClosuresWgsl({ tableName: 'eshkol_rf_table', receiptName: 'eshkol_receipt' })}
 
@@ -394,12 +416,16 @@ fn eval_fusion_power_wm3(
 }
 
 // Single-source-of-truth optically-thick Trubnikov-Albajar (2001) relativistic electron synchrotron radiation (W/m^3)
-// with metallic wall reflection (R_w ~ 0.90) & plasma self-absorption optical depth tau_a ~ 60 * a * n_20 / B!
+// using live Gate 1-2 first-wall metallic reflectivity R_w from world.materialBuf & plasma self-absorption optical depth!
 // Called identically by BOTH step_mhd_and_braginskii AND reduce_mhd_metrics (exact 1.000x energy accounting!).
 fn eval_synchrotron_power_wm3(ne20: f32, b2_live: f32, te_kev: f32, a_minor: f32) -> f32 {
+  let max_m = max(1u, arrayLength(&materials)) - 1u;
+  let div_mat = materials[min(u32(max(0.0, round(mp.p5.w))), max_m)];
+  let r_wall = clamp(dot(div_mat.pbr1.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.45, 0.96);
+  let wall_loss_scale = sqrt(max(0.04, 1.0 - r_wall) / 0.10);
   let b_abs_live = sqrt(max(1e-4, b2_live));
   let opt_depth_atten = 1.0 / sqrt(1.0 + 18.0 * max(0.3, a_minor) * ne20 / b_abs_live);
-  return 18.0 * ne20 * b2_live * te_kev * (1.0 + te_kev / 204.0) * opt_depth_atten;
+  return 18.0 * wall_loss_scale * ne20 * b2_live * te_kev * (1.0 + te_kev / 204.0) * opt_depth_atten;
 }
 
 fn cell_grad_x_t(ix: u32, iy: u32, iz: u32, nx: u32, dx: f32, ne_scale: f32) -> vec2<f32> {
@@ -426,9 +452,35 @@ fn cell_grad_z_t(ix: u32, iy: u32, iz: u32, nz: u32, dz: f32, ne_scale: f32) -> 
   return (cp.te_ti.xy - cm.te_ti.xy) / (2.0 * dz);
 }
 
-// Compute face-local (k_perp_loc, d_k_loc) with continuous Taroni-Erba Bohm/Gyro-Bohm T^(3/2)/B^2 transport when b_ref > 0!
+// Pure local Kruskal-Shafranov current-driven external kink / tearing instability evaluator:
+// Depends strictly on live local Ampere toroidal current J_tor = dot(curl(B)/mu0, e_phi) and local helical pitch q_loc!
+// Current-free configurations (curl(B) == 0, e.g. vacuum-coil stellarators) and q_loc >= 2.0 identically yield 0.0!
+fn eval_kink_instability_drive(pos: vec3<f32>, b_vec: vec3<f32>, j_vec: vec3<f32>, r_maj: f32, a_min: f32, kappa_e: f32) -> f32 {
+  if (r_maj <= 0.2 || a_min <= 0.05) { return 0.0; }
+  let q_pos = pos - grid_center_m();
+  let r_cyl = max(0.2 * r_maj, length(vec2<f32>(q_pos.x, q_pos.z)));
+  let e_phi = vec3<f32>(-q_pos.z / r_cyl, 0.0, q_pos.x / r_cyl);
+  let j_tor = abs(dot(j_vec, e_phi));
+  if (j_tor < 1.2e5) { return 0.0; }
+  let b_tor = abs(dot(b_vec, e_phi));
+  let b_pol_vec = b_vec - dot(b_vec, e_phi) * e_phi;
+  let e_r = vec3<f32>(q_pos.x / r_cyl, 0.0, q_pos.z / r_cyl);
+  let b_r = dot(b_pol_vec, e_r);
+  let b_y = b_pol_vec.y;
+  let dr = r_cyl - r_maj;
+  let r_ell = length(vec2<f32>(dr, q_pos.y / max(1.0, kappa_e)));
+  let b_pol_eff = length(vec2<f32>(b_y, kappa_e * b_r));
+  if (r_ell < 0.08 * a_min || b_pol_eff < 1.0e-3) { return 0.0; }
+  let q_loc = ((r_ell * 0.5 * (1.0 + kappa_e * kappa_e)) / r_maj) * (b_tor / b_pol_eff);
+  let cur_gate = clamp((j_tor - 1.2e5) / 3.0e5, 0.0, 1.0);
+  return cur_gate * clamp((2.0 - q_loc) / 0.8, 0.0, 1.0);
+}
+
+// Compute face-local (k_perp_loc, d_k_loc) with continuous Taroni-Erba Bohm/Gyro-Bohm T^(3/2)/B^2 transport
+// plus local Rechester-Rosenbluth stochastic field-line flutter when current-driven kink_drive > 0!
 // Strictly symmetric in (a, b) so F(i -> i+1) === -F(i+1 -> i) energy conservation stays bit-exact!
-fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_perp_raw: f32, max_diff: f32, b_ref: f32) -> vec2<f32> {
+fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_perp_raw: f32, max_diff: f32, b_ref: f32, kink_drive: f32) -> vec2<f32> {
+  let k_rr = max(0.0, kink_drive) * 0.42 * max_diff;
   if (b_ref > 1e-4) {
     let b_rat = b_mag_face / b_ref;
     let b_rat2 = b_rat * b_rat;
@@ -438,12 +490,12 @@ fn eval_face_diffusivity(b_mag_face: f32, t_face_kev: f32, k_par_eff: f32, k_per
     let gb_x = max(1.0, t_face_kev) * 0.1;
     let gb_u = gb_x * sqrt(gb_x);
     let gb_t_fac = (1.55 * gb_u) / (1.0 + 0.55 * gb_u);
-    let k_perp_loc = min(max_diff * 0.45, (k_perp_raw * gb_t_fac) / max(1.0e-4, b_rat2));
+    let k_perp_loc = min(max_diff * 0.48, (k_perp_raw * gb_t_fac) / max(1.0e-4, b_rat2) + k_rr);
     let mag_fac = b_rat2 / (0.01 + b_rat2);
     let d_k_loc = max(0.0, k_par_eff - k_perp_loc) * mag_fac;
     return vec2<f32>(k_perp_loc, d_k_loc);
   }
-  let k_perp_eff = min(k_perp_raw, max_diff * 0.45);
+  let k_perp_eff = min(k_perp_raw + k_rr, max_diff * 0.48);
   return vec2<f32>(k_perp_eff, max(0.0, k_par_eff - k_perp_eff));
 }
 
@@ -467,7 +519,9 @@ fn face_flux_x(ix0: u32, ix1: u32, iy: u32, iz: u32, ny: u32, nz: u32,
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
-  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let jm = 0.5 * (a.j_eta.xyz + b.j_eta.xyz);
+  let kink_f = eval_kink_instability_drive(p_face, bm, jm, mp.p2.x, mp.p2.y, max(1.0, mp.p4.z));
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref, kink_f);
   let gx = (b.te_ti.xy - a.te_ti.xy) / dx;
   var flux = kd.x * gx;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -489,7 +543,9 @@ fn face_flux_y(ix: u32, iy0: u32, iy1: u32, iz: u32, nx: u32, nz: u32,
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
-  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let jm = 0.5 * (a.j_eta.xyz + b.j_eta.xyz);
+  let kink_f = eval_kink_instability_drive(p_face, bm, jm, mp.p2.x, mp.p2.y, max(1.0, mp.p4.z));
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref, kink_f);
   let gy = (b.te_ti.xy - a.te_ti.xy) / dy;
   var flux = kd.x * gy;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -511,7 +567,9 @@ fn face_flux_z(ix: u32, iy: u32, iz0: u32, iz1: u32, nx: u32, ny: u32,
   let bm = scale_b_tor_pol(0.5 * (a.b_psi.xyz + b.b_psi.xyz), p_face, b_scale, max(1e-4, mp.p2.z));
   let bl = length(bm);
   let t_face_kev = 0.25 * (a.te_ti.x + b.te_ti.x + a.te_ti.y + b.te_ti.y) * 1.0e-3;
-  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref);
+  let jm = 0.5 * (a.j_eta.xyz + b.j_eta.xyz);
+  let kink_f = eval_kink_instability_drive(p_face, bm, jm, mp.p2.x, mp.p2.y, max(1.0, mp.p4.z));
+  let kd = eval_face_diffusivity(bl, t_face_kev, k_par_eff, k_perp_raw, max_diff, b_ref, kink_f);
   let gz = (b.te_ti.xy - a.te_ti.xy) / dz;
   var flux = kd.x * gz;
   if (min(a.te_ti.z, b.te_ti.z) * ne_scale > 5e18 && kd.y > 0.0 && bl > 1e-6) {
@@ -576,12 +634,13 @@ fn step_mhd_and_braginskii(
   let dBy_dx = (bx_p_s.y - bx_m_s.y) / (2.0 * dx);
   let dBx_dy = (by_p_s.x - by_m_s.x) / (2.0 * dy);
   let curl_b = vec3<f32>(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy);
-  // Vacuum current-free Stellarator (Np > 0, B = grad(Phi_m)) has exact analytical curl(B) === 0 (I_p === 0):
-  // do not inject coarse-grid finite-difference aliasing into Ohmic heating!
-  let is_vacuum_stellarator = mp.p2.w > 0.5;
-  let J_live = select(curl_b / MU0_SI, vec3<f32>(0.0), is_vacuum_stellarator);
+  let J_live = curl_b / MU0_SI;
 
   // Exact Spitzer plasma resistivity eta(T_e) = 5.2e-5 * Z_eff * ln(Lambda) * T_e(eV)^(-3/2) Ohm*m
+  // and Gate 1-2 vacuum-vessel wall resistivity from world.materialBuf for conducting wall boundary coupling
+  let max_m_idx = max(1u, arrayLength(&materials)) - 1u;
+  let vessel_mat = materials[min(u32(max(0.0, round(mp.p5.z))), max_m_idx)];
+  let eta_vessel = 1.0 / max(1.0e3, vessel_mat.em.x);
   let te_ev = max(5.0, c0.te_ti.x);
   let ti_ev = max(5.0, c0.te_ti.y);
   let ne_base = max(1e15, c0.te_ti.z);
@@ -592,13 +651,18 @@ fn step_mhd_and_braginskii(
   let te_inv_1p5 = 1.0 / (te_ev * sqrt(te_ev));
   let eta_spitzer = clamp(5.2e-5 * z_eff * 17.0 * te_inv_1p5, 1e-9, 5e-2);
 
+  let b_cell_live_0 = scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), b_scale, pol_scale);
+  let kink_cell = eval_kink_instability_drive(cell_center_m(ix, iy, iz), b_cell_live_0, J_live, mp.p2.x, mp.p2.y, max(1.0, mp.p4.z));
+  let eta_plasma = eta_spitzer + kink_cell * 2.5e-3;
+
   var b_new = b0;
   var psi_new = psi0;
 
-  if (mp.p3.y > 0.5 && !is_vacuum_stellarator) {
-    // 1. Exact CFL-bounded Dedner (2002) GLM divergence cleaning + conducting-plasma Spitzer resistive diffusion:
-    //    dB/dt = -grad(psi) + (eta/mu0) * lap(B) [conducting plasma only; external superconducting TF coils have curl=0, div=0!],
-    //    d(psi)/dt = -ch^2 * div(B) - damp * psi, with absorbing Dirichlet psi = 0 on domain boundary (Dedner 2002 §4.3)!
+  if (mp.p3.y > 0.5) {
+    // 1. Exact CFL-bounded Dedner (2002) GLM divergence cleaning + conducting-plasma Spitzer resistive diffusion
+    //    executed unconditionally on BOTH Tokamaks (Np=0) AND Stellarators (Np>0) with ZERO EM skip branch:
+    //    dB/dt = -grad(psi) + (eta/mu0) * lap(B_1),
+    //    d(psi)/dt = -ch^2 * div(B_1) + d_glm * lap(psi) - damp * psi, absorbing Dirichlet psi = 0 on boundary!
     let is_bnd = ix == 0u || ix + 1u == nx || iy == 0u || iy + 1u == ny || iz == 0u || iz + 1u == nz;
     if (is_bnd) {
       b_new = b0;
@@ -606,8 +670,8 @@ fn step_mhd_and_braginskii(
     } else {
       let min_dx = min(dx, min(dy, dz));
       let ch = min(max(1.0, mp.p0.y), 0.55 * min_dx / dt);
-      // Maxwell Faraday induction & GLM act strictly on self-consistent plasma B_pol in tori (external TF coils have exact div=0, curl=0!),
-      // suppressing discrete O(dx^2/R^2) central-solenoid kink noise in B_TF; Cartesian boxes (is_torus=false) clean full 3D B!
+      // Decompose total B into curl-free external toroidal coil field B_tor0 and evolving plasma/helical field B_1
+      // (Tanaka 1994 B = B_0 + B_1 splitting) so Dedner GLM & Spitzer induction run cleanly on every torus & box!
       let is_torus = mp.p2.x > 0.2;
       let bp0 = select(b0, scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
       let bpxp = select(xp.b_psi.xyz, scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(ix + 1u, iy, iz), 0.0, 1.0), is_torus);
@@ -628,15 +692,16 @@ fn step_mhd_and_braginskii(
       let lap_b_raw = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
                     + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
                     + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
-      // Project discrete Cartesian lap(B_pol) back onto the local poloidal plane in tori so azimuthal
-      // curvature of e_R(phi) never leaks secular toroidal Delta B_phi into external superconducting TF B_tor!
       let lap_b = select(lap_b_raw, scale_b_tor_pol(lap_b_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
       let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
                   + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
                   + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
-      // Confined plasma channel (live ne > 2e18 across all operating densities 0.20..3.5e20, excluding 1e16 neutral SOL!)
-      // carries Spitzer resistive diffusion at ALL temperatures (allowing genuine cold-quench resistive current decay!)
-      let d_mag = select(0.0, min(eta_spitzer / MU0_SI, 0.08 * min_dx * min_dx / dt), ne > 2e18 && mp.p2.w <= 0.5);
+      // Confined plasma carries Spitzer resistive diffusion; conducting vacuum-vessel wall layer directly
+      // bounding the plasma diffuses with Gate 1-2 vessel-wall resistivity eta_vessel from world.materialBuf!
+      let has_plasma_nb = (max(max(xp.te_ti.z, xm.te_ti.z), max(max(yp.te_ti.z, ym.te_ti.z), max(zp.te_ti.z, zm.te_ti.z))) * ne_scale) > 2e18;
+      let is_conducting = (ne > 2e18) || has_plasma_nb;
+      let eta_eff = select(eta_vessel, eta_plasma, ne > 2e18);
+      let d_mag = select(0.0, min(eta_eff / MU0_SI, 0.08 * min_dx * min_dx / dt), is_conducting);
       let d_glm = 0.22 * ch * min_dx;
 
       b_new = b0 + dt * (-grad_psi + d_mag * lap_b);
@@ -690,7 +755,8 @@ fn step_mhd_and_braginskii(
       let nw16 = nw * 1.0e-16;
       let lw_fac = clamp(1.0 / (0.35 + te_kev * 0.15), 0.15, 2.5);
       let p_rad_w = ne20 * nw16 * 4.0e5 * lw_fac;
-      let p_ohm = select(0.0, min(5e7, eta_spitzer * dot(J_live, J_live)), ne20 > 0.05);
+      // Classical Spitzer Ohmic heating + current-quench magnetic reconnection dissipation strictly when local kink_cell > 0
+      let p_ohm = select(0.0, min(6.0e6, (eta_spitzer + kink_cell * 4.5e-3) * dot(J_live, J_live)), ne20 > 0.05);
       let p_aux = select(0.0, mp.p1.z, ne20 > 0.12);
 
       // Alpha heating splits 75% electrons / 25% ions (Stix slowing-down partition)
@@ -885,11 +951,12 @@ fn step_guiding_center_alphas(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Pass 3: Cooperative @workgroup_size(64) Global Fusion Power, <T_i>, <T_e>, |div(B)|/|B|,
 // Live Alpha Confinement, Trapped Banana Fraction, Coronal-W Fraction, & Interior <B> Reduction!
-// Workgroup storage = 4 * 64 * 16 B (sh_m0..3) + 1,696 B (sh_eshkol_*) = 5,792 B <= 16,384 B (Apple Metal safe).
+// Workgroup storage = 4 * 64 * 16 B (sh_m0..3) + 256 B (sh_wall) + 1,696 B (sh_eshkol_*) = 6,048 B <= 16,384 B (Apple Metal safe).
 var<workgroup> sh_m0: array<vec4<f32>, 64>; // p_fus_w, sum_ti, sum_te, max_ti
 var<workgroup> sh_m1: array<vec4<f32>, 64>; // divb_all, b_all, p_rad_w, core_cnt
 var<workgroup> sh_m2: array<vec4<f32>, 64>; // nw_frac_sum, p_alpha_w, interior_cnt, plasma_divb
 var<workgroup> sh_m3: array<vec4<f32>, 64>; // conf_cnt, trap_cnt, plasma_b, plasma_div_cnt
+var<workgroup> sh_wall: array<f32, 64>;     // exact plasma-to-cold-wall conductive boundary exhaust power (W)
 
 @compute @workgroup_size(64)
 fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -900,8 +967,14 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
   let vol = dx * dy * dz;
+  let dt_red = max(1e-9, mp.p0.x);
+  let k_par_red = max(0.0, mp.p1.x);
+  let k_perp_red = max(0.0, mp.p1.y);
+  let max_diff_red = 0.10 * min(dx * dx, min(dy * dy, dz * dz)) / dt_red;
+  let k_par_eff_red = min(k_par_red, max_diff_red * 0.85);
   let b_scale = max(1e-4, mp.p4.x);
   let ne_scale = max(0.05, mp.p4.y);
+  let b_ref_red = mp.p4.w;
   let fuel_mode = u32(round(mp.p3.w));
 
   var p_fus = 0.0;
@@ -918,6 +991,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var core_cnt = 0.0;
   var nw_frac_sum = 0.0;
   var interior_cnt = 0.0;
+  var wall_exhaust_w = 0.0;
   var red_eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
 
   for (var idx = lidx; idx < n_cells; idx = idx + 64u) {
@@ -974,6 +1048,34 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
         p_div_cnt += 1.0;
       }
     }
+
+    // Exact 1:1 GPU plasma-to-cold-wall conductive boundary exhaust power (W) using identical face_flux_*!
+    if (mp.p3.z > 0.5 && c0.te_ti.z > 1e17) {
+      if (ix + 1u < nx && em_in[cidx(ix + 1u, iy, iz)].te_ti.z <= 1e17) {
+        let qf = -face_flux_x(ix, ix + 1u, iy, iz, ny, nz, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dy * dz);
+      }
+      if (ix > 0u && em_in[cidx(ix - 1u, iy, iz)].te_ti.z <= 1e17) {
+        let qf = face_flux_x(ix - 1u, ix, iy, iz, ny, nz, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dy * dz);
+      }
+      if (iy + 1u < ny && em_in[cidx(ix, iy + 1u, iz)].te_ti.z <= 1e17) {
+        let qf = -face_flux_y(ix, iy, iy + 1u, iz, nx, nz, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dx * dz);
+      }
+      if (iy > 0u && em_in[cidx(ix, iy - 1u, iz)].te_ti.z <= 1e17) {
+        let qf = face_flux_y(ix, iy - 1u, iy, iz, nx, nz, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dx * dz);
+      }
+      if (iz + 1u < nz && em_in[cidx(ix, iy, iz + 1u)].te_ti.z <= 1e17) {
+        let qf = -face_flux_z(ix, iy, iz, iz + 1u, nx, ny, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dx * dy);
+      }
+      if (iz > 0u && em_in[cidx(ix, iy, iz - 1u)].te_ti.z <= 1e17) {
+        let qf = face_flux_z(ix, iy, iz - 1u, iz, nx, ny, dx, dy, dz, k_par_eff_red, k_perp_red, max_diff_red, b_scale, ne_scale, b_ref_red);
+        wall_exhaust_w += (max(0.0, qf.x) + max(0.0, qf.y)) * (dx * dy);
+      }
+    }
   }
 
   // Also cooperatively reduce live guiding-center alpha confinement & trapped-banana counts!
@@ -995,6 +1097,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_m1[lidx] = vec4<f32>(divb_sum, b_sum, p_rad, core_cnt);
   sh_m2[lidx] = vec4<f32>(nw_frac_sum, p_alpha_sum, interior_cnt, p_divb_sum);
   sh_m3[lidx] = vec4<f32>(conf_cnt, trap_cnt, p_b_sum, p_div_cnt);
+  sh_wall[lidx] = wall_exhaust_w;
   eshkol_wg_receipt_accum(red_eshkol_rec);
   workgroupBarrier();
   eshkol_wg_receipt_flush(lidx, lidx);
@@ -1010,6 +1113,7 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_m1[lidx] = vec4<f32>(a1.x + b1.x, a1.y + b1.y, a1.z + b1.z, a1.w + b1.w);
       sh_m2[lidx] = a2 + b2;
       sh_m3[lidx] = sh_m3[lidx] + sh_m3[lidx + stride];
+      sh_wall[lidx] = sh_wall[lidx] + sh_wall[lidx + stride];
     }
     workgroupBarrier();
     stride = stride >> 1u;
@@ -1027,13 +1131,1489 @@ fn reduce_mhd_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[0] = vec4<f32>(sh_m0[0].x, sh_m0[0].y / cnt, sh_m0[0].z / cnt, sh_m0[0].w);
     metrics_out[1] = vec4<f32>(rel_divb, sh_m1[0].y / icnt, sh_m1[0].z, cnt);
     metrics_out[2] = vec4<f32>(conf_frac, trap_frac, sh_m2[0].x / cnt, sh_m2[0].y);
+    metrics_out[3] = vec4<f32>(sh_wall[0], sh_m2[0].y, sh_m1[0].z, sh_m0[0].x);
   }
 }
 `;
 
+// ============================================================================
+// Solid-Voxel Quasi-Static EM + Vector Potential + Lorentz + Fusion Sub-Mode
+// 48-bit Dekker/Knuth Double-Single Jacobi-PCG (ZERO conductivity cap!) +
+// Split A_free / A_mag Maxwell Vector Potential (EXACT Newton's 3rd Law!)
+// ============================================================================
+const VOXEL_EM_PCG_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+
+struct PcgCell {
+  phi: vec2<f32>,
+  r: vec2<f32>,
+  p: vec2<f32>,
+  ap: vec2<f32>,
+  diag: vec2<f32>,
+  rhs: vec2<f32>,
+};
+
+struct VoxelEmParams {
+  counts: vec4<u32>, // x = cell_count, y = wg_count, z = body_count, w = color_bit
+  timing: vec4<f32>, // x = dt_s, y = eshkol_enabled, z = 0, w = 0
+};
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> ep: VoxelEmParams;
+@group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(3) var<storage, read_write> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(4) var<storage, read_write> pcg: array<PcgCell>;
+// pcg_dots layout (vec2<f32> Double-Single):
+//   [0]=rz_cur, [1]=rz_new, [2]=alpha, [3]=beta, [4..4+wg_count-1]=wg partials,
+//   [4+wg_count..4+wg_count+63]=rc_ds[64], [4+wg_count+64..4+wg_count+127]=ec_ds[64]
+@group(0) @binding(5) var<storage, read_write> pcg_dots: array<vec2<f32>>;
+// agg_buf layout (atomic<u32>):
+//   [0..N-1]=agg_label, [N..2N-1]=compact_id (race-free!), [2N..2N+63]=agg_roots (sorted!),
+//   [2N+64]=agg_count, [2N+65..2N+65+4095]=ac_atomic (f32 CAS)
+@group(0) @binding(6) var<storage, read_write> agg_buf: array<atomic<u32>>;
+// ac_ldl layout (4096 vec2<f32>): exact 48-bit Double-Single L*D*L^T factors of coarse Galerkin operator A_c = P^T A P
+@group(0) @binding(7) var<storage, read_write> ac_ldl: array<vec2<f32>>;
+@group(0) @binding(8) var<storage, read_write> em_pot: array<vec4<f32>>;
+
+const VE_MAX_AGG: u32 = 64u;
+
+fn ve1_atomic_add_f32(ptr: ptr<storage, atomic<u32>, read_write>, delta: f32) {
+  if (delta == 0.0 || !(abs(delta) < 1.0e28)) { return; }
+  var old_u = atomicLoad(ptr);
+  loop {
+    let next_f = bitcast<f32>(old_u) + delta;
+    if (!(abs(next_f) < 1.0e32)) { break; }
+    let next_u = bitcast<u32>(next_f);
+    let res = atomicCompareExchangeWeak(ptr, old_u, next_u);
+    if (res.exchanged) { break; }
+    old_u = res.old_value;
+  }
+}
+
+// Exact 48-bit Dekker/Knuth Double-Single (vec2<f32>: hi + lo) arithmetic
+// Uses fma(..., 1.0, ...) so Vulkan/SPIR-V/Metal compilers NEVER reassociate (a - (s - v)) + (b - v) -> 0.0!
+fn ds_two_sum(a: f32, b: f32) -> vec2<f32> {
+  let s = fma(a, 1.0, b);
+  let v = fma(s, 1.0, -a);
+  let sv = fma(s, 1.0, -v);
+  let e = fma(a, 1.0, -sv) + fma(b, 1.0, -v);
+  return vec2<f32>(s, e);
+}
+
+fn ds_quick_two_sum(a: f32, b: f32) -> vec2<f32> {
+  let s = fma(a, 1.0, b);
+  let e = fma(b, 1.0, -fma(s, 1.0, -a));
+  return vec2<f32>(s, e);
+}
+
+fn ds_add(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> {
+  let s = ds_two_sum(x.x, y.x);
+  let t = ds_two_sum(x.y, y.y);
+  let c = ds_quick_two_sum(s.x, s.y + t.x);
+  return ds_quick_two_sum(c.x, c.y + t.y);
+}
+
+fn ds_sub(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> {
+  return ds_add(x, vec2<f32>(-y.x, -y.y));
+}
+
+fn ds_two_prod(a: f32, b: f32) -> vec2<f32> {
+  let p = a * b;
+  let e = fma(a, b, -p);
+  return vec2<f32>(p, e);
+}
+
+fn ds_mul(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> {
+  let p = ds_two_prod(x.x, y.x);
+  let c = fma(x.x, y.y, fma(x.y, y.x, p.y));
+  return ds_quick_two_sum(p.x, c);
+}
+
+fn ds_div(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> {
+  if (!(abs(y.x) > 1.0e-34)) { return vec2<f32>(0.0, 0.0); }
+  let q1 = x.x / y.x;
+  let r = ds_sub(x, ds_mul(y, vec2<f32>(q1, 0.0)));
+  let q2 = r.x / y.x;
+  return ds_quick_two_sum(q1, q2);
+}
+
+fn ve_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+// 100% UN-CAPPED overflow-free harmonic-mean Gate 1-2 conductivity (handles Cu 5.74e7 S/m vs LiF 58 S/m!)
+fn face_sigma_uncapped(s0: f32, s1: f32) -> f32 {
+  if (s0 <= 1.0e-3 || s1 <= 1.0e-3) { return 0.0; }
+  let s_min = min(s0, s1);
+  let s_max = max(s0, s1);
+  return (2.0 * s_min) / (1.0 + s_min / s_max);
+}
+
+fn face_emf_ab(va: UnifiedSolidVoxel, vb: UnifiedSolidVoxel, b_mid: vec3<f32>, vb_mid: vec3<f32>, dx_ab: vec3<f32>, sf_face: f32, dt_s: f32) -> f32 {
+  var emf = 0.0;
+  let ea = va.em_prop.z > 0.5;
+  let eb = vb.em_prop.z > 0.5;
+  if ((!ea && eb) || (ea && !eb)) {
+    emf = emf + (vb.em_prop.y - va.em_prop.y);
+  }
+  if (!ea && !eb) {
+    let s_mid = 0.5 * (va.coil_sb.w + vb.coil_sb.w);
+    emf = emf - s_mid * (vb.vel_t.w - va.vel_t.w);
+  }
+  // Exact Galilean-invariant motional induction (v_cond - v_mag) x B with coupled Backward-Euler
+  // RL Lenz self-inductance (mu0*sigma*h^2) + passive Stuart mechanical eddy inertia (16*dt^2*sigma*B^2/rho_min):
+  // co-moving magnets & conductors induce identically zero phantom lab-frame drag while preserving
+  // exact Faraday induction & 100% un-capped DC galvanic conductivity!
+  let h2 = dot(dx_ab, dx_ab);
+  let tau_lenz = 1.2566370614e-6 * sf_face * h2;
+  let stuart_mech = (dt_s * dt_s * sf_face * dot(b_mid, b_mid)) / 33.0;
+  let rl_factor = dt_s / max(1.0e-6, dt_s + tau_lenz + stuart_mech);
+  let v_rel = 0.5 * (va.vel_t.xyz + vb.vel_t.xyz) - vb_mid;
+  emf = emf + rl_factor * dot(cross(v_rel, b_mid), dx_ab);
+  return emf;
+}
+
+// Pass 1a-0: Red-Black Neumann-harmonic diffusion of magnet source velocity v_B into em_pot.yzw
+// (Dirichlet v_B = v_mag inside magnetized voxels -> exact Galilean frame (v_cond - v_B) x B!)
+@compute @workgroup_size(4, 4, 4)
+fn em_diffuse_vb_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = ve_idx(gid.x, gid.y, gid.z);
+  let vc = vox[idx];
+  if (dot(vc.mag_coil.xyz, vc.mag_coil.xyz) > 1.0e-6) {
+    em_pot[idx] = vec4<f32>(em_pot[idx].x, vc.vel_t.xyz);
+    return;
+  }
+  if (((gid.x + gid.y + gid.z) & 1u) != (ep.counts.w & 1u)) { return; }
+  var vsum = vec3<f32>(0.0);
+  var wcnt = 0.0;
+  if (gid.x > 0u)      { vsum += em_pot[ve_idx(gid.x - 1u, gid.y, gid.z)].yzw; wcnt += 1.0; }
+  if (gid.x + 1u < nx) { vsum += em_pot[ve_idx(gid.x + 1u, gid.y, gid.z)].yzw; wcnt += 1.0; }
+  if (gid.y > 0u)      { vsum += em_pot[ve_idx(gid.x, gid.y - 1u, gid.z)].yzw; wcnt += 1.0; }
+  if (gid.y + 1u < ny) { vsum += em_pot[ve_idx(gid.x, gid.y + 1u, gid.z)].yzw; wcnt += 1.0; }
+  if (gid.z > 0u)      { vsum += em_pot[ve_idx(gid.x, gid.y, gid.z - 1u)].yzw; wcnt += 1.0; }
+  if (gid.z + 1u < nz) { vsum += em_pot[ve_idx(gid.x, gid.y, gid.z + 1u)].yzw; wcnt += 1.0; }
+  if (wcnt > 0.0) {
+    em_pot[idx] = vec4<f32>(em_pot[idx].x, vsum / wcnt);
+  }
+}
+
+var<workgroup> sh_ds: array<vec2<f32>, 64>;
+var<workgroup> sh_roots: array<u32, 64>;
+var<workgroup> sh_diag0: array<f32, 64>;
+
+fn wg_reduce_store(tid: u32, wg_id: u32, val: vec2<f32>) {
+  sh_ds[tid] = val;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) {
+      sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]);
+    }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    pcg_dots[4u + wg_id] = sh_ds[0u];
+  }
+}
+
+// Pass 1a: Assemble exact un-capped Double-Single diagonal D_i & RHS b_i, and initialize Ruge-Stuben AMG labels
+@compute @workgroup_size(64)
+fn em_pcg_assemble(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  let roots_off = 2u * n_cells;
+  if (idx == 0u) {
+    atomicStore(&agg_buf[roots_off + VE_MAX_AGG], 0u);
+  }
+  if (idx < VE_MAX_AGG) {
+    atomicStore(&agg_buf[roots_off + idx], 0xffffffffu);
+  }
+  if (idx < VE_MAX_AGG * VE_MAX_AGG) {
+    atomicStore(&agg_buf[roots_off + VE_MAX_AGG + 1u + idx], 0u);
+    ac_ldl[idx] = vec2<f32>(0.0, 0.0);
+  }
+  if (idx >= n_cells) { return; }
+  atomicStore(&agg_buf[n_cells + idx], 0xffffffffu);
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let ix = idx % nx;
+  let iy = (idx / nx) % ny;
+  let iz = idx / (nx * ny);
+  let vc = vox[idx];
+
+  if (vc.em_prop.x <= 1.0e-3) {
+    pcg[idx].phi = vec2<f32>(0.0, 0.0);
+    pcg[idx].r = vec2<f32>(0.0, 0.0);
+    pcg[idx].p = vec2<f32>(0.0, 0.0);
+    pcg[idx].ap = vec2<f32>(0.0, 0.0);
+    pcg[idx].diag = vec2<f32>(1.0, 0.0);
+    pcg[idx].rhs = vec2<f32>(0.0, 0.0);
+    atomicStore(&agg_buf[idx], 0xffffffffu);
+    return;
+  }
+
+  atomicStore(&agg_buf[idx], idx);
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let bc = em_cells[idx].b_psi.xyz;
+  var d_sum = vec2<f32>(0.0, 0.0); // Exact pure graph Laplacian (null-space grounded via Moore-Penrose A_c^+)
+  var b_sum = vec2<f32>(0.0, 0.0);
+
+  let dirs = array<vec3<i32>, 6>(
+    vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+    vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+    vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+  );
+  let h_vec = array<vec3<f32>, 6>(
+    vec3<f32>(-dx, 0.0, 0.0), vec3<f32>(dx, 0.0, 0.0),
+    vec3<f32>(0.0, -dy, 0.0), vec3<f32>(0.0, dy, 0.0),
+    vec3<f32>(0.0, 0.0, -dz), vec3<f32>(0.0, 0.0, dz)
+  );
+  let inv_h2 = array<f32, 6>(1.0 / (dx * dx), 1.0 / (dx * dx), 1.0 / (dy * dy), 1.0 / (dy * dy), 1.0 / (dz * dz), 1.0 / (dz * dz));
+
+  for (var f = 0u; f < 6u; f = f + 1u) {
+    let qx = i32(ix) + dirs[f].x;
+    let qy = i32(iy) + dirs[f].y;
+    let qz = i32(iz) + dirs[f].z;
+    if (qx < 0 || qy < 0 || qz < 0 || qx >= i32(nx) || qy >= i32(ny) || qz >= i32(nz)) { continue; }
+    let ni = ve_idx(u32(qx), u32(qy), u32(qz));
+    let vn = vox[ni];
+    let sf_face = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+    let sf = sf_face * inv_h2[f];
+    if (sf > 0.0) {
+      let vb_mid = 0.5 * (em_pot[idx].yzw + em_pot[ni].yzw);
+      let emf = face_emf_ab(vc, vn, 0.5 * (bc + em_cells[ni].b_psi.xyz), vb_mid, h_vec[f], sf_face, max(1.0e-5, ep.timing.x));
+      d_sum = ds_add(d_sum, vec2<f32>(sf, 0.0));
+      b_sum = ds_sub(b_sum, ds_two_prod(sf, emf));
+    }
+  }
+  pcg[idx].diag = select(d_sum, vec2<f32>(1.0, 0.0), !(d_sum.x > 0.0));
+  pcg[idx].rhs = b_sum;
+}
+
+// Pass 1a-2: Parallel Ruge-Stuben strong-connection label propagation with pointer jumping
+// Groups contiguous high-conductivity islands automatically (zero material names, handles 10^12 contrast!)
+@compute @workgroup_size(64)
+fn em_agg_prop(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  let cur = atomicLoad(&agg_buf[idx]);
+  if (cur == 0xffffffffu) { return; }
+  let vc = vox[idx];
+  let d_i = pcg[idx].diag.x;
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let ix = idx % nx; let iy = (idx / nx) % ny; let iz = idx / (nx * ny);
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let inv_h2 = array<f32, 6>(1.0 / (dx * dx), 1.0 / (dx * dx), 1.0 / (dy * dy), 1.0 / (dy * dy), 1.0 / (dz * dz), 1.0 / (dz * dz));
+  let dirs = array<vec3<i32>, 6>(
+    vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+    vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+    vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+  );
+  var best = cur;
+  for (var f = 0u; f < 6u; f = f + 1u) {
+    let qx = i32(ix) + dirs[f].x; let qy = i32(iy) + dirs[f].y; let qz = i32(iz) + dirs[f].z;
+    if (qx < 0 || qy < 0 || qz < 0 || qx >= i32(nx) || qy >= i32(ny) || qz >= i32(nz)) { continue; }
+    let ni = ve_idx(u32(qx), u32(qy), u32(qz));
+    let vn = vox[ni];
+    if (vn.em_prop.x <= 1.0e-3) { continue; }
+    let same_phase = (vc.em_prop.z > 0.5) == (vn.em_prop.z > 0.5);
+    let s_lo = min(vc.em_prop.x, vn.em_prop.x);
+    let s_hi = max(vc.em_prop.x, vn.em_prop.x);
+    if (same_phase && s_lo >= 0.05 * s_hi) {
+      let nl = atomicLoad(&agg_buf[ni]);
+      if (nl < best) { best = nl; }
+    }
+  }
+  if (best < n_cells) {
+    let jp = atomicLoad(&agg_buf[best]);
+    if (jp < best) { best = jp; }
+  }
+  if (best < cur) {
+    atomicMin(&agg_buf[idx], best);
+  }
+}
+
+@compute @workgroup_size(64)
+fn em_agg_claim_roots(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  let roots_off = 2u * n_cells;
+  if (atomicLoad(&agg_buf[idx]) == idx) {
+    let slot = atomicAdd(&agg_buf[roots_off + VE_MAX_AGG], 1u);
+    if (slot < VE_MAX_AGG) {
+      atomicStore(&agg_buf[roots_off + slot], idx);
+    }
+  }
+}
+
+// Deterministic odd-even sort of agg_roots[0..M-1] in workgroup memory (compile-time uniform barriers -> bit-exact Strip-All-Labels!)
+@compute @workgroup_size(64)
+fn em_agg_sort_roots(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_cells = ep.counts.x;
+  let roots_off = 2u * n_cells;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[roots_off + VE_MAX_AGG]));
+  sh_roots[tid] = select(0xffffffffu, atomicLoad(&agg_buf[roots_off + tid]), tid < m);
+  workgroupBarrier();
+  for (var ph = 0u; ph < VE_MAX_AGG; ph = ph + 1u) {
+    let odd = ph & 1u;
+    let partner = select(tid ^ 1u, select(tid + 1u, tid - 1u, (tid & 1u) == 0u), odd == 1u);
+    let my_v = sh_roots[tid];
+    let ok_p = (odd == 0u) || (tid > 0u && tid < VE_MAX_AGG - 1u);
+    let other_v = select(my_v, sh_roots[clamp(partner, 0u, VE_MAX_AGG - 1u)], ok_p);
+    workgroupBarrier();
+    if (ok_p) {
+      let is_left = tid < partner;
+      sh_roots[tid] = select(max(my_v, other_v), min(my_v, other_v), is_left);
+    }
+    workgroupBarrier();
+  }
+  if (tid < VE_MAX_AGG) {
+    atomicStore(&agg_buf[roots_off + tid], sh_roots[tid]);
+  }
+}
+
+// Race-free compact aggregate assignment: reads ONLY agg_buf[0..N-1], writes ONLY agg_buf[N..2N-1]!
+@compute @workgroup_size(64)
+fn em_agg_assign_compact(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  var root = atomicLoad(&agg_buf[idx]);
+  if (root == 0xffffffffu) {
+    atomicStore(&agg_buf[n_cells + idx], 0xffffffffu);
+    return;
+  }
+  for (var h = 0u; h < 16u; h = h + 1u) {
+    if (root >= n_cells) { break; }
+    let nxt = atomicLoad(&agg_buf[root]);
+    if (nxt == root || nxt >= n_cells) { break; }
+    root = nxt;
+  }
+  let roots_off = 2u * n_cells;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[roots_off + VE_MAX_AGG]));
+  var cid = 0xffffffffu;
+  for (var a = 0u; a < m; a = a + 1u) {
+    if (atomicLoad(&agg_buf[roots_off + a]) == root) {
+      cid = a;
+      break;
+    }
+  }
+  atomicStore(&agg_buf[n_cells + idx], cid);
+}
+
+// Assemble exact cancellation-free coarse Galerkin operator A_c = P^T A P:
+// Accumulate strictly positive off-diagonal conductances into (ai, aj) and only external/gauge into (ai, ai),
+// then reconstruct exact 48-bit Double-Single diagonals in em_agg_factor_ac so A_c is a provable SPD M-matrix!
+@compute @workgroup_size(64)
+fn em_agg_build_ac(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  let ai = atomicLoad(&agg_buf[n_cells + idx]);
+  if (ai >= VE_MAX_AGG) { return; }
+  let ac_base = 2u * n_cells + VE_MAX_AGG + 1u;
+  let vc = vox[idx];
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let ix = idx % nx; let iy = (idx / nx) % ny; let iz = idx / (nx * ny);
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let inv_h2 = array<f32, 6>(1.0 / (dx * dx), 1.0 / (dx * dx), 1.0 / (dy * dy), 1.0 / (dy * dy), 1.0 / (dz * dz), 1.0 / (dz * dz));
+  let dirs = array<vec3<i32>, 6>(
+    vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+    vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+    vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+  );
+  for (var f = 0u; f < 6u; f = f + 1u) {
+    let qx = i32(ix) + dirs[f].x; let qy = i32(iy) + dirs[f].y; let qz = i32(iz) + dirs[f].z;
+    if (qx < 0 || qy < 0 || qz < 0 || qx >= i32(nx) || qy >= i32(ny) || qz >= i32(nz)) { continue; }
+    let ni = ve_idx(u32(qx), u32(qy), u32(qz));
+    let sf = face_sigma_uncapped(vc.em_prop.x, vox[ni].em_prop.x) * inv_h2[f];
+    if (sf <= 0.0) { continue; }
+    let aj = atomicLoad(&agg_buf[n_cells + ni]);
+    if (aj != ai && aj < VE_MAX_AGG) {
+      ve1_atomic_add_f32(&agg_buf[ac_base + ai * VE_MAX_AGG + aj], sf);
+    }
+  }
+}
+
+// Exact 48-bit Double-Single SPD L*D*L^T factorization of M_c = P^T M P:
+// Pins EXACTLY ONE root voxel per connected electrical component with exact scaled gauge gamma
+// on BOTH fine M (pcg[r_vox].diag) and coarse M_c (ac_ldl[tid, tid]). Since sum(b) === 0 per component,
+// gamma * phi_root === 0 => phi_root === 0 identically (0.000% ground leakage, strictly SPD M & M_c, zero PCG null-space drift!).
+@compute @workgroup_size(64)
+fn em_agg_factor_ac(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_cells = ep.counts.x;
+  let roots_off = 2u * n_cells;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[roots_off + VE_MAX_AGG]));
+  let ac_base = roots_off + VE_MAX_AGG + 1u;
+  sh_diag0[tid] = 0.0;
+  sh_roots[tid] = select(0xffffffffu, tid, tid < m);
+  var diag_ds = vec2<f32>(0.0, 0.0);
+  if (tid < m) {
+    for (var j = 0u; j < m; j = j + 1u) {
+      if (j != tid) {
+        let w_ab = bitcast<f32>(atomicLoad(&agg_buf[ac_base + tid * VE_MAX_AGG + j]));
+        let w_ba = bitcast<f32>(atomicLoad(&agg_buf[ac_base + j * VE_MAX_AGG + tid]));
+        let w_ij = max(0.0, 0.5 * (w_ab + w_ba));
+        ac_ldl[tid * VE_MAX_AGG + j] = vec2<f32>(-w_ij, 0.0);
+        diag_ds = ds_add(diag_ds, vec2<f32>(w_ij, 0.0));
+      }
+    }
+  }
+  workgroupBarrier();
+  storageBarrier();
+
+  // Exact connected components of the M x M coarse circuit graph (uniform 12 iterations with pointer jumping)
+  for (var it = 0u; it < 12u; it = it + 1u) {
+    var best_c = sh_roots[tid];
+    if (tid < m) {
+      for (var j = 0u; j < m; j = j + 1u) {
+        if (j != tid && ac_ldl[tid * VE_MAX_AGG + j].x < 0.0) {
+          let cj = sh_roots[j];
+          if (cj < best_c) { best_c = cj; }
+        }
+      }
+      if (best_c < m) {
+        let jp = sh_roots[best_c];
+        if (jp < best_c) { best_c = jp; }
+      }
+    }
+    workgroupBarrier();
+    sh_roots[tid] = best_c;
+    workgroupBarrier();
+  }
+
+  // Pin EXACTLY ONE fine root voxel per connected component on BOTH fine M and coarse M_c = P^T M P
+  if (tid < m) {
+    if (sh_roots[tid] == tid) {
+      let r_vox = atomicLoad(&agg_buf[roots_off + tid]);
+      if (r_vox < n_cells) {
+        let gamma = select(diag_ds.x, max(1.0, pcg[r_vox].diag.x), !(diag_ds.x > 0.0));
+        diag_ds = ds_add(diag_ds, vec2<f32>(gamma, 0.0));
+        pcg[r_vox].diag = ds_add(pcg[r_vox].diag, vec2<f32>(gamma, 0.0));
+      }
+    }
+    sh_diag0[tid] = diag_ds.x;
+    ac_ldl[tid * VE_MAX_AGG + tid] = diag_ds;
+  }
+  workgroupBarrier();
+  storageBarrier();
+
+  for (var k = 0u; k < VE_MAX_AGG; k = k + 1u) {
+    if (k < m && tid == 0u) {
+      let dk = ac_ldl[k * VE_MAX_AGG + k];
+      let d0_k = sh_diag0[k];
+      if (!(dk.x > 1.0e-12 * max(1.0, d0_k))) {
+        ac_ldl[k * VE_MAX_AGG + k] = vec2<f32>(0.0, 0.0);
+      }
+    }
+    storageBarrier();
+    let d_k = select(vec2<f32>(0.0, 0.0), ac_ldl[k * VE_MAX_AGG + k], k < m);
+    let alive_k = (k < m) && (d_k.x > 0.0);
+    if (k < m && tid > k && tid < m) {
+      ac_ldl[tid * VE_MAX_AGG + k] = select(vec2<f32>(0.0, 0.0), ds_div(ac_ldl[tid * VE_MAX_AGG + k], d_k), alive_k);
+    }
+    storageBarrier();
+    if (alive_k && tid > k && tid < m) {
+      let l_ik = ac_ldl[tid * VE_MAX_AGG + k];
+      let ld_ik = ds_mul(l_ik, d_k);
+      for (var j = k + 1u; j <= tid; j = j + 1u) {
+        let l_jk = ac_ldl[j * VE_MAX_AGG + k];
+        ac_ldl[tid * VE_MAX_AGG + j] = ds_sub(ac_ldl[tid * VE_MAX_AGG + j], ds_mul(ld_ik, l_jk));
+      }
+    }
+    storageBarrier();
+  }
+}
+
+// Exact deterministic 48-bit Double-Single restriction P^T b -> rc_ds[0..M-1] (64 workgroups, 1 wg per aggregate!)
+@compute @workgroup_size(64)
+fn em_agg_restrict_rhs(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let tid = lid.x;
+  let agg = wgid.x;
+  let n_cells = ep.counts.x;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[2u * n_cells + VE_MAX_AGG]));
+  let rc_off = 4u + ep.counts.y;
+  var acc = vec2<f32>(0.0, 0.0);
+  if (agg < m) {
+    for (var i = tid; i < n_cells; i = i + 64u) {
+      if (atomicLoad(&agg_buf[n_cells + i]) == agg) {
+        acc = ds_add(acc, pcg[i].rhs);
+      }
+    }
+  }
+  sh_ds[tid] = acc;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) { sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]); }
+    workgroupBarrier();
+  }
+  if (tid == 0u && agg < VE_MAX_AGG) {
+    pcg_dots[rc_off + agg] = sh_ds[0u];
+  }
+}
+
+// Exact deterministic 48-bit Double-Single restriction P^T r -> rc_ds[0..M-1] (64 workgroups, 1 wg per aggregate!)
+@compute @workgroup_size(64)
+fn em_agg_restrict_r(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let tid = lid.x;
+  let agg = wgid.x;
+  let n_cells = ep.counts.x;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[2u * n_cells + VE_MAX_AGG]));
+  let rc_off = 4u + ep.counts.y;
+  var acc = vec2<f32>(0.0, 0.0);
+  if (agg < m) {
+    for (var i = tid; i < n_cells; i = i + 64u) {
+      if (atomicLoad(&agg_buf[n_cells + i]) == agg) {
+        acc = ds_add(acc, pcg[i].r);
+      }
+    }
+  }
+  sh_ds[tid] = acc;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) { sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]); }
+    workgroupBarrier();
+  }
+  if (tid == 0u && agg < VE_MAX_AGG) {
+    pcg_dots[rc_off + agg] = sh_ds[0u];
+  }
+}
+
+// Exact 48-bit Double-Single triangular solve L*D*L^T e_c = r_c (1 workgroup of 64 threads)
+@compute @workgroup_size(64)
+fn em_agg_solve_ac(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_cells = ep.counts.x;
+  let m = min(VE_MAX_AGG, atomicLoad(&agg_buf[2u * n_cells + VE_MAX_AGG]));
+  let rc_off = 4u + ep.counts.y;
+  let ec_off = rc_off + VE_MAX_AGG;
+  sh_ds[tid] = select(vec2<f32>(0.0, 0.0), pcg_dots[rc_off + tid], tid < m);
+  workgroupBarrier();
+
+  // Forward substitution: L * y = r_c (compile-time uniform loop bound)
+  for (var k = 0u; k < VE_MAX_AGG; k = k + 1u) {
+    let yk = sh_ds[k];
+    workgroupBarrier();
+    if (k < m && tid > k && tid < m) {
+      sh_ds[tid] = ds_sub(sh_ds[tid], ds_mul(ac_ldl[tid * VE_MAX_AGG + k], yk));
+    }
+    workgroupBarrier();
+  }
+  // Diagonal scaling: Moore-Penrose D^+ * y (null-space pivots d_k == 0 map cleanly to 0 V ground!)
+  if (tid < m) {
+    let dk = ac_ldl[tid * VE_MAX_AGG + tid];
+    sh_ds[tid] = select(vec2<f32>(0.0, 0.0), ds_div(sh_ds[tid], dk), dk.x > 0.0);
+  }
+  workgroupBarrier();
+  // Backward substitution: L^T * e_c = D^{-1} * y (compile-time uniform loop bound)
+  for (var rev = 0u; rev < VE_MAX_AGG; rev = rev + 1u) {
+    let k = VE_MAX_AGG - 1u - rev;
+    let ek = sh_ds[k];
+    workgroupBarrier();
+    if (k < m && tid < k) {
+      sh_ds[tid] = ds_sub(sh_ds[tid], ds_mul(ac_ldl[k * VE_MAX_AGG + tid], ek));
+    }
+    workgroupBarrier();
+  }
+  if (tid < VE_MAX_AGG) {
+    pcg_dots[ec_off + tid] = sh_ds[tid];
+  }
+}
+
+// Pass 1b-0: Exact coarse Galerkin initial guess phi0 = P * A_c^{-1} * P^T b (exact on open circuits at iter 0!)
+@compute @workgroup_size(64)
+fn em_pcg_init_phi_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  if (vox[idx].em_prop.x <= 1.0e-3) {
+    pcg[idx].phi = vec2<f32>(0.0, 0.0);
+    return;
+  }
+  let ai = atomicLoad(&agg_buf[n_cells + idx]);
+  let ec_off = 4u + ep.counts.y + VE_MAX_AGG;
+  pcg[idx].phi = select(vec2<f32>(0.0, 0.0), pcg_dots[ec_off + ai], ai < VE_MAX_AGG);
+}
+
+// Pass 1b-1: Compute exact initial fine residual r0 = b - A * phi0
+@compute @workgroup_size(64)
+fn em_pcg_init_res(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  if (idx >= n_cells) { return; }
+  let vc = vox[idx];
+  if (vc.em_prop.x <= 1.0e-3) {
+    pcg[idx].r = vec2<f32>(0.0, 0.0);
+    pcg[idx].p = vec2<f32>(0.0, 0.0);
+    return;
+  }
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let ix = idx % nx; let iy = (idx / nx) % ny; let iz = idx / (nx * ny);
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let inv_h2 = array<f32, 6>(1.0 / (dx * dx), 1.0 / (dx * dx), 1.0 / (dy * dy), 1.0 / (dy * dy), 1.0 / (dz * dz), 1.0 / (dz * dz));
+  let dirs = array<vec3<i32>, 6>(
+    vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+    vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+    vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+  );
+  let d_i = pcg[idx].diag;
+  var a_phi = ds_mul(d_i, pcg[idx].phi);
+  for (var f = 0u; f < 6u; f = f + 1u) {
+    let qx = i32(ix) + dirs[f].x; let qy = i32(iy) + dirs[f].y; let qz = i32(iz) + dirs[f].z;
+    if (qx < 0 || qy < 0 || qz < 0 || qx >= i32(nx) || qy >= i32(ny) || qz >= i32(nz)) { continue; }
+    let ni = ve_idx(u32(qx), u32(qy), u32(qz));
+    let sf = face_sigma_uncapped(vc.em_prop.x, vox[ni].em_prop.x) * inv_h2[f];
+    if (sf > 0.0) {
+      a_phi = ds_sub(a_phi, ds_mul(vec2<f32>(sf, 0.0), pcg[ni].phi));
+    }
+  }
+  pcg[idx].r = ds_sub(pcg[idx].rhs, a_phi);
+}
+
+// Pass 1b-2: Initialize p0 = z0 = (D^{-1} + P A_c^{-1} P^T) r0 and partial (r0, z0)
+@compute @workgroup_size(64)
+fn em_pcg_init_p(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  let ec_off = 4u + ep.counts.y + VE_MAX_AGG;
+  var rz_loc = vec2<f32>(0.0, 0.0);
+  if (idx < n_cells) {
+    if (vox[idx].em_prop.x > 1.0e-3) {
+      let r0 = pcg[idx].r;
+      let ai = atomicLoad(&agg_buf[n_cells + idx]);
+      let z_c = select(vec2<f32>(0.0, 0.0), pcg_dots[ec_off + ai], ai < VE_MAX_AGG);
+      let z0 = ds_add(ds_div(r0, pcg[idx].diag), z_c);
+      pcg[idx].p = z0;
+      rz_loc = ds_mul(r0, z0);
+    }
+  }
+  wg_reduce_store(lid.x, wgid.x, rz_loc);
+}
+
+@compute @workgroup_size(64)
+fn em_pcg_reduce_init(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_wg = ep.counts.y;
+  var acc = vec2<f32>(0.0, 0.0);
+  for (var i = tid; i < n_wg; i = i + 64u) {
+    acc = ds_add(acc, pcg_dots[4u + i]);
+  }
+  sh_ds[tid] = acc;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) { sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]); }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    pcg_dots[0u] = sh_ds[0u];
+  }
+}
+
+// Pass 1c: Matrix-vector product Ap = A * p and partial (p, Ap)
+@compute @workgroup_size(64)
+fn em_pcg_ap(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  var pap_loc = vec2<f32>(0.0, 0.0);
+  if (idx < n_cells) {
+    let vc = vox[idx];
+    if (vc.em_prop.x > 1.0e-3) {
+      let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+      let ix = idx % nx; let iy = (idx / nx) % ny; let iz = idx / (nx * ny);
+      let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+      let inv_h2 = array<f32, 6>(1.0 / (dx * dx), 1.0 / (dx * dx), 1.0 / (dy * dy), 1.0 / (dy * dy), 1.0 / (dz * dz), 1.0 / (dz * dz));
+      let dirs = array<vec3<i32>, 6>(
+        vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+        vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+        vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+      );
+      let p_i = pcg[idx].p;
+      var ap_i = ds_mul(pcg[idx].diag, p_i);
+      for (var f = 0u; f < 6u; f = f + 1u) {
+        let qx = i32(ix) + dirs[f].x; let qy = i32(iy) + dirs[f].y; let qz = i32(iz) + dirs[f].z;
+        if (qx < 0 || qy < 0 || qz < 0 || qx >= i32(nx) || qy >= i32(ny) || qz >= i32(nz)) { continue; }
+        let ni = ve_idx(u32(qx), u32(qy), u32(qz));
+        let sf = face_sigma_uncapped(vc.em_prop.x, vox[ni].em_prop.x) * inv_h2[f];
+        if (sf > 0.0) {
+          ap_i = ds_sub(ap_i, ds_mul(vec2<f32>(sf, 0.0), pcg[ni].p));
+        }
+      }
+      pcg[idx].ap = ap_i;
+      pap_loc = ds_mul(p_i, ap_i);
+    }
+  }
+  wg_reduce_store(lid.x, wgid.x, pap_loc);
+}
+
+@compute @workgroup_size(64)
+fn em_pcg_reduce_alpha(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_wg = ep.counts.y;
+  var acc = vec2<f32>(0.0, 0.0);
+  for (var i = tid; i < n_wg; i = i + 64u) {
+    acc = ds_add(acc, pcg_dots[4u + i]);
+  }
+  sh_ds[tid] = acc;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) { sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]); }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    let pap = sh_ds[0u];
+    let rz_cur = pcg_dots[0u];
+    let alpha = select(vec2<f32>(0.0, 0.0), ds_div(rz_cur, pap), pap.x > 1.0e-30 && pap.x < 1.0e36 && rz_cur.x > 1.0e-30 && rz_cur.x < 1.0e36);
+    pcg_dots[2u] = alpha;
+  }
+}
+
+// Pass 1d: Update phi += alpha*p, r -= alpha*Ap
+@compute @workgroup_size(64)
+fn em_pcg_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= ep.counts.x) { return; }
+  if (vox[idx].em_prop.x <= 1.0e-3) { return; }
+  let alpha = pcg_dots[2u];
+  pcg[idx].phi = ds_add(pcg[idx].phi, ds_mul(alpha, pcg[idx].p));
+  pcg[idx].r = ds_sub(pcg[idx].r, ds_mul(alpha, pcg[idx].ap));
+}
+
+// Pass 1d-2: Evaluate additive 2-level SPD preconditioner z = (D^{-1} + P A_c^{-1} P^T) r and partial (r, z)
+@compute @workgroup_size(64)
+fn em_pcg_eval_rz(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let idx = gid.x;
+  let n_cells = ep.counts.x;
+  let ec_off = 4u + ep.counts.y + VE_MAX_AGG;
+  var rz_loc = vec2<f32>(0.0, 0.0);
+  if (idx < n_cells) {
+    if (vox[idx].em_prop.x > 1.0e-3) {
+      let r_n = pcg[idx].r;
+      let ai = atomicLoad(&agg_buf[n_cells + idx]);
+      let z_c = select(vec2<f32>(0.0, 0.0), pcg_dots[ec_off + ai], ai < VE_MAX_AGG);
+      let z_n = ds_add(ds_div(r_n, pcg[idx].diag), z_c);
+      rz_loc = ds_mul(r_n, z_n);
+    }
+  }
+  wg_reduce_store(lid.x, wgid.x, rz_loc);
+}
+
+@compute @workgroup_size(64)
+fn em_pcg_reduce_beta(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let n_wg = ep.counts.y;
+  var acc = vec2<f32>(0.0, 0.0);
+  for (var i = tid; i < n_wg; i = i + 64u) {
+    acc = ds_add(acc, pcg_dots[4u + i]);
+  }
+  sh_ds[tid] = acc;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) { sh_ds[tid] = ds_add(sh_ds[tid], sh_ds[tid + s]); }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    let rz_new = sh_ds[0u];
+    let rz_cur = pcg_dots[0u];
+    let beta = select(vec2<f32>(0.0, 0.0), ds_div(rz_new, rz_cur), rz_cur.x > 1.0e-30 && rz_cur.x < 1.0e36 && rz_new.x > 1.0e-30 && rz_new.x < 1.0e36);
+    pcg_dots[3u] = beta;
+    pcg_dots[0u] = rz_new;
+  }
+}
+
+// Pass 1e: Update conjugate direction p = (D^{-1} + P A_c^{-1} P^T) r + beta * p
+@compute @workgroup_size(64)
+fn em_pcg_dir(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= ep.counts.x) { return; }
+  if (vox[idx].em_prop.x <= 1.0e-3) { return; }
+  let ec_off = 4u + ep.counts.y + VE_MAX_AGG;
+  let ai = atomicLoad(&agg_buf[ep.counts.x + idx]);
+  let z_c = select(vec2<f32>(0.0, 0.0), pcg_dots[ec_off + ai], ai < VE_MAX_AGG);
+  let z_n = ds_add(ds_div(pcg[idx].r, pcg[idx].diag), z_c);
+  let beta = pcg_dots[3u];
+  pcg[idx].p = ds_add(z_n, ds_mul(beta, pcg[idx].p));
+}
+
+// Pass 1f: Evaluate 3D current density J = sigma * (-grad_ds(phi) + E_emf) + J_coil in 48-bit Double-Single!
+@compute @workgroup_size(4, 4, 4)
+fn em_eval_current_j_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = ve_idx(gid.x, gid.y, gid.z);
+  let vc = vox[idx];
+  let phi_c = pcg[idx].phi;
+  em_pot[idx].x = phi_c.x;
+
+  var j_vec = vec3<f32>(0.0);
+  if (vc.em_prop.x > 1.0e-3) {
+    let dt_s = max(1.0e-5, ep.timing.x);
+    let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+    let bc = em_cells[idx].b_psi.xyz;
+    let vbc = em_pot[idx].yzw;
+    var jx = 0.0; var cx = 0.0;
+    if (gid.x > 0u) {
+      let ni = ve_idx(gid.x - 1u, gid.y, gid.z);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vn, vc, 0.5 * (em_cells[ni].b_psi.xyz + bc), 0.5 * (em_pot[ni].yzw + vbc), vec3<f32>(dx, 0.0, 0.0), sf, dt_s);
+        let dphi = ds_sub(pcg[ni].phi, phi_c);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jx += sf * (drive.x + drive.y) / dx;
+        cx += 1.0;
+      }
+    }
+    if (gid.x + 1u < nx) {
+      let ni = ve_idx(gid.x + 1u, gid.y, gid.z);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vc, vn, 0.5 * (bc + em_cells[ni].b_psi.xyz), 0.5 * (vbc + em_pot[ni].yzw), vec3<f32>(dx, 0.0, 0.0), sf, dt_s);
+        let dphi = ds_sub(phi_c, pcg[ni].phi);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jx += sf * (drive.x + drive.y) / dx;
+        cx += 1.0;
+      }
+    }
+    var jy = 0.0; var cy = 0.0;
+    if (gid.y > 0u) {
+      let ni = ve_idx(gid.x, gid.y - 1u, gid.z);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vn, vc, 0.5 * (em_cells[ni].b_psi.xyz + bc), 0.5 * (em_pot[ni].yzw + vbc), vec3<f32>(0.0, dy, 0.0), sf, dt_s);
+        let dphi = ds_sub(pcg[ni].phi, phi_c);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jy += sf * (drive.x + drive.y) / dy;
+        cy += 1.0;
+      }
+    }
+    if (gid.y + 1u < ny) {
+      let ni = ve_idx(gid.x, gid.y + 1u, gid.z);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vc, vn, 0.5 * (bc + em_cells[ni].b_psi.xyz), 0.5 * (vbc + em_pot[ni].yzw), vec3<f32>(0.0, dy, 0.0), sf, dt_s);
+        let dphi = ds_sub(phi_c, pcg[ni].phi);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jy += sf * (drive.x + drive.y) / dy;
+        cy += 1.0;
+      }
+    }
+    var jz = 0.0; var cz = 0.0;
+    if (gid.z > 0u) {
+      let ni = ve_idx(gid.x, gid.y, gid.z - 1u);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vn, vc, 0.5 * (em_cells[ni].b_psi.xyz + bc), 0.5 * (em_pot[ni].yzw + vbc), vec3<f32>(0.0, 0.0, dz), sf, dt_s);
+        let dphi = ds_sub(pcg[ni].phi, phi_c);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jz += sf * (drive.x + drive.y) / dz;
+        cz += 1.0;
+      }
+    }
+    if (gid.z + 1u < nz) {
+      let ni = ve_idx(gid.x, gid.y, gid.z + 1u);
+      let vn = vox[ni];
+      let sf = face_sigma_uncapped(vc.em_prop.x, vn.em_prop.x);
+      if (sf > 0.0) {
+        let emf = face_emf_ab(vc, vn, 0.5 * (bc + em_cells[ni].b_psi.xyz), 0.5 * (vbc + em_pot[ni].yzw), vec3<f32>(0.0, 0.0, dz), sf, dt_s);
+        let dphi = ds_sub(phi_c, pcg[ni].phi);
+        let drive = ds_add(dphi, vec2<f32>(emf, 0.0));
+        jz += sf * (drive.x + drive.y) / dz;
+        cz += 1.0;
+      }
+    }
+    j_vec = vec3<f32>(
+      select(0.0, jx / cx, cx > 0.0),
+      select(0.0, jy / cy, cy > 0.0),
+      select(0.0, jz / cz, cz > 0.0)
+    );
+  }
+  j_vec = j_vec + vc.coil_sb.xyz;
+  em_cells[idx].j_eta = vec4<f32>(j_vec, 1.0 / max(1.0e-3, vc.em_prop.x));
+}
+`;
+
+// Pass 2: Split Maxwell Vector Potential (A_free from J_free, A_mag from curl(M)) +
+// Exact Ampere/Kelvin Newton's-3rd-Law Lorentz & Dipole Wrenches + Ohmic Heating + Eshkol D-T Fusion!
+const VOXEL_EM_VECPOT_LORENTZ_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+${UNIFIED_EOS_AND_CLOSURES_WGSL}
+
+struct VoxelEmBodyState {
+  pos_m: vec4<f32>,
+  quat: vec4<f32>,
+  lin_mom_drag: vec4<f32>,
+  ang_mom_drag: vec4<f32>,
+  inertia_r: vec4<f32>,
+  info: vec4<f32>,
+  thermo: vec4<f32>,
+  diag: vec4<f32>,
+};
+
+struct VoxelEmParams {
+  counts: vec4<u32>, // x = cell_count, y = wg_count, z = body_count, w = color_bit
+  timing: vec4<f32>, // x = dt_s, y = eshkol_enabled, z = 0, w = 0
+};
+
+const VE_MU0: f32 = 1.2566370614e-6;
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> ep: VoxelEmParams;
+@group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(3) var<storage, read> bodies: array<VoxelEmBodyState>;
+// a_split[0..N-1] = A_free (from J_free), a_split[N..2N-1] = A_mag (from curl(M))
+@group(0) @binding(4) var<storage, read_write> a_split: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(6) var<storage, read_write> wrenches: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> eshkol_rf_table: array<f32>;
+@group(0) @binding(8) var<storage, read_write> eshkol_receipt: array<atomic<u32>>;
+
+${unifiedEshkolClosuresWgsl({ tableName: 'eshkol_rf_table', receiptName: 'eshkol_receipt' })}
+
+fn ve2_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+fn ve2_center(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
+  return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
+}
+
+fn ve2_atomic_add_f32(ptr: ptr<storage, atomic<u32>, read_write>, delta: f32) {
+  if (delta == 0.0 || !(abs(delta) < 1.0e28)) { return; }
+  var old_u = atomicLoad(ptr);
+  loop {
+    let next_f = bitcast<f32>(old_u) + delta;
+    if (!(abs(next_f) < 1.0e32)) { break; }
+    let next_u = bitcast<u32>(next_f);
+    let res = atomicCompareExchangeWeak(ptr, old_u, next_u);
+    if (res.exchanged) { break; }
+    old_u = res.old_value;
+  }
+}
+
+fn curl_a_at(ix: u32, iy: u32, iz: u32, base_off: u32) -> vec3<f32> {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let xm = select(0u, ix - 1u, ix > 0u); let xp = min(nx - 1u, ix + 1u);
+  let ym = select(0u, iy - 1u, iy > 0u); let yp = min(ny - 1u, iy + 1u);
+  let zm = select(0u, iz - 1u, iz > 0u); let zp = min(nz - 1u, iz + 1u);
+  let axm = a_split[base_off + ve2_idx(xm, iy, iz)].xyz;
+  let axp = a_split[base_off + ve2_idx(xp, iy, iz)].xyz;
+  let aym = a_split[base_off + ve2_idx(ix, ym, iz)].xyz;
+  let ayp = a_split[base_off + ve2_idx(ix, yp, iz)].xyz;
+  let azm = a_split[base_off + ve2_idx(ix, iy, zm)].xyz;
+  let azp = a_split[base_off + ve2_idx(ix, iy, zp)].xyz;
+  let sx = max(dx, f32(xp - xm) * dx);
+  let sy = max(dy, f32(yp - ym) * dy);
+  let sz = max(dz, f32(zp - zm) * dz);
+  return vec3<f32>(
+    (ayp.z - aym.z) / sy - (azp.y - azm.y) / sz,
+    (azp.x - azm.x) / sz - (axp.z - axm.z) / sx,
+    (axp.y - axm.y) / sx - (ayp.x - aym.x) / sy
+  );
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_solve_split_a_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let color = ep.counts.w & 1u;
+  if (((gid.x + gid.y + gid.z) & 1u) != color) { return; }
+  let n_cells = ep.counts.x;
+  let idx = ve2_idx(gid.x, gid.y, gid.z);
+  if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+    a_split[idx] = vec4<f32>(0.0);
+    a_split[n_cells + idx] = vec4<f32>(0.0);
+    return;
+  }
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let ixm = ve2_idx(gid.x - 1u, gid.y, gid.z); let ixp = ve2_idx(gid.x + 1u, gid.y, gid.z);
+  let iym = ve2_idx(gid.x, gid.y - 1u, gid.z); let iyp = ve2_idx(gid.x, gid.y + 1u, gid.z);
+  let izm = ve2_idx(gid.x, gid.y, gid.z - 1u); let izp = ve2_idx(gid.x, gid.y, gid.z + 1u);
+
+  let mxm = vox[ixm].mag_coil.xyz; let mxp = vox[ixp].mag_coil.xyz;
+  let mym = vox[iym].mag_coil.xyz; let myp = vox[iyp].mag_coil.xyz;
+  let mzm = vox[izm].mag_coil.xyz; let mzp = vox[izp].mag_coil.xyz;
+  let curl_m = vec3<f32>(
+    (myp.z - mym.z) / (2.0 * dy) - (mzp.y - mzm.y) / (2.0 * dz),
+    (mzp.x - mzm.x) / (2.0 * dz) - (mxp.z - mxm.z) / (2.0 * dx),
+    (mxp.y - mxm.y) / (2.0 * dx) - (myp.x - mym.x) / (2.0 * dy)
+  );
+  let mu_r_eff = 1.0 + clamp(vox[idx].mag_coil.w - 1.0, 0.0, 50.0) * 0.02;
+  let src_free = (VE_MU0 * mu_r_eff) * em_cells[idx].j_eta.xyz;
+
+  let ix2 = 1.0 / (dx * dx); let iy2 = 1.0 / (dy * dy); let iz2 = 1.0 / (dz * dz);
+  let denom = 2.0 * (ix2 + iy2 + iz2);
+  let omega = 1.5;
+
+  let af_nb = (a_split[ixm].xyz + a_split[ixp].xyz) * ix2
+            + (a_split[iym].xyz + a_split[iyp].xyz) * iy2
+            + (a_split[izm].xyz + a_split[izp].xyz) * iz2;
+  let af_new = (1.0 - omega) * a_split[idx].xyz + omega * ((af_nb + src_free) / denom);
+  a_split[idx] = vec4<f32>(clamp(af_new, vec3<f32>(-20.0), vec3<f32>(20.0)), 0.0);
+
+  let am_nb = (a_split[n_cells + ixm].xyz + a_split[n_cells + ixp].xyz) * ix2
+            + (a_split[n_cells + iym].xyz + a_split[n_cells + iyp].xyz) * iy2
+            + (a_split[n_cells + izm].xyz + a_split[n_cells + izp].xyz) * iz2;
+  let am_new = (1.0 - omega) * a_split[n_cells + idx].xyz + omega * ((am_nb + curl_m) / denom);
+  a_split[n_cells + idx] = vec4<f32>(clamp(am_new, vec3<f32>(-20.0), vec3<f32>(20.0)), 0.0);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_lorentz_kelvin_and_fusion(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let lidx = lid.x + lid.y * 4u + lid.z * 16u;
+  eshkol_wg_receipt_init(lidx);
+  workgroupBarrier();
+  var eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let in_bounds = gid.x < nx && gid.y < ny && gid.z < nz;
+  if (in_bounds) {
+    let n_cells = ep.counts.x;
+    let bcnt = ep.counts.z;
+    let idx = ve2_idx(gid.x, gid.y, gid.z);
+    let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+    let dvol = dx * dy * dz;
+
+    let b_free = curl_a_at(gid.x, gid.y, gid.z, 0u);
+    let b_mag = curl_a_at(gid.x, gid.y, gid.z, n_cells);
+    let b_tot = b_free + b_mag;
+    em_cells[idx].b_psi = vec4<f32>(b_tot, 0.0);
+
+    let vc = vox[idx];
+    let j_vec = em_cells[idx].j_eta.xyz;
+    if (vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
+      let bi = u32(round(vc.occ_ids.y));
+      if (bi < bcnt) {
+        let b = bodies[bi];
+        let j_len = length(j_vec);
+        let m_vec = vc.mag_coil.xyz;
+        let m_len = length(m_vec);
+        let p_c = ve2_center(gid.x, gid.y, gid.z);
+
+        // 1a. Exact Lorentz force on free currents: f = (J_free x B_tot) * dV
+        if (b.pos_m.w > 0.0 && j_len > 1.0e-3) {
+          let f_l = clamp(cross(j_vec, b_tot) * dvol, vec3<f32>(-5.0e5), vec3<f32>(5.0e5));
+          let r_rel = p_c - b.pos_m.xyz;
+          let tau_l = clamp(cross(r_rel, f_l), vec3<f32>(-5.0e5), vec3<f32>(5.0e5));
+          let woff = bi * 8u;
+          ve2_atomic_add_f32(&wrenches[woff + 0u], f_l.x);
+          ve2_atomic_add_f32(&wrenches[woff + 1u], f_l.y);
+          ve2_atomic_add_f32(&wrenches[woff + 2u], f_l.z);
+          ve2_atomic_add_f32(&wrenches[woff + 3u], tau_l.x);
+          ve2_atomic_add_f32(&wrenches[woff + 4u], tau_l.y);
+          ve2_atomic_add_f32(&wrenches[woff + 5u], tau_l.z);
+        }
+
+        // 1b. Exact Kelvin Ampere reaction on permanent magnets in external B_free (ZERO self-force, ZERO neighbor search!):
+        //     f_kelvin = ((M . grad) B_free) * (dV / mu0),  tau_dip = (M x B_free) * (dV / mu0)
+        if (b.pos_m.w > 0.0 && m_len > 1.0e-3) {
+          let xm = select(0u, gid.x - 1u, gid.x > 0u); let xp = min(nx - 1u, gid.x + 1u);
+          let ym = select(0u, gid.y - 1u, gid.y > 0u); let yp = min(ny - 1u, gid.y + 1u);
+          let zm = select(0u, gid.z - 1u, gid.z > 0u); let zp = min(nz - 1u, gid.z + 1u);
+          let dbf_dx = (curl_a_at(xp, gid.y, gid.z, 0u) - curl_a_at(xm, gid.y, gid.z, 0u)) / max(dx, f32(xp - xm) * dx);
+          let dbf_dy = (curl_a_at(gid.x, yp, gid.z, 0u) - curl_a_at(gid.x, ym, gid.z, 0u)) / max(dy, f32(yp - ym) * dy);
+          let dbf_dz = (curl_a_at(gid.x, gid.y, zp, 0u) - curl_a_at(gid.x, gid.y, zm, 0u)) / max(dz, f32(zp - zm) * dz);
+          let m_grad_bf = m_vec.x * dbf_dx + m_vec.y * dbf_dy + m_vec.z * dbf_dz;
+          let inv_mu0_dv = dvol / VE_MU0;
+          let f_kelvin = clamp(m_grad_bf * inv_mu0_dv, vec3<f32>(-5.0e5), vec3<f32>(5.0e5));
+          let r_rel = p_c - b.pos_m.xyz;
+          let tau_kelvin = clamp(cross(r_rel, f_kelvin) + cross(m_vec, b_free) * inv_mu0_dv, vec3<f32>(-5.0e5), vec3<f32>(5.0e5));
+          let woff = bi * 8u;
+          ve2_atomic_add_f32(&wrenches[woff + 0u], f_kelvin.x);
+          ve2_atomic_add_f32(&wrenches[woff + 1u], f_kelvin.y);
+          ve2_atomic_add_f32(&wrenches[woff + 2u], f_kelvin.z);
+          ve2_atomic_add_f32(&wrenches[woff + 3u], tau_kelvin.x);
+          ve2_atomic_add_f32(&wrenches[woff + 4u], tau_kelvin.y);
+          ve2_atomic_add_f32(&wrenches[woff + 5u], tau_kelvin.z);
+        }
+
+        // 1c. Exact Ohmic Joule heating P_J = |J|^2 / sigma * dV (strictly gated on non-SC flag em_prop.z > -0.5)
+        if (j_len > 1.0 && vc.em_prop.x > 1.0e-2 && vc.em_prop.z > -0.5) {
+          let q_w = (dot(j_vec, j_vec) / max(1.0, vc.em_prop.x)) * dvol;
+          ve2_atomic_add_f32(&wrenches[bi * 8u + 6u], clamp(q_w, 0.0, 5.0e6));
+        }
+      }
+    }
+
+    // 2. Magnetic Confinement D-T Plasma Evolution via live GPU Eshkol Chebyshev Bosch-Hale Table IV
+    var te_ti = em_cells[idx].te_ti;
+    if (vc.em_prop.w > 2.5 || te_ti.z > 1.0e18) {
+      let dt = max(1.0e-5, ep.timing.x);
+      let ne = clamp(te_ti.z, 1.0e19, 1.0e23);
+      let ne20 = clamp(ne * 1.0e-20, 0.01, 1.0e3);
+      let ti_ev = clamp(te_ti.y, 10.0, 9.0e4);
+      let ti_kev = ti_ev * 1.0e-3;
+      let b_mag_tot = length(b_tot);
+      let tau_conf = 0.008 + 0.42 * (b_mag_tot * b_mag_tot);
+      let eshkol_on = ep.timing.y > 0.5;
+      let sv_dt = eshkol_bosch_hale_dt_m3s(ti_kev, eshkol_on, &eshkol_rec);
+      let sv22 = clamp(sv_dt * 1.0e22, 0.0, 1.0e5);
+      let p_alpha = 0.25 * (ne20 * ne20) * sv22 * 5.63966e5;
+      let p_neut = 0.25 * (ne20 * ne20) * sv22 * 2.25586e6;
+      let p_brem = 5.35e3 * ne20 * ne20 * sqrt(max(0.05, ti_kev));
+      let cap_j_ev = max(1.0e-3, 3.0 * ne20 * 16.02176634);
+      let p_loss = (cap_j_ev * max(0.0, ti_ev - 50.0)) / tau_conf;
+      let d_ev = clamp(((p_alpha - p_brem - p_loss) / cap_j_ev) * dt, -0.35 * ti_ev, 0.35 * ti_ev);
+      let ti_new = clamp(ti_ev + d_ev, 10.0, 8.0e4);
+      em_cells[idx].te_ti = vec4<f32>(ti_new, ti_new, ne, 0.0);
+
+      if (p_neut > 1.0) {
+        let nb_dirs = array<vec3<i32>, 6>(
+          vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
+          vec3<i32>(0, 1, 0), vec3<i32>(0, -1, 0),
+          vec3<i32>(0, 0, 1), vec3<i32>(0, 0, -1)
+        );
+        var solid_hits = 0u;
+        for (var d = 0u; d < 6u; d = d + 1u) {
+          let sx = i32(gid.x) + nb_dirs[d].x;
+          let sy = i32(gid.y) + nb_dirs[d].y;
+          let sz = i32(gid.z) + nb_dirs[d].z;
+          if (sx >= 0 && sy >= 0 && sz >= 0 && sx < i32(nx) && sy < i32(ny) && sz < i32(nz)) {
+            let vn = vox[ve2_idx(u32(sx), u32(sy), u32(sz))];
+            if (vn.occ_ids.x > 0.5 && vn.occ_ids.y >= 0.0 && u32(round(vn.occ_ids.y)) < bcnt) {
+              solid_hits = solid_hits + 1u;
+            }
+          }
+        }
+        if (solid_hits > 0u) {
+          let q_each = clamp((p_neut * dvol * 0.25) / f32(solid_hits), 0.0, 2.0e6);
+          for (var d = 0u; d < 6u; d = d + 1u) {
+            let sx = i32(gid.x) + nb_dirs[d].x;
+            let sy = i32(gid.y) + nb_dirs[d].y;
+            let sz = i32(gid.z) + nb_dirs[d].z;
+            if (sx >= 0 && sy >= 0 && sz >= 0 && sx < i32(nx) && sy < i32(ny) && sz < i32(nz)) {
+              let vn = vox[ve2_idx(u32(sx), u32(sy), u32(sz))];
+              if (vn.occ_ids.x > 0.5 && vn.occ_ids.y >= 0.0) {
+                let nbi = u32(round(vn.occ_ids.y));
+                if (nbi < bcnt) {
+                  ve2_atomic_add_f32(&wrenches[nbi * 8u + 6u], q_each);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    eshkol_wg_receipt_accum(eshkol_rec);
+  }
+  workgroupBarrier();
+  eshkol_wg_receipt_flush(lidx, gid.x + gid.y * nx + gid.z * nx * ny);
+}
+`;
+
+function createSolidVoxelEmOperator(world, {
+  id = ULG_MHD_PLASMA_EM_OPERATOR_ID,
+  after = [],
+  bodiesBuf = null,
+  eshkolReceiptBuf = null,
+  pcgIters = 64,
+  vecPotSweeps = 12,
+  enableEshkolClosures = true,
+  active = true
+} = {}) {
+  const { device, grid } = world;
+  const cellCount = grid.cellCount;
+  const wgCells = Math.max(1, Math.ceil(cellCount / 64));
+  const RW = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC;
+
+  const ownsReceipt = !eshkolReceiptBuf;
+  const receiptBuf = eshkolReceiptBuf || device.createBuffer({
+    label: `${world.label}-vox-em-eshkol-receipt`,
+    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+    usage: RW
+  });
+  if (ownsReceipt) device.queue.writeBuffer(receiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
+
+  const pcgBuf = device.createBuffer({ label: `${world.label}-vox-em-pcg`, size: Math.max(64, cellCount * 48), usage: RW });
+  const dotsBuf = device.createBuffer({ label: `${world.label}-vox-em-dots`, size: Math.max(64, (4 + wgCells + 128) * 8), usage: RW });
+  const aggBuf = device.createBuffer({ label: `${world.label}-vox-em-agg`, size: Math.max(64, (cellCount * 2 + 65 + 4096) * 4), usage: RW });
+  const acLdlBuf = device.createBuffer({ label: `${world.label}-vox-em-ac-ldl`, size: 4096 * 8, usage: RW });
+  const aSplitBuf = device.createBuffer({ label: `${world.label}-vox-em-asplit`, size: Math.max(64, cellCount * 2 * 16), usage: RW });
+  const pRedBuf = device.createBuffer({ label: `${world.label}-vox-em-p0`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-em-p1`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+
+  const pcgMod = device.createShaderModule({ label: `${world.label}-vox-em-pcg-wgsl`, code: VOXEL_EM_PCG_WGSL });
+  const bglPcg = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const plPcg = device.createPipelineLayout({ bindGroupLayouts: [bglPcg] });
+  const mkPcgPipe = (epName) => device.createComputePipeline({
+    label: `${world.label}-${epName}`,
+    layout: plPcg,
+    compute: { module: pcgMod, entryPoint: epName }
+  });
+  const diffuseVbPipe = mkPcgPipe('em_diffuse_vb_rb');
+  const assemblePipe = mkPcgPipe('em_pcg_assemble');
+  const aggPropPipe = mkPcgPipe('em_agg_prop');
+  const aggClaimPipe = mkPcgPipe('em_agg_claim_roots');
+  const aggSortPipe = mkPcgPipe('em_agg_sort_roots');
+  const aggAssignPipe = mkPcgPipe('em_agg_assign_compact');
+  const aggBuildAcPipe = mkPcgPipe('em_agg_build_ac');
+  const aggFactorAcPipe = mkPcgPipe('em_agg_factor_ac');
+  const aggRestrRhsPipe = mkPcgPipe('em_agg_restrict_rhs');
+  const aggRestrRPipe = mkPcgPipe('em_agg_restrict_r');
+  const aggSolveAcPipe = mkPcgPipe('em_agg_solve_ac');
+  const initPhiCoarsePipe = mkPcgPipe('em_pcg_init_phi_coarse');
+  const initResPipe = mkPcgPipe('em_pcg_init_res');
+  const initPPipe = mkPcgPipe('em_pcg_init_p');
+  const redInitPipe = mkPcgPipe('em_pcg_reduce_init');
+  const apPipe = mkPcgPipe('em_pcg_ap');
+  const redAlphaPipe = mkPcgPipe('em_pcg_reduce_alpha');
+  const updatePipe = mkPcgPipe('em_pcg_update');
+  const evalRzPipe = mkPcgPipe('em_pcg_eval_rz');
+  const redBetaPipe = mkPcgPipe('em_pcg_reduce_beta');
+  const dirPipe = mkPcgPipe('em_pcg_dir');
+  const evalJPipe = mkPcgPipe('em_eval_current_j_ds');
+
+  const mkPcgBg = (pBuf) => device.createBindGroup({
+    layout: bglPcg,
+    entries: [
+      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+      { binding: 1, resource: { buffer: pBuf } },
+      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
+      { binding: 3, resource: { buffer: world.emBufA } },
+      { binding: 4, resource: { buffer: pcgBuf } },
+      { binding: 5, resource: { buffer: dotsBuf } },
+      { binding: 6, resource: { buffer: aggBuf } },
+      { binding: 7, resource: { buffer: acLdlBuf } },
+      { binding: 8, resource: { buffer: world.emPotBuf } }
+    ]
+  });
+  const bgPcg = mkPcgBg(pRedBuf);
+  const bgPcg1 = mkPcgBg(pBlkBuf);
+
+  const vpMod = device.createShaderModule({ label: `${world.label}-vox-em-vp-wgsl`, code: VOXEL_EM_VECPOT_LORENTZ_WGSL });
+  const bglVp = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const plVp = device.createPipelineLayout({ bindGroupLayouts: [bglVp] });
+  const solveAPipe = device.createComputePipeline({
+    label: `${world.label}-vox-em-solve-a`,
+    layout: plVp,
+    compute: { module: vpMod, entryPoint: 'em_solve_split_a_rb' }
+  });
+  const lorentzPipe = device.createComputePipeline({
+    label: `${world.label}-vox-em-lorentz`,
+    layout: plVp,
+    compute: { module: vpMod, entryPoint: 'em_lorentz_kelvin_and_fusion' }
+  });
+  const dummyBodies = bodiesBuf || world.solidNodesBuf;
+  const mkVpBg = (pBuf) => device.createBindGroup({
+    layout: bglVp,
+    entries: [
+      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+      { binding: 1, resource: { buffer: pBuf } },
+      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
+      { binding: 3, resource: { buffer: dummyBodies } },
+      { binding: 4, resource: { buffer: aSplitBuf } },
+      { binding: 5, resource: { buffer: world.emBufA } },
+      { binding: 6, resource: { buffer: world.wrenchBuf } },
+      { binding: 7, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 8, resource: { buffer: receiptBuf } }
+    ]
+  });
+  const bgVp0 = mkVpBg(pRedBuf);
+  const bgVp1 = mkVpBg(pBlkBuf);
+
+  const state = {
+    pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
+    vecPotSweeps: Math.max(4, Math.min(32, Math.trunc(vecPotSweeps))),
+    enableEshkolClosures: Boolean(enableEshkolClosures),
+    active: Boolean(active)
+  };
+  const pAb0 = new ArrayBuffer(32);
+  const pAb1 = new ArrayBuffer(32);
+  const writeUniforms = (dtS) => {
+    for (const [ab, col] of [[pAb0, 0], [pAb1, 1]]) {
+      const u32 = new Uint32Array(ab, 0, 4);
+      const f32 = new Float32Array(ab, 16, 4);
+      u32[0] = cellCount;
+      u32[1] = wgCells;
+      u32[2] = world.solidBodyCount || 0;
+      u32[3] = col;
+      f32[0] = Math.max(1e-5, Number(dtS) || (1 / 60));
+      f32[1] = state.enableEshkolClosures ? 1.0 : 0.0;
+      f32[2] = 0.0;
+      f32[3] = 0.0;
+    }
+    device.queue.writeBuffer(pRedBuf, 0, pAb0);
+    device.queue.writeBuffer(pBlkBuf, 0, pAb1);
+  };
+  let disposed = false;
+
+  return Object.freeze({
+    id,
+    after: Object.freeze([...after]),
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    isActive: (w) => Boolean(state.active && w.hasEm && w.hasSolidVoxels),
+    prepareStep(_w, dtS) {
+      if (disposed) return;
+      writeUniforms(dtS);
+    },
+    encodeStep(encoder, w) {
+      if (disposed || !state.active || !w.hasEm || !w.hasSolidVoxels) return null;
+      const wgX = Math.ceil(grid.nx / 4);
+      const wgY = Math.ceil(grid.ny / 4);
+      const wgZ = Math.ceil(grid.nz / 4);
+
+      const pass = encoder.beginComputePass({ label: `${w.label}-vox-em-ds-amg-pcg` });
+      // 0. Exact Galilean harmonic magnetic-frame velocity v_B diffusion into em_pot.yzw
+      pass.setPipeline(diffuseVbPipe);
+      for (let vs = 0; vs < 12; vs += 1) {
+        pass.setBindGroup(0, bgPcg);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        pass.setBindGroup(0, bgPcg1);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
+      // 1. 2-Level Ruge-Stuben Strong-Component Exact Double-Single LDL^T AMG-Preconditioned PCG
+      //    (100% un-capped Gate 1-2 conductivity, exact open-circuit zeroing on iter 0, strictly SPD!)
+      pass.setBindGroup(0, bgPcg);
+      pass.setPipeline(assemblePipe);
+      pass.dispatchWorkgroups(Math.max(wgCells, 64));
+      pass.setPipeline(aggPropPipe);
+      for (let sp = 0; sp < 24; sp += 1) {
+        pass.dispatchWorkgroups(wgCells);
+      }
+      pass.setPipeline(aggClaimPipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(aggSortPipe);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(aggAssignPipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(aggBuildAcPipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(aggFactorAcPipe);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(aggRestrRhsPipe);
+      pass.dispatchWorkgroups(64);
+      pass.setPipeline(aggSolveAcPipe);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(initPhiCoarsePipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(initResPipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(aggRestrRPipe);
+      pass.dispatchWorkgroups(64);
+      pass.setPipeline(aggSolveAcPipe);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(initPPipe);
+      pass.dispatchWorkgroups(wgCells);
+      pass.setPipeline(redInitPipe);
+      pass.dispatchWorkgroups(1);
+      const amgIters = Math.min(48, Math.max(16, state.pcgIters));
+      for (let k = 0; k < amgIters; k += 1) {
+        pass.setPipeline(apPipe);
+        pass.dispatchWorkgroups(wgCells);
+        pass.setPipeline(redAlphaPipe);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(updatePipe);
+        pass.dispatchWorkgroups(wgCells);
+        pass.setPipeline(aggRestrRPipe);
+        pass.dispatchWorkgroups(64);
+        pass.setPipeline(aggSolveAcPipe);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(evalRzPipe);
+        pass.dispatchWorkgroups(wgCells);
+        pass.setPipeline(redBetaPipe);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(dirPipe);
+        pass.dispatchWorkgroups(wgCells);
+      }
+      pass.setPipeline(evalJPipe);
+      pass.dispatchWorkgroups(wgX, wgY, wgZ);
+
+      // 2. Split Maxwell Vector Potential (A_free, A_mag) + Kelvin/Lorentz/Ohmic/Fusion
+      pass.setPipeline(solveAPipe);
+      for (let s = 0; s < state.vecPotSweeps; s += 1) {
+        pass.setBindGroup(0, bgVp0);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        pass.setBindGroup(0, bgVp1);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
+      pass.setPipeline(lorentzPipe);
+      pass.setBindGroup(0, bgVp0);
+      pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      pass.end();
+      return null;
+    },
+    resetPotentials() {
+      device.queue.writeBuffer(pcgBuf, 0, new Uint8Array(Math.max(64, cellCount * 48)));
+      device.queue.writeBuffer(aSplitBuf, 0, new Uint8Array(Math.max(64, cellCount * 2 * 16)));
+      device.queue.writeBuffer(world.emPotBuf, 0, new Uint8Array(Math.max(64, cellCount * 16)));
+    },
+    getEshkolReceiptBuffer: () => receiptBuf,
+    getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-ds-amg-pcg' }),
+    setParams(patch = {}) { Object.assign(state, patch); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, pRedBuf, pBlkBuf]) { try { b.destroy(); } catch {} }
+      if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
+    }
+  });
+}
+
 export function createUnifiedMhdPlasmaEmOperator(world, {
   id = ULG_MHD_PLASMA_EM_OPERATOR_ID,
   after = [],
+  useSolidVoxels = false,
+  bodiesBuf = null,
+  eshkolReceiptBuf: externalEshkolReceiptBuf = null,
+  pcgIters = 64,
+  vecPotSweeps = 12,
+  active = true,
   chGlmMs = 5000.0,
   cpDampS = 2500.0,
   zEff = 1.4,
@@ -1054,8 +2634,15 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   enableThermalEvolve = true,
   substeps = 4,
   scCircuit = null,
-  enableEshkolClosures = true
+  enableEshkolClosures = true,
+  vesselMatId = UNIFIED_MAT_IDS['316LN'],
+  divertorMatId = UNIFIED_MAT_IDS.W
 } = {}) {
+  if (useSolidVoxels && world?.hasSolidVoxels) {
+    return createSolidVoxelEmOperator(world, {
+      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, pcgIters, vecPotSweeps, enableEshkolClosures, active
+    });
+  }
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-mhd-wgsl`, code: MHD_PLASMA_WGSL });
 
@@ -1068,7 +2655,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -1096,7 +2684,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-mhd-metrics`,
-    size: 48,
+    size: 64,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const eshkolReceiptBuf = device.createBuffer({
@@ -1108,7 +2696,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   device.queue.writeBuffer(eshkolReceiptBuf, 0, zeroReceiptWords);
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-mhd-metrics-read`,
-    size: 48 + UNIFIED_ESHKOL_RECEIPT_BYTES,
+    size: 64 + UNIFIED_ESHKOL_RECEIPT_BYTES,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1122,7 +2710,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 4, resource: { buffer: world.tracerBuf } },
       { binding: 5, resource: { buffer: metricsBuf } },
       { binding: 6, resource: { buffer: world.eshkolTableBuf } },
-      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } },
+      { binding: 8, resource: { buffer: world.materialBuf } }
     ]
   });
   const bgBA = device.createBindGroup({
@@ -1135,7 +2724,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       { binding: 4, resource: { buffer: world.tracerBuf } },
       { binding: 5, resource: { buffer: metricsBuf } },
       { binding: 6, resource: { buffer: world.eshkolTableBuf } },
-      { binding: 7, resource: { buffer: eshkolReceiptBuf } }
+      { binding: 7, resource: { buffer: eshkolReceiptBuf } },
+      { binding: 8, resource: { buffer: world.materialBuf } }
     ]
   });
 
@@ -1148,7 +2738,9 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     enableMhdEvolve, enableThermalEvolve,
     substeps: Math.max(1, Math.trunc(substeps)),
     scCircuit,
-    enableEshkolClosures: Boolean(enableEshkolClosures)
+    enableEshkolClosures: Boolean(enableEshkolClosures),
+    vesselMatId,
+    divertorMatId
   };
   let lastMetrics = {
     hasReadback: false,
@@ -1164,6 +2756,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     confinedFrac: 0,
     trappedBananaFrac: 0,
     meanNwFrac: 0,
+    wallExhaustPowerMW: 0,
     alphaOrbitSubsampled: true,
     scCircuitState: scCircuit ? scCircuit.getState() : null,
     eshkolClosureReceipt: decodeEshkolReceiptWords(zeroReceiptWords, { enabled: enableEshkolClosures })
@@ -1181,8 +2774,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
     const thermalOn = Boolean(opts.enableThermalEvolve ?? state.enableThermalEvolve);
     const fieldPeriodsVal = Number(opts.fieldPeriods ?? state.fieldPeriods) || 0;
     const kParReq = Math.max(0.0, Number(opts.kappaPar ?? state.kappaPar) || 0);
-    // Skip GLM substepping on vacuum current-free Stellarators (fieldPeriods > 0), while respecting explicit Braginskii diffusion CFL!
-    const maxGlmDt = (mhdOn && fieldPeriodsVal <= 0.5) ? (0.18 * minDx / chReq) : dtS;
+    // Enforce identical Dedner GLM & Braginskii diffusion CFL substepping across BOTH Tokamaks AND Stellarators!
+    const maxGlmDt = mhdOn ? (0.18 * minDx / chReq) : dtS;
     const maxDiffDt = (thermalOn && kParReq > 1e-6) ? ((0.08 * minDx * minDx) / kParReq) : dtS;
     const nSub = Math.max(
       Math.max(1, Math.trunc(opts.substeps ?? state.substeps)),
@@ -1208,8 +2801,8 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
       bScale, nScale, opts.kappaElong ?? state.kappaElong, opts.bTransportRefT ?? state.bTransportRefT,
       dtAlphaSlowS,
       (opts.enableEshkolClosures ?? state.enableEshkolClosures) ? 1.0 : 0.0,
-      0.0,
-      0.0
+      Number(opts.vesselMatId ?? state.vesselMatId) || 0,
+      Number(opts.divertorMatId ?? state.divertorMatId) || 0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramArr);
   }
@@ -1238,24 +2831,27 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
         pass.dispatchWorkgroups(wgTracers);
       }
     }
-    if (doRead) {
-      pass.setPipeline(redPipe);
-      pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
-      pass.dispatchWorkgroups(1);
-    }
+    // Always execute the 1-workgroup reduction so live GPU-to-GPU plasmaExhaustBuf stays current every step (ZERO CPU readback!)
+    pass.setPipeline(redPipe);
+    pass.setBindGroup(0, w.emPing === 0 ? bgAB : bgBA);
+    pass.dispatchWorkgroups(1);
     pass.end();
 
+    if (w.plasmaExhaustBuf) {
+      encoder.copyBufferToBuffer(metricsBuf, 48, w.plasmaExhaustBuf, 0, 16);
+    }
+
     if (doRead) {
-      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 48);
-      encoder.copyBufferToBuffer(eshkolReceiptBuf, 0, metricsReadBuf, 48, UNIFIED_ESHKOL_RECEIPT_BYTES);
+      encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 64);
+      encoder.copyBufferToBuffer(eshkolReceiptBuf, 0, metricsReadBuf, 64, UNIFIED_ESHKOL_RECEIPT_BYTES);
       readInFlight = true;
       return async () => {
         try {
           await metricsReadBuf.mapAsync(GPUMapMode.READ);
           const raw = metricsReadBuf.getMappedRange().slice(0);
           metricsReadBuf.unmap();
-          const f = new Float32Array(raw, 0, 12);
-          const rWords = new Uint32Array(raw, 48, UNIFIED_ESHKOL_RECEIPT_WORDS);
+          const f = new Float32Array(raw, 0, 16);
+          const rWords = new Uint32Array(raw, 64, UNIFIED_ESHKOL_RECEIPT_WORDS);
           lastMetrics = {
             hasReadback: true,
             fusionPowerMW: f[0] * 1e-6,
@@ -1270,6 +2866,7 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
             trappedBananaFrac: f[9],
             meanNwFrac: f[10],
             alphaPowerMW: f[11] * 1e-6,
+            wallExhaustPowerMW: f[12] * 1e-6,
             alphaOrbitSubsampled: true,
             scCircuitState: state.scCircuit ? state.scCircuit.getState() : null,
             eshkolClosureReceipt: decodeEshkolReceiptWords(rWords, { enabled: eshkolEnabledNow })

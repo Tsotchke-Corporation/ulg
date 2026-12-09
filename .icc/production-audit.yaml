@@ -97,3 +97,14 @@ profiles:
         medium: 0
       warn_on:
         low: 0
+
+  - name: workshop-first-principles-ready
+    targets: [ulg-workshop-first-principles, workshop-first-principles, workshop]
+    required_artifacts: [index, memory, architecture, git-history]
+    presets: []
+    verdict:
+      fail_on:
+        high: 0
+        medium: 0
+      warn_on:
+        low: 0

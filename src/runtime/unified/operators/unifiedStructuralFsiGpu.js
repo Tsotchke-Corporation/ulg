@@ -445,7 +445,7 @@ struct ShellParams {
   p0: vec4<f32>,
   // x = force_scale_inv_q (e.g. 100.0 -> 0.01 N quanta), y = uniform_heat_flux_w_m2, z = ambient_t_k, w = damage_enable
   p1: vec4<f32>,
-  // x = heat_flux_role (<0 = all roles), y = pressure_role (<0 = all roles), z = non_barrier_role (<0 = none), w = substep_idx
+  // x = heat_flux_role (<0 = all roles), y = pressure_role (<0 = all roles), z = non_barrier_role (<0 = none), w = heat_flux_area_m2 (>0 couples GPU plasma_exhaust.x / area)
   p2: vec4<f32>,
 };
 
@@ -462,6 +462,7 @@ struct ShellParams {
 @group(0) @binding(7) var<storage, read_write> fsi_coup: array<atomic<i32>>;
 @group(0) @binding(8) var<storage, read_write> plastic: array<vec4<f32>>; // (ep_xx, ep_yy, ep_xy, 0) true J2 plastic strain!
 @group(0) @binding(9) var<storage, read> adj_elems: array<vec4<u32>>;     // (nbElem0, nbElem1, nbElem2, 0) for tear-free hinges!
+@group(0) @binding(10) var<uniform> plasma_exhaust: vec4<f32>;            // GPU-to-GPU boundary exhaust power (x = wallExhaustW)
 
 fn sample_fluid_cell_idx(p: vec3<f32>) -> u32 {
   let rel = (p - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz);
@@ -641,7 +642,9 @@ fn assemble_shell_forces_and_fsi(@builtin(global_invocation_id) gid: vec3<u32>) 
     }
   } else {
     // Active convective cooling runs on ALL roles; external incident heat flux applies strictly on intact flux_match panels!
-    let q_flux_eff = select(0.0, sp.p1.y, flux_match && intact > 0.5);
+    // When sp.p2.w > 0.5 (plasma-facing strike area m^2), consume live GPU-to-GPU plasma boundary exhaust power directly!
+    let q_plasma_wm2 = select(0.0, min(3.5e8, max(0.0, plasma_exhaust.x) / max(1.0, sp.p2.w)), sp.p2.w > 0.5);
+    let q_flux_eff = select(0.0, max(sp.p1.y, q_plasma_wm2), flux_match && intact > 0.5);
     let h_ext = max(0.0, sp.p0.w);
     if (abs(q_flux_eff) > 1e-6 || (h_ext > 1e-6 && abs(T_e - sp.p1.z) > 0.05)) {
       let c_th = max(1.0, mass_e * cp_e);
@@ -1141,6 +1144,7 @@ export function createUnifiedStructuralFsiOperator(world, {
   useFluidFsi = false,
   uniformPressurePa = 0.0,
   uniformHeatFluxWM2 = 0.0,
+  heatFluxAreaM2 = 0.0,
   heatFluxRole = -1,
   pressureRole = -1,
   nonBarrierRole = -1,
@@ -1165,7 +1169,8 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }
     ]
   });
   const redBgl = device.createBindGroupLayout({
@@ -1244,7 +1249,8 @@ export function createUnifiedStructuralFsiOperator(world, {
       { binding: 6, resource: { buffer: fluidBuf } },
       { binding: 7, resource: { buffer: world.fsiCellCouplingBuf } },
       { binding: 8, resource: { buffer: plasticBuf } },
-      { binding: 9, resource: { buffer: world.solidAdjElemsBuf } }
+      { binding: 9, resource: { buffer: world.solidAdjElemsBuf } },
+      { binding: 10, resource: { buffer: world.plasmaExhaustBuf } }
     ]
   });
 
@@ -1271,6 +1277,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     useFluidFsi: Boolean(useFluidFsi && world.hasFluid),
     uniformPressurePa,
     uniformHeatFluxWM2,
+    heatFluxAreaM2,
     heatFluxRole,
     pressureRole,
     nonBarrierRole,
@@ -1327,7 +1334,7 @@ export function createUnifiedStructuralFsiOperator(world, {
     f32[8] = Number(opts.heatFluxRole ?? state.heatFluxRole ?? -1);
     f32[9] = Number(opts.pressureRole ?? state.pressureRole ?? -1);
     f32[10] = Number(opts.nonBarrierRole ?? state.nonBarrierRole ?? -1);
-    f32[11] = 0.0;
+    f32[11] = Math.max(0.0, Number(opts.heatFluxAreaM2 ?? state.heatFluxAreaM2) || 0.0);
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }
 

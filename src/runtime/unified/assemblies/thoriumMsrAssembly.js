@@ -31,7 +31,10 @@ import {
   packMpmBodies,
   createUnifiedMlsMpmContinuumOperator
 } from '../operators/unifiedMlsMpmContinuumGpu.js';
-import { UNIFIED_MAT_IDS, FLIBE_DERIVED_EOS, deriveGate1FissionQMeV } from '../materialClosureBank.js';
+import {
+  UNIFIED_MAT_IDS,
+  FLIBE_DERIVED_EOS
+} from '../materialClosureBank.js';
 
 export const FLIBE_MELT_K = FLIBE_DERIVED_EOS.tmK;
 export const FLIBE_BOIL_K = FLIBE_DERIVED_EOS.tbK;
@@ -136,59 +139,58 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 11] = openCell;
         // aux.y = 1.0 -> Freeze Plug air blower HX; aux.y = 2.0 -> Core primary HX & salt pump; aux.y = 0.35 -> Passive dump-tank bayonet air cooling!
         fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : (inDump ? 0.35 : 0.0));
-        // ZERO hardcoded external blowtorch heater inside Freeze Plug!
+        // ZERO hardcoded external blowtorch heater or synthetic conductivity override inside Freeze Plug!
         fluidInit[o + 14] = 0.0;
-        // aux.w = conservative molten-salt / thin-wall Hastelloy-N drain-neck convective conductance:
-        // Blower ON holds solid Freeze Plug ~700 K < 734.6 K (<2% of 500 MWth core; bottom core stays >900 K),
-        // while Station Blackout (blower OFF) passively conducts core heat to melt the plug cleanly past 734.6 K!
-        fluidInit[o + 15] = inPlug ? 68000.0 : 0.0;
+        fluidInit[o + 15] = 0.0;
         initTotalMass += rho;
         if (iy < ySplit) initLowerMass += rho;
 
         const pScale = params.initialPowerMW / 500.0;
-        const mode = inCore ? Math.max(0.05, Math.cos((r / 1.7) * 1.57) * Math.cos(((cy - 0.8) / 1.7) * 1.57)) : 0;
+        const inFuel = inCore || inPlug;
+        const mode = inCore ? Math.max(0.05, Math.cos((r / 1.7) * 1.57) * Math.cos(((cy - 0.8) / 1.7) * 1.57)) : (inPlug ? 0.22 : 0.0);
         const p1 = mode * 5.2e18 * pScale;
         const p2 = mode * 1.12e19 * pScale;
-        const nuF = 2.49 * nU233 * (531e-28 * p2);
+        const fissCell = nU233 * (531e-28 * p2);
+        const nuF = 2.49 * fissCell;
+        // Circulating fuel salt carries homogenized equilibrium I-135 fission-product decay inventory throughout core + drain freeze plug!
+        const i135LoopEq = (0.0639 / 2.93e-5) * (nU233 * 531e-28 * 0.42 * 1.12e19 * pScale);
         neutronInit[o + 0] = p1;
         neutronInit[o + 1] = p2;
         neutronInit[o + 3] = 1.0;
         for (let k = 0; k < 4; k += 1) neutronInit[o + 4 + k] = (KEEPIN_U233.beta[k] / KEEPIN_U233.lambda[k]) * nuF;
         neutronInit[o + 8] = (KEEPIN_U233.beta[4] / KEEPIN_U233.lambda[4]) * nuF;
         neutronInit[o + 9] = (KEEPIN_U233.beta[5] / KEEPIN_U233.lambda[5]) * nuF;
-        neutronInit[o + 10] = mode * 2.5e18;
-        neutronInit[o + 11] = mode * 8.0e17;
-        neutronInit[o + 12] = inCore ? nU233 : 0.0;
-        neutronInit[o + 13] = inCore ? nU233 * 70.0 : 0.0; // Authentic 70:1 ORNL-4541 MSBR Th-232:U-233 breeding inventory (12 mol% ThF4 / 0.17 mol% 233UF4 -> BR ~ 1.06)!
+        neutronInit[o + 10] = inFuel ? i135LoopEq : 0.0;
+        neutronInit[o + 11] = inFuel ? (mode * 8.0e17) : 0.0;
+        neutronInit[o + 12] = inFuel ? nU233 : 0.0;
+        neutronInit[o + 13] = inFuel ? (nU233 * 70.0) : 0.0; // Authentic 70:1 ORNL-4541 MSBR Th-232:U-233 fuel-salt inventory (core + frozen fuel-salt freeze plug)!
       }
     }
   }
 
   // 2b. Live GPU MLS-MPM Solid FLiBe Freeze-Plug Core (body 0, FLiBe, T_init = 715 K < 734.6 K,
-  //     pinned to drain neck wall while solid, melts via exact Stefan enthalpy on Station Blackout
-  //     and pours under -9.81 m/s^2 gravity onto dump tank floor!) + Hastelloy-N Drain Collar (body 1)
-  //     + 256 spare slots for any ruptured/melted Hastelloy-N vessel triangles!
+  //     seated strictly INSIDE drain-throat FVM cell (4, 3, 4): x,z in [-0.244, +0.244], y in [-1.300, -0.867]
+  //     so 100% of plug particles couple directly to live GPU fluid_cells, melt via exact Stefan enthalpy on
+  //     Station Blackout, and pour under -9.81 m/s^2 gravity onto dump tank floor!) + Hastelloy-N Drain Collar (body 1)
   const plugMpmPts = seedMpmDiskBody({
-    centerM: [0, -1.16, 0],
-    radiusM: 0.36,
-    heightM: 0.36,
-    spacingM: 0.14,
+    centerM: [0, -1.08, 0],
+    radiusM: 0.23,
+    heightM: 0.34,
+    spacingM: 0.11,
     matId: 'FLiBe',
     bodyId: 0,
     tempK: 715.0,
     flagsFn: (_x, _y, _z, r) => (
-      r > 0.20
-        ? (MPM_FLAGS.PINNED | MPM_FLAGS.EXT_HEAT_FLUX)
-        : MPM_FLAGS.EXT_HEAT_FLUX
+      r > 0.16 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE
     ),
     radiusScale: 0.68
   });
   const neckCollarPts = seedMpmRingBody({
-    centerM: [0, -1.16, 0],
-    innerRM: 0.38,
-    outerRM: 0.48,
+    centerM: [0, -1.08, 0],
+    innerRM: 0.42,
+    outerRM: 0.52,
     heightM: 0.24,
-    spacingM: 0.14,
+    spacingM: 0.12,
     matId: 'HastelloyN',
     bodyId: 1,
     tempK: 680.0,
@@ -220,26 +222,26 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     mpmBondsInit: mpmPacked.bondsInit,
     mpmBondCount: mpmPacked.bondCount,
     mpmCapacity: mpmPacked.capacity,
-    mpmGridDims: [16, 18, 16],
+    mpmGridDims: [22, 24, 22],
     mpmDomainMinM: [-2.2, -2.85, -2.2],
     mpmDomainMaxM: [2.2, 2.85, 2.2]
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'msr-dag' });
-  const u233FissJ = deriveGate1FissionQMeV(92, 233) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U233,
+    fuelMatId: UNIFIED_MAT_IDS.FLiBe,
     // Strictly positive parasitic structural absorption (nuclear graphite + 7LiF-BeF2 + Hastelloy-N) alongside
     // explicit GPU Group-2 thermal Th-232 capture (n_fert * 7.4 b) & real ENDF/B-VIII U-233 epithermal cross sections!
     d1BaseM: 0.011, d2BaseM: 0.0065, sigmaS12BaseM1: 0.72, sigmaA2StructM1: 0.0244,
-    sigF1M2: 18.0e-28, sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 21.2e-28, nuFiss: 2.49,
+    sigF1M2: 18.0e-28, sigF2M2: 531e-28, sigA2M2: 577e-28, sigA1M2: 21.2e-28, nuFiss: 0.0,
     dopplerCoeff: 0.018, // Real Th-232 Doppler resonance broadening + FLiBe density negative temperature feedback!
     tRefK: 923.0,
     coolantModPerKgM3: 2.2e-4, // Negative thermal-expansion density feedback (drives passive rod-free load-following!)
     advectPrecursors: true,
     xeSpargeRateS: params.xeSpargeRate * 2.5e-3,
     batemanTimeScale: params.batemanTimeScale,
-    eFissJ: u233FissJ,
+    eFissJ: 0.0, // Read Gate 1 U-233 binding defect directly from world.materialBuf[FLiBe].nuc2.z on GPU!
     vacuumBc: true,
     fluidFeedback: true,
     sorSweeps: 14
@@ -270,10 +272,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     muFriction: 0.40,
     velDragS1: 0.25,
     ambientTempK: 580.0,
-    extHeatFluxWM2: 0.0,
-    extHeatThickM: 0.04,
-    coolHWM2K: 2.8e5,
-    coolSinkTempK: 715.0,
+    fluidCoolHWM3K: 1.2e6,
     body0InitProlate: mpmPacked.body0InitProlate,
     body0ProlateXY: mpmPacked.body0ProlateXY,
     body0ProlateZY: mpmPacked.body0ProlateZY
@@ -408,25 +407,14 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
       batemanTimeScale: params.batemanTimeScale,
       xeSpargeRateS: Math.max(0.0, params.xeSpargeRate) * 2.5e-3
     });
-    // Blower ON (`8.5e5 W/m^3K` on 1-cell 0.10 m^3 plug throat -> ~10 MW local sink vs 500 MW core) holds Freeze Plug solid < 734.6 K
-    // while keeping core bottom iy=4 > 900 K molten; Blower OFF lets conservative core-salt transfer melt plug cleanly!
-    // Core Primary HX scales with live `saltPumpFlowFrac` (loss of primary salt pumps cuts forced HX rejection to 0!)
-    // and balances nominal 500 MWth steady-state across the 20.9 m^3 core (140 * 500 * 20.9 * ~340 K)!
+    // Explicit physical boundary conditions only (cooling blower ON/OFF, primary HX, salt pump);
+    // ZERO host-side MPM temperature injection — MPM couples directly to live GPU fluid_cells!
     fvmOp.setParams({
       hxSinkTempK: 580.0,
-      hxHWM3K: params.freezePlugCoolingOn ? 8.5e5 : 0.0,
+      hxHWM3K: params.freezePlugCoolingOn ? 2.4e5 : 0.0,
       hxCoreHWM3K: Math.max(0.0, params.saltPumpFlowFrac) * Math.max(0.0, params.hxRemovalMW) * 140.0,
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0
-    });
-    const fPrev = fvmOp.getTelemetry();
-    const livePlugSinkK = fPrev.hasReadback && Number.isFinite(fPrev.hxZoneMeanTempK) && fPrev.hxZoneMeanTempK > 250.0
-      ? fPrev.hxZoneMeanTempK
-      : 715.0;
-    mpmOp.setParams({
-      extHeatFluxWM2: 0.0,
-      coolHWM2K: 2.8e5,
-      coolSinkTempK: livePlugSinkK
     });
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();

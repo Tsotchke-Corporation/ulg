@@ -33,11 +33,11 @@ import {
   seedMpmRingBody,
   seedMpmCylinderColumns,
   packMpmBodies,
+  createMpmFsiObstructionOperator,
   createUnifiedMlsMpmContinuumOperator
 } from '../operators/unifiedMlsMpmContinuumGpu.js';
 import {
   UNIFIED_MAT_IDS,
-  deriveGate1FissionQMeV,
   iapwsSatTempK,
   iapwsRhoLiqKgM3,
   iapwsRhoVapKgM3,
@@ -201,15 +201,16 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   }
 
   // 2b. Live GPU MLS-MPM Elastoplastic / Fracturing / Stefan-Melting Continuum Bodies:
-  //     - body 0: 1,967-tonne "Elena" Upper Biological Shield (SerpentiniteSteel + 316LN steel rim, PLENUM_LIFT!)
-  //     - body 1: Overhead Reactor Hall Yellow Gantry Crane Girders (FeOOH_enamel) + Off-Center Red Trolley (Fe2O3_enamel)
+  //     - body 0: 1,967-tonne "Elena" Upper Biological Shield (SerpentiniteSteel + 316LN steel rim — lifted strictly
+  //               by real 3D GPU FVM open-fluid pressure gradient & steam-jet drag once topCapSpec ruptures!)
+  //     - body 1: Overhead Reactor Hall Yellow Gantry Crane Girders (FeOOH_enamel) + Off-Center Red Trolley Hoist (Fe2O3_enamel)
   //     - body 2: Concrete Biological Shield Upper Vault Collar (Concrete, pinned base, free fracturable rim!)
-  //     - body 3: Core UO2 / Zr-2.5%Nb Fuel-Pin Continuum Columns (FISSION_HEATED -> melts to flowing corium on LOCA/AZ-5!)
+  //     - body 3: Core UO2 / Zr-2.5%Nb Fuel-Pin Continuum Columns (heated strictly from Gate 1-2 fissile cross sections & GPU neutronics!)
   //     + 512 spare slots for ruptured/melted Zr & 316LN shell fragments!
-  const elenaInitY = 4.32;
+  const elenaInitY = 4.72;
   const elenaPts = seedMpmDiskBody({
     centerM: [0, elenaInitY, 0], radiusM: 5.35, heightM: 1.24, spacingM: 0.60,
-    matId: 'SerpentiniteSteel',
+    matId: '316LN',
     matIdFn: (x, _y, z, r, ly) => {
       if (r > 4.45) return '316LN';
       if (ly > 0.0) {
@@ -226,39 +227,41 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
         if (isTopCtrl) return 'Fe2O3_enamel';
         return '316LN';
       }
-      return 'SerpentiniteSteel';
+      return '316LN';
     },
     bodyId: 0, tempK: 365.0, totalMassKg: 1967000.0,
-    flagsFn: () => MPM_FLAGS.PLENUM_LIFT,
+    flagsFn: () => MPM_FLAGS.NONE,
     radiusScale: 0.68
   });
   const girderNorthPts = seedMpmBoxBody({
-    minM: [-6.6, 8.35, -2.10], maxM: [6.6, 9.65, -1.10], spacingM: 0.56,
+    minM: [-6.6, 8.85, -2.10], maxM: [6.6, 10.15, -1.10], spacingM: 0.56,
     matId: 'FeOOH_enamel',
     bodyId: 1, tempK: 315.0,
-    flagsFn: (x) => (Math.abs(x) >= 4.4 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    flagsFn: (x) => (Math.abs(x) >= 5.8 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.64
   });
   const girderSouthPts = seedMpmBoxBody({
-    minM: [-6.6, 8.35, 1.10], maxM: [6.6, 9.65, 2.10], spacingM: 0.56,
+    minM: [-6.6, 8.85, 1.10], maxM: [6.6, 10.15, 2.10], spacingM: 0.56,
     matId: 'FeOOH_enamel',
     bodyId: 1, tempK: 315.0,
-    flagsFn: (x) => (Math.abs(x) >= 4.4 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
+    flagsFn: (x) => (Math.abs(x) >= 5.8 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.64
   });
+  // Off-center overhead RBMK-1000 RZM refueling machine carriage supported on the east crane runway (+X)
   const trolleyPts = seedMpmBoxBody({
-    minM: [1.55, 9.72, -1.95], maxM: [3.45, 10.35, 1.95], spacingM: 0.56,
+    minM: [1.40, 6.60, -2.20], maxM: [6.40, 10.15, 2.20], spacingM: 0.56,
     matId: 'Fe2O3_enamel',
+    matIdFn: (x) => (x >= 2.8 ? '316LN' : 'Fe2O3_enamel'),
     bodyId: 1, tempK: 320.0,
-    flagsFn: () => MPM_FLAGS.NONE,
+    flagsFn: (x) => (x >= 2.8 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.64
   });
   const collarPts = seedMpmRingBody({
-    centerM: [0, 3.05, 0], innerRM: 3.70, outerRM: 5.85, heightM: 1.40, spacingM: 0.50,
+    centerM: [0, 3.45, 0], innerRM: 4.65, outerRM: 6.05, heightM: 1.40, spacingM: 0.50,
     matId: 'Concrete',
-    matIdFn: (_x, y) => (y < 3.25 ? '316LN' : 'Concrete'),
+    matIdFn: (_x, y) => (y < 3.65 ? '316LN' : 'Concrete'),
     bodyId: 2, tempK: 335.0,
-    flagsFn: (_x, y) => (y < 3.30 ? (MPM_FLAGS.PINNED | MPM_FLAGS.HONOR_CUTAWAY) : MPM_FLAGS.HONOR_CUTAWAY),
+    flagsFn: (_x, y) => (y < 3.70 ? (MPM_FLAGS.PINNED | MPM_FLAGS.HONOR_CUTAWAY) : MPM_FLAGS.HONOR_CUTAWAY),
     radiusScale: 0.66
   });
   const fuelCols = [];
@@ -276,7 +279,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     matId: 'UO2',
     matIdFn: (_x, _y, _z, _c, iy) => (iy % 3 === 0 ? 'Zr2.5Nb' : 'UO2'),
     bodyId: 3, tempK: 820.0,
-    flagsFn: (_x, y) => (y < -2.25 ? (MPM_FLAGS.PINNED | MPM_FLAGS.FISSION_HEATED) : MPM_FLAGS.FISSION_HEATED),
+    flagsFn: (_x, y) => (y < -2.25 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE),
     radiusScale: 0.68
   });
   const mpmPacked = packMpmBodies(
@@ -313,11 +316,14 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
   });
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'rbmk1000-dag' });
-  const u235FissJ = deriveGate1FissionQMeV(92, 235) * 1.602176634e-13;
   const nucOp = createMultigroupNeutronicsOperator(world, {
     keepin: KEEPIN_U235,
+    fuelMatId: UNIFIED_MAT_IDS.UO2,
+    fuelBankXsScale: 50.0, // 2%-enriched UO2 row -> pure U-235 sig_f2 (11.7b * 50 = 585b) read live from world.materialBuf!
     d1BaseM: 0.015, d2BaseM: 0.009, sigmaS12BaseM1: 0.45, sigmaA2StructM1: 0.0565,
+    sigF2M2: 0.0, // Read thermal fission cross-section directly from world.materialBuf[UO2].nuc.w * fuelBankXsScale
     sigA1M2: 65.0e-28,
+    nuFiss: 0.0,  // Read nu_fiss = 2.43 directly from world.materialBuf[UO2].nuc2.y on GPU
     dopplerCoeff: 0.012,
     tRefK: 750.0,
     coolantAbsPerKgM3: 7.5e-5, // Real H2O absorption in graphite-moderated RBMK -> genuine +4.7..5.0 beta positive void!
@@ -325,7 +331,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.024 : 0.0,
     uspInsertionFrac: params.uspInsertionFrac,
     batemanTimeScale: params.batemanTimeScale,
-    eFissJ: u235FissJ,
+    eFissJ: 0.0, // Read Gate 1 U-235 binding mass defect directly from world.materialBuf[UO2].nuc2.z on GPU
     coreNy,
     vacuumBc: true,
     fluidFeedback: true,
@@ -341,8 +347,11 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     forceScaleQ: 1.0,
     substeps: 20
   });
+  const mpmObstructionOp = createMpmFsiObstructionOperator(world, {
+    after: [shellOp.id]
+  });
   const fvmOp = createCompressibleMultiphaseFvmOperator(world, {
-    after: [shellOp.id],
+    after: [mpmObstructionOp.id],
     viscosityPaS: 0.001,
     thermalCondWMK: 0.65,
     reactionMode: 2, // Baker-Just Zr + 2 H2O -> ZrO2 + 2 H2 ONLY on Zr-contact cells above 1,100 K!
@@ -365,23 +374,21 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     obsCylRMax: 4.95,
     obsCylYMax: 2.60,
     muFriction: 0.55,
-    velDragS1: 0.14,
-    plenumY0M: elenaInitY,
-    plenumAttenLenM: 1.25,
-    plenumAsymX: 0.30,
-    plenumCenterX: 0.0,
-    plenumCenterZ: 0.0,
-    plenumRMax: 5.45,
+    velDragS1: 0.12,
+    fluidFsiDragCd: 1.15,
+    fluidFsiMaxAccelMs2: 180.0,
     ambientTempK: 315.0,
-    nucHeatScale: 8.5,
-    decayHeatWM3: 0.0,
-    fluidCoolHWM3K: 2.4e5,
+    // Physical RBMK-1000 core-to-fuel-rod volumetric power ratio (625 cm^2 lattice / ~28 cm^2 fuel bundle):
+    // cooled safely at nominal boiling (liq_f=0.86), melts UO2 past 3,048 K strictly under DNB dryout + AZ-5 power spike!
+    nucHeatScale: 22.0,
+    fluidCoolHWM3K: 4.2e5,
     body0InitProlate: mpmPacked.body0InitProlate,
     body0ProlateXY: mpmPacked.body0ProlateXY,
     body0ProlateZY: mpmPacked.body0ProlateZY
   });
   lawGraph.registerOperator(nucOp);
   lawGraph.registerOperator(shellOp);
+  lawGraph.registerOperator(mpmObstructionOp);
   lawGraph.registerOperator(fvmOp);
   lawGraph.registerOperator(mpmOp);
 
@@ -535,6 +542,7 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       condenserTempK: params.condenserTempK,
       scramActive,
       elenaHeightM,
+      elenaComX: hasMpmTel && mTel.body0Com ? mTel.body0Com[0] : 0,
       elenaComY,
       elenaTiltRad,
       elenaBlowoff: elenaBlownOff,
@@ -685,57 +693,28 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
     // Feedwater-heated RBMK inlet (~270 C = 543 K at 310 K turbine condenser) balances 3,200 MWth / 486 m^3 at 70 bar!
     const hxSinkT = Math.max(525.0, Math.min(565.0, 543.0 + (params.condenserTempK - 310.0) * 0.12));
 
-    // Live GPU core-disassembly feedback: strictly 0 when core & cap are intact; rises continuously as upper vault
-    // ruptures, Elena lifts off, and GPU MPM UO2/Zr fuel melts into corium — shutting down prompt-critical excursions physically!
-    const prevS = shellOp.getTelemetry();
-    const prevF = fvmOp.getTelemetry();
-    const prevM = mpmOp.getTelemetry();
-    const capBreachM2 = prevS.hasReadback ? (prevS.upwardBreachAreaM2 || 0) : 0;
-    const liveElenaLiftM = Math.max(0, elenaComY - mpmPacked.body0InitComY);
-    const liveCoriumKg = prevM.hasReadback ? (prevM.body3MoltenMassKg || 0) : 0;
-    const breachDisasm = Math.min(0.45, capBreachM2 * 0.08);
-    const liftDisasm = Math.min(0.40, Math.max(0, liveElenaLiftM - 0.30) * 0.22);
-    const meltDisasm = Math.min(0.85, Math.max(0, liveCoriumKg - 14000.0) / 45000.0);
-    const coreDisassemblyFrac = Math.min(0.95, Math.max(meltDisasm, breachDisasm + liftDisasm));
-
+    // Explicit physical control & boundary inputs only — ZERO host-computed disassembly or breach-trigger hacks!
     nucOp.setParams({
       batemanTimeScale: params.batemanTimeScale,
       rodTipModBoostM1: params.scramDesign === '1986-graphite-tip' ? 0.024 : 0.0,
       rodInsertionOverride: params.controlRodInsertionFrac,
       uspInsertionFrac: params.uspInsertionFrac,
-      coreDisassemblyFrac
+      coreDisassemblyFrac: 0.0
     });
-    // Real Main Circulation Pump bottom-header feedwater makeup independently per Left/Right MCP loop when upper cap
-    // rupture depressurizes core below 70 bar: flashing of incoming MCP coolant sustains a real 3D FVM steam plume!
-    const capBreached = capBreachM2 > 0.1 || (lastTel.upwardBreachAreaM2 || 0) > 0.1;
-    const leftMakeup = capBreached ? (leftFlow * 90.0) : 0.0;
-    const rightMakeup = capBreached ? (rightFlow * 90.0) : 0.0;
     fvmOp.setParams({
       hxSinkTempK: hxSinkT,
       hxLeftHWM3K: leftFlow * 4.45e5,
       hxRightHWM3K: rightFlow * 4.45e5,
       hxHWM3K: 0.5 * (leftFlow + rightFlow) * 4.45e5,
-      port1MassRateKgM3S: 0.5 * (leftMakeup + rightMakeup),
-      port1LeftMassRateKgM3S: leftMakeup,
-      port1RightMassRateKgM3S: rightMakeup,
+      port1MassRateKgM3S: 0.5 * (leftFlow + rightFlow) * 90.0,
+      port1LeftMassRateKgM3S: leftFlow * 90.0,
+      port1RightMassRateKgM3S: rightFlow * 90.0,
       feedTempK: hxSinkT
     });
 
-    // Live GPU FSI breach -> underside plenum blast acceleration on 1,967-tonne MLS-MPM Elena shield!
-    // Strictly 0 m/s^2 when upper vault cap is intact; once breached, pressurized core steam accelerates
-    // MPM Elena into the overhead MPM yellow gantry girders & red trolley (ZERO kinematic bounce hacks!)
-    const elenaPlenumAreaM2 = Math.PI * 4.60 * 4.60;
-    // Choked-orifice sub-lid plenum expansion discharge factor (~0.50) from core rupture into 66 m^2 vault plenum
-    const effPlenumAreaM2 = capBreachM2 > 0.0
-      ? 0.50 * elenaPlenumAreaM2 * (1.0 - Math.exp(-capBreachM2 / 1.5))
-      : 0.0;
-    const breachForceN = effPlenumAreaM2 * Math.max(0, (prevF.hasReadback ? prevF.maxPressurePa : 101325) - 101325.0);
-    const plenumAccelY = breachForceN / 1967000.0;
-    mpmOp.setParams({
-      plenumAccelY,
-      decayHeatWM3: capBreached ? 8.5e7 : 0.0
-    });
-
+    // ZERO host-computed plenumAccelY or forced 85 MW/m^3 decay heat injection!
+    // Elena lifts strictly from live 3D GPU FVM open-fluid pressure gradient & steam-jet drag (fluid_pressure_fsi_accel)
+    // once topCapSpec ruptures, and UO2 fuel melts strictly from Gate 1-2 fissile GPU neutronics + I-135 decay heat!
     const res = await lawGraph.executeStep(dt, { readTelemetry });
     if (disposed) return lastTel;
     const nTel = res.telemetry[nucOp.id] || nucOp.getTelemetry();

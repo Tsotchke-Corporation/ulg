@@ -10,6 +10,7 @@ playwright-report/
 /.claude/settings.local.json
 /.icc/ulg_arch_summary.md
 /.icc/ulg_status.json
+/.icc/runtime-traces-oracle-view/
 *.log
 *.swp
 public/service-assets/**

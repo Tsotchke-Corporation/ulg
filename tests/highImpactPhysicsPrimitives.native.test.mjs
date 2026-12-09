@@ -117,12 +117,13 @@ test('High-Impact Physics Primitives (P2.1-P2.5) native Vulkan GPU proof & live 
           boxMax: [5, 8, 5],
           gravity: [0, 0, 0],
           sphereRadius: 0,
-          shockEosEnabled: shockOn,
-          capillaryWettingEnabled: shockOn
+          thermalGain: 1.0,
+          shockEosGain: shockOn ? 1.0 : 0.0,
+          capillaryWettingGain: shockOn ? 1.0 : 0.0
         });
       };
-      const shockOff = mkImpact(false, 12.0);
-      const shockOn = mkImpact(true, 12.0);
+      const shockOff = mkImpact(false, 24.0);
+      const shockOn = mkImpact(true, 24.0);
       let tOff; let tOn;
       for (let i = 0; i < 16; i += 1) {
         tOff = await shockOff.step({ dt: 1 / 240, substeps: 4, readTelemetry: i === 15 });
@@ -206,8 +207,8 @@ test('High-Impact Physics Primitives (P2.1-P2.5) native Vulkan GPU proof & live 
     assert.ok(gpuResult.gearOmegaZ > 0.4, `Motorized Revolute Hinge should spin gear, got omegaZ=${gpuResult.gearOmegaZ}`);
     assert.ok(gpuResult.gearPosErr < 0.35, `Revolute Hinge should keep gear pinned to anchor, err=${gpuResult.gearPosErr}`);
 
-    // P2.2 assertions
-    assert.ok(gpuResult.meanTempOn >= gpuResult.meanTempOff - 0.5, `Shock EOS should preserve/increase shock heating (${gpuResult.meanTempOn} vs ${gpuResult.meanTempOff})`);
+    // P2.2 assertions (strict A/B shock EOS heating causality: enabling shockEosGain must strictly heat the impact!)
+    assert.ok(gpuResult.meanTempOn > gpuResult.meanTempOff + 0.5, `Shock EOS gain=1 must strictly increase impact heating vs gain=0 (${gpuResult.meanTempOn} K vs ${gpuResult.meanTempOff} K)`);
 
     // P2.3 assertions
     assert.ok(gpuResult.cuFieldEnergy > 0, `Maxwell 3D FDTD must radiate non-zero EM field energy, got ${gpuResult.cuFieldEnergy}`);

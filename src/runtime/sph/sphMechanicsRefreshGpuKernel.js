@@ -1009,6 +1009,10 @@ export function createMlsMpmMechanicsRefreshWebGpuEncoderStage(args = {}) {
     a3MechBinding?.radiativeFluxBuffer
     && a3MechBinding.radiativeFluxBuffer.destroyed !== true
   );
+  const ambientRefPressurePa = Number.isFinite(Number(mechanicsMaterialTable?.ambientPressurePa))
+    && Number(mechanicsMaterialTable.ambientPressurePa) > 0
+    ? Number(mechanicsMaterialTable.ambientPressurePa)
+    : 101325.0;
   const polytopeWgslSnippet = usePolytopeAtlas
     ? /* wgsl */ `
 ${evaluatePolytopeAtlasWgsl}
@@ -1191,12 +1195,12 @@ fn eval_tier1_polytope_refresh(
   temperature_k: f32,
   base_rest_density: f32
 ) -> f32 {
-  // Query the stress-free reference density at ambient pressure (101,325 Pa).
+  // Query the stress-free reference density at the configured ambient pressure.
   // Feeding live mechanical compression p_mech(J) back into rest_density double-counts
   // volumetric strain already modeled by the MLS-MPM Tait EOS (J = V / V0) and can
   // trigger positive-feedback instability wherever a global log10(P) Chebyshev fit
   // exhibits local Gibbs ringing (d_rho/dP < 0).
-  let p_ref = 101325.0;
+  let p_ref = max(1.0, ${ambientRefPressurePa.toFixed(1)});
   let pa = eval_polytope_atlas_bank_2d_with_ref(&polytope_atlas, material_id, temperature_k, p_ref);
   if (pa.w >= 0.5 && pa.x > 0.0 && mechanics_refresh_finite(pa.x)) {
     atomicAdd(&authority_validation[1u], 1u);
@@ -1213,7 +1217,16 @@ fn eval_tier1_polytope_refresh(
         base_rest_density * (pa.x / max(pa.y, 1.0e-30)),
         pa.y > 0.0 && mechanics_refresh_finite(pa.y)
       );
-      return clamp(resolved_density, base_rest_density * 0.85, base_rest_density * 1.15);
+      // Condensed phases (solid/liquid: atlas_phase < 1.5) stay within physical
+      // thermal-expansion bounds; compressible gases/plasmas (atlas_phase >= 1.5)
+      // follow ideal-gas/Polytope rho(T) ~ 1/T across wide temperature spans.
+      let is_gas_or_plasma = atlas_phase >= 1.5;
+      let polytope_density_clamp_band = select(vec2<f32>(0.70, 1.35), vec2<f32>(0.04, 8.0), is_gas_or_plasma);
+      return clamp(
+        resolved_density,
+        base_rest_density * polytope_density_clamp_band.x,
+        base_rest_density * polytope_density_clamp_band.y
+      );
     }
     atomicAdd(&authority_validation[9u], 1u);
     return base_rest_density;

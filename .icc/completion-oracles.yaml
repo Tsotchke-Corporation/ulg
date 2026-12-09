@@ -965,3 +965,149 @@ oracles:
         severity: high
         label: The default SS route has no known CPU closure, extraction, or main-thread hot-loop fallback
         action: move_remaining_hot_loop_fallback_to_webgpu_or_worker
+
+  # =========================================================================
+  # First-Principles ULG Workshop Oracle (2026-12-08 — Anti-Silo Hard Gate)
+  # =========================================================================
+  - name: ulg-workshop-first-principles
+    target: workshop-first-principles
+    aliases: [workshop, ulg-workshop, workshop-emergent-first-principles, workshop-mesh-ppf-solver]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "ground-up ULG continuum, Gate 2 chemistry, and canonical GPU operator workshop"
+    assumes: >
+      Workshop must execute strictly on ULG's canonical SpatialWorld, UnifiedLawGraph,
+      src/runtime/unified/operators/* (MLS-MPM plasticity/fracture/Stefan melting, FVM,
+      Maxwell/MHD, multigroup neutronics), Gate 2 reactionCandidates/chemistry, and
+      unifiedWorldRenderer 3D molten isosurface rendering. Not valid for standalone forked
+      rigid-brick or toy-PDE silos or short (<10 s) smoke tests.
+    authored: "2026-12-08"
+    review_by: "2027-01-15"
+    criteria:
+      - id: workshop-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "ULG architecture model passes with zero blocking FAILs (Workshop composes canonical ULG operators, zero forked silos or scalar melt/conductivity hacks)"
+        action: fix_workshop_architecture_invariants_and_rerun_architecture_verify
+
+      - id: workshop-continuum-deformation-melting-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuum-deformation-melting]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan test-execution-oracle receipt proves real plastic deformation, Pugh/Pettifor fracture, Stefan molten puddle slump, Cryo refreeze, and gravity collapse on support removal"
+        action: run_test_execution_oracle_workshop_continuum_deformation_melting
+
+      - id: workshop-gate2-chemistry-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-gate2-chemistry-reactions]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan test-execution-oracle receipt proves real Gate 2 material-pair reactions with reactant mass depletion, product/gas evolution, and exothermic dH_rxn"
+        action: run_test_execution_oracle_workshop_gate2_chemistry
+
+      - id: workshop-long-horizon-emergent-machines-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-long-horizon-emergent-machines]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan test-execution-oracle receipt proves >=10 s sustained machine operation from honest initial conditions with zero static fake valves or pre-heated igniters"
+        action: run_test_execution_oracle_workshop_long_horizon_machines
+
+      - id: workshop-no-stubbed-unified-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/
+          - src/demos/ulgWorkshop
+        severity: high
+        label: "No unmarked stubbed/synthetic production paths under Workshop or unified operators"
+        action: replace_stubbed_paths_with_real_gpu_operators
+
+      - id: workshop-docs-match-code-truth
+        kind: doc_truth
+        scope_prefixes:
+          - plan/workshop-canonical-architecture.md
+        max_unsupported: 0
+        severity: medium
+        label: "Live Workshop architecture doc makes zero unsupported or unresolved claims about Workshop or ULG operators"
+        action: reconcile_doc_claims_with_source_and_traces
+
+  # =========================================================================
+  # Two-Week First-Principles Forensic Remediation Oracles (2026-12-08)
+  # =========================================================================
+  - name: ulg-two-week-remediation-full
+    target: two-week-remediation
+    aliases: [remediation, forensic-remediation, ulg-remediation]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "full 6-track first-principles remediation of ULG (2026-11-24 to 2026-12-08)"
+    assumes: >
+      Every wave (Wave 1 Core/WGSL-UB, Wave 2 PPF/Materials, Wave 3 Universes,
+      Wave 4 Unified 6 Facilities, Wave 5 Workshop) must pass its authored
+      architecture invariants and clean-HEAD Vulkan test-execution-oracle receipts.
+    authored: "2026-12-08"
+    review_by: "2027-02-01"
+    criteria:
+      - id: remediation-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All 30 ULG first-principles architecture invariants hold with zero blocking FAILs"
+        action: fix_all_failing_architecture_invariants
+
+      - id: wave1-core-and-wgsl-ub-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [wave1-core-and-wgsl-ub]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD receipt proves Law-IR absolute pressure, unclamped Polytope gas density, and repo-wide WGSL compat audit"
+        action: run_test_execution_oracle_wave1_core_and_wgsl_ub
+
+      - id: wave2-ppf-dynamics-and-materials-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [wave2-ppf-dynamics-and-materials]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves non-vacuous Shock EOS/Capillary A/B, 3200-body non-pancaking, Sn sink vs liquid Sn, and live crystal PBR"
+        action: run_test_execution_oracle_wave2_ppf_dynamics_and_materials
+
+      - id: wave3-universes-first-principles-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [wave3-universes-first-principles]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves consumed GPU cladogenesis, wired sparse chunk LRU + real surface MPM/GPU boulders, clamp-free planetary genesis differentiation, and GPU orbital CFD tracers"
+        action: run_test_execution_oracle_wave3_universes_first_principles
+
+      - id: wave4-unified-six-facilities-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [wave4-unified-six-facilities]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves all 6 unified facilities pass Strip-All-Labels without role/hack cheats over >=10 s"
+        action: run_test_execution_oracle_wave4_unified_six_facilities
+
+      - id: wave5-workshop-canonical-rebuild-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuum-deformation-melting]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves Workshop runs on canonical ULG operators with real deformation, melting, refreezing, Gate 2 reactions, and >=10 s machines"
+        action: run_test_execution_oracle_workshop_continuum_deformation_melting

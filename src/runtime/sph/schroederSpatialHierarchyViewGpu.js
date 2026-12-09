@@ -28,6 +28,7 @@ import {
   schroederSpatialHierarchyViewWgsl
 } from '../../../ulg-gpu-abi/src/schroederSpatialHierarchyViewWgsl.js';
 import { createWebGpuU32ExclusiveScan } from '../webgpuRadixScanUnique.js';
+import { createCachedAutoComputePipeline } from '../webgpuComputeLayout.js';
 import {
   tagWebGpuBufferDevice,
   webGpuBufferMatchesDevice,
@@ -257,14 +258,10 @@ export function createSchroederSpatialHierarchyViewGpu(device, {
     }
   }
 
-  const module = device.createShaderModule({
-    label: `${label}-shader`,
-    code: schroederSpatialHierarchyViewWgsl
-  });
-  const pipeline = (entryPoint) => device.createComputePipeline({
+  const pipeline = (entryPoint) => createCachedAutoComputePipeline(device, {
     label: `${label}-${entryPoint.replaceAll('_', '-')}-pipeline`,
-    layout: 'auto',
-    compute: { module, entryPoint }
+    code: schroederSpatialHierarchyViewWgsl,
+    entryPoint
   });
   const pipelines = Object.freeze({
     markFine: pipeline('mark_from_fine'),

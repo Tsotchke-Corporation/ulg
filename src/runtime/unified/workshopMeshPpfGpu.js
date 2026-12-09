@@ -270,12 +270,12 @@ export function buildRawSubPrimitiveMesh(sub) {
   const sy = Math.max(0.015, Number(sub.scale?.[1]) || 0.1);
   const sz = Math.max(0.015, Number(sub.scale?.[2]) || 0.1);
   const rOut = 0.5 * (sx + sz);
-  if (sid === 1) return buildCylinderRaw(rOut, sy, 32);
+  if (sid === 1) return buildCylinderRaw(rOut, sy, 64);
   if (sid === 2) return buildSphereRaw(Math.max(0.015, (sx + sy + sz) / 3));
   if (sid === 3) {
     const innerRatio = Math.max(0.15, Math.min(0.92, Number(sub.innerRadiusRatio) || 0.65));
     const rIn = Math.max(0.002, Math.min(rOut - 1e-4, rOut * innerRatio));
-    return buildTubeRaw(rOut, rIn, sy, 32);
+    return buildTubeRaw(rOut, rIn, sy, 64);
   }
   if (sid === 4) return buildConeRaw(rOut, sy, 32);
   if (sid === 5) {
@@ -640,8 +640,11 @@ struct MeshSignedHit {
   signed_d: f32,
 };
 
-// Exact Ericson RTCD 5.1.5 closest point on triangle (a, b, c) with exact Baerentzen & Aanaes (2005)
-// Voronoi-feature pseudonormal (vertex, edge, or face — zero ambiguity at shared edges/vertices!).
+// Cancellation-free Voronoi closest point on CCW triangle (a, b, c) with exact Baerentzen & Aanaes
+// (2005) feature pseudonormals (vertex, edge, or face). Uses explicit short edge vectors (bc = c - b),
+// precomputed f64 unit face normal n_face, edge outward half-planes cross(edge, n_face), and direct
+// orthogonal plane projection q = p - n_face * dot(ap, n_face) — immune to f32 catastrophic
+// cancellation on high-aspect-ratio (64-segment Cylinder/Tube) triangles!
 fn closest_pt_triangle(
   p: vec3<f32>,
   a: vec3<f32>, b: vec3<f32>, c: vec3<f32>,
@@ -650,54 +653,50 @@ fn closest_pt_triangle(
 ) -> TriClosest {
   let ab = b - a;
   let ac = c - a;
+  let bc = c - b;
   let ap = p - a;
-  let d1 = dot(ab, ap);
-  let d2 = dot(ac, ap);
-  if (d1 <= 0.0 && d2 <= 0.0) {
-    let d = p - a;
-    return TriClosest(a, nv0, dot(d, d));
+  let d_ab_a = dot(ab, ap);
+  let d_ac_a = dot(ac, ap);
+  if (d_ab_a <= 0.0 && d_ac_a <= 0.0) {
+    return TriClosest(a, nv0, dot(ap, ap));
   }
   let bp = p - b;
-  let d3 = dot(ab, bp);
-  let d4 = dot(ac, bp);
-  if (d3 >= 0.0 && d4 <= d3) {
-    let d = p - b;
-    return TriClosest(b, nv1, dot(d, d));
+  let d_ab_b = dot(ab, bp);
+  let d_bc_b = dot(bc, bp);
+  if (d_ab_b >= 0.0 && d_bc_b <= 0.0) {
+    return TriClosest(b, nv1, dot(bp, bp));
   }
-  let vc = d1 * d4 - d3 * d2;
-  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-    let v = d1 / max(1.0e-12, d1 - d3);
-    let q = a + ab * v;
+  let cp = p - c;
+  let d_ac_c = dot(ac, cp);
+  let d_bc_c = dot(bc, cp);
+  if (d_ac_c >= 0.0 && d_bc_c >= 0.0) {
+    return TriClosest(c, nv2, dot(cp, cp));
+  }
+  // Edge ab Voronoi region: outside ab (dot(ap, cross(ab, n_face)) >= 0) and between a and b
+  if (d_ab_a >= 0.0 && d_ab_b <= 0.0 && dot(ap, cross(ab, n_face)) >= 0.0) {
+    let t = clamp(d_ab_a / max(1.0e-12, dot(ab, ab)), 0.0, 1.0);
+    let q = a + ab * t;
     let d = p - q;
     return TriClosest(q, n_e01, dot(d, d));
   }
-  let cp = p - c;
-  let d5 = dot(ab, cp);
-  let d6 = dot(ac, cp);
-  if (d6 >= 0.0 && d5 <= d6) {
-    let d = p - c;
-    return TriClosest(c, nv2, dot(d, d));
-  }
-  let vb = d5 * d2 - d1 * d6;
-  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-    let w = d2 / max(1.0e-12, d2 - d6);
-    let q = a + ac * w;
-    let d = p - q;
-    return TriClosest(q, n_e20, dot(d, d));
-  }
-  let va = d3 * d6 - d5 * d4;
-  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-    let w = (d4 - d3) / max(1.0e-12, (d4 - d3) + (d5 - d6));
-    let q = b + (c - b) * w;
+  // Edge bc Voronoi region: outside bc (dot(bp, cross(bc, n_face)) >= 0) and between b and c
+  if (d_bc_b >= 0.0 && d_bc_c <= 0.0 && dot(bp, cross(bc, n_face)) >= 0.0) {
+    let t = clamp(d_bc_b / max(1.0e-12, dot(bc, bc)), 0.0, 1.0);
+    let q = b + bc * t;
     let d = p - q;
     return TriClosest(q, n_e12, dot(d, d));
   }
-  let denom = 1.0 / max(1.0e-12, va + vb + vc);
-  let v = vb * denom;
-  let w = vc * denom;
-  let q = a + ab * v + ac * w;
-  let d = p - q;
-  return TriClosest(q, n_face, dot(d, d));
+  // Edge ca Voronoi region: outside ca (dot(ap, cross(-ac, n_face)) >= 0) and between a and c
+  if (d_ac_a >= 0.0 && d_ac_c <= 0.0 && dot(ap, cross(n_face, ac)) >= 0.0) {
+    let t = clamp(d_ac_a / max(1.0e-12, dot(ac, ac)), 0.0, 1.0);
+    let q = a + ac * t;
+    let d = p - q;
+    return TriClosest(q, n_e20, dot(d, d));
+  }
+  // Strictly inside triangle interior: exact orthogonal projection onto face plane (0 tangential drift!)
+  let dist_n = dot(ap, n_face);
+  let q = p - n_face * dist_n;
+  return TriClosest(q, n_face, dist_n * dist_n);
 }
 
 // Exact Moller-Trumbore segment-vs-triangle crossing with 1e-5 barycentric crack guard.
@@ -759,7 +758,7 @@ fn closest_pt_segments(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32
 }
 `;
 
-  // Pass 5b-1: Floor Contacts (`4` storage buffers)
+  // Pass 5b-1: Pure Shape-Agnostic Triangle-Mesh Floor Contacts (`4` storage buffers)
   const floorWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
@@ -870,7 +869,7 @@ fn eval_point_vs_sub_mesh(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<
     );
     // Equidistant-facet averaging eliminates triangle-order symmetry bias on curved/symmetric meshes
     // and guarantees smooth translation invariance across +/-1e-7 f32 world-offset rounding.
-    let b_eps = max(1.0e-9, best_d2 * 1.0e-4);
+    let b_eps = max(1.0e-12, best_d2 * 1.0e-6);
     if (tc.dist2 < best_d2 - b_eps) {
       best_d2 = tc.dist2;
       best_q_sum = tc.q;
@@ -893,7 +892,7 @@ fn eval_point_vs_sub_mesh(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<
     }
     let dnf = dot(n_ref_b, tr.n_face.xyz);
     if (dnf < 0.20) {
-      let f_eps = max(1.0e-9, front_d2 * 1.0e-4);
+      let f_eps = max(1.0e-12, front_d2 * 1.0e-6);
       if (tc.dist2 < front_d2 - f_eps) {
         front_d2 = tc.dist2;
         front_q_sum = tc.q;
@@ -916,7 +915,7 @@ fn eval_point_vs_sub_mesh(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<
       }
     }
     if (dnf < -0.05) {
-      let o_eps = max(1.0e-9, opp_d2 * 1.0e-4);
+      let o_eps = max(1.0e-12, opp_d2 * 1.0e-6);
       if (tc.dist2 < opp_d2 - o_eps) {
         opp_d2 = tc.dist2;
         opp_q_sum = tc.q;
@@ -1223,7 +1222,7 @@ fn eval_pierce_pt_vs_sub(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<f
       tr.n_face.xyz, tr.n_e01.xyz, tr.n_e12.xyz, tr.n_e20.xyz,
       v0.nrm_body.xyz, v1.nrm_body.xyz, v2.nrm_body.xyz
     );
-    let b_eps = max(1.0e-9, best_d2 * 1.0e-4);
+    let b_eps = max(1.0e-12, best_d2 * 1.0e-6);
     if (tc.dist2 < best_d2 - b_eps) {
       best_d2 = tc.dist2;
       best_q_sum = tc.q;
@@ -1245,8 +1244,8 @@ fn eval_pierce_pt_vs_sub(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<f
       }
     }
     let dnf = dot(n_ref_b, tr.n_face.xyz);
-    if (dnf < -0.25) {
-      let f_eps = max(1.0e-9, front_d2 * 1.0e-4);
+    if (dnf < -0.50) {
+      let f_eps = max(1.0e-12, front_d2 * 1.0e-6);
       if (tc.dist2 < front_d2 - f_eps) {
         front_d2 = tc.dist2;
         front_q_sum = tc.q;
@@ -1269,7 +1268,7 @@ fn eval_pierce_pt_vs_sub(p_loc_b: vec3<f32>, n_ref_b: vec3<f32>, c_rel_b: vec3<f
       }
     }
     if (dnf < -0.05) {
-      let o_eps = max(1.0e-9, opp_d2 * 1.0e-4);
+      let o_eps = max(1.0e-12, opp_d2 * 1.0e-6);
       if (tc.dist2 < opp_d2 - o_eps) {
         opp_d2 = tc.dist2;
         opp_q_sum = tc.q;

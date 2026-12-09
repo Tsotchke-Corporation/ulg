@@ -28,7 +28,7 @@ import {
   webGpuBufferMatchesDevice,
   webGpuDeviceId
 } from './sphGpuDeviceIdentity.js';
-import { getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
+import { createCachedAutoComputePipeline, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
 import { sphGpuIdentityValueMaxForBuffer } from './sphGpuBuffers.js';
 
 const UINT32_BYTES = Uint32Array.BYTES_PER_ELEMENT;
@@ -372,14 +372,10 @@ export function createSchroederSpatialParentFieldViewGpu(device, {
     );
   }
 
-  const module = device.createShaderModule({
-    label: `${label}-shader`,
-    code: schroederSpatialParentFieldViewWgsl
-  });
-  const pipeline = (entryPoint) => device.createComputePipeline({
+  const pipeline = (entryPoint) => createCachedAutoComputePipeline(device, {
     label: `${label}-${entryPoint.replaceAll('_', '-')}-pipeline`,
-    layout: 'auto',
-    compute: { module, entryPoint }
+    code: schroederSpatialParentFieldViewWgsl,
+    entryPoint
   });
   const pipelines = Object.freeze({
     prepareCandidateCount: pipeline('prepare_candidate_count'),

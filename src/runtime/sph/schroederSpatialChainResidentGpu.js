@@ -248,6 +248,7 @@ export async function runSchroederSpatialChainResidentBatchWebGpu({ stepCount, .
         abortIfAcceptedBelow: allowAdaptiveDtRefinement && !isLastAttempt ? effectiveStepCount : 0
       });
       if (publication.published === false && publication.status === 'incomplete-mechanics-rejection') {
+        flushWorkerQueueSubmitBurst(device, 'chain-retry-pre-retire');
         const after = device.queue.onSubmittedWorkDone().then(() => true);
         await after;
         for (const privateStep of [...privateSteps].reverse()) await privateStep.retire(Promise.resolve(true));

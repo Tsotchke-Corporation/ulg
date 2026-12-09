@@ -39,7 +39,7 @@ import {
 } from '../unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from '../materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
-import { createUnifiedMlsMpmEshkolV2Operator } from '../../../../ulg-core/operators/unifiedMlsMpmEshkolV2Gpu.js';
+import { createCanonicalEshkolMpmOperator } from '../../../../ulg-core/operators/canonicalMpmEngine.js';
 
 export const ULG_MPM_CONTINUUM_OPERATOR_ID = 'unified-mlsmpm-continuum';
 
@@ -2193,9 +2193,13 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 `;
 
 export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
-  // Opt-in ULG 2.0 Eshkol v2 backend (default OFF — zero behavior change on main)
-  if (options?.backend === 'eshkol-v2' && options?.wgslSource) {
-    return createUnifiedMlsMpmEshkolV2Operator(world, options);
+  // Opt-in ULG 2.0 Canonical Eshkol MLS-MPM Engine (default OFF — zero behavior change on main)
+  if (options?.backend === 'eshkol-v2' && (options?.wgslSource || (options?.emitterMod && options?.eskSource))) {
+    const inferredMode = options.mode
+      || (typeof options.wgslSource === 'string' && options.wgslSource.includes('// === MODULE: sse1_cell_reduce_p2g ===')
+        ? 'sse1'
+        : 'standalone');
+    return createCanonicalEshkolMpmOperator(world, { ...options, mode: inferredMode });
   }
   const device = world.device;
   const after = Array.isArray(options.after) ? [...options.after] : [];

@@ -200,6 +200,6 @@ fn eval_sf64_law(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= sp.count) { return; }
   let J = j_in[i]; let k_vol = k_in[i];
-  p_out[i] = f64_mul(k_vol, f64_mul(f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u))), J));
-  dp_out[i] = f64_mul(k_vol, f64_add(J, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))));
+  p_out[i] = f64_mul(f64_mul(k_vol, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))), J);
+  dp_out[i] = f64_add(f64_mul(k_vol, J), f64_mul(k_vol, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))));
 }

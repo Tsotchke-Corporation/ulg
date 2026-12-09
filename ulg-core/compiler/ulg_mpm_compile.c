@@ -116,16 +116,44 @@ static void run_fail_closed_tests(EshkolSymArena* arena) {
         assert(strstr(cb.data, "(1.0 / J)") != NULL);
         eshkol_wgsl_buf_free(&cb);
     }
-    /* 8. Metal sf64 request MUST fail closed (Audit #14) */
+    /* 8. Metal sf64 emission MUST succeed with 53-bit IEEE-754 f64_div (upgraded from Audit #14) */
     {
         EshkolMpmKernelSpec sp;
         assert(eshkol_mpm_spec_from_esk(arena, NULL, EMPM_PREC_SF64, &sp) == EWGSL_OK);
         EshkolWgslBuf mb;
         eshkol_wgsl_buf_init(&mb);
-        assert(eshkol_emit_mpm_metal(&sp, &mb) == EWGSL_ERR_INVALID_ARG);
+        assert(eshkol_emit_mpm_metal(&sp, &mb) == EWGSL_OK);
+        assert(strstr(mb.data, "f64_div(px64, m64)") != NULL);
         eshkol_wgsl_buf_free(&mb);
     }
-    printf("PASS: all 8 fail-closed parser & emitter invariant tests passed\n");
+    /* 9. Extra formal parameter MUST fail closed (Pro Audit #11) */
+    {
+        EshkolSymNode* bad = NULL;
+        const char* vars[2] = { "J", "k_vol" };
+        EshkolWgslStatus st = eshkol_sym_parse_esk_define(
+            arena, "(define (neohookean-iso-pressure J k_vol extra) (* k_vol (- J 1.0)))",
+            "neohookean-iso-pressure", vars, 2, &bad
+        );
+        assert(st == EWGSL_ERR_INVALID_ARG);
+    }
+    /* 10. Comment mentioning optional law MUST be ignored, while spaced `(define  (tait-eos-pressure ...))` MUST parse (Pro Audit #11) */
+    {
+        EshkolMpmKernelSpec sp;
+        const char* commented_esk =
+            ";; (define (stefan-melt-fraction h_spec h_sol dh_fus) (lambda (z) z))\n"
+            "(define (neohookean-iso-pressure J k_vol) (* k_vol (- J 1.0) J))\n"
+            "(define   (tait-eos-pressure j_val stiffnessPa gamma)\n"
+            "  (* 1.25 stiffnessPa (- (expt (/ 1.0 j_val) gamma) 1.0)))\n";
+        assert(eshkol_mpm_spec_from_esk(arena, commented_esk, EMPM_PREC_F32, &sp) == EWGSL_OK);
+        EshkolWgslBuf wb;
+        eshkol_wgsl_buf_init(&wb);
+        assert(eshkol_emit_mpm_sse1_wgsl(&sp, &wb) == EWGSL_OK);
+        assert(strstr(wb.data, "1.25") != NULL);
+        assert(strstr(wb.data, "ss_dir_aux_safe") != NULL);
+        assert(strstr(wb.data, "atomicStore(&brick_dir") != NULL);
+        eshkol_wgsl_buf_free(&wb);
+    }
+    printf("PASS: all 10 fail-closed parser & emitter invariant tests passed\n");
 }
 
 int main(int argc, char** argv) {
@@ -181,6 +209,23 @@ int main(int argc, char** argv) {
     printf("EMIT %s (%zu bytes)\n", path, buf.len);
     eshkol_wgsl_buf_free(&buf);
 
+    /* Emit canonical ADR-0003 SSE1/SST1-native WGSL (f32 + sf64) */
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_sse1_wgsl(&spec_f32, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_sse1_f32.wgsl", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_sse1_wgsl(&spec_sf64, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_sse1_sf64.wgsl", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
     /* Emit standalone 0-ULP sf64 verification WGSL */
     eshkol_wgsl_buf_init(&buf);
     st = eshkol_emit_sf64_verify_wgsl(spec_f32.iso_pressure_expr, spec_f32.iso_stiffness_expr, &buf);
@@ -190,11 +235,19 @@ int main(int argc, char** argv) {
     printf("EMIT %s (%zu bytes)\n", path, buf.len);
     eshkol_wgsl_buf_free(&buf);
 
-    /* Emit Apple Metal MSL 3.0 */
+    /* Emit Apple Metal MSL 3.0 (f32 + 53-bit sf64) */
     eshkol_wgsl_buf_init(&buf);
     st = eshkol_emit_mpm_metal(&spec_f32, &buf);
     assert(st == EWGSL_OK);
     snprintf(path, sizeof(path), "%s/mpm_metal.metal", out_dir);
+    assert(write_entire_file(path, buf.data, buf.len));
+    printf("EMIT %s (%zu bytes)\n", path, buf.len);
+    eshkol_wgsl_buf_free(&buf);
+
+    eshkol_wgsl_buf_init(&buf);
+    st = eshkol_emit_mpm_metal(&spec_sf64, &buf);
+    assert(st == EWGSL_OK);
+    snprintf(path, sizeof(path), "%s/mpm_metal_sf64.metal", out_dir);
     assert(write_entire_file(path, buf.data, buf.len));
     printf("EMIT %s (%zu bytes)\n", path, buf.len);
     eshkol_wgsl_buf_free(&buf);

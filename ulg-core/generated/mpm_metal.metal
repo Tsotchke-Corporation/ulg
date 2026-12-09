@@ -20,7 +20,7 @@ struct UnifiedMpmMeta {
 };
 
 inline float eshkol_iso_pressure(float J, float k_vol) {
-  return (k_vol * ((J - 1.0f) * J));
+  return ((k_vol * (J - 1.0f)) * J);
 }
 
 inline float3 bspline_w(float f) {
@@ -265,7 +265,7 @@ kernel void mpm_cell_reduce_p2g(
           float melt_f = clamp(sth.x, 0.0f, 1.0f), dmg = clamp(sth.y, 0.0f, 1.0f), vol0 = max(1e-7f, vel_v0.w);
           float3x3 F(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, p_soa[5u*cap+pi].xyz);
           float3x3 C(p_soa[6u*cap+pi].xyz, p_soa[7u*cap+pi].xyz, p_soa[8u*cap+pi].xyz);
-          float J = clamp(mat3_det(F), 0.35f, 3.0f);
+          float det_f = mat3_det(F); float J = (det_f > 0.05f) ? clamp(det_f, 0.35f, 3.0f) : 0.35f;
           float intact_tens = (1.0f - melt_f) * (1.0f - dmg) * (1.0f - dmg);
           float k_vol = (J < 1.0f) ? (k_num * mix(1.0f, 0.45f, melt_f)) : (k_num * intact_tens);
           float p_iso = eshkol_iso_pressure(J, k_vol);
@@ -306,7 +306,7 @@ kernel void mpm_cell_reduce_p2g(
         float3 dpos((float(a_off) - fm.x) * dx, (float(b_off) - fm.y) * dy, (float(c_off) - fm.z) * dz);
         float3 aff = mass * v_dt.xyz + a0_m.xyz * dpos.x + a1_p.xyz * dpos.y + a2.xyz * dpos.z;
         m_acc += w * mass; p_acc += w * aff;
-        if (a0_m.w > 1e-12f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }
+        if (a0_m.w > 0.0f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }
         if (is_center && a1_p.w > 0.5f) pinned_any = 1.0f;
       }
     }
@@ -433,7 +433,7 @@ kernel void mpm_g2p_svd(
   float3x3 F_old(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, p_soa[5u*cap+pi].xyz);
   float3x3 I_dtC(float3(1,0,0)+dt*c0, float3(0,1,0)+dt*c1, float3(0,0,1)+dt*c2);
   float3x3 F_new = I_dtC * F_old;
-  float det_trial = mat3_det(F_new), J_new = clamp(det_trial, 0.35f, 3.0f);
+  float det_trial = mat3_det(F_new), J_new = (det_trial > 0.05f) ? clamp(det_trial, 0.35f, 3.0f) : 0.35f;
   if (melt_f >= 0.65f || !(det_trial > 0.05f)) {
     float s_iso = pow(J_new, 1.0f / 3.0f);
     F_new = float3x3(float3(s_iso,0,0), float3(0,s_iso,0), float3(0,0,s_iso));

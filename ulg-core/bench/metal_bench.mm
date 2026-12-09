@@ -201,7 +201,7 @@ static void encode_step(id<MTLComputeCommandEncoder> enc, const MetalCtx& c, uin
     }
 }
 
-static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib, uint32_t cap, uint32_t substeps, int steps) {
+static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib, uint32_t cap, uint32_t substeps, int steps, int is_sf64) {
     MetalCtx c;
     c.nx = 32; c.ny = 32; c.nz = 32;
     c.n_nodes = c.nx * c.ny * c.nz;
@@ -234,7 +234,8 @@ static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> li
     c.bActiveMeta   = [dev newBufferWithLength:16 options:opts];
     c.bActiveCids   = [dev newBufferWithLength:sizeof(uint32_t) * c.max_active options:opts];
     c.bCellActiveId = [dev newBufferWithLength:sizeof(uint32_t) * c.n_nodes options:opts];
-    c.bCellCorners  = [dev newBufferWithLength:sizeof(float) * 4 * 2 * 27 * c.max_active options:opts];
+    size_t corner_vec4s = is_sf64 ? 3 : 2;
+    c.bCellCorners  = [dev newBufferWithLength:sizeof(float) * 4 * corner_vec4s * 27 * c.max_active options:opts];
 
     MpmParams* mp = (MpmParams*)[c.bParams contents];
     memset(mp, 0, sizeof(*mp));
@@ -295,26 +296,27 @@ static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> li
 
     int det = (strcmp(hashes[0], hashes[1]) == 0);
     double rel_m = fabs(mass1 - mass0) / mass0;
-    printf("METAL_NATIVE_V2 | N=%6u | active_cells=%5u | substeps=%u | gpu_ms=%.3f ms/step (%.1f Hz, %.4f ms/substep) | |dM|/M0=%.2e | det=%s | sha256=%.16s\n",
-           cap, active_cells, substeps, gpu_ms, 1000.0 / gpu_ms, gpu_ms / (double)substeps,
+    printf("METAL_NATIVE_V2_%s | N=%6u | active_cells=%5u | substeps=%u | gpu_ms=%.3f ms/step (%.1f Hz, %.4f ms/substep) | |dM|/M0=%.2e | det=%s | sha256=%.16s\n",
+           is_sf64 ? "SF64" : "F32 ", cap, active_cells, substeps, gpu_ms, 1000.0 / gpu_ms, gpu_ms / (double)substeps,
            rel_m, det ? "YES" : "NO", hashes[0]);
 }
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "Usage: %s <mpm_metal.metallib>\n", argv[0]); return 2; }
+        if (argc < 2) { fprintf(stderr, "Usage: %s <mpm_metal.metallib> [--sf64]\n", argv[0]); return 2; }
+        int is_sf64 = (argc >= 3 && strcmp(argv[2], "--sf64") == 0);
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) { fprintf(stderr, "No Metal device\n"); return 1; }
-        printf("METAL_DEVICE: %s\n", [[dev name] UTF8String]);
+        printf("METAL_DEVICE: %s (%s)\n", [[dev name] UTF8String], is_sf64 ? "53-bit IEEE-754 sf64" : "f32 fast");
         NSError* err = nil;
         NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
         id<MTLLibrary> lib = [dev newLibraryWithURL:url error:&err];
         if (!lib) { fprintf(stderr, "Failed to load metallib: %s\n", [[err localizedDescription] UTF8String]); return 1; }
         id<MTLCommandQueue> q = [dev newCommandQueue];
-        run_case(dev, q, lib, 10000, 20, 10);
-        run_case(dev, q, lib, 16384, 20, 10);
-        run_case(dev, q, lib, 65536, 20, 10);
-        run_case(dev, q, lib, 262144, 20, 6);
+        run_case(dev, q, lib, 10000, 20, 10, is_sf64);
+        run_case(dev, q, lib, 16384, 20, 10, is_sf64);
+        run_case(dev, q, lib, 65536, 20, 8, is_sf64);
+        if (!is_sf64) run_case(dev, q, lib, 262144, 20, 6, is_sf64);
     }
     return 0;
 }

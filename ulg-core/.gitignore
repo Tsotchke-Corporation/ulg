@@ -1,3 +1,4 @@
 build/
+bridges/build/
 *.air
 *.o

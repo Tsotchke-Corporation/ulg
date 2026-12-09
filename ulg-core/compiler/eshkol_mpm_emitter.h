@@ -33,8 +33,12 @@ typedef struct EshkolMpmKernelSpec {
     uint32_t max_cell_sort_len;   /* Default: 256 (shell-sort fallback above) */
     int enable_cell_sort;         /* 1 = bitwise deterministic ascending pidx sort */
     const EshkolSymNode* iso_pressure_expr; /* P_iso(J, k_vol) parsed from .esk */
-    const EshkolSymNode* iso_stiffness_expr;/* K_iso(J, k_vol) = -J * dP/dJ or dP/dJ */
-    const EshkolSymNode* tait_pressure_expr;/* Optional Tait EOS P(j_val, stiffnessPa, gamma) */
+    const EshkolSymNode* iso_stiffness_expr;/* K_iso(J, k_vol) = dP/dJ */
+    const EshkolSymNode* tait_pressure_expr;/* Tait EOS P(j_val, stiffnessPa, gamma) */
+    const EshkolSymNode* tait_stiffness_expr;/* dP_tait/dj_val via symbolic AD */
+    const EshkolSymNode* stefan_melt_expr;  /* melt_f(h_spec, h_sol, dh_fus) */
+    const EshkolSymNode* fourier_alpha_expr;/* alpha(k_th, rho0, cp_mat, dt, dx_min) */
+    const EshkolSymNode* rep_mass_expr;     /* m_eff(mass_phys, rep_count) */
 } EshkolMpmKernelSpec;
 
 /* Parse a pure Eshkol `(define (fn_name p0 p1 ...) body)` from `.esk` source
@@ -88,8 +92,17 @@ ESHKOL_WGSL_API EshkolWgslStatus eshkol_emit_mpm_c99(
     EshkolWgslBuf* out
 );
 
+/* Emit canonical ADR-0003 SSE1/SST1-native zero-CAS SoA MLS-MPM + Sparse-Brick
+ * Marching-Cubes Atlas WGSL module (consumes schroederSpatialDirectoryGpu's
+ * single-buffer `0x53534531`/`0x53535431` directory directly; <= 5/8 storage bufs). */
+ESHKOL_WGSL_API EshkolWgslStatus eshkol_emit_mpm_sse1_wgsl(
+    const EshkolMpmKernelSpec* spec,
+    EshkolWgslBuf* out
+);
+
 /* Emscripten/WASM convenience C-string entrypoints (caller frees with free()). */
 ESHKOL_WGSL_API char* eshkol_mpm_compile_esk_to_wgsl_alloc(const char* esk_source, int use_sf64);
+ESHKOL_WGSL_API char* eshkol_mpm_compile_esk_to_sse1_wgsl_alloc(const char* esk_source, int use_sf64);
 ESHKOL_WGSL_API char* eshkol_mpm_compile_esk_to_metal_alloc(const char* esk_source, int use_sf64);
 
 #ifdef __cplusplus

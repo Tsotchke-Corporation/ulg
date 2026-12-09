@@ -1,0 +1,40 @@
+;; ULG 2.0 — Canonical Eshkol Continuum & Quench Law Kernel (`iron_ice_quench.esk`)
+;; Single canonical source of truth executed natively by `eshkol-run` AND
+;; compiled live by Eshkol's zero-LLVM C99/WASM emitter into:
+;;   - WebGPU WGSL (f32 fast + 53-bit IEEE-754 sf64 exact) on ADR-0003 SSE1/SST1
+;;   - Apple Metal MSL 3.0 (native Apple Silicon GPU)
+;;   - C99 (-ffp-contract=off) reference & MMS verification
+
+(define (neohookean-iso-pressure J k_vol)
+  (* k_vol (- J 1.0) J))
+
+(define (tait-eos-pressure j_val stiffnessPa gamma)
+  (* stiffnessPa (- (expt (/ 1.0 j_val) gamma) 1.0)))
+
+(define (stefan-melt-fraction h_spec h_sol dh_fus)
+  (min 1.0 (max 0.0 (/ (- h_spec h_sol) dh_fus))))
+
+(define (fourier-cond-alpha k_th rho0 cp_mat dt dx_min)
+  (min 0.20 (max 0.0 (* 2.0 (/ (* (/ k_th (* rho0 cp_mat)) dt) (* dx_min dx_min))))))
+
+(define (representative-mass-scale mass_phys rep_count)
+  (* mass_phys (max 1.0 rep_count)))
+
+(define (bspline-w0 f) (* 0.5 (- 1.5 f) (- 1.5 f)))
+(define (bspline-w1 f) (- 0.75 (* (- f 1.0) (- f 1.0))))
+(define (bspline-w2 f) (* 0.5 (- f 0.5) (- f 0.5)))
+
+;; Self-test when executed directly via `eshkol-run -r`
+(let* ((p_fe (neohookean-iso-pressure 0.96 1.7e11))
+       (p_h2o (tait-eos-pressure 0.98 2.2e9 7.0))
+       (mf (stefan-melt-fraction 1.31e6 1.143e6 3.34e5))
+       (alpha (fourier-cond-alpha 80.0 7870.0 449.0 0.0001 0.0045))
+       (m_rep (representative-mass-scale 0.0025 8.0))
+       (wsum (+ (bspline-w0 0.72) (bspline-w1 0.72) (bspline-w2 0.72))))
+  (display "ESHKOL_QUENCH_CHECK p_fe=") (display p_fe)
+  (display " p_h2o=") (display p_h2o)
+  (display " mf=") (display mf)
+  (display " alpha=") (display alpha)
+  (display " m_rep=") (display m_rep)
+  (display " wsum=") (display wsum)
+  (newline))

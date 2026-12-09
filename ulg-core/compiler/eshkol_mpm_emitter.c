@@ -466,8 +466,8 @@ EshkolWgslStatus eshkol_sym_parse_esk_define(
         }
         if (lex_next_tok(&lx, tok, sizeof(tok)) != 1 || strcmp(tok, ")") != 0) return EWGSL_ERR_INVALID_ARG;
 
-        /* Verify formal parameter signature matches var_names positionally (Audit #10a) */
-        if (ctx.sig_param_count < var_count) return EWGSL_ERR_INVALID_ARG;
+        /* Verify formal parameter signature matches var_names positionally & exactly (Audit #10a, #11) */
+        if (ctx.sig_param_count != var_count) return EWGSL_ERR_INVALID_ARG;
         for (size_t i = 0; i < var_count; ++i) {
             if (strcmp(ctx.sig_params[i], var_names[i]) != 0) return EWGSL_ERR_INVALID_ARG;
         }
@@ -496,6 +496,33 @@ EshkolWgslStatus eshkol_sym_parse_esk_define(
     return EWGSL_ERR_INVALID_ARG;
 }
 
+/* Lexer-based top-level `(define (name ...))` detector (skips comments & strings; Audit #11).
+ * Returns 1 if present, 0 if absent, -1 on lexer error. */
+static int esk_has_define(const char* esk_source, const char* define_name) {
+    if (!esk_source || !define_name) return 0;
+    EskLexer lx = { esk_source, 0, strlen(esk_source), 0 };
+    char tok[128];
+    while (lex_peek(&lx) != 0 && !lx.err) {
+        if (lex_peek(&lx) != '(') {
+            lex_next_tok(&lx, tok, sizeof(tok));
+            continue;
+        }
+        size_t form_start = lx.pos;
+        lex_next_tok(&lx, tok, sizeof(tok)); /* '(' */
+        if (lex_next_tok(&lx, tok, sizeof(tok)) != 1) break;
+        if (strcmp(tok, "define") == 0 && lex_peek(&lx) == '(') {
+            lex_next_tok(&lx, tok, sizeof(tok)); /* '(' */
+            char fn_name[128];
+            if (lex_next_tok(&lx, fn_name, sizeof(fn_name)) == 1 && strcmp(fn_name, define_name) == 0) {
+                return 1;
+            }
+        }
+        lx.pos = form_start;
+        lex_skip_form(&lx);
+    }
+    return lx.err ? -1 : 0;
+}
+
 EshkolWgslStatus eshkol_mpm_spec_from_esk(
     EshkolSymArena* arena,
     const char* esk_source,
@@ -511,6 +538,9 @@ EshkolWgslStatus eshkol_mpm_spec_from_esk(
 
     EshkolSymNode* iso_p = NULL;
     EshkolSymNode* tait_p = NULL;
+    EshkolSymNode* stefan_mf = NULL;
+    EshkolSymNode* fourier_a = NULL;
+    EshkolSymNode* rep_m = NULL;
     EshkolWgslStatus st = EWGSL_OK;
 
     if (esk_source) {
@@ -518,10 +548,33 @@ EshkolWgslStatus eshkol_mpm_spec_from_esk(
         st = eshkol_sym_parse_esk_define(arena, esk_source, "neohookean-iso-pressure", iso_vars, 2, &iso_p);
         if (st != EWGSL_OK) return st;
 
-        /* If tait-eos-pressure is defined in source, fail-closed on forbidden GPU ops! */
-        if (strstr(esk_source, "(define (tait-eos-pressure") != NULL) {
-            const char* tait_vars[1] = { "j_val" };
-            st = eshkol_sym_parse_esk_define(arena, esk_source, "tait-eos-pressure", tait_vars, 1, &tait_p);
+        /* Optional laws: lexer-scanned so comments/strings never trigger false positives and whitespace variations always match */
+        int has_tait = esk_has_define(esk_source, "tait-eos-pressure");
+        if (has_tait < 0) return EWGSL_ERR_INVALID_ARG;
+        if (has_tait > 0) {
+            const char* tait_vars[3] = { "j_val", "stiffnessPa", "gamma" };
+            st = eshkol_sym_parse_esk_define(arena, esk_source, "tait-eos-pressure", tait_vars, 3, &tait_p);
+            if (st != EWGSL_OK) return st;
+        }
+        int has_stefan = esk_has_define(esk_source, "stefan-melt-fraction");
+        if (has_stefan < 0) return EWGSL_ERR_INVALID_ARG;
+        if (has_stefan > 0) {
+            const char* sm_vars[3] = { "h_spec", "h_sol", "dh_fus" };
+            st = eshkol_sym_parse_esk_define(arena, esk_source, "stefan-melt-fraction", sm_vars, 3, &stefan_mf);
+            if (st != EWGSL_OK) return st;
+        }
+        int has_fourier = esk_has_define(esk_source, "fourier-cond-alpha");
+        if (has_fourier < 0) return EWGSL_ERR_INVALID_ARG;
+        if (has_fourier > 0) {
+            const char* fa_vars[5] = { "k_th", "rho0", "cp_mat", "dt", "dx_min" };
+            st = eshkol_sym_parse_esk_define(arena, esk_source, "fourier-cond-alpha", fa_vars, 5, &fourier_a);
+            if (st != EWGSL_OK) return st;
+        }
+        int has_rep = esk_has_define(esk_source, "representative-mass-scale");
+        if (has_rep < 0) return EWGSL_ERR_INVALID_ARG;
+        if (has_rep > 0) {
+            const char* rm_vars[2] = { "mass_phys", "rep_count" };
+            st = eshkol_sym_parse_esk_define(arena, esk_source, "representative-mass-scale", rm_vars, 2, &rep_m);
             if (st != EWGSL_OK) return st;
         }
     } else {
@@ -537,25 +590,67 @@ EshkolWgslStatus eshkol_mpm_spec_from_esk(
         EshkolSymNode* jv = eshkol_sym_var(arena, "j_val");
         tait_p = eshkol_sym_binop(
             arena, ESYM_MUL,
-            eshkol_sym_param(arena, "stiffnessPa"),
+            eshkol_sym_var(arena, "stiffnessPa"),
             eshkol_sym_binop(
                 arena, ESYM_SUB,
                 eshkol_sym_binop(
                     arena, ESYM_POW,
                     eshkol_sym_binop(arena, ESYM_DIV, eshkol_sym_const(arena, 1.0), jv),
-                    eshkol_sym_param(arena, "gamma")
+                    eshkol_sym_var(arena, "gamma")
                 ),
                 eshkol_sym_const(arena, 1.0)
             )
         );
     }
+    if (!stefan_mf) {
+        stefan_mf = eshkol_sym_binop(
+            arena, ESYM_MIN, eshkol_sym_const(arena, 1.0),
+            eshkol_sym_binop(
+                arena, ESYM_MAX, eshkol_sym_const(arena, 0.0),
+                eshkol_sym_binop(
+                    arena, ESYM_DIV,
+                    eshkol_sym_binop(arena, ESYM_SUB, eshkol_sym_var(arena, "h_spec"), eshkol_sym_var(arena, "h_sol")),
+                    eshkol_sym_var(arena, "dh_fus")
+                )
+            )
+        );
+    }
+    if (!fourier_a) {
+        EshkolSymNode* diff = eshkol_sym_binop(
+            arena, ESYM_DIV, eshkol_sym_var(arena, "k_th"),
+            eshkol_sym_binop(arena, ESYM_MUL, eshkol_sym_var(arena, "rho0"), eshkol_sym_var(arena, "cp_mat"))
+        );
+        EshkolSymNode* dx2 = eshkol_sym_binop(arena, ESYM_MUL, eshkol_sym_var(arena, "dx_min"), eshkol_sym_var(arena, "dx_min"));
+        fourier_a = eshkol_sym_binop(
+            arena, ESYM_MIN, eshkol_sym_const(arena, 0.20),
+            eshkol_sym_binop(
+                arena, ESYM_MAX, eshkol_sym_const(arena, 0.0),
+                eshkol_sym_binop(
+                    arena, ESYM_MUL, eshkol_sym_const(arena, 2.0),
+                    eshkol_sym_binop(arena, ESYM_DIV, eshkol_sym_binop(arena, ESYM_MUL, diff, eshkol_sym_var(arena, "dt")), dx2)
+                )
+            )
+        );
+    }
+    if (!rep_m) {
+        rep_m = eshkol_sym_binop(
+            arena, ESYM_MUL, eshkol_sym_var(arena, "mass_phys"),
+            eshkol_sym_binop(arena, ESYM_MAX, eshkol_sym_const(arena, 1.0), eshkol_sym_var(arena, "rep_count"))
+        );
+    }
 
     EshkolSymNode* iso_dp = eshkol_sym_diff(arena, iso_p, "J", &st);
     if (st != EWGSL_OK || !iso_dp) return st != EWGSL_OK ? st : EWGSL_ERR_ALLOC;
+    EshkolSymNode* tait_dp = eshkol_sym_diff(arena, tait_p, "j_val", &st);
+    if (st != EWGSL_OK || !tait_dp) return st != EWGSL_OK ? st : EWGSL_ERR_ALLOC;
 
     out_spec->iso_pressure_expr = iso_p;
     out_spec->iso_stiffness_expr = iso_dp;
     out_spec->tait_pressure_expr = tait_p;
+    out_spec->tait_stiffness_expr = tait_dp;
+    out_spec->stefan_melt_expr = stefan_mf;
+    out_spec->fourier_alpha_expr = fourier_a;
+    out_spec->rep_mass_expr = rep_m;
     return EWGSL_OK;
 }
 
@@ -1358,7 +1453,8 @@ EshkolWgslStatus eshkol_emit_mpm_wgsl(const EshkolMpmKernelSpec* spec, EshkolWgs
         "          let vol0 = max(1.0e-7, vel_v0.w);\n"
         "          let F = mat3x3<f32>(p_soa[3u * cap + pi].xyz, p_soa[4u * cap + pi].xyz, p_soa[5u * cap + pi].xyz);\n"
         "          let C = mat3x3<f32>(p_soa[6u * cap + pi].xyz, p_soa[7u * cap + pi].xyz, p_soa[8u * cap + pi].xyz);\n"
-        "          let J = clamp(mat3_det(F), 0.35, 3.0);\n"
+        "          let det_f = mat3_det(F);\n"
+        "          let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);\n"
         "          let intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);\n"
         "          let k_vol = select(k_num * intact_tens, k_num * mix(1.0, 0.45, melt_f), J < 1.0);\n"
         "          let p_iso = eshkol_iso_pressure(J, k_vol);\n"
@@ -1420,7 +1516,7 @@ EshkolWgslStatus eshkol_emit_mpm_wgsl(const EshkolMpmKernelSpec* spec, EshkolWgs
     }
 
     mbuf_cat(out,
-        "        if (a0_m.w > 1.0e-12) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }\n"
+        "        if (a0_m.w > 0.0) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }\n"
         "        if (is_center && a1_p.w > 0.5) { pinned_any = 1.0; }\n"
         "      }\n"
         "    }\n"
@@ -1553,7 +1649,7 @@ EshkolWgslStatus eshkol_emit_mpm_wgsl(const EshkolMpmKernelSpec* spec, EshkolWgs
     mbuf_cat(out,
         "  if (!(abs(v.x) < 1.0e6 && abs(v.y) < 1.0e6 && abs(v.z) < 1.0e6)) { v = vec3<f32>(0.0); }\n"
         "  var t_node = mp.fsi1.w; var has_t = 0.0;\n"
-        "  if (mcp_acc > 1.0e-12) { t_node = clamp(300.0 + (eth_acc / mcp_acc), 1.9, 10000.0); has_t = 1.0; }\n"
+        "  if (mcp_acc > 1.0e-30) { t_node = clamp(300.0 + (eth_acc / mcp_acc), 1.9, 10000.0); has_t = 1.0; }\n"
         "  if (is_pinned) {\n"
         "    grid_out[n_idx] = vec4<f32>(0.0, 0.0, 0.0, m);\n"
         "    grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 1.0, 0.0);\n"
@@ -1678,7 +1774,7 @@ EshkolWgslStatus eshkol_emit_mpm_wgsl(const EshkolMpmKernelSpec* spec, EshkolWgs
         "  let I_dtC = mat3x3<f32>(eye[0] + dt * c0, eye[1] + dt * c1, eye[2] + dt * c2);\n"
         "  var F_new = I_dtC * F_old;\n"
         "  let det_trial = mat3_det(F_new);\n"
-        "  let J_new = clamp(det_trial, 0.35, 3.0);\n"
+        "  let J_new = select(0.35, clamp(det_trial, 0.35, 3.0), det_trial > 0.05);\n"
         "  if (melt_f >= 0.65 || !(det_trial > 0.05)) {\n"
         "    let s_iso = pow(J_new, 1.0 / 3.0);\n"
         "    F_new = mat3x3<f32>(vec3<f32>(s_iso, 0.0, 0.0), vec3<f32>(0.0, s_iso, 0.0), vec3<f32>(0.0, 0.0, s_iso));\n"
@@ -1827,18 +1923,165 @@ EshkolWgslStatus eshkol_emit_sf64_verify_wgsl(
 }
 
 /* ============================================================================
- * Target 2: Native Apple Metal MSL 3.0 v2 — 2.5 KiB SRAM Cell-Reduced P2G
+ * Target 2: Native Apple Metal MSL 3.0 v2 — f32 fast + 53-bit IEEE-754 sf64
  * ========================================================================== */
+
+static void emit_metal_sf64_prelude(EshkolWgslBuf* out) {
+    mbuf_cat(out,
+        "// ---- Eshkol v1.4.0 Bit-Exact IEEE-754 Binary64 Softfloat (MSL 3.0 sf64) ----\n"
+        "inline uint2 u64_add(uint2 a, uint2 b) { uint lo = a.x + b.x; return uint2(lo, a.y + b.y + (lo < a.x ? 1u : 0u)); }\n"
+        "inline uint2 u64_sub(uint2 a, uint2 b) { return uint2(a.x - b.x, a.y - b.y - (a.x < b.x ? 1u : 0u)); }\n"
+        "inline bool u64_lt(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }\n"
+        "inline bool u64_zero(uint2 a) { return (a.x | a.y) == 0u; }\n"
+        "inline uint2 u64_shl(uint2 a, uint n) {\n"
+        "  if (n == 0u) return a; if (n >= 64u) return uint2(0u);\n"
+        "  if (n >= 32u) return uint2(0u, a.x << (n - 32u));\n"
+        "  return uint2(a.x << n, (a.y << n) | (a.x >> (32u - n)));\n"
+        "}\n"
+        "inline uint2 u64_shr(uint2 a, uint n) {\n"
+        "  if (n == 0u) return a; if (n >= 64u) return uint2(0u);\n"
+        "  if (n >= 32u) return uint2(a.y >> (n - 32u), 0u);\n"
+        "  return uint2((a.x >> n) | (a.y << (32u - n)), a.y >> n);\n"
+        "}\n"
+        "inline uint2 u64_shr_jam(uint2 a, uint n) {\n"
+        "  if (n == 0u) return a;\n"
+        "  if (n >= 64u) return uint2(u64_zero(a) ? 0u : 1u, 0u);\n"
+        "  uint2 r = u64_shr(a, n); uint2 bk = u64_shl(r, n);\n"
+        "  return uint2(r.x | ((bk.x != a.x || bk.y != a.y) ? 1u : 0u), r.y);\n"
+        "}\n"
+        "inline uint u64_clz(uint2 a) { return (a.y != 0u) ? clz(a.y) : (32u + clz(a.x)); }\n"
+        "inline uint2 mul32(uint a, uint b) {\n"
+        "  uint a0 = a & 0xFFFFu, a1 = a >> 16u, b0 = b & 0xFFFFu, b1 = b >> 16u;\n"
+        "  uint p00 = a0*b0, p01 = a0*b1, p10 = a1*b0, p11 = a1*b1;\n"
+        "  uint mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);\n"
+        "  return uint2((p00 & 0xFFFFu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));\n"
+        "}\n"
+        "struct U128 { uint2 hi; uint2 lo; };\n"
+        "inline U128 mul64(uint2 a, uint2 b) {\n"
+        "  uint2 p0 = mul32(a.x, b.x), p1 = mul32(a.x, b.y), p2 = mul32(a.y, b.x), p3 = mul32(a.y, b.y);\n"
+        "  uint t1 = p0.y + p1.x, w1 = t1 + p2.x;\n"
+        "  uint c1 = (t1 < p0.y ? 1u : 0u) + (w1 < t1 ? 1u : 0u);\n"
+        "  uint t2 = p1.y + p2.y, t3 = t2 + p3.x, w2 = t3 + c1;\n"
+        "  uint c2 = (t2 < p1.y ? 1u : 0u) + (t3 < t2 ? 1u : 0u) + (w2 < t3 ? 1u : 0u);\n"
+        "  return U128{ uint2(w2, p3.y + c2), uint2(p0.x, w1) };\n"
+        "}\n"
+        "inline uint f64_exp(uint2 a) { return (a.y >> 20u) & 0x7FFu; }\n"
+        "inline uint2 f64_frac(uint2 a) { return uint2(a.x, a.y & 0xFFFFFu); }\n"
+        "inline bool f64_neg_bit(uint2 a) { return (a.y >> 31u) != 0u; }\n"
+        "inline bool f64_is_nan(uint2 a) { return f64_exp(a) == 0x7FFu && !u64_zero(f64_frac(a)); }\n"
+        "inline bool f64_is_zero(uint2 a) { return a.x == 0u && (a.y & 0x7FFFFFFFu) == 0u; }\n"
+        "inline uint2 f64_nan(uint2 a, uint2 b) { return f64_is_nan(a) ? uint2(a.x, a.y | 0x80000u) : uint2(b.x, b.y | 0x80000u); }\n"
+        "inline uint2 f64_signed(bool neg, uint hi) { return uint2(0u, hi | (neg ? 0x80000000u : 0u)); }\n"
+        "inline uint2 f64_qnan() { return uint2(0u, 0x7FF80000u); }\n"
+        "inline uint2 f64_round_pack(bool neg, int e, uint2 sig) {\n"
+        "  if (e < 0) { sig = u64_shr_jam(sig, uint(min(-e, 64))); e = 0; }\n"
+        "  else if (e >= 0x7FD) { if (e > 0x7FD || !u64_lt(u64_add(sig, uint2(0x200u, 0u)), uint2(0u, 0x80000000u))) return f64_signed(neg, 0x7FF00000u); }\n"
+        "  uint rb = sig.x & 0x3FFu; sig = u64_shr(u64_add(sig, uint2(0x200u, 0u)), 10u);\n"
+        "  if (rb == 0x200u) sig.x &= 0xFFFFFFFEu;\n"
+        "  if (u64_zero(sig)) e = 0;\n"
+        "  return u64_add(uint2(0u, (neg ? 0x80000000u : 0u) | (uint(e) << 20u)), sig);\n"
+        "}\n"
+        "inline uint2 f64_add(uint2 a, uint2 b) {\n"
+        "  bool na = f64_neg_bit(a), nb = f64_neg_bit(b); uint ea = f64_exp(a), eb = f64_exp(b);\n"
+        "  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);\n"
+        "  if (ea == 0x7FFu) return (eb == 0x7FFu && na != nb) ? f64_qnan() : a;\n"
+        "  if (eb == 0x7FFu) return b;\n"
+        "  bool za = f64_is_zero(a), zb = f64_is_zero(b);\n"
+        "  if (za && zb) return f64_signed(na && nb, 0u); if (za) return b; if (zb) return a;\n"
+        "  uint2 fa = f64_frac(a), fb = f64_frac(b); int xa = int(ea), xb = int(eb);\n"
+        "  if (ea == 0u) xa = 1; else fa.y |= 0x100000u;\n"
+        "  if (eb == 0u) xb = 1; else fb.y |= 0x100000u;\n"
+        "  fa = u64_shl(fa, 10u); fb = u64_shl(fb, 10u); int ez = xa;\n"
+        "  if (xa > xb) fb = u64_shr_jam(fb, uint(xa - xb)); else if (xb > xa) { fa = u64_shr_jam(fa, uint(xb - xa)); ez = xb; }\n"
+        "  bool nz = na; uint2 fz;\n"
+        "  if (na == nb) { fz = u64_add(fa, fb); if (fz.y >= 0x80000000u) { fz = u64_shr_jam(fz, 1u); ez += 1; } }\n"
+        "  else {\n"
+        "    if (u64_lt(fa, fb)) { nz = nb; fz = u64_sub(fb, fa); }\n"
+        "    else if (u64_lt(fb, fa)) fz = u64_sub(fa, fb);\n"
+        "    else return uint2(0u);\n"
+        "    int sh = int(u64_clz(fz)) - 1; if (sh > 0) { fz = u64_shl(fz, uint(sh)); ez -= sh; }\n"
+        "  }\n"
+        "  return f64_round_pack(nz, ez - 1, fz);\n"
+        "}\n"
+        "struct Norm64 { uint2 sig; int e; };\n"
+        "inline Norm64 f64_norm(uint2 a) {\n"
+        "  uint ea = f64_exp(a); uint2 f = f64_frac(a);\n"
+        "  if (ea == 0u) { uint s = u64_clz(f) - 11u; return Norm64{ u64_shl(f, s), 1 - int(s) }; }\n"
+        "  f.y |= 0x100000u; return Norm64{ f, int(ea) };\n"
+        "}\n"
+        "inline uint2 f64_mul(uint2 a, uint2 b) {\n"
+        "  bool nz = f64_neg_bit(a) != f64_neg_bit(b);\n"
+        "  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);\n"
+        "  if (f64_exp(a) == 0x7FFu) return f64_is_zero(b) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);\n"
+        "  if (f64_exp(b) == 0x7FFu) return f64_is_zero(a) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);\n"
+        "  if (f64_is_zero(a) || f64_is_zero(b)) return f64_signed(nz, 0u);\n"
+        "  Norm64 ma = f64_norm(a), mb = f64_norm(b); int ez = ma.e + mb.e - 0x3FF;\n"
+        "  U128 prod = mul64(u64_shl(ma.sig, 10u), u64_shl(mb.sig, 11u));\n"
+        "  uint2 fz = prod.hi; if (!u64_zero(prod.lo)) fz.x |= 1u;\n"
+        "  if (fz.y < 0x40000000u) { ez -= 1; fz = u64_shl(fz, 1u); }\n"
+        "  return f64_round_pack(nz, ez, fz);\n"
+        "}\n"
+        "inline uint2 f64_div(uint2 a, uint2 b) {\n"
+        "  bool nz = f64_neg_bit(a) != f64_neg_bit(b);\n"
+        "  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);\n"
+        "  if (f64_exp(a) == 0x7FFu) return (f64_exp(b) == 0x7FFu) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);\n"
+        "  if (f64_exp(b) == 0x7FFu) return f64_signed(nz, 0u);\n"
+        "  if (f64_is_zero(b)) return f64_is_zero(a) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);\n"
+        "  if (f64_is_zero(a)) return f64_signed(nz, 0u);\n"
+        "  Norm64 ma = f64_norm(a), mb = f64_norm(b); int ez = ma.e - mb.e + 0x3FE;\n"
+        "  uint2 rem = ma.sig; if (u64_lt(rem, mb.sig)) { ez -= 1; rem = u64_shl(rem, 1u); }\n"
+        "  uint2 q(0u);\n"
+        "  for (uint i = 0u; i < 63u; ++i) {\n"
+        "    q = u64_shl(q, 1u);\n"
+        "    if (!u64_lt(rem, mb.sig)) { rem = u64_sub(rem, mb.sig); q.x |= 1u; }\n"
+        "    rem = u64_shl(rem, 1u);\n"
+        "  }\n"
+        "  if (!u64_zero(rem)) q.x |= 1u;\n"
+        "  return f64_round_pack(nz, ez, q);\n"
+        "}\n"
+        "inline uint2 f32_to_f64(float x) {\n"
+        "  uint u = as_type<uint>(x), sign = u & 0x80000000u, exp32 = (u >> 23u) & 0xFFu, frac = u & 0x7FFFFFu;\n"
+        "  if (exp32 == 0u) {\n"
+        "    if (frac == 0u) return uint2(0u, sign);\n"
+        "    uint lz = clz(frac) - 8u; frac = (frac << lz) & 0x7FFFFFu;\n"
+        "    return uint2(frac << 29u, sign | (((1023u - 126u) - lz) << 20u) | (frac >> 3u));\n"
+        "  }\n"
+        "  if (exp32 == 0xFFu) return uint2(frac << 29u, sign | 0x7FF00000u | (frac >> 3u));\n"
+        "  return uint2(frac << 29u, sign | ((exp32 + (1023u - 127u)) << 20u) | (frac >> 3u));\n"
+        "}\n"
+        "inline float f64_to_f32(uint2 a) {\n"
+        "  uint sign = a.y & 0x80000000u, exp64 = (a.y >> 20u) & 0x7FFu, frac_hi = a.y & 0xFFFFFu;\n"
+        "  if (exp64 == 0u) return as_type<float>(sign);\n"
+        "  if (exp64 == 0x7FFu) return as_type<float>(sign | 0x7F800000u | (((frac_hi | a.x) != 0u) ? 0x400000u : 0u));\n"
+        "  int e32 = int(exp64) - (1023 - 127);\n"
+        "  if (e32 >= 255) return as_type<float>(sign | 0x7F800000u);\n"
+        "  uint2 sig53(a.x, 0x100000u | frac_hi);\n"
+        "  if (e32 <= 0) {\n"
+        "    uint sh = uint(1 - e32); if (sh > 25u) return as_type<float>(sign);\n"
+        "    uint2 shifted = u64_shr_jam(sig53, sh);\n"
+        "    uint q = (shifted.y << 3u) | (shifted.x >> 29u), rem = shifted.x & 0x1FFFFFFFu;\n"
+        "    bool rup = (rem > 0x10000000u) || (rem == 0x10000000u && (q & 1u) != 0u);\n"
+        "    return as_type<float>(sign | (q + (rup ? 1u : 0u)));\n"
+        "  }\n"
+        "  uint sig23 = ((frac_hi << 3u) | (a.x >> 29u)) & 0x7FFFFFu, rem29 = a.x & 0x1FFFFFFFu;\n"
+        "  bool rup = (rem29 > 0x10000000u) || (rem29 == 0x10000000u && (sig23 & 1u) != 0u);\n"
+        "  return as_type<float>(sign | (((uint(e32) << 23u) | sig23) + (rup ? 1u : 0u)));\n"
+        "}\n\n"
+    );
+}
 
 EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWgslBuf* out) {
     if (!spec || !spec->iso_pressure_expr || !out) return EWGSL_ERR_INVALID_ARG;
-    if (spec->precision == EMPM_PREC_SF64) return EWGSL_ERR_INVALID_ARG; /* Audit #14: fail-closed until Metal sf64 emitted */
+    const int use_sf64 = (spec->precision == EMPM_PREC_SF64);
     const int do_sort = spec->enable_cell_sort ? 1 : 0;
 
     mbuf_cat(out,
         "// ULG 2.0 Eshkol Law-Kernel MLS-MPM v2 (Apple Metal MSL 3.0 — 2.5 KiB SRAM Cell-Reduced P2G)\n"
         "#include <metal_stdlib>\n"
         "using namespace metal;\n\n"
+    );
+    if (use_sf64) emit_metal_sf64_prelude(out);
+    mbuf_cat(out,
         "struct MpmParams {\n"
         "  uint4 grid_dims; uint4 counts;\n"
         "  float4 origin_dt; float4 spacing_g; float4 scale_fric;\n"
@@ -2067,7 +2310,11 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
         "  constant MpmParams& mp [[buffer(0)]], device const UnifiedMatRow* materials [[buffer(1)]],\n"
         "  device const UnifiedMpmMeta* mpm_meta [[buffer(2)]], device const uint* active_cids [[buffer(3)]],\n"
         "  device const uint2* cell_span [[buffer(4)]], device const uint* sorted_pidx [[buffer(5)]],\n"
-        "  device const float4* p_soa [[buffer(6)]], device float4* cell_corners [[buffer(7)]],\n"
+        "  device const float4* p_soa [[buffer(6)]], "
+    );
+    if (use_sf64) mbuf_cat(out, "device uint4* cell_corners [[buffer(7)]],\n");
+    else mbuf_cat(out, "device float4* cell_corners [[buffer(7)]],\n");
+    mbuf_cat(out,
         "  uint aid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {\n"
         "  threadgroup uint4 sh_info;\n"
         "  threadgroup float4 sh_fpos_m[32], sh_v_dt[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];\n"
@@ -2082,7 +2329,13 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
         "  uint n_mats = max(1u, mp.spawn_cfg.w);\n"
         "  int a_off = int(tid % 3u), b_off = int((tid / 3u) % 3u), c_off = int(tid / 9u);\n"
         "  bool is_center = (tid == 13u);\n"
-        "  float m_acc = 0.0f; float3 p_acc(0.0f); float eth_acc = 0.0f, mcp_acc = 0.0f, pinned_any = 0.0f;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out, "  uint2 m_acc(0u), px_acc(0u), py_acc(0u), pz_acc(0u); float eth_acc = 0.0f, mcp_acc = 0.0f, pinned_any = 0.0f;\n");
+    } else {
+        mbuf_cat(out, "  float m_acc = 0.0f; float3 p_acc(0.0f); float eth_acc = 0.0f, mcp_acc = 0.0f, pinned_any = 0.0f;\n");
+    }
+    mbuf_cat(out,
         "  for (uint base = 0u; base < cnt; base += 32u) {\n"
         "    uint chunk = min(32u, cnt - base);\n"
         "    if (tid < chunk) {\n"
@@ -2102,7 +2355,7 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
         "          float melt_f = clamp(sth.x, 0.0f, 1.0f), dmg = clamp(sth.y, 0.0f, 1.0f), vol0 = max(1e-7f, vel_v0.w);\n"
         "          float3x3 F(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, p_soa[5u*cap+pi].xyz);\n"
         "          float3x3 C(p_soa[6u*cap+pi].xyz, p_soa[7u*cap+pi].xyz, p_soa[8u*cap+pi].xyz);\n"
-        "          float J = clamp(mat3_det(F), 0.35f, 3.0f);\n"
+        "          float det_f = mat3_det(F); float J = (det_f > 0.05f) ? clamp(det_f, 0.35f, 3.0f) : 0.35f;\n"
         "          float intact_tens = (1.0f - melt_f) * (1.0f - dmg) * (1.0f - dmg);\n"
         "          float k_vol = (J < 1.0f) ? (k_num * mix(1.0f, 0.45f, melt_f)) : (k_num * intact_tens);\n"
         "          float p_iso = eshkol_iso_pressure(J, k_vol);\n"
@@ -2142,50 +2395,112 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
         "        float4 v_dt = sh_v_dt[k], a0_m = sh_a0_mcp[k], a1_p = sh_a1_pin[k], a2 = sh_a2_pad[k];\n"
         "        float3 dpos((float(a_off) - fm.x) * dx, (float(b_off) - fm.y) * dy, (float(c_off) - fm.z) * dz);\n"
         "        float3 aff = mass * v_dt.xyz + a0_m.xyz * dpos.x + a1_p.xyz * dpos.y + a2.xyz * dpos.z;\n"
-        "        m_acc += w * mass; p_acc += w * aff;\n"
-        "        if (a0_m.w > 1e-12f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "        uint2 w64 = f32_to_f64(w);\n"
+            "        m_acc = f64_add(m_acc, f64_mul(w64, f32_to_f64(mass)));\n"
+            "        px_acc = f64_add(px_acc, f64_mul(w64, f32_to_f64(aff.x)));\n"
+            "        py_acc = f64_add(py_acc, f64_mul(w64, f32_to_f64(aff.y)));\n"
+            "        pz_acc = f64_add(pz_acc, f64_mul(w64, f32_to_f64(aff.z)));\n"
+        );
+    } else {
+        mbuf_cat(out, "        m_acc += w * mass; p_acc += w * aff;\n");
+    }
+    mbuf_cat(out,
+        "        if (a0_m.w > 0.0f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }\n"
         "        if (is_center && a1_p.w > 0.5f) pinned_any = 1.0f;\n"
         "      }\n"
         "    }\n"
         "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
         "  }\n"
-        "  if (tid < 27u) {\n"
-        "    uint oi = (aid * 27u + tid) * 2u;\n"
-        "    cell_corners[oi] = float4(p_acc, m_acc);\n"
-        "    cell_corners[oi + 1u] = float4(eth_acc, mcp_acc, pinned_any, 0.0f);\n"
-        "  }\n"
-        "}\n\n"
-        "kernel void mpm_node_collect_update(\n"
-        "  constant MpmParams& mp [[buffer(0)]], device const uint* cell_active_id [[buffer(1)]],\n"
-        "  device const float4* cell_corners [[buffer(2)]], device float4* grid_out [[buffer(3)]],\n"
-        "  uint3 gid [[thread_position_in_grid]]) {\n"
-        "  uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;\n"
-        "  uint ix = gid.x, iy = gid.y, iz = gid.z;\n"
-        "  if (ix >= nx || iy >= ny || iz >= nz) return;\n"
-        "  uint n_idx = (iz * ny + iy) * nx + ix, n_total = mp.grid_dims.w;\n"
-        "  float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;\n"
-        "  float m_acc = 0.0f; float3 p_acc(0.0f); float eth_acc = 0.0f, mcp_acc = 0.0f; bool is_pinned = false;\n"
-        "  int bx_min = max(0, int(ix) - 2), bx_max = min(int(nx) - 3, int(ix));\n"
-        "  int by_min = max(0, int(iy) - 2), by_max = min(int(ny) - 3, int(iy));\n"
-        "  int bz_min = max(0, int(iz) - 2), bz_max = min(int(nz) - 3, int(iz));\n"
-        "  for (int bz = bz_min; bz <= bz_max; ++bz) {\n"
-        "    uint c_off = uint(int(iz) - bz);\n"
-        "    for (int by = by_min; by <= by_max; ++by) {\n"
-        "      uint b_off = uint(int(iy) - by);\n"
-        "      for (int bx = bx_min; bx <= bx_max; ++bx) {\n"
-        "        uint cid = (uint(bz) * ny + uint(by)) * nx + uint(bx);\n"
-        "        uint aid = cell_active_id[cid];\n"
-        "        if (aid == 0xffffffffu) continue;\n"
-        "        uint corner = (c_off * 3u + b_off) * 3u + uint(int(ix) - bx);\n"
-        "        uint ci = (aid * 27u + corner) * 2u;\n"
-        "        float4 pm = cell_corners[ci], th = cell_corners[ci + 1u];\n"
-        "        m_acc += pm.w; p_acc += pm.xyz; eth_acc += th.x; mcp_acc += th.y;\n"
-        "        if (th.z > 0.5f) is_pinned = true;\n"
-        "      }\n"
-        "    }\n"
-        "  }\n"
-        "  if (!(m_acc > 1e-12f)) { grid_out[n_idx] = float4(0.0f); grid_out[n_total + n_idx] = float4(mp.fsi1.w, 0, 0, 0); return; }\n"
-        "  float3 v = p_acc / m_acc;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "  if (tid < 27u) {\n"
+            "    uint oi = (aid * 27u + tid) * 3u;\n"
+            "    cell_corners[oi] = uint4(px_acc.x, px_acc.y, py_acc.x, py_acc.y);\n"
+            "    cell_corners[oi + 1u] = uint4(pz_acc.x, pz_acc.y, m_acc.x, m_acc.y);\n"
+            "    cell_corners[oi + 2u] = uint4(as_type<uint>(eth_acc), as_type<uint>(mcp_acc), as_type<uint>(pinned_any), 0u);\n"
+            "  }\n"
+            "}\n\n"
+            "kernel void mpm_node_collect_update(\n"
+            "  constant MpmParams& mp [[buffer(0)]], device const uint* cell_active_id [[buffer(1)]],\n"
+            "  device const uint4* cell_corners [[buffer(2)]], device float4* grid_out [[buffer(3)]],\n"
+            "  uint3 gid [[thread_position_in_grid]]) {\n"
+            "  uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;\n"
+            "  uint ix = gid.x, iy = gid.y, iz = gid.z;\n"
+            "  if (ix >= nx || iy >= ny || iz >= nz) return;\n"
+            "  uint n_idx = (iz * ny + iy) * nx + ix, n_total = mp.grid_dims.w;\n"
+            "  float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;\n"
+            "  uint2 m64(0u), px64(0u), py64(0u), pz64(0u); float eth_acc = 0.0f, mcp_acc = 0.0f; bool is_pinned = false;\n"
+            "  int bx_min = max(0, int(ix) - 2), bx_max = min(int(nx) - 3, int(ix));\n"
+            "  int by_min = max(0, int(iy) - 2), by_max = min(int(ny) - 3, int(iy));\n"
+            "  int bz_min = max(0, int(iz) - 2), bz_max = min(int(nz) - 3, int(iz));\n"
+            "  for (int bz = bz_min; bz <= bz_max; ++bz) {\n"
+            "    uint c_off = uint(int(iz) - bz);\n"
+            "    for (int by = by_min; by <= by_max; ++by) {\n"
+            "      uint b_off = uint(int(iy) - by);\n"
+            "      for (int bx = bx_min; bx <= bx_max; ++bx) {\n"
+            "        uint cid = (uint(bz) * ny + uint(by)) * nx + uint(bx);\n"
+            "        uint aid = cell_active_id[cid];\n"
+            "        if (aid == 0xffffffffu) continue;\n"
+            "        uint corner = (c_off * 3u + b_off) * 3u + uint(int(ix) - bx);\n"
+            "        uint ci = (aid * 27u + corner) * 3u;\n"
+            "        uint4 c0 = cell_corners[ci], c1 = cell_corners[ci + 1u], c2 = cell_corners[ci + 2u];\n"
+            "        px64 = f64_add(px64, c0.xy); py64 = f64_add(py64, c0.zw);\n"
+            "        pz64 = f64_add(pz64, c1.xy); m64 = f64_add(m64, c1.zw);\n"
+            "        eth_acc += as_type<float>(c2.x); mcp_acc += as_type<float>(c2.y);\n"
+            "        if (as_type<float>(c2.z) > 0.5f) is_pinned = true;\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "  float m_acc = f64_to_f32(m64);\n"
+            "  if (!(m_acc > 1e-12f)) { grid_out[n_idx] = float4(0.0f); grid_out[n_total + n_idx] = float4(mp.fsi1.w, 0, 0, 0); return; }\n"
+            "  float3 v(f64_to_f32(f64_div(px64, m64)), f64_to_f32(f64_div(py64, m64)), f64_to_f32(f64_div(pz64, m64)));\n"
+        );
+    } else {
+        mbuf_cat(out,
+            "  if (tid < 27u) {\n"
+            "    uint oi = (aid * 27u + tid) * 2u;\n"
+            "    cell_corners[oi] = float4(p_acc, m_acc);\n"
+            "    cell_corners[oi + 1u] = float4(eth_acc, mcp_acc, pinned_any, 0.0f);\n"
+            "  }\n"
+            "}\n\n"
+            "kernel void mpm_node_collect_update(\n"
+            "  constant MpmParams& mp [[buffer(0)]], device const uint* cell_active_id [[buffer(1)]],\n"
+            "  device const float4* cell_corners [[buffer(2)]], device float4* grid_out [[buffer(3)]],\n"
+            "  uint3 gid [[thread_position_in_grid]]) {\n"
+            "  uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;\n"
+            "  uint ix = gid.x, iy = gid.y, iz = gid.z;\n"
+            "  if (ix >= nx || iy >= ny || iz >= nz) return;\n"
+            "  uint n_idx = (iz * ny + iy) * nx + ix, n_total = mp.grid_dims.w;\n"
+            "  float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;\n"
+            "  float m_acc = 0.0f; float3 p_acc(0.0f); float eth_acc = 0.0f, mcp_acc = 0.0f; bool is_pinned = false;\n"
+            "  int bx_min = max(0, int(ix) - 2), bx_max = min(int(nx) - 3, int(ix));\n"
+            "  int by_min = max(0, int(iy) - 2), by_max = min(int(ny) - 3, int(iy));\n"
+            "  int bz_min = max(0, int(iz) - 2), bz_max = min(int(nz) - 3, int(iz));\n"
+            "  for (int bz = bz_min; bz <= bz_max; ++bz) {\n"
+            "    uint c_off = uint(int(iz) - bz);\n"
+            "    for (int by = by_min; by <= by_max; ++by) {\n"
+            "      uint b_off = uint(int(iy) - by);\n"
+            "      for (int bx = bx_min; bx <= bx_max; ++bx) {\n"
+            "        uint cid = (uint(bz) * ny + uint(by)) * nx + uint(bx);\n"
+            "        uint aid = cell_active_id[cid];\n"
+            "        if (aid == 0xffffffffu) continue;\n"
+            "        uint corner = (c_off * 3u + b_off) * 3u + uint(int(ix) - bx);\n"
+            "        uint ci = (aid * 27u + corner) * 2u;\n"
+            "        float4 pm = cell_corners[ci], th = cell_corners[ci + 1u];\n"
+            "        m_acc += pm.w; p_acc += pm.xyz; eth_acc += th.x; mcp_acc += th.y;\n"
+            "        if (th.z > 0.5f) is_pinned = true;\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "  if (!(m_acc > 1e-12f)) { grid_out[n_idx] = float4(0.0f); grid_out[n_total + n_idx] = float4(mp.fsi1.w, 0, 0, 0); return; }\n"
+            "  float3 v = p_acc / m_acc;\n"
+        );
+    }
+    mbuf_cat(out,
         "  if (!(fabs(v.x) < 1e6f && fabs(v.y) < 1e6f && fabs(v.z) < 1e6f)) v = float3(0.0f);\n"
         "  float t_node = mp.fsi1.w, has_t = 0.0f;\n"
         "  if (mcp_acc > 1e-12f) { t_node = clamp(300.0f + eth_acc / mcp_acc, 1.9f, 10000.0f); has_t = 1.0f; }\n"
@@ -2268,7 +2583,7 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
         "  float3x3 F_old(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, p_soa[5u*cap+pi].xyz);\n"
         "  float3x3 I_dtC(float3(1,0,0)+dt*c0, float3(0,1,0)+dt*c1, float3(0,0,1)+dt*c2);\n"
         "  float3x3 F_new = I_dtC * F_old;\n"
-        "  float det_trial = mat3_det(F_new), J_new = clamp(det_trial, 0.35f, 3.0f);\n"
+        "  float det_trial = mat3_det(F_new), J_new = (det_trial > 0.05f) ? clamp(det_trial, 0.35f, 3.0f) : 0.35f;\n"
         "  if (melt_f >= 0.65f || !(det_trial > 0.05f)) {\n"
         "    float s_iso = pow(J_new, 1.0f / 3.0f);\n"
         "    F_new = float3x3(float3(s_iso,0,0), float3(0,s_iso,0), float3(0,0,s_iso));\n"
@@ -2298,6 +2613,998 @@ EshkolWgslStatus eshkol_emit_mpm_metal(const EshkolMpmKernelSpec* spec, EshkolWg
     return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
 }
 
+EshkolWgslStatus eshkol_emit_mpm_sse1_wgsl(const EshkolMpmKernelSpec* spec, EshkolWgslBuf* out) {
+    if (!spec || !spec->iso_pressure_expr || !out) return EWGSL_ERR_INVALID_ARG;
+    const int use_sf64 = (spec->precision == EMPM_PREC_SF64);
+    const int do_sort = spec->enable_cell_sort ? 1 : 0;
+
+    mbuf_cat(out,
+        "// ============================================================================\n"
+        "// ULG 2.0 Canonical ADR-0003 SSE1/SST1-Native Eshkol Multi-Law MLS-MPM (WGSL)\n"
+        "// Consumes schroederSpatialDirectoryGpu single-buffer SSE1 (0x53534531) +\n"
+        "// SST1 (0x53535431) directly (ZERO private grid, ZERO duplicate prefix scan),\n"
+        "// 2.5 KiB Workgroup-SRAM Cell-Reduced P2G via dispatchWorkgroupsIndirect,\n"
+        "// Dynamic Eshkol Constitutive/Stefan/Fourier/Representative-Sampling Laws,\n"
+        "// and Direct Sparse-Brick Atlas Emitter for webgpu-marching-cubes.\n"
+        "// ============================================================================\n\n"
+    );
+
+    if (use_sf64) emit_wgsl_sf64_prelude(out);
+
+    mbuf_cat(out,
+        "const SS_DIR_MAGIC_U32: u32 = 0x53534531u;\n"
+        "const SS_TILE_AUX_MAGIC_U32: u32 = 0x53535431u;\n"
+        "const SS_DIR_INVALID_CELL: u32 = 0xffffffffu;\n\n"
+        "struct MpmParams {\n"
+        "  grid_dims: vec4<u32>,\n"
+        "  counts: vec4<u32>,\n"
+        "  origin_dt: vec4<f32>,\n"
+        "  spacing_g: vec4<f32>,\n"
+        "  scale_fric: vec4<f32>,\n"
+        "  fsi0: vec4<f32>,\n"
+        "  fsi1: vec4<f32>,\n"
+        "  heat0: vec4<f32>,\n"
+        "  heat1: vec4<f32>,\n"
+        "  spawn_cfg: vec4<u32>,\n"
+        "  obs0: vec4<f32>,\n"
+        "  melt_cfg: vec4<u32>,\n"
+        "  interact0: vec4<f32>,\n"
+        "  interact1: vec4<f32>,\n"
+        "};\n\n"
+        "struct UnifiedMatRow {\n"
+        "  mech: vec4<f32>, thermo: vec4<f32>, phase: vec4<f32>, em: vec4<f32>,\n"
+        "  nuc: vec4<f32>, nuc2: vec4<f32>, pbr0: vec4<f32>, pbr1: vec4<f32>,\n"
+        "};\n\n"
+        "struct UnifiedMpmMeta {\n"
+        "  mat_id: u32, body_id: u32, flags: u32, source_elem_idx: u32,\n"
+        "};\n\n"
+        "struct UnifiedMpmParticleAoS {\n"
+        "  pos_m: vec4<f32>, vel_v0: vec4<f32>, f0_j: vec4<f32>, f1_ep: vec4<f32>,\n"
+        "  f2_r: vec4<f32>, c0_mf: vec4<f32>, c1_dm: vec4<f32>, c2_t: vec4<f32>,\n"
+        "};\n\n"
+    );
+
+    /* Emit ALL 5 Eshkol-derived constitutive, thermodynamic & representative laws */
+    EshkolWgslStatus st = EWGSL_OK;
+    mbuf_cat(out, "fn eshkol_iso_pressure(J: f32, k_vol: f32) -> f32 {\n  return ");
+    st = eshkol_wgsl_emit_expr(spec->iso_pressure_expr, "law_params", out);
+    if (st != EWGSL_OK) return st;
+    mbuf_cat(out, ";\n}\n\nfn eshkol_tait_pressure(j_val: f32, stiffnessPa: f32, gamma: f32) -> f32 {\n  return ");
+    if (spec->tait_pressure_expr) {
+        st = eshkol_wgsl_emit_expr(spec->tait_pressure_expr, "law_params", out);
+        if (st != EWGSL_OK) return st;
+    } else {
+        mbuf_cat(out, "stiffnessPa * (pow(1.0 / j_val, gamma) - 1.0)");
+    }
+    mbuf_cat(out, ";\n}\n\nfn eshkol_stefan_melt_fraction(h_spec: f32, h_sol: f32, dh_fus: f32) -> f32 {\n  return ");
+    if (spec->stefan_melt_expr) {
+        st = eshkol_wgsl_emit_expr(spec->stefan_melt_expr, "law_params", out);
+        if (st != EWGSL_OK) return st;
+    } else {
+        mbuf_cat(out, "min(1.0, max(0.0, (h_spec - h_sol) / dh_fus))");
+    }
+    mbuf_cat(out, ";\n}\n\nfn eshkol_fourier_cond_alpha(k_th: f32, rho0: f32, cp_mat: f32, dt: f32, dx_min: f32) -> f32 {\n  return ");
+    if (spec->fourier_alpha_expr) {
+        st = eshkol_wgsl_emit_expr(spec->fourier_alpha_expr, "law_params", out);
+        if (st != EWGSL_OK) return st;
+    } else {
+        mbuf_cat(out, "min(0.20, max(0.0, 2.0 * ((k_th / (rho0 * cp_mat)) * dt) / (dx_min * dx_min)))");
+    }
+    mbuf_cat(out, ";\n}\n\nfn eshkol_rep_mass_scale(mass_phys: f32, rep_count: f32) -> f32 {\n  return ");
+    if (spec->rep_mass_expr) {
+        st = eshkol_wgsl_emit_expr(spec->rep_mass_expr, "law_params", out);
+        if (st != EWGSL_OK) return st;
+    } else {
+        mbuf_cat(out, "mass_phys * max(1.0, rep_count)");
+    }
+    mbuf_cat(out, ";\n}\n\n");
+
+    mbuf_cat(out,
+        "fn ss_signed_order_u32(v: i32) -> u32 { return bitcast<u32>(v) ^ 0x80000000u; }\n"
+        "fn ss_unsign_order_i32(u: u32) -> i32 { return bitcast<i32>(u ^ 0x80000000u); }\n"
+        "fn ss_dir_header_ok(magic: u32, ver: u32, status: u32) -> bool {\n"
+        "  return (magic == SS_DIR_MAGIC_U32) && (ver == 1u || ver == 2u) && ((status & 3u) == 3u) && ((status & 28u) == 0u);\n"
+        "}\n"
+        "fn ss_dir_aux_safe(dir_len: u32, w32: u32, w17: u32) -> u32 {\n"
+        "  if (dir_len < 48u || w32 > dir_len || w17 > dir_len - w32) { return SS_DIR_INVALID_CELL; }\n"
+        "  let aux = w32 + w17;\n"
+        "  if (aux > dir_len || dir_len - aux < 16u) { return SS_DIR_INVALID_CELL; }\n"
+        "  return aux;\n"
+        "}\n"
+        "fn bspline_w(f: f32) -> vec3<f32> {\n"
+        "  let a = 1.5 - f; let b = f - 1.0; let c = f - 0.5;\n"
+        "  return vec3<f32>(0.5 * a * a, 0.75 - b * b, 0.5 * c * c);\n"
+        "}\n"
+        "fn mat3_det(m: mat3x3<f32>) -> f32 { return dot(m[0], cross(m[1], m[2])); }\n\n"
+        "fn svd3x3_polar_rot(F: mat3x3<f32>) -> mat3x3<f32> {\n"
+        "  let eye = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));\n"
+        "  var s00 = dot(F[0], F[0]); var s11 = dot(F[1], F[1]); var s22 = dot(F[2], F[2]);\n"
+        "  var s01 = dot(F[0], F[1]); var s02 = dot(F[0], F[2]); var s12 = dot(F[1], F[2]);\n"
+        "  let tr_s = s00 + s11 + s22;\n"
+        "  if (!(tr_s > 1.0e-12)) { return eye; }\n"
+        "  var v0 = vec3<f32>(1.0, 0.0, 0.0); var v1 = vec3<f32>(0.0, 1.0, 0.0); var v2 = vec3<f32>(0.0, 0.0, 1.0);\n"
+        "  for (var sw = 0u; sw < 6u; sw = sw + 1u) {\n"
+        "    if (abs(s01) > 1.0e-7 * (s00 + s11)) {\n"
+        "      let tau = (s11 - s00) / (2.0 * s01);\n"
+        "      let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);\n"
+        "      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;\n"
+        "      let ns00 = c*c*s00 - 2.0*s*c*s01 + s*s*s11; let ns11 = s*s*s00 + 2.0*s*c*s01 + c*c*s11;\n"
+        "      let ns02 = c*s02 - s*s12; let ns12 = s*s02 + c*s12;\n"
+        "      s00 = ns00; s11 = ns11; s01 = 0.0; s02 = ns02; s12 = ns12;\n"
+        "      let nv0 = c*v0 - s*v1; let nv1 = s*v0 + c*v1; v0 = nv0; v1 = nv1;\n"
+        "    }\n"
+        "    if (abs(s02) > 1.0e-7 * (s00 + s22)) {\n"
+        "      let tau = (s22 - s00) / (2.0 * s02);\n"
+        "      let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);\n"
+        "      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;\n"
+        "      let ns00 = c*c*s00 - 2.0*s*c*s02 + s*s*s22; let ns22 = s*s*s00 + 2.0*s*c*s02 + c*c*s22;\n"
+        "      let ns01 = c*s01 - s*s12; let ns12 = s*s01 + c*s12;\n"
+        "      s00 = ns00; s22 = ns22; s02 = 0.0; s01 = ns01; s12 = ns12;\n"
+        "      let nv0 = c*v0 - s*v2; let nv2 = s*v0 + c*v2; v0 = nv0; v2 = nv2;\n"
+        "    }\n"
+        "    if (abs(s12) > 1.0e-7 * (s11 + s22)) {\n"
+        "      let tau = (s22 - s11) / (2.0 * s12);\n"
+        "      let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);\n"
+        "      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;\n"
+        "      let ns11 = c*c*s11 - 2.0*s*c*s12 + s*s*s22; let ns22 = s*s*s11 + 2.0*s*c*s12 + c*c*s22;\n"
+        "      let ns01 = c*s01 - s*s02; let ns02 = s*s01 + c*s02;\n"
+        "      s11 = ns11; s22 = ns22; s12 = 0.0; s01 = ns01; s02 = ns02;\n"
+        "      let nv1 = c*v1 - s*v2; let nv2 = s*v1 + c*v2; v1 = nv1; v2 = nv2;\n"
+        "    }\n"
+        "  }\n"
+        "  var V = mat3x3<f32>(v0, v1, v2);\n"
+        "  if (mat3_det(V) < 0.0) { V[2] = -V[2]; }\n"
+        "  let b0 = F * V[0]; let b1 = F * V[1]; let b2 = F * V[2];\n"
+        "  let n0 = length(b0); let n1 = length(b1); let n2 = length(b2);\n"
+        "  let n_ref = max(1.0e-6, 1.0e-5 * sqrt(tr_s));\n"
+        "  let g0 = n0 > n_ref; let g1 = n1 > n_ref; let g2 = n2 > n_ref;\n"
+        "  var u0 = vec3<f32>(1.0, 0.0, 0.0); var u1 = vec3<f32>(0.0, 1.0, 0.0); var u2 = vec3<f32>(0.0, 0.0, 1.0);\n"
+        "  if (g0 && g1 && g2) {\n"
+        "    u0 = b0 / n0;\n"
+        "    let o1 = b1 - dot(b1, u0) * u0; u1 = o1 / max(1.0e-8, length(o1));\n"
+        "    let o2 = b2 - dot(b2, u0) * u0 - dot(b2, u1) * u1; u2 = o2 / max(1.0e-8, length(o2));\n"
+        "  } else if (g0 && g1) {\n"
+        "    u0 = b0 / n0; let o1 = b1 - dot(b1, u0) * u0; u1 = o1 / max(1.0e-8, length(o1)); u2 = cross(u0, u1);\n"
+        "  } else if (g0 && g2) {\n"
+        "    u0 = b0 / n0; let o2 = b2 - dot(b2, u0) * u0; u2 = o2 / max(1.0e-8, length(o2)); u1 = cross(u2, u0);\n"
+        "  } else if (g1 && g2) {\n"
+        "    u1 = b1 / n1; let o2 = b2 - dot(b2, u1) * u1; u2 = o2 / max(1.0e-8, length(o2)); u0 = cross(u1, u2);\n"
+        "  } else if (g0) {\n"
+        "    u0 = b0 / n0; let rv = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(u0.x) < 0.9);\n"
+        "    u1 = normalize(cross(u0, rv)); u2 = cross(u0, u1);\n"
+        "  } else if (g1) {\n"
+        "    u1 = b1 / n1; let rv = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(u1.x) < 0.9);\n"
+        "    u2 = normalize(cross(u1, rv)); u0 = cross(u1, u2);\n"
+        "  } else if (g2) {\n"
+        "    u2 = b2 / n2; let rv = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(u2.x) < 0.9);\n"
+        "    u0 = normalize(cross(u2, rv)); u1 = cross(u2, u0);\n"
+        "  } else { return eye; }\n"
+        "  var U = mat3x3<f32>(u0, u1, u2);\n"
+        "  if (mat3_det(U) < 0.0) {\n"
+        "    if (n0 <= n1 && n0 <= n2) { U[0] = -U[0]; }\n"
+        "    else if (n1 <= n0 && n1 <= n2) { U[1] = -U[1]; }\n"
+        "    else { U[2] = -U[2]; }\n"
+        "  }\n"
+        "  return U * transpose(V);\n"
+        "}\n\n"
+    );
+
+    /* Module 0: AoS <-> Flat SoA Arena (p_soa[5*cap+pi].w carries rep_count >= 1.0) */
+    mbuf_cat(out,
+        "// === MODULE: aos_soa_bridge ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> aos_in: array<UnifiedMpmParticleAoS>;\n"
+        "@group(0) @binding(2) var<storage, read_write> p_soa: array<vec4<f32>>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_import_aos(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let pi = gid.x; let cap = mp.counts.x;\n"
+        "  if (pi >= cap) { return; }\n"
+        "  let p = aos_in[pi];\n"
+        "  let rep_w = max(1.0, mp.interact0.x);\n"
+        "  p_soa[pi] = p.pos_m;\n"
+        "  p_soa[cap + pi] = p.vel_v0;\n"
+        "  p_soa[2u * cap + pi] = vec4<f32>(p.c0_mf.w, p.c1_dm.w, p.f1_ep.w, p.c2_t.w);\n"
+        "  p_soa[3u * cap + pi] = p.f0_j;\n"
+        "  p_soa[4u * cap + pi] = vec4<f32>(p.f1_ep.xyz, p.f2_r.w);\n"
+        "  p_soa[5u * cap + pi] = vec4<f32>(p.f2_r.xyz, rep_w);\n"
+        "  p_soa[6u * cap + pi] = vec4<f32>(p.c0_mf.xyz, 0.0);\n"
+        "  p_soa[7u * cap + pi] = vec4<f32>(p.c1_dm.xyz, 0.0);\n"
+        "  p_soa[8u * cap + pi] = vec4<f32>(p.c2_t.xyz, 0.0);\n"
+        "}\n\n"
+        "// === MODULE: soa_to_aos ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> p_soa: array<vec4<f32>>;\n"
+        "@group(0) @binding(2) var<storage, read_write> aos_out: array<UnifiedMpmParticleAoS>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_export_aos(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let pi = gid.x; let cap = mp.counts.x;\n"
+        "  if (pi >= cap) { return; }\n"
+        "  let pos_m = p_soa[pi]; let vel_v0 = p_soa[cap + pi]; let sth = p_soa[2u * cap + pi];\n"
+        "  let f0_j = p_soa[3u * cap + pi]; let f1_r = p_soa[4u * cap + pi]; let f2_p = p_soa[5u * cap + pi];\n"
+        "  let c0 = p_soa[6u * cap + pi]; let c1 = p_soa[7u * cap + pi]; let c2 = p_soa[8u * cap + pi];\n"
+        "  aos_out[pi] = UnifiedMpmParticleAoS(\n"
+        "    pos_m, vel_v0, f0_j,\n"
+        "    vec4<f32>(f1_r.xyz, sth.z), vec4<f32>(f2_p.xyz, f1_r.w),\n"
+        "    vec4<f32>(c0.xyz, sth.x), vec4<f32>(c1.xyz, sth.y), vec4<f32>(c2.xyz, sth.w)\n"
+        "  );\n"
+        "}\n\n"
+    );
+
+    /* Module 1: Validate canonical SSE1/SST1 header & populate indirect dispatch args (2 storage bufs) */
+    mbuf_cat(out,
+        "// === MODULE: sse1_prep_indirect ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> ss_dir: array<u32>;\n"
+        "@group(0) @binding(2) var<storage, read_write> active_meta: array<u32>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_sse1_prep_indirect(@builtin(local_invocation_id) lid: vec3<u32>) {\n"
+        "  if (lid.x != 0u) { return; }\n"
+        "  let dir_len = arrayLength(&ss_dir);\n"
+        "  var n_cells = 0u;\n"
+        "  if (dir_len >= 48u && ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) {\n"
+        "    let aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);\n"
+        "    if (aux != SS_DIR_INVALID_CELL && ss_dir[aux] == SS_TILE_AUX_MAGIC_U32) {\n"
+        "      let tile_cells = (mp.grid_dims.x - 2u) * (mp.grid_dims.y - 2u) * (mp.grid_dims.z - 2u);\n"
+        "      n_cells = min(ss_dir[18u], min(tile_cells, mp.counts.x));\n"
+        "    }\n"
+        "  }\n"
+        "  active_meta[0u] = n_cells;\n"
+        "  active_meta[1u] = 1u;\n"
+        "  active_meta[2u] = 1u;\n"
+        "  active_meta[3u] = (n_cells + 63u) / 64u;\n"
+        "}\n\n"
+    );
+
+    /* Module 2: Deterministic ascending pidx sort inside SSE1 cellMembers (1 storage buf) */
+    mbuf_cat(out,
+        "// === MODULE: sse1_cell_sort ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read_write> ss_dir: array<u32>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_sse1_cell_sort(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let dir_len = arrayLength(&ss_dir);\n"
+        "  if (dir_len < 48u || !ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) { return; }\n"
+        "  let aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);\n"
+        "  if (aux == SS_DIR_INVALID_CELL || ss_dir[aux] != SS_TILE_AUX_MAGIC_U32) { return; }\n"
+        "  let aid = gid.x;\n"
+        "  let tile_cells = (mp.grid_dims.x - 2u) * (mp.grid_dims.y - 2u) * (mp.grid_dims.z - 2u);\n"
+        "  let n_cells = min(ss_dir[18u], min(tile_cells, mp.counts.x));\n"
+        "  if (aid >= n_cells) { return; }\n"
+        "  let off_base = ss_dir[30u];\n"
+        "  let mem_base = ss_dir[31u];\n"
+        "  if (off_base > dir_len || aid + 1u >= dir_len - off_base) { return; }\n"
+        "  let start = ss_dir[off_base + aid];\n"
+        "  let end_i = ss_dir[off_base + aid + 1u];\n"
+        "  if (end_i <= start + 1u) { return; }\n"
+        "  let cnt = end_i - start;\n"
+        "  if (mem_base > dir_len || end_i > dir_len - mem_base) { return; }\n"
+    );
+    if (do_sort) {
+        mbuf_cat(out,
+            "  var gap = 1u;\n"
+            "  while (gap < cnt / 3u) { gap = gap * 3u + 1u; }\n"
+            "  while (gap >= 1u) {\n"
+            "    for (var i = gap; i < cnt; i = i + 1u) {\n"
+            "      let key = ss_dir[mem_base + start + i];\n"
+            "      var j = i;\n"
+            "      while (j >= gap && ss_dir[mem_base + start + j - gap] > key) {\n"
+            "        ss_dir[mem_base + start + j] = ss_dir[mem_base + start + j - gap];\n"
+            "        j = j - gap;\n"
+            "      }\n"
+            "      ss_dir[mem_base + start + j] = key;\n"
+            "    }\n"
+            "    gap = gap / 3u;\n"
+            "  }\n"
+        );
+    } else {
+        mbuf_cat(out, "  ss_dir[mem_base + start] = ss_dir[mem_base + start];\n");
+    }
+    mbuf_cat(out, "}\n\n");
+
+    /* Module 3: SSE1-Native 2.5 KiB Workgroup-SRAM Cell-Reduced P2G (ONLY 5/8 storage bufs!) */
+    mbuf_cat(out,
+        "// === MODULE: sse1_cell_reduce_p2g ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;\n"
+        "@group(0) @binding(2) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;\n"
+        "@group(0) @binding(3) var<storage, read> ss_dir: array<u32>;\n"
+        "@group(0) @binding(4) var<storage, read> p_soa: array<vec4<f32>>;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out, "@group(0) @binding(5) var<storage, read_write> cell_corners: array<vec4<u32>>;\n\n");
+    } else {
+        mbuf_cat(out, "@group(0) @binding(5) var<storage, read_write> cell_corners: array<vec4<f32>>;\n\n");
+    }
+    mbuf_cat(out,
+        "var<workgroup> sh_cell_info: vec4<u32>;\n"
+        "var<workgroup> sh_cell_xyz: vec4<i32>;\n"
+        "var<workgroup> sh_fpos_m: array<vec4<f32>, 32>;\n"
+        "var<workgroup> sh_v_dt: array<vec4<f32>, 32>;\n"
+        "var<workgroup> sh_a0_mcp: array<vec4<f32>, 32>;\n"
+        "var<workgroup> sh_a1_pin: array<vec4<f32>, 32>;\n"
+        "var<workgroup> sh_a2_pad: array<vec4<f32>, 32>;\n\n"
+        "@compute @workgroup_size(32)\n"
+        "fn mpm_sse1_cell_reduce_p2g(\n"
+        "  @builtin(workgroup_id) wgid: vec3<u32>,\n"
+        "  @builtin(local_invocation_id) lid: vec3<u32>\n"
+        ") {\n"
+        "  let aid = wgid.x; let tid = lid.x;\n"
+        "  if (tid == 0u) {\n"
+        "    let dir_len0 = arrayLength(&ss_dir);\n"
+        "    var start0 = 0u; var cnt0 = 0u; var mem0 = 0u;\n"
+        "    var cx0 = 0; var cy0 = 0; var cz0 = 0;\n"
+        "    if (dir_len0 >= 48u && ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) {\n"
+        "      let aux0 = ss_dir_aux_safe(dir_len0, ss_dir[32u], ss_dir[17u]);\n"
+        "      if (aux0 != SS_DIR_INVALID_CELL && ss_dir[aux0] == SS_TILE_AUX_MAGIC_U32) {\n"
+        "        let keys_off = ss_dir[29u];\n"
+        "        let off_base = ss_dir[30u];\n"
+        "        let mem_base = ss_dir[31u];\n"
+        "        let k_rel = aid * 5u;\n"
+        "        if (off_base <= dir_len0 && aid + 1u < dir_len0 - off_base &&\n"
+        "            keys_off <= dir_len0 && k_rel + 4u < dir_len0 - keys_off &&\n"
+        "            mem_base <= dir_len0) {\n"
+        "          let s_i = ss_dir[off_base + aid];\n"
+        "          let e_i = ss_dir[off_base + aid + 1u];\n"
+        "          if (e_i > s_i && e_i <= dir_len0 - mem_base) {\n"
+        "            let kb = keys_off + k_rel;\n"
+        "            start0 = s_i; cnt0 = e_i - s_i; mem0 = mem_base;\n"
+        "            cx0 = ss_unsign_order_i32(ss_dir[kb + 2u]);\n"
+        "            cy0 = ss_unsign_order_i32(ss_dir[kb + 3u]);\n"
+        "            cz0 = ss_unsign_order_i32(ss_dir[kb + 4u]);\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "    }\n"
+        "    sh_cell_info = vec4<u32>(start0, cnt0, mem0, 0u);\n"
+        "    sh_cell_xyz = vec4<i32>(cx0, cy0, cz0, 0);\n"
+        "  }\n"
+        "  let info = workgroupUniformLoad(&sh_cell_info);\n"
+        "  let cxyz = workgroupUniformLoad(&sh_cell_xyz);\n"
+        "  let start = info.x; let cnt = info.y; let mem_base = info.z;\n"
+        "  if (cnt == 0u) { return; }\n"
+        "  let bx = cxyz.x; let by = cxyz.y; let bz = cxyz.z;\n"
+        "  let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;\n"
+        "  let cap = mp.counts.x;\n"
+        "  let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;\n"
+        "  let dx_min = min(dx, min(dy, dz));\n"
+        "  let dt = mp.origin_dt.w;\n"
+        "  let n_mats = max(1u, arrayLength(&materials));\n"
+        "  let dir_len = arrayLength(&ss_dir);\n"
+        "  let a_off = i32(tid % 3u); let b_off = i32((tid / 3u) % 3u); let c_off = i32(tid / 9u);\n"
+        "  let is_center = (tid == 13u);\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "  var m_acc = vec2<u32>(0u, 0u); var px_acc = vec2<u32>(0u, 0u);\n"
+            "  var py_acc = vec2<u32>(0u, 0u); var pz_acc = vec2<u32>(0u, 0u);\n"
+        );
+    } else {
+        mbuf_cat(out, "  var m_acc = 0.0; var p_acc = vec3<f32>(0.0);\n");
+    }
+    mbuf_cat(out,
+        "  var eth_acc = 0.0; var mcp_acc = 0.0; var pinned_any = 0.0;\n"
+        "  for (var base = 0u; base < cnt; base = base + 32u) {\n"
+        "    let chunk = min(32u, cnt - base);\n"
+        "    if (tid < chunk) {\n"
+        "      let mpos = mem_base + start + base + tid;\n"
+        "      var pi = cap;\n"
+        "      if (mpos < dir_len) { pi = ss_dir[mpos]; }\n"
+        "      if (pi < cap) {\n"
+        "        let pos_m = p_soa[pi];\n"
+        "        let mass_raw = pos_m.w;\n"
+        "        if (mass_raw > 0.0) {\n"
+        "          let vel_v0 = p_soa[cap + pi];\n"
+        "          let sth = p_soa[2u * cap + pi];\n"
+        "          let f2_rep = p_soa[5u * cap + pi];\n"
+        "          let rep_w = max(f2_rep.w, max(1.0, mp.interact0.x));\n"
+        "          let mass = eshkol_rep_mass_scale(mass_raw, rep_w);\n"
+        "          let vol0 = max(1.0e-9, vel_v0.w) * (mass / mass_raw);\n"
+        "          let mt = mpm_meta[pi];\n"
+        "          let mat = materials[min(mt.mat_id, n_mats - 1u)];\n"
+        "          let rho0 = max(100.0, mat.mech.x);\n"
+        "          let k_mat = max(1.0e8, mat.mech.y);\n"
+        "          let g_mat = max(0.0, mat.mech.z);\n"
+        "          let cp_mat = max(120.0, mat.thermo.z);\n"
+        "          let k_th = max(0.1, mat.thermo.w);\n"
+        "          let m_mat = k_mat + 1.3333333 * g_mat;\n"
+        "          let cfl_r = dx_min / max(1.0e-5, dt);\n"
+        "          let stiff_scale = min(1.0, (0.14 * rho0 * cfl_r * cfl_r) / max(1.0e5, m_mat));\n"
+        "          let k_num = k_mat * stiff_scale; let g_num = g_mat * stiff_scale;\n"
+        "          let melt_f = clamp(sth.x, 0.0, 1.0); let dmg = clamp(sth.y, 0.0, 1.0);\n"
+        "          let F = mat3x3<f32>(p_soa[3u * cap + pi].xyz, p_soa[4u * cap + pi].xyz, f2_rep.xyz);\n"
+        "          let C = mat3x3<f32>(p_soa[6u * cap + pi].xyz, p_soa[7u * cap + pi].xyz, p_soa[8u * cap + pi].xyz);\n"
+        "          let det_f = mat3_det(F);\n"
+        "          let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);\n"
+        "          let intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);\n"
+        "          let k_vol = select(k_num * intact_tens, k_num * mix(1.0, 0.45, melt_f), J < 1.0);\n"
+        "          let p_solid = eshkol_iso_pressure(J, k_vol);\n"
+        "          let p_liq = -eshkol_tait_pressure(clamp(J, 0.5, 2.0), k_num * 0.08, 7.0);\n"
+        "          let p_iso = mix(p_solid, p_liq, smoothstep(0.45, 0.85, melt_f));\n"
+        "          let g_eff = g_num * intact_tens;\n"
+        "          let B = F * transpose(F);\n"
+        "          let j_m23 = pow(J, -2.0 / 3.0);\n"
+        "          let iso_diag = (B[0].x + B[1].y + B[2].z) * j_m23 * (1.0 / 3.0);\n"
+        "          let mu_visc = melt_f * min(k_num * dt * 0.25, 2.5e3);\n"
+        "          let sym_c0 = vec3<f32>(2.0*C[0].x, C[0].y+C[1].x, C[0].z+C[2].x);\n"
+        "          let sym_c1 = vec3<f32>(C[1].x+C[0].y, 2.0*C[1].y, C[1].z+C[2].y);\n"
+        "          let sym_c2 = vec3<f32>(C[2].x+C[0].z, C[2].y+C[1].z, 2.0*C[2].z);\n"
+        "          let tau0 = vec3<f32>(p_iso + g_eff*(B[0].x*j_m23 - iso_diag) + mu_visc*sym_c0.x, g_eff*(B[0].y*j_m23) + mu_visc*sym_c0.y, g_eff*(B[0].z*j_m23) + mu_visc*sym_c0.z);\n"
+        "          let tau1 = vec3<f32>(g_eff*(B[1].x*j_m23) + mu_visc*sym_c1.x, p_iso + g_eff*(B[1].y*j_m23 - iso_diag) + mu_visc*sym_c1.y, g_eff*(B[1].z*j_m23) + mu_visc*sym_c1.z);\n"
+        "          let tau2 = vec3<f32>(g_eff*(B[2].x*j_m23) + mu_visc*sym_c2.x, g_eff*(B[2].y*j_m23) + mu_visc*sym_c2.y, p_iso + g_eff*(B[2].z*j_m23 - iso_diag) + mu_visc*sym_c2.z);\n"
+        "          let A0 = mass * C[0] + tau0 * (-(dt * vol0) * (4.0 / (dx * dx)));\n"
+        "          let A1 = mass * C[1] + tau1 * (-(dt * vol0) * (4.0 / (dy * dy)));\n"
+        "          let A2 = mass * C[2] + tau2 * (-(dt * vol0) * (4.0 / (dz * dz)));\n"
+        "          let gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);\n"
+        "          let gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);\n"
+        "          let gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);\n"
+        "          let fx = clamp(gx - f32(bx), 0.0, 2.0);\n"
+        "          let fy = clamp(gy - f32(by), 0.0, 2.0);\n"
+        "          let fz = clamp(gz - f32(bz), 0.0, 2.0);\n"
+        "          let cond_frac = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);\n"
+        "          let mcp_cond = mass * cp_mat * cond_frac;\n"
+        "          let dt_temp = clamp(sth.w - 300.0, -299.0, 9500.0);\n"
+        "          let pin_f = select(0.0, 1.0, ((mt.flags & 1u) != 0u) && (melt_f < 0.55));\n"
+        "          sh_fpos_m[tid] = vec4<f32>(fx, fy, fz, mass);\n"
+        "          sh_v_dt[tid] = vec4<f32>(vel_v0.xyz, dt_temp);\n"
+        "          sh_a0_mcp[tid] = vec4<f32>(A0, mcp_cond);\n"
+        "          sh_a1_pin[tid] = vec4<f32>(A1, pin_f);\n"
+        "          sh_a2_pad[tid] = vec4<f32>(A2, 0.0);\n"
+        "        } else { sh_fpos_m[tid] = vec4<f32>(0.0); }\n"
+        "      } else { sh_fpos_m[tid] = vec4<f32>(0.0); }\n"
+        "    }\n"
+        "    workgroupBarrier();\n"
+        "    if (tid < 27u) {\n"
+        "      for (var k = 0u; k < chunk; k = k + 1u) {\n"
+        "        let fm = sh_fpos_m[k]; let mass = fm.w;\n"
+        "        if (mass <= 0.0) { continue; }\n"
+        "        let wx = bspline_w(fm.x); let wy = bspline_w(fm.y); let wz = bspline_w(fm.z);\n"
+        "        let w = wx[a_off] * wy[b_off] * wz[c_off];\n"
+        "        if (w <= 0.0) { continue; }\n"
+        "        let v_dt = sh_v_dt[k]; let a0_m = sh_a0_mcp[k]; let a1_p = sh_a1_pin[k]; let a2 = sh_a2_pad[k];\n"
+        "        let dpos = vec3<f32>((f32(a_off) - fm.x) * dx, (f32(b_off) - fm.y) * dy, (f32(c_off) - fm.z) * dz);\n"
+        "        let aff = mass * v_dt.xyz + a0_m.xyz * dpos.x + a1_p.xyz * dpos.y + a2.xyz * dpos.z;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "        let w64 = f32_to_f64(w);\n"
+            "        m_acc = f64_add(m_acc, f64_mul(w64, f32_to_f64(mass)));\n"
+            "        px_acc = f64_add(px_acc, f64_mul(w64, f32_to_f64(aff.x)));\n"
+            "        py_acc = f64_add(py_acc, f64_mul(w64, f32_to_f64(aff.y)));\n"
+            "        pz_acc = f64_add(pz_acc, f64_mul(w64, f32_to_f64(aff.z)));\n"
+        );
+    } else {
+        mbuf_cat(out,
+            "        m_acc = m_acc + w * mass;\n"
+            "        p_acc = p_acc + w * aff;\n"
+        );
+    }
+    mbuf_cat(out,
+        "        if (a0_m.w > 0.0) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }\n"
+        "        if (is_center && a1_p.w > 0.5) { pinned_any = 1.0; }\n"
+        "      }\n"
+        "    }\n"
+        "    workgroupBarrier();\n"
+        "  }\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "  if (tid < 27u) {\n"
+            "    let out_i = (aid * 27u + tid) * 3u;\n"
+            "    if (out_i + 2u < arrayLength(&cell_corners)) {\n"
+            "      cell_corners[out_i] = vec4<u32>(px_acc.x, px_acc.y, py_acc.x, py_acc.y);\n"
+            "      cell_corners[out_i + 1u] = vec4<u32>(pz_acc.x, pz_acc.y, m_acc.x, m_acc.y);\n"
+            "      cell_corners[out_i + 2u] = vec4<u32>(bitcast<u32>(eth_acc), bitcast<u32>(mcp_acc), bitcast<u32>(pinned_any), 0u);\n"
+            "    }\n"
+            "  }\n"
+            "}\n\n"
+        );
+    } else {
+        mbuf_cat(out,
+            "  if (tid < 27u) {\n"
+            "    let out_i = (aid * 27u + tid) * 2u;\n"
+            "    if (out_i + 1u < arrayLength(&cell_corners)) {\n"
+            "      cell_corners[out_i] = vec4<f32>(p_acc, m_acc);\n"
+            "      cell_corners[out_i + 1u] = vec4<f32>(eth_acc, mcp_acc, pinned_any, 0.0);\n"
+            "    }\n"
+            "  }\n"
+            "}\n\n"
+        );
+    }
+
+    /* Module 4: SSE1/SST1 O(1) Node Collect + Grid Update (ONLY 3/8 storage bufs!) */
+    mbuf_cat(out,
+        "// === MODULE: sse1_node_collect_update ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> ss_dir: array<u32>;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out, "@group(0) @binding(2) var<storage, read> cell_corners: array<vec4<u32>>;\n");
+    } else {
+        mbuf_cat(out, "@group(0) @binding(2) var<storage, read> cell_corners: array<vec4<f32>>;\n");
+    }
+    mbuf_cat(out,
+        "@group(0) @binding(3) var<storage, read_write> grid_out: array<vec4<f32>>;\n\n"
+        "fn ss_dir_lookup_o1(c: vec3<i32>, dir_len: u32, tmin: vec3<i32>, tdims: vec3<i32>, lut_off: u32) -> u32 {\n"
+        "  let rel = c - tmin;\n"
+        "  if (rel.x < 0 || rel.y < 0 || rel.z < 0 || rel.x >= tdims.x || rel.y >= tdims.y || rel.z >= tdims.z) {\n"
+        "    return SS_DIR_INVALID_CELL;\n"
+        "  }\n"
+        "  let lut_idx = (u32(rel.x) * u32(tdims.y) + u32(rel.y)) * u32(tdims.z) + u32(rel.z);\n"
+        "  if (lut_off > dir_len || lut_idx >= dir_len - lut_off) { return SS_DIR_INVALID_CELL; }\n"
+        "  return ss_dir[lut_off + lut_idx];\n"
+        "}\n\n"
+        "@compute @workgroup_size(4, 4, 4)\n"
+        "fn mpm_sse1_node_collect_update(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;\n"
+        "  let ix = gid.x; let iy = gid.y; let iz = gid.z;\n"
+        "  if (ix >= nx || iy >= ny || iz >= nz) { return; }\n"
+        "  let n_idx = (iz * ny + iy) * nx + ix;\n"
+        "  let n_total = mp.grid_dims.w;\n"
+        "  let dir_len = arrayLength(&ss_dir);\n"
+        "  var aux = SS_DIR_INVALID_CELL;\n"
+        "  if (dir_len >= 48u && ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) {\n"
+        "    aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);\n"
+        "  }\n"
+        "  if (aux == SS_DIR_INVALID_CELL || ss_dir[aux] != SS_TILE_AUX_MAGIC_U32) {\n"
+        "    grid_out[n_idx] = vec4<f32>(0.0);\n"
+        "    grid_out[n_total + n_idx] = vec4<f32>(mp.fsi1.w, 0.0, 0.0, 0.0);\n"
+        "    return;\n"
+        "  }\n"
+        "  let lut_off = ss_dir[aux + 1u];\n"
+        "  let tdims = vec3<i32>(i32(ss_dir[aux + 2u]), i32(ss_dir[aux + 3u]), i32(ss_dir[aux + 4u]));\n"
+        "  let tmin = vec3<i32>(bitcast<i32>(ss_dir[aux + 5u]), bitcast<i32>(ss_dir[aux + 6u]), bitcast<i32>(ss_dir[aux + 7u]));\n"
+        "  let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;\n"
+        "  let cc_len = arrayLength(&cell_corners);\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "  var m_acc = vec2<u32>(0u, 0u); var px_acc = vec2<u32>(0u, 0u);\n"
+            "  var py_acc = vec2<u32>(0u, 0u); var pz_acc = vec2<u32>(0u, 0u);\n"
+        );
+    } else {
+        mbuf_cat(out, "  var m_acc = 0.0; var p_acc = vec3<f32>(0.0);\n");
+    }
+    mbuf_cat(out,
+        "  var eth_acc = 0.0; var mcp_acc = 0.0; var is_pinned = false;\n"
+        "  let bx_min = max(0, i32(ix) - 2); let bx_max = min(i32(nx) - 3, i32(ix));\n"
+        "  let by_min = max(0, i32(iy) - 2); let by_max = min(i32(ny) - 3, i32(iy));\n"
+        "  let bz_min = max(0, i32(iz) - 2); let bz_max = min(i32(nz) - 3, i32(iz));\n"
+        "  for (var bz = bz_min; bz <= bz_max; bz = bz + 1) {\n"
+        "    let c_off = u32(i32(iz) - bz);\n"
+        "    for (var by = by_min; by <= by_max; by = by + 1) {\n"
+        "      let b_off = u32(i32(iy) - by);\n"
+        "      for (var bx = bx_min; bx <= bx_max; bx = bx + 1) {\n"
+        "        let aid = ss_dir_lookup_o1(vec3<i32>(bx, by, bz), dir_len, tmin, tdims, lut_off);\n"
+        "        if (aid == SS_DIR_INVALID_CELL) { continue; }\n"
+        "        let a_off = u32(i32(ix) - bx);\n"
+        "        let corner = (c_off * 3u + b_off) * 3u + a_off;\n"
+    );
+    if (use_sf64) {
+        mbuf_cat(out,
+            "        let ci = (aid * 27u + corner) * 3u;\n"
+            "        if (ci + 2u >= cc_len) { continue; }\n"
+            "        let c0 = cell_corners[ci]; let c1 = cell_corners[ci + 1u]; let c2 = cell_corners[ci + 2u];\n"
+            "        px_acc = f64_add(px_acc, c0.xy); py_acc = f64_add(py_acc, c0.zw);\n"
+            "        pz_acc = f64_add(pz_acc, c1.xy); m_acc = f64_add(m_acc, c1.zw);\n"
+            "        eth_acc = eth_acc + bitcast<f32>(c2.x); mcp_acc = mcp_acc + bitcast<f32>(c2.y);\n"
+            "        if (bitcast<f32>(c2.z) > 0.5) { is_pinned = true; }\n"
+        );
+    } else {
+        mbuf_cat(out,
+            "        let ci = (aid * 27u + corner) * 2u;\n"
+            "        if (ci + 1u >= cc_len) { continue; }\n"
+            "        let pm = cell_corners[ci]; let th = cell_corners[ci + 1u];\n"
+            "        m_acc = m_acc + pm.w; p_acc = p_acc + pm.xyz;\n"
+            "        eth_acc = eth_acc + th.x; mcp_acc = mcp_acc + th.y;\n"
+            "        if (th.z > 0.5) { is_pinned = true; }\n"
+        );
+    }
+    mbuf_cat(out, "      }\n    }\n  }\n");
+    if (use_sf64) {
+        mbuf_cat(out,
+            "  let m = f64_to_f32(m_acc);\n"
+            "  if (!(m > 1.0e-12)) {\n"
+            "    grid_out[n_idx] = vec4<f32>(0.0);\n"
+            "    grid_out[n_total + n_idx] = vec4<f32>(mp.fsi1.w, 0.0, 0.0, 0.0);\n"
+            "    return;\n"
+            "  }\n"
+            "  var v = vec3<f32>(f64_to_f32(f64_div(px_acc, m_acc)), f64_to_f32(f64_div(py_acc, m_acc)), f64_to_f32(f64_div(pz_acc, m_acc)));\n"
+        );
+    } else {
+        mbuf_cat(out,
+            "  let m = m_acc;\n"
+            "  if (!(m > 1.0e-12)) {\n"
+            "    grid_out[n_idx] = vec4<f32>(0.0);\n"
+            "    grid_out[n_total + n_idx] = vec4<f32>(mp.fsi1.w, 0.0, 0.0, 0.0);\n"
+            "    return;\n"
+            "  }\n"
+            "  var v = p_acc / m;\n"
+        );
+    }
+    mbuf_cat(out,
+        "  if (!(abs(v.x) < 1.0e6 && abs(v.y) < 1.0e6 && abs(v.z) < 1.0e6)) { v = vec3<f32>(0.0); }\n"
+        "  var t_node = mp.fsi1.w; var has_t = 0.0;\n"
+        "  if (mcp_acc > 1.0e-30) { t_node = clamp(300.0 + (eth_acc / mcp_acc), 1.9, 10000.0); has_t = 1.0; }\n"
+        "  if (is_pinned) {\n"
+        "    grid_out[n_idx] = vec4<f32>(0.0, 0.0, 0.0, m);\n"
+        "    grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 1.0, 0.0);\n"
+        "    return;\n"
+        "  }\n"
+        "  let dt = mp.origin_dt.w;\n"
+        "  v.y = v.y + mp.spacing_g.w * dt;\n"
+        "  v = v * exp(-max(0.0, mp.scale_fric.w) * dt);\n"
+        "  let y_world = mp.origin_dt.y + f32(iy) * dy;\n"
+        "  let mu = max(0.0, mp.scale_fric.z);\n"
+        "  if ((iy <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0) {\n"
+        "    let dv_n = -v.y; v.y = 0.0;\n"
+        "    let vt_len = length(vec2<f32>(v.x, v.z));\n"
+        "    if (vt_len > 1.0e-5) { let sc = max(0.0, 1.0 - mu * dv_n / vt_len); v.x = v.x * sc; v.z = v.z * sc; }\n"
+        "  }\n"
+        "  if (iy >= ny - 2u && v.y > 0.0) { v.y = 0.0; }\n"
+        "  if (ix <= 1u && v.x < 0.0) { v.x = 0.0; }\n"
+        "  if (ix >= nx - 2u && v.x > 0.0) { v.x = 0.0; }\n"
+        "  if (iz <= 1u && v.z < 0.0) { v.z = 0.0; }\n"
+        "  if (iz >= nz - 2u && v.z > 0.0) { v.z = 0.0; }\n"
+        "  let dx_min = min(dx, min(dy, dz));\n"
+        "  let v_cap = min(65.0, 0.45 * dx_min / max(1.0e-6, dt));\n"
+        "  let spd = length(v);\n"
+        "  if (spd > v_cap) { v = v * (v_cap / spd); }\n"
+        "  grid_out[n_idx] = vec4<f32>(v, m);\n"
+        "  grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 0.0, 0.0);\n"
+        "}\n\n"
+    );
+
+    /* Module 5: SSE1 Cache-Coherent G2P + Eshkol Stefan Melting/Boiling + SVD (5/8 storage bufs!) */
+    mbuf_cat(out,
+        "// === MODULE: sse1_g2p_svd ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;\n"
+        "@group(0) @binding(2) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;\n"
+        "@group(0) @binding(3) var<storage, read> ss_dir: array<u32>;\n"
+        "@group(0) @binding(4) var<storage, read> grid_out: array<vec4<f32>>;\n"
+        "@group(0) @binding(5) var<storage, read_write> p_soa: array<vec4<f32>>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let si = gid.x; let cap = mp.counts.x;\n"
+        "  let dir_len = arrayLength(&ss_dir);\n"
+        "  if (si >= cap || dir_len < 48u || !ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) { return; }\n"
+        "  let aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);\n"
+        "  if (aux == SS_DIR_INVALID_CELL || ss_dir[aux] != SS_TILE_AUX_MAGIC_U32) { return; }\n"
+        "  let n_members = ss_dir[aux + 15u];\n"
+        "  if (si >= n_members) { return; }\n"
+        "  let mem_base = ss_dir[31u];\n"
+        "  if (mem_base > dir_len || si >= dir_len - mem_base) { return; }\n"
+        "  let pi = ss_dir[mem_base + si];\n"
+        "  if (pi >= cap) { return; }\n"
+        "  let pos_m = p_soa[pi]; let mass = pos_m.w;\n"
+        "  if (mass <= 0.0) { return; }\n"
+        "  let vel_v0 = p_soa[cap + pi]; let sth = p_soa[2u * cap + pi];\n"
+        "  let mt = mpm_meta[pi];\n"
+        "  let mat = materials[min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u)];\n"
+        "  let rho0 = max(100.0, mat.mech.x); let k_mat = max(1.0e8, mat.mech.y);\n"
+        "  let g_mat = max(0.0, mat.mech.z); let sig_y0 = max(1.0e5, mat.mech.w);\n"
+        "  let t_melt = max(250.0, mat.thermo.x); let t_boil = max(t_melt + 50.0, mat.thermo.y);\n"
+        "  let cp_mat = max(120.0, mat.thermo.z); let k_th = max(0.1, mat.thermo.w);\n"
+        "  let dh_fus = max(2.0e4, mat.phase.x);\n"
+        "  let dt = mp.origin_dt.w;\n"
+        "  let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;\n"
+        "  let dx_min = min(dx, min(dy, dz));\n"
+        "  let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;\n"
+        "  let n_total = mp.grid_dims.w;\n"
+        "  let gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);\n"
+        "  let gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);\n"
+        "  let gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);\n"
+        "  let bx = i32(clamp(i32(floor(gx - 0.5)), 0, i32(nx) - 3));\n"
+        "  let by = i32(clamp(i32(floor(gy - 0.5)), 0, i32(ny) - 3));\n"
+        "  let bz = i32(clamp(i32(floor(gz - 0.5)), 0, i32(nz) - 3));\n"
+        "  let fx = gx - f32(bx); let fy = gy - f32(by); let fz = gz - f32(bz);\n"
+        "  let wx = bspline_w(fx); let wy = bspline_w(fy); let wz = bspline_w(fz);\n"
+        "  let inv_d_scale = vec3<f32>(4.0 / (dx * dx), 4.0 / (dy * dy), 4.0 / (dz * dz));\n"
+        "  var v_new = vec3<f32>(0.0);\n"
+        "  var c0 = vec3<f32>(0.0); var c1 = vec3<f32>(0.0); var c2 = vec3<f32>(0.0);\n"
+        "  var t_grid_sum = 0.0; var t_w_sum = 0.0;\n"
+        "  for (var a = 0; a < 3; a = a + 1) {\n"
+        "    let ix = u32(bx + a); let wa = wx[a];\n"
+        "    for (var b_i = 0; b_i < 3; b_i = b_i + 1) {\n"
+        "      let iy = u32(by + b_i); let wab = wa * wy[b_i];\n"
+        "      for (var c = 0; c < 3; c = c + 1) {\n"
+        "        let iz = u32(bz + c); let w = wab * wz[c];\n"
+        "        if (w <= 0.0) { continue; }\n"
+        "        let n_idx = (iz * ny + iy) * nx + ix;\n"
+        "        let vn = grid_out[n_idx].xyz; let gth = grid_out[n_total + n_idx];\n"
+        "        v_new = v_new + w * vn;\n"
+        "        let dd = vec3<f32>((f32(a) - fx) * dx, (f32(b_i) - fy) * dy, (f32(c) - fz) * dz) * inv_d_scale * w;\n"
+        "        c0 = c0 + vn * dd.x; c1 = c1 + vn * dd.y; c2 = c2 + vn * dd.z;\n"
+        "        if (gth.y > 0.5) { t_grid_sum = t_grid_sum + w * gth.x; t_w_sum = t_w_sum + w; }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  var melt_f = clamp(sth.x, 0.0, 1.0); var dmg = clamp(sth.y, 0.0, 1.0);\n"
+        "  var eq_pl = max(0.0, sth.z); var t_p = max(1.9, sth.w);\n"
+        "  let dh_vap = max(0.0, mat.phase.y);\n"
+        "  var vap_f = clamp(p_soa[6u * cap + pi].w, 0.0, 1.0);\n"
+        "  let h_sol = cp_mat * t_melt;\n"
+        "  let h_boil = cp_mat * t_boil + dh_fus;\n"
+        "  var h_cur = cp_mat * t_p + melt_f * dh_fus + vap_f * dh_vap;\n"
+        "  if (t_w_sum > 1.0e-4) {\n"
+        "    let cond_frac = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);\n"
+        "    h_cur = max(cp_mat * 1.9, h_cur + cp_mat * ((t_grid_sum / t_w_sum) - t_p) * cond_frac);\n"
+        "  }\n"
+        "  melt_f = clamp(eshkol_stefan_melt_fraction(h_cur, h_sol, dh_fus), 0.0, 1.0);\n"
+        "  if (dh_vap > 0.0 && h_cur > h_boil) {\n"
+        "    vap_f = clamp((h_cur - h_boil) / dh_vap, 0.0, 1.0);\n"
+        "  } else {\n"
+        "    vap_f = 0.0;\n"
+        "  }\n"
+        "  t_p = clamp((h_cur - melt_f * dh_fus - vap_f * dh_vap) / cp_mat, 1.9, 10000.0);\n"
+        "  /* Default-OFF explicit buoyancy gate (mp.interact0.y == 0.0 preserves strict momentum conservation) */\n"
+        "  if (mp.interact0.y > 0.0 && t_p > t_boil && melt_f > 0.9) {\n"
+        "    v_new.y = v_new.y + min(12.0, (t_p - t_boil) * mp.interact0.y) * dt;\n"
+        "  }\n"
+        "  let eye = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));\n"
+        "  let is_pinned = ((mt.flags & 1u) != 0u) && (melt_f < 0.55);\n"
+        "  let rep_w = max(p_soa[5u * cap + pi].w, max(1.0, mp.interact0.x));\n"
+        "  if (is_pinned) {\n"
+        "    p_soa[cap + pi] = vec4<f32>(0.0, 0.0, 0.0, vel_v0.w);\n"
+        "    p_soa[2u * cap + pi] = vec4<f32>(melt_f, dmg, eq_pl, t_p);\n"
+        "    p_soa[3u * cap + pi] = vec4<f32>(1.0, 0.0, 0.0, 1.0);\n"
+        "    p_soa[4u * cap + pi] = vec4<f32>(0.0, 1.0, 0.0, p_soa[4u * cap + pi].w);\n"
+        "    p_soa[5u * cap + pi] = vec4<f32>(0.0, 0.0, 1.0, rep_w);\n"
+        "    p_soa[6u * cap + pi] = vec4<f32>(0.0, 0.0, 0.0, vap_f); p_soa[7u * cap + pi] = vec4<f32>(0.0); p_soa[8u * cap + pi] = vec4<f32>(0.0);\n"
+        "    return;\n"
+        "  }\n"
+        "  var pos_new = pos_m.xyz + v_new * dt;\n"
+        "  let xmin = mp.origin_dt.x + 1.15 * dx; let xmax = mp.origin_dt.x + (f32(nx) - 2.15) * dx;\n"
+        "  let ymin = max(mp.scale_fric.y, mp.origin_dt.y + 1.15 * dy); let ymax = mp.origin_dt.y + (f32(ny) - 2.15) * dy;\n"
+        "  let zmin = mp.origin_dt.z + 1.15 * dz; let zmax = mp.origin_dt.z + (f32(nz) - 2.15) * dz;\n"
+        "  if (pos_new.x < xmin) { pos_new.x = xmin; v_new.x = max(0.0, v_new.x); }\n"
+        "  else if (pos_new.x > xmax) { pos_new.x = xmax; v_new.x = min(0.0, v_new.x); }\n"
+        "  if (pos_new.y < ymin) { pos_new.y = ymin; v_new.y = max(0.0, v_new.y); }\n"
+        "  else if (pos_new.y > ymax) { pos_new.y = ymax; v_new.y = min(0.0, v_new.y); }\n"
+        "  if (pos_new.z < zmin) { pos_new.z = zmin; v_new.z = max(0.0, v_new.z); }\n"
+        "  else if (pos_new.z > zmax) { pos_new.z = zmax; v_new.z = min(0.0, v_new.z); }\n"
+        "  let F_old = mat3x3<f32>(p_soa[3u * cap + pi].xyz, p_soa[4u * cap + pi].xyz, p_soa[5u * cap + pi].xyz);\n"
+        "  let I_dtC = mat3x3<f32>(eye[0] + dt * c0, eye[1] + dt * c1, eye[2] + dt * c2);\n"
+        "  var F_new = I_dtC * F_old;\n"
+        "  let det_trial = mat3_det(F_new);\n"
+        "  let J_new = select(0.35, clamp(det_trial, 0.35, 3.0), det_trial > 0.05);\n"
+        "  if (melt_f >= 0.65 || !(det_trial > 0.05)) {\n"
+        "    let s_iso = pow(J_new, 1.0 / 3.0);\n"
+        "    F_new = mat3x3<f32>(vec3<f32>(s_iso, 0.0, 0.0), vec3<f32>(0.0, s_iso, 0.0), vec3<f32>(0.0, 0.0, s_iso));\n"
+        "  } else if (g_mat > 0.0) {\n"
+        "    let m_mat = k_mat + 1.3333333 * g_mat;\n"
+        "    let cfl_r = dx_min / max(1.0e-5, dt);\n"
+        "    let stiff_scale = min(1.0, (0.14 * rho0 * cfl_r * cfl_r) / max(1.0e5, m_mat));\n"
+        "    let g_num = g_mat * stiff_scale;\n"
+        "    let R = svd3x3_polar_rot(F_new);\n"
+        "    let U_sym = transpose(R) * F_new;\n"
+        "    let tr_e = (U_sym[0].x + U_sym[1].y + U_sym[2].z - 3.0) * (1.0 / 3.0);\n"
+        "    let d0 = vec3<f32>(U_sym[0].x - 1.0 - tr_e, U_sym[0].y, U_sym[0].z);\n"
+        "    let d1 = vec3<f32>(U_sym[1].x, U_sym[1].y - 1.0 - tr_e, U_sym[1].z);\n"
+        "    let d2 = vec3<f32>(U_sym[2].x, U_sym[2].y, U_sym[2].z - 1.0 - tr_e);\n"
+        "    let dev_norm = sqrt(max(0.0, dot(d0, d0) + dot(d1, d1) + dot(d2, d2)));\n"
+        "    let eps_y = sig_y0 / max(1.0e5, 2.0 * max(1.0e5, g_num));\n"
+        "    if (dev_norm > eps_y && dev_norm > 1.0e-6) {\n"
+        "      let shrink = eps_y / dev_norm;\n"
+        "      eq_pl = eq_pl + (dev_norm - eps_y);\n"
+        "      let U_ret = mat3x3<f32>(\n"
+        "        vec3<f32>(1.0 + tr_e + d0.x * shrink, d0.y * shrink, d0.z * shrink),\n"
+        "        vec3<f32>(d1.x * shrink, 1.0 + tr_e + d1.y * shrink, d1.z * shrink),\n"
+        "        vec3<f32>(d2.x * shrink, d2.y * shrink, 1.0 + tr_e + d2.z * shrink)\n"
+        "      );\n"
+        "      F_new = R * U_ret;\n"
+        "    }\n"
+        "  }\n"
+        "  p_soa[pi] = vec4<f32>(pos_new, mass);\n"
+        "  p_soa[cap + pi] = vec4<f32>(v_new, vel_v0.w);\n"
+        "  p_soa[2u * cap + pi] = vec4<f32>(melt_f, dmg, eq_pl, t_p);\n"
+        "  p_soa[3u * cap + pi] = vec4<f32>(F_new[0], J_new);\n"
+        "  p_soa[4u * cap + pi] = vec4<f32>(F_new[1], p_soa[4u * cap + pi].w);\n"
+        "  p_soa[5u * cap + pi] = vec4<f32>(F_new[2], rep_w);\n"
+        "  p_soa[6u * cap + pi] = vec4<f32>(c0, vap_f);\n"
+        "  p_soa[7u * cap + pi] = vec4<f32>(c1, 0.0);\n"
+        "  p_soa[8u * cap + pi] = vec4<f32>(c2, 0.0);\n"
+        "}\n\n"
+    );
+
+    /* Module 6: Direct Sparse-Brick Atlas Emitter for webgpu-marching-cubes (race-free atomicStore, 26-neighbor, non-mult-of-8 safe, <= 4 storage bufs!) */
+    mbuf_cat(out,
+        "// === MODULE: sparse_brick_clear ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read_write> brick_dir: array<atomic<u32>>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_brick_clear(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  if (gid.x < arrayLength(&brick_dir)) { atomicStore(&brick_dir[gid.x], 0u); }\n"
+        "}\n\n"
+        "// === MODULE: sparse_brick_mark ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> grid_out: array<vec4<f32>>;\n"
+        "@group(0) @binding(2) var<storage, read_write> brick_dir: array<atomic<u32>>;\n\n"
+        "@compute @workgroup_size(4, 4, 4)\n"
+        "fn mpm_brick_mark(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;\n"
+        "  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }\n"
+        "  let n_idx = (gid.z * ny + gid.y) * nx + gid.x;\n"
+        "  if (!(grid_out[n_idx].w > 1.0e-7)) { return; }\n"
+        "  let bcx = (nx + 7u) / 8u; let bcy = (ny + 7u) / 8u; let bcz = (nz + 7u) / 8u;\n"
+        "  let bx = gid.x / 8u; let by = gid.y / 8u; let bz = gid.z / 8u;\n"
+        "  let lx = gid.x % 8u; let ly = gid.y % 8u; let lz = gid.z % 8u;\n"
+        "  let dx_lo = select(0, -1, lx == 0u && bx > 0u);\n"
+        "  let dx_hi = select(0, 1, lx == 7u && bx + 1u < bcx);\n"
+        "  let dy_lo = select(0, -1, ly == 0u && by > 0u);\n"
+        "  let dy_hi = select(0, 1, ly == 7u && by + 1u < bcy);\n"
+        "  let dz_lo = select(0, -1, lz == 0u && bz > 0u);\n"
+        "  let dz_hi = select(0, 1, lz == 7u && bz + 1u < bcz);\n"
+        "  let dir_len = arrayLength(&brick_dir);\n"
+        "  /* Mark brick + full 26-neighbor face/edge/corner boundary bricks atomically */\n"
+        "  for (var oz = dz_lo; oz <= dz_hi; oz = oz + 1) {\n"
+        "    let nbz = u32(i32(bz) + oz);\n"
+        "    for (var oy = dy_lo; oy <= dy_hi; oy = oy + 1) {\n"
+        "      let nby = u32(i32(by) + oy);\n"
+        "      for (var ox = dx_lo; ox <= dx_hi; ox = ox + 1) {\n"
+        "        let nbx = u32(i32(bx) + ox);\n"
+        "        let nbidx = nbx + bcx * (nby + bcy * nbz);\n"
+        "        if (nbidx < dir_len) { atomicStore(&brick_dir[nbidx], 1u); }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n\n"
+        "// === MODULE: sparse_brick_alloc ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read_write> brick_dir: array<u32>;\n"
+        "@group(0) @binding(2) var<storage, read_write> active_brick_rows: array<u32>;\n"
+        "@group(0) @binding(3) var<storage, read_write> cand_indirect: array<u32>;\n\n"
+        "var<workgroup> sh_brick: array<u32, 64>;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn mpm_brick_alloc(@builtin(local_invocation_id) lid: vec3<u32>) {\n"
+        "  let tid = lid.x;\n"
+        "  let n_bricks = arrayLength(&brick_dir);\n"
+        "  let max_rows = arrayLength(&active_brick_rows) / 16u;\n"
+        "  var running = 0u;\n"
+        "  for (var base = 0u; base < n_bricks; base = base + 64u) {\n"
+        "    let idx = base + tid;\n"
+        "    var flag = 0u;\n"
+        "    if (idx < n_bricks && brick_dir[idx] != 0u) { flag = 1u; }\n"
+        "    sh_brick[tid] = flag;\n"
+        "    workgroupBarrier();\n"
+        "    /* Inclusive scan in workgroup SRAM (64 threads, zero serial WG(1)) */\n"
+        "    for (var off = 1u; off < 64u; off = off << 1u) {\n"
+        "      var add_v = 0u;\n"
+        "      if (tid >= off) { add_v = sh_brick[tid - off]; }\n"
+        "      workgroupBarrier();\n"
+        "      sh_brick[tid] = sh_brick[tid] + add_v;\n"
+        "      workgroupBarrier();\n"
+        "    }\n"
+        "    if (idx < n_bricks) {\n"
+        "      let excl = running + sh_brick[tid] - flag;\n"
+        "      if (flag != 0u && excl < max_rows) {\n"
+        "        brick_dir[idx] = excl;\n"
+        "        active_brick_rows[excl * 16u + 7u] = excl * 512u;\n"
+        "      } else {\n"
+        "        brick_dir[idx] = 0xffffffffu;\n"
+        "      }\n"
+        "    }\n"
+        "    running = min(max_rows, running + sh_brick[63u]);\n"
+        "    workgroupBarrier();\n"
+        "  }\n"
+        "  if (tid == 0u) {\n"
+        "    /* 512 candidate voxels/active brick / WORKGROUP_SIZE(32) = 16 workgroups/brick */\n"
+        "    cand_indirect[0u] = running * 16u;\n"
+        "    cand_indirect[1u] = 1u;\n"
+        "    cand_indirect[2u] = 1u;\n"
+        "    cand_indirect[3u] = running;\n"
+        "  }\n"
+        "}\n\n"
+        "// === MODULE: sparse_brick_pack ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> grid_out: array<vec4<f32>>;\n"
+        "@group(0) @binding(2) var<storage, read> brick_dir: array<u32>;\n"
+        "@group(0) @binding(3) var<storage, read_write> atlas: array<f32>;\n"
+        "@group(0) @binding(4) var<storage, read_write> cand_voxels: array<u32>;\n\n"
+        "@compute @workgroup_size(4, 4, 4)\n"
+        "fn mpm_brick_pack(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;\n"
+        "  let bcx = (nx + 7u) / 8u; let bcy = (ny + 7u) / 8u; let bcz = (nz + 7u) / 8u;\n"
+        "  if (gid.x >= bcx * 8u || gid.y >= bcy * 8u || gid.z >= bcz * 8u) { return; }\n"
+        "  let bx = gid.x / 8u; let by = gid.y / 8u; let bz = gid.z / 8u;\n"
+        "  let bidx = bx + bcx * (by + bcy * bz);\n"
+        "  if (bidx >= arrayLength(&brick_dir)) { return; }\n"
+        "  let ab = brick_dir[bidx];\n"
+        "  if (ab == 0xffffffffu) { return; }\n"
+        "  let lx = gid.x % 8u; let ly = gid.y % 8u; let lz = gid.z % 8u;\n"
+        "  let local_cell = lx + 8u * (ly + 8u * lz);\n"
+        "  let atlas_cell = ab * 512u + local_cell;\n"
+        "  let in_bounds = (gid.x < nx) && (gid.y < ny) && (gid.z < nz);\n"
+        "  var scalar_v = 0.0;\n"
+        "  if (in_bounds) {\n"
+        "    let n_idx = (gid.z * ny + gid.y) * nx + gid.x;\n"
+        "    let rep_scale = max(1.0, mp.interact0.x);\n"
+        "    let mass_ref = max(1.0e-6, mp.scale_fric.x * rep_scale);\n"
+        "    scalar_v = clamp(grid_out[n_idx].w / mass_ref, 0.0, 8.0);\n"
+        "  }\n"
+        "  if (atlas_cell * 8u < arrayLength(&atlas)) { atlas[atlas_cell * 8u] = scalar_v; }\n"
+        "  if (atlas_cell < arrayLength(&cand_voxels)) {\n"
+        "    if (in_bounds && gid.x + 1u < nx && gid.y + 1u < ny && gid.z + 1u < nz) {\n"
+        "      cand_voxels[atlas_cell] = gid.x + (nx - 1u) * (gid.y + (ny - 1u) * gid.z);\n"
+        "    } else {\n"
+        "      cand_voxels[atlas_cell] = 0xffffffffu;\n"
+        "    }\n"
+        "  }\n"
+        "}\n\n"
+    );
+
+    /* Module 7: Conservation & Representative-Sampling Telemetry Reduction */
+    mbuf_cat(out,
+        "// === MODULE: reduce_pass1 ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> p_soa: array<vec4<f32>>;\n"
+        "@group(0) @binding(2) var<storage, read_write> partials: array<vec4<f32>>;\n\n"
+        "var<workgroup> red_a: array<vec4<f32>, 256>;\n"
+        "var<workgroup> red_b: array<vec4<f32>, 256>;\n"
+        "var<workgroup> red_c: array<vec4<f32>, 256>;\n\n"
+        "@compute @workgroup_size(256)\n"
+        "fn mpm_reduce_pass1(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {\n"
+        "  let tid = lid.x; let pi = wgid.x * 256u + tid; let cap = mp.counts.x;\n"
+        "  var va = vec4<f32>(0.0); var vb = vec4<f32>(0.0); var vc = vec4<f32>(0.0);\n"
+        "  if (pi < cap) {\n"
+        "    let pm = p_soa[pi];\n"
+        "    if (pm.w > 0.0) {\n"
+        "      let vv = p_soa[cap + pi]; let sth = p_soa[2u * cap + pi];\n"
+        "      let rep_w = max(p_soa[5u * cap + pi].w, max(1.0, mp.interact0.x));\n"
+        "      let m_eff = eshkol_rep_mass_scale(pm.w, rep_w);\n"
+        "      let mf = clamp(sth.x, 0.0, 1.0); let dm = clamp(sth.y, 0.0, 1.0);\n"
+        "      va = vec4<f32>(1.0, m_eff, 0.5 * m_eff * dot(vv.xyz, vv.xyz), sth.w);\n"
+        "      vb = vec4<f32>(m_eff * vv.x, m_eff * vv.y, m_eff * vv.z, m_eff * mf);\n"
+        "      vc = vec4<f32>(select(0.0, 1.0, mf >= 0.5), rep_w, dm, sth.z);\n"
+        "    }\n"
+        "  }\n"
+        "  red_a[tid] = va; red_b[tid] = vb; red_c[tid] = vc;\n"
+        "  for (var s = 128u; s > 0u; s = s >> 1u) {\n"
+        "    workgroupBarrier();\n"
+        "    if (tid < s) {\n"
+        "      let oa = red_a[tid + s]; let oc = red_c[tid + s];\n"
+        "      red_a[tid] = vec4<f32>(red_a[tid].x + oa.x, red_a[tid].y + oa.y, red_a[tid].z + oa.z, max(red_a[tid].w, oa.w));\n"
+        "      red_b[tid] = red_b[tid] + red_b[tid + s];\n"
+        "      red_c[tid] = vec4<f32>(red_c[tid].x + oc.x, red_c[tid].y + oc.y, max(red_c[tid].z, oc.z), max(red_c[tid].w, oc.w));\n"
+        "    }\n"
+        "  }\n"
+        "  if (tid == 0u) {\n"
+        "    partials[wgid.x * 3u] = red_a[0u]; partials[wgid.x * 3u + 1u] = red_b[0u]; partials[wgid.x * 3u + 2u] = red_c[0u];\n"
+        "  }\n"
+        "}\n\n"
+        "// === MODULE: reduce_pass2 ===\n"
+        "@group(0) @binding(0) var<uniform> mp: MpmParams;\n"
+        "@group(0) @binding(1) var<storage, read> partials: array<vec4<f32>>;\n"
+        "@group(0) @binding(2) var<storage, read_write> metrics_out: array<vec4<f32>>;\n\n"
+        "var<workgroup> r2_a: array<vec4<f32>, 256>;\n"
+        "var<workgroup> r2_b: array<vec4<f32>, 256>;\n"
+        "var<workgroup> r2_c: array<vec4<f32>, 256>;\n\n"
+        "@compute @workgroup_size(256)\n"
+        "fn mpm_reduce_pass2(@builtin(local_invocation_id) lid: vec3<u32>) {\n"
+        "  let tid = lid.x; let n_wg = (mp.counts.x + 255u) / 256u;\n"
+        "  var va = vec4<f32>(0.0); var vb = vec4<f32>(0.0); var vc = vec4<f32>(0.0);\n"
+        "  for (var i = tid; i < n_wg; i = i + 256u) {\n"
+        "    let pa = partials[i * 3u]; let pb = partials[i * 3u + 1u]; let pc = partials[i * 3u + 2u];\n"
+        "    va = vec4<f32>(va.x + pa.x, va.y + pa.y, va.z + pa.z, max(va.w, pa.w));\n"
+        "    vb = vb + pb;\n"
+        "    vc = vec4<f32>(vc.x + pc.x, vc.y + pc.y, max(vc.z, pc.z), max(vc.w, pc.w));\n"
+        "  }\n"
+        "  r2_a[tid] = va; r2_b[tid] = vb; r2_c[tid] = vc;\n"
+        "  for (var s = 128u; s > 0u; s = s >> 1u) {\n"
+        "    workgroupBarrier();\n"
+        "    if (tid < s) {\n"
+        "      let oa = r2_a[tid + s]; let oc = r2_c[tid + s];\n"
+        "      r2_a[tid] = vec4<f32>(r2_a[tid].x + oa.x, r2_a[tid].y + oa.y, r2_a[tid].z + oa.z, max(r2_a[tid].w, oa.w));\n"
+        "      r2_b[tid] = r2_b[tid] + r2_b[tid + s];\n"
+        "      r2_c[tid] = vec4<f32>(r2_c[tid].x + oc.x, r2_c[tid].y + oc.y, max(r2_c[tid].z, oc.z), max(r2_c[tid].w, oc.w));\n"
+        "    }\n"
+        "  }\n"
+        "  if (tid == 0u) { metrics_out[0u] = r2_a[0u]; metrics_out[1u] = r2_b[0u]; metrics_out[2u] = r2_c[0u]; }\n"
+        "}\n"
+    );
+    return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
+}
+
 EshkolWgslStatus eshkol_emit_mpm_c99(const EshkolMpmKernelSpec* spec, EshkolWgslBuf* out) {
     if (!spec || !spec->iso_pressure_expr || !spec->iso_stiffness_expr || !out) return EWGSL_ERR_INVALID_ARG;
     mbuf_cat(out,
@@ -2313,6 +3620,26 @@ EshkolWgslStatus eshkol_emit_mpm_c99(const EshkolMpmKernelSpec* spec, EshkolWgsl
     mbuf_cat(out, ";\n}\n\nstatic inline double eshkol_iso_stiffness_f64(double J, double k_vol) {\n  return ");
     st = emit_c_style_expr(spec->iso_stiffness_expr, "", 0, out);
     if (st != EWGSL_OK) return st;
+    if (spec->tait_pressure_expr) {
+        mbuf_cat(out, ";\n}\n\nstatic inline double eshkol_tait_pressure_f64(double j_val, double stiffnessPa, double gamma) {\n  return ");
+        st = emit_c_style_expr(spec->tait_pressure_expr, "", 0, out);
+        if (st != EWGSL_OK) return st;
+    }
+    if (spec->stefan_melt_expr) {
+        mbuf_cat(out, ";\n}\n\nstatic inline double eshkol_stefan_melt_f64(double h_spec, double h_sol, double dh_fus) {\n  return ");
+        st = emit_c_style_expr(spec->stefan_melt_expr, "", 0, out);
+        if (st != EWGSL_OK) return st;
+    }
+    if (spec->fourier_alpha_expr) {
+        mbuf_cat(out, ";\n}\n\nstatic inline double eshkol_fourier_alpha_f64(double k_th, double rho0, double cp_mat, double dt, double dx_min) {\n  return ");
+        st = emit_c_style_expr(spec->fourier_alpha_expr, "", 0, out);
+        if (st != EWGSL_OK) return st;
+    }
+    if (spec->rep_mass_expr) {
+        mbuf_cat(out, ";\n}\n\nstatic inline double eshkol_rep_mass_f64(double mass_phys, double rep_count) {\n  return ");
+        st = emit_c_style_expr(spec->rep_mass_expr, "", 0, out);
+        if (st != EWGSL_OK) return st;
+    }
     mbuf_cat(out, ";\n}\n\n#endif /* ULG_EMITTED_MPM_C99_H */\n");
     return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
 }
@@ -2326,6 +3653,20 @@ char* eshkol_mpm_compile_esk_to_wgsl_alloc(const char* esk_source, int use_sf64)
     EshkolWgslBuf out;
     eshkol_wgsl_buf_init(&out);
     st = eshkol_emit_mpm_wgsl(&spec, &out);
+    eshkol_sym_arena_free(&arena);
+    if (st != EWGSL_OK) { eshkol_wgsl_buf_free(&out); return NULL; }
+    return out.data;
+}
+
+char* eshkol_mpm_compile_esk_to_sse1_wgsl_alloc(const char* esk_source, int use_sf64) {
+    EshkolSymArena arena;
+    eshkol_sym_arena_init(&arena);
+    EshkolMpmKernelSpec spec;
+    EshkolWgslStatus st = eshkol_mpm_spec_from_esk(&arena, esk_source, use_sf64 ? EMPM_PREC_SF64 : EMPM_PREC_F32, &spec);
+    if (st != EWGSL_OK) { eshkol_sym_arena_free(&arena); return NULL; }
+    EshkolWgslBuf out;
+    eshkol_wgsl_buf_init(&out);
+    st = eshkol_emit_mpm_sse1_wgsl(&spec, &out);
     eshkol_sym_arena_free(&arena);
     if (st != EWGSL_OK) { eshkol_wgsl_buf_free(&out); return NULL; }
     return out.data;

@@ -226,7 +226,7 @@ struct UnifiedMpmParticleAoS {
 };
 
 fn eshkol_iso_pressure(J: f32, k_vol: f32) -> f32 {
-  return (k_vol * ((J - 1.0) * J));
+  return ((k_vol * (J - 1.0)) * J);
 }
 
 fn bspline_w(f: f32) -> vec3<f32> {
@@ -599,7 +599,8 @@ fn mpm_cell_reduce_p2g(
           let vol0 = max(1.0e-7, vel_v0.w);
           let F = mat3x3<f32>(p_soa[3u * cap + pi].xyz, p_soa[4u * cap + pi].xyz, p_soa[5u * cap + pi].xyz);
           let C = mat3x3<f32>(p_soa[6u * cap + pi].xyz, p_soa[7u * cap + pi].xyz, p_soa[8u * cap + pi].xyz);
-          let J = clamp(mat3_det(F), 0.35, 3.0);
+          let det_f = mat3_det(F);
+          let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);
           let intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);
           let k_vol = select(k_num * intact_tens, k_num * mix(1.0, 0.45, melt_f), J < 1.0);
           let p_iso = eshkol_iso_pressure(J, k_vol);
@@ -648,7 +649,7 @@ fn mpm_cell_reduce_p2g(
         px_acc = f64_add(px_acc, f64_mul(w64, f32_to_f64(aff.x)));
         py_acc = f64_add(py_acc, f64_mul(w64, f32_to_f64(aff.y)));
         pz_acc = f64_add(pz_acc, f64_mul(w64, f32_to_f64(aff.z)));
-        if (a0_m.w > 1.0e-12) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }
+        if (a0_m.w > 0.0) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }
         if (is_center && a1_p.w > 0.5) { pinned_any = 1.0; }
       }
     }
@@ -714,7 +715,7 @@ fn mpm_node_collect_update(@builtin(global_invocation_id) gid: vec3<u32>) {
   var v = vec3<f32>(f64_to_f32(f64_div(px_acc, m_acc)), f64_to_f32(f64_div(py_acc, m_acc)), f64_to_f32(f64_div(pz_acc, m_acc)));
   if (!(abs(v.x) < 1.0e6 && abs(v.y) < 1.0e6 && abs(v.z) < 1.0e6)) { v = vec3<f32>(0.0); }
   var t_node = mp.fsi1.w; var has_t = 0.0;
-  if (mcp_acc > 1.0e-12) { t_node = clamp(300.0 + (eth_acc / mcp_acc), 1.9, 10000.0); has_t = 1.0; }
+  if (mcp_acc > 1.0e-30) { t_node = clamp(300.0 + (eth_acc / mcp_acc), 1.9, 10000.0); has_t = 1.0; }
   if (is_pinned) {
     grid_out[n_idx] = vec4<f32>(0.0, 0.0, 0.0, m);
     grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 1.0, 0.0);
@@ -837,7 +838,7 @@ fn mpm_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let I_dtC = mat3x3<f32>(eye[0] + dt * c0, eye[1] + dt * c1, eye[2] + dt * c2);
   var F_new = I_dtC * F_old;
   let det_trial = mat3_det(F_new);
-  let J_new = clamp(det_trial, 0.35, 3.0);
+  let J_new = select(0.35, clamp(det_trial, 0.35, 3.0), det_trial > 0.05);
   if (melt_f >= 0.65 || !(det_trial > 0.05)) {
     let s_iso = pow(J_new, 1.0 / 3.0);
     F_new = mat3x3<f32>(vec3<f32>(s_iso, 0.0, 0.0), vec3<f32>(0.0, s_iso, 0.0), vec3<f32>(0.0, 0.0, s_iso));

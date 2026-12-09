@@ -59,7 +59,7 @@ import {
 } from '../src/runtime/simulationModuleRegistry.js';
 
 test('Unified Stellarator: 3D helical geometry, Sudo density limit, & zero-Ip rotational transform', () => {
-  assert.equal(STELLARATOR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
+  assert.equal(STELLARATOR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
   const w7x = computeStellaratorEquilibriumMetrics({
     majorRadiusM: 5.5, minorRadiusM: 0.85, fieldPeriods: 5, iotaEdge: 0.96, toroidalFieldB0T: 3.0, electronDensity1e20: 1.0
   });
@@ -77,7 +77,7 @@ test('Unified Stellarator: 3D helical geometry, Sudo density limit, & zero-Ip ro
 });
 
 test('Unified CERN Accelerator: exact 26,658.883 m ring, Sands LEP U_0 = 3.76 GeV/turn, & 6D matched distribution', () => {
-  assert.equal(ACCELERATOR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
+  assert.equal(ACCELERATOR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
   assert.equal(CERN_RING_CONSTANTS.circumferenceM, 26658.883);
   assert.equal(CERN_RING_CONSTANTS.pipeApertureM, 0.022);
 
@@ -135,8 +135,8 @@ test('Unified RBMK-1000 Coaxial Rod Geometry: 1:1 Neutronics Alignment & Zero B4
 });
 
 test('Unified RBMK-1000 & Thorium MSR: positive void vs negative thermal coefficient & Keepin data', () => {
-  assert.equal(RBMK_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
-  assert.equal(MSR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
+  assert.equal(RBMK_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
+  assert.equal(MSR_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
   assert.ok(KEEPIN_U235_BETA_TOTAL > 0.006 && KEEPIN_U235_BETA_TOTAL < 0.007);
   assert.ok(U233_BETA_TOTAL > 0.0024 && U233_BETA_TOTAL < 0.003);
 

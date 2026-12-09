@@ -46,7 +46,7 @@ export const LOCO_MAT_IDS = UNIFIED_MAT_IDS;
 
 export const LOCOMOTIVE_LAW_ADAPTER = Object.freeze({
   id: 'locomotive-242a1-unified-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze(['unified-structural-shell-fsi', 'unified-compressible-multiphase-fvm', ULG_MPM_CONTINUUM_OPERATOR_ID]),
   scientificValidation: false
 });
@@ -71,7 +71,7 @@ export function createLocomotive242A1SessionWebGpu(device, options = {}) {
   const assembly = createLocomotive242A1UnifiedAssembly(device, options);
   return Object.freeze({
     schema: ULG_LOCOMOTIVE_242A1_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     specs: SNCF_242A1_SPECS,
     particleCount: assembly.particleCount,
     materialElementCount: assembly.materialElementCount,

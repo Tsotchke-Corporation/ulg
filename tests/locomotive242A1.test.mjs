@@ -32,7 +32,7 @@ import {
 } from '../src/runtime/simulationModuleRegistry.js';
 
 test('SNCF 242 A 1 Unified Locomotive: exact IAPWS-97 steam saturation & inverse consistency', () => {
-  assert.equal(LOCOMOTIVE_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
+  assert.equal(LOCOMOTIVE_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
   assert.equal(SNCF_242A1_SPECS.timbreGaugeBar, 20.0);
   assert.equal(SNCF_242A1_SPECS.boilerRadiusM, 0.94);
   assert.equal(SNCF_242A1_SPECS.boilerWallThicknessM, 0.022);

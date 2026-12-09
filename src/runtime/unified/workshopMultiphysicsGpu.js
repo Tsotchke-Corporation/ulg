@@ -75,12 +75,19 @@ import {
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
+import { PPF_CUBIC_BARRIER_CORE_WGSL } from '../sph/ppfCoreWgsl.js';
+import {
+  SS_ACTIVE_FILTER,
+  SS_INGESTION_MODES,
+  createSchroederSpatialDirectoryBuilderGpu
+} from '../sph/schroederSpatialDirectoryGpu.js';
 import { defaultSimulationModuleRegistry } from '../simulationModuleRegistry.js';
 
 export const ULG_WORKSHOP_MULTIPHYSICS_SCHEMA = 'ulg.unified.workshop-multiphysics-gpu.v1';
 export const ULG_WORKSHOP_MODULE_ID = 'workshop-emergent-multiphysics@1';
 
 const MAX_CONTACTS = 16384;
+const CONTACT_STREAM_HEADER_BYTES = 16; // 4 x u32 (count + pad0..2)
 const CONTACT_ROW_BYTES = 64;   // 4 x vec4<f32>
 const WRENCH_WORDS = 8;         // 8 x atomic<u32> IEEE-754 f32 CAS = 32 B/body
 const GRAM_WORDS = 28;          // 28 x atomic<i32> = 112 B/body
@@ -92,9 +99,9 @@ export const WORKSHOP_MULTIPHYSICS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:workshop-emergent-multiphysics',
   orderConstraint: 'root:workshop-step',
   adapterMode: LAW_ADAPTER_MODES.COUPLED_CONTINUUM_SOLID,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
-  reads: Object.freeze(['workshop-bodies', 'workshop-sub-prims', 'workshop-material-lut', 'unified-active-grid-3d']),
-  writes: Object.freeze(['workshop-bodies', 'workshop-sub-prims', 'unified-active-grid-3d']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['workshop-bodies', 'workshop-sub-prims', 'workshop-material-lut', 'canonical-ss-epoch']),
+  writes: Object.freeze(['workshop-bodies', 'workshop-sub-prims', 'canonical-ss-epoch']),
   accumulates: Object.freeze(['ppf-contact-manifolds', 'body-em-fsi-wrenches', 'mpm-continuum', 'gate2-chemistry', 'workshop-telemetry']),
   pairedVolumeState: Object.freeze({ v0Lane: 'workshop-sub-prims.scale_inner', jLane: 'workshop-bodies.thermo.y' }),
   conservedQuantities: Object.freeze(['linear-momentum', 'angular-momentum', 'charge-continuity', 'mass', 'energy']),
@@ -217,12 +224,12 @@ ${WORKSHOP_COMMON_WGSL}
 @group(0) @binding(2) var<storage, read> mats: array<WorkshopMatRow>;
 @group(0) @binding(3) var<storage, read_write> prev_bodies: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> wrenches: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> contact_count: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> contact_stream_words: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
 fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
-  if (bi == 0u) { atomicStore(&contact_count[0u], 0u); }
+  if (bi == 0u) { atomicStore(&contact_stream_words[0u], 0u); }
   if (bi >= u.counts.x) { return; }
   var b = bodies[bi];
   prev_bodies[bi * 4u + 0u] = vec4<f32>(b.pos_m.xyz, 1.0);
@@ -349,6 +356,7 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 const WORKSHOP_PPF_SOLVE_WGSL = /* wgsl */ `
 ${WORKSHOP_COMMON_WGSL}
+${PPF_CUBIC_BARRIER_CORE_WGSL}
 
 struct ContactRow {
   cinfo: vec4<f32>,
@@ -357,12 +365,19 @@ struct ContactRow {
   n_ref: vec4<f32>,
 };
 
+struct ContactStreamRead {
+  count: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+  rows: array<ContactRow>,
+};
+
 @group(0) @binding(0) var<uniform> u: WorkshopSimUniforms;
 @group(0) @binding(1) var<storage, read_write> bodies: array<WorkshopBody>;
 @group(0) @binding(2) var<storage, read> prev_bodies: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> contacts: array<ContactRow>;
-@group(0) @binding(4) var<storage, read> contact_count: array<u32>;
-@group(0) @binding(5) var<storage, read_write> gram_accum: array<atomic<i32>>;
+@group(0) @binding(3) var<storage, read> contact_stream: ContactStreamRead;
+@group(0) @binding(4) var<storage, read_write> gram_accum: array<atomic<i32>>;
 
 const GRAM_DP_SCALE: f32 = 1.0e5;
 const GRAM_DW_SCALE: f32 = 6.0e4;
@@ -390,8 +405,8 @@ fn ppf_barrier_step(g: f32, ghat: f32, e_pair: f32) -> f32 {
   if (g > 0.0) {
     let gn = g / g_safe;
     let gn_c = max(gn, gn_min);
-    let y = g - g_safe;
-    let grad_pos = (2.0 * y * y) / g_safe;
+    // Consumes canonical shared Ando (2024) C^2 cubic-barrier weight from ppfCoreWgsl.js
+    let grad_pos = 2.0 * g_safe * ppf_cubic_barrier_weight(g, g_safe);
     let phi = alpha * (grad_pos / g_safe) / (gn_c * gn_c);
     return g_safe * (phi / (1.0 + c_sat * phi));
   }
@@ -399,23 +414,8 @@ fn ppf_barrier_step(g: f32, ghat: f32, e_pair: f32) -> f32 {
 }
 
 fn solve_spd3(m00: f32, m11: f32, m22: f32, m01: f32, m02: f32, m12: f32, b: vec3<f32>) -> vec3<f32> {
-  let a00 = 1.0 + m00; let a11 = 1.0 + m11; let a22 = 1.0 + m22;
-  let c00 = a11 * a22 - m12 * m12;
-  let c01 = -(m01 * a22 - m12 * m02);
-  let c02 = m01 * m12 - a11 * m02;
-  let c11 = a00 * a22 - m02 * m02;
-  let c12 = -(a00 * m12 - m01 * m02);
-  let c22 = a00 * a11 - m01 * m01;
-  let det = a00 * c00 + m01 * c01 + m02 * c02;
-  if (det <= 1.0e-6) {
-    return vec3<f32>(b.x / max(1.0, a00), b.y / max(1.0, a11), b.z / max(1.0, a22));
-  }
-  let inv_d = 1.0 / det;
-  return vec3<f32>(
-    (c00 * b.x + c01 * b.y + c02 * b.z) * inv_d,
-    (c01 * b.x + c11 * b.y + c12 * b.z) * inv_d,
-    (c02 * b.x + c12 * b.y + c22 * b.z) * inv_d
-  );
+  // Consumes canonical SO(3)-invariant 3x3 symmetric Contact Gram Jacobi solver from ppfCoreWgsl.js
+  return ppf_solve_sym3_gram_jacobi(b, 1.0 + m00, 1.0 + m11, 1.0 + m22, m01, m02, m12, 1.0);
 }
 
 @compute @workgroup_size(64)
@@ -444,9 +444,9 @@ fn ppf_clear_gram(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ci = gid.x;
-  let total = min(u.counts.w, contact_count[0u]);
+  let total = min(u.counts.w, contact_stream.count);
   if (ci >= total) { return; }
-  let row = contacts[ci];
+  let row = contact_stream.rows[ci];
   let ba_i = i32(round(row.cinfo.x));
   let bb_i = i32(round(row.cinfo.y));
   if (ba_i < 0 || u32(ba_i) >= u.counts.x) { return; }
@@ -748,7 +748,7 @@ ${UNIFIED_EOS_AND_CLOSURES_WGSL}
 @group(0) @binding(2) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(3) var<storage, read> em_cells: array<UnifiedEmCell>;
 @group(0) @binding(4) var<storage, read> n_cells: array<UnifiedNeutronCell>;
-@group(0) @binding(5) var<storage, read> contact_count: array<u32>;
+@group(0) @binding(5) var<storage, read> contact_stream_words: array<u32>;
 @group(0) @binding(6) var<storage, read_write> metrics: array<vec4<f32>>;
 
 var<workgroup> sh_ke: array<f32, 64>;
@@ -853,7 +853,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics[0u] = vec4<f32>(sh_ke[0u], sh_v[0u], sh_w[0u], sh_t[0u]);
     metrics[1u] = vec4<f32>(sh_emj[0u], sh_emb[0u], sh_tau[0u], sh_pfus[0u]);
     metrics[2u] = vec4<f32>(sh_pmax[0u], sh_tfl[0u], sh_comb[0u], sh_fsi[0u]);
-    metrics[3u] = vec4<f32>(sh_phi2[0u], sh_qfiss[0u], sh_keff[0u], f32(contact_count[0u]));
+    metrics[3u] = vec4<f32>(sh_phi2[0u], sh_qfiss[0u], sh_keff[0u], f32(contact_stream_words[0u]));
     metrics[4u] = vec4<f32>(sh_pow[0u], f32(bcnt), f32(u.counts.y), u.domain_max.w);
   }
 }
@@ -892,13 +892,13 @@ function getOrCreateWorkshopPpfPipelines(device) {
   });
 
   const bglPpfPred = mkBgl(['uniform', 'storage', 'read-only-storage', 'storage', 'storage', 'storage']);
-  const bglMeshFloor = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
-  const bglMeshVert = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
-  const bglMeshEE = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
-  const bglMeshET = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const bglMeshFloor = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const bglMeshVert = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage']);
+  const bglMeshEE = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage']);
+  const bglMeshET = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'read-only-storage']);
   const bglPrepInd = mkBgl(['uniform', 'read-only-storage', 'storage']);
-  const bglContactHeat = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-  const bglPpfSolve = mkBgl(['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const bglContactHeat = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'storage']);
+  const bglPpfSolve = mkBgl(['uniform', 'storage', 'read-only-storage', 'read-only-storage', 'storage']);
   const bglReduce = mkBgl(['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
 
   cached = {
@@ -1209,8 +1209,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const bodiesBuf = allocBuf('bodies', Math.max(1, compiled.bodyCount) * WORKSHOP_BODY_BYTES, RW_STORAGE);
   const subsBuf = allocBuf('subs', Math.max(1, compiled.subCount) * WORKSHOP_SUB_BYTES, RW_STORAGE);
   const prevBodiesBuf = allocBuf('prev-bodies', Math.max(1, compiled.bodyCount) * 64, RW_STORAGE);
-  const contactsBuf = allocBuf('contacts', MAX_CONTACTS * CONTACT_ROW_BYTES, RW_STORAGE);
-  const contactCountBuf = allocBuf('contact-count', 16, RW_STORAGE);
+  const contactsBuf = allocBuf('contacts', CONTACT_STREAM_HEADER_BYTES + MAX_CONTACTS * CONTACT_ROW_BYTES, RW_STORAGE);
   const indirectArgsBuf = allocBuf('indirect-args', 16, RW_STORAGE | (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x0100));
   const meshSubDescBuf = allocBuf('mesh-subs', collisionMeshes.subDescBytes.byteLength, RW_STORAGE);
   const meshVertsBuf = allocBuf('mesh-verts', collisionMeshes.vertsF32.byteLength, RW_STORAGE);
@@ -1226,11 +1225,36 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   device.queue.writeBuffer(matBuf, 0, compiled.materialBank.packed);
   device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
   device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
+  device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));
   if (collisionMeshes.subDescBytes.byteLength > 0) device.queue.writeBuffer(meshSubDescBuf, 0, collisionMeshes.subDescBytes);
   if (collisionMeshes.vertsF32.byteLength > 0) device.queue.writeBuffer(meshVertsBuf, 0, collisionMeshes.vertsF32);
   if (collisionMeshes.trisBytes.byteLength > 0) device.queue.writeBuffer(meshTrisBuf, 0, collisionMeshes.trisBytes);
   if (collisionMeshes.edgesBytes.byteLength > 0) device.queue.writeBuffer(meshEdgesBuf, 0, collisionMeshes.edgesBytes);
   device.queue.writeBuffer(eshkolReceiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
+
+  // Canonical GPU Schroeder (SS) coarse sub-primitive directory (`0x53534531` SSE1) replacing O(N^2) mesh scans!
+  // Inflate each sub-prim AABB by `maxEdgeHalfLen + ghat + 0.02` and size `cellSizeM >= 2.08 * maxInflatedR`
+  // so every vertex and every edge midpoint within contact distance is 100% guaranteed to land in its cell!
+  const meshBroadphasePadM = collisionMeshes.maxEdgeHalfLen + 0.025;
+  const meshBroadphaseCellSizeM = Math.max(0.5, 2.08 * (collisionMeshes.maxSubBoundR + meshBroadphasePadM) + 0.04);
+  const meshSubDirectory = createSchroederSpatialDirectoryBuilderGpu(device, {
+    label: `${label}-mesh-subs-ss`,
+    chart: world.scaleChart,
+    level: 1,
+    domainMinM: compiled.domainMinM,
+    domainMaxM: compiled.domainMaxM,
+    cellSizeM: meshBroadphaseCellSizeM,
+    entityBuf: meshSubDescBuf,
+    auxBodiesBuf: bodiesBuf,
+    entityCount: collisionMeshes.subCount,
+    entityCapacity: Math.max(1, collisionMeshes.subCount),
+    entityStrideFloats: 16,
+    ingestionMode: SS_INGESTION_MODES.AABB_SUBS,
+    activeFilter: SS_ACTIVE_FILTER.WORKSHOP_SUB_INTACT,
+    aabbPadM: meshBroadphasePadM,
+    radiusScale: 1.0,
+    bodyStrideFloats: WORKSHOP_BODY_FLOATS
+  });
 
   // Pre-built explicit-layout bind groups for Mesh-PPF + Telemetry Reduction
   const bg = (layout, entries) => device.createBindGroup({
@@ -1242,17 +1266,17 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     bglPpfSolve, bglReduce
   } = pipelines.bgls;
 
-  const bgPpfPred = bg(bglPpfPred, [uniformColor0Buf, bodiesBuf, matBuf, prevBodiesBuf, world.wrenchBuf, contactCountBuf]);
-  const bgMeshFloor = bg(bglMeshFloor, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, contactsBuf, contactCountBuf]);
-  const bgMeshVert = bg(bglMeshVert, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshTrisBuf, contactsBuf, contactCountBuf]);
-  const bgMeshEE = bg(bglMeshEE, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshEdgesBuf, contactsBuf, contactCountBuf]);
-  const bgMeshET = bg(bglMeshET, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshTrisBuf, meshEdgesBuf, contactsBuf, contactCountBuf]);
-  const bgPrepInd = bg(bglPrepInd, [uniformColor0Buf, contactCountBuf, indirectArgsBuf]);
-  const bgContactHeat = bg(bglContactHeat, [uniformColor0Buf, bodiesBuf, contactsBuf, contactCountBuf, world.wrenchBuf]);
-  const bgPpfSolve = bg(bglPpfSolve, [uniformColor0Buf, bodiesBuf, prevBodiesBuf, contactsBuf, contactCountBuf, gramBuf]);
-  const bgPpfSolveIter = bg(bglPpfSolve, [uniformColor1Buf, bodiesBuf, prevBodiesBuf, contactsBuf, contactCountBuf, gramBuf]);
-  const bgReduceA = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufA, world.emBufA, world.neutronBufA, contactCountBuf, metricsBuf]);
-  const bgReduceB = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufB, world.emBufA, world.neutronBufA, contactCountBuf, metricsBuf]);
+  const bgPpfPred = bg(bglPpfPred, [uniformColor0Buf, bodiesBuf, matBuf, prevBodiesBuf, world.wrenchBuf, contactsBuf]);
+  const bgMeshFloor = bg(bglMeshFloor, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, contactsBuf]);
+  const bgMeshVert = bg(bglMeshVert, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshTrisBuf, contactsBuf, meshSubDirectory.directoryBuf]);
+  const bgMeshEE = bg(bglMeshEE, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshEdgesBuf, contactsBuf, meshSubDirectory.directoryBuf]);
+  const bgMeshET = bg(bglMeshET, [uniformColor0Buf, bodiesBuf, meshSubDescBuf, meshVertsBuf, meshTrisBuf, meshEdgesBuf, contactsBuf, meshSubDirectory.directoryBuf]);
+  const bgPrepInd = bg(bglPrepInd, [uniformColor0Buf, contactsBuf, indirectArgsBuf]);
+  const bgContactHeat = bg(bglContactHeat, [uniformColor0Buf, bodiesBuf, contactsBuf, world.wrenchBuf]);
+  const bgPpfSolve = bg(bglPpfSolve, [uniformColor0Buf, bodiesBuf, prevBodiesBuf, contactsBuf, gramBuf]);
+  const bgPpfSolveIter = bg(bglPpfSolve, [uniformColor1Buf, bodiesBuf, prevBodiesBuf, contactsBuf, gramBuf]);
+  const bgReduceA = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufA, world.emBufA, world.neutronBufA, contactsBuf, metricsBuf]);
+  const bgReduceB = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufB, world.emBufA, world.neutronBufA, contactsBuf, metricsBuf]);
 
   const uAb0 = new ArrayBuffer(144);
   const uAb1 = new ArrayBuffer(144);
@@ -1361,7 +1385,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   const rigidPpfOp = lawGraph.registerOperator(Object.freeze({
     id: 'workshop-rigid-mesh-ppf',
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    adapterMode: LAW_ADAPTER_MODES.SOLID_PROXY,
     after: Object.freeze([rasterOp.id, emOp.id, nucOp.id, fvmOp.id, chemOp.id]),
     isActive: () => compiled.bodyCount > 0,
     prepareStep(_w, dtS) {
@@ -1370,6 +1395,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       fillUniformAb(uAb1, { dtSub, nSub: nSubFixed, simTime: simTimeS, iterFlag: 1, interact: interaction });
       device.queue.writeBuffer(uniformColor0Buf, 0, uAb0);
       device.queue.writeBuffer(uniformColor1Buf, 0, uAb1);
+      meshSubDirectory.writeParams();
     },
     encodeStep(encoder) {
       if (compiled.bodyCount <= 0) return null;
@@ -1378,6 +1404,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         pass.setPipeline(pipelines.predictSe3);
         pass.setBindGroup(0, bgPpfPred);
         pass.dispatchWorkgroups(wgBodies);
+        // Rebuild canonical SSE1 coarse sub-prim directory in-pass right after SE(3) prediction!
+        meshSubDirectory.encodeBuildInPass(pass);
         if (wgMeshVerts > 0) {
           pass.setPipeline(pipelines.meshFloor);
           pass.setBindGroup(0, bgMeshFloor);
@@ -1441,7 +1469,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   // Parallel Telemetry Reduction Operator inside the exact same UnifiedLawGraph submit!
   const telemetryOp = lawGraph.registerOperator(Object.freeze({
     id: 'workshop-telemetry-reduce',
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    adapterMode: LAW_ADAPTER_MODES.GLOBAL_REDUCTION,
     after: Object.freeze([rigidPpfOp.id, mpmOp.id, chemOp.id]),
     isActive: () => true,
     prepareStep(_w, dtS) {
@@ -1669,6 +1698,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     world.resetClock();
     device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
     device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
+    device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));
     device.queue.writeBuffer(world.fluidBufA, 0, fluidInit);
     device.queue.writeBuffer(world.fluidBufB, 0, fluidInit);
     device.queue.writeBuffer(world.emBufA, 0, emInit);
@@ -1701,7 +1731,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const ownedBuffers = [
     uniformColor0Buf, uniformColor1Buf,
     matBuf, bodiesBuf, subsBuf, prevBodiesBuf,
-    contactsBuf, contactCountBuf, indirectArgsBuf,
+    contactsBuf, indirectArgsBuf,
     meshSubDescBuf, meshVertsBuf, meshTrisBuf, meshEdgesBuf, gramBuf,
     metricsBuf, metricsReadBuf, bodiesReadBuf, eshkolReceiptBuf, eshkolReceiptReadBuf
   ];
@@ -1709,6 +1739,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    meshSubDirectory.dispose();
     lawGraph.dispose();
     world.dispose();
     for (const b of ownedBuffers) {

@@ -1091,7 +1091,7 @@ function createSolidVoxelNeutronicsOperator(world, {
   return Object.freeze({
     id,
     after: Object.freeze([...after]),
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(state.active && w.hasNeutrons && w.hasSolidVoxels),
     prepareStep(w, dtS) {
       if (disposed) return;
@@ -1409,7 +1409,7 @@ export function createMultigroupNeutronicsOperator(world, {
   return Object.freeze({
     id,
     after: Object.freeze([...after]),
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasNeutrons),
     prepareStep,
     encodeStep,

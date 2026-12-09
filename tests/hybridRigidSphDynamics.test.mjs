@@ -202,10 +202,12 @@ test('Zero-hack Star Spec & Apple Metal/Safari WGSL safety audit on Hybrid Dynam
   assert.ok(rendererSrc.includes('valid_refr'), 'fluid composite must enforce foreground depth-rejection');
 
   const ppfSrc = fs.readFileSync('src/runtime/sph/ppfContactSolverGpu.js', 'utf8');
+  assert.ok(ppfSrc.includes('PPF_CUBIC_BARRIER_CORE_WGSL'), 'PPF solver must share canonical PPF_CUBIC_BARRIER_CORE_WGSL');
   assert.ok(ppfSrc.includes('fn ppf_cubic_gradient('), 'PPF solver must implement PeerCompute Ando (2024) cubic_gradient');
   assert.ok(ppfSrc.includes('fn solve_obb_pair_emit('), 'PPF solver must implement exact canonical OBB-vs-OBB SAT manifold');
   assert.ok(ppfSrc.includes('fn ppf_iter_contacts('), 'PPF solver must execute indirect contact-manifold iteration loop');
-  assert.ok(ppfSrc.includes('fn bcsr_scan_local('), 'PPF solver must use overflow-free Blelloch coarse body CSR broadphase');
+  assert.ok(ppfSrc.includes('createSchroederSpatialDirectoryBuilderGpu'), 'PPF solver must use canonical SSE1 Schroeder Spatial Directory broadphase');
+  assert.equal(ppfSrc.includes('fn bcsr_scan_local('), false, 'PPF solver must retire private bcsr_scan_local Blelloch CSR');
 
   const htmlSrc = fs.readFileSync('dynamics.html', 'utf8');
   for (const id of ['ctrl-contact-solver', 'ctrl-ppf-iters', 'ctrl-ppf-gap', 'hud-solver-chip']) {

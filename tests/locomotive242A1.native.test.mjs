@@ -155,7 +155,7 @@ test('ULG SNCF 242 A 1 Steam Locomotive native Vulkan proof: unified IAPWS FVM +
       dryOverheat: gpuProof.dryTel.crownSheetOverheat
     }));
 
-    assert.equal(gpuProof.cruiseTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.cruiseTel.spatialAuthority, 'canonical-ss-epoch');
     assert.equal(gpuProof.cruiseTel.hasGpuTelemetry, true, 'Locomotive must report live GPU readback');
     assert.ok(gpuProof.cruiseTel.boilerPressureGaugeBar > 15.0, `Boiler pressure ${gpuProof.cruiseTel.boilerPressureGaugeBar} bar`);
     assert.ok(gpuProof.cruiseTel.indicatedHP > 2500, `Indicated HP ${gpuProof.cruiseTel.indicatedHP}`);

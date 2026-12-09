@@ -180,7 +180,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     }));
 
     // 1. Stellarator assertions
-    assert.equal(gpuProof.stelOkTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.stelOkTel.spatialAuthority, 'canonical-ss-epoch');
     assert.equal(gpuProof.stelOkTel.plasmaCurrentMA, 0.0);
     assert.ok(gpuProof.stelOkTel.fusionPowerMW > 20, `Stellarator P_fus=${gpuProof.stelOkTel.fusionPowerMW} MW`);
     assert.ok(gpuProof.stelOkTel.vesselVonMisesMPa > 5.0);
@@ -192,7 +192,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       `Stellarator B0=0 must collapse thermally (${gpuProof.stelOkTel.coreTempKev} -> ${gpuProof.stelNullTel.coreTempKev} keV)`);
 
     // 2. Accelerator assertions (LHC, LEP, pure G=0 quad failure, & dipole quench!)
-    assert.equal(gpuProof.accLhcTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.accLhcTel.spatialAuthority, 'canonical-ss-epoch');
     assert.ok(gpuProof.accLhcTel.gamma > 6000 && gpuProof.accLhcTel.beamSurvivalFrac > 0.85,
       `LHC gamma=${gpuProof.accLhcTel.gamma}, surv=${gpuProof.accLhcTel.beamSurvivalFrac}`);
     assert.ok(gpuProof.accLhcTel.meanTurns > 0, `LHC meanTurns must advance (${gpuProof.accLhcTel.meanTurns})`);
@@ -204,7 +204,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
       `Dipole quench must scrape beam into 22mm aperture (${gpuProof.accQuenchTel.beamSurvivalFrac})`);
 
     // 3. RBMK assertions (70 bar exact IAPWS steam, 3D rods, USP bottom damping, left-MCP tilt, GPU SKALA!)
-    assert.equal(gpuProof.rbmkNomTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.rbmkNomTel.spatialAuthority, 'canonical-ss-epoch');
     assert.ok(gpuProof.rbmkNomTel.kEff > 0.88 && gpuProof.rbmkNomTel.kEff < 1.12, `RBMK k_eff=${gpuProof.rbmkNomTel.kEff}`);
     assert.ok(gpuProof.rbmkNomTel.thermalPowerMW > 1000, `RBMK P_th=${gpuProof.rbmkNomTel.thermalPowerMW} MWth`);
     assert.ok(gpuProof.rbmkNomTel.steamPressureMPa > 5.0 && gpuProof.rbmkNomTel.steamPressureMPa < 10.5,
@@ -237,7 +237,7 @@ test('ULG Nuclear Infrastructure native Vulkan proof: all 5 unified facilities +
     assert.equal(gpuProof.rbmkSkalaFromGpu, true, 'RBMK SKALA snapshot must be populated from live GPU readback');
 
     // 4. Thorium MSR assertions (Solid 620 K -> Passive Blackout Melt -> Gravity Drain -> Subcritical k_eff!)
-    assert.equal(gpuProof.msrNomTel.spatialAuthority, 'unified-active-grid-3d');
+    assert.equal(gpuProof.msrNomTel.spatialAuthority, 'canonical-ss-epoch');
     assert.ok(gpuProof.msrNomTel.pressureMPa < 0.12, 'MSR runs at 1 atm');
     assert.ok(gpuProof.msrNomTel.saltTempK > 850, `MSR T_salt=${gpuProof.msrNomTel.saltTempK} K`);
     assert.equal(gpuProof.msrNomTel.freezePlugMelted, false, 'Nominal blower must hold FLiBe Freeze Plug solid');

@@ -1,0 +1,23 @@
+{
+  "consequences": "One canonical SS spatial authority, one Law-DAG scheduler, one shared PPF core, and zero competing private CSR grids repo-wide.",
+  "context": "ULG ran 4 separate spatial authorities and 3 duplicate private Blelloch CSR grids plus O(N^2) Workshop mesh-PPF.",
+  "created_at": "2026-12-09T05:06:52Z",
+  "decision": "Unify Studio, Unified Facilities & Workshop, Rigid-SPH Toychest, Particle-Rigid, and Surface MPM onto canonical SSE1 SchroederSpatialDirectoryGpu, SchroederScaleChartDescriptor, LawDagEpochScheduler, and shared PPF core.",
+  "id": "ADR-0003",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "ulg-schroeder-spatial-unification"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "schroeder-ss",
+    "spatial-unification"
+  ],
+  "title": "Repo-Wide Physics Engine Unification Under Canonical Schroeder (SS) Spatial Regime",
+  "updated_at": "2026-12-09T05:06:52Z"
+}

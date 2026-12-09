@@ -26,6 +26,7 @@
 
 import { quatRotateVec, WORKSHOP_BODY_BYTES } from './workshopAssemblyCompiler.js';
 import { WORKSHOP_MAT_ROW_FLOATS } from './workshopMaterialPhysics.js';
+import { buildSchroederDirectoryLookupWgsl } from '../sph/schroederSpatialDirectoryGpu.js';
 
 export const ULG_WORKSHOP_MESH_PPF_SCHEMA = 'ulg.unified.workshop-mesh-ppf-gpu.v1';
 
@@ -548,12 +549,23 @@ export function compileWorkshopCollisionMeshes(compiled) {
     edgesF32[o + 7] = e.len;
   }
 
+  let maxSubBoundR = 0.05;
+  for (let i = 0; i < subDescs.length; i += 1) {
+    maxSubBoundR = Math.max(maxSubBoundR, Number(subDescs[i].boundR) || 0.05);
+  }
+  let maxEdgeHalfLen = 0.02;
+  for (let i = 0; i < allEdges.length; i += 1) {
+    maxEdgeHalfLen = Math.max(maxEdgeHalfLen, 0.5 * (Number(allEdges[i].len) || 0));
+  }
+
   return {
     schema: ULG_WORKSHOP_MESH_PPF_SCHEMA,
     subCount: subDescs.length,
     vertCount: allVerts.length,
     triCount: allTris.length,
     edgeCount: allEdges.length,
+    maxSubBoundR,
+    maxEdgeHalfLen,
     subDescs,
     subDescBytes: new Uint8Array(subDescAb),
     vertsF32,
@@ -571,6 +583,22 @@ struct ContactRow {
   ra_rest: vec4<f32>,  // xyz = local contact pt on A, w = restit_pair
   rb_kind: vec4<f32>,  // xyz = local contact pt on B (or world floor pt), w = kind (0=body, 1=floor)
   n_ref: vec4<f32>,    // xyz = unit normal B->A, w = k_cond_pair (W/m/K)
+};
+
+struct ContactStream {
+  count: atomic<u32>,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+  rows: array<ContactRow>,
+};
+
+struct ContactStreamRead {
+  count: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+  rows: array<ContactRow>,
 };
 
 struct MeshSubDesc {
@@ -731,7 +759,7 @@ fn closest_pt_segments(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32
 }
 `;
 
-  // Pass 5b-1: Floor Contacts (`5` storage buffers)
+  // Pass 5b-1: Floor Contacts (`4` storage buffers)
   const floorWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
@@ -740,13 +768,12 @@ ${MESH_STRUCTS}
 @group(0) @binding(1) var<storage, read> bodies: array<WorkshopBody>;
 @group(0) @binding(2) var<storage, read> mesh_subs: array<MeshSubDesc>;
 @group(0) @binding(3) var<storage, read> mesh_verts: array<MeshVert>;
-@group(0) @binding(4) var<storage, read_write> contacts: array<ContactRow>;
-@group(0) @binding(5) var<storage, read_write> contact_count: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> contact_stream: ContactStream;
 
 fn emit_c(ba: f32, bb: f32, e_pair: f32, mu_pair: f32, restit: f32, ra_loc: vec3<f32>, rb_loc: vec3<f32>, kind: f32, n_ba: vec3<f32>, k_cond: f32) {
-  let ci = atomicAdd(&contact_count[0u], 1u);
+  let ci = atomicAdd(&contact_stream.count, 1u);
   if (ci >= u.counts.w) { return; }
-  contacts[ci] = ContactRow(
+  contact_stream.rows[ci] = ContactRow(
     vec4<f32>(ba, bb, e_pair, mu_pair),
     vec4<f32>(ra_loc, restit),
     vec4<f32>(rb_loc, kind),
@@ -777,7 +804,9 @@ fn mesh_ppf_floor_verts(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-  // Pass 5b-2: Vertex-vs-Mesh Exact Baerentzen-Aanaes Signed Closest Point (`6` storage buffers)
+  const SS_DIR_LOOKUP_WGSL = buildSchroederDirectoryLookupWgsl({ bufferName: 'ss_dir' });
+
+  // Pass 5b-2: Vertex-vs-Mesh Exact Baerentzen-Aanaes Signed Closest Point via Canonical SSE1 Broadphase (`6` storage buffers)
   const vertMeshWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
@@ -787,13 +816,14 @@ ${MESH_STRUCTS}
 @group(0) @binding(2) var<storage, read> mesh_subs: array<MeshSubDesc>;
 @group(0) @binding(3) var<storage, read> mesh_verts: array<MeshVert>;
 @group(0) @binding(4) var<storage, read> mesh_tris: array<MeshTri>;
-@group(0) @binding(5) var<storage, read_write> contacts: array<ContactRow>;
-@group(0) @binding(6) var<storage, read_write> contact_count: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> contact_stream: ContactStream;
+@group(0) @binding(6) var<storage, read> ss_dir: array<u32>;
+${SS_DIR_LOOKUP_WGSL}
 
 fn emit_c(ba: f32, bb: f32, e_pair: f32, mu_pair: f32, restit: f32, ra_loc: vec3<f32>, rb_loc: vec3<f32>, kind: f32, n_ba: vec3<f32>, k_cond: f32) {
-  let ci = atomicAdd(&contact_count[0u], 1u);
+  let ci = atomicAdd(&contact_stream.count, 1u);
   if (ci >= u.counts.w) { return; }
-  contacts[ci] = ContactRow(
+  contact_stream.rows[ci] = ContactRow(
     vec4<f32>(ba, bb, e_pair, mu_pair),
     vec4<f32>(ra_loc, restit),
     vec4<f32>(rb_loc, kind),
@@ -978,8 +1008,15 @@ fn mesh_ppf_vertex_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nv_w = q_rot(ba.quat, v.nrm_body.xyz);
   let ca_w = q_rot(ba.quat, sd_a.sphere_b.xyz);
   let ghat = u.env_p.w;
+  let p_w = ba.pos_m.xyz + rv_w;
+  if (!ss_dir_is_valid()) { return; }
+  let compact_cell = ss_dir_lookup_cell(ss_dir_pos_to_cell_clamped(p_w));
+  if (compact_cell == SS_DIR_INVALID_CELL) { return; }
+  let cell_rng = ss_dir_cell_member_range(compact_cell);
 
-  for (var si_b = 0u; si_b < scnt; si_b = si_b + 1u) {
+  for (var mi = cell_rng.x; mi < cell_rng.y; mi = mi + 1u) {
+    let si_b = ss_dir_member_at(mi);
+    if (si_b >= scnt) { continue; }
     let sd_b = mesh_subs[si_b];
     let bj = sd_b.edge_meta.z;
     if (bj == bi || bj >= u.counts.x) { continue; }
@@ -1010,7 +1047,7 @@ fn mesh_ppf_vertex_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-  // Pass 5b-3: Canonical Interior Edge-vs-Edge PPF Barrier (`6` storage buffers)
+  // Pass 5b-3: Canonical Interior Edge-vs-Edge PPF Barrier via Canonical SSE1 Broadphase (`6` storage buffers)
   const edgeEdgeWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
@@ -1020,13 +1057,14 @@ ${MESH_STRUCTS}
 @group(0) @binding(2) var<storage, read> mesh_subs: array<MeshSubDesc>;
 @group(0) @binding(3) var<storage, read> mesh_verts: array<MeshVert>;
 @group(0) @binding(4) var<storage, read> mesh_edges: array<MeshEdge>;
-@group(0) @binding(5) var<storage, read_write> contacts: array<ContactRow>;
-@group(0) @binding(6) var<storage, read_write> contact_count: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> contact_stream: ContactStream;
+@group(0) @binding(6) var<storage, read> ss_dir: array<u32>;
+${SS_DIR_LOOKUP_WGSL}
 
 fn emit_c(ba: f32, bb: f32, e_pair: f32, mu_pair: f32, restit: f32, ra_loc: vec3<f32>, rb_loc: vec3<f32>, kind: f32, n_ba: vec3<f32>, k_cond: f32) {
-  let ci = atomicAdd(&contact_count[0u], 1u);
+  let ci = atomicAdd(&contact_stream.count, 1u);
   if (ci >= u.counts.w) { return; }
-  contacts[ci] = ContactRow(
+  contact_stream.rows[ci] = ContactRow(
     vec4<f32>(ba, bb, e_pair, mu_pair),
     vec4<f32>(ra_loc, restit),
     vec4<f32>(rb_loc, kind),
@@ -1054,8 +1092,15 @@ fn mesh_ppf_edge_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
   let da = ra1_w - ra0_w;
   let nea_w = q_rot(ba.quat, ea.n_edge.xyz);
   let ghat = u.env_p.w;
+  let a_mid_w = ba.pos_m.xyz + 0.5 * (ra0_w + ra1_w);
+  if (!ss_dir_is_valid()) { return; }
+  let compact_cell = ss_dir_lookup_cell(ss_dir_pos_to_cell_clamped(a_mid_w));
+  if (compact_cell == SS_DIR_INVALID_CELL) { return; }
+  let cell_rng = ss_dir_cell_member_range(compact_cell);
 
-  for (var si_b = 0u; si_b < scnt; si_b = si_b + 1u) {
+  for (var mi = cell_rng.x; mi < cell_rng.y; mi = mi + 1u) {
+    let si_b = ss_dir_member_at(mi);
+    if (si_b >= scnt) { continue; }
     let sd_b = mesh_subs[si_b];
     let bj = sd_b.edge_meta.z;
     if (bj <= bi || bj >= u.counts.x) { continue; }
@@ -1115,7 +1160,7 @@ fn mesh_ppf_edge_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-  // Pass 5b-4: Exact Edge-vs-Triangle Crossing Midpoint Recovery (`7` storage buffers)
+  // Pass 5b-4: Exact Edge-vs-Triangle Crossing Midpoint Recovery via Canonical SSE1 Broadphase (`7` storage buffers)
   const edgeTriWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
@@ -1126,13 +1171,14 @@ ${MESH_STRUCTS}
 @group(0) @binding(3) var<storage, read> mesh_verts: array<MeshVert>;
 @group(0) @binding(4) var<storage, read> mesh_tris: array<MeshTri>;
 @group(0) @binding(5) var<storage, read> mesh_edges: array<MeshEdge>;
-@group(0) @binding(6) var<storage, read_write> contacts: array<ContactRow>;
-@group(0) @binding(7) var<storage, read_write> contact_count: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> contact_stream: ContactStream;
+@group(0) @binding(7) var<storage, read> ss_dir: array<u32>;
+${SS_DIR_LOOKUP_WGSL}
 
 fn emit_c(ba: f32, bb: f32, e_pair: f32, mu_pair: f32, restit: f32, ra_loc: vec3<f32>, rb_loc: vec3<f32>, kind: f32, n_ba: vec3<f32>, k_cond: f32) {
-  let ci = atomicAdd(&contact_count[0u], 1u);
+  let ci = atomicAdd(&contact_stream.count, 1u);
   if (ci >= u.counts.w) { return; }
-  contacts[ci] = ContactRow(
+  contact_stream.rows[ci] = ContactRow(
     vec4<f32>(ba, bb, e_pair, mu_pair),
     vec4<f32>(ra_loc, restit),
     vec4<f32>(rb_loc, kind),
@@ -1311,8 +1357,15 @@ fn mesh_ppf_edge_tri_pierce(@builtin(global_invocation_id) gid: vec3<u32>) {
   let a_half = 0.5 * ea.n_edge.w;
   let nea_w = q_rot(ba.quat, ea.n_edge.xyz);
   let ca_w = q_rot(ba.quat, sd_a.sphere_b.xyz);
+  let a_mid_w = ba.pos_m.xyz + 0.5 * (ra0_w + ra1_w);
+  if (!ss_dir_is_valid()) { return; }
+  let compact_cell = ss_dir_lookup_cell(ss_dir_pos_to_cell_clamped(a_mid_w));
+  if (compact_cell == SS_DIR_INVALID_CELL) { return; }
+  let cell_rng = ss_dir_cell_member_range(compact_cell);
 
-  for (var si_b = 0u; si_b < scnt; si_b = si_b + 1u) {
+  for (var mi = cell_rng.x; mi < cell_rng.y; mi = mi + 1u) {
+    let si_b = ss_dir_member_at(mi);
+    if (si_b >= scnt) { continue; }
     let sd_b = mesh_subs[si_b];
     let bj = sd_b.edge_meta.z;
     if (bj == bi || bj >= u.counts.x) { continue; }
@@ -1405,13 +1458,13 @@ fn mesh_ppf_edge_tri_pierce(@builtin(global_invocation_id) gid: vec3<u32>) {
 ${commonWgsl}
 
 @group(0) @binding(0) var<uniform> u: WorkshopSimUniforms;
-@group(0) @binding(1) var<storage, read> contact_count: array<u32>;
+@group(0) @binding(1) var<storage, read> contact_stream_words: array<u32>;
 @group(0) @binding(2) var<storage, read_write> indirect_args: array<u32>;
 
 @compute @workgroup_size(64)
 fn ppf_prepare_indirect(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x == 0u) {
-    let total = min(u.counts.w, contact_count[0u]);
+    let total = min(u.counts.w, contact_stream_words[0u]);
     indirect_args[0u] = (total + 63u) / 64u;
     indirect_args[1u] = 1u;
     indirect_args[2u] = 1u;
@@ -1419,23 +1472,22 @@ fn ppf_prepare_indirect(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-  // Pass 5b-5b: Conservative Contact Fourier Heat (`4` storage buffers; does NOT bind indirect_args!)
+  // Pass 5b-5b: Conservative Contact Fourier Heat (`3` storage buffers; does NOT bind indirect_args!)
   const contactHeatWgsl = /* wgsl */ `
 ${commonWgsl}
 ${MESH_STRUCTS}
 
 @group(0) @binding(0) var<uniform> u: WorkshopSimUniforms;
 @group(0) @binding(1) var<storage, read> bodies: array<WorkshopBody>;
-@group(0) @binding(2) var<storage, read> contacts: array<ContactRow>;
-@group(0) @binding(3) var<storage, read> contact_count: array<u32>;
-@group(0) @binding(4) var<storage, read_write> wrenches: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read> contact_stream: ContactStreamRead;
+@group(0) @binding(3) var<storage, read_write> wrenches: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
 fn ppf_contact_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ci = gid.x;
-  let total = min(u.counts.w, contact_count[0u]);
+  let total = min(u.counts.w, contact_stream.count);
   if (ci >= total) { return; }
-  let row = contacts[ci];
+  let row = contact_stream.rows[ci];
   let ba_i = i32(round(row.cinfo.x));
   let bb_i = i32(round(row.cinfo.y));
   let k_cond = row.n_ref.w;

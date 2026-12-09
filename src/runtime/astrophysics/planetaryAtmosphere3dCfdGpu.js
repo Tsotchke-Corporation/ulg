@@ -33,6 +33,7 @@ import {
   LAW_SPATIAL_AUTHORITIES
 } from '../sph/lawAdapterContract.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import { createSchroederScaleChartDescriptor } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 import { resolveGasMixtureProperties } from '../material/canonicalMaterialLookup.js';
 
 export const ULG_PLANETARY_ATMO_3D_CFD_SCHEMA = 'ulg.astrophysics.planetary-atmosphere-3d-cfd-webgpu.v1';
@@ -51,8 +52,8 @@ export const PLANETARY_ATMO_3D_CFD_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:astrophysics-planetary-atmosphere-3d-cfd',
   orderConstraint: 'after:planetary-atmosphere-em',
   adapterMode: LAW_ADAPTER_MODES.SURFACE_INTERFACE,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.PRIVATE_3D_GRID,
-  reads: Object.freeze(['planetary-body-state', 'planetary-atmo-3d-velocity', 'planetary-atmo-3d-clouds', 'vehicle-3d-pose']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['planetary-body-state', 'planetary-atmo-3d-velocity', 'planetary-atmo-3d-clouds', 'vehicle-3d-pose', 'canonical-ss-epoch']),
   writes: Object.freeze(['planetary-atmo-3d-velocity', 'planetary-atmo-3d-pressure', 'planetary-atmo-3d-clouds', 'cfd-3d-motes']),
   accumulates: Object.freeze(['planetary-atmo-3d-telemetry']),
   pairedVolumeState: 'not-applicable',
@@ -1074,6 +1075,17 @@ export function createPlanetaryAtmo3dCfdSessionWebGpu(device, {
   const initMotes = new Float32Array(mCount * 16);
   const boxHalfXZ = profile.isDeepFluid ? 96.0 : 165.0;
   const boxHalfY = profile.isDeepFluid ? 38.0 : 32.0;
+  const cfdSpacingM = Math.max(0.5, (2.0 * boxHalfXZ) / NX);
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: 0,
+    localMaxLevel: 2,
+    referenceSpacingM: cfdSpacingM,
+    localBaseSpacingM: cfdSpacingM,
+    originInParentUnits: [-boxHalfXZ, 0.0, -boxHalfXZ],
+    label: `${label}-ss-chart`
+  });
   const cloudFrac = profile.isDeepFluid ? 0.62 : 0.56;
   for (let i = 0; i < mCount; i += 1) {
     const o = i * 16;
@@ -1361,6 +1373,8 @@ export function createPlanetaryAtmo3dCfdSessionWebGpu(device, {
   return Object.freeze({
     schema: ULG_PLANETARY_ATMO_3D_CFD_SCHEMA,
     lawAdapter: PLANETARY_ATMO_3D_CFD_LAW_ADAPTER,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
     profile,
     get moteCount() { return mCount; },
     get stepIndex() { return stepIndex; },

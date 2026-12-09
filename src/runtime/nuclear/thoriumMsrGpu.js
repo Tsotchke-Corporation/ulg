@@ -40,7 +40,7 @@ export const MSR_PARTICLE_STRIDE_BYTES = UNIFIED_SOLID_NODE_BYTES;
 
 export const MSR_LAW_ADAPTER = Object.freeze({
   id: 'thorium-msr-unified-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze([
     ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
     'unified-structural-shell-fsi',
@@ -120,7 +120,7 @@ export function createThoriumMsrSessionWebGpu(device, options = {}) {
 
   return Object.freeze({
     schema: ULG_THORIUM_MSR_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,

@@ -20,7 +20,7 @@ export const STELLARATOR_PARTICLE_STRIDE_BYTES = UNIFIED_TRACER_BYTES;
 
 export const STELLARATOR_LAW_ADAPTER = Object.freeze({
   id: 'stellarator-unified-mhd-shell-law',
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
   operators: Object.freeze(['unified-mhd-plasma-em', 'unified-structural-shell-fsi', ULG_MPM_CONTINUUM_OPERATOR_ID]),
   scientificValidation: false
 });
@@ -138,7 +138,7 @@ export function createStellaratorFusionSessionWebGpu(device, options = {}) {
 
   return Object.freeze({
     schema: ULG_STELLARATOR_FUSION_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     getWorld: assembly.getWorld,
     getLawGraph: assembly.getLawGraph,
     getRigidInstances: assembly.getRigidInstances,

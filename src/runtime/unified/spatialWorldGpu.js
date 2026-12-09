@@ -38,6 +38,14 @@ import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
 import { buildUnifiedEshkolClosureBank } from './unifiedEshkolClosures.js';
 import { createFft3dWorkspaceWebGpu } from '../gpuMath/fft3dWebGpu.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../sph/lawAdapterContract.js';
+import {
+  createSchroederScaleAtlasPlan,
+  createSchroederScaleChartDescriptor,
+  packSchroederScaleAtlasChartTable
+} from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
+import {
+  createSchroederSpatialDirectoryBuilderGpu
+} from '../sph/schroederSpatialDirectoryGpu.js';
 
 export const ULG_SPATIAL_WORLD_SCHEMA = 'ulg.unified.spatial-world.v1';
 
@@ -117,6 +125,29 @@ export function createSpatialWorldGpu(device, {
   const eshkolClosureBank = buildUnifiedEshkolClosureBank();
   const eshkolTableBuf = allocStorage('eshkol-closures', eshkolClosureBank.packed.data.byteLength);
   device.queue.writeBuffer(eshkolTableBuf, 0, eshkolClosureBank.packed.data);
+
+  // 1b. Canonical Schroeder (SS) 48-OOM Scale Chart Descriptor & GPU Record (ADR-0003)
+  // Every derived view of this SpatialWorld (Eulerian leaf grid, MPM mechanics field,
+  // and SSE1 exact-near / coarse-body directories) anchors to this single Schroeder chart!
+  const baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: -2,
+    localMaxLevel: 4,
+    referenceSpacingM: baseSpacingM,
+    localBaseSpacingM: baseSpacingM,
+    originInParentUnits: minM,
+    label: `${label}-ss-chart`
+  });
+  const scaleAtlasPlan = createSchroederScaleAtlasPlan({
+    referenceSpacingM: baseSpacingM,
+    charts: [scaleChart]
+  });
+  const scaleChartWords = packSchroederScaleAtlasChartTable(scaleAtlasPlan);
+  const scaleChartBuf = allocStorage('ss-scale-chart', scaleChartWords.byteLength);
+  device.queue.writeBuffer(scaleChartBuf, 0, scaleChartWords);
+  const ownedSpatialDirectories = [];
 
   // 2. Canonical ActiveGridHeader uniform (64 bytes)
   const gridHeaderBuf = device.createBuffer({
@@ -416,7 +447,7 @@ export function createSpatialWorldGpu(device, {
   let disposed = false;
 
   const ownedBuffers = [
-    materialBuf, eshkolTableBuf, gridHeaderBuf,
+    materialBuf, eshkolTableBuf, scaleChartBuf, gridHeaderBuf,
     fluidBufA, fluidBufB, fsiCellCouplingBuf,
     solidNodesBuf, solidElemsBuf, solidAdjElemsBuf,
     emBufA, emBufB,
@@ -427,10 +458,31 @@ export function createSpatialWorldGpu(device, {
     solidVoxelBuf, wrenchBuf, emPotBuf, plasmaExhaustBuf
   ];
 
+  function createSpatialDirectory(opts = {}) {
+    const dir = createSchroederSpatialDirectoryBuilderGpu(device, {
+      label: `${label}-${opts.label || 'dir'}`,
+      chart: scaleChart,
+      domainMinM: opts.domainMinM || minM,
+      domainMaxM: opts.domainMaxM || maxM,
+      cellSizeM: opts.cellSizeM || baseSpacingM,
+      ...opts
+    });
+    ownedSpatialDirectories.push(dir);
+    return dir;
+  }
+
   return {
     schema: ULG_SPATIAL_WORLD_SCHEMA,
     abiSchema: ULG_UNIFIED_ABI_SCHEMA,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
+    get scaleChartBuf() { return scaleChartBuf; },
+    createSpatialDirectory,
+    derivedViews: Object.freeze({
+      eulerianLeafGrid: 'active-grid-leaf-tile',
+      mpmMechanicsField: 'mpm-bspline-field',
+      spatialDirectoryAbi: 'peercompute.ulg.schroeder-spatial-epoch.v1'
+    }),
     device,
     label,
     grid: Object.freeze({
@@ -539,6 +591,10 @@ export function createSpatialWorldGpu(device, {
     dispose() {
       if (disposed) return;
       disposed = true;
+      for (const dir of ownedSpatialDirectories) {
+        try { dir.dispose(); } catch {}
+      }
+      ownedSpatialDirectories.length = 0;
       try { fftWorkspace?.dispose?.(); } catch {}
       for (const b of ownedBuffers) {
         try { b.destroy(); } catch {}

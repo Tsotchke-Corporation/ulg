@@ -2681,7 +2681,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
 
   return Object.freeze({
     id: ULG_MPM_CONTINUUM_OPERATOR_ID,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after,
     isActive: (w) => Boolean(w.hasMpm && w.mpmCapacity > 0),
     setParams(patch = {}) {
@@ -2906,7 +2906,7 @@ export function createMpmFsiObstructionOperator(world, {
   });
   return Object.freeze({
     id: ULG_MPM_FSI_OBSTRUCTION_OPERATOR_ID,
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     isActive: (w) => Boolean(w.hasMpm && w.mpmCapacity > 0 && w.hasFluid && w.hasSolid),
     encodeStep(encoder, w) {

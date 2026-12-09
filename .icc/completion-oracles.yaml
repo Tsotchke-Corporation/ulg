@@ -1111,3 +1111,78 @@ oracles:
         severity: high
         label: "Clean current-HEAD Vulkan receipt proves Workshop runs on canonical ULG operators with real deformation, melting, refreezing, Gate 2 reactions, and >=10 s machines"
         action: run_test_execution_oracle_workshop_continuum_deformation_melting
+
+  # =========================================================================
+  # Option B: Repo-Wide Schroeder (SS) Spatial Unification Oracle (ADR-0003)
+  # =========================================================================
+  - name: ulg-schroeder-spatial-unification
+    target: schroeder-spatial-unification
+    aliases: [option-b, ss-unification, schroeder-unification]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "repo-wide physics engine unification under canonical Schroeder (SS) spatial regime (ADR-0003)"
+    assumes: >
+      Studio Continuum, Unified Facilities & Workshop, Rigid-SPH Dynamics Toychest,
+      Particle-Rigid Dynamics, Solid-Liquid Velocity Separation, and Planetary Surface MPM
+      all execute under ONE canonical Schroeder (SS) spatial authority (0x53534531 SSE1
+      directory, SchroederScaleChartDescriptor, LawDagEpochScheduler, and shared PPF core)
+      with zero competing private Blelloch CSR grids and zero regressions across Vulkan suites
+      and Studio Section 3 hard GPU budgets.
+    authored: "2026-12-08"
+    review_by: "2027-02-15"
+    criteria:
+      - id: ss-unification-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG first-principles and ADR-0003 Schroeder spatial unification architecture invariants hold with zero blocking FAILs"
+        action: fix_ss_unification_architecture_invariants
+
+      - id: ss-unification-directory-and-ppf-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [ss-unification-directory-and-ppf]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves canonical 0x53534531 SSE1 SchroederSpatialDirectoryGpu (point & AABB modes, +250 m translation invariance, exact ABI header/keys/CSR parity) and shared PPF core"
+        action: run_test_execution_oracle_ss_unification_directory_and_ppf
+
+      - id: ss-unification-facilities-and-workshop-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [ss-unification-facilities-and-workshop]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves all 6 unified facilities and Workshop (emergent machines, continuum/melting, Gate 2 chemistry, SSE1 mesh-PPF broadphase) pass on CANONICAL_SS_EPOCH"
+        action: run_test_execution_oracle_ss_unification_facilities_and_workshop
+
+      - id: ss-unification-dynamics-toychest-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [ss-unification-dynamics-toychest]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves hybridRigidSphDynamics (3200-body PPF, Sn sink, reactions), highImpactPhysicsPrimitives, and particleRigidDynamics pass on canonical SSE1 SchroederSpatialDirectoryGpu with zero private CSR"
+        action: run_test_execution_oracle_ss_unification_dynamics_toychest
+
+      - id: ss-unification-universes-and-studio-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [ss-unification-universes-and-studio]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves planetarySurfaceVehicles, sphNuclearCherenkovGpu, and Studio Section 3 GPU budgets pass with zero regressions"
+        action: run_test_execution_oracle_ss_unification_universes_and_studio
+
+      - id: ss-unification-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/sph/schroederSpatialDirectoryGpu.js
+          - src/runtime/unified/
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under canonical SS directory or unified operators"
+        action: replace_stubbed_paths_with_real_gpu_operators

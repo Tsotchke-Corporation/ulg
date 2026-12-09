@@ -23,7 +23,7 @@ import {
 } from '../src/runtime/simulationModuleRegistry.js';
 
 test('Tokamak Unified Engine: exact Bosch-Hale D-T & D-He3 reactivities, Grad-Shafranov equilibrium & honest provenance', () => {
-  assert.equal(TOKAMAK_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D);
+  assert.equal(TOKAMAK_LAW_ADAPTER.spatialAuthority, LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH);
 
   // Bosch-Hale D-T reactivity at 15 keV: ~2.75e-22 m^3/s (exact literature benchmark!)
   const sv15 = evaluateBoschHaleReactivityM3PerS(TOKAMAK_FUELS.DT, 15.0);

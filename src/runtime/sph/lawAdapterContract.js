@@ -61,7 +61,9 @@ export const DEFAULT_HANDOFF_COMPATIBLE_RESOURCES = Object.freeze([
   'mls-mpm-grid-velocity',
   'exact-energy-ledger',
   'exact-mass-ledger',
-  'solid-rigid-frames'
+  'solid-rigid-frames',
+  'hybrid-rigid-frames',
+  'hybrid-world-particles'
 ]);
 
 function normalizeStringList(values) {

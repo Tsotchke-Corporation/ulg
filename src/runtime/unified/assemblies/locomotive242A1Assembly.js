@@ -391,7 +391,7 @@ export function createLocomotive242A1UnifiedAssembly(device, options = {}) {
   const steamXpbdOp = Object.freeze({
     id: 'locomotive-steam-xpbd',
     after: Object.freeze([mpmOp.id]),
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: () => true,
     prepareStep() {},
     encodeStep(encoder, _w, dtStepS, { readTelemetry = false } = {}) {

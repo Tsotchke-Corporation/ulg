@@ -37,6 +37,13 @@ import {
   LAW_FALLBACK_POLICIES,
   LAW_SPATIAL_AUTHORITIES
 } from './lawAdapterContract.js';
+import {
+  SS_ACTIVE_FILTER,
+  SS_INGESTION_MODES,
+  buildSchroederDirectoryLookupWgsl,
+  createSchroederSpatialDirectoryBuilderGpu
+} from './schroederSpatialDirectoryGpu.js';
+import { createSchroederScaleChartDescriptor } from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
 
 export const ULG_PARTICLE_RIGID_DYNAMICS_SCHEMA = 'peercompute.ulg.particle-rigid-dynamics-gpu.v1';
@@ -70,8 +77,8 @@ export const PARTICLE_RIGID_DYNAMICS_LAW_ADAPTER = Object.freeze({
   lawNodeId: 'law:particle-rigid-dynamics',
   orderConstraint: 'after:scale-atlas-multipole-gravity',
   adapterMode: LAW_ADAPTER_MODES.SOLID_PROXY,
-  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CSR_CELL_DIRECTORY,
-  reads: Object.freeze(['solid-rigid-frames', 'solid-local-particles', 'solid-external-wrench', 'private-csr-cell-directory']),
+  spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+  reads: Object.freeze(['solid-rigid-frames', 'solid-local-particles', 'solid-external-wrench', 'canonical-ss-epoch']),
   writes: Object.freeze(['solid-rigid-frames', 'solid-world-particles']),
   accumulates: Object.freeze(['solid-wrench-accumulators', 'solid-rigid-telemetry']),
   pairedVolumeState: Object.freeze({ v0Lane: 'solid-local-particles.radius', jLane: 'solid-rigid-frames.quat' }),
@@ -402,6 +409,206 @@ export function createCompositeClusterParticles({
   return out;
 }
 
+// 2. SINGLE-PASS HERTZ-MINDLIN + JKR COHESIVE + COULOMB CONTACT FORCE & TORQUE
+//    Consumes ULG's ONE canonical SSE1 Schroeder Spatial Directory (5 storage buffers, Apple Metal safe!)
+const PARTICLE_RIGID_SS_LOOKUP_WGSL = buildSchroederDirectoryLookupWgsl({ bufferName: 'ss_dir' });
+
+const particleRigidContactWgsl = /* wgsl */ `
+struct RigidDynParams {
+  body_count: u32,
+  particle_count: u32,
+  grid_dim_x: u32,
+  grid_dim_y: u32,
+  grid_dim_z: u32,
+  enable_mutual_gravity: u32,
+  enable_box_bounds: u32,
+  step_index: u32,
+  dt: f32,
+  stiffness_k: f32,
+  damping_c: f32,
+  friction_mu: f32,
+  rolling_mu: f32,
+  cohesion_gain: f32,
+  gravity_g: f32,
+  softening2: f32,
+  cell_size: f32,
+  inv_cell_size: f32,
+  pad0: f32,
+  pad1: f32,
+  grid_origin: vec4<f32>,
+  ext_gravity: vec4<f32>,
+  box_min: vec4<f32>,
+  box_max: vec4<f32>,
+};
+
+struct RigidBody {
+  pos_m: vec4<f32>,
+  quat: vec4<f32>,
+  lin_mom_drag: vec4<f32>,
+  ang_mom_drag: vec4<f32>,
+  inertia_r: vec4<f32>,
+  info: vec4<f32>,
+};
+
+struct WorldParticle {
+  pos_r: vec4<f32>,
+  vel_b: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> params: RigidDynParams;
+@group(0) @binding(1) var<storage, read> bodies: array<RigidBody>;
+@group(0) @binding(2) var<storage, read> local_meta: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> world_particles: array<WorldParticle>;
+@group(0) @binding(4) var<storage, read_write> part_wrench: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> ss_dir: array<u32>;
+${PARTICLE_RIGID_SS_LOOKUP_WGSL}
+
+fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+  let t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+fn quat_rotate_inv(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+  return quat_rotate(vec4<f32>(-q.xyz, q.w), v);
+}
+
+fn world_omega_from_L(q: vec4<f32>, I_prin: vec3<f32>, L_world: vec3<f32>) -> vec3<f32> {
+  let L_b = quat_rotate_inv(q, L_world);
+  let w_b = L_b / max(I_prin, vec3<f32>(1e-8));
+  return quat_rotate(q, w_b);
+}
+
+@compute @workgroup_size(64)
+fn solve_particle_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= params.particle_count) { return; }
+  let wp_i = world_particles[i];
+  let lm_i = local_meta[i];
+  let bi = u32(round(lm_i.x));
+  let body_i = bodies[bi];
+  let pi = wp_i.pos_r.xyz;
+  let ri = wp_i.pos_r.w;
+  let vi = wp_i.vel_b.xyz;
+  let lever_i = pi - body_i.pos_m.xyz;
+  let omega_i = select(vec3<f32>(0.0), world_omega_from_L(body_i.quat, body_i.inertia_r.xyz, body_i.ang_mom_drag.xyz), body_i.pos_m.w > 0.0);
+
+  var f_sum = vec3<f32>(0.0);
+  var t_sum = vec3<f32>(0.0);
+  var contact_cnt = 0.0;
+
+  if (ss_dir_is_valid()) {
+    let cc = ss_dir_pos_to_cell_clamped(pi);
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+      for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+          let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+          if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+          let rng = ss_dir_cell_member_range(compact_cell);
+          for (var s = rng.x; s < rng.y; s = s + 1u) {
+            let j = ss_dir_member_at(s);
+            if (j == i || j >= params.particle_count) { continue; }
+            let lm_j = local_meta[j];
+            let bj = u32(round(lm_j.x));
+            if (bj == bi || bj >= params.body_count) { continue; }
+            let wp_j = world_particles[j];
+            let rj = wp_j.pos_r.w;
+            let delta_p = pi - wp_j.pos_r.xyz; // points from j -> i
+            let dist2 = dot(delta_p, delta_p);
+            let r_sum = ri + rj;
+            let coh_range = r_sum * 1.12;
+            if (dist2 >= coh_range * coh_range || dist2 < 1e-12) { continue; }
+
+            let body_j = bodies[bj];
+            let omega_j = select(vec3<f32>(0.0), world_omega_from_L(body_j.quat, body_j.inertia_r.xyz, body_j.ang_mom_drag.xyz), body_j.pos_m.w > 0.0);
+            let dist = sqrt(dist2);
+            let n = delta_p / dist; // outward normal from j to i
+            let overlap = r_sum - dist;
+
+            // Shared exact contact midpoint c = 0.5 * ((pi - ri*n) + (pj + rj*n)) so
+            // cross(c, F_ij) + cross(c, F_ji) == 0 bit-exactly even under overlap + Coulomb friction!
+            let r_arm_i = ri - 0.5 * max(0.0, overlap);
+            let r_arm_j = rj - 0.5 * max(0.0, overlap);
+            let vc_i = vi + cross(omega_i, -r_arm_i * n);
+            let vc_j = wp_j.vel_b.xyz + cross(omega_j, r_arm_j * n);
+            let v_rel = vc_i - vc_j;
+            let vn = dot(v_rel, n); // negative when approaching!
+
+            var f_c = vec3<f32>(0.0);
+            if (overlap > 0.0) {
+              contact_cnt = contact_cnt + 1.0;
+              let eff_r = (ri * rj) / max(1e-6, r_sum);
+              let ov_clamped = min(overlap, 0.55 * r_sum);
+              let f_spring = params.stiffness_k * sqrt(eff_r) * ov_clamped * sqrt(ov_clamped);
+              let f_damp = select(0.0, -params.damping_c * vn, vn < 0.0);
+              let f_n = max(0.0, f_spring + f_damp);
+
+              let v_t = v_rel - vn * n;
+              let v_t_mag = length(v_t);
+              var f_t = vec3<f32>(0.0);
+              if (v_t_mag > 1e-6) {
+                let f_t_mag = min(params.friction_mu * f_n, params.damping_c * 1.8 * v_t_mag);
+                f_t = -(v_t / v_t_mag) * f_t_mag;
+              }
+              f_c = f_n * n + f_t;
+
+              let w_rel = omega_i - omega_j;
+              let w_mag = length(w_rel);
+              if (w_mag > 1e-6 && params.rolling_mu > 0.0) {
+                t_sum = t_sum - (w_rel / w_mag) * min(params.rolling_mu * eff_r * f_n, params.damping_c * eff_r * w_mag);
+              }
+            }
+
+            let coh_pair = 0.5 * (lm_i.w + lm_j.w) * params.cohesion_gain;
+            if (coh_pair > 0.0) {
+              let s_coh = clamp((coh_range - dist) / max(1e-5, coh_range - r_sum * 0.85), 0.0, 1.0);
+              f_c = f_c - n * (coh_pair * s_coh * (1.0 - 0.5 * s_coh));
+            }
+
+            f_sum = f_sum + f_c;
+            t_sum = t_sum + cross(lever_i - r_arm_i * n, f_c);
+          }
+        }
+      }
+    }
+  }
+
+  // Optional lab-box containment walls (disabled by default for open astrophysics!)
+  if (params.enable_box_bounds != 0u) {
+    let bmin = params.box_min.xyz;
+    let bmax = params.box_max.xyz;
+    for (var ax = 0u; ax < 3u; ax = ax + 1u) {
+      let c = pi[ax];
+      if (c - ri < bmin[ax]) {
+        let ov = (bmin[ax] + ri) - c;
+        var n = vec3<f32>(0.0); n[ax] = 1.0;
+        let vn = dot(vi, n);
+        let fn_w = max(0.0, params.stiffness_k * ov + select(0.0, -params.damping_c * vn, vn < 0.0));
+        let vt = vi - vn * n;
+        let vtm = length(vt);
+        let ft = select(vec3<f32>(0.0), -(vt / max(1e-6, vtm)) * min(params.friction_mu * fn_w, params.damping_c * 1.5 * vtm), vtm > 1e-6);
+        let fw = fn_w * n + ft;
+        f_sum = f_sum + fw;
+        t_sum = t_sum + cross(lever_i - ri * n, fw);
+      } else if (c + ri > bmax[ax]) {
+        let ov = (c + ri) - bmax[ax];
+        var n = vec3<f32>(0.0); n[ax] = -1.0;
+        let vn = dot(vi, n);
+        let fn_w = max(0.0, params.stiffness_k * ov + select(0.0, -params.damping_c * vn, vn < 0.0));
+        let vt = vi - vn * n;
+        let vtm = length(vt);
+        let ft = select(vec3<f32>(0.0), -(vt / max(1e-6, vtm)) * min(params.friction_mu * fn_w, params.damping_c * 1.5 * vtm), vtm > 1e-6);
+        let fw = fn_w * n + ft;
+        f_sum = f_sum + fw;
+        t_sum = t_sum + cross(lever_i - ri * n, fw);
+      }
+    }
+  }
+
+  part_wrench[i * 2u + 0u] = vec4<f32>(f_sum, contact_cnt);
+  part_wrench[i * 2u + 1u] = vec4<f32>(t_sum, 0.0);
+}
+`;
+
 export const particleRigidDynamicsWgsl = /* wgsl */ `
 struct RigidDynParams {
   body_count: u32,
@@ -553,140 +760,6 @@ fn scatter_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   world_particles[i].pos_r = vec4<f32>(pos_w, lp.w);
   world_particles[i].vel_b = vec4<f32>(vel_w, lm.x);
-}
-
-// 2. SINGLE-PASS HERTZ-MINDLIN + JKR COHESIVE + COULOMB CONTACT FORCE & TORQUE
-//    Uses exact body-level bounding-sphere culling (zero silent MAX_PARTICLES_PER_CELL=4 drops!)
-//    and evaluates contact-point velocity & lever arm ONCE (fixing both webgpuphys double-count bugs!).
-@compute @workgroup_size(64)
-fn solve_particle_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let i = gid.x;
-  if (i >= params.particle_count) { return; }
-  let wp_i = world_particles[i];
-  let lm_i = local_meta[i];
-  let bi = u32(round(lm_i.x));
-  let body_i = bodies[bi];
-  let pi = wp_i.pos_r.xyz;
-  let ri = wp_i.pos_r.w;
-  let vi = wp_i.vel_b.xyz;
-  let lever_i = pi - body_i.pos_m.xyz;
-  let omega_i = select(vec3<f32>(0.0), world_omega_from_L(body_i.quat, body_i.inertia_r.xyz, body_i.ang_mom_drag.xyz), body_i.pos_m.w > 0.0);
-
-  var f_sum = vec3<f32>(0.0);
-  var t_sum = vec3<f32>(0.0);
-  var contact_cnt = 0.0;
-
-  let b_count = params.body_count;
-  for (var bj = 0u; bj < b_count; bj = bj + 1u) {
-    if (bj == bi) { continue; }
-    let body_j = bodies[bj];
-    // Fast exact bounding-sphere broadphase culling per body (0 silent drops!)
-    let d_body = pi - body_j.pos_m.xyz;
-    let reach = ri + body_j.inertia_r.w + 0.08 * ri;
-    if (dot(d_body, d_body) > reach * reach) { continue; }
-
-    let p_off = u32(round(body_j.info.z));
-    let p_cnt = u32(round(body_j.info.w));
-    let omega_j = select(vec3<f32>(0.0), world_omega_from_L(body_j.quat, body_j.inertia_r.xyz, body_j.ang_mom_drag.xyz), body_j.pos_m.w > 0.0);
-
-    for (var k = 0u; k < p_cnt; k = k + 1u) {
-      let j = p_off + k;
-      let wp_j = world_particles[j];
-      let rj = wp_j.pos_r.w;
-      let delta_p = pi - wp_j.pos_r.xyz; // points from j -> i
-      let dist2 = dot(delta_p, delta_p);
-      let r_sum = ri + rj;
-      let coh_range = r_sum * 1.12;
-      if (dist2 >= coh_range * coh_range || dist2 < 1e-12) { continue; }
-
-      let dist = sqrt(dist2);
-      let n = delta_p / dist; // outward normal from j to i
-      let overlap = r_sum - dist;
-
-      // Shared exact contact midpoint c = 0.5 * ((pi - ri*n) + (pj + rj*n)) so
-      // cross(c, F_ij) + cross(c, F_ji) == 0 bit-exactly even under overlap + Coulomb friction!
-      let r_arm_i = ri - 0.5 * max(0.0, overlap);
-      let r_arm_j = rj - 0.5 * max(0.0, overlap);
-      let vc_i = vi + cross(omega_i, -r_arm_i * n);
-      let vc_j = wp_j.vel_b.xyz + cross(omega_j, r_arm_j * n);
-      let v_rel = vc_i - vc_j;
-      let vn = dot(v_rel, n); // negative when approaching!
-
-      var f_c = vec3<f32>(0.0);
-      if (overlap > 0.0) {
-        contact_cnt = contact_cnt + 1.0;
-        let eff_r = (ri * rj) / max(1e-6, r_sum);
-        // Hertz-Mindlin nonlinear elastic repulsion (delta^(3/2)) + unilateral damping (approaching only!)
-        let ov_clamped = min(overlap, 0.55 * r_sum);
-        let f_spring = params.stiffness_k * sqrt(eff_r) * ov_clamped * sqrt(ov_clamped);
-        let f_damp = select(0.0, -params.damping_c * vn, vn < 0.0);
-        let f_n = max(0.0, f_spring + f_damp);
-
-        // Coulomb-clamped tangential friction (|F_t| <= mu * F_n)
-        let v_t = v_rel - vn * n;
-        let v_t_mag = length(v_t);
-        var f_t = vec3<f32>(0.0);
-        if (v_t_mag > 1e-6) {
-          let f_t_mag = min(params.friction_mu * f_n, params.damping_c * 1.8 * v_t_mag);
-          f_t = -(v_t / v_t_mag) * f_t_mag;
-        }
-        f_c = f_n * n + f_t;
-
-        // Rolling resistance torque opposing relative spin
-        let w_rel = omega_i - omega_j;
-        let w_mag = length(w_rel);
-        if (w_mag > 1e-6 && params.rolling_mu > 0.0) {
-          t_sum = t_sum - (w_rel / w_mag) * min(params.rolling_mu * eff_r * f_n, params.damping_c * eff_r * w_mag);
-        }
-      }
-
-      // Optional JKR surface cohesion (sintered asteroid regolith / planetesimal sticking!)
-      let coh_pair = 0.5 * (lm_i.w + local_meta[j].w) * params.cohesion_gain;
-      if (coh_pair > 0.0) {
-        let s = clamp((coh_range - dist) / max(1e-5, coh_range - r_sum * 0.85), 0.0, 1.0);
-        f_c = f_c - n * (coh_pair * s * (1.0 - 0.5 * s));
-      }
-
-      f_sum = f_sum + f_c;
-      // Exact shared-midpoint lever arm from body COM to contact midpoint c!
-      t_sum = t_sum + cross(lever_i - r_arm_i * n, f_c);
-    }
-  }
-
-  // Optional lab-box containment walls (disabled by default for open astrophysics!)
-  if (params.enable_box_bounds != 0u) {
-    let bmin = params.box_min.xyz;
-    let bmax = params.box_max.xyz;
-    for (var ax = 0u; ax < 3u; ax = ax + 1u) {
-      let c = pi[ax];
-      if (c - ri < bmin[ax]) {
-        let ov = (bmin[ax] + ri) - c;
-        var n = vec3<f32>(0.0); n[ax] = 1.0;
-        let vn = dot(vi, n);
-        let fn_w = max(0.0, params.stiffness_k * ov + select(0.0, -params.damping_c * vn, vn < 0.0));
-        let vt = vi - vn * n;
-        let vtm = length(vt);
-        let ft = select(vec3<f32>(0.0), -(vt / max(1e-6, vtm)) * min(params.friction_mu * fn_w, params.damping_c * 1.5 * vtm), vtm > 1e-6);
-        let fw = fn_w * n + ft;
-        f_sum = f_sum + fw;
-        t_sum = t_sum + cross(lever_i - ri * n, fw);
-      } else if (c + ri > bmax[ax]) {
-        let ov = (c + ri) - bmax[ax];
-        var n = vec3<f32>(0.0); n[ax] = -1.0;
-        let vn = dot(vi, n);
-        let fn_w = max(0.0, params.stiffness_k * ov + select(0.0, -params.damping_c * vn, vn < 0.0));
-        let vt = vi - vn * n;
-        let vtm = length(vt);
-        let ft = select(vec3<f32>(0.0), -(vt / max(1e-6, vtm)) * min(params.friction_mu * fn_w, params.damping_c * 1.5 * vtm), vtm > 1e-6);
-        let fw = fn_w * n + ft;
-        f_sum = f_sum + fw;
-        t_sum = t_sum + cross(lever_i - ri * n, fw);
-      }
-    }
-  }
-
-  part_wrench[i * 2u + 0u] = vec4<f32>(f_sum, contact_cnt);
-  part_wrench[i * 2u + 1u] = vec4<f32>(t_sum, 0.0);
 }
 
 // 3. PER-BODY DETERMINISTIC WRENCH REDUCTION + OPTIONAL MUTUAL GRAVITY + DLM SYMPLECTIC STEP!
@@ -854,14 +927,27 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
     computeBufferBinding(7, 'storage')
   ];
   const mkPipe = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-particle-rigid-${entryPoint}.v1`,
+    cacheKey: `ulg-particle-rigid-${entryPoint}.v2`,
     label: `${label}-${entryPoint}`,
     code: particleRigidDynamicsWgsl,
     entryPoint,
     bindings
   });
   const scatterPipe = mkPipe('scatter_particles');
-  const contactPipe = mkPipe('solve_particle_contacts');
+  const contactPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-particle-rigid-contacts-sse1.v1',
+    label: `${label}-solve_particle_contacts`,
+    code: particleRigidContactWgsl,
+    entryPoint: 'solve_particle_contacts',
+    bindings: [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'read-only-storage'),
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'read-only-storage'),
+      computeBufferBinding(4, 'storage'),
+      computeBufferBinding(5, 'read-only-storage')
+    ]
+  });
   const integratePipe = mkPipe('integrate_rigid_bodies');
   const telPipe = mkPipe('reduce_rigid_telemetry');
 
@@ -881,6 +967,57 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
   device.queue.writeBuffer(localMetaBuf, 0, built.localMetaBufData);
   device.queue.writeBuffer(worldPartBuf, 0, built.worldParticlesInit);
 
+  // Anchor canonical SSE1 Schroeder Spatial Directory to domain bounds or padded particle AABB!
+  let minX = Infinity; let minY = Infinity; let minZ = Infinity;
+  let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
+  for (let p = 0; p < particleCount; p += 1) {
+    const o8 = p * RIGID_PARTICLE_WORLD_STRIDE_FLOATS;
+    const x = built.worldParticlesInit[o8 + 0];
+    const y = built.worldParticlesInit[o8 + 1];
+    const z = built.worldParticlesInit[o8 + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = -4; minY = -4; minZ = -4; maxX = 4; maxY = 4; maxZ = 4;
+  }
+  const extent = Math.max(4.0, maxX - minX, maxY - minY, maxZ - minZ);
+  const padM = Math.max(8.0, extent * 2.0);
+  const ssDomainMinM = boxBounds?.min
+    ? [boxBounds.min[0] - built.maxParticleRadius * 3, boxBounds.min[1] - built.maxParticleRadius * 3, boxBounds.min[2] - built.maxParticleRadius * 3]
+    : [minX - padM, minY - padM, minZ - padM];
+  const ssDomainMaxM = boxBounds?.max
+    ? [boxBounds.max[0] + built.maxParticleRadius * 3, boxBounds.max[1] + built.maxParticleRadius * 3, boxBounds.max[2] + built.maxParticleRadius * 3]
+    : [maxX + padM, maxY + padM, maxZ + padM];
+  const ssSpan = Math.max(1.0, ssDomainMaxM[0] - ssDomainMinM[0], ssDomainMaxM[1] - ssDomainMinM[1], ssDomainMaxM[2] - ssDomainMinM[2]);
+  const ssCellSizeM = Math.max(0.05, built.maxParticleRadius * 2.35, ssSpan / 28);
+  const scaleChart = createSchroederScaleChartDescriptor({
+    chartId: 0,
+    globalBaseLevel: 0,
+    localMinLevel: 0,
+    localMaxLevel: 2,
+    referenceSpacingM: ssCellSizeM,
+    localBaseSpacingM: ssCellSizeM,
+    originInParentUnits: ssDomainMinM,
+    label: `${label}-ss-chart`
+  });
+  const particleDirectory = createSchroederSpatialDirectoryBuilderGpu(device, {
+    label: `${label}-ss`,
+    chart: scaleChart,
+    level: 0,
+    domainMinM: ssDomainMinM,
+    domainMaxM: ssDomainMaxM,
+    cellSizeM: ssCellSizeM,
+    entityBuf: worldPartBuf,
+    entityCount: particleCount,
+    entityCapacity: Math.max(1, particleCount),
+    entityStrideFloats: RIGID_PARTICLE_WORLD_STRIDE_FLOATS,
+    posFloatOffset: 0,
+    ingestionMode: SS_INGESTION_MODES.POINTS,
+    activeFilter: SS_ACTIVE_FILTER.ALWAYS
+  });
+
   const bg = createCachedExplicitBindGroup(device, {
     layout: scatterPipe.bindGroupLayout,
     label: `${label}-bg`,
@@ -893,6 +1030,18 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
       { binding: 5, resource: { buffer: partWrenchBuf } },
       { binding: 6, resource: { buffer: extWrenchBuf } },
       { binding: 7, resource: { buffer: telBuf } }
+    ]
+  });
+  const bgContact = createCachedExplicitBindGroup(device, {
+    layout: contactPipe.bindGroupLayout,
+    label: `${label}-bg-contact`,
+    entries: [
+      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 1, resource: { buffer: bodiesBuf } },
+      { binding: 2, resource: { buffer: localMetaBuf } },
+      { binding: 3, resource: { buffer: worldPartBuf } },
+      { binding: 4, resource: { buffer: partWrenchBuf } },
+      { binding: 5, resource: { buffer: particleDirectory.directoryBuf } }
     ]
   });
 
@@ -968,18 +1117,22 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
 
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const pass = enc.beginComputePass({ label: `${label}-pass` });
-    pass.setBindGroup(0, bg);
     for (let s = 0; s < nSub; s += 1) {
+      pass.setBindGroup(0, bg);
       pass.setPipeline(scatterPipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
+      particleDirectory.encodeBuildInPass(pass);
+      pass.setBindGroup(0, bgContact);
       pass.setPipeline(contactPipe.pipeline);
       pass.dispatchWorkgroups(wgPart);
+      pass.setBindGroup(0, bg);
       pass.setPipeline(integratePipe.pipeline);
       pass.dispatchWorkgroups(wgBody);
       stepIndex += 1;
       simTime += dtSafe;
     }
     // Final scatter ensures world_particles matches committed body poses for zero-copy rendering!
+    pass.setBindGroup(0, bg);
     pass.setPipeline(scatterPipe.pipeline);
     pass.dispatchWorkgroups(wgPart);
     pass.setPipeline(telPipe.pipeline);
@@ -1046,6 +1199,7 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { particleDirectory.dispose(); } catch {}
     for (const b of [paramsBuf, bodiesBuf, localPosBuf, localMetaBuf, worldPartBuf, partWrenchBuf, extWrenchBuf, telBuf, telReadBuf, bodiesReadBuf]) {
       try { b.destroy(); } catch {}
     }
@@ -1054,12 +1208,15 @@ export function createParticleRigidDynamicsSessionWebGpu(device, bodySpecs = [],
   return Object.freeze({
     schema: ULG_PARTICLE_RIGID_DYNAMICS_SCHEMA,
     lawAdapter: PARTICLE_RIGID_DYNAMICS_LAW_ADAPTER,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
+    scaleChart,
     get bodyCount() { return bodyCount; },
     get particleCount() { return particleCount; },
     get stepIndex() { return stepIndex; },
     get simTime() { return simTime; },
     getResidentBodiesBuffer: () => bodiesBuf,
     getResidentWorldParticlesBuffer: () => worldPartBuf,
+    getResidentSpatialDirectoryBuffer: () => particleDirectory.directoryBuf,
     getTelemetry: () => lastTelemetry,
     setExternalWrenches,
     readBodiesSnapshot,

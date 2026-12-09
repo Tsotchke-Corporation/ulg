@@ -765,7 +765,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
   return Object.freeze({
     id,
     after: Object.freeze([...after]),
-    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(w.hasBeam && w.beamParticleCount > 0),
     prepareStep,
     encodeStep,

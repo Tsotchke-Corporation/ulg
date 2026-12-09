@@ -106,6 +106,16 @@ export async function verifyPagesBuild({
       errors.push(`required Pages artifact is missing: ${relative}`);
     }
   }
+  const eshkolVmJs = path.join(resolvedOutDir, 'service-assets', 'eshkol', 'vm', 'eshkol-vm.js');
+  if (existsSync(eshkolVmJs)) {
+    const eshkolVmSource = await readFile(eshkolVmJs, 'utf8');
+    if (eshkolVmSource.includes('eshkol-vm-modules.js')) {
+      const eshkolVmModules = path.join(resolvedOutDir, 'service-assets', 'eshkol', 'vm', 'eshkol-vm-modules.js');
+      if (!existsSync(eshkolVmModules) || !(await stat(eshkolVmModules)).isFile()) {
+        errors.push('required Eshkol VM module pack is missing: service-assets/eshkol/vm/eshkol-vm-modules.js');
+      }
+    }
+  }
 
   if (!existsSync(resolvedOutDir)) {
     throw new Error(`Pages output directory does not exist: ${resolvedOutDir}`);

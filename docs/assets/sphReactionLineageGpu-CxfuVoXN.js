@@ -1,0 +1,16 @@
+import{N as e,c as t}from"./webgpuComputeLayout-40Q0HyHX.js";import{i as n}from"./sphGpuDeviceIdentity-CxQWvfZe.js";var r=new WeakMap,i=new WeakMap,a=65536;function o(e,t){let n=r.get(t);if(!n||n.device!==e||!n.privateLive||n.retired)throw TypeError(`Reaction lineage requires its original live private owner`);n.borrows++;let i=!0;return Object.freeze({buffer:t.buffer,validate(){if(!i||n.retired)throw TypeError(`Reaction lineage read was retired`);return!0},release(){return i?(i=!1,n.borrows--,n.retire(),!0):!1}})}function s(e,t){let n=i.get(e);if(!n||n.device!==t||n.producerClosed||n.retired)throw TypeError(`Reaction lineage requires its genuine retained producer`);return n.sourceRead?.validate(),!0}function c({device:c,source:l=null}){let u=l?o(c,l):null,d=typeof globalThis.GPUDevice==`function`&&c instanceof globalThis.GPUDevice,f=65537*8*4,p=u?.buffer??null,m=null,h={device:c,sourceRead:u,producerClosed:!1,privateLive:!1,transferred:!1,borrows:0,retired:!1,inputsReleased:!1,releaseInputs(){this.inputsReleased||(this.inputsReleased=!0,u?u.release():p?.destroy())},retire(){if(!(!this.producerClosed||this.retired)){if(this.privateLive||this.borrows){this.releaseInputs();return}this.retired=!0,m?.destroy(),this.releaseInputs()}}},g=()=>h.producerClosed?!1:(h.producerClosed=!0,h.retire(),!0);try{if(f>c.limits.maxBufferSize||f>c.limits.maxStorageBufferBindingSize)throw RangeError(`Reaction lineage exceeds device storage capacity`);p||=n(c.createBuffer({label:`ulg-private-reaction-lineage-empty`,size:f,usage:140}),c),m=n(d?t(c,{bucketKey:`ulg-private-reaction-lineage`,label:`ulg-private-reaction-lineage`,size:f,usage:140}):c.createBuffer({label:`ulg-private-reaction-lineage`,size:f,usage:140}),c);let o=m.destroy.bind(m);m.destroy=()=>{if(!h.retired)throw TypeError(`Reaction lineage is retained by its producer or readers`);d?(m.destroy=o,e(c,m,{bucketKey:`ulg-private-reaction-lineage`,size:f,usage:140})):o()};let l=Object.freeze({device:c,beforeBuffer:p,buffer:m,capacity:a,rowWords:8});return i.set(l,h),Object.freeze({record:l,destroy:g,encodeBefore(e){s(l,c),e.copyBufferToBuffer(p,0,m,0,f)},transfer(){if(s(l,c),h.transferred)throw TypeError(`Reaction lineage was already adopted`);h.transferred=!0,h.privateLive=!0;let e=Object.freeze({device:c,buffer:m,capacity:l.capacity,rowWords:l.rowWords});return r.set(e,h),Object.freeze({lineage:e,destroy(){return h.privateLive?(h.privateLive=!1,h.retire(),!0):!1}})}})}catch(e){throw g(),e}}function l(){return`
+@group(0) @binding(0) var<storage,read> source:array<u32>;
+@group(0) @binding(1) var<storage,read> candidate:array<u32>;
+@group(0) @binding(2) var<storage,read_write> control:array<atomic<u32>>;
+@compute @workgroup_size(64) fn check(@builtin(global_invocation_id) id:vec3<u32>) {
+  let row=id.x;let capacity=${a}u;
+  if(row==0u && (source[0]>capacity || candidate[0]<source[0] || candidate[0]>capacity
+    || source[1]!=0u || candidate[1]!=0u)) {atomicOr(&control[2],262144u);}
+  if(row<min(source[0],capacity)) {
+    for(var w=0u;w<8u;w++) {let at=8u+row*8u+w;
+      if(candidate[at]!=source[at]) {atomicOr(&control[2],262144u);}}
+  } else if(row<min(candidate[0],capacity)) {
+    let at=8u+row*8u;let kind=candidate[at+1u];
+    if((kind!=1u && kind!=2u) || candidate[at+7u]!=0u) {atomicOr(&control[2],262144u);}
+  }
+}`}export{l as n,s as r,c as t};

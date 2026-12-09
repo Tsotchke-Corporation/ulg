@@ -1,0 +1,1 @@
+var e=new Map;function t(t,...n){if(typeof process<`u`&&process.versions?.node){let r=e.get(t);if(typeof r==`function`)return r(...n)}throw Error(`CPU solver mirror retired in production WebGPU build (${t})`)}export{t};

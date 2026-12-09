@@ -1,0 +1,1 @@
+const e=`canonical-contact-epoch-trust-wall-shell-v2`,t=1e-6,n=1071494104;Object.freeze({revision:e,positionTrustDiameters:1,positionToleranceAbsoluteM:t,positionToleranceEpsilonMultiplier:64,wallShellEuclideanUpperF32Bits:n});export{t as n,n as r,e as t};

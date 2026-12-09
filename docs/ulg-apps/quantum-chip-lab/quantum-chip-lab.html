@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23070b14'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%2338bdf8' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%232dd4bf'/%3E%3C/svg%3E" />
+  <title>ULG 2.0 — Quantum Materials &amp; Hardware Co-Design Workbench</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0e1626;
+      --panel-alt: #131e33;
+      --border: #1f3150;
+      --text: #e6eefb;
+      --muted: #8ea4c8;
+      --cyan: #38bdf8;
+      --teal: #2dd4bf;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --violet: #a78bfa;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #10203a 0%, var(--bg) 58%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: rgba(14, 22, 38, 0.92);
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.08rem;
+      letter-spacing: 0.02em;
+      font-weight: 700;
+    }
+    .subtitle {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .header-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--cyan);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.45); }
+    .badge.warn { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); }
+    button, select {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    button:hover, select:hover { border-color: var(--cyan); }
+    button.primary {
+      background: linear-gradient(135deg, #0284c7, #0ea5e9);
+      border-color: #38bdf8;
+      color: #03111f;
+      font-weight: 700;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 14px;
+      padding: 14px 18px 22px;
+      max-width: 1620px;
+      margin: 0 auto;
+    }
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 14px;
+    }
+    .panel h2 {
+      margin: 0 0 10px;
+      font-size: 0.86rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .control-group {
+      margin-bottom: 11px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid rgba(31, 49, 80, 0.55);
+    }
+    .control-group:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+    .control-group h3 {
+      margin: 0 0 7px;
+      font-size: 0.76rem;
+      color: var(--teal);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    label.field {
+      display: block;
+      margin-bottom: 7px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    label.field .row {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 2px;
+    }
+    label.field .val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text);
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--cyan);
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 1220px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1100px) {
+      .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+    .kpi .label {
+      font-size: 0.69rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .kpi .value {
+      margin-top: 3px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .kpi .sub {
+      margin-top: 2px;
+      font-size: 0.68rem;
+      color: var(--teal);
+    }
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 7px;
+      background: #050810;
+      border: 1px solid rgba(56, 189, 248, 0.22);
+    }
+    .pass-bar {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .pass-btn {
+      font-size: 0.72rem;
+      padding: 4px 8px;
+    }
+    .pass-btn.active {
+      background: var(--cyan);
+      color: #03111f;
+      border-color: var(--cyan);
+      font-weight: 700;
+    }
+    pre.code-box {
+      margin: 8px 0 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #04070f;
+      border: 1px solid var(--border);
+      color: #b9d5f8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.71rem;
+      line-height: 1.38;
+      max-height: 128px;
+      overflow: auto;
+      white-space: pre;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+  </style>
+  <script type="module" crossorigin src="../../assets/quantumChipLab-DF7u1Ykj.js"></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ULG 2.0 Quantum Materials &amp; Hardware Co-Design Workbench</h1>
+      <div class="subtitle">
+        Wannier90 + 2D BdG &rarr; QGTL (FHS Chern / QGT / QFI) &rarr; Lindblad (T1, T2) + libirrep QEC &rarr; vMTJ / SC / Photonic RTL-Physics Closed-Loop
+      </div>
+    </div>
+    <div class="header-badges">
+      <span id="badge-boundary" class="badge ok">ulg-core + ulg-view ONLY</span>
+      <span id="badge-engine" class="badge">engine: legacy-studio</span>
+      <button id="btn-toggle-engine" type="button">Toggle ?engine=eshkol-sse1</button>
+      <button id="btn-run" class="primary" type="button">Run Closed-Loop Sweep</button>
+    </div>
+  </header>
+
+  <main>
+    <aside class="panel" aria-label="Co-Design Controls">
+      <h2>Co-Design Parameters</h2>
+
+      <div class="control-group">
+        <h3>1. Crystal Strain &amp; BdG</h3>
+        <label class="field">
+          <span class="row"><span>Uniaxial Strain &epsilon;<sub>xx</sub></span><span class="val" id="val-strain-xx">0.015</span></span>
+          <input id="ctrl-strain-xx" type="range" min="-0.08" max="0.08" step="0.005" value="0.015" />
+        </label>
+        <label class="field">
+          <span class="row"><span>Transverse Strain &epsilon;<sub>yy</sub></span><span class="val" id="val-strain-yy">-0.010</span></span>
+          <input id="ctrl-strain-yy" type="range" min="-0.08" max="0.08" step="0.005" value="-0.010" />
+        </label>
+        <label class="field">
+          <span class="row"><span>BdG Pairing &Delta; (eV)</span><span class="val" id="val-bdg-delta">0.18</span></span>
+          <input id="ctrl-bdg-delta" type="range" min="0.02" max="0.45" step="0.01" value="0.18" />
+        </label>
+      </div>
+
+      <div class="control-group">
+        <h3>2. QGTL Topology (QWZ)</h3>
+        <label class="field">
+          <span class="row"><span>QWZ Mass m</span><span class="val" id="val-qwz-m">-1.00</span></span>
+          <input id="ctrl-qwz-m" type="range" min="-2.6" max="2.8" step="0.1" value="-1.0" />
+        </label>
+        <label class="field">
+          <span class="row"><span>Hubbard U (eV)</span><span class="val" id="val-hubbard-u">1.20</span></span>
+          <input id="ctrl-hubbard-u" type="range" min="0.2" max="3.6" step="0.1" value="1.2" />
+        </label>
+      </div>
+
+      <div class="control-group">
+        <h3>3. Lindblad &amp; libirrep QEC</h3>
+        <label class="field">
+          <span class="row"><span>Cryostat T (mK)</span><span class="val" id="val-cryo-mk">15</span></span>
+          <input id="ctrl-cryo-mk" type="range" min="10" max="250" step="5" value="15" />
+        </label>
+        <label class="field">
+          <span class="row"><span>Stray B (&mu;T)</span><span class="val" id="val-stray-ut">0.10</span></span>
+          <input id="ctrl-stray-ut" type="range" min="0.05" max="12.0" step="0.05" value="0.10" />
+        </label>
+        <label class="field">
+          <span class="row"><span>QEC Code Family</span></span>
+          <select id="ctrl-qec-code" style="width: 100%; margin-top: 3px;">
+            <option value="BB72" selected>BB72 — IBM [[72, 12, 6]] Bivariate Bicycle</option>
+            <option value="BB144">BB144 — IBM Gross [[144, 12, 12]]</option>
+            <option value="BB288">BB288 — IBM Two-Gross [[288, 12, 18]]</option>
+            <option value="Surface">Surface — Planar [[41, 1, 5]]</option>
+            <option value="Color">Color — Concatenated Steane [[49, 1, 9]]</option>
+            <option value="HGP">HGP — Hypergraph Product [[80, 16, 4]]</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="control-group">
+        <h3>4. RTL-Physics Co-Sim</h3>
+        <label class="field">
+          <span class="row"><span>Chiplet RTL Architecture</span></span>
+          <select id="ctrl-rtl-arch" style="width: 100%; margin-top: 3px;">
+            <option value="hybrid-vmtj-photonic-sc" selected>Hybrid vMTJ + Photonic + SC SFQ</option>
+            <option value="vmtj">vMTJ Stochastic p-Bit Array</option>
+            <option value="photonic">Photonic Heralding FSM</option>
+            <option value="superconducting">Superconducting SFQ Control</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="row"><span>Closed-Loop Rounds</span><span class="val" id="val-rounds">2</span></span>
+          <input id="ctrl-rounds" type="range" min="1" max="4" step="1" value="2" />
+        </label>
+      </div>
+    </aside>
+
+    <section>
+      <div class="kpi-strip">
+        <div class="kpi">
+          <div class="label">FHS Chern Number</div>
+          <div class="value" id="kpi-chern">—</div>
+          <div class="sub" id="kpi-qgt">Tr(g)/2&pi;: —</div>
+        </div>
+        <div class="kpi">
+          <div class="label">BdG Gap &amp; Shift</div>
+          <div class="value" id="kpi-bdg">—</div>
+          <div class="sub" id="kpi-herm">Hermiticity: —</div>
+        </div>
+        <div class="kpi">
+          <div class="label">Lindblad T1 / T2</div>
+          <div class="value" id="kpi-t1t2">—</div>
+          <div class="sub" id="kpi-trace">Tr err: —</div>
+        </div>
+        <div class="kpi">
+          <div class="label">QEC Logical Error</div>
+          <div class="value" id="kpi-ler">—</div>
+          <div class="sub" id="kpi-css">CSS HxHz^T=0: —</div>
+        </div>
+        <div class="kpi">
+          <div class="label">RTL Hotspot &Delta;T</div>
+          <div class="value" id="kpi-rtl-dt">—</div>
+          <div class="sub" id="kpi-rtl-stress">Stress: —</div>
+        </div>
+        <div class="kpi">
+          <div class="label">Stray B Feedback</div>
+          <div class="value" id="kpi-stray-b">—</div>
+          <div class="sub" id="kpi-bells">Bells / Toggles: —</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="panel">
+          <h2>
+            <span>3D Chiplet ulg-view Multi-Pass</span>
+            <span id="view-backend-label" style="font-size:0.72rem; color:var(--muted);">—</span>
+          </h2>
+          <div class="pass-bar" id="pass-bar">
+            <button type="button" class="pass-btn active" data-pass="beauty">Beauty</button>
+            <button type="button" class="pass-btn" data-pass="depth">Depth</button>
+            <button type="button" class="pass-btn" data-pass="normal">Normal</button>
+            <button type="button" class="pass-btn" data-pass="opticalFlow">Optical Flow</button>
+            <button type="button" class="pass-btn" data-pass="volumetricDensity">Vol. Density</button>
+            <button type="button" class="pass-btn" data-pass="acousticImpulse">Acoustic</button>
+          </div>
+          <canvas id="canvas-view" width="320" height="200"></canvas>
+          <div class="meta-row" id="view-stats-row">hitPixels: — | maxFlow: — | maxAcoustic: —</div>
+        </article>
+
+        <article class="panel">
+          <h2>
+            <span>QGTL Berry Curvature F<sub>xy</sub>(k) &amp; QFI</span>
+            <span id="qgtl-summary-label" style="font-size:0.72rem; color:var(--teal);">—</span>
+          </h2>
+          <canvas id="canvas-berry" width="320" height="200"></canvas>
+          <div class="meta-row" id="qgtl-metrics-row">composeErr: — | QFI_xx: — | D_s^geom: —</div>
+        </article>
+
+        <article class="panel">
+          <h2>
+            <span>Wannier90 Bands &amp; Disordered 2D BdG</span>
+            <span id="wannier-summary-label" style="font-size:0.72rem; color:var(--amber);">—</span>
+          </h2>
+          <canvas id="canvas-bands" width="320" height="175"></canvas>
+          <pre id="wannier-preview" class="code-box">Loading Wannier90 *_hr.dat...</pre>
+        </article>
+
+        <article class="panel">
+          <h2>
+            <span>Lindblad + libirrep QEC &amp; RTL Thermal Trace</span>
+            <span id="qec-summary-label" style="font-size:0.72rem; color:var(--violet);">—</span>
+          </h2>
+          <canvas id="canvas-qec-rtl" width="320" height="240"></canvas>
+          <div class="meta-row" id="rtl-metrics-row">p_phys: — | syndromeMatch: — | cycles: —</div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+</body>
+</html>

@@ -1,0 +1,1 @@
+function e(e=`exact-rational`){if(![`exact-rational`,`rounded-dyadic-53`].includes(e))throw TypeError(`Unknown conservative transport packet mode`);return e}export{e as t};

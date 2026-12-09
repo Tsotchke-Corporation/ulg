@@ -92,9 +92,10 @@ self.addEventListener('message', async (event) => {
     result.expectedDispatches = qubits + 1;
     self.postMessage({ id, ok: true, ...result, residency: { loads, calls, loadMs,
       runtime: 'moonlab-wasm-webgpu-worker',
+      moonlabVersion: module.version?.core ?? null,
       backendType: module._gpu_get_backend_type?.(context) ?? null,
       nativeAccelerated: module._gpu_is_native_accelerated?.(context) ?? null,
-      webgpuAvailable: module._gpu_webgpu_available?.() ?? null,
+      webgpuAvailable: module._gpu_webgpu_available?.() ?? module._tensor_gpu_webgpu_available?.() ?? null,
       webgpuInitError: module.__moonlabWebGPU?.lastInitError ?? null,
       webgpuDispatchError: module.__moonlabWebGPU?.lastDispatchError ?? null } });
   } catch (error) {

@@ -1,4 +1,5 @@
-eshkol upstream/master eb224260b site/static (2026-11-02): WebGPU-capable VM (ADR-0029, EshkolWebGPU.attachVm)
-9b96a5016e940d1fcbfc9ab213af0363fe7c9c5c09cadcabfa9f576afa9b5144  eshkol-vm.js
-2c0b0441ea77402e679a9ffa679062c519aacee2b39e69f8d6ebc448ff609f72  eshkol-vm.wasm
-209a397fa408c8badb754282aeb22e657e01cd43381473059173e5276eceb59c  eshkol-webgpu.js
+eshkol upstream/master 119d5b969 (v1.4.0-connection) site/static: WebGPU-capable VM (ADR-0029, EshkolWebGPU.attachVm)
+3be8839571e57991391d8f7d845a7b6c993481274aed8725a68ae94438320e46  eshkol-vm.js
+f3b34f31a69bcf21820fe327553bd09e34ad4f4dba60b46cb133a881a9950ee8  eshkol-vm.wasm
+1ddc663d21b2fe1e5398de09d25f77b98a15fb1bcec358550785a67e39b79fc3  eshkol-vm-modules.js
+26fcbedc35c131e445af6a00132a1bdfaf490b48099d29a30ec01bffda69c36c  eshkol-webgpu.js

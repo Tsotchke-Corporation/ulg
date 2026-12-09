@@ -29,6 +29,8 @@ import {
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
+  partitionPhysicalWeldGroups,
+  primitivesPhysicallyTouch,
   quatRotateVec,
   quatToEulerDeg,
   saveTemplateToStorage,
@@ -655,5 +657,99 @@ test('Unified Mesh PPF compiler: all 8 shapes produce watertight closed manifold
     assert.equal(/@workgroup_size\s*\(\s*1(?:\s*,\s*1(?:\s*,\s*1)?)?\s*\)/.test(code), false, `${name}: forbidden @workgroup_size(1)`);
     const storageBindings = code.match(/var<storage\b/g) || [];
     assert.ok(storageBindings.length <= 7, `${name}: ${storageBindings.length} storage buffers exceeds Apple Metal <= 7 safety cap`);
+  }
+});
+
+test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 8 presets & hanger removal physically detaches front cart bearings', () => {
+  const presets = buildWorkshopPresets();
+  for (const preset of presets) {
+    const compiled = compileWorkshopAssembly(preset);
+    assert.equal(
+      compiled.disconnectedWeldSplits.length,
+      0,
+      `${preset.id}: contains floating air-gap welded parts: ${JSON.stringify(compiled.disconnectedWeldSplits)}`
+    );
+    // Every structural static weld group must either touch the floor (y <= 0.02 m) OR be physically seated/supported inside another floor-grounded static body (e.g., B4C rod inside guide bore or spark electrode inside ceramic insulator)!
+    const staticBounds = new Map();
+    for (const b of compiled.bodies) {
+      if (!b.isStatic) continue;
+      const bSubPrims = compiled.subPrims.filter((s) => s.bodyIdx === b.bodyIdx);
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (const s of bSubPrims) {
+        const part = preset.parts[s.partIndex];
+        const raw = buildRawSubPrimitiveMesh(s);
+        const q = eulerDegToQuat(part.rotDeg);
+        for (const v of raw.verts) {
+          const r = quatRotateVec(q, v);
+          for (let k = 0; k < 3; k += 1) {
+            const c = r[k] + part.pos[k];
+            if (c < lo[k]) lo[k] = c;
+            if (c > hi[k]) hi[k] = c;
+          }
+        }
+      }
+      staticBounds.set(b.bodyIdx, { b, lo, hi });
+    }
+    const groundedIds = new Set([...staticBounds.values()].filter((e) => e.lo[1] <= 0.02).map((e) => e.b.bodyIdx));
+    for (const entry of staticBounds.values()) {
+      if (groundedIds.has(entry.b.bodyIdx)) continue;
+      const supportedByGrounded = [...groundedIds].some((gid) => {
+        const g = staticBounds.get(gid);
+        return entry.lo[0] <= g.hi[0] + 0.01 && entry.hi[0] >= g.lo[0] - 0.01
+          && entry.lo[1] <= g.hi[1] + 0.01 && entry.hi[1] >= g.lo[1] - 0.01
+          && entry.lo[2] <= g.hi[2] + 0.01 && entry.hi[2] >= g.lo[2] - 0.01;
+      });
+      assert.ok(supportedByGrounded, `${preset.id}: static body "${entry.b.key}" floats in mid-air without floor or grounded support (minY=${entry.lo[1].toFixed(3)} m)`);
+    }
+  }
+
+  // Causality detachment proof: deleting the front bearing hangers on electric-motor-cart MUST physically split
+  // bear-fl and bear-fr off cart-frame into separate rigid bodies (ZERO telekinetic motion across empty air!).
+  const cart = presets.find((p) => p.id === 'electric-motor-cart');
+  const cartIntact = compileWorkshopAssembly(cart);
+  assert.equal(cartIntact.bodyCount, 3);
+  const cartNoFrontHangers = {
+    ...cart,
+    parts: cart.parts.filter((p) => p.id !== 'hang-fl' && p.id !== 'hang-fr')
+  };
+  const cartDetached = compileWorkshopAssembly(cartNoFrontHangers);
+  assert.equal(cartDetached.disconnectedWeldSplits.length, 1, 'Removing front hangers must split cart-frame');
+  assert.equal(cartDetached.bodyCount, 5, 'bear-fl and bear-fr must detach into 2 independent rigid bodies');
+
+  // Bearing clearance non-welding proof: an axle centered inside a hollow Tube bearing (6.5 mm clearance > 4 mm weld tol)
+  // MUST NOT falsely merge even if assigned the same weldGroupId!
+  const bearAndAxle = [
+    cart.parts.find((p) => p.id === 'bear-fl'),
+    cart.parts.find((p) => p.id === 'axle-front')
+  ];
+  assert.equal(primitivesPhysicallyTouch(bearAndAxle[0], bearAndAxle[1]), false, 'Axle inside hollow Tube bearing clearance must not falsely weld');
+  const splitCheck = partitionPhysicalWeldGroups(bearAndAxle.map((p) => ({ ...p, weldGroupId: 'fake-weld' })));
+  assert.equal(splitCheck.groups.length, 2, 'Non-touching axle and Tube bearing must split into 2 physical bodies');
+
+  // Reactor axial steam turbine coaxial alignment + identical chiral blade pitch verification!
+  const rx = presets.find((p) => p.id === 'fission-reactor-turbine');
+  const duct = rx.parts.find((p) => p.id === 'steam-duct');
+  const shaft = rx.parts.find((p) => p.id === 'turb-shaft');
+  const blades = rx.parts.filter((p) => p.shape === 'Blade');
+  assert.equal(blades.length, 6, 'Expected 6 symmetric axial turbine blades');
+  const ductAxis = quatRotateVec(eulerDegToQuat(duct.rotDeg), [0, 1, 0]);
+  const shaftAxis = quatRotateVec(eulerDegToQuat(shaft.rotDeg), [0, 1, 0]);
+  assert.ok(Math.abs(ductAxis[0]) > 0.99 && Math.abs(shaftAxis[0]) > 0.99, `Steam duct and turbine shaft must be parallel along +X: duct=${ductAxis}, shaft=${shaftAxis}`);
+  const radialNozzleOff = Math.hypot(duct.pos[1] - shaft.pos[1], duct.pos[2] - shaft.pos[2]);
+  assert.ok(radialNozzleOff >= 0.12 && radialNozzleOff <= 0.28, `De Laval steam nozzle must aim through the swept blade ring (0.12..0.28 m off shaft axis), not dead-center on solid hub! got ${radialNozzleOff}`);
+  const bladeFaceLocal = [Math.cos(0.45), 0, Math.sin(0.45)];
+  const chiralDots = blades.map((b) => {
+    const q = eulerDegToQuat(b.rotDeg);
+    const rVec = [0, b.pos[1] - shaft.pos[1], b.pos[2] - shaft.pos[2]];
+    const rLen = Math.hypot(rVec[1], rVec[2]);
+    const rHat = [0, rVec[1] / rLen, rVec[2] / rLen];
+    const tHat = [0, -rHat[2], rHat[1]]; // +X right-hand tangent
+    const nW = quatRotateVec(q, bladeFaceLocal);
+    return { axial: nW[0], tang: nW[1] * tHat[1] + nW[2] * tHat[2] };
+  });
+  for (let i = 0; i < chiralDots.length; i += 1) {
+    assert.ok(Math.abs(chiralDots[i].axial - Math.cos(0.45)) < 1e-3, `Blade ${i + 1} axial pitch mismatch: ${chiralDots[i].axial}`);
+    assert.ok(Math.abs(chiralDots[i].tang - Math.sin(0.45)) < 1e-3, `Blade ${i + 1} chiral tangential pitch mismatch: ${chiralDots[i].tang}`);
   }
 });

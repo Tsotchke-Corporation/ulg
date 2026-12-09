@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   buildLiveSurfaceCelestialSky,
   buildOrbitalCfdStreamlines,
+  sampleCfdVelocity,
   evaluateSolarEclipseOccultation,
   sampleOrbitalBodySurfaceAtNormal
 } from '../src/runtime/astrophysics/surfaceCelestialSkyAndSeasons.js';
@@ -172,18 +173,46 @@ test('P3: Dynamic Surface Celestial Sky computes diurnal sunrise/sunset, eclipse
     `Snowline altitude must shift dynamically with seasonal temperature (${sumSky.climate.snowlineM} vs ${winSky.climate.snowlineM} m)`);
 });
 
-test('P3: Orbital Atmospheric CFD streamlines are emitted for atmosphere-bearing worlds and zero for airless bodies', () => {
+test('P3: Orbital Atmospheric CFD streamlines fail closed without live GPU velocity and trace live GPU (uEast, vNorth) fields', () => {
   const earthAtmo = deriveAtmosphereParamsFromBody(REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'earth'));
   const jupAtmo = deriveAtmosphereParamsFromBody(REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'jupiter'));
   const moonAtmo = deriveAtmosphereParamsFromBody(REAL_SOLAR_SYSTEM_CATALOG.find((b) => b.id === 'moon'));
 
-  const linesEarth = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: earthAtmo, timeSec: 1.5, alphaMul: 1.0 });
-  const linesJup = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: jupAtmo, timeSec: 1.5, alphaMul: 1.0 });
-  const linesMoon = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: moonAtmo, timeSec: 1.5, alphaMul: 1.0 });
+  // Strictly fail-closed when no live GPU CFD velocity field is provided (zero fake CPU Math.sin curves!)
+  assert.equal(
+    buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: earthAtmo, timeSec: 1.5, alphaMul: 1.0 }).length,
+    0,
+    'Without a live GPU CFD velocity field, buildOrbitalCfdStreamlines must return []'
+  );
 
-  assert.ok(linesEarth.length > 500, `Earth orbital CFD must produce 3D wind/cyclone streamlines (got ${linesEarth.length})`);
+  // Build structured spherical velocity grids matching planetaryAtmosphereElectricGpu.js layout
+  const mkField = (W, H, fn) => {
+    const uEast = new Float32Array(W * H);
+    const vNorth = new Float32Array(W * H);
+    for (let y = 0; y < H; y += 1) {
+      const lat = (0.5 - (y + 0.5) / H) * Math.PI;
+      for (let x = 0; x < W; x += 1) {
+        const lon = ((x + 0.5) / W - 0.5) * Math.PI * 2;
+        const [u, v] = fn(lon, lat);
+        uEast[y * W + x] = u;
+        vNorth[y * W + x] = v;
+      }
+    }
+    return { width: W, height: H, uEast, vNorth };
+  };
+  const earthField = mkField(32, 16, (_lon, lat) => [0.55 * Math.sin(2 * lat) * Math.sin(2 * lat) - 0.28 * Math.cos(lat), 0.12 * Math.sin(2 * lat)]);
+  const jupField = mkField(32, 16, (_lon, lat) => [0.80 * Math.cos(10 * lat), 0.06 * Math.sin(6 * lat)]);
+
+  const [uSample] = sampleCfdVelocity(earthField, 0.0, 0.0);
+  assert.ok(uSample < -0.1, `Equatorial trade wind sample must be retrograde/easterly (got ${uSample})`);
+
+  const linesEarth = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: earthAtmo, cfdField: earthField, timeSec: 1.5, alphaMul: 1.0 });
+  const linesJup = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: jupAtmo, cfdField: jupField, timeSec: 1.5, alphaMul: 1.0 });
+  const linesMoon = buildOrbitalCfdStreamlines({ radius: 2.2, atmoState: moonAtmo, cfdField: earthField, timeSec: 1.5, alphaMul: 1.0 });
+
+  assert.ok(linesEarth.length > 500, `Earth orbital CFD must produce 3D wind/cyclone streamlines from live field (got ${linesEarth.length})`);
   assert.ok(linesJup.length > linesEarth.length, `Fast-rotating gas giant Jupiter must produce denser multi-jet zonal CFD bands (${linesJup.length} vs ${linesEarth.length})`);
-  assert.equal(linesMoon.length, 0, 'Airless Moon must produce 0 atmospheric CFD streamlines');
+  assert.equal(linesMoon.length, 0, 'Airless Moon must produce 0 atmospheric CFD streamlines even if a grid is passed');
 });
 
 test('P3: Xenobiology Synthesizer classifies H2O, CH4, NH3, H2SO4 worlds & roundtrips URL cleanly', () => {

@@ -23,41 +23,49 @@ import { resolvePrimaryLevelFromSpan } from '../src/demos/ulgUniversesDemo.js';
 
 const ROOT = process.cwd();
 
-const AUDITED_WGSL_FILES = [
-  'src/demos/ulgUniversesRenderer.js',
-  'src/demos/elementsLabWebGpuRenderer.js',
-  'src/demos/chemBioWebGpuRenderer.js',
-  'src/runtime/astrophysics/compactMagnetosphereGpu.js',
-  'src/runtime/astrophysics/radiativePhotoionizationWindGpu.js',
-  'src/runtime/astrophysics/planetaryAtmosphereElectricGpu.js',
-  'src/runtime/astrophysics/planetaryAtmosphere3dCfdGpu.js',
-  'src/runtime/astrophysics/surfaceDeformationMpmGpu.js',
-  'src/runtime/astrophysics/galacticIsmCoolingGpu.js',
-  'src/runtime/electronicStructure/atomTdks3dWebGpu.js',
-  'src/runtime/organic/reactiveBondOrderMdGpu.js',
-  'src/runtime/sph/sphNuclearCherenkovGpu.js',
-  'src/runtime/material/opticalResolverWebGpu.js',
-  'src/runtime/plasma/tokamakFusionGpu.js',
-  'src/runtime/plasma/stellaratorFusionGpu.js',
-  'src/runtime/plasma/particleAcceleratorGpu.js',
-  'src/runtime/nuclear/thoriumMsrGpu.js',
-  'src/runtime/nuclear/biotSavartGridWgsl.js',
-  'src/runtime/nuclear/infrastructureMachineMaterialsGpu.js',
-  'src/demos/ulgNuclearInfrastructureRenderer.js',
-  'src/runtime/steam/locomotive242A1Gpu.js',
-  'src/runtime/steam/locomotiveSteamXpbdGpu.js',
-  'src/demos/ulgLocomotiveRenderer.js',
-  'src/runtime/unified/unifiedAbi.js',
-  'src/runtime/unified/materialClosureBank.js',
-  'src/runtime/unified/spatialWorldGpu.js',
-  'src/runtime/unified/unifiedLawGraph.js',
-  'src/runtime/unified/unifiedWorldRenderer.js',
-  'src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js',
-  'src/runtime/unified/operators/unifiedStructuralFsiGpu.js',
-  'src/runtime/unified/operators/multigroupNeutronicsGpu.js',
-  'src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js',
-  'src/runtime/unified/operators/relativisticAcceleratorOpticsGpu.js'
-];
+const WGSL_SCAN_ROOTS = ['src', 'ulg-gpu-abi/src'];
+
+function collectWgslSourceFiles() {
+  const found = [];
+  const walk = (absDir, relPrefix) => {
+    for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const nextAbs = path.join(absDir, ent.name);
+      const nextRel = `${relPrefix}/${ent.name}`;
+      if (ent.isDirectory()) {
+        walk(nextAbs, nextRel);
+      } else if (/\.(js|mjs|wgsl)$/.test(ent.name)) {
+        found.push(nextRel);
+      }
+    }
+  };
+  for (const rootRel of WGSL_SCAN_ROOTS) {
+    const absRoot = path.join(ROOT, rootRel);
+    if (fs.existsSync(absRoot)) walk(absRoot, rootRel);
+  }
+  return found.sort();
+}
+
+function extractWgslRegions(src, rel) {
+  if (rel.endsWith('.wgsl')) {
+    return [{ text: src, baseOffset: 0 }];
+  }
+  // Only inspect template literals that actually contain WGSL shader code so JS
+  // Math.pow / JS helper smoothstep calls never mask or false-positive real WGSL.
+  const wgslMarkerRe = /@compute|@vertex|@fragment|var<storage|var<uniform|\bfn\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\(/;
+  if (!wgslMarkerRe.test(src)) return [];
+  const regions = [];
+  const tplRe = /`((?:\\.|[^`\\])*)`/g;
+  let m;
+  while ((m = tplRe.exec(src)) !== null) {
+    const body = m[1];
+    if (wgslMarkerRe.test(body) || /\bvec[234]<f32>|\bf32\b|\bsmoothstep\(|\bpow\(/.test(body)) {
+      if (!/\bMath\.pow\b/.test(body)) {
+        regions.push({ text: body, baseOffset: m.index + 1 });
+      }
+    }
+  }
+  return regions;
+}
 
 const FLAGSHIP_DEMO_CONTROLLERS = [
   'src/demos/ulgUniversesDemo.js',
@@ -68,7 +76,7 @@ const FLAGSHIP_DEMO_CONTROLLERS = [
   'src/demos/ulgLocomotiveDemo.js'
 ];
 
-test('WGSL Apple Metal / Safari spec audit: zero inverted numeric smoothstep(hi, lo, x) and zero unclamped Fresnel pow(1.0 - ...)', () => {
+test('WGSL Apple Metal / Safari spec audit (ALL src + ulg-gpu-abi): zero inverted smoothstep(hi, lo, x) and zero unclamped Fresnel pow(1.0 - ...)', () => {
   const invertedSmoothsteps = [];
   const unclampedFresnelPows = [];
   const signedSquarePows = [];
@@ -77,24 +85,33 @@ test('WGSL Apple Metal / Safari spec audit: zero inverted numeric smoothstep(hi,
   const unclampedFresnelRe = /\bpow\(\s*1\.0\s*-\s*[a-zA-Z_][a-zA-Z0-9_.]*\s*,/g;
   const signedSubPow2Re = /\bpow\(\s*\([^()]*-[^()]*\)\s*,\s*2\.0\s*\)/g;
 
-  for (const rel of AUDITED_WGSL_FILES) {
+  const allFiles = collectWgslSourceFiles();
+  assert.ok(allFiles.length >= 500, `Expected full repo WGSL scan (>=500 source files), got ${allFiles.length}`);
+
+  for (const rel of allFiles) {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    let m;
-    while ((m = numSmoothRe.exec(src)) !== null) {
-      const e0 = Number(m[1]);
-      const e1 = Number(m[2]);
-      if (e0 >= e1) {
-        const line = src.slice(0, m.index).split('\n').length;
-        invertedSmoothsteps.push(`${rel}:${line} -> ${m[0]}`);
+    const regions = extractWgslRegions(src, rel);
+    for (const region of regions) {
+      let m;
+      numSmoothRe.lastIndex = 0;
+      while ((m = numSmoothRe.exec(region.text)) !== null) {
+        const e0 = Number(m[1]);
+        const e1 = Number(m[2]);
+        if (e0 >= e1) {
+          const line = src.slice(0, region.baseOffset + m.index).split('\n').length;
+          invertedSmoothsteps.push(`${rel}:${line} -> ${m[0]}`);
+        }
       }
-    }
-    while ((m = unclampedFresnelRe.exec(src)) !== null) {
-      const line = src.slice(0, m.index).split('\n').length;
-      unclampedFresnelPows.push(`${rel}:${line} -> ${m[0]}`);
-    }
-    while ((m = signedSubPow2Re.exec(src)) !== null) {
-      const line = src.slice(0, m.index).split('\n').length;
-      signedSquarePows.push(`${rel}:${line} -> ${m[0]}`);
+      unclampedFresnelRe.lastIndex = 0;
+      while ((m = unclampedFresnelRe.exec(region.text)) !== null) {
+        const line = src.slice(0, region.baseOffset + m.index).split('\n').length;
+        unclampedFresnelPows.push(`${rel}:${line} -> ${m[0]}`);
+      }
+      signedSubPow2Re.lastIndex = 0;
+      while ((m = signedSubPow2Re.exec(region.text)) !== null) {
+        const line = src.slice(0, region.baseOffset + m.index).split('\n').length;
+        signedSquarePows.push(`${rel}:${line} -> ${m[0]}`);
+      }
     }
   }
 

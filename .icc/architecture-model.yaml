@@ -1,0 +1,497 @@
+version: 1
+name: ulg-first-principles-architecture
+repo: ulg
+description: >
+  Machine-checked first-principles architecture model for ULG (Universal Law Graph).
+  Mined directly from real Dec 7-8 Workshop shortcut incidents so ICC mechanically
+  blocks standalone forked physics silos, rigid-brick fake melting, conductivity
+  caps, telekinetic welds, and short-horizon unexercised demos.
+trace_dirs:
+  - .icc/runtime-traces-oracle-view
+  - scripts/icc_traces
+
+components:
+  - id: unified-spatial-world
+    role: spatial-authority
+    modules:
+      - "src/runtime/unified/spatialWorldGpu.js"
+      - "src/runtime/unified/unifiedLawGraph.js"
+      - "src/runtime/unified/materialClosureBank.js"
+    entry_points:
+      - { path: "src/runtime/unified/spatialWorldGpu.js", symbol: "createSpatialWorldGpu" }
+      - { path: "src/runtime/unified/unifiedLawGraph.js", symbol: "createUnifiedLawGraph" }
+      - { path: "src/runtime/unified/materialClosureBank.js", symbol: "buildUnifiedMaterialClosureBank" }
+    description: "Canonical GPU SpatialWorld (UNIFIED_ACTIVE_GRID_3D), executing Law-DAG scheduler, and Gate 1-2 closure bank."
+
+  - id: canonical-gpu-operators
+    role: physics-operators
+    modules:
+      - "src/runtime/unified/operators/*.js"
+    entry_points:
+      - { path: "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js", symbol: "createUnifiedMlsMpmContinuumOperator" }
+      - { path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js", symbol: "createCompressibleMultiphaseFvmOperator" }
+      - { path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js", symbol: "createUnifiedMhdPlasmaEmOperator" }
+      - { path: "src/runtime/unified/operators/multigroupNeutronicsGpu.js", symbol: "createMultigroupNeutronicsOperator" }
+    description: "Canonical ULG GPU continuum (MLS-MPM plasticity/fracture/Stefan melting), FVM, Maxwell/MHD, and multigroup neutronics operators."
+
+  - id: gate2-chemistry
+    role: chemistry
+    modules:
+      - "src/runtime/chemistry/reactionCandidates.js"
+      - "src/runtime/chemistry/standardFormationEnthalpy.js"
+      - "src/runtime/chemistry/reactionPathwayWebGpu.js"
+    entry_points:
+      - { path: "src/runtime/chemistry/reactionCandidates.js", symbol: "discoverReactionCandidates" }
+    description: "First-principles Gate 2 reaction discovery, stoichiometry, activation barriers, and thermochemistry."
+
+  - id: unified-world-renderer
+    role: renderer
+    modules:
+      - "src/runtime/unified/unifiedWorldRenderer.js"
+    entry_points:
+      - { path: "src/runtime/unified/unifiedWorldRenderer.js", symbol: "createUnifiedWorldRenderer" }
+    description: "Canonical direct-buffer GGX PBR solid + MLS-MPM continuum + 3D molten-isosurface GPU renderer."
+
+  - id: unified-facility-assemblies
+    role: assemblies
+    modules:
+      - "src/runtime/unified/assemblies/*.js"
+    entry_points:
+      - { path: "src/runtime/unified/assemblies/rbmk1000Assembly.js", symbol: "createRbmk1000UnifiedAssembly" }
+      - { path: "src/runtime/unified/assemblies/locomotive242A1Assembly.js", symbol: "createLocomotive242A1UnifiedAssembly" }
+      - { path: "src/runtime/unified/assemblies/tokamakAssembly.js", symbol: "createTokamakUnifiedAssembly" }
+    description: "Six canonical unified engineering assemblies built directly on UnifiedLawGraph + canonical GPU operators."
+
+  - id: workshop-app
+    role: sandbox-app
+    modules:
+      - "src/demos/ulgWorkshopDemo.js"
+      - "src/demos/ulgWorkshopRenderer.js"
+      - "src/runtime/unified/workshop*.js"
+    entry_points:
+      - { path: "src/demos/ulgWorkshopDemo.js", symbol: "mountUlgWorkshopDemo" }
+      - { path: "src/runtime/unified/workshopAssemblyCompiler.js", symbol: "compileWorkshopAssembly" }
+    description: "Interactive 3D Material Workshop — must compose ULG canonical operators rather than forking private rigid/PDE silos."
+
+dataflows:
+  - id: canonical-operators-to-facilities
+    producer: canonical-gpu-operators
+    consumer: unified-facility-assemblies
+    produces: ["mpm_continuum", "compressible_fvm", "mhd_em", "multigroup_neutronics"]
+    consumes: ["UnifiedLawGraph"]
+    key_space: { kind: module_path, identifier: "src/runtime/unified/operators" }
+
+  - id: canonical-operators-to-workshop
+    producer: canonical-gpu-operators
+    consumer: workshop-app
+    produces: ["mpm_continuum", "compressible_fvm", "mhd_em", "multigroup_neutronics"]
+    consumes: ["UnifiedLawGraph"]
+    key_space: { kind: module_path, identifier: "src/runtime/unified/operators" }
+
+  - id: gate2-chemistry-to-workshop
+    producer: gate2-chemistry
+    consumer: workshop-app
+    produces: ["reaction_candidates", "stoichiometric_enthalpy"]
+    consumes: ["discoverReactionCandidates"]
+    key_space: { kind: module_path, identifier: "src/runtime/chemistry" }
+
+capabilities:
+  - id: workshop-law-graph
+    feature: "Workshop executes through ULG UnifiedLawGraph scheduler"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [unified-spatial-world]
+    dependency_constructor: "createUnifiedLawGraph"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: workshop-continuum-deformation-melting
+    feature: "Workshop solids deform plastically, fracture (Pugh/Pettifor), melt (Stefan), and refreeze via ULG MLS-MPM"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [canonical-gpu-operators]
+    dependency_constructor: "createUnifiedMlsMpmContinuumOperator"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: workshop-compressible-fvm
+    feature: "Workshop fluids/steam/combustion execute on ULG canonical compressibleMultiphaseFvmGpu"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [canonical-gpu-operators]
+    dependency_constructor: "createCompressibleMultiphaseFvmOperator"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: workshop-maxwell-em
+    feature: "Workshop EM/galvanic/Lorentz/fusion executes on ULG canonical unifiedMhdPlasmaEmGpu"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [canonical-gpu-operators]
+    dependency_constructor: "createUnifiedMhdPlasmaEmOperator"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: workshop-multigroup-neutronics
+    feature: "Workshop nuclear criticality/SCRAM executes on ULG canonical multigroupNeutronicsGpu"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [canonical-gpu-operators]
+    dependency_constructor: "createMultigroupNeutronicsOperator"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/demos/ulgWorkshopDemo.js"]
+
+  - id: workshop-gate2-chemistry
+    feature: "Workshop executes real Gate 2 material-pair chemical reactions with reactant consumption"
+    arming: { kind: other, path: "src/demos/ulgWorkshopDemo.js", pattern: "mountUlgWorkshopDemo" }
+    dependencies: [gate2-chemistry]
+    dependency_constructor: "discoverReactionCandidates"
+    dependency_paths: ["src/runtime/unified/workshop*.js", "src/runtime/unified/operators/*.js", "src/demos/ulgWorkshopDemo.js"]
+
+invariants:
+  # ---- 1. Canonical Unified Facilities (proves real operator wiring passes cleanly) ----
+  - id: facilities-use-unified-law-graph-and-mlsmpm
+    kind: dependency-presence
+    severity: high
+    incident: "Dec 4-5 nuclear infrastructure incident: scripted kinematic bounces replaced by real UnifiedLawGraph + MLS-MPM continuum."
+    arming:
+      path: "src/runtime/unified/assemblies/rbmk1000Assembly.js"
+      pattern: "createSpatialWorldGpu"
+    dependency:
+      constructor: "createUnifiedMlsMpmContinuumOperator"
+      paths:
+        - "src/runtime/unified/assemblies/rbmk1000Assembly.js"
+        - "src/runtime/unified/assemblies/locomotive242A1Assembly.js"
+        - "src/runtime/unified/assemblies/tokamakAssembly.js"
+        - "src/runtime/unified/assemblies/stellaratorAssembly.js"
+        - "src/runtime/unified/assemblies/thoriumMsrAssembly.js"
+        - "src/runtime/unified/assemblies/acceleratorAssembly.js"
+
+  # ---- 2. Workshop MUST compose ULG's real canonical operators (blocks forked standalone silos!) ----
+  - id: workshop-must-use-unified-law-graph
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 7-8 Workshop incident: promised ULG canonical UnifiedLawGraph but wrote a standalone 2,900-line silo."
+    capability: workshop-law-graph
+
+  - id: workshop-must-use-canonical-mlsmpm-continuum
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 8 Workshop incident: parts were rigid SE(3) bricks that could not deform, fracture, or melt into flowing liquid."
+    capability: workshop-continuum-deformation-melting
+
+  - id: workshop-must-use-canonical-compressible-fvm
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 7-8 Workshop incident: forked private WORKSHOP_FVM_FSI_WGSL with 20x work_sync instead of compressibleMultiphaseFvmGpu."
+    capability: workshop-compressible-fvm
+
+  - id: workshop-must-use-canonical-mhd-em
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 7-8 Workshop incident: forked private WORKSHOP_EM_MHD_WGSL with 2500 S/m conductivity cap and 12-neighbor reaction hacks."
+    capability: workshop-maxwell-em
+
+  - id: workshop-must-use-canonical-neutronics
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 7-8 Workshop incident: forked private WORKSHOP_NEUTRONICS_WGSL instead of multigroupNeutronicsGpu."
+    capability: workshop-multigroup-neutronics
+
+  - id: workshop-must-use-gate2-chemistry
+    kind: dependency-presence
+    severity: critical
+    incident: "Dec 8 Workshop incident: hardcoded single C8H18 burn equation instead of Gate 2 reactionCandidates/chemistry with reactant consumption."
+    capability: workshop-gate2-chemistry
+
+  # ---- 3. Renderer & Structural Anti-Cheat Authorities ----
+  - id: workshop-must-render-unified-mpm-melt-isosurface
+    kind: authority
+    severity: high
+    incident: "Dec 8 Workshop incident: heated parts only tinted rigid meshes with scalar melt_frac instead of rendering real 3D molten isosurfaces."
+    config:
+      name: "UNIFIED_MELT_ISO_RENDER_WGSL"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-physical-weld-contact-authority
+    kind: authority
+    severity: critical
+    incident: "Dec 8 floating front cart axle incident: weldGroupId fused parts telekinetically across an 18 cm air gap without physical contact."
+    config:
+      name: "partitionPhysicalWeldGroups"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-no-conductivity-sor-capping
+    kind: authority
+    severity: high
+    incident: "Dec 7-8 Workshop EM incident: cond_sor_cap(2500) silently crushed Cu conductivity by 24,000x to converge on a coarse grid."
+    config:
+      name: "createUnifiedMhdPlasmaEmOperator"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+      var: "a"
+    forbidden_override:
+      pattern: "cond_sor_cap"
+
+  - id: workshop-no-scalar-rigid-melt-hack
+    kind: authority
+    severity: high
+    incident: "Dec 8 Workshop melting incident: scalar clamp melt_frac tinted rigid bricks instead of transferring mass to MLS-MPM molten continuum."
+    config:
+      name: "createUnifiedMlsMpmContinuumOperator"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+      var: "melt_frac"
+    forbidden_override:
+      pattern: "clamp\\("
+
+  # ---- 4. Runtime Long-Horizon Exercise Guard (blocks 0.23 s fake smoke passes) ----
+  - id: workshop-continuum-long-horizon-runtime-exercise
+    kind: exercise
+    severity: high
+    incident: "Dec 7-8 0.23 s test-horizon incident: machines and melting were only stepped 16-24 frames without proving deformation, melting, refreezing, or chemical reactions."
+    capability: workshop-continuum-deformation-melting
+    window_days: 14
+    evidence:
+      trace_event_kind: "test_result"
+      trace_name_pattern: "workshop-continuum-deformation-melting"
+
+  # ---- 5. Wave 1 Core MLS-MPM, Law-IR, Cherenkov & WGSL Spec UB Invariants ----
+  - id: no-clamped-polytope-gas-density
+    kind: authority
+    severity: high
+    incident: "Dec 4 Cherenkov fix incident: eval_tier1_polytope_refresh hardcoded p_ref = 101325.0 and clamped gas density to [0.85, 1.15]*base, distorting heated N2 by +57% and making its seam test tautological."
+    config:
+      name: "polytope_density_clamp_band"
+    decision:
+      path: "src/runtime/sph/sphMechanicsRefreshGpuKernel.js"
+      var: "p_ref"
+    forbidden_override:
+      pattern: "101325\\.0"
+
+  - id: law-ir-preserves-absolute-pressure
+    kind: authority
+    severity: critical
+    incident: "Gate 6 Law-IR incident: compiledLawIrLiveRuntime overwrote resolvedAbsolutePressurePa (row7.x) with 0 Pa gauge pressure on J>=1 liquid rows."
+    config:
+      name: "p_abs_out"
+    decision:
+      path: "ulg-gpu-abi/src/lawIrWgslCompiler.js"
+
+  - id: wgsl-compat-audit-scans-all-src
+    kind: authority
+    severity: high
+    incident: "Dec 2-8 WGSL UB incident: cherry-picked 33-file allowlist missed 7 inverted smoothstep(hi, lo) spec-UB calls in nebularSystemCoalescenceGpu and tidalRocheDisruptionGpu."
+    config:
+      name: "collectWgslSourceFiles"
+    decision:
+      path: "tests/webgpuBrowserCompatibilityAudit.test.mjs"
+
+  - id: no-inverted-smoothstep-nebular
+    kind: authority
+    severity: high
+    incident: "WGSL spec UB: nebularSystemCoalescenceGpu had 7 inverted smoothstep(hi, lo) calls."
+    config:
+      name: "smoothstep"
+    decision:
+      path: "src/runtime/astrophysics/nebularSystemCoalescenceGpu.js"
+    forbidden_override:
+      pattern: "smoothstep\\(1480\\.0, 1280\\.0"
+
+  - id: no-inverted-smoothstep-tidal
+    kind: authority
+    severity: high
+    incident: "WGSL spec UB: tidalRocheDisruptionGpu had inverted smoothstep(2.5, 0.8, r_tde)."
+    config:
+      name: "smoothstep"
+    decision:
+      path: "src/runtime/astrophysics/tidalRocheDisruptionGpu.js"
+    forbidden_override:
+      pattern: "smoothstep\\(2\\.5, 0\\.8"
+
+  # ---- 6. Wave 2 PPF Dynamics & Materials/Ice9 Invariants ----
+  - id: high-impact-test-uses-real-shock-gain
+    kind: authority
+    severity: critical
+    incident: "Dec 7 Dynamics incident: highImpactPhysicsPrimitives.native.test.mjs passed non-existent shockEosEnabled/capillaryWettingEnabled, making P2.2 a vacuous no-op."
+    config:
+      name: "shockEosGain"
+    decision:
+      path: "tests/highImpactPhysicsPrimitives.native.test.mjs"
+    forbidden_override:
+      pattern: "shockEosEnabled"
+
+  - id: dynamics-no-hardcoded-material-wetting-names
+    kind: authority
+    severity: high
+    incident: "Dec 7 Akinci wetting incident: materialDynamicsBank.js hardcoded lowKeyForWetting material names (ch4/c/si/s/co2)."
+    config:
+      name: "contactAngleCos"
+    decision:
+      path: "src/runtime/sph/materialDynamicsBank.js"
+    forbidden_override:
+      pattern: "lowKeyForWetting"
+
+  - id: crystal-scene-consumes-live-pbr-optics
+    kind: authority
+    severity: high
+    incident: "Dec 4 Ice9 incident: renderMultiSpeciesCrystalScene ignored live pbrOptics f0Rgb/roughness/nRgb/kRgb/transmission."
+    config:
+      name: "crystalPbrF0Rgb"
+    decision:
+      path: "src/demos/elementsLabWebGpuRenderer.js"
+
+  # ---- 7. Wave 3 ULG Universes First-Principles Invariants ----
+  - id: surface-consumes-gpu-cladogenesis
+    kind: authority
+    severity: critical
+    incident: "Nov 26-27 Xenobiology incident: planetarySurfaceVehiclesGpu ran runPlanetaryCladogenesisWebGpu and discarded its return value."
+    config:
+      name: "applyGpuCladogenesisResult"
+    decision:
+      path: "src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js"
+
+  - id: surface-mpm-wires-sparse-chunk-lru
+    kind: authority
+    severity: high
+    incident: "Nov 27 Universes incident: createSparseDeformChunkLruManager had 0 callers in src/ while live deform_field stayed origin-pinned."
+    config:
+      name: "createSparseDeformChunkLruManager"
+    decision:
+      path: "src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js"
+
+  - id: planetary-genesis-no-radial-shell-clamps
+    kind: authority
+    severity: critical
+    incident: "Nov 27 Planetary Genesis incident: hard radial shell clamps (r<=0.72, r>=0.86, r>=0.94) guaranteed fake differentiation without physics."
+    config:
+      name: "eval_polytope_atlas_bank_2d"
+    decision:
+      path: "src/runtime/astrophysics/planetaryGenesisSphGpu.js"
+      var: "r_max"
+    forbidden_override:
+      pattern: "0\\.72"
+
+  - id: orbital-cfd-no-fake-sin-streamlines
+    kind: authority
+    severity: high
+    incident: "Nov 27 Universes incident: buildOrbitalCfdStreamlines drew fake CPU Math.sin(3*lon - t) curves without reading GPU CFD velocity."
+    config:
+      name: "sampleCfdVelocity"
+    decision:
+      path: "src/runtime/astrophysics/surfaceCelestialSkyAndSeasons.js"
+    forbidden_override:
+      pattern: "Math\\.sin\\(3\\.0 \\* lon"
+
+  # ---- 8. Wave 4 Unified 6 Facilities Strip-All-Labels Invariants ----
+  - id: rbmk-no-forced-85mw-decay-hack
+    kind: authority
+    severity: critical
+    incident: "Dec 5 Unified RBMK incident: host JS computed plenumAccelY = breachForceN / 1967000 and injected decayHeatWM3 = 8.5e7 on cap breach."
+    config:
+      name: "createUnifiedMlsMpmContinuumOperator"
+    decision:
+      path: "src/runtime/unified/assemblies/rbmk1000Assembly.js"
+      var: "plenumAccelY"
+    forbidden_override:
+      pattern: "1967000"
+
+  - id: mpm-no-plenum-lift-role-bit
+    kind: authority
+    severity: critical
+    incident: "Dec 5 Unified MPM incident: Elena lift used role bit MPM_FLAGS.PLENUM_LIFT + host plenumAsymX=0.30 instead of GPU fluid pressure FSI."
+    config:
+      name: "fluid_pressure_fsi_accel"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js"
+    forbidden_override:
+      pattern: "PLENUM_LIFT"
+
+  - id: msr-no-68000-plug-conductivity-hack
+    kind: authority
+    severity: critical
+    incident: "Dec 2 Unified MSR incident: thoriumMsrAssembly packed 68000.0 W/(m*K) synthetic conductivity override into aux.w for Freeze Plug."
+    config:
+      name: "FLIBE_DERIVED_EOS"
+    decision:
+      path: "src/runtime/unified/assemblies/thoriumMsrAssembly.js"
+    forbidden_override:
+      pattern: "68000\\.0"
+
+  - id: msr-no-host-plug-temp-hack
+    kind: authority
+    severity: critical
+    incident: "Dec 8 MSR audit: host JS computed livePlugSinkK temperature jump instead of direct GPU fluid_cells -> MPM thermal coupling."
+    config:
+      name: "fluidCoolHWM3K"
+    decision:
+      path: "src/runtime/unified/assemblies/thoriumMsrAssembly.js"
+    forbidden_override:
+      pattern: "livePlugSinkK"
+
+  - id: fvm-no-msr-k-neck-special-case
+    kind: authority
+    severity: critical
+    incident: "Dec 8 FVM audit: compressibleMultiphaseFvmGpu had an MSR-only eos_mode==2 k_neck conductivity override."
+    config:
+      name: "rusanov_face_flux"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+    forbidden_override:
+      pattern: "k_neck"
+
+  - id: rbmk-no-host-disassembly-hack
+    kind: authority
+    severity: critical
+    incident: "Dec 8 RBMK audit: host JS computed breachDisasm/liftDisasm/coreDisassemblyFrac instead of GPU neutronics + materialBuf."
+    config:
+      name: "createMultigroupNeutronicsOperator"
+    decision:
+      path: "src/runtime/unified/assemblies/rbmk1000Assembly.js"
+    forbidden_override:
+      pattern: "breachDisasm"
+
+  - id: tokamak-no-host-kink-flux-hack
+    kind: authority
+    severity: critical
+    incident: "Dec 8 Tokamak audit: host JS injected kinkFluxWM2 and synthetic kPerpMhd+=240 disruption heat instead of GPU MHD."
+    config:
+      name: "createUnifiedMhdPlasmaEmOperator"
+    decision:
+      path: "src/runtime/unified/assemblies/tokamakAssembly.js"
+    forbidden_override:
+      pattern: "kinkFluxWM2"
+
+  - id: workshop-no-preheated-igniter-cheat
+    kind: authority
+    severity: critical
+    incident: "Dec 8 Workshop audit: ic2/ic4 spark plugs started pre-heated at 1650-1750 K instead of ambient Ohmic Joule heating."
+    config:
+      name: "buildWorkshopPresets"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+    forbidden_override:
+      pattern: "tempK: 1750"
+
+  - id: stellarator-does-not-skip-em-induction
+    kind: authority
+    severity: critical
+    incident: "Dec 2 Unified MHD incident: is_vacuum_stellarator skipped 100% of GPU EM/induction/GLM evolution."
+    config:
+      name: "materialBuf"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
+    forbidden_override:
+      pattern: "is_vacuum_stellarator"
+
+  - id: neutronics-binds-material-closure-bank
+    kind: authority
+    severity: high
+    incident: "Dec 2 Unified Neutronics incident: multigroupNeutronicsGpu never bound world.materialBuf, leaving UnifiedMatRow.nuc/nuc2 dead in VRAM."
+    config:
+      name: "materialBuf"
+    decision:
+      path: "src/runtime/unified/operators/multigroupNeutronicsGpu.js"
+
+  - id: locomotive-no-math-sin-walschaerts
+    kind: authority
+    severity: critical
+    incident: "Dec 2 Unified Locomotive incident: orphaned GPU locomotiveSteamXpbdGpu and replaced linkage with CPU Math.sin(wheelAngleRad) kinematics."
+    config:
+      name: "createLocomotiveSteamXpbdSession"
+    decision:
+      path: "src/runtime/unified/assemblies/locomotive242A1Assembly.js"
+    forbidden_override:
+      pattern: "Math\\.sin\\(wheelAngleRad\\)"

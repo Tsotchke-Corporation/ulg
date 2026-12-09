@@ -495,8 +495,14 @@ fn solve_articulated_joints(@builtin(global_invocation_id) gid: vec3<u32>) {
             let raw_l = -(v_slide + bias_l) / w_slide;
             let lim_imp = select(min(0.0, raw_l), max(0.0, raw_l), lim_err < 0.0);
             let iv = axis_b_w * lim_imp;
-            if (inv_m_a > 0.0) { ba.lin_mom_drag = vec4<f32>(ba.lin_mom_drag.xyz + iv, ba.lin_mom_drag.w); }
-            if (has_b && inv_m_b > 0.0) { bb.lin_mom_drag = vec4<f32>(bb.lin_mom_drag.xyz - iv, bb.lin_mom_drag.w); }
+            if (inv_m_a > 0.0) {
+              ba.lin_mom_drag = vec4<f32>(ba.lin_mom_drag.xyz + iv, ba.lin_mom_drag.w);
+              ba.ang_mom_drag = vec4<f32>(ba.ang_mom_drag.xyz + cross(r_a, iv), ba.ang_mom_drag.w);
+            }
+            if (has_b && inv_m_b > 0.0) {
+              bb.lin_mom_drag = vec4<f32>(bb.lin_mom_drag.xyz - iv, bb.lin_mom_drag.w);
+              bb.ang_mom_drag = vec4<f32>(bb.ang_mom_drag.xyz - cross(r_b, iv), bb.ang_mom_drag.w);
+            }
           }
         }
       }
@@ -783,13 +789,19 @@ export function registerArticulatedConstraintsModule(registry) {
       const p = capsule.input?.parameters || {};
       const joints = Array.isArray(p.joints) ? p.joints : [];
       const packed = buildArticulatedJointsBuffer(joints);
+      const hasLiveGpuDevice = Boolean(device && typeof device.createBuffer === 'function');
       return createSimulationArtifact({
         method: { model: 'articulated-rigid-joints', version: 1 },
         summary: {
           schema: ULG_ARTICULATED_JOINTS_SCHEMA,
-          jointCount: packed.jointCount,
-          colorBatchCount: packed.colorBatches.length,
-          gpuReady: Boolean(device)
+          jointCount: packed.count,
+          colorBatchCount: packed.colorCount,
+          gpuReady: hasLiveGpuDevice
+        },
+        validation: {
+          status: hasLiveGpuDevice ? 'pass' : 'blocked',
+          reason: hasLiveGpuDevice ? 'live-webgpu-device-present' : 'webgpu-device-required',
+          scientificValidation: false
         }
       });
     }

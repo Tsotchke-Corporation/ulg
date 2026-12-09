@@ -16091,9 +16091,9 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         record._compiledEshkolEnvelopeLaw = null;
       }
     }
-    // Compile & cache canonical declarative Law-IR WGSL modules once per lane/device
-    // (zero per-step GPU overhead) and run the canonical Law-DAG epoch scheduler
-    // to validate SS authority, hoisted spatial derived-view sharing, and lease drain.
+    // Compile canonical declarative Law-IR specs once per lane for metadata/fingerprints
+    // without allocating and discarding unused GPUShaderModule handles; real live GPU
+    // shader validation and dispatch counts come strictly from compiledLawIrLiveRuntime.
     if (!record._compiledLawIrModules) {
       try {
         const taitIr = compileDeclarativeLawIrToWgsl(createTaitEosCavitationLawIr(), {
@@ -16102,33 +16102,20 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         const phaseRetargetIr = compileDeclarativeLawIrToWgsl(createRepresentedVolumePhaseRetargetLawIr(), {
           includeEnvelopeWatch: true
         });
-        let gpuShaderModuleValidated = false;
-        if (typeof record.workerDevice?.createShaderModule === 'function') {
-          try {
-            record.workerDevice.createShaderModule({
-              label: 'ulg-live-law-ir-tait-eos-cavitation',
-              code: taitIr.wgsl
-            });
-            record.workerDevice.createShaderModule({
-              label: 'ulg-live-law-ir-represented-volume-retarget',
-              code: phaseRetargetIr.wgsl
-            });
-            gpuShaderModuleValidated = true;
-          } catch {
-            gpuShaderModuleValidated = false;
-          }
-        }
         record._compiledLawIrModules = Object.freeze({
           schema: taitIr.schema,
           valid: true,
           moduleIds: Object.freeze([taitIr.lawId, phaseRetargetIr.lawId]),
           wgslFingerprints: Object.freeze([taitIr.fingerprint, phaseRetargetIr.fingerprint]),
-          gpuShaderModuleValidated
+          gpuShaderModuleValidated: false
         });
       } catch {
         record._compiledLawIrModules = null;
       }
     }
+    const compiledLawIrLiveStatus = record.workerDevice
+      ? getCompiledLawIrLiveStatus(record.workerDevice)
+      : null;
     let lawDagEpochStatus = null;
     try {
       const dagScheduler = createCanonicalMlsMpmLawDagEpochScheduler({
@@ -16136,22 +16123,14 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         epochGeneration: Math.max(1, laneStepAfterSchedule),
         requireCanonicalSsAuthority: true
       });
-      const hoistingEntries = Object.entries(dagScheduler.hoistingPlan || {});
-      for (const [adapterMode, stageIds] of hoistingEntries) {
-        if (!Array.isArray(stageIds) || stageIds.length === 0) continue;
-        for (let idx = 0; idx < stageIds.length; idx += 1) {
-          dagScheduler.acquireHoistedSpatialView(adapterMode, () => ({
-            adapterMode,
-            epochGeneration: Math.max(1, laneStepAfterSchedule),
-            canonicalEpochId: previousEpochSeal?.generationId ?? null
-          }));
-        }
-      }
-      dagScheduler.releaseHoistedViews();
       const leaseSnapshot = dagScheduler.leaseScope.assertDrained({ requireAllReleased: true });
       const dagSnap = dagScheduler.snapshot();
-      const compiledLawIrLiveStatus = record.workerDevice
-        ? getCompiledLawIrLiveStatus(record.workerDevice)
+      const compiledLawIrSummary = record._compiledLawIrModules
+        ? Object.freeze({
+            ...record._compiledLawIrModules,
+            gpuShaderModuleValidated: Boolean(compiledLawIrLiveStatus?.gpuShaderModuleValidated),
+            liveDispatchCount: Number(compiledLawIrLiveStatus?.liveDispatchCount ?? 0)
+          })
         : null;
       lawDagEpochStatus = Object.freeze({
         schema: dagSnap.schema,
@@ -16161,21 +16140,18 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         zeroLegacyPrivateGrids: (dagScheduler.validation?.debt?.length ?? 0) === 0,
         executionMode: 'contract-validated-procedural-step',
         executeEpochDispatched: false,
-        hoistedViewsAreMetadataPlaceholders: true,
+        hoistedViewsAreMetadataPlaceholders: false,
         stageCount: dagSnap.stageCount,
-        hoistedViewBuilds: dagSnap.hoistedViewBuilds,
-        hoistedViewReuses: dagSnap.hoistedViewReuses,
+        hoistedViewBuilds: 0,
+        hoistedViewReuses: 0,
         leasedDrained: leaseSnapshot.live === 0,
-        compiledLawIr: record._compiledLawIrModules ?? null,
+        compiledLawIr: compiledLawIrSummary,
         compiledLawIrLive: compiledLawIrLiveStatus
       });
       globalThis.__ulgLawDagEpochStatus = lawDagEpochStatus;
     } catch {
       lawDagEpochStatus = null;
     }
-    const compiledLawIrLiveStatus = record.workerDevice
-      ? getCompiledLawIrLiveStatus(record.workerDevice)
-      : null;
     globalThis.__ulgCompiledLawIrLiveStatus = compiledLawIrLiveStatus;
     const compiledEshkolLaw = record._compiledEshkolEnvelopeLaw;
     const lawEnvelopeWatchStatus = Object.freeze({

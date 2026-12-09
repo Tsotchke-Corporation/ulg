@@ -682,7 +682,7 @@ fn resident_surface_color(in: VertexOut) -> vec4<f32> {
         ndotl * (ndotv * (1.0 - alpha_r) + alpha_r) + ndotv * (ndotl * (1.0 - alpha_r) + alpha_r),
         1.0e-6
       );
-      let f_schlick = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdoth, 5.0);
+      let f_schlick = f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - vdoth), 5.0);
       specular = specular + radiances[li] * ndotl * d_ggx * v_smith * f_schlick;
     }
   }
@@ -701,7 +701,7 @@ fn resident_surface_color(in: VertexOut) -> vec4<f32> {
   let env_specular = env_color * (f0 * env_ab.x + vec3<f32>(env_ab.y))
     * environment_light_scale;
   let scatter_haze = clamp(log2(1.0 + optical.scattering_coefficient_per_m) * 0.018, 0.0, 0.35);
-  let rim = pow(1.0 - ndotv, 3.0) * scatter_haze;
+  let rim = pow(max(0.0, 1.0 - ndotv), 3.0) * scatter_haze;
   let ambient_visibility_scale = clamp(ambient_irradiance_value / 1.4, 0.0, 1.0);
   let emissive = resident_surface_emissive(in.emissive_temperature_k);
   // Keep physically derived thermal emission independent of the laboratory
@@ -731,7 +731,7 @@ fn resident_surface_color(in: VertexOut) -> vec4<f32> {
   // path drew water as a ghost alpha film (alpha = 1 - 0.72 x transmission).
   if (transmissive_surface) {
     let fresnel_rgb = clamp(
-      f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 5.0),
+      f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - ndotv), 5.0),
       vec3<f32>(0.0),
       vec3<f32>(1.0)
     );

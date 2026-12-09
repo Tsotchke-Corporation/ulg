@@ -241,7 +241,7 @@ test('MaterialRegistry samples return provenance for the sampled property', asyn
   const ironDensity = await registry.sampleProperty({ material: 'fe', property: 'density', temperatureK: 300, pressurePa: STD_ATM });
   assert.equal(ironDensity.status, 'sampled');
   assert.equal(ironDensity.provenance.path, 'phases.solid.densityKgPerM3');
-  assert.ok(ironDensity.provenance.entries.some((entry) => entry.status === DS.LOWER_LEVEL_SIMULATION));
+  assert.ok(ironDensity.provenance.entries.some((entry) => entry.status === DS.DERIVED_FROM_LOWER_LEVEL));
   assert.equal(ironDensity.provenance.derivationSummary.fullyLowerLevelDerived, true);
   assert.equal(ironDensity.provenance.derivationSummary.hasReferenceFallbacks, false);
 

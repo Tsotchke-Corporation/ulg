@@ -14,6 +14,7 @@
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
+  UNIFIED_SOLID_VOXEL_WGSL,
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { UNIFIED_EOS_AND_CLOSURES_WGSL } from '../materialClosureBank.js';
@@ -136,6 +137,14 @@ fn cell_open_frac(idx: u32, static_open: f32) -> f32 {
     let intact_frac = clamp(f32(fc.y) / f32(fc.z), 0.0, 1.0);
     return clamp(1.0 - intact_frac, 0.0, 1.0);
   }
+  if (fc.z < 0) {
+    // True 2-way immersed-boundary solid MPM volume fraction in open fluid cells (fc.y / -fc.z);
+    // sparse porous pin lattices (< 0.25 solid fill) remain hydraulically open while continuous solid
+    // bodies (0.25..1.0 fill) throttle flow; sealed static walls (static_open == 0) stay strictly 0!
+    let raw_solid = clamp(f32(fc.y) / f32(-fc.z), 0.0, 1.0);
+    let solid_frac = clamp((raw_solid - 0.25) / 0.75, 0.0, 0.88);
+    return clamp(static_open, 0.0, 1.0) * clamp(1.0 - solid_frac, 0.12, 1.0);
+  }
   return clamp(static_open, 0.0, 1.0);
 }
 
@@ -212,22 +221,11 @@ fn rusanov_face_flux(
   let f_wall1 = vec4<f32>(0.0);
 
   // Viscous momentum diffusion & strictly conservative Fourier heat conduction (telescoping F_plus(L) === F_minus(R)!)
-  // For thin-wall Hastelloy-N MSR Freeze Plug neck (eos_mode==2, aux.w > 1.0 on plug cell, salt present in BOTH cells):
-  // conduct conservatively from the live core salt above with ZERO phantom external blowtorch heat source!
-  var k_eff = k_th;
-  if (eos_mode_f == 2u) {
-    let saltL = max(0.0, cL.cons0.x - cL.cons1.z);
-    let saltR = max(0.0, cR.cons0.x - cR.cons1.z);
-    let k_neck = max(cL.aux.w, cR.aux.w);
-    if (k_neck > 1.0 && saltL > 200.0 && saltR > 200.0) {
-      let k_stab = 0.10 * min(saltL, saltR) * FLIBE_CP_DERIVED * d_ax * d_ax / max(1e-6, dt);
-      k_eff = min(k_stab, max(k_th, k_neck));
-    }
-  }
+  // Pure material thermal conductivity k_th with ZERO facility-specific or eos_mode overrides!
   let visc_flux = -visc * (uR - uL) / max(1e-4, d_ax) * open_f;
   // Block direct fluid-to-fluid Fourier conduction across intact solid shell walls (wall_open_f < 0.01),
   // while preserving conduction through solid FLiBe freeze-plug crystals (wall_open_f == 1.0, liq_gate == 0.0)!
-  let cond_flux = -k_eff * (tR - tL) / max(1e-4, d_ax) * select(1.0, 0.0, wall_open_f < 0.01);
+  let cond_flux = -k_th * (tR - tL) / max(1e-4, d_ax) * select(1.0, 0.0, wall_open_f < 0.01);
 
   var out: FaceFlux;
   out.f0 = mix(f_wall0, f_open0, open_f) + vec4<f32>(0.0, visc_flux);
@@ -611,8 +609,10 @@ fn step_compressible_fvm(
   out_cell.cons0 = cons0_n;
   out_cell.cons1 = cons1_n;
   out_cell.prim = vec4<f32>(eos_f.x, eos_f.y, eos_f.z, c0.prim.w);
-  // Publish live FSI+static cell openness open0 in aux.x (keeps static prim.w fallback and aux.y/z/w untouched!)
-  out_cell.aux = vec4<f32>(open0, c0.aux.y, c0.aux.z, c0.aux.w);
+  // Publish live shell+static cell openness in aux.x (MPM-occupied open fluid cells with fc.z < 0 obstruct FVM
+  // face porosity while remaining open fluid cells for immersed-body -grad(P) & drag sampling!)
+  let aux_open = select(open0, clamp(c0.prim.w, 0.0, 1.0), fsi_coup[idx].z < 0);
+  out_cell.aux = vec4<f32>(aux_open, c0.aux.y, c0.aux.z, c0.aux.w);
   cells_out[idx] = out_cell;
   eshkol_wg_receipt_accum(local_eshkol_rec);
   }
@@ -734,9 +734,421 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 `;
 
+const VOXEL_FVM_FSI_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+${UNIFIED_EOS_AND_CLOSURES_WGSL}
+
+struct VoxelFvmBodyState {
+  pos_m: vec4<f32>,
+  quat: vec4<f32>,
+  lin_mom_drag: vec4<f32>,
+  ang_mom_drag: vec4<f32>,
+  inertia_r: vec4<f32>,
+  info: vec4<f32>,
+  thermo: vec4<f32>,
+  diag: vec4<f32>,
+};
+
+struct VoxelFvmParams {
+  // x = sub_dt (s), y = inv_n_sub, z = body_count, w = eshkol_enabled (1/0)
+  p0: vec4<f32>,
+  // x = cfl_acoustic_cap (m/s), y = frame_dt_s, z = wall_time_ratio (exact (sub_dt*n_sub)/frame_dt_s <= 1), w = reserved
+  p1: vec4<f32>,
+};
+
+const VF_SIGMA_SB: f32 = 5.670374419e-8;
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> vf: VoxelFvmParams;
+@group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(3) var<storage, read> bodies: array<VoxelFvmBodyState>;
+@group(0) @binding(4) var<storage, read> cells_in: array<UnifiedFluidCell>;
+@group(0) @binding(5) var<storage, read_write> cells_out: array<UnifiedFluidCell>;
+@group(0) @binding(6) var<storage, read_write> wrenches: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> eshkol_rf_table: array<f32>;
+@group(0) @binding(8) var<storage, read_write> eshkol_receipt: array<atomic<u32>>;
+
+${unifiedEshkolClosuresWgsl({ tableName: 'eshkol_rf_table', receiptName: 'eshkol_receipt' })}
+
+fn vf_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+fn vf_cell_center(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
+  return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
+}
+
+fn vf_atomic_add_f32(ptr: ptr<storage, atomic<u32>, read_write>, delta: f32) {
+  if (delta == 0.0 || !(abs(delta) < 1.0e28)) { return; }
+  var old_u = atomicLoad(ptr);
+  loop {
+    let next_f = bitcast<f32>(old_u) + delta;
+    if (!(abs(next_f) < 1.0e32)) { break; }
+    let next_u = bitcast<u32>(next_f);
+    let res = atomicCompareExchangeWeak(ptr, old_u, next_u);
+    if (res.exchanged) { break; }
+    old_u = res.old_value;
+  }
+}
+
+fn eval_vf_eos(cons0: vec4<f32>, cons1: vec4<f32>, eos_mode: u32, rec: ptr<function, EshkolLocalReceipt>) -> vec4<f32> {
+  let rho = max(0.05, cons0.x);
+  let vel = cons0.yzw / rho;
+  let ke = 0.5 * rho * dot(vel, vel);
+  let e_int = max(2.0e4, (cons1.x - ke) / rho);
+  let has_hydrocarbon = (cons1.y > 1.0e-4 || cons1.w > 1.0e-4) && eos_mode != 0u;
+  if (eos_mode == 0u && !has_hydrocarbon) {
+    let rho_nc = max(0.0, cons1.z);
+    let rho_h2 = max(0.0, cons1.w);
+    let rho_h2o = max(0.0, rho - rho_nc - rho_h2);
+    let eshkol_on = vf.p0.w > 0.5;
+    return eshkol_eval_unified_h2o_dalton_eos(rho_h2o, rho_nc, rho_h2, 0.0, max(500.0, rho * e_int), eshkol_on, rec);
+  }
+  let r_gas = 287.0;
+  let gamma = 1.34;
+  let cv = r_gas / (gamma - 1.0);
+  let t_k = clamp(e_int / cv, 220.0, 4000.0);
+  let p_pa = clamp(rho * r_gas * t_k, 1.0e4, 3.5e7);
+  let burn_frac = clamp(cons1.w / max(0.05, rho), 0.0, 1.0);
+  return vec4<f32>(p_pa, t_k, burn_frac, 1.0);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn step_voxel_fvm_fsi(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let lidx = lid.x + lid.y * 4u + lid.z * 16u;
+  eshkol_wg_receipt_init(lidx);
+  workgroupBarrier();
+  var eshkol_rec = EshkolLocalReceipt(0u, 0u, 0u, 0u, 0u, 0u, 0u);
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let in_bounds = gid.x < nx && gid.y < ny && gid.z < nz;
+  if (in_bounds) {
+    let idx = vf_idx(gid.x, gid.y, gid.z);
+    let vc = vox[idx];
+    let cin = cells_in[idx];
+    let eos_mode = u32(round(grid.mode_p.x));
+    let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+    let dvol = dx * dy * dz;
+    let dt = max(1.0e-6, vf.p0.x);
+    let inv_fvm_n = vf.p0.y;
+    let bcnt = u32(max(0.0, round(vf.p0.z)));
+    let c_cap = max(80.0, vf.p1.x);
+    let wall_time_ratio = clamp(vf.p1.z, 0.0, 1.0);
+
+    if (vc.occ_ids.x > 0.5) {
+      var cout = cin;
+      cout.prim.w = 0.0;
+      cells_out[idx] = cout;
+    } else {
+      let rho_c = max(0.05, cin.cons0.x);
+      let u_c = cin.cons0.yzw / rho_c;
+      let p_c = cin.prim.x;
+      let t_c = cin.prim.y;
+      let z_c = cin.prim.z;
+      let cell_is_h2o = (eos_mode == 0u && cin.cons1.y < 1.0e-4);
+      let c_s_raw = select(
+        sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 4000.0)),
+        eval_h2o_dalton_sound_speed_fast(max(0.0, rho_c - cin.cons1.z - cin.cons1.w), cin.cons1.z, cin.cons1.w, t_c, z_c),
+        cell_is_h2o
+      );
+      let c_s = min(c_s_raw, c_cap);
+
+      var dc0 = vec4<f32>(0.0);
+      var dc1 = vec4<f32>(0.0);
+      var q_wall_sum = 0.0;
+
+      let dirs = array<vec3<i32>, 6>(
+        vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
+        vec3<i32>(0, -1, 0), vec3<i32>(0, 1, 0),
+        vec3<i32>(0, 0, -1), vec3<i32>(0, 0, 1)
+      );
+      let inv_d = array<f32, 6>(1.0 / dx, 1.0 / dx, 1.0 / dy, 1.0 / dy, 1.0 / dz, 1.0 / dz);
+      let area_f = array<f32, 6>(dy * dz, dy * dz, dx * dz, dx * dz, dx * dy, dx * dy);
+
+      for (var f = 0u; f < 6u; f = f + 1u) {
+        let df = dirs[f];
+        let n_out = vec3<f32>(f32(df.x), f32(df.y), f32(df.z));
+        let nx_i = i32(gid.x) + df.x;
+        let ny_i = i32(gid.y) + df.y;
+        let nz_i = i32(gid.z) + df.z;
+        let out_of_bounds = nx_i < 0 || ny_i < 0 || nz_i < 0 || nx_i >= i32(nx) || ny_i >= i32(ny) || nz_i >= i32(nz);
+
+        if (out_of_bounds) {
+          if (ny_i < 0) {
+            dc0 = dc0 - vec4<f32>(0.0, n_out * p_c) * inv_d[f];
+          } else {
+            let p_amb = grid.mode_p.y;
+            let t_amb = grid.mode_p.z;
+            let rho_amb = max(0.05, p_amb / (287.0 * max(200.0, t_amb)));
+            let cv_amb = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+            let e_amb = rho_amb * cv_amb * t_amb;
+            let un = dot(u_c, n_out);
+            let lam = abs(un) + min(c_cap, max(c_s, 340.0));
+            let fl0 = vec4<f32>(rho_c * un, cin.cons0.yzw * un + n_out * p_c);
+            let fr0 = vec4<f32>(0.0, n_out * p_amb);
+            let fl1 = vec4<f32>((cin.cons1.x + p_c) * un, cin.cons1.yzw * un);
+            let fr1 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+            let flux0 = 0.5 * (fl0 + fr0) - 0.5 * lam * (vec4<f32>(rho_amb, 0.0, 0.0, 0.0) - cin.cons0);
+            let flux1 = 0.5 * (fl1 + fr1) - 0.5 * lam * (vec4<f32>(e_amb, 0.0, rho_amb, 0.0) - cin.cons1);
+            dc0 = dc0 - flux0 * inv_d[f];
+            dc1 = dc1 - flux1 * inv_d[f];
+          }
+          continue;
+        }
+
+        let nidx = vf_idx(u32(nx_i), u32(ny_i), u32(nz_i));
+        let vn = vox[nidx];
+
+        if (vn.occ_ids.x > 0.5) {
+          // Exact 1:1 ALE moving-wall swept-volume flux (ZERO synthetic work_sync multiplier!) + 1st-Law wall heat + 2-way FSI
+          let v_wall = vn.vel_t.xyz;
+          let v_into_fluid = -dot(v_wall, n_out);
+          let p_wall = clamp(p_c + rho_c * min(c_s, 450.0) * clamp(v_into_fluid, -30.0, 30.0), 1.0e4, 3.0e7);
+          dc0 = dc0 - vec4<f32>(0.0, n_out * p_wall) * inv_d[f];
+          if (!cell_is_h2o) {
+            let s_max = 0.045 / max(1.0e-6, dt);
+            let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * inv_d[f], -s_max, s_max);
+            dc0 = dc0 + cin.cons0 * s_rate;
+            dc1.x = dc1.x + (cin.cons1.x + p_wall) * s_rate;
+            dc1.y = dc1.y + cin.cons1.y * s_rate;
+            dc1.z = dc1.z + cin.cons1.z * s_rate;
+            dc1.w = dc1.w + cin.cons1.w * s_rate;
+          } else {
+            dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * inv_d[f];
+          }
+          let h_conv = select(210.0, 3200.0, cell_is_h2o);
+          let t_w = vn.vel_t.w;
+          let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_f[f], !cell_is_h2o && t_w > 900.0);
+          let q_face_w = h_conv * (t_w - t_c) * area_f[f] + q_rad_w;
+          q_wall_sum = q_wall_sum + q_face_w / dvol;
+
+          var n_in = n_out;
+          if (vn.surf_n.w > 0.5 && length(vn.surf_n.xyz) > 0.5) {
+            var cand_in = -normalize(vn.surf_n.xyz);
+            let proj_c = dot(cand_in, n_out);
+            if (proj_c < 0.0) { cand_in = -cand_in; }
+            if (abs(proj_c) > 0.25) { n_in = cand_in; }
+          }
+
+          let v_rel = u_c - v_wall;
+          let v_n_in = max(0.0, dot(v_rel, n_in));
+          let v_t_vec = v_rel - n_in * dot(v_rel, n_in);
+          let f_deflect = n_in * (1.35 * rho_c * v_n_in * v_n_in * area_f[f]);
+          let f_skin = v_t_vec * (0.25 * rho_c * length(v_t_vec) * area_f[f]);
+          let f_aero = clamp(f_deflect + f_skin, vec3<f32>(-2.5e3), vec3<f32>(2.5e3));
+          dc0 = dc0 - vec4<f32>(0.0, f_aero / dvol);
+
+          if (vn.occ_ids.y >= 0.0) {
+            let bi = u32(round(vn.occ_ids.y));
+            if (bi < bcnt) {
+              let b = bodies[bi];
+              vf_atomic_add_f32(&wrenches[bi * 8u + 6u], clamp(-q_face_w * inv_fvm_n * wall_time_ratio, -5.0e6, 5.0e6));
+              if (b.pos_m.w > 0.0) {
+                let dp_gauge = p_wall - grid.mode_p.y;
+                let f_press = n_in * (dp_gauge * area_f[f]);
+                let f_tot = clamp(f_press + f_aero, vec3<f32>(-2.5e3), vec3<f32>(2.5e3)) * inv_fvm_n;
+                let r_rel = vf_cell_center(u32(nx_i), u32(ny_i), u32(nz_i)) - b.pos_m.xyz;
+                let tau_tot = cross(r_rel, f_tot);
+                let woff = bi * 8u;
+                vf_atomic_add_f32(&wrenches[woff + 0u], f_tot.x);
+                vf_atomic_add_f32(&wrenches[woff + 1u], f_tot.y);
+                vf_atomic_add_f32(&wrenches[woff + 2u], f_tot.z);
+                vf_atomic_add_f32(&wrenches[woff + 3u], tau_tot.x);
+                vf_atomic_add_f32(&wrenches[woff + 4u], tau_tot.y);
+                vf_atomic_add_f32(&wrenches[woff + 5u], tau_tot.z);
+              }
+            }
+          }
+        } else {
+          let cnb = cells_in[nidx];
+          let rho_n = max(0.05, cnb.cons0.x);
+          let u_n = cnb.cons0.yzw / rho_n;
+          let p_n = cnb.prim.x;
+          let t_n = cnb.prim.y;
+          let un_l = dot(u_c, n_out);
+          let un_r = dot(u_n, n_out);
+          let nb_is_h2o = (eos_mode == 0u && cnb.cons1.y < 1.0e-4);
+          let c_sn = min(c_cap, select(
+            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 4000.0)),
+            eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
+            nb_is_h2o
+          ));
+          let lam = max(abs(un_l), abs(un_r)) + max(c_s, c_sn);
+          let fl0 = vec4<f32>(rho_c * un_l, cin.cons0.yzw * un_l + n_out * p_c);
+          let fr0 = vec4<f32>(rho_n * un_r, cnb.cons0.yzw * un_r + n_out * p_n);
+          let fl1 = vec4<f32>((cin.cons1.x + p_c) * un_l, cin.cons1.yzw * un_l);
+          let fr1 = vec4<f32>((cnb.cons1.x + p_n) * un_r, cnb.cons1.yzw * un_r);
+          let flux0 = 0.5 * (fl0 + fr0) - 0.5 * lam * (cnb.cons0 - cin.cons0);
+          let flux1 = 0.5 * (fl1 + fr1) - 0.5 * lam * (cnb.cons1 - cin.cons1);
+          let q_cond = -1.2 * (t_n - t_c) * inv_d[f];
+          dc0 = dc0 - flux0 * inv_d[f];
+          dc1 = dc1 - (flux1 + vec4<f32>(q_cond, 0.0, 0.0, 0.0)) * inv_d[f];
+        }
+      }
+
+      dc0.z = dc0.z + rho_c * grid.spacing_g.w;
+      dc1.x = dc1.x + cin.cons0.z * grid.spacing_g.w + q_wall_sum;
+
+      var next0 = cin.cons0 + dc0 * dt;
+      var next1 = cin.cons1 + dc1 * dt;
+      next0.x = clamp(next0.x, 0.05, 1100.0);
+      let v_new = next0.yzw / next0.x;
+      let v_mag = length(v_new);
+      if (v_mag > 180.0) { next0 = vec4<f32>(next0.x, v_new * (180.0 / v_mag) * next0.x); }
+      next1.y = clamp(next1.y, 0.0, next0.x * 0.25);
+      next1.z = clamp(next1.z, 0.0, next0.x - next1.y);
+      next1.w = clamp(next1.w, 0.0, max(0.0, next0.x - next1.y - next1.z));
+
+      let prim_new = eval_vf_eos(next0, next1, eos_mode, &eshkol_rec);
+      var cout = cin;
+      cout.cons0 = next0;
+      cout.cons1 = next1;
+      cout.prim = vec4<f32>(prim_new.x, prim_new.y, prim_new.z, 1.0);
+      // Preserve live aux.w from Gate 2 chemistry pass across FVM advection steps
+      cells_out[idx] = cout;
+    }
+    eshkol_wg_receipt_accum(eshkol_rec);
+  }
+  workgroupBarrier();
+  eshkol_wg_receipt_flush(lidx, gid.x + gid.y * nx + gid.z * nx * ny);
+}
+`;
+
+function createSolidVoxelFvmOperator(world, {
+  id = ULG_COMPRESSIBLE_FVM_OPERATOR_ID,
+  after = [],
+  bodiesBuf,
+  eshkolReceiptBuf = null,
+  cflAcousticCap = 450.0,
+  enableEshkolClosures = true,
+  active = true
+} = {}) {
+  const { device, grid } = world;
+  const ownsReceipt = !eshkolReceiptBuf;
+  const receiptBuf = eshkolReceiptBuf || device.createBuffer({
+    label: `${world.label}-vox-fvm-eshkol-receipt`,
+    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const zeroReceipt = new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS);
+  if (ownsReceipt) device.queue.writeBuffer(receiptBuf, 0, zeroReceipt);
+
+  const mod = device.createShaderModule({ label: `${world.label}-vox-fvm-wgsl`, code: VOXEL_FVM_FSI_WGSL });
+  const bgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const stepPipe = device.createComputePipeline({
+    label: `${world.label}-vox-fvm-step`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    compute: { module: mod, entryPoint: 'step_voxel_fvm_fsi' }
+  });
+  const paramsBuf = device.createBuffer({
+    label: `${world.label}-vox-fvm-params`,
+    size: 32,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const dummyBodiesBuf = bodiesBuf || world.solidNodesBuf;
+  const mkBg = (fIn, fOut) => device.createBindGroup({
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+      { binding: 1, resource: { buffer: paramsBuf } },
+      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
+      { binding: 3, resource: { buffer: dummyBodiesBuf } },
+      { binding: 4, resource: { buffer: fIn } },
+      { binding: 5, resource: { buffer: fOut } },
+      { binding: 6, resource: { buffer: world.wrenchBuf } },
+      { binding: 7, resource: { buffer: world.eshkolTableBuf } },
+      { binding: 8, resource: { buffer: receiptBuf } }
+    ]
+  });
+  const bgAB = mkBg(world.fluidBufA, world.fluidBufB);
+  const bgBA = mkBg(world.fluidBufB, world.fluidBufA);
+
+  const state = {
+    cflAcousticCap: Math.max(120.0, Number(cflAcousticCap) || 450.0),
+    enableEshkolClosures: Boolean(enableEshkolClosures),
+    active: Boolean(active),
+    _resolvedSubsteps: 16
+  };
+  const pArr = new Float32Array(8);
+  let disposed = false;
+
+  return Object.freeze({
+    id,
+    after: Object.freeze([...after]),
+    spatialAuthority: LAW_SPATIAL_AUTHORITIES.UNIFIED_ACTIVE_GRID_3D,
+    isActive: (w) => Boolean(state.active && w.hasFluid && w.hasSolidVoxels),
+    prepareStep(w, dtS) {
+      if (disposed) return;
+      const safeDt = Math.max(1e-5, Number(dtS) || (1 / 60));
+      const minDx = Math.min(grid.dx, grid.dy, grid.dz);
+      const cCap = state.cflAcousticCap;
+      // Exact 3D unsplit Rusanov CFL: 3 * (|u| + c_s) * subDt / minDx <= 0.72 -> subDt * nSub === safeDt (1:1 physical clock!)
+      const maxStableDt = (0.24 * minDx) / (cCap + 180.0);
+      const nSub = Math.min(384, Math.max(8, Math.ceil(safeDt / maxStableDt)));
+      const subDt = safeDt / nSub;
+      state._resolvedSubsteps = nSub;
+      pArr.set([
+        subDt,
+        1.0 / nSub,
+        w.solidBodyCount || 0,
+        state.enableEshkolClosures ? 1.0 : 0.0,
+        cCap,
+        safeDt,
+        Math.min(1.0, (subDt * nSub) / safeDt),
+        0.0
+      ]);
+      device.queue.writeBuffer(paramsBuf, 0, pArr);
+    },
+    encodeStep(encoder, w) {
+      if (disposed || !state.active || !w.hasFluid || !w.hasSolidVoxels) return null;
+      const nSub = state._resolvedSubsteps || 16;
+      const wgX = Math.ceil(grid.nx / 4);
+      const wgY = Math.ceil(grid.ny / 4);
+      const wgZ = Math.ceil(grid.nz / 4);
+      const pass = encoder.beginComputePass({ label: `${w.label}-vox-fvm` });
+      pass.setPipeline(stepPipe);
+      for (let s = 0; s < nSub; s += 1) {
+        pass.setBindGroup(0, w.fluidPing === 0 ? bgAB : bgBA);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        w.swapFluidBuffers();
+      }
+      pass.end();
+      return null;
+    },
+    getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-fvm' }),
+    getEshkolReceiptBuffer: () => receiptBuf,
+    setParams(patch = {}) { Object.assign(state, patch); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try { paramsBuf.destroy(); } catch {}
+      if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
+    }
+  });
+}
+
 export function createCompressibleMultiphaseFvmOperator(world, {
   id = ULG_COMPRESSIBLE_FVM_OPERATOR_ID,
   after = [],
+  useSolidVoxels = false,
+  bodiesBuf = null,
+  eshkolReceiptBuf: externalEshkolReceiptBuf = null,
+  active = true,
   viscosityPaS = 0.002,
   thermalCondWMK = 0.60,
   reactionMode = 0, // 0=none, 1=coal_comb, 2=zr_steam
@@ -748,6 +1160,11 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   outletOpenFrac = 1.0,
   enableEshkolClosures = true
 } = {}) {
+  if (useSolidVoxels && world?.hasSolidVoxels) {
+    return createSolidVoxelFvmOperator(world, {
+      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, cflAcousticCap, enableEshkolClosures, active
+    });
+  }
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-fvm-wgsl`, code: FVM_COMPUTE_WGSL });
 

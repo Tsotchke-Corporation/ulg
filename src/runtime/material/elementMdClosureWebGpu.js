@@ -363,7 +363,7 @@ export async function deriveElementThermodynamicsWebGpu(device, {
       // Lindemann melting criterion: T_m ~ T_probe * (0.10 / lindemannRatio)^2
       const tMdEstimate = mdTelemetry.temperatureK * ((0.10 / Math.max(0.015, lindemannRatio)) ** 2);
       const boundedFactor = Math.max(0.85, Math.min(1.15, tMdEstimate / Math.max(1, meltingPointK)));
-      mdCorrectedMeltK = Math.max(1.0, Math.min(4200, meltingPointK * (0.85 + 0.15 * boundedFactor)));
+      mdCorrectedMeltK = Math.max(1.0, Math.min(4200, meltingPointK * boundedFactor));
     }
   }
   const finalMeltingPointK = mdCorrectedMeltK;

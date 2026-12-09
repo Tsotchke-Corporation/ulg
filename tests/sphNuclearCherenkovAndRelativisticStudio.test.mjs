@@ -388,9 +388,13 @@ test('Cherenkov runtime regression gates: descriptor signature stability, ambien
   assert.equal(latestSphNuclearCherenkovState(mockStateDevice).refractiveIndex, 1.0);
   assert.equal(latestSphNuclearCherenkovState(mockStateDevice).descriptorSignature, null);
 
-  // Polytope refresh must evaluate stress-free ambient pressure (101325.0 Pa), never feeding p_mech(J) back into rest_density
+  // Polytope refresh must evaluate configured stress-free ambient pressure (never feeding p_mech(J) back into rest_density)
+  // and must use phase-aware density bounds so heated gases follow physical ideal-gas rho(T) ~ 1/T.
   const refreshSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/sph/sphMechanicsRefreshGpuKernel.js'), 'utf8');
-  assert.ok(refreshSrc.includes('let p_ref = 101325.0;'), 'eval_tier1_polytope_refresh must query stress-free ambient pressure 101325.0 Pa');
+  assert.ok(refreshSrc.includes('let p_ref = '), 'eval_tier1_polytope_refresh must query configured stress-free ambient pressure p_ref');
+  assert.ok(refreshSrc.includes('ambientRefPressurePa'), 'sphMechanicsRefreshGpuKernel must pass configured ambientRefPressurePa');
+  assert.ok(refreshSrc.includes('polytope_density_clamp_band'), 'eval_tier1_polytope_refresh must use phase-aware polytope_density_clamp_band');
+  assert.ok(!refreshSrc.includes('let p_ref = 101325.0;'), 'eval_tier1_polytope_refresh must not hardcode p_ref = 101325.0');
   assert.ok(!refreshSrc.includes('let p_est = clamp(101325.0 + p_mech'), 'eval_tier1_polytope_refresh must not double-count mechanical pressure p_mech into rest_density');
 
   // Phase carrier transfer preserve_deformation branch must preserve V0 alongside J

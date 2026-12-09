@@ -36,6 +36,7 @@ import {
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
+  partitionPhysicalWeldGroups,
   saveTemplateToStorageWithStatus,
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
@@ -111,12 +112,7 @@ function fmtSi(v, unit) {
 }
 
 function countDistinctBodies(parts) {
-  const keys = new Set();
-  for (let i = 0; i < parts.length; i += 1) {
-    const w = parts[i]?.weldGroupId;
-    keys.add(w ? `w:${w}` : `s:${i}`);
-  }
-  return keys.size;
+  return partitionPhysicalWeldGroups(parts).groups.length;
 }
 
 export async function mountUlgWorkshopDemo() {
@@ -443,7 +439,10 @@ export async function mountUlgWorkshopDemo() {
 
   function recompilePreview() {
     compiledPreview = compileWorkshopAssembly(assembly);
-    hudBodies.textContent = `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}`;
+    const splitCnt = compiledPreview.disconnectedWeldSplits?.length || 0;
+    hudBodies.textContent = splitCnt > 0
+      ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount} · ${splitCnt} UNTOUCHED SPLIT`
+      : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}`;
     const laws = ['PPF'];
     if (compiledPreview.activePhysics.em) laws.push('EM/MHD');
     if (compiledPreview.activePhysics.neutronics) laws.push('NUC-2G');
@@ -1108,9 +1107,15 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     const grpId = `w${partSeq++}-${Date.now().toString(36).slice(-3)}`;
+    const candidateSubset = idxs.map((i) => ({ ...assembly.parts[i], weldGroupId: grpId }));
+    const check = partitionPhysicalWeldGroups(candidateSubset);
+    if (check.groups.length > 1) {
+      showToast(`Cannot weld: ${check.groups.length} disconnected pieces do not physically touch (move together or add a bracket).`, 3600);
+      return;
+    }
     for (const i of idxs) assembly.parts[i].weldGroupId = grpId;
     markAssemblyMutated({ restartIfSim: true, refreshList: true, refreshInspector: true });
-    showToast(`Welded ${idxs.length} primitives into solid group "${grpId}"`);
+    showToast(`Welded ${idxs.length} touching primitives into solid group "${grpId}"`);
   }, { signal: sig });
 
   btnUnweldSelected.addEventListener('click', () => {

@@ -86,7 +86,10 @@ export async function fitConvexPolytopeWebGpu(device, polytope, evalFn, {
     // combine linear AND log-spaced temperature probes (plus ambient 300 K when in-range)
     // so wide log-spanning gas/plasma polytopes (e.g. [10 K, 6500 K]) never hide low-T
     // or ambient-T curvature errors behind linear probe spacing!
-    const tProbeSet = [];
+    const tProbeSet = [
+      tMin + 0.003 * (tMax - tMin),
+      tMax - 0.003 * (tMax - tMin)
+    ];
     for (let i = 1; i <= 5; i += 1) {
       tProbeSet.push(tMin + (i / 6) * (tMax - tMin));
     }

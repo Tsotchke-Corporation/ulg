@@ -426,7 +426,9 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       for (let i = 0; i < 6; i += 1) {
         await freezeSnSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
       }
-      freezeSnSess.setRuntimeParams({ thermalGain: 0.02, floorTempK: 530, ambientTempK: 530 });
+      // Phase B: slow heat exchange (scaled for metallic Sn conductivity) and full 13 s settling horizon
+      // so +3.8% denser solid Sn (0.37 m/s^2 net gravity) sinks cleanly below the molten Sn midplane!
+      freezeSnSess.setRuntimeParams({ thermalGain: 0.005, floorTempK: 520, ambientTempK: 520 });
       const snStartSnap = await freezeSnSess.readSnapshot();
       let frozenSnInitY = 0; let frozenSnInitCnt = 0;
       for (let i = 0; i < freezeSnPool.length; i += 1) {
@@ -436,7 +438,7 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
         }
       }
       frozenSnInitY /= Math.max(1, frozenSnInitCnt);
-      for (let i = 0; i < 300; i += 1) {
+      for (let i = 0; i < 780; i += 1) {
         await freezeSnSess.step({ dt: 1 / 240, substeps: 4, readTelemetry: false });
       }
       const snFreezeSnap = await freezeSnSess.readSnapshot();
@@ -844,8 +846,10 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
       `Frozen Sn must contract ~-3.8% in mass-conserving phase volume (solidV=${gpuProof.frozenSnVol.toFixed(4)} vs liqV=${gpuProof.liqSnVol.toFixed(4)})`
     );
     assert.ok(
-      gpuProof.frozenSnY < gpuProof.frozenSnInitY - 0.35 && gpuProof.frozenSnY < gpuProof.frozenIceY - 0.15,
-      `Frozen Sn (started at top y=${gpuProof.frozenSnInitY.toFixed(3)}, final y=${gpuProof.frozenSnY.toFixed(3)}) must SINK cleanly relative to molten Sn & floating H2O ice (iceY=${gpuProof.frozenIceY.toFixed(3)})!`
+      gpuProof.frozenSnY < gpuProof.frozenSnInitY - 0.35
+      && gpuProof.frozenSnY < gpuProof.liqSnY
+      && gpuProof.frozenSnY < gpuProof.frozenIceY - 0.15,
+      `Frozen Sn (started at top y=${gpuProof.frozenSnInitY.toFixed(3)}, final y=${gpuProof.frozenSnY.toFixed(3)}) must SINK cleanly below molten Sn mean (liqSnY=${gpuProof.liqSnY.toFixed(3)}) & floating H2O ice (iceY=${gpuProof.frozenIceY.toFixed(3)})!`
     );
     // 8. PeerCompute PPF Non-Interpenetration & 36x Heavy-on-Light Stack Proof
     assert.equal(gpuProof.stackPpf.solver, 'ppf');
@@ -1070,26 +1074,54 @@ test('ULG Material Dynamics native Vulkan proof: DLM translation invariance, the
     assert.ok(thermUi.tel.reactionEventCount > 0, `thermite-ignition must ignite Al+Fe2O3 on GPU (got ${thermUi.tel.reactionEventCount})`);
     await saveShot('08-thermite-ignition');
 
-    // 10x Max Body Count Stress Proof: 3,200 live rigid bodies inside the EXACT SAME FIXED container!
+    // 10x Max Body Count Stress Proof: 3,200 live rigid bodies inside the EXACT SAME FIXED container
+    // stepped through real gravity settling (non-pancaking height, intact count, finite positions)!
     const megaUi = await page.evaluate(async () => {
       window.__ulgDynamicsDemo.setPreset('toychest-mix');
       const baseArena = window.__ulgDynamicsDemo.getState().arena;
-      window.__ulgDynamicsDemo.setParams({ objectCount: 3200, resolution: 1 });
+      window.__ulgDynamicsDemo.setParams({
+        objectCount: 3200,
+        resolution: 1,
+        waterBath: false,
+        fractureGain: 0,
+        thermalGain: 0,
+        reactionGain: 0,
+        sphereTempK: 250,
+        floorTempK: 250,
+        ceilingTempK: 250
+      });
       const arena3200 = window.__ulgDynamicsDemo.getState().arena;
-      const tel = await window.__ulgDynamicsDemo.stepOnce(14);
+      const tel = await window.__ulgDynamicsDemo.stepOnce(60);
+      const snap = await window.__ulgDynamicsDemo.readSnapshot();
+      const ys = [];
+      let nonFinite = 0;
+      for (let i = 0; i < 3200; i += 1) {
+        const x = snap.bodies[i * 32 + 0];
+        const y = snap.bodies[i * 32 + 1];
+        const z = snap.bodies[i * 32 + 2];
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) nonFinite += 1;
+        else ys.push(y);
+      }
+      ys.sort((a, b) => a - b);
+      const meanY = ys.reduce((s, v) => s + v, 0) / Math.max(1, ys.length);
+      const p90Y = ys[Math.floor(ys.length * 0.9)] ?? 0;
+      const minY = ys[0] ?? 0;
       // Also verify raising particles/side to 3 does NOT enlarge the container!
       window.__ulgDynamicsDemo.setParams({ objectCount: 64, resolution: 3 });
       const arenaRes3 = window.__ulgDynamicsDemo.getState().arena;
       // Switch back to 3200 for visual screenshot audit
       window.__ulgDynamicsDemo.setParams({ objectCount: 3200, resolution: 1 });
-      const telShot = await window.__ulgDynamicsDemo.stepOnce(14);
-      return { tel, telShot, baseArena, arena3200, arenaRes3, state: window.__ulgDynamicsDemo.getState() };
+      const telShot = await window.__ulgDynamicsDemo.stepOnce(30);
+      return { tel, telShot, baseArena, arena3200, arenaRes3, nonFinite, meanY, p90Y, minY, state: window.__ulgDynamicsDemo.getState() };
     });
     assert.deepEqual(megaUi.state.gpuErrors, []);
     assert.deepEqual(megaUi.arena3200, megaUi.baseArena, `Increasing bodies to 3200 must NOT enlarge container: ${JSON.stringify(megaUi.arena3200)} vs ${JSON.stringify(megaUi.baseArena)}`);
     assert.deepEqual(megaUi.arenaRes3, megaUi.baseArena, `Increasing particles/side to 3 must NOT enlarge container: ${JSON.stringify(megaUi.arenaRes3)} vs ${JSON.stringify(megaUi.baseArena)}`);
     assert.equal(megaUi.tel.bodyCount, 3200, `Expected 3200 rigid bodies, got ${megaUi.tel.bodyCount}`);
-    assert.ok(Number.isFinite(megaUi.tel.kineticEnergy) && megaUi.tel.kineticEnergy > 0, '3200-body swarm must have finite active kinetic energy');
+    assert.equal(megaUi.tel.intactBodyCount ?? 3200, 3200, `Expected all 3200 bodies intact, got ${megaUi.tel.intactBodyCount}`);
+    assert.equal(megaUi.nonFinite, 0, `All 3200 bodies must have finite world positions (nonFinite=${megaUi.nonFinite})`);
+    assert.ok(megaUi.meanY > 1.0 && megaUi.p90Y > 2.2, `3200-body pile must settle without pancaking (meanY=${megaUi.meanY.toFixed(3)}, p90Y=${megaUi.p90Y.toFixed(3)}, minY=${megaUi.minY.toFixed(3)})`);
+    assert.ok(Number.isFinite(megaUi.tel.kineticEnergy) && megaUi.tel.kineticEnergy > 0 && megaUi.tel.kineticEnergy < 1e8, `3200-body swarm must stay energetically finite and non-explosive (KE=${megaUi.tel.kineticEnergy})`);
     await saveShot('09-mega-3200-bodies');
 
     // Paper Light Theme + Live URL Parameter Persistence Round-Trip Proof!

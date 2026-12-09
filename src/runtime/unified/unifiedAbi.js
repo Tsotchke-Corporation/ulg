@@ -53,6 +53,12 @@ export const UNIFIED_MPM_MELT_VOXEL_BYTES = 16; // 4 x atomic<u32> (phi, phi*T, 
 export const UNIFIED_MPM_GRID_NODE_WORDS = 8;
 export const UNIFIED_MPM_GRID_NODE_BYTES = 32; // 8 x atomic<u32> (IEEE-754 f32 CAS words + u32 flags)
 
+export const UNIFIED_SOLID_VOXEL_FLOATS = 24;
+export const UNIFIED_SOLID_VOXEL_BYTES = 96; // 6 x vec4<f32> (occ_ids, vel_t, em_prop, mag_coil, coil_sb, surf_n)
+
+export const UNIFIED_WRENCH_WORDS = 8;
+export const UNIFIED_WRENCH_BYTES = 32; // 8 x atomic<u32> IEEE-754 f32 CAS (fx,fy,fz, tx,ty,tz, field_heat_w, contact_heat_w)
+
 // Shared WGSL struct definitions imported identically by all compute and render shaders
 export const UNIFIED_MAT_ROW_WGSL = /* wgsl */ `
 struct UnifiedMatRow {
@@ -151,7 +157,7 @@ struct UnifiedMpmParticle {
 struct UnifiedMpmMeta {
   mat_id: u32,          // index into UnifiedMatRow (Gate 1-2 derived bank)
   body_id: u32,         // logical body ID (0=primary structural body, 1..3=assemblies, 4+=ruptured shell debris)
-  flags: u32,           // bit0=pinned, bit1=plenum_lift_receiver, bit2=fission_heated, bit3=ext_heat_flux_receiver, bit4=honor_cutaway
+  flags: u32,           // bit0=pinned, bit2=fission_heated, bit3=ext_heat_flux_receiver, bit4=honor_cutaway
   source_elem_idx: u32, // 0xffffffffu for pre-seeded continuum bodies, else source UnifiedShellElem index
 };
 
@@ -173,6 +179,18 @@ struct UnifiedMpmHeader {
   capacity: u32,
   spawned_count: atomic<u32>,
   pad: u32,
+};
+`;
+
+// Shared solid-component-to-ActiveGrid3D rasterized voxel ABI consumed by ALL canonical GPU operators
+export const UNIFIED_SOLID_VOXEL_WGSL = /* wgsl */ `
+struct UnifiedSolidVoxel {
+  occ_ids: vec4<f32>,  // x = solid_frac (0/1), y = body_idx (-1 open), z = sub_idx (-1 open), w = mat_idx
+  vel_t: vec4<f32>,    // xyz = solid vel v(x) (m/s), w = solid temp (K)
+  em_prop: vec4<f32>,  // x = sigma_eff (S/m), y = std_pot_v (E0), z = em_flag (1 electrolyte / 0 normal / -1 SC), w = cavity_fill_id
+  mag_coil: vec4<f32>, // xyz = world remanent M (T), w = relative permeability mu_r
+  coil_sb: vec4<f32>,  // xyz = world coil loop current density J_coil (A/m^2), w = seebeck_v_k (V/K)
+  surf_n: vec4<f32>,   // xyz = world outward solid surface normal, w = valid (1/0)
 };
 `;
 

@@ -292,3 +292,36 @@ test('Track 2E: Abducted fauna, fungi, aquatic & flora organisms round-trip 1:1 
   assert.equal(parsed.abductedSpecimen.developmentalGenome?.segmentCount, faunaSpecies.developmentalGenome.segmentCount);
   assert.equal(parsed.abductedSpecimen.speciesName, faunaSpecies.speciesName);
 });
+
+test('Wave 3 Registry & Anti-Cheat Invariants: every registered astrophysics module entryPoint exists in its WGSL source, no hard radial clamps, and live sparse LRU + GPU cladogenesis consumption', async () => {
+  const { createSimulationModuleRegistry } = await import('../src/runtime/simulationModuleRegistry.js');
+  const { registerSurfaceTectonicsModule } = await import('../src/runtime/astrophysics/surfaceTectonicsErosionGpu.js');
+  const { registerSurfaceDeformationMpmModule } = await import('../src/runtime/astrophysics/surfaceDeformationMpmGpu.js');
+  const { registerPlanetaryAtmosphereElectricModule } = await import('../src/runtime/astrophysics/planetaryAtmosphereElectricGpu.js');
+
+  const reg = createSimulationModuleRegistry();
+  registerSurfaceTectonicsModule(reg);
+  registerSurfaceDeformationMpmModule(reg);
+  registerPlanetaryAtmosphereElectricModule(reg);
+
+  for (const mod of reg.listModules()) {
+    const srcPath = path.join(ROOT, mod.kernel.sourceModule);
+    const src = await fs.readFile(srcPath, 'utf8');
+    const ep = mod.kernel.entryPoint;
+    assert.match(
+      src,
+      new RegExp(`fn\\s+${ep}\\s*\\(`),
+      `Registered module ${mod.id} entryPoint '${ep}' must exist as a real WGSL function in ${mod.kernel.sourceModule}`
+    );
+  }
+
+  const sphSrc = await fs.readFile(path.join(ROOT, 'src/runtime/astrophysics/planetaryGenesisSphGpu.js'), 'utf8');
+  assert.doesNotMatch(sphSrc, /r_max\s*=\s*select\(.*0\.72/, 'Planetary genesis must NOT clamp iron core radius at 0.72');
+  assert.doesNotMatch(sphSrc, /r_new\s*<\s*0\.86/, 'Planetary genesis must NOT hard-clamp crust floor at 0.86');
+  assert.doesNotMatch(sphSrc, /r_new\s*<\s*0\.94/, 'Planetary genesis must NOT hard-clamp ocean floor at 0.94');
+  assert.doesNotMatch(sphSrc, /cratonSeeds/, 'Planetary genesis must NOT hand-seed craton clusters');
+
+  const surfSrc = await fs.readFile(path.join(ROOT, 'src/runtime/astrophysics/planetarySurfaceVehiclesGpu.js'), 'utf8');
+  assert.match(surfSrc, /applyGpuCladogenesisResult/, 'Surface view must consume resolved GPU cladogenesis biosphere');
+  assert.match(surfSrc, /createSparseDeformChunkLruManager/, 'Surface view must wire sparse chunk LRU manager live');
+});

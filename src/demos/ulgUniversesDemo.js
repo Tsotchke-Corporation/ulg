@@ -8011,6 +8011,13 @@ export async function mountUlgUniversesDemo() {
                 const oblate = Math.max(0.025, Math.min(0.098, 0.72 / rotHr));
                 bodyShapeFlags = -oblate;
               }
+              const bodyHasOcean = Boolean(
+                !isMagmaOcean && !isCryoMoon && spec.hasOcean !== false
+                && (spec.hasOcean === true || (Number(spec.volatileFrac) || 0) >= 0.01 && (Number(spec.tempK) || 288) >= 240 && (Number(spec.tempK) || 288) <= 420 && (Number(spec.atm) || 0) >= 0.05)
+              );
+              const bodyIsSulfurVolc = Boolean(
+                !isCryoMoon && !bodyHasOcean && (spec.isSulfurVolcanic || ((Number(spec.tidalHeatWm2 ?? spec.tidalHeatingWm2) || 0) > 0.5 && (Number(spec.atm) || 0) < 0.05))
+              );
               spheres.push({
                 pos: [wx, wy, wz],
                 radius: trueRWorld,
@@ -8025,6 +8032,9 @@ export async function mountUlgUniversesDemo() {
                 civTechK: Number(spec.civTechK) || 0,
                 dysonCoverage: 0,
                 flags: bodyShapeFlags,
+                hasOcean: bodyHasOcean,
+                isSulfurVolcanic: bodyIsSulfurVolc,
+                isCryoVolcanic: Boolean(isCryoMoon || spec.isCryoMoon),
                 pbrOptics: spec.pbrOptics || null,
                 seed: i * 2.17 + 1.3
               });
@@ -8085,12 +8095,13 @@ export async function mountUlgUniversesDemo() {
               height: physics.planetaryAtmoSession.height,
               sphereIndex: sphereIdx
             };
-            // Visible 3D spherical atmospheric CFD wind-flow streamlines hovering just above the focused L4 planet!
+            // Visible 3D spherical atmospheric CFD wind-flow streamlines advected strictly through live GPU CFD velocity!
             if (showOrbits && !isCutPlanet && physics.planetaryAtmoState?.surfacePressurePa >= 20.0) {
               lineChunks.push(...buildOrbitalCfdStreamlines({
                 center: [wx, wy, wz],
                 radius: trueRWorld,
                 atmoState: physics.planetaryAtmoState,
+                cfdField: physics.planetaryAtmoSession.getLatestVelocityField?.() || null,
                 timeSec: nowSec,
                 seed: i * 2.17 + 1.3,
                 alphaMul: wSolar * 0.85

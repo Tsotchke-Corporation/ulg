@@ -2,7 +2,7 @@
   "consequences": "No substantive plan or edit begins without fresh ICC evidence and an active enforcement stamp; architectural rules and failed shortcut approaches remain permanently queryable across sessions and compactions.",
   "context": "Skipping ICC preflight, ADR lookup, long-memory, and task tracking led to architectural amnesia and repeated shortcut regressions that ICC control-plane memory is designed to prevent.",
   "created_at": "2026-12-07T21:24:40Z",
-  "decision": "Enable repo-local .icc/agent-enforcement.yaml (required: true) and mandate full-capacity ICC usage on every substantive task: doctor, assistant-status, source-drift, adr list, nogood-memory, long-memory, architecture-summary, pack-symbols, persistent CLI work task, enforcement stamp and edit-intent check, agent-preflight and non-overlapping agent-session leases for parallel edits, ADR and task-attempt/patch-effectiveness records, guard-diff and production-audit gates pre-commit, and full CLI reindex + build-git-history + freshness post-commit.",
+  "decision": "Require ICC v0.10.0+ machine-checked governance on every substantive ULG task: enforce .icc/agent-enforcement.yaml (status, source-drift, architecture-summary, pack-symbols, task), author incident-mined invariants in .icc/architecture-model.yaml verified by architecture-verify --emit-trace, bind completion to authored targets in .icc/completion-oracles.yaml (model_verified + exact_clean_current test-execution-oracle receipts + no_stubbed_paths + doc_truth) validated via completion-oracle --validate, maintain real task-plan gates and task-attempt records (including honest failed attempts), run gate-semantics-audit / guard-diff / production-audit / pre-commit-check --architecture-model, and never weaken a failing invariant or oracle criterion.",
   "id": "ADR-0002",
   "links": {
     "audit_policy_refs": [
@@ -10,6 +10,8 @@
     ],
     "graph_nodes": [
       ".icc/agent-enforcement.yaml",
+      ".icc/architecture-model.yaml",
+      ".icc/completion-oracles.yaml",
       "AGENTS.md"
     ],
     "release_streams": [],
@@ -25,5 +27,5 @@
     "icc-governance"
   ],
   "title": "Mandatory Full-Capacity ICC Control-Plane Engagement & Repo-Local Agent Enforcement",
-  "updated_at": "2026-12-07T21:24:40Z"
+  "updated_at": "2026-12-08T19:38:16Z"
 }

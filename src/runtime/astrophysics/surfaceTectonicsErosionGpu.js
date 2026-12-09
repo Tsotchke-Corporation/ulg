@@ -59,7 +59,7 @@ export function registerSurfaceTectonicsModule(registry) {
     method: { model: 'surface-tectonics-erosion', version: 1 },
     kernel: {
       sourceModule: 'src/runtime/astrophysics/surfaceTectonicsErosionGpu.js',
-      entryPoint: 'erode_tectonic_pass',
+      entryPoint: 'step_hydraulic_erosion',
       workgroupSize: 64
     },
     parameterSchema: {
@@ -77,6 +77,9 @@ export function registerSurfaceTectonicsModule(registry) {
     accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
     lawAdapter: SURFACE_TECTONICS_LAW_ADAPTER,
     async stepCapsule(capsule, { createSimulationArtifact, device }) {
+      if (!device || typeof device.createBuffer !== 'function') {
+        throw new Error('surface-tectonics-erosion@1 requires an active WebGPU GPUDevice');
+      }
       const p = capsule.input?.parameters || {};
       const session = createSurfaceTectonicsErosionGpu(device, {
         erosionPasses: Number(p.erosionPasses ?? 8)

@@ -762,7 +762,7 @@ fn mesh_ppf_floor_verts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = u32(round(v.nrm_body.w));
   if (bi >= u.counts.x) { return; }
   let ba = bodies[bi];
-  if (ba.pos_m.w <= 0.0 || ba.info.w > 0.5) { return; }
+  if (ba.pos_m.w <= 0.0 || ba.info.w > 0.5 || ba.thermo.y < 0.05) { return; }
   let pw = ba.pos_m.xyz + q_rot(ba.quat, v.pos_sub.xyz);
   let ghat = u.env_p.w;
   if (pw.y >= ghat) { return; }
@@ -972,6 +972,7 @@ fn mesh_ppf_vertex_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
   let scnt = u.counts.y;
   if (bi >= u.counts.x || si_a >= scnt) { return; }
   let ba = bodies[bi];
+  if (ba.thermo.y < 0.05) { return; }
   let sd_a = mesh_subs[si_a];
   let rv_w = q_rot(ba.quat, v.pos_sub.xyz);
   let nv_w = q_rot(ba.quat, v.nrm_body.xyz);
@@ -983,6 +984,7 @@ fn mesh_ppf_vertex_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bj = sd_b.edge_meta.z;
     if (bj == bi || bj >= u.counts.x) { continue; }
     let bb = bodies[bj];
+    if (bb.thermo.y < 0.05) { continue; }
     if ((ba.pos_m.w <= 0.0 || ba.info.w > 0.5) && (bb.pos_m.w <= 0.0 || bb.info.w > 0.5)) { continue; }
     // Subtract body centers FIRST for bit-exact translation invariance at arbitrary world coordinates!
     let d_pos = ba.pos_m.xyz - bb.pos_m.xyz;
@@ -1042,6 +1044,7 @@ fn mesh_ppf_edge_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
   let scnt = u.counts.y;
   if (bi >= u.counts.x || si_a >= scnt) { return; }
   let ba = bodies[bi];
+  if (ba.thermo.y < 0.05) { return; }
   let sd_a = mesh_subs[si_a];
   let va0_b = mesh_verts[ea.idx.x].pos_sub.xyz;
   let va1_b = mesh_verts[ea.idx.y].pos_sub.xyz;
@@ -1057,6 +1060,7 @@ fn mesh_ppf_edge_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bj = sd_b.edge_meta.z;
     if (bj <= bi || bj >= u.counts.x) { continue; }
     let bb = bodies[bj];
+    if (bb.thermo.y < 0.05) { continue; }
     if ((ba.pos_m.w <= 0.0 || ba.info.w > 0.5) && (bb.pos_m.w <= 0.0 || bb.info.w > 0.5)) { continue; }
     // Work in B-centered relative coordinates (d_pos = pos_a - pos_b) for bit-exact translation invariance!
     let d_pos = ba.pos_m.xyz - bb.pos_m.xyz;
@@ -1298,6 +1302,7 @@ fn mesh_ppf_edge_tri_pierce(@builtin(global_invocation_id) gid: vec3<u32>) {
   let scnt = u.counts.y;
   if (bi >= u.counts.x || si_a >= scnt) { return; }
   let ba = bodies[bi];
+  if (ba.thermo.y < 0.05) { return; }
   let sd_a = mesh_subs[si_a];
   let va0_b = mesh_verts[ea.idx.x].pos_sub.xyz;
   let va1_b = mesh_verts[ea.idx.y].pos_sub.xyz;
@@ -1312,6 +1317,7 @@ fn mesh_ppf_edge_tri_pierce(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bj = sd_b.edge_meta.z;
     if (bj == bi || bj >= u.counts.x) { continue; }
     let bb = bodies[bj];
+    if (bb.thermo.y < 0.05) { continue; }
     if ((ba.pos_m.w <= 0.0 || ba.info.w > 0.5) && (bb.pos_m.w <= 0.0 || bb.info.w > 0.5)) { continue; }
     let d_pos = ba.pos_m.xyz - bb.pos_m.xyz;
     let a0_rel = d_pos + ra0_w;

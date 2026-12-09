@@ -1813,6 +1813,8 @@ struct MolSceneUniforms {
   cam_meta: vec4<f32>,      // (cam_dist, scale_norm, color_mode (0=CPK, 1=MEP), time_s)
   center_off: vec4<f32>,    // (cx, cy, cz, show_box)
   box_half: vec4<f32>,      // (hx, hy, hz, pbr_metallic)
+  pbr_f0_rough: vec4<f32>,  // (f0_r, f0_g, f0_b, pbr_roughness)
+  pbr_opt_flags: vec4<f32>, // (transmission, ior, pbr_override_active, k_avg)
 };
 
 // atoms_pos_r:     vec4(x, y, z, radius_world)
@@ -1919,9 +1921,14 @@ fn fs_mol_atom(in: MolAtomOut) -> MolAtomFsOut {
   let lut0 = element_pbr_lut[z * 2u];
   let lut1 = element_pbr_lut[z * 2u + 1u];
   let lut_met = clamp(lut0.w, 0.0, 0.98);
-  let metallic = select(select(lut_met, clamp(u.box_half.w, 0.0, 0.96), u.box_half.w > 0.001 && lut_met < 0.05), 0.0, is_mep);
-  let roughness = select(clamp(lut1.w, 0.06, 0.90), 0.28, is_mep);
-  let f0_rgb = select(clamp(lut0.rgb, vec3<f32>(0.02), vec3<f32>(0.99)), vec3<f32>(0.045), is_mep);
+  let has_pbr_override = u.pbr_opt_flags.z > 0.5;
+  let crystal_met = clamp(u.box_half.w, 0.0, 0.98);
+  let crystal_rough = clamp(u.pbr_f0_rough.w, 0.06, 0.92);
+  let crystal_f0 = clamp(u.pbr_f0_rough.xyz, vec3<f32>(0.02), vec3<f32>(0.99));
+  let crystal_trans = select(0.0, clamp(u.pbr_opt_flags.x, 0.0, 0.92), has_pbr_override);
+  let metallic = select(select(lut_met, mix(lut_met, crystal_met, 0.65), has_pbr_override), 0.0, is_mep);
+  let roughness = select(select(clamp(lut1.w, 0.06, 0.90), mix(clamp(lut1.w, 0.06, 0.90), crystal_rough, 0.65), has_pbr_override), 0.28, is_mep);
+  let f0_rgb = select(select(clamp(lut0.rgb, vec3<f32>(0.02), vec3<f32>(0.99)), mix(clamp(lut0.rgb, vec3<f32>(0.02), vec3<f32>(0.99)), crystal_f0, 0.65), has_pbr_override), vec3<f32>(0.045), is_mep);
   let d1 = ulg_pbr_direct(n, v, light1, albedo_lin, f0_rgb, metallic, roughness, vec3<f32>(2.40, 2.36, 2.28));
   let d2 = ulg_pbr_direct(n, v, light2, albedo_lin, f0_rgb, metallic, roughness, vec3<f32>(0.68, 0.80, 1.02));
   let env = ulg_pbr_env_hemi(
@@ -1930,8 +1937,9 @@ fn fs_mol_atom(in: MolAtomOut) -> MolAtomFsOut {
     vec3<f32>(0.12, 0.16, 0.24),
     vec3<f32>(0.04, 0.05, 0.08)
   );
-  let rim = pow(max(0.0, 1.0 - nz), 3.0) * 0.14;
-  let hdr = d1 + d2 + env + ulg_srgb_to_linear(in.rim_tint) * rim;
+  let trans_glow = select(vec3<f32>(0.0), albedo_lin * (0.18 + 0.32 * pow(max(0.0, 1.0 - nz), 2.0)) * crystal_trans, !is_mep);
+  let rim = pow(max(0.0, 1.0 - nz), 3.0) * (0.14 + 0.12 * crystal_trans);
+  let hdr = d1 + d2 + env + trans_glow + ulg_srgb_to_linear(in.rim_tint) * rim;
   var out: MolAtomFsOut;
   out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(hdr)), 1.0);
   out.depth = clamp((in.atom_z_view.y - nz * in.atom_z_view.z - 0.35) / 10.0, 0.001, 0.999);
@@ -3119,7 +3127,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
     primitive: { topology: 'line-list' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }
   });
-  const molUniformBuf = device.createBuffer({ size: 64, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const molUniformBuf = device.createBuffer({ size: 96, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
   let molAtomsPosBuf = device.createBuffer({ size: 256 * 16, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
   let molAtomsMetaBuf = device.createBuffer({ size: 256 * 32, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
   let molSegABuf = device.createBuffer({ size: 512 * 16, usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST });
@@ -4257,7 +4265,9 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       w, h, yaw, pitch,
       camDist, scaleNorm, colorMode, timeS,
       cx, cy, cz, 0.0,
-      maxExtent, maxExtent, maxExtent, 0.0
+      maxExtent, maxExtent, maxExtent, 0.0,
+      0.04, 0.04, 0.04, 0.32,
+      0.0, 1.45, 0.0, 0.0
     ]));
     device.queue.writeBuffer(molAtomsPosBuf, 0, aPos);
     device.queue.writeBuffer(molAtomsMetaBuf, 0, aMeta);
@@ -4382,12 +4392,36 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       sB.set([crystal.positions[ib * 4], crystal.positions[ib * 4 + 1], crystal.positions[ib * 4 + 2], 0.25], i * 4);
     }
 
-    const pbrMet = Number.isFinite(Number(pbrOptics?.metallic)) ? Number(pbrOptics.metallic) : 0.0;
+    const hasCrystalPbr = Boolean(pbrOptics && typeof pbrOptics === 'object');
+    const crystalPbrF0Rgb = Array.isArray(pbrOptics?.f0Rgb) && pbrOptics.f0Rgb.length >= 3
+      ? [Number(pbrOptics.f0Rgb[0]) || 0.04, Number(pbrOptics.f0Rgb[1]) || 0.04, Number(pbrOptics.f0Rgb[2]) || 0.04]
+      : [0.04, 0.04, 0.04];
+    const crystalPbrRoughness = Number.isFinite(Number(pbrOptics?.roughness)) ? Number(pbrOptics.roughness) : 0.30;
+    const crystalPbrMet = Number.isFinite(Number(pbrOptics?.metallic)) ? Number(pbrOptics.metallic) : 0.0;
+    const crystalPbrTransmission = Number.isFinite(Number(pbrOptics?.transmission)) ? Number(pbrOptics.transmission) : 0.0;
+    const crystalPbrIor = Number.isFinite(Number(pbrOptics?.ior))
+      ? Number(pbrOptics.ior)
+      : (Array.isArray(pbrOptics?.nRgb) && Number.isFinite(Number(pbrOptics.nRgb[1])) ? Number(pbrOptics.nRgb[1]) : 1.5);
+    const crystalPbrKAvg = Array.isArray(pbrOptics?.kRgb) && pbrOptics.kRgb.length >= 3
+      ? ((Number(pbrOptics.kRgb[0]) || 0) + (Number(pbrOptics.kRgb[1]) || 0) + (Number(pbrOptics.kRgb[2]) || 0)) / 3
+      : 0.0;
+    const crystalAlbedoBlend = Array.isArray(pbrOptics?.albedoSrgb) && pbrOptics.albedoSrgb.length >= 3
+      ? pbrOptics.albedoSrgb
+      : null;
+    if (crystalAlbedoBlend) {
+      for (let i = 0; i < nA; i += 1) {
+        aMeta[i * 8 + 0] = aMeta[i * 8 + 0] * 0.65 + (Number(crystalAlbedoBlend[0]) || 0.5) * 0.35;
+        aMeta[i * 8 + 1] = aMeta[i * 8 + 1] * 0.65 + (Number(crystalAlbedoBlend[1]) || 0.5) * 0.35;
+        aMeta[i * 8 + 2] = aMeta[i * 8 + 2] * 0.65 + (Number(crystalAlbedoBlend[2]) || 0.5) * 0.35;
+      }
+    }
     device.queue.writeBuffer(molUniformBuf, 0, new Float32Array([
       w, h, yaw, pitch,
       camDist, scaleNorm, colorMode, 0.0,
       cx, cy, cz, 1.0,
-      lx * 0.5, ly * 0.5, lz * 0.5, pbrMet
+      lx * 0.5, ly * 0.5, lz * 0.5, crystalPbrMet,
+      crystalPbrF0Rgb[0], crystalPbrF0Rgb[1], crystalPbrF0Rgb[2], crystalPbrRoughness,
+      crystalPbrTransmission, crystalPbrIor, hasCrystalPbr ? 1.0 : 0.0, crystalPbrKAvg
     ]));
     device.queue.writeBuffer(molAtomsPosBuf, 0, aPos);
     device.queue.writeBuffer(molAtomsMetaBuf, 0, aMeta);

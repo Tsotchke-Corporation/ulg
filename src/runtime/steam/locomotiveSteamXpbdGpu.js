@@ -1649,8 +1649,31 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     for (let k = 23; k >= 0; k -= 1) pts.push([k / 23.0, 1.05]);
     return pts;
   };
+  const buildInitLinkPoses = () => {
+    const out = [];
+    for (let c = 0; c < 3; c += 1) {
+      out.push({
+        pCrossX: initXpbd[(6 + c) * 4 + 0],
+        vCrossX: initXpbd[(6 + c) * 4 + 1],
+        pPinX: initXpbd[(6 + c) * 4 + 2],
+        pPinY: initXpbd[(6 + c) * 4 + 3],
+        uValveM: initXpbd[(9 + c) * 4 + 0],
+        pValveX: initXpbd[(9 + c) * 4 + 1],
+        pEccX: initXpbd[(9 + c) * 4 + 2],
+        pEccY: initXpbd[(9 + c) * 4 + 3],
+        pFootX: initXpbd[(12 + c) * 4 + 0],
+        pFootY: initXpbd[(12 + c) * 4 + 1],
+        pLinkTopX: initXpbd[(18 + c) * 4 + 0],
+        pLinkTopY: initXpbd[(18 + c) * 4 + 1],
+        pDieX: initXpbd[(18 + c) * 4 + 2],
+        pDieY: initXpbd[(18 + c) * 4 + 3]
+      });
+    }
+    return out;
+  };
   let lastSnap = {
     gpuSteamXpbdActive: true,
+    hasGpuReadback: false,
     wheelAngleRad: 0.35,
     wheelOmegaRadS: initialSpeedMs / LOCO_XPBD_GEOM.wheelRadiusM,
     wheelRpm: ((initialSpeedMs / LOCO_XPBD_GEOM.wheelRadiusM) * 60.0) / (2.0 * Math.PI),
@@ -1682,7 +1705,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     hpMepBar: 0.0,
     lpMepBar: 0.0,
     hpPvLoop: defaultPvLoop(),
-    lpPvLoop: defaultPvLoop()
+    lpPvLoop: defaultPvLoop(),
+    xpbdLinkPoses: buildInitLinkPoses()
   };
 
   let cumulativeCollisions = 0;
@@ -1789,6 +1813,25 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
       const valveRightM = st[23];
       const lpExhaustBlastNorm = Number.isFinite(st[152]) ? st[152] : 0.0;
       const wheelSlipPowerNorm = Number.isFinite(st[153]) ? st[153] : 0.0;
+      const xpbdLinkPoses = [];
+      for (let c = 0; c < 3; c += 1) {
+        xpbdLinkPoses.push({
+          pCrossX: st[(6 + c) * 4 + 0],
+          vCrossX: st[(6 + c) * 4 + 1],
+          pPinX: st[(6 + c) * 4 + 2],
+          pPinY: st[(6 + c) * 4 + 3],
+          uValveM: st[(9 + c) * 4 + 0],
+          pValveX: st[(9 + c) * 4 + 1],
+          pEccX: st[(9 + c) * 4 + 2],
+          pEccY: st[(9 + c) * 4 + 3],
+          pFootX: st[(12 + c) * 4 + 0],
+          pFootY: st[(12 + c) * 4 + 1],
+          pLinkTopX: st[(18 + c) * 4 + 0],
+          pLinkTopY: st[(18 + c) * 4 + 1],
+          pDieX: st[(18 + c) * 4 + 2],
+          pDieY: st[(18 + c) * 4 + 3]
+        });
+      }
       stateReadBuf.unmap();
 
       const pv = new Float32Array(pvReadBuf.getMappedRange());
@@ -1806,6 +1849,7 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
       const drawbarHP = Math.max(0.0, (tractiveEffortN * trainSpeedMs) / 735.49875);
       lastSnap = {
         gpuSteamXpbdActive: true,
+        hasGpuReadback: true,
         wheelAngleRad,
         wheelOmegaRadS,
         wheelRpm: (wheelOmegaRadS * 60.0) / (2.0 * Math.PI),
@@ -1837,7 +1881,8 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
         hpMepBar,
         lpMepBar,
         hpPvLoop,
-        lpPvLoop
+        lpPvLoop,
+        xpbdLinkPoses
       };
     } catch {
       try { if (stateReadBuf.mapState === 'mapped') stateReadBuf.unmap(); } catch {}
@@ -1873,3 +1918,5 @@ export function createLocomotiveSteamXpbdGpuSession(device, {
     dispose
   });
 }
+
+export const createLocomotiveSteamXpbdSession = createLocomotiveSteamXpbdGpuSession;

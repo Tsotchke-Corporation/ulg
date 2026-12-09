@@ -944,7 +944,10 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       gpuProof.ic2NoPlugTel.emPeakJ < gpuProof.ic2Tel.emPeakJ * 0.25,
       `Removing W spark electrode (ic2-plug-tip) must collapse 2-stroke galvanic current (zero bus-to-head short!): intact=${gpuProof.ic2Tel.emPeakJ}, noPlug=${gpuProof.ic2NoPlugTel.emPeakJ}`
     );
-    assert.ok(gpuProof.ic2Tel.maxSolidTempK > 1200, `2-stroke W spark electrode (1750 K) must remain active in solid grid (got ${gpuProof.ic2Tel.maxSolidTempK} K)`);
+    assert.ok(
+      gpuProof.ic2Tel.maxSolidTempK > 340 && gpuProof.ic2Tel.maxSolidTempK < 1100,
+      `2-stroke must operate honestly without a 1750 K pre-heated igniter cheat (got ${gpuProof.ic2Tel.maxSolidTempK} K)`
+    );
     assert.ok(
       gpuProof.dieselStaticTel.peakCombustionPowerW < gpuProof.dieselTel.peakCombustionPowerW * 0.1
       && gpuProof.dieselStaticTel.peakTempK < 500,

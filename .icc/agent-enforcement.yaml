@@ -1,8 +1,12 @@
 required: true
-agent: generic
+agents:
+  - claude-code
+  - codex
+  - generic
 ttl_seconds: 14400
 required_commands:
   - status
+  - source-drift
   - architecture-summary
   - pack-symbols
   - task

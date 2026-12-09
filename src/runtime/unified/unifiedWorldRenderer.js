@@ -447,7 +447,7 @@ fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(
 // Renders intact & fracturing continuum solids as GPU-deformed machined boxes, curved cylindrical annular wedges,
 // vertical fuel columns, and ruptured shell plate shards oriented by live SO(3) Higham polar rotation R(F).
 // Smoothly hands off melting cells (melt_f in [0.25, 0.55]) to Pass 2c's depth-writing 3D molten isosurface!
-const UNIFIED_MPM_SOLID_RENDER_WGSL = /* wgsl */ `
+export const UNIFIED_MPM_SOLID_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
@@ -667,7 +667,7 @@ fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @locatio
 // Raymarches world.mpmMeltFieldBuf (48x48x48 scalar phi, phi*T, dominant mat_id, cutaway weight),
 // bisects exact phi == 0.38, evaluates analytical central-difference normals, shades with Gate 1-2
 // Cook-Torrance GGX PBR + Planck incandescence, and writes exact @builtin(frag_depth)!
-const UNIFIED_MELT_ISO_RENDER_WGSL = /* wgsl */ `
+export const UNIFIED_MELT_ISO_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 

@@ -24,6 +24,10 @@ import {
   UNIFIED_NEUTRON_ABI_WGSL,
   GPU_BUFFER_USAGE
 } from '../runtime/unified/unifiedAbi.js';
+import {
+  UNIFIED_MPM_SOLID_RENDER_WGSL,
+  UNIFIED_MELT_ISO_RENDER_WGSL
+} from '../runtime/unified/unifiedWorldRenderer.js';
 import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
 import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
 import {
@@ -619,6 +623,17 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   let s = subs[sub_idx];
   let bi = min(u32(max(0.0, round(s.sub_meta.x))), max(1u, arrayLength(&bodies)) - 1u);
   let b = bodies[bi];
+  // Rigid bodies whose mass transferred to MLS-MPM molten continuum (intactFrac < 0.05) render strictly via UNIFIED_MELT_ISO_RENDER_WGSL!
+  if (b.thermo.y < 0.05) {
+    var hidden: VsOut;
+    hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    hidden.wpos = vec3<f32>(0.0);
+    hidden.wnorm = vec3<f32>(0.0, 1.0, 0.0);
+    hidden.mat_idx = 0u;
+    hidden.temp_k = 300.0;
+    hidden.selected = 0.0;
+    return hidden;
+  }
   let wp_sub = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
   let wq_sub = normalize(q_mul(b.quat, s.lquat));
   let sid = u32(round(s.lpos_shape.w));
@@ -1049,6 +1064,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgMod = device.createShaderModule({ label: 'ulg-ws-bg-floor', code: WORKSHOP_FLOOR_BACKDROP_WGSL });
   const volMod = device.createShaderModule({ label: 'ulg-ws-vol', code: WORKSHOP_VOLUMETRIC_WGSL });
   const gizMod = device.createShaderModule({ label: 'ulg-ws-gizmo', code: WORKSHOP_GIZMO_WGSL });
+  const mpmSolidMod = device.createShaderModule({ label: 'ulg-ws-mpm-solid', code: UNIFIED_MPM_SOLID_RENDER_WGSL });
+  const meltIsoMod = device.createShaderModule({ label: 'ulg-ws-melt-iso', code: UNIFIED_MELT_ISO_RENDER_WGSL });
 
   const solidBgl = device.createBindGroupLayout({
     label: 'ulg-ws-solid-bgl',
@@ -1172,8 +1189,43 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
   });
 
+  // Canonical ULG MLS-MPM Solid Continuum & Depth-Writing 3D Molten Isosurface Pipelines
+  const mpmSolidPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: mpmSolidMod,
+      entryPoint: 'vs_mpm_solid',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }
+        ]
+      }]
+    },
+    fragment: { module: mpmSolidMod, entryPoint: 'fs_mpm_solid', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+
+  const meltIsoPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: meltIsoMod, entryPoint: 'vs_melt_iso' },
+    fragment: { module: meltIsoMod, entryPoint: 'fs_melt_iso', targets: [{ format }] },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
+
   const frameUniformBuf = device.createBuffer({
     size: 256,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const mpmRenderUniformBuf = device.createBuffer({
+    size: 224,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const meltGridUniformBuf = device.createBuffer({
+    size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -1211,6 +1263,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedSolidBg = null;
   let cachedVolKey = null;
   let cachedVolBg = null;
+  let cachedMpmKey = null;
+  let cachedMpmSolidBg = null;
+  let cachedMeltIsoBg = null;
 
   function ensureDepth(w, h) {
     if (depthTex && depthW === w && depthH === h) return depthTex;
@@ -1375,6 +1430,66 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass1.drawIndexed(d.mesh.drawCount, d.count, 0, 0, d.first);
       }
     }
+
+    // Canonical ULG MLS-MPM Deforming/Fracturing Solids + Depth-Writing 3D Molten Isosurface!
+    const wld = session?.world;
+    if (wld?.hasMpm && wld.mpmCapacity > 0) {
+      const mru = new Float32Array(56);
+      mru.set(vp, 0);
+      mru.set(invVp, 16);
+      mru[32] = eye[0]; mru[33] = eye[1]; mru[34] = eye[2]; mru[35] = 0;
+      mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = 1.0; // cutaway disabled, li=1.0
+      const envZen = lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36];
+      const envHor = lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16];
+      const envGnd = lightTheme ? [0.16, 0.16, 0.15] : [0.04, 0.05, 0.06];
+      mru[40] = envZen[0]; mru[41] = envZen[1]; mru[42] = envZen[2]; mru[43] = 0;
+      mru[44] = envHor[0]; mru[45] = envHor[1]; mru[46] = envHor[2]; mru[47] = 0;
+      mru[48] = envGnd[0]; mru[49] = envGnd[1]; mru[50] = envGnd[2]; mru[51] = 0;
+      device.queue.writeBuffer(mpmRenderUniformBuf, 0, mru);
+
+      const mg = wld.mpmMeltGrid;
+      const mgAb = new ArrayBuffer(64);
+      const mgU = new Uint32Array(mgAb, 0, 4);
+      const mgF = new Float32Array(mgAb, 16, 12);
+      mgU[0] = mg.nx; mgU[1] = mg.ny; mgU[2] = mg.nz; mgU[3] = mg.voxelCount;
+      mgF[0] = mg.domainMinM[0]; mgF[1] = mg.domainMinM[1]; mgF[2] = mg.domainMinM[2]; mgF[3] = 0.38;
+      mgF[4] = mg.domainMaxM[0]; mgF[5] = mg.domainMaxM[1]; mgF[6] = mg.domainMaxM[2]; mgF[7] = 0.0;
+      mgF[8] = mg.dx; mgF[9] = mg.dy; mgF[10] = mg.dz; mgF[11] = 0.0;
+      device.queue.writeBuffer(meltGridUniformBuf, 0, mgAb);
+
+      if (cachedMpmKey !== wld) {
+        cachedMpmKey = wld;
+        cachedMpmSolidBg = device.createBindGroup({
+          layout: mpmSolidPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
+            { binding: 1, resource: { buffer: wld.materialBuf } },
+            { binding: 2, resource: { buffer: wld.mpmParticlesBuf } },
+            { binding: 3, resource: { buffer: wld.mpmMetaBuf } },
+            { binding: 4, resource: { buffer: wld.mpmGeomBuf } }
+          ]
+        });
+        cachedMeltIsoBg = device.createBindGroup({
+          layout: meltIsoPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
+            { binding: 1, resource: { buffer: meltGridUniformBuf } },
+            { binding: 2, resource: { buffer: wld.materialBuf } },
+            { binding: 3, resource: { buffer: wld.mpmMeltFieldBuf } }
+          ]
+        });
+      }
+
+      pass1.setPipeline(mpmSolidPipe);
+      pass1.setBindGroup(0, cachedMpmSolidBg);
+      pass1.setVertexBuffer(0, baseMeshes[0].vb);
+      pass1.setIndexBuffer(baseMeshes[0].ib, 'uint16');
+      pass1.drawIndexed(baseMeshes[0].drawCount, wld.mpmCapacity, 0, 0, 0);
+
+      pass1.setPipeline(meltIsoPipe);
+      pass1.setBindGroup(0, cachedMeltIsoBg);
+      pass1.draw(3);
+    }
     pass1.end();
 
     // Render Pass 2: Depth-Occluded 3D Volumetric Multiphysics Overlay (Simulate Mode)
@@ -1448,6 +1563,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedSolidKey = null;
     cachedVolBg = null;
     cachedVolKey = null;
+    cachedMpmKey = null;
+    cachedMpmSolidBg = null;
+    cachedMeltIsoBg = null;
     try { depthTex?.destroy(); } catch {}
     depthTex = null;
     const destroyed = new Set();
@@ -1458,7 +1576,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       try { m.ib.destroy(); } catch {}
     }
     gearMeshCache.clear();
-    for (const b of [drawListBuf, frameUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }

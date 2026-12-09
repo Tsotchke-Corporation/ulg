@@ -873,9 +873,10 @@ export function resolvePlanetarySurfacePbrOptics({
   const wIce = clamp01(volatileFrac) * (isIcy ? 1.6 : 0.55);
   const wSum = Math.max(1e-4, wFe + wSil + wC + wIce);
 
-  // Metallicity reflects exposed Fe-Ni metal fraction (high on iron cores & metallic asteroids, low on oxidized basalt/ice)
+  // Metallicity reflects exposed Fe-Ni & dominant surface-element metallic fraction continuously (zero Z-literal checks!)
   const rawMetal = (wFe * feOpt.metallic + wC * 0.22 + wSil * 0.04) / wSum;
-  const metallic = clamp(isMetallicAsteroid ? Math.max(0.68, rawMetal) : (surfZ === 26 ? Math.max(0.42, rawMetal) : rawMetal * 0.45), 0.0, 0.94);
+  const surfMetalBoost = surfOpt.metallic > 0.5 ? Math.max(surfOpt.metallic * 0.55, rawMetal) : rawMetal * 0.45;
+  const metallic = clamp(isMetallicAsteroid ? Math.max(0.68, rawMetal) : surfMetalBoost, 0.0, 0.94);
 
   // Roughness: glossy ocean/ice vs matte dusty regolith vs metallic Fe-Ni core
   let roughness = (wFe * 0.34 + wSil * 0.78 + wC * 0.62 + wIce * 0.28) / wSum;

@@ -816,20 +816,65 @@ export function buildLiveSurfaceCelestialSky({
 }
 
 /**
+ * Bilinearly sample live GPU baroclinic CFD surface velocity `(uEast, vNorth)` at spherical
+ * `(lonRad in [-pi, pi], latRad in [-pi/2, pi/2])` from `planetaryAtmosphereElectricGpu.js`
+ * (`getLatestVelocityField()`). Strictly periodic in longitude and clamped in latitude.
+ */
+export function sampleCfdVelocity(cfdField, lonRad, latRad) {
+  if (!cfdField || !(cfdField.width > 1) || !(cfdField.height > 1) || !cfdField.uEast || !cfdField.vNorth) {
+    return [0, 0];
+  }
+  const W = cfdField.width;
+  const H = cfdField.height;
+  const twoPi = Math.PI * 2;
+  const uNorm = ((((lonRad + Math.PI) % twoPi) + twoPi) % twoPi) / twoPi;
+  const vNorm = Math.max(0, Math.min(1, 0.5 - latRad / Math.PI));
+  const fx = uNorm * W;
+  const fy = vNorm * (H - 1);
+  const x0 = Math.floor(fx) % W;
+  const x1 = (x0 + 1) % W;
+  const y0 = Math.max(0, Math.min(H - 1, Math.floor(fy)));
+  const y1 = Math.min(H - 1, y0 + 1);
+  const tx = fx - Math.floor(fx);
+  const ty = fy - Math.floor(fy);
+
+  const i00 = y0 * W + x0;
+  const i10 = y0 * W + x1;
+  const i01 = y1 * W + x0;
+  const i11 = y1 * W + x1;
+  const u0 = cfdField.uEast[i00] * (1 - tx) + cfdField.uEast[i10] * tx;
+  const u1 = cfdField.uEast[i01] * (1 - tx) + cfdField.uEast[i11] * tx;
+  const v0 = cfdField.vNorth[i00] * (1 - tx) + cfdField.vNorth[i10] * tx;
+  const v1 = cfdField.vNorth[i01] * (1 - tx) + cfdField.vNorth[i11] * tx;
+  return [u0 * (1 - ty) + u1 * ty, v0 * (1 - ty) + v1 * ty];
+}
+
+/**
  * Build translucent 3D orbital atmospheric CFD wind-flow streamlines hovering just above
- * the focused L4 atmospheric planet (`r = radius * 1.022`) from its live physical rotation,
- * Hadley/Ferrel/Rhines jet regime, and baroclinic Rossby eddies — makes L4 atmospheric CFD
- * unmistakably visible right from orbit!
+ * the focused L4 atmospheric planet (`r = radius * 1.048`) by RK2 advection strictly through
+ * the live GPU baroclinic CFD velocity field (`cfdField` from `planetaryAtmosphereElectricGpu`).
+ * Fail-closed: returns `[]` if no live GPU velocity field is ready or the world is airless.
  */
 export function buildOrbitalCfdStreamlines({
   center = [0, 0, 0],
   radius = 1.0,
   atmoState = null,
+  cfdField = null,
   timeSec = 0.0,
   seed = 1.0,
   alphaMul = 1.0
 } = {}) {
-  if (!atmoState || !(atmoState.surfacePressurePa >= 20.0) || !(radius > 0.05) || alphaMul < 0.02) {
+  if (
+    !atmoState
+    || !(atmoState.surfacePressurePa >= 20.0)
+    || !(radius > 0.05)
+    || alphaMul < 0.02
+    || !cfdField
+    || !(cfdField.width > 1)
+    || !(cfdField.height > 1)
+    || !cfdField.uEast
+    || !cfdField.vNorth
+  ) {
     return [];
   }
   const rotScale = Math.max(0.05, Math.min(14.0, (atmoState.rotationOmegaRadS / 7.2921e-5) * (atmoState.radiusM / 6.371e6)));
@@ -840,29 +885,22 @@ export function buildOrbitalCfdStreamlines({
     : [-0.95, -0.56, -0.20, 0.0, 0.20, 0.56, 0.95];
   const streaksPerBand = isMultiJet ? 7 : 6;
   const segs = 12;
+  const ds = 0.055;
   const out = [];
 
   for (let bi = 0; bi < latBands.length; bi += 1) {
     const baseLat = latBands[bi];
-    const cosL = Math.cos(baseLat);
-    // Zonal jet direction matching planetaryAtmosphereElectricGpu.js!
-    const uJet = isMultiJet
-      ? (0.76 * Math.cos(10 * baseLat) + 0.36 * Math.sin(18 * baseLat)) * cosL
-      : (0.54 * Math.sin(2 * baseLat) * Math.sin(2 * baseLat) - 0.32 * Math.pow(Math.max(0, cosL), 3));
-    const speedSign = uJet >= 0 ? 1 : -1;
-    const speedMag = Math.max(0.22, Math.abs(uJet));
-    // Warm amber/gold for retrograde/easterly equatorial jets, crisp cyan-white for prograde/westerly jets!
-    const rgb = speedSign > 0 ? [0.44, 0.92, 1.0] : [1.0, 0.78, 0.36];
-
     for (let si = 0; si < streaksPerBand; si += 1) {
-      const lonStart = ((si / streaksPerBand) * Math.PI * 2 + bi * 0.73 + seed * 1.13 + timeSec * uJet * 0.48);
-      const arcLen = 0.36 + 0.38 * speedMag;
+      let lon = ((si / streaksPerBand) * Math.PI * 2 + bi * 0.73 + seed * 1.13 + (timeSec * 0.08)) % (Math.PI * 2) - Math.PI;
+      let lat = baseLat;
+      const [u0, v0] = sampleCfdVelocity(cfdField, lon, lat);
+      const spd0 = Math.hypot(u0, v0);
+      if (!(spd0 > 1e-3)) continue;
+      // Warm amber/gold for retrograde/easterly jets, crisp cyan-white for prograde/westerly jets from live GPU uEast!
+      const rgb = u0 >= 0 ? [0.44, 0.92, 1.0] : [1.0, 0.78, 0.36];
       let prev = null;
       for (let k = 0; k <= segs; k += 1) {
         const f = k / segs;
-        const lon = lonStart + speedSign * f * arcLen;
-        // Rossby baroclinic wave meander in latitude!
-        const lat = Math.max(-1.42, Math.min(1.42, baseLat + 0.088 * Math.sin(3.0 * lon + bi * 1.4 - timeSec * 0.35)));
         const cl = Math.cos(lat);
         const pt = [
           center[0] + rShell * cl * Math.cos(lon),
@@ -870,11 +908,20 @@ export function buildOrbitalCfdStreamlines({
           center[2] + rShell * cl * Math.sin(lon)
         ];
         if (prev) {
-          const taper = Math.sin(f * Math.PI) * (0.36 + 0.44 * Math.min(1, speedMag)) * alphaMul;
+          const taper = Math.sin(f * Math.PI) * (0.36 + 0.44 * Math.min(1, spd0)) * alphaMul;
           out.push(prev[0], prev[1], prev[2], rgb[0], rgb[1], rgb[2], taper * 0.78);
           out.push(pt[0], pt[1], pt[2], rgb[0], rgb[1], rgb[2], taper);
         }
         prev = pt;
+        // 2nd-order Runge-Kutta streamline advection on sphere directly from live GPU CFD `(uEast, vNorth)`
+        const [uA, vA] = sampleCfdVelocity(cfdField, lon, lat);
+        const cosA = Math.max(0.2, Math.cos(lat));
+        const lonMid = lon + (uA / cosA) * (0.5 * ds);
+        const latMid = Math.max(-1.42, Math.min(1.42, lat + vA * (0.5 * ds)));
+        const [uB, vB] = sampleCfdVelocity(cfdField, lonMid, latMid);
+        const cosB = Math.max(0.2, Math.cos(latMid));
+        lon += (uB / cosB) * ds;
+        lat = Math.max(-1.42, Math.min(1.42, lat + vB * ds));
       }
     }
   }

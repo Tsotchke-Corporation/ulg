@@ -1,0 +1,48 @@
+;; ============================================================================
+;; ULG 2.0 Proof Slice #1 — Canonical Eshkol MLS-MPM Constitutive Laws
+;; File: ulg-core/operators/mpm_continuum.esk
+;;
+;; Single source of truth consumed by:
+;;   1. Native Eshkol LLVM compiler (`eshkol-run`) for direct CPU reference/AD
+;;   2. ULG zero-LLVM C99 Law-Kernel Emitter (`eshkol_mpm_emitter.c`, built on
+;;      fc771717d) -> WebGPU WGSL (f32 + 53-bit sf64), Apple Metal MSL 3.0, C99.
+;; ============================================================================
+
+;; Rotation-invariant isotropic Kirchhoff pressure term P_iso(J, k_vol)
+;; Exact symbolic derivative dP/dJ = k_vol * (2*J - 1) derived automatically
+;; via Eshkol symbolic AD (`eshkol_sym_diff`).
+(define (neohookean-iso-pressure J k_vol)
+  (* k_vol (* (- J 1.0) J)))
+
+;; Weakly-compressible Tait EOS for liquid phase cavitation closure
+;; Exact bulk stiffness K(J) = -J * dP/dJ derived via `eshkol_sym_diff`.
+(define (tait-eos-pressure j_val stiffnessPa gamma)
+  (* stiffnessPa (- (expt (/ 1.0 j_val) gamma) 1.0)))
+
+;; Quadratic B-spline partition-of-unity weights (sum = 1, 1st moment = f)
+(define (bspline-w0 f)
+  (let* ((a (- 1.5 f)))
+    (* 0.5 (* a a))))
+
+(define (bspline-w1 f)
+  (let* ((b (- f 1.0)))
+    (- 0.75 (* b b))))
+
+(define (bspline-w2 f)
+  (let* ((c (- f 0.5)))
+    (* 0.5 (* c c))))
+
+;; Native Eshkol self-check when executed directly via `eshkol-run`
+(define (mpm-law-self-check)
+  (let* ((p1 (neohookean-iso-pressure 0.92 1.4e11))
+         (p2 (tait-eos-pressure 0.95 3.04e8 7.0))
+         (wsum (+ (bspline-w0 0.73) (+ (bspline-w1 0.73) (bspline-w2 0.73)))))
+    (display "ESHKOL_MPM_CHECK p_iso=")
+    (display p1)
+    (display " p_tait=")
+    (display p2)
+    (display " bspline_sum=")
+    (display wsum)
+    (newline)))
+
+(mpm-law-self-check)

@@ -39,6 +39,7 @@ import {
 } from '../unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from '../materialClosureBank.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
+import { createUnifiedMlsMpmEshkolV2Operator } from '../../../../ulg-core/operators/unifiedMlsMpmEshkolV2Gpu.js';
 
 export const ULG_MPM_CONTINUUM_OPERATOR_ID = 'unified-mlsmpm-continuum';
 
@@ -2192,6 +2193,10 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 `;
 
 export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
+  // Opt-in ULG 2.0 Eshkol v2 backend (default OFF — zero behavior change on main)
+  if (options?.backend === 'eshkol-v2' && options?.wgslSource) {
+    return createUnifiedMlsMpmEshkolV2Operator(world, options);
+  }
   const device = world.device;
   const after = Array.isArray(options.after) ? [...options.after] : [];
   const state = {

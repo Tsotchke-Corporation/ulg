@@ -34,7 +34,7 @@ import {
 import {
   createWebGpuStableRadixScanUnique
 } from '../webgpuRadixScanUnique.js';
-import { createCachedExplicitBindGroup, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
+import { createCachedAutoComputePipeline, createCachedExplicitBindGroup, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
 import {
   tagWebGpuBufferDevice,
   webGpuBufferMatchesDevice,
@@ -401,76 +401,29 @@ export function createSchroederSpatialMechanicsFieldViewGpu(device, {
   if (typeof enableDirectoryV2 !== 'boolean') {
     throw new TypeError('enableDirectoryV2 must be a boolean');
   }
-  const module = device.createShaderModule({
-    label: `${label}-shader`,
-    code: schroederSpatialMechanicsFieldViewWgsl
+  const autoPipe = (suffix, code, entryPoint) => createCachedAutoComputePipeline(device, {
+    label: `${label}-${suffix}`,
+    code,
+    entryPoint
   });
   const pipelines = Object.freeze({
-    emit: device.createComputePipeline({
-      label: `${label}-emit-pipeline`,
-      layout: 'auto',
-      compute: { module, entryPoint: 'emit_field_candidates' }
-    }),
-    assemble: device.createComputePipeline({
-      label: `${label}-assemble-pipeline`,
-      layout: 'auto',
-      compute: { module, entryPoint: 'assemble_field_keys' }
-    }),
-    materializeStencilMap: device.createComputePipeline({
-      label: `${label}-materialize-stencil-map-pipeline`,
-      layout: 'auto',
-      compute: { module, entryPoint: 'materialize_stencil_field_indices' }
-    }),
-    finalize: device.createComputePipeline({
-      label: `${label}-finalize-pipeline`,
-      layout: 'auto',
-      compute: { module, entryPoint: 'finalize_field_view' }
-    })
+    emit: autoPipe('emit-pipeline', schroederSpatialMechanicsFieldViewWgsl, 'emit_field_candidates'),
+    assemble: autoPipe('assemble-pipeline', schroederSpatialMechanicsFieldViewWgsl, 'assemble_field_keys'),
+    materializeStencilMap: autoPipe('materialize-stencil-map-pipeline', schroederSpatialMechanicsFieldViewWgsl, 'materialize_stencil_field_indices'),
+    finalize: autoPipe('finalize-pipeline', schroederSpatialMechanicsFieldViewWgsl, 'finalize_field_view')
   });
-  const topologySuccessorModule = device.createShaderModule({
-    label: `${label}-topology-successor-shader`,
-    code: schroederSpatialMechanicsFieldTopologySuccessorWgsl
-  });
-  const topologySuccessorPipeline = device.createComputePipeline({
-    label: `${label}-topology-successor-pipeline`,
-    layout: 'auto',
-    compute: {
-      module: topologySuccessorModule,
-      entryPoint: 'finalize_topology_successor'
-    }
-  });
+  const topologySuccessorPipeline = autoPipe(
+    'topology-successor-pipeline',
+    schroederSpatialMechanicsFieldTopologySuccessorWgsl,
+    'finalize_topology_successor'
+  );
   const v2Pipelines = enableDirectoryV2
-    ? (() => {
-        const v2Module = device.createShaderModule({
-          label: `${label}-directory-v2-shader`,
-          code: schroederSpatialMechanicsFieldViewV2Wgsl
-        });
-        return Object.freeze({
-          emit: device.createComputePipeline({
-            label: `${label}-directory-v2-emit-pipeline`,
-            layout: 'auto',
-            compute: { module: v2Module, entryPoint: 'emit_field_candidates_v2' }
-          }),
-          assemble: device.createComputePipeline({
-            label: `${label}-directory-v2-assemble-pipeline`,
-            layout: 'auto',
-            compute: { module: v2Module, entryPoint: 'assemble_field_keys_v2' }
-          }),
-          materializeStencilMap: device.createComputePipeline({
-            label: `${label}-directory-v2-materialize-stencil-map-pipeline`,
-            layout: 'auto',
-            compute: {
-              module: v2Module,
-              entryPoint: 'materialize_stencil_field_indices_v2'
-            }
-          }),
-          finalize: device.createComputePipeline({
-            label: `${label}-directory-v2-finalize-pipeline`,
-            layout: 'auto',
-            compute: { module: v2Module, entryPoint: 'finalize_field_view' }
-          })
-        });
-      })()
+    ? Object.freeze({
+        emit: autoPipe('directory-v2-emit-pipeline', schroederSpatialMechanicsFieldViewV2Wgsl, 'emit_field_candidates_v2'),
+        assemble: autoPipe('directory-v2-assemble-pipeline', schroederSpatialMechanicsFieldViewV2Wgsl, 'assemble_field_keys_v2'),
+        materializeStencilMap: autoPipe('directory-v2-materialize-stencil-map-pipeline', schroederSpatialMechanicsFieldViewV2Wgsl, 'materialize_stencil_field_indices_v2'),
+        finalize: autoPipe('directory-v2-finalize-pipeline', schroederSpatialMechanicsFieldViewV2Wgsl, 'finalize_field_view')
+      })
     : null;
   const deviceId = webGpuDeviceId(device);
   let destroyed = false;

@@ -212,8 +212,12 @@ def main() -> int:
         if sync_playwright is not None:
             with sync_playwright() as p:
                 launch_kwargs = {"headless": True, "args": chrome_args}
-                if is_linux and os.path.exists("/usr/bin/google-chrome"):
-                    launch_kwargs["executable_path"] = "/usr/bin/google-chrome"
+                linux_chrome = next(
+                    (cand for cand in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if os.path.exists(cand)),
+                    None,
+                )
+                if is_linux and linux_chrome:
+                    launch_kwargs["executable_path"] = linux_chrome
                 else:
                     launch_kwargs["channel"] = "chrome"
                 browser = p.chromium.launch(**launch_kwargs)
@@ -300,11 +304,12 @@ const port = Number(portStr);
 const chromeArgs = JSON.parse(argsJson);
 const req = createRequire(wt + '/package.json');
 const pw = req('playwright');
-const chromePath = process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  : '/usr/bin/google-chrome';
+const chromeCandidates = process.platform === 'darwin'
+  ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+  : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+const chromePath = chromeCandidates.find((p) => fs.existsSync(p));
 const browser = await pw.chromium.launch({
-  executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+  executablePath: chromePath,
   headless: true,
   args: chromeArgs
 });

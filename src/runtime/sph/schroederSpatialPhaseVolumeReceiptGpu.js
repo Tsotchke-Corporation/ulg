@@ -22,7 +22,7 @@ import {
   webGpuBufferMatchesDevice,
   webGpuDeviceId
 } from './sphGpuDeviceIdentity.js';
-import { getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
+import { createCachedAutoComputePipeline, getCachedPipelineBindGroupLayout } from '../webgpuComputeLayout.js';
 
 const UINT32_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 const FIELD_VIEW_DISPATCH_OFFSET_BYTES = 60 * UINT32_BYTES;
@@ -301,36 +301,38 @@ export function createSchroederSpatialPhaseVolumeReceiptGpu(device, {
     );
   }
 
-  const modules = Object.freeze({
-    v1: device.createShaderModule({
-      label: `${label}-v1-shader`,
-      code: createSchroederSpatialPhaseVolumeReceiptWgsl(layout, {
-        sourceAuthorityVersion:
-          SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V1
-      })
+  const codes = Object.freeze({
+    v1: createSchroederSpatialPhaseVolumeReceiptWgsl(layout, {
+      sourceAuthorityVersion:
+        SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V1
     }),
-    v2: device.createShaderModule({
-      label: `${label}-v2-shader`,
-      code: createSchroederSpatialPhaseVolumeReceiptWgsl(layout, {
-        sourceAuthorityVersion:
-          SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V2
-      })
+    v2: createSchroederSpatialPhaseVolumeReceiptWgsl(layout, {
+      sourceAuthorityVersion:
+        SCHROEDER_SPATIAL_MECHANICS_FIELD_SOURCE_AUTHORITY_V2
     })
   });
-  const pipeline = (entryPoint, route, module) => device.createComputePipeline({
+  const pipeline = (entryPoint, route, code) => createCachedAutoComputePipeline(device, {
     label: `${label}-${route}-${entryPoint.replaceAll('_', '-')}-pipeline`,
-    layout: 'auto',
-    compute: { module, entryPoint }
+    code,
+    entryPoint
   });
-  const createPipelineSet = (route, module) => Object.freeze({
-    sources: pipeline('reduce_phase_volume_receipt_sources', route, module),
-    fields: pipeline('reduce_phase_volume_receipt_fields', route, module),
-    finalize: pipeline('finalize_phase_volume_receipt', route, module)
+  const createPipelineSet = (route, code) => Object.freeze({
+    sources: pipeline('reduce_phase_volume_receipt_sources', route, code),
+    fields: pipeline('reduce_phase_volume_receipt_fields', route, code),
+    finalize: pipeline('finalize_phase_volume_receipt', route, code)
   });
-  const pipelineSets = Object.freeze({
-    v1: createPipelineSet('v1', modules.v1),
-    v2: createPipelineSet('v2', modules.v2)
-  });
+  let v1PipelinesCache = null;
+  let v2PipelinesCache = null;
+  const pipelineSets = {
+    get v1() {
+      if (!v1PipelinesCache) v1PipelinesCache = createPipelineSet('v1', codes.v1);
+      return v1PipelinesCache;
+    },
+    get v2() {
+      if (!v2PipelinesCache) v2PipelinesCache = createPipelineSet('v2', codes.v2);
+      return v2PipelinesCache;
+    }
+  };
   const deviceId = webGpuDeviceId(device);
   let destroyed = false;
   let deviceLossObserved = false;
@@ -1211,8 +1213,7 @@ export function createSchroederSpatialPhaseVolumeReceiptGpu(device, {
     maxComputeWorkgroupsPerDimension,
     arenaCount: resolvedArenaCount,
     layout,
-    pipelineCount: Object.values(pipelineSets)
-      .reduce((count, set) => count + Object.keys(set).length, 0),
+    pipelineCount: 6,
     storageBindingCount: 8,
     retainedGpuBufferBytes,
     normalHotLoopReadbackFree: true,

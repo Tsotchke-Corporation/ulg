@@ -1,5 +1,5 @@
 {
-  "checkpoint_id": "ulg2-4tier-vv-403ee1c1",
+  "checkpoint_id": "ulg2-4tier-vv-75baa6c8",
   "measurements": {
     "adaptive_lod_rel_energy_err": 7.936977871404737e-11,
     "claims_count": 15,
@@ -7,9 +7,9 @@
     "dirac_h_1s_err_ha": 0.0,
     "ipc_2body_dP": 3.116871050643435e-07,
     "orbital_sf64_rel_err": 1.7762184113291613e-05,
-    "phase0_newton3_1v3_delta_p": 3.372e-07,
-    "phase0_newton3_64contact_delta_j": 0.004467,
-    "phase0_newton3_64contact_delta_p": 0.005864,
+    "phase0_newton3_1v3_delta_p": 1.333e-07,
+    "phase0_newton3_64contact_delta_j": 0.0056,
+    "phase0_newton3_64contact_delta_p": 0.0001533,
     "phase0_runtime_files_zero_scc": 487,
     "phase1_dbsp_redundant_dispatches": 0,
     "phase1_dbsp_ticks": 10,
@@ -59,7 +59,7 @@
     "studio_sse1_particles": 1216,
     "studio_sse1_rel_mass_err": 2.868912387441792e-08,
     "studio_sse1_sparse_bricks": 64,
-    "studio_sse1_submit_wall_ms": 0.30000007152557373,
+    "studio_sse1_submit_wall_ms": 0.3999999761581421,
     "thermal_pcg_cu_rel_res": 9.604147924839856e-08
   },
   "observed_tiers": [
@@ -85,20 +85,20 @@
       "ulg-core/verify/run_4tier_vv.sh"
     ],
     "binary_sha256": "ca90a72ca012acedc614a6feb24c39421864f38f80e1905b6ba0baa6b73140a0",
-    "code_sha": "403ee1c10e4de602b938510ac07a8e9870bfab81",
+    "code_sha": "75baa6c82aae9f5fcddb866b76d2608d5f0c7c9b",
     "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
     "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
     "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
-    "harness_sha": "9feb37e76808403902e92444237ffc06df787e0d40090fdb96f63abb131980d5",
-    "instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "harness_sha": "5b7b43fb3d8374ac30bc7b4f3798ce70df7f16554574f4876e68b0990b1d5292",
+    "instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
     "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "model_id": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "node": "Atlas",
     "platform": "Darwin arm64",
-    "probe_instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "1d2e2052f2642f0d155b45f88af10e3c1a8e60ca7c76f201e66c930460e05023",
-    "timestamp_utc": "2026-12-09T20:06:20Z"
+    "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "stack_sha256": "42bcdc30ce04d9d46333754e414bc437dbd6141769d8422a7273714907d28d41",
+    "timestamp_utc": "2026-12-09T21:44:03Z"
   },
   "requested_tiers": [
     1,
@@ -114,5 +114,5 @@
     "tier2": 18,
     "tier3": 55
   },
-  "vv_bundle_sha256": "14fd6d9231758f21c6b2d5c697b8ddd6eb0628702c8d704cd8849519dcd9ee68"
+  "vv_bundle_sha256": "56bc0a9b2bfc2860e7d6f350a177c20df0bcd1e522b15221732a210fd23ea182"
 }

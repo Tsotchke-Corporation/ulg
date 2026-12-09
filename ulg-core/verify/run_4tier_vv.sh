@@ -61,6 +61,40 @@ fi
 SBNN_ROOT="${SBNN_ROOT:-$SIBLING_BASE/spin_based_neural_network}"
 ESHKOL_BIN="${ESHKOL_BIN:-$(command -v eshkol-run 2>/dev/null || echo /usr/local/bin/eshkol-run)}"
 CC="${CC:-$(command -v clang 2>/dev/null || command -v gcc)}"
+UNAME_S="$(uname -s)"
+UNAME_M="$(uname -m)"
+if [[ "$UNAME_S" == "Darwin" ]]; then
+  LIB_EXT="dylib"
+else
+  LIB_EXT="so"
+fi
+
+# Detect libirrep library directory portably across macOS arm64 & Linux x86_64/aarch64
+LIBIRREP_LIB_DIR="${LIBIRREP_LIB_DIR:-}"
+if [[ -z "$LIBIRREP_LIB_DIR" ]]; then
+  if [[ "$UNAME_S" == "Darwin" ]]; then
+    IRREP_CANDS=("$LIBIRREP_ROOT/release/1.4.0/lib/macos-arm64" "$LIBIRREP_ROOT/build" "$LIBIRREP_ROOT/lib")
+  else
+    IRREP_CANDS=(
+      "$LIBIRREP_ROOT/release/1.4.0/lib/linux-${UNAME_M}"
+      "$LIBIRREP_ROOT/release/1.4.0/lib/linux-x86_64"
+      "$LIBIRREP_ROOT/release/1.4.0/lib/linux-aarch64"
+      "$LIBIRREP_ROOT/build"
+      "$LIBIRREP_ROOT/lib"
+    )
+  fi
+  for cand in "${IRREP_CANDS[@]}"; do
+    if [[ -f "$cand/liblibirrep.${LIB_EXT}" || -f "$cand/liblibirrep.a" || -f "$cand/libirrep.${LIB_EXT}" ]]; then
+      LIBIRREP_LIB_DIR="$cand"
+      break
+    fi
+  done
+fi
+LIBIRREP_LIB_DIR="${LIBIRREP_LIB_DIR:-$LIBIRREP_ROOT/release/1.4.0/lib/macos-arm64}"
+LIBIRREP_LINK_FLAG="-llibirrep"
+if [[ ! -f "$LIBIRREP_LIB_DIR/liblibirrep.${LIB_EXT}" && ! -f "$LIBIRREP_LIB_DIR/liblibirrep.a" ]]; then
+  LIBIRREP_LINK_FLAG="-lirrep"
+fi
 
 # Resolve Python >= 3.10 for cross-repo Phase 4B bridges (dataclasses(slots=True))
 PYTHON3_MODERN=""
@@ -74,6 +108,16 @@ if [[ -z "$PYTHON3_MODERN" ]]; then
   echo "ERROR: Python >= 3.10 required for Phase 4B cross-repo verification" >&2
   exit 1
 fi
+
+# Resolve Python with Playwright (or fallback to PYTHON3_MODERN for node-playwright driver)
+PYTHON3_PW=""
+for py_cand in /usr/bin/python3 "$PYTHON3_MODERN" "$(command -v python3 2>/dev/null || true)"; do
+  if [[ -n "$py_cand" && -x "$py_cand" ]] && "$py_cand" -c 'import playwright' 2>/dev/null; then
+    PYTHON3_PW="$py_cand"
+    break
+  fi
+done
+PYTHON3_PW="${PYTHON3_PW:-$PYTHON3_MODERN}"
 
 GIT_SHA="$(git -C "$ULG_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 NODE_HOST="$(hostname -s 2>/dev/null || echo localhost)"
@@ -108,7 +152,7 @@ T1_SE3_LOG="$OUT_DIR/tier1_phase5b_se3_distiller.log"
 T1_SEC_LOG="$OUT_DIR/tier1_phase5b_security.log"
 
 # 1.1 Existing MPM compiler self-test & native C99 MMS / conservation
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -I"$ULG_ROOT/ulg-core/compiler" \
   "$ULG_ROOT/ulg-core/compiler/vm_wgsl_emitter.c" \
   "$ULG_ROOT/ulg-core/compiler/eshkol_mpm_emitter.c" \
@@ -116,39 +160,39 @@ clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -lm -o "$ULG_ROOT/ulg-core/build/ulg_mpm_compile"
 "$ULG_ROOT/ulg-core/build/ulg_mpm_compile" "$ULG_ROOT/ulg-core/operators/iron_ice_quench.esk" "$OUT_DIR/emitted_shaders" > "$T1_COMPILER_LOG"
 
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   "$ULG_ROOT/ulg-core/bench/native_verify_and_bench.c" \
   -lm -o "$ULG_ROOT/ulg-core/build/native_verify_and_bench"
 "$ULG_ROOT/ulg-core/build/native_verify_and_bench" > "$T1_MPM_LOG"
 tail -n 15 "$T1_MPM_LOG"
 
 # 1.2 Existing Step 5 C99/C11 multiphysics + MMS + Dirac-KS + live TensorCore/libirrep SCF DFT
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -I"$ULG_ROOT/ulg-core/compiler" \
   -c "$ULG_ROOT/ulg-core/compiler/vm_wgsl_emitter.c" -o "$ULG_ROOT/ulg-core/build/vv_vm_wgsl.o"
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -I"$ULG_ROOT/ulg-core/compiler" \
   -c "$ULG_ROOT/ulg-core/compiler/eshkol_multiphysics_emitter.c" -o "$ULG_ROOT/ulg-core/build/vv_multi_emit.o"
-clang -std=c11 -O2 -Wall -Wextra -Werror \
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror \
   -I"$ULG_ROOT/ulg-core/operators" \
   -I"$TENSORCORE_ROOT/include" \
   -I"$LIBIRREP_ROOT/include" \
   -c "$ULG_ROOT/ulg-core/operators/dirac_ks_scf_dft.c" -o "$ULG_ROOT/ulg-core/build/vv_dft.o"
-clang -std=c11 -O2 -Wall -Wextra -Werror \
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror \
   -I"$ULG_ROOT/ulg-core/compiler" \
   -I"$ULG_ROOT/ulg-core/operators" \
   -I"$TENSORCORE_ROOT/include" \
   -I"$LIBIRREP_ROOT/include" \
   -c "$ULG_ROOT/ulg-core/tests/test_step5_multiphysics.c" -o "$ULG_ROOT/ulg-core/build/vv_test5.o"
-clang -O2 \
+"$CC" -O2 \
   "$ULG_ROOT/ulg-core/build/vv_vm_wgsl.o" \
   "$ULG_ROOT/ulg-core/build/vv_multi_emit.o" \
   "$ULG_ROOT/ulg-core/build/vv_dft.o" \
   "$ULG_ROOT/ulg-core/build/vv_test5.o" \
   -L"$TENSORCORE_ROOT/build" -ltensorcore \
-  -L"$LIBIRREP_ROOT/release/1.4.0/lib/macos-arm64" -llibirrep \
+  -L"$LIBIRREP_LIB_DIR" $LIBIRREP_LINK_FLAG \
   -Wl,-rpath,"$TENSORCORE_ROOT/build" \
-  -Wl,-rpath,"$LIBIRREP_ROOT/release/1.4.0/lib/macos-arm64" \
+  -Wl,-rpath,"$LIBIRREP_LIB_DIR" \
   -lm -o "$ULG_ROOT/ulg-core/build/test_step5_multiphysics"
 "$ULG_ROOT/ulg-core/build/test_step5_multiphysics" --ops-dir "$ULG_ROOT/ulg-core/operators" > "$T1_MULTI_LOG"
 tail -n 10 "$T1_MULTI_LOG"
@@ -160,10 +204,10 @@ tail -n 6 "$T1_PHASE0_LOG"
 
 # 1.4 Phase 2 C99: 4 Facility Operators & Helmholtz Phase-Segregated EOS
 echo "  -> Phase 2 C99: 4 Facilities & Helmholtz Phase EOS AD..."
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -I"$ULG_ROOT/ulg-core/compiler" \
   -c "$ULG_ROOT/ulg-core/compiler/eshkol_facilities_emitter.c" -o "$ULG_ROOT/ulg-core/build/vv_fac_emit.o"
-clang -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
   -I"$ULG_ROOT/ulg-core/compiler" \
   "$ULG_ROOT/ulg-core/build/vv_vm_wgsl.o" \
   "$ULG_ROOT/ulg-core/build/vv_multi_emit.o" \
@@ -189,7 +233,7 @@ tail -n 12 "$T1_PHASE3_LOG"
 # 1.6 Phase 5B: Open-Format IO (JS + Python) & SE(3) Surrogate Distiller
 echo "  -> Phase 5B: 11 Open-Format IO Families (JS + Python) & SE(3) Distiller..."
 node "$ULG_ROOT/ulg-core/io/test_io_formats.mjs" > "$T1_IO_JS_LOG"
-/usr/bin/python3 "$ULG_ROOT/ulg-core/io/test_io_formats.py" > "$T1_IO_PY_LOG"
+"$PYTHON3_MODERN" "$ULG_ROOT/ulg-core/io/test_io_formats.py" > "$T1_IO_PY_LOG"
 node "$ULG_ROOT/ulg-core/io/test_se3_surrogate_distiller.mjs" > "$T1_SE3_LOG"
 cat "$T1_IO_JS_LOG"
 cat "$T1_IO_PY_LOG"
@@ -223,8 +267,8 @@ T2_PHASE4A_E2E_LOG="$OUT_DIR/tier2_phase4a_browser_e2e.log"
 
 # 2.1 Existing Steps 3, 4, 5 Live Chrome WebGPU
 echo "  -> Steps 3, 4, 5 Live Chrome WebGPU (Studio SSE1, sf64/PCG/LOD, Multiphysics)..."
-/usr/bin/python3 "$ULG_ROOT/ulg-core/tests/verify_step3_studio_worker.py" > "$T2_STEP3_JSON"
-node "$ULG_ROOT/ulg-core/tests/verify_step4_mpm_physics.mjs" > "$T2_STEP4_LOG"
+"$PYTHON3_PW" "$ULG_ROOT/ulg-core/tests/verify_step3_studio_worker.py" > "$T2_STEP3_JSON"
+PYTHON="$PYTHON3_PW" node "$ULG_ROOT/ulg-core/tests/verify_step4_mpm_physics.mjs" > "$T2_STEP4_LOG"
 node "$ULG_ROOT/ulg-core/tests/verify_step5_solvers.mjs" > "$T2_STEP5_LOG"
 echo "  Tier 2 Step 3 Studio SSE1: $(grep '"pass"' "$T2_STEP3_JSON")"
 tail -n 6 "$T2_STEP4_LOG"
@@ -238,7 +282,7 @@ cat "$T2_PHASE1_ESK_LOG"
 
 # 2.3 Phase 2: Live Chrome WebGPU Facilities/Helmholtz/DEC/Ring Cutover + Node Suite
 echo "  -> Phase 2: Live Chrome WebGPU Cutover + Node Verification Suite..."
-/usr/bin/python3 "$ULG_ROOT/ulg-core/verify/verify_phase2_cutover.py" > "$T2_PHASE2_GPU_LOG"
+"$PYTHON3_PW" "$ULG_ROOT/ulg-core/verify/verify_phase2_cutover.py" > "$T2_PHASE2_GPU_LOG"
 node "$ULG_ROOT/ulg-core/tests/test_phase2_cutover.mjs" > "$T2_PHASE2_NODE_LOG"
 tail -n 10 "$T2_PHASE2_NODE_LOG"
 
@@ -251,7 +295,7 @@ tail -n 8 "$T2_PHASE5A_PKG_LOG"
 echo "  -> Phase 4A: Native ulg-view, ulg-apps & Live Chrome Browser E2E..."
 bash "$ULG_ROOT/ulg-view/native/build_native.sh" > "$T2_PHASE4A_NATIVE_LOG"
 node "$ULG_ROOT/ulg-view/test_phase4a_view_and_apps.mjs" > "$T2_PHASE4A_APPS_LOG"
-/usr/bin/python3 "$ULG_ROOT/ulg-core/verify/verify_browser_e2e.py" > "$T2_PHASE4A_E2E_LOG"
+"$PYTHON3_PW" "$ULG_ROOT/ulg-core/verify/verify_browser_e2e.py" > "$T2_PHASE4A_E2E_LOG"
 cat "$T2_PHASE4A_NATIVE_LOG"
 head -n 1 "$T2_PHASE4A_APPS_LOG"
 
@@ -277,7 +321,7 @@ echo "  -> Native libulg_core SDK..."
 (cd "$ULG_ROOT" && bash ulg-core/sdk/build_and_test_sdk.sh) > "$T3_SDK_LOG"
 tail -n 10 "$T3_SDK_LOG"
 
-if [[ -f "$ULG_ROOT/ulg-core/bench/metal_bench.mm" ]]; then
+if [[ "$UNAME_S" == "Darwin" && -f "$ULG_ROOT/ulg-core/bench/metal_bench.mm" ]]; then
   echo "  -> Native Metal v2 f32 + sf64..."
   clang++ -std=c++17 -O2 -fobjc-arc -framework Metal -framework Foundation \
     "$ULG_ROOT/ulg-core/bench/metal_bench.mm" \
@@ -323,7 +367,7 @@ T4_START_S="$(date +%s)"
 echo ""
 echo "[TIER 4] Emitting Unified ICC physics_claims.jsonl, Master Receipt & Numeric Baseline..."
 
-/usr/bin/python3 - "$OUT_DIR" "$GIT_SHA" "$NODE_HOST" "$PLATFORM" "$TS_UTC" "$ULG_ROOT" "$T1_ELAPSED_S" "$T2_ELAPSED_S" "$T3_ELAPSED_S" <<'PY'
+"$PYTHON3_MODERN" - "$OUT_DIR" "$GIT_SHA" "$NODE_HOST" "$PLATFORM" "$TS_UTC" "$ULG_ROOT" "$T1_ELAPSED_S" "$T2_ELAPSED_S" "$T3_ELAPSED_S" <<'PY'
 import hashlib, json, pathlib, re, sys
 
 out_dir = pathlib.Path(sys.argv[1])
@@ -591,25 +635,34 @@ law_files = [
     root_path / "ulg-core" / "operators" / "law_dag_dbsp.esk",
     root_path / "ulg-core" / "operators" / "helmholtz_polytope_atlas.esk"
 ]
+lib_ext = "dylib" if sys.platform == "darwin" else "so"
 dataset_sha = hashlib.sha256(b"".join(p.read_bytes() for p in law_files)).hexdigest()
-binary_sha = hashlib.sha256((root_path / "ulg-core" / "sdk" / "libulg_core.dylib").read_bytes()).hexdigest()
+binary_sha = hashlib.sha256((root_path / "ulg-core" / "sdk" / f"libulg_core.{lib_ext}").read_bytes()).hexdigest()
 harness_sha = hashlib.sha256((root_path / "ulg-core" / "verify" / "run_4tier_vv.sh").read_bytes()).hexdigest()
 
 stack_hasher = hashlib.sha256()
 for bin_path in [
-    root_path / "ulg-core" / "sdk" / "libulg_core.dylib",
-    root_path / "ulg-view" / "native" / "libulg_view_native.dylib",
-    root_path / "ulg-core" / "security" / "libulg_capsule_security.dylib",
+    root_path / "ulg-core" / "sdk" / f"libulg_core.{lib_ext}",
+    root_path / "ulg-view" / "native" / f"libulg_view_native.{lib_ext}",
+    root_path / "ulg-core" / "security" / f"libulg_capsule_security.{lib_ext}",
     root_path / "ulg-core" / "verify" / "run_4tier_vv.sh"
 ]:
     if bin_path.is_file():
         stack_hasher.update(bin_path.read_bytes())
 stack_sha = stack_hasher.hexdigest()
 
-instrument_desc = (
-    "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + "
-    "TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1"
-)
+if sys.platform == "darwin":
+    instrument_desc = (
+        f"{platform} / Chrome WebGPU Metal-3 + C99/C11 + "
+        "TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1"
+    )
+    instrument_ver = "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1"
+else:
+    instrument_desc = (
+        f"{platform} / Chrome WebGPU Vulkan + C99/C11 + "
+        "TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1"
+    )
+    instrument_ver = f"vulkan-1.3/{platform.replace(' ', '-').lower()}/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1"
 provenance = {
     "code_sha": git_sha,
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
@@ -619,7 +672,7 @@ provenance = {
     "corpus_sha256": dataset_sha,
     "instrument": instrument_desc,
     "probe_instrument": instrument_desc,
-    "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
+    "instrument_version": instrument_ver,
     "binary_sha256": binary_sha,
     "harness_sha": harness_sha,
     "stack_sha256": stack_sha,

@@ -5606,6 +5606,7 @@ export async function mountSphPhaseDemoOverlay({
   let pendingMlsMpmGridUpdateSignature = null;
   let pendingMlsMpmG2pReconstructionSignature = null;
   let pendingMlsMpmResidentStepsSignature = null;
+  let waitingForFirstWorkerVisualFrame = false;
   let pendingInitialResidentVisualRefreshSignature = null;
   let pendingInitialResidentVisualRefreshPromise = null;
   let pendingMlsMpmResidentStepsToken = 0;
@@ -7198,6 +7199,16 @@ export async function mountSphPhaseDemoOverlay({
     return 'compute-manager';
   }
 
+  function isWorkerOffscreenFirstFramePresented() {
+    const offscreen = scene?.getWorkerOffscreenPresentation?.() || null;
+    return Boolean(
+      offscreen?.displayOwner === 'worker'
+      && offscreen?.displayOwnerContentReady === true
+      && offscreen?.displayCanvasVisible === true
+      && Number(offscreen?.displayOwnerContentFrameSerial || 0) >= 1
+    );
+  }
+
   function currentResidentStepsPerSchedule() {
     if (initialSchroederSimulationConfig.enabled) {
       // The scenario override is a requested batch size resolved through the
@@ -7230,20 +7241,30 @@ export async function mountSphPhaseDemoOverlay({
         evidence.effectiveStepCount,
         twoLevelReactingCadence ? 4 : (lawInputs.reactions?.checked ? 16 : 8)
       );
-      const adaptiveStepCount = (
+      const bootstrapFirstWorkerFrame = Boolean(
         adaptiveSyncCadenceEnabled
         && !initialTier0RealtimePacing
+        && !lawInputs.reactions?.checked
         && evidence.workerLaneActive
-        && evidence.effectiveStepCount > adaptiveFloorSteps
-      )
-        ? resolveSphAdaptiveSyncScheduleStepCount({
-            baseEffectiveStepCount: evidence.effectiveStepCount,
-            throughputStepsPerS: frameCounters.residentCompletionThroughputEwmaFps,
-            targetScheduleWallS: 0.22,
-            minSteps: adaptiveFloorSteps,
-            warmupMaxSteps: adaptiveFloorSteps
-          })
-        : evidence.effectiveStepCount;
+        && !isWorkerOffscreenFirstFramePresented()
+        && Number(frameCounters.lastResidentCompletionStepCount || 0) === 0
+      );
+      const adaptiveStepCount = bootstrapFirstWorkerFrame
+        ? 1
+        : (
+            adaptiveSyncCadenceEnabled
+            && !initialTier0RealtimePacing
+            && evidence.workerLaneActive
+            && evidence.effectiveStepCount > adaptiveFloorSteps
+          )
+            ? resolveSphAdaptiveSyncScheduleStepCount({
+                baseEffectiveStepCount: evidence.effectiveStepCount,
+                throughputStepsPerS: frameCounters.residentCompletionThroughputEwmaFps,
+                targetScheduleWallS: 0.22,
+                minSteps: adaptiveFloorSteps,
+                warmupMaxSteps: adaptiveFloorSteps
+              })
+            : evidence.effectiveStepCount;
       overlay.__sphResidentScheduleControlEvidence = evidence;
       residentScheduleEffectiveEl.textContent = evidence.workerLaneActive
         ? `effective schedule: ${adaptiveStepCount} step${adaptiveStepCount === 1 ? '' : 's'} `
@@ -10153,6 +10174,37 @@ export async function mountSphPhaseDemoOverlay({
           ? currentResidentStepsPerSchedule()
           : normalizedStepCount
       );
+      const shouldYieldForInitialWorkerVisualFrame = Boolean(
+        workerLaneScheduleCompletionContinuation
+        && !initialTier0RealtimePacing
+        && !isWorkerOffscreenFirstFramePresented()
+      );
+      const runAfterWorkerFirstFramePresented = (launchNext) => {
+        if (!shouldYieldForInitialWorkerVisualFrame || isWorkerOffscreenFirstFramePresented()) {
+          waitingForFirstWorkerVisualFrame = false;
+          launchNext();
+          return;
+        }
+        waitingForFirstWorkerVisualFrame = true;
+        const waitStartMs = performance.now();
+        const MAX_FIRST_FRAME_PRESENT_WAIT_MS = 2500;
+        const pollFirstFrame = () => {
+          if (!overlay.isConnected || resetRebuildPending) {
+            waitingForFirstWorkerVisualFrame = false;
+            return;
+          }
+          if (
+            isWorkerOffscreenFirstFramePresented()
+            || (performance.now() - waitStartMs) >= MAX_FIRST_FRAME_PRESENT_WAIT_MS
+          ) {
+            waitingForFirstWorkerVisualFrame = false;
+            launchNext();
+            return;
+          }
+          window.requestAnimationFrame(pollFirstFrame);
+        };
+        window.requestAnimationFrame(pollFirstFrame);
+      };
       if (scheduleLatestGeneration && overlay.isConnected && !resetRebuildPending) {
         window.requestAnimationFrame(() => {
           if (!overlay.isConnected || resetRebuildPending) return;
@@ -10172,24 +10224,26 @@ export async function mountSphPhaseDemoOverlay({
         && residentScheduleIsCurrent()
       ) {
         // W4b: the worker lane issues its next batched schedule directly
-        // from THIS schedule's completion. The per-step rAF chain below
-        // paces one-epoch direct schedules against page presentation; a
-        // worker batch is its own pacing and never waits on a page frame.
-        if (sphResidentChainedContinuationAllowed({
-          scheduleContinuation,
-          playing,
-          scheduleCurrent: residentScheduleIsCurrent()
-        })) {
-          scheduleMlsMpmResidentSteps({
-            stepCount: nextAdaptiveStepCount(),
-            workerLaneProgressEverySteps:
-              requestedWorkerLaneProgressEverySteps,
-            readbackMode,
-            continueFromResidentState: true,
-            continuationBudget: continuationBudget - 1,
-            generation
-          });
-        }
+        // from THIS schedule's completion. Before Frame #1 has painted on
+        // the worker canvas, yield briefly so Schedule #2 does not retire
+        // Frame #1's source family mid-isosurface compile.
+        runAfterWorkerFirstFramePresented(() => {
+          if (sphResidentChainedContinuationAllowed({
+            scheduleContinuation,
+            playing,
+            scheduleCurrent: residentScheduleIsCurrent()
+          })) {
+            scheduleMlsMpmResidentSteps({
+              stepCount: nextAdaptiveStepCount(),
+              workerLaneProgressEverySteps:
+                requestedWorkerLaneProgressEverySteps,
+              readbackMode,
+              continueFromResidentState: true,
+              continuationBudget: continuationBudget - 1,
+              generation
+            });
+          }
+        });
       } else if (scheduleContinuation && residentScheduleIsCurrent()) {
         window.requestAnimationFrame(() => {
           if (!sphResidentChainedContinuationAllowed({
@@ -10214,17 +10268,19 @@ export async function mountSphPhaseDemoOverlay({
       ) {
         // W4b: worker-lane playback restart also issues from schedule
         // completion rather than a page frame.
-        if (overlay.isConnected && playing && generation === particleSyncGeneration) {
-          scheduleMlsMpmResidentSteps({
-            stepCount: nextAdaptiveStepCount(),
-            workerLaneProgressEverySteps:
-              requestedWorkerLaneProgressEverySteps,
-            readbackMode,
-            continueFromResidentState: true,
-            continuationBudget: RESIDENT_CONTINUATION_CHAIN_BUDGET,
-            generation
-          });
-        }
+        runAfterWorkerFirstFramePresented(() => {
+          if (overlay.isConnected && playing && generation === particleSyncGeneration) {
+            scheduleMlsMpmResidentSteps({
+              stepCount: nextAdaptiveStepCount(),
+              workerLaneProgressEverySteps:
+                requestedWorkerLaneProgressEverySteps,
+              readbackMode,
+              continueFromResidentState: true,
+              continuationBudget: RESIDENT_CONTINUATION_CHAIN_BUDGET,
+              generation
+            });
+          }
+        });
       } else if (restartPlaybackContinuation && residentScheduleIsCurrent()) {
         window.requestAnimationFrame(() => {
           if (!overlay.isConnected || !playing || generation !== particleSyncGeneration) return;
@@ -10652,6 +10708,7 @@ export async function mountSphPhaseDemoOverlay({
     pendingMlsMpmGridUpdateSignature = null;
     pendingMlsMpmG2pReconstructionSignature = null;
     pendingMlsMpmResidentStepsSignature = null;
+    waitingForFirstWorkerVisualFrame = false;
   }
 
   function invalidateResidentRuntimeForReset(reason = 'demo-rebuild') {
@@ -12925,7 +12982,7 @@ export async function mountSphPhaseDemoOverlay({
           requestPlaybackTick();
           return;
         }
-        if (pendingMlsMpmResidentStepsSignature == null) {
+        if (pendingMlsMpmResidentStepsSignature == null && !waitingForFirstWorkerVisualFrame) {
           scheduleMlsMpmResidentSteps({
             continueFromResidentState: residentAnyContinuationReady()
           });
@@ -13330,15 +13387,23 @@ export async function mountSphPhaseDemoOverlay({
       const rebuildStatus = overlay.__sphPhaseRebuildWorker?.status || null;
       const pendingPreviewActive = overlay.__sphPendingPresentation?.active === true;
       const workerFrameSerial = Number(offscreen?.displayOwnerContentFrameSerial || 0);
+      const activeDisplayOwner = offscreen?.displayOwner || mainDisplay?.displayOwner || null;
       const workerVisualReady = Boolean(
         offscreen?.displayOwner === 'worker'
         && offscreen?.displayOwnerContentReady === true
         && offscreen?.displayCanvasVisible === true
         && workerFrameSerial >= 1
       );
+      const workerLaneOwnsStudioDisplay = Boolean(
+        initialSchroederSimulationConfig.enabled
+        && initialWorkerOwnedResidentLaneReady
+        && mainDisplay?.explicit !== true
+      );
       const mainNativePublishedFrames = Number(candidateScheduler?.published || 0);
       const mainNativeVisualReady = Boolean(
-        mainDisplay?.displayOwner === 'main-native'
+        !workerLaneOwnsStudioDisplay
+        && activeDisplayOwner === 'main-native'
+        && mainDisplay?.displayOwner === 'main-native'
         && mainDisplay?.committedNativeSurfacePresentationAvailable === true
         && (
           mainNativePublishedFrames >= 1
@@ -13398,7 +13463,7 @@ export async function mountSphPhaseDemoOverlay({
         startupGateActive: startupGate?.active === true,
         pendingPreviewActive,
         workerReady: offscreen?.workerReady === true,
-        displayOwner: mainDisplay?.displayOwner || offscreen?.displayOwner || null,
+        displayOwner: activeDisplayOwner,
         displayCanvasVisible: offscreen?.displayCanvasVisible === true || mainNativeVisualReady,
         workerFrameSerial,
         workerVisualReady,

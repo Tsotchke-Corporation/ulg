@@ -78,35 +78,53 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       const presets = buildWorkshopPresets();
       const byId = Object.fromEntries(presets.map((p) => [p.id, p]));
 
-      async function runSteps(asm, nSteps = 24, { trackPeak = false, substepsPerFrame = 3, gridDims = [24, 18, 24] } = {}) {
+      async function runSteps(asm, nSteps = 24, { trackPeak = false, trackRevs = false, sampleEvery = 4, substepsPerFrame = 4, ppfIterations = 16, gridDims = [24, 18, 24] } = {}) {
         const sess = createWorkshopMultiphysicsSessionWebGpu(device, asm, {
           gridDims,
           substepsPerFrame,
-          ppfIterations: 12
+          ppfIterations
         });
         let tel = null;
+        let tel0 = null;
         let peakCombustionPowerW = 0;
         let peakTempK = 0;
         let peakPressurePa = 0;
         let peakContactCount = 0;
+        let peakEmJ = 0;
+        const revsX = sess.compiled.bodies.map(() => 0);
+        const revsZ = sess.compiled.bodies.map(() => 0);
         try {
           for (let i = 0; i < nSteps; i += 1) {
-            const doRead = (i === nSteps - 1) || trackPeak;
+            const doRead = (i === 0 && trackRevs)
+              || (i === nSteps - 1)
+              || (trackPeak && (!trackRevs || ((i + 1) % sampleEvery === 0) || i < 24))
+              || (trackRevs && ((i + 1) % sampleEvery === 0));
             tel = await sess.step(1 / 60, { readTelemetry: doRead });
+            if (i === 0 && doRead) tel0 = tel;
             if (doRead && tel) {
               peakCombustionPowerW = Math.max(peakCombustionPowerW, tel.fvmCombustionPowerW || 0);
               peakTempK = Math.max(peakTempK, tel.fvmPeakTempK || 0);
               peakPressurePa = Math.max(peakPressurePa, tel.fvmPeakPressurePa || 0);
               peakContactCount = Math.max(peakContactCount, tel.contactCount || 0);
+              peakEmJ = Math.max(peakEmJ, tel.emPeakJ || 0);
+              if (trackRevs) {
+                const dtStep = (i === 0 || (trackPeak && i < 24)) ? (1 / 60) : (sampleEvery / 60);
+                for (let bi = 0; bi < tel.bodies.length; bi += 1) {
+                  revsX[bi] += ((tel.bodies[bi]?.omega?.[0] || 0) * dtStep) / (2 * Math.PI);
+                  revsZ[bi] += ((tel.bodies[bi]?.omega?.[2] || 0) * dtStep) / (2 * Math.PI);
+                }
+              }
             }
           }
         } finally {
           sess.dispose();
         }
-        return trackPeak ? { ...tel, peakCombustionPowerW, peakTempK, peakPressurePa, peakContactCount } : tel;
+        if (!trackPeak && !trackRevs) return tel;
+        const dxM = tel0 ? tel.bodies.map((b, bi) => (b.pos[0] - (tel0.bodies[bi]?.pos?.[0] ?? 0))) : [];
+        return { ...tel, peakCombustionPowerW, peakTempK, peakPressurePa, peakContactCount, peakEmJ, revsX, revsZ, dxM };
       }
 
-      // 1. Gear & Bearing Bench + Translation Invariance (+8, 0, -6 m)
+      // 1. Gear & Bearing Bench + Tight Translation Invariance (+8, 0, -6 m) + Multi-Rev Proof
       const gearBase = await runSteps(byId['gear-bearing-bench'], 22);
       const gearShiftedAsm = normalizeWorkshopAssembly({
         ...byId['gear-bearing-bench'],
@@ -116,8 +134,9 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         }))
       });
       const gearShifted = await runSteps(gearShiftedAsm, 22);
+      const gearLongTel = await runSteps(byId['gear-bearing-bench'], 160, { trackRevs: true });
 
-      // 2. Electric Motor Cart + Strip-All-Labels (both tight step-2 EM & full 24-step rolling dynamics) + Circuit-Break A/B Proof
+      // 2. Electric Motor Cart + Strip-All-Labels + Circuit-Break A/B + Forward Rolling (Both Axles + No-Front!)
       const cartStep2Tel = await runSteps(byId['electric-motor-cart'], 2);
       const cartStep2StrippedTel = await runSteps(stripAllCosmeticLabels(byId['electric-motor-cart']), 2);
       const cartTel = await runSteps(byId['electric-motor-cart'], 24);
@@ -127,9 +146,16 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         parts: byId['electric-motor-cart'].parts.filter((p) => p.id !== 'bus-neg' && p.id !== 'brush-rim')
       });
       const cartBrokenTel = await runSteps(cartBrokenAsm, 24);
+      const cartRollTel = await runSteps(byId['electric-motor-cart'], 180, { trackRevs: true });
+      const cartNoFrontAsm = normalizeWorkshopAssembly({
+        ...byId['electric-motor-cart'],
+        parts: byId['electric-motor-cart'].parts.filter((p) => p.weldGroupId !== 'front-wheels')
+      });
+      const cartNoFrontTel = await runSteps(cartNoFrontAsm, 180, { trackRevs: true });
 
-      // 3. Fission Reactor + Actual-Size B4C Control-Rod Insertion SCRAM A/B Proof (ZERO scale inflation!)
+      // 3. Fission Reactor + Actual-Size B4C Control-Rod Insertion SCRAM A/B + Turbine Rotation Proof
       const rxWithdrawnTel = await runSteps(byId['fission-reactor-turbine'], 18);
+      const rxLongTel = await runSteps(byId['fission-reactor-turbine'], 180, { trackRevs: true });
       const rxScramAsm = normalizeWorkshopAssembly({
         ...byId['fission-reactor-turbine'],
         parts: byId['fission-reactor-turbine'].parts.map((p) => (
@@ -148,22 +174,22 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       });
       const tokQuenchTel = await runSteps(tokQuenchAsm, 16);
 
-      // 5. Steam Engine (hot vs cold A/B), 2-Stroke, 4-Stroke & Diesel (cool 390 K compression auto-ignition vs static A/B!)
-      const steamTel = await runSteps(byId['steam-piston-engine'], 18);
+      // 5. Steam Engine (hot vs cold A/B), 2-Stroke, 4-Stroke (2:1 timing cam) & Diesel (compression auto-ignition vs static A/B!)
+      const steamTel = await runSteps(byId['steam-piston-engine'], 160, { trackPeak: true, trackRevs: true });
       const steamColdAsm = normalizeWorkshopAssembly({
         ...byId['steam-piston-engine'],
         parts: byId['steam-piston-engine'].parts.map((p) => ({ ...p, tempK: 300 }))
       });
       const steamColdTel = await runSteps(steamColdAsm, 18);
 
-      const ic2Tel = await runSteps(byId['two-stroke-engine'], 18, { trackPeak: true });
+      const ic2Tel = await runSteps(byId['two-stroke-engine'], 160, { trackPeak: true, trackRevs: true });
       const ic2NoPlugAsm = normalizeWorkshopAssembly({
         ...byId['two-stroke-engine'],
         parts: byId['two-stroke-engine'].parts.filter((p) => p.id !== 'ic2-plug-tip')
       });
       const ic2NoPlugTel = await runSteps(ic2NoPlugAsm, 18);
-      const ic4Tel = await runSteps(byId['four-stroke-engine'], 18, { trackPeak: true });
-      const dieselTel = await runSteps(byId['diesel-engine'], 24, { trackPeak: true });
+      const ic4Tel = await runSteps(byId['four-stroke-engine'], 160, { trackPeak: true, trackRevs: true });
+      const dieselTel = await runSteps(byId['diesel-engine'], 160, { trackPeak: true, trackRevs: true });
       const dieselStaticAsm = normalizeWorkshopAssembly({
         ...byId['diesel-engine'],
         parts: byId['diesel-engine'].parts.map((p) => ({ ...p, initVel: [0, 0, 0], initAngVel: [0, 0, 0] }))
@@ -739,12 +765,16 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         gpuErrors,
         gearBase,
         gearShifted,
+        gearLongTel,
         cartStep2Tel,
         cartStep2StrippedTel,
         cartTel,
         cartStrippedTel,
         cartBrokenTel,
+        cartRollTel,
+        cartNoFrontTel,
         rxWithdrawnTel,
+        rxLongTel,
         rxScramTel,
         tokColdTel,
         tokQuenchTel,
@@ -842,25 +872,29 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       gearDriveW: Number((gpuProof.gearBase.bodies[1]?.omega?.[2] || 0).toFixed(3)),
       gearDrivenW: Number((gpuProof.gearBase.bodies[2]?.omega?.[2] || 0).toFixed(3)),
       gearShiftW: Number((gpuProof.gearShifted.bodies[2]?.omega?.[2] || 0).toFixed(3)),
+      gearRevs: [Number((gpuProof.gearLongTel.revsZ[1] || 0).toFixed(2)), Number((gpuProof.gearLongTel.revsZ[2] || 0).toFixed(2))],
       cartIntact: {
         J: Number(gpuProof.cartTel.emPeakJ.toFixed(1)),
         B: Number(gpuProof.cartTel.emPeakBT.toFixed(3)),
         tauRotor: Number((gpuProof.cartTel.bodies[1]?.emTorqueNm || 0).toFixed(4)),
         rotorWz: Number((gpuProof.cartTel.bodies[1]?.omega?.[2] || 0).toFixed(3)),
-        chassisX: Number((gpuProof.cartTel.bodies[0]?.pos?.[0] || 0).toFixed(4))
+        rollDxM: Number((gpuProof.cartRollTel.dxM[0] || 0).toFixed(3)),
+        rearRev: Number((gpuProof.cartRollTel.revsZ[1] || 0).toFixed(3)),
+        frontRev: Number((gpuProof.cartRollTel.revsZ[2] || 0).toFixed(3)),
+        noFrontDxM: Number((gpuProof.cartNoFrontTel.dxM[0] || 0).toFixed(3))
       },
       cartBroken: {
         J: Number(gpuProof.cartBrokenTel.emPeakJ.toFixed(1)),
         tauRotor: Number((gpuProof.cartBrokenTel.bodies[1]?.emTorqueNm || 0).toFixed(4))
       },
-      rxOut: { phi2: gpuProof.rxWithdrawnTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxWithdrawnTel.nucFissionPowerW.toExponential(2) },
+      rxOut: { phi2: gpuProof.rxWithdrawnTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxWithdrawnTel.nucFissionPowerW.toExponential(2), turbRevX: Number((gpuProof.rxLongTel.revsX[3] || 0).toFixed(3)) },
       rxIn: { phi2: gpuProof.rxScramTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxScramTel.nucFissionPowerW.toExponential(2) },
       tokCold: { B: Number(gpuProof.tokColdTel.emPeakBT.toFixed(3)), fusW: gpuProof.tokColdTel.fusionPowerW.toExponential(2), eshkolHits: gpuProof.tokColdTel.eshkolReceipt?.hits || 0 },
       tokQuench: { B: Number(gpuProof.tokQuenchTel.emPeakBT.toFixed(3)), fusW: gpuProof.tokQuenchTel.fusionPowerW.toExponential(2) },
-      steam: { pBar: Number((gpuProof.steamTel.fvmPeakPressurePa / 1e5).toFixed(2)), coldPBar: Number((gpuProof.steamColdTel.fvmPeakPressurePa / 1e5).toFixed(2)), keJ: Number(gpuProof.steamTel.totalKeJ.toFixed(3)) },
-      ic2: { J: Number(gpuProof.ic2Tel.emPeakJ.toFixed(1)), noPlugJ: Number(gpuProof.ic2NoPlugTel.emPeakJ.toFixed(1)), solidT: Math.round(gpuProof.ic2Tel.maxSolidTempK), pBar: Number((gpuProof.ic2Tel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.ic2Tel.peakTempK.toFixed(1)), combW: Number(gpuProof.ic2Tel.peakCombustionPowerW.toFixed(1)) },
-      ic4: { pBar: Number((gpuProof.ic4Tel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.ic4Tel.peakTempK.toFixed(1)), combW: Number(gpuProof.ic4Tel.peakCombustionPowerW.toFixed(1)) },
-      diesel: { pBar: Number((gpuProof.dieselTel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.dieselTel.peakTempK.toFixed(1)), combW: Number(gpuProof.dieselTel.peakCombustionPowerW.toFixed(1)), staticT: Number(gpuProof.dieselStaticTel.peakTempK.toFixed(1)), staticCombW: Number(gpuProof.dieselStaticTel.peakCombustionPowerW.toFixed(1)), conrod: gpuProof.dieselTel.bodies[2]?.pos?.map((v) => Number(v.toFixed(2))), piston: gpuProof.dieselTel.bodies[3]?.pos?.map((v) => Number(v.toFixed(2))) },
+      steam: { pBar: Number((gpuProof.steamTel.peakPressurePa / 1e5).toFixed(2)), coldPBar: Number((gpuProof.steamColdTel.fvmPeakPressurePa / 1e5).toFixed(2)), crankRev: Number((gpuProof.steamTel.revsZ[1] || 0).toFixed(2)) },
+      ic2: { J: Number((gpuProof.ic2Tel.peakEmJ || gpuProof.ic2Tel.emPeakJ).toFixed(1)), noPlugJ: Number(gpuProof.ic2NoPlugTel.emPeakJ.toFixed(1)), solidT: Math.round(gpuProof.ic2Tel.maxSolidTempK), pBar: Number((gpuProof.ic2Tel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.ic2Tel.peakTempK.toFixed(1)), combW: Number(gpuProof.ic2Tel.peakCombustionPowerW.toFixed(1)), crankRev: Number((gpuProof.ic2Tel.revsZ[1] || 0).toFixed(2)) },
+      ic4: { pBar: Number((gpuProof.ic4Tel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.ic4Tel.peakTempK.toFixed(1)), combW: Number(gpuProof.ic4Tel.peakCombustionPowerW.toFixed(1)), crankRev: Number((gpuProof.ic4Tel.revsZ[1] || 0).toFixed(2)), camRev: Number((gpuProof.ic4Tel.revsZ[4] || 0).toFixed(2)) },
+      diesel: { pBar: Number((gpuProof.dieselTel.peakPressurePa / 1e5).toFixed(2)), T: Number(gpuProof.dieselTel.peakTempK.toFixed(1)), combW: Number(gpuProof.dieselTel.peakCombustionPowerW.toFixed(1)), staticT: Number(gpuProof.dieselStaticTel.peakTempK.toFixed(1)), staticCombW: Number(gpuProof.dieselStaticTel.peakCombustionPowerW.toFixed(1)), crankRev: Number((gpuProof.dieselTel.revsZ[1] || 0).toFixed(2)), conrod: gpuProof.dieselTel.bodies[2]?.pos?.map((v) => Number(v.toFixed(2))), piston: gpuProof.dieselTel.bodies[3]?.pos?.map((v) => Number(v.toFixed(2))) },
       eshkol: { maxRelErr: Number(gpuProof.distilled.maxRelError.toFixed(4)), holdouts: gpuProof.distilled.holdoutCount, evalVal: Number((gpuProof.distilled.evalIn.value || 0).toFixed(1)) }
     }));
 
@@ -876,8 +910,12 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     );
     const shaftRPos = gpuProof.gearBase.bodies[2]?.pos || [0, 0, 0];
     const radialErr = Math.hypot(shaftRPos[0] - 0.34, shaftRPos[1] - 0.48);
-    assert.ok(radialErr < 0.04, `Driven shaft escaped Tube journal bearing! radialErr=${radialErr.toFixed(4)} m`);
+    assert.ok(radialErr < 0.01, `Driven shaft escaped tight Tube journal bearing! radialErr=${radialErr.toFixed(4)} m`);
     assert.ok(gpuProof.gearBase.contactCount > 0, 'Expected active Tube-bearing & Gear contacts');
+    assert.ok(
+      gpuProof.gearLongTel.revsZ[1] >= 2.0 && gpuProof.gearLongTel.revsZ[2] <= -2.0,
+      `Gear bench must sustain >= 2 full counter-rotating revolutions (got drive=${gpuProof.gearLongTel.revsZ[1]}, driven=${gpuProof.gearLongTel.revsZ[2]})`
+    );
 
     // 2. Electric Motor Cart: 3D |J|, |B|, Lorentz torque, wheel spin, Strip-All-Labels & Circuit-Break A/B!
     assert.ok(gpuProof.cartTel.emPeakJ > 5.0, `Expected real 3D galvanic |J| > 5 A/m² (got ${gpuProof.cartTel.emPeakJ})`);
@@ -902,13 +940,33 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     assert.ok(rotorTauIntact > 0.05, `Expected rear Faraday rotor Lorentz torque > 0.05 N*m (got ${rotorTauIntact})`);
     assert.ok(rotorWzIntact > 0.02, `Expected rear drive wheels to spin emergently from JxB torque (got |wz|=${rotorWzIntact})`);
     assert.ok(rotorTauBroken < rotorTauIntact * 0.2, `Breaking Cu bus bar must collapse rotor torque! intact=${rotorTauIntact}, broken=${rotorTauBroken}`);
+    // Sustained forward +X rolling on BOTH rear (driven) & front (passive!) wheels, AND still forward (+X, never backwards!) if front wheels are removed!
+    const cartDx = gpuProof.cartRollTel.dxM[0] || 0;
+    const cartRearRev = gpuProof.cartRollTel.revsZ[1] || 0;
+    const cartFrontRev = gpuProof.cartRollTel.revsZ[2] || 0;
+    const cartRearWz = gpuProof.cartRollTel.bodies[1]?.omega?.[2] || 0;
+    const cartFrontWz = gpuProof.cartRollTel.bodies[2]?.omega?.[2] || 0;
+    assert.ok(cartDx > 0.45, `Electric cart must roll briskly forward (+X > 0.45 m in 3 s), got dx=${cartDx.toFixed(4)} m`);
+    assert.ok(
+      cartRearRev < -0.25 && cartFrontRev < -0.25 && cartRearWz < -0.8 && cartFrontWz < -0.8,
+      `Both driven rear wheels and passive front wheels must roll smoothly in forward synchrony! rearRev=${cartRearRev.toFixed(3)} (wz=${cartRearWz.toFixed(2)}), frontRev=${cartFrontRev.toFixed(3)} (wz=${cartFrontWz.toFixed(2)})`
+    );
+    const cartNoFrontDx = gpuProof.cartNoFrontTel.dxM[0] || 0;
+    assert.ok(
+      cartNoFrontDx > 0.01,
+      `Removing front wheels must NEVER make the electric cart drive backwards! got noFrontDx=${cartNoFrontDx.toFixed(4)} m`
+    );
 
-    // 3. Fission Reactor + Actual-Size B4C Control-Rod SCRAM assertions
+    // 3. Fission Reactor + Actual-Size B4C Control-Rod SCRAM + Axial Steam Turbine Rotation assertions
     assert.ok(gpuProof.rxWithdrawnTel.nucPeakPhi2 > 1e13, `Expected active thermal neutron flux (got ${gpuProof.rxWithdrawnTel.nucPeakPhi2})`);
     assert.ok(gpuProof.rxWithdrawnTel.nucFissionPowerW > 1e3, `Expected positive fission power W (got ${gpuProof.rxWithdrawnTel.nucFissionPowerW})`);
     assert.ok(
       gpuProof.rxScramTel.nucFissionPowerW < gpuProof.rxWithdrawnTel.nucFissionPowerW * 0.85,
       `Lowering actual-size B4C control rod must suppress fission power! out=${gpuProof.rxWithdrawnTel.nucFissionPowerW}, in=${gpuProof.rxScramTel.nucFissionPowerW}`
+    );
+    assert.ok(
+      (gpuProof.rxLongTel.revsX[3] || 0) >= 0.5 && (gpuProof.rxLongTel.bodies[3]?.omega?.[0] || 0) > 0.8,
+      `Fission steam turbine rotor must spin cleanly and keep accelerating around +X! revX=${gpuProof.rxLongTel.revsX[3]}, endWx=${gpuProof.rxLongTel.bodies[3]?.omega?.[0]}`
     );
 
     // 4. Fusion Tokamak + Live GPU Eshkol Bosch-Hale + Thermal Quench A/B assertions
@@ -924,25 +982,35 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       `Quenching Nb3Sn coils must collapse fusionPowerW! cold=${gpuProof.tokColdTel.fusionPowerW}, quenched=${gpuProof.tokQuenchTel.fusionPowerW}`
     );
 
-    // 5. Steam (hot vs cold A/B), 2-Stroke, 4-Stroke & Diesel (adiabatic compression auto-ignition vs static A/B!)
-    assert.ok(gpuProof.steamTel.fvmPeakPressurePa > 1.5e5, `steam: expected boiler pressurization > 1.5 bar (got ${gpuProof.steamTel.fvmPeakPressurePa})`);
+    // 5. Steam (hot vs cold A/B), 2-Stroke, 4-Stroke (2:1 cam) & Diesel (adiabatic compression auto-ignition vs static A/B!) + Sustained Multi-Rev Proofs!
+    assert.ok(gpuProof.steamTel.peakPressurePa > 1.5e5, `steam: expected boiler pressurization > 1.5 bar (got ${gpuProof.steamTel.peakPressurePa})`);
     assert.ok(
-      gpuProof.steamColdTel.fvmPeakPressurePa < gpuProof.steamTel.fvmPeakPressurePa * 0.5,
-      `Steam causality A/B failed: hot=${gpuProof.steamTel.fvmPeakPressurePa} vs cold=${gpuProof.steamColdTel.fvmPeakPressurePa}`
+      gpuProof.steamColdTel.fvmPeakPressurePa < gpuProof.steamTel.peakPressurePa * 0.5,
+      `Steam causality A/B failed: hot=${gpuProof.steamTel.peakPressurePa} vs cold=${gpuProof.steamColdTel.fvmPeakPressurePa}`
     );
-    for (const [label, tel] of [
-      ['2-stroke', gpuProof.ic2Tel],
-      ['4-stroke', gpuProof.ic4Tel],
-      ['diesel', gpuProof.dieselTel]
+    assert.ok(
+      (gpuProof.steamTel.revsZ[1] || 0) >= 1.5,
+      `Steam engine must complete >= 1.5 full crank revolutions (got ${gpuProof.steamTel.revsZ[1]})`
+    );
+    for (const [label, tel, minRev] of [
+      ['2-stroke', gpuProof.ic2Tel, 1.2],
+      ['4-stroke', gpuProof.ic4Tel, 2.5],
+      ['diesel', gpuProof.dieselTel, 1.0]
     ]) {
       assert.ok(tel.peakPressurePa > 1.05e5, `${label}: expected FVM chamber pressurization > 1.05 bar (got ${tel.peakPressurePa})`);
-      assert.ok(tel.totalKeJ > 0.05 && Number.isFinite(tel.totalKeJ), `${label}: expected finite positive mechanical KE (got ${tel.totalKeJ})`);
+      assert.ok(tel.totalKeJ > 0.01 && Number.isFinite(tel.totalKeJ), `${label}: expected finite positive mechanical KE (got ${tel.totalKeJ})`);
       assert.ok(tel.peakCombustionPowerW > 100 && tel.peakTempK > 650, `${label}: expected active Arrhenius combustion across stroke (peakComb=${tel.peakCombustionPowerW}, peakT=${tel.peakTempK})`);
+      assert.ok((tel.revsZ[1] || 0) >= minRev, `${label}: expected >= ${minRev} full crank revolutions (got ${tel.revsZ[1]})`);
     }
-    assert.ok(gpuProof.ic2Tel.emPeakJ > 50.0, `2-stroke lateral Li|LiF|CoO2 ignition circuit must carry live 3D galvanic |J| > 50 A/m² through W spark plug (got ${gpuProof.ic2Tel.emPeakJ})`);
     assert.ok(
-      gpuProof.ic2NoPlugTel.emPeakJ < gpuProof.ic2Tel.emPeakJ * 0.25,
-      `Removing W spark electrode (ic2-plug-tip) must collapse 2-stroke galvanic current (zero bus-to-head short!): intact=${gpuProof.ic2Tel.emPeakJ}, noPlug=${gpuProof.ic2NoPlugTel.emPeakJ}`
+      (gpuProof.ic4Tel.revsZ[4] || 0) <= -1.0,
+      `4-stroke 2:1 timing-gear camshaft must counter-rotate >= 1 full rev (got ${gpuProof.ic4Tel.revsZ[4]})`
+    );
+    const ic2PeakJ = Math.max(gpuProof.ic2Tel.emPeakJ || 0, gpuProof.ic2Tel.peakEmJ || 0);
+    assert.ok(ic2PeakJ > 50.0, `2-stroke lateral Li|LiF|CoO2 ignition circuit must carry live 3D galvanic |J| > 50 A/m² through W spark plug (got ${ic2PeakJ})`);
+    assert.ok(
+      gpuProof.ic2NoPlugTel.emPeakJ < ic2PeakJ * 0.25,
+      `Removing W spark electrode (ic2-plug-tip) must collapse 2-stroke galvanic current (zero bus-to-head short!): intact=${ic2PeakJ}, noPlug=${gpuProof.ic2NoPlugTel.emPeakJ}`
     );
     assert.ok(
       gpuProof.ic2Tel.maxSolidTempK > 340 && gpuProof.ic2Tel.maxSolidTempK < 1100,

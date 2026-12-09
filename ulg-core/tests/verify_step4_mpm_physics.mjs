@@ -852,14 +852,18 @@ from playwright.sync_api import sync_playwright
 port = int(sys.argv[1])
 errors = []
 is_linux = sys.platform.startswith("linux")
-chrome_path = "/usr/bin/google-chrome" if is_linux else "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+chrome_candidates = (
+    ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+    if is_linux else ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+)
+chrome_path = next((p for p in chrome_candidates if os.path.exists(p)), None)
 args = (
     ["--headless=new", "--use-angle=vulkan", "--enable-features=Vulkan,UseSkiaRenderer", "--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]
     if is_linux else ["--headless=new", "--enable-unsafe-webgpu", "--enable-features=WebGPU"]
 )
 with sync_playwright() as p:
     browser = p.chromium.launch(
-        executable_path=chrome_path if os.path.exists(chrome_path) else None,
+        executable_path=chrome_path,
         headless=True,
         args=args
     )
@@ -879,8 +883,9 @@ with sync_playwright() as p:
         browser.close()
 `;
 
+      const pyBin = process.env.PYTHON || (process.platform === 'darwin' ? '/usr/bin/python3' : 'python3');
       const exitCode = await new Promise((resolve, reject) => {
-        const child = spawn('/usr/bin/python3', ['-c', pyScript, String(port)], {
+        const child = spawn(pyBin, ['-c', pyScript, String(port)], {
           stdio: ['ignore', 'pipe', 'pipe']
         });
         child.stdout.on('data', (chunk) => process.stdout.write(chunk));

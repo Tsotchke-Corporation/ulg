@@ -51,6 +51,7 @@ echo "==> [1/4] Pure-Node Phase 0, Phase 2, ulg-view/ulg-apps, @tsotchkecorp/ulg
 
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/tests/test_phase0_hygiene_and_newton3.mjs" | tail -n 6
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/tests/test_phase2_cutover.mjs" | tail -n 8
+bash "${REPO_ROOT}/ulg-view/native/build_native.sh" > /dev/null
 "${NODE_BIN}" "${REPO_ROOT}/ulg-view/test_phase4a_view_and_apps.mjs" | head -n 1
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/pkg/test_pkg_and_opfs.mjs" | tail -n 6
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/io/test_io_formats.mjs"

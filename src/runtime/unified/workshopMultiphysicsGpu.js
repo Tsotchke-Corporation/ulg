@@ -107,8 +107,8 @@ const MAX_CONTACTS = 16384;
 const CONTACT_STREAM_HEADER_BYTES = 16; // 4 x u32 (count + pad0..2)
 const CONTACT_ROW_BYTES = 64;   // 4 x vec4<f32>
 const WRENCH_WORDS = 8;         // 8 x atomic<u32> IEEE-754 f32 CAS = 32 B/body
-const GRAM_WORDS = 28;          // 28 x atomic<i32> = 112 B/body
-const GRAM_BYTES = 112;
+const GRAM_WORDS = 36;          // 36 x atomic<i32> = 144 B/body (0..22 Gram/rest, 23..25 dx, 26..28 Knuth pos_lo, 29..31 angular rest tau, 32..35 pad)
+const GRAM_BYTES = 144;
 const TELEMETRY_BYTES = 128;    // 8 x vec4<f32>
 
 export const WORKSHOP_MULTIPHYSICS_LAW_ADAPTER = Object.freeze({
@@ -405,6 +405,7 @@ struct ContactStreamRead {
 @group(0) @binding(3) var<storage, read> contact_stream: ContactStreamRead;
 @group(0) @binding(4) var<storage, read_write> gram_accum: array<atomic<i32>>;
 
+const GRAM_WORDS_U: u32 = 36u;
 const GRAM_DP_SCALE: f32 = 1.0e5;
 const GRAM_DW_SCALE: f32 = 6.0e4;
 const GRAM_M_SCALE: f32  = 3.2768e4;
@@ -468,12 +469,74 @@ fn solve_spd3(m00: f32, m11: f32, m22: f32, m01: f32, m02: f32, m12: f32, b: vec
 fn ppf_clear_substep_rest(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
   if (bi >= u.counts.x) { return; }
-  let off = bi * 28u;
+  let off = bi * GRAM_WORDS_U;
   for (var k = 13u; k < 17u; k = k + 1u) {
     atomicStore(&gram_accum[off + k], 0i);
   }
-  for (var k = 23u; k < 26u; k = k + 1u) {
+  for (var k = 29u; k < 32u; k = k + 1u) {
     atomicStore(&gram_accum[off + k], 0i);
+  }
+  let b = bodies[bi];
+  let dt = max(1.0e-5, u.domain_min.w);
+  let dx0 = select(b.pos_m.xyz - prev_bodies[bi * 4u + 0u].xyz, prev_bodies[bi * 4u + 2u].xyz * dt, is_dynamic_body(b));
+  atomicStore(&gram_accum[off + 23u], bitcast<i32>(dx0.x));
+  atomicStore(&gram_accum[off + 24u], bitcast<i32>(dx0.y));
+  atomicStore(&gram_accum[off + 25u], bitcast<i32>(dx0.z));
+}
+
+@compute @workgroup_size(64)
+fn ppf_count_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let ci = gid.x;
+  let total = min(u.counts.w, contact_stream.count);
+  if (ci >= total) { return; }
+  let row = contact_stream.rows[ci];
+  let ba_i = i32(round(row.cinfo.x));
+  let bb_i = i32(round(row.cinfo.y));
+  if (ba_i < 0 || u32(ba_i) >= u.counts.x) { return; }
+
+  let ba = bodies[u32(ba_i)];
+  if (ba.thermo.y < 0.05) { return; }
+  let dyn_a = is_dynamic_body(ba);
+  let ra_w = q_rot(ba.quat, row.ra_rest.xyz);
+  let prev_a_p = prev_bodies[u32(ba_i) * 4u + 0u].xyz;
+  let dx_a = load_body_vec3_bits(u32(ba_i), 23u);
+  let lo_a = load_body_vec3_bits(u32(ba_i), 26u);
+
+  var rb_w = vec3<f32>(0.0);
+  var dyn_b = false;
+  var pa_minus_pb = vec3<f32>(0.0, prev_a_p.y + (lo_a.y + dx_a.y) + ra_w.y, 0.0);
+  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
+    let bb = bodies[u32(bb_i)];
+    if (bb.thermo.y < 0.05) { return; }
+    rb_w = q_rot(bb.quat, row.rb_kind.xyz);
+    let prev_b_p = prev_bodies[u32(bb_i) * 4u + 0u].xyz;
+    let dx_b = load_body_vec3_bits(u32(bb_i), 23u);
+    let lo_b = load_body_vec3_bits(u32(bb_i), 26u);
+    pa_minus_pb = (prev_a_p - prev_b_p) + (lo_a - lo_b) + (dx_a - dx_b) + (ra_w - rb_w);
+    dyn_b = is_dynamic_body(bb);
+  }
+  if (!dyn_a && !dyn_b) { return; }
+
+  let n = safe_norm3(row.n_ref.xyz, vec3<f32>(0.0, 1.0, 0.0));
+  let g = dot(pa_minus_pb, n);
+  let delta_n = ppf_barrier_step(g, u.env_p.w, row.cinfo.z);
+  if (delta_n <= 1.0e-7) { return; }
+
+  let va_pre = prev_bodies[u32(ba_i) * 4u + 2u].xyz;
+  let wa_pre = prev_bodies[u32(ba_i) * 4u + 3u].xyz;
+  var vb_pre = vec3<f32>(0.0);
+  var wb_pre = vec3<f32>(0.0);
+  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
+    vb_pre = prev_bodies[u32(bb_i) * 4u + 2u].xyz;
+    wb_pre = prev_bodies[u32(bb_i) * 4u + 3u].xyz;
+  }
+  let v_rel_n = dot((va_pre + cross(wa_pre, ra_w)) - (vb_pre + cross(wb_pre, rb_w)), n);
+  let rest_val = clamp(row.ra_rest.w, 0.0, 0.92);
+  let v_excess = max(0.0, (-v_rel_n) - 0.35);
+  let g_rest = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.5 * u.env_p.w), 0.0, 1.0);
+  if (v_excess > 1.0e-4 && rest_val > 0.05 && g_rest > 0.0) {
+    if (dyn_a) { atomicAdd(&gram_accum[u32(ba_i) * GRAM_WORDS_U + 16u], 1i); }
+    if (bb_i >= 0 && dyn_b) { atomicAdd(&gram_accum[u32(bb_i) * GRAM_WORDS_U + 16u], 1i); }
   }
 }
 
@@ -481,13 +544,22 @@ fn ppf_clear_substep_rest(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn ppf_clear_gram(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
   if (bi >= u.counts.x) { return; }
-  let off = bi * 28u;
+  let off = bi * GRAM_WORDS_U;
   for (var k = 0u; k < 13u; k = k + 1u) {
     atomicStore(&gram_accum[off + k], 0i);
   }
   for (var k = 17u; k < 23u; k = k + 1u) {
     atomicStore(&gram_accum[off + k], 0i);
   }
+}
+
+fn load_body_vec3_bits(bi: u32, slot: u32) -> vec3<f32> {
+  let off = bi * GRAM_WORDS_U + slot;
+  return vec3<f32>(
+    bitcast<f32>(atomicLoad(&gram_accum[off + 0u])),
+    bitcast<f32>(atomicLoad(&gram_accum[off + 1u])),
+    bitcast<f32>(atomicLoad(&gram_accum[off + 2u]))
+  );
 }
 
 @compute @workgroup_size(64)
@@ -506,18 +578,28 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ra_w = q_rot(ba.quat, row.ra_rest.xyz);
   let inv_ma = select(0.0, 1.0 / ba.pos_m.w, dyn_a);
   let inv_Ia = select(vec3<f32>(0.0), vec3<f32>(1.0) / max(ba.inertia_r.xyz, vec3<f32>(1.0e-5)), dyn_a);
+  let prev_a_p = prev_bodies[u32(ba_i) * 4u + 0u].xyz;
+  let prev_a_q = prev_bodies[u32(ba_i) * 4u + 1u];
+  let dx_a = load_body_vec3_bits(u32(ba_i), 23u);
+  let lo_a = load_body_vec3_bits(u32(ba_i), 26u);
 
   var rb_w = vec3<f32>(0.0);
   var inv_mb = 0.0;
   var inv_Ib = vec3<f32>(0.0);
   var qb = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-  var pa_minus_pb = vec3<f32>(0.0, ba.pos_m.y + ra_w.y, 0.0);
+  var dx_b = vec3<f32>(0.0);
+  var prev_b_q = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  var pa_minus_pb = vec3<f32>(0.0, prev_a_p.y + (lo_a.y + dx_a.y) + ra_w.y, 0.0);
   if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
     let bb = bodies[u32(bb_i)];
     if (bb.thermo.y < 0.05) { return; }
     qb = bb.quat;
     rb_w = q_rot(bb.quat, row.rb_kind.xyz);
-    pa_minus_pb = (ba.pos_m.xyz - bb.pos_m.xyz) + (ra_w - rb_w);
+    let prev_b_p = prev_bodies[u32(bb_i) * 4u + 0u].xyz;
+    prev_b_q = prev_bodies[u32(bb_i) * 4u + 1u];
+    dx_b = load_body_vec3_bits(u32(bb_i), 23u);
+    let lo_b = load_body_vec3_bits(u32(bb_i), 26u);
+    pa_minus_pb = (prev_a_p - prev_b_p) + (lo_a - lo_b) + (dx_a - dx_b) + (ra_w - rb_w);
     if (is_dynamic_body(bb)) {
       inv_mb = 1.0 / bb.pos_m.w;
       inv_Ib = vec3<f32>(1.0) / max(bb.inertia_r.xyz, vec3<f32>(1.0e-5));
@@ -540,15 +622,10 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let imp_n = n * j_n;
   let w_n = 1.0;
 
-  let prev_a_p = prev_bodies[u32(ba_i) * 4u + 0u].xyz;
-  let prev_a_q = prev_bodies[u32(ba_i) * 4u + 1u];
-  let da_move = (ba.pos_m.xyz - prev_a_p) + (ra_w - q_rot(prev_a_q, row.ra_rest.xyz));
+  let da_move = dx_a + (ra_w - q_rot(prev_a_q, row.ra_rest.xyz));
   var db_move = vec3<f32>(0.0);
   if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
-    let bb = bodies[u32(bb_i)];
-    let prev_b_p = prev_bodies[u32(bb_i) * 4u + 0u].xyz;
-    let prev_b_q = prev_bodies[u32(bb_i) * 4u + 1u];
-    db_move = (bb.pos_m.xyz - prev_b_p) + (rb_w - q_rot(prev_b_q, row.rb_kind.xyz));
+    db_move = dx_b + (rb_w - q_rot(prev_b_q, row.rb_kind.xyz));
   }
   let slip = da_move - db_move;
   let slip_t = slip - n * dot(slip, n);
@@ -556,7 +633,7 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   var imp_t = vec3<f32>(0.0);
   var t_hat = vec3<f32>(0.0);
   var w_t = 0.0;
-  let fric_gate = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.35 * u.env_p.w), 0.0, 1.0);
+  let fric_gate = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.96 * u.env_p.w), 0.0, 1.0);
   let mu_active = row.cinfo.w * fric_gate;
   if (slip_len > 1.0e-6 && mu_active > 1.0e-4) {
     t_hat = slip_t / slip_len;
@@ -564,7 +641,8 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rxb_t = cross(rb_w, t_hat);
     let kt_a = inv_ma + dot(rxa_t, apply_inv_I_world(ba.quat, inv_Ia, rxa_t));
     let kt_b = inv_mb + dot(rxb_t, apply_inv_I_world(qb, inv_Ib, rxb_t));
-    let reg = slip_len / max(0.0015, slip_len);
+    let slip_reg = max(1.0e-5, 0.025 * u.domain_min.w);
+    let reg = slip_len / max(slip_reg, slip_len);
     let j_t_max = mu_active * j_n * reg;
     let j_t = min(j_t_max, slip_len / max(1.0e-6, kt_a + kt_b));
     imp_t = -t_hat * j_t;
@@ -599,9 +677,15 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dw_unit_b = apply_inv_I_world(qb, inv_Ib, -rxb_n);
     j_rest_pair_cap = min(j_rest_pair_cap, pairwise_speed_impulse_cap(wb_pre, dw_unit_b, MAX_PAIRWISE_ANG_SPEED));
   }
-  let j_rest_scalar = min(j_rest_raw, j_rest_pair_cap);
+  // Symmetric pair-degree normalization w_e = 1 / max(deg_A, deg_B) from ppf_count_bounce:
+  //   1. Exact Newton's 3rd Law & angular momentum conservation (w_AB === w_BA, +q_j / -q_j)
+  //   2. Mesh-tessellation-invariant passivity (sum_{e ni v} w_e <= 1 => no M*bounce explosion & provable speed bound!)
+  let deg_a = select(0i, atomicLoad(&gram_accum[u32(ba_i) * GRAM_WORDS_U + 16u]), inv_ma > 0.0);
+  let deg_b = select(0i, atomicLoad(&gram_accum[u32(bb_i) * GRAM_WORDS_U + 16u]), bb_i >= 0 && inv_mb > 0.0);
+  let deg_pair = f32(max(1i, max(deg_a, deg_b)));
+  let j_rest_scalar = min(j_rest_raw, j_rest_pair_cap) / deg_pair;
   let j_rest_vec = n * j_rest_scalar;
-  let has_bounce = (j_rest_scalar > 1.0e-4) && (j_rest_vec.x == j_rest_vec.x) && (j_rest_vec.y == j_rest_vec.y) && (j_rest_vec.z == j_rest_vec.z);
+  let has_bounce = (j_rest_scalar > 1.0e-5) && (j_rest_vec.x == j_rest_vec.x) && (j_rest_vec.y == j_rest_vec.y) && (j_rest_vec.z == j_rest_vec.z);
   let q_jx = select(0i, i32(round(clamp(j_rest_vec.x, -REST_IMP_PER_CONTACT_CAP, REST_IMP_PER_CONTACT_CAP) * GRAM_DV_SCALE)), has_bounce);
   let q_jy = select(0i, i32(round(clamp(j_rest_vec.y, -REST_IMP_PER_CONTACT_CAP, REST_IMP_PER_CONTACT_CAP) * GRAM_DV_SCALE)), has_bounce);
   let q_jz = select(0i, i32(round(clamp(j_rest_vec.z, -REST_IMP_PER_CONTACT_CAP, REST_IMP_PER_CONTACT_CAP) * GRAM_DV_SCALE)), has_bounce);
@@ -625,7 +709,7 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   if (inv_ma > 0.0) {
-    let off = u32(ba_i) * 28u;
+    let off = u32(ba_i) * GRAM_WORDS_U;
     let dp = imp_tot * inv_ma;
     let dw_n = apply_inv_I_world(ba.quat, inv_Ia, cross(ra_w, imp_n));
     let dw_t = select(vec3<f32>(0.0), apply_inv_I_world(ba.quat, inv_Ia, cross(ra_w, imp_t)), w_t > 0.0);
@@ -670,14 +754,13 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (q_jx != 0i) { atomicAdd(&gram_accum[off + 13u], q_jx); }
       if (q_jy != 0i) { atomicAdd(&gram_accum[off + 14u], q_jy); }
       if (q_jz != 0i) { atomicAdd(&gram_accum[off + 15u], q_jz); }
-      if (q_tax != 0i) { atomicAdd(&gram_accum[off + 23u], q_tax); }
-      if (q_tay != 0i) { atomicAdd(&gram_accum[off + 24u], q_tay); }
-      if (q_taz != 0i) { atomicAdd(&gram_accum[off + 25u], q_taz); }
-      atomicAdd(&gram_accum[off + 16u], 1i);
+      if (q_tax != 0i) { atomicAdd(&gram_accum[off + 29u], q_tax); }
+      if (q_tay != 0i) { atomicAdd(&gram_accum[off + 30u], q_tay); }
+      if (q_taz != 0i) { atomicAdd(&gram_accum[off + 31u], q_taz); }
     }
   }
   if (bb_i >= 0 && inv_mb > 0.0) {
-    let off = u32(bb_i) * 28u;
+    let off = u32(bb_i) * GRAM_WORDS_U;
     let dp = -imp_tot * inv_mb;
     let dw_n = apply_inv_I_world(qb, inv_Ib, cross(rb_w, -imp_n));
     let dw_t = select(vec3<f32>(0.0), apply_inv_I_world(qb, inv_Ib, cross(rb_w, -imp_t)), w_t > 0.0);
@@ -722,10 +805,9 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (q_jx != 0i) { atomicAdd(&gram_accum[off + 13u], -q_jx); }
       if (q_jy != 0i) { atomicAdd(&gram_accum[off + 14u], -q_jy); }
       if (q_jz != 0i) { atomicAdd(&gram_accum[off + 15u], -q_jz); }
-      if (q_tbx != 0i) { atomicAdd(&gram_accum[off + 23u], q_tbx); }
-      if (q_tby != 0i) { atomicAdd(&gram_accum[off + 24u], q_tby); }
-      if (q_tbz != 0i) { atomicAdd(&gram_accum[off + 25u], q_tbz); }
-      atomicAdd(&gram_accum[off + 16u], 1i);
+      if (q_tbx != 0i) { atomicAdd(&gram_accum[off + 29u], q_tbx); }
+      if (q_tby != 0i) { atomicAdd(&gram_accum[off + 30u], q_tby); }
+      if (q_tbz != 0i) { atomicAdd(&gram_accum[off + 31u], q_tbz); }
     }
   }
 }
@@ -736,7 +818,7 @@ fn ppf_apply_deltas(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (bi >= u.counts.x) { return; }
   var b = bodies[bi];
   if (!is_dynamic_body(b)) { return; }
-  let off = bi * 28u;
+  let off = bi * GRAM_WORDS_U;
   let cnt = atomicLoad(&gram_accum[off + 12u]);
   if (cnt <= 0i) { return; }
 
@@ -776,7 +858,13 @@ fn ppf_apply_deltas(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dp_s = clamp(dp_eff * 0.72, vec3<f32>(-0.04), vec3<f32>(0.04));
   let dw_s = clamp(dw_eff * 0.48, vec3<f32>(-0.18), vec3<f32>(0.18));
 
-  b.pos_m = vec4<f32>(b.pos_m.xyz + dp_s, b.pos_m.w);
+  let dx_new = load_body_vec3_bits(bi, 23u) + dp_s;
+  let lo_cur = load_body_vec3_bits(bi, 26u);
+  let p_prev = prev_bodies[bi * 4u + 0u].xyz;
+  atomicStore(&gram_accum[off + 23u], bitcast<i32>(dx_new.x));
+  atomicStore(&gram_accum[off + 24u], bitcast<i32>(dx_new.y));
+  atomicStore(&gram_accum[off + 25u], bitcast<i32>(dx_new.z));
+  b.pos_m = vec4<f32>(p_prev + (lo_cur + dx_new), b.pos_m.w);
   b.quat = q_norm(b.quat + 0.5 * q_mul(vec4<f32>(dw_s, 0.0), b.quat));
   b.diag.w = f32(cnt);
   bodies[bi] = b;
@@ -791,15 +879,27 @@ fn ppf_recover_velocities(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dt = max(1.0e-5, u.domain_min.w);
   let p_prev = prev_bodies[bi * 4u + 0u].xyz;
   let q_prev = prev_bodies[bi * 4u + 1u];
+  let off = bi * GRAM_WORDS_U;
+  let dx_final = load_body_vec3_bits(bi, 23u);
+  let lo_cur = load_body_vec3_bits(bi, 26u);
 
-  var P = ((b.pos_m.xyz - p_prev) / dt) * b.pos_m.w;
+  // Exact Knuth TwoSum double-float position update + cancellation-free velocity/momentum recovery (P = m * dx / dt)
+  let y_k = dx_final + lo_cur;
+  let t_k = p_prev + y_k;
+  let bv_k = t_k - p_prev;
+  let lo_new = (p_prev - (t_k - bv_k)) + (y_k - bv_k);
+  b.pos_m = vec4<f32>(t_k, b.pos_m.w);
+  atomicStore(&gram_accum[off + 26u], bitcast<i32>(lo_new.x));
+  atomicStore(&gram_accum[off + 27u], bitcast<i32>(lo_new.y));
+  atomicStore(&gram_accum[off + 28u], bitcast<i32>(lo_new.z));
+
+  var P = (dx_final / dt) * b.pos_m.w;
   let dq = q_mul(b.quat, q_conj(q_prev));
   let sgn = select(-1.0, 1.0, dq.w >= 0.0);
   let w_pos = (2.0 * sgn * dq.xyz) / dt;
   let L_loc_pos = q_rot_inv(b.quat, w_pos) * max(b.inertia_r.xyz, vec3<f32>(1.0e-5));
   var L = q_rot(b.quat, L_loc_pos);
 
-  let off = bi * 28u;
   let bounce_cnt = atomicLoad(&gram_accum[off + 16u]);
   if (bounce_cnt > 0i) {
     // Recover linear & angular momentum directly from accumulated pairwise restitution impulses
@@ -812,14 +912,13 @@ fn ppf_recover_velocities(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     let inv_tau = 1.0 / GRAM_TAU_SCALE;
     let tau_rest = vec3<f32>(
-      gram_load(&gram_accum[off + 23u], inv_tau),
-      gram_load(&gram_accum[off + 24u], inv_tau),
-      gram_load(&gram_accum[off + 25u], inv_tau)
+      gram_load(&gram_accum[off + 29u], inv_tau),
+      gram_load(&gram_accum[off + 30u], inv_tau),
+      gram_load(&gram_accum[off + 31u], inv_tau)
     );
     P = P + j_rest;
     L = L + tau_rest;
   }
-  var v = P / b.pos_m.w;
 
   b.lin_mom_drag = vec4<f32>(P, b.lin_mom_drag.w);
   b.ang_mom_drag = vec4<f32>(L, b.ang_mom_drag.w);
@@ -1008,6 +1107,7 @@ function getOrCreateWorkshopPpfPipelines(device) {
     ppfPrepIndirect: mkPipe(mPrepInd, 'ppf_prepare_indirect', bglPrepInd),
     ppfContactHeat: mkPipe(mContactHeat, 'ppf_contact_heat', bglContactHeat),
     ppfClearSubstepRest: mkPipe(mPpfSolve, 'ppf_clear_substep_rest', bglPpfSolve),
+    ppfCountBounce: mkPipe(mPpfSolve, 'ppf_count_bounce', bglPpfSolve),
     ppfClearGram: mkPipe(mPpfSolve, 'ppf_clear_gram', bglPpfSolve),
     ppfAccum: mkPipe(mPpfSolve, 'ppf_accumulate_contacts', bglPpfSolve),
     ppfApply: mkPipe(mPpfSolve, 'ppf_apply_deltas', bglPpfSolve),
@@ -1168,14 +1268,32 @@ function buildInitialFieldArrays(compiled) {
 
         const fo = idx * 16;
         if (fillId === 1) {
-          const rhoW = fillTempK > 450 ? 220.0 : 880.0;
-          const eW = 4186.0 * Math.max(10, fillTempK - 273.15) + (fillTempK > 450 ? 3.5e5 : 0);
-          fluidInit[fo + 0] = rhoW;
-          fluidInit[fo + 4] = rhoW * eW;
-          fluidInit[fo + 8] = fillTempK > 450 ? 1.6e6 : pAmb;
-          fluidInit[fo + 9] = fillTempK;
-          fluidInit[fo + 10] = fillTempK > 450 ? 0.25 : 0.0;
-          fluidInit[fo + 11] = 1.0;
+          if (fillTempK > 375.0) {
+            // Smooth Clausius-Clapeyron wet-steam saturation density (compressible ~24 kg/m³ boiler steam at 380..460 K,
+            // smoothly ramping to 220 kg/m³ dense pressurized BWR water-steam mixture at >= 520 K) + exact IAPWS-97 latent energy!
+            const bwrBlend = Math.min(1.0, Math.max(0.0, (fillTempK - 460.0) / 60.0));
+            const sBlend = bwrBlend * bwrBlend * (3.0 - 2.0 * bwrBlend);
+            const rhoW = 24.0 + 196.0 * sBlend;
+            const pSat = Math.min(2.15e7, 101325.0 * Math.exp(13.68 * (1.0 - 373.15 / fillTempK)));
+            const dpDt = pSat * (13.68 * 373.15 / (fillTempK * fillTempK));
+            const eLat = Math.max(0.0, fillTempK * dpDt - pSat) * Math.max(0.0, (1.0 / rhoW) - 0.001);
+            const eW = 4186.0 * Math.max(10.0, fillTempK - 273.15) + eLat;
+            fluidInit[fo + 0] = rhoW;
+            fluidInit[fo + 4] = rhoW * eW;
+            fluidInit[fo + 8] = Math.max(pAmb, pSat);
+            fluidInit[fo + 9] = fillTempK;
+            fluidInit[fo + 10] = Math.min(0.45, Math.max(0.05, (fillTempK - 373.15) / 220.0));
+            fluidInit[fo + 11] = 1.0;
+          } else {
+            const rhoW = 880.0;
+            const eW = 4186.0 * Math.max(10, fillTempK - 273.15);
+            fluidInit[fo + 0] = rhoW;
+            fluidInit[fo + 4] = rhoW * eW;
+            fluidInit[fo + 8] = pAmb;
+            fluidInit[fo + 9] = fillTempK;
+            fluidInit[fo + 10] = 0.0;
+            fluidInit[fo + 11] = 1.0;
+          }
         } else if (fillId === 2) {
           const tInit = Math.max(320, fillTempK);
           const rhoMix = Math.max(0.75, pAmb / (287.0 * tInit));
@@ -1221,8 +1339,8 @@ function buildInitialFieldArrays(compiled) {
  */
 export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   gridDims = [24, 18, 24],
-  substepsPerFrame = 3,
-  ppfIterations = 12,
+  substepsPerFrame = 4,
+  ppfIterations = 16,
   eshkolClosuresEnabled = true,
   label = 'ulg-workshop-emergent'
 } = {}) {
@@ -1320,6 +1438,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
   device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
   device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));
+  device.queue.writeBuffer(gramBuf, 0, new Int32Array(Math.max(1, compiled.bodyCount) * GRAM_WORDS));
   if (collisionMeshes.subDescBytes.byteLength > 0) device.queue.writeBuffer(meshSubDescBuf, 0, collisionMeshes.subDescBytes);
   if (collisionMeshes.vertsF32.byteLength > 0) device.queue.writeBuffer(meshVertsBuf, 0, collisionMeshes.vertsF32);
   if (collisionMeshes.trisBytes.byteLength > 0) device.queue.writeBuffer(meshTrisBuf, 0, collisionMeshes.trisBytes);
@@ -1400,7 +1519,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     f32[12] = compiled.environment.ambientPressurePa;
     f32[13] = compiled.environment.ambientTempK;
     f32[14] = compiled.environment.floorMuScale;
-    f32[15] = 0.004;
+    f32[15] = 0.0020;
     f32[16] = iterFlag;
     f32[17] = 0.0;
     f32[18] = compiled.eosMode;
@@ -1425,8 +1544,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const wgBodies = Math.max(1, Math.ceil(Math.max(1, compiled.bodyCount) / 64));
   const wgMeshVerts = collisionMeshes.vertCount > 0 ? Math.ceil(collisionMeshes.vertCount / 64) : 0;
   const wgMeshEdges = collisionMeshes.edgeCount > 0 ? Math.ceil(collisionMeshes.edgeCount / 64) : 0;
-  const nSubFixed = Math.max(1, Math.min(6, Math.trunc(Number(substepsPerFrame) || 3)));
-  const nItersFixed = Math.max(4, Math.min(24, Math.trunc(Number(ppfIterations) || 12)));
+  const nSubFixed = Math.max(1, Math.min(8, Math.trunc(Number(substepsPerFrame) || 4)));
+  const nItersFixed = Math.max(4, Math.min(24, Math.trunc(Number(ppfIterations) || 16)));
 
   // 2. Compose ONE Canonical Executing UnifiedLawGraph over `world`!
   const lawGraph = createUnifiedLawGraph(world, { label: `${label}-dag` });
@@ -1477,11 +1596,28 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     after: [rasterOp.id, fvmOp.id]
   }));
 
+  // Run MPM Continuum BEFORE Rigid-PPF so two-way molten debris reaction wrenches (splash, buoyancy, drag, heat)
+  // accumulated by `mpm_couple_rigid_voxels` into `world.wrenchBuf` are consumed by `predict_bodies_se3` on the same frame!
+  const mpmOp = lawGraph.registerOperator(createUnifiedMlsMpmContinuumOperator(world, {
+    after: [rasterOp.id, fvmOp.id, chemOp.id],
+    substeps: compiled.continuumParts.length > 0 ? 12 : 4,
+    xpbdIters: compiled.continuumParts.length > 0 ? 4 : 0,
+    floorYM: 0.0,
+    muFriction: 0.45 * compiled.environment.floorMuScale,
+    velDragS1: 0.08,
+    ambientTempK: compiled.environment.ambientTempK,
+    enableShellSpawning: false,
+    rigidBodiesBuf: compiled.bodyCount > 0 ? bodiesBuf : null,
+    rigidSubsBuf: compiled.subCount > 0 ? subsBuf : null,
+    rigidBodyCount: compiled.bodyCount,
+    rigidSubCount: compiled.subCount
+  }));
+
   const rigidPpfOp = lawGraph.registerOperator(Object.freeze({
     id: 'workshop-rigid-mesh-ppf',
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     adapterMode: LAW_ADAPTER_MODES.SOLID_PROXY,
-    after: Object.freeze([rasterOp.id, emOp.id, nucOp.id, fvmOp.id, chemOp.id]),
+    after: Object.freeze([rasterOp.id, emOp.id, nucOp.id, fvmOp.id, chemOp.id, mpmOp.id]),
     isActive: () => compiled.bodyCount > 0,
     prepareStep(_w, dtS) {
       const dtSub = Math.max(1e-5, dtS / nSubFixed);
@@ -1525,6 +1661,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         pass.setPipeline(pipelines.ppfClearSubstepRest);
         pass.setBindGroup(0, bgPpfSolve);
         pass.dispatchWorkgroups(wgBodies);
+        pass.setPipeline(pipelines.ppfCountBounce);
+        pass.setBindGroup(0, bgPpfSolve);
+        pass.dispatchWorkgroupsIndirect(indirectArgsBuf, 0);
         for (let k = 0; k < nItersFixed; k += 1) {
           pass.setPipeline(pipelines.ppfClearGram);
           pass.setBindGroup(0, bgPpfSolve);
@@ -1543,21 +1682,6 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       pass.end();
       return null;
     }
-  }));
-
-  const mpmOp = lawGraph.registerOperator(createUnifiedMlsMpmContinuumOperator(world, {
-    after: [rigidPpfOp.id, chemOp.id],
-    substeps: compiled.continuumParts.length > 0 ? 12 : 4,
-    xpbdIters: compiled.continuumParts.length > 0 ? 4 : 0,
-    floorYM: 0.0,
-    muFriction: 0.45 * compiled.environment.floorMuScale,
-    velDragS1: 0.08,
-    ambientTempK: compiled.environment.ambientTempK,
-    enableShellSpawning: false,
-    rigidBodiesBuf: compiled.bodyCount > 0 ? bodiesBuf : null,
-    rigidSubsBuf: compiled.subCount > 0 ? subsBuf : null,
-    rigidBodyCount: compiled.bodyCount,
-    rigidSubCount: compiled.subCount
   }));
 
   // Parallel Telemetry Reduction Operator inside the exact same UnifiedLawGraph submit!
@@ -1793,6 +1917,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
     device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
     device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));
+    device.queue.writeBuffer(gramBuf, 0, new Int32Array(Math.max(1, compiled.bodyCount) * GRAM_WORDS));
     device.queue.writeBuffer(world.fluidBufA, 0, fluidInit);
     device.queue.writeBuffer(world.fluidBufB, 0, fluidInit);
     device.queue.writeBuffer(world.emBufA, 0, emInit);
@@ -1853,6 +1978,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get bodiesBuf() { return bodiesBuf; },
     get subsBuf() { return subsBuf; },
     get matBuf() { return matBuf; },
+    get contactsBuf() { return contactsBuf; },
     get voxBuf() { return world.solidVoxelBuf; },
     get emBuf() { return world.emBufA; },
     get fluidBuf() { return world.fluidReadBuf; },

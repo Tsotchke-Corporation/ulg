@@ -3,6 +3,7 @@ const GPU_SHADER_STAGE = {
 };
 
 const DEVICE_COMPUTE_PIPELINE_CACHE = new WeakMap();
+const DEVICE_AUTO_COMPUTE_PIPELINE_CACHE = new WeakMap();
 const DEVICE_SHADER_MODULE_CACHE = new WeakMap();
 const DEVICE_EXPLICIT_COMPUTE_LAYOUT_CACHE = new WeakMap();
 const DEVICE_PIPELINE_PREWARM_INFLIGHT = new WeakMap();
@@ -248,6 +249,86 @@ function cachedExplicitComputeLayout(device, { label, entryPoint, bindings }) {
   };
 }
 
+export function createCachedAutoComputePipeline(device, {
+  label,
+  code,
+  entryPoint = 'main',
+  constants = undefined
+} = {}) {
+  const keyDevice = unwrapWebGpuCacheDevice(device);
+  let cache = DEVICE_AUTO_COMPUTE_PIPELINE_CACHE.get(keyDevice);
+  if (!cache) {
+    cache = new Map();
+    DEVICE_AUTO_COMPUTE_PIPELINE_CACHE.set(keyDevice, cache);
+  }
+  const constKey = constants ? JSON.stringify(constants) : '';
+  const key = `${entryPoint}|${constKey}|${code}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const { module } = cachedShaderModule(device, {
+    label: `${label || entryPoint}-shader`,
+    code
+  });
+  const pipeline = device.createComputePipeline({
+    label,
+    layout: 'auto',
+    compute: constants
+      ? { module, entryPoint, constants }
+      : { module, entryPoint }
+  });
+  cache.set(key, pipeline);
+  return pipeline;
+}
+
+export async function prewarmCachedAutoComputePipeline(device, {
+  label,
+  code,
+  entryPoint = 'main',
+  constants = undefined
+} = {}) {
+  const keyDevice = unwrapWebGpuCacheDevice(device);
+  let cache = DEVICE_AUTO_COMPUTE_PIPELINE_CACHE.get(keyDevice);
+  if (!cache) {
+    cache = new Map();
+    DEVICE_AUTO_COMPUTE_PIPELINE_CACHE.set(keyDevice, cache);
+  }
+  const constKey = constants ? JSON.stringify(constants) : '';
+  const key = `${entryPoint}|${constKey}|${code}`;
+  if (cache.has(key)) {
+    return { pipeline: cache.get(key), cacheStatus: 'pipeline-cache-hit', prewarmed: false };
+  }
+  const inflight = pipelinePrewarmInflightForDevice(device);
+  const inflightKey = `auto|${key}`;
+  const pending = inflight.get(inflightKey);
+  if (pending) return pending;
+  const run = (async () => {
+    try {
+      const { module } = cachedShaderModule(device, {
+        label: `${label || entryPoint}-shader`,
+        code
+      });
+      const descriptor = {
+        label,
+        layout: 'auto',
+        compute: constants
+          ? { module, entryPoint, constants }
+          : { module, entryPoint }
+      };
+      const pipeline = typeof device.createComputePipelineAsync === 'function'
+        ? await device.createComputePipelineAsync(descriptor)
+        : device.createComputePipeline(descriptor);
+      if (!cache.has(key)) cache.set(key, pipeline);
+      return { pipeline: cache.get(key), cacheStatus: 'pipeline-prewarmed', prewarmed: true };
+    } catch (error) {
+      return { pipeline: null, cacheStatus: 'pipeline-prewarm-failed', prewarmed: false, error };
+    } finally {
+      inflight.delete(inflightKey);
+    }
+  })();
+  inflight.set(inflightKey, run);
+  return run;
+}
+
 export function createCachedExplicitComputePipeline(device, {
   cacheKey,
   label,
@@ -435,7 +516,7 @@ export function deferSubmittedWorkCleanup(device, cleanup) {
   // cleanup could destroy buffers a held command buffer still references.
   // Park the cleanup on the burst; the flush schedules it on a real fence.
   const burst = workerQueueSubmitBurstRecords.get(device);
-  if (burst?.open) {
+  if (burst?.open && (hasHeldBurstWork(burst) || burst.pooledPendingCopies.length > 0)) {
     burst.deferredCleanups.push(cleanup);
     burst.stats.deferredCleanupTotal += 1;
     return true;
@@ -569,7 +650,7 @@ export function deferConfirmedSubmittedWorkCleanup(device, cleanup, options = nu
   }
   state.waiters.add(ticket);
   const burst = workerQueueSubmitBurstRecords.get(device);
-  if (burst?.open) {
+  if (burst?.open && (hasHeldBurstWork(burst) || burst.pooledPendingCopies.length > 0)) {
     // A fence taken now would flush held work early. Preserve registration
     // order with ordinary cleanups; the flush starts this ticket's real fence.
     burst.deferredCleanups.push(ticket);

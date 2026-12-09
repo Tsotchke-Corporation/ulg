@@ -1252,3 +1252,68 @@ oracles:
         label: "Physical phonon/EM noise channels drive MoonLab/quantum_simulator QEC and cycle-coupled RTL-thermal co-simulation with conservation-gated SbNN fallback and SHA-256 receipts"
         event_names: [materials-qubit-silicon-codesign]
         event_contract_ids: [ulg2.atoms-to-qubits-to-silicon.v1]
+
+  # =========================================================================
+  # MLS-MPM Studio 95% Cold Boot & Emergent Workshop Machines Oracle
+  # =========================================================================
+  - name: ulg-mlsmpm-95pct-and-workshop-machines
+    target: mlsmpm-95pct-and-workshop-machines
+    aliases: [mlsmpm-95pct, workshop-machines, fix-mlsmpm-95pct-and-workshop-machines]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "MLS-MPM Studio fast cold boot past 95% and first-principles Workshop machines (low-slop bearings, multi-rev engines, forward cart + spinning passive front wheels, rigid-MPM molten debris coupling)"
+    assumes: >
+      All 6 MLS-MPM Studio presets clear the 95% loading gate cleanly on Desktop and Mobile
+      without breaking steady-state Section 3 GPU budgets, and all Workshop machines operate
+      strictly from ULG Gate 1-2 materials, 3D geometry, shape-agnostic 64-segment mesh PPF
+      with cancellation-free closest_pt_triangle and 48-bit Knuth TwoSum integration, tight
+      low-slop bearings with dual thrust collars, and two-way rigid-body <-> MLS-MPM molten
+      debris coupling with zero role/joint/shape-ID hacks.
+    authored: "2026-12-08"
+    review_by: "2027-02-15"
+    criteria:
+      - id: mlsmpm-workshop-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG first-principles, SS unification, Studio cold-boot, analytic floor contact, and two-way rigid-MPM coupling architecture invariants hold with zero blocking FAILs"
+        action: fix_mlsmpm_workshop_architecture_invariants
+
+      - id: studio-cold-boot-past-95pct-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [studio-cold-boot-past-95pct]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves all 6 MLS-MPM Studio presets clear 95% to 100% live rendering cleanly on Desktop & Mobile and Section 3 gpuprobe budgets hold"
+        action: run_test_execution_oracle_studio_cold_boot_past_95pct
+
+      - id: workshop-emergent-machines-full-rotation-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-emergent-machines-full-rotation]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves tight low-slop bearings, sustained multi-rev steam/2-stroke/4-stroke/diesel/turbine/gear rotation, and electric cart driving forward +X with spinning rear & passive front wheels (and forward without front wheels) plus Strip-All-Labels & causality A/B"
+        action: run_test_execution_oracle_workshop_emergent_machines_full_rotation
+
+      - id: workshop-continuum-and-rigid-melt-coupling-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuum-and-rigid-melt-coupling]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves Workshop continuum plasticity/fracture/Stefan melting, Gate 2 chemistry, and two-way rigid-body <-> MLS-MPM molten wheel debris interaction"
+        action: run_test_execution_oracle_workshop_continuum_and_rigid_melt_coupling
+
+      - id: workshop-mlsmpm-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/
+          - src/services/ulgMechanicsResidentStagePrewarm.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop operators or Studio prewarm"
+        action: replace_stubbed_paths_with_real_gpu_operators

@@ -14570,12 +14570,23 @@ export function createSphPhaseScene(container, {
               }) || null;
             const committedDisplayOwner =
               item.workerPresentationBridge?.displayOwner ?? 'main-native';
+            const committedNativeSurfacePresentationAvailable = Boolean(
+              result?.residentDraw?.visibleRendererBridge
+                === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
+              && result?.residentDraw
+                ?.surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted === true
+              && result?.renderBridge?.rendererBridge
+                === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
+              && hasVisibleResidentSurfaceDrawBridge(result.renderBridge)
+              && !nativeSurfaceBridgeFailureReason(result.renderBridge)
+            );
             scene.userData.sphMainThreadSurfaceDrawDisplayOwnership = {
               ...(scene.userData.sphMainThreadSurfaceDrawDisplayOwnership || {}),
               displayOwner: committedDisplayOwner,
               requestedDisplayOwner: 'main-native',
               mainNativeDisplayOwnershipDeferred:
                 committedDisplayOwner !== 'main-native',
+              committedNativeSurfacePresentationAvailable,
               nativeFirstFrameSubmittedBeforeOwnershipHandoff: true,
               workerDisplayOwnerStatus:
                 workerDisplayOwnerCommit?.status ?? null,
@@ -36933,6 +36944,35 @@ export function createSphPhaseScene(container, {
           : {}),
         chartId: 0
       };
+      const seedCleanupPassBudget = Number(
+        residentStepOptions?.schroederSpatialMechanical?.cleanupPassBudget
+        ?? residentStepOptions?.contactCleanupPassBudget
+      );
+      const seedSolverBudgetProfile = Number.isFinite(seedCleanupPassBudget) && seedCleanupPassBudget > 0
+        ? (seedCleanupPassBudget <= 16 ? 'studio' : (seedCleanupPassBudget <= 512 ? 'interactive' : 'batch'))
+        : 'studio';
+      const seedIncludeReactions = Boolean(
+        requestedDynamicReactionRoutingAllowed
+        || residentStepOptions?.enableChemicalReactions === true
+        || residentStepOptions?.reactions?.enabled === true
+        || (Array.isArray(residentStepOptions?.reactionRules) && residentStepOptions.reactionRules.length > 0)
+        || (Array.isArray(residentStepOptions?.reactions?.rules) && residentStepOptions.reactions.rules.length > 0)
+      );
+      const seedIncludeCoarseLevels = Boolean(
+        workerHierarchyConfig.enableTwoLevelMechanics === true
+        || workerHierarchyConfig.enableLevelChainMechanics === true
+        || (
+          Number.isFinite(workerHierarchyConfig.minLevel)
+          && Number.isFinite(workerHierarchyConfig.maxLevel)
+          && workerHierarchyConfig.maxLevel > workerHierarchyConfig.minLevel
+        )
+      );
+      const seedPrewarmScope = {
+        solverBudgetProfile: seedSolverBudgetProfile,
+        includeReactions: seedIncludeReactions,
+        includeCoarseLevels: seedIncludeCoarseLevels,
+        directoryAbiVersions: [1, 2]
+      };
       markResidentStepsProgress('resident-steps-worker-lane-seed-submitted', {
         laneId,
         stateKey,
@@ -37006,6 +37046,7 @@ export function createSphPhaseScene(container, {
                   },
                   schroederLaneSeed: {
                     lineage: { ...lineage.words },
+                    prewarmScope: seedPrewarmScope,
                     ...(laneState.supersededLane
                       ? { retireLane: { ...laneState.supersededLane } }
                       : {}),

@@ -29,7 +29,7 @@ test('fresh SS, aerosol, thermal and exact reaction entry points initialize with
   const protocol = new URL('../ulg-gpu-abi/src/schroederSpatialThermalProposalConstants.js', import.meta.url).href;
   for (const entry of ['schroederSpatialThermalProposalsGpu.js', 'sphThermalGpuKernel.js',
     'schroederSpatialEpochTransaction.js', 'sphAerosolParcelGpu.js', 'sphMlsMpmPostMechanicsClosure.js',
-    'sphExactReactionSourceGpu.js', 'sphExactReactionRoutingGpu.js',
+    'sphRetiredExactStubs.js', 'sphExactReactionRoutingGpu.js',
     'schroederSpatialReactionPlacementEpochGpu.js', 'schroederSpatialReactionProductPlacementGpu.js']) {
     const first = new URL('../src/runtime/sph/' + entry, import.meta.url).href;
     execFileSync(process.execPath, ['--input-type=module', '--eval',

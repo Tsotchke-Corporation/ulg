@@ -11,6 +11,31 @@
       1.7762184113291613e-05,
       9.604147924839856e-08
     ],
+    "phase0_phase1_precision": [
+      3.372e-07,
+      487.0,
+      15.0,
+      1.0,
+      10.0
+    ],
+    "phase2_facilities_and_eos": [
+      1.2212453270876722e-14,
+      0.0001999189674991729,
+      0.3029234156040418,
+      0.9161230325698853,
+      3.75689882166815e-07,
+      0.0,
+      5.6051321465168786e-08
+    ],
+    "phase3_phase4_phase5_stack": [
+      -1.14217064,
+      2.206e-16,
+      2.34e-05,
+      8.415e-12,
+      12.79,
+      1.02e-15,
+      611.0
+    ],
     "pressure_mg_pcg_mms": [
       2.0084024545237056,
       2.001235607534131
@@ -28,17 +53,20 @@
       "ulg-core/verify/run_4tier_vv.sh"
     ],
     "binary_sha256": "210855bfc32cdcce931819be9f29884d7ce9c1a9153c28630d2ec8763b2abf62",
-    "code_sha": "55f638ce37228c6f2c284aaec81aa05b0c430816",
-    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+step5_multiphysics+si_cu_dft",
-    "dataset_sha256": "eafeb64c855c4d4e40e8b1aba28050283dff100ec9152159a13a088100e7573e",
-    "harness_sha": "c087ee8354575fd7751c5aa701161c1e4616f2144ef58fdde68d42ad6ac5f9b5",
-    "instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0",
-    "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0",
+    "code_sha": "c8da41aca26b1a65481bfdfdacce788b0818a763",
+    "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
+    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
+    "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
+    "harness_sha": "9feb37e76808403902e92444237ffc06df787e0d40090fdb96f63abb131980d5",
+    "instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "model_id": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "node": "Atlas",
     "platform": "Darwin arm64",
-    "timestamp_utc": "2026-12-09T16:38:08Z"
+    "probe_instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "stack_sha256": "3dce4c0a76c50cd34577e9eb352ecd2bf661115c5841310302ee1afe5be7b5cb",
+    "timestamp_utc": "2026-12-09T18:38:59Z"
   },
   "schema": "ulg2.icc.numeric_baseline.v1"
 }

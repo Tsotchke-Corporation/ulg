@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import { mlsMpmGridUpdateWgsl } from '../ulg-gpu-abi/src/wgsl.js';
 import {
   SPH_PRESSURE_INTERFACE_FORCE_ROW_LAYOUT,

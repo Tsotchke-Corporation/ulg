@@ -4,7 +4,7 @@ import * as potential from '../src/runtime/material/thermalPotentialGpu.js';
 import * as workerLane from '../src/runtime/material/thermalPotentialWorkerLane.js';
 import { THERMAL_POTENTIAL_WORKER_ACK, thermalPotentialLineageKey, validateThermalPotentialWorkerResult } from '../src/runtime/material/thermalPotentialWorkerProtocol.js';
 import { tagWebGpuBufferDevice } from '../src/runtime/sph/sphGpuDeviceIdentity.js';
-import { ReservationLedger } from '../../peercompute/peercompute/src/peercompute/stateManager/ReservationLedger.js';
+import { ReservationLedger } from '../src/runtime/peercomputeCore.js';
 import { createResidentStateManagerCommitHandler } from '../src/runtime/peercomputeResidentCommitBridge.js';
 import { ULG_MLS_MPM_RESIDENT_STEPS_COMMIT_DELTA_SCHEMA as deltaSchema,
   ULG_MLS_MPM_RESIDENT_STEPS_STATE_DELTA_SCHEMA as stateSchema } from '../src/runtime/sph/sphMlsMpmGpuStep.js';

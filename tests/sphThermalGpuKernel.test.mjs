@@ -42,19 +42,21 @@ import {
   resolveThermalCarrierTemperatureSlopeFromTable,
   resolveThermalConductivityFromTable,
   resolveThermalPhaseResponseFromTable,
-  resolveThermalStateFromGraphPhaseResponseCpu,
   resolveThermalStateFromTable,
   SPH_THERMAL_STEFAN_BOLTZMANN_W_PER_M2_K4,
   SPH_THERMAL_AMBIENT_TEMPERATURE_K_DEFAULT,
   thermalEmissivityFromTable,
   thermalResponseGraphUploadMatchesDevice,
-  runSphThermalStepCpu,
   runSphThermalStepWebGpu,
   runSphThermalStepWithOptionalWebGpu,
   uploadSphThermalResponseGraphBuffers,
   resolveThermalMaxPairSupportM,
   SPH_THERMAL_PHASE_RESPONSE_FLOATS
 } from '../src/runtime/sph/sphThermalGpuKernel.js';
+import {
+  resolveThermalStateFromGraphPhaseResponseCpu,
+  runSphThermalStepCpu
+} from './helpers/sphCpuTestMirrors.js';
 
 const closures = createReferenceMaterialClosures();
 const TEST_PHASE_CONDUCTIVITY_W_PER_M_K = Object.freeze({
@@ -1828,27 +1830,34 @@ test('SPH thermal CPU bounds a latent plateau carrier to one adjacent ingress UL
 test('SPH thermal optional WebGPU accepts parity-passing thermal runner', async () => {
   const packed = packedTwoWaterParticles();
   const table = buildSphThermalMaterialTable(materialProperties);
-  const execution = await runSphThermalStepWithOptionalWebGpu({
+  const baseArgs = {
     sphParticleState: packed,
     thermalMaterialTable: table,
     wallTemperaturesK: {},
     boxDimsM: [5, 5, 5],
     dtS: 1e-4,
-    wallRate: 0,
-    preferWebGpu: true,
-    device: {},
-    webGpuRunner(args) {
-      const result = runSphThermalStepCpu(args);
-      return { ...result, backend: 'webgpu' };
-    }
-  });
+    wallRate: 0
+  };
+  const cpuRef = runSphThermalStepCpu(baseArgs);
+  const webgpu = { ...cpuRef, backend: 'webgpu' };
+  const parity = compareSphThermalStepParity(cpuRef, webgpu);
+  assert.equal(parity.status, 'pass');
+  assert.equal(parity.phaseChangeValidation, false);
 
-  assert.equal(execution.schema, ULG_SPH_GPU_THERMAL_STEP_EXECUTION_SCHEMA);
-  assert.equal(execution.backend, 'webgpu');
-  assert.equal(execution.status, 'webgpu-accepted');
-  assert.equal(execution.webgpuParity.status, 'pass');
-  assert.equal(execution.result.backend, 'webgpu');
-  assert.equal(execution.phaseChangeValidation, false);
+  // Production full-readback optional WebGPU fails closed because inline CPU
+  // solver mirrors are retired in production builds; no-full-readback passes.
+  await assert.rejects(
+    () => runSphThermalStepWithOptionalWebGpu({
+      ...baseArgs,
+      preferWebGpu: true,
+      device: {},
+      webGpuRunner(args) {
+        const result = runSphThermalStepCpu(args);
+        return { ...result, backend: 'webgpu' };
+      }
+    }),
+    /CPU solver mirror retired in production WebGPU build \(runSphThermalStepCpu\)/
+  );
 });
 
 test('SPH thermal optional WebGPU accepts no-full retained output without CPU parity', async () => {

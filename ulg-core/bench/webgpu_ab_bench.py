@@ -20,8 +20,9 @@ import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-WT = Path("/Users/tyr/Desktop/ULG/.worktrees/ulg2-proof-slice-mpm")
-PEERCOMPUTE_ROOT = Path("/Users/tyr/Desktop/peercompute/peercompute/src/peercompute")
+WT = Path(__file__).resolve().parents[2]
+_SIBLING_ROOT = WT.parents[2] if WT.parent.name == ".worktrees" else WT.parent
+PEERCOMPUTE_ROOT = _SIBLING_ROOT / "peercompute/peercompute/src/peercompute"
 GOLDEN_JSON = Path(sys.argv[1]) if len(sys.argv) > 1 else WT / "ulg-core/generated/sf64_golden.json"
 
 BENCH_HTML = """<!doctype html>

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import * as buffers from '../src/runtime/sph/sphGpuBuffers.js';
 import * as steps from '../src/runtime/sph/sphMlsMpmGpuStep.js';
 import * as thermal from '../src/runtime/sph/sphThermalGpuKernel.js';
@@ -312,11 +313,19 @@ for (const spatialStep of [false, true]) {
         lineageMaterialIds: new Float32Array([f.packed.thermo[0]]), opticalClosureTable: opticalTable }) };
     let step, read, family;
     try {
-      step = spatialStep ? (await runSpatial(f, { residentStepOptions: {
+      if (!spatialStep) {
+        // Non-spatial phase-carrier exact-rational transfer route is retired in
+        // favor of the canonical 9-limb 2^-149 integer ledger.
+        await assert.rejects(
+          () => run(f, opticalOptions),
+          /Superseded 63-limb exact-rational route retired.*prepareSphExactPhaseCarrierStage/
+        );
+        return;
+      }
+      step = (await runSpatial(f, { residentStepOptions: {
         thermalMaterialTable: f.thermalTable, mechanicsMaterialTable: f.mechanicsTable,
         thermalStepOptions: { conductionRate: 0 }, gasPressureMechanicsBoundaryEnabled: false,
-        fuseNoFullResidentMechanics: false, summaryRunner: null, ...opticalOptions } })).residentStep
-        : await run(f, opticalOptions);
+        fuseNoFullResidentMechanics: false, summaryRunner: null, ...opticalOptions } })).residentStep;
       const next = step.nextParticleUploads, target = next.sphParticleUpload;
       family = next.schroederSpatialSuccessorSourceFamily;
       assert.equal(step.dispersedMediumOpticsProducerStep.outputOwnershipTransferred, true);

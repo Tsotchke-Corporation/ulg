@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import { mlsMpmMechanicsPredictWgsl } from '../ulg-gpu-abi/src/wgsl.js';
 import { buildSphPhaseDemoState } from '../src/runtime/sphPhaseDemo.js';
 import {

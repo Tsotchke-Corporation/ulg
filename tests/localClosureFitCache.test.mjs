@@ -129,8 +129,7 @@ test('cache hit in a second compatible region; source change invalidates', () =>
 });
 
 test('derive jobs are single-flight through the G5 reservation ledger', async () => {
-  const { ReservationLedger } = await import(new URL(
-    '../../peercompute/peercompute/src/peercompute/stateManager/ReservationLedger.js', import.meta.url).href);
+  const { ReservationLedger } = await import('../src/runtime/peercomputeCore.js');
   const ledger = new ReservationLedger({ name: 'closure-fits' });
   let evaluations = 0;
   const counted = { ...water, evaluate: (t) => { evaluations += 1; return water.evaluate(t); } };

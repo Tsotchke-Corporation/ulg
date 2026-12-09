@@ -19,9 +19,9 @@ import { cloneSphState, createSphState } from '../src/runtime/sph/sphState.js';
 import {
   buildSphThermalMaterialTable,
   createSphThermalStepWebGpuEncoderStage,
-  resolveThermalConductivityFromTable,
-  runSphThermalStepCpu
+  resolveThermalConductivityFromTable
 } from '../src/runtime/sph/sphThermalGpuKernel.js';
+import { runSphThermalStepCpu } from './helpers/sphCpuTestMirrors.js';
 import { buildMlsMpmMechanicsMaterialTable } from '../src/runtime/sph/sphMechanicsMaterialTable.js';
 import { refreshMlsMpmMechanicsCpu } from '../src/runtime/sph/sphMechanicsRefreshGpuKernel.js';
 

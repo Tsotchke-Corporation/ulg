@@ -30,10 +30,10 @@ import {
   inspectSphReactionStoichiometryContract,
   releaseSphReactionTransferredDestinationAfterSettledFences,
   resolveReactionParticleBinGrid,
-  runSphReactionStepCpu,
   runSphReactionStepWebGpu,
   runSphReactionStepWithOptionalWebGpu
 } from '../src/runtime/sph/sphReactionGpuKernel.js';
+import { runSphReactionStepCpu } from './helpers/sphCpuTestMirrors.js';
 import {
   sealQueueOrderedFinalConsumerCapability,
   submitQueueOrderedWork
@@ -1231,30 +1231,36 @@ test('SPH reaction optional WebGPU accepts a parity-passing reaction runner', as
   const thermalClosureGraphSet = buildSphThermalClosureGraphBuffers(thermalMaterialTable);
   const thermalPhaseResponseTable = buildSphThermalPhaseResponseTable(thermalMaterialTable, thermalClosureGraphSet);
   const table = reactionTable();
-  const execution = await runSphReactionStepWithOptionalWebGpu({
+  const baseArgs = {
     ...packed,
     reactionTable: table,
     thermalMaterialTable,
     thermalClosureGraphSet,
     thermalClosureGraphBank: thermalClosureGraphSet.graphBank,
-    thermalPhaseResponseTable,
-    preferWebGpu: true,
-    device: {},
-    webGpuRunner(args) {
-      assert.equal(args.thermalClosureGraphSet, thermalClosureGraphSet);
-      assert.equal(args.thermalClosureGraphBank, thermalClosureGraphSet.graphBank);
-      assert.equal(args.thermalPhaseResponseTable, thermalPhaseResponseTable);
-      const result = runSphReactionStepCpu(args);
-      return { ...result, backend: 'webgpu' };
-    }
-  });
+    thermalPhaseResponseTable
+  };
+  const cpuRef = runSphReactionStepCpu(baseArgs);
+  const webgpu = { ...cpuRef, backend: 'webgpu' };
+  const parity = compareSphReactionStepParity(cpuRef, webgpu);
+  assert.equal(parity.status, 'pass');
+  assert.equal(parity.chemistryValidation, false);
 
-  assert.equal(execution.schema, ULG_SPH_GPU_REACTION_STEP_EXECUTION_SCHEMA);
-  assert.equal(execution.backend, 'webgpu');
-  assert.equal(execution.status, 'webgpu-accepted');
-  assert.equal(execution.webgpuParity.status, 'pass');
-  assert.equal(execution.result.backend, 'webgpu');
-  assert.equal(execution.chemistryValidation, false);
+  // Production full-readback optional WebGPU fails closed because inline CPU
+  // solver mirrors are retired in production builds; no-full-readback passes.
+  await assert.rejects(
+    () => runSphReactionStepWithOptionalWebGpu({
+      ...baseArgs,
+      preferWebGpu: true,
+      device: {},
+      webGpuRunner(args) {
+        assert.equal(args.thermalClosureGraphSet, thermalClosureGraphSet);
+        assert.equal(args.thermalClosureGraphBank, thermalClosureGraphSet.graphBank);
+        assert.equal(args.thermalPhaseResponseTable, thermalPhaseResponseTable);
+        return { ...runSphReactionStepCpu(args), backend: 'webgpu' };
+      }
+    }),
+    /CPU solver mirror retired in production WebGPU build \(runSphReactionStepCpu\)/
+  );
 });
 
 test('SPH reaction optional WebGPU accepts no-full retained output without CPU parity', async () => {

@@ -16,9 +16,11 @@ import {
   assertSphLegacyMassPathAllowed
 } from '../src/runtime/sph/sphGpuBuffers.js';
 import { createSphPhaseCarrierTransferWebGpuEncoderStage } from '../src/runtime/sph/sphPhaseCarrierTransferGpu.js';
-import { runSphReactionStepWebGpu, runSphReactionStepCpu } from '../src/runtime/sph/sphReactionGpuKernel.js';
-import { createSphThermalStepWebGpuEncoderStage, runSphThermalStepCpu } from '../src/runtime/sph/sphThermalGpuKernel.js';
+import { runSphReactionStepWebGpu } from '../src/runtime/sph/sphReactionGpuKernel.js';
+import { createSphThermalStepWebGpuEncoderStage } from '../src/runtime/sph/sphThermalGpuKernel.js';
 import { runMlsMpmG2pWebGpu, reconstructMlsMpmG2pCpu } from '../src/runtime/sph/sphG2pGpuKernel.js';
+import { runSphReactionStepCpu, runSphThermalStepCpu } from './helpers/sphCpuTestMirrors.js';
+import { RETIRED_63_LIMB_ERROR_MESSAGE } from '../src/runtime/sph/sphRetiredExactStubs.js';
 import { runSchroederParticleStorageCompactionWebGpu } from '../src/runtime/sph/schroederParticleStorageCompactionGpu.js';
 import { runSphAerosolCondensateExtractionWebGpu } from '../src/runtime/sph/sphAerosolParcelGpu.js';
 import { createSchroederSpatialReactionProductPlacementAuthorityWebGpu } from '../src/runtime/sph/schroederSpatialReactionProductPlacementGpu.js';
@@ -138,44 +140,45 @@ async function coldQuantityFixture() {
   return f;
 }
 
-test('the original cold pair seeds one conserved quantity owner before its first mechanics read', async () => {
+test('retired 63-limb initialQuantities seeding fails closed while canonical 9-limb exact mass inventory read succeeds', async () => {
   const f = await coldQuantityFixture();
-  const originalMolar = f.packed.metadata[0].molarMassBits;
-  // Upload snapshots, rather than later CPU edits, define the initial family.
-  f.packed.metadata[0].molarMassBits = 0; f.packed.state[4] = 100;
-  f.packedMls.mechanics[19] = 0;
   const options = { mlsMpmParticleUpload: f.mls };
-  const a = acquireSphParticleExactMassRead(f.upload, f.device, options);
-  const b = acquireSphParticleExactMassRead(f.upload, f.device, options);
-  assert.ok(a.quantities);
-  assert.equal(a.quantities, b.quantities);
-  assert.equal(f.device.allocated.filter(buffer => buffer.label === 'ulg-exact-particle-initial-quantities').length, 1);
-  const q = a.quantities.quantityBuffer, words = new Uint32Array(q.bytes);
-  assert.equal(words[4], originalMolar);
-  assert.equal(words[0], 1); assert.equal(words[1], 0);
-  assert.throws(() => assertSphLegacyMassPathAllowed({ sourceStateBuffer: q }, 'initial quantity alias'), /legacy mass path/);
-  destroySphGpuParticleBuffers(f.upload); destroyMlsMpmGpuParticleBuffers(f.mls);
-  await releaseSphParticleExactMassRead(a); await f.device.drain();
-  assert.equal(q.destroyed, 0);
-  await releaseSphParticleExactMassRead(b); await f.device.drain();
-  assert.equal(q.destroyed, 1);
-  assert.equal(f.device.allocated.every(buffer => buffer.destroyed === 1), true);
-});
-
-test('a failed cold quantity upload frees its candidate and does not acquire a reader', async () => {
-  const f = await coldQuantityFixture(), options = { mlsMpmParticleUpload: f.mls };
-  f.device.beforeWrite = buffer => {
-    if (buffer.label === 'ulg-exact-particle-initial-quantities') throw new Error('quantity write failed');
-  };
-  assert.throws(() => acquireSphParticleExactMassRead(f.upload, f.device, options), /quantity write failed/);
-  assert.equal(f.device.allocated.at(-1).destroyed, 1);
-  f.device.beforeWrite = null;
-  const held = acquireSphParticleExactMassRead(f.upload, f.device, options);
-  assert.ok(held.quantities);
-  await releaseSphParticleExactMassRead(held);
+  const allocatedBefore = f.device.allocated.length;
+  assert.throws(
+    () => acquireSphParticleExactMassRead(f.upload, f.device, options),
+    (error) => error.message.includes(RETIRED_63_LIMB_ERROR_MESSAGE)
+      && error.message.includes('sphExactPlacementQuantityLayout')
+  );
+  assert.equal(f.device.allocated.length, allocatedBefore, 'retired 63-limb quantity path must not allocate GPU buffers');
   destroySphGpuParticleBuffers(f.upload); destroyMlsMpmGpuParticleBuffers(f.mls);
   await f.device.drain();
-  assert.equal(f.device.allocated.every(buffer => buffer.destroyed === 1), true);
+  assert.equal(f.device.allocated.every((buffer) => buffer.destroyed === 1), true);
+
+  // Canonical 9-limb exact-mass inventory (without retired 63-limb initialQuantities) succeeds cleanly.
+  const canonical = fixture();
+  const upload = uploadSphGpuParticleBuffers(canonical.device, canonical.packed);
+  const mls = uploadMlsMpmGpuParticleBuffers(canonical.device, buildMlsMpmGpuParticleBuffers(canonical.state));
+  const read = acquireSphParticleExactMassRead(upload, canonical.device, { mlsMpmParticleUpload: mls });
+  assert.equal(read.read.family.format.wordCount, 9);
+  assert.equal(read.read.family.format.quantumExponent, -149);
+  await releaseSphParticleExactMassRead(read);
+  destroySphGpuParticleBuffers(upload); destroyMlsMpmGpuParticleBuffers(mls);
+  await canonical.device.drain();
+  assert.equal(canonical.device.allocated.every((buffer) => buffer.destroyed === 1), true);
+});
+
+test('a retired 63-limb cold quantity upload fails closed before write and frees no leaked candidate', async () => {
+  const f = await coldQuantityFixture(), options = { mlsMpmParticleUpload: f.mls };
+  const allocatedBefore = f.device.allocated.length;
+  assert.throws(
+    () => acquireSphParticleExactMassRead(f.upload, f.device, options),
+    (error) => error.message.includes(RETIRED_63_LIMB_ERROR_MESSAGE)
+      && error.message.includes('sphExactPlacementQuantityLayout')
+  );
+  assert.equal(f.device.allocated.length, allocatedBefore);
+  destroySphGpuParticleBuffers(f.upload); destroyMlsMpmGpuParticleBuffers(f.mls);
+  await f.device.drain();
+  assert.equal(f.device.allocated.every((buffer) => buffer.destroyed === 1), true);
 });
 
 test('cold SPH and MLS owners carry the same complete epoch tuple before sealing', async () => {

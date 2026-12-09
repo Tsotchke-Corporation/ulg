@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import {
   ULG_MLS_MPM_GPU_G2P_RECONSTRUCTION_SCHEMA,
   ULG_MLS_MPM_GPU_GRID_PROJECTION_SCHEMA,

@@ -7,10 +7,10 @@ import {
   createSphResidentProductHistoryParallelAppendWgsl
 } from '../src/runtime/sph/sphResidentProductHistoryParallelAppendGpu.js';
 import {
+  RETIRED_63_LIMB_ERROR_MESSAGE,
   sphExactResidentProductHistoryLayout,
   createSphExactResidentProductHistoryAppendWgsl
-} from '../src/runtime/sph/sphExactResidentProductHistoryWgsl.js';
-import { sphExactRationalQuantityLayout } from '../src/runtime/sph/sphExactRationalQuantityWgsl.js';
+} from '../src/runtime/sph/sphRetiredExactStubs.js';
 import { createSphExactMassFormat } from '../ulg-gpu-abi/src/sphExactMassInventory.js';
 
 const RUN_NATIVE = process.env.ULG_RUN_NATIVE_PRODUCT_HISTORY_PARALLEL === '1';
@@ -56,23 +56,21 @@ test('parallel filtered-append block plan routes large merges to multi-workgroup
   });
   assert.equal(oversized.eligible, false);
 
-  const exactFormat = createSphExactMassFormat();
-  const scalar = sphExactRationalQuantityLayout({ wordCount: 8 });
-  const n = exactFormat.wordCount;
-  const exactLayout = sphExactResidentProductHistoryLayout(exactFormat, {
-    headerWords: 16,
-    massOffsetWords: 16,
-    massWordCount: n,
-    scalarOffsetWords: 16 + n,
-    scalar,
-    recordWords: 16 + n + 7 * scalar.recordWords
-  });
+  const exactFormat = createSphExactMassFormat({ wordCount: 9, quantumExponent: -149 });
+  assert.equal(exactFormat.wordCount, 9);
+  assert.equal(exactFormat.quantumExponent, -149);
   const legacyWgsl = createSphResidentProductHistoryParallelAppendWgsl(null);
-  const exactWgsl = createSphResidentProductHistoryParallelAppendWgsl(exactLayout);
-  const exactSingleWgsl = createSphExactResidentProductHistoryAppendWgsl(exactLayout);
   assert.ok(legacyWgsl.includes('fn validate_header') && legacyWgsl.includes('fn scatter_blocks'));
-  assert.ok(exactWgsl.includes('emitted_control') && exactWgsl.includes('exact_history_valid'));
-  assert.ok(exactSingleWgsl.includes('@workgroup_size(256)') && exactSingleWgsl.includes('exact_history_valid'));
+  assert.throws(
+    () => sphExactResidentProductHistoryLayout(exactFormat, {}),
+    (error) => error.message.includes(RETIRED_63_LIMB_ERROR_MESSAGE)
+      && error.message.includes('sphExactResidentProductHistoryLayout')
+  );
+  assert.throws(
+    () => createSphExactResidentProductHistoryAppendWgsl({}),
+    (error) => error.message.includes(RETIRED_63_LIMB_ERROR_MESSAGE)
+      && error.message.includes('createSphExactResidentProductHistoryAppendWgsl')
+  );
 });
 
 test('native Vulkan parallel multi-workgroup filtered append matches exact deterministic order, atomicity, and 58752-row speed', {

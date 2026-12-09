@@ -9,8 +9,9 @@ import { assertSphCondensableInitializationMatches } from '../src/runtime/sph/sp
 import { condensableCaloricSegments, selectCondensableCaloricRow, assertNoCondensableCaloricReactionTable }
   from '../src/runtime/sph/sphCondensableCaloricTable.js';
 import { buildSphThermalMaterialTable, resolveThermalResponseGraphArtifacts,
-  resolveThermalStateFromGraphPhaseResponseCpu, resolveThermalCarrierTemperatureSlopeFromTable }
+  resolveThermalCarrierTemperatureSlopeFromTable }
   from '../src/runtime/sph/sphThermalGpuKernel.js';
+import { resolveThermalStateFromGraphPhaseResponseCpu } from './helpers/sphCpuTestMirrors.js';
 import { createSphSpatialGasCaloricAuthority, resolveSphSpatialGasCaloricAuthority,
   resolveSphSpatialGasExchangeMaterials } from '../src/runtime/sph/sphSpatialGasCaloricAdmission.js';
 

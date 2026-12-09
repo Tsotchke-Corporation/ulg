@@ -32,7 +32,29 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ULG_WORKTREE = path.resolve(__dirname, '../..');
-const ESHKOL_WEBGPU_JS = '/Users/tyr/Desktop/eshkol/.worktrees/feat-ulg2-gpu-law-emitter/web/eshkol-webgpu.js';
+
+function resolveEshkolWebGpuJs() {
+  if (process.env.ESHKOL_WEBGPU_JS && fs.existsSync(process.env.ESHKOL_WEBGPU_JS)) {
+    return process.env.ESHKOL_WEBGPU_JS;
+  }
+  const siblingRoots = [
+    path.resolve(ULG_WORKTREE, '..'),
+    path.resolve(ULG_WORKTREE, '../../..'),
+    '/Users/tyr/Desktop'
+  ];
+  for (const root of siblingRoots) {
+    for (const rel of [
+      'eshkol/web/eshkol-webgpu.js',
+      'eshkol/.worktrees/feat-ulg2-gpu-law-emitter/web/eshkol-webgpu.js'
+    ]) {
+      const cand = path.join(root, rel);
+      if (fs.existsSync(cand)) return cand;
+    }
+  }
+  throw new Error('Could not locate eshkol/web/eshkol-webgpu.js; set ESHKOL_WEBGPU_JS');
+}
+
+const ESHKOL_WEBGPU_JS = resolveEshkolWebGpuJs();
 
 async function loadPlaywright() {
   const candidates = [

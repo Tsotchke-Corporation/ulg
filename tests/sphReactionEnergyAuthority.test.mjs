@@ -8,8 +8,9 @@ import { stableOpticalMaterialId } from '../src/runtime/material/opticalGpuBuffe
 import { buildMlsMpmGpuParticleBuffers, buildSphGpuParticleBuffers } from '../src/runtime/sph/sphGpuBuffers.js';
 import { createSphState } from '../src/runtime/sph/sphState.js';
 import { buildSphThermalClosureGraphBuffers, buildSphThermalMaterialTable,
-  buildSphThermalPhaseResponseTable, runSphThermalStepCpu } from '../src/runtime/sph/sphThermalGpuKernel.js';
-import { buildSphReactionTable, runSphReactionStepCpu, runSphReactionStepWebGpu } from '../src/runtime/sph/sphReactionGpuKernel.js';
+  buildSphThermalPhaseResponseTable } from '../src/runtime/sph/sphThermalGpuKernel.js';
+import { buildSphReactionTable, runSphReactionStepWebGpu } from '../src/runtime/sph/sphReactionGpuKernel.js';
+import { runSphReactionStepCpu, runSphThermalStepCpu } from './helpers/sphCpuTestMirrors.js';
 import { runSphReactionSummaryWebGpu } from '../src/runtime/sph/sphReactionGpuSummary.js';
 
 // Manufactured atom/mass-balanced chemistry, NOT reference measurements or a

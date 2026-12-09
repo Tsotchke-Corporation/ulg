@@ -816,7 +816,7 @@ static void run_dirac_ks_and_pw_dft_tests(void) {
 }
 
 int main(int argc, char** argv) {
-    const char* ops_dir = "/Users/tyr/Desktop/ULG/.worktrees/ulg2-proof-slice-mpm/ulg-core/operators";
+    const char* ops_dir = "ulg-core/operators";
     const char* emit_dir = NULL;
     int emit_only = 0;
     for (int i = 1; i < argc; ++i) {

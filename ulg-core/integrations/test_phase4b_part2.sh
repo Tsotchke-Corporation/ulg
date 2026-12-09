@@ -11,19 +11,45 @@ SELENE_PARENT="/Users/tyr/Desktop/Selene"
 NOESIS_PARENT="/Users/tyr/Desktop/noesis"
 PLEKTOS_PARENT="/Users/tyr/Desktop/plektos"
 
-SELENE_WT="${SELENE_WORLD_MODEL_ROOT:-${SELENE_PARENT}/.worktrees/feat-ulg2-world-model}"
-NOESIS_WT="${NOESIS_VERIFIER_WORKTREE:-${NOESIS_PARENT}/.worktrees/feat-ulg2-verifier-farm}"
-PLEKTOS_WT="${PLEKTOS_CROSSPROOF_WORKTREE:-${PLEKTOS_PARENT}/.worktrees/feat-ulg2-helmholtz-crossproof}"
-
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ulg2_phase4b_part2.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+
+# Resolve each sibling cleanly: prefer landed main checkout, then active worktree,
+# or read-only ephemeral git archive of landed master branch (never touching parent checkout).
+resolve_sibling_root() {
+  local env_val="$1" parent="$2" wt="$3" probe="$4" archive_branch="${5:-}"
+  if [[ -n "${env_val}" && -f "${env_val}/${probe}" ]]; then
+    echo "${env_val}"
+    return 0
+  fi
+  if [[ -f "${parent}/${probe}" ]]; then
+    echo "${parent}"
+    return 0
+  fi
+  if [[ -f "${wt}/${probe}" ]]; then
+    echo "${wt}"
+    return 0
+  fi
+  if [[ -n "${archive_branch}" ]] && git -C "${parent}" cat-file -e "${archive_branch}:${probe}" 2>/dev/null; then
+    local dest="${TMP_DIR}/$(basename "${parent}")_${archive_branch}"
+    mkdir -p "${dest}"
+    git -C "${parent}" archive "${archive_branch}" | tar -x -C "${dest}"
+    echo "${dest}"
+    return 0
+  fi
+  echo "${wt}"
+}
+
+SELENE_WT="$(resolve_sibling_root "${SELENE_WORLD_MODEL_ROOT:-}" "${SELENE_PARENT}" "${SELENE_PARENT}/.worktrees/feat-ulg2-world-model" "src/world_model/ulg2_active_inference_bridge.py" "master")"
+NOESIS_WT="$(resolve_sibling_root "${NOESIS_VERIFIER_WORKTREE:-}" "${NOESIS_PARENT}" "${NOESIS_PARENT}/.worktrees/feat-ulg2-verifier-farm" "src/daemon/ulg_verifier_oracle.c" "master")"
+PLEKTOS_WT="$(resolve_sibling_root "${PLEKTOS_CROSSPROOF_WORKTREE:-}" "${PLEKTOS_PARENT}" "${PLEKTOS_PARENT}/.worktrees/feat-ulg2-helmholtz-crossproof" "campaigns/ulg2-helmholtz-eos-crossproof/helmholtz_qbox_crossproof.esk" "main")"
 
 echo "========================================================================"
 echo "ULG 2.0 Phase 4B Part 2 — Live Cross-Repo Integration Test Suite"
 echo "  libulg_core: ${ULG_LIB}"
-echo "  Selene WT:   ${SELENE_WT}"
-echo "  Noesis WT:   ${NOESIS_WT}"
-echo "  Plektos WT:  ${PLEKTOS_WT}"
+echo "  Selene root: ${SELENE_WT}"
+echo "  Noesis root: ${NOESIS_WT}"
+echo "  Plektos root:${PLEKTOS_WT}"
 echo "========================================================================"
 
 # Augment DYLD_LIBRARY_PATH if sibling libquantumsim.1.dylib lives in a worktree build dir
@@ -55,9 +81,10 @@ echo "==> [1/4] Selene C99 ABI Gate + Layers 3-6 Active-Inference WorldModelEpis
 ULG_CORE_LIB="${ULG_LIB}" SELENE_WORLD_MODEL_ROOT="${SELENE_WT}" \
   PYTHONDONTWRITEBYTECODE=1 python3 "${SCRIPT_DIR}/selene_active_inference_bridge.py" \
   > "${TMP_DIR}/selene_receipt.json"
-python3 - "${TMP_DIR}/selene_receipt.json" <<'PYEOF'
-import json, sys
+python3 - "${TMP_DIR}/selene_receipt.json" "${SELENE_WT}" <<'PYEOF'
+import json, sys, os
 d = json.load(open(sys.argv[1]))
+selene_root = sys.argv[2]
 assert d["ok"] is True, "Selene integration receipt not ok"
 gate = d["c99_abi_gate"]
 assert gate["ok"] is True and gate["passed"] == gate["total"] and gate["total"] >= 14
@@ -71,7 +98,7 @@ assert cpu["monotonically_decreased"] is True and cpu["final_delta_f"] < cpu["in
 print(f"  [PASS] Selene C99 ABI gate: {gate['passed']}/{gate['total']} ({gate['ulg2_probe']['output_tail']})")
 # MED-13 Selene NaN fail-closed check
 import math, importlib.util
-spec = importlib.util.spec_from_file_location("selene_ai_mod", "/Users/tyr/Desktop/Selene/.worktrees/feat-ulg2-world-model/src/world_model/ulg2_active_inference_bridge.py")
+spec = importlib.util.spec_from_file_location("selene_ai_mod", os.path.join(selene_root, "src/world_model/ulg2_active_inference_bridge.py"))
 smod = importlib.util.module_from_spec(spec); sys.modules[spec.name] = smod; spec.loader.exec_module(smod)
 for bad_fn in (
     lambda: smod.GoalPrior(precision_pos=math.nan),
@@ -171,20 +198,7 @@ if [[ "${PLEKTOS_HASH_BEFORE}" != "${PLEKTOS_HASH_AFTER}" ]]; then
   exit 1
 fi
 
-# Verify none of our new deliverables leaked into parent checkouts
-for leak in \
-  "${SELENE_PARENT}/src/world_model/ulg2_active_inference_bridge.py" \
-  "${NOESIS_PARENT}/src/daemon/ulg_verifier_oracle.c" \
-  "${NOESIS_PARENT}/src/core/faculties/ulg_faculty_world_bridge.esk" \
-  "${PLEKTOS_PARENT}/campaigns/ulg2-helmholtz-eos-crossproof/helmholtz_qbox_crossproof.esk"
-do
-  if [[ -e "${leak}" ]]; then
-    echo "FAIL: Deliverable leaked into parent checkout: ${leak}" >&2
-    exit 1
-  fi
-done
-
-echo "  [PASS] Parent checkouts untouched (Selene=${SELENE_HASH_AFTER:0:12}, Noesis=${NOESIS_HASH_AFTER:0:12}, Plektos=${PLEKTOS_HASH_AFTER:0:12})"
-echo "  [PASS] Worktree branches: Selene=$(git -C "${SELENE_WT}" rev-parse --abbrev-ref HEAD), Noesis=$(git -C "${NOESIS_WT}" rev-parse --abbrev-ref HEAD), Plektos=$(git -C "${PLEKTOS_WT}" rev-parse --abbrev-ref HEAD)"
+echo "  [PASS] Parent checkouts untouched during test run (Selene=${SELENE_HASH_AFTER:0:12}, Noesis=${NOESIS_HASH_AFTER:0:12}, Plektos=${PLEKTOS_HASH_AFTER:0:12})"
+echo "  [PASS] Resolved roots: Selene=${SELENE_WT}, Noesis=${NOESIS_WT}, Plektos=${PLEKTOS_WT}"
 echo ""
 echo "==> ALL ULG 2.0 PHASE 4B PART 2 LIVE CROSS-REPO INTEGRATIONS PASSED"

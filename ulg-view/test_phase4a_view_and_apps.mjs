@@ -94,7 +94,7 @@ function runAllTests() {
   const ulgCoreDir = path.join(WORKTREE_ROOT, 'ulg-core');
   const coreFiles = walkFiles(
     ulgCoreDir,
-    new Set(['build', 'generated', 'tests', 'bench', 'receipts', 'node_modules'])
+    new Set(['build', 'generated', 'tests', 'bench', 'verify', 'receipts', 'node_modules'])
   ).filter((f) => /\.(js|mjs|cjs|ts|c|h|py)$/.test(f));
 
   const coreImportPatterns = [

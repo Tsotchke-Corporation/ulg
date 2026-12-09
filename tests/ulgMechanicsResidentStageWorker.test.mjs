@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import './helpers/sphCpuTestMirrors.js';
 import {
   ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SCHEMA,
   ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SET_SCHEMA,
@@ -6580,8 +6581,12 @@ test('ULG canonical presentation opportunities are bounded and preserve sole ter
           assert.equal(audit.timeoutCount, mode === 'hung' ? 1 : 0);
           assert.equal(audit.disabledAfterTimeout, mode === 'hung');
         }
-        assert.equal(readinessCheckCount, unavailable ? 3 : 0);
-        assert.equal(audit.skippedUnavailableCount, unavailable ? 3 : 0);
+        // Gate 4 decoupled cadence checks source readiness once per step for
+        // effectiveStepsPerFlush (stepCount) plus once per non-final step
+        // before launching canonical presentation (stepCount - 1) = 2*stepCount - 1.
+        const expectedUnavailableChecks = 2 * stepCount - 1;
+        assert.equal(readinessCheckCount, unavailable ? expectedUnavailableChecks : 0);
+        assert.equal(audit.skippedUnavailableCount, unavailable ? expectedUnavailableChecks : 0);
         assert.equal(audit.maxWaitMs, ULG_WORKER_CANONICAL_PRESENTATION_BOUNDARY_TIMEOUT_MS);
         assert.equal(audit.intermediateAuthorityPublicationCount, 0);
         assert.equal(result.gpuFence.terminalScheduleFence, true);
@@ -6647,7 +6652,7 @@ test('ULG unavailable canonical presentation preserves an opened submit burst', 
       assert.equal(result.submitBurstObservation.opened, true);
       assert.equal(result.completedStepCount, 4);
       assert.equal(result.gpuFence.authorityAdmissionReady, true);
-      assert.equal(readinessChecks, mode === 'no-callback' ? 0 : 3);
+      assert.equal(readinessChecks, mode === 'no-callback' ? 0 : 7);
       assert.equal(result.canonicalPresentationOpportunities.boundaryCount, 0);
       const stats = result.submitBurstObservation.stats;
       const counts = {

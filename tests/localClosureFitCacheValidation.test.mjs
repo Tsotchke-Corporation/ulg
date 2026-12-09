@@ -7,7 +7,7 @@ import {
   fitLocalClosure,
   localClosureFitKey
 } from '../src/runtime/material/localClosureFitCache.js';
-import { ReservationLedger } from '../../peercompute/peercompute/src/peercompute/stateManager/ReservationLedger.js';
+import { ReservationLedger } from '../src/runtime/peercomputeCore.js';
 
 // Admission/provenance tests use a nonphysical polynomial, not a physics oracle.
 const domain = { lo: -1, hi: 1 };

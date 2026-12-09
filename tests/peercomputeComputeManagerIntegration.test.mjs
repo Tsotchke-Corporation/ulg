@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import './helpers/sphCpuTestMirrors.js';
 import {
   createMlsMpmMechanicsG2pStageComputeTask,
   createMlsMpmMechanicsGridUpdateStageComputeTask,
@@ -149,33 +151,34 @@ import {
   buildSphPhaseDemoState
 } from '../src/runtime/sphPhaseDemo.js';
 
-const PEERCOMPUTE_COMPUTE_MANAGER_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/computeManager/ComputeManager.js',
-  import.meta.url
+function resolveSiblingPeerComputeUrl(relativePath) {
+  for (const prefix of ['../../', '../../../../', '../../../../../']) {
+    const candidate = new URL(`${prefix}peercompute/${relativePath}`, import.meta.url);
+    if (existsSync(fileURLToPath(candidate))) return candidate;
+  }
+  return new URL(`../../peercompute/${relativePath}`, import.meta.url);
+}
+
+const PEERCOMPUTE_COMPUTE_MANAGER_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/computeManager/ComputeManager.js'
 );
-const PEERCOMPUTE_GPU_HUB_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/gpu/GPUHubManager.js',
-  import.meta.url
+const PEERCOMPUTE_GPU_HUB_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/gpu/GPUHubManager.js'
 );
-const PEERCOMPUTE_INDEX_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/index.js',
-  import.meta.url
+const PEERCOMPUTE_INDEX_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/index.js'
 );
-const PEERCOMPUTE_NODE_KERNEL_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/nodeKernel/NodeKernel.js',
-  import.meta.url
+const PEERCOMPUTE_NODE_KERNEL_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/nodeKernel/NodeKernel.js'
 );
-const PEERCOMPUTE_STATE_MANAGER_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/stateManager/StateManager.js',
-  import.meta.url
+const PEERCOMPUTE_STATE_MANAGER_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/stateManager/StateManager.js'
 );
-const PEERCOMPUTE_REMOTE_QUORUM_URL = new URL(
-  '../../peercompute/peercompute/src/peercompute/computeManager/RemoteResultQuorumValidator.js',
-  import.meta.url
+const PEERCOMPUTE_REMOTE_QUORUM_URL = resolveSiblingPeerComputeUrl(
+  'peercompute/src/peercompute/computeManager/RemoteResultQuorumValidator.js'
 );
-const PEERCOMPUTE_YJS_URL = new URL(
-  '../../peercompute/node_modules/yjs/dist/yjs.mjs',
-  import.meta.url
+const PEERCOMPUTE_YJS_URL = resolveSiblingPeerComputeUrl(
+  'node_modules/yjs/dist/yjs.mjs'
 );
 const ULG_REMOTE_RESIDENT_PLACEMENT_FIXTURE_URL = new URL(
   './fixtures/ulgRemoteResidentPlacementTask.mjs',

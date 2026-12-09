@@ -35,7 +35,7 @@ import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-WT = Path("/Users/tyr/Desktop/ULG/.worktrees/ulg2-proof-slice-mpm")
+WT = Path(__file__).resolve().parents[2]
 OPS_DIR = WT / "ulg-core/operators"
 STEP5_BIN = WT / "ulg-core/build/test_step5_multiphysics"
 FAC_BIN = WT / "ulg-core/build/test_phase2_facilities"

@@ -26,7 +26,6 @@ import {
   createSphReactionStrictGateGpuFinalizePlan,
   createResidentProductMassHandle,
   deriveSphReactionStrictGateStaticBlockerFlags,
-  finalizeSphReactionStrictGateCpu,
   hashSphReactionStrictGateF32Rows,
   reactionStrictGateFromSummary,
   resolveSphReactionProductPlacementClassificationProgram,
@@ -48,6 +47,7 @@ import {
   SPH_GPU_REACTION_PRODUCT_PLACEMENT_SUMMARY_FLOATS,
   SPH_GPU_REACTION_SUMMARY_FLOATS
 } from '../src/runtime/sph/sphReactionGpuSummary.js';
+import { finalizeSphReactionStrictGateCpu } from './helpers/sphCpuTestMirrors.js';
 import {
   createQueueOrderedCleanupClaimIssuer,
   openWorkerQueueSubmitBurst,

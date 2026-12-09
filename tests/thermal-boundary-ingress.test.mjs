@@ -15,9 +15,9 @@ import {
   resolveThermalCarrierEnergyDomainForTemperatureRangeFromTable,
   resolveThermalCarrierEnergyDomainFromTable,
   resolveThermalCarrierReachableEnergyDomainFromTable,
-  runSphThermalStepCpu,
   sphThermalStepWgsl
 } from '../src/runtime/sph/sphThermalGpuKernel.js';
+import { runSphThermalStepCpu } from './helpers/sphCpuTestMirrors.js';
 
 const closures = createReferenceMaterialClosures();
 const materialProperties = {

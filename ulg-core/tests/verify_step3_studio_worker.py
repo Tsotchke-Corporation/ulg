@@ -31,8 +31,9 @@ import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-WT = Path("/Users/tyr/Desktop/ULG/.worktrees/ulg2-proof-slice-mpm")
-PEERCOMPUTE_ROOT = Path("/Users/tyr/Desktop/peercompute/peercompute/src/peercompute")
+WT = Path(__file__).resolve().parents[2]
+_SIBLING_ROOT = WT.parents[2] if WT.parent.name == ".worktrees" else WT.parent
+PEERCOMPUTE_ROOT = _SIBLING_ROOT / "peercompute/peercompute/src/peercompute"
 
 TEST_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>ULG 2.0 Step 3 Studio Worker SSE1 Verification</title></head>

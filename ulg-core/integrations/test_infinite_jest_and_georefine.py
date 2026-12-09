@@ -17,8 +17,36 @@ if str(HERE) not in sys.path:
 import infiniteJestMultipassAdapter as ij_adapter
 import qllmGeorefineAdapter as qg_adapter
 
-IJ_WORKTREE = Path("/Users/tyr/Desktop/infinite_jest/.worktrees/feat-ulg2-multipass-bridge")
-ATT_WORKTREE = Path("/Users/tyr/Desktop/attention/.worktrees/feat-ulg2-georefine-census")
+def _resolve_sibling(env_key: str, repo_name: str, wt_name: str, probe_rel: str) -> Path:
+    env_val = os.environ.get(env_key)
+    if env_val and Path(env_val).is_dir():
+        return Path(env_val)
+    ulg_root = HERE.parents[1]
+    desktop = ulg_root.parents[2] if ulg_root.parent.name == ".worktrees" else ulg_root.parent
+    candidates = [
+        desktop / repo_name,
+        desktop / repo_name / ".worktrees" / wt_name,
+        Path("/Users/tyr/Desktop") / repo_name,
+        Path("/Users/tyr/Desktop") / repo_name / ".worktrees" / wt_name,
+    ]
+    for cand in candidates:
+        if (cand / probe_rel).exists():
+            return cand
+    return candidates[0]
+
+
+IJ_WORKTREE = _resolve_sibling(
+    "INFINITE_JEST_ROOT",
+    "infinite_jest",
+    "feat-ulg2-multipass-bridge",
+    "studio_pipeline/ulg_multipass_bridge.py",
+)
+ATT_WORKTREE = _resolve_sibling(
+    "ATTENTION_ROOT",
+    "attention",
+    "feat-ulg2-georefine-census",
+    "tests/test_ulg2_georefine_census.py",
+)
 
 
 def test_infinite_jest_live_native_six_pass_and_h3_conditioning() -> None:

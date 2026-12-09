@@ -10,14 +10,19 @@ import { CONDENSABLE_THERMODYNAMICS_SCHEMA, createCondensableThermodynamics }
 import {
   buildSphThermalMaterialTable, buildSphThermalClosureGraphBuffers,
   buildSphThermalPhaseResponseTable, resolveThermalStateFromTable,
-  resolveThermalStateFromGraphPhaseResponseCpu, resolveThermalPhaseResponseFromTable,
+  resolveThermalPhaseResponseFromTable,
   resolveThermalConductivityFromTable, resolveThermalCarrierTemperatureSlopeFromTable,
   resolveThermalCarrierEnergyDomainFromTable, resolveThermalCarrierReachableEnergyDomainFromTable,
-  resolveThermalCarrierEnergyDomainForTemperatureRangeFromTable, runSphThermalStepCpu,
+  resolveThermalCarrierEnergyDomainForTemperatureRangeFromTable,
   uploadSphThermalResponseGraphBuffers
 } from '../src/runtime/sph/sphThermalGpuKernel.js';
-import { buildSphReactionTable, runSphReactionStepCpu }
+import { buildSphReactionTable }
   from '../src/runtime/sph/sphReactionGpuKernel.js';
+import {
+  resolveThermalStateFromGraphPhaseResponseCpu,
+  runSphThermalStepCpu,
+  runSphReactionStepCpu
+} from './helpers/sphCpuTestMirrors.js';
 
 // Independent synthetic caloric basis, NOT a water fit, saturation admission,
 // or preset initializer. Overlapping U intervals deliberately make an energy-

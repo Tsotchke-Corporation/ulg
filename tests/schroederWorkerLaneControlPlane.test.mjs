@@ -75,10 +75,7 @@ test('target-schedule authority SHA-256 fingerprint has a stable known vector', 
   );
 });
 
-const { ReservationLedger } = await import(new URL(
-  '../../peercompute/peercompute/src/peercompute/stateManager/ReservationLedger.js',
-  import.meta.url
-).href);
+const { ReservationLedger } = await import('../src/runtime/peercomputeCore.js');
 
 function authorityFixture() {
   const calls = [];
@@ -4801,16 +4798,7 @@ test('fractional and over-count worker results fail before authority commit', as
 });
 
 test('worker schedule authority integrates with real PeerCompute managers', async (t) => {
-  const computeUrl = new URL(
-    '../../peercompute/peercompute/src/peercompute/computeManager/ComputeManager.js',
-    import.meta.url
-  );
-  const stateUrl = new URL(
-    '../../peercompute/peercompute/src/peercompute/stateManager/StateManager.js',
-    import.meta.url
-  );
-  const { ComputeManager } = await import(computeUrl.href);
-  const { StateManager } = await import(stateUrl.href);
+  const { ComputeManager, StateManager } = await import('../src/runtime/peercomputeCore.js');
   const computeManager = new ComputeManager({
     enableWorkers: false,
     gpuDeviceId: 'gpu-device:schroeder-worker-authority-test'

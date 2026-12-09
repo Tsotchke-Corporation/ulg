@@ -694,7 +694,7 @@ invariants:
     decision:
       path: "src/runtime/unified/workshopMeshPpfGpu.js"
     forbidden_override:
-      pattern: "sid =="
+      pattern: "sid == [0-9]+u|shape_id =="
 
   - id: workshop-ppf-knuth-twosum-translation-invariance
     kind: authority

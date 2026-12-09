@@ -6,7 +6,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  statSync
+  statSync,
+  writeFileSync
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +62,7 @@ const eshkolRoot = path.join(projectsRoot, 'eshkol');
 const ulgCoreGeneratedDir = path.join(repoRoot, 'ulg-core', 'generated');
 const ulgCoreTargetDir = path.join(repoRoot, 'public', 'service-assets', 'ulg-core');
 const eshkolServiceRootDir = path.join(repoRoot, 'public', 'service-assets', 'eshkol');
+const eshkolVmTargetDir = path.join(eshkolServiceRootDir, 'vm');
 const moonlabTargetDir = path.join(repoRoot, 'public', 'service-assets', 'moonlab');
 const moonlabReferenceSuiteTarget = path.join(moonlabTargetDir, 'magnetar-reference-contracts.json');
 const moonlabWebGpuParityScopeTarget = path.join(moonlabTargetDir, 'webgpu-complex64-parity-scope.json');
@@ -131,6 +133,44 @@ function copyAsset(source, target, label, { optional = false } = {}) {
     byteLength: statSync(source).size,
     action: dryRun ? 'would-copy' : 'copied'
   };
+}
+
+function gitHeadDescribe(cwd) {
+  const rev = spawnSync('git', ['-C', cwd, 'rev-parse', '--short=9', 'HEAD'], { encoding: 'utf8' });
+  const desc = spawnSync('git', ['-C', cwd, 'describe', '--tags', '--always'], { encoding: 'utf8' });
+  const sha = rev.status === 0 ? rev.stdout.trim() : 'unknown';
+  const tag = desc.status === 0 ? desc.stdout.trim() : sha;
+  return { sha, tag };
+}
+
+function stageEshkolVmAssets() {
+  const staticDir = path.join(eshkolRoot, 'site', 'static');
+  const vmFiles = [
+    ['eshkol-vm.js', 'Eshkol browser VM JS loader'],
+    ['eshkol-vm.wasm', 'Eshkol browser VM WASM'],
+    ['eshkol-vm-modules.js', 'Eshkol browser VM stdlib module pack'],
+    ['eshkol-webgpu.js', 'Eshkol browser WebGPU compute bridge']
+  ];
+  const staged = vmFiles.map(([fileName, label]) =>
+    copyAsset(
+      path.join(staticDir, fileName),
+      path.join(eshkolVmTargetDir, fileName),
+      label,
+      { optional: true }
+    )
+  );
+  if (!dryRun && staged.every((item) => item.action === 'copied')) {
+    const { sha, tag } = gitHeadDescribe(eshkolRoot);
+    const lines = [
+      `eshkol upstream/master ${sha} (${tag}) site/static: WebGPU-capable VM (ADR-0029, EshkolWebGPU.attachVm)`
+    ];
+    for (const [fileName] of vmFiles) {
+      const digest = sha256File(path.join(eshkolVmTargetDir, fileName)).replace(/^sha256:/, '');
+      lines.push(`${digest}  ${fileName}`);
+    }
+    writeFileSync(path.join(eshkolVmTargetDir, 'SOURCE.txt'), `${lines.join('\n')}\n`, 'utf8');
+  }
+  return staged;
 }
 
 function stageUlgCoreGeneratedAssets() {
@@ -494,6 +534,18 @@ function stageMoonLabAssets() {
       { optional: true }
     )
   ];
+  if (!dryRun && staged.every((item) => item.action === 'copied')) {
+    const moonlabRepoRoot = path.resolve(moonlabCoreRoot, '..', '..', '..', '..');
+    const { sha, tag } = gitHeadDescribe(moonlabRepoRoot);
+    const jsDigest = sha256File(path.join(moonlabTargetDir, 'moonlab.js')).replace(/^sha256:/, '');
+    const wasmDigest = sha256File(path.join(moonlabTargetDir, 'moonlab.wasm')).replace(/^sha256:/, '');
+    const sourceLines = [
+      `MoonLab WASM (WebGPU gpu_* API), staged from moonlab ${sha} (${tag})`,
+      `${jsDigest}  moonlab.js`,
+      `${wasmDigest}  moonlab.wasm`
+    ];
+    writeFileSync(path.join(moonlabTargetDir, 'SOURCE.txt'), `${sourceLines.join('\n')}\n`, 'utf8');
+  }
   if (existsSync(refInput) || strictMode) {
     staged.push(stageMoonLabReferenceSuite());
   } else {
@@ -1077,6 +1129,7 @@ function main() {
   }
   const staged = [];
   if (!moonlabOnly) staged.push(...stageUlgCoreGeneratedAssets());
+  if (!moonlabOnly) staged.push(...stageEshkolVmAssets());
   if (!eshkolOnly) staged.push(...stageMoonLabAssets());
   if (!moonlabOnly) staged.push(stageEshkolAssets());
 

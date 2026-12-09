@@ -18,6 +18,7 @@ const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'organic-lab.html',
   'life-lab.html',
   'universes.html',
+  'ulg-apps/quantum-chip-lab/quantum-chip-lab.html',
   'plan/background-1.jpeg',
   'plan/background-2.jpg',
   'plan/background-3.jpg',
@@ -104,6 +105,16 @@ export async function verifyPagesBuild({
     const absolute = path.join(resolvedOutDir, relative);
     if (!existsSync(absolute) || !(await stat(absolute)).isFile()) {
       errors.push(`required Pages artifact is missing: ${relative}`);
+    }
+  }
+  const eshkolVmJs = path.join(resolvedOutDir, 'service-assets', 'eshkol', 'vm', 'eshkol-vm.js');
+  if (existsSync(eshkolVmJs)) {
+    const eshkolVmSource = await readFile(eshkolVmJs, 'utf8');
+    if (eshkolVmSource.includes('eshkol-vm-modules.js')) {
+      const eshkolVmModules = path.join(resolvedOutDir, 'service-assets', 'eshkol', 'vm', 'eshkol-vm-modules.js');
+      if (!existsSync(eshkolVmModules) || !(await stat(eshkolVmModules)).isFile()) {
+        errors.push('required Eshkol VM module pack is missing: service-assets/eshkol/vm/eshkol-vm-modules.js');
+      }
     }
   }
 

@@ -10,7 +10,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <CommonCrypto/CommonDigest.h>
-#include <math.h>
+#include <cmath>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,7 +201,23 @@ static void encode_step(id<MTLComputeCommandEncoder> enc, const MetalCtx& c, uin
     }
 }
 
-static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib, uint32_t cap, uint32_t substeps, int steps, int is_sf64) {
+struct MetalBenchReceipt {
+    uint32_t cap;
+    uint32_t active_cells;
+    uint32_t substeps;
+    uint32_t batch_steps;
+    double gpu_ms_per_step;
+    double hz;
+    double ms_per_substep;
+    double rel_mass_err;
+    double rel_mom_err_free;
+    int free_mom_finite;
+    uint32_t nan_count;
+    int det;
+    char sha256[65];
+};
+
+static MetalBenchReceipt run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib, uint32_t cap, uint32_t substeps, int steps, int batch_steps, int is_sf64, int json_mode) {
     MetalCtx c;
     c.nx = 32; c.ny = 32; c.nz = 32;
     c.n_nodes = c.nx * c.ny * c.nz;
@@ -258,24 +274,37 @@ static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> li
     mats[1].thermo[0] = 273.15f; mats[1].thermo[1] = 373.15f; mats[1].thermo[2] = 4184.0f; mats[1].thermo[3] = 0.6f;
     mats[1].phase[0] = 3.34e5f;
 
-    /* 1. Hardware GPU timing */
+    /* 1. Hardware GPU timing (3 warmup + median over timed single-encoder bursts) */
+    if (batch_steps < 1) batch_steps = 1;
     double mass0 = 0.0, mass1 = 0.0;
     seed_particles_soa(cap, (float*)[c.bSoa contents], (UnifiedMpmMeta*)[c.bMeta contents], &mass0);
-    double run_gpu_ms = 0.0;
-    for (int st = 0; st < 2 + steps; ++st) {
+    int n_batches = (steps + batch_steps - 1) / batch_steps;
+    if (n_batches < 5) n_batches = 5;
+    double samples[64];
+    int n_samples = 0;
+    for (int st = 0; st < 3 + n_batches; ++st) {
+        int b_cnt = (st < 3) ? 1 : batch_steps;
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        encode_step(enc, c, substeps);
+        encode_step(enc, c, substeps * (uint32_t)b_cnt);
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        if (st >= 2) run_gpu_ms += ([cb GPUEndTime] - [cb GPUStartTime]) * 1000.0;
+        if (st >= 3 && n_samples < 64) {
+            samples[n_samples++] = (([cb GPUEndTime] - [cb GPUStartTime]) * 1000.0) / (double)b_cnt;
+        }
     }
-    double gpu_ms = run_gpu_ms / (double)steps;
+    for (int i = 0; i < n_samples; ++i) {
+        for (int j = i + 1; j < n_samples; ++j) {
+            if (samples[j] < samples[i]) { double t = samples[i]; samples[i] = samples[j]; samples[j] = t; }
+        }
+    }
+    double gpu_ms = (n_samples > 0) ? samples[n_samples / 2] : 0.0;
     uint32_t active_cells = ((const uint32_t*)[c.bActiveMeta contents])[0];
 
-    /* 2. Two independent 3-step runs for bitwise SHA-256 determinism + mass check */
+    /* 2. Two independent 3-step runs for bitwise SHA-256 determinism + mass & NaN check */
     char hashes[2][65];
+    uint32_t nan_count = 0;
     for (int r = 0; r < 2; ++r) {
         seed_particles_soa(cap, (float*)[c.bSoa contents], (UnifiedMpmMeta*)[c.bMeta contents], &mass0);
         for (int st = 0; st < 3; ++st) {
@@ -286,37 +315,146 @@ static void run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> li
             [cb commit];
             [cb waitUntilCompleted];
         }
-        sha256_hex([c.bSoa contents], sizeof(float) * 4 * 3 * cap, hashes[r]);
+        sha256_hex([c.bSoa contents], sizeof(float) * 4u * 9u * cap, hashes[r]);
         if (r == 0) {
             const float* soa = (const float*)[c.bSoa contents];
+            const uint32_t total_floats = 4u * 9u * cap;
+            for (uint32_t k = 0; k < total_floats; ++k) {
+                if (!std::isfinite(soa[k])) {
+                    nan_count += 1;
+                }
+            }
             mass1 = 0.0;
-            for (uint32_t i = 0; i < cap; ++i) mass1 += (double)soa[4 * i + 3];
+            for (uint32_t i = 0; i < cap; ++i) {
+                float pm = soa[4u * i + 3u];
+                if (std::isfinite(pm)) {
+                    mass1 += (double)pm;
+                }
+            }
         }
+    }
+
+    /* 3. Zero-gravity free-space momentum conservation check (interior collision, no boundary contact) */
+    double rel_mom_free = 0.0;
+    int free_mom_finite = 1;
+    if (json_mode) {
+        mp->spacing_g[3] = 0.0f;
+        seed_particles_soa(cap, (float*)[c.bSoa contents], (UnifiedMpmMeta*)[c.bMeta contents], &mass0);
+        const float* soa0 = (const float*)[c.bSoa contents];
+        double p0[3] = {0.0, 0.0, 0.0};
+        for (uint32_t i = 0; i < cap; ++i) {
+            double m = (double)soa0[4u * i + 3u];
+            p0[0] += m * (double)soa0[4u * (cap + i) + 0u];
+            p0[1] += m * (double)soa0[4u * (cap + i) + 1u];
+            p0[2] += m * (double)soa0[4u * (cap + i) + 2u];
+        }
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        encode_step(enc, c, substeps);
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        const uint32_t total_floats = 4u * 9u * cap;
+        for (uint32_t k = 0; k < total_floats; ++k) {
+            if (!std::isfinite(soa0[k])) {
+                nan_count += 1;
+            }
+        }
+        double p1[3] = {0.0, 0.0, 0.0};
+        for (uint32_t i = 0; i < cap; ++i) {
+            double m = (double)soa0[4u * i + 3u];
+            p1[0] += m * (double)soa0[4u * (cap + i) + 0u];
+            p1[1] += m * (double)soa0[4u * (cap + i) + 1u];
+            p1[2] += m * (double)soa0[4u * (cap + i) + 2u];
+        }
+        double p0n = sqrt(p0[0]*p0[0] + p0[1]*p0[1] + p0[2]*p0[2]);
+        double dpn = sqrt((p1[0]-p0[0])*(p1[0]-p0[0]) + (p1[1]-p0[1])*(p1[1]-p0[1]) + (p1[2]-p0[2])*(p1[2]-p0[2]));
+        rel_mom_free = (p0n > 1e-12) ? (dpn / p0n) : dpn;
+        if (!std::isfinite(p0[0]) || !std::isfinite(p0[1]) || !std::isfinite(p0[2]) ||
+            !std::isfinite(p1[0]) || !std::isfinite(p1[1]) || !std::isfinite(p1[2]) ||
+            !std::isfinite(rel_mom_free)) {
+            free_mom_finite = 0;
+            nan_count += 1;
+            rel_mom_free = 1.0;
+        }
+        mp->spacing_g[3] = -9.81f;
     }
 
     int det = (strcmp(hashes[0], hashes[1]) == 0);
     double rel_m = fabs(mass1 - mass0) / mass0;
-    printf("METAL_NATIVE_V2_%s | N=%6u | active_cells=%5u | substeps=%u | gpu_ms=%.3f ms/step (%.1f Hz, %.4f ms/substep) | |dM|/M0=%.2e | det=%s | sha256=%.16s\n",
-           is_sf64 ? "SF64" : "F32 ", cap, active_cells, substeps, gpu_ms, 1000.0 / gpu_ms, gpu_ms / (double)substeps,
-           rel_m, det ? "YES" : "NO", hashes[0]);
+    if (!std::isfinite(rel_m)) {
+        nan_count += 1;
+        rel_m = 1.0;
+    }
+    if (!json_mode) {
+        printf("METAL_NATIVE_V2_%s | N=%6u | active_cells=%5u | substeps=%u | gpu_ms=%.3f ms/step (%.1f Hz, %.4f ms/substep) | |dM|/M0=%.2e | det=%s | sha256=%.16s\n",
+               is_sf64 ? "SF64" : "F32 ", cap, active_cells, substeps, gpu_ms, 1000.0 / gpu_ms, gpu_ms / (double)substeps,
+               rel_m, det ? "YES" : "NO", hashes[0]);
+    }
+    MetalBenchReceipt rec;
+    rec.cap = cap;
+    rec.active_cells = active_cells;
+    rec.substeps = substeps;
+    rec.batch_steps = (uint32_t)batch_steps;
+    rec.gpu_ms_per_step = gpu_ms;
+    rec.hz = 1000.0 / gpu_ms;
+    rec.ms_per_substep = gpu_ms / (double)substeps;
+    rec.rel_mass_err = rel_m;
+    rec.rel_mom_err_free = rel_mom_free;
+    rec.free_mom_finite = free_mom_finite;
+    rec.nan_count = nan_count;
+    rec.det = det;
+    memcpy(rec.sha256, hashes[0], 65);
+    return rec;
 }
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "Usage: %s <mpm_metal.metallib> [--sf64]\n", argv[0]); return 2; }
-        int is_sf64 = (argc >= 3 && strcmp(argv[2], "--sf64") == 0);
+        if (argc < 2) { fprintf(stderr, "Usage: %s <mpm_metal.metallib> [--sf64] [--json] [--batch N]\n", argv[0]); return 2; }
+        int is_sf64 = 0;
+        int json_mode = 0;
+        int batch_steps = 1;
+        for (int i = 2; i < argc; ++i) {
+            if (strcmp(argv[i], "--sf64") == 0) is_sf64 = 1;
+            else if (strcmp(argv[i], "--json") == 0) json_mode = 1;
+            else if (strcmp(argv[i], "--batch") == 0 && i + 1 < argc) {
+                batch_steps = atoi(argv[++i]);
+                if (batch_steps < 1) batch_steps = 1;
+            }
+        }
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) { fprintf(stderr, "No Metal device\n"); return 1; }
-        printf("METAL_DEVICE: %s (%s)\n", [[dev name] UTF8String], is_sf64 ? "53-bit IEEE-754 sf64" : "f32 fast");
+        if (!json_mode) {
+            printf("METAL_DEVICE: %s (%s)\n", [[dev name] UTF8String], is_sf64 ? "53-bit IEEE-754 sf64" : "f32 fast");
+        }
         NSError* err = nil;
         NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
         id<MTLLibrary> lib = [dev newLibraryWithURL:url error:&err];
         if (!lib) { fprintf(stderr, "Failed to load metallib: %s\n", [[err localizedDescription] UTF8String]); return 1; }
         id<MTLCommandQueue> q = [dev newCommandQueue];
-        run_case(dev, q, lib, 10000, 20, 10, is_sf64);
-        run_case(dev, q, lib, 16384, 20, 10, is_sf64);
-        run_case(dev, q, lib, 65536, 20, 8, is_sf64);
-        if (!is_sf64) run_case(dev, q, lib, 262144, 20, 6, is_sf64);
+
+        MetalBenchReceipt recs[4];
+        int n_recs = 0;
+        recs[n_recs++] = run_case(dev, q, lib, 10000, 20, 10, batch_steps, is_sf64, json_mode);
+        recs[n_recs++] = run_case(dev, q, lib, 16384, 20, 10, batch_steps, is_sf64, json_mode);
+        recs[n_recs++] = run_case(dev, q, lib, 65536, 20, 8, batch_steps, is_sf64, json_mode);
+        if (!is_sf64) recs[n_recs++] = run_case(dev, q, lib, 262144, 20, 6, batch_steps, is_sf64, json_mode);
+
+        if (json_mode) {
+            printf("{\n  \"device\": \"%s\",\n  \"precision\": \"%s\",\n  \"batchSteps\": %d,\n  \"cases\": [\n",
+                   [[dev name] UTF8String], is_sf64 ? "sf64" : "f32", batch_steps);
+            for (int i = 0; i < n_recs; ++i) {
+                const MetalBenchReceipt& r = recs[i];
+                printf("    {\"cap\": %u, \"activeCells\": %u, \"substeps\": %u, \"batchSteps\": %u, \"gpuMsPerStep\": %.4f, \"hz\": %.2f, \"msPerSubstep\": %.5f, \"relMassErr\": %.6e, \"relMomErrFree\": %.6e, \"freeMomFinite\": %s, \"nanCount\": %u, \"bitwiseDeterministic\": %s, \"sha256\": \"%.16s\"}%s\n",
+                       r.cap, r.active_cells, r.substeps, r.batch_steps,
+                       r.gpu_ms_per_step, r.hz, r.ms_per_substep,
+                       r.rel_mass_err, r.rel_mom_err_free,
+                       r.free_mom_finite ? "true" : "false", r.nan_count,
+                       r.det ? "true" : "false", r.sha256,
+                       (i + 1 < n_recs) ? "," : "");
+            }
+            printf("  ]\n}\n");
+        }
     }
     return 0;
 }

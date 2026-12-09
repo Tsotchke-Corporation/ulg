@@ -466,6 +466,104 @@ import {
 } from './sphSceneCandidateValidationHelpers.js';
 
 import {
+  buildSphRendererInitStatusRecord,
+  buildWorkerLaneResidentExecutionFromScheduleResult,
+  buildWorkerOffscreenMechanicsStagePayload,
+  buildWorkerOffscreenMechanicsStageRecord,
+  buildWorkerOffscreenResidentStageChainAutoBaseStatus,
+  buildWorkerOffscreenResidentStageRenderStateFields,
+  buildWorkerOffscreenRetainedCompactSnapshotBlockedStatus,
+  buildWorkerOffscreenRetainedCompactSnapshotExportRequest,
+  buildWorkerOffscreenRetainedCompactSnapshotExportSignature,
+  buildWorkerOffscreenRetainedStateContinuationPlan,
+  buildWorkerOffscreenRetainedStateContinuationStatus,
+  buildWorkerOffscreenRetainedStatePromotionAdmissionBlockedStatus,
+  buildWorkerOffscreenRetainedStatePromotionAdmissionFailedStatus,
+  buildWorkerOffscreenRetainedStatePromotionCandidateRecord,
+  waitForWorkerLaneCommittedPresentationStatus,
+  waitForWorkerLaneScheduleTerminalStatus,
+  waitForWorkerLaneSeedTerminalStatus
+} from './sphSceneWorkerOffscreenHelpers.js';
+
+import {
+  buildSphResidentSurfaceDrawRenderBridge,
+  configureSphNativeWebGpuSurfaceConsumerCanvas,
+  ensureSphNativeSurfaceBackgroundRendererPipeline,
+  ensureSphNativeSurfaceBoxWireframePipeline,
+  ensureSphNativeWebGpuSurfaceConsumerRecord,
+  ensureSphNativeWebGpuSurfacePixelValidationTextureForBridge,
+  ensureSphResidentSurfaceDrawDepthViewTarget,
+  ensureSphResidentSurfaceDrawOitTargetsForBridge
+} from './sphSceneWebGpuBridgeBuilders.js';
+
+import {
+  beginSphNativeWebGpuSurfaceConsumerOffscreenValidationPass,
+  beginSphNativeWebGpuSurfaceConsumerPixelValidationPass,
+  beginSphNativeWebGpuSurfaceConsumerReadbackSmokeValidationPass,
+  clearSphResidentSurfaceRefractionTargetBindings,
+  commitSphResidentSurfaceRefractionBackfaceCache,
+  destroySphResidentSurfaceRefractionTargetSet,
+  detachSphResidentSurfaceRefractionTargetSet as detachSphResidentSurfaceRefractionTargetSetHelper,
+  ensureSphNativeWebGpuSurfaceOffscreenValidationTargetsForBridge,
+  ensureSphResidentSurfaceRefractionTargetSet as ensureSphResidentSurfaceRefractionTargetSetHelper,
+  prepareSphNativeWebGpuSurfaceForegroundValidationGenerationRecord,
+  publishSphNativeWebGpuSurfaceConsumerBrowserFrameValidationRecord,
+  publishSphNativeWebGpuSurfaceConsumerPixelValidationRecord,
+  publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidationRecord,
+  refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridgeRecord,
+  releaseSphResidentSurfaceRefractionTargetsWhenOpaque as releaseSphResidentSurfaceRefractionTargetsWhenOpaqueHelper,
+  retireSphResidentSurfaceRefractionTargetSet as retireSphResidentSurfaceRefractionTargetSetHelper,
+  runResidentWebGpuDeviceMapSmokeCheck,
+  runResidentWebGpuDeviceTextureReadbackSmokeCheck,
+  scheduleSphNativeWebGpuSurfaceValidationPendingTimeoutForBridge
+} from './sphSceneWebGpuValidationAndSmokeHelpers.js';
+
+import {
+  buildSphNativeSurfaceCandidatePresentationSnapshot,
+  createSphNativeSurfaceCandidateSchroederProxyPlanRecord,
+  createStagedSphNativeSurfaceCandidateForegroundReadbackBufferRecord,
+  ensureStagedSphNativeSurfaceCandidateForegroundValidationTargetsRecord,
+  ensureStagedSphNativeSurfaceCandidatePresentationTargetsRecord,
+  isolateSphNativeSurfaceCandidatePresentationResourcesRecord,
+  presentStagedSphNativeSurfaceCandidateCompositeRecord,
+  releaseStagedSphNativeSurfaceCandidatePresentationTargetsRecord,
+  replaceStagedSphNativeSurfaceCandidateForegroundReadbackBufferRecord,
+  resolveSphNativeSurfaceCandidatePresentationStagingCapabilityRecord,
+  retireStagedSphNativeSurfaceCandidatePresentationAfterCopyRecord,
+  validateSphNativeSurfaceCandidatePresentationSnapshotRecord,
+  validateSphNativeSurfaceCandidateSchroederProxySubmission
+} from './sphSceneStagedCandidatePresentation.js';
+
+import {
+  applyPressureInterfaceForceRowsConsumerQueueEvidence,
+  destroyTemporaryPressureInterfaceForceRowsUploadRecord,
+  ensureResidentFieldRowsBufferPoolRecord,
+  pressureConsumerQueueEvidenceFromExecution,
+  retainSphNativeSurfaceCandidateCompletionHandoffEntry,
+  runStagedSphNativeSurfaceCandidateForegroundPresentationValidation
+} from './sphSceneForegroundValidationRunner.js';
+
+import {
+  activateSphNativeSurfaceRenderBridgeCandidateRecord,
+  attachAdditionalNativeSurfaceDrawsToBridge,
+  attachNativeSurfaceTemperatureRowsToTranslationRecord,
+  beginSphNativeSurfaceProvisionalResourceReceiptRecord,
+  destroyExtensionSurfaceTranslationOnceRecord,
+  discardSphNativeSurfaceRenderBridgeCandidateRecord,
+  discardStagedSphResidentSurfaceDrawCandidateRecord,
+  encodeAndSubmitNativeSurfaceTemperatureRowsRecord,
+  flushSphNativeWebGpuSurfaceDeferredResourceReleasesRecord,
+  forceDrainSphNativeWebGpuSurfaceDeferredResourceReleasesRecord,
+  prepareStagedSphResidentSurfaceDrawCandidateCommitRecord,
+  publishSphNativeWebGpuSurfaceDeferredResourceReleaseRecord,
+  releasePreviousSphResidentSurfaceDrawResourcesRecord,
+  releaseSphResidentSurfaceDrawResourcesRecord,
+  rollbackSphNativeSurfaceRenderBridgeCandidateRecord,
+  settleSphNativeSurfaceProvisionalResourceReceiptRecord,
+  stageSphNativeSurfaceRenderBridgeCandidateRecord
+} from './sphSceneNativeSurfaceTransactionHelpers.js';
+
+import {
   FIELD_PADDING,
   GPU_BUFFER_USAGE,
   GPU_MAP_MODE,
@@ -1550,13 +1648,10 @@ export function createSphPhaseScene(container, {
     ) {
       return currentWorkerOffscreenRetainedCompactSnapshotStatus();
     }
-    const signature = [
-      admission.hotBufferKey || 'hot-buffer-unknown',
-      admission.laneId || 'lane-unknown',
-      admission.stateKey || 'state-unknown',
-      continuationStatus.sequence ?? 'sequence-unknown',
-      continuationStatus.chainStatus || 'chain-unknown'
-    ].join('|');
+    const signature = buildWorkerOffscreenRetainedCompactSnapshotExportSignature(
+      admission,
+      continuationStatus
+    );
     const current = currentWorkerOffscreenRetainedCompactSnapshotStatus();
     if (
       workerOffscreenRetainedCompactSnapshotExportSignature === signature
@@ -1567,101 +1662,33 @@ export function createSphPhaseScene(container, {
     }
     if (typeof workerOffscreenPresentationBridge?.exportRetainedCompactSnapshot !== 'function') {
       workerOffscreenRetainedCompactSnapshotExportSignature = signature;
-      return publishWorkerOffscreenRetainedCompactSnapshotStatus({
-        schema: ULG_PRESENTATION_WORKER_RETAINED_COMPACT_SNAPSHOT_EXPORT_SCHEMA,
-        status: 'presentation-worker-retained-compact-snapshot-export-blocked-bridge-unavailable',
-        reason,
-        laneId: admission.laneId || null,
-        stateKey: admission.stateKey || null,
-        cacheKey: admission.cacheKey || null,
-        sourceStageId: 'g2p',
-        portableSnapshotAvailable: false,
-        crossPeerReplayReady: false,
-        compactBufferSnapshot: null,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      });
+      return publishWorkerOffscreenRetainedCompactSnapshotStatus(
+        buildWorkerOffscreenRetainedCompactSnapshotBlockedStatus({
+          admission,
+          reason,
+          exportSchema: ULG_PRESENTATION_WORKER_RETAINED_COMPACT_SNAPSHOT_EXPORT_SCHEMA,
+          nowMsFn: nowMs
+        })
+      );
     }
     const currentSphState = sphGpuParticleState || scene.userData.sphGpuParticleState || null;
     const currentMlsState = mlsMpmGpuParticleState || scene.userData.mlsMpmGpuParticleState || null;
-    const admissionSameDeviceRetainedBufferImport =
-      admission.sameDeviceRetainedBufferImport
-      || admission.localSameDeviceRetainedBufferImport
-      || admission.workerRetainedAccessContract?.sameDeviceRetainedBufferImport
-      || admission.workerRetainedBufferImport?.sameDeviceRetainedBufferImport
-      || admission.workerRetainedBufferImport?.workerRetainedAccessContract?.sameDeviceRetainedBufferImport
-      || null;
     workerOffscreenRetainedCompactSnapshotExportSignature = signature;
-    const submitted = workerOffscreenPresentationBridge.exportRetainedCompactSnapshot({
-      laneId: admission.laneId,
-      stateKey: admission.stateKey,
-      cacheKey: admission.cacheKey || admission.sourceSignature || admission.hotBufferKey || null,
-      sourceStageId: 'g2p',
-      particleCount: currentSphState?.particleCount ?? currentMlsState?.particleCount ?? null,
-      stateStrideFloats: currentSphState?.stateStrideFloats ?? 8,
-      thermoStrideFloats: currentSphState?.thermoStrideFloats ?? 12,
-      mechanicsStrideFloats: currentMlsState?.mechanicsStrideFloats ?? null,
-      step: continuationStatus.chain?.sourceStep ?? currentSphState?.step ?? currentMlsState?.step ?? null,
-      time: continuationStatus.chain?.sourceTime ?? currentSphState?.time ?? currentMlsState?.time ?? null,
-      dimension: currentSphState?.dimension ?? 3,
-      smoothingLengthM: currentSphState?.smoothingLengthM ?? 0,
-      timeoutMs: 7000,
-      localMaterializationSource: {
-        schema: 'peercompute.ulg.presentation-worker-retained-local-materialization-source.v0',
-        status: continuationStatus.status || null,
-        source: 'presentation-worker-retained-state-continuation',
-        hotBufferKey: admission.hotBufferKey || null,
-        sourceHotBufferKey: admission.hotBufferKey || null,
-        cacheKey: admission.cacheKey || null,
-        stateKey: admission.stateKey || null,
-        laneId: admission.laneId || null,
-        sourceStageId: 'g2p',
-        workerRetainedContinuationApplied:
-          continuationStatus.workerRetainedContinuationApplied === true,
-        useWorkerRetainedInput: continuationStatus.useWorkerRetainedInput === true,
-        consumerMode: continuationStatus.continuationPlan?.consumerMode || 'same-worker-lane-retained-buffer-ref',
-        workerRetainedBufferRefs: admission.workerRetainedBufferRefs || admission.retainedBufferRefs || [],
-        retainedBufferRefs: admission.retainedBufferRefs || admission.workerRetainedBufferRefs || [],
-        sameDeviceRetainedBufferImport: admissionSameDeviceRetainedBufferImport,
-        localSameDeviceRetainedBufferImport: admissionSameDeviceRetainedBufferImport,
-        sameDeviceRetainedBufferImportAvailable: Boolean(admissionSameDeviceRetainedBufferImport),
-        portableSnapshotRequired: admission.portableSnapshotRequired !== false,
-        portableMaterializationContract: admission.portableMaterializationContract || null,
-        crossPeerReplayStatus:
-          admission.crossPeerReplayStatus || 'blocked-portable-compact-buffer-snapshot-required',
-        crossPeerReplayBlocker:
-          admission.crossPeerReplayBlocker || 'worker-retained-gpu-handles-are-not-cross-peer-portable'
-      },
-      reason
-    });
+    const submitted = workerOffscreenPresentationBridge.exportRetainedCompactSnapshot(
+      buildWorkerOffscreenRetainedCompactSnapshotExportRequest({
+        admission,
+        continuationStatus,
+        currentSphState,
+        currentMlsState,
+        reason
+      })
+    );
     return publishWorkerOffscreenRetainedCompactSnapshotStatus(submitted);
   }
   function workerOffscreenRetainedStateContinuationPlanFromAdmission(admission = null) {
-    if (!admission || typeof admission !== 'object') return null;
-    const host = resolveSceneResidentAuthorityHost();
-    if (typeof host?.planWorkerRetainedContinuation !== 'function') {
-      return {
-        schema: 'peercompute.ulg.worker-retained-continuation-plan.v0',
-        status: 'blocked-worker-retained-continuation',
-        blocker: 'resident-authority-host-continuation-planner-unavailable',
-        sourceHotBufferKey: admission.hotBufferKey || null,
-        requestedLaneId: admission.laneId || null,
-        requestedStateKey: admission.stateKey || null,
-        useWorkerRetainedInput: false,
-        authoritativeStateMutation: false
-      };
-    }
-    return host.planWorkerRetainedContinuation({
-      hotBufferKey: admission.hotBufferKey,
-      workerRetainedAccessContract: admission.workerRetainedAccessContract || null,
-      requiredOutputFamilies: ['sph-particle-state', 'mls-mpm-mechanics'],
-      consumerStageId: 'p2g',
-      consumerLawNodeId: 'ulg-mls-mpm-mechanics-p2g-stage',
-      requestedLaneId: admission.laneId || null,
-      requestedStateKey: admission.stateKey || null,
-      requireWorkerRunner: false
+    return buildWorkerOffscreenRetainedStateContinuationPlan({
+      admission,
+      host: resolveSceneResidentAuthorityHost()
     });
   }
   function maybeRunWorkerOffscreenRetainedStateContinuation({
@@ -1671,41 +1698,15 @@ export function createSphPhaseScene(container, {
   } = {}) {
     if (!admission) return publishWorkerOffscreenRetainedStateContinuationStatus(null);
     const signature = buildWorkerOffscreenRetainedStateContinuationSignature(admission);
-    const base = (status, extra = {}) => {
-      const portableMaterialization = workerRetainedPortableMaterializationStatusFrom(admission);
-      return {
-        schema: 'peercompute.ulg.presentation-worker-retained-state-continuation.v0',
-        status,
-        reason,
-        admissionStatus: admission.status || null,
-        admissionCommitted: admission.committed === true,
-        admissionAccepted: admission.accepted === true,
-        candidateStatus: candidate?.status || null,
-        hotBufferKey: admission.hotBufferKey || null,
-        sourceHotBufferKey: admission.hotBufferKey || null,
-        laneId: admission.laneId || null,
-        stateKey: admission.stateKey || null,
-        sourceSignature: admission.sourceSignature || candidate?.sourceSignature || null,
-        sourceMode: 'admitted-worker-retained-g2p-input',
-        continuationProtocol: admission.continuationProtocol || null,
-        authoritativeStateMutation: false,
-        portableState: portableMaterialization.portableState,
-        portableSnapshotRequired: portableMaterialization.portableSnapshotRequired,
-        portableSnapshotAvailable: portableMaterialization.portableSnapshotAvailable,
-        requiredPortableSnapshotSchema: portableMaterialization.requiredPortableSnapshotSchema,
-        portableMaterializationStatus: portableMaterialization.status,
-        portableMaterializationBlocker: portableMaterialization.crossPeerReplayBlocker,
-        portableMaterializationContract: portableMaterialization.contract,
-        crossPeerReplayReady: portableMaterialization.crossPeerReplayReady,
-        crossPeerReplayStatus: portableMaterialization.crossPeerReplayStatus,
-        crossPeerReplayBlocker: portableMaterialization.crossPeerReplayBlocker,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false,
-        ...extra
-      };
-    };
+    const base = (status, extra = {}) => buildWorkerOffscreenRetainedStateContinuationStatus({
+      status,
+      admission,
+      candidate,
+      reason,
+      portableMaterialization: workerRetainedPortableMaterializationStatusFrom(admission),
+      extra,
+      nowMsFn: nowMs
+    });
     if (
       admission.status !== 'presentation-worker-retained-state-promotion-admission-published'
       || admission.committed !== true
@@ -1874,22 +1875,13 @@ export function createSphPhaseScene(container, {
     const host = resolveSceneResidentAuthorityHost();
     if (typeof host?.admitPresentationWorkerRetainedStatePromotionCandidate !== 'function') {
       workerOffscreenRetainedStatePromotionAdmissionSignature = signature;
-      return publishWorkerOffscreenRetainedStatePromotionAdmission({
-        schema: 'peercompute.ulg.presentation-worker-retained-state-promotion-admission.v0',
-        status: 'presentation-worker-retained-state-promotion-admission-blocked-host-unavailable',
-        accepted: false,
-        committed: false,
-        reason,
-        blocker: 'resident-authority-host-admission-method-unavailable',
-        candidateSignature: signature,
-        stateManagerAdmissionRequired: true,
-        authoritativeStateMutation: false,
-        portableState: false,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      });
+      return publishWorkerOffscreenRetainedStatePromotionAdmission(
+        buildWorkerOffscreenRetainedStatePromotionAdmissionBlockedStatus({
+          reason,
+          signature,
+          nowMsFn: nowMs
+        })
+      );
     }
     try {
       const admission = host.admitPresentationWorkerRetainedStatePromotionCandidate({
@@ -1912,24 +1904,14 @@ export function createSphPhaseScene(container, {
       return publishedAdmission;
     } catch (error) {
       workerOffscreenRetainedStatePromotionAdmissionSignature = signature;
-      return publishWorkerOffscreenRetainedStatePromotionAdmission({
-        schema: 'peercompute.ulg.presentation-worker-retained-state-promotion-admission.v0',
-        status: 'presentation-worker-retained-state-promotion-admission-failed',
-        accepted: false,
-        committed: false,
-        reason,
-        blocker: 'resident-authority-host-admission-threw',
-        candidateSignature: signature,
-        errorName: error instanceof Error ? error.name : null,
-        errorMessage: error instanceof Error ? error.message : String(error),
-        stateManagerAdmissionRequired: true,
-        authoritativeStateMutation: false,
-        portableState: false,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      });
+      return publishWorkerOffscreenRetainedStatePromotionAdmission(
+        buildWorkerOffscreenRetainedStatePromotionAdmissionFailedStatus({
+          reason,
+          signature,
+          error,
+          nowMsFn: nowMs
+        })
+      );
     }
   }
   function refreshWorkerOffscreenRetainedStatePromotionCandidate({
@@ -1954,98 +1936,21 @@ export function createSphPhaseScene(container, {
       publishWorkerOffscreenRetainedStateContinuationStatus(null);
       return publishWorkerOffscreenRetainedStatePromotionCandidate(null);
     }
-    const renderRows = currentWorkerOffscreenRenderRowsStatus();
-    const residentStage = currentWorkerOffscreenResidentStageStatus();
-    const retainedBufferRefs = Array.isArray(residentStage?.residentStageRetainedBufferRefs)
-      ? [...residentStage.residentStageRetainedBufferRefs]
-      : [];
-    const retainedOutputReady = Boolean(
-      renderRows?.producerSourceKind === 'worker-retained-resident-stage-output'
-      && renderRows?.producerSourceTransport === 'worker-retained-resident-stage-output'
-      && renderRows?.sourceStageId === 'g2p'
-      && renderRows?.retainedParticleStateStatus === 'worker-retained-particle-state-ready'
+    const published = publishWorkerOffscreenRetainedStatePromotionCandidate(
+      buildWorkerOffscreenRetainedStatePromotionCandidateRecord({
+        reason,
+        autoStatus,
+        chain,
+        renderRows: currentWorkerOffscreenRenderRowsStatus(),
+        residentStage: currentWorkerOffscreenResidentStageStatus(),
+        candidateSchema: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_SCHEMA,
+        readyStatus: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS,
+        pendingAdmissionStatus: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_PENDING_ADMISSION_STATUS,
+        admissionBridgeSchema: ULG_RESIDENT_STATE_COMMIT_ADMISSION_SCHEMA,
+        compactSnapshotSchema: ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA,
+        nowMsFn: nowMs
+      })
     );
-    const fenceSatisfied = residentStage?.residentStageGpuFence?.fenceSatisfied === true;
-    const sameWorkerGpuHandoff = (
-      autoStatus?.sameWorkerGpuHandoff
-      ?? chain?.sameWorkerGpuHandoff
-      ?? residentStage?.residentStageGpuFence?.sameWorkerGpuHandoff
-      ?? null
-    );
-    const ready = Boolean(
-      retainedOutputReady
-      && residentStage?.stageId === 'g2p'
-      && fenceSatisfied
-      && sameWorkerGpuHandoff === true
-    );
-    const status = ready
-      ? ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS
-      : 'presentation-worker-retained-state-promotion-candidate-blocked';
-    const blocker = ready
-      ? null
-      : (!retainedOutputReady
-        ? 'worker-retained-g2p-render-output-required'
-        : (residentStage?.stageId !== 'g2p'
-          ? 'worker-resident-terminal-g2p-stage-required'
-          : (!fenceSatisfied
-          ? 'worker-resident-stage-gpu-fence-required'
-          : 'same-worker-gpu-handoff-required')));
-    const published = publishWorkerOffscreenRetainedStatePromotionCandidate({
-      schema: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_SCHEMA,
-      status,
-      reason,
-      blocker,
-      admissionStatus: ready
-        ? 'pending-state-manager-admission'
-        : `blocked-${blocker || 'unknown'}`,
-      admissionBridgeSchema: ULG_RESIDENT_STATE_COMMIT_ADMISSION_SCHEMA,
-      stateManagerAdmissionRequired: true,
-      authoritativeStateMutation: false,
-      portableState: false,
-      portableSnapshotRequired: true,
-      portableSnapshotAvailable: false,
-      requiredPortableSnapshotSchema: ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA,
-      portableMaterializationStatus: 'blocked-portable-compact-buffer-snapshot-required',
-      portableMaterializationBlocker: 'worker-retained-gpu-handles-are-not-cross-peer-portable',
-      crossPeerReplayReady: false,
-      crossPeerReplayStatus: 'blocked-portable-compact-buffer-snapshot-required',
-      crossPeerReplayBlocker: 'worker-retained-gpu-handles-are-not-cross-peer-portable',
-      statePromotionStatus: ready
-        ? ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_PENDING_ADMISSION_STATUS
-        : 'not-promoted-worker-local-output-awaiting-promotion-prerequisites',
-      statePromotionReason:
-        'presentation-worker retained output renders locally; authoritative state mutation waits for StateManager admission of worker-local retained refs',
-      laneId: chain?.laneId ?? residentStage?.laneId ?? null,
-      stateKey: chain?.stateKey ?? residentStage?.stateKey ?? null,
-      sourceSignature: autoStatus?.sourceSignature ?? chain?.sourceSignature ?? null,
-      sourceMode: autoStatus?.sourceMode ?? chain?.sourceMode ?? null,
-      sourceStep: autoStatus?.sourceStep ?? chain?.sourceStep ?? null,
-      sourceTime: autoStatus?.sourceTime ?? chain?.sourceTime ?? null,
-      sourceStageId: renderRows?.sourceStageId ?? residentStage?.stageId ?? null,
-      chainStatus: chain?.status ?? autoStatus?.chainStatus ?? null,
-      chainAutoStatus: autoStatus?.status ?? null,
-      renderRowsStatus: renderRows?.status ?? null,
-      renderRowsParticleCount: renderRows?.particleCount ?? null,
-      retainedParticleStateStatus: renderRows?.retainedParticleStateStatus ?? null,
-      producerSourceKind: renderRows?.producerSourceKind ?? null,
-      producerSourceTransport: renderRows?.producerSourceTransport ?? null,
-      sourceTransferBytes: renderRows?.sourceTransferBytes ?? null,
-      sourceStateTransferBytes: renderRows?.sourceStateTransferBytes ?? null,
-      residentStageStatus: residentStage?.status ?? null,
-      gpuFenceSatisfied: fenceSatisfied,
-      gpuFenceStatus: residentStage?.residentStageGpuFence?.status ?? null,
-      queueCompletionStatus: residentStage?.residentStageGpuFence?.queueCompletionStatus ?? null,
-      queueCompletionMethod: residentStage?.residentStageGpuFence?.queueCompletionMethod ?? null,
-      sameWorkerGpuHandoff,
-      retainedBufferRefs,
-      retainedBufferRefCount: retainedBufferRefs.length,
-      workerPrivateGpuBufferHandles: retainedBufferRefs.length > 0,
-      mainThreadGpuBufferImportAvailable: false,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    });
     maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate({
       candidate: published,
       reason
@@ -2074,234 +1979,16 @@ export function createSphPhaseScene(container, {
       || null;
   }
   function workerOffscreenResidentStageRenderStateFields() {
-    const status = currentWorkerOffscreenResidentStageStatus();
-    const chainStatus = scene.userData.sphWorkerOffscreenResidentStageChain || null;
-    const chainAutoStatus = scene.userData.sphWorkerOffscreenResidentStageChainAuto || null;
-    const promotionCandidate = currentWorkerOffscreenRetainedStatePromotionCandidate();
-    const promotionAdmission = currentWorkerOffscreenRetainedStatePromotionAdmission();
-    const retainedStateContinuation = currentWorkerOffscreenRetainedStateContinuationStatus();
-    const retainedCompactSnapshot = currentWorkerOffscreenRetainedCompactSnapshotStatus();
-    const promotionCandidatePortable = promotionCandidate
-      ? workerRetainedPortableMaterializationStatusFrom(promotionCandidate)
-      : null;
-    const promotionAdmissionPortable = promotionAdmission
-      ? workerRetainedPortableMaterializationStatusFrom(promotionAdmission)
-      : null;
-    const retainedStateContinuationPortable = retainedStateContinuation
-      ? workerRetainedPortableMaterializationStatusFrom(retainedStateContinuation)
-      : null;
-    return {
-      workerOffscreenResidentStage: status || null,
-      workerOffscreenResidentStageStatus: status?.status ?? null,
-      workerOffscreenResidentStageReason: status?.reason ?? null,
-      workerOffscreenResidentStageInputTransport: status?.inputTransport ?? null,
-      workerOffscreenResidentStageStageId: status?.stageId ?? null,
-      workerOffscreenResidentStageLaneId: status?.laneId ?? null,
-      workerOffscreenResidentStageStateKey: status?.stateKey ?? null,
-      workerOffscreenResidentStageWorkerDeviceSource: status?.workerDeviceSource ?? null,
-      workerOffscreenResidentStageWorkerDeviceProvided:
-        status?.workerDeviceProvided ?? null,
-      workerOffscreenResidentStageRetainedBufferRefCount:
-        Array.isArray(status?.residentStageRetainedBufferRefs)
-          ? status.residentStageRetainedBufferRefs.length
-          : null,
-      workerOffscreenResidentStageGpuFenceSatisfied:
-        status?.residentStageGpuFence?.fenceSatisfied ?? null,
-      workerOffscreenResidentStageGpuFenceStatus:
-        status?.residentStageGpuFence?.status ?? null,
-      workerOffscreenResidentStageQueueCompletionStatus:
-        status?.residentStageGpuFence?.queueCompletionStatus ?? null,
-      workerOffscreenResidentStageQueueCompletionMethod:
-        status?.residentStageGpuFence?.queueCompletionMethod ?? null,
-      workerOffscreenResidentStageQueueCompletionFallbackFrom:
-        status?.residentStageGpuFence?.queueCompletionFallbackFrom ?? null,
-      workerOffscreenResidentStageQueueCompletionErrorMessage:
-        status?.residentStageGpuFence?.queueCompletionErrorMessage ?? null,
-      workerOffscreenResidentStageCpuQueueFenceBypassed:
-        status?.residentStageGpuFence?.cpuQueueFenceBypassed ?? null,
-      workerOffscreenResidentStageSameWorkerGpuHandoff:
-        status?.residentStageGpuFence?.sameWorkerGpuHandoff ?? null,
-      workerOffscreenResidentStageSummaryStatus:
-        status?.residentStageSummary?.status ?? null,
-      workerOffscreenResidentStageSummaryStageId:
-        status?.residentStageSummary?.stageId ?? null,
-      workerOffscreenResidentStageElapsedMs:
-        status?.elapsedMs ?? null,
-      workerOffscreenResidentStageTimeoutMs:
-        status?.timeoutMs ?? null,
-      workerOffscreenResidentStageErrorName:
-        status?.errorName ?? null,
-      workerOffscreenResidentStageErrorMessage:
-        status?.errorMessage ?? null,
-      workerOffscreenResidentStageChain: chainStatus,
-      workerOffscreenResidentStageChainStatus:
-        chainStatus?.status ?? null,
-      workerOffscreenResidentStageChainStageCount:
-        Array.isArray(chainStatus?.stages) ? chainStatus.stages.length : null,
-      workerOffscreenResidentStageChainSameWorkerGpuHandoff:
-        chainStatus?.sameWorkerGpuHandoff ?? null,
-      workerOffscreenResidentStageChainAuto: chainAutoStatus,
-      workerOffscreenResidentStageChainAutoStatus:
-        chainAutoStatus?.status ?? null,
-      workerOffscreenResidentStageChainAutoReason:
-        chainAutoStatus?.reason ?? null,
-      workerOffscreenResidentStageChainAutoRequested:
-        chainAutoStatus?.requested ?? null,
-      workerOffscreenResidentStageChainAutoPolicyReady:
-        chainAutoStatus?.policyReady ?? null,
-      workerOffscreenResidentStageChainAutoPresentationReady:
-        chainAutoStatus?.presentationReady ?? null,
-      workerOffscreenResidentStageChainAutoSourceSignature:
-        chainAutoStatus?.sourceSignature ?? null,
-      workerOffscreenResidentStageChainAutoSourceMode:
-        chainAutoStatus?.sourceMode ?? null,
-      workerOffscreenResidentStageChainAutoSourceCpuStateStale:
-        chainAutoStatus?.sourceCpuStateStale ?? null,
-      workerOffscreenResidentStageChainAutoLatestResidentOutputCpuStateStale:
-        chainAutoStatus?.latestResidentOutputCpuStateStale ?? null,
-      workerOffscreenResidentStageChainAutoAuthoritativeStateMutation:
-        chainAutoStatus?.authoritativeStateMutation ?? null,
-      workerOffscreenResidentStageChainAutoStatePromotionStatus:
-        chainAutoStatus?.statePromotionStatus ?? null,
-      workerOffscreenResidentStageChainAutoChainStatus:
-        chainAutoStatus?.chainStatus ?? null,
-      workerOffscreenResidentStageChainAutoSameWorkerGpuHandoff:
-        chainAutoStatus?.sameWorkerGpuHandoff ?? null,
-      workerOffscreenResidentStageChainAutoSequence:
-        chainAutoStatus?.sequence ?? null,
-      workerOffscreenResidentStageChainAutoRetryIndex:
-        chainAutoStatus?.retryIndex ?? null,
-      workerOffscreenRetainedStatePromotionCandidate: promotionCandidate,
-      workerOffscreenRetainedStatePromotionCandidateStatus:
-        promotionCandidate?.status ?? null,
-      workerOffscreenRetainedStatePromotionCandidateAdmissionStatus:
-        promotionCandidate?.admissionStatus ?? null,
-      workerOffscreenRetainedStatePromotionCandidateStatePromotionStatus:
-        promotionCandidate?.statePromotionStatus ?? null,
-      workerOffscreenRetainedStatePromotionCandidateAuthoritativeStateMutation:
-        promotionCandidate?.authoritativeStateMutation ?? null,
-      workerOffscreenRetainedStatePromotionCandidateStateManagerAdmissionRequired:
-        promotionCandidate?.stateManagerAdmissionRequired ?? null,
-      workerOffscreenRetainedStatePromotionCandidatePortableSnapshotRequired:
-        promotionCandidatePortable?.portableSnapshotRequired ?? null,
-      workerOffscreenRetainedStatePromotionCandidatePortableSnapshotAvailable:
-        promotionCandidatePortable?.portableSnapshotAvailable ?? null,
-      workerOffscreenRetainedStatePromotionCandidateCrossPeerReplayStatus:
-        promotionCandidatePortable?.crossPeerReplayStatus ?? null,
-      workerOffscreenRetainedStatePromotionCandidateCrossPeerReplayBlocker:
-        promotionCandidatePortable?.crossPeerReplayBlocker ?? null,
-      workerOffscreenRetainedStatePromotionCandidateSameWorkerGpuHandoff:
-        promotionCandidate?.sameWorkerGpuHandoff ?? null,
-      workerOffscreenRetainedStatePromotionCandidateSourceStageId:
-        promotionCandidate?.sourceStageId ?? null,
-      workerOffscreenRetainedStatePromotionCandidateRetainedBufferRefCount:
-        promotionCandidate?.retainedBufferRefCount ?? null,
-      workerOffscreenRetainedStatePromotionCandidateGpuFenceSatisfied:
-        promotionCandidate?.gpuFenceSatisfied ?? null,
-      workerOffscreenRetainedStatePromotionCandidateRenderRowsStatus:
-        promotionCandidate?.renderRowsStatus ?? null,
-      workerOffscreenRetainedStatePromotionCandidateSourceStateTransferBytes:
-        promotionCandidate?.sourceStateTransferBytes ?? null,
-      workerOffscreenRetainedStatePromotionCandidateSourceTransferBytes:
-        promotionCandidate?.sourceTransferBytes ?? null,
-      workerOffscreenRetainedStatePromotionAdmission: promotionAdmission,
-      workerOffscreenRetainedStatePromotionAdmissionStatus:
-        promotionAdmission?.status ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionAccepted:
-        promotionAdmission?.accepted ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionCommitted:
-        promotionAdmission?.committed ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionReason:
-        promotionAdmission?.reason ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionBlocker:
-        promotionAdmission?.blocker ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionScope:
-        promotionAdmission?.commitDeltaScope ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionTaskId:
-        promotionAdmission?.commitDeltaTaskId ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionHotBufferKey:
-        promotionAdmission?.hotBufferKey ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionStatePromotionStatus:
-        promotionAdmission?.statePromotionStatus ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionContinuationRequired:
-        promotionAdmission?.continuationRequired ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionPortableState:
-        promotionAdmission?.portableState ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionPortableSnapshotRequired:
-        promotionAdmissionPortable?.portableSnapshotRequired ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionPortableSnapshotAvailable:
-        promotionAdmissionPortable?.portableSnapshotAvailable ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionPortableMaterializationStatus:
-        promotionAdmissionPortable?.status ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionCrossPeerReplayStatus:
-        promotionAdmissionPortable?.crossPeerReplayStatus ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionCrossPeerReplayBlocker:
-        promotionAdmissionPortable?.crossPeerReplayBlocker ?? null,
-      workerOffscreenRetainedStatePromotionAdmissionAuthoritativeStateMutation:
-        promotionAdmission?.authoritativeStateMutation ?? null,
-      workerOffscreenRetainedStateContinuation: retainedStateContinuation,
-      workerOffscreenRetainedStateContinuationStatus:
-        retainedStateContinuation?.status ?? null,
-      workerOffscreenRetainedStateContinuationHotBufferKey:
-        retainedStateContinuation?.hotBufferKey ?? null,
-      workerOffscreenRetainedStateContinuationSourceHotBufferKey:
-        retainedStateContinuation?.sourceHotBufferKey ?? null,
-      workerOffscreenRetainedStateContinuationAdmissionStatus:
-        retainedStateContinuation?.admissionStatus ?? null,
-      workerOffscreenRetainedStateContinuationAdmissionCommitted:
-        retainedStateContinuation?.admissionCommitted ?? null,
-      workerOffscreenRetainedStateContinuationPlanStatus:
-        retainedStateContinuation?.continuationPlanStatus ?? null,
-      workerOffscreenRetainedStateContinuationUseWorkerRetainedInput:
-        retainedStateContinuation?.useWorkerRetainedInput ?? null,
-      workerOffscreenRetainedStateContinuationInputStatus:
-        retainedStateContinuation?.workerRetainedContinuationInputStatus ?? null,
-      workerOffscreenRetainedStateContinuationApplied:
-        retainedStateContinuation?.workerRetainedContinuationApplied ?? null,
-      workerOffscreenRetainedStateContinuationChainStatus:
-        retainedStateContinuation?.chainStatus ?? null,
-      workerOffscreenRetainedStateContinuationBlocker:
-        retainedStateContinuation?.blocker ?? null,
-      workerOffscreenRetainedStateContinuationPortableState:
-        retainedStateContinuation?.portableState ?? null,
-      workerOffscreenRetainedStateContinuationPortableSnapshotRequired:
-        retainedStateContinuationPortable?.portableSnapshotRequired ?? null,
-      workerOffscreenRetainedStateContinuationPortableSnapshotAvailable:
-        retainedStateContinuationPortable?.portableSnapshotAvailable ?? null,
-      workerOffscreenRetainedStateContinuationPortableMaterializationStatus:
-        retainedStateContinuationPortable?.status ?? null,
-      workerOffscreenRetainedStateContinuationCrossPeerReplayStatus:
-        retainedStateContinuationPortable?.crossPeerReplayStatus ?? null,
-      workerOffscreenRetainedStateContinuationCrossPeerReplayBlocker:
-        retainedStateContinuationPortable?.crossPeerReplayBlocker ?? null,
-      workerOffscreenRetainedStateContinuationAuthoritativeStateMutation:
-        retainedStateContinuation?.authoritativeStateMutation ?? null,
-      workerOffscreenRetainedCompactSnapshot: retainedCompactSnapshot,
-      workerOffscreenRetainedCompactSnapshotStatus:
-        retainedCompactSnapshot?.status ?? null,
-      workerOffscreenRetainedCompactSnapshotReason:
-        retainedCompactSnapshot?.reason ?? null,
-      workerOffscreenRetainedCompactSnapshotSchema:
-        retainedCompactSnapshot?.compactBufferSnapshot?.schema
-        || retainedCompactSnapshot?.compactBufferSnapshotSchema
-        || null,
-      workerOffscreenRetainedCompactSnapshotAvailable:
-        retainedCompactSnapshot?.portableSnapshotAvailable ?? null,
-      workerOffscreenRetainedCompactSnapshotCrossPeerReplayReady:
-        retainedCompactSnapshot?.crossPeerReplayReady ?? null,
-      workerOffscreenRetainedCompactSnapshotParticleCount:
-        retainedCompactSnapshot?.particleCount ?? null,
-      workerOffscreenRetainedCompactSnapshotReadbackByteLength:
-        retainedCompactSnapshot?.readbackByteLength ?? null,
-      workerOffscreenRetainedCompactSnapshotSphStateByteLength:
-        retainedCompactSnapshot?.sphStateByteLength ?? null,
-      workerOffscreenRetainedCompactSnapshotSphThermoByteLength:
-        retainedCompactSnapshot?.sphThermoByteLength ?? null,
-      workerOffscreenRetainedCompactSnapshotMlsMpmMechanicsByteLength:
-        retainedCompactSnapshot?.mlsMpmMechanicsByteLength ?? null,
-      workerOffscreenRetainedCompactSnapshotErrorMessage:
-        retainedCompactSnapshot?.errorMessage ?? null
-    };
+    return buildWorkerOffscreenResidentStageRenderStateFields({
+      status: currentWorkerOffscreenResidentStageStatus(),
+      chainStatus: scene.userData.sphWorkerOffscreenResidentStageChain || null,
+      chainAutoStatus: scene.userData.sphWorkerOffscreenResidentStageChainAuto || null,
+      promotionCandidate: currentWorkerOffscreenRetainedStatePromotionCandidate(),
+      promotionAdmission: currentWorkerOffscreenRetainedStatePromotionAdmission(),
+      retainedStateContinuation: currentWorkerOffscreenRetainedStateContinuationStatus(),
+      retainedCompactSnapshot: currentWorkerOffscreenRetainedCompactSnapshotStatus(),
+      portableMaterializationStatusFromFn: workerRetainedPortableMaterializationStatusFrom
+    });
   }
   function refreshWorkerOffscreenRetainedGpuBufferHandoff({
     renderRowsExecution = null,
@@ -2673,111 +2360,27 @@ export function createSphPhaseScene(container, {
     });
     scene.userData.sphThreeWebGpuRendererOwnedResidentDevicePolicy = rendererOwnedResidentDevicePolicy;
     scene.userData.sphRendererBackend = rendererBackendName();
-    scene.userData.sphRendererInit = {
-      schema: 'peercompute.ulg.sph-three-renderer-init.v0',
+    scene.userData.sphRendererInit = buildSphRendererInitStatusRecord({
       status,
       reason,
       requestedRendererBackend,
       rendererBackend: scene.userData.sphRendererBackend,
       rendererReady,
-      rendererIsWebGPU: Boolean(renderer.isWebGPURenderer),
-      rendererIsNativeWebGPU: Boolean(renderer.isNativeWebGPURenderer),
-      rendererPresentationRequested: Boolean(renderer.userData?.sphWebGpuPresentationRequested),
-      rendererPresentationEnabled: renderer.userData?.sphWebGpuPresentationEnabled !== false,
-      rendererPresentationBlocked: Boolean(renderer.userData?.sphWebGpuPresentationBlocked),
-      rendererPresentationBlockReason: renderer.userData?.sphWebGpuPresentationBlockReason || null,
-      rendererPresentationPolicy: renderer.userData?.sphWebGpuPresentationPolicy || null,
-      rendererPresentationUnsafeDiagnosticOverride: Boolean(
-        renderer.userData?.sphWebGpuPresentationUnsafeDiagnosticOverride
-      ),
-      rendererSurfaceBufferPresentationRequested: Boolean(
-        renderer.userData?.sphThreeWebGpuSurfaceBufferPresentationRequested
-      ),
-      rendererSurfaceBufferPresentationEnabled: Boolean(
-        renderer.userData?.sphThreeWebGpuSurfaceBufferPresentationEnabled
-      ),
+      renderer,
       peerComputeRenderOwnershipPolicy: scene.userData.sphPeerComputeRenderOwnershipPolicy || null,
-      peerComputeRenderOwnershipStatus:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.status ?? null,
-      peerComputeRenderOwnershipRequestedMode:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.requestedMode ?? null,
-      peerComputeRenderOwnershipEffectiveMode:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.effectiveMode ?? null,
-      peerComputeRenderOwnershipInputTransport:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.inputTransport ?? null,
-      peerComputeRenderOwnershipConfiguredByPeerCompute:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.configuredByPeerCompute ?? null,
-      peerComputeRenderOwnershipTransitionalRenderRowsActive:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.transitionalRenderRowsActive ?? null,
-      peerComputeRenderOwnershipWorkerOwnedResidentProducerSourceTransferRequired:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.workerOwnedResidentProducerSourceTransferRequired ?? null,
-      peerComputeRenderOwnershipPresentationWorkerRetainedOutputPresentationOnlyRequested:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerRetainedOutputPresentationOnlyRequested ?? null,
-      peerComputeRenderOwnershipPresentationWorkerRetainedOutputPresentationOnlyReady:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerRetainedOutputPresentationOnlyReady ?? null,
-      peerComputeRenderOwnershipStatePromotionMode:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.statePromotionMode ?? null,
-      peerComputeRenderOwnershipAuthoritativeStateMutationExpected:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.authoritativeStateMutationExpected ?? null,
-      peerComputeRenderOwnershipPresentationWorkerResidentStagesRequested:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerResidentStagesRequested ?? null,
-      peerComputeRenderOwnershipPresentationWorkerResidentStagesReady:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerResidentStagesReady ?? null,
-      peerComputeRenderOwnershipPresentationWorkerResidentStagesPending:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerResidentStagesPending ?? null,
-      peerComputeRenderOwnershipPresentationWorkerResidentStageTransport:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.presentationWorkerResidentStageTransport ?? null,
-      peerComputeRenderOwnershipResidentComputeManagerMode:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.residentComputeManagerMode ?? null,
-      peerComputeRenderOwnershipResidentComputeManagerModeExplicit:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.residentComputeManagerModeExplicit ?? null,
-      workerOffscreenPresentationRequested: configuredWorkerOffscreenPresentation,
-      workerOffscreenRetainedGpuBufferHandoffRequested: configuredRetainedGpuBufferHandoff,
+      configuredWorkerOffscreenPresentation,
+      configuredRetainedGpuBufferHandoff,
       workerOffscreenPresentation: currentWorkerOffscreenPresentationStatus(),
-      workerOffscreenPresentationStatus:
-        currentWorkerOffscreenPresentationStatus()?.status ?? null,
-      workerOffscreenPresentationTransport:
-        currentWorkerOffscreenPresentationStatus()?.transport ?? null,
-      workerOffscreenPresentationFrameCopyBackRejected:
-        currentWorkerOffscreenPresentationStatus()?.frameCopyBackRejected ?? null,
       workerOffscreenRenderRows: currentWorkerOffscreenRenderRowsStatus(),
-      workerOffscreenRenderRowsStatus:
-        currentWorkerOffscreenRenderRowsStatus()?.status ?? null,
-      workerOffscreenRenderRowsInputTransport:
-        currentWorkerOffscreenRenderRowsStatus()?.inputTransport ?? null,
-      workerOffscreenRenderRowsFrameCopyBackRejected:
-        currentWorkerOffscreenRenderRowsStatus()?.frameCopyBackRejected ?? null,
-      workerOffscreenRetainedGpuBufferHandoff:
-        currentWorkerOffscreenRetainedGpuBufferHandoffStatus(),
-      workerOffscreenRetainedGpuBufferHandoffStatus:
-        currentWorkerOffscreenRetainedGpuBufferHandoffStatus()?.status ?? null,
-      workerOffscreenRetainedGpuBufferHandoffPlanChangeRequired:
-        currentWorkerOffscreenRetainedGpuBufferHandoffStatus()?.planChangeRequired ?? null,
+      workerOffscreenRetainedGpuBufferHandoff: currentWorkerOffscreenRetainedGpuBufferHandoffStatus(),
       workerOffscreenResidentStage: currentWorkerOffscreenResidentStageStatus(),
-      workerOffscreenResidentStageStatus:
-        currentWorkerOffscreenResidentStageStatus()?.status ?? null,
-      workerOffscreenResidentStageInputTransport:
-        currentWorkerOffscreenResidentStageStatus()?.inputTransport ?? null,
-      workerOffscreenResidentStageWorkerDeviceSource:
-        currentWorkerOffscreenResidentStageStatus()?.workerDeviceSource ?? null,
-      rendererDeviceSource: renderer.userData?.sphWebGpuDeviceSource || null,
-      rendererDevicePreflight: renderer.userData?.sphWebGpuDevicePreflight || null,
-      rendererBackendDeviceReady: Boolean(
-        renderer.backend?.device
-        || renderer.userData?.sphNativeWebGpuSurfaceConsumer?.device
-      ),
       rendererOwnedResidentDevicePolicy,
-      requiredLimits: renderer.isWebGPURenderer
-        ? { ...threeWebGpuRendererRequiredLimits }
-        : null,
+      threeWebGpuRendererRequiredLimits,
       deviceLimits: renderer.isWebGPURenderer
         ? summarizeThreeWebGpuDeviceLimits(renderer.backend?.device)
         : null,
-      error: rendererInitError,
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
+      rendererInitError
+    });
     scene.userData.sphResidentExtensionSurfaceRendererCapability = resolveResidentExtensionSurfaceRendererCapability({
       renderer
     });
@@ -3353,32 +2956,9 @@ export function createSphPhaseScene(container, {
   let sphResidentAdditionalNativeSurfaceTranslations = [];
   let sphResidentAdditionalNativeSurfaceTranslationBridge = null;
   function stageSphNativeSurfaceRenderBridgeCandidate(candidate, record) {
-    if (candidate && record) {
-      record.candidate = candidate;
-      record.firstFrameSubmitted = false;
-      record.firstFrameSubmittedAtMs = null;
-      // The private stage can become the exact final consumer only if this
-      // candidate is discarded before its canvas-copy submission. Keep one
-      // stable cleanup identity on the record so that branch can late-seal
-      // the stage receipt without granting the presentation branch authority
-      // to retire resources which its later copy still consumes.
-      record.candidatePreCopyDiscardCleanupAction = null;
-      record.candidatePreCopyDiscardCleanup = () => {
-        const cleanupAction = record.candidatePreCopyDiscardCleanupAction;
-        if (typeof cleanupAction !== 'function') {
-          throw new TypeError(
-            'candidate pre-copy discard cleanup lacks its exact terminal action'
-          );
-        }
-        record.candidatePreCopyDiscardCleanupAction = null;
-        cleanupAction();
-      };
-      record.candidateStageCleanupClaim = null;
-      record.candidateStageSubmissionReceipt = null;
-      record.candidateStageCleanupClaimStatus = 'not-registered';
-      stagedSphNativeSurfaceRenderBridgeCandidates.set(candidate, record);
-    }
-    return candidate;
+    return stageSphNativeSurfaceRenderBridgeCandidateRecord(candidate, record, {
+      stagedCandidatesMap: stagedSphNativeSurfaceRenderBridgeCandidates
+    });
   }
   function sphNativeSurfaceRenderBridgeTransactionRecord(bridge) {
     return stagedSphNativeSurfaceRenderBridgeCandidates.get(bridge)
@@ -3398,32 +2978,13 @@ export function createSphPhaseScene(container, {
     return record;
   }
   function beginSphNativeSurfaceProvisionalResourceReceipt(record, bridge) {
-    if (!record || !bridge || record.provisionalResourceReceipt) {
-      return record?.provisionalResourceReceipt ?? null;
-    }
-    record.provisionalResourceReceipt =
-      createNativeSurfaceProvisionalResourceReceipt(bridge);
-    const receipt = record.provisionalResourceReceipt;
-    const nativeConsumer =
-      renderer.userData?.sphNativeWebGpuSurfaceConsumer ?? null;
-    if (nativeConsumer && nativeConsumer.context === bridge.context) {
-      receipt.nativeConsumer = nativeConsumer;
-      receipt.nativeConsumerSnapshot = new Map();
-      for (const key of Reflect.ownKeys(nativeConsumer)) {
-        receipt.nativeConsumerSnapshot.set(key, nativeConsumer[key]);
-      }
-    }
-    receipt.nativeContextReconfigured = false;
-    receipt.nativeExternalStateRestored = false;
-    return record.provisionalResourceReceipt;
+    return beginSphNativeSurfaceProvisionalResourceReceiptRecord(record, bridge, {
+      nativeConsumer: renderer.userData?.sphNativeWebGpuSurfaceConsumer ?? null
+    });
   }
   function sphNativeSurfaceProvisionalResourceReceipt(bridge) {
     return activeSphNativeSurfaceRenderBridgeTransactions.get(bridge)
       ?.provisionalResourceReceipt
-      // Candidate-only staging happens before activation.  Its private
-      // depth/refraction/box allocations must participate in exactly the same
-      // provisional receipt as an activated bridge so a rejected reuse
-      // candidate cannot leak them into the next refresh.
       ?? stagedSphNativeSurfaceRenderBridgeCandidates.get(bridge)
         ?.provisionalResourceReceipt
       ?? null;
@@ -3432,126 +2993,13 @@ export function createSphPhaseScene(container, {
     record,
     { committed = false } = {}
   ) {
-    const receipt = record?.provisionalResourceReceipt ?? null;
-    if (!receipt || receipt.settled) return false;
-    const bridge = receipt.bridge;
-    const retirementBridge =
-      record?.activation?.committedBridge
-      ?? receipt.retirementBridge
-      ?? bridge;
-    receipt.retirementBridge = retirementBridge;
-    const settlement = settleNativeSurfaceProvisionalResourceReceipt(
-      receipt,
-      {
-        committed,
-        destroyDepthTexture(texture) {
-          texture?.destroy?.();
-        },
-        retireDepthTexture(texture) {
-          const release = () => texture?.destroy?.();
-          if (!deferSphNativeWebGpuSurfaceResourceRelease(retirementBridge, {
-            release,
-            status: 'native-depth-texture-replaced-after-composite-submit'
-          })) {
-            release();
-          }
-        },
-        destroyRefractionTargetSet(targetSet) {
-          destroySphResidentSurfaceRefractionTargetSet(targetSet);
-        },
-        retireRefractionTargetSet(targetSet) {
-          retireSphResidentSurfaceRefractionTargetSet(
-            retirementBridge,
-            targetSet,
-            'native-refraction-target-set-replaced-after-composite-submit'
-          );
-        },
-        destroyResource(resource) {
-          resource?.destroy?.();
-        },
-        retireResource(resource, metadata) {
-          const release = () => resource?.destroy?.();
-          const status = metadata?.reason
-            || `native-${metadata?.kind || 'gpu-resource'}-replaced-after-composite-submit`;
-          if (!deferSphNativeWebGpuSurfaceResourceRelease(retirementBridge, {
-            release,
-            status,
-            requiresLivenessBoundary: true
-          })) {
-            release();
-          }
-        }
-      }
-    );
-    if (
-      !committed
-      && !receipt.nativeExternalStateRestored
-    ) {
-      const externalErrors = [];
-      const nativeConsumer = receipt.nativeConsumer;
-      const nativeConsumerSnapshot = receipt.nativeConsumerSnapshot;
-      try {
-        if (nativeConsumer && nativeConsumerSnapshot instanceof Map) {
-          for (const key of Reflect.ownKeys(nativeConsumer)) {
-            if (!nativeConsumerSnapshot.has(key)) delete nativeConsumer[key];
-          }
-          for (const [key, value] of nativeConsumerSnapshot) {
-            nativeConsumer[key] = value;
-          }
-        }
-      } catch (error) {
-        externalErrors.push({
-          kind: 'restore-native-consumer-state',
-          reason: error instanceof Error ? error.message : String(error)
-        });
-      }
-      try {
-        if (receipt.nativeContextReconfigured && bridge.context?.configure) {
-          bridge.context.configure({
-            device: bridge.configuredDevice || bridge.device,
-            format: bridge.configuredFormat || bridge.format,
-            usage: bridge.configuredUsage
-              ?? SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-            alphaMode: bridge.configuredAlphaMode || 'opaque'
-          });
-        }
-      } catch (error) {
-        externalErrors.push({
-          kind: 'restore-native-context-configuration',
-          reason: error instanceof Error ? error.message : String(error)
-        });
-      }
-      receipt.nativeExternalStateRestored = externalErrors.length === 0;
-      if (externalErrors.length > 0) {
-        settlement.errors.push(...externalErrors);
-        receipt.settlementErrors.push(...externalErrors);
-        receipt.settled = false;
-        settlement.settled = false;
-      }
-    }
-    if (settlement.errors.length > 0) {
-      retirementBridge.nativeSurfaceProvisionalResourceSettlementStatus =
-        committed
-          ? 'committed-with-resource-retirement-error'
-          : 'rolled-back-with-resource-destroy-error';
-      retirementBridge.nativeSurfaceProvisionalResourceSettlementErrors =
-        settlement.errors;
-    }
-    if (!settlement.settled) {
-      retirementBridge.nativeSurfacePendingProvisionalResourceReceipt =
-        receipt;
-      retirementBridge.nativeSurfacePendingProvisionalResourceCleanupCount =
-        settlement.pendingCleanupCount;
-    } else if (
-      retirementBridge.nativeSurfacePendingProvisionalResourceReceipt
-        === receipt
-    ) {
-      retirementBridge.nativeSurfacePendingProvisionalResourceReceipt =
-        null;
-      retirementBridge.nativeSurfacePendingProvisionalResourceCleanupCount =
-        0;
-    }
-    return settlement.settled;
+    return settleSphNativeSurfaceProvisionalResourceReceiptRecord(record, {
+      committed,
+      deferResourceReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease,
+      destroyRefractionTargetSetFn: destroySphResidentSurfaceRefractionTargetSet,
+      retireRefractionTargetSetFn: retireSphResidentSurfaceRefractionTargetSet,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
+    });
   }
   function retrySphNativeSurfacePendingProvisionalResourceReceipt(bridge) {
     const receipt = bridge?.nativeSurfacePendingProvisionalResourceReceipt;
@@ -3570,85 +3018,16 @@ export function createSphPhaseScene(container, {
     );
   }
   function activateSphNativeSurfaceRenderBridgeCandidate(candidate) {
-    const record = stagedSphNativeSurfaceRenderBridgeCandidates.get(candidate);
-    if (!record) return candidate;
-    if (record.activation) return record.activation.committedBridge;
-    let committedBridge = candidate;
-    if (record.kind === 'reuse') {
-      const previousBridge = record.previousBridge;
-      const opticalGpuBufferUpdate = record.opticalGpuBufferUpdate;
-      candidate.opticalGpuBufferUpdateStatus = opticalGpuBufferUpdate.status;
-      if (candidate.drawState) {
-        candidate.drawState.opticalGpuBufferUpdateStatus =
-          opticalGpuBufferUpdate.status;
-      }
-      const changedProperties = [];
-      for (const key of Reflect.ownKeys(candidate)) {
-        if (Object.is(previousBridge[key], candidate[key])) continue;
-        changedProperties.push({
-          key,
-          hadOwnProperty: Object.prototype.hasOwnProperty.call(
-            previousBridge,
-            key
-          ),
-          value: previousBridge[key]
-        });
-      }
-      Object.assign(previousBridge, candidate);
-      committedBridge = previousBridge;
-      record.activation = {
-        committedBridge,
-        previousPublishedBridge: sphResidentSurfaceDrawRenderBridge,
-        changedProperties,
-        opticalGpuBufferReplaced: record.opticalGpuBufferUpdateRequired
-      };
-    } else {
-      record.activation = {
-        committedBridge,
-        previousPublishedBridge: sphResidentSurfaceDrawRenderBridge,
-        changedProperties: [],
-        opticalGpuBufferUpdated: false
-      };
-    }
-    sphResidentSurfaceDrawRenderBridge = committedBridge;
-    scene.userData.sphResidentSurfaceDrawRenderBridge = committedBridge;
-    activeSphNativeSurfaceRenderBridgeTransactions.set(
-      committedBridge,
-      record
-    );
-    const provisionalReceipt =
-      beginSphNativeSurfaceProvisionalResourceReceipt(record, committedBridge);
-    if (
-      provisionalReceipt
-      && record.opticalGpuBufferUpdateRequired
-      && record.nextOpticalGpuBuffers
-      && record.previousOpticalGpuBuffers
-    ) {
-      provisionalReceipt.newDestroyableResources.set(
-        record.nextOpticalGpuBuffers.recordsBuffer,
-        { kind: 'candidate-optical-records-buffer' }
-      );
-      provisionalReceipt.newDestroyableResources.set(
-        record.nextOpticalGpuBuffers.spectralSamplesBuffer,
-        { kind: 'candidate-optical-spectral-buffer' }
-      );
-      provisionalReceipt.deferredDestroyableResources.set(
-        record.previousOpticalGpuBuffers.recordsBuffer,
-        {
-          kind: 'superseded-optical-records-buffer',
-          reason: 'native-optical-records-buffer-replaced-after-composite-submit'
-        }
-      );
-      provisionalReceipt.deferredDestroyableResources.set(
-        record.previousOpticalGpuBuffers.spectralSamplesBuffer,
-        {
-          kind: 'superseded-optical-spectral-buffer',
-          reason: 'native-optical-spectral-buffer-replaced-after-composite-submit'
-        }
-      );
-      record.candidateAllocationsTransferred = true;
-    }
-    return committedBridge;
+    return activateSphNativeSurfaceRenderBridgeCandidateRecord(candidate, {
+      stagedCandidatesMap: stagedSphNativeSurfaceRenderBridgeCandidates,
+      activeTransactionsMap: activeSphNativeSurfaceRenderBridgeTransactions,
+      currentPublishedBridge: sphResidentSurfaceDrawRenderBridge,
+      setPublishedBridgeFn: (committedBridge) => {
+        sphResidentSurfaceDrawRenderBridge = committedBridge;
+        scene.userData.sphResidentSurfaceDrawRenderBridge = committedBridge;
+      },
+      beginProvisionalReceiptFn: beginSphNativeSurfaceProvisionalResourceReceipt
+    });
   }
   function finalizeSphNativeSurfaceRenderBridgeCandidate(candidate) {
     const record = stagedSphNativeSurfaceRenderBridgeCandidates.get(candidate);
@@ -3662,33 +3041,15 @@ export function createSphPhaseScene(container, {
     return committedBridge;
   }
   function rollbackSphNativeSurfaceRenderBridgeCandidate(candidate) {
-    const record = stagedSphNativeSurfaceRenderBridgeCandidates.get(candidate);
-    const activation = record?.activation ?? null;
-    if (!record || !activation) return false;
-    if (!resolveNativeSurfaceSubmitFailureAction({
-      primaryFrameSubmitted: record.firstFrameSubmitted
-    }).rollbackAllowed) return false;
-    settleSphNativeSurfaceProvisionalResourceReceipt(record, {
-      committed: false
-    });
-    if (record.kind === 'reuse') {
-      const previousBridge = record.previousBridge;
-      for (const property of activation.changedProperties) {
-        if (property.hadOwnProperty) {
-          previousBridge[property.key] = property.value;
-        } else {
-          delete previousBridge[property.key];
-        }
+    return rollbackSphNativeSurfaceRenderBridgeCandidateRecord(candidate, {
+      stagedCandidatesMap: stagedSphNativeSurfaceRenderBridgeCandidates,
+      activeTransactionsMap: activeSphNativeSurfaceRenderBridgeTransactions,
+      settleProvisionalReceiptFn: settleSphNativeSurfaceProvisionalResourceReceipt,
+      setPublishedBridgeFn: (previousPublishedBridge) => {
+        sphResidentSurfaceDrawRenderBridge = previousPublishedBridge;
+        scene.userData.sphResidentSurfaceDrawRenderBridge = previousPublishedBridge;
       }
-    }
-    sphResidentSurfaceDrawRenderBridge = activation.previousPublishedBridge;
-    scene.userData.sphResidentSurfaceDrawRenderBridge =
-      activation.previousPublishedBridge;
-    activeSphNativeSurfaceRenderBridgeTransactions.delete(
-      activation.committedBridge
-    );
-    record.activation = null;
-    return true;
+    });
   }
   function commitSphNativeSurfaceRenderBridgeCandidate(candidate) {
     const committedBridge = activateSphNativeSurfaceRenderBridgeCandidate(
@@ -3702,67 +3063,14 @@ export function createSphPhaseScene(container, {
     reason = 'native-surface-render-bridge-candidate-discarded',
     { queueOrderedCleanup = false } = {}
   ) {
-    const record = stagedSphNativeSurfaceRenderBridgeCandidates.get(candidate);
-    if (!record) return;
-    if (!resolveNativeSurfaceSubmitFailureAction({
-      primaryFrameSubmitted: record.firstFrameSubmitted
-    }).discardAllowed) return false;
-    const stagedPresentationTargets =
-      record.candidatePresentationTargets ?? null;
-    const rolledBack = rollbackSphNativeSurfaceRenderBridgeCandidate(candidate);
-    stagedSphNativeSurfaceRenderBridgeCandidates.delete(candidate);
-    const cleanup = () => {
-      if (record.candidateDiscardCleanupCompleted) return;
-      record.candidateDiscardCleanupCompleted = true;
-      // A candidate can fail before activation, while its private
-      // staging pass has already allocated bridge-local
-      // depth/refraction/chrome resources.  Rollback only sees activated
-      // transactions, so settle this receipt here too.  It is idempotent
-      // when rollback already performed the settlement.
-      if (!rolledBack) {
-        settleSphNativeSurfaceProvisionalResourceReceipt(record, {
-          committed: false
-        });
-      }
-      releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-        stagedPresentationTargets,
-        reason,
-        { force: queueOrderedCleanup === true }
-      );
-      if (record.kind !== 'fresh') {
-        if (!record.candidateAllocationsTransferred) {
-          for (const resource of record.candidateAllocations || []) {
-            try { resource?.destroy?.(); } catch { /* device teardown */ }
-          }
-        }
-        record.candidateAllocations?.clear?.();
-        return;
-      }
-      releaseSphResidentSurfaceDrawResources({
-        renderBridge: candidate,
-        status: reason,
-        deferNativeValidationRelease: false
-      });
-    };
-    const stageFence = queueOrderedCleanup !== true
-      && stagedPresentationTargets?.submittedAtMs != null
-      && stagedPresentationTargets?.device?.queue?.onSubmittedWorkDone;
-    if (typeof stageFence === 'function') {
-      record.candidateDiscardCleanupPending = true;
-      Promise.resolve(stageFence.call(stagedPresentationTargets.device.queue)).then(
-        () => {
-          record.candidateDiscardCleanupPending = false;
-          cleanup();
-        },
-        () => {
-          record.candidateDiscardCleanupPending = false;
-          cleanup();
-        }
-      );
-      return true;
-    }
-    cleanup();
-    return true;
+    return discardSphNativeSurfaceRenderBridgeCandidateRecord(candidate, reason, {
+      queueOrderedCleanup,
+      stagedCandidatesMap: stagedSphNativeSurfaceRenderBridgeCandidates,
+      rollbackCandidateFn: rollbackSphNativeSurfaceRenderBridgeCandidate,
+      settleProvisionalReceiptFn: settleSphNativeSurfaceProvisionalResourceReceipt,
+      releasePresentationTargetsFn: releaseStagedSphNativeSurfaceCandidatePresentationTargets,
+      releaseSurfaceDrawResourcesFn: releaseSphResidentSurfaceDrawResources
+    });
   }
   function stageSphResidentSurfaceDrawCandidate(residentDraw, record) {
     stagedSphResidentSurfaceDrawCandidates.set(residentDraw, record);
@@ -3785,224 +3093,38 @@ export function createSphPhaseScene(container, {
     additionalPlan = null,
     reason = 'staged-native-surface-composite-discarded'
   ) {
-    const record = stagedSphResidentSurfaceDrawCandidates.get(residentDraw);
-    if (!record) return;
-    const renderBridgeRecord = sphNativeSurfaceRenderBridgeTransactionRecord(
-      record.renderBridgeCandidate
-    );
-    if (
-      record.firstFrameSubmitted === true
-      || renderBridgeRecord?.firstFrameSubmitted === true
-    ) {
-      return false;
-    }
-    stagedSphResidentSurfaceDrawCandidates.delete(residentDraw);
-    const cleanupCandidate = ({ queueOrderedCleanup = false } = {}) => {
-      discardStagedAdditionalNativeSurfaceDraws(
-        additionalPlan,
-        record.device,
-        reason,
-        { queueOrderedCleanup }
-      );
-      discardSphNativeSurfaceRenderBridgeCandidate(
-        record.renderBridgeCandidate,
-        reason,
-        { queueOrderedCleanup }
-      );
-      releaseUncommittedNativeSurfaceResources({
-        device: record.device,
-        translation: record.translation,
-        nativeSurfaceTemperatureRows: record.nativeSurfaceTemperatureRows,
-        extensionSurfaceResult: record.extensionSurfaceResult,
-        reason,
-        queueOrderedCleanup
-      });
-    };
-    const stagedPresentationTargets =
-      renderBridgeRecord?.candidatePresentationTargets ?? null;
-    const producerClaim =
-      renderBridgeRecord?.candidateStageCleanupClaim ?? null;
-    const submissionReceipt =
-      renderBridgeRecord?.candidateStageSubmissionReceipt ?? null;
-    const cleanup =
-      renderBridgeRecord?.candidatePreCopyDiscardCleanup ?? null;
-    const exactPreCopyStageFinalConsumer = Boolean(
-      renderBridgeRecord
-      && producerClaim
-      && submissionReceipt
-      && typeof cleanup === 'function'
-      && renderBridgeRecord.candidateStageCleanupClaimStatus === 'registered'
-      && renderBridgeRecord.candidate === record.renderBridgeCandidate
-      && renderBridgeRecord.residentDraw === residentDraw
-      && renderBridgeRecord.residentDrawRecord === record
-      && stagedPresentationTargets
-      && stagedPresentationTargets.candidateRecord === renderBridgeRecord
-      && stagedPresentationTargets.candidateBridge
-        === record.renderBridgeCandidate
-      && stagedPresentationTargets.device === record.device
-      && stagedPresentationTargets.submittedQueue === record.device?.queue
-      && stagedPresentationTargets.submittedAtMs != null
-      && stagedPresentationTargets.presentationCopySubmittedQueue == null
-      && stagedPresentationTargets.presentedAtMs == null
-    );
-    if (exactPreCopyStageFinalConsumer) {
-      renderBridgeRecord.candidatePreCopyDiscardCleanupAction = () => {
-        cleanupCandidate({ queueOrderedCleanup: true });
-      };
-      try {
-        const queueOrderedFinalConsumer =
-          sealQueueOrderedFinalConsumerCapability(
-            submissionReceipt,
-            record.device,
-            {
-              finalConsumerOwner: renderBridgeRecord,
-              producerClaims: [producerClaim]
-            }
-          );
-        renderBridgeRecord.candidateStageCleanupClaimStatus = 'sealed';
-        renderBridgeRecord.candidateStageCleanupReceipt =
-          releaseSubmittedWorkCleanupQueueOrdered(
-            record.device,
-            cleanup,
-            {
-              queueOrderedFinalConsumer,
-              producerClaim,
-              producerOutput: renderBridgeRecord,
-              producerFamily: 'sph-scene-native-surface-candidate-stage'
-            }
-          );
-        renderBridgeRecord.candidateStageCleanupClaimStatus = 'consumed';
-        return true;
-      } catch (error) {
-        renderBridgeRecord.candidatePreCopyDiscardCleanupAction = null;
-        renderBridgeRecord.candidateStageCleanupClaimStatus =
-          'queue-ordered-cleanup-error';
-        renderBridgeRecord.candidateStageCleanupClaimError =
-          error instanceof Error ? error.message : String(error);
-        throw error;
+    return discardStagedSphResidentSurfaceDrawCandidateRecord(
+      residentDraw,
+      additionalPlan,
+      reason,
+      {
+        stagedDrawCandidatesMap: stagedSphResidentSurfaceDrawCandidates,
+        transactionRecordForBridgeFn: sphNativeSurfaceRenderBridgeTransactionRecord,
+        discardStagedAdditionalDrawsFn: discardStagedAdditionalNativeSurfaceDraws,
+        discardRenderBridgeCandidateFn: discardSphNativeSurfaceRenderBridgeCandidate,
+        releaseUncommittedResourcesFn: releaseUncommittedNativeSurfaceResources
       }
-    }
-    if (
-      renderBridgeRecord
-      && producerClaim
-      && typeof cleanup === 'function'
-      && renderBridgeRecord.candidateStageCleanupClaimStatus === 'registered'
-    ) {
-      cancelQueueOrderedCleanupClaim(
-        producerClaim,
-        record.device,
-        {
-          producerOutput: renderBridgeRecord,
-          cleanup
-        }
-      );
-      renderBridgeRecord.candidateStageCleanupClaimStatus = 'cancelled';
-    }
-    cleanupCandidate();
-    return true;
+    );
   }
   function prepareStagedSphResidentSurfaceDrawCandidateCommit(
     residentDraw,
     additionalPlan
   ) {
-    const record = stagedSphResidentSurfaceDrawCandidates.get(residentDraw);
-    if (!record) {
-      throw new TypeError('staged native surface draw candidate is required');
-    }
-    if (!additionalPlan?.staged || additionalPlan.complete !== true) {
-      discardStagedSphResidentSurfaceDrawCandidate(
-        residentDraw,
-        additionalPlan,
-        'incomplete-native-surface-composite-discarded'
-      );
-      throw new TypeError(
-        additionalPlan?.reason
-        || 'complete staged additional surface composite is required'
-      );
-    }
-    const proxyDrawSourceForReselect =
-      record.renderBridgeCandidate?.residentRenderSource
-        ?.schroederRenderProxyDrawSource
-      ?? record.renderBridgeCandidate?.schroederRenderProxyDrawSource
-      ?? null;
-    let reselectedProxyBackend = null;
-    try {
-      if (proxyDrawSourceForReselect) {
-        reselectedProxyBackend = resolveSchroederRenderProxyBackendSelection({
-          drawSource: proxyDrawSourceForReselect,
-          rendererCapability: record.visibleConsumerRendererCapability,
-          renderBridgeMode: residentDraw.visibleRendererBridge,
-          renderBridgeStatus: residentDraw.renderBridgeStatus,
-          pixelValidationStatus:
-            record.renderBridgeCandidate?.pixelValidationStatus ?? 'not-run',
-          backendPreference:
-            scene.userData.sphSchroederRenderProxyOverlayEnabled === true
-              ? 'auto'
-              : 'disabled',
-          source: 'resident-native-surface-complete-composite-commit'
-        });
-      }
-    } catch (error) {
-      discardStagedSphResidentSurfaceDrawCandidate(
-        residentDraw,
-        additionalPlan,
-        'native-surface-composite-proxy-preflight-failed'
-      );
-      throw error;
-    }
-    const preparedResourceOwner = createNativeSurfaceResourceOwner({
-      generation: nextNativeSurfaceResourceGeneration(),
-      surfaceDraw: residentDraw,
-      surfaceDrawExecution: record.surfaceDrawExecution,
-      surfaceVerticesExecution: record.surfaceVerticesExecution,
-      translation: record.translation,
-      extensionSurfaceResult: record.extensionSurfaceResult
-    });
-    if (!preparedResourceOwner) {
-      discardStagedSphResidentSurfaceDrawCandidate(
-        residentDraw,
-        additionalPlan,
-        'native-surface-composite-resource-owner-preflight-failed'
-      );
-      throw new TypeError(
-        'native surface composite resource owner preflight failed'
-      );
-    }
-    prepareSphNativeWebGpuSurfaceForegroundValidationGeneration(
-      record.renderBridgeCandidate,
-      preparedResourceOwner.generation,
-      { reason: 'native-surface-successor-candidate-validation' }
-    );
-    const preparation = {
-      schema: 'peercompute.ulg.sph-native-surface-candidate-commit-preparation.v0',
+    return prepareStagedSphResidentSurfaceDrawCandidateCommitRecord(
       residentDraw,
       additionalPlan,
-      record,
-      reselectedProxyBackend,
-      preparedResourceOwner,
-      candidateGeneration: preparedResourceOwner.generation,
-      device: record.device,
-      renderBridgeCandidate: record.renderBridgeCandidate,
-      renderBridgeRecord:
-        stagedSphNativeSurfaceRenderBridgeCandidates.get(
-          record.renderBridgeCandidate
-        ) ?? null,
-      previousResidentSurfaceDraw: record.previousResidentSurfaceDraw,
-      previousResidentRenderBridge: record.previousResidentRenderBridge,
-      previousSurfaceResourceOwner:
-        record.previousResidentRenderBridge?.activeSurfaceResourceOwner ?? null,
-      residentExecutionGeneration:
-        residentDraw.sourceResidentExecutionGeneration ?? null,
-      residentExecutionSignature:
-        residentDraw.sourceResidentExecutionSignature ?? null,
-      residentStepSignature: residentDraw.sourceResidentStepSignature ?? null,
-      preparedAtMs: nowMs()
-    };
-    record.commitPreparation = preparation;
-    residentDraw.nativeSurfaceCandidateGeneration = preparedResourceOwner.generation;
-    residentDraw.nativeSurfaceCandidateCommitStatus =
-      'native-surface-candidate-prepared-for-presentation-admission';
-    return preparation;
+      {
+        stagedDrawCandidatesMap: stagedSphResidentSurfaceDrawCandidates,
+        stagedRenderBridgeCandidatesMap: stagedSphNativeSurfaceRenderBridgeCandidates,
+        proxyOverlayEnabled: scene.userData.sphSchroederRenderProxyOverlayEnabled === true,
+        discardCandidateFn: discardStagedSphResidentSurfaceDrawCandidate,
+        resolveProxyBackendSelectionFn: resolveSchroederRenderProxyBackendSelection,
+        nextResourceGenerationFn: nextNativeSurfaceResourceGeneration,
+        prepareForegroundValidationGenerationFn:
+          prepareSphNativeWebGpuSurfaceForegroundValidationGeneration,
+        nowMsFn: nowMs
+      }
+    );
   }
 
   async function commitStagedSphResidentSurfaceDrawCandidate(
@@ -4452,46 +3574,14 @@ export function createSphPhaseScene(container, {
     return true;
   }
   function destroyExtensionSurfaceTranslationOnce(translation, reason) {
-    if (!translation || typeof translation !== 'object') return;
-    if (releasedSphResidentSurfaceResourceObjects.has(translation)) return;
-    releasedSphResidentSurfaceResourceObjects.add(translation);
-    const surfaceAdmission =
-      schroederNativeSurfaceTranslationAdmissionRecords.get(translation)
-      ?? null;
-    const admittedSurfaceDraw = surfaceAdmission?.surfaceDraw ?? null;
-    const temperatureAttachment =
-      schroederNativeSurfaceTemperatureAttachmentRecords.get(
-        admittedSurfaceDraw ?? translation.surfaceDraw
-      ) ?? null;
-    const temperatureRetirement = resolveNativeSurfaceTemperatureRetirement({
-      translation,
-      temperatureRecord: temperatureAttachment?.temperatureRecord ?? null
+    return destroyExtensionSurfaceTranslationOnceRecord(translation, reason, {
+      releasedResourceObjects: releasedSphResidentSurfaceResourceObjects,
+      translationAdmissionRecords: schroederNativeSurfaceTranslationAdmissionRecords,
+      temperatureAttachmentRecords: schroederNativeSurfaceTemperatureAttachmentRecords,
+      resolveTemperatureRetirementFn: resolveNativeSurfaceTemperatureRetirement,
+      destroyTemperatureRowsOnceFn: destroyNativeSurfaceTemperatureRowsOnce,
+      markProgressFn: markSphResidentRenderProgress
     });
-    if (surfaceAdmission) surfaceAdmission.active = false;
-    const cleanupSteps = [
-      () => destroyNativeSurfaceTemperatureRowsOnce(
-        temperatureRetirement.exactTemperatureRows,
-        temperatureRetirement.exactDestroyMethod
-      ),
-      () => destroyNativeSurfaceTemperatureRowsOnce(
-        temperatureRetirement.strayTemperatureRows
-      ),
-      () => translation.releaseExtensionSurfaceBufferLeases?.({ status: reason }),
-      () => translation.destroyExtensionSurfaceBuffers?.({
-        releaseLeases: true,
-        reason
-      })
-    ];
-    for (const cleanup of cleanupSteps) {
-      try {
-        cleanup();
-      } catch (error) {
-        markSphResidentRenderProgress('extension-surface-translation-release-error', {
-          stage: 'native-surface-resource-retirement',
-          reason: error instanceof Error ? error.message : String(error)
-        });
-      }
-    }
   }
   function validateSchroederNativeSurfaceTemperatureRecord(record) {
     return validateSchroederNativeSurfaceTemperatureRecordHelper(record, {
@@ -4595,95 +3685,19 @@ export function createSphPhaseScene(container, {
     temperatureRows,
     { additionalSubmitCount = 1 } = {}
   ) {
-    if (!translation?.surfaceDraw || !temperatureRows?.temperatureRowsBuffer) {
-      throw new TypeError(
-        'native surface translation and encoded temperature rows are required'
-      );
-    }
-    const surfaceAdmission = schroederNativeSurfaceDrawAdmissionRecords.get(
-      translation.surfaceDraw
-    ) ?? null;
-    const publicSourceFamily =
-      translation.schroederSpatialSourceFamily
-      ?? translation.surfaceDraw?.schroederSpatialSourceFamily
-      ?? null;
-    const sourceFamily = surfaceAdmission?.sourceFamily ?? publicSourceFamily;
-    const hasPublicSuccessorClaim = Boolean(
-      hasSchroederSpatialLineageClaim(translation)
-      || hasSchroederSpatialLineageClaim(translation.surfaceDraw)
-    );
-    if (surfaceAdmission || hasPublicSuccessorClaim) {
-      const temperatureRecord =
-        schroederNativeSurfaceTemperatureLineageRecords.get(temperatureRows);
-      if (
-        !surfaceAdmission
-        || !validateSchroederNativeSurfaceDrawAdmission(
-          translation.surfaceDraw
-        )
-        || !validateSchroederNativeSurfaceTemperatureRecord(temperatureRecord)
-        || temperatureRecord.sourceFamily !== sourceFamily
-        || temperatureRecord.descriptor !== surfaceAdmission.descriptor
-        || temperatureRecord.rawExecution !== surfaceAdmission.rawExecution
-      ) {
-        throw new TypeError(
-          'native successor surface temperature rows failed exact lineage admission'
-        );
+    return attachNativeSurfaceTemperatureRowsToTranslationRecord(
+      translation,
+      temperatureRows,
+      {
+        additionalSubmitCount,
+        drawAdmissionRecords: schroederNativeSurfaceDrawAdmissionRecords,
+        temperatureLineageRecords: schroederNativeSurfaceTemperatureLineageRecords,
+        temperatureAttachmentRecords: schroederNativeSurfaceTemperatureAttachmentRecords,
+        hasSpatialLineageClaimFn: hasSchroederSpatialLineageClaim,
+        validateDrawAdmissionFn: validateSchroederNativeSurfaceDrawAdmission,
+        validateTemperatureRecordFn: validateSchroederNativeSurfaceTemperatureRecord
       }
-    }
-    const coverage = temperatureRows.coverage || null;
-    const metadata = {
-      compactTemperatureRowsBufferRetained: true,
-      compactTemperatureRowsBufferByteLength:
-        temperatureRows.temperatureRowsBufferByteLength ?? 0,
-      compactTemperatureRowsBufferRowCount:
-        temperatureRows.temperatureRowsBufferRowCount ?? 0,
-      compactTemperatureRowsStrideFloats:
-        temperatureRows.temperatureRowsStrideFloats ?? 1,
-      compactTemperatureRowsSchema: temperatureRows.temperatureRowsSchema ?? null,
-      compactTemperatureRowsLayoutName: temperatureRows.temperatureRowsLayoutName ?? null,
-      compactTemperatureRowsEncoding: temperatureRows.encoding ?? null,
-      compactTemperatureRowsSemantic: temperatureRows.semantic ?? null,
-      compactTemperatureRowsSurfaceGenerationId:
-        temperatureRows.surfaceGenerationId ?? null,
-      compactTemperatureRowsVolumeGenerationId:
-        temperatureRows.volumeGenerationId ?? null,
-      compactTemperatureRowsCoverageSchema: coverage?.schema ?? null,
-      compactTemperatureRowsCoverageComplete: coverage?.complete === true,
-      compactTemperatureRowsCoverageRowCount: coverage?.rowCount ?? 0,
-      compactTemperatureRowsOwnership:
-        temperatureRows.temperatureRowsOwnership ?? 'ulg-owned-generation-buffer',
-      compactTemperatureRowsAdditionalSubmitCount: Math.max(
-        0,
-        Math.round(Number(additionalSubmitCount) || 0)
-      )
-    };
-    translation.nativeSurfaceTemperatureRows = temperatureRows;
-    Object.assign(translation, metadata);
-    Object.assign(translation.surfaceVertices || {}, metadata);
-    Object.assign(translation.surfaceDraw, metadata, {
-      compactTemperatureRowsBuffer: temperatureRows.temperatureRowsBuffer
-    });
-    if (sourceFamily) {
-      schroederNativeSurfaceTemperatureAttachmentRecords.set(
-        translation.surfaceDraw,
-        {
-          surfaceDraw: translation.surfaceDraw,
-          surfaceAdmission:
-            schroederNativeSurfaceDrawAdmissionRecords.get(
-              translation.surfaceDraw
-            ),
-          temperatureRecord:
-            schroederNativeSurfaceTemperatureLineageRecords.get(
-              temperatureRows
-            ),
-          additionalSubmitCount: metadata.compactTemperatureRowsAdditionalSubmitCount,
-          stateFingerprint: nativeSurfaceTemperatureAttachmentFingerprint(
-            nativeSurfaceTemperatureAttachmentState(translation.surfaceDraw)
-          )
-        }
-      );
-    }
-    return translation;
+    );
   }
   function releaseUncommittedNativeSurfaceResources({
     device = null,
@@ -4760,239 +3774,28 @@ export function createSphPhaseScene(container, {
     sphResidentAdditionalNativeSurfaceTranslationBridge = null;
     retireAdditionalNativeSurfaceTranslationList(retired, retirementBridge, reason);
   }
-  function attachAdditionalNativeSurfaceDraws({
-    device,
-    bridge,
-    entries = [],
-    generation = null,
-    expectedCount = null,
-    stageOnly = false
-  }) {
-    // Render refreshes overlap (each awaits per-surface extractions while the
-    // next refresh starts); a stale refresh attaching late must not destroy
-    // the buffers a newer attach just installed. Late attaches discard their
-    // own translations and leave the newer state in place.
-    const generationAttempt = resolveAdditionalNativeSurfaceGenerationAttempt({
+  function attachAdditionalNativeSurfaceDraws(options = {}) {
+    return attachAdditionalNativeSurfaceDrawsToBridge({
+      ...options,
       highestAttemptedGeneration: sphResidentAdditionalNativeSurfaceHighestAttemptedGeneration,
-      generation
+      setHighestAttemptedGenerationFn: (nextGen) => {
+        sphResidentAdditionalNativeSurfaceHighestAttemptedGeneration = nextGen;
+      },
+      currentTranslations: sphResidentAdditionalNativeSurfaceTranslations,
+      currentTranslationBridge: sphResidentAdditionalNativeSurfaceTranslationBridge,
+      commitAttachedStateFn: ({ acceptedEntries, bridge: nextBridge, generation }) => {
+        sphResidentAdditionalNativeSurfaceTranslations = acceptedEntries;
+        sphResidentAdditionalNativeSurfaceTranslationBridge = nextBridge;
+        if (generation != null) {
+          sphResidentAdditionalNativeSurfaceAttachedGeneration = generation;
+        }
+      },
+      discardEntriesFn: discardAdditionalNativeSurfaceEntries,
+      retireTranslationListFn: retireAdditionalNativeSurfaceTranslationList,
+      resolveNativeDrawInputFn: resolveNativeSurfaceDrawInput,
+      invalidateFrameFn: invalidateSphNativeWebGpuSurfaceFrame,
+      gpuBufferUsage: GPU_BUFFER_USAGE
     });
-    if (generationAttempt.stale) {
-      discardAdditionalNativeSurfaceEntries(
-        entries.filter((entry) => entry?.translation),
-        device,
-        'additional-native-surface-draw-stale-generation-discarded'
-      );
-      return bridge?.drawState?.additionalSurfaceDraws || [];
-    }
-    sphResidentAdditionalNativeSurfaceHighestAttemptedGeneration =
-      generationAttempt.highestAttemptedGeneration;
-    const previousDraws = bridge?.drawState?.additionalSurfaceDraws || [];
-    if (!bridge?.drawState) {
-      discardAdditionalNativeSurfaceEntries(
-        entries.filter((entry) => entry?.translation),
-        device,
-        'additional-native-surface-draw-discarded-no-active-draw-state'
-      );
-      return previousDraws;
-    }
-    if (!device?.createBindGroup || !bridge.bindGroupLayout || !bridge.opticalGpuBuffers?.recordsBuffer) {
-      discardAdditionalNativeSurfaceEntries(
-        entries.filter((entry) => entry?.translation),
-        device,
-        'additional-native-surface-draw-discarded-bridge-incomplete'
-      );
-      return previousDraws;
-    }
-    bridge.additionalSurfaceCameraBuffers = bridge.additionalSurfaceCameraBuffers || new Map();
-    const draws = [];
-    const acceptedEntries = [];
-    const discardedEntries = [];
-    const createdCameraBuffers = [];
-    const discardCreatedCameraBuffers = () => {
-      for (const { surfaceKey, cameraBuffer } of createdCameraBuffers) {
-        if (bridge.additionalSurfaceCameraBuffers.get(surfaceKey) === cameraBuffer) {
-          bridge.additionalSurfaceCameraBuffers.delete(surfaceKey);
-        }
-        cameraBuffer?.destroy?.();
-      }
-    };
-    const primarySourceFamily = bridge?.drawState?.surfaceDrawExecution
-      ?.schroederSpatialSourceFamily ?? null;
-    try {
-      for (const entry of entries) {
-        const execution = entry?.translation?.surfaceDraw || null;
-        if (
-          !execution?.drawIndirectRowsBuffer
-          || (execution.schroederSpatialSourceFamily ?? null)
-            !== primarySourceFamily
-        ) {
-          discardedEntries.push(entry);
-          continue;
-        }
-        const nativeDrawInput = resolveNativeSurfaceDrawInput(execution);
-        if (
-          nativeDrawInput.layout !== 'webgpu-marching-cubes-compact-position-rows'
-          || !nativeDrawInput.buffer
-          || !nativeDrawInput.compactPositionDrawState
-        ) {
-          discardedEntries.push(entry);
-          continue;
-        }
-        const surfaceKey = String(entry.surfaceKey || `surface:${entry.surfaceIndex ?? draws.length}`);
-        let cameraBuffer = bridge.additionalSurfaceCameraBuffers.get(surfaceKey);
-        if (!cameraBuffer) {
-          cameraBuffer = device.createBuffer({
-            label: `ulg-sph-additional-surface-camera-${surfaceKey}`,
-            size: SPH_RESIDENT_SURFACE_DRAW_COMPACT_POSITION_CAMERA_UNIFORM_BYTE_LENGTH,
-            usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-          });
-          bridge.additionalSurfaceCameraBuffers.set(surfaceKey, cameraBuffer);
-          createdCameraBuffers.push({ surfaceKey, cameraBuffer });
-        }
-        const bindGroup = device.createBindGroup({
-          label: `ulg-sph-additional-surface-bind-group-${surfaceKey}`,
-          layout: bridge.bindGroupLayout,
-          entries: [
-            { binding: 0, resource: { buffer: nativeDrawInput.buffer } },
-            { binding: 1, resource: { buffer: cameraBuffer } },
-            { binding: 2, resource: { buffer: bridge.opticalGpuBuffers.recordsBuffer } },
-            { binding: 3, resource: { buffer: bridge.opticalGpuBuffers.spectralSamplesBuffer } },
-            {
-              binding: 4,
-              resource: {
-                buffer: nativeDrawInput.normalBuffer || bridge.fieldGradientDummyBuffer
-              }
-            },
-            {
-              binding: 5,
-              resource: {
-                buffer: nativeDrawInput.temperatureBuffer || bridge.temperatureDummyBuffer
-              }
-            }
-          ]
-        });
-        const surface = (Array.isArray(execution.surfaces) ? execution.surfaces[0] : null) || {};
-        draws.push({
-          surfaceKey,
-          surfaceDrawExecution: execution,
-          schroederSpatialSourceFamily:
-            execution.schroederSpatialSourceFamily ?? null,
-          bindGroup,
-          cameraBuffer,
-          surfaceInputBuffer: nativeDrawInput.buffer,
-          packedNormalBuffer: nativeDrawInput.normalBuffer || null,
-          surfaceGenerationId: execution.compactPositionRowsSurfaceGenerationId ?? null,
-          temperatureBuffer: nativeDrawInput.temperatureBuffer || null,
-          temperatureBufferByteLength: nativeDrawInput.temperatureBufferByteLength || 0,
-          temperatureRowCount: nativeDrawInput.temperatureRowCount || 0,
-          temperatureSurfaceGenerationId:
-            nativeDrawInput.temperatureSurfaceGenerationId ?? null,
-          drawIndirectRowsBuffer: execution.drawIndirectRowsBuffer,
-          compactPositionDrawState: nativeDrawInput.compactPositionDrawState,
-          depthWriteFlag: Number(surface.depthWriteFlag ?? entry.depthWriteFlag ?? 1),
-          transparencyClassId: Number(surface.transparencyClassId ?? entry.transparencyClassId ?? 0),
-          renderOrder: Number(surface.renderOrder ?? entry.renderOrder ?? 0)
-        });
-        acceptedEntries.push({
-          translation: entry.translation,
-          extensionSurfaceResult: entry.extensionSurfaceResult ?? null
-        });
-      }
-    } catch (error) {
-      discardCreatedCameraBuffers();
-      discardAdditionalNativeSurfaceEntries(
-        entries.filter((entry) => entry?.translation),
-        device,
-        'additional-native-surface-draw-candidate-build-error'
-      );
-      bridge.additionalSurfaceAttachStatus = 'additional-native-surface-draw-candidate-build-error';
-      bridge.additionalSurfaceAttachReason = error instanceof Error ? error.message : String(error);
-      return previousDraws;
-    }
-    draws.sort((a, b) => a.renderOrder - b.renderOrder);
-    const requiresCompleteCandidate = expectedCount != null
-      && Number.isFinite(Number(expectedCount));
-    const requiredInputCount = requiresCompleteCandidate
-      ? Math.max(0, Math.round(Number(expectedCount)))
-      : entries.length;
-    if (!shouldCommitAdditionalNativeSurfaceCandidate({
-      inputCount: requiredInputCount,
-      acceptedCount: acceptedEntries.length,
-      requireComplete: requiresCompleteCandidate
-    })) {
-      discardCreatedCameraBuffers();
-      discardAdditionalNativeSurfaceEntries(
-        entries.filter((entry) => entry?.translation),
-        device,
-        'additional-native-surface-draw-candidate-incomplete-after-validation'
-      );
-      bridge.additionalSurfaceAttachStatus =
-        'additional-native-surface-draw-candidate-incomplete-after-validation';
-      bridge.additionalSurfaceAttachReason =
-        `complete composite requires ${requiredInputCount} additional surfaces; ${acceptedEntries.length} were admitted`;
-      if (stageOnly) {
-        return {
-          staged: true,
-          complete: false,
-          draws: previousDraws,
-          acceptedEntries: [],
-          createdCameraBuffers: [],
-          generation,
-          expectedCount: requiredInputCount,
-          acceptedCount: acceptedEntries.length,
-          reason: bridge.additionalSurfaceAttachReason
-        };
-      }
-      return previousDraws;
-    }
-    if (stageOnly) {
-      bridge.drawState.additionalSurfaceDraws = draws;
-      bridge.additionalSurfaceAttachStatus =
-        'additional-native-surface-draw-composite-staged';
-      bridge.additionalSurfaceAttachReason = null;
-      return {
-        staged: true,
-        complete: true,
-        bridge,
-        draws,
-        acceptedEntries,
-        createdCameraBuffers,
-        generation,
-        expectedCount: requiredInputCount,
-        acceptedCount: acceptedEntries.length,
-        reason: null
-      };
-    }
-    const retiredTranslations = sphResidentAdditionalNativeSurfaceTranslations;
-    const retirementBridge = sphResidentAdditionalNativeSurfaceTranslationBridge || bridge;
-    bridge.drawState.additionalSurfaceDraws = draws;
-    sphResidentAdditionalNativeSurfaceTranslations = acceptedEntries;
-    sphResidentAdditionalNativeSurfaceTranslationBridge = acceptedEntries.length ? bridge : null;
-    if (Number.isFinite(generation)) {
-      sphResidentAdditionalNativeSurfaceAttachedGeneration = generation;
-    }
-    // The primary native surface is presented before the asynchronous
-    // secondary extractions finish. Publishing the secondary bind groups is
-    // therefore a presentation-state change in its own right: leave the
-    // on-demand frame dirty until the animation loop can submit one complete
-    // composite after any resident GPU work in flight has drained.
-    invalidateSphNativeWebGpuSurfaceFrame(
-      bridge,
-      'additional-native-surface-draws-attached'
-    );
-    retireAdditionalNativeSurfaceTranslationList(
-      retiredTranslations,
-      retirementBridge,
-      'additional-native-surface-draw-swapped'
-    );
-    discardAdditionalNativeSurfaceEntries(
-      discardedEntries,
-      device,
-      'additional-native-surface-draw-discarded-invalid-input'
-    );
-    bridge.additionalSurfaceAttachStatus = 'additional-native-surface-draws-attached';
-    bridge.additionalSurfaceAttachReason = null;
-    return draws;
   }
   function publishStagedAdditionalNativeSurfaceDraws(plan, committedBridge) {
     if (!plan?.staged || plan.complete !== true || !committedBridge?.drawState) {
@@ -5394,57 +4197,14 @@ export function createSphPhaseScene(container, {
   async function runResidentWebGpuDeviceMapSmoke(device, {
     source = 'cached-resident-webgpu-device'
   } = {}) {
-    const startedAtMs = nowMs();
-    const statusBase = {
-      schema: 'peercompute.ulg.sph-resident-webgpu-device-map-smoke.v0',
+    return runResidentWebGpuDeviceMapSmokeCheck(device, {
       source,
-      startedAtMs,
       rendererBackend: rendererBackendName(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    scene.userData.sphResidentWebGpuDeviceMapSmoke = {
-      ...statusBase,
-      status: 'pending',
-      reason: 'resident WebGPU device MAP_READ smoke validation is pending',
-      updatedAtMs: startedAtMs
-    };
-    let readback = null;
-    try {
-      readback = device.createBuffer({
-        label: 'ulg-sph-resident-webgpu-device-map-smoke-readback',
-        size: 4,
-        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-      });
-      const expected = 0x12345678;
-      device.queue.writeBuffer(readback, 0, new Uint32Array([expected]));
-      await readback.mapAsync(GPU_MAP_MODE.READ);
-      const sample = new Uint32Array(readback.getMappedRange(), 0, 1)[0];
-      readback.unmap();
-      readback.destroy?.();
-      scene.userData.sphResidentWebGpuDeviceMapSmoke = {
-        ...statusBase,
-        status: sample === expected ? 'passed' : 'failed',
-        reason: sample === expected
-          ? 'resident WebGPU device MAP_READ smoke validation passed'
-          : 'resident WebGPU device MAP_READ smoke validation returned an unexpected value',
-        expected,
-        sample,
-        elapsedMs: Math.max(0, nowMs() - startedAtMs),
-        updatedAtMs: nowMs()
-      };
-    } catch (error) {
-      readback?.destroy?.();
-      scene.userData.sphResidentWebGpuDeviceMapSmoke = {
-        ...statusBase,
-        status: 'error',
-        reason: error instanceof Error ? error.message : String(error),
-        elapsedMs: Math.max(0, nowMs() - startedAtMs),
-        updatedAtMs: nowMs()
-      };
-    }
-    return scene.userData.sphResidentWebGpuDeviceMapSmoke;
+      sceneUserData: scene.userData,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuMapMode: GPU_MAP_MODE,
+      nowMsFn: nowMs
+    });
   }
 
   function publishResidentWebGpuDeviceTextureReadbackSmoke(record) {
@@ -5458,121 +4218,18 @@ export function createSphPhaseScene(container, {
   async function runResidentWebGpuDeviceTextureReadbackSmoke(device, {
     source = 'cached-resident-webgpu-device'
   } = {}) {
-    const startedAtMs = nowMs();
-    const statusBase = {
-      schema: 'peercompute.ulg.sph-resident-webgpu-device-texture-readback-smoke.v0',
+    return runResidentWebGpuDeviceTextureReadbackSmokeCheck(device, {
       source,
-      format: SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT,
-      startedAtMs,
       rendererBackend: rendererBackendName(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    publishResidentWebGpuDeviceTextureReadbackSmoke({
-      ...statusBase,
-      status: 'pending',
-      reason: 'resident WebGPU device texture readback smoke validation is pending',
-      updatedAtMs: startedAtMs
+      publishRecordFn: publishResidentWebGpuDeviceTextureReadbackSmoke,
+      isUnavailableReasonFn: isNativeWebGpuTextureReadbackUnavailableReason,
+      smokeFormat: SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT,
+      timeoutMs: SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS,
+      gpuTextureUsage: GPU_TEXTURE_USAGE,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuMapMode: GPU_MAP_MODE,
+      nowMsFn: nowMs
     });
-    let validationTexture = null;
-    let readback = null;
-    let mapped = false;
-    let timeoutHandle = null;
-    const readbackBytesPerRow = 256;
-    try {
-      if (
-        !device?.createTexture
-        || !device?.createBuffer
-        || !device?.createCommandEncoder
-        || !device?.queue?.submit
-      ) {
-        throw new Error('texture readback unavailable: resident WebGPU device lacks texture, encoder, queue, or MAP_READ support');
-      }
-      validationTexture = device.createTexture({
-        label: 'ulg-sph-resident-webgpu-device-texture-readback-smoke-target',
-        size: [1, 1],
-        format: SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      });
-      readback = device.createBuffer({
-        label: 'ulg-sph-resident-webgpu-device-texture-readback-smoke-readback',
-        size: readbackBytesPerRow,
-        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-      });
-      const encoder = device.createCommandEncoder({
-        label: 'ulg-sph-resident-webgpu-device-texture-readback-smoke'
-      });
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: validationTexture.createView(),
-          clearValue: { r: 1, g: 0, b: 0, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store'
-        }]
-      });
-      pass.end();
-      encoder.copyTextureToBuffer(
-        { texture: validationTexture },
-        {
-          buffer: readback,
-          bytesPerRow: readbackBytesPerRow,
-          rowsPerImage: 1
-        },
-        {
-          width: 1,
-          height: 1,
-          depthOrArrayLayers: 1
-        }
-      );
-      device.queue.submit([encoder.finish()]);
-      const mapPromise = Promise.resolve(device.queue?.onSubmittedWorkDone?.() ?? undefined)
-        .then(() => readback.mapAsync(GPU_MAP_MODE.READ));
-      mapPromise.catch(() => {});
-      await Promise.race([
-        mapPromise,
-        new Promise((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error('texture readback unavailable: resident WebGPU device texture readback smoke timed out'));
-          }, SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS);
-        })
-      ]);
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-      mapped = true;
-      const sample = Array.from(new Uint8Array(readback.getMappedRange(), 0, 4));
-      const passed = sample[0] >= 200 && sample[1] <= 32 && sample[2] <= 32 && sample[3] >= 200;
-      readback.unmap();
-      mapped = false;
-      readback.destroy?.();
-      validationTexture.destroy?.();
-      return publishResidentWebGpuDeviceTextureReadbackSmoke({
-        ...statusBase,
-        status: passed ? 'passed' : 'failed',
-        reason: passed
-          ? 'resident WebGPU device texture render/copy/MAP_READ smoke validation passed'
-          : 'resident WebGPU device texture render/copy/MAP_READ smoke validation returned an unexpected pixel',
-        sample,
-        elapsedMs: Math.max(0, nowMs() - startedAtMs),
-        updatedAtMs: nowMs()
-      });
-    } catch (error) {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-      if (mapped) {
-        try {
-          readback?.unmap?.();
-        } catch (_) {}
-      }
-      readback?.destroy?.();
-      validationTexture?.destroy?.();
-      const reason = error instanceof Error ? error.message : String(error);
-      return publishResidentWebGpuDeviceTextureReadbackSmoke({
-        ...statusBase,
-        status: isNativeWebGpuTextureReadbackUnavailableReason(reason) ? 'not-run' : 'error',
-        reason,
-        elapsedMs: Math.max(0, nowMs() - startedAtMs),
-        updatedAtMs: nowMs()
-      });
-    }
   }
 
   function clearCachedOpticalGpuDeviceResult({
@@ -6380,67 +5037,8 @@ export function createSphPhaseScene(container, {
     applyPressureInterfaceUploadFields(sphResidentRenderState, upload);
   }
 
-  function pressureConsumerQueueEvidenceFromExecution(execution = null) {
-    const candidates = [
-      execution,
-      execution?.gridUpdate,
-      execution?.finalStep,
-      execution?.finalStep?.gridUpdate
-    ];
-    for (const candidate of candidates) {
-      const status = candidate?.queueCompletionStatus ?? null;
-      const method = candidate?.queueCompletionMethod ?? null;
-      if (status || method) return { status, method };
-    }
-    return null;
-  }
-
-  function pressureUploadCompletionStatusFromConsumer(consumerQueueEvidence = null) {
-    const status = consumerQueueEvidence?.status ?? null;
-    if (status === 'queue-work-completed' || status === 'readback-map-completed') {
-      return 'ordered-before-consumer-queue-completed';
-    }
-    if (status) return `ordered-before-consumer-${status}`;
-    return 'queue-write-enqueued-consumer-completion-unavailable';
-  }
-
-  function applyPressureInterfaceForceRowsConsumerQueueEvidence(upload = null, consumerQueueEvidence = null) {
-    if (!upload) return null;
-    const evidence = consumerQueueEvidence || null;
-    upload.pressureInterfaceForceRowsConsumerQueueCompletionStatus = evidence?.status ?? null;
-    upload.pressureInterfaceForceRowsConsumerQueueCompletionMethod = evidence?.method ?? null;
-    upload.pressureInterfaceForceRowsUploadQueueCompletionStatus = pressureUploadCompletionStatusFromConsumer(evidence);
-    upload.pressureInterfaceForceRowsUploadQueueCompletionMethod = evidence?.method
-      ? `queue.writeBuffer -> ${evidence.method}`
-      : 'queue.writeBuffer';
-    upload.queueCompletionStatus = upload.pressureInterfaceForceRowsUploadQueueCompletionStatus;
-    upload.queueCompletionMethod = upload.pressureInterfaceForceRowsUploadQueueCompletionMethod;
-    return upload;
-  }
-
-  function destroyTemporaryPressureInterfaceForceRowsUpload({
-    upload = null,
-    execution = null,
-    reason = 'temporary-pressure-interface-force-rows-cleanup'
-  } = {}) {
-    if (!upload) return null;
-    const consumerQueueEvidence = pressureConsumerQueueEvidenceFromExecution(execution);
-    applyPressureInterfaceForceRowsConsumerQueueEvidence(upload, consumerQueueEvidence);
-    const destroyEvent = upload.destroy?.({ reason }) ?? null;
-    upload.pressureInterfaceForceRowsUploadCleanupStatus = destroyEvent?.status ?? 'destroy-noop-no-destroy-fn';
-    upload.pressureInterfaceForceRowsUploadDestroyStatus = destroyEvent?.status ?? null;
-    return {
-      pressureInterfaceForceRowsTemporaryUploadStatus: upload.status ?? null,
-      pressureInterfaceForceRowsTemporaryUploadQueueCompletionStatus: upload.pressureInterfaceForceRowsUploadQueueCompletionStatus ?? null,
-      pressureInterfaceForceRowsTemporaryUploadQueueCompletionMethod: upload.pressureInterfaceForceRowsUploadQueueCompletionMethod ?? null,
-      pressureInterfaceForceRowsTemporaryUploadConsumerQueueCompletionStatus: upload.pressureInterfaceForceRowsConsumerQueueCompletionStatus ?? null,
-      pressureInterfaceForceRowsTemporaryUploadConsumerQueueCompletionMethod: upload.pressureInterfaceForceRowsConsumerQueueCompletionMethod ?? null,
-      pressureInterfaceForceRowsTemporaryUploadCleanupStatus: upload.pressureInterfaceForceRowsUploadCleanupStatus ?? null,
-      pressureInterfaceForceRowsTemporaryUploadDestroyStatus: upload.pressureInterfaceForceRowsUploadDestroyStatus ?? null,
-      pressureInterfaceForceRowsTemporaryUploadLeaseStatus: upload.residentBufferLeaseLedgerStatus ?? null,
-      pressureInterfaceForceRowsTemporaryUploadLeaseActiveCount: upload.residentBufferLeaseActiveLeaseCount ?? 0,
-      pressureInterfaceForceRowsTemporaryUploadLeaseSummary: upload.residentBufferLeaseSummary ?? null
-    };
+  function destroyTemporaryPressureInterfaceForceRowsUpload(options = {}) {
+    return destroyTemporaryPressureInterfaceForceRowsUploadRecord(options);
   }
 
   function uploadPressureInterfaceForceRowsBuffer({
@@ -8173,51 +6771,17 @@ export function createSphPhaseScene(container, {
     return sphNativeWebGpuSurfaceReleaseAction(renderBridge).defer;
   }
 
-  function publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-    status = 'native-webgpu-surface-resource-release-idle',
-    reason = null
-  } = {}) {
-    if (!renderBridge || renderBridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    const queue = Array.isArray(renderBridge.nativeSurfaceDeferredResourceReleases)
-      ? renderBridge.nativeSurfaceDeferredResourceReleases
-      : [];
-    renderBridge.nativeSurfaceDeferredResourceReleaseStatus = status;
-    renderBridge.nativeSurfaceDeferredResourceReleaseReason = reason;
-    renderBridge.nativeSurfaceDeferredResourceReleasePending = queue.length;
-    const telemetry = {
-      schema: 'peercompute.ulg.sph-native-webgpu-surface-deferred-resource-release.v0',
-      status,
-      reason,
-      pendingReleaseCount: queue.length,
-      pixelValidationPending: Boolean(renderBridge.pixelValidationPending),
-      offscreenValidationPending: Boolean(renderBridge.offscreenValidationPending),
-      submitFencePending: Boolean(renderBridge.nativeSurfaceConsumerSubmitFencePending),
-      submitFenceTimedOut: Boolean(renderBridge.nativeSurfaceConsumerSubmitFenceTimedOut),
-      submitFenceFailed: Boolean(renderBridge.nativeSurfaceConsumerSubmitFenceFailed),
-      submitFenceSerial: renderBridge.nativeSurfaceConsumerSubmitFenceSerial ?? null,
-      activeGeneration: renderBridge.activeSurfaceResourceOwner?.generation ?? null,
-      retiringGenerationCount: Array.isArray(renderBridge.retiredSurfaceResourceOwners)
-        ? renderBridge.retiredSurfaceResourceOwners.length
-        : 0,
+  function publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, options = {}) {
+    return publishSphNativeWebGpuSurfaceDeferredResourceReleaseRecord(renderBridge, {
+      ...options,
+      activeRenderBridge: sphResidentSurfaceDrawRenderBridge,
+      sceneUserData: scene.userData,
       rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    if (renderBridge !== sphResidentSurfaceDrawRenderBridge) return telemetry;
-    scene.userData.sphNativeWebGpuSurfaceDeferredResourceRelease = telemetry;
-    if (sphResidentSurfaceDraw) {
-      sphResidentSurfaceDraw.renderBridgeNativeSurfaceDeferredResourceReleaseStatus = status;
-      sphResidentSurfaceDraw.renderBridgeNativeSurfaceDeferredResourceReleaseReason = reason;
-      sphResidentSurfaceDraw.renderBridgeNativeSurfaceDeferredResourceReleasePending = queue.length;
-    }
-    if (sphResidentRenderState) {
-      sphResidentRenderState.surfaceDrawRenderBridgeNativeSurfaceDeferredResourceReleaseStatus = status;
-      sphResidentRenderState.surfaceDrawRenderBridgeNativeSurfaceDeferredResourceReleaseReason = reason;
-      sphResidentRenderState.surfaceDrawRenderBridgeNativeSurfaceDeferredResourceReleasePending = queue.length;
-    }
-    return telemetry;
+      surfaceDraw: sphResidentSurfaceDraw,
+      renderState: sphResidentRenderState,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nowMsFn: nowMs
+    });
   }
 
   function deferSphNativeWebGpuSurfaceResourceRelease(renderBridge, releaseRequest) {
@@ -8242,332 +6806,43 @@ export function createSphPhaseScene(container, {
   function flushSphNativeWebGpuSurfaceDeferredResourceReleases(renderBridge, {
     reason = 'native-webgpu-surface-validation-settled'
   } = {}) {
-    if (!renderBridge || renderBridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    if (sphNativeWebGpuSurfaceResourceReleaseBlocked(renderBridge)) {
-      publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-        status: 'native-webgpu-surface-resource-release-waiting-liveness',
-        reason
-      });
-      return;
-    }
-    const queue = Array.isArray(renderBridge.nativeSurfaceDeferredResourceReleases)
-      ? renderBridge.nativeSurfaceDeferredResourceReleases
-      : [];
-    if (!queue.length) {
-      publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-        status: 'native-webgpu-surface-resource-release-idle',
-        reason
-      });
-      return;
-    }
-    renderBridge.nativeSurfaceDeferredResourceReleases = [];
-    publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-      status: 'native-webgpu-surface-resource-release-flushing',
-      reason
-    });
-    for (const request of queue) {
-      if (typeof request.release === 'function') {
-        request.release();
-        continue;
-      }
-      releaseSphResidentSurfaceDrawResources({
-        surfaceDraw: request.surfaceDraw ?? null,
-        resourceOwner: request.resourceOwner ?? null,
-        renderBridge: request.renderBridge ?? null,
-        clearOverlay: Boolean(request.clearOverlay),
-        removeCanvas: Boolean(request.removeCanvas),
-        status: request.status ?? 'native-webgpu-surface-deferred-resource-release',
-        deferNativeValidationRelease: false
-      });
-    }
-    publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-      status: 'native-webgpu-surface-resource-release-flushed',
-      reason
+    return flushSphNativeWebGpuSurfaceDeferredResourceReleasesRecord(renderBridge, {
+      reason,
+      isReleaseBlockedFn: sphNativeWebGpuSurfaceResourceReleaseBlocked,
+      publishDeferredReleaseFn: publishSphNativeWebGpuSurfaceDeferredResourceRelease,
+      releaseResourcesFn: releaseSphResidentSurfaceDrawResources,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
     });
   }
 
   function forceDrainSphNativeWebGpuSurfaceDeferredResourceReleases(renderBridge, reason) {
-    if (renderBridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    const queue = prepareNativeSurfaceBridgeForForcedDisposal(renderBridge);
-    publishSphNativeWebGpuSurfaceDeferredResourceRelease(renderBridge, {
-      status: 'native-webgpu-surface-resource-release-force-disposing',
-      reason
+    return forceDrainSphNativeWebGpuSurfaceDeferredResourceReleasesRecord(renderBridge, reason, {
+      publishDeferredReleaseFn: publishSphNativeWebGpuSurfaceDeferredResourceRelease,
+      releaseResourcesFn: releaseSphResidentSurfaceDrawResources,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
     });
-    for (const request of queue) {
-      if (typeof request.release === 'function') {
-        request.release();
-        continue;
-      }
-      releaseSphResidentSurfaceDrawResources({
-        surfaceDraw: request.surfaceDraw ?? null,
-        resourceOwner: request.resourceOwner ?? null,
-        renderBridge: request.renderBridge === renderBridge
-          ? null
-          : (request.renderBridge ?? null),
-        clearOverlay: false,
-        removeCanvas: false,
-        status: request.status ?? 'native-webgpu-surface-forced-deferred-resource-release',
-        deferNativeValidationRelease: false
-      });
-    }
   }
 
-  function releaseSphResidentSurfaceDrawResources({
-    surfaceDraw = null,
-    resourceOwner = null,
-    renderBridge = null,
-    validationBridge = null,
-    clearOverlay = false,
-    removeCanvas = false,
-    status = 'surface-draw-overlay-resources-released',
-    deferNativeValidationRelease = true,
-    forceNativeRelease = false
-  } = {}) {
-    const nativeValidationBridge = renderBridge || validationBridge;
-    if (forceNativeRelease) {
-      forceDrainSphNativeWebGpuSurfaceDeferredResourceReleases(nativeValidationBridge, status);
-    }
-    if (
-      deferNativeValidationRelease
-      && sphNativeWebGpuSurfaceResourceReleaseBlocked(nativeValidationBridge)
-      && deferSphNativeWebGpuSurfaceResourceRelease(nativeValidationBridge, {
-        surfaceDraw,
-        resourceOwner,
-        renderBridge,
-        clearOverlay,
-        removeCanvas,
-        status
-      })
-    ) {
-      return;
-    }
-    const releaseResourceObjectOnce = (resource, release) => {
-      if (!resource || typeof resource !== 'object') return;
-      if (releasedSphResidentSurfaceResourceObjects.has(resource)) return;
-      releasedSphResidentSurfaceResourceObjects.add(resource);
-      try {
-        release(resource);
-      } catch (error) {
-        markSphResidentRenderProgress('native-surface-resource-release-error', {
-          stage: 'native-surface-resource-retirement',
-          reason: error instanceof Error ? error.message : String(error)
-        });
-      }
-    };
-    const releaseSurfaceDrawBundle = (bundle, {
-      exactTranslation = null,
-      exactSurfaceDrawExecution = null,
-      exactSurfaceVerticesExecution = null,
-      exactExtensionSurfaceResult = null
-    } = {}) => {
-      if (!bundle) return;
-      const publicTranslation = bundle.extensionSurfaceTranslation ?? null;
-      const translation = exactTranslation ?? publicTranslation;
-      if (translation) {
-        destroyExtensionSurfaceTranslationOnce(translation, status);
-        if (publicTranslation && publicTranslation !== translation) {
-          destroyExtensionSurfaceTranslationOnce(publicTranslation, status);
-        }
-        if (
-          exactSurfaceDrawExecution
-          && bundle.surfaceDraw
-          && bundle.surfaceDraw !== exactSurfaceDrawExecution
-        ) {
-          releaseResourceObjectOnce(bundle.surfaceDraw, (execution) => {
-            execution.releaseSurfaceDrawBufferLeases?.({ status });
-            execution.destroySurfaceDrawBuffers?.({
-              releaseLeases: true,
-              reason: status
-            });
-          });
-        }
-        if (
-          exactSurfaceVerticesExecution
-          && bundle.surfaceVertices
-          && bundle.surfaceVertices !== exactSurfaceVerticesExecution
-        ) {
-          releaseResourceObjectOnce(bundle.surfaceVertices, (execution) => {
-            execution.releaseSurfaceVertexBufferLeases?.({ status });
-            execution.destroySurfaceVertexBuffers?.({
-              releaseLeases: true,
-              reason: status
-            });
-          });
-        }
-      } else {
-        releaseResourceObjectOnce(
-          exactSurfaceDrawExecution ?? bundle.surfaceDraw,
-          (execution) => {
-          execution.releaseSurfaceDrawBufferLeases?.({ status });
-          execution.destroySurfaceDrawBuffers?.({ releaseLeases: true, reason: status });
-          }
-        );
-        releaseResourceObjectOnce(
-          exactSurfaceVerticesExecution ?? bundle.surfaceVertices,
-          (execution) => {
-          execution.releaseSurfaceVertexBufferLeases?.({ status });
-          execution.destroySurfaceVertexBuffers?.({ releaseLeases: true, reason: status });
-          }
-        );
-      }
-      releaseResourceObjectOnce(bundle.renderFieldExecution, (execution) => {
-        execution.releaseRenderFieldBufferLeases?.({ status });
-        execution.destroyRenderFieldBuffers?.({ releaseLeases: true, reason: status });
-      });
-      releaseExtensionSurfaceResultOnce(
-        exactExtensionSurfaceResult ?? bundle.extensionSurfaceResult
-      );
-      if (
-        exactExtensionSurfaceResult
-        && bundle.extensionSurfaceResult
-        && bundle.extensionSurfaceResult !== exactExtensionSurfaceResult
-      ) {
-        releaseExtensionSurfaceResultOnce(bundle.extensionSurfaceResult);
-      }
-    };
-    const releaseOwner = (owner) => {
-      if (!owner || typeof owner !== 'object') return;
-      if (releasedSphResidentSurfaceResourceObjects.has(owner)) return;
-      releasedSphResidentSurfaceResourceObjects.add(owner);
-      if (owner.surfaceDraw) {
-        releaseSurfaceDrawBundle(owner.surfaceDraw, {
-          exactTranslation: owner.translation,
-          exactSurfaceDrawExecution: owner.surfaceDrawExecution,
-          exactSurfaceVerticesExecution: owner.surfaceVerticesExecution,
-          exactExtensionSurfaceResult: owner.extensionSurfaceResult
-        });
-      } else {
-        destroyExtensionSurfaceTranslationOnce(owner.translation, status);
-        releaseExtensionSurfaceResultOnce(owner.extensionSurfaceResult);
-      }
-    };
-    const bridgeOwners = renderBridge
-      ? takeNativeSurfaceResourceOwners(renderBridge, { includeActive: true })
-      : [];
-    if (renderBridge) {
-      renderBridge.released = true;
-      renderBridge.envMapPendingUrl = null;
-      if (sphResidentAdditionalNativeSurfaceTranslationBridge === renderBridge) {
-        releaseAdditionalNativeSurfaceTranslations(status, renderBridge);
-      }
-      if (renderBridge.threeSurfaceGroup) {
-        scene.remove(renderBridge.threeSurfaceGroup);
-        renderBridge.threeSurfaceGroup.traverse?.((object) => {
-          if (!object?.isMesh && !object?.isPoints) return;
-          object.geometry?.dispose?.();
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          for (const material of materials) {
-            material?.map?.dispose?.();
-            material?.alphaMap?.dispose?.();
-            material?.dispose?.();
-          }
-        });
-        renderBridge.threeSurfaceGroup = null;
-        renderBridge.threeMeshes = [];
-        renderBridge.threeMeshCount = 0;
-      }
-      if (clearOverlay) clearSphResidentSurfaceDrawOverlayCanvas(renderBridge);
-      renderBridge.cameraBuffer?.destroy?.();
-      renderBridge.opticalGpuBuffers?.recordsBuffer?.destroy?.();
-      renderBridge.opticalGpuBuffers?.spectralSamplesBuffer?.destroy?.();
-      renderBridge.fieldGradientDummyBuffer?.destroy?.();
-      renderBridge.temperatureDummyBuffer?.destroy?.();
-      renderBridge.refractionDummyTexture?.destroy?.();
-      renderBridge.refractionBackfaceDummyTexture?.destroy?.();
-      destroySphResidentSurfaceRefractionTargetSet(renderBridge.refractionTargetSet);
-      clearSphResidentSurfaceRefractionTargetBindings(renderBridge);
-      renderBridge.envDummyTexture?.destroy?.();
-      renderBridge.envMapTexture?.destroy?.();
-      renderBridge.backgroundImageTexture?.destroy?.();
-      renderBridge.backgroundImageRenderer?.uniformBuffer?.destroy?.();
-      for (const texture of renderBridge.retiredBackgroundImageTextures || []) {
-        texture?.destroy?.();
-      }
-      renderBridge.boxWireframe?.uniformBuffer?.destroy?.();
-      for (const buffer of renderBridge.additionalSurfaceCameraBuffers?.values?.() || []) {
-        buffer?.destroy?.();
-      }
-      renderBridge.additionalSurfaceCameraBuffers?.clear?.();
-      renderBridge.depthTexture?.destroy?.();
-      renderBridge.oitAccumTexture?.destroy?.();
-      renderBridge.oitRevealTexture?.destroy?.();
-      if (renderBridge.pixelValidationPending) {
-        renderBridge.pixelValidationAbandoned = true;
-      } else {
-        renderBridge.pixelValidationTexture?.destroy?.();
-        renderBridge.pixelValidationReadbackBuffer?.destroy?.();
-      }
-      if (renderBridge.offscreenValidationPending) {
-        renderBridge.offscreenValidationAbandoned = true;
-      } else {
-        renderBridge.offscreenValidationTexture?.destroy?.();
-        renderBridge.offscreenValidationDepthTexture?.destroy?.();
-        renderBridge.offscreenValidationReadbackBuffer?.destroy?.();
-      }
-      if (renderBridge.renderRowsBufferOwned) {
-        renderBridge.renderRowsBuffer?.destroy?.();
-      }
-      renderBridge.drawState = null;
-      renderBridge.renderRowDrawState = null;
-      renderBridge.cameraBuffer = null;
-      renderBridge.opticalGpuBuffers = null;
-      renderBridge.fieldGradientDummyBuffer = null;
-      renderBridge.temperatureDummyBuffer = null;
-      renderBridge.refractionDummyTexture = null;
-      renderBridge.refractionBackfaceDummyTexture = null;
-      renderBridge.refractionBackfaceDummyView = null;
-      renderBridge.refractionOpaqueDepthDummyTexture = null;
-      renderBridge.refractionOpaqueDepthDummyView = null;
-      renderBridge.envDummyTexture = null;
-      renderBridge.envMapTexture = null;
-      renderBridge.envMapView = null;
-      renderBridge.envMapFailedUrl = null;
-      renderBridge.backgroundImageTexture = null;
-      renderBridge.backgroundImageRenderer = null;
-      renderBridge.retiredBackgroundImageTextures = null;
-      renderBridge.boxWireframe = null;
-      renderBridge.additionalSurfaceCameraBuffers = null;
-      renderBridge.depthTexture = null;
-      renderBridge.oitAccumTexture = null;
-      renderBridge.oitRevealTexture = null;
-      renderBridge.pixelValidationTexture = null;
-      renderBridge.pixelValidationReadbackBuffer = null;
-      renderBridge.offscreenValidationTexture = null;
-      renderBridge.offscreenValidationDepthTexture = null;
-      renderBridge.offscreenValidationReadbackBuffer = null;
-      renderBridge.renderRowsBuffer = null;
-      renderBridge.renderRowsBufferOwned = false;
-      const releasedBridgeDevice = renderBridge.device
-        ? unwrapWebGpuCacheDevice(renderBridge.device)
-        : null;
-      const activeBridgeStillUsesCherenkovDevice = Boolean(
-        sphResidentSurfaceDrawRenderBridge
-        && sphResidentSurfaceDrawRenderBridge !== renderBridge
-        && sphResidentSurfaceDrawRenderBridge.device
-        && unwrapWebGpuCacheDevice(sphResidentSurfaceDrawRenderBridge.device)
-          === sphNativeCherenkovVolumetricRendererDevice
-      );
-      if (
-        releasedBridgeDevice
-        && sphNativeCherenkovVolumetricRendererDevice
-        && releasedBridgeDevice === sphNativeCherenkovVolumetricRendererDevice
-        && !activeBridgeStillUsesCherenkovDevice
-      ) {
-        disposeSphNativeCherenkovVolumetricRenderer();
-      }
-      renderBridge.device = null;
-      renderBridge.status = status;
-      renderBridge.lastRenderStatus = status;
-      if (removeCanvas && renderBridge.canvas?.parentNode) {
-        renderBridge.canvas.parentNode.removeChild(renderBridge.canvas);
-      }
-      if (renderBridge === sphResidentSurfaceDrawRenderBridge) {
-        scene.userData.sphResidentSurfaceDrawRenderBridge = renderBridge;
-      }
-    }
-    releaseOwner(resourceOwner);
-    for (const owner of bridgeOwners) releaseOwner(owner);
-    releaseSurfaceDrawBundle(surfaceDraw);
+  function releaseSphResidentSurfaceDrawResources(options = {}) {
+    return releaseSphResidentSurfaceDrawResourcesRecord({
+      ...options,
+      forceDrainFn: forceDrainSphNativeWebGpuSurfaceDeferredResourceReleases,
+      isReleaseBlockedFn: sphNativeWebGpuSurfaceResourceReleaseBlocked,
+      deferReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease,
+      releasedResourceObjects: releasedSphResidentSurfaceResourceObjects,
+      markProgressFn: markSphResidentRenderProgress,
+      destroyExtensionTranslationOnceFn: destroyExtensionSurfaceTranslationOnce,
+      releaseExtensionResultOnceFn: releaseExtensionSurfaceResultOnce,
+      additionalTranslationBridge: sphResidentAdditionalNativeSurfaceTranslationBridge,
+      releaseAdditionalTranslationsFn: releaseAdditionalNativeSurfaceTranslations,
+      scene,
+      clearOverlayCanvasFn: clearSphResidentSurfaceDrawOverlayCanvas,
+      destroyRefractionTargetSetFn: destroySphResidentSurfaceRefractionTargetSet,
+      clearRefractionTargetBindingsFn: clearSphResidentSurfaceRefractionTargetBindings,
+      activeRenderBridge: sphResidentSurfaceDrawRenderBridge,
+      cherenkovDevice: sphNativeCherenkovVolumetricRendererDevice,
+      disposeCherenkovRendererFn: disposeSphNativeCherenkovVolumetricRenderer
+    });
   }
 
   function retireSphNativeWebGpuSurfaceResourceOwner(renderBridge, owner, status) {
@@ -8584,87 +6859,18 @@ export function createSphPhaseScene(container, {
   }
 
   function releasePreviousSphResidentSurfaceDrawResources(previousSurfaceDraw, previousRenderBridge) {
-    if (!previousSurfaceDraw && !previousRenderBridge) return;
-    if (previousRenderBridge && previousRenderBridge === sphResidentSurfaceDrawRenderBridge) {
-      const previousSurfaceDrawExecution = previousSurfaceDraw?.surfaceDraw ?? null;
-      const retiredOwners = takeNativeSurfaceResourceOwners(previousRenderBridge);
-      const activeOwner = previousRenderBridge.activeSurfaceResourceOwner ?? null;
-      const activeExecution = activeOwner?.surfaceDrawExecution ?? null;
-      const drawStateExecution = previousRenderBridge.drawState
-        ?.surfaceDrawExecution ?? null;
-      const retainedSharedExecutionOwners = [];
-      const retiredExecutions = new Set();
-      for (const owner of retiredOwners) {
-        if (
-          owner?.surfaceDrawExecution
-          && (
-            owner.surfaceDrawExecution === activeExecution
-            || owner.surfaceDrawExecution === drawStateExecution
-          )
-        ) {
-          retainedSharedExecutionOwners.push(owner);
-          continue;
-        }
-        retiredExecutions.add(owner?.surfaceDrawExecution ?? null);
-        retireSphNativeWebGpuSurfaceResourceOwner(
-          previousRenderBridge,
-          owner,
-          'native-webgpu-surface-generation-retired-after-bridge-swap'
-        );
+    return releasePreviousSphResidentSurfaceDrawResourcesRecord(
+      previousSurfaceDraw,
+      previousRenderBridge,
+      {
+        activeSurfaceDraw: sphResidentSurfaceDraw,
+        activeRenderBridge: sphResidentSurfaceDrawRenderBridge,
+        retireResourceOwnerFn: retireSphNativeWebGpuSurfaceResourceOwner,
+        publishDeferredReleaseFn: publishSphNativeWebGpuSurfaceDeferredResourceRelease,
+        releaseResourcesFn: releaseSphResidentSurfaceDrawResources,
+        nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
       }
-      if (retainedSharedExecutionOwners.length > 0) {
-        const pendingOwners = Array.isArray(
-          previousRenderBridge.retiredSurfaceResourceOwners
-        )
-          ? previousRenderBridge.retiredSurfaceResourceOwners
-          : [];
-        for (const owner of retainedSharedExecutionOwners) {
-          if (!pendingOwners.includes(owner)) pendingOwners.push(owner);
-        }
-        previousRenderBridge.retiredSurfaceResourceOwners = pendingOwners;
-      }
-      if (
-        previousRenderBridge.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-        && previousSurfaceDrawExecution
-        && (
-          activeOwner?.surfaceDrawExecution === previousSurfaceDrawExecution
-          || nativeSurfaceDrawStateUsesExecution(
-            previousRenderBridge.drawState,
-            previousSurfaceDrawExecution
-          )
-        )
-      ) {
-        previousRenderBridge.nativeSurfaceActiveGenerationRetained = true;
-        previousRenderBridge.nativeSurfaceActiveGenerationRetentionReason =
-          'surface-draw-metadata-swapped-engine-bridge-active-generation';
-        publishSphNativeWebGpuSurfaceDeferredResourceRelease(previousRenderBridge, {
-          status: 'native-webgpu-surface-active-generation-retained',
-          reason: previousRenderBridge.nativeSurfaceActiveGenerationRetentionReason
-        });
-        return;
-      }
-      if (retiredExecutions.has(previousSurfaceDrawExecution)) return;
-      releaseSphResidentSurfaceDrawResources({
-        surfaceDraw: previousSurfaceDraw,
-        renderBridge: null,
-        validationBridge: previousRenderBridge,
-        clearOverlay: false,
-        status: 'surface-draw-metadata-swapped-engine-bridge-retained'
-      });
-      return;
-    }
-    if (
-      previousSurfaceDraw === sphResidentSurfaceDraw
-      && previousRenderBridge === sphResidentSurfaceDrawRenderBridge
-    ) {
-      return;
-    }
-    releaseSphResidentSurfaceDrawResources({
-      surfaceDraw: previousSurfaceDraw,
-      renderBridge: previousRenderBridge,
-      clearOverlay: false,
-      status: 'surface-draw-overlay-swapped-out'
-    });
+    );
   }
 
   function hasVisibleResidentSurfaceDrawBridge(renderBridge = sphResidentSurfaceDrawRenderBridge) {
@@ -9294,500 +7500,66 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureSphNativeWebGpuSurfaceConsumer({ device } = {}) {
-    if (!renderer?.isNativeWebGPURenderer) return null;
-    const schema = 'peercompute.ulg.sph-native-webgpu-surface-consumer.v0';
-    const gpu = navigatorRef?.gpu || globalThis.navigator?.gpu;
-    const canvas = renderer.domElement;
-    const previous = renderer.userData?.sphNativeWebGpuSurfaceConsumer || null;
-    if (!device?.queue?.writeBuffer || !device?.createRenderPipeline) {
-      const blocked = {
-        schema,
-        status: 'native-webgpu-surface-consumer-blocked-device',
-        reason: 'native WebGPU main-canvas consumer requires the resident GPUDevice',
-        requested: true,
-        engineIntegration: 'engine-owned-main-canvas',
-        usesResidentDevice: true,
-        device: null,
-        runtimeValidated: false,
-        pixelValidationStatus: 'not-run',
-        readbackSmokeValidationStatus: 'not-run',
-        offscreenValidationStatus: 'not-run'
-      };
-      renderer.userData.sphNativeWebGpuSurfaceConsumer = blocked;
-      scene.userData.sphNativeWebGpuSurfaceConsumer = blocked;
-      return blocked;
-    }
-    try {
-      if (!canvas?.getContext || !gpu?.getPreferredCanvasFormat) {
-        throw new Error('native WebGPU main-canvas context unavailable');
-      }
-      const context = previous?.context || canvas.getContext('webgpu');
-      if (!context) throw new Error('canvas.getContext("webgpu") returned null');
-      const format = previous?.format || gpu.getPreferredCanvasFormat();
-      const ownerWindow = canvas.ownerDocument?.defaultView || container.ownerDocument?.defaultView || globalThis;
-      const pixelRatio = resolveSphScenePixelRatio(ownerWindow.devicePixelRatio ?? globalThis.devicePixelRatio);
-      const cssWidth = container.clientWidth || width;
-      const cssHeight = container.clientHeight || height;
-      const currentPixelRatio = renderer.getPixelRatio?.() ?? null;
-      const rendererResizeRequired = rendererCanvasResizeRequired({
-        canvasWidth: canvas.width,
-        canvasHeight: canvas.height,
-        width: cssWidth,
-        height: cssHeight,
-        pixelRatio,
-        currentPixelRatio
-      });
-      if (rendererResizeRequired) {
-        if (
-          !Number.isFinite(Number(currentPixelRatio))
-          || Math.abs(Number(currentPixelRatio) - pixelRatio) > 1e-6
-        ) {
-          renderer.setPixelRatio(pixelRatio);
-        }
-        renderer.setSize(cssWidth, cssHeight, false);
-      }
-      const needsConfigure = Boolean(
-        previous?.device !== device
-        || previous?.format !== format
-        || previous?.context !== context
-        || previous?.configuredCanvasWidth !== canvas.width
-        || previous?.configuredCanvasHeight !== canvas.height
-        || previous?.configuredUsage !== SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
-        || previous?.configuredAlphaMode !== 'opaque'
-      );
-      const canReuseConsumer = Boolean(
-        !needsConfigure
-        && previous?.schema === schema
-        && previous.status === 'native-webgpu-surface-consumer-context-ready'
-        && previous.canvas === canvas
-        && previous.context === context
-        && previous.format === format
-        && previous.device === device
-        && previous.gpuDevice === device
-        && previous.configuredFormat === format
-        && previous.configuredDevice === device
-        && previous.runtimeValidated === true
-        && previous.textureViewReady === true
-        && previous.renderTargetReady === true
-        && previous.deviceLost !== true
-        && !nativeWebGpuKnownLostDeviceSet?.has(device)
-      );
-      if (canReuseConsumer) {
-        previous.deviceTransitionStatus =
-          'native-surface-consumer-same-device';
-        previous.sameDeviceTransition = true;
-        previous.updatedAtMs = nowMs();
-        watchSphNativeWebGpuSurfaceConsumerDevice(previous);
-        renderer.userData.sphNativeWebGpuSurfaceConsumer = previous;
-        scene.userData.sphNativeWebGpuSurfaceConsumer = previous;
-        return previous;
-      }
-      const deviceTransition = resolveNativeSurfaceConsumerDeviceTransition({
-        previous,
-        device,
-        presentationReconfigured: Boolean(needsConfigure && previous?.device === device),
-        deviceKnownLost: Boolean(nativeWebGpuKnownLostDeviceSet?.has(device))
-      });
-      if (deviceTransition.deviceKnownLost) {
-        throw new Error(deviceTransition.deviceLostReason);
-      }
-      if (needsConfigure) {
-        context.configure({
-          device,
-          format,
-          usage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-          alphaMode: 'opaque'
-        });
-      }
-      const contextConfigureCount = (previous?.contextConfigureCount || 0) + (needsConfigure ? 1 : 0);
-      const consumer = {
-        schema,
-        status: 'native-webgpu-surface-consumer-context-ready',
-        reason: null,
-        requested: true,
-        engineIntegration: 'engine-owned-main-canvas',
-        canvas,
-        context,
-        format,
-        device,
-        gpuDevice: device,
-        usesResidentDevice: true,
-        textureViewReady: true,
-        renderTargetReady: true,
-        runtimeValidated: true,
-        deviceTransitionStatus: deviceTransition.status,
-        sameDeviceTransition: deviceTransition.sameDevice,
-        pixelValidationStatus: deviceTransition.pixelValidationStatus,
-        deviceLost: deviceTransition.deviceLost,
-        deviceLostReason: deviceTransition.deviceLostReason,
-        deviceLostInfo: deviceTransition.deviceLostInfo,
-        readbackSmokeValidationStatus: deviceTransition.readbackSmokeValidationStatus,
-        readbackSmokeValidationReason: deviceTransition.readbackSmokeValidationReason,
-        readbackSmokeValidationSample: deviceTransition.readbackSmokeValidationSample,
-        configuredCanvasWidth: canvas.width,
-        configuredCanvasHeight: canvas.height,
-        configuredFormat: format,
-        configuredDevice: device,
-        configuredUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-        configuredAlphaMode: 'opaque',
-        contextConfigureCount,
-        lastContextConfigureReason: needsConfigure
-          ? 'native-surface-consumer-ensure'
-          : (previous?.lastContextConfigureReason ?? null),
-        offscreenValidationStatus: deviceTransition.offscreenValidationStatus,
-        offscreenValidationReason: deviceTransition.offscreenValidationReason,
-        offscreenValidationSample: deviceTransition.offscreenValidationSample,
-        offscreenValidationNonzeroPixelCount: deviceTransition.offscreenValidationNonzeroPixelCount,
-        offscreenValidationPixelCount: deviceTransition.offscreenValidationPixelCount,
-        offscreenValidationWidth: deviceTransition.offscreenValidationWidth,
-        offscreenValidationHeight: deviceTransition.offscreenValidationHeight,
-        getCurrentTextureView() {
-          return context.getCurrentTexture().createView();
-        },
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      watchSphNativeWebGpuSurfaceConsumerDevice(consumer);
-      renderer.userData.sphNativeWebGpuSurfaceConsumer = consumer;
-      scene.userData.sphNativeWebGpuSurfaceConsumer = consumer;
-      return consumer;
-    } catch (error) {
-      const blocked = {
-        schema,
-        status: 'native-webgpu-surface-consumer-context-error',
-        reason: error instanceof Error ? error.message : String(error),
-        requested: true,
-        engineIntegration: 'engine-owned-main-canvas',
-        canvas,
-        context: null,
-        format: null,
-        device,
-        gpuDevice: device,
-        usesResidentDevice: true,
-        textureViewReady: false,
-        renderTargetReady: false,
-        runtimeValidated: false,
-        deviceLost: Boolean(nativeWebGpuKnownLostDeviceSet?.has(device)),
-        deviceLostReason: nativeWebGpuKnownLostDeviceSet?.has(device)
-          ? 'native WebGPU device is already known lost'
-          : null,
-        pixelValidationStatus: 'not-run',
-        readbackSmokeValidationStatus: 'not-run',
-        offscreenValidationStatus: 'not-run',
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      renderer.userData.sphNativeWebGpuSurfaceConsumer = blocked;
-      scene.userData.sphNativeWebGpuSurfaceConsumer = blocked;
-      return blocked;
-    }
+    return ensureSphNativeWebGpuSurfaceConsumerRecord({
+      device,
+      renderer,
+      sceneUserData: scene.userData,
+      container,
+      navigatorRef,
+      width,
+      height,
+      knownLostDeviceSet: nativeWebGpuKnownLostDeviceSet,
+      watchConsumerDeviceFn: watchSphNativeWebGpuSurfaceConsumerDevice,
+      resolvePixelRatioFn: resolveSphScenePixelRatio,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
+      nowMsFn: nowMs
+    });
   }
 
   function configureSphNativeWebGpuSurfaceConsumerForCurrentCanvas(bridge, {
     reason = 'native-webgpu-surface-consumer-draw'
   } = {}) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return false;
-    const canvas = bridge.canvas;
-    const context = bridge.context;
-    const device = bridge.device;
-    const format = bridge.format;
-    if (!canvas || !context?.configure || !device || !format) return false;
-    const needsConfigure = Boolean(
-      bridge.configuredCanvasWidth !== canvas.width
-      || bridge.configuredCanvasHeight !== canvas.height
-      || bridge.configuredFormat !== format
-      || bridge.configuredDevice !== device
-      || bridge.configuredUsage !== SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
-      || bridge.configuredAlphaMode !== 'opaque'
-    );
-    if (!needsConfigure) return false;
-    context.configure({
-      device,
-      format,
-      usage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-      alphaMode: 'opaque'
+    return configureSphNativeWebGpuSurfaceConsumerCanvas(bridge, {
+      reason,
+      nativeConsumer: renderer.userData?.sphNativeWebGpuSurfaceConsumer || null,
+      sceneUserData: scene.userData,
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
+      nowMsFn: nowMs
     });
-    const provisionalReceipt =
-      sphNativeSurfaceProvisionalResourceReceipt(bridge);
-    if (provisionalReceipt) {
-      provisionalReceipt.nativeContextReconfigured = true;
-    }
-    bridge.configuredCanvasWidth = canvas.width;
-    bridge.configuredCanvasHeight = canvas.height;
-    bridge.configuredFormat = format;
-    bridge.configuredDevice = device;
-    bridge.configuredUsage = SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE;
-    bridge.configuredAlphaMode = 'opaque';
-    bridge.contextConfigureCount = (bridge.contextConfigureCount || 0) + 1;
-    bridge.lastContextConfigureReason = reason;
-    const nativeConsumer = renderer.userData?.sphNativeWebGpuSurfaceConsumer || null;
-    if (nativeConsumer?.context === context) {
-      nativeConsumer.configuredCanvasWidth = canvas.width;
-      nativeConsumer.configuredCanvasHeight = canvas.height;
-      nativeConsumer.configuredFormat = format;
-      nativeConsumer.configuredDevice = device;
-      nativeConsumer.configuredUsage = SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE;
-      nativeConsumer.configuredAlphaMode = 'opaque';
-      nativeConsumer.contextConfigureCount = (nativeConsumer.contextConfigureCount || 0) + 1;
-      nativeConsumer.lastContextConfigureReason = reason;
-      nativeConsumer.updatedAtMs = nowMs();
-      scene.userData.sphNativeWebGpuSurfaceConsumer = nativeConsumer;
-    }
-    return true;
-  }
-
-  // Scene-color copy target for screen-space refraction: matches the canvas
-  // size/format, filled by copyTextureToTexture after the opaque pass. Only
-  // the native surface-consumer lane configures its canvas with COPY_SRC.
-  function clearSphResidentSurfaceRefractionTargetBindings(bridge) {
-    if (!bridge) return;
-    bridge.refractionTargetSet = null;
-    bridge.refractionCopyTexture = null;
-    bridge.refractionCopyView = null;
-    bridge.refractionCopyWidth = 0;
-    bridge.refractionCopyHeight = 0;
-    bridge.refractionCopyFormat = null;
-    bridge.refractionCopyByteLength = 0;
-    bridge.refractionBackfaceTexture = null;
-    bridge.refractionBackfaceView = null;
-    bridge.refractionBackfaceWidth = 0;
-    bridge.refractionBackfaceHeight = 0;
-    bridge.refractionBackfaceByteLength = 0;
-    bridge.refractionBackfaceCacheValid = false;
-    bridge.refractionOpaqueDepthTexture = null;
-    bridge.refractionOpaqueDepthView = null;
-    bridge.refractionBindGroup = null;
-    bridge.refractionBindGroupSceneColorView = null;
-    bridge.refractionBindGroupEnvironmentView = null;
-    bridge.refractionBindGroupBackDepthView = null;
-    bridge.refractionBindGroupOpaqueDepthView = null;
-  }
-
-  function destroySphResidentSurfaceRefractionTargetSet(targetSet) {
-    if (!targetSet || targetSet.destroyed) return false;
-    targetSet.destroyed = true;
-    try { targetSet.copyTexture?.destroy?.(); } catch { /* device teardown */ }
-    try { targetSet.backfaceTexture?.destroy?.(); } catch { /* device teardown */ }
-    try { targetSet.opaqueDepthTexture?.destroy?.(); } catch { /* device teardown */ }
-    targetSet.copyTexture = null;
-    targetSet.copyView = null;
-    targetSet.backfaceTexture = null;
-    targetSet.backfaceView = null;
-    targetSet.opaqueDepthTexture = null;
-    targetSet.opaqueDepthView = null;
-    return true;
   }
 
   function retireSphResidentSurfaceRefractionTargetSet(bridge, targetSet, reason) {
-    if (!bridge || !targetSet) return false;
-    targetSet.retirementStatus = 'retirement-requested';
-    targetSet.retirementReason = reason;
-    const retirement = retireNativeRefractionTargetSet({
-      targetSet,
-      status: reason,
-      deferRelease: (request) => deferSphNativeWebGpuSurfaceResourceRelease(bridge, request),
-      destroyTargetSet: destroySphResidentSurfaceRefractionTargetSet,
-      onRelease: ({ released: destroyed }) => {
-      targetSet.retirementStatus = destroyed ? 'retired-after-liveness-boundary' : 'already-retired';
-      bridge.refractionTargetRetirementPendingCount = Math.max(
-        0,
-        Math.round(Number(bridge.refractionTargetRetirementPendingCount) || 0) - 1
-      );
-      if (destroyed) {
-        bridge.refractionTargetRetirementCount = Math.max(
-          0,
-          Math.round(Number(bridge.refractionTargetRetirementCount) || 0)
-        ) + 1;
-      }
-      }
+    return retireSphResidentSurfaceRefractionTargetSetHelper(bridge, targetSet, reason, {
+      deferReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease
     });
-    if (retirement.deferred) {
-      targetSet.retirementStatus = 'retirement-liveness-pending';
-      bridge.refractionTargetRetirementPendingCount = Math.max(
-        0,
-        Math.round(Number(bridge.refractionTargetRetirementPendingCount) || 0)
-      ) + 1;
-      return true;
-    }
-    return false;
   }
 
   function detachSphResidentSurfaceRefractionTargetSet(bridge, reason) {
-    const targetSet = bridge?.refractionTargetSet || null;
-    if (!targetSet) {
-      clearSphResidentSurfaceRefractionTargetBindings(bridge);
-      return null;
-    }
-    clearSphResidentSurfaceRefractionTargetBindings(bridge);
-    retireSphResidentSurfaceRefractionTargetSet(bridge, targetSet, reason);
-    return targetSet;
+    return detachSphResidentSurfaceRefractionTargetSetHelper(bridge, reason, {
+      deferReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease
+    });
   }
 
-  // Scene color and rear depth are one exact size/format generation. A frame
-  // either binds both resources or fails closed through the dummy target.
   function ensureSphResidentSurfaceRefractionTargetSet(bridge, width, height) {
-    const action = resolveNativeRefractionTargetSetAction({
-      required: true,
-      activeTargetSet: bridge?.refractionTargetSet ?? null,
-      device: bridge?.device ?? null,
-      width,
-      height,
-      colorFormat: bridge?.format ?? null,
-      depthFormat: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
-      resourceReleaseBlocked: sphNativeWebGpuSurfaceResourceReleaseBlocked(bridge)
+    return ensureSphResidentSurfaceRefractionTargetSetHelper(bridge, width, height, {
+      resourceReleaseBlocked: sphNativeWebGpuSurfaceResourceReleaseBlocked(bridge),
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      deferReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease,
+      refractionBackfaceDepthFormat: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE
     });
-    bridge.refractionTargetLifecycleStatus = action.status;
-    if (action.reuse) {
-      bridge.refractionTargetLifecycleReason = null;
-      return bridge.refractionTargetSet;
-    }
-    const previousTargetSet = bridge?.refractionTargetSet ?? null;
-    const provisionalReceipt =
-      sphNativeSurfaceProvisionalResourceReceipt(bridge);
-    if (!action.create || !bridge?.refractiveBackfacePipeline) {
-      if (action.retireActive) {
-        if (provisionalReceipt && previousTargetSet) {
-          clearSphResidentSurfaceRefractionTargetBindings(bridge);
-          provisionalReceipt.deferredRefractionTargetSets.add(
-            previousTargetSet
-          );
-        } else {
-          detachSphResidentSurfaceRefractionTargetSet(
-            bridge,
-            'native-refraction-target-set-replaced'
-          );
-        }
-      }
-      return null;
-    }
-    let copyTexture = null;
-    let backfaceTexture = null;
-    let opaqueDepthTexture = null;
-    try {
-      copyTexture = bridge.device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-copy',
-        size: [action.width, action.height, 1],
-        format: action.colorFormat,
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST
-      });
-      backfaceTexture = bridge.device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-backface-depth',
-        size: [action.width, action.height, 1],
-        format: action.depthFormat,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING
-      });
-      opaqueDepthTexture = bridge.device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-opaque-depth',
-        size: [action.width, action.height, 1],
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST
-      });
-      const copyView = copyTexture.createView();
-      const backfaceView = backfaceTexture.createView();
-      const opaqueDepthView = opaqueDepthTexture.createView();
-      const targetSet = {
-        schema: 'peercompute.ulg.native-refraction-target-set.v0',
-        generation: Math.max(
-          0,
-          Math.round(Number(bridge.refractionTargetGeneration) || 0)
-        ) + 1,
-        device: bridge.device,
-        width: action.width,
-        height: action.height,
-        colorFormat: action.colorFormat,
-        depthFormat: action.depthFormat,
-        copyTexture,
-        copyView,
-        backfaceTexture,
-        backfaceView,
-        opaqueDepthTexture,
-        opaqueDepthView,
-        destroyed: false,
-        retirementStatus: 'active'
-      };
-      if (action.retireActive && previousTargetSet) {
-        if (provisionalReceipt) {
-          clearSphResidentSurfaceRefractionTargetBindings(bridge);
-          provisionalReceipt.deferredRefractionTargetSets.add(
-            previousTargetSet
-          );
-        } else {
-          detachSphResidentSurfaceRefractionTargetSet(
-            bridge,
-            'native-refraction-target-set-replaced'
-          );
-        }
-      }
-      provisionalReceipt?.newRefractionTargetSets.add(targetSet);
-      bridge.refractionTargetGeneration = targetSet.generation;
-      bridge.refractionTargetSet = targetSet;
-      bridge.refractionCopyTexture = targetSet.copyTexture;
-      bridge.refractionCopyView = targetSet.copyView;
-      bridge.refractionCopyWidth = targetSet.width;
-      bridge.refractionCopyHeight = targetSet.height;
-      bridge.refractionCopyFormat = targetSet.colorFormat;
-      bridge.refractionCopyByteLength = targetSet.width * targetSet.height * 4;
-      bridge.refractionBackfaceTexture = targetSet.backfaceTexture;
-      bridge.refractionBackfaceView = targetSet.backfaceView;
-      bridge.refractionOpaqueDepthTexture = targetSet.opaqueDepthTexture;
-      bridge.refractionOpaqueDepthView = targetSet.opaqueDepthView;
-      bridge.refractionBackfaceWidth = targetSet.width;
-      bridge.refractionBackfaceHeight = targetSet.height;
-      bridge.refractionBackfaceByteLength =
-        targetSet.width * targetSet.height * Float32Array.BYTES_PER_ELEMENT;
-      bridge.refractionBackfaceCacheValid = false;
-      bridge.refractionBindGroup = null;
-      bridge.refractionTargetLifecycleStatus = 'target-set-created';
-      bridge.refractionTargetLifecycleReason = null;
-      return targetSet;
-    } catch (error) {
-      try { copyTexture?.destroy?.(); } catch { /* device teardown */ }
-      try { backfaceTexture?.destroy?.(); } catch { /* device teardown */ }
-      try { opaqueDepthTexture?.destroy?.(); } catch { /* device teardown */ }
-      bridge.refractionTargetLifecycleStatus = 'target-set-create-error';
-      bridge.refractionTargetLifecycleReason = error instanceof Error
-        ? error.message
-        : String(error);
-      return null;
-    }
   }
 
   function releaseSphResidentSurfaceRefractionTargetsWhenOpaque(bridge, width, height) {
-    const action = resolveNativeRefractionTargetSetAction({
-      required: false,
-      activeTargetSet: bridge?.refractionTargetSet ?? null,
-      device: bridge?.device ?? null,
-      width,
-      height,
-      colorFormat: bridge?.format ?? null,
-      depthFormat: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
-      resourceReleaseBlocked: sphNativeWebGpuSurfaceResourceReleaseBlocked(bridge)
+    return releaseSphResidentSurfaceRefractionTargetsWhenOpaqueHelper(bridge, width, height, {
+      resourceReleaseBlocked: sphNativeWebGpuSurfaceResourceReleaseBlocked(bridge),
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      deferReleaseFn: deferSphNativeWebGpuSurfaceResourceRelease,
+      refractionBackfaceDepthFormat: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT
     });
-    bridge.refractionTargetLifecycleStatus = action.status;
-    bridge.refractionTargetLifecycleReason = null;
-    if (action.retireActive) {
-      const targetSet = bridge?.refractionTargetSet ?? null;
-      const provisionalReceipt =
-        sphNativeSurfaceProvisionalResourceReceipt(bridge);
-      if (provisionalReceipt && targetSet) {
-        clearSphResidentSurfaceRefractionTargetBindings(bridge);
-        provisionalReceipt.deferredRefractionTargetSets.add(targetSet);
-      } else {
-        detachSphResidentSurfaceRefractionTargetSet(
-          bridge,
-          'native-refraction-target-set-released-opaque-only'
-        );
-      }
-    } else if (!bridge?.refractionTargetSet) {
-      clearSphResidentSurfaceRefractionTargetBindings(bridge);
-    }
-    return action;
   }
 
   function ensureSphResidentSurfaceRefractionCopy(bridge, width, height) {
@@ -9798,125 +7570,12 @@ export function createSphPhaseScene(container, {
     return ensureSphResidentSurfaceRefractionTargetSet(bridge, width, height)?.backfaceView || null;
   }
 
-  function commitSphResidentSurfaceRefractionBackfaceCache(bridge, {
-    drawState,
-    additionalSurfaceDraws,
-    refractiveDraws,
-    additionalRefractiveDraws,
-    viewProjection
-  } = {}) {
-    bridge.refractionBackfaceCacheValid = true;
-    bridge.refractionBackfaceCacheSurfaceInputBuffer = drawState?.surfaceInputBuffer || null;
-    bridge.refractionBackfaceCacheDrawIndirectRowsBuffer = drawState?.drawIndirectRowsBuffer || null;
-    bridge.refractionBackfaceCacheSurfaceGenerationId =
-      drawState?.surfaceDrawExecution?.compactPositionRowsSurfaceGenerationId ?? null;
-    bridge.refractionBackfaceCachePrimaryIndirectOffsets = refractiveDraws.map(
-      (draw) => draw.indirectOffsetBytes
-    );
-    bridge.refractionBackfaceCacheAdditionalDraws = additionalRefractiveDraws.map((draw) => ({
-      surfaceKey: draw.surfaceKey,
-      surfaceInputBuffer: draw.surfaceInputBuffer,
-      surfaceGenerationId: draw.surfaceGenerationId,
-      drawIndirectRowsBuffer: draw.drawIndirectRowsBuffer
-    }));
-    bridge.refractionBackfaceCacheViewProjection = bridge.refractionBackfaceCacheViewProjection
-      instanceof Float32Array
-      ? bridge.refractionBackfaceCacheViewProjection
-      : new Float32Array(16);
-    bridge.refractionBackfaceCacheViewProjection.set(viewProjection?.elements || []);
-  }
-
   function ensureSphNativeSurfaceBackgroundRenderer(bridge) {
-    if (!bridge?.device || !bridge?.format) return null;
-    const existing = bridge.backgroundImageRenderer;
-    if (existing?.pipeline && existing?.stagedMrtPipeline) return existing;
-    const module = bridge.device.createShaderModule({
-      label: 'ulg-sph-native-surface-background',
-      code: SPH_NATIVE_WEBGPU_BACKGROUND_WGSL
+    return ensureSphNativeSurfaceBackgroundRendererPipeline(bridge, {
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuBufferUsage: GPU_BUFFER_USAGE
     });
-    const stagedMrtPipeline = bridge.device.createRenderPipeline({
-      label: 'ulg-sph-native-surface-background-staged-mrt',
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vs_main' },
-      fragment: {
-        module,
-        entryPoint: 'fs_staged_mrt_main',
-        targets: [{ format: bridge.format }, { format: bridge.format }]
-      },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: {
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'always'
-      }
-    });
-    if (existing?.pipeline) {
-      // A hot-updated retained bridge can predate the MRT pipeline.  Preserve
-      // its normal renderer resources and add only the compatible staged
-      // variant; a later upload will build the matching MRT bind group.
-      existing.stagedMrtPipeline = stagedMrtPipeline;
-      if (
-        bridge.backgroundImageTexture
-        && existing.sampler
-        && existing.uniformBuffer
-      ) {
-        existing.stagedMrtBindGroup = bridge.device.createBindGroup({
-          label: 'ulg-sph-native-surface-background-staged-mrt',
-          layout: stagedMrtPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: bridge.backgroundImageTexture.createView() },
-            { binding: 1, resource: existing.sampler },
-            { binding: 2, resource: { buffer: existing.uniformBuffer } }
-          ]
-        });
-      }
-      return existing;
-    }
-    const pipeline = bridge.device.createRenderPipeline({
-      label: 'ulg-sph-native-surface-background',
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vs_main' },
-      fragment: {
-        module,
-        entryPoint: 'fs_main',
-        targets: [{ format: bridge.format }]
-      },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: {
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'always'
-      }
-    });
-    const sampler = bridge.device.createSampler({
-      label: 'ulg-sph-native-surface-background',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge'
-    });
-    const uniformBuffer = bridge.device.createBuffer({
-      label: 'ulg-sph-native-surface-background-cover',
-      size: 4 * Float32Array.BYTES_PER_ELEMENT,
-      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-    });
-    bridge.backgroundImageRenderer = {
-      pipeline,
-      stagedMrtPipeline,
-      sampler,
-      uniformBuffer,
-      bindGroup: null,
-      stagedMrtBindGroup: null,
-      coverScaleKey: null,
-      imageWidth: 0,
-      imageHeight: 0
-    };
-    sphNativeSurfaceProvisionalResourceReceipt(bridge)
-      ?.newDestroyableResources.set(
-        uniformBuffer,
-        { kind: 'candidate-background-image-uniform-buffer' }
-      );
-    return bridge.backgroundImageRenderer;
   }
 
   function retireSphNativeSurfaceBackgroundTexture(bridge, texture, reason) {
@@ -10275,117 +7934,26 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureSphResidentSurfaceDrawDepthView(bridge = sphResidentSurfaceDrawRenderBridge) {
-    if (!bridge?.device || !bridge?.canvas) return null;
-    const widthPx = bridge.canvas.width || 1;
-    const heightPx = bridge.canvas.height || 1;
-    if (
-      bridge.depthTexture
-      && bridge.depthTextureWidth === widthPx
-      && bridge.depthTextureHeight === heightPx
-    ) {
-      return bridge.depthTexture.createView();
-    }
-    const previousDepthTexture = bridge.depthTexture ?? null;
-    let nextDepthTexture = null;
-    let nextDepthView = null;
-    try {
-      nextDepthTexture = bridge.device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-depth',
-        size: [widthPx, heightPx],
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      });
-      nextDepthView = nextDepthTexture.createView();
-    } catch (error) {
-      try { nextDepthTexture?.destroy?.(); } catch { /* device teardown */ }
-      throw error;
-    }
-    const provisionalReceipt =
-      sphNativeSurfaceProvisionalResourceReceipt(bridge);
-    if (provisionalReceipt) {
-      provisionalReceipt.newDepthTextures.add(nextDepthTexture);
-      if (previousDepthTexture) {
-        provisionalReceipt.deferredDepthTextures.add(previousDepthTexture);
-      }
-    } else {
-      previousDepthTexture?.destroy?.();
-    }
-    bridge.depthTexture = nextDepthTexture;
-    bridge.depthTextureWidth = widthPx;
-    bridge.depthTextureHeight = heightPx;
-    bridge.depthAttachmentReady = true;
-    return nextDepthView;
+    return ensureSphResidentSurfaceDrawDepthViewTarget(bridge, {
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE
+    });
   }
 
   // Box wireframe chrome for the native surface path: the classic three.js
   // scene draws the container as LineSegments; the native consumer draws the
   // same 12 edges in its own opaque pass so the fluid has spatial context.
   function ensureSphNativeSurfaceBoxWireframe(bridge = sphResidentSurfaceDrawRenderBridge) {
-    if (!bridge?.device || !bridge?.format) return null;
-    if (bridge.boxWireframe?.pipeline) return bridge.boxWireframe;
-    const device = bridge.device;
-    let pipelineByFormat = sphNativeSurfaceBoxWireframePipelineCache.get(device);
-    if (!pipelineByFormat) {
-      pipelineByFormat = new Map();
-      sphNativeSurfaceBoxWireframePipelineCache.set(device, pipelineByFormat);
-    }
-    let pipeline = pipelineByFormat.get(bridge.format) || null;
-    if (!pipeline) {
-    const module = device.createShaderModule({
-      label: 'ulg-sph-native-surface-box-wireframe',
-      code: SPH_NATIVE_SURFACE_BOX_WIREFRAME_WGSL
+    return ensureSphNativeSurfaceBoxWireframePipeline(bridge, {
+      pipelineCache: sphNativeSurfaceBoxWireframePipelineCache,
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      boxWireframeWgsl: SPH_NATIVE_SURFACE_BOX_WIREFRAME_WGSL,
+      uniformByteLength: SPH_NATIVE_SURFACE_BOX_WIREFRAME_UNIFORM_BYTE_LENGTH,
+      uniformFloats: SPH_NATIVE_SURFACE_BOX_WIREFRAME_UNIFORM_FLOATS,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuBufferUsage: GPU_BUFFER_USAGE
     });
-    pipeline = device.createRenderPipeline({
-      label: 'ulg-sph-native-surface-box-wireframe',
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vs_main' },
-      fragment: {
-        module,
-        entryPoint: 'fs_main',
-        targets: [{
-          format: bridge.format,
-          blend: {
-            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
-          }
-        }]
-      },
-      primitive: { topology: 'line-list' },
-      depthStencil: {
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'less-equal'
-      }
-    });
-      pipelineByFormat.set(bridge.format, pipeline);
-    }
-    let uniformBuffer = null;
-    try {
-      uniformBuffer = device.createBuffer({
-        label: 'ulg-sph-native-surface-box-wireframe-params',
-        size: SPH_NATIVE_SURFACE_BOX_WIREFRAME_UNIFORM_BYTE_LENGTH,
-        usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-      });
-      const bindGroup = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
-      });
-      bridge.boxWireframe = {
-        pipeline,
-        uniformBuffer,
-        bindGroup,
-        paramsArray: new Float32Array(SPH_NATIVE_SURFACE_BOX_WIREFRAME_UNIFORM_FLOATS)
-      };
-      sphNativeSurfaceProvisionalResourceReceipt(bridge)
-        ?.newDestroyableResources.set(
-          uniformBuffer,
-          { kind: 'candidate-box-wireframe-uniform-buffer' }
-        );
-      return bridge.boxWireframe;
-    } catch (error) {
-      uniformBuffer?.destroy?.();
-      throw error;
-    }
   }
 
   function drawSphNativeSurfaceBoxWireframe(bridge, pass, viewProjection) {
@@ -10405,350 +7973,47 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureSphResidentSurfaceDrawOitTargets(bridge = sphResidentSurfaceDrawRenderBridge) {
-    if (!bridge?.device || !bridge?.canvas) return null;
-    const widthPx = bridge.canvas.width || 1;
-    const heightPx = bridge.canvas.height || 1;
-    if (
-      bridge.oitAccumTexture
-      && bridge.oitRevealTexture
-      && bridge.oitWidth === widthPx
-      && bridge.oitHeight === heightPx
-    ) {
-      return {
-        accumView: bridge.oitAccumTexture.createView(),
-        revealView: bridge.oitRevealTexture.createView()
-      };
-    }
-    bridge.oitAccumTexture?.destroy?.();
-    bridge.oitRevealTexture?.destroy?.();
-    bridge.oitAccumTexture = bridge.device.createTexture({
-      label: 'ulg-sph-resident-surface-draw-oit-accum',
-      size: [widthPx, heightPx],
-      format: SPH_RESIDENT_SURFACE_DRAW_OIT_ACCUM_FORMAT,
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING
+    return ensureSphResidentSurfaceDrawOitTargetsForBridge(bridge, {
+      oitAccumFormat: SPH_RESIDENT_SURFACE_DRAW_OIT_ACCUM_FORMAT,
+      oitRevealFormat: SPH_RESIDENT_SURFACE_DRAW_OIT_REVEAL_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE
     });
-    bridge.oitRevealTexture = bridge.device.createTexture({
-      label: 'ulg-sph-resident-surface-draw-oit-reveal',
-      size: [widthPx, heightPx],
-      format: SPH_RESIDENT_SURFACE_DRAW_OIT_REVEAL_FORMAT,
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING
-    });
-    bridge.oitWidth = widthPx;
-    bridge.oitHeight = heightPx;
-    bridge.oitTargetsReady = true;
-    return {
-      accumView: bridge.oitAccumTexture.createView(),
-      revealView: bridge.oitRevealTexture.createView()
-    };
   }
 
   function ensureSphNativeWebGpuSurfacePixelValidationTexture(bridge = sphResidentSurfaceDrawRenderBridge) {
-    if (!bridge?.device || !bridge?.format) return null;
-    if (bridge.pixelValidationTexture && bridge.pixelValidationTextureFormat === bridge.format) {
-      return bridge.pixelValidationTexture;
-    }
-    const previousTexture = bridge.pixelValidationTexture ?? null;
-    const nextTexture = bridge.device.createTexture({
-      label: 'ulg-sph-native-webgpu-surface-consumer-pixel-validation-target',
-      size: [1, 1],
-      format: bridge.format,
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
+    return ensureSphNativeWebGpuSurfacePixelValidationTextureForBridge(bridge, {
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      gpuTextureUsage: GPU_TEXTURE_USAGE
     });
-    const provisionalReceipt =
-      sphNativeSurfaceProvisionalResourceReceipt(bridge);
-    if (provisionalReceipt) {
-      provisionalReceipt.newDestroyableResources.set(
-        nextTexture,
-        { kind: 'candidate-pixel-validation-texture' }
-      );
-      if (previousTexture) {
-        provisionalReceipt.deferredDestroyableResources.set(
-          previousTexture,
-          {
-            kind: 'superseded-pixel-validation-texture',
-            reason:
-              'native-pixel-validation-texture-replaced-after-composite-submit'
-          }
-        );
-      }
-    } else {
-      previousTexture?.destroy?.();
-    }
-    bridge.pixelValidationTexture = nextTexture;
-    bridge.pixelValidationTextureFormat = bridge.format;
-    return bridge.pixelValidationTexture;
   }
 
-  function publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-    status = 'not-run',
-    reason = null,
-    sample = null,
-    source = null,
-    width = null,
-    height = null,
-    nonzeroPixelCount = null,
-    pixelCount = null,
-    resourceGeneration = null
-  } = {}) {
-    if (!bridge || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    const normalizedStatus = String(status || 'not-run');
-    const normalizedSource = source == null ? null : String(source);
-    bridge.pixelValidationStatus = normalizedStatus;
-    bridge.nativeWebGpuSurfaceConsumerPixelValidationStatus = normalizedStatus;
-    bridge.pixelValidationReason = reason;
-    bridge.nativeWebGpuSurfaceConsumerPixelValidationReason = reason;
-    bridge.pixelValidationSource = normalizedSource;
-    bridge.nativeWebGpuSurfaceConsumerPixelValidationSource = normalizedSource;
-    bridge.pixelValidationWidth = width ?? bridge.pixelValidationWidth ?? null;
-    bridge.pixelValidationHeight = height ?? bridge.pixelValidationHeight ?? null;
-    bridge.pixelValidationNonzeroPixelCount = nonzeroPixelCount;
-    bridge.pixelValidationPixelCount = pixelCount;
-    bridge.pixelValidationResourceGeneration = Number.isFinite(Number(resourceGeneration))
-      ? Math.max(0, Math.round(Number(resourceGeneration)))
-      : null;
-    if (sample) bridge.pixelValidationSample = sample;
-
-    const nativeConsumer = renderer.userData?.sphNativeWebGpuSurfaceConsumer || null;
-    if (nativeConsumer) {
-      nativeConsumer.pixelValidationStatus = normalizedStatus;
-      nativeConsumer.pixelValidationReason = reason;
-      nativeConsumer.pixelValidationSample = sample;
-      nativeConsumer.pixelValidationSource = normalizedSource;
-      nativeConsumer.pixelValidationWidth = bridge.pixelValidationWidth ?? null;
-      nativeConsumer.pixelValidationHeight = bridge.pixelValidationHeight ?? null;
-      nativeConsumer.pixelValidationNonzeroPixelCount = nonzeroPixelCount;
-      nativeConsumer.pixelValidationPixelCount = pixelCount;
-      nativeConsumer.pixelValidationResourceGeneration =
-        bridge.pixelValidationResourceGeneration;
-      nativeConsumer.updatedAtMs = nowMs();
-      scene.userData.sphNativeWebGpuSurfaceConsumer = nativeConsumer;
-    }
-
-    if (sphResidentSurfaceDraw) {
-      sphResidentSurfaceDraw.renderBridgePixelValidationStatus = normalizedStatus;
-      sphResidentSurfaceDraw.renderBridgeNativeWebGpuSurfaceConsumerPixelValidationStatus = normalizedStatus;
-      sphResidentSurfaceDraw.renderBridgePixelValidationReason = reason;
-      sphResidentSurfaceDraw.renderBridgePixelValidationSource = normalizedSource;
-      sphResidentSurfaceDraw.renderBridgePixelValidationWidth = bridge.pixelValidationWidth ?? null;
-      sphResidentSurfaceDraw.renderBridgePixelValidationHeight = bridge.pixelValidationHeight ?? null;
-      sphResidentSurfaceDraw.renderBridgePixelValidationNonzeroPixelCount = nonzeroPixelCount;
-      sphResidentSurfaceDraw.renderBridgePixelValidationPixelCount = pixelCount;
-      sphResidentSurfaceDraw.renderBridgePixelValidationResourceGeneration =
-        bridge.pixelValidationResourceGeneration;
-      if (sample) sphResidentSurfaceDraw.renderBridgePixelValidationSample = sample;
-      const gpuBufferHandoff = resolveResidentSurfaceBufferHandoff({
-        surfaceDraw: sphResidentSurfaceDraw,
-        readbackMode: RESIDENT_NO_FULL_READBACK_MODE
-      });
-      const visibleGpuConsumer = resolveResidentSurfaceVisibleGpuConsumer({
-        handoff: gpuBufferHandoff,
-        rendererCapability: resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-          bridge,
-          surfaceDraw: sphResidentSurfaceDraw,
-          pixelValidationStatus: normalizedStatus,
-          pixelValidationReason: reason
-        }),
-        renderBridgeMode: bridge.rendererBridge,
-        renderBridgeStatus: bridge.status,
-        pixelValidationStatus: normalizedStatus
-      });
-      assignResidentSurfaceVisibleGpuConsumer(sphResidentSurfaceDraw, visibleGpuConsumer);
-    }
-
-    if (sphResidentRenderState) {
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationStatus = normalizedStatus;
-      sphResidentRenderState.surfaceDrawRenderBridgeNativeWebGpuSurfaceConsumerPixelValidationStatus =
-        normalizedStatus;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationReason = reason;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationSource = normalizedSource;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationWidth = bridge.pixelValidationWidth ?? null;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationHeight = bridge.pixelValidationHeight ?? null;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationNonzeroPixelCount = nonzeroPixelCount;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationPixelCount = pixelCount;
-      sphResidentRenderState.surfaceDrawRenderBridgePixelValidationResourceGeneration =
-        bridge.pixelValidationResourceGeneration;
-      if (sample) sphResidentRenderState.surfaceDrawRenderBridgePixelValidationSample = sample;
-      if (sphResidentSurfaceDraw) {
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerReady =
-          Boolean(sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerReady);
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerReason =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerReason ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportSelected =
-          Boolean(sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportSelected);
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportRoute =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportRoute ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportThread =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportThread ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportDeviceScope =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportDeviceScope ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerPixelValidationStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerPixelValidationStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerValidated =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerValidated ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerForegroundProofValidated =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerForegroundProofValidated ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerSameQueueStructuralSubmissionAdmitted =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerSameQueueStructuralSubmissionAdmitted
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerSameQueueForegroundSubmissionValidated =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerSameQueueForegroundSubmissionValidated
-              ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerOffscreenForegroundValidated =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerOffscreenForegroundValidated ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerBrowserFrameForegroundValidated =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerBrowserFrameForegroundValidated ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeReadbackFallbackValidated =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeReadbackFallbackValidated ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeReadbackSmokeValidationStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeReadbackSmokeValidationStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationNonzeroPixelCount =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationNonzeroPixelCount ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundProofKind =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundProofKind
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundValidationStatus =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundValidationStatus
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundGpuFenceSatisfied =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundGpuFenceSatisfied
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSameQueueSubmissionBoundary =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSameQueueSubmissionBoundary
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSubmittedDrawCount =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSubmittedDrawCount
-              ?? null;
-        sphResidentRenderState
-          .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundResourceGeneration =
-            sphResidentSurfaceDraw
-              .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundResourceGeneration
-              ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeActiveResourceGeneration =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeActiveResourceGeneration ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationResourceGeneration =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationResourceGeneration ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationSource =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationSource ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationNonzeroPixelCount =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationNonzeroPixelCount ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationResourceGeneration =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationResourceGeneration ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceMapSmokeStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceMapSmokeStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeStatus =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeStatus ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeReason =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeReason ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeValidationBlockerFamily =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeValidationBlockerFamily ?? null;
-        sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeTextureReadbackUnavailable =
-          sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeTextureReadbackUnavailable ?? null;
-      }
-    }
+  function publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, options = {}) {
+    return publishSphNativeWebGpuSurfaceConsumerPixelValidationRecord(bridge, {
+      ...options,
+      nativeConsumer: renderer.userData?.sphNativeWebGpuSurfaceConsumer || null,
+      sceneUserData: scene.userData,
+      surfaceDraw: sphResidentSurfaceDraw,
+      renderState: sphResidentRenderState,
+      resolveHandoffFn: resolveResidentSurfaceBufferHandoff,
+      resolveVisibleConsumerFn: resolveResidentSurfaceVisibleGpuConsumer,
+      resolveCapabilityFn: resolveSphNativeWebGpuSurfaceVisibleConsumerCapability,
+      assignVisibleConsumerFn: assignResidentSurfaceVisibleGpuConsumer,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      noFullReadbackMode: RESIDENT_NO_FULL_READBACK_MODE,
+      nowMsFn: nowMs
+    });
   }
 
-  function publishSphNativeWebGpuSurfaceConsumerBrowserFrameValidation({
-    status = 'not-run',
-    reason = null,
-    source = 'browser-frame',
-    width = null,
-    height = null,
-    nonzeroPixelCount = null,
-    pixelCount = null,
-    sample = null
-  } = {}) {
-    const bridge = sphResidentSurfaceDrawRenderBridge;
-    const schema = 'peercompute.ulg.sph-native-webgpu-browser-frame-validation.v0';
-    if (!bridge || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) {
-      return {
-        schema,
-        status: 'browser-frame-validation-blocked-native-bridge-not-ready',
-        reason: 'browser-frame validation requires the engine-owned native WebGPU surface consumer bridge'
-      };
-    }
-    const normalizedStatus = status === 'passed'
-      ? 'passed'
-      : (status === 'failed'
-        ? 'failed'
-        : (
-          status === 'unsupported' || status === 'capture-unsupported'
-            ? 'unsupported'
-            : 'not-run'
-        ));
-    const normalizedReason = reason || (
-      normalizedStatus === 'passed'
-        ? 'browser-frame validation observed nonzero pixels inside the native WebGPU canvas region'
-        : (normalizedStatus === 'failed'
-          ? 'browser-frame validation did not observe visible pixels inside the native WebGPU canvas region'
-          : (normalizedStatus === 'unsupported'
-            ? 'browser-frame validation capture is unsupported for this native WebGPU canvas path'
-            : 'browser-frame validation did not run'))
-    );
-    const activeResourceGeneration = bridge.activeSurfaceResourceOwner?.generation
-      ?? bridge.nativeSurfaceResourceGeneration
-      ?? sphResidentSurfaceDraw?.renderBridgeNativeSurfaceResourceGeneration
-      ?? sphResidentSurfaceDraw?.nativeSurfaceResourceGeneration
-      ?? null;
-    publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-      status: normalizedStatus,
-      reason: normalizedReason,
-      sample,
-      source,
-      width,
-      height,
-      nonzeroPixelCount,
-      pixelCount,
-      resourceGeneration: activeResourceGeneration
+  function publishSphNativeWebGpuSurfaceConsumerBrowserFrameValidation(options = {}) {
+    return publishSphNativeWebGpuSurfaceConsumerBrowserFrameValidationRecord({
+      ...options,
+      bridge: sphResidentSurfaceDrawRenderBridge,
+      surfaceDraw: sphResidentSurfaceDraw,
+      sceneUserData: scene.userData,
+      publishPixelValidationFn: publishSphNativeWebGpuSurfaceConsumerPixelValidation,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nowMsFn: nowMs
     });
-    const result = {
-      schema,
-      status: normalizedStatus === 'passed'
-        ? 'browser-frame-validation-passed'
-        : (normalizedStatus === 'failed'
-          ? 'browser-frame-validation-failed'
-          : (normalizedStatus === 'unsupported'
-            ? 'browser-frame-validation-capture-unsupported'
-            : 'browser-frame-validation-not-run')),
-      reason: normalizedReason,
-      source,
-      width: width ?? null,
-      height: height ?? null,
-      nonzeroPixelCount: nonzeroPixelCount ?? null,
-      pixelCount: pixelCount ?? null,
-      resourceGeneration: activeResourceGeneration,
-      visibleGpuConsumerReady: Boolean(sphResidentSurfaceDraw?.surfaceDrawVisibleGpuConsumerReady),
-      visibleGpuConsumerStatus: sphResidentSurfaceDraw?.surfaceDrawVisibleGpuConsumerStatus ?? null,
-      visibleGpuConsumerReason: sphResidentSurfaceDraw?.surfaceDrawVisibleGpuConsumerReason ?? null,
-      updatedAtMs: nowMs()
-    };
-    scene.userData.sphNativeWebGpuBrowserFrameValidation = result;
-    return result;
   }
 
   function resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
@@ -10771,592 +8036,65 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function beginSphNativeWebGpuSurfaceConsumerPixelValidation(
-    bridge,
-    encoder,
-    {
-      drawCount = 0,
-      sourceTexture = null,
-      sourceOrigin = null
-    } = {}
-  ) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return null;
-    if (!(drawCount > 0)) {
-      publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-        status: 'failed',
-        reason: 'native WebGPU surface consumer submitted no drawable surface draws'
-      });
-      return null;
-    }
-    if (bridge.enableRuntimePixelReadback !== true) {
-      publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-        status: 'not-run',
-        reason: 'native WebGPU runtime pixel readback is disabled; browser harness composited-frame analysis owns visible-output validation'
-      });
-      return null;
-    }
-    if (bridge.pixelValidationPending) return null;
-    if (
-      bridge.pixelValidationStatus === 'passed'
-      && bridge.pixelValidationFormat === bridge.format
-    ) {
-      return null;
-    }
-    const validationTexture = sourceTexture ? null : ensureSphNativeWebGpuSurfacePixelValidationTexture(bridge);
-    const copyTexture = sourceTexture || validationTexture;
-    if (!bridge.device?.createBuffer || !encoder?.copyTextureToBuffer || !copyTexture) {
-      publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-        status: 'error',
-        reason: 'native WebGPU surface consumer pixel validation lacks canvas or offscreen texture-copy support'
-      });
-      return null;
-    }
-
-    const readbackBytesPerRow = 256;
-    const readbackSizeBytes = readbackBytesPerRow;
-    const origin = sourceOrigin || (
-      sourceTexture
-        ? {
-            x: Math.max(0, Math.floor(((bridge.canvas?.width || 1) - 1) / 2)),
-            y: Math.max(0, Math.floor(((bridge.canvas?.height || 1) - 1) / 2)),
-            z: 0
-          }
-        : { x: 0, y: 0, z: 0 }
-    );
-    try {
-      const provisionalReceipt =
-        sphNativeSurfaceProvisionalResourceReceipt(bridge);
-      if (!bridge.pixelValidationReadbackBuffer) {
-        bridge.pixelValidationReadbackBuffer = bridge.device.createBuffer({
-          label: 'ulg-sph-native-webgpu-surface-consumer-pixel-readback',
-          size: readbackSizeBytes,
-          usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-        });
-        provisionalReceipt?.newDestroyableResources.set(
-          bridge.pixelValidationReadbackBuffer,
-          { kind: 'candidate-pixel-validation-readback-buffer' }
-        );
-      }
-      const serial = (bridge.pixelValidationSerial || 0) + 1;
-      bridge.pixelValidationSerial = serial;
-      bridge.pixelValidationPending = true;
-      bridge.pixelValidationWidth = 1;
-      bridge.pixelValidationHeight = 1;
-      bridge.pixelValidationFormat = bridge.format;
-      if (provisionalReceipt) {
-        bridge.pixelValidationStatus = 'pending';
-        bridge.nativeWebGpuSurfaceConsumerPixelValidationStatus = 'pending';
-        bridge.pixelValidationReason =
-          'native WebGPU surface consumer pixel validation readback is pending';
-        bridge.nativeWebGpuSurfaceConsumerPixelValidationReason =
-          bridge.pixelValidationReason;
-      } else {
-        publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-          status: 'pending',
-          reason: 'native WebGPU surface consumer pixel validation readback is pending'
-        });
-      }
-      if (!sourceTexture) {
-        const validationPass = encoder.beginRenderPass({
-          colorAttachments: [{
-            view: validationTexture.createView(),
-            clearValue: bridge.backgroundClearValue || { r: 0.094, g: 0.133, b: 0.169, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store'
-          }]
-        });
-        validationPass.end();
-      }
-      encoder.copyTextureToBuffer(
-        {
-          texture: copyTexture,
-          origin
-        },
-        {
-          buffer: bridge.pixelValidationReadbackBuffer,
-          bytesPerRow: readbackBytesPerRow,
-          rowsPerImage: 1
-        },
-        {
-          width: 1,
-          height: 1,
-          depthOrArrayLayers: 1
-        }
-      );
-      return () => {
-        const readbackBuffer = bridge.pixelValidationReadbackBuffer;
-        const validationTextureForReadback = validationTexture;
-        Promise.resolve(bridge.device?.queue?.onSubmittedWorkDone?.() ?? undefined)
-          .then(() => readbackBuffer.mapAsync(GPU_MAP_MODE.READ))
-          .then(() => {
-            if (bridge.pixelValidationSerial !== serial || bridge.pixelValidationAbandoned) {
-              readbackBuffer.unmap();
-              if (bridge.pixelValidationAbandoned) {
-                bridge.pixelValidationPending = false;
-                readbackBuffer.destroy?.();
-                validationTextureForReadback?.destroy?.();
-              }
-              return;
-            }
-            const mappedRange = readbackBuffer.getMappedRange();
-            const sample = Array.from(new Uint8Array(mappedRange, 0, 4));
-            readbackBuffer.unmap();
-            bridge.pixelValidationPending = false;
-            const nonzero = sample.some((channel) => channel > 0);
-            const source = sourceTexture
-              ? 'native canvas current texture'
-              : 'offscreen validation texture';
-            publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-              status: nonzero ? 'passed' : 'failed',
-              reason: nonzero
-                ? `same-device ${source} readback observed nonzero pixels after surface draw submission`
-                : `same-device ${source} readback returned transparent black after surface draw submission`,
-              sample
-            });
-            flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-              reason: 'native-webgpu-surface-pixel-validation-settled'
-            });
-          })
-          .catch((error) => {
-            if (bridge.pixelValidationSerial !== serial) return;
-            bridge.pixelValidationPending = false;
-            if (bridge.pixelValidationAbandoned) {
-              readbackBuffer?.destroy?.();
-              validationTextureForReadback?.destroy?.();
-              flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-                reason: 'native-webgpu-surface-pixel-validation-abandoned'
-              });
-              return;
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            if (/external Instance reference no longer exists|mapAsync/i.test(message)) {
-              publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-                status: 'not-run',
-                reason: `native WebGPU surface consumer pixel validation readback unavailable in this browser: ${message}`
-              });
-              flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-                reason: 'native-webgpu-surface-pixel-validation-unavailable'
-              });
-              return;
-            }
-            publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-              status: 'error',
-              reason: message
-            });
-            flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-              reason: 'native-webgpu-surface-pixel-validation-error'
-            });
-          });
-      };
-    } catch (error) {
-      bridge.pixelValidationPending = false;
-      const reason = error instanceof Error ? error.message : String(error);
-      const provisionalReceipt =
-        sphNativeSurfaceProvisionalResourceReceipt(bridge);
-      if (provisionalReceipt) {
-        bridge.pixelValidationStatus = 'error';
-        bridge.nativeWebGpuSurfaceConsumerPixelValidationStatus = 'error';
-        bridge.pixelValidationReason = reason;
-        bridge.nativeWebGpuSurfaceConsumerPixelValidationReason = reason;
-        provisionalReceipt.pixelValidationError = reason;
-      } else {
-        publishSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, {
-          status: 'error',
-          reason
-        });
-      }
-      return null;
-    }
+  function beginSphNativeWebGpuSurfaceConsumerPixelValidation(bridge, encoder, options = {}) {
+    return beginSphNativeWebGpuSurfaceConsumerPixelValidationPass(bridge, encoder, {
+      ...options,
+      provisionalReceipt: sphNativeSurfaceProvisionalResourceReceipt(bridge),
+      ensurePixelValidationTextureFn: ensureSphNativeWebGpuSurfacePixelValidationTexture,
+      publishPixelValidationFn: publishSphNativeWebGpuSurfaceConsumerPixelValidation,
+      flushDeferredReleasesFn: flushSphNativeWebGpuSurfaceDeferredResourceReleases,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuMapMode: GPU_MAP_MODE
+    });
   }
 
   function refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge(bridge) {
-    if (
-      !bridge
-      || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-      || !sphResidentSurfaceDraw
-    ) {
-      return null;
-    }
-    const gpuBufferHandoff = resolveResidentSurfaceBufferHandoff({
+    return refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridgeRecord(bridge, {
       surfaceDraw: sphResidentSurfaceDraw,
-      readbackMode: RESIDENT_NO_FULL_READBACK_MODE
+      renderState: sphResidentRenderState,
+      resolveHandoffFn: resolveResidentSurfaceBufferHandoff,
+      resolveVisibleConsumerFn: resolveResidentSurfaceVisibleGpuConsumer,
+      resolveCapabilityFn: resolveSphNativeWebGpuSurfaceVisibleConsumerCapability,
+      assignVisibleConsumerFn: assignResidentSurfaceVisibleGpuConsumer,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      noFullReadbackMode: RESIDENT_NO_FULL_READBACK_MODE
     });
-    const visibleGpuConsumer = resolveResidentSurfaceVisibleGpuConsumer({
-      handoff: gpuBufferHandoff,
-      rendererCapability: resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-        bridge,
-        surfaceDraw: sphResidentSurfaceDraw
-      }),
-      renderBridgeMode: bridge.rendererBridge,
-      renderBridgeStatus: bridge.status,
-      pixelValidationStatus: bridge.pixelValidationStatus ?? 'not-run'
-    });
-    assignResidentSurfaceVisibleGpuConsumer(sphResidentSurfaceDraw, visibleGpuConsumer);
-    if (sphResidentRenderState) {
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerReady =
-        Boolean(sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerReady);
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerReason =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerReason ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportSelected =
-        Boolean(sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportSelected);
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportRoute =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportRoute ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportThread =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportThread ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportDeviceScope =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportDeviceScope ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerSameDeviceMainThreadImportStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerPixelValidationStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerPixelValidationStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerValidated =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerValidated ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerForegroundProofValidated =
-        sphResidentSurfaceDraw
-          .surfaceDrawVisibleGpuConsumerForegroundProofValidated ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerSameQueueStructuralSubmissionAdmitted =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerSameQueueStructuralSubmissionAdmitted
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerSameQueueForegroundSubmissionValidated =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerSameQueueForegroundSubmissionValidated
-            ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerOffscreenForegroundValidated =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerOffscreenForegroundValidated ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerBrowserFrameForegroundValidated =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerBrowserFrameForegroundValidated ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeReadbackFallbackValidated =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeReadbackFallbackValidated ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeReadbackSmokeValidationStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeReadbackSmokeValidationStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationNonzeroPixelCount =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationNonzeroPixelCount ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundProofKind =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundProofKind
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundValidationStatus =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundValidationStatus
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundGpuFenceSatisfied =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundGpuFenceSatisfied
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSameQueueSubmissionBoundary =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSameQueueSubmissionBoundary
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSubmittedDrawCount =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundSubmittedDrawCount
-            ?? null;
-      sphResidentRenderState
-        .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundResourceGeneration =
-          sphResidentSurfaceDraw
-            .surfaceDrawVisibleGpuConsumerNativeCandidateForegroundResourceGeneration
-            ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeActiveResourceGeneration =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeActiveResourceGeneration ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationResourceGeneration =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeOffscreenValidationResourceGeneration ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationSource =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationSource ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationNonzeroPixelCount =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationNonzeroPixelCount ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativePixelValidationResourceGeneration =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativePixelValidationResourceGeneration ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceMapSmokeStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceMapSmokeStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeStatus =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeStatus ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeReason =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeDeviceTextureReadbackSmokeReason ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeValidationBlockerFamily =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeValidationBlockerFamily ?? null;
-      sphResidentRenderState.surfaceDrawVisibleGpuConsumerNativeTextureReadbackUnavailable =
-        sphResidentSurfaceDraw.surfaceDrawVisibleGpuConsumerNativeTextureReadbackUnavailable ?? null;
-    }
-    return visibleGpuConsumer;
   }
 
-  function publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-    status = 'not-run',
-    reason = null,
-    sample = null
-  } = {}) {
-    if (!bridge || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    const normalizedStatus = String(status || 'not-run');
-    const normalizedSample = Array.isArray(sample) ? [...sample] : null;
-    bridge.readbackSmokeValidationStatus = normalizedStatus;
-    bridge.nativeWebGpuSurfaceConsumerReadbackSmokeValidationStatus = normalizedStatus;
-    bridge.readbackSmokeValidationReason = reason;
-    bridge.nativeWebGpuSurfaceConsumerReadbackSmokeValidationReason = reason;
-    bridge.readbackSmokeValidationSample = normalizedSample;
-
-    const nativeConsumer = renderer.userData?.sphNativeWebGpuSurfaceConsumer || null;
-    if (nativeConsumer) {
-      nativeConsumer.readbackSmokeValidationStatus = normalizedStatus;
-      nativeConsumer.readbackSmokeValidationReason = reason;
-      nativeConsumer.readbackSmokeValidationSample = normalizedSample;
-      nativeConsumer.updatedAtMs = nowMs();
-      scene.userData.sphNativeWebGpuSurfaceConsumer = nativeConsumer;
-    }
-
-    if (sphResidentSurfaceDraw) {
-      sphResidentSurfaceDraw.renderBridgeReadbackSmokeValidationStatus = normalizedStatus;
-      sphResidentSurfaceDraw.renderBridgeReadbackSmokeValidationReason = reason;
-      sphResidentSurfaceDraw.renderBridgeReadbackSmokeValidationSample = normalizedSample;
-      sphResidentSurfaceDraw.renderBridgeReadbackSmokeValidationAttemptCount =
-        bridge.readbackSmokeValidationAttemptCount ?? null;
-    }
-
-    if (sphResidentRenderState) {
-      sphResidentRenderState.surfaceDrawRenderBridgeReadbackSmokeValidationStatus = normalizedStatus;
-      sphResidentRenderState.surfaceDrawRenderBridgeReadbackSmokeValidationReason = reason;
-      sphResidentRenderState.surfaceDrawRenderBridgeReadbackSmokeValidationSample = normalizedSample;
-      sphResidentRenderState.surfaceDrawRenderBridgeReadbackSmokeValidationAttemptCount =
-        bridge.readbackSmokeValidationAttemptCount ?? null;
-    }
-    refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge(bridge);
+  function publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, options = {}) {
+    return publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidationRecord(bridge, {
+      ...options,
+      nativeConsumer: renderer.userData?.sphNativeWebGpuSurfaceConsumer || null,
+      sceneUserData: scene.userData,
+      surfaceDraw: sphResidentSurfaceDraw,
+      renderState: sphResidentRenderState,
+      refreshVisibleConsumerFn: refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nowMsFn: nowMs
+    });
   }
 
   function beginSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, encoder) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return null;
-    if (bridge.readbackSmokeValidationPending) return null;
-    if (
-      bridge.readbackSmokeValidationStatus === 'passed'
-      && bridge.readbackSmokeValidationFormat === SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT
-    ) {
-      return null;
-    }
-    const attemptCount = Math.max(0, Math.round(Number(bridge.readbackSmokeValidationAttemptCount) || 0));
-    if (
-      attemptCount >= SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_MAX_ATTEMPTS
-      && bridge.readbackSmokeValidationStatus
-      && bridge.readbackSmokeValidationStatus !== 'pending'
-    ) {
-      return null;
-    }
-    if (!bridge.device?.createBuffer || !bridge.device?.createTexture || !encoder?.copyTextureToBuffer) {
-      publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-        status: 'error',
-        reason: 'native WebGPU readback smoke validation lacks texture-copy or MAP_READ support'
-      });
-      return null;
-    }
-    const readbackBytesPerRow = 256;
-    const readbackSizeBytes = readbackBytesPerRow;
-    let validationTexture = null;
-    let readbackBuffer = null;
-    try {
-      validationTexture = bridge.device.createTexture({
-        label: 'ulg-sph-native-webgpu-surface-consumer-readback-smoke-target',
-        size: [1, 1],
-        format: SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      });
-      readbackBuffer = bridge.device.createBuffer({
-        label: 'ulg-sph-native-webgpu-surface-consumer-readback-smoke-readback',
-        size: readbackSizeBytes,
-        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-      });
-      const serial = (bridge.readbackSmokeValidationSerial || 0) + 1;
-      bridge.readbackSmokeValidationSerial = serial;
-      bridge.readbackSmokeValidationPending = true;
-      bridge.readbackSmokeValidationFormat = SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT;
-      bridge.readbackSmokeValidationAttemptCount = attemptCount + 1;
-      publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-        status: 'pending',
-        reason: 'native WebGPU same-device readback smoke validation is pending'
-      });
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: validationTexture.createView(),
-          clearValue: { r: 0.25, g: 0.5, b: 0.75, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store'
-        }]
-      });
-      pass.end();
-      encoder.copyTextureToBuffer(
-        { texture: validationTexture },
-        {
-          buffer: readbackBuffer,
-          bytesPerRow: readbackBytesPerRow,
-          rowsPerImage: 1
-        },
-        {
-          width: 1,
-          height: 1,
-          depthOrArrayLayers: 1
-        }
-      );
-      return () => {
-        let settled = false;
-        const timeoutHandle = setTimeout(() => {
-          if (settled || bridge.readbackSmokeValidationSerial !== serial) return;
-          settled = true;
-          bridge.readbackSmokeValidationPending = false;
-          readbackBuffer?.destroy?.();
-          validationTexture?.destroy?.();
-          publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-            status: 'not-run',
-            reason: 'texture readback unavailable: native WebGPU same-device readback smoke validation timed out'
-          });
-        }, SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS);
-        Promise.resolve(bridge.device?.queue?.onSubmittedWorkDone?.() ?? undefined)
-          .then(() => readbackBuffer.mapAsync(GPU_MAP_MODE.READ))
-          .then(() => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutHandle);
-            if (bridge.readbackSmokeValidationSerial !== serial) {
-              readbackBuffer.unmap();
-              readbackBuffer.destroy?.();
-              validationTexture.destroy?.();
-              return;
-            }
-            const mappedRange = readbackBuffer.getMappedRange();
-            const sample = Array.from(new Uint8Array(mappedRange, 0, 4));
-            readbackBuffer.unmap();
-            readbackBuffer.destroy?.();
-            validationTexture.destroy?.();
-            bridge.readbackSmokeValidationPending = false;
-            const nonzero = sample.some((channel) => channel > 0);
-            publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-              status: nonzero ? 'passed' : 'failed',
-              reason: nonzero
-                ? 'same-device offscreen clear readback smoke validation observed nonzero pixels'
-                : 'same-device offscreen clear readback smoke validation returned transparent black',
-              sample
-            });
-          })
-          .catch((error) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutHandle);
-            if (bridge.readbackSmokeValidationSerial !== serial) return;
-            bridge.readbackSmokeValidationPending = false;
-            readbackBuffer?.destroy?.();
-            validationTexture?.destroy?.();
-            const message = error instanceof Error ? error.message : String(error);
-            publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-              status: isNativeWebGpuTextureReadbackUnavailableReason(message) ? 'not-run' : 'error',
-              reason: isNativeWebGpuTextureReadbackUnavailableReason(message)
-                ? `texture readback unavailable: native WebGPU same-device readback smoke validation unavailable in this browser: ${message}`
-                : message
-            });
-          });
-      };
-    } catch (error) {
-      bridge.readbackSmokeValidationPending = false;
-      readbackBuffer?.destroy?.();
-      validationTexture?.destroy?.();
-      const message = error instanceof Error ? error.message : String(error);
-      publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-        status: isNativeWebGpuTextureReadbackUnavailableReason(message) ? 'not-run' : 'error',
-        reason: isNativeWebGpuTextureReadbackUnavailableReason(message)
-          ? `texture readback unavailable: native WebGPU same-device readback smoke validation unavailable in this browser: ${message}`
-          : message
-      });
-      return null;
-    }
+    return beginSphNativeWebGpuSurfaceConsumerReadbackSmokeValidationPass(bridge, encoder, {
+      publishReadbackSmokeFn: publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation,
+      isUnavailableReasonFn: isNativeWebGpuTextureReadbackUnavailableReason,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      smokeFormat: SPH_NATIVE_WEBGPU_SURFACE_READBACK_SMOKE_FORMAT,
+      maxAttempts: SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_MAX_ATTEMPTS,
+      timeoutMs: SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS,
+      gpuTextureUsage: GPU_TEXTURE_USAGE,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuMapMode: GPU_MAP_MODE
+    });
   }
 
   function ensureSphNativeWebGpuSurfaceOffscreenValidationTargets(bridge = sphResidentSurfaceDrawRenderBridge) {
-    if (!bridge?.device || !bridge?.format) return null;
-    const widthPx = SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX;
-    const heightPx = SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX;
-    if (
-      bridge.offscreenValidationTexture
-      && bridge.offscreenValidationDepthTexture
-      && bridge.offscreenValidationTextureFormat === bridge.format
-      && bridge.offscreenValidationWidth === widthPx
-      && bridge.offscreenValidationHeight === heightPx
-    ) {
-      return {
-        texture: bridge.offscreenValidationTexture,
-        depthTexture: bridge.offscreenValidationDepthTexture,
-        widthPx,
-        heightPx
-      };
-    }
-    bridge.offscreenValidationTexture?.destroy?.();
-    bridge.offscreenValidationDepthTexture?.destroy?.();
-    bridge.offscreenValidationTexture = bridge.device.createTexture({
-      label: 'ulg-sph-native-webgpu-surface-consumer-offscreen-validation-target',
-      size: [widthPx, heightPx],
-      format: bridge.format,
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
+    return ensureSphNativeWebGpuSurfaceOffscreenValidationTargetsForBridge(bridge, {
+      sizePx: SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE
     });
-    bridge.offscreenValidationDepthTexture = bridge.device.createTexture({
-      label: 'ulg-sph-native-webgpu-surface-consumer-offscreen-validation-depth',
-      size: [widthPx, heightPx],
-      format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-    });
-    bridge.offscreenValidationTextureFormat = bridge.format;
-    bridge.offscreenValidationWidth = widthPx;
-    bridge.offscreenValidationHeight = heightPx;
-    return {
-      texture: bridge.offscreenValidationTexture,
-      depthTexture: bridge.offscreenValidationDepthTexture,
-      widthPx,
-      heightPx
-    };
-  }
-
-  function detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer(
-    targets,
-    reason = 'candidate-presentation-readback-detached'
-  ) {
-    const readbackBuffer = targets?.readbackBuffer ?? null;
-    if (!targets || !readbackBuffer) return null;
-    targets.readbackBuffer = null;
-    targets.readbackInUse = false;
-    targets.readbackPoisoned = true;
-    targets.readbackReplacementReason = reason;
-    const detached = targets.detachedReadbackBuffers instanceof Set
-      ? targets.detachedReadbackBuffers
-      : new Set();
-    targets.detachedReadbackBuffers = detached;
-    detached.add(readbackBuffer);
-    const destroyAfterMapSettles = () => {
-      if (targets.pendingReadbackMapPromise === pendingMap) {
-        targets.pendingReadbackMapPromise = null;
-        targets.readbackMapPending = false;
-      }
-      detached.delete(readbackBuffer);
-      try { readbackBuffer.unmap?.(); } catch { /* not mapped or device lost */ }
-      try { readbackBuffer.destroy?.(); } catch { /* device teardown */ }
-    };
-    const pendingMap = targets.pendingReadbackMapPromise;
-    if (pendingMap?.then) {
-      Promise.resolve(pendingMap).then(
-        destroyAfterMapSettles,
-        destroyAfterMapSettles
-      );
-    } else {
-      destroyAfterMapSettles();
-    }
-    return readbackBuffer;
   }
 
   function releaseStagedSphNativeSurfaceCandidatePresentationTargets(
@@ -11364,81 +8102,14 @@ export function createSphPhaseScene(container, {
     reason = 'candidate-presentation-targets-released',
     { force = false } = {}
   ) {
-    const record = (
-      recordOrTargets?.kind === 'reuse'
-      || recordOrTargets?.kind === 'fresh'
-    ) ? recordOrTargets : null;
-    const targets = record
-      ? record.candidatePresentationTargets
-      : recordOrTargets;
-    if (!targets) return false;
-    const ownerRecord = record || targets.candidateRecord || null;
-    if (targets.released) return false;
-    if (targets.retireRequested && !force) return true;
-    const queue = targets.device?.queue ?? null;
-    if (
-      !force
-      && targets.submittedAtMs != null
-      && typeof queue?.onSubmittedWorkDone === 'function'
-    ) {
-      targets.retireRequested = true;
-      targets.releaseReason = reason;
-      targets.presentationResourceRetirementPending = true;
-      if (targets.readbackMapPending) {
-        detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer(
-          targets,
-          `${reason}:map-pending`
-        );
+    return releaseStagedSphNativeSurfaceCandidatePresentationTargetsRecord(
+      recordOrTargets,
+      reason,
+      {
+        force,
+        stagingTargetSet: sphNativeSurfaceCandidatePresentationStagingTargetSet
       }
-      targets.presentationResourceRetirementFence = Promise.resolve(
-        queue.onSubmittedWorkDone()
-      ).then(
-        () => releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-          targets,
-          reason,
-          { force: true }
-        ),
-        () => releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-          targets,
-          reason,
-          { force: true }
-        )
-      );
-      return true;
-    }
-    if (ownerRecord?.candidatePresentationTargets === targets) {
-      ownerRecord.candidatePresentationTargets = null;
-    }
-    sphNativeSurfaceCandidatePresentationStagingTargetSet.delete(targets);
-    targets.released = true;
-    targets.retireRequested = false;
-    targets.presentationResourceRetirementPending = false;
-    targets.releaseReason = reason;
-    targets.presentationProofInUse = false;
-    targets.readbackInUse = false;
-    if (targets.readbackMapPending) {
-      detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer(
-        targets,
-        `${reason}:map-pending`
-      );
-    } else {
-      try { targets.readbackBuffer?.destroy?.(); } catch { /* device teardown */ }
-      targets.readbackBuffer = null;
-    }
-    try { targets.texture?.destroy?.(); } catch { /* device teardown */ }
-    try { targets.depthTexture?.destroy?.(); } catch { /* device teardown */ }
-    try { targets.baseTexture?.destroy?.(); } catch { /* device teardown */ }
-    try { targets.diffCounterBuffer?.destroy?.(); } catch { /* device teardown */ }
-    targets.texture = null;
-    targets.textureView = null;
-    targets.depthTexture = null;
-    targets.depthView = null;
-    targets.baseTexture = null;
-    targets.baseView = null;
-    targets.diffCounterBuffer = null;
-    targets.diffBindGroup = null;
-    targets.diffPipeline = null;
-    return true;
+    );
   }
 
   function releaseStagedSphNativeSurfaceCandidatePresentationTargetsForDevice(
@@ -11478,164 +8149,18 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureStagedSphNativeSurfaceCandidatePresentationTargets(record, bridge) {
-    if (!record) return null;
-    const diagnosticPixelProofEnabled =
-      bridge?.enableRuntimePixelReadback === true;
-    const device = bridge?.device || null;
-    const format = bridge?.format || null;
-    const width = Math.max(1, Math.round(Number(bridge?.canvas?.width) || 0));
-    const height = Math.max(1, Math.round(Number(bridge?.canvas?.height) || 0));
-    const diagnosticPixelResourceCapability = Boolean(
-      !diagnosticPixelProofEnabled
-      || (
-        device?.createBuffer
-        && device?.createComputePipeline
-        && device?.createShaderModule
-        && device?.createBindGroup
-      )
-    );
-    if (
-      !device?.createTexture
-      || !diagnosticPixelResourceCapability
-      || !format
-      || !(width > 0)
-      || !(height > 0)
-    ) {
-      return null;
-    }
-    const byteLength = Uint32Array.BYTES_PER_ELEMENT;
-    const current = record.candidatePresentationTargets ?? null;
-    if (
-      current?.device === device
-      && current.format === format
-      && current.width === width
-      && current.height === height
-      && current.diagnosticPixelProofEnabled
-        === diagnosticPixelProofEnabled
-      && current.texture
-      && current.depthTexture
-      && (
-        !diagnosticPixelProofEnabled
-        || (
-          current.baseTexture
-          && current.diffPipeline
-          && current.diffBindGroup
-          && current.diffCounterBuffer
-          && current.readbackBuffer
-        )
-      )
-      && current.readbackPoisoned !== true
-      && current.readbackInUse !== true
-      && current.presentationProofInUse !== true
-      && current.retireRequested !== true
-      && current.released !== true
-    ) {
-      return current;
-    }
-    releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-      record,
-      'candidate-presentation-targets-replaced'
-    );
-    const serial = sphNativeSurfaceCandidatePresentationStagingSerial + 1;
-    sphNativeSurfaceCandidatePresentationStagingSerial = serial;
-    const targets = {
-      schema: 'peercompute.ulg.sph-native-surface-candidate-presentation-staging.v0',
-      serial,
-      device,
-      format,
-      width,
-      height,
-      byteLength,
-      diagnosticPixelProofEnabled,
-      texture: null,
-      textureView: null,
-      depthTexture: null,
-      depthView: null,
-      baseTexture: null,
-      baseView: null,
-      diffPipeline: null,
-      diffBindGroup: null,
-      diffCounterBuffer: null,
-      readbackBuffer: null,
-      presentationProofInUse: false,
-      readbackInUse: false,
-      readbackMapPending: false,
-      pendingReadbackMapPromise: null,
-      detachedReadbackBuffers: new Set(),
-      readbackPoisoned: false,
-      readbackReplacementReason: null,
-      retireRequested: false,
-      presentationResourceRetirementPending: false,
-      resourceGeneration: null,
-      submittedAtMs: null,
-      submittedQueue: null,
-      presentedAtMs: null,
-      presentationCopySubmittedQueue: null,
-      released: false,
-      candidateRecord: record,
-      candidateBridge: bridge
-    };
-    try {
-      targets.texture = device.createTexture({
-        label: `ulg-sph-native-surface-candidate-presentation-staging-${serial}`,
-        size: [width, height, 1],
-        format,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-          | GPU_TEXTURE_USAGE.COPY_SRC
-          | GPU_TEXTURE_USAGE.TEXTURE_BINDING
-      });
-      targets.textureView = targets.texture.createView();
-      targets.depthTexture = device.createTexture({
-        label: `ulg-sph-native-surface-candidate-presentation-depth-${serial}`,
-        size: [width, height, 1],
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      });
-      targets.depthView = targets.depthTexture.createView();
-      if (diagnosticPixelProofEnabled) {
-        targets.baseTexture = device.createTexture({
-          label: `ulg-sph-native-surface-candidate-presentation-base-${serial}`,
-          size: [width, height, 1],
-          format,
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-            | GPU_TEXTURE_USAGE.TEXTURE_BINDING
-        });
-        targets.baseView = targets.baseTexture.createView();
-        const diff = createStagedSphNativeSurfaceCandidatePresentationDiffPipeline(device);
-        targets.diffPipeline = diff.pipeline;
-        targets.diffCounterBuffer = device.createBuffer({
-          label: `ulg-sph-native-surface-candidate-presentation-diff-counter-${serial}`,
-          size: byteLength,
-          usage: GPU_BUFFER_USAGE.STORAGE
-            | GPU_BUFFER_USAGE.COPY_SRC
-            | GPU_BUFFER_USAGE.COPY_DST
-        });
-        targets.diffBindGroup = device.createBindGroup({
-          label: `ulg-sph-native-surface-candidate-presentation-diff-bind-group-${serial}`,
-          layout: targets.diffPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: targets.baseView },
-            { binding: 1, resource: targets.textureView },
-            { binding: 2, resource: { buffer: targets.diffCounterBuffer } }
-          ]
-        });
-        targets.readbackBuffer = device.createBuffer({
-          label: `ulg-sph-native-surface-candidate-presentation-diff-readback-${serial}`,
-          size: byteLength,
-          usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-        });
-      }
-    } catch (error) {
-      try { targets.texture?.destroy?.(); } catch { /* allocation cleanup */ }
-      try { targets.depthTexture?.destroy?.(); } catch { /* allocation cleanup */ }
-      try { targets.baseTexture?.destroy?.(); } catch { /* allocation cleanup */ }
-      try { targets.diffCounterBuffer?.destroy?.(); } catch { /* allocation cleanup */ }
-      try { targets.readbackBuffer?.destroy?.(); } catch { /* allocation cleanup */ }
-      return null;
-    }
-    record.candidatePresentationTargets = targets;
-    sphNativeSurfaceCandidatePresentationStagingTargetSet.add(targets);
-    return targets;
+    return ensureStagedSphNativeSurfaceCandidatePresentationTargetsRecord(record, bridge, {
+      nextSerialFn: () => {
+        sphNativeSurfaceCandidatePresentationStagingSerial += 1;
+        return sphNativeSurfaceCandidatePresentationStagingSerial;
+      },
+      createDiffPipelineFn: createStagedSphNativeSurfaceCandidatePresentationDiffPipeline,
+      releaseTargetsFn: releaseStagedSphNativeSurfaceCandidatePresentationTargets,
+      stagingTargetSet: sphNativeSurfaceCandidatePresentationStagingTargetSet,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE,
+      gpuBufferUsage: GPU_BUFFER_USAGE
+    });
   }
 
   function releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets() {
@@ -11653,42 +8178,24 @@ export function createSphPhaseScene(container, {
     targets,
     reason = 'foreground-validation-readback-created'
   ) {
-    if (!targets?.device?.createBuffer || !(targets.byteLength > 0)) {
-      throw new TypeError('staged native foreground validation readback target is incomplete');
-    }
-    const generation = Math.max(
-      1,
-      Math.round(Number(targets.readbackGeneration) || 0) + 1
+    return createStagedSphNativeSurfaceCandidateForegroundReadbackBufferRecord(
+      targets,
+      reason,
+      { gpuBufferUsage: GPU_BUFFER_USAGE }
     );
-    const readbackBuffer = targets.device.createBuffer({
-      label:
-        `ulg-sph-staged-native-surface-foreground-validation-readback-pool-${generation}`,
-      size: targets.byteLength,
-      usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-    });
-    targets.readbackBuffer = readbackBuffer;
-    targets.readbackGeneration = generation;
-    targets.readbackInUse = false;
-    targets.readbackStatus = 'idle';
-    targets.readbackReplacementReason = reason;
-    return readbackBuffer;
   }
 
   function replaceStagedSphNativeSurfaceCandidateForegroundReadbackBuffer(
     targets,
     reason = 'foreground-validation-readback-replaced'
   ) {
-    if (!targets || targets.released) return null;
-    const previous = targets.readbackBuffer || null;
-    targets.readbackBuffer = null;
-    targets.readbackInUse = false;
-    targets.readbackStatus = 'poisoned';
-    targets.readbackReplacementReason = reason;
-    try { previous?.destroy?.(); } catch { /* device teardown */ }
-    if (nativeWebGpuKnownLostDeviceSet?.has(targets.device)) return null;
-    return createStagedSphNativeSurfaceCandidateForegroundReadbackBuffer(
+    return replaceStagedSphNativeSurfaceCandidateForegroundReadbackBufferRecord(
       targets,
-      reason
+      reason,
+      {
+        knownLostDeviceSet: nativeWebGpuKnownLostDeviceSet,
+        gpuBufferUsage: GPU_BUFFER_USAGE
+      }
     );
   }
 
@@ -11696,56 +8203,18 @@ export function createSphPhaseScene(container, {
     device,
     format
   ) {
-    const width = SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX;
-    const height = SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX;
-    const bytesPerRow = width * 4;
-    const byteLength = bytesPerRow * height;
-    const current = sphNativeSurfaceCandidateForegroundValidationTargets;
-    if (
-      current?.device === device
-      && current.format === format
-      && current.width === width
-      && current.height === height
-      && current.byteLength === byteLength
-      && current.readbackBuffer
-      && current.released !== true
-    ) {
-      return current;
-    }
-    releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets();
-    for (const targets of [...sphNativeSurfaceCandidatePresentationStagingTargetSet]) {
-      releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-        targets,
-        'sph-phase-scene-dispose'
-      );
-    }
-    const targets = {
+    const targets = ensureStagedSphNativeSurfaceCandidateForegroundValidationTargetsRecord({
       device,
       format,
-      width,
-      height,
-      bytesPerRow,
-      byteLength,
-      readbackBuffer: null,
-      readbackGeneration: 0,
-      readbackInUse: false,
-      readbackStatus: 'initializing',
-      readbackReplacementReason: null,
-      released: false,
-      texture: device.createTexture({
-        label: 'ulg-sph-staged-native-surface-foreground-validation-target',
-        size: [width, height],
-        format,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      }),
-      depthTexture: device.createTexture({
-        label: 'ulg-sph-staged-native-surface-foreground-validation-depth',
-        size: [width, height],
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC
-      })
-    };
-    createStagedSphNativeSurfaceCandidateForegroundReadbackBuffer(targets);
+      currentTargets: sphNativeSurfaceCandidateForegroundValidationTargets,
+      releaseCurrentFn: releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets,
+      stagingTargetSet: sphNativeSurfaceCandidatePresentationStagingTargetSet,
+      releaseStagingTargetsFn: releaseStagedSphNativeSurfaceCandidatePresentationTargets,
+      sizePx: SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      gpuTextureUsage: GPU_TEXTURE_USAGE,
+      gpuBufferUsage: GPU_BUFFER_USAGE
+    });
     sphNativeSurfaceCandidateForegroundValidationTargets = targets;
     return targets;
   }
@@ -12252,421 +8721,29 @@ export function createSphPhaseScene(container, {
   }
 
   function resolveSphNativeSurfaceCandidatePresentationStagingCapability(bridge) {
-    const width = Math.max(1, Math.round(Number(bridge?.canvas?.width) || 0));
-    const height = Math.max(1, Math.round(Number(bridge?.canvas?.height) || 0));
-    const limit = Number(bridge?.device?.limits?.maxTextureDimension2D);
-    const diagnosticPixelProofEnabled =
-      bridge?.enableRuntimePixelReadback === true;
-    const proxyEnabled = scene.userData.sphSchroederRenderProxyOverlayEnabled === true;
-    const backgroundUrl = sceneBackgroundImageUrl || null;
-    const backgroundMrtReady = !backgroundUrl || Boolean(
-      bridge?.backgroundImageTexture
-      && bridge?.backgroundImageRenderer?.stagedMrtPipeline
-      && bridge?.backgroundImageRenderer?.stagedMrtBindGroup
-    );
-    const maxColorAttachments = Number(
-      bridge?.device?.limits?.maxColorAttachments
-    );
-    const dualColorAttachmentSupported = !Number.isFinite(maxColorAttachments)
-      || maxColorAttachments >= 2;
-    const diagnosticPixelCapability = Boolean(
-      !diagnosticPixelProofEnabled
-      || (
-        bridge?.device?.createBuffer
-        && bridge?.device?.createComputePipeline
-        && bridge?.device?.createShaderModule
-        && bridge?.device?.createBindGroup
-        && backgroundMrtReady
-        && dualColorAttachmentSupported
-      )
-    );
-    // Staging deliberately never starts an image/environment transition on a
-    // shallow candidate bridge.  Those asynchronous upload paths own shared
-    // textures until activation; wait for the normal retained bridge to make
-    // that state stable, then stage an exact snapshot of it.
-    const backgroundStateStable = backgroundUrl
-      ? Boolean(
-        (
-          bridge?.backgroundImageTexture
-          && bridge?.backgroundImageTextureUrl === backgroundUrl
-          && !bridge?.envMapPendingUrl
-          && (
-            bridge?.envMapUrl === backgroundUrl
-            || bridge?.envMapFailedUrl === backgroundUrl
-          )
-        )
-        || (
-          !diagnosticPixelProofEnabled
-          && (
-            !sphResidentSurfaceDrawRenderBridge
-            || bridge?.backgroundImageFailedUrl === backgroundUrl
-            || (!bridge?.backgroundImageTexture && !bridge?.envMapPendingUrl)
-          )
-        )
-      )
-      : Boolean(
-        !bridge?.backgroundImageTexture
-        && !bridge?.backgroundImageTextureUrl
-        && !bridge?.envMapTexture
-        && !bridge?.envMapUrl
-        && !bridge?.envMapPendingUrl
-      );
-    const currentCanvasConfiguration = Boolean(
-      bridge?.configuredCanvasWidth === width
-      && bridge?.configuredCanvasHeight === height
-      && bridge?.configuredFormat === bridge?.format
-      && bridge?.configuredDevice === bridge?.device
-      && bridge?.configuredUsage === SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
-    );
-    const capable = Boolean(
-      bridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-      && bridge?.device?.createTexture
-      && diagnosticPixelCapability
-      && bridge?.context
-      && bridge?.format
-      && width > 0
-      && height > 0
-      && backgroundStateStable
-      && currentCanvasConfiguration
-      && (!Number.isFinite(limit) || (width <= limit && height <= limit))
-    );
-    return {
-      schema: 'peercompute.ulg.sph-native-surface-candidate-presentation-staging-capability.v0',
-      capable,
-      reason: capable
-        ? null
-        : (!backgroundStateStable
-            ? 'candidate staged presentation waits for a stable retained background/environment snapshot'
-            : (diagnosticPixelProofEnabled && !backgroundMrtReady
-              ? 'candidate staged presentation requires the exact dual-target background binding'
-              : (diagnosticPixelProofEnabled && !dualColorAttachmentSupported
-                ? 'candidate staged presentation requires two color attachments'
-                : (!currentCanvasConfiguration
-                  ? 'candidate staged presentation requires a current COPY_DST native canvas configuration'
-                  : (Number.isFinite(limit) && (width > limit || height > limit)
-                    ? 'candidate staged presentation exceeds maxTextureDimension2D'
-                    : (diagnosticPixelProofEnabled && !diagnosticPixelCapability
-                      ? 'candidate staged presentation diagnostic proof lacks same-device compute or buffer capability'
-                      : 'candidate staged presentation lacks same-device texture or canvas capability')))))),
-      width,
-      height,
-      format: bridge?.format ?? null,
-      maxTextureDimension2D: Number.isFinite(limit) ? limit : null,
-      // The production proof owns only composite color/depth. The opt-in
-      // diagnostic proof adds a baseline color target and its four-byte
-      // counter/readback, which is intentionally excluded from this
-      // texture-footprint estimate.
-      stagedPresentationBytes: width * height
-        * (diagnosticPixelProofEnabled ? 12 : 8),
-      diagnosticPixelProofEnabled,
-      diagnosticPixelCapability,
-      proxyEnabled,
-      backgroundUrl,
-      backgroundStateStable,
-      backgroundMrtReady,
-      maxColorAttachments: Number.isFinite(maxColorAttachments)
-        ? maxColorAttachments
-        : null,
-      dualColorAttachmentSupported,
-      currentCanvasConfiguration
-    };
+    return resolveSphNativeSurfaceCandidatePresentationStagingCapabilityRecord(bridge, {
+      proxyEnabled: scene.userData.sphSchroederRenderProxyOverlayEnabled === true,
+      sceneBackgroundImageUrl,
+      activeRenderBridge: sphResidentSurfaceDrawRenderBridge,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
+    });
   }
 
   function isolateSphNativeSurfaceCandidatePresentationResources(bridge) {
-    const record = sphNativeSurfaceRenderBridgeTransactionRecord(bridge);
-    if (!record) return null;
-    if (record.candidatePresentationResourcesIsolated) return record;
-    // Allocate a receipt before clearing the shallow-copied handles.  The
-    // normal allocation helpers below then automatically register their
-    // candidate-local resources even though the bridge is not active yet.
-    const provisionalReceipt = beginSphNativeSurfaceProvisionalResourceReceipt(
-      record,
-      bridge
-    );
-    // Reuse candidates shallow-copy these mutable target handles from the
-    // retained presentation.  A private candidate must never resize, retire,
-    // or bind through an active depth/refraction/box resource before its proof
-    // has passed and it has been admitted for publication. The active bridge
-    // will be overwritten on successful activation, so make those exact
-    // inherited resources deferred retirement work now. Rollback clears this
-    // deferred work and restores the active bridge; commit retires it only
-    // after the candidate's visible copy has crossed the liveness boundary.
-    const previousBridge = record.kind === 'reuse'
-      ? record.previousBridge
-      : null;
-    if (previousBridge && provisionalReceipt) {
-      if (
-        bridge.depthTexture
-        && bridge.depthTexture === previousBridge.depthTexture
-      ) {
-        provisionalReceipt.deferredDepthTextures.add(bridge.depthTexture);
-      }
-      if (
-        bridge.refractionTargetSet
-        && bridge.refractionTargetSet === previousBridge.refractionTargetSet
-      ) {
-        provisionalReceipt.deferredRefractionTargetSets.add(
-          bridge.refractionTargetSet
-        );
-      }
-      const boxUniformBuffer = bridge.boxWireframe?.uniformBuffer ?? null;
-      if (
-        boxUniformBuffer
-        && boxUniformBuffer === previousBridge.boxWireframe?.uniformBuffer
-      ) {
-        provisionalReceipt.deferredDestroyableResources.set(
-          boxUniformBuffer,
-          {
-            kind: 'superseded-box-wireframe-uniform-buffer',
-            reason: 'native-box-wireframe-uniform-replaced-after-composite-submit'
-          }
-        );
-      }
-      const schroederProxyExecutor =
-        bridge.schroederRenderProxyNativeExecutor ?? null;
-      if (
-        schroederProxyExecutor
-        && schroederProxyExecutor
-          === previousBridge.schroederRenderProxyNativeExecutor
-      ) {
-        provisionalReceipt.deferredDestroyableResources.set(
-          schroederProxyExecutor,
-          {
-            kind: 'superseded-schroeder-render-proxy-native-executor',
-            reason:
-              'native-schroeder-render-proxy-executor-replaced-after-composite-submit'
-          }
-        );
-      }
-    }
-    bridge.depthTexture = null;
-    bridge.depthView = null;
-    bridge.depthAttachmentReady = false;
-    bridge.refractionTargetSet = null;
-    bridge.refractionCopyTexture = null;
-    bridge.refractionCopyView = null;
-    bridge.refractionCopyWidth = 0;
-    bridge.refractionCopyHeight = 0;
-    bridge.refractionCopyFormat = null;
-    bridge.refractionBackfaceTexture = null;
-    bridge.refractionBackfaceView = null;
-    bridge.refractionBackfaceWidth = 0;
-    bridge.refractionBackfaceHeight = 0;
-    bridge.refractionOpaqueDepthTexture = null;
-    bridge.refractionOpaqueDepthView = null;
-    bridge.refractionBindGroup = null;
-    bridge.refractionBindGroupSceneColorView = null;
-    bridge.refractionBindGroupEnvironmentView = null;
-    bridge.refractionBindGroupBackDepthView = null;
-    bridge.refractionBindGroupOpaqueDepthView = null;
-    bridge.refractionBackfaceCacheValid = false;
-    bridge.boxWireframe = null;
-    bridge.schroederRenderProxyNativeExecutor = null;
-    bridge.schroederRenderProxyNativeExecutorSignature = null;
-    bridge.schroederRenderProxyNativeExecutorDevice = null;
-    bridge.schroederRenderProxyNativeExecutorFormat = null;
-    record.candidatePresentationResourcesIsolated = true;
-    return record;
-  }
-
-  function sphNativeSurfaceCandidatePresentationNumberList(value) {
-    return Array.from(value || [], (entry) => Number(entry));
-  }
-
-  function createSphNativeSurfaceCandidateSchroederProxyPlan({
-    bridge,
-    residentDraw = null,
-    candidateProxyInputs = null,
-    diagnosticDrawPlan = null
-  } = {}) {
-    const overlayEnabled =
-      scene.userData.sphSchroederRenderProxyOverlayEnabled === true;
-    const suppressed =
-      diagnosticDrawPlan?.suppressSchroederProxyDraws === true;
-    const residentRenderSource =
-      candidateProxyInputs?.residentRenderSource
-      ?? bridge?.residentRenderSource
-      ?? residentDraw?.residentRenderSource
-      ?? null;
-    const drawSource =
-      candidateProxyInputs?.drawSource
-      ?? residentRenderSource?.schroederRenderProxyDrawSource
-      ?? null;
-    const residentExecution =
-      candidateProxyInputs?.residentExecution ?? null;
-    const finalStep =
-      candidateProxyInputs?.finalStep
-      ?? residentExecution?.finalStep
-      ?? null;
-    const sourceReady =
-      drawSource?.status === 'schroeder-render-proxy-draw-source-ready';
-    const drawableBatchCount = Math.max(
-      0,
-      Math.round(Number(drawSource?.drawBatchCount) || 0)
-    );
-    const drawableProxyCount = Math.max(
-      0,
-      Math.round(Number(drawSource?.drawableProxyCount) || 0)
-    );
-    const actualDrawBatchCount = Array.isArray(drawSource?.drawBatches)
-      ? drawSource.drawBatches.length
-      : 0;
-    const sourceDrawable = Boolean(
-      sourceReady
-      && (
-        drawableBatchCount > 0
-        || drawableProxyCount > 0
-        || actualDrawBatchCount > 0
-      )
-    );
-    const proxyRequired = Boolean(
-      overlayEnabled
-      && !suppressed
-      && sourceDrawable
-    );
-    const executor = overlayEnabled && !suppressed && sourceDrawable
-      ? refreshSchroederRenderProxyNativeExecutorForBridge(bridge, {
-        surfaceDraw: residentDraw,
-        reason: 'native-surface-candidate-schroeder-proxy-stage',
-        candidateLocal: true,
-        exactDrawSource: drawSource,
-        exactResidentExecution: residentExecution,
-        exactFinalStep: finalStep,
-        exactResidentRenderSource: residentRenderSource
-      })
-      : null;
-    const drawCommands = Array.isArray(executor?.drawCommands)
-      ? executor.drawCommands
-      : [];
-    const commandLineage = Object.freeze(
-      drawCommands.map((command) => Object.freeze({
-        command,
-        bindGroup: command?.bindGroup ?? null,
-        retainedBuffer: command?.retainedBuffer ?? null,
-        retainedBufferRef: command?.retainedBufferRef ?? null,
-        retainedBufferByteLength:
-          command?.retainedBufferByteLength ?? null,
-        rowCount: command?.rowCount ?? null,
-        strideFloats: command?.strideFloats ?? null,
-        drawVertexCount: command?.drawVertexCount ?? null,
-        drawInstanceCount: command?.drawInstanceCount ?? null
-      }))
-    );
-    const ready = Boolean(
-      executor?.ready
-      && executor.inputDrawSource === drawSource
-      && executor.retainedBufferOwner
-        === bridge?.schroederRenderProxyLocalRetainedBufferResolver
-          ?.retainedBufferOwner
-      && drawCommands.length > 0
-    );
-    if (proxyRequired && !ready) {
-      throw new TypeError(
-        executor?.blocker
-        || executor?.status
-        || 'candidate Schroeder proxy source is ready but its exact retained-buffer executor is unavailable'
-      );
-    }
-    const plan = Object.freeze({
-      schema:
-        'peercompute.ulg.sph-native-surface-candidate-schroeder-proxy-plan.v0',
-      status: proxyRequired
-        ? 'candidate-schroeder-proxy-ready'
-        : (
-          overlayEnabled && !suppressed
-            ? (
-              sourceReady
-                ? 'candidate-schroeder-proxy-not-required-source-empty'
-                : 'candidate-schroeder-proxy-not-required-source-not-ready'
-            )
-            : 'candidate-schroeder-proxy-not-requested'
-        ),
-      overlayEnabled,
-      suppressed,
-      sourceReady,
-      sourceDrawable,
-      drawableBatchCount,
-      drawableProxyCount,
-      actualDrawBatchCount,
-      proxyRequired,
-      ready,
-      residentRenderSource,
-      residentExecution,
-      finalStep,
-      drawSource,
-      localResolver:
-        bridge?.schroederRenderProxyLocalRetainedBufferResolver ?? null,
-      retainedBufferOwner:
-        bridge?.schroederRenderProxyLocalRetainedBufferResolver
-          ?.retainedBufferOwner ?? null,
-      backendSelection:
-        bridge?.schroederRenderProxyBackendSelection ?? null,
-      executor,
-      executorSignature:
-        bridge?.schroederRenderProxyNativeExecutorSignature ?? null,
-      executorDevice:
-        bridge?.schroederRenderProxyNativeExecutorDevice ?? null,
-      executorFormat:
-        bridge?.schroederRenderProxyNativeExecutorFormat ?? null,
-      drawCommands,
-      commandLineage,
-      drawCommandCount: drawCommands.length,
-      drawInstanceCount:
-        schroederRenderProxyNativeExecutorDrawInstanceCount(executor),
-      nativeGridSpacingM:
-        drawSource?.nativeGridSpacingM ?? null,
-      frameCopyReadbackRequired: false,
-      fullParticleReadbackRequired: false
+    return isolateSphNativeSurfaceCandidatePresentationResourcesRecord(bridge, {
+      record: sphNativeSurfaceRenderBridgeTransactionRecord(bridge),
+      beginProvisionalResourceReceiptFn: beginSphNativeSurfaceProvisionalResourceReceipt
     });
-    bridge.nativeSurfaceCandidateSchroederProxyPlan = plan;
-    return plan;
   }
 
-  function validateSphNativeSurfaceCandidateSchroederProxySubmission({
-    snapshot,
-    targets
-  } = {}) {
-    const plan = snapshot?.schroederProxyPlan ?? null;
-    const receipt = targets?.schroederProxySubmitReceipt ?? null;
-    if (!plan) {
-      return {
-        valid: false,
-        completeForCandidate: false,
-        reason: 'candidate staged presentation is missing its exact Schroeder proxy plan'
-      };
-    }
-    if (!plan.proxyRequired) {
-      return {
-        valid: true,
-        completeForCandidate: true,
-        reason: null,
-        plan,
-        receipt
-      };
-    }
-    const valid = Boolean(
-      receipt?.status === 'candidate-schroeder-proxy-submitted'
-      && receipt.plan === plan
-      && receipt.executor === plan.executor
-      && receipt.drawSource === plan.drawSource
-      && receipt.localResolver === plan.localResolver
-      && receipt.retainedBufferOwner === plan.retainedBufferOwner
-      && receipt.executorSignature === plan.executorSignature
-      && receipt.commandLineage === plan.commandLineage
-      && receipt.drawCommandCount === plan.drawCommandCount
-      && receipt.drawInstanceCount === plan.drawInstanceCount
-      && receipt.drawCommandCount > 0
-      && receipt.drawInstanceCount > 0
-    );
-    return {
-      valid,
-      completeForCandidate: valid,
-      reason: valid
-        ? null
-        : 'candidate staged presentation did not submit its exact ready Schroeder proxy executor',
-      plan,
-      receipt
-    };
+  function createSphNativeSurfaceCandidateSchroederProxyPlan(options = {}) {
+    return createSphNativeSurfaceCandidateSchroederProxyPlanRecord({
+      ...options,
+      overlayEnabled: scene.userData.sphSchroederRenderProxyOverlayEnabled === true,
+      refreshExecutorFn: refreshSchroederRenderProxyNativeExecutorForBridge,
+      drawInstanceCountFn: schroederRenderProxyNativeExecutorDrawInstanceCount
+    });
   }
 
   function snapshotSphNativeSurfaceCandidatePresentation({
@@ -12684,128 +8761,22 @@ export function createSphPhaseScene(container, {
         camera.matrixWorldInverse
       )
       : null;
-    const lighting = sceneLightingProfile || {};
-    return Object.freeze({
-      schema: 'peercompute.ulg.sph-native-surface-candidate-presentation-snapshot.v0',
-      // Deliberately do not snapshot the bridge object identity.  A reuse
-      // candidate is atomically grafted onto the previously visible bridge
-      // immediately before the final texture copy; its encoded inputs, not
-      // that object transition, determine whether the private frame is still
-      // current.
-      record,
+    return buildSphNativeSurfaceCandidatePresentationSnapshot({
+      bridge,
       residentDraw,
+      record,
       targets,
       candidateGeneration,
-      targetSerial: targets?.serial ?? null,
-      device: bridge?.device ?? null,
-      context: bridge?.context ?? null,
-      canvas: bridge?.canvas ?? null,
-      width: bridge?.canvas?.width ?? null,
-      height: bridge?.canvas?.height ?? null,
-      format: bridge?.format ?? null,
-      configuredCanvasWidth: bridge?.configuredCanvasWidth ?? null,
-      configuredCanvasHeight: bridge?.configuredCanvasHeight ?? null,
-      configuredFormat: bridge?.configuredFormat ?? null,
-      configuredDevice: bridge?.configuredDevice ?? null,
-      configuredUsage: bridge?.configuredUsage ?? null,
-      configuredAlphaMode: bridge?.configuredAlphaMode ?? null,
-      cameraProjection: sphNativeSurfaceCandidatePresentationNumberList(
-        camera.projectionMatrix?.elements
-      ),
-      cameraWorld: sphNativeSurfaceCandidatePresentationNumberList(
-        camera.matrixWorld?.elements
-      ),
-      cameraViewProjection: sphNativeSurfaceCandidatePresentationNumberList(
-        cameraViewProjection?.elements
-      ),
-      cameraPosition: [
-        Number(camera.position?.x),
-        Number(camera.position?.y),
-        Number(camera.position?.z)
-      ],
-      lightingMode: sceneLightingMode,
-      lightingProfile: [
-        Number(lighting.ambientIntensity),
-        Number(lighting.hemisphereIntensity),
-        Number(lighting.keyIntensity),
-        Number(lighting.fillIntensity),
-        Number(lighting.environmentIntensity),
-        Number(lighting.nativeContainerWireOpacity),
-        Number(lighting.nativeAmbientSuppression),
-        Number(lighting.nativeDirectSuppression),
-        Number(lighting.nativeEnvironmentSuppression)
-      ],
-      backgroundUrl: sceneBackgroundImageUrl || null,
-      backgroundImageTexture: bridge?.backgroundImageTexture ?? null,
-      backgroundImageTextureUrl: bridge?.backgroundImageTextureUrl ?? null,
-      backgroundImageRendererBindGroup:
-        bridge?.backgroundImageRenderer?.bindGroup ?? null,
-      backgroundImageRendererStagedMrtBindGroup:
-        bridge?.backgroundImageRenderer?.stagedMrtBindGroup ?? null,
-      environmentTexture: bridge?.envMapTexture ?? null,
-      environmentUrl: bridge?.envMapUrl ?? null,
-      environmentFailedUrl: bridge?.envMapFailedUrl ?? null,
-      environmentPendingUrl: bridge?.envMapPendingUrl ?? null,
+      cameraProjectionElements: camera.projectionMatrix?.elements,
+      cameraWorldElements: camera.matrixWorld?.elements,
+      cameraViewProjectionElements: cameraViewProjection?.elements,
+      cameraPosition: camera.position,
+      sceneLightingMode,
+      sceneLightingProfile,
+      sceneBackgroundImageUrl,
       nativeSurfaceDebugMode: resolveSphNativeWebGpuSurfaceConsumerDebugMode({ bridge }),
-      diagnosticFilter: bridge?.__ulgProbeNativeSurfaceDrawFilter ?? null,
-      diagnosticFilterToken: bridge?.lastNativeSurfaceDiagnosticDrawFilterToken ?? null,
       proxyOverlayEnabled: scene.userData.sphSchroederRenderProxyOverlayEnabled === true,
-      schroederProxyPlan:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan ?? null,
-      schroederProxyResidentRenderSource:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.residentRenderSource ?? null,
-      schroederProxyResidentExecution:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.residentExecution ?? null,
-      schroederProxyFinalStep:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan?.finalStep ?? null,
-      schroederProxyDrawSource:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan?.drawSource ?? null,
-      schroederProxyLocalResolver:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.localResolver ?? null,
-      schroederProxyRetainedBufferOwner:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.retainedBufferOwner ?? null,
-      schroederProxyBackendSelection:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.backendSelection ?? null,
-      schroederProxyExecutor:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan?.executor ?? null,
-      schroederProxyExecutorSignature:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.executorSignature ?? null,
-      schroederProxyExecutorDevice:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.executorDevice ?? null,
-      schroederProxyExecutorFormat:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.executorFormat ?? null,
-      schroederProxyDrawCommands:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.drawCommands ?? null,
-      schroederProxyCommandLineage:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.commandLineage ?? null,
-      schroederProxyNativeGridSpacingM:
-        bridge?.nativeSurfaceCandidateSchroederProxyPlan
-          ?.nativeGridSpacingM ?? null,
-      boxWireframeSuppressed:
-        bridge?.lastNativeSurfaceDiagnosticBoxWireframeSuppressed === true,
-      domainDimensions: [
-        Number(dims?.[0]),
-        Number(dims?.[1]),
-        Number(dims?.[2])
-      ],
-      sourceInputBuffer: bridge?.drawState?.surfaceInputBuffer ?? null,
-      sourceIndirectBuffer: bridge?.drawState?.drawIndirectRowsBuffer ?? null,
-      sourceBindGroup: bridge?.drawState?.bindGroup ?? null,
-      sourceDrawOrder: bridge?.drawState?.drawOrder ?? null,
-      sourceAdditionalDraws: bridge?.drawState?.additionalSurfaceDraws ?? null,
-      sourceInputLayout: bridge?.drawState?.surfaceInputLayout ?? null,
-      sourceCompactPositionDrawState:
-        bridge?.drawState?.compactPositionDrawState ?? null
+      dims
     });
   }
 
@@ -12817,119 +8788,19 @@ export function createSphPhaseScene(container, {
     targets = null,
     candidateGeneration = null
   } = {}) {
-    if (!snapshot || snapshot.schema
-      !== 'peercompute.ulg.sph-native-surface-candidate-presentation-snapshot.v0') {
-      return { current: false, reason: 'candidate staged presentation is missing its snapshot' };
-    }
-    const current = snapshotSphNativeSurfaceCandidatePresentation({
-      bridge,
-      residentDraw,
-      record,
-      targets,
-      candidateGeneration
+    return validateSphNativeSurfaceCandidatePresentationSnapshotRecord({
+      snapshot,
+      currentSnapshot: snapshotSphNativeSurfaceCandidatePresentation({
+        bridge,
+        residentDraw,
+        record,
+        targets,
+        candidateGeneration
+      }),
+      numberListsMatchFn: sphNativeSurfaceCandidatePresentationNumberListsMatch,
+      cameraAbsoluteTolerance: SPH_NATIVE_SURFACE_CAMERA_SNAPSHOT_ABSOLUTE_TOLERANCE,
+      cameraStaleErrorCode: SPH_NATIVE_SURFACE_CAMERA_SNAPSHOT_STALE_ERROR_CODE
     });
-    const scalarKeys = [
-      'record',
-      'residentDraw',
-      'targets',
-      'candidateGeneration',
-      'targetSerial',
-      'device',
-      'context',
-      'canvas',
-      'width',
-      'height',
-      'format',
-      'configuredCanvasWidth',
-      'configuredCanvasHeight',
-      'configuredFormat',
-      'configuredDevice',
-      'configuredUsage',
-      'configuredAlphaMode',
-      'lightingMode',
-      'backgroundUrl',
-      'backgroundImageTexture',
-      'backgroundImageTextureUrl',
-      'backgroundImageRendererBindGroup',
-      'backgroundImageRendererStagedMrtBindGroup',
-      'environmentTexture',
-      'environmentUrl',
-      'environmentFailedUrl',
-      'environmentPendingUrl',
-      'nativeSurfaceDebugMode',
-      'diagnosticFilter',
-      'diagnosticFilterToken',
-      'proxyOverlayEnabled',
-      'schroederProxyPlan',
-      'schroederProxyResidentRenderSource',
-      'schroederProxyResidentExecution',
-      'schroederProxyFinalStep',
-      'schroederProxyDrawSource',
-      'schroederProxyLocalResolver',
-      'schroederProxyRetainedBufferOwner',
-      'schroederProxyBackendSelection',
-      'schroederProxyExecutor',
-      'schroederProxyExecutorSignature',
-      'schroederProxyExecutorDevice',
-      'schroederProxyExecutorFormat',
-      'schroederProxyDrawCommands',
-      'schroederProxyCommandLineage',
-      'schroederProxyNativeGridSpacingM',
-      'boxWireframeSuppressed',
-      'sourceInputBuffer',
-      'sourceIndirectBuffer',
-      'sourceBindGroup',
-      'sourceDrawOrder',
-      'sourceAdditionalDraws',
-      'sourceInputLayout',
-      'sourceCompactPositionDrawState'
-    ];
-    for (const key of scalarKeys) {
-      if (!Object.is(snapshot[key], current[key])) {
-        return {
-          current: false,
-          changedKey: key,
-          cameraOnly: false,
-          failureCode: null,
-          reason: `candidate staged presentation snapshot changed at ${key}`
-        };
-      }
-    }
-    const cameraKeys = new Set([
-      'cameraProjection',
-      'cameraWorld',
-      'cameraViewProjection',
-      'cameraPosition'
-    ]);
-    for (const key of [
-      'cameraProjection',
-      'cameraWorld',
-      'cameraViewProjection',
-      'cameraPosition',
-      'lightingProfile',
-      'domainDimensions'
-    ]) {
-      if (!sphNativeSurfaceCandidatePresentationNumberListsMatch(
-        snapshot[key],
-        current[key],
-        {
-          absoluteTolerance: cameraKeys.has(key)
-            ? SPH_NATIVE_SURFACE_CAMERA_SNAPSHOT_ABSOLUTE_TOLERANCE
-            : 0
-        }
-      )) {
-        return {
-          current: false,
-          changedKey: key,
-          cameraOnly: cameraKeys.has(key),
-          failureCode: cameraKeys.has(key)
-            ? SPH_NATIVE_SURFACE_CAMERA_SNAPSHOT_STALE_ERROR_CODE
-            : null,
-          reason: `candidate staged presentation snapshot changed at ${key}`
-        };
-      }
-    }
-    return { current: true, reason: null, snapshot: current };
   }
 
   async function validateStagedSphNativeSurfaceCandidateForegroundPresentation({
@@ -12939,848 +8810,35 @@ export function createSphPhaseScene(container, {
     candidateValidationItem = null,
     candidateValidationSchedulerContext = null
   } = {}) {
-    const diagnosticPixelProofEnabled =
-      bridge?.enableRuntimePixelReadback === true;
-    const capability = resolveSphNativeSurfaceCandidatePresentationStagingCapability(
-      bridge
-    );
-    if (!capability.capable) return null;
-    const startedAtMs = nowMs();
-    const serial = sphNativeSurfaceCandidateForegroundValidationSerial + 1;
-    sphNativeSurfaceCandidateForegroundValidationSerial = serial;
-    const timing = {
-      schema: 'peercompute.ulg.sph-native-surface-candidate-presentation-timing.v0',
-      serial,
+    return runStagedSphNativeSurfaceCandidateForegroundPresentationValidation({
+      bridge,
       candidateGeneration,
-      startedAtMs,
-      targetAllocationMs: null,
-      stageRenderEncodeMs: null,
-      postScopeStageSubmitMs: null,
-      stageRenderSubmitMs: null,
-      errorScopesMs: null,
-      queueFenceMs: null,
-      mapMs: null,
-      proofTotalMs: null,
-      presentationCopySubmitMs: null,
-      status: 'running'
-    };
-    const plan = stagedSphNativeSurfaceCandidateDrawPlan(bridge);
-    const drawCount = plan.opaqueDraws.length
-      + plan.refractiveDraws.length
-      + plan.vaporDraws.length
-      + plan.additionalOpaqueDraws.length
-      + plan.additionalRefractiveDraws.length
-      + plan.additionalVaporDraws.length;
-    if (!(drawCount > 0)) {
-      return stagedSphNativeSurfaceCandidateValidationResult({
-        status: 'failed',
-        reason: 'staged native presentation received no candidate surface draws',
-        candidateGeneration,
-        serial,
-        startedAtMs,
-        drawCount,
-        timing,
-        width: capability.width,
-        height: capability.height
-      });
-    }
-    const record = isolateSphNativeSurfaceCandidatePresentationResources(bridge);
-    const targetAllocationStartedAtMs = nowMs();
-    const targets = ensureStagedSphNativeSurfaceCandidatePresentationTargets(
-      record,
-      bridge
-    );
-    timing.targetAllocationMs = Math.max(
-      0,
-      nowMs() - targetAllocationStartedAtMs
-    );
-    // Allocation failure occurs before any candidate geometry submission.  It
-    // may use the legacy proof/presentation route; once a target exists, an
-    // in-use or released target is a lineage failure and must not silently
-    // fall through to a different candidate path.
-    if (!record || !targets) return null;
-    if (
-      targets.presentationProofInUse
-      || (diagnosticPixelProofEnabled && targets.readbackInUse)
-      || targets.released
-    ) {
-      return stagedSphNativeSurfaceCandidateValidationResult({
-        status: 'not-run',
-        reason: 'candidate staged presentation target is unavailable or already leased',
-        candidateGeneration,
-        serial,
-        startedAtMs,
-        drawCount,
-        timing,
-        width: capability.width,
-        height: capability.height
-      });
-    }
-    const device = bridge.device;
-    const commandFamilyKey =
-      sphNativeSurfaceCandidateCommandFamilyKey({
-        bridge,
-        plan,
-        targets,
-        diagnosticPixelProofEnabled
-      });
-    const commandFamilyAttestation = diagnosticPixelProofEnabled
-      ? null
-      : nativeSurfaceCommandFamilyAttestations.get(commandFamilyKey) ?? null;
-    targets.presentationProofInUse = true;
-    targets.resourceGeneration = candidateGeneration;
-    targets.presentationSerial = serial;
-    targets.submittedAtMs = null;
-    targets.submittedQueue = null;
-    targets.submittedDrawCount = 0;
-    targets.presentedAtMs = null;
-    targets.presentationCopySubmittedQueue = null;
-    targets.presentationSnapshot = null;
-    targets.presentationSnapshotCapturedAtMs = null;
-    let stagedPresentationSnapshot = null;
-    let validationTransaction = null;
-    try {
-      validationTransaction = await runSphNativeSurfaceCandidateValidationTransaction({
-        device,
-        transaction: () => {
-          const stageRenderEncodeStartedAtMs = nowMs();
-          try {
-            const renderedStage = renderSphResidentSurfaceDrawOverlay({
-              reason: 'native-surface-candidate-private-staged-composite',
-              bridgeOverride: bridge,
-              surfaceDrawOverride: record.residentDraw ?? null,
-              presentationTarget: targets,
-              stageOnly: true,
-              deferStageSubmitUntilValidation:
-                !diagnosticPixelProofEnabled,
-              candidateProxyInputs,
-              preparedStagePublicationAdmission: () => (
-                resolveSphNativeSurfaceCandidatePublicationAdmission(
-                  candidateValidationItem,
-                  candidateValidationSchedulerContext
-                )
-              ),
-              // This callback runs synchronously inside the render encoder
-              // setup, after the exact camera/draw plan has been resolved and
-              // before its command buffer is submitted.  Do not defer the
-              // snapshot until mapAsync resolves: a camera, light, background,
-              // or source mutation during that wait would otherwise bless an
-              // older private image as current.
-              onStageInputsFrozen: () => {
-                const snapshot = snapshotSphNativeSurfaceCandidatePresentation({
-                  bridge,
-                  residentDraw: record.residentDraw ?? null,
-                  record,
-                  targets,
-                  candidateGeneration
-                });
-                stagedPresentationSnapshot = snapshot;
-                targets.presentationSnapshot = snapshot;
-                targets.presentationSnapshotCapturedAtMs = nowMs();
-                return snapshot;
-              }
-            });
-            if (
-              !renderedStage
-              || !stagedPresentationSnapshot
-              || targets.presentationSnapshot !== stagedPresentationSnapshot
-            ) {
-              throw new TypeError(
-                bridge.nativeSurfaceCandidateStagedCompositeReason
-                || bridge.reason
-                || bridge.lastRenderStatus
-                || 'candidate staged composite did not submit'
-              );
-            }
-            if (!diagnosticPixelProofEnabled) {
-              if (
-                renderedStage.schema
-                  !== 'peercompute.ulg.sph-native-surface-prepared-candidate-submission.v0'
-                || renderedStage.status
-                  !== 'native-surface-candidate-command-prepared'
-                || targets.submittedAtMs != null
-                || targets.submittedQueue != null
-              ) {
-                throw new TypeError(
-                  'candidate staged composite did not return one unsubmitted prepared command receipt'
-                );
-              }
-              return renderedStage;
-            }
-            return {
-              targets,
-              serial,
-              candidateGeneration,
-              byteLength: targets.byteLength,
-              submittedQueue: targets.submittedQueue,
-              presentationSnapshot: stagedPresentationSnapshot
-            };
-          } finally {
-            timing.stageRenderEncodeMs = Math.max(
-              0,
-              nowMs() - stageRenderEncodeStartedAtMs
-            );
-            if (diagnosticPixelProofEnabled) {
-              timing.stageRenderSubmitMs = timing.stageRenderEncodeMs;
-            }
-          }
-        },
-        submitPreparedTransaction: diagnosticPixelProofEnabled
-          ? null
-          : (preparedReceipt) => {
-              const stageSubmitStartedAtMs = nowMs();
-              try {
-                const submitted =
-                  submitSphNativeSurfacePreparedCandidateSubmission(
-                    preparedReceipt,
-                    device
-                  );
-                if (
-                  !submitted
-                  || submitted.targets !== targets
-                  || submitted.presentationSnapshot
-                    !== stagedPresentationSnapshot
-                ) {
-                  throw new TypeError(
-                    'prepared candidate stage returned a foreign submission receipt'
-                  );
-                }
-                return submitted;
-              } finally {
-                timing.postScopeStageSubmitMs = Math.max(
-                  0,
-                  nowMs() - stageSubmitStartedAtMs
-                );
-                timing.stageRenderSubmitMs = Math.max(
-                  0,
-                  Number(timing.stageRenderEncodeMs) || 0
-                ) + timing.postScopeStageSubmitMs;
-              }
-            },
-        startCompletion: (submission) => {
-          if (!diagnosticPixelProofEnabled) return null;
-          const submittedTargets = submission?.targets || null;
-          const submittedPresentationSnapshot =
-            submission?.presentationSnapshot ?? null;
-          const readbackBuffer = targets.readbackBuffer;
-          const mapTiming = {
-            startedAtMs: null,
-            settledAtMs: null,
-            deadlineAtMs: null
-          };
-          const startFailure = (reason) => ({
-            submittedTargets,
-            submittedPresentationSnapshot,
-            readbackBuffer,
-            mapTiming,
-            mapPromise: null,
-            mapOutcome: null,
-            mapStartError: new TypeError(reason)
-          });
-          if (
-            submittedTargets !== targets
-            || !submittedPresentationSnapshot
-            || submittedPresentationSnapshot !== targets.presentationSnapshot
-            || record.candidatePresentationTargets !== targets
-            || targets.candidateRecord !== record
-            || targets.candidateBridge !== bridge
-            || targets.released
-            || targets.retireRequested
-            || targets.presentationProofInUse !== true
-            || targets.readbackPoisoned === true
-            || targets.readbackInUse !== true
-            || targets.submittedAtMs == null
-            || targets.resourceGeneration !== candidateGeneration
-            || targets.presentationSerial !== serial
-            || readbackBuffer == null
-            || nativeWebGpuKnownLostDeviceSet?.has(device)
-            || running === false
-          ) {
-            return startFailure(
-              'candidate staged presentation proof lineage changed before map request'
-            );
-          }
-          const mapOutcome = {
-            settled: false,
-            status: 'pending',
-            error: null,
-            settledAtMs: null,
-            timeoutHandle: null,
-            promise: null,
-            resolve: null
-          };
-          mapOutcome.promise = new Promise((resolve) => {
-            mapOutcome.resolve = resolve;
-          });
-          const settleMapOutcome = (status, error = null) => {
-            if (mapOutcome.settled) return false;
-            mapOutcome.settled = true;
-            mapOutcome.status = status;
-            mapOutcome.error = error;
-            mapOutcome.settledAtMs = nowMs();
-            if (mapOutcome.timeoutHandle != null) {
-              clearTimeout(mapOutcome.timeoutHandle);
-              mapOutcome.timeoutHandle = null;
-            }
-            mapOutcome.resolve?.({ status, error });
-            return true;
-          };
-          const settleMapTimeout = () => {
-            // A timer callback can be delayed behind other main-thread work.
-            // Record the observed deadline outcome immediately, and let the
-            // map-success path independently compare its own settlement time
-            // against this same deadline. That makes the deadline wall-clock
-            // based rather than dependent on timer callback ordering.
-            if (!mapOutcome.settled) {
-              mapTiming.settledAtMs = nowMs();
-            }
-            if (!settleMapOutcome('timeout')) return false;
-            // The deadline belongs to the map request, not to the later
-            // scope-admission callback. Quarantine immediately so a map
-            // which resolves after the deadline can never be admitted or
-            // recycled while a delayed scope report is still pending.
-            detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer(
-              targets,
-              'candidate-presentation-color-difference-map-timeout'
-            );
-            return true;
-          };
-          if (diagnosticPixelProofEnabled) {
-            try {
-              const mapRequestedAtMs = nowMs();
-              mapTiming.startedAtMs = mapRequestedAtMs;
-              mapTiming.deadlineAtMs = mapRequestedAtMs
-                + SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS;
-              const mapPromise = Promise.resolve(
-                readbackBuffer.mapAsync(
-                  GPU_MAP_MODE.READ,
-                  0,
-                  targets.byteLength
-                )
-              ).then(
-                () => {
-                  const mapSettledAtMs = nowMs();
-                  if (!mapOutcome.settled) {
-                    mapTiming.settledAtMs = mapSettledAtMs;
-                  }
-                  if (mapSettledAtMs >= mapTiming.deadlineAtMs) {
-                    settleMapTimeout();
-                    return 'timeout';
-                  }
-                  settleMapOutcome('mapped');
-                  return 'mapped';
-                },
-                (error) => {
-                  if (!mapOutcome.settled) {
-                    mapTiming.settledAtMs = nowMs();
-                  }
-                  settleMapOutcome('map-error', error);
-                  throw error;
-                }
-              );
-              // Completion consumes this same promise only after every scope
-              // is clean. Attach a handler now so a device-loss rejection is
-              // never left unobserved during the scope-report interval.
-              mapPromise.catch(() => {});
-              let timeoutHandle = null;
-              targets.readbackMapPending = true;
-              targets.pendingReadbackMapPromise = mapPromise;
-              timeoutHandle = setTimeout(
-                settleMapTimeout,
-                Math.max(0, mapTiming.deadlineAtMs - nowMs())
-              );
-              mapOutcome.timeoutHandle = timeoutHandle;
-              return {
-                submittedTargets,
-                submittedPresentationSnapshot,
-                readbackBuffer,
-                mapTiming,
-                mapPromise,
-                mapOutcome,
-                mapStartError: null
-              };
-            } catch (error) {
-              settleMapOutcome('map-start-error', error);
-              return {
-                submittedTargets,
-                submittedPresentationSnapshot,
-                readbackBuffer,
-                mapTiming,
-                mapPromise: null,
-                mapOutcome,
-                mapStartError: error
-              };
-            }
-          }
-          return startFailure(
-            'candidate staged presentation diagnostic map was not started'
-          );
-        },
-        completeTransaction: async (submission, completionStart) => {
-          const submittedTargets = submission?.targets || null;
-          const submittedPresentationSnapshot =
-            submission?.presentationSnapshot ?? null;
-          if (!diagnosticPixelProofEnabled) {
-            const queue = device?.queue ?? null;
-            const submitSynchronization =
-              resolveNativeSurfaceSubmitSynchronization({
-                rendererBridge: bridge?.rendererBridge ?? null
-              });
-            if (
-              submitSynchronization.sameQueueSubmissionBoundary !== true
-              || submitSynchronization.requiresCpuQueueFence === true
-              || queue == null
-              || targets.device !== device
-              || targets.submittedQueue !== queue
-              || submission?.submittedQueue !== queue
-            ) {
-              throw new TypeError(
-                'candidate staged presentation requires one exact same-queue submission boundary'
-              );
-            }
-            timing.queueFenceMs = 0;
-            if (
-              submittedTargets !== targets
-              || !submittedPresentationSnapshot
-              || submittedPresentationSnapshot
-                !== targets.presentationSnapshot
-              || record.candidatePresentationTargets !== targets
-              || targets.candidateRecord !== record
-              || targets.candidateBridge !== bridge
-              || targets.released
-              || targets.retireRequested
-              || targets.presentationProofInUse !== true
-              || targets.submittedAtMs == null
-              || targets.resourceGeneration !== candidateGeneration
-              || targets.presentationSerial !== serial
-              || nativeWebGpuKnownLostDeviceSet?.has(device)
-              || running === false
-            ) {
-              throw new TypeError(
-                'candidate staged presentation proof lineage changed after same-queue submission'
-              );
-            }
-            const submittedDrawCount = Math.max(
-              0,
-              Math.round(Number(targets.submittedDrawCount) || 0)
-            );
-            if (!(submittedDrawCount > 0)) {
-              throw new TypeError(
-                'candidate staged presentation same-queue receipt has no submitted draws'
-              );
-            }
-            return {
-              status: 'same-queue-submitted',
-              sameQueueSubmissionBoundary: true,
-              queueCompletionFenceRequested: false,
-              hostQueueFenceCount: 0,
-              gpuCompletionClaimed: false,
-              gpuFenceSatisfied: false,
-              submittedDrawCount,
-              width: targets.width,
-              height: targets.height,
-              presentationSnapshot: submittedPresentationSnapshot
-            };
-          }
-          const submittedReadbackBuffer = completionStart?.readbackBuffer ?? null;
-          const mapPromise = completionStart?.mapPromise ?? null;
-          const mapTiming = completionStart?.mapTiming ?? null;
-          const mapOutcome = completionStart?.mapOutcome ?? null;
-          if (completionStart?.mapStartError) {
-            throw completionStart.mapStartError;
-          }
-          if (typeof mapOutcome?.promise?.then !== 'function') {
-            throw new TypeError(
-              'candidate staged presentation proof lacks a map outcome handle'
-            );
-          }
-          let mapped = false;
-          try {
-            const mapOutcomeResult = await mapOutcome.promise;
-            if (mapOutcomeResult?.status === 'timeout') {
-              return {
-                status: 'not-run',
-                reason: 'candidate staged presentation color-difference proof timed out',
-                width: targets.width,
-                height: targets.height
-              };
-            }
-            if (mapOutcomeResult?.status !== 'mapped') {
-              throw mapOutcomeResult?.error || new TypeError(
-                'candidate staged presentation map request failed before proof admission'
-              );
-            }
-            if (
-              submittedTargets !== targets
-              || !submittedPresentationSnapshot
-              || submittedPresentationSnapshot !== targets.presentationSnapshot
-              || record.candidatePresentationTargets !== targets
-              || targets.candidateRecord !== record
-              || targets.candidateBridge !== bridge
-              || targets.released
-              || targets.retireRequested
-              || targets.presentationProofInUse !== true
-              || targets.readbackPoisoned === true
-              || targets.readbackInUse !== true
-              || targets.submittedAtMs == null
-              || targets.resourceGeneration !== candidateGeneration
-              || targets.presentationSerial !== serial
-              || targets.readbackBuffer == null
-              || targets.readbackBuffer !== submittedReadbackBuffer
-              || completionStart?.submittedTargets !== submittedTargets
-              || completionStart?.submittedPresentationSnapshot
-                !== submittedPresentationSnapshot
-              || typeof mapPromise?.then !== 'function'
-              || !Number.isFinite(Number(mapTiming?.startedAtMs))
-              || nativeWebGpuKnownLostDeviceSet?.has(device)
-              || running === false
-            ) {
-              throw new TypeError(
-                'candidate staged presentation proof lineage changed before mapping'
-              );
-            }
-            mapped = true;
-            if (
-              submittedTargets !== targets
-              || record.candidatePresentationTargets !== targets
-              || targets.candidateRecord !== record
-              || targets.candidateBridge !== bridge
-              || targets.readbackBuffer !== submittedReadbackBuffer
-              || targets.released
-              || targets.retireRequested
-              || targets.presentationProofInUse !== true
-              || targets.readbackPoisoned === true
-              || targets.readbackInUse !== true
-              || targets.submittedAtMs == null
-              || targets.resourceGeneration !== candidateGeneration
-              || targets.presentationSerial !== serial
-            ) {
-              throw new TypeError(
-                'candidate staged presentation proof lineage changed while mapping'
-              );
-            }
-            const changedPixelCount = new Uint32Array(
-              submittedReadbackBuffer.getMappedRange(0, targets.byteLength)
-            )[0] ?? 0;
-            submittedReadbackBuffer.unmap();
-            mapped = false;
-            targets.readbackInUse = false;
-            return {
-              status: 'mapped',
-              changedPixelCount,
-              width: targets.width,
-              height: targets.height,
-              presentationSnapshot: submittedPresentationSnapshot
-            };
-          } finally {
-            if (mapOutcome?.timeoutHandle != null) {
-              clearTimeout(mapOutcome.timeoutHandle);
-              mapOutcome.timeoutHandle = null;
-            }
-            if (Number.isFinite(Number(mapTiming?.startedAtMs))) {
-              timing.mapMs = Math.max(
-                0,
-                Number(
-                  mapTiming?.settledAtMs
-                  ?? mapOutcome?.settledAtMs
-                  ?? nowMs()
-                )
-                  - Number(mapTiming.startedAtMs)
-              );
-            }
-            if (mapped) {
-              try { submittedReadbackBuffer?.unmap(); } catch { /* device teardown */ }
-            }
-            if (
-              targets.pendingReadbackMapPromise === mapPromise
-              && targets.readbackPoisoned !== true
-            ) {
-              targets.pendingReadbackMapPromise = null;
-              targets.readbackMapPending = false;
-            }
-          }
-        },
-        discardTransaction: (submission, completionStart) => {
-          if (
-            discardSphNativeSurfacePreparedCandidateSubmission(submission)
-          ) {
-            targets.readbackInUse = false;
-            return null;
-          }
-          const submittedTargets = submission?.targets || null;
-          const submittedReadbackBuffer = completionStart?.readbackBuffer ?? null;
-          const mapOutcome = completionStart?.mapOutcome ?? null;
-          if (mapOutcome?.timeoutHandle != null) {
-            clearTimeout(mapOutcome.timeoutHandle);
-            mapOutcome.timeoutHandle = null;
-          }
-          if (
-            submittedTargets === targets
-            && submittedReadbackBuffer
-            && targets.readbackBuffer === submittedReadbackBuffer
-            && typeof completionStart?.mapPromise?.then === 'function'
-          ) {
-            detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer(
-              targets,
-              'candidate-presentation-command-or-scope-failed-after-map-start'
-            );
-          } else if (
-            submittedTargets === targets
-            && targets.readbackBuffer
-          ) {
-            // A synchronous map-start failure still follows a submitted copy.
-            // Keep its buffer quarantined until normal candidate retirement
-            // crosses the queue fence; clearing readbackInUse alone would let
-            // a later candidate race the submitted command buffer.
-            targets.readbackInUse = false;
-            targets.readbackPoisoned = true;
-            targets.readbackReplacementReason =
-              'candidate-presentation-map-not-started-after-submission';
-          } else {
-            targets.readbackInUse = false;
-          }
-          return null;
-        },
-        commandFamilyAttestation,
-        commandFamilyKey
-      });
-      timing.errorScopesMs = validationTransaction.errorScopesMs ?? null;
-      const transactionEvidence = {
-        schema: validationTransaction.schema,
-        status: validationTransaction.status,
-        ok: validationTransaction.ok,
-        errorScopeSupported: validationTransaction.errorScopeSupported,
-        errorScopeMode: validationTransaction.errorScopeMode,
-        commandFamilyAttestationUsed:
-          validationTransaction.commandFamilyAttestationUsed === true,
-        commandFamilyKey: validationTransaction.commandFamilyKey,
-        pushedFilters: [...validationTransaction.pushedFilters],
-        errorScopesMs: validationTransaction.errorScopesMs ?? null,
-        preparedTransactionRequested:
-          validationTransaction.preparedTransactionRequested === true,
-        preparedTransactionSubmitted:
-          validationTransaction.preparedTransactionSubmitted === true,
-        errors: validationTransaction.errors.map((error) => ({ ...error })),
-        reason: validationTransaction.reason,
-        transactionValueDiscarded: validationTransaction.transactionValueDiscarded
-      };
-      if (!validationTransaction.ok) {
-        return stagedSphNativeSurfaceCandidateValidationResult({
-          status: 'error',
-          reason: validationTransaction.reason
-            || 'candidate staged presentation command was rejected',
-          candidateGeneration,
-          serial,
-          startedAtMs,
-          drawCount,
-          validationTransaction: transactionEvidence,
-          timing,
-          width: targets.width,
-          height: targets.height
-        });
-      }
-      const proof = validationTransaction.transactionValue;
-      const expectedProofStatus = diagnosticPixelProofEnabled
-        ? 'mapped'
-        : 'same-queue-submitted';
-      if (proof?.status !== expectedProofStatus) {
-        return stagedSphNativeSurfaceCandidateValidationResult({
-          status: proof?.status || 'not-run',
-          reason: proof?.reason
-            || 'candidate staged presentation did not produce a current proof',
-          candidateGeneration,
-          serial,
-          startedAtMs,
-          drawCount,
-          validationTransaction: transactionEvidence,
-          timing,
-          width: proof?.width ?? targets.width,
-          height: proof?.height ?? targets.height
-        });
-      }
-      const changedPixelCount = diagnosticPixelProofEnabled
-        ? Math.max(0, Math.round(Number(proof.changedPixelCount) || 0))
-        : null;
-      const submittedDrawCount = Math.max(
-        0,
-        Math.round(Number(
-          proof.submittedDrawCount
-          ?? targets.submittedDrawCount
-        ) || 0)
-      );
-      const sameQueueSubmissionBoundary = Boolean(
-        !diagnosticPixelProofEnabled
-        && proof.sameQueueSubmissionBoundary === true
-      );
-      const gpuFenceSatisfied = false;
-      const presentationSnapshot = proof.presentationSnapshot
-        ?? targets.presentationSnapshot
-        ?? null;
-      if (!presentationSnapshot) {
-        return stagedSphNativeSurfaceCandidateValidationResult({
-          status: 'error',
-          reason: 'candidate staged presentation lost its synchronous input snapshot',
-          candidateGeneration,
-          serial,
-          startedAtMs,
-          drawCount,
-          validationTransaction: transactionEvidence,
-          timing,
-          width: targets.width,
-          height: targets.height
-        });
-      }
-      const pixelCount = targets.width * targets.height;
-      const schroederProxySubmission =
-        validateSphNativeSurfaceCandidateSchroederProxySubmission({
-          snapshot: presentationSnapshot,
-          targets
-        });
-      const primaryProofSatisfied = diagnosticPixelProofEnabled
-        ? changedPixelCount > 0
-        : sameQueueSubmissionBoundary && submittedDrawCount > 0;
-      const status = primaryProofSatisfied && schroederProxySubmission.valid
-        ? 'passed'
-        : 'failed';
-      const reason = !schroederProxySubmission.valid
-        ? schroederProxySubmission.reason
-        : (
-          diagnosticPixelProofEnabled
-            ? (
-              changedPixelCount > 0
-                ? `candidate staged presentation differs from its base at ${changedPixelCount}/${pixelCount} pixels`
-                : 'candidate staged presentation has no foreground color difference from its base'
-            )
-            : (
-              status === 'passed'
-                ? `candidate staged presentation submitted ${submittedDrawCount} draws on the exact ordered queue`
-                : 'candidate staged presentation lacks an exact same-queue submission boundary or submitted draws'
-            )
-        );
-      let commandFamilyAttestationStatus = commandFamilyAttestation
-        ? 'validated-command-family-cache-hit'
-        : 'validated-command-family-cache-miss';
-      if (
-        status === 'passed'
-        && !diagnosticPixelProofEnabled
-        && !commandFamilyAttestation
-      ) {
-        const issuedAttestation =
-          createSphNativeSurfaceCommandFamilyAttestation({
-            device,
-            commandFamilyKey,
-            validationTransaction
-          });
-        nativeSurfaceCommandFamilyAttestations.set(
-          commandFamilyKey,
-          issuedAttestation
-        );
-        commandFamilyAttestationStatus =
-          'validated-command-family-cache-miss-attested';
-      }
-      transactionEvidence.commandFamilyAttestationStatus =
-        commandFamilyAttestationStatus;
-      const validationResult = {
-        ...stagedSphNativeSurfaceCandidateValidationResult({
-        status,
-        reason,
-        candidateGeneration,
-        serial,
-        startedAtMs,
-        drawCount,
-        foregroundProofKind: diagnosticPixelProofEnabled
-          ? 'base-composite-color-difference'
-          : 'same-queue-private-staged-composite-submission',
-        gpuFenceSatisfied,
-        sameQueueSubmissionBoundary,
-        queueCompletionFenceRequested:
-          proof.queueCompletionFenceRequested === true,
-        hostQueueFenceCount: proof.hostQueueFenceCount ?? 0,
-        gpuCompletionClaimed: proof.gpuCompletionClaimed === true,
-        submittedDrawCount,
-        changedPixelCount:
-          diagnosticPixelProofEnabled ? changedPixelCount : null,
-        nonzeroPixelCount:
-          diagnosticPixelProofEnabled ? changedPixelCount : 0,
-        pixelCount: diagnosticPixelProofEnabled ? pixelCount : 0,
-        sample: diagnosticPixelProofEnabled ? [changedPixelCount] : null,
-        validationTransaction: transactionEvidence,
-        timing,
-        width: targets.width,
-        height: targets.height
-        }),
-        schroederProxySubmission
-      };
-      const stagedPresentation = Object.freeze({
-        schema: 'peercompute.ulg.sph-native-surface-candidate-staged-presentation.v0',
-        targets,
-        targetSerial: targets.serial,
-        validationSerial: serial,
-        candidateGeneration,
-        width: targets.width,
-        height: targets.height,
-        format: targets.format,
-        foregroundProofKind: validationResult.foregroundProofKind,
-        gpuFenceSatisfied,
-        sameQueueSubmissionBoundary,
-        queueCompletionFenceRequested:
-          validationResult.queueCompletionFenceRequested,
-        hostQueueFenceCount: validationResult.hostQueueFenceCount,
-        gpuCompletionClaimed: validationResult.gpuCompletionClaimed,
-        submittedDrawCount,
-        changedPixelCount:
-          diagnosticPixelProofEnabled ? changedPixelCount : null,
-        submittedAtMs: targets.submittedAtMs,
-        timing: validationResult.timing,
-        presentationSnapshot,
-        schroederProxySubmission,
-        sourceCanvasConfiguration: {
-          width: bridge.configuredCanvasWidth,
-          height: bridge.configuredCanvasHeight,
-          format: bridge.configuredFormat,
-          usage: bridge.configuredUsage
-        }
-      });
-      bridge.nativeSurfaceCandidateStagedPresentation = stagedPresentation;
-      bridge.nativeSurfaceCandidateForegroundProofKind =
-        validationResult.foregroundProofKind;
-      bridge.nativeSurfaceCandidateForegroundGpuFenceSatisfied =
-        gpuFenceSatisfied;
-      bridge.nativeSurfaceCandidateForegroundSameQueueSubmissionBoundary =
-        sameQueueSubmissionBoundary;
-      bridge.nativeSurfaceCandidateForegroundSubmittedDrawCount =
-        submittedDrawCount;
-      bridge.nativeSurfaceCandidateForegroundResourceGeneration =
-        candidateGeneration;
-      bridge.nativeSurfaceCandidateSchroederProxySubmission =
-        schroederProxySubmission;
-      bridge.nativeSurfaceCandidateStagedPresentationStatus = status === 'passed'
-        ? 'candidate-staged-presentation-ready-for-exact-publication'
-        : (
-          diagnosticPixelProofEnabled
-            ? 'candidate-staged-presentation-rejected-no-foreground-difference'
-            : 'candidate-staged-presentation-rejected-incomplete-same-queue-proof'
-        );
-      return {
-        ...validationResult,
-        stagedPresentation
-      };
-    } catch (error) {
-      targets.readbackInUse = false;
-      return stagedSphNativeSurfaceCandidateValidationResult({
-        status: 'error',
-        reason: error instanceof Error ? error.message : String(error),
-        candidateGeneration,
-        serial,
-        startedAtMs,
-        drawCount,
-        timing,
-        width: targets.width,
-        height: targets.height
-      });
-    } finally {
-      targets.presentationProofInUse = false;
-    }
+      candidateProxyInputs,
+      candidateValidationItem,
+      candidateValidationSchedulerContext,
+      isRunningFn: () => running,
+      nextSerialFn: () => {
+        sphNativeSurfaceCandidateForegroundValidationSerial += 1;
+        return sphNativeSurfaceCandidateForegroundValidationSerial;
+      },
+      resolveStagingCapabilityFn: resolveSphNativeSurfaceCandidatePresentationStagingCapability,
+      stagedDrawPlanFn: stagedSphNativeSurfaceCandidateDrawPlan,
+      buildValidationResultFn: stagedSphNativeSurfaceCandidateValidationResult,
+      isolatePresentationResourcesFn: isolateSphNativeSurfaceCandidatePresentationResources,
+      ensurePresentationTargetsFn: ensureStagedSphNativeSurfaceCandidatePresentationTargets,
+      commandFamilyAttestations: nativeSurfaceCommandFamilyAttestations,
+      runValidationTransactionFn: runSphNativeSurfaceCandidateValidationTransaction,
+      renderOverlayFn: renderSphResidentSurfaceDrawOverlay,
+      resolvePublicationAdmissionFn: resolveSphNativeSurfaceCandidatePublicationAdmission,
+      snapshotPresentationFn: snapshotSphNativeSurfaceCandidatePresentation,
+      submitPreparedCandidateSubmissionFn: submitSphNativeSurfacePreparedCandidateSubmission,
+      discardPreparedCandidateSubmissionFn: discardSphNativeSurfacePreparedCandidateSubmission,
+      createCommandFamilyAttestationFn: createSphNativeSurfaceCommandFamilyAttestation,
+      knownLostDeviceSet: nativeWebGpuKnownLostDeviceSet,
+      validationMapTimeoutMs: SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS,
+      gpuMapMode: GPU_MAP_MODE,
+      nowMsFn: nowMs
+    });
   }
 
   async function validateStagedSphNativeSurfaceCandidateForeground(args = {}) {
@@ -13801,34 +8859,11 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function retireStagedSphNativeSurfaceCandidatePresentationAfterCopy({
-    bridge,
-    targets,
-    reason = 'candidate-staged-presentation-copy-complete'
-  } = {}) {
-    if (!targets || targets.released) return;
-    const queue = bridge?.device?.queue ?? null;
-    const sameQueueSubmissionBoundary = Boolean(
-      queue
-      && targets.device === bridge?.device
-      && targets.submittedQueue === queue
-      && targets.presentationCopySubmittedQueue === queue
-      && targets.presentedAtMs != null
-    );
-    if (!sameQueueSubmissionBoundary) {
-      releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-        targets,
-        `${reason}:same-queue-boundary-unproved`
-      );
-      return;
-    }
-    targets.presentationCopyFencePending = false;
-    targets.presentationResourceRetirementBoundary = 'same-queue-submit';
-    releaseStagedSphNativeSurfaceCandidatePresentationTargets(
-      targets,
-      reason,
-      { force: true }
-    );
+  function retireStagedSphNativeSurfaceCandidatePresentationAfterCopy(options = {}) {
+    return retireStagedSphNativeSurfaceCandidatePresentationAfterCopyRecord({
+      ...options,
+      releaseTargetsFn: releaseStagedSphNativeSurfaceCandidatePresentationTargets
+    });
   }
 
   function presentStagedSphNativeSurfaceCandidateComposite({
@@ -13838,276 +8873,27 @@ export function createSphPhaseScene(container, {
     candidateGeneration,
     foregroundValidation
   } = {}) {
-    const stagedPresentation = foregroundValidation?.stagedPresentation
-      ?? bridge?.nativeSurfaceCandidateStagedPresentation
-      ?? null;
-    const targets = stagedPresentation?.targets ?? null;
-    const diagnosticPixelForegroundValidated = Boolean(
-      foregroundValidation?.foregroundProofKind
-        === 'base-composite-color-difference'
-      && stagedPresentation?.foregroundProofKind
-        === 'base-composite-color-difference'
-      && Number(
-        stagedPresentation?.changedPixelCount
-        ?? foregroundValidation?.changedPixelCount
-      ) > 0
-    );
-    const sameQueueStructuralSubmissionAdmitted = Boolean(
-      foregroundValidation?.foregroundProofKind
-        === 'same-queue-private-staged-composite-submission'
-      && stagedPresentation?.foregroundProofKind
-        === 'same-queue-private-staged-composite-submission'
-      && foregroundValidation?.sameQueueSubmissionBoundary === true
-      && stagedPresentation?.sameQueueSubmissionBoundary === true
-      && targets?.submittedQueue === bridge?.device?.queue
-      && Number(foregroundValidation?.submittedDrawCount) > 0
-      && stagedPresentation?.submittedDrawCount
-        === foregroundValidation?.submittedDrawCount
-      && targets?.submittedDrawCount
-        === foregroundValidation?.submittedDrawCount
-    );
-    const candidateAdmissionSatisfied = Boolean(
-      diagnosticPixelForegroundValidated
-      || sameQueueStructuralSubmissionAdmitted
-    );
-    const schroederProxySubmission =
-      validateSphNativeSurfaceCandidateSchroederProxySubmission({
-        snapshot:
-          stagedPresentation?.presentationSnapshot
-          ?? targets?.presentationSnapshot,
-        targets
-      });
-    // `record` is the resident-draw staging record.  The private targets are
-    // owned by the separate native-bridge transaction record, which remains
-    // addressable by the original candidate even after a reuse candidate has
-    // been grafted onto the previously visible bridge.  Never compare those
-    // two record domains directly: doing so rejects every otherwise-current
-    // staged presentation immediately before its copy-only publication.
-    const bridgeRecord = record?.renderBridgeCandidate
-      ? sphNativeSurfaceRenderBridgeTransactionRecord(
-        record.renderBridgeCandidate
-      )
-      : null;
-    const reject = (reason, {
-      failureCode = null,
-      changedKey = null,
-      cameraOnly = false
-    } = {}) => ({
-      submitted: false,
-      status: 'candidate-staged-presentation-pre-copy-rejected',
-      reason,
-      failureCode,
-      changedKey,
-      cameraOnly
-    });
-    if (
-      !bridge
-      || !record
-      || !bridgeRecord
-      || !targets
-      || targets.released
-      || bridgeRecord.candidate !== record.renderBridgeCandidate
-      || bridgeRecord.residentDrawRecord !== record
-      || bridgeRecord.residentDraw !== residentDraw
-      || bridgeRecord.activation?.committedBridge !== bridge
-      || bridgeRecord.candidatePresentationTargets !== targets
-      || targets.candidateRecord !== bridgeRecord
-      || targets.candidateBridge !== record.renderBridgeCandidate
-      || foregroundValidation?.status !== 'passed'
-      || !candidateAdmissionSatisfied
-      || !schroederProxySubmission.valid
-      || stagedPresentation.candidateGeneration !== candidateGeneration
-      || targets.resourceGeneration !== candidateGeneration
-      || targets.presentationSerial !== stagedPresentation.validationSerial
-      || targets.presentationProofInUse
-      || targets.readbackInUse
-      || targets.readbackMapPending
-      || targets.readbackPoisoned
-      || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-      || bridge.device !== targets.device
-      || bridge.format !== targets.format
-      || bridge.canvas?.width !== targets.width
-      || bridge.canvas?.height !== targets.height
-      || bridge.configuredCanvasWidth !== targets.width
-      || bridge.configuredCanvasHeight !== targets.height
-      || bridge.configuredDevice !== bridge.device
-      || bridge.configuredFormat !== bridge.format
-      || bridge.configuredUsage !== SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE
-      || !bridge.context?.getCurrentTexture
-      || !targets.texture
-    ) {
-      return reject('candidate staged presentation resources or canvas configuration are no longer current');
-    }
-    const snapshot = validateSphNativeSurfaceCandidatePresentationSnapshot({
-      snapshot: stagedPresentation.presentationSnapshot ?? targets.presentationSnapshot,
+    return presentStagedSphNativeSurfaceCandidateCompositeRecord({
       bridge,
       residentDraw,
-      record: bridgeRecord,
-      targets,
-      candidateGeneration
+      record,
+      candidateGeneration,
+      foregroundValidation,
+      bridgeRecord: record?.renderBridgeCandidate
+        ? sphNativeSurfaceRenderBridgeTransactionRecord(record.renderBridgeCandidate)
+        : null,
+      renderState: sphResidentRenderState,
+      validateSnapshotFn: validateSphNativeSurfaceCandidatePresentationSnapshot,
+      beginPixelValidationFn: beginSphNativeWebGpuSurfaceConsumerPixelValidation,
+      markFirstFrameSubmittedFn: markSphNativeSurfaceRenderBridgeFirstFrameSubmitted,
+      publishSurfaceDrawDiagnosticsFn: publishResidentSurfaceDrawRenderBridgeDiagnostics,
+      publishRenderStateDiagnosticsFn: publishResidentRenderStateSurfaceDrawRenderBridgeDiagnostics,
+      trackSubmitFenceFn: trackResidentSurfaceDrawSubmitFence,
+      retireAfterCopyFn: retireStagedSphNativeSurfaceCandidatePresentationAfterCopy,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
+      nowMsFn: nowMs
     });
-    if (!snapshot.current) {
-      return reject(snapshot.reason, {
-        failureCode: snapshot.failureCode,
-        changedKey: snapshot.changedKey,
-        cameraOnly: snapshot.cameraOnly
-      });
-    }
-    let submitted = false;
-    try {
-      const canvasTexture = bridge.context.getCurrentTexture();
-      if (!canvasTexture) return reject('native canvas did not yield a current texture for staged presentation');
-      const postAcquireSnapshot = validateSphNativeSurfaceCandidatePresentationSnapshot({
-        snapshot: stagedPresentation.presentationSnapshot ?? targets.presentationSnapshot,
-        bridge,
-        residentDraw,
-        record: bridgeRecord,
-        targets,
-        candidateGeneration
-      });
-      if (!postAcquireSnapshot.current) {
-        return reject(postAcquireSnapshot.reason, {
-          failureCode: postAcquireSnapshot.failureCode,
-          changedKey: postAcquireSnapshot.changedKey,
-          cameraOnly: postAcquireSnapshot.cameraOnly
-        });
-      }
-      const presentationCopySubmitStartedAtMs = nowMs();
-      const encoder = bridge.device.createCommandEncoder({
-        label: 'ulg-sph-native-surface-candidate-staged-composite-present'
-      });
-      // This deliberately contains no surface draw calls.  The exact
-      // candidate-local geometry submission happened once in the private
-      // composite; publication is only a same-device texture copy after its
-      // exact candidate admission and snapshot recheck. Pixel evidence is
-      // optional diagnostic proof; the default path is an ordered same-queue
-      // structural receipt and makes no claim about compositor pixels.
-      encoder.copyTextureToTexture(
-        { texture: targets.texture },
-        { texture: canvasTexture },
-        [targets.width, targets.height, 1]
-      );
-      const completeNativePixelValidation =
-        beginSphNativeWebGpuSurfaceConsumerPixelValidation(
-          bridge,
-          encoder,
-          {
-            drawCount: Math.max(0, Math.round(Number(targets.submittedDrawCount) || 0)),
-            sourceTexture: canvasTexture
-          }
-      );
-      const presentationCopyQueue = bridge.device.queue;
-      presentationCopyQueue.submit([encoder.finish()]);
-      submitted = true;
-      targets.presentationCopySubmittedQueue = presentationCopyQueue;
-      // The private stage is no longer the final consumer once this canvas
-      // copy has submitted. Revoke its still-unsealed discard claim only
-      // after queue.submit returns, so a pre-submit copy failure retains the
-      // exact late-seal authority used by the discard branch.
-      if (
-        bridgeRecord.candidateStageCleanupClaim
-        && typeof bridgeRecord.candidatePreCopyDiscardCleanup === 'function'
-        && bridgeRecord.candidateStageCleanupClaimStatus === 'registered'
-      ) {
-        try {
-          cancelQueueOrderedCleanupClaim(
-            bridgeRecord.candidateStageCleanupClaim,
-            bridgeRecord.candidatePresentationTargets?.device,
-            {
-              producerOutput: bridgeRecord,
-              cleanup: bridgeRecord.candidatePreCopyDiscardCleanup
-            }
-          );
-          bridgeRecord.candidateStageCleanupClaimStatus =
-            'cancelled-after-canvas-copy';
-        } catch (error) {
-          // The copy is already the point of no return. Preserve publication
-          // and target retirement, but surface an invariant failure rather
-          // than attempting to consume stage-only authority after the copy.
-          bridgeRecord.candidateStageCleanupClaimStatus =
-            'canvas-copy-claim-cancel-error';
-          bridgeRecord.candidateStageCleanupClaimError =
-            error instanceof Error ? error.message : String(error);
-        }
-      }
-      markSphNativeSurfaceRenderBridgeFirstFrameSubmitted(bridge);
-      const presentationCopySubmittedAtMs = nowMs();
-      const presentationTiming = stagedPresentation.timing
-        ? Object.freeze({
-          ...stagedPresentation.timing,
-          status: 'presented',
-          presentationCopySubmittedAtMs,
-          presentationCopySubmitMs: Math.max(
-            0,
-            presentationCopySubmittedAtMs - presentationCopySubmitStartedAtMs
-          )
-        })
-        : null;
-      bridge.frameCount = Math.max(0, Math.round(Number(bridge.frameCount) || 0)) + 1;
-      bridge.lastRenderStatus =
-        'native-webgpu-surface-consumer-candidate-staged-composite-presented';
-      bridge.nativeSurfaceCompositeFirstFrameSubmitted = true;
-      bridge.nativeSurfaceCompositeFirstFrameSubmittedAtMs = nowMs();
-      bridge.nativeSurfaceCandidatePresentationCopyCount = Math.max(
-        0,
-        Math.round(Number(bridge.nativeSurfaceCandidatePresentationCopyCount) || 0)
-      ) + 1;
-      bridge.nativeSurfaceCandidatePresentationPostAdmissionGeometrySubmitCount = 0;
-      bridge.nativeSurfaceCandidateStagedPresentationStatus =
-        'candidate-staged-presentation-canvas-copy-submitted';
-      bridge.nativeSurfaceCandidateStagedPresentationReason = null;
-      bridge.nativeSurfaceCandidateStagedPresentationTiming = presentationTiming;
-      targets.presentedAtMs = nowMs();
-      targets.presentedBridge = bridge;
-      targets.presentationTiming = presentationTiming;
-      targets.presentationCopyCount = Math.max(
-        0,
-        Math.round(Number(targets.presentationCopyCount) || 0)
-      ) + 1;
-      if (residentDraw) {
-        residentDraw.renderBridgeFrameCount = bridge.frameCount;
-        residentDraw.renderBridgeLastRenderStatus = bridge.lastRenderStatus;
-        residentDraw.sceneCommitStatus = 'native-surface-composite-first-frame-submitted';
-        publishResidentSurfaceDrawRenderBridgeDiagnostics(residentDraw, bridge);
-      }
-      if (sphResidentRenderState) {
-        sphResidentRenderState.surfaceDrawRenderBridgeFrameCount = bridge.frameCount;
-        sphResidentRenderState.surfaceDrawRenderBridgeLastRenderStatus =
-          bridge.lastRenderStatus;
-        publishResidentRenderStateSurfaceDrawRenderBridgeDiagnostics(
-          sphResidentRenderState,
-          bridge
-        );
-      }
-      trackResidentSurfaceDrawSubmitFence(bridge, {
-        reason: 'native-surface-candidate-staged-composite-canvas-copy',
-        renderStatus: bridge.lastRenderStatus
-      });
-      completeNativePixelValidation?.();
-      retireStagedSphNativeSurfaceCandidatePresentationAfterCopy({
-        bridge,
-        targets
-      });
-      return {
-        submitted: true,
-        status: bridge.lastRenderStatus,
-        reason: null,
-        targets
-      };
-    } catch (error) {
-      if (submitted) {
-        bridge.nativeSurfaceCompositePostSubmitStatus = 'committed-with-post-submit-error';
-        bridge.nativeSurfaceCompositePostSubmitReason =
-          error instanceof Error ? error.message : String(error);
-        return {
-          submitted: true,
-          status: 'native-webgpu-surface-consumer-candidate-staged-composite-presented-post-submit-error',
-          reason: bridge.nativeSurfaceCompositePostSubmitReason,
-          targets
-        };
-      }
-      return reject(error instanceof Error ? error.message : String(error));
-    }
   }
 
   function prepareSphNativeWebGpuSurfaceForegroundValidationGeneration(
@@ -14115,30 +8901,11 @@ export function createSphPhaseScene(container, {
     generation,
     { reason = 'native-surface-resource-generation-prepared' } = {}
   ) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return null;
-    const normalizedGeneration = Number.isFinite(Number(generation))
-      ? Math.max(0, Math.round(Number(generation)))
-      : null;
-    if (normalizedGeneration == null) return null;
-    if (bridge.offscreenValidationTargetResourceGeneration === normalizedGeneration) {
-      return normalizedGeneration;
-    }
-    bridge.offscreenValidationTargetResourceGeneration = normalizedGeneration;
-    bridge.offscreenValidationStatus = 'not-run';
-    bridge.nativeWebGpuSurfaceConsumerOffscreenValidationStatus = 'not-run';
-    bridge.offscreenValidationReason = reason;
-    bridge.nativeWebGpuSurfaceConsumerOffscreenValidationReason = reason;
-    bridge.offscreenValidationResourceGeneration = null;
-    bridge.offscreenValidationNonzeroPixelCount = null;
-    bridge.offscreenValidationPixelCount = null;
-    if (!bridge.offscreenValidationPending) {
-      bridge.offscreenValidationAttemptCount = 0;
-    }
-    invalidateSphNativeWebGpuSurfaceFrame(
-      bridge,
-      `${reason}:${normalizedGeneration}`
-    );
-    return normalizedGeneration;
+    return prepareSphNativeWebGpuSurfaceForegroundValidationGenerationRecord(bridge, generation, {
+      reason,
+      invalidateFrameFn: invalidateSphNativeWebGpuSurfaceFrame,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
+    });
   }
 
   function publishSphNativeWebGpuSurfaceConsumerCandidateForegroundProof(
@@ -14219,114 +8986,14 @@ export function createSphPhaseScene(container, {
     sphNativeSurfaceCandidateCompletionHandoffs.clear();
   }
 
-  function retainSphNativeSurfaceCandidateCompletionHandoff({
-    request,
-    preparation,
-    residentRenderSource
-  } = {}) {
-    const requestToken = nativeSurfaceCompletionHandoffExactInteger(request?.token);
-    const lifecycleGeneration = nativeSurfaceCompletionHandoffExactInteger(
-      request?.lifecycleGeneration
-    );
-    const candidateGeneration = nativeSurfaceCompletionHandoffExactInteger(
-      preparation?.candidateGeneration
-    );
-    const sceneLifecycleGeneration = nativeSurfaceCompletionHandoffExactInteger(
-      sphNativeSurfaceSceneLifecycleGeneration
-    );
-    if (
-      requestToken == null
-      || lifecycleGeneration == null
-      || candidateGeneration == null
-      || sceneLifecycleGeneration == null
-      || !request?.completion
-      || typeof request.completion.then !== 'function'
-    ) {
-      return null;
-    }
-    const receipt = Object.freeze({
-      schema: 'peercompute.ulg.sph-native-surface-candidate-completion-handoff.v0',
-      requestToken,
-      lifecycleGeneration,
-      candidateGeneration,
-      sceneLifecycleGeneration,
-      sourceResidentExecutionGeneration:
-        residentRenderSource?.residentExecutionGeneration ?? null,
-      sourceResidentStepsSignature:
-        residentRenderSource?.residentStepsSignature ?? null,
-      sourceResidentStepSignature:
-        residentRenderSource?.residentStepSignature ?? null,
-      sourceResidentExecutionGenerationMatchesCurrent:
-        residentRenderSource?.residentExecutionGenerationMatchesCurrent === true,
-      scheduledAtMs: nowMs()
+  function retainSphNativeSurfaceCandidateCompletionHandoff(options = {}) {
+    return retainSphNativeSurfaceCandidateCompletionHandoffEntry({
+      ...options,
+      sceneLifecycleGeneration: sphNativeSurfaceSceneLifecycleGeneration,
+      completionHandoffs: sphNativeSurfaceCandidateCompletionHandoffs,
+      handoffLimit: SPH_NATIVE_SURFACE_CANDIDATE_COMPLETION_HANDOFF_LIMIT,
+      nowMsFn: nowMs
     });
-    const entry = {
-      receipt,
-      completion: null,
-      settled: false
-    };
-    // The scheduler resolves only after publication or synchronous discard.
-    // Deliberately collapse its publication payload to an immutable scalar
-    // receipt: the mounted scheduler must re-read live scene state and prove
-    // the current foreground source itself before continuing playback.
-    entry.completion = Promise.resolve(request.completion).then((result) => {
-      const status = result?.status
-        ?? 'native-surface-candidate-completion-unknown';
-      // This record is written by the exact staged candidate before its
-      // request completion settles. Keep the machine-readable classification
-      // on this immutable receipt; the mount must never infer retry authority
-      // from an error string or a mutable scheduler-global terminal field.
-      const record = preparation?.record || null;
-      const recordMatchesReceipt = Boolean(
-        preparation?.candidateGeneration === candidateGeneration
-        && record?.validationRequestToken === requestToken
-        && record?.validationRequestLifecycleGeneration === lifecycleGeneration
-      );
-      const terminalFailure = status === 'failed' && recordMatchesReceipt
-        && record?.nativeSurfaceCandidateTerminalFailure?.schema
-          === 'peercompute.ulg.sph-native-surface-candidate-terminal-failure.v0'
-        ? record.nativeSurfaceCandidateTerminalFailure
-        : null;
-      return Object.freeze({
-        ...receipt,
-        status,
-        reason: result?.reason ?? null,
-        published: result?.published === true,
-        discarded: result?.discarded === true,
-        terminalStatus: status,
-        terminalFailureCode: terminalFailure?.failureCode ?? null,
-        terminalFailureChangedKey: terminalFailure?.changedKey ?? null,
-        terminalFailureCameraOnly: terminalFailure?.cameraOnly === true,
-        terminalReceiptMatchesRequest: recordMatchesReceipt,
-        terminalRequestToken: recordMatchesReceipt ? requestToken : null,
-        terminalCandidateGeneration: recordMatchesReceipt
-          ? candidateGeneration
-          : null,
-        terminalLifecycleGeneration: recordMatchesReceipt
-          ? lifecycleGeneration
-          : null,
-        settledAtMs: nowMs()
-      });
-    });
-    entry.completion.then(() => {
-      entry.settled = true;
-    }).catch(() => {
-      // Scheduler completions are designed to resolve on every terminal
-      // path. Preserve a best-effort state bit if an unexpected thenable
-      // rejection reaches this adapter; the mount fails closed either way.
-      entry.settled = true;
-    });
-    sphNativeSurfaceCandidateCompletionHandoffs.set(requestToken, entry);
-    while (
-      sphNativeSurfaceCandidateCompletionHandoffs.size
-      > SPH_NATIVE_SURFACE_CANDIDATE_COMPLETION_HANDOFF_LIMIT
-    ) {
-      const oldestToken = sphNativeSurfaceCandidateCompletionHandoffs.keys()
-        .next().value;
-      if (oldestToken == null) break;
-      sphNativeSurfaceCandidateCompletionHandoffs.delete(oldestToken);
-    }
-    return receipt;
   }
 
   function getSphNativeSurfaceCandidateValidationCompletion(options = {}) {
@@ -14753,372 +9420,30 @@ export function createSphPhaseScene(container, {
     };
   }
 
-  function beginSphNativeWebGpuSurfaceConsumerOffscreenValidation(
-    bridge,
-    encoder,
-    {
-      drawCount = 0,
-      opaqueDraws = [],
-      transparentDraws = [],
-      vaporDraws = [],
-      schroederProxyExecutor = null
-    } = {}
-  ) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return null;
-    const validationResourceGeneration = Number.isFinite(Number(
-      bridge.offscreenValidationTargetResourceGeneration
-      ?? bridge.activeSurfaceResourceOwner?.generation
-      ?? bridge.nativeSurfaceResourceGeneration
-    ))
-      ? Math.max(0, Math.round(Number(
-        bridge.offscreenValidationTargetResourceGeneration
-        ?? bridge.activeSurfaceResourceOwner?.generation
-        ?? bridge.nativeSurfaceResourceGeneration
-      )))
-      : null;
-    if (validationResourceGeneration == null) {
-      publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-        status: 'not-run',
-        reason: 'native WebGPU offscreen validation requires an exact surface resource generation'
-      });
-      return null;
-    }
-    if (!(drawCount > 0)) {
-      publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-        status: 'failed',
-        reason: 'native WebGPU offscreen validation submitted no drawable surface draws',
-        resourceGeneration: validationResourceGeneration
-      });
-      return null;
-    }
-    if (bridge.offscreenValidationPending) return null;
-    if (
-      bridge.offscreenValidationStatus === 'passed'
-      && bridge.offscreenValidationTextureFormat === bridge.format
-      && bridge.offscreenValidationResourceGeneration === validationResourceGeneration
-    ) {
-      return null;
-    }
-    const attemptCount = bridge.offscreenValidationAttemptResourceGeneration
-      === validationResourceGeneration
-      ? Math.max(0, Math.round(Number(bridge.offscreenValidationAttemptCount) || 0))
-      : 0;
-    if (
-      attemptCount >= SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_MAX_ATTEMPTS
-      && bridge.offscreenValidationStatus
-      && bridge.offscreenValidationStatus !== 'pending'
-    ) {
-      return null;
-    }
-    const drawState = bridge.drawState;
-    const targets = ensureSphNativeWebGpuSurfaceOffscreenValidationTargets(bridge);
-    if (
-      !targets?.texture
-      || !targets?.depthTexture
-      || !drawState?.bindGroup
-      || !drawState?.drawIndirectRowsBuffer
-      || !bridge.opaquePipeline
-      || !bridge.refractivePipeline
-      || (vaporDraws.length > 0 && !bridge.vaporPipeline)
-      || ((opaqueDraws.length > 0 || transparentDraws.length > 0) && !bridge.refractionDummyBindGroup)
-      || !encoder?.copyTextureToBuffer
-      || !bridge.device?.createBuffer
-    ) {
-      publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-        status: 'error',
-        reason: 'native WebGPU offscreen validation lacks retained draw buffers, pipelines, or texture-copy support'
-      });
-      return null;
-    }
-    const widthPx = targets.widthPx;
-    const heightPx = targets.heightPx;
-    const readbackBytesPerRow = widthPx * 4;
-    const readbackSizeBytes = readbackBytesPerRow * heightPx;
-    try {
-      if (
-        !bridge.offscreenValidationReadbackBuffer
-        || bridge.offscreenValidationReadbackBufferSize !== readbackSizeBytes
-      ) {
-        bridge.offscreenValidationReadbackBuffer?.destroy?.();
-        bridge.offscreenValidationReadbackBuffer = bridge.device.createBuffer({
-          label: 'ulg-sph-native-webgpu-surface-consumer-offscreen-validation-readback',
-          size: readbackSizeBytes,
-          usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
-        });
-        bridge.offscreenValidationReadbackBufferSize = readbackSizeBytes;
-      }
-      const serial = (bridge.offscreenValidationSerial || 0) + 1;
-      bridge.offscreenValidationSerial = serial;
-      bridge.offscreenValidationPending = true;
-      bridge.offscreenValidationPendingResourceGeneration = validationResourceGeneration;
-      bridge.offscreenValidationAttemptResourceGeneration = validationResourceGeneration;
-      bridge.offscreenValidationAttemptCount = attemptCount + 1;
-      publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-        status: 'pending',
-        reason: 'native WebGPU offscreen surface draw validation readback is pending',
-        width: widthPx,
-        height: heightPx,
-        resourceGeneration: validationResourceGeneration
-      });
-      const validationPass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: targets.texture.createView(),
-          clearValue: { r: 0, g: 0, b: 0, a: 0 },
-          loadOp: 'clear',
-          storeOp: 'store'
-        }],
-        depthStencilAttachment: {
-          view: targets.depthTexture.createView(),
-          depthClearValue: 1,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store'
-        }
-      });
-      if (opaqueDraws.length > 0) {
-        validationPass.setPipeline(bridge.opaquePipeline);
-        validationPass.setBindGroup(0, drawState.bindGroup);
-        validationPass.setBindGroup(1, bridge.refractionDummyBindGroup);
-        for (const draw of opaqueDraws) {
-          validationPass.drawIndirect(drawState.drawIndirectRowsBuffer, draw.indirectOffsetBytes);
-        }
-      }
-      if (transparentDraws.length > 0) {
-        validationPass.setPipeline(bridge.refractivePipeline);
-        validationPass.setBindGroup(0, drawState.bindGroup);
-        validationPass.setBindGroup(1, bridge.refractionDummyBindGroup);
-        for (const draw of transparentDraws) {
-          validationPass.drawIndirect(drawState.drawIndirectRowsBuffer, draw.indirectOffsetBytes);
-        }
-      }
-      if (vaporDraws.length > 0) {
-        validationPass.setPipeline(bridge.vaporPipeline);
-        validationPass.setBindGroup(0, drawState.bindGroup);
-        validationPass.setBindGroup(1, bridge.refractionDummyBindGroup);
-        for (const draw of vaporDraws) {
-          validationPass.drawIndirect(drawState.drawIndirectRowsBuffer, draw.indirectOffsetBytes);
-        }
-      }
-      // Foreground readiness is generation-scoped to the primary native
-      // surface. SS proxy/additional draws are deliberately excluded: their
-      // pixels must not promote an empty primary surface to visible-ready.
-      bridge.lastSchroederRenderProxyNativeOffscreenValidationSubmitStatus =
-        schroederProxyExecutor?.ready
-          ? 'excluded-from-primary-surface-foreground-proof'
-          : null;
-      bridge.lastSchroederRenderProxyNativeOffscreenValidationDrawCommandCount = 0;
-      bridge.lastSchroederRenderProxyNativeOffscreenValidationDrawInstanceCount = 0;
-      validationPass.end();
-      encoder.copyTextureToBuffer(
-        { texture: targets.texture },
-        {
-          buffer: bridge.offscreenValidationReadbackBuffer,
-          bytesPerRow: readbackBytesPerRow,
-          rowsPerImage: heightPx
-        },
-        {
-          width: widthPx,
-          height: heightPx,
-          depthOrArrayLayers: 1
-        }
-      );
-      return () => {
-        const readbackBuffer = bridge.offscreenValidationReadbackBuffer;
-        const validationTextureForReadback = targets.texture;
-        const validationDepthTextureForReadback = targets.depthTexture;
-        let settled = false;
-        const timeoutHandle = setTimeout(() => {
-          if (settled || bridge.offscreenValidationSerial !== serial) return;
-          settled = true;
-          bridge.offscreenValidationPending = false;
-          bridge.offscreenValidationPendingResourceGeneration = null;
-          readbackBuffer?.destroy?.();
-          validationTextureForReadback?.destroy?.();
-          validationDepthTextureForReadback?.destroy?.();
-          if (bridge.offscreenValidationReadbackBuffer === readbackBuffer) {
-            bridge.offscreenValidationReadbackBuffer = null;
-            bridge.offscreenValidationReadbackBufferSize = 0;
-          }
-          if (bridge.offscreenValidationTexture === validationTextureForReadback) {
-            bridge.offscreenValidationTexture = null;
-          }
-          if (bridge.offscreenValidationDepthTexture === validationDepthTextureForReadback) {
-            bridge.offscreenValidationDepthTexture = null;
-          }
-          publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-            status: 'not-run',
-            reason: 'texture readback unavailable: native WebGPU offscreen surface draw validation timed out',
-            width: widthPx,
-            height: heightPx,
-            resourceGeneration: validationResourceGeneration
-          });
-          flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-            reason: 'native-webgpu-surface-offscreen-validation-timeout'
-          });
-        }, SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS);
-        Promise.resolve(bridge.device?.queue?.onSubmittedWorkDone?.() ?? undefined)
-          .then(() => readbackBuffer.mapAsync(GPU_MAP_MODE.READ))
-          .then(() => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutHandle);
-            if (bridge.offscreenValidationSerial !== serial || bridge.offscreenValidationAbandoned) {
-              readbackBuffer.unmap();
-              if (bridge.offscreenValidationAbandoned) {
-                bridge.offscreenValidationPending = false;
-                readbackBuffer.destroy?.();
-                validationTextureForReadback?.destroy?.();
-                validationDepthTextureForReadback?.destroy?.();
-              }
-              return;
-            }
-            const mappedRange = readbackBuffer.getMappedRange();
-            const bytes = new Uint8Array(mappedRange, 0, readbackSizeBytes);
-            let nonzeroPixelCount = 0;
-            let sample = null;
-            for (let y = 0; y < heightPx; y += 1) {
-              const rowOffset = y * readbackBytesPerRow;
-              for (let x = 0; x < widthPx; x += 1) {
-                const offset = rowOffset + x * 4;
-                const pixelNonzero = (
-                  bytes[offset] > 0
-                  || bytes[offset + 1] > 0
-                  || bytes[offset + 2] > 0
-                  || bytes[offset + 3] > 0
-                );
-                if (pixelNonzero) {
-                  nonzeroPixelCount += 1;
-                  if (!sample) sample = Array.from(bytes.slice(offset, offset + 4));
-                }
-              }
-            }
-            readbackBuffer.unmap();
-            bridge.offscreenValidationPending = false;
-            bridge.offscreenValidationPendingResourceGeneration = null;
-            const currentTargetGeneration = bridge.offscreenValidationTargetResourceGeneration
-              ?? bridge.activeSurfaceResourceOwner?.generation
-              ?? bridge.nativeSurfaceResourceGeneration
-              ?? null;
-            if (Number(currentTargetGeneration) !== validationResourceGeneration) {
-              bridge.offscreenValidationAttemptCount = 0;
-              publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-                status: 'not-run',
-                reason: 'native surface generation changed during offscreen foreground validation',
-                width: widthPx,
-                height: heightPx,
-                resourceGeneration: currentTargetGeneration
-              });
-              invalidateSphNativeWebGpuSurfaceFrame(
-                bridge,
-                'native-surface-generation-changed-during-foreground-validation'
-              );
-              return;
-            }
-            const pixelCount = widthPx * heightPx;
-            publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-              status: nonzeroPixelCount > 0 ? 'passed' : 'failed',
-              reason: nonzeroPixelCount > 0
-                ? `offscreen same-device surface draw validation observed ${nonzeroPixelCount}/${pixelCount} nonzero pixels`
-                : 'offscreen same-device surface draw validation returned transparent black for every sampled pixel',
-              sample,
-              nonzeroPixelCount,
-              pixelCount,
-              width: widthPx,
-              height: heightPx,
-              resourceGeneration: validationResourceGeneration
-            });
-            flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-              reason: 'native-webgpu-surface-offscreen-validation-settled'
-            });
-          })
-          .catch((error) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutHandle);
-            if (bridge.offscreenValidationSerial !== serial) return;
-            bridge.offscreenValidationPending = false;
-            bridge.offscreenValidationPendingResourceGeneration = null;
-            if (bridge.offscreenValidationAbandoned) {
-              readbackBuffer?.destroy?.();
-              validationTextureForReadback?.destroy?.();
-              validationDepthTextureForReadback?.destroy?.();
-              flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-                reason: 'native-webgpu-surface-offscreen-validation-abandoned'
-              });
-              return;
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            if (/external Instance reference no longer exists|mapAsync/i.test(message)) {
-              publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-                status: 'not-run',
-                reason: `native WebGPU offscreen validation readback unavailable in this browser: ${message}`,
-                width: widthPx,
-                height: heightPx,
-                resourceGeneration: validationResourceGeneration
-              });
-              flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-                reason: 'native-webgpu-surface-offscreen-validation-unavailable'
-              });
-              return;
-            }
-            publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-              status: 'error',
-              reason: message,
-              width: widthPx,
-              height: heightPx,
-              resourceGeneration: validationResourceGeneration
-            });
-            flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-              reason: 'native-webgpu-surface-offscreen-validation-error'
-            });
-          });
-      };
-    } catch (error) {
-      bridge.offscreenValidationPending = false;
-      bridge.offscreenValidationPendingResourceGeneration = null;
-      publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-        status: 'error',
-        reason: error instanceof Error ? error.message : String(error),
-        width: widthPx,
-        height: heightPx,
-        resourceGeneration: validationResourceGeneration
-      });
-      return null;
-    }
+  function beginSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, encoder, options = {}) {
+    return beginSphNativeWebGpuSurfaceConsumerOffscreenValidationPass(bridge, encoder, {
+      ...options,
+      ensureOffscreenTargetsFn: ensureSphNativeWebGpuSurfaceOffscreenValidationTargets,
+      publishOffscreenValidationFn: publishSphNativeWebGpuSurfaceConsumerOffscreenValidation,
+      flushDeferredReleasesFn: flushSphNativeWebGpuSurfaceDeferredResourceReleases,
+      invalidateFrameFn: invalidateSphNativeWebGpuSurfaceFrame,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      maxAttempts: SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_MAX_ATTEMPTS,
+      timeoutMs: SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuMapMode: GPU_MAP_MODE
+    });
   }
 
   function scheduleSphNativeWebGpuSurfaceValidationPendingTimeout(bridge) {
-    if (bridge?.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) return;
-    if (bridge.nativeSurfaceValidationPendingTimeoutHandle != null) return;
-    const readbackSerial = bridge.readbackSmokeValidationSerial ?? null;
-    const offscreenSerial = bridge.offscreenValidationSerial ?? null;
-    bridge.nativeSurfaceValidationPendingTimeoutHandle = setTimeout(() => {
-      bridge.nativeSurfaceValidationPendingTimeoutHandle = null;
-      if (
-        bridge.readbackSmokeValidationPending
-        && bridge.readbackSmokeValidationSerial === readbackSerial
-      ) {
-        bridge.readbackSmokeValidationPending = false;
-        publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation(bridge, {
-          status: 'not-run',
-          reason: 'texture readback unavailable: native WebGPU same-device readback smoke validation timed out'
-        });
-      }
-      if (
-        bridge.offscreenValidationPending
-        && bridge.offscreenValidationSerial === offscreenSerial
-      ) {
-        bridge.offscreenValidationPending = false;
-        publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, {
-          status: 'not-run',
-          reason: 'texture readback unavailable: native WebGPU offscreen surface draw validation timed out',
-          width: bridge.offscreenValidationWidth ?? SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX,
-          height: bridge.offscreenValidationHeight ?? SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX
-        });
-        flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-          reason: 'native-webgpu-surface-validation-pending-timeout'
-        });
-      }
-    }, SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS);
+    return scheduleSphNativeWebGpuSurfaceValidationPendingTimeoutForBridge(bridge, {
+      publishReadbackSmokeFn: publishSphNativeWebGpuSurfaceConsumerReadbackSmokeValidation,
+      publishOffscreenValidationFn: publishSphNativeWebGpuSurfaceConsumerOffscreenValidation,
+      flushDeferredReleasesFn: flushSphNativeWebGpuSurfaceDeferredResourceReleases,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      offscreenValidationSizePx: SPH_NATIVE_WEBGPU_SURFACE_OFFSCREEN_VALIDATION_SIZE_PX,
+      timeoutMs: SPH_NATIVE_WEBGPU_SURFACE_VALIDATION_MAP_TIMEOUT_MS
+    });
   }
 
   function createSphResidentSurfaceDrawThreeCompactBridge({
@@ -16404,936 +10729,39 @@ export function createSphPhaseScene(container, {
     surfaceDrawExecution,
     nativeConsumer = null
   } = {}) {
-    const bridgeOwnedAllocations = new Set();
-    const trackBridgeOwnedAllocation = (resource) => {
-      if (resource && typeof resource.destroy === 'function') {
-        bridgeOwnedAllocations.add(resource);
-      }
-      return resource;
-    };
-    const releaseBridgeOwnedAllocations = () => {
-      for (const resource of bridgeOwnedAllocations) {
-        try { resource.destroy(); } catch { /* device teardown */ }
-      }
-      bridgeOwnedAllocations.clear();
-    };
-    const useNativeConsumer = Boolean(nativeConsumer?.context && nativeConsumer?.canvas);
-    const overlayPolicy = useNativeConsumer
-      ? {
-        schema: 'peercompute.ulg.sph-resident-surface-draw-overlay-policy.v0',
-        status: 'surface-draw-native-webgpu-main-canvas',
-        reason: null,
-        mode: 'native-webgpu-main-canvas',
-        enabled: true,
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      }
-      : resolveSceneResidentSurfaceDrawOverlayPolicy({ refresh: true });
-    if (!overlayPolicy.enabled) {
-      return {
-        schema: 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0',
-        status: overlayPolicy.status,
-        reason: overlayPolicy.reason,
-        rendererBridge: 'pending-three-webgpu-binding',
-        visibleRenderSource: 'three-marching-cubes-fallback',
-        overlayPolicy,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
-    try {
-      const gpu = navigatorRef?.gpu || globalThis.navigator?.gpu;
-      const nativeDrawInput = resolveNativeSurfaceDrawInput(surfaceDrawExecution);
-      const surfaceInputBuffer = nativeDrawInput.buffer || null;
-      const surfaceInputLayout = nativeDrawInput.layout;
-      const useCompactPositionRows =
-        surfaceInputLayout === 'webgpu-marching-cubes-compact-position-rows';
-      const cameraBufferByteLength = useCompactPositionRows
-        ? SPH_RESIDENT_SURFACE_DRAW_COMPACT_POSITION_CAMERA_UNIFORM_BYTE_LENGTH
-        : 16 * Float32Array.BYTES_PER_ELEMENT;
-      if (!device?.createRenderPipeline || !surfaceInputBuffer || !surfaceDrawExecution?.drawIndirectRowsBuffer) {
-        return { status: 'surface-draw-overlay-unavailable', reason: 'retained surface input and indirect buffers are required' };
-      }
-      const canvas = useNativeConsumer
-        ? nativeConsumer.canvas
-        : ensureSphResidentSurfaceDrawOverlayCanvas();
-      const context = useNativeConsumer
-        ? nativeConsumer.context
-        : canvas?.getContext?.('webgpu');
-      if (!canvas || !context || !gpu?.getPreferredCanvasFormat) {
-        return { status: 'surface-draw-overlay-unavailable', reason: 'WebGPU canvas context unavailable' };
-      }
-      const format = nativeConsumer?.format || gpu.getPreferredCanvasFormat();
-      if (!useNativeConsumer) resizeSphResidentSurfaceDrawOverlayCanvas({ canvas });
-      if (!useNativeConsumer) {
-        context.configure({
-          device,
-          format,
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
-          alphaMode: 'opaque'
-        });
-      }
-      const bridgeOpticalGpuTable = opticalGpuTable?.recordCount > 0
-        ? opticalGpuTable
-        : buildOpticalGpuTable([{ material: 'unknown', phase: 'unknown' }], {
-            materialProperties: currentMaterialProperties || {}
-          });
-      const bridgeOpticalGpuTableReuseKey = [
-        bridgeOpticalGpuTable.recordCount,
-        bridgeOpticalGpuTable.recordStrideFloats,
-        bridgeOpticalGpuTable.spectralSampleCount,
-        bridgeOpticalGpuTable.spectralSampleStrideFloats
-      ].join(':');
-      const bridgeOpticalGpuTableBindingLayoutSignature =
-        opticalGpuTableBindingLayoutSignature(bridgeOpticalGpuTable);
-      const previousBridge = sphResidentSurfaceDrawRenderBridge;
-      retrySphNativeSurfacePendingProvisionalResourceReceipt(previousBridge);
-      // Optical/material identities and table capacities are runtime data.
-      // Reuse the generic bridge program and replace its table buffers/bind
-      // group below whenever those data change.
-      const canReuseNativeBridge = Boolean(
-        useNativeConsumer
-        && canReuseSphNativeSurfaceDrawRenderBridge(previousBridge, {
-          device,
-          context,
-          format,
-          surfaceInputLayout,
-          cameraBufferByteLength
-        })
-      );
-      if (canReuseNativeBridge) {
-        const opticalGpuBufferUpdateRequired =
-          !opticalGpuTableBufferContentsEqual(
-            previousBridge.opticalGpuTable,
-            bridgeOpticalGpuTable
-          );
-        const nextOpticalGpuBuffers = opticalGpuBufferUpdateRequired
-          ? uploadOpticalGpuTable(device, bridgeOpticalGpuTable)
-          : previousBridge.opticalGpuBuffers;
-        const candidateAllocations = new Set();
-        if (opticalGpuBufferUpdateRequired) {
-          trackBridgeOwnedAllocation(nextOpticalGpuBuffers.recordsBuffer);
-          trackBridgeOwnedAllocation(
-            nextOpticalGpuBuffers.spectralSamplesBuffer
-          );
-          candidateAllocations.add(nextOpticalGpuBuffers.recordsBuffer);
-          candidateAllocations.add(
-            nextOpticalGpuBuffers.spectralSamplesBuffer
-          );
-        }
-        const opticalGpuBufferUpdate = opticalGpuBufferUpdateRequired
-          ? {
-              updated: true,
-              status: 'optical-gpu-buffers-candidate-replacement-staged'
-            }
-          : {
-              updated: false,
-              status: 'optical-gpu-buffers-current-table-retained'
-            };
-        const bindGroup = device.createBindGroup({
-          label: 'ulg-sph-resident-surface-draw-overlay-bind-group',
-          layout: previousBridge.bindGroupLayout,
-          entries: [
-            { binding: 0, resource: { buffer: surfaceInputBuffer } },
-            { binding: 1, resource: { buffer: previousBridge.cameraBuffer } },
-            { binding: 2, resource: { buffer: nextOpticalGpuBuffers.recordsBuffer } },
-            { binding: 3, resource: { buffer: nextOpticalGpuBuffers.spectralSamplesBuffer } },
-            {
-              binding: 4,
-              resource: {
-                buffer: nativeDrawInput.normalBuffer || previousBridge.fieldGradientDummyBuffer
-              }
-            },
-            {
-              binding: 5,
-              resource: {
-                buffer: nativeDrawInput.temperatureBuffer || previousBridge.temperatureDummyBuffer
-              }
-            }
-          ]
-        });
-        const indirectStrideBytes = 4 * Uint32Array.BYTES_PER_ELEMENT;
-        const drawOrder = residentSurfaceDrawOrder(surfaceDrawExecution.surfaces || [], {
-          indirectStrideBytes,
-          cameraPositionM: residentSurfaceCameraPositionM()
-        });
-        const drawOrderSurfaceIndices = drawOrder.map((row) => row.surfaceIndex);
-        const drawOrderIndirectOffsets = drawOrder.map((row) => row.indirectOffsetBytes);
-        const surfaceDrawSurfaces = compactResidentSurfaceDrawSurfaces(
-          surfaceDrawExecution.surfaces || [],
-          8,
-          bridgeOpticalGpuTable
-        );
-        const nativeSurfaceDebugMode = resolveSphNativeWebGpuSurfaceConsumerDebugMode();
-        const updateCount = Math.max(0, Math.round(Number(previousBridge.updateCount) || 0)) + 1;
-        const drawState = {
-          bindGroup,
-          surfaceDrawExecution,
-          surfaceInputBuffer,
-          // Carry additional draws only while their bind groups still point
-          // at the retained optical buffer pair. A table replacement retires
-          // that pair after activation, so its additional draws must be
-          // rebuilt by the normal staged multi-surface path.
-          additionalSurfaceDraws: (
-            !opticalGpuBufferUpdateRequired
-            && previousBridge.drawState?.surfaceDrawExecution
-              ?.schroederSpatialSourceFamily
-              === surfaceDrawExecution?.schroederSpatialSourceFamily
-            && Array.isArray(previousBridge.drawState?.additionalSurfaceDraws)
-          )
-            ? previousBridge.drawState.additionalSurfaceDraws
-            : [],
-          drawIndirectRowsBuffer: surfaceDrawExecution.drawIndirectRowsBuffer,
-          surfaceCount: surfaceDrawExecution.surfaceCount,
-          sourceSurfaceCount: surfaceDrawExecution.surfaceCount,
-          surfaces: surfaceDrawSurfaces,
-          drawOrder,
-          drawOrderSurfaceIndices,
-          drawOrderIndirectOffsets,
-          drawOrderingPolicy: 'resident-surface-render-order-depth-policy',
-          depthPolicy: 'all-surfaces-depth-write',
-          depthAttachmentFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-          transparencyCompositeMode: 'disabled-opaque-pbr',
-          surfaceAlphaMode: 'opaque',
-          surfaceBlendEnabled: false,
-          surfaceDepthWriteEnabled: true,
-          oitAccumFormat: null,
-          oitRevealFormat: null,
-          opticalRenderSource: 'closure-derived-optical-gpu-table',
-          opticalGpuBufferUpdateStatus: opticalGpuBufferUpdate.status,
-          opticalRecordCount: bridgeOpticalGpuTable.recordCount,
-          opticalRecordStrideFloats: bridgeOpticalGpuTable.recordStrideFloats,
-          opticalSpectralSampleCount: bridgeOpticalGpuTable.spectralSampleCount,
-          opticalSpectralSampleStrideFloats: bridgeOpticalGpuTable.spectralSampleStrideFloats,
-          temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
-          indirectStrideBytes,
-          surfaceInputLayout,
-          surfaceInputRowStrideFloats: nativeDrawInput.rowStrideFloats,
-          packedNormalBuffer: nativeDrawInput.normalBuffer || null,
-          packedNormalBufferByteLength: nativeDrawInput.normalBufferByteLength || 0,
-          packedNormalRowCount: nativeDrawInput.normalRowCount || 0,
-          packedNormalEncoding: nativeDrawInput.normalEncoding || null,
-          packedNormalSurfaceGenerationId: nativeDrawInput.normalSurfaceGenerationId ?? null,
-          vertexTemperatureBuffer: nativeDrawInput.temperatureBuffer || null,
-          vertexTemperatureBufferByteLength: nativeDrawInput.temperatureBufferByteLength || 0,
-          vertexTemperatureRowCount: nativeDrawInput.temperatureRowCount || 0,
-          vertexTemperatureEncoding: nativeDrawInput.temperatureEncoding || null,
-          vertexTemperatureSurfaceGenerationId:
-            nativeDrawInput.temperatureSurfaceGenerationId ?? null,
-          vertexTemperatureVolumeGenerationId:
-            nativeDrawInput.temperatureVolumeGenerationId ?? null,
-          vertexTemperatureAdditionalSubmitCount:
-            nativeDrawInput.temperatureAdditionalSubmitCount ?? null,
-          compactPositionDrawState: nativeDrawInput.compactPositionDrawState
-        };
-        // A reuse candidate only changes the fields assigned below. Inherit
-        // immutable/unmodified bridge state instead of copying the complete
-        // (large) published bridge on every surface refresh. The mutable
-        // nested records that candidate rendering can touch remain private,
-        // so activation and rollback retain their transactional isolation.
-        const stagedBridge = Object.assign(Object.create(previousBridge), {
-          backgroundImageRenderer: previousBridge.backgroundImageRenderer
-            ? { ...previousBridge.backgroundImageRenderer }
-            : null,
-          boxWireframe: previousBridge.boxWireframe
-            ? {
-                ...previousBridge.boxWireframe,
-                paramsArray: previousBridge.boxWireframe.paramsArray
-                  ? new Float32Array(previousBridge.boxWireframe.paramsArray)
-                  : new Float32Array(24)
-              }
-            : null,
-          additionalSurfaceCameraBuffers: new Map(
-            previousBridge.additionalSurfaceCameraBuffers || []
-          ),
-          nativeSurfaceDeferredResourceReleases: [
-            ...(previousBridge.nativeSurfaceDeferredResourceReleases || [])
-          ],
-          retiredSurfaceResourceOwners: [
-            ...(previousBridge.retiredSurfaceResourceOwners || [])
-          ],
-          retiredBackgroundImageTextures: [
-            ...(previousBridge.retiredBackgroundImageTextures || [])
-          ]
-        });
-        Object.assign(stagedBridge, {
-          released: false,
-          status: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_STATUS,
-          rendererBridge: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
-          visibleRenderSource: 'resident-surface-draw-native-webgpu-consumer',
-          reason: null,
-          overlayPolicy,
-          canvas,
-          context,
-          device,
-          format,
-          engineIntegration: 'native-webgpu-engine-main-canvas-no-overlay',
-          externalGpuBufferGeometry: true,
-          externalGpuBufferByteLength: nativeDrawInput.byteLength,
-          externalGpuBufferVertexRowStrideFloats: nativeDrawInput.rowStrideFloats,
-          externalGpuBufferInputLayout: surfaceInputLayout,
-          externalGpuBufferNormalAttribute: Boolean(nativeDrawInput.normalAttribute),
-          externalGpuBufferPackedNormalByteLength: nativeDrawInput.normalBufferByteLength || 0,
-          externalGpuBufferPackedNormalRowCount: nativeDrawInput.normalRowCount || 0,
-          externalGpuBufferPackedNormalEncoding: nativeDrawInput.normalEncoding || null,
-          externalGpuBufferPackedNormalSurfaceGenerationId:
-            nativeDrawInput.normalSurfaceGenerationId ?? null,
-          externalGpuBufferPackedNormalAdditionalSubmitCount:
-            nativeDrawInput.normalAdditionalSubmitCount ?? null,
-          externalGpuBufferVertexTemperature: Boolean(nativeDrawInput.temperatureAttribute),
-          externalGpuBufferVertexTemperatureByteLength:
-            nativeDrawInput.temperatureBufferByteLength || 0,
-          externalGpuBufferVertexTemperatureRowCount:
-            nativeDrawInput.temperatureRowCount || 0,
-          externalGpuBufferVertexTemperatureEncoding:
-            nativeDrawInput.temperatureEncoding || null,
-          externalGpuBufferVertexTemperatureSurfaceGenerationId:
-            nativeDrawInput.temperatureSurfaceGenerationId ?? null,
-          externalGpuBufferVertexTemperatureVolumeGenerationId:
-            nativeDrawInput.temperatureVolumeGenerationId ?? null,
-          externalGpuBufferVertexTemperatureAdditionalSubmitCount:
-            nativeDrawInput.temperatureAdditionalSubmitCount ?? null,
-          externalGpuBufferVertexTemperatureDisabledReason:
-            nativeDrawInput.temperatureAttributeDisabledReason ?? null,
-          externalGpuBufferNormalAttributeDisabledReason:
-            nativeDrawInput.normalAttributeDisabledReason,
-          compactPositionDirectInput: useCompactPositionRows,
-          compactPositionDirectInputByteLength:
-            useCompactPositionRows ? nativeDrawInput.byteLength : 0,
-          compactPositionDirectInputVertexCount:
-            useCompactPositionRows ? nativeDrawInput.sourceVertexRowCount : 0,
-          externalGpuBufferIndirect: Boolean(surfaceDrawExecution?.drawIndirectRowsBufferRetained),
-          externalGpuBufferIndirectRuntimeValidated: true,
-          externalGpuBufferIndirectDisabledReason: null,
-          nativeWebGpuSurfaceConsumer: true,
-          nativeWebGpuSurfaceConsumerEngineIntegration: nativeConsumer?.engineIntegration ?? null,
-          nativeWebGpuSurfaceConsumerRuntimeValidated: Boolean(nativeConsumer?.runtimeValidated),
-          deviceLost: Boolean(nativeConsumer?.deviceLost),
-          deviceLostReason: nativeConsumer?.deviceLostReason ?? null,
-          deviceLostInfo: nativeConsumer?.deviceLostInfo ?? null,
-          nativeWebGpuSurfaceConsumerPixelValidationStatus:
-            nativeConsumer?.pixelValidationStatus || previousBridge.nativeWebGpuSurfaceConsumerPixelValidationStatus || 'not-run',
-          configuredCanvasWidth: nativeConsumer?.configuredCanvasWidth ?? canvas.width ?? null,
-          configuredCanvasHeight: nativeConsumer?.configuredCanvasHeight ?? canvas.height ?? null,
-          configuredFormat: nativeConsumer?.configuredFormat ?? format,
-          configuredDevice: nativeConsumer?.configuredDevice ?? device,
-          configuredUsage: nativeConsumer?.configuredUsage
-            ?? SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-          contextConfigureCount: nativeConsumer?.contextConfigureCount ?? previousBridge.contextConfigureCount ?? 0,
-          lastContextConfigureReason:
-            nativeConsumer?.lastContextConfigureReason ?? previousBridge.lastContextConfigureReason ?? null,
-          pixelValidationStatus:
-            nativeConsumer?.pixelValidationStatus || previousBridge.pixelValidationStatus || 'not-run',
-          nativeWebGpuSurfaceConsumerOffscreenValidationStatus:
-            nativeConsumer?.offscreenValidationStatus || previousBridge.nativeWebGpuSurfaceConsumerOffscreenValidationStatus || 'not-run',
-          nativeSurfaceDebugMode,
-          lastNativeSurfaceDebugMode: nativeSurfaceDebugMode,
-          lastNativeSurfaceDebugStatus: null,
-          lastNativeSurfaceDebugSkippedDrawCount: null,
-          lastNativeSurfaceDebugClearValue: null,
-          readbackSmokeValidationStatus:
-            nativeConsumer?.readbackSmokeValidationStatus || previousBridge.readbackSmokeValidationStatus || 'not-run',
-          readbackSmokeValidationReason:
-            nativeConsumer?.readbackSmokeValidationReason || previousBridge.readbackSmokeValidationReason || null,
-          readbackSmokeValidationSample: Array.isArray(nativeConsumer?.readbackSmokeValidationSample)
-            ? [...nativeConsumer.readbackSmokeValidationSample]
-            : (Array.isArray(previousBridge.readbackSmokeValidationSample)
-              ? [...previousBridge.readbackSmokeValidationSample]
-              : null),
-          offscreenValidationStatus:
-            nativeConsumer?.offscreenValidationStatus || previousBridge.offscreenValidationStatus || 'not-run',
-          offscreenValidationReason:
-            nativeConsumer?.offscreenValidationReason || previousBridge.offscreenValidationReason || null,
-          offscreenValidationSample: Array.isArray(nativeConsumer?.offscreenValidationSample)
-            ? [...nativeConsumer.offscreenValidationSample]
-            : (Array.isArray(previousBridge.offscreenValidationSample)
-              ? [...previousBridge.offscreenValidationSample]
-              : null),
-          offscreenValidationNonzeroPixelCount:
-            nativeConsumer?.offscreenValidationNonzeroPixelCount ?? previousBridge.offscreenValidationNonzeroPixelCount ?? null,
-          offscreenValidationPixelCount:
-            nativeConsumer?.offscreenValidationPixelCount ?? previousBridge.offscreenValidationPixelCount ?? null,
-          backgroundClearValue: residentSurfaceDrawBackgroundClearValue(),
-          drawState,
-          surfaceInputLayout,
-          surfaceInputRowStrideFloats: nativeDrawInput.rowStrideFloats,
-          cameraBufferByteLength,
-          drawOrderingPolicy: 'resident-surface-render-order-depth-policy',
-          drawOrderSurfaceIndices,
-          drawOrderIndirectOffsets,
-          drawOrderCount: drawOrder.length,
-          depthPolicy: 'all-surfaces-depth-write',
-          depthAttachmentFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-          transparencyCompositeMode: 'disabled-opaque-pbr',
-          surfaceAlphaMode: 'opaque',
-          surfaceBlendEnabled: false,
-          surfaceDepthWriteEnabled: true,
-          oitAccumFormat: null,
-          oitRevealFormat: null,
-          opticalRenderSource: 'closure-derived-optical-gpu-table',
-          opticalGpuBuffers: nextOpticalGpuBuffers,
-          opticalGpuTable: bridgeOpticalGpuTable,
-          opticalGpuTableReuseKey: bridgeOpticalGpuTableReuseKey,
-          opticalGpuTableBindingLayoutSignature:
-            bridgeOpticalGpuTableBindingLayoutSignature,
-          opticalGpuBufferUpdateStatus: opticalGpuBufferUpdate.status,
-          opticalRecordCount: bridgeOpticalGpuTable.recordCount,
-          opticalRecordStrideFloats: bridgeOpticalGpuTable.recordStrideFloats,
-          opticalSpectralSampleCount: bridgeOpticalGpuTable.spectralSampleCount,
-          opticalSpectralSampleStrideFloats: bridgeOpticalGpuTable.spectralSampleStrideFloats,
-          temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
-          retainedPreviousOverlay: false,
-          lastRenderStatus: 'native-webgpu-surface-consumer-pending',
-          threeRenderBridgeReused: true,
-          updateCount,
-          nativeSurfaceRenderBridgeReuseStatus: 'native-webgpu-surface-consumer-bridge-reused'
-        });
-        const stagedCandidate = stageSphNativeSurfaceRenderBridgeCandidate(
-          stagedBridge,
-          {
-          kind: 'reuse',
-          previousBridge,
-          previousOpticalGpuTable: previousBridge.opticalGpuTable,
-          previousOpticalGpuBuffers: previousBridge.opticalGpuBuffers,
-          nextOpticalGpuTable: bridgeOpticalGpuTable,
-          nextOpticalGpuBuffers,
-          opticalGpuBufferUpdateRequired,
-          opticalGpuBufferUpdate,
-          candidateAllocations,
-          candidateAllocationsTransferred: false
-          }
-        );
-        // From this point the staged transaction, rather than the constructor
-        // catch, owns the private replacement allocations.
-        bridgeOwnedAllocations.clear();
-        return stagedCandidate;
-      }
-      const module = device.createShaderModule({
-        label: 'ulg-sph-resident-surface-draw-overlay',
-        code: useCompactPositionRows
-          ? SPH_RESIDENT_SURFACE_DRAW_COMPACT_POSITION_WGSL
-          : SPH_RESIDENT_SURFACE_DRAW_OVERLAY_WGSL
-      });
-      const opticalGpuBuffers = uploadOpticalGpuTable(
-        device,
-        bridgeOpticalGpuTable
-      );
-      trackBridgeOwnedAllocation(opticalGpuBuffers.recordsBuffer);
-      trackBridgeOwnedAllocation(opticalGpuBuffers.spectralSamplesBuffer);
-      const bindGroupLayout = device.createBindGroupLayout({
-        label: 'ulg-sph-resident-surface-draw-overlay-bind-group-layout',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPU_SHADER_STAGE.VERTEX,
-            buffer: { type: 'read-only-storage' }
-          },
-          {
-            binding: 1,
-            // The fragment stage reads the camera uniform too (view
-            // direction and emissive temperature), not just the transform.
-            visibility: GPU_SHADER_STAGE.VERTEX | GPU_SHADER_STAGE.FRAGMENT,
-            buffer: { type: 'uniform' }
-          },
-          {
-            binding: 2,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            buffer: { type: 'read-only-storage' }
-          },
-          {
-            binding: 3,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            buffer: { type: 'read-only-storage' }
-          },
-          {
-            binding: 4,
-            visibility: GPU_SHADER_STAGE.VERTEX,
-            buffer: { type: 'read-only-storage' }
-          },
-          {
-            binding: 5,
-            visibility: GPU_SHADER_STAGE.VERTEX,
-            buffer: { type: 'read-only-storage' }
-          }
-        ]
-      });
-      const refractionBindGroupLayout = device.createBindGroupLayout({
-        label: 'ulg-sph-resident-surface-draw-refraction-bind-group-layout',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            texture: { sampleType: 'float' }
-          },
-          {
-            binding: 1,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            sampler: { type: 'filtering' }
-          },
-          {
-            binding: 2,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            texture: { sampleType: 'float' }
-          },
-          {
-            binding: 3,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            sampler: { type: 'filtering' }
-          },
-          {
-            binding: 4,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            texture: { sampleType: 'depth' }
-          },
-          {
-            binding: 5,
-            visibility: GPU_SHADER_STAGE.FRAGMENT,
-            texture: { sampleType: 'depth' }
-          }
-        ]
-      });
-      const pipelineLayout = device.createPipelineLayout({
-        label: 'ulg-sph-resident-surface-draw-overlay-pipeline-layout',
-        bindGroupLayouts: [bindGroupLayout, refractionBindGroupLayout]
-      });
-      const createOverlayPipeline = ({
-        label,
-        depthWriteEnabled = true,
-        blend = null
-      }) => device.createRenderPipeline({
-        label,
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vs_main'
-        },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [{
-            format,
-            ...(blend ? { blend } : {})
-          }]
-        },
-        primitive: {
-          topology: 'triangle-list',
-          // The marching-cubes kernel enforces outward winding
-          // (sv_emit_triangle outward_hint), so back faces are interior
-          // walls and are excluded from both opaque PBR passes.
-          cullMode: 'back'
-        },
-        depthStencil: {
-          format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-          depthWriteEnabled,
-          depthCompare: 'less-equal'
-        }
-      });
-      const opaquePipeline = createOverlayPipeline({
-        label: 'ulg-sph-resident-surface-draw-overlay-opaque-depth'
-      });
-      const refractivePipeline = createOverlayPipeline({
-        label: 'ulg-sph-resident-surface-draw-overlay-refractive-depth-write'
-      });
-      const vaporPipeline = createOverlayPipeline({
-        label: 'ulg-sph-resident-surface-draw-overlay-vapor-alpha-blend',
-        depthWriteEnabled: false,
-        // resident_surface_color returns premultiplied vapor RGB.
-        blend: {
-          color: {
-            srcFactor: 'one',
-            dstFactor: 'one-minus-src-alpha',
-            operation: 'add'
-          },
-          alpha: {
-            srcFactor: 'one',
-            dstFactor: 'one-minus-src-alpha',
-            operation: 'add'
-          }
-        }
-      });
-      const refractiveBackfacePipeline = useCompactPositionRows
-        ? device.createRenderPipeline({
-            label: 'ulg-sph-resident-surface-draw-refractive-backface-depth',
-            layout: pipelineLayout,
-            vertex: {
-              module,
-              entryPoint: 'vs_main'
-            },
-            primitive: {
-              topology: 'triangle-list',
-              cullMode: 'front'
-            },
-            depthStencil: {
-              format: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
-              depthWriteEnabled: true,
-              depthCompare: 'less'
-            }
-          })
-        : null;
-      const cameraBuffer = trackBridgeOwnedAllocation(device.createBuffer({
-        label: 'ulg-sph-resident-surface-draw-camera',
-        size: cameraBufferByteLength,
-        usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-      }));
-      const refractionSampler = device.createSampler({
-        label: 'ulg-sph-resident-surface-draw-refraction-sampler',
-        magFilter: 'linear',
-        minFilter: 'linear',
-        addressModeU: 'clamp-to-edge',
-        addressModeV: 'clamp-to-edge'
-      });
-      const refractionDummyTexture = trackBridgeOwnedAllocation(device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-dummy',
-        size: [1, 1, 1],
-        format: 'rgba8unorm',
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST
-      }));
-      const refractionBackfaceDummyTexture = trackBridgeOwnedAllocation(device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-backface-dummy',
-        size: [1, 1, 1],
-        format: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-      }));
-      const refractionBackfaceDummyView = refractionBackfaceDummyTexture.createView();
-      const refractionOpaqueDepthDummyTexture = trackBridgeOwnedAllocation(device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-refraction-opaque-depth-dummy',
-        size: [1, 1, 1],
-        format: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-      }));
-      const refractionOpaqueDepthDummyView = refractionOpaqueDepthDummyTexture.createView();
-      // Environment sampler wraps in longitude (latlong seam) and walks the
-      // prefiltered mip chain for roughness-indexed lookups.
-      const envSampler = device.createSampler({
-        label: 'ulg-sph-resident-surface-draw-env-sampler',
-        magFilter: 'linear',
-        minFilter: 'linear',
-        mipmapFilter: 'linear',
-        addressModeU: 'repeat',
-        addressModeV: 'clamp-to-edge'
-      });
-      const envDummyTexture = trackBridgeOwnedAllocation(device.createTexture({
-        label: 'ulg-sph-resident-surface-draw-env-dummy',
-        size: [1, 1, 1],
-        format: 'rgba8unorm',
-        usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST
-      }));
-      const envDummyView = envDummyTexture.createView();
-      const refractionDummyBindGroup = device.createBindGroup({
-        label: 'ulg-sph-resident-surface-draw-refraction-dummy-bind-group',
-        layout: refractionBindGroupLayout,
-        entries: [
-          { binding: 0, resource: refractionDummyTexture.createView() },
-          { binding: 1, resource: refractionSampler },
-          { binding: 2, resource: envDummyView },
-          { binding: 3, resource: envSampler },
-          { binding: 4, resource: refractionBackfaceDummyView },
-          { binding: 5, resource: refractionOpaqueDepthDummyView }
-        ]
-      });
-      const fieldGradientDummyBuffer = trackBridgeOwnedAllocation(device.createBuffer({
-        label: 'ulg-sph-resident-surface-draw-field-gradient-dummy',
-        size: 16,
-        usage: GPU_BUFFER_USAGE.STORAGE
-      }));
-      const temperatureDummyBuffer = trackBridgeOwnedAllocation(device.createBuffer({
-        label: 'ulg-sph-resident-surface-draw-temperature-dummy',
-        size: 16,
-        usage: GPU_BUFFER_USAGE.STORAGE
-      }));
-      const bindGroup = device.createBindGroup({
-        label: 'ulg-sph-resident-surface-draw-overlay-bind-group',
-        layout: bindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: surfaceInputBuffer } },
-          { binding: 1, resource: { buffer: cameraBuffer } },
-          { binding: 2, resource: { buffer: opticalGpuBuffers.recordsBuffer } },
-          { binding: 3, resource: { buffer: opticalGpuBuffers.spectralSamplesBuffer } },
-          {
-            binding: 4,
-            resource: {
-              buffer: nativeDrawInput.normalBuffer || fieldGradientDummyBuffer
-            }
-          },
-          {
-            binding: 5,
-            resource: {
-              buffer: nativeDrawInput.temperatureBuffer || temperatureDummyBuffer
-            }
-          }
-        ]
-      });
-      const indirectStrideBytes = 4 * Uint32Array.BYTES_PER_ELEMENT;
-      const drawOrder = residentSurfaceDrawOrder(surfaceDrawExecution.surfaces || [], {
-        indirectStrideBytes,
-        cameraPositionM: residentSurfaceCameraPositionM()
-      });
-        const surfaceDrawSurfaces = compactResidentSurfaceDrawSurfaces(
-          surfaceDrawExecution.surfaces || [],
-          8,
-          bridgeOpticalGpuTable
-        );
-        const nativeSurfaceDebugMode = useNativeConsumer
-          ? resolveSphNativeWebGpuSurfaceConsumerDebugMode()
-          : 'none';
-        const bridge = {
-          released: false,
-          schema: 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0',
-        status: useNativeConsumer
-          ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_STATUS
-          : 'webgpu-storage-indirect-overlay-ready',
-        rendererBridge: useNativeConsumer
-          ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-          : 'webgpu-storage-indirect-overlay',
-        visibleRenderSource: useNativeConsumer
-          ? 'resident-surface-draw-native-webgpu-consumer'
-          : 'resident-surface-draw-buffers',
-        overlayPolicy,
-        canvas,
-        context,
-        device,
-        format,
-        engineIntegration: useNativeConsumer
-          ? 'native-webgpu-engine-main-canvas-no-overlay'
-          : 'webgpu-overlay-canvas',
-        externalGpuBufferGeometry: useNativeConsumer,
-        externalGpuBufferByteLength:
-          useNativeConsumer ? nativeDrawInput.byteLength : 0,
-        externalGpuBufferVertexRowStrideFloats:
-          useNativeConsumer ? nativeDrawInput.rowStrideFloats : 0,
-        externalGpuBufferInputLayout: useNativeConsumer ? surfaceInputLayout : null,
-        externalGpuBufferNormalAttribute: Boolean(nativeDrawInput.normalAttribute),
-        externalGpuBufferPackedNormalByteLength: nativeDrawInput.normalBufferByteLength || 0,
-        externalGpuBufferPackedNormalRowCount: nativeDrawInput.normalRowCount || 0,
-        externalGpuBufferPackedNormalEncoding: nativeDrawInput.normalEncoding || null,
-        externalGpuBufferPackedNormalSurfaceGenerationId:
-          nativeDrawInput.normalSurfaceGenerationId ?? null,
-        externalGpuBufferPackedNormalAdditionalSubmitCount:
-          nativeDrawInput.normalAdditionalSubmitCount ?? null,
-        externalGpuBufferVertexTemperature: Boolean(nativeDrawInput.temperatureAttribute),
-        externalGpuBufferVertexTemperatureByteLength:
-          nativeDrawInput.temperatureBufferByteLength || 0,
-        externalGpuBufferVertexTemperatureRowCount:
-          nativeDrawInput.temperatureRowCount || 0,
-        externalGpuBufferVertexTemperatureEncoding:
-          nativeDrawInput.temperatureEncoding || null,
-        externalGpuBufferVertexTemperatureSurfaceGenerationId:
-          nativeDrawInput.temperatureSurfaceGenerationId ?? null,
-        externalGpuBufferVertexTemperatureVolumeGenerationId:
-          nativeDrawInput.temperatureVolumeGenerationId ?? null,
-        externalGpuBufferVertexTemperatureAdditionalSubmitCount:
-          nativeDrawInput.temperatureAdditionalSubmitCount ?? null,
-        externalGpuBufferVertexTemperatureDisabledReason:
-          nativeDrawInput.temperatureAttributeDisabledReason ?? null,
-        externalGpuBufferNormalAttributeDisabledReason: useNativeConsumer
-          ? nativeDrawInput.normalAttributeDisabledReason
-          : null,
-        compactPositionDirectInput: Boolean(useNativeConsumer && useCompactPositionRows),
-        compactPositionDirectInputByteLength:
-          useNativeConsumer && useCompactPositionRows ? nativeDrawInput.byteLength : 0,
-        compactPositionDirectInputVertexCount:
-          useNativeConsumer && useCompactPositionRows ? nativeDrawInput.sourceVertexRowCount : 0,
-        externalGpuBufferIndirect: Boolean(
-          useNativeConsumer && surfaceDrawExecution?.drawIndirectRowsBufferRetained
-        ),
-        externalGpuBufferIndirectRuntimeValidated: useNativeConsumer,
-        externalGpuBufferIndirectDisabledReason: null,
-        nativeWebGpuSurfaceConsumer: useNativeConsumer,
-        nativeWebGpuSurfaceConsumerEngineIntegration:
-          nativeConsumer?.engineIntegration ?? null,
-        nativeWebGpuSurfaceConsumerRuntimeValidated: Boolean(nativeConsumer?.runtimeValidated),
-        deviceLost: Boolean(nativeConsumer?.deviceLost),
-        deviceLostReason: nativeConsumer?.deviceLostReason ?? null,
-        deviceLostInfo: nativeConsumer?.deviceLostInfo ?? null,
-        nativeWebGpuSurfaceConsumerPixelValidationStatus:
-          nativeConsumer?.pixelValidationStatus || 'not-run',
-        configuredCanvasWidth: nativeConsumer?.configuredCanvasWidth ?? canvas.width ?? null,
-        configuredCanvasHeight: nativeConsumer?.configuredCanvasHeight ?? canvas.height ?? null,
-        configuredFormat: nativeConsumer?.configuredFormat ?? format,
-        configuredDevice: nativeConsumer?.configuredDevice ?? device,
-        configuredUsage: nativeConsumer?.configuredUsage
-          ?? SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
-        contextConfigureCount: nativeConsumer?.contextConfigureCount ?? 0,
-        lastContextConfigureReason: nativeConsumer?.lastContextConfigureReason ?? null,
-        pixelValidationStatus: nativeConsumer?.pixelValidationStatus || 'not-run',
-        enableRuntimePixelReadback: enableNativeSurfacePixelValidation,
-        pixelValidationReadbackSource: enableNativeSurfacePixelValidation
-          ? 'native-canvas-current-texture'
-          : 'disabled',
-          nativeWebGpuSurfaceConsumerOffscreenValidationStatus:
-            nativeConsumer?.offscreenValidationStatus || 'not-run',
-          nativeSurfaceDebugMode,
-          lastNativeSurfaceDebugMode: nativeSurfaceDebugMode,
-            lastNativeSurfaceDebugStatus: null,
-            lastNativeSurfaceDebugSkippedDrawCount: null,
-            lastNativeSurfaceDebugClearValue: null,
-            nativeSurfaceDeferredResourceReleases: [],
-            nativeSurfaceDeferredResourceReleaseStatus:
-              'native-webgpu-surface-resource-release-idle',
-            nativeSurfaceDeferredResourceReleaseReason: null,
-            nativeSurfaceDeferredResourceReleasePending: 0,
-            nativeSurfaceConsumerInFlightSubmitCount: 0,
-            readbackSmokeValidationStatus: nativeConsumer?.readbackSmokeValidationStatus || 'not-run',
-            readbackSmokeValidationReason: nativeConsumer?.readbackSmokeValidationReason || null,
-            readbackSmokeValidationSample: Array.isArray(nativeConsumer?.readbackSmokeValidationSample)
-              ? [...nativeConsumer.readbackSmokeValidationSample]
-              : null,
-            readbackSmokeValidationAttemptCount: 0,
-            offscreenValidationStatus: nativeConsumer?.offscreenValidationStatus || 'not-run',
-        offscreenValidationReason: nativeConsumer?.offscreenValidationReason || null,
-        offscreenValidationSample: Array.isArray(nativeConsumer?.offscreenValidationSample)
-          ? [...nativeConsumer.offscreenValidationSample]
-          : null,
-        offscreenValidationNonzeroPixelCount:
-          nativeConsumer?.offscreenValidationNonzeroPixelCount ?? null,
-        offscreenValidationPixelCount: nativeConsumer?.offscreenValidationPixelCount ?? null,
-        offscreenValidationAttemptCount: 0,
-        backgroundClearValue: useNativeConsumer
-          ? residentSurfaceDrawBackgroundClearValue()
-          : { r: 0, g: 0, b: 0, a: 0 },
-        pipeline: opaquePipeline,
-        opaquePipeline,
-        refractivePipeline,
-        vaporPipeline,
-        refractiveBackfacePipeline,
-        transparentPipeline: null,
-        transparentOitPipeline: null,
-        bindGroupLayout,
-        pipelineLayout,
-        oitCompositePipeline: null,
-        oitCompositeBindGroupLayout: null,
-        oitCompositePipelineLayout: null,
-        oitSampler: null,
-        cameraBuffer,
-        cameraBufferByteLength,
-        fieldGradientDummyBuffer,
-        temperatureDummyBuffer,
-        refractionBindGroupLayout,
-        refractionSampler,
-        refractionDummyTexture,
-        refractionBackfaceDummyTexture,
-        refractionBackfaceDummyView,
-        refractionOpaqueDepthDummyTexture,
-        refractionOpaqueDepthDummyView,
-        refractionDummyBindGroup,
-        envSampler,
-        envDummyTexture,
-        envDummyView,
-        surfaceInputLayout,
-        surfaceInputRowStrideFloats: nativeDrawInput.rowStrideFloats,
-        drawState: {
-          bindGroup,
-          surfaceDrawExecution,
-          surfaceInputBuffer,
-          // Fresh bridge: old bind groups reference the replaced bridge's
-          // optical buffers, so nothing safe to carry - the attach at the end
-          // of this refresh repopulates. (The hot path is the reuse branch,
-          // which does carry entries across the per-refresh swap.)
-          additionalSurfaceDraws: [],
-          drawIndirectRowsBuffer: surfaceDrawExecution.drawIndirectRowsBuffer,
-          surfaceCount: surfaceDrawExecution.surfaceCount,
-          sourceSurfaceCount: surfaceDrawExecution.surfaceCount,
-          surfaces: surfaceDrawSurfaces,
-          drawOrder,
-          drawOrderSurfaceIndices: drawOrder.map((row) => row.surfaceIndex),
-          drawOrderIndirectOffsets: drawOrder.map((row) => row.indirectOffsetBytes),
-          drawOrderingPolicy: 'resident-surface-render-order-depth-policy',
-          depthPolicy: 'all-surfaces-depth-write',
-          depthAttachmentFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-          transparencyCompositeMode: 'disabled-opaque-pbr',
-          surfaceAlphaMode: 'opaque',
-          surfaceBlendEnabled: false,
-          surfaceDepthWriteEnabled: true,
-          oitAccumFormat: null,
-          oitRevealFormat: null,
-          opticalRenderSource: 'closure-derived-optical-gpu-table',
-          opticalRecordCount: bridgeOpticalGpuTable.recordCount,
-          opticalRecordStrideFloats: bridgeOpticalGpuTable.recordStrideFloats,
-          opticalSpectralSampleCount: bridgeOpticalGpuTable.spectralSampleCount,
-          opticalSpectralSampleStrideFloats: bridgeOpticalGpuTable.spectralSampleStrideFloats,
-          temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
-          indirectStrideBytes,
-          surfaceInputLayout,
-          surfaceInputRowStrideFloats: nativeDrawInput.rowStrideFloats,
-          packedNormalBuffer: nativeDrawInput.normalBuffer || null,
-          packedNormalBufferByteLength: nativeDrawInput.normalBufferByteLength || 0,
-          packedNormalRowCount: nativeDrawInput.normalRowCount || 0,
-          packedNormalEncoding: nativeDrawInput.normalEncoding || null,
-          packedNormalSurfaceGenerationId: nativeDrawInput.normalSurfaceGenerationId ?? null,
-          vertexTemperatureBuffer: nativeDrawInput.temperatureBuffer || null,
-          vertexTemperatureBufferByteLength: nativeDrawInput.temperatureBufferByteLength || 0,
-          vertexTemperatureRowCount: nativeDrawInput.temperatureRowCount || 0,
-          vertexTemperatureEncoding: nativeDrawInput.temperatureEncoding || null,
-          vertexTemperatureSurfaceGenerationId:
-            nativeDrawInput.temperatureSurfaceGenerationId ?? null,
-          vertexTemperatureVolumeGenerationId:
-            nativeDrawInput.temperatureVolumeGenerationId ?? null,
-          vertexTemperatureAdditionalSubmitCount:
-            nativeDrawInput.temperatureAdditionalSubmitCount ?? null,
-          compactPositionDrawState: nativeDrawInput.compactPositionDrawState
-        },
-        drawOrderingPolicy: 'resident-surface-render-order-depth-policy',
-        drawOrderSurfaceIndices: drawOrder.map((row) => row.surfaceIndex),
-        drawOrderIndirectOffsets: drawOrder.map((row) => row.indirectOffsetBytes),
-        drawOrderCount: drawOrder.length,
-        depthPolicy: 'all-surfaces-depth-write',
-        depthAttachmentFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-        depthAttachmentReady: false,
-        transparencyCompositeMode: 'disabled-opaque-pbr',
-        surfaceAlphaMode: 'opaque',
-        surfaceBlendEnabled: false,
-        surfaceDepthWriteEnabled: true,
-        oitAccumFormat: null,
-        oitRevealFormat: null,
-        oitTargetsReady: false,
-        opticalGpuBuffers,
-        opticalGpuTable: bridgeOpticalGpuTable,
-        opticalGpuTableReuseKey: bridgeOpticalGpuTableReuseKey,
-        opticalGpuTableBindingLayoutSignature:
-          bridgeOpticalGpuTableBindingLayoutSignature,
-        opticalGpuBufferUpdateStatus: 'optical-gpu-buffers-uploaded',
-        opticalRenderSource: 'closure-derived-optical-gpu-table',
-        opticalRecordCount: bridgeOpticalGpuTable.recordCount,
-        opticalRecordStrideFloats: bridgeOpticalGpuTable.recordStrideFloats,
-        opticalSpectralSampleCount: bridgeOpticalGpuTable.spectralSampleCount,
-        opticalSpectralSampleStrideFloats: bridgeOpticalGpuTable.spectralSampleStrideFloats,
-        temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
-        retainedPreviousOverlay: false,
-        frameCount: 0,
-        lastRenderStatus: useNativeConsumer ? 'native-webgpu-surface-consumer-pending' : 'pending',
-        threeRenderBridgeReused: false,
-        updateCount: 0,
-        nativeSurfaceRenderBridgeReuseStatus: useNativeConsumer
-          ? 'native-webgpu-surface-consumer-bridge-created'
-          : 'webgpu-overlay-bridge-created',
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      const stagedBridge = stageSphNativeSurfaceRenderBridgeCandidate(bridge, {
-        kind: 'fresh'
-      });
-      bridgeOwnedAllocations.clear();
-      return stagedBridge;
-    } catch (error) {
-      releaseBridgeOwnedAllocations();
-      return {
-        schema: 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0',
-        status: 'surface-draw-overlay-error',
-        reason: error instanceof Error ? error.message : String(error),
-        rendererBridge: 'pending-three-webgpu-binding',
-        visibleRenderSource: 'three-marching-cubes-fallback',
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy(),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
+    return buildSphResidentSurfaceDrawRenderBridge({
+      device,
+      surfaceDrawExecution,
+      nativeConsumer,
+      navigatorRef,
+      previousBridge: sphResidentSurfaceDrawRenderBridge,
+      opticalGpuTable,
+      currentMaterialProperties,
+      enableNativeSurfacePixelValidation,
+      resolveOverlayPolicyFn: resolveSceneResidentSurfaceDrawOverlayPolicy,
+      resolveNativeDrawInputFn: resolveNativeSurfaceDrawInput,
+      ensureOverlayCanvasFn: ensureSphResidentSurfaceDrawOverlayCanvas,
+      resizeOverlayCanvasFn: resizeSphResidentSurfaceDrawOverlayCanvas,
+      opticalGpuTableBindingLayoutSignatureFn: opticalGpuTableBindingLayoutSignature,
+      retryPendingProvisionalResourceReceiptFn: retrySphNativeSurfacePendingProvisionalResourceReceipt,
+      canReuseNativeBridgeFn: canReuseSphNativeSurfaceDrawRenderBridge,
+      opticalGpuTableBufferContentsEqualFn: opticalGpuTableBufferContentsEqual,
+      residentSurfaceDrawOrderFn: residentSurfaceDrawOrder,
+      residentSurfaceCameraPositionMFn: residentSurfaceCameraPositionM,
+      compactResidentSurfaceDrawSurfacesFn: compactResidentSurfaceDrawSurfaces,
+      resolveNativeSurfaceDebugModeFn: resolveSphNativeWebGpuSurfaceConsumerDebugMode,
+      backgroundClearValueFn: residentSurfaceDrawBackgroundClearValue,
+      stageRenderBridgeCandidateFn: stageSphNativeSurfaceRenderBridgeCandidate,
+      nativeConsumerBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+      nativeConsumerBridgeStatus: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_STATUS,
+      nativeCanvasUsage: SPH_NATIVE_WEBGPU_SURFACE_CANVAS_USAGE,
+      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
+      refractionBackfaceDepthFormat: SPH_RESIDENT_SURFACE_REFRACTION_BACKFACE_DEPTH_FORMAT,
+      temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
+      gpuTextureUsage: GPU_TEXTURE_USAGE,
+      gpuBufferUsage: GPU_BUFFER_USAGE,
+      gpuShaderStage: GPU_SHADER_STAGE
+    });
   }
 
   let nativeWebGpuSurfaceConsumerRaf = null;
@@ -27526,82 +20954,26 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureResidentRenderFieldRowsBufferPool({ device, surfaceTable } = {}) {
-    const requiredByteLength = renderFieldRowsBufferByteLengthForSurfaceTable(surfaceTable);
-    if (!device?.createBuffer || requiredByteLength <= 0) {
-      return {
-        buffer: null,
-        byteLength: 0,
-        status: 'render-field-rows-buffer-pool-unavailable',
-        reason: 'WebGPU device and positive render-field byte length are required',
-        reused: false,
-        summary: summarizeResidentRenderFieldRowsBufferPool(null, {
-          device,
-          requiredByteLength
-        })
-      };
-    }
-    const canReuse = Boolean(
-      sphResidentRenderFieldRowsBufferPool?.buffer
-      && sphResidentRenderFieldRowsBufferPool.device === device
-      && sphResidentRenderFieldRowsBufferPool.byteLength >= requiredByteLength
-    );
-    if (canReuse) {
-      sphResidentRenderFieldRowsBufferPool.reuseCount += 1;
-      sphResidentRenderFieldRowsBufferPool.status = 'render-field-rows-buffer-pool-reused';
-      sphResidentRenderFieldRowsBufferPool.lastReason = null;
-      sphResidentRenderFieldRowsBufferPool.surfaceCount = surfaceTable.surfaceCount ?? 0;
-      sphResidentRenderFieldRowsBufferPool.totalFieldCells = surfaceTable.totalFieldCells ?? 0;
-      const summary = summarizeResidentRenderFieldRowsBufferPool(sphResidentRenderFieldRowsBufferPool, {
-        device,
-        requiredByteLength,
-        reused: true
-      });
-      scene.userData.sphResidentRenderFieldRowsBufferPool = summary;
-      return {
-        buffer: sphResidentRenderFieldRowsBufferPool.buffer,
-        byteLength: sphResidentRenderFieldRowsBufferPool.byteLength,
-        status: sphResidentRenderFieldRowsBufferPool.status,
-        reason: null,
-        reused: true,
-        summary
-      };
-    }
-    const previous = sphResidentRenderFieldRowsBufferPool;
-    if (previous?.buffer) {
-      previous.buffer.destroy?.();
-    }
-    const buffer = device.createBuffer({
-      label: 'ulg-sph-render-field-cells-pooled',
-      size: requiredByteLength,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
-    });
-    sphResidentRenderFieldRowsBufferPool = {
-      status: previous ? 'render-field-rows-buffer-pool-replaced' : 'render-field-rows-buffer-pool-created',
-      buffer,
+    const result = ensureResidentFieldRowsBufferPoolRecord({
       device,
-      byteLength: requiredByteLength,
-      surfaceCount: surfaceTable.surfaceCount ?? 0,
-      totalFieldCells: surfaceTable.totalFieldCells ?? 0,
-      reuseCount: previous?.reuseCount ?? 0,
-      createCount: (previous?.createCount ?? 0) + 1,
-      replaceCount: previous ? (previous.replaceCount ?? 0) + 1 : 0,
-      lastReason: previous
-        ? 'existing pooled render-field buffer did not match device or byte-length requirements'
-        : 'created pooled render-field buffer'
-    };
-    const summary = summarizeResidentRenderFieldRowsBufferPool(sphResidentRenderFieldRowsBufferPool, {
-      device,
-      requiredByteLength,
-      reused: false
+      surfaceTable,
+      requiredByteLength: renderFieldRowsBufferByteLengthForSurfaceTable(surfaceTable),
+      currentPool: sphResidentRenderFieldRowsBufferPool,
+      poolKind: 'render-field',
+      summarizePoolFn: summarizeResidentRenderFieldRowsBufferPool,
+      gpuBufferUsage: GPU_BUFFER_USAGE
     });
-    scene.userData.sphResidentRenderFieldRowsBufferPool = summary;
+    sphResidentRenderFieldRowsBufferPool = result.pool;
+    if (result.buffer) {
+      scene.userData.sphResidentRenderFieldRowsBufferPool = result.summary;
+    }
     return {
-      buffer,
-      byteLength: requiredByteLength,
-      status: sphResidentRenderFieldRowsBufferPool.status,
-      reason: sphResidentRenderFieldRowsBufferPool.lastReason,
-      reused: false,
-      summary
+      buffer: result.buffer,
+      byteLength: result.byteLength,
+      status: result.status,
+      reason: result.reason,
+      reused: result.reused,
+      summary: result.summary
     };
   }
 
@@ -27626,91 +20998,26 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureResidentMaterialInterfaceSourceFieldRowsBufferPool({ device, surfaceTable } = {}) {
-    const requiredByteLength = renderFieldRowsBufferByteLengthForSurfaceTable(surfaceTable);
-    if (!device?.createBuffer || requiredByteLength <= 0) {
-      return {
-        buffer: null,
-        byteLength: 0,
-        status: 'material-interface-source-field-rows-buffer-pool-unavailable',
-        reason: 'WebGPU device and positive material-interface source-field byte length are required',
-        reused: false,
-        summary: summarizeResidentMaterialInterfaceSourceFieldRowsBufferPool(null, {
-          device,
-          requiredByteLength
-        })
-      };
-    }
-    const canReuse = Boolean(
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool?.buffer
-      && sphResidentMaterialInterfaceSourceFieldRowsBufferPool.device === device
-      && sphResidentMaterialInterfaceSourceFieldRowsBufferPool.byteLength >= requiredByteLength
-    );
-    if (canReuse) {
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool.reuseCount += 1;
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool.status =
-        'material-interface-source-field-rows-buffer-pool-reused';
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool.lastReason = null;
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool.surfaceCount = surfaceTable.surfaceCount ?? 0;
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool.totalFieldCells = surfaceTable.totalFieldCells ?? 0;
-      const summary = summarizeResidentMaterialInterfaceSourceFieldRowsBufferPool(
-        sphResidentMaterialInterfaceSourceFieldRowsBufferPool,
-        {
-          device,
-          requiredByteLength,
-          reused: true
-        }
-      );
-      scene.userData.sphResidentMaterialInterfaceSourceFieldRowsBufferPool = summary;
-      return {
-        buffer: sphResidentMaterialInterfaceSourceFieldRowsBufferPool.buffer,
-        byteLength: sphResidentMaterialInterfaceSourceFieldRowsBufferPool.byteLength,
-        status: sphResidentMaterialInterfaceSourceFieldRowsBufferPool.status,
-        reason: null,
-        reused: true,
-        summary
-      };
-    }
-    const previous = sphResidentMaterialInterfaceSourceFieldRowsBufferPool;
-    if (previous?.buffer) {
-      previous.buffer.destroy?.();
-    }
-    const buffer = device.createBuffer({
-      label: 'ulg-sph-material-interface-source-field-cells-pooled',
-      size: requiredByteLength,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
-    });
-    sphResidentMaterialInterfaceSourceFieldRowsBufferPool = {
-      status: previous
-        ? 'material-interface-source-field-rows-buffer-pool-replaced'
-        : 'material-interface-source-field-rows-buffer-pool-created',
-      buffer,
+    const result = ensureResidentFieldRowsBufferPoolRecord({
       device,
-      byteLength: requiredByteLength,
-      surfaceCount: surfaceTable.surfaceCount ?? 0,
-      totalFieldCells: surfaceTable.totalFieldCells ?? 0,
-      reuseCount: previous?.reuseCount ?? 0,
-      createCount: (previous?.createCount ?? 0) + 1,
-      replaceCount: previous ? (previous.replaceCount ?? 0) + 1 : 0,
-      lastReason: previous
-        ? 'existing pooled material-interface source-field buffer did not match device or byte-length requirements'
-        : 'created pooled material-interface source-field buffer'
-    };
-    const summary = summarizeResidentMaterialInterfaceSourceFieldRowsBufferPool(
-      sphResidentMaterialInterfaceSourceFieldRowsBufferPool,
-      {
-        device,
-        requiredByteLength,
-        reused: false
-      }
-    );
-    scene.userData.sphResidentMaterialInterfaceSourceFieldRowsBufferPool = summary;
+      surfaceTable,
+      requiredByteLength: renderFieldRowsBufferByteLengthForSurfaceTable(surfaceTable),
+      currentPool: sphResidentMaterialInterfaceSourceFieldRowsBufferPool,
+      poolKind: 'material-interface',
+      summarizePoolFn: summarizeResidentMaterialInterfaceSourceFieldRowsBufferPool,
+      gpuBufferUsage: GPU_BUFFER_USAGE
+    });
+    sphResidentMaterialInterfaceSourceFieldRowsBufferPool = result.pool;
+    if (result.buffer) {
+      scene.userData.sphResidentMaterialInterfaceSourceFieldRowsBufferPool = result.summary;
+    }
     return {
-      buffer,
-      byteLength: requiredByteLength,
-      status: sphResidentMaterialInterfaceSourceFieldRowsBufferPool.status,
-      reason: sphResidentMaterialInterfaceSourceFieldRowsBufferPool.lastReason,
-      reused: false,
-      summary
+      buffer: result.buffer,
+      byteLength: result.byteLength,
+      status: result.status,
+      reason: result.reason,
+      reused: result.reused,
+      summary: result.summary
     };
   }
 
@@ -27982,217 +21289,18 @@ export function createSphPhaseScene(container, {
     };
   }
 
-  function encodeAndSubmitNativeSurfaceTemperatureRows({
-    device,
-    extensionExecution,
-    descriptor,
-    translation = null,
-    commandBufferBatch = null,
-    label = 'ulg-native-surface-temperature'
-  } = {}) {
-    const rawExecution = extensionExecution?.extensionExecution || extensionExecution;
-    const result = rawExecution?.result || null;
-    const surfaceAdmission = schroederNativeSurfaceDrawAdmissionRecords.get(
-      translation?.surfaceDraw
-    ) ?? null;
-    const publicSourceFamily =
-      descriptor?.schroederSpatialSourceFamily
-      ?? translation?.schroederSpatialSourceFamily
-      ?? translation?.surfaceDraw?.schroederSpatialSourceFamily
-      ?? null;
-    const sourceFamily = surfaceAdmission?.sourceFamily ?? publicSourceFamily;
-    const hasPublicSuccessorClaim = Boolean(
-      hasSchroederSpatialLineageClaim(descriptor)
-      || hasSchroederSpatialLineageClaim(translation)
-      || hasSchroederSpatialLineageClaim(translation?.surfaceDraw)
-    );
-    if (surfaceAdmission || hasPublicSuccessorClaim) {
-      if (
-        !surfaceAdmission
-        || !sourceFamily
-        || surfaceAdmission.descriptor !== descriptor
-        || surfaceAdmission.rawExecution !== rawExecution
-        || !validateUlgRenderFieldBufferVolumeSuccessorLineage(
-          descriptor,
-          { device, sourceFamily }
-        )
-        || !validateUlgWebGpuMarchingCubesExtensionExecutionSuccessorLineage(
-          rawExecution,
-          { device, sourceFamily, descriptor }
-        )
-        || translation?.schroederSpatialSourceFamily !== sourceFamily
-        || !validateSchroederNativeSurfaceDrawAdmission(
-          translation?.surfaceDraw
-        )
-      ) {
-        throw new TypeError(
-          'native surface temperature encoding requires exact active successor extraction and surface lineage'
-        );
-      }
-    }
-    const positionDescriptor = result?.outputDescriptors?.rows?.position
-      || result?.rowMetadata?.position
-      || null;
-    const positionBuffer = positionDescriptor?.buffer
-      || result?.outputDescriptors?.retainedBuffers?.position
-      || result?.buffer
-      || null;
-    const actualVertexCounterBuffer = result?.actualVertexCounterBuffer
-      || result?.vertexCounterBuffer
-      || null;
-    const conservativeVertexRowCount = Math.max(
-      0,
-      Math.round(Number(positionDescriptor?.rowCount ?? result?.vertexCount) || 0)
-    );
-    const positionStrideFloats = Math.max(
-      0,
-      Math.round(Number(
-        positionDescriptor?.rowStrideFloats ?? result?.vertexStrideFloats
-      ) || 0)
-    );
-    const positionBufferByteLength = Math.max(
-      0,
-      Math.round(Number(
-        positionDescriptor?.bufferByteLength
-          ?? result?.bufferByteLength
-          ?? positionBuffer?.size
-      ) || 0)
-    );
-    const actualVertexCounterBufferByteLength = Math.max(
-      0,
-      Math.round(Number(
-        result?.actualVertexCounterBufferByteLength
-          ?? result?.vertexCounterBufferByteLength
-          ?? actualVertexCounterBuffer?.size
-      ) || 0)
-    );
-    if (!Object.prototype.hasOwnProperty.call(result || {}, 'surfaceGenerationId')) {
-      throw new TypeError('native surface result must author surfaceGenerationId');
-    }
-    if (!Object.prototype.hasOwnProperty.call(result || {}, 'volumeGenerationId')) {
-      throw new TypeError('native surface result must author volumeGenerationId');
-    }
-    if (
-      !positionBuffer
-      || !actualVertexCounterBuffer
-      || conservativeVertexRowCount <= 0
-      || positionStrideFloats < 3
-    ) {
-      throw new TypeError(
-        'native surface temperature encoding requires compact positions and the GPU vertex counter'
-      );
-    }
-    const sharedCommandEncoder = commandBufferBatch?.commandEncoder ?? null;
-    const commandEncoder = sharedCommandEncoder || device.createCommandEncoder({
-      label: `${label}-command-encoder`
+  function encodeAndSubmitNativeSurfaceTemperatureRows(options = {}) {
+    return encodeAndSubmitNativeSurfaceTemperatureRowsRecord({
+      ...options,
+      drawAdmissionRecords: schroederNativeSurfaceDrawAdmissionRecords,
+      temperatureBufferPublications: schroederNativeSurfaceTemperatureBufferPublications,
+      temperatureLineageRecords: schroederNativeSurfaceTemperatureLineageRecords,
+      hasSpatialLineageClaimFn: hasSchroederSpatialLineageClaim,
+      validateBufferVolumeSuccessorLineageFn: validateUlgRenderFieldBufferVolumeSuccessorLineage,
+      validateExtensionExecutionSuccessorLineageFn:
+        validateUlgWebGpuMarchingCubesExtensionExecutionSuccessorLineage,
+      validateDrawAdmissionFn: validateSchroederNativeSurfaceDrawAdmission
     });
-    let temperatureRows = null;
-    try {
-      temperatureRows = encodeNativeSurfaceTemperatureRowsWebGpu({
-        device,
-        commandEncoder,
-        compactPositions: {
-          buffer: positionBuffer,
-          byteLength: positionBufferByteLength,
-          rowCount: conservativeVertexRowCount,
-          strideFloats: positionStrideFloats,
-          surfaceGenerationId: result.surfaceGenerationId,
-          volumeGenerationId: result.volumeGenerationId
-        },
-        actualVertexCounter: {
-          buffer: actualVertexCounterBuffer,
-          byteLength: actualVertexCounterBufferByteLength
-        },
-        renderField: {
-          buffer: descriptor?.scalarBuffer || null,
-          byteLength: descriptor?.scalarBufferByteLength,
-          dims: descriptor?.dims,
-          scalarStrides: descriptor?.scalarStrides,
-          scalarOffsetFloats: descriptor?.scalarOffset ?? 0,
-          volumeGenerationId: result.volumeGenerationId
-        },
-        generation: {
-          surfaceGenerationId: result.surfaceGenerationId,
-          volumeGenerationId: result.volumeGenerationId
-        },
-        label
-      });
-      let pendingTemperatureRecord = null;
-      let destroyMethod = null;
-      if (sourceFamily) {
-        if (typeof temperatureRows.destroy !== 'function') {
-          throw new TypeError(
-            'native successor surface temperature rows require an authenticated destroy method'
-          );
-        }
-        const destroyTemperatureRows = temperatureRows.destroy.bind(
-          temperatureRows
-        );
-        destroyMethod = (...args) => {
-          if (pendingTemperatureRecord) {
-            pendingTemperatureRecord.active = false;
-          }
-          return destroyTemperatureRows(...args);
-        };
-        temperatureRows.destroy = destroyMethod;
-        if (temperatureRows.destroy !== destroyMethod) {
-          throw new TypeError(
-            'native successor surface temperature destroy method is not writable'
-          );
-        }
-      }
-      if (commandBufferBatch?.entries && Array.isArray(commandBufferBatch.entries)) {
-        commandBufferBatch.entries.push({
-          commandBuffer: sharedCommandEncoder ? null : commandEncoder.finish(),
-          temperatureRows
-        });
-      } else {
-        device.queue.submit([commandEncoder.finish()]);
-      }
-      temperatureRows.integrationSubmitCount = 1;
-      temperatureRows.integrationSubmitStatus =
-        'native-surface-temperature-command-submitted';
-      if (sourceFamily) {
-        const lineageState = nativeSurfaceTemperatureLineageState(
-          temperatureRows
-        );
-        const record = {
-          active: true,
-          device,
-          sourceFamily,
-          descriptor,
-          rawExecution,
-          result,
-          positionBuffer,
-          actualVertexCounterBuffer,
-          scalarBuffer: descriptor.scalarBuffer,
-          surfaceGenerationId: result.surfaceGenerationId,
-          volumeGenerationId: result.volumeGenerationId,
-          temperatureRows,
-          translation,
-          destroyMethod,
-          ...lineageState
-        };
-        pendingTemperatureRecord = record;
-        const priorRecord =
-          schroederNativeSurfaceTemperatureBufferPublications.get(
-            record.temperatureRowsBuffer
-          );
-        if (priorRecord && priorRecord !== record) priorRecord.active = false;
-        schroederNativeSurfaceTemperatureBufferPublications.set(
-          record.temperatureRowsBuffer,
-          record
-        );
-        schroederNativeSurfaceTemperatureLineageRecords.set(
-          temperatureRows,
-          record
-        );
-      }
-      return temperatureRows;
-    } catch (error) {
-      temperatureRows?.destroy?.();
-      throw error;
-    }
   }
 
     async function buildSphResidentSurfaceDrawBridge({
@@ -35897,57 +29005,12 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function workerOffscreenResidentStageChainAutoBaseStatus({
-    status,
-    reason,
-    policy = null,
-    presentationStatus = null,
-    source = null,
-    sequence = null,
-    retryIndex = 0,
-    extra = {}
-  } = {}) {
-    const requested = policy?.presentationWorkerResidentStagesRequested === true;
-    const policyReady = policy?.presentationWorkerResidentStagesReady === true;
-    const presentationReady = Boolean(
-      workerOffscreenPresentationBridge?.runResidentStageOnPresentationDevice
-      && presentationStatus?.canvasTransferred
-      && presentationStatus?.workerReady
-      && presentationStatus?.status !== 'worker-offscreen-presentation-disposed'
-    );
-    return {
-      schema: 'peercompute.ulg.presentation-worker-mechanics-stage-chain-auto.v0',
-      status,
-      reason,
-      requested,
-      policyReady,
-      policyTransport: policy?.presentationWorkerResidentStageTransport ?? null,
-      presentationReady,
-      canvasTransferred: presentationStatus?.canvasTransferred ?? null,
-      workerReady: presentationStatus?.workerReady ?? null,
-      sourceSignature: source?.sourceSignature ?? null,
-      sourceMode: source?.sourceMode ?? null,
-      sourceStep: source?.sourceStep ?? null,
-      sourceTime: source?.sourceTime ?? null,
-      sourceCpuStateStale: source?.sourceCpuStateStale ?? null,
-      latestResidentOutputCpuStateStale:
-        source?.latestResidentOutputCpuStateStale ?? null,
-      latestResidentOutputAvailable:
-        source?.latestResidentOutputAvailable ?? null,
-      latestResidentOutputUsed:
-        source?.latestResidentOutputUsed ?? null,
-      authoritativeStateMutation: false,
-      statePromotionStatus: 'not-promoted-worker-local-output-awaiting-state-manager-admission',
-      statePromotionReason:
-        'presentation-worker retained output can render locally; authoritative state mutation waits for StateManager admission of worker-local retained refs',
-      sequence,
-      retryIndex,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false,
-      ...extra
-    };
+  function workerOffscreenResidentStageChainAutoBaseStatus(options = {}) {
+    return buildWorkerOffscreenResidentStageChainAutoBaseStatus({
+      ...options,
+      bridge: workerOffscreenPresentationBridge,
+      nowMsFn: nowMs
+    });
   }
 
   function maybeRunWorkerOffscreenResidentStageChainAuto({
@@ -36169,31 +29232,7 @@ export function createSphPhaseScene(container, {
   }
 
   function workerOffscreenMechanicsStageRecord(stageId) {
-    if (stageId === 'p2g') {
-      return {
-        id: 'p2g',
-        lawNodeId: 'ulg-mls-mpm-mechanics-p2g-stage',
-        runtimeTarget: 'gpu-hub-resident-stage-worker',
-        reads: ['sph-particle-state', 'mls-mpm-mechanics'],
-        writes: ['mls-mpm-grid']
-      };
-    }
-    if (stageId === 'gridUpdate') {
-      return {
-        id: 'gridUpdate',
-        lawNodeId: 'ulg-mls-mpm-mechanics-gridUpdate-stage',
-        runtimeTarget: 'gpu-hub-resident-stage-worker',
-        reads: ['mls-mpm-grid'],
-        writes: ['mls-mpm-grid']
-      };
-    }
-    return {
-      id: 'g2p',
-      lawNodeId: 'ulg-mls-mpm-mechanics-g2p-stage',
-      runtimeTarget: 'gpu-hub-resident-stage-worker',
-      reads: ['mls-mpm-grid', 'sph-particle-state', 'mls-mpm-mechanics'],
-      writes: ['sph-particle-state', 'mls-mpm-mechanics']
-    };
+    return buildWorkerOffscreenMechanicsStageRecord(stageId);
   }
 
   let cachedWorkerOffscreenRenderTableState = null;
@@ -36453,74 +29492,30 @@ export function createSphPhaseScene(container, {
       || mlsMpmGpuParticleState
       || scene.userData.mlsMpmGpuParticleState
       || null;
-    return {
+    return buildWorkerOffscreenMechanicsStagePayload({
+      stageId,
+      laneId,
+      stateKey,
       timeoutMs,
-      stage: workerOffscreenMechanicsStageRecord(stageId),
-      lease: {
-        laneId,
-        stateKey,
-        queueFencePolicy: 'queue.onSubmittedWorkDone-before-admission'
-      },
-      context: {
-        ulgMechanicsResidentStageWorker: {
-          schema: 'peercompute.ulg.mechanics-resident-stage-worker-context.v0',
-          taskIdPrefix,
-          preferWebGpu: true,
-          readbackMode: 'no-full-readback',
-          useWorkerRetainedG2pInput: useWorkerRetainedG2pInput === true,
-          workerRetainedContinuationAdmission: workerRetainedContinuationAdmission
-            ? {
-                schema: workerRetainedContinuationAdmission.schema || null,
-                status: workerRetainedContinuationAdmission.status || null,
-                hotBufferKey: workerRetainedContinuationAdmission.hotBufferKey || null,
-                laneId: workerRetainedContinuationAdmission.laneId || null,
-                stateKey: workerRetainedContinuationAdmission.stateKey || null,
-                sourceSignature: workerRetainedContinuationAdmission.sourceSignature || null,
-                continuationProtocol: workerRetainedContinuationAdmission.continuationProtocol || null,
-                committed: workerRetainedContinuationAdmission.committed === true,
-                portableState: workerRetainedContinuationAdmission.portableState === true,
-                authoritativeStateMutation:
-                  workerRetainedContinuationAdmission.authoritativeStateMutation === true
-              }
-            : null,
-          workerRetainedContinuationPlan: workerRetainedContinuationPlan
-            ? {
-                schema: workerRetainedContinuationPlan.schema || null,
-                status: workerRetainedContinuationPlan.status || null,
-                sourceHotBufferKey: workerRetainedContinuationPlan.sourceHotBufferKey || null,
-                requestedLaneId: workerRetainedContinuationPlan.requestedLaneId || null,
-                requestedStateKey: workerRetainedContinuationPlan.requestedStateKey || null,
-                useWorkerRetainedInput: workerRetainedContinuationPlan.useWorkerRetainedInput === true,
-                consumerMode: workerRetainedContinuationPlan.consumerMode || null,
-                workerRetainedBufferRefCount:
-                  workerRetainedContinuationPlan.workerRetainedBufferRefCount ?? null
-              }
-            : null,
-          common: {
-            sphParticleState: currentSphState,
-            mlsMpmParticleState: currentMlsState,
-            gridSpacingM: currentSphState?.smoothingLengthM ?? currentMlsState?.gridSpacingM ?? 1,
-            boxDimsM: [...dims],
-            dt: currentMlsState?.mechanicsDtS ?? 0.0005,
-            gravityMPerS2: currentMlsState?.gravityMPerS2 || [0, -9.80665, 0],
-            cflFactor: currentMlsState?.gridCflFactor ?? 10,
-            retainedCompactSnapshotExportRequested:
-              scene.userData.sphPeerComputeRenderOwnershipPolicy?.retainedCompactSnapshotExportRequested === true,
-            captureRetainedCompactSnapshotExportSources:
-              scene.userData.sphPeerComputeRenderOwnershipPolicy?.retainedCompactSnapshotExportRequested === true,
-            presentationWorkerRenderRetainedStageOutput:
-              workerOffscreenRetainedStageOutputRenderRequest({
-                stageId,
-                laneId,
-                stateKey,
-                sphParticleState: currentSphState,
-                mlsMpmParticleState: currentMlsState,
-                reason: `presentation-worker-retained-stage-output:${stageId}`
-              })
-          }
-        }
-      }
-    };
+      taskIdPrefix,
+      currentSphState,
+      currentMlsState,
+      dims,
+      retainedCompactSnapshotExportRequested:
+        scene.userData.sphPeerComputeRenderOwnershipPolicy?.retainedCompactSnapshotExportRequested === true,
+      presentationWorkerRenderRetainedStageOutput:
+        workerOffscreenRetainedStageOutputRenderRequest({
+          stageId,
+          laneId,
+          stateKey,
+          sphParticleState: currentSphState,
+          mlsMpmParticleState: currentMlsState,
+          reason: `presentation-worker-retained-stage-output:${stageId}`
+        }),
+      useWorkerRetainedG2pInput,
+      workerRetainedContinuationAdmission,
+      workerRetainedContinuationPlan
+    });
   }
 
   // --- W4b: SS worker-owned resident lane (scene-side driver) ---
@@ -36552,175 +29547,35 @@ export function createSphPhaseScene(container, {
     });
   }
   async function waitForWorkerLaneSeedTerminal({ laneId, timeoutMs }) {
-    const startedAt = nowMs();
-    while (nowMs() - startedAt < timeoutMs) {
-      const status = workerOffscreenPresentationBridge?.residentStageStatus || null;
-      if (
-        status?.stageId === 'schroederLaneSeed'
-        && status?.laneId === laneId
-        && /-completed$|-failed$|-timeout$|-blocked-/.test(String(status.status || ''))
-      ) {
-        return status;
-      }
-      if (
-        /worker-offscreen-resident-stage-on-presentation-device-(?:not-requested|blocked-worker-unavailable)/
-          .test(String(status?.status || ''))
-      ) {
-        return status;
-      }
-      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
-        workerOffscreenPresentationBridge
-      );
-      if (bridgeFailure) {
-        return {
-          status: 'worker-offscreen-resident-stage-on-presentation-device-blocked-worker-unavailable',
-          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
-          stageId: 'schroederLaneSeed',
-          laneId
-        };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    return null;
+    return waitForWorkerLaneSeedTerminalStatus({
+      bridge: workerOffscreenPresentationBridge,
+      laneId,
+      timeoutMs,
+      terminalBridgeFailureFn: terminalWorkerOffscreenBridgeFailure,
+      nowMsFn: nowMs
+    });
   }
   async function waitForWorkerLaneScheduleTerminal({ scheduleId, laneId, timeoutMs }) {
-    const startedAt = nowMs();
-    while (nowMs() - startedAt < timeoutMs) {
-      const status = workerOffscreenPresentationBridge?.residentStageStatus || null;
-      if (status?.residentScheduleResult?.scheduleId === scheduleId) return status;
-      if (
-        /worker-offscreen-resident-schedule-on-presentation-device-(?:failed|timeout|not-requested)$|worker-offscreen-resident-schedule-on-presentation-device-blocked-/
-          .test(String(status?.status || ''))
-        && (status?.laneId == null || status.laneId === laneId)
-      ) {
-        return status;
-      }
-      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
-        workerOffscreenPresentationBridge
-      );
-      if (bridgeFailure) {
-        return {
-          status: 'worker-offscreen-resident-schedule-on-presentation-device-blocked-worker-unavailable',
-          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
-          scheduleId,
-          laneId
-        };
-      }
-      await waitForWorkerOffscreenStatusChange({
-        waiters: workerOffscreenResidentStageStatusWaiters,
-        currentStatus: status,
-        readStatus: () => (
-          terminalWorkerOffscreenBridgeFailure(workerOffscreenPresentationBridge)
-          || workerOffscreenPresentationBridge?.residentStageStatus
-          || null
-        ),
-        timeoutMs: timeoutMs - (nowMs() - startedAt)
-      });
-    }
-    return null;
+    return waitForWorkerLaneScheduleTerminalStatus({
+      bridge: workerOffscreenPresentationBridge,
+      scheduleId,
+      laneId,
+      timeoutMs,
+      waiters: workerOffscreenResidentStageStatusWaiters,
+      terminalBridgeFailureFn: terminalWorkerOffscreenBridgeFailure,
+      waitForStatusChangeFn: waitForWorkerOffscreenStatusChange,
+      nowMsFn: nowMs
+    });
   }
-  async function waitForWorkerLaneCommittedPresentation({
-    scheduleId,
-    laneId,
-    stateKey,
-    storageGeneration,
-    physicsTick,
-    completedStepCount,
-    timeoutMs = 15000
-  } = {}) {
-    const startedAt = nowMs();
-    while (nowMs() - startedAt < timeoutMs) {
-      const status =
-        workerOffscreenPresentationBridge
-          ?.committedResidentSchedulePresentationStatus || null;
-      const identityMatches = Boolean(
-        status?.scheduleId === scheduleId
-        && status?.laneId === laneId
-        && status?.stateKey === stateKey
-        && Number(status?.residentExecutionGeneration)
-          === Number(storageGeneration)
-        && Number(status?.sphStep) === Number(physicsTick)
-        && Number(status?.stepOrdinal) === Number(completedStepCount)
-      );
-      if (
-        identityMatches
-        && (
-          status?.status
-            === 'worker-offscreen-resident-particle-state-producer-rendered'
-          || (
-            status?.schema
-              === ULG_WORKER_OFFSCREEN_RESIDENT_ISOSURFACE_PRESENTATION_SCHEMA
-            && status?.status
-              === ULG_WORKER_OFFSCREEN_RESIDENT_ISOSURFACE_PRESENTATION_ENQUEUED_STATUS
-            && status?.presentationGeometry
-              === ULG_WORKER_OFFSCREEN_RESIDENT_ISOSURFACE_PRESENTATION_GEOMETRY
-            && status?.sourceCapturedBeforePhysicsContinuation === true
-          )
-        )
-        && status?.committedPresentationSchema
-          === ULG_WORKER_OFFSCREEN_COMMITTED_RESIDENT_SCHEDULE_PRESENTATION_SCHEMA
-        && status?.committedPresentationStatus
-          === 'state-manager-committed-resident-schedule-presentation-admission'
-        && status?.residentScheduleCandidatePresentation === true
-        && status?.stateManagerCommittedPresentation === true
-        && status?.authorityStatus
-          === 'state-manager-committed-worker-schedule'
-        && status?.computeManagerCompletionSchema
-          === ULG_WORKER_LANE_COMPUTE_MANAGER_COMPLETION_SCHEMA
-        && typeof status?.computeManagerLeaseId === 'string'
-        && status.computeManagerLeaseId.length > 0
-        && status?.computeManagerLeaseStatus === 'completed'
-        && status?.computeManagerFenceSatisfied === true
-        && status?.stateManagerCommitStatus === 'committed'
-        && status?.stateManagerCommitAccepted === true
-        && status?.terminalScheduleFence === true
-        && status?.terminalFenceScope === 'resident-schedule-terminal'
-        && status?.terminalFenceSatisfied === true
-        && status?.terminalFenceAuthorityAdmissionReady === true
-        && status?.producerSourceKind
-          === 'worker-retained-resident-stage-output'
-        && status?.producerSourceTransport
-          === 'worker-retained-resident-stage-output'
-        && status?.sourceStageId === 'schroederSameLevelMechanics'
-        && status?.retainedParticleStateStatus
-          === 'worker-retained-particle-state-ready'
-      ) {
-        return status;
-      }
-      if (
-        identityMatches
-        && /(?:blocked|failed)/.test(String(status?.status || ''))
-      ) {
-        return status;
-      }
-      const bridgeFailure = terminalWorkerOffscreenBridgeFailure(
-        workerOffscreenPresentationBridge
-      );
-      if (bridgeFailure) {
-        return {
-          status: 'state-manager-committed-resident-schedule-presentation-blocked-worker-unavailable',
-          reason: bridgeFailure.reason || bridgeFailure.status || 'presentation worker unavailable',
-          scheduleId,
-          laneId,
-          stateKey,
-          residentExecutionGeneration: storageGeneration,
-          sphStep: physicsTick,
-          stepOrdinal: completedStepCount
-        };
-      }
-      await waitForWorkerOffscreenStatusChange({
-        waiters: workerOffscreenRenderRowsStatusWaiters,
-        currentStatus: status,
-        readStatus: () => (
-          terminalWorkerOffscreenBridgeFailure(workerOffscreenPresentationBridge)
-          || workerOffscreenPresentationBridge
-            ?.committedResidentSchedulePresentationStatus
-          || null
-        ),
-        timeoutMs: timeoutMs - (nowMs() - startedAt)
-      });
-    }
-    return null;
+  async function waitForWorkerLaneCommittedPresentation(options = {}) {
+    return waitForWorkerLaneCommittedPresentationStatus({
+      ...options,
+      bridge: workerOffscreenPresentationBridge,
+      waiters: workerOffscreenRenderRowsStatusWaiters,
+      terminalBridgeFailureFn: terminalWorkerOffscreenBridgeFailure,
+      waitForStatusChangeFn: waitForWorkerOffscreenStatusChange,
+      nowMsFn: nowMs
+    });
   }
 
   async function runWorkerLaneSchroederResidentSchedule({
@@ -38715,368 +31570,13 @@ export function createSphPhaseScene(container, {
     compactSummaryMode = null,
     compactSummaryScope = null
   }) {
-    const result = lane.scheduleResult;
-    const sealedAbsentReasons = {
-      finalStep:
-        'worker lane retains post-step state worker-side; page-device finalStep artifacts (stageTiming, diagnostics, p2gGridProjection, gridUpdate, g2pReconstruction, reaction/thermal summaries) do not exist',
-      nextParticleUploads:
-        'continuation buffers are retained INSIDE the worker lane; no page-device uploads exist',
-      nextSphParticleState:
-        'no CPU particle rows were read back; the lane is the continuation authority',
-      nextMlsMpmParticleState:
-        'no CPU mechanics rows were read back; the lane is the continuation authority',
-      localRetainedRenderBuffers:
-        'render sources are worker-retained; presentation flows through resident render candidates',
-      portableSummary:
-        'the scene-publication portable summary is not produced by the worker lane route',
-      renderLod:
-        'the scene-publication render LOD is not produced by the worker lane route',
-      levelAssignment:
-        'the level assignment is retained on the worker lane record',
-      activeNodeList:
-        'active-node artifacts are retained on the worker lane record',
-      lawQueue:
-        'law-queue artifacts remain worker-retained; only their compact hierarchy-stage summary crosses the authority boundary',
-      reactionProductPlacement:
-        'product-placement evidence is scene-publication-only and did not run on the worker lane',
-      schroederPressureInterfaceOwnerScope:
-        'pressure-interface owner-scope diagnostics are scene-publication-only'
-    };
-    const perStepSummaries = result.perStepSummaries ?? null;
-    const authority = lane.workerLaneAuthority ?? null;
-    const executionRouteReceipt =
-      authority?.executionRouteAdmission?.receipt
-      ?? authority?.executionRouteReceipt
-      ?? null;
-    const executionRoute = executionRouteReceipt?.execution ?? null;
-    const spatialKeyChurnObservation =
-      result.spatialKeyChurnObservation ?? null;
-    const compactSpatialKeyChurnObservation = spatialKeyChurnObservation
-      ? {
-          schema: spatialKeyChurnObservation.schema ?? null,
-          scheduleId: spatialKeyChurnObservation.scheduleId ?? null,
-          laneId: spatialKeyChurnObservation.laneId ?? null,
-          stateKey: spatialKeyChurnObservation.stateKey ?? null,
-          status: spatialKeyChurnObservation.status ?? null,
-          reason: spatialKeyChurnObservation.reason ?? null,
-          requested: spatialKeyChurnObservation.requested === true,
-          applicable: spatialKeyChurnObservation.applicable === true,
-          ready: spatialKeyChurnObservation.ready === true,
-          diagnosticOnly:
-            spatialKeyChurnObservation.diagnosticOnly === true,
-          authorityBearing:
-            spatialKeyChurnObservation.authorityBearing === true,
-          sampleStage: spatialKeyChurnObservation.sampleStage ?? null,
-          aggregationCadence:
-            spatialKeyChurnObservation.aggregationCadence ?? null,
-          expectedStepCount:
-            spatialKeyChurnObservation.expectedStepCount ?? null,
-          expectedFineSubstepCount:
-            spatialKeyChurnObservation.expectedFineSubstepCount ?? null,
-          expectedRecordCount:
-            spatialKeyChurnObservation.expectedRecordCount ?? null,
-          decodedRecordCount:
-            spatialKeyChurnObservation.decodedRecordCount ?? null,
-          observedRecordCount:
-            spatialKeyChurnObservation.observedRecordCount ?? null,
-          firstRejectedRecordOrdinal:
-            spatialKeyChurnObservation.firstRejectedRecordOrdinal ?? null,
-          firstRejectedDiagnostic:
-            spatialKeyChurnObservation.firstRejectedDiagnostic
-              ? structuredClone(
-                  spatialKeyChurnObservation.firstRejectedDiagnostic
-                )
-              : null,
-          scheduleTotals: spatialKeyChurnObservation.scheduleTotals
-            ? {
-                ...spatialKeyChurnObservation.scheduleTotals,
-                maxAbsCellDelta: Array.isArray(
-                  spatialKeyChurnObservation.scheduleTotals.maxAbsCellDelta
-                )
-                  ? [
-                      ...spatialKeyChurnObservation.scheduleTotals
-                        .maxAbsCellDelta
-                    ]
-                  : null,
-                measuredDescriptorChangeFields: Array.isArray(
-                  spatialKeyChurnObservation.scheduleTotals
-                    .measuredDescriptorChangeFields
-                )
-                  ? [
-                      ...spatialKeyChurnObservation.scheduleTotals
-                        .measuredDescriptorChangeFields
-                    ]
-                  : []
-              }
-            : null,
-          derived: spatialKeyChurnObservation.derived
-            ? { ...spatialKeyChurnObservation.derived }
-            : null,
-          diagnosticCost: spatialKeyChurnObservation.diagnosticCost
-            ? { ...spatialKeyChurnObservation.diagnosticCost }
-            : null
-        }
-      : null;
-    const compactGpuFence = result.gpuFence
-      ? {
-          ...result.gpuFence,
-          spatialKeyChurnObservation: compactSpatialKeyChurnObservation
-        }
-      : null;
-    return {
-      schema: ULG_MLS_MPM_GPU_RESIDENT_STEPS_EXECUTION_SCHEMA,
-      backend: 'webgpu',
-      status: 'resident-steps-executed',
-      schroederSimulation: true,
-      workerOwnedResidentLane: {
-        schema: 'peercompute.ulg.sph-scene-worker-owned-resident-lane-execution.v0',
-        laneId: lane.laneId,
-        stateKey: lane.stateKey,
-        scheduleId: lane.scheduleId,
-        residentScheduleStatus: result.status ?? null,
-        terminalStatus: lane.terminalStatus,
-        laneSeededThisSchedule: lane.laneSeededThisSchedule === true,
-        seedLineage: lane.seedLineage ? { ...lane.seedLineage } : null,
-        requestedStepCount: result.requestedStepCount ?? null,
-        completedStepCount: result.completedStepCount ?? null,
-        cancelled: result.cancelled === true,
-        controlPlaneYieldReceipt: result.controlPlaneYieldReceipt
-          ? { ...result.controlPlaneYieldReceipt }
-          : null,
-        // Worker-clock schedule phase stamps (inter-schedule turnaround
-        // diagnosis; same clock across a lane's consecutive results).
-        scheduleFunctionEnteredAtMs:
-          result.scheduleFunctionEnteredAtMs ?? null,
-        scheduleFirstStepStartedAtMs:
-          result.scheduleFirstStepStartedAtMs ?? null,
-        scheduleLastStepEndedAtMs:
-          result.scheduleLastStepEndedAtMs ?? null,
-        tailTerminalFenceDoneAtMs: result.tailTerminalFenceDoneAtMs ?? null,
-        submitCensus: result.submitCensus ?? null,
-        submitCensusDeviceMs: result.submitCensusDeviceMs ?? null,
-        submitBurstObservation: result.submitBurstObservation ?? null,
-        productHistoryLiveBoundObservation:
-          result.productHistoryLiveBoundObservation ?? null,
-        lawActivationReceipt: result.lawActivationReceipt ?? null,
-        spatialKeyChurnObservation: compactSpatialKeyChurnObservation,
-        spatialKeyChurnCumulativeTotals:
-          lane.spatialKeyChurnCumulativeTotals
-            ? {
-                ...lane.spatialKeyChurnCumulativeTotals,
-                maxAbsCellDelta: [
-                  ...lane.spatialKeyChurnCumulativeTotals.maxAbsCellDelta
-                ],
-                derived: lane.spatialKeyChurnCumulativeTotals.derived
-                  ? { ...lane.spatialKeyChurnCumulativeTotals.derived }
-                  : null
-              }
-            : null,
-        dynamicReactionActivation:
-          lane.dynamicReactionActivation ?? null,
-        dynamicReactionActivationReceipt:
-          lane.dynamicReactionActivationReceipt ?? null,
-        retainedProductGasTransitionReceipt:
-          lane.retainedProductGasTransitionReceipt ?? null,
-        particleGasLedgerActionableLatch:
-          lane.particleGasLedgerActionableLatch === true,
-        resultAssembledAtMs: result.resultAssembledAtMs ?? null,
-        workerLanePageTiming: lane.workerLanePageTiming
-          ? { ...lane.workerLanePageTiming }
-          : null,
-        progressEverySteps: result.progressEverySteps ?? null,
-        finalEpochIdentity: result.finalEpochIdentity ?? null,
-        finalEpochSeal: result.finalEpochSeal ?? null,
-        perStepSummaries,
-        phaseVolumeSurfaceStress:
-          perStepSummaries?.phaseVolumeSurfaceStress ?? null,
-        twoLevelMechanics:
-          perStepSummaries?.twoLevelMechanics ?? null,
-        gpuFence: compactGpuFence,
-        retainedBufferRefs: Array.isArray(result.retainedBufferRefs)
-          ? [...result.retainedBufferRefs]
-          : [],
-        hierarchyStageSummary:
-          perStepSummaries?.lastStep?.hierarchyStageSummary ?? null,
-        // The control plane has already validated this exact route receipt
-        // before StateManager commit. Publish only the bounded fields needed
-        // to distinguish Tier-0 GPU work from page-side presentation
-        // turnaround; probes must not reach back through the private authority
-        // envelope or clone its retained GPU resources.
-        executionRoute: executionRouteReceipt
-          ? {
-              schema: executionRouteReceipt.schema ?? null,
-              status: executionRouteReceipt.status ?? null,
-              route: executionRouteReceipt.route ?? null,
-              routeDecisionStatus:
-                executionRouteReceipt.routeDecisionStatus ?? null,
-              transition: executionRouteReceipt.transition ?? null,
-              blockers: Array.isArray(executionRouteReceipt.blockers)
-                ? [...executionRouteReceipt.blockers]
-                : [],
-              requestedStepCount:
-                executionRoute?.requestedStepCount ?? null,
-              completedStepCount:
-                executionRoute?.completedStepCount ?? null,
-              atomicSchedule: executionRoute?.atomicSchedule === true,
-              submissionMode: executionRoute?.submissionMode ?? null,
-              commandSubmissionCount:
-                executionRoute?.commandSubmissionCount ?? null,
-              submissionStepCounts: Array.isArray(
-                executionRoute?.submissionStepCounts
-              )
-                ? [...executionRoute.submissionStepCounts]
-                : null,
-              maxSubstepsPerSubmission:
-                executionRoute?.maxSubstepsPerSubmission ?? null,
-              presentationBoundaryCount:
-                executionRoute?.presentationBoundaryCount ?? null,
-              presentationBoundaryCompletedCount:
-                executionRoute?.presentationBoundaryCompletedCount ?? null,
-              presentationBoundaryFailureCount:
-                executionRoute?.presentationBoundaryFailureCount ?? null,
-              presentationQosHostQueueFenceCount:
-                executionRoute?.presentationQosHostQueueFenceCount ?? null,
-              logicalAuthorityPublicationCount:
-                executionRoute?.logicalAuthorityPublicationCount ?? null,
-              intermediateAuthorityPublicationCount:
-                executionRoute?.intermediateAuthorityPublicationCount ?? null,
-              internalPositionSubstepCount:
-                executionRoute?.internalPositionSubstepCount ?? null,
-              fullParticleReadbackPerformed:
-                executionRoute?.fullParticleReadbackPerformed === true,
-              fullParticleReadbackFree:
-                executionRoute?.fullParticleReadbackFree === true,
-              mapAsyncCount: executionRoute?.mapAsyncCount ?? null,
-              readbackBytes: executionRoute?.readbackBytes ?? null,
-              residentContinuationReady:
-                executionRoute?.residentContinuationReady === true,
-              terminalFenceSatisfied:
-                executionRoute?.terminalFenceSatisfied === true
-            }
-          : null,
-        committedPresentation: lane.committedPresentation
-          ? { ...lane.committedPresentation }
-          : null,
-        authority: authority
-          ? {
-              schema: authority.schema,
-              status: authority.status,
-              authority: authority.authority,
-              executionOwner: authority.executionOwner,
-              taskId: authority.taskId,
-              computeManagerLeaseId:
-                authority.gpuResidentLaneExecution?.lease?.leaseId ?? null,
-              computeManagerLeaseStatus:
-                authority.gpuResidentLaneExecution?.lease?.status ?? null,
-              computeManagerFenceSatisfied:
-                authority.gpuResidentLaneExecution?.gpuFence?.fenceSatisfied === true,
-              stateManagerCommitStatus:
-                authority.stateManagerCommit?.status ?? null
-            }
-          : null,
-        laneCompletedStepTotal: lane.laneCompletedStepTotal,
-        laneSimTimeS: lane.laneSimTimeS
-      },
-      stepCount: result.requestedStepCount ?? null,
-      completedStepCount: result.completedStepCount ?? 0,
-      cancelled: result.cancelled === true,
-      finalEpochIdentity: result.finalEpochIdentity ?? null,
-      perStepSummaries,
-      phaseVolumeSurfaceStressRequired:
-        perStepSummaries?.phaseVolumeSurfaceStress?.required === true,
-      phaseVolumeSurfaceStressExpectedSubmissionCount:
-        perStepSummaries?.phaseVolumeSurfaceStress
-          ?.expectedSubmissionCount ?? null,
-      phaseVolumeSurfaceStressSubmissionCount:
-        perStepSummaries?.phaseVolumeSurfaceStress
-          ?.exactSubmissionCount ?? null,
-      phaseVolumeSurfaceStressSubmissionEvidenceComplete:
-        perStepSummaries?.phaseVolumeSurfaceStress
-          ?.submissionEvidenceComplete === true,
-      phaseVolumeSurfaceStressWorkerEvidence:
-        perStepSummaries?.phaseVolumeSurfaceStress ?? null,
-      twoLevelMechanicsWorkerEvidence:
-        perStepSummaries?.twoLevelMechanics ?? null,
-      gpuFence: compactGpuFence,
-      workerLaneSimTime: {
-        schema: 'peercompute.ulg.sph-scene-worker-lane-sim-time.v0',
-        timeS: lane.laneSimTimeS,
-        dtS: lane.dtS,
-        completedStepCount: result.completedStepCount ?? 0,
-        laneCompletedStepTotal: lane.laneCompletedStepTotal
-      },
+    return buildWorkerLaneResidentExecutionFromScheduleResult({
+      lane,
+      requestedReadbackMode,
       compactSummaryMode,
       compactSummaryScope,
-      retainIntermediateSteps: false,
-      retainedIntermediateStepCount: 0,
-      retainedSteps: [],
-      stepSummaries: [],
-      finalStep: null,
-      nextParticleUploads: null,
-      nextSphParticleState: null,
-      nextMlsMpmParticleState: null,
-      nextResidentProductMass: null,
-      nextParticleBufferMode: 'worker-lane-retained',
-      readbackMode: requestedReadbackMode,
-      fullParticleReadbackPerformed: false,
-      fullParticleReadbackFree: true,
-      // Page-device continuation truth: the buffers live in the worker lane,
-      // never on the page device. The mount's worker-lane continuation
-      // predicate reads workerOwnedResidentLane instead.
-      residentContinuationReady: false,
-      renderStateReadbackAvailable: false,
-      portableSummary: null,
-      renderLod: null,
-      localRetainedRenderBuffers: null,
-      schroederLocalRetainedRenderBuffers: null,
-      levelAssignment: null,
-      activeNodeList: null,
-      activeNodeIndex: null,
-      activeNodeSortedIndex: null,
-      lawQueue: null,
-      lawNeighborCandidates: null,
-      crossLevelCoupling: null,
-      conservationSummary: null,
-      phaseVolumeMigration: null,
-      reactionProductPlacementAccumulatorStatus:
-        'worker-owned-resident-lane-scene-publication-sealed-absent',
-      reactionProductPlacementProvenance: null,
-      schroederPressureInterfaceOwnerScope: null,
-      schroederPressureInterfaceOwnerScopeStatus:
-        'worker-owned-resident-lane-scene-publication-sealed-absent',
-      workerLaneSealedAbsentFields: sealedAbsentReasons,
-      computeManagerTask: authority
-        ? {
-            schema: ULG_SCHROEDER_WORKER_LANE_AUTHORITY_SCHEMA,
-            status: authority.status,
-            laneId: lane.laneId,
-            stateKey: lane.stateKey,
-            domainKey: authority.residentSequenceLaneContract?.domainKey ?? null,
-            acceptedTaskId: authority.taskId,
-            computeManagerLeaseId:
-              authority.gpuResidentLaneExecution?.lease?.leaseId ?? null,
-            gpuFenceSatisfied: authority.gpuFence?.fenceSatisfied === true,
-            stateManagerCommitAccepted:
-              authority.stateManagerCommit?.accepted === true,
-            stateManagerCommitStatus:
-              authority.stateManagerCommit?.status ?? null
-          }
-        : null,
-      commitDelta: authority?.commitDelta ?? null,
-      stateManagerCommit: authority?.stateManagerCommit ?? null,
-      gpuResidentLaneExecution:
-        authority?.gpuResidentLaneExecution ?? null,
-      residentSequenceLaneContract:
-        authority?.residentSequenceLaneContract ?? null,
-      ...createGpuReadbackTelemetry({
-        scope: 'sph-phase-scene-worker-owned-resident-lane'
-      }),
-      gpuAuthoritativeState: Boolean(authority),
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    };
+      workerLaneAuthoritySchema: ULG_SCHROEDER_WORKER_LANE_AUTHORITY_SCHEMA
+    });
   }
 
   function compactWorkerOffscreenResidentStageStatus(status = null) {

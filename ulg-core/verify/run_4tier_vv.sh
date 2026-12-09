@@ -48,6 +48,20 @@ mkdir -p "$OUT_DIR" "$OUT_DIR/emitted_shaders" "$ULG_ROOT/ulg-core/build"
 SIBLING_BASE="$(cd "$ULG_ROOT/.." && pwd)"
 if [[ "$(basename "$SIBLING_BASE")" == ".worktrees" ]]; then
   SIBLING_BASE="$(cd "$SIBLING_BASE/../.." && pwd)"
+  WT_HOOK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ulg2_vv_wt_hook.XXXXXX")"
+  trap 'rm -rf "$WT_HOOK_DIR"' EXIT
+  cat > "$WT_HOOK_DIR/peercompute_wt_hook.mjs" <<'EOF'
+import { registerHooks } from 'node:module';
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === '../../../peercompute/peercompute/src/peercompute/core.js') {
+      return next('../../../../../peercompute/peercompute/src/peercompute/core.js', ctx);
+    }
+    return next(spec, ctx);
+  }
+});
+EOF
+  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--import=$WT_HOOK_DIR/peercompute_wt_hook.mjs"
 fi
 TENSORCORE_ROOT="${TENSORCORE_ROOT:-$SIBLING_BASE/tensorcore}"
 LIBIRREP_ROOT="${LIBIRREP_ROOT:-$SIBLING_BASE/libirrep}"

@@ -13,7 +13,6 @@ static __device__ __forceinline__ float ulg_mixf(float a, float b, float t) { re
 static __device__ __forceinline__ float ulg_smoothstep(float e0, float e1, float x) {
   float t = ulg_clampf((x - e0) / (e1 - e0), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t);
 }
-static __device__ __forceinline__ uint32_t ulg_pad_idx(uint32_t i) { return i + (i >> 5u); }
 
 struct __align__(16) UlgMpmParamsCuda {
   uint4 grid_dims, counts;
@@ -56,7 +55,7 @@ static __device__ __forceinline__ float3 ulg_bspline_w(float f) {
 }
 
 static __device__ __forceinline__ double eshkol_iso_pressure(double J, double k_vol) {
-  return (k_vol * ((J - 1.0) * J));
+  return ((k_vol * (J - 1.0)) * J);
 }
 static __device__ __forceinline__ double eshkol_tait_pressure(double j_val, double stiffnessPa, double gamma) {
   return (stiffnessPa * (pow((1.0 / j_val), gamma) - 1.0));
@@ -83,6 +82,7 @@ static __device__ __forceinline__ UlgMat3Cuda ulg_svd3x3_polar_rot(UlgMat3Cuda F
   if (!(tr_s > 1.0e-12f)) return eye;
   float3 v0 = make_float3(1.0f,0.0f,0.0f), v1 = make_float3(0.0f,1.0f,0.0f), v2 = make_float3(0.0f,0.0f,1.0f);
   for (int sw = 0; sw < 6; ++sw) {
+    if (fabsf(s01) <= 1.0e-7f * (s00 + s11) && fabsf(s02) <= 1.0e-7f * (s00 + s22) && fabsf(s12) <= 1.0e-7f * (s11 + s22)) break;
     if (fabsf(s01) > 1.0e-7f * (s00 + s11)) {
       float tau = (s11 - s00) / (2.0f * s01);
       float t = (tau >= 0.0f) ? (1.0f / (tau + sqrtf(1.0f + tau*tau))) : (-1.0f / (-tau + sqrtf(1.0f + tau*tau)));
@@ -213,6 +213,7 @@ extern "C" __global__ void mpm_bin_clear_cuda(
     active_meta[0u] = 0u;
     active_meta[1u] = 1u;
     active_meta[2u] = 1u;
+    active_meta[3u] = 0u;
   }
   if (i < mp.grid_dims.w) {
     cell_counts[i] = 0u;
@@ -236,9 +237,10 @@ extern "C" __global__ void mpm_bin_count_cuda(
   float4 pm = p_soa[pi];
   if (pm.w <= 0.0f) return;
   uint32_t nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  float gx = ulg_clampf((pm.x - mp.origin_dt.x) / mp.spacing_g.x, 1.1f, float(nx) - 2.1f);
-  float gy = ulg_clampf((pm.y - mp.origin_dt.y) / mp.spacing_g.y, 1.1f, float(ny) - 2.1f);
-  float gz = ulg_clampf((pm.z - mp.origin_dt.z) / mp.spacing_g.z, 1.1f, float(nz) - 2.1f);
+  float inv_dx = 1.0f / mp.spacing_g.x, inv_dy = 1.0f / mp.spacing_g.y, inv_dz = 1.0f / mp.spacing_g.z;
+  float gx = ulg_clampf((pm.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = ulg_clampf((pm.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = ulg_clampf((pm.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   int ibx = int(floorf(gx - 0.5f)); ibx = (ibx < 0) ? 0 : ((ibx > int(nx) - 3) ? (int(nx) - 3) : ibx);
   int iby = int(floorf(gy - 0.5f)); iby = (iby < 0) ? 0 : ((iby > int(ny) - 3) ? (int(ny) - 3) : iby);
   int ibz = int(floorf(gz - 0.5f)); ibz = (ibz < 0) ? 0 : ((ibz > int(nz) - 3) ? (int(nz) - 3) : ibz);
@@ -250,6 +252,8 @@ extern "C" __global__ void mpm_bin_count_cuda(
       active_cids[aid] = cid;
       cell_active_id[cid] = aid;
     }
+  } else if (prev == 256u) {
+    atomicOr(&active_meta[3u], 1u);
   }
 }
 
@@ -258,69 +262,72 @@ extern "C" __global__ void mpm_scan_blocks_cuda(
     const uint32_t* __restrict__ cell_counts,
     uint32_t* __restrict__ cell_offsets,
     uint32_t* __restrict__ block_sums) {
-  __shared__ uint32_t scan_sh[528];
+  __shared__ uint32_t scan_sh[256];
+  __shared__ uint32_t scan_grp[32];
   uint32_t tid = threadIdx.x, base = blockIdx.x * 512u, n = mp.grid_dims.w;
-  uint32_t i0 = base + tid, i1 = base + tid + 256u;
-  scan_sh[ulg_pad_idx(tid)] = (i0 < n) ? cell_counts[i0] : 0u;
-  scan_sh[ulg_pad_idx(tid + 256u)] = (i1 < n) ? cell_counts[i1] : 0u;
-  uint32_t off = 1u;
-  for (uint32_t d = 256u; d > 0u; d >>= 1u) {
-    __syncthreads();
-    if (tid < d) {
-      uint32_t ai = ulg_pad_idx(off * (2u * tid + 1u) - 1u);
-      uint32_t bi = ulg_pad_idx(off * (2u * tid + 2u) - 1u);
-      scan_sh[bi] += scan_sh[ai];
+  uint32_t i0 = base + tid * 2u, i1 = i0 + 1u;
+  uint32_t v0 = (i0 < n) ? cell_counts[i0] : 0u;
+  uint32_t v1 = (i1 < n) ? cell_counts[i1] : 0u;
+  scan_sh[tid] = v0 + v1;
+  __syncthreads();
+  if (tid < 32u) {
+    uint32_t run = 0u, gbase = tid * 8u;
+    for (uint32_t k = 0u; k < 8u; ++k) {
+      uint32_t v = scan_sh[gbase + k];
+      scan_sh[gbase + k] = run;
+      run += v;
     }
-    off <<= 1u;
-  }
-  if (tid == 0u) {
-    block_sums[blockIdx.x] = scan_sh[ulg_pad_idx(511u)];
-    scan_sh[ulg_pad_idx(511u)] = 0u;
-  }
-  for (uint32_t d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u;
-    __syncthreads();
-    if (tid < d) {
-      uint32_t ai = ulg_pad_idx(off * (2u * tid + 1u) - 1u);
-      uint32_t bi = ulg_pad_idx(off * (2u * tid + 2u) - 1u);
-      uint32_t t = scan_sh[ai]; scan_sh[ai] = scan_sh[bi]; scan_sh[bi] += t;
-    }
+    scan_grp[tid] = run;
   }
   __syncthreads();
-  if (i0 < n) cell_offsets[i0] = scan_sh[ulg_pad_idx(tid)];
-  if (i1 < n) cell_offsets[i1] = scan_sh[ulg_pad_idx(tid + 256u)];
+  if (tid == 0u) {
+    uint32_t tot = 0u;
+    for (uint32_t g = 0u; g < 32u; ++g) {
+      uint32_t v = scan_grp[g];
+      scan_grp[g] = tot;
+      tot += v;
+    }
+    block_sums[blockIdx.x] = tot;
+  }
+  __syncthreads();
+  uint32_t off = scan_grp[tid >> 3u] + scan_sh[tid];
+  if (i0 < n) cell_offsets[i0] = off;
+  if (i1 < n) cell_offsets[i1] = off + v0;
 }
 
 extern "C" __global__ void mpm_scan_block_sums_cuda(
     UlgMpmParamsCuda mp,
     uint32_t* __restrict__ block_sums) {
-  __shared__ uint32_t scan_sh[528];
+  __shared__ uint32_t scan_sh[256];
+  __shared__ uint32_t scan_grp[32];
   uint32_t tid = threadIdx.x, nb = (mp.grid_dims.w + 511u) / 512u;
-  scan_sh[ulg_pad_idx(tid)] = (tid < nb) ? block_sums[tid] : 0u;
-  scan_sh[ulg_pad_idx(tid + 256u)] = ((tid + 256u) < nb) ? block_sums[tid + 256u] : 0u;
-  uint32_t off = 1u;
-  for (uint32_t d = 256u; d > 0u; d >>= 1u) {
-    __syncthreads();
-    if (tid < d) {
-      uint32_t ai = ulg_pad_idx(off * (2u * tid + 1u) - 1u);
-      uint32_t bi = ulg_pad_idx(off * (2u * tid + 2u) - 1u);
-      scan_sh[bi] += scan_sh[ai];
+  uint32_t i0 = tid * 2u, i1 = i0 + 1u;
+  uint32_t v0 = (i0 < nb) ? block_sums[i0] : 0u;
+  uint32_t v1 = (i1 < nb) ? block_sums[i1] : 0u;
+  scan_sh[tid] = v0 + v1;
+  __syncthreads();
+  if (tid < 32u) {
+    uint32_t run = 0u, gbase = tid * 8u;
+    for (uint32_t k = 0u; k < 8u; ++k) {
+      uint32_t v = scan_sh[gbase + k];
+      scan_sh[gbase + k] = run;
+      run += v;
     }
-    off <<= 1u;
+    scan_grp[tid] = run;
   }
-  if (tid == 0u) scan_sh[ulg_pad_idx(511u)] = 0u;
-  for (uint32_t d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u;
-    __syncthreads();
-    if (tid < d) {
-      uint32_t ai = ulg_pad_idx(off * (2u * tid + 1u) - 1u);
-      uint32_t bi = ulg_pad_idx(off * (2u * tid + 2u) - 1u);
-      uint32_t t = scan_sh[ai]; scan_sh[ai] = scan_sh[bi]; scan_sh[bi] += t;
+  __syncthreads();
+  if (tid == 0u) {
+    uint32_t tot = 0u;
+    for (uint32_t g = 0u; g < 32u; ++g) {
+      uint32_t v = scan_grp[g];
+      scan_grp[g] = tot;
+      tot += v;
     }
   }
   __syncthreads();
-  if (tid < nb) block_sums[tid] = scan_sh[ulg_pad_idx(tid)];
-  if ((tid + 256u) < nb) block_sums[tid + 256u] = scan_sh[ulg_pad_idx(tid + 256u)];
+  uint32_t off = scan_grp[tid >> 3u] + scan_sh[tid];
+  if (i0 < nb) block_sums[i0] = off;
+  if (i1 < nb) block_sums[i1] = off + v0;
 }
 
 extern "C" __global__ void mpm_scan_add_offsets_cuda(
@@ -355,9 +362,10 @@ extern "C" __global__ void mpm_bin_scatter_idx_cuda(
   float4 pm = p_soa[pi];
   if (pm.w <= 0.0f) return;
   uint32_t nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  float gx = ulg_clampf((pm.x - mp.origin_dt.x) / mp.spacing_g.x, 1.1f, float(nx) - 2.1f);
-  float gy = ulg_clampf((pm.y - mp.origin_dt.y) / mp.spacing_g.y, 1.1f, float(ny) - 2.1f);
-  float gz = ulg_clampf((pm.z - mp.origin_dt.z) / mp.spacing_g.z, 1.1f, float(nz) - 2.1f);
+  float inv_dx = 1.0f / mp.spacing_g.x, inv_dy = 1.0f / mp.spacing_g.y, inv_dz = 1.0f / mp.spacing_g.z;
+  float gx = ulg_clampf((pm.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = ulg_clampf((pm.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = ulg_clampf((pm.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   int ibx = int(floorf(gx - 0.5f)); ibx = (ibx < 0) ? 0 : ((ibx > int(nx) - 3) ? (int(nx) - 3) : ibx);
   int iby = int(floorf(gy - 0.5f)); iby = (iby < 0) ? 0 : ((iby > int(ny) - 3) ? (int(ny) - 3) : iby);
   int ibz = int(floorf(gz - 0.5f)); ibz = (ibz < 0) ? 0 : ((ibz > int(nz) - 3) ? (int(nz) - 3) : ibz);
@@ -372,12 +380,13 @@ extern "C" __global__ void mpm_cell_sort_idx_cuda(
     const uint32_t* __restrict__ active_cids,
     const uint2* __restrict__ cell_span,
     uint32_t* __restrict__ sorted_pidx) {
+  if (active_meta[3u] == 0u) return;
   uint32_t aid = blockIdx.x * blockDim.x + threadIdx.x;
   if (aid >= active_meta[0u]) return;
   uint32_t cid = active_cids[aid];
   uint2 sp = cell_span[cid];
   uint32_t start = sp.x, cnt = sp.y;
-  if (cnt <= 1u || start > mp.counts.x || cnt > mp.counts.x - start) return;
+  if (cnt <= 256u || start > mp.counts.x || cnt > mp.counts.x - start) return;
   uint32_t gap = 1u;
   while (gap < cnt / 3u) gap = gap * 3u + 1u;
   while (gap >= 1u) {
@@ -405,7 +414,8 @@ extern "C" __global__ void mpm_cell_reduce_p2g_cuda(
     const float4* __restrict__ p_soa,
     UlgCellCornerCuda* __restrict__ cell_corners) {
   __shared__ uint32_t sh_cid, sh_start, sh_cnt;
-  __shared__ float4 sh_fpos_m[32], sh_v_dt[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
+  __shared__ uint32_t sh_pidx[256];
+  __shared__ float4 sh_fpos_m[32], sh_mv_eth[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
   uint32_t aid = blockIdx.x, tid = threadIdx.x;
   if (tid == 0u) {
     uint32_t cid0 = active_cids[aid];
@@ -416,18 +426,48 @@ extern "C" __global__ void mpm_cell_reduce_p2g_cuda(
   uint32_t cid = sh_cid, start = sh_start, cnt = sh_cnt;
   if (cnt == 0u) return;
   uint32_t nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z, cap = mp.counts.x;
+  bool use_sram_sort = (cnt <= 256u) && (start <= cap) && (cnt <= cap - start);
+  if (use_sram_sort) {
+    uint32_t n_pad = 1u;
+    while (n_pad < cnt) n_pad <<= 1u;
+    for (uint32_t idx = tid; idx < n_pad; idx += 32u) {
+      sh_pidx[idx] = (idx < cnt) ? sorted_pidx[start + idx] : 0xffffffffu;
+    }
+    __syncthreads();
+    if (cnt > 1u) {
+      for (uint32_t k = 2u; k <= n_pad; k <<= 1u) {
+        for (uint32_t j = k >> 1u; j > 0u; j >>= 1u) {
+          uint32_t lo_mask = j - 1u;
+          for (uint32_t p = tid; p < (n_pad >> 1u); p += 32u) {
+            uint32_t idx = ((p & ~lo_mask) << 1u) | (p & lo_mask);
+            uint32_t ixj = idx | j;
+            uint32_t vi = sh_pidx[idx], vj = sh_pidx[ixj];
+            bool asc = ((idx & k) == 0u);
+            if ((asc && vi > vj) || (!asc && vi < vj)) { sh_pidx[idx] = vj; sh_pidx[ixj] = vi; }
+          }
+          __syncthreads();
+        }
+      }
+    }
+  }
   uint32_t bx = cid % nx, by = (cid / nx) % ny, bz = cid / (nx * ny);
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;
+  float inv_dx = 1.0f / dx, inv_dy = 1.0f / dy, inv_dz = 1.0f / dz;
   float dx_min = ulg_minf(dx, ulg_minf(dy, dz)), dt = mp.origin_dt.w;
+  float cfl_r = dx_min / ulg_maxf(1.0e-5f, dt), cfl_r2 = 0.14f * cfl_r * cfl_r;
+  float s_dx = -4.0f * dt * inv_dx, s_dy = -4.0f * dt * inv_dy, s_dz = -4.0f * dt * inv_dz;
   const uint32_t safe_mats = (n_mats > 0u) ? n_mats : 1u;
   int a_off = int(tid % 3u), b_off = int((tid / 3u) % 3u), c_off = int(tid / 9u);
+  float fa_off = float(a_off), fb_off = float(b_off), fc_off = float(c_off);
+  float ka0 = (a_off == 1) ? 0.75f : 0.0f, ka1 = (a_off == 1) ? -1.0f : 0.5f, ka2 = 1.5f - 0.5f * fa_off;
+  float kb0 = (b_off == 1) ? 0.75f : 0.0f, kb1 = (b_off == 1) ? -1.0f : 0.5f, kb2 = 1.5f - 0.5f * fb_off;
+  float kc0 = (c_off == 1) ? 0.75f : 0.0f, kc1 = (c_off == 1) ? -1.0f : 0.5f, kc2 = 1.5f - 0.5f * fc_off;
   double m_acc = 0.0, px_acc = 0.0, py_acc = 0.0, pz_acc = 0.0;
   float eth_acc = 0.0f, mcp_acc = 0.0f, pinned_any = 0.0f;
   for (uint32_t base = 0u; base < cnt; base += 32u) {
     uint32_t chunk = (cnt - base < 32u) ? (cnt - base) : 32u;
     if (tid < chunk) {
-      uint32_t si = start + base + tid;
-      uint32_t pi = (si < cap) ? sorted_pidx[si] : cap;
+      uint32_t pi = use_sram_sort ? sh_pidx[base + tid] : (((start + base + tid) < cap) ? sorted_pidx[start + base + tid] : cap);
       if (pi < cap) {
         float4 pos_m = p_soa[pi]; float mass_raw = pos_m.w;
         if (mass_raw > 0.0f) {
@@ -440,8 +480,7 @@ extern "C" __global__ void mpm_cell_reduce_p2g_cuda(
           UlgUnifiedMatRowCuda mat = materials[mid];
           float rho0 = ulg_maxf(100.0f, mat.mech.x), k_mat = ulg_maxf(1.0e8f, mat.mech.y), g_mat = ulg_maxf(0.0f, mat.mech.z);
           float cp_mat = ulg_maxf(120.0f, mat.thermo.z), k_th = ulg_maxf(0.1f, mat.thermo.w);
-          float cfl_r = dx_min / ulg_maxf(1.0e-5f, dt);
-          float stiff_scale = ulg_minf(1.0f, (0.14f * rho0 * cfl_r * cfl_r) / ulg_maxf(1.0e5f, k_mat + 1.3333333f * g_mat));
+          float stiff_scale = ulg_minf(1.0f, (rho0 * cfl_r2) / ulg_maxf(1.0e5f, k_mat + 1.3333333f * g_mat));
           float k_num = k_mat * stiff_scale, g_num = g_mat * stiff_scale;
           float melt_f = ulg_clampf(sth.x, 0.0f, 1.0f), dmg = ulg_clampf(sth.y, 0.0f, 1.0f);
           float4 f0 = p_soa[3u * cap + pi], f1 = p_soa[4u * cap + pi];
@@ -457,24 +496,29 @@ extern "C" __global__ void mpm_cell_reduce_p2g_cuda(
           float p_iso = float(p_solid_d + (p_liq_d - p_solid_d) * p_blend_d);
           float g_eff = g_num * intact_tens;
           UlgMat3Cuda B = ulg_mat3_mul(F, ulg_mat3_T(F));
-          float j_m23 = powf(J, -2.0f / 3.0f);
-          float iso_diag = (B.c0.x + B.c1.y + B.c2.z) * j_m23 * (1.0f / 3.0f);
+          float gj = g_eff * powf(J, -2.0f / 3.0f);
+          float p_minus_iso = p_iso - (B.c0.x + B.c1.y + B.c2.z) * gj * (1.0f / 3.0f);
           float mu_visc = melt_f * ulg_minf(k_num * dt * 0.25f, 2.5e3f);
-          float3 tau0 = make_float3(p_iso + g_eff*(B.c0.x*j_m23 - iso_diag) + mu_visc*2.0f*C0.x, g_eff*B.c0.y*j_m23 + mu_visc*(C0.y+C1.x), g_eff*B.c0.z*j_m23 + mu_visc*(C0.z+C2.x));
-          float3 tau1 = make_float3(g_eff*B.c1.x*j_m23 + mu_visc*(C1.x+C0.y), p_iso + g_eff*(B.c1.y*j_m23 - iso_diag) + mu_visc*2.0f*C1.y, g_eff*B.c1.z*j_m23 + mu_visc*(C1.z+C2.y));
-          float3 tau2 = make_float3(g_eff*B.c2.x*j_m23 + mu_visc*(C2.x+C0.z), g_eff*B.c2.y*j_m23 + mu_visc*(C2.y+C1.z), p_iso + g_eff*(B.c2.z*j_m23 - iso_diag) + mu_visc*2.0f*C2.z);
-          float3 A0 = ulg_add3(ulg_mul3(C0, mass), ulg_mul3(tau0, -(dt * vol0) * (4.0f / (dx * dx))));
-          float3 A1 = ulg_add3(ulg_mul3(C1, mass), ulg_mul3(tau1, -(dt * vol0) * (4.0f / (dy * dy))));
-          float3 A2 = ulg_add3(ulg_mul3(C2, mass), ulg_mul3(tau2, -(dt * vol0) * (4.0f / (dz * dz))));
-          float gx = ulg_clampf((pos_m.x - mp.origin_dt.x) / dx, 1.1f, float(nx) - 2.1f);
-          float gy = ulg_clampf((pos_m.y - mp.origin_dt.y) / dy, 1.1f, float(ny) - 2.1f);
-          float gz = ulg_clampf((pos_m.z - mp.origin_dt.z) / dz, 1.1f, float(nz) - 2.1f);
+          float t01 = gj * B.c0.y + mu_visc * (C0.y + C1.x);
+          float t02 = gj * B.c0.z + mu_visc * (C0.z + C2.x);
+          float t12 = gj * B.c1.z + mu_visc * (C1.z + C2.y);
+          float3 tau0 = make_float3(p_minus_iso + gj * B.c0.x + mu_visc * 2.0f * C0.x, t01, t02);
+          float3 tau1 = make_float3(t01, p_minus_iso + gj * B.c1.y + mu_visc * 2.0f * C1.y, t12);
+          float3 tau2 = make_float3(t02, t12, p_minus_iso + gj * B.c2.z + mu_visc * 2.0f * C2.z);
+          float3 A0_dx = ulg_add3(ulg_mul3(C0, mass * dx), ulg_mul3(tau0, vol0 * s_dx));
+          float3 A1_dy = ulg_add3(ulg_mul3(C1, mass * dy), ulg_mul3(tau1, vol0 * s_dy));
+          float3 A2_dz = ulg_add3(ulg_mul3(C2, mass * dz), ulg_mul3(tau2, vol0 * s_dz));
+          float gx = ulg_clampf((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+          float gy = ulg_clampf((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+          float gz = ulg_clampf((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
           float cond_frac = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);
+          float mcp_cond = mass * cp_mat * cond_frac;
+          float dt_temp = ulg_clampf(sth.w - 300.0f, -299.0f, 9500.0f);
           sh_fpos_m[tid] = make_float4(gx - float(bx), gy - float(by), gz - float(bz), mass);
-          sh_v_dt[tid] = make_float4(vel_v0.x, vel_v0.y, vel_v0.z, ulg_clampf(sth.w - 300.0f, -299.0f, 9500.0f));
-          sh_a0_mcp[tid] = make_float4(A0.x, A0.y, A0.z, mass * cp_mat * cond_frac);
-          sh_a1_pin[tid] = make_float4(A1.x, A1.y, A1.z, (((mt.flags & 1u) != 0u) && (melt_f < 0.55f)) ? 1.0f : 0.0f);
-          sh_a2_pad[tid] = make_float4(A2.x, A2.y, A2.z, 0.0f);
+          sh_mv_eth[tid] = make_float4(mass * vel_v0.x, mass * vel_v0.y, mass * vel_v0.z, mcp_cond * dt_temp);
+          sh_a0_mcp[tid] = make_float4(A0_dx.x, A0_dx.y, A0_dx.z, mcp_cond);
+          sh_a1_pin[tid] = make_float4(A1_dy.x, A1_dy.y, A1_dy.z, (((mt.flags & 1u) != 0u) && (melt_f < 0.55f)) ? 1.0f : 0.0f);
+          sh_a2_pad[tid] = make_float4(A2_dz.x, A2_dz.y, A2_dz.z, 0.0f);
         } else { sh_fpos_m[tid] = make_float4(0.0f, 0.0f, 0.0f, 0.0f); }
       } else { sh_fpos_m[tid] = make_float4(0.0f, 0.0f, 0.0f, 0.0f); }
     }
@@ -483,19 +527,17 @@ extern "C" __global__ void mpm_cell_reduce_p2g_cuda(
       for (uint32_t k = 0u; k < chunk; ++k) {
         float4 fm = sh_fpos_m[k]; float mass = fm.w;
         if (mass <= 0.0f) continue;
-        float3 wx = ulg_bspline_w(fm.x), wy = ulg_bspline_w(fm.y), wz = ulg_bspline_w(fm.z);
-        float wa = (a_off == 0) ? wx.x : ((a_off == 1) ? wx.y : wx.z);
-        float wb = (b_off == 0) ? wy.x : ((b_off == 1) ? wy.y : wy.z);
-        float wc = (c_off == 0) ? wz.x : ((c_off == 1) ? wz.y : wz.z);
-        float w = wa * wb * wc; if (w <= 0.0f) continue;
-        float4 v_dt = sh_v_dt[k], a0_m = sh_a0_mcp[k], a1_p = sh_a1_pin[k], a2 = sh_a2_pad[k];
-        float dpx = (float(a_off) - fm.x) * dx, dpy = (float(b_off) - fm.y) * dy, dpz = (float(c_off) - fm.z) * dz;
-        float affx = mass * v_dt.x + a0_m.x * dpx + a1_p.x * dpy + a2.x * dpz;
-        float affy = mass * v_dt.y + a0_m.y * dpx + a1_p.y * dpy + a2.y * dpz;
-        float affz = mass * v_dt.z + a0_m.z * dpx + a1_p.z * dpy + a2.z * dpz;
+        float da = fm.x - ka2, db = fm.y - kb2, dc = fm.z - kc2;
+        float w = (ka0 + ka1 * da * da) * (kb0 + kb1 * db * db) * (kc0 + kc1 * dc * dc);
+        if (w <= 0.0f) continue;
+        float4 mve = sh_mv_eth[k], a0_m = sh_a0_mcp[k], a1_p = sh_a1_pin[k], a2 = sh_a2_pad[k];
+        float fxo = fa_off - fm.x, fyo = fb_off - fm.y, fzo = fc_off - fm.z;
+        float affx = mve.x + a0_m.x * fxo + a1_p.x * fyo + a2.x * fzo;
+        float affy = mve.y + a0_m.y * fxo + a1_p.y * fyo + a2.y * fzo;
+        float affz = mve.z + a0_m.z * fxo + a1_p.z * fyo + a2.z * fzo;
         double wd = double(w);
         m_acc += wd * double(mass); px_acc += wd * double(affx); py_acc += wd * double(affy); pz_acc += wd * double(affz);
-        if (a0_m.w > 0.0f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }
+        if (a0_m.w > 0.0f) { eth_acc += w * mve.w; mcp_acc += w * a0_m.w; }
         if (tid == 13u && a1_p.w > 0.5f) pinned_any = 1.0f;
       }
     }
@@ -512,26 +554,47 @@ extern "C" __global__ void mpm_node_collect_update_cuda(
     const uint32_t* __restrict__ cell_active_id,
     const UlgCellCornerCuda* __restrict__ cell_corners,
     float4* __restrict__ grid_out) {
-  uint32_t ix = blockIdx.x * blockDim.x + threadIdx.x;
-  uint32_t iy = blockIdx.y * blockDim.y + threadIdx.y;
-  uint32_t iz = blockIdx.z * blockDim.z + threadIdx.z;
+  __shared__ uint32_t sh_aid[216];
+  __shared__ uint32_t sh_any_active;
   uint32_t nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
+  uint32_t lidx = (threadIdx.z * 4u + threadIdx.y) * 4u + threadIdx.x;
+  if (lidx == 0u) sh_any_active = 0u;
+  __syncthreads();
+  int base_x = int(blockIdx.x * 4u) - 2, base_y = int(blockIdx.y * 4u) - 2, base_z = int(blockIdx.z * 4u) - 2;
+  int max_bx = int(nx) - 3, max_by = int(ny) - 3, max_bz = int(nz) - 3;
+  uint32_t local_any = 0u;
+  for (uint32_t k = lidx; k < 216u; k += 64u) {
+    int hx = int(k % 6u), hy = int((k / 6u) % 6u), hz = int(k / 36u);
+    int bx = base_x + hx, by = base_y + hy, bz = base_z + hz;
+    uint32_t aid = (bx >= 0 && bx <= max_bx && by >= 0 && by <= max_by && bz >= 0 && bz <= max_bz)
+      ? cell_active_id[(uint32_t(bz) * ny + uint32_t(by)) * nx + uint32_t(bx)] : 0xffffffffu;
+    sh_aid[k] = aid;
+    if (aid != 0xffffffffu) local_any = 1u;
+  }
+  if (local_any != 0u) atomicOr(&sh_any_active, 1u);
+  __syncthreads();
+  uint32_t any_act = sh_any_active;
+  uint32_t ix = blockIdx.x * 4u + threadIdx.x;
+  uint32_t iy = blockIdx.y * 4u + threadIdx.y;
+  uint32_t iz = blockIdx.z * 4u + threadIdx.z;
   if (ix >= nx || iy >= ny || iz >= nz) return;
   uint32_t n_idx = (iz * ny + iy) * nx + ix, n_total = mp.grid_dims.w;
+  if (any_act == 0u) {
+    grid_out[n_idx] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    grid_out[n_total + n_idx] = make_float4(mp.fsi1.w, 0.0f, 0.0f, 0.0f);
+    return;
+  }
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;
   double m_acc = 0.0, px_acc = 0.0, py_acc = 0.0, pz_acc = 0.0;
   float eth_acc = 0.0f, mcp_acc = 0.0f; bool is_pinned = false;
-  int bx0 = (int(ix) > 2) ? (int(ix) - 2) : 0, bx1 = (int(ix) < int(nx) - 3) ? int(ix) : (int(nx) - 3);
-  int by0 = (int(iy) > 2) ? (int(iy) - 2) : 0, by1 = (int(iy) < int(ny) - 3) ? int(iy) : (int(ny) - 3);
-  int bz0 = (int(iz) > 2) ? (int(iz) - 2) : 0, bz1 = (int(iz) < int(nz) - 3) ? int(iz) : (int(nz) - 3);
-  for (int bz = bz0; bz <= bz1; ++bz) {
-    uint32_t c_off = uint32_t(int(iz) - bz);
-    for (int by = by0; by <= by1; ++by) {
-      uint32_t b_off = uint32_t(int(iy) - by);
-      for (int bx = bx0; bx <= bx1; ++bx) {
-        uint32_t aid = cell_active_id[(uint32_t(bz) * ny + uint32_t(by)) * nx + uint32_t(bx)];
+  for (uint32_t dz_i = 0u; dz_i < 3u; ++dz_i) {
+    uint32_t c_off = 2u - dz_i, hz_base = (threadIdx.z + dz_i) * 36u;
+    for (uint32_t dy_i = 0u; dy_i < 3u; ++dy_i) {
+      uint32_t b_off = 2u - dy_i, hy_base = hz_base + (threadIdx.y + dy_i) * 6u + threadIdx.x;
+      for (uint32_t dx_i = 0u; dx_i < 3u; ++dx_i) {
+        uint32_t aid = sh_aid[hy_base + dx_i];
         if (aid == 0xffffffffu) continue;
-        uint32_t corner = (c_off * 3u + b_off) * 3u + uint32_t(int(ix) - bx);
+        uint32_t corner = (c_off * 3u + b_off) * 3u + (2u - dx_i);
         UlgCellCornerCuda cc = cell_corners[aid * 27u + corner];
         m_acc += cc.m; px_acc += cc.px; py_acc += cc.py; pz_acc += cc.pz;
         eth_acc += cc.eth; mcp_acc += cc.mcp; if (cc.pin > 0.5f) is_pinned = true;
@@ -554,7 +617,7 @@ extern "C" __global__ void mpm_node_collect_update_cuda(
   }
   float dt = mp.origin_dt.w;
   v.y += mp.spacing_g.w * dt;
-  v = ulg_mul3(v, expf(-ulg_maxf(0.0f, mp.scale_fric.w) * dt));
+  if (mp.scale_fric.w > 0.0f) v = ulg_mul3(v, expf(-mp.scale_fric.w * dt));
   float y_world = mp.origin_dt.y + float(iy) * dy, mu = ulg_maxf(0.0f, mp.scale_fric.z);
   if ((iy <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0f) {
     float dv_n = -v.y; v.y = 0.0f;
@@ -593,33 +656,49 @@ extern "C" __global__ void mpm_g2p_svd_cuda(
   float cp_mat = ulg_maxf(120.0f, mat.thermo.z), k_th = ulg_maxf(0.1f, mat.thermo.w);
   float dh_fus = ulg_maxf(2.0e4f, mat.phase.x), dh_vap = ulg_maxf(0.0f, mat.phase.y);
   float dt = mp.origin_dt.w, dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z, dx_min = ulg_minf(dx, ulg_minf(dy, dz));
+  float inv_dx = 1.0f / dx, inv_dy = 1.0f / dy, inv_dz = 1.0f / dz;
   uint32_t nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z, n_total = mp.grid_dims.w;
-  float gx = ulg_clampf((pos_m.x - mp.origin_dt.x) / dx, 1.1f, float(nx) - 2.1f);
-  float gy = ulg_clampf((pos_m.y - mp.origin_dt.y) / dy, 1.1f, float(ny) - 2.1f);
-  float gz = ulg_clampf((pos_m.z - mp.origin_dt.z) / dz, 1.1f, float(nz) - 2.1f);
+  float gx = ulg_clampf((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = ulg_clampf((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = ulg_clampf((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   int bx = int(floorf(gx - 0.5f)); bx = (bx < 0) ? 0 : ((bx > int(nx) - 3) ? (int(nx) - 3) : bx);
   int by = int(floorf(gy - 0.5f)); by = (by < 0) ? 0 : ((by > int(ny) - 3) ? (int(ny) - 3) : by);
   int bz = int(floorf(gz - 0.5f)); bz = (bz < 0) ? 0 : ((bz > int(nz) - 3) ? (int(nz) - 3) : bz);
   float fx = gx - float(bx), fy = gy - float(by), fz = gz - float(bz);
-  float3 wx = ulg_bspline_w(fx), wy = ulg_bspline_w(fy), wz = ulg_bspline_w(fz);
+  float3 wxr = ulg_bspline_w(fx), wyr = ulg_bspline_w(fy), wzr = ulg_bspline_w(fz);
+  float3 wx = make_float3(ulg_maxf(wxr.x, 0.0f), ulg_maxf(wxr.y, 0.0f), ulg_maxf(wxr.z, 0.0f));
+  float wy_a[3] = { ulg_maxf(wyr.x, 0.0f), ulg_maxf(wyr.y, 0.0f), ulg_maxf(wyr.z, 0.0f) };
+  float wz_a[3] = { ulg_maxf(wzr.x, 0.0f), ulg_maxf(wzr.y, 0.0f), ulg_maxf(wzr.z, 0.0f) };
+  float wxd0 = wx.x * (-fx) * (4.0f * inv_dx), wxd1 = wx.y * (1.0f - fx) * (4.0f * inv_dx), wxd2 = wx.z * (2.0f - fx) * (4.0f * inv_dx);
+  float wyd[3] = { wy_a[0] * (-fy) * (4.0f * inv_dy), wy_a[1] * (1.0f - fy) * (4.0f * inv_dy), wy_a[2] * (2.0f - fy) * (4.0f * inv_dy) };
+  float wzd[3] = { wz_a[0] * (-fz) * (4.0f * inv_dz), wz_a[1] * (1.0f - fz) * (4.0f * inv_dz), wz_a[2] * (2.0f - fz) * (4.0f * inv_dz) };
   float3 v_new = make_float3(0.0f,0.0f,0.0f), c0 = make_float3(0.0f,0.0f,0.0f), c1 = make_float3(0.0f,0.0f,0.0f), c2 = make_float3(0.0f,0.0f,0.0f);
   float t_grid_sum = 0.0f, t_w_sum = 0.0f;
-  for (int a = 0; a < 3; ++a) {
-    float wa = (a==0)?wx.x:((a==1)?wx.y:wx.z);
+  for (int c = 0; c < 3; ++c) {
+    uint32_t z_base = uint32_t(bz + c) * ny;
+    float3 pv = make_float3(0.0f,0.0f,0.0f), pc0 = make_float3(0.0f,0.0f,0.0f), pc1 = make_float3(0.0f,0.0f,0.0f);
+    float ptg = 0.0f, ptw = 0.0f;
     for (int b = 0; b < 3; ++b) {
-      float wab = wa * ((b==0)?wy.x:((b==1)?wy.y:wy.z));
-      for (int c = 0; c < 3; ++c) {
-        float w = wab * ((c==0)?wz.x:((c==1)?wz.y:wz.z)); if (w <= 0.0f) continue;
-        uint32_t n_idx = (uint32_t(bz + c) * ny + uint32_t(by + b)) * nx + uint32_t(bx + a);
-        float4 gv = grid_out[n_idx], gth = grid_out[n_total + n_idx];
-        float3 vn = make_float3(gv.x, gv.y, gv.z);
-        v_new = ulg_add3(v_new, ulg_mul3(vn, w));
-        c0 = ulg_add3(c0, ulg_mul3(vn, (float(a)-fx)*dx*(4.0f/(dx*dx))*w));
-        c1 = ulg_add3(c1, ulg_mul3(vn, (float(b)-fy)*dy*(4.0f/(dy*dy))*w));
-        c2 = ulg_add3(c2, ulg_mul3(vn, (float(c)-fz)*dz*(4.0f/(dz*dz))*w));
-        if (gth.y > 0.5f) { t_grid_sum += w * gth.x; t_w_sum += w; }
-      }
+      uint32_t rb = (z_base + uint32_t(by + b)) * nx + uint32_t(bx);
+      float4 gv0 = grid_out[rb], gv1 = grid_out[rb + 1u], gv2 = grid_out[rb + 2u];
+      float4 gt0 = grid_out[n_total + rb], gt1 = grid_out[n_total + rb + 1u], gt2 = grid_out[n_total + rb + 2u];
+      float3 v0 = make_float3(gv0.x, gv0.y, gv0.z), v1 = make_float3(gv1.x, gv1.y, gv1.z), v2 = make_float3(gv2.x, gv2.y, gv2.z);
+      float3 rv = ulg_add3(ulg_add3(ulg_mul3(v0, wx.x), ulg_mul3(v1, wx.y)), ulg_mul3(v2, wx.z));
+      float3 rc0 = ulg_add3(ulg_add3(ulg_mul3(v0, wxd0), ulg_mul3(v1, wxd1)), ulg_mul3(v2, wxd2));
+      float wyb = wy_a[b];
+      pv = ulg_add3(pv, ulg_mul3(rv, wyb));
+      pc0 = ulg_add3(pc0, ulg_mul3(rc0, wyb));
+      pc1 = ulg_add3(pc1, ulg_mul3(rv, wyd[b]));
+      float f0 = (gt0.y > 0.5f) ? wx.x : 0.0f, f1 = (gt1.y > 0.5f) ? wx.y : 0.0f, f2 = (gt2.y > 0.5f) ? wx.z : 0.0f;
+      ptg += wyb * (f0 * gt0.x + f1 * gt1.x + f2 * gt2.x);
+      ptw += wyb * (f0 + f1 + f2);
     }
+    float wzc = wz_a[c];
+    v_new = ulg_add3(v_new, ulg_mul3(pv, wzc));
+    c0 = ulg_add3(c0, ulg_mul3(pc0, wzc));
+    c1 = ulg_add3(c1, ulg_mul3(pc1, wzc));
+    c2 = ulg_add3(c2, ulg_mul3(pv, wzd[c]));
+    t_grid_sum += wzc * ptg; t_w_sum += wzc * ptw;
   }
   float melt_f = ulg_clampf(sth.x, 0.0f, 1.0f), dmg = ulg_clampf(sth.y, 0.0f, 1.0f), eq_pl = ulg_maxf(0.0f, sth.z), t_p = ulg_maxf(1.9f, sth.w);
   float vap_f = ulg_clampf(p_soa[6u * cap + pi].w, 0.0f, 1.0f);
@@ -661,21 +740,30 @@ extern "C" __global__ void mpm_g2p_svd_cuda(
   } else if (g_mat > 0.0f) {
     float cfl_r = dx_min / ulg_maxf(1.0e-5f, dt);
     float g_num = g_mat * ulg_minf(1.0f, (0.14f * rho0 * cfl_r * cfl_r) / ulg_maxf(1.0e5f, k_mat + 1.3333333f * g_mat));
-    UlgMat3Cuda R = ulg_svd3x3_polar_rot(F_new), U_sym = ulg_mat3_mul(ulg_mat3_T(R), F_new);
-    float tr_e = (U_sym.c0.x + U_sym.c1.y + U_sym.c2.z - 3.0f) * (1.0f / 3.0f);
-    float3 d0 = make_float3(U_sym.c0.x-1.0f-tr_e, U_sym.c0.y, U_sym.c0.z);
-    float3 d1 = make_float3(U_sym.c1.x, U_sym.c1.y-1.0f-tr_e, U_sym.c1.z);
-    float3 d2 = make_float3(U_sym.c2.x, U_sym.c2.y, U_sym.c2.z-1.0f-tr_e);
-    float dev_norm = sqrtf(ulg_maxf(0.0f, ulg_dot3(d0,d0) + ulg_dot3(d1,d1) + ulg_dot3(d2,d2)));
     float eps_y = sig_y0 / ulg_maxf(1.0e5f, 2.0f * ulg_maxf(1.0e5f, g_num));
-    if (dev_norm > eps_y && dev_norm > 1.0e-6f) {
-      float sk = eps_y / dev_norm; eq_pl += (dev_norm - eps_y);
-      UlgMat3Cuda U_ret = {
-        make_float3(1.0f+tr_e+d0.x*sk, d0.y*sk, d0.z*sk),
-        make_float3(d1.x*sk, 1.0f+tr_e+d1.y*sk, d1.z*sk),
-        make_float3(d2.x*sk, d2.y*sk, 1.0f+tr_e+d2.z*sk)
-      };
-      F_new = ulg_mat3_mul(R, U_ret);
+    bool run_svd = !(det_trial > 0.0f) || !(eps_y >= 3.0e-3f);
+    if (!run_svd) {
+      float tr_ftf = ulg_dot3(F_new.c0, F_new.c0) + ulg_dot3(F_new.c1, F_new.c1) + ulg_dot3(F_new.c2, F_new.c2);
+      float dev2_ub = tr_ftf - 3.0f * powf(det_trial, 2.0f / 3.0f);
+      float eps_safe = 0.95f * eps_y;
+      run_svd = !(dev2_ub + 8.0e-6f * tr_ftf <= eps_safe * eps_safe);
+    }
+    if (run_svd) {
+      UlgMat3Cuda R = ulg_svd3x3_polar_rot(F_new), U_sym = ulg_mat3_mul(ulg_mat3_T(R), F_new);
+      float tr_e = (U_sym.c0.x + U_sym.c1.y + U_sym.c2.z - 3.0f) * (1.0f / 3.0f);
+      float3 d0 = make_float3(U_sym.c0.x-1.0f-tr_e, U_sym.c0.y, U_sym.c0.z);
+      float3 d1 = make_float3(U_sym.c1.x, U_sym.c1.y-1.0f-tr_e, U_sym.c1.z);
+      float3 d2 = make_float3(U_sym.c2.x, U_sym.c2.y, U_sym.c2.z-1.0f-tr_e);
+      float dev_norm = sqrtf(ulg_maxf(0.0f, ulg_dot3(d0,d0) + ulg_dot3(d1,d1) + ulg_dot3(d2,d2)));
+      if (dev_norm > eps_y && dev_norm > 1.0e-6f) {
+        float sk = eps_y / dev_norm; eq_pl += (dev_norm - eps_y);
+        UlgMat3Cuda U_ret = {
+          make_float3(1.0f+tr_e+d0.x*sk, d0.y*sk, d0.z*sk),
+          make_float3(d1.x*sk, 1.0f+tr_e+d1.y*sk, d1.z*sk),
+          make_float3(d2.x*sk, d2.y*sk, 1.0f+tr_e+d2.z*sk)
+        };
+        F_new = ulg_mat3_mul(R, U_ret);
+      }
     }
   }
   p_soa[pi] = make_float4(pos_new.x, pos_new.y, pos_new.z, mass);

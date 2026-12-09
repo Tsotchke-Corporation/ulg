@@ -1,5 +1,5 @@
 {
-  "checkpoint_id": "ulg2-4tier-vv-75baa6c8",
+  "checkpoint_id": "ulg2-4tier-vv-f509f3d5",
   "measurements": {
     "adaptive_lod_rel_energy_err": 7.936977871404737e-11,
     "claims_count": 15,
@@ -55,11 +55,11 @@
     "quench_600sub_rel_energy_err": 1.5479243056127074e-09,
     "step4_gpu_errors": 0,
     "step5_gpu_errors": 0,
-    "studio_sse1_max_disp_m": 0.002489501301842069,
+    "studio_sse1_max_disp_m": 0.002489493851266123,
     "studio_sse1_particles": 1216,
     "studio_sse1_rel_mass_err": 2.868912387441792e-08,
     "studio_sse1_sparse_bricks": 64,
-    "studio_sse1_submit_wall_ms": 0.3999999761581421,
+    "studio_sse1_submit_wall_ms": 0.30000007152557373,
     "thermal_pcg_cu_rel_res": 9.604147924839856e-08
   },
   "observed_tiers": [
@@ -85,11 +85,11 @@
       "ulg-core/verify/run_4tier_vv.sh"
     ],
     "binary_sha256": "ca90a72ca012acedc614a6feb24c39421864f38f80e1905b6ba0baa6b73140a0",
-    "code_sha": "75baa6c82aae9f5fcddb866b76d2608d5f0c7c9b",
+    "code_sha": "f509f3d5267433c6441245868824bc98b21d97ef",
     "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
     "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
     "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
-    "harness_sha": "5b7b43fb3d8374ac30bc7b4f3798ce70df7f16554574f4876e68b0990b1d5292",
+    "harness_sha": "37428964b488dd60ea6ad7cdf57cc30d0cb3a167e503e170028a8dcd4ecd3a2b",
     "instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
     "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
@@ -97,8 +97,8 @@
     "node": "Atlas",
     "platform": "Darwin arm64",
     "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "42bcdc30ce04d9d46333754e414bc437dbd6141769d8422a7273714907d28d41",
-    "timestamp_utc": "2026-12-09T21:44:03Z"
+    "stack_sha256": "a61a886db90d49bb1b423d9876aea4c18faa4b060bb40fef1005041ef2d67184",
+    "timestamp_utc": "2026-12-09T23:27:56Z"
   },
   "requested_tiers": [
     1,
@@ -110,9 +110,9 @@
   "state_sha256": "768ab65a63dcceda7357a407a8f7d82af18ecae26ad3cc1e008aa09186639aaa",
   "status": "PASS",
   "tier_wall_seconds": {
-    "tier1": 70,
+    "tier1": 69,
     "tier2": 18,
-    "tier3": 55
+    "tier3": 53
   },
-  "vv_bundle_sha256": "56bc0a9b2bfc2860e7d6f350a177c20df0bcd1e522b15221732a210fd23ea182"
+  "vv_bundle_sha256": "a7b0544d07ef8e1baf1adf58ddda52cc894cc7e7aa9abc577ec4ec5a517375a7"
 }

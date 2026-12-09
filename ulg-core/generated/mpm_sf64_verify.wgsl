@@ -70,39 +70,40 @@ fn f64_round_pack(neg: bool, exp_in: i32, sig_in: vec2<u32>) -> vec2<u32> {
     if (e > 0x7FD || !u64_lt(u64_add(sig, vec2<u32>(0x200u, 0u)), vec2<u32>(0u, 0x80000000u))) { return f64_signed(neg, 0x7FF00000u); }
   }
   let round_bits = sig.x & 0x3FFu;
-  sig = u64_shr(u64_add(sig, vec2<u32>(0x200u, 0u)), 10u);
+  let s_add = u64_add(sig, vec2<u32>(0x200u, 0u));
+  sig = vec2<u32>((s_add.x >> 10u) | (s_add.y << 22u), s_add.y >> 10u);
   if (round_bits == 0x200u) { sig.x = sig.x & 0xFFFFFFFEu; }
   if (u64_zero(sig)) { e = 0; }
   return u64_add(vec2<u32>(0u, select(0u, 0x80000000u, neg) | (u32(e) << 20u)), sig);
 }
-fn f64_add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
-  let na = f64_neg_bit(a); let nb = f64_neg_bit(b);
-  let ea = f64_exp(a); let eb = f64_exp(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) { return f64_nan(a, b); }
-  if (ea == 0x7FFu) { if (eb == 0x7FFu && na != nb) { return f64_qnan(); } return a; }
-  if (eb == 0x7FFu) { return b; }
-  let za = f64_is_zero(a); let zb = f64_is_zero(b);
-  if (za && zb) { return f64_signed(na && nb, 0u); }
-  if (za) { return b; } if (zb) { return a; }
-  var fa = f64_frac(a); var fb = f64_frac(b);
-  var xa = i32(ea); var xb = i32(eb);
-  if (ea == 0u) { xa = 1; } else { fa.y = fa.y | 0x100000u; }
-  if (eb == 0u) { xb = 1; } else { fb.y = fb.y | 0x100000u; }
-  fa = u64_shl(fa, 10u); fb = u64_shl(fb, 10u);
-  var ez = xa;
-  if (xa > xb) { fb = u64_shr_jam(fb, u32(xa - xb)); }
-  else if (xb > xa) { fa = u64_shr_jam(fa, u32(xb - xa)); ez = xb; }
-  var nz = na; var fz: vec2<u32>;
-  if (na == nb) {
-    fz = u64_add(fa, fb);
-    if (fz.y >= 0x80000000u) { fz = u64_shr_jam(fz, 1u); ez = ez + 1; }
-  } else {
-    if (u64_lt(fa, fb)) { nz = nb; fz = u64_sub(fb, fa); }
-    else if (u64_lt(fb, fa)) { fz = u64_sub(fa, fb); }
-    else { return vec2<u32>(0u, 0u); }
-    let sh = i32(u64_clz(fz)) - 1;
-    if (sh > 0) { fz = u64_shl(fz, u32(sh)); ez = ez - sh; }
+fn f64_add(a_in: vec2<u32>, b_in: vec2<u32>) -> vec2<u32> {
+  var a = a_in; var b = b_in;
+  var ma_hi = a.y & 0x7FFFFFFFu; var mb_hi = b.y & 0x7FFFFFFFu;
+  if (ma_hi < mb_hi || (ma_hi == mb_hi && a.x < b.x)) {
+    let t = a; a = b; b = t; let th = ma_hi; ma_hi = mb_hi; mb_hi = th;
   }
+  if (ma_hi >= 0x7FF00000u) {
+    if (ma_hi > 0x7FF00000u || a.x != 0u) { return vec2<u32>(a.x, a.y | 0x00080000u); }
+    if (mb_hi > 0x7FF00000u || (mb_hi == 0x7FF00000u && b.x != 0u)) { return vec2<u32>(b.x, b.y | 0x00080000u); }
+    if (mb_hi == 0x7FF00000u && ((a.y ^ b.y) & 0x80000000u) != 0u) { return f64_qnan(); }
+    return a;
+  }
+  if ((mb_hi | b.x) == 0u) { return select(a, vec2<u32>(0u, a.y & b.y), (ma_hi | a.x) == 0u); }
+  let ea = ma_hi >> 20u; let eb = mb_hi >> 20u;
+  let d = (ea - select(1u, 0u, ea == 0u)) - (eb - select(1u, 0u, eb == 0u));
+  if (d >= 55u) { return a; }
+  let nz = (a.y & 0x80000000u) != 0u;
+  let same = ((a.y ^ b.y) & 0x80000000u) == 0u;
+  let fa_hi0 = (ma_hi & 0xFFFFFu) | select(0x100000u, 0u, ea == 0u);
+  let fb_hi0 = (mb_hi & 0xFFFFFu) | select(0x100000u, 0u, eb == 0u);
+  let fa = vec2<u32>(a.x << 10u, (fa_hi0 << 10u) | (a.x >> 22u));
+  let fb = u64_shr_jam(vec2<u32>(b.x << 10u, (fb_hi0 << 10u) | (b.x >> 22u)), d);
+  var fz = select(u64_sub(fa, fb), u64_add(fa, fb), same);
+  if ((fz.x | fz.y) == 0u) { return vec2<u32>(0u, 0u); }
+  var ez = select(i32(ea), 1, ea == 0u);
+  let lz = u64_clz(fz);
+  if (lz == 0u) { fz = vec2<u32>((fz.x >> 1u) | (fz.y << 31u) | (fz.x & 1u), fz.y >> 1u); ez = ez + 1; }
+  else if (lz > 1u) { let s = lz - 1u; fz = u64_shl(fz, s); ez = ez - i32(s); }
   return f64_round_pack(nz, ez - 1, fz);
 }
 struct Norm64 { sig: vec2<u32>, e: i32 };
@@ -113,37 +114,73 @@ fn f64_norm(a: vec2<u32>) -> Norm64 {
 }
 fn f64_mul(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
   let nz = f64_neg_bit(a) != f64_neg_bit(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) { return f64_nan(a, b); }
-  if (f64_exp(a) == 0x7FFu) { if (f64_is_zero(b)) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
-  if (f64_exp(b) == 0x7FFu) { if (f64_is_zero(a)) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
+  let ea = f64_exp(a); let eb = f64_exp(b);
+  if (ea == 0x7FFu || eb == 0x7FFu) {
+    if (f64_is_nan(a) || f64_is_nan(b)) { return f64_nan(a, b); }
+    if (ea == 0x7FFu) { if (f64_is_zero(b)) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
+    if (f64_is_zero(a)) { return f64_qnan(); }
+    return f64_signed(nz, 0x7FF00000u);
+  }
   if (f64_is_zero(a) || f64_is_zero(b)) { return f64_signed(nz, 0u); }
   let ma = f64_norm(a); let mb = f64_norm(b);
   var ez = ma.e + mb.e - 0x3FF;
-  let prod = mul64(u64_shl(ma.sig, 10u), u64_shl(mb.sig, 11u));
+  let a10 = vec2<u32>(ma.sig.x << 10u, (ma.sig.y << 10u) | (ma.sig.x >> 22u));
+  let b11 = vec2<u32>(mb.sig.x << 11u, (mb.sig.y << 11u) | (mb.sig.x >> 21u));
+  let prod = mul64(a10, b11);
   var fz = prod.hi;
   if (!u64_zero(prod.lo)) { fz.x = fz.x | 1u; }
-  if (fz.y < 0x40000000u) { ez = ez - 1; fz = u64_shl(fz, 1u); }
+  if (fz.y < 0x40000000u) { ez = ez - 1; fz = vec2<u32>(fz.x << 1u, (fz.y << 1u) | (fz.x >> 31u)); }
   return f64_round_pack(nz, ez, fz);
 }
+/* Exact 0-ULP Newton-Raphson + 128-bit remainder IEEE-754 binary64 division */
 fn f64_div(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
   let nz = f64_neg_bit(a) != f64_neg_bit(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) { return f64_nan(a, b); }
-  if (f64_exp(a) == 0x7FFu) { if (f64_exp(b) == 0x7FFu) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
-  if (f64_exp(b) == 0x7FFu) { return f64_signed(nz, 0u); }
+  let ea = f64_exp(a); let eb = f64_exp(b);
+  if (ea == 0x7FFu || eb == 0x7FFu) {
+    if (f64_is_nan(a) || f64_is_nan(b)) { return f64_nan(a, b); }
+    if (ea == 0x7FFu) { if (eb == 0x7FFu) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
+    return f64_signed(nz, 0u);
+  }
   if (f64_is_zero(b)) { if (f64_is_zero(a)) { return f64_qnan(); } return f64_signed(nz, 0x7FF00000u); }
   if (f64_is_zero(a)) { return f64_signed(nz, 0u); }
   let ma = f64_norm(a); let mb = f64_norm(b);
   var ez = ma.e - mb.e + 0x3FE;
-  var rem = ma.sig;
-  if (u64_lt(rem, mb.sig)) { ez = ez - 1; rem = u64_shl(rem, 1u); }
-  var q = vec2<u32>(0u, 0u);
-  for (var i = 0u; i < 63u; i = i + 1u) {
-    q = u64_shl(q, 1u);
-    if (!u64_lt(rem, mb.sig)) { rem = u64_sub(rem, mb.sig); q.x = q.x | 1u; }
-    rem = u64_shl(rem, 1u);
+  var A = ma.sig; let B = mb.sig;
+  if (u64_lt(A, B)) { ez = ez - 1; A = vec2<u32>(A.x << 1u, (A.y << 1u) | (A.x >> 31u)); }
+  let B63 = vec2<u32>(B.x << 11u, (B.y << 11u) | (B.x >> 21u));
+  let b24 = (B.y << 3u) | (B.x >> 29u);
+  let rf = 1.0 / (f32(b24) * 1.1920928955078125e-7);
+  let r31 = u32(clamp(rf * 2147483648.0, 1073741824.0, 2147483648.0));
+  var x = vec2<u32>(r31 << 31u, r31 >> 1u);
+  for (var it = 0u; it < 2u; it = it + 1u) {
+    let p = mul64(B63, x).hi;
+    let e_nr = u64_sub(vec2<u32>(0u, 0x40000000u), p);
+    let nx = mul64(x, e_nr).hi;
+    x = vec2<u32>(nx.x << 3u, (nx.y << 3u) | (nx.x >> 29u));
   }
-  if (!u64_zero(rem)) { q.x = q.x | 1u; }
-  return f64_round_pack(nz, ez, q);
+  let A62 = vec2<u32>(A.x << 10u, (A.y << 10u) | (A.x >> 22u));
+  let q60 = mul64(A62, x).hi;
+  var q = vec2<u32>((q60.x >> 7u) | (q60.y << 25u), q60.y >> 7u);
+  let A_hi = vec2<u32>((A.x >> 11u) | (A.y << 21u), A.y >> 11u);
+  let A_lo = vec2<u32>(0u, A.x << 21u);
+  var pr = mul64(q, B);
+  while (u64_lt(A_hi, pr.hi) || (A_hi.x == pr.hi.x && A_hi.y == pr.hi.y && u64_lt(A_lo, pr.lo))) {
+    q = u64_sub(q, vec2<u32>(1u, 0u));
+    let br = select(0u, 1u, u64_lt(pr.lo, B));
+    pr.lo = u64_sub(pr.lo, B);
+    pr.hi = u64_sub(pr.hi, vec2<u32>(br, 0u));
+  }
+  let b0 = select(0u, 1u, u64_lt(A_lo, pr.lo));
+  var r_lo = u64_sub(A_lo, pr.lo);
+  var r_hi = u64_sub(u64_sub(A_hi, pr.hi), vec2<u32>(b0, 0u));
+  while (!u64_zero(r_hi) || !u64_lt(r_lo, B)) {
+    q = u64_add(q, vec2<u32>(1u, 0u));
+    let br = select(0u, 1u, u64_lt(r_lo, B));
+    r_lo = u64_sub(r_lo, B);
+    r_hi = u64_sub(r_hi, vec2<u32>(br, 0u));
+  }
+  let sig = vec2<u32>((q.x << 9u) | select(0u, 1u, !u64_zero(r_lo)), (q.y << 9u) | (q.x >> 23u));
+  return f64_round_pack(nz, ez, sig);
 }
 fn f32_to_f64(x: f32) -> vec2<u32> {
   let u = bitcast<u32>(x);
@@ -160,6 +197,23 @@ fn f32_to_f64(x: f32) -> vec2<u32> {
   if (exp32 == 0xFFu) { return vec2<u32>(frac << 29u, sign | 0x7FF00000u | (frac >> 3u)); }
   let exp64 = exp32 + (1023u - 127u);
   return vec2<u32>(frac << 29u, sign | (exp64 << 20u) | (frac >> 3u));
+}
+/* Exact 0-ULP product of two f32 values as IEEE-754 binary64 (24x24->48 bits fits exact in 53-bit mantissa!) */
+fn f32_mul_to_f64(a: f32, b: f32) -> vec2<u32> {
+  let ua = bitcast<u32>(a); let ub = bitcast<u32>(b);
+  let ea = (ua >> 23u) & 0xFFu; let eb = (ub >> 23u) & 0xFFu;
+  if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu) {
+    return f64_mul(f32_to_f64(a), f32_to_f64(b));
+  }
+  let sign = (ua ^ ub) & 0x80000000u;
+  let sa = (ua & 0x7FFFFFu) | 0x800000u;
+  let sb = (ub & 0x7FFFFFu) | 0x800000u;
+  let p = mul32(sa, sb);
+  let hi_bit = (p.y >> 15u) & 1u;
+  let exp64 = ea + eb + 769u + hi_bit;
+  let sh = 6u - hi_bit;
+  let hi = ((p.y << sh) | (p.x >> (32u - sh))) & 0xFFFFFu;
+  return vec2<u32>(p.x << sh, sign | (exp64 << 20u) | hi);
 }
 /* Exact IEEE-754 RNE binary64 -> binary32 including subnormals & 2^-149 / 2^-126 carry (Audit #6) */
 fn f64_to_f32(a: vec2<u32>) -> f32 {
@@ -200,6 +254,6 @@ fn eval_sf64_law(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= sp.count) { return; }
   let J = j_in[i]; let k_vol = k_in[i];
-  p_out[i] = f64_mul(k_vol, f64_mul(f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u))), J));
-  dp_out[i] = f64_mul(k_vol, f64_add(J, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))));
+  p_out[i] = f64_mul(f64_mul(k_vol, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))), J);
+  dp_out[i] = f64_add(f64_mul(k_vol, J), f64_mul(k_vol, f64_add(J, f64_neg(vec2<u32>(0x00000000u, 0x3ff00000u)))));
 }

@@ -26,6 +26,25 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ulg2_fastbox_smoke.XXXXXX")"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
+# When running from a nested git worktree (.worktrees/<name>/), redirect Node ESM
+# resolution of static '../../../peercompute/peercompute/src/peercompute/core.js'
+# without introducing top-level await in src/runtime/peercomputeCore.js.
+if [[ "$(basename "$(cd "${REPO_ROOT}/.." && pwd)")" == ".worktrees" ]]; then
+  WT_HOOK="${WORK_DIR}/peercompute_wt_hook.mjs"
+  cat > "${WT_HOOK}" <<'EOF'
+import { registerHooks } from 'node:module';
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === '../../../peercompute/peercompute/src/peercompute/core.js') {
+      return next('../../../../../peercompute/peercompute/src/peercompute/core.js', ctx);
+    }
+    return next(spec, ctx);
+  }
+});
+EOF
+  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--import=${WT_HOOK}"
+fi
+
 UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
 CC="${CC:-$(command -v clang || command -v cc || command -v gcc)}"
@@ -57,7 +76,8 @@ bash "${REPO_ROOT}/ulg-view/native/build_native.sh" > /dev/null
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/io/test_io_formats.mjs"
 PYTHONDONTWRITEBYTECODE=1 "${PYTHON_BIN}" "${REPO_ROOT}/ulg-core/io/test_io_formats.py"
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/io/test_se3_surrogate_distiller.mjs"
-echo "[PASS] Stage 1: Pure-Node, ulg-view/ulg-apps, @tsotchkecorp/ulg-core, 11 open-format IO & SE(3) passed"
+"${NODE_BIN}" "${REPO_ROOT}/ulg-core/tests/test_browser_eshkol_vm_bridge.mjs" | tail -n 6
+echo "[PASS] Stage 1: Pure-Node, ulg-view/ulg-apps, @tsotchkecorp/ulg-core, 11 open-format IO, SE(3) & Eshkol VM bridge passed"
 
 # ----------------------------------------------------------------------------
 # [2/4] Zero-LLVM C99/C11 Emitters (MPM + Facilities) & Native C99 MMS

@@ -46,6 +46,49 @@ const REDUCED_MAGNETAR_EXCLUDED_PHYSICS = Object.freeze([
   'validated-production-magnetar-closure'
 ]);
 
+const MOONLAB_QUANTUM_STATE_STRUCT_BYTES = 256;
+
+function allocateMoonLabQuantumState(module, numQubits) {
+  if (typeof module._quantum_state_create === 'function') {
+    const ptr = module._quantum_state_create(numQubits);
+    if (!ptr) {
+      throw new Error('quantum_state_create returned null');
+    }
+    return { ptr, mode: 'create' };
+  }
+  if (typeof module._quantum_state_init === 'function' && typeof module._malloc === 'function') {
+    const ptr = module._malloc(MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    if (!ptr) {
+      throw new Error('malloc failed for quantum_state_t');
+    }
+    if (module.HEAPU8) {
+      module.HEAPU8.fill(0, ptr, ptr + MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    } else if (typeof module._memset === 'function') {
+      module._memset(ptr, 0, MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    } else {
+      module._free?.(ptr);
+      throw new Error('MoonLab WASM module exports neither HEAPU8 nor _memset to zero-initialize quantum_state_t');
+    }
+    const rc = module._quantum_state_init(ptr, numQubits);
+    if (rc !== 0) {
+      module._free?.(ptr);
+      throw new Error(`quantum_state_init(${numQubits}) failed with code ${rc}`);
+    }
+    return { ptr, mode: 'init' };
+  }
+  throw new Error('MoonLab WASM module exports neither _quantum_state_create nor _quantum_state_init');
+}
+
+function releaseMoonLabQuantumState(module, handle) {
+  if (!handle || !handle.ptr) return;
+  if (handle.mode === 'create') {
+    module._quantum_state_destroy?.(handle.ptr);
+    return;
+  }
+  module._quantum_state_free?.(handle.ptr);
+  module._free?.(handle.ptr);
+}
+
 async function runMoonLabCoreProbe({ childId, serviceAssets = {} }) {
   self.postMessage({ type: 'progress', childId, progress: 0.15, sample: 0 });
   const module = await loadMoonLabModule(serviceAssets);
@@ -54,10 +97,8 @@ async function runMoonLabCoreProbe({ childId, serviceAssets = {} }) {
   const webGpuParityHandoffSummary = await loadMoonLabWebGpuParityHandoffSummary(serviceAssets);
   self.postMessage({ type: 'progress', childId, progress: 0.55, sample: 0.5 });
 
-  const state = module._quantum_state_create(2);
-  if (!state) {
-    throw new Error('quantum_state_create returned null');
-  }
+  const stateHandle = allocateMoonLabQuantumState(module, 2);
+  const state = stateHandle.ptr;
 
   try {
     const bellError = module._create_bell_state_phi_plus(state, 0, 1);
@@ -120,9 +161,12 @@ async function runMoonLabCoreProbe({ childId, serviceAssets = {} }) {
           artifact: webGpuParityHandoffSummary.artifact,
           reason: webGpuParityHandoffSummary.reason
         },
+        version: module.version?.core ?? null,
         exports: {
-          create: typeof module._quantum_state_create,
-          destroy: typeof module._quantum_state_destroy,
+          create: typeof (module._quantum_state_create ?? module._quantum_state_init),
+          destroy: typeof (module._quantum_state_destroy ?? module._quantum_state_free),
+          init: typeof module._quantum_state_init,
+          free: typeof module._quantum_state_free,
           bellPhiPlus: typeof module._create_bell_state_phi_plus,
           isingModelCreate: typeof module._ising_model_create,
           isingModelEvaluate: typeof module._ising_model_evaluate
@@ -132,7 +176,7 @@ async function runMoonLabCoreProbe({ childId, serviceAssets = {} }) {
       }
     });
   } finally {
-    module._quantum_state_destroy(state);
+    releaseMoonLabQuantumState(module, stateHandle);
   }
 }
 

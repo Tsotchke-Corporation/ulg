@@ -754,9 +754,14 @@
       };
     }
 
+    const isViteProd = Boolean(import.meta.env && import.meta.env.PROD);
     const liveLawController = mountQuantumChipLiveLawLab(el('live-eshkol-law-mount'), {
-      emitterUrl: '../../ulg-core/generated/ulg_mpm_emitter.mjs',
-      vmBaseUrl: '/eshkol-vm',
+      emitterUrl: isViteProd
+        ? new URL('../../service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href
+        : '../../ulg-core/generated/ulg_mpm_emitter.mjs',
+      vmBaseUrl: isViteProd
+        ? new URL('../../service-assets/eshkol/vm', document.baseURI).href
+        : '/eshkol-vm',
       onLawUpdated(coupled) {
         activeCompiledLaw = coupled;
         const readout = el('live-law-workbench-readout');

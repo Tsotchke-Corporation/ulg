@@ -230,8 +230,32 @@
       font-size: 0.72rem;
       color: var(--muted);
     }
+    details.live-law-drawer {
+      margin-top: 14px;
+    }
+    details.live-law-drawer > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      user-select: none;
+    }
+    details.live-law-drawer > summary::-webkit-details-marker {
+      display: none;
+    }
+    .live-law-body {
+      margin-top: 10px;
+    }
   </style>
-  <script type="module" crossorigin src="../../assets/quantumChipLab-DF7u1Ykj.js"></script>
+  <script type="module" crossorigin src="../../assets/quantumChipLab-KQvpenk9.js"></script>
 </head>
 <body>
   <header>
@@ -401,6 +425,16 @@
           <div class="meta-row" id="rtl-metrics-row">p_phys: — | syndromeMatch: — | cycles: —</div>
         </article>
       </div>
+
+      <details id="live-eshkol-law-section" class="panel live-law-drawer" open>
+        <summary>
+          <span>Live Eshkol Law Lab (.esk &rarr; WASM &rarr; WGSL)</span>
+          <span id="live-law-workbench-readout" class="badge">law: canonical default (k_eff=1.00x, alpha=1.00x)</span>
+        </summary>
+        <div class="live-law-body">
+          <div id="live-eshkol-law-mount"></div>
+        </div>
+      </details>
     </section>
   </main>
 

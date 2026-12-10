@@ -189,6 +189,9 @@ else
       break
     fi
   done
+  if [[ -z "${BROWSER_PY}" && -d "${REPO_ROOT}/node_modules/playwright" ]]; then
+    BROWSER_PY="${PYTHON_BIN}"
+  fi
 
   if [[ -n "${BROWSER_PY}" ]]; then
     if "${BROWSER_PY}" "${REPO_ROOT}/ulg-core/verify/verify_browser_e2e.py" > "${WORK_DIR}/browser_e2e.json"; then

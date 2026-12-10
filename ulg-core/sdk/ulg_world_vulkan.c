@@ -897,7 +897,7 @@ static int ensure_vulkan_initialized_locked(void) {
             best_wg_x      = (wg_count[0] > 0u) ? wg_count[0] : 65535u;
             best_ts_period = ts_period;
             best_unified   = (props.deviceType == ULG_VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) ? 1u : 0u;
-            snprintf(best_name, sizeof(best_name), "%s",
+            snprintf(best_name, sizeof(best_name), "%.127s",
                      (props.deviceName[0] != '\0') ? props.deviceName : "Vulkan 1.3 Compute GPU");
         }
     }

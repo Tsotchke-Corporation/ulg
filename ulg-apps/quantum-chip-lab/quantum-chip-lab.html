@@ -819,6 +819,15 @@
       }
     });
 
+    for (const cid of ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl']) {
+      const c = el(cid);
+      if (c) {
+        c.addEventListener('contextrestored', () => {
+          executeAndRender();
+        });
+      }
+    }
+
     updateEngineBadge();
     executeAndRender();
   </script>

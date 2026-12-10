@@ -467,6 +467,10 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             page.goto(url, wait_until="networkidle")
             page.wait_for_function("() => window.__QUANTUM_CHIP_LAB__?.ready === true", timeout=20000)
             page.wait_for_selector('[data-ulg-esk-panel="1"]', timeout=10000)
+            if page.evaluate("() => Boolean(document.getElementById('canvas-view')?.getContext('2d')?.isContextLost?.())"):
+                page.reload(wait_until="networkidle")
+                page.wait_for_function("() => window.__QUANTUM_CHIP_LAB__?.ready === true", timeout=20000)
+                page.wait_for_selector('[data-ulg-esk-panel="1"]', timeout=10000)
 
             # 1. Verify all 4 canvases + Live Eshkol Law Panel DOM
             step1 = page.evaluate("""() => {
@@ -888,6 +892,11 @@ try {
   await page.goto(`http://127.0.0.1:${port}/ulg-apps/quantum-chip-lab/quantum-chip-lab.html?engine=eshkol-sse1`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => window.__QUANTUM_CHIP_LAB__?.ready === true, null, { timeout: 20000 });
   await page.waitForSelector('[data-ulg-esk-panel="1"]', { timeout: 10000 });
+  if (await page.evaluate(() => Boolean(document.getElementById('canvas-view')?.getContext('2d')?.isContextLost?.()))) {
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => window.__QUANTUM_CHIP_LAB__?.ready === true, null, { timeout: 20000 });
+    await page.waitForSelector('[data-ulg-esk-panel="1"]', { timeout: 10000 });
+  }
 
   const step1 = await page.evaluate(() => {
     const ids = ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl'];

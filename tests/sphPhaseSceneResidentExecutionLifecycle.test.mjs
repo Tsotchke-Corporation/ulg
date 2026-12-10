@@ -184,10 +184,12 @@ test('worker schedule preserves the old frame until explicit native handoff', ()
 });
 
 test('scene arbitration pins exact worker isosurfaces at both native handoffs', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = (await readFile(sceneSourcePath, 'utf8'))
+    + '\n'
+    + (await readFile(new URL('../src/visualization/sphSceneCandidateCommitAndScheduler.js', import.meta.url), 'utf8'));
   assert.match(
     source,
-    /const committedWorkerOwnedIsosurfaceDisplayActive =\s*workerOwnedIsosurfaceDisplayActive\(mlsMpmResidentSteps\);[\s\S]{0,900}?scene\.userData\.sphWorkerLaneLivePreviewRequested === true\s*\|\| committedWorkerOwnedIsosurfaceDisplayActive\s*\|\| !exactWorkerLaneNativeSurfaceSnapshot[\s\S]{0,500}?explicitMainThreadPresentationRequested:\s*item\.explicitMainThreadSurfaceDrawBridgeRequested === true/,
+    /const committedWorkerOwnedIsosurfaceDisplayActive =\s*(?:ctx\.)?workerOwnedIsosurfaceDisplayActive\((?:ctx\.)?mlsMpmResidentSteps\);[\s\S]{0,900}?(?:ctx\.)?scene\.userData\.sphWorkerLaneLivePreviewRequested === true\s*\|\| committedWorkerOwnedIsosurfaceDisplayActive\s*\|\| !exactWorkerLaneNativeSurfaceSnapshot[\s\S]{0,500}?explicitMainThreadPresentationRequested:\s*item\.explicitMainThreadSurfaceDrawBridgeRequested === true/,
     'native candidate commit must retain exact worker-isosurface ownership'
   );
   assert.match(
@@ -223,7 +225,9 @@ test('scene replacement preserves only canonical resident product-history contin
 });
 
 test('scene captured and deferred cleanup forwards exact product-history handles', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = (await readFile(sceneSourcePath, 'utf8'))
+    + '\n'
+    + (await readFile(new URL('../src/visualization/sphSceneMlsMpmStageRunners.js', import.meta.url), 'utf8'));
   assert.match(
     source,
     /preserveResidentProductMassHandles:\s*Object\.freeze\(\[\]\)/
@@ -233,7 +237,7 @@ test('scene captured and deferred cleanup forwards exact product-history handles
     /cleanupState\.preserveResidentProductMassHandles/
   );
   const continuationHandleCalls = source.match(
-    /preserveResidentProductMassHandles:\s*\n\s*residentProductMassHandlesFromExecution\(/g
+    /preserveResidentProductMassHandles:\s*\n\s*(?:ctx\.)?residentProductMassHandlesFromExecution\(/g
   ) || [];
   assert.equal(continuationHandleCalls.length, 4);
 });
@@ -323,7 +327,9 @@ test('production worker SS provisioning applies the reaction tri-state only at t
 test('scene publishes one physical dispersed-medium declaration into direct and worker resident routes', async () => {
   const source = (await readFile(sceneSourcePath, 'utf8'))
     + '\n'
-    + (await readFile(new URL('../src/visualization/sphPhaseSceneContracts.js', import.meta.url), 'utf8'));
+    + (await readFile(new URL('../src/visualization/sphPhaseSceneContracts.js', import.meta.url), 'utf8'))
+    + '\n'
+    + (await readFile(new URL('../src/visualization/sphSceneMlsMpmStageRunners.js', import.meta.url), 'utf8'));
   assert.match(
     source,
     /sphCollectiveOpticalStaticInputsFromViewState\(\{[\s\S]*materialProperties:[\s\S]*materials:[\s\S]*collectiveOpticalRouteDescriptors\s*=\s*collectiveOpticalInputs\.collectiveOpticalRouteDescriptors;[\s\S]*sphDispersedMediumOpticalClosureTable\s*=\s*collectiveOpticalInputs\.dispersedMediumOpticalClosureTable;/,
@@ -350,7 +356,7 @@ test('scene publishes one physical dispersed-medium declaration into direct and 
     'worker schedules may activate a prospective seed only with the thermal/mechanics phase-transfer closures'
   );
   const forwardedDeclarations = source.match(
-    /dispersedMediumOpticalClosureTable:\s*\n\s*sphDispersedMediumOpticalClosureTable,\s*\n\s*dispersedMediumOpticsSeedRows:\s*\n\s*effectiveDispersedMediumOpticsSeedRows/g
+    /dispersedMediumOpticalClosureTable:\s*\n\s*(?:ctx\.)?sphDispersedMediumOpticalClosureTable,\s*\n\s*dispersedMediumOpticsSeedRows:\s*\n\s*effectiveDispersedMediumOpticsSeedRows/g
   ) || [];
   assert.equal(
     forwardedDeclarations.length,
@@ -371,21 +377,15 @@ test('scene publishes one physical dispersed-medium declaration into direct and 
 });
 
 test('production scene preseals and latches exact dynamic-law successors after commit', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
-  const scheduleStart = source.indexOf(
-    'async function runWorkerLaneSchroederResidentSchedule('
+  const schedule = await readFile(
+    new URL('../src/visualization/sphSceneWorkerLaneScheduleRunner.js', import.meta.url),
+    'utf8'
   );
-  const scheduleEnd = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult(',
-    scheduleStart
-  );
-  assert.ok(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-  const schedule = source.slice(scheduleStart, scheduleEnd);
 
   const authorityStart = schedule.indexOf(
-    'targetScheduleAuthority = createSchroederTargetScheduleAuthority({'
+    'targetScheduleAuthority = ctx.createSchroederTargetScheduleAuthority({'
   );
-  const authorityEnd = schedule.indexOf('\n      });', authorityStart);
+  const authorityEnd = schedule.indexOf('\n    });', authorityStart);
   assert.ok(authorityStart >= 0 && authorityEnd > authorityStart);
   const authorityCall = schedule.slice(authorityStart, authorityEnd);
 
@@ -467,16 +467,15 @@ test('production scene preseals and latches exact dynamic-law successors after c
 });
 
 test('worker-lane public execution projects bounded route and turnaround evidence', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
-  const projectionStart = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult('
+  const helperSource = await readFile(
+    new URL('../src/visualization/sphSceneWorkerOffscreenHelpers.js', import.meta.url),
+    'utf8'
   );
-  const projectionEnd = source.indexOf(
-    'function compactWorkerOffscreenResidentStageStatus',
-    projectionStart
+  const projectionStart = helperSource.indexOf(
+    'export function buildWorkerLaneResidentExecutionFromScheduleResult('
   );
-  assert.ok(projectionStart >= 0 && projectionEnd > projectionStart);
-  const projection = source.slice(projectionStart, projectionEnd);
+  assert.ok(projectionStart >= 0);
+  const projection = helperSource.slice(projectionStart);
 
   assert.match(
     projection,
@@ -510,27 +509,21 @@ test('worker-lane public execution projects bounded route and turnaround evidenc
 });
 
 test('worker-lane churn profiling stays bounded, identity-bound, and post-commit', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
-  const scheduleStart = source.indexOf(
-    'async function runWorkerLaneSchroederResidentSchedule('
+  const schedule = await readFile(
+    new URL('../src/visualization/sphSceneWorkerLaneScheduleRunner.js', import.meta.url),
+    'utf8'
   );
-  const projectionStart = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult(',
-    scheduleStart
+  const helperSource = await readFile(
+    new URL('../src/visualization/sphSceneWorkerOffscreenHelpers.js', import.meta.url),
+    'utf8'
   );
-  const projectionEnd = source.indexOf(
-    'function compactWorkerOffscreenResidentStageStatus',
-    projectionStart
+  const projectionStart = helperSource.indexOf(
+    'export function buildWorkerLaneResidentExecutionFromScheduleResult('
   );
-  assert.ok(
-    scheduleStart >= 0
-      && projectionStart > scheduleStart
-      && projectionEnd > projectionStart
-  );
-  const schedule = source.slice(scheduleStart, projectionStart);
-  const projection = source.slice(projectionStart, projectionEnd);
+  assert.ok(projectionStart >= 0);
+  const projection = helperSource.slice(projectionStart);
   const authorityCommit = schedule.indexOf(
-    'await runSchroederWorkerLaneScheduleWithAuthority({'
+    'runSchroederWorkerLaneScheduleWithAuthority({'
   );
   const churnCommit = schedule.indexOf(
     'commitWorkerLaneSpatialKeyChurnCumulativeTotals({'
@@ -546,7 +539,7 @@ test('worker-lane churn profiling stays bounded, identity-bound, and post-commit
   );
   assert.match(
     schedule,
-    /spatialKeyChurnProfileRequested === true\s*\? createWorkerLaneSpatialKeyChurnCumulativeTotals\(\)\s*:\s*null/,
+    /spatialKeyChurnProfileRequested === true\s*\? (?:ctx\.)?createWorkerLaneSpatialKeyChurnCumulativeTotals\(\)\s*:\s*null/,
     'unprofiled lanes allocate no cumulative diagnostic state'
   );
   for (const field of ['scheduleId', 'laneId', 'stateKey']) {

@@ -408,7 +408,10 @@ test('Cherenkov runtime regression gates: descriptor signature stability, ambien
 
   // Page-native / mobile single-device scene must tick nuclear decay and draw volumetric Cherenkov
   // with transactional staging isolation and compact-position layout guarding
-  const sceneSrc = fs.readFileSync(path.join(ROOT, 'src/visualization/sphPhaseScene.js'), 'utf8');
+  const sceneSrc = [
+    'src/visualization/sphPhaseScene.js',
+    'src/visualization/sphSceneNativeSurfaceTransactionHelpers.js'
+  ].map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')).join('\n');
   assert.ok(sceneSrc.includes('encodeSphNuclearDecayAndCherenkovTick'), 'sphPhaseScene.js must tick GPU nuclear decay on page-native/mobile route');
   assert.ok(sceneSrc.includes('createSphCherenkovVolumetricRenderer'), 'sphPhaseScene.js must render 3D volumetric Cherenkov on page-native/mobile route');
   assert.ok(sceneSrc.includes('!nuclearStagingIsolated || (!needsSeed && preExistingMatchingRenderer)'), 'sphPhaseScene.js must enforce transactional staging isolation');

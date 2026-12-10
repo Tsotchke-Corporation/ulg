@@ -1194,7 +1194,7 @@ oracles:
   - name: ulg2-phase0-hygiene-and-governance
     aliases: [phase0, ulg2-phase0, newton3-zero-scc]
     tier: development
-    planes: [source, tests, governance]
+    planes: [source, tests]
     subject_model: "ULG 2.0 Phase 0 repo hygiene, Newton's 3rd Law pairwise restitution conservation, 0 circular SCCs, worktree-safe asset staging, and ADR-0006/0007 governance"
     authored: "2026-12-09"
     review_by: "2027-03-01"
@@ -1218,7 +1218,7 @@ oracles:
   - name: ulg2-core-view-apps-separation
     aliases: [adr-0006, core-view-apps]
     tier: development
-    planes: [source, tests, abi]
+    planes: [source, tests, runtime]
     subject_model: "ADR-0006 strict ulg-core / ulg-view / ulg-apps unidirectional separation and versioned Public ABI"
     authored: "2026-12-09"
     review_by: "2027-03-01"

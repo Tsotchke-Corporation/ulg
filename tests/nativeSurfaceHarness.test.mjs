@@ -48,8 +48,54 @@ import {
 } from '../ulg-gpu-abi/src/index.js';
 
 const SPLIT_MODULE_COMPANIONS = Object.freeze({
-  'src/visualization/sphPhaseScene.js': ['src/visualization/sphPhaseSceneContracts.js'],
+  'src/visualization/sphPhaseScene.js': [
+    'src/visualization/sphPhaseSceneContracts.js',
+    'src/visualization/sphSceneWgslAndCameraMath.js',
+    'src/visualization/sphSceneOpticalAndSurfaceHelpers.js',
+    'src/visualization/sphSceneHudAndWorkerTelemetry.js',
+    'src/visualization/sphSceneCandidateValidationHelpers.js',
+    'src/visualization/sphSceneWorkerOffscreenHelpers.js',
+    'src/visualization/sphSceneWebGpuBridgeBuilders.js',
+    'src/visualization/sphSceneWebGpuValidationAndSmokeHelpers.js',
+    'src/visualization/sphSceneStagedCandidatePresentation.js',
+    'src/visualization/sphSceneForegroundValidationRunner.js',
+    'src/visualization/sphSceneNativeSurfaceTransactionHelpers.js',
+    'src/visualization/sphSceneSurfaceBridgeAndExtensionRunners.js',
+    'src/visualization/sphSceneSurfaceBatchAndStateRunners.js',
+    'src/visualization/sphSceneWorkerLaneScheduleRunner.js',
+    'src/visualization/sphSceneWorkerOffscreenContinuationRunners.js',
+    'src/visualization/sphSceneCandidateCommitAndScheduler.js',
+    'src/visualization/sphSceneInterfaceAndOpticalRunners.js',
+    'src/visualization/sphSceneMlsMpmStageRunners.js',
+    'src/visualization/sphSceneOverlayRenderPassRunner.js',
+    'src/visualization/sphSceneStagedOverlayProofAndParticlesRunners.js',
+    'src/visualization/sphSceneSchroederStepRunners.js',
+    'src/visualization/sphSceneResidentRenderFieldRunner.js',
+    'src/visualization/sphSceneResidentRenderRowAndStateRunner.js'
+  ],
   'src/visualization/sphPhaseDemoMount.js': ['src/visualization/sphPhaseDemoMountHelpers.js'],
+  'src/runtime/sph/sphMlsMpmGpuStep.js': [
+    'src/runtime/sph/sphMlsMpmStepContracts.js',
+    'src/runtime/sph/sphMlsMpmGpuSummary.js',
+    'src/runtime/sph/sphMlsMpmPostMechanicsClosure.js',
+    'src/runtime/sph/sphMlsMpmWgslVariants.js',
+    'src/runtime/sph/sphMlsMpmProductHistoryArena.js',
+    'src/runtime/sph/sphMlsMpmProductHistoryMerge.js',
+    'src/runtime/sph/sphMlsMpmOpticsAndContinuation.js',
+    'src/runtime/sph/sphMlsMpmFusedSpatialAndParams.js',
+    'src/runtime/sph/sphMlsMpmStepDiagnosticsAndAdoption.js',
+    'src/runtime/sph/sphMlsMpmMechanicsStageTasks.js',
+    'src/runtime/sph/sphMlsMpmGasEosAndPressureStageTasks.js',
+    'src/runtime/sph/sphMlsMpmStageLaneAndPublicationHelpers.js'
+  ],
+  'src/services/ulgMechanicsResidentStage.worker.js': [
+    'src/services/ulgMechanicsResidentStageProtocol.js',
+    'src/services/ulgMechanicsResidentStagePrewarm.js',
+    'src/services/ulgMechanicsWorkerTransportAndSnapshotHelpers.js',
+    'src/services/ulgMechanicsWorkerGasAndRetentionHelpers.js',
+    'src/services/ulgMechanicsWorkerScheduleValidationAndQuarantine.js',
+    'src/services/ulgMechanicsWorkerTerminalFenceAndRefluxHelpers.js'
+  ],
   'ulg-gpu-abi/src/wgsl.js': [
     'ulg-gpu-abi/src/sphReactionWgsl.js',
     'ulg-gpu-abi/src/sphRenderWgsl.js',
@@ -1309,7 +1355,7 @@ test('resident material interface seeds surface table before full render-row rea
   );
   assert.match(
     sceneSource,
-    /surfaceTableSeedState = seedResidentMaterialInterfaceSurfaceTable[\s\S]*needsSurfaceTableSeed = !surfaceTableSeedState\?\.surfaceTable\?\.schema;[\s\S]*readbackMode: needsSurfaceTableSeed \? 'full-parity-readback' : SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT/,
+    /surfaceTableSeedState = (?:ctx\.)?seedResidentMaterialInterfaceSurfaceTable[\s\S]*needsSurfaceTableSeed = !surfaceTableSeedState\?\.surfaceTable\?\.schema;[\s\S]*readbackMode: needsSurfaceTableSeed \? 'full-parity-readback' : (?:ctx\.)?SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT/,
     'resident material-interface refresh should try GPU-resident surface-table seeding before full readback'
   );
   assert.match(
@@ -2090,17 +2136,17 @@ test('native WebGPU surface consumer uses a same-queue submission boundary', () 
   );
   assert.match(
     sceneSource,
-    /const controlsChanged = controls\.update\(\) === true;/,
+    /const controlsChanged = (?:ctx\.)?controls\.update\(\) === true;/,
     'native surface rendering should observe camera changes before deciding whether to redraw'
   );
   assert.match(
     sceneSource,
-    /resolveNativeSurfaceAnimationFramePolicy\(\{[\s\S]*?cameraDirty: nativeSurfaceCameraDirty,[\s\S]*?stateDirty: nativeSurfaceStateDirty,[\s\S]*?controlsChanged,[\s\S]*?continuousRedraw: nativeContinuousRedraw[\s\S]*?if \(rendered && nativeAnimationFrameDrawRequired\)/,
+    /resolveNativeSurfaceAnimationFramePolicy\(\{[\s\S]*?cameraDirty: (?:ctx\.)?nativeSurfaceCameraDirty,[\s\S]*?stateDirty: (?:ctx\.)?nativeSurfaceStateDirty,[\s\S]*?controlsChanged,[\s\S]*?continuousRedraw: nativeContinuousRedraw[\s\S]*?if \(rendered && nativeAnimationFrameDrawRequired\)/,
     'native surfaces should redraw for camera/state changes without continuously resubmitting an unchanged 466k-vertex frame'
   );
   assert.match(
     sceneSource,
-    /const overlayRendered = renderSphResidentSurfaceDrawOverlay\([\s\S]*?if \(nativeBridge && overlayRendered\) \{[\s\S]*?nativeSurfaceCameraDirty = false;[\s\S]*?nativeSurfaceStateDirty = false;/,
+    /const overlayRendered = (?:ctx\.)?renderSphResidentSurfaceDrawOverlay\([\s\S]*?if \(nativeBridge && overlayRendered\) \{[\s\S]*?(?:ctx\.)?nativeSurfaceCameraDirty = false;[\s\S]*?(?:ctx\.)?nativeSurfaceStateDirty = false;/,
     'native presentation invalidations must remain dirty until a surface draw is actually submitted'
   );
   assert.match(
@@ -2145,7 +2191,7 @@ test('additional native surface publication invalidates the on-demand composite 
 
   assert.match(
     sceneSource,
-    /bridge\.drawState\.additionalSurfaceDraws = draws;[\s\S]{0,1000}invalidateSphNativeWebGpuSurfaceFrame\(\s*bridge,\s*'additional-native-surface-draws-attached'/,
+    /bridge\.drawState\.additionalSurfaceDraws = draws;[\s\S]{0,1000}(?:invalidateSphNativeWebGpuSurfaceFrame|invalidateFrameFn)\(\s*bridge,\s*'additional-native-surface-draws-attached'/,
     'secondary surfaces published after the primary draw must invalidate the retained water-only frame'
   );
   assert.doesNotMatch(
@@ -2333,12 +2379,12 @@ test('native WebGPU surface diagnostics distinguish opaque refraction and prove 
   );
   assert.match(
     sceneSource,
-    /destroyNativeSurfaceTemperatureRowsOnce\(\s*temperatureRetirement\.exactTemperatureRows,\s*temperatureRetirement\.exactDestroyMethod\s*\)/,
+    /(?:destroyNativeSurfaceTemperatureRowsOnce|destroyTemperatureRowsOnceFn)\(\s*temperatureRetirement\.exactTemperatureRows,\s*temperatureRetirement\.exactDestroyMethod\s*\)/,
     'temperature buffers must retire through the privately authenticated generation-owned destroy hook'
   );
   assert.match(
     sceneSource,
-    /destroyNativeSurfaceTemperatureRowsOnce\(\s*temperatureRetirement\.strayTemperatureRows\s*\)/,
+    /(?:destroyNativeSurfaceTemperatureRowsOnce|destroyTemperatureRowsOnceFn)\(\s*temperatureRetirement\.strayTemperatureRows\s*\)/,
     'a replaced public temperature alias must be retired separately without substituting for the authenticated generation'
   );
 });
@@ -3209,20 +3255,33 @@ test('native composite staging validates asynchronously before a short irreversi
 
   assert.match(
     sceneSource,
-    /const submittedQueue = bridge\.device\.queue;[\s\S]*?const commandBuffer = encoder\.finish\(\);[\s\S]*?if \(stageOnly\) \{[\s\S]*?const validatePreparedStage = \(\) => \{[\s\S]*?preparedStagePublicationAdmission\?\.\(\)[\s\S]*?const submitCandidateStage = \(\) => \{[\s\S]*?registerQueueOrderedCleanupClaim\([\s\S]*?submittedQueue\.writeBuffer\([\s\S]*?submitQueueOrderedWork\([\s\S]*?\[commandBuffer\][\s\S]*?if \(deferStageSubmitUntilValidation\) \{[\s\S]*?createSphNativeSurfacePreparedCandidateSubmission\([\s\S]*?validate: validatePreparedStage,[\s\S]*?submit: submitCandidateStage[\s\S]*?submitCandidateStage\(\);[\s\S]*?return true;[\s\S]*?\}\s*submittedQueue\.submit\(\[commandBuffer\]\);\s*primaryFrameSubmitted = true;/,
-    'the private stage must prepare one exact single-use command and register its cleanup claim only in the post-scope submit turn; normal rendering still submits immediately'
+    /const submittedQueue = bridge\.device\.queue;[\s\S]*?const commandBuffer = encoder\.finish\(\);[\s\S]*?if \(stageOnly\) \{[\s\S]*?finishStagedOverlayProofRecord\(ctx,[\s\S]*?\}\s*submittedQueue\.submit\(\[commandBuffer\]\);\s*primaryFrameSubmitted = true;/,
+    'the overlay render pass must delegate stageOnly proof submission cleanly while normal rendering still submits immediately'
+  );
+  assert.match(
+    sceneSource,
+    /export function finishStagedOverlayProofRecord\(ctx, localState\)[\s\S]*?const validatePreparedStage = \(\) => \{[\s\S]*?(?:localState\.)?preparedStagePublicationAdmission\?\.\(\)[\s\S]*?const submitCandidateStage = \(\) => \{[\s\S]*?registerQueueOrderedCleanupClaim\([\s\S]*?(?:localState\.)?submittedQueue\.writeBuffer\([\s\S]*?submitQueueOrderedWork\([\s\S]*?\[(?:localState\.)?commandBuffer\][\s\S]*?if \((?:localState\.)?deferStageSubmitUntilValidation\) \{[\s\S]*?createSphNativeSurfacePreparedCandidateSubmission\([\s\S]*?validate: validatePreparedStage,[\s\S]*?submit: submitCandidateStage[\s\S]*?submitCandidateStage\(\);[\s\S]*?return true;/,
+    'the private stage must prepare one exact single-use command and register its cleanup claim only in the post-scope submit turn'
   );
   assert.match(
     sceneSource,
     /const payloadIsView = ArrayBuffer\.isView\(data\);[\s\S]*?const payloadIsArrayBuffer = data instanceof ArrayBuffer;[\s\S]*?payloadIsView \? data\.buffer : data,[\s\S]*?payloadIsView \? data\.byteOffset : 0,/,
     'deferred camera writes must freeze both ArrayBuffer and ArrayBufferView WebGPU BufferSource payloads'
   );
-  const stagedPresenter = sceneSource.match(
+  const stagedPresenterWrapper = sceneSource.match(
     /function presentStagedSphNativeSurfaceCandidateComposite\([\s\S]*?\n  function prepareSphNativeWebGpuSurfaceForegroundValidationGeneration/
   )?.[0] || '';
+  const stagedPresentationSource = readRepoFile(
+    'src/visualization/sphSceneStagedCandidatePresentation.js'
+  );
+  const stagedPresenterStart = stagedPresentationSource.indexOf(
+    'export function presentStagedSphNativeSurfaceCandidateCompositeRecord('
+  );
+  assert.ok(stagedPresenterStart >= 0);
+  const stagedPresenter = `${stagedPresenterWrapper}\n${stagedPresentationSource.slice(stagedPresenterStart)}`;
   assert.match(
     stagedPresenter,
-    /encoder\.copyTextureToTexture\([\s\S]*?const presentationCopyQueue = bridge\.device\.queue;\s*presentationCopyQueue\.submit\(\[encoder\.finish\(\)\]\);\s*submitted = true;\s*targets\.presentationCopySubmittedQueue = presentationCopyQueue;[\s\S]*?cancelQueueOrderedCleanupClaim\([\s\S]*?markSphNativeSurfaceRenderBridgeFirstFrameSubmitted\(bridge\);/,
+    /encoder\.copyTextureToTexture\([\s\S]*?const presentationCopyQueue = bridge\.device\.queue;\s*presentationCopyQueue\.submit\(\[encoder\.finish\(\)\]\);\s*submitted = true;\s*targets\.presentationCopySubmittedQueue = presentationCopyQueue;[\s\S]*?cancelQueueOrderedCleanupClaim\([\s\S]*?(?:markSphNativeSurfaceRenderBridgeFirstFrameSubmitted|markFirstFrameSubmittedFn)\(bridge\);/,
     'the staged route may latch only after its private composite has been copied to the visible canvas'
   );
   assert.match(
@@ -3237,32 +3296,32 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /const targetAllocationStartedAtMs = nowMs\(\);[\s\S]*?ensureStagedSphNativeSurfaceCandidatePresentationTargets\([\s\S]*?timing\.targetAllocationMs = Math\.max\(/,
+    /const targetAllocationStartedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?(?:ensureStagedSphNativeSurfaceCandidatePresentationTargets|ensurePresentationTargetsFn)\([\s\S]*?timing\.targetAllocationMs = Math\.max\(/,
     'candidate proof telemetry must time the private-target allocation boundary without adding GPU synchronization'
   );
   assert.match(
     sceneSource,
-    /const stageRenderEncodeStartedAtMs = nowMs\(\);[\s\S]*?renderSphResidentSurfaceDrawOverlay\([\s\S]*?\} finally \{[\s\S]*?timing\.stageRenderEncodeMs = Math\.max\([\s\S]*?submitPreparedTransaction:[\s\S]*?const stageSubmitStartedAtMs = nowMs\(\);[\s\S]*?timing\.postScopeStageSubmitMs = Math\.max\([\s\S]*?timing\.stageRenderSubmitMs = Math\.max\(/,
+    /const stageRenderEncodeStartedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?(?:renderSphResidentSurfaceDrawOverlay|renderOverlayFn)\([\s\S]*?\} finally \{[\s\S]*?timing\.stageRenderEncodeMs = Math\.max\([\s\S]*?submitPreparedTransaction:[\s\S]*?const stageSubmitStartedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?timing\.postScopeStageSubmitMs = Math\.max\([\s\S]*?timing\.stageRenderSubmitMs = Math\.max\(/,
     'candidate proof telemetry must time scoped command encoding separately from the synchronous post-scope submit turn'
   );
   assert.match(
     sceneSource,
-    /const errorScopesMs = Math\.max\(0, nowMs\(\) - errorScopesStartedAtMs\);[\s\S]*?errorScopesMs,/,
+    /const errorScopesMs = Math\.max\(0, (?:nowMs|nowMsFn)\(\) - errorScopesStartedAtMs\);[\s\S]*?errorScopesMs,/,
     'GPU error-scope settlement latency must remain separately observable from map latency'
   );
   assert.match(
     sceneSource,
-    /const mapTiming = \{[\s\S]*?startedAtMs: null,[\s\S]*?settledAtMs: null,[\s\S]*?deadlineAtMs: null[\s\S]*?const mapRequestedAtMs = nowMs\(\);[\s\S]*?mapTiming\.startedAtMs = mapRequestedAtMs;[\s\S]*?mapTiming\.deadlineAtMs = mapRequestedAtMs[\s\S]*?mapTiming\.settledAtMs = nowMs\(\);[\s\S]*?\} finally \{[\s\S]*?timing\.mapMs = Math\.max\(/,
+    /const mapTiming = \{[\s\S]*?startedAtMs: null,[\s\S]*?settledAtMs: null,[\s\S]*?deadlineAtMs: null[\s\S]*?const mapRequestedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?mapTiming\.startedAtMs = mapRequestedAtMs;[\s\S]*?mapTiming\.deadlineAtMs = mapRequestedAtMs[\s\S]*?mapTiming\.settledAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?\} finally \{[\s\S]*?timing\.mapMs = Math\.max\(/,
     'candidate proof telemetry must time MAP_READ from its request deadline through every completion outcome in a finally path'
   );
   assert.match(
     stagedPresenter,
-    /presentationCopyQueue\.submit\(\[encoder\.finish\(\)\]\);\s*submitted = true;\s*targets\.presentationCopySubmittedQueue = presentationCopyQueue;[\s\S]*?cancelQueueOrderedCleanupClaim\([\s\S]*?markSphNativeSurfaceRenderBridgeFirstFrameSubmitted\(bridge\);\s*const presentationCopySubmittedAtMs = nowMs\(\);[\s\S]*?presentationCopySubmitMs: Math\.max\([\s\S]*?bridge\.nativeSurfaceCandidateStagedPresentationTiming = presentationTiming;/,
+    /presentationCopyQueue\.submit\(\[encoder\.finish\(\)\]\);\s*submitted = true;\s*targets\.presentationCopySubmittedQueue = presentationCopyQueue;[\s\S]*?cancelQueueOrderedCleanupClaim\([\s\S]*?(?:markSphNativeSurfaceRenderBridgeFirstFrameSubmitted|markFirstFrameSubmittedFn)\(bridge\);\s*const presentationCopySubmittedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?presentationCopySubmitMs: Math\.max\([\s\S]*?bridge\.nativeSurfaceCandidateStagedPresentationTiming = presentationTiming;/,
     'final-copy telemetry may be published only after the visible copy has submitted and the first-frame latch is irrevocable'
   );
   assert.match(
     sceneSource,
-    /function discardStagedSphResidentSurfaceDrawCandidate\([\s\S]*?exactPreCopyStageFinalConsumer[\s\S]*?sealQueueOrderedFinalConsumerCapability\([\s\S]*?releaseSubmittedWorkCleanupQueueOrdered\([\s\S]*?producerFamily: 'sph-scene-native-surface-candidate-stage'/,
+    /function discardStagedSphResidentSurfaceDrawCandidate(?:Record)?\([\s\S]*?exactPreCopyStageFinalConsumer[\s\S]*?sealQueueOrderedFinalConsumerCapability\([\s\S]*?releaseSubmittedWorkCleanupQueueOrdered\([\s\S]*?producerFamily: 'sph-scene-native-surface-candidate-stage'/,
     'a rejected pre-copy candidate must late-seal the exact private stage and retire it without a host queue fence'
   );
   assert.doesNotMatch(
@@ -3282,12 +3341,12 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     stagedPresenter,
-    /const bridgeRecord = record\?\.renderBridgeCandidate[\s\S]*?sphNativeSurfaceRenderBridgeTransactionRecord\([\s\S]*?record\.renderBridgeCandidate[\s\S]*?bridgeRecord\.candidatePresentationTargets !== targets[\s\S]*?targets\.candidateRecord !== bridgeRecord[\s\S]*?targets\.candidateBridge !== record\.renderBridgeCandidate/,
+    /(?:const bridgeRecord =|bridgeRecord:) record\?\.renderBridgeCandidate[\s\S]*?sphNativeSurfaceRenderBridgeTransactionRecord\([\s\S]*?record\.renderBridgeCandidate[\s\S]*?bridgeRecord\.candidatePresentationTargets !== targets[\s\S]*?targets\.candidateRecord !== bridgeRecord[\s\S]*?targets\.candidateBridge !== record\.renderBridgeCandidate/,
     'the copy admission must resolve the native-bridge transaction record instead of comparing its target ownership to the distinct resident-draw record'
   );
   assert.match(
     stagedPresenter,
-    /validateSphNativeSurfaceCandidatePresentationSnapshot\([\s\S]*?record: bridgeRecord[\s\S]*?validateSphNativeSurfaceCandidatePresentationSnapshot\([\s\S]*?record: bridgeRecord/,
+    /validateSnapshotFn: validateSphNativeSurfaceCandidatePresentationSnapshot[\s\S]*?(?:validateSphNativeSurfaceCandidatePresentationSnapshot|validateSnapshotFn)\([\s\S]*?record: bridgeRecord[\s\S]*?(?:validateSphNativeSurfaceCandidatePresentationSnapshot|validateSnapshotFn)\([\s\S]*?record: bridgeRecord/,
     'both pre- and post-acquire freshness checks must retain the bridge-record identity captured before the private submission'
   );
   assert.match(
@@ -3401,12 +3460,18 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /record\.candidatePresentationTargets = targets;[\s\S]*?sphNativeSurfaceCandidatePresentationStagingTargetSet\.add\(targets\);/,
+    /record\.candidatePresentationTargets = targets;[\s\S]*?(?:sphNativeSurfaceCandidatePresentationStagingTargetSet|stagingTargetSet\?)\.add\(targets\);/,
     'full-resolution staging targets must be candidate-owned rather than reused by an unrelated validation'
   );
+  const stagedTargetAllocationStart = sceneSource.indexOf('targets.texture = device.createTexture({');
+  const stagedTargetAllocationEnd = sceneSource.indexOf(
+    'const diff = createDiffPipelineFn(device);',
+    stagedTargetAllocationStart
+  );
+  assert.ok(stagedTargetAllocationStart >= 0 && stagedTargetAllocationEnd > stagedTargetAllocationStart);
   const stagedTargetAllocation = sceneSource.slice(
-    sceneSource.indexOf('targets.texture = device.createTexture({'),
-    sceneSource.indexOf('const diff = createStagedSphNativeSurfaceCandidatePresentationDiffPipeline(device);')
+    stagedTargetAllocationStart,
+    stagedTargetAllocationEnd
   );
   assert.doesNotMatch(
     stagedTargetAllocation,
@@ -3445,10 +3510,10 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   const stagedCapabilitySource = sceneSource.slice(
     sceneSource.indexOf(
-      'function resolveSphNativeSurfaceCandidatePresentationStagingCapability(bridge)'
+      'export function resolveSphNativeSurfaceCandidatePresentationStagingCapabilityRecord('
     ),
     sceneSource.indexOf(
-      'function isolateSphNativeSurfaceCandidatePresentationResources(bridge)'
+      'export function isolateSphNativeSurfaceCandidatePresentationResourcesRecord('
     )
   );
   const stagedCapableExpression = stagedCapabilitySource.slice(
@@ -3472,10 +3537,10 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   const candidateProxyPlanSource = sceneSource.slice(
     sceneSource.indexOf(
-      'function createSphNativeSurfaceCandidateSchroederProxyPlan'
+      'export function createSphNativeSurfaceCandidateSchroederProxyPlanRecord('
     ),
     sceneSource.indexOf(
-      'function snapshotSphNativeSurfaceCandidatePresentation'
+      'export function validateSphNativeSurfaceCandidateSchroederProxySubmission('
     )
   );
   assert.match(
@@ -3540,7 +3605,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /const retirementBridge =\s*record\?\.activation\?\.committedBridge\s*\?\? receipt\.retirementBridge\s*\?\? bridge;[\s\S]*?receipt\.retirementBridge = retirementBridge;[\s\S]*?deferSphNativeWebGpuSurfaceResourceRelease\(retirementBridge,[\s\S]*?retireSphResidentSurfaceRefractionTargetSet\(\s*retirementBridge,[\s\S]*?deferSphNativeWebGpuSurfaceResourceRelease\(retirementBridge,[\s\S]*?retirementBridge\.nativeSurfacePendingProvisionalResourceReceipt/,
+    /const retirementBridge =\s*record\?\.activation\?\.committedBridge\s*\?\? receipt\.retirementBridge\s*\?\? bridge;[\s\S]*?receipt\.retirementBridge = retirementBridge;[\s\S]*?(?:deferSphNativeWebGpuSurfaceResourceRelease|deferResourceReleaseFn)\(retirementBridge,[\s\S]*?(?:retireSphResidentSurfaceRefractionTargetSet|retireRefractionTargetSetFn)\(\s*retirementBridge,[\s\S]*?(?:deferSphNativeWebGpuSurfaceResourceRelease|deferResourceReleaseFn)\(retirementBridge,[\s\S]*?retirementBridge\.nativeSurfacePendingProvisionalResourceReceipt/,
     'committed reuse retirement must follow the activated bridge instead of a detached candidate receipt'
   );
   assert.match(
@@ -3578,8 +3643,12 @@ test('native composite staging validates asynchronously before a short irreversi
     /const opaquePass = encoder\.beginRenderPass\([\s\S]*?depthStencilAttachment: depthView[\s\S]*?view: depthView,[\s\S]*?depthLoadOp: 'clear'/,
     'the opaque candidate pass must clear that shared depth attachment again before geometry'
   );
-  const stagedCandidateDiffShader = sceneSource.match(
+  const stagedCandidateDiffPipeline = sceneSource.match(
     /function createStagedSphNativeSurfaceCandidatePresentationDiffPipeline\(device\) \{[\s\S]*?return created;\n  \}/
+  )?.[0] || '';
+  assert.match(stagedCandidateDiffPipeline, /SPH_STAGED_CANDIDATE_PRESENTATION_DIFF_WGSL/);
+  const stagedCandidateDiffShader = sceneSource.match(
+    /export const SPH_STAGED_CANDIDATE_PRESENTATION_DIFF_WGSL = `[\s\S]*?`;/
   )?.[0] || '';
   assert.match(
     stagedCandidateDiffShader,
@@ -3621,7 +3690,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /const sphNativeSurfaceBoxWireframePipelineCache = new WeakMap\(\);[\s\S]*?function ensureSphNativeSurfaceBoxWireframe[\s\S]*?sphNativeSurfaceBoxWireframePipelineCache\.get\(device\)[\s\S]*?pipelineByFormat\.get\(bridge\.format\)[\s\S]*?pipelineByFormat\.set\(bridge\.format, pipeline\);/,
+    /const sphNativeSurfaceBoxWireframePipelineCache = new WeakMap\(\);[\s\S]*?function ensureSphNativeSurfaceBoxWireframe(?:Pipeline)?[\s\S]*?(?:sphNativeSurfaceBoxWireframePipelineCache|pipelineCache\?)\.get\(device\)[\s\S]*?pipelineByFormat\?\.get\(bridge\.format\)[\s\S]*?pipelineByFormat\?\.set\(bridge\.format, pipeline\);/,
     'the staged box may cache only its immutable device+format pipeline while retaining a candidate-owned uniform and bind group'
   );
   assert.match(
@@ -3641,7 +3710,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /async function commitStagedSphResidentSurfaceDrawCandidate[\s\S]*?suppliedForegroundValidation[\s\S]*?resolveNativeSurfaceSuccessorPromotion\([\s\S]*?if \(!successorPromotion\.promoteCandidate\)[\s\S]*?activateSphNativeSurfaceRenderBridgeCandidate/,
+    /async function commitStagedSphResidentSurfaceDrawCandidate(?:Record)?[\s\S]*?suppliedForegroundValidation[\s\S]*?resolveNativeSurfaceSuccessorPromotion\([\s\S]*?if \(!successorPromotion\.promoteCandidate\)[\s\S]*?(?:ctx\.)?activateSphNativeSurfaceRenderBridgeCandidate/,
     'exact-generation presentation admission must precede bridge activation and publication'
   );
   assert.match(
@@ -3651,7 +3720,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /expectedPublishedSurfaceDraw\s*=\s*committedNativeSurfacePresentationAvailable\s*\?\s*previousResidentSurfaceDraw\s*:\s*nextResidentSurfaceDraw;[\s\S]*?priorPresentationRetained:\s*committedNativeSurfacePresentationAvailable/,
+    /expectedPublishedSurfaceDraw\s*=\s*(?:localState\.)?committedNativeSurfacePresentationAvailable\s*\?\s*(?:localState\.)?previousResidentSurfaceDraw\s*:\s*(?:localState\.)?nextResidentSurfaceDraw;[\s\S]*?priorPresentationRetained:\s*(?:localState\.)?committedNativeSurfacePresentationAvailable/,
     'candidate CAS lineage may retain only a previously runtime-admitted native presentation'
   );
   assert.doesNotMatch(
@@ -3666,7 +3735,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /function scheduleStagedSphResidentSurfaceDrawCandidateValidation[\s\S]*?const request = ensureSphNativeSurfaceCandidateValidationScheduler\(\)\.enqueue\(item\);[\s\S]*?retainSphNativeSurfaceCandidateCompletionHandoff\(\{[\s\S]*?request,[\s\S]*?preparation,[\s\S]*?residentRenderSource/,
+    /function scheduleStagedSphResidentSurfaceDrawCandidateValidation(?:Record)?[\s\S]*?const request = (?:ctx\.)?ensureSphNativeSurfaceCandidateValidationScheduler\(\)\.enqueue\(item\);[\s\S]*?(?:ctx\.)?retainSphNativeSurfaceCandidateCompletionHandoff\(\{[\s\S]*?request,[\s\S]*?preparation,[\s\S]*?residentRenderSource/,
     'each staged candidate must register its immutable source receipt before the asynchronous scheduler can settle it'
   );
   assert.doesNotMatch(
@@ -3760,22 +3829,22 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /scheduleStagedSphResidentSurfaceDrawCandidateValidation\(\{[\s\S]*?residentRenderSource[\s\S]*?applyResidentRenderSourceMetadata\(residentDraw, residentRenderSource\)[\s\S]*?stagedCandidateRecord\.renderBridgeCandidate,[\s\S]*?residentRenderSource[\s\S]*?const preparation = prepareStagedSphResidentSurfaceDrawCandidateCommit/,
+    /scheduleStagedSphResidentSurfaceDrawCandidateValidation(?:Record)?\([\s\S]*?residentRenderSource[\s\S]*?(?:ctx\.)?applyResidentRenderSourceMetadata\(residentDraw, residentRenderSource\)[\s\S]*?stagedCandidateRecord\.renderBridgeCandidate,[\s\S]*?residentRenderSource[\s\S]*?const preparation = (?:ctx\.)?prepareStagedSphResidentSurfaceDrawCandidateCommit/,
     'the scheduled candidate and bridge must carry the exact source receipt captured by their refresh'
   );
   assert.match(
     sceneSource,
-    /const result = await commitStagedSphResidentSurfaceDrawCandidate\([\s\S]*?result\.residentDraw,[\s\S]*?item\.residentRenderSource[\s\S]*?surfaceDrawSourceResidentExecutionGenerationMatchesCurrent/,
+    /const result = await (?:ctx\.)?commitStagedSphResidentSurfaceDrawCandidate\([\s\S]*?result\.residentDraw,[\s\S]*?item\.residentRenderSource[\s\S]*?surfaceDrawSourceResidentExecutionGenerationMatchesCurrent/,
     'async publication must replace retained-frame provenance in the public draw and render state'
   );
   assert.match(
     sceneSource,
-    /visibleGpuConsumer\s*\n\s*\}\);[\s\S]*?assignResidentSurfaceVisibleGpuConsumer\(\s*nextResidentSurfaceDraw,[\s\S]*?\.record\.visibleGpuConsumer/,
+    /visibleGpuConsumer\s*\n\s*\}\);[\s\S]*?(?:ctx\.)?assignResidentSurfaceVisibleGpuConsumer\(\s*(?:localState\.)?nextResidentSurfaceDraw,[\s\S]*?\.record\.visibleGpuConsumer/,
     'the pending placeholder must retain candidate input-readiness diagnostics without publishing candidate GPU resources'
   );
   assert.match(
     sceneSource,
-    /nativeMarchingCubesCandidateValidationPending = true;[\s\S]*?!nativeMarchingCubesSurfaceDrawReady[\s\S]*?&& !nativeMarchingCubesCandidateValidationPending[\s\S]*?\|\| nativeMarchingCubesCandidateValidationPending/,
+    /localState\.nativeMarchingCubesCandidateValidationPending = true;[\s\S]*?!(?:localState\.)?nativeMarchingCubesSurfaceDrawReady[\s\S]*?&& !localState\.nativeMarchingCubesCandidateValidationPending/,
     'a scheduled candidate must bypass fallback publication and artifact clearing until validation settles'
   );
   assert.match(
@@ -3790,7 +3859,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /if \(!nativeMarchingCubesCandidateValidationPending\) \{\s*const visibleGpuConsumer = resolveResidentSurfaceVisibleGpuConsumer\([\s\S]*?assignResidentSurfaceVisibleGpuConsumer\(nextResidentSurfaceDraw, visibleGpuConsumer\);/,
+    /if \(!(?:localState\.)?nativeMarchingCubesCandidateValidationPending\) \{\s*const visibleGpuConsumer = (?:ctx\.)?resolveResidentSurfaceVisibleGpuConsumer\([\s\S]*?(?:ctx\.)?assignResidentSurfaceVisibleGpuConsumer\((?:localState\.)?nextResidentSurfaceDraw, visibleGpuConsumer\);/,
     'generic placeholder handoff diagnostics must not erase the scheduled candidate import receipt'
   );
   assert.match(
@@ -3820,21 +3889,36 @@ test('native composite staging validates asynchronously before a short irreversi
     /createNativeSurfaceLatestValidationScheduler[\s\S]*?let active = null;[\s\S]*?let queuedLatest = null;/,
     'foreground validation must keep exactly one active and one replaceable latest request'
   );
-  const stagedPresentationValidation = sceneSource.match(
-    /async function validateStagedSphNativeSurfaceCandidateForegroundPresentation\([\s\S]*?\n  async function validateStagedSphNativeSurfaceCandidateForeground\(/
-  )?.[0] || '';
-  const stagedValidation = sceneSource.match(
-    /async function validateStagedSphNativeSurfaceCandidateForegroundLegacyReadback\([\s\S]*?\n  function resolveSphNativeSurfaceCandidatePresentationStagingCapability/
-  )?.[0] || '';
+  const stagedPresentationValidation = readRepoFile(
+    'src/visualization/sphSceneForegroundValidationRunner.js'
+  );
+  const stagedOverlayProofSource = readRepoFile(
+    'src/visualization/sphSceneStagedOverlayProofAndParticlesRunners.js'
+  );
+  const legacyReadbackStart = stagedOverlayProofSource.indexOf(
+    'export async function validateStagedSphNativeSurfaceCandidateForegroundLegacyReadbackRecord('
+  );
+  assert.ok(legacyReadbackStart >= 0);
+  const stagedValidation = stagedOverlayProofSource.slice(legacyReadbackStart);
   const stagedForegroundValidationWrapper = sceneSource.match(
     /async function validateStagedSphNativeSurfaceCandidateForeground\(args = \{\}\) \{[\s\S]*?\n  function retireStagedSphNativeSurfaceCandidatePresentationAfterCopy/
   )?.[0] || '';
-  const stagedPresentationTargetAllocator = sceneSource.match(
-    /function ensureStagedSphNativeSurfaceCandidatePresentationTargets\([\s\S]*?\n  function releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets/
-  )?.[0] || '';
-  const stagedPresentationRetirement = sceneSource.match(
-    /function retireStagedSphNativeSurfaceCandidatePresentationAfterCopy\([\s\S]*?\n  function presentStagedSphNativeSurfaceCandidateComposite/
-  )?.[0] || '';
+  const stagedPresentationTargetAllocator = stagedPresentationSource.slice(
+    stagedPresentationSource.indexOf(
+      'export function ensureStagedSphNativeSurfaceCandidatePresentationTargetsRecord('
+    ),
+    stagedPresentationSource.indexOf(
+      'export function createStagedSphNativeSurfaceCandidateForegroundReadbackBufferRecord('
+    )
+  );
+  const stagedPresentationRetirement = stagedPresentationSource.slice(
+    stagedPresentationSource.indexOf(
+      'export function retireStagedSphNativeSurfaceCandidatePresentationAfterCopyRecord('
+    ),
+    stagedPresentationSource.indexOf(
+      'export function presentStagedSphNativeSurfaceCandidateCompositeRecord('
+    )
+  );
   assert.match(
     stagedPresentationValidation,
     /const diagnosticPixelProofEnabled\s*=\s*bridge\?\.enableRuntimePixelReadback === true;/,
@@ -3842,7 +3926,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     stagedPresentationTargetAllocator,
-    /const diagnosticPixelProofEnabled\s*=\s*bridge\?\.enableRuntimePixelReadback === true;[\s\S]*?if \(diagnosticPixelProofEnabled\) \{[\s\S]*?readbackBuffer = device\.createBuffer\([\s\S]*?GPU_BUFFER_USAGE\.MAP_READ/,
+    /const diagnosticPixelProofEnabled\s*=\s*bridge\?\.enableRuntimePixelReadback === true;[\s\S]*?if \(diagnosticPixelProofEnabled\) \{[\s\S]*?readbackBuffer = device\.createBuffer\([\s\S]*?(?:GPU_BUFFER_USAGE|gpuBufferUsage)\.MAP_READ/,
     'the default staged target must not allocate a MAP_READ buffer'
   );
   assert.match(
@@ -3912,12 +3996,12 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     stagedPresentationValidation,
-    /presentationTarget: targets,[\s\S]*?stageOnly: true,[\s\S]*?onStageInputsFrozen: \(\) => \{[\s\S]*?snapshotSphNativeSurfaceCandidatePresentation\([\s\S]*?targets\.presentationSnapshot = snapshot;[\s\S]*?return snapshot;/,
+    /presentationTarget: targets,[\s\S]*?stageOnly: true,[\s\S]*?onStageInputsFrozen: \(\) => \{[\s\S]*?(?:snapshotSphNativeSurfaceCandidatePresentation|snapshotPresentationFn)\([\s\S]*?targets\.presentationSnapshot = snapshot;[\s\S]*?return snapshot;/,
     'the private candidate proof must freeze its exact encode inputs synchronously before asynchronous completion begins'
   );
   assert.doesNotMatch(
     stagedPresentationValidation,
-    /const presentationSnapshot = snapshotSphNativeSurfaceCandidatePresentation\(/,
+    /const presentationSnapshot = (?:snapshotSphNativeSurfaceCandidatePresentation|snapshotPresentationFn)\(/,
     'a mapped proof must retain the pre-submit input snapshot rather than recapturing state after mapAsync'
   );
   const rendererFreezeIndex = sceneSource.indexOf(
@@ -3967,7 +4051,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     stagedPresentationValidation,
-    /const mapOutcome = \{[\s\S]*?status: 'pending',[\s\S]*?promise: null,[\s\S]*?const settleMapOutcome = \(status, error = null\) => \{[\s\S]*?mapOutcome\.resolve\?\.\(\{ status, error \}\);[\s\S]*?const settleMapTimeout = \(\) => \{[\s\S]*?mapTiming\.settledAtMs = nowMs\(\);[\s\S]*?settleMapOutcome\('timeout'\)[\s\S]*?detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer\([\s\S]*?candidate-presentation-color-difference-map-timeout[\s\S]*?const mapRequestedAtMs = nowMs\(\);[\s\S]*?mapTiming\.deadlineAtMs = mapRequestedAtMs[\s\S]*?readbackBuffer\.mapAsync\([\s\S]*?const mapSettledAtMs = nowMs\(\);[\s\S]*?mapSettledAtMs >= mapTiming\.deadlineAtMs[\s\S]*?settleMapTimeout\(\);[\s\S]*?targets\.readbackMapPending = true;[\s\S]*?timeoutHandle = setTimeout\([\s\S]*?settleMapTimeout,[\s\S]*?mapTiming\.deadlineAtMs - nowMs\(\)[\s\S]*?mapOutcome\.timeoutHandle = timeoutHandle;[\s\S]*?return \{[\s\S]*?mapOutcome,[\s\S]*?mapStartError: null[\s\S]*?completeTransaction: async/,
+    /const mapOutcome = \{[\s\S]*?status: 'pending',[\s\S]*?promise: null,[\s\S]*?const settleMapOutcome = \(status, error = null\) => \{[\s\S]*?mapOutcome\.resolve\?\.\(\{ status, error \}\);[\s\S]*?const settleMapTimeout = \(\) => \{[\s\S]*?mapTiming\.settledAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?settleMapOutcome\('timeout'\)[\s\S]*?detachStagedSphNativeSurfaceCandidatePresentationReadbackBuffer\([\s\S]*?candidate-presentation-color-difference-map-timeout[\s\S]*?const mapRequestedAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?mapTiming\.deadlineAtMs = mapRequestedAtMs[\s\S]*?readbackBuffer\.mapAsync\([\s\S]*?const mapSettledAtMs = (?:nowMs|nowMsFn)\(\);[\s\S]*?mapSettledAtMs >= mapTiming\.deadlineAtMs[\s\S]*?settleMapTimeout\(\);[\s\S]*?targets\.readbackMapPending = true;[\s\S]*?timeoutHandle = setTimeout\([\s\S]*?settleMapTimeout,[\s\S]*?mapTiming\.deadlineAtMs - (?:nowMs|nowMsFn)\(\)[\s\S]*?mapOutcome\.timeoutHandle = timeoutHandle;[\s\S]*?return \{[\s\S]*?mapOutcome,[\s\S]*?mapStartError: null[\s\S]*?completeTransaction: async/,
     'the map deadline must use both timer and observed settlement time, then quarantine before delayed scope reports can admit a late map'
   );
   assert.doesNotMatch(
@@ -4052,7 +4136,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /function isolateSphNativeSurfaceCandidatePresentationResources\(bridge\) \{[\s\S]*?const previousBridge = record\.kind === 'reuse'[\s\S]*?bridge\.depthTexture === previousBridge\.depthTexture[\s\S]*?deferredDepthTextures\.add\(bridge\.depthTexture\)[\s\S]*?bridge\.refractionTargetSet === previousBridge\.refractionTargetSet[\s\S]*?deferredRefractionTargetSets\.add\([\s\S]*?const boxUniformBuffer = bridge\.boxWireframe\?\.uniformBuffer \?\? null;[\s\S]*?deferredDestroyableResources\.set\([\s\S]*?superseded-box-wireframe-uniform-buffer/,
+    /function isolateSphNativeSurfaceCandidatePresentationResources(?:Record)?\(bridge[\s\S]*?const previousBridge = record\.kind === 'reuse'[\s\S]*?bridge\.depthTexture === previousBridge\.depthTexture[\s\S]*?deferredDepthTextures\.add\(bridge\.depthTexture\)[\s\S]*?bridge\.refractionTargetSet === previousBridge\.refractionTargetSet[\s\S]*?deferredRefractionTargetSets\.add\([\s\S]*?const boxUniformBuffer = bridge\.boxWireframe\?\.uniformBuffer \?\? null;[\s\S]*?deferredDestroyableResources\.set\([\s\S]*?superseded-box-wireframe-uniform-buffer/,
     'reuse isolation must defer retirement of exactly inherited depth, refraction, and box-uniform resources before clearing candidate aliases'
   );
   assert.match(
@@ -4077,7 +4161,7 @@ test('native composite staging validates asynchronously before a short irreversi
   );
   assert.match(
     sceneSource,
-    /retainedSharedExecutionOwners = \[\][\s\S]*?owner\.surfaceDrawExecution === activeExecution[\s\S]*?retireSphNativeWebGpuSurfaceResourceOwner/,
+    /retainedSharedExecutionOwners = \[\][\s\S]*?owner\.surfaceDrawExecution === activeExecution[\s\S]*?(?:retireSphNativeWebGpuSurfaceResourceOwner|retireResourceOwnerFn)/,
     'retired owner cleanup must filter executions still shared by the active owner before destroying anything'
   );
 });
@@ -4106,7 +4190,7 @@ test('native WebGPU resident refresh reuses the engine-owned consumer device', (
   );
   assert.match(
     sceneSource,
-    /rendererOwnedWebGpuDeviceResult\(\)\s*\|\|\s*nativeWebGpuSurfaceConsumerDeviceResult\(\)/,
+    /(?:ctx\.)?rendererOwnedWebGpuDeviceResult\(\)\s*\|\|\s*(?:ctx\.)?nativeWebGpuSurfaceConsumerDeviceResult\(\)/,
     'cached resident device resolution should prefer an existing native canvas consumer before requesting another adapter'
   );
   assert.match(
@@ -4116,12 +4200,12 @@ test('native WebGPU resident refresh reuses the engine-owned consumer device', (
   );
   assert.match(
     sceneSource,
-    /if \(!result\.device\) \{[\s\S]*?clearCachedOpticalGpuDeviceResult\(\{ requestPromise \}\);[\s\S]*?transientDeviceUnavailable/,
+    /if \(!result\.device\) \{[\s\S]*?(?:ctx\.)?clearCachedOpticalGpuDeviceResult\(\{ requestPromise \}\);[\s\S]*?transientDeviceUnavailable/,
     'transient requestAdapter null results should not poison the cached resident WebGPU device'
   );
   assert.match(
     sceneSource,
-    /result\.device\.lost\.finally\(\(\) => \{[\s\S]*?clearCachedOpticalGpuDeviceResult\(\{[\s\S]*?device: result\.device,[\s\S]*?requestPromise/,
+    /result\.device\.lost\.finally\(\(\) => \{[\s\S]*?(?:ctx\.)?clearCachedOpticalGpuDeviceResult\(\{[\s\S]*?device: result\.device,[\s\S]*?requestPromise/,
     'a late loss callback may clear only the promise that acquired that device'
   );
 });
@@ -4183,9 +4267,9 @@ test('native WebGPU refresh entry points quarantine one device and admit a repla
 
 test('static scene uploads order replacement-device requests before async acquisition', async () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const thermalStart = sceneSource.indexOf('async function refreshSphThermalResponseGraphBuffers');
-  const mechanicsStart = sceneSource.indexOf('async function refreshMlsMpmMechanicsMaterialPhaseUpload');
-  const mechanicsEnd = sceneSource.indexOf('async function refreshMlsMpmMechanicsPrediction', mechanicsStart);
+  const thermalStart = sceneSource.indexOf('export async function refreshSphThermalResponseGraphBuffersRecord(');
+  const mechanicsStart = sceneSource.indexOf('export async function refreshMlsMpmMechanicsMaterialPhaseUploadRecord(');
+  const mechanicsEnd = sceneSource.indexOf('export async function refreshMlsMpmMechanicsPredictionRecord(', mechanicsStart);
   const thermalSource = sceneSource.slice(thermalStart, mechanicsStart);
   const mechanicsSource = sceneSource.slice(mechanicsStart, mechanicsEnd);
 
@@ -4194,14 +4278,14 @@ test('static scene uploads order replacement-device requests before async acquis
     ['mechanics', mechanicsSource]
   ]) {
     const beginIndex = source.indexOf('UploadRequestGate.begin()');
-    const acquisitionIndex = source.indexOf('await requestCachedOpticalGpuDevice');
+    const acquisitionIndex = source.indexOf('requestCachedOpticalGpuDevice');
     const latestIndex = source.indexOf('UploadRequestGate.isLatest(requestToken)');
     assert.ok(beginIndex >= 0, `${label} upload should begin an ordered request`);
     assert.ok(acquisitionIndex > beginIndex, `${label} request order must precede device acquisition`);
     assert.ok(latestIndex > acquisitionIndex, `${label} upload must reject stale acquisition completion`);
     assert.match(
       source,
-      /pending[\s\S]*?deviceRequestKey === deviceRequestKey[\s\S]*?return pending[^;]+\.promise/,
+      /pending[\s\S]*?deviceRequestKey === deviceRequestKey[\s\S]*?return (?:ctx\.)?pending[^;]+\.promise/,
       `${label} identical pending requests should coalesce`
     );
     assert.match(
@@ -4368,9 +4452,9 @@ test('material-interface pre-integration provenance rejects torn epochs and buff
 
 test('resident material-interface refresh defaults to publishing and supports caller-owned results', () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const materialStart = sceneSource.indexOf('async function refreshSphResidentMaterialInterfaceState');
+  const materialStart = sceneSource.indexOf('export async function refreshSphResidentMaterialInterfaceStateRecord(');
   const materialEnd = sceneSource.indexOf(
-    'async function refreshSphResidentPressureInterfaceState',
+    'export async function refreshSphResidentPressureInterfaceStateRecord(',
     materialStart
   );
   const materialSource = sceneSource.slice(materialStart, materialEnd);
@@ -4385,19 +4469,19 @@ test('resident material-interface refresh defaults to publishing and supports ca
   );
   assert.match(
     materialSource,
-    /const completeMaterialInterfaceState = \(state\) => \{[\s\S]*?!materialInterfacePublicationIsCurrent\(\)[\s\S]*?return staleMaterialInterfaceState\(\)[\s\S]*?publishState === false[\s\S]*?publishSphResidentMaterialInterfaceState\(state\)/,
+    /const completeMaterialInterfaceState = \(state\) => \{[\s\S]*?!materialInterfacePublicationIsCurrent\(\)[\s\S]*?return staleMaterialInterfaceState\(\)[\s\S]*?publishState === false[\s\S]*?(?:ctx\.)?publishSphResidentMaterialInterfaceState\(state\)/,
     'stale refreshes must return explicit stale state while non-publishing callers retain their candidate'
   );
   assert.equal(publisherCalls.length, 1, 'all refresh exits should use the publication gate');
   assert.equal(completionCalls.length, 6, 'success and every fail-closed exit should share the gate');
   assert.match(
     materialSource,
-    /seedResidentMaterialInterfaceSurfaceTable\(\{[\s\S]*?publishState: false[\s\S]*?\}\)/,
+    /(?:ctx\.)?seedResidentMaterialInterfaceSurfaceTable\(\{[\s\S]*?publishState: false[\s\S]*?\}\)/,
     'cold-start surface-table seeding must remain caller-local across later GPU awaits'
   );
   assert.match(
     materialSource,
-    /readbackSurfaceState = createResidentRenderSurfaceState\([\s\S]*?const callerLocalSurfaceState = readbackSurfaceState \|\| surfaceTableSeedState[\s\S]*?materialInterfacePublicationAllowed\(\)[\s\S]*?rebuildOpticalStateForSurfaceBatches[\s\S]*?sphResidentRenderSurfaceState = callerLocalSurfaceState/,
+    /readbackSurfaceState = (?:ctx\.)?createResidentRenderSurfaceState\([\s\S]*?const callerLocalSurfaceState = readbackSurfaceState \|\| surfaceTableSeedState[\s\S]*?materialInterfacePublicationAllowed\(\)[\s\S]*?(?:ctx\.)?rebuildOpticalStateForSurfaceBatches[\s\S]*?(?:ctx\.)?sphResidentRenderSurfaceState = callerLocalSurfaceState/,
     'seed/readback surface state must commit optical and render globals only after the final guarded await'
   );
   assert.doesNotMatch(
@@ -4407,12 +4491,12 @@ test('resident material-interface refresh defaults to publishing and supports ca
   );
   assert.match(
     sceneSource,
-    /const state = publishState === false[\s\S]*?createResidentRenderSurfaceState[\s\S]*?: captureResidentRenderSurfaceState/,
+    /const state = publishState === false[\s\S]*?(?:ctx\.)?createResidentRenderSurfaceState[\s\S]*?: (?:ctx\.)?captureResidentRenderSurfaceState/,
     'cold-start seeding must not capture global render state when publication is disabled'
   );
-  const pureSurfaceStateStart = sceneSource.indexOf('function createResidentRenderSurfaceState');
+  const pureSurfaceStateStart = sceneSource.indexOf('export function createResidentRenderSurfaceStateRecord(');
   const captureSurfaceStateStart = sceneSource.indexOf(
-    'function captureResidentRenderSurfaceState',
+    'export function captureSkippedResidentRenderSurfaceStateRecord(',
     pureSurfaceStateStart
   );
   const pureSurfaceStateSource = sceneSource.slice(
@@ -4475,12 +4559,12 @@ test('resident render publication guard rejects dispose, reset, request superses
 
 test('resident render scheduler and native candidate carry the exact publication transaction', () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const schedulerStart = sceneSource.indexOf('async function refreshSphResidentRenderState(options = {})');
-  const renderStart = sceneSource.indexOf('async function refreshSphResidentRenderStateUnserialized', schedulerStart);
-  const schedulerSource = sceneSource.slice(schedulerStart, renderStart);
+  const schedulerStart = sceneSource.indexOf('export async function refreshSphResidentRenderStateRecord(');
+  const schedulerEnd = sceneSource.indexOf('export async function debugSphResidentParticleUploadRecord(', schedulerStart);
+  const schedulerSource = sceneSource.slice(schedulerStart, schedulerEnd);
   assert.match(
     schedulerSource,
-    /callerPublicationGuard[\s\S]*?if \(!sphResidentRenderRefreshPublicationIsCurrent\([\s\S]*?resident render request was stale before scheduler admission[\s\S]*?residentGpuArtifactRetirementBarrier\.acquire\(\)[\s\S]*?sphResidentRenderRefreshSerial \+ 1/,
+    /callerPublicationGuard[\s\S]*?if \(!(?:ctx\.)?sphResidentRenderRefreshPublicationIsCurrent\([\s\S]*?resident render request was stale before scheduler admission[\s\S]*?(?:ctx\.)?residentGpuArtifactRetirementBarrier\.acquire\(\)[\s\S]*?(?:ctx\.)?sphResidentRenderRefreshSerial \+ 1/,
     'an already-stale caller must not acquire a lease or supersede the active request serial'
   );
   assert.match(
@@ -4490,7 +4574,7 @@ test('resident render scheduler and native candidate carry the exact publication
   );
   assert.match(
     sceneSource,
-    /scheduleStagedSphResidentSurfaceDrawCandidateValidation\(\{[\s\S]*?publicationGuard: renderRefreshPublicationIsCurrent/,
+    /scheduleStagedSphResidentSurfaceDrawCandidateValidation\(\{[\s\S]*?publicationGuard: (?:localState\.)?renderRefreshPublicationIsCurrent/,
     'native candidate scheduling must retain the originating render request/mode guard'
   );
   assert.match(
@@ -4502,15 +4586,15 @@ test('resident render scheduler and native candidate carry the exact publication
 
 test('resident GPU consumers lease captured buffers before asynchronous device acquisition', () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const materialStart = sceneSource.indexOf('async function refreshSphResidentMaterialInterfaceState');
-  const materialEnd = sceneSource.indexOf('async function refreshSphResidentPressureInterfaceState', materialStart);
+  const materialStart = sceneSource.indexOf('export async function refreshSphResidentMaterialInterfaceStateRecord(');
+  const materialEnd = sceneSource.indexOf('export async function refreshSphResidentPressureInterfaceStateRecord(', materialStart);
   const renderStart = sceneSource.indexOf('async function refreshSphResidentRenderStateUnserialized');
   const renderEnd = sceneSource.indexOf('async function debugSphResidentParticleUpload', renderStart);
 
   const materialSource = sceneSource.slice(materialStart, materialEnd);
   const materialCaptureIndex = materialSource.indexOf('const nextSphUpload');
   const materialLeaseIndex = materialSource.indexOf('residentGpuArtifactRetirementBarrier.acquire()');
-  const materialDeviceAwaitIndex = materialSource.indexOf('await requestCachedOpticalGpuDevice');
+  const materialDeviceAwaitIndex = materialSource.indexOf('requestCachedOpticalGpuDevice');
   assert.ok(materialCaptureIndex >= 0, 'material interface should capture its retained source');
   assert.ok(materialLeaseIndex > materialCaptureIndex, 'material interface should lease the captured source');
   assert.ok(materialDeviceAwaitIndex > materialLeaseIndex, 'material interface must lease before device acquisition');
@@ -4532,8 +4616,9 @@ test('resident GPU consumers lease captured buffers before asynchronous device a
     'resident render should release after device-dependent consumption'
   );
 
-  const serializedRenderStart = sceneSource.indexOf('let sphResidentRenderRefreshActive');
-  const serializedRenderSource = sceneSource.slice(serializedRenderStart, renderStart);
+  const serializedRenderStart = sceneSource.indexOf('export function startSphResidentRenderRefreshRequestRecord(');
+  const serializedRenderEnd = sceneSource.indexOf('export async function debugSphResidentParticleUploadRecord(', serializedRenderStart);
+  const serializedRenderSource = sceneSource.slice(serializedRenderStart, serializedRenderEnd);
   const queuedLeaseIndex = serializedRenderSource.indexOf('residentGpuArtifactRetirementBarrier.acquire()');
   assert.ok(queuedLeaseIndex >= 0, 'resident render should lease an explicitly queued source');
   assert.match(
@@ -4552,12 +4637,12 @@ test('resident GPU consumers lease captured buffers before asynchronous device a
     'resident render scheduling must not retain an unbounded FIFO promise tail'
   );
 
-  const pressureStart = sceneSource.indexOf('async function refreshSphResidentPressureInterfaceState');
-  const pressureEnd = sceneSource.indexOf('function sphThermalResponseGraphSignature', pressureStart);
+  const pressureStart = sceneSource.indexOf('export async function refreshSphResidentPressureInterfaceStateRecord(');
+  const pressureEnd = sceneSource.indexOf('export function publishMlsMpmResidentStepArtifactsRecord(', pressureStart);
   const pressureSource = sceneSource.slice(pressureStart, pressureEnd);
   const pressureLeaseIndex = pressureSource.indexOf('residentGpuArtifactRetirementBarrier.acquire()');
   const spatialLedgerAwaitIndex = pressureSource.indexOf(
-    'await submitSceneSpatialGasLedgerProducerStageForPressureInterface'
+    'submitSceneSpatialGasLedgerProducerStageForPressureInterface'
   );
   assert.ok(pressureLeaseIndex >= 0, 'pressure interface should lease its resident product source');
   assert.ok(
@@ -4602,7 +4687,7 @@ test('scene lifecycle invalidates static uploads and rejects known-lost device r
   );
   assert.match(
     sceneSource,
-    /const canReuseConsumer = Boolean\([\s\S]*?!needsConfigure[\s\S]*?previous\.device === device[\s\S]*?previous\.configuredDevice === device[\s\S]*?previous\.deviceLost !== true[\s\S]*?!nativeWebGpuKnownLostDeviceSet\?\.has\(device\)[\s\S]*?if \(canReuseConsumer\) \{[\s\S]*?return previous;/,
+    /const canReuseConsumer = Boolean\([\s\S]*?!needsConfigure[\s\S]*?previous\.device === device[\s\S]*?previous\.configuredDevice === device[\s\S]*?previous\.deviceLost !== true[\s\S]*?!(?:nativeWebGpuKnownLostDeviceSet|knownLostDeviceSet)\?\.has\(device\)[\s\S]*?if \(canReuseConsumer\) \{[\s\S]*?return (?:previous|publish\(previous\));/,
     'an unchanged live native consumer should retain its exact context object'
   );
   assert.match(
@@ -4612,7 +4697,7 @@ test('scene lifecycle invalidates static uploads and rejects known-lost device r
   );
   assert.match(
     sceneSource,
-    /async function refreshMlsMpmResidentStep[\s\S]*?refreshSphThermalResponseGraphBuffers\(\{[\s\S]*?authorityGeneration: executionGeneration[\s\S]*?refreshMlsMpmMechanicsMaterialPhaseUpload\(\{[\s\S]*?authorityGeneration: executionGeneration/,
+    /export async function refreshMlsMpmResidentStepRecord\([\s\S]*?(?:ctx\.)?refreshSphThermalResponseGraphBuffers\(\{[\s\S]*?authorityGeneration: executionGeneration[\s\S]*?(?:ctx\.)?refreshMlsMpmMechanicsMaterialPhaseUpload\(\{[\s\S]*?authorityGeneration: executionGeneration/,
     'single resident steps must bind static uploads to their captured authority generation'
   );
   assert.match(
@@ -4656,12 +4741,12 @@ test('long-horizon SS batches keep diagnostics final-only and do not mirror stag
 
   assert.match(
     sceneSource,
-    /phaseVolumeDiagnosticReadbackMode:\s*summarizeStep\s*\?\s*SCHROEDER_COMPACT_PHASE_VOLUME_DIAGNOSTIC_READBACK_MODE\s*:\s*SCHROEDER_NO_FULL_READBACK_MODE/,
+    /phaseVolumeDiagnosticReadbackMode:\s*summarizeStep\s*\?\s*(?:ctx\.)?SCHROEDER_COMPACT_PHASE_VOLUME_DIAGNOSTIC_READBACK_MODE\s*:\s*(?:ctx\.)?SCHROEDER_NO_FULL_READBACK_MODE/,
     'phase-volume compact readback must follow the resident batch summary cadence'
   );
   assert.match(
     sceneSource,
-    /compactSummaryReadbackClassification:\s*requestedCompactSummaryMode\s*===\s*MLS_MPM_RESIDENT_COMPACT_SUMMARY_MODE_FINAL_ONLY\s*&&\s*summarizeStep\s*\?\s*'final-diagnostic'\s*:\s*'unclassified'/,
+    /compactSummaryReadbackClassification:\s*(?:localState\.)?requestedCompactSummaryMode\s*===\s*(?:ctx\.)?MLS_MPM_RESIDENT_COMPACT_SUMMARY_MODE_FINAL_ONLY\s*&&\s*summarizeStep\s*\?\s*'final-diagnostic'\s*:\s*'unclassified'/,
     'the Schroeder-owned loop must classify its final-only compact summary as a final diagnostic'
   );
   assert.match(
@@ -4722,7 +4807,7 @@ test('long-horizon SS batches keep diagnostics final-only and do not mirror stag
   );
   assert.match(
     sceneSource,
-    /await runSchroederWorkerLaneScheduleWithAuthority\([\s\S]*?presentCommittedResidentScheduleCandidate\?\.\(\{[\s\S]*?waitForWorkerLaneCommittedPresentation/,
+    /await (?:ctx\.)?runSchroederWorkerLaneScheduleWithAuthority\([\s\S]*?presentCommittedResidentScheduleCandidate\?\.\(\{[\s\S]*?(?:ctx\.)?waitForWorkerLaneCommittedPresentation/,
     'worker presentation must be released only after the authority control plane returns and then awaited before continuation'
   );
   const workerScheduleCatchStart = sceneSource.indexOf(
@@ -4775,15 +4860,14 @@ test('long-horizon SS batches keep diagnostics final-only and do not mirror stag
 
 test('worker SS lanes are incarnation-scoped and poison after an ambiguous dispatch', () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const scheduleStart = sceneSource.indexOf(
-    'async function runWorkerLaneSchroederResidentSchedule'
+  const scheduleSource = readRepoFile(
+    'src/visualization/sphSceneWorkerLaneScheduleRunner.js'
   );
-  const scheduleEnd = sceneSource.indexOf(
-    '// Adopt the worker lane\'s truthful terminal envelope',
-    scheduleStart
+  const scheduleStart = scheduleSource.indexOf(
+    'export async function runWorkerLaneSchroederResidentScheduleRecord('
   );
-  assert.ok(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-  const scheduleSource = sceneSource.slice(scheduleStart, scheduleEnd);
+  assert.ok(scheduleStart >= 0);
+  const scheduleBody = scheduleSource.slice(scheduleStart);
 
   assert.match(
     sceneSource,
@@ -4791,15 +4875,15 @@ test('worker SS lanes are incarnation-scoped and poison after an ambiguous dispa
     'each scene must mint an incarnation before allocating worker-lane ids'
   );
   assert.match(
-    scheduleSource,
-    /workerSchroederLaneBridgeReference !== bridge[\s\S]*?workerSchroederLaneSequence \+= 1;[\s\S]*?`ulg:scene:ss-worker-lane:\$\{workerSchroederSceneIncarnation\}`\s*\+\s*`:\$\{workerSchroederLaneSequence\}`/,
+    scheduleBody,
+    /(?:ctx\.)?workerSchroederLaneBridgeReference !== bridge[\s\S]*?(?:ctx\.)?workerSchroederLaneSequence \+= 1;[\s\S]*?`ulg:scene:ss-worker-lane:\$\{(?:ctx\.)?workerSchroederSceneIncarnation\}`\s*\+\s*`:\$\{(?:ctx\.)?workerSchroederLaneSequence\}`/,
     'a replacement bridge must force a fresh incarnation-scoped worker lane'
   );
 
-  const dispatchFlag = scheduleSource.indexOf(
+  const dispatchFlag = scheduleBody.indexOf(
     'workerScheduleDispatched = true;'
   );
-  const dispatchCall = scheduleSource.indexOf(
+  const dispatchCall = scheduleBody.indexOf(
     'bridge.runResidentScheduleOnPresentationDevice({',
     dispatchFlag
   );
@@ -4808,7 +4892,7 @@ test('worker SS lanes are incarnation-scoped and poison after an ambiguous dispa
     'the ambiguous-delivery guard must be set before the one-way worker dispatch'
   );
   assert.match(
-    scheduleSource.slice(dispatchCall),
+    scheduleBody.slice(dispatchCall),
     /\} catch \(error\) \{\s*if \(\s*predecessorTargetScheduleRequestId != null\s*\|\| workerScheduleDispatched\s*\) \{[\s\S]*?laneState\.poisoned = true;/,
     'a consumed predecessor or any attempted worker dispatch must poison the lane on failure'
   );
@@ -4816,16 +4900,16 @@ test('worker SS lanes are incarnation-scoped and poison after an ambiguous dispa
 
 test('Schroeder owner-scope readback is explicit diagnostic-only and batch-bounded', () => {
   const sceneSource = readRepoFile('src/visualization/sphPhaseScene.js');
-  const loopStart = sceneSource.indexOf('const runSchroederSceneResidentSteps');
-  const loopEnd = sceneSource.indexOf('const residentStepsRunner', loopStart);
+  const loopStart = sceneSource.indexOf('export const runSchroederSceneResidentStepsRecord =');
+  const loopEnd = sceneSource.indexOf('export const runGenericResidentStepsWithSuccessorRetirementRecord =', loopStart);
   const loopSource = sceneSource.slice(loopStart, loopEnd);
   const forIndex = loopSource.indexOf('for (let index = 0; index < count; index += 1)');
   const fieldIndex = loopSource.indexOf(
-    'await refreshSphResidentMaterialInterfaceState',
+    'refreshSphResidentMaterialInterfaceState',
     forIndex
   );
   const hierarchyIndex = loopSource.indexOf(
-    'await runSchroederSameLevelMechanicsWebGpu',
+    'runSchroederSameLevelMechanicsWebGpu',
     fieldIndex
   );
 

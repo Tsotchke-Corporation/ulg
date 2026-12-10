@@ -178,6 +178,7 @@
       .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
       .right-dock[data-mode="simulate"] #card-tools { order: -1; }
       .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
+      .right-dock[data-mode="simulate"] #card-eshkol-live-law { order: 1; }
 
       .viewport {
         position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
@@ -301,7 +302,78 @@
       .tel-k { font-size: 9px; color: var(--muted); display: block; }
       .tel-v { font-size: 11px; font-weight: 700; color: var(--text); }
       .note-muted { font-size: 10px; color: var(--muted); line-height: 1.35; }
+      .muted { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; line-height: 1.35; overflow-wrap: anywhere; }
       .json-io-box { display: flex; flex-direction: column; gap: 5px; }
+
+      #card-eshkol-live-law { min-width: 0; max-width: 100%; overflow: hidden; }
+      #card-eshkol-live-law > summary {
+        cursor: pointer; list-style: none;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.05em; user-select: none;
+      }
+      #card-eshkol-live-law > summary::-webkit-details-marker { display: none; }
+      #card-eshkol-live-law > summary::after { content: "▸"; font-size: 11px; color: var(--muted); flex-shrink: 0; }
+      #card-eshkol-live-law[open] > summary::after { content: "▾"; color: var(--accent); }
+      #workshop-eshkol-live-law-mount { min-width: 0; max-width: 100%; }
+      #card-eshkol-live-law .ulg-esk-panel {
+        background: var(--input-bg); color: var(--text);
+        border: 1px solid var(--border); border-radius: 6px;
+        padding: 7px; font-size: 10.5px; min-width: 0; max-width: 100%;
+      }
+      #card-eshkol-live-law .ulg-esk-head { gap: 5px; margin-bottom: 6px; }
+      #card-eshkol-live-law .ulg-esk-title { font-size: 9.5px; color: var(--accent); }
+      #card-eshkol-live-law .ulg-esk-badge {
+        font-size: 9px; padding: 2px 6px; max-width: 100%; overflow-wrap: anywhere;
+        background: var(--card); color: var(--cyan); border-color: var(--border);
+      }
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-status="compiled"],
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-vm-status="ok"] {
+        color: var(--accent); border-color: var(--accent);
+      }
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-status="sandbox_rejected"],
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-vm-status="sandbox_rejected"],
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-status="error"],
+      #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-vm-status="error"] {
+        color: var(--danger); border-color: var(--danger);
+      }
+      #card-eshkol-live-law .ulg-esk-toolbar,
+      #card-eshkol-live-law .ulg-esk-vm-row { gap: 5px; min-width: 0; }
+      #card-eshkol-live-law .ulg-esk-label {
+        font-size: 9.5px; color: var(--muted); max-width: 100%; flex-wrap: wrap;
+      }
+      #card-eshkol-live-law .ulg-esk-select,
+      #card-eshkol-live-law .ulg-esk-input,
+      #card-eshkol-live-law .ulg-esk-textarea {
+        background: var(--input-bg); color: var(--text); border-color: var(--border);
+        font-size: 10px; min-width: 0; max-width: 100%;
+      }
+      #card-eshkol-live-law .ulg-esk-input { flex: 1 1 100%; }
+      #card-eshkol-live-law .ulg-esk-textarea { min-height: 110px; padding: 6px; }
+      #card-eshkol-live-law .ulg-esk-btn {
+        background: var(--card); color: var(--text); border-color: var(--border);
+        font-size: 10px; padding: 4px 8px; max-width: 100%;
+      }
+      #card-eshkol-live-law .ulg-esk-btn-primary {
+        background: rgba(86, 240, 184, 0.22); border-color: var(--accent); color: var(--text);
+      }
+      html[data-ulg-theme="paper-light"] #card-eshkol-live-law .ulg-esk-btn-primary,
+      html[data-ulg-theme="paper"] #card-eshkol-live-law .ulg-esk-btn-primary,
+      html[data-ulg-theme-mode="light"] #card-eshkol-live-law .ulg-esk-btn-primary {
+        background: rgba(12, 122, 87, 0.18); border-color: var(--accent); color: #0b4f3a;
+      }
+      #card-eshkol-live-law .ulg-esk-receipt-grid {
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px;
+      }
+      #card-eshkol-live-law .ulg-esk-receipt-cell,
+      #card-eshkol-live-law .ulg-esk-message {
+        background: var(--card); border-color: var(--border); color: var(--muted);
+        font-size: 9.5px; padding: 4px 6px; overflow-wrap: anywhere;
+      }
+      #card-eshkol-live-law .ulg-esk-receipt-key { color: var(--muted); font-size: 8.5px; }
+      #card-eshkol-live-law .ulg-esk-receipt-val { color: var(--text); font-size: 9.5px; }
+      #card-eshkol-live-law .ulg-esk-vm-section { border-top-color: var(--border); margin-top: 8px; padding-top: 7px; }
+      #card-eshkol-live-law .ulg-esk-vm-out { color: var(--text); font-size: 9.5px; gap: 5px; overflow-wrap: anywhere; }
 
       @media (min-width: 981px) {
         .mobile-backdrop { display: none !important; }
@@ -559,6 +631,12 @@
               <div class="tel-box"><span class="tel-k">Nuc / Fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
             </div>
           </section>
+
+          <details id="card-eshkol-live-law" class="card">
+            <summary>Live Eshkol Law Lab (.esk -&gt; WGSL + VM)</summary>
+            <div id="workshop-eshkol-law-readout" class="muted">Default canonical laws active</div>
+            <div id="workshop-eshkol-live-law-mount"></div>
+          </details>
         </aside>
       </div>
     </div>

@@ -77,6 +77,7 @@ bash "${REPO_ROOT}/ulg-view/native/build_native.sh" > /dev/null
 PYTHONDONTWRITEBYTECODE=1 "${PYTHON_BIN}" "${REPO_ROOT}/ulg-core/io/test_io_formats.py"
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/io/test_se3_surrogate_distiller.mjs"
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/tests/test_browser_eshkol_vm_bridge.mjs" | tail -n 6
+"${NODE_BIN}" --check "${REPO_ROOT}/src/demos/ulgWorkshopDemo.js" "${REPO_ROOT}/src/visualization/sphPhaseDemoMount.js"
 echo "[PASS] Stage 1: Pure-Node, ulg-view/ulg-apps, @tsotchkecorp/ulg-core, 11 open-format IO, SE(3) & Eshkol VM bridge passed"
 
 # ----------------------------------------------------------------------------

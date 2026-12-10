@@ -14,6 +14,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -960,6 +961,312 @@ async function runAllTests() {
       gpuErrorFailClosedPassed: true,
       sharedGpuDeviceNotDestroyedOnDispose: sharedDevDestroyCalls === 0,
     },
+  };
+
+  /* =========================================================================
+   * 7. PHASE 9B WORKSHOP LIVE ESHKOL LAW LAB & STUDIO launchParams.eshkolLaw
+   * ========================================================================= */
+  const workshopHtmlPath = path.join(WORKTREE_ROOT, 'workshop.html');
+  const workshopHtml = fs.readFileSync(workshopHtmlPath, 'utf8');
+  assert.ok(workshopHtml.includes('id="card-eshkol-live-law"'), 'workshop.html must include #card-eshkol-live-law');
+  assert.ok(workshopHtml.includes('id="workshop-eshkol-live-law-mount"'), 'workshop.html must include #workshop-eshkol-live-law-mount');
+  assert.ok(workshopHtml.includes('id="workshop-eshkol-law-readout"'), 'workshop.html must include #workshop-eshkol-law-readout');
+  assert.ok(
+    !/<details\b[^>]*id="card-eshkol-live-law"[^>]*\bopen\b/i.test(workshopHtml),
+    '#card-eshkol-live-law must be collapsed by default'
+  );
+
+  const workshopDemoPath = path.join(WORKTREE_ROOT, 'src', 'demos', 'ulgWorkshopDemo.js');
+  const workshopDemoCode = stripCommentsForJs(fs.readFileSync(workshopDemoPath, 'utf8'));
+  assert.ok(workshopDemoCode.includes('mountEshkolLiveLawPanel'), 'ulgWorkshopDemo.js must wire mountEshkolLiveLawPanel');
+  assert.ok(workshopDemoCode.includes('getCompiledEshkolLaw'), 'ulgWorkshopDemo.js must expose getCompiledEshkolLaw');
+
+  const phase9bForbidden = [
+    { name: 'innerHTML', re: /\binnerHTML\b/ },
+    { name: 'outerHTML', re: /\bouterHTML\b/ },
+    { name: 'insertAdjacentHTML', re: /\binsertAdjacentHTML\b/ },
+    { name: 'eval-call', re: /\beval\s*\(/ },
+    { name: 'Function-ctor', re: /\bnew\s+Function\s*\(/ },
+    { name: 'external-cdn', re: /https?:\/\/(?:cdn\.|unpkg\.com|esm\.sh|jsdelivr\.net|cdnjs\.|fonts\.googleapis\.com)/i },
+  ];
+  const workshopHygieneViolations = [];
+  for (const [label, text] of [['workshop.html', workshopHtml], ['src/demos/ulgWorkshopDemo.js', workshopDemoCode]]) {
+    for (const pat of phase9bForbidden) {
+      if (pat.re.test(text)) workshopHygieneViolations.push(`${label}: matched ${pat.name}`);
+    }
+  }
+  assert.equal(
+    workshopHygieneViolations.length,
+    0,
+    `Phase 9B Workshop hygiene/XSS/CDN audit failed: ${workshopHygieneViolations.join(', ')}`
+  );
+
+  /* Stub bare three/peercompute imports so sphPhaseDemoMount.js pure helpers can be verified directly in pure Node */
+  if (typeof registerHooks === 'function') {
+    const threeStubUrl =
+      'data:text/javascript,' +
+      encodeURIComponent(
+        'export default {};' +
+        [
+          'Vector3', 'Vector2', 'Matrix4', 'Color', 'FogExp2', 'Scene', 'PerspectiveCamera',
+          'WebGLRenderer', 'Group', 'Mesh', 'Points', 'BufferGeometry', 'BufferAttribute',
+          'InstancedMesh', 'BoxGeometry', 'SphereGeometry', 'PlaneGeometry', 'MeshStandardMaterial',
+          'MeshPhysicalMaterial', 'MeshBasicMaterial', 'ShaderMaterial', 'PointsMaterial',
+          'AmbientLight', 'DirectionalLight', 'HemisphereLight', 'PointLight', 'PMREMGenerator',
+          'DataTexture', 'CanvasTexture', 'TextureLoader', 'EquirectangularReflectionMapping',
+          'SRGBColorSpace', 'ACESFilmicToneMapping', 'DoubleSide', 'BackSide', 'FrontSide',
+          'AdditiveBlending', 'NormalBlending', 'FloatType', 'HalfFloatType', 'RGBAFormat',
+          'RedFormat', 'LinearFilter', 'NearestFilter', 'ClampToEdgeWrapping', 'RepeatWrapping',
+          'Raycaster', 'Box3', 'Quaternion', 'Euler', 'InstancedBufferGeometry',
+          'InstancedBufferAttribute', 'RawShaderMaterial', 'DynamicDrawUsage', 'OrbitControls',
+          'MarchingCubes', 'RoomEnvironment', 'WebGPURenderer', 'MeshPhysicalNodeMaterial',
+          'MeshStandardNodeMaterial', 'PointsNodeMaterial', 'SpriteNodeMaterial',
+          'StorageBufferAttribute', 'StorageInstancedBufferAttribute',
+        ].map((c) => `export class ${c}{}`).join('') +
+        'export function createBufferVolumeDescriptor(){return null;}' +
+        'export function createMarchingCubesSurfaceAdapter(){return null;}'
+      );
+    const peercomputeStubUrl =
+      'data:text/javascript,' +
+      encodeURIComponent(
+        [
+          'NodeKernel', 'ComputeManager', 'StateManager', 'ReservationLedger',
+          'SpatialTileLeaseBroker', 'DataState', 'LocalArtifactCache', 'NetworkManager',
+          'GPUHubManager', 'ResidentStageWorkerBackend', 'GpuResidentLaneManager',
+          'RuntimeBudgetGovernor',
+        ].map((c) => `export class ${c}{}`).join('') +
+        [
+          'CAPABILITIES_SCHEMA', 'CAPABILITY_BENCHMARK_SCHEMA', 'MANAGED_GPU_DEVICE_SCHEMA',
+          'WORKLOAD_SIZING_SCHEMA', 'REMOTE_COMPUTE_REQUEST_SCHEMA', 'REMOTE_COMPUTE_RESULT_SCHEMA',
+          'REMOTE_TASK_GRAPH_REQUEST_SCHEMA', 'REMOTE_TASK_GRAPH_RESULT_SCHEMA',
+          'RESERVATION_LEDGER_SCHEMA', 'SPATIAL_TILE_LEASE_SCHEMA', 'SPATIAL_TILE_BOUNDARY_SCHEMA',
+          'SPATIAL_TILE_EVENT_SCHEMA', 'LOCAL_ARTIFACT_CACHE_SCHEMA', 'DIRECT_UNICAST_PROTOCOL',
+        ].map((k) => `export const ${k}="";`).join('') +
+        'export const SPATIAL_TILE_STATES={};export const CONNECTION_PATHS={};export const ICE_TRANSPORT_POLICIES={};' +
+        [
+          'classifyConnectionPath', 'normalizeIceTransportPolicy', 'createResidentStageWorkerBackend',
+          'createRemoteResultQuorumValidator', 'evaluateRemoteResultQuorum', 'createPlacementAdmissionPolicy',
+          'evaluatePlacementAdmission', 'registerDefaultWorkerBootstrapURL', 'getDefaultWorkerBootstrapURL',
+          'detectBrowserEnvironment', 'probeCapabilities', 'readCapabilityOverrides', 'inferHardwareTier',
+          'defaultTierBudgets', 'computeHardwareFingerprint', 'buildPromotedRequiredLimits',
+          'requestManagedGpuDevice', 'createCapabilityBenchmarkCache', 'classifyPerformance',
+          'benchmarkCapabilities', 'recommendPixelRatio', 'sizeCountWorkload', 'sizeGrid3dWorkload',
+          'sizeGrid2dWorkload', 'selectQualityPreset', 'sizeWorkload', 'createRuntimeBudgetGovernor',
+        ].map((fn) => `export function ${fn}(){return {};}`).join('')
+      );
+    registerHooks({
+      resolve(spec, ctx, next) {
+        if (spec === 'three' || spec.startsWith('three/') || spec === 'three-webgpu-marching-cubes') {
+          return { url: threeStubUrl, shortCircuit: true };
+        }
+        if (spec.endsWith('peercompute/core.js')) {
+          return { url: peercomputeStubUrl, shortCircuit: true };
+        }
+        return next(spec, ctx);
+      },
+    });
+  }
+
+  const {
+    hasScalarOrUnverifiedWorkgroupSize,
+    normalizeOverlayEshkolLaw,
+    stripNonScalarLaunchParams,
+    bindOverlayEshkolLaw,
+  } = await import('../src/visualization/sphPhaseDemoMount.js');
+
+  const validHash = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const validWgslHash = 'f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f';
+  const validWgsl = '@compute @workgroup_size(64) fn p2g_scatter() {}';
+  const normalizedLaw = normalizeOverlayEshkolLaw({
+    lawHashSha256: validHash.toUpperCase(),
+    wgslHashSha256: validWgslHash.toUpperCase(),
+    wgsl: validWgsl,
+    coupling: { bulkModulusFactor: 1.45, thermalAlphaFactor: 1.2 },
+    schemaVersion: ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  });
+  assert.ok(normalizedLaw && Object.isFrozen(normalizedLaw) && Object.isFrozen(normalizedLaw.coupling));
+  assert.equal(normalizedLaw.lawHashSha256, validHash);
+  assert.equal(normalizedLaw.wgslHashSha256, validWgslHash);
+  assert.equal(normalizedLaw.coupling.bulkModulusFactor, 1.45);
+  assert.equal(normalizedLaw.coupling.thermalAlphaFactor, 1.2);
+
+  /* Valid non-scalar WGSL variants (hex, trailing comma, comment containing scalar text) still pass */
+  assert.equal(hasScalarOrUnverifiedWorkgroupSize('@compute @workgroup_size(0x40u) fn ok() {}'), false);
+  assert.equal(hasScalarOrUnverifiedWorkgroupSize('@compute @workgroup_size(4, 4, 4,) fn ok() {}'), false);
+  assert.equal(hasScalarOrUnverifiedWorkgroupSize('// @workgroup_size(1)\n@compute @workgroup_size(64) fn ok() {}'), false);
+  assert.equal(hasScalarOrUnverifiedWorkgroupSize('/* @workgroup_size(1) */\n@compute @workgroup_size(8, 8) fn ok() {}'), false);
+  assert.ok(
+    normalizeOverlayEshkolLaw({
+      lawHashSha256: validHash,
+      wgsl: '@compute @workgroup_size(0x40u,) fn ok() {}',
+      coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 },
+    }) !== null
+  );
+
+  /* Clamping positive finite coupling factors to [0.1, 10.0] */
+  const clampedOverlayLaw = normalizeOverlayEshkolLaw({
+    lawHashSha256: validHash,
+    wgsl: validWgsl,
+    coupling: { bulkModulusFactor: 50.0, thermalAlphaFactor: 0.001 },
+  });
+  assert.equal(clampedOverlayLaw.coupling.bulkModulusFactor, 10.0);
+  assert.equal(clampedOverlayLaw.coupling.thermalAlphaFactor, 0.1);
+  assert.equal(clampedOverlayLaw.wgslHashSha256, null);
+
+  /* Fail-closed rejection of invalid / adversarial / oversized / scalar-workgroup bypass / wgslHash / NaN payloads */
+  const failClosedPayloads = [
+    null,
+    [],
+    { lawHashSha256: 'short', wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: '<img src=x>', wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgslHashSha256: '', wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgslHashSha256: 'not-hex-hash', wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgslHashSha256: 12345, wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '   ', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: 'a'.repeat(260 * 1024), coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(1, 1, 1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(/*x*/ 1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(/* outer /* inner */ outer */ 1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(\n// comment\n1\n) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(1,) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(1, 1, 1,) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(0x1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(0x1u, 0x1i) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @ workgroup_size(1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @/*c*/workgroup_size(1) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: 'const W = 1u; @compute @workgroup_size(W) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(1 + 63) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '@compute @workgroup_size(0, 64) fn bad() {}', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: '/* unterminated comment @workgroup_size(64)', coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: validWgsl, coupling: { bulkModulusFactor: NaN, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: validWgsl, coupling: { bulkModulusFactor: 1, thermalAlphaFactor: 0 } },
+    { lawHashSha256: validHash, wgsl: validWgsl, coupling: { bulkModulusFactor: -1, thermalAlphaFactor: 1 } },
+    { lawHashSha256: validHash, wgsl: validWgsl, coupling: null },
+  ];
+  for (let i = 0; i < failClosedPayloads.length; i += 1) {
+    assert.equal(
+      normalizeOverlayEshkolLaw(failClosedPayloads[i]),
+      null,
+      `Fail-closed payload #${i} must return null`
+    );
+  }
+
+  /* stripNonScalarLaunchParams uses Object.create(null), handles `toString` key safely, and never leaks [object Object] */
+  const strippedLaunch = stripNonScalarLaunchParams({
+    scenario: 'iron-ice-quench',
+    engine: 'eshkol-sse1',
+    adaptiveSync: true,
+    residentStepsPerSchedule: 4,
+    eshkolLawHash: validHash,
+    eshkolLaw: {
+      lawHashSha256: validHash,
+      wgsl: validWgsl,
+      coupling: { bulkModulusFactor: 1.45, thermalAlphaFactor: 1.2 },
+    },
+    nestedObject: { shouldNotLeak: true },
+    nanValue: Number.NaN,
+    nullValue: null,
+  });
+  assert.equal(Object.getPrototypeOf(strippedLaunch.scalarParams), null, 'scalarParams must be a null-prototype object');
+  assert.equal('toString' in strippedLaunch.scalarParams, false, 'null-prototype scalarParams must not inherit toString');
+  const encodedSearch = new URLSearchParams(Object.entries(strippedLaunch.scalarParams)).toString();
+  assert.ok(!encodedSearch.includes('[object') && !encodedSearch.includes('%5Bobject') && !encodedSearch.includes('eshkolLaw='));
+  assert.ok(encodedSearch.includes('scenario=iron-ice-quench'));
+  assert.ok(encodedSearch.includes('engine=eshkol-sse1'));
+  assert.ok(encodedSearch.includes('adaptiveSync=true'));
+  assert.ok(encodedSearch.includes('residentStepsPerSchedule=4'));
+  assert.equal(strippedLaunch.eshkolLaw?.lawHashSha256, validHash);
+
+  const toStringKeyLaunch = stripNonScalarLaunchParams({
+    scenario: 'iron-ice-quench',
+    toString: 'safe-value',
+    valueOf: '42',
+  });
+  assert.equal(Object.getPrototypeOf(toStringKeyLaunch.scalarParams), null);
+  assert.equal(toStringKeyLaunch.scalarParams.toString, 'safe-value');
+  const toStringEncoded = new URLSearchParams(Object.entries(toStringKeyLaunch.scalarParams)).toString();
+  assert.ok(toStringEncoded.includes('toString=safe-value') && toStringEncoded.includes('valueOf=42'));
+
+  /* bindOverlayEshkolLaw default-OFF vs valid active lifecycle & out-of-order concurrent save/restore stack */
+  const mockGlobal = {};
+  const { host: mockOverlayHost } = createMockDom();
+  const offBinding = bindOverlayEshkolLaw(mockOverlayHost, { scenario: 'iron-ice-quench' }, mockGlobal);
+  assert.equal(offBinding.eshkolLaw, null);
+  assert.equal(typeof mockGlobal.__ULG_ACTIVE_ESHKOL_LAW__, 'undefined', 'Default-OFF must leave __ULG_ACTIVE_ESHKOL_LAW__ untouched');
+  assert.equal(mockOverlayHost.children.length, 0, 'Default-OFF must create zero extra overlay DOM');
+
+  const onBinding = bindOverlayEshkolLaw(
+    mockOverlayHost,
+    {
+      scenario: 'iron-ice-quench',
+      eshkolLaw: {
+        lawHashSha256: validHash,
+        wgsl: validWgsl,
+        coupling: { bulkModulusFactor: 1.45, thermalAlphaFactor: 1.2 },
+      },
+    },
+    mockGlobal
+  );
+  assert.ok(mockGlobal.__ULG_ACTIVE_ESHKOL_LAW__ && Object.isFrozen(mockGlobal.__ULG_ACTIVE_ESHKOL_LAW__));
+  assert.equal(mockOverlayHost.children.length, 1);
+  assert.equal(mockOverlayHost.children[0].id, 'sph-eshkol-law-badge');
+  assert.equal(mockOverlayHost.children[0].textContent, `Eshkol Law: ${validHash.slice(0, 10)} (k=1.45x, a=1.20x)`);
+  onBinding.release();
+  assert.equal(mockGlobal.__ULG_ACTIVE_ESHKOL_LAW__, null, 'release() must clear __ULG_ACTIVE_ESHKOL_LAW__ to null');
+  assert.equal(mockOverlayHost.children.length, 0, 'release() must remove badge DOM');
+
+  /* Out-of-order concurrent stack (FIFO: A binds -> B binds -> A releases -> B remains -> B releases -> base/null) */
+  const stackGlobal = {};
+  const preExistingLaw = Object.freeze({ lawHashSha256: '0'.repeat(64), sentinel: true });
+  stackGlobal.__ULG_ACTIVE_ESHKOL_LAW__ = preExistingLaw;
+  const hashB = 'b'.repeat(64);
+  const hashC = 'c'.repeat(64);
+  const { host: hostA } = createMockDom();
+  const { host: hostB } = createMockDom();
+  const { host: hostC } = createMockDom();
+  const bindA = bindOverlayEshkolLaw(hostA, {
+    eshkolLaw: { lawHashSha256: validHash, wgsl: validWgsl, coupling: { bulkModulusFactor: 1.2, thermalAlphaFactor: 1.0 } },
+  }, stackGlobal);
+  const bindB = bindOverlayEshkolLaw(hostB, {
+    eshkolLaw: { lawHashSha256: hashB, wgsl: validWgsl, coupling: { bulkModulusFactor: 1.8, thermalAlphaFactor: 1.1 } },
+  }, stackGlobal);
+  assert.equal(stackGlobal.__ULG_ACTIVE_ESHKOL_LAW__, bindB.eshkolLaw);
+  bindA.release();
+  assert.equal(stackGlobal.__ULG_ACTIVE_ESHKOL_LAW__, bindB.eshkolLaw, 'Releasing earlier overlay must not clobber newer active overlay');
+  bindA.release(); /* idempotent double release */
+  assert.equal(stackGlobal.__ULG_ACTIVE_ESHKOL_LAW__, bindB.eshkolLaw);
+  bindB.release();
+  assert.equal(stackGlobal.__ULG_ACTIVE_ESHKOL_LAW__, preExistingLaw, 'Emptying stack must restore pre-existing base value');
+
+  /* Middle-out & LIFO restore order on fresh global (empty -> null) */
+  const stackGlobal2 = {};
+  const mA = bindOverlayEshkolLaw(hostA, {
+    eshkolLaw: { lawHashSha256: validHash, wgsl: validWgsl, coupling: { bulkModulusFactor: 1.1, thermalAlphaFactor: 1.0 } },
+  }, stackGlobal2);
+  const mB = bindOverlayEshkolLaw(hostB, {
+    eshkolLaw: { lawHashSha256: hashB, wgsl: validWgsl, coupling: { bulkModulusFactor: 1.5, thermalAlphaFactor: 1.0 } },
+  }, stackGlobal2);
+  const mC = bindOverlayEshkolLaw(hostC, {
+    eshkolLaw: { lawHashSha256: hashC, wgsl: validWgsl, coupling: { bulkModulusFactor: 2.0, thermalAlphaFactor: 1.0 } },
+  }, stackGlobal2);
+  assert.equal(stackGlobal2.__ULG_ACTIVE_ESHKOL_LAW__, mC.eshkolLaw);
+  mB.release();
+  assert.equal(stackGlobal2.__ULG_ACTIVE_ESHKOL_LAW__, mC.eshkolLaw, 'Releasing middle overlay must keep top active');
+  mC.release();
+  assert.equal(stackGlobal2.__ULG_ACTIVE_ESHKOL_LAW__, mA.eshkolLaw, 'Releasing top must skip already-released middle and restore A');
+  mA.release();
+  assert.equal(stackGlobal2.__ULG_ACTIVE_ESHKOL_LAW__, null, 'Releasing final overlay on fresh global must restore null');
+
+  receipts.phase9bWorkshopAndStudioLaw = {
+    workshopHygieneViolations: workshopHygieneViolations.length,
+    drawerCollapsedByDefault: true,
+    normalizeFailClosedCasesVerified: failClosedPayloads.length,
+    nullPrototypeScalarParamsVerified: true,
+    urlSearchParamsNoObjectLeak: true,
+    defaultOffGlobalUntouched: true,
+    activeBadgeAndReleaseVerified: true,
+    concurrentSaveRestoreStackVerified: true,
   };
 
   console.log('PASS test_phase4a_view_and_apps');

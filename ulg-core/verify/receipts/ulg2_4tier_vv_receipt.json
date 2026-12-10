@@ -1,5 +1,5 @@
 {
-  "checkpoint_id": "ulg2-4tier-vv-b54ce2c8",
+  "checkpoint_id": "ulg2-4tier-vv-164f131c",
   "measurements": {
     "adaptive_lod_rel_energy_err": 7.936977871404737e-11,
     "claims_count": 15,
@@ -10,7 +10,7 @@
     "phase0_newton3_1v3_delta_p": 1.333e-07,
     "phase0_newton3_64contact_delta_j": 0.0056,
     "phase0_newton3_64contact_delta_p": 0.0001533,
-    "phase0_runtime_files_zero_scc": 487,
+    "phase0_runtime_files_zero_scc": 495,
     "phase1_dbsp_redundant_dispatches": 0,
     "phase1_dbsp_ticks": 10,
     "phase1_sf64_gpu_errors": 0,
@@ -59,7 +59,7 @@
     "studio_sse1_particles": 1216,
     "studio_sse1_rel_mass_err": 2.868912387441792e-08,
     "studio_sse1_sparse_bricks": 64,
-    "studio_sse1_submit_wall_ms": 0.7000000476837158,
+    "studio_sse1_submit_wall_ms": 0.10000002384185791,
     "thermal_pcg_cu_rel_res": 9.604147924839856e-08
   },
   "observed_tiers": [
@@ -84,8 +84,8 @@
       "bash",
       "ulg-core/verify/run_4tier_vv.sh"
     ],
-    "binary_sha256": "8a936b18e86a70b3d800ad8ca31e57b07cbf9c9974d8cf0467d199aaf300f379",
-    "code_sha": "b54ce2c819ab38c630c195566c08185d2950bfb9",
+    "binary_sha256": "cc09ff7b200f4b65d4f3a1a57faf49c6e81bc746508f232c1ec2a4e0c2cc8c40",
+    "code_sha": "164f131ce031a23c6b95d7e491739ae512766302",
     "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
     "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
     "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
@@ -97,8 +97,8 @@
     "node": "Atlas",
     "platform": "Darwin arm64",
     "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "1f2184514fc90c55748ecb95098a83e77a719953cac7e957429ff6c55b229249",
-    "timestamp_utc": "2026-12-10T01:40:11Z"
+    "stack_sha256": "1e5effd7a8fd8aff278884ac9fc2e58e51716afcef101030a369791416b9a126",
+    "timestamp_utc": "2026-12-10T03:03:31Z"
   },
   "requested_tiers": [
     1,
@@ -110,9 +110,9 @@
   "state_sha256": "768ab65a63dcceda7357a407a8f7d82af18ecae26ad3cc1e008aa09186639aaa",
   "status": "PASS",
   "tier_wall_seconds": {
-    "tier1": 70,
-    "tier2": 19,
-    "tier3": 63
+    "tier1": 67,
+    "tier2": 16,
+    "tier3": 57
   },
-  "vv_bundle_sha256": "06d6687ad337be601fc7b1bc657a50c403c1b18006edac1f8dffbf0e7a3a2578"
+  "vv_bundle_sha256": "16b6cafeae04bccebd65e65c732e8864f6aff79da8dcabf10f9cb495ef6802dc"
 }

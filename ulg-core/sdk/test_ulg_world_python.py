@@ -1708,6 +1708,616 @@ def test_phase8_remediation_regressions() -> None:
     )
 
 
+def test_phase9a_5of5_metal_adjoints_mps_inverse_and_http() -> None:
+    import threading
+    import urllib.error
+    import urllib.request
+    import torch
+    from ulg_autograd import (
+        UlgChemRosenbrockFn,
+        UlgChemRosenbrockSpec,
+        UlgDecPotentialFn,
+        UlgDecPotentialSpec,
+        UlgNeutronics6GroupFn,
+        UlgNeutronics6GroupSpec,
+        ulg_chem_rosenbrock_torch,
+        ulg_dec_potential_torch,
+        ulg_neutronics_6group_torch,
+    )
+    from ulg_world import (
+        ULG_MP_C_LIGHT_SI,
+        ULG_MP_NUC_MODE_EIGENVALUE_PREC,
+        ULG_MP_NUC_MODE_TRANSIENT,
+        ULG_MULTIPHYSICS_ABI_VERSION,
+        UlgInvalidArgError,
+        UlgMultiphysicsClient,
+    )
+    from ulgd_http_ws import UlgHttpWsServer
+
+    assert hasattr(UlgChemRosenbrockFn, "apply")
+    assert hasattr(UlgNeutronics6GroupFn, "apply")
+    assert hasattr(UlgDecPotentialFn, "apply")
+
+    mp = UlgMultiphysicsClient()
+    assert mp.abi_version() == ULG_MULTIPHYSICS_ABI_VERSION == 0x00020200
+
+    # ---- 1. Live Python Metal 3.0 GPU execution & parity across ALL 5 solvers ----
+    # 1a. 3D FVM HLLC (6x6x6, n_vars=5) Metal parity
+    nx3, ny3, nz3 = 6, 6, 6
+    u3: list[float] = []
+    for iz in range(nz3):
+        for iy in range(ny3):
+            for ix in range(nx3):
+                core = (2 <= ix <= 3) and (2 <= iy <= 3) and (2 <= iz <= 3)
+                rho = 1.4 if core else 0.7
+                p = 1.5 if core else 0.45
+                ux = 0.15 * math.sin(2.0 * math.pi * ix / nx3)
+                uy = -0.12 * math.cos(2.0 * math.pi * iy / ny3)
+                uz = 0.10 * math.sin(2.0 * math.pi * iz / nz3)
+                u3.extend([rho, rho * ux, rho * uy, rho * uz, p / 0.4 + 0.5 * rho * (ux * ux + uy * uy + uz * uz)])
+    u3_c, _ = mp.step_fvm_hllc(u3, dx=0.2, dy=0.2, dz=0.2, dt=0.01, n_steps=6, bc_mode=1, nx=nx3, ny=ny3, nz=nz3, n_vars=5, use_gpu=0)
+    u3_g, st_fvm3_g = mp.step_fvm_hllc(u3, dx=0.2, dy=0.2, dz=0.2, dt=0.01, n_steps=6, bc_mode=1, nx=nx3, ny=ny3, nz=nz3, n_vars=5, use_gpu=1)
+    fvm3_rel = math.sqrt(sum((a - b) ** 2 for a, b in zip(u3_g, u3_c)) / sum(b * b for b in u3_c))
+    assert fvm3_rel < 1e-4
+
+    # 1b. 6-Group Neutronics Metal Ds parity
+    _, _, st_nuc_c = mp.step_neutronics_6group(
+        [1.0] * (16 * 6), [0.0] * (16 * 6),
+        n_cells=16, n_energy_groups=6, n_steps=200, dx=8.0, dt=10.0,
+        mode=ULG_MP_NUC_MODE_EIGENVALUE_PREC, use_keff_scaling=True, use_gpu=0,
+    )
+    _, _, st_nuc_g = mp.step_neutronics_6group(
+        [1.0] * (16 * 6), [0.0] * (16 * 6),
+        n_cells=16, n_energy_groups=6, n_steps=200, dx=8.0, dt=10.0,
+        mode=ULG_MP_NUC_MODE_EIGENVALUE_PREC, use_keff_scaling=True, use_gpu=1,
+    )
+    nuc_k_rel = abs(st_nuc_g["k_eff"] - st_nuc_c["k_eff"]) / abs(st_nuc_c["k_eff"])
+    assert nuc_k_rel < 1e-5 and st_nuc_g["max_precursor_eq_err"] < 1e-5
+
+    # 1c. Batched Stiff Rosenbrock-2 Chemistry Metal Ds parity (kf*h > 900)
+    sp_batch = [1.0, 3.0, 0.1, 0.5, 4.0, 2.0, 0.05, 0.8] * 16
+    ct_batch = [1340.0 + 10.0 * c for c in range(16)]
+    sp_c, _ = mp.step_chemistry_rosenbrock2(sp_batch, dt=1e-3, n_steps=100, temp_k=1400.0, cell_temp_k=ct_batch, use_gpu=0)
+    sp_g, st_chem_g = mp.step_chemistry_rosenbrock2(sp_batch, dt=1e-3, n_steps=100, temp_k=1400.0, cell_temp_k=ct_batch, use_gpu=1)
+    chem_rel = math.sqrt(sum((a - b) ** 2 for a, b in zip(sp_g, sp_c)) / sum(b * b for b in sp_c))
+    assert st_chem_g["max_stiffness_kfh"] > 900.0 and st_chem_g["max_elem_rel_err"] < 1e-10 and chem_rel < 1e-5
+
+    # 1d. 10^12:1 DEC Elliptic Potential Metal Ds parity
+    dn = 10
+    sig10, mask10, val10 = [], [], []
+    for iz in range(dn):
+        for iy in range(dn):
+            for ix in range(dn):
+                sig10.append(5.96e7 if ix < dn // 2 else 5.96e-5)
+                mask10.append(1 if (ix == 0 or ix == dn - 1) else 0)
+                val10.append(1.0 if ix == 0 else 0.0)
+    phi_dc, _ = mp.solve_dec_potential(sig10, mask10, val10, nx=dn, ny=dn, nz=dn, max_iters=80, tol=1e-11, use_gpu=0)
+    phi_dg, st_dec_g = mp.solve_dec_potential(sig10, mask10, val10, nx=dn, ny=dn, nz=dn, max_iters=80, tol=1e-11, use_gpu=1)
+    dec_rel = math.sqrt(sum((a - b) ** 2 for a, b in zip(phi_dg, phi_dc)) / sum(b * b for b in phi_dc))
+    assert st_dec_g["converged"] is True and st_dec_g["relative_residual"] < 1e-8 and dec_rel < 1e-6
+
+    if sys.platform == "darwin":
+        assert st_fvm3_g["used_gpu"] is True
+        assert st_nuc_g["used_gpu"] is True
+        assert st_chem_g["used_gpu"] is True
+        assert st_dec_g["used_gpu"] is True
+
+    # ---- 2. Live torch.autograd.gradcheck(eps=1e-6, atol=1e-5, rtol=1e-4) on ALL 3 NEW autograd fns ----
+    # (UlgVayPusherFn & UlgFvmHllcFn already passed in test_multiphysics_pytorch_gradcheck_and_inverse_design -> 5/5 total!)
+    # 2a. UlgChemRosenbrockFn gradcheck across (species0, temp_k, A_pre)
+    chem_spec = UlgChemRosenbrockSpec(
+        dt=5e-4,
+        n_steps=3,
+        temp_scale=1000.0,
+        A_scale=(1.0e8, 1.0e8, 1.0e6),
+    )
+    sp0_t = torch.tensor(
+        [
+            [1.0, 2.8, 0.15, 0.45, 3.5, 1.8, 0.08, 0.7],
+            [0.8, 2.4, 0.20, 0.60, 3.0, 1.5, 0.12, 0.9],
+        ],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    T0_t = torch.tensor([1.38, 1.46], dtype=torch.float64, requires_grad=True)
+    A0_t = torch.tensor([2.5, 1.2, 5.0], dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(
+        lambda s, t, a: ulg_chem_rosenbrock_torch(s, t, chem_spec, A_pre=a),
+        (sp0_t, T0_t, A0_t),
+        eps=1e-6,
+        atol=1e-5,
+        rtol=1e-4,
+    ) is True
+
+    # 2b. UlgNeutronics6GroupFn gradcheck across (phi0, prec0, sigma_a, nu_sigma_f)
+    nuc_spec = UlgNeutronics6GroupSpec(
+        n_steps=3,
+        dx=8.0,
+        dt=0.02,
+        bc_mode=0,
+        use_keff_scaling=False,
+    )
+    n_nc, n_ng = 4, 6
+    phi0_t = torch.tensor(
+        [[1.0 + 0.12 * math.sin(0.7 * (c * n_ng + g) + 0.2) for g in range(n_ng)] for c in range(n_nc)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    prec0_t = torch.tensor(
+        [[0.2 + 0.05 * (c + k) for k in range(6)] for c in range(n_nc)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    base_sa_6 = [0.004, 0.008, 0.015, 0.025, 0.045, 0.080]
+    base_nsf_6 = [0.005, 0.004, 0.006, 0.010, 0.025, 0.135]
+    sa0_t = torch.tensor(
+        [[base_sa_6[g] * (1.0 + 0.08 * c) for g in range(n_ng)] for c in range(n_nc)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    nsf0_t = torch.tensor(
+        [[base_nsf_6[g] * (1.0 + 0.05 * (n_nc - 1 - c)) for g in range(n_ng)] for c in range(n_nc)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    assert torch.autograd.gradcheck(
+        lambda ph, pr, sa, nsf: ulg_neutronics_6group_torch(ph, pr, sa, nsf, nuc_spec),
+        (phi0_t, prec0_t, sa0_t, nsf0_t),
+        eps=1e-6,
+        atol=1e-5,
+        rtol=1e-4,
+    ) is True
+
+    # 2c. UlgDecPotentialFn gradcheck across 3D (kappa, rhs)
+    gd = 3
+    dmask3, dval3 = [], []
+    for iz in range(gd):
+        for iy in range(gd):
+            for ix in range(gd):
+                dmask3.append(1 if (ix == 0 or ix == gd - 1) else 0)
+                dval3.append(1.0 if ix == 0 else 0.0)
+    dec_spec = UlgDecPotentialSpec(
+        nx=gd, ny=gd, nz=gd,
+        dirichlet_mask=tuple(dmask3),
+        dirichlet_val=tuple(dval3),
+        max_iters=140,
+        tol=1e-13,
+    )
+    kap_t = torch.tensor(
+        [[[1.0 + 0.5 * ix + 0.3 * iy + 0.2 * iz for ix in range(gd)] for iy in range(gd)] for iz in range(gd)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    rhs_t = torch.tensor(
+        [[[0.2 * math.cos(0.4 * (iz * 9 + iy * 3 + ix) + 0.1) for ix in range(gd)] for iy in range(gd)] for iz in range(gd)],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    assert torch.autograd.gradcheck(
+        lambda k, r: ulg_dec_potential_torch(k, r, dec_spec),
+        (kap_t, rhs_t),
+        eps=1e-6,
+        atol=1e-5,
+        rtol=1e-4,
+    ) is True
+
+    # Fail-closed shape guards for new autograd functions & Python adjoint methods
+    try:
+        ulg_chem_rosenbrock_torch(torch.ones((2, 7), dtype=torch.float64), torch.ones(2, dtype=torch.float64), chem_spec)
+        raise AssertionError("Expected ValueError for bad species shape (2, 7)")
+    except ValueError:
+        pass
+    try:
+        ulg_dec_potential_torch(torch.ones((gd, gd), dtype=torch.float64), None, dec_spec)
+        raise AssertionError("Expected ValueError for 2D DEC kappa tensor")
+    except ValueError:
+        pass
+    try:
+        mp.chemistry_adjoint([1.0] * 7)
+        raise AssertionError("Expected UlgInvalidArgError for non-multiple-of-8 chemistry_adjoint")
+    except UlgInvalidArgError:
+        pass
+
+    # ---- 3. Live Apple Silicon MPS (device="mps", float32) forward + backward on ALL 3 NEW autograd fns ----
+    mps_ok = False
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        mps_ok = True
+        mps_dev = torch.device("mps")
+
+        # 3a. UlgChemRosenbrockFn on MPS
+        sp_m = sp0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        T_m = T0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        A_m = A0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        sp_out_m = ulg_chem_rosenbrock_torch(sp_m, T_m, chem_spec, A_pre=A_m)
+        assert sp_out_m.device.type == "mps" and sp_out_m.dtype == torch.float32
+        sp_out_m.sum().backward()
+        assert sp_m.grad is not None and sp_m.grad.device.type == "mps" and bool(torch.isfinite(sp_m.grad).all())
+        assert T_m.grad is not None and T_m.grad.device.type == "mps" and bool(torch.isfinite(T_m.grad).all())
+        assert A_m.grad is not None and A_m.grad.device.type == "mps" and bool(torch.isfinite(A_m.grad).all())
+
+        # 3b. UlgNeutronics6GroupFn on MPS
+        ph_m = phi0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        pr_m = prec0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        sa_m = sa0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        nf_m = nsf0_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        pho_m, pro_m = ulg_neutronics_6group_torch(ph_m, pr_m, sa_m, nf_m, nuc_spec)
+        assert pho_m.device.type == "mps" and pro_m.device.type == "mps"
+        (pho_m.sum() + pro_m.sum()).backward()
+        for t_check in (ph_m, pr_m, sa_m, nf_m):
+            assert t_check.grad is not None and t_check.grad.device.type == "mps" and bool(torch.isfinite(t_check.grad).all())
+
+        # 3c. UlgDecPotentialFn on MPS
+        k_m = kap_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        r_m = rhs_t.detach().to(dtype=torch.float32, device=mps_dev).requires_grad_(True)
+        phi_m = ulg_dec_potential_torch(k_m, r_m, dec_spec)
+        assert phi_m.device.type == "mps" and phi_m.dtype == torch.float32
+        phi_m.sum().backward()
+        assert k_m.grad is not None and k_m.grad.device.type == "mps" and bool(torch.isfinite(k_m.grad).all())
+        assert r_m.grad is not None and r_m.grad.device.type == "mps" and bool(torch.isfinite(r_m.grad).all())
+
+    # ---- 4. 3 NEW Live Differentiable Inverse-Design Optimizations (monotonic loss collapse) ----
+    # 4a. DEC 3D Conductivity Target-Potential Inverse Design (4x4x4)
+    g4 = 4
+    dm4, dv4 = [], []
+    for iz in range(g4):
+        for iy in range(g4):
+            for ix in range(g4):
+                dm4.append(1 if (ix == 0 or ix == g4 - 1) else 0)
+                dv4.append(1.0 if ix == 0 else 0.0)
+    dec_inv_spec = UlgDecPotentialSpec(
+        nx=g4, ny=g4, nz=g4,
+        dirichlet_mask=tuple(dm4),
+        dirichlet_val=tuple(dv4),
+        max_iters=140,
+        tol=1e-13,
+    )
+    kap_true = torch.ones((g4, g4, g4), dtype=torch.float64)
+    kap_true[1:3, 1:3, 1:3] = 8.0
+    kap_true[:, :, 2] = 0.25
+    rhs_zero = torch.zeros((g4, g4, g4), dtype=torch.float64)
+    with torch.no_grad():
+        phi_target = ulg_dec_potential_torch(kap_true, rhs_zero, dec_inv_spec)
+
+    log_kap = torch.nn.Parameter(torch.zeros((g4, g4, g4), dtype=torch.float64))
+    dec_losses: list[float] = []
+    opt_dec = torch.optim.LBFGS(
+        [log_kap], lr=1.0, max_iter=35, tolerance_grad=1e-12, tolerance_change=1e-15, line_search_fn="strong_wolfe"
+    )
+
+    def _dec_closure() -> torch.Tensor:
+        opt_dec.zero_grad()
+        phi_pred = ulg_dec_potential_torch(torch.exp(log_kap.clamp(-4.0, 4.0)), rhs_zero, dec_inv_spec)
+        loss = torch.mean((phi_pred - phi_target) ** 2)
+        loss.backward()
+        return loss
+
+    dec_loss0 = float(_dec_closure().item())
+    dec_losses.append(dec_loss0)
+    for _ in range(3):
+        opt_dec.step(_dec_closure)
+        with torch.no_grad():
+            phi_cur = ulg_dec_potential_torch(torch.exp(log_kap.clamp(-4.0, 4.0)), rhs_zero, dec_inv_spec)
+            dec_losses.append(float(torch.mean((phi_cur - phi_target) ** 2).item()))
+    assert dec_losses[-1] < dec_losses[0] * 1e-4, f"DEC inverse design did not collapse: {dec_losses}"
+    for a, b in zip(dec_losses, dec_losses[1:]):
+        assert b <= a + 1e-14, f"DEC inverse design loss not monotonic: {dec_losses}"
+
+    # 4b. Neutronics Absorption / Control-Rod Target-Flux Inverse Design (6-cell 2-group critical slab)
+    nuc_inv_spec = UlgNeutronics6GroupSpec(n_steps=4, dx=8.0, dt=0.05, bc_mode=0, use_keff_scaling=True)
+    n_rod = 6
+    phi_init_rod = torch.ones((n_rod, 2), dtype=torch.float64)
+    prec_init_rod = torch.full((n_rod, 6), 0.1, dtype=torch.float64)
+    nsf_rod = torch.tensor([[0.006, 0.135]] * n_rod, dtype=torch.float64)
+    sa_true = torch.tensor(
+        [
+            [0.010, 0.085],
+            [0.012, 0.110],
+            [0.016, 0.165],  # B4C control rod inserted in core center
+            [0.016, 0.165],
+            [0.012, 0.110],
+            [0.010, 0.085],
+        ],
+        dtype=torch.float64,
+    )
+    with torch.no_grad():
+        phi_rod_target, _ = ulg_neutronics_6group_torch(phi_init_rod, prec_init_rod, sa_true, nsf_rod, nuc_inv_spec)
+
+    log_sa = torch.nn.Parameter(torch.log(torch.tensor([[0.005, 0.080]] * n_rod, dtype=torch.float64)))
+    nuc_losses: list[float] = []
+    opt_nuc = torch.optim.LBFGS(
+        [log_sa], lr=1.0, max_iter=35, tolerance_grad=1e-12, tolerance_change=1e-15, line_search_fn="strong_wolfe"
+    )
+
+    def _nuc_closure() -> torch.Tensor:
+        opt_nuc.zero_grad()
+        phi_p, _ = ulg_neutronics_6group_torch(
+            phi_init_rod, prec_init_rod, 0.005 + torch.exp(log_sa.clamp(-6.0, 0.0)), nsf_rod, nuc_inv_spec
+        )
+        loss = torch.mean((phi_p - phi_rod_target) ** 2)
+        loss.backward()
+        return loss
+
+    nuc_losses.append(float(_nuc_closure().item()))
+    for _ in range(3):
+        opt_nuc.step(_nuc_closure)
+        with torch.no_grad():
+            phi_p, _ = ulg_neutronics_6group_torch(
+                phi_init_rod, prec_init_rod, 0.005 + torch.exp(log_sa.clamp(-6.0, 0.0)), nsf_rod, nuc_inv_spec
+            )
+            nuc_losses.append(float(torch.mean((phi_p - phi_rod_target) ** 2).item()))
+    assert nuc_losses[-1] < nuc_losses[0] * 1e-4, f"Neutronics control-rod inverse design failed: {nuc_losses}"
+    for a, b in zip(nuc_losses, nuc_losses[1:]):
+        assert b <= a + 1e-14, f"Neutronics inverse design loss not monotonic: {nuc_losses}"
+
+    # 4c. Chemistry Reactor Temperature / Yield Inverse Design (stiff Rosenbrock-2 kinetic ignition ramp)
+    chem_inv_spec = UlgChemRosenbrockSpec(dt=2e-5, n_steps=8, temp_scale=1000.0)
+    sp_reactor0 = torch.tensor([[1.0, 3.0, 0.1, 0.5, 4.0, 2.0, 0.05, 0.8]], dtype=torch.float64)
+    T_true = torch.tensor([1.42], dtype=torch.float64)  # 1420 K
+    with torch.no_grad():
+        sp_target = ulg_chem_rosenbrock_torch(sp_reactor0, T_true, chem_inv_spec)
+        target_co2 = sp_target[0, 2].clone()
+        target_feo = sp_target[0, 6].clone()
+
+    T_param = torch.nn.Parameter(torch.tensor([1.18], dtype=torch.float64))  # Start at 1180 K
+    chem_losses: list[float] = []
+    opt_chem = torch.optim.LBFGS(
+        [T_param], lr=0.1, max_iter=40, tolerance_grad=1e-13, tolerance_change=1e-16, line_search_fn="strong_wolfe"
+    )
+
+    def _chem_closure() -> torch.Tensor:
+        opt_chem.zero_grad()
+        sp_p = ulg_chem_rosenbrock_torch(sp_reactor0, T_param.clamp(0.7, 2.5), chem_inv_spec)
+        loss = (sp_p[0, 2] - target_co2) ** 2 + (sp_p[0, 6] - target_feo) ** 2
+        loss.backward()
+        return loss
+
+    chem_losses.append(float(_chem_closure().item()))
+    for _ in range(3):
+        opt_chem.step(_chem_closure)
+        with torch.no_grad():
+            sp_p = ulg_chem_rosenbrock_torch(sp_reactor0, T_param.clamp(0.7, 2.5), chem_inv_spec)
+            chem_losses.append(float(((sp_p[0, 2] - target_co2) ** 2 + (sp_p[0, 6] - target_feo) ** 2).item()))
+    T_recovered_k = float(T_param.item()) * 1000.0
+    assert chem_losses[-1] < chem_losses[0] * 1e-8 and abs(T_recovered_k - 1420.0) < 1e-2, (
+        f"Chemistry temperature inverse design failed: T={T_recovered_k}, losses={chem_losses}"
+    )
+    for a, b in zip(chem_losses, chem_losses[1:]):
+        assert b <= a + 1e-14, f"Chemistry inverse design loss not monotonic: {chem_losses}"
+
+    # ---- 5. Live loopback HTTP POST /v1/multiphysics/adjoint across ALL 5 solvers + 400/503 guards ----
+    with tempfile.TemporaryDirectory(prefix="ulg_http_adj_") as tmpdir:
+        server = UlgHttpWsServer(("127.0.0.1", 0), checkpoint_dir=tmpdir)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(f"{base_url}/health", timeout=5) as resp:
+                h = json.loads(resp.read().decode("utf-8"))
+                assert h["version"] == "2.2.0"
+                assert h["multiphysics_abi_version"] == "0x00020200"
+                assert "/v1/multiphysics/adjoint" in h["endpoints"]
+
+            def post_adj(payload: dict[str, Any]) -> dict[str, Any]:
+                req = urllib.request.Request(
+                    f"{base_url}/v1/multiphysics/adjoint",
+                    data=json.dumps(payload, allow_nan=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    assert resp.status == 200
+                    return json.loads(resp.read().decode("utf-8"))
+
+            # 5a. fvm_hllc
+            r_fvm = post_adj({
+                "solver": "fvm_hllc",
+                "rho0": [1.0, 1.1, 1.2, 1.05, 0.95, 1.0],
+                "u0": [0.2, 0.25, 0.2, 0.15, 0.18, 0.22],
+                "p0": [1.0, 1.1, 1.15, 1.0, 0.95, 1.05],
+                "dL_dp_out": [1.0, 0.0, -0.5, 0.5, 0.0, 0.25],
+                "dx": 0.1, "dt": 0.008, "n_steps": 2, "bc_mode": 1,
+            })
+            assert r_fvm["solver"] == "fvm_hllc" and len(r_fvm["dL_dp0"]) == 6
+            assert any(abs(x) > 1e-6 for x in r_fvm["dL_dp0"])
+
+            # 5b. accel_vay_boris
+            r_vay = post_adj({
+                "solver": "accel_vay_boris",
+                "pos0": [0.0, 0.0, 0.0],
+                "u0": [0.4 * ULG_MP_C_LIGHT_SI, 0.0, 0.0],
+                "q_over_m": [9.578833e7],
+                "E_field": [1e6, 0.0, 0.0],
+                "B_field": [0.0, 0.0, 1.0],
+                "dt": 1e-9, "n_steps": 3,
+                "dL_dgamma_out": [1.0],
+            })
+            assert r_vay["solver"] == "accel_vay_boris" and len(r_vay["dL_dE"]) == 3
+            assert abs(r_vay["dL_dE"][0]) > 0.0
+
+            # 5c. chemistry_rosenbrock2
+            r_chem = post_adj({
+                "solver": "chemistry_rosenbrock2",
+                "species0": [1.0, 2.8, 0.15, 0.45, 3.5, 1.8, 0.08, 0.7],
+                "dL_dspecies_out": [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                "dt": 5e-4, "n_steps": 3, "temp_k": 1400.0,
+            })
+            assert r_chem["solver"] == "chemistry_rosenbrock2" and len(r_chem["dL_dtemp_k"]) == 1 and len(r_chem["dL_dA_f"]) == 3
+            assert abs(r_chem["dL_dtemp_k"][0]) > 0.0
+
+            # 5d. neutronics_6group
+            r_nuc = post_adj({
+                "solver": "neutronics_6group",
+                "n_cells": 2, "n_energy_groups": 2, "n_steps": 2, "dx": 8.0, "dt": 0.02,
+                "phi0": [1.0, 0.8, 1.1, 0.9],
+                "prec0": [0.1] * 12,
+                "dL_dphi_out": [1.0, 1.0, 1.0, 1.0],
+            })
+            assert r_nuc["solver"] == "neutronics_6group" and len(r_nuc["dL_dsigma_a"]) == 4 and len(r_nuc["dL_dnu_sigma_f"]) == 4
+            assert all(x < 0.0 for x in r_nuc["dL_dsigma_a"])  # more absorption reduces flux!
+
+            # 5e. dec_potential
+            r_dec = post_adj({
+                "solver": "dec_potential",
+                "nx": gd, "ny": gd, "nz": gd,
+                "sigma": [1.0] * (gd ** 3),
+                "dirichlet_mask": dmask3,
+                "dirichlet_val": dval3,
+                "dL_dphi_out": [1.0] * (gd ** 3),
+                "max_iters": 120, "tol": 1e-12,
+            })
+            assert r_dec["solver"] == "dec_potential" and len(r_dec["dL_dsigma"]) == gd ** 3 and len(r_dec["dL_drhs"]) == gd ** 3
+            assert any(abs(x) > 1e-6 for x in r_dec["dL_dsigma"])
+
+            # 5f. Fail-closed HTTP 400 checks (invalid solver, NaN, bad shape, work-cap exceeded)
+            for bad_body in (
+                b'{"solver":"bogus"}',
+                b'{"solver":"chemistry_rosenbrock2","species0":[NaN,1,0,0,1,0,0,0]}',
+                json.dumps({"solver": "dec_potential", "nx": 2, "ny": 2, "nz": 2, "sigma": [1.0] * 7, "dirichlet_mask": [1] * 8, "dirichlet_val": [0.0] * 8}).encode("utf-8"),
+                json.dumps({"solver": "fvm_hllc", "rho0": [1.0] * 1000, "p0": [1.0] * 1000, "dx": 0.1, "dt": 0.001, "n_steps": 1500}).encode("utf-8"),
+                json.dumps({"solver": "neutronics_6group", "n_cells": 500, "n_energy_groups": 6, "n_steps": 500, "phi0": [1.0] * 3000, "prec0": [0.0] * 3000}).encode("utf-8"),
+            ):
+                breq = urllib.request.Request(
+                    f"{base_url}/v1/multiphysics/adjoint",
+                    data=bad_body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    urllib.request.urlopen(breq, timeout=5)
+                    raise AssertionError(f"Expected HTTP 400 for {bad_body[:100]!r}")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, f"Expected HTTP 400, got {err.code}"
+
+            # 5g. Semaphore saturation -> HTTP 503 on /v1/multiphysics/adjoint
+            held = []
+            for _ in range(4):
+                assert server.ulg_state._mp_semaphore.acquire(blocking=False)
+                held.append(1)
+            try:
+                busy_req = urllib.request.Request(
+                    f"{base_url}/v1/multiphysics/adjoint",
+                    data=json.dumps({
+                        "solver": "chemistry_rosenbrock2",
+                        "species0": [1.0, 2.8, 0.15, 0.45, 3.5, 1.8, 0.08, 0.7],
+                        "dt": 5e-4, "n_steps": 1, "temp_k": 1400.0,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    urllib.request.urlopen(busy_req, timeout=5)
+                    raise AssertionError("Expected HTTP 503 on saturated /v1/multiphysics/adjoint")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 503, f"Expected HTTP 503, got {err.code}"
+            finally:
+                for _ in held:
+                    server.ulg_state._mp_semaphore.release()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    print(
+        f"[PASS] Python 12. Phase 9A 5/5 Metal+Adjoints+MPS+Inverse+HTTP: "
+        f"Metal(fvm3d={fvm3_rel:.2e}, nuc6_k={nuc_k_rel:.2e}, chem={chem_rel:.2e}, dec1e12={dec_rel:.2e}) | "
+        f"gradcheck(5/5)=PASS MPS(5/5)={mps_ok} | "
+        f"InvDesign: DEC({dec_losses[0]:.2e}->{dec_losses[-1]:.2e}) "
+        f"Nuc({nuc_losses[0]:.2e}->{nuc_losses[-1]:.2e}) "
+        f"Chem({chem_losses[0]:.2e}->{chem_losses[-1]:.2e}, T={T_recovered_k:.2f}K) | "
+        f"HTTP /v1/multiphysics/adjoint (5/5 + 400 + 503)=PASS"
+    )
+
+
+def test_phase9a_pro_audit_regressions() -> None:
+    """Phase 9A Pro Audit regression suite: bool rejection, AUTO CPU fallback, ultra-low T chemistry."""
+    from ulg_world import ULG_MP_NUC_MODE_TRANSIENT, UlgMultiphysicsClient
+
+    mp = UlgMultiphysicsClient()
+
+    # 1. LOW-1: Python FFI _to_finite_float bool rejection in fvm_adjoint, step_accel_vay_boris, vay_adjoint
+    for fn, kwargs in (
+        (mp.fvm_adjoint, {"rho0": [1.0, 1.0], "p0": [1.0, 1.0], "dx": True, "dt": 0.01}),
+        (mp.fvm_adjoint, {"rho0": [1.0, 1.0], "p0": [1.0, 1.0], "dx": 0.1, "dt": False}),
+        (mp.fvm_adjoint, {"rho0": [1.0, 1.0], "p0": [1.0, 1.0], "dx": 0.1, "dt": 0.01, "gamma": True}),
+        (mp.step_accel_vay_boris, {"pos": [0.0, 0.0, 0.0], "u_vel": [1.0, 0.0, 0.0], "q_over_m": [1.0], "dt": True}),
+        (mp.step_accel_vay_boris, {"pos": [0.0, 0.0, 0.0], "u_vel": [1.0, 0.0, 0.0], "q_over_m": [1.0], "dt": 1e-9, "c_light": False}),
+        (mp.vay_adjoint, {"pos0": [0.0, 0.0, 0.0], "u0": [1.0, 0.0, 0.0], "q_over_m": [1.0], "dt": True}),
+        (mp.vay_adjoint, {"pos0": [0.0, 0.0, 0.0], "u0": [1.0, 0.0, 0.0], "q_over_m": [1.0], "dt": 1e-9, "c_light": False}),
+    ):
+        try:
+            fn(**kwargs)
+            raise AssertionError(f"Expected UlgInvalidArgError for bool float arg in {fn.__name__}({kwargs})")
+        except UlgInvalidArgError:
+            pass
+
+    # 2. HIGH-1: DEC 4x4x4 10^15:1 contrast + rhs=1e25 AUTO fallback vs strict GPU UlgEnvelopeExitError
+    dn = 4
+    sig_dec = [1e5 if (ix < 2) else 1e-10 for _iz in range(dn) for _iy in range(dn) for ix in range(dn)]
+    rhs_dec = [1e25] * (dn ** 3)
+    dmask_dec = [1 if (ix == 0 or ix == dn - 1) else 0 for _iz in range(dn) for _iy in range(dn) for ix in range(dn)]
+    dval_dec = [1.0 if ix == 0 else 0.0 for _iz in range(dn) for _iy in range(dn) for ix in range(dn)]
+    phi_c, st_c = mp.solve_dec_potential(
+        sig_dec, dmask_dec, dval_dec, nx=dn, ny=dn, nz=dn, rhs=rhs_dec, max_iters=200, tol=1e-12, use_gpu=0
+    )
+    phi_a, st_a = mp.solve_dec_potential(
+        sig_dec, dmask_dec, dval_dec, nx=dn, ny=dn, nz=dn, rhs=rhs_dec, max_iters=200, tol=1e-12, use_gpu=1
+    )
+    assert st_c["converged"] and st_a["converged"] and st_a["used_gpu"] is False
+    assert all(
+        math.isfinite(pa) and abs(pa - pc) <= 1e-13 * max(abs(pc), 1.0)
+        for pa, pc in zip(phi_a, phi_c)
+    )
+    if sys.platform == "darwin" and mp.metal_available():
+        try:
+            mp.solve_dec_potential(
+                sig_dec, dmask_dec, dval_dec, nx=dn, ny=dn, nz=dn, rhs=rhs_dec, max_iters=200, tol=1e-12, use_gpu=2
+            )
+            raise AssertionError("Expected UlgEnvelopeExitError on DEC 1e15:1 rhs=1e25 with use_gpu=2")
+        except UlgEnvelopeExitError:
+            pass
+
+    # 3. HIGH-2: Neutronics derived-operator overflow AUTO fallback vs strict GPU UlgEnvelopeExitError
+    nuc_kwargs = dict(
+        n_cells=4,
+        n_energy_groups=2,
+        n_steps=2,
+        dx=1e-6,
+        dt=1e-10,
+        bc_mode=1,
+        mode=ULG_MP_NUC_MODE_TRANSIENT,
+        D=[1e19, 1e19],
+        sigma_t=[1e19, 1e19],
+        nu_sigma_f=[1e19, 1e19],
+    )
+    nphi_c, nprec_c, nst_c = mp.step_neutronics_6group([1e15] * 8, [0.0] * 24, use_gpu=0, **nuc_kwargs)
+    nphi_a, nprec_a, nst_a = mp.step_neutronics_6group([1e15] * 8, [0.0] * 24, use_gpu=1, **nuc_kwargs)
+    assert nst_a["used_gpu"] is False
+    assert all(math.isfinite(a) and abs(a - c) <= 1e-13 * max(abs(c), 1.0) for a, c in zip(nphi_a, nphi_c))
+    assert all(math.isfinite(a) and abs(a - c) <= 1e-13 * max(abs(c), 1.0) for a, c in zip(nprec_a, nprec_c))
+    if sys.platform == "darwin" and mp.metal_available():
+        try:
+            mp.step_neutronics_6group([1e15] * 8, [0.0] * 24, use_gpu=2, **nuc_kwargs)
+            raise AssertionError("Expected UlgEnvelopeExitError on Neutronics derived-op overflow with use_gpu=2")
+        except UlgEnvelopeExitError:
+            pass
+
+    # 4. MEDIUM-2: chemistry_adjoint at ultra-low T = 1e-200
+    sp0 = [1.0, 2.0, 0.2, 0.5, 3.0, 1.5, 0.1, 0.4]
+    res_null = mp.chemistry_adjoint(sp0, dL_dspecies_out=None, dt=1e-3, n_steps=2, temp_k=1e-200)
+    assert res_null["dL_dtemp_k"] == [0.0] and res_null["dL_dA_f"] == [0.0, 0.0, 0.0]
+    assert res_null["dL_dspecies0"] == [0.0] * 8
+    cot = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    res_cot = mp.chemistry_adjoint(sp0, dL_dspecies_out=cot, dt=1e-3, n_steps=2, temp_k=1e-200)
+    assert res_cot["dL_dtemp_k"] == [0.0] and res_cot["dL_dA_f"] == [0.0, 0.0, 0.0]
+    assert all(abs(g - c) <= 1e-15 for g, c in zip(res_cot["dL_dspecies0"], cot))
+
+    print(
+        "[PASS] Python 13. Phase 9A Pro Audit Regressions: bool-float rejection (3/3), "
+        "DEC 1e15:1 & Nuc6 AUTO CPU fallback + strict GPU EnvelopeExit, Chem T=1e-200=PASS"
+    )
+
+
 def main() -> int:
     print("=== libulg_core Python SDK + DLPack + Env + AD + HTTP/WS/MCP Verification Suite ===")
     test_core_world_and_fail_closed_guards()
@@ -1723,7 +2333,9 @@ def main() -> int:
     test_multiphysics_sdk_and_metal_parity()
     test_multiphysics_pytorch_gradcheck_and_inverse_design()
     test_phase8_remediation_regressions()
-    print("=== ALL PYTHON SDK, AD, GPU, MULTIPHYSICS, HTTP/WS & MCP TESTS PASSED ===")
+    test_phase9a_5of5_metal_adjoints_mps_inverse_and_http()
+    test_phase9a_pro_audit_regressions()
+    print("=== ALL PYTHON SDK, AD, GPU, 5/5 MULTIPHYSICS, HTTP/WS & MCP TESTS PASSED ===")
     return 0
 
 

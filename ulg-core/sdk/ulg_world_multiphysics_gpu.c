@@ -53,6 +53,16 @@ static bool mp_safe_mul_size(size_t a, size_t b, size_t* out) {
     return true;
 }
 
+#ifdef __APPLE__
+static inline bool mp_f32_nonzero_ok(double v, double min_abs, double max_abs) {
+    if (v == 0.0) return true;
+    double av = fabs(v);
+    if (av < min_abs || av > max_abs) return false;
+    float fv = (float)v;
+    return isfinite(fv) && (fv != 0.0f);
+}
+#endif
+
 uint32_t ulg_mp_abi_version(void) {
     return ULG_MULTIPHYSICS_ABI_VERSION;
 }
@@ -1049,6 +1059,55 @@ static bool fvm_metal_fp32_in_range(
     }
     return true;
 }
+
+static bool fvm_metal_fp32_in_range_3d(
+    const ulg_mp_fvm_config_t* cfg,
+    const double* state_u,
+    uint32_t N,
+    double dy,
+    double dz,
+    double rho_floor,
+    double p_floor
+) {
+    if (cfg->gamma - 1.0 < 1e-6) return false;
+    float gf  = (float)cfg->gamma;
+    float dxf = (float)cfg->dx, dyf = (float)dy, dzf = (float)dz;
+    float dtf = (float)cfg->dt;
+    float rff = (float)rho_floor, pff = (float)p_floor;
+    if (!isfinite(gf) || !(gf > 1.0f) || !(gf - 1.0f >= 1e-6f)) return false;
+    if (!isfinite(dxf) || !(dxf > 1e-30f) || dxf > 1e30f ||
+        !isfinite(dyf) || !(dyf > 1e-30f) || dyf > 1e30f ||
+        !isfinite(dzf) || !(dzf > 1e-30f) || dzf > 1e30f ||
+        !isfinite(dtf) || !(dtf > 1e-30f) || dtf > 1e30f) {
+        return false;
+    }
+    if (!isfinite(rff) || !(rff > 1e-30f) || !isfinite(pff) || !(pff > 1e-30f)) return false;
+    if (!isfinite(dtf / dxf) || !(dtf / dxf > 0.0f) ||
+        !isfinite(dtf / dyf) || !(dtf / dyf > 0.0f) ||
+        !isfinite(dtf / dzf) || !(dtf / dzf > 0.0f)) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < N; ++i) {
+        double r = state_u[5u * i + 0u], mx = state_u[5u * i + 1u], my = state_u[5u * i + 2u];
+        double mz = state_u[5u * i + 3u], e = state_u[5u * i + 4u];
+        if (!isfinite(r) || !isfinite(mx) || !isfinite(my) || !isfinite(mz) || !isfinite(e)) {
+            return true; /* let validation catch NaN as INVALID_ARG */
+        }
+        if (fabs(r) > 1e30 || fabs(mx) > 1e30 || fabs(my) > 1e30 || fabs(mz) > 1e30 || fabs(e) > 1e30) {
+            return false;
+        }
+        if ((r > 0.0 && r < 1e-30) || (mx != 0.0 && fabs(mx) < 1e-30) ||
+            (my != 0.0 && fabs(my) < 1e-30) || (mz != 0.0 && fabs(mz) < 1e-30) ||
+            (e != 0.0 && fabs(e) < 1e-30)) {
+            return false;
+        }
+        float rf = (float)r, mxf = (float)mx, myf = (float)my, mzf = (float)mz, ef = (float)e;
+        if (!(rf > rff)) return false;
+        float pf = (gf - 1.0f) * (ef - 0.5f * (mxf*mxf + myf*myf + mzf*mzf) / rf);
+        if (!isfinite(pf) || !(pf > pff)) return false;
+    }
+    return true;
+}
 #endif
 
 ulg_status_t ulg_mp_step_fvm_hllc(
@@ -1086,7 +1145,31 @@ ulg_status_t ulg_mp_step_fvm_hllc(
                 norm_cfg.cfl_max   = cfl_max;
                 norm_cfg.rho_floor = rho_floor;
                 norm_cfg.p_floor   = p_floor;
-                return ulg_mp_metal_fvm_hllc_1d(&norm_cfg, state_u, out_stats);
+                if (cfg->use_gpu == 2u) {
+                    return ulg_mp_metal_fvm_hllc_1d(&norm_cfg, state_u, out_stats);
+                }
+                size_t u_bytes = 0u;
+                if (!mp_safe_mul_size((size_t)nx, 3u * sizeof(double), &u_bytes)) {
+                    return ULG_ERR_OOM;
+                }
+                double* tmp_u = (double*)malloc(u_bytes);
+                if (!tmp_u) return ULG_ERR_OOM;
+                memcpy(tmp_u, state_u, u_bytes);
+                ulg_mp_fvm_stats_t tmp_stats;
+                ulg_status_t mst = ulg_mp_metal_fvm_hllc_1d(
+                    &norm_cfg, tmp_u, out_stats ? &tmp_stats : NULL
+                );
+                if (mst == ULG_OK) {
+                    memcpy(state_u, tmp_u, u_bytes);
+                    if (out_stats) *out_stats = tmp_stats;
+                    free(tmp_u);
+                    return ULG_OK;
+                }
+                free(tmp_u);
+                if (mst != ULG_ERR_ENVELOPE_EXIT && mst != ULG_ERR_UNAVAILABLE) {
+                    return mst;
+                }
+                /* use_gpu == 1 (AUTO): cleanly fall back to exact CPU FP64 on untouched state_u */
             }
 #endif
             if (cfg->use_gpu == 2u) {
@@ -1096,8 +1179,61 @@ ulg_status_t ulg_mp_step_fvm_hllc(
         return fvm_step_1d_cpu(cfg, nx, cfl_max, rho_floor, p_floor, state_u, out_stats);
     }
 
-    if (cfg->use_gpu == 2u) {
-        return ULG_ERR_UNAVAILABLE;
+    if (cfg->use_gpu >= 1u) {
+#ifdef __APPLE__
+        if (ulg_mp_metal_available()) {
+            const uint32_t N3 = nx * ny * nz;
+            const uint64_t metal_bytes = 48ull + 2ull * (uint64_t)N3 * 32ull + 16ull;
+            if (metal_bytes >= (uint64_t)ULG_MP_MAX_METAL_BUFFER_BYTES) {
+                return ULG_ERR_CAPACITY;
+            }
+            if (!fvm_metal_fp32_in_range_3d(cfg, state_u, N3, dy, dz, rho_floor, p_floor)) {
+                if (cfg->use_gpu == 2u) {
+                    return ULG_ERR_ENVELOPE_EXIT;
+                }
+                return fvm_step_3d_cpu(cfg, nx, ny, nz, dy, dz, cfl_max, rho_floor, p_floor, state_u, out_stats);
+            }
+            ulg_mp_fvm_config_t norm_cfg = *cfg;
+            norm_cfg.n_cells   = N3;
+            norm_cfg.nx        = nx;
+            norm_cfg.ny        = ny;
+            norm_cfg.nz        = nz;
+            norm_cfg.n_vars    = 5u;
+            norm_cfg.dy        = dy;
+            norm_cfg.dz        = dz;
+            norm_cfg.cfl_max   = cfl_max;
+            norm_cfg.rho_floor = rho_floor;
+            norm_cfg.p_floor   = p_floor;
+            if (cfg->use_gpu == 2u) {
+                return ulg_mp_metal_fvm_hllc_3d(&norm_cfg, state_u, out_stats);
+            }
+            size_t u_bytes = 0u;
+            if (!mp_safe_mul_size((size_t)N3, 5u * sizeof(double), &u_bytes)) {
+                return ULG_ERR_OOM;
+            }
+            double* tmp_u = (double*)malloc(u_bytes);
+            if (!tmp_u) return ULG_ERR_OOM;
+            memcpy(tmp_u, state_u, u_bytes);
+            ulg_mp_fvm_stats_t tmp_stats;
+            ulg_status_t mst = ulg_mp_metal_fvm_hllc_3d(
+                &norm_cfg, tmp_u, out_stats ? &tmp_stats : NULL
+            );
+            if (mst == ULG_OK) {
+                memcpy(state_u, tmp_u, u_bytes);
+                if (out_stats) *out_stats = tmp_stats;
+                free(tmp_u);
+                return ULG_OK;
+            }
+            free(tmp_u);
+            if (mst != ULG_ERR_ENVELOPE_EXIT && mst != ULG_ERR_UNAVAILABLE) {
+                return mst;
+            }
+            /* use_gpu == 1 (AUTO): cleanly fall back to exact CPU FP64 on untouched state_u */
+        }
+#endif
+        if (cfg->use_gpu == 2u) {
+            return ULG_ERR_UNAVAILABLE;
+        }
     }
     return fvm_step_3d_cpu(cfg, nx, ny, nz, dy, dz, cfl_max, rho_floor, p_floor, state_u, out_stats);
 }
@@ -2154,14 +2290,98 @@ static ulg_status_t nuc_solve_eigenvalue(
     return ULG_OK;
 }
 
-ulg_status_t ulg_mp_step_neutronics_6group(
+#ifdef __APPLE__
+static bool nuc_metal_ds_in_range(
     const ulg_mp_neutronics_config_t* cfg,
+    const double* phi,
+    const double* precursors
+) {
+    const uint32_t N = cfg->n_cells;
+    const uint32_t G = cfg->n_energy_groups;
+    if (!mp_f32_nonzero_ok(cfg->dx, 1e-16, 1e16) ||
+        !mp_f32_nonzero_ok(cfg->dt, 1e-24, 1e24) ||
+        !mp_f32_nonzero_ok(cfg->k_ref, 1e-20, 1e20)) {
+        return false;
+    }
+    const double inv_dx2 = 1.0 / (cfg->dx * cfg->dx);
+    const double half_inv_dx = 0.5 / cfg->dx;
+    if (!isfinite(inv_dx2) || !mp_f32_nonzero_ok(inv_dx2, 1e-28, 1e28) ||
+        !isfinite(half_inv_dx) || !mp_f32_nonzero_ok(half_inv_dx, 1e-28, 1e28)) {
+        return false;
+    }
+    for (uint32_t g = 0u; g < G; ++g) {
+        if (!mp_f32_nonzero_ok(cfg->D[g], 1e-20, 1e20) ||
+            !mp_f32_nonzero_ok(cfg->sigma_t[g], 1e-20, 1e20) ||
+            !mp_f32_nonzero_ok(cfg->nu_sigma_f[g], 1e-24, 1e20) ||
+            !mp_f32_nonzero_ok(cfg->chi[g], 1e-24, 1e20) ||
+            !mp_f32_nonzero_ok(cfg->inv_v[g], 1e-24, 1e20)) {
+            return false;
+        }
+        for (uint32_t gp = 0u; gp < G; ++gp) {
+            if (!mp_f32_nonzero_ok(cfg->sigma_s[g * 6u + gp], 1e-24, 1e20)) return false;
+        }
+    }
+    double beta_exp_sum = 0.0;
+    for (uint32_t i = 0u; i < ULG_MP_NUC_PREC_GROUPS; ++i) {
+        if (!mp_f32_nonzero_ok(cfg->beta[i], 1e-24, 1.0) ||
+            !mp_f32_nonzero_ok(cfg->lambda[i], 1e-24, 1e20)) {
+            return false;
+        }
+        beta_exp_sum += cfg->beta[i] * exp(-cfg->lambda[i] * cfg->dt);
+    }
+    double max_phi = 0.0;
+    for (uint32_t c = 0u; c < N; ++c) {
+        for (uint32_t g = 0u; g < G; ++g) {
+            double v = phi[(size_t)c * G + g];
+            if (!mp_f32_nonzero_ok(v, 1e-30, 1e24)) return false;
+            if (v > max_phi) max_phi = v;
+        }
+        for (uint32_t i = 0u; i < ULG_MP_NUC_PREC_GROUPS; ++i) {
+            if (!mp_f32_nonzero_ok(precursors[(size_t)c * 6u + i], 1e-30, 1e24)) return false;
+        }
+    }
+    const double k_scale_est = (cfg->use_keff_scaling != 0u && cfg->k_ref > 0.0) ? cfg->k_ref : 1.0;
+    const double w_fiss = (1.0 - beta_exp_sum) / k_scale_est;
+    if (!isfinite(w_fiss) || !mp_f32_nonzero_ok(w_fiss, 1e-28, 1e28)) {
+        return false;
+    }
+    for (uint32_t g = 0u; g < G; ++g) {
+        double leak = cfg->D[g] * inv_dx2;
+        double time_term = cfg->inv_v[g] / cfg->dt;
+        double leak_phi = leak * max_phi;
+        double sigt_phi = cfg->sigma_t[g] * max_phi;
+        if (!isfinite(leak) || !mp_f32_nonzero_ok(leak, 1e-28, 1e28) ||
+            !isfinite(time_term) || !mp_f32_nonzero_ok(time_term, 1e-28, 1e28) ||
+            !isfinite(leak_phi) || !mp_f32_nonzero_ok(leak_phi, 1e-28, 1e28) ||
+            !isfinite(sigt_phi) || !mp_f32_nonzero_ok(sigt_phi, 1e-28, 1e28)) {
+            return false;
+        }
+        if (!isfinite(time_term * max_phi) || fabs(time_term * max_phi) > 1e28 ||
+            !isfinite(cfg->nu_sigma_f[g] * max_phi) || fabs(cfg->nu_sigma_f[g] * max_phi) > 1e28) {
+            return false;
+        }
+        for (uint32_t gp = 0u; gp < G; ++gp) {
+            double wf_term = w_fiss * cfg->nu_sigma_f[gp] * cfg->chi[g];
+            if (!isfinite(wf_term) || !mp_f32_nonzero_ok(wf_term, 1e-28, 1e28)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+#endif
+
+ulg_status_t ulg_mp_step_neutronics_6group_ex(
+    const ulg_mp_neutronics_config_t* cfg,
+    uint32_t use_gpu,
     double* phi,
     double* precursors,
-    ulg_mp_neutronics_stats_t* out_stats
+    ulg_mp_neutronics_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
 ) {
     if (!cfg || !phi || !precursors) return ULG_ERR_INVALID_ARG;
-    if (cfg->n_cells == 0u || cfg->n_cells > 65536u ||
+    if (use_gpu > 2u ||
+        cfg->n_cells == 0u || cfg->n_cells > 65536u ||
         cfg->n_energy_groups == 0u || cfg->n_energy_groups > ULG_MP_NUC_MAX_GROUPS ||
         cfg->n_steps == 0u || cfg->n_steps > 1000000u ||
         cfg->max_power_iters > 100000u ||
@@ -2217,6 +2437,59 @@ ulg_status_t ulg_mp_step_neutronics_6group(
         }
     }
 
+    if (use_gpu >= 1u) {
+#ifdef __APPLE__
+        if (ulg_mp_metal_available()) {
+            const uint64_t metal_bytes =
+                1552ull + (4ull * 48ull + 8ull) * (uint64_t)N + 16ull;
+            if (metal_bytes >= (uint64_t)ULG_MP_MAX_METAL_BUFFER_BYTES) {
+                return ULG_ERR_CAPACITY;
+            }
+            if (!nuc_metal_ds_in_range(cfg, phi, precursors)) {
+                if (use_gpu == 2u) return ULG_ERR_ENVELOPE_EXIT;
+            } else if (use_gpu == 2u) {
+                return ulg_mp_metal_neutronics_6group(cfg, phi, precursors, out_stats, out_gpu_stats);
+            } else {
+                const size_t phi_bytes  = (size_t)N * (size_t)G * sizeof(double);
+                const size_t prec_bytes = (size_t)N * 6u * sizeof(double);
+                double* tmp_phi  = (double*)malloc(phi_bytes);
+                double* tmp_prec = (double*)malloc(prec_bytes);
+                if (!tmp_phi || !tmp_prec) {
+                    free(tmp_phi); free(tmp_prec);
+                    return ULG_ERR_OOM;
+                }
+                memcpy(tmp_phi,  phi,        phi_bytes);
+                memcpy(tmp_prec, precursors, prec_bytes);
+                ulg_mp_neutronics_stats_t tmp_stats;
+                ulg_mp_gpu_exec_stats_t   tmp_gstats;
+                ulg_status_t mst = ulg_mp_metal_neutronics_6group(
+                    cfg, tmp_phi, tmp_prec,
+                    out_stats ? &tmp_stats : NULL,
+                    out_gpu_stats ? &tmp_gstats : NULL
+                );
+                if (mst == ULG_OK) {
+                    memcpy(phi,        tmp_phi,  phi_bytes);
+                    memcpy(precursors, tmp_prec, prec_bytes);
+                    if (out_stats)     *out_stats     = tmp_stats;
+                    if (out_gpu_stats) *out_gpu_stats = tmp_gstats;
+                    free(tmp_phi); free(tmp_prec);
+                    return ULG_OK;
+                }
+                free(tmp_phi); free(tmp_prec);
+                if (mst != ULG_ERR_ENVELOPE_EXIT && mst != ULG_ERR_UNAVAILABLE) {
+                    return mst;
+                }
+                /* use_gpu == 1 (AUTO): cleanly fall back to exact CPU FP64 on untouched inputs */
+            }
+        } else if (use_gpu == 2u) {
+            return ULG_ERR_UNAVAILABLE;
+        }
+#else
+        if (use_gpu == 2u) return ULG_ERR_UNAVAILABLE;
+#endif
+    }
+
+    const uint64_t t0 = mp_monotonic_ns();
     double* phi_work  = (double*)malloc((size_t)N * G * sizeof(double));
     double* phi_eig   = (double*)malloc((size_t)N * G * sizeof(double));
     double* prec_work = (double*)malloc((size_t)N * 6u * sizeof(double));
@@ -2364,6 +2637,7 @@ ulg_status_t ulg_mp_step_neutronics_6group(
     memcpy(precursors, prec_work, (size_t)N * 6u * sizeof(double));
     free(phi_work); free(phi_eig); free(prec_work); free(rhs_all);
 
+    const uint64_t t1 = mp_monotonic_ns();
     if (out_stats) {
         memset(out_stats, 0, sizeof(*out_stats));
         out_stats->steps_executed       = cfg->n_steps;
@@ -2377,7 +2651,495 @@ ulg_status_t ulg_mp_step_neutronics_6group(
         out_stats->min_flux             = min_phi;
         out_stats->min_precursor        = min_prec;
     }
+    if (out_gpu_stats) {
+        memset(out_gpu_stats, 0, sizeof(*out_gpu_stats));
+        out_gpu_stats->used_gpu     = 0u;
+        out_gpu_stats->gpu_time_ns  = 0u;
+        out_gpu_stats->host_time_ns = (t1 >= t0) ? (t1 - t0) : 1u;
+    }
     return ULG_OK;
+}
+
+ulg_status_t ulg_mp_step_neutronics_6group(
+    const ulg_mp_neutronics_config_t* cfg,
+    double* phi,
+    double* precursors,
+    ulg_mp_neutronics_stats_t* out_stats
+) {
+    if (!cfg) return ULG_ERR_INVALID_ARG;
+    return ulg_mp_step_neutronics_6group_ex(cfg, cfg->use_gpu, phi, precursors, out_stats, NULL);
+}
+
+/* Exact direct Block-Tridiagonal Thomas / Periodic Woodbury solver for per-cell B_blocks[c][6][6] */
+static int nuc_solve_block_tridiag_var(
+    uint32_t N,
+    uint32_t G,
+    uint32_t bc_mode,
+    const double (*B_blocks)[6][6],
+    const double off_diag[6],
+    const double* rhs_all,
+    double* x_all
+) {
+    if (N == 1u) {
+        double M[6][6], R[6][6];
+        memset(M, 0, sizeof(M)); memset(R, 0, sizeof(R));
+        for (uint32_t g = 0u; g < G; ++g) {
+            for (uint32_t gp = 0u; gp < G; ++gp) M[g][gp] = B_blocks[0][g][gp];
+            R[g][0] = rhs_all[g];
+        }
+        if (!nuc_solve_small_mat(G, M, R, 1u)) return 0;
+        for (uint32_t g = 0u; g < G; ++g) x_all[g] = R[g][0];
+        return 1;
+    }
+
+    typedef double mat6_t[6][6];
+    typedef double vec6_t[6];
+    mat6_t* C_prime = (mat6_t*)calloc((size_t)N, sizeof(mat6_t));
+    vec6_t* d_prime = (vec6_t*)calloc((size_t)N, sizeof(vec6_t));
+    if (!C_prime || !d_prime) { free(C_prime); free(d_prime); return 0; }
+
+    if (bc_mode != 1u || N == 2u) {
+        double off_scale = (bc_mode == 1u && N == 2u) ? 2.0 : 1.0;
+        for (uint32_t c = 0u; c < N; ++c) {
+            double B_cur[6][6];
+            for (uint32_t r = 0u; r < G; ++r) {
+                for (uint32_t col = 0u; col < G; ++col) {
+                    B_cur[r][col] = B_blocks[c][r][col];
+                    if (c > 0u) B_cur[r][col] -= (off_scale * off_diag[r]) * C_prime[c - 1u][r][col];
+                }
+            }
+            double rhs_d[6][6], C_rhs[6][6];
+            memset(rhs_d, 0, sizeof(rhs_d)); memset(C_rhs, 0, sizeof(C_rhs));
+            for (uint32_t r = 0u; r < G; ++r) {
+                rhs_d[r][0] = rhs_all[(size_t)c * G + r] - (c > 0u ? (off_scale * off_diag[r]) * d_prime[c - 1u][r] : 0.0);
+                if (c + 1u < N) C_rhs[r][r] = off_scale * off_diag[r];
+            }
+            if (!nuc_solve_small_mat(G, B_cur, rhs_d, 1u) ||
+                (c + 1u < N && !nuc_solve_small_mat(G, B_cur, C_rhs, G))) {
+                free(C_prime); free(d_prime); return 0;
+            }
+            for (uint32_t r = 0u; r < G; ++r) {
+                d_prime[c][r] = rhs_d[r][0];
+                if (c + 1u < N) {
+                    for (uint32_t col = 0u; col < G; ++col) C_prime[c][r][col] = C_rhs[r][col];
+                }
+            }
+        }
+        for (uint32_t r = 0u; r < G; ++r) x_all[(size_t)(N - 1u) * G + r] = d_prime[N - 1u][r];
+        for (int64_t c = (int64_t)N - 2; c >= 0; --c) {
+            for (uint32_t r = 0u; r < G; ++r) {
+                double s = d_prime[c][r];
+                for (uint32_t col = 0u; col < G; ++col) s -= C_prime[c][r][col] * x_all[(size_t)(c + 1) * G + col];
+                x_all[(size_t)c * G + r] = s;
+            }
+        }
+        free(C_prime); free(d_prime);
+        return 1;
+    }
+
+    /* Periodic block-tridiagonal via Woodbury on G boundary couplings */
+    mat6_t* Z_sol = (mat6_t*)calloc((size_t)N, sizeof(mat6_t));
+    double* y_sol = (double*)calloc((size_t)N * G, sizeof(double));
+    if (!Z_sol || !y_sol) { free(C_prime); free(d_prime); free(Z_sol); free(y_sol); return 0; }
+
+    for (uint32_t c = 0u; c < N; ++c) {
+        double B_cur[6][6];
+        for (uint32_t r = 0u; r < G; ++r) {
+            for (uint32_t col = 0u; col < G; ++col) {
+                B_cur[r][col] = B_blocks[c][r][col];
+            }
+            if (c == 0u || c + 1u == N) B_cur[r][r] -= off_diag[r];
+            if (c > 0u) {
+                for (uint32_t col = 0u; col < G; ++col) B_cur[r][col] -= off_diag[r] * C_prime[c - 1u][r][col];
+            }
+        }
+        double rhs_y[6][6], rhs_z[6][6], rhs_c[6][6];
+        memset(rhs_y, 0, sizeof(rhs_y)); memset(rhs_z, 0, sizeof(rhs_z)); memset(rhs_c, 0, sizeof(rhs_c));
+        for (uint32_t r = 0u; r < G; ++r) {
+            rhs_y[r][0] = rhs_all[(size_t)c * G + r] - (c > 0u ? off_diag[r] * d_prime[c - 1u][r] : 0.0);
+            if (c == 0u || c + 1u == N) rhs_z[r][r] = off_diag[r];
+            if (c > 0u) {
+                for (uint32_t col = 0u; col < G; ++col) rhs_z[r][col] -= off_diag[r] * Z_sol[c - 1u][r][col];
+            }
+            if (c + 1u < N) rhs_c[r][r] = off_diag[r];
+        }
+        if (!nuc_solve_small_mat(G, B_cur, rhs_y, 1u) ||
+            !nuc_solve_small_mat(G, B_cur, rhs_z, G) ||
+            (c + 1u < N && !nuc_solve_small_mat(G, B_cur, rhs_c, G))) {
+            free(C_prime); free(d_prime); free(Z_sol); free(y_sol); return 0;
+        }
+        for (uint32_t r = 0u; r < G; ++r) {
+            d_prime[c][r] = rhs_y[r][0];
+            for (uint32_t col = 0u; col < G; ++col) {
+                Z_sol[c][r][col] = rhs_z[r][col];
+                if (c + 1u < N) C_prime[c][r][col] = rhs_c[r][col];
+            }
+        }
+    }
+    for (uint32_t r = 0u; r < G; ++r) y_sol[(size_t)(N - 1u) * G + r] = d_prime[N - 1u][r];
+    for (int64_t c = (int64_t)N - 2; c >= 0; --c) {
+        for (uint32_t r = 0u; r < G; ++r) {
+            double sy = d_prime[c][r];
+            for (uint32_t col = 0u; col < G; ++col) {
+                sy -= C_prime[c][r][col] * y_sol[(size_t)(c + 1) * G + col];
+                for (uint32_t k = 0u; k < G; ++k) Z_sol[c][r][k] -= C_prime[c][r][col] * Z_sol[c + 1][col][k];
+            }
+            y_sol[(size_t)c * G + r] = sy;
+        }
+    }
+    double Wmat[6][6], Wrhs[6][6];
+    memset(Wmat, 0, sizeof(Wmat)); memset(Wrhs, 0, sizeof(Wrhs));
+    for (uint32_t r = 0u; r < G; ++r) {
+        Wmat[r][r] = 1.0;
+        Wrhs[r][0] = y_sol[r] + y_sol[(size_t)(N - 1u) * G + r];
+        for (uint32_t col = 0u; col < G; ++col) Wmat[r][col] += Z_sol[0][r][col] + Z_sol[N - 1u][r][col];
+    }
+    if (!nuc_solve_small_mat(G, Wmat, Wrhs, 1u)) {
+        free(C_prime); free(d_prime); free(Z_sol); free(y_sol); return 0;
+    }
+    for (uint32_t c = 0u; c < N; ++c) {
+        for (uint32_t r = 0u; r < G; ++r) {
+            double corr = 0.0;
+            for (uint32_t k = 0u; k < G; ++k) corr += Z_sol[c][r][k] * Wrhs[k][0];
+            x_all[(size_t)c * G + r] = y_sol[(size_t)c * G + r] - corr;
+        }
+    }
+    free(C_prime); free(d_prime); free(Z_sol); free(y_sol);
+    return 1;
+}
+
+ulg_status_t ulg_mp_neutronics_adjoint(
+    const ulg_mp_neutronics_config_t* cfg,
+    const double* phi0,
+    const double* prec0,
+    const double* cell_sigma_a,
+    const double* cell_nu_sigma_f,
+    const double* dL_dphi_out,
+    const double* dL_dprec_out,
+    double* phi_out,
+    double* prec_out,
+    double* dL_dphi0,
+    double* dL_dprec0,
+    double* dL_dsigma_a,
+    double* dL_dnu_sigma_f
+) {
+    if (!cfg || !phi0 || !prec0) return ULG_ERR_INVALID_ARG;
+    if (cfg->use_gpu == 2u) return ULG_ERR_UNAVAILABLE;
+    if (cfg->use_gpu > 2u ||
+        cfg->mode != ULG_MP_NUC_MODE_TRANSIENT ||
+        cfg->n_cells == 0u || cfg->n_cells > 65536u ||
+        cfg->n_energy_groups == 0u || cfg->n_energy_groups > ULG_MP_NUC_MAX_GROUPS ||
+        cfg->n_steps == 0u || cfg->n_steps > 20000u ||
+        cfg->max_power_iters > 100000u ||
+        cfg->bc_mode > 2u) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    if (!isfinite(cfg->dx) || cfg->dx <= 0.0 || !isfinite(cfg->dt) || cfg->dt <= 0.0 ||
+        !isfinite(cfg->k_ref) || cfg->k_ref < 0.0 || !isfinite(cfg->keff_tol) || cfg->keff_tol < 0.0) {
+        return ULG_ERR_INVALID_ARG;
+    }
+
+    const uint32_t N = cfg->n_cells;
+    const uint32_t G = cfg->n_energy_groups;
+    const uint32_t n_steps = cfg->n_steps;
+    const size_t NG = (size_t)N * (size_t)G;
+    const size_t N6 = (size_t)N * 6u;
+
+    double out_scat[6] = { 0, 0, 0, 0, 0, 0 };
+    double base_sig_a[6] = { 0, 0, 0, 0, 0, 0 };
+    double chi_sum = 0.0, nusigf_sum = 0.0;
+    for (uint32_t g = 0u; g < G; ++g) {
+        if (!isfinite(cfg->D[g]) || cfg->D[g] <= 0.0 ||
+            !isfinite(cfg->sigma_t[g]) || cfg->sigma_t[g] <= 0.0 ||
+            !isfinite(cfg->nu_sigma_f[g]) || cfg->nu_sigma_f[g] < 0.0 ||
+            !isfinite(cfg->chi[g]) || cfg->chi[g] < 0.0 ||
+            !isfinite(cfg->inv_v[g]) || cfg->inv_v[g] < 0.0) {
+            return ULG_ERR_INVALID_ARG;
+        }
+        double os = 0.0;
+        for (uint32_t gp = 0u; gp < G; ++gp) {
+            double s = cfg->sigma_s[g * 6u + gp];
+            if (!isfinite(s) || s < 0.0) return ULG_ERR_INVALID_ARG;
+            if (gp != g) os += s;
+        }
+        out_scat[g] = os;
+        base_sig_a[g] = cfg->sigma_t[g] - cfg->sigma_s[g * 6u + g] - os;
+        if (!(cfg->sigma_t[g] - cfg->sigma_s[g * 6u + g] > 1e-15)) return ULG_ERR_INVALID_ARG;
+        chi_sum += cfg->chi[g];
+        nusigf_sum += cfg->nu_sigma_f[g];
+    }
+    if (!(chi_sum > 0.0)) return ULG_ERR_INVALID_ARG;
+    if (!cell_nu_sigma_f && !(nusigf_sum > 0.0)) return ULG_ERR_INVALID_ARG;
+
+    double beta_tot = 0.0;
+    for (uint32_t i = 0u; i < ULG_MP_NUC_PREC_GROUPS; ++i) {
+        if (!isfinite(cfg->beta[i]) || cfg->beta[i] < 0.0 ||
+            !isfinite(cfg->lambda[i]) || cfg->lambda[i] <= 0.0) {
+            return ULG_ERR_INVALID_ARG;
+        }
+        beta_tot += cfg->beta[i];
+    }
+    if (!(beta_tot < 1.0)) return ULG_ERR_INVALID_ARG;
+
+    for (size_t i = 0u; i < NG; ++i) {
+        if (!isfinite(phi0[i]) || phi0[i] < 0.0) return ULG_ERR_INVALID_ARG;
+        if (dL_dphi_out && !isfinite(dL_dphi_out[i])) return ULG_ERR_INVALID_ARG;
+        if (cell_sigma_a) {
+            uint32_t g = (uint32_t)(i % G);
+            if (!isfinite(cell_sigma_a[i]) || cell_sigma_a[i] < 0.0 ||
+                !(cell_sigma_a[i] + out_scat[g] > 1e-15)) {
+                return ULG_ERR_INVALID_ARG;
+            }
+        }
+        if (cell_nu_sigma_f && (!isfinite(cell_nu_sigma_f[i]) || cell_nu_sigma_f[i] < 0.0)) {
+            return ULG_ERR_INVALID_ARG;
+        }
+    }
+    for (size_t i = 0u; i < N6; ++i) {
+        if (!isfinite(prec0[i]) || prec0[i] < 0.0) return ULG_ERR_INVALID_ARG;
+        if (dL_dprec_out && !isfinite(dL_dprec_out[i])) return ULG_ERR_INVALID_ARG;
+    }
+
+    size_t tape_phi_elems = 0u, tape_phi_bytes = 0u;
+    size_t tape_raw_elems = 0u, tape_raw_bytes = 0u;
+    if (!mp_safe_mul_size((size_t)(n_steps + 1u), NG, &tape_phi_elems) ||
+        !mp_safe_mul_size(tape_phi_elems, sizeof(double), &tape_phi_bytes) ||
+        !mp_safe_mul_size((size_t)n_steps, NG, &tape_raw_elems) ||
+        !mp_safe_mul_size(tape_raw_elems, sizeof(double), &tape_raw_bytes) ||
+        tape_phi_bytes + tape_raw_bytes > 256u * 1024u * 1024u) {
+        return ULG_ERR_CAPACITY;
+    }
+
+    double k_scale = 1.0;
+    if (cfg->use_keff_scaling != 0u) {
+        if (cfg->k_ref > 0.0) {
+            k_scale = cfg->k_ref;
+        } else {
+            double* tmp_eig = (double*)malloc(NG * sizeof(double));
+            if (!tmp_eig) return ULG_ERR_OOM;
+            double ke = 1.0, kr = 0.0;
+            uint32_t pit = 0u;
+            ulg_status_t est = nuc_solve_eigenvalue(cfg, tmp_eig, &ke, &kr, &pit);
+            free(tmp_eig);
+            if (est != ULG_OK) return est;
+            k_scale = ke;
+        }
+    }
+
+    typedef double mat6_t[6][6];
+    double*  phi_tape  = (double*)malloc(tape_phi_bytes);
+    double*  raw_tape  = (double*)malloc(tape_raw_bytes);
+    uint8_t* pos_mask  = (uint8_t*)malloc(tape_raw_elems);
+    double*  prec_cur  = (double*)malloc(N6 * sizeof(double));
+    double*  sig_a     = (double*)malloc(NG * sizeof(double));
+    double*  nsf       = (double*)malloc(NG * sizeof(double));
+    mat6_t*  B_fwd     = (mat6_t*)calloc((size_t)N, sizeof(mat6_t));
+    mat6_t*  B_adj     = (mat6_t*)calloc((size_t)N, sizeof(mat6_t));
+    double*  rhs_all   = (double*)malloc(NG * sizeof(double));
+    double*  adj_phi   = (double*)calloc(NG, sizeof(double));
+    double*  adj_phi_p = (double*)calloc(NG, sizeof(double));
+    double*  adj_raw   = (double*)calloc(NG, sizeof(double));
+    double*  lam_vec   = (double*)calloc(NG, sizeof(double));
+    double*  adj_prec  = (double*)calloc(N6, sizeof(double));
+    double*  adj_prec_p= (double*)calloc(N6, sizeof(double));
+    double*  g_siga    = (double*)calloc(NG, sizeof(double));
+    double*  g_nsf     = (double*)calloc(NG, sizeof(double));
+
+    if (!phi_tape || !raw_tape || !pos_mask || !prec_cur || !sig_a || !nsf ||
+        !B_fwd || !B_adj || !rhs_all || !adj_phi || !adj_phi_p || !adj_raw ||
+        !lam_vec || !adj_prec || !adj_prec_p || !g_siga || !g_nsf) {
+        free(phi_tape); free(raw_tape); free(pos_mask); free(prec_cur); free(sig_a); free(nsf);
+        free(B_fwd); free(B_adj); free(rhs_all); free(adj_phi); free(adj_phi_p); free(adj_raw);
+        free(lam_vec); free(adj_prec); free(adj_prec_p); free(g_siga); free(g_nsf);
+        return ULG_ERR_OOM;
+    }
+
+    /* Copy inputs & cotangents BEFORE writing any output (100% pointer-aliasing safe) */
+    memcpy(phi_tape, phi0,  NG * sizeof(double));
+    memcpy(prec_cur, prec0, N6 * sizeof(double));
+    for (uint32_t c = 0u; c < N; ++c) {
+        for (uint32_t g = 0u; g < G; ++g) {
+            size_t idx = (size_t)c * G + g;
+            sig_a[idx]   = cell_sigma_a    ? cell_sigma_a[idx]    : base_sig_a[g];
+            nsf[idx]     = cell_nu_sigma_f ? cell_nu_sigma_f[idx] : cfg->nu_sigma_f[g];
+            adj_phi[idx] = dL_dphi_out     ? dL_dphi_out[idx]     : 0.0;
+        }
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            size_t pid = (size_t)c * 6u + i;
+            adj_prec[pid] = dL_dprec_out ? dL_dprec_out[pid] : 0.0;
+        }
+    }
+
+    const double dt = cfg->dt;
+    const double inv_dx2 = 1.0 / (cfg->dx * cfg->dx);
+    double exp_lam[6], one_m_exp[6], beta_exp_sum = 0.0;
+    for (uint32_t i = 0u; i < ULG_MP_NUC_PREC_GROUPS; ++i) {
+        double x = -cfg->lambda[i] * dt;
+        exp_lam[i]   = exp(x);
+        one_m_exp[i] = -expm1(x);
+        beta_exp_sum += cfg->beta[i] * exp_lam[i];
+    }
+    const double w_fiss = (1.0 - beta_exp_sum) / k_scale;
+
+    double off_diag[6] = { 0, 0, 0, 0, 0, 0 };
+    for (uint32_t g = 0u; g < G; ++g) {
+        off_diag[g] = (N > 1u) ? (-cfg->D[g] * inv_dx2) : 0.0;
+    }
+    for (uint32_t c = 0u; c < N; ++c) {
+        int is_bnd = (N > 1u && cfg->bc_mode != 1u && (c == 0u || c + 1u == N));
+        for (uint32_t g = 0u; g < G; ++g) {
+            double sig_r = sig_a[(size_t)c * G + g] + out_scat[g];
+            double leak  = (N > 1u) ? (cfg->D[g] * inv_dx2) : 0.0;
+            double time_term = cfg->inv_v[g] / dt;
+            double bc_term = is_bnd
+                ? ((cfg->bc_mode == 0u) ? (2.0 * leak + 0.5 / cfg->dx) : (1.0 * leak))
+                : (2.0 * leak);
+            for (uint32_t gp = 0u; gp < G; ++gp) {
+                double m_val = -cfg->chi[g] * w_fiss * nsf[(size_t)c * G + gp];
+                if (gp != g) m_val -= cfg->sigma_s[gp * 6u + g];
+                B_fwd[c][g][gp] = m_val;
+            }
+            B_fwd[c][g][g] += sig_r + time_term + bc_term;
+        }
+        for (uint32_t g = 0u; g < G; ++g) {
+            for (uint32_t gp = 0u; gp < G; ++gp) {
+                B_adj[c][g][gp] = B_fwd[c][gp][g];
+            }
+        }
+    }
+
+    ulg_status_t status = ULG_OK;
+    /* Forward transient pass taping phi_tape[0..n_steps], raw_tape[0..n_steps-1], pos_mask */
+    for (uint32_t st = 0u; st < n_steps; ++st) {
+        const double* phi_prev = &phi_tape[(size_t)st * NG];
+        double*       phi_raw  = &raw_tape[(size_t)st * NG];
+        uint8_t*      pmask    = &pos_mask[(size_t)st * NG];
+        double*       phi_next = &phi_tape[(size_t)(st + 1u) * NG];
+
+        for (uint32_t c = 0u; c < N; ++c) {
+            double s_del_old = 0.0;
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                s_del_old += cfg->lambda[i] * exp_lam[i] * prec_cur[(size_t)c * 6u + i];
+            }
+            for (uint32_t g = 0u; g < G; ++g) {
+                rhs_all[(size_t)c * G + g] =
+                    (cfg->inv_v[g] / dt) * phi_prev[(size_t)c * G + g] + cfg->chi[g] * s_del_old;
+            }
+        }
+        if (!nuc_solve_block_tridiag_var(N, G, cfg->bc_mode, (const double (*)[6][6])B_fwd, off_diag, rhs_all, phi_raw)) {
+            status = ULG_ERR_ENVELOPE_EXIT;
+            break;
+        }
+        for (uint32_t c = 0u; c < N; ++c) {
+            double fiss_new = 0.0;
+            for (uint32_t g = 0u; g < G; ++g) {
+                size_t idx = (size_t)c * G + g;
+                double v = phi_raw[idx];
+                if (!isfinite(v)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                if (v > 0.0) { pmask[idx] = 1u; phi_next[idx] = v; }
+                else         { pmask[idx] = 0u; phi_next[idx] = 0.0; }
+                fiss_new += nsf[idx] * phi_next[idx];
+            }
+            if (status != ULG_OK) break;
+            double f_eff = fiss_new / k_scale;
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                size_t pid = (size_t)c * 6u + i;
+                prec_cur[pid] = exp_lam[i] * prec_cur[pid]
+                    + (cfg->beta[i] / cfg->lambda[i]) * one_m_exp[i] * f_eff;
+                if (!isfinite(prec_cur[pid])) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+            }
+            if (status != ULG_OK) break;
+        }
+        if (status != ULG_OK) break;
+    }
+
+    /* Reverse pass: st = n_steps - 1 down to 0 */
+    for (int64_t st = (int64_t)n_steps - 1; st >= 0 && status == ULG_OK; --st) {
+        const double*  phi_next = &phi_tape[(size_t)(st + 1) * NG];
+        const double*  phi_raw  = &raw_tape[(size_t)st * NG];
+        const uint8_t* pmask    = &pos_mask[(size_t)st * NG];
+
+        /* 1. Reverse exponential precursor update */
+        for (uint32_t c = 0u; c < N; ++c) {
+            double adj_f_eff = 0.0;
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                size_t pid = (size_t)c * 6u + i;
+                double ap = adj_prec[pid];
+                adj_f_eff      += (cfg->beta[i] / cfg->lambda[i]) * one_m_exp[i] * ap;
+                adj_prec_p[pid] = exp_lam[i] * ap;
+            }
+            double adj_fiss = adj_f_eff / k_scale;
+            for (uint32_t g = 0u; g < G; ++g) {
+                size_t idx = (size_t)c * G + g;
+                g_nsf[idx]   += adj_fiss * phi_next[idx];
+                adj_phi[idx] += adj_fiss * nsf[idx];
+            }
+        }
+
+        /* 2. Reverse positivity clamp */
+        for (size_t i = 0u; i < NG; ++i) {
+            adj_raw[i] = pmask[i] ? adj_phi[i] : 0.0;
+        }
+
+        /* 3. Reverse implicit linear solve M * phi_raw = rhs -> M^T * lam = adj_raw */
+        if (!nuc_solve_block_tridiag_var(N, G, cfg->bc_mode, (const double (*)[6][6])B_adj, off_diag, adj_raw, lam_vec)) {
+            status = ULG_ERR_ENVELOPE_EXIT;
+            break;
+        }
+
+        /* 4. Accumulate parameter sensitivities & reverse RHS assembly */
+        for (uint32_t c = 0u; c < N; ++c) {
+            double chi_dot_lam = 0.0;
+            for (uint32_t g = 0u; g < G; ++g) {
+                size_t idx = (size_t)c * G + g;
+                double lv = lam_vec[idx];
+                if (!isfinite(lv)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                chi_dot_lam += cfg->chi[g] * lv;
+                g_siga[idx] -= lv * phi_raw[idx];
+                adj_phi_p[idx] = (cfg->inv_v[g] / dt) * lv;
+            }
+            if (status != ULG_OK) break;
+            for (uint32_t gp = 0u; gp < G; ++gp) {
+                size_t idx = (size_t)c * G + gp;
+                g_nsf[idx] += chi_dot_lam * w_fiss * phi_raw[idx];
+            }
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                size_t pid = (size_t)c * 6u + i;
+                adj_prec_p[pid] += cfg->lambda[i] * exp_lam[i] * chi_dot_lam;
+            }
+        }
+        memcpy(adj_phi,  adj_phi_p,  NG * sizeof(double));
+        memcpy(adj_prec, adj_prec_p, N6 * sizeof(double));
+    }
+
+    if (status == ULG_OK) {
+        for (size_t i = 0u; i < NG; ++i) {
+            if (!isfinite(adj_phi[i]) || !isfinite(g_siga[i]) || !isfinite(g_nsf[i])) {
+                status = ULG_ERR_ENVELOPE_EXIT;
+                break;
+            }
+        }
+        for (size_t i = 0u; i < N6 && status == ULG_OK; ++i) {
+            if (!isfinite(adj_prec[i])) {
+                status = ULG_ERR_ENVELOPE_EXIT;
+                break;
+            }
+        }
+    }
+
+    if (status == ULG_OK) {
+        if (phi_out)        memcpy(phi_out,        &phi_tape[(size_t)n_steps * NG], NG * sizeof(double));
+        if (prec_out)       memcpy(prec_out,       prec_cur,  N6 * sizeof(double));
+        if (dL_dphi0)       memcpy(dL_dphi0,       adj_phi,   NG * sizeof(double));
+        if (dL_dprec0)      memcpy(dL_dprec0,      adj_prec,  N6 * sizeof(double));
+        if (dL_dsigma_a)    memcpy(dL_dsigma_a,    g_siga,    NG * sizeof(double));
+        if (dL_dnu_sigma_f) memcpy(dL_dnu_sigma_f, g_nsf,     NG * sizeof(double));
+    }
+
+    free(phi_tape); free(raw_tape); free(pos_mask); free(prec_cur); free(sig_a); free(nsf);
+    free(B_fwd); free(B_adj); free(rhs_all); free(adj_phi); free(adj_phi_p); free(adj_raw);
+    free(lam_vec); free(adj_prec); free(adj_prec_p); free(g_siga); free(g_nsf);
+    return status;
 }
 
 /* ============================================================================
@@ -2533,13 +3295,46 @@ static void chem_patankar_damp(const double y[8], const double dxi_in[3], double
     }
 }
 
-ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
+#ifdef __APPLE__
+static bool chem_metal_ds_in_range(
     const ulg_mp_chem_config_t* cfg,
+    const double* species
+) {
+    if (!mp_f32_nonzero_ok(cfg->dt, 1e-30, 1e30)) return false;
+    for (uint32_t c = 0u; c < cfg->n_cells; ++c) {
+        double T = cfg->cell_temp_k ? cfg->cell_temp_k[c] : cfg->temp_k;
+        double ymax = 0.0;
+        for (int s = 0; s < 8; ++s) {
+            double v = species[(size_t)c * 8u + (size_t)s];
+            if (!mp_f32_nonzero_ok(v, 1e-30, 1e16)) return false;
+            if (v > ymax) ymax = v;
+        }
+        for (int k = 0; k < 3; ++k) {
+            double kf = cfg->A_pre[k] * pow(T, cfg->b_exp[k]) * exp(-cfg->Ea_R[k] / T);
+            double kr = kf * cfg->K_eq_inv[k];
+            if (!isfinite(kf) || !isfinite(kr)) return false;
+            if (!mp_f32_nonzero_ok(kf, 1e-30, 1e24) ||
+                !mp_f32_nonzero_ok(kr, 1e-30, 1e24)) {
+                return false;
+            }
+            double scale_prod = fmax(kf, kr) * fmax(ymax, 1.0) * fmax(cfg->dt, 1.0);
+            if (!isfinite(scale_prod) || scale_prod > 1e16) return false;
+        }
+    }
+    return true;
+}
+#endif
+
+ulg_status_t ulg_mp_step_chemistry_rosenbrock2_ex(
+    const ulg_mp_chem_config_t* cfg,
+    uint32_t use_gpu,
     double* species,
-    ulg_mp_chem_stats_t* out_stats
+    ulg_mp_chem_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
 ) {
     if (!cfg || !species) return ULG_ERR_INVALID_ARG;
-    if (cfg->n_cells == 0u || cfg->n_cells > 1048576u ||
+    if (use_gpu > 2u ||
+        cfg->n_cells == 0u || cfg->n_cells > 1048576u ||
         cfg->n_steps == 0u || cfg->n_steps > 1000000u ||
         !isfinite(cfg->dt) || cfg->dt <= 0.0) {
         return ULG_ERR_INVALID_ARG;
@@ -2556,27 +3351,73 @@ ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
         }
     }
 
+    for (uint32_t c = 0u; c < cfg->n_cells; ++c) {
+        if (cfg->cell_temp_k && (!isfinite(cfg->cell_temp_k[c]) || cfg->cell_temp_k[c] <= 0.0)) {
+            return ULG_ERR_INVALID_ARG;
+        }
+        for (int s = 0; s < 8; ++s) {
+            double v = species[(size_t)c * 8u + (size_t)s];
+            if (!isfinite(v) || v < 0.0) {
+                return ULG_ERR_INVALID_ARG;
+            }
+        }
+    }
+
+    if (use_gpu >= 1u) {
+#ifdef __APPLE__
+        if (ulg_mp_metal_available()) {
+            const uint64_t metal_bytes = 32ull + (uint64_t)cfg->n_cells * 128ull + 16ull;
+            if (metal_bytes >= (uint64_t)ULG_MP_MAX_METAL_BUFFER_BYTES) {
+                return ULG_ERR_CAPACITY;
+            }
+            if (!chem_metal_ds_in_range(cfg, species)) {
+                if (use_gpu == 2u) return ULG_ERR_ENVELOPE_EXIT;
+            } else if (use_gpu == 2u) {
+                return ulg_mp_metal_chemistry_rosenbrock2(cfg, species, out_stats, out_gpu_stats);
+            } else {
+                size_t sp_bytes = 0u;
+                if (!mp_safe_mul_size((size_t)cfg->n_cells, 8u * sizeof(double), &sp_bytes)) {
+                    return ULG_ERR_OOM;
+                }
+                double* tmp_sp = (double*)malloc(sp_bytes);
+                if (!tmp_sp) return ULG_ERR_OOM;
+                memcpy(tmp_sp, species, sp_bytes);
+                ulg_mp_chem_stats_t     tmp_stats;
+                ulg_mp_gpu_exec_stats_t tmp_gstats;
+                ulg_status_t mst = ulg_mp_metal_chemistry_rosenbrock2(
+                    cfg, tmp_sp,
+                    out_stats ? &tmp_stats : NULL,
+                    out_gpu_stats ? &tmp_gstats : NULL
+                );
+                if (mst == ULG_OK) {
+                    memcpy(species, tmp_sp, sp_bytes);
+                    if (out_stats)     *out_stats     = tmp_stats;
+                    if (out_gpu_stats) *out_gpu_stats = tmp_gstats;
+                    free(tmp_sp);
+                    return ULG_OK;
+                }
+                free(tmp_sp);
+                if (mst != ULG_ERR_ENVELOPE_EXIT && mst != ULG_ERR_UNAVAILABLE) {
+                    return mst;
+                }
+                /* use_gpu == 1 (AUTO): cleanly fall back to exact CPU FP64 on untouched inputs */
+            }
+        } else if (use_gpu == 2u) {
+            return ULG_ERR_UNAVAILABLE;
+        }
+#else
+        if (use_gpu == 2u) return ULG_ERR_UNAVAILABLE;
+#endif
+    }
+
+    const uint64_t t0 = mp_monotonic_ns();
     size_t work_bytes = 0u;
     if (!mp_safe_mul_size((size_t)cfg->n_cells, 8u * sizeof(double), &work_bytes)) {
         return ULG_ERR_OOM;
     }
     double* work = (double*)malloc(work_bytes);
     if (!work) return ULG_ERR_OOM;
-
-    for (uint32_t c = 0u; c < cfg->n_cells; ++c) {
-        if (cfg->cell_temp_k && (!isfinite(cfg->cell_temp_k[c]) || cfg->cell_temp_k[c] <= 0.0)) {
-            free(work);
-            return ULG_ERR_INVALID_ARG;
-        }
-        for (int s = 0; s < 8; ++s) {
-            double v = species[(size_t)c * 8u + (size_t)s];
-            if (!isfinite(v) || v < 0.0) {
-                free(work);
-                return ULG_ERR_INVALID_ARG;
-            }
-            work[(size_t)c * 8u + (size_t)s] = v;
-        }
-    }
+    memcpy(work, species, work_bytes);
 
     const double gam = 1.0 - 0.5 * sqrt(2.0);
     const double h_nom = cfg->dt;
@@ -2751,6 +3592,7 @@ ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
     memcpy(species, work, work_bytes);
     free(work);
 
+    const uint64_t t1 = mp_monotonic_ns();
     if (out_stats) {
         memset(out_stats, 0, sizeof(*out_stats));
         out_stats->steps_executed    = cfg->n_steps;
@@ -2764,7 +3606,733 @@ ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
         out_stats->max_elem_rel_err  = fmax(err_c, fmax(err_h, fmax(err_o, fmax(err_n, err_fe))));
         out_stats->min_concentration = min_y;
     }
+    if (out_gpu_stats) {
+        memset(out_gpu_stats, 0, sizeof(*out_gpu_stats));
+        out_gpu_stats->used_gpu     = 0u;
+        out_gpu_stats->gpu_time_ns  = 0u;
+        out_gpu_stats->host_time_ns = (t1 >= t0) ? (t1 - t0) : 1u;
+    }
     return ULG_OK;
+}
+
+ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
+    const ulg_mp_chem_config_t* cfg,
+    double* species,
+    ulg_mp_chem_stats_t* out_stats
+) {
+    return ulg_mp_step_chemistry_rosenbrock2_ex(cfg, 0u, species, out_stats, NULL);
+}
+
+/* ---- Exact Reverse-Mode Adjoint Primitives for Stiff Rosenbrock-2 Chemistry ---- */
+
+static inline void chem_apply_stoich_vjp(const double ay[8], double adxi[3]) {
+    adxi[0] += -ay[ULG_CHEM_CH4] - 2.0 * ay[ULG_CHEM_O2] + ay[ULG_CHEM_CO2] + 2.0 * ay[ULG_CHEM_H2O];
+    adxi[1] += -ay[ULG_CHEM_O2] + 2.0 * ay[ULG_CHEM_H2O] - 2.0 * ay[ULG_CHEM_H2];
+    adxi[2] += -ay[ULG_CHEM_H2O] - ay[ULG_CHEM_FE] + ay[ULG_CHEM_FEO] + ay[ULG_CHEM_H2];
+}
+
+static inline void chem_eval_rates_vjp(
+    const double y[8],
+    const double kf[3],
+    const double kr[3],
+    const double ar[3],
+    double ay[8],
+    double akf[3],
+    double akr[3]
+) {
+    double ch4 = fmax(y[ULG_CHEM_CH4], 0.0);
+    double o2  = fmax(y[ULG_CHEM_O2],  0.0);
+    double co2 = fmax(y[ULG_CHEM_CO2], 0.0);
+    double h2o = fmax(y[ULG_CHEM_H2O], 0.0);
+    double fe  = fmax(y[ULG_CHEM_FE],  0.0);
+    double feo = fmax(y[ULG_CHEM_FEO], 0.0);
+    double h2  = fmax(y[ULG_CHEM_H2],  0.0);
+
+    akf[0] += ar[0] * ch4 * o2;
+    akr[0] -= ar[0] * co2 * h2o;
+    akf[1] += ar[1] * h2  * o2;
+    akr[1] -= ar[1] * h2o;
+    akf[2] += ar[2] * fe  * h2o;
+    akr[2] -= ar[2] * feo * h2;
+
+    if (y[ULG_CHEM_CH4] > 0.0) ay[ULG_CHEM_CH4] += ar[0] * kf[0] * o2;
+    if (y[ULG_CHEM_O2]  > 0.0) ay[ULG_CHEM_O2]  += ar[0] * kf[0] * ch4 + ar[1] * kf[1] * h2;
+    if (y[ULG_CHEM_CO2] > 0.0) ay[ULG_CHEM_CO2] -= ar[0] * kr[0] * h2o;
+    if (y[ULG_CHEM_H2O] > 0.0) ay[ULG_CHEM_H2O] += -ar[0] * kr[0] * co2 - ar[1] * kr[1] + ar[2] * kf[2] * fe;
+    if (y[ULG_CHEM_FE]  > 0.0) ay[ULG_CHEM_FE]  += ar[2] * kf[2] * h2o;
+    if (y[ULG_CHEM_FEO] > 0.0) ay[ULG_CHEM_FEO] -= ar[2] * kr[2] * h2;
+    if (y[ULG_CHEM_H2]  > 0.0) ay[ULG_CHEM_H2]  += ar[1] * kf[1] * o2 - ar[2] * kr[2] * feo;
+}
+
+static inline void chem_jacobian_eval(
+    const double y[8], const double kf[3], const double kr[3], double J[3][3]
+) {
+    double ch4 = fmax(y[ULG_CHEM_CH4], 0.0);
+    double o2  = fmax(y[ULG_CHEM_O2],  0.0);
+    double co2 = fmax(y[ULG_CHEM_CO2], 0.0);
+    double h2o = fmax(y[ULG_CHEM_H2O], 0.0);
+    double fe  = fmax(y[ULG_CHEM_FE],  0.0);
+    double feo = fmax(y[ULG_CHEM_FEO], 0.0);
+    double h2  = fmax(y[ULG_CHEM_H2],  0.0);
+    J[0][0] = -(kf[0] * (o2 + 2.0 * ch4) + kr[0] * (h2o + 2.0 * co2));
+    J[0][1] = -(kf[0] * ch4 + 2.0 * kr[0] * co2);
+    J[0][2] =   kr[0] * co2;
+    J[1][0] = -(2.0 * kf[1] * h2 + 2.0 * kr[1]);
+    J[1][1] = -(kf[1] * (2.0 * o2 + h2) + 2.0 * kr[1]);
+    J[1][2] =   kf[1] * o2 + kr[1];
+    J[2][0] =   2.0 * kf[2] * fe;
+    J[2][1] =   2.0 * (kf[2] * fe + kr[2] * feo);
+    J[2][2] = -(kf[2] * (h2o + fe) + kr[2] * (h2 + feo));
+}
+
+static inline void chem_jacobian_vjp(
+    const double y[8],
+    const double kf[3],
+    const double kr[3],
+    const double aJ[3][3],
+    double ay[8],
+    double akf[3],
+    double akr[3]
+) {
+    double ch4 = fmax(y[ULG_CHEM_CH4], 0.0);
+    double o2  = fmax(y[ULG_CHEM_O2],  0.0);
+    double co2 = fmax(y[ULG_CHEM_CO2], 0.0);
+    double h2o = fmax(y[ULG_CHEM_H2O], 0.0);
+    double fe  = fmax(y[ULG_CHEM_FE],  0.0);
+    double feo = fmax(y[ULG_CHEM_FEO], 0.0);
+    double h2  = fmax(y[ULG_CHEM_H2],  0.0);
+
+    double ach4 = 0.0, ao2 = 0.0, aco2 = 0.0, ah2o = 0.0, afe = 0.0, afeo = 0.0, ah2 = 0.0;
+
+    /* Row 0 */
+    akf[0] -= aJ[0][0] * (o2 + 2.0 * ch4) + aJ[0][1] * ch4;
+    akr[0] += -aJ[0][0] * (h2o + 2.0 * co2) - aJ[0][1] * (2.0 * co2) + aJ[0][2] * co2;
+    ao2    -= aJ[0][0] * kf[0];
+    ach4   -= (2.0 * aJ[0][0] + aJ[0][1]) * kf[0];
+    ah2o   -= aJ[0][0] * kr[0];
+    aco2   += (-2.0 * aJ[0][0] - 2.0 * aJ[0][1] + aJ[0][2]) * kr[0];
+
+    /* Row 1 */
+    akf[1] += -aJ[1][0] * (2.0 * h2) - aJ[1][1] * (2.0 * o2 + h2) + aJ[1][2] * o2;
+    akr[1] += -2.0 * aJ[1][0] - 2.0 * aJ[1][1] + aJ[1][2];
+    ah2    -= (2.0 * aJ[1][0] + aJ[1][1]) * kf[1];
+    ao2    += (-2.0 * aJ[1][1] + aJ[1][2]) * kf[1];
+
+    /* Row 2 */
+    akf[2] += 2.0 * aJ[2][0] * fe + 2.0 * aJ[2][1] * fe - aJ[2][2] * (h2o + fe);
+    akr[2] += 2.0 * aJ[2][1] * feo - aJ[2][2] * (h2 + feo);
+    afe    += (2.0 * aJ[2][0] + 2.0 * aJ[2][1] - aJ[2][2]) * kf[2];
+    ah2o   -= aJ[2][2] * kf[2];
+    afeo   += (2.0 * aJ[2][1] - aJ[2][2]) * kr[2];
+    ah2    -= aJ[2][2] * kr[2];
+
+    if (y[ULG_CHEM_CH4] > 0.0) ay[ULG_CHEM_CH4] += ach4;
+    if (y[ULG_CHEM_O2]  > 0.0) ay[ULG_CHEM_O2]  += ao2;
+    if (y[ULG_CHEM_CO2] > 0.0) ay[ULG_CHEM_CO2] += aco2;
+    if (y[ULG_CHEM_H2O] > 0.0) ay[ULG_CHEM_H2O] += ah2o;
+    if (y[ULG_CHEM_FE]  > 0.0) ay[ULG_CHEM_FE]  += afe;
+    if (y[ULG_CHEM_FEO] > 0.0) ay[ULG_CHEM_FEO] += afeo;
+    if (y[ULG_CHEM_H2]  > 0.0) ay[ULG_CHEM_H2]  += ah2;
+}
+
+/* Exact reverse-mode VJP through `chem_patankar_damp(y, dxi_in, d)` */
+static void chem_patankar_damp_vjp(
+    const double y[8],
+    const double dxi_in[3],
+    const double ad_out[3],
+    double ay[8],
+    double adxi_in[3]
+) {
+    const double c_eps = 1.0 - 1e-12;
+    double ch4 = fmax(y[ULG_CHEM_CH4], 0.0);
+    double o2  = fmax(y[ULG_CHEM_O2],  0.0);
+    double co2 = fmax(y[ULG_CHEM_CO2], 0.0);
+    double h2o = fmax(y[ULG_CHEM_H2O], 0.0);
+    double fe  = fmax(y[ULG_CHEM_FE],  0.0);
+    double feo = fmax(y[ULG_CHEM_FEO], 0.0);
+    double h2  = fmax(y[ULG_CHEM_H2],  0.0);
+
+    /* Forward replay storing compact trace on stack */
+    double lo0 = -fmin(co2, 0.5 * h2o), hi0 = fmin(ch4, 0.5 * o2);
+    double lo1 = -0.5 * h2o,            hi1 = fmin(0.5 * h2, o2);
+    double lo2 = -fmin(feo, h2),        hi2 = fmin(fe, h2o);
+
+    double m0 = fmin(dxi_in[0], hi0), d[3];
+    double m1 = fmin(dxi_in[1], hi1);
+    double m2 = fmin(dxi_in[2], hi2);
+    d[0] = fmax(lo0, m0);
+    d[1] = fmax(lo1, m1);
+    d[2] = fmax(lo2, m2);
+
+    /* Record 3 passes * 3 species */
+    double d_pass[9][3];
+    double sc_pass[9], c_pass[9];
+    int    trig_pass[9];
+    for (int p = 0; p < 3; ++p) {
+        /* 0: O2 */
+        int idx0 = 3 * p + 0;
+        memcpy(d_pass[idx0], d, sizeof(d));
+        double c_o2 = fmax(2.0 * d[0], 0.0) + fmax(d[1], 0.0);
+        double p_o2 = fmax(-2.0 * d[0], 0.0) + fmax(-d[1], 0.0);
+        trig_pass[idx0] = (c_o2 > o2 + p_o2 && c_o2 > 1e-30);
+        c_pass[idx0] = c_o2;
+        if (trig_pass[idx0]) {
+            double sc = c_eps * (o2 + p_o2) / c_o2;
+            sc_pass[idx0] = sc;
+            if (d[0] > 0.0) d[0] *= sc;
+            if (d[1] > 0.0) d[1] *= sc;
+        }
+        /* 1: H2O */
+        int idx1 = 3 * p + 1;
+        memcpy(d_pass[idx1], d, sizeof(d));
+        double c_h2o = fmax(-2.0 * d[0], 0.0) + fmax(-2.0 * d[1], 0.0) + fmax(d[2], 0.0);
+        double p_h2o = fmax(2.0 * d[0], 0.0) + fmax(2.0 * d[1], 0.0) + fmax(-d[2], 0.0);
+        trig_pass[idx1] = (c_h2o > h2o + p_h2o && c_h2o > 1e-30);
+        c_pass[idx1] = c_h2o;
+        if (trig_pass[idx1]) {
+            double sc = c_eps * (h2o + p_h2o) / c_h2o;
+            sc_pass[idx1] = sc;
+            if (d[0] < 0.0) d[0] *= sc;
+            if (d[1] < 0.0) d[1] *= sc;
+            if (d[2] > 0.0) d[2] *= sc;
+        }
+        /* 2: H2 */
+        int idx2 = 3 * p + 2;
+        memcpy(d_pass[idx2], d, sizeof(d));
+        double c_h2 = fmax(2.0 * d[1], 0.0) + fmax(-d[2], 0.0);
+        double p_h2 = fmax(-2.0 * d[1], 0.0) + fmax(d[2], 0.0);
+        trig_pass[idx2] = (c_h2 > h2 + p_h2 && c_h2 > 1e-30);
+        c_pass[idx2] = c_h2;
+        if (trig_pass[idx2]) {
+            double sc = c_eps * (h2 + p_h2) / c_h2;
+            sc_pass[idx2] = sc;
+            if (d[1] > 0.0) d[1] *= sc;
+            if (d[2] < 0.0) d[2] *= sc;
+        }
+    }
+
+    /* Record up to 8 safety scaling iterations */
+    double d_safe[8][3], alpha_safe[8], mult_safe[8], dy_safe[8];
+    int    s_safe[8], zero_safe[8];
+    int    n_safe = 0;
+    for (int iter = 0; iter < 8; ++iter) {
+        double y_chk[8];
+        chem_apply_stoich(y, d, y_chk);
+        double alpha = 1.0;
+        int best_s = -1;
+        double best_dy = 0.0;
+        bool any_neg = false;
+        for (int s = 0; s < 8; ++s) {
+            if (y_chk[s] < 0.0) {
+                any_neg = true;
+                double dy_s = y_chk[s] - y[s];
+                if (dy_s < -1e-300) {
+                    double a = -y[s] / dy_s;
+                    if (a < alpha) { alpha = a; best_s = s; best_dy = dy_s; }
+                } else {
+                    alpha = 0.0; best_s = -1;
+                }
+            }
+        }
+        if (!any_neg) break;
+        memcpy(d_safe[n_safe], d, sizeof(d));
+        s_safe[n_safe] = best_s;
+        dy_safe[n_safe] = best_dy;
+        if (alpha <= 0.0) {
+            zero_safe[n_safe] = 1;
+            alpha_safe[n_safe] = 0.0;
+            mult_safe[n_safe] = 0.0;
+            n_safe++;
+            d[0] = 0.0; d[1] = 0.0; d[2] = 0.0;
+            break;
+        }
+        zero_safe[n_safe] = 0;
+        double mf = c_eps * ((iter >= 2) ? 0.5 : 1.0);
+        alpha_safe[n_safe] = alpha;
+        mult_safe[n_safe] = mf;
+        n_safe++;
+        double scale = alpha * mf;
+        d[0] *= scale; d[1] *= scale; d[2] *= scale;
+    }
+
+    /* Reverse pass */
+    double ad[3] = { ad_out[0], ad_out[1], ad_out[2] };
+    double ach4 = 0.0, ao2 = 0.0, aco2 = 0.0, ah2o = 0.0, afe = 0.0, afeo = 0.0, ah2 = 0.0;
+
+    for (int k = n_safe - 1; k >= 0; --k) {
+        if (zero_safe[k]) {
+            ad[0] = 0.0; ad[1] = 0.0; ad[2] = 0.0;
+            continue;
+        }
+        double scale = alpha_safe[k] * mult_safe[k];
+        double a_scale = ad[0] * d_safe[k][0] + ad[1] * d_safe[k][1] + ad[2] * d_safe[k][2];
+        ad[0] *= scale; ad[1] *= scale; ad[2] *= scale;
+        int bs = s_safe[k];
+        if (bs >= 0) {
+            double a_alpha = a_scale * mult_safe[k];
+            double dy_s = dy_safe[k];
+            ay[bs] += a_alpha * (-1.0 / dy_s);
+            double a_dy = a_alpha * (y[bs] / (dy_s * dy_s));
+            double ay_tmp[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            ay_tmp[bs] = a_dy;
+            chem_apply_stoich_vjp(ay_tmp, ad);
+        }
+    }
+
+    for (int p = 2; p >= 0; --p) {
+        /* Reverse 2: H2 */
+        int idx2 = 3 * p + 2;
+        if (trig_pass[idx2]) {
+            const double* db = d_pass[idx2];
+            double sc = sc_pass[idx2], c_h2 = c_pass[idx2];
+            double a_sc = 0.0;
+            if (db[1] > 0.0) { a_sc += ad[1] * db[1]; ad[1] *= sc; }
+            if (db[2] < 0.0) { a_sc += ad[2] * db[2]; ad[2] *= sc; }
+            double a_lim = a_sc * c_eps / c_h2;
+            double a_c   = -a_sc * sc / c_h2;
+            ah2 += a_lim;
+            if (db[1] < 0.0) ad[1] -= 2.0 * a_lim;
+            if (db[2] > 0.0) ad[2] += a_lim;
+            if (db[1] > 0.0) ad[1] += 2.0 * a_c;
+            if (db[2] < 0.0) ad[2] -= a_c;
+        }
+        /* Reverse 1: H2O */
+        int idx1 = 3 * p + 1;
+        if (trig_pass[idx1]) {
+            const double* db = d_pass[idx1];
+            double sc = sc_pass[idx1], c_h2o = c_pass[idx1];
+            double a_sc = 0.0;
+            if (db[0] < 0.0) { a_sc += ad[0] * db[0]; ad[0] *= sc; }
+            if (db[1] < 0.0) { a_sc += ad[1] * db[1]; ad[1] *= sc; }
+            if (db[2] > 0.0) { a_sc += ad[2] * db[2]; ad[2] *= sc; }
+            double a_lim = a_sc * c_eps / c_h2o;
+            double a_c   = -a_sc * sc / c_h2o;
+            ah2o += a_lim;
+            if (db[0] > 0.0) ad[0] += 2.0 * a_lim;
+            if (db[1] > 0.0) ad[1] += 2.0 * a_lim;
+            if (db[2] < 0.0) ad[2] -= a_lim;
+            if (db[0] < 0.0) ad[0] -= 2.0 * a_c;
+            if (db[1] < 0.0) ad[1] -= 2.0 * a_c;
+            if (db[2] > 0.0) ad[2] += a_c;
+        }
+        /* Reverse 0: O2 */
+        int idx0 = 3 * p + 0;
+        if (trig_pass[idx0]) {
+            const double* db = d_pass[idx0];
+            double sc = sc_pass[idx0], c_o2 = c_pass[idx0];
+            double a_sc = 0.0;
+            if (db[0] > 0.0) { a_sc += ad[0] * db[0]; ad[0] *= sc; }
+            if (db[1] > 0.0) { a_sc += ad[1] * db[1]; ad[1] *= sc; }
+            double a_lim = a_sc * c_eps / c_o2;
+            double a_c   = -a_sc * sc / c_o2;
+            ao2 += a_lim;
+            if (db[0] < 0.0) ad[0] -= 2.0 * a_lim;
+            if (db[1] < 0.0) ad[1] -= a_lim;
+            if (db[0] > 0.0) ad[0] += 2.0 * a_c;
+            if (db[1] > 0.0) ad[1] += a_c;
+        }
+    }
+
+    /* Reverse box clamps */
+    if (lo0 > m0) {
+        if (co2 <= 0.5 * h2o) aco2 -= ad[0]; else ah2o -= 0.5 * ad[0];
+    } else if (dxi_in[0] <= hi0) {
+        adxi_in[0] += ad[0];
+    } else {
+        if (ch4 <= 0.5 * o2) ach4 += ad[0]; else ao2 += 0.5 * ad[0];
+    }
+
+    if (lo1 > m1) {
+        ah2o -= 0.5 * ad[1];
+    } else if (dxi_in[1] <= hi1) {
+        adxi_in[1] += ad[1];
+    } else {
+        if (0.5 * h2 <= o2) ah2 += 0.5 * ad[1]; else ao2 += ad[1];
+    }
+
+    if (lo2 > m2) {
+        if (feo <= h2) afeo -= ad[2]; else ah2 -= ad[2];
+    } else if (dxi_in[2] <= hi2) {
+        adxi_in[2] += ad[2];
+    } else {
+        if (fe <= h2o) afe += ad[2]; else ah2o += ad[2];
+    }
+
+    if (y[ULG_CHEM_CH4] > 0.0) ay[ULG_CHEM_CH4] += ach4;
+    if (y[ULG_CHEM_O2]  > 0.0) ay[ULG_CHEM_O2]  += ao2;
+    if (y[ULG_CHEM_CO2] > 0.0) ay[ULG_CHEM_CO2] += aco2;
+    if (y[ULG_CHEM_H2O] > 0.0) ay[ULG_CHEM_H2O] += ah2o;
+    if (y[ULG_CHEM_FE]  > 0.0) ay[ULG_CHEM_FE]  += afe;
+    if (y[ULG_CHEM_FEO] > 0.0) ay[ULG_CHEM_FEO] += afeo;
+    if (y[ULG_CHEM_H2]  > 0.0) ay[ULG_CHEM_H2]  += ah2;
+}
+
+typedef struct chem_substep_rec_t {
+    int    kind;    /* 0 = Rosenbrock-2, 1 = Implicit Euler + Patankar */
+    double ht;
+    double y_in[8];
+    double s1[3];   /* k1 for kind==0; dxi_ie for kind==1 */
+    double s2[3];   /* k2 for kind==0; unused for kind==1 */
+} chem_substep_rec_t;
+
+static inline double chem_d_rate_dT(double rate, double T, double b_exp, double Ea_R, int* ok) {
+    if (rate == 0.0 || (b_exp == 0.0 && Ea_R == 0.0)) {
+        return 0.0;
+    }
+    double rate_over_T = rate / T;
+    if (rate_over_T == 0.0) {
+        return 0.0;
+    }
+    double inner = b_exp + ((Ea_R == 0.0) ? 0.0 : (Ea_R / T));
+    double d = rate_over_T * inner;
+    if (!isfinite(d)) {
+        if (isfinite(rate_over_T)) {
+            double t_b = rate_over_T * b_exp;
+            double t_e = (Ea_R == 0.0) ? 0.0 : ((rate_over_T / T) * Ea_R);
+            d = t_b + t_e;
+        }
+        if (!isfinite(d)) {
+            *ok = 0;
+            return 0.0;
+        }
+    }
+    return d;
+}
+
+ulg_status_t ulg_mp_chemistry_adjoint(
+    const ulg_mp_chem_config_t* cfg,
+    const double* species0,
+    const double* dL_dspecies_out,
+    double* species_out,
+    double* dL_dspecies0,
+    double* dL_dtemp_k,
+    double  dL_dA_f[3]
+) {
+    if (!cfg || !species0) return ULG_ERR_INVALID_ARG;
+    if (cfg->n_cells == 0u || cfg->n_cells > 1048576u ||
+        cfg->n_steps == 0u || cfg->n_steps > 20000u ||
+        !isfinite(cfg->dt) || cfg->dt <= 0.0) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    if (!cfg->cell_temp_k && (!isfinite(cfg->temp_k) || cfg->temp_k <= 0.0)) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    for (int k = 0; k < 3; ++k) {
+        if (!isfinite(cfg->A_pre[k]) || cfg->A_pre[k] < 0.0 ||
+            !isfinite(cfg->b_exp[k]) || !isfinite(cfg->Ea_R[k]) ||
+            !isfinite(cfg->K_eq_inv[k]) || cfg->K_eq_inv[k] < 0.0) {
+            return ULG_ERR_INVALID_ARG;
+        }
+    }
+
+    const uint32_t N = cfg->n_cells;
+    const uint32_t n_steps = cfg->n_steps;
+    for (uint32_t c = 0u; c < N; ++c) {
+        if (cfg->cell_temp_k && (!isfinite(cfg->cell_temp_k[c]) || cfg->cell_temp_k[c] <= 0.0)) {
+            return ULG_ERR_INVALID_ARG;
+        }
+        for (int s = 0; s < 8; ++s) {
+            size_t idx = (size_t)c * 8u + (size_t)s;
+            if (!isfinite(species0[idx]) || species0[idx] < 0.0) return ULG_ERR_INVALID_ARG;
+            if (dL_dspecies_out && !isfinite(dL_dspecies_out[idx])) return ULG_ERR_INVALID_ARG;
+        }
+    }
+
+    size_t max_rec_per_cell = 0u, tape_bytes = 0u;
+    if (!mp_safe_mul_size((size_t)n_steps, 32u, &max_rec_per_cell) ||
+        !mp_safe_mul_size(max_rec_per_cell, sizeof(chem_substep_rec_t), &tape_bytes) ||
+        tape_bytes > 256u * 1024u * 1024u) {
+        return ULG_ERR_CAPACITY;
+    }
+
+    chem_substep_rec_t* tape = (chem_substep_rec_t*)malloc(tape_bytes);
+    double* y_out_buf  = (double*)malloc((size_t)N * 8u * sizeof(double));
+    double* g_y0_buf   = (double*)malloc((size_t)N * 8u * sizeof(double));
+    double* g_temp_buf = (double*)malloc((size_t)N * sizeof(double));
+    double* t_copy     = (double*)malloc((size_t)N * sizeof(double));
+    double* y0_copy    = (double*)malloc((size_t)N * 8u * sizeof(double));
+    double* cot_copy   = (double*)calloc((size_t)N * 8u, sizeof(double));
+    if (!tape || !y_out_buf || !g_y0_buf || !g_temp_buf || !t_copy || !y0_copy || !cot_copy) {
+        free(tape); free(y_out_buf); free(g_y0_buf); free(g_temp_buf);
+        free(t_copy); free(y0_copy); free(cot_copy);
+        return ULG_ERR_OOM;
+    }
+
+    /* Copy inputs BEFORE writing any outputs (pointer-aliasing safe) */
+    memcpy(y0_copy, species0, (size_t)N * 8u * sizeof(double));
+    if (dL_dspecies_out) memcpy(cot_copy, dL_dspecies_out, (size_t)N * 8u * sizeof(double));
+    for (uint32_t c = 0u; c < N; ++c) {
+        t_copy[c] = cfg->cell_temp_k ? cfg->cell_temp_k[c] : cfg->temp_k;
+    }
+
+    const double gam = 1.0 - 0.5 * sqrt(2.0);
+    const double h_nom = cfg->dt;
+    double total_g_A[3] = { 0.0, 0.0, 0.0 };
+    ulg_status_t status = ULG_OK;
+
+    for (uint32_t c = 0u; c < N && status == ULG_OK; ++c) {
+        double y[8];
+        memcpy(y, &y0_copy[(size_t)c * 8u], sizeof(y));
+        const double T = t_copy[c];
+
+        double kf[3], kr[3], base_rate[3], dkf_dT[3], dkr_dT[3];
+        for (int k = 0; k < 3; ++k) {
+            base_rate[k] = pow(T, cfg->b_exp[k]) * exp(-cfg->Ea_R[k] / T);
+            kf[k] = cfg->A_pre[k] * base_rate[k];
+            kr[k] = kf[k] * cfg->K_eq_inv[k];
+            if (!isfinite(base_rate[k]) || !isfinite(kf[k]) || !isfinite(kr[k])) {
+                status = ULG_ERR_ENVELOPE_EXIT;
+                break;
+            }
+            int dr_ok = 1;
+            dkf_dT[k] = chem_d_rate_dT(kf[k], T, cfg->b_exp[k], cfg->Ea_R[k], &dr_ok);
+            dkr_dT[k] = chem_d_rate_dT(kr[k], T, cfg->b_exp[k], cfg->Ea_R[k], &dr_ok);
+            if (!dr_ok) {
+                status = ULG_ERR_ENVELOPE_EXIT;
+                break;
+            }
+        }
+        if (status != ULG_OK) break;
+
+        size_t n_rec = 0u;
+        for (uint32_t st = 0u; st < n_steps && status == ULG_OK; ++st) {
+            double t_rem = h_nom;
+            double ht = h_nom;
+            uint32_t halves = 0u;
+            for (uint32_t attempt = 0u; attempt < 32u && t_rem > 1e-13 * h_nom; ++attempt) {
+                if (attempt == 31u || ht > t_rem) ht = t_rem;
+                double J[3][3];
+                chem_jacobian_eval(y, kf, kr, J);
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                        if (!isfinite(J[a][b])) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                    }
+                    if (status != ULG_OK) break;
+                }
+                if (status != ULG_OK) break;
+
+                double gh = gam * ht;
+                double M[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                        M[a][b] = ((a == b) ? 1.0 : 0.0) - gh * J[a][b];
+                    }
+                }
+                double rn[3], rhs1[3], k1[3];
+                chem_eval_rates(y, kf, kr, rn);
+                if (!isfinite(rn[0]) || !isfinite(rn[1]) || !isfinite(rn[2])) {
+                    status = ULG_ERR_ENVELOPE_EXIT;
+                    break;
+                }
+                rhs1[0] = ht * rn[0]; rhs1[1] = ht * rn[1]; rhs1[2] = ht * rn[2];
+
+                bool accepted = false;
+                if (chem_solve3x3_pivoted(M, rhs1, k1)) {
+                    double y1[8];
+                    chem_apply_stoich(y, k1, y1);
+                    if (chem_all_nonneg(y1)) {
+                        double r1[3], rhs2[3], k2[3];
+                        chem_eval_rates(y1, kf, kr, r1);
+                        rhs2[0] = ht * r1[0] - 2.0 * k1[0];
+                        rhs2[1] = ht * r1[1] - 2.0 * k1[1];
+                        rhs2[2] = ht * r1[2] - 2.0 * k1[2];
+                        if (isfinite(r1[0]) && isfinite(r1[1]) && isfinite(r1[2]) &&
+                            chem_solve3x3_pivoted(M, rhs2, k2)) {
+                            double dxi[3] = {
+                                1.5 * k1[0] + 0.5 * k2[0],
+                                1.5 * k1[1] + 0.5 * k2[1],
+                                1.5 * k1[2] + 0.5 * k2[2]
+                            };
+                            double y2[8];
+                            chem_apply_stoich(y, dxi, y2);
+                            if (chem_all_nonneg(y2)) {
+                                if (n_rec >= max_rec_per_cell) { status = ULG_ERR_CAPACITY; break; }
+                                tape[n_rec].kind = 0;
+                                tape[n_rec].ht   = ht;
+                                memcpy(tape[n_rec].y_in, y, sizeof(y));
+                                memcpy(tape[n_rec].s1, k1, sizeof(k1));
+                                memcpy(tape[n_rec].s2, k2, sizeof(k2));
+                                n_rec++;
+                                memcpy(y, y2, sizeof(y2));
+                                t_rem -= ht;
+                                ht = fmin(t_rem, ht * 2.0);
+                                halves = 0u;
+                                accepted = true;
+                            }
+                        }
+                    }
+                }
+                if (!accepted && status == ULG_OK) {
+                    if (halves < 8u && attempt < 28u && ht > 1e-7 * h_nom) {
+                        ht *= 0.5;
+                        halves++;
+                    } else {
+                        double h_fb = (attempt >= 31u) ? t_rem : ht;
+                        double IE[3][3];
+                        for (int a = 0; a < 3; ++a) {
+                            for (int b = 0; b < 3; ++b) {
+                                IE[a][b] = ((a == b) ? 1.0 : 0.0) - h_fb * J[a][b];
+                                if (!isfinite(IE[a][b])) status = ULG_ERR_ENVELOPE_EXIT;
+                            }
+                        }
+                        double rhs_ie[3] = { h_fb * rn[0], h_fb * rn[1], h_fb * rn[2] };
+                        double dxi_ie[3] = { 0.0, 0.0, 0.0 };
+                        if (status != ULG_OK ||
+                            !isfinite(rhs_ie[0]) || !isfinite(rhs_ie[1]) || !isfinite(rhs_ie[2]) ||
+                            !chem_solve3x3_pivoted(IE, rhs_ie, dxi_ie)) {
+                            status = ULG_ERR_ENVELOPE_EXIT;
+                            break;
+                        }
+                        double dxi_safe[3], y_fb[8];
+                        chem_patankar_damp(y, dxi_ie, dxi_safe);
+                        chem_apply_stoich(y, dxi_safe, y_fb);
+                        if (!chem_all_nonneg(y_fb)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                        if (n_rec >= max_rec_per_cell) { status = ULG_ERR_CAPACITY; break; }
+                        tape[n_rec].kind = 1;
+                        tape[n_rec].ht   = h_fb;
+                        memcpy(tape[n_rec].y_in, y, sizeof(y));
+                        memcpy(tape[n_rec].s1, dxi_ie, sizeof(dxi_ie));
+                        memset(tape[n_rec].s2, 0, sizeof(tape[n_rec].s2));
+                        n_rec++;
+                        memcpy(y, y_fb, sizeof(y_fb));
+                        t_rem -= h_fb;
+                        ht = fmin(t_rem, h_fb * 2.0);
+                        halves = 0u;
+                    }
+                }
+            }
+            if (status == ULG_OK && t_rem > 1e-12 * h_nom) {
+                status = ULG_ERR_ENVELOPE_EXIT;
+            }
+        }
+        if (status != ULG_OK) break;
+
+        memcpy(&y_out_buf[(size_t)c * 8u], y, sizeof(y));
+
+        /* Exact reverse-mode pass through all taped substeps of cell c */
+        double adj_y[8];
+        memcpy(adj_y, &cot_copy[(size_t)c * 8u], sizeof(adj_y));
+        double adj_kf[3] = { 0.0, 0.0, 0.0 };
+        double adj_kr[3] = { 0.0, 0.0, 0.0 };
+
+        for (int64_t r = (int64_t)n_rec - 1; r >= 0 && status == ULG_OK; --r) {
+            const chem_substep_rec_t* rec = &tape[r];
+            const double* yin = rec->y_in;
+            const double ht = rec->ht;
+            double J[3][3];
+            chem_jacobian_eval(yin, kf, kr, J);
+
+            double ay_prev[8];
+            memcpy(ay_prev, adj_y, sizeof(ay_prev));
+
+            if (rec->kind == 0) {
+                const double* k1 = rec->s1;
+                const double* k2 = rec->s2;
+                double gh = gam * ht;
+                double MT[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                        MT[a][b] = ((a == b) ? 1.0 : 0.0) - gh * J[b][a];
+                    }
+                }
+                double adxi[3] = { 0.0, 0.0, 0.0 };
+                chem_apply_stoich_vjp(adj_y, adxi);
+                double ak1[3] = { 1.5 * adxi[0], 1.5 * adxi[1], 1.5 * adxi[2] };
+                double ak2[3] = { 0.5 * adxi[0], 0.5 * adxi[1], 0.5 * adxi[2] };
+
+                /* Solve M^T * lam2 = ak2 */
+                double lam2[3];
+                if (!chem_solve3x3_pivoted(MT, ak2, lam2)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                double aM[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) aM[a][b] = -lam2[a] * k2[b];
+                }
+                double ar1[3] = { ht * lam2[0], ht * lam2[1], ht * lam2[2] };
+                for (int k = 0; k < 3; ++k) ak1[k] -= 2.0 * lam2[k];
+
+                double y1[8];
+                chem_apply_stoich(yin, k1, y1);
+                double ay1[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+                chem_eval_rates_vjp(y1, kf, kr, ar1, ay1, adj_kf, adj_kr);
+                for (int s = 0; s < 8; ++s) ay_prev[s] += ay1[s];
+                chem_apply_stoich_vjp(ay1, ak1);
+
+                /* Solve M^T * lam1 = ak1 */
+                double lam1[3];
+                if (!chem_solve3x3_pivoted(MT, ak1, lam1)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) aM[a][b] -= lam1[a] * k1[b];
+                }
+                double arn[3] = { ht * lam1[0], ht * lam1[1], ht * lam1[2] };
+                chem_eval_rates_vjp(yin, kf, kr, arn, ay_prev, adj_kf, adj_kr);
+
+                double aJ[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) aJ[a][b] = -gh * aM[a][b];
+                }
+                chem_jacobian_vjp(yin, kf, kr, aJ, ay_prev, adj_kf, adj_kr);
+            } else {
+                /* Implicit Euler + Patankar damper VJP */
+                const double* dxi_ie = rec->s1;
+                double adxi_safe[3] = { 0.0, 0.0, 0.0 };
+                chem_apply_stoich_vjp(adj_y, adxi_safe);
+                double adxi_ie[3] = { 0.0, 0.0, 0.0 };
+                chem_patankar_damp_vjp(yin, dxi_ie, adxi_safe, ay_prev, adxi_ie);
+
+                double IET[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                        IET[a][b] = ((a == b) ? 1.0 : 0.0) - ht * J[b][a];
+                    }
+                }
+                double lam[3];
+                if (!chem_solve3x3_pivoted(IET, adxi_ie, lam)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+                double arn[3] = { ht * lam[0], ht * lam[1], ht * lam[2] };
+                chem_eval_rates_vjp(yin, kf, kr, arn, ay_prev, adj_kf, adj_kr);
+
+                double aJ[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) aJ[a][b] = ht * lam[a] * dxi_ie[b];
+                }
+                chem_jacobian_vjp(yin, kf, kr, aJ, ay_prev, adj_kf, adj_kr);
+            }
+            memcpy(adj_y, ay_prev, sizeof(adj_y));
+        }
+        if (status != ULG_OK) break;
+
+        double g_T = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            g_T += adj_kf[k] * dkf_dT[k] + adj_kr[k] * dkr_dT[k];
+            total_g_A[k] += (adj_kf[k] + adj_kr[k] * cfg->K_eq_inv[k]) * base_rate[k];
+        }
+        if (!isfinite(g_T)) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+        for (int s = 0; s < 8; ++s) {
+            if (!isfinite(adj_y[s])) { status = ULG_ERR_ENVELOPE_EXIT; break; }
+            g_y0_buf[(size_t)c * 8u + (size_t)s] = adj_y[s];
+        }
+        g_temp_buf[c] = g_T;
+    }
+
+    if (status == ULG_OK) {
+        for (int k = 0; k < 3; ++k) {
+            if (!isfinite(total_g_A[k])) status = ULG_ERR_ENVELOPE_EXIT;
+        }
+    }
+
+    if (status == ULG_OK) {
+        if (species_out)  memcpy(species_out,  y_out_buf,  (size_t)N * 8u * sizeof(double));
+        if (dL_dspecies0) memcpy(dL_dspecies0, g_y0_buf,   (size_t)N * 8u * sizeof(double));
+        if (dL_dtemp_k)   memcpy(dL_dtemp_k,   g_temp_buf, (size_t)N * sizeof(double));
+        if (dL_dA_f) {
+            dL_dA_f[0] = total_g_A[0];
+            dL_dA_f[1] = total_g_A[1];
+            dL_dA_f[2] = total_g_A[2];
+        }
+    }
+
+    free(tape); free(y_out_buf); free(g_y0_buf); free(g_temp_buf);
+    free(t_copy); free(y0_copy); free(cot_copy);
+    return status;
 }
 
 /* ============================================================================
@@ -2845,14 +4413,6 @@ static ulg_status_t accel_validate_inputs(
 }
 
 #ifdef __APPLE__
-static inline bool mp_f32_nonzero_ok(double v, double min_abs, double max_abs) {
-    if (v == 0.0) return true;
-    double av = fabs(v);
-    if (av < min_abs || av > max_abs) return false;
-    float fv = (float)v;
-    return isfinite(fv) && (fv != 0.0f);
-}
-
 static bool accel_metal_ds_in_range(
     const ulg_mp_accel_config_t* cfg,
     const double* pos,
@@ -2947,7 +4507,44 @@ ulg_status_t ulg_mp_step_accel_vay_boris(
             } else {
                 ulg_mp_accel_config_t norm = *cfg;
                 norm.c_light = c;
-                return ulg_mp_metal_accel_vay_boris(&norm, pos, u_vel, q_over_m, gamma_out, gamma_m1_out, out_stats);
+                if (cfg->use_gpu == 2u) {
+                    return ulg_mp_metal_accel_vay_boris(&norm, pos, u_vel, q_over_m, gamma_out, gamma_m1_out, out_stats);
+                }
+                const size_t n_p = (size_t)cfg->n_particles;
+                size_t vec3_bytes = 0u, vec1_bytes = 0u;
+                if (!mp_safe_mul_size(n_p, 3u * sizeof(double), &vec3_bytes) ||
+                    !mp_safe_mul_size(n_p, sizeof(double), &vec1_bytes)) {
+                    return ULG_ERR_OOM;
+                }
+                double* tmp_pos = (double*)malloc(vec3_bytes);
+                double* tmp_u   = (double*)malloc(vec3_bytes);
+                double* tmp_gam = gamma_out ? (double*)malloc(vec1_bytes) : NULL;
+                double* tmp_gm1 = gamma_m1_out ? (double*)malloc(vec1_bytes) : NULL;
+                if (!tmp_pos || !tmp_u || (gamma_out && !tmp_gam) || (gamma_m1_out && !tmp_gm1)) {
+                    free(tmp_pos); free(tmp_u); free(tmp_gam); free(tmp_gm1);
+                    return ULG_ERR_OOM;
+                }
+                memcpy(tmp_pos, pos,   vec3_bytes);
+                memcpy(tmp_u,   u_vel, vec3_bytes);
+                ulg_mp_accel_stats_t tmp_stats;
+                ulg_status_t mst = ulg_mp_metal_accel_vay_boris(
+                    &norm, tmp_pos, tmp_u, q_over_m, tmp_gam, tmp_gm1,
+                    out_stats ? &tmp_stats : NULL
+                );
+                if (mst == ULG_OK) {
+                    memcpy(pos,   tmp_pos, vec3_bytes);
+                    memcpy(u_vel, tmp_u,   vec3_bytes);
+                    if (gamma_out)    memcpy(gamma_out,    tmp_gam, vec1_bytes);
+                    if (gamma_m1_out) memcpy(gamma_m1_out, tmp_gm1, vec1_bytes);
+                    if (out_stats)    *out_stats = tmp_stats;
+                    free(tmp_pos); free(tmp_u); free(tmp_gam); free(tmp_gm1);
+                    return ULG_OK;
+                }
+                free(tmp_pos); free(tmp_u); free(tmp_gam); free(tmp_gm1);
+                if (mst != ULG_ERR_ENVELOPE_EXIT && mst != ULG_ERR_UNAVAILABLE) {
+                    return mst;
+                }
+                /* use_gpu == 1 (AUTO): cleanly fall back to exact CPU FP64 on untouched inputs */
             }
         }
 #endif
@@ -3660,66 +5257,17 @@ static void dec_face_traction(
     }
 }
 
-ulg_status_t ulg_mp_solve_dec_potential(
+static ulg_status_t dec_build_hierarchy(
     const ulg_mp_dec_config_t* cfg,
     const double*  sigma,
-    const double*  rhs,
     const uint8_t* dirichlet_mask,
-    const double*  dirichlet_val,
-    double*        phi_out,
-    ulg_mp_dec_stats_t* out_stats
+    double inv_hx2,
+    double inv_hy2,
+    double inv_hz2,
+    dec_mg_level_t levels[16],
+    uint32_t* out_n_levels
 ) {
-    if (!cfg || !sigma || !dirichlet_mask || !dirichlet_val || !phi_out) return ULG_ERR_INVALID_ARG;
-    if (cfg->nx < 2u || cfg->ny < 2u || cfg->nz < 2u || cfg->stress_bc_mode > 1u ||
-        cfg->max_iters > 100000u || cfg->pre_smooth > 1000u ||
-        cfg->post_smooth > 1000u || cfg->coarse_sweeps > 10000u) {
-        return ULG_ERR_INVALID_ARG;
-    }
-    uint64_t n64 = (uint64_t)cfg->nx * (uint64_t)cfg->ny;
-    if (n64 > 262144ull || n64 * (uint64_t)cfg->nz > 262144ull) return ULG_ERR_CAPACITY;
-    const size_t N = (size_t)(n64 * (uint64_t)cfg->nz);
-
-    if (!isfinite(cfg->domain_len[0]) || cfg->domain_len[0] < 0.0 ||
-        !isfinite(cfg->domain_len[1]) || cfg->domain_len[1] < 0.0 ||
-        !isfinite(cfg->domain_len[2]) || cfg->domain_len[2] < 0.0) {
-        return ULG_ERR_INVALID_ARG;
-    }
-    const double Lx = (cfg->domain_len[0] == 0.0) ? 1.0 : cfg->domain_len[0];
-    const double Ly = (cfg->domain_len[1] == 0.0) ? 1.0 : cfg->domain_len[1];
-    const double Lz = (cfg->domain_len[2] == 0.0) ? 1.0 : cfg->domain_len[2];
-
-    if (!isfinite(cfg->tol)  || cfg->tol  < 0.0 ||
-        !isfinite(cfg->mu0)  || cfg->mu0  < 0.0 ||
-        !isfinite(cfg->eps0) || cfg->eps0 < 0.0) {
-        return ULG_ERR_INVALID_ARG;
-    }
-    const double tol  = (cfg->tol  == 0.0) ? 1e-12 : cfg->tol;
-    const double mu0  = (cfg->mu0  == 0.0) ? ULG_MP_MU0_SI  : cfg->mu0;
-    const double eps0 = (cfg->eps0 == 0.0) ? ULG_MP_EPS0_SI : cfg->eps0;
-
-    size_t bc_count = 0u;
-    double sig_min = DBL_MAX, sig_max = 0.0;
-    for (size_t i = 0u; i < N; ++i) {
-        double s = sigma[i];
-        if (!isfinite(s) || s <= 0.0) return ULG_ERR_INVALID_ARG;
-        if (s < sig_min) sig_min = s;
-        if (s > sig_max) sig_max = s;
-        if (rhs && !isfinite(rhs[i])) return ULG_ERR_INVALID_ARG;
-        if (dirichlet_mask[i]) {
-            if (!isfinite(dirichlet_val[i])) return ULG_ERR_INVALID_ARG;
-            bc_count++;
-        }
-        if (cfg->mu_r && (!isfinite(cfg->mu_r[i]) || cfg->mu_r[i] <= 0.0)) return ULG_ERR_INVALID_ARG;
-        if (cfg->eps_r && (!isfinite(cfg->eps_r[i]) || cfg->eps_r[i] <= 0.0)) return ULG_ERR_INVALID_ARG;
-        if (cfg->b_field && (!isfinite(cfg->b_field[3u*i+0u]) || !isfinite(cfg->b_field[3u*i+1u]) || !isfinite(cfg->b_field[3u*i+2u]))) {
-            return ULG_ERR_INVALID_ARG;
-        }
-    }
-    if (bc_count == 0u) return ULG_ERR_INVALID_ARG;
-
-    /* Build exact variational Galerkin V-cycle hierarchy down to <= 2x2x2 */
-    dec_mg_level_t levels[16];
-    memset(levels, 0, sizeof(levels));
+    memset(levels, 0, 16u * sizeof(dec_mg_level_t));
     uint32_t n_levels = 0u;
     uint32_t lx = cfg->nx, ly = cfg->ny, lz = cfg->nz;
     while (n_levels < 16u) {
@@ -3748,37 +5296,10 @@ ulg_status_t ulg_mp_solve_dec_potential(
         lz = lv->sz ? ((lz + 1u) >> 1u) : lz;
     }
 
-    double* phi    = (double*)calloc(N, sizeof(double));
-    double* r      = (double*)calloc(N, sizeof(double));
-    double* r0_rhs = (double*)calloc(N, sizeof(double));
-    double* diag0  = (double*)calloc(N, sizeof(double));
-    double* p      = (double*)calloc(N, sizeof(double));
-    double* ap     = (double*)calloc(N, sizeof(double));
-    double* e_fld  = (double*)calloc(N * 3u, sizeof(double));
-    if (!phi || !r || !r0_rhs || !diag0 || !p || !ap || !e_fld) {
-        free(phi); free(r); free(r0_rhs); free(diag0); free(p); free(ap); free(e_fld);
-        for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
-        return ULG_ERR_OOM;
-    }
-
-    const double hx = Lx / (double)cfg->nx;
-    const double hy = Ly / (double)cfg->ny;
-    const double hz = Lz / (double)cfg->nz;
-    const double inv_hx2 = 1.0 / (hx * hx);
-    const double inv_hy2 = 1.0 / (hy * hy);
-    const double inv_hz2 = 1.0 / (hz * hz);
-
-    /* Level 0 exact harmonic face conductances + Dirichlet diagonal elimination */
     dec_mg_level_t* L0 = &levels[0];
+    const size_t N = L0->N;
     for (size_t i = 0u; i < N; ++i) {
         L0->bc[i] = dirichlet_mask[i] ? 1u : 0u;
-        if (L0->bc[i]) {
-            phi[i] = dirichlet_val[i];
-            r[i]   = 0.0;
-        } else {
-            phi[i] = 0.0;
-            r[i]   = rhs ? rhs[i] : 0.0;
-        }
     }
     for (uint32_t iz = 0u; iz < cfg->nz; ++iz) {
         for (uint32_t iy = 0u; iy < cfg->ny; ++iy) {
@@ -3788,41 +5309,23 @@ ulg_status_t ulg_mp_solve_dec_potential(
                 if (ix + 1u < cfg->nx) {
                     size_t nb = id + 1u;
                     double g = dec_harmonic(sc, sigma[nb]) * inv_hx2;
-                    if (!L0->bc[id] && !L0->bc[nb]) {
-                        L0->gx[id] = g;
-                    } else if (!L0->bc[id] && L0->bc[nb]) {
-                        L0->d_diag[id] += g;
-                        r[id] += g * dirichlet_val[nb];
-                    } else if (L0->bc[id] && !L0->bc[nb]) {
-                        L0->d_diag[nb] += g;
-                        r[nb] += g * dirichlet_val[id];
-                    }
+                    if (!L0->bc[id] && !L0->bc[nb])     L0->gx[id] = g;
+                    else if (!L0->bc[id] && L0->bc[nb]) L0->d_diag[id] += g;
+                    else if (L0->bc[id] && !L0->bc[nb]) L0->d_diag[nb] += g;
                 }
                 if (iy + 1u < cfg->ny) {
                     size_t nb = id + (size_t)cfg->nx;
                     double g = dec_harmonic(sc, sigma[nb]) * inv_hy2;
-                    if (!L0->bc[id] && !L0->bc[nb]) {
-                        L0->gy[id] = g;
-                    } else if (!L0->bc[id] && L0->bc[nb]) {
-                        L0->d_diag[id] += g;
-                        r[id] += g * dirichlet_val[nb];
-                    } else if (L0->bc[id] && !L0->bc[nb]) {
-                        L0->d_diag[nb] += g;
-                        r[nb] += g * dirichlet_val[id];
-                    }
+                    if (!L0->bc[id] && !L0->bc[nb])     L0->gy[id] = g;
+                    else if (!L0->bc[id] && L0->bc[nb]) L0->d_diag[id] += g;
+                    else if (L0->bc[id] && !L0->bc[nb]) L0->d_diag[nb] += g;
                 }
                 if (iz + 1u < cfg->nz) {
                     size_t nb = id + (size_t)cfg->nx * (size_t)cfg->ny;
                     double g = dec_harmonic(sc, sigma[nb]) * inv_hz2;
-                    if (!L0->bc[id] && !L0->bc[nb]) {
-                        L0->gz[id] = g;
-                    } else if (!L0->bc[id] && L0->bc[nb]) {
-                        L0->d_diag[id] += g;
-                        r[id] += g * dirichlet_val[nb];
-                    } else if (L0->bc[id] && !L0->bc[nb]) {
-                        L0->d_diag[nb] += g;
-                        r[nb] += g * dirichlet_val[id];
-                    }
+                    if (!L0->bc[id] && !L0->bc[nb])     L0->gz[id] = g;
+                    else if (!L0->bc[id] && L0->bc[nb]) L0->d_diag[id] += g;
+                    else if (L0->bc[id] && !L0->bc[nb]) L0->d_diag[nb] += g;
                 }
             }
         }
@@ -3862,23 +5365,114 @@ ulg_status_t ulg_mp_solve_dec_potential(
         }
     }
 
-    /* Build exact dense SPD Cholesky factor on coarsest level (<= 2x2x2) */
     dec_build_coarse_cholesky(&levels[n_levels - 1u]);
+    *out_n_levels = n_levels;
+    return ULG_OK;
+}
+
+#ifdef __APPLE__
+static ulg_status_t dec_vcycle_metal(
+    dec_mg_level_t* levels,
+    uint32_t n_levels,
+    uint32_t nu_smooth,
+    uint32_t coarse_sweeps,
+    ulg_mp_metal_dec_ctx_t* mctx
+) {
+    dec_mg_level_t* lv = &levels[0];
+    if (n_levels == 1u) {
+        dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
+        return ULG_OK;
+    }
+
+    /* Fine-level pre-smooth (RB-GS R->B) + residual on Apple Metal 3.0 GPU (48-bit Ds) */
+    ulg_status_t st = ulg_mp_metal_dec_ctx_smooth_pre(mctx, nu_smooth, lv->rhs, lv->x, lv->res);
+    if (st != ULG_OK) return st;
+
+    /* Exact variational adjoint restriction R = P^T to CPU FP64 coarse hierarchy */
+    dec_mg_level_t* c = &levels[1];
+    const uint32_t sx = lv->sx, sy = lv->sy, sz = lv->sz;
+    memset(c->rhs, 0, c->N * sizeof(double));
+    for (uint32_t fz = 0u; fz < lv->nz; ++fz) {
+        uint32_t cz = fz >> sz;
+        for (uint32_t fy = 0u; fy < lv->ny; ++fy) {
+            uint32_t cy = fy >> sy;
+            for (uint32_t fx = 0u; fx < lv->nx; ++fx) {
+                size_t fid = dec_idx3(fx, fy, fz, lv->nx, lv->ny);
+                if (!lv->bc[fid]) {
+                    size_t cid = dec_idx3(fx >> sx, cy, cz, c->nx, c->ny);
+                    if (!c->bc[cid]) c->rhs[cid] += lv->res[fid];
+                }
+            }
+        }
+    }
+
+    dec_vcycle(levels, n_levels, 1u, nu_smooth, coarse_sweeps);
+
+    /* Exact piecewise-constant injection prolongation P */
+    for (uint32_t fz = 0u; fz < lv->nz; ++fz) {
+        uint32_t cz = fz >> sz;
+        for (uint32_t fy = 0u; fy < lv->ny; ++fy) {
+            uint32_t cy = fy >> sy;
+            for (uint32_t fx = 0u; fx < lv->nx; ++fx) {
+                size_t fid = dec_idx3(fx, fy, fz, lv->nx, lv->ny);
+                if (!lv->bc[fid]) {
+                    lv->x[fid] += c->x[dec_idx3(fx >> sx, cy, cz, c->nx, c->ny)];
+                }
+            }
+        }
+    }
+
+    /* Fine-level post-smooth (RB-GS B->R) on Apple Metal 3.0 GPU (48-bit Ds) */
+    return ulg_mp_metal_dec_ctx_smooth_post(mctx, nu_smooth, lv->rhs, lv->x);
+}
+#endif
+
+static ulg_status_t dec_solve_spd_pcg(
+    dec_mg_level_t* levels,
+    uint32_t n_levels,
+    const ulg_mp_dec_config_t* cfg,
+    uint32_t use_gpu,
+    const double* r_init,
+    double* phi_inout,
+    uint32_t* out_iters,
+    double*   out_init_res,
+    double*   out_final_res,
+    uint32_t* out_converged,
+    uint32_t* out_used_gpu,
+    uint64_t* out_gpu_time_ns
+) {
+    dec_mg_level_t* L0 = &levels[0];
+    const size_t N = L0->N;
+    const double tol = (cfg->tol == 0.0) ? 1e-12 : cfg->tol;
+    const uint32_t max_iters     = (cfg->max_iters     > 0u) ? cfg->max_iters     : 80u;
+    const uint32_t pre_smooth    = (cfg->pre_smooth    > 0u) ? cfg->pre_smooth    : 2u;
+    const uint32_t post_smooth   = (cfg->post_smooth   > 0u) ? cfg->post_smooth   : 2u;
+    const uint32_t nu_smooth     = (pre_smooth >= post_smooth) ? pre_smooth : post_smooth;
+    const uint32_t coarse_sweeps = (cfg->coarse_sweeps > 0u) ? cfg->coarse_sweeps : 24u;
+
+    double* r     = (double*)calloc(N, sizeof(double));
+    double* diag0 = (double*)calloc(N, sizeof(double));
+    double* p     = (double*)calloc(N, sizeof(double));
+    double* ap    = (double*)calloc(N, sizeof(double));
+    if (!r || !diag0 || !p || !ap) {
+        free(r); free(diag0); free(p); free(ap);
+        return ULG_ERR_OOM;
+    }
 
     double r0_norm2 = 0.0;
     for (uint32_t iz = 0u; iz < cfg->nz; ++iz) {
         for (uint32_t iy = 0u; iy < cfg->ny; ++iy) {
             for (uint32_t ix = 0u; ix < cfg->nx; ++ix) {
                 size_t id = dec_idx3(ix, iy, iz, cfg->nx, cfg->ny);
-                r0_rhs[id] = r[id];
-                r0_norm2  += r[id] * r[id];
+                r[id] = L0->bc[id] ? 0.0 : r_init[id];
+                r0_norm2 += r[id] * r[id];
                 if (!L0->bc[id]) {
                     double dg = L0->d_diag[id];
-                    if (ix > 0u)          dg += L0->gx[id - 1u];
+                    if (ix > 0u)           dg += L0->gx[id - 1u];
                     if (ix + 1u < cfg->nx) dg += L0->gx[id];
-                    if (iy > 0u)          dg += L0->gy[id - (size_t)cfg->nx];
+                    if (iy > 0u)           dg += L0->gy[id - (size_t)cfg->nx];
                     if (iy + 1u < cfg->ny) dg += L0->gy[id];
-                    if (iz > 0u)          dg += L0->gz[id - (size_t)cfg->nx * cfg->ny];
+                    if (iz > 0u)           dg += L0->gz[id - (size_t)cfg->nx * cfg->ny];
                     if (iz + 1u < cfg->nz) dg += L0->gz[id];
                     diag0[id] = dg;
                 }
@@ -3886,130 +5480,379 @@ ulg_status_t ulg_mp_solve_dec_potential(
         }
     }
 
-    const double init_res = sqrt(r0_norm2);
+    double init_res = sqrt(r0_norm2);
+    if (!isfinite(init_res)) {
+        free(r); free(diag0); free(p); free(ap);
+        return ULG_ERR_ENVELOPE_EXIT;
+    }
+
+    uint32_t used_gpu = 0u;
+    uint64_t gpu_ns   = 0u;
+#ifdef __APPLE__
+    ulg_mp_metal_dec_ctx_t* mctx = NULL;
+    double* phi_backup = NULL;
+    if (use_gpu >= 1u) {
+        if (ulg_mp_metal_available()) {
+            /* Check initial residual & iterate estimate (x ~ r/A) dynamic range for GPU Ds */
+            double max_r = 0.0, min_diag = DBL_MAX;
+            for (size_t i = 0u; i < N; ++i) {
+                if (!L0->bc[i]) {
+                    double ar = fabs(r[i]);
+                    if (ar > max_r) max_r = ar;
+                    if (diag0[i] > 0.0 && diag0[i] < min_diag) min_diag = diag0[i];
+                }
+            }
+            bool rhs_ok = (init_res == 0.0) || (init_res >= 1e-30 && init_res <= 1e30);
+            if (max_r > 1e30) rhs_ok = false;
+            if (max_r > 0.0 && min_diag < DBL_MAX) {
+                double est_x = max_r / min_diag;
+                if (!isfinite(est_x) || est_x > 1e28) {
+                    rhs_ok = false;
+                }
+            }
+            if (!rhs_ok) {
+                if (use_gpu == 2u) {
+                    free(r); free(diag0); free(p); free(ap);
+                    return ULG_ERR_ENVELOPE_EXIT;
+                }
+            } else {
+                ulg_status_t cst = ulg_mp_metal_dec_ctx_create(
+                    cfg->nx, cfg->ny, cfg->nz, L0->gx, L0->gy, L0->gz, L0->d_diag, L0->bc, &mctx
+                );
+                if (cst == ULG_ERR_CAPACITY) {
+                    free(r); free(diag0); free(p); free(ap);
+                    return ULG_ERR_CAPACITY;
+                } else if (cst != ULG_OK) {
+                    if (use_gpu == 2u) {
+                        free(r); free(diag0); free(p); free(ap);
+                        return cst;
+                    }
+                    mctx = NULL;
+                } else {
+                    used_gpu = 1u;
+                    if (use_gpu == 1u) {
+                        phi_backup = (double*)malloc(N * sizeof(double));
+                        if (!phi_backup) {
+                            ulg_mp_metal_dec_ctx_destroy(mctx);
+                            free(r); free(diag0); free(p); free(ap);
+                            return ULG_ERR_OOM;
+                        }
+                        memcpy(phi_backup, phi_inout, N * sizeof(double));
+                    }
+                }
+            }
+        } else if (use_gpu == 2u) {
+            free(r); free(diag0); free(p); free(ap);
+            return ULG_ERR_UNAVAILABLE;
+        }
+    }
+#else
+    if (use_gpu == 2u) {
+        free(r); free(diag0); free(p); free(ap);
+        return ULG_ERR_UNAVAILABLE;
+    }
+#endif
+
     double final_res = init_res;
     uint32_t iters_used = 0u;
     uint32_t converged = (init_res == 0.0) ? 1u : 0u;
-    int pcg_failed = (!isfinite(init_res)) ? 1 : 0;
+    int pcg_failed = 0;
 
-    const uint32_t max_iters     = (cfg->max_iters     > 0u) ? cfg->max_iters     : 80u;
-    const uint32_t pre_smooth    = (cfg->pre_smooth    > 0u) ? cfg->pre_smooth    : 2u;
-    const uint32_t post_smooth   = (cfg->post_smooth   > 0u) ? cfg->post_smooth   : 2u;
-    const uint32_t nu_smooth     = (pre_smooth >= post_smooth) ? pre_smooth : post_smooth;
-    const uint32_t coarse_sweeps = (cfg->coarse_sweeps > 0u) ? cfg->coarse_sweeps : 24u;
-    const double contrast = fmax(1.0, sig_max / sig_min);
-    const double local_tol = fmax(0.01 * tol, 1e-14);
+    for (int pcg_attempt = 0; pcg_attempt < 2; ++pcg_attempt) {
+        const double local_tol = used_gpu ? fmax(0.5 * tol, 1e-12) : fmax(0.01 * tol, 1e-14);
+        final_res  = init_res;
+        iters_used = 0u;
+        converged  = (init_res == 0.0) ? 1u : 0u;
+        pcg_failed = 0;
 
-    if (!pcg_failed && init_res > 0.0) {
-        memcpy(L0->rhs, r, N * sizeof(double));
-        dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
-        memcpy(p, L0->x, N * sizeof(double));
-        double rz = 0.0;
-        for (size_t i = 0u; i < N; ++i) rz += r[i] * L0->x[i];
-        if (!isfinite(rz) || !(rz > 0.0)) {
-            pcg_failed = 1;
-        } else {
-            const double rz0 = rz;
-            for (uint32_t it = 0u; it < max_iters; ++it) {
-                iters_used = it + 1u;
-                dec_spmv(L0, p, ap);
-                double pAp = 0.0;
-                for (size_t i = 0u; i < N; ++i) pAp += p[i] * ap[i];
-                if (!isfinite(pAp) || !(pAp > 0.0)) {
-                    pcg_failed = 1;
-                    break;
-                }
-                double alpha = rz / pAp;
-                if (!isfinite(alpha)) {
-                    pcg_failed = 1;
-                    break;
-                }
-                double r_norm2 = 0.0, phi_max = 0.0, max_local = 0.0;
-                for (size_t i = 0u; i < N; ++i) {
-                    if (!L0->bc[i]) {
-                        phi[i] += alpha * p[i];
-                        r[i]   -= alpha * ap[i];
-                        r_norm2 += r[i] * r[i];
-                        if (diag0[i] > 0.0) {
-                            double lc = fabs(r[i]) / diag0[i];
-                            if (lc > max_local) max_local = lc;
-                        }
-                    }
-                    double aphi = fabs(phi[i]);
-                    if (aphi > phi_max) phi_max = aphi;
-                }
-                final_res = sqrt(r_norm2);
-                if (!isfinite(final_res)) {
-                    pcg_failed = 1;
-                    break;
-                }
-                memcpy(L0->rhs, r, N * sizeof(double));
+        if (init_res > 0.0) {
+            memcpy(L0->rhs, r, N * sizeof(double));
+#ifdef __APPLE__
+            if (mctx) {
+                if (dec_vcycle_metal(levels, n_levels, nu_smooth, coarse_sweeps, mctx) != ULG_OK) pcg_failed = 1;
+            } else
+#endif
+            {
                 dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
-                double rz_new = 0.0;
-                for (size_t i = 0u; i < N; ++i) rz_new += r[i] * L0->x[i];
-                if (!isfinite(rz_new) || (final_res > 0.0 && !(rz_new > 0.0))) {
+            }
+            if (!pcg_failed) {
+                memcpy(p, L0->x, N * sizeof(double));
+                double rz = 0.0;
+                for (size_t i = 0u; i < N; ++i) rz += r[i] * L0->x[i];
+                if (!isfinite(rz) || !(rz > 0.0)) {
                     pcg_failed = 1;
-                    break;
-                }
-                double rel_r = final_res / init_res;
-                double rel_e = sqrt(fmax(0.0, rz_new) / rz0);
-                double local_rel = (phi_max > 1e-30) ? (max_local / phi_max) : max_local;
-                if (rel_r <= tol && rel_e <= tol && local_rel <= local_tol) {
-                    /* Certify true residual r_true = r0_rhs - A_0 * phi_free against FP64 drift */
-                    dec_spmv(L0, phi, ap);
-                    double true_norm2 = 0.0, true_max_local = 0.0;
-                    for (size_t i = 0u; i < N; ++i) {
-                        double rt = L0->bc[i] ? 0.0 : (r0_rhs[i] - ap[i]);
-                        r[i] = rt;
-                        true_norm2 += rt * rt;
-                        if (!L0->bc[i] && diag0[i] > 0.0) {
-                            double lc = fabs(rt) / diag0[i];
-                            if (lc > true_max_local) true_max_local = lc;
+                } else {
+                    const double rz0 = rz;
+                    for (uint32_t it = 0u; it < max_iters; ++it) {
+                        iters_used = it + 1u;
+#ifdef __APPLE__
+                        if (mctx) {
+                            if (ulg_mp_metal_dec_ctx_spmv(mctx, p, ap) != ULG_OK) { pcg_failed = 1; break; }
+                        } else
+#endif
+                        {
+                            dec_spmv(L0, p, ap);
                         }
+                        double pAp = 0.0;
+                        for (size_t i = 0u; i < N; ++i) pAp += p[i] * ap[i];
+                        if (!isfinite(pAp) || !(pAp > 0.0)) { pcg_failed = 1; break; }
+                        double alpha = rz / pAp;
+                        if (!isfinite(alpha)) { pcg_failed = 1; break; }
+                        double r_norm2 = 0.0, phi_max = 0.0, max_local = 0.0;
+                        for (size_t i = 0u; i < N; ++i) {
+                            if (!L0->bc[i]) {
+                                phi_inout[i] += alpha * p[i];
+                                r[i]         -= alpha * ap[i];
+                                r_norm2      += r[i] * r[i];
+                                if (diag0[i] > 0.0) {
+                                    double lc = fabs(r[i]) / diag0[i];
+                                    if (lc > max_local) max_local = lc;
+                                }
+                            }
+                            double aphi = fabs(phi_inout[i]);
+                            if (aphi > phi_max) phi_max = aphi;
+                        }
+                        final_res = sqrt(r_norm2);
+                        if (!isfinite(final_res)) { pcg_failed = 1; break; }
+                        memcpy(L0->rhs, r, N * sizeof(double));
+#ifdef __APPLE__
+                        if (mctx) {
+                            if (dec_vcycle_metal(levels, n_levels, nu_smooth, coarse_sweeps, mctx) != ULG_OK) { pcg_failed = 1; break; }
+                        } else
+#endif
+                        {
+                            dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
+                        }
+                        double rz_new = 0.0;
+                        for (size_t i = 0u; i < N; ++i) rz_new += r[i] * L0->x[i];
+                        if (!isfinite(rz_new) || (final_res > 0.0 && !(rz_new > 0.0))) { pcg_failed = 1; break; }
+                        double rel_r = final_res / init_res;
+                        double rel_e = sqrt(fmax(0.0, rz_new) / rz0);
+                        double local_rel = (phi_max > 1e-30) ? (max_local / phi_max) : max_local;
+                        if (rel_r <= tol && rel_e <= tol && local_rel <= local_tol) {
+                            /* Certify true residual against drift in exact FP64 */
+                            dec_spmv(L0, phi_inout, ap);
+                            double true_norm2 = 0.0, true_max_local = 0.0;
+                            for (size_t i = 0u; i < N; ++i) {
+                                double rt = L0->bc[i] ? 0.0 : (r_init[i] - ap[i]);
+                                r[i] = rt;
+                                true_norm2 += rt * rt;
+                                if (!L0->bc[i] && diag0[i] > 0.0) {
+                                    double lc = fabs(rt) / diag0[i];
+                                    if (lc > true_max_local) true_max_local = lc;
+                                }
+                            }
+                            double true_res = sqrt(true_norm2);
+                            if (!isfinite(true_res)) { pcg_failed = 1; break; }
+                            final_res = true_res;
+                            double true_rel_r = true_res / init_res;
+                            double true_local_rel = (phi_max > 1e-30) ? (true_max_local / phi_max) : true_max_local;
+                            if (true_rel_r <= tol && true_local_rel <= local_tol) {
+                                converged = 1u;
+                                break;
+                            }
+                            memcpy(L0->rhs, r, N * sizeof(double));
+#ifdef __APPLE__
+                            if (mctx) {
+                                if (dec_vcycle_metal(levels, n_levels, nu_smooth, coarse_sweeps, mctx) != ULG_OK) { pcg_failed = 1; break; }
+                            } else
+#endif
+                            {
+                                dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
+                            }
+                            rz_new = 0.0;
+                            for (size_t i = 0u; i < N; ++i) {
+                                rz_new += r[i] * L0->x[i];
+                                p[i] = L0->x[i];
+                            }
+                            if (!isfinite(rz_new) || (final_res > 0.0 && !(rz_new > 0.0))) { pcg_failed = 1; break; }
+                            rz = rz_new;
+                            continue;
+                        }
+                        double beta = rz_new / rz;
+                        if (!isfinite(beta)) { pcg_failed = 1; break; }
+                        for (size_t i = 0u; i < N; ++i) p[i] = L0->x[i] + beta * p[i];
+                        rz = rz_new;
                     }
-                    double true_res = sqrt(true_norm2);
-                    if (!isfinite(true_res)) {
-                        pcg_failed = 1;
-                        break;
-                    }
-                    final_res = true_res;
-                    double true_rel_r = true_res / init_res;
-                    double true_local_rel = (phi_max > 1e-30) ? (true_max_local / phi_max) : true_max_local;
-                    if (true_rel_r <= tol && true_local_rel <= local_tol) {
-                        converged = 1u;
-                        break;
-                    }
-                    /* Residual drifted: restart PCG cleanly from true residual */
-                    memcpy(L0->rhs, r, N * sizeof(double));
-                    dec_vcycle(levels, n_levels, 0u, nu_smooth, coarse_sweeps);
-                    rz_new = 0.0;
-                    for (size_t i = 0u; i < N; ++i) {
-                        rz_new += r[i] * L0->x[i];
-                        p[i] = L0->x[i];
-                    }
-                    if (!isfinite(rz_new) || (final_res > 0.0 && !(rz_new > 0.0))) {
-                        pcg_failed = 1;
-                        break;
-                    }
-                    rz = rz_new;
-                    continue;
                 }
-                double beta = rz_new / rz;
-                if (!isfinite(beta)) {
-                    pcg_failed = 1;
-                    break;
+            }
+        }
+
+#ifdef __APPLE__
+        if (mctx && use_gpu == 1u && (pcg_failed || !isfinite(final_res) || converged == 0u)) {
+            /* Clean AUTO runtime fallback from Metal Ds to exact CPU FP64 Galerkin AMG-PCG */
+            ulg_mp_metal_dec_ctx_destroy(mctx);
+            mctx = NULL;
+            used_gpu = 0u;
+            gpu_ns = 0u;
+            memcpy(phi_inout, phi_backup, N * sizeof(double));
+            memset(p,  0, N * sizeof(double));
+            memset(ap, 0, N * sizeof(double));
+            dec_spmv(L0, phi_inout, ap);
+            double fb_norm2 = 0.0;
+            for (size_t i = 0u; i < N; ++i) {
+                r[i] = L0->bc[i] ? 0.0 : (r_init[i] - ap[i]);
+                fb_norm2 += r[i] * r[i];
+            }
+            init_res = sqrt(fb_norm2);
+            if (!isfinite(init_res)) {
+                pcg_failed = 1;
+                break;
+            }
+            continue;
+        }
+#endif
+        break;
+    }
+
+#ifdef __APPLE__
+    if (mctx) {
+        gpu_ns = ulg_mp_metal_dec_ctx_gpu_time_ns(mctx);
+        ulg_mp_metal_dec_ctx_destroy(mctx);
+    }
+    free(phi_backup);
+#endif
+    free(r); free(diag0); free(p); free(ap);
+
+    if (pcg_failed || !isfinite(final_res) || converged == 0u) {
+        return ULG_ERR_ENVELOPE_EXIT;
+    }
+    if (out_iters)       *out_iters       = iters_used;
+    if (out_init_res)    *out_init_res    = init_res;
+    if (out_final_res)   *out_final_res   = final_res;
+    if (out_converged)   *out_converged   = converged;
+    if (out_used_gpu)    *out_used_gpu    = used_gpu;
+    if (out_gpu_time_ns) *out_gpu_time_ns = gpu_ns;
+    return ULG_OK;
+}
+
+ulg_status_t ulg_mp_solve_dec_potential_ex(
+    const ulg_mp_dec_config_t* cfg,
+    uint32_t       use_gpu,
+    const double*  sigma,
+    const double*  rhs,
+    const uint8_t* dirichlet_mask,
+    const double*  dirichlet_val,
+    double*        phi_out,
+    ulg_mp_dec_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
+) {
+    if (!cfg || !sigma || !dirichlet_mask || !dirichlet_val || !phi_out) return ULG_ERR_INVALID_ARG;
+    if (use_gpu > 2u ||
+        cfg->nx < 2u || cfg->ny < 2u || cfg->nz < 2u || cfg->stress_bc_mode > 1u ||
+        cfg->max_iters > 100000u || cfg->pre_smooth > 1000u ||
+        cfg->post_smooth > 1000u || cfg->coarse_sweeps > 10000u) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    uint64_t n64 = (uint64_t)cfg->nx * (uint64_t)cfg->ny;
+    if (n64 > 262144ull || n64 * (uint64_t)cfg->nz > 262144ull) return ULG_ERR_CAPACITY;
+    const size_t N = (size_t)(n64 * (uint64_t)cfg->nz);
+
+    if (!isfinite(cfg->domain_len[0]) || cfg->domain_len[0] < 0.0 ||
+        !isfinite(cfg->domain_len[1]) || cfg->domain_len[1] < 0.0 ||
+        !isfinite(cfg->domain_len[2]) || cfg->domain_len[2] < 0.0) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    const double Lx = (cfg->domain_len[0] == 0.0) ? 1.0 : cfg->domain_len[0];
+    const double Ly = (cfg->domain_len[1] == 0.0) ? 1.0 : cfg->domain_len[1];
+    const double Lz = (cfg->domain_len[2] == 0.0) ? 1.0 : cfg->domain_len[2];
+
+    if (!isfinite(cfg->tol)  || cfg->tol  < 0.0 ||
+        !isfinite(cfg->mu0)  || cfg->mu0  < 0.0 ||
+        !isfinite(cfg->eps0) || cfg->eps0 < 0.0) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    const double mu0  = (cfg->mu0  == 0.0) ? ULG_MP_MU0_SI  : cfg->mu0;
+    const double eps0 = (cfg->eps0 == 0.0) ? ULG_MP_EPS0_SI : cfg->eps0;
+
+    size_t bc_count = 0u;
+    double sig_min = DBL_MAX, sig_max = 0.0;
+    for (size_t i = 0u; i < N; ++i) {
+        double s = sigma[i];
+        if (!isfinite(s) || s <= 0.0) return ULG_ERR_INVALID_ARG;
+        if (s < sig_min) sig_min = s;
+        if (s > sig_max) sig_max = s;
+        if (rhs && !isfinite(rhs[i])) return ULG_ERR_INVALID_ARG;
+        if (dirichlet_mask[i]) {
+            if (!isfinite(dirichlet_val[i])) return ULG_ERR_INVALID_ARG;
+            bc_count++;
+        }
+        if (cfg->mu_r && (!isfinite(cfg->mu_r[i]) || cfg->mu_r[i] <= 0.0)) return ULG_ERR_INVALID_ARG;
+        if (cfg->eps_r && (!isfinite(cfg->eps_r[i]) || cfg->eps_r[i] <= 0.0)) return ULG_ERR_INVALID_ARG;
+        if (cfg->b_field && (!isfinite(cfg->b_field[3u*i+0u]) || !isfinite(cfg->b_field[3u*i+1u]) || !isfinite(cfg->b_field[3u*i+2u]))) {
+            return ULG_ERR_INVALID_ARG;
+        }
+    }
+    if (bc_count == 0u) return ULG_ERR_INVALID_ARG;
+
+    const uint64_t t0 = mp_monotonic_ns();
+    const double hx = Lx / (double)cfg->nx;
+    const double hy = Ly / (double)cfg->ny;
+    const double hz = Lz / (double)cfg->nz;
+    const double inv_hx2 = 1.0 / (hx * hx);
+    const double inv_hy2 = 1.0 / (hy * hy);
+    const double inv_hz2 = 1.0 / (hz * hz);
+
+    dec_mg_level_t levels[16];
+    uint32_t n_levels = 0u;
+    ulg_status_t hst = dec_build_hierarchy(cfg, sigma, dirichlet_mask, inv_hx2, inv_hy2, inv_hz2, levels, &n_levels);
+    if (hst != ULG_OK) return hst;
+
+    double* phi    = (double*)calloc(N, sizeof(double));
+    double* r0_rhs = (double*)calloc(N, sizeof(double));
+    double* e_fld  = (double*)calloc(N * 3u, sizeof(double));
+    if (!phi || !r0_rhs || !e_fld) {
+        free(phi); free(r0_rhs); free(e_fld);
+        for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
+        return ULG_ERR_OOM;
+    }
+
+    const dec_mg_level_t* L0 = &levels[0];
+    for (size_t i = 0u; i < N; ++i) {
+        if (L0->bc[i]) { phi[i] = dirichlet_val[i]; r0_rhs[i] = 0.0; }
+        else           { phi[i] = 0.0;              r0_rhs[i] = rhs ? rhs[i] : 0.0; }
+    }
+    for (uint32_t iz = 0u; iz < cfg->nz; ++iz) {
+        for (uint32_t iy = 0u; iy < cfg->ny; ++iy) {
+            for (uint32_t ix = 0u; ix < cfg->nx; ++ix) {
+                size_t id = dec_idx3(ix, iy, iz, cfg->nx, cfg->ny);
+                double sc = sigma[id];
+                if (ix + 1u < cfg->nx) {
+                    size_t nb = id + 1u;
+                    double g = dec_harmonic(sc, sigma[nb]) * inv_hx2;
+                    if (!L0->bc[id] && L0->bc[nb])      r0_rhs[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r0_rhs[nb] += g * dirichlet_val[id];
                 }
-                for (size_t i = 0u; i < N; ++i) p[i] = L0->x[i] + beta * p[i];
-                rz = rz_new;
+                if (iy + 1u < cfg->ny) {
+                    size_t nb = id + (size_t)cfg->nx;
+                    double g = dec_harmonic(sc, sigma[nb]) * inv_hy2;
+                    if (!L0->bc[id] && L0->bc[nb])      r0_rhs[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r0_rhs[nb] += g * dirichlet_val[id];
+                }
+                if (iz + 1u < cfg->nz) {
+                    size_t nb = id + (size_t)cfg->nx * (size_t)cfg->ny;
+                    double g = dec_harmonic(sc, sigma[nb]) * inv_hz2;
+                    if (!L0->bc[id] && L0->bc[nb])      r0_rhs[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r0_rhs[nb] += g * dirichlet_val[id];
+                }
             }
         }
     }
 
-    if (pcg_failed || !isfinite(final_res) || converged == 0u) {
-        free(phi); free(r); free(r0_rhs); free(diag0); free(p); free(ap); free(e_fld);
+    uint32_t iters_used = 0u, converged = 0u, used_gpu = 0u;
+    double init_res = 0.0, final_res = 0.0;
+    uint64_t gpu_ns = 0u;
+    ulg_status_t sst = dec_solve_spd_pcg(
+        levels, n_levels, cfg, use_gpu, r0_rhs, phi,
+        &iters_used, &init_res, &final_res, &converged, &used_gpu, &gpu_ns
+    );
+    if (sst != ULG_OK) {
+        free(phi); free(r0_rhs); free(e_fld);
         for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
-        return ULG_ERR_ENVELOPE_EXIT;
+        return sst;
     }
+
+    const double contrast = fmax(1.0, sig_max / sig_min);
 
     /* Compute E = -grad(phi) and integrate continuous-traction Maxwell stress force */
     const double inv_hx = 1.0 / hx, inv_hy = 1.0 / hy, inv_hz = 1.0 / hz;
@@ -4102,14 +5945,16 @@ ulg_status_t ulg_mp_solve_dec_potential(
     }
 
     memcpy(phi_out, phi, N * sizeof(double));
-    free(phi); free(r); free(r0_rhs); free(diag0); free(p); free(ap); free(e_fld);
+    free(phi); free(r0_rhs); free(e_fld);
     for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
 
+    const uint64_t t1 = mp_monotonic_ns();
     if (out_stats) {
         memset(out_stats, 0, sizeof(*out_stats));
         out_stats->iterations           = iters_used;
         out_stats->converged            = converged;
         out_stats->mg_levels            = n_levels;
+        out_stats->used_gpu             = used_gpu;
         out_stats->initial_residual     = init_res;
         out_stats->final_residual       = final_res;
         out_stats->relative_residual    = (init_res > 0.0) ? (final_res / init_res) : 0.0;
@@ -4121,5 +5966,208 @@ ulg_status_t ulg_mp_solve_dec_potential(
         out_stats->electrostatic_energy = elec_energy;
         out_stats->magnetic_energy      = mag_energy;
     }
+    if (out_gpu_stats) {
+        memset(out_gpu_stats, 0, sizeof(*out_gpu_stats));
+        out_gpu_stats->used_gpu     = used_gpu;
+        out_gpu_stats->gpu_time_ns  = gpu_ns;
+        out_gpu_stats->host_time_ns = (t1 >= t0) ? (t1 - t0) : 1u;
+    }
     return ULG_OK;
+}
+
+ulg_status_t ulg_mp_solve_dec_potential(
+    const ulg_mp_dec_config_t* cfg,
+    const double*  sigma,
+    const double*  rhs,
+    const uint8_t* dirichlet_mask,
+    const double*  dirichlet_val,
+    double*        phi_out,
+    ulg_mp_dec_stats_t* out_stats
+) {
+    return ulg_mp_solve_dec_potential_ex(
+        cfg, 0u, sigma, rhs, dirichlet_mask, dirichlet_val, phi_out, out_stats, NULL
+    );
+}
+
+ulg_status_t ulg_mp_dec_adjoint(
+    const ulg_mp_dec_config_t* cfg,
+    const double*  sigma,
+    const double*  rhs,
+    const uint8_t* dirichlet_mask,
+    const double*  dirichlet_val,
+    const double*  dL_dphi_out,
+    double*        phi_out,
+    double*        dL_dsigma_out,
+    double*        dL_drhs_out
+) {
+    if (!cfg || !sigma || !dirichlet_mask || !dirichlet_val) return ULG_ERR_INVALID_ARG;
+    if (cfg->nx < 2u || cfg->ny < 2u || cfg->nz < 2u || cfg->stress_bc_mode > 1u ||
+        cfg->max_iters > 100000u || cfg->pre_smooth > 1000u ||
+        cfg->post_smooth > 1000u || cfg->coarse_sweeps > 10000u) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    uint64_t n64 = (uint64_t)cfg->nx * (uint64_t)cfg->ny;
+    if (n64 > 262144ull || n64 * (uint64_t)cfg->nz > 262144ull) return ULG_ERR_CAPACITY;
+    const size_t N = (size_t)(n64 * (uint64_t)cfg->nz);
+
+    if (!isfinite(cfg->domain_len[0]) || cfg->domain_len[0] < 0.0 ||
+        !isfinite(cfg->domain_len[1]) || cfg->domain_len[1] < 0.0 ||
+        !isfinite(cfg->domain_len[2]) || cfg->domain_len[2] < 0.0 ||
+        !isfinite(cfg->tol) || cfg->tol < 0.0) {
+        return ULG_ERR_INVALID_ARG;
+    }
+    const double Lx = (cfg->domain_len[0] == 0.0) ? 1.0 : cfg->domain_len[0];
+    const double Ly = (cfg->domain_len[1] == 0.0) ? 1.0 : cfg->domain_len[1];
+    const double Lz = (cfg->domain_len[2] == 0.0) ? 1.0 : cfg->domain_len[2];
+
+    size_t bc_count = 0u;
+    for (size_t i = 0u; i < N; ++i) {
+        if (!isfinite(sigma[i]) || sigma[i] <= 0.0) return ULG_ERR_INVALID_ARG;
+        if (rhs && !isfinite(rhs[i])) return ULG_ERR_INVALID_ARG;
+        if (dL_dphi_out && !isfinite(dL_dphi_out[i])) return ULG_ERR_INVALID_ARG;
+        if (dirichlet_mask[i]) {
+            if (!isfinite(dirichlet_val[i])) return ULG_ERR_INVALID_ARG;
+            bc_count++;
+        }
+    }
+    if (bc_count == 0u) return ULG_ERR_INVALID_ARG;
+
+    const double hx = Lx / (double)cfg->nx;
+    const double hy = Ly / (double)cfg->ny;
+    const double hz = Lz / (double)cfg->nz;
+    const double inv_hx2 = 1.0 / (hx * hx);
+    const double inv_hy2 = 1.0 / (hy * hy);
+    const double inv_hz2 = 1.0 / (hz * hz);
+
+    dec_mg_level_t levels[16];
+    uint32_t n_levels = 0u;
+    ulg_status_t hst = dec_build_hierarchy(cfg, sigma, dirichlet_mask, inv_hx2, inv_hy2, inv_hz2, levels, &n_levels);
+    if (hst != ULG_OK) return hst;
+
+    double* sig_copy = (double*)malloc(N * sizeof(double));
+    double* phi      = (double*)calloc(N, sizeof(double));
+    double* r_fwd    = (double*)calloc(N, sizeof(double));
+    double* lam      = (double*)calloc(N, sizeof(double));
+    double* r_adj    = (double*)calloc(N, sizeof(double));
+    double* g_sig    = (double*)calloc(N, sizeof(double));
+    if (!sig_copy || !phi || !r_fwd || !lam || !r_adj || !g_sig) {
+        free(sig_copy); free(phi); free(r_fwd); free(lam); free(r_adj); free(g_sig);
+        for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
+        return ULG_ERR_OOM;
+    }
+
+    /* Copy inputs BEFORE writing any outputs (100% pointer-aliasing safe) */
+    memcpy(sig_copy, sigma, N * sizeof(double));
+    const dec_mg_level_t* L0 = &levels[0];
+    int has_adj_rhs = 0;
+    for (size_t i = 0u; i < N; ++i) {
+        if (L0->bc[i]) {
+            phi[i]   = dirichlet_val[i];
+            r_fwd[i] = 0.0;
+            r_adj[i] = 0.0;
+        } else {
+            phi[i]   = 0.0;
+            r_fwd[i] = rhs ? rhs[i] : 0.0;
+            r_adj[i] = dL_dphi_out ? dL_dphi_out[i] : 0.0;
+            if (r_adj[i] != 0.0) has_adj_rhs = 1;
+        }
+    }
+    for (uint32_t iz = 0u; iz < cfg->nz; ++iz) {
+        for (uint32_t iy = 0u; iy < cfg->ny; ++iy) {
+            for (uint32_t ix = 0u; ix < cfg->nx; ++ix) {
+                size_t id = dec_idx3(ix, iy, iz, cfg->nx, cfg->ny);
+                double sc = sig_copy[id];
+                if (ix + 1u < cfg->nx) {
+                    size_t nb = id + 1u;
+                    double g = dec_harmonic(sc, sig_copy[nb]) * inv_hx2;
+                    if (!L0->bc[id] && L0->bc[nb])      r_fwd[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r_fwd[nb] += g * dirichlet_val[id];
+                }
+                if (iy + 1u < cfg->ny) {
+                    size_t nb = id + (size_t)cfg->nx;
+                    double g = dec_harmonic(sc, sig_copy[nb]) * inv_hy2;
+                    if (!L0->bc[id] && L0->bc[nb])      r_fwd[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r_fwd[nb] += g * dirichlet_val[id];
+                }
+                if (iz + 1u < cfg->nz) {
+                    size_t nb = id + (size_t)cfg->nx * (size_t)cfg->ny;
+                    double g = dec_harmonic(sc, sig_copy[nb]) * inv_hz2;
+                    if (!L0->bc[id] && L0->bc[nb])      r_fwd[id] += g * dirichlet_val[nb];
+                    else if (L0->bc[id] && !L0->bc[nb]) r_fwd[nb] += g * dirichlet_val[id];
+                }
+            }
+        }
+    }
+
+    /* Forward SPD solve: A(sigma) * phi = b */
+    ulg_status_t st = dec_solve_spd_pcg(
+        levels, n_levels, cfg, 0u, r_fwd, phi,
+        NULL, NULL, NULL, NULL, NULL, NULL
+    );
+
+    /* Adjoint SPD solve: A(sigma)^T * lam = A(sigma) * lam = dL_dphi (O(1) extra solve!) */
+    if (st == ULG_OK && has_adj_rhs) {
+        st = dec_solve_spd_pcg(
+            levels, n_levels, cfg, 0u, r_adj, lam,
+            NULL, NULL, NULL, NULL, NULL, NULL
+        );
+    }
+
+    /* Exact chain rule through harmonic face conductances + Dirichlet boundary faces */
+    if (st == ULG_OK && has_adj_rhs && dL_dsigma_out) {
+        for (uint32_t iz = 0u; iz < cfg->nz; ++iz) {
+            for (uint32_t iy = 0u; iy < cfg->ny; ++iy) {
+                for (uint32_t ix = 0u; ix < cfg->nx; ++ix) {
+                    size_t id = dec_idx3(ix, iy, iz, cfg->nx, cfg->ny);
+                    double sa = sig_copy[id];
+                    if (ix + 1u < cfg->nx) {
+                        size_t nb = id + 1u;
+                        if (!(L0->bc[id] && L0->bc[nb])) {
+                            double sb = sig_copy[nb], sum = sa + sb;
+                            double ra = sa / sum, rb = sb / sum;
+                            double dL_dg = -(lam[id] - lam[nb]) * (phi[id] - phi[nb]);
+                            g_sig[id] += dL_dg * (2.0 * inv_hx2 * rb * rb);
+                            g_sig[nb] += dL_dg * (2.0 * inv_hx2 * ra * ra);
+                        }
+                    }
+                    if (iy + 1u < cfg->ny) {
+                        size_t nb = id + (size_t)cfg->nx;
+                        if (!(L0->bc[id] && L0->bc[nb])) {
+                            double sb = sig_copy[nb], sum = sa + sb;
+                            double ra = sa / sum, rb = sb / sum;
+                            double dL_dg = -(lam[id] - lam[nb]) * (phi[id] - phi[nb]);
+                            g_sig[id] += dL_dg * (2.0 * inv_hy2 * rb * rb);
+                            g_sig[nb] += dL_dg * (2.0 * inv_hy2 * ra * ra);
+                        }
+                    }
+                    if (iz + 1u < cfg->nz) {
+                        size_t nb = id + (size_t)cfg->nx * (size_t)cfg->ny;
+                        if (!(L0->bc[id] && L0->bc[nb])) {
+                            double sb = sig_copy[nb], sum = sa + sb;
+                            double ra = sa / sum, rb = sb / sum;
+                            double dL_dg = -(lam[id] - lam[nb]) * (phi[id] - phi[nb]);
+                            g_sig[id] += dL_dg * (2.0 * inv_hz2 * rb * rb);
+                            g_sig[nb] += dL_dg * (2.0 * inv_hz2 * ra * ra);
+                        }
+                    }
+                }
+            }
+        }
+        for (size_t i = 0u; i < N; ++i) {
+            if (!isfinite(g_sig[i]) || !isfinite(lam[i])) {
+                st = ULG_ERR_ENVELOPE_EXIT;
+                break;
+            }
+        }
+    }
+
+    if (st == ULG_OK) {
+        if (phi_out)       memcpy(phi_out,       phi,   N * sizeof(double));
+        if (dL_dsigma_out) memcpy(dL_dsigma_out, g_sig, N * sizeof(double));
+        if (dL_drhs_out)   memcpy(dL_drhs_out,   lam,   N * sizeof(double));
+    }
+
+    free(sig_copy); free(phi); free(r_fwd); free(lam); free(r_adj); free(g_sig);
+    for (uint32_t k = 0u; k < n_levels; ++k) dec_level_free(&levels[k]);
+    return st;
 }

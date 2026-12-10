@@ -11,6 +11,6 @@
   "rejectedCleanups": 0,
   "step65Rejected": true,
   "sparseBrickTotalBricks": 64,
-  "submitWallMs": 0.7000000476837158,
+  "submitWallMs": 0.10000002384185791,
   "gpuErrorCount": 0
 }

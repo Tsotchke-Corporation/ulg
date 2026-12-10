@@ -402,13 +402,37 @@ test('Cherenkov runtime regression gates: descriptor signature stability, ambien
   assert.ok(transferSrc.includes('let preserved_rest_volume ='), 'sphPhaseCarrierTransferGpu must preserve continuing-carrier rest volume V0 alongside J');
 
   // Fused no-full mechanics sequence must block when rigidBodies or deformableSolidSurfaces are present
-  const mlsStepSrc = fs.readFileSync(path.join(ROOT, 'src/runtime/sph/sphMlsMpmGpuStep.js'), 'utf8');
+  const mlsStepSrc = [
+    'src/runtime/sph/sphMlsMpmGpuStep.js',
+    'src/runtime/sph/sphMlsMpmStepContracts.js',
+    'src/runtime/sph/sphMlsMpmGpuSummary.js',
+    'src/runtime/sph/sphMlsMpmPostMechanicsClosure.js',
+    'src/runtime/sph/sphMlsMpmWgslVariants.js',
+    'src/runtime/sph/sphMlsMpmProductHistoryArena.js',
+    'src/runtime/sph/sphMlsMpmProductHistoryMerge.js',
+    'src/runtime/sph/sphMlsMpmOpticsAndContinuation.js',
+    'src/runtime/sph/sphMlsMpmFusedSpatialAndParams.js',
+    'src/runtime/sph/sphMlsMpmStepDiagnosticsAndAdoption.js',
+    'src/runtime/sph/sphMlsMpmMechanicsStageTasks.js',
+    'src/runtime/sph/sphMlsMpmGasEosAndPressureStageTasks.js',
+    'src/runtime/sph/sphMlsMpmStageLaneAndPublicationHelpers.js'
+  ].map((relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8')).join('\n');
   assert.ok(mlsStepSrc.includes("'rigid-solid-bodies-require-per-step-lane'"), 'fusedSequenceCustomRunnerBlockers must block when rigidBodies are active');
   assert.ok(mlsStepSrc.includes("'deformable-solid-surfaces-require-per-step-lane'"), 'fusedSequenceCustomRunnerBlockers must block when deformableSolidSurfaces are active');
 
   // Page-native / mobile single-device scene must tick nuclear decay and draw volumetric Cherenkov
   // with transactional staging isolation and compact-position layout guarding
-  const sceneSrc = fs.readFileSync(path.join(ROOT, 'src/visualization/sphPhaseScene.js'), 'utf8');
+  const sceneSrc = [
+    'src/visualization/sphPhaseScene.js',
+    'src/visualization/sphPhaseSceneContracts.js',
+    'src/visualization/sphSceneOverlayRenderPassRunner.js',
+    'src/visualization/sphSceneCandidateCommitAndScheduler.js',
+    'src/visualization/sphSceneNativeSurfaceTransactionHelpers.js',
+    'src/visualization/sphSceneStagedCandidatePresentation.js',
+    'src/visualization/sphSceneForegroundValidationRunner.js',
+    'src/visualization/sphSceneSurfaceBridgeAndExtensionRunners.js',
+    'src/visualization/sphSceneSurfaceBatchAndStateRunners.js'
+  ].map((relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8')).join('\n');
   assert.ok(sceneSrc.includes('encodeSphNuclearDecayAndCherenkovTick'), 'sphPhaseScene.js must tick GPU nuclear decay on page-native/mobile route');
   assert.ok(sceneSrc.includes('createSphCherenkovVolumetricRenderer'), 'sphPhaseScene.js must render 3D volumetric Cherenkov on page-native/mobile route');
   assert.ok(sceneSrc.includes('!nuclearStagingIsolated || (!needsSeed && preExistingMatchingRenderer)'), 'sphPhaseScene.js must enforce transactional staging isolation');

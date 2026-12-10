@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import {
+  promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord
+} from '../src/visualization/sphSceneInterfaceAndOpticalRunners.js';
+import {
+  publishMlsMpmResidentStepArtifactsRecord
+} from '../src/visualization/sphSceneMlsMpmStageRunners.js';
+import {
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_ROW_LANES,
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_STATUS,
   SPH_DISPERSED_MEDIUM_OPTICAL_MORPHOLOGY_MODEL,
@@ -1421,26 +1427,19 @@ test('SPH scene phase-volume overlay release remains retryable after an authoriz
 });
 
 test('SPH scene publication forwards the prior resident final-consumer capability to both next-tick replacements', () => {
-  const source = Function.prototype.toString.call(createSphPhaseScene);
-  const promotionStart = source.indexOf(
-    'function promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecution'
+  const promotionSource = Function.prototype.toString.call(
+    promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord
   );
-  const promotionEnd = source.indexOf('\n  function ', promotionStart + 1);
-  const publicationStart = source.indexOf(
-    'function publishMlsMpmResidentStepArtifacts'
+  const publicationSource = Function.prototype.toString.call(
+    publishMlsMpmResidentStepArtifactsRecord
   );
-  const publicationEnd = source.indexOf('\n  function ', publicationStart + 1);
 
-  assert.ok(promotionStart >= 0);
-  assert.ok(promotionEnd > promotionStart);
-  assert.ok(publicationStart >= 0);
-  assert.ok(publicationEnd > publicationStart);
   assert.match(
-    source.slice(promotionStart, promotionEnd),
-    /publishSphResidentPressureInterfaceState\(nextState,\s*\{\s*queueOrderedFinalConsumer:\s*execution\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null\s*\}\)/
+    promotionSource,
+    /(?:ctx\.)?publishSphResidentPressureInterfaceState\(nextState,\s*\{\s*queueOrderedFinalConsumer:\s*execution\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null\s*\}\)/
   );
   assert.match(
-    source.slice(publicationStart, publicationEnd),
+    publicationSource,
     /releaseSchroederPhaseVolumeOverlayTransfer\?\.\(\{[\s\S]*?queueOrderedFinalConsumer:\s*publishedExecution\s*\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null/
   );
 });

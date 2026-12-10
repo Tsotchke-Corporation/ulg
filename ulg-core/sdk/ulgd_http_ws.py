@@ -387,7 +387,7 @@ class UlgDaemonState:
         return {
             "status": "ok",
             "server": "ulgd-http-ws",
-            "version": "2.1.0",
+            "version": "2.2.0",
             "abi_version": f"0x{ULG_WORLD_ABI_VERSION:08x}",
             "multiphysics_abi_version": f"0x{ULG_MULTIPHYSICS_ABI_VERSION:08x}",
             "abi_fingerprint": ULG_WORLD_ABI_FINGERPRINT,
@@ -395,7 +395,14 @@ class UlgDaemonState:
             "metal_gpu_available": metal_ok,
             "metal_device": metal_dev,
             "multiphysics_metal_available": mp_client.metal_available(),
-            "endpoints": ["/health", "/rpc", "/checkpoint.pb", "/ws", "/v1/multiphysics/step"],
+            "endpoints": [
+                "/health",
+                "/rpc",
+                "/checkpoint.pb",
+                "/ws",
+                "/v1/multiphysics/step",
+                "/v1/multiphysics/adjoint",
+            ],
         }
 
     def handle_multiphysics_step(self, payload: Any) -> dict[str, Any]:
@@ -544,6 +551,11 @@ class UlgDaemonState:
                 )
             bc_mode = _req_int("bc_mode", 0, 2, default=0)
             mode = _req_int("mode", 0, 1, default=ULG_MP_NUC_MODE_TRANSIENT)
+            use_gpu = _req_int("use_gpu", 0, 2, default=0)
+            if use_gpu != 0 and n_steps > 2000:
+                raise ValueError(
+                    f"neutronics_6group GPU n_steps ({n_steps}) exceeds daemon watchdog limit 2000"
+                )
             raw_scale = payload.get("use_keff_scaling", True)
             if not isinstance(raw_scale, bool):
                 raise ValueError("use_keff_scaling must be a boolean")
@@ -575,6 +587,7 @@ class UlgDaemonState:
                     mode=mode,
                     use_keff_scaling=raw_scale,
                     max_power_iters=max_power_iters,
+                    use_gpu=use_gpu,
                     D=d_arg,
                     sigma_t=st_arg,
                     nu_sigma_f=nsf_arg,
@@ -596,11 +609,16 @@ class UlgDaemonState:
             n_cells = len(species) // 8
             dt = _req_float("dt", gt_zero=True, default=1e-3)
             n_steps = _req_int("n_steps", 1, 10000, default=200)
+            use_gpu = _req_int("use_gpu", 0, 2, default=0)
             max_substeps = 32
             if n_cells * n_steps * max_substeps > 2_000_000:
                 raise ValueError(
                     f"chemistry_rosenbrock2 work n_cells*n_steps*32 ({n_cells * n_steps * max_substeps}) "
                     "exceeds daemon limit 2000000"
+                )
+            if use_gpu != 0 and n_steps > 2000:
+                raise ValueError(
+                    f"chemistry_rosenbrock2 GPU n_steps ({n_steps}) exceeds daemon watchdog limit 2000"
                 )
             temp_k = _req_float("temp_k", gt_zero=True, default=1400.0)
             cell_temp_k = _req_float_list("cell_temp_k", exact_len=n_cells, optional=True)
@@ -621,6 +639,7 @@ class UlgDaemonState:
                     b_exp=b_exp,
                     Ea_R=ea_r,
                     K_eq_inv=k_eq,
+                    use_gpu=use_gpu,
                 )
             finally:
                 self._mp_semaphore.release()
@@ -687,6 +706,7 @@ class UlgDaemonState:
             eps_r = _req_float_list("eps_r", exact_len=n, optional=True)
             body_mask = _req_int_list("body_mask", exact_len=n, min_v=0, max_v=1, optional=True)
             stress_bc = _req_int("stress_bc_mode", 0, 1, default=0)
+            use_gpu = _req_int("use_gpu", 0, 2, default=0)
             if not self._mp_semaphore.acquire(timeout=0.2):
                 raise UlgBusyError("Multiphysics solver concurrency limit reached")
             try:
@@ -695,10 +715,292 @@ class UlgDaemonState:
                     nx=nx, ny=ny, nz=nz, rhs=rhs, domain_len=domain_len,
                     max_iters=max_iters, tol=tol, b_field=b_field,
                     mu_r=mu_r, eps_r=eps_r, body_mask=body_mask, stress_bc_mode=stress_bc,
+                    use_gpu=use_gpu,
                 )
             finally:
                 self._mp_semaphore.release()
             return {"solver": solver, "phi": phi_out, "stats": stats}
+
+        raise ValueError(
+            f"Unknown multiphysics solver {solver!r}; expected one of "
+            "fvm_hllc, neutronics_6group, chemistry_rosenbrock2, accel_vay_boris, dec_potential"
+        )
+
+    def handle_multiphysics_adjoint(self, payload: Any) -> dict[str, Any]:
+        """Strict schema/size/NaN-validated dispatcher for `POST /v1/multiphysics/adjoint` (all 5 solvers)."""
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object")
+
+        solver = payload.get("solver")
+        if not isinstance(solver, str):
+            raise ValueError("Missing or non-string required field: solver")
+
+        def _req_int(key: str, min_v: int, max_v: int, default: int | None = None) -> int:
+            raw = payload.get(key, default)
+            if raw is None or isinstance(raw, bool) or not isinstance(raw, int):
+                raise ValueError(f"{key} must be an integer in [{min_v}, {max_v}]")
+            if raw < min_v or raw > max_v:
+                raise ValueError(f"{key} out of bounds [{min_v}, {max_v}]: {raw}")
+            return raw
+
+        def _req_float(
+            key: str,
+            *,
+            min_v: float | None = None,
+            max_v: float | None = None,
+            gt_zero: bool = False,
+            default: float | None = None,
+        ) -> float:
+            raw = payload.get(key, default)
+            if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise ValueError(f"{key} must be a finite number")
+            val = float(raw)
+            if not math.isfinite(val):
+                raise ValueError(f"{key} must be finite")
+            if gt_zero and not (val > 0.0):
+                raise ValueError(f"{key} must be > 0")
+            if min_v is not None and val < min_v:
+                raise ValueError(f"{key} must be >= {min_v}")
+            if max_v is not None and val > max_v:
+                raise ValueError(f"{key} must be <= {max_v}")
+            return val
+
+        def _req_float_list(
+            key: str,
+            *,
+            alias: str | None = None,
+            min_len: int = 1,
+            max_len: int = 65536,
+            exact_len: int | None = None,
+            optional: bool = False,
+        ) -> list[float] | None:
+            use_key = key if (key in payload and payload[key] is not None) else alias
+            if use_key is None or use_key not in payload or payload[use_key] is None:
+                if optional:
+                    return None
+                raise ValueError(f"Missing required array field: {key}")
+            raw = payload[use_key]
+            if not isinstance(raw, list):
+                raise ValueError(f"{use_key} must be a JSON array")
+            if exact_len is not None:
+                if len(raw) != exact_len:
+                    raise ValueError(f"{use_key} must have exact length {exact_len}, got {len(raw)}")
+            elif len(raw) < min_len or len(raw) > max_len:
+                raise ValueError(f"{use_key} length must be in [{min_len}, {max_len}], got {len(raw)}")
+            out: list[float] = []
+            for x in raw:
+                if isinstance(x, bool) or not isinstance(x, (int, float)):
+                    raise ValueError(f"{use_key} entries must be finite numbers")
+                fx = float(x)
+                if not math.isfinite(fx):
+                    raise ValueError(f"{use_key} contains non-finite number")
+                out.append(fx)
+            return out
+
+        def _req_int_list(
+            key: str,
+            *,
+            exact_len: int,
+            min_v: int = 0,
+            max_v: int = 255,
+            optional: bool = False,
+        ) -> list[int] | None:
+            if key not in payload or payload[key] is None:
+                if optional:
+                    return None
+                raise ValueError(f"Missing required array field: {key}")
+            raw = payload[key]
+            if not isinstance(raw, list) or len(raw) != exact_len:
+                raise ValueError(f"{key} must be a JSON integer array of length {exact_len}")
+            out: list[int] = []
+            for x in raw:
+                if isinstance(x, bool) or not isinstance(x, int) or x < min_v or x > max_v:
+                    raise ValueError(f"{key} entries must be integers in [{min_v}, {max_v}]")
+                out.append(x)
+            return out
+
+        mp = UlgMultiphysicsClient()
+
+        if solver == "fvm_hllc":
+            rho0 = _req_float_list("rho0", min_len=2, max_len=8192)
+            assert rho0 is not None
+            n_cells = len(rho0)
+            p0 = _req_float_list("p0", exact_len=n_cells)
+            assert p0 is not None
+            u0 = _req_float_list("u0", exact_len=n_cells, optional=True)
+            dL_drho = _req_float_list("dL_drho_out", exact_len=n_cells, optional=True)
+            dL_du = _req_float_list("dL_du_out", exact_len=n_cells, optional=True)
+            dL_dp = _req_float_list("dL_dp_out", exact_len=n_cells, optional=True)
+            dL_dE = _req_float_list("dL_dE_out", exact_len=n_cells, optional=True)
+            dx = _req_float("dx", gt_zero=True)
+            dt = _req_float("dt", gt_zero=True)
+            n_steps = _req_int("n_steps", 1, 2000, default=1)
+            if n_cells * n_steps > 1_000_000:
+                raise ValueError(
+                    f"fvm_hllc adjoint work n_cells*n_steps ({n_cells * n_steps}) exceeds daemon limit 1000000"
+                )
+            gamma = _req_float("gamma", min_v=1.0001, max_v=10.0, default=1.4)
+            bc_mode = _req_int("bc_mode", 0, 1, default=0)
+            cfl_max = _req_float("cfl_max", gt_zero=True, max_v=ULG_MP_FVM_MAX_CFL, default=ULG_MP_FVM_MAX_CFL)
+            rho_floor = _req_float("rho_floor", gt_zero=True, default=1e-8)
+            p_floor = _req_float("p_floor", gt_zero=True, default=1e-8)
+            if not self._mp_semaphore.acquire(timeout=0.2):
+                raise UlgBusyError("Multiphysics solver concurrency limit reached")
+            try:
+                res = mp.fvm_adjoint(
+                    rho0, p0, u0=u0,
+                    dL_drho_out=dL_drho, dL_du_out=dL_du, dL_dp_out=dL_dp, dL_dE_out=dL_dE,
+                    dx=dx, dt=dt, n_steps=n_steps, gamma=gamma, bc_mode=bc_mode,
+                    cfl_max=cfl_max, rho_floor=rho_floor, p_floor=p_floor,
+                )
+            finally:
+                self._mp_semaphore.release()
+            return {"solver": solver, **res}
+
+        if solver == "accel_vay_boris":
+            q_over_m = _req_float_list("q_over_m", min_len=1, max_len=16384)
+            assert q_over_m is not None
+            n = len(q_over_m)
+            pos0 = _req_float_list("pos0", alias="pos", exact_len=3 * n)
+            u0 = _req_float_list("u0", alias="u_vel", exact_len=3 * n)
+            assert pos0 is not None and u0 is not None
+            e_field = _req_float_list("E_field", exact_len=3, optional=True) or [0.0, 0.0, 0.0]
+            b_field = _req_float_list("B_field", exact_len=3, optional=True) or [0.0, 0.0, 0.0]
+            dt = _req_float("dt", gt_zero=True, default=1e-10)
+            n_steps = _req_int("n_steps", 1, 10000, default=1)
+            if n * n_steps > 1_000_000:
+                raise ValueError(
+                    f"accel_vay_boris adjoint work n_particles*n_steps ({n * n_steps}) exceeds daemon limit 1000000"
+                )
+            c_light = _req_float("c_light", gt_zero=True, default=ULG_MP_C_LIGHT_SI)
+            dL_dpos = _req_float_list("dL_dpos_out", exact_len=3 * n, optional=True)
+            dL_du = _req_float_list("dL_du_out", exact_len=3 * n, optional=True)
+            dL_dgam = _req_float_list("dL_dgamma_out", exact_len=n, optional=True)
+            if not self._mp_semaphore.acquire(timeout=0.2):
+                raise UlgBusyError("Multiphysics solver concurrency limit reached")
+            try:
+                res = mp.vay_adjoint(
+                    pos0, u0, q_over_m,
+                    E_field=e_field, B_field=b_field, dt=dt, n_steps=n_steps, c_light=c_light,
+                    dL_dpos_out=dL_dpos, dL_du_out=dL_du, dL_dgamma_out=dL_dgam,
+                )
+            finally:
+                self._mp_semaphore.release()
+            return {"solver": solver, **res}
+
+        if solver == "chemistry_rosenbrock2":
+            species0 = _req_float_list("species0", alias="species", min_len=8, max_len=4096 * 8)
+            assert species0 is not None
+            if len(species0) % 8 != 0:
+                raise ValueError("species0 length must be a multiple of 8")
+            n_cells = len(species0) // 8
+            dt = _req_float("dt", gt_zero=True, default=1e-3)
+            n_steps = _req_int("n_steps", 1, 5000, default=1)
+            if n_cells * n_steps * 32 > 1_000_000:
+                raise ValueError(
+                    f"chemistry_rosenbrock2 adjoint work n_cells*n_steps*32 ({n_cells * n_steps * 32}) "
+                    "exceeds daemon limit 1000000"
+                )
+            temp_k = _req_float("temp_k", gt_zero=True, default=1400.0)
+            cell_temp_k = _req_float_list("cell_temp_k", exact_len=n_cells, optional=True)
+            a_pre = _req_float_list("A_pre", exact_len=3, optional=True)
+            b_exp = _req_float_list("b_exp", exact_len=3, optional=True)
+            ea_r = _req_float_list("Ea_R", exact_len=3, optional=True)
+            k_eq = _req_float_list("K_eq_inv", exact_len=3, optional=True)
+            dL_dsp = _req_float_list("dL_dspecies_out", exact_len=8 * n_cells, optional=True)
+            if not self._mp_semaphore.acquire(timeout=0.2):
+                raise UlgBusyError("Multiphysics solver concurrency limit reached")
+            try:
+                res = mp.chemistry_adjoint(
+                    species0, dL_dspecies_out=dL_dsp, dt=dt, n_steps=n_steps,
+                    temp_k=temp_k, cell_temp_k=cell_temp_k,
+                    A_pre=a_pre, b_exp=b_exp, Ea_R=ea_r, K_eq_inv=k_eq,
+                )
+            finally:
+                self._mp_semaphore.release()
+            return {"solver": solver, **res}
+
+        if solver == "neutronics_6group":
+            n_cells = _req_int("n_cells", 1, 2048, default=1)
+            n_groups = _req_int("n_energy_groups", 1, 6, default=2)
+            n_steps = _req_int("n_steps", 1, 2000, default=1)
+            max_power_iters = _req_int("max_power_iters", 1, 4096, default=2000)
+            if n_cells * n_groups * n_steps > 500_000:
+                raise ValueError(
+                    f"neutronics_6group adjoint work n_cells*n_groups*n_steps ({n_cells * n_groups * n_steps}) "
+                    "exceeds daemon limit 500000"
+                )
+            bc_mode = _req_int("bc_mode", 0, 2, default=0)
+            raw_scale = payload.get("use_keff_scaling", False)
+            if not isinstance(raw_scale, bool):
+                raise ValueError("use_keff_scaling must be a boolean")
+            dx = _req_float("dx", gt_zero=True, default=5.0)
+            dt = _req_float("dt", gt_zero=True, default=0.01)
+            k_ref = _req_float("k_ref", min_v=0.0, default=0.0)
+            keff_tol = _req_float("keff_tol", gt_zero=True, max_v=1.0, default=1e-14)
+            phi0 = _req_float_list("phi0", alias="phi", exact_len=n_cells * n_groups)
+            prec0 = _req_float_list("prec0", alias="precursors", exact_len=n_cells * 6)
+            assert phi0 is not None and prec0 is not None
+            d_arg = _req_float_list("D", exact_len=n_groups, optional=True)
+            st_arg = _req_float_list("sigma_t", exact_len=n_groups, optional=True)
+            nsf_arg = _req_float_list("nu_sigma_f", exact_len=n_groups, optional=True)
+            chi_arg = _req_float_list("chi", exact_len=n_groups, optional=True)
+            ss_arg = _req_float_list("sigma_s", min_len=1, max_len=36, optional=True)
+            iv_arg = _req_float_list("inv_v", exact_len=n_groups, optional=True)
+            beta_arg = _req_float_list("beta", exact_len=6, optional=True)
+            lam_arg = _req_float_list("lambda", alias="lam", exact_len=6, optional=True)
+            cell_sa = _req_float_list("cell_sigma_a", exact_len=n_cells * n_groups, optional=True)
+            cell_nsf = _req_float_list("cell_nu_sigma_f", exact_len=n_cells * n_groups, optional=True)
+            dL_dphi = _req_float_list("dL_dphi_out", exact_len=n_cells * n_groups, optional=True)
+            dL_dprec = _req_float_list("dL_dprec_out", exact_len=n_cells * 6, optional=True)
+            if not self._mp_semaphore.acquire(timeout=0.2):
+                raise UlgBusyError("Multiphysics solver concurrency limit reached")
+            try:
+                res = mp.neutronics_adjoint(
+                    phi0, prec0,
+                    n_cells=n_cells, n_energy_groups=n_groups, n_steps=n_steps,
+                    dx=dx, dt=dt, bc_mode=bc_mode, use_keff_scaling=raw_scale,
+                    k_ref=k_ref, keff_tol=keff_tol, max_power_iters=max_power_iters,
+                    D=d_arg, sigma_t=st_arg, nu_sigma_f=nsf_arg, chi=chi_arg,
+                    sigma_s=ss_arg, inv_v=iv_arg, beta=beta_arg, lam=lam_arg,
+                    cell_sigma_a=cell_sa, cell_nu_sigma_f=cell_nsf,
+                    dL_dphi_out=dL_dphi, dL_dprec_out=dL_dprec,
+                )
+            finally:
+                self._mp_semaphore.release()
+            return {"solver": solver, **res}
+
+        if solver == "dec_potential":
+            nx = _req_int("nx", 2, 64)
+            ny = _req_int("ny", 2, 64)
+            nz = _req_int("nz", 2, 64)
+            n = nx * ny * nz
+            if n > 32768:
+                raise ValueError(f"DEC grid size {n} exceeds daemon limit 32768")
+            max_iters = _req_int("max_iters", 1, 2000, default=120)
+            if n * max_iters > 4_000_000:
+                raise ValueError(
+                    f"dec_potential adjoint work n*max_iters ({n * max_iters}) exceeds daemon limit 4000000"
+                )
+            sigma = _req_float_list("sigma", alias="kappa", exact_len=n)
+            dmask = _req_int_list("dirichlet_mask", exact_len=n, min_v=0, max_v=1)
+            dval = _req_float_list("dirichlet_val", exact_len=n)
+            assert sigma is not None and dmask is not None and dval is not None
+            rhs = _req_float_list("rhs", exact_len=n, optional=True)
+            dL_dphi = _req_float_list("dL_dphi_out", exact_len=n, optional=True)
+            domain_len = _req_float_list("domain_len", exact_len=3, optional=True) or [1.0, 1.0, 1.0]
+            tol = _req_float("tol", gt_zero=True, max_v=1.0, default=1e-13)
+            if not self._mp_semaphore.acquire(timeout=0.2):
+                raise UlgBusyError("Multiphysics solver concurrency limit reached")
+            try:
+                res = mp.dec_adjoint(
+                    sigma, dmask, dval,
+                    nx=nx, ny=ny, nz=nz, rhs=rhs, dL_dphi_out=dL_dphi,
+                    domain_len=domain_len, max_iters=max_iters, tol=tol,
+                )
+            finally:
+                self._mp_semaphore.release()
+            return {"solver": solver, **res}
 
         raise ValueError(
             f"Unknown multiphysics solver {solver!r}; expected one of "
@@ -1019,6 +1321,29 @@ class _UlgRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = self._state.handle_multiphysics_step(payload)
+            except (UlgBusyError, UlgUnavailableError) as exc:
+                self._send_json(503, {"error": str(exc)})
+                return
+            except (UlgOomError, UlgIOError) as exc:
+                self._send_json(500, {"error": str(exc)})
+                return
+            except (UlgError, ValueError, TypeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
+
+        if path == "/v1/multiphysics/adjoint":
+            raw = self._read_body(MAX_HTTP_BODY_BYTES)
+            if raw is None:
+                return
+            try:
+                payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonfinite)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                self._send_json(400, {"error": f"Invalid JSON payload: {exc}"})
+                return
+            try:
+                result = self._state.handle_multiphysics_adjoint(payload)
             except (UlgBusyError, UlgUnavailableError) as exc:
                 self._send_json(503, {"error": str(exc)})
                 return

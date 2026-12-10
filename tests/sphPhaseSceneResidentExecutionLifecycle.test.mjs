@@ -12,6 +12,17 @@ const sceneSourcePath = new URL(
   '../src/visualization/sphPhaseScene.js',
   import.meta.url
 );
+const sceneLeafSourcePath = (name) => new URL(
+  `../src/visualization/${name}`,
+  import.meta.url
+);
+async function readSceneAndLeaves(...leafNames) {
+  const parts = await Promise.all([
+    readFile(sceneSourcePath, 'utf8'),
+    ...leafNames.map((name) => readFile(sceneLeafSourcePath(name), 'utf8'))
+  ]);
+  return parts.join('\n');
+}
 
 test('committed worker isosurface remains the exact display authority', () => {
   const residentSteps = {
@@ -184,10 +195,10 @@ test('worker schedule preserves the old frame until explicit native handoff', ()
 });
 
 test('scene arbitration pins exact worker isosurfaces at both native handoffs', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = await readSceneAndLeaves('sphSceneCandidateCommitAndScheduler.js');
   assert.match(
     source,
-    /const committedWorkerOwnedIsosurfaceDisplayActive =\s*workerOwnedIsosurfaceDisplayActive\(mlsMpmResidentSteps\);[\s\S]{0,900}?scene\.userData\.sphWorkerLaneLivePreviewRequested === true\s*\|\| committedWorkerOwnedIsosurfaceDisplayActive\s*\|\| !exactWorkerLaneNativeSurfaceSnapshot[\s\S]{0,500}?explicitMainThreadPresentationRequested:\s*item\.explicitMainThreadSurfaceDrawBridgeRequested === true/,
+    /const committedWorkerOwnedIsosurfaceDisplayActive =\s*(?:ctx\.)?workerOwnedIsosurfaceDisplayActive\((?:ctx\.)?mlsMpmResidentSteps\);[\s\S]{0,900}?(?:ctx\.)?scene\.userData\.sphWorkerLaneLivePreviewRequested === true\s*\|\| committedWorkerOwnedIsosurfaceDisplayActive\s*\|\| !exactWorkerLaneNativeSurfaceSnapshot[\s\S]{0,500}?explicitMainThreadPresentationRequested:\s*item\.explicitMainThreadSurfaceDrawBridgeRequested === true/,
     'native candidate commit must retain exact worker-isosurface ownership'
   );
   assert.match(
@@ -223,7 +234,7 @@ test('scene replacement preserves only canonical resident product-history contin
 });
 
 test('scene captured and deferred cleanup forwards exact product-history handles', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = await readSceneAndLeaves('sphSceneMlsMpmStageRunners.js');
   assert.match(
     source,
     /preserveResidentProductMassHandles:\s*Object\.freeze\(\[\]\)/
@@ -233,13 +244,13 @@ test('scene captured and deferred cleanup forwards exact product-history handles
     /cleanupState\.preserveResidentProductMassHandles/
   );
   const continuationHandleCalls = source.match(
-    /preserveResidentProductMassHandles:\s*\n\s*residentProductMassHandlesFromExecution\(/g
+    /preserveResidentProductMassHandles:\s*\n\s*(?:ctx\.)?residentProductMassHandlesFromExecution\(/g
   ) || [];
   assert.equal(continuationHandleCalls.length, 4);
 });
 
 test('production worker SS provisioning applies the reaction tri-state only at the serialized worker boundary', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = await readSceneAndLeaves('sphSceneStagedOverlayProofAndParticlesRunners.js');
   assert.match(
     source,
     /let sphParticleGasSeedActionable = false;/,
@@ -247,7 +258,7 @@ test('production worker SS provisioning applies the reaction tri-state only at t
   );
   assert.match(
     source,
-    /const nextSphParticleGasSeedActionable = Boolean\([\s\S]*cpuStateStale === true[\s\S]*gpu-resident-unread-ready[\s\S]*sphGpuParticleStateHasGasCandidateIndication\([\s\S]*nextSphGpuParticleState[\s\S]*workerSchroederLaneState\.poisoned = true;[\s\S]*sphGpuParticleState = nextSphGpuParticleState;[\s\S]*sphParticleGasSeedActionable = nextSphParticleGasSeedActionable;/,
+    /const nextSphParticleGasSeedActionable = Boolean\([\s\S]*cpuStateStale === true[\s\S]*gpu-resident-unread-ready[\s\S]*sphGpuParticleStateHasGasCandidateIndication\([\s\S]*nextSphGpuParticleState[\s\S]*(?:ctx\.)?workerSchroederLaneState\.poisoned = true;[\s\S]*(?:ctx\.)?sphGpuParticleState = nextSphGpuParticleState;[\s\S]*(?:ctx\.)?sphParticleGasSeedActionable = nextSphParticleGasSeedActionable;/,
     'setParticles transactionally recomputes seed evidence and invalidates any equal-shaped retained lane'
   );
   const refreshStart = source.indexOf(
@@ -321,27 +332,29 @@ test('production worker SS provisioning applies the reaction tri-state only at t
 });
 
 test('scene publishes one physical dispersed-medium declaration into direct and worker resident routes', async () => {
-  const source = (await readFile(sceneSourcePath, 'utf8'))
-    + '\n'
-    + (await readFile(new URL('../src/visualization/sphPhaseSceneContracts.js', import.meta.url), 'utf8'));
+  const source = (await readSceneAndLeaves(
+    'sphPhaseSceneContracts.js',
+    'sphSceneStagedOverlayProofAndParticlesRunners.js',
+    'sphSceneMlsMpmStageRunners.js'
+  ));
   assert.match(
     source,
-    /sphCollectiveOpticalStaticInputsFromViewState\(\{[\s\S]*materialProperties:[\s\S]*materials:[\s\S]*collectiveOpticalRouteDescriptors\s*=\s*collectiveOpticalInputs\.collectiveOpticalRouteDescriptors;[\s\S]*sphDispersedMediumOpticalClosureTable\s*=\s*collectiveOpticalInputs\.dispersedMediumOpticalClosureTable;/,
+    /(?:ctx\.)?sphCollectiveOpticalStaticInputsFromViewState\(\{[\s\S]*materialProperties:[\s\S]*materials:[\s\S]*(?:ctx\.)?collectiveOpticalRouteDescriptors\s*=\s*collectiveOpticalInputs\.collectiveOpticalRouteDescriptors;[\s\S]*(?:ctx\.)?sphDispersedMediumOpticalClosureTable\s*=\s*collectiveOpticalInputs\.dispersedMediumOpticalClosureTable;/,
     'setParticles must derive routes and closure from one shared static builder'
   );
   assert.match(
     source,
-    /buildSphDispersedMediumOpticsProducerSeedRowsFromParticleState\(\{\s*sphParticleState:\s*nextSphGpuParticleState,\s*opticalClosureTable:\s*sphDispersedMediumOpticalClosureTable\s*\}\)/,
+    /(?:ctx\.)?buildSphDispersedMediumOpticsProducerSeedRowsFromParticleState\(\{\s*sphParticleState:\s*nextSphGpuParticleState,\s*opticalClosureTable:\s*(?:ctx\.)?sphDispersedMediumOpticalClosureTable\s*\}\)/,
     'the first producer declaration must use canonical packed material identity'
   );
   assert.match(
     source,
-    /buildSphDispersedMediumOpticsProducerSeedRowsForProspectiveFourLaneMaterialization\(\{\s*sphParticleState:\s*nextSphGpuParticleState,\s*opticalClosureTable:\s*sphDispersedMediumOpticalClosureTable\s*\}\)/,
+    /(?:ctx\.)?buildSphDispersedMediumOpticsProducerSeedRowsForProspectiveFourLaneMaterialization\(\{\s*sphParticleState:\s*nextSphGpuParticleState,\s*opticalClosureTable:\s*(?:ctx\.)?sphDispersedMediumOpticalClosureTable\s*\}\)/,
     'a Tier0 single-lane scene must declare the exact prospective four-lane producer seed'
   );
   assert.match(
     source,
-    /sphProspectiveFourLaneDispersedMediumOpticsSeedRows\s*=\s*\n\s*candidateProspectiveDispersedMediumOpticsSeedRows\?\.readyRowCount > 0/,
+    /(?:ctx\.)?sphProspectiveFourLaneDispersedMediumOpticsSeedRows\s*=\s*\n\s*candidateProspectiveDispersedMediumOpticsSeedRows\?\.readyRowCount > 0/,
     'the prospective Tier0 declaration must remain separate from a currently active four-lane seed'
   );
   assert.match(
@@ -350,7 +363,7 @@ test('scene publishes one physical dispersed-medium declaration into direct and 
     'worker schedules may activate a prospective seed only with the thermal/mechanics phase-transfer closures'
   );
   const forwardedDeclarations = source.match(
-    /dispersedMediumOpticalClosureTable:\s*\n\s*sphDispersedMediumOpticalClosureTable,\s*\n\s*dispersedMediumOpticsSeedRows:\s*\n\s*effectiveDispersedMediumOpticsSeedRows/g
+    /dispersedMediumOpticalClosureTable:\s*\n\s*(?:ctx\.)?sphDispersedMediumOpticalClosureTable,\s*\n\s*dispersedMediumOpticsSeedRows:\s*\n\s*effectiveDispersedMediumOpticsSeedRows/g
   ) || [];
   assert.equal(
     forwardedDeclarations.length,
@@ -371,21 +384,12 @@ test('scene publishes one physical dispersed-medium declaration into direct and 
 });
 
 test('production scene preseals and latches exact dynamic-law successors after commit', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
-  const scheduleStart = source.indexOf(
-    'async function runWorkerLaneSchroederResidentSchedule('
-  );
-  const scheduleEnd = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult(',
-    scheduleStart
-  );
-  assert.ok(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-  const schedule = source.slice(scheduleStart, scheduleEnd);
+  const schedule = await readFile(sceneLeafSourcePath('sphSceneWorkerLaneScheduleRunner.js'), 'utf8');
 
   const authorityStart = schedule.indexOf(
-    'targetScheduleAuthority = createSchroederTargetScheduleAuthority({'
+    'targetScheduleAuthority = ctx.createSchroederTargetScheduleAuthority({'
   );
-  const authorityEnd = schedule.indexOf('\n      });', authorityStart);
+  const authorityEnd = schedule.indexOf('\n    });', authorityStart);
   assert.ok(authorityStart >= 0 && authorityEnd > authorityStart);
   const authorityCall = schedule.slice(authorityStart, authorityEnd);
 
@@ -411,12 +415,12 @@ test('production scene preseals and latches exact dynamic-law successors after c
   );
   assert.match(
     schedule,
-    /schroederTargetScheduleSuccessorGasBoundaryActionable\(\{\s*predecessorTargetScheduleAuthority,\s*predecessorDynamicLawObservation\s*\}\)/,
+    /(?:ctx\.)?schroederTargetScheduleSuccessorGasBoundaryActionable\(\{\s*predecessorTargetScheduleAuthority,\s*predecessorDynamicLawObservation\s*\}\)/,
     'physical product evidence must remain inert without an exact predecessor transition or already-active writer set'
   );
   assert.match(
     schedule,
-    /const particleGasLedgerActionableForOptions = \(options\) => Boolean\([\s\S]*gasPressureMechanicsBoundaryEnabled === true[\s\S]*particleGasLedgerActionable === true[\s\S]*const particleGasLedgerActionable =[\s\S]*scheduleResidentStepOptions[\s\S]*const targetConfigurationOptions = \{[\s\S]*particleGasLedgerActionable[\s\S]*createSchroederTargetScheduleConfiguration\(\{/,
+    /const particleGasLedgerActionableForOptions = \(options\) => Boolean\([\s\S]*gasPressureMechanicsBoundaryEnabled === true[\s\S]*particleGasLedgerActionable === true[\s\S]*const particleGasLedgerActionable =[\s\S]*scheduleResidentStepOptions[\s\S]*const targetConfigurationOptions = \{[\s\S]*particleGasLedgerActionable[\s\S]*(?:ctx\.)?createSchroederTargetScheduleConfiguration\(\{/,
     'the page preseals the same shared particle-gas writer from the explicit state/law predicate transported to the worker'
   );
   assert.doesNotMatch(
@@ -451,7 +455,7 @@ test('production scene preseals and latches exact dynamic-law successors after c
   );
   assert.match(
     schedule,
-    /schroederTargetScheduleSuccessorReactionExecutionRequired\(\{[\s\S]*predecessorTargetScheduleAuthority,[\s\S]*predecessorDynamicLawObservation[\s\S]*\}\)/,
+    /(?:ctx\.)?schroederTargetScheduleSuccessorReactionExecutionRequired\(\{[\s\S]*predecessorTargetScheduleAuthority,[\s\S]*predecessorDynamicLawObservation[\s\S]*\}\)/,
     'reaction execution is selected only through the exact successor-authority helper'
   );
   assert.match(
@@ -467,16 +471,12 @@ test('production scene preseals and latches exact dynamic-law successors after c
 });
 
 test('worker-lane public execution projects bounded route and turnaround evidence', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
+  const source = await readFile(sceneLeafSourcePath('sphSceneWorkerOffscreenHelpers.js'), 'utf8');
   const projectionStart = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult('
+    'export function buildWorkerLaneResidentExecutionFromScheduleResult('
   );
-  const projectionEnd = source.indexOf(
-    'function compactWorkerOffscreenResidentStageStatus',
-    projectionStart
-  );
-  assert.ok(projectionStart >= 0 && projectionEnd > projectionStart);
-  const projection = source.slice(projectionStart, projectionEnd);
+  assert.ok(projectionStart >= 0);
+  const projection = source.slice(projectionStart);
 
   assert.match(
     projection,
@@ -510,30 +510,18 @@ test('worker-lane public execution projects bounded route and turnaround evidenc
 });
 
 test('worker-lane churn profiling stays bounded, identity-bound, and post-commit', async () => {
-  const source = await readFile(sceneSourcePath, 'utf8');
-  const scheduleStart = source.indexOf(
-    'async function runWorkerLaneSchroederResidentSchedule('
+  const schedule = await readFile(sceneLeafSourcePath('sphSceneWorkerLaneScheduleRunner.js'), 'utf8');
+  const helpersSource = await readFile(sceneLeafSourcePath('sphSceneWorkerOffscreenHelpers.js'), 'utf8');
+  const projectionStart = helpersSource.indexOf(
+    'export function buildWorkerLaneResidentExecutionFromScheduleResult('
   );
-  const projectionStart = source.indexOf(
-    'function workerLaneResidentExecutionFromScheduleResult(',
-    scheduleStart
-  );
-  const projectionEnd = source.indexOf(
-    'function compactWorkerOffscreenResidentStageStatus',
-    projectionStart
-  );
-  assert.ok(
-    scheduleStart >= 0
-      && projectionStart > scheduleStart
-      && projectionEnd > projectionStart
-  );
-  const schedule = source.slice(scheduleStart, projectionStart);
-  const projection = source.slice(projectionStart, projectionEnd);
+  assert.ok(projectionStart >= 0);
+  const projection = helpersSource.slice(projectionStart);
   const authorityCommit = schedule.indexOf(
-    'await runSchroederWorkerLaneScheduleWithAuthority({'
+    'await ctx.runSchroederWorkerLaneScheduleWithAuthority({'
   );
   const churnCommit = schedule.indexOf(
-    'commitWorkerLaneSpatialKeyChurnCumulativeTotals({'
+    'ctx.commitWorkerLaneSpatialKeyChurnCumulativeTotals({'
   );
   const laneProgressCommit = schedule.indexOf(
     'laneState.completedStepTotal += completedStepCount;'
@@ -546,7 +534,7 @@ test('worker-lane churn profiling stays bounded, identity-bound, and post-commit
   );
   assert.match(
     schedule,
-    /spatialKeyChurnProfileRequested === true\s*\? createWorkerLaneSpatialKeyChurnCumulativeTotals\(\)\s*:\s*null/,
+    /spatialKeyChurnProfileRequested === true\s*\? (?:ctx\.)?createWorkerLaneSpatialKeyChurnCumulativeTotals\(\)\s*:\s*null/,
     'unprofiled lanes allocate no cumulative diagnostic state'
   );
   for (const field of ['scheduleId', 'laneId', 'stateKey']) {

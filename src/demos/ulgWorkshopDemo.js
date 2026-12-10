@@ -54,6 +54,10 @@ import {
   pickPartAtRay,
   projectRayOntoAxis
 } from './ulgWorkshopRenderer.js';
+import {
+  ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  mountEshkolLiveLawPanel
+} from '../../ulg-view/eshkolLiveLawPanel.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
   id: 'paper-light',
@@ -224,6 +228,9 @@ export async function mountUlgWorkshopDemo() {
   const telTau = $('tel-tau');
   const telFvm = $('tel-fvm');
   const telNuc = $('tel-nuc');
+  const cardEshkolLiveLaw = $('card-eshkol-live-law');
+  const eshkolLawMount = $('workshop-eshkol-live-law-mount');
+  const eshkolLawReadout = $('workshop-eshkol-law-readout');
 
   // Clear and populate static selects cleanly via DOM API (idempotent on remount!)
   selPreset.replaceChildren();
@@ -304,6 +311,68 @@ export async function mountUlgWorkshopDemo() {
   let lastRenderTs = performance.now();
   let fpsAvg = 60;
   let telemetryFrameMod = 0;
+  let eshkolLawPanel = null;
+  let activeCompiledEshkolLaw = null;
+  const eshkolEmitterHref = new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+
+  function ensureEshkolLawPanelMounted() {
+    if (eshkolLawPanel || disposed || !eshkolLawMount) return eshkolLawPanel;
+    eshkolLawPanel = mountEshkolLiveLawPanel(eshkolLawMount, {
+      emitterUrl: eshkolEmitterHref,
+      vmBaseUrl: '/eshkol-vm',
+      getGpuDevice: () => (disposed || deviceLost ? null : device),
+      onCompiled(receipt) {
+        if (
+          !receipt
+          || receipt.ok !== true
+          || receipt.wgslErrors !== 0
+          || typeof receipt.wgsl !== 'string'
+          || receipt.wgsl.trim().length === 0
+          || !receipt.lawHashSha256
+        ) {
+          return;
+        }
+        const rawBulk = Number(receipt.coupling?.bulkModulusFactor);
+        const rawAlpha = Number(receipt.coupling?.thermalAlphaFactor);
+        const bulkModulusFactor = Number.isFinite(rawBulk) && rawBulk > 0
+          ? Math.min(10.0, Math.max(0.1, rawBulk))
+          : 1.0;
+        const thermalAlphaFactor = Number.isFinite(rawAlpha) && rawAlpha > 0
+          ? Math.min(10.0, Math.max(0.1, rawAlpha))
+          : 1.0;
+        const compileMs = Number.isFinite(Number(receipt.compileMs)) ? Number(receipt.compileMs) : 0;
+        const coupling = Object.freeze({
+          bulkModulusFactor,
+          thermalAlphaFactor
+        });
+        activeCompiledEshkolLaw = Object.freeze({
+          lawHashSha256: String(receipt.lawHashSha256),
+          wgslHashSha256: String(receipt.wgslHashSha256 || ''),
+          wgslChars: receipt.wgsl.length,
+          coupling,
+          compileMs,
+          schemaVersion: String(receipt.schema || ESHKOL_LIVE_LAW_PANEL_SCHEMA)
+        });
+        if (eshkolLawReadout) {
+          const hash10 = activeCompiledEshkolLaw.lawHashSha256.slice(0, 10);
+          eshkolLawReadout.textContent =
+            `law: ${hash10} | k_eff=${bulkModulusFactor.toFixed(2)}x | alpha=${thermalAlphaFactor.toFixed(2)}x (${compileMs.toFixed(1)} ms)`;
+        }
+      }
+    });
+    return eshkolLawPanel;
+  }
+
+  if (cardEshkolLiveLaw) {
+    cardEshkolLiveLaw.addEventListener('toggle', () => {
+      if (cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+    }, { signal: sig });
+    const summaryEl = cardEshkolLiveLaw.querySelector('summary');
+    summaryEl?.addEventListener('click', () => {
+      if (!cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+    }, { signal: sig });
+    if (cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+  }
 
   const camera = {
     yaw: 0.62,
@@ -1540,7 +1609,7 @@ export async function mountUlgWorkshopDemo() {
     const roleAttr = String(activeEl?.getAttribute?.('role') || '').toLowerCase();
     const interactiveRoles = new Set(['button', 'tab', 'checkbox', 'switch', 'link', 'option', 'menuitem']);
     if (activeEl?.isContentEditable
-      || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A'
+      || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY'
       || interactiveRoles.has(roleAttr)) {
       return;
     }
@@ -1639,6 +1708,12 @@ export async function mountUlgWorkshopDemo() {
     activeDistillAbort = null;
     abortCtrl.abort();
     if (toastTimer) clearTimeout(toastTimer);
+    eshkolLawPanel?.dispose?.();
+    eshkolLawPanel = null;
+    activeCompiledEshkolLaw = null;
+    if (eshkolLawReadout) {
+      eshkolLawReadout.textContent = 'Default canonical laws active';
+    }
     stopSimulation();
     renderer.dispose();
     bridge?.dispose?.();
@@ -1657,6 +1732,8 @@ export async function mountUlgWorkshopDemo() {
     isLightTheme: () => isLightThemeNow(),
     getAssembly: () => normalizeWorkshopAssembly(assembly),
     getCompiled: () => compiledPreview,
+    getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
+    getEshkolLawPanel: () => eshkolLawPanel,
     getTelemetry: () => (session ? session.getTelemetry() : null),
     setMode,
     loadPreset: (id) => {

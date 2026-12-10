@@ -146,9 +146,13 @@ test('hierarchy host timing reports active and failed calls without throwing on 
 });
 
 test('scene and probe wire host timing independently of GPU timestamp and fence controls', async () => {
-  const [sceneSource, probeSource] = await Promise.all([
+  const [sceneMainSource, sceneSchroederRunnersSource, probeSource] = await Promise.all([
     readFile(
       new URL('../src/visualization/sphPhaseScene.js', import.meta.url),
+      'utf8'
+    ),
+    readFile(
+      new URL('../src/visualization/sphSceneSchroederStepRunners.js', import.meta.url),
       'utf8'
     ),
     readFile(
@@ -156,6 +160,7 @@ test('scene and probe wire host timing independently of GPU timestamp and fence 
       'utf8'
     )
   ]);
+  const sceneSource = `${sceneMainSource}\n${sceneSchroederRunnersSource}`;
   assert.match(
     sceneSource,
     /collectSchroederHierarchyHostTiming = false/
@@ -194,6 +199,6 @@ test('scene and probe wire host timing independently of GPU timestamp and fence 
   );
   assert.match(
     sceneSource,
-    /gpuTimestampRecorder:\s*schroederGpuTimestampRecorder[\s\S]*?\?\? schroederHierarchyHostTiming/
+    /gpuTimestampRecorder:\s*(?:localState\.)?schroederGpuTimestampRecorder[\s\S]*?\?\? (?:localState\.)?schroederHierarchyHostTiming/
   );
 });

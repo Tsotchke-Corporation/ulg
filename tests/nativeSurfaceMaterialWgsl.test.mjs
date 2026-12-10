@@ -106,10 +106,10 @@ test('worker isosurface request forwards the existing native optical table and d
 });
 
 test('stationary worker presentation receives appearance changes without streaming optical records', () => {
-  const source = readFileSync(
-    new URL('../src/visualization/sphPhaseScene.js', import.meta.url),
-    'utf8'
-  );
+  const source = [
+    '../src/visualization/sphPhaseScene.js',
+    '../src/visualization/sphSceneSurfaceBatchAndStateRunners.js'
+  ].map((relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8')).join('\n');
   const appearanceStart = source.indexOf('  function workerOffscreenNativeSurfaceAppearance()');
   const appearanceEnd = source.indexOf('  scene.background =', appearanceStart);
   assert.ok(appearanceStart >= 0 && appearanceEnd > appearanceStart);
@@ -119,13 +119,13 @@ test('stationary worker presentation receives appearance changes without streami
   assert.match(appearance, /backgroundColor: sceneBackgroundColorHex/);
   assert.match(appearance, /backgroundClearValue: residentSurfaceDrawBackgroundClearValue\(\)/);
   assert.doesNotMatch(appearance, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
-  const streamStart = source.indexOf('  function streamPreviewCameraIfLivePreviewOwnsDisplay()');
-  const streamEnd = source.indexOf('  function animate()', streamStart);
+  const streamStart = source.indexOf('export function streamPreviewCameraIfLivePreviewOwnsDisplayRecord(');
+  const streamEnd = source.indexOf('export function animateRecord(', streamStart);
   assert.ok(streamStart >= 0 && streamEnd > streamStart);
   const stream = source.slice(streamStart, streamEnd);
-  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*sceneLightingMode, sceneBackgroundImageUrl, sceneBackgroundColorHex\s*\]\)/);
-  assert.match(stream, /lastPostedPreviewViewProjection\s*&& appearanceSignature === lastPostedPreviewAppearanceSignature/);
-  assert.match(stream, /lastPostedPreviewAppearanceSignature = appearanceSignature/);
-  assert.match(stream, /nativeSurfaceAppearance: workerOffscreenNativeSurfaceAppearance\(\)/);
+  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*(?:ctx\.)?sceneLightingMode, (?:ctx\.)?sceneBackgroundImageUrl, (?:ctx\.)?sceneBackgroundColorHex\s*\]\)/);
+  assert.match(stream, /(?:ctx\.)?lastPostedPreviewViewProjection\s*&& appearanceSignature === (?:ctx\.)?lastPostedPreviewAppearanceSignature/);
+  assert.match(stream, /(?:ctx\.)?lastPostedPreviewAppearanceSignature = appearanceSignature/);
+  assert.match(stream, /nativeSurfaceAppearance: (?:ctx\.)?workerOffscreenNativeSurfaceAppearance\(\)/);
   assert.doesNotMatch(stream, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
 });

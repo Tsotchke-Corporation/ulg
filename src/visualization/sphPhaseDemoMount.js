@@ -10493,7 +10493,7 @@ export async function mountSphPhaseDemoOverlay({
         }
         waitingForFirstWorkerVisualFrame = true;
         const waitStartMs = performance.now();
-        const MAX_FIRST_FRAME_PRESENT_WAIT_MS = 2500;
+        const MAX_FIRST_FRAME_PRESENT_WAIT_MS = 12000;
         const pollFirstFrame = () => {
           if (!overlay.isConnected || resetRebuildPending) {
             waitingForFirstWorkerVisualFrame = false;

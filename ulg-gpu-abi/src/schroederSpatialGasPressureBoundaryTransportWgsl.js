@@ -1519,10 +1519,17 @@ fn stage_same_level_node(begin: u32, end: u32) -> bool {
     return true;
   }
   let gauge_pa = pressure_sample.x;
+  // Bound the quadratic B-spline support-edge |grad N|/N = 2/(d*dx) -> inf
+  // singularity on vanishing boundary slivers (d ~ 1e-7 -> m ~ 1e-14 kg).
+  // Every resolved 3D node (d >= 0.30) has |grad| <= 11.55*V/dx < 12*V/dx so
+  // area_scale == 1.0 bit-for-bit on physical interfaces.
+  let raw_grad_len = length(condensed_gradient);
+  let max_area = 12.0 * condensed_volume / max(params.grid_spacing_m, 1.0e-12);
+  let area_scale = select(1.0, max_area / raw_grad_len, raw_grad_len > max_area && raw_grad_len > 0.0);
   // S9 stores dC/dx_particle. External gas occupies G - W C, so its
   // virtual-work force is -dC/dx * W^T(p - p_ambient), not internal +p grad N.
   let total_impulse_ns = -params.pressure_scale
-    * gauge_pa * condensed_gradient * params.dt;
+    * gauge_pa * condensed_gradient * params.dt * area_scale;
   if (!finite_f32(gauge_pa) || !finite_vec3(total_impulse_ns)) {
     return false;
   }
@@ -1635,10 +1642,14 @@ fn stage_fine_parent_field(field_index: u32) -> bool {
 fn stage_effective_pressure_field(field_index:u32,effective_gauge_pa:f32)->bool {
   let row = scratch_row(field_index);
   let mass = bitcast<f32>(scratch_load(row + SCRATCH_MASS));
+  let field_vol = bitcast<f32>(scratch_load(row + SCRATCH_VOLUME));
+  let raw_grad_len = length(field_gradient(field_index));
+  let max_area = 12.0 * field_vol / max(params.grid_spacing_m, 1.0e-12);
+  let area_scale = select(1.0, max_area / raw_grad_len, raw_grad_len > max_area && raw_grad_len > 0.0);
   // The parent transpose changes the pressure sample, not the complementary
   // gas-volume sign: F = -dC/dx * A^T W^T(p - p_ambient).
   let impulse_ns = -params.pressure_scale
-    * effective_gauge_pa * field_gradient(field_index) * params.dt;
+    * effective_gauge_pa * field_gradient(field_index) * params.dt * area_scale;
   let initial_velocity = vec3<f32>(
     bitcast<f32>(scratch_load(row + SCRATCH_VELOCITY_X)),
     bitcast<f32>(scratch_load(row + SCRATCH_VELOCITY_Y)),

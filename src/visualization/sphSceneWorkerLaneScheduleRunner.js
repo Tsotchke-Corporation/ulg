@@ -1919,7 +1919,16 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
       scheduleResult.gpuFence?.authorityAdmissionReady === true
   });
   laneState.completedStepTotal += completedStepCount;
-  laneState.simTimeS += completedStepCount * dtS;
+  const actualTimeDeltaS = Number(scheduleResult.actualSimTimeDeltaS);
+  const actualSimTimeS = Number(scheduleResult.actualSimTimeS);
+  const effectiveDtS = Number(scheduleResult.effectiveDtS);
+  if (Number.isFinite(actualTimeDeltaS) && actualTimeDeltaS >= 0) {
+    laneState.simTimeS += actualTimeDeltaS;
+  } else if (Number.isFinite(actualSimTimeS) && actualSimTimeS >= laneState.simTimeS) {
+    laneState.simTimeS = actualSimTimeS;
+  } else {
+    laneState.simTimeS += completedStepCount * dtS;
+  }
   workerLanePageTiming.laneExecutionReturnedAtMs = ctx.nowMs();
   markResidentStepsProgress('resident-steps-worker-lane-schedule-complete', {
     laneId,

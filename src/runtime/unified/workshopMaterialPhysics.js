@@ -29,14 +29,17 @@ import {
 import {
   ATOMIC_MASS_U,
   mullikenElectronegativity,
-  symbolForZ
+  symbolForZ,
+  zForSymbol
 } from '../electronicStructure/periodicTable.js';
 import {
   describeChemicalFormula,
   formulaMolarMassKgPerMol
 } from '../chemistry/formula.js';
 import {
-  deriveNuclearClosure
+  deriveNuclearClosure,
+  mostStableMassNumberForZ,
+  nuclearBindingEnergyMeV
 } from '../nuclear/nuclearStructureGpu.js';
 import {
   buildUnifiedMaterialClosureBank,
@@ -179,6 +182,238 @@ function parseSpeciesForMaterial(key) {
 }
 
 /**
+ * Parse a nuclide/isotope specification (`'U-235'`, `'u235'`, `'235U'`, `'D'`, `'T'`,
+ * or `{ Z, A }`) into a canonical Gate 1 `{ Z, A, symbol, isotope }` record, or `null`
+ * for natural/unspecified/unphysical inputs.
+ */
+export function parseWorkshopIsotope(rawIsotope) {
+  if (rawIsotope == null) return null;
+  let z = 0;
+  let a = 0;
+  if (typeof rawIsotope === 'object' && !Array.isArray(rawIsotope)) {
+    z = Math.trunc(Number(rawIsotope.Z ?? rawIsotope.z));
+    a = Math.trunc(Number(rawIsotope.A ?? rawIsotope.a));
+  } else {
+    const s = String(rawIsotope).trim();
+    if (!s || /^(natural|standard|default|none|auto)$/i.test(s)) return null;
+    if (s === 'D' || /^deuterium$/i.test(s)) {
+      z = 1; a = 2;
+    } else if (s === 'T' || /^tritium$/i.test(s)) {
+      z = 1; a = 3;
+    } else {
+      const mSymFirst = s.match(/^([A-Za-z]{1,2})[-\s]?(\d{1,3})$/);
+      const mNumFirst = !mSymFirst ? s.match(/^(\d{1,3})[-\s]?([A-Za-z]{1,2})$/) : null;
+      const rawSym = mSymFirst ? mSymFirst[1] : (mNumFirst ? mNumFirst[2] : '');
+      const rawA = mSymFirst ? mSymFirst[2] : (mNumFirst ? mNumFirst[1] : '');
+      if (!rawSym || !rawA) return null;
+      const canonSym = rawSym.charAt(0).toUpperCase() + rawSym.slice(1).toLowerCase();
+      z = zForSymbol(canonSym) || 0;
+      a = Math.trunc(Number(rawA));
+    }
+  }
+  if (!Number.isInteger(z) || z < 1 || z > 118) return null;
+  const maxA = Math.min(310, Math.ceil(3.0 * z) + 12);
+  if (!Number.isInteger(a) || a < z || a > maxA) return null;
+  // Require positive nuclear binding energy for all multi-nucleon systems (free proton H-1 has B = 0)
+  if (a > 1 && !(nuclearBindingEnergyMeV(z, a) > 0)) return null;
+  const symbol = symbolForZ(z);
+  if (!symbol) return null;
+  return Object.freeze({ Z: z, A: a, symbol, isotope: `${symbol}-${a}` });
+}
+
+/**
+ * Validate an isotope against the constituent elements of `materialKey`.
+ * Returns canonical `'Sym-A'` if the isotope's Z belongs to the material, else `null`.
+ */
+export function normalizeWorkshopIsotopeForMaterial(materialKey, rawIsotope) {
+  const iso = parseWorkshopIsotope(rawIsotope);
+  if (!iso) return null;
+  const baseMat = String(materialKey || 'Fe').split('@')[0].trim() || 'Fe';
+  const species = parseSpeciesForMaterial(baseMat);
+  return species.some((sp) => sp.Z === iso.Z) ? iso.isotope : null;
+}
+
+/**
+ * Format a canonical Workshop material bank key (`'U'` for natural, `'U@U-235'` or
+ * `'UO2@U-235'` when a specific isotope is selected).
+ */
+export function formatWorkshopMaterialKey(material, isotope = null) {
+  const rawMat = typeof material === 'number' && Number.isFinite(material)
+    ? (symbolForZ(Math.max(1, Math.min(118, Math.trunc(material)))) || 'Fe')
+    : String(material || 'Fe').trim();
+  const atIdx = rawMat.indexOf('@');
+  const baseMat = (atIdx >= 0 ? rawMat.slice(0, atIdx) : rawMat).trim() || 'Fe';
+  const embeddedIso = atIdx >= 0 ? rawMat.slice(atIdx + 1).trim() : null;
+  const normIso = normalizeWorkshopIsotopeForMaterial(baseMat, isotope ?? embeddedIso);
+  return normIso ? `${baseMat}@${normIso}` : baseMat;
+}
+
+/**
+ * Parse a material key/spec (plain `'UO2'`, composite `'UO2@U-235'`, standalone `'U-235'`,
+ * or `(material, isotopeOpt)`) into normalized base material, isotope spec, and cache key.
+ */
+export function parseWorkshopMaterialSpec(keyOrSpec, isotopeOpt = null) {
+  let rawBase = typeof keyOrSpec === 'number' && Number.isFinite(keyOrSpec)
+    ? (symbolForZ(Math.max(1, Math.min(118, Math.trunc(keyOrSpec)))) || 'Fe')
+    : String(keyOrSpec || 'Fe').trim();
+  let rawIso = isotopeOpt;
+  const atIdx = rawBase.indexOf('@');
+  if (atIdx >= 0) {
+    if (rawIso == null) rawIso = rawBase.slice(atIdx + 1).trim();
+    rawBase = rawBase.slice(0, atIdx).trim();
+  } else if (rawIso == null && (/^[A-Za-z]{1,2}-\d{1,3}$/.test(rawBase) || rawBase === 'D' || rawBase === 'T')) {
+    const standalone = parseWorkshopIsotope(rawBase);
+    if (standalone) {
+      rawBase = standalone.symbol;
+      rawIso = standalone.isotope;
+    }
+  }
+  const material = rawBase || 'Fe';
+  const normIsoStr = normalizeWorkshopIsotopeForMaterial(material, rawIso);
+  const isoSpec = normIsoStr ? parseWorkshopIsotope(normIsoStr) : null;
+  const cacheKey = isoSpec ? `${material}@${isoSpec.isotope}` : material;
+  return Object.freeze({
+    material,
+    isotope: isoSpec ? isoSpec.isotope : null,
+    isoSpec,
+    cacheKey
+  });
+}
+
+const MODE_SHORT_LABEL = Object.freeze({
+  stable: 'Stable',
+  alpha: 'α',
+  'beta-minus': 'β⁻',
+  'beta-plus': 'β⁺',
+  'electron-capture': 'EC',
+  'spontaneous-fission': 'SF'
+});
+
+function gate1ActinideFissileExcessMeV(z, a) {
+  if (z < 90) return -Infinity;
+  const bParent = nuclearBindingEnergyMeV(z, a);
+  const bComp = nuclearBindingEnergyMeV(z, a + 1);
+  const snMeV = Math.max(0, bComp - bParent);
+  const xFiss = (z * z) / (a * 50.88);
+  const efBarrierMeV = Math.max(4.5, 6.2 - 14.0 * Math.max(0.0, xFiss - 0.68));
+  return snMeV - efBarrierMeV;
+}
+
+function deriveIsotopeMicroThermalCaptureBarns(z, a) {
+  if (z === 1) return a === 1 ? 0.332 : (a === 2 ? 0.000519 : 0.00001);
+  if (z === 2) return a === 3 ? 5333.0 : 0.0;
+  if (z === 3) return a === 6 ? 940.0 : 0.045;
+  if (z === 4 && a === 9) return 0.0076;
+  if (z === 5) return a === 10 ? 3835.0 : 0.0055;
+  if (z === 6 && a === 12) return 0.0035;
+  if (z === 8 && a === 16) return 0.00019;
+  if (z === 9 && a === 19) return 0.0096;
+  if (z === 48) return a === 113 ? 20600.0 : 0.35;
+  if (z === 54) return a === 135 ? 2650000.0 : 0.26;
+  if (z === 64) return a === 157 ? 254000.0 : (a === 155 ? 61000.0 : 2.2);
+  if (z === 72) return a === 177 ? 373.0 : 13.0;
+  const nucHere = deriveNuclearClosure(z, a);
+  const bNext = nuclearBindingEnergyMeV(z, a + 1);
+  const snNorm = clamp((bNext - (nucHere?.bindingEnergyMeV || 0)) / 8.0, 0.2, 1.8);
+  const oddNBoost = ((a - z) & 1) === 1 ? 1.8 : 0.7;
+  return (0.04 + 0.035 * Math.sqrt(z)) * snNorm * oddNBoost;
+}
+
+const WORKSHOP_ISOTOPE_LIST_CACHE = new Map();
+
+/**
+ * Enumerate physically bound Gate 1 isotopes for all constituent elements of `materialKey`
+ * directly from `mostStableMassNumberForZ(Z)` and `deriveNuclearClosure(Z, A)`.
+ */
+export function listWorkshopIsotopesForMaterial(materialKey) {
+  const { material } = parseWorkshopMaterialSpec(materialKey);
+  if (WORKSHOP_ISOTOPE_LIST_CACHE.has(material)) {
+    return WORKSHOP_ISOTOPE_LIST_CACHE.get(material);
+  }
+  const species = parseSpeciesForMaterial(material);
+  // Prioritize actinides, neutron absorbers, light moderators/fusion nuclei, then heavier species before O/F
+  const priorityOfZ = (z) => {
+    if (z >= 90) return 0;
+    if (z === 5 || z === 3 || z === 48 || z === 64 || z === 72 || z === 54) return 1;
+    if (z === 1 || z === 2 || z === 4 || z === 6 || z === 27) return 2;
+    if (z === 8 || z === 9) return 4;
+    return 3;
+  };
+  const orderedZ = [...new Set(species.map((s) => s.Z))]
+    .sort((za, zb) => (priorityOfZ(za) - priorityOfZ(zb)) || (zb - za));
+
+  const options = [];
+  for (const z of orderedZ) {
+    const sym = symbolForZ(z);
+    if (!sym) continue;
+    const aStar = mostStableMassNumberForZ(z);
+    let candidates;
+    if (z === 1) candidates = [1, 2, 3];
+    else if (z === 2) candidates = [3, 4];
+    else if (z === 3) candidates = [6, 7];
+    else if (z === 4) candidates = [9, 10];
+    else if (z === 5) candidates = [10, 11];
+    else if (z === 6) candidates = [12, 13, 14];
+    else if (z === 7) candidates = [14, 15];
+    else if (z === 8) candidates = [16, 17, 18];
+    else if (z === 9) candidates = [18, 19];
+    else if (z === 90) candidates = [230, 232];
+    else if (z === 92) candidates = [233, 234, 235, 236, 238];
+    else if (z === 94) candidates = [238, 239, 240, 241, 242];
+    else {
+      const spanLo = z >= 82 ? 5 : (z >= 40 ? 4 : 3);
+      const spanHi = z >= 82 ? 4 : (z >= 40 ? 4 : 3);
+      candidates = [];
+      for (let a = Math.max(z, aStar - spanLo); a <= Math.min(310, aStar + spanHi); a += 1) {
+        const bSelf = nuclearBindingEnergyMeV(z, a);
+        const sn = bSelf - nuclearBindingEnergyMeV(z, a - 1);
+        const sp = bSelf - nuclearBindingEnergyMeV(z - 1, a - 1);
+        if (bSelf > 0 && sn > 0 && sp > 0) candidates.push(a);
+      }
+      if (!candidates.includes(aStar)) candidates.push(aStar);
+      candidates.sort((x, y) => x - y);
+    }
+
+    for (const a of candidates) {
+      const closure = deriveNuclearClosure(z, a);
+      const dominantMode = (z === 1 && a === 1) ? 'stable' : (z === 1 && a === 3 ? 'beta-minus' : closure.dominantMode);
+      const modeTag = MODE_SHORT_LABEL[dominantMode] || dominantMode;
+      const excessMeV = gate1ActinideFissileExcessMeV(z, a);
+      const fissile = z >= 90 && excessMeV > 0.6;
+      const fertile = z >= 90 && !fissile;
+      const microA2 = z < 90 ? deriveIsotopeMicroThermalCaptureBarns(z, a) : 0;
+      const absorber = z < 90 && microA2 >= 50.0;
+      const commonAlias = z === 1 && a === 2 ? ' (Deuterium)' : (z === 1 && a === 3 ? ' (Tritium)' : '');
+      const roleHint = fissile
+        ? 'Fissile'
+        : (fertile ? 'Fertile' : (absorber ? 'Absorber' : modeTag));
+      const detail = (fissile || fertile || absorber) ? `${roleHint} · ${modeTag}` : modeTag;
+      options.push(Object.freeze({
+        isotope: `${sym}-${a}`,
+        Z: z,
+        A: a,
+        symbol: sym,
+        atomicMassU: Number(closure.atomicMassU.toFixed(4)),
+        bindingPerNucleonMeV: Number(closure.bindingPerNucleonMeV.toFixed(3)),
+        dominantMode,
+        log10HalfLifeS: closure.log10HalfLifeS,
+        fissile,
+        fertile,
+        absorber,
+        label: `${sym}-${a}${commonAlias} · ${closure.atomicMassU.toFixed(2)} u · ${detail}`
+      }));
+    }
+  }
+  const frozen = Object.freeze(options);
+  if (WORKSHOP_ISOTOPE_LIST_CACHE.size >= 128) {
+    const oldest = WORKSHOP_ISOTOPE_LIST_CACHE.keys().next().value;
+    if (oldest !== undefined) WORKSHOP_ISOTOPE_LIST_CACHE.delete(oldest);
+  }
+  WORKSHOP_ISOTOPE_LIST_CACHE.set(material, frozen);
+  return frozen;
+}
+
+/**
  * Derive absolute electrochemical standard electrode potential E° (V vs SHE)
  * strictly from Gate 1 Slater-screened `mullikenElectronegativity(Z)` using
  * Sanderson's geometric-mean electronegativity equalization for compounds and
@@ -250,17 +485,21 @@ function deriveElectrolyteProperties(species, isMetal, baseSigmaSPerM) {
  * `xi(A) = 1 + (alpha * ln(alpha)) / (1 - alpha)` + canonical `UNIFIED_MATERIAL_DEFS`
  * microscopic ENDF cross-sections where present. Zero part-role or machine-name hacks!
  */
-function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow) {
+function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec = null) {
   let molarMassKg = 0;
+  const isoAtomicMassU = isoSpec ? deriveNuclearClosure(isoSpec.Z, isoSpec.A).atomicMassU : null;
   for (const sp of species) {
-    const aMass = ATOMIC_MASS_U[sp.Z - 1] || sp.Z * 2.1;
+    const aMass = (isoSpec && sp.Z === isoSpec.Z && Number.isFinite(isoAtomicMassU))
+      ? isoAtomicMassU
+      : (ATOMIC_MASS_U[sp.Z - 1] || sp.Z * 2.1);
     molarMassKg += (Number(sp.count) || 1) * aMass * 1e-3;
   }
   molarMassKg = Math.max(1e-3, molarMassKg);
   const nMolM3 = (Math.max(10, rhoSolidKgM3) / molarMassKg) * N_AVOGADRO;
 
-  // Dogfood ULG's canonical `buildUnifiedMaterialClosureBank()` microscopic ENDF-B-VIII rows whenever present!
-  if (uniRow && Number.isFinite(uniRow.nAtom0) && uniRow.nAtom0 > 0) {
+  // Dogfood ULG's canonical `buildUnifiedMaterialClosureBank()` microscopic ENDF-B-VIII rows
+  // for natural/standard compositions (when no explicit isotope override is selected).
+  if (!isoSpec && uniRow && Number.isFinite(uniRow.nAtom0) && uniRow.nAtom0 > 0) {
     const nAtom = uniRow.nAtom0;
     const sigA1 = nAtom * (uniRow.sigA1 || 0) * BARN_M2;
     const sigF1 = nAtom * (uniRow.sigF1 || 0) * BARN_M2;
@@ -299,33 +538,54 @@ function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow) {
     const z = sp.Z;
     const cnt = Math.max(1, Number(sp.count) || 1);
     const nAtom = nMolM3 * cnt;
-    const aMass = Math.max(1.0, ATOMIC_MASS_U[z - 1] || z * 2.1);
-    const aInt = Math.max(1, Math.round(aMass));
+    const hasSelectedIso = Boolean(isoSpec && z === isoSpec.Z);
+    const aMass = Math.max(
+      1.0,
+      hasSelectedIso && Number.isFinite(isoAtomicMassU)
+        ? isoAtomicMassU
+        : (ATOMIC_MASS_U[z - 1] || z * 2.1)
+    );
+    const aInt = hasSelectedIso ? isoSpec.A : Math.max(1, Math.round(aMass));
 
     // Exact nuclear geometric radius & elastic billiard-ball slowing-down lethargy xi(A):
-    // Light nuclei (H, D, Be, C) naturally have large xi -> strong neutron moderation!
+    // Light nuclei (H-1, H-2, Be-9, C-12) naturally have large xi -> strong neutron moderation!
     const alpha = Math.pow((aMass - 1.0) / (aMass + 1.0), 2);
     const xi = aMass <= 1.05 ? 1.0 : (1.0 + (alpha * Math.log(Math.max(1e-9, alpha))) / Math.max(1e-9, 1.0 - alpha));
     const rNucFm = 1.25 * Math.cbrt(aMass);
-    const sigScatBarns = z === 1 ? 20.4 : (0.04 * Math.PI * rNucFm * rNucFm);
+    const sigScatBarns = z === 1
+      ? (aInt === 2 ? 3.39 : (aInt === 3 ? 1.70 : 20.4))
+      : (0.04 * Math.PI * rNucFm * rNucFm);
     const microS12Barns = (sigScatBarns * xi) / 9.5;
     sigS12 += nAtom * microS12Barns * BARN_M2;
     sigTr += nAtom * sigScatBarns * (1.0 - 2.0 / (3.0 * aMass)) * BARN_M2;
 
     // Gate 1 nuclear fissionability via `deriveNuclearClosure(Z, A)` binding-energy defect + actinide fission barrier
     if (z >= 90) {
-      const aFiss = z === 92 ? 235 : (z === 94 ? 239 : aInt);
-      const bParent = deriveNuclearClosure(z, aFiss)?.bindingEnergyMeV || 0;
-      const bComp = deriveNuclearClosure(z, aFiss + 1)?.bindingEnergyMeV || 0;
-      const snMeV = Math.max(0, bComp - bParent);
-      const xFiss = (z * z) / (aFiss * 50.88);
-      // Actinide double-humped fission barrier (~6.1 MeV at Th-232 -> ~5.8 MeV U-235 -> ~5.5 MeV Pu-239)
-      const efBarrierMeV = Math.max(4.5, 6.2 - 14.0 * Math.max(0.0, xFiss - 0.68));
-      const excessMeV = snMeV - efBarrierMeV;
+      const aFiss = hasSelectedIso ? aInt : (z === 92 ? 235 : (z === 94 ? 239 : aInt));
+      const excessMeV = gate1ActinideFissileExcessMeV(z, aFiss);
       const qMeV = deriveGate1FissionQMeV(z, aFiss);
       eFissJ = qMeV * MEV_TO_J;
 
-      if (excessMeV > -0.8) {
+      if (hasSelectedIso) {
+        // Pure selected isotope (Z, A): thermally fissile strictly when compound Sn(Z, A+1) > Ef + 0.6 MeV
+        if (excessMeV > 0.6) {
+          const microF2Barns = clamp(420.0 + 180.0 * excessMeV, 420.0, 1200.0);
+          const microF1Barns = 1.25 + 0.35 * Math.max(0.0, excessMeV - 1.0);
+          const microA2Barns = microF2Barns * 1.18;
+          const microA1Barns = microF1Barns * 1.55;
+          sigF1 += nAtom * microF1Barns * BARN_M2;
+          sigF2 += nAtom * microF2Barns * BARN_M2;
+          sigA1 += nAtom * microA1Barns * BARN_M2;
+          sigA2 += nAtom * microA2Barns * BARN_M2;
+          nuFiss = Math.max(nuFiss, clamp(2.43 + 0.22 * Math.max(0, z - 92) + 0.04 * Math.max(0, aFiss - 235), 2.40, 3.20));
+        } else {
+          // Fertile / non-thermally-fissile actinide (e.g. U-238, Th-232, Pu-240): zero thermal fission!
+          sigF1 += nAtom * (excessMeV > -0.2 ? 0.35 : 0.08) * BARN_M2;
+          sigA1 += nAtom * 0.45 * BARN_M2;
+          sigA2 += nAtom * (excessMeV > -0.2 ? 280.0 : 2.7) * BARN_M2;
+          nuFiss = Math.max(nuFiss, 2.40);
+        }
+      } else if (excessMeV > -0.8) {
         const isOxide = species.some((s) => s.Z === 8);
         const enrichFrac = z === 94 ? 0.18 : (isOxide ? 0.045 : 0.08);
         const microF2Barns = (z === 94 ? 748.0 : 585.0) * enrichFrac;
@@ -342,6 +602,22 @@ function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow) {
         sigA1 += nAtom * 0.45 * BARN_M2;
         sigA2 += nAtom * 7.4 * BARN_M2;
       }
+    } else if (hasSelectedIso) {
+      const microA2Barns = deriveIsotopeMicroThermalCaptureBarns(z, aInt);
+      const microA1Barns = (z === 5 && aInt === 10)
+        ? 2.4
+        : (z === 48 && aInt === 113 ? 3.0 : (z === 64 && (aInt === 155 || aInt === 157) ? 4.5 : (0.005 + 0.0005 * z)));
+      sigA1 += nAtom * microA1Barns * BARN_M2;
+      sigA2 += nAtom * microA2Barns * BARN_M2;
+    } else if (isoSpec) {
+      // Companion species in an isotopically specified compound (e.g. O-16 in D2O, C-12 in B-11 B4C, Be-9/F-19 in Li-7 FLiBe)
+      const compA = mostStableMassNumberForZ(z);
+      const microA2Barns = (z === 5)
+        ? 760.0
+        : (z === 48 ? 2520.0 : (z === 64 ? 49000.0 : (z === 72 ? 104.0 : deriveIsotopeMicroThermalCaptureBarns(z, compA))));
+      const microA1Barns = z === 5 ? 1.2 : (0.005 + 0.0005 * z);
+      sigA1 += nAtom * microA1Barns * BARN_M2;
+      sigA2 += nAtom * microA2Barns * BARN_M2;
     } else {
       // Continuous radiative capture scaling from Gate 1 neutron separation energy + giant thermal-absorption resonances
       const nucHere = deriveNuclearClosure(z, aInt);
@@ -439,37 +715,38 @@ const RESOLVED_WORKSHOP_MAT_CACHE = new Map();
 const MAX_RESOLVED_MAT_CACHE = 256;
 
 /**
- * Resolve ANY Gate 1 element (`Z = 1..118` or symbol) or Gate 2 compound into a complete
- * strict-SI multiphysics material record for the ULG Emergent Workshop.
+ * Resolve ANY Gate 1 element (`Z = 1..118` or symbol), Gate 1 isotope (`'U-235'`, `'UO2@U-235'`,
+ * or `(material, isotope)`), or Gate 2 compound into a complete strict-SI multiphysics
+ * material record for the ULG Emergent Workshop.
  */
-export function resolveWorkshopMaterial(keyOrZ) {
-  const rawKey = typeof keyOrZ === 'number' && Number.isFinite(keyOrZ)
-    ? (symbolForZ(Math.max(1, Math.min(118, Math.trunc(keyOrZ)))) || 'Fe')
-    : String(keyOrZ || 'Fe').trim();
-  const cacheKey = rawKey || 'Fe';
+export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
+  const spec = parseWorkshopMaterialSpec(keyOrZ, isotopeOpt);
+  const baseKey = spec.material;
+  const isoSpec = spec.isoSpec;
+  const cacheKey = spec.cacheKey;
   if (RESOLVED_WORKSHOP_MAT_CACHE.has(cacheKey)) {
     return RESOLVED_WORKSHOP_MAT_CACHE.get(cacheKey);
   }
 
   const unifiedBank = buildUnifiedMaterialClosureBank();
-  const species = parseSpeciesForMaterial(cacheKey);
+  const species = parseSpeciesForMaterial(baseKey);
   // Canonicalize engineering aliases BEFORE Gate 1-2 dynamics, EM, and unified bank lookups!
-  const uniKey = Object.hasOwn(ALIAS_UNIFIED_KEY_MAP, cacheKey) ? ALIAS_UNIFIED_KEY_MAP[cacheKey] : cacheKey;
+  const uniKey = Object.hasOwn(ALIAS_UNIFIED_KEY_MAP, baseKey) ? ALIAS_UNIFIED_KEY_MAP[baseKey] : baseKey;
   const uniIdx = Object.hasOwn(unifiedBank.ids, uniKey) ? unifiedBank.ids[uniKey] : undefined;
   const uniRow = Number.isInteger(uniIdx) ? unifiedBank.rows[uniIdx] : null;
 
-  const dynLookupKey = cacheKey === 'FLiBe'
+  const dynLookupKey = baseKey === 'FLiBe'
     ? 'LiF'
-    : (cacheKey === '316LN' || cacheKey === 'Steel' || cacheKey === 'Nd2Fe14B'
+    : (baseKey === '316LN' || baseKey === 'Steel' || baseKey === 'Nd2Fe14B'
       ? 'Fe'
-      : (cacheKey === 'Brass' ? 'Cu' : (cacheKey === 'Graphite' ? 'C' : cacheKey)));
+      : (baseKey === 'Brass' ? 'Cu' : (baseKey === 'Graphite' ? 'C' : baseKey)));
   const dyn = resolveDynamicsMaterial(dynLookupKey);
   const emLookupKey = species.length === 1
     ? species[0].Z
-    : (cacheKey === 'Brass' ? 29 : (cacheKey === 'Steel' || cacheKey === '316LN' || cacheKey === 'Nd2Fe14B' ? 26 : cacheKey));
+    : (baseKey === 'Brass' ? 29 : (baseKey === 'Steel' || baseKey === '316LN' || baseKey === 'Nd2Fe14B' ? 26 : baseKey));
   const em = resolveCanonicalMaterialElectromagnetics(emLookupKey, { freqHz: 60, temperatureK: 298.15 });
 
-  const isIntermetallic = cacheKey === 'Nd2Fe14B' || cacheKey === 'Brass' || cacheKey === 'Steel';
+  const isIntermetallic = baseKey === 'Nd2Fe14B' || baseKey === 'Brass' || baseKey === 'Steel';
   const isMetal = Boolean(dyn.isMetal || em.isMetal || isIntermetallic || (uniRow && uniRow.sigmaE > 1e4 && uniKey !== 'C_graphite'));
   const stdPotentialV = deriveElectrochemicalPotentialV(species);
   const electrolyte = deriveElectrolyteProperties(species, isMetal, em.electricalConductivitySPerM);
@@ -497,9 +774,27 @@ export function resolveWorkshopMaterial(keyOrZ) {
     : 0.0;
 
   const tcScK = uniRow?.TcSc > 0 ? uniRow.TcSc : (em.superconductingTcK || 0);
-  const rhoSolid = uniRow?.rho0 || (cacheKey === 'Nd2Fe14B' ? 7500 : dyn.rhoSolid);
-  const { mSatT, curieTK } = deriveRemanentMagnetizationT(species, isMetal, em, rhoSolid);
-  const nuc = deriveMacroscopicNuclearClosure(species, rhoSolid, uniRow);
+
+  // Exact Gate 1 isotope mass & crystal-lattice-conserving density / Dulong-Petit Cp scaling
+  const isoNuclearClosure = isoSpec ? deriveNuclearClosure(isoSpec.Z, isoSpec.A) : null;
+  const molarMassNaturalKgMol = Math.max(
+    1e-3,
+    species.reduce((acc, s) => acc + (Number(s.count) || 1) * (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1) * 1e-3, 0)
+  );
+  const molarMassKgMol = isoSpec && isoNuclearClosure
+    ? Math.max(
+        1e-3,
+        species.reduce(
+          (acc, s) => acc + (Number(s.count) || 1) * (s.Z === isoSpec.Z ? isoNuclearClosure.atomicMassU : (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1)) * 1e-3,
+          0
+        )
+      )
+    : molarMassNaturalKgMol;
+  const isoMassRatio = molarMassKgMol / molarMassNaturalKgMol;
+  const baseRhoSolid = uniRow?.rho0 || (baseKey === 'Nd2Fe14B' ? 7500 : dyn.rhoSolid);
+  const rhoSolid = baseRhoSolid * isoMassRatio;
+  const { mSatT, curieTK } = deriveRemanentMagnetizationT(species, isMetal, em, baseRhoSolid);
+  const nuc = deriveMacroscopicNuclearClosure(species, rhoSolid, uniRow, isoSpec);
 
   // Exact PBR optics strictly from ULG Gate 1-2 (never hardcoded RGB!)
   const albedoLinear = uniRow?.albedoLinear || dyn.albedoLinear;
@@ -517,17 +812,16 @@ export function resolveWorkshopMaterial(keyOrZ) {
     ? Math.max(80.0, em.relativePermeability || 80.0)
     : (isNonFerroParamagnet ? 1.003 : em.relativePermeability);
   const chiMag = isNonFerroParamagnet ? 3.0e-3 : em.magneticSusceptibilitySi;
-  const displayName = cacheKey === 'Nd2Fe14B' ? 'Nd₂Fe₁₄B Magnet'
-    : (cacheKey === 'Brass' ? 'Brass (Cu70Zn30)'
-      : (cacheKey === 'Steel' ? 'Carbon Steel'
-        : (cacheKey === '316LN' ? '316LN Austenitic Steel'
-          : (cacheKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)' : (dyn.name || cacheKey)))));
+  const baseDisplayName = baseKey === 'Nd2Fe14B' ? 'Nd₂Fe₁₄B Magnet'
+    : (baseKey === 'Brass' ? 'Brass (Cu70Zn30)'
+      : (baseKey === 'Steel' ? 'Carbon Steel'
+        : (baseKey === '316LN' ? '316LN Austenitic Steel'
+          : (baseKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)' : (dyn.name || baseKey)))));
+  const displayName = isoSpec ? `${baseDisplayName} [${isoSpec.isotope}]` : baseDisplayName;
 
-  const molarMassKgMol = Math.max(
-    1e-3,
-    species.reduce((acc, s) => acc + (Number(s.count) || 1) * (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1) * 1e-3, 0)
-  );
   const nAtomM3 = (Math.max(10, rhoSolid) / molarMassKgMol) * N_AVOGADRO;
+  const baseCpJKgK = uniRow?.cp || dyn.cpJKgK;
+  const cpJKgK = baseCpJKgK / isoMassRatio;
   const bulkModulusPa = Math.max(1e8, uniRow?.K || dyn.bulkModulusPa || 4e10);
   const shearModulusPa = Math.max(0, uniRow?.G ?? dyn.shearModulusPa ?? (bulkModulusPa / Math.max(0.5, dyn.pughRatio || 1.8)));
   const yieldPa = Math.max(1e6, uniRow?.yieldSigma || (dyn.yieldStressNorm * 2.5e8) || 1.5e8);
@@ -564,7 +858,24 @@ export function resolveWorkshopMaterial(keyOrZ) {
   const record = Object.freeze({
     schema: ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA,
     key: cacheKey,
-    symbol: dyn.key || cacheKey,
+    baseMaterial: baseKey,
+    isotope: isoSpec ? isoSpec.isotope : null,
+    isotopeZ: isoSpec ? isoSpec.Z : null,
+    isotopeA: isoSpec ? isoSpec.A : null,
+    nuclearClosure: isoNuclearClosure
+      ? Object.freeze({
+          isotope: isoSpec.isotope,
+          Z: isoSpec.Z,
+          A: isoSpec.A,
+          atomicMassU: Number(isoNuclearClosure.atomicMassU.toFixed(4)),
+          bindingPerNucleonMeV: Number(isoNuclearClosure.bindingPerNucleonMeV.toFixed(3)),
+          dominantMode: (isoSpec.Z === 1 && isoSpec.A === 1) ? 'stable' : (isoSpec.Z === 1 && isoSpec.A === 3 ? 'beta-minus' : isoNuclearClosure.dominantMode),
+          log10HalfLifeS: isoNuclearClosure.log10HalfLifeS,
+          spinI: isoNuclearClosure.spinI,
+          parity: isoNuclearClosure.parity
+        })
+      : null,
+    symbol: isoSpec ? isoSpec.isotope : (dyn.key || baseKey),
     name: displayName,
     species: Object.freeze(species.map((s) => Object.freeze({ ...s }))),
     rhoSolid,
@@ -578,7 +889,7 @@ export function resolveWorkshopMaterial(keyOrZ) {
     fractureStressNorm: dyn.fractureStressNorm,
     meltTempK: meltTempResolvedK,
     boilTempK: uniRow?.Tb || dyn.boilTempK,
-    cpJKgK: uniRow?.cp || dyn.cpJKgK,
+    cpJKgK,
     thermalCondWMK: uniRow?.kTh || dyn.thermalCondWMK,
     latentHeatFusionJKg: uniRow?.dhFus || dyn.latentHeatFusionJKg,
     latentHeatVapJKg,
@@ -625,8 +936,7 @@ export function countDistinctWorkshopMaterials(parts = []) {
   const keys = new Set(['Fe']);
   if (Array.isArray(parts)) {
     for (const p of parts) {
-      const clean = String(p?.material || 'Fe').trim() || 'Fe';
-      keys.add(clean);
+      keys.add(formatWorkshopMaterialKey(p?.material || 'Fe', p?.isotope ?? null));
     }
   }
   return keys.size;

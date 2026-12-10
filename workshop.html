@@ -449,6 +449,16 @@
 
           <section class="card">
             <h3><span>Add Pure Material Primitive</span></h3>
+            <div class="grid-2">
+              <div class="field-row">
+                <label for="sel-add-mat">Material</label>
+                <select id="sel-add-mat" aria-label="New Primitive Material"></select>
+              </div>
+              <div class="field-row">
+                <label for="sel-add-isotope">Isotope (Z, A)</label>
+                <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
+              </div>
+            </div>
             <div class="grid-4" id="shape-palette">
               <button class="btn" type="button" data-add-shape="Box">Box</button>
               <button class="btn" type="button" data-add-shape="Cylinder">Cyl</button>
@@ -540,6 +550,10 @@
                   <label for="sel-part-mat">ULG Gate 1–2 Material</label>
                   <select id="sel-part-mat"></select>
                 </div>
+              </div>
+              <div class="field-row">
+                <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
+                <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
               </div>
               <div id="mat-physics-readout" class="mat-readout"></div>
               <div class="grid-2">

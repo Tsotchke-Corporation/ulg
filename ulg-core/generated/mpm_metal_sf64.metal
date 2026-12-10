@@ -2,116 +2,129 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// ---- Eshkol v1.4.0 Bit-Exact IEEE-754 Binary64 Softfloat (MSL 3.0 sf64) ----
-inline uint2 u64_add(uint2 a, uint2 b) { uint lo = a.x + b.x; return uint2(lo, a.y + b.y + (lo < a.x ? 1u : 0u)); }
-inline uint2 u64_sub(uint2 a, uint2 b) { return uint2(a.x - b.x, a.y - b.y - (a.x < b.x ? 1u : 0u)); }
-inline bool u64_lt(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
-inline bool u64_zero(uint2 a) { return (a.x | a.y) == 0u; }
-inline uint2 u64_shl(uint2 a, uint n) {
-  if (n == 0u) return a; if (n >= 64u) return uint2(0u);
-  if (n >= 32u) return uint2(0u, a.x << (n - 32u));
-  return uint2(a.x << n, (a.y << n) | (a.x >> (32u - n)));
-}
-inline uint2 u64_shr(uint2 a, uint n) {
-  if (n == 0u) return a; if (n >= 64u) return uint2(0u);
-  if (n >= 32u) return uint2(a.y >> (n - 32u), 0u);
-  return uint2((a.x >> n) | (a.y << (32u - n)), a.y >> n);
-}
-inline uint2 u64_shr_jam(uint2 a, uint n) {
+// ---- Eshkol v1.4.0 Bit-Exact IEEE-754 Binary64 Softfloat (MSL 3.0 Native 64-bit ulong sf64) ----
+inline ulong u64_pack(uint2 v) { return ulong(v.x) | (ulong(v.y) << 32); }
+inline uint2 u64_unpack(ulong v) { return uint2(uint(v), uint(v >> 32)); }
+inline ulong u64_shr_jam64(ulong a, uint n) {
   if (n == 0u) return a;
-  if (n >= 64u) return uint2(u64_zero(a) ? 0u : 1u, 0u);
-  uint2 r = u64_shr(a, n); uint2 bk = u64_shl(r, n);
-  return uint2(r.x | ((bk.x != a.x || bk.y != a.y) ? 1u : 0u), r.y);
+  if (n >= 64u) return (a != 0ul) ? 1ul : 0ul;
+  return (a >> n) | (((a << (64u - n)) != 0ul) ? 1ul : 0ul);
 }
-inline uint u64_clz(uint2 a) { return (a.y != 0u) ? clz(a.y) : (32u + clz(a.x)); }
-inline uint2 mul32(uint a, uint b) {
-  uint a0 = a & 0xFFFFu, a1 = a >> 16u, b0 = b & 0xFFFFu, b1 = b >> 16u;
-  uint p00 = a0*b0, p01 = a0*b1, p10 = a1*b0, p11 = a1*b1;
-  uint mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
-  return uint2((p00 & 0xFFFFu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
-}
-struct U128 { uint2 hi; uint2 lo; };
-inline U128 mul64(uint2 a, uint2 b) {
-  uint2 p0 = mul32(a.x, b.x), p1 = mul32(a.x, b.y), p2 = mul32(a.y, b.x), p3 = mul32(a.y, b.y);
-  uint t1 = p0.y + p1.x, w1 = t1 + p2.x;
-  uint c1 = (t1 < p0.y ? 1u : 0u) + (w1 < t1 ? 1u : 0u);
-  uint t2 = p1.y + p2.y, t3 = t2 + p3.x, w2 = t3 + c1;
-  uint c2 = (t2 < p1.y ? 1u : 0u) + (t3 < t2 ? 1u : 0u) + (w2 < t3 ? 1u : 0u);
-  return U128{ uint2(w2, p3.y + c2), uint2(p0.x, w1) };
-}
-inline uint f64_exp(uint2 a) { return (a.y >> 20u) & 0x7FFu; }
-inline uint2 f64_frac(uint2 a) { return uint2(a.x, a.y & 0xFFFFFu); }
-inline bool f64_neg_bit(uint2 a) { return (a.y >> 31u) != 0u; }
-inline bool f64_is_nan(uint2 a) { return f64_exp(a) == 0x7FFu && !u64_zero(f64_frac(a)); }
-inline bool f64_is_zero(uint2 a) { return a.x == 0u && (a.y & 0x7FFFFFFFu) == 0u; }
-inline uint2 f64_nan(uint2 a, uint2 b) { return f64_is_nan(a) ? uint2(a.x, a.y | 0x80000u) : uint2(b.x, b.y | 0x80000u); }
-inline uint2 f64_signed(bool neg, uint hi) { return uint2(0u, hi | (neg ? 0x80000000u : 0u)); }
-inline uint2 f64_qnan() { return uint2(0u, 0x7FF80000u); }
-inline uint2 f64_round_pack(bool neg, int e, uint2 sig) {
-  if (e < 0) { sig = u64_shr_jam(sig, uint(min(-e, 64))); e = 0; }
-  else if (e >= 0x7FD) { if (e > 0x7FD || !u64_lt(u64_add(sig, uint2(0x200u, 0u)), uint2(0u, 0x80000000u))) return f64_signed(neg, 0x7FF00000u); }
-  uint rb = sig.x & 0x3FFu; sig = u64_shr(u64_add(sig, uint2(0x200u, 0u)), 10u);
-  if (rb == 0x200u) sig.x &= 0xFFFFFFFEu;
-  if (u64_zero(sig)) e = 0;
-  return u64_add(uint2(0u, (neg ? 0x80000000u : 0u) | (uint(e) << 20u)), sig);
-}
-inline uint2 f64_add(uint2 a, uint2 b) {
-  bool na = f64_neg_bit(a), nb = f64_neg_bit(b); uint ea = f64_exp(a), eb = f64_exp(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);
-  if (ea == 0x7FFu) return (eb == 0x7FFu && na != nb) ? f64_qnan() : a;
-  if (eb == 0x7FFu) return b;
-  bool za = f64_is_zero(a), zb = f64_is_zero(b);
-  if (za && zb) return f64_signed(na && nb, 0u); if (za) return b; if (zb) return a;
-  uint2 fa = f64_frac(a), fb = f64_frac(b); int xa = int(ea), xb = int(eb);
-  if (ea == 0u) xa = 1; else fa.y |= 0x100000u;
-  if (eb == 0u) xb = 1; else fb.y |= 0x100000u;
-  fa = u64_shl(fa, 10u); fb = u64_shl(fb, 10u); int ez = xa;
-  if (xa > xb) fb = u64_shr_jam(fb, uint(xa - xb)); else if (xb > xa) { fa = u64_shr_jam(fa, uint(xb - xa)); ez = xb; }
-  bool nz = na; uint2 fz;
-  if (na == nb) { fz = u64_add(fa, fb); if (fz.y >= 0x80000000u) { fz = u64_shr_jam(fz, 1u); ez += 1; } }
-  else {
-    if (u64_lt(fa, fb)) { nz = nb; fz = u64_sub(fb, fa); }
-    else if (u64_lt(fb, fa)) fz = u64_sub(fa, fb);
-    else return uint2(0u);
-    int sh = int(u64_clz(fz)) - 1; if (sh > 0) { fz = u64_shl(fz, uint(sh)); ez -= sh; }
+inline uint2 f64_round_pack64(bool neg, int e, ulong sig) {
+  if (e < 0) { sig = u64_shr_jam64(sig, uint(min(-e, 64))); e = 0; }
+  else if (e >= 0x7FD) {
+    if (e > 0x7FD || (sig + 0x200ul) >= 0x8000000000000000ul)
+      return u64_unpack((neg ? 0x8000000000000000ul : 0ul) | 0x7FF0000000000000ul);
   }
-  return f64_round_pack(nz, ez - 1, fz);
+  ulong rb = sig & 0x3FFul;
+  sig = (sig + 0x200ul) >> 10;
+  if (rb == 0x200ul) sig &= ~1ul;
+  if (sig == 0ul) e = 0;
+  return u64_unpack(((neg ? 0x8000000000000000ul : 0ul) | (ulong(uint(e)) << 52)) + sig);
 }
-struct Norm64 { uint2 sig; int e; };
-inline Norm64 f64_norm(uint2 a) {
-  uint ea = f64_exp(a); uint2 f = f64_frac(a);
-  if (ea == 0u) { uint s = u64_clz(f) - 11u; return Norm64{ u64_shl(f, s), 1 - int(s) }; }
-  f.y |= 0x100000u; return Norm64{ f, int(ea) };
-}
-inline uint2 f64_mul(uint2 a, uint2 b) {
-  bool nz = f64_neg_bit(a) != f64_neg_bit(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);
-  if (f64_exp(a) == 0x7FFu) return f64_is_zero(b) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);
-  if (f64_exp(b) == 0x7FFu) return f64_is_zero(a) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);
-  if (f64_is_zero(a) || f64_is_zero(b)) return f64_signed(nz, 0u);
-  Norm64 ma = f64_norm(a), mb = f64_norm(b); int ez = ma.e + mb.e - 0x3FF;
-  U128 prod = mul64(u64_shl(ma.sig, 10u), u64_shl(mb.sig, 11u));
-  uint2 fz = prod.hi; if (!u64_zero(prod.lo)) fz.x |= 1u;
-  if (fz.y < 0x40000000u) { ez -= 1; fz = u64_shl(fz, 1u); }
-  return f64_round_pack(nz, ez, fz);
-}
-inline uint2 f64_div(uint2 a, uint2 b) {
-  bool nz = f64_neg_bit(a) != f64_neg_bit(b);
-  if (f64_is_nan(a) || f64_is_nan(b)) return f64_nan(a, b);
-  if (f64_exp(a) == 0x7FFu) return (f64_exp(b) == 0x7FFu) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);
-  if (f64_exp(b) == 0x7FFu) return f64_signed(nz, 0u);
-  if (f64_is_zero(b)) return f64_is_zero(a) ? f64_qnan() : f64_signed(nz, 0x7FF00000u);
-  if (f64_is_zero(a)) return f64_signed(nz, 0u);
-  Norm64 ma = f64_norm(a), mb = f64_norm(b); int ez = ma.e - mb.e + 0x3FE;
-  uint2 rem = ma.sig; if (u64_lt(rem, mb.sig)) { ez -= 1; rem = u64_shl(rem, 1u); }
-  uint2 q(0u);
-  for (uint i = 0u; i < 63u; ++i) {
-    q = u64_shl(q, 1u);
-    if (!u64_lt(rem, mb.sig)) { rem = u64_sub(rem, mb.sig); q.x |= 1u; }
-    rem = u64_shl(rem, 1u);
+inline uint2 f64_add(uint2 a2, uint2 b2) {
+  ulong a = u64_pack(a2), b = u64_pack(b2);
+  ulong ma = a & 0x7FFFFFFFFFFFFFFFul, mb = b & 0x7FFFFFFFFFFFFFFFul;
+  bool sw = ma < mb;
+  ulong ta = sw ? b : a, tb = sw ? a : b;
+  ulong tma = sw ? mb : ma, tmb = sw ? ma : mb;
+  a = ta; b = tb; ma = tma; mb = tmb;
+  if (ma >= 0x7FF0000000000000ul) {
+    if (ma > 0x7FF0000000000000ul) return u64_unpack(a | 0x0008000000000000ul);
+    if (mb > 0x7FF0000000000000ul) return u64_unpack(b | 0x0008000000000000ul);
+    if (mb == 0x7FF0000000000000ul && ((a ^ b) >> 63) != 0ul) return uint2(0u, 0x7FF80000u);
+    return u64_unpack(a);
   }
-  if (!u64_zero(rem)) q.x |= 1u;
-  return f64_round_pack(nz, ez, q);
+  if (mb == 0ul) return u64_unpack((ma == 0ul) ? (a & b) : a);
+  uint ea = uint(ma >> 52), eb = uint(mb >> 52);
+  uint d = (ea - ((ea == 0u) ? 0u : 1u)) - (eb - ((eb == 0u) ? 0u : 1u));
+  if (d >= 55u) return u64_unpack(a);
+  ulong sign = a & 0x8000000000000000ul;
+  bool same = ((a ^ b) >> 63) == 0ul;
+  ulong fa = ((ma & 0xFFFFFFFFFFFFFul) | ((ea != 0u) ? 0x0010000000000000ul : 0ul)) << 10;
+  ulong fb = ((mb & 0xFFFFFFFFFFFFFul) | ((eb != 0u) ? 0x0010000000000000ul : 0ul)) << 10;
+  ulong fb_sh = (d == 0u) ? fb : ((fb >> d) | (((fb << (64u - d)) != 0ul) ? 1ul : 0ul));
+  ulong fz = same ? (fa + fb_sh) : (fa - fb_sh);
+  if (fz == 0ul) return uint2(0u);
+  int ez = (ea == 0u) ? 1 : int(ea);
+  int lz = int(clz(fz));
+  if (lz == 0) { fz = (fz >> 1) | (fz & 1ul); ez += 1; }
+  else { uint s = uint(lz - 1); fz <<= s; ez -= int(s); }
+  int e = ez - 1;
+  if (e < 0) {
+    uint sh = uint(min(-e, 64));
+    fz = (sh >= 64u) ? ((fz != 0ul) ? 1ul : 0ul) : ((fz >> sh) | (((fz << (64u - sh)) != 0ul) ? 1ul : 0ul));
+    e = 0;
+  } else if (e >= 0x7FD) {
+    if (e > 0x7FD || (fz + 0x200ul) >= 0x8000000000000000ul) return u64_unpack(sign | 0x7FF0000000000000ul);
+  }
+  ulong rb = fz & 0x3FFul;
+  ulong sig = (fz + 0x200ul) >> 10;
+  if (rb == 0x200ul) sig &= ~1ul;
+  if (sig == 0ul) e = 0;
+  return u64_unpack((sign | (ulong(uint(e)) << 52)) + sig);
+}
+__attribute__((noinline)) uint2 f64_mul(uint2 a2, uint2 b2) {
+  ulong a = u64_pack(a2), b = u64_pack(b2);
+  bool nz = ((a ^ b) >> 63) != 0ul;
+  uint ea = uint((a >> 52) & 0x7FFul), eb = uint((b >> 52) & 0x7FFul);
+  if (ea == 0x7FFu || eb == 0x7FFu) {
+    if (ea == 0x7FFu && (a & 0xFFFFFFFFFFFFFul) != 0ul) return u64_unpack(a | 0x0008000000000000ul);
+    if (eb == 0x7FFu && (b & 0xFFFFFFFFFFFFFul) != 0ul) return u64_unpack(b | 0x0008000000000000ul);
+    if (ea == 0x7FFu) return ((b & 0x7FFFFFFFFFFFFFFFul) == 0ul) ? uint2(0u, 0x7FF80000u) : uint2(0u, (nz ? 0x80000000u : 0u) | 0x7FF00000u);
+    return ((a & 0x7FFFFFFFFFFFFFFFul) == 0ul) ? uint2(0u, 0x7FF80000u) : uint2(0u, (nz ? 0x80000000u : 0u) | 0x7FF00000u);
+  }
+  if ((a & 0x7FFFFFFFFFFFFFFFul) == 0ul || (b & 0x7FFFFFFFFFFFFFFFul) == 0ul) return uint2(0u, nz ? 0x80000000u : 0u);
+  ulong fa = a & 0xFFFFFFFFFFFFFul, fb = b & 0xFFFFFFFFFFFFFul;
+  int xa = int(ea), xb = int(eb);
+  if (ea == 0u) { uint s = uint(clz(fa)) - 11u; fa <<= s; xa = 1 - int(s); } else fa |= 0x0010000000000000ul;
+  if (eb == 0u) { uint s = uint(clz(fb)) - 11u; fb <<= s; xb = 1 - int(s); } else fb |= 0x0010000000000000ul;
+  int ez = xa + xb - 0x3FF;
+  ulong a10 = fa << 10, b11 = fb << 11;
+  ulong fz = mulhi(a10, b11); ulong flo = a10 * b11;
+  if (flo != 0ul) fz |= 1ul;
+  if (fz < 0x4000000000000000ul) { ez -= 1; fz <<= 1; }
+  return f64_round_pack64(nz, ez, fz);
+}
+__attribute__((noinline)) uint2 f64_div(uint2 a2, uint2 b2) {
+  ulong a = u64_pack(a2), b = u64_pack(b2);
+  bool nz = ((a ^ b) >> 63) != 0ul;
+  uint ea = uint((a >> 52) & 0x7FFul), eb = uint((b >> 52) & 0x7FFul);
+  if (ea == 0x7FFu || eb == 0x7FFu) {
+    if (ea == 0x7FFu && (a & 0xFFFFFFFFFFFFFul) != 0ul) return u64_unpack(a | 0x0008000000000000ul);
+    if (eb == 0x7FFu && (b & 0xFFFFFFFFFFFFFul) != 0ul) return u64_unpack(b | 0x0008000000000000ul);
+    if (ea == 0x7FFu) return (eb == 0x7FFu) ? uint2(0u, 0x7FF80000u) : uint2(0u, (nz ? 0x80000000u : 0u) | 0x7FF00000u);
+    return uint2(0u, nz ? 0x80000000u : 0u);
+  }
+  bool za = (a & 0x7FFFFFFFFFFFFFFFul) == 0ul, zb = (b & 0x7FFFFFFFFFFFFFFFul) == 0ul;
+  if (zb) return za ? uint2(0u, 0x7FF80000u) : uint2(0u, (nz ? 0x80000000u : 0u) | 0x7FF00000u);
+  if (za) return uint2(0u, nz ? 0x80000000u : 0u);
+  ulong A = a & 0xFFFFFFFFFFFFFul, B = b & 0xFFFFFFFFFFFFFul;
+  int xa = int(ea), xb = int(eb);
+  if (ea == 0u) { uint s = uint(clz(A)) - 11u; A <<= s; xa = 1 - int(s); } else A |= 0x0010000000000000ul;
+  if (eb == 0u) { uint s = uint(clz(B)) - 11u; B <<= s; xb = 1 - int(s); } else B |= 0x0010000000000000ul;
+  int ez = xa - xb + 0x3FE;
+  if (A < B) { ez -= 1; A <<= 1; }
+  ulong B63 = B << 11;
+  uint b24 = uint(B >> 29);
+  float rf = 1.0f / (float(b24) * 1.1920928955078125e-7f);
+  ulong x = ulong(uint(clamp(rf * 2147483648.0f, 1073741824.0f, 2147483648.0f))) << 31;
+  for (int it = 0; it < 2; ++it) {
+    ulong p = mulhi(B63, x);
+    x = mulhi(x, 0x4000000000000000ul - p) << 3;
+  }
+  ulong q = mulhi(A << 10, x) >> 7;
+  ulong A_hi = A >> 11, A_lo = A << 53;
+  ulong pr_lo = q * B, pr_hi = mulhi(q, B);
+  while (pr_hi > A_hi || (pr_hi == A_hi && pr_lo > A_lo)) {
+    q -= 1ul; ulong br = (pr_lo < B) ? 1ul : 0ul; pr_lo -= B; pr_hi -= br;
+  }
+  ulong r_lo = A_lo - pr_lo;
+  ulong r_hi = A_hi - pr_hi - ((A_lo < pr_lo) ? 1ul : 0ul);
+  while (r_hi != 0ul || r_lo >= B) {
+    q += 1ul; ulong br = (r_lo < B) ? 1ul : 0ul; r_lo -= B; r_hi -= br;
+  }
+  return f64_round_pack64(nz, ez, (q << 9) | ((r_lo != 0ul) ? 1ul : 0ul));
 }
 inline uint2 f32_to_f64(float x) {
   uint u = as_type<uint>(x), sign = u & 0x80000000u, exp32 = (u >> 23u) & 0xFFu, frac = u & 0x7FFFFFu;
@@ -123,17 +136,27 @@ inline uint2 f32_to_f64(float x) {
   if (exp32 == 0xFFu) return uint2(frac << 29u, sign | 0x7FF00000u | (frac >> 3u));
   return uint2(frac << 29u, sign | ((exp32 + (1023u - 127u)) << 20u) | (frac >> 3u));
 }
+inline uint2 f32_mul_to_f64(float a, float b) {
+  uint ua = as_type<uint>(a), ub = as_type<uint>(b);
+  uint ea = (ua >> 23u) & 0xFFu, eb = (ub >> 23u) & 0xFFu;
+  if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu) return f64_mul(f32_to_f64(a), f32_to_f64(b));
+  ulong sign = ulong((ua ^ ub) & 0x80000000u) << 32;
+  ulong p = ulong((ua & 0x7FFFFFu) | 0x800000u) * ulong((ub & 0x7FFFFFu) | 0x800000u);
+  uint hi_bit = uint((p >> 47) & 1ul);
+  ulong exp64 = ulong(ea + eb + 769u + hi_bit) << 52;
+  ulong frac = (p << (6u - hi_bit)) & 0xFFFFFFFFFFFFFul;
+  return u64_unpack(sign | exp64 | frac);
+}
 inline float f64_to_f32(uint2 a) {
   uint sign = a.y & 0x80000000u, exp64 = (a.y >> 20u) & 0x7FFu, frac_hi = a.y & 0xFFFFFu;
   if (exp64 == 0u) return as_type<float>(sign);
   if (exp64 == 0x7FFu) return as_type<float>(sign | 0x7F800000u | (((frac_hi | a.x) != 0u) ? 0x400000u : 0u));
   int e32 = int(exp64) - (1023 - 127);
   if (e32 >= 255) return as_type<float>(sign | 0x7F800000u);
-  uint2 sig53(a.x, 0x100000u | frac_hi);
   if (e32 <= 0) {
     uint sh = uint(1 - e32); if (sh > 25u) return as_type<float>(sign);
-    uint2 shifted = u64_shr_jam(sig53, sh);
-    uint q = (shifted.y << 3u) | (shifted.x >> 29u), rem = shifted.x & 0x1FFFFFFFu;
+    ulong shifted = u64_shr_jam64((ulong(0x100000u | frac_hi) << 32) | ulong(a.x), sh);
+    uint q = uint(shifted >> 29), rem = uint(shifted) & 0x1FFFFFFFu;
     bool rup = (rem > 0x10000000u) || (rem == 0x10000000u && (q & 1u) != 0u);
     return as_type<float>(sign | (q + (rup ? 1u : 0u)));
   }
@@ -160,7 +183,7 @@ struct UnifiedMpmMeta {
 };
 
 inline float eshkol_iso_pressure(float J, float k_vol) {
-  return (k_vol * ((J - 1.0f) * J));
+  return ((k_vol * (J - 1.0f)) * J);
 }
 
 inline float3 bspline_w(float f) {
@@ -178,6 +201,7 @@ inline float3x3 svd3x3_polar_rot(float3x3 F) {
   if (!(tr_s > 1e-12f)) return eye;
   float3 v0(1,0,0), v1(0,1,0), v2(0,0,1);
   for (uint sw = 0; sw < 6; ++sw) {
+    if (fabs(s01) <= 1e-7f * (s00 + s11) && fabs(s02) <= 1e-7f * (s00 + s22) && fabs(s12) <= 1e-7f * (s11 + s22)) break;
     if (fabs(s01) > 1e-7f * (s00 + s11)) {
       float tau = (s11 - s00) / (2.0f * s01);
       float t = (tau >= 0.0f) ? (1.0f / (tau + sqrt(1.0f + tau * tau))) : (-1.0f / (-tau + sqrt(1.0f + tau * tau)));
@@ -240,6 +264,7 @@ kernel void mpm_bin_clear(
     atomic_store_explicit(&active_meta[0], 0u, memory_order_relaxed);
     atomic_store_explicit(&active_meta[1], 1u, memory_order_relaxed);
     atomic_store_explicit(&active_meta[2], 1u, memory_order_relaxed);
+    atomic_store_explicit(&active_meta[3], 0u, memory_order_relaxed);
   }
   if (i < mp.grid_dims.w) { atomic_store_explicit(&cell_counts[i], 0u, memory_order_relaxed); cell_active_id[i] = 0xffffffffu; }
   if (i < mp.counts.x) sorted_pidx[i] = 0xffffffffu;
@@ -257,9 +282,10 @@ kernel void mpm_bin_count(
   float4 pm = p_soa[pi];
   if (pm.w <= 0.0f) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  float gx = clamp((pm.x - mp.origin_dt.x) / mp.spacing_g.x, 1.1f, float(nx) - 2.1f);
-  float gy = clamp((pm.y - mp.origin_dt.y) / mp.spacing_g.y, 1.1f, float(ny) - 2.1f);
-  float gz = clamp((pm.z - mp.origin_dt.z) / mp.spacing_g.z, 1.1f, float(nz) - 2.1f);
+  float inv_dx = 1.0f / mp.spacing_g.x, inv_dy = 1.0f / mp.spacing_g.y, inv_dz = 1.0f / mp.spacing_g.z;
+  float gx = clamp((pm.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = clamp((pm.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = clamp((pm.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   uint bx = uint(clamp(int(floor(gx - 0.5f)), 0, int(nx) - 3));
   uint by = uint(clamp(int(floor(gy - 0.5f)), 0, int(ny) - 3));
   uint bz = uint(clamp(int(floor(gz - 0.5f)), 0, int(nz) - 3));
@@ -268,6 +294,8 @@ kernel void mpm_bin_count(
   if (prev == 0u) {
     uint aid = atomic_fetch_add_explicit(&active_meta[0], 1u, memory_order_relaxed);
     if (aid < min(mp.grid_dims.w, mp.counts.x)) { active_cids[aid] = cid; cell_active_id[cid] = aid; }
+  } else if (prev == 256u) {
+    atomic_store_explicit(&active_meta[3], 1u, memory_order_relaxed);
   }
 }
 
@@ -276,47 +304,108 @@ kernel void mpm_scan_blocks(
   device const uint* cell_counts [[buffer(1)]],
   device uint* cell_offsets [[buffer(2)]],
   device uint* block_sums [[buffer(3)]],
-  uint wgid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
-  threadgroup uint sh[528];
-  uint base = wgid * 512u, n = mp.grid_dims.w, i0 = base + tid, i1 = base + tid + 256u;
-  sh[pad_idx(tid)] = (i0 < n) ? cell_counts[i0] : 0u;
-  sh[pad_idx(tid + 256u)] = (i1 < n) ? cell_counts[i1] : 0u;
-  uint off = 1u;
-  for (uint d = 256u; d > 0u; d >>= 1u) {
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < d) { uint ai = pad_idx(off*(2u*tid+1u)-1u), bi = pad_idx(off*(2u*tid+2u)-1u); sh[bi] += sh[ai]; }
-    off <<= 1u;
-  }
-  if (tid == 0u) { block_sums[wgid] = sh[pad_idx(511u)]; sh[pad_idx(511u)] = 0u; }
-  for (uint d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u; threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < d) { uint ai = pad_idx(off*(2u*tid+1u)-1u), bi = pad_idx(off*(2u*tid+2u)-1u); uint t = sh[ai]; sh[ai] = sh[bi]; sh[bi] += t; }
-  }
+  uint wgid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+  uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg_size [[threads_per_simdgroup]]) {
+  threadgroup uint sg_sums[64];
+  uint base = wgid * 512u, n = mp.grid_dims.w, i0 = base + tid * 2u, i1 = i0 + 1u;
+  uint v0 = (i0 < n) ? cell_counts[i0] : 0u;
+  uint v1 = (i1 < n) ? cell_counts[i1] : 0u;
+  uint pair = v0 + v1;
+  uint s_excl = simd_prefix_exclusive_sum(pair);
+  if (lane == sg_size - 1u || tid == 255u) sg_sums[sg_id] = s_excl + pair;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (i0 < n) cell_offsets[i0] = sh[pad_idx(tid)];
-  if (i1 < n) cell_offsets[i1] = sh[pad_idx(tid + 256u)];
+  uint n_sg = (256u + sg_size - 1u) / sg_size;
+  if (n_sg <= sg_size) {
+    if (sg_id == 0u) {
+      uint gv = (lane < n_sg) ? sg_sums[lane] : 0u;
+      uint ge = simd_prefix_exclusive_sum(gv);
+      if (lane < n_sg) sg_sums[lane] = ge;
+      if (lane == n_sg - 1u) block_sums[wgid] = ge + gv;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  } else {
+    uint m = (n_sg <= 32u) ? 32u : 64u;
+    if (tid >= n_sg && tid < m) sg_sums[tid] = 0u;
+    uint stride = 1u;
+    for (uint d = m >> 1u; d > 0u; d >>= 1u) {
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (tid < d) {
+        uint ai = stride * (2u * tid + 1u) - 1u;
+        uint bi = stride * (2u * tid + 2u) - 1u;
+        sg_sums[bi] += sg_sums[ai];
+      }
+      stride <<= 1u;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) {
+      block_sums[wgid] = sg_sums[m - 1u];
+      sg_sums[m - 1u] = 0u;
+    }
+    for (uint d = 1u; d < m; d <<= 1u) {
+      stride >>= 1u;
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (tid < d) {
+        uint ai = stride * (2u * tid + 1u) - 1u;
+        uint bi = stride * (2u * tid + 2u) - 1u;
+        uint t = sg_sums[ai]; sg_sums[ai] = sg_sums[bi]; sg_sums[bi] += t;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  uint off = sg_sums[sg_id] + s_excl;
+  if (i0 < n) cell_offsets[i0] = off;
+  if (i1 < n) cell_offsets[i1] = off + v0;
 }
 
 kernel void mpm_scan_block_sums(
   constant MpmParams& mp [[buffer(0)]], device uint* block_sums [[buffer(1)]],
-  uint tid [[thread_position_in_threadgroup]]) {
-  threadgroup uint sh[528]; uint nb = (mp.grid_dims.w + 511u) / 512u;
-  sh[pad_idx(tid)] = (tid < nb) ? block_sums[tid] : 0u;
-  sh[pad_idx(tid + 256u)] = ((tid + 256u) < nb) ? block_sums[tid + 256u] : 0u;
-  uint off = 1u;
-  for (uint d = 256u; d > 0u; d >>= 1u) {
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < d) { uint ai = pad_idx(off*(2u*tid+1u)-1u), bi = pad_idx(off*(2u*tid+2u)-1u); sh[bi] += sh[ai]; }
-    off <<= 1u;
-  }
-  if (tid == 0u) sh[pad_idx(511u)] = 0u;
-  for (uint d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u; threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < d) { uint ai = pad_idx(off*(2u*tid+1u)-1u), bi = pad_idx(off*(2u*tid+2u)-1u); uint t = sh[ai]; sh[ai] = sh[bi]; sh[bi] += t; }
-  }
+  uint tid [[thread_position_in_threadgroup]],
+  uint sg_id [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg_size [[threads_per_simdgroup]]) {
+  threadgroup uint sg_sums[64]; uint nb = (mp.grid_dims.w + 511u) / 512u;
+  uint i0 = tid * 2u, i1 = i0 + 1u;
+  uint v0 = (i0 < nb) ? block_sums[i0] : 0u;
+  uint v1 = (i1 < nb) ? block_sums[i1] : 0u;
+  uint pair = v0 + v1;
+  uint s_excl = simd_prefix_exclusive_sum(pair);
+  if (lane == sg_size - 1u || tid == 255u) sg_sums[sg_id] = s_excl + pair;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (tid < nb) block_sums[tid] = sh[pad_idx(tid)];
-  if ((tid + 256u) < nb) block_sums[tid + 256u] = sh[pad_idx(tid + 256u)];
+  uint n_sg = (256u + sg_size - 1u) / sg_size;
+  if (n_sg <= sg_size) {
+    if (sg_id == 0u) {
+      uint gv = (lane < n_sg) ? sg_sums[lane] : 0u;
+      uint ge = simd_prefix_exclusive_sum(gv);
+      if (lane < n_sg) sg_sums[lane] = ge;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  } else {
+    uint m = (n_sg <= 32u) ? 32u : 64u;
+    if (tid >= n_sg && tid < m) sg_sums[tid] = 0u;
+    uint stride = 1u;
+    for (uint d = m >> 1u; d > 0u; d >>= 1u) {
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (tid < d) {
+        uint ai = stride * (2u * tid + 1u) - 1u;
+        uint bi = stride * (2u * tid + 2u) - 1u;
+        sg_sums[bi] += sg_sums[ai];
+      }
+      stride <<= 1u;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) sg_sums[m - 1u] = 0u;
+    for (uint d = 1u; d < m; d <<= 1u) {
+      stride >>= 1u;
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (tid < d) {
+        uint ai = stride * (2u * tid + 1u) - 1u;
+        uint bi = stride * (2u * tid + 2u) - 1u;
+        uint t = sg_sums[ai]; sg_sums[ai] = sg_sums[bi]; sg_sums[bi] += t;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  uint off = sg_sums[sg_id] + s_excl;
+  if (i0 < nb) block_sums[i0] = off;
+  if (i1 < nb) block_sums[i1] = off + v0;
 }
 
 kernel void mpm_scan_add_offsets(
@@ -337,9 +426,10 @@ kernel void mpm_bin_scatter_idx(
   if (pi >= mp.counts.x) return;
   float4 pm = p_soa[pi]; if (pm.w <= 0.0f) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  float gx = clamp((pm.x - mp.origin_dt.x) / mp.spacing_g.x, 1.1f, float(nx) - 2.1f);
-  float gy = clamp((pm.y - mp.origin_dt.y) / mp.spacing_g.y, 1.1f, float(ny) - 2.1f);
-  float gz = clamp((pm.z - mp.origin_dt.z) / mp.spacing_g.z, 1.1f, float(nz) - 2.1f);
+  float inv_dx = 1.0f / mp.spacing_g.x, inv_dy = 1.0f / mp.spacing_g.y, inv_dz = 1.0f / mp.spacing_g.z;
+  float gx = clamp((pm.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = clamp((pm.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = clamp((pm.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   uint bx = uint(clamp(int(floor(gx - 0.5f)), 0, int(nx) - 3));
   uint by = uint(clamp(int(floor(gy - 0.5f)), 0, int(ny) - 3));
   uint bz = uint(clamp(int(floor(gz - 0.5f)), 0, int(nz) - 3));
@@ -352,9 +442,10 @@ kernel void mpm_cell_sort_idx(
   constant MpmParams& mp [[buffer(0)]], device const uint* active_meta [[buffer(1)]],
   device const uint* active_cids [[buffer(2)]], device const uint2* cell_span [[buffer(3)]],
   device uint* sorted_pidx [[buffer(4)]], uint aid [[thread_position_in_grid]]) {
+  if (active_meta[3] == 0u) return;
   if (aid >= active_meta[0]) return;
   uint2 sp = cell_span[active_cids[aid]]; uint start = sp.x, cnt = sp.y;
-  if (cnt <= 1u || start + cnt > mp.counts.x) return;
+  if (cnt <= 256u || start + cnt > mp.counts.x) return;
   uint gap = 1u; while (gap < cnt / 3u) gap = gap * 3u + 1u;
   while (gap >= 1u) {
     for (uint i = gap; i < cnt; ++i) {
@@ -371,26 +462,89 @@ kernel void mpm_cell_reduce_p2g(
   device const UnifiedMpmMeta* mpm_meta [[buffer(2)]], device const uint* active_cids [[buffer(3)]],
   device const uint2* cell_span [[buffer(4)]], device const uint* sorted_pidx [[buffer(5)]],
   device const float4* p_soa [[buffer(6)]], device uint4* cell_corners [[buffer(7)]],
-  uint aid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
+  uint aid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint sg_size [[threads_per_simdgroup]]) {
   threadgroup uint4 sh_info;
-  threadgroup float4 sh_fpos_m[32], sh_v_dt[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
+  threadgroup uint sh_pidx[256];
+  threadgroup float4 sh_fpos_m[32], sh_mv_eth[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
   if (tid == 0u) { uint c0 = active_cids[aid]; uint2 s0 = cell_span[c0]; sh_info = uint4(c0, s0.x, s0.y, 0u); }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   uint cid = sh_info.x, start = sh_info.y, cnt = sh_info.z;
   if (cnt == 0u) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z, cap = mp.counts.x;
+  bool use_sram_sort = (cnt <= 256u) && (start <= cap) && (cnt <= cap - start);
+  uint reg_pi0 = cap, reg_pi1 = cap;
+  bool use_reg_sort = use_sram_sort && (cnt <= 64u) && (sg_size == 32u);
+  if (use_reg_sort) {
+    uint v0 = (tid < cnt) ? sorted_pidx[start + tid] : 0xffffffffu;
+    uint v1 = (tid + 32u < cnt) ? sorted_pidx[start + tid + 32u] : 0xffffffffu;
+    if (cnt <= 32u) {
+      if (cnt > 1u) {
+        uint n_pad = 1u; while (n_pad < cnt) n_pad <<= 1u;
+        for (uint k = 2u; k <= n_pad; k <<= 1u) {
+          for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+            uint o0 = simd_shuffle_xor(v0, j);
+            bool w0 = (((tid & k) == 0u) == ((tid & j) == 0u));
+            v0 = w0 ? min(v0, o0) : max(v0, o0);
+          }
+        }
+      }
+    } else {
+      for (uint k = 2u; k <= 32u; k <<= 1u) {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+          uint o0 = simd_shuffle_xor(v0, j), o1 = simd_shuffle_xor(v1, j);
+          bool w0 = (((tid & k) == 0u) == ((tid & j) == 0u));
+          v0 = w0 ? min(v0, o0) : max(v0, o0);
+          v1 = w0 ? max(v1, o1) : min(v1, o1);
+        }
+      }
+      uint lo = min(v0, v1), hi = max(v0, v1);
+      for (uint j = 16u; j > 0u; j >>= 1u) {
+        uint o0 = simd_shuffle_xor(lo, j), o1 = simd_shuffle_xor(hi, j);
+        bool w = ((tid & j) == 0u);
+        lo = w ? min(lo, o0) : max(lo, o0);
+        hi = w ? min(hi, o1) : max(hi, o1);
+      }
+      v0 = lo; v1 = hi;
+    }
+    reg_pi0 = v0; reg_pi1 = v1;
+  } else if (use_sram_sort) {
+    uint n_pad = 1u; while (n_pad < cnt) n_pad <<= 1u;
+    for (uint idx = tid; idx < n_pad; idx += 32u) sh_pidx[idx] = (idx < cnt) ? sorted_pidx[start + idx] : 0xffffffffu;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (cnt > 1u) {
+      for (uint k = 2u; k <= n_pad; k <<= 1u) {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+          uint lo_mask = j - 1u;
+          for (uint p = tid; p < (n_pad >> 1u); p += 32u) {
+            uint idx = ((p & ~lo_mask) << 1u) | (p & lo_mask);
+            uint ixj = idx | j;
+            uint vi = sh_pidx[idx], vj = sh_pidx[ixj];
+            bool asc = ((idx & k) == 0u);
+            if ((asc && vi > vj) || (!asc && vi < vj)) { sh_pidx[idx] = vj; sh_pidx[ixj] = vi; }
+          }
+          threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+      }
+    }
+  }
   uint bx = cid % nx, by = (cid / nx) % ny, bz = cid / (nx * ny);
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z, dx_min = min(dx, min(dy, dz));
+  float inv_dx = 1.0f / dx, inv_dy = 1.0f / dy, inv_dz = 1.0f / dz;
   float dt = mp.origin_dt.w;
+  float cfl_r = dx_min / max(1e-5f, dt), cfl_r2 = 0.14f * cfl_r * cfl_r, inv_dx_min2 = 1.0f / (dx_min * dx_min);
+  float s_dx = -4.0f * dt * inv_dx, s_dy = -4.0f * dt * inv_dy, s_dz = -4.0f * dt * inv_dz;
   uint n_mats = max(1u, mp.spawn_cfg.w);
   int a_off = int(tid % 3u), b_off = int((tid / 3u) % 3u), c_off = int(tid / 9u);
+  float fa_off = float(a_off), fb_off = float(b_off), fc_off = float(c_off);
+  float ka0 = (a_off == 1) ? 0.75f : 0.0f, ka1 = (a_off == 1) ? -1.0f : 0.5f, ka2 = 1.5f - 0.5f * fa_off;
+  float kb0 = (b_off == 1) ? 0.75f : 0.0f, kb1 = (b_off == 1) ? -1.0f : 0.5f, kb2 = 1.5f - 0.5f * fb_off;
+  float kc0 = (c_off == 1) ? 0.75f : 0.0f, kc1 = (c_off == 1) ? -1.0f : 0.5f, kc2 = 1.5f - 0.5f * fc_off;
   bool is_center = (tid == 13u);
   uint2 m_acc(0u), px_acc(0u), py_acc(0u), pz_acc(0u); float eth_acc = 0.0f, mcp_acc = 0.0f, pinned_any = 0.0f;
   for (uint base = 0u; base < cnt; base += 32u) {
     uint chunk = min(32u, cnt - base);
     if (tid < chunk) {
-      uint si = start + base + tid;
-      uint pi = (si < cap) ? sorted_pidx[si] : cap;
+      uint pi = use_reg_sort ? ((base == 0u) ? reg_pi0 : reg_pi1) : (use_sram_sort ? sh_pidx[base + tid] : ((start + base + tid < cap) ? sorted_pidx[start + base + tid] : cap));
       if (pi < cap) {
         float4 pos_m = p_soa[pi]; float mass = pos_m.w;
         if (mass > 0.0f) {
@@ -399,38 +553,39 @@ kernel void mpm_cell_reduce_p2g(
           UnifiedMatRow mat = materials[min(mt.mat_id, n_mats - 1u)];
           float rho0 = max(100.0f, mat.mech.x), k_mat = max(1e8f, mat.mech.y), g_mat = max(0.0f, mat.mech.z);
           float cp_mat = max(120.0f, mat.thermo.z), k_th = max(0.1f, mat.thermo.w);
-          float cfl_r = dx_min / max(1e-5f, dt);
-          float stiff_scale = min(1.0f, (0.14f * rho0 * cfl_r * cfl_r) / max(1e5f, k_mat + 1.3333333f * g_mat));
+          float stiff_scale = min(1.0f, (rho0 * cfl_r2) / max(1e5f, k_mat + 1.3333333f * g_mat));
           float k_num = k_mat * stiff_scale, g_num = g_mat * stiff_scale;
           float melt_f = clamp(sth.x, 0.0f, 1.0f), dmg = clamp(sth.y, 0.0f, 1.0f), vol0 = max(1e-7f, vel_v0.w);
-          float3x3 F(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, p_soa[5u*cap+pi].xyz);
-          float3x3 C(p_soa[6u*cap+pi].xyz, p_soa[7u*cap+pi].xyz, p_soa[8u*cap+pi].xyz);
+          float3 f0 = p_soa[3u*cap+pi].xyz, f1 = p_soa[4u*cap+pi].xyz, f2 = p_soa[5u*cap+pi].xyz;
+          float3 c0 = p_soa[6u*cap+pi].xyz, c1 = p_soa[7u*cap+pi].xyz, c2 = p_soa[8u*cap+pi].xyz;
+          float3x3 F(f0, f1, f2);
           float det_f = mat3_det(F); float J = (det_f > 0.05f) ? clamp(det_f, 0.35f, 3.0f) : 0.35f;
           float intact_tens = (1.0f - melt_f) * (1.0f - dmg) * (1.0f - dmg);
           float k_vol = (J < 1.0f) ? (k_num * mix(1.0f, 0.45f, melt_f)) : (k_num * intact_tens);
           float p_iso = eshkol_iso_pressure(J, k_vol);
           float g_eff = g_num * intact_tens;
-          float3x3 B = F * transpose(F); float j_m23 = pow(J, -2.0f / 3.0f);
-          float iso_diag = (B[0].x + B[1].y + B[2].z) * j_m23 * (1.0f / 3.0f);
+          float3x3 B = F * transpose(F); float gj = g_eff * pow(J, -2.0f / 3.0f);
+          float p_minus_iso = p_iso - (B[0].x + B[1].y + B[2].z) * gj * (1.0f / 3.0f);
           float mu_visc = melt_f * min(k_num * dt * 0.25f, 2.5e3f);
-          float3 sym_c0(2.0f*C[0].x, C[0].y+C[1].x, C[0].z+C[2].x);
-          float3 sym_c1(C[1].x+C[0].y, 2.0f*C[1].y, C[1].z+C[2].y);
-          float3 sym_c2(C[2].x+C[0].z, C[2].y+C[1].z, 2.0f*C[2].z);
-          float3 tau0(p_iso+g_eff*(B[0].x*j_m23-iso_diag)+mu_visc*sym_c0.x, g_eff*(B[0].y*j_m23)+mu_visc*sym_c0.y, g_eff*(B[0].z*j_m23)+mu_visc*sym_c0.z);
-          float3 tau1(g_eff*(B[1].x*j_m23)+mu_visc*sym_c1.x, p_iso+g_eff*(B[1].y*j_m23-iso_diag)+mu_visc*sym_c1.y, g_eff*(B[1].z*j_m23)+mu_visc*sym_c1.z);
-          float3 tau2(g_eff*(B[2].x*j_m23)+mu_visc*sym_c2.x, g_eff*(B[2].y*j_m23)+mu_visc*sym_c2.y, p_iso+g_eff*(B[2].z*j_m23-iso_diag)+mu_visc*sym_c2.z);
-          float3 A0 = mass * C[0] + tau0 * (-(dt * vol0) * (4.0f / (dx * dx)));
-          float3 A1 = mass * C[1] + tau1 * (-(dt * vol0) * (4.0f / (dy * dy)));
-          float3 A2 = mass * C[2] + tau2 * (-(dt * vol0) * (4.0f / (dz * dz)));
-          float gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1f, float(nx) - 2.1f);
-          float gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1f, float(ny) - 2.1f);
-          float gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1f, float(nz) - 2.1f);
-          float cond_frac = clamp((k_th / (rho0 * cp_mat)) * dt / (dx_min * dx_min) * 2.0f, 0.0f, 0.20f);
+          float t01 = gj * B[0].y + mu_visc * (c0.y + c1.x);
+          float t02 = gj * B[0].z + mu_visc * (c0.z + c2.x);
+          float t12 = gj * B[1].z + mu_visc * (c1.z + c2.y);
+          float3 tau0(p_minus_iso + gj*B[0].x + mu_visc*(2.0f*c0.x), t01, t02);
+          float3 tau1(t01, p_minus_iso + gj*B[1].y + mu_visc*(2.0f*c1.y), t12);
+          float3 tau2(t02, t12, p_minus_iso + gj*B[2].z + mu_visc*(2.0f*c2.z));
+          float3 A0_dx = (mass * dx) * c0 + tau0 * (vol0 * s_dx);
+          float3 A1_dy = (mass * dy) * c1 + tau1 * (vol0 * s_dy);
+          float3 A2_dz = (mass * dz) * c2 + tau2 * (vol0 * s_dz);
+          float gx = clamp((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+          float gy = clamp((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+          float gz = clamp((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
+          float cond_frac = clamp((k_th / (rho0 * cp_mat)) * dt * inv_dx_min2 * 2.0f, 0.0f, 0.20f);
+          float mcp_cond = mass * cp_mat * cond_frac;
           sh_fpos_m[tid] = float4(gx - float(bx), gy - float(by), gz - float(bz), mass);
-          sh_v_dt[tid] = float4(vel_v0.xyz, clamp(sth.w - 300.0f, -299.0f, 9500.0f));
-          sh_a0_mcp[tid] = float4(A0, mass * cp_mat * cond_frac);
-          sh_a1_pin[tid] = float4(A1, (((mt.flags & 1u) != 0u) && (melt_f < 0.55f)) ? 1.0f : 0.0f);
-          sh_a2_pad[tid] = float4(A2, 0.0f);
+          sh_mv_eth[tid] = float4(mass * vel_v0.xyz, mcp_cond * clamp(sth.w - 300.0f, -299.0f, 9500.0f));
+          sh_a0_mcp[tid] = float4(A0_dx, mcp_cond);
+          sh_a1_pin[tid] = float4(A1_dy, (((mt.flags & 1u) != 0u) && (melt_f < 0.55f)) ? 1.0f : 0.0f);
+          sh_a2_pad[tid] = float4(A2_dz, 0.0f);
         } else sh_fpos_m[tid] = float4(0.0f);
       } else sh_fpos_m[tid] = float4(0.0f);
     }
@@ -439,18 +594,16 @@ kernel void mpm_cell_reduce_p2g(
       for (uint k = 0u; k < chunk; ++k) {
         float4 fm = sh_fpos_m[k]; float mass = fm.w;
         if (mass <= 0.0f) continue;
-        float3 wx = bspline_w(fm.x), wy = bspline_w(fm.y), wz = bspline_w(fm.z);
-        float w = wx[a_off] * wy[b_off] * wz[c_off];
+        float da = fm.x - ka2, db = fm.y - kb2, dc = fm.z - kc2;
+        float w = (ka0 + ka1 * da * da) * (kb0 + kb1 * db * db) * (kc0 + kc1 * dc * dc);
         if (w <= 0.0f) continue;
-        float4 v_dt = sh_v_dt[k], a0_m = sh_a0_mcp[k], a1_p = sh_a1_pin[k], a2 = sh_a2_pad[k];
-        float3 dpos((float(a_off) - fm.x) * dx, (float(b_off) - fm.y) * dy, (float(c_off) - fm.z) * dz);
-        float3 aff = mass * v_dt.xyz + a0_m.xyz * dpos.x + a1_p.xyz * dpos.y + a2.xyz * dpos.z;
-        uint2 w64 = f32_to_f64(w);
-        m_acc = f64_add(m_acc, f64_mul(w64, f32_to_f64(mass)));
-        px_acc = f64_add(px_acc, f64_mul(w64, f32_to_f64(aff.x)));
-        py_acc = f64_add(py_acc, f64_mul(w64, f32_to_f64(aff.y)));
-        pz_acc = f64_add(pz_acc, f64_mul(w64, f32_to_f64(aff.z)));
-        if (a0_m.w > 0.0f) { float wm = w * a0_m.w; eth_acc += wm * v_dt.w; mcp_acc += wm; }
+        float4 mv_e = sh_mv_eth[k], a0_m = sh_a0_mcp[k], a1_p = sh_a1_pin[k], a2 = sh_a2_pad[k];
+        float3 aff = mv_e.xyz + a0_m.xyz * (fa_off - fm.x) + a1_p.xyz * (fb_off - fm.y) + a2.xyz * (fc_off - fm.z);
+        m_acc = f64_add(m_acc, f32_mul_to_f64(w, mass));
+        px_acc = f64_add(px_acc, f32_mul_to_f64(w, aff.x));
+        py_acc = f64_add(py_acc, f32_mul_to_f64(w, aff.y));
+        pz_acc = f64_add(pz_acc, f32_mul_to_f64(w, aff.z));
+        if (a0_m.w > 0.0f) { eth_acc += w * mv_e.w; mcp_acc += w * a0_m.w; }
         if (is_center && a1_p.w > 0.5f) pinned_any = 1.0f;
       }
     }
@@ -467,25 +620,41 @@ kernel void mpm_cell_reduce_p2g(
 kernel void mpm_node_collect_update(
   constant MpmParams& mp [[buffer(0)]], device const uint* cell_active_id [[buffer(1)]],
   device const uint4* cell_corners [[buffer(2)]], device float4* grid_out [[buffer(3)]],
-  uint3 gid [[thread_position_in_grid]]) {
+  uint3 wgid [[threadgroup_position_in_grid]], uint3 lid [[thread_position_in_threadgroup]],
+  uint lidx [[thread_index_in_threadgroup]], uint3 gid [[thread_position_in_grid]]) {
+  threadgroup uint sh_aid[216];
+  threadgroup atomic_uint sh_any_active;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
+  if (lidx == 0u) atomic_store_explicit(&sh_any_active, 0u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  int base_x = int(wgid.x * 4u) - 2, base_y = int(wgid.y * 4u) - 2, base_z = int(wgid.z * 4u) - 2;
+  int max_bx = int(nx) - 3, max_by = int(ny) - 3, max_bz = int(nz) - 3;
+  uint local_any = 0u;
+  for (uint k = lidx; k < 216u; k += 64u) {
+    int hx = int(k % 6u), hy = int((k / 6u) % 6u), hz = int(k / 36u);
+    int bx = base_x + hx, by = base_y + hy, bz = base_z + hz;
+    uint aid = (bx >= 0 && bx <= max_bx && by >= 0 && by <= max_by && bz >= 0 && bz <= max_bz)
+      ? cell_active_id[(uint(bz) * ny + uint(by)) * nx + uint(bx)] : 0xffffffffu;
+    sh_aid[k] = aid;
+    if (aid != 0xffffffffu) local_any = 1u;
+  }
+  if (local_any != 0u) atomic_store_explicit(&sh_any_active, 1u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint any_act = atomic_load_explicit(&sh_any_active, memory_order_relaxed);
   uint ix = gid.x, iy = gid.y, iz = gid.z;
   if (ix >= nx || iy >= ny || iz >= nz) return;
   uint n_idx = (iz * ny + iy) * nx + ix, n_total = mp.grid_dims.w;
+  if (any_act == 0u) { grid_out[n_idx] = float4(0.0f); grid_out[n_total + n_idx] = float4(mp.fsi1.w, 0, 0, 0); return; }
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;
   uint2 m64(0u), px64(0u), py64(0u), pz64(0u); float eth_acc = 0.0f, mcp_acc = 0.0f; bool is_pinned = false;
-  int bx_min = max(0, int(ix) - 2), bx_max = min(int(nx) - 3, int(ix));
-  int by_min = max(0, int(iy) - 2), by_max = min(int(ny) - 3, int(iy));
-  int bz_min = max(0, int(iz) - 2), bz_max = min(int(nz) - 3, int(iz));
-  for (int bz = bz_min; bz <= bz_max; ++bz) {
-    uint c_off = uint(int(iz) - bz);
-    for (int by = by_min; by <= by_max; ++by) {
-      uint b_off = uint(int(iy) - by);
-      for (int bx = bx_min; bx <= bx_max; ++bx) {
-        uint cid = (uint(bz) * ny + uint(by)) * nx + uint(bx);
-        uint aid = cell_active_id[cid];
+  for (uint dz_i = 0u; dz_i < 3u; ++dz_i) {
+    uint c_off = 2u - dz_i, hz_base = (lid.z + dz_i) * 36u;
+    for (uint dy_i = 0u; dy_i < 3u; ++dy_i) {
+      uint b_off = 2u - dy_i, hy_base = hz_base + (lid.y + dy_i) * 6u + lid.x;
+      for (uint dx_i = 0u; dx_i < 3u; ++dx_i) {
+        uint aid = sh_aid[hy_base + dx_i];
         if (aid == 0xffffffffu) continue;
-        uint corner = (c_off * 3u + b_off) * 3u + uint(int(ix) - bx);
+        uint corner = (c_off * 3u + b_off) * 3u + (2u - dx_i);
         uint ci = (aid * 27u + corner) * 3u;
         uint4 c0 = cell_corners[ci], c1 = cell_corners[ci + 1u], c2 = cell_corners[ci + 2u];
         px64 = f64_add(px64, c0.xy); py64 = f64_add(py64, c0.zw);
@@ -500,9 +669,9 @@ kernel void mpm_node_collect_update(
   float3 v(f64_to_f32(f64_div(px64, m64)), f64_to_f32(f64_div(py64, m64)), f64_to_f32(f64_div(pz64, m64)));
   if (!(fabs(v.x) < 1e6f && fabs(v.y) < 1e6f && fabs(v.z) < 1e6f)) v = float3(0.0f);
   float t_node = mp.fsi1.w, has_t = 0.0f;
-  if (mcp_acc > 1e-12f) { t_node = clamp(300.0f + eth_acc / mcp_acc, 1.9f, 10000.0f); has_t = 1.0f; }
+  if (mcp_acc > 1.0e-30f) { t_node = clamp(300.0f + eth_acc / mcp_acc, 1.9f, 10000.0f); has_t = 1.0f; }
   if (is_pinned) { grid_out[n_idx] = float4(0,0,0,m_acc); grid_out[n_total + n_idx] = float4(t_node, has_t, 1.0f, 0.0f); return; }
-  float dt = mp.origin_dt.w; v.y += mp.spacing_g.w * dt; v *= exp(-max(0.0f, mp.scale_fric.w) * dt);
+  float dt = mp.origin_dt.w; v.y += mp.spacing_g.w * dt; if (mp.scale_fric.w > 0.0f) v *= exp(-mp.scale_fric.w * dt);
   float y_world = mp.origin_dt.y + float(iy) * dy, mu = max(0.0f, mp.scale_fric.z);
   if ((iy <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0f) {
     float dv_n = -v.y; v.y = 0.0f; float vt_len = length(float2(v.x, v.z));
@@ -531,30 +700,36 @@ kernel void mpm_g2p_svd(
   float rho0 = max(100.0f, mat.mech.x), k_mat = max(1e8f, mat.mech.y), g_mat = max(0.0f, mat.mech.z), sig_y0 = max(1e5f, mat.mech.w);
   float t_melt = max(250.0f, mat.thermo.x), cp_mat = max(120.0f, mat.thermo.z), k_th = max(0.1f, mat.thermo.w), dh_fus = max(2e4f, mat.phase.x);
   float dt = mp.origin_dt.w, dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z, dx_min = min(dx, min(dy, dz));
+  float inv_dx = 1.0f / dx, inv_dy = 1.0f / dy, inv_dz = 1.0f / dz;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z, n_total = mp.grid_dims.w;
-  float gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1f, float(nx) - 2.1f);
-  float gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1f, float(ny) - 2.1f);
-  float gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1f, float(nz) - 2.1f);
+  float gx = clamp((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1f, float(nx) - 2.1f);
+  float gy = clamp((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1f, float(ny) - 2.1f);
+  float gz = clamp((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1f, float(nz) - 2.1f);
   int bx = clamp(int(floor(gx - 0.5f)), 0, int(nx) - 3), by = clamp(int(floor(gy - 0.5f)), 0, int(ny) - 3), bz = clamp(int(floor(gz - 0.5f)), 0, int(nz) - 3);
   float fx = gx - float(bx), fy = gy - float(by), fz = gz - float(bz);
-  float3 wx = bspline_w(fx), wy = bspline_w(fy), wz = bspline_w(fz);
-  float3 inv_d_scale(4.0f/(dx*dx), 4.0f/(dy*dy), 4.0f/(dz*dz));
+  float3 wx = max(bspline_w(fx), float3(0.0f)), wy = max(bspline_w(fy), float3(0.0f)), wz = max(bspline_w(fz), float3(0.0f));
+  float3 wxd = wx * (float3(-fx, 1.0f - fx, 2.0f - fx) * (4.0f * inv_dx));
+  float3 wyd = wy * (float3(-fy, 1.0f - fy, 2.0f - fy) * (4.0f * inv_dy));
+  float3 wzd = wz * (float3(-fz, 1.0f - fz, 2.0f - fz) * (4.0f * inv_dz));
   float3 v_new(0.0f), c0(0.0f), c1(0.0f), c2(0.0f); float t_grid_sum = 0.0f, t_w_sum = 0.0f;
-  for (int a = 0; a < 3; ++a) {
-    uint ix = uint(bx + a); float wa = wx[a];
+  for (int c = 0; c < 3; ++c) {
+    uint z_base = uint(bz + c) * ny;
+    float3 pv(0.0f), pc0(0.0f), pc1(0.0f); float ptg = 0.0f, ptw = 0.0f;
     for (int b_i = 0; b_i < 3; ++b_i) {
-      uint iy = uint(by + b_i); float wab = wa * wy[b_i];
-      for (int c = 0; c < 3; ++c) {
-        uint iz = uint(bz + c); float w = wab * wz[c];
-        if (w <= 0.0f) continue;
-        uint n_idx = (iz * ny + iy) * nx + ix;
-        float3 vn = grid_out[n_idx].xyz; float4 gth = grid_out[n_total + n_idx];
-        v_new += w * vn;
-        float3 dd = float3((float(a)-fx)*dx, (float(b_i)-fy)*dy, (float(c)-fz)*dz) * inv_d_scale * w;
-        c0 += vn * dd.x; c1 += vn * dd.y; c2 += vn * dd.z;
-        if (gth.y > 0.5f) { t_grid_sum += w * gth.x; t_w_sum += w; }
-      }
+      uint rb = (z_base + uint(by + b_i)) * nx + uint(bx);
+      float3 v0 = grid_out[rb].xyz, v1 = grid_out[rb + 1u].xyz, v2 = grid_out[rb + 2u].xyz;
+      float4 g0 = grid_out[n_total + rb], g1 = grid_out[n_total + rb + 1u], g2 = grid_out[n_total + rb + 2u];
+      float3 rv = wx.x * v0 + wx.y * v1 + wx.z * v2;
+      float3 rc0 = wxd.x * v0 + wxd.y * v1 + wxd.z * v2;
+      float wyb = wy[b_i];
+      pv += wyb * rv; pc0 += wyb * rc0; pc1 += wyd[b_i] * rv;
+      float f0 = (g0.y > 0.5f) ? wx.x : 0.0f, f1 = (g1.y > 0.5f) ? wx.y : 0.0f, f2 = (g2.y > 0.5f) ? wx.z : 0.0f;
+      ptg += wyb * (f0 * g0.x + f1 * g1.x + f2 * g2.x);
+      ptw += wyb * (f0 + f1 + f2);
     }
+    float wzc = wz[c];
+    v_new += wzc * pv; c0 += wzc * pc0; c1 += wzc * pc1; c2 += wzd[c] * pv;
+    t_grid_sum += wzc * ptg; t_w_sum += wzc * ptw;
   }
   float melt_f = clamp(sth.x, 0.0f, 1.0f), dmg = clamp(sth.y, 0.0f, 1.0f), eq_pl = max(0.0f, sth.z), t_p = max(1.9f, sth.w);
   float h_sol = cp_mat * t_melt, h_liq = h_sol + dh_fus, h_cur = cp_mat * t_p + melt_f * dh_fus;
@@ -589,17 +764,26 @@ kernel void mpm_g2p_svd(
     float cfl_r = dx_min / max(1e-5f, dt);
     float stiff_scale = min(1.0f, (0.14f * rho0 * cfl_r * cfl_r) / max(1e5f, k_mat + 1.3333333f * g_mat));
     float g_num = g_mat * stiff_scale;
-    float3x3 R = svd3x3_polar_rot(F_new), U_sym = transpose(R) * F_new;
-    float tr_e = (U_sym[0].x + U_sym[1].y + U_sym[2].z - 3.0f) * (1.0f / 3.0f);
-    float3 d0(U_sym[0].x-1.0f-tr_e, U_sym[0].y, U_sym[0].z);
-    float3 d1(U_sym[1].x, U_sym[1].y-1.0f-tr_e, U_sym[1].z);
-    float3 d2(U_sym[2].x, U_sym[2].y, U_sym[2].z-1.0f-tr_e);
-    float dev_norm = sqrt(max(0.0f, dot(d0,d0)+dot(d1,d1)+dot(d2,d2)));
     float eps_y = sig_y0 / max(1e5f, 2.0f * max(1e5f, g_num));
-    if (dev_norm > eps_y && dev_norm > 1e-6f) {
-      float shrink = eps_y / dev_norm; eq_pl += (dev_norm - eps_y);
-      float3x3 U_ret(float3(1.0f+tr_e+d0.x*shrink, d0.y*shrink, d0.z*shrink), float3(d1.x*shrink, 1.0f+tr_e+d1.y*shrink, d1.z*shrink), float3(d2.x*shrink, d2.y*shrink, 1.0f+tr_e+d2.z*shrink));
-      F_new = R * U_ret;
+    bool run_svd = !(det_trial > 0.0f) || !(eps_y >= 3.0e-3f);
+    if (!run_svd) {
+      float tr_ftf = dot(F_new[0], F_new[0]) + dot(F_new[1], F_new[1]) + dot(F_new[2], F_new[2]);
+      float dev2_ub = tr_ftf - 3.0f * pow(det_trial, 2.0f / 3.0f);
+      float eps_safe = 0.95f * eps_y;
+      run_svd = !(dev2_ub + 8.0e-6f * tr_ftf <= eps_safe * eps_safe);
+    }
+    if (run_svd) {
+      float3x3 R = svd3x3_polar_rot(F_new), U_sym = transpose(R) * F_new;
+      float tr_e = (U_sym[0].x + U_sym[1].y + U_sym[2].z - 3.0f) * (1.0f / 3.0f);
+      float3 d0(U_sym[0].x-1.0f-tr_e, U_sym[0].y, U_sym[0].z);
+      float3 d1(U_sym[1].x, U_sym[1].y-1.0f-tr_e, U_sym[1].z);
+      float3 d2(U_sym[2].x, U_sym[2].y, U_sym[2].z-1.0f-tr_e);
+      float dev_norm = sqrt(max(0.0f, dot(d0,d0)+dot(d1,d1)+dot(d2,d2)));
+      if (dev_norm > eps_y && dev_norm > 1e-6f) {
+        float shrink = eps_y / dev_norm; eq_pl += (dev_norm - eps_y);
+        float3x3 U_ret(float3(1.0f+tr_e+d0.x*shrink, d0.y*shrink, d0.z*shrink), float3(d1.x*shrink, 1.0f+tr_e+d1.y*shrink, d1.z*shrink), float3(d2.x*shrink, d2.y*shrink, 1.0f+tr_e+d2.z*shrink));
+        F_new = R * U_ret;
+      }
     }
   }
   p_soa[pi] = float4(pos_new, mass); p_soa[cap+pi] = float4(v_new, vel_v0.w); p_soa[2u*cap+pi] = float4(melt_f, dmg, eq_pl, t_p);

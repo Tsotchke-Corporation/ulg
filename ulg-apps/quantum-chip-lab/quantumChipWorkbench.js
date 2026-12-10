@@ -39,6 +39,11 @@ import {
   renderMultiPassFrame,
   summarizeMultiPassStats,
 } from '../../ulg-view/browserWebGpuView.js';
+import {
+  ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  DEFAULT_LIVE_ESK_PRESETS,
+  mountEshkolLiveLawPanel,
+} from '../../ulg-view/eshkolLiveLawPanel.js';
 
 /* Exact CODATA SI constants synchronized with ulg-core C11 bridges */
 const H_JS = 6.62607015e-34;
@@ -235,6 +240,10 @@ export function defaultWorkbenchConfig(overrides = {}) {
     rtlDxM: 5.0e-6,
     rtlDtCycleS: 1.0e-9,
     rtlStrayProbeDistM: 2.0e-6,
+
+    /* Optional live-compiled Eshkol constitutive/thermal scaling (1.0 = canonical default) */
+    compiledStiffnessScale: 1.0,
+    compiledThermalScale: 1.0,
 
     /* Closed-loop feedback iterations (Stage 4 -> Stages 1,2,3) */
     feedbackRounds: 2,
@@ -1332,16 +1341,21 @@ export function runRtlPhysicsCosimStage(cfg) {
   assertNonNegativeFiniteParam(cfg.rtlLaserPumpPowerW, 'rtlLaserPumpPowerW');
   assertNonNegativeFiniteParam(cfg.rtlSfqPowerW, 'rtlSfqPowerW');
 
+  assertPositiveFiniteParam(cfg.compiledStiffnessScale ?? 1.0, 'compiledStiffnessScale');
+  assertPositiveFiniteParam(cfg.compiledThermalScale ?? 1.0, 'compiledThermalScale');
+
   const nCells = nx * ny * nz;
   const dx = cfg.rtlDxM;
   const dt = cfg.rtlDtCycleS;
   const cellVol = dx * dx * dx;
   const tAmbient = 300.0;
   const rhoCp = 1.65e6;
-  const kThermal = 130.0;
+  const thermalScale = clamp(cfg.compiledThermalScale ?? 1.0, 0.1, 10.0);
+  const stiffnessScale = clamp(cfg.compiledStiffnessScale ?? 1.0, 0.1, 10.0);
+  const kThermal = 130.0 * thermalScale;
   const hSink = 6.0e13;
   const alphaTh = 2.6e-6;
-  const youngPa = 1.30e11;
+  const youngPa = 1.30e11 * stiffnessScale;
   const poissonNu = 0.28;
   const thermalBiasBeta = 0.04;
   const strainBiasGain = 1.2e4;
@@ -1749,5 +1763,67 @@ export function runQuantumChipCoDesignPipeline(overrides = {}, {
     viewValidation,
     multiPass,
     multiPassStats,
+  });
+}
+
+/**
+ * Mount the interactive Live Eshkol Law Lab (`.esk` -> WASM -> WebGPU WGSL + Eshkol VM)
+ * inside Quantum Chip Lab, bridging compiled stiffness/thermal coupling back into
+ * the workbench readout while preserving strict ADR-0006 `ulg-view` / `ulg-core` boundaries.
+ */
+export function mountQuantumChipLiveLawLab(container, {
+  emitterUrl = '../../ulg-core/generated/ulg_mpm_emitter.mjs',
+  vmBaseUrl = '/eshkol-vm',
+  device = null,
+  defaultPresetId = DEFAULT_LIVE_ESK_PRESETS[0].id,
+  onLawUpdated = null,
+  onVmEvaluated = null,
+} = {}) {
+  let lastCompiledLaw = null;
+  let lastVmResult = null;
+
+  const panel = mountEshkolLiveLawPanel(container, {
+    emitterUrl,
+    vmBaseUrl,
+    device,
+    defaultPresetId,
+    onCompiled(receipt) {
+      if (!receipt || !receipt.ok) return;
+      const coupled = Object.freeze({
+        schema: receipt.schema,
+        presetId: receipt.presetId,
+        target: receipt.target,
+        entryPoint: receipt.entryPoint,
+        precision: receipt.precision,
+        sse1: receipt.sse1,
+        compileMs: receipt.compileMs,
+        lawHashSha256: receipt.lawHashSha256,
+        wgslHashSha256: receipt.wgslHashSha256,
+        wgslBytes: receipt.wgslBytes,
+        wgslErrors: receipt.wgslErrors,
+        gpuValidated: receipt.gpuValidated,
+        gpuErrorCount: receipt.gpuErrorCount,
+        compiledStiffnessScale: receipt.coupling?.bulkModulusFactor ?? 1.0,
+        compiledThermalScale: receipt.coupling?.thermalAlphaFactor ?? 1.0,
+      });
+      lastCompiledLaw = coupled;
+      if (typeof onLawUpdated === 'function') {
+        onLawUpdated(coupled, receipt);
+      }
+    },
+    onVmResult(vmRes) {
+      lastVmResult = vmRes;
+      if (typeof onVmEvaluated === 'function') {
+        onVmEvaluated(vmRes);
+      }
+    },
+  });
+
+  return Object.freeze({
+    schema: ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+    panel,
+    getLastCompiledLaw: () => lastCompiledLaw,
+    getLastVmResult: () => lastVmResult,
+    destroy: () => panel.destroy(),
   });
 }

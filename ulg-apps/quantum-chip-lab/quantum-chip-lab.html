@@ -230,6 +230,30 @@
       font-size: 0.72rem;
       color: var(--muted);
     }
+    details.live-law-drawer {
+      margin-top: 14px;
+    }
+    details.live-law-drawer > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      user-select: none;
+    }
+    details.live-law-drawer > summary::-webkit-details-marker {
+      display: none;
+    }
+    .live-law-body {
+      margin-top: 10px;
+    }
   </style>
 </head>
 <body>
@@ -400,12 +424,23 @@
           <div class="meta-row" id="rtl-metrics-row">p_phys: — | syndromeMatch: — | cycles: —</div>
         </article>
       </div>
+
+      <details id="live-eshkol-law-section" class="panel live-law-drawer" open>
+        <summary>
+          <span>Live Eshkol Law Lab (.esk &rarr; WASM &rarr; WGSL)</span>
+          <span id="live-law-workbench-readout" class="badge">law: canonical default (k_eff=1.00x, alpha=1.00x)</span>
+        </summary>
+        <div class="live-law-body">
+          <div id="live-eshkol-law-mount"></div>
+        </div>
+      </details>
     </section>
   </main>
 
   <script type="module">
     import {
       runQuantumChipCoDesignPipeline,
+      mountQuantumChipLiveLawLab,
     } from './quantumChipWorkbench.js';
     import {
       createBrowserWebGpuView,
@@ -435,6 +470,9 @@
       badge.textContent = `engine: ${st.effectiveEngine} (${st.source})`;
       badge.className = st.eshkolSse1Enabled ? 'badge ok' : 'badge warn';
     }
+
+    let activeCompiledLaw = null;
+    let lastVmEval = null;
 
     function readControls() {
       const strainXX = Number(el('ctrl-strain-xx').value);
@@ -468,6 +506,8 @@
         qecCode,
         rtlArchitecture,
         feedbackRounds,
+        compiledStiffnessScale: activeCompiledLaw?.compiledStiffnessScale ?? 1.0,
+        compiledThermalScale: activeCompiledLaw?.compiledThermalScale ?? 1.0,
       };
     }
 
@@ -705,12 +745,37 @@
         t2Us: lindbladQec.noise.t2S * 1e6,
         t2Leq2T1: lindbladQec.noise.t2Leq2T1,
         rtlDeltaTK: rtlCosim.deltaTempK,
+        rtlPeakStressPa: rtlCosim.peakStressPa,
         rounds: result.rounds,
+        liveEshkolLaw: activeCompiledLaw,
+        lastVmEval,
+        liveLawLab: liveLawController,
         result,
       };
     }
 
-    document.querySelectorAll('input, select').forEach((input) => {
+    const liveLawController = mountQuantumChipLiveLawLab(el('live-eshkol-law-mount'), {
+      emitterUrl: '../../ulg-core/generated/ulg_mpm_emitter.mjs',
+      vmBaseUrl: '/eshkol-vm',
+      onLawUpdated(coupled) {
+        activeCompiledLaw = coupled;
+        const readout = el('live-law-workbench-readout');
+        if (readout) {
+          readout.textContent =
+            `law: ${coupled.lawHashSha256.slice(0, 10)} | k_eff=${coupled.compiledStiffnessScale.toFixed(2)}x | alpha=${coupled.compiledThermalScale.toFixed(2)}x (${coupled.compileMs.toFixed(1)} ms)`;
+          readout.className = 'badge ok';
+        }
+        executeAndRender();
+      },
+      onVmEvaluated(vmRes) {
+        lastVmEval = vmRes;
+        if (window.__QUANTUM_CHIP_LAB__) {
+          window.__QUANTUM_CHIP_LAB__.lastVmEval = vmRes;
+        }
+      },
+    });
+
+    document.querySelectorAll('aside input, aside select').forEach((input) => {
       input.addEventListener('input', executeAndRender);
       input.addEventListener('change', executeAndRender);
     });
@@ -753,6 +818,15 @@
         window.__QUANTUM_CHIP_LAB__.activePass = passName;
       }
     });
+
+    for (const cid of ['canvas-view', 'canvas-berry', 'canvas-bands', 'canvas-qec-rtl']) {
+      const c = el(cid);
+      if (c) {
+        c.addEventListener('contextrestored', () => {
+          executeAndRender();
+        });
+      }
+    }
 
     updateEngineBadge();
     executeAndRender();

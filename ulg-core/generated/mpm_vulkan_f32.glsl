@@ -70,6 +70,7 @@ void main() {
     active_meta[0u] = 0u;
     active_meta[1u] = 1u;
     active_meta[2u] = 1u;
+    if (uint(active_meta.length()) > 3u) active_meta[3u] = 0u;
   }
   if (i < mp.grid_dims.w) {
     cell_counts[i] = 0u;
@@ -100,7 +101,8 @@ void main() {
   vec4 pm = p_soa[pi];
   if (pm.w <= 0.0) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  vec3 gp = clamp((pm.xyz - mp.origin_dt.xyz) / mp.spacing_g.xyz, vec3(1.1), vec3(nx, ny, nz) - vec3(2.1));
+  vec3 inv_sp = vec3(1.0) / mp.spacing_g.xyz;
+  vec3 gp = clamp((pm.xyz - mp.origin_dt.xyz) * inv_sp, vec3(1.1), vec3(nx, ny, nz) - vec3(2.1));
   uvec3 b = uvec3(clamp(ivec3(floor(gp - vec3(0.5))), ivec3(0), ivec3(nx, ny, nz) - ivec3(3)));
   uint cid = (b.z * ny + b.y) * nx + b.x;
   uint prev = atomicAdd(cell_counts[cid], 1u);
@@ -110,6 +112,8 @@ void main() {
       active_cids[aid] = cid;
       cell_active_id[cid] = aid;
     }
+  } else if (prev == 256u && uint(active_meta.length()) > 3u) {
+    atomicExchange(active_meta[3u], 1u);
   }
 }
 
@@ -125,39 +129,30 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, set = 0, binding = 1) readonly buffer CountBuf { uint cell_counts[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer OffsetBuf { uint cell_offsets[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer SumBuf { uint block_sums[]; };
-shared uint scan_sh[528];
-uint pad_idx(uint i) { return i + (i >> 5u); }
+shared uint scan_sh[256];
+shared uint scan_grp[32];
 void main() {
   uint tid = gl_LocalInvocationID.x, base = gl_WorkGroupID.x * 512u, n = mp.grid_dims.w;
-  uint i0 = base + tid, i1 = base + tid + 256u;
-  scan_sh[pad_idx(tid)] = (i0 < n) ? cell_counts[i0] : 0u;
-  scan_sh[pad_idx(tid + 256u)] = (i1 < n) ? cell_counts[i1] : 0u;
-  uint off = 1u;
-  for (uint d = 256u; d > 0u; d >>= 1u) {
-    memoryBarrierShared(); barrier();
-    if (tid < d) {
-      uint ai = pad_idx(off * (2u * tid + 1u) - 1u);
-      uint bi = pad_idx(off * (2u * tid + 2u) - 1u);
-      scan_sh[bi] += scan_sh[ai];
-    }
-    off <<= 1u;
-  }
-  if (tid == 0u) {
-    block_sums[gl_WorkGroupID.x] = scan_sh[pad_idx(511u)];
-    scan_sh[pad_idx(511u)] = 0u;
-  }
-  for (uint d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u;
-    memoryBarrierShared(); barrier();
-    if (tid < d) {
-      uint ai = pad_idx(off * (2u * tid + 1u) - 1u);
-      uint bi = pad_idx(off * (2u * tid + 2u) - 1u);
-      uint t = scan_sh[ai]; scan_sh[ai] = scan_sh[bi]; scan_sh[bi] += t;
-    }
+  uint i0 = base + tid * 2u, i1 = i0 + 1u;
+  uint v0 = (i0 < n) ? cell_counts[i0] : 0u;
+  uint v1 = (i1 < n) ? cell_counts[i1] : 0u;
+  scan_sh[tid] = v0 + v1;
+  memoryBarrierShared(); barrier();
+  if (tid < 32u) {
+    uint run = 0u, gbase = tid * 8u;
+    for (uint k = 0u; k < 8u; ++k) { uint v = scan_sh[gbase + k]; scan_sh[gbase + k] = run; run += v; }
+    scan_grp[tid] = run;
   }
   memoryBarrierShared(); barrier();
-  if (i0 < n) cell_offsets[i0] = scan_sh[pad_idx(tid)];
-  if (i1 < n) cell_offsets[i1] = scan_sh[pad_idx(tid + 256u)];
+  if (tid == 0u) {
+    uint tot = 0u;
+    for (uint g = 0u; g < 32u; ++g) { uint v = scan_grp[g]; scan_grp[g] = tot; tot += v; }
+    block_sums[gl_WorkGroupID.x] = tot;
+  }
+  memoryBarrierShared(); barrier();
+  uint off = scan_grp[tid >> 3u] + scan_sh[tid];
+  if (i0 < n) cell_offsets[i0] = off;
+  if (i1 < n) cell_offsets[i1] = off + v0;
 }
 
 // === MODULE: vulkan_mpm_scan_block_sums ===
@@ -170,35 +165,29 @@ layout(std140, set = 0, binding = 0) uniform MpmParams {
 } mp;
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, set = 0, binding = 1) buffer SumBuf { uint block_sums[]; };
-shared uint scan_sh[528];
-uint pad_idx(uint i) { return i + (i >> 5u); }
+shared uint scan_sh[256];
+shared uint scan_grp[32];
 void main() {
   uint tid = gl_LocalInvocationID.x, nb = (mp.grid_dims.w + 511u) / 512u;
-  scan_sh[pad_idx(tid)] = (tid < nb) ? block_sums[tid] : 0u;
-  scan_sh[pad_idx(tid + 256u)] = ((tid + 256u) < nb) ? block_sums[tid + 256u] : 0u;
-  uint off = 1u;
-  for (uint d = 256u; d > 0u; d >>= 1u) {
-    memoryBarrierShared(); barrier();
-    if (tid < d) {
-      uint ai = pad_idx(off * (2u * tid + 1u) - 1u);
-      uint bi = pad_idx(off * (2u * tid + 2u) - 1u);
-      scan_sh[bi] += scan_sh[ai];
-    }
-    off <<= 1u;
-  }
-  if (tid == 0u) scan_sh[pad_idx(511u)] = 0u;
-  for (uint d = 1u; d < 512u; d <<= 1u) {
-    off >>= 1u;
-    memoryBarrierShared(); barrier();
-    if (tid < d) {
-      uint ai = pad_idx(off * (2u * tid + 1u) - 1u);
-      uint bi = pad_idx(off * (2u * tid + 2u) - 1u);
-      uint t = scan_sh[ai]; scan_sh[ai] = scan_sh[bi]; scan_sh[bi] += t;
-    }
+  uint i0 = tid * 2u, i1 = i0 + 1u;
+  uint v0 = (i0 < nb) ? block_sums[i0] : 0u;
+  uint v1 = (i1 < nb) ? block_sums[i1] : 0u;
+  scan_sh[tid] = v0 + v1;
+  memoryBarrierShared(); barrier();
+  if (tid < 32u) {
+    uint run = 0u, gbase = tid * 8u;
+    for (uint k = 0u; k < 8u; ++k) { uint v = scan_sh[gbase + k]; scan_sh[gbase + k] = run; run += v; }
+    scan_grp[tid] = run;
   }
   memoryBarrierShared(); barrier();
-  if (tid < nb) block_sums[tid] = scan_sh[pad_idx(tid)];
-  if ((tid + 256u) < nb) block_sums[tid + 256u] = scan_sh[pad_idx(tid + 256u)];
+  if (tid == 0u) {
+    uint tot = 0u;
+    for (uint g = 0u; g < 32u; ++g) { uint v = scan_grp[g]; scan_grp[g] = tot; tot += v; }
+  }
+  memoryBarrierShared(); barrier();
+  uint off = scan_grp[tid >> 3u] + scan_sh[tid];
+  if (i0 < nb) block_sums[i0] = off;
+  if (i1 < nb) block_sums[i1] = off + v0;
 }
 
 // === MODULE: vulkan_mpm_scan_add_offsets ===
@@ -241,7 +230,8 @@ void main() {
   vec4 pm = p_soa[pi];
   if (pm.w <= 0.0) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
-  vec3 gp = clamp((pm.xyz - mp.origin_dt.xyz) / mp.spacing_g.xyz, vec3(1.1), vec3(nx, ny, nz) - vec3(2.1));
+  vec3 inv_sp = vec3(1.0) / mp.spacing_g.xyz;
+  vec3 gp = clamp((pm.xyz - mp.origin_dt.xyz) * inv_sp, vec3(1.1), vec3(nx, ny, nz) - vec3(2.1));
   uvec3 b = uvec3(clamp(ivec3(floor(gp - vec3(0.5))), ivec3(0), ivec3(nx, ny, nz) - ivec3(3)));
   uint cid = (b.z * ny + b.y) * nx + b.x;
   uint slot = atomicAdd(cell_cursors[cid], 1u);
@@ -262,12 +252,13 @@ layout(std430, set = 0, binding = 2) readonly buffer ActiveBuf { uint active_cid
 layout(std430, set = 0, binding = 3) readonly buffer SpanBuf { uvec2 cell_span[]; };
 layout(std430, set = 0, binding = 4) buffer PidxBuf { uint sorted_pidx[]; };
 void main() {
+  if (uint(active_meta.length()) > 3u && active_meta[3u] == 0u) return;
   uint aid = gl_GlobalInvocationID.x;
   if (aid >= active_meta[0u]) return;
   uint cid = active_cids[aid];
   uvec2 sp = cell_span[cid];
   uint start = sp.x, cnt = sp.y;
-  if (cnt <= 1u || start > mp.counts.x || cnt > mp.counts.x - start) return;
+  if (cnt <= 256u || start > mp.counts.x || cnt > mp.counts.x - start) return;
   uint gap = 1u;
   while (gap < cnt / 3u) gap = gap * 3u + 1u;
   while (gap >= 1u) {
@@ -296,7 +287,7 @@ struct UnifiedMatRow { vec4 mech, thermo, phase, em, nuc, nuc2, pbr0, pbr1; };
 struct UnifiedMpmMeta { uint mat_id, body_id, flags, source_elem_idx; };
 vec3 bspline_w(float f) { float a = 1.5 - f; float b = f - 1.0; float c = f - 0.5; return vec3(0.5*a*a, 0.75-b*b, 0.5*c*c); }
 float mat3_det(mat3 m) { return dot(m[0], cross(m[1], m[2])); }
-float eshkol_iso_pressure(float J, float k_vol) { return (k_vol * ((J - 1.0) * J)); }
+float eshkol_iso_pressure(float J, float k_vol) { return ((k_vol * (J - 1.0)) * J); }
 float eshkol_tait_pressure(float j_val, float stiffnessPa, float gamma) { return (stiffnessPa * (pow((1.0 / j_val), gamma) - 1.0)); }
 float eshkol_stefan_melt_fraction(float h_spec, float h_sol, float dh_fus) { return min(1.0, max(0.0, ((h_spec - h_sol) / dh_fus))); }
 float eshkol_fourier_cond_alpha(float k_th, float rho0, float cp_mat, float dt, float dx_min) { return min(0.2, max(0.0, (2.0 * (((k_th / (rho0 * cp_mat)) * dt) / (dx_min * dx_min))))); }
@@ -311,23 +302,52 @@ layout(std430, set = 0, binding = 6) readonly buffer SoaBuf { vec4 p_soa[]; };
 struct Corner { float px; float py; float pz; float m; float t_num; float t_den; float p2; float p3; };
 layout(std430, set = 0, binding = 7) writeonly buffer CornerBuf { Corner cell_corners[]; };
 shared uvec3 sh_info;
-shared vec4 sh_fpos_m[32], sh_v_dt[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
+shared uint sh_pidx[256];
+shared vec4 sh_fpos_m[32], sh_mv_eth[32], sh_a0_mcp[32], sh_a1_pin[32], sh_a2_pad[32];
 void main() {
   uint aid = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;
   if (tid == 0u) { uint cid0 = active_cids[aid]; uvec2 sp0 = cell_span[cid0]; sh_info = uvec3(cid0, sp0.x, sp0.y); }
   memoryBarrierShared(); barrier();
   uint cid = sh_info.x, start = sh_info.y, cnt = sh_info.z; if (cnt == 0u) return;
   uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z, cap = mp.counts.x;
+  bool use_sram_sort = (cnt <= 256u) && (start <= cap) && (cnt <= cap - start);
+  if (use_sram_sort) {
+    uint n_pad = 1u; while (n_pad < cnt) n_pad <<= 1u;
+    for (uint idx = tid; idx < n_pad; idx += 32u) sh_pidx[idx] = (idx < cnt) ? sorted_pidx[start + idx] : 0xffffffffu;
+    memoryBarrierShared(); barrier();
+    if (cnt > 1u) {
+      for (uint k = 2u; k <= n_pad; k <<= 1u) {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+          uint lo_mask = j - 1u;
+          for (uint p = tid; p < (n_pad >> 1u); p += 32u) {
+            uint idx = ((p & ~lo_mask) << 1u) | (p & lo_mask);
+            uint ixj = idx | j;
+            uint vi = sh_pidx[idx], vj = sh_pidx[ixj];
+            bool asc = ((idx & k) == 0u);
+            if ((asc && vi > vj) || (!asc && vi < vj)) { sh_pidx[idx] = vj; sh_pidx[ixj] = vi; }
+          }
+          memoryBarrierShared(); barrier();
+        }
+      }
+    }
+  }
   uint bx = cid % nx, by = (cid / nx) % ny, bz = cid / (nx * ny);
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z, dx_min = min(dx, min(dy, dz)), dt = mp.origin_dt.w;
+  vec3 inv_sp = vec3(1.0 / dx, 1.0 / dy, 1.0 / dz);
+  float cfl_r = dx_min / max(1.0e-5, dt), cfl_r2 = 0.14 * cfl_r * cfl_r;
+  float s_dx = -4.0 * dt * inv_sp.x, s_dy = -4.0 * dt * inv_sp.y, s_dz = -4.0 * dt * inv_sp.z;
   uint n_mats = max(1u, uint(materials.length()));
   int a_off = int(tid % 3u), b_off = int((tid / 3u) % 3u), c_off = int(tid / 9u);
+  float fa_off = float(a_off), fb_off = float(b_off), fc_off = float(c_off);
+  float ka0 = (a_off == 1) ? 0.75 : 0.0, ka1 = (a_off == 1) ? -1.0 : 0.5, ka2 = 1.5 - 0.5 * fa_off;
+  float kb0 = (b_off == 1) ? 0.75 : 0.0, kb1 = (b_off == 1) ? -1.0 : 0.5, kb2 = 1.5 - 0.5 * fb_off;
+  float kc0 = (c_off == 1) ? 0.75 : 0.0, kc1 = (c_off == 1) ? -1.0 : 0.5, kc2 = 1.5 - 0.5 * fc_off;
   float px_acc = 0.0, py_acc = 0.0, pz_acc = 0.0, m_acc = 0.0;
   float eth_acc = 0.0, mcp_acc = 0.0, pinned_any = 0.0;
   for (uint base = 0u; base < cnt; base += 32u) {
     uint chunk = min(32u, cnt - base);
     if (tid < chunk) {
-      uint si = start + base + tid; uint pi = (si < cap) ? sorted_pidx[si] : cap;
+      uint pi = use_sram_sort ? sh_pidx[base + tid] : ((start + base + tid < cap) ? sorted_pidx[start + base + tid] : cap);
       if (pi < cap && p_soa[pi].w > 0.0) {
         vec4 pos_m = p_soa[pi], vel_v0 = p_soa[cap+pi], sth = p_soa[2u*cap+pi], f2_rep = p_soa[5u*cap+pi];
         float mass_raw = pos_m.w, rep_w = max(f2_rep.w, max(1.0, mp.interact0.x));
@@ -335,42 +355,44 @@ void main() {
         UnifiedMpmMeta mt = mpm_meta[pi]; UnifiedMatRow mat = materials[min(mt.mat_id, n_mats - 1u)];
         float rho0 = max(100.0, mat.mech.x), k_mat = max(1.0e8, mat.mech.y), g_mat = max(0.0, mat.mech.z);
         float cp_mat = max(120.0, mat.thermo.z), k_th = max(0.1, mat.thermo.w);
-        float cfl_r = dx_min / max(1.0e-5, dt), ss = min(1.0, (0.14*rho0*cfl_r*cfl_r) / max(1.0e5, k_mat + 1.3333333*g_mat));
+        float ss = min(1.0, (rho0 * cfl_r2) / max(1.0e5, k_mat + 1.3333333*g_mat));
         float k_num = k_mat * ss, g_num = g_mat * ss, melt_f = clamp(sth.x, 0.0, 1.0), dmg = clamp(sth.y, 0.0, 1.0);
         mat3 F = mat3(p_soa[3u*cap+pi].xyz, p_soa[4u*cap+pi].xyz, f2_rep.xyz);
-        mat3 C = mat3(p_soa[6u*cap+pi].xyz, p_soa[7u*cap+pi].xyz, p_soa[8u*cap+pi].xyz);
+        vec3 c0 = p_soa[6u*cap+pi].xyz, c1 = p_soa[7u*cap+pi].xyz, c2 = p_soa[8u*cap+pi].xyz;
         float det_f = mat3_det(F); float J = (det_f > 0.05) ? clamp(det_f, 0.35, 3.0) : 0.35;
         float intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);
         float k_vol = (J < 1.0) ? (k_num * mix(1.0, 0.45, melt_f)) : (k_num * intact_tens);
         float p_iso = mix(eshkol_iso_pressure(J, k_vol), -eshkol_tait_pressure(clamp(J, 0.5, 2.0), k_num * 0.08, 7.0), smoothstep(0.45, 0.85, melt_f));
-        float g_eff = g_num * intact_tens; mat3 B = F * transpose(F); float jm = pow(J, -2.0/3.0);
-        float id = (B[0].x + B[1].y + B[2].z) * jm * (1.0/3.0); float mv = melt_f * min(k_num * dt * 0.25, 2.5e3);
-        vec3 tau0 = vec3(p_iso + g_eff*(B[0].x*jm - id) + mv*2.0*C[0].x, g_eff*B[0].y*jm + mv*(C[0].y+C[1].x), g_eff*B[0].z*jm + mv*(C[0].z+C[2].x));
-        vec3 tau1 = vec3(g_eff*B[1].x*jm + mv*(C[1].x+C[0].y), p_iso + g_eff*(B[1].y*jm - id) + mv*2.0*C[1].y, g_eff*B[1].z*jm + mv*(C[1].z+C[2].y));
-        vec3 tau2 = vec3(g_eff*B[2].x*jm + mv*(C[2].x+C[0].z), g_eff*B[2].y*jm + mv*(C[2].y+C[1].z), p_iso + g_eff*(B[2].z*jm - id) + mv*2.0*C[2].z);
-        vec3 A0 = mass*C[0] + tau0*(-(dt*vol0)*(4.0/(dx*dx)));
-        vec3 A1 = mass*C[1] + tau1*(-(dt*vol0)*(4.0/(dy*dy)));
-        vec3 A2 = mass*C[2] + tau2*(-(dt*vol0)*(4.0/(dz*dz)));
-        vec3 gp = clamp((pos_m.xyz - mp.origin_dt.xyz) / vec3(dx,dy,dz), vec3(1.1), vec3(nx,ny,nz) - vec3(2.1));
+        float g_eff = g_num * intact_tens; mat3 B = F * transpose(F); float gj = g_eff * pow(J, -2.0/3.0);
+        float p_minus_iso = p_iso - (B[0].x + B[1].y + B[2].z) * gj * (1.0/3.0); float mv = melt_f * min(k_num * dt * 0.25, 2.5e3);
+        float t01 = gj*B[0].y + mv*(c0.y+c1.x), t02 = gj*B[0].z + mv*(c0.z+c2.x), t12 = gj*B[1].z + mv*(c1.z+c2.y);
+        vec3 tau0 = vec3(p_minus_iso + gj*B[0].x + mv*(2.0*c0.x), t01, t02);
+        vec3 tau1 = vec3(t01, p_minus_iso + gj*B[1].y + mv*(2.0*c1.y), t12);
+        vec3 tau2 = vec3(t02, t12, p_minus_iso + gj*B[2].z + mv*(2.0*c2.z));
+        vec3 A0_dx = (mass * dx) * c0 + tau0 * (vol0 * s_dx);
+        vec3 A1_dy = (mass * dy) * c1 + tau1 * (vol0 * s_dy);
+        vec3 A2_dz = (mass * dz) * c2 + tau2 * (vol0 * s_dz);
+        vec3 gp = clamp((pos_m.xyz - mp.origin_dt.xyz) * inv_sp, vec3(1.1), vec3(nx,ny,nz) - vec3(2.1));
         float cf = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);
+        float mcp_cond = mass * cp_mat * cf;
         sh_fpos_m[tid] = vec4(gp - vec3(bx,by,bz), mass);
-        sh_v_dt[tid] = vec4(vel_v0.xyz, clamp(sth.w - 300.0, -299.0, 9500.0));
-        sh_a0_mcp[tid] = vec4(A0, mass * cp_mat * cf);
-        sh_a1_pin[tid] = vec4(A1, (((mt.flags & 1u) != 0u) && (melt_f < 0.55)) ? 1.0 : 0.0);
-        sh_a2_pad[tid] = vec4(A2, 0.0);
+        sh_mv_eth[tid] = vec4(mass * vel_v0.xyz, mcp_cond * clamp(sth.w - 300.0, -299.0, 9500.0));
+        sh_a0_mcp[tid] = vec4(A0_dx, mcp_cond);
+        sh_a1_pin[tid] = vec4(A1_dy, (((mt.flags & 1u) != 0u) && (melt_f < 0.55)) ? 1.0 : 0.0);
+        sh_a2_pad[tid] = vec4(A2_dz, 0.0);
       } else { sh_fpos_m[tid] = vec4(0.0); }
     }
     memoryBarrierShared(); barrier();
     if (tid < 27u) {
       for (uint k = 0u; k < chunk; ++k) {
         vec4 fm = sh_fpos_m[k]; if (fm.w <= 0.0) continue;
-        vec3 wx = bspline_w(fm.x), wy = bspline_w(fm.y), wz = bspline_w(fm.z);
-        float w = wx[a_off] * wy[b_off] * wz[c_off]; if (w <= 0.0) continue;
-        vec4 vd = sh_v_dt[k], a0m = sh_a0_mcp[k], a1p = sh_a1_pin[k], a2 = sh_a2_pad[k];
-        vec3 dpos = (vec3(a_off, b_off, c_off) - fm.xyz) * vec3(dx, dy, dz);
-        vec3 aff = fm.w * vd.xyz + a0m.xyz * dpos.x + a1p.xyz * dpos.y + a2.xyz * dpos.z;
+        float da = fm.x - ka2, db = fm.y - kb2, dc = fm.z - kc2;
+        float w = (ka0 + ka1 * da * da) * (kb0 + kb1 * db * db) * (kc0 + kc1 * dc * dc);
+        if (w <= 0.0) continue;
+        vec4 mve = sh_mv_eth[k], a0m = sh_a0_mcp[k], a1p = sh_a1_pin[k], a2 = sh_a2_pad[k];
+        vec3 aff = mve.xyz + a0m.xyz * (fa_off - fm.x) + a1p.xyz * (fb_off - fm.y) + a2.xyz * (fc_off - fm.z);
         px_acc += w * aff.x; py_acc += w * aff.y; pz_acc += w * aff.z; m_acc += w * fm.w;
-        if (a0m.w > 0.0) { float wm = w * a0m.w; eth_acc += wm * vd.w; mcp_acc += wm; }
+        if (a0m.w > 0.0) { eth_acc += w * mve.w; mcp_acc += w * a0m.w; }
         if (tid == 13u && a1p.w > 0.5) pinned_any = 1.0;
       }
     }
@@ -392,24 +414,48 @@ layout(std430, set = 0, binding = 1) readonly buffer AidBuf { uint cell_active_i
 struct Corner { float px; float py; float pz; float m; float t_num; float t_den; float p2; float p3; };
 layout(std430, set = 0, binding = 2) readonly buffer CornerBuf { Corner cell_corners[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer GridBuf { vec4 grid_out[]; };
+shared uint sh_aid[216];
+shared uint sh_any_active;
 void main() {
-  uvec3 gid = gl_GlobalInvocationID; uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
+  uvec3 gid = gl_GlobalInvocationID, lid = gl_LocalInvocationID;
+  uint lidx = gl_LocalInvocationIndex;
+  uint nx = mp.grid_dims.x, ny = mp.grid_dims.y, nz = mp.grid_dims.z;
+  if (lidx == 0u) sh_any_active = 0u;
+  memoryBarrierShared(); barrier();
+  int base_x = int(gl_WorkGroupID.x * 4u) - 2, base_y = int(gl_WorkGroupID.y * 4u) - 2, base_z = int(gl_WorkGroupID.z * 4u) - 2;
+  int max_bx = int(nx) - 3, max_by = int(ny) - 3, max_bz = int(nz) - 3;
+  uint local_any = 0u;
+  for (uint k = lidx; k < 216u; k += 64u) {
+    int hx = int(k % 6u), hy = int((k / 6u) % 6u), hz = int(k / 36u);
+    int bx = base_x + hx, by = base_y + hy, bz = base_z + hz;
+    uint aid = (bx >= 0 && bx <= max_bx && by >= 0 && by <= max_by && bz >= 0 && bz <= max_bz)
+      ? cell_active_id[(uint(bz) * ny + uint(by)) * nx + uint(bx)] : 0xffffffffu;
+    sh_aid[k] = aid;
+    if (aid != 0xffffffffu) local_any = 1u;
+  }
+  if (local_any != 0u) atomicOr(sh_any_active, 1u);
+  memoryBarrierShared(); barrier();
+  uint any_act = sh_any_active;
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) return;
   uint n_idx = (gid.z * ny + gid.y) * nx + gid.x, n_total = mp.grid_dims.w;
+  if (any_act == 0u) { grid_out[n_idx] = vec4(0.0); grid_out[n_total + n_idx] = vec4(mp.fsi1.w, 0.0, 0.0, 0.0); return; }
   float dx = mp.spacing_g.x, dy = mp.spacing_g.y, dz = mp.spacing_g.z;
   float px_acc = 0.0, py_acc = 0.0, pz_acc = 0.0, m_acc = 0.0;
   float eth_acc = 0.0, mcp_acc = 0.0; bool is_pinned = false;
-  ivec3 b0 = max(ivec3(0), ivec3(gid) - ivec3(2)), b1 = min(ivec3(nx,ny,nz) - ivec3(3), ivec3(gid));
-  for (int bz = b0.z; bz <= b1.z; ++bz)
-    for (int by = b0.y; by <= b1.y; ++by)
-      for (int bx = b0.x; bx <= b1.x; ++bx) {
-        uint aid = cell_active_id[(uint(bz)*ny + uint(by))*nx + uint(bx)];
+  for (uint dz_i = 0u; dz_i < 3u; ++dz_i) {
+    uint c_off = 2u - dz_i, hz_base = (lid.z + dz_i) * 36u;
+    for (uint dy_i = 0u; dy_i < 3u; ++dy_i) {
+      uint b_off = 2u - dy_i, hy_base = hz_base + (lid.y + dy_i) * 6u + lid.x;
+      for (uint dx_i = 0u; dx_i < 3u; ++dx_i) {
+        uint aid = sh_aid[hy_base + dx_i];
         if (aid == 0xffffffffu) continue;
-        uint corner = (uint(int(gid.z)-bz)*3u + uint(int(gid.y)-by))*3u + uint(int(gid.x)-bx);
+        uint corner = (c_off * 3u + b_off) * 3u + (2u - dx_i);
         Corner cc = cell_corners[aid * 27u + corner];
         px_acc += cc.px; py_acc += cc.py; pz_acc += cc.pz; m_acc += cc.m;
         eth_acc += cc.t_num; mcp_acc += cc.t_den; if (cc.p2 > 0.5) is_pinned = true;
       }
+    }
+  }
   float m = float(m_acc);
   if (!(m > 1.0e-12)) { grid_out[n_idx] = vec4(0.0); grid_out[n_total+n_idx] = vec4(mp.fsi1.w,0.0,0.0,0.0); return; }
   vec3 v = vec3(float(px_acc / m_acc), float(py_acc / m_acc), float(pz_acc / m_acc));
@@ -417,7 +463,7 @@ void main() {
   float t_node = mp.fsi1.w, has_t = 0.0;
   if (mcp_acc > 1.0e-30) { t_node = clamp(300.0 + eth_acc / mcp_acc, 1.9, 10000.0); has_t = 1.0; }
   if (is_pinned) { grid_out[n_idx] = vec4(0.0,0.0,0.0,m); grid_out[n_total+n_idx] = vec4(t_node,has_t,1.0,0.0); return; }
-  float dt = mp.origin_dt.w; v.y += mp.spacing_g.w * dt; v *= exp(-max(0.0, mp.scale_fric.w) * dt);
+  float dt = mp.origin_dt.w; v.y += mp.spacing_g.w * dt; if (mp.scale_fric.w > 0.0) v *= exp(-mp.scale_fric.w * dt);
   float y_world = mp.origin_dt.y + float(gid.y)*dy, mu = max(0.0, mp.scale_fric.z);
   if ((gid.y <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0) {
     float dvn = -v.y; v.y = 0.0; float vtl = length(v.xz);
@@ -443,7 +489,7 @@ struct UnifiedMatRow { vec4 mech, thermo, phase, em, nuc, nuc2, pbr0, pbr1; };
 struct UnifiedMpmMeta { uint mat_id, body_id, flags, source_elem_idx; };
 vec3 bspline_w(float f) { float a = 1.5 - f; float b = f - 1.0; float c = f - 0.5; return vec3(0.5*a*a, 0.75-b*b, 0.5*c*c); }
 float mat3_det(mat3 m) { return dot(m[0], cross(m[1], m[2])); }
-float eshkol_iso_pressure(float J, float k_vol) { return (k_vol * ((J - 1.0) * J)); }
+float eshkol_iso_pressure(float J, float k_vol) { return ((k_vol * (J - 1.0)) * J); }
 float eshkol_tait_pressure(float j_val, float stiffnessPa, float gamma) { return (stiffnessPa * (pow((1.0 / j_val), gamma) - 1.0)); }
 float eshkol_stefan_melt_fraction(float h_spec, float h_sol, float dh_fus) { return min(1.0, max(0.0, ((h_spec - h_sol) / dh_fus))); }
 float eshkol_fourier_cond_alpha(float k_th, float rho0, float cp_mat, float dt, float dx_min) { return min(0.2, max(0.0, (2.0 * (((k_th / (rho0 * cp_mat)) * dt) / (dx_min * dx_min))))); }
@@ -461,6 +507,7 @@ mat3 svd3x3_polar_rot(mat3 F) {
   if (!(trs > 1.0e-12)) return eye;
   vec3 v0=vec3(1,0,0), v1=vec3(0,1,0), v2=vec3(0,0,1);
   for (int sw = 0; sw < 6; ++sw) {
+    if (abs(s01) <= 1.0e-7 * (s00 + s11) && abs(s02) <= 1.0e-7 * (s00 + s22) && abs(s12) <= 1.0e-7 * (s11 + s22)) break;
     if (abs(s01) > 1.0e-7*(s00+s11)) { float tau=(s11-s00)/(2.0*s01); float t=(tau>=0.0)?1.0/(tau+sqrt(1.0+tau*tau)):-1.0/(-tau+sqrt(1.0+tau*tau)); float c=inversesqrt(1.0+t*t), s=t*c; float ns00=c*c*s00-2.0*s*c*s01+s*s*s11, ns11=s*s*s00+2.0*s*c*s01+c*c*s11, ns02=c*s02-s*s12, ns12=s*s02+c*s12; s00=ns00; s11=ns11; s01=0.0; s02=ns02; s12=ns12; vec3 nv0=c*v0-s*v1, nv1=s*v0+c*v1; v0=nv0; v1=nv1; }
     if (abs(s02) > 1.0e-7*(s00+s22)) { float tau=(s22-s00)/(2.0*s02); float t=(tau>=0.0)?1.0/(tau+sqrt(1.0+tau*tau)):-1.0/(-tau+sqrt(1.0+tau*tau)); float c=inversesqrt(1.0+t*t), s=t*c; float ns00=c*c*s00-2.0*s*c*s02+s*s*s22, ns22=s*s*s00+2.0*s*c*s02+c*c*s22, ns01=c*s01-s*s12, ns12=s*s01+c*s12; s00=ns00; s22=ns22; s02=0.0; s01=ns01; s12=ns12; vec3 nv0=c*v0-s*v2, nv2=s*v0+c*v2; v0=nv0; v2=nv2; }
     if (abs(s12) > 1.0e-7*(s11+s22)) { float tau=(s22-s11)/(2.0*s12); float t=(tau>=0.0)?1.0/(tau+sqrt(1.0+tau*tau)):-1.0/(-tau+sqrt(1.0+tau*tau)); float c=inversesqrt(1.0+t*t), s=t*c; float ns11=c*c*s11-2.0*s*c*s12+s*s*s22, ns22=s*s*s11+2.0*s*c*s12+c*c*s22, ns01=c*s01-s*s02, ns02=s*s01+c*s02; s11=ns11; s22=ns22; s12=0.0; s01=ns01; s02=ns02; vec3 nv1=c*v1-s*v2, nv2=s*v1+c*v2; v1=nv1; v2=nv2; }
@@ -491,18 +538,33 @@ void main() {
   float dh_fus=max(2.0e4,mat.phase.x), dh_vap=max(0.0,mat.phase.y), dt=mp.origin_dt.w;
   float dx=mp.spacing_g.x, dy=mp.spacing_g.y, dz=mp.spacing_g.z, dx_min=min(dx,min(dy,dz));
   uint nx=mp.grid_dims.x, ny=mp.grid_dims.y, nz=mp.grid_dims.z, n_total=mp.grid_dims.w;
-  vec3 gp = clamp((pos_m.xyz - mp.origin_dt.xyz)/vec3(dx,dy,dz), vec3(1.1), vec3(nx,ny,nz)-vec3(2.1));
+  vec3 inv_sp = vec3(1.0/dx, 1.0/dy, 1.0/dz);
+  vec3 gp = clamp((pos_m.xyz - mp.origin_dt.xyz)*inv_sp, vec3(1.1), vec3(nx,ny,nz)-vec3(2.1));
   ivec3 b = clamp(ivec3(floor(gp - vec3(0.5))), ivec3(0), ivec3(nx,ny,nz)-ivec3(3));
-  vec3 f = gp - vec3(b); vec3 wx=bspline_w(f.x), wy=bspline_w(f.y), wz=bspline_w(f.z);
-  vec3 inv_ds = vec3(4.0/(dx*dx), 4.0/(dy*dy), 4.0/(dz*dz));
+  vec3 f = gp - vec3(b);
+  vec3 wx = max(bspline_w(f.x), vec3(0.0)), wy = max(bspline_w(f.y), vec3(0.0)), wz = max(bspline_w(f.z), vec3(0.0));
+  vec3 wxd = wx * (vec3(-f.x, 1.0 - f.x, 2.0 - f.x) * (4.0 * inv_sp.x));
+  vec3 wyd = wy * (vec3(-f.y, 1.0 - f.y, 2.0 - f.y) * (4.0 * inv_sp.y));
+  vec3 wzd = wz * (vec3(-f.z, 1.0 - f.z, 2.0 - f.z) * (4.0 * inv_sp.z));
   vec3 v_new=vec3(0.0), c0=vec3(0.0), c1=vec3(0.0), c2=vec3(0.0); float tgs=0.0, tws=0.0;
-  for (int a=0; a<3; ++a) for (int bi=0; bi<3; ++bi) for (int c=0; c<3; ++c) {
-    float w = wx[a]*wy[bi]*wz[c]; if (w <= 0.0) continue;
-    uint ni = (uint(b.z+c)*ny + uint(b.y+bi))*nx + uint(b.x+a);
-    vec3 vn = grid_out[ni].xyz; vec4 gth = grid_out[n_total+ni];
-    v_new += w * vn; vec3 dd = (vec3(a,bi,c) - f)*vec3(dx,dy,dz)*inv_ds*w;
-    c0 += vn*dd.x; c1 += vn*dd.y; c2 += vn*dd.z;
-    if (gth.y > 0.5) { tgs += w*gth.x; tws += w; }
+  for (int c=0; c<3; ++c) {
+    uint z_base = uint(b.z + c) * ny;
+    vec3 pv=vec3(0.0), pc0=vec3(0.0), pc1=vec3(0.0); float ptg=0.0, ptw=0.0;
+    for (int bi=0; bi<3; ++bi) {
+      uint rb = (z_base + uint(b.y + bi)) * nx + uint(b.x);
+      vec3 v0 = grid_out[rb].xyz, v1 = grid_out[rb + 1u].xyz, v2 = grid_out[rb + 2u].xyz;
+      vec4 g0 = grid_out[n_total + rb], g1 = grid_out[n_total + rb + 1u], g2 = grid_out[n_total + rb + 2u];
+      vec3 rv = wx.x * v0 + wx.y * v1 + wx.z * v2;
+      vec3 rc0 = wxd.x * v0 + wxd.y * v1 + wxd.z * v2;
+      float wyb = wy[bi];
+      pv += wyb * rv; pc0 += wyb * rc0; pc1 += wyd[bi] * rv;
+      float f0 = (g0.y > 0.5) ? wx.x : 0.0, f1 = (g1.y > 0.5) ? wx.y : 0.0, f2 = (g2.y > 0.5) ? wx.z : 0.0;
+      ptg += wyb * (f0 * g0.x + f1 * g1.x + f2 * g2.x);
+      ptw += wyb * (f0 + f1 + f2);
+    }
+    float wzc = wz[c];
+    v_new += wzc * pv; c0 += wzc * pc0; c1 += wzc * pc1; c2 += wzd[c] * pv;
+    tgs += wzc * ptg; tws += wzc * ptw;
   }
   float melt_f=clamp(sth.x,0.0,1.0), dmg=clamp(sth.y,0.0,1.0), eq_pl=max(0.0,sth.z), t_p=max(1.9,sth.w);
   float vap_f = clamp(p_soa[6u*cap+pi].w, 0.0, 1.0);
@@ -529,11 +591,21 @@ void main() {
   if (melt_f >= 0.65 || !(dtrial > 0.05)) { float si3 = pow(J_new, 1.0/3.0); F_new = mat3(si3); }
   else if (g_mat > 0.0) {
     float cfl_r = dx_min/max(1.0e-5,dt), g_num = g_mat * min(1.0, (0.14*rho0*cfl_r*cfl_r)/max(1.0e5, k_mat+1.3333333*g_mat));
-    mat3 R = svd3x3_polar_rot(F_new), Us = transpose(R) * F_new;
-    float te = (Us[0].x+Us[1].y+Us[2].z-3.0)*(1.0/3.0);
-    vec3 d0=vec3(Us[0].x-1.0-te,Us[0].y,Us[0].z), d1=vec3(Us[1].x,Us[1].y-1.0-te,Us[1].z), d2=vec3(Us[2].x,Us[2].y,Us[2].z-1.0-te);
-    float dn = sqrt(max(0.0, dot(d0,d0)+dot(d1,d1)+dot(d2,d2))), ey = sig_y0/max(1.0e5, 2.0*max(1.0e5,g_num));
-    if (dn > ey && dn > 1.0e-6) { float sk = ey/dn; eq_pl += (dn-ey); F_new = R * mat3(vec3(1.0+te+d0.x*sk,d0.y*sk,d0.z*sk), vec3(d1.x*sk,1.0+te+d1.y*sk,d1.z*sk), vec3(d2.x*sk,d2.y*sk,1.0+te+d2.z*sk)); }
+    float ey = sig_y0/max(1.0e5, 2.0*max(1.0e5,g_num));
+    bool run_svd = !(dtrial > 0.0) || !(ey >= 3.0e-3);
+    if (!run_svd) {
+      float tr_ftf = dot(F_new[0], F_new[0]) + dot(F_new[1], F_new[1]) + dot(F_new[2], F_new[2]);
+      float dev2_ub = tr_ftf - 3.0 * pow(dtrial, 2.0 / 3.0);
+      float eps_safe = 0.95 * ey;
+      run_svd = !(dev2_ub + 8.0e-6 * tr_ftf <= eps_safe * eps_safe);
+    }
+    if (run_svd) {
+      mat3 R = svd3x3_polar_rot(F_new), Us = transpose(R) * F_new;
+      float te = (Us[0].x+Us[1].y+Us[2].z-3.0)*(1.0/3.0);
+      vec3 d0=vec3(Us[0].x-1.0-te,Us[0].y,Us[0].z), d1=vec3(Us[1].x,Us[1].y-1.0-te,Us[1].z), d2=vec3(Us[2].x,Us[2].y,Us[2].z-1.0-te);
+      float dn = sqrt(max(0.0, dot(d0,d0)+dot(d1,d1)+dot(d2,d2)));
+      if (dn > ey && dn > 1.0e-6) { float sk = ey/dn; eq_pl += (dn-ey); F_new = R * mat3(vec3(1.0+te+d0.x*sk,d0.y*sk,d0.z*sk), vec3(d1.x*sk,1.0+te+d1.y*sk,d1.z*sk), vec3(d2.x*sk,d2.y*sk,1.0+te+d2.z*sk)); }
+    }
   }
   p_soa[pi]=vec4(pn,mass); p_soa[cap+pi]=vec4(v_new,vel_v0.w); p_soa[2u*cap+pi]=vec4(melt_f,dmg,eq_pl,t_p);
   p_soa[3u*cap+pi]=vec4(F_new[0],J_new); p_soa[4u*cap+pi]=vec4(F_new[1],p_soa[4u*cap+pi].w); p_soa[5u*cap+pi]=vec4(F_new[2],rep_w);
@@ -548,7 +620,7 @@ layout(std140, set = 0, binding = 0) uniform MpmParams {
   vec4 fsi0; vec4 fsi1; vec4 heat0; vec4 heat1;
   uvec4 spawn_cfg; vec4 obs0; uvec4 melt_cfg; vec4 interact0; vec4 interact1;
 } mp;
-float eshkol_iso_pressure(float J, float k_vol) { return (k_vol * ((J - 1.0) * J)); }
+float eshkol_iso_pressure(float J, float k_vol) { return ((k_vol * (J - 1.0)) * J); }
 float eshkol_tait_pressure(float j_val, float stiffnessPa, float gamma) { return (stiffnessPa * (pow((1.0 / j_val), gamma) - 1.0)); }
 float eshkol_stefan_melt_fraction(float h_spec, float h_sol, float dh_fus) { return min(1.0, max(0.0, ((h_spec - h_sol) / dh_fus))); }
 float eshkol_fourier_cond_alpha(float k_th, float rho0, float cp_mat, float dt, float dx_min) { return min(0.2, max(0.0, (2.0 * (((k_th / (rho0 * cp_mat)) * dt) / (dx_min * dx_min))))); }

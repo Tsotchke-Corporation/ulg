@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   createFullNodeBuildCommandPolicy,
@@ -437,7 +440,7 @@ test('full Node receipt refuses a fixture runner for the production repository',
 });
 
 test('full Node receipt rejects a colliding output before creating a sentinel or invoking its runner', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-full-receipt-collision-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-full-receipt-collision-'));
   try {
     const repoDir = path.join(root, 'fixture-repo');
     const artifactDir = path.join(root, 'artifacts');
@@ -489,7 +492,7 @@ test('full Node receipt rejects a colliding output before creating a sentinel or
 });
 
 test('full Node receipt kills a TERM-ignoring noisy owned child and fails durably on capture overflow', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-full-receipt-output-limit-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-full-receipt-output-limit-'));
   try {
     const repoDir = path.join(root, 'fixture-repo');
     const artifactDir = path.join(root, 'artifacts');
@@ -557,7 +560,7 @@ test('full Node evaluator cannot make fixture-path output eligible', () => {
 });
 
 test('full Node policy and manifest reject symlinked test inventory and build artifacts', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-full-receipt-links-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-full-receipt-links-'));
   try {
     const testsDir = path.join(root, 'tests');
     const outsideTest = path.join(root, 'outside.test.mjs');

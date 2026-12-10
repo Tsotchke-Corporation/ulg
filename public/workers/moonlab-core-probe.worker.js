@@ -61,7 +61,14 @@ function allocateMoonLabQuantumState(module, numQubits) {
     if (!ptr) {
       throw new Error('malloc failed for quantum_state_t');
     }
-    module.HEAPU8?.fill(0, ptr, ptr + MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    if (module.HEAPU8) {
+      module.HEAPU8.fill(0, ptr, ptr + MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    } else if (typeof module._memset === 'function') {
+      module._memset(ptr, 0, MOONLAB_QUANTUM_STATE_STRUCT_BYTES);
+    } else {
+      module._free?.(ptr);
+      throw new Error('MoonLab WASM module exports neither HEAPU8 nor _memset to zero-initialize quantum_state_t');
+    }
     const rc = module._quantum_state_init(ptr, numQubits);
     if (rc !== 0) {
       module._free?.(ptr);

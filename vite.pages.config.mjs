@@ -80,7 +80,8 @@ export default defineConfig({
   base: './',
   resolve: {
     alias: {
-      '@exotui': pagesExotuiRoot
+      '@exotui': pagesExotuiRoot,
+      '../../../peercompute/peercompute/src/peercompute/core.js': resolve(pagesPeercomputeRoot, 'src/peercompute/core.js')
     },
     dedupe: ['three']
   },

@@ -59,22 +59,27 @@ static void fac_cat(EshkolWgslBuf* buf, const char* s) {
     buf->data[buf->len] = '\0';
 }
 
+#define FAC_EMIT_MAX_DEPTH 256
+
 static void fac_fmt(EshkolWgslBuf* buf, const char* fmt, ...) {
+    if (!buf || buf->oom) return;
     va_list ap;
     va_start(ap, fmt);
     va_list ap_copy;
     va_copy(ap_copy, ap);
     int needed = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    if (needed < 0) { va_end(ap_copy); return; }
+    if (needed < 0) { buf->oom = 1; va_end(ap_copy); return; }
     if (!fac_buf_reserve(buf, (size_t)needed)) { va_end(ap_copy); return; }
-    vsnprintf(buf->data + buf->len, (size_t)needed + 1u, fmt, ap_copy);
-    buf->len += (size_t)needed;
+    int written = vsnprintf(buf->data + buf->len, (size_t)needed + 1u, fmt, ap_copy);
     va_end(ap_copy);
+    if (written < 0) { buf->oom = 1; return; }
+    buf->len += (size_t)needed;
 }
 
-static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslBuf* out) {
+static EshkolWgslStatus fac_emit_c99_expr_depth(const EshkolSymNode* expr, EshkolWgslBuf* out, int depth) {
     if (!expr || !out) return EWGSL_ERR_NULL;
+    if (depth > FAC_EMIT_MAX_DEPTH) return EWGSL_ERR_INVALID_ARG;
     switch (expr->op) {
     case ESYM_CONST: {
         if (!isfinite(expr->const_val)) return EWGSL_ERR_NON_FINITE_CONST;
@@ -86,11 +91,12 @@ static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslB
     }
     case ESYM_VAR:
     case ESYM_PARAM:
+        if (!expr->name || !expr->name[0]) return EWGSL_ERR_INVALID_ARG;
         fac_cat(out, expr->name);
         return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
     case ESYM_NEG: {
         fac_cat(out, "(-(");
-        EshkolWgslStatus s = fac_emit_c99_expr(expr->left, out);
+        EshkolWgslStatus s = fac_emit_c99_expr_depth(expr->left, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, "))");
         return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
@@ -103,10 +109,10 @@ static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslB
                         : expr->op == ESYM_SUB ? " - "
                         : expr->op == ESYM_MUL ? " * " : " / ";
         fac_cat(out, "(");
-        EshkolWgslStatus s = fac_emit_c99_expr(expr->left, out);
+        EshkolWgslStatus s = fac_emit_c99_expr_depth(expr->left, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, sym);
-        s = fac_emit_c99_expr(expr->right, out);
+        s = fac_emit_c99_expr_depth(expr->right, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, ")");
         return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
@@ -117,10 +123,10 @@ static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslB
         const char* fn = expr->op == ESYM_POW ? "pow("
                        : expr->op == ESYM_MIN ? "fmin(" : "fmax(";
         fac_cat(out, fn);
-        EshkolWgslStatus s = fac_emit_c99_expr(expr->left, out);
+        EshkolWgslStatus s = fac_emit_c99_expr_depth(expr->left, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, ", ");
-        s = fac_emit_c99_expr(expr->right, out);
+        s = fac_emit_c99_expr_depth(expr->right, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, ")");
         return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
@@ -137,7 +143,7 @@ static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslB
                        : expr->op == ESYM_EXP  ? "exp("
                        : expr->op == ESYM_LOG  ? "log(" : "fabs(";
         fac_cat(out, fn);
-        EshkolWgslStatus s = fac_emit_c99_expr(expr->left, out);
+        EshkolWgslStatus s = fac_emit_c99_expr_depth(expr->left, out, depth + 1);
         if (s != EWGSL_OK) return s;
         fac_cat(out, ")");
         return out->oom ? EWGSL_ERR_ALLOC : EWGSL_OK;
@@ -145,6 +151,10 @@ static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslB
     default:
         return EWGSL_ERR_FORBIDDEN_GPU_OP;
     }
+}
+
+static EshkolWgslStatus fac_emit_c99_expr(const EshkolSymNode* expr, EshkolWgslBuf* out) {
+    return fac_emit_c99_expr_depth(expr, out, 0);
 }
 
 /* ============================================================================
@@ -261,19 +271,27 @@ EshkolWgslStatus eshkol_fac_spec_from_esk(
 
     EshkolSymNode* dFdX = eshkol_sym_diff(arena, n, "X", &st);
     if (st != EWGSL_OK || !dFdX) return st != EWGSL_OK ? st : EWGSL_ERR_UNSUPPORTED_DIFF;
-    out_spec->helmholtz_muX_expr = eshkol_sym_simplify(arena, dFdX);
+    EshkolSymNode* muX_node = eshkol_sym_simplify(arena, dFdX);
+    if (!muX_node) return EWGSL_ERR_ALLOC;
+    out_spec->helmholtz_muX_expr = muX_node;
 
     EshkolSymNode* dPdV = eshkol_sym_diff(arena, P_node, "V", &st);
     if (st != EWGSL_OK || !dPdV) return st != EWGSL_OK ? st : EWGSL_ERR_UNSUPPORTED_DIFF;
-    out_spec->helmholtz_dPdV_expr = eshkol_sym_simplify(arena, dPdV);
+    EshkolSymNode* dPdV_node = eshkol_sym_simplify(arena, dPdV);
+    if (!dPdV_node) return EWGSL_ERR_ALLOC;
+    out_spec->helmholtz_dPdV_expr = dPdV_node;
 
     EshkolSymNode* dPdT = eshkol_sym_diff(arena, P_node, "T", &st);
     if (st != EWGSL_OK || !dPdT) return st != EWGSL_OK ? st : EWGSL_ERR_UNSUPPORTED_DIFF;
-    out_spec->helmholtz_dPdT_expr = eshkol_sym_simplify(arena, dPdT);
+    EshkolSymNode* dPdT_node = eshkol_sym_simplify(arena, dPdT);
+    if (!dPdT_node) return EWGSL_ERR_ALLOC;
+    out_spec->helmholtz_dPdT_expr = dPdT_node;
 
     EshkolSymNode* dSdV = eshkol_sym_diff(arena, S_node, "V", &st);
     if (st != EWGSL_OK || !dSdV) return st != EWGSL_OK ? st : EWGSL_ERR_UNSUPPORTED_DIFF;
-    out_spec->helmholtz_dSdV_expr = eshkol_sym_simplify(arena, dSdV);
+    EshkolSymNode* dSdV_node = eshkol_sym_simplify(arena, dSdV);
+    if (!dSdV_node) return EWGSL_ERR_ALLOC;
+    out_spec->helmholtz_dSdV_expr = dSdV_node;
 
     return EWGSL_OK;
 }
@@ -1285,12 +1303,19 @@ EshkolWgslStatus eshkol_emit_accel_vay_boris_wgsl(
         "const DS_FOUR: Ds = Ds(4.0, 0.0);\n"
         "fn ds_from(x: f32) -> Ds { return Ds(x, 0.0); }\n"
         "fn ds_to_f32(a: Ds) -> f32 { return a.hi + a.lo; }\n"
+        "fn ds_rt_one() -> f32 {\n"
+        "  // Runtime-opaque 1.0 prevents Metal AIR and Vulkan/SPIR-V from folding fma(x, 1.0, y) -> x + y\n"
+        "  return select(1.0, 2.0, ap.n_particles == 0xffffffffu);\n"
+        "}\n"
+        "fn ds_rt_zero() -> f32 {\n"
+        "  return select(0.0, 1.0, ap.n_particles == 0xffffffffu);\n"
+        "}\n"
         "fn ds_two_sum(a: f32, b: f32) -> Ds {\n"
-        "  // Hardware fma(x, 1.0, y) barriers prevent Vulkan/SPIR-V reassociation\n"
-        "  let s = fma(a, 1.0, b);\n"
-        "  let v = fma(s, 1.0, -a);\n"
-        "  let sv = fma(s, 1.0, -v);\n"
-        "  let e = fma(a, 1.0, -sv) + fma(b, 1.0, -v);\n"
+        "  let one = ds_rt_one();\n"
+        "  let s = fma(a, one, b);\n"
+        "  let v = fma(s, one, -a);\n"
+        "  let sv = fma(s, one, -v);\n"
+        "  let e = fma(a, one, -sv) + fma(b, one, -v);\n"
         "  return Ds(s, e);\n"
         "}\n"
         "fn ds_add(a: Ds, b: Ds) -> Ds {\n"
@@ -1301,7 +1326,7 @@ EshkolWgslStatus eshkol_emit_accel_vay_boris_wgsl(
         "}\n"
         "fn ds_sub(a: Ds, b: Ds) -> Ds { return ds_add(a, Ds(-b.hi, -b.lo)); }\n"
         "fn ds_mul(a: Ds, b: Ds) -> Ds {\n"
-        "  let p = a.hi * b.hi;\n"
+        "  let p = fma(a.hi, b.hi, ds_rt_zero());\n"
         "  let err = fma(a.hi, b.hi, -p);\n"
         "  let lo = err + a.hi * b.lo + a.lo * b.hi;\n"
         "  return ds_two_sum(p, lo);\n"
@@ -1314,6 +1339,7 @@ EshkolWgslStatus eshkol_emit_accel_vay_boris_wgsl(
         "  let q3 = r2.hi / b.hi;\n"
         "  return ds_add(ds_two_sum(q1, q2), Ds(q3, 0.0));\n"
         "}\n"
+        "fn ds_scale_pow2(a: Ds, p: f32) -> Ds { return Ds(a.hi * p, a.lo * p); }\n"
         "fn ds_sqrt(a: Ds) -> Ds {\n"
         "  if (a.hi <= 0.0) { return DS_ZERO; }\n"
         "  let x = sqrt(a.hi);\n"
@@ -1379,7 +1405,20 @@ EshkolWgslStatus eshkol_emit_accel_vay_boris_wgsl(
         "      let u_star = v3d_dot(w_prime, tau);\n"
         "      let sig = ds_sub(gam_p2, tau2);\n"
         "      let q_term = ds_add(tau2, ds_mul(u_star, u_star));\n"
-        "      let disc = ds_sqrt(ds_add(ds_mul(sig, sig), ds_mul(DS_FOUR, q_term)));\n"
+        "      let s_scale = max(abs(sig.hi), 2.0 * sqrt(max(0.0, q_term.hi)));\n"
+        "      var disc: Ds;\n"
+        "      if (s_scale > 1.0e15) {\n"
+        "        // Exact power-of-2 rescaling eliminates f32 overflow in sig^2 through gamma >= 1e15\n"
+        "        let k_exp = min(126.0, floor(log2(s_scale)));\n"
+        "        let p_inv = exp2(-k_exp);\n"
+        "        let p_fwd = exp2(k_exp);\n"
+        "        let sig_s = ds_scale_pow2(sig, p_inv);\n"
+        "        let q_s = ds_scale_pow2(ds_scale_pow2(q_term, p_inv), p_inv);\n"
+        "        let disc_s = ds_sqrt(ds_add(ds_mul(sig_s, sig_s), ds_mul(DS_FOUR, q_s)));\n"
+        "        disc = ds_scale_pow2(disc_s, p_fwd);\n"
+        "      } else {\n"
+        "        disc = ds_sqrt(ds_add(ds_mul(sig, sig), ds_mul(DS_FOUR, q_term)));\n"
+        "      }\n"
         "      // Cancellation-free positive root for gam_new^2\n"
         "      var gam_new2: Ds;\n"
         "      if (sig.hi >= 0.0) {\n"

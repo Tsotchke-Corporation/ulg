@@ -119,13 +119,17 @@ test('stationary worker presentation receives appearance changes without streami
   assert.match(appearance, /backgroundColor: sceneBackgroundColorHex/);
   assert.match(appearance, /backgroundClearValue: residentSurfaceDrawBackgroundClearValue\(\)/);
   assert.doesNotMatch(appearance, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
-  const streamStart = source.indexOf('  function streamPreviewCameraIfLivePreviewOwnsDisplay()');
-  const streamEnd = source.indexOf('  function animate()', streamStart);
+  const runnerSource = readFileSync(
+    new URL('../src/visualization/sphSceneSurfaceBatchAndStateRunners.js', import.meta.url),
+    'utf8'
+  );
+  const streamStart = runnerSource.indexOf('export function streamPreviewCameraIfLivePreviewOwnsDisplayRecord(');
+  const streamEnd = runnerSource.indexOf('export function animateRecord(', streamStart);
   assert.ok(streamStart >= 0 && streamEnd > streamStart);
-  const stream = source.slice(streamStart, streamEnd);
-  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*sceneLightingMode, sceneBackgroundImageUrl, sceneBackgroundColorHex\s*\]\)/);
-  assert.match(stream, /lastPostedPreviewViewProjection\s*&& appearanceSignature === lastPostedPreviewAppearanceSignature/);
-  assert.match(stream, /lastPostedPreviewAppearanceSignature = appearanceSignature/);
-  assert.match(stream, /nativeSurfaceAppearance: workerOffscreenNativeSurfaceAppearance\(\)/);
+  const stream = runnerSource.slice(streamStart, streamEnd);
+  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*ctx\.sceneLightingMode, ctx\.sceneBackgroundImageUrl, ctx\.sceneBackgroundColorHex\s*\]\)/);
+  assert.match(stream, /ctx\.lastPostedPreviewViewProjection\s*&& appearanceSignature === ctx\.lastPostedPreviewAppearanceSignature/);
+  assert.match(stream, /ctx\.lastPostedPreviewAppearanceSignature = appearanceSignature/);
+  assert.match(stream, /nativeSurfaceAppearance: ctx\.workerOffscreenNativeSurfaceAppearance\(\)/);
   assert.doesNotMatch(stream, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
 });

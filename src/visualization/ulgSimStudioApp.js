@@ -55,6 +55,14 @@ import {
   runUlgCapabilityBenchmark
 } from '../runtime/ulgPeerComputeCapabilities.js';
 import { createStudioEngineToggle } from '../../ulg-view/browserWebGpuView.js';
+import {
+  createMpmStudioWorkerEngine,
+  MPM_STUDIO_WORKER_ENGINE_SCHEMA
+} from '../../ulg-core/runtime/mpmStudioWorkerEngine.js';
+import {
+  ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  mountEshkolLiveLawPanel
+} from '../../ulg-view/eshkolLiveLawPanel.js';
 
 export {
   buildBlankCustomConfig,
@@ -198,6 +206,435 @@ function openPeriodicTableDialog({ root, currentValue, title, onSelect }) {
   root.appendChild(backdrop);
   renderGrid();
   search.focus();
+}
+
+function seedOptInEshkolMpmParticles(cap) {
+  const soa = new Float32Array(cap * 9 * 4);
+  const meta = new Uint32Array(cap * 4);
+  const side = Math.ceil(Math.cbrt(cap));
+  for (let i = 0; i < cap; i += 1) {
+    const ix = i % side;
+    const iy = Math.floor(i / side) % side;
+    const iz = Math.floor(i / (side * side));
+    const isHot = i >= (cap >> 1);
+    const x = (isHot ? 1.75 : 0.65) + 0.85 * (ix / side);
+    const y = 0.80 + 1.20 * (iy / side);
+    const z = 0.65 + 1.70 * (iz / side);
+    const mass = isHot ? 0.5 : 2.0;
+    const vol0 = mass / (isHot ? 1000.0 : 7870.0);
+
+    const o0 = i * 4;
+    soa[o0 + 0] = x; soa[o0 + 1] = y; soa[o0 + 2] = z; soa[o0 + 3] = mass;
+    const o1 = (cap + i) * 4;
+    soa[o1 + 0] = isHot ? -2.2 : 2.2; soa[o1 + 1] = -0.5; soa[o1 + 2] = 0.0; soa[o1 + 3] = vol0;
+    const o2 = (2 * cap + i) * 4;
+    soa[o2 + 0] = isHot ? 1.0 : 0.0; soa[o2 + 1] = 0.0; soa[o2 + 2] = 0.0; soa[o2 + 3] = isHot ? 1200.0 : 320.0;
+    const o3 = (3 * cap + i) * 4;
+    soa[o3 + 0] = 1.0; soa[o3 + 3] = 1.0;
+    const o4 = (4 * cap + i) * 4;
+    soa[o4 + 1] = 1.0; soa[o4 + 3] = 0.02;
+    const o5 = (5 * cap + i) * 4;
+    soa[o5 + 2] = 1.0; soa[o5 + 3] = 1.0;
+
+    meta[i * 4 + 0] = isHot ? 1 : 0;
+    meta[i * 4 + 1] = isHot ? 1 : 0;
+    meta[i * 4 + 2] = 0;
+    meta[i * 4 + 3] = 0xffffffff;
+  }
+  return { soa, meta };
+}
+
+function createOptInStudioEshkolSse1Controller({ root, studioEngineToggle }) {
+  const doc = root.ownerDocument || document;
+  let disposed = false;
+  let drawerOpen = false;
+  let attachEpoch = 0;
+  let attachQueue = Promise.resolve();
+  let lastCompiledReceipt = null;
+  let stepTelemetry = Object.freeze({
+    schema: MPM_STUDIO_WORKER_ENGINE_SCHEMA,
+    attached: false,
+    error: null,
+    mode: 'sse1',
+    precision: 'f32',
+    capacity: 0,
+    computePassesPerFrame: 0,
+    innerLoopFences: 0,
+    perFrameAllocations: 0,
+    lastStepMs: null,
+    estimatedHz: null,
+    gpuErrorCount: 0
+  });
+  let activeWorkerEngine = null;
+  let ownedBuffers = [];
+  let ownedDevice = null;
+  let ownedDevicePromise = null;
+  let gpuErrorCount = 0;
+
+  const onDeviceError = () => {
+    gpuErrorCount += 1;
+  };
+
+  /* Strictly XSS-safe collapsible drawer created via createElement / textContent ONLY */
+  const toggleBtn = doc.createElement('button');
+  toggleBtn.id = 'ulg-eshkol-live-law-toggle';
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'ulg-btn ulg-btn-subtle';
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  toggleBtn.setAttribute('aria-controls', 'ulg-eshkol-live-law-drawer');
+  toggleBtn.textContent = 'Eshkol Live Law (.esk)';
+  toggleBtn.style.cssText = [
+    'position:fixed', 'right:16px', 'bottom:16px', 'z-index:9200',
+    'background:#0e1626', 'color:#38bdf8', 'border:1px solid rgba(56,189,248,0.45)',
+    'border-radius:999px', 'padding:7px 14px', 'font-size:12px', 'font-weight:700',
+    'cursor:pointer', 'box-shadow:0 8px 24px rgba(0,0,0,0.45)'
+  ].join(';');
+
+  const drawer = doc.createElement('section');
+  drawer.id = 'ulg-eshkol-live-law-drawer';
+  drawer.setAttribute('aria-label', 'Eshkol Live Law (.esk) Drawer');
+  drawer.hidden = true;
+  drawer.style.cssText = [
+    'position:fixed', 'right:16px', 'bottom:58px', 'z-index:9200',
+    'width:min(660px, calc(100vw - 32px))', 'max-height:calc(100vh - 96px)',
+    'overflow:auto', 'background:#070d1a', 'color:#e6eefb',
+    'border:1px solid rgba(56,189,248,0.4)', 'border-radius:10px',
+    'padding:12px 14px', 'box-shadow:0 20px 54px rgba(0,0,0,0.6)'
+  ].join(';');
+
+  const drawerHead = doc.createElement('div');
+  drawerHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;';
+  const drawerTitleWrap = doc.createElement('div');
+  const drawerTitle = doc.createElement('div');
+  drawerTitle.style.cssText = 'font-size:12.5px;font-weight:700;letter-spacing:0.04em;color:#38bdf8;text-transform:uppercase;';
+  drawerTitle.textContent = 'Eshkol Live Law (.esk) · SSE1 MPM Preview Engine (4096p)';
+  const drawerSubtitle = doc.createElement('div');
+  drawerSubtitle.id = 'ulg-eshkol-engine-subtitle';
+  drawerSubtitle.style.cssText = 'font-size:11px;color:#cbd5e1;margin-top:2px;';
+  drawerSubtitle.textContent = 'SSE1 MPM Preview Engine (4096p) — isolated preview worker; compiled WGSL law attaches to staged Studio launch';
+  const telemetryLine = doc.createElement('div');
+  telemetryLine.id = 'ulg-eshkol-engine-telemetry';
+  telemetryLine.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:#94a3b8;margin-top:2px;';
+  telemetryLine.textContent = `SSE1 MPM Preview Engine (4096p) | schema=${MPM_STUDIO_WORKER_ENGINE_SCHEMA} | awaiting compile`;
+  drawerTitleWrap.append(drawerTitle, drawerSubtitle, telemetryLine);
+
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Collapse Eshkol Live Law drawer');
+  closeBtn.textContent = 'Close';
+  closeBtn.style.cssText = [
+    'background:#131e33', 'color:#e6eefb', 'border:1px solid #2b4570',
+    'border-radius:6px', 'padding:4px 10px', 'font-size:11.5px', 'cursor:pointer'
+  ].join(';');
+  drawerHead.append(drawerTitleWrap, closeBtn);
+
+  const panelHost = doc.createElement('div');
+  drawer.append(drawerHead, panelHost);
+  root.append(drawer, toggleBtn);
+
+  function resetDetachedTelemetry(errMsg = null) {
+    stepTelemetry = Object.freeze({
+      ...stepTelemetry,
+      attached: false,
+      error: errMsg,
+      capacity: 0,
+      computePassesPerFrame: 0,
+      innerLoopFences: 0,
+      perFrameAllocations: 0,
+      lastStepMs: null,
+      estimatedHz: null,
+      gpuErrorCount
+    });
+    if (errMsg) {
+      telemetryLine.textContent = `SSE1 MPM Preview Engine (4096p) | DETACHED (fail-closed): ${errMsg}`;
+    } else {
+      telemetryLine.textContent = `SSE1 MPM Preview Engine (4096p) | schema=${MPM_STUDIO_WORKER_ENGINE_SCHEMA} | detached`;
+    }
+  }
+
+  function disposeWorkerEngineOnly(errMsg = null) {
+    if (activeWorkerEngine) {
+      try { activeWorkerEngine.dispose(); } catch { /* best-effort teardown */ }
+      activeWorkerEngine = null;
+    }
+    for (const buf of ownedBuffers) {
+      try { buf.destroy(); } catch { /* best-effort teardown */ }
+    }
+    ownedBuffers = [];
+    resetDetachedTelemetry(errMsg);
+  }
+
+  async function drainAndDisposeWorkerEngine(errMsg = null) {
+    const prevEngine = activeWorkerEngine;
+    if (prevEngine && typeof prevEngine.drain === 'function') {
+      try {
+        await prevEngine.drain();
+      } catch {
+        /* best-effort GPU drain prior to releasing buffers */
+      }
+    }
+    disposeWorkerEngineOnly(errMsg);
+  }
+
+  async function ensureWebGpuDevice() {
+    if (disposed) return null;
+    if (ownedDevice) return ownedDevice;
+    if (ownedDevicePromise) return ownedDevicePromise;
+    if (typeof navigator === 'undefined' || !navigator.gpu) return null;
+    ownedDevicePromise = (async () => {
+      let adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) {
+        await new Promise((r) => setTimeout(r, 120));
+        adapter = await navigator.gpu.requestAdapter();
+      }
+      if (!adapter || disposed) {
+        ownedDevicePromise = null;
+        return null;
+      }
+      const dev = await adapter.requestDevice();
+      if (disposed) {
+        ownedDevicePromise = null;
+        try { dev.destroy?.(); } catch { /* best-effort teardown */ }
+        return null;
+      }
+      dev.addEventListener?.('uncapturederror', onDeviceError);
+      ownedDevice = dev;
+      return dev;
+    })();
+    ownedDevicePromise.catch(() => {
+      ownedDevicePromise = null;
+    });
+    return ownedDevicePromise;
+  }
+
+  function setDrawerOpen(next) {
+    drawerOpen = Boolean(next);
+    drawer.hidden = !drawerOpen;
+    toggleBtn.setAttribute('aria-expanded', String(drawerOpen));
+  }
+
+  toggleBtn.addEventListener('click', () => setDrawerOpen(!drawerOpen));
+  closeBtn.addEventListener('click', () => setDrawerOpen(false));
+
+  function attachWorkerEngine({
+    wgslSource,
+    mode = 'sse1',
+    precision = 'f32',
+    capacity = 4096,
+    substeps = 20
+  }) {
+    const epoch = ++attachEpoch;
+    const queuedTask = attachQueue.then(async () => {
+      if (disposed || epoch !== attachEpoch) return null;
+
+      const dev = await ensureWebGpuDevice();
+      if (disposed || epoch !== attachEpoch) return null;
+      if (!dev) {
+        const errMsg = 'WebGPU GPUDevice unavailable';
+        await drainAndDisposeWorkerEngine(errMsg);
+        throw new Error(`[studio-eshkol-sse1] ${errMsg}`);
+      }
+
+      // Drain prior active worker engine completely before disposing its GPU buffers
+      await drainAndDisposeWorkerEngine(null);
+      if (disposed || epoch !== attachEpoch) return null;
+
+      const nx = 32;
+      const ny = 32;
+      const nz = 32;
+      const dx = 3.2 / (nx - 1);
+      const { soa, meta } = seedOptInEshkolMpmParticles(capacity);
+
+      const matData = new Float32Array(2 * 32);
+      matData[0] = 7870.0; matData[1] = 1.7e11; matData[2] = 8.2e10; matData[3] = 2.5e8;
+      matData[4] = 1811.0; matData[5] = 3134.0; matData[6] = 449.0; matData[7] = 80.0; matData[8] = 2.47e5;
+      matData[32] = 1000.0; matData[33] = 2.2e9; matData[34] = 0.0; matData[35] = 1e6;
+      matData[36] = 273.15; matData[37] = 373.15; matData[38] = 4184.0; matData[39] = 0.6; matData[40] = 3.34e5;
+
+      const gpuErrBefore = gpuErrorCount;
+      try {
+        const materialBuf = dev.createBuffer({
+          size: matData.byteLength,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        dev.queue.writeBuffer(materialBuf, 0, matData);
+
+        const mpmMetaBuf = dev.createBuffer({
+          size: meta.byteLength,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        dev.queue.writeBuffer(mpmMetaBuf, 0, meta);
+        ownedBuffers.push(materialBuf, mpmMetaBuf);
+
+        const engine = createMpmStudioWorkerEngine({
+          label: 'studio-eshkol-sse1',
+          device: dev,
+          hasMpm: true,
+          mpmCapacity: capacity,
+          gravityY: -9.81,
+          materialBuf,
+          mpmMetaBuf,
+          mpmGrid: { nx, ny, nz, dx, dy: dx, dz: dx, domainMinM: [0, 0, 0] }
+        }, {
+          wgslSource,
+          mode,
+          precision,
+          substeps,
+          kSlots: 4,
+          preloadedSoa: true,
+          syncAosEachStep: false,
+          massRefKg: 1.0,
+          floorYM: 0.05,
+          muFriction: 0.45,
+          velDragS1: 0.0,
+          ambientTempK: 300.0
+        });
+        activeWorkerEngine = engine;
+        engine.uploadSoa(soa);
+
+        const t0 = performance.now();
+        await engine.runBurst(1, 1 / 60, { waitCompletion: true });
+        const stepMs = Number((performance.now() - t0).toFixed(3));
+        if (disposed || epoch !== attachEpoch) {
+          await drainAndDisposeWorkerEngine(null);
+          return null;
+        }
+
+        const burstGpuErrors = Math.max(0, gpuErrorCount - gpuErrBefore);
+        if (burstGpuErrors > 0) {
+          const errMsg = `WebGPU uncaptured error during preview burst (${burstGpuErrors})`;
+          await drainAndDisposeWorkerEngine(errMsg);
+          throw new Error(`[studio-eshkol-sse1] ${errMsg}`);
+        }
+
+        const engStats = engine.getStats();
+        stepTelemetry = Object.freeze({
+          ...engStats,
+          attached: true,
+          error: null,
+          lastStepMs: stepMs,
+          estimatedHz: stepMs > 0 ? Number((1000 / stepMs).toFixed(1)) : null,
+          gpuErrorCount
+        });
+        telemetryLine.textContent =
+          `SSE1 MPM Preview Engine (${capacity}p) | ${stepMs.toFixed(2)} ms (${stepTelemetry.estimatedHz ?? 0} Hz) | passes/frame=${engStats.computePassesPerFrame.toFixed(2)} | fences=${engStats.innerLoopFences}`;
+        return engine;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        await drainAndDisposeWorkerEngine(errMsg);
+        throw err;
+      }
+    });
+    attachQueue = queuedTask.then(() => undefined, () => undefined);
+    return queuedTask;
+  }
+
+  function getCompiledLaw() {
+    if (!lastCompiledReceipt || !lastCompiledReceipt.ok || typeof lastCompiledReceipt.wgsl !== 'string') {
+      return null;
+    }
+    return Object.freeze({
+      lawHashSha256: lastCompiledReceipt.lawHashSha256,
+      wgsl: lastCompiledReceipt.wgsl,
+      coupling: lastCompiledReceipt.coupling,
+      schemaVersion: lastCompiledReceipt.schemaVersion
+    });
+  }
+
+  const emitterHref = new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const panel = mountEshkolLiveLawPanel(panelHost, {
+    emitterUrl: emitterHref,
+    vmBaseUrl: '/eshkol-vm',
+    getGpuDevice: ensureWebGpuDevice,
+    onCompiled(receipt) {
+      const schemaVersion = receipt.schema || ESHKOL_LIVE_LAW_PANEL_SCHEMA;
+      const coupling = receipt.coupling
+        ? Object.freeze({
+            bulkModulusFactor: receipt.coupling.bulkModulusFactor,
+            thermalAlphaFactor: receipt.coupling.thermalAlphaFactor
+          })
+        : null;
+      lastCompiledReceipt = Object.freeze({
+        schema: receipt.schema,
+        schemaVersion,
+        ok: receipt.ok,
+        status: receipt.status,
+        target: receipt.target,
+        precision: receipt.precision,
+        sse1: receipt.sse1,
+        compileMs: receipt.compileMs,
+        lawHashSha256: receipt.lawHashSha256,
+        wgslHashSha256: receipt.wgslHashSha256,
+        wgslBytes: receipt.wgslBytes,
+        wgslErrors: receipt.wgslErrors,
+        gpuValidated: receipt.gpuValidated,
+        gpuErrorCount: receipt.gpuErrorCount,
+        coupling,
+        wgsl: typeof receipt.wgsl === 'string' ? receipt.wgsl : null
+      });
+      if (receipt.ok && typeof receipt.wgsl === 'string') {
+        const expectedEpoch = attachEpoch + 1;
+        void attachWorkerEngine({
+          wgslSource: receipt.wgsl,
+          mode: receipt.sse1 ? 'sse1' : 'standalone',
+          precision: receipt.precision
+        }).catch((err) => {
+          if (disposed || expectedEpoch !== attachEpoch) return;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          resetDetachedTelemetry(errMsg);
+        });
+      }
+    }
+  });
+
+  const diagnosticHook = Object.freeze({
+    get engineMode() {
+      return studioEngineToggle.resolveEffectiveEngine();
+    },
+    get schema() {
+      return MPM_STUDIO_WORKER_ENGINE_SCHEMA;
+    },
+    get lastCompiledReceipt() {
+      return lastCompiledReceipt;
+    },
+    get stepTelemetry() {
+      return stepTelemetry;
+    },
+    getCompiledLaw
+  });
+
+  if (typeof window !== 'undefined') {
+    window.__ULG_STUDIO_ESHKOL_ENGINE__ = diagnosticHook;
+  }
+
+  return Object.freeze({
+    openDrawer: () => setDrawerOpen(true),
+    closeDrawer: () => setDrawerOpen(false),
+    isDrawerOpen: () => drawerOpen,
+    attachWorkerEngine,
+    getLastCompiledReceipt: () => lastCompiledReceipt,
+    getCompiledLaw,
+    getStepTelemetry: () => stepTelemetry,
+    panel,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      attachEpoch += 1;
+      panel.dispose();
+      disposeWorkerEngineOnly(null);
+      ownedDevicePromise = null;
+      if (ownedDevice) {
+        try { ownedDevice.removeEventListener?.('uncapturederror', onDeviceError); } catch {}
+        try { ownedDevice.destroy?.(); } catch {}
+        ownedDevice = null;
+      }
+      drawer.remove();
+      toggleBtn.remove();
+      if (typeof window !== 'undefined' && window.__ULG_STUDIO_ESHKOL_ENGINE__ === diagnosticHook) {
+        delete window.__ULG_STUDIO_ESHKOL_ENGINE__;
+      }
+    }
+  });
 }
 
 /**
@@ -462,6 +899,10 @@ export function mountUlgSimStudioApp({
   const emptyWebGpuTagEl = root.querySelector('#ulg-empty-webgpu-tag');
   pinHudToggle.checked = miniHudPinned;
   autoplayToggle.checked = autoPlayWhenReady;
+
+  const eshkolSse1Controller = studioEngineToggle.isEshkolSse1Active()
+    ? createOptInStudioEshkolSse1Controller({ root, studioEngineToggle })
+    : null;
 
   function renderCapabilityPanel(profile) {
     if (!capPanelEl || !capBadgeEl || !capMetricsEl || !capNoteEl) return;
@@ -2159,6 +2600,11 @@ export function mountUlgSimStudioApp({
     if (studioEngineToggle.isEshkolSse1Active()) {
       launchParams.engine = 'eshkol-sse1';
       launchParams.eshkolSse1Engine = '1';
+      const compiledLaw = eshkolSse1Controller?.getCompiledLaw?.();
+      if (compiledLaw) {
+        launchParams.eshkolLawHash = compiledLaw.lawHashSha256;
+        launchParams.eshkolLaw = compiledLaw;
+      }
     }
     const presetEntry = sphPhaseScenarioPresetById(snapshot.presetId);
     const customTemplateEntry = STUDIO_CUSTOM_TEMPLATES.find((t) => t.id === snapshot.customTemplateId) || null;
@@ -2390,6 +2836,7 @@ export function mountUlgSimStudioApp({
     dispose() {
       window.removeEventListener('keydown', onWindowKeydown);
       window.clearInterval(diagnosticsPollTimer);
+      eshkolSse1Controller?.dispose?.();
       unloadActiveSimulation();
       root.remove();
     }

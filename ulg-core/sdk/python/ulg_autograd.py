@@ -19,7 +19,13 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from ulg_world import UlgWorld
+from ulg_world import (
+    ULG_MP_C_LIGHT_SI,
+    ULG_MP_FVM_MAX_CFL,
+    ULG_MP_PUSHER_VAY,
+    UlgMultiphysicsClient,
+    UlgWorld,
+)
 
 try:
     import torch
@@ -43,7 +49,15 @@ except ImportError:
 @dataclass
 class UlgAdjointStepSpec:
     """
-    Immutable physics context for a differentiable single continuum step.
+    Immutable physics context for a differentiable single continuum step (`substeps=1`).
+
+    `ulg_world_adjoint_step` computes the exact reverse-mode symbolic-AD
+    sensitivities of one native C continuum step (`UlgWorld.step(dt, substeps=1)`)
+    with respect to `(pos0, vel0, params)` for the pre-step `(enthalpy,
+    temperature, J)` state captured in this spec. Use `step_snapshot(...)` to
+    retrieve the exact post-step `(pos, vel, enthalpy, temperature, J)` arrays
+    and an updated `UlgAdjointStepSpec` matching `UlgWorld.step(dt, substeps=1)`
+    bit-for-bit.
 
     `param_scales` multiplies the 3-element differentiable material parameter
     tensor `[p_k_vol, p_mu_shear, p_k_thermal]` before passing SI values to
@@ -160,6 +174,65 @@ class UlgAdjointStepSpec:
             raise
         return w
 
+    def step_snapshot(
+        self,
+        pos0_np: np.ndarray,
+        vel0_np: np.ndarray,
+        params_np: np.ndarray,
+    ) -> tuple[UlgAdjointStepSpec, dict[str, np.ndarray]]:
+        """
+        Execute one exact native C continuum step (`substeps=1`) and return
+        `(next_spec, state)` with evolved `(pos, vel, enthalpy, temperature, J)`
+        matching `UlgWorld.step(self.dt, substeps=1)` bit-for-bit.
+        """
+        w = self.build_pre_world(pos0_np, vel0_np, params_np)
+        try:
+            w.step(self.dt, substeps=1)
+            parts = w.get_particles()
+            pos1 = np.stack(
+                [
+                    np.asarray(parts["pos_x"], dtype=np.float64),
+                    np.asarray(parts["pos_y"], dtype=np.float64),
+                    np.asarray(parts["pos_z"], dtype=np.float64),
+                ],
+                axis=1,
+            )
+            vel1 = np.stack(
+                [
+                    np.asarray(parts["vel_x"], dtype=np.float64),
+                    np.asarray(parts["vel_y"], dtype=np.float64),
+                    np.asarray(parts["vel_z"], dtype=np.float64),
+                ],
+                axis=1,
+            )
+            h1 = np.asarray(parts["enthalpy"], dtype=np.float64)
+            t1 = np.asarray(parts["temperature"], dtype=np.float64)
+            j1 = np.asarray(parts["J"], dtype=np.float64)
+            next_spec = UlgAdjointStepSpec(
+                dt=self.dt,
+                mass=self.mass,
+                enthalpy=tuple(float(v) for v in h1.tolist()),
+                temperature=tuple(float(v) for v in t1.tolist()),
+                J=tuple(float(v) for v in j1.tolist()),
+                material_id=self.material_id,
+                grid_n=self.grid_n,
+                domain_size=self.domain_size,
+                gravity=self.gravity,
+                temp_ref_k=self.temp_ref_k,
+                param_scales=self.param_scales,
+                enable_moonlab_materials=self.enable_moonlab_materials,
+                template_world=self.template_world,
+            )
+            return next_spec, {
+                "pos": pos1,
+                "vel": vel1,
+                "enthalpy": h1,
+                "temperature": t1,
+                "J": j1,
+            }
+        finally:
+            w.close()
+
 
 def _native_forward_numpy(
     pos0: np.ndarray,
@@ -234,6 +307,20 @@ def _native_backward_numpy(
 
 if _HAS_TORCH:
 
+    def _to_cpu_f64_numpy(tensor: Any) -> np.ndarray:
+        """Move any CPU/MPS/CUDA tensor to CPU BEFORE casting to float64 (safe on Apple Silicon MPS)."""
+        return tensor.detach().cpu().to(dtype=torch.float64).numpy()
+
+    def _from_f64_numpy(
+        arr: np.ndarray,
+        dtype: Any,
+        device: Any,
+        shape: tuple[int, ...] | None = None,
+    ) -> Any:
+        """Cast float64 NumPy array to target dtype on CPU BEFORE moving to target device (safe on MPS)."""
+        t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float64)).to(dtype=dtype).to(device=device)
+        return t.reshape(shape) if shape is not None else t
+
     class UlgAdjointStepFunction(torch.autograd.Function):  # type: ignore[misc]
         """
         Exact native reverse-mode differentiable ULG continuum step for PyTorch.
@@ -262,9 +349,9 @@ if _HAS_TORCH:
             pos0_meta = (pos0.dtype, pos0.device, tuple(pos0.shape))
             vel0_meta = (vel0.dtype, vel0.device, tuple(vel0.shape))
             params_meta = (params.dtype, params.device, tuple(params.shape))
-            pos0_np = pos0.detach().to(device="cpu", dtype=torch.float64).numpy()
-            vel0_np = vel0.detach().to(device="cpu", dtype=torch.float64).numpy()
-            params_np = params.detach().to(device="cpu", dtype=torch.float64).numpy()
+            pos0_np = _to_cpu_f64_numpy(pos0)
+            vel0_np = _to_cpu_f64_numpy(vel0)
+            params_np = _to_cpu_f64_numpy(params)
 
             pos1_np, vel1_np, w_pre = _native_forward_numpy(
                 pos0_np, vel0_np, params_np, spec
@@ -274,8 +361,8 @@ if _HAS_TORCH:
             # never leak a native ulg_world_t*.
             w_pre.close()
 
-            pos1 = torch.from_numpy(pos1_np).to(device=pos0_meta[1], dtype=pos0_meta[0]).reshape(pos0_meta[2])
-            vel1 = torch.from_numpy(vel1_np).to(device=vel0_meta[1], dtype=vel0_meta[0]).reshape(vel0_meta[2])
+            pos1 = _from_f64_numpy(pos1_np, pos0_meta[0], pos0_meta[1], pos0_meta[2])
+            vel1 = _from_f64_numpy(vel1_np, vel0_meta[0], vel0_meta[1], vel0_meta[2])
 
             needs_grad = any(ctx.needs_input_grad[:3])
             if needs_grad:
@@ -307,11 +394,11 @@ if _HAS_TORCH:
                 if grad_pos1 is None:
                     gpos_np = np.zeros((n, 3), dtype=np.float64)
                 else:
-                    gpos_np = grad_pos1.detach().to(device="cpu", dtype=torch.float64).numpy()
+                    gpos_np = _to_cpu_f64_numpy(grad_pos1)
                 if grad_vel1 is None:
                     gvel_np = np.zeros((n, 3), dtype=np.float64)
                 else:
-                    gvel_np = grad_vel1.detach().to(device="cpu", dtype=torch.float64).numpy()
+                    gvel_np = _to_cpu_f64_numpy(grad_vel1)
 
                 gp0, gv0, gpar = _native_backward_numpy(
                     w_pre, gpos_np, gvel_np, ctx.spec
@@ -321,17 +408,17 @@ if _HAS_TORCH:
                 prm_dt, prm_dev, prm_shape = ctx.params_meta
 
                 out_p = (
-                    torch.from_numpy(gp0).to(device=p_dev, dtype=p_dt).reshape(p_shape)
+                    _from_f64_numpy(gp0, p_dt, p_dev, p_shape)
                     if ctx.needs_input_grad[0]
                     else None
                 )
                 out_v = (
-                    torch.from_numpy(gv0).to(device=v_dev, dtype=v_dt).reshape(v_shape)
+                    _from_f64_numpy(gv0, v_dt, v_dev, v_shape)
                     if ctx.needs_input_grad[1]
                     else None
                 )
                 out_prm = (
-                    torch.from_numpy(gpar).to(device=prm_dev, dtype=prm_dt).reshape(prm_shape)
+                    _from_f64_numpy(gpar, prm_dt, prm_dev, prm_shape)
                     if ctx.needs_input_grad[2]
                     else None
                 )
@@ -442,12 +529,15 @@ class UlgJaxVjpCallable:
             finally:
                 w_pre.close()
 
-        @jax.custom_vjp
-        def step_fn(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
+        def _fwd_impl(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
             return jax.pure_callback(_fwd_cb, out_struct, pos0, vel0, params)
 
+        @jax.custom_vjp
+        def step_fn(pos0: Any, vel0: Any, params: Any) -> tuple[Any, Any]:
+            return _fwd_impl(pos0, vel0, params)
+
         def step_fwd(pos0: Any, vel0: Any, params: Any) -> tuple[tuple[Any, Any], tuple[Any, Any, Any]]:
-            out = step_fn(pos0, vel0, params)
+            out = _fwd_impl(pos0, vel0, params)
             return out, (pos0, vel0, params)
 
         def step_bwd(res: tuple[Any, Any, Any], cotangents: tuple[Any, Any]) -> tuple[Any, Any, Any]:
@@ -512,3 +602,375 @@ def ulg_jax_step(
 ) -> tuple[Any, Any]:
     """One-shot JAX `custom_vjp` / NumPy VJP step evaluation."""
     return make_jax_ulg_step(spec)(pos0, vel0, params)
+
+
+# ---- Additive v2.1 Multiphysics Differentiable PyTorch Functions ----
+
+
+@dataclass
+class UlgVayPusherSpec:
+    """Immutable physics context for differentiable Vay (2008) relativistic particle pushing."""
+
+    q_over_m: tuple[float, ...]
+    dt: float
+    n_steps: int = 1
+    c_light: float = ULG_MP_C_LIGHT_SI
+    u_scale: float = 1.0
+    e_scale: float = 1.0
+    b_scale: float = 1.0
+    lib_path: str | None = None
+
+
+@dataclass
+class UlgFvmHllcSpec:
+    """Immutable physics context for differentiable 1D FVM HLLC + Van Leer MUSCL-Hancock."""
+
+    dx: float
+    dt: float
+    n_steps: int = 1
+    gamma: float = 1.4
+    bc_mode: int = 1
+    cfl_max: float = ULG_MP_FVM_MAX_CFL
+    rho_floor: float = 1e-8
+    p_floor: float = 1e-8
+    lib_path: str | None = None
+
+
+if _HAS_TORCH:
+
+    class UlgVayPusherFn(torch.autograd.Function):  # type: ignore[misc]
+        """
+        Exact native C11 reverse-mode differentiable Vay (2008) relativistic pusher.
+
+        Inputs:
+          - `pos0`:    Tensor[N, 3] initial positions [m]
+          - `u0`:      Tensor[N, 3] initial proper velocities (scaled by `spec.u_scale`) [m/s]
+          - `E_field`: Tensor[3]    uniform electric field (scaled by `spec.e_scale`) [V/m]
+          - `B_field`: Tensor[3]    uniform magnetic field (scaled by `spec.b_scale`) [T]
+          - `spec`:    `UlgVayPusherSpec`
+
+        Outputs:
+          - `(pos_out[N, 3], u_out[N, 3] / u_scale, gamma_out[N])`
+        """
+
+        @staticmethod
+        def forward(
+            ctx: Any,
+            pos0: Any,
+            u0: Any,
+            E_field: Any,
+            B_field: Any,
+            spec: UlgVayPusherSpec,
+        ) -> tuple[Any, Any, Any]:
+            if not isinstance(spec, UlgVayPusherSpec):
+                raise TypeError("spec must be an UlgVayPusherSpec instance")
+            pos_meta = (pos0.dtype, pos0.device, tuple(pos0.shape))
+            u_meta = (u0.dtype, u0.device, tuple(u0.shape))
+            e_meta = (E_field.dtype, E_field.device, tuple(E_field.shape))
+            b_meta = (B_field.dtype, B_field.device, tuple(B_field.shape))
+
+            pos0_np = _to_cpu_f64_numpy(pos0)
+            u0_np = _to_cpu_f64_numpy(u0)
+            e_raw = _to_cpu_f64_numpy(E_field)
+            b_raw = _to_cpu_f64_numpy(B_field)
+            if e_raw.shape != (3,) or b_raw.shape != (3,):
+                raise ValueError(f"Expected E_field, B_field shape (3,), got {e_raw.shape}, {b_raw.shape}")
+            e_np = e_raw
+            b_np = b_raw
+            if pos0_np.ndim != 2 or u0_np.ndim != 2:
+                raise ValueError(f"Expected 2D pos0, u0 of shape (N, 3), got {pos0_np.shape}, {u0_np.shape}")
+            n = int(pos0_np.shape[0])
+            if pos0_np.shape != (n, 3) or u0_np.shape != (n, 3):
+                raise ValueError(f"Expected pos0, u0 shape ({n}, 3), got {pos0_np.shape}, {u0_np.shape}")
+            if len(spec.q_over_m) != n:
+                raise ValueError(f"Spec q_over_m count ({len(spec.q_over_m)}) != N ({n})")
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            p_out, u_out, gam_out, _, _ = client.step_accel_vay_boris(
+                pos0_np.reshape(3 * n).tolist(),
+                (u0_np * spec.u_scale).reshape(3 * n).tolist(),
+                spec.q_over_m,
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                E_field=(e_np * spec.e_scale).tolist(),
+                B_field=(b_np * spec.b_scale).tolist(),
+                pusher_mode=ULG_MP_PUSHER_VAY,
+                use_gpu=0,
+                c_light=spec.c_light,
+            )
+
+            pos_t = _from_f64_numpy(
+                np.asarray(p_out, dtype=np.float64).reshape(n, 3),
+                pos_meta[0], pos_meta[1], pos_meta[2],
+            )
+            u_t = _from_f64_numpy(
+                np.asarray(u_out, dtype=np.float64).reshape(n, 3) / spec.u_scale,
+                u_meta[0], u_meta[1], u_meta[2],
+            )
+            gam_t = _from_f64_numpy(
+                np.asarray(gam_out, dtype=np.float64),
+                u_meta[0], u_meta[1],
+            )
+
+            if any(ctx.needs_input_grad[:4]):
+                ctx.saved_np = (
+                    np.array(pos0_np, dtype=np.float64, copy=True),
+                    np.array(u0_np, dtype=np.float64, copy=True),
+                    np.array(e_np, dtype=np.float64, copy=True),
+                    np.array(b_np, dtype=np.float64, copy=True),
+                )
+            else:
+                ctx.saved_np = None
+            ctx.spec = spec
+            ctx.metas = (pos_meta, u_meta, e_meta, b_meta)
+            ctx.n_particles = n
+            return pos_t, u_t, gam_t
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(
+            ctx: Any,
+            grad_pos_out: Any,
+            grad_u_out: Any,
+            grad_gamma_out: Any,
+        ) -> tuple[Any, Any, Any, Any, None]:
+            saved = getattr(ctx, "saved_np", None)
+            if saved is None:
+                return None, None, None, None, None
+            pos0_np, u0_np, e_np, b_np = saved
+            spec: UlgVayPusherSpec = ctx.spec
+            n = ctx.n_particles
+
+            gp_list = (
+                _to_cpu_f64_numpy(grad_pos_out).reshape(3 * n).tolist()
+                if grad_pos_out is not None
+                else None
+            )
+            gu_list = (
+                (_to_cpu_f64_numpy(grad_u_out) / spec.u_scale).reshape(3 * n).tolist()
+                if grad_u_out is not None
+                else None
+            )
+            gg_list = (
+                _to_cpu_f64_numpy(grad_gamma_out).reshape(n).tolist()
+                if grad_gamma_out is not None
+                else None
+            )
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            adj = client.vay_adjoint(
+                pos0_np.reshape(3 * n).tolist(),
+                (u0_np * spec.u_scale).reshape(3 * n).tolist(),
+                spec.q_over_m,
+                E_field=(e_np * spec.e_scale).tolist(),
+                B_field=(b_np * spec.b_scale).tolist(),
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                c_light=spec.c_light,
+                dL_dpos_out=gp_list,
+                dL_du_out=gu_list,
+                dL_dgamma_out=gg_list,
+            )
+
+            pos_meta, u_meta, e_meta, b_meta = ctx.metas
+            out_pos0 = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dpos0"], dtype=np.float64).reshape(n, 3),
+                    pos_meta[0], pos_meta[1], pos_meta[2],
+                )
+                if ctx.needs_input_grad[0]
+                else None
+            )
+            out_u0 = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_du0"], dtype=np.float64).reshape(n, 3) * spec.u_scale,
+                    u_meta[0], u_meta[1], u_meta[2],
+                )
+                if ctx.needs_input_grad[1]
+                else None
+            )
+            out_E = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dE"], dtype=np.float64) * spec.e_scale,
+                    e_meta[0], e_meta[1], e_meta[2],
+                )
+                if ctx.needs_input_grad[2]
+                else None
+            )
+            out_B = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dB"], dtype=np.float64) * spec.b_scale,
+                    b_meta[0], b_meta[1], b_meta[2],
+                )
+                if ctx.needs_input_grad[3]
+                else None
+            )
+            return out_pos0, out_u0, out_E, out_B, None
+
+    class UlgFvmHllcFn(torch.autograd.Function):  # type: ignore[misc]
+        """
+        Exact native C11 reverse-mode differentiable 1D FVM HLLC + Van Leer MUSCL-Hancock.
+
+        Inputs:
+          - `rho0`: Tensor[N] initial cell densities
+          - `u0`:   Tensor[N] initial cell velocities
+          - `p0`:   Tensor[N] initial cell pressures
+          - `spec`: `UlgFvmHllcSpec`
+
+        Outputs:
+          - `(rho_out[N], u_out[N], p_out[N], E_out[N])`
+        """
+
+        @staticmethod
+        def forward(
+            ctx: Any,
+            rho0: Any,
+            u0: Any,
+            p0: Any,
+            spec: UlgFvmHllcSpec,
+        ) -> tuple[Any, Any, Any, Any]:
+            if not isinstance(spec, UlgFvmHllcSpec):
+                raise TypeError("spec must be an UlgFvmHllcSpec instance")
+            if rho0.ndim != 1 or u0.ndim != 1 or p0.ndim != 1:
+                raise ValueError(
+                    f"Expected 1D tensors for (rho0, u0, p0), got ndims=({rho0.ndim}, {u0.ndim}, {p0.ndim})"
+                )
+            if rho0.shape != u0.shape or rho0.shape != p0.shape:
+                raise ValueError(
+                    f"rho0, u0, p0 must share identical 1D shape, got {tuple(rho0.shape)}, {tuple(u0.shape)}, {tuple(p0.shape)}"
+                )
+            r_meta = (rho0.dtype, rho0.device, tuple(rho0.shape))
+            u_meta = (u0.dtype, u0.device, tuple(u0.shape))
+            p_meta = (p0.dtype, p0.device, tuple(p0.shape))
+
+            r_np = _to_cpu_f64_numpy(rho0)
+            u_np = _to_cpu_f64_numpy(u0)
+            p_np = _to_cpu_f64_numpy(p0)
+            n = int(r_np.shape[0])
+            if n < 2:
+                raise ValueError(f"Expected 1D FVM length >= 2, got {n}")
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            res = client.fvm_adjoint(
+                r_np.tolist(),
+                p_np.tolist(),
+                u0=u_np.tolist(),
+                dx=spec.dx,
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                gamma=spec.gamma,
+                bc_mode=spec.bc_mode,
+                cfl_max=spec.cfl_max,
+                rho_floor=spec.rho_floor,
+                p_floor=spec.p_floor,
+            )
+
+            rho_t = _from_f64_numpy(np.asarray(res["rho_out"], dtype=np.float64), r_meta[0], r_meta[1], r_meta[2])
+            u_t = _from_f64_numpy(np.asarray(res["u_out"], dtype=np.float64), u_meta[0], u_meta[1], u_meta[2])
+            p_t = _from_f64_numpy(np.asarray(res["p_out"], dtype=np.float64), p_meta[0], p_meta[1], p_meta[2])
+            E_t = _from_f64_numpy(np.asarray(res["E_out"], dtype=np.float64), p_meta[0], p_meta[1], p_meta[2])
+
+            if any(ctx.needs_input_grad[:3]):
+                ctx.saved_np = (
+                    np.array(r_np, dtype=np.float64, copy=True),
+                    np.array(u_np, dtype=np.float64, copy=True),
+                    np.array(p_np, dtype=np.float64, copy=True),
+                )
+            else:
+                ctx.saved_np = None
+            ctx.spec = spec
+            ctx.metas = (r_meta, u_meta, p_meta)
+            return rho_t, u_t, p_t, E_t
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(
+            ctx: Any,
+            grad_rho: Any,
+            grad_u: Any,
+            grad_p: Any,
+            grad_E: Any,
+        ) -> tuple[Any, Any, Any, None]:
+            saved = getattr(ctx, "saved_np", None)
+            if saved is None:
+                return None, None, None, None
+            r_np, u_np, p_np = saved
+            spec: UlgFvmHllcSpec = ctx.spec
+
+            def _to_list(g: Any) -> list[float] | None:
+                if g is None:
+                    return None
+                arr = _to_cpu_f64_numpy(g)
+                if arr.ndim != 1 or arr.shape != r_np.shape:
+                    raise ValueError(f"Expected 1D cotangent of shape {r_np.shape}, got {arr.shape}")
+                return arr.tolist()
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            adj = client.fvm_adjoint(
+                r_np.tolist(),
+                p_np.tolist(),
+                u0=u_np.tolist(),
+                dL_drho_out=_to_list(grad_rho),
+                dL_du_out=_to_list(grad_u),
+                dL_dp_out=_to_list(grad_p),
+                dL_dE_out=_to_list(grad_E),
+                dx=spec.dx,
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                gamma=spec.gamma,
+                bc_mode=spec.bc_mode,
+                cfl_max=spec.cfl_max,
+                rho_floor=spec.rho_floor,
+                p_floor=spec.p_floor,
+            )
+
+            r_meta, u_meta, p_meta = ctx.metas
+            out_r = (
+                _from_f64_numpy(np.asarray(adj["dL_drho0"], dtype=np.float64), r_meta[0], r_meta[1], r_meta[2])
+                if ctx.needs_input_grad[0]
+                else None
+            )
+            out_u = (
+                _from_f64_numpy(np.asarray(adj["dL_du0"], dtype=np.float64), u_meta[0], u_meta[1], u_meta[2])
+                if ctx.needs_input_grad[1]
+                else None
+            )
+            out_p = (
+                _from_f64_numpy(np.asarray(adj["dL_dp0"], dtype=np.float64), p_meta[0], p_meta[1], p_meta[2])
+                if ctx.needs_input_grad[2]
+                else None
+            )
+            return out_r, out_u, out_p, None
+
+else:  # pragma: no cover
+
+    class UlgVayPusherFn:  # type: ignore[no-redef]
+        @classmethod
+        def apply(cls, *args: Any, **kwargs: Any) -> Any:
+            raise ImportError("PyTorch is required to invoke UlgVayPusherFn.apply()")
+
+    class UlgFvmHllcFn:  # type: ignore[no-redef]
+        @classmethod
+        def apply(cls, *args: Any, **kwargs: Any) -> Any:
+            raise ImportError("PyTorch is required to invoke UlgFvmHllcFn.apply()")
+
+
+def ulg_vay_push_torch(
+    pos0: Any,
+    u0: Any,
+    E_field: Any,
+    B_field: Any,
+    spec: UlgVayPusherSpec,
+) -> tuple[Any, Any, Any]:
+    """Functional PyTorch wrapper around `UlgVayPusherFn.apply`."""
+    return UlgVayPusherFn.apply(pos0, u0, E_field, B_field, spec)
+
+
+def ulg_fvm_hllc_torch(
+    rho0: Any,
+    u0: Any,
+    p0: Any,
+    spec: UlgFvmHllcSpec,
+) -> tuple[Any, Any, Any, Any]:
+    """Functional PyTorch wrapper around `UlgFvmHllcFn.apply`."""
+    return UlgFvmHllcFn.apply(rho0, u0, p0, spec)

@@ -1,5 +1,5 @@
 {
-  "checkpoint_id": "ulg2-4tier-vv-c8da41ac",
+  "checkpoint_id": "ulg2-4tier-vv-b54ce2c8",
   "measurements": {
     "adaptive_lod_rel_energy_err": 7.936977871404737e-11,
     "claims_count": 15,
@@ -7,9 +7,9 @@
     "dirac_h_1s_err_ha": 0.0,
     "ipc_2body_dP": 3.116871050643435e-07,
     "orbital_sf64_rel_err": 1.7762184113291613e-05,
-    "phase0_newton3_1v3_delta_p": 3.372e-07,
-    "phase0_newton3_64contact_delta_j": 0.004467,
-    "phase0_newton3_64contact_delta_p": 0.005864,
+    "phase0_newton3_1v3_delta_p": 1.333e-07,
+    "phase0_newton3_64contact_delta_j": 0.0056,
+    "phase0_newton3_64contact_delta_p": 0.0001533,
     "phase0_runtime_files_zero_scc": 487,
     "phase1_dbsp_redundant_dispatches": 0,
     "phase1_dbsp_ticks": 10,
@@ -55,11 +55,11 @@
     "quench_600sub_rel_energy_err": 1.5479243056127074e-09,
     "step4_gpu_errors": 0,
     "step5_gpu_errors": 0,
-    "studio_sse1_max_disp_m": 0.002489501301842069,
+    "studio_sse1_max_disp_m": 0.002489493851266123,
     "studio_sse1_particles": 1216,
     "studio_sse1_rel_mass_err": 2.868912387441792e-08,
     "studio_sse1_sparse_bricks": 64,
-    "studio_sse1_submit_wall_ms": 0.20000004768371582,
+    "studio_sse1_submit_wall_ms": 0.7000000476837158,
     "thermal_pcg_cu_rel_res": 9.604147924839856e-08
   },
   "observed_tiers": [
@@ -84,21 +84,21 @@
       "bash",
       "ulg-core/verify/run_4tier_vv.sh"
     ],
-    "binary_sha256": "210855bfc32cdcce931819be9f29884d7ce9c1a9153c28630d2ec8763b2abf62",
-    "code_sha": "c8da41aca26b1a65481bfdfdacce788b0818a763",
+    "binary_sha256": "8a936b18e86a70b3d800ad8ca31e57b07cbf9c9974d8cf0467d199aaf300f379",
+    "code_sha": "b54ce2c819ab38c630c195566c08185d2950bfb9",
     "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
     "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
     "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
-    "harness_sha": "9feb37e76808403902e92444237ffc06df787e0d40090fdb96f63abb131980d5",
-    "instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "harness_sha": "37428964b488dd60ea6ad7cdf57cc30d0cb3a167e503e170028a8dcd4ecd3a2b",
+    "instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
     "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "model_id": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
     "node": "Atlas",
     "platform": "Darwin arm64",
-    "probe_instrument": "Apple M2 Ultra / Chrome WebGPU Metal-3 + clang C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "3dce4c0a76c50cd34577e9eb352ecd2bf661115c5841310302ee1afe5be7b5cb",
-    "timestamp_utc": "2026-12-09T18:38:59Z"
+    "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "stack_sha256": "1f2184514fc90c55748ecb95098a83e77a719953cac7e957429ff6c55b229249",
+    "timestamp_utc": "2026-12-10T01:40:11Z"
   },
   "requested_tiers": [
     1,
@@ -111,8 +111,8 @@
   "status": "PASS",
   "tier_wall_seconds": {
     "tier1": 70,
-    "tier2": 17,
-    "tier3": 51
+    "tier2": 19,
+    "tier3": 63
   },
-  "vv_bundle_sha256": "07695c5ab2457f07b20a2e208de01d22ff6e03be1e269bdf21c4ab8564c80fc3"
+  "vv_bundle_sha256": "06d6687ad337be601fc7b1bc657a50c403c1b18006edac1f8dffbf0e7a3a2578"
 }

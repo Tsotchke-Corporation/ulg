@@ -3,9 +3,14 @@
  * @brief Comprehensive C11 verification suite for `libulg_core`.
  */
 
+#ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1
+#else
+#define _POSIX_C_SOURCE 200809L
+#endif
 
 #include "ulg_world_abi.h"
+#include "ulg_world_gpu_backend.h"
 #include "tensorcore/determinism.h"
 #include "tensorcore/device.h"
 #include "tensorcore/status.h"
@@ -926,34 +931,133 @@ int main(void) {
     }
     printf("[PASS] 12. Eshkol ABI-v2 fingerprint + ulg.world.v2 Protobuf checkpoint round-trip & corruption rejection verified\n");
 
-    /* 13. Native Metal GPU Execution, CPU f64 Parity, Roofline Telemetry & Fail-Closed CUDA/Vulkan */
+    /* 13. Live Tri-GPU Execution (Metal / CUDA / Vulkan), CPU f64 Parity, Roofline & Fail-Closed Checks */
     {
         char dev_name[128];
         memset(dev_name, 0, sizeof(dev_name));
         CHECK(ulg_gpu_backend_available(ULG_BACKEND_CPU_F64, dev_name, sizeof(dev_name)) == 1,
               "CPU f64 backend must always be available");
-        CHECK(ulg_gpu_backend_available(ULG_BACKEND_CUDA_GPU, dev_name, sizeof(dev_name)) == 0,
-              "Unwired CUDA backend probe must return 0");
-        CHECK(ulg_gpu_backend_available(ULG_BACKEND_VULKAN_GPU, dev_name, sizeof(dev_name)) == 0,
-              "Unwired Vulkan backend probe must return 0");
 
-        /* CUDA & Vulkan must fail closed cleanly with ULG_ERR_UNAVAILABLE when ICD/driver absent */
-        ulg_world_t* w_fc = NULL;
-        CHECK(ulg_world_fork(w, &w_fc) == ULG_OK && w_fc != NULL, "fork for fail-closed GPU check failed");
-        ulg_world_stats_t s_before_fc, s_after_fc;
-        CHECK(ulg_world_get_stats(w_fc, &s_before_fc) == ULG_OK, "stats pre fail-closed failed");
+        char cuda_dev[128];
+        char vk_dev[128];
+        memset(cuda_dev, 0, sizeof(cuda_dev));
+        memset(vk_dev, 0, sizeof(vk_dev));
+        const int cuda_avail = ulg_gpu_backend_available(ULG_BACKEND_CUDA_GPU, cuda_dev, sizeof(cuda_dev));
+        const int vk_avail   = ulg_gpu_backend_available(ULG_BACKEND_VULKAN_GPU, vk_dev, sizeof(vk_dev));
 
-        ulg_gpu_telemetry_t unused_telem;
-        memset(&unused_telem, 0, sizeof(unused_telem));
-        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_CUDA_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
-              "CUDA backend must fail closed with ULG_ERR_UNAVAILABLE when driver/PTX absent");
-        CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_VULKAN_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
-              "Vulkan backend must fail closed with ULG_ERR_UNAVAILABLE when ICD/SPIR-V absent");
-        CHECK(ulg_world_get_stats(w_fc, &s_after_fc) == ULG_OK, "stats post fail-closed failed");
-        CHECK(strcmp(s_before_fc.state_sha256, s_after_fc.state_sha256) == 0 &&
-              s_before_fc.step == s_after_fc.step,
-              "Failed GPU dispatch must leave committed world state bit-identical");
-        ulg_world_destroy(w_fc);
+        /* Fail-closed verification for any unavailable GPU backend */
+        {
+            ulg_world_t* w_fc = NULL;
+            CHECK(ulg_world_fork(w, &w_fc) == ULG_OK && w_fc != NULL, "fork for fail-closed GPU check failed");
+            ulg_world_stats_t s_before_fc, s_after_fc;
+            CHECK(ulg_world_get_stats(w_fc, &s_before_fc) == ULG_OK, "stats pre fail-closed failed");
+
+            ulg_gpu_telemetry_t unused_telem;
+            memset(&unused_telem, 0, sizeof(unused_telem));
+            if (!cuda_avail) {
+                CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_CUDA_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                      "CUDA backend must fail closed with ULG_ERR_UNAVAILABLE when driver/NVRTC absent");
+            }
+            if (!vk_avail) {
+                CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_VULKAN_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                      "Vulkan backend must fail closed with ULG_ERR_UNAVAILABLE when Vulkan 1.3 ICD absent");
+            }
+#ifndef __APPLE__
+            CHECK(ulg_gpu_backend_available(ULG_BACKEND_METAL_GPU, dev_name, sizeof(dev_name)) == 0,
+                  "Metal backend must be unavailable on non-Apple host");
+            CHECK(ulg_world_step_gpu_backend(w_fc, ULG_BACKEND_METAL_GPU, 2u, dt, &unused_telem) == ULG_ERR_UNAVAILABLE,
+                  "Metal backend must fail closed with ULG_ERR_UNAVAILABLE on non-Apple host");
+#endif
+            CHECK(ulg_world_get_stats(w_fc, &s_after_fc) == ULG_OK, "stats post fail-closed failed");
+            CHECK(strcmp(s_before_fc.state_sha256, s_after_fc.state_sha256) == 0 &&
+                  s_before_fc.step == s_after_fc.step,
+                  "Failed GPU dispatch must leave committed world state bit-identical");
+            ulg_world_destroy(w_fc);
+        }
+
+        /* Live CUDA Driver/NVRTC GPU parity test when NVIDIA GPU + NVRTC are present */
+        if (cuda_avail) {
+            ulg_world_t* w_cpu = NULL;
+            ulg_world_t* w_cu  = NULL;
+            CHECK(ulg_world_fork(w, &w_cpu) == ULG_OK && w_cpu != NULL, "fork w_cpu for CUDA failed");
+            CHECK(ulg_world_fork(w, &w_cu) == ULG_OK && w_cu != NULL, "fork w_cu failed");
+            const double gpu_dt = 2.0e-6;
+            const uint32_t gpu_substeps = 4u;
+            ulg_gpu_telemetry_t telem_cpu, telem_cu;
+            memset(&telem_cpu, 0, sizeof(telem_cpu));
+            memset(&telem_cu, 0, sizeof(telem_cu));
+            CHECK(ulg_world_step_gpu_backend(w_cpu, ULG_BACKEND_CPU_F64, gpu_substeps, gpu_dt, &telem_cpu) == ULG_OK,
+                  "CPU reference step for CUDA failed");
+            CHECK(ulg_world_step_gpu_backend(w_cu, ULG_BACKEND_CUDA_GPU, gpu_substeps, gpu_dt, &telem_cu) == ULG_OK,
+                  "Live CUDA ulg_world_step_gpu_backend failed");
+            CHECK(telem_cu.backend_kind == (uint32_t)ULG_BACKEND_CUDA_GPU, "expected CUDA backend kind");
+            CHECK(telem_cu.active_particles == N && telem_cu.substeps_executed == gpu_substeps,
+                  "CUDA telemetry counts mismatch");
+            CHECK(telem_cu.flops_executed > 0u && telem_cu.bytes_moved > 0u && telem_cu.host_time_ns > 0u,
+                  "CUDA telemetry counters invalid");
+            ulg_particle_soa_view_t vc, vg;
+            CHECK(ulg_world_get_particles(w_cpu, &vc) == ULG_OK &&
+                  ulg_world_get_particles(w_cu, &vg) == ULG_OK, "get_particles CUDA parity failed");
+            double max_dx = 0.0, max_dv = 0.0, max_dT = 0.0;
+            for (uint32_t i = 0u; i < N; ++i) {
+                double ex = fmax(fabs(vg.pos_x[i] - vc.pos_x[i]),
+                                 fmax(fabs(vg.pos_y[i] - vc.pos_y[i]), fabs(vg.pos_z[i] - vc.pos_z[i])));
+                double ev = fmax(fabs(vg.vel_x[i] - vc.vel_x[i]),
+                                 fmax(fabs(vg.vel_y[i] - vc.vel_y[i]), fabs(vg.vel_z[i] - vc.vel_z[i])));
+                double eT = fabs(vg.temperature[i] - vc.temperature[i]);
+                if (ex > max_dx) max_dx = ex;
+                if (ev > max_dv) max_dv = ev;
+                if (eT > max_dT) max_dT = eT;
+            }
+            CHECK(max_dx < 1.0e-4 && max_dv < 1.0e-2 && max_dT < 0.5, "CUDA vs CPU f64 parity exceeded tolerance");
+            printf("[PASS] 13a. Live CUDA Driver/NVRTC GPU (%s): max|x_cu-x_cpu|=%.3e m, %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns)\n",
+                   telem_cu.device_name, max_dx, telem_cu.achieved_gflops, telem_cu.achieved_gbps,
+                   (unsigned long long)telem_cu.gpu_time_ns);
+            ulg_world_destroy(w_cpu);
+            ulg_world_destroy(w_cu);
+        }
+
+        /* Live Vulkan 1.3 SPIR-V compute parity test when Vulkan 1.3 ICD is present */
+        if (vk_avail) {
+            ulg_world_t* w_cpu = NULL;
+            ulg_world_t* w_vk  = NULL;
+            CHECK(ulg_world_fork(w, &w_cpu) == ULG_OK && w_cpu != NULL, "fork w_cpu for Vulkan failed");
+            CHECK(ulg_world_fork(w, &w_vk) == ULG_OK && w_vk != NULL, "fork w_vk failed");
+            const double gpu_dt = 2.0e-6;
+            const uint32_t gpu_substeps = 4u;
+            ulg_gpu_telemetry_t telem_cpu, telem_vk;
+            memset(&telem_cpu, 0, sizeof(telem_cpu));
+            memset(&telem_vk, 0, sizeof(telem_vk));
+            CHECK(ulg_world_step_gpu_backend(w_cpu, ULG_BACKEND_CPU_F64, gpu_substeps, gpu_dt, &telem_cpu) == ULG_OK,
+                  "CPU reference step for Vulkan failed");
+            CHECK(ulg_world_step_gpu_backend(w_vk, ULG_BACKEND_VULKAN_GPU, gpu_substeps, gpu_dt, &telem_vk) == ULG_OK,
+                  "Live Vulkan ulg_world_step_gpu_backend failed");
+            CHECK(telem_vk.backend_kind == (uint32_t)ULG_BACKEND_VULKAN_GPU, "expected Vulkan backend kind");
+            CHECK(telem_vk.active_particles == N && telem_vk.substeps_executed == gpu_substeps,
+                  "Vulkan telemetry counts mismatch");
+            CHECK(telem_vk.flops_executed > 0u && telem_vk.bytes_moved > 0u && telem_vk.host_time_ns > 0u,
+                  "Vulkan telemetry counters invalid");
+            ulg_particle_soa_view_t vc, vg;
+            CHECK(ulg_world_get_particles(w_cpu, &vc) == ULG_OK &&
+                  ulg_world_get_particles(w_vk, &vg) == ULG_OK, "get_particles Vulkan parity failed");
+            double max_dx = 0.0, max_dv = 0.0, max_dT = 0.0;
+            for (uint32_t i = 0u; i < N; ++i) {
+                double ex = fmax(fabs(vg.pos_x[i] - vc.pos_x[i]),
+                                 fmax(fabs(vg.pos_y[i] - vc.pos_y[i]), fabs(vg.pos_z[i] - vc.pos_z[i])));
+                double ev = fmax(fabs(vg.vel_x[i] - vc.vel_x[i]),
+                                 fmax(fabs(vg.vel_y[i] - vc.vel_y[i]), fabs(vg.vel_z[i] - vc.vel_z[i])));
+                double eT = fabs(vg.temperature[i] - vc.temperature[i]);
+                if (ex > max_dx) max_dx = ex;
+                if (ev > max_dv) max_dv = ev;
+                if (eT > max_dT) max_dT = eT;
+            }
+            CHECK(max_dx < 1.0e-4 && max_dv < 1.0e-2 && max_dT < 0.5, "Vulkan vs CPU f64 parity exceeded tolerance");
+            printf("[PASS] 13b. Live Vulkan 1.3 SPIR-V GPU (%s): max|x_vk-x_cpu|=%.3e m, %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns)\n",
+                   telem_vk.device_name, max_dx, telem_vk.achieved_gflops, telem_vk.achieved_gbps,
+                   (unsigned long long)telem_vk.gpu_time_ns);
+            ulg_world_destroy(w_cpu);
+            ulg_world_destroy(w_vk);
+        }
 
 #ifdef __APPLE__
         memset(dev_name, 0, sizeof(dev_name));
@@ -1078,22 +1182,849 @@ int main(void) {
               "Metal roofline throughput must be > 0");
         printf("[PASS] 13. Native Metal GPU (%s, unified=%u): max|x_gpu-x_cpu|=%.3e m, "
                "2048p x 8 substeps -> %.3f GFLOP/s, %.3f GB/s (gpu=%llu ns, host=%llu ns); "
-               "CUDA/Vulkan fail-closed ULG_ERR_UNAVAILABLE verified\n",
+               "CUDA(avail=%d)/Vulkan(avail=%d) probes verified\n",
                telem_bench.device_name,
                telem_bench.zero_copy_unified_memory,
                max_pos_err,
                telem_bench.achieved_gflops,
                telem_bench.achieved_gbps,
                (unsigned long long)telem_bench.gpu_time_ns,
-               (unsigned long long)telem_bench.host_time_ns);
+               (unsigned long long)telem_bench.host_time_ns,
+               cuda_avail, vk_avail);
         ulg_world_destroy(wb);
 #else
-        printf("[PASS] 13. GPU dispatch fail-closed CUDA/Vulkan/Metal probes verified (non-Apple host)\n");
+        printf("[PASS] 13. Tri-GPU dispatch probes verified on non-Apple host (cuda=%d, vulkan=%d, metal=0)\n",
+               cuda_avail, vk_avail);
 #endif
+    }
+
+    /* 14. Embedded CUDA Kernel Source & Precompiled Vulkan 1.3 SPIR-V 1.3 Integrity */
+    {
+        const char* cuda_src = ulg_cuda_get_mpm_kernel_source();
+        CHECK(cuda_src != NULL && strlen(cuda_src) > 4096u, "CUDA kernel source missing");
+        CHECK(strstr(cuda_src, "ulg_cuda_mpm_grid_clear") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_p2g_scatter") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_grid_normalize") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_fourier_conduction") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_thermal_g2p_and_force") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_grid_vel_update") != NULL &&
+              strstr(cuda_src, "ulg_cuda_mpm_g2p_advect") != NULL &&
+              strstr(cuda_src, "ULG_CUDA_F64") != NULL,
+              "CUDA kernel source missing required 7 stages or f64 mode");
+
+        CHECK(ulg_vulkan_get_shader_count() == ULG_VULKAN_MPM_SHADER_COUNT,
+              "Vulkan shader count must be 7");
+        size_t total_spv_bytes = 0u;
+        for (uint32_t s = 0u; s < ULG_VULKAN_MPM_SHADER_COUNT; ++s) {
+            const char* sname = ulg_vulkan_get_shader_name(s);
+            const char* glsl  = ulg_vulkan_get_shader_glsl(s);
+            size_t wc = 0u;
+            const uint32_t* words = ulg_vulkan_get_shader_spv(s, &wc);
+            CHECK(sname != NULL && glsl != NULL && words != NULL && wc >= 5u,
+                  "Vulkan shader metadata or SPIR-V missing");
+            CHECK(strstr(glsl, "#version 450") != NULL &&
+                  strstr(glsl, "local_size_x = 64") != NULL,
+                  "Vulkan GLSL 450 header or local_size_x = 64 missing");
+            CHECK(words[0] == 0x07230203u, "SPIR-V magic number mismatch");
+            CHECK(ulg_vulkan_validate_spirv_words(words, wc) == 1,
+                  "Embedded SPIR-V 1.3 binary failed structural validation");
+            total_spv_bytes += wc * sizeof(uint32_t);
+        }
+        uint32_t bad_magic[5] = { 0xdeadbeefu, 0x00010600u, 0u, 16u, 0u };
+        CHECK(ulg_vulkan_validate_spirv_words(bad_magic, 5u) == 0,
+              "SPIR-V validator must reject bad magic");
+        CHECK(ulg_vulkan_validate_spirv_words(bad_magic, 3u) == 0,
+              "SPIR-V validator must reject truncated binary");
+        printf("[PASS] 14. Embedded CUDA 7-kernel C source (%zu B, f32+f64) & 7/7 Vulkan 1.3 SPIR-V binaries (%zu B) verified\n",
+               strlen(cuda_src), total_spv_bytes);
+    }
+
+    /* 15. Additive v2.1 Solver 1: FVM 1D/3D HLLC + MUSCL Sod Shock Tube (CPU FP64 + Metal 3.0 GPU Parity) */
+    {
+        CHECK(ulg_mp_abi_version() == ULG_MULTIPHYSICS_ABI_VERSION, "v2.1 multiphysics ABI version mismatch");
+        const uint32_t N_sod = 200u;
+        double u_cpu[600], u_gpu[600];
+        for (uint32_t i = 0u; i < N_sod; ++i) {
+            double x = ((double)i + 0.5) / (double)N_sod;
+            double rho = (x < 0.5) ? 1.0 : 0.125;
+            double p   = (x < 0.5) ? 1.0 : 0.1;
+            u_cpu[3u * i + 0u] = rho;
+            u_cpu[3u * i + 1u] = 0.0;
+            u_cpu[3u * i + 2u] = p / 0.4;
+        }
+        memcpy(u_gpu, u_cpu, sizeof(u_cpu));
+
+        ulg_mp_fvm_config_t fcfg;
+        ulg_mp_fvm_config_init(&fcfg);
+        fcfg.n_cells = N_sod;
+        fcfg.n_steps = 160u;
+        fcfg.dx      = 1.0 / (double)N_sod;
+        fcfg.dt      = 0.001;
+        fcfg.gamma   = 1.4;
+        fcfg.use_gpu = 0u;
+
+        ulg_mp_fvm_stats_t fst_cpu;
+        CHECK(ulg_mp_step_fvm_hllc(&fcfg, u_cpu, &fst_cpu) == ULG_OK, "FVM Sod CPU step failed");
+        CHECK(fst_cpu.used_gpu == 0u && fst_cpu.steps_executed == 160u, "FVM CPU stats mismatch");
+        CHECK(fst_cpu.min_rho >= 0.12 && fst_cpu.min_p >= 0.09, "FVM Sod positivity bounds violated");
+        CHECK(fst_cpu.max_cfl > 0.0 && fst_cpu.max_cfl <= ULG_MP_FVM_MAX_CFL, "FVM Sod CFL out of bounds");
+        CHECK(fst_cpu.rel_mass_drift < 1e-13 && fst_cpu.rel_energy_drift < 1e-13,
+              "FVM Sod mass/energy conservation drift exceeded 1e-13");
+        uint32_t ic = (uint32_t)(0.55 * (double)N_sod);
+        double rho_c = u_cpu[3u * ic + 0u];
+        double u_c   = u_cpu[3u * ic + 1u] / rho_c;
+        double p_star = 0.4 * (u_cpu[3u * ic + 2u] - 0.5 * rho_c * u_c * u_c);
+        CHECK(fabs(p_star - 0.30313) < 0.015, "FVM Sod contact pressure p* mismatch");
+
+        /* Metal 3.0 GPU dispatch + parity vs CPU FP64 */
+        fcfg.use_gpu = 1u;
+        ulg_mp_fvm_stats_t fst_gpu;
+        CHECK(ulg_mp_step_fvm_hllc(&fcfg, u_gpu, &fst_gpu) == ULG_OK, "FVM Sod Metal GPU step failed");
+        double sq_err = 0.0, sq_ref = 0.0;
+        for (uint32_t i = 0u; i < 3u * N_sod; ++i) {
+            double d = u_gpu[i] - u_cpu[i];
+            sq_err += d * d;
+            sq_ref += u_cpu[i] * u_cpu[i];
+        }
+        double fvm_gpu_rel_err = sqrt(sq_err / sq_ref);
+        CHECK(fvm_gpu_rel_err < 1e-4, "FVM Metal GPU vs CPU FP64 relative error exceeded 1e-4");
+#ifdef __APPLE__
+        CHECK(ulg_mp_metal_available() == 1 && fst_gpu.used_gpu == 1u && fst_gpu.gpu_time_ns > 0u,
+              "Apple Silicon Metal 3.0 FVM kernel must execute on GPU");
+        /* Strict < 64 MiB Metal buffer budget check */
+        ulg_mp_fvm_config_t huge_fvm = fcfg;
+        huge_fvm.n_cells = 2100000u;
+        huge_fvm.n_steps = 1u;
+        huge_fvm.use_gpu = 1u;
+        CHECK(ulg_mp_step_fvm_hllc(&huge_fvm, u_gpu, &fst_gpu) == ULG_ERR_CAPACITY,
+              "Metal FVM buffer >= 64 MiB must fail closed with ULG_ERR_CAPACITY");
+#endif
+
+        /* Fail-closed CFL > 0.45 guard (must not mutate state) */
+        double u_save[600];
+        memcpy(u_save, u_cpu, sizeof(u_cpu));
+        ulg_mp_fvm_config_t bad_cfl = fcfg;
+        bad_cfl.use_gpu = 0u;
+        bad_cfl.n_steps = 1u;
+        bad_cfl.dt      = 0.005; /* CFL > 2.0 > 0.45 */
+        CHECK(ulg_mp_step_fvm_hllc(&bad_cfl, u_save, &fst_cpu) == ULG_ERR_ENVELOPE_EXIT,
+              "CFL > 0.45 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+        CHECK(memcmp(u_save, u_cpu, sizeof(u_cpu)) == 0, "Failed CFL step must leave state unchanged");
+
+        /* 3D directional-split 5-variable FVM check (4x4x4) */
+        double u3d[64 * 5];
+        for (uint32_t iz = 0u; iz < 4u; ++iz) {
+            for (uint32_t iy = 0u; iy < 4u; ++iy) {
+                for (uint32_t ix = 0u; ix < 4u; ++ix) {
+                    uint32_t id = (iz * 4u + iy) * 4u + ix;
+                    double rho = (ix < 2u) ? 1.0 : 0.5;
+                    double p   = (ix < 2u) ? 1.0 : 0.4;
+                    u3d[5u * id + 0u] = rho;
+                    u3d[5u * id + 1u] = 0.0;
+                    u3d[5u * id + 2u] = 0.0;
+                    u3d[5u * id + 3u] = 0.0;
+                    u3d[5u * id + 4u] = p / 0.4;
+                }
+            }
+        }
+        ulg_mp_fvm_config_t f3cfg;
+        ulg_mp_fvm_config_init(&f3cfg);
+        f3cfg.n_cells = 64u; f3cfg.nx = 4u; f3cfg.ny = 4u; f3cfg.nz = 4u; f3cfg.n_vars = 5u;
+        f3cfg.n_steps = 5u; f3cfg.dx = 0.25; f3cfg.dy = 0.25; f3cfg.dz = 0.25; f3cfg.dt = 0.01;
+        f3cfg.bc_mode = 1u; /* periodic 3D box */
+        ulg_mp_fvm_stats_t fst3d;
+        CHECK(ulg_mp_step_fvm_hllc(&f3cfg, u3d, &fst3d) == ULG_OK, "FVM 3D step failed");
+        CHECK(fst3d.rel_mass_drift < 1e-13 && fst3d.rel_energy_drift < 1e-13,
+              "FVM 3D periodic conservation drift exceeded 1e-13");
+
+        printf("[PASS] 15. Solver 1 FVM HLLC+MUSCL Sod (N=200, t=0.16s): min_rho=%.4f min_p=%.4f p*=%.5f "
+               "dM=%.2e dE=%.2e metal_rel_err=%.2e (gpu=%llu ns) 3D_dE=%.2e\n",
+               fst_cpu.min_rho, fst_cpu.min_p, p_star,
+               fst_cpu.rel_mass_drift, fst_cpu.rel_energy_drift,
+               fvm_gpu_rel_err, (unsigned long long)fst_gpu.gpu_time_ns, fst3d.rel_energy_drift);
+    }
+
+    /* 16. Additive v2.1 Solver 2: 6-Group Delayed-Precursor Point & 1D Neutronics */
+    {
+        /* 2-group 1D slab + 6 delayed precursors (stiffness-free dt = 10 s -> equilibrium < 1e-10) */
+        ulg_mp_neutronics_config_t ncfg2;
+        ulg_mp_neutronics_config_init(&ncfg2, 16u, 2u);
+        ncfg2.mode             = ULG_MP_NUC_MODE_TRANSIENT;
+        ncfg2.use_keff_scaling = 1u;
+        ncfg2.dx               = 10.0;
+        ncfg2.dt               = 10.0;
+        ncfg2.n_steps          = 250u; /* 2500 s -> exp(-0.0124 * 2500) ~ 3.4e-14 */
+
+        double phi2[16 * 2];
+        double prec2[16 * 6];
+        for (uint32_t i = 0u; i < 32u; ++i) phi2[i] = 1.0;
+        memset(prec2, 0, sizeof(prec2));
+
+        /* First obtain eigenmode flux */
+        ncfg2.mode = ULG_MP_NUC_MODE_EIGENVALUE_PREC;
+        ncfg2.n_steps = 1u;
+        ulg_mp_neutronics_stats_t nst_eig;
+        CHECK(ulg_mp_step_neutronics_6group(&ncfg2, phi2, prec2, &nst_eig) == ULG_OK,
+              "2-group neutronics eigenvalue failed");
+        CHECK(nst_eig.k_eff > 0.5 && nst_eig.k_eff < 2.5 && nst_eig.k_eff_residual < 1e-11,
+              "2-group k_eff convergence failed");
+
+        /* Now reset precursors=0 and run coupled implicit-flux + exponential-precursor transient */
+        memset(prec2, 0, sizeof(prec2));
+        ncfg2.mode = ULG_MP_NUC_MODE_TRANSIENT;
+        ncfg2.n_steps = 250u;
+        ulg_mp_neutronics_stats_t nst2;
+        CHECK(ulg_mp_step_neutronics_6group(&ncfg2, phi2, prec2, &nst2) == ULG_OK,
+              "2-group neutronics transient failed");
+        CHECK(nst2.max_precursor_eq_err < 1e-10, "2-group 6-precursor equilibrium error exceeded 1e-10");
+        CHECK(nst2.min_flux > 0.0 && nst2.min_precursor > 0.0, "2-group flux/precursor positivity failed");
+
+        /* Point kinetics (N=1, 2-group): compare k_eff against exact analytical k_inf */
+        ulg_mp_neutronics_config_t ncfg_pt;
+        ulg_mp_neutronics_config_init(&ncfg_pt, 1u, 2u);
+        ncfg_pt.mode = ULG_MP_NUC_MODE_EIGENVALUE_PREC;
+        ncfg_pt.n_steps = 250u;
+        ncfg_pt.dt = 10.0;
+        double phi_pt[2] = { 1.0, 1.0 };
+        double prec_pt[6] = { 0, 0, 0, 0, 0, 0 };
+        ulg_mp_neutronics_stats_t nst_pt;
+        CHECK(ulg_mp_step_neutronics_6group(&ncfg_pt, phi_pt, prec_pt, &nst_pt) == ULG_OK,
+              "Point 2-group neutronics failed");
+        double k_inf_exact = (ncfg_pt.nu_sigma_f[0] / ncfg_pt.sigma_t[0])
+                           + (ncfg_pt.sigma_s[0u * 6u + 1u] / ncfg_pt.sigma_t[0])
+                             * (ncfg_pt.nu_sigma_f[1] / ncfg_pt.sigma_t[1]);
+        CHECK(rel_err(nst_pt.k_eff, k_inf_exact) < 1e-12, "Point 2-group k_inf mismatch");
+        CHECK(nst_pt.max_precursor_eq_err < 1e-10, "Point 6-precursor equilibrium error exceeded 1e-10");
+
+        /* 6-group 1D slab (N=32) matching test_phase2_facilities.c */
+        ulg_mp_neutronics_config_t ncfg6;
+        ulg_mp_neutronics_config_init(&ncfg6, 32u, 6u);
+        ncfg6.mode = ULG_MP_NUC_MODE_EIGENVALUE_PREC;
+        ncfg6.n_steps = 250u;
+        ncfg6.dt = 10.0;
+        double phi6[32 * 6], prec6[32 * 6];
+        for (uint32_t i = 0u; i < 32u * 6u; ++i) { phi6[i] = 1.0; prec6[i] = 0.0; }
+        ulg_mp_neutronics_stats_t nst6;
+        CHECK(ulg_mp_step_neutronics_6group(&ncfg6, phi6, prec6, &nst6) == ULG_OK,
+              "6-group 1D neutronics failed");
+        CHECK(nst6.k_eff > 0.5 && nst6.k_eff < 2.5 && nst6.k_eff_residual < 1e-11 &&
+              nst6.max_precursor_eq_err < 1e-10,
+              "6-group 1D neutronics k_eff/precursor check failed");
+
+        printf("[PASS] 16. Solver 2 Neutronics (6 prec): 2g-1D k_eff=%.8f prec_err=%.2e | "
+               "2g-pt k_inf=%.8f (err=%.2e) | 6g-1D k_eff=%.8f prec_err=%.2e\n",
+               nst2.k_eff, nst2.max_precursor_eq_err,
+               nst_pt.k_eff, rel_err(nst_pt.k_eff, k_inf_exact),
+               nst6.k_eff, nst6.max_precursor_eq_err);
+    }
+
+    /* 17. Additive v2.1 Solver 3: Stiff Pivoted Rosenbrock-2 Arrhenius 8-Species Chemistry */
+    {
+        ulg_mp_chem_config_t ccfg;
+        ulg_mp_chem_config_init(&ccfg);
+        ccfg.n_cells = 1u;
+        ccfg.n_steps = 200u;
+        ccfg.dt      = 1e-3;
+        ccfg.temp_k  = 1400.0;
+
+        /* Canonical order: [CH4, O2, CO2, H2O, N2, Fe, FeO, H2] */
+        double y[8] = { 1.0, 3.0, 0.1, 0.5, 4.0, 2.0, 0.05, 0.8 };
+        ulg_mp_chem_stats_t cst;
+        CHECK(ulg_mp_step_chemistry_rosenbrock2(&ccfg, y, &cst) == ULG_OK,
+              "Stiff Rosenbrock-2 chemistry failed");
+        CHECK(cst.max_stiffness_kfh > 900.0, "Expected stiff regime kf*h > 900");
+        CHECK(cst.max_elem_rel_err < 1e-14, "Elemental C/H/O/N/Fe conservation exceeded 1e-14");
+        CHECK(cst.min_concentration >= 0.0, "Species concentration became negative");
+        CHECK(y[ULG_CHEM_CO2] > 0.5 && y[ULG_CHEM_FEO] > 0.1, "Reactions did not advance physically");
+
+        /* Fail-closed guard on negative concentration */
+        double y_bad[8] = { -0.1, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+        CHECK(ulg_mp_step_chemistry_rosenbrock2(&ccfg, y_bad, &cst) == ULG_ERR_INVALID_ARG,
+              "Negative initial concentration must fail closed");
+
+        printf("[PASS] 17. Solver 3 Stiff Rosenbrock-2 Chemistry (kf*h=%.1f): "
+               "max_elem_err(C,H,O,N,Fe)=%.2e min_y=%.3e CO2=%.4f FeO=%.4f\n",
+               cst.max_stiffness_kfh, cst.max_elem_rel_err, cst.min_concentration,
+               y[ULG_CHEM_CO2], y[ULG_CHEM_FEO]);
+    }
+
+    /* 18. Additive v2.1 Solver 4: Relativistic Vay & Boris Pusher (CPU FP64 + Metal 3.0 Ds) */
+    {
+        const double c_si = ULG_MP_C_LIGHT_SI;
+        const double qm_p = 9.578833e7;
+
+        /* Regime A: Cyclotron gamma = 100 (10,000 steps) — Vay & Boris CPU + Metal Ds */
+        ulg_mp_accel_config_t acfg;
+        ulg_mp_accel_config_init(&acfg);
+        acfg.n_particles = 1u;
+        acfg.n_steps     = 10000u;
+        acfg.dt          = 1e-10;
+        acfg.B_field[2]  = 8.33;
+
+        const double u_g100 = c_si * sqrt(100.0 * 100.0 - 1.0);
+        double p_vc[3] = {0,0,0}, u_vc[3] = {u_g100,0,0}, g_vc[1], gm1_vc[1];
+        double p_bc[3] = {0,0,0}, u_bc[3] = {u_g100,0,0}, g_bc[1], gm1_bc[1];
+        double p_vg[3] = {0,0,0}, u_vg[3] = {u_g100,0,0}, g_vg[1], gm1_vg[1];
+        double qm_arr[1] = { qm_p };
+        ulg_mp_accel_stats_t st_vc, st_bc, st_vg;
+
+        acfg.pusher_mode = ULG_MP_PUSHER_VAY; acfg.use_gpu = 0u;
+        CHECK(ulg_mp_step_accel_vay_boris(&acfg, p_vc, u_vc, qm_arr, g_vc, gm1_vc, &st_vc) == ULG_OK, "Vay CPU g100 failed");
+        acfg.pusher_mode = ULG_MP_PUSHER_BORIS; acfg.use_gpu = 0u;
+        CHECK(ulg_mp_step_accel_vay_boris(&acfg, p_bc, u_bc, qm_arr, g_bc, gm1_bc, &st_bc) == ULG_OK, "Boris CPU g100 failed");
+        acfg.pusher_mode = ULG_MP_PUSHER_VAY; acfg.use_gpu = 1u;
+        CHECK(ulg_mp_step_accel_vay_boris(&acfg, p_vg, u_vg, qm_arr, g_vg, gm1_vg, &st_vg) == ULG_OK, "Vay Metal g100 failed");
+        CHECK(st_vc.max_rel_gamma_drift < 1e-12 && st_bc.max_rel_gamma_drift < 1e-12,
+              "CPU cyclotron gamma=100 conservation exceeded 1e-12");
+        CHECK(st_vg.max_rel_gamma_drift < 1e-6, "Metal cyclotron gamma=100 conservation exceeded 1e-6");
+
+        /* Regime B: Low-velocity v = 100 m/s (1,000 steps) — CPU + Metal Ds */
+        ulg_mp_accel_config_t lcfg;
+        ulg_mp_accel_config_init(&lcfg);
+        lcfg.n_particles = 1u; lcfg.n_steps = 1000u; lcfg.dt = 1e-9; lcfg.B_field[2] = 1.0;
+        double v_low = 100.0;
+        double g_low = 1.0 / sqrt(1.0 - (v_low * v_low) / (c_si * c_si));
+        double p_lc[3] = {0,0,0}, u_lc[3] = {g_low * v_low, 0, 0}, gl_c[1], gm1l_c[1];
+        double p_lg[3] = {0,0,0}, u_lg[3] = {g_low * v_low, 0, 0}, gl_g[1], gm1l_g[1];
+        ulg_mp_accel_stats_t st_lc, st_lg;
+        lcfg.use_gpu = 0u;
+        CHECK(ulg_mp_step_accel_vay_boris(&lcfg, p_lc, u_lc, qm_arr, gl_c, gm1l_c, &st_lc) == ULG_OK, "Vay CPU v=100 failed");
+        lcfg.use_gpu = 1u;
+        CHECK(ulg_mp_step_accel_vay_boris(&lcfg, p_lg, u_lg, qm_arr, gl_g, gm1l_g, &st_lg) == ULG_OK, "Vay Metal v=100 failed");
+        CHECK(st_lc.max_rel_gm1_drift < 1e-10 && st_lg.max_rel_gm1_drift < 1e-6,
+              "Low-velocity v=100 m/s |d(gam-1)|/(gam0-1) exceeded 1e-6");
+
+        /* Regime C: Cosmic-ray gamma = 1e15, E = 1e6 V/m, B = 0 — CPU + Metal Ds */
+        ulg_mp_accel_config_t ccfg_cr;
+        ulg_mp_accel_config_init(&ccfg_cr);
+        ccfg_cr.n_particles = 1u; ccfg_cr.n_steps = 100u; ccfg_cr.dt = 1e-6;
+        ccfg_cr.E_field[0] = 1e6;
+        double u_cr = c_si * 1.0e15;
+        double p_cc[3] = {0,0,0}, u_cc[3] = {u_cr, 0, 0}, g_cc[1], gm1_cc[1];
+        double p_cg[3] = {0,0,0}, u_cg[3] = {u_cr, 0, 0}, g_cg[1], gm1_cg[1];
+        ulg_mp_accel_stats_t st_cc, st_cg;
+        ccfg_cr.use_gpu = 0u;
+        CHECK(ulg_mp_step_accel_vay_boris(&ccfg_cr, p_cc, u_cc, qm_arr, g_cc, gm1_cc, &st_cc) == ULG_OK, "Cosmic ray CPU failed");
+        ccfg_cr.use_gpu = 1u;
+        CHECK(ulg_mp_step_accel_vay_boris(&ccfg_cr, p_cg, u_cg, qm_arr, g_cg, gm1_cg, &st_cg) == ULG_OK, "Cosmic ray Metal failed");
+        double cr_rel = rel_err(g_cg[0], g_cc[0]);
+        CHECK(isfinite(g_cc[0]) && isfinite(g_cg[0]) && cr_rel < 1e-6,
+              "Cosmic-ray gamma=1e15 Metal vs CPU error exceeded 1e-6");
+#ifdef __APPLE__
+        CHECK(st_vg.used_gpu == 1u && st_lg.used_gpu == 1u && st_cg.used_gpu == 1u,
+              "Metal 3.0 Ds Vay kernel must execute on Apple Silicon GPU");
+        /* Strict < 64 MiB Metal buffer budget check */
+        ulg_mp_accel_config_t huge_ac = acfg;
+        huge_ac.n_particles = 900000u;
+        huge_ac.n_steps = 1u;
+        huge_ac.use_gpu = 1u;
+        CHECK(ulg_mp_step_accel_vay_boris(&huge_ac, p_vg, u_vg, qm_arr, g_vg, gm1_vg, &st_vg) == ULG_ERR_CAPACITY,
+              "Metal accel buffer >= 64 MiB must fail closed with ULG_ERR_CAPACITY");
+#endif
+
+        printf("[PASS] 18. Solver 4 Vay/Boris (CPU + Metal Ds): g100(cpu=%.2e, boris=%.2e, metal=%.2e) "
+               "v100_gm1(cpu=%.2e, metal=%.2e) cr1e15_rel=%.2e\n",
+               st_vc.max_rel_gamma_drift, st_bc.max_rel_gamma_drift, st_vg.max_rel_gamma_drift,
+               st_lc.max_rel_gm1_drift, st_lg.max_rel_gm1_drift, cr_rel);
+    }
+
+    /* 19. Additive v2.1 Solver 5: High-Contrast 10^12:1 3D DEC Potential AMG-PCG & Maxwell Stress */
+    {
+        const uint32_t dn = 16u;
+        const size_t dN = (size_t)dn * dn * dn;
+        double*  sigma = (double*)malloc(dN * sizeof(double));
+        uint8_t* mask  = (uint8_t*)calloc(dN, sizeof(uint8_t));
+        double*  bval  = (double*)calloc(dN, sizeof(double));
+        double*  phi   = (double*)calloc(dN, sizeof(double));
+        double*  bfld  = (double*)calloc(dN * 3u, sizeof(double));
+        double*  mu_r  = (double*)malloc(dN * sizeof(double));
+        uint8_t* bmask = (uint8_t*)calloc(dN, sizeof(uint8_t));
+        CHECK(sigma && mask && bval && phi && bfld && mu_r && bmask, "DEC alloc failed");
+
+        const double B0 = 1.2;
+        for (uint32_t iz = 0u; iz < dn; ++iz) {
+            for (uint32_t iy = 0u; iy < dn; ++iy) {
+                for (uint32_t ix = 0u; ix < dn; ++ix) {
+                    size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                    sigma[id] = (ix < 8u) ? 5.96e7 : 5.96e-5; /* 10^12:1 Cu / air */
+                    if (ix == 0u)        { mask[id] = 1u; bval[id] = 1.0; }
+                    else if (ix + 1u == dn) { mask[id] = 1u; bval[id] = 0.0; }
+                    bfld[3u * id + 2u] = B0;
+                    mu_r[id]  = (iz < 8u) ? 5000.0 : 1.0;
+                    bmask[id] = (iz < 8u) ? 1u : 0u;
+                }
+            }
+        }
+
+        ulg_mp_dec_config_t dcfg;
+        ulg_mp_dec_config_init(&dcfg, dn, dn, dn);
+        dcfg.max_iters = 60u;
+        dcfg.tol       = 1e-12;
+        dcfg.b_field   = bfld;
+        dcfg.mu_r      = mu_r;
+        dcfg.body_mask = bmask;
+
+        ulg_mp_dec_stats_t dst;
+        CHECK(ulg_mp_solve_dec_potential(&dcfg, sigma, NULL, mask, bval, phi, &dst) == ULG_OK,
+              "DEC 10^12:1 AMG-PCG solve failed");
+        CHECK(dst.converged == 1u && dst.relative_residual < 1e-12,
+              "DEC 10^12:1 AMG-PCG did not converge to < 1e-12");
+        CHECK(fabs(dst.contrast_ratio - 1.0e12) / 1.0e12 < 1e-12, "Contrast ratio must be 1e12");
+
+        /* Exact analytical 1D series-resistor potential */
+        double g_face[15], r_tot = 0.0;
+        for (uint32_t ix = 0u; ix < dn - 1u; ++ix) {
+            double sa = (ix < 8u) ? 5.96e7 : 5.96e-5;
+            double sb = (ix + 1u < 8u) ? 5.96e7 : 5.96e-5;
+            g_face[ix] = (2.0 * sa * sb) / (sa + sb);
+            r_tot += 1.0 / g_face[ix];
+        }
+        double J_cur = 1.0 / r_tot, r_acc = 0.0, max_phi_err = 0.0;
+        for (uint32_t ix = 0u; ix < dn; ++ix) {
+            double exact = 1.0 - J_cur * r_acc;
+            double e = fabs(phi[ix] - exact);
+            if (e > max_phi_err) max_phi_err = e;
+            if (ix + 1u < dn) r_acc += 1.0 / g_face[ix];
+        }
+        CHECK(max_phi_err < 1e-12, "DEC 10^12:1 potential vs analytical error exceeded 1e-12");
+
+        /* Verify ferromagnetic air-gap Maxwell stress force Fz = B0^2 * A / (2 mu0) * (1 - 1/5000) */
+        double f_gap_exact = (B0 * B0 * 1.0) / (2.0 * ULG_MP_MU0_SI) * (1.0 - 1.0 / 5000.0);
+        double f_rel_err = rel_err(dst.maxwell_force[2], f_gap_exact);
+        CHECK(f_rel_err < 1e-8, "DEC Maxwell stress air-gap force mismatch");
+
+        printf("[PASS] 19. Solver 5 DEC 10^12:1 AMG-PCG (16^3, %u iters): rel_res=%.2e "
+               "phi_err=%.2e F_maxwell_z=%.2f N (rel_err=%.2e)\n",
+               dst.iterations, dst.relative_residual, max_phi_err,
+               dst.maxwell_force[2], f_rel_err);
+
+        free(sigma); free(mask); free(bval); free(phi); free(bfld); free(mu_r); free(bmask);
+    }
+
+    /* 20. Additive v2.1 Exact Reverse-Mode Adjoints (FVM & Vay) vs Central Finite Differences */
+    {
+        /* 20a. FVM HLLC + MUSCL reverse-mode adjoint vs FD */
+        const uint32_t Nf = 16u;
+        double rho0[16], u0[16], p0[16];
+        double w_p[16], w_E[16];
+        for (uint32_t i = 0u; i < Nf; ++i) {
+            double th1 = 2.0 * 3.14159265358979323846 * ((double)i + 0.37) / (double)Nf;
+            double th2 = 2.0 * 3.14159265358979323846 * ((double)i + 0.23) / (double)Nf;
+            double th3 = 2.0 * 3.14159265358979323846 * ((double)i + 0.41) / (double)Nf;
+            rho0[i] = 1.0 + 0.18 * sin(th1) + 0.05 * cos(2.0 * th2);
+            u0[i]   = 0.25 + 0.12 * cos(th1);
+            p0[i]   = 1.2 + 0.22 * cos(th3) - 0.06 * sin(2.0 * th2);
+            w_p[i]  = 0.8 * sin((double)(i + 1u) * 0.91);
+            w_E[i]  = 0.5 * cos((double)(i + 1u) * 0.63);
+        }
+        ulg_mp_fvm_config_t afcfg;
+        ulg_mp_fvm_config_init(&afcfg);
+        afcfg.n_cells = Nf; afcfg.n_steps = 3u; afcfg.bc_mode = 1u;
+        afcfg.dx = 1.0 / (double)Nf; afcfg.dt = 0.008; afcfg.gamma = 1.4;
+
+        double dr0[16], du0[16], dp0[16];
+        double r_out[16], u_out[16], p_out[16], E_out[16];
+        CHECK(ulg_mp_fvm_adjoint(&afcfg, rho0, u0, p0, NULL, NULL, w_p, w_E,
+                                 r_out, u_out, p_out, E_out, dr0, du0, dp0) == ULG_OK,
+              "ulg_mp_fvm_adjoint failed");
+
+        double max_fvm_adj_err = 0.0;
+        const double eps_f = 1e-6;
+        for (uint32_t idx = 0u; idx < Nf; idx += 3u) {
+            for (int kind = 0; kind < 2; ++kind) {
+                double rp[16], rm[16], pp[16], pm[16];
+                memcpy(rp, rho0, sizeof(rho0)); memcpy(rm, rho0, sizeof(rho0));
+                memcpy(pp, p0,   sizeof(p0));   memcpy(pm, p0,   sizeof(p0));
+                if (kind == 0) { rp[idx] += eps_f; rm[idx] -= eps_f; }
+                else           { pp[idx] += eps_f; pm[idx] -= eps_f; }
+
+                double Up[48], Um[48];
+                for (uint32_t j = 0u; j < Nf; ++j) {
+                    Up[3u*j+0u] = rp[j]; Up[3u*j+1u] = rp[j]*u0[j]; Up[3u*j+2u] = pp[j]/0.4 + 0.5*rp[j]*u0[j]*u0[j];
+                    Um[3u*j+0u] = rm[j]; Um[3u*j+1u] = rm[j]*u0[j]; Um[3u*j+2u] = pm[j]/0.4 + 0.5*rm[j]*u0[j]*u0[j];
+                }
+                CHECK(ulg_mp_step_fvm_hllc(&afcfg, Up, NULL) == ULG_OK, "FVM FD+ failed");
+                CHECK(ulg_mp_step_fvm_hllc(&afcfg, Um, NULL) == ULG_OK, "FVM FD- failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (uint32_t j = 0u; j < Nf; ++j) {
+                    double pj_p = 0.4 * (Up[3u*j+2u] - 0.5 * Up[3u*j+1u]*Up[3u*j+1u] / Up[3u*j+0u]);
+                    double pj_m = 0.4 * (Um[3u*j+2u] - 0.5 * Um[3u*j+1u]*Um[3u*j+1u] / Um[3u*j+0u]);
+                    Lp += w_p[j] * pj_p + w_E[j] * Up[3u*j+2u];
+                    Lm += w_p[j] * pj_m + w_E[j] * Um[3u*j+2u];
+                }
+                double fd = (Lp - Lm) / (2.0 * eps_f);
+                double ad = (kind == 0) ? dr0[idx] : dp0[idx];
+                double e  = rel_err(ad, fd);
+                if (e > max_fvm_adj_err) max_fvm_adj_err = e;
+            }
+        }
+        CHECK(max_fvm_adj_err < 1e-6, "FVM reverse-mode adjoint vs FD exceeded 1e-6");
+
+        /* 20b. Vay relativistic reverse-mode adjoint vs FD */
+        ulg_mp_accel_config_t avcfg;
+        ulg_mp_accel_config_init(&avcfg);
+        avcfg.n_particles = 2u; avcfg.n_steps = 6u; avcfg.dt = 1e-9;
+        avcfg.E_field[0] = 2.0e5; avcfg.E_field[1] = -1.2e5; avcfg.E_field[2] = 0.7e5;
+        avcfg.B_field[0] = 0.25;  avcfg.B_field[1] = -0.40;  avcfg.B_field[2] = 1.80;
+
+        double vpos0[6] = { 0.1, -0.2, 0.05,  -0.15, 0.3, -0.1 };
+        double vu0[6]   = { 1.2e8, -0.6e8, 0.4e8,  -0.8e8, 1.5e8, 0.3e8 };
+        double vqm[2]   = { 9.578833e7, -1.758820e11 * 1e-3 };
+        double dL_dp[6] = { 0.7, -0.4, 0.9,  -0.3, 0.6, 0.5 };
+        double dL_du[6] = { 1e-8, -2e-8, 1.5e-8,  -1.2e-8, 0.8e-8, -0.9e-8 };
+        double dL_dg[2] = { 1.4, -0.9 };
+        double dL_dE[3], dL_dB[3], g_pos0[6], g_u0[6];
+        CHECK(ulg_mp_vay_adjoint(&avcfg, vpos0, vu0, vqm, dL_dp, dL_du, dL_dg,
+                                 NULL, NULL, NULL, g_pos0, g_u0, dL_dE, dL_dB) == ULG_OK,
+              "ulg_mp_vay_adjoint failed");
+
+        double max_vay_adj_err = 0.0;
+        for (int axis = 0; axis < 3; ++axis) {
+            /* FD w.r.t. E_field[axis] */
+            double eps_E = 1.0;
+            ulg_mp_accel_config_t cp = avcfg, cm = avcfg;
+            cp.E_field[axis] += eps_E; cm.E_field[axis] -= eps_E;
+            double pp[6], pm[6], up[6], um[6], gp[2], gm[2];
+            memcpy(pp, vpos0, sizeof(pp)); memcpy(pm, vpos0, sizeof(pm));
+            memcpy(up, vu0, sizeof(up));   memcpy(um, vu0, sizeof(um));
+            CHECK(ulg_mp_step_accel_vay_boris(&cp, pp, up, vqm, gp, NULL, NULL) == ULG_OK, "Vay FD E+ failed");
+            CHECK(ulg_mp_step_accel_vay_boris(&cm, pm, um, vqm, gm, NULL, NULL) == ULG_OK, "Vay FD E- failed");
+            double Lp = 0.0, Lm = 0.0;
+            for (int j = 0; j < 6; ++j) { Lp += dL_dp[j]*pp[j] + dL_du[j]*up[j]; Lm += dL_dp[j]*pm[j] + dL_du[j]*um[j]; }
+            for (int j = 0; j < 2; ++j) { Lp += dL_dg[j]*gp[j]; Lm += dL_dg[j]*gm[j]; }
+            double fd_E = (Lp - Lm) / (2.0 * eps_E);
+            double eE = rel_err(dL_dE[axis], fd_E);
+            if (eE > max_vay_adj_err) max_vay_adj_err = eE;
+
+            /* FD w.r.t. B_field[axis] */
+            double eps_B = 1e-6;
+            cp = avcfg; cm = avcfg;
+            cp.B_field[axis] += eps_B; cm.B_field[axis] -= eps_B;
+            memcpy(pp, vpos0, sizeof(pp)); memcpy(pm, vpos0, sizeof(pm));
+            memcpy(up, vu0, sizeof(up));   memcpy(um, vu0, sizeof(um));
+            CHECK(ulg_mp_step_accel_vay_boris(&cp, pp, up, vqm, gp, NULL, NULL) == ULG_OK, "Vay FD B+ failed");
+            CHECK(ulg_mp_step_accel_vay_boris(&cm, pm, um, vqm, gm, NULL, NULL) == ULG_OK, "Vay FD B- failed");
+            Lp = 0.0; Lm = 0.0;
+            for (int j = 0; j < 6; ++j) { Lp += dL_dp[j]*pp[j] + dL_du[j]*up[j]; Lm += dL_dp[j]*pm[j] + dL_du[j]*um[j]; }
+            for (int j = 0; j < 2; ++j) { Lp += dL_dg[j]*gp[j]; Lm += dL_dg[j]*gm[j]; }
+            double fd_B = (Lp - Lm) / (2.0 * eps_B);
+            double eB = rel_err(dL_dB[axis], fd_B);
+            if (eB > max_vay_adj_err) max_vay_adj_err = eB;
+        }
+        CHECK(max_vay_adj_err < 1e-7, "Vay reverse-mode adjoint vs FD exceeded 1e-7");
+
+        printf("[PASS] 20. Exact Reverse-Mode Adjoints vs FD: fvm_max_rel_err=%.2e  vay_EB_max_rel_err=%.2e\n",
+               max_fvm_adj_err, max_vay_adj_err);
+    }
+
+    /* 21. Phase 8 Audit Regression Suite (All 10 Native C11 / Metal / Adjoint Findings) */
+    {
+        /* 21a. DEC random unaligned 10^12:1 checkerboard (16^3), max_iters=1 fail-closed, negative scalar guards */
+        {
+            const uint32_t dn = 16u;
+            const size_t dN = (size_t)dn * dn * dn;
+            double*  sig  = (double*)malloc(dN * sizeof(double));
+            uint8_t* mask = (uint8_t*)calloc(dN, sizeof(uint8_t));
+            double*  bval = (double*)calloc(dN, sizeof(double));
+            double*  phi  = (double*)calloc(dN, sizeof(double));
+            CHECK(sig && mask && bval && phi, "DEC regression alloc failed");
+
+            /* Deterministic xorshift32 unaligned random 10^12:1 checkerboard */
+            uint32_t rng = 0x12345678u;
+            for (uint32_t iz = 0u; iz < dn; ++iz) {
+                for (uint32_t iy = 0u; iy < dn; ++iy) {
+                    for (uint32_t ix = 0u; ix < dn; ++ix) {
+                        size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                        rng ^= rng << 13u; rng ^= rng >> 17u; rng ^= rng << 5u;
+                        sig[id] = (rng & 1u) ? 5.96e7 : 5.96e-5;
+                        if (ix == 0u)           { mask[id] = 1u; bval[id] = 1.0; }
+                        else if (ix + 1u == dn) { mask[id] = 1u; bval[id] = 0.0; }
+                    }
+                }
+            }
+            ulg_mp_dec_config_t dcfg;
+            ulg_mp_dec_config_init(&dcfg, dn, dn, dn);
+            dcfg.max_iters = 500u;
+            dcfg.tol = 1e-12;
+            ulg_mp_dec_stats_t dst;
+            CHECK(ulg_mp_solve_dec_potential(&dcfg, sig, NULL, mask, bval, phi, &dst) == ULG_OK,
+                  "DEC random unaligned 10^12:1 checkerboard failed");
+            CHECK(dst.converged == 1u && dst.relative_residual < 1e-12,
+                  "DEC random unaligned 10^12:1 checkerboard did not reach < 1e-12");
+
+            /* max_iters=1 must fail closed with ULG_ERR_ENVELOPE_EXIT */
+            ulg_mp_dec_config_t d1 = dcfg;
+            d1.max_iters = 1u;
+            CHECK(ulg_mp_solve_dec_potential(&d1, sig, NULL, mask, bval, phi, &dst) == ULG_ERR_ENVELOPE_EXIT,
+                  "DEC max_iters=1 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+
+            /* Negative tol / mu0 / eps0 and oversized max_iters must fail with ULG_ERR_INVALID_ARG */
+            ulg_mp_dec_config_t dbad = dcfg;
+            dbad.tol = -1e-6;
+            CHECK(ulg_mp_solve_dec_potential(&dbad, sig, NULL, mask, bval, phi, &dst) == ULG_ERR_INVALID_ARG,
+                  "DEC negative tol must fail closed");
+            dbad = dcfg; dbad.mu0 = -1.0;
+            CHECK(ulg_mp_solve_dec_potential(&dbad, sig, NULL, mask, bval, phi, &dst) == ULG_ERR_INVALID_ARG,
+                  "DEC negative mu0 must fail closed");
+            dbad = dcfg; dbad.eps0 = -1.0;
+            CHECK(ulg_mp_solve_dec_potential(&dbad, sig, NULL, mask, bval, phi, &dst) == ULG_ERR_INVALID_ARG,
+                  "DEC negative eps0 must fail closed");
+            dbad = dcfg; dbad.max_iters = 200000u;
+            CHECK(ulg_mp_solve_dec_potential(&dbad, sig, NULL, mask, bval, phi, &dst) == ULG_ERR_INVALID_ARG,
+                  "DEC max_iters > 100000 must fail closed");
+
+            free(sig); free(mask); free(bval); free(phi);
+        }
+
+        /* 21b. 3D strong double-rarefaction positivity (rho=1, p=0.01, u=+/-2, dx=0.1) + 1D contradictory nx */
+        {
+            double u3d[8 * 4 * 4 * 5];
+            for (uint32_t iz = 0u; iz < 4u; ++iz) {
+                for (uint32_t iy = 0u; iy < 4u; ++iy) {
+                    for (uint32_t ix = 0u; ix < 8u; ++ix) {
+                        uint32_t id = (iz * 4u + iy) * 8u + ix;
+                        double rho = 1.0, p = 0.01;
+                        double ux = (ix < 4u) ? -2.0 : 2.0;
+                        u3d[5u*id+0u] = rho;
+                        u3d[5u*id+1u] = rho * ux;
+                        u3d[5u*id+2u] = 0.0;
+                        u3d[5u*id+3u] = 0.0;
+                        u3d[5u*id+4u] = p / 0.4 + 0.5 * rho * ux * ux;
+                    }
+                }
+            }
+            ulg_mp_fvm_config_t r3cfg;
+            ulg_mp_fvm_config_init(&r3cfg);
+            r3cfg.n_cells = 128u; r3cfg.nx = 8u; r3cfg.ny = 4u; r3cfg.nz = 4u; r3cfg.n_vars = 5u;
+            r3cfg.n_steps = 10u; r3cfg.dx = 0.1; r3cfg.dy = 0.1; r3cfg.dz = 0.1; r3cfg.dt = 0.01;
+            r3cfg.bc_mode = 0u;
+            ulg_mp_fvm_stats_t rst;
+            CHECK(ulg_mp_step_fvm_hllc(&r3cfg, u3d, &rst) == ULG_OK,
+                  "3D Mach-17 rarefaction positivity limiter failed");
+            CHECK(rst.min_rho > r3cfg.rho_floor && rst.min_p > r3cfg.p_floor,
+                  "3D rarefaction violated positivity floors");
+
+            /* 1D contradictory nx != n_cells must be rejected */
+            ulg_mp_fvm_config_t bad1d;
+            ulg_mp_fvm_config_init(&bad1d);
+            bad1d.n_cells = 8u; bad1d.nx = 5u; bad1d.ny = 1u; bad1d.nz = 1u; bad1d.n_vars = 3u;
+            double u1d[24];
+            for (uint32_t i = 0u; i < 8u; ++i) { u1d[3u*i]=1.0; u1d[3u*i+1u]=0.0; u1d[3u*i+2u]=2.5; }
+            CHECK(ulg_mp_step_fvm_hllc(&bad1d, u1d, NULL) == ULG_ERR_INVALID_ARG,
+                  "1D FVM contradictory nx != n_cells must fail with ULG_ERR_INVALID_ARG");
+        }
+
+        /* 21c. Aliased ulg_mp_fvm_adjoint (rho_out == rho0) + active positivity-floor 0 < theta < 1 FD check */
+        {
+            const uint32_t Nf = 8u;
+            double rho0[8], u0[8], p0[8], w_r[8], w_p[8];
+            for (uint32_t i = 0u; i < Nf; ++i) {
+                double ang1 = 2.0 * 3.14159265358979323846 * ((double)i + 0.37) / (double)Nf;
+                double ang2 = 2.0 * 3.14159265358979323846 * ((double)i + 0.23) / (double)Nf;
+                rho0[i] = 2.0e-8 + 0.4e-8 * sin(ang1);
+                u0[i]   = (i < Nf / 2u) ? (-1.0 + 0.05 * (double)i) : (1.0 + 0.05 * (double)(i - Nf / 2u));
+                p0[i]   = 1.5e-8 + 0.3e-8 * cos(ang2);
+                w_r[i]  = 0.4 * cos((double)i + 0.3);
+                w_p[i]  = 0.7 * sin((double)i + 0.5);
+            }
+            ulg_mp_fvm_config_t ac;
+            ulg_mp_fvm_config_init(&ac);
+            ac.n_cells = Nf; ac.n_steps = 2u; ac.bc_mode = 1u;
+            ac.dx = 0.1; ac.dt = 0.01; ac.gamma = 1.4;
+            ac.rho_floor = 1e-8; ac.p_floor = 1e-8;
+
+            double r_ref[8], u_ref[8], p_ref[8], E_ref[8], dr_ref[8], du_ref[8], dp_ref[8];
+            CHECK(ulg_mp_fvm_adjoint(&ac, rho0, u0, p0, w_r, NULL, w_p, NULL,
+                                     r_ref, u_ref, p_ref, E_ref, dr_ref, du_ref, dp_ref) == ULG_OK,
+                  "Active-theta FVM adjoint failed");
+
+            /* Pointer-aliasing test: rho_out==rho0, u_out==u0, p_out==p0 */
+            double r_al[8], u_al[8], p_al[8], dr_al[8], du_al[8], dp_al[8];
+            memcpy(r_al, rho0, sizeof(rho0));
+            memcpy(u_al, u0, sizeof(u0));
+            memcpy(p_al, p0, sizeof(p0));
+            CHECK(ulg_mp_fvm_adjoint(&ac, r_al, u_al, p_al, w_r, NULL, w_p, NULL,
+                                     r_al, u_al, p_al, NULL, dr_al, du_al, dp_al) == ULG_OK,
+                  "Aliased FVM adjoint failed");
+            for (uint32_t i = 0u; i < Nf; ++i) {
+                CHECK(fabs(dr_al[i] - dr_ref[i]) <= 1e-15 && fabs(du_al[i] - du_ref[i]) <= 1e-15 &&
+                      fabs(dp_al[i] - dp_ref[i]) <= 1e-15,
+                      "Aliased ulg_mp_fvm_adjoint diverged from unaliased result");
+            }
+
+            /* Confirm 0 < theta < 1 is genuinely active (floor sensitivity > 0) and matches central FD < 1e-4 */
+            ulg_mp_fvm_config_t ac_bump = ac;
+            ac_bump.p_floor = ac.p_floor * (1.0 + 1e-4);
+            double p_bump[8];
+            CHECK(ulg_mp_fvm_adjoint(&ac_bump, rho0, u0, p0, NULL, NULL, NULL, NULL,
+                                     NULL, NULL, p_bump, NULL, NULL, NULL, NULL) == ULG_OK,
+                  "Active-theta floor probe failed");
+            double floor_sens = 0.0;
+            for (uint32_t i = 0u; i < Nf; ++i) floor_sens = fmax(floor_sens, fabs(p_bump[i] - p_ref[i]));
+            CHECK(floor_sens > 1e-15, "Expected 0 < theta < 1 positivity limiter to be active");
+
+            double max_th_err = 0.0;
+            const double eps_t = 1e-13;
+            for (uint32_t idx = 0u; idx < Nf; ++idx) {
+                double rp[8], rm[8], rpo[8], rmo[8], ppo[8], pmo[8];
+                memcpy(rp, rho0, sizeof(rho0)); memcpy(rm, rho0, sizeof(rho0));
+                rp[idx] += eps_t; rm[idx] -= eps_t;
+                CHECK(ulg_mp_fvm_adjoint(&ac, rp, u0, p0, NULL, NULL, NULL, NULL,
+                                         rpo, NULL, ppo, NULL, NULL, NULL, NULL) == ULG_OK, "Active-theta FD+ failed");
+                CHECK(ulg_mp_fvm_adjoint(&ac, rm, u0, p0, NULL, NULL, NULL, NULL,
+                                         rmo, NULL, pmo, NULL, NULL, NULL, NULL) == ULG_OK, "Active-theta FD- failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (uint32_t j = 0u; j < Nf; ++j) {
+                    Lp += w_r[j] * rpo[j] + w_p[j] * ppo[j];
+                    Lm += w_r[j] * rmo[j] + w_p[j] * pmo[j];
+                }
+                double fd = (Lp - Lm) / (2.0 * eps_t);
+                double e = rel_err(dr_ref[idx], fd);
+                if (e > max_th_err) max_th_err = e;
+            }
+            CHECK(max_th_err < 1e-4, "Active-theta FVM adjoint vs central FD exceeded 1e-4");
+        }
+
+        /* 21d. ulg_mp_vay_adjoint rejects Boris (INVALID_ARG) & use_gpu=2 (UNAVAILABLE) */
+        {
+            ulg_mp_accel_config_t vc;
+            ulg_mp_accel_config_init(&vc);
+            vc.n_particles = 1u; vc.n_steps = 2u; vc.dt = 1e-9;
+            double vp[3] = {0,0,0}, vu[3] = {1e7,0,0}, vq[1] = {1e7};
+            vc.pusher_mode = ULG_MP_PUSHER_BORIS;
+            CHECK(ulg_mp_vay_adjoint(&vc, vp, vu, vq, NULL, NULL, NULL,
+                                     NULL, NULL, NULL, NULL, NULL, NULL, NULL) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_vay_adjoint must reject Boris mode");
+            vc.pusher_mode = ULG_MP_PUSHER_VAY;
+            vc.use_gpu = 2u;
+            CHECK(ulg_mp_vay_adjoint(&vc, vp, vu, vq, NULL, NULL, NULL,
+                                     NULL, NULL, NULL, NULL, NULL, NULL, NULL) == ULG_ERR_UNAVAILABLE,
+                  "ulg_mp_vay_adjoint must reject use_gpu=2 with ULG_ERR_UNAVAILABLE");
+        }
+
+        /* 21e. Metal Ds Vay pre-rescale (gamma=1e15, B=(1,1,1), dt=1e-3) + overflow/underflow/gamma-collapse */
+        {
+            const double c_si = ULG_MP_C_LIGHT_SI;
+            double qm1[1] = { 9.578833e7 };
+
+            /* gamma=1e15, B=(1,1,1), dt=1e-3: runs natively on Metal Ds with ZERO overflow */
+            ulg_mp_accel_config_t mc;
+            ulg_mp_accel_config_init(&mc);
+            mc.n_particles = 1u; mc.n_steps = 10u; mc.dt = 1e-3;
+            mc.B_field[0] = 1.0; mc.B_field[1] = 1.0; mc.B_field[2] = 1.0;
+            double p0[3] = {0,0,0}, u0[3] = {c_si * 1e15, 0, 0}, g0[1];
+            double p1[3] = {0,0,0}, u1[3] = {c_si * 1e15, 0, 0}, g1[1];
+            ulg_mp_accel_stats_t s0, s1;
+            mc.use_gpu = 0u;
+            CHECK(ulg_mp_step_accel_vay_boris(&mc, p0, u0, qm1, g0, NULL, &s0) == ULG_OK, "Vay 1e15+B CPU failed");
+            mc.use_gpu = 1u;
+            CHECK(ulg_mp_step_accel_vay_boris(&mc, p1, u1, qm1, g1, NULL, &s1) == ULG_OK, "Vay 1e15+B Metal failed");
+            CHECK(rel_err(g1[0], g0[0]) < 1e-6, "Vay 1e15+B Metal vs CPU parity exceeded 1e-6");
+#ifdef __APPLE__
+            CHECK(s1.used_gpu == 1u, "Vay gamma=1e15, B=(1,1,1), dt=1e-3 must run natively on Metal Ds");
+#endif
+
+            /* gamma=1.4e19: AUTO (use_gpu=1) falls back cleanly to CPU FP64; STRICT (use_gpu=2) fails closed */
+            ulg_mp_accel_config_t ec = mc;
+            ec.dt = 1e-6; ec.B_field[0] = 0.0; ec.B_field[1] = 0.0; ec.B_field[2] = 1.0;
+            double pe0[3]={0,0,0}, ue0[3]={c_si*1.4e19,0,0}, ge0[1];
+            double pe1[3]={0,0,0}, ue1[3]={c_si*1.4e19,0,0}, ge1[1];
+            double pe2[3]={0,0,0}, ue2[3]={c_si*1.4e19,0,0}, ge2[1];
+            ec.use_gpu = 0u;
+            CHECK(ulg_mp_step_accel_vay_boris(&ec, pe0, ue0, qm1, ge0, NULL, &s0) == ULG_OK, "Vay 1.4e19 CPU failed");
+            ec.use_gpu = 1u;
+            CHECK(ulg_mp_step_accel_vay_boris(&ec, pe1, ue1, qm1, ge1, NULL, &s1) == ULG_OK, "Vay 1.4e19 AUTO failed");
+            CHECK(rel_err(ge1[0], ge0[0]) < 1e-12, "Vay 1.4e19 AUTO must match CPU FP64 exactly");
+#ifdef __APPLE__
+            CHECK(s1.used_gpu == 0u, "Vay 1.4e19 AUTO must fall back to CPU FP64");
+            ec.use_gpu = 2u;
+            CHECK(ulg_mp_step_accel_vay_boris(&ec, pe2, ue2, qm1, ge2, NULL, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "Vay 1.4e19 STRICT GPU must fail closed with ULG_ERR_ENVELOPE_EXIT");
+#endif
+
+            /* dt=1e-45: AUTO falls back cleanly to CPU FP64; STRICT fails closed */
+            ulg_mp_accel_config_t dc;
+            ulg_mp_accel_config_init(&dc);
+            dc.n_particles = 1u; dc.n_steps = 5u; dc.dt = 1e-45; dc.E_field[0] = 1e6;
+            double pd0[3]={0,0,0}, ud0[3]={c_si*10.0,0,0};
+            double pd1[3]={0,0,0}, ud1[3]={c_si*10.0,0,0};
+            double pd2[3]={0,0,0}, ud2[3]={c_si*10.0,0,0};
+            dc.use_gpu = 0u;
+            CHECK(ulg_mp_step_accel_vay_boris(&dc, pd0, ud0, qm1, NULL, NULL, &s0) == ULG_OK, "Vay dt=1e-45 CPU failed");
+            dc.use_gpu = 1u;
+            CHECK(ulg_mp_step_accel_vay_boris(&dc, pd1, ud1, qm1, NULL, NULL, &s1) == ULG_OK, "Vay dt=1e-45 AUTO failed");
+            CHECK(pd0[0] > 0.0 && rel_err(pd1[0], pd0[0]) < 1e-12, "Vay dt=1e-45 AUTO must match CPU FP64");
+#ifdef __APPLE__
+            CHECK(s1.used_gpu == 0u, "Vay dt=1e-45 AUTO must fall back to CPU FP64");
+            dc.use_gpu = 2u;
+            CHECK(ulg_mp_step_accel_vay_boris(&dc, pd2, ud2, qm1, NULL, NULL, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "Vay dt=1e-45 STRICT GPU must fail closed");
+#endif
+
+            /* FVM gamma=1+1e-9 collapse guard: AUTO falls back to CPU FP64, STRICT fails closed */
+            ulg_mp_fvm_config_t gc;
+            ulg_mp_fvm_config_init(&gc);
+            gc.n_cells = 4u; gc.n_steps = 1u; gc.dx = 0.1; gc.dt = 1e-4; gc.gamma = 1.0 + 1e-9;
+            double ug0[12], ug1[12], ug2[12];
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                ug0[3u*i]=1.0; ug0[3u*i+1u]=0.0; ug0[3u*i+2u]=1.0/1e-9;
+            }
+            memcpy(ug1, ug0, sizeof(ug0)); memcpy(ug2, ug0, sizeof(ug0));
+            ulg_mp_fvm_stats_t fs0, fs1;
+            gc.use_gpu = 0u;
+            CHECK(ulg_mp_step_fvm_hllc(&gc, ug0, &fs0) == ULG_OK, "FVM gamma=1+1e-9 CPU failed");
+            gc.use_gpu = 1u;
+            CHECK(ulg_mp_step_fvm_hllc(&gc, ug1, &fs1) == ULG_OK, "FVM gamma=1+1e-9 AUTO failed");
+            CHECK(rel_err(fs1.min_p, fs0.min_p) < 1e-12, "FVM gamma=1+1e-9 AUTO must match CPU FP64");
+#ifdef __APPLE__
+            CHECK(fs1.used_gpu == 0u, "FVM gamma=1+1e-9 AUTO must fall back to CPU FP64");
+            gc.use_gpu = 2u;
+            CHECK(ulg_mp_step_fvm_hllc(&gc, ug2, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "FVM gamma=1+1e-9 STRICT GPU must fail closed");
+
+            /* Direct Metal hook input validation (Finding 10) */
+            ulg_mp_fvm_config_t bad_mf;
+            ulg_mp_fvm_config_init(&bad_mf);
+            bad_mf.n_cells = 0u;
+            CHECK(ulg_mp_metal_fvm_hllc_1d(&bad_mf, ug0, NULL) == ULG_ERR_INVALID_ARG,
+                  "Direct ulg_mp_metal_fvm_hllc_1d N=0 must return ULG_ERR_INVALID_ARG");
+            ulg_mp_accel_config_t bad_ma;
+            ulg_mp_accel_config_init(&bad_ma);
+            bad_ma.n_particles = 0u;
+            CHECK(ulg_mp_metal_accel_vay_boris(&bad_ma, p0, u0, qm1, NULL, NULL, NULL) == ULG_ERR_INVALID_ARG,
+                  "Direct ulg_mp_metal_accel_vay_boris N=0 must return ULG_ERR_INVALID_ARG");
+#endif
+        }
+
+        /* 21f. Solver 2 max_power_iters=2 fail-closed + Solver 3 extreme 1e155 fail-closed */
+        {
+            ulg_mp_neutronics_config_t nc;
+            ulg_mp_neutronics_config_init(&nc, 16u, 2u);
+            nc.max_power_iters = 2u;
+            double phi[32], prec[96];
+            for (uint32_t i = 0u; i < 32u; ++i) phi[i] = 1.0;
+            memset(prec, 0, sizeof(prec));
+            CHECK(ulg_mp_step_neutronics_6group(&nc, phi, prec, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "Solver 2 max_power_iters=2 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+            nc.max_power_iters = 200000u;
+            CHECK(ulg_mp_step_neutronics_6group(&nc, phi, prec, NULL) == ULG_ERR_INVALID_ARG,
+                  "Solver 2 max_power_iters > 100000 must fail with ULG_ERR_INVALID_ARG");
+
+            ulg_mp_chem_config_t chc;
+            ulg_mp_chem_config_init(&chc);
+            chc.n_cells = 1u; chc.n_steps = 1u; chc.dt = 1e-3; chc.temp_k = 1400.0;
+            double y_ext[8] = { 1e155, 1e155, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+            CHECK(ulg_mp_step_chemistry_rosenbrock2(&chc, y_ext, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "Solver 3 extreme 1e155 overflow must fail closed with ULG_ERR_ENVELOPE_EXIT");
+        }
+
+        printf("[PASS] 21. Phase 8 Remediation Regressions: DEC random 10^12:1 + fail-closed, "
+               "3D Mach-17 rarefaction, aliased/active-theta FVM adjoint, Vay adjoint guards, "
+               "Metal Ds 1e15+B / 1.4e19 / dt=1e-45 / gamma=1+1e-9, Nuc & Chem fail-closed\n");
     }
 
     ulg_world_destroy(w);
     (void)tc_shutdown(pre_tc);
-    printf("=== ALL 14 C11 ABI + GPU TESTS PASSED ===\n");
+    printf("=== ALL 22 C11 ABI + TRI-GPU + MULTIPHYSICS & ADJOINT TESTS PASSED ===\n");
     return 0;
 }

@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   aggregateSchroederResidentBatchEvidence,
@@ -33,7 +36,7 @@ import {
 } from '../scripts/sph-performance-acceptance-campaign.mjs';
 
 test('benchmark durable release publication is opt-in, private, and no-clobber', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-benchmark-publication-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-benchmark-publication-'));
   try {
     const repoDir = path.join(root, 'repo');
     const outputPath = path.join(root, 'release', 'benchmark.json');

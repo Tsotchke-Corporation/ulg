@@ -63,17 +63,33 @@ function verifyWorkshopNewton3() {
     'workshopMultiphysicsGpu.js must guard static (info.w > 0.5) and +Inf/non-finite masses consistently'
   );
   assert.ok(
-    /atomicAdd\(&gram_accum\[off \+ 13u\],\s*q_jx\)/.test(wsSrc)
-      && /atomicAdd\(&gram_accum\[off \+ 13u\],\s*-q_jx\)/.test(wsSrc)
-      && /atomicAdd\(&gram_accum\[off \+ 23u\],\s*q_tax\)/.test(wsSrc)
-      && /atomicAdd\(&gram_accum\[off \+ 23u\],\s*q_tbx\)/.test(wsSrc),
-    'ppf_accumulate_contacts must apply exact opposite quantized linear AND angular restitution impulses'
+    /const\s+GRAM_WORDS\s*=\s*36\s*;/.test(wsSrc)
+      && /const\s+GRAM_BYTES\s*=\s*144\s*;/.test(wsSrc)
+      && /const\s+GRAM_WORDS_U:\s*u32\s*=\s*36u\s*;/.test(wsSrc),
+    'workshopMultiphysicsGpu.js must use 16-byte-aligned GRAM_WORDS=36 (144 B/body) keeping dx (23..25), Knuth pos_lo (26..28), and angular tau_rest (29..31) disjoint'
   );
   assert.ok(
-    /P\s*=\s*P\s*\+\s*j_rest;/.test(wsSrc)
-      && /L\s*=\s*L\s*\+\s*tau_rest;/.test(wsSrc)
-      && /var\s+v\s*=\s*P\s*\/\s*b\.pos_m\.w;/.test(wsSrc),
-    'ppf_recover_velocities must accumulate linear & angular momentum directly without unilateral clamping'
+    /fn\s+ppf_count_bounce\s*\(/.test(wsSrc)
+      && /let\s+deg_pair\s*=\s*f32\(max\(1i,\s*max\(deg_a,\s*deg_b\)\)\)/.test(wsSrc)
+      && /min\(j_rest_raw,\s*j_rest_pair_cap\)\s*\/\s*deg_pair/.test(wsSrc),
+    'workshopMultiphysicsGpu.js must pre-count bounce degree (ppf_count_bounce) and apply symmetric w_e = 1 / max(deg_a, deg_b) normalization'
+  );
+  assert.ok(
+    /atomicAdd\(&gram_accum\[off \+ 13u\],\s*q_jx\)/.test(wsSrc)
+      && /atomicAdd\(&gram_accum\[off \+ 13u\],\s*-q_jx\)/.test(wsSrc)
+      && /atomicAdd\(&gram_accum\[off \+ 29u\],\s*q_tax\)/.test(wsSrc)
+      && /atomicAdd\(&gram_accum\[off \+ 29u\],\s*q_tbx\)/.test(wsSrc)
+      && !/atomicAdd\(&gram_accum\[off \+ 23u\],\s*q_ta/.test(wsSrc)
+      && !/atomicAdd\(&gram_accum\[off \+ 23u\],\s*q_tb/.test(wsSrc),
+    'ppf_accumulate_contacts must apply exact opposite quantized linear (13..15) AND angular (29..31) restitution impulses without colliding with dx (23..25)'
+  );
+  assert.ok(
+    /var\s+P\s*=\s*\(dx_final\s*\/\s*dt\)\s*\*\s*b\.pos_m\.w;/.test(wsSrc)
+      && /atomicStore\(&gram_accum\[off \+ 26u\],\s*bitcast<i32>\(lo_new\.x\)\)/.test(wsSrc)
+      && /gram_load\(&gram_accum\[off \+ 29u\],\s*inv_tau\)/.test(wsSrc)
+      && /P\s*=\s*P\s*\+\s*j_rest;/.test(wsSrc)
+      && /L\s*=\s*L\s*\+\s*tau_rest;/.test(wsSrc),
+    'ppf_recover_velocities must use cancellation-free dx_final/dt + Knuth TwoSum pos_lo (26..28) and accumulate linear (13..15) & angular (29..31) momentum directly without unilateral clamping'
   );
 
   // Execute the exact WGSL integer-quantized impulse accumulation + recovery math in f32
@@ -93,7 +109,7 @@ function verifyWorkshopNewton3() {
   };
 
   function runPairwiseRestitutionStep(bodies, contacts) {
-    // [jx, jy, jz, bounce_cnt, tax, tay, taz]
+    // [jx, jy, jz, bounce_deg, tax, tay, taz]
     const accum = bodies.map(() => new Int32Array(7));
     const ghat = f32(0.004);
     const pairwiseSpeedCap = (v0, dvUnit, maxSpeed) => {
@@ -105,6 +121,26 @@ function verifyWorkshopNewton3() {
       const disc = Math.max(0, bTerm * bTerm - a * cTerm);
       return Math.max(0, (-bTerm + Math.sqrt(disc)) / a);
     };
+    // Pass 1: symmetric bounce-degree pre-count (mirrors ppf_count_bounce)
+    for (const c of contacts) {
+      const ba = bodies[c.a];
+      const bb = bodies[c.b];
+      const dynA = !ba.static && Number.isFinite(ba.mass) && ba.mass > 0;
+      const dynB = !bb.static && Number.isFinite(bb.mass) && bb.mass > 0;
+      if (!dynA && !dynB) continue;
+      const n = norm3(c.n);
+      const va_pt = [f32(ba.v[0] + cross3(ba.w, c.ra)[0]), f32(ba.v[1] + cross3(ba.w, c.ra)[1]), f32(ba.v[2] + cross3(ba.w, c.ra)[2])];
+      const vb_pt = [f32(bb.v[0] + cross3(bb.w, c.rb)[0]), f32(bb.v[1] + cross3(bb.w, c.rb)[1]), f32(bb.v[2] + cross3(bb.w, c.rb)[2])];
+      const v_rel_n = dot3([va_pt[0] - vb_pt[0], va_pt[1] - vb_pt[1], va_pt[2] - vb_pt[2]], n);
+      const rest_val = f32(clamp(c.restitution, 0.0, 0.92));
+      const v_excess = f32(Math.max(0.0, f32(-v_rel_n) - f32(0.35)));
+      const g_rest = f32(clamp(1.0 - Math.max(0.0, c.gap) / Math.max(1e-4, 0.5 * ghat), 0.0, 1.0));
+      if (v_excess > 1e-4 && rest_val > 0.05 && g_rest > 0.0) {
+        if (dynA) accum[c.a][3] = (accum[c.a][3] + 1) | 0;
+        if (dynB) accum[c.b][3] = (accum[c.b][3] + 1) | 0;
+      }
+    }
+    // Pass 2: symmetric w_e = 1 / max(deg_a, deg_b) impulse accumulation (mirrors ppf_accumulate_contacts)
     for (const c of contacts) {
       const ba = bodies[c.a];
       const bb = bodies[c.b];
@@ -147,8 +183,11 @@ function verifyWorkshopNewton3() {
       if (inv_mb > 0) {
         j_rest_pair_cap = Math.min(j_rest_pair_cap, pairwiseSpeedCap(bb.v, [-n[0] * inv_mb, -n[1] * inv_mb, -n[2] * inv_mb], 28.0));
       }
-      const j_rest_scalar = Math.min(j_rest_raw, j_rest_pair_cap);
-      if (j_rest_scalar > 1e-4) {
+      const degA = dynA ? accum[c.a][3] : 0;
+      const degB = dynB ? accum[c.b][3] : 0;
+      const degPair = f32(Math.max(1, Math.max(degA, degB)));
+      const j_rest_scalar = f32(Math.min(j_rest_raw, j_rest_pair_cap) / degPair);
+      if (j_rest_scalar > 1e-5) {
         const qx = Math.round(clamp(f32(n[0] * j_rest_scalar), -REST_IMP_CAP, REST_IMP_CAP) * GRAM_DV_SCALE) | 0;
         const qy = Math.round(clamp(f32(n[1] * j_rest_scalar), -REST_IMP_CAP, REST_IMP_CAP) * GRAM_DV_SCALE) | 0;
         const qz = Math.round(clamp(f32(n[2] * j_rest_scalar), -REST_IMP_CAP, REST_IMP_CAP) * GRAM_DV_SCALE) | 0;
@@ -167,7 +206,6 @@ function verifyWorkshopNewton3() {
           accum[c.a][0] = (accum[c.a][0] + qx) | 0;
           accum[c.a][1] = (accum[c.a][1] + qy) | 0;
           accum[c.a][2] = (accum[c.a][2] + qz) | 0;
-          accum[c.a][3] = (accum[c.a][3] + 1) | 0;
           accum[c.a][4] = (accum[c.a][4] + qtax) | 0;
           accum[c.a][5] = (accum[c.a][5] + qtay) | 0;
           accum[c.a][6] = (accum[c.a][6] + qtaz) | 0;
@@ -176,7 +214,6 @@ function verifyWorkshopNewton3() {
           accum[c.b][0] = (accum[c.b][0] - qx) | 0;
           accum[c.b][1] = (accum[c.b][1] - qy) | 0;
           accum[c.b][2] = (accum[c.b][2] - qz) | 0;
-          accum[c.b][3] = (accum[c.b][3] + 1) | 0;
           accum[c.b][4] = (accum[c.b][4] + qtbx) | 0;
           accum[c.b][5] = (accum[c.b][5] + qtby) | 0;
           accum[c.b][6] = (accum[c.b][6] + qtbz) | 0;
@@ -312,9 +349,27 @@ function verifyWorkshopNewton3() {
   const heavyDJNorm = Math.hypot(...heavyDJ);
   const heavyRelDP = heavyDPNorm / heavyMag;
   const heavyRelDJ = heavyDJNorm / heavyMag;
-  assert.ok(heavyMag > 1e5, `Expected large heavy-body total impulse, got ${heavyMag}`);
+  assert.ok(heavyMag > 1e4, `Expected large heavy-body total impulse, got ${heavyMag}`);
   assert.ok(heavyRelDP < 1e-6, `Heavy 64-contact linear momentum relative drift: |Delta P|/|J|=${heavyRelDP} (abs=${heavyDPNorm})`);
   assert.ok(heavyRelDJ < 1e-5, `Heavy 64-contact total angular momentum sum(x x P + L) relative drift: |Delta J|/|J|=${heavyRelDJ} (abs=${heavyDJNorm})`);
+
+  // 50-redundant-contact mesh manifold passivity test (64-segment gear/bearing): must NOT amplify bounce by 50x!
+  const gearPair = [
+    { pos: [0.0, 0.5, 0.0], mass: 1.2, I: [0.04, 0.04, 0.06], v: [2.0, 0.0, 0.0], w: [0.0, 0.0, 6.0] },
+    { pos: [0.34, 0.5, 0.0], mass: 1.2, I: [0.04, 0.04, 0.06], v: [-2.0, 0.0, 0.0], w: [0.0, 0.0, -6.0] }
+  ];
+  const singleManifold = [
+    { a: 0, b: 1, n: [-1.0, 0.0, 0.0], ra: [0.17, 0.02, 0.0], rb: [-0.17, 0.02, 0.0], gap: 0.0, restitution: 0.65 }
+  ];
+  const fiftyManifold = Array.from({ length: 50 }, () => ({ ...singleManifold[0] }));
+  const out1 = runPairwiseRestitutionStep(gearPair, singleManifold);
+  const out50 = runPairwiseRestitutionStep(gearPair, fiftyManifold);
+  const ratio50 = Math.hypot(...out50[0].dp) / Math.max(1e-6, Math.hypot(...out1[0].dp));
+  const dP50 = Math.hypot(out50[0].dp[0] + out50[1].dp[0], out50[0].dp[1] + out50[1].dp[1], out50[0].dp[2] + out50[1].dp[2]);
+  assert.ok(
+    ratio50 > 0.90 && ratio50 <= 1.05 && dP50 < 1e-6,
+    `50-contact redundant manifold must be mesh-resolution invariant (ratio~1, |Delta P|=0): ratio=${ratio50}, |Delta P|=${dP50}`
+  );
 
   // Static & +Inf mass guard test
   const infBodies = [
@@ -330,7 +385,8 @@ function verifyWorkshopNewton3() {
   console.log(
     `[PASS] Newton's 3rd Law & angular momentum conservation: 1v3 |Delta P|=${deltaPNormDirect.toExponential(3)}, `
       + `high-speed |Delta P|=${hsNorm.toExponential(3)}, `
-      + `64-contact heavy |Delta P|=${heavyDPNorm.toExponential(3)} |Delta J_tot|=${heavyDJNorm.toExponential(3)}`
+      + `64-contact heavy |Delta P|=${heavyDPNorm.toExponential(3)} |Delta J_tot|=${heavyDJNorm.toExponential(3)}, `
+      + `50-contact manifold ratio=${ratio50.toFixed(4)} |Delta P|=${dP50.toExponential(3)}`
   );
 }
 

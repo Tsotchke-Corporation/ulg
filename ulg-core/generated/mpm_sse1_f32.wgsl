@@ -43,7 +43,7 @@ struct UnifiedMpmParticleAoS {
 };
 
 fn eshkol_iso_pressure(J: f32, k_vol: f32) -> f32 {
-  return (k_vol * ((J - 1.0) * J));
+  return ((k_vol * (J - 1.0)) * J);
 }
 
 fn eshkol_tait_pressure(j_val: f32, stiffnessPa: f32, gamma: f32) -> f32 {
@@ -87,10 +87,11 @@ fn svd3x3_polar_rot(F: mat3x3<f32>) -> mat3x3<f32> {
   if (!(tr_s > 1.0e-12)) { return eye; }
   var v0 = vec3<f32>(1.0, 0.0, 0.0); var v1 = vec3<f32>(0.0, 1.0, 0.0); var v2 = vec3<f32>(0.0, 0.0, 1.0);
   for (var sw = 0u; sw < 6u; sw = sw + 1u) {
+    if (abs(s01) <= 1.0e-7 * (s00 + s11) && abs(s02) <= 1.0e-7 * (s00 + s22) && abs(s12) <= 1.0e-7 * (s11 + s22)) { break; }
     if (abs(s01) > 1.0e-7 * (s00 + s11)) {
       let tau = (s11 - s00) / (2.0 * s01);
       let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);
-      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;
+      let c = inverseSqrt(1.0 + t * t); let s = t * c;
       let ns00 = c*c*s00 - 2.0*s*c*s01 + s*s*s11; let ns11 = s*s*s00 + 2.0*s*c*s01 + c*c*s11;
       let ns02 = c*s02 - s*s12; let ns12 = s*s02 + c*s12;
       s00 = ns00; s11 = ns11; s01 = 0.0; s02 = ns02; s12 = ns12;
@@ -99,7 +100,7 @@ fn svd3x3_polar_rot(F: mat3x3<f32>) -> mat3x3<f32> {
     if (abs(s02) > 1.0e-7 * (s00 + s22)) {
       let tau = (s22 - s00) / (2.0 * s02);
       let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);
-      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;
+      let c = inverseSqrt(1.0 + t * t); let s = t * c;
       let ns00 = c*c*s00 - 2.0*s*c*s02 + s*s*s22; let ns22 = s*s*s00 + 2.0*s*c*s02 + c*c*s22;
       let ns01 = c*s01 - s*s12; let ns12 = s*s01 + c*s12;
       s00 = ns00; s22 = ns22; s02 = 0.0; s01 = ns01; s12 = ns12;
@@ -108,7 +109,7 @@ fn svd3x3_polar_rot(F: mat3x3<f32>) -> mat3x3<f32> {
     if (abs(s12) > 1.0e-7 * (s11 + s22)) {
       let tau = (s22 - s11) / (2.0 * s12);
       let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);
-      let c = 1.0 / sqrt(1.0 + t * t); let s = t * c;
+      let c = inverseSqrt(1.0 + t * t); let s = t * c;
       let ns11 = c*c*s11 - 2.0*s*c*s12 + s*s*s22; let ns22 = s*s*s11 + 2.0*s*c*s12 + c*c*s22;
       let ns01 = c*s01 - s*s02; let ns02 = s*s01 + c*s02;
       s11 = ns11; s22 = ns22; s12 = 0.0; s01 = ns01; s02 = ns02;
@@ -234,8 +235,9 @@ fn mpm_sse1_cell_sort(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (off_base > dir_len || aid + 1u >= dir_len - off_base) { return; }
   let start = ss_dir[off_base + aid];
   let end_i = ss_dir[off_base + aid + 1u];
-  if (end_i <= start + 1u) { return; }
+  if (end_i <= start) { return; }
   let cnt = end_i - start;
+  if (cnt <= 256u) { return; }
   if (mem_base > dir_len || end_i > dir_len - mem_base) { return; }
   var gap = 1u;
   while (gap < cnt / 3u) { gap = gap * 3u + 1u; }
@@ -263,8 +265,9 @@ fn mpm_sse1_cell_sort(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 var<workgroup> sh_cell_info: vec4<u32>;
 var<workgroup> sh_cell_xyz: vec4<i32>;
+var<workgroup> sh_pidx: array<u32, 256>;
 var<workgroup> sh_fpos_m: array<vec4<f32>, 32>;
-var<workgroup> sh_v_dt: array<vec4<f32>, 32>;
+var<workgroup> sh_mv_eth: array<vec4<f32>, 32>;
 var<workgroup> sh_a0_mcp: array<vec4<f32>, 32>;
 var<workgroup> sh_a1_pin: array<vec4<f32>, 32>;
 var<workgroup> sh_a2_pad: array<vec4<f32>, 32>;
@@ -308,24 +311,62 @@ fn mpm_sse1_cell_reduce_p2g(
   let cxyz = workgroupUniformLoad(&sh_cell_xyz);
   let start = info.x; let cnt = info.y; let mem_base = info.z;
   if (cnt == 0u) { return; }
+  let use_sram_sort = (cnt <= 256u);
+  if (use_sram_sort) {
+    var n_pad = 1u;
+    while (n_pad < cnt) { n_pad = n_pad << 1u; }
+    for (var idx = tid; idx < n_pad; idx = idx + 32u) {
+      var v = 0xffffffffu;
+      if (idx < cnt) { v = ss_dir[mem_base + start + idx]; }
+      sh_pidx[idx] = v;
+    }
+    workgroupBarrier();
+    if (cnt > 1u) {
+      for (var k = 2u; k <= n_pad; k = k << 1u) {
+        for (var j = k >> 1u; j > 0u; j = j >> 1u) {
+          let lo_mask = j - 1u;
+          for (var p = tid; p < (n_pad >> 1u); p = p + 32u) {
+            let idx = ((p & ~lo_mask) << 1u) | (p & lo_mask);
+            let ixj = idx | j;
+            let vi = sh_pidx[idx]; let vj = sh_pidx[ixj];
+            let asc = ((idx & k) == 0u);
+            if ((asc && vi > vj) || (!asc && vi < vj)) {
+              sh_pidx[idx] = vj; sh_pidx[ixj] = vi;
+            }
+          }
+          workgroupBarrier();
+        }
+      }
+    }
+  }
   let bx = cxyz.x; let by = cxyz.y; let bz = cxyz.z;
   let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;
   let cap = mp.counts.x;
   let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;
+  let inv_dx = 1.0 / dx; let inv_dy = 1.0 / dy; let inv_dz = 1.0 / dz;
   let dx_min = min(dx, min(dy, dz));
   let dt = mp.origin_dt.w;
+  let cfl_r = dx_min / max(1.0e-5, dt);
+  let cfl_r2 = 0.14 * cfl_r * cfl_r;
+  let s_dx = -4.0 * dt * inv_dx;
+  let s_dy = -4.0 * dt * inv_dy;
+  let s_dz = -4.0 * dt * inv_dz;
   let n_mats = max(1u, arrayLength(&materials));
   let dir_len = arrayLength(&ss_dir);
   let a_off = i32(tid % 3u); let b_off = i32((tid / 3u) % 3u); let c_off = i32(tid / 9u);
+  let fa_off = f32(a_off); let fb_off = f32(b_off); let fc_off = f32(c_off);
+  let ka0 = select(0.0, 0.75, a_off == 1); let ka1 = select(0.5, -1.0, a_off == 1); let ka2 = 1.5 - 0.5 * fa_off;
+  let kb0 = select(0.0, 0.75, b_off == 1); let kb1 = select(0.5, -1.0, b_off == 1); let kb2 = 1.5 - 0.5 * fb_off;
+  let kc0 = select(0.0, 0.75, c_off == 1); let kc1 = select(0.5, -1.0, c_off == 1); let kc2 = 1.5 - 0.5 * fc_off;
   let is_center = (tid == 13u);
   var m_acc = 0.0; var p_acc = vec3<f32>(0.0);
   var eth_acc = 0.0; var mcp_acc = 0.0; var pinned_any = 0.0;
   for (var base = 0u; base < cnt; base = base + 32u) {
     let chunk = min(32u, cnt - base);
     if (tid < chunk) {
-      let mpos = mem_base + start + base + tid;
       var pi = cap;
-      if (mpos < dir_len) { pi = ss_dir[mpos]; }
+      if (use_sram_sort) { pi = sh_pidx[base + tid]; }
+      else { let mpos = mem_base + start + base + tid; if (mpos < dir_len) { pi = ss_dir[mpos]; } }
       if (pi < cap) {
         let pos_m = p_soa[pi];
         let mass_raw = pos_m.w;
@@ -343,13 +384,12 @@ fn mpm_sse1_cell_reduce_p2g(
           let g_mat = max(0.0, mat.mech.z);
           let cp_mat = max(120.0, mat.thermo.z);
           let k_th = max(0.1, mat.thermo.w);
-          let m_mat = k_mat + 1.3333333 * g_mat;
-          let cfl_r = dx_min / max(1.0e-5, dt);
-          let stiff_scale = min(1.0, (0.14 * rho0 * cfl_r * cfl_r) / max(1.0e5, m_mat));
+          let stiff_scale = min(1.0, (rho0 * cfl_r2) / max(1.0e5, k_mat + 1.3333333 * g_mat));
           let k_num = k_mat * stiff_scale; let g_num = g_mat * stiff_scale;
           let melt_f = clamp(sth.x, 0.0, 1.0); let dmg = clamp(sth.y, 0.0, 1.0);
-          let F = mat3x3<f32>(p_soa[3u * cap + pi].xyz, p_soa[4u * cap + pi].xyz, f2_rep.xyz);
-          let C = mat3x3<f32>(p_soa[6u * cap + pi].xyz, p_soa[7u * cap + pi].xyz, p_soa[8u * cap + pi].xyz);
+          let f0 = p_soa[3u * cap + pi].xyz; let f1 = p_soa[4u * cap + pi].xyz;
+          let c0 = p_soa[6u * cap + pi].xyz; let c1 = p_soa[7u * cap + pi].xyz; let c2 = p_soa[8u * cap + pi].xyz;
+          let F = mat3x3<f32>(f0, f1, f2_rep.xyz);
           let det_f = mat3_det(F);
           let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);
           let intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);
@@ -359,21 +399,21 @@ fn mpm_sse1_cell_reduce_p2g(
           let p_iso = mix(p_solid, p_liq, smoothstep(0.45, 0.85, melt_f));
           let g_eff = g_num * intact_tens;
           let B = F * transpose(F);
-          let j_m23 = pow(J, -2.0 / 3.0);
-          let iso_diag = (B[0].x + B[1].y + B[2].z) * j_m23 * (1.0 / 3.0);
+          let gj = g_eff * pow(J, -2.0 / 3.0);
+          let p_minus_iso = p_iso - (B[0].x + B[1].y + B[2].z) * gj * (1.0 / 3.0);
           let mu_visc = melt_f * min(k_num * dt * 0.25, 2.5e3);
-          let sym_c0 = vec3<f32>(2.0*C[0].x, C[0].y+C[1].x, C[0].z+C[2].x);
-          let sym_c1 = vec3<f32>(C[1].x+C[0].y, 2.0*C[1].y, C[1].z+C[2].y);
-          let sym_c2 = vec3<f32>(C[2].x+C[0].z, C[2].y+C[1].z, 2.0*C[2].z);
-          let tau0 = vec3<f32>(p_iso + g_eff*(B[0].x*j_m23 - iso_diag) + mu_visc*sym_c0.x, g_eff*(B[0].y*j_m23) + mu_visc*sym_c0.y, g_eff*(B[0].z*j_m23) + mu_visc*sym_c0.z);
-          let tau1 = vec3<f32>(g_eff*(B[1].x*j_m23) + mu_visc*sym_c1.x, p_iso + g_eff*(B[1].y*j_m23 - iso_diag) + mu_visc*sym_c1.y, g_eff*(B[1].z*j_m23) + mu_visc*sym_c1.z);
-          let tau2 = vec3<f32>(g_eff*(B[2].x*j_m23) + mu_visc*sym_c2.x, g_eff*(B[2].y*j_m23) + mu_visc*sym_c2.y, p_iso + g_eff*(B[2].z*j_m23 - iso_diag) + mu_visc*sym_c2.z);
-          let A0 = mass * C[0] + tau0 * (-(dt * vol0) * (4.0 / (dx * dx)));
-          let A1 = mass * C[1] + tau1 * (-(dt * vol0) * (4.0 / (dy * dy)));
-          let A2 = mass * C[2] + tau2 * (-(dt * vol0) * (4.0 / (dz * dz)));
-          let gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);
-          let gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);
-          let gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);
+          let t01 = gj * B[0].y + mu_visc * (c0.y + c1.x);
+          let t02 = gj * B[0].z + mu_visc * (c0.z + c2.x);
+          let t12 = gj * B[1].z + mu_visc * (c1.z + c2.y);
+          let tau0 = vec3<f32>(p_minus_iso + gj * B[0].x + mu_visc * (2.0 * c0.x), t01, t02);
+          let tau1 = vec3<f32>(t01, p_minus_iso + gj * B[1].y + mu_visc * (2.0 * c1.y), t12);
+          let tau2 = vec3<f32>(t02, t12, p_minus_iso + gj * B[2].z + mu_visc * (2.0 * c2.z));
+          let A0_dx = (mass * dx) * c0 + tau0 * (vol0 * s_dx);
+          let A1_dy = (mass * dy) * c1 + tau1 * (vol0 * s_dy);
+          let A2_dz = (mass * dz) * c2 + tau2 * (vol0 * s_dz);
+          let gx = clamp((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1, f32(nx) - 2.1);
+          let gy = clamp((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1, f32(ny) - 2.1);
+          let gz = clamp((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1, f32(nz) - 2.1);
           let fx = clamp(gx - f32(bx), 0.0, 2.0);
           let fy = clamp(gy - f32(by), 0.0, 2.0);
           let fz = clamp(gz - f32(bz), 0.0, 2.0);
@@ -382,10 +422,10 @@ fn mpm_sse1_cell_reduce_p2g(
           let dt_temp = clamp(sth.w - 300.0, -299.0, 9500.0);
           let pin_f = select(0.0, 1.0, ((mt.flags & 1u) != 0u) && (melt_f < 0.55));
           sh_fpos_m[tid] = vec4<f32>(fx, fy, fz, mass);
-          sh_v_dt[tid] = vec4<f32>(vel_v0.xyz, dt_temp);
-          sh_a0_mcp[tid] = vec4<f32>(A0, mcp_cond);
-          sh_a1_pin[tid] = vec4<f32>(A1, pin_f);
-          sh_a2_pad[tid] = vec4<f32>(A2, 0.0);
+          sh_mv_eth[tid] = vec4<f32>(mass * vel_v0.xyz, mcp_cond * dt_temp);
+          sh_a0_mcp[tid] = vec4<f32>(A0_dx, mcp_cond);
+          sh_a1_pin[tid] = vec4<f32>(A1_dy, pin_f);
+          sh_a2_pad[tid] = vec4<f32>(A2_dz, 0.0);
         } else { sh_fpos_m[tid] = vec4<f32>(0.0); }
       } else { sh_fpos_m[tid] = vec4<f32>(0.0); }
     }
@@ -394,15 +434,14 @@ fn mpm_sse1_cell_reduce_p2g(
       for (var k = 0u; k < chunk; k = k + 1u) {
         let fm = sh_fpos_m[k]; let mass = fm.w;
         if (mass <= 0.0) { continue; }
-        let wx = bspline_w(fm.x); let wy = bspline_w(fm.y); let wz = bspline_w(fm.z);
-        let w = wx[a_off] * wy[b_off] * wz[c_off];
+        let da = fm.x - ka2; let db = fm.y - kb2; let dc = fm.z - kc2;
+        let w = (ka0 + ka1 * da * da) * (kb0 + kb1 * db * db) * (kc0 + kc1 * dc * dc);
         if (w <= 0.0) { continue; }
-        let v_dt = sh_v_dt[k]; let a0_m = sh_a0_mcp[k]; let a1_p = sh_a1_pin[k]; let a2 = sh_a2_pad[k];
-        let dpos = vec3<f32>((f32(a_off) - fm.x) * dx, (f32(b_off) - fm.y) * dy, (f32(c_off) - fm.z) * dz);
-        let aff = mass * v_dt.xyz + a0_m.xyz * dpos.x + a1_p.xyz * dpos.y + a2.xyz * dpos.z;
+        let mv_e = sh_mv_eth[k]; let a0_m = sh_a0_mcp[k]; let a1_p = sh_a1_pin[k]; let a2 = sh_a2_pad[k];
+        let aff = mv_e.xyz + a0_m.xyz * (fa_off - fm.x) + a1_p.xyz * (fb_off - fm.y) + a2.xyz * (fc_off - fm.z);
         m_acc = m_acc + w * mass;
         p_acc = p_acc + w * aff;
-        if (a0_m.w > 0.0) { let wm = w * a0_m.w; eth_acc = eth_acc + wm * v_dt.w; mcp_acc = mcp_acc + wm; }
+        if (a0_m.w > 0.0) { eth_acc = eth_acc + w * mv_e.w; mcp_acc = mcp_acc + w * a0_m.w; }
         if (is_center && a1_p.w > 0.5) { pinned_any = 1.0; }
       }
     }
@@ -423,6 +462,12 @@ fn mpm_sse1_cell_reduce_p2g(
 @group(0) @binding(2) var<storage, read> cell_corners: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> grid_out: array<vec4<f32>>;
 
+var<workgroup> sh_sse_hdr: vec4<u32>;
+var<workgroup> sh_sse_tmin: vec4<i32>;
+var<workgroup> sh_sse_tdims: vec4<i32>;
+var<workgroup> sh_aid: array<u32, 216>;
+var<workgroup> sh_any_active: atomic<u32>;
+
 fn ss_dir_lookup_o1(c: vec3<i32>, dir_len: u32, tmin: vec3<i32>, tdims: vec3<i32>, lut_off: u32) -> u32 {
   let rel = c - tmin;
   if (rel.x < 0 || rel.y < 0 || rel.z < 0 || rel.x >= tdims.x || rel.y >= tdims.y || rel.z >= tdims.z) {
@@ -434,40 +479,76 @@ fn ss_dir_lookup_o1(c: vec3<i32>, dir_len: u32, tmin: vec3<i32>, tdims: vec3<i32
 }
 
 @compute @workgroup_size(4, 4, 4)
-fn mpm_sse1_node_collect_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn mpm_sse1_node_collect_update(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(global_invocation_id) gid: vec3<u32>
+) {
   let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;
+  if (lidx == 0u) {
+    atomicStore(&sh_any_active, 0u);
+    let dir_len0 = arrayLength(&ss_dir);
+    var valid0 = 0u; var lut0 = 0u;
+    var tmin0 = vec3<i32>(0); var tdims0 = vec3<i32>(0);
+    if (dir_len0 >= 48u && ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) {
+      let aux0 = ss_dir_aux_safe(dir_len0, ss_dir[32u], ss_dir[17u]);
+      if (aux0 != SS_DIR_INVALID_CELL && ss_dir[aux0] == SS_TILE_AUX_MAGIC_U32) {
+        valid0 = 1u;
+        lut0 = ss_dir[aux0 + 1u];
+        tdims0 = vec3<i32>(i32(ss_dir[aux0 + 2u]), i32(ss_dir[aux0 + 3u]), i32(ss_dir[aux0 + 4u]));
+        tmin0 = vec3<i32>(bitcast<i32>(ss_dir[aux0 + 5u]), bitcast<i32>(ss_dir[aux0 + 6u]), bitcast<i32>(ss_dir[aux0 + 7u]));
+      }
+    }
+    sh_sse_hdr = vec4<u32>(valid0, lut0, dir_len0, 0u);
+    sh_sse_tmin = vec4<i32>(tmin0, 0);
+    sh_sse_tdims = vec4<i32>(tdims0, 0);
+  }
+  let hdr = workgroupUniformLoad(&sh_sse_hdr);
+  let tmin = workgroupUniformLoad(&sh_sse_tmin).xyz;
+  let tdims = workgroupUniformLoad(&sh_sse_tdims).xyz;
+  if (hdr.x != 0u) {
+    let lut_off = hdr.y; let dir_len = hdr.z;
+    let base_x = i32(wgid.x * 4u) - 2; let base_y = i32(wgid.y * 4u) - 2; let base_z = i32(wgid.z * 4u) - 2;
+    let max_bx = i32(nx) - 3; let max_by = i32(ny) - 3; let max_bz = i32(nz) - 3;
+    var local_any = 0u;
+    for (var k = lidx; k < 216u; k = k + 64u) {
+      let hx = i32(k % 6u); let hy = i32((k / 6u) % 6u); let hz = i32(k / 36u);
+      let bx = base_x + hx; let by = base_y + hy; let bz = base_z + hz;
+      var aid = SS_DIR_INVALID_CELL;
+      if (bx >= 0 && bx <= max_bx && by >= 0 && by <= max_by && bz >= 0 && bz <= max_bz) {
+        aid = ss_dir_lookup_o1(vec3<i32>(bx, by, bz), dir_len, tmin, tdims, lut_off);
+      }
+      sh_aid[k] = aid;
+      if (aid != SS_DIR_INVALID_CELL) { local_any = 1u; }
+    }
+    if (local_any != 0u) { atomicStore(&sh_any_active, 1u); }
+  }
+  workgroupBarrier();
+  let any_act = atomicLoad(&sh_any_active);
   let ix = gid.x; let iy = gid.y; let iz = gid.z;
   if (ix >= nx || iy >= ny || iz >= nz) { return; }
   let n_idx = (iz * ny + iy) * nx + ix;
   let n_total = mp.grid_dims.w;
-  let dir_len = arrayLength(&ss_dir);
-  var aux = SS_DIR_INVALID_CELL;
-  if (dir_len >= 48u && ss_dir_header_ok(ss_dir[0u], ss_dir[1u], ss_dir[2u])) {
-    aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);
-  }
-  if (aux == SS_DIR_INVALID_CELL || ss_dir[aux] != SS_TILE_AUX_MAGIC_U32) {
+  if (hdr.x == 0u || any_act == 0u) {
     grid_out[n_idx] = vec4<f32>(0.0);
     grid_out[n_total + n_idx] = vec4<f32>(mp.fsi1.w, 0.0, 0.0, 0.0);
     return;
   }
-  let lut_off = ss_dir[aux + 1u];
-  let tdims = vec3<i32>(i32(ss_dir[aux + 2u]), i32(ss_dir[aux + 3u]), i32(ss_dir[aux + 4u]));
-  let tmin = vec3<i32>(bitcast<i32>(ss_dir[aux + 5u]), bitcast<i32>(ss_dir[aux + 6u]), bitcast<i32>(ss_dir[aux + 7u]));
   let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;
   let cc_len = arrayLength(&cell_corners);
   var m_acc = 0.0; var p_acc = vec3<f32>(0.0);
   var eth_acc = 0.0; var mcp_acc = 0.0; var is_pinned = false;
-  let bx_min = max(0, i32(ix) - 2); let bx_max = min(i32(nx) - 3, i32(ix));
-  let by_min = max(0, i32(iy) - 2); let by_max = min(i32(ny) - 3, i32(iy));
-  let bz_min = max(0, i32(iz) - 2); let bz_max = min(i32(nz) - 3, i32(iz));
-  for (var bz = bz_min; bz <= bz_max; bz = bz + 1) {
-    let c_off = u32(i32(iz) - bz);
-    for (var by = by_min; by <= by_max; by = by + 1) {
-      let b_off = u32(i32(iy) - by);
-      for (var bx = bx_min; bx <= bx_max; bx = bx + 1) {
-        let aid = ss_dir_lookup_o1(vec3<i32>(bx, by, bz), dir_len, tmin, tdims, lut_off);
+  for (var dz_i = 0u; dz_i < 3u; dz_i = dz_i + 1u) {
+    let c_off = 2u - dz_i;
+    let hz_base = (lid.z + dz_i) * 36u;
+    for (var dy_i = 0u; dy_i < 3u; dy_i = dy_i + 1u) {
+      let b_off = 2u - dy_i;
+      let hy_base = hz_base + (lid.y + dy_i) * 6u + lid.x;
+      for (var dx_i = 0u; dx_i < 3u; dx_i = dx_i + 1u) {
+        let aid = sh_aid[hy_base + dx_i];
         if (aid == SS_DIR_INVALID_CELL) { continue; }
-        let a_off = u32(i32(ix) - bx);
+        let a_off = 2u - dx_i;
         let corner = (c_off * 3u + b_off) * 3u + a_off;
         let ci = (aid * 27u + corner) * 2u;
         if (ci + 1u >= cc_len) { continue; }
@@ -495,7 +576,7 @@ fn mpm_sse1_node_collect_update(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let dt = mp.origin_dt.w;
   v.y = v.y + mp.spacing_g.w * dt;
-  v = v * exp(-max(0.0, mp.scale_fric.w) * dt);
+  if (mp.scale_fric.w > 0.0) { v = v * exp(-mp.scale_fric.w * dt); }
   let y_world = mp.origin_dt.y + f32(iy) * dy;
   let mu = max(0.0, mp.scale_fric.z);
   if ((iy <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0) {
@@ -552,33 +633,42 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dx_min = min(dx, min(dy, dz));
   let nx = mp.grid_dims.x; let ny = mp.grid_dims.y; let nz = mp.grid_dims.z;
   let n_total = mp.grid_dims.w;
-  let gx = clamp((pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);
-  let gy = clamp((pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);
-  let gz = clamp((pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);
+  let inv_dx = 1.0 / dx; let inv_dy = 1.0 / dy; let inv_dz = 1.0 / dz;
+  let gx = clamp((pos_m.x - mp.origin_dt.x) * inv_dx, 1.1, f32(nx) - 2.1);
+  let gy = clamp((pos_m.y - mp.origin_dt.y) * inv_dy, 1.1, f32(ny) - 2.1);
+  let gz = clamp((pos_m.z - mp.origin_dt.z) * inv_dz, 1.1, f32(nz) - 2.1);
   let bx = i32(clamp(i32(floor(gx - 0.5)), 0, i32(nx) - 3));
   let by = i32(clamp(i32(floor(gy - 0.5)), 0, i32(ny) - 3));
   let bz = i32(clamp(i32(floor(gz - 0.5)), 0, i32(nz) - 3));
   let fx = gx - f32(bx); let fy = gy - f32(by); let fz = gz - f32(bz);
-  let wx = bspline_w(fx); let wy = bspline_w(fy); let wz = bspline_w(fz);
-  let inv_d_scale = vec3<f32>(4.0 / (dx * dx), 4.0 / (dy * dy), 4.0 / (dz * dz));
+  let wx = max(bspline_w(fx), vec3<f32>(0.0));
+  let wy = max(bspline_w(fy), vec3<f32>(0.0));
+  let wz = max(bspline_w(fz), vec3<f32>(0.0));
+  let wxd = wx * (vec3<f32>(-fx, 1.0 - fx, 2.0 - fx) * (4.0 * inv_dx));
+  let wyd = wy * (vec3<f32>(-fy, 1.0 - fy, 2.0 - fy) * (4.0 * inv_dy));
+  let wzd = wz * (vec3<f32>(-fz, 1.0 - fz, 2.0 - fz) * (4.0 * inv_dz));
   var v_new = vec3<f32>(0.0);
   var c0 = vec3<f32>(0.0); var c1 = vec3<f32>(0.0); var c2 = vec3<f32>(0.0);
   var t_grid_sum = 0.0; var t_w_sum = 0.0;
-  for (var a = 0; a < 3; a = a + 1) {
-    let ix = u32(bx + a); let wa = wx[a];
+  for (var c = 0; c < 3; c = c + 1) {
+    let z_base = u32(bz + c) * ny;
+    var pv = vec3<f32>(0.0); var pc0 = vec3<f32>(0.0); var pc1 = vec3<f32>(0.0);
+    var ptg = 0.0; var ptw = 0.0;
     for (var b_i = 0; b_i < 3; b_i = b_i + 1) {
-      let iy = u32(by + b_i); let wab = wa * wy[b_i];
-      for (var c = 0; c < 3; c = c + 1) {
-        let iz = u32(bz + c); let w = wab * wz[c];
-        if (w <= 0.0) { continue; }
-        let n_idx = (iz * ny + iy) * nx + ix;
-        let vn = grid_out[n_idx].xyz; let gth = grid_out[n_total + n_idx];
-        v_new = v_new + w * vn;
-        let dd = vec3<f32>((f32(a) - fx) * dx, (f32(b_i) - fy) * dy, (f32(c) - fz) * dz) * inv_d_scale * w;
-        c0 = c0 + vn * dd.x; c1 = c1 + vn * dd.y; c2 = c2 + vn * dd.z;
-        if (gth.y > 0.5) { t_grid_sum = t_grid_sum + w * gth.x; t_w_sum = t_w_sum + w; }
-      }
+      let rb = (z_base + u32(by + b_i)) * nx + u32(bx);
+      let v0 = grid_out[rb].xyz; let v1 = grid_out[rb + 1u].xyz; let v2 = grid_out[rb + 2u].xyz;
+      let g0 = grid_out[n_total + rb]; let g1 = grid_out[n_total + rb + 1u]; let g2 = grid_out[n_total + rb + 2u];
+      let rv = wx.x * v0 + wx.y * v1 + wx.z * v2;
+      let rc0 = wxd.x * v0 + wxd.y * v1 + wxd.z * v2;
+      let wyb = wy[b_i];
+      pv = pv + wyb * rv; pc0 = pc0 + wyb * rc0; pc1 = pc1 + wyd[b_i] * rv;
+      let f0 = select(0.0, wx.x, g0.y > 0.5); let f1 = select(0.0, wx.y, g1.y > 0.5); let f2 = select(0.0, wx.z, g2.y > 0.5);
+      ptg = ptg + wyb * (f0 * g0.x + f1 * g1.x + f2 * g2.x);
+      ptw = ptw + wyb * (f0 + f1 + f2);
     }
+    let wzc = wz[c];
+    v_new = v_new + wzc * pv; c0 = c0 + wzc * pc0; c1 = c1 + wzc * pc1; c2 = c2 + wzd[c] * pv;
+    t_grid_sum = t_grid_sum + wzc * ptg; t_w_sum = t_w_sum + wzc * ptw;
   }
   var melt_f = clamp(sth.x, 0.0, 1.0); var dmg = clamp(sth.y, 0.0, 1.0);
   var eq_pl = max(0.0, sth.z); var t_p = max(1.9, sth.w);
@@ -637,23 +727,32 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cfl_r = dx_min / max(1.0e-5, dt);
     let stiff_scale = min(1.0, (0.14 * rho0 * cfl_r * cfl_r) / max(1.0e5, m_mat));
     let g_num = g_mat * stiff_scale;
-    let R = svd3x3_polar_rot(F_new);
-    let U_sym = transpose(R) * F_new;
-    let tr_e = (U_sym[0].x + U_sym[1].y + U_sym[2].z - 3.0) * (1.0 / 3.0);
-    let d0 = vec3<f32>(U_sym[0].x - 1.0 - tr_e, U_sym[0].y, U_sym[0].z);
-    let d1 = vec3<f32>(U_sym[1].x, U_sym[1].y - 1.0 - tr_e, U_sym[1].z);
-    let d2 = vec3<f32>(U_sym[2].x, U_sym[2].y, U_sym[2].z - 1.0 - tr_e);
-    let dev_norm = sqrt(max(0.0, dot(d0, d0) + dot(d1, d1) + dot(d2, d2)));
     let eps_y = sig_y0 / max(1.0e5, 2.0 * max(1.0e5, g_num));
-    if (dev_norm > eps_y && dev_norm > 1.0e-6) {
-      let shrink = eps_y / dev_norm;
-      eq_pl = eq_pl + (dev_norm - eps_y);
-      let U_ret = mat3x3<f32>(
-        vec3<f32>(1.0 + tr_e + d0.x * shrink, d0.y * shrink, d0.z * shrink),
-        vec3<f32>(d1.x * shrink, 1.0 + tr_e + d1.y * shrink, d1.z * shrink),
-        vec3<f32>(d2.x * shrink, d2.y * shrink, 1.0 + tr_e + d2.z * shrink)
-      );
-      F_new = R * U_ret;
+    var run_svd = !(det_trial > 0.0) || !(eps_y >= 3.0e-3);
+    if (!run_svd) {
+      let tr_ftf = dot(F_new[0], F_new[0]) + dot(F_new[1], F_new[1]) + dot(F_new[2], F_new[2]);
+      let dev2_ub = tr_ftf - 3.0 * pow(det_trial, 2.0 / 3.0);
+      let eps_safe = 0.95 * eps_y;
+      run_svd = !(dev2_ub + 8.0e-6 * tr_ftf <= eps_safe * eps_safe);
+    }
+    if (run_svd) {
+      let R = svd3x3_polar_rot(F_new);
+      let U_sym = transpose(R) * F_new;
+      let tr_e = (U_sym[0].x + U_sym[1].y + U_sym[2].z - 3.0) * (1.0 / 3.0);
+      let d0 = vec3<f32>(U_sym[0].x - 1.0 - tr_e, U_sym[0].y, U_sym[0].z);
+      let d1 = vec3<f32>(U_sym[1].x, U_sym[1].y - 1.0 - tr_e, U_sym[1].z);
+      let d2 = vec3<f32>(U_sym[2].x, U_sym[2].y, U_sym[2].z - 1.0 - tr_e);
+      let dev_norm = sqrt(max(0.0, dot(d0, d0) + dot(d1, d1) + dot(d2, d2)));
+      if (dev_norm > eps_y && dev_norm > 1.0e-6) {
+        let shrink = eps_y / dev_norm;
+        eq_pl = eq_pl + (dev_norm - eps_y);
+        let U_ret = mat3x3<f32>(
+          vec3<f32>(1.0 + tr_e + d0.x * shrink, d0.y * shrink, d0.z * shrink),
+          vec3<f32>(d1.x * shrink, 1.0 + tr_e + d1.y * shrink, d1.z * shrink),
+          vec3<f32>(d2.x * shrink, d2.y * shrink, 1.0 + tr_e + d2.z * shrink)
+        );
+        F_new = R * U_ret;
+      }
     }
   }
   p_soa[pi] = vec4<f32>(pos_new, mass);

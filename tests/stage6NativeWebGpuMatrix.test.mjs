@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   NATIVE_WEBGPU_MATRIX_ARMS,
@@ -503,7 +506,7 @@ test('reaction strict-gate native arm retries adapter enumeration briefly and re
 });
 
 test('native matrix process lock rejects overlap and releases its owned lock', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-matrix-lock-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-matrix-lock-'));
   const lockPath = path.join(root, 'matrix.lock');
   const moduleUrl = pathToFileURL(path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -558,7 +561,7 @@ try {
 });
 
 test('native matrix stops after unsafe owned-group cleanup and retains its exact fixture lock', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-unsafe-cleanup-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-unsafe-cleanup-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -658,7 +661,7 @@ test('native matrix stops after unsafe owned-group cleanup and retains its exact
 });
 
 test('native matrix rejects runner artifact metadata that changes before its reread', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-artifact-reread-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-artifact-reread-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -722,7 +725,7 @@ test('native matrix rejects runner artifact metadata that changes before its rer
 });
 
 test('native matrix cancellation during source attestation launches no native arm', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-attestation-abort-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-attestation-abort-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -771,7 +774,7 @@ test('native matrix cancellation during source attestation launches no native ar
 });
 
 test('native matrix final fingerprint rejects mutation during post-execution attestation', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-final-fingerprint-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-final-fingerprint-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -847,7 +850,7 @@ test('native matrix final fingerprint rejects mutation during post-execution att
 });
 
 test('native source attestation decodes Vite raw modules and matches every pinned local file', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-source-attestation-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-source-attestation-'));
   try {
     const expectedPolicy = createNativeWebGpuMatrixCommandPolicy();
     const contents = await writeFixtureViteSources(root, expectedPolicy);
@@ -901,7 +904,7 @@ test('native source attestation decodes Vite raw modules and matches every pinne
 });
 
 test('native source attestation fails closed on transformed-edge ambiguity and raw parity drift', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-transform-edge-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-transform-edge-'));
   try {
     const policy = createNativeWebGpuMatrixCommandPolicy();
     const rawSources = await writeFixtureViteSources(root, policy);
@@ -968,7 +971,7 @@ test('native source attestation fails closed on transformed-edge ambiguity and r
 });
 
 test('native matrix scrubs inherited diagnostic overrides before applying fixed arm policies', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-iron-contact-env-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-iron-contact-env-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -1123,7 +1126,7 @@ test('native matrix evaluator rejects per-command and aggregate output-budget dr
 });
 
 test('native matrix rejects output collisions before creating a writer or runner', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-matrix-collision-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-matrix-collision-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(
@@ -1164,7 +1167,7 @@ test('native matrix rejects output collisions before creating a writer or runner
 });
 
 test('native matrix supplies bounded output capture and stops before the next exhausted command', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-output-budget-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-output-budget-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');
@@ -1225,7 +1228,7 @@ test('native matrix supplies bounded output capture and stops before the next ex
 });
 
 test('native matrix default process runner exhausts the shared aggregate before a next arm launches', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'ulg-native-default-output-budget-'));
+  const root = await mkdtemp(path.join(CANONICAL_TMPDIR, 'ulg-native-default-output-budget-'));
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
   const receiptPath = path.join(root, 'receipts', 'native-receipt.json');

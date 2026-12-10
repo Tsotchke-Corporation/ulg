@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -10,6 +11,8 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+const CANONICAL_TMPDIR = realpathSync(os.tmpdir());
 
 import {
   EXTRACTION_PRESENTATION_COUNTERS_SCHEMA,
@@ -1417,7 +1420,7 @@ function runGit(repoDir, args) {
 
 test('producer prewrites failure and authenticates only external artifacts', async () => {
   const root = await mkdtemp(
-    path.join(os.tmpdir(), 'ulg-interactive-producer-')
+    path.join(CANONICAL_TMPDIR, 'ulg-interactive-producer-')
   );
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'artifacts');
@@ -1616,7 +1619,7 @@ test('producer prewrites failure and authenticates only external artifacts', asy
 
 test('paired-v2 producer route invokes its route-bound command through the fixture runner', async () => {
   const root = await mkdtemp(
-    path.join(os.tmpdir(), 'ulg-interactive-paired-producer-')
+    path.join(CANONICAL_TMPDIR, 'ulg-interactive-paired-producer-')
   );
   const repoDir = path.join(root, 'repo');
   const artifactDir = path.join(root, 'paired-artifacts');

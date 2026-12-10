@@ -428,13 +428,29 @@ window.__RUN_PHASE2_WEBGPU__ = async () => {
     const vayHiRes = await accOp.step({ dt: 2e-8, nSubsteps: 200, pusherMode: 0, bField: [0, 0, 8.33] });
     const vayHiRelErr = Math.abs(vayHiRes.meanGamma - gamHi) / gamHi;
     assert(vayHiRelErr < 1e-5, 'GPU Vay ultra-relativistic (gamma=5000) |dgam|/gam0 exceeded 1e-5: ' + vayHiRelErr);
+
+    // Extreme cosmic-ray regime (gamma = 1e15) + non-zero E + B = 0 overflow-free Vay test
+    const gamExtreme = 1e15;
+    const uExtMag = cLight * gamExtreme;
+    const uExt0 = new Float32Array(nBeam * 4);
+    for (let i = 0; i < nBeam; i++) {
+      const ang = (2.0 * Math.PI * i) / nBeam;
+      uExt0[4 * i + 0] = uExtMag * Math.cos(ang);
+      uExt0[4 * i + 1] = uExtMag * Math.sin(ang);
+      uExt0[4 * i + 2] = 0.0;
+      uExt0[4 * i + 3] = gamExtreme;
+    }
+    accOp.uploadBeam(posQm, uExt0);
+    const vayExtRes = await accOp.step({ dt: 1e-8, nSubsteps: 20, pusherMode: 0, eField: [1e6, 0, 0], bField: [0, 0, 0] });
+    const vayExtRelErr = Math.abs(vayExtRes.meanGamma - gamExtreme) / gamExtreme;
+    assert(Number.isFinite(vayExtRes.meanGamma) && vayExtRelErr < 1e-4, 'GPU Vay gamma=1e15 + E!=0, B=0 overflow/drift: meanGamma=' + vayExtRes.meanGamma + ' relErr=' + vayExtRelErr);
     accOp.destroy();
 
     return {
       fvm: { pStar, minPressure: fvmRes.minPressure, relDM, relDE },
       neutronics: { kEff: nucEig.kEff, periodicKEff: nucPerEig.kEff, totalPrecursors: nucTrans.totalPrecursors, precSweepRatio16v4: precRatio },
       chemistry: { maxElemErr, minSpecies, co2Final: chemRes.spec0[2], feoFinal: chemRes.spec1[1], zeroSpeciesStiffFeO: chemZeroRes.spec1[1] },
-      accelerator: { gamma0: gam0, vayRelErr, borisRelErr, vayLow100msRelErr: vayLowRelErr, vayGamma5000RelErr: vayHiRelErr }
+      accelerator: { gamma0: gam0, vayRelErr, borisRelErr, vayLow100msRelErr: vayLowRelErr, vayGamma5000RelErr: vayHiRelErr, vayGamma1e15RelErr: vayExtRelErr }
     };
   });
 
@@ -695,10 +711,18 @@ def _emit_dec_wgsl_fallback(wgsl_dir: Path):
 
 
 def _ensure_fac_bin():
-    if FAC_BIN.is_file():
-        return
-    cc = _find_cc()
     comp_dir = WT / "ulg-core/compiler"
+    src_deps = [
+        comp_dir / "vm_wgsl_emitter.c",
+        comp_dir / "eshkol_multiphysics_emitter.c",
+        comp_dir / "eshkol_facilities_emitter.c",
+        WT / "ulg-core/tests/test_phase2_facilities.c",
+    ]
+    if FAC_BIN.is_file():
+        bin_mtime = FAC_BIN.stat().st_mtime
+        if all(p.stat().st_mtime <= bin_mtime for p in src_deps if p.is_file()):
+            return
+    cc = _find_cc()
     FAC_BIN.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
@@ -790,8 +814,12 @@ def main():
             if sync_playwright is not None:
                 with sync_playwright() as p:
                     launch_kwargs = {"headless": True, "args": chrome_args}
-                    if is_linux and os.path.exists("/usr/bin/google-chrome"):
-                        launch_kwargs["executable_path"] = "/usr/bin/google-chrome"
+                    linux_chrome = next(
+                        (cand for cand in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if os.path.exists(cand)),
+                        None,
+                    )
+                    if is_linux and linux_chrome:
+                        launch_kwargs["executable_path"] = linux_chrome
                     else:
                         launch_kwargs["channel"] = "chrome"
                     browser = p.chromium.launch(**launch_kwargs)
@@ -813,11 +841,12 @@ const port = Number(portStr);
 const chromeArgs = JSON.parse(argsJson);
 const req = createRequire(wt + '/package.json');
 const pw = req('playwright');
-const chromePath = process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  : '/usr/bin/google-chrome';
+const chromeCandidates = process.platform === 'darwin'
+  ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+  : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+const chromePath = chromeCandidates.find((p) => fs.existsSync(p));
 const browser = await pw.chromium.launch({
-  executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
+  executablePath: chromePath,
   headless: true,
   args: chromeArgs
 });

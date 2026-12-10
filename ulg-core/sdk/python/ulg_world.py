@@ -24,8 +24,18 @@ from pathlib import Path
 from typing import Any, Sequence
 
 ULG_WORLD_ABI_VERSION = 0x00020000
+ULG_MULTIPHYSICS_ABI_VERSION = 0x00020100
 ULG_ESHKOL_ABI_V2_CACHE_TAG = "abi2h32s6a16"
 ULG_WORLD_ABI_FINGERPRINT = "ulg-world-v2:abi2h32s6a16"
+ULG_MP_FVM_MAX_CFL = 0.45
+ULG_MP_C_LIGHT_SI = 299792458.0
+ULG_MP_MU0_SI = 1.25663706212e-6
+ULG_MP_EPS0_SI = 8.8541878128e-12
+ULG_MP_PUSHER_VAY = 0
+ULG_MP_PUSHER_BORIS = 1
+ULG_MP_NUC_MODE_EIGENVALUE_PREC = 0
+ULG_MP_NUC_MODE_TRANSIENT = 1
+ULG_CHEM_SPECIES_NAMES = ("CH4", "O2", "CO2", "H2O", "N2", "Fe", "FeO", "H2")
 
 # Fail-closed status codes matching ulg_world_abi.h
 ULG_OK = 0
@@ -225,6 +235,180 @@ class UlgGpuTelemetry(ctypes.Structure):
         ("achieved_gflops", ctypes.c_double),
         ("achieved_gbps", ctypes.c_double),
         ("device_name", ctypes.c_char * 128),
+    ]
+
+
+# ---- Additive v2.1 Multiphysics C Struct Mirrors ----
+
+
+class UlgMpFvmConfig(ctypes.Structure):
+    _fields_ = [
+        ("n_cells", ctypes.c_uint32),
+        ("nx", ctypes.c_uint32),
+        ("ny", ctypes.c_uint32),
+        ("nz", ctypes.c_uint32),
+        ("n_vars", ctypes.c_uint32),
+        ("n_steps", ctypes.c_uint32),
+        ("bc_mode", ctypes.c_uint32),
+        ("use_gpu", ctypes.c_uint32),
+        ("dx", ctypes.c_double),
+        ("dy", ctypes.c_double),
+        ("dz", ctypes.c_double),
+        ("dt", ctypes.c_double),
+        ("gamma", ctypes.c_double),
+        ("cfl_max", ctypes.c_double),
+        ("rho_floor", ctypes.c_double),
+        ("p_floor", ctypes.c_double),
+    ]
+
+
+class UlgMpFvmStats(ctypes.Structure):
+    _fields_ = [
+        ("steps_executed", ctypes.c_uint32),
+        ("used_gpu", ctypes.c_uint32),
+        ("min_rho", ctypes.c_double),
+        ("min_p", ctypes.c_double),
+        ("max_cfl", ctypes.c_double),
+        ("total_mass", ctypes.c_double),
+        ("total_energy", ctypes.c_double),
+        ("rel_mass_drift", ctypes.c_double),
+        ("rel_energy_drift", ctypes.c_double),
+        ("gpu_time_ns", ctypes.c_uint64),
+        ("host_time_ns", ctypes.c_uint64),
+    ]
+
+
+class UlgMpNeutronicsConfig(ctypes.Structure):
+    _fields_ = [
+        ("n_cells", ctypes.c_uint32),
+        ("n_energy_groups", ctypes.c_uint32),
+        ("n_steps", ctypes.c_uint32),
+        ("bc_mode", ctypes.c_uint32),
+        ("mode", ctypes.c_uint32),
+        ("use_keff_scaling", ctypes.c_uint32),
+        ("max_power_iters", ctypes.c_uint32),
+        ("reserved0", ctypes.c_uint32),
+        ("dx", ctypes.c_double),
+        ("dt", ctypes.c_double),
+        ("k_ref", ctypes.c_double),
+        ("keff_tol", ctypes.c_double),
+        ("D", ctypes.c_double * 6),
+        ("sigma_t", ctypes.c_double * 6),
+        ("nu_sigma_f", ctypes.c_double * 6),
+        ("chi", ctypes.c_double * 6),
+        ("sigma_s", ctypes.c_double * 36),
+        ("inv_v", ctypes.c_double * 6),
+        ("beta", ctypes.c_double * 6),
+        ("lam", ctypes.c_double * 6),
+    ]
+
+
+class UlgMpNeutronicsStats(ctypes.Structure):
+    _fields_ = [
+        ("steps_executed", ctypes.c_uint32),
+        ("power_iters", ctypes.c_uint32),
+        ("k_eff", ctypes.c_double),
+        ("k_eff_residual", ctypes.c_double),
+        ("max_precursor_eq_err", ctypes.c_double),
+        ("total_fission_rate", ctypes.c_double),
+        ("total_flux", ctypes.c_double),
+        ("total_precursors", ctypes.c_double),
+        ("min_flux", ctypes.c_double),
+        ("min_precursor", ctypes.c_double),
+    ]
+
+
+class UlgMpChemConfig(ctypes.Structure):
+    _fields_ = [
+        ("n_cells", ctypes.c_uint32),
+        ("n_steps", ctypes.c_uint32),
+        ("dt", ctypes.c_double),
+        ("temp_k", ctypes.c_double),
+        ("cell_temp_k", ctypes.POINTER(ctypes.c_double)),
+        ("A_pre", ctypes.c_double * 3),
+        ("b_exp", ctypes.c_double * 3),
+        ("Ea_R", ctypes.c_double * 3),
+        ("K_eq_inv", ctypes.c_double * 3),
+    ]
+
+
+class UlgMpChemStats(ctypes.Structure):
+    _fields_ = [
+        ("steps_executed", ctypes.c_uint32),
+        ("fallback_substeps", ctypes.c_uint32),
+        ("max_stiffness_kfh", ctypes.c_double),
+        ("max_elem_rel_err", ctypes.c_double),
+        ("elem_err_c", ctypes.c_double),
+        ("elem_err_h", ctypes.c_double),
+        ("elem_err_o", ctypes.c_double),
+        ("elem_err_n", ctypes.c_double),
+        ("elem_err_fe", ctypes.c_double),
+        ("min_concentration", ctypes.c_double),
+    ]
+
+
+class UlgMpAccelConfig(ctypes.Structure):
+    _fields_ = [
+        ("n_particles", ctypes.c_uint32),
+        ("n_steps", ctypes.c_uint32),
+        ("pusher_mode", ctypes.c_uint32),
+        ("use_gpu", ctypes.c_uint32),
+        ("dt", ctypes.c_double),
+        ("c_light", ctypes.c_double),
+        ("E_field", ctypes.c_double * 3),
+        ("B_field", ctypes.c_double * 3),
+    ]
+
+
+class UlgMpAccelStats(ctypes.Structure):
+    _fields_ = [
+        ("steps_executed", ctypes.c_uint32),
+        ("used_gpu", ctypes.c_uint32),
+        ("max_gamma", ctypes.c_double),
+        ("min_gamma", ctypes.c_double),
+        ("mean_gamma", ctypes.c_double),
+        ("max_rel_gamma_drift", ctypes.c_double),
+        ("max_rel_gm1_drift", ctypes.c_double),
+        ("gpu_time_ns", ctypes.c_uint64),
+        ("host_time_ns", ctypes.c_uint64),
+    ]
+
+
+class UlgMpDecConfig(ctypes.Structure):
+    _fields_ = [
+        ("nx", ctypes.c_uint32),
+        ("ny", ctypes.c_uint32),
+        ("nz", ctypes.c_uint32),
+        ("max_iters", ctypes.c_uint32),
+        ("pre_smooth", ctypes.c_uint32),
+        ("post_smooth", ctypes.c_uint32),
+        ("coarse_sweeps", ctypes.c_uint32),
+        ("stress_bc_mode", ctypes.c_uint32),
+        ("domain_len", ctypes.c_double * 3),
+        ("tol", ctypes.c_double),
+        ("mu0", ctypes.c_double),
+        ("eps0", ctypes.c_double),
+        ("b_field", ctypes.POINTER(ctypes.c_double)),
+        ("mu_r", ctypes.POINTER(ctypes.c_double)),
+        ("eps_r", ctypes.POINTER(ctypes.c_double)),
+        ("body_mask", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class UlgMpDecStats(ctypes.Structure):
+    _fields_ = [
+        ("iterations", ctypes.c_uint32),
+        ("converged", ctypes.c_uint32),
+        ("mg_levels", ctypes.c_uint32),
+        ("reserved0", ctypes.c_uint32),
+        ("initial_residual", ctypes.c_double),
+        ("final_residual", ctypes.c_double),
+        ("relative_residual", ctypes.c_double),
+        ("contrast_ratio", ctypes.c_double),
+        ("maxwell_force", ctypes.c_double * 3),
+        ("maxwell_force_mag", ctypes.c_double),
+        ("electrostatic_energy", ctypes.c_double),
+        ("magnetic_energy", ctypes.c_double),
     ]
 
 
@@ -507,6 +691,100 @@ def load_libulg_core(lib_path: str | Path | None = None) -> ctypes.CDLL:
     lib.ulg_world_dlpack_free.argtypes = [ctypes.POINTER(DLManagedTensor)]
     lib.ulg_world_dlpack_free.restype = None
 
+    # ---- Additive v2.1 Multiphysics & Exact Adjoint ABI ----
+
+    _dbl_p = ctypes.POINTER(ctypes.c_double)
+    _u8_p = ctypes.POINTER(ctypes.c_uint8)
+
+    lib.ulg_mp_abi_version.argtypes = []
+    lib.ulg_mp_abi_version.restype = ctypes.c_uint32
+
+    lib.ulg_mp_metal_available.argtypes = []
+    lib.ulg_mp_metal_available.restype = ctypes.c_int
+
+    lib.ulg_mp_metal_device_name.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.ulg_mp_metal_device_name.restype = ctypes.c_int
+
+    lib.ulg_mp_fvm_config_init.argtypes = [ctypes.POINTER(UlgMpFvmConfig)]
+    lib.ulg_mp_fvm_config_init.restype = None
+
+    lib.ulg_mp_step_fvm_hllc.argtypes = [
+        ctypes.POINTER(UlgMpFvmConfig),
+        _dbl_p,
+        ctypes.POINTER(UlgMpFvmStats),
+    ]
+    lib.ulg_mp_step_fvm_hllc.restype = ctypes.c_int32
+
+    lib.ulg_mp_fvm_adjoint.argtypes = [
+        ctypes.POINTER(UlgMpFvmConfig),
+        _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p, _dbl_p,
+    ]
+    lib.ulg_mp_fvm_adjoint.restype = ctypes.c_int32
+
+    lib.ulg_mp_neutronics_config_init.argtypes = [
+        ctypes.POINTER(UlgMpNeutronicsConfig),
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.ulg_mp_neutronics_config_init.restype = None
+
+    lib.ulg_mp_step_neutronics_6group.argtypes = [
+        ctypes.POINTER(UlgMpNeutronicsConfig),
+        _dbl_p,
+        _dbl_p,
+        ctypes.POINTER(UlgMpNeutronicsStats),
+    ]
+    lib.ulg_mp_step_neutronics_6group.restype = ctypes.c_int32
+
+    lib.ulg_mp_chem_config_init.argtypes = [ctypes.POINTER(UlgMpChemConfig)]
+    lib.ulg_mp_chem_config_init.restype = None
+
+    lib.ulg_mp_step_chemistry_rosenbrock2.argtypes = [
+        ctypes.POINTER(UlgMpChemConfig),
+        _dbl_p,
+        ctypes.POINTER(UlgMpChemStats),
+    ]
+    lib.ulg_mp_step_chemistry_rosenbrock2.restype = ctypes.c_int32
+
+    lib.ulg_mp_accel_config_init.argtypes = [ctypes.POINTER(UlgMpAccelConfig)]
+    lib.ulg_mp_accel_config_init.restype = None
+
+    lib.ulg_mp_step_accel_vay_boris.argtypes = [
+        ctypes.POINTER(UlgMpAccelConfig),
+        _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p,
+        ctypes.POINTER(UlgMpAccelStats),
+    ]
+    lib.ulg_mp_step_accel_vay_boris.restype = ctypes.c_int32
+
+    lib.ulg_mp_vay_adjoint.argtypes = [
+        ctypes.POINTER(UlgMpAccelConfig),
+        _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p,
+        _dbl_p, _dbl_p,
+    ]
+    lib.ulg_mp_vay_adjoint.restype = ctypes.c_int32
+
+    lib.ulg_mp_dec_config_init.argtypes = [
+        ctypes.POINTER(UlgMpDecConfig),
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.ulg_mp_dec_config_init.restype = None
+
+    lib.ulg_mp_solve_dec_potential.argtypes = [
+        ctypes.POINTER(UlgMpDecConfig),
+        _dbl_p, _dbl_p, _u8_p, _dbl_p, _dbl_p,
+        ctypes.POINTER(UlgMpDecStats),
+    ]
+    lib.ulg_mp_solve_dec_potential.restype = ctypes.c_int32
+
     abi = lib.ulg_world_abi_version()
     if abi != ULG_WORLD_ABI_VERSION:
         raise UlgAbiMismatchError(
@@ -764,6 +1042,7 @@ class UlgWorld:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
+
 
     def _get_raw_view(self) -> UlgParticleSoAView:
         self._ensure_open()
@@ -1310,6 +1589,10 @@ class UlgWorldEnv:
     def is_cow_shared(self) -> bool:
         return self._world.is_cow_shared()
 
+    @property
+    def multiphysics(self) -> UlgMultiphysicsClient:
+        return UlgMultiphysicsClient(_lib=self._world._lib)
+
     def close(self) -> None:
         self._world.close()
 
@@ -1318,6 +1601,7 @@ class UlgWorldEnv:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
+
 
 
 class UlgBatchedWorldEnv:
@@ -1396,3 +1680,621 @@ class UlgBatchedWorldEnv:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
+
+
+# ---- Additive v2.1 Native Multiphysics & Reverse-Mode Adjoint Client ----
+
+
+def _check_finite_seq(vals: Sequence[float], name: str) -> list[float]:
+    out = []
+    for v in vals:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{name} must contain finite numbers")
+        fv = float(v)
+        if not math.isfinite(fv):
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{name} contains non-finite value")
+        out.append(fv)
+    return out
+
+
+def _to_finite_float(val: Any, name: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{name} must be a finite number")
+    fv = float(val)
+    if not math.isfinite(fv):
+        raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{name} must be finite")
+    return fv
+
+
+class UlgMultiphysicsClient:
+    """High-level fail-closed Python binding for the v2.1 `ulg_mp_*` C11 + Metal 3.0 ABI."""
+
+    def __init__(
+        self,
+        *,
+        lib_path: str | Path | None = None,
+        _lib: ctypes.CDLL | None = None,
+    ) -> None:
+        self._lib = _lib if _lib is not None else load_libulg_core(lib_path)
+
+    def abi_version(self) -> int:
+        return int(self._lib.ulg_mp_abi_version())
+
+    def metal_available(self) -> bool:
+        return bool(self._lib.ulg_mp_metal_available())
+
+    def metal_device_name(self) -> str:
+        buf = ctypes.create_string_buffer(128)
+        ok = bool(self._lib.ulg_mp_metal_device_name(buf, 128))
+        return buf.value.decode("utf-8", errors="replace") if ok else ""
+
+    def step_fvm_hllc(
+        self,
+        state_u: Sequence[float],
+        *,
+        dx: float,
+        dt: float,
+        n_steps: int = 1,
+        gamma: float = 1.4,
+        bc_mode: int = 0,
+        use_gpu: int = 0,
+        cfl_max: float = ULG_MP_FVM_MAX_CFL,
+        nx: int = 0,
+        ny: int = 0,
+        nz: int = 0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+        n_vars: int = 0,
+        rho_floor: float = 1e-8,
+        p_floor: float = 1e-8,
+    ) -> tuple[list[float], dict[str, Any]]:
+        n_vars_u = _to_uint32(n_vars, "n_vars")
+        nx_u = _to_uint32(nx, "nx")
+        ny_u = _to_uint32(ny, "ny")
+        nz_u = _to_uint32(nz, "nz")
+        n_steps_u = _to_uint32(n_steps, "n_steps")
+        bc_mode_u = _to_uint32(bc_mode, "bc_mode")
+        use_gpu_u = _to_uint32(use_gpu, "use_gpu")
+        dx_f = _to_finite_float(dx, "dx")
+        dy_f = _to_finite_float(dy, "dy")
+        dz_f = _to_finite_float(dz, "dz")
+        dt_f = _to_finite_float(dt, "dt")
+        gamma_f = _to_finite_float(gamma, "gamma")
+        cfl_max_f = _to_finite_float(cfl_max, "cfl_max")
+        rho_floor_f = _to_finite_float(rho_floor, "rho_floor")
+        p_floor_f = _to_finite_float(p_floor, "p_floor")
+
+        vals = _check_finite_seq(state_u, "state_u")
+        n_vars_eff = n_vars_u if n_vars_u > 0 else (5 if (ny_u > 1 or nz_u > 1) else 3)
+        if n_vars_eff not in (3, 5) or len(vals) == 0 or (len(vals) % n_vars_eff) != 0:
+            raise UlgInvalidArgError(
+                ULG_ERR_INVALID_ARG,
+                f"state_u length ({len(vals)}) must be a positive multiple of n_vars ({n_vars_eff})",
+            )
+        n_cells = len(vals) // n_vars_eff
+        if ny_u <= 1 and nz_u <= 1 and nx_u > 0 and nx_u != n_cells:
+            raise UlgInvalidArgError(
+                ULG_ERR_INVALID_ARG,
+                f"1D FVM nx ({nx_u}) must match n_cells ({n_cells})",
+            )
+
+        cfg = UlgMpFvmConfig()
+        self._lib.ulg_mp_fvm_config_init(ctypes.byref(cfg))
+        cfg.n_cells = _to_uint32(n_cells, "n_cells")
+        cfg.nx = nx_u if nx_u > 0 else _to_uint32(n_cells, "nx")
+        cfg.ny = ny_u
+        cfg.nz = nz_u
+        cfg.n_vars = _to_uint32(n_vars_eff, "n_vars")
+        cfg.n_steps = n_steps_u
+        cfg.bc_mode = bc_mode_u
+        cfg.use_gpu = use_gpu_u
+        cfg.dx = dx_f
+        cfg.dy = dy_f
+        cfg.dz = dz_f
+        cfg.dt = dt_f
+        cfg.gamma = gamma_f
+        cfg.cfl_max = cfl_max_f
+        cfg.rho_floor = rho_floor_f
+        cfg.p_floor = p_floor_f
+
+        c_u = (ctypes.c_double * len(vals))(*vals)
+        stats = UlgMpFvmStats()
+        rc = self._lib.ulg_mp_step_fvm_hllc(ctypes.byref(cfg), c_u, ctypes.byref(stats))
+        _check_status(self._lib, rc, "ulg_mp_step_fvm_hllc")
+        return list(c_u), {
+            "steps_executed": int(stats.steps_executed),
+            "used_gpu": bool(stats.used_gpu),
+            "min_rho": float(stats.min_rho),
+            "min_p": float(stats.min_p),
+            "max_cfl": float(stats.max_cfl),
+            "total_mass": float(stats.total_mass),
+            "total_energy": float(stats.total_energy),
+            "rel_mass_drift": float(stats.rel_mass_drift),
+            "rel_energy_drift": float(stats.rel_energy_drift),
+            "gpu_time_ns": int(stats.gpu_time_ns),
+            "host_time_ns": int(stats.host_time_ns),
+        }
+
+    def fvm_adjoint(
+        self,
+        rho0: Sequence[float],
+        p0: Sequence[float],
+        *,
+        u0: Sequence[float] | None = None,
+        dL_drho_out: Sequence[float] | None = None,
+        dL_du_out: Sequence[float] | None = None,
+        dL_dp_out: Sequence[float] | None = None,
+        dL_dE_out: Sequence[float] | None = None,
+        dx: float,
+        dt: float,
+        n_steps: int = 1,
+        gamma: float = 1.4,
+        bc_mode: int = 0,
+        cfl_max: float = ULG_MP_FVM_MAX_CFL,
+        rho_floor: float = 1e-8,
+        p_floor: float = 1e-8,
+    ) -> dict[str, list[float]]:
+        r_vals = _check_finite_seq(rho0, "rho0")
+        p_vals = _check_finite_seq(p0, "p0")
+        n = len(r_vals)
+        if n < 2 or len(p_vals) != n:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "rho0 and p0 must have matching length >= 2")
+        u_vals = _check_finite_seq(u0, "u0") if u0 is not None else [0.0] * n
+        if len(u_vals) != n:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "u0 length mismatch")
+
+        arr_t = ctypes.c_double * n
+        c_r0 = arr_t(*r_vals)
+        c_u0 = arr_t(*u_vals)
+        c_p0 = arr_t(*p_vals)
+
+        def _opt_arr(seq: Sequence[float] | None, nm: str) -> Any:
+            if seq is None:
+                return None
+            fv = _check_finite_seq(seq, nm)
+            if len(fv) != n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{nm} length mismatch")
+            return arr_t(*fv)
+
+        c_dr = _opt_arr(dL_drho_out, "dL_drho_out")
+        c_du = _opt_arr(dL_du_out, "dL_du_out")
+        c_dp = _opt_arr(dL_dp_out, "dL_dp_out")
+        c_dE = _opt_arr(dL_dE_out, "dL_dE_out")
+
+        r_out, u_out, p_out, E_out = arr_t(), arr_t(), arr_t(), arr_t()
+        g_r0, g_u0, g_p0 = arr_t(), arr_t(), arr_t()
+
+        cfg = UlgMpFvmConfig()
+        self._lib.ulg_mp_fvm_config_init(ctypes.byref(cfg))
+        cfg.n_cells = _to_uint32(n, "n_cells")
+        cfg.n_vars = 3
+        cfg.n_steps = _to_uint32(n_steps, "n_steps")
+        cfg.bc_mode = _to_uint32(bc_mode, "bc_mode")
+        cfg.dx = float(dx)
+        cfg.dt = float(dt)
+        cfg.gamma = float(gamma)
+        cfg.cfl_max = float(cfl_max)
+        cfg.rho_floor = float(rho_floor)
+        cfg.p_floor = float(p_floor)
+
+        rc = self._lib.ulg_mp_fvm_adjoint(
+            ctypes.byref(cfg),
+            c_r0, c_u0, c_p0,
+            c_dr, c_du, c_dp, c_dE,
+            r_out, u_out, p_out, E_out,
+            g_r0, g_u0, g_p0,
+        )
+        _check_status(self._lib, rc, "ulg_mp_fvm_adjoint")
+        return {
+            "rho_out": list(r_out),
+            "u_out": list(u_out),
+            "p_out": list(p_out),
+            "E_out": list(E_out),
+            "dL_drho0": list(g_r0),
+            "dL_du0": list(g_u0),
+            "dL_dp0": list(g_p0),
+        }
+
+    def step_neutronics_6group(
+        self,
+        phi: Sequence[float],
+        precursors: Sequence[float],
+        *,
+        n_cells: int = 1,
+        n_energy_groups: int = 2,
+        n_steps: int = 100,
+        dx: float = 5.0,
+        dt: float = 1.0,
+        bc_mode: int = 0,
+        mode: int = ULG_MP_NUC_MODE_TRANSIENT,
+        use_keff_scaling: bool = True,
+        k_ref: float = 0.0,
+        keff_tol: float = 1e-14,
+        max_power_iters: int = 2000,
+        D: Sequence[float] | None = None,
+        sigma_t: Sequence[float] | None = None,
+        nu_sigma_f: Sequence[float] | None = None,
+        chi: Sequence[float] | None = None,
+        sigma_s: Sequence[float] | None = None,
+        inv_v: Sequence[float] | None = None,
+        beta: Sequence[float] | None = None,
+        lam: Sequence[float] | None = None,
+    ) -> tuple[list[float], list[float], dict[str, Any]]:
+        nc = _to_uint32(n_cells, "n_cells")
+        ng = _to_uint32(n_energy_groups, "n_energy_groups")
+        phi_v = _check_finite_seq(phi, "phi")
+        prec_v = _check_finite_seq(precursors, "precursors")
+        if len(phi_v) != nc * ng:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"Expected phi length {nc * ng}, got {len(phi_v)}")
+        if len(prec_v) != nc * 6:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"Expected precursors length {nc * 6}, got {len(prec_v)}")
+
+        cfg = UlgMpNeutronicsConfig()
+        self._lib.ulg_mp_neutronics_config_init(ctypes.byref(cfg), nc, ng)
+        cfg.n_steps = _to_uint32(n_steps, "n_steps")
+        cfg.dx = float(dx)
+        cfg.dt = float(dt)
+        cfg.bc_mode = _to_uint32(bc_mode, "bc_mode")
+        cfg.mode = _to_uint32(mode, "mode")
+        cfg.use_keff_scaling = 1 if use_keff_scaling else 0
+        cfg.k_ref = float(k_ref)
+        cfg.keff_tol = float(keff_tol)
+        cfg.max_power_iters = _to_uint32(max_power_iters, "max_power_iters")
+
+        for field_name, seq, max_len in (
+            ("D", D, ng),
+            ("sigma_t", sigma_t, ng),
+            ("nu_sigma_f", nu_sigma_f, ng),
+            ("chi", chi, ng),
+            ("inv_v", inv_v, ng),
+            ("beta", beta, 6),
+            ("lam", lam, 6),
+        ):
+            if seq is not None:
+                fv = _check_finite_seq(seq, field_name)
+                if len(fv) != max_len:
+                    raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{field_name} must have length {max_len}")
+                arr_attr = getattr(cfg, field_name)
+                for idx, val in enumerate(fv):
+                    arr_attr[idx] = val
+
+        if sigma_s is not None:
+            ss_v = _check_finite_seq(sigma_s, "sigma_s")
+            if len(ss_v) == ng * ng:
+                for i in range(36):
+                    cfg.sigma_s[i] = 0.0
+                for g_from in range(ng):
+                    for g_to in range(ng):
+                        cfg.sigma_s[g_from * 6 + g_to] = ss_v[g_from * ng + g_to]
+            elif len(ss_v) == 36:
+                for i in range(36):
+                    cfg.sigma_s[i] = ss_v[i]
+            else:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "sigma_s must have length G*G or 36")
+
+        c_phi = (ctypes.c_double * len(phi_v))(*phi_v)
+        c_prec = (ctypes.c_double * len(prec_v))(*prec_v)
+        stats = UlgMpNeutronicsStats()
+        rc = self._lib.ulg_mp_step_neutronics_6group(
+            ctypes.byref(cfg), c_phi, c_prec, ctypes.byref(stats)
+        )
+        _check_status(self._lib, rc, "ulg_mp_step_neutronics_6group")
+        return list(c_phi), list(c_prec), {
+            "steps_executed": int(stats.steps_executed),
+            "power_iters": int(stats.power_iters),
+            "k_eff": float(stats.k_eff),
+            "k_eff_residual": float(stats.k_eff_residual),
+            "max_precursor_eq_err": float(stats.max_precursor_eq_err),
+            "total_fission_rate": float(stats.total_fission_rate),
+            "total_flux": float(stats.total_flux),
+            "total_precursors": float(stats.total_precursors),
+            "min_flux": float(stats.min_flux),
+            "min_precursor": float(stats.min_precursor),
+        }
+
+    def step_chemistry_rosenbrock2(
+        self,
+        species: Sequence[float],
+        *,
+        dt: float = 1e-3,
+        n_steps: int = 200,
+        temp_k: float = 1400.0,
+        cell_temp_k: Sequence[float] | None = None,
+        A_pre: Sequence[float] | None = None,
+        b_exp: Sequence[float] | None = None,
+        Ea_R: Sequence[float] | None = None,
+        K_eq_inv: Sequence[float] | None = None,
+    ) -> tuple[list[float], dict[str, Any]]:
+        sp_v = _check_finite_seq(species, "species")
+        if len(sp_v) == 0 or (len(sp_v) % 8) != 0:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "species length must be a positive multiple of 8")
+        n_cells = len(sp_v) // 8
+
+        cfg = UlgMpChemConfig()
+        self._lib.ulg_mp_chem_config_init(ctypes.byref(cfg))
+        cfg.n_cells = _to_uint32(n_cells, "n_cells")
+        cfg.n_steps = _to_uint32(n_steps, "n_steps")
+        cfg.dt = float(dt)
+        cfg.temp_k = float(temp_k)
+        c_ct = None
+        if cell_temp_k is not None:
+            ct_v = _check_finite_seq(cell_temp_k, "cell_temp_k")
+            if len(ct_v) != n_cells:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "cell_temp_k length mismatch")
+            c_ct = (ctypes.c_double * n_cells)(*ct_v)
+            cfg.cell_temp_k = c_ct
+
+        for field_name, seq in (
+            ("A_pre", A_pre), ("b_exp", b_exp), ("Ea_R", Ea_R), ("K_eq_inv", K_eq_inv)
+        ):
+            if seq is not None:
+                fv = _check_finite_seq(seq, field_name)
+                if len(fv) != 3:
+                    raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, f"{field_name} must have length 3")
+                arr = getattr(cfg, field_name)
+                for idx in range(3):
+                    arr[idx] = fv[idx]
+
+        c_sp = (ctypes.c_double * len(sp_v))(*sp_v)
+        stats = UlgMpChemStats()
+        rc = self._lib.ulg_mp_step_chemistry_rosenbrock2(ctypes.byref(cfg), c_sp, ctypes.byref(stats))
+        _check_status(self._lib, rc, "ulg_mp_step_chemistry_rosenbrock2")
+        return list(c_sp), {
+            "steps_executed": int(stats.steps_executed),
+            "fallback_substeps": int(stats.fallback_substeps),
+            "max_stiffness_kfh": float(stats.max_stiffness_kfh),
+            "max_elem_rel_err": float(stats.max_elem_rel_err),
+            "elem_err_c": float(stats.elem_err_c),
+            "elem_err_h": float(stats.elem_err_h),
+            "elem_err_o": float(stats.elem_err_o),
+            "elem_err_n": float(stats.elem_err_n),
+            "elem_err_fe": float(stats.elem_err_fe),
+            "min_concentration": float(stats.min_concentration),
+        }
+
+    def step_accel_vay_boris(
+        self,
+        pos: Sequence[float],
+        u_vel: Sequence[float],
+        q_over_m: Sequence[float],
+        *,
+        dt: float = 1e-10,
+        n_steps: int = 100,
+        E_field: Sequence[float] = (0.0, 0.0, 0.0),
+        B_field: Sequence[float] = (0.0, 0.0, 0.0),
+        pusher_mode: int = ULG_MP_PUSHER_VAY,
+        use_gpu: int = 0,
+        c_light: float = ULG_MP_C_LIGHT_SI,
+    ) -> tuple[list[float], list[float], list[float], list[float], dict[str, Any]]:
+        pos_v = _check_finite_seq(pos, "pos")
+        u_v = _check_finite_seq(u_vel, "u_vel")
+        qm_v = _check_finite_seq(q_over_m, "q_over_m")
+        e_v = _check_finite_seq(E_field, "E_field")
+        b_v = _check_finite_seq(B_field, "B_field")
+        n = len(qm_v)
+        if n == 0 or len(pos_v) != 3 * n or len(u_v) != 3 * n or len(e_v) != 3 or len(b_v) != 3:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "Invalid particle or field array dimensions")
+
+        cfg = UlgMpAccelConfig()
+        self._lib.ulg_mp_accel_config_init(ctypes.byref(cfg))
+        cfg.n_particles = _to_uint32(n, "n_particles")
+        cfg.n_steps = _to_uint32(n_steps, "n_steps")
+        cfg.pusher_mode = _to_uint32(pusher_mode, "pusher_mode")
+        cfg.use_gpu = _to_uint32(use_gpu, "use_gpu")
+        cfg.dt = float(dt)
+        cfg.c_light = float(c_light)
+        for k in range(3):
+            cfg.E_field[k] = e_v[k]
+            cfg.B_field[k] = b_v[k]
+
+        c_pos = (ctypes.c_double * (3 * n))(*pos_v)
+        c_u = (ctypes.c_double * (3 * n))(*u_v)
+        c_qm = (ctypes.c_double * n)(*qm_v)
+        c_gam = (ctypes.c_double * n)()
+        c_gm1 = (ctypes.c_double * n)()
+        stats = UlgMpAccelStats()
+
+        rc = self._lib.ulg_mp_step_accel_vay_boris(
+            ctypes.byref(cfg), c_pos, c_u, c_qm, c_gam, c_gm1, ctypes.byref(stats)
+        )
+        _check_status(self._lib, rc, "ulg_mp_step_accel_vay_boris")
+        return list(c_pos), list(c_u), list(c_gam), list(c_gm1), {
+            "steps_executed": int(stats.steps_executed),
+            "used_gpu": bool(stats.used_gpu),
+            "max_gamma": float(stats.max_gamma),
+            "min_gamma": float(stats.min_gamma),
+            "mean_gamma": float(stats.mean_gamma),
+            "max_rel_gamma_drift": float(stats.max_rel_gamma_drift),
+            "max_rel_gm1_drift": float(stats.max_rel_gm1_drift),
+            "gpu_time_ns": int(stats.gpu_time_ns),
+            "host_time_ns": int(stats.host_time_ns),
+        }
+
+    def vay_adjoint(
+        self,
+        pos0: Sequence[float],
+        u0: Sequence[float],
+        q_over_m: Sequence[float],
+        *,
+        E_field: Sequence[float] = (0.0, 0.0, 0.0),
+        B_field: Sequence[float] = (0.0, 0.0, 0.0),
+        dt: float = 1e-10,
+        n_steps: int = 1,
+        c_light: float = ULG_MP_C_LIGHT_SI,
+        dL_dpos_out: Sequence[float] | None = None,
+        dL_du_out: Sequence[float] | None = None,
+        dL_dgamma_out: Sequence[float] | None = None,
+    ) -> dict[str, list[float]]:
+        pos_v = _check_finite_seq(pos0, "pos0")
+        u_v = _check_finite_seq(u0, "u0")
+        qm_v = _check_finite_seq(q_over_m, "q_over_m")
+        e_v = _check_finite_seq(E_field, "E_field")
+        b_v = _check_finite_seq(B_field, "B_field")
+        n = len(qm_v)
+        if n == 0 or len(pos_v) != 3 * n or len(u_v) != 3 * n or len(e_v) != 3 or len(b_v) != 3:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "Invalid particle or field array dimensions")
+
+        cfg = UlgMpAccelConfig()
+        self._lib.ulg_mp_accel_config_init(ctypes.byref(cfg))
+        cfg.n_particles = _to_uint32(n, "n_particles")
+        cfg.n_steps = _to_uint32(n_steps, "n_steps")
+        cfg.pusher_mode = ULG_MP_PUSHER_VAY
+        cfg.dt = float(dt)
+        cfg.c_light = float(c_light)
+        for k in range(3):
+            cfg.E_field[k] = e_v[k]
+            cfg.B_field[k] = b_v[k]
+
+        arr3 = ctypes.c_double * (3 * n)
+        arr1 = ctypes.c_double * n
+        c_p0 = arr3(*pos_v)
+        c_u0 = arr3(*u_v)
+        c_qm = arr1(*qm_v)
+
+        def _opt_arr(
+            seq: Sequence[float] | None,
+            arr_type: Any,
+            expected_len: int,
+            name: str,
+        ) -> Any:
+            if seq is None:
+                return None
+            fv = _check_finite_seq(seq, name)
+            if len(fv) != expected_len:
+                raise UlgInvalidArgError(
+                    ULG_ERR_INVALID_ARG,
+                    f"{name} must have length {expected_len}, got {len(fv)}",
+                )
+            return arr_type(*fv)
+
+        c_dp = _opt_arr(dL_dpos_out, arr3, 3 * n, "dL_dpos_out")
+        c_du = _opt_arr(dL_du_out, arr3, 3 * n, "dL_du_out")
+        c_dg = _opt_arr(dL_dgamma_out, arr1, n, "dL_dgamma_out")
+
+        pos_out, u_out, gam_out = arr3(), arr3(), arr1()
+        g_p0, g_u0 = arr3(), arr3()
+        g_E, g_B = (ctypes.c_double * 3)(), (ctypes.c_double * 3)()
+
+        rc = self._lib.ulg_mp_vay_adjoint(
+            ctypes.byref(cfg),
+            c_p0, c_u0, c_qm,
+            c_dp, c_du, c_dg,
+            pos_out, u_out, gam_out,
+            g_p0, g_u0, g_E, g_B,
+        )
+        _check_status(self._lib, rc, "ulg_mp_vay_adjoint")
+        return {
+            "pos_out": list(pos_out),
+            "u_out": list(u_out),
+            "gamma_out": list(gam_out),
+            "dL_dpos0": list(g_p0),
+            "dL_du0": list(g_u0),
+            "dL_dE": list(g_E),
+            "dL_dB": list(g_B),
+        }
+
+    def solve_dec_potential(
+        self,
+        sigma: Sequence[float],
+        dirichlet_mask: Sequence[int],
+        dirichlet_val: Sequence[float],
+        *,
+        nx: int,
+        ny: int,
+        nz: int,
+        rhs: Sequence[float] | None = None,
+        domain_len: Sequence[float] = (1.0, 1.0, 1.0),
+        max_iters: int = 80,
+        tol: float = 1e-12,
+        b_field: Sequence[float] | None = None,
+        mu_r: Sequence[float] | None = None,
+        eps_r: Sequence[float] | None = None,
+        body_mask: Sequence[int] | None = None,
+        stress_bc_mode: int = 0,
+    ) -> tuple[list[float], dict[str, Any]]:
+        nx_u = _to_uint32(nx, "nx")
+        ny_u = _to_uint32(ny, "ny")
+        nz_u = _to_uint32(nz, "nz")
+        n = nx_u * ny_u * nz_u
+        sig_v = _check_finite_seq(sigma, "sigma")
+        dval_v = _check_finite_seq(dirichlet_val, "dirichlet_val")
+        dl_v = _check_finite_seq(domain_len, "domain_len")
+        if len(sig_v) != n or len(dirichlet_mask) != n or len(dval_v) != n or len(dl_v) != 3:
+            raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "DEC grid array length mismatch")
+
+        mask_ints = []
+        for m in dirichlet_mask:
+            if isinstance(m, bool) or not isinstance(m, int) or m < 0 or m > 255:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "dirichlet_mask entries must be ints in [0, 255]")
+            mask_ints.append(m)
+
+        cfg = UlgMpDecConfig()
+        self._lib.ulg_mp_dec_config_init(ctypes.byref(cfg), nx_u, ny_u, nz_u)
+        cfg.max_iters = _to_uint32(max_iters, "max_iters")
+        cfg.tol = float(tol)
+        cfg.stress_bc_mode = _to_uint32(stress_bc_mode, "stress_bc_mode")
+        for k in range(3):
+            cfg.domain_len[k] = dl_v[k]
+
+        c_sig = (ctypes.c_double * n)(*sig_v)
+        c_rhs = None
+        if rhs is not None:
+            rhs_v = _check_finite_seq(rhs, "rhs")
+            if len(rhs_v) != n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "rhs length mismatch")
+            c_rhs = (ctypes.c_double * n)(*rhs_v)
+        c_mask = (ctypes.c_uint8 * n)(*mask_ints)
+        c_dval = (ctypes.c_double * n)(*dval_v)
+        c_phi = (ctypes.c_double * n)()
+
+        c_bf = None
+        if b_field is not None:
+            bf_v = _check_finite_seq(b_field, "b_field")
+            if len(bf_v) != 3 * n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "b_field must have length 3*N")
+            c_bf = (ctypes.c_double * (3 * n))(*bf_v)
+            cfg.b_field = c_bf
+        c_mur = None
+        if mu_r is not None:
+            mur_v = _check_finite_seq(mu_r, "mu_r")
+            if len(mur_v) != n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "mu_r length mismatch")
+            c_mur = (ctypes.c_double * n)(*mur_v)
+            cfg.mu_r = c_mur
+        c_epsr = None
+        if eps_r is not None:
+            epsr_v = _check_finite_seq(eps_r, "eps_r")
+            if len(epsr_v) != n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "eps_r length mismatch")
+            c_epsr = (ctypes.c_double * n)(*epsr_v)
+            cfg.eps_r = c_epsr
+        c_bmask = None
+        if body_mask is not None:
+            if len(body_mask) != n:
+                raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "body_mask length mismatch")
+            bm_ints = []
+            for m in body_mask:
+                if isinstance(m, bool) or not isinstance(m, int) or m < 0 or m > 255:
+                    raise UlgInvalidArgError(ULG_ERR_INVALID_ARG, "body_mask entries must be ints in [0, 255]")
+                bm_ints.append(m)
+            c_bmask = (ctypes.c_uint8 * n)(*bm_ints)
+            cfg.body_mask = c_bmask
+
+        stats = UlgMpDecStats()
+        rc = self._lib.ulg_mp_solve_dec_potential(
+            ctypes.byref(cfg), c_sig, c_rhs, c_mask, c_dval, c_phi, ctypes.byref(stats)
+        )
+        _check_status(self._lib, rc, "ulg_mp_solve_dec_potential")
+        return list(c_phi), {
+            "iterations": int(stats.iterations),
+            "converged": bool(stats.converged),
+            "mg_levels": int(stats.mg_levels),
+            "initial_residual": float(stats.initial_residual),
+            "final_residual": float(stats.final_residual),
+            "relative_residual": float(stats.relative_residual),
+            "contrast_ratio": float(stats.contrast_ratio),
+            "maxwell_force": [float(stats.maxwell_force[k]) for k in range(3)],
+            "maxwell_force_mag": float(stats.maxwell_force_mag),
+            "electrostatic_energy": float(stats.electrostatic_energy),
+            "magnetic_energy": float(stats.magnetic_energy),
+        }

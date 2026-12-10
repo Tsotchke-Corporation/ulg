@@ -14,6 +14,9 @@ import {
   MAX_WORKSHOP_MATERIALS,
   buildWorkshopMaterialGpuBank,
   countDistinctWorkshopMaterials,
+  formatWorkshopMaterialKey,
+  normalizeWorkshopIsotopeForMaterial,
+  parseWorkshopMaterialSpec,
   resolveWorkshopMaterial
 } from './workshopMaterialPhysics.js';
 
@@ -393,9 +396,11 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
   const rawId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64).trim() : '';
   const id = rawId || `part-${index + 1}`;
   const rawMat = typeof raw.material === 'string' ? raw.material.trim().slice(0, 24).trim() : '';
-  const material = rawMat || 'Fe';
+  const parsedMatSpec = parseWorkshopMaterialSpec(rawMat || 'Fe', raw.isotope ?? null);
+  const material = parsedMatSpec.material;
+  const isotope = normalizeWorkshopIsotopeForMaterial(material, parsedMatSpec.isotope);
   const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 64).trim() : '';
-  const name = rawName || `${material} ${shape} ${index + 1}`;
+  const name = rawName || `${isotope || material} ${shape} ${index + 1}`;
   const rawWeld = typeof raw.weldGroupId === 'string' ? raw.weldGroupId.trim().slice(0, 48).trim() : '';
   const weldGroupId = rawWeld || null;
   const posArr = Array.isArray(raw.pos) ? raw.pos : [];
@@ -409,6 +414,7 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     name,
     shape,
     material,
+    isotope,
     pos: [
       clamp(finiteNum(posArr[0], 0), -12, 12),
       clamp(finiteNum(posArr[1], 0.3), 0.02, 12),
@@ -839,7 +845,7 @@ export function compileWorkshopAssembly(assemblyIn, {
 } = {}) {
   const assembly = normalizeWorkshopAssembly(assemblyIn);
   const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
-  const matKeys = assembly.parts.map((p) => p.material);
+  const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope));
   const materialBank = buildWorkshopMaterialGpuBank(matKeys);
 
   // Separate deformable/fracturable/meltable MLS-MPM continuum parts from rigid SE(3) parts (zero mass duplication!)
@@ -848,9 +854,10 @@ export function compileWorkshopAssembly(assemblyIn, {
   for (let i = 0; i < assembly.parts.length; i += 1) {
     const p = assembly.parts[i];
     if (p.continuum) {
+      const mKey = formatWorkshopMaterialKey(p.material, p.isotope);
       continuumParts.push({
         ...p,
-        matIdx: materialBank.keyToIndex.get(p.material) ?? 0
+        matIdx: materialBank.keyToIndex.get(mKey) ?? 0
       });
     } else {
       rigidParts.push(p);
@@ -892,7 +899,8 @@ export function compileWorkshopAssembly(assemblyIn, {
     const grp = groups[bIdx];
     const members = grp.partIndices.map((idx) => {
       const part = rigidParts[idx];
-      const matIdx = materialBank.keyToIndex.get(part.material) ?? 0;
+      const mKey = formatWorkshopMaterialKey(part.material, part.isotope);
+      const matIdx = materialBank.keyToIndex.get(mKey) ?? 0;
       const mat = materialBank.materials[matIdx];
       const geom = computePrimitiveVolumeAndInertia(part, mat.rhoSolid);
       const qWorld = eulerDegToQuat(part.rotDeg);

@@ -8,8 +8,13 @@ import {
   MAX_WORKSHOP_MATERIALS,
   WORKSHOP_MAT_ROW_FLOATS,
   buildWorkshopMaterialGpuBank,
+  countDistinctWorkshopMaterials,
   deriveCombustionEnthalpyJKg,
   deriveElectrochemicalPotentialV,
+  formatWorkshopMaterialKey,
+  listWorkshopIsotopesForMaterial,
+  normalizeWorkshopIsotopeForMaterial,
+  parseWorkshopIsotope,
   resolveWorkshopMaterial
 } from '../src/runtime/unified/workshopMaterialPhysics.js';
 import {
@@ -754,4 +759,67 @@ test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across
     assert.ok(Math.abs(chiralDots[i].axial - Math.cos(0.45)) < 1e-3, `Blade ${i + 1} axial pitch mismatch: ${chiralDots[i].axial}`);
     assert.ok(Math.abs(chiralDots[i].tang - Math.sin(0.45)) < 1e-3, `Blade ${i + 1} chiral tangential pitch mismatch: ${chiralDots[i].tang}`);
   }
+});
+
+test('Workshop Gate 1 isotope selector: first-principles mass/density, fission vs fertile, resonant absorbers, distinct GPU rows & Strip-All-Labels invariance', () => {
+  // 1. Canonical parsing & invalid nuclide rejection
+  assert.equal(parseWorkshopIsotope('U-235')?.isotope, 'U-235');
+  assert.equal(parseWorkshopIsotope('235U')?.isotope, 'U-235');
+  assert.equal(parseWorkshopIsotope('D')?.isotope, 'H-2');
+  assert.equal(parseWorkshopIsotope('T')?.isotope, 'H-3');
+  assert.equal(parseWorkshopIsotope('natural'), null);
+  assert.equal(parseWorkshopIsotope('H-99'), null);
+  assert.equal(normalizeWorkshopIsotopeForMaterial('UO2', 'U-235'), 'U-235');
+  assert.equal(normalizeWorkshopIsotopeForMaterial('Cu', 'U-235'), null, 'Foreign element isotope must be rejected');
+  assert.equal(formatWorkshopMaterialKey('UO2', 'U-235'), 'UO2@U-235');
+  assert.equal(formatWorkshopMaterialKey('UO2', null), 'UO2');
+
+  // 2. Gate 1 isotope enumeration across elements & compounds
+  const uo2Isos = listWorkshopIsotopesForMaterial('UO2');
+  assert.ok(uo2Isos.some((o) => o.isotope === 'U-235' && o.fissile === true), 'UO2 must enumerate fissile U-235');
+  assert.ok(uo2Isos.some((o) => o.isotope === 'U-238' && o.fissile === false && o.fertile === true), 'UO2 must enumerate fertile U-238');
+  const b4cIsos = listWorkshopIsotopesForMaterial('B4C');
+  assert.ok(b4cIsos.some((o) => o.isotope === 'B-10' && o.absorber === true), 'B4C must enumerate B-10 absorber');
+  assert.ok(b4cIsos.some((o) => o.isotope === 'B-11' && o.absorber === false), 'B4C must enumerate low-sigma B-11');
+  const h2oIsos = listWorkshopIsotopesForMaterial('H2O');
+  assert.ok(h2oIsos.some((o) => o.isotope === 'H-2') && h2oIsos.some((o) => o.isotope === 'H-1'));
+
+  // 3. First-principles isotope physics: U-235 vs U-238, B-10 vs B-11, Li-6 vs Li-7, H2O vs D2O!
+  const u235 = resolveWorkshopMaterial('UO2', 'U-235');
+  const u238 = resolveWorkshopMaterial('UO2', 'U-238');
+  assert.ok(u235.nuclear.macroSigF2 > 50, `Pure U-235 in UO2 must have high thermal fission Σf2 (got ${u235.nuclear.macroSigF2})`);
+  assert.equal(u238.nuclear.macroSigF2, 0, `Pure U-238 in UO2 must have ZERO thermal fission Σf2 (got ${u238.nuclear.macroSigF2})`);
+  assert.ok(u238.rhoSolid > u235.rhoSolid * 1.008, `U-238 must be denser than U-235 (${u238.rhoSolid} vs ${u235.rhoSolid})`);
+
+  const b10 = resolveWorkshopMaterial('B4C', 'B-10');
+  const b11 = resolveWorkshopMaterial('B4C', 'B-11');
+  assert.ok(b10.nuclear.macroSigA2 > 1000 && b11.nuclear.macroSigA2 < 1.0, `B-10 must be massive thermal absorber vs transparent B-11 (${b10.nuclear.macroSigA2} vs ${b11.nuclear.macroSigA2})`);
+
+  const li6 = resolveWorkshopMaterial('FLiBe', 'Li-6');
+  const li7 = resolveWorkshopMaterial('FLiBe', 'Li-7');
+  assert.ok(li6.nuclear.macroSigA2 > 500 && li7.nuclear.macroSigA2 < 1.0, `Li-6 must absorb thermal neutrons strongly vs Li-7 (${li6.nuclear.macroSigA2} vs ${li7.nuclear.macroSigA2})`);
+
+  const lightWater = resolveWorkshopMaterial('H2O', 'H-1');
+  const heavyWater = resolveWorkshopMaterial('H2O', 'H-2');
+  assert.ok(heavyWater.rhoSolid > lightWater.rhoSolid * 1.09 && heavyWater.rhoSolid < lightWater.rhoSolid * 1.13, `Heavy water D2O must be ~1.11x denser than H2O (${heavyWater.rhoSolid} vs ${lightWater.rhoSolid})`);
+  assert.ok(heavyWater.nuclear.macroSigA2 < lightWater.nuclear.macroSigA2 * 0.05, `Heavy water D2O must have dramatically lower thermal capture than H2O (${heavyWater.nuclear.macroSigA2} vs ${lightWater.nuclear.macroSigA2})`);
+
+  // 4. Distinct GPU material rows, JSON round-trip & Strip-All-Labels bit-exact invariance!
+  const asm = normalizeWorkshopAssembly({
+    id: 'isotope-bank-test',
+    name: 'Isotope Bank Test',
+    parts: [
+      { id: 'fuel-235', name: 'Fissile Core', shape: 'Cylinder', material: 'UO2', isotope: 'U-235', pos: [-0.3, 0.25, 0], scale: [0.1, 0.2, 0.1] },
+      { id: 'fuel-238', name: 'Fertile Blanket', shape: 'Cylinder', material: 'UO2', isotope: 'U-238', pos: [0.3, 0.25, 0], scale: [0.1, 0.2, 0.1] }
+    ]
+  });
+  assert.equal(countDistinctWorkshopMaterials(asm.parts), 3, 'Fe + UO2@U-235 + UO2@U-238 must occupy 3 distinct GPU material rows');
+  const compiled = compileWorkshopAssembly(asm);
+  const compiledStripped = compileWorkshopAssembly(stripAllCosmeticLabels(asm));
+  const roundTrip = compileWorkshopAssembly(parseWorkshopAssemblyJson(serializeWorkshopAssemblyJson(asm)));
+  assert.equal(compiled.materialBank.count, 3);
+  assert.notEqual(compiled.subPrims[0].matIdx, compiled.subPrims[1].matIdx, 'U-235 and U-238 parts must bind distinct GPU matIdx');
+  assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(compiledStripped.materialBank.packed), 'Strip-All-Labels must preserve bit-identical isotope GPU material bank');
+  assert.deepEqual(Array.from(compiled.bodiesPacked), Array.from(compiledStripped.bodiesPacked), 'Strip-All-Labels must preserve bit-identical isotope body mass/inertia');
+  assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(roundTrip.materialBank.packed), 'JSON round-trip must preserve isotope GPU material bank');
 });

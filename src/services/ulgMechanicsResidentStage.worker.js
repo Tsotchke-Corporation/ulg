@@ -6395,6 +6395,11 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       });
     };
     let completedStepCount = 0;
+    const scheduleStartSimTimeS = Number(
+      record.schroederLane?.sphParticleUpload?.time
+      ?? record.schroederLane?.sphParticleState?.time
+      ?? 0
+    );
     let chainBatchScheduleCompleted = false;
     let partialChainBatchRequestedReactionObservation = false;
     let cancelled = false;
@@ -10850,8 +10855,29 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       ambientReferenceDensityKgPerM3: chainAmbientRefDensity
     });
     globalThis.__ulgChainDeepeningStatus = chainDeepeningStatus;
+    const scheduleEndSimTimeS = Number(
+      record.schroederLane?.sphParticleUpload?.time
+      ?? record.schroederLane?.sphParticleState?.time
+      ?? scheduleStartSimTimeS
+    );
+    const actualSimTimeS = Number.isFinite(scheduleEndSimTimeS)
+      ? scheduleEndSimTimeS
+      : null;
+    const actualSimTimeDeltaS = Number.isFinite(scheduleStartSimTimeS)
+      && Number.isFinite(scheduleEndSimTimeS)
+      && scheduleEndSimTimeS >= scheduleStartSimTimeS
+      ? (scheduleEndSimTimeS - scheduleStartSimTimeS)
+      : null;
+    const effectiveDtS = completedStepCount > 0
+      && Number.isFinite(actualSimTimeDeltaS)
+      && actualSimTimeDeltaS > 0
+      ? (actualSimTimeDeltaS / completedStepCount)
+      : null;
     return {
       schema: ULG_WORKER_RESIDENT_SCHEDULE_RESULT_SCHEMA,
+      actualSimTimeS,
+      actualSimTimeDeltaS,
+      effectiveDtS,
       thermalPotential,
       architectureStatus: Object.freeze({
         a2IncrementalSpatial: globalThis.__ulgA2IncrementalSpatialStatus

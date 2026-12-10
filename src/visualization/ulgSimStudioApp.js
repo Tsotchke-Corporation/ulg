@@ -284,7 +284,7 @@ function createOptInStudioEshkolSse1Controller({ root, studioEngineToggle }) {
   toggleBtn.setAttribute('aria-controls', 'ulg-eshkol-live-law-drawer');
   toggleBtn.textContent = 'Eshkol Live Law (.esk)';
   toggleBtn.style.cssText = [
-    'position:fixed', 'right:16px', 'bottom:16px', 'z-index:9200',
+    'position:fixed', 'right:16px', 'bottom:72px', 'z-index:9500', 'pointer-events:auto',
     'background:#0e1626', 'color:#38bdf8', 'border:1px solid rgba(56,189,248,0.45)',
     'border-radius:999px', 'padding:7px 14px', 'font-size:12px', 'font-weight:700',
     'cursor:pointer', 'box-shadow:0 8px 24px rgba(0,0,0,0.45)'
@@ -295,8 +295,8 @@ function createOptInStudioEshkolSse1Controller({ root, studioEngineToggle }) {
   drawer.setAttribute('aria-label', 'Eshkol Live Law (.esk) Drawer');
   drawer.hidden = true;
   drawer.style.cssText = [
-    'position:fixed', 'right:16px', 'bottom:58px', 'z-index:9200',
-    'width:min(660px, calc(100vw - 32px))', 'max-height:calc(100vh - 96px)',
+    'position:fixed', 'right:16px', 'bottom:114px', 'z-index:9500', 'pointer-events:auto', 'user-select:text',
+    'width:min(660px, calc(100vw - 32px))', 'max-height:calc(100vh - 140px)',
     'overflow:auto', 'background:#070d1a', 'color:#e6eefb',
     'border:1px solid rgba(56,189,248,0.4)', 'border-radius:10px',
     'padding:12px 14px', 'box-shadow:0 20px 54px rgba(0,0,0,0.6)'
@@ -541,10 +541,16 @@ function createOptInStudioEshkolSse1Controller({ root, studioEngineToggle }) {
     });
   }
 
-  const emitterHref = new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const isViteProd = Boolean(import.meta.env && import.meta.env.PROD);
+  const emitterHref = isViteProd
+    ? new URL('./service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href
+    : new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const vmBaseUrl = isViteProd
+    ? new URL('./service-assets/eshkol/vm', document.baseURI).href
+    : '/eshkol-vm';
   const panel = mountEshkolLiveLawPanel(panelHost, {
     emitterUrl: emitterHref,
-    vmBaseUrl: '/eshkol-vm',
+    vmBaseUrl,
     getGpuDevice: ensureWebGpuDevice,
     onCompiled(receipt) {
       const schemaVersion = receipt.schema || ESHKOL_LIVE_LAW_PANEL_SCHEMA;
@@ -863,6 +869,17 @@ export function mountUlgSimStudioApp({
     </div>
   `;
   container.replaceChildren(root);
+
+  const landingLabGrid = root.querySelector('.ulg-landing-lab-grid');
+  if (landingLabGrid) {
+    const swLink = document.createElement('a');
+    swLink.id = 'ulg-empty-sodium-water-link';
+    swLink.className = 'ulg-btn ulg-btn-subtle ulg-landing-span-2';
+    swLink.href = './ulg-apps/sodium-water-lab/sodium-water-lab.html';
+    swLink.style.textDecoration = 'none';
+    swLink.textContent = '🔥 Sodium-Water Reacting Lab · Zero-Readback WebGPU (2 Na + 2 H2O) ↗';
+    landingLabGrid.appendChild(swLink);
+  }
 
   const emptyStateEl = root.querySelector('#ulg-empty-state');
   const emptyOpenBtn = root.querySelector('#ulg-empty-open-btn');

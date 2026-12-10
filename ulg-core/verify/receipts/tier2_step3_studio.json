@@ -1,16 +1,38 @@
 {
-  "pass": true,
-  "particleCount": 1216,
   "bursts": 2,
-  "totalSubsteps": 16,
-  "relMassErr": 2.868912387441792e-08,
-  "maxDispM": 0.002489493851266123,
-  "tailPreserved": 1216,
-  "persistedThermoCount": 1216,
   "cleanupRegistrationsAccepted": 1,
+  "gpuErrorCount": 0,
+  "maxDispM": 0.002489493851266123,
+  "particleCount": 1216,
+  "pass": true,
+  "persistedThermoCount": 1216,
+  "provenance": {
+    "argv": [
+      "bash",
+      "ulg-core/verify/run_4tier_vv.sh"
+    ],
+    "binary_sha256": "9d709b06bc2b2caa653a3a4a83244b9332b2407b81b8c6b2444b47d9df236061",
+    "code_sha": "18f89a439f2bf9e8fba32bdb5764e50fecaa082b",
+    "corpus_sha256": "b2b42a2763d7b21aab9efc679d414494295cd874218ea3f34f77411f4099452d",
+    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+sodium_water_multimat.esk+si_cu_dft",
+    "dataset_sha256": "b2b42a2763d7b21aab9efc679d414494295cd874218ea3f34f77411f4099452d",
+    "harness_sha": "bfce4cb7570a4a35ffabd1ff2e23290eea437e5cbef3aa3bda76b2011e5a5ca1",
+    "instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
+    "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
+    "model_id": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
+    "node": "Atlas",
+    "platform": "Darwin arm64",
+    "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
+    "stack_sha256": "e69f8ca62a7dfb0043bb5805f5b8c5346cb7bf1a48e2b4584c83f402c6a545e5",
+    "timestamp_utc": "2026-12-10T07:36:07Z"
+  },
   "rejectedCleanups": 0,
-  "step65Rejected": true,
+  "relMassErr": 2.868912387441792e-08,
+  "schema": "ulg2.icc.tier2_studio_receipt.v1",
   "sparseBrickTotalBricks": 64,
-  "submitWallMs": 0.10000002384185791,
-  "gpuErrorCount": 0
+  "step65Rejected": true,
+  "submitWallMs": 0.3999999761581421,
+  "tailPreserved": 1216,
+  "totalSubsteps": 16
 }

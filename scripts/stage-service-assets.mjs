@@ -60,6 +60,7 @@ const createdAt = valueFor('--created-at') || process.env.ULG_STAGE_CREATED_AT |
 const moonlabCoreRoot = resolveMoonLabCoreRoot(projectsRoot);
 const eshkolRoot = path.join(projectsRoot, 'eshkol');
 const ulgCoreGeneratedDir = path.join(repoRoot, 'ulg-core', 'generated');
+const ulgCoreOperatorsDir = path.join(repoRoot, 'ulg-core', 'operators');
 const ulgCoreTargetDir = path.join(repoRoot, 'public', 'service-assets', 'ulg-core');
 const eshkolServiceRootDir = path.join(repoRoot, 'public', 'service-assets', 'eshkol');
 const eshkolVmTargetDir = path.join(eshkolServiceRootDir, 'vm');
@@ -108,7 +109,12 @@ function ensureFile(filePath, label) {
   }
 }
 
-function copyAsset(source, target, label, { optional = false } = {}) {
+function copyAsset(
+  source,
+  target,
+  label,
+  { optional = false, dryRunAction = 'would-copy', copyAction = 'copied' } = {}
+) {
   if (!existsSync(source)) {
     if (optional && !strictMode) {
       return {
@@ -131,7 +137,7 @@ function copyAsset(source, target, label, { optional = false } = {}) {
     source,
     target,
     byteLength: statSync(source).size,
-    action: dryRun ? 'would-copy' : 'copied'
+    action: dryRun ? dryRunAction : copyAction
   };
 }
 
@@ -143,8 +149,25 @@ function gitHeadDescribe(cwd) {
   return { sha, tag };
 }
 
+function resolveEshkolStaticDir() {
+  const candidates = [
+    path.join(eshkolRoot, 'site', 'static'),
+    ...SIBLING_ROOT_CANDIDATES.map((rel) => path.resolve(repoRoot, rel, 'eshkol', 'site', 'static'))
+  ];
+  for (const dir of candidates) {
+    if (existsSync(path.join(dir, 'eshkol-vm.js')) && existsSync(path.join(dir, 'eshkol-vm.wasm'))) {
+      return dir;
+    }
+  }
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir;
+  }
+  return candidates[0];
+}
+
 function stageEshkolVmAssets() {
-  const staticDir = path.join(eshkolRoot, 'site', 'static');
+  const staticDir = resolveEshkolStaticDir();
+  const vmEshkolRepoRoot = path.resolve(staticDir, '..', '..');
   const vmFiles = [
     ['eshkol-vm.js', 'Eshkol browser VM JS loader'],
     ['eshkol-vm.wasm', 'Eshkol browser VM WASM'],
@@ -160,7 +183,7 @@ function stageEshkolVmAssets() {
     )
   );
   if (!dryRun && staged.every((item) => item.action === 'copied')) {
-    const { sha, tag } = gitHeadDescribe(eshkolRoot);
+    const { sha, tag } = gitHeadDescribe(vmEshkolRepoRoot);
     const lines = [
       `eshkol upstream/master ${sha} (${tag}) site/static: WebGPU-capable VM (ADR-0029, EshkolWebGPU.attachVm)`
     ];
@@ -174,7 +197,7 @@ function stageEshkolVmAssets() {
 }
 
 function stageUlgCoreGeneratedAssets() {
-  const assets = [
+  const coreAssets = [
     ['ulg_mpm_emitter.mjs', path.join(eshkolServiceRootDir, 'ulg_mpm_emitter.mjs'), 'ULG Eshkol MPM emitter JS loader'],
     ['ulg_mpm_emitter.wasm', path.join(eshkolServiceRootDir, 'ulg_mpm_emitter.wasm'), 'ULG Eshkol MPM emitter WASM'],
     ['sbnn_surrogate.mjs', path.join(ulgCoreTargetDir, 'sbnn_surrogate.mjs'), 'ULG SBNN surrogate JS loader'],
@@ -182,9 +205,48 @@ function stageUlgCoreGeneratedAssets() {
     ['libirrep_core.mjs', path.join(ulgCoreTargetDir, 'libirrep_core.mjs'), 'ULG libirrep_core JS loader'],
     ['libirrep_core.wasm', path.join(ulgCoreTargetDir, 'libirrep_core.wasm'), 'ULG libirrep_core WASM']
   ];
-  return assets.map(([fileName, target, label]) =>
-    copyAsset(path.join(ulgCoreGeneratedDir, fileName), target, label, { optional: false })
-  );
+  // Track 10B Sodium-Water Lab vertical assets use distinct 'would-stage'/'staged'
+  // actions to preserve Phase 0's frozen 6-asset 'would-copy' check while staging
+  // all 5 runtime/shader/operator files directly into public/service-assets/eshkol/.
+  const sodiumWaterAssets = [
+    [
+      path.join(ulgCoreGeneratedDir, 'ulg_sodium_water_emitter.mjs'),
+      path.join(eshkolServiceRootDir, 'ulg_sodium_water_emitter.mjs'),
+      'ULG Eshkol Sodium-Water emitter JS loader'
+    ],
+    [
+      path.join(ulgCoreGeneratedDir, 'ulg_sodium_water_emitter.wasm'),
+      path.join(eshkolServiceRootDir, 'ulg_sodium_water_emitter.wasm'),
+      'ULG Eshkol Sodium-Water emitter WASM'
+    ],
+    [
+      path.join(ulgCoreGeneratedDir, 'sodium_water_f32.wgsl'),
+      path.join(eshkolServiceRootDir, 'sodium_water_f32.wgsl'),
+      'ULG Eshkol Sodium-Water f32 WGSL kernel'
+    ],
+    [
+      path.join(ulgCoreGeneratedDir, 'sodium_water_sf64.wgsl'),
+      path.join(eshkolServiceRootDir, 'sodium_water_sf64.wgsl'),
+      'ULG Eshkol Sodium-Water sf64 WGSL kernel'
+    ],
+    [
+      path.join(ulgCoreOperatorsDir, 'sodium_water_multimat.esk'),
+      path.join(eshkolServiceRootDir, 'sodium_water_multimat.esk'),
+      'ULG Eshkol Sodium-Water canonical .esk physics laws'
+    ]
+  ];
+  return [
+    ...coreAssets.map(([fileName, target, label]) =>
+      copyAsset(path.join(ulgCoreGeneratedDir, fileName), target, label, { optional: false })
+    ),
+    ...sodiumWaterAssets.map(([source, target, label]) =>
+      copyAsset(source, target, label, {
+        optional: false,
+        dryRunAction: 'would-stage',
+        copyAction: 'staged'
+      })
+    )
+  ];
 }
 
 function sha256File(filePath) {

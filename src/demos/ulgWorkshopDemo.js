@@ -313,13 +313,19 @@ export async function mountUlgWorkshopDemo() {
   let telemetryFrameMod = 0;
   let eshkolLawPanel = null;
   let activeCompiledEshkolLaw = null;
-  const eshkolEmitterHref = new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const isViteProd = Boolean(import.meta.env && import.meta.env.PROD);
+  const eshkolEmitterHref = isViteProd
+    ? new URL('./service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href
+    : new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const eshkolVmBaseUrl = isViteProd
+    ? new URL('./service-assets/eshkol/vm', document.baseURI).href
+    : '/eshkol-vm';
 
   function ensureEshkolLawPanelMounted() {
     if (eshkolLawPanel || disposed || !eshkolLawMount) return eshkolLawPanel;
     eshkolLawPanel = mountEshkolLiveLawPanel(eshkolLawMount, {
       emitterUrl: eshkolEmitterHref,
-      vmBaseUrl: '/eshkol-vm',
+      vmBaseUrl: eshkolVmBaseUrl,
       getGpuDevice: () => (disposed || deviceLost ? null : device),
       onCompiled(receipt) {
         if (

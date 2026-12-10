@@ -115,6 +115,9 @@ export default defineConfig({
         quantumChipLab: fileURLToPath(
           new URL('./ulg-apps/quantum-chip-lab/quantum-chip-lab.html', import.meta.url)
         ),
+        sodiumWaterLab: fileURLToPath(
+          new URL('./ulg-apps/sodium-water-lab/sodium-water-lab.html', import.meta.url)
+        ),
         peercomputeComputeWorker: resolve(
           pagesPeercomputeRoot,
           'src/peercompute/computeManager/computeWorker.js'

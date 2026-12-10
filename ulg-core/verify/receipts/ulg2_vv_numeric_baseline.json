@@ -12,11 +12,20 @@
       9.604147924839856e-08
     ],
     "phase0_phase1_precision": [
-      1.333e-07,
+      0.0,
       495.0,
       15.0,
       1.0,
       10.0
+    ],
+    "phase10_sodium_water_reacting": [
+      2.23e-10,
+      2.23e-09,
+      3.55,
+      23.0,
+      4.3650270273240915e-10,
+      25.0,
+      27.077
     ],
     "phase2_facilities_and_eos": [
       1.2212453270876722e-14,
@@ -52,12 +61,12 @@
       "bash",
       "ulg-core/verify/run_4tier_vv.sh"
     ],
-    "binary_sha256": "cc09ff7b200f4b65d4f3a1a57faf49c6e81bc746508f232c1ec2a4e0c2cc8c40",
-    "code_sha": "164f131ce031a23c6b95d7e491739ae512766302",
-    "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
-    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
-    "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
-    "harness_sha": "37428964b488dd60ea6ad7cdf57cc30d0cb3a167e503e170028a8dcd4ecd3a2b",
+    "binary_sha256": "9d709b06bc2b2caa653a3a4a83244b9332b2407b81b8c6b2444b47d9df236061",
+    "code_sha": "18f89a439f2bf9e8fba32bdb5764e50fecaa082b",
+    "corpus_sha256": "b2b42a2763d7b21aab9efc679d414494295cd874218ea3f34f77411f4099452d",
+    "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+sodium_water_multimat.esk+si_cu_dft",
+    "dataset_sha256": "b2b42a2763d7b21aab9efc679d414494295cd874218ea3f34f77411f4099452d",
+    "harness_sha": "bfce4cb7570a4a35ffabd1ff2e23290eea437e5cbef3aa3bda76b2011e5a5ca1",
     "instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
     "instrument_version": "metal-3/clang-arm64/tc-0.2.0/moonlab-1.4.0/libirrep-1.4.0/eshkol-1.1",
     "model": "ulg2-eshkol-v1.4.0-multiphysics-continuum-quantum-stack",
@@ -65,8 +74,8 @@
     "node": "Atlas",
     "platform": "Darwin arm64",
     "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "1e5effd7a8fd8aff278884ac9fc2e58e51716afcef101030a369791416b9a126",
-    "timestamp_utc": "2026-12-10T03:03:31Z"
+    "stack_sha256": "e69f8ca62a7dfb0043bb5805f5b8c5346cb7bf1a48e2b4584c83f402c6a545e5",
+    "timestamp_utc": "2026-12-10T07:36:07Z"
   },
   "schema": "ulg2.icc.numeric_baseline.v1"
 }

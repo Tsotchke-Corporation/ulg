@@ -191,6 +191,128 @@ import {
 } from '../src/visualization/sphSceneNativeSurfaceTransactionHelpers.js';
 
 import {
+  SPH_EXTENSION_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE,
+  SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE,
+  buildSphResidentSurfaceDrawBridgeRecord,
+  extractNativeMarchingCubesSurfaceForRenderFieldDescriptorRecord,
+  getNativeMarchingCubesAdapterForDescriptorRecord,
+  refreshSphResidentSurfaceDrawFromExtensionRecord
+} from '../src/visualization/sphSceneSurfaceBridgeAndExtensionRunners.js';
+
+import {
+  publishMlsMpmResidentStepArtifactsRecord,
+  refreshMlsMpmG2pReconstructionRecord,
+  refreshMlsMpmGpuParticleBuffersRecord,
+  refreshMlsMpmGridUpdateRecord,
+  refreshMlsMpmMechanicsPredictionRecord,
+  refreshMlsMpmP2gGridProjectionRecord,
+  refreshSphGpuParticleBuffersRecord
+} from '../src/visualization/sphSceneMlsMpmStageRunners.js';
+
+import {
+  admitPressureInterfaceForceSolverForGridUploadRecord,
+  applyOpticalGpuRowToDrawTargetRecord,
+  blockedPressureInterfaceForceRowsUploadRecord,
+  borrowPressureInterfaceForceRowsForStageRecord,
+  publishSphResidentPressureInterfaceStateRecord,
+  refreshOpticalGpuLookupRecord
+} from '../src/visualization/sphSceneInterfaceAndOpticalRunners.js';
+
+import {
+  admitSchroederNativeSurfaceTranslationRecord,
+  awaitResidentSurfaceDrawSubmitFenceRecord,
+  createSphResidentRenderRowsWebGpuOverlayBridgeRecord,
+  ensureSphNativeSurfaceCandidateValidationSchedulerRecord,
+  publishStagedAdditionalNativeSurfaceDrawsRecord,
+  tickPageNativeNuclearCherenkovForExecutionRecord,
+  trackResidentSurfaceDrawSubmitFenceRecord,
+  watchSphWebGpuDeviceLossRecord
+} from '../src/visualization/sphSceneCandidateCommitAndScheduler.js';
+
+import {
+  advanceMlsMpmResidentExecutionGenerationRecord,
+  clearMlsMpmResidentExecutionArtifactsRecord,
+  createFreshWorkerSchroederLaneStateRecord,
+  createWorkerLanePageTimingRecord,
+  publishWorkerOffscreenPresentationStatusRecord,
+  workerOffscreenMechanicsStagePayloadRecord
+} from '../src/visualization/sphSceneWorkerOffscreenContinuationRunners.js';
+
+import {
+  runWorkerLaneSchroederResidentScheduleRecord
+} from '../src/visualization/sphSceneWorkerLaneScheduleRunner.js';
+
+import {
+  beginResidentGpuWorkRecord,
+  captureSkippedResidentRenderSurfaceStateRecord,
+  createResidentRenderSurfaceStateRecord,
+  publishRendererInitStatusRecord,
+  setBackgroundColorRecord,
+  setLightingModeRecord
+} from '../src/visualization/sphSceneSurfaceBatchAndStateRunners.js';
+
+import {
+  ULG_SPH_PHASE_CARRIER_PLAN_V1_SCHEMA,
+  ULG_SPH_PHASE_CARRIER_PLAN_V2_SCHEMA,
+  captureUlgMechanicsResidentStageWorkerCompactSnapshotExportSources,
+  cloneAndDeepFreezeWorkerScheduleValue,
+  cloneFloat32Rows,
+  clonePhaseCarrierPlanForParticleCount,
+  cloneableValueRecord,
+  collectLaneOwnedGpuBuffers,
+  compactSnapshotExportSourcesBlocked,
+  exactGasPressureTransportGraphRecords,
+  exactGasPressureTransportRawAliasIssue,
+  isGasPressureBufferRef,
+  laneKeyFor,
+  phaseCarrierPlansEqual,
+  retainedRefsForStageResult,
+  workerStageCopyBudget
+} from '../src/services/ulgMechanicsWorkerTransportAndSnapshotHelpers.js';
+
+import {
+  applyWorkerRetainedContinuationInput,
+  applyWorkerRetainedThermoInput,
+  compactWorkerPhaseVolumeSurfaceStressSubmission,
+  compactWorkerResidentProductHistoryEvidence,
+  ensureWorkerRetainedThermoBuffer,
+  exactWorkerPhaseVolumeSurfaceStressSubmission,
+  pressureSummaryWithGasCellEosProducer,
+  quarantineWorkerRetainedGasCellFieldImport,
+  retainedThermalOutput,
+  stageUsesSphThermo
+} from '../src/services/ulgMechanicsWorkerGasAndRetentionHelpers.js';
+
+import {
+  SCHROEDER_EPOCH_IDENTITY_WORD_FIELDS,
+  advanceWorkerScheduleChainBatchStepState,
+  exactCloneSafeWorkerValueEquals,
+  exactWorkerScheduleLineageIdentity,
+  expectedWorkerTier0TerminalLineage,
+  poisonWorkerResidentScheduleLane,
+  transferPhaseCarrierAuxiliaryBufferOwnership,
+  workerDispersedMediumOpticsFourLanePhaseCarrierPlan,
+  workerResidentScheduleError,
+  workerResidentScheduleLaneStateSnapshot,
+  workerResidentScheduleRegressedIdentityWords,
+  workerScheduleRequiresPhaseCarrierOneToFourMaterialization,
+  workerTier0LawsQuiescentPhaseCarrierPlan
+} from '../src/services/ulgMechanicsWorkerScheduleValidationAndQuarantine.js';
+
+import {
+  WORKER_TERMINAL_REFLUX_GROUP_BYTE_LENGTH,
+  cloneWorkerTerminalRefluxReceiptGroup,
+  completeWorkerResidentScheduleQueueDrainCheckpoint,
+  completeWorkerResidentScheduleTerminalFence,
+  failedQueueDrainCheckpointTerminalFence,
+  readWorkerResidentScheduleSpatialKeyChurnObservation,
+  readWorkerResidentScheduleTerminalRefluxReceipt,
+  requireWorkerResidentScheduleDeferredStageAdmission,
+  terminalCflIntervalRejectTrace,
+  terminalRefluxReceiptDiagnostic
+} from '../src/services/ulgMechanicsWorkerTerminalFenceAndRefluxHelpers.js';
+
+import {
   SPH_GPU_RENDER_FIELD_CELL_FLOATS,
   SPH_GPU_RENDER_SURFACE_VERTEX_FLOATS,
   SPH_RENDER_ROW_MAX_VOLUME_RATIO_J
@@ -216,14 +338,36 @@ const TRACK_7D_PURE_LEAF_MODULES = Object.freeze([
   'src/visualization/sphSceneForegroundValidationRunner.js',
   'src/visualization/sphSceneNativeSurfaceTransactionHelpers.js'
 ]);
+const ROUND_2_SPH_PURE_LEAF_MODULES = Object.freeze([
+  'src/visualization/sphSceneSurfaceBridgeAndExtensionRunners.js',
+  'src/visualization/sphSceneMlsMpmStageRunners.js',
+  'src/visualization/sphSceneInterfaceAndOpticalRunners.js',
+  'src/visualization/sphSceneCandidateCommitAndScheduler.js',
+  'src/visualization/sphSceneWorkerOffscreenContinuationRunners.js',
+  'src/visualization/sphSceneWorkerLaneScheduleRunner.js',
+  'src/visualization/sphSceneSurfaceBatchAndStateRunners.js'
+]);
+const ROUND_2_WORKER_PURE_LEAF_MODULES = Object.freeze([
+  'src/services/ulgMechanicsWorkerTransportAndSnapshotHelpers.js',
+  'src/services/ulgMechanicsWorkerGasAndRetentionHelpers.js',
+  'src/services/ulgMechanicsWorkerScheduleValidationAndQuarantine.js',
+  'src/services/ulgMechanicsWorkerTerminalFenceAndRefluxHelpers.js'
+]);
 const EXTRACTED_LEAF_MODULES = Object.freeze([
   'src/visualization/sphSceneWgslAndCameraMath.js',
   'src/visualization/sphSceneOpticalAndSurfaceHelpers.js',
   'src/visualization/sphSceneHudAndWorkerTelemetry.js',
   'src/visualization/sphSceneCandidateValidationHelpers.js',
-  ...TRACK_7D_PURE_LEAF_MODULES
+  ...TRACK_7D_PURE_LEAF_MODULES,
+  ...ROUND_2_SPH_PURE_LEAF_MODULES
 ]);
-const SPH_PHASE_SCENE_MAX_LINES = 33500;
+const ALL_PEERCOMPUTE_FREE_LEAF_MODULES = Object.freeze([
+  ...TRACK_7D_PURE_LEAF_MODULES,
+  ...ROUND_2_SPH_PURE_LEAF_MODULES,
+  ...ROUND_2_WORKER_PURE_LEAF_MODULES
+]);
+const SPH_PHASE_SCENE_MAX_LINES = 23500;
+const ULG_MECHANICS_WORKER_MAX_LINES = 14500;
 
 function walkJsFiles(dirPath) {
   const results = [];
@@ -306,8 +450,14 @@ function findCircularSccs(filePaths) {
   return circularSccs;
 }
 
-test('sphPhaseScene.js stays below line cap and all 10 extracted leaf modules pass node --check under 2000 LOC', () => {
-  for (const relPath of ['src/visualization/sphPhaseScene.js', ...EXTRACTED_LEAF_MODULES]) {
+test('sphPhaseScene.js and ulgMechanicsResidentStage.worker.js stay below line caps and all extracted leaf modules pass node --check under 2000 LOC', () => {
+  const allCheckedFiles = [
+    'src/visualization/sphPhaseScene.js',
+    'src/services/ulgMechanicsResidentStage.worker.js',
+    ...EXTRACTED_LEAF_MODULES,
+    ...ROUND_2_WORKER_PURE_LEAF_MODULES
+  ];
+  for (const relPath of allCheckedFiles) {
     const fullPath = path.join(REPO_ROOT, relPath);
     execFileSync(process.execPath, ['--check', fullPath], { stdio: 'pipe' });
   }
@@ -319,7 +469,15 @@ test('sphPhaseScene.js stays below line cap and all 10 extracted leaf modules pa
     monolithLineCount < SPH_PHASE_SCENE_MAX_LINES,
     `src/visualization/sphPhaseScene.js must remain strictly below ${SPH_PHASE_SCENE_MAX_LINES} lines (observed ${monolithLineCount})`
   );
-  for (const relPath of EXTRACTED_LEAF_MODULES) {
+  const workerLineCount = readFileSync(
+    path.join(REPO_ROOT, 'src/services/ulgMechanicsResidentStage.worker.js'),
+    'utf8'
+  ).split('\n').length;
+  assert.ok(
+    workerLineCount < ULG_MECHANICS_WORKER_MAX_LINES,
+    `src/services/ulgMechanicsResidentStage.worker.js must remain strictly below ${ULG_MECHANICS_WORKER_MAX_LINES} lines (observed ${workerLineCount})`
+  );
+  for (const relPath of [...EXTRACTED_LEAF_MODULES, ...ROUND_2_WORKER_PURE_LEAF_MODULES]) {
     const lineCount = readFileSync(path.join(REPO_ROOT, relPath), 'utf8').split('\n').length;
     assert.ok(
       lineCount <= 2000,
@@ -328,9 +486,10 @@ test('sphPhaseScene.js stays below line cap and all 10 extracted leaf modules pa
   }
 });
 
-test('extracted leaf modules have zero Three.js, DOM, or sphPhaseScene back-edge dependencies', () => {
-  const peercomputeFreeSet = new Set(TRACK_7D_PURE_LEAF_MODULES);
-  for (const relPath of EXTRACTED_LEAF_MODULES) {
+test('extracted leaf modules have zero Three.js, DOM, self/postMessage, peercomputeCore, or monolith back-edge dependencies', () => {
+  const peercomputeFreeSet = new Set(ALL_PEERCOMPUTE_FREE_LEAF_MODULES);
+  const workerLeafSet = new Set(ROUND_2_WORKER_PURE_LEAF_MODULES);
+  for (const relPath of [...EXTRACTED_LEAF_MODULES, ...ROUND_2_WORKER_PURE_LEAF_MODULES]) {
     const startPath = path.normalize(path.join(REPO_ROOT, relPath));
     const visited = new Set();
     const queue = [startPath];
@@ -350,6 +509,13 @@ test('extracted leaf modules have zero Three.js, DOM, or sphPhaseScene back-edge
           /\bTHREE\b/,
           `${relPath} must never reference THREE globals`
         );
+        if (workerLeafSet.has(relPath)) {
+          assert.doesNotMatch(
+            source,
+            /\bself\.|\bpostMessage\b/,
+            `${relPath} must never reference worker self/postMessage globals`
+          );
+        }
       }
       for (const spec of extractRelativeImportSpecifiers(source)) {
         assert.equal(
@@ -370,6 +536,11 @@ test('extracted leaf modules have zero Three.js, DOM, or sphPhaseScene back-edge
             'src/visualization/sphPhaseSceneContracts.js',
             `${relPath} must never import Three-coupled sphPhaseSceneContracts.js`
           );
+          assert.notEqual(
+            targetRel,
+            'src/services/ulgMechanicsResidentStage.worker.js',
+            `${relPath} must never import ulgMechanicsResidentStage.worker.js`
+          );
           if (peercomputeFreeSet.has(relPath)) {
             assert.notEqual(
               targetRel,
@@ -386,16 +557,17 @@ test('extracted leaf modules have zero Three.js, DOM, or sphPhaseScene back-edge
   }
 });
 
-test('static import graph confirms 0 circular SCCs across all of src/visualization/ and src/runtime/', () => {
+test('static import graph confirms 0 circular SCCs across all of src/visualization/, src/runtime/, and src/services/', () => {
   const vizFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'visualization'));
   const runtimeFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'runtime'));
-  const allFiles = [...vizFiles, ...runtimeFiles];
+  const serviceFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'services'));
+  const allFiles = [...vizFiles, ...runtimeFiles, ...serviceFiles];
   assert.ok(allFiles.length >= 500, `expected >= 500 JS modules, got ${allFiles.length}`);
   const circularSccs = findCircularSccs(allFiles);
   assert.deepEqual(
     circularSccs,
     [],
-    `expected 0 circular SCCs across src/visualization/ and src/runtime/, found: ${JSON.stringify(circularSccs)}`
+    `expected 0 circular SCCs across src/visualization/, src/runtime/, and src/services/, found: ${JSON.stringify(circularSccs)}`
   );
 });
 
@@ -2076,4 +2248,965 @@ test('sphSceneNativeSurfaceTransactionHelpers staging, activation, rollback, def
     }),
     /native surface result must author surfaceGenerationId/
   );
+});
+
+test('sphSceneSurfaceBridgeAndExtensionRunners adapter cache hit/miss, blocked extraction, and device-missing surface fail-closed', async () => {
+  const device = { id: 'mock-gpu-device' };
+  const scalarBuffer = { label: 'scalar-buf' };
+  const cacheByDevice = new WeakMap();
+  const caches = new Set();
+  const scene = { userData: {} };
+  let createdAdapters = 0;
+  const ctx = {
+    scene,
+    renderer: { userData: {} },
+    nativeWebGpuKnownLostDeviceSet: new WeakSet(),
+    sphNativeMarchingCubesAdapterCacheByDevice: cacheByDevice,
+    sphNativeMarchingCubesAdapterCaches: caches,
+    getOpticalGpuTableFn: () => null,
+    getCurrentMaterialPropertiesFn: () => ({}),
+    getResidentSurfaceDrawFn: () => null,
+    setResidentSurfaceDrawFn: () => {},
+    getResidentSurfaceDrawRenderBridgeFn: () => null,
+    setResidentSurfaceDrawRenderBridgeFn: () => {},
+    nowMsFn: () => 1234,
+    nativeMarchingCubesDescriptorSignatureFn: (d) => `sig:${d?.id ?? 'none'}`,
+    summarizeNativeMarchingCubesAdapterCacheFn: (c, extra = {}) => ({
+      entryCount: c?.entries?.size ?? 0,
+      hitCount: c?.hitCount ?? 0,
+      missCount: c?.missCount ?? 0,
+      releaseCount: c?.releaseCount ?? 0,
+      ...extra
+    }),
+    createUlgWebGpuMarchingCubesExtensionAdapterFn: ({ volume }) => {
+      createdAdapters += 1;
+      return { id: `wrapper-${createdAdapters}`, volume };
+    },
+    createMarchingCubesSurfaceAdapterFn: () => ({}),
+    createWebGpuMarchingCubesExtensionVolumeFromUlgDescriptorFn: (d) => ({
+      schema: 'volume.v0',
+      sourceType: 'buffer',
+      scalarLayoutName: 'compact',
+      id: d?.id
+    }),
+    releaseNativeMarchingCubesAdapterCacheEntryFn: async () => {},
+    markSphResidentRenderProgressFn: () => {},
+    residentSurfaceDrawUnavailableFn: (reason) => ({
+      schema: 'peercompute.ulg.sph-resident-surface-draw.v0',
+      status: 'resident-surface-draw-unavailable',
+      reason
+    }),
+    resolveSceneResidentSurfaceDrawOverlayPolicyFn: () => ({ mode: 'none', status: 'ok' }),
+    releaseExtensionSurfaceResultOnceFn: () => {}
+  };
+
+  const miss = await getNativeMarchingCubesAdapterForDescriptorRecord({
+    device,
+    descriptor: { id: 'd1', scalarBuffer }
+  }, ctx);
+  assert.equal(miss.cacheHit, false);
+  assert.equal(miss.cacheStatus, 'native-marching-cubes-adapter-cache-miss-created');
+  assert.equal(createdAdapters, 1);
+
+  const hit = await getNativeMarchingCubesAdapterForDescriptorRecord({
+    device,
+    descriptor: { id: 'd1', scalarBuffer }
+  }, ctx);
+  assert.equal(hit.cacheHit, true);
+  assert.equal(hit.cacheStatus, 'native-marching-cubes-adapter-cache-hit');
+  assert.equal(createdAdapters, 1);
+
+  const blocked = await extractNativeMarchingCubesSurfaceForRenderFieldDescriptorRecord({
+    device,
+    descriptor: { ok: false, status: 'not-ready', reason: 'no scalar field' }
+  }, ctx);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 'native-marching-cubes-render-field-descriptor-blocked');
+
+  const noRenderField = await buildSphResidentSurfaceDrawBridgeRecord({
+    device,
+    renderFieldExecution: null,
+    renderBridgeMode: SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
+  }, ctx);
+  assert.equal(noRenderField.status, 'resident-surface-draw-unavailable');
+
+  const noDeviceExt = await refreshSphResidentSurfaceDrawFromExtensionRecord({
+    extensionExecution: {},
+    device: null,
+    deviceResult: null
+  }, ctx);
+  assert.equal(noDeviceExt.status, 'resident-extension-surface-draw-unavailable');
+  assert.equal(noDeviceExt.visibleRendererBridge, SPH_EXTENSION_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE);
+});
+
+test('sphSceneMlsMpmStageRunners fail-closed empty-state clears and artifact publication', async () => {
+  let clearedSph = 0;
+  let clearedMls = 0;
+  let sphUpload = { id: 'old-sph' };
+  let mlsUpload = { id: 'old-mls' };
+  let prediction = { id: 'old-pred' };
+  let p2g = { id: 'old-p2g' };
+  let gridUpdate = { id: 'old-grid' };
+  let g2p = { id: 'old-g2p' };
+  const scene = { userData: {} };
+  const renderer = { userData: {} };
+  const ctx = {
+    scene,
+    renderer,
+    mlsMpmResidentExecutionGeneration: 2,
+    SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE: 'native-webgpu-surface-consumer',
+    get sphGpuParticleState() { return null; },
+    get mlsMpmGpuParticleState() { return null; },
+    get mlsMpmMechanicsPrediction() { return prediction; },
+    set mlsMpmMechanicsPrediction(v) { prediction = v; },
+    set mlsMpmMechanicsPredictionSignature(_v) {},
+    get mlsMpmP2gGridProjection() { return p2g; },
+    set mlsMpmP2gGridProjection(v) { p2g = v; },
+    set mlsMpmP2gGridProjectionSignature(_v) {},
+    get mlsMpmGridUpdate() { return gridUpdate; },
+    set mlsMpmGridUpdate(v) { gridUpdate = v; },
+    set mlsMpmGridUpdateSignature(_v) {},
+    get mlsMpmG2pReconstruction() { return g2p; },
+    set mlsMpmG2pReconstruction(v) { g2p = v; },
+    set mlsMpmG2pReconstructionSignature(_v) {},
+    get mlsMpmResidentStep() { return null; },
+    set mlsMpmResidentStep(_v) {},
+    get mlsMpmResidentSteps() { return null; },
+    set mlsMpmResidentSteps(_v) {},
+    set mlsMpmResidentStepSignature(_v) {},
+    set mlsMpmResidentStepsSignature(_v) {},
+    get sphGpuParticleUpload() { return sphUpload; },
+    set sphGpuParticleUpload(v) { sphUpload = v; },
+    get mlsMpmGpuParticleUpload() { return mlsUpload; },
+    set mlsMpmGpuParticleUpload(v) { mlsUpload = v; },
+    get sphResidentSurfaceDraw() { return null; },
+    get sphResidentSurfaceDrawRenderBridge() { return null; },
+    get sphResidentRenderState() { return null; },
+    get currentRenderDomainCounts() { return null; },
+    get schroederPhaseVolumeAssignmentOverlayFeedback() { return null; },
+    set schroederPhaseVolumeAssignmentOverlayFeedback(_v) {},
+    clearSphGpuParticleUpload: () => { clearedSph += 1; sphUpload = null; },
+    clearMlsMpmGpuParticleUpload: () => { clearedMls += 1; mlsUpload = null; },
+    finiteNumberOrNull: (v) => (Number.isFinite(Number(v)) ? Number(v) : null),
+    createSchroederPhaseVolumeAssignmentOverlayFeedbackCacheEntry: () => ({ ready: false, residentExecutionGeneration: 2 }),
+    currentPressureInterfaceForceSolver: () => null,
+    currentPressureInterfaceForceRowsBuffer: () => null,
+    currentPressureInterfaceGridForceAdmission: () => null,
+    mlsMpmResidentStepSignatureFor: () => 'sig-step-1',
+    createResidentRenderSourceMetadata: () => ({ schema: 'render-src.v0', status: 'ready' }),
+    summarizeSchroederPhaseVolumeDiagnosticStatus: () => ({ status: 'none' }),
+    summarizeSchroederPhaseVolumeAssignmentOverlayFeedback: () => null,
+    maybeRunWorkerOffscreenResidentStageChainAuto: () => {},
+    tickPageNativeNuclearCherenkovForExecution: () => {}
+  };
+
+  assert.equal(await refreshSphGpuParticleBuffersRecord(ctx, {}), null);
+  assert.equal(clearedSph, 1);
+  assert.equal(await refreshMlsMpmGpuParticleBuffersRecord(ctx, {}), null);
+  assert.equal(clearedMls, 1);
+  assert.equal(await refreshMlsMpmMechanicsPredictionRecord(ctx, { particleState: null }), null);
+  assert.equal(prediction, null);
+  assert.equal(await refreshMlsMpmP2gGridProjectionRecord(ctx, { particleState: null }), null);
+  assert.equal(p2g, null);
+  assert.equal(await refreshMlsMpmGridUpdateRecord(ctx, { p2gGridProjection: null }), null);
+  assert.equal(gridUpdate, null);
+  assert.equal(await refreshMlsMpmG2pReconstructionRecord(ctx, { gridUpdate: null }), null);
+  assert.equal(g2p, null);
+
+  const stepArtifact = {
+    schema: 'step.v0',
+    status: 'resident-step-executed',
+    gridUpdate: { status: 'grid-updated' },
+    g2pReconstruction: { status: 'g2p-done' }
+  };
+  publishMlsMpmResidentStepArtifactsRecord(ctx, stepArtifact, 'sig-published');
+  assert.equal(scene.userData.mlsMpmResidentStep, stepArtifact);
+  assert.equal(stepArtifact.signature, 'sig-published');
+  assert.equal(scene.userData.mlsMpmGridUpdate.status, 'grid-updated');
+  assert.equal(scene.userData.mlsMpmG2pReconstruction.status, 'g2p-done');
+});
+
+test('sphSceneInterfaceAndOpticalRunners blocked uploads, force admission, and optical target application', async () => {
+  let publishedPressure = null;
+  const scene = { userData: {} };
+  const ctx = {
+    scene,
+    preferWebGpuOpticalLookup: true,
+    opticalGpuLookupGeneration: 1,
+    get opticalGpuTable() { return null; },
+    get opticalGpuLookup() { return { signature: 'sig-opt-1', execution: { signature: 'sig-opt-1', status: 'cached' } }; },
+    set opticalGpuLookup(v) { scene.userData._lookup = v; },
+    currentOpticalGpuDrawTargetSignature: () => 'no-optical-gpu-draw-targets',
+    get sphResidentPressureInterfaceState() { return publishedPressure; },
+    set sphResidentPressureInterfaceState(v) { publishedPressure = v; },
+    get sphResidentRenderState() { return null; },
+    get pressureInterfaceForceRowsUpload() { return null; },
+    currentPressureInterfaceForceSolver: () => null,
+    currentPressureInterfaceForceRowsBuffer: () => null,
+    currentPressureInterfaceForceRowsUpload: () => null,
+    currentPressureInterfaceGridForceAdmission: () => null,
+    pressureInterfaceGridForceUploadAdmission: () => ({
+      schema: 'admission.v0',
+      status: 'blocked',
+      approved: false,
+      solverApproved: false,
+      descriptorStatus: 'missing',
+      sourceHotBufferKey: null
+    }),
+    pressureInterfaceGasCellFieldImportBuffer: () => null,
+    destroyPressureInterfaceForceRowsUpload: () => {},
+    publishPressureInterfaceForceRowsUpload: () => {},
+    set pressureInterfaceForceRowsUpload(_v) {},
+    set pressureInterfaceForceRowsUploadSignature(_v) {},
+    pressureInterfaceForceRowsUploadApproved: () => false,
+    pressureInterfaceRenderStateFields: (state) => ({ pressureStatus: state?.status ?? null }),
+    Three: { LinearSRGBColorSpace: 'srgb-linear' },
+    SPH_THREE_RENDER_ROW_SPHERES_BRIDGE_MODE: 'three-render-row-spheres',
+    nowMs: () => 456,
+    clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    renderAlphaFromOpticalResponse: () => 0.72,
+    renderDepthWriteFromOpticalResponse: () => false,
+    materialListOf: (obj) => (Array.isArray(obj) ? obj : (obj ? [obj] : [])),
+    resolveSceneSurfaceMaterialRenderPolicy: () => ({ opacityFloor: 0.1 }),
+    applySurfaceRenderOrdering: () => ({ renderOrder: 3 }),
+    stabilizeSurfaceMeshMaterialForRenderer: () => {},
+    stabilizeRenderRowSphereBridgeMaterial: () => {},
+    rendererBackendName: () => 'webgpu',
+    pressureInterfaceForceSolverAllowsGridApplication: () => false,
+    pressureInterfaceGridForceAdmissionAllowsApplication: () => ({ approved: false })
+  };
+
+  const staleLookup = await refreshOpticalGpuLookupRecord(ctx, { publicationGuard: () => false });
+  assert.equal(staleLookup.execution.status, 'optical-gpu-lookup-refresh-stale');
+  assert.equal(staleLookup.execution.stale, true);
+  const cachedLookup = await refreshOpticalGpuLookupRecord(ctx, {});
+  assert.equal(cachedLookup.signature, 'sig-opt-1');
+
+  const blockedUpload = blockedPressureInterfaceForceRowsUploadRecord(ctx, {
+    pressureInterfaceForceSolver: { status: 'blocked', schema: 'solver.v0' },
+    signature: 'sig-p',
+    forceRowCount: 4
+  });
+  assert.equal(blockedUpload.status, 'blocked-pressure-interface-grid-force-admission-required');
+  assert.equal(blockedUpload.forceRowCount, 4);
+
+  const blockedSolver = { status: 'blocked' };
+  const admission = admitPressureInterfaceForceSolverForGridUploadRecord(ctx, {
+    pressureInterfaceForceSolver: blockedSolver,
+    pressureInterfaceGridForceAdmission: { status: 'denied' }
+  });
+  assert.equal(admission, blockedSolver);
+
+  const published = publishSphResidentPressureInterfaceStateRecord(ctx, {
+    status: 'pressure-ready'
+  });
+  assert.equal(published.status, 'pressure-ready');
+  assert.equal(scene.userData.sphResidentPressureInterfaceState, published);
+
+  assert.equal(borrowPressureInterfaceForceRowsForStageRecord(ctx, { consumerStage: 'gridUpdate' }), null);
+
+  const targetMesh = {
+    material: {
+      color: { setRGB() {} },
+      emissive: { setRGB() {} },
+      opacity: 1,
+      transparent: false,
+      roughness: 0.5,
+      metalness: 0,
+      userData: {},
+      needsUpdate: false
+    },
+    userData: {}
+  };
+  applyOpticalGpuRowToDrawTargetRecord(ctx, targetMesh, {
+    baseColorLinear: [0.3, 0.5, 0.7],
+    emissiveLinear: [0.1, 0.0, 0.0],
+    emissiveIntensity: 0.2,
+    alpha: 0.72,
+    roughness: 0.35,
+    metalness: 0.1
+  }, { material: 'water', phase: 'liquid' });
+  assert.equal(targetMesh.material.transparent, true);
+  assert.equal(targetMesh.material.opacity, 0.72);
+});
+
+test('sphSceneCandidateCommitAndScheduler submit fence tracking, validation scheduler, device-loss guard, and overlay fail-closed', async () => {
+  let submitFence = null;
+  let submitFenceSerial = 0;
+  let validationScheduler = null;
+  const lostWatchSet = new WeakSet();
+  const knownLostSet = new WeakSet();
+  const scene = { userData: {} };
+  const ctx = {
+    scene,
+    renderer: { userData: {} },
+    get residentSurfaceDrawSubmitFence() { return submitFence; },
+    set residentSurfaceDrawSubmitFence(v) { submitFence = v; },
+    get residentSurfaceDrawSubmitFenceSerial() { return submitFenceSerial; },
+    set residentSurfaceDrawSubmitFenceSerial(v) { submitFenceSerial = v; },
+    get sphNativeSurfaceCandidateValidationScheduler() { return validationScheduler; },
+    set sphNativeSurfaceCandidateValidationScheduler(v) { validationScheduler = v; },
+    get sphResidentSurfaceDrawRenderBridge() { return null; },
+    get sphResidentAdditionalNativeSurfaceTranslations() { return []; },
+    set sphResidentAdditionalNativeSurfaceTranslations(_v) {},
+    get sphResidentAdditionalNativeSurfaceTranslationBridge() { return null; },
+    set sphResidentAdditionalNativeSurfaceTranslationBridge(_v) {},
+    set sphResidentAdditionalNativeSurfaceAttachedGeneration(_v) {},
+    get currentNuclearCherenkovSources() { return null; },
+    nativeWebGpuDeviceLostWatchSet: lostWatchSet,
+    nativeWebGpuKnownLostDeviceSet: knownLostSet,
+    schroederNativeSurfaceTranslationAdmissionRecords: new WeakMap(),
+    SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE: 'webgpu-render-row-points',
+    SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_STATUS: 'webgpu-render-row-points-ready',
+    SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_MODE: 'webgpu-render-row-spheres',
+    SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_STATUS: 'webgpu-render-row-spheres-ready',
+    nowMs: () => 999,
+    publishResidentSurfaceDrawSubmitFence: (status, extra = {}) => {
+      const record = { status, ...extra };
+      scene.userData.submitFence = record;
+      return record;
+    },
+    flushSphNativeWebGpuSurfaceDeferredResourceReleases: () => {},
+    publishSphNativeSurfaceCandidateValidationSchedulerState: () => {},
+    resolveSceneResidentSurfaceDrawOverlayPolicy: () => ({ mode: 'none', status: 'ok' }),
+    validateUlgWebGpuMarchingCubesSurfaceSuccessorLineage: () => false
+  };
+
+  let resolveDone;
+  const device = {
+    queue: {
+      onSubmittedWorkDone: () => new Promise((resolve) => { resolveDone = resolve; })
+    },
+    lost: new Promise(() => {})
+  };
+  watchSphWebGpuDeviceLossRecord(ctx, device);
+  assert.equal(lostWatchSet.has(device), true);
+
+  const bridge = { device, rendererBridge: 'webgpu-three-surface-buffer' };
+  const trackedFence = trackResidentSurfaceDrawSubmitFenceRecord(ctx, bridge, { reason: 'unit-test' });
+  assert.ok(trackedFence instanceof Promise);
+  assert.equal(bridge.lastSubmitFenceSerial, 1);
+  assert.equal(bridge.lastSubmitFenceStatus, 'pending');
+  resolveDone();
+  const awaited = await awaitResidentSurfaceDrawSubmitFenceRecord(ctx);
+  assert.equal(bridge.lastSubmitFenceStatus, 'resolved');
+  assert.equal(awaited.status, 'resident-surface-draw-submit-fence-awaited');
+
+  const scheduler = ensureSphNativeSurfaceCandidateValidationSchedulerRecord(ctx);
+  assert.equal(typeof scheduler.enqueue, 'function');
+  assert.equal(validationScheduler, scheduler);
+
+  const overlayBridge = createSphResidentRenderRowsWebGpuOverlayBridgeRecord(ctx, {
+    device: null,
+    renderRowsExecution: null
+  });
+  assert.equal(overlayBridge.status, 'webgpu-render-row-overlay-unavailable');
+
+  assert.equal(tickPageNativeNuclearCherenkovForExecutionRecord(ctx, null, null, 0), null);
+
+  assert.throws(
+    () => admitSchroederNativeSurfaceTranslationRecord(ctx, {
+      device,
+      translation: {},
+      sourceFamily: { id: 'fam-1' },
+      descriptor: {}
+    }),
+    /lineage admission/
+  );
+
+  assert.throws(
+    () => publishStagedAdditionalNativeSurfaceDrawsRecord(ctx, null, null),
+    /complete staged additional native surface composite is required/
+  );
+});
+
+test('sphSceneWorkerOffscreenContinuationRunners timing/lane-state factories, stage payload, and generation advancement', () => {
+  const timing = createWorkerLanePageTimingRecord(42);
+  assert.equal(timing.scheduleFunctionEnteredAtMs, 42);
+  assert.equal(timing.laneExecutionReturnedAtMs, null);
+
+  const laneState = createFreshWorkerSchroederLaneStateRecord({
+    laneId: 'lane-42',
+    dynamicReactionRoutingAllowed: true,
+    particleGasLedgerActionableLatch: true,
+    sceneIncarnation: 3,
+    bridgeLifecycleGeneration: 1,
+    configurationSignature: 'cfg-1'
+  });
+  assert.equal(laneState.laneId, 'lane-42');
+  assert.equal(laneState.stateKey, 'lane-42:state');
+  assert.equal(laneState.dynamicReactionRoutingAllowed, true);
+  assert.equal(laneState.dynamicReactionActivation.state, 'dormant');
+  assert.equal(Object.isFrozen(laneState.dynamicReactionActivation), true);
+
+  let gen = 5;
+  let cleared = 0;
+  const scene = { userData: {} };
+  const renderer = { userData: {} };
+  const ctx = {
+    scene,
+    renderer,
+    dims: [0.2, 0.2, 0.2],
+    get mlsMpmResidentExecutionGeneration() { return gen; },
+    set mlsMpmResidentExecutionGeneration(v) { gen = v; },
+    get mlsMpmResidentExecutionGenerationHandoffSerial() { return 0; },
+    set mlsMpmResidentExecutionGenerationHandoffSerial(_v) {},
+    get mlsMpmResidentExecutionGenerationHandoffPromise() { return null; },
+    set mlsMpmResidentExecutionGenerationHandoffPromise(_v) {},
+    get sphGpuParticleState() { return { particleCount: 4 }; },
+    get mlsMpmGpuParticleState() { return { particleCount: 4 }; },
+    get sphReactionTable() { return null; },
+    get workerOffscreenPresentationBridge() { return null; },
+    get sceneRenderOwnershipPolicy() { return { mode: 'main-thread' }; },
+    get schroederPhaseVolumeAssignmentOverlayFeedback() { return null; },
+    set schroederPhaseVolumeAssignmentOverlayFeedback(_v) {},
+    get sphNativeNuclearSeedResetPending() { return false; },
+    set sphNativeNuclearSeedResetPending(_v) {},
+    get sphResidentRenderState() { return null; },
+    get mlsMpmResidentStep() { return null; },
+    get mlsMpmResidentSteps() { return null; },
+    set mlsMpmResidentStep(_v) {},
+    set mlsMpmResidentSteps(_v) {},
+    set mlsMpmResidentStepSignature(_v) {},
+    set mlsMpmResidentStepsSignature(_v) {},
+    set pendingMlsMpmResidentStep(_v) {},
+    set pendingMlsMpmResidentSteps(_v) {},
+    set mlsMpmP2gGridProjection(_v) {},
+    set mlsMpmP2gGridProjectionSignature(_v) {},
+    set mlsMpmGridUpdate(_v) {},
+    set mlsMpmGridUpdateSignature(_v) {},
+    set mlsMpmG2pReconstruction(_v) {},
+    set mlsMpmG2pReconstructionSignature(_v) {},
+    set schroederParticleStorageAdoptionGuardState(_v) {},
+    residentExecutionCleanupClaimRecords: new WeakMap(),
+    residentGpuArtifactRetirementBarrier: {
+      retire: ({ cleanup }) => {
+        cleanup?.();
+        return { retired: true };
+      }
+    },
+    activeSchroederRenderProxyRetainedBufferLeases: new Set(),
+    pendingSchroederSuccessorRetirementCleanups: new Set(),
+    mlsMpmResidentPublicationRequestGate: { invalidate() {} },
+    sphNativeNuclearDevices: new Set(),
+    TERMINAL_WORKER_PRESENTATION_FAILURE_RE: /terminal|failed/,
+    isMainThreadResidentSurfaceDrawBridgeMode: () => false,
+    applySphPresentationCanvasOwnership: () => ({ owner: 'main' }),
+    publishWorkerOffscreenRenderRowsStatus: () => {},
+    publishWorkerOffscreenResidentStageStatus: () => {},
+    wakeWorkerOffscreenStatusWaiters: () => {},
+    workerOffscreenResidentStageStatusWaiters: new Set(),
+    workerOffscreenRenderRowsStatusWaiters: new Set(),
+    pressureInterfaceGasCellFieldImportBuffer: () => null,
+    workerOffscreenRetainedStageOutputRenderRequest: () => null,
+    destroyCapturedMlsMpmResidentExecutionArtifacts: () => { cleared += 1; },
+    nowMs: () => 777,
+    clearMlsMpmResidentExecutionArtifacts: () => {},
+    clearSphGpuParticleUpload: () => {},
+    clearMlsMpmGpuParticleUpload: () => {},
+    clearSphThermalResponseGraphUpload: () => {},
+    clearMlsMpmMechanicsMaterialPhaseUpload: () => {},
+    settleSupersededMlsMpmResidentExecutions: () => null,
+    schroederSpatialSuccessorSourceFamiliesFromResidentExecution: () => [],
+    retireSchroederSpatialSuccessorSourceFamilyAfterLeases: () => {},
+    destroyMlsMpmResidentStepBuffers: () => {},
+    destroyMlsMpmResidentStepsBuffers: () => {}
+  };
+
+  const nextGen = advanceMlsMpmResidentExecutionGenerationRecord(ctx, 'unit-reset');
+  assert.equal(nextGen, 6);
+  assert.equal(scene.userData.mlsMpmResidentExecutionGeneration, 6);
+  assert.equal(scene.userData.mlsMpmResidentExecutionInvalidation.reason, 'unit-reset');
+
+  clearMlsMpmResidentExecutionArtifactsRecord(ctx, { reason: 'unit-clear' });
+  assert.equal(cleared, 1);
+
+  const stagePayload = workerOffscreenMechanicsStagePayloadRecord(ctx, {
+    stageId: 'p2g',
+    laneId: 'lane-1',
+    stateKey: 'state-1',
+    timeoutMs: 1000,
+    taskIdPrefix: 'unit'
+  });
+  assert.equal(stagePayload.stage.id, 'p2g');
+  assert.equal(stagePayload.lease.laneId, 'lane-1');
+
+  const presStatus = publishWorkerOffscreenPresentationStatusRecord(ctx, {
+    status: 'worker-presentation-ready'
+  });
+  assert.equal(presStatus.status, 'worker-presentation-ready');
+});
+
+test('sphSceneWorkerLaneScheduleRunner fails closed when worker bridge is unavailable', async () => {
+  const ctx = {
+    nowMs: () => 100,
+    workerOffscreenPresentationBridge: null,
+    terminalWorkerOffscreenBridgeFailure: () => null,
+    workerLaneFallbackError: (code, reason) => {
+      const err = new Error(`${code}: ${reason}`);
+      err.code = code;
+      return err;
+    }
+  };
+  await assert.rejects(
+    () => runWorkerLaneSchroederResidentScheduleRecord(ctx, { stepCount: 2 }),
+    /worker-lane-bridge-unavailable/
+  );
+});
+
+test('sphSceneSurfaceBatchAndStateRunners lighting, background color, renderer init, and surface state builders', () => {
+  let bgHex = '#112233';
+  let lightingMode = 'studio';
+  let lightingProfile = null;
+  let rendererInitStatus = 'initializing';
+  let workCount = 0;
+  let lastRefreshBurst = null;
+  let surfaceStateRef = null;
+  const scene = { userData: {}, background: null };
+  const renderer = {
+    userData: {},
+    toneMappingExposure: 1.0,
+    isWebGPURenderer: false,
+    domElement: { style: {} },
+    setClearColor() {}
+  };
+  const container = { style: {} };
+  const ctx = {
+    scene,
+    renderer,
+    container,
+    dims: [0.2, 0.2, 0.2],
+    Three: {
+      Color: class MockColor {
+        constructor(hex) {
+          this.hex = hex;
+        }
+      }
+    },
+    get sceneBackgroundColorHex() { return bgHex; },
+    set sceneBackgroundColorHex(v) { bgHex = v; },
+    get sceneBackgroundImageUrl() { return null; },
+    get sceneLightingMode() { return lightingMode; },
+    set sceneLightingMode(v) { lightingMode = v; },
+    get sceneLightingProfile() { return lightingProfile; },
+    set sceneLightingProfile(v) { lightingProfile = v; },
+    get rendererInitStatus() { return rendererInitStatus; },
+    set rendererInitStatus(v) { rendererInitStatus = v; },
+    requestedRendererBackend: 'webgpu',
+    rendererReady: true,
+    rendererInitError: null,
+    configuredWorkerOffscreenPresentation: false,
+    configuredRetainedGpuBufferHandoff: false,
+    enableThreeWebGpuResidentDevice: true,
+    threeWebGpuRendererRequiredLimits: null,
+    get currentRenderDomainCounts() { return null; },
+    get residentGpuWorkInFlightCount() { return workCount; },
+    set residentGpuWorkInFlightCount(v) { workCount = v; },
+    set nativeSurfaceStateDirty(_v) {},
+    get sphResidentRenderSurfaceState() { return surfaceStateRef; },
+    set sphResidentRenderSurfaceState(v) { surfaceStateRef = v; },
+    get sphResidentSurfaceDrawRenderBridge() { return null; },
+    get sphResidentSurfaceDraw() { return null; },
+    get workerOffscreenPresentationBridge() { return null; },
+    get sceneRenderOwnershipPolicy() { return null; },
+    ambientLight: { intensity: 1 },
+    hemisphereLight: { intensity: 1 },
+    key: { intensity: 1 },
+    fill: { intensity: 1 },
+    box: { material: { opacity: 1 } },
+    gridMaterials: [{ opacity: 1 }],
+    SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT: 'no-full-readback',
+    normalizeSphSceneBackgroundColorHex: (v) => String(v || '#000000').toLowerCase(),
+    normalizeSphSceneLightingMode: (v) => String(v || 'studio'),
+    resolveSphSceneLightingProfile: () => ({
+      ambientIntensity: 0.9,
+      hemisphereIntensity: 0.45,
+      keyIntensity: 1.4,
+      fillIntensity: 0.6,
+      environmentIntensity: 0.8,
+      nativeAmbientSuppression: 0,
+      nativeDirectSuppression: 0,
+      nativeEnvironmentSuppression: 0,
+      containerWireOpacity: 0.35,
+      containerGridOpacity: 0.25,
+      nativeContainerWireOpacity: 0.35
+    }),
+    invalidateSphNativeWebGpuSurfaceFrame: () => {},
+    forceViewportRefreshBurst: (opts) => { lastRefreshBurst = opts; },
+    resolveThreeWebGpuRendererOwnedResidentDevicePolicy: () => ({ status: 'ok' }),
+    currentWorkerOffscreenPresentationStatus: () => null,
+    currentWorkerOffscreenRenderRowsStatus: () => null,
+    currentWorkerOffscreenRetainedGpuBufferHandoffStatus: () => null,
+    currentWorkerOffscreenResidentStageStatus: () => null,
+    resolveResidentExtensionSurfaceRendererCapability: () => ({ supported: true }),
+    resolveSceneSurfaceMaterialRenderPolicy: () => ({}),
+    residentGpuArtifactRetirementBarrier: { acquire: () => () => {} },
+    publishResidentGpuWorkInFlight: () => {},
+    createRenderFieldSurfaceTableForBatches: (batches) => ({
+      surfaceCount: batches.length,
+      totalFieldCells: batches.length * 8
+    }),
+    residentSurfaceBatchIdentitySignature: () => 'sig-id',
+    residentSurfaceBatchOpticalSignature: () => 'sig-opt',
+    rendererBackendName: () => 'webgpu',
+    nowMs: () => 555
+  };
+
+  const colorResult = setBackgroundColorRecord(ctx, '#ABCDEF');
+  assert.equal(colorResult.status, 'scene-background-color-applied');
+  assert.equal(colorResult.color, '#abcdef');
+  assert.equal(bgHex, '#abcdef');
+  assert.equal(lastRefreshBurst?.reason, 'background-color:background-color-control');
+
+  const lightResult = setLightingModeRecord(ctx, 'bright');
+  assert.equal(lightResult.status, 'scene-lighting-mode-applied');
+  assert.equal(lightResult.mode, 'bright');
+  assert.equal(ctx.key.intensity, 1.4);
+
+  const initRec = publishRendererInitStatusRecord(ctx, 'ready');
+  assert.equal(initRec.status, 'ready');
+  assert.equal(scene.userData.sphRendererInit.status, 'ready');
+
+  const releaseWork = beginResidentGpuWorkRecord(ctx);
+  assert.equal(workCount, 1);
+  releaseWork();
+  releaseWork();
+  assert.equal(workCount, 0);
+
+  const skipped = captureSkippedResidentRenderSurfaceStateRecord(ctx, {
+    status: 'resident-render-surface-batches-skipped-direct-gpu-render',
+    reason: 'direct-gpu'
+  });
+  assert.equal(skipped.status, 'resident-render-surface-batches-skipped-direct-gpu-render');
+
+  const surfaceState = createResidentRenderSurfaceStateRecord(ctx, {
+    fieldBatches: [{ material: 'water', phase: 'liquid', count: 8 }],
+    materialProperties: { water: {} }
+  });
+  assert.equal(surfaceState.surfaceCount, 1);
+  assert.equal(surfaceState.surfaceTableTotalFieldCells, 8);
+});
+
+test('ulgMechanicsWorkerTransportAndSnapshotHelpers phase plans, transport graph, cloneable boundary, and snapshot capture', async () => {
+  const v2Plan = {
+    schema: ULG_SPH_PHASE_CARRIER_PLAN_V2_SCHEMA,
+    status: 'phase-lane-capacity-ready',
+    lineageCapacity: 16,
+    primaryCapacity: 16,
+    phaseLaneCount: 4,
+    phaseLaneStride: 16,
+    companionStart: 16,
+    companionCapacity: 48,
+    particleCapacity: 64,
+    stableLaneAddress: 'phaseLane*phaseLaneStride+lineageIndex',
+    phaseCompanionLanesRequired: true
+  };
+  const clonedV2 = clonePhaseCarrierPlanForParticleCount(v2Plan, 64);
+  assert.equal(phaseCarrierPlansEqual(v2Plan, clonedV2), true);
+  assert.throws(() => clonePhaseCarrierPlanForParticleCount(v2Plan, 32), RangeError);
+
+  const v1Plan = {
+    schema: ULG_SPH_PHASE_CARRIER_PLAN_V1_SCHEMA,
+    status: 'phase-companion-capacity-ready',
+    primaryCapacity: 8,
+    companionStart: 8,
+    companionCapacity: 8,
+    particleCapacity: 16
+  };
+  assert.equal(clonePhaseCarrierPlanForParticleCount(v1Plan, 16).particleCapacity, 16);
+
+  const frozen = cloneAndDeepFreezeWorkerScheduleValue({ nested: { a: [1, 2] } });
+  assert.equal(Object.isFrozen(frozen), true);
+  assert.equal(Object.isFrozen(frozen.nested), true);
+
+  assert.equal(laneKeyFor({ lease: { laneId: 'L1', stateKey: 'S1' } }), 'L1|S1');
+  assert.equal(isGasPressureBufferRef('resident-gas-pressure-cells-buffer'), true);
+  assert.equal(isGasPressureBufferRef('sph-state-buffer'), false);
+
+  const graph = exactGasPressureTransportGraphRecords({
+    retainedGasCellFieldSource: { gasPressureCellsBuffer: {} }
+  });
+  const rawIssue = exactGasPressureTransportRawAliasIssue(graph);
+  assert.equal(rawIssue?.kind, 'raw-alias');
+  assert.equal(rawIssue?.key, 'gasPressureCellsBuffer');
+
+  const fakeBuf = { mapAsync: async () => {}, destroy() {} };
+  const owned = new Set();
+  collectLaneOwnedGpuBuffers({ a: fakeBuf, b: [fakeBuf] }, owned);
+  assert.equal(owned.size, 1);
+
+  const laneRec = {
+    key: 'L1|S1',
+    nextBufferOrdinal: 1,
+    retainedBuffers: new Map(),
+    scheduleRetainedBufferRefBySlot: new Map()
+  };
+  const clonedVal = cloneableValueRecord({ buf: fakeBuf, fn: () => 1, ok: 7 }, laneRec, 'g2p');
+  assert.equal(clonedVal.ok, 7);
+  assert.equal(clonedVal.fn, null);
+  assert.equal(clonedVal.buf.schema, 'peercompute.ulg.worker-retained-buffer-ref.v0');
+
+  const rows = cloneFloat32Rows([1, 2, 3, 4], 3);
+  assert.deepEqual([...rows], [1, 2, 3]);
+
+  const budget = workerStageCopyBudget({
+    result: { stateBufferByteLength: 256, readbackMode: 'no-full-readback' }
+  });
+  assert.equal(budget.retainedBytes, 256);
+  assert.equal(budget.readbackBytes, 0);
+
+  assert.deepEqual(
+    retainedRefsForStageResult('g2p', { stateBufferByteLength: 64, mechanicsBufferByteLength: 64 }),
+    ['sph-state-buffer', 'mls-mpm-mechanics-buffer']
+  );
+
+  const blockedCap = await captureUlgMechanicsResidentStageWorkerCompactSnapshotExportSources({
+    record: null,
+    laneId: 'L1',
+    stateKey: 'S1'
+  });
+  assert.equal(blockedCap.status, 'worker-retained-compact-snapshot-export-sources-blocked');
+  assert.equal(
+    compactSnapshotExportSourcesBlocked({ reason: 'test' }).exportOwnedSourceReady,
+    false
+  );
+});
+
+test('ulgMechanicsWorkerGasAndRetentionHelpers thermo retention, continuation, stress submissions, and quarantine', () => {
+  assert.equal(stageUsesSphThermo('p2g'), true);
+  assert.equal(stageUsesSphThermo('gridUpdate'), false);
+
+  const data = {
+    pressureInterfaceGasCellFieldImport: { x: 1 },
+    gasCellFieldImport: { x: 1 },
+    pressureInterfaceGasCellFieldAdmission: { x: 1 }
+  };
+  quarantineWorkerRetainedGasCellFieldImport(data);
+  assert.equal(data.pressureInterfaceGasCellFieldImport, null);
+
+  const record = {
+    stageResults: {
+      thermalPhase: { thermoBuffer: { id: 'tb' } },
+      gasCellEosProducer: {
+        gasCellField: { localPressureGradientReady: true, cells: [{ p: 101325 }] }
+      }
+    }
+  };
+  assert.equal(retainedThermalOutput(record).thermoBuffer.id, 'tb');
+  const summary = pressureSummaryWithGasCellEosProducer(record, null);
+  assert.equal(summary.gasCellField.localPressureGradientReady, true);
+
+  const thermoMissing = ensureWorkerRetainedThermoBuffer({
+    data: {},
+    record: {},
+    workerDeviceResult: null
+  });
+  assert.equal(thermoMissing.status, 'blocked-worker-retained-thermo-input-missing');
+
+  const appliedThermo = applyWorkerRetainedThermoInput({
+    stageId: 'p2g',
+    data: { preferWebGpu: true },
+    record: { retainedThermoBuffer: { id: 'retained-tb' }, retainedThermoBufferByteLength: 128 },
+    workerDeviceResult: null
+  });
+  assert.equal(appliedThermo.applied, true);
+
+  const blockedCont = applyWorkerRetainedContinuationInput({
+    stageId: 'p2g',
+    data: { useWorkerRetainedG2pInput: true },
+    record: { stageResults: {} },
+    workerDeviceResult: null
+  });
+  assert.equal(blockedCont.status, 'blocked-worker-retained-g2p-input-missing');
+
+  const compactStress = compactWorkerPhaseVolumeSurfaceStressSubmission({
+    phaseVolumeSurfaceStressSubmission: {
+      schema: 'peercompute.ulg.schroeder-phase-volume-surface-stress-submission.v2',
+      status: 'eighteen-pass-central-bond-surface-stress-submitted-unverified',
+      requested: true,
+      submitted: true,
+      dispatchCount: 18,
+      entryPoints: ['a']
+    }
+  });
+  assert.equal(compactStress.dispatchCount, 18);
+  assert.equal(exactWorkerPhaseVolumeSurfaceStressSubmission(compactStress, { selectedLevel: 0 }), false);
+
+  const prodHistory = compactWorkerResidentProductHistoryEvidence({
+    residentProductMass: { productEventBufferRetained: true, productEventRowCount: 5 }
+  });
+  assert.equal(prodHistory.productEventRowCount, 5);
+});
+
+test('ulgMechanicsWorkerScheduleValidationAndQuarantine lineage, phase plans, ownership transfer, and chain batch state', () => {
+  const err = workerResidentScheduleError('test-failure', 'detail', { scheduleId: 'sched-1' });
+  assert.equal(err.code, 'ERR_ULG_WORKER_RESIDENT_SCHEDULE_TEST_FAILURE');
+  assert.equal(err.residentScheduleError.scheduleId, 'sched-1');
+
+  const identity = Object.fromEntries(
+    SCHROEDER_EPOCH_IDENTITY_WORD_FIELDS.map((field) => [field, field === 'storageGeneration' ? 1 : 2])
+  );
+  const parsed = exactWorkerScheduleLineageIdentity(identity);
+  assert.deepEqual(parsed, identity);
+
+  const terminal = expectedWorkerTier0TerminalLineage(parsed, 4);
+  assert.equal(terminal.storageGeneration, 2);
+  assert.equal(terminal.physicsTick, 6);
+  assert.equal(terminal.positionEpoch, 3);
+
+  assert.deepEqual(
+    workerResidentScheduleRegressedIdentityWords({ physicsTick: 5, positionEpoch: 2 }, { physicsTick: 5, positionEpoch: 3 }),
+    ['physicsTick']
+  );
+
+  const quiescentPlan = {
+    schema: ULG_SPH_PHASE_CARRIER_PLAN_V2_SCHEMA,
+    status: 'phase-lane-capacity-ready',
+    lineageCapacity: 8,
+    primaryCapacity: 8,
+    phaseLaneCount: 1,
+    phaseLaneStride: 8,
+    companionStart: 8,
+    companionCapacity: 0,
+    particleCapacity: 8,
+    phaseCompanionLanesRequired: false
+  };
+  assert.equal(workerTier0LawsQuiescentPhaseCarrierPlan(quiescentPlan), true);
+  assert.equal(workerDispersedMediumOpticsFourLanePhaseCarrierPlan(quiescentPlan), false);
+  assert.equal(
+    workerScheduleRequiresPhaseCarrierOneToFourMaterialization({
+      phaseCarrierPlan: quiescentPlan,
+      scheduleLawActivation: {
+        schema: 'peercompute.ulg.worker-schedule-law-activation-receipt.v1',
+        activationAuthority: 'schedule-config-static-declaration-no-readback',
+        thermal: true
+      },
+      canonicalRouteSelected: true,
+      tier0ContinuationIdentityPresent: true
+    }),
+    true
+  );
+
+  const warmBuf = { id: 'warm' };
+  const srcSph = {
+    materialPropertyBankWarmInputBuffer: warmBuf,
+    ownsMaterialPropertyBankWarmInputBuffer: true,
+    materialPropertyBankParticleSizeBuffer: null
+  };
+  const dstSph = {
+    materialPropertyBankWarmInputBuffer: warmBuf,
+    ownsMaterialPropertyBankWarmInputBuffer: false,
+    materialPropertyBankParticleSizeBuffer: null
+  };
+  const srcMls = { materialPropertyBankWarmInputBuffer: null, materialPropertyBankParticleSizeBuffer: null };
+  const dstMls = { materialPropertyBankWarmInputBuffer: null, materialPropertyBankParticleSizeBuffer: null };
+  const transfer = transferPhaseCarrierAuxiliaryBufferOwnership({
+    sourceUploads: { sphParticleUpload: srcSph, mlsMpmParticleUpload: srcMls },
+    terminalUploads: { sphParticleUpload: dstSph, mlsMpmParticleUpload: dstMls }
+  });
+  assert.equal(transfer.transferredOwnedBufferCount, 1);
+  assert.equal(srcSph.ownsMaterialPropertyBankWarmInputBuffer, false);
+  assert.equal(dstSph.ownsMaterialPropertyBankWarmInputBuffer, true);
+  transfer.rollbackOwnershipTransfer();
+  assert.equal(srcSph.ownsMaterialPropertyBankWarmInputBuffer, true);
+
+  assert.equal(exactCloneSafeWorkerValueEquals(new Float32Array([1, 2]), new Float32Array([1, 2])), true);
+  assert.equal(exactCloneSafeWorkerValueEquals(new Float32Array([1, 2]), new Float32Array([1, 3])), false);
+
+  const laneRec = {};
+  const poison = poisonWorkerResidentScheduleLane(laneRec, { reason: 'unit-poison', scheduleId: 's1' });
+  assert.equal(poison.status, 'worker-resident-schedule-lane-poisoned');
+  assert.equal(workerResidentScheduleLaneStateSnapshot(laneRec, { laneId: 'l1' }).laneId, 'l1');
+
+  const chainStep = advanceWorkerScheduleChainBatchStepState({
+    stepOrdinal: 1,
+    stepCount: 4,
+    residentStepSummary: {
+      levelChainMechanicsEnabled: true,
+      chainBatchAttemptedStepCount: 2,
+      chainBatchStepCount: 2
+    }
+  });
+  assert.equal(chainStep.valid, true);
+  assert.equal(chainStep.completedStepCount, 2);
+});
+
+test('ulgMechanicsWorkerTerminalFenceAndRefluxHelpers drain checkpoints, terminal fences, reflux diagnostics, and churn observations', async () => {
+  assert.ok(WORKER_TERMINAL_REFLUX_GROUP_BYTE_LENGTH > 0);
+
+  assert.throws(
+    () => requireWorkerResidentScheduleDeferredStageAdmission({}, {
+      scheduleId: 's1',
+      stepOrdinal: 1,
+      stageId: 'schroederSpatialEpoch',
+      laneId: 'l1',
+      stateKey: 'k1'
+    }),
+    /schedule-private-stage-result-missing/
+  );
+
+  const checkpoint = await completeWorkerResidentScheduleQueueDrainCheckpoint({
+    workerDevice: { queue: { onSubmittedWorkDone: async () => {} } },
+    scheduleId: 's1',
+    laneId: 'l1',
+    stateKey: 'k1',
+    completedStepCount: 16
+  });
+  assert.equal(checkpoint.fenceSatisfied, true);
+  assert.equal(checkpoint.status, 'gpu-queue-drain-checkpoint-satisfied');
+
+  const failedTerm = failedQueueDrainCheckpointTerminalFence(checkpoint, {
+    scheduleId: 's1',
+    laneId: 'l1',
+    stateKey: 'k1',
+    completedStepCount: 16
+  });
+  assert.equal(failedTerm.fenceSatisfied, false);
+  assert.equal(failedTerm.terminalDerivedFromQueueDrainCheckpoint, true);
+
+  const interruptedTrace = terminalCflIntervalRejectTrace({ statusCaptureSentinel: 0xffff_fffe });
+  assert.equal(interruptedTrace.status, 'capture-interrupted-before-tag-publication');
+  const diag = terminalRefluxReceiptDiagnostic({
+    structuralValid: true,
+    admitted: false,
+    statusCaptureSentinel: 0xffff_fffe
+  });
+  assert.equal(diag.headerEvidenceRepurposed, true);
+
+  const clonedGroup = cloneWorkerTerminalRefluxReceiptGroup({
+    schema: 'group.v0',
+    childCount: 1,
+    children: [{ childOrdinal: 1 }]
+  });
+  assert.equal(clonedGroup.children.length, 1);
+
+  const noReflux = await readWorkerResidentScheduleTerminalRefluxReceipt({
+    required: false,
+    scheduleId: 's1',
+    laneId: 'l1',
+    stateKey: 'k1',
+    completedStepCount: 2
+  });
+  assert.equal(noReflux.allStepsAdmitted, true);
+
+  const noChurn = await readWorkerResidentScheduleSpatialKeyChurnObservation({
+    requested: false,
+    scheduleId: 's1',
+    laneId: 'l1',
+    stateKey: 'k1',
+    completedStepCount: 2,
+    fineSubstepCount: 2
+  });
+  assert.equal(noChurn.ready, true);
+
+  const termFence = await completeWorkerResidentScheduleTerminalFence({
+    workerDevice: { queue: { onSubmittedWorkDone: async () => {} } },
+    scheduleId: 's1',
+    laneId: 'l1',
+    stateKey: 'k1',
+    completedStepCount: 2,
+    workMayHaveBeenSubmitted: true
+  });
+  assert.equal(termFence.fenceSatisfied, true);
+  assert.equal(termFence.authorityAdmissionReady, true);
 });

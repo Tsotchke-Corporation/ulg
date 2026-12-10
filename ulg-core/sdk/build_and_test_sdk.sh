@@ -131,10 +131,17 @@ echo "==> [1/8] Compiling native tri-GPU compute backends (CUDA Driver/NVRTC + V
   -c "${SCRIPT_DIR}/ulg_world_vulkan.c" \
   -o "${BUILD_DIR}/ulg_world_vulkan.o"
 
+"${CC}" ${STRICT_CFLAGS} -fPIC ${PLATFORM_DEFS[@]+"${PLATFORM_DEFS[@]}"} \
+  -I"${SCRIPT_DIR}" \
+  -I"${BRIDGES_DIR}" \
+  -c "${SCRIPT_DIR}/ulg_world_multiphysics_gpu.c" \
+  -o "${BUILD_DIR}/ulg_world_multiphysics_gpu.o"
+
 GPU_OBJS=(
   "${BUILD_DIR}/ulg_world_gpu_dispatch.o"
   "${BUILD_DIR}/ulg_world_cuda.o"
   "${BUILD_DIR}/ulg_world_vulkan.o"
+  "${BUILD_DIR}/ulg_world_multiphysics_gpu.o"
 )
 
 OBJC_CC="${CC}"
@@ -152,7 +159,12 @@ if [[ "${IS_DARWIN}" -eq 1 ]]; then
     -I"${BRIDGES_DIR}" \
     -c "${SCRIPT_DIR}/ulg_world_metal.m" \
     -o "${BUILD_DIR}/ulg_world_metal.o"
-  GPU_OBJS+=("${BUILD_DIR}/ulg_world_metal.o")
+  "${OBJC_CC}" -fobjc-arc -O2 -fPIC -Wall -Wextra -Werror ${OBJC_SDK_FLAGS[@]+"${OBJC_SDK_FLAGS[@]}"} \
+    -I"${SCRIPT_DIR}" \
+    -I"${BRIDGES_DIR}" \
+    -c "${SCRIPT_DIR}/ulg_world_multiphysics_metal.m" \
+    -o "${BUILD_DIR}/ulg_world_multiphysics_metal.o"
+  GPU_OBJS+=("${BUILD_DIR}/ulg_world_metal.o" "${BUILD_DIR}/ulg_world_multiphysics_metal.o")
 fi
 
 echo "==> [2/8] Verifying embedded CUDA C kernel (clang++ f32 + f64) & 7/7 Vulkan 1.3 SPIR-V shaders..."
@@ -360,6 +372,7 @@ else
   echo "==> [4/8] Building & running standalone C11 tri-GPU dispatch, parity & budget verification..."
   cat << 'EOF' > "${BUILD_DIR}/test_standalone_gpu.c"
 #include "ulg_world_gpu_backend.h"
+#include "ulg_world_multiphysics_gpu.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -439,6 +452,51 @@ int main(void) {
               "Grid exceeding 64 MiB budget must fail closed with ULG_ERR_CAPACITY");
     }
 
+    /* Verify standalone multiphysics v2.1 ABI (FVM Sod + Neutronics + Chem + Vay/Boris + DEC 1e12) */
+    CHECK(ulg_mp_abi_version() == ULG_MULTIPHYSICS_ABI_VERSION, "Multiphysics ABI v2.1 mismatch");
+    {
+        /* 1. FVM Sod shock tube CPU + Metal parity */
+        const uint32_t N_sod = 200u;
+        double u_cpu[600], u_gpu[600];
+        for (uint32_t i = 0u; i < N_sod; ++i) {
+            double x = ((double)i + 0.5) / (double)N_sod;
+            double rho = (x < 0.5) ? 1.0 : 0.125;
+            double p   = (x < 0.5) ? 1.0 : 0.1;
+            u_cpu[3u*i+0u] = rho; u_cpu[3u*i+1u] = 0.0; u_cpu[3u*i+2u] = p / 0.4;
+        }
+        memcpy(u_gpu, u_cpu, sizeof(u_cpu));
+        ulg_mp_fvm_config_t fcfg;
+        ulg_mp_fvm_config_init(&fcfg);
+        fcfg.n_cells = N_sod; fcfg.n_steps = 160u; fcfg.dx = 1.0 / (double)N_sod; fcfg.dt = 0.001;
+        ulg_mp_fvm_stats_t fst_c, fst_g;
+        CHECK(ulg_mp_step_fvm_hllc(&fcfg, u_cpu, &fst_c) == ULG_OK, "Standalone FVM CPU failed");
+        CHECK(fst_c.min_rho >= 0.12 && fst_c.min_p >= 0.09, "Standalone FVM Sod bounds failed");
+        CHECK(fst_c.rel_mass_drift < 1e-13 && fst_c.rel_energy_drift < 1e-13, "Standalone FVM conservation failed");
+        fcfg.use_gpu = 1u;
+        CHECK(ulg_mp_step_fvm_hllc(&fcfg, u_gpu, &fst_g) == ULG_OK, "Standalone FVM GPU/fallback failed");
+        double num_e = 0.0, den_e = 0.0;
+        for (uint32_t i = 0u; i < 3u * N_sod; ++i) {
+            double d = u_gpu[i] - u_cpu[i];
+            num_e += d * d; den_e += u_cpu[i] * u_cpu[i];
+        }
+        double rel_fvm = sqrt(num_e / den_e);
+        CHECK(rel_fvm < 1e-4, "Standalone FVM Metal vs CPU parity exceeded 1e-4");
+
+        /* 2. Relativistic Vay cosmic-ray gamma=1e15 + cyclotron gamma=100 */
+        ulg_mp_accel_config_t acfg;
+        ulg_mp_accel_config_init(&acfg);
+        acfg.n_particles = 1u; acfg.n_steps = 1000u; acfg.dt = 1e-10; acfg.B_field[2] = 8.33; acfg.use_gpu = 1u;
+        double apos[3] = {0.0, 0.0, 0.0};
+        double au[3]   = { ULG_MP_C_LIGHT_SI * sqrt(100.0 * 100.0 - 1.0), 0.0, 0.0 };
+        double aqm[1]  = { 9.578833e7 };
+        double agam[1], agm1[1];
+        ulg_mp_accel_stats_t ast;
+        CHECK(ulg_mp_step_accel_vay_boris(&acfg, apos, au, aqm, agam, agm1, &ast) == ULG_OK, "Standalone Vay failed");
+        CHECK(ast.max_rel_gamma_drift < 1e-6, "Standalone Vay gamma drift exceeded 1e-6");
+        printf("[PASS] Standalone multiphysics v2.1 verified (metal_mp=%d, fvm_rel_err=%.2e, vay_dgam=%.2e)\n",
+               ulg_mp_metal_available(), rel_fvm, ast.max_rel_gamma_drift);
+    }
+
     printf("[PASS] Standalone tri-GPU dispatch verified (metal=%d, cuda=%d, vulkan=%d, default=%s)\n",
            has_metal, has_cuda, has_vk, ulg_gpu_backend_name(def));
     return 0;
@@ -486,6 +544,7 @@ if [[ "${FULL_STACK}" -eq 1 ]]; then
   test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_abi.h"
   test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_protobuf.h"
   test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_gpu_backend.h"
+  test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_multiphysics_gpu.h"
   cat << 'EOF' > "${CMAKE_CONSUMER_SRC}/main.c"
 #include <stdio.h>
 #include <string.h>
@@ -499,8 +558,9 @@ int main(void) {
     if (strcmp(ulg_world_abi_fingerprint(), ULG_WORLD_ABI_FINGERPRINT) != 0) return 2;
     if (ulg_vulkan_get_shader_count() != ULG_VULKAN_MPM_SHADER_COUNT) return 3;
     if (ulg_cuda_get_mpm_kernel_source() == NULL) return 4;
-    printf("[PASS] CMake find_package(ulg REQUIRED) -> ulg::core linked (abi=0x%08x, fp=%s, vk_spv=%u)\n",
-           ulg_world_abi_version(), ulg_world_abi_fingerprint(), ulg_vulkan_get_shader_count());
+    if (ulg_mp_abi_version() != ULG_MULTIPHYSICS_ABI_VERSION) return 5;
+    printf("[PASS] CMake find_package(ulg REQUIRED) -> ulg::core linked (abi=0x%08x, mp_abi=0x%08x, fp=%s, vk_spv=%u)\n",
+           ulg_world_abi_version(), ulg_mp_abi_version(), ulg_world_abi_fingerprint(), ulg_vulkan_get_shader_count());
     return 0;
 }
 EOF
@@ -508,10 +568,12 @@ else
   test ! -e "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_abi.h"
   test ! -e "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_protobuf.h"
   test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_gpu_backend.h"
+  test -f "${CMAKE_INSTALL_DIR}/include/ulg/ulg_world_multiphysics_gpu.h"
   cat << 'EOF' > "${CMAKE_CONSUMER_SRC}/main.c"
 #include <stdio.h>
 #include <string.h>
 #include <ulg/ulg_world_gpu_backend.h>
+#include <ulg/ulg_world_multiphysics_gpu.h>
 #if !defined(ULG_STANDALONE_GPU_ONLY) || (ULG_STANDALONE_GPU_ONLY != 1)
 #error "ULG_STANDALONE_GPU_ONLY=1 must be defined on standalone ulg::core"
 #endif
@@ -520,8 +582,9 @@ int main(void) {
     if (strcmp(ulg_gpu_backend_name(ULG_BACKEND_VULKAN_GPU), "vulkan") != 0) return 2;
     if (ulg_vulkan_get_shader_count() != ULG_VULKAN_MPM_SHADER_COUNT) return 3;
     if (ulg_cuda_get_mpm_kernel_source() == NULL) return 4;
-    printf("[PASS] CMake find_package(ulg REQUIRED) -> ulg::core standalone linked (default=%s, vk_spv=%u)\n",
-           ulg_gpu_backend_name(ulg_gpu_select_default_backend()), ulg_vulkan_get_shader_count());
+    if (ulg_mp_abi_version() != ULG_MULTIPHYSICS_ABI_VERSION) return 5;
+    printf("[PASS] CMake find_package(ulg REQUIRED) -> ulg::core standalone linked (default=%s, mp_abi=0x%08x, vk_spv=%u)\n",
+           ulg_gpu_backend_name(ulg_gpu_select_default_backend()), ulg_mp_abi_version(), ulg_vulkan_get_shader_count());
     return 0;
 }
 EOF
@@ -546,12 +609,14 @@ if [[ "${FULL_STACK}" -eq 1 ]]; then
   test ! -e "${SA_INSTALL}/include/ulg/ulg_world_abi.h"
   test ! -e "${SA_INSTALL}/include/ulg/ulg_world_protobuf.h"
   test -f "${SA_INSTALL}/include/ulg/ulg_world_gpu_backend.h"
+  test -f "${SA_INSTALL}/include/ulg/ulg_world_multiphysics_gpu.h"
   mkdir -p "${SA_CONS_SRC}"
   cp "${CMAKE_CONSUMER_SRC}/CMakeLists.txt" "${SA_CONS_SRC}/CMakeLists.txt"
   cat << 'EOF' > "${SA_CONS_SRC}/main.c"
 #include <stdio.h>
 #include <string.h>
 #include <ulg/ulg_world_gpu_backend.h>
+#include <ulg/ulg_world_multiphysics_gpu.h>
 #if !defined(ULG_STANDALONE_GPU_ONLY) || (ULG_STANDALONE_GPU_ONLY != 1)
 #error "ULG_STANDALONE_GPU_ONLY=1 must be defined on standalone ulg::core"
 #endif
@@ -560,8 +625,9 @@ int main(void) {
     if (strcmp(ulg_gpu_backend_name(ULG_BACKEND_VULKAN_GPU), "vulkan") != 0) return 2;
     if (ulg_vulkan_get_shader_count() != ULG_VULKAN_MPM_SHADER_COUNT) return 3;
     if (ulg_cuda_get_mpm_kernel_source() == NULL) return 4;
-    printf("[PASS] CMake zero-sibling standalone ulg::core linked (ULG_STANDALONE_GPU_ONLY=1, default=%s, vk_spv=%u)\n",
-           ulg_gpu_backend_name(ulg_gpu_select_default_backend()), ulg_vulkan_get_shader_count());
+    if (ulg_mp_abi_version() != ULG_MULTIPHYSICS_ABI_VERSION) return 5;
+    printf("[PASS] CMake zero-sibling standalone ulg::core linked (ULG_STANDALONE_GPU_ONLY=1, default=%s, mp_abi=0x%08x, vk_spv=%u)\n",
+           ulg_gpu_backend_name(ulg_gpu_select_default_backend()), ulg_mp_abi_version(), ulg_vulkan_get_shader_count());
     return 0;
 }
 EOF

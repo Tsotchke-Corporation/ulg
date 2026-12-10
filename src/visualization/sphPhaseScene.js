@@ -564,6 +564,103 @@ import {
 } from './sphSceneNativeSurfaceTransactionHelpers.js';
 
 import {
+  buildSphResidentSurfaceDrawBridgeRecord,
+  extractNativeMarchingCubesSurfaceForRenderFieldDescriptorRecord,
+  getNativeMarchingCubesAdapterForDescriptorRecord,
+  refreshSphResidentSurfaceDrawFromExtensionRecord
+} from './sphSceneSurfaceBridgeAndExtensionRunners.js';
+
+import {
+  animateRecord,
+  applySurfaceBatchesRecord,
+  applySurfaceFieldsRecord,
+  beginResidentGpuWorkRecord,
+  captureSkippedResidentRenderSurfaceStateRecord,
+  createMaterialInterfaceSurfaceTableForResidentStateRecord,
+  createRenderFieldSurfaceTableForBatchesRecord,
+  createResidentRenderSurfaceBatchesRecord,
+  createResidentRenderSurfaceStateRecord,
+  debugSphResidentParticleUploadRecord,
+  forceViewportRefreshBurstRecord,
+  materialInterfaceSeedSourcesFromResidentParticleStateRecord,
+  publishRendererInitStatusRecord,
+  rebuildOpticalStateForSurfaceBatchesWithCacheRecord,
+  refreshSphResidentRenderStateRecord,
+  renderSceneFrameRecord,
+  seedResidentMaterialInterfaceSurfaceTableRecord,
+  setBackgroundColorRecord,
+  setBackgroundImageRecord,
+  setLightingModeRecord,
+  startSphResidentRenderRefreshRequestRecord,
+  streamPreviewCameraIfLivePreviewOwnsDisplayRecord
+} from './sphSceneSurfaceBatchAndStateRunners.js';
+
+import {
+  runWorkerLaneSchroederResidentScheduleRecord
+} from './sphSceneWorkerLaneScheduleRunner.js';
+
+import {
+  advanceMlsMpmResidentExecutionGenerationRecord,
+  clearMlsMpmResidentExecutionArtifactsRecord,
+  destroyCapturedMlsMpmResidentExecutionArtifactsRecord,
+  maybeAdmitWorkerOffscreenRetainedStatePromotionCandidateRecord,
+  maybeRequestWorkerOffscreenRetainedCompactSnapshotExportRecord,
+  maybeRunWorkerOffscreenResidentStageChainAutoRecord,
+  maybeRunWorkerOffscreenRetainedStateContinuationRecord,
+  publishWorkerOffscreenPresentationStatusRecord,
+  refreshWorkerOffscreenRetainedGpuBufferHandoffRecord,
+  refreshWorkerOffscreenRetainedStatePromotionCandidateRecord,
+  runWorkerOffscreenMechanicsStageChainOnPresentationDeviceRecord,
+  submitWorkerOffscreenRenderRowsRecord,
+  workerOffscreenMechanicsStagePayloadRecord
+} from './sphSceneWorkerOffscreenContinuationRunners.js';
+
+import {
+  admitSchroederNativeSurfaceTranslationRecord,
+  awaitResidentSurfaceDrawSubmitFenceRecord,
+  commitStagedSphResidentSurfaceDrawCandidateRecord,
+  createSphResidentRenderRowsWebGpuOverlayBridgeRecord,
+  ensureSphNativeSurfaceCandidateValidationSchedulerRecord,
+  publishStagedAdditionalNativeSurfaceDrawsRecord,
+  refreshSchroederRenderProxyNativeExecutorForBridgeRecord,
+  retainSchroederRenderProxyRetainedBufferOwnerRecord,
+  scheduleStagedSphResidentSurfaceDrawCandidateValidationRecord,
+  settlePublishedAdditionalNativeSurfaceDrawsRecord,
+  tickPageNativeNuclearCherenkovForExecutionRecord,
+  trackResidentSurfaceDrawSubmitFenceRecord,
+  watchSphWebGpuDeviceLossRecord
+} from './sphSceneCandidateCommitAndScheduler.js';
+
+import {
+  admitPressureInterfaceForceSolverForGridUploadRecord,
+  applyOpticalGpuLookupExecutionRecord,
+  applyOpticalGpuRowToDrawTargetRecord,
+  blockedPressureInterfaceForceRowsUploadRecord,
+  borrowPressureInterfaceForceRowsForStageRecord,
+  destroyPressureInterfaceForceRowsUploadRecord,
+  promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord,
+  publishSphResidentPressureInterfaceStateRecord,
+  refreshOpticalGpuLookupRecord,
+  refreshSphResidentMaterialInterfaceStateRecord,
+  refreshSphResidentPressureInterfaceStateRecord,
+  requestCachedOpticalGpuDeviceRecord,
+  uploadPressureInterfaceForceRowsBufferRecord
+} from './sphSceneInterfaceAndOpticalRunners.js';
+
+import {
+  publishMlsMpmResidentStepArtifactsRecord,
+  refreshMlsMpmG2pReconstructionRecord,
+  refreshMlsMpmGpuParticleBuffersRecord,
+  refreshMlsMpmGridUpdateRecord,
+  refreshMlsMpmMechanicsMaterialPhaseUploadRecord,
+  refreshMlsMpmMechanicsPredictionRecord,
+  refreshMlsMpmP2gGridProjectionRecord,
+  refreshMlsMpmResidentStepRecord,
+  refreshSphGpuParticleBuffersRecord,
+  refreshSphThermalResponseGraphBuffersRecord
+} from './sphSceneMlsMpmStageRunners.js';
+
+import {
   FIELD_PADDING,
   GPU_BUFFER_USAGE,
   GPU_MAP_MODE,
@@ -1093,6 +1190,809 @@ export function createSphPhaseScene(container, {
   cameraTargetNormalized = null,
   navigatorRef = globalThis.navigator
 } = {}) {
+  const surfaceBatchStateRunnerCtx = {
+    get FIELD_PADDING() { return FIELD_PADDING; },
+    get RESIDENT_RENDER_FIELD_MAX_RESOLUTION() { return RESIDENT_RENDER_FIELD_MAX_RESOLUTION; },
+    get SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE() { return SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE; },
+    get SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT() { return SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT; },
+    get SPH_RENDER_FIELD_RADIUS_FLOOR_CELLS() { return SPH_RENDER_FIELD_RADIUS_FLOOR_CELLS; },
+    get SPH_RENDER_FIELD_RADIUS_FLOOR_MAX_PARTICLES() { return SPH_RENDER_FIELD_RADIUS_FLOOR_MAX_PARTICLES; },
+    get SPH_SPARSE_RENDER_FIELD_RESOLUTION_MIN() { return SPH_SPARSE_RENDER_FIELD_RESOLUTION_MIN; },
+    get Three() { return Three; },
+    get adaptiveCpuSurfaceConfig() { return adaptiveCpuSurfaceConfig; },
+    get ambientLight() { return ambientLight; },
+    get animate() { return animate; },
+    get applyCollectiveOpticalDepthPresentationToGpuTable() { return applyCollectiveOpticalDepthPresentationToGpuTable; },
+    get applySceneEnvironmentFromBackgroundImage() { return applySceneEnvironmentFromBackgroundImage; },
+    get box() { return box; },
+    get buildResidentCollectiveOpticalRouteDescriptorSet() { return buildResidentCollectiveOpticalRouteDescriptorSet; },
+    get buildSphRenderMaterialMap() { return buildSphRenderMaterialMap; },
+    get camera() { return camera; },
+    get canonicalMaterialKeyByStableId() { return canonicalMaterialKeyByStableId; },
+    get canonicalizeResidentRenderSurfaceBatchMaterials() { return canonicalizeResidentRenderSurfaceBatchMaterials; },
+    get captureResidentRenderSurfaceState() { return captureResidentRenderSurfaceState; },
+    get clampSurfaceMeshToContainer() { return clampSurfaceMeshToContainer; },
+    get closureDerivedSurfaceOpticalPresentation() { return closureDerivedSurfaceOpticalPresentation; },
+    get collectiveOpticalDepthIsosurfacePresentation() { return collectiveOpticalDepthIsosurfacePresentation; },
+    get collectiveOpticalRouteDescriptors() { return collectiveOpticalRouteDescriptors; },
+    get configuredRetainedGpuBufferHandoff() { return configuredRetainedGpuBufferHandoff; },
+    get configuredWorkerOffscreenPresentation() { return configuredWorkerOffscreenPresentation; },
+    get container() { return container; },
+    get controls() { return controls; },
+    get cpuMarchingCubesCellSizeM() { return cpuMarchingCubesCellSizeM; },
+    get cpuSurfaceRadiusForBatch() { return cpuSurfaceRadiusForBatch; },
+    get createOpticalGpuLookupForSurfaceBatches() { return createOpticalGpuLookupForSurfaceBatches; },
+    get createOpticalGpuTableForSurfaceBatches() { return createOpticalGpuTableForSurfaceBatches; },
+    get createProductEventSurfaceBatches() { return createProductEventSurfaceBatches; },
+    get createRenderFieldSurfaceTableForBatches() { return createRenderFieldSurfaceTableForBatches; },
+    get createRenderFieldSurfaceTableForBatchesHelper() { return createRenderFieldSurfaceTableForBatchesHelper; },
+    get createResidentMaterialSeedSurfaceBatches() { return createResidentMaterialSeedSurfaceBatches; },
+    get createResidentRenderSurfaceBatches() { return createResidentRenderSurfaceBatches; },
+    get createResidentRenderSurfaceBatchesHelper() { return createResidentRenderSurfaceBatchesHelper; },
+    get createResidentRenderSurfaceState() { return createResidentRenderSurfaceState; },
+    get currentMaterialProperties() { return currentMaterialProperties; },
+    get currentRenderDomainCounts() { return currentRenderDomainCounts; },
+    get currentWorkerOffscreenPresentationStatus() { return currentWorkerOffscreenPresentationStatus; },
+    get currentWorkerOffscreenRenderRowsStatus() { return currentWorkerOffscreenRenderRowsStatus; },
+    get currentWorkerOffscreenResidentStageStatus() { return currentWorkerOffscreenResidentStageStatus; },
+    get currentWorkerOffscreenRetainedGpuBufferHandoffStatus() { return currentWorkerOffscreenRetainedGpuBufferHandoffStatus; },
+    get diagnosticRenderFieldResolutionForBudget() { return diagnosticRenderFieldResolutionForBudget; },
+    get emissiveAuthorityValueForSurface() { return emissiveAuthorityValueForSurface; },
+    get emptyBounds() { return emptyBounds; },
+    get enableThreeWebGpuResidentDevice() { return enableThreeWebGpuResidentDevice; },
+    get ensureSurface() { return ensureSurface; },
+    get fill() { return fill; },
+    get forceViewportRefreshBurst() { return forceViewportRefreshBurst; },
+    get gridMaterials() { return gridMaterials; },
+    get hemisphereLight() { return hemisphereLight; },
+    get hideSurfaceAfterGrace() { return hideSurfaceAfterGrace; },
+    get invalidateSphNativeWebGpuSurfaceFrame() { return invalidateSphNativeWebGpuSurfaceFrame; },
+    get key() { return key; },
+    get lastPostedPreviewAppearanceSignature() { return lastPostedPreviewAppearanceSignature; },
+    set lastPostedPreviewAppearanceSignature(value) { lastPostedPreviewAppearanceSignature = value; },
+    get lastPostedPreviewViewProjection() { return lastPostedPreviewViewProjection; },
+    set lastPostedPreviewViewProjection(value) { lastPostedPreviewViewProjection = value; },
+    get markCurrentRenderFieldSurfaceBoundsDiagnostic() { return markCurrentRenderFieldSurfaceBoundsDiagnostic; },
+    get markSurfaceActive() { return markSurfaceActive; },
+    get materialInterfaceSeedSourcesFromResidentParticleState() { return materialInterfaceSeedSourcesFromResidentParticleState; },
+    get materialKeyForSurfaceMaterialId() { return materialKeyForSurfaceMaterialId; },
+    get materialPropertiesForSurfaceDescriptor() { return materialPropertiesForSurfaceDescriptor; },
+    get materialPropertiesLookup() { return materialPropertiesLookup; },
+    get mergeSameMaterialPhaseSurfaceBatchesForRenderField() { return mergeSameMaterialPhaseSurfaceBatchesForRenderField; },
+    get mlsMpmResidentExecutionGeneration() { return mlsMpmResidentExecutionGeneration; },
+    get mlsMpmResidentStep() { return mlsMpmResidentStep; },
+    get mlsMpmResidentSteps() { return mlsMpmResidentSteps; },
+    get nativeRenderFieldMaxTotalCells() { return nativeRenderFieldMaxTotalCells; },
+    get nativeSurfaceCameraDirty() { return nativeSurfaceCameraDirty; },
+    set nativeSurfaceCameraDirty(value) { nativeSurfaceCameraDirty = value; },
+    get nativeSurfaceStateDirty() { return nativeSurfaceStateDirty; },
+    set nativeSurfaceStateDirty(value) { nativeSurfaceStateDirty = value; },
+    get navigatorRef() { return navigatorRef; },
+    get normalizeRenderDomainId() { return normalizeRenderDomainId; },
+    get normalizeSphSceneBackgroundColorHex() { return normalizeSphSceneBackgroundColorHex; },
+    get normalizeSphSceneLightingMode() { return normalizeSphSceneLightingMode; },
+    get normalizeSurfaceRadiusForRenderField() { return normalizeSurfaceRadiusForRenderField; },
+    get nowMs() { return nowMs; },
+    get opticalCoverageKey() { return opticalCoverageKey; },
+    get opticalGpuLookup() { return opticalGpuLookup; },
+    set opticalGpuLookup(value) { opticalGpuLookup = value; },
+    get opticalGpuLookupGeneration() { return opticalGpuLookupGeneration; },
+    set opticalGpuLookupGeneration(value) { opticalGpuLookupGeneration = value; },
+    get opticalGpuTable() { return opticalGpuTable; },
+    set opticalGpuTable(value) { opticalGpuTable = value; },
+    get opticalParamsFromGpuTableRecord() { return opticalParamsFromGpuTableRecord; },
+    get opticalQueryForDescriptor() { return opticalQueryForDescriptor; },
+    get opticalTableCoversSurfaceBatches() { return opticalTableCoversSurfaceBatches; },
+    get opticalTableMatchesMaterialBankWarmInputs() { return opticalTableMatchesMaterialBankWarmInputs; },
+    get phaseFromGpuPhaseId() { return phaseFromGpuPhaseId; },
+    get publishRendererInitStatus() { return publishRendererInitStatus; },
+    get publishResidentGpuWorkInFlight() { return publishResidentGpuWorkInFlight; },
+    get publishSphResidentRenderRefreshSchedulerState() { return publishSphResidentRenderRefreshSchedulerState; },
+    get radiusScale() { return radiusScale; },
+    get rebuildOpticalStateForSurfaceBatches() { return rebuildOpticalStateForSurfaceBatches; },
+    get refEdgeM() { return refEdgeM; },
+    get refreshSphResidentRenderStateUnserialized() { return refreshSphResidentRenderStateUnserialized; },
+    get refreshViewportAndOverlay() { return refreshViewportAndOverlay; },
+    get releaseThreeSurfaceSuppression() { return releaseThreeSurfaceSuppression; },
+    get renderDepthWriteFromOpticalResponse() { return renderDepthWriteFromOpticalResponse; },
+    get renderDescriptorForSurfaceRecord() { return renderDescriptorForSurfaceRecord; },
+    get renderDescriptorOf() { return renderDescriptorOf; },
+    get renderDomainExtractionOptions() { return renderDomainExtractionOptions; },
+    get renderFieldBatchNeedsAliasSafeResolution() { return renderFieldBatchNeedsAliasSafeResolution; },
+    get renderKeyForMaterialPhase() { return renderKeyForMaterialPhase; },
+    get renderLayerFromOpticalResponse() { return renderLayerFromOpticalResponse; },
+    get renderOrderFromOpticalResponse() { return renderOrderFromOpticalResponse; },
+    get renderSceneFrame() { return renderSceneFrame; },
+    get renderSphResidentSurfaceDrawOverlay() { return renderSphResidentSurfaceDrawOverlay; },
+    get renderer() { return renderer; },
+    get rendererBackendName() { return rendererBackendName; },
+    get rendererInitError() { return rendererInitError; },
+    set rendererInitError(value) { rendererInitError = value; },
+    get rendererInitStatus() { return rendererInitStatus; },
+    set rendererInitStatus(value) { rendererInitStatus = value; },
+    get rendererReady() { return rendererReady; },
+    set rendererReady(value) { rendererReady = value; },
+    get requestCachedOpticalGpuDevice() { return requestCachedOpticalGpuDevice; },
+    get requestedRendererBackend() { return requestedRendererBackend; },
+    get residentGpuArtifactRetirementBarrier() { return residentGpuArtifactRetirementBarrier; },
+    get residentGpuRefreshInFlightCount() { return residentGpuRefreshInFlightCount; },
+    get residentGpuSubmissionPaused() { return residentGpuSubmissionPaused; },
+    get residentGpuWorkInFlightCount() { return residentGpuWorkInFlightCount; },
+    set residentGpuWorkInFlightCount(value) { residentGpuWorkInFlightCount = value; },
+    get residentSurfaceBatchIdentitySignature() { return residentSurfaceBatchIdentitySignature; },
+    get residentSurfaceBatchOpticalSignature() { return residentSurfaceBatchOpticalSignature; },
+    get residentSurfaceDrawBackgroundClearValue() { return residentSurfaceDrawBackgroundClearValue; },
+    get resolveOpticalSurfaceVisibility() { return resolveOpticalSurfaceVisibility; },
+    get resolveRenderFieldParticleRadiusPolicy() { return resolveRenderFieldParticleRadiusPolicy; },
+    get resolveRenderFieldSurfaceVisibility() { return resolveRenderFieldSurfaceVisibility; },
+    get resolveResidentExtensionSurfaceRendererCapability() { return resolveResidentExtensionSurfaceRendererCapability; },
+    get resolveSceneSurfaceMaterialRenderPolicy() { return resolveSceneSurfaceMaterialRenderPolicy; },
+    get resolveSphSceneLightingProfile() { return resolveSphSceneLightingProfile; },
+    get resolveThreeWebGpuRendererOwnedResidentDevicePolicy() { return resolveThreeWebGpuRendererOwnedResidentDevicePolicy; },
+    get resolveWorkerBackgroundImageUrl() { return resolveWorkerBackgroundImageUrl; },
+    get resolvedMaterialInterfaceSurfaceTablePolicy() { return resolvedMaterialInterfaceSurfaceTablePolicy; },
+    get retainedSurfaceMeshBoundsStatus() { return retainedSurfaceMeshBoundsStatus; },
+    get running() { return running; },
+    get scene() { return scene; },
+    get sceneBackgroundColorHex() { return sceneBackgroundColorHex; },
+    set sceneBackgroundColorHex(value) { sceneBackgroundColorHex = value; },
+    get sceneBackgroundImageUrl() { return sceneBackgroundImageUrl; },
+    set sceneBackgroundImageUrl(value) { sceneBackgroundImageUrl = value; },
+    get sceneLightingMode() { return sceneLightingMode; },
+    set sceneLightingMode(value) { sceneLightingMode = value; },
+    get sceneLightingProfile() { return sceneLightingProfile; },
+    set sceneLightingProfile(value) { sceneLightingProfile = value; },
+    get scheduleEnvironmentMap() { return scheduleEnvironmentMap; },
+    get setBackgroundColor() { return setBackgroundColor; },
+    get settleSphResidentRenderRefreshWaiters() { return settleSphResidentRenderRefreshWaiters; },
+    get sphDispersedMediumOpticalClosureTable() { return sphDispersedMediumOpticalClosureTable; },
+    get sphGpuParticleState() { return sphGpuParticleState; },
+    get sphReactionTable() { return sphReactionTable; },
+    get sphResidentRenderRefreshActive() { return sphResidentRenderRefreshActive; },
+    set sphResidentRenderRefreshActive(value) { sphResidentRenderRefreshActive = value; },
+    get sphResidentRenderRefreshPublicationIsCurrent() { return sphResidentRenderRefreshPublicationIsCurrent; },
+    get sphResidentRenderRefreshQueuedLatest() { return sphResidentRenderRefreshQueuedLatest; },
+    set sphResidentRenderRefreshQueuedLatest(value) { sphResidentRenderRefreshQueuedLatest = value; },
+    get sphResidentRenderRefreshReplacedCount() { return sphResidentRenderRefreshReplacedCount; },
+    set sphResidentRenderRefreshReplacedCount(value) { sphResidentRenderRefreshReplacedCount = value; },
+    get sphResidentRenderRefreshSerial() { return sphResidentRenderRefreshSerial; },
+    set sphResidentRenderRefreshSerial(value) { sphResidentRenderRefreshSerial = value; },
+    get sphResidentRenderSurfaceState() { return sphResidentRenderSurfaceState; },
+    set sphResidentRenderSurfaceState(value) { sphResidentRenderSurfaceState = value; },
+    get sphResidentSurfaceDrawRenderBridge() { return sphResidentSurfaceDrawRenderBridge; },
+    get sphereEmissiveIntensityForTemperature() { return sphereEmissiveIntensityForTemperature; },
+    get startSphResidentRenderRefreshRequest() { return startSphResidentRenderRefreshRequest; },
+    get streamPreviewCameraIfLivePreviewOwnsDisplay() { return streamPreviewCameraIfLivePreviewOwnsDisplay; },
+    get summarizeSphResidentParticleUploadWebGpu() { return summarizeSphResidentParticleUploadWebGpu; },
+    get summarizeThreeWebGpuDeviceLimits() { return summarizeThreeWebGpuDeviceLimits; },
+    get surfaceConfigForDescriptor() { return surfaceConfigForDescriptor; },
+    get surfaceRadiusM() { return surfaceRadiusM; },
+    get surfaceRadiusMetersFromRenderFieldRadius() { return surfaceRadiusMetersFromRenderFieldRadius; },
+    get surfaceRadiusScaleForRenderBatch() { return surfaceRadiusScaleForRenderBatch; },
+    get surfaces() { return surfaces; },
+    get threeWebGpuRendererRequiredLimits() { return threeWebGpuRendererRequiredLimits; },
+    get workerOffscreenNativeSurfaceAppearance() { return workerOffscreenNativeSurfaceAppearance; },
+    get workerOffscreenPresentationBridge() { return workerOffscreenPresentationBridge; },
+    get workerOffscreenViewProjectionMatrix() { return workerOffscreenViewProjectionMatrix; },
+    get workerSchroederLaneState() { return workerSchroederLaneState; }
+  };
+
+  const workerLaneScheduleRunnerCtx = {
+    get SCHROEDER_PROSPECTIVE_DYNAMIC_LAW_TRANSITION_KIND() { return SCHROEDER_PROSPECTIVE_DYNAMIC_LAW_TRANSITION_KIND; },
+    get a6PeerIceServers() { return a6PeerIceServers; },
+    get a6PeerIceTransportPolicy() { return a6PeerIceTransportPolicy; },
+    get a6PeerRelayUrl() { return a6PeerRelayUrl; },
+    get a6PeerRoomId() { return a6PeerRoomId; },
+    get commitWorkerLaneSpatialKeyChurnCumulativeTotals() { return commitWorkerLaneSpatialKeyChurnCumulativeTotals; },
+    get createSchroederTargetScheduleAuthority() { return createSchroederTargetScheduleAuthority; },
+    get createSchroederTargetScheduleConfiguration() { return createSchroederTargetScheduleConfiguration; },
+    get createSchroederTargetScheduleProviderAuthority() { return createSchroederTargetScheduleProviderAuthority; },
+    get createSchroederWorkerHierarchyConfig() { return createSchroederWorkerHierarchyConfig; },
+    get createSchroederWorkerResidentStepOptions() { return createSchroederWorkerResidentStepOptions; },
+    get createWarmClosureMissBridge() { return createWarmClosureMissBridge; },
+    get createWorkerLaneSpatialKeyChurnCumulativeTotals() { return createWorkerLaneSpatialKeyChurnCumulativeTotals; },
+    get currentMaterialProperties() { return currentMaterialProperties; },
+    get currentNuclearCherenkovSources() { return currentNuclearCherenkovSources; },
+    get estimateSchroederWorkerLaneSeedUploadBytes() { return estimateSchroederWorkerLaneSeedUploadBytes; },
+    get isExactQuiescentSphReactionTable() { return isExactQuiescentSphReactionTable; },
+    get nowMs() { return nowMs; },
+    get residentAuthorityHost() { return residentAuthorityHost; },
+    get resolveWorkerSchedulePresentationDisplayOwner() { return resolveWorkerSchedulePresentationDisplayOwner; },
+    get runSchroederWorkerLaneScheduleWithAuthority() { return runSchroederWorkerLaneScheduleWithAuthority; },
+    get scene() { return scene; },
+    get schroederParticleGasLedgerActionableForResidentStepOptions() { return schroederParticleGasLedgerActionableForResidentStepOptions; },
+    get schroederTargetScheduleSuccessorGasBoundaryActionable() { return schroederTargetScheduleSuccessorGasBoundaryActionable; },
+    get schroederTargetScheduleSuccessorReactionExecutionRequired() { return schroederTargetScheduleSuccessorReactionExecutionRequired; },
+    get stageMechanicsTraceEnabled() { return stageMechanicsTraceEnabled; },
+    get startLiveClientDerivationPeerMesh() { return startLiveClientDerivationPeerMesh; },
+    get terminalWorkerOffscreenBridgeFailure() { return terminalWorkerOffscreenBridgeFailure; },
+    get waitForWorkerLaneCommittedPresentation() { return waitForWorkerLaneCommittedPresentation; },
+    get waitForWorkerLaneScheduleTerminal() { return waitForWorkerLaneScheduleTerminal; },
+    get waitForWorkerLaneSeedTerminal() { return waitForWorkerLaneSeedTerminal; },
+    get workerLaneFailClosedReasonFromStatus() { return workerLaneFailClosedReasonFromStatus; },
+    get workerLaneFallbackError() { return workerLaneFallbackError; },
+    get workerLaneNativeSurfacePresentationRequested() { return workerLaneNativeSurfacePresentationRequested; },
+    get workerLaneSeedLineageFromUpload() { return workerLaneSeedLineageFromUpload; },
+    get workerLaneSpatialKeyChurnCumulativeSnapshot() { return workerLaneSpatialKeyChurnCumulativeSnapshot; },
+    get workerOffscreenPresentationBridge() { return workerOffscreenPresentationBridge; },
+    get workerOffscreenRetainedStageOutputRenderRequest() { return workerOffscreenRetainedStageOutputRenderRequest; },
+    get workerSchroederLaneBridgeReference() { return workerSchroederLaneBridgeReference; },
+    set workerSchroederLaneBridgeReference(value) { workerSchroederLaneBridgeReference = value; },
+    get workerSchroederLaneScheduleSequence() { return workerSchroederLaneScheduleSequence; },
+    set workerSchroederLaneScheduleSequence(value) { workerSchroederLaneScheduleSequence = value; },
+    get workerSchroederLaneSequence() { return workerSchroederLaneSequence; },
+    set workerSchroederLaneSequence(value) { workerSchroederLaneSequence = value; },
+    get workerSchroederLaneState() { return workerSchroederLaneState; },
+    set workerSchroederLaneState(value) { workerSchroederLaneState = value; },
+    get workerSchroederSceneIncarnation() { return workerSchroederSceneIncarnation; }
+  };
+
+  const workerOffscreenContinuationCtx = {
+    get TERMINAL_WORKER_PRESENTATION_FAILURE_RE() { return TERMINAL_WORKER_PRESENTATION_FAILURE_RE; },
+    get ULG_PRESENTATION_WORKER_RETAINED_COMPACT_SNAPSHOT_EXPORT_SCHEMA() { return ULG_PRESENTATION_WORKER_RETAINED_COMPACT_SNAPSHOT_EXPORT_SCHEMA; },
+    get ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS() { return ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS; },
+    get ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_SCHEMA() { return ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_SCHEMA; },
+    get ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_PENDING_ADMISSION_STATUS() { return ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_PENDING_ADMISSION_STATUS; },
+    get ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA() { return ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA; },
+    get ULG_RESIDENT_STATE_COMMIT_ADMISSION_SCHEMA() { return ULG_RESIDENT_STATE_COMMIT_ADMISSION_SCHEMA; },
+    get activeSchroederRenderProxyRetainedBufferLeases() { return activeSchroederRenderProxyRetainedBufferLeases; },
+    get applySphPresentationCanvasOwnership() { return applySphPresentationCanvasOwnership; },
+    get buildWorkerOffscreenRetainedStateContinuationSignature() { return buildWorkerOffscreenRetainedStateContinuationSignature; },
+    get buildWorkerOffscreenRetainedStatePromotionAdmissionSignature() { return buildWorkerOffscreenRetainedStatePromotionAdmissionSignature; },
+    get compactWorkerOffscreenResidentStageStatus() { return compactWorkerOffscreenResidentStageStatus; },
+    get currentMaterialProperties() { return currentMaterialProperties; },
+    get currentWorkerOffscreenPresentationStatus() { return currentWorkerOffscreenPresentationStatus; },
+    get currentWorkerOffscreenRenderRowsStatus() { return currentWorkerOffscreenRenderRowsStatus; },
+    get currentWorkerOffscreenResidentStageStatus() { return currentWorkerOffscreenResidentStageStatus; },
+    get currentWorkerOffscreenRetainedCompactSnapshotStatus() { return currentWorkerOffscreenRetainedCompactSnapshotStatus; },
+    get currentWorkerOffscreenRetainedStateContinuationStatus() { return currentWorkerOffscreenRetainedStateContinuationStatus; },
+    get currentWorkerOffscreenRetainedStatePromotionAdmission() { return currentWorkerOffscreenRetainedStatePromotionAdmission; },
+    get currentWorkerOffscreenRetainedStatePromotionCandidate() { return currentWorkerOffscreenRetainedStatePromotionCandidate; },
+    get destroyCapturedMlsMpmResidentExecutionArtifacts() { return destroyCapturedMlsMpmResidentExecutionArtifacts; },
+    get destroyMlsMpmResidentStepBuffers() { return destroyMlsMpmResidentStepBuffers; },
+    get destroyMlsMpmResidentStepsBuffers() { return destroyMlsMpmResidentStepsBuffers; },
+    get dims() { return dims; },
+    get height() { return height; },
+    get isMainThreadResidentSurfaceDrawBridgeMode() { return isMainThreadResidentSurfaceDrawBridgeMode; },
+    get maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate() { return maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate; },
+    get maybeRequestWorkerOffscreenRetainedCompactSnapshotExport() { return maybeRequestWorkerOffscreenRetainedCompactSnapshotExport; },
+    get maybeRunWorkerOffscreenResidentStageChainAuto() { return maybeRunWorkerOffscreenResidentStageChainAuto; },
+    get maybeRunWorkerOffscreenRetainedStateContinuation() { return maybeRunWorkerOffscreenRetainedStateContinuation; },
+    get mlsMpmG2pReconstruction() { return mlsMpmG2pReconstruction; },
+    set mlsMpmG2pReconstruction(value) { mlsMpmG2pReconstruction = value; },
+    set mlsMpmG2pReconstructionSignature(value) { mlsMpmG2pReconstructionSignature = value; },
+    get mlsMpmGpuParticleSignature() { return mlsMpmGpuParticleSignature; },
+    get mlsMpmGpuParticleState() { return mlsMpmGpuParticleState; },
+    get mlsMpmGridUpdate() { return mlsMpmGridUpdate; },
+    set mlsMpmGridUpdate(value) { mlsMpmGridUpdate = value; },
+    set mlsMpmGridUpdateSignature(value) { mlsMpmGridUpdateSignature = value; },
+    get mlsMpmP2gGridProjection() { return mlsMpmP2gGridProjection; },
+    set mlsMpmP2gGridProjection(value) { mlsMpmP2gGridProjection = value; },
+    set mlsMpmP2gGridProjectionSignature(value) { mlsMpmP2gGridProjectionSignature = value; },
+    get mlsMpmResidentExecutionGeneration() { return mlsMpmResidentExecutionGeneration; },
+    set mlsMpmResidentExecutionGeneration(value) { mlsMpmResidentExecutionGeneration = value; },
+    get mlsMpmResidentExecutionGenerationHandoffPromise() { return mlsMpmResidentExecutionGenerationHandoffPromise; },
+    set mlsMpmResidentExecutionGenerationHandoffPromise(value) { mlsMpmResidentExecutionGenerationHandoffPromise = value; },
+    get mlsMpmResidentExecutionGenerationHandoffSerial() { return mlsMpmResidentExecutionGenerationHandoffSerial; },
+    set mlsMpmResidentExecutionGenerationHandoffSerial(value) { mlsMpmResidentExecutionGenerationHandoffSerial = value; },
+    get mlsMpmResidentPublicationRequestGate() { return mlsMpmResidentPublicationRequestGate; },
+    get mlsMpmResidentStep() { return mlsMpmResidentStep; },
+    set mlsMpmResidentStep(value) { mlsMpmResidentStep = value; },
+    set mlsMpmResidentStepSignature(value) { mlsMpmResidentStepSignature = value; },
+    get mlsMpmResidentSteps() { return mlsMpmResidentSteps; },
+    set mlsMpmResidentSteps(value) { mlsMpmResidentSteps = value; },
+    set mlsMpmResidentStepsSignature(value) { mlsMpmResidentStepsSignature = value; },
+    get nowMs() { return nowMs; },
+    get pendingMlsMpmResidentStep() { return pendingMlsMpmResidentStep; },
+    set pendingMlsMpmResidentStep(value) { pendingMlsMpmResidentStep = value; },
+    get pendingMlsMpmResidentSteps() { return pendingMlsMpmResidentSteps; },
+    set pendingMlsMpmResidentSteps(value) { pendingMlsMpmResidentSteps = value; },
+    get pendingSchroederSuccessorRetirementCleanups() { return pendingSchroederSuccessorRetirementCleanups; },
+    get pressureInterfaceGasCellFieldImportBuffer() { return pressureInterfaceGasCellFieldImportBuffer; },
+    get publishWorkerOffscreenRenderRowsStatus() { return publishWorkerOffscreenRenderRowsStatus; },
+    get publishWorkerOffscreenResidentStageChainAutoStatus() { return publishWorkerOffscreenResidentStageChainAutoStatus; },
+    get publishWorkerOffscreenResidentStageStatus() { return publishWorkerOffscreenResidentStageStatus; },
+    get publishWorkerOffscreenRetainedCompactSnapshotStatus() { return publishWorkerOffscreenRetainedCompactSnapshotStatus; },
+    get publishWorkerOffscreenRetainedGpuBufferHandoffStatus() { return publishWorkerOffscreenRetainedGpuBufferHandoffStatus; },
+    get publishWorkerOffscreenRetainedStateContinuationStatus() { return publishWorkerOffscreenRetainedStateContinuationStatus; },
+    get publishWorkerOffscreenRetainedStatePromotionAdmission() { return publishWorkerOffscreenRetainedStatePromotionAdmission; },
+    get publishWorkerOffscreenRetainedStatePromotionCandidate() { return publishWorkerOffscreenRetainedStatePromotionCandidate; },
+    get renderer() { return renderer; },
+    get residentExecutionCleanupClaimRecords() { return residentExecutionCleanupClaimRecords; },
+    get residentGpuArtifactRetirementBarrier() { return residentGpuArtifactRetirementBarrier; },
+    get residentSurfaceDrawDiagnosticModeDefault() { return residentSurfaceDrawDiagnosticModeDefault; },
+    get resolveSceneResidentAuthorityHost() { return resolveSceneResidentAuthorityHost; },
+    get retireSchroederSpatialSuccessorSourceFamilyAfterLeases() { return retireSchroederSpatialSuccessorSourceFamilyAfterLeases; },
+    get runWorkerOffscreenMechanicsStageChainOnPresentationDevice() { return runWorkerOffscreenMechanicsStageChainOnPresentationDevice; },
+    get running() { return running; },
+    get scene() { return scene; },
+    get sceneBackgroundColorHex() { return sceneBackgroundColorHex; },
+    get sceneRenderOwnershipPolicy() { return sceneRenderOwnershipPolicy; },
+    set schroederParticleStorageAdoptionGuardState(value) { schroederParticleStorageAdoptionGuardState = value; },
+    get schroederPhaseVolumeAssignmentOverlayFeedback() { return schroederPhaseVolumeAssignmentOverlayFeedback; },
+    set schroederPhaseVolumeAssignmentOverlayFeedback(value) { schroederPhaseVolumeAssignmentOverlayFeedback = value; },
+    get schroederSpatialSuccessorSourceFamiliesFromResidentExecution() { return schroederSpatialSuccessorSourceFamiliesFromResidentExecution; },
+    get settleSupersededMlsMpmResidentExecutions() { return settleSupersededMlsMpmResidentExecutions; },
+    get sphGpuParticleSignature() { return sphGpuParticleSignature; },
+    get sphGpuParticleState() { return sphGpuParticleState; },
+    get sphReactionTable() { return sphReactionTable; },
+    get sphResidentPressureInterfaceState() { return sphResidentPressureInterfaceState; },
+    get sphResidentSurfaceDrawRenderBridge() { return sphResidentSurfaceDrawRenderBridge; },
+    get submitWorkerOffscreenResidentStageOnPresentationDevice() { return submitWorkerOffscreenResidentStageOnPresentationDevice; },
+    get waitForWorkerOffscreenResidentStageTerminal() { return waitForWorkerOffscreenResidentStageTerminal; },
+    get wakeWorkerOffscreenStatusWaiters() { return wakeWorkerOffscreenStatusWaiters; },
+    get width() { return width; },
+    get workerOffscreenMechanicsStagePayload() { return workerOffscreenMechanicsStagePayload; },
+    get workerOffscreenPresentationBridge() { return workerOffscreenPresentationBridge; },
+    get workerOffscreenRenderRowsStatusWaiters() { return workerOffscreenRenderRowsStatusWaiters; },
+    get workerOffscreenResidentStageChainAutoBaseStatus() { return workerOffscreenResidentStageChainAutoBaseStatus; },
+    get workerOffscreenResidentStageChainAutoCompletedSignature() { return workerOffscreenResidentStageChainAutoCompletedSignature; },
+    set workerOffscreenResidentStageChainAutoCompletedSignature(value) { workerOffscreenResidentStageChainAutoCompletedSignature = value; },
+    get workerOffscreenResidentStageChainAutoPromise() { return workerOffscreenResidentStageChainAutoPromise; },
+    set workerOffscreenResidentStageChainAutoPromise(value) { workerOffscreenResidentStageChainAutoPromise = value; },
+    get workerOffscreenResidentStageChainAutoSequence() { return workerOffscreenResidentStageChainAutoSequence; },
+    set workerOffscreenResidentStageChainAutoSequence(value) { workerOffscreenResidentStageChainAutoSequence = value; },
+    get workerOffscreenResidentStageChainAutoSignature() { return workerOffscreenResidentStageChainAutoSignature; },
+    set workerOffscreenResidentStageChainAutoSignature(value) { workerOffscreenResidentStageChainAutoSignature = value; },
+    get workerOffscreenResidentStageChainAutoSource() { return workerOffscreenResidentStageChainAutoSource; },
+    get workerOffscreenResidentStageStatusWaiters() { return workerOffscreenResidentStageStatusWaiters; },
+    get workerOffscreenRetainedCompactSnapshotExportSignature() { return workerOffscreenRetainedCompactSnapshotExportSignature; },
+    set workerOffscreenRetainedCompactSnapshotExportSignature(value) { workerOffscreenRetainedCompactSnapshotExportSignature = value; },
+    get workerOffscreenRetainedStageOutputRenderRequest() { return workerOffscreenRetainedStageOutputRenderRequest; },
+    get workerOffscreenRetainedStateContinuationCompletedSignature() { return workerOffscreenRetainedStateContinuationCompletedSignature; },
+    set workerOffscreenRetainedStateContinuationCompletedSignature(value) { workerOffscreenRetainedStateContinuationCompletedSignature = value; },
+    get workerOffscreenRetainedStateContinuationPlanFromAdmission() { return workerOffscreenRetainedStateContinuationPlanFromAdmission; },
+    get workerOffscreenRetainedStateContinuationPromise() { return workerOffscreenRetainedStateContinuationPromise; },
+    set workerOffscreenRetainedStateContinuationPromise(value) { workerOffscreenRetainedStateContinuationPromise = value; },
+    get workerOffscreenRetainedStateContinuationSequence() { return workerOffscreenRetainedStateContinuationSequence; },
+    set workerOffscreenRetainedStateContinuationSequence(value) { workerOffscreenRetainedStateContinuationSequence = value; },
+    get workerOffscreenRetainedStateContinuationSignature() { return workerOffscreenRetainedStateContinuationSignature; },
+    set workerOffscreenRetainedStateContinuationSignature(value) { workerOffscreenRetainedStateContinuationSignature = value; },
+    get workerOffscreenRetainedStatePromotionAdmissionSignature() { return workerOffscreenRetainedStatePromotionAdmissionSignature; },
+    set workerOffscreenRetainedStatePromotionAdmissionSignature(value) { workerOffscreenRetainedStatePromotionAdmissionSignature = value; },
+    get workerOffscreenViewProjectionMatrix() { return workerOffscreenViewProjectionMatrix; },
+    get workerResidentParticleStateProducerColorRows() { return workerResidentParticleStateProducerColorRows; },
+    get workerResidentParticleStateProducerSourceCacheDescriptor() { return workerResidentParticleStateProducerSourceCacheDescriptor; },
+    get workerResidentRenderProducerSourceCacheKey() { return workerResidentRenderProducerSourceCacheKey; },
+    get workerRetainedPortableMaterializationStatusFrom() { return workerRetainedPortableMaterializationStatusFrom; }
+  };
+
+  const candidateCommitSchedulerCtx = {
+    get GPU_BUFFER_USAGE() { return GPU_BUFFER_USAGE; },
+    get GPU_SHADER_STAGE() { return GPU_SHADER_STAGE; },
+    get GPU_TEXTURE_USAGE() { return GPU_TEXTURE_USAGE; },
+    get SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE() { return SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE; },
+    get SPH_RENDER_ROW_WEBGPU_OVERLAY_CAMERA_FLOATS() { return SPH_RENDER_ROW_WEBGPU_OVERLAY_CAMERA_FLOATS; },
+    get SPH_RESIDENT_RENDER_ROW_OVERLAY_WGSL() { return SPH_RESIDENT_RENDER_ROW_OVERLAY_WGSL; },
+    get SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT() { return SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT; },
+    get SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY() { return SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY; },
+    get SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE() { return SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE; },
+    get SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_STATUS() { return SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_STATUS; },
+    get SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_MODE() { return SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_MODE; },
+    get SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_STATUS() { return SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_STATUS; },
+    get activateSphNativeSurfaceRenderBridgeCandidate() { return activateSphNativeSurfaceRenderBridgeCandidate; },
+    get activeSchroederRenderProxyRetainedBufferLeases() { return activeSchroederRenderProxyRetainedBufferLeases; },
+    get activeSphNativeSurfaceRenderBridgeTransactions() { return activeSphNativeSurfaceRenderBridgeTransactions; },
+    get advanceMlsMpmResidentExecutionGeneration() { return advanceMlsMpmResidentExecutionGeneration; },
+    get applyResidentRenderSourceMetadata() { return applyResidentRenderSourceMetadata; },
+    get clearMlsMpmGpuParticleUpload() { return clearMlsMpmGpuParticleUpload; },
+    get clearMlsMpmMechanicsMaterialPhaseUpload() { return clearMlsMpmMechanicsMaterialPhaseUpload; },
+    get clearMlsMpmResidentExecutionArtifacts() { return clearMlsMpmResidentExecutionArtifacts; },
+    get clearSphGpuParticleUpload() { return clearSphGpuParticleUpload; },
+    get clearSphNativeSurfaceCandidateCompletionHandoffs() { return clearSphNativeSurfaceCandidateCompletionHandoffs; },
+    get clearSphThermalResponseGraphUpload() { return clearSphThermalResponseGraphUpload; },
+    get commitStagedSphResidentSurfaceDrawCandidate() { return commitStagedSphResidentSurfaceDrawCandidate; },
+    get createSchroederRenderProxyLocalRetainedBufferResolver() { return createSchroederRenderProxyLocalRetainedBufferResolver; },
+    get createSchroederRenderProxyNativeWebGpuExecutor() { return createSchroederRenderProxyNativeWebGpuExecutor; },
+    get currentNuclearCherenkovSources() { return currentNuclearCherenkovSources; },
+    get describeSphNativeWebGpuDeviceLost() { return describeSphNativeWebGpuDeviceLost; },
+    get discardStagedSphResidentSurfaceDrawCandidate() { return discardStagedSphResidentSurfaceDrawCandidate; },
+    get ensureSphNativeSurfaceCandidateValidationScheduler() { return ensureSphNativeSurfaceCandidateValidationScheduler; },
+    get ensureSphResidentSurfaceDrawOverlayCanvas() { return ensureSphResidentSurfaceDrawOverlayCanvas; },
+    get finalizeSphNativeSurfaceRenderBridgeCandidate() { return finalizeSphNativeSurfaceRenderBridgeCandidate; },
+    get flushSphNativeWebGpuSurfaceDeferredResourceReleases() { return flushSphNativeWebGpuSurfaceDeferredResourceReleases; },
+    get hasVisibleResidentSurfaceDrawBridge() { return hasVisibleResidentSurfaceDrawBridge; },
+    get installSphNativeWebGpuSurfaceResourceOwner() { return installSphNativeWebGpuSurfaceResourceOwner; },
+    get invalidateSphNativeWebGpuSurfaceFrame() { return invalidateSphNativeWebGpuSurfaceFrame; },
+    get markSphResidentRenderProgress() { return markSphResidentRenderProgress; },
+    get mlsMpmGpuParticleUpload() { return mlsMpmGpuParticleUpload; },
+    get mlsMpmMechanicsMaterialPhaseUpload() { return mlsMpmMechanicsMaterialPhaseUpload; },
+    get mlsMpmMechanicsMaterialTable() { return mlsMpmMechanicsMaterialTable; },
+    get mlsMpmResidentExecutionGeneration() { return mlsMpmResidentExecutionGeneration; },
+    get mlsMpmResidentPublicationRequestGate() { return mlsMpmResidentPublicationRequestGate; },
+    get mlsMpmResidentStep() { return mlsMpmResidentStep; },
+    get mlsMpmResidentStepSignature() { return mlsMpmResidentStepSignature; },
+    get mlsMpmResidentSteps() { return mlsMpmResidentSteps; },
+    get mlsMpmResidentStepsSignature() { return mlsMpmResidentStepsSignature; },
+    get nativeWebGpuDeviceLostWatchSet() { return nativeWebGpuDeviceLostWatchSet; },
+    get nativeWebGpuKnownLostDeviceSet() { return nativeWebGpuKnownLostDeviceSet; },
+    get navigatorRef() { return navigatorRef; },
+    get nowMs() { return nowMs; },
+    get pendingMlsMpmResidentStep() { return pendingMlsMpmResidentStep; },
+    get pendingMlsMpmResidentSteps() { return pendingMlsMpmResidentSteps; },
+    get prepareSphNativeWebGpuSurfaceForegroundValidationGeneration() { return prepareSphNativeWebGpuSurfaceForegroundValidationGeneration; },
+    get prepareStagedSphResidentSurfaceDrawCandidateCommit() { return prepareStagedSphResidentSurfaceDrawCandidateCommit; },
+    get presentStagedSphNativeSurfaceCandidateComposite() { return presentStagedSphNativeSurfaceCandidateComposite; },
+    get publishResidentRenderStateSurfaceDrawRenderBridgeDiagnostics() { return publishResidentRenderStateSurfaceDrawRenderBridgeDiagnostics; },
+    get publishResidentSurfaceDrawRenderBridgeDiagnostics() { return publishResidentSurfaceDrawRenderBridgeDiagnostics; },
+    get publishResidentSurfaceDrawSubmitFence() { return publishResidentSurfaceDrawSubmitFence; },
+    get publishSchroederRenderProxyNativeExecutorBridgeDiagnostics() { return publishSchroederRenderProxyNativeExecutorBridgeDiagnostics; },
+    get publishSphNativeSurfaceCandidateValidationSchedulerState() { return publishSphNativeSurfaceCandidateValidationSchedulerState; },
+    get publishSphNativeWebGpuSurfaceConsumerCandidateForegroundProof() { return publishSphNativeWebGpuSurfaceConsumerCandidateForegroundProof; },
+    get publishSphNativeWebGpuSurfaceConsumerOffscreenValidation() { return publishSphNativeWebGpuSurfaceConsumerOffscreenValidation; },
+    get publishStagedAdditionalNativeSurfaceDraws() { return publishStagedAdditionalNativeSurfaceDraws; },
+    get refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge() { return refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge; },
+    get releasePreviousSphResidentSurfaceDrawResources() { return releasePreviousSphResidentSurfaceDrawResources; },
+    get releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets() { return releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets; },
+    get releaseStagedSphNativeSurfaceCandidatePresentationTargetsForDevice() { return releaseStagedSphNativeSurfaceCandidatePresentationTargetsForDevice; },
+    get renderSphResidentSurfaceDrawOverlay() { return renderSphResidentSurfaceDrawOverlay; },
+    get renderer() { return renderer; },
+    get rendererBackendName() { return rendererBackendName; },
+    get residentExecutionMatchesDevice() { return residentExecutionMatchesDevice; },
+    get residentGpuRefreshInFlightCount() { return residentGpuRefreshInFlightCount; },
+    get residentGpuWorkInFlightCount() { return residentGpuWorkInFlightCount; },
+    get residentSurfaceDrawSubmitFence() { return residentSurfaceDrawSubmitFence; },
+    set residentSurfaceDrawSubmitFence(value) { residentSurfaceDrawSubmitFence = value; },
+    get residentSurfaceDrawSubmitFenceSerial() { return residentSurfaceDrawSubmitFenceSerial; },
+    set residentSurfaceDrawSubmitFenceSerial(value) { residentSurfaceDrawSubmitFenceSerial = value; },
+    get resizeSphResidentSurfaceDrawOverlayCanvas() { return resizeSphResidentSurfaceDrawOverlayCanvas; },
+    get resolveSceneResidentSurfaceDrawOverlayPolicy() { return resolveSceneResidentSurfaceDrawOverlayPolicy; },
+    get resolveSchroederRenderProxyBackendSelection() { return resolveSchroederRenderProxyBackendSelection; },
+    get resolveSphNativeSurfaceCandidatePublicationAdmission() { return resolveSphNativeSurfaceCandidatePublicationAdmission; },
+    get resolveSphNativeWebGpuSurfaceVisibleConsumerCapability() { return resolveSphNativeWebGpuSurfaceVisibleConsumerCapability; },
+    get retainSchroederRenderProxyRetainedBufferOwner() { return retainSchroederRenderProxyRetainedBufferOwner; },
+    get retainSphNativeSurfaceCandidateCompletionHandoff() { return retainSphNativeSurfaceCandidateCompletionHandoff; },
+    get retireAdditionalNativeSurfaceTranslationList() { return retireAdditionalNativeSurfaceTranslationList; },
+    get rollbackSphNativeSurfaceRenderBridgeCandidate() { return rollbackSphNativeSurfaceRenderBridgeCandidate; },
+    get runSphNativeSurfacePublicationLane() { return runSphNativeSurfacePublicationLane; },
+    get scene() { return scene; },
+    get schroederNativeSurfaceDrawAdmissionRecords() { return schroederNativeSurfaceDrawAdmissionRecords; },
+    get schroederNativeSurfaceTranslationAdmissionRecords() { return schroederNativeSurfaceTranslationAdmissionRecords; },
+    get schroederRenderProxyNativeExecutorSignature() { return schroederRenderProxyNativeExecutorSignature; },
+    get schroederRenderProxyRetainedBufferOwnerLeases() { return schroederRenderProxyRetainedBufferOwnerLeases; },
+    get settlePublishedAdditionalNativeSurfaceDraws() { return settlePublishedAdditionalNativeSurfaceDraws; },
+    get settleSphNativeSurfaceProvisionalResourceReceipt() { return settleSphNativeSurfaceProvisionalResourceReceipt; },
+    get sphGpuParticleUpload() { return sphGpuParticleUpload; },
+    get sphNativeNuclearDevices() { return sphNativeNuclearDevices; },
+    get sphNativeNuclearSeedResetPending() { return sphNativeNuclearSeedResetPending; },
+    set sphNativeNuclearSeedResetPending(value) { sphNativeNuclearSeedResetPending = value; },
+    get sphNativeSurfaceCandidateForegroundValidationTargets() { return sphNativeSurfaceCandidateForegroundValidationTargets; },
+    get sphNativeSurfaceCandidateOriginPublicationIsCurrent() { return sphNativeSurfaceCandidateOriginPublicationIsCurrent; },
+    get sphNativeSurfaceCandidateValidationScheduler() { return sphNativeSurfaceCandidateValidationScheduler; },
+    set sphNativeSurfaceCandidateValidationScheduler(value) { sphNativeSurfaceCandidateValidationScheduler = value; },
+    get sphNativeSurfaceProvisionalResourceReceipt() { return sphNativeSurfaceProvisionalResourceReceipt; },
+    get sphNativeSurfaceRenderBridgeTransactionRecord() { return sphNativeSurfaceRenderBridgeTransactionRecord; },
+    get sphNativeSurfaceSceneLifecycleGeneration() { return sphNativeSurfaceSceneLifecycleGeneration; },
+    set sphResidentAdditionalNativeSurfaceAttachedGeneration(value) { sphResidentAdditionalNativeSurfaceAttachedGeneration = value; },
+    get sphResidentAdditionalNativeSurfaceTranslationBridge() { return sphResidentAdditionalNativeSurfaceTranslationBridge; },
+    set sphResidentAdditionalNativeSurfaceTranslationBridge(value) { sphResidentAdditionalNativeSurfaceTranslationBridge = value; },
+    get sphResidentAdditionalNativeSurfaceTranslations() { return sphResidentAdditionalNativeSurfaceTranslations; },
+    set sphResidentAdditionalNativeSurfaceTranslations(value) { sphResidentAdditionalNativeSurfaceTranslations = value; },
+    get sphResidentNativeSurfaceResourceGeneration() { return sphResidentNativeSurfaceResourceGeneration; },
+    get sphResidentRenderState() { return sphResidentRenderState; },
+    get sphResidentSurfaceDraw() { return sphResidentSurfaceDraw; },
+    set sphResidentSurfaceDraw(value) { sphResidentSurfaceDraw = value; },
+    get sphResidentSurfaceDrawRenderBridge() { return sphResidentSurfaceDrawRenderBridge; },
+    set sphResidentSurfaceDrawRenderBridge(value) { sphResidentSurfaceDrawRenderBridge = value; },
+    get sphThermalResponseGraphUpload() { return sphThermalResponseGraphUpload; },
+    get stagedSphNativeSurfaceRenderBridgeCandidates() { return stagedSphNativeSurfaceRenderBridgeCandidates; },
+    get stagedSphResidentSurfaceDrawCandidates() { return stagedSphResidentSurfaceDrawCandidates; },
+    get suppressThreeSurfaceMeshesForResidentOverlay() { return suppressThreeSurfaceMeshesForResidentOverlay; },
+    get thermalResponseGraphUploadMatchesDevice() { return thermalResponseGraphUploadMatchesDevice; },
+    get uploadedMechanicsMaterialPhaseRecordsMatch() { return uploadedMechanicsMaterialPhaseRecordsMatch; },
+    get validateStagedSphNativeSurfaceCandidateForeground() { return validateStagedSphNativeSurfaceCandidateForeground; },
+    get validateUlgWebGpuMarchingCubesSurfaceSuccessorLineage() { return validateUlgWebGpuMarchingCubesSurfaceSuccessorLineage; },
+    get workerLanePresentationHoldsDisplay() { return workerLanePresentationHoldsDisplay; },
+    get workerOffscreenPresentationBridge() { return workerOffscreenPresentationBridge; },
+    get workerOwnedIsosurfaceDisplayActive() { return workerOwnedIsosurfaceDisplayActive; },
+    get workerSchroederLaneState() { return workerSchroederLaneState; }
+  };
+
+  const interfaceOpticalRunnerCtx = {
+    get FIELD_PADDING() { return FIELD_PADDING; },
+    get GPU_BUFFER_USAGE() { return GPU_BUFFER_USAGE; },
+    get SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT() { return SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT; },
+    get SPH_THREE_RENDER_ROW_SPHERES_BRIDGE_MODE() { return SPH_THREE_RENDER_ROW_SPHERES_BRIDGE_MODE; },
+    get Three() { return Three; },
+    get ULG_PRESSURE_INTERFACE_GRID_FORCE_CONSUMPTION_ADMISSION_SCHEMA() { return ULG_PRESSURE_INTERFACE_GRID_FORCE_CONSUMPTION_ADMISSION_SCHEMA; },
+    get admitPressureInterfaceForceSolverForGridUpload() { return admitPressureInterfaceForceSolverForGridUpload; },
+    get admitSphSceneWebGpuDeviceResult() { return admitSphSceneWebGpuDeviceResult; },
+    get applyOpticalGpuLookupExecution() { return applyOpticalGpuLookupExecution; },
+    get applyOpticalGpuRowToDrawTarget() { return applyOpticalGpuRowToDrawTarget; },
+    get applyPressureInterfaceUploadFields() { return applyPressureInterfaceUploadFields; },
+    get applySurfaceRenderOrdering() { return applySurfaceRenderOrdering; },
+    get blockedPressureInterfaceForceRowsUpload() { return blockedPressureInterfaceForceRowsUpload; },
+    get boxEdgeM() { return boxEdgeM; },
+    get buildSchroederPressureInterfaceGasCellFieldImportPublicationFromResidentExecution() { return buildSchroederPressureInterfaceGasCellFieldImportPublicationFromResidentExecution; },
+    get buildSphMaterialInterfaceSourceFieldLocalWebGpu() { return buildSphMaterialInterfaceSourceFieldLocalWebGpu; },
+    get buildSphPhysicsMaterialInterfaceFieldWebGpu() { return buildSphPhysicsMaterialInterfaceFieldWebGpu; },
+    get buildSphResidentPressureInterfaceStateSummary() { return buildSphResidentPressureInterfaceStateSummary; },
+    get clamp() { return clamp; },
+    get clearCachedOpticalGpuDeviceResult() { return clearCachedOpticalGpuDeviceResult; },
+    get collectOpticalGpuDrawTargetsForRow() { return collectOpticalGpuDrawTargetsForRow; },
+    get createContinuousSurfaceBatches() { return createContinuousSurfaceBatches; },
+    get createDirectResidentPressureInterfaceGridForceAdmission() { return createDirectResidentPressureInterfaceGridForceAdmission; },
+    get createMaterialInterfaceSurfaceTableForResidentState() { return createMaterialInterfaceSurfaceTableForResidentState; },
+    get createProductEventSurfaceBatches() { return createProductEventSurfaceBatches; },
+    get createResidentRenderSurfaceBatches() { return createResidentRenderSurfaceBatches; },
+    get createResidentRenderSurfaceState() { return createResidentRenderSurfaceState; },
+    get currentMaterialProperties() { return currentMaterialProperties; },
+    get currentOpticalGpuDrawTargetSignature() { return currentOpticalGpuDrawTargetSignature; },
+    get currentPressureInterfaceForceRowsUpload() { return currentPressureInterfaceForceRowsUpload; },
+    get currentPressureInterfaceForceSolver() { return currentPressureInterfaceForceSolver; },
+    get currentPressureInterfaceGridForceAdmission() { return currentPressureInterfaceGridForceAdmission; },
+    get currentRenderDomainCounts() { return currentRenderDomainCounts; },
+    get decodeSphRenderRows() { return decodeSphRenderRows; },
+    get destroyPressureInterfaceForceRowsUpload() { return destroyPressureInterfaceForceRowsUpload; },
+    get dims() { return dims; },
+    get enableResidentGpuTimestampProfiling() { return enableResidentGpuTimestampProfiling; },
+    get enableThreeWebGpuResidentDevice() { return enableThreeWebGpuResidentDevice; },
+    get ensureResidentMaterialInterfaceSourceFieldRowsBufferPool() { return ensureResidentMaterialInterfaceSourceFieldRowsBufferPool; },
+    get extractSphRenderRowsWebGpu() { return extractSphRenderRowsWebGpu; },
+    get gasPressureInterfaceCouplingSummary() { return gasPressureInterfaceCouplingSummary; },
+    get gasPressureInterfaceForcePreview() { return gasPressureInterfaceForcePreview; },
+    get gasPressureInterfaceForceSolver() { return gasPressureInterfaceForceSolver; },
+    get materialListOf() { return materialListOf; },
+    get mlsMpmGpuParticleUpload() { return mlsMpmGpuParticleUpload; },
+    get mlsMpmResidentStep() { return mlsMpmResidentStep; },
+    get mlsMpmResidentSteps() { return mlsMpmResidentSteps; },
+    get nativeWebGpuSurfaceConsumerDeviceResult() { return nativeWebGpuSurfaceConsumerDeviceResult; },
+    get navigatorRef() { return navigatorRef; },
+    get normalizePressureInterfaceGasCellFieldImport() { return normalizePressureInterfaceGasCellFieldImport; },
+    get nowMs() { return nowMs; },
+    set opticalGpuDeviceResultDevice(value) { opticalGpuDeviceResultDevice = value; },
+    get opticalGpuDeviceResultPromise() { return opticalGpuDeviceResultPromise; },
+    set opticalGpuDeviceResultPromise(value) { opticalGpuDeviceResultPromise = value; },
+    get opticalGpuDrawDescriptorForNode() { return opticalGpuDrawDescriptorForNode; },
+    get opticalGpuLookup() { return opticalGpuLookup; },
+    set opticalGpuLookup(value) { opticalGpuLookup = value; },
+    get opticalGpuLookupGeneration() { return opticalGpuLookupGeneration; },
+    get opticalGpuTable() { return opticalGpuTable; },
+    get pendingOpticalGpuLookup() { return pendingOpticalGpuLookup; },
+    set pendingOpticalGpuLookup(value) { pendingOpticalGpuLookup = value; },
+    get preferWebGpuOpticalLookup() { return preferWebGpuOpticalLookup; },
+    get pressureFeedbackFromGasPressureSummary() { return pressureFeedbackFromGasPressureSummary; },
+    get pressureInterfaceForceRowsFromSolver() { return pressureInterfaceForceRowsFromSolver; },
+    get pressureInterfaceForceRowsUpload() { return pressureInterfaceForceRowsUpload; },
+    set pressureInterfaceForceRowsUpload(value) { pressureInterfaceForceRowsUpload = value; },
+    get pressureInterfaceForceRowsUploadApproved() { return pressureInterfaceForceRowsUploadApproved; },
+    get pressureInterfaceForceRowsUploadSignature() { return pressureInterfaceForceRowsUploadSignature; },
+    set pressureInterfaceForceRowsUploadSignature(value) { pressureInterfaceForceRowsUploadSignature = value; },
+    get pressureInterfaceForceSolverAllowsGridApplication() { return pressureInterfaceForceSolverAllowsGridApplication; },
+    get pressureInterfaceForceSolverSignature() { return pressureInterfaceForceSolverSignature; },
+    get pressureInterfaceGasCellFieldImportBuffer() { return pressureInterfaceGasCellFieldImportBuffer; },
+    get pressureInterfaceGasCellFieldImportReadyForScene() { return pressureInterfaceGasCellFieldImportReadyForScene; },
+    get pressureInterfaceGridForceAdmissionAllowsApplication() { return pressureInterfaceGridForceAdmissionAllowsApplication; },
+    get pressureInterfaceGridForceUploadAdmission() { return pressureInterfaceGridForceUploadAdmission; },
+    get pressureInterfaceRenderStateFields() { return pressureInterfaceRenderStateFields; },
+    get pressureInterfaceSpatialGasSpeciesLedgerFromSummary() { return pressureInterfaceSpatialGasSpeciesLedgerFromSummary; },
+    get pressureInterfaceSpatialGasSpeciesLedgerReady() { return pressureInterfaceSpatialGasSpeciesLedgerReady; },
+    get publishPressureInterfaceForceRowsUpload() { return publishPressureInterfaceForceRowsUpload; },
+    get publishScenePressureInterfaceGasCellFieldImportSource() { return publishScenePressureInterfaceGasCellFieldImportSource; },
+    get publishSphResidentMaterialInterfaceState() { return publishSphResidentMaterialInterfaceState; },
+    get publishSphResidentPressureInterfaceState() { return publishSphResidentPressureInterfaceState; },
+    get rebuildOpticalStateForSurfaceBatches() { return rebuildOpticalStateForSurfaceBatches; },
+    get refEdgeM() { return refEdgeM; },
+    get renderAlphaFromOpticalResponse() { return renderAlphaFromOpticalResponse; },
+    get renderDepthWriteFromOpticalResponse() { return renderDepthWriteFromOpticalResponse; },
+    get renderDomainExtractionOptions() { return renderDomainExtractionOptions; },
+    get renderer() { return renderer; },
+    get rendererBackendName() { return rendererBackendName; },
+    get rendererInitPromise() { return rendererInitPromise; },
+    get rendererOwnedWebGpuDeviceResult() { return rendererOwnedWebGpuDeviceResult; },
+    get rendererReady() { return rendererReady; },
+    get requestCachedOpticalGpuDevice() { return requestCachedOpticalGpuDevice; },
+    get residentGpuArtifactRetirementBarrier() { return residentGpuArtifactRetirementBarrier; },
+    get resolveSceneResidentAuthorityHost() { return resolveSceneResidentAuthorityHost; },
+    get resolveSceneSurfaceMaterialRenderPolicy() { return resolveSceneSurfaceMaterialRenderPolicy; },
+    get resolveSchroederRenderFinalContinuation() { return resolveSchroederRenderFinalContinuation; },
+    get resolveSchroederSpatialSuccessorSourceFamily() { return resolveSchroederSpatialSuccessorSourceFamily; },
+    get resolveSphMaterialInterfacePreIntegrationProvenance() { return resolveSphMaterialInterfacePreIntegrationProvenance; },
+    get resolveThreeWebGpuRendererOwnedResidentDevicePolicy() { return resolveThreeWebGpuRendererOwnedResidentDevicePolicy; },
+    get retainedGasCellFieldMetadataFromImport() { return retainedGasCellFieldMetadataFromImport; },
+    get runResidentWebGpuDeviceMapSmoke() { return runResidentWebGpuDeviceMapSmoke; },
+    get runResidentWebGpuDeviceTextureReadbackSmoke() { return runResidentWebGpuDeviceTextureReadbackSmoke; },
+    get running() { return running; },
+    get scene() { return scene; },
+    get schroederRenderContinuationRequiresSourceFamily() { return schroederRenderContinuationRequiresSourceFamily; },
+    get seedResidentMaterialInterfaceSurfaceTable() { return seedResidentMaterialInterfaceSurfaceTable; },
+    get selectPressureInterfaceGridForceAdmissionForExecutionMode() { return selectPressureInterfaceGridForceAdmissionForExecutionMode; },
+    get sphGpuParticleState() { return sphGpuParticleState; },
+    get sphGpuParticleUpload() { return sphGpuParticleUpload; },
+    get sphReactionTable() { return sphReactionTable; },
+    get sphResidentMaterialInterfaceState() { return sphResidentMaterialInterfaceState; },
+    get sphResidentPressureInterfaceState() { return sphResidentPressureInterfaceState; },
+    set sphResidentPressureInterfaceState(value) { sphResidentPressureInterfaceState = value; },
+    get sphResidentRenderState() { return sphResidentRenderState; },
+    get sphResidentRenderSurfaceState() { return sphResidentRenderSurfaceState; },
+    set sphResidentRenderSurfaceState(value) { sphResidentRenderSurfaceState = value; },
+    get stabilizeRenderRowSphereBridgeMaterial() { return stabilizeRenderRowSphereBridgeMaterial; },
+    get stabilizeSurfaceMeshMaterialForRenderer() { return stabilizeSurfaceMeshMaterialForRenderer; },
+    get submitSceneGasCellEosProducerStageForPressureInterface() { return submitSceneGasCellEosProducerStageForPressureInterface; },
+    get submitSceneSpatialGasLedgerProducerStageForPressureInterface() { return submitSceneSpatialGasLedgerProducerStageForPressureInterface; },
+    get uploadPressureInterfaceForceRowsBuffer() { return uploadPressureInterfaceForceRowsBuffer; },
+    get useNativeWebGpuRenderer() { return useNativeWebGpuRenderer; }
+  };
+
+  const mlsMpmStageRunnerCtx = {
+    get SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE() { return SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE; },
+    get SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT() { return SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT; },
+    get ULG_MLS_MPM_MECHANICS_MATERIAL_PHASE_UPLOAD_SCHEMA() { return ULG_MLS_MPM_MECHANICS_MATERIAL_PHASE_UPLOAD_SCHEMA; },
+    get ULG_SPH_GPU_THERMAL_RESPONSE_GRAPH_BUFFER_SET_SCHEMA() { return ULG_SPH_GPU_THERMAL_RESPONSE_GRAPH_BUFFER_SET_SCHEMA; },
+    get admitSphSceneWebGpuDeviceResult() { return admitSphSceneWebGpuDeviceResult; },
+    get awaitResidentSurfaceDrawSubmitFence() { return awaitResidentSurfaceDrawSubmitFence; },
+    get beginResidentGpuWork() { return beginResidentGpuWork; },
+    get borrowPressureInterfaceForceRowsForStage() { return borrowPressureInterfaceForceRowsForStage; },
+    get clearCachedOpticalGpuDeviceResult() { return clearCachedOpticalGpuDeviceResult; },
+    get clearMlsMpmGpuParticleUpload() { return clearMlsMpmGpuParticleUpload; },
+    get clearMlsMpmMechanicsMaterialPhaseUpload() { return clearMlsMpmMechanicsMaterialPhaseUpload; },
+    get clearMlsMpmResidentExecutionArtifacts() { return clearMlsMpmResidentExecutionArtifacts; },
+    get clearSphGpuParticleUpload() { return clearSphGpuParticleUpload; },
+    get clearSphThermalResponseGraphUpload() { return clearSphThermalResponseGraphUpload; },
+    get cohortRangesFromRenderDomainCounts() { return cohortRangesFromRenderDomainCounts; },
+    get createResidentRenderSourceMetadata() { return createResidentRenderSourceMetadata; },
+    get createSchroederPhaseVolumeAssignmentOverlayFeedbackCacheEntry() { return createSchroederPhaseVolumeAssignmentOverlayFeedbackCacheEntry; },
+    get currentAmbientTemperatureK() { return currentAmbientTemperatureK; },
+    get currentPhysicalLawGroups() { return currentPhysicalLawGroups; },
+    get currentPressureInterfaceForceRowsBuffer() { return currentPressureInterfaceForceRowsBuffer; },
+    get currentPressureInterfaceForceSolver() { return currentPressureInterfaceForceSolver; },
+    get currentPressureInterfaceGasCellFieldImport() { return currentPressureInterfaceGasCellFieldImport; },
+    get currentPressureInterfaceGridForceAdmission() { return currentPressureInterfaceGridForceAdmission; },
+    get currentReactionActivationPolicy() { return currentReactionActivationPolicy; },
+    get currentRenderDomainCounts() { return currentRenderDomainCounts; },
+    get currentThermalEnvironmentAuthority() { return currentThermalEnvironmentAuthority; },
+    get currentWallReservoirAuthority() { return currentWallReservoirAuthority; },
+    get currentWallTemperaturesK() { return currentWallTemperaturesK; },
+    get destroyCapturedMlsMpmResidentExecutionArtifacts() { return destroyCapturedMlsMpmResidentExecutionArtifacts; },
+    get destroyMlsMpmMechanicsMaterialPhaseUpload() { return destroyMlsMpmMechanicsMaterialPhaseUpload; },
+    get destroyMlsMpmResidentStepBuffers() { return destroyMlsMpmResidentStepBuffers; },
+    get destroySphThermalResponseGraphBuffers() { return destroySphThermalResponseGraphBuffers; },
+    get destroyTemporaryPressureInterfaceForceRowsUpload() { return destroyTemporaryPressureInterfaceForceRowsUpload; },
+    get dims() { return dims; },
+    get enableResidentGpuTimestampProfiling() { return enableResidentGpuTimestampProfiling; },
+    get finiteNumberOrNull() { return finiteNumberOrNull; },
+    get markResidentExecutionStale() { return markResidentExecutionStale; },
+    get maybeRunWorkerOffscreenResidentStageChainAuto() { return maybeRunWorkerOffscreenResidentStageChainAuto; },
+    get mlsMpmG2pReconstruction() { return mlsMpmG2pReconstruction; },
+    set mlsMpmG2pReconstruction(value) { mlsMpmG2pReconstruction = value; },
+    get mlsMpmG2pReconstructionSignature() { return mlsMpmG2pReconstructionSignature; },
+    set mlsMpmG2pReconstructionSignature(value) { mlsMpmG2pReconstructionSignature = value; },
+    get mlsMpmG2pReconstructionSignatureFor() { return mlsMpmG2pReconstructionSignatureFor; },
+    get mlsMpmGpuParticleSignature() { return mlsMpmGpuParticleSignature; },
+    get mlsMpmGpuParticleState() { return mlsMpmGpuParticleState; },
+    get mlsMpmGpuParticleUpload() { return mlsMpmGpuParticleUpload; },
+    set mlsMpmGpuParticleUpload(value) { mlsMpmGpuParticleUpload = value; },
+    get mlsMpmGpuParticleUploadRequestGate() { return mlsMpmGpuParticleUploadRequestGate; },
+    get mlsMpmGpuParticleUploadSignature() { return mlsMpmGpuParticleUploadSignature; },
+    set mlsMpmGpuParticleUploadSignature(value) { mlsMpmGpuParticleUploadSignature = value; },
+    get mlsMpmGridUpdate() { return mlsMpmGridUpdate; },
+    set mlsMpmGridUpdate(value) { mlsMpmGridUpdate = value; },
+    get mlsMpmGridUpdateSignature() { return mlsMpmGridUpdateSignature; },
+    set mlsMpmGridUpdateSignature(value) { mlsMpmGridUpdateSignature = value; },
+    get mlsMpmGridUpdateSignatureFor() { return mlsMpmGridUpdateSignatureFor; },
+    get mlsMpmMechanicsMaterialPhaseSignature() { return mlsMpmMechanicsMaterialPhaseSignature; },
+    get mlsMpmMechanicsMaterialPhaseUpload() { return mlsMpmMechanicsMaterialPhaseUpload; },
+    set mlsMpmMechanicsMaterialPhaseUpload(value) { mlsMpmMechanicsMaterialPhaseUpload = value; },
+    get mlsMpmMechanicsMaterialPhaseUploadGeneration() { return mlsMpmMechanicsMaterialPhaseUploadGeneration; },
+    set mlsMpmMechanicsMaterialPhaseUploadGeneration(value) { mlsMpmMechanicsMaterialPhaseUploadGeneration = value; },
+    get mlsMpmMechanicsMaterialPhaseUploadRequestGate() { return mlsMpmMechanicsMaterialPhaseUploadRequestGate; },
+    get mlsMpmMechanicsMaterialPhaseUploadSignature() { return mlsMpmMechanicsMaterialPhaseUploadSignature; },
+    set mlsMpmMechanicsMaterialPhaseUploadSignature(value) { mlsMpmMechanicsMaterialPhaseUploadSignature = value; },
+    get mlsMpmMechanicsMaterialTable() { return mlsMpmMechanicsMaterialTable; },
+    get mlsMpmMechanicsPrediction() { return mlsMpmMechanicsPrediction; },
+    set mlsMpmMechanicsPrediction(value) { mlsMpmMechanicsPrediction = value; },
+    get mlsMpmMechanicsPredictionSignature() { return mlsMpmMechanicsPredictionSignature; },
+    set mlsMpmMechanicsPredictionSignature(value) { mlsMpmMechanicsPredictionSignature = value; },
+    get mlsMpmMechanicsPredictionSignatureFor() { return mlsMpmMechanicsPredictionSignatureFor; },
+    get mlsMpmP2gGridProjection() { return mlsMpmP2gGridProjection; },
+    set mlsMpmP2gGridProjection(value) { mlsMpmP2gGridProjection = value; },
+    get mlsMpmP2gGridProjectionRequestGate() { return mlsMpmP2gGridProjectionRequestGate; },
+    get mlsMpmP2gGridProjectionSignature() { return mlsMpmP2gGridProjectionSignature; },
+    set mlsMpmP2gGridProjectionSignature(value) { mlsMpmP2gGridProjectionSignature = value; },
+    get mlsMpmP2gGridProjectionSignatureFor() { return mlsMpmP2gGridProjectionSignatureFor; },
+    get mlsMpmResidentExecutionGeneration() { return mlsMpmResidentExecutionGeneration; },
+    get mlsMpmResidentExecutionGenerationHandoffPromise() { return mlsMpmResidentExecutionGenerationHandoffPromise; },
+    get mlsMpmResidentPublicationRequestGate() { return mlsMpmResidentPublicationRequestGate; },
+    get mlsMpmResidentStep() { return mlsMpmResidentStep; },
+    set mlsMpmResidentStep(value) { mlsMpmResidentStep = value; },
+    get mlsMpmResidentStepSignature() { return mlsMpmResidentStepSignature; },
+    set mlsMpmResidentStepSignature(value) { mlsMpmResidentStepSignature = value; },
+    get mlsMpmResidentStepSignatureFor() { return mlsMpmResidentStepSignatureFor; },
+    get mlsMpmResidentSteps() { return mlsMpmResidentSteps; },
+    set mlsMpmResidentSteps(value) { mlsMpmResidentSteps = value; },
+    set mlsMpmResidentStepsSignature(value) { mlsMpmResidentStepsSignature = value; },
+    get nativeWebGpuKnownLostDeviceSet() { return nativeWebGpuKnownLostDeviceSet; },
+    get nativeWebGpuSurfaceConsumerDeviceResult() { return nativeWebGpuSurfaceConsumerDeviceResult; },
+    get navigatorRef() { return navigatorRef; },
+    get normalizePhysicalLawGroups() { return normalizePhysicalLawGroups; },
+    get normalizeResidentReadbackMode() { return normalizeResidentReadbackMode; },
+    get opticalGpuDeviceResultDevice() { return opticalGpuDeviceResultDevice; },
+    get pendingMlsMpmG2pReconstruction() { return pendingMlsMpmG2pReconstruction; },
+    set pendingMlsMpmG2pReconstruction(value) { pendingMlsMpmG2pReconstruction = value; },
+    get pendingMlsMpmGpuParticleUpload() { return pendingMlsMpmGpuParticleUpload; },
+    set pendingMlsMpmGpuParticleUpload(value) { pendingMlsMpmGpuParticleUpload = value; },
+    get pendingMlsMpmGridUpdate() { return pendingMlsMpmGridUpdate; },
+    set pendingMlsMpmGridUpdate(value) { pendingMlsMpmGridUpdate = value; },
+    get pendingMlsMpmMechanicsMaterialPhaseUpload() { return pendingMlsMpmMechanicsMaterialPhaseUpload; },
+    set pendingMlsMpmMechanicsMaterialPhaseUpload(value) { pendingMlsMpmMechanicsMaterialPhaseUpload = value; },
+    get pendingMlsMpmMechanicsPrediction() { return pendingMlsMpmMechanicsPrediction; },
+    set pendingMlsMpmMechanicsPrediction(value) { pendingMlsMpmMechanicsPrediction = value; },
+    get pendingMlsMpmP2gGridProjection() { return pendingMlsMpmP2gGridProjection; },
+    set pendingMlsMpmP2gGridProjection(value) { pendingMlsMpmP2gGridProjection = value; },
+    get pendingMlsMpmResidentStep() { return pendingMlsMpmResidentStep; },
+    set pendingMlsMpmResidentStep(value) { pendingMlsMpmResidentStep = value; },
+    get pendingSphGpuParticleUpload() { return pendingSphGpuParticleUpload; },
+    set pendingSphGpuParticleUpload(value) { pendingSphGpuParticleUpload = value; },
+    get pendingSphThermalResponseGraphUpload() { return pendingSphThermalResponseGraphUpload; },
+    set pendingSphThermalResponseGraphUpload(value) { pendingSphThermalResponseGraphUpload = value; },
+    get pressureFeedbackFromGasPressureSummary() { return pressureFeedbackFromGasPressureSummary; },
+    get pressureInterfaceForceRowsUploadApproved() { return pressureInterfaceForceRowsUploadApproved; },
+    get publishMlsMpmResidentStepArtifacts() { return publishMlsMpmResidentStepArtifacts; },
+    get refreshMlsMpmGpuParticleBuffers() { return refreshMlsMpmGpuParticleBuffers; },
+    get refreshMlsMpmMechanicsMaterialPhaseUpload() { return refreshMlsMpmMechanicsMaterialPhaseUpload; },
+    get refreshSphGpuParticleBuffers() { return refreshSphGpuParticleBuffers; },
+    get refreshSphThermalResponseGraphBuffers() { return refreshSphThermalResponseGraphBuffers; },
+    get renderer() { return renderer; },
+    get rendererOwnedWebGpuDeviceResult() { return rendererOwnedWebGpuDeviceResult; },
+    get requestCachedOpticalGpuDevice() { return requestCachedOpticalGpuDevice; },
+    get residentContinuationBuffersFromExecution() { return residentContinuationBuffersFromExecution; },
+    get residentExecutionCleanupClaimIssuer() { return residentExecutionCleanupClaimIssuer; },
+    get residentExecutionCleanupClaimRecords() { return residentExecutionCleanupClaimRecords; },
+    get residentExecutionGenerationIsStale() { return residentExecutionGenerationIsStale; },
+    get residentExecutionMatchesDevice() { return residentExecutionMatchesDevice; },
+    get residentParticleUploadGeneration() { return residentParticleUploadGeneration; },
+    get residentProductMassHandlesFromExecution() { return residentProductMassHandlesFromExecution; },
+    get residentSpatialEpochU32() { return residentSpatialEpochU32; },
+    get resolveMlsMpmAmbientPressureEvidence() { return resolveMlsMpmAmbientPressureEvidence; },
+    get resolveSphNativeWebGpuSurfaceVisibleConsumerCapability() { return resolveSphNativeWebGpuSurfaceVisibleConsumerCapability; },
+    get resolveSphSceneThermalStepOptions() { return resolveSphSceneThermalStepOptions; },
+    get retireMlsMpmGpuParticleUpload() { return retireMlsMpmGpuParticleUpload; },
+    get retireMlsMpmMechanicsMaterialPhaseUpload() { return retireMlsMpmMechanicsMaterialPhaseUpload; },
+    get retireSphGpuParticleUpload() { return retireSphGpuParticleUpload; },
+    get retireSphThermalResponseGraphUpload() { return retireSphThermalResponseGraphUpload; },
+    get runMlsMpmG2pWithOptionalWebGpu() { return runMlsMpmG2pWithOptionalWebGpu; },
+    get runMlsMpmGridUpdateWithOptionalWebGpu() { return runMlsMpmGridUpdateWithOptionalWebGpu; },
+    get runMlsMpmResidentStepWithOptionalWebGpu() { return runMlsMpmResidentStepWithOptionalWebGpu; },
+    get running() { return running; },
+    get scene() { return scene; },
+    get sceneRenderOwnershipPolicy() { return sceneRenderOwnershipPolicy; },
+    get schroederPhaseVolumeAssignmentOverlayFeedback() { return schroederPhaseVolumeAssignmentOverlayFeedback; },
+    set schroederPhaseVolumeAssignmentOverlayFeedback(value) { schroederPhaseVolumeAssignmentOverlayFeedback = value; },
+    get sphDispersedMediumOpticalClosureTable() { return sphDispersedMediumOpticalClosureTable; },
+    get sphDispersedMediumOpticsSeedRows() { return sphDispersedMediumOpticsSeedRows; },
+    get sphGpuParticleSignature() { return sphGpuParticleSignature; },
+    get sphGpuParticleState() { return sphGpuParticleState; },
+    get sphGpuParticleUpload() { return sphGpuParticleUpload; },
+    set sphGpuParticleUpload(value) { sphGpuParticleUpload = value; },
+    get sphGpuParticleUploadRequestGate() { return sphGpuParticleUploadRequestGate; },
+    get sphGpuParticleUploadSignature() { return sphGpuParticleUploadSignature; },
+    set sphGpuParticleUploadSignature(value) { sphGpuParticleUploadSignature = value; },
+    get sphReactionTable() { return sphReactionTable; },
+    get sphResidentRenderState() { return sphResidentRenderState; },
+    get sphResidentSurfaceDraw() { return sphResidentSurfaceDraw; },
+    get sphResidentSurfaceDrawRenderBridge() { return sphResidentSurfaceDrawRenderBridge; },
+    get sphThermalClosureGraphBuffers() { return sphThermalClosureGraphBuffers; },
+    get sphThermalMaterialTable() { return sphThermalMaterialTable; },
+    get sphThermalPhaseResponseTable() { return sphThermalPhaseResponseTable; },
+    get sphThermalResponseGraphSignature() { return sphThermalResponseGraphSignature; },
+    get sphThermalResponseGraphUpload() { return sphThermalResponseGraphUpload; },
+    set sphThermalResponseGraphUpload(value) { sphThermalResponseGraphUpload = value; },
+    get sphThermalResponseGraphUploadGeneration() { return sphThermalResponseGraphUploadGeneration; },
+    set sphThermalResponseGraphUploadGeneration(value) { sphThermalResponseGraphUploadGeneration = value; },
+    get sphThermalResponseGraphUploadRequestGate() { return sphThermalResponseGraphUploadRequestGate; },
+    get sphThermalResponseGraphUploadSignature() { return sphThermalResponseGraphUploadSignature; },
+    set sphThermalResponseGraphUploadSignature(value) { sphThermalResponseGraphUploadSignature = value; },
+    get stageMechanicsTraceEnabled() { return stageMechanicsTraceEnabled; },
+    get summarizeSchroederPhaseVolumeAssignmentOverlayFeedback() { return summarizeSchroederPhaseVolumeAssignmentOverlayFeedback; },
+    get summarizeSchroederPhaseVolumeDiagnosticStatus() { return summarizeSchroederPhaseVolumeDiagnosticStatus; },
+    get thermalResponseGraphUploadMatchesDevice() { return thermalResponseGraphUploadMatchesDevice; },
+    get tickPageNativeNuclearCherenkovForExecution() { return tickPageNativeNuclearCherenkovForExecution; },
+    get uploadMlsMpmMechanicsMaterialPhaseRecords() { return uploadMlsMpmMechanicsMaterialPhaseRecords; },
+    get uploadPressureInterfaceForceRowsBuffer() { return uploadPressureInterfaceForceRowsBuffer; },
+    get uploadSphThermalResponseGraphBuffers() { return uploadSphThermalResponseGraphBuffers; },
+    get uploadedMechanicsMaterialPhaseRecordsMatch() { return uploadedMechanicsMaterialPhaseRecordsMatch; }
+  };
+
   if (typeof presentationPlaying !== 'boolean') {
     throw new TypeError('presentationPlaying must be a boolean');
   }
@@ -1527,38 +2427,8 @@ export function createSphPhaseScene(container, {
     renderer.userData.sphWorkerOffscreenRetainedStateContinuation = status;
     return status;
   }
-  function publishWorkerOffscreenPresentationStatus(status = null) {
-    const nextStatus = status || workerOffscreenPresentationBridge?.status || null;
-    scene.userData.sphWorkerOffscreenPresentation = nextStatus;
-    renderer.userData.sphWorkerOffscreenPresentation = nextStatus;
-    const canvasOwnership = applySphPresentationCanvasOwnership({
-      mainCanvas: renderer.domElement,
-      workerCanvasVisible: Boolean(
-        nextStatus?.displayOwner === 'worker'
-        && nextStatus?.displayCanvasVisible === true
-      )
-    });
-    scene.userData.sphPresentationCanvasOwnership = canvasOwnership;
-    renderer.userData.sphPresentationCanvasOwnership = canvasOwnership;
-    if (nextStatus?.workerOffscreenRenderRows) {
-      publishWorkerOffscreenRenderRowsStatus(nextStatus.workerOffscreenRenderRows);
-    }
-    if (nextStatus?.workerOffscreenResidentStage) {
-      publishWorkerOffscreenResidentStageStatus(nextStatus.workerOffscreenResidentStage);
-    }
-    if (
-      TERMINAL_WORKER_PRESENTATION_FAILURE_RE.test(String(nextStatus?.status || ''))
-    ) {
-      wakeWorkerOffscreenStatusWaiters(
-        workerOffscreenResidentStageStatusWaiters,
-        nextStatus
-      );
-      wakeWorkerOffscreenStatusWaiters(
-        workerOffscreenRenderRowsStatusWaiters,
-        nextStatus
-      );
-    }
-    return nextStatus;
+  function publishWorkerOffscreenPresentationStatus(...args) {
+    return publishWorkerOffscreenPresentationStatusRecord(workerOffscreenContinuationCtx, ...args);
   }
   function currentWorkerOffscreenPresentationStatus() {
     return scene.userData.sphWorkerOffscreenPresentation
@@ -1631,59 +2501,8 @@ export function createSphPhaseScene(container, {
       requiredSnapshotSchema: ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA
     });
   }
-  function maybeRequestWorkerOffscreenRetainedCompactSnapshotExport({
-    admission = currentWorkerOffscreenRetainedStatePromotionAdmission(),
-    continuationStatus = currentWorkerOffscreenRetainedStateContinuationStatus(),
-    reason = 'presentation-worker-retained-continuation-compact-snapshot-export'
-  } = {}) {
-    const policy = scene.userData.sphPeerComputeRenderOwnershipPolicy || sceneRenderOwnershipPolicy || null;
-    if (policy?.retainedCompactSnapshotExportRequested !== true) {
-      return currentWorkerOffscreenRetainedCompactSnapshotStatus();
-    }
-    if (
-      continuationStatus?.status !== 'presentation-worker-retained-state-continuation-completed'
-      || continuationStatus?.workerRetainedContinuationApplied !== true
-      || !admission?.laneId
-      || !admission?.stateKey
-    ) {
-      return currentWorkerOffscreenRetainedCompactSnapshotStatus();
-    }
-    const signature = buildWorkerOffscreenRetainedCompactSnapshotExportSignature(
-      admission,
-      continuationStatus
-    );
-    const current = currentWorkerOffscreenRetainedCompactSnapshotStatus();
-    if (
-      workerOffscreenRetainedCompactSnapshotExportSignature === signature
-      && current
-      && /exported|started|submit-posted|blocked|failed|timeout|local-materialization-ready/.test(String(current.status || ''))
-    ) {
-      return current;
-    }
-    if (typeof workerOffscreenPresentationBridge?.exportRetainedCompactSnapshot !== 'function') {
-      workerOffscreenRetainedCompactSnapshotExportSignature = signature;
-      return publishWorkerOffscreenRetainedCompactSnapshotStatus(
-        buildWorkerOffscreenRetainedCompactSnapshotBlockedStatus({
-          admission,
-          reason,
-          exportSchema: ULG_PRESENTATION_WORKER_RETAINED_COMPACT_SNAPSHOT_EXPORT_SCHEMA,
-          nowMsFn: nowMs
-        })
-      );
-    }
-    const currentSphState = sphGpuParticleState || scene.userData.sphGpuParticleState || null;
-    const currentMlsState = mlsMpmGpuParticleState || scene.userData.mlsMpmGpuParticleState || null;
-    workerOffscreenRetainedCompactSnapshotExportSignature = signature;
-    const submitted = workerOffscreenPresentationBridge.exportRetainedCompactSnapshot(
-      buildWorkerOffscreenRetainedCompactSnapshotExportRequest({
-        admission,
-        continuationStatus,
-        currentSphState,
-        currentMlsState,
-        reason
-      })
-    );
-    return publishWorkerOffscreenRetainedCompactSnapshotStatus(submitted);
+  function maybeRequestWorkerOffscreenRetainedCompactSnapshotExport(...args) {
+    return maybeRequestWorkerOffscreenRetainedCompactSnapshotExportRecord(workerOffscreenContinuationCtx, ...args);
   }
   function workerOffscreenRetainedStateContinuationPlanFromAdmission(admission = null) {
     return buildWorkerOffscreenRetainedStateContinuationPlan({
@@ -1691,271 +2510,14 @@ export function createSphPhaseScene(container, {
       host: resolveSceneResidentAuthorityHost()
     });
   }
-  function maybeRunWorkerOffscreenRetainedStateContinuation({
-    admission = currentWorkerOffscreenRetainedStatePromotionAdmission(),
-    candidate = currentWorkerOffscreenRetainedStatePromotionCandidate(),
-    reason = 'presentation-worker-retained-state-admission-continuation'
-  } = {}) {
-    if (!admission) return publishWorkerOffscreenRetainedStateContinuationStatus(null);
-    const signature = buildWorkerOffscreenRetainedStateContinuationSignature(admission);
-    const base = (status, extra = {}) => buildWorkerOffscreenRetainedStateContinuationStatus({
-      status,
-      admission,
-      candidate,
-      reason,
-      portableMaterialization: workerRetainedPortableMaterializationStatusFrom(admission),
-      extra,
-      nowMsFn: nowMs
-    });
-    if (
-      admission.status !== 'presentation-worker-retained-state-promotion-admission-published'
-      || admission.committed !== true
-      || admission.continuationRequired !== true
-    ) {
-      workerOffscreenRetainedStateContinuationSignature = null;
-      return publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        'presentation-worker-retained-state-continuation-blocked-admission-not-ready',
-        { blocker: 'published-committed-continuation-admission-required' }
-      ));
-    }
-    if (
-      !admission.hotBufferKey
-      || !admission.laneId
-      || !admission.stateKey
-      || admission.continuationProtocol !== 'same-worker-lane-retained-buffer-ref'
-    ) {
-      workerOffscreenRetainedStateContinuationSignature = null;
-      return publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        'presentation-worker-retained-state-continuation-blocked-contract-incomplete',
-        { blocker: 'same-worker-hot-buffer-lane-state-contract-required' }
-      ));
-    }
-    const current = currentWorkerOffscreenRetainedStateContinuationStatus();
-    if (
-      workerOffscreenRetainedStateContinuationPromise
-      && workerOffscreenRetainedStateContinuationSignature === signature
-    ) {
-      return publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        'presentation-worker-retained-state-continuation-joining-in-flight',
-        {
-          inFlight: true,
-          sequence: current?.sequence ?? null,
-          continuationPlanStatus: current?.continuationPlanStatus ?? null
-        }
-      ));
-    }
-    if (
-      workerOffscreenRetainedStateContinuationCompletedSignature === signature
-      && current?.status === 'presentation-worker-retained-state-continuation-completed'
-    ) {
-      return current;
-    }
-    if (workerOffscreenRetainedStateContinuationPromise) {
-      return publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        'presentation-worker-retained-state-continuation-deferred-in-flight',
-        {
-          inFlight: true,
-          pendingSignature: signature,
-          activeSignature: workerOffscreenRetainedStateContinuationSignature
-        }
-      ));
-    }
-    const continuationPlan = workerOffscreenRetainedStateContinuationPlanFromAdmission(admission);
-    if (continuationPlan?.status !== 'same-worker-retained-continuation-ready') {
-      workerOffscreenRetainedStateContinuationSignature = null;
-      return publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        'presentation-worker-retained-state-continuation-blocked-plan-not-ready',
-        {
-          blocker: continuationPlan?.blocker || 'same-worker-retained-continuation-plan-required',
-          continuationPlan,
-          continuationPlanStatus: continuationPlan?.status || null,
-          continuationPlanBlocker: continuationPlan?.blocker || null,
-          useWorkerRetainedInput: continuationPlan?.useWorkerRetainedInput === true
-        }
-      ));
-    }
-    const sequence = workerOffscreenRetainedStateContinuationSequence + 1;
-    workerOffscreenRetainedStateContinuationSequence = sequence;
-    workerOffscreenRetainedStateContinuationSignature = signature;
-    const runningStatus = publishWorkerOffscreenRetainedStateContinuationStatus(base(
-      'presentation-worker-retained-state-continuation-running',
-      {
-        inFlight: true,
-        sequence,
-        continuationPlan,
-        continuationPlanStatus: continuationPlan.status,
-        useWorkerRetainedInput: continuationPlan.useWorkerRetainedInput === true
-      }
-    ));
-    workerOffscreenRetainedStateContinuationPromise = runWorkerOffscreenMechanicsStageChainOnPresentationDevice({
-      reason,
-      timeoutMs: 7000,
-      laneId: admission.laneId,
-      stateKey: admission.stateKey,
-      sourceSphParticleState: sphGpuParticleState || scene.userData.sphGpuParticleState || null,
-      sourceMlsMpmParticleState: mlsMpmGpuParticleState || scene.userData.mlsMpmGpuParticleState || null,
-      sourceSignature: `${admission.sourceSignature || candidate?.sourceSignature || admission.hotBufferKey}|retained-continuation:${admission.hotBufferKey}`,
-      sourceMode: 'admitted-worker-retained-g2p-input',
-      sourceCpuStateStale: Boolean(candidate?.sourceCpuStateStale),
-      latestResidentOutputCpuStateStale: candidate?.latestResidentOutputCpuStateStale ?? null,
-      autoRun: true,
-      useWorkerRetainedG2pInput: true,
-      workerRetainedContinuationAdmission: admission,
-      workerRetainedContinuationPlan: continuationPlan
-    }).then((chainStatus) => {
-      const completed = chainStatus?.status === 'worker-offscreen-mechanics-stage-chain-completed';
-      const applied = chainStatus?.workerRetainedContinuationApplied === true;
-      if (completed && applied) {
-        workerOffscreenRetainedStateContinuationCompletedSignature = signature;
-      }
-      const continuationStatus = publishWorkerOffscreenRetainedStateContinuationStatus(base(
-        completed && applied
-          ? 'presentation-worker-retained-state-continuation-completed'
-          : 'presentation-worker-retained-state-continuation-blocked',
-        {
-          inFlight: false,
-          sequence,
-          chainStatus: chainStatus?.status || null,
-          chain: chainStatus || null,
-          sameWorkerGpuHandoff: chainStatus?.sameWorkerGpuHandoff ?? null,
-          continuationPlan,
-          continuationPlanStatus: continuationPlan.status,
-          useWorkerRetainedInput: continuationPlan.useWorkerRetainedInput === true,
-          workerRetainedContinuationApplied: applied,
-          workerRetainedContinuationInputStatus:
-            chainStatus?.workerRetainedContinuationInputStatus || null,
-          blocker: completed && applied
-            ? null
-            : (chainStatus?.blocker || chainStatus?.workerRetainedContinuationInputStatus || 'retained-continuation-not-applied')
-        }
-      ));
-      if (completed && applied) {
-        maybeRequestWorkerOffscreenRetainedCompactSnapshotExport({
-          admission,
-          continuationStatus,
-          reason: 'presentation-worker-retained-continuation-completed'
-        });
-      }
-      return continuationStatus;
-    }).catch((error) => publishWorkerOffscreenRetainedStateContinuationStatus(base(
-      'presentation-worker-retained-state-continuation-failed',
-      {
-        inFlight: false,
-        sequence,
-        continuationPlan,
-        continuationPlanStatus: continuationPlan.status,
-        errorName: error instanceof Error ? error.name : null,
-        errorMessage: error instanceof Error ? error.message : String(error)
-      }
-    ))).finally(() => {
-      if (workerOffscreenRetainedStateContinuationSignature === signature) {
-        workerOffscreenRetainedStateContinuationPromise = null;
-      }
-    });
-    return runningStatus;
+  function maybeRunWorkerOffscreenRetainedStateContinuation(...args) {
+    return maybeRunWorkerOffscreenRetainedStateContinuationRecord(workerOffscreenContinuationCtx, ...args);
   }
-  function maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate({
-    candidate = currentWorkerOffscreenRetainedStatePromotionCandidate(),
-    reason = 'worker-offscreen-retained-state-promotion-candidate'
-  } = {}) {
-    if (candidate?.status !== ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS) {
-      workerOffscreenRetainedStatePromotionAdmissionSignature = null;
-      publishWorkerOffscreenRetainedStateContinuationStatus(null);
-      return publishWorkerOffscreenRetainedStatePromotionAdmission(null);
-    }
-    const signature = buildWorkerOffscreenRetainedStatePromotionAdmissionSignature(candidate);
-    const currentAdmission = currentWorkerOffscreenRetainedStatePromotionAdmission();
-    if (
-      signature
-      && workerOffscreenRetainedStatePromotionAdmissionSignature === signature
-      && currentAdmission?.committed === true
-    ) {
-      return currentAdmission;
-    }
-    const host = resolveSceneResidentAuthorityHost();
-    if (typeof host?.admitPresentationWorkerRetainedStatePromotionCandidate !== 'function') {
-      workerOffscreenRetainedStatePromotionAdmissionSignature = signature;
-      return publishWorkerOffscreenRetainedStatePromotionAdmission(
-        buildWorkerOffscreenRetainedStatePromotionAdmissionBlockedStatus({
-          reason,
-          signature,
-          nowMsFn: nowMs
-        })
-      );
-    }
-    try {
-      const admission = host.admitPresentationWorkerRetainedStatePromotionCandidate({
-        candidate,
-        workerModuleUrl: '/workers/ulg-mechanics-resident-stage.worker.js',
-        sourceTaskId: candidate.sourceSignature || candidate.chainAutoStatus || null,
-        taskId: `ulg:presentation-worker-retained-state-promotion:${candidate.stateKey || candidate.sourceSignature || signature}`
-      });
-      workerOffscreenRetainedStatePromotionAdmissionSignature = signature;
-      const publishedAdmission = publishWorkerOffscreenRetainedStatePromotionAdmission({
-        ...admission,
-        reason,
-        candidateSignature: signature
-      });
-      maybeRunWorkerOffscreenRetainedStateContinuation({
-        admission: publishedAdmission,
-        candidate,
-        reason: 'presentation-worker-retained-state-admission-published'
-      });
-      return publishedAdmission;
-    } catch (error) {
-      workerOffscreenRetainedStatePromotionAdmissionSignature = signature;
-      return publishWorkerOffscreenRetainedStatePromotionAdmission(
-        buildWorkerOffscreenRetainedStatePromotionAdmissionFailedStatus({
-          reason,
-          signature,
-          error,
-          nowMsFn: nowMs
-        })
-      );
-    }
+  function maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate(...args) {
+    return maybeAdmitWorkerOffscreenRetainedStatePromotionCandidateRecord(workerOffscreenContinuationCtx, ...args);
   }
-  function refreshWorkerOffscreenRetainedStatePromotionCandidate({
-    reason = 'worker-offscreen-retained-state-promotion-refresh',
-    chainAutoStatus = scene.userData.sphWorkerOffscreenResidentStageChainAuto || null,
-    chainStatus = chainAutoStatus?.chain || scene.userData.sphWorkerOffscreenResidentStageChain || null
-  } = {}) {
-    if (
-      workerOffscreenRetainedStateContinuationPromise
-      || currentWorkerOffscreenRetainedStateContinuationStatus()?.inFlight === true
-    ) {
-      return currentWorkerOffscreenRetainedStatePromotionCandidate();
-    }
-    const autoStatus = chainAutoStatus || scene.userData.sphWorkerOffscreenResidentStageChainAuto || null;
-    const chain = chainStatus || autoStatus?.chain || scene.userData.sphWorkerOffscreenResidentStageChain || null;
-    const chainCompleted = (
-      autoStatus?.status === 'presentation-worker-mechanics-stage-chain-auto-completed'
-      || chain?.status === 'worker-offscreen-mechanics-stage-chain-completed'
-    );
-    if (!chainCompleted) {
-      publishWorkerOffscreenRetainedStatePromotionAdmission(null);
-      publishWorkerOffscreenRetainedStateContinuationStatus(null);
-      return publishWorkerOffscreenRetainedStatePromotionCandidate(null);
-    }
-    const published = publishWorkerOffscreenRetainedStatePromotionCandidate(
-      buildWorkerOffscreenRetainedStatePromotionCandidateRecord({
-        reason,
-        autoStatus,
-        chain,
-        renderRows: currentWorkerOffscreenRenderRowsStatus(),
-        residentStage: currentWorkerOffscreenResidentStageStatus(),
-        candidateSchema: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_SCHEMA,
-        readyStatus: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_CANDIDATE_READY_STATUS,
-        pendingAdmissionStatus: ULG_PRESENTATION_WORKER_RETAINED_STATE_PROMOTION_PENDING_ADMISSION_STATUS,
-        admissionBridgeSchema: ULG_RESIDENT_STATE_COMMIT_ADMISSION_SCHEMA,
-        compactSnapshotSchema: ULG_REMOTE_TASK_GRAPH_COMPACT_BUFFER_SNAPSHOT_SCHEMA,
-        nowMsFn: nowMs
-      })
-    );
-    maybeAdmitWorkerOffscreenRetainedStatePromotionCandidate({
-      candidate: published,
-      reason
-    });
-    return published;
+  function refreshWorkerOffscreenRetainedStatePromotionCandidate(...args) {
+    return refreshWorkerOffscreenRetainedStatePromotionCandidateRecord(workerOffscreenContinuationCtx, ...args);
   }
   function workerOffscreenRenderRowsRenderStateFields() {
     return buildWorkerOffscreenRenderRowsRenderStateFields(
@@ -1990,40 +2552,8 @@ export function createSphPhaseScene(container, {
       portableMaterializationStatusFromFn: workerRetainedPortableMaterializationStatusFrom
     });
   }
-  function refreshWorkerOffscreenRetainedGpuBufferHandoff({
-    renderRowsExecution = null,
-    surfaceDraw = null,
-    deviceResult = null,
-    reason = 'resident-render-refresh'
-  } = {}) {
-    if (!workerOffscreenPresentationBridge?.resolveRetainedGpuBufferHandoff) {
-      return publishWorkerOffscreenRetainedGpuBufferHandoffStatus(null);
-    }
-    const status = workerOffscreenPresentationBridge.resolveRetainedGpuBufferHandoff({
-      retainedRenderRowsBufferAvailable: Boolean(renderRowsExecution?.renderRowsBuffer),
-      retainedRenderRowsBufferByteLength: renderRowsExecution?.renderRowsBufferByteLength ?? 0,
-      retainedSurfaceDrawBufferAvailable: Boolean(
-        surfaceDraw?.drawRowsBufferRetained
-        || surfaceDraw?.compactedVertexRowsBufferRetained
-        || surfaceDraw?.compactPositionRowsBufferRetained
-      ),
-      retainedSurfaceDrawBufferByteLength:
-        surfaceDraw?.drawRowsBufferByteLength
-        ?? surfaceDraw?.compactedVertexRowsBufferByteLength
-        ?? surfaceDraw?.compactPositionRowsBufferByteLength
-        ?? 0,
-      gpuBufferStructuredCloneSupported: false,
-      gpuBufferStructuredCloneProbeStatus:
-        'gpubuffer-worker-structured-clone-blocked-local-https-probe',
-      gpuBufferStructuredCloneProbeReason:
-        "local HTTPS Playwright probe threw DataCloneError: GPUBuffer object could not be cloned",
-      workerPresentationDeviceOwner: 'worker-owned-presentation-device',
-      residentBufferDeviceOwner: deviceResult?.rendererOwnedDevice
-        ? 'main-thread-renderer-owned-resident-device'
-        : 'main-thread-resident-device',
-      reason
-    });
-    return publishWorkerOffscreenRetainedGpuBufferHandoffStatus(status);
+  function refreshWorkerOffscreenRetainedGpuBufferHandoff(...args) {
+    return refreshWorkerOffscreenRetainedGpuBufferHandoffRecord(workerOffscreenContinuationCtx, ...args);
   }
   function workerOffscreenViewProjectionMatrix() {
     camera.updateProjectionMatrix?.();
@@ -2032,216 +2562,15 @@ export function createSphPhaseScene(container, {
     matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     return new Float32Array(matrix.elements);
   }
-  function submitWorkerOffscreenRenderRows({
-    decoded = null,
-    sphParticleState = null,
-    reason = 'resident-render-rows-refresh',
-    suppressWorkerDrawForExplicitMainThreadBridge = false
-  } = {}) {
-    if (!workerOffscreenPresentationBridge?.drawRenderRows) {
-      return publishWorkerOffscreenRenderRowsStatus(null);
-    }
-    if (suppressWorkerDrawForExplicitMainThreadBridge) {
-      // An explicitly selected main-thread bridge owns the visible output for
-      // this refresh; clear the worker-presented canvas (it sits above the
-      // main-thread canvas) so stale worker sprites do not occlude it.
-      workerOffscreenPresentationBridge.clearPresentation?.({
-        backgroundColor: sceneBackgroundColorHex,
-        reason: `explicit-main-thread-bridge:${reason}`
-      });
-      return publishWorkerOffscreenRenderRowsStatus({
-        status: 'worker-offscreen-render-rows-suppressed-explicit-main-thread-bridge',
-        reason: 'explicit main-thread surface-draw bridge owns the visible output',
-        particleCount: sphParticleState?.particleCount ?? 0,
-        inputTransferBytes: 0
-      });
-    }
-    const positionsM = decoded?.positionsM || null;
-    const policy = scene.userData.sphPeerComputeRenderOwnershipPolicy || null;
-    const useResidentProducer =
-      policy?.effectiveMode === ULG_PEERCOMPUTE_RENDER_OWNERSHIP_MODES.WORKER_OWNED_RESIDENT_RENDER_PRODUCER
-      && typeof workerOffscreenPresentationBridge.drawResidentRenderProducer === 'function';
-    const canUseResidentParticleStateProducer = Boolean(
-      useResidentProducer
-      && typeof workerOffscreenPresentationBridge.drawResidentParticleStateProducer === 'function'
-      && sphParticleState?.state instanceof Float32Array
-      && sphParticleState?.thermo instanceof Float32Array
-      && Math.max(0, Math.floor(Number(sphParticleState?.particleCount) || 0)) > 0
-      // Stale CPU arrays under GPU-resident continuation would freeze the
-      // worker canvas at the packed t=0 positions (content-hash cache is
-      // reused forever); prefer fresh render rows whenever this refresh
-      // actually decoded them. Pinned-no-full diagnostic refreshes carry no
-      // fresh rows, so the cached producer frame remains the honest output.
-      && (sphParticleState?.cpuStateStale !== true || !(positionsM?.length > 0))
-    );
-    const drawFn = useResidentProducer
-      ? workerOffscreenPresentationBridge.drawResidentRenderProducer.bind(workerOffscreenPresentationBridge)
-      : workerOffscreenPresentationBridge.drawRenderRows.bind(workerOffscreenPresentationBridge);
-    if (!canUseResidentParticleStateProducer && (!positionsM || positionsM.length <= 0)) {
-      return publishWorkerOffscreenRenderRowsStatus(
-        drawFn({
-          positionsM,
-          reason: useResidentProducer
-            ? `worker-owned-resident-render-producer:${reason}`
-            : reason
-        })
-      );
-    }
-    const backingMinPx = Math.max(
-      1,
-      Math.min(Number(renderer.domElement?.width) || width, Number(renderer.domElement?.height) || height)
-    );
-    const commonDrawOptions = {
-      viewProjectionMatrix: workerOffscreenViewProjectionMatrix(),
-      boxDimsM: [...dims],
-      // Display arbitration: fresh row/producer draws carry the sim step so
-      // the worker can reject presenting anything older than what is
-      // already on screen.
-      sphStep: Number.isFinite(Number(sphParticleState?.step)) ? Number(sphParticleState.step) : null,
-      radiusScalePx: Math.max(48, Math.min(240, backingMinPx * 0.14)),
-      fallbackPointSizePx: Math.max(3, Math.min(8, backingMinPx * 0.008)),
-      minPointSizePx: 2,
-      maxPointSizePx: Math.max(12, Math.min(28, backingMinPx * 0.035)),
-      reason: useResidentProducer
-        ? `worker-owned-resident-render-producer:${reason}`
-        : reason
-    };
-    const particlePhaseIds = !canUseResidentParticleStateProducer && Array.isArray(decoded?.rows)
-      ? decoded.rows.map((row) => row?.phaseId)
-      : null;
-    const residentParticleStateColorRows = canUseResidentParticleStateProducer
-      ? workerResidentParticleStateProducerColorRows(decoded, {
-          sphParticleState,
-          materialProperties: currentMaterialProperties,
-          reactionTable: sphReactionTable
-        })
-      : null;
-    const residentParticleStateSourceCache = canUseResidentParticleStateProducer
-      ? workerResidentParticleStateProducerSourceCacheDescriptor(
-          sphParticleState,
-          residentParticleStateColorRows
-        )
-      : null;
-    const status = canUseResidentParticleStateProducer
-      ? workerOffscreenPresentationBridge.drawResidentParticleStateProducer({
-          sphParticleState,
-          materialColorRows: residentParticleStateColorRows,
-          sourceCacheKey: residentParticleStateSourceCache?.key ?? null,
-          sourceCacheKeyStrategy: residentParticleStateSourceCache?.strategy ?? null,
-          sourceCpuStateStale: residentParticleStateSourceCache?.cpuStateStale ?? null,
-          ...commonDrawOptions
-        })
-      : drawFn({
-          positionsM,
-          colorsRgb: decoded.colorsRgb || null,
-          particleRadiiM: decoded.particleRadiiM || null,
-          particlePhaseIds,
-          sourceCacheKey: useResidentProducer
-            ? workerResidentRenderProducerSourceCacheKey(decoded, particlePhaseIds)
-            : null,
-          ...commonDrawOptions
-        });
-    return publishWorkerOffscreenRenderRowsStatus(status);
+  function submitWorkerOffscreenRenderRows(...args) {
+    return submitWorkerOffscreenRenderRowsRecord(workerOffscreenContinuationCtx, ...args);
   }
-  function setBackgroundImage(nextUrl, { reason = 'background-image-control', refresh = true } = {}) {
-    const rawUrl = typeof nextUrl === 'string' && nextUrl.trim() ? nextUrl.trim() : null;
-    const url = rawUrl ? resolveWorkerBackgroundImageUrl(rawUrl) : null;
-    const previousUrl = sceneBackgroundImageUrl;
-    sceneBackgroundImageUrl = url;
-    applySceneEnvironmentFromBackgroundImage(url);
-    if (url) {
-      container.style.backgroundImage = `url(${JSON.stringify(url)})`;
-      container.style.backgroundSize = 'cover';
-      container.style.backgroundPosition = 'center';
-      container.style.backgroundRepeat = 'no-repeat';
-      // Canvases go fully transparent so the CSS image shows through.
-      scene.background = null;
-      renderer.setClearColor?.(new Three.Color('#000000'), 0);
-      renderer.domElement.style.backgroundColor = 'transparent';
-    } else {
-      container.style.backgroundImage = '';
-      container.style.backgroundSize = '';
-      container.style.backgroundPosition = '';
-      container.style.backgroundRepeat = '';
-      setBackgroundColor(sceneBackgroundColorHex, { reason: `${reason}:cleared`, refresh: false });
-    }
-    scene.userData.sphSceneBackgroundImage = {
-      schema: 'peercompute.ulg.sph-scene-background-image.v0',
-      status: url ? 'scene-background-image-applied' : 'scene-background-image-cleared',
-      reason,
-      url,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    const nativeBridge = scene.userData.sphResidentSurfaceDrawRenderBridge || null;
-    if (nativeBridge) {
-      if (previousUrl !== url) {
-        // A new explicit selection owns the load generation. Do not let a
-        // prior URL's terminal cache or pending callback suppress this load.
-        nativeBridge.envMapPendingUrl = null;
-        nativeBridge.envMapFailedUrl = null;
-        nativeBridge.backgroundImageFailedUrl = null;
-      }
-      nativeBridge.backgroundClearValue = residentSurfaceDrawBackgroundClearValue();
-      invalidateSphNativeWebGpuSurfaceFrame(nativeBridge, `background-image:${reason}`);
-    }
-    if (refresh) {
-      forceViewportRefreshBurst({ reason: `background-image:${reason}`, frameCount: 2 });
-    }
-    return scene.userData.sphSceneBackgroundImage;
+  function setBackgroundImage(...args) {
+    return setBackgroundImageRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function setBackgroundColor(nextColor, { reason = 'background-color-control', refresh = true } = {}) {
-    sceneBackgroundColorHex = normalizeSphSceneBackgroundColorHex(nextColor, sceneBackgroundColorHex);
-    const color = new Three.Color(sceneBackgroundColorHex);
-    container.style.backgroundColor = sceneBackgroundColorHex;
-    if (sceneBackgroundImageUrl) {
-      // An active background image owns canvas transparency; only the
-      // container fallback color updates until the image is cleared.
-      scene.userData.sphSceneBackgroundColor = {
-        schema: 'peercompute.ulg.sph-scene-background-color.v0',
-        status: 'scene-background-color-deferred-behind-image',
-        reason,
-        color: sceneBackgroundColorHex,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      return scene.userData.sphSceneBackgroundColor;
-    }
-    container.style.backgroundImage = '';
-    container.style.backgroundSize = '';
-    container.style.backgroundPosition = '';
-    container.style.backgroundRepeat = '';
-    scene.background = color;
-    renderer.setClearColor?.(color, 1);
-    renderer.domElement.style.backgroundColor = sceneBackgroundColorHex;
-    scene.userData.sphSceneBackgroundColor = {
-      schema: 'peercompute.ulg.sph-scene-background-color.v0',
-      status: 'scene-background-color-applied',
-      reason,
-      color: sceneBackgroundColorHex,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    workerOffscreenPresentationBridge?.setBackgroundColor?.(sceneBackgroundColorHex, {
-      reason,
-      nativeSurfaceAppearance: workerOffscreenNativeSurfaceAppearance()
-    });
-    const nativeBridge = scene.userData.sphResidentSurfaceDrawRenderBridge || null;
-    if (nativeBridge) {
-      nativeBridge.backgroundClearValue = residentSurfaceDrawBackgroundClearValue();
-      invalidateSphNativeWebGpuSurfaceFrame(nativeBridge, `background-color:${reason}`);
-    }
-    if (refresh) {
-      forceViewportRefreshBurst({ reason: `background-color:${reason}`, frameCount: 2 });
-    }
-    return scene.userData.sphSceneBackgroundColor;
+  function setBackgroundColor(...args) {
+    return setBackgroundColorRecord(surfaceBatchStateRunnerCtx, ...args);
   }
   setBackgroundColor(sceneBackgroundColorHex, { reason: 'renderer-initialization', refresh: false });
   renderer.setPixelRatio(resolveSphScenePixelRatio(window.devicePixelRatio));
@@ -2351,41 +2680,8 @@ export function createSphPhaseScene(container, {
     }
     return renderer.isWebGLRenderer ? 'three-webgl' : 'three-unknown';
   }
-  function publishRendererInitStatus(status = rendererInitStatus, reason = null) {
-    rendererInitStatus = status;
-    const rendererOwnedResidentDevicePolicy = resolveThreeWebGpuRendererOwnedResidentDevicePolicy({
-      renderer,
-      requested: enableThreeWebGpuResidentDevice,
-      unsafeDiagnosticOverride: renderer.userData?.sphWebGpuPresentationUnsafeDiagnosticOverride
-    });
-    scene.userData.sphThreeWebGpuRendererOwnedResidentDevicePolicy = rendererOwnedResidentDevicePolicy;
-    scene.userData.sphRendererBackend = rendererBackendName();
-    scene.userData.sphRendererInit = buildSphRendererInitStatusRecord({
-      status,
-      reason,
-      requestedRendererBackend,
-      rendererBackend: scene.userData.sphRendererBackend,
-      rendererReady,
-      renderer,
-      peerComputeRenderOwnershipPolicy: scene.userData.sphPeerComputeRenderOwnershipPolicy || null,
-      configuredWorkerOffscreenPresentation,
-      configuredRetainedGpuBufferHandoff,
-      workerOffscreenPresentation: currentWorkerOffscreenPresentationStatus(),
-      workerOffscreenRenderRows: currentWorkerOffscreenRenderRowsStatus(),
-      workerOffscreenRetainedGpuBufferHandoff: currentWorkerOffscreenRetainedGpuBufferHandoffStatus(),
-      workerOffscreenResidentStage: currentWorkerOffscreenResidentStageStatus(),
-      rendererOwnedResidentDevicePolicy,
-      threeWebGpuRendererRequiredLimits,
-      deviceLimits: renderer.isWebGPURenderer
-        ? summarizeThreeWebGpuDeviceLimits(renderer.backend?.device)
-        : null,
-      rendererInitError
-    });
-    scene.userData.sphResidentExtensionSurfaceRendererCapability = resolveResidentExtensionSurfaceRendererCapability({
-      renderer
-    });
-    resolveSceneSurfaceMaterialRenderPolicy();
-    return scene.userData.sphRendererInit;
+  function publishRendererInitStatus(...args) {
+    return publishRendererInitStatusRecord(surfaceBatchStateRunnerCtx, ...args);
   }
   scene.userData.sphRendererBackend = renderer.isWebGPURenderer
     ? 'three-webgpu'
@@ -2779,131 +3075,16 @@ export function createSphPhaseScene(container, {
     sphNativeNuclearDevices.clear();
   }
 
-  function tickPageNativeNuclearCherenkovForExecution(activeDevice, executionResult, totalDtS) {
-    const sphUpload =
-      executionResult?.nextParticleUploads?.sphParticleUpload
-      ?? executionResult?.finalStep?.nextParticleUploads?.sphParticleUpload
-      ?? executionResult?.sphParticleUpload
-      ?? null;
-    const resolvedDevice = sphUpload?.device || activeDevice;
-    if (!resolvedDevice) return null;
-    const unwrappedDevice = unwrapWebGpuCacheDevice(resolvedDevice);
-    const hasSources = Boolean(
-      currentNuclearCherenkovSources
-      && Array.isArray(currentNuclearCherenkovSources.sources)
-      && currentNuclearCherenkovSources.sources.length > 0
-    );
-    if (!hasSources) {
-      if (latestSphNuclearCherenkovState(unwrappedDevice)?.activeSourceCount > 0) {
-        clearSphNuclearCherenkovState(unwrappedDevice);
-      }
-      sphNativeNuclearDevices.delete(unwrappedDevice);
-      sphNativeNuclearSeedResetPending = false;
-      return null;
-    }
-    if (
-      !sphUpload?.stateBuffer
-      || !sphUpload?.identityBuffer
-      || !(Number(sphUpload.particleCount) > 0)
-      || !sphGpuParticleUploadMatchesDevice(sphUpload, resolvedDevice)
-    ) {
-      return null;
-    }
-    try {
-      sphNativeNuclearDevices.add(unwrappedDevice);
-      // Rely strictly on the rigid family bound to THIS upload (never fall back to
-      // a stale cross-preset global family that hasn't been GC-finalized yet).
-      const activeRigidFamily = schroederSolidRigidFamilyForUpload(sphUpload) ?? null;
-      const wantSig = nuclearCherenkovDescriptorSignature(currentNuclearCherenkovSources);
-      const existingState = latestSphNuclearCherenkovState(unwrappedDevice);
-      if (
-        sphNativeNuclearSeedResetPending
-        || !(existingState?.activeSourceCount > 0)
-        || (wantSig && existingState?.descriptorSignature !== wantSig)
-      ) {
-        seedSphNuclearCherenkovSources(unwrappedDevice, {
-          nuclearDescriptor: currentNuclearCherenkovSources
-        });
-        sphNativeNuclearSeedResetPending = false;
-      }
-      const exactEnergyRec = sphGpuParticleUploadExactEnergyRows(sphUpload);
-      const nuclearEncoder = unwrappedDevice.createCommandEncoder({
-        label: 'ulg-page-native-nuclear-decay-and-cherenkov-step-tick'
-      });
-      const nuclearStatus = encodeSphNuclearDecayAndCherenkovTick(
-        unwrappedDevice,
-        nuclearEncoder,
-        {
-          stateBuffer: sphUpload.stateBuffer,
-          identityBuffer: sphUpload.identityBuffer,
-          exactEnergyBuffer: exactEnergyRec?.energyBuffer ?? null,
-          rigidFamily: activeRigidFamily,
-          particleCount: sphUpload.particleCount,
-          dtS: Math.max(0, Number(totalDtS) || 0),
-          nuclearDescriptor: currentNuclearCherenkovSources
-        }
-      );
-      if (nuclearStatus) {
-        unwrappedDevice.queue.submit([nuclearEncoder.finish()]);
-        scene.userData.sphNuclearCherenkovStatus = nuclearStatus;
-        globalThis.__ulgNuclearCherenkovStatus = nuclearStatus;
-      }
-      return nuclearStatus;
-    } catch {
-      return latestSphNuclearCherenkovState(unwrappedDevice)?.lastSnapshot ?? null;
-    }
+  function tickPageNativeNuclearCherenkovForExecution(...args) {
+    return tickPageNativeNuclearCherenkovForExecutionRecord(candidateCommitSchedulerCtx, ...args);
   }
   let sphResidentMaterialInterfaceState = null;
   let sphResidentRenderState = null;
   let sphResidentPressureInterfaceState = null;
   let sphResidentSurfaceDraw = null;
   let sphResidentSurfaceDrawRenderBridge = null;
-  function setLightingMode(nextMode, {
-    reason = 'scene-lighting-control',
-    refresh = true
-  } = {}) {
-    sceneLightingMode = normalizeSphSceneLightingMode(nextMode, sceneLightingMode);
-    sceneLightingProfile = resolveSphSceneLightingProfile(sceneLightingMode);
-    ambientLight.intensity = sceneLightingProfile.ambientIntensity;
-    hemisphereLight.intensity = sceneLightingProfile.hemisphereIntensity;
-    key.intensity = sceneLightingProfile.keyIntensity;
-    fill.intensity = sceneLightingProfile.fillIntensity;
-    scene.environmentIntensity = sceneLightingProfile.environmentIntensity;
-    box.material.opacity = sceneLightingProfile.containerWireOpacity;
-    for (const material of gridMaterials) {
-      if (material) material.opacity = sceneLightingProfile.containerGridOpacity;
-    }
-    nativeSurfaceStateDirty = true;
-    invalidateSphNativeWebGpuSurfaceFrame(
-      sphResidentSurfaceDrawRenderBridge,
-      `scene-lighting:${reason}`
-    );
-    scene.userData.sphSceneLighting = {
-      schema: 'peercompute.ulg.sph-scene-lighting.v0',
-      status: 'scene-lighting-mode-applied',
-      reason,
-      mode: sceneLightingMode,
-      ambientIntensity: sceneLightingProfile.ambientIntensity,
-      hemisphereIntensity: sceneLightingProfile.hemisphereIntensity,
-      keyIntensity: sceneLightingProfile.keyIntensity,
-      fillIntensity: sceneLightingProfile.fillIntensity,
-      environmentIntensity: sceneLightingProfile.environmentIntensity,
-      nativeAmbientSuppression: sceneLightingProfile.nativeAmbientSuppression,
-      nativeDirectSuppression: sceneLightingProfile.nativeDirectSuppression,
-      nativeEnvironmentSuppression: sceneLightingProfile.nativeEnvironmentSuppression,
-      containerWireOpacity: sceneLightingProfile.containerWireOpacity,
-      containerGridOpacity: sceneLightingProfile.containerGridOpacity,
-      nativeContainerWireOpacity: sceneLightingProfile.nativeContainerWireOpacity,
-      physicallyDerivedEmissionPreserved: true,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    if (refresh) {
-      forceViewportRefreshBurst({ reason: `scene-lighting:${reason}`, frameCount: 2 });
-    }
-    return scene.userData.sphSceneLighting;
+  function setLightingMode(...args) {
+    return setLightingModeRecord(surfaceBatchStateRunnerCtx, ...args);
   }
   setLightingMode(sceneLightingMode, { reason: 'scene-initialization', refresh: false });
   let sphResidentNativeSurfaceResourceGeneration = 0;
@@ -3127,420 +3308,8 @@ export function createSphPhaseScene(container, {
     );
   }
 
-  async function commitStagedSphResidentSurfaceDrawCandidate(
-    residentDraw,
-    additionalPlan,
-    {
-      preparation = null,
-      foregroundValidation: suppliedForegroundValidation = null,
-      publicationAdmission = null
-    } = {}
-  ) {
-    const resolvedPreparation = preparation
-      || prepareStagedSphResidentSurfaceDrawCandidateCommit(
-        residentDraw,
-        additionalPlan
-      );
-    const {
-      record,
-      preparedResourceOwner
-    } = resolvedPreparation;
-    let {
-      reselectedProxyBackend
-    } = resolvedPreparation;
-    if (
-      resolvedPreparation.residentDraw !== residentDraw
-      || resolvedPreparation.additionalPlan !== additionalPlan
-      || stagedSphResidentSurfaceDrawCandidates.get(residentDraw) !== record
-      || record.commitPreparation !== resolvedPreparation
-      || record.renderBridgeCandidate !== resolvedPreparation.renderBridgeCandidate
-      || stagedSphNativeSurfaceRenderBridgeCandidates.get(
-        resolvedPreparation.renderBridgeCandidate
-      ) !== resolvedPreparation.renderBridgeRecord
-      || record.device !== resolvedPreparation.device
-    ) {
-      throw new TypeError(
-        'staged native surface candidate commit preparation is stale'
-      );
-    }
-    const foregroundValidation = suppliedForegroundValidation
-      || await validateStagedSphNativeSurfaceCandidateForeground({
-        bridge: record.renderBridgeCandidate,
-        candidateGeneration: preparedResourceOwner.generation,
-        candidateProxyInputs: resolvedPreparation.candidateProxyInputs ?? null
-      });
-    if (typeof publicationAdmission === 'function') {
-      const admission = publicationAdmission({
-        preparation: resolvedPreparation,
-        foregroundValidation,
-        residentDraw,
-        additionalPlan,
-        record
-      });
-      if (admission !== true && admission?.admitted !== true) {
-        const error = new TypeError(
-          admission?.reason
-          || 'native surface candidate lost exact publication lineage'
-        );
-        error.code = 'ERR_NATIVE_SURFACE_PUBLICATION_LINEAGE';
-        error.nativeSurfacePublicationAdmission = admission || null;
-        throw error;
-      }
-    }
-    const successorPromotion = resolveNativeSurfaceSuccessorPromotion({
-      candidateGeneration: preparedResourceOwner.generation,
-      latestCandidateGeneration: sphResidentNativeSurfaceResourceGeneration,
-      foregroundValidationStatus: foregroundValidation.status,
-      foregroundValidationGeneration:
-        foregroundValidation.resourceGeneration,
-      foregroundValidationNonzeroPixelCount:
-        foregroundValidation.nonzeroPixelCount,
-      foregroundValidationProofKind:
-        foregroundValidation.foregroundProofKind,
-      foregroundValidationGpuFenceSatisfied:
-        foregroundValidation.gpuFenceSatisfied,
-      foregroundValidationSameQueueSubmissionBoundary:
-        foregroundValidation.sameQueueSubmissionBoundary,
-      foregroundValidationSubmittedDrawCount:
-        foregroundValidation.submittedDrawCount
-    });
-    record.foregroundValidation = foregroundValidation;
-    record.successorPromotion = successorPromotion;
-    residentDraw.nativeSurfaceCandidateForegroundValidation =
-      foregroundValidation;
-    residentDraw.nativeSurfaceSuccessorPromotion = successorPromotion;
-    record.renderBridgeCandidate.nativeSurfaceSuccessorPromotion =
-      successorPromotion;
-    scene.userData.sphNativeSurfaceSuccessorPromotion = successorPromotion;
-    renderer.userData.sphNativeSurfaceSuccessorPromotion = successorPromotion;
-    if (!successorPromotion.promoteCandidate) {
-      residentDraw.sceneCommitStatus =
-        'native-surface-successor-retained-previous-presentation';
-      discardStagedSphResidentSurfaceDrawCandidate(
-        residentDraw,
-        additionalPlan,
-        successorPromotion.status
-      );
-      const error = new TypeError(
-        foregroundValidation.reason
-        || successorPromotion.reason
-        || 'native surface successor failed presentation admission validation'
-      );
-      error.code = 'ERR_NATIVE_SURFACE_SUCCESSOR_NOT_PROMOTED';
-      error.nativeSurfaceSuccessorPromotion = successorPromotion;
-      throw error;
-    }
-    const validatedProxyDrawSource =
-      record.renderBridgeCandidate?.residentRenderSource
-        ?.schroederRenderProxyDrawSource
-      ?? record.renderBridgeCandidate?.schroederRenderProxyDrawSource
-      ?? null;
-    if (validatedProxyDrawSource) {
-      reselectedProxyBackend = resolveSchroederRenderProxyBackendSelection({
-        drawSource: validatedProxyDrawSource,
-        rendererCapability: {
-          ...record.visibleConsumerRendererCapability,
-          nativeSurfaceConsumerCandidateForegroundValidationStatus:
-            foregroundValidation.status,
-          nativeSurfaceConsumerCandidateForegroundProofKind:
-            foregroundValidation.foregroundProofKind,
-          nativeSurfaceConsumerCandidateForegroundGpuFenceSatisfied:
-            foregroundValidation.gpuFenceSatisfied === true,
-          nativeSurfaceConsumerCandidateForegroundSameQueueSubmissionBoundary:
-            foregroundValidation.sameQueueSubmissionBoundary === true,
-          nativeSurfaceConsumerCandidateForegroundSubmittedDrawCount:
-            foregroundValidation.submittedDrawCount,
-          nativeSurfaceConsumerCandidateForegroundResourceGeneration:
-            foregroundValidation.resourceGeneration,
-          nativeSurfaceConsumerCandidateSchroederProxySubmission:
-            foregroundValidation.schroederProxySubmission ?? null
-        },
-        renderBridgeMode: residentDraw.visibleRendererBridge,
-        renderBridgeStatus: residentDraw.renderBridgeStatus,
-        pixelValidationStatus:
-          record.renderBridgeCandidate?.pixelValidationStatus ?? 'not-run',
-        backendPreference:
-          scene.userData.sphSchroederRenderProxyOverlayEnabled === true
-            ? 'auto'
-            : 'disabled',
-        source:
-          'resident-native-surface-same-queue-composite-submission-admitted'
-      });
-    }
-    const previousPublishedSurfaceDraw = sphResidentSurfaceDraw;
-    let renderBridge = null;
-    let firstFrameSubmitted = false;
-    const committedFinisher = createNativeSurfaceCommittedFinisher();
-    const postSubmitErrors = committedFinisher.errors;
-    const recordPostSubmitError = committedFinisher.record;
-    const bestEffortPostSubmit = committedFinisher.run;
-    try {
-      renderBridge = activateSphNativeSurfaceRenderBridgeCandidate(
-        record.renderBridgeCandidate
-      );
-      prepareSphNativeWebGpuSurfaceForegroundValidationGeneration(
-        renderBridge,
-        preparedResourceOwner.generation,
-        { reason: 'native-surface-complete-composite-provisional-generation' }
-      );
-      sphResidentSurfaceDraw = residentDraw;
-      scene.userData.sphResidentSurfaceDraw = residentDraw;
-      const stagedPresentation = foregroundValidation.stagedPresentation
-        ? presentStagedSphNativeSurfaceCandidateComposite({
-          bridge: renderBridge,
-          residentDraw,
-          record,
-          candidateGeneration: preparedResourceOwner.generation,
-          foregroundValidation
-        })
-        : null;
-      firstFrameSubmitted = stagedPresentation
-        ? stagedPresentation.submitted === true
-        : renderSphResidentSurfaceDrawOverlay({
-          reason: 'native-webgpu-surface-complete-composite-provisional-commit',
-          allowSerializedRefreshCommit: true
-        });
-      if (!firstFrameSubmitted) {
-        const failureReason = stagedPresentation?.reason
-          || renderBridge?.lastRenderSkipReason
-          || 'native surface staged composite visible copy was not submitted';
-        const error = new TypeError(
-          stagedPresentation?.failureCode
-            ? `${stagedPresentation.failureCode}: ${failureReason}`
-            : failureReason
-        );
-        if (stagedPresentation?.failureCode) {
-          error.code = stagedPresentation.failureCode;
-          error.nativeSurfaceCandidatePresentationChangedKey =
-            stagedPresentation.changedKey ?? null;
-          error.nativeSurfaceCandidatePresentationCameraOnly =
-            stagedPresentation.cameraOnly === true;
-        }
-        throw error;
-      }
-    } catch (error) {
-      // Preserve the structured, pre-submit failure classification on the
-      // exact staged record. The generic latest-wins scheduler intentionally
-      // serializes terminal failures to strings, so this is the only place a
-      // mounted recovery can distinguish the narrowly retryable camera
-      // snapshot drift from every other fail-closed publication error.
-      record.nativeSurfaceCandidateTerminalFailure = Object.freeze({
-        schema: 'peercompute.ulg.sph-native-surface-candidate-terminal-failure.v0',
-        failureCode: typeof error?.code === 'string' ? error.code : null,
-        changedKey: error?.nativeSurfaceCandidatePresentationChangedKey ?? null,
-        cameraOnly:
-          error?.nativeSurfaceCandidatePresentationCameraOnly === true,
-        reason: error instanceof Error ? error.message : String(error),
-        recordedAtMs: nowMs()
-      });
-      const transactionRecord =
-        sphNativeSurfaceRenderBridgeTransactionRecord(
-          record.renderBridgeCandidate
-        );
-      const failureAction = resolveNativeSurfaceSubmitFailureAction({
-        primaryFrameSubmitted: Boolean(
-          transactionRecord?.firstFrameSubmitted
-          || record.firstFrameSubmitted
-        )
-      });
-      if (!failureAction.committed) {
-        sphResidentSurfaceDraw = previousPublishedSurfaceDraw;
-        scene.userData.sphResidentSurfaceDraw = previousPublishedSurfaceDraw;
-        rollbackSphNativeSurfaceRenderBridgeCandidate(
-          record.renderBridgeCandidate
-        );
-        discardStagedSphResidentSurfaceDrawCandidate(
-          residentDraw,
-          additionalPlan,
-          'native-surface-composite-first-frame-failed'
-        );
-        try {
-          renderSphResidentSurfaceDrawOverlay({
-            reason: 'native-webgpu-surface-prior-composite-restored',
-            allowSerializedRefreshCommit: true
-          });
-        } catch {
-          // The exact prior bundle remains published even if the device cannot
-          // accept the best-effort redraw during this refresh.
-        }
-        throw error;
-      }
-      // queue.submit is the point of no return. A diagnostic exception after
-      // that latch must flow into the committed no-throw finisher below.
-      renderBridge = transactionRecord?.activation?.committedBridge
-        ?? renderBridge
-        ?? record.renderBridgeCandidate;
-      recordPostSubmitError('first-frame-post-submit-tail', error);
-    }
-
-    const fallbackAdditionalPublication = {
-      draws: additionalPlan.draws,
-      retiredTranslations: sphResidentAdditionalNativeSurfaceTranslations,
-      retirementBridge:
-        sphResidentAdditionalNativeSurfaceTranslationBridge || renderBridge
-    };
-    const finalizedBridge = bestEffortPostSubmit(
-      'render-bridge-finalize',
-      () => finalizeSphNativeSurfaceRenderBridgeCandidate(
-        record.renderBridgeCandidate
-      )
-    );
-    if (finalizedBridge) renderBridge = finalizedBridge;
-    // Even an injected finalizer failure cannot strand the committed receipt
-    // or leave the bridge in either staging map.
-    const remainingBridgeRecord =
-      stagedSphNativeSurfaceRenderBridgeCandidates.get(
-        record.renderBridgeCandidate
-      ) ?? null;
-    if (remainingBridgeRecord) {
-      bestEffortPostSubmit('render-bridge-resource-settlement', () => {
-        settleSphNativeSurfaceProvisionalResourceReceipt(
-          remainingBridgeRecord,
-          { committed: true }
-        );
-      });
-      activeSphNativeSurfaceRenderBridgeTransactions.delete(renderBridge);
-      stagedSphNativeSurfaceRenderBridgeCandidates.delete(
-        record.renderBridgeCandidate
-      );
-    }
-
-    bestEffortPostSubmit('resource-owner-install', () => {
-      installSphNativeWebGpuSurfaceResourceOwner(renderBridge, {
-        surfaceDraw: residentDraw,
-        surfaceDrawExecution: record.surfaceDrawExecution,
-        surfaceVerticesExecution: record.surfaceVerticesExecution,
-        translation: record.translation,
-        extensionSurfaceResult: record.extensionSurfaceResult,
-        resourceOwner: preparedResourceOwner
-      });
-    });
-    if (renderBridge.activeSurfaceResourceOwner !== preparedResourceOwner) {
-      bestEffortPostSubmit('resource-owner-install-fallback', () => {
-        installNativeSurfaceResourceOwner(renderBridge, preparedResourceOwner);
-        residentDraw.nativeSurfaceResourceGeneration =
-          preparedResourceOwner.generation;
-        residentDraw.renderBridgeNativeSurfaceResourceGeneration =
-          preparedResourceOwner.generation;
-      });
-    }
-
-    let additionalPublication = bestEffortPostSubmit(
-      'additional-surface-publication',
-      () => publishStagedAdditionalNativeSurfaceDraws(
-        additionalPlan,
-        renderBridge
-      )
-    );
-    if (!additionalPublication) {
-      bestEffortPostSubmit('additional-surface-publication-fallback', () => {
-        renderBridge.drawState.additionalSurfaceDraws = additionalPlan.draws;
-        sphResidentAdditionalNativeSurfaceTranslations =
-          additionalPlan.acceptedEntries;
-        sphResidentAdditionalNativeSurfaceTranslationBridge =
-          additionalPlan.acceptedEntries.length ? renderBridge : null;
-        if (Number.isFinite(additionalPlan.generation)) {
-          sphResidentAdditionalNativeSurfaceAttachedGeneration =
-            additionalPlan.generation;
-        }
-        renderBridge.additionalSurfaceAttachStatus =
-          'additional-native-surface-complete-composite-committed';
-        renderBridge.additionalSurfaceAttachReason = null;
-      });
-      additionalPublication = fallbackAdditionalPublication;
-    }
-    if (reselectedProxyBackend) {
-      bestEffortPostSubmit('proxy-backend-publication', () => {
-        scene.userData.schroederRenderProxyBackendSelection =
-          reselectedProxyBackend;
-        renderer.userData.schroederRenderProxyBackendSelection =
-          reselectedProxyBackend;
-      });
-    }
-    stagedSphResidentSurfaceDrawCandidates.delete(residentDraw);
-    residentDraw.sceneCommitStatus =
-      'native-surface-complete-composite-committed';
-    // A candidate's direct commit frame is allowed to stand in for the
-    // post-publication redraw only when it demonstrably drew the complete
-    // composite.  Debug clear-only and diagnostic-filtered frames are valid
-    // submissions, but intentionally do not contain the normal composite.
-    const firstFrameAlreadyIncludesPublishedAdditionalDraws = Boolean(
-      firstFrameSubmitted
-      && renderBridge?.lastNativeSurfaceDebugMode !== 'clear-only'
-      && renderBridge?.lastNativeSurfaceDiagnosticDrawFilterActive !== true
-      && Number(
-        renderBridge?.lastNativeSurfaceDiagnosticSelectedAdditionalDrawCount
-      ) === additionalPlan.draws.length
-      && renderBridge?.drawState?.additionalSurfaceDraws === additionalPlan.draws
-      && additionalPublication?.draws === additionalPlan.draws
-      && (
-        !foregroundValidation.stagedPresentation
-        || foregroundValidation.stagedPresentation
-          ?.schroederProxySubmission?.completeForCandidate === true
-      )
-    );
-    bestEffortPostSubmit('additional-surface-retirement', () => {
-      settlePublishedAdditionalNativeSurfaceDraws(
-        renderBridge,
-        additionalPublication,
-        { firstFrameAlreadyIncludesPublishedAdditionalDraws }
-      );
-    });
-    bestEffortPostSubmit('presentation-admission-publication', () => {
-      publishSphNativeWebGpuSurfaceConsumerCandidateForegroundProof(
-        renderBridge,
-        {
-          status: foregroundValidation.status,
-          reason: foregroundValidation.reason,
-          foregroundProofKind: foregroundValidation.foregroundProofKind,
-          gpuFenceSatisfied: foregroundValidation.gpuFenceSatisfied,
-          sameQueueSubmissionBoundary:
-            foregroundValidation.sameQueueSubmissionBoundary,
-          submittedDrawCount: foregroundValidation.submittedDrawCount,
-          resourceGeneration: foregroundValidation.resourceGeneration
-        }
-      );
-      if (
-        foregroundValidation.foregroundProofKind
-          === 'base-composite-color-difference'
-      ) {
-        publishSphNativeWebGpuSurfaceConsumerOffscreenValidation(renderBridge, {
-        status: foregroundValidation.status,
-        reason: foregroundValidation.reason,
-        sample: foregroundValidation.sample,
-        nonzeroPixelCount: foregroundValidation.nonzeroPixelCount,
-        pixelCount: foregroundValidation.pixelCount,
-        width: foregroundValidation.width,
-        height: foregroundValidation.height,
-        resourceGeneration: foregroundValidation.resourceGeneration
-        });
-      }
-    });
-    bestEffortPostSubmit('visible-consumer-publication', () => {
-      refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge(renderBridge);
-    });
-    bestEffortPostSubmit('previous-composite-retirement', () => {
-      releasePreviousSphResidentSurfaceDrawResources(
-        record.previousResidentSurfaceDraw,
-        record.previousResidentRenderBridge
-      );
-    });
-    if (postSubmitErrors.length > 0) {
-      renderBridge.nativeSurfaceCompositePostSubmitStatus =
-        'committed-with-post-submit-error';
-      renderBridge.nativeSurfaceCompositePostSubmitReason =
-        postSubmitErrors.map((entry) => `${entry.stage}: ${entry.reason}`).join('; ');
-      renderBridge.nativeSurfaceCompositePostSubmitErrors = postSubmitErrors;
-      residentDraw.renderBridgePostSubmitStatus =
-        renderBridge.nativeSurfaceCompositePostSubmitStatus;
-      residentDraw.renderBridgePostSubmitReason =
-        renderBridge.nativeSurfaceCompositePostSubmitReason;
-    }
-    return {
-      residentDraw,
-      renderBridge,
-      additionalSurfaceDraws: additionalPlan.draws
-    };
+  async function commitStagedSphResidentSurfaceDrawCandidate(...args) {
+    return commitStagedSphResidentSurfaceDrawCandidateRecord(candidateCommitSchedulerCtx, ...args);
   }
   function nextNativeSurfaceResourceGeneration() {
     sphResidentNativeSurfaceResourceGeneration += 1;
@@ -3589,45 +3358,8 @@ export function createSphPhaseScene(container, {
       destroyMethodAuthenticatedFn: nativeSurfaceTemperatureDestroyMethodIsAuthenticated
     });
   }
-  function admitSchroederNativeSurfaceTranslation({
-    device,
-    translation,
-    sourceFamily,
-    descriptor,
-    rawExecution
-  } = {}) {
-    if (!sourceFamily) return null;
-    if (!validateUlgWebGpuMarchingCubesSurfaceSuccessorLineage(
-      translation,
-      {
-        device,
-        sourceFamily,
-        descriptor,
-        extensionExecution: rawExecution
-      }
-    )) {
-      throw new TypeError(
-        'native successor surface translation failed exact lineage admission'
-      );
-    }
-    const record = {
-      active: true,
-      device,
-      translation,
-      surfaceDraw: translation.surfaceDraw,
-      sourceFamily,
-      descriptor,
-      rawExecution
-    };
-    schroederNativeSurfaceDrawAdmissionRecords.set(
-      translation.surfaceDraw,
-      record
-    );
-    schroederNativeSurfaceTranslationAdmissionRecords.set(
-      translation,
-      record
-    );
-    return record;
+  function admitSchroederNativeSurfaceTranslation(...args) {
+    return admitSchroederNativeSurfaceTranslationRecord(candidateCommitSchedulerCtx, ...args);
   }
   function validateSchroederNativeSurfaceDrawAdmission(surfaceDraw) {
     const record = schroederNativeSurfaceDrawAdmissionRecords.get(surfaceDraw);
@@ -3797,57 +3529,11 @@ export function createSphPhaseScene(container, {
       gpuBufferUsage: GPU_BUFFER_USAGE
     });
   }
-  function publishStagedAdditionalNativeSurfaceDraws(plan, committedBridge) {
-    if (!plan?.staged || plan.complete !== true || !committedBridge?.drawState) {
-      throw new TypeError(
-        'complete staged additional native surface composite is required'
-      );
-    }
-    const retiredTranslations = sphResidentAdditionalNativeSurfaceTranslations;
-    const retirementBridge =
-      sphResidentAdditionalNativeSurfaceTranslationBridge
-      || committedBridge;
-    committedBridge.drawState.additionalSurfaceDraws = plan.draws;
-    sphResidentAdditionalNativeSurfaceTranslations = plan.acceptedEntries;
-    sphResidentAdditionalNativeSurfaceTranslationBridge =
-      plan.acceptedEntries.length ? committedBridge : null;
-    if (Number.isFinite(plan.generation)) {
-      sphResidentAdditionalNativeSurfaceAttachedGeneration = plan.generation;
-    }
-    committedBridge.additionalSurfaceAttachStatus =
-      'additional-native-surface-complete-composite-committed';
-    committedBridge.additionalSurfaceAttachReason = null;
-    return {
-      draws: plan.draws,
-      retiredTranslations,
-      retirementBridge
-    };
+  function publishStagedAdditionalNativeSurfaceDraws(...args) {
+    return publishStagedAdditionalNativeSurfaceDrawsRecord(candidateCommitSchedulerCtx, ...args);
   }
-  function settlePublishedAdditionalNativeSurfaceDraws(
-    committedBridge,
-    publication,
-    { firstFrameAlreadyIncludesPublishedAdditionalDraws = false } = {}
-  ) {
-    const completeCompositeAlreadySubmitted = Boolean(
-      firstFrameAlreadyIncludesPublishedAdditionalDraws
-      && publication?.draws === committedBridge?.drawState?.additionalSurfaceDraws
-    );
-    if (!completeCompositeAlreadySubmitted) {
-      invalidateSphNativeWebGpuSurfaceFrame(
-        committedBridge,
-        'complete-native-surface-composite-committed'
-      );
-    }
-    committedBridge.additionalSurfacePublicationRedrawStatus =
-      completeCompositeAlreadySubmitted
-        ? 'not-required-first-frame-included-complete-staged-composite'
-        : 'invalidated-for-post-publication-composite-redraw';
-    retireAdditionalNativeSurfaceTranslationList(
-      publication?.retiredTranslations || [],
-      publication?.retirementBridge || committedBridge,
-      'additional-native-surface-composite-swapped'
-    );
-    return publication?.draws || [];
+  function settlePublishedAdditionalNativeSurfaceDraws(...args) {
+    return settlePublishedAdditionalNativeSurfaceDrawsRecord(candidateCommitSchedulerCtx, ...args);
   }
   function commitStagedAdditionalNativeSurfaceDraws(plan, committedBridge) {
     const publication = publishStagedAdditionalNativeSurfaceDraws(
@@ -4037,90 +3723,12 @@ export function createSphPhaseScene(container, {
     return entries.length > 0 ? entries.sort().join('|') : 'no-optical-gpu-draw-targets';
   }
 
-  function applyOpticalGpuRowToDrawTarget(target, row, descriptor, backend) {
-    if (!target || !descriptor) return null;
-    const renderAlpha = renderAlphaFromOpticalResponse(row, descriptor);
-    for (const material of materialListOf(target.material)) {
-      if (material.color?.setRGB) {
-        material.color.setRGB(
-          clamp(row.baseColorLinear[0], 0, 1),
-          clamp(row.baseColorLinear[1], 0, 1),
-          clamp(row.baseColorLinear[2], 0, 1),
-          Three.LinearSRGBColorSpace
-        );
-      }
-      material.opacity = renderAlpha;
-      material.transparent = renderAlpha < 0.999;
-      material.depthWrite = renderDepthWriteFromOpticalResponse(row, descriptor);
-      if ('metalness' in material) material.metalness = clamp(row.metalness, 0, 1);
-      if ('roughness' in material) material.roughness = clamp(row.roughness, 0, 1);
-      if ('transmission' in material) material.transmission = clamp(row.transmission, 0, 1);
-      if ('ior' in material) material.ior = Math.max(1, row.ior || 1);
-      if ('vertexColors' in material) {
-        material.vertexColors = target.userData?.renderMode === SPH_THREE_RENDER_ROW_SPHERES_BRIDGE_MODE
-          ? false
-          : row.vertexColorPolicyId === 2;
-      }
-      material.userData.optical = {
-        ...(material.userData.optical || {}),
-        ...row,
-        source: 'optical-gpu-lookup-output-row'
-      };
-      material.userData.opticalGpuLookupRow = { ...row };
-      material.needsUpdate = true;
-    }
-    const ordering = applySurfaceRenderOrdering(target, row, descriptor);
-    const primaryMaterial = materialListOf(target.material)[0] || null;
-    if (target.userData?.renderMode === SPH_THREE_RENDER_ROW_SPHERES_BRIDGE_MODE) {
-      stabilizeRenderRowSphereBridgeMaterial(primaryMaterial, { descriptor });
-    } else {
-      stabilizeSurfaceMeshMaterialForRenderer(primaryMaterial, {
-        descriptor,
-        rendererMaterialPolicy: resolveSceneSurfaceMaterialRenderPolicy(),
-        bridgeMode: target.userData?.renderMode || null
-      });
-    }
-    target.userData.surfaceKey = target.userData.surfaceKey || descriptor.surfaceKey;
-    target.userData.materialKey = target.userData.materialKey || descriptor.material;
-    target.userData.renderKey = target.userData.renderKey || descriptor.renderKey;
-    target.userData.phase = target.userData.phase || descriptor.phase;
-    target.userData.optical = primaryMaterial?.userData?.optical || { ...row };
-    target.userData.opticalGpuLookupOutput = { ...row, renderAlpha };
-    target.userData.opticalGpuExecutionBackend = backend;
-    return { target, row, ordering };
+  function applyOpticalGpuRowToDrawTarget(...args) {
+    return applyOpticalGpuRowToDrawTargetRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  function applyOpticalGpuLookupExecution(execution, lookupState = opticalGpuLookup, {
-    targetSignature = currentOpticalGpuDrawTargetSignature()
-  } = {}) {
-    if (!execution?.outputs) return [];
-    const rows = decodeOpticalGpuLookupOutputRows(execution, lookupState.lookup);
-    const applied = [];
-    for (const row of rows) {
-      const surfaceKey = lookupState.surfaceKeys?.[row.queryIndex];
-      if (row.status === 255 || row.recordIndex < 0) continue;
-      const targets = collectOpticalGpuDrawTargetsForRow(row, surfaceKey);
-      for (const target of targets) {
-        const descriptor = opticalGpuDrawDescriptorForNode(target, row);
-        const application = applyOpticalGpuRowToDrawTarget(target, row, descriptor, execution.backend);
-        if (application) applied.push({ surfaceKey, ...application });
-      }
-    }
-    scene.userData.opticalGpuLookupDrawState = {
-      schema: 'peercompute.ulg.optical-gpu-draw-state.v0',
-      sourceExecutionSchema: execution.schema,
-      sourceExecutionSignature: execution.signature || null,
-      backend: execution.backend,
-      appliedCount: applied.length,
-      targetSignature,
-      targetCount: targetSignature === 'no-optical-gpu-draw-targets'
-        ? 0
-        : targetSignature.split('|').length,
-      rows,
-      scientificValidation: false,
-      fullPhysicsValidation: false
-    };
-    return applied;
+  function applyOpticalGpuLookupExecution(...args) {
+    return applyOpticalGpuLookupExecutionRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function ensureOpticalGpuDrawStateCurrent() {
@@ -4243,265 +3851,12 @@ export function createSphPhaseScene(container, {
     return true;
   }
 
-  function requestCachedOpticalGpuDevice(ref = navigatorRef) {
-    const rendererDeviceResult = admitSphSceneWebGpuDeviceResult(
-      rendererOwnedWebGpuDeviceResult() || nativeWebGpuSurfaceConsumerDeviceResult()
-    );
-    if (rendererDeviceResult?.device) return Promise.resolve(rendererDeviceResult);
-    if (
-      renderer?.isWebGPURenderer
-      && renderer.userData?.sphWebGpuPresentationEnabled !== false
-      && !rendererReady
-      && rendererInitPromise
-    ) {
-      return rendererInitPromise.then(() => {
-        const readyRendererDeviceResult = admitSphSceneWebGpuDeviceResult(
-          rendererOwnedWebGpuDeviceResult()
-        );
-        if (readyRendererDeviceResult?.device) return readyRendererDeviceResult;
-        return requestCachedOpticalGpuDevice(ref);
-      });
-    }
-    if (!opticalGpuDeviceResultPromise) {
-      const requestPromise = requestOpticalGpuDevice(ref, {
-        timestampProfilingRequested: enableResidentGpuTimestampProfiling
-      }).then((requestedResult) => {
-        const result = admitSphSceneWebGpuDeviceResult(requestedResult);
-        result.rendererBackend = rendererBackendName();
-        result.rendererOwnedDevice = false;
-        result.rendererOwnedResidentDevicePolicy = scene.userData.sphThreeWebGpuRendererOwnedResidentDevicePolicy
-          || resolveThreeWebGpuRendererOwnedResidentDevicePolicy({
-            renderer,
-            requested: enableThreeWebGpuResidentDevice,
-            unsafeDiagnosticOverride: renderer.userData?.sphWebGpuPresentationUnsafeDiagnosticOverride
-          });
-        if (!result.device) {
-          clearCachedOpticalGpuDeviceResult({ requestPromise });
-          result.transientDeviceUnavailable = result.reason === 'requestAdapter returned null';
-          return result;
-        }
-        if (opticalGpuDeviceResultPromise === requestPromise) {
-          opticalGpuDeviceResultDevice = result.device;
-        }
-        if (result.device?.lost?.then) {
-          result.device.lost.finally(() => {
-            clearCachedOpticalGpuDeviceResult({
-              device: result.device,
-              requestPromise
-            });
-          }).catch(() => {});
-        }
-        if (useNativeWebGpuRenderer && result.device && !result.mapSmokePromise) {
-          result.mapSmokePromise = runResidentWebGpuDeviceMapSmoke(result.device, {
-            source: 'cached-resident-webgpu-device'
-          });
-          result.textureReadbackSmokePromise = Promise.resolve(result.mapSmokePromise)
-            .then(() => runResidentWebGpuDeviceTextureReadbackSmoke(result.device, {
-              source: 'cached-resident-webgpu-device'
-            }));
-        }
-        return result;
-      }).catch((error) => {
-        clearCachedOpticalGpuDeviceResult({ requestPromise });
-        return {
-          status: 'webgpu-error-fallback',
-          reason: error instanceof Error ? error.message : String(error),
-          device: null,
-          rendererBackend: rendererBackendName(),
-          rendererOwnedDevice: false,
-          rendererOwnedResidentDevicePolicy: scene.userData.sphThreeWebGpuRendererOwnedResidentDevicePolicy
-            || resolveThreeWebGpuRendererOwnedResidentDevicePolicy({
-              renderer,
-              requested: enableThreeWebGpuResidentDevice,
-              unsafeDiagnosticOverride: renderer.userData?.sphWebGpuPresentationUnsafeDiagnosticOverride
-            })
-        };
-      });
-      opticalGpuDeviceResultPromise = requestPromise;
-    }
-    return opticalGpuDeviceResultPromise;
+  function requestCachedOpticalGpuDevice(...args) {
+    return requestCachedOpticalGpuDeviceRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  async function refreshOpticalGpuLookup({
-    preferWebGpu = preferWebGpuOpticalLookup,
-    force = false,
-    skipWhenNoDrawTargets = false,
-    skipForWorkerOwnedParticleStatePresentation = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    parityTolerance = 1e-6,
-    webGpuRunner = undefined,
-    publicationGuard = null
-  } = {}) {
-    const opticalLookupPublicationIsCurrent = () => {
-      if (typeof publicationGuard !== 'function') return true;
-      try {
-        return publicationGuard() === true;
-      } catch {
-        return false;
-      }
-    };
-    const generation = opticalGpuLookupGeneration;
-    const currentTable = opticalGpuTable;
-    const currentLookup = opticalGpuLookup;
-    const signature = currentLookup.signature;
-    const targetSignature = currentOpticalGpuDrawTargetSignature();
-    const noDrawTargets = targetSignature === 'no-optical-gpu-draw-targets';
-    const cachedExecution = currentLookup.execution;
-    if (!opticalLookupPublicationIsCurrent()) {
-      return {
-        ...currentLookup,
-        execution: {
-          ...(cachedExecution || {}),
-          status: 'optical-gpu-lookup-refresh-stale',
-          stale: true
-        }
-      };
-    }
-    if (
-      !force
-      && cachedExecution?.signature === signature
-      && !(cachedExecution.opticalLookupSkippedNoDrawTargets && !noDrawTargets)
-      && !(cachedExecution.opticalLookupSkippedWorkerOwnedPresentation && !skipForWorkerOwnedParticleStatePresentation)
-    ) {
-      return currentLookup;
-    }
-    if (skipForWorkerOwnedParticleStatePresentation) {
-      const execution = {
-        schema: 'peercompute.ulg.optical-gpu-lookup-execution.v0',
-        lookupResultSchema: currentLookup.lookup?.schema ?? null,
-        backend: 'skipped-worker-owned-particle-state-presentation',
-        status: 'optical-gpu-lookup-skipped-worker-owned-particle-state-presentation',
-        reason: 'worker-owned particle-state producer owns the visible canvas; main-thread optical draw-target updates are not on the presentation path',
-        signature,
-        targetSignature,
-        queryCount: 0,
-        outputs: new Float32Array(),
-        opticalLookupSkippedWorkerOwnedPresentation: true,
-        webgpuStatus: {
-          status: 'not-requested',
-          reason: 'worker-owned particle-state presentation path'
-        },
-        scientificValidation: false,
-        fullPhysicsValidation: false
-      };
-      opticalGpuLookup = {
-        ...currentLookup,
-        execution
-      };
-      scene.userData.opticalGpuLookup = opticalGpuLookup;
-      scene.userData.opticalGpuLookupExecution = execution;
-      scene.userData.opticalGpuLookupDrawState = {
-        schema: 'peercompute.ulg.optical-gpu-draw-state.v0',
-        sourceExecutionSchema: execution.schema,
-        sourceExecutionSignature: signature,
-        backend: execution.backend,
-        status: 'optical-gpu-draw-state-skipped-worker-owned-presentation',
-        appliedCount: 0,
-        targetSignature,
-        targetCount: targetSignature === 'no-optical-gpu-draw-targets'
-          ? 0
-          : targetSignature.split('|').length,
-        rows: [],
-        scientificValidation: false,
-        fullPhysicsValidation: false
-      };
-      return opticalGpuLookup;
-    }
-    if (!force && pendingOpticalGpuLookup?.signature === signature) {
-      return pendingOpticalGpuLookup.promise;
-    }
-    if (skipWhenNoDrawTargets && noDrawTargets) {
-      const execution = {
-        schema: 'peercompute.ulg.optical-gpu-lookup-execution.v0',
-        lookupResultSchema: currentLookup.lookup?.schema ?? null,
-        backend: 'skipped-no-draw-targets',
-        status: 'optical-gpu-lookup-skipped-no-draw-targets',
-        reason: 'worker-owned presentation path has no main-thread optical draw targets',
-        signature,
-        targetSignature,
-        queryCount: 0,
-        outputs: new Float32Array(),
-        opticalLookupSkippedNoDrawTargets: true,
-        webgpuStatus: {
-          status: 'not-requested',
-          reason: 'no main-thread optical draw targets'
-        },
-        scientificValidation: false,
-        fullPhysicsValidation: false
-      };
-      opticalGpuLookup = {
-        ...currentLookup,
-        execution
-      };
-      scene.userData.opticalGpuLookup = opticalGpuLookup;
-      scene.userData.opticalGpuLookupExecution = execution;
-      scene.userData.opticalGpuLookupDrawState = {
-        schema: 'peercompute.ulg.optical-gpu-draw-state.v0',
-        sourceExecutionSchema: execution.schema,
-        sourceExecutionSignature: signature,
-        backend: execution.backend,
-        status: 'optical-gpu-draw-state-skipped-no-targets',
-        appliedCount: 0,
-        targetSignature,
-        targetCount: 0,
-        rows: [],
-        scientificValidation: false,
-        fullPhysicsValidation: false
-      };
-      return opticalGpuLookup;
-    }
-    const promise = (async () => {
-      const resolvedDeviceResult = preferWebGpu && !device && !deviceResult
-        ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-        : deviceResult;
-      const execution = await runOpticalGpuLookupWithOptionalWebGpu({
-        table: currentTable,
-        lookup: currentLookup.lookup,
-        cpuReference: currentLookup.cpuReference,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult: resolvedDeviceResult,
-        parityTolerance,
-        webGpuRunner,
-        onDeviceLost() {
-          clearCachedOpticalGpuDeviceResult({
-            device: device || resolvedDeviceResult?.device || null
-          });
-        }
-      });
-      execution.signature = signature;
-      if (
-        !running
-        || generation !== opticalGpuLookupGeneration
-        || opticalGpuLookup.signature !== signature
-        || !opticalLookupPublicationIsCurrent()
-      ) {
-        return {
-          ...currentLookup,
-          execution: {
-            ...execution,
-            stale: true
-          }
-        };
-      }
-      opticalGpuLookup = {
-        ...currentLookup,
-        execution
-      };
-      scene.userData.opticalGpuLookup = opticalGpuLookup;
-      scene.userData.opticalGpuLookupExecution = execution;
-      applyOpticalGpuLookupExecution(execution, opticalGpuLookup);
-      return opticalGpuLookup;
-    })();
-    pendingOpticalGpuLookup = { signature, promise };
-    try {
-      return await promise;
-    } finally {
-      if (pendingOpticalGpuLookup?.promise === promise) pendingOpticalGpuLookup = null;
-    }
+  async function refreshOpticalGpuLookup(...args) {
+    return refreshOpticalGpuLookupRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function retireSphGpuParticleUpload(upload) {
@@ -4657,94 +4012,12 @@ export function createSphPhaseScene(container, {
     };
   }
 
-  function admitPressureInterfaceForceSolverForGridUpload({
-    pressureInterfaceForceSolver = null,
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    device = null
-  } = {}) {
-    if (
-      !pressureInterfaceForceSolver
-      || pressureInterfaceForceSolver.status !== 'pressure-interface-force-solver-ready'
-      || pressureInterfaceForceSolverAllowsGridApplication(pressureInterfaceForceSolver)
-    ) {
-      return pressureInterfaceForceSolver;
-    }
-    const rows = pressureInterfaceForceRowsFromSolver(pressureInterfaceForceSolver);
-    const forceRowCount = Math.max(0, Math.round(Number(pressureInterfaceForceSolver?.forceRowCount) || 0));
-    if (!(rows instanceof Float32Array) || forceRowCount <= 0) return pressureInterfaceForceSolver;
-    const admission = pressureInterfaceGridForceAdmissionAllowsApplication({
-      pressureInterfaceGridForceAdmission,
-      pressureInterfaceForceSolver,
-      forceRowCount,
-      consumerDeviceId: webGpuDeviceId(device)
-    });
-    if (admission.approved !== true) return pressureInterfaceForceSolver;
-    return {
-      ...pressureInterfaceForceSolver,
-      forceApplicationStatus: 'pressure-interface-grid-force-consumer-approved',
-      gridForceApplicationApproved: true,
-      gridForceApplicationAdmission: pressureInterfaceGridForceAdmission,
-      gridForceApplicationAdmissionSummary: admission
-    };
+  function admitPressureInterfaceForceSolverForGridUpload(...args) {
+    return admitPressureInterfaceForceSolverForGridUploadRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  function blockedPressureInterfaceForceRowsUpload({
-    pressureInterfaceForceSolver = null,
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    forceRowCount = 0,
-    rows = null,
-    signature = null,
-    retainInScene = true,
-    device = null
-  } = {}) {
-    const admission = pressureInterfaceGridForceUploadAdmission({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission,
-      forceRowCount,
-      device
-    });
-    const upload = {
-      schema: 'peercompute.ulg.sph-pressure-interface-force-rows-upload.v0',
-      status: 'blocked-pressure-interface-grid-force-admission-required',
-      blocker: admission.solverApproved
-        ? 'pressure-interface-grid-force-consumption-admission-required'
-        : 'pressure-interface-force-solver-grid-application-not-approved',
-      sourceSchema: pressureInterfaceForceSolver?.schema ?? null,
-      forceSolverStatus: pressureInterfaceForceSolver?.status ?? null,
-      forceRowCount,
-      forceRowStrideFloats: pressureInterfaceForceSolver?.forceRowStrideFloats ?? null,
-      forceRowByteLength: 0,
-      candidateForceRowByteLength: rows instanceof Float32Array ? rows.byteLength : 0,
-      buffer: null,
-      bufferRetained: false,
-      signature,
-      pressureInterfaceForceRowsUploadQueueCompletionStatus: null,
-      pressureInterfaceForceRowsUploadQueueCompletionMethod: null,
-      pressureInterfaceForceRowsConsumerQueueCompletionStatus: null,
-      pressureInterfaceForceRowsConsumerQueueCompletionMethod: null,
-      pressureInterfaceForceRowsUploadCleanupStatus: null,
-      pressureInterfaceForceRowsUploadDestroyStatus: null,
-      pressureInterfaceGridForceAdmissionSchema: admission.schema,
-      pressureInterfaceGridForceAdmissionStatus: admission.status,
-      pressureInterfaceGridForceAdmissionApproved: admission.approved === true,
-      pressureInterfaceGridForceAdmissionDescriptorStatus: admission.descriptorStatus,
-      pressureInterfaceGridForceAdmissionSourceHotBufferKey: admission.sourceHotBufferKey,
-      pressureInterfaceForceRowsLeaseStatus: null,
-      pressureInterfaceForceRowsLeaseResourceCount: 0,
-      pressureInterfaceForceRowsLeaseActiveCount: 0,
-      pressureInterfaceForceRowsLeaseSummary: null,
-      retainedInScene: Boolean(retainInScene),
-      scientificValidation: false,
-      gasValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    if (!retainInScene) return upload;
-    destroyPressureInterfaceForceRowsUpload();
-    pressureInterfaceForceRowsUpload = upload;
-    pressureInterfaceForceRowsUploadSignature = signature;
-    publishPressureInterfaceForceRowsUpload(upload);
-    return upload;
+  function blockedPressureInterfaceForceRowsUpload(...args) {
+    return blockedPressureInterfaceForceRowsUploadRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function pressureInterfaceForceRowsUploadApproved({
@@ -4807,92 +4080,12 @@ export function createSphPhaseScene(container, {
     return summary;
   }
 
-  function publishSphResidentPressureInterfaceState(state, {
-    queueOrderedFinalConsumer = null
-  } = {}) {
-    const previousGasPublication =
-      sphResidentPressureInterfaceState?.pressureInterfaceGasCellFieldImportPublication || null;
-    const nextGasPublication = state?.pressureInterfaceGasCellFieldImportPublication || null;
-    const previousGasBuffer = pressureInterfaceGasCellFieldImportBuffer(
-      previousGasPublication?.pressureInterfaceGasCellFieldImport
-    );
-    const nextGasBuffer = pressureInterfaceGasCellFieldImportBuffer(
-      nextGasPublication?.pressureInterfaceGasCellFieldImport
-    );
-    if (
-      previousGasPublication
-      && previousGasPublication !== nextGasPublication
-      && previousGasBuffer
-      && previousGasBuffer !== nextGasBuffer
-    ) {
-      previousGasPublication.releaseSchroederGasCellTransfer?.({
-        reason: nextGasBuffer
-          ? 'persistent-pressure-gas-cell-import-replaced'
-          : 'persistent-pressure-gas-cell-import-cleared',
-        queueOrderedFinalConsumer
-      });
-    }
-    sphResidentPressureInterfaceState = state || null;
-    scene.userData.sphResidentPressureInterfaceState = sphResidentPressureInterfaceState;
-    if (sphResidentRenderState) {
-      Object.assign(sphResidentRenderState, pressureInterfaceRenderStateFields(sphResidentPressureInterfaceState));
-    }
-    return sphResidentPressureInterfaceState;
+  function publishSphResidentPressureInterfaceState(...args) {
+    return publishSphResidentPressureInterfaceStateRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  function promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecution(execution = null, {
-    source = 'resident-steps-schroeder-pressure-interface-gas-cell-import-promotion',
-    sourceCadence = 'resident-step-completed'
-  } = {}) {
-    const publication = buildSchroederPressureInterfaceGasCellFieldImportPublicationFromResidentExecution({
-      execution,
-      source,
-      sourceCadence
-    });
-    if (!publication?.pressureInterfaceGasCellFieldImportReady) return null;
-    const nextState = {
-      ...(sphResidentPressureInterfaceState || {}),
-      schema: sphResidentPressureInterfaceState?.schema || 'peercompute.ulg.sph-resident-pressure-interface-state.v0',
-      status: sphResidentPressureInterfaceState?.status || 'resident-pressure-interface-gas-cell-import-ready',
-      source,
-      sourceCadence,
-      pressureAuthority: sphResidentPressureInterfaceState?.pressureAuthority || 'resident-pressure-interface-state',
-      pressureInterfaceGasCellFieldImportPublication: publication,
-      pressureInterfaceGasCellFieldImportPublicationSchema: publication.schema,
-      pressureInterfaceGasCellFieldImportPublicationStatus: publication.status,
-      pressureInterfaceGasCellFieldImportPublicationBlocker: publication.blocker,
-      pressureInterfaceGasCellFieldImportPublicationCommitted: publication.committed === true,
-      pressureInterfaceGasCellFieldImportPublicationHotBufferKey: publication.hotBufferKey || null,
-      pressureInterfaceGasCellFieldImport: publication.pressureInterfaceGasCellFieldImport,
-      pressureInterfaceGasCellFieldImportSchema: publication.pressureInterfaceGasCellFieldImportSchema,
-      pressureInterfaceGasCellFieldImportStatus: publication.pressureInterfaceGasCellFieldImportStatus,
-      pressureInterfaceGasCellFieldImportReady: true,
-      pressureInterfaceGasCellFieldImportSourceHotBufferKey:
-        publication.pressureInterfaceGasCellFieldImportSourceHotBufferKey || null,
-      pressureInterfaceGasCellFieldAdmission: publication.pressureInterfaceGasCellFieldAdmission,
-      pressureInterfaceGasCellFieldAdmissionSchema: publication.pressureInterfaceGasCellFieldAdmissionSchema,
-      pressureInterfaceGasCellFieldAdmissionStatus: publication.pressureInterfaceGasCellFieldAdmissionStatus,
-      pressureInterfaceGasCellFieldAdmissionApproved: true,
-      pressureInterfaceGasCellFieldRetainedGasPressureBufferRefs: [
-        ...(publication.retainedGasPressureBufferRefs || [])
-      ],
-      pressureInterfaceGasCellFieldWorkerRetainedGasPressureBufferRefs: [
-        ...(publication.workerRetainedGasPressureBufferRefs || [])
-      ],
-      schroederPressureInterfaceGasCellFieldImportPromotion: publication,
-      schroederPressureInterfaceGasCellFieldImportPromotionStatus: publication.status
-    };
-    scene.userData.sphPressureInterfaceGasCellFieldImportPublication = publication;
-    scene.userData.sphPressureInterfaceGasCellFieldImport = publication.pressureInterfaceGasCellFieldImport;
-    const state = publishSphResidentPressureInterfaceState(nextState, {
-      queueOrderedFinalConsumer:
-        execution?.queueOrderedPriorResidentExecutionFinalConsumer ?? null
-    });
-    execution.schroederPressureInterfaceGasCellFieldImportPromotion = publication;
-    if (execution.finalStep) {
-      execution.finalStep.schroederPressureInterfaceGasCellFieldImportPromotion = publication;
-    }
-    return publication;
+  function promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecution(...args) {
+    return promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function currentPressureInterfaceForceSolver() {
@@ -4942,88 +4135,12 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function borrowPressureInterfaceForceRowsForStage({
-    pressureInterfaceForceSolver = currentPressureInterfaceForceSolver(),
-    pressureInterfaceForceRowsBuffer = null,
-    consumerStage = 'mls-mpm-grid-update',
-    reason = 'pressure-interface-force-rows-consumed'
-  } = {}) {
-    const upload = currentPressureInterfaceForceRowsUpload(pressureInterfaceForceSolver);
-    if (!upload?.buffer || pressureInterfaceForceRowsBuffer !== upload.buffer) return null;
-    const lease = upload.addPressureInterfaceForceRowsConsumerLease?.({
-      consumerStage,
-      reason
-    });
-    if (!lease) return null;
-    publishPressureInterfaceForceRowsUpload(upload);
-    let released = false;
-    return {
-      upload,
-      lease,
-      release(status = 'released-after-grid-update', consumerQueueEvidence = null) {
-        if (released) return null;
-        released = true;
-        applyPressureInterfaceForceRowsConsumerQueueEvidence(upload, consumerQueueEvidence);
-        const releasedLease = upload.releasePressureInterfaceForceRowsLease?.(lease.leaseId, { status });
-        publishPressureInterfaceForceRowsUpload(upload);
-        return {
-          pressureInterfaceForceRowsConsumerLeaseId: lease.leaseId,
-          pressureInterfaceForceRowsConsumerLeaseStatus: releasedLease?.status ?? status,
-          pressureInterfaceForceRowsConsumerStage: lease.consumerStage,
-          pressureInterfaceForceRowsUploadQueueCompletionStatus: upload.pressureInterfaceForceRowsUploadQueueCompletionStatus ?? null,
-          pressureInterfaceForceRowsUploadQueueCompletionMethod: upload.pressureInterfaceForceRowsUploadQueueCompletionMethod ?? null,
-          pressureInterfaceForceRowsConsumerQueueCompletionStatus: upload.pressureInterfaceForceRowsConsumerQueueCompletionStatus ?? null,
-          pressureInterfaceForceRowsConsumerQueueCompletionMethod: upload.pressureInterfaceForceRowsConsumerQueueCompletionMethod ?? null,
-          pressureInterfaceForceRowsLeaseSummary: upload.residentBufferLeaseSummary ?? null,
-          pressureInterfaceForceRowsLeaseActiveCount: upload.residentBufferLeaseActiveLeaseCount ?? 0
-        };
-      }
-    };
+  function borrowPressureInterfaceForceRowsForStage(...args) {
+    return borrowPressureInterfaceForceRowsForStageRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function destroyPressureInterfaceForceRowsUpload() {
-    const retiredUpload = pressureInterfaceForceRowsUpload;
-    pressureInterfaceForceRowsUpload = null;
-    pressureInterfaceForceRowsUploadSignature = null;
-    scene.userData.sphPressureInterfaceForceRowsUpload = null;
-    if (retiredUpload) {
-      const retiredDevice = webGpuBufferDevice(retiredUpload.buffer);
-      residentGpuArtifactRetirementBarrier.retire({
-        device: retiredDevice,
-        cleanup: () => {
-          retiredUpload.releasePressureInterfaceForceRowsLeases?.();
-          retiredUpload.destroy?.({
-            releaseLeases: true,
-            reason: 'pressure-interface-force-rows-upload-replaced'
-          });
-        }
-      });
-    }
-    if (sphResidentRenderState) {
-      sphResidentRenderState.pressureInterfaceForceRowsUploadStatus = null;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadBlocker = null;
-      sphResidentRenderState.pressureInterfaceForceRowsBufferRetained = false;
-      sphResidentRenderState.pressureInterfaceForceRowsBufferByteLength = 0;
-      sphResidentRenderState.pressureInterfaceForceRowsCandidateByteLength = 0;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadSignature = null;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadQueueCompletionStatus = null;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadQueueCompletionMethod = null;
-      sphResidentRenderState.pressureInterfaceForceRowsConsumerQueueCompletionStatus = null;
-      sphResidentRenderState.pressureInterfaceForceRowsConsumerQueueCompletionMethod = null;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadCleanupStatus = null;
-      sphResidentRenderState.pressureInterfaceForceRowsUploadDestroyStatus = null;
-      sphResidentRenderState.pressureInterfaceGridForceAdmission = null;
-      sphResidentRenderState.pressureInterfaceGridForceAdmissionSchema = null;
-      sphResidentRenderState.pressureInterfaceGridForceAdmissionStatus = null;
-      sphResidentRenderState.pressureInterfaceGridForceAdmissionApproved = false;
-      sphResidentRenderState.pressureInterfaceGridForceAdmissionDescriptorStatus = null;
-      sphResidentRenderState.pressureInterfaceGridForceAdmissionSourceHotBufferKey = null;
-      sphResidentRenderState.pressureInterfaceForceRowsLeaseStatus = null;
-      sphResidentRenderState.pressureInterfaceForceRowsLeaseResourceCount = 0;
-      sphResidentRenderState.pressureInterfaceForceRowsLeaseActiveCount = 0;
-      sphResidentRenderState.pressureInterfaceForceRowsLeaseSummary = null;
-    }
-    applyPressureInterfaceUploadFields(sphResidentPressureInterfaceState, null);
+    return destroyPressureInterfaceForceRowsUploadRecord(interfaceOpticalRunnerCtx);
   }
 
   function publishPressureInterfaceForceRowsUpload(upload = pressureInterfaceForceRowsUpload) {
@@ -5041,1049 +4158,16 @@ export function createSphPhaseScene(container, {
     return destroyTemporaryPressureInterfaceForceRowsUploadRecord(options);
   }
 
-  function uploadPressureInterfaceForceRowsBuffer({
-    pressureInterfaceForceSolver = currentPressureInterfaceForceSolver(),
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    device = null,
-    retainInScene = true
-  } = {}) {
-    const rows = pressureInterfaceForceRowsFromSolver(pressureInterfaceForceSolver);
-    const forceRowCount = Math.max(0, Math.round(Number(pressureInterfaceForceSolver?.forceRowCount) || 0));
-    if (
-      !device?.createBuffer
-      || !device.queue?.writeBuffer
-      || !(rows instanceof Float32Array)
-      || forceRowCount <= 0
-      || rows.byteLength <= 0
-    ) {
-      if (retainInScene) destroyPressureInterfaceForceRowsUpload();
-      return null;
-    }
-    const signature = pressureInterfaceForceSolverSignature(pressureInterfaceForceSolver);
-    if (!pressureInterfaceForceRowsUploadApproved({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission,
-      forceRowCount,
-      device
-    })) {
-      return blockedPressureInterfaceForceRowsUpload({
-        pressureInterfaceForceSolver,
-        pressureInterfaceGridForceAdmission,
-        forceRowCount,
-        rows,
-        signature,
-        retainInScene,
-        device
-      });
-    }
-    if (
-      retainInScene
-      &&
-      pressureInterfaceForceRowsUpload
-      && pressureInterfaceForceRowsUploadSignature === signature
-      && pressureInterfaceForceRowsUpload.buffer
-      && webGpuBufferDevice(pressureInterfaceForceRowsUpload.buffer) === device
-    ) {
-      publishPressureInterfaceForceRowsUpload(pressureInterfaceForceRowsUpload);
-      return pressureInterfaceForceRowsUpload;
-    }
-    if (retainInScene) destroyPressureInterfaceForceRowsUpload();
-    const buffer = tagWebGpuBufferDevice(device.createBuffer({
-      label: 'ulg-sph-pressure-interface-force-rows',
-      size: Math.max(4, rows.byteLength),
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
-    }), device);
-    device.queue.writeBuffer(buffer, 0, rows);
-    const leaseLedger = createResidentBufferLeaseLedger({
-      ledgerId: `sph-pressure-interface-force-rows:${forceRowCount}:${rows.byteLength}`,
-      stateKey: 'sph-pressure-interface-force-rows',
-      scope: 'sph-pressure-interface-force-rows-buffer-leases'
-    });
-    const resourceKey = `pressure-interface-force-rows:${forceRowCount}:${rows.byteLength}`;
-    registerResidentBufferResource(leaseLedger, {
-      resourceKey,
-      resourceKind: 'pressure-interface-force-rows-buffer',
-      stateFamily: 'pressure-interface',
-      ownerStage: 'pressure-interface-force-solver',
-      producerStage: 'pressure-interface-force-solver',
-      source: 'uploadPressureInterfaceForceRowsBuffer',
-      status: 'pressure-interface-force-rows-buffer-retained',
-      retained: true,
-      byteLength: rows.byteLength,
-      rowCount: forceRowCount,
-      bufferLabel: buffer.label,
-      expectedConsumers: ['mls-mpm-grid-update', 'resident-pressure-interface-state', 'resident-render-state']
-    });
-    const leaseIds = retainInScene
-      ? [addResidentBufferLease(leaseLedger, {
-        resourceKey,
-        consumerStage: 'resident-pressure-interface-state',
-        reason: 'retained-pressure-interface-force-rows'
-      }).leaseId]
-      : [];
-    let destroyed = false;
-    const refreshLeaseSummary = (target) => {
-      target.residentBufferLeaseSummary = summarizeResidentBufferLeaseLedger(leaseLedger);
-      target.residentBufferLeaseLedgerStatus = target.residentBufferLeaseSummary.status;
-      target.residentBufferLeaseResourceCount = target.residentBufferLeaseSummary.resourceCount;
-      target.residentBufferLeaseActiveLeaseCount = target.residentBufferLeaseSummary.activeLeaseCount;
-      return target.residentBufferLeaseSummary;
-    };
-    const upload = {
-      schema: 'peercompute.ulg.sph-pressure-interface-force-rows-upload.v0',
-      status: 'webgpu-pressure-interface-force-rows-uploaded',
-      sourceSchema: pressureInterfaceForceSolver.schema,
-      forceSolverStatus: pressureInterfaceForceSolver.status ?? null,
-      forceRowCount,
-      forceRowStrideFloats: pressureInterfaceForceSolver.forceRowStrideFloats ?? null,
-      forceRowByteLength: rows.byteLength,
-      buffer,
-      bufferRetained: true,
-      signature,
-      pressureInterfaceGridForceAdmission,
-      pressureInterfaceGridForceAdmissionSchema: ULG_PRESSURE_INTERFACE_GRID_FORCE_CONSUMPTION_ADMISSION_SCHEMA,
-      pressureInterfaceGridForceAdmissionStatus: 'pressure-interface-grid-force-consumption-approved',
-      pressureInterfaceGridForceAdmissionApproved: true,
-      pressureInterfaceGridForceAdmissionDescriptorStatus: pressureInterfaceGridForceAdmission?.publicationStatus
-        ?? pressureInterfaceGridForceAdmission?.admittedStatus
-        ?? pressureInterfaceGridForceAdmission?.status
-        ?? null,
-      pressureInterfaceGridForceAdmissionSourceHotBufferKey: pressureInterfaceGridForceAdmission?.sourceHotBufferKey
-        ?? pressureInterfaceGridForceAdmission?.hotBufferKey
-        ?? null,
-      pressureInterfaceForceRowsUploadQueueCompletionStatus: 'queue-write-enqueued',
-      pressureInterfaceForceRowsUploadQueueCompletionMethod: 'queue.writeBuffer',
-      pressureInterfaceForceRowsConsumerQueueCompletionStatus: null,
-      pressureInterfaceForceRowsConsumerQueueCompletionMethod: null,
-      pressureInterfaceForceRowsUploadCleanupStatus: null,
-      pressureInterfaceForceRowsUploadDestroyStatus: null,
-      queueCompletionStatus: 'queue-write-enqueued',
-      queueCompletionMethod: 'queue.writeBuffer',
-      residentBufferLeaseLedger: leaseLedger,
-      residentBufferLeaseSummary: summarizeResidentBufferLeaseLedger(leaseLedger),
-      residentBufferLeaseLedgerStatus: leaseLedger.status,
-      residentBufferLeaseResourceCount: leaseLedger.resourceCount,
-      residentBufferLeaseActiveLeaseCount: leaseLedger.activeLeaseCount,
-      scientificValidation: false,
-      gasValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false,
-      addPressureInterfaceForceRowsConsumerLease({
-        consumerStage = 'mls-mpm-grid-update',
-        reason = 'pressure-interface-force-rows-consumed'
-      } = {}) {
-        const lease = addResidentBufferLease(leaseLedger, {
-          resourceKey,
-          consumerStage,
-          reason
-        });
-        refreshLeaseSummary(this);
-        return lease;
-      },
-      releasePressureInterfaceForceRowsLease(leaseId, { status = 'released' } = {}) {
-        const lease = releaseResidentBufferLease(leaseLedger, leaseId, { status });
-        refreshLeaseSummary(this);
-        return lease;
-      },
-      releasePressureInterfaceForceRowsLeases({ status = 'released' } = {}) {
-        for (const leaseId of leaseIds) {
-          this.releasePressureInterfaceForceRowsLease(leaseId, { status });
-        }
-        return refreshLeaseSummary(this);
-      },
-      destroy({ force = false, releaseLeases = false, reason = 'pressure-interface-force-rows-cleanup' } = {}) {
-        if (releaseLeases) this.releasePressureInterfaceForceRowsLeases();
-        const event = destroyResidentBufferWithLease(leaseLedger, resourceKey, () => {
-          if (destroyed) return;
-          destroyed = true;
-          buffer.destroy?.();
-        }, { force, reason });
-        refreshLeaseSummary(this);
-        return event;
-      }
-    };
-    if (!retainInScene) return upload;
-    pressureInterfaceForceRowsUpload = upload;
-    pressureInterfaceForceRowsUploadSignature = signature;
-    publishPressureInterfaceForceRowsUpload(pressureInterfaceForceRowsUpload);
-    return pressureInterfaceForceRowsUpload;
+  function uploadPressureInterfaceForceRowsBuffer(...args) {
+    return uploadPressureInterfaceForceRowsBufferRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  async function refreshSphResidentMaterialInterfaceState({
-    preferWebGpu = true,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    residentSteps = mlsMpmResidentSteps,
-    materialProperties = currentMaterialProperties,
-    gasPressureSummary = null,
-    source = 'resident-physics-material-interface-extractor',
-    sourceCadence = 'resident-step-completed',
-    candidateReadbackMode = 'compact-active-readback',
-    publishState = true,
-    publicationGuard = null
-  } = {}) {
-    const materialInterfacePublicationIsCurrent = () => {
-      if (typeof publicationGuard !== 'function') return true;
-      try {
-        return publicationGuard() === true;
-      } catch {
-        return false;
-      }
-    };
-    const materialInterfacePublicationAllowed = () => Boolean(
-      publishState !== false
-      && materialInterfacePublicationIsCurrent()
-    );
-    const staleMaterialInterfaceState = () => ({
-      schema: 'peercompute.ulg.sph-material-interface-field.v0',
-      status: 'resident-material-interface-refresh-stale',
-      source,
-      sourceCadence,
-      reason: 'material-interface publication guard rejected stale work',
-      surfaceCount: 0,
-      readySurfaceCount: 0,
-      totalSurfaceAreaM2: 0,
-      elementCount: 0,
-      elements: [],
-      gpuAuthoritativeState: false,
-      scientificValidation: false,
-      sphValidation: false,
-      surfaceExtractionValidation: false,
-      fullPhysicsValidation: false
-    });
-    const completeMaterialInterfaceState = (state) => {
-      if (!materialInterfacePublicationIsCurrent()) {
-        return staleMaterialInterfaceState();
-      }
-      return publishState === false
-        ? (state || null)
-        : publishSphResidentMaterialInterfaceState(state);
-    };
-    const finalStep = residentSteps?.finalStep || mlsMpmResidentStep || null;
-    const selectedMaterialInterfaceContinuation =
-      resolveSchroederRenderFinalContinuation({
-        sourceStep: finalStep,
-        residentExecution: residentSteps
-      });
-    const selectedNextParticleUploads =
-      selectedMaterialInterfaceContinuation.exists
-        ? selectedMaterialInterfaceContinuation.uploads
-        : (
-          residentSteps?.nextParticleUploads
-          || finalStep?.nextParticleUploads
-          || null
-        );
-    const nextSphParticleState = residentSteps?.nextSphParticleState || sphGpuParticleState;
-    const nextMlsMpmParticleState = residentSteps?.nextMlsMpmParticleState
-      || finalStep?.nextMlsMpmParticleState
-      || null;
-    const nextSphUpload = selectedNextParticleUploads
-      ? (selectedNextParticleUploads.sphParticleUpload ?? null)
-      : (sphGpuParticleUpload || null);
-    const nextMlsMpmUpload = selectedNextParticleUploads
-      ? (selectedNextParticleUploads.mlsMpmParticleUpload ?? null)
-      : (mlsMpmGpuParticleUpload || null);
-    const nextReactionResult = finalStep?.reactionStep?.result || finalStep?.reactionStep || null;
-    const nextResidentProductMass = finalStep?.residentProductMass
-      || nextReactionResult?.residentProductMass
-      || null;
-    const nextProductEventBuffer = nextResidentProductMass?.productEventBuffer
-      || nextReactionResult?.reactionSummary?.productEventBuffer
-      || null;
-    if (!nextSphParticleState?.schema || nextSphUpload?.status !== 'webgpu-uploaded') {
-      return completeMaterialInterfaceState({
-        schema: 'peercompute.ulg.sph-material-interface-field.v0',
-        status: 'resident-material-interface-source-unavailable',
-        source,
-        sourceCadence,
-        reason: 'retained resident SPH buffers are not available',
-        surfaceCount: 0,
-        readySurfaceCount: 0,
-        totalSurfaceAreaM2: 0,
-        elementCount: 0,
-        elements: [],
-        gpuAuthoritativeState: false,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      });
-    }
-    const releaseResidentArtifactLease = residentGpuArtifactRetirementBarrier.acquire();
-    try {
-      const acquiredDeviceResult = device
-        ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-        : (deviceResult || (preferWebGpu ? await requestCachedOpticalGpuDevice(overrideNavigatorRef) : null));
-      if (!materialInterfacePublicationIsCurrent()) {
-        return staleMaterialInterfaceState();
-      }
-      const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(acquiredDeviceResult);
-    if (!resolvedDeviceResult?.device) {
-      return completeMaterialInterfaceState({
-        schema: 'peercompute.ulg.sph-material-interface-field.v0',
-        status: 'resident-material-interface-webgpu-unavailable',
-        source,
-        sourceCadence,
-        reason: resolvedDeviceResult?.reason || 'WebGPU material-interface extraction not available',
-        surfaceCount: 0,
-        readySurfaceCount: 0,
-        totalSurfaceAreaM2: 0,
-        elementCount: 0,
-        elements: [],
-        gpuAuthoritativeState: false,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      });
-    }
-    if (
-      !sphGpuParticleUploadMatchesDevice(nextSphUpload, resolvedDeviceResult.device)
-      || (
-        nextMlsMpmUpload?.status === 'webgpu-uploaded'
-        && !mlsMpmGpuParticleUploadMatchesDevice(nextMlsMpmUpload, resolvedDeviceResult.device)
-      )
-      || (
-        nextProductEventBuffer
-        && webGpuBufferDevice(nextProductEventBuffer) !== resolvedDeviceResult.device
-      )
-    ) {
-      return completeMaterialInterfaceState({
-        schema: 'peercompute.ulg.sph-material-interface-field.v0',
-        status: 'resident-material-interface-cross-device-source-blocked',
-        source,
-        sourceCadence,
-        reason: 'retained resident particle buffers belong to a different WebGPU device',
-        surfaceCount: 0,
-        readySurfaceCount: 0,
-        totalSurfaceAreaM2: 0,
-        elementCount: 0,
-        elements: [],
-        gpuAuthoritativeState: false,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      });
-    }
-
-    let renderRowsExecution = null;
-    let interfaceSourceField = null;
-    try {
-      const refreshStartedAtMs = nowMs();
-      const materialInterfaceRefreshStageMs = {
-        schema: 'peercompute.ulg.sph-material-interface-refresh-stage-timing.v0',
-        status: 'material-interface-refresh-stage-timing-collected',
-        renderRowsMs: null,
-        sourceFieldMs: null,
-        candidateFieldMs: null,
-        totalMs: null
-      };
-      const reactionResult = finalStep?.reactionStep?.result || finalStep?.reactionStep || null;
-      const reactionSummary = reactionResult?.reactionSummary || null;
-      const residentProductMass = finalStep?.residentProductMass || reactionResult?.residentProductMass || null;
-      const productEventBuffer = residentProductMass?.productEventBuffer || reactionSummary?.productEventBuffer || null;
-      const productEventCount = Math.max(0, Math.round(Number(
-        residentProductMass?.productEventRowCount ?? reactionSummary?.productEventRowCount
-      ) || 0));
-      const schroederSpatialSourceFamily =
-        selectedNextParticleUploads?.schroederSpatialSuccessorSourceFamily
-        ?? (
-          residentSteps?.nextParticleUploads === selectedNextParticleUploads
-            ? residentSteps?.schroederSpatialSuccessorSourceFamily
-            : null
-        )
-        ?? (
-          finalStep?.nextParticleUploads === selectedNextParticleUploads
-            ? finalStep?.schroederSpatialSuccessorSourceFamily
-            : null
-        )
-        ?? null;
-      const schroederSourceFamilyRequired =
-        schroederRenderContinuationRequiresSourceFamily({
-          sourceStep: finalStep,
-          residentExecution: residentSteps,
-          uploads: selectedNextParticleUploads
-        });
-      if (
-        selectedMaterialInterfaceContinuation.exists
-        && schroederSourceFamilyRequired
-        && !schroederSpatialSourceFamily
-      ) {
-        throw new TypeError(
-          'final successor material-interface uploads require their exact source-family authority'
-        );
-      }
-      if (schroederSpatialSourceFamily) {
-        resolveSchroederSpatialSuccessorSourceFamily(
-          schroederSpatialSourceFamily,
-          {
-            device: resolvedDeviceResult.device,
-            particleCount: nextSphUpload?.particleCount,
-            stateBuffer: nextSphUpload?.stateBuffer,
-            thermoBuffer: nextSphUpload?.thermoBuffer,
-            identityBuffer: nextSphUpload?.identityBuffer,
-            mechanicsBuffer: nextMlsMpmUpload?.mechanicsBuffer
-          }
-        );
-      }
-      let surfaceTableSeedState = null;
-      let readbackSurfaceState = null;
-      let needsSurfaceTableSeed = !sphResidentRenderSurfaceState?.surfaceTable?.schema;
-      if (needsSurfaceTableSeed) {
-        surfaceTableSeedState = seedResidentMaterialInterfaceSurfaceTable({
-          sphParticleState: nextSphParticleState,
-          materialProperties,
-          reactionTable: sphReactionTable,
-          reactionSummary,
-          smoothingLengthM: nextSphParticleState?.smoothingLengthM ?? null,
-          // A material refresh can cross several GPU awaits. Build the seed
-          // caller-local even for publishing callers; the exact publication
-          // guard is checked only after the final candidate field settles.
-          publishState: false
-        });
-        needsSurfaceTableSeed = !surfaceTableSeedState?.surfaceTable?.schema;
-      }
-      const renderRowsStartedAtMs = nowMs();
-      renderRowsExecution = await extractSphRenderRowsWebGpu({
-        device: resolvedDeviceResult.device,
-        sphParticleState: nextSphParticleState,
-        mlsMpmParticleState: nextMlsMpmParticleState,
-        sphParticleUpload: nextSphUpload,
-        mlsMpmParticleUpload: nextMlsMpmUpload,
-        sourceStateBuffer: nextSphUpload.stateBuffer,
-        sourceThermoBuffer: nextSphUpload.thermoBuffer,
-        sourceIdentityBuffer: nextSphUpload.identityBuffer || null,
-        sourceMechanicsBuffer: nextMlsMpmUpload?.mechanicsBuffer || null,
-        schroederSpatialSourceFamily,
-        retainRenderRowsBuffer: true,
-        readbackMode: needsSurfaceTableSeed ? 'full-parity-readback' : SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-        ...renderDomainExtractionOptions(currentRenderDomainCounts)
-      });
-      if (!materialInterfacePublicationIsCurrent()) {
-        return staleMaterialInterfaceState();
-      }
-      materialInterfaceRefreshStageMs.renderRowsMs = nowMs() - renderRowsStartedAtMs;
-      if (surfaceTableSeedState?.materialInterfaceSurfaceTableSeedStatus) {
-        renderRowsExecution.materialInterfaceSurfaceTableSeedStatus =
-          surfaceTableSeedState.materialInterfaceSurfaceTableSeedStatus;
-        renderRowsExecution.materialInterfaceSurfaceTableSeedSource =
-          surfaceTableSeedState.materialInterfaceSurfaceTableSeedSource ?? null;
-      }
-      const hasRenderRowsReadback = renderRowsExecution.renderRows instanceof Float32Array
-        && renderRowsExecution.renderRows.length > 0;
-      if (needsSurfaceTableSeed && hasRenderRowsReadback) {
-        const decoded = decodeSphRenderRows(renderRowsExecution.renderRows, {
-          materialProperties: materialProperties || {},
-          reactionTable: sphReactionTable
-        });
-        const particleBatches = createContinuousSurfaceBatches({
-          positionsM: decoded.positionsM,
-          colorsRgb: decoded.colorsRgb,
-          materials: decoded.materials,
-          particleRadiiM: decoded.particleRadiiM,
-          boxEdgeM,
-          boxDimsM: dims,
-          smoothingLengthM: nextSphParticleState?.smoothingLengthM ?? null
-        });
-        const productEventSurfaceBatches = createProductEventSurfaceBatches({
-          baseBatches: particleBatches,
-          reactionSummary,
-          reactionTable: sphReactionTable,
-          materialProperties,
-          smoothingLengthM: nextSphParticleState?.smoothingLengthM ?? null
-        });
-        const fieldBatches = createResidentRenderSurfaceBatches({
-          particleBatches,
-          productEventSurfaceBatches,
-          materialProperties,
-          reactionTable: sphReactionTable,
-          smoothingLengthM: nextSphParticleState?.smoothingLengthM ?? null
-        });
-        readbackSurfaceState = createResidentRenderSurfaceState({
-          particleBatches,
-          fieldBatches,
-          emissiveByMaterial: decoded.emissiveByMaterial,
-          emissiveTemperatureByMaterial: decoded.emissiveTemperatureByMaterial ?? null,
-          materialProperties
-        });
-      }
-      const materialInterfaceSurfaceState = readbackSurfaceState
-        || surfaceTableSeedState
-        || sphResidentRenderSurfaceState;
-      const surfaceTable = materialInterfaceSurfaceState?.surfaceTable;
-      if (!surfaceTable?.schema) {
-        return completeMaterialInterfaceState({
-          schema: 'peercompute.ulg.sph-material-interface-field.v0',
-          status: 'resident-material-interface-surface-table-unavailable',
-          source,
-          sourceCadence,
-          reason: 'resident surface table is not available',
-          particleCount: nextSphParticleState.particleCount,
-          renderRowsReadback: Boolean(renderRowsExecution.renderRowsReadback),
-          materialInterfaceSurfaceTableSeedStatus:
-            surfaceTableSeedState?.materialInterfaceSurfaceTableSeedStatus ?? 'resident-material-interface-surface-table-seed-unavailable',
-          materialInterfaceSurfaceTableSeedSource:
-            surfaceTableSeedState?.materialInterfaceSurfaceTableSeedSource ?? null,
-          surfaceCount: 0,
-          readySurfaceCount: 0,
-          totalSurfaceAreaM2: 0,
-          elementCount: 0,
-          elements: [],
-          gpuAuthoritativeState: false,
-          scientificValidation: false,
-          sphValidation: false,
-          surfaceExtractionValidation: false,
-          fullPhysicsValidation: false
-        });
-      }
-      const materialInterfaceSurfaceTable =
-        createMaterialInterfaceSurfaceTableForResidentState(materialInterfaceSurfaceState)
-        || surfaceTable;
-      // A caller-issued async publication guard can be invalidated while a
-      // GPU producer is in flight. Such work must use caller-local storage:
-      // otherwise a stale dispatch can overwrite or replace the persistent
-      // pool after reset even when its final scene publication is rejected.
-      const materialInterfaceSourceFieldRowsBufferPool =
-        typeof publicationGuard !== 'function'
-          ? ensureResidentMaterialInterfaceSourceFieldRowsBufferPool({
-              device: resolvedDeviceResult.device,
-              surfaceTable: materialInterfaceSurfaceTable
-            })
-          : null;
-      const sourceFieldStartedAtMs = nowMs();
-      interfaceSourceField = await buildSphMaterialInterfaceSourceFieldLocalWebGpu({
-        device: resolvedDeviceResult.device,
-        renderRows: renderRowsExecution.renderRows,
-        renderRowsBuffer: renderRowsExecution.renderRowsBuffer || null,
-        renderRowsSource: renderRowsExecution,
-        schroederSpatialSourceFamily,
-        // Unplaced reaction-product events are a conserved mass/pressure
-        // ledger, not resident material geometry. Feeding their deliberately
-        // visible render proxies into the physics interface extractor gives a
-        // sub-particle amount of H2/NaOH a whole coarse voxel of area and then
-        // applies gas traction to that fictitious surface. Only placed
-        // particles may own a mechanical interface; the event buffer remains
-        // available to the separate gas EOS producer above.
-        productEventBuffer: null,
-        productEventCount: 0,
-        surfaceTable: materialInterfaceSurfaceTable,
-        particleCount: renderRowsExecution.particleCount,
-        fieldPadding: FIELD_PADDING,
-        refEdgeM,
-        readbackMode: SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-        source,
-        sourceCadence,
-        waitForQueueCompletion: false,
-        deferCleanup: true,
-        targetFieldRowsBuffer: materialInterfaceSourceFieldRowsBufferPool?.buffer || null,
-        targetFieldRowsBufferByteLength: materialInterfaceSourceFieldRowsBufferPool?.byteLength ?? null
-      });
-      if (!materialInterfacePublicationIsCurrent()) {
-        return staleMaterialInterfaceState();
-      }
-      materialInterfaceRefreshStageMs.sourceFieldMs = nowMs() - sourceFieldStartedAtMs;
-      const candidateFieldStartedAtMs = nowMs();
-      const materialInterfaceField = await buildSphPhysicsMaterialInterfaceFieldWebGpu({
-        device: resolvedDeviceResult.device,
-        renderField: interfaceSourceField,
-        source,
-        sourceCadence,
-        candidateReadbackMode
-      });
-      if (!materialInterfacePublicationIsCurrent()) {
-        materialInterfaceField?.destroyMaterialInterfaceFieldBuffers?.({
-          reason: 'stale-material-interface-refresh-after-candidate-stage'
-        });
-        return staleMaterialInterfaceState();
-      }
-      const callerLocalSurfaceState = readbackSurfaceState || surfaceTableSeedState;
-      if (callerLocalSurfaceState && materialInterfacePublicationAllowed()) {
-        // This is the first global optical/render-surface mutation for this
-        // refresh. All asynchronous producers are complete and the caller's
-        // exact generation/token still owns publication, so reset cannot be
-        // crossed between validation and this synchronous commit.
-        rebuildOpticalStateForSurfaceBatches(
-          callerLocalSurfaceState.fieldBatches || [],
-          { materialProperties }
-        );
-        sphResidentRenderSurfaceState = callerLocalSurfaceState;
-        scene.userData.sphResidentRenderSurfaceState = callerLocalSurfaceState;
-      }
-      // Pressure/contact may consume the canonical ss-spatial-epoch directory
-      // only when these rows and the mechanics inputs came from one immutable
-      // pre-integration buffer family. Never manufacture epochs or buffer
-      // identity from host metadata after integration has advanced.
-      const spatialEpochProvenance = resolveSphMaterialInterfacePreIntegrationProvenance({
-        sphParticleState: nextSphParticleState,
-        mlsMpmParticleState: nextMlsMpmParticleState,
-        sphParticleUpload: nextSphUpload,
-        mlsMpmParticleUpload: nextMlsMpmUpload,
-        device: resolvedDeviceResult.device
-      });
-      materialInterfaceField.spatialEpochInterfaceProvenanceSchema =
-        spatialEpochProvenance.schema;
-      materialInterfaceField.spatialEpochInterfaceProvenanceStatus =
-        spatialEpochProvenance.status;
-      materialInterfaceField.spatialEpochInterfaceProvenanceReason =
-        spatialEpochProvenance.reason;
-      materialInterfaceField.spatialEpochInterfaceProvenanceBlockers = [
-        ...spatialEpochProvenance.blockers
-      ];
-      materialInterfaceField.spatialEpochPositionAuthority =
-        spatialEpochProvenance.positionAuthority;
-      materialInterfaceField.spatialEpochStorageGeneration =
-        spatialEpochProvenance.storageGeneration;
-      materialInterfaceField.spatialEpochPhysicsTick = spatialEpochProvenance.physicsTick;
-      materialInterfaceField.spatialEpochPhysicsSubstep = spatialEpochProvenance.physicsSubstep;
-      materialInterfaceField.spatialEpochPositionEpoch = spatialEpochProvenance.positionEpoch;
-      materialInterfaceField.spatialEpochTopologyEpoch = spatialEpochProvenance.topologyEpoch;
-      materialInterfaceField.spatialEpochChartEpoch = spatialEpochProvenance.chartEpoch;
-      materialInterfaceField.spatialEpochLevelEpoch = spatialEpochProvenance.levelEpoch;
-      materialInterfaceField.spatialEpochSupportEpoch = spatialEpochProvenance.supportEpoch;
-      materialInterfaceField.spatialEpochSourceCount = spatialEpochProvenance.particleCount;
-      materialInterfaceField.spatialEpochSourceStateBuffer =
-        spatialEpochProvenance.sourceStateBuffer;
-      materialInterfaceField.spatialEpochSourceThermoBuffer =
-        spatialEpochProvenance.sourceThermoBuffer;
-      materialInterfaceField.spatialEpochSourceIdentityBuffer =
-        spatialEpochProvenance.sourceIdentityBuffer;
-      materialInterfaceField.spatialEpochSourceMechanicsBuffer =
-        spatialEpochProvenance.sourceMechanicsBuffer;
-      materialInterfaceRefreshStageMs.candidateFieldMs = nowMs() - candidateFieldStartedAtMs;
-      materialInterfaceRefreshStageMs.totalMs = nowMs() - refreshStartedAtMs;
-      materialInterfaceField.materialInterfaceRefreshStageMs = materialInterfaceRefreshStageMs;
-      materialInterfaceField.materialInterfaceRefreshTotalMs = materialInterfaceRefreshStageMs.totalMs;
-      materialInterfaceField.renderRowsReadback = Boolean(renderRowsExecution.renderRowsReadback);
-      materialInterfaceField.renderRowsReadbackMode = renderRowsExecution.readbackMode ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTableSeedStatus =
-        surfaceTableSeedState?.materialInterfaceSurfaceTableSeedStatus
-        ?? sphResidentRenderSurfaceState?.materialInterfaceSurfaceTableSeedStatus
-        ?? (needsSurfaceTableSeed ? 'resident-material-interface-surface-table-seed-fallback-full-readback' : 'resident-material-interface-surface-table-reused');
-      materialInterfaceField.materialInterfaceSurfaceTableSeedSource =
-        surfaceTableSeedState?.materialInterfaceSurfaceTableSeedSource
-        ?? sphResidentRenderSurfaceState?.materialInterfaceSurfaceTableSeedSource
-        ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTableSeedReadbackFree =
-        Boolean(surfaceTableSeedState?.materialInterfaceSurfaceTableSeedStatus)
-        && renderRowsExecution.readbackMode === SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT
-        && renderRowsExecution.renderRowsReadback !== true;
-      materialInterfaceField.materialInterfaceSurfaceTableStatus =
-        materialInterfaceSurfaceTable.status ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTableSurfaceCount =
-        materialInterfaceSurfaceTable.surfaceCount ?? 0;
-      materialInterfaceField.materialInterfaceSurfaceTableTotalFieldCells =
-        materialInterfaceSurfaceTable.totalFieldCells ?? 0;
-      materialInterfaceField.materialInterfaceSurfaceTableMaxResolution =
-        materialInterfaceSurfaceTable.materialInterfaceMaxResolution ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTableMaxFieldCells =
-        materialInterfaceSurfaceTable.materialInterfaceMaxFieldCells ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTablePolicy =
-        materialInterfaceSurfaceTable.materialInterfaceSurfaceTablePolicy ?? null;
-      materialInterfaceField.materialInterfaceSurfaceTableCoarse =
-        Boolean(materialInterfaceSurfaceTable.materialInterfaceCoarseTable);
-      materialInterfaceField.residentSurfaceTableTotalFieldCells = surfaceTable.totalFieldCells ?? 0;
-      materialInterfaceField.interfaceSourceFieldSchema = interfaceSourceField.schema;
-      materialInterfaceField.schroederSpatialSourceFamily =
-        interfaceSourceField.schroederSpatialSourceFamily ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyStatus =
-        interfaceSourceField.schroederSpatialSourceFamilyStatus ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyRole =
-        interfaceSourceField.schroederSpatialSourceFamilyRole ?? null;
-      materialInterfaceField.schroederSpatialSourceGenerationId =
-        interfaceSourceField.schroederSpatialSourceGenerationId ?? null;
-      materialInterfaceField.schroederSpatialSuccessorEpochIdentity =
-        interfaceSourceField.schroederSpatialSuccessorEpochIdentity ?? null;
-      materialInterfaceField.schroederSpatialSourceFieldAuthority =
-        interfaceSourceField.sourceRenderField ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyAncestorGenerationId =
-        interfaceSourceField
-          .schroederSpatialSourceFamilyAncestorGenerationId ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyPositionAuthority =
-        interfaceSourceField
-          .schroederSpatialSourceFamilyPositionAuthority ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilySpatialQueryAuthority =
-        interfaceSourceField
-          .schroederSpatialSourceFamilySpatialQueryAuthority ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyPositionEpoch =
-        interfaceSourceField
-          .schroederSpatialSourceFamilyPositionEpoch ?? null;
-      materialInterfaceField.schroederSpatialSourceFamilyTopologyEpoch =
-        interfaceSourceField
-          .schroederSpatialSourceFamilyTopologyEpoch ?? null;
-      materialInterfaceField.interfaceSourceFieldStatus = interfaceSourceField.status;
-      materialInterfaceField.interfaceSourceFieldBackend = interfaceSourceField.backend ?? null;
-      materialInterfaceField.interfaceSourceFieldKernelScope = interfaceSourceField.kernelScope ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceLocal =
-        Boolean(interfaceSourceField.sourceLocalSourceField);
-      materialInterfaceField.interfaceSourceFieldSourceLocalEstimatedCellVisits =
-        interfaceSourceField.sourceLocalEstimatedCellVisits ?? null;
-      materialInterfaceField.interfaceSourceFieldDenseCellParticlePairs =
-        interfaceSourceField.sourceLocalDenseCellParticlePairs ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceLocalEstimatedVisitRatio =
-        interfaceSourceField.sourceLocalEstimatedVisitRatio ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceLocalSourceCount =
-        interfaceSourceField.sourceLocalSourceCount ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceLocalDensityScale =
-        interfaceSourceField.sourceLocalDensityScale ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceIndexStatus =
-        interfaceSourceField.sourceIndexFieldStatus ?? null;
-      materialInterfaceField.interfaceSourceFieldSourceIndexBufferRetained =
-        Boolean(interfaceSourceField.sourceIndexFieldBufferRetained);
-      materialInterfaceField.interfaceSourceFieldSourceIndexBufferByteLength =
-        interfaceSourceField.sourceIndexFieldBufferByteLength ?? 0;
-      materialInterfaceField.interfaceSourceFieldQueueCompletionStatus = interfaceSourceField.queueCompletionStatus ?? null;
-      materialInterfaceField.interfaceSourceFieldQueueCompletionMethod = interfaceSourceField.queueCompletionMethod ?? null;
-      materialInterfaceField.renderFieldReadback = Boolean(interfaceSourceField.sourceRenderFieldReadback);
-      materialInterfaceField.renderFieldReadbackMode = interfaceSourceField.sourceRenderFieldReadbackMode ?? null;
-      materialInterfaceField.renderFieldQueueCompletionStatus = interfaceSourceField.sourceRenderFieldQueueCompletionStatus ?? null;
-      materialInterfaceField.renderFieldQueueCompletionMethod = interfaceSourceField.sourceRenderFieldQueueCompletionMethod ?? null;
-      materialInterfaceField.interfaceSourceFieldRowsBufferBorrowed =
-        Boolean(interfaceSourceField.fieldRowsBufferBorrowed);
-      materialInterfaceField.interfaceSourceFieldRowsBufferReused =
-        Boolean(interfaceSourceField.fieldRowsBufferReused);
-      materialInterfaceField.interfaceSourceFieldRowsBufferPoolStatus =
-        materialInterfaceSourceFieldRowsBufferPool?.status ?? null;
-      materialInterfaceField.interfaceSourceFieldRowsBufferPoolReason =
-        materialInterfaceSourceFieldRowsBufferPool?.reason ?? null;
-      materialInterfaceField.interfaceSourceFieldRowsBufferPoolReused =
-        Boolean(materialInterfaceSourceFieldRowsBufferPool?.reused);
-      materialInterfaceField.interfaceSourceFieldRowsBufferPoolByteLength =
-        materialInterfaceSourceFieldRowsBufferPool?.byteLength ?? 0;
-      materialInterfaceField.interfaceSourceFieldRowsBufferPoolSummary =
-        materialInterfaceSourceFieldRowsBufferPool?.summary ?? null;
-      materialInterfaceField.gpuAuthoritativeState = true;
-      return completeMaterialInterfaceState(materialInterfaceField);
-    } catch (error) {
-      return completeMaterialInterfaceState({
-        schema: 'peercompute.ulg.sph-material-interface-field.v0',
-        status: 'resident-material-interface-error',
-        source,
-        sourceCadence,
-        reason: error instanceof Error ? error.message : String(error),
-        surfaceCount: 0,
-        readySurfaceCount: 0,
-        totalSurfaceAreaM2: 0,
-        elementCount: 0,
-        elements: [],
-        gpuAuthoritativeState: false,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      });
-    } finally {
-      interfaceSourceField?.releaseMaterialInterfaceSourceFieldLeases?.({
-        status: 'released-after-material-interface-extraction'
-      });
-      interfaceSourceField?.destroyMaterialInterfaceSourceFieldBuffers?.({
-        releaseLeases: true,
-        reason: 'material-interface-extraction-cleanup'
-      });
-      renderRowsExecution?.destroyRenderRowsBuffer?.();
-    }
-    } finally {
-      releaseResidentArtifactLease();
-    }
+  async function refreshSphResidentMaterialInterfaceState(...args) {
+    return refreshSphResidentMaterialInterfaceStateRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
-  async function refreshSphResidentPressureInterfaceState({
-    preferWebGpu = true,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    materialInterfaceField = sphResidentMaterialInterfaceState
-      ?? sphResidentPressureInterfaceState?.materialInterfaceField
-      ?? sphResidentRenderState?.materialInterfaceField
-      ?? null,
-    gasPressureSummary = null,
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    pressureInterfaceGasCellFieldAdmission = null,
-    pressureInterfaceGasCellFieldImport = null,
-    residentProductMass = null,
-    reactionSummary = null,
-    reactionTable = sphReactionTable,
-    gasCellEosProducerStageResult = null,
-    residentAuthorityHost = null,
-    residentComputeManagerMode = null,
-    pressureInterfaceGasCellFieldImportSourceTaskId = null,
-    pressureInterfaceGasCellFieldImportStateKey = null,
-    pressureInterfaceGasCellFieldImportExpectedSourceTaskId = null,
-    pressureInterfaceGasCellFieldImportExpectedSpatialGenerationId = null,
-    pressureInterfaceGasCellFieldImportExpectedEpochIdentity = null,
-    diagnosticGasProducerRefresh = false,
-    source = 'resident-pressure-interface-physics-refresh',
-    sourceCadence = null,
-    publicationGuard = null
-  } = {}) {
-    const releasePressureInterfaceArtifactLease = residentGpuArtifactRetirementBarrier.acquire();
-    try {
-    const pressureInterfacePublicationAllowed = () => {
-      if (typeof publicationGuard !== 'function') return true;
-      try {
-        return publicationGuard() === true;
-      } catch {
-        return false;
-      }
-    };
-    const stalePressureInterfaceState = () => ({
-      schema: 'peercompute.ulg.sph-pressure-interface-state.v0',
-      status: 'resident-pressure-interface-refresh-stale',
-      source,
-      sourceCadence,
-      reason: 'pressure-interface publication guard rejected stale work',
-      pressureInterfaceForceRowsBufferRetained: false,
-      pressureInterfaceGridForceAdmissionApproved: false,
-      scientificValidation: false,
-      gasValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    });
-    const effectiveResidentAuthorityHost = resolveSceneResidentAuthorityHost(residentAuthorityHost);
-    const resolvedDeviceResult = device
-      ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-      : (deviceResult || (preferWebGpu ? await requestCachedOpticalGpuDevice(overrideNavigatorRef) : null));
-    const resolvedDevice = device || resolvedDeviceResult?.device || null;
-    if (!pressureInterfacePublicationAllowed()) {
-      return stalePressureInterfaceState();
-    }
-    // Pressure/interface physics owns the retained gas source. Visual refresh
-    // is a read-only consumer of an already admitted exact-generation import;
-    // it must never manufacture a second producer chain merely because direct
-    // execution was selected.
-    const reusablePressureInterfaceGasCellFieldImport = pressureInterfaceGasCellFieldImport;
-    const suppliedImportReady = pressureInterfaceGasCellFieldImportReadyForScene(
-      reusablePressureInterfaceGasCellFieldImport,
-      {
-        expectedDevice: resolvedDevice,
-        expectedStateKey: pressureInterfaceGasCellFieldImportStateKey,
-        expectedSourceTaskId: pressureInterfaceGasCellFieldImportExpectedSourceTaskId,
-        expectedSpatialGasLedgerGenerationId:
-          pressureInterfaceGasCellFieldImportExpectedSpatialGenerationId,
-        expectedEpochIdentity: pressureInterfaceGasCellFieldImportExpectedEpochIdentity
-      }
-    );
-    let effectiveGasPressureSummaryForProducer = gasPressureSummary;
-    let spatialGasLedgerProducerStageRequest = null;
-    if (
-      diagnosticGasProducerRefresh === true
-      && !suppliedImportReady
-      && !gasCellEosProducerStageResult
-      && !pressureInterfaceSpatialGasSpeciesLedgerReady(pressureInterfaceSpatialGasSpeciesLedgerFromSummary(effectiveGasPressureSummaryForProducer))
-    ) {
-      spatialGasLedgerProducerStageRequest = await submitSceneSpatialGasLedgerProducerStageForPressureInterface({
-        residentAuthorityHost: effectiveResidentAuthorityHost,
-        gasPressureSummary,
-        residentProductMass,
-        reactionSummary,
-        reactionTable,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult,
-        cacheKey: pressureInterfaceGasCellFieldImportSourceTaskId
-          || `ulg:scene-spatial-gas-ledger-producer:${source}:${pressureInterfaceGasCellFieldImportStateKey || 'active'}`,
-        stateKey: pressureInterfaceGasCellFieldImportStateKey,
-        source,
-        sourceCadence,
-        sourceTaskId: pressureInterfaceGasCellFieldImportSourceTaskId,
-        sourceStage: 'residentProductMass',
-        boxDimsM: gasPressureSummary?.boxDimsM || dims
-      });
-      if (pressureInterfaceSpatialGasSpeciesLedgerReady(spatialGasLedgerProducerStageRequest?.spatialGasSpeciesLedger)) {
-        effectiveGasPressureSummaryForProducer = {
-          ...(gasPressureSummary || {}),
-          schema: gasPressureSummary?.schema || 'peercompute.ulg.sph-sealed-gas-pressure-summary.v0',
-          status: gasPressureSummary?.status || 'spatial-gas-ledger-producer-pressure-summary-local',
-          source: gasPressureSummary?.source || 'spatial-gas-ledger-producer-stage',
-          spatialGasSpeciesLedger: spatialGasLedgerProducerStageRequest.spatialGasSpeciesLedger,
-          spatialGasSpeciesLedgerSchema: spatialGasLedgerProducerStageRequest.spatialGasSpeciesLedger.schema,
-          spatialGasSpeciesLedgerStatus: spatialGasLedgerProducerStageRequest.spatialGasSpeciesLedger.status,
-          residentSpatialGasSpeciesLedgerStatus: 'resident-spatial-gas-species-ledger-available'
-        };
-      }
-    }
-    if (!pressureInterfacePublicationAllowed()) {
-      return stalePressureInterfaceState();
-    }
-    let effectiveGasCellEosProducerStageResult = gasCellEosProducerStageResult;
-    let gasCellEosProducerStageRequest = null;
-    if (
-      diagnosticGasProducerRefresh === true
-      && !suppliedImportReady
-      && !effectiveGasCellEosProducerStageResult
-    ) {
-      gasCellEosProducerStageRequest = await submitSceneGasCellEosProducerStageForPressureInterface({
-        residentAuthorityHost: effectiveResidentAuthorityHost,
-        gasPressureSummary: effectiveGasPressureSummaryForProducer,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult,
-        cacheKey: pressureInterfaceGasCellFieldImportSourceTaskId
-          || `ulg:scene-gas-cell-eos-producer:${source}:${pressureInterfaceGasCellFieldImportStateKey || 'active'}`,
-        stateKey: pressureInterfaceGasCellFieldImportStateKey,
-        source,
-        sourceCadence,
-        sourceTaskId: pressureInterfaceGasCellFieldImportSourceTaskId,
-        sourceStage: 'residentGasPressure'
-      });
-      if (gasCellEosProducerStageRequest?.gasCellEosProducerStageResultReady) {
-        effectiveGasCellEosProducerStageResult = gasCellEosProducerStageRequest.gasCellEosProducerStageResult;
-      }
-    }
-    // Every path above this point that can yield has completed. Recheck the
-    // caller-issued publication admission before invoking authority-host
-    // publishers, allocating retained force rows, or mutating scene state.
-    // JavaScript run-to-completion then makes the remaining publication
-    // transaction atomic with respect to reset/invalidation callbacks.
-    if (!pressureInterfacePublicationAllowed()) {
-      return stalePressureInterfaceState();
-    }
-    const pressureInterfaceGasCellFieldImportPublication = reusablePressureInterfaceGasCellFieldImport
-      ? {
-          schema: 'peercompute.ulg.sph-scene-pressure-interface-gas-cell-field-import-publication.v0',
-          status: suppliedImportReady
-            ? 'pressure-interface-gas-cell-field-import-reused'
-            : 'pressure-interface-gas-cell-field-import-supplied-not-ready',
-          blocker: suppliedImportReady
-            ? null
-            : (reusablePressureInterfaceGasCellFieldImport.status || 'pressure-interface-gas-cell-field-import-not-ready'),
-          source,
-          sourceCadence,
-          pressureInterfaceGasCellFieldImport: reusablePressureInterfaceGasCellFieldImport,
-          pressureInterfaceGasCellFieldImportReady: suppliedImportReady,
-          pressureInterfaceGasCellFieldImportSchema: reusablePressureInterfaceGasCellFieldImport.schema || null,
-          pressureInterfaceGasCellFieldImportStatus: reusablePressureInterfaceGasCellFieldImport.status || null,
-          pressureInterfaceGasCellFieldImportSourceHotBufferKey: reusablePressureInterfaceGasCellFieldImport.sourceHotBufferKey || null,
-          pressureInterfaceGasCellFieldAdmission: reusablePressureInterfaceGasCellFieldImport.pressureInterfaceGasCellFieldAdmission
-            || reusablePressureInterfaceGasCellFieldImport.admission
-            || null,
-          pressureInterfaceGasCellFieldAdmissionSchema: (
-            reusablePressureInterfaceGasCellFieldImport.pressureInterfaceGasCellFieldAdmission
-            || reusablePressureInterfaceGasCellFieldImport.admission
-          )?.schema || null,
-          pressureInterfaceGasCellFieldAdmissionStatus: (
-            reusablePressureInterfaceGasCellFieldImport.pressureInterfaceGasCellFieldAdmission
-            || reusablePressureInterfaceGasCellFieldImport.admission
-          )?.status || null,
-          pressureInterfaceGasCellFieldAdmissionApproved: (
-            reusablePressureInterfaceGasCellFieldImport.pressureInterfaceGasCellFieldAdmission
-            || reusablePressureInterfaceGasCellFieldImport.admission
-          )?.gasCellFieldConsumptionApproved === true,
-          retainedGasPressureBufferRefs: [...(reusablePressureInterfaceGasCellFieldImport.retainedGasPressureBufferRefs || [])],
-          workerRetainedGasPressureBufferRefs: [...(reusablePressureInterfaceGasCellFieldImport.workerRetainedGasPressureBufferRefs || [])],
-          authoritativeStateMutation: false,
-          stateManagerAdmissionRequired: true,
-          scientificValidation: false,
-          gasValidation: false,
-          sphValidation: false,
-          fullPhysicsValidation: false
-        }
-      : publishScenePressureInterfaceGasCellFieldImportSource({
-          residentAuthorityHost: effectiveResidentAuthorityHost,
-          gasPressureSummary: effectiveGasPressureSummaryForProducer,
-          gasCellEosProducerStageResult: effectiveGasCellEosProducerStageResult,
-          pressureInterfaceGasCellFieldAdmission,
-          cacheKey: pressureInterfaceGasCellFieldImportSourceTaskId
-            || `ulg:scene-pressure-interface-gas-cell-field-import:${source}:${pressureInterfaceGasCellFieldImportStateKey || 'active'}`,
-          stateKey: pressureInterfaceGasCellFieldImportStateKey,
-          source,
-          sourceCadence,
-          sourceTaskId: pressureInterfaceGasCellFieldImportSourceTaskId,
-          sourceStage: 'residentGasPressure',
-          allowSummaryGasCellFieldImport: false
-        });
-    const effectivePressureInterfaceGasCellFieldImport = pressureInterfaceGasCellFieldImportPublication
-      ?.pressureInterfaceGasCellFieldImportReady
-      ? pressureInterfaceGasCellFieldImportPublication.pressureInterfaceGasCellFieldImport
-      : null;
-    const normalizedPressureInterfaceGasCellFieldImport = normalizePressureInterfaceGasCellFieldImport(
-      effectivePressureInterfaceGasCellFieldImport
-    );
-    const retainedPressureInterfaceGasCellField =
-      retainedGasCellFieldMetadataFromImport(normalizedPressureInterfaceGasCellFieldImport);
-    const effectivePressureInterfaceGasCellField =
-      effectivePressureInterfaceGasCellFieldImport?.gasCellFieldSnapshot
-      || effectivePressureInterfaceGasCellFieldImport?.gasCellField
-      || retainedPressureInterfaceGasCellField
-      || null;
-    const effectiveGasPressureSummary = effectivePressureInterfaceGasCellField && effectiveGasPressureSummaryForProducer
-      ? {
-          ...effectiveGasPressureSummaryForProducer,
-          gasCellField: effectivePressureInterfaceGasCellField,
-          pressureFeedback: effectiveGasPressureSummaryForProducer.pressureFeedback
-            ? {
-                ...effectiveGasPressureSummaryForProducer.pressureFeedback,
-                gasCellField: effectivePressureInterfaceGasCellField
-              }
-            : effectiveGasPressureSummaryForProducer.pressureFeedback
-        }
-      : effectiveGasPressureSummaryForProducer;
-    const pressureFeedback = pressureFeedbackFromGasPressureSummary(effectiveGasPressureSummary);
-    const pressureInterfaceCoupling = gasPressureInterfaceCouplingSummary({
-      pressureFeedback,
-      materialInterfaceField
-    });
-    const pressureInterfaceForcePreview = gasPressureInterfaceForcePreview({
-      pressureFeedback,
-      materialInterfaceField,
-      pressureInterfaceCoupling
-    });
-    const pressureInterfaceForceSolver = gasPressureInterfaceForceSolver({
-      pressureFeedback,
-      materialInterfaceField,
-      pressureInterfaceCoupling
-    });
-    const directPressureInterfaceGridForceAdmission =
-      residentComputeManagerMode === 'direct'
-      ? createDirectResidentPressureInterfaceGridForceAdmission({
-          pressureInterfaceForceSolver,
-          strictReactionGate: effectiveGasPressureSummary?.strictReactionGate || null,
-          producerDeviceId: webGpuDeviceId(resolvedDevice),
-          residentComputeManagerMode
-        })
-      : null;
-    // Never let an older direct admission authorize a current solver whose
-    // gate is missing or blocked. Non-direct manager publications retain their
-    // existing commit/admission path.
-    const effectivePressureInterfaceGridForceAdmission =
-      selectPressureInterfaceGridForceAdmissionForExecutionMode({
-        residentComputeManagerMode,
-        directAdmission: directPressureInterfaceGridForceAdmission,
-        priorAdmission: pressureInterfaceGridForceAdmission
-      });
-    const admittedPressureInterfaceForceSolver = admitPressureInterfaceForceSolverForGridUpload({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission: effectivePressureInterfaceGridForceAdmission,
-      device: resolvedDevice
-    });
-    const pressureInterfaceForceRowsUploadForState = uploadPressureInterfaceForceRowsBuffer({
-      pressureInterfaceForceSolver: admittedPressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission: effectivePressureInterfaceGridForceAdmission,
-      device: resolvedDevice
-    });
-    const state = buildSphResidentPressureInterfaceStateSummary({
-      materialInterfaceField,
-      gasPressureSummary: effectiveGasPressureSummary,
-      pressureInterfaceCoupling,
-      pressureInterfaceForcePreview,
-      pressureInterfaceForceSolver: admittedPressureInterfaceForceSolver,
-      pressureInterfaceForceRowsUpload: pressureInterfaceForceRowsUploadForState,
-      pressureInterfaceGridForceAdmission: effectivePressureInterfaceGridForceAdmission,
-      pressureInterfaceGasCellFieldImportPublication,
-      spatialGasLedgerProducerStageRequest,
-      gasCellEosProducerStageRequest,
-      source,
-      sourceCadence
-    });
-    scene.userData.sphPressureInterfaceGasCellFieldImportPublication = pressureInterfaceGasCellFieldImportPublication;
-    scene.userData.sphPressureInterfaceGasCellFieldImport = state.pressureInterfaceGasCellFieldImport || null;
-    return publishSphResidentPressureInterfaceState(state);
-    } finally {
-      releasePressureInterfaceArtifactLease();
-    }
+  async function refreshSphResidentPressureInterfaceState(...args) {
+    return refreshSphResidentPressureInterfaceStateRecord(interfaceOpticalRunnerCtx, ...args);
   }
 
   function sphThermalResponseGraphSignature({
@@ -6263,337 +4347,12 @@ export function createSphPhaseScene(container, {
     ].filter(Boolean))];
   }
 
-  function destroyCapturedMlsMpmResidentExecutionArtifacts({
-    residentSteps = null,
-    residentStep = null,
-    p2gGridProjection = null,
-    gridUpdate = null,
-    g2pReconstruction = null,
-    preserveResidentProductMassHandles = [],
-    preserveBuffers = [],
-    queueOrderedFinalConsumer = null
-  } = {}) {
-    if (residentSteps) {
-      destroyMlsMpmResidentStepsBuffers(residentSteps, {
-        preserveResidentProductMassHandles,
-        preserveBuffers,
-        queueOrderedFinalConsumer
-      });
-    } else if (residentStep) {
-      destroyMlsMpmResidentStepBuffers(residentStep, {
-        preserveResidentProductMassHandles,
-        preserveBuffers,
-        queueOrderedFinalConsumer
-      });
-    } else {
-      const preserved = new Set((preserveBuffers || []).filter(Boolean));
-      const destroyUnlessPreserved = (buffer) => {
-        if (!buffer || preserved.has(buffer)) return;
-        buffer.destroy?.();
-      };
-      destroyUnlessPreserved(p2gGridProjection?.gpuResult?.gridBuffer);
-      destroyUnlessPreserved(p2gGridProjection?.gridBuffer);
-      destroyUnlessPreserved(gridUpdate?.gpuResult?.updatedGridBuffer);
-      destroyUnlessPreserved(gridUpdate?.updatedGridBuffer);
-      if (g2pReconstruction?.destroyOutputParticleBuffers) {
-        g2pReconstruction.destroyOutputParticleBuffers();
-      } else {
-        g2pReconstruction?.gpuResult?.destroyOutputParticleBuffers?.();
-      }
-    }
+  function destroyCapturedMlsMpmResidentExecutionArtifacts(...args) {
+    return destroyCapturedMlsMpmResidentExecutionArtifactsRecord(workerOffscreenContinuationCtx, ...args);
   }
 
-  function clearMlsMpmResidentExecutionArtifacts({
-    preserveResidentProductMassHandles = [],
-    preserveBuffers = [],
-    deferDevice = null,
-    queueOrderedFinalConsumer = null
-  } = {}) {
-    const captured = {
-      residentSteps: mlsMpmResidentSteps,
-      residentStep: mlsMpmResidentStep,
-      p2gGridProjection: mlsMpmP2gGridProjection,
-      gridUpdate: mlsMpmGridUpdate,
-      g2pReconstruction: mlsMpmG2pReconstruction
-    };
-    const activeSchroederProxyExecutorBuffers =
-      sphResidentSurfaceDrawRenderBridge?.schroederRenderProxyNativeExecutor?.drawCommands
-        ?.map((command) => command?.retainedBuffer)
-        .filter(Boolean)
-      || [];
-    const leasedSchroederProxyExecutorBuffers =
-      [...activeSchroederRenderProxyRetainedBufferLeases]
-        .flatMap((lease) => lease?.buffers || [])
-        .filter(Boolean);
-    const persistentPressureGasCellBuffer = pressureInterfaceGasCellFieldImportBuffer(
-      sphResidentPressureInterfaceState
-        ?.pressureInterfaceGasCellFieldImportPublication
-        ?.pressureInterfaceGasCellFieldImport
-    );
-    const capturedResidentExecution = captured.residentSteps || captured.residentStep || null;
-    const queueOrderedCleanupRecord =
-      capturedResidentExecution
-        ? residentExecutionCleanupClaimRecords.get(capturedResidentExecution)
-          ?? null
-        : null;
-    const effectiveQueueOrderedFinalConsumer =
-      queueOrderedFinalConsumer
-      ?? queueOrderedCleanupRecord?.finalConsumer
-      ?? null;
-    const normalizedPreserveBuffers = [...new Set([
-      ...(preserveBuffers || []).filter(Boolean),
-      ...(
-        effectiveQueueOrderedFinalConsumer
-          ? []
-          : activeSchroederProxyExecutorBuffers
-      ),
-      ...(
-        effectiveQueueOrderedFinalConsumer
-          ? []
-          : leasedSchroederProxyExecutorBuffers
-      ),
-      persistentPressureGasCellBuffer
-    ].filter(Boolean))];
-    const normalizedPreserveResidentProductMassHandles = [...new Set(
-      (preserveResidentProductMassHandles || []).filter(Boolean)
-    )];
-    const capturedResidentFinalStep = capturedResidentExecution?.finalStep || capturedResidentExecution;
-    const capturedResidentUploads = capturedResidentExecution?.nextParticleUploads
-      || capturedResidentFinalStep?.nextParticleUploads
-      || null;
-    const capturedSchroederSuccessorSourceFamilies =
-      schroederSpatialSuccessorSourceFamiliesFromResidentExecution(
-        capturedResidentExecution
-      );
-    const capturedResidentDevice = webGpuBufferDevice(
-      capturedResidentUploads?.sphParticleUpload?.stateBuffer
-    )
-      || webGpuBufferDevice(capturedResidentUploads?.mlsMpmParticleUpload?.mechanicsBuffer)
-      || webGpuBufferDevice(
-        captured.p2gGridProjection?.gpuResult?.gridBuffer
-        || captured.p2gGridProjection?.gridBuffer
-      )
-      || webGpuBufferDevice(
-        captured.gridUpdate?.gpuResult?.updatedGridBuffer
-        || captured.gridUpdate?.updatedGridBuffer
-      )
-      || webGpuBufferDevice(
-        captured.g2pReconstruction?.gpuResult?.stateBuffer
-        || captured.g2pReconstruction?.stateBuffer
-      );
-    mlsMpmP2gGridProjection = null;
-    mlsMpmP2gGridProjectionSignature = null;
-    scene.userData.mlsMpmP2gGridProjection = null;
-    mlsMpmGridUpdate = null;
-    mlsMpmGridUpdateSignature = null;
-    scene.userData.mlsMpmGridUpdate = null;
-    mlsMpmG2pReconstruction = null;
-    mlsMpmG2pReconstructionSignature = null;
-    scene.userData.mlsMpmG2pReconstruction = null;
-    mlsMpmResidentStep = null;
-    mlsMpmResidentStepSignature = null;
-    scene.userData.mlsMpmResidentStep = null;
-    mlsMpmResidentSteps = null;
-    mlsMpmResidentStepsSignature = null;
-    scene.userData.mlsMpmResidentSteps = null;
-    scene.userData.schroederPhaseVolumeDiagnostics = null;
-    scene.userData.schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    schroederParticleStorageAdoptionGuardState = null;
-    scene.userData.schroederRenderSource = null;
-    scene.userData.schroederRenderProxyDescriptorPlan = null;
-    scene.userData.schroederRenderProxyVisibleConsumer = null;
-    scene.userData.schroederRenderProxyDrawSource = null;
-    scene.userData.schroederRenderProxyBackendSelection = null;
-    renderer.userData.schroederPhaseVolumeDiagnostics = null;
-    renderer.userData.schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    renderer.userData.schroederRenderSource = null;
-    renderer.userData.schroederRenderProxyDescriptorPlan = null;
-    renderer.userData.schroederRenderProxyVisibleConsumer = null;
-    renderer.userData.schroederRenderProxyDrawSource = null;
-    renderer.userData.schroederRenderProxyBackendSelection = null;
-    if (queueOrderedCleanupRecord) {
-      queueOrderedCleanupRecord.cleanupState.preserveBuffers =
-        normalizedPreserveBuffers;
-      queueOrderedCleanupRecord.cleanupState
-        .preserveResidentProductMassHandles =
-          normalizedPreserveResidentProductMassHandles;
-    }
-    const cleanup = queueOrderedCleanupRecord?.cleanup
-      ?? (() => destroyCapturedMlsMpmResidentExecutionArtifacts({
-        ...captured,
-        preserveResidentProductMassHandles:
-          normalizedPreserveResidentProductMassHandles,
-        preserveBuffers: normalizedPreserveBuffers
-      }));
-    const cleanupDevice = capturedResidentDevice || deferDevice;
-    const scheduleCleanup = () => {
-      if (queueOrderedCleanupRecord) {
-        queueOrderedCleanupRecord.cleanupState
-          .queueOrderedFinalConsumer =
-            effectiveQueueOrderedFinalConsumer;
-      }
-      const exactQueueOrderedCleanup = Boolean(
-        queueOrderedCleanupRecord
-        && effectiveQueueOrderedFinalConsumer
-      );
-      if (queueOrderedCleanupRecord && !exactQueueOrderedCleanup) {
-        cancelQueueOrderedCleanupClaim(
-          queueOrderedCleanupRecord.producerClaim,
-          cleanupDevice,
-          {
-            producerOutput: queueOrderedCleanupRecord.producerOutput,
-            cleanup
-          }
-        );
-      }
-      const scheduled = residentGpuArtifactRetirementBarrier.retire({
-        device: cleanupDevice,
-        cleanup,
-        submissionObserved: true,
-        ...(exactQueueOrderedCleanup
-          ? {
-              queueOrderedFinalConsumer:
-                effectiveQueueOrderedFinalConsumer,
-              producerClaim:
-                queueOrderedCleanupRecord.producerClaim,
-              producerOutput:
-                queueOrderedCleanupRecord.producerOutput,
-              producerFamily: 'sph-scene-resident-execution'
-            }
-          : {})
-      });
-      if (queueOrderedCleanupRecord) {
-        residentExecutionCleanupClaimRecords.delete(
-          queueOrderedCleanupRecord.producerOutput
-        );
-      }
-      return scheduled;
-    };
-    if (capturedSchroederSuccessorSourceFamilies.length === 0) {
-      scheduleCleanup();
-      return;
-    }
-
-    const pendingCleanup = {
-      cleanupDevice,
-      cleanup,
-      sourceFamilies: capturedSchroederSuccessorSourceFamilies,
-      retirementPromises: [],
-      status: 'successor-source-family-retirement-requested'
-    };
-    pendingSchroederSuccessorRetirementCleanups.add(pendingCleanup);
-    const publishRetirementStatus = (status, extra = {}) => {
-      pendingCleanup.status = status;
-      const summary = {
-        schema:
-          'peercompute.ulg.sph-scene-successor-source-family-retirement.v0',
-        status,
-        sourceFamilyCount:
-          capturedSchroederSuccessorSourceFamilies.length,
-        pendingCleanupCount:
-          pendingSchroederSuccessorRetirementCleanups.size,
-        ...extra
-      };
-      scene.userData.schroederSuccessorSourceFamilyRetirement = summary;
-      renderer.userData.schroederSuccessorSourceFamilyRetirement = summary;
-    };
-    const maxRetirementFenceAttempts = 3;
-    const requestRetirement = (ownerFence, attempt = 1) => {
-      try {
-        pendingCleanup.retirementPromises =
-          capturedSchroederSuccessorSourceFamilies.map(
-            (sourceFamily) =>
-              retireSchroederSpatialSuccessorSourceFamilyAfterLeases(
-                sourceFamily,
-                {
-                  device: cleanupDevice,
-                  reason: 'scene resident execution cleared or superseded',
-                  after: ownerFence
-                }
-              )
-          );
-      } catch (error) {
-        publishRetirementStatus(
-          'successor-source-family-retirement-request-failed',
-          {
-            attempt,
-            error: error instanceof Error ? error.message : String(error)
-          }
-        );
-        return;
-      }
-      publishRetirementStatus(
-        'successor-source-family-retirement-pending',
-        { attempt }
-      );
-      Promise.all(pendingCleanup.retirementPromises).then(
-        (receipts) => {
-          const settled = receipts.every(
-            (receipt) => receipt?.settled === true
-          );
-          if (!settled && attempt < maxRetirementFenceAttempts) {
-            let replacementFence;
-            try {
-              replacementFence = cleanupDevice?.queue
-                ?.onSubmittedWorkDone?.();
-            } catch (error) {
-              replacementFence = Promise.reject(error);
-            }
-            if (replacementFence?.then) {
-              publishRetirementStatus(
-                'successor-source-family-retirement-fence-retrying',
-                {
-                  attempt,
-                  receiptStatuses: receipts.map(
-                    (receipt) => receipt?.status ?? 'missing-receipt'
-                  )
-                }
-              );
-              requestRetirement(replacementFence, attempt + 1);
-              return;
-            }
-          }
-          if (!settled) {
-            publishRetirementStatus(
-              'successor-source-family-retirement-fence-retry-required',
-              {
-                attempt,
-                receiptStatuses: receipts.map(
-                  (receipt) => receipt?.status ?? 'missing-receipt'
-                )
-              }
-            );
-            return;
-          }
-          scheduleCleanup();
-          pendingSchroederSuccessorRetirementCleanups.delete(pendingCleanup);
-          publishRetirementStatus(
-            'successor-source-family-retired-cleanup-scheduled',
-            {
-              attempt,
-              receiptStatuses: receipts.map(
-                (receipt) => receipt?.status ?? 'missing-receipt'
-              ),
-              pendingCleanupCount:
-                pendingSchroederSuccessorRetirementCleanups.size
-            }
-          );
-        },
-        (error) => {
-          publishRetirementStatus(
-            'successor-source-family-retirement-failed',
-            {
-              attempt,
-              error: error instanceof Error ? error.message : String(error)
-            }
-          );
-        }
-      );
-    };
-    // Mounted draw work owns exact source-family leases, and the generic
-    // resident artifact barrier below owns remaining scene submissions. The
-    // already-drained owner path can therefore start from a settled fence.
-    requestRetirement(Promise.resolve());
+  function clearMlsMpmResidentExecutionArtifacts(...args) {
+    return clearMlsMpmResidentExecutionArtifactsRecord(workerOffscreenContinuationCtx, ...args);
   }
 
   function residentExecutionMatchesDevice(execution, device) {
@@ -6613,95 +4372,8 @@ export function createSphPhaseScene(container, {
       && residentProductMassDevice(residentProductMass) === device;
   }
 
-  function advanceMlsMpmResidentExecutionGeneration(reason = 'resident-state-reset') {
-    const supersededPendingExecutions = [
-      pendingMlsMpmResidentStep?.promise,
-      pendingMlsMpmResidentSteps?.promise
-    ].filter(Boolean);
-    const supersededPublishedExecutions = [
-      mlsMpmResidentStep,
-      mlsMpmResidentSteps
-    ].filter(Boolean);
-    const previousSettlement = mlsMpmResidentExecutionGenerationHandoffPromise;
-    mlsMpmResidentExecutionGeneration += 1;
-    mlsMpmResidentPublicationRequestGate.invalidate();
-    pendingMlsMpmResidentStep = null;
-    pendingMlsMpmResidentSteps = null;
-    if (
-      previousSettlement?.then
-      || supersededPendingExecutions.length > 0
-      || supersededPublishedExecutions.length > 0
-    ) {
-      const handoffSerial =
-        mlsMpmResidentExecutionGenerationHandoffSerial + 1;
-      mlsMpmResidentExecutionGenerationHandoffSerial = handoffSerial;
-      const handoffPromise = settleSupersededMlsMpmResidentExecutions({
-        previousSettlement,
-        pendingExecutions: supersededPendingExecutions,
-        publishedExecutions: supersededPublishedExecutions
-      });
-      handoffPromise.catch(() => {});
-      mlsMpmResidentExecutionGenerationHandoffPromise = handoffPromise;
-      scene.userData.mlsMpmResidentExecutionGenerationHandoff = {
-        schema:
-          'peercompute.ulg.sph-scene-resident-execution-generation-handoff.v0',
-        status: 'resident-execution-generation-handoff-pending',
-        reason,
-        generation: mlsMpmResidentExecutionGeneration,
-        handoffSerial,
-        pendingExecutionCount: supersededPendingExecutions.length,
-        publishedExecutionCount: supersededPublishedExecutions.length,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        phaseChangeValidation: false,
-        fullPhysicsValidation: false
-      };
-      handoffPromise.then(
-        () => {
-          if (
-            mlsMpmResidentExecutionGenerationHandoffPromise !== handoffPromise
-          ) return;
-          mlsMpmResidentExecutionGenerationHandoffPromise = null;
-          scene.userData.mlsMpmResidentExecutionGenerationHandoff = {
-            ...scene.userData.mlsMpmResidentExecutionGenerationHandoff,
-            status: 'resident-execution-generation-handoff-complete',
-            updatedAtMs: nowMs()
-          };
-        },
-        (error) => {
-          if (
-            mlsMpmResidentExecutionGenerationHandoffPromise !== handoffPromise
-          ) return;
-          scene.userData.mlsMpmResidentExecutionGenerationHandoff = {
-            ...scene.userData.mlsMpmResidentExecutionGenerationHandoff,
-            status: 'resident-execution-generation-handoff-failed',
-            error: error instanceof Error ? error.message : String(error),
-            updatedAtMs: nowMs()
-          };
-        }
-      );
-    }
-    schroederPhaseVolumeAssignmentOverlayFeedback
-      ?.releaseSchroederPhaseVolumeOverlayTransfer?.({
-        reason: `phase-volume-overlay-generation-invalidated:${reason}`
-      });
-    schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    scene.userData.schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    renderer.userData.schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    scene.userData.mlsMpmResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-    scene.userData.mlsMpmResidentExecutionInvalidation = {
-      schema: 'peercompute.ulg.sph-scene-resident-execution-invalidation.v0',
-      status: 'resident-execution-generation-advanced',
-      reason,
-      generation: mlsMpmResidentExecutionGeneration,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    };
-    return mlsMpmResidentExecutionGeneration;
+  function advanceMlsMpmResidentExecutionGeneration(...args) {
+    return advanceMlsMpmResidentExecutionGenerationRecord(workerOffscreenContinuationCtx, ...args);
   }
 
   function residentExecutionGenerationIsStale(startGeneration) {
@@ -6912,61 +4584,8 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function retainSchroederRenderProxyRetainedBufferOwner(localResolver) {
-    const owner = localResolver?.retainedBufferOwner ?? null;
-    const releaseRetainedBuffers = localResolver?.releaseRetainedBuffers;
-    if (
-      !owner
-      || (typeof owner !== 'object' && typeof owner !== 'function')
-      || typeof releaseRetainedBuffers !== 'function'
-    ) {
-      return null;
-    }
-    let ownerLease = schroederRenderProxyRetainedBufferOwnerLeases.get(owner);
-    if (!ownerLease) {
-      ownerLease = {
-        owner,
-        leaseCount: 0,
-        releaseRetainedBuffers,
-        released: false
-      };
-      schroederRenderProxyRetainedBufferOwnerLeases.set(owner, ownerLease);
-    }
-    ownerLease.leaseCount += 1;
-    const buffers = Object.freeze(
-      [...(localResolver.retainedBufferResolver?.values?.() || [])]
-        .map((entry) => entry?.buffer || entry?.gpuBuffer || null)
-        .filter(Boolean)
-    );
-    let closed = false;
-    let releasing = false;
-    const lease = {
-      schema:
-        'peercompute.ulg.sph-schroeder-render-proxy-retained-buffer-lease.v0',
-      owner,
-      buffers,
-      release(options = {}) {
-        if (closed || releasing) return false;
-        if (ownerLease.leaseCount <= 1 && !ownerLease.released) {
-          releasing = true;
-          try {
-            ownerLease.releaseRetainedBuffers(options);
-          } finally {
-            releasing = false;
-          }
-        }
-        closed = true;
-        activeSchroederRenderProxyRetainedBufferLeases.delete(lease);
-        ownerLease.leaseCount = Math.max(0, ownerLease.leaseCount - 1);
-        if (ownerLease.leaseCount === 0 && !ownerLease.released) {
-          ownerLease.released = true;
-          schroederRenderProxyRetainedBufferOwnerLeases.delete(owner);
-        }
-        return true;
-      }
-    };
-    activeSchroederRenderProxyRetainedBufferLeases.add(lease);
-    return Object.freeze(lease);
+  function retainSchroederRenderProxyRetainedBufferOwner(...args) {
+    return retainSchroederRenderProxyRetainedBufferOwnerRecord(candidateCommitSchedulerCtx, ...args);
   }
 
   function publishSchroederRenderProxyNativeExecutorBridgeDiagnostics(
@@ -6993,162 +4612,8 @@ export function createSphPhaseScene(container, {
       schroederRenderProxyNativeExecutorDrawInstanceCount(executor);
   }
 
-  function refreshSchroederRenderProxyNativeExecutorForBridge(bridge, {
-    surfaceDraw = sphResidentSurfaceDraw,
-    reason = 'native-surface-render-pass',
-    candidateLocal = false,
-    exactDrawSource = undefined,
-    exactResidentExecution = undefined,
-    exactFinalStep = undefined,
-    exactResidentRenderSource = undefined
-  } = {}) {
-    if (!bridge || bridge.rendererBridge !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) {
-      return null;
-    }
-    // No-overlay policy: the Schroeder render proxy is a diagnostic marker
-    // layer drawn onto the production canvas. It is opt-in only - and when
-    // disabled it must not even build an executor (its signature-cached draw
-    // commands bind retained buffers once and were observed frozen at the
-    // drop's initial position for the whole run).
-    if (scene.userData.sphSchroederRenderProxyOverlayEnabled !== true) {
-      bridge.schroederRenderProxyNativeExecutor?.destroy?.();
-      bridge.schroederRenderProxyNativeExecutor = null;
-      bridge.schroederRenderProxyNativeExecutorSignature = null;
-      bridge.schroederRenderProxyCandidateLocal = candidateLocal === true;
-      return null;
-    }
-    const drawSource = candidateLocal
-      ? (exactDrawSource ?? null)
-      : (
-        scene.userData.schroederRenderProxyDrawSource
-        || renderer.userData?.schroederRenderProxyDrawSource
-        || bridge.schroederRenderProxyDrawSource
-        || surfaceDraw?.schroederRenderProxyDrawSource
-        || null
-      );
-    const residentExecution = candidateLocal
-      ? (exactResidentExecution ?? null)
-      : mlsMpmResidentSteps;
-    const finalStep = candidateLocal
-      ? (exactFinalStep ?? residentExecution?.finalStep ?? null)
-      : (mlsMpmResidentSteps?.finalStep || mlsMpmResidentStep || null);
-    bridge.schroederRenderProxyDrawSource = drawSource;
-    const localResolver = createSchroederRenderProxyLocalRetainedBufferResolver({
-      residentExecution,
-      finalStep,
-      source: reason
-    });
-    bridge.schroederRenderProxyLocalRetainedBufferResolver = localResolver;
-    const rendererCapability = resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-      bridge,
-      surfaceDraw
-    });
-    const backendSelection = resolveSchroederRenderProxyBackendSelection({
-      drawSource,
-      rendererCapability,
-      renderBridgeMode: bridge.rendererBridge,
-      renderBridgeStatus: bridge.status,
-      pixelValidationStatus: bridge.pixelValidationStatus ?? 'not-run',
-      source: reason
-    });
-    bridge.schroederRenderProxyBackendSelection = backendSelection;
-    bridge.schroederRenderProxyCandidateLocal = candidateLocal === true;
-    bridge.schroederRenderProxyExactResidentExecution =
-      candidateLocal ? residentExecution : null;
-    bridge.schroederRenderProxyExactFinalStep =
-      candidateLocal ? finalStep : null;
-    bridge.schroederRenderProxyExactResidentRenderSource =
-      candidateLocal ? (exactResidentRenderSource ?? null) : null;
-    if (!candidateLocal) {
-      scene.userData.schroederRenderProxyBackendSelection = backendSelection;
-      renderer.userData.schroederRenderProxyBackendSelection = backendSelection;
-    }
-
-    const signature = schroederRenderProxyNativeExecutorSignature({
-      drawSource,
-      backendSelection,
-      localResolver,
-      bridge,
-      residentExecutionGeneration:
-        exactResidentRenderSource?.residentExecutionGeneration
-        ?? residentExecution?.residentExecutionGeneration
-        ?? mlsMpmResidentExecutionGeneration,
-      residentStepsSignature:
-        exactResidentRenderSource?.residentStepsSignature
-        ?? residentExecution?.signature
-        ?? mlsMpmResidentStepsSignature,
-      residentStepSignature:
-        exactResidentRenderSource?.residentStepSignature
-        ?? finalStep?.signature
-        ?? mlsMpmResidentStepSignature
-    });
-    const previousExecutor = bridge.schroederRenderProxyNativeExecutor || null;
-    if (
-      previousExecutor?.ready
-      && bridge.schroederRenderProxyNativeExecutorSignature === signature
-      && bridge.schroederRenderProxyNativeExecutorDevice === bridge.device
-      && bridge.schroederRenderProxyNativeExecutorFormat === bridge.format
-    ) {
-      bridge.schroederRenderProxyNativeExecutorReused = true;
-      publishSchroederRenderProxyNativeExecutorBridgeDiagnostics(bridge, {
-        localResolver,
-        backendSelection,
-        executor: previousExecutor
-      });
-      return previousExecutor;
-    }
-
-    let retainedBufferLease = null;
-    const executor = createSchroederRenderProxyNativeWebGpuExecutor({
-      drawSource,
-      backendSelection,
-      device: bridge.device,
-      format: bridge.format,
-      depthFormat: SPH_RESIDENT_SURFACE_DRAW_DEPTH_FORMAT,
-      retainedBufferResolver: localResolver.retainedBufferResolver,
-      retainedBufferOwner: localResolver.retainedBufferOwner,
-      releaseRetainedBuffers: (options = {}) => (
-        retainedBufferLease?.release(options)
-        ?? localResolver.releaseRetainedBuffers?.(options)
-      ),
-      cameraBuffer: candidateLocal
-        ? null
-        : (previousExecutor?.cameraBuffer || null),
-      adoptCameraBuffer: candidateLocal
-        ? false
-        : previousExecutor?.cameraBufferOwned === true,
-      source: reason
-    });
-    if (executor?.ready) {
-      retainedBufferLease =
-        retainSchroederRenderProxyRetainedBufferOwner(localResolver);
-      executor.retainedBufferLease = retainedBufferLease;
-      executor.candidateLocal = candidateLocal === true;
-      executor.exactResidentExecution = candidateLocal
-        ? residentExecution
-        : null;
-      executor.exactFinalStep = candidateLocal ? finalStep : null;
-      executor.exactResidentRenderSource = candidateLocal
-        ? (exactResidentRenderSource ?? null)
-        : null;
-      sphNativeSurfaceProvisionalResourceReceipt(bridge)
-        ?.newDestroyableResources.set(
-          executor,
-          { kind: 'candidate-schroeder-render-proxy-native-executor' }
-        );
-    }
-    previousExecutor?.destroy?.({ preserveCameraBuffer: executor?.cameraBuffer || null });
-    bridge.schroederRenderProxyNativeExecutor = executor;
-    bridge.schroederRenderProxyNativeExecutorSignature = signature;
-    bridge.schroederRenderProxyNativeExecutorDevice = bridge.device;
-    bridge.schroederRenderProxyNativeExecutorFormat = bridge.format;
-    bridge.schroederRenderProxyNativeExecutorReused = false;
-    publishSchroederRenderProxyNativeExecutorBridgeDiagnostics(bridge, {
-      localResolver,
-      backendSelection,
-      executor
-    });
-    return executor;
+  function refreshSchroederRenderProxyNativeExecutorForBridge(...args) {
+    return refreshSchroederRenderProxyNativeExecutorForBridgeRecord(candidateCommitSchedulerCtx, ...args);
   }
 
   function retainedPreviousSurfaceDrawOverlay(surfaceDraw, renderBridge, reason) {
@@ -7372,103 +4837,8 @@ export function createSphPhaseScene(container, {
     return [reason, message].filter(Boolean).join(' ') || 'native WebGPU device lost';
   }
 
-  function watchSphWebGpuDeviceLoss(device) {
-    if (!device?.lost?.then || nativeWebGpuKnownLostDeviceSet?.has(device)) return device;
-    if (nativeWebGpuDeviceLostWatchSet?.has(device)) return device;
-    nativeWebGpuDeviceLostWatchSet?.add(device);
-    device.lost.then((info) => {
-      nativeWebGpuKnownLostDeviceSet?.add(device);
-      const reason = describeSphNativeWebGpuDeviceLost(info);
-      sphNativeSurfaceCandidateValidationScheduler?.deviceLost?.(reason);
-      clearSphNativeSurfaceCandidateCompletionHandoffs();
-      if (
-        sphNativeSurfaceCandidateForegroundValidationTargets?.device === device
-      ) {
-        releaseStagedSphNativeSurfaceCandidateForegroundValidationTargets();
-      }
-      releaseStagedSphNativeSurfaceCandidatePresentationTargetsForDevice(
-        device,
-        'candidate-presentation-device-lost'
-      );
-      const deviceLostInfo = {
-        reason: info?.reason ?? null,
-        message: info?.message ?? null
-      };
-      const loss = markNativeSurfaceDeviceLostForCurrentOwners({
-        device,
-        consumers: [
-          renderer.userData?.sphNativeWebGpuSurfaceConsumer || null,
-          scene.userData?.sphNativeWebGpuSurfaceConsumer || null
-        ],
-        renderBridge: sphResidentSurfaceDrawRenderBridge,
-        reason,
-        info: deviceLostInfo,
-        updatedAtMs: nowMs()
-      });
-      scene.userData.sphNativeWebGpuSurfaceDeviceLoss = loss;
-      renderer.userData.sphNativeWebGpuSurfaceDeviceLoss = loss;
-      const pendingResidentExecutions = [
-        pendingMlsMpmResidentStep,
-        pendingMlsMpmResidentSteps
-      ].filter(Boolean);
-      const latestPendingResidentExecution = pendingResidentExecutions.find((pending) => (
-        pending?.requestState
-        && mlsMpmResidentPublicationRequestGate.isLatest(pending.requestState.requestToken)
-      )) || null;
-      const latestPendingResidentDevice = latestPendingResidentExecution?.device
-        || (latestPendingResidentExecution?.deviceRequestKey === device ? device : null);
-      const lostDeviceOwnsPublishedResidentExecution = Boolean(
-        residentExecutionMatchesDevice(mlsMpmResidentSteps, device)
-        || residentExecutionMatchesDevice(mlsMpmResidentStep, device)
-      );
-      const lostDeviceOwnsLatestPendingResidentExecution = latestPendingResidentDevice === device;
-      const replacementResidentExecutionPending = Boolean(
-        latestPendingResidentDevice && latestPendingResidentDevice !== device
-      );
-      if (
-        lostDeviceOwnsLatestPendingResidentExecution
-        || (lostDeviceOwnsPublishedResidentExecution && !replacementResidentExecutionPending)
-      ) {
-        advanceMlsMpmResidentExecutionGeneration('resident-webgpu-device-lost');
-      }
-      if (lostDeviceOwnsPublishedResidentExecution) {
-        clearMlsMpmResidentExecutionArtifacts({ deferDevice: device });
-      }
-      if (sphGpuParticleUploadMatchesDevice(sphGpuParticleUpload, device)) {
-        clearSphGpuParticleUpload();
-      }
-      if (mlsMpmGpuParticleUploadMatchesDevice(mlsMpmGpuParticleUpload, device)) {
-        clearMlsMpmGpuParticleUpload();
-      }
-      if (thermalResponseGraphUploadMatchesDevice(sphThermalResponseGraphUpload, device)) {
-        clearSphThermalResponseGraphUpload();
-      }
-      if (uploadedMechanicsMaterialPhaseRecordsMatch(
-        mlsMpmMechanicsMaterialPhaseUpload,
-        mlsMpmMechanicsMaterialTable,
-        device
-      )) {
-        clearMlsMpmMechanicsMaterialPhaseUpload();
-      }
-      if (loss.renderBridgeUpdated) {
-        publishResidentSurfaceDrawRenderBridgeDiagnostics(sphResidentSurfaceDraw, sphResidentSurfaceDrawRenderBridge);
-        publishResidentRenderStateSurfaceDrawRenderBridgeDiagnostics(
-          sphResidentRenderState,
-          sphResidentSurfaceDrawRenderBridge
-        );
-      }
-    }).catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      for (const currentConsumer of [
-        renderer.userData?.sphNativeWebGpuSurfaceConsumer || null,
-        scene.userData?.sphNativeWebGpuSurfaceConsumer || null
-      ]) {
-        if (currentConsumer?.device !== device) continue;
-        currentConsumer.deviceLostWatchError = message;
-        currentConsumer.updatedAtMs = nowMs();
-      }
-    });
-    return device;
+  function watchSphWebGpuDeviceLoss(...args) {
+    return watchSphWebGpuDeviceLossRecord(candidateCommitSchedulerCtx, ...args);
   }
 
   function watchSphNativeWebGpuSurfaceConsumerDevice(consumer) {
@@ -9063,361 +6433,11 @@ export function createSphPhaseScene(container, {
   }
 
   function ensureSphNativeSurfaceCandidateValidationScheduler() {
-    if (sphNativeSurfaceCandidateValidationScheduler) {
-      return sphNativeSurfaceCandidateValidationScheduler;
-    }
-    sphNativeSurfaceCandidateValidationScheduler =
-      createNativeSurfaceLatestValidationScheduler({
-        validate: async (item, schedulerContext) => validateStagedSphNativeSurfaceCandidateForeground({
-          bridge: item.preparation.renderBridgeCandidate,
-          candidateGeneration: item.preparation.candidateGeneration,
-          candidateProxyInputs: item.preparation.candidateProxyInputs ?? null,
-          candidateValidationItem: item,
-          candidateValidationSchedulerContext: schedulerContext
-        }),
-        publish: (item, foregroundValidation, schedulerContext) =>
-          runSphNativeSurfacePublicationLane(async () => {
-            const result = await commitStagedSphResidentSurfaceDrawCandidate(
-              item.residentDraw,
-              item.additionalPlan,
-              {
-                preparation: item.preparation,
-                foregroundValidation,
-                publicationAdmission: () =>
-                  resolveSphNativeSurfaceCandidatePublicationAdmission(
-                    item,
-                    schedulerContext
-                  )
-              }
-            );
-            // commitStaged... performs the last admission check immediately
-            // before its synchronous point-of-no-return. Once that admission
-            // succeeds, finish the receipt, lineage and display-owner tail in
-            // the same publication transaction. Rechecking the originating
-            // guard after the awaited commit can observe a newer request even
-            // though this candidate is already installed, which would leave a
-            // half-published bridge without its exact receipt/bookkeeping.
-            // The refresh that built this candidate has already returned and
-            // may have marked the last committed presentation stale. Publish
-            // the immutable source receipt captured by that refresh alongside
-            // the candidate, never metadata inferred from a later global.
-            applyResidentRenderSourceMetadata(
-              result.residentDraw,
-              item.residentRenderSource
-            );
-            applyResidentRenderSourceMetadata(
-              result.renderBridge,
-              item.residentRenderSource
-            );
-            if (sphResidentRenderState) {
-              applyResidentRenderSourceMetadata(
-                sphResidentRenderState,
-                item.residentRenderSource
-              );
-              sphResidentRenderState.surfaceDrawSourceResidentExecutionGeneration =
-                result.residentDraw.sourceResidentExecutionGeneration ?? null;
-              sphResidentRenderState.surfaceDrawSourceResidentCurrentExecutionGeneration =
-                result.residentDraw.sourceResidentCurrentExecutionGeneration ?? null;
-              sphResidentRenderState.surfaceDrawSourceResidentExecutionGenerationMatchesCurrent =
-                result.residentDraw.sourceResidentExecutionGenerationMatchesCurrent ?? null;
-              sphResidentRenderState.surfaceDrawSourceResidentNextStep =
-                result.residentDraw.sourceResidentNextStep ?? null;
-              sphResidentRenderState.surfaceDrawSourceResidentNextTimeS =
-                result.residentDraw.sourceResidentNextTimeS ?? null;
-              sphResidentRenderState.surfaceDrawSourceResidentRetainedPrevious =
-                Boolean(result.residentDraw.sourceResidentRetainedPrevious);
-              sphResidentRenderState.surfaceDrawSourceResidentRetentionReason =
-                result.residentDraw.sourceResidentRetentionReason ?? null;
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentExecutionGeneration =
-                result.renderBridge.sourceResidentExecutionGeneration ?? null;
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentExecutionGenerationMatchesCurrent =
-                result.renderBridge.sourceResidentExecutionGenerationMatchesCurrent ?? null;
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentNextStep =
-                result.renderBridge.sourceResidentNextStep ?? null;
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentNextTimeS =
-                result.renderBridge.sourceResidentNextTimeS ?? null;
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentRetainedPrevious =
-                Boolean(result.renderBridge.sourceResidentRetainedPrevious);
-              sphResidentRenderState.surfaceDrawRenderBridgeSourceResidentRetentionReason =
-                result.renderBridge.sourceResidentRetentionReason ?? null;
-              scene.userData.sphResidentRenderState = sphResidentRenderState;
-            }
-            // The originating refresh can still be completing its asynchronous
-            // diagnostic tail. Record the exact committed identities before it
-            // reaches its final placeholder publication, so that tail can use
-            // this private receipt as a compare-and-swap key rather than
-            // overwriting the just-published current source.
-            item.publicationReceipt = Object.freeze({
-              schema:
-                'peercompute.ulg.sph-native-surface-candidate-publication-receipt.v0',
-              requestToken: schedulerContext?.token ?? null,
-              lifecycleGeneration: schedulerContext?.lifecycleGeneration ?? null,
-              candidateGeneration: item.preparation?.candidateGeneration ?? null,
-              sceneLifecycleGeneration: sphNativeSurfaceSceneLifecycleGeneration,
-              sourceResidentExecutionGeneration:
-                item.residentRenderSource?.residentExecutionGeneration ?? null,
-              sourceResidentStepsSignature:
-                item.residentRenderSource?.residentStepsSignature ?? null,
-              sourceResidentStepSignature:
-                item.residentRenderSource?.residentStepSignature ?? null,
-              residentDraw: result.residentDraw,
-              renderBridge: result.renderBridge,
-              publishedAtMs: nowMs()
-            });
-            // A seeded lane normally owns presentation. The one exception is
-            // an exact terminal compact-snapshot mirror: it is sourced from
-            // the just-committed worker schedule, so the validated native
-            // surface is current rather than the old page-device t=0 image.
-            const workerLaneNativeSurfaceSnapshotHandoff =
-              item.residentRenderSource
-                ?.workerLaneNativeSurfaceSnapshotHandoff
-              || null;
-            const exactWorkerLaneNativeSurfaceSnapshot = Boolean(
-              workerLaneNativeSurfaceSnapshotHandoff?.status
-                === 'worker-lane-native-surface-presentation-source-admitted'
-              && typeof workerLaneNativeSurfaceSnapshotHandoff?.requestId
-                === 'string'
-              && workerLaneNativeSurfaceSnapshotHandoff.requestId
-                === workerLaneNativeSurfaceSnapshotHandoff.cacheKey
-              && workerLaneNativeSurfaceSnapshotHandoff?.scheduleId
-                === mlsMpmResidentSteps?.workerOwnedResidentLane?.scheduleId
-              && workerLaneNativeSurfaceSnapshotHandoff?.laneId
-                === mlsMpmResidentSteps?.workerOwnedResidentLane?.laneId
-              && workerLaneNativeSurfaceSnapshotHandoff?.stateKey
-                === mlsMpmResidentSteps?.workerOwnedResidentLane?.stateKey
-              && Number(workerLaneNativeSurfaceSnapshotHandoff?.sourceStep)
-                === Number(
-                  mlsMpmResidentSteps?.workerOwnedResidentLane
-                    ?.committedPresentation?.sphStep
-                ) + 1
-              && Math.abs(
-                Number(workerLaneNativeSurfaceSnapshotHandoff?.sourceTimeS)
-                - Number(
-                  mlsMpmResidentSteps?.workerOwnedResidentLane?.laneSimTimeS
-                )
-              ) <= 1e-9
-              && mlsMpmResidentSteps?.workerOwnedResidentLane
-                ?.gpuFence?.authorityAdmissionReady === true
-              && mlsMpmResidentSteps?.workerOwnedResidentLane
-                ?.committedPresentation?.stateManagerCommittedPresentation === true
-            );
-            const committedWorkerOwnedIsosurfaceDisplayActive =
-              workerOwnedIsosurfaceDisplayActive(mlsMpmResidentSteps);
-            const workerLaneOwnsPresentation =
-              workerLanePresentationHoldsDisplay({
-                activeWorkerPresentation: Boolean(
-                // Live preview pins the display to the worker canvas even
-                // when an exact committed snapshot is available on the
-                // native path — see the owner selection in
-                // refreshSphResidentRenderState.
-                  scene.userData.sphWorkerLaneLivePreviewRequested === true
-                  || committedWorkerOwnedIsosurfaceDisplayActive
-                  || !exactWorkerLaneNativeSurfaceSnapshot
-                ),
-                laneSeeded: workerSchroederLaneState?.seeded === true,
-                lanePoisoned: workerSchroederLaneState?.poisoned === true,
-                explicitMainThreadPresentationRequested:
-                  item.explicitMainThreadSurfaceDrawBridgeRequested === true
-              });
-            const workerDisplayOwnerCommit = workerLaneOwnsPresentation
-              ? null
-              : item.workerPresentationBridge?.setDisplayOwner?.({
-                owner: 'main-native',
-                epoch: Math.max(
-                  Number(item.workerPresentationBridge.displayOwnerEpoch) || 0,
-                  Number(item.workerDisplayOwnerEpoch) || 0
-                ),
-                reason:
-                  'validated native surface first frame submitted before ownership handoff',
-                revealWhenContentReady: false,
-                expectedOwner: item.workerDisplayOwner,
-                expectedEpoch: item.workerDisplayOwnerEpoch,
-                expectedLifecycleGeneration:
-                  item.workerLifecycleGeneration
-              }) || null;
-            const committedDisplayOwner =
-              item.workerPresentationBridge?.displayOwner ?? 'main-native';
-            const committedNativeSurfacePresentationAvailable = Boolean(
-              result?.residentDraw?.visibleRendererBridge
-                === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-              && result?.residentDraw
-                ?.surfaceDrawVisibleGpuConsumerRuntimePresentationAdmitted === true
-              && result?.renderBridge?.rendererBridge
-                === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-              && hasVisibleResidentSurfaceDrawBridge(result.renderBridge)
-              && !nativeSurfaceBridgeFailureReason(result.renderBridge)
-            );
-            scene.userData.sphMainThreadSurfaceDrawDisplayOwnership = {
-              ...(scene.userData.sphMainThreadSurfaceDrawDisplayOwnership || {}),
-              displayOwner: committedDisplayOwner,
-              requestedDisplayOwner: 'main-native',
-              mainNativeDisplayOwnershipDeferred:
-                committedDisplayOwner !== 'main-native',
-              committedNativeSurfacePresentationAvailable,
-              nativeFirstFrameSubmittedBeforeOwnershipHandoff: true,
-              workerDisplayOwnerStatus:
-                workerDisplayOwnerCommit?.status ?? null,
-              displayOwnerEpoch:
-                workerDisplayOwnerCommit?.displayOwnerEpoch
-                ?? item.workerPresentationBridge?.displayOwnerEpoch
-                ?? null,
-              updatedAtMs: nowMs()
-            };
-            item.residentDraw.nativeSurfaceCandidateCommitStatus =
-              'native-surface-candidate-published-after-presentation-admission';
-            return result;
-          }),
-        discard: (item, { reason }) => {
-          item.residentDraw.nativeSurfaceCandidateCommitStatus =
-            'native-surface-candidate-discarded-before-publication';
-          item.residentDraw.nativeSurfaceCandidateDiscardReason = reason;
-          return discardStagedSphResidentSurfaceDrawCandidate(
-            item.residentDraw,
-            item.additionalPlan,
-            reason
-          );
-        },
-        onStateChange: publishSphNativeSurfaceCandidateValidationSchedulerState
-      });
-    return sphNativeSurfaceCandidateValidationScheduler;
+    return ensureSphNativeSurfaceCandidateValidationSchedulerRecord(candidateCommitSchedulerCtx);
   }
 
-  function scheduleStagedSphResidentSurfaceDrawCandidateValidation({
-    residentDraw,
-    additionalPlan,
-    lineage,
-    residentRenderSource,
-    explicitMainThreadSurfaceDrawBridgeRequested = false,
-    publicationGuard
-  }) {
-    if (!residentRenderSource?.schema) {
-      throw new TypeError(
-        'native surface validation scheduling requires resident render source metadata'
-      );
-    }
-    if (!sphNativeSurfaceCandidateOriginPublicationIsCurrent({ publicationGuard })) {
-      throw new TypeError(
-        'native surface validation scheduling requires a current render transaction guard'
-      );
-    }
-    applyResidentRenderSourceMetadata(residentDraw, residentRenderSource);
-    const stagedCandidateRecord =
-      stagedSphResidentSurfaceDrawCandidates.get(residentDraw) ?? null;
-    if (stagedCandidateRecord?.renderBridgeCandidate) {
-      applyResidentRenderSourceMetadata(
-        stagedCandidateRecord.renderBridgeCandidate,
-        residentRenderSource
-      );
-    }
-    const preparation = prepareStagedSphResidentSurfaceDrawCandidateCommit(
-      residentDraw,
-      additionalPlan
-    );
-    preparation.candidateProxyInputs = Object.freeze({
-      schema:
-        'peercompute.ulg.sph-native-surface-candidate-schroeder-proxy-inputs.v0',
-      residentRenderSource,
-      drawSource:
-        residentRenderSource.schroederRenderProxyDrawSource ?? null,
-      residentExecution: lineage?.residentSteps ?? null,
-      finalStep:
-        lineage?.finalStep
-        ?? lineage?.residentSteps?.finalStep
-        ?? null,
-      residentExecutionGeneration:
-        lineage?.residentExecutionGeneration ?? null,
-      residentStepsSignature:
-        lineage?.residentStepsSignature ?? null,
-      residentStepSignature:
-        lineage?.residentStepSignature ?? null
-    });
-    const item = {
-      schema: 'peercompute.ulg.sph-native-surface-validation-scheduled-item.v0',
-      residentDraw,
-      additionalPlan,
-      preparation,
-      lineage,
-      residentRenderSource,
-      explicitMainThreadSurfaceDrawBridgeRequested:
-        explicitMainThreadSurfaceDrawBridgeRequested === true,
-      publicationGuard,
-      sceneLifecycleGeneration: sphNativeSurfaceSceneLifecycleGeneration,
-      bridgeFormat: preparation.renderBridgeCandidate?.format ?? null,
-      bridgeContext: preparation.renderBridgeCandidate?.context ?? null,
-      workerPresentationBridge: workerOffscreenPresentationBridge,
-      workerDisplayOwner:
-        workerOffscreenPresentationBridge?.displayOwner ?? null,
-      workerDisplayOwnerEpoch:
-        workerOffscreenPresentationBridge?.displayOwnerEpoch ?? null,
-      workerLifecycleGeneration:
-        workerOffscreenPresentationBridge?.lifecycleGeneration ?? null
-    };
-    const request = ensureSphNativeSurfaceCandidateValidationScheduler().enqueue(item);
-    const scheduler = ensureSphNativeSurfaceCandidateValidationScheduler();
-    preparation.record.validationRequestToken = request.token;
-    preparation.record.validationRequestLifecycleGeneration =
-      request.lifecycleGeneration;
-    preparation.record.validationCompletionHandoff =
-      retainSphNativeSurfaceCandidateCompletionHandoff({
-        request,
-        preparation,
-        residentRenderSource
-      });
-    // enqueue() synchronously publishes its scheduler counters before the
-    // completion receipt exists in our private handoff map. Republish after
-    // retaining that receipt so a render-only recovery observing this refresh
-    // can atomically bind the latest scheduler identity to the same exact
-    // resident source; it must never fall back to a retained prior draw.
-    if (preparation.record.validationCompletionHandoff) {
-      publishSphNativeSurfaceCandidateValidationSchedulerState(
-        scheduler.snapshot(request.status, null)
-      );
-    }
-    residentDraw.nativeSurfaceCandidateValidationRequest = {
-      schema: request.schema,
-      status: request.status,
-      token: request.token,
-      lifecycleGeneration: request.lifecycleGeneration,
-      candidateGeneration: preparation.candidateGeneration
-    };
-    request.completion.then((result) => {
-      if (!sphNativeSurfaceCandidateOriginPublicationIsCurrent(item)) return;
-      residentDraw.nativeSurfaceCandidateValidationResult = result;
-      markSphResidentRenderProgress(
-        'native-surface-candidate-validation-settled',
-        {
-          stage: 'native-marching-cubes',
-          requestToken: request.token,
-          candidateGeneration: preparation.candidateGeneration,
-          status: result.status,
-          reason: result.reason,
-          published: result.published
-        }
-      );
-      publishSphNativeSurfaceCandidateValidationSchedulerState(
-        ensureSphNativeSurfaceCandidateValidationScheduler().snapshot(
-          result.status,
-          result.reason
-        ),
-        {
-          terminalRequest: request,
-          terminalResult: result,
-          terminalFailure:
-            item.preparation?.record?.nativeSurfaceCandidateTerminalFailure
-            || null
-        }
-      );
-      // commitStagedSphResidentSurfaceDrawCandidate has already submitted the
-      // exact runtime-admitted native surface before this completion
-      // resolves. The normal animation loop owns the Three scene redraw; a
-      // second whole-viewport submission here only contends with the next
-      // resident batch and is not part of the presentation-admission contract.
-    }).catch(() => {});
-    return {
-      ...residentDraw.nativeSurfaceCandidateValidationRequest,
-      scheduledItem: item,
-      completion: request.completion
-    };
+  function scheduleStagedSphResidentSurfaceDrawCandidateValidation(...args) {
+    return scheduleStagedSphResidentSurfaceDrawCandidateValidationRecord(candidateCommitSchedulerCtx, ...args);
   }
 
   function beginSphNativeWebGpuSurfaceConsumerOffscreenValidation(bridge, encoder, options = {}) {
@@ -10152,209 +7172,8 @@ export function createSphPhaseScene(container, {
     return bridge;
   }
 
-  function createSphResidentRenderRowsWebGpuOverlayBridge({
-    device,
-    renderRowsExecution,
-    smoothingLengthM = null,
-    bridgeMode = SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE
-  } = {}) {
-    const schema = 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0';
-    const requestedBridgeMode = String(bridgeMode || SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE).trim().toLowerCase();
-    const requestedSphereBridge = requestedBridgeMode === SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_MODE
-      || requestedBridgeMode === 'webgpu-spheres';
-    const rendererBridge = requestedSphereBridge
-      ? SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_MODE
-      : SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_MODE;
-    const bridgeStatus = requestedSphereBridge
-      ? SPH_WEBGPU_RENDER_ROW_SPHERES_BRIDGE_STATUS
-      : SPH_WEBGPU_RENDER_ROW_POINTS_BRIDGE_STATUS;
-    const visibleRenderSource = requestedSphereBridge
-      ? 'resident-render-rows-webgpu-instanced-spheres'
-      : 'resident-render-rows-webgpu-points';
-    const particleCount = Math.max(0, Math.round(Number(renderRowsExecution?.particleCount) || 0));
-    const renderRowsBuffer = renderRowsExecution?.renderRowsBuffer || null;
-    if (!device?.createRenderPipeline || !device.queue?.writeBuffer || !renderRowsBuffer || particleCount <= 0) {
-      return {
-        schema,
-        status: 'webgpu-render-row-overlay-unavailable',
-        reason: 'retained GPU render-row buffer is required for the WebGPU render-row overlay',
-        rendererBridge,
-        visibleRenderSource: 'three-marching-cubes-fallback',
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy(),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
-    try {
-      const gpu = navigatorRef?.gpu || globalThis.navigator?.gpu;
-      const canvas = ensureSphResidentSurfaceDrawOverlayCanvas();
-      const context = canvas?.getContext?.('webgpu');
-      if (!canvas || !context || !gpu?.getPreferredCanvasFormat) {
-        return {
-          schema,
-          status: 'webgpu-render-row-overlay-unavailable',
-          reason: 'WebGPU canvas context unavailable',
-          rendererBridge,
-          visibleRenderSource: 'three-marching-cubes-fallback',
-          overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy(),
-          scientificValidation: false,
-          sphValidation: false,
-          surfaceExtractionValidation: false,
-          fullPhysicsValidation: false
-        };
-      }
-      const format = gpu.getPreferredCanvasFormat();
-      if (!useNativeConsumer) resizeSphResidentSurfaceDrawOverlayCanvas({ canvas });
-      context.configure({
-        device,
-        format,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
-        alphaMode: 'premultiplied'
-      });
-      const module = device.createShaderModule({
-        label: 'ulg-sph-resident-render-row-overlay',
-        code: SPH_RESIDENT_RENDER_ROW_OVERLAY_WGSL
-      });
-      const bindGroupLayout = device.createBindGroupLayout({
-        label: 'ulg-sph-resident-render-row-overlay-bind-group-layout',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPU_SHADER_STAGE.VERTEX,
-            buffer: { type: 'read-only-storage' }
-          },
-          {
-            binding: 1,
-            visibility: GPU_SHADER_STAGE.VERTEX,
-            buffer: { type: 'uniform' }
-          }
-        ]
-      });
-      const pipelineLayout = device.createPipelineLayout({
-        label: 'ulg-sph-resident-render-row-overlay-pipeline-layout',
-        bindGroupLayouts: [bindGroupLayout]
-      });
-      const pipeline = device.createRenderPipeline({
-        label: 'ulg-sph-resident-render-row-overlay-pipeline',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vs_main'
-        },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [{
-            format,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-            }
-          }]
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none'
-        }
-      });
-      const cameraBuffer = device.createBuffer({
-        label: 'ulg-sph-resident-render-row-overlay-camera',
-        size: SPH_RENDER_ROW_WEBGPU_OVERLAY_CAMERA_FLOATS * Float32Array.BYTES_PER_ELEMENT,
-        usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-      });
-      const bindGroup = device.createBindGroup({
-        label: 'ulg-sph-resident-render-row-overlay-bind-group',
-        layout: bindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: renderRowsBuffer } },
-          { binding: 1, resource: { buffer: cameraBuffer } }
-        ]
-      });
-      const smoothingLength = Number.isFinite(Number(smoothingLengthM)) && Number(smoothingLengthM) > 0
-        ? Number(smoothingLengthM)
-        : 0.08;
-      const radiusPx = requestedSphereBridge
-        ? Math.max(8, Math.min(22, smoothingLength * 128))
-        : Math.max(6, Math.min(16, smoothingLength * 96));
-      const bridge = {
-        schema,
-        status: bridgeStatus,
-        rendererBridge,
-        visibleRenderSource,
-        reason: null,
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy(),
-        canvas,
-        context,
-        device,
-        format,
-        pipeline,
-        cameraBuffer,
-        renderRowsBuffer,
-        renderRowsBufferOwned: Boolean(renderRowsExecution?.renderRowsBufferOwned),
-        renderRowDrawState: {
-          bindGroup,
-          particleCount,
-          radiusPx,
-          requestedSphereBridge,
-          mode: rendererBridge,
-          renderRowsBuffer,
-          renderRowsBufferByteLength: renderRowsExecution?.renderRowsBufferByteLength ?? 0,
-          readbackMode: renderRowsExecution?.readbackMode ?? null,
-          renderRowsReadback: Boolean(renderRowsExecution?.renderRowsReadback)
-        },
-        drawOrderingPolicy: 'webgpu-instanced-render-row-submission',
-        drawOrderCount: 1,
-        drawOrderSurfaceIndices: [],
-        drawOrderIndirectOffsets: [],
-        depthPolicy: 'opaque-canvas-overlay-no-three-depth-sharing',
-        depthAttachmentFormat: null,
-        depthAttachmentReady: false,
-        transparencyCompositeMode: 'opaque-canvas-alpha-quads',
-        oitAccumFormat: null,
-        oitRevealFormat: null,
-        oitTargetsReady: false,
-        lastOpaqueDrawCount: 0,
-        lastTransparentDrawCount: particleCount,
-        opticalRenderSource: 'render-row-material-phase-fallback',
-        opticalRecordCount: 0,
-        opticalRecordStrideFloats: 0,
-        opticalSpectralSampleCount: 0,
-        opticalSpectralSampleStrideFloats: 0,
-        temporalSwapPolicy: SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY,
-        retainedPreviousOverlay: false,
-        frameCount: 0,
-        lastRenderStatus: 'webgpu-render-row-overlay-pending',
-        vertexCount: particleCount * 6,
-        triangleCount: particleCount * 2,
-        pointCount: particleCount,
-        sphereBridgeRequested: requestedSphereBridge,
-        sphereBridgeUsed: requestedSphereBridge,
-        renderRowsReadback: Boolean(renderRowsExecution?.renderRowsReadback),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      sphResidentSurfaceDrawRenderBridge = bridge;
-      scene.userData.sphResidentSurfaceDrawRenderBridge = bridge;
-      suppressThreeSurfaceMeshesForResidentOverlay('resident-render-row-webgpu-overlay-active');
-      return bridge;
-    } catch (error) {
-      return {
-        schema,
-        status: 'webgpu-render-row-overlay-error',
-        reason: error instanceof Error ? error.message : String(error),
-        rendererBridge,
-        visibleRenderSource: 'three-marching-cubes-fallback',
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy(),
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
+  function createSphResidentRenderRowsWebGpuOverlayBridge(...args) {
+    return createSphResidentRenderRowsWebGpuOverlayBridgeRecord(candidateCommitSchedulerCtx, ...args);
   }
 
   function summarizeThreeCompactSurfaceVertexRows(compactedRows, surfaces = []) {
@@ -12787,1965 +9606,44 @@ export function createSphPhaseScene(container, {
     }
   }
 
-  function publishMlsMpmResidentStepArtifacts(step, signature, {
-    stepsExecution = null,
-    stepsSignature = null,
-    queueOrderedCleanupEligible = false
-  } = {}) {
-    const residentExecutionGeneration = finiteNumberOrNull(
-      stepsExecution?.residentExecutionGeneration
-        ?? step?.residentExecutionGeneration
-        ?? mlsMpmResidentExecutionGeneration
-    );
-    if (stepsExecution) {
-      stepsExecution.residentExecutionGeneration = residentExecutionGeneration;
-      stepsExecution.currentResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-      stepsExecution.signature = stepsSignature ?? stepsExecution.signature ?? null;
-    }
-    if (step) {
-      step.residentExecutionGeneration = residentExecutionGeneration;
-      step.currentResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-      step.signature = signature ?? step.signature ?? null;
-    }
-    const publishedExecution = stepsExecution || step || null;
-    if (
-      queueOrderedCleanupEligible === true
-      && publishedExecution
-      && !residentExecutionCleanupClaimRecords.has(publishedExecution)
-    ) {
-      const cleanupState = {
-        preserveBuffers: Object.freeze([]),
-        preserveResidentProductMassHandles: Object.freeze([]),
-        queueOrderedFinalConsumer: null
-      };
-      const cleanup = () => destroyCapturedMlsMpmResidentExecutionArtifacts({
-        residentSteps: stepsExecution,
-        residentStep: stepsExecution ? null : step,
-        preserveResidentProductMassHandles:
-          cleanupState.preserveResidentProductMassHandles,
-        preserveBuffers: cleanupState.preserveBuffers,
-        queueOrderedFinalConsumer:
-          cleanupState.queueOrderedFinalConsumer
-      });
-      const producerClaim = registerQueueOrderedCleanupClaim(
-        residentExecutionCleanupClaimIssuer,
-        webGpuBufferDevice(
-          publishedExecution?.nextParticleUploads
-            ?.sphParticleUpload?.stateBuffer
-          ?? publishedExecution?.finalStep?.nextParticleUploads
-            ?.sphParticleUpload?.stateBuffer
-        ),
-        {
-          producerOutput: publishedExecution,
-          cleanup
-        }
-      );
-      residentExecutionCleanupClaimRecords.set(
-        publishedExecution,
-        {
-          producerClaim,
-          producerOutput: publishedExecution,
-          cleanup,
-          cleanupState,
-          finalConsumer: null
-        }
-      );
-    }
-    mlsMpmResidentSteps = stepsExecution;
-    mlsMpmResidentStepsSignature = stepsSignature;
-    scene.userData.mlsMpmResidentSteps = stepsExecution;
-    mlsMpmResidentStep = step;
-    mlsMpmResidentStepSignature = stepsExecution ? null : signature;
-    mlsMpmP2gGridProjection = step?.p2gGridProjection ?? null;
-    mlsMpmP2gGridProjectionSignature = signature;
-    mlsMpmGridUpdate = step?.gridUpdate ?? null;
-    mlsMpmGridUpdateSignature = signature;
-    mlsMpmG2pReconstruction = step?.g2pReconstruction ?? null;
-    mlsMpmG2pReconstructionSignature = signature;
-    scene.userData.mlsMpmResidentStep = step;
-    scene.userData.mlsMpmP2gGridProjection = mlsMpmP2gGridProjection;
-    scene.userData.mlsMpmGridUpdate = mlsMpmGridUpdate;
-    scene.userData.mlsMpmG2pReconstruction = mlsMpmG2pReconstruction;
-    const nextSchroederPhaseVolumeAssignmentOverlayFeedback =
-      createSchroederPhaseVolumeAssignmentOverlayFeedbackCacheEntry({
-        residentExecution: stepsExecution || step || null,
-        residentExecutionGeneration,
-        currentResidentExecutionGeneration: mlsMpmResidentExecutionGeneration,
-        source: 'resident-step-publication'
-      });
-    const previousSchroederPhaseVolumeAssignmentOverlayFeedback =
-      schroederPhaseVolumeAssignmentOverlayFeedback || null;
-    if (nextSchroederPhaseVolumeAssignmentOverlayFeedback.ready) {
-      schroederPhaseVolumeAssignmentOverlayFeedback =
-        nextSchroederPhaseVolumeAssignmentOverlayFeedback;
-    } else if (
-      schroederPhaseVolumeAssignmentOverlayFeedback?.residentExecutionGeneration
-      !== residentExecutionGeneration
-    ) {
-      schroederPhaseVolumeAssignmentOverlayFeedback = null;
-    }
-    const previousOverlayBuffer = previousSchroederPhaseVolumeAssignmentOverlayFeedback
-      ?.phaseVolumeAssignmentOverlay?.levelUpdateBuffer || null;
-    const currentOverlayBuffer = schroederPhaseVolumeAssignmentOverlayFeedback
-      ?.phaseVolumeAssignmentOverlay?.levelUpdateBuffer || null;
-    if (
-      previousSchroederPhaseVolumeAssignmentOverlayFeedback
-      && previousSchroederPhaseVolumeAssignmentOverlayFeedback
-        !== schroederPhaseVolumeAssignmentOverlayFeedback
-      && previousOverlayBuffer
-      && previousOverlayBuffer !== currentOverlayBuffer
-    ) {
-      previousSchroederPhaseVolumeAssignmentOverlayFeedback
-        .releaseSchroederPhaseVolumeOverlayTransfer?.({
-          reason: currentOverlayBuffer
-            ? 'phase-volume-overlay-cache-replaced'
-            : 'phase-volume-overlay-cache-cleared',
-          queueOrderedFinalConsumer:
-            publishedExecution
-              ?.queueOrderedPriorResidentExecutionFinalConsumer
-            ?? null
-        });
-    }
-    const schroederPhaseVolumeAssignmentOverlayFeedbackSummary =
-      summarizeSchroederPhaseVolumeAssignmentOverlayFeedback(
-        schroederPhaseVolumeAssignmentOverlayFeedback
-          || nextSchroederPhaseVolumeAssignmentOverlayFeedback
-      );
-    if (stepsExecution) {
-      stepsExecution.schroederPhaseVolumeAssignmentOverlayFeedback =
-        schroederPhaseVolumeAssignmentOverlayFeedbackSummary;
-    }
-    if (step) {
-      step.schroederPhaseVolumeAssignmentOverlayFeedback =
-        schroederPhaseVolumeAssignmentOverlayFeedbackSummary;
-    }
-    scene.userData.schroederPhaseVolumeAssignmentOverlayFeedback =
-      schroederPhaseVolumeAssignmentOverlayFeedbackSummary;
-    renderer.userData.schroederPhaseVolumeAssignmentOverlayFeedback =
-      schroederPhaseVolumeAssignmentOverlayFeedbackSummary;
-      const schroederPhaseVolumeDiagnostics =
-        summarizeSchroederPhaseVolumeDiagnosticStatus(stepsExecution || step || null);
-      if (stepsExecution) {
-        stepsExecution.schroederPhaseVolumeDiagnostics = schroederPhaseVolumeDiagnostics;
-      }
-      if (step) {
-        step.schroederPhaseVolumeDiagnostics = schroederPhaseVolumeDiagnostics;
-      }
-      scene.userData.schroederPhaseVolumeDiagnostics = schroederPhaseVolumeDiagnostics;
-      renderer.userData.schroederPhaseVolumeDiagnostics = schroederPhaseVolumeDiagnostics;
-    const residentRenderSource = createResidentRenderSourceMetadata({
-      residentSteps: stepsExecution,
-      finalStep: step,
-      residentExecutionGeneration,
-      currentResidentExecutionGeneration: mlsMpmResidentExecutionGeneration,
-      stepsSignature,
-      stepSignature: signature,
-      renderOwnershipPolicy:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy || sceneRenderOwnershipPolicy || null,
-      // Same live proxy-backend inputs as the render-refresh metadata pass
-      // (see that call site): a null capability here flip-flops the
-      // selection back to blocked every publication.
-      schroederRenderProxyRendererCapability: (
-        sphResidentSurfaceDrawRenderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-          ? resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-            bridge: sphResidentSurfaceDrawRenderBridge,
-            surfaceDraw: sphResidentSurfaceDraw
-          })
-          : null
-      ),
-      schroederRenderProxyRenderBridgeMode: sphResidentSurfaceDraw?.visibleRendererBridge ?? null,
-      schroederRenderProxyRenderBridgeStatus: sphResidentSurfaceDraw?.renderBridgeStatus ?? null,
-      schroederRenderProxyPixelValidationStatus:
-        sphResidentSurfaceDrawRenderBridge?.pixelValidationStatus ?? 'not-run',
-      schroederRenderProxyBackendPreference:
-        scene.userData.sphSchroederRenderProxyOverlayEnabled === true ? 'auto' : 'disabled',
-      source: 'resident-step-publication'
-    });
-    scene.userData.mlsMpmResidentPublishedRenderSource = residentRenderSource;
-    scene.userData.schroederRenderSource = residentRenderSource.schroederRenderSource || null;
-    renderer.userData.schroederRenderSource = residentRenderSource.schroederRenderSource || null;
-    scene.userData.schroederRenderProxyDescriptorPlan =
-      residentRenderSource.schroederRenderProxyDescriptorPlan || null;
-    renderer.userData.schroederRenderProxyDescriptorPlan =
-      residentRenderSource.schroederRenderProxyDescriptorPlan || null;
-    scene.userData.schroederRenderProxyVisibleConsumer =
-      residentRenderSource.schroederRenderProxyVisibleConsumer || null;
-    renderer.userData.schroederRenderProxyVisibleConsumer =
-      residentRenderSource.schroederRenderProxyVisibleConsumer || null;
-    scene.userData.schroederRenderProxyDrawSource =
-      residentRenderSource.schroederRenderProxyDrawSource || null;
-    renderer.userData.schroederRenderProxyDrawSource =
-      residentRenderSource.schroederRenderProxyDrawSource || null;
-    scene.userData.schroederRenderProxyBackendSelection =
-      residentRenderSource.schroederRenderProxyBackendSelection || null;
-    renderer.userData.schroederRenderProxyBackendSelection =
-      residentRenderSource.schroederRenderProxyBackendSelection || null;
-    const markRenderArtifactStale = (target, reason) => {
-      if (!target) return;
-      target.residentRenderSourceStaleAfterPublish = true;
-      target.residentRenderSourceStaleReason = reason;
-      target.residentRenderSourceStaleAgainst = residentRenderSource;
-      target.sourceResidentRenderSourceStatus = 'resident-render-source-stale-or-unknown';
-      target.sourceResidentCurrentExecutionGeneration = residentRenderSource.currentResidentExecutionGeneration;
-      target.sourceResidentExecutionGenerationMatchesCurrent = false;
-      target.sourceResidentRetainedPrevious = true;
-      target.sourceResidentRetentionReason = reason;
-    };
-    markRenderArtifactStale(
-      sphResidentRenderState,
-      'resident mechanics output was published after the last resident render refresh'
-    );
-    markRenderArtifactStale(
-      sphResidentSurfaceDraw,
-      'resident mechanics output was published after the current surface draw buffers'
-    );
-    markRenderArtifactStale(
-      sphResidentSurfaceDrawRenderBridge,
-      'resident mechanics output was published after the current render bridge'
-    );
-    maybeRunWorkerOffscreenResidentStageChainAuto({
-      reason: 'resident-step-artifacts-published',
-      sourceExecution: stepsExecution || step || null
-    });
+  function publishMlsMpmResidentStepArtifacts(...args) {
+    return publishMlsMpmResidentStepArtifactsRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshSphGpuParticleBuffers({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    authorityGeneration = null
-  } = {}) {
-    if (!sphGpuParticleState) {
-      clearSphGpuParticleUpload();
-      return null;
-    }
-    const sourceSphGpuParticleState = sphGpuParticleState;
-    const signature = sphGpuParticleSignature(sourceSphGpuParticleState);
-    const uploadGeneration = residentParticleUploadGeneration;
-    let requestToken = null;
-    const authorityIsCurrent = () => (
-      authorityGeneration === null
-      || authorityGeneration === undefined
-      || !residentExecutionGenerationIsStale(authorityGeneration)
-    );
-    const staleSphUpload = () => (
-      !running
-      || !authorityIsCurrent()
-      || (requestToken !== null && !sphGpuParticleUploadRequestGate.isLatest(requestToken))
-      || uploadGeneration !== residentParticleUploadGeneration
-      || sphGpuParticleSignature(sphGpuParticleState) !== signature
-    );
-    const staleUpload = (reason) => ({
-      schema: ULG_SPH_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-      status: 'stale-upload-discarded',
-      sourceSchema: sourceSphGpuParticleState.schema,
-      particleCount: sourceSphGpuParticleState.particleCount,
-      reason,
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    });
-    if (staleSphUpload()) {
-      return staleUpload('resident execution generation is stale before SPH particle upload');
-    }
-    const deviceRequestKey = device || deviceResult?.device || overrideNavigatorRef || null;
-    if (
-      !force
-      && pendingSphGpuParticleUpload?.signature === signature
-      && pendingSphGpuParticleUpload?.generation === uploadGeneration
-      && pendingSphGpuParticleUpload?.authorityGeneration === authorityGeneration
-      && pendingSphGpuParticleUpload?.deviceRequestKey === deviceRequestKey
-      && pendingSphGpuParticleUpload?.preferWebGpu === preferWebGpu
-    ) {
-      return pendingSphGpuParticleUpload.promise;
-    }
-    requestToken = sphGpuParticleUploadRequestGate.begin();
-    const promise = (async () => {
-      const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(preferWebGpu
-        ? (device
-          ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-          : (deviceResult || await requestCachedOpticalGpuDevice(overrideNavigatorRef)))
-        : null);
-      if (staleSphUpload()) {
-        return staleUpload('SPH particle upload authority changed during device acquisition');
-      }
-      if (resolvedDeviceResult?.knownLostDeviceBlocked) {
-        return staleUpload('known-lost device rejected before SPH particle cache mutation');
-      }
-      const resolvedDevice = resolvedDeviceResult?.device || null;
-      const cachedUploadMatches = preferWebGpu
-        ? sphGpuParticleUploadMatchesDevice(sphGpuParticleUpload, resolvedDevice)
-        : sphGpuParticleUpload?.status === 'not-requested';
-      if (
-        !force
-        && sphGpuParticleUploadSignature === signature
-        && cachedUploadMatches
-      ) {
-        return sphGpuParticleUpload;
-      }
-      if (sphGpuParticleUpload?.status === 'webgpu-uploaded') {
-        clearSphGpuParticleUpload({ invalidatePending: false });
-      }
-      if (!preferWebGpu) {
-        const upload = {
-          schema: ULG_SPH_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-          status: 'not-requested',
-          sourceSchema: sourceSphGpuParticleState.schema,
-          particleCount: sourceSphGpuParticleState.particleCount,
-          reason: 'WebGPU SPH particle upload not requested',
-          scientificValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (staleSphUpload()) return { ...upload, status: 'stale-upload-discarded' };
-        sphGpuParticleUpload = upload;
-        sphGpuParticleUploadSignature = signature;
-        scene.userData.sphGpuParticleUpload = upload;
-        return upload;
-      }
-      if (!resolvedDevice) {
-        const upload = {
-          schema: ULG_SPH_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-          status: resolvedDeviceResult.status,
-          sourceSchema: sourceSphGpuParticleState.schema,
-          particleCount: sourceSphGpuParticleState.particleCount,
-          reason: resolvedDeviceResult.reason,
-          fallback: 'cpu-packed-buffer',
-          scientificValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (staleSphUpload()) return { ...upload, status: 'stale-upload-discarded' };
-        sphGpuParticleUpload = upload;
-        sphGpuParticleUploadSignature = signature;
-        scene.userData.sphGpuParticleUpload = upload;
-        return upload;
-      }
-      const upload = uploadSphGpuParticleBuffers(resolvedDevice, sourceSphGpuParticleState,
-        { initialStorageGeneration: Math.max(1, uploadGeneration + 1) });
-      const sourcePhysicsTick = residentSpatialEpochU32(
-        sourceSphGpuParticleState.physicsTick
-          ?? sourceSphGpuParticleState.step
-      );
-      const sourcePhysicsSubstep = residentSpatialEpochU32(
-        sourceSphGpuParticleState.physicsSubstep ?? 0
-      );
-      if (sourcePhysicsTick == null || sourcePhysicsSubstep == null) {
-        destroySphGpuParticleBuffers(upload);
-        throw new RangeError(
-          'SPH particle upload requires exact u32 physicsTick and physicsSubstep authority'
-        );
-      }
-      upload.signature = signature;
-      upload.step = sourceSphGpuParticleState.step;
-      upload.physicsTick = sourcePhysicsTick;
-      upload.physicsSubstep = sourcePhysicsSubstep;
-      upload.time = sourceSphGpuParticleState.time;
-      // A fresh CPU-packed SPH/mechanics upload pair is the scene-issued
-      // resident source family. The resident sequence already interprets an
-      // omitted source slot as logical slot 0; publish that identity on both
-      // typed uploads so time-zero evidence can prove their shared carrier
-      // lineage before any physics step runs.
-      upload.slot = 0;
-      upload.sourceSlot = 0;
-      upload.nextSlot = 0;
-      upload.storageGeneration = Math.max(1, uploadGeneration + 1);
-      upload.bufferFamilyGeneration = upload.storageGeneration;
-      upload.positionEpoch = sourceSphGpuParticleState.positionEpoch;
-      upload.topologyEpoch = sourceSphGpuParticleState.topologyEpoch;
-      upload.chartEpoch = sourceSphGpuParticleState.chartEpoch;
-      upload.levelEpoch = sourceSphGpuParticleState.levelEpoch;
-      upload.supportEpoch = sourceSphGpuParticleState.supportEpoch;
-      if (staleSphUpload()) {
-        destroySphGpuParticleBuffers(upload);
-        return { ...upload, status: 'stale-upload-discarded' };
-      }
-      const retiredUpload = sphGpuParticleUpload;
-      sphGpuParticleUpload = upload;
-      sphGpuParticleUploadSignature = signature;
-      scene.userData.sphGpuParticleUpload = upload;
-      retireSphGpuParticleUpload(retiredUpload);
-      return upload;
-    })();
-    pendingSphGpuParticleUpload = {
-      signature,
-      generation: uploadGeneration,
-      requestToken,
-      authorityGeneration,
-      deviceRequestKey,
-      preferWebGpu,
-      promise
-    };
-    try {
-      return await promise;
-    } finally {
-      if (pendingSphGpuParticleUpload?.promise === promise) pendingSphGpuParticleUpload = null;
-    }
+  async function refreshSphGpuParticleBuffers(...args) {
+    return refreshSphGpuParticleBuffersRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmGpuParticleBuffers({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    authorityGeneration = null
-  } = {}) {
-    if (!mlsMpmGpuParticleState) {
-      clearMlsMpmGpuParticleUpload();
-      return null;
-    }
-    const sourceMlsMpmGpuParticleState = mlsMpmGpuParticleState;
-    const signature = mlsMpmGpuParticleSignature(sourceMlsMpmGpuParticleState);
-    const uploadGeneration = residentParticleUploadGeneration;
-    let requestToken = null;
-    const authorityIsCurrent = () => (
-      authorityGeneration === null
-      || authorityGeneration === undefined
-      || !residentExecutionGenerationIsStale(authorityGeneration)
-    );
-    const staleMlsMpmUpload = () => (
-      !running
-      || !authorityIsCurrent()
-      || (requestToken !== null && !mlsMpmGpuParticleUploadRequestGate.isLatest(requestToken))
-      || uploadGeneration !== residentParticleUploadGeneration
-      || mlsMpmGpuParticleSignature(mlsMpmGpuParticleState) !== signature
-    );
-    const staleUpload = (reason) => ({
-      schema: ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-      status: 'stale-upload-discarded',
-      sourceSchema: sourceMlsMpmGpuParticleState.schema,
-      particleCount: sourceMlsMpmGpuParticleState.particleCount,
-      reason,
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    });
-    if (staleMlsMpmUpload()) {
-      return staleUpload('resident execution generation is stale before MLS-MPM particle upload');
-    }
-    const deviceRequestKey = device || deviceResult?.device || overrideNavigatorRef || null;
-    if (
-      !force
-      && pendingMlsMpmGpuParticleUpload?.signature === signature
-      && pendingMlsMpmGpuParticleUpload?.generation === uploadGeneration
-      && pendingMlsMpmGpuParticleUpload?.authorityGeneration === authorityGeneration
-      && pendingMlsMpmGpuParticleUpload?.deviceRequestKey === deviceRequestKey
-      && pendingMlsMpmGpuParticleUpload?.preferWebGpu === preferWebGpu
-    ) {
-      return pendingMlsMpmGpuParticleUpload.promise;
-    }
-    requestToken = mlsMpmGpuParticleUploadRequestGate.begin();
-    const promise = (async () => {
-      const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(preferWebGpu
-        ? (device
-          ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-          : (deviceResult || await requestCachedOpticalGpuDevice(overrideNavigatorRef)))
-        : null);
-      if (staleMlsMpmUpload()) {
-        return staleUpload('MLS-MPM particle upload authority changed during device acquisition');
-      }
-      if (resolvedDeviceResult?.knownLostDeviceBlocked) {
-        return staleUpload('known-lost device rejected before MLS-MPM particle cache mutation');
-      }
-      const resolvedDevice = resolvedDeviceResult?.device || null;
-      const cachedUploadMatches = preferWebGpu
-        ? mlsMpmGpuParticleUploadMatchesDevice(mlsMpmGpuParticleUpload, resolvedDevice)
-        : mlsMpmGpuParticleUpload?.status === 'not-requested';
-      if (
-        !force
-        && mlsMpmGpuParticleUploadSignature === signature
-        && cachedUploadMatches
-      ) {
-        return mlsMpmGpuParticleUpload;
-      }
-      if (mlsMpmGpuParticleUpload?.status === 'webgpu-uploaded') {
-        clearMlsMpmGpuParticleUpload({ invalidatePending: false });
-      }
-      if (!preferWebGpu) {
-        const upload = {
-          schema: ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-          status: 'not-requested',
-          sourceSchema: sourceMlsMpmGpuParticleState.schema,
-          particleCount: sourceMlsMpmGpuParticleState.particleCount,
-          reason: 'WebGPU MLS-MPM particle upload not requested',
-          scientificValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (staleMlsMpmUpload()) return { ...upload, status: 'stale-upload-discarded' };
-        mlsMpmGpuParticleUpload = upload;
-        mlsMpmGpuParticleUploadSignature = signature;
-        scene.userData.mlsMpmGpuParticleUpload = upload;
-        return upload;
-      }
-      if (!resolvedDevice) {
-        const upload = {
-          schema: ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SET_SCHEMA,
-          status: resolvedDeviceResult.status,
-          sourceSchema: sourceMlsMpmGpuParticleState.schema,
-          particleCount: sourceMlsMpmGpuParticleState.particleCount,
-          reason: resolvedDeviceResult.reason,
-          fallback: 'cpu-packed-buffer',
-          scientificValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (staleMlsMpmUpload()) return { ...upload, status: 'stale-upload-discarded' };
-        mlsMpmGpuParticleUpload = upload;
-        mlsMpmGpuParticleUploadSignature = signature;
-        scene.userData.mlsMpmGpuParticleUpload = upload;
-        return upload;
-      }
-      const upload = uploadMlsMpmGpuParticleBuffers(resolvedDevice, sourceMlsMpmGpuParticleState,
-        { initialStorageGeneration: Math.max(1, uploadGeneration + 1) });
-      const sourcePhysicsTick = residentSpatialEpochU32(
-        sourceMlsMpmGpuParticleState.physicsTick
-          ?? sourceMlsMpmGpuParticleState.step
-      );
-      const sourcePhysicsSubstep = residentSpatialEpochU32(
-        sourceMlsMpmGpuParticleState.physicsSubstep ?? 0
-      );
-      if (sourcePhysicsTick == null || sourcePhysicsSubstep == null) {
-        destroyMlsMpmGpuParticleBuffers(upload);
-        throw new RangeError(
-          'MLS-MPM particle upload requires exact u32 physicsTick and physicsSubstep authority'
-        );
-      }
-      upload.signature = signature;
-      upload.step = sourceMlsMpmGpuParticleState.step;
-      upload.physicsTick = sourcePhysicsTick;
-      upload.physicsSubstep = sourcePhysicsSubstep;
-      upload.time = sourceMlsMpmGpuParticleState.time;
-      // Keep the scene-issued CPU-packed mechanics upload in the same
-      // explicit logical source slot as its SPH state/thermo peer. This adds
-      // provenance only; it does not copy, map, or advance either buffer.
-      upload.slot = 0;
-      upload.sourceSlot = 0;
-      upload.nextSlot = 0;
-      upload.storageGeneration = Math.max(1, uploadGeneration + 1);
-      upload.bufferFamilyGeneration = upload.storageGeneration;
-      if (staleMlsMpmUpload()) {
-        destroyMlsMpmGpuParticleBuffers(upload);
-        return { ...upload, status: 'stale-upload-discarded' };
-      }
-      const retiredUpload = mlsMpmGpuParticleUpload;
-      mlsMpmGpuParticleUpload = upload;
-      mlsMpmGpuParticleUploadSignature = signature;
-      scene.userData.mlsMpmGpuParticleUpload = upload;
-      retireMlsMpmGpuParticleUpload(retiredUpload);
-      return upload;
-    })();
-    pendingMlsMpmGpuParticleUpload = {
-      signature,
-      generation: uploadGeneration,
-      requestToken,
-      authorityGeneration,
-      deviceRequestKey,
-      preferWebGpu,
-      promise
-    };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmGpuParticleUpload?.promise === promise) pendingMlsMpmGpuParticleUpload = null;
-    }
+  async function refreshMlsMpmGpuParticleBuffers(...args) {
+    return refreshMlsMpmGpuParticleBuffersRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshSphThermalResponseGraphBuffers({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    authorityGeneration = null,
-    requestToken: inheritedRequestToken = null,
-    deviceRequestKey: inheritedDeviceRequestKey = null,
-    skipPendingJoin = false
-  } = {}) {
-    const signature = sphThermalResponseGraphSignature();
-    if (!signature) {
-      clearSphThermalResponseGraphUpload();
-      return null;
-    }
-    const authorityIsCurrent = () => (
-      authorityGeneration === null
-      || authorityGeneration === undefined
-      || !residentExecutionGenerationIsStale(authorityGeneration)
-    );
-    const staleUpload = (reason) => ({
-      schema: ULG_SPH_GPU_THERMAL_RESPONSE_GRAPH_BUFFER_SET_SCHEMA,
-      status: 'stale-upload-discarded',
-      reason
-    });
-    if (!authorityIsCurrent()) {
-      return staleUpload('resident execution generation is stale before thermal upload');
-    }
-    const deviceRequestKey = inheritedDeviceRequestKey
-      || device
-      || deviceResult?.device
-      || overrideNavigatorRef
-      || null;
-    if (
-      !skipPendingJoin
-      && !force
-      && pendingSphThermalResponseGraphUpload?.signature === signature
-      && pendingSphThermalResponseGraphUpload?.deviceRequestKey === deviceRequestKey
-      && pendingSphThermalResponseGraphUpload?.authorityGeneration === authorityGeneration
-    ) {
-      return pendingSphThermalResponseGraphUpload.promise;
-    }
-    // Order distinct requests before device acquisition: an older request may
-    // be suspended while a replacement-device request publishes. Identical
-    // requests join the outer pending promise above instead of superseding it.
-    const requestToken = inheritedRequestToken
-      ?? sphThermalResponseGraphUploadRequestGate.begin();
-    if (preferWebGpu && !device && !deviceResult) {
-      const acquisitionPromise = (async () => {
-        const acquiredDeviceResult = await requestCachedOpticalGpuDevice(overrideNavigatorRef);
-        if (!authorityIsCurrent()) {
-          return staleUpload('resident execution generation changed during thermal device acquisition');
-        }
-        if (!sphThermalResponseGraphUploadRequestGate.isLatest(requestToken)) {
-          return staleUpload('newer thermal response graph upload superseded device acquisition');
-        }
-        return refreshSphThermalResponseGraphBuffers({
-          preferWebGpu,
-          force,
-          navigatorRef: overrideNavigatorRef,
-          deviceResult: acquiredDeviceResult,
-          authorityGeneration,
-          requestToken,
-          deviceRequestKey,
-          skipPendingJoin: true
-        });
-      })();
-      pendingSphThermalResponseGraphUpload = {
-        signature,
-        deviceRequestKey,
-        authorityGeneration,
-        requestToken,
-        promise: acquisitionPromise
-      };
-      try {
-        return await acquisitionPromise;
-      } finally {
-        if (pendingSphThermalResponseGraphUpload?.promise === acquisitionPromise) {
-          pendingSphThermalResponseGraphUpload = null;
-        }
-      }
-    }
-    const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(preferWebGpu
-      ? (device
-        ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-        : deviceResult)
-      : null);
-    const resolvedDevice = resolvedDeviceResult?.device || null;
-    if (!authorityIsCurrent()) {
-      return staleUpload('resident execution generation changed before thermal cache mutation');
-    }
-    if (!sphThermalResponseGraphUploadRequestGate.isLatest(requestToken)) {
-      return staleUpload('newer thermal response graph upload superseded device acquisition');
-    }
-    if (resolvedDeviceResult?.knownLostDeviceBlocked) {
-      return staleUpload('known-lost device rejected before thermal cache mutation');
-    }
-    const cachedUploadMatches = preferWebGpu
-      ? thermalResponseGraphUploadMatchesDevice(
-        sphThermalResponseGraphUpload,
-        resolvedDevice
-      )
-      : sphThermalResponseGraphUpload?.status === 'not-requested';
-    if (
-      !force
-      && sphThermalResponseGraphUploadSignature === signature
-      && cachedUploadMatches
-    ) {
-      return sphThermalResponseGraphUpload;
-    }
-    if (sphThermalResponseGraphUpload?.status === 'webgpu-uploaded') {
-      clearSphThermalResponseGraphUpload({ invalidatePending: false });
-    }
-    const uploadGeneration = sphThermalResponseGraphUploadGeneration + 1;
-    sphThermalResponseGraphUploadGeneration = uploadGeneration;
-    const promise = (async () => {
-      if (!preferWebGpu) {
-        const upload = {
-          schema: ULG_SPH_GPU_THERMAL_RESPONSE_GRAPH_BUFFER_SET_SCHEMA,
-          status: 'not-requested',
-          sourceMaterialTableSchema: sphThermalMaterialTable?.schema ?? null,
-          materialCount: sphThermalPhaseResponseTable?.materialCount ?? 0,
-          responseCount: sphThermalPhaseResponseTable?.responseCount ?? 0,
-          graphCount: sphThermalClosureGraphBuffers?.graphBank?.graphCount ?? 0,
-          reason: 'WebGPU SPH thermal response/graph upload not requested',
-          scientificValidation: false,
-          materialValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (
-          !running
-          || !authorityIsCurrent()
-          || !sphThermalResponseGraphUploadRequestGate.isLatest(requestToken)
-          || uploadGeneration !== sphThermalResponseGraphUploadGeneration
-          || sphThermalResponseGraphSignature() !== signature
-        ) {
-          return { ...upload, status: 'stale-upload-discarded' };
-        }
-        sphThermalResponseGraphUpload = upload;
-        sphThermalResponseGraphUploadSignature = signature;
-        scene.userData.sphThermalResponseGraphUpload = upload;
-        return upload;
-      }
-      if (!resolvedDevice) {
-        const upload = {
-          schema: ULG_SPH_GPU_THERMAL_RESPONSE_GRAPH_BUFFER_SET_SCHEMA,
-          status: resolvedDeviceResult?.status || 'webgpu-unavailable',
-          sourceMaterialTableSchema: sphThermalMaterialTable?.schema ?? null,
-          materialCount: sphThermalPhaseResponseTable?.materialCount ?? 0,
-          responseCount: sphThermalPhaseResponseTable?.responseCount ?? 0,
-          graphCount: sphThermalClosureGraphBuffers?.graphBank?.graphCount ?? 0,
-          reason: resolvedDeviceResult?.reason || 'WebGPU device unavailable',
-          fallback: 'cpu-packed-response-graph',
-          scientificValidation: false,
-          materialValidation: false,
-          sphValidation: false,
-          phaseChangeValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (
-          !running
-          || !authorityIsCurrent()
-          || !sphThermalResponseGraphUploadRequestGate.isLatest(requestToken)
-          || uploadGeneration !== sphThermalResponseGraphUploadGeneration
-          || sphThermalResponseGraphSignature() !== signature
-        ) {
-          return { ...upload, status: 'stale-upload-discarded' };
-        }
-        sphThermalResponseGraphUpload = upload;
-        sphThermalResponseGraphUploadSignature = signature;
-        scene.userData.sphThermalResponseGraphUpload = upload;
-        return upload;
-      }
-      const upload = uploadSphThermalResponseGraphBuffers(resolvedDevice, {
-        thermalMaterialTable: sphThermalMaterialTable,
-        thermalClosureGraphSet: sphThermalClosureGraphBuffers,
-        thermalClosureGraphBank: sphThermalClosureGraphBuffers?.graphBank ?? null,
-        thermalPhaseResponseTable: sphThermalPhaseResponseTable
-      });
-      upload.signature = signature;
-      if (
-        !running
-        || !authorityIsCurrent()
-        || !sphThermalResponseGraphUploadRequestGate.isLatest(requestToken)
-        || uploadGeneration !== sphThermalResponseGraphUploadGeneration
-        || sphThermalResponseGraphSignature() !== signature
-      ) {
-        destroySphThermalResponseGraphBuffers(upload);
-        return { ...upload, status: 'stale-upload-discarded' };
-      }
-      const retiredUpload = sphThermalResponseGraphUpload;
-      sphThermalResponseGraphUpload = upload;
-      sphThermalResponseGraphUploadSignature = signature;
-      scene.userData.sphThermalResponseGraphUpload = upload;
-      retireSphThermalResponseGraphUpload(retiredUpload);
-      return upload;
-    })();
-    pendingSphThermalResponseGraphUpload = {
-      signature,
-      device: resolvedDevice,
-      deviceRequestKey,
-      authorityGeneration,
-      requestToken,
-      generation: uploadGeneration,
-      promise
-    };
-    try {
-      return await promise;
-    } finally {
-      if (pendingSphThermalResponseGraphUpload?.promise === promise) pendingSphThermalResponseGraphUpload = null;
-    }
+  async function refreshSphThermalResponseGraphBuffers(...args) {
+    return refreshSphThermalResponseGraphBuffersRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmMechanicsMaterialPhaseUpload({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    authorityGeneration = null,
-    requestToken: inheritedRequestToken = null,
-    deviceRequestKey: inheritedDeviceRequestKey = null,
-    skipPendingJoin = false
-  } = {}) {
-    const signature = mlsMpmMechanicsMaterialPhaseSignature();
-    if (!signature) {
-      clearMlsMpmMechanicsMaterialPhaseUpload();
-      return null;
-    }
-    const authorityIsCurrent = () => (
-      authorityGeneration === null
-      || authorityGeneration === undefined
-      || !residentExecutionGenerationIsStale(authorityGeneration)
-    );
-    const staleUpload = (reason) => ({
-      schema: ULG_MLS_MPM_MECHANICS_MATERIAL_PHASE_UPLOAD_SCHEMA,
-      status: 'stale-upload-discarded',
-      reason
-    });
-    if (!authorityIsCurrent()) {
-      return staleUpload('resident execution generation is stale before mechanics material upload');
-    }
-    const deviceRequestKey = inheritedDeviceRequestKey
-      || device
-      || deviceResult?.device
-      || overrideNavigatorRef
-      || null;
-    if (
-      !skipPendingJoin
-      && !force
-      && pendingMlsMpmMechanicsMaterialPhaseUpload?.signature === signature
-      && pendingMlsMpmMechanicsMaterialPhaseUpload?.deviceRequestKey === deviceRequestKey
-      && pendingMlsMpmMechanicsMaterialPhaseUpload?.authorityGeneration === authorityGeneration
-    ) {
-      return pendingMlsMpmMechanicsMaterialPhaseUpload.promise;
-    }
-    const requestToken = inheritedRequestToken
-      ?? mlsMpmMechanicsMaterialPhaseUploadRequestGate.begin();
-    if (preferWebGpu && !device && !deviceResult) {
-      const acquisitionPromise = (async () => {
-        const acquiredDeviceResult = await requestCachedOpticalGpuDevice(overrideNavigatorRef);
-        if (!authorityIsCurrent()) {
-          return staleUpload('resident execution generation changed during mechanics device acquisition');
-        }
-        if (!mlsMpmMechanicsMaterialPhaseUploadRequestGate.isLatest(requestToken)) {
-          return staleUpload('newer mechanics material phase upload superseded device acquisition');
-        }
-        return refreshMlsMpmMechanicsMaterialPhaseUpload({
-          preferWebGpu,
-          force,
-          navigatorRef: overrideNavigatorRef,
-          deviceResult: acquiredDeviceResult,
-          authorityGeneration,
-          requestToken,
-          deviceRequestKey,
-          skipPendingJoin: true
-        });
-      })();
-      pendingMlsMpmMechanicsMaterialPhaseUpload = {
-        signature,
-        deviceRequestKey,
-        authorityGeneration,
-        requestToken,
-        promise: acquisitionPromise
-      };
-      try {
-        return await acquisitionPromise;
-      } finally {
-        if (pendingMlsMpmMechanicsMaterialPhaseUpload?.promise === acquisitionPromise) {
-          pendingMlsMpmMechanicsMaterialPhaseUpload = null;
-        }
-      }
-    }
-    const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(preferWebGpu
-      ? (device
-        ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-        : deviceResult)
-      : null);
-    const resolvedDevice = resolvedDeviceResult?.device || null;
-    if (!authorityIsCurrent()) {
-      return staleUpload('resident execution generation changed before mechanics cache mutation');
-    }
-    if (!mlsMpmMechanicsMaterialPhaseUploadRequestGate.isLatest(requestToken)) {
-      return staleUpload('newer mechanics material phase upload superseded device acquisition');
-    }
-    if (resolvedDeviceResult?.knownLostDeviceBlocked) {
-      return staleUpload('known-lost device rejected before mechanics cache mutation');
-    }
-    const cachedUploadMatches = preferWebGpu
-      ? uploadedMechanicsMaterialPhaseRecordsMatch(
-        mlsMpmMechanicsMaterialPhaseUpload,
-        mlsMpmMechanicsMaterialTable,
-        resolvedDevice
-      )
-      : mlsMpmMechanicsMaterialPhaseUpload?.status === 'not-requested';
-    if (
-      !force
-      && mlsMpmMechanicsMaterialPhaseUploadSignature === signature
-      && cachedUploadMatches
-    ) {
-      return mlsMpmMechanicsMaterialPhaseUpload;
-    }
-    if (mlsMpmMechanicsMaterialPhaseUpload?.status === 'webgpu-uploaded') {
-      clearMlsMpmMechanicsMaterialPhaseUpload({ invalidatePending: false });
-    }
-    const uploadGeneration = mlsMpmMechanicsMaterialPhaseUploadGeneration + 1;
-    mlsMpmMechanicsMaterialPhaseUploadGeneration = uploadGeneration;
-    const promise = (async () => {
-      if (!preferWebGpu) {
-        const upload = {
-          schema: ULG_MLS_MPM_MECHANICS_MATERIAL_PHASE_UPLOAD_SCHEMA,
-          status: 'not-requested',
-          sourceMaterialTableSchema: mlsMpmMechanicsMaterialTable?.schema ?? null,
-          phaseRecordCount: mlsMpmMechanicsMaterialTable?.phaseRecordCount ?? 0,
-          recordsByteLength: mlsMpmMechanicsMaterialTable?.records?.byteLength ?? 0,
-          reason: 'WebGPU MLS-MPM mechanics material phase upload not requested',
-          scientificValidation: false,
-          materialValidation: false,
-          sphValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (
-          !running
-          || !authorityIsCurrent()
-          || !mlsMpmMechanicsMaterialPhaseUploadRequestGate.isLatest(requestToken)
-          || uploadGeneration !== mlsMpmMechanicsMaterialPhaseUploadGeneration
-          || mlsMpmMechanicsMaterialPhaseSignature() !== signature
-        ) {
-          return { ...upload, status: 'stale-upload-discarded' };
-        }
-        mlsMpmMechanicsMaterialPhaseUpload = upload;
-        mlsMpmMechanicsMaterialPhaseUploadSignature = signature;
-        scene.userData.mlsMpmMechanicsMaterialPhaseUpload = upload;
-        return upload;
-      }
-      if (!resolvedDevice) {
-        const upload = {
-          schema: ULG_MLS_MPM_MECHANICS_MATERIAL_PHASE_UPLOAD_SCHEMA,
-          status: resolvedDeviceResult?.status || 'webgpu-unavailable',
-          sourceMaterialTableSchema: mlsMpmMechanicsMaterialTable?.schema ?? null,
-          phaseRecordCount: mlsMpmMechanicsMaterialTable?.phaseRecordCount ?? 0,
-          recordsByteLength: mlsMpmMechanicsMaterialTable?.records?.byteLength ?? 0,
-          reason: resolvedDeviceResult?.reason || 'WebGPU device unavailable',
-          fallback: 'cpu-packed-mechanics-material-phase-records',
-          scientificValidation: false,
-          materialValidation: false,
-          sphValidation: false,
-          fullPhysicsValidation: false
-        };
-        if (
-          !running
-          || !authorityIsCurrent()
-          || !mlsMpmMechanicsMaterialPhaseUploadRequestGate.isLatest(requestToken)
-          || uploadGeneration !== mlsMpmMechanicsMaterialPhaseUploadGeneration
-          || mlsMpmMechanicsMaterialPhaseSignature() !== signature
-        ) {
-          return { ...upload, status: 'stale-upload-discarded' };
-        }
-        mlsMpmMechanicsMaterialPhaseUpload = upload;
-        mlsMpmMechanicsMaterialPhaseUploadSignature = signature;
-        scene.userData.mlsMpmMechanicsMaterialPhaseUpload = upload;
-        return upload;
-      }
-      const upload = uploadMlsMpmMechanicsMaterialPhaseRecords(
-        resolvedDevice,
-        mlsMpmMechanicsMaterialTable
-      );
-      upload.signature = signature;
-      if (
-        !running
-        || !authorityIsCurrent()
-        || !mlsMpmMechanicsMaterialPhaseUploadRequestGate.isLatest(requestToken)
-        || uploadGeneration !== mlsMpmMechanicsMaterialPhaseUploadGeneration
-        || mlsMpmMechanicsMaterialPhaseSignature() !== signature
-      ) {
-        destroyMlsMpmMechanicsMaterialPhaseUpload(upload);
-        return { ...upload, status: 'stale-upload-discarded' };
-      }
-      const retiredUpload = mlsMpmMechanicsMaterialPhaseUpload;
-      mlsMpmMechanicsMaterialPhaseUpload = upload;
-      mlsMpmMechanicsMaterialPhaseUploadSignature = signature;
-      scene.userData.mlsMpmMechanicsMaterialPhaseUpload = upload;
-      retireMlsMpmMechanicsMaterialPhaseUpload(retiredUpload);
-      return upload;
-    })();
-    pendingMlsMpmMechanicsMaterialPhaseUpload = {
-      signature,
-      device: resolvedDevice,
-      deviceRequestKey,
-      authorityGeneration,
-      requestToken,
-      generation: uploadGeneration,
-      promise
-    };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmMechanicsMaterialPhaseUpload?.promise === promise) {
-        pendingMlsMpmMechanicsMaterialPhaseUpload = null;
-      }
-    }
+  async function refreshMlsMpmMechanicsMaterialPhaseUpload(...args) {
+    return refreshMlsMpmMechanicsMaterialPhaseUploadRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmMechanicsPrediction({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    dt = 4e-4,
-    gravityMPerS2 = [0, -9.80665, 0],
-    parityTolerance = 2e-5,
-    webGpuRunner = undefined
-  } = {}) {
-    if (!sphGpuParticleState || !mlsMpmGpuParticleState) {
-      mlsMpmMechanicsPrediction = null;
-      scene.userData.mlsMpmMechanicsPrediction = null;
-      return null;
-    }
-    const signature = mlsMpmMechanicsPredictionSignatureFor({ dt, gravityMPerS2 });
-    if (!force && mlsMpmMechanicsPredictionSignature === signature && mlsMpmMechanicsPrediction) {
-      return mlsMpmMechanicsPrediction;
-    }
-    if (!force && pendingMlsMpmMechanicsPrediction?.signature === signature) {
-      return pendingMlsMpmMechanicsPrediction.promise;
-    }
-    const promise = (async () => {
-      const resolvedDeviceResult = preferWebGpu && !device && !deviceResult
-        ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-        : deviceResult;
-      const resolvedSphUpload = preferWebGpu
-        ? await refreshSphGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : sphGpuParticleUpload;
-      const resolvedMlsUpload = preferWebGpu
-        ? await refreshMlsMpmGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : mlsMpmGpuParticleUpload;
-      const execution = await runMlsMpmMechanicsPredictWithOptionalWebGpu({
-        sphParticleState: sphGpuParticleState,
-        mlsMpmParticleState: mlsMpmGpuParticleState,
-        sphParticleUpload: resolvedSphUpload,
-        mlsMpmParticleUpload: resolvedMlsUpload,
-        dt,
-        gravityMPerS2,
-        boxDimsM: dims,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult: resolvedDeviceResult,
-        parityTolerance,
-        webGpuRunner,
-        onDeviceLost() {
-          clearCachedOpticalGpuDeviceResult({
-            device: device || resolvedDeviceResult?.device || null
-          });
-        }
-      });
-      execution.signature = signature;
-      if (
-        !running
-        || mlsMpmMechanicsPredictionSignatureFor({ dt, gravityMPerS2 }) !== signature
-      ) {
-        return {
-          ...execution,
-          stale: true
-        };
-      }
-      mlsMpmMechanicsPrediction = execution;
-      mlsMpmMechanicsPredictionSignature = signature;
-      scene.userData.mlsMpmMechanicsPrediction = execution;
-      return execution;
-    })();
-    pendingMlsMpmMechanicsPrediction = { signature, promise };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmMechanicsPrediction?.promise === promise) pendingMlsMpmMechanicsPrediction = null;
-    }
+  async function refreshMlsMpmMechanicsPrediction(...args) {
+    return refreshMlsMpmMechanicsPredictionRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmP2gGridProjection({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    gridSpacingM = sphGpuParticleState?.smoothingLengthM,
-    ambientPressurePa = null,
-    gasPressureSummary = null,
-    pressureFeedback = null,
-    parityTolerance = 5e-2,
-    webGpuRunner = undefined
-  } = {}) {
-    if (!sphGpuParticleState || !mlsMpmGpuParticleState) {
-      mlsMpmP2gGridProjection = null;
-      scene.userData.mlsMpmP2gGridProjection = null;
-      return null;
-    }
-    const lawGroups = normalizePhysicalLawGroups(currentPhysicalLawGroups);
-    const internalPressureScale = lawGroups.eos ? 1 : 0;
-    const resolvedAmbientPressureEvidence = resolveMlsMpmAmbientPressureEvidence({
-      ambientPressurePa,
-      gasPressureSummary,
-      pressureFeedback
-    });
-    const effectiveAmbientPressurePa = resolvedAmbientPressureEvidence.ambientPressurePa;
-    const signature = mlsMpmP2gGridProjectionSignatureFor({
-      gridSpacingM,
-      internalPressureScale,
-      ambientPressurePa: effectiveAmbientPressurePa,
-      ambientPressureEvidence: resolvedAmbientPressureEvidence
-    });
-    const requestToken = mlsMpmP2gGridProjectionRequestGate.begin();
-    if (!force && mlsMpmP2gGridProjectionSignature === signature && mlsMpmP2gGridProjection) {
-      return mlsMpmP2gGridProjection;
-    }
-    if (!force && pendingMlsMpmP2gGridProjection?.signature === signature) {
-      pendingMlsMpmP2gGridProjection.requestState.requestToken = requestToken;
-      return pendingMlsMpmP2gGridProjection.promise;
-    }
-    const requestState = { requestToken };
-    const promise = (async () => {
-      const resolvedDeviceResult = preferWebGpu && !device && !deviceResult
-        ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-        : deviceResult;
-      const resolvedSphUpload = preferWebGpu
-        ? await refreshSphGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : sphGpuParticleUpload;
-      const resolvedMlsUpload = preferWebGpu
-        ? await refreshMlsMpmGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : mlsMpmGpuParticleUpload;
-      const execution = await runMlsMpmP2gGridProjectionWithOptionalWebGpu({
-        sphParticleState: sphGpuParticleState,
-        mlsMpmParticleState: mlsMpmGpuParticleState,
-        sphParticleUpload: resolvedSphUpload,
-        mlsMpmParticleUpload: resolvedMlsUpload,
-        gridSpacingM,
-        boxDimsM: dims,
-        internalPressureScale,
-        ambientPressurePa: effectiveAmbientPressurePa,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult: resolvedDeviceResult,
-        parityTolerance,
-        retainGridBuffer: true,
-        webGpuRunner,
-        onDeviceLost() {
-          clearCachedOpticalGpuDeviceResult({
-            device: device || resolvedDeviceResult?.device || null
-          });
-        }
-      });
-      execution.ambientPressureEvidence = resolvedAmbientPressureEvidence;
-      execution.ambientPressureSource = resolvedAmbientPressureEvidence.source;
-      execution.ambientPressurePa = effectiveAmbientPressurePa;
-      execution.signature = signature;
-      if (
-        !running
-        || !mlsMpmP2gGridProjectionRequestGate.isLatest(requestState.requestToken)
-        || mlsMpmP2gGridProjectionSignatureFor({
-          gridSpacingM,
-          internalPressureScale,
-          ambientPressurePa: effectiveAmbientPressurePa,
-          ambientPressureEvidence: resolvedAmbientPressureEvidence
-        }) !== signature
-      ) {
-        execution.destroyGridBuffer?.();
-        return {
-          ...execution,
-          stale: true,
-          staleReason: !mlsMpmP2gGridProjectionRequestGate.isLatest(requestState.requestToken)
-            ? 'superseded-by-newer-scene-refresh'
-            : 'scene-input-changed-before-publication'
-        };
-      }
-      mlsMpmP2gGridProjection = execution;
-      mlsMpmP2gGridProjectionSignature = signature;
-      scene.userData.mlsMpmP2gGridProjection = execution;
-      return execution;
-    })();
-    pendingMlsMpmP2gGridProjection = { signature, promise, requestState };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmP2gGridProjection?.promise === promise) pendingMlsMpmP2gGridProjection = null;
-    }
+  async function refreshMlsMpmP2gGridProjection(...args) {
+    return refreshMlsMpmP2gGridProjectionRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmGridUpdate({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    p2gGridProjection = mlsMpmP2gGridProjection,
-    dt = mlsMpmGpuParticleState?.mechanicsDtS ?? p2gGridProjection?.dt ?? 0,
-    gravityMPerS2 = mlsMpmGpuParticleState?.gravityMPerS2 ?? [0, -9.80665, 0],
-    cflFactor = mlsMpmGpuParticleState?.gridCflFactor || 0.6,
-    parityTolerance = 1e-5,
-    pressureInterfaceForceSolver = currentPressureInterfaceForceSolver(),
-    pressureInterfaceForceRowsBuffer = currentPressureInterfaceForceRowsBuffer(pressureInterfaceForceSolver),
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    webGpuRunner = undefined
-  } = {}) {
-    if (!p2gGridProjection?.schema) {
-      mlsMpmGridUpdate = null;
-      scene.userData.mlsMpmGridUpdate = null;
-      return null;
-    }
-    const pressureInterfaceForceRowCount = Math.max(0, Math.round(Number(pressureInterfaceForceSolver?.forceRowCount) || 0));
-    const pressureInterfaceGridForceApproved = pressureInterfaceForceRowsUploadApproved({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission,
-      forceRowCount: pressureInterfaceForceRowCount,
-      device: device || deviceResult?.device || webGpuBufferDevice(pressureInterfaceForceRowsBuffer)
-    });
-    const effectivePressureInterfaceForceSolver = pressureInterfaceGridForceApproved ? pressureInterfaceForceSolver : null;
-    const effectivePressureInterfaceForceRowsBuffer = pressureInterfaceGridForceApproved ? pressureInterfaceForceRowsBuffer : null;
-    const effectivePressureInterfaceGridForceAdmission = pressureInterfaceGridForceApproved ? pressureInterfaceGridForceAdmission : null;
-    const signature = mlsMpmGridUpdateSignatureFor({
-      p2gGridProjection,
-      dt,
-      gravityMPerS2,
-      cflFactor,
-      pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver
-    });
-    if (!force && mlsMpmGridUpdateSignature === signature && mlsMpmGridUpdate) {
-      return mlsMpmGridUpdate;
-    }
-    if (!force && pendingMlsMpmGridUpdate?.signature === signature) {
-      return pendingMlsMpmGridUpdate.promise;
-    }
-    const promise = (async () => {
-      const resolvedDeviceResult = preferWebGpu && !device && !deviceResult
-        ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-        : deviceResult;
-      const resolvedPressureDevice = device || resolvedDeviceResult?.device || null;
-      const pressureRowsOwnerDevice = webGpuBufferDevice(
-        effectivePressureInterfaceForceRowsBuffer
-      );
-      const devicePressureInterfaceApproved = Boolean(
-        effectivePressureInterfaceForceSolver
-        && (
-          !effectivePressureInterfaceForceRowsBuffer
-          || pressureRowsOwnerDevice === resolvedPressureDevice
-        )
-        && pressureInterfaceForceRowsUploadApproved({
-          pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver,
-          pressureInterfaceGridForceAdmission: effectivePressureInterfaceGridForceAdmission,
-          forceRowCount: pressureInterfaceForceRowCount,
-          device: resolvedPressureDevice
-        })
-      );
-      const devicePressureInterfaceForceSolver = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceForceSolver
-        : null;
-      const devicePressureInterfaceForceRowsBuffer = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceForceRowsBuffer
-        : null;
-      const devicePressureInterfaceGridForceAdmission = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceGridForceAdmission
-        : null;
-      let resolvedPressureForceRowsUpload = null;
-      let pressureForceRowsBorrow = null;
-      try {
-        pressureForceRowsBorrow = borrowPressureInterfaceForceRowsForStage({
-          pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-          pressureInterfaceForceRowsBuffer: devicePressureInterfaceForceRowsBuffer,
-          consumerStage: 'mls-mpm-grid-update',
-          reason: 'retained-pressure-interface-force-rows-grid-update'
-        });
-        resolvedPressureForceRowsUpload = devicePressureInterfaceForceRowsBuffer
-          ? null
-          : uploadPressureInterfaceForceRowsBuffer({
-            pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-            pressureInterfaceGridForceAdmission: devicePressureInterfaceGridForceAdmission,
-            device: resolvedPressureDevice,
-            retainInScene: false
-          });
-        const execution = await runMlsMpmGridUpdateWithOptionalWebGpu({
-          p2gGridProjection,
-          p2gGridBuffer: p2gGridProjection?.gpuResult?.gridBuffer ?? p2gGridProjection?.gridBuffer ?? null,
-          pressureInterfaceForceRowsBuffer: devicePressureInterfaceForceRowsBuffer
-            ?? resolvedPressureForceRowsUpload?.buffer
-            ?? null,
-          pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-          pressureInterfaceGridForceAdmission: devicePressureInterfaceGridForceAdmission,
-          dt,
-          gravityMPerS2,
-          boxDimsM: dims,
-          cflFactor,
-          algorithmMaterialContactRows: mlsMpmGpuParticleState?.algorithmMaterialContactRows ?? null,
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          parityTolerance,
-          retainUpdatedGridBuffer: true,
-          webGpuRunner,
-          onDeviceLost() {
-            clearCachedOpticalGpuDeviceResult({
-              device: device || resolvedDeviceResult?.device || null
-            });
-          }
-        });
-        execution.signature = signature;
-        execution.residentExecutionGeneration = executionGeneration;
-        execution.currentResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-        if (execution.finalStep) {
-          execution.finalStep.signature = signature;
-          execution.finalStep.residentExecutionGeneration = executionGeneration;
-          execution.finalStep.currentResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-        }
-        const pressureRowsConsumerQueueEvidence = pressureConsumerQueueEvidenceFromExecution(execution);
-        const pressureRowsLeaseEvidence = pressureForceRowsBorrow?.release(
-          'released-after-mls-mpm-grid-update-complete',
-          pressureRowsConsumerQueueEvidence
-        );
-        if (pressureRowsLeaseEvidence) Object.assign(execution, pressureRowsLeaseEvidence);
-        const pressureRowsTemporaryUploadCleanupEvidence = destroyTemporaryPressureInterfaceForceRowsUpload({
-          upload: resolvedPressureForceRowsUpload,
-          execution,
-          reason: 'temporary-pressure-interface-force-rows-grid-update-complete'
-        });
-        if (pressureRowsTemporaryUploadCleanupEvidence) {
-          Object.assign(execution, pressureRowsTemporaryUploadCleanupEvidence);
-          resolvedPressureForceRowsUpload = null;
-        }
-        if (
-          !running
-          || mlsMpmGridUpdateSignatureFor({
-            p2gGridProjection,
-            dt,
-            gravityMPerS2,
-            cflFactor,
-            pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver
-          }) !== signature
-        ) {
-          return {
-            ...execution,
-            stale: true
-          };
-        }
-        mlsMpmGridUpdate = execution;
-        mlsMpmGridUpdateSignature = signature;
-        scene.userData.mlsMpmGridUpdate = execution;
-        return execution;
-      } finally {
-        pressureForceRowsBorrow?.release('released-after-mls-mpm-grid-update-cleanup');
-        destroyTemporaryPressureInterfaceForceRowsUpload({
-          upload: resolvedPressureForceRowsUpload,
-          reason: 'temporary-pressure-interface-force-rows-grid-update-cleanup'
-        });
-      }
-    })();
-    pendingMlsMpmGridUpdate = { signature, promise };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmGridUpdate?.promise === promise) pendingMlsMpmGridUpdate = null;
-    }
+  async function refreshMlsMpmGridUpdate(...args) {
+    return refreshMlsMpmGridUpdateRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmG2pReconstruction({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    gridUpdate = mlsMpmGridUpdate,
-    dt = gridUpdate?.dt ?? mlsMpmGpuParticleState?.mechanicsDtS ?? 0,
-    parityTolerance = 5e-2,
-    webGpuRunner = undefined
-  } = {}) {
-    if (!sphGpuParticleState || !mlsMpmGpuParticleState || !gridUpdate?.schema) {
-      mlsMpmG2pReconstruction = null;
-      scene.userData.mlsMpmG2pReconstruction = null;
-      return null;
-    }
-    const signature = mlsMpmG2pReconstructionSignatureFor({ gridUpdate, dt });
-    if (!force && mlsMpmG2pReconstructionSignature === signature && mlsMpmG2pReconstruction) {
-      return mlsMpmG2pReconstruction;
-    }
-    if (!force && pendingMlsMpmG2pReconstruction?.signature === signature) {
-      return pendingMlsMpmG2pReconstruction.promise;
-    }
-    const promise = (async () => {
-      const resolvedDeviceResult = preferWebGpu && !device && !deviceResult
-        ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-        : deviceResult;
-      const resolvedSphUpload = preferWebGpu
-        ? await refreshSphGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : sphGpuParticleUpload;
-      const resolvedMlsUpload = preferWebGpu
-        ? await refreshMlsMpmGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult
-        })
-        : mlsMpmGpuParticleUpload;
-      const execution = await runMlsMpmG2pWithOptionalWebGpu({
-        sphParticleState: sphGpuParticleState,
-        mlsMpmParticleState: mlsMpmGpuParticleState,
-        gridUpdate,
-        sphParticleUpload: resolvedSphUpload,
-        mlsMpmParticleUpload: resolvedMlsUpload,
-        updatedGridBuffer: gridUpdate?.gpuResult?.updatedGridBuffer ?? gridUpdate?.updatedGridBuffer ?? null,
-        dt,
-        boxDimsM: dims,
-        preferWebGpu,
-        navigatorRef: overrideNavigatorRef,
-        device,
-        deviceResult: resolvedDeviceResult,
-        parityTolerance,
-        webGpuRunner,
-        onDeviceLost() {
-          clearCachedOpticalGpuDeviceResult({
-            device: device || resolvedDeviceResult?.device || null
-          });
-        }
-      });
-      execution.signature = signature;
-      if (!running || mlsMpmG2pReconstructionSignatureFor({ gridUpdate, dt }) !== signature) {
-        return {
-          ...execution,
-          stale: true
-        };
-      }
-      mlsMpmG2pReconstruction = execution;
-      mlsMpmG2pReconstructionSignature = signature;
-      scene.userData.mlsMpmG2pReconstruction = execution;
-      return execution;
-    })();
-    pendingMlsMpmG2pReconstruction = { signature, promise };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmG2pReconstruction?.promise === promise) pendingMlsMpmG2pReconstruction = null;
-    }
+  async function refreshMlsMpmG2pReconstruction(...args) {
+    return refreshMlsMpmG2pReconstructionRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
-  async function refreshMlsMpmResidentStep({
-    preferWebGpu = true,
-    force = false,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    gridSpacingM = sphGpuParticleState?.smoothingLengthM,
-    dt = mlsMpmGpuParticleState?.mechanicsDtS ?? 0,
-    gravityMPerS2 = mlsMpmGpuParticleState?.gravityMPerS2 ?? [0, -9.80665, 0],
-    cflFactor = mlsMpmGpuParticleState?.gridCflFactor || 0.6,
-    phaseVolumeMaxImpulseFraction = null,
-    readbackMode = SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-    parityTolerances = undefined,
-    pressureInterfaceForceSolver = currentPressureInterfaceForceSolver(),
-    pressureInterfaceForceRowsBuffer = currentPressureInterfaceForceRowsBuffer(pressureInterfaceForceSolver),
-    pressureInterfaceGridForceAdmission = currentPressureInterfaceGridForceAdmission(),
-    ambientPressurePa = null,
-    gasPressureSummary = null,
-    pressureFeedback = null,
-    pressureInterfaceGasCellFieldImport = currentPressureInterfaceGasCellFieldImport(),
-    pressureInterfaceGasCellFieldAdmission = null,
-    contactKinematicsParticleBinMetadataReadback = false,
-    contactCleanupProfileReadback = false,
-    reactionParticleBinMetadataReadback = false,
-    p2gRunner = undefined,
-    gridUpdateRunner = undefined,
-    g2pRunner = undefined,
-    mechanicsSubmitBurstSteps = null,
-    tier0RealtimePacing = false,
-    schroederSimulation = false
-  } = {}) {
-    if (!sphGpuParticleState || !mlsMpmGpuParticleState) {
-      clearMlsMpmResidentExecutionArtifacts();
-      return null;
-    }
-    const lawGroups = normalizePhysicalLawGroups(currentPhysicalLawGroups);
-    const effectiveDt = lawGroups.mechanics ? dt : 0;
-    const effectiveGravity = lawGroups.gravity ? gravityMPerS2 : [0, 0, 0];
-    const effectiveInternalPressureScale = lawGroups.eos ? 1 : 0;
-    const requestedPhaseVolumeMaxImpulseFraction =
-      phaseVolumeMaxImpulseFraction == null
-        ? null
-        : Number(phaseVolumeMaxImpulseFraction);
-    if (
-      requestedPhaseVolumeMaxImpulseFraction != null
-      && (
-        !Number.isFinite(requestedPhaseVolumeMaxImpulseFraction)
-        || requestedPhaseVolumeMaxImpulseFraction < 0
-      )
-    ) {
-      throw new RangeError(
-        'phaseVolumeMaxImpulseFraction must be finite and nonnegative'
-      );
-    }
-    const resolvedAmbientPressureEvidence = resolveMlsMpmAmbientPressureEvidence({
-      ambientPressurePa,
-      gasPressureSummary,
-      pressureFeedback
-    });
-    const effectiveAmbientPressurePa = resolvedAmbientPressureEvidence.ambientPressurePa;
-    const pressureInterfaceForceRowCount = Math.max(0, Math.round(Number(pressureInterfaceForceSolver?.forceRowCount) || 0));
-    const pressureInterfaceGridForceApproved = lawGroups.pressure && pressureInterfaceForceRowsUploadApproved({
-      pressureInterfaceForceSolver,
-      pressureInterfaceGridForceAdmission,
-      forceRowCount: pressureInterfaceForceRowCount,
-      device: device || deviceResult?.device || webGpuBufferDevice(pressureInterfaceForceRowsBuffer)
-    });
-    const effectivePressureInterfaceForceSolver = pressureInterfaceGridForceApproved ? pressureInterfaceForceSolver : null;
-    const effectivePressureInterfaceForceRowsBuffer = pressureInterfaceGridForceApproved ? pressureInterfaceForceRowsBuffer : null;
-    const effectivePressureInterfaceGridForceAdmission = pressureInterfaceGridForceApproved ? pressureInterfaceGridForceAdmission : null;
-    const effectiveThermalMaterialTable = lawGroups.thermal ? sphThermalMaterialTable : null;
-    const effectiveDispersedMediumOpticsSeedRows = Boolean(
-      effectiveThermalMaterialTable
-      && mlsMpmMechanicsMaterialTable
-    )
-      ? sphDispersedMediumOpticsSeedRows
-      : null;
-    // Dynamic reaction routing is admitted only by the serialized multi-step
-    // SS worker lane below. This direct single-step path consumes the already
-    // resolved effective law groups and never provisions a dormant watcher.
-    const effectiveReactionTable = lawGroups.reactions
-      ? sphReactionTable
-      : null;
-    const resolvedSceneThermalStepOptions =
-      resolveSphSceneThermalStepOptions({
-        wallTemperaturesK: currentWallTemperaturesK,
-        wallReservoirAuthority: currentWallReservoirAuthority,
-        ambientTemperatureK: currentAmbientTemperatureK,
-        thermalEnvironmentAuthority: currentThermalEnvironmentAuthority
-      });
-    const requestedReadbackMode = normalizeResidentReadbackMode(readbackMode);
-    const requestedContactKinematicsParticleBinMetadataReadback = Boolean(
-      contactKinematicsParticleBinMetadataReadback
-    );
-    const requestedContactCleanupProfileReadback = Boolean(
-      contactCleanupProfileReadback
-    );
-    const requestedReactionParticleBinMetadataReadback = Boolean(
-      reactionParticleBinMetadataReadback
-    );
-    scene.userData.mlsMpmResidentRequestedReadbackMode = requestedReadbackMode;
-    const signature = mlsMpmResidentStepSignatureFor({
-      gridSpacingM,
-      dt: effectiveDt,
-      gravityMPerS2: effectiveGravity,
-      cflFactor,
-      readbackMode: requestedReadbackMode,
-      pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver,
-      pressureInterfaceGasCellFieldImport,
-      internalPressureScale: effectiveInternalPressureScale,
-      ambientPressurePa: effectiveAmbientPressurePa,
-      ambientPressureEvidence: resolvedAmbientPressureEvidence,
-      wallTemperaturesK:
-        resolvedSceneThermalStepOptions.wallTemperaturesK,
-      wallReservoirAuthority:
-        resolvedSceneThermalStepOptions.wallReservoirAuthority,
-      ambientTemperatureK:
-        resolvedSceneThermalStepOptions.ambientTemperatureK,
-      thermalEnvironmentAuthority:
-        resolvedSceneThermalStepOptions.thermalEnvironmentAuthority,
-      physicalLawGroups: lawGroups,
-      reactionActivationPolicy: currentReactionActivationPolicy,
-      contactKinematicsParticleBinMetadataReadback:
-        requestedContactKinematicsParticleBinMetadataReadback,
-      contactCleanupProfileReadback:
-        requestedContactCleanupProfileReadback,
-      residentGpuTimestampProfilingRequested:
-        enableResidentGpuTimestampProfiling,
-      reactionParticleBinMetadataReadback:
-        requestedReactionParticleBinMetadataReadback
-    });
-    const requestedResidentDeviceCandidate = preferWebGpu
-      ? (device
-        || deviceResult?.device
-        || rendererOwnedWebGpuDeviceResult()?.device
-        || nativeWebGpuSurfaceConsumerDeviceResult()?.device
-        || opticalGpuDeviceResultDevice
-        || null)
-      : null;
-    const requestedResidentDevice = nativeWebGpuKnownLostDeviceSet?.has(requestedResidentDeviceCandidate)
-      ? null
-      : requestedResidentDeviceCandidate;
-    const deviceRequestKey = requestedResidentDevice || overrideNavigatorRef || null;
-    const executionGeneration = mlsMpmResidentExecutionGeneration;
-    const executionGenerationHandoffPromise =
-      mlsMpmResidentExecutionGenerationHandoffPromise;
-    const requestToken = mlsMpmResidentPublicationRequestGate.begin();
-    if (
-      !force
-      && mlsMpmResidentStepSignature === signature
-      && mlsMpmResidentStep
-      && (
-        !preferWebGpu
-        || residentExecutionMatchesDevice(mlsMpmResidentStep, requestedResidentDevice)
-      )
-    ) {
-      return mlsMpmResidentStep;
-    }
-    if (
-      !force
-      && pendingMlsMpmResidentStep?.signature === signature
-      && pendingMlsMpmResidentStep.generation === executionGeneration
-      && pendingMlsMpmResidentStep.deviceRequestKey === deviceRequestKey
-    ) {
-      pendingMlsMpmResidentStep.requestState.requestToken = requestToken;
-      return pendingMlsMpmResidentStep.promise;
-    }
-    const requestState = { requestToken };
-    const residentRequestBecameStale = () => (
-      residentExecutionGenerationIsStale(executionGeneration)
-      || !mlsMpmResidentPublicationRequestGate.isLatest(requestState.requestToken)
-    );
-    const staleBeforeCompute = (reason) => markResidentExecutionStale({
-      status: 'resident-step-stale-before-compute',
-      signature,
-      backend: 'not-run-stale',
-      completedStepCount: 0
-    }, executionGeneration, reason);
-    let releaseResidentGpuWork = null;
-    const promise = (async () => {
-      if (executionGenerationHandoffPromise?.then) {
-        await executionGenerationHandoffPromise;
-        if (residentRequestBecameStale()) {
-          return staleBeforeCompute(
-            'resident execution invalidated while awaiting prior generation handoff'
-          );
-        }
-      }
-      releaseResidentGpuWork = beginResidentGpuWork({
-        reason: 'mls-mpm-resident-step',
-        stage: 'mls-mpm-resident-step'
-      });
-      await awaitResidentSurfaceDrawSubmitFence({
-        reason: 'mls-mpm-resident-step-before-compute',
-        stage: 'mls-mpm-resident-step'
-      });
-      if (residentRequestBecameStale()) {
-        return staleBeforeCompute('resident execution invalidated while awaiting surface draw fence');
-      }
-      const resolvedDeviceResult = admitSphSceneWebGpuDeviceResult(
-        preferWebGpu && !device && !deviceResult
-          ? await requestCachedOpticalGpuDevice(overrideNavigatorRef)
-          : (device
-            ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-            : deviceResult)
-      );
-      if (residentRequestBecameStale()) {
-        return staleBeforeCompute('resident execution invalidated during device acquisition');
-      }
-      if (resolvedDeviceResult?.knownLostDeviceBlocked) {
-        return staleBeforeCompute('known-lost device rejected before resident compute');
-      }
-      if (pendingMlsMpmResidentStep?.requestState === requestState) {
-        pendingMlsMpmResidentStep.device = resolvedDeviceResult?.device || null;
-      }
-      const resolvedSphUpload = preferWebGpu
-        ? await refreshSphGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          authorityGeneration: executionGeneration
-        })
-        : sphGpuParticleUpload;
-      if (residentRequestBecameStale()) {
-        return staleBeforeCompute('resident execution invalidated during SPH particle upload');
-      }
-      const resolvedMlsUpload = preferWebGpu
-        ? await refreshMlsMpmGpuParticleBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          authorityGeneration: executionGeneration
-        })
-        : mlsMpmGpuParticleUpload;
-      if (residentRequestBecameStale()) {
-        return staleBeforeCompute('resident execution invalidated during MLS-MPM particle upload');
-      }
-      const resolvedThermalResponseGraphUpload = preferWebGpu
-        ? await refreshSphThermalResponseGraphBuffers({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          authorityGeneration: executionGeneration
-        })
-        : sphThermalResponseGraphUpload;
-      const resolvedMechanicsMaterialPhaseUpload = preferWebGpu
-        ? await refreshMlsMpmMechanicsMaterialPhaseUpload({
-          preferWebGpu,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          authorityGeneration: executionGeneration
-        })
-        : mlsMpmMechanicsMaterialPhaseUpload;
-      if (residentRequestBecameStale()) {
-        return staleBeforeCompute('resident execution invalidated during GPU upload preparation');
-      }
-      const resolvedPressureDevice = device || resolvedDeviceResult?.device || null;
-      const pressureRowsOwnerDevice = webGpuBufferDevice(
-        effectivePressureInterfaceForceRowsBuffer
-      );
-      const devicePressureInterfaceApproved = Boolean(
-        effectivePressureInterfaceForceSolver
-        && (
-          !effectivePressureInterfaceForceRowsBuffer
-          || pressureRowsOwnerDevice === resolvedPressureDevice
-        )
-        && pressureInterfaceForceRowsUploadApproved({
-          pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver,
-          pressureInterfaceGridForceAdmission: effectivePressureInterfaceGridForceAdmission,
-          forceRowCount: pressureInterfaceForceRowCount,
-          device: resolvedPressureDevice
-        })
-      );
-      const devicePressureInterfaceForceSolver = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceForceSolver
-        : null;
-      const devicePressureInterfaceForceRowsBuffer = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceForceRowsBuffer
-        : null;
-      const devicePressureInterfaceGridForceAdmission = devicePressureInterfaceApproved
-        ? effectivePressureInterfaceGridForceAdmission
-        : null;
-      let resolvedPressureForceRowsUpload = null;
-      let pressureForceRowsBorrow = null;
-      try {
-        pressureForceRowsBorrow = borrowPressureInterfaceForceRowsForStage({
-          pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-          pressureInterfaceForceRowsBuffer: devicePressureInterfaceForceRowsBuffer,
-          consumerStage: 'mls-mpm-resident-step-grid-update',
-          reason: 'retained-pressure-interface-force-rows-resident-step'
-        });
-        resolvedPressureForceRowsUpload = devicePressureInterfaceForceRowsBuffer
-          ? null
-          : uploadPressureInterfaceForceRowsBuffer({
-            pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-            pressureInterfaceGridForceAdmission: devicePressureInterfaceGridForceAdmission,
-            device: resolvedPressureDevice,
-            retainInScene: false
-          });
-        const execution = await runMlsMpmResidentStepWithOptionalWebGpu({
-          sphParticleState: sphGpuParticleState,
-          mlsMpmParticleState: mlsMpmGpuParticleState,
-          sphParticleUpload: resolvedSphUpload,
-          mlsMpmParticleUpload: resolvedMlsUpload,
-          gridSpacingM,
-          boxDimsM: dims,
-          dt: effectiveDt,
-          gravityMPerS2: effectiveGravity,
-          internalPressureScale: effectiveInternalPressureScale,
-          ambientPressurePa: effectiveAmbientPressurePa,
-          mechanicsSubmitBurstSteps,
-          tier0RealtimePacing,
-          cflFactor,
-          ...(requestedPhaseVolumeMaxImpulseFraction == null
-            ? {}
-            : {
-                phaseVolumeMaxImpulseFraction:
-                  requestedPhaseVolumeMaxImpulseFraction
-              }),
-          preferWebGpu,
-          pressureInterfaceForceRowsBuffer: devicePressureInterfaceForceRowsBuffer
-            ?? resolvedPressureForceRowsUpload?.buffer
-            ?? null,
-          pressureInterfaceForceSolver: devicePressureInterfaceForceSolver,
-          pressureInterfaceGridForceAdmission: devicePressureInterfaceGridForceAdmission,
-          pressureFeedback: pressureFeedback || pressureFeedbackFromGasPressureSummary(gasPressureSummary),
-          gasPressureSummary,
-          pressureInterfaceGasCellFieldImport,
-          pressureInterfaceGasCellFieldAdmission,
-          contactKinematicsParticleBinMetadataReadback:
-            requestedContactKinematicsParticleBinMetadataReadback,
-          contactCleanupProfileReadback:
-            requestedContactCleanupProfileReadback,
-          residentGpuTimestampProfilingRequested:
-            enableResidentGpuTimestampProfiling,
-          reactionParticleBinMetadataReadback:
-            requestedReactionParticleBinMetadataReadback,
-          navigatorRef: overrideNavigatorRef,
-          device,
-          deviceResult: resolvedDeviceResult,
-          stageMechanicsTraceEnabled,
-          readbackMode: requestedReadbackMode,
-          thermalMaterialTable: effectiveThermalMaterialTable,
-          mechanicsMaterialTable: mlsMpmMechanicsMaterialTable,
-          ...(effectiveDispersedMediumOpticsSeedRows
-            ? {
-                dispersedMediumOpticalClosureTable:
-                  sphDispersedMediumOpticalClosureTable,
-                dispersedMediumOpticsSeedRows:
-                  effectiveDispersedMediumOpticsSeedRows
-              }
-            : {}),
-          thermalStepOptions: {
-            thermalClosureGraphSet: sphThermalClosureGraphBuffers,
-            thermalClosureGraphBank: sphThermalClosureGraphBuffers?.graphBank ?? null,
-            thermalPhaseResponseTable: sphThermalPhaseResponseTable,
-            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload,
-            ...resolvedSceneThermalStepOptions
-          },
-          mechanicsRefreshOptions: {
-            mechanicsMaterialPhaseUpload: resolvedMechanicsMaterialPhaseUpload
-          },
-          reactionTable: effectiveReactionTable,
-          reactionStepOptions: {
-            thermalClosureGraphSet: sphThermalClosureGraphBuffers,
-            thermalClosureGraphBank: sphThermalClosureGraphBuffers?.graphBank ?? null,
-            thermalPhaseResponseTable: sphThermalPhaseResponseTable,
-            thermalResponseGraphUpload: resolvedThermalResponseGraphUpload,
-            allowCompactNonSsProductPlacement: !Boolean(schroederSimulation)
-          },
-          cohortRanges: cohortRangesFromRenderDomainCounts(currentRenderDomainCounts),
-          parityTolerances,
-          p2gRunner,
-          gridUpdateRunner,
-          g2pRunner,
-          onDeviceLost() {
-            clearCachedOpticalGpuDeviceResult({
-              device: device || resolvedDeviceResult?.device || null
-            });
-          }
-        });
-        execution.requestedReadbackMode = requestedReadbackMode;
-        execution.physicalLawGroups = { ...lawGroups };
-        execution.ambientPressureEvidence = resolvedAmbientPressureEvidence;
-        execution.ambientPressureSource = resolvedAmbientPressureEvidence.source;
-        execution.ambientPressurePa = effectiveAmbientPressurePa;
-        execution.signature = signature;
-        execution.residentExecutionGeneration = executionGeneration;
-        execution.currentResidentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-        const pressureRowsConsumerQueueEvidence = pressureConsumerQueueEvidenceFromExecution(execution);
-        const pressureRowsLeaseEvidence = pressureForceRowsBorrow?.release(
-          'released-after-mls-mpm-resident-step-complete',
-          pressureRowsConsumerQueueEvidence
-        );
-        if (pressureRowsLeaseEvidence) Object.assign(execution, pressureRowsLeaseEvidence);
-        const pressureRowsTemporaryUploadCleanupEvidence = destroyTemporaryPressureInterfaceForceRowsUpload({
-          upload: resolvedPressureForceRowsUpload,
-          execution,
-          reason: 'temporary-pressure-interface-force-rows-resident-step-complete'
-        });
-        if (pressureRowsTemporaryUploadCleanupEvidence) {
-          Object.assign(execution, pressureRowsTemporaryUploadCleanupEvidence);
-          resolvedPressureForceRowsUpload = null;
-        }
-        if (
-          residentExecutionGenerationIsStale(executionGeneration)
-          || !mlsMpmResidentPublicationRequestGate.isLatest(requestState.requestToken)
-          || mlsMpmResidentStepSignatureFor({
-            gridSpacingM,
-            dt: effectiveDt,
-            gravityMPerS2: effectiveGravity,
-            cflFactor,
-            readbackMode: requestedReadbackMode,
-            pressureInterfaceForceSolver: effectivePressureInterfaceForceSolver,
-            pressureInterfaceGasCellFieldImport,
-            internalPressureScale: effectiveInternalPressureScale,
-            ambientPressurePa: effectiveAmbientPressurePa,
-            ambientPressureEvidence: resolvedAmbientPressureEvidence,
-            physicalLawGroups: lawGroups,
-            contactKinematicsParticleBinMetadataReadback:
-              requestedContactKinematicsParticleBinMetadataReadback,
-            contactCleanupProfileReadback:
-              requestedContactCleanupProfileReadback,
-            residentGpuTimestampProfilingRequested:
-              enableResidentGpuTimestampProfiling,
-            reactionParticleBinMetadataReadback:
-              requestedReactionParticleBinMetadataReadback
-          }) !== signature
-        ) {
-          // Discarding a stale execution must not tear down state the LIVE
-          // published execution still owns: its input product-mass handle is
-          // the published continuation handle (and when a schedule emitted no
-          // products, the merge passes that same handle through as the stale
-          // execution's own residentProductMass). Destroying it here poisoned
-          // the next real schedule's merge submit ("used in submit while
-          // destroyed" on the merged-product-events buffer).
-          destroyMlsMpmResidentStepBuffers(execution, {
-            destroyInputResidentProductMass: false,
-            preserveResidentProductMassHandles:
-              residentProductMassHandlesFromExecution(
-                mlsMpmResidentSteps || mlsMpmResidentStep
-              ),
-            preserveBuffers: residentContinuationBuffersFromExecution(
-              mlsMpmResidentSteps || mlsMpmResidentStep
-            )
-          });
-          const staleExecution = markResidentExecutionStale(execution, executionGeneration);
-          staleExecution.staleReason = !mlsMpmResidentPublicationRequestGate.isLatest(
-            requestState.requestToken
-          )
-            ? 'superseded-by-newer-scene-refresh'
-            : 'scene-input-changed-before-publication';
-          return staleExecution;
-        }
-        clearMlsMpmResidentExecutionArtifacts({
-          preserveResidentProductMassHandles:
-            residentProductMassHandlesFromExecution(execution),
-          preserveBuffers: residentContinuationBuffersFromExecution(execution),
-          deferDevice: device || resolvedDeviceResult?.device || null,
-          queueOrderedFinalConsumer:
-            execution
-              ?.queueOrderedPriorResidentExecutionFinalConsumer
-            ?? null
-        });
-        publishMlsMpmResidentStepArtifacts(execution, signature);
-        tickPageNativeNuclearCherenkovForExecution(
-          device || resolvedDeviceResult?.device || null,
-          execution,
-          Math.max(0, Number(effectiveDt) || 0)
-        );
-        return execution;
-      } finally {
-        pressureForceRowsBorrow?.release('released-after-mls-mpm-resident-step-cleanup');
-        destroyTemporaryPressureInterfaceForceRowsUpload({
-          upload: resolvedPressureForceRowsUpload,
-          reason: 'temporary-pressure-interface-force-rows-resident-step-cleanup'
-        });
-      }
-    })().finally(() => releaseResidentGpuWork?.());
-    pendingMlsMpmResidentStep = {
-      signature,
-      promise,
-      generation: executionGeneration,
-      deviceRequestKey,
-      device: requestedResidentDevice,
-      requestState
-    };
-    try {
-      return await promise;
-    } finally {
-      if (pendingMlsMpmResidentStep?.promise === promise) pendingMlsMpmResidentStep = null;
-    }
+  async function refreshMlsMpmResidentStep(...args) {
+    return refreshMlsMpmResidentStepRecord(mlsMpmStageRunnerCtx, ...args);
   }
 
   async function refreshMlsMpmResidentSteps({
@@ -19562,256 +14460,12 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function rebuildOpticalStateForSurfaceBatchesWithCache(batches, {
-    materialProperties = currentMaterialProperties,
-    cachedOpticalGpuTable = null,
-    materialPropertyBankGpuWarmInputTable = null
-  } = {}) {
-    if (
-      opticalTableCoversSurfaceBatches(cachedOpticalGpuTable, batches)
-      && opticalTableMatchesMaterialBankWarmInputs(cachedOpticalGpuTable, materialPropertyBankGpuWarmInputTable)
-    ) {
-      opticalGpuTable = applyCollectiveOpticalDepthPresentationToGpuTable(
-        {
-          ...cachedOpticalGpuTable,
-          status: 'static-table-cache-hit'
-        },
-        batches,
-        { closureTable: sphDispersedMediumOpticalClosureTable }
-      );
-    } else {
-      opticalGpuTable = createOpticalGpuTableForSurfaceBatches(batches, {
-        materialProperties,
-        materialPropertyBankGpuWarmInputTable,
-        dispersedMediumOpticalClosureTable:
-          sphDispersedMediumOpticalClosureTable
-      });
-    }
-    opticalGpuLookup = createOpticalGpuLookupForSurfaceBatches(opticalGpuTable, batches);
-    opticalGpuLookupGeneration += 1;
-    scene.userData.opticalGpuTable = opticalGpuTable;
-    scene.userData.opticalGpuLookup = opticalGpuLookup;
-    scene.userData.opticalGpuLookupExecution = null;
-    scene.userData.opticalGpuLookupDrawState = null;
+  function rebuildOpticalStateForSurfaceBatchesWithCache(...args) {
+    return rebuildOpticalStateForSurfaceBatchesWithCacheRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function applySurfaceBatches(batches, {
-    emissiveByMaterial = null,
-    emissiveTemperatureByMaterial = null,
-    materialProperties = null,
-    renderSource = 'cpu-particles',
-    renderRowsExecution = null
-  } = {}) {
-    releaseThreeSurfaceSuppression(renderSource);
-    const applyStartMs = nowMs();
-    const details = [];
-    const totals = {
-      ensureSurfaceMs: 0,
-      materialMs: 0,
-      resetMs: 0,
-      addBallMs: 0,
-      updateMs: 0,
-      hideInactiveMs: 0
-    };
-    const addTiming = (field, startMs) => {
-      const elapsed = Math.max(0, nowMs() - startMs);
-      totals[field] += elapsed;
-      return elapsed;
-    };
-    const activeKeys = new Set();
-    const gpuRecordsBySurface = new Map(opticalGpuTable.recordMetadata.map((record) => [
-      opticalCoverageKey(record),
-      record
-    ]));
-    for (const batch of batches) {
-      scheduleEnvironmentMap();
-      const properties = materialPropertiesForSurfaceDescriptor(batch.descriptor, materialProperties);
-      const cachedOptics = opticalParamsFromGpuTableRecord(opticalGpuTable, batch.descriptor);
-      const surfaceConfig = adaptiveCpuSurfaceConfig(
-        surfaceConfigForDescriptor(batch.renderKey, batch.phase),
-        batch.count
-      );
-      const ensureStartMs = nowMs();
-      const surface = ensureSurface(batch.descriptor, properties, surfaceConfig, cachedOptics);
-      const ensureSurfaceMs = addTiming('ensureSurfaceMs', ensureStartMs);
-      const { mesh, config } = surface;
-      const materialStartMs = nowMs();
-      mesh.userData.optical = mesh.material.userData.optical;
-      mesh.userData.materialKey = batch.material;
-      mesh.userData.renderKey = batch.renderKey;
-      mesh.userData.phase = batch.phase;
-      mesh.userData.renderSource = renderSource;
-      mesh.userData.renderRowsExecutionSchema = renderRowsExecution?.schema || null;
-      mesh.userData.renderRowsBackend = renderRowsExecution?.backend || null;
-      mesh.userData.cpuSurfaceRetainedByGrace = false;
-      mesh.userData.cpuSurfaceRetainRejectedReason = null;
-      mesh.userData.opticalState = batch.descriptor?.opticalState || null;
-      mesh.userData.opticalStateKey = batch.descriptor?.opticalStateKey || 'default';
-      mesh.userData.renderDomainId = normalizeRenderDomainId(batch.descriptor?.renderDomainId ?? batch.renderDomainId);
-      mesh.userData.renderDomainKey = batch.descriptor?.renderDomainKey ?? batch.renderDomainKey ?? null;
-      mesh.userData.opticalGpuRecord = gpuRecordsBySurface.get(opticalCoverageKey({
-        material: batch.material,
-        phase: batch.phase,
-        opticalStateKey: batch.descriptor?.opticalStateKey,
-        opticalState: batch.descriptor?.opticalState,
-        opticalStateId: batch.descriptor?.opticalStateId ?? batch.opticalStateId ?? 0
-      })) || null;
-      const opticalVisibility = resolveOpticalSurfaceVisibility({
-        optics: mesh.material.userData.optical,
-        descriptorOrRow: batch.descriptor,
-        wasVisible: Boolean(mesh.visible)
-      });
-      mesh.userData.opticalSurfaceVisibility = opticalVisibility;
-      const emissive = emissiveAuthorityValueForSurface(emissiveByMaterial, {
-        ...batch.descriptor,
-        material: batch.material,
-        phase: batch.phase,
-        renderKey: batch.renderKey,
-        renderDomainId: batch.descriptor?.renderDomainId ?? batch.renderDomainId
-      });
-      if (emissive) {
-        mesh.material.emissive.setRGB(emissive[0], emissive[1], emissive[2], Three.SRGBColorSpace);
-        mesh.material.emissiveIntensity = sphereEmissiveIntensityForTemperature(
-          emissiveAuthorityValueForSurface(emissiveTemperatureByMaterial, {
-            ...batch.descriptor,
-            material: batch.material,
-            phase: batch.phase,
-            renderKey: batch.renderKey,
-            renderDomainId: batch.descriptor?.renderDomainId ?? batch.renderDomainId
-          })
-        );
-      } else {
-        mesh.material.emissive.setRGB(0, 0, 0);
-        mesh.material.emissiveIntensity = 0;
-      }
-      const materialMs = addTiming('materialMs', materialStartMs);
-      if (!opticalVisibility.visible) {
-        const hideStartMs = nowMs();
-        const hidden = hideSurfaceAfterGrace(surface, renderSource);
-        addTiming('hideInactiveMs', hideStartMs);
-        mesh.userData.opticalSurfaceHiddenReason = opticalVisibility.reason;
-        mesh.userData.opticalSurfaceRetainedByGrace = !hidden && opticalVisibility.retainPreviousSurface;
-        mesh.userData.particleCount = batch.count;
-        mesh.userData.surfaceRadiusM = 0;
-        mesh.userData.cpuMarchingCubesCellSizeM = null;
-        mesh.userData.surfaceResolution = mesh.resolution || config.resolution;
-        mesh.userData.surfaceMaxPolyCount = config.maxPolyCount;
-        activeKeys.add(batch.surfaceKey);
-        details.push({
-          surfaceKey: batch.surfaceKey,
-          material: batch.material,
-          renderKey: batch.renderKey,
-          phase: batch.phase,
-          particleCount: batch.count,
-          resolution: mesh.resolution || config.resolution,
-          maxPolyCount: config.maxPolyCount,
-          opticalSource: cachedOptics?.source || 'cpu-optical-render-params',
-          opticalSurfaceVisibility: opticalVisibility.reason,
-          ensureSurfaceMs,
-          materialMs,
-          resetMs: 0,
-          addBallMs: 0,
-          updateMs: 0
-        });
-        continue;
-      }
-      mesh.userData.opticalSurfaceHiddenReason = null;
-      mesh.userData.opticalSurfaceRetainedByGrace = false;
-      const resetStartMs = nowMs();
-      mesh.isolation = config.isolation;
-      mesh.reset();
-      const resetMs = addTiming('resetMs', resetStartMs);
-      // Isosurface (blob) size is decoupled from the container: the auto estimate (from particle
-      // spacing) or an explicit override is multiplied by a user-set scale, independent of box size.
-      const radiusInfo = cpuSurfaceRadiusForBatch(batch, config);
-      const radiusM = radiusInfo.radiusM;
-      const radiusNorm = normalizeSurfaceRadiusForRenderField(radiusM, refEdgeM);
-      const strength = (mesh.isolation + config.subtract) * radiusNorm * radiusNorm;
-      const addBallStartMs = nowMs();
-      for (let i = 0; i < batch.count; i += 1) {
-        mesh.addBall(
-          batch.normalizedPositions[i * 3],
-          batch.normalizedPositions[i * 3 + 1],
-          batch.normalizedPositions[i * 3 + 2],
-          strength,
-          config.subtract,
-          [
-            batch.colorsRgb[i * 3],
-            batch.colorsRgb[i * 3 + 1],
-            batch.colorsRgb[i * 3 + 2]
-          ]
-        );
-      }
-      const addBallMs = addTiming('addBallMs', addBallStartMs);
-      const updateStartMs = nowMs();
-      mesh.update();
-      const surfaceClip = clampSurfaceMeshToContainer(mesh);
-      const updateMs = addTiming('updateMs', updateStartMs);
-      mesh.visible = batch.count > 0;
-      mesh.userData.particleCount = batch.count;
-      mesh.userData.surfaceRadiusM = radiusM;
-      mesh.userData.requestedSurfaceRadiusM = radiusInfo.requestedRadiusM;
-      mesh.userData.cpuMarchingCubesRadiusFloorM = radiusInfo.floorRadiusM;
-      mesh.userData.cpuMarchingCubesCellSizeM = radiusInfo.cellSizeM;
-      mesh.userData.cpuMarchingCubesRadiusFloorApplied = radiusInfo.floorApplied;
-      mesh.userData.surfaceResolution = mesh.resolution || config.resolution;
-      mesh.userData.surfaceMaxPolyCount = config.maxPolyCount;
-      markSurfaceActive(surface);
-      activeKeys.add(batch.surfaceKey);
-      details.push({
-        surfaceKey: batch.surfaceKey,
-        material: batch.material,
-        renderKey: batch.renderKey,
-        phase: batch.phase,
-        particleCount: batch.count,
-        resolution: mesh.resolution || config.resolution,
-        maxPolyCount: config.maxPolyCount,
-        opticalSource: cachedOptics?.source || 'cpu-optical-render-params',
-        opticalSurfaceVisibility: opticalVisibility.reason,
-        ensureSurfaceMs,
-        materialMs,
-        resetMs,
-        addBallMs,
-        updateMs,
-        requestedSurfaceRadiusM: radiusInfo.requestedRadiusM,
-        cpuMarchingCubesRadiusFloorM: radiusInfo.floorRadiusM,
-        cpuMarchingCubesCellSizeM: radiusInfo.cellSizeM,
-        cpuMarchingCubesRadiusFloorApplied: radiusInfo.floorApplied,
-        surfaceBoxClipStatus: surfaceClip.status,
-        surfaceBoxClipVertexCount: surfaceClip.clampedVertexCount
-      });
-    }
-    for (const [key, surface] of surfaces) {
-      if (!activeKeys.has(key)) {
-        if (batches.length === 0 && renderSource === 'cpu-particles') {
-          surface.mesh.userData.renderSource = renderSource;
-          surface.mesh.userData.cpuSurfaceRetainedByGrace = surface.mesh.visible === true;
-          surface.mesh.userData.cpuSurfaceRetainRejectedReason = 'cpu-surface-batches-empty-retained';
-          continue;
-        }
-        const hideStartMs = nowMs();
-        const immediateHide = renderSource === 'cpu-particles';
-        const hidden = hideSurfaceAfterGrace(surface, renderSource, { immediate: immediateHide });
-        if (renderSource === 'cpu-particles') {
-          surface.mesh.userData.cpuSurfaceRetainedByGrace = !hidden;
-          surface.mesh.userData.cpuSurfaceRetainRejectedReason = hidden
-            ? 'cpu-surface-batch-absent'
-            : null;
-        }
-        addTiming('hideInactiveMs', hideStartMs);
-      }
-    }
-    scene.userData.sphSurfaceApplyTiming = {
-      schema: 'peercompute.ulg.sph-surface-apply-timing.v0',
-      totalMs: Math.max(0, nowMs() - applyStartMs),
-      totals,
-      details,
-      surfaceCount: details.length,
-      renderSource,
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
+  function applySurfaceBatches(...args) {
+    return applySurfaceBatchesRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function surfaceRadiusMForBatch(batch) {
@@ -19827,7 +14481,7 @@ export function createSphPhaseScene(container, {
       refEdgeM,
       surfaceRadiusM,
       radiusScale,
-      defaultResolution: SURFACE_CONFIG.default.resolution,
+      defaultResolution: surfaceConfigForDescriptor(null, 'liquid').resolution,
       surfaceRadiusScaleForRenderBatchFn: surfaceRadiusScaleForRenderBatch,
       cpuMarchingCubesRadiusFloorMFn: cpuMarchingCubesRadiusFloorM,
       cpuMarchingCubesCellSizeMFn: cpuMarchingCubesCellSizeM
@@ -19845,84 +14499,12 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function createRenderFieldSurfaceTableForBatches(batches, {
-    maxResolution = RESIDENT_RENDER_FIELD_MAX_RESOLUTION,
-    minResolution = null,
-    maxStorageBufferBindingSize = null,
-    maxTotalFieldCells = null
-  } = {}) {
-    return createRenderFieldSurfaceTableForBatchesHelper(batches, {
-      maxResolution,
-      minResolution,
-      maxStorageBufferBindingSize,
-      maxTotalFieldCells,
-      nativeRenderFieldMaxTotalCells,
-      residentRenderFieldMaxResolution: RESIDENT_RENDER_FIELD_MAX_RESOLUTION,
-      sparseRenderFieldResolutionMin: SPH_SPARSE_RENDER_FIELD_RESOLUTION_MIN,
-      renderFieldRadiusFloorCells: SPH_RENDER_FIELD_RADIUS_FLOOR_CELLS,
-      renderFieldRadiusFloorMaxParticles: SPH_RENDER_FIELD_RADIUS_FLOOR_MAX_PARTICLES,
-      fieldPadding: FIELD_PADDING,
-      surfaceRadiusM,
-      radiusScale,
-      refEdgeM,
-      currentMaterialProperties,
-      liveMaxTemperatureK: scene.userData.sphLiveThermalSummary?.maxTemperatureK ?? 0,
-      opticalGpuTable,
-      sphDispersedMediumOpticalClosureTable,
-      helpers: {
-        surfaceConfigForDescriptor,
-        adaptiveCpuSurfaceConfig,
-        renderFieldBatchNeedsAliasSafeResolution,
-        resolveRenderFieldParticleRadiusPolicy,
-        surfaceRadiusScaleForRenderBatch,
-        normalizeSurfaceRadiusForRenderField,
-        materialPropertiesForSurfaceDescriptor,
-        opticalParamsFromGpuTableRecord,
-        opticalQueryForDescriptor,
-        collectiveOpticalDepthIsosurfacePresentation,
-        closureDerivedSurfaceOpticalPresentation,
-        renderLayerFromOpticalResponse,
-        renderOrderFromOpticalResponse,
-        renderDepthWriteFromOpticalResponse,
-        normalizeRenderDomainId
-      }
-    });
+  function createRenderFieldSurfaceTableForBatches(...args) {
+    return createRenderFieldSurfaceTableForBatchesRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function createMaterialInterfaceSurfaceTableForResidentState(surfaceState = sphResidentRenderSurfaceState) {
-    const fieldBatches = Array.isArray(surfaceState?.fieldBatches) ? surfaceState.fieldBatches : [];
-    if (fieldBatches.length === 0) return surfaceState?.surfaceTable || null;
-    // Collective optical routes are render-only condensed-in-vapor fields.
-    // They never acquire mechanical material-interface authority.
-    const materialInterfaceFieldBatches = fieldBatches.filter((batch) => (
-      batch?.collectiveOpticalRoute !== true
-      && batch?.descriptor?.collectiveOpticalRoute !== true
-    ));
-    const policy = scene.userData.sphMaterialInterfaceSurfaceTablePolicy || resolvedMaterialInterfaceSurfaceTablePolicy;
-    const maxResolution = diagnosticRenderFieldResolutionForBudget(materialInterfaceFieldBatches.length, {
-      maxFieldCells: policy.maxFieldCells,
-      maxResolution: policy.maxResolution
-    });
-    const table = createRenderFieldSurfaceTableForBatches(
-      materialInterfaceFieldBatches,
-      { maxResolution }
-    );
-    return {
-      ...table,
-      status: 'material-interface-coarse-surface-table-ready',
-      sourceSurfaceTableStatus: surfaceState?.status ?? surfaceState?.surfaceTable?.status ?? null,
-      sourceSurfaceTableSurfaceCount:
-        surfaceState?.surfaceTableSurfaceCount ?? surfaceState?.surfaceTable?.surfaceCount ?? null,
-      sourceSurfaceTableTotalFieldCells:
-        surfaceState?.surfaceTableTotalFieldCells ?? surfaceState?.surfaceTable?.totalFieldCells ?? null,
-      materialInterfaceSurfaceTablePolicy: policy,
-      materialInterfaceMaxFieldCells: policy.maxFieldCells,
-      materialInterfaceMaxResolution: maxResolution,
-      materialInterfaceConfiguredMaxResolution: policy.maxResolution,
-      materialInterfaceCoarseTable: true,
-      collectiveOpticalRouteSurfaceCountExcluded:
-        fieldBatches.length - materialInterfaceFieldBatches.length
-    };
+  function createMaterialInterfaceSurfaceTableForResidentState(...args) {
+    return createMaterialInterfaceSurfaceTableForResidentStateRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function materialKeysFromReactionTable(
@@ -19950,183 +14532,20 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function createResidentRenderSurfaceBatches({
-    particleBatches = [],
-    productEventSurfaceBatches = [],
-    materialProperties = null,
-    reactionTable = null,
-    smoothingLengthM = null,
-    collectiveRoutes = collectiveOpticalRouteDescriptors
-  } = {}) {
-    return createResidentRenderSurfaceBatchesHelper({
-      particleBatches,
-      productEventSurfaceBatches,
-      materialProperties,
-      reactionTable,
-      smoothingLengthM,
-      collectiveRoutes,
-      sphDispersedMediumOpticalClosureTable,
-      helpers: {
-        canonicalMaterialKeyByStableId,
-        canonicalizeResidentRenderSurfaceBatchMaterials,
-        mergeSameMaterialPhaseSurfaceBatchesForRenderField,
-        materialPropertiesLookup,
-        renderKeyForMaterialPhase,
-        renderDescriptorOf,
-        materialPropertiesForSurfaceDescriptor,
-        opticalQueryForDescriptor,
-        emptyBounds,
-        buildResidentCollectiveOpticalRouteDescriptorSet,
-        collectiveOpticalDepthIsosurfacePresentation
-      }
-    });
+  function createResidentRenderSurfaceBatches(...args) {
+    return createResidentRenderSurfaceBatchesRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function materialInterfaceSeedSourcesFromResidentParticleState(
-    sphParticleState = null,
-    materialProperties = null,
-    reactionTable = null
-  ) {
-    const materialMap = buildSphRenderMaterialMap(materialProperties || {}, reactionTable);
-    const metadata = Array.isArray(sphParticleState?.metadata) ? sphParticleState.metadata : [];
-    const seedSources = [];
-    for (let index = 0; index < metadata.length; index += 1) {
-      const meta = metadata[index];
-      if (!meta) continue;
-      const material = meta.material
-        ?? materialKeyForSurfaceMaterialId(meta.materialId, materialProperties, reactionTable, materialMap);
-      if (!material) continue;
-      const phase = meta.phase
-        ?? phaseFromGpuPhaseId(meta.phaseId)
-        ?? materialPropertiesLookup(material, materialProperties)?.phases?.[0]?.name
-        ?? null;
-      seedSources.push({
-        material,
-        phase,
-        renderKey: renderKeyForMaterialPhase(material, phase),
-        renderDomainId: meta.renderDomainId,
-        renderDomainKey: meta.renderDomainKey
-      });
-    }
-    if (seedSources.length > 0) return seedSources;
-    for (const [material, properties] of Object.entries(materialProperties || {})) {
-      const phases = Array.isArray(properties?.phases) && properties.phases.length > 0
-        ? properties.phases
-        : [{ name: null }];
-      for (const phaseRecord of phases) {
-        const phase = phaseRecord?.name ?? null;
-        seedSources.push({
-          material,
-          phase,
-          renderKey: renderKeyForMaterialPhase(material, phase)
-        });
-      }
-    }
-    return seedSources;
+  function materialInterfaceSeedSourcesFromResidentParticleState(...args) {
+    return materialInterfaceSeedSourcesFromResidentParticleStateRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function seedResidentMaterialInterfaceSurfaceTable({
-    sphParticleState = null,
-    materialProperties = null,
-    reactionTable = null,
-    reactionSummary = null,
-    smoothingLengthM = null,
-    publishState = true
-  } = {}) {
-    const seedSources = materialInterfaceSeedSourcesFromResidentParticleState(
-      sphParticleState,
-      materialProperties,
-      reactionTable
-    );
-    if (seedSources.length === 0) return null;
-    const particleBatches = createResidentMaterialSeedSurfaceBatches({
-      materials: seedSources,
-      renderDomainCounts: currentRenderDomainCounts,
-      smoothingLengthM
-    });
-    const productEventSurfaceBatches = createProductEventSurfaceBatches({
-      baseBatches: particleBatches,
-      reactionSummary,
-      reactionTable,
-      materialProperties,
-      smoothingLengthM
-    });
-    const fieldBatches = createResidentRenderSurfaceBatches({
-      particleBatches,
-      productEventSurfaceBatches,
-      materialProperties,
-      reactionTable,
-      smoothingLengthM
-    });
-    if (fieldBatches.length === 0) return null;
-    if (publishState !== false) {
-      rebuildOpticalStateForSurfaceBatches(fieldBatches, {
-        materialProperties,
-        materialPropertyBankGpuWarmInputTable:
-          sphParticleState?.materialPropertyBankWarmInputTable ?? null
-      });
-    }
-    const state = publishState === false
-      ? createResidentRenderSurfaceState({
-        particleBatches,
-        fieldBatches,
-        emissiveByMaterial: sphResidentRenderSurfaceState?.emissiveByMaterial || {},
-        materialProperties
-      })
-      : captureResidentRenderSurfaceState({
-        particleBatches,
-        fieldBatches,
-        emissiveByMaterial: sphResidentRenderSurfaceState?.emissiveByMaterial || {},
-        materialProperties
-      });
-    state.status = 'resident-render-surface-table-seeded-gpu-resident-material-interface';
-    state.materialInterfaceSurfaceTableSeedStatus = 'resident-material-interface-surface-table-seeded-gpu-resident';
-    state.materialInterfaceSurfaceTableSeedSource = Array.isArray(sphParticleState?.metadata)
-      && sphParticleState.metadata.length > 0
-      ? 'resident-particle-metadata'
-      : 'scenario-material-properties';
-    state.materialInterfaceSurfaceTableSeedMaterialCount = new Set(
-      seedSources.map((source) => source.material).filter(Boolean)
-    ).size;
-    state.materialInterfaceSurfaceTableSeedSourceCount = seedSources.length;
-    state.materialInterfaceSurfaceTableSeedParticleBatchCount = particleBatches.length;
-    state.materialInterfaceSurfaceTableSeedProductEventSurfaceCount = productEventSurfaceBatches.length;
-    if (publishState !== false) {
-      scene.userData.sphResidentRenderSurfaceState = sphResidentRenderSurfaceState;
-    }
-    return state;
+  function seedResidentMaterialInterfaceSurfaceTable(...args) {
+    return seedResidentMaterialInterfaceSurfaceTableRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function createResidentRenderSurfaceState({
-    particleBatches = [],
-    fieldBatches = [],
-    emissiveByMaterial = null,
-    emissiveTemperatureByMaterial = null,
-    materialProperties = null
-  } = {}) {
-    const surfaceTable = createRenderFieldSurfaceTableForBatches(fieldBatches);
-    return {
-      schema: 'peercompute.ulg.sph-resident-render-surface-state.v0',
-      status: 'resident-render-surface-table-ready',
-      particleBatches,
-      fieldBatches,
-      surfaceTable,
-      emissiveByMaterial,
-      emissiveTemperatureByMaterial,
-      materialCount: materialProperties ? Object.keys(materialProperties).length : 0,
-      surfaceCount: fieldBatches.length,
-      surfaceTableSurfaceCount: surfaceTable.surfaceCount,
-      surfaceTableTotalFieldCells: surfaceTable.totalFieldCells,
-      materialKeys: [...new Set(fieldBatches.map((batch) => batch.material))],
-      phaseKeys: [...new Set(fieldBatches.map((batch) => batch.phase))],
-      signature: residentSurfaceBatchIdentitySignature(fieldBatches),
-      opticalSignature: residentSurfaceBatchOpticalSignature(fieldBatches),
-      readbackMode: SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    };
+  function createResidentRenderSurfaceState(...args) {
+    return createResidentRenderSurfaceStateRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function captureResidentRenderSurfaceState(options = {}) {
@@ -20135,196 +14554,12 @@ export function createSphPhaseScene(container, {
     return sphResidentRenderSurfaceState;
   }
 
-  function captureSkippedResidentRenderSurfaceState({
-    status = 'resident-render-surface-table-skipped',
-    reason = null,
-    emissiveByMaterial = null,
-    emissiveTemperatureByMaterial = null,
-    materialProperties = null
-  } = {}) {
-    const surfaceTable = {
-      schema: 'peercompute.ulg.sph-render-surface-table.v0',
-      status,
-      reason,
-      surfaceCount: 0,
-      totalFieldCells: 0,
-      maxFieldCellCount: 0,
-      metadata: [],
-      records: new Float32Array()
-    };
-    sphResidentRenderSurfaceState = {
-      schema: 'peercompute.ulg.sph-resident-render-surface-state.v0',
-      status,
-      reason,
-      particleBatches: [],
-      fieldBatches: [],
-      surfaceTable,
-      emissiveByMaterial,
-      emissiveTemperatureByMaterial,
-      materialCount: materialProperties ? Object.keys(materialProperties).length : 0,
-      surfaceCount: 0,
-      surfaceTableSurfaceCount: 0,
-      surfaceTableTotalFieldCells: 0,
-      materialKeys: [],
-      phaseKeys: [],
-      signature: 'empty',
-      opticalSignature: 'empty',
-      readbackMode: SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-      scientificValidation: false,
-      sphValidation: false,
-      phaseChangeValidation: false,
-      fullPhysicsValidation: false
-    };
-    scene.userData.sphResidentRenderSurfaceState = sphResidentRenderSurfaceState;
-    return sphResidentRenderSurfaceState;
+  function captureSkippedResidentRenderSurfaceState(...args) {
+    return captureSkippedResidentRenderSurfaceStateRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
-  function applySurfaceFields(surfaceFields, {
-    emissiveByMaterial = null,
-    emissiveTemperatureByMaterial = null,
-    materialProperties = null,
-    renderSource = 'resident-gpu-render-field',
-    renderRowsExecution = null,
-    renderFieldExecution = null,
-    surfaceBoundsByKey = null
-  } = {}) {
-    releaseThreeSurfaceSuppression(renderSource);
-    const activeKeys = new Set();
-    const gpuRecordsBySurface = new Map(opticalGpuTable.recordMetadata.map((record) => [
-      opticalCoverageKey(record),
-      record
-    ]));
-    const authoritativeSurfaceFieldRows = surfaceFields.length > 0
-      || renderSource !== 'resident-gpu-render-field'
-      || Boolean(renderFieldExecution?.renderFieldReadback);
-    for (const fieldSurface of surfaceFields) {
-      scheduleEnvironmentMap();
-      const descriptor = renderDescriptorForSurfaceRecord(
-        fieldSurface,
-        fieldSurface.index ?? 0,
-        { materialProperties, reactionTable: sphReactionTable }
-      );
-      const properties = materialPropertiesForSurfaceDescriptor(descriptor, materialProperties);
-      const baseConfig = surfaceConfigForDescriptor(descriptor.renderKey, descriptor.phase);
-      const cachedOptics = opticalParamsFromGpuTableRecord(opticalGpuTable, descriptor);
-      const surface = ensureSurface(descriptor, properties, {
-        ...baseConfig,
-        resolution: fieldSurface.resolution
-      }, cachedOptics);
-      const { mesh } = surface;
-      if (mesh.field.length !== fieldSurface.field.length || mesh.palette.length !== fieldSurface.palette.length) {
-        throw new Error(`Render field size mismatch for ${descriptor.surfaceKey}`);
-      }
-      let maxDensity = 0;
-      for (let i = 0; i < fieldSurface.field.length; i += 1) {
-        if (fieldSurface.field[i] > maxDensity) maxDensity = fieldSurface.field[i];
-      }
-      const visibility = resolveRenderFieldSurfaceVisibility({
-        maxDensity,
-        isolation: fieldSurface.isolation,
-        wasVisible: Boolean(mesh.visible)
-      });
-      const opticalVisibility = resolveOpticalSurfaceVisibility({
-        optics: mesh.material.userData.optical,
-        descriptorOrRow: descriptor,
-        wasVisible: Boolean(mesh.visible)
-      });
-      mesh.userData.optical = mesh.material.userData.optical;
-      mesh.userData.surfaceKey = descriptor.surfaceKey;
-      mesh.userData.materialKey = descriptor.material;
-      mesh.userData.renderKey = descriptor.renderKey;
-      mesh.userData.phase = descriptor.phase;
-      mesh.userData.renderSource = renderSource;
-      mesh.userData.renderRowsExecutionSchema = renderRowsExecution?.schema || null;
-      mesh.userData.renderRowsBackend = renderRowsExecution?.backend || null;
-      mesh.userData.renderFieldExecutionSchema = renderFieldExecution?.schema || null;
-      mesh.userData.renderFieldBackend = renderFieldExecution?.backend || null;
-      mesh.userData.renderFieldInputSource = renderFieldExecution?.renderFieldInputSource || null;
-      mesh.userData.opticalState = descriptor.opticalState || null;
-      mesh.userData.opticalStateKey = descriptor.opticalStateKey || 'default';
-      mesh.userData.renderDomainId = descriptor.renderDomainId;
-      mesh.userData.renderDomainKey = descriptor.renderDomainKey;
-      mesh.userData.opticalGpuRecord = gpuRecordsBySurface.get(opticalCoverageKey(descriptor)) || null;
-      const emissive = emissiveAuthorityValueForSurface(emissiveByMaterial, descriptor);
-      if (emissive) {
-        mesh.material.emissive.setRGB(emissive[0], emissive[1], emissive[2], Three.SRGBColorSpace);
-        mesh.material.emissiveIntensity = sphereEmissiveIntensityForTemperature(
-          emissiveAuthorityValueForSurface(emissiveTemperatureByMaterial, descriptor)
-        );
-      } else {
-        mesh.material.emissive.setRGB(0, 0, 0);
-        mesh.material.emissiveIntensity = 0;
-      }
-      mesh.userData.particleCount = null;
-      mesh.userData.surfaceRadiusM = surfaceRadiusMetersFromRenderFieldRadius(fieldSurface.radiusNorm, refEdgeM);
-      mesh.userData.renderFieldResolution = fieldSurface.resolution;
-      mesh.userData.renderFieldCells = fieldSurface.fieldCellCount;
-      mesh.userData.renderFieldCellSizeM = cpuMarchingCubesCellSizeM(refEdgeM, fieldSurface.resolution);
-      mesh.userData.renderFieldMaxDensity = maxDensity;
-      mesh.userData.renderFieldIsolation = fieldSurface.isolation;
-      mesh.userData.renderFieldShowIsolation = visibility.showIsolation;
-      mesh.userData.renderFieldHideIsolation = visibility.hideIsolation;
-      mesh.userData.renderFieldAppliedIsolation = visibility.renderIsolation;
-      mesh.userData.renderFieldRetainPreviousSurface = visibility.retainPreviousSurface;
-      mesh.userData.opticalSurfaceVisibility = opticalVisibility;
-      if (!opticalVisibility.visible) {
-        const hidden = hideSurfaceAfterGrace(surface, renderSource);
-        mesh.userData.opticalSurfaceHiddenReason = opticalVisibility.reason;
-        mesh.userData.opticalSurfaceRetainedByGrace = !hidden && opticalVisibility.retainPreviousSurface;
-        mesh.userData.renderFieldRetainedByGrace = !hidden && opticalVisibility.retainPreviousSurface;
-        activeKeys.add(descriptor.surfaceKey);
-        continue;
-      }
-      mesh.userData.opticalSurfaceHiddenReason = null;
-      mesh.userData.opticalSurfaceRetainedByGrace = false;
-      if (!visibility.visible) {
-        const retentionBounds = retainedSurfaceMeshBoundsStatus(
-          mesh,
-          surfaceBoundsByKey?.get(descriptor.surfaceKey) ?? null
-        );
-        const immediateHide = !(maxDensity > 0) || !retentionBounds.within;
-        const hidden = hideSurfaceAfterGrace(surface, renderSource, { immediate: immediateHide });
-        mesh.userData.renderFieldRetainedByGrace = !hidden && visibility.retainPreviousSurface && retentionBounds.within;
-        mesh.userData.renderFieldRetainBoundsStatus = retentionBounds.status;
-        mesh.userData.renderFieldRetainBoundsMaxOutsideM = Number.isFinite(retentionBounds.maxOutsideM)
-          ? retentionBounds.maxOutsideM
-          : null;
-        mesh.userData.renderFieldRetainBoundsMeshBounds = retentionBounds.meshBounds;
-        mesh.userData.renderFieldRetainRejectedReason = retentionBounds.within
-          ? null
-          : retentionBounds.status;
-        activeKeys.add(descriptor.surfaceKey);
-        continue;
-      }
-      mesh.reset();
-      mesh.field.set(fieldSurface.field);
-      mesh.palette.set(fieldSurface.palette);
-      mesh.isolation = visibility.renderIsolation;
-      mesh.update();
-      markCurrentRenderFieldSurfaceBoundsDiagnostic(mesh, surfaceBoundsByKey?.get(descriptor.surfaceKey) ?? null);
-      clampSurfaceMeshToContainer(mesh);
-      mesh.visible = true;
-      mesh.userData.renderFieldRetainedByGrace = false;
-      mesh.userData.renderFieldRetainBoundsStatus = 'visible-surface-current';
-      mesh.userData.renderFieldRetainBoundsMaxOutsideM = 0;
-      mesh.userData.renderFieldRetainBoundsMeshBounds = null;
-      mesh.userData.renderFieldRetainRejectedReason = null;
-      markSurfaceActive(surface);
-      activeKeys.add(descriptor.surfaceKey);
-    }
-    for (const [key, surface] of surfaces) {
-      if (!activeKeys.has(key)) {
-        if (!authoritativeSurfaceFieldRows) {
-          surface.mesh.userData.renderSource = renderSource;
-          surface.mesh.userData.renderFieldRetainedByGrace = surface.mesh.visible === true;
-          surface.mesh.userData.renderFieldRetainRejectedReason = 'resident-render-field-no-readback-retained';
-          continue;
-        }
-        hideSurfaceAfterGrace(surface, renderSource, {
-          immediate: renderSource === 'resident-gpu-render-field'
-        });
-      }
-    }
+  function applySurfaceFields(...args) {
+    return applySurfaceFieldsRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function suppressThreeSurfaceMeshesForResidentOverlay(reason = 'resident-surface-draw-overlay-active') {
@@ -21064,229 +15299,85 @@ export function createSphPhaseScene(container, {
   }
 
 
-  async function getNativeMarchingCubesAdapterForDescriptor({ device, descriptor } = {}) {
-    const signature = nativeMarchingCubesDescriptorSignature(descriptor);
-    const canCache = Boolean(
-      device
-      && descriptor?.scalarBuffer
-      && typeof device === 'object'
-      && typeof descriptor.scalarBuffer === 'object'
+  const surfaceBridgeExtensionRunnerCtx = {
+    scene,
+    renderer,
+    nativeWebGpuKnownLostDeviceSet,
+    sphNativeMarchingCubesAdapterCacheByDevice,
+    sphNativeMarchingCubesAdapterCaches,
+    getOpticalGpuTableFn: () => opticalGpuTable,
+    getCurrentMaterialPropertiesFn: () => currentMaterialProperties,
+    getResidentSurfaceDrawFn: () => sphResidentSurfaceDraw,
+    setResidentSurfaceDrawFn: (value) => { sphResidentSurfaceDraw = value; },
+    getResidentSurfaceDrawRenderBridgeFn: () => sphResidentSurfaceDrawRenderBridge,
+    setResidentSurfaceDrawRenderBridgeFn: (value) => { sphResidentSurfaceDrawRenderBridge = value; },
+    nowMsFn: nowMs,
+    nativeMarchingCubesDescriptorSignatureFn: nativeMarchingCubesDescriptorSignature,
+    summarizeNativeMarchingCubesAdapterCacheFn: summarizeNativeMarchingCubesAdapterCache,
+    createUlgWebGpuMarchingCubesExtensionAdapterFn: createUlgWebGpuMarchingCubesExtensionAdapter,
+    createMarchingCubesSurfaceAdapterFn: createMarchingCubesSurfaceAdapter,
+    createWebGpuMarchingCubesExtensionVolumeFromUlgDescriptorFn:
+      createWebGpuMarchingCubesExtensionVolumeFromUlgDescriptor,
+    releaseNativeMarchingCubesAdapterCacheEntryFn: releaseNativeMarchingCubesAdapterCacheEntry,
+    bindUlgWebGpuMarchingCubesVolumeSuccessorLineageFn:
+      bindUlgWebGpuMarchingCubesVolumeSuccessorLineage,
+    markSphResidentRenderProgressFn: markSphResidentRenderProgress,
+    residentSurfaceDrawUnavailableFn: residentSurfaceDrawUnavailable,
+    resolveSceneResidentSurfaceDrawOverlayPolicyFn: resolveSceneResidentSurfaceDrawOverlayPolicy,
+    ensureSphNativeWebGpuSurfaceConsumerFn: ensureSphNativeWebGpuSurfaceConsumer,
+    resolveResidentExtensionSurfaceRendererCapabilityFn:
+      resolveResidentExtensionSurfaceRendererCapability,
+    createRenderFieldBufferVolumeDescriptorSummaryFn: createRenderFieldBufferVolumeDescriptorSummary,
+    buildSphRenderSurfaceVerticesWebGpuFn: buildSphRenderSurfaceVerticesWebGpu,
+    createSphSurfaceDrawExecutionFromSurfaceVerticesFn:
+      createSphSurfaceDrawExecutionFromSurfaceVertices,
+    buildSphRenderSurfaceDrawMetadataWebGpuFn: buildSphRenderSurfaceDrawMetadataWebGpu,
+    createSphResidentSurfaceDrawThreeCompactBridgeFn: createSphResidentSurfaceDrawThreeCompactBridge,
+    createSphResidentSurfaceDrawThreeWebGpuBufferBridgeFn:
+      createSphResidentSurfaceDrawThreeWebGpuBufferBridge,
+    createSphResidentSurfaceDrawNativeWebGpuConsumerBridgeFn:
+      createSphResidentSurfaceDrawNativeWebGpuConsumerBridge,
+    createSphResidentSurfaceDrawRenderBridgeFn: createSphResidentSurfaceDrawRenderBridge,
+    resolveResidentSurfaceBufferHandoffFn: resolveResidentSurfaceBufferHandoff,
+    compactResidentSurfaceDrawSurfacesFn: compactResidentSurfaceDrawSurfaces,
+    resolveSphNativeWebGpuSurfaceVisibleConsumerCapabilityFn:
+      resolveSphNativeWebGpuSurfaceVisibleConsumerCapability,
+    resolveResidentSurfaceVisibleGpuConsumerFn: resolveResidentSurfaceVisibleGpuConsumer,
+    assignResidentSurfaceVisibleGpuConsumerFn: assignResidentSurfaceVisibleGpuConsumer,
+    resolveSchroederRenderProxyBackendSelectionFn: resolveSchroederRenderProxyBackendSelection,
+    commitSphNativeSurfaceRenderBridgeCandidateFn: commitSphNativeSurfaceRenderBridgeCandidate,
+    installSphNativeWebGpuSurfaceResourceOwnerFn: installSphNativeWebGpuSurfaceResourceOwner,
+    discardSphNativeSurfaceRenderBridgeCandidateFn: discardSphNativeSurfaceRenderBridgeCandidate,
+    releaseExtensionSurfaceResultOnceFn: releaseExtensionSurfaceResultOnce,
+    clearSphResidentSurfaceDrawArtifactsFn: clearSphResidentSurfaceDrawArtifacts,
+    normalizeResidentReadbackModeFn: normalizeResidentReadbackMode,
+    resolveExtensionSurfaceRenderBridgePlanFn: resolveExtensionSurfaceRenderBridgePlan,
+    buildWebGpuMarchingCubesExtensionSurfaceRowsWebGpuFn:
+      buildWebGpuMarchingCubesExtensionSurfaceRowsWebGpu,
+    admitSchroederNativeSurfaceTranslationFn: admitSchroederNativeSurfaceTranslation,
+    encodeAndSubmitNativeSurfaceTemperatureRowsFn: encodeAndSubmitNativeSurfaceTemperatureRows,
+    attachNativeSurfaceTemperatureRowsToTranslationFn:
+      attachNativeSurfaceTemperatureRowsToTranslation,
+    stageSphResidentSurfaceDrawCandidateFn: stageSphResidentSurfaceDrawCandidate,
+    renderSphResidentSurfaceDrawOverlayFn: renderSphResidentSurfaceDrawOverlay,
+    refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridgeFn:
+      refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge,
+    releasePreviousSphResidentSurfaceDrawResourcesFn: releasePreviousSphResidentSurfaceDrawResources,
+    releaseUncommittedNativeSurfaceResourcesFn: releaseUncommittedNativeSurfaceResources
+  };
+
+  async function getNativeMarchingCubesAdapterForDescriptor(options = {}) {
+    return getNativeMarchingCubesAdapterForDescriptorRecord(
+      options,
+      surfaceBridgeExtensionRunnerCtx
     );
-    const createWrapper = (volume) => createUlgWebGpuMarchingCubesExtensionAdapter({
-      device,
-      volume,
-      adapterId: 'webgpu-marching-cubes.buffer-volume.v0',
-      adapterFactory({ device: adapterDevice, volume: adapterVolume }) {
-        return createMarchingCubesSurfaceAdapter({
-          device: adapterDevice,
-          volume: adapterVolume,
-          adapterId: 'webgpu-marching-cubes.buffer-volume.v0'
-        });
-      }
-    });
-    if (!canCache) {
-      const volume = createWebGpuMarchingCubesExtensionVolumeFromUlgDescriptor(descriptor);
-      const wrapper = createWrapper(volume);
-      return {
-        wrapper,
-        volume,
-        cacheStatus: 'native-marching-cubes-adapter-cache-skipped',
-        cacheReason: 'descriptor does not expose object identities required for safe reuse',
-        cacheHit: false,
-        cacheSummary: summarizeNativeMarchingCubesAdapterCache(null, {
-          lastStatus: 'native-marching-cubes-adapter-cache-skipped',
-          lastReason: 'descriptor does not expose object identities required for safe reuse'
-        })
-      };
-    }
-    let cache = sphNativeMarchingCubesAdapterCacheByDevice.get(device);
-    if (!cache) {
-      cache = {
-        entries: new Map(),
-        hitCount: 0,
-        missCount: 0,
-        releaseCount: 0,
-        lastStatus: null,
-        lastReason: null
-      };
-      sphNativeMarchingCubesAdapterCacheByDevice.set(device, cache);
-      sphNativeMarchingCubesAdapterCaches.add(cache);
-    }
-    const cached = cache.entries.get(signature);
-    if (
-      cached
-      && cached.scalarBuffer === descriptor.scalarBuffer
-      && cached.signature === signature
-      && !cached.released
-    ) {
-      cache.hitCount += 1;
-      cache.lastStatus = 'native-marching-cubes-adapter-cache-hit';
-      cache.lastReason = null;
-      cached.hitCount = (cached.hitCount || 0) + 1;
-      scene.userData.sphNativeMarchingCubesAdapterCache = summarizeNativeMarchingCubesAdapterCache(cache);
-      return {
-        wrapper: cached.wrapper,
-        volume: cached.volume,
-        cacheStatus: cache.lastStatus,
-        cacheReason: null,
-        cacheHit: true,
-        cacheSummary: summarizeNativeMarchingCubesAdapterCache(cache, {
-          cacheKey: signature,
-          entryHitCount: cached.hitCount
-        })
-      };
-    }
-    if (cached) {
-      cache.releaseCount += 1;
-      await releaseNativeMarchingCubesAdapterCacheEntry(
-        cached,
-        'native-marching-cubes-adapter-cache-replaced-by-new-buffer-or-layout'
-      );
-      cache.entries.delete(signature);
-    }
-    const volume = createWebGpuMarchingCubesExtensionVolumeFromUlgDescriptor(descriptor);
-    const wrapper = createWrapper(volume);
-    const entry = {
-      signature,
-      scalarBuffer: descriptor.scalarBuffer,
-      volume,
-      wrapper,
-      hitCount: 0,
-      createdAtMs: nowMs(),
-      released: false
-    };
-    cache.entries.set(signature, entry);
-    cache.missCount += 1;
-    cache.lastStatus = cached
-      ? 'native-marching-cubes-adapter-cache-miss-replaced'
-      : 'native-marching-cubes-adapter-cache-miss-created';
-    cache.lastReason = cached
-      ? 'cached descriptor layout matched but the source buffer identity changed'
-      : 'no cached native marching-cubes adapter for this descriptor';
-    scene.userData.sphNativeMarchingCubesAdapterCache = summarizeNativeMarchingCubesAdapterCache(cache);
-    return {
-      wrapper,
-      volume,
-      cacheStatus: cache.lastStatus,
-      cacheReason: cache.lastReason,
-      cacheHit: false,
-      cacheSummary: summarizeNativeMarchingCubesAdapterCache(cache, {
-        cacheKey: signature,
-        entryHitCount: 0
-      })
-    };
   }
 
-  async function extractNativeMarchingCubesSurfaceForRenderFieldDescriptor({
-    device,
-    descriptor,
-    commandEncoder = null,
-    isovalue = null,
-    materialPayload = null,
-    pbrPayload = null,
-    readbackMode = 'gpu-conservative-no-readback',
-    vertexRowsBudget = 0
-  } = {}) {
-    if (!descriptor?.ok) {
-      return {
-        schema: 'peercompute.ulg.sph-native-marching-cubes-extraction.v0',
-        ok: false,
-        status: 'native-marching-cubes-render-field-descriptor-blocked',
-        reason: descriptor?.reason || descriptor?.status || 'render-field buffer-volume descriptor is not ready',
-        descriptorStatus: descriptor?.status ?? null,
-        extensionExecution: null
-      };
-    }
-    const {
-      wrapper,
-      volume,
-      cacheStatus,
-      cacheReason,
-      cacheHit,
-      cacheSummary
-    } = await getNativeMarchingCubesAdapterForDescriptor({
-      device,
-      descriptor
-    });
-    bindUlgWebGpuMarchingCubesVolumeSuccessorLineage({
-      device,
-      descriptor,
-      volume
-    });
-    const extractionStartedMs = nowMs();
-    const extensionExecution = await wrapper.extractSurface({
-      volume,
-      isovalue: isovalue ?? descriptor.isovalue ?? 0,
-      materialPayload,
-      pbrPayload,
-      ownsBuffer: true,
-      readbackMode,
-      vertexRowsBudget: vertexRowsBudget > 0 ? vertexRowsBudget : undefined,
-      ...(commandEncoder ? { commandEncoder } : {})
-    });
-    const schroederSpatialSourceFamily =
-      descriptor.schroederSpatialSourceFamily ?? null;
-    const extractionElapsedMs = Math.max(0, nowMs() - extractionStartedMs);
-    const extensionError = extensionExecution?.errors?.[0]
-      || extensionExecution?.webgpuStatus?.error
-      || null;
-    return {
-      schema: 'peercompute.ulg.sph-native-marching-cubes-extraction.v0',
-      ok: extensionExecution?.extensionExecution?.ok === true,
-      status: extensionExecution?.status ?? 'native-marching-cubes-extraction-complete',
-      reason: extensionExecution?.reason ?? extensionExecution?.summary?.reason ?? null,
-      // Echo the scalar field so the surface translation stage can derive
-      // per-vertex isosurface normals from the density gradient.
-      fieldVolume: {
-        scalarBuffer: descriptor.scalarBuffer ?? null,
-        scalarOffsetFloats: descriptor.scalarOffset ?? 0,
-        rowStrideFloats: descriptor.cellRowStrideFloats ?? descriptor.scalarStrides?.[0] ?? 1,
-        resolution: descriptor.resolution
-          ?? (Array.isArray(descriptor.dims) ? descriptor.dims[0] : null),
-        schroederSpatialSourceFamily
-      },
-      schroederSpatialSourceFamily,
-      descriptorStatus: descriptor.status,
-      volumeSchema: volume.schema,
-      volumeSourceType: volume.sourceType,
-      volumeScalarLayoutName: volume.scalarLayoutName,
-      isovalue: isovalue ?? descriptor.isovalue ?? 0,
-      surfaceExtractionIsovalueSource: descriptor.surfaceExtractionIsovalueSource ?? null,
-      surfaceExtractionPolicyStatus: descriptor.surfaceExtractionPolicyStatus ?? null,
-      surfaceExtractionPolicyApplied: descriptor.surfaceExtractionPolicyApplied ?? null,
-      surfaceExtractionPolicyApplicationStatus:
-        descriptor.surfaceExtractionPolicyApplicationStatus ?? null,
-      surfaceExtractionPolicyApplicationReason:
-        descriptor.surfaceExtractionPolicyApplicationReason ?? null,
-      surfaceExtractionPolicyRequestedIsovalue:
-        descriptor.surfaceExtractionPolicyRequestedIsovalue ?? null,
-      surfaceExtractionPolicyRendererAuthority:
-        descriptor.surfaceExtractionPolicyRendererAuthority ?? null,
-      surfaceExtractionPolicyStrictSourceOfTruth:
-        descriptor.surfaceExtractionPolicyStrictSourceOfTruth ?? null,
-      surfaceExtractionPolicyRole: descriptor.surfaceExtractionPolicyRole ?? null,
-      surfaceExtractionPolicyMaterial: descriptor.surfaceExtractionPolicyMaterial ?? null,
-      surfaceExtractionPolicyPhase: descriptor.surfaceExtractionPolicyPhase ?? null,
-      surfaceExtractionPolicyIsovaluePolicy: descriptor.surfaceExtractionPolicyIsovaluePolicy ?? null,
-      surfaceExtractionPolicySmoothingRadiusM: descriptor.surfaceExtractionPolicySmoothingRadiusM ?? null,
-      surfaceExtractionPolicyVoxelSizeM: descriptor.surfaceExtractionPolicyVoxelSizeM ?? null,
-      surfaceExtractionPolicyNormalScaleM: descriptor.surfaceExtractionPolicyNormalScaleM ?? null,
-      elapsedMs: extractionElapsedMs,
-      extensionExecutionElapsedMs: extractionElapsedMs,
-      adapterCacheStatus: cacheStatus,
-      adapterCacheReason: cacheReason,
-      adapterCacheHit: Boolean(cacheHit),
-      adapterCacheEntryCount: cacheSummary?.entryCount ?? null,
-      adapterCacheHitCount: cacheSummary?.hitCount ?? null,
-      adapterCacheMissCount: cacheSummary?.missCount ?? null,
-      adapterCacheReleaseCount: cacheSummary?.releaseCount ?? null,
-      adapterCacheSummary: cacheSummary ?? null,
-      errorName: extensionError?.name ?? null,
-      errorStatus: extensionError?.status ?? null,
-      errorStage: extensionError?.stage ?? null,
-      errorStack: extensionError?.stack ?? null,
-      extensionExecution
-    };
+  async function extractNativeMarchingCubesSurfaceForRenderFieldDescriptor(options = {}) {
+    return extractNativeMarchingCubesSurfaceForRenderFieldDescriptorRecord(
+      options,
+      surfaceBridgeExtensionRunnerCtx
+    );
   }
 
   function encodeAndSubmitNativeSurfaceTemperatureRows(options = {}) {
@@ -21303,1620 +15394,18 @@ export function createSphPhaseScene(container, {
     });
   }
 
-    async function buildSphResidentSurfaceDrawBridge({
-      device,
-      renderFieldExecution,
-      buildDrawMetadata = true,
-      renderBridgeMode = null,
-      materialProperties = currentMaterialProperties,
-      rendererOwnedDevice = false,
-      publicationGuard = null
-    } = {}) {
-      let surfaceVerticesExecution = null;
-      let surfaceDrawExecution = null;
-      let retainSurfaceVerticesExecution = false;
-      let renderBridgeCandidate = null;
-      const surfaceDrawBridgePublicationIsCurrent = () => {
-        if (typeof publicationGuard !== 'function') return true;
-        try {
-          return publicationGuard() === true;
-        } catch {
-          return false;
-        }
-      };
-      const throwIfSurfaceDrawBridgeStale = () => {
-        if (surfaceDrawBridgePublicationIsCurrent()) return;
-        const error = new Error('resident surface-draw bridge publication guard rejected stale work');
-        error.code = 'ERR_RESIDENT_RENDER_REFRESH_STALE';
-        throw error;
-      };
-    try {
-      throwIfSurfaceDrawBridgeStale();
-      const useThreeCompactVertexBridge = renderBridgeMode === SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE;
-      const useThreeWebGpuSurfaceBufferBridge = renderBridgeMode === SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE;
-      const useNativeWebGpuSurfaceConsumerBridge =
-        renderBridgeMode === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE;
-      const useResidentSurfaceBufferHandoffBridge =
-        renderBridgeMode === SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE;
-      markSphResidentRenderProgress('surface-draw-bridge-started', {
-        stage: 'surface-draw-bridge',
-        surfaceCount: renderFieldExecution?.surfaceCount ?? 0,
-        totalFieldCells: renderFieldExecution?.totalFieldCells ?? 0,
-        maxFieldCellCount: renderFieldExecution?.maxFieldCellCount ?? null,
-        renderFieldReadback: Boolean(renderFieldExecution?.renderFieldReadback),
-        readbackMode: renderFieldExecution?.readbackMode ?? null,
-        renderBridgeMode: useThreeCompactVertexBridge
-          ? SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE
-          : (useThreeWebGpuSurfaceBufferBridge
-            ? SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE
-            : (useNativeWebGpuSurfaceConsumerBridge
-              ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-              : (useResidentSurfaceBufferHandoffBridge
-              ? SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE
-              : 'resident-overlay')))
-      });
-      if (
-        renderFieldExecution?.schema !== ULG_SPH_GPU_RENDER_FIELD_SCHEMA
-        || renderFieldExecution.backend !== 'webgpu'
-        || !renderFieldExecution.fieldRowsBuffer
-        || !renderFieldExecution.surfaceBuffer
-      ) {
-        return residentSurfaceDrawUnavailable('retained WebGPU render-field buffers are not available', {
-          renderFieldExecution
-        });
-      }
-      const renderFieldSurfaceCount = Math.max(0, Math.round(Number(renderFieldExecution.surfaceCount) || 0));
-      const renderFieldTotalCells = Math.max(0, Math.round(Number(renderFieldExecution.totalFieldCells) || 0));
-      if (renderFieldSurfaceCount === 0 || renderFieldTotalCells === 0) {
-        const unavailable = residentSurfaceDrawUnavailable(
-          'retained WebGPU render-field has no surface cells; surface draw dispatch skipped',
-          { renderFieldExecution, overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy() }
-        );
-        unavailable.status = 'resident-surface-draw-empty-render-field';
-        unavailable.renderFieldBufferMode = 'released-empty-render-field';
-        unavailable.surfaceDrawInputBuffersReleased = true;
-        unavailable.visibleRendererBridge = useThreeWebGpuSurfaceBufferBridge
-          ? 'three-webgpu-surface-buffers-unavailable'
-          : (useThreeCompactVertexBridge
-            ? 'three-compact-surface-geometry-unavailable'
-            : (useNativeWebGpuSurfaceConsumerBridge
-              ? 'native-webgpu-surface-consumer-empty'
-              : (useResidentSurfaceBufferHandoffBridge
-              ? 'resident-surface-buffers-empty-no-overlay'
-              : 'empty-render-field-no-overlay')));
-        unavailable.visibleRenderSource = 'resident-render-field-empty';
-        unavailable.renderBridgeSchema = 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0';
-        unavailable.renderBridgeStatus = 'surface-draw-empty-render-field';
-        unavailable.renderBridgeReason = unavailable.reason;
-        markSphResidentRenderProgress('surface-draw-bridge-empty-render-field', {
-          stage: 'surface-draw-bridge',
-          surfaceCount: renderFieldSurfaceCount,
-          totalFieldCells: renderFieldTotalCells,
-          renderBridgeMode: useThreeWebGpuSurfaceBufferBridge
-            ? SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE
-            : (useThreeCompactVertexBridge
-              ? SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE
-              : (useNativeWebGpuSurfaceConsumerBridge
-                ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-                : (useResidentSurfaceBufferHandoffBridge
-                ? SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE
-                : 'resident-overlay'))),
-          reason: unavailable.reason
-        });
-        return unavailable;
-      }
-      const nativeSurfaceConsumer = useNativeWebGpuSurfaceConsumerBridge
-        ? ensureSphNativeWebGpuSurfaceConsumer({ device })
-        : null;
-      const rendererCapability = useThreeWebGpuSurfaceBufferBridge
-        || useNativeWebGpuSurfaceConsumerBridge
-        ? resolveResidentExtensionSurfaceRendererCapability({
-          renderer,
-          renderBridgeMode: useNativeWebGpuSurfaceConsumerBridge
-            ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-            : SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE,
-          readbackMode: RESIDENT_NO_FULL_READBACK_MODE,
-          device,
-          nativeWebGpuSurfaceConsumer: nativeSurfaceConsumer
-        })
-        : null;
-      if (rendererCapability) {
-        scene.userData.sphResidentExtensionSurfaceRendererCapability = rendererCapability;
-      }
-      const renderFieldBufferVolumeDescriptorSummary = createRenderFieldBufferVolumeDescriptorSummary({
-        device,
-        renderFieldExecution
-      });
-      scene.userData.sphRenderFieldBufferVolumeDescriptorSummary = renderFieldBufferVolumeDescriptorSummary;
-      const fallbackThreeWebGpuSurfaceBuffersToCompact = false;
-      const useEffectiveThreeCompactVertexBridge = Boolean(
-        useThreeCompactVertexBridge || fallbackThreeWebGpuSurfaceBuffersToCompact
-      );
-      const surfaceVertexReadbackMode = useEffectiveThreeCompactVertexBridge
-        ? RESIDENT_FULL_READBACK_MODE
-        : SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT;
-      const waitForSurfaceDrawMetadataQueueCompletion = Boolean(
-        (
-          useThreeWebGpuSurfaceBufferBridge
-          || useResidentSurfaceBufferHandoffBridge
-        )
-        && !rendererOwnedDevice
-      );
-      markSphResidentRenderProgress('surface-draw-vertices-started', {
-        stage: 'surface-vertices',
-        surfaceCount: renderFieldExecution.surfaceCount,
-        totalFieldCells: renderFieldExecution.totalFieldCells,
-        maxFieldCellCount: renderFieldExecution.maxFieldCellCount ?? null,
-        requestedRenderBridgeMode: renderBridgeMode,
-        effectiveRenderBridgeMode: fallbackThreeWebGpuSurfaceBuffersToCompact
-          ? SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE
-          : renderBridgeMode,
-        fallbackReason: fallbackThreeWebGpuSurfaceBuffersToCompact
-          ? rendererCapability?.reason ?? 'same-device Three WebGPU surface buffers unavailable'
-          : null,
-        rendererOwnedDevice: Boolean(rendererOwnedDevice),
-        queueCompletionPolicy: waitForSurfaceDrawMetadataQueueCompletion
-          ? 'queue.onSubmittedWorkDone-before-direct-consumer'
-          : 'same-queue-gpu-handoff-no-cpu-fence'
-      });
-      surfaceVerticesExecution = await buildSphRenderSurfaceVerticesWebGpu({
-        device,
-        renderField: renderFieldExecution,
-        fieldRowsBuffer: renderFieldExecution.fieldRowsBuffer,
-        surfaceBuffer: renderFieldExecution.surfaceBuffer,
-        readbackMode: surfaceVertexReadbackMode,
-        retainVertexRowsBuffer: !useEffectiveThreeCompactVertexBridge,
-        waitForQueueCompletion: useEffectiveThreeCompactVertexBridge,
-        deferCleanup: !useEffectiveThreeCompactVertexBridge,
-        useQueueFenceForCleanup: false,
-        onProgress(progress = {}) {
-          if (!surfaceDrawBridgePublicationIsCurrent()) return;
-          markSphResidentRenderProgress(progress.status || 'surface-vertices-progress', {
-            ...progress,
-            currentStage: progress.stage || 'surface-vertices'
-          });
-        }
-      });
-      throwIfSurfaceDrawBridgeStale();
-        markSphResidentRenderProgress('surface-draw-vertices-complete', {
-          stage: 'surface-vertices',
-          surfaceCount: surfaceVerticesExecution.surfaceCount,
-          totalFieldCells: surfaceVerticesExecution.totalFieldCells,
-          maxVertexRows: surfaceVerticesExecution.maxVertexRows,
-        fixedSlotVertexRowsByteLength: surfaceVerticesExecution.fixedSlotVertexRowsByteLength,
-          queueCompletionStatus: surfaceVerticesExecution.queueCompletionStatus ?? null,
-          queueCompletionMethod: surfaceVerticesExecution.queueCompletionMethod ?? null
-        });
-        if (!buildDrawMetadata) {
-          retainSurfaceVerticesExecution = true;
-          markSphResidentRenderProgress('surface-draw-metadata-deferred', {
-            stage: 'surface-draw-metadata',
-            surfaceCount: surfaceVerticesExecution.surfaceCount,
-            sourceVertexRowCount: surfaceVerticesExecution.vertexRowsBufferRowCount
-              ?? surfaceVerticesExecution.maxVertexRows
-              ?? null,
-            reason: 'diagnostic retained surface vertex buffers without compact draw metadata readback'
-          });
-          const overlayPolicy = resolveSceneResidentSurfaceDrawOverlayPolicy();
-          return {
-            schema: 'peercompute.ulg.sph-resident-surface-draw.v0',
-            status: 'resident-surface-vertex-buffers-retained',
-            reason: 'compact surface-draw metadata/readback deferred for diagnostic-only no-overlay refresh',
-            overlayPolicy,
-            overlayPolicyStatus: overlayPolicy?.status ?? null,
-            overlayPolicyMode: overlayPolicy?.mode ?? null,
-            sourceRenderFieldSchema: renderFieldExecution.schema,
-            sourceSurfaceVertexSchema: surfaceVerticesExecution.schema,
-            surfaceDrawSchema: null,
-            sourceRenderFieldBackend: renderFieldExecution.backend,
-            renderFieldBufferVolumeDescriptorSchema: renderFieldBufferVolumeDescriptorSummary.schema,
-            renderFieldBufferVolumeDescriptorStatus: renderFieldBufferVolumeDescriptorSummary.status,
-            renderFieldBufferVolumeDescriptorCount: renderFieldBufferVolumeDescriptorSummary.descriptorCount,
-            renderFieldBufferVolumeDescriptorReadyCount: renderFieldBufferVolumeDescriptorSummary.readyCount,
-            renderFieldBufferVolumeDescriptorBlockedCount: renderFieldBufferVolumeDescriptorSummary.blockedCount,
-            renderFieldBufferVolumeDescriptorNativeConsumerKind:
-              renderFieldBufferVolumeDescriptorSummary.nativeConsumerKind,
-            renderFieldBufferVolumeDescriptorNativeRequiredAdapter:
-              renderFieldBufferVolumeDescriptorSummary.nativeRequiredAdapter,
-            renderFieldBufferVolumeDescriptors: renderFieldBufferVolumeDescriptorSummary.descriptors,
-            sourceSurfaceVertexBackend: surfaceVerticesExecution.backend,
-            surfaceDrawBackend: null,
-            surfaceCount: surfaceVerticesExecution.surfaceCount,
-            activeSurfaceCount: 0,
-            vertexCount: 0,
-            triangleCount: 0,
-            sourceVertexRowCount: surfaceVerticesExecution.vertexRowsBufferRowCount
-              ?? surfaceVerticesExecution.maxVertexRows
-              ?? 0,
-            sourceVertexCounterMode: surfaceVerticesExecution.vertexCounterBufferRetained
-              ? 'resident-vertex-counter'
-              : null,
-            sourceVertexCounterBufferBound: Boolean(surfaceVerticesExecution.vertexCounterBufferRetained),
-            sourceVertexCounterBufferByteLength: surfaceVerticesExecution.vertexCounterBufferByteLength ?? 0,
-            surfaceVertexRowsBufferRetained: Boolean(surfaceVerticesExecution.vertexRowsBufferRetained),
-            surfaceVertexRowsBufferByteLength: surfaceVerticesExecution.vertexRowsBufferByteLength ?? 0,
-            drawRowsBufferRetained: false,
-            drawRowsBufferByteLength: 0,
-            drawIndirectSchema: null,
-            drawIndirectRowStrideUints: 0,
-            drawIndirectRowsBufferRetained: false,
-            drawIndirectRowsBufferByteLength: 0,
-            compactedVertexRowsBufferRetained: false,
-            compactedVertexRowsBufferByteLength: 0,
-            residentBufferLeaseLedgerStatus: surfaceVerticesExecution.residentBufferLeaseLedgerStatus ?? null,
-            residentBufferLeaseResourceCount: surfaceVerticesExecution.residentBufferLeaseResourceCount ?? 0,
-            residentBufferLeaseActiveLeaseCount: surfaceVerticesExecution.residentBufferLeaseActiveLeaseCount ?? 0,
-            residentBufferLeaseSummary: surfaceVerticesExecution.residentBufferLeaseSummary ?? null,
-            readbackMode: surfaceVerticesExecution.readbackMode,
-            surfaceDrawReadback: false,
-            surfaceDrawSummaryReadback: false,
-            surfaceDrawSummaryReadbackByteLength: 0,
-            fullSurfaceDrawReadback: false,
-            compactionMode: surfaceVerticesExecution.compactionMode,
-            renderFieldBufferMode: 'released-after-surface-vertex-diagnostic',
-            surfaceVertexBufferMode: 'retained-surface-vertex-diagnostic',
-            surfaceDrawBufferMode: 'metadata-deferred',
-            surfaceDrawInputBuffersReleased: true,
-            visibleRendererBridge: 'diagnostic-vertex-buffers-no-overlay',
-            visibleRenderSource: 'resident-surface-vertex-diagnostic-buffers',
-            renderBridgeSchema: 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0',
-            renderBridgeStatus: overlayPolicy?.status ?? null,
-            renderBridgeReason: overlayPolicy?.reason || SPH_THREE_WEBGPU_BINDING_REASON,
-            renderBridgeFrameCount: 0,
-            renderBridgeLastRenderStatus: null,
-            renderBridgeDrawOrderingPolicy: null,
-            renderBridgeDrawOrderCount: 0,
-            renderBridgeDrawOrderSurfaceIndices: [],
-            renderBridgeDrawOrderIndirectOffsets: [],
-            renderBridgeDepthPolicy: null,
-            renderBridgeDepthAttachmentFormat: null,
-            renderBridgeDepthAttachmentReady: false,
-            renderBridgeTransparencyCompositeMode: null,
-            renderBridgeOitAccumFormat: null,
-            renderBridgeOitRevealFormat: null,
-            renderBridgeOitTargetsReady: false,
-            renderBridgeLastOpaqueDrawCount: 0,
-            renderBridgeLastTransparentDrawCount: 0,
-            renderBridgeOpticalRenderSource: null,
-            renderBridgeOpticalRecordCount: 0,
-            renderBridgeOpticalRecordStrideFloats: 0,
-            renderBridgeOpticalSpectralSampleCount: 0,
-            renderBridgeOpticalSpectralSampleStrideFloats: 0,
-            renderBridgeTemporalSwapPolicy: null,
-            renderBridgeRetainedPreviousOverlay: false,
-            surfaceVertices: surfaceVerticesExecution,
-            surfaceDraw: null,
-            scientificValidation: false,
-            sphValidation: false,
-            surfaceExtractionValidation: false,
-            fullPhysicsValidation: false
-          };
-        }
-      if (useEffectiveThreeCompactVertexBridge) {
-        markSphResidentRenderProgress('surface-draw-metadata-skipped-three-compact', {
-          stage: 'surface-draw-metadata',
-          surfaceCount: surfaceVerticesExecution.surfaceCount,
-          sourceVertexRowCount: surfaceVerticesExecution.vertexCount ?? null,
-          reason: fallbackThreeWebGpuSurfaceBuffersToCompact
-            ? `Three WebGPU surface buffers fallback to compact geometry: ${rendererCapability?.reason ?? 'same-device buffer geometry unavailable'}`
-            : 'Three compact bridge uses surface vertex readback directly'
-        });
-        surfaceDrawExecution = createSphSurfaceDrawExecutionFromSurfaceVertices(surfaceVerticesExecution);
-      } else {
-        markSphResidentRenderProgress('surface-draw-metadata-started', {
-          stage: 'surface-draw-metadata',
-          surfaceCount: surfaceVerticesExecution.surfaceCount,
-          sourceVertexRowCount: surfaceVerticesExecution.vertexRowsBufferRowCount
-            ?? surfaceVerticesExecution.maxVertexRows
-            ?? null
-        });
-        surfaceDrawExecution = await buildSphRenderSurfaceDrawMetadataWebGpu({
-          device,
-          surfaceVertices: surfaceVerticesExecution,
-          surfaceBuffer: renderFieldExecution.surfaceBuffer,
-          readbackMode: SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-          compactSummaryReadback: false,
-          retainDrawRowsBuffer: true,
-          retainDrawIndirectRowsBuffer: true,
-          retainCompactedVertexRowsBuffer: true,
-          waitForQueueCompletion: waitForSurfaceDrawMetadataQueueCompletion,
-          onProgress(progress = {}) {
-            if (!surfaceDrawBridgePublicationIsCurrent()) return;
-            markSphResidentRenderProgress(progress.status || 'surface-draw-metadata-progress', {
-              ...progress,
-              currentStage: progress.stage || 'surface-draw-metadata'
-            });
-          }
-        });
-        throwIfSurfaceDrawBridgeStale();
-      }
-      markSphResidentRenderProgress('surface-draw-metadata-complete', {
-        stage: 'surface-draw-metadata',
-        surfaceCount: surfaceDrawExecution.surfaceCount,
-        sourceVertexRowCount: surfaceDrawExecution.sourceVertexRowCount,
-        activeSurfaceCount: surfaceDrawExecution.activeSurfaceCount ?? null,
-        vertexCount: surfaceDrawExecution.vertexCount ?? null,
-        triangleCount: surfaceDrawExecution.triangleCount ?? null,
-        queueCompletionStatus: surfaceDrawExecution.queueCompletionStatus ?? null,
-        queueCompletionMethod: surfaceDrawExecution.queueCompletionMethod ?? null,
-        compactSummaryReadback: Boolean(surfaceDrawExecution.surfaceDrawSummaryReadback)
-      });
-      markSphResidentRenderProgress('surface-draw-render-bridge-started', {
-        stage: 'surface-draw-render-bridge',
-        surfaceCount: surfaceDrawExecution.surfaceCount,
-        renderBridgeMode: useEffectiveThreeCompactVertexBridge
-          ? SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE
-          : (useThreeWebGpuSurfaceBufferBridge
-            ? SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE
-            : (useNativeWebGpuSurfaceConsumerBridge
-              ? SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-              : (useResidentSurfaceBufferHandoffBridge
-              ? SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE
-              : 'resident-overlay'))),
-        requestedRenderBridgeMode: renderBridgeMode,
-        fallbackReason: fallbackThreeWebGpuSurfaceBuffersToCompact
-          ? rendererCapability?.reason ?? 'same-device Three WebGPU surface buffers unavailable'
-          : null
-      });
-      let renderBridge = useEffectiveThreeCompactVertexBridge
-        ? createSphResidentSurfaceDrawThreeCompactBridge({
-          surfaceDrawExecution,
-          materialProperties
-        })
-        : (useThreeWebGpuSurfaceBufferBridge
-          ? createSphResidentSurfaceDrawThreeWebGpuBufferBridge({
-            surfaceDrawExecution,
-            materialProperties,
-            rendererCapability
-          })
-          : (useNativeWebGpuSurfaceConsumerBridge
-            ? createSphResidentSurfaceDrawNativeWebGpuConsumerBridge({
-              surfaceDrawExecution,
-              rendererCapability
-            })
-          : createSphResidentSurfaceDrawRenderBridge({
-          device,
-          surfaceDrawExecution
-        })));
-      renderBridgeCandidate = renderBridge;
-      const renderBridgeReady = renderBridge?.status === 'webgpu-storage-indirect-overlay-ready'
-        || renderBridge?.status === SPH_THREE_COMPACT_VERTEX_BRIDGE_STATUS
-        || renderBridge?.status === SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_STATUS
-        || renderBridge?.status === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_STATUS;
-      const overlayPolicy = renderBridge?.overlayPolicy || resolveSceneResidentSurfaceDrawOverlayPolicy();
-      const gpuBufferHandoff = resolveResidentSurfaceBufferHandoff({
-        surfaceDraw: surfaceDrawExecution
-      });
-      const retainedResidentSurfaceBufferHandoff = Boolean(
-        (
-          useThreeWebGpuSurfaceBufferBridge
-          || useNativeWebGpuSurfaceConsumerBridge
-          || useResidentSurfaceBufferHandoffBridge
-        )
-        && !renderBridgeReady
-        && gpuBufferHandoff.ready
-      );
-      const residentDrawSurfaceSummaries = Array.isArray(
-        renderBridge?.drawState?.surfaces
-      )
-        ? renderBridge.drawState.surfaces
-        : compactResidentSurfaceDrawSurfaces(
-          surfaceDrawExecution.surfaces || [],
-          8,
-          opticalGpuTable
-        );
-      markSphResidentRenderProgress('surface-draw-render-bridge-complete', {
-        stage: 'surface-draw-render-bridge',
-        surfaceCount: surfaceDrawExecution.surfaceCount,
-        renderBridgeStatus: renderBridge?.status ?? null,
-        renderBridgeMode: renderBridge?.rendererBridge ?? null,
-        overlayPolicyStatus: overlayPolicy?.status ?? null
-      });
-      const residentDraw = {
-        schema: 'peercompute.ulg.sph-resident-surface-draw.v0',
-        status: surfaceDrawExecution.status === 'surface-draw-resident'
-          ? 'resident-surface-draw-buffers-retained'
-          : 'resident-surface-draw-built',
-        overlayPolicy,
-        overlayPolicyStatus: overlayPolicy?.status ?? null,
-        overlayPolicyMode: overlayPolicy?.mode ?? null,
-        sourceRenderFieldSchema: renderFieldExecution.schema,
-        sourceSurfaceVertexSchema: surfaceVerticesExecution.schema,
-        surfaceDrawSchema: surfaceDrawExecution.schema,
-        sourceRenderFieldBackend: renderFieldExecution.backend,
-        renderFieldBufferVolumeDescriptorSchema: renderFieldBufferVolumeDescriptorSummary.schema,
-        renderFieldBufferVolumeDescriptorStatus: renderFieldBufferVolumeDescriptorSummary.status,
-        renderFieldBufferVolumeDescriptorCount: renderFieldBufferVolumeDescriptorSummary.descriptorCount,
-        renderFieldBufferVolumeDescriptorReadyCount: renderFieldBufferVolumeDescriptorSummary.readyCount,
-        renderFieldBufferVolumeDescriptorBlockedCount: renderFieldBufferVolumeDescriptorSummary.blockedCount,
-        renderFieldBufferVolumeDescriptorNativeConsumerKind:
-          renderFieldBufferVolumeDescriptorSummary.nativeConsumerKind,
-        renderFieldBufferVolumeDescriptorNativeRequiredAdapter:
-          renderFieldBufferVolumeDescriptorSummary.nativeRequiredAdapter,
-        renderFieldBufferVolumeDescriptors: renderFieldBufferVolumeDescriptorSummary.descriptors,
-        sourceSurfaceVertexBackend: surfaceVerticesExecution.backend,
-        surfaceDrawBackend: surfaceDrawExecution.backend,
-        surfaceCount: surfaceDrawExecution.surfaceCount,
-        surfaceDrawSurfaces: residentDrawSurfaceSummaries,
-        activeSurfaceCount: surfaceDrawExecution.activeSurfaceCount ?? null,
-        vertexCount: surfaceDrawExecution.vertexCount ?? null,
-        triangleCount: surfaceDrawExecution.triangleCount ?? null,
-        sourceVertexRowCount: surfaceDrawExecution.sourceVertexRowCount,
-        sourceVertexCounterMode: surfaceDrawExecution.sourceVertexCounterMode ?? null,
-        sourceVertexCounterBufferBound: Boolean(surfaceDrawExecution.sourceVertexCounterBufferBound),
-        sourceVertexCounterBufferByteLength: surfaceDrawExecution.sourceVertexCounterBufferByteLength ?? 0,
-        drawRowsBufferRetained: Boolean(surfaceDrawExecution.drawRowsBufferRetained),
-        drawRowsBufferByteLength: surfaceDrawExecution.drawRowsBufferByteLength ?? 0,
-        drawIndirectSchema: surfaceDrawExecution.drawIndirectSchema ?? null,
-        drawIndirectRowStrideUints: surfaceDrawExecution.drawIndirectRowStrideUints ?? 0,
-        drawIndirectRowsBufferRetained: Boolean(surfaceDrawExecution.drawIndirectRowsBufferRetained),
-        drawIndirectRowsBufferByteLength: surfaceDrawExecution.drawIndirectRowsBufferByteLength ?? 0,
-        drawAggregateIndirectRowsBufferRetained: Boolean(surfaceDrawExecution.drawAggregateIndirectRowsBufferRetained),
-        drawAggregateIndirectRowsBufferByteLength: surfaceDrawExecution.drawAggregateIndirectRowsBufferByteLength ?? 0,
-        compactedVertexRowsBufferRetained: Boolean(surfaceDrawExecution.compactedVertexRowsBufferRetained),
-        compactedVertexRowsBufferByteLength: surfaceDrawExecution.compactedVertexRowsBufferByteLength ?? 0,
-        residentBufferLeaseLedgerStatus: surfaceDrawExecution.residentBufferLeaseLedgerStatus ?? null,
-        residentBufferLeaseResourceCount: surfaceDrawExecution.residentBufferLeaseResourceCount ?? 0,
-        residentBufferLeaseActiveLeaseCount: surfaceDrawExecution.residentBufferLeaseActiveLeaseCount ?? 0,
-        residentBufferLeaseSummary: surfaceDrawExecution.residentBufferLeaseSummary ?? null,
-        readbackMode: surfaceDrawExecution.readbackMode,
-        surfaceDrawReadback: Boolean(surfaceDrawExecution.surfaceDrawReadback),
-        surfaceDrawSummaryReadback: Boolean(surfaceDrawExecution.surfaceDrawSummaryReadback),
-        surfaceDrawSummaryReadbackByteLength: surfaceDrawExecution.surfaceDrawSummaryReadbackByteLength ?? 0,
-        surfaceDrawGpuOnlyHandoff: Boolean(surfaceDrawExecution.surfaceDrawGpuOnlyHandoff),
-        surfaceDrawGpuOnlyHandoffStatus: surfaceDrawExecution.surfaceDrawGpuOnlyHandoffStatus ?? null,
-        surfaceDrawGpuOnlyHandoffReason: surfaceDrawExecution.surfaceDrawGpuOnlyHandoffReason ?? null,
-        surfaceDrawGpuOnlyUpperBoundVertexCount: surfaceDrawExecution.surfaceDrawGpuOnlyUpperBoundVertexCount ?? null,
-        surfaceDrawGpuOnlyUpperBoundTriangleCount: surfaceDrawExecution.surfaceDrawGpuOnlyUpperBoundTriangleCount ?? null,
-        surfaceDrawGpuOnlyAggregateIndirectReady: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyAggregateIndirectReady
-        ),
-        surfaceDrawGpuOnlyAggregateDrawRangeExact: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyAggregateDrawRangeExact
-        ),
-        surfaceDrawGpuOnlyDrawRangeConservative: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyDrawRangeConservative
-        ),
-        surfaceDrawGpuBufferHandoffSchema: gpuBufferHandoff.schema,
-        surfaceDrawGpuBufferHandoffReady: gpuBufferHandoff.ready,
-        surfaceDrawGpuBufferHandoffStatus: gpuBufferHandoff.status,
-        surfaceDrawGpuBufferHandoffReason: gpuBufferHandoff.reason,
-        surfaceDrawGpuBufferHandoffKind: gpuBufferHandoff.handoffKind,
-        surfaceDrawGpuBufferHandoffInputSchema:
-          gpuBufferHandoff.directConsumerInputSchema,
-        surfaceDrawGpuBufferHandoffRequiresSurfaceExtraction:
-          gpuBufferHandoff.requiresSurfaceExtraction,
-        surfaceDrawGpuBufferHandoffReadbackMode: gpuBufferHandoff.readbackMode,
-        surfaceDrawGpuBufferHandoffNoFullReadback: gpuBufferHandoff.noFullReadback,
-        surfaceDrawGpuBufferHandoffNoSummaryReadback: gpuBufferHandoff.noSummaryReadback,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionInputKind: gpuBufferHandoff.surfaceExtractionInputKind,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionInputLayout: gpuBufferHandoff.surfaceExtractionInputLayout,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionConsumerKind: gpuBufferHandoff.surfaceExtractionConsumerKind,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionRequiredAdapter:
-          gpuBufferHandoff.surfaceExtractionRequiredAdapter,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionBridgeStatus:
-          gpuBufferHandoff.surfaceExtractionBridgeStatus,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionBridgeReason:
-          gpuBufferHandoff.surfaceExtractionBridgeReason,
-        surfaceDrawGpuBufferHandoffUpperBoundVertexCount: gpuBufferHandoff.upperBoundVertexCount,
-        surfaceDrawGpuBufferHandoffUpperBoundTriangleCount: gpuBufferHandoff.upperBoundTriangleCount,
-        surfaceDrawGpuBufferHandoffConservativeDrawRange: gpuBufferHandoff.conservativeDrawRange,
-        fullSurfaceDrawReadback: Boolean(surfaceDrawExecution.fullSurfaceDrawReadback),
-        compactionMode: surfaceDrawExecution.compactionMode,
-        requestedVisibleRendererBridge: renderBridgeMode,
-        effectiveVisibleRendererBridge: retainedResidentSurfaceBufferHandoff
-          ? SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE
-          : (renderBridgeReady
-            ? renderBridge.rendererBridge
-            : null),
-        visibleRendererBridgeFallbackReason: fallbackThreeWebGpuSurfaceBuffersToCompact
-          ? rendererCapability?.reason ?? 'same-device Three WebGPU surface buffers unavailable'
-          : (retainedResidentSurfaceBufferHandoff
-            ? rendererCapability?.reason ?? renderBridge?.reason ?? 'resident GPU surface buffers retained until renderer binding is available'
-            : null),
-        renderFieldBufferMode: 'released-after-surface-draw',
-        surfaceVertexBufferMode: 'released-after-surface-draw',
-        surfaceDrawBufferMode: useEffectiveThreeCompactVertexBridge
-          ? 'three-compact-vertex-readback'
-          : (useThreeWebGpuSurfaceBufferBridge
-            ? 'three-webgpu-retained-surface-draw-buffers'
-            : (useNativeWebGpuSurfaceConsumerBridge
-              ? 'native-webgpu-retained-surface-draw-buffers'
-              : (useResidentSurfaceBufferHandoffBridge
-              ? 'retained-resident-surface-draw-buffers'
-              : 'retained-compact-draw-buffers'))),
-        surfaceDrawInputBuffersReleased: true,
-        visibleRendererBridge: renderBridgeReady
-          ? renderBridge.rendererBridge
-          : (retainedResidentSurfaceBufferHandoff
-            ? SPH_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE
-            : (useEffectiveThreeCompactVertexBridge
-            ? 'three-marching-cubes-fallback'
-            : (renderBridge?.rendererBridge || 'pending-three-webgpu-binding'))),
-        visibleRenderSource: renderBridgeReady
-          ? renderBridge.visibleRenderSource
-          : (retainedResidentSurfaceBufferHandoff
-            ? 'resident-surface-draw-buffers'
-            : 'three-marching-cubes-fallback'),
-        renderBridgeSchema: renderBridge?.schema ?? null,
-        renderBridgeStatus: retainedResidentSurfaceBufferHandoff
-          ? 'resident-surface-buffers-retained-no-overlay'
-          : (renderBridge?.status ?? null),
-        renderBridgeReason: retainedResidentSurfaceBufferHandoff
-          ? rendererCapability?.reason ?? renderBridge?.reason ?? 'resident GPU surface buffers retained until renderer binding is available'
-          : (renderBridge?.reason ?? null),
-        renderBridgeCapabilitySchema: rendererCapability?.schema ?? null,
-        renderBridgeCapabilityStatus: rendererCapability?.status ?? null,
-        renderBridgeCapabilityReason: rendererCapability?.reason ?? null,
-        renderBridgeRendererBackend: rendererCapability?.rendererBackend ?? scene.userData.sphRendererBackend ?? null,
-        renderBridgeBackendBufferBindingAvailable: Boolean(rendererCapability?.backendBufferBindingAvailable),
-        renderBridgeSameDeviceGpuBufferGeometrySupported: Boolean(
-          rendererCapability?.sameDeviceGpuBufferGeometrySupported
-        ),
-        renderBridgeVisibleNoReadbackSupported: Boolean(rendererCapability?.visibleNoReadbackSupported),
-        renderBridgeRequestedThreeCompactReadbackBridge: Boolean(
-          rendererCapability?.requestedThreeCompactReadbackBridge
-        ),
-        renderBridgeFrameCount: renderBridge?.frameCount ?? 0,
-        renderBridgeLastRenderStatus: renderBridge?.lastRenderStatus ?? null,
-        renderBridgeReused: Boolean(renderBridge?.threeRenderBridgeReused),
-        renderBridgeUpdateCount: renderBridge?.updateCount ?? 0,
-        renderBridgeNativeSurfaceReuseStatus:
-          renderBridge?.nativeSurfaceRenderBridgeReuseStatus ?? null,
-        renderBridgeThreeMeshCount: renderBridge?.threeMeshCount ?? 0,
-        renderBridgeThreeGeometryByteLength: renderBridge?.threeGeometryByteLength ?? 0,
-        renderBridgeEngineIntegration: renderBridge?.externalGpuBufferGeometry
-          ? (renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-            ? 'native-webgpu-engine-main-canvas-no-overlay'
-            : 'three-webgpu-renderer-owned-scene-object-external-buffer')
-          : (retainedResidentSurfaceBufferHandoff
-            ? 'engine-resident-surface-buffer-handoff-no-overlay'
-            : (renderBridgeReady
-            ? 'three-renderer-owned-scene-object-no-overlay'
-            : null)),
-        renderBridgeExternalGpuBufferGeometry: Boolean(renderBridge?.externalGpuBufferGeometry),
-        renderBridgeExternalGpuBufferNormalAttribute: Boolean(renderBridge?.externalGpuBufferNormalAttribute),
-        renderBridgeExternalGpuBufferNormalAttributeDisabledReason:
-          renderBridge?.externalGpuBufferNormalAttributeDisabledReason ?? null,
-        renderBridgeExternalGpuBufferIndirect: Boolean(renderBridge?.externalGpuBufferIndirect),
-        renderBridgeExternalGpuBufferIndirectRuntimeValidated:
-          Boolean(renderBridge?.externalGpuBufferIndirectRuntimeValidated),
-        renderBridgeExternalGpuBufferIndirectDisabledReason:
-          renderBridge?.externalGpuBufferIndirectDisabledReason ?? null,
-        renderBridgeNativeWebGpuSurfaceConsumer: Boolean(renderBridge?.nativeWebGpuSurfaceConsumer),
-        renderBridgeNativeWebGpuSurfaceConsumerEngineIntegration:
-          renderBridge?.nativeWebGpuSurfaceConsumerEngineIntegration ?? null,
-        renderBridgeNativeWebGpuSurfaceConsumerRuntimeValidated:
-          Boolean(renderBridge?.nativeWebGpuSurfaceConsumerRuntimeValidated),
-        renderBridgeNativeWebGpuSurfaceConsumerPixelValidationStatus:
-          renderBridge?.nativeWebGpuSurfaceConsumerPixelValidationStatus ?? null,
-        renderBridgeNativeWebGpuSurfaceConsumerOffscreenValidationStatus:
-          renderBridge?.nativeWebGpuSurfaceConsumerOffscreenValidationStatus ?? null,
-        renderBridgeReadbackSmokeValidationStatus: renderBridge?.readbackSmokeValidationStatus ?? null,
-        renderBridgeReadbackSmokeValidationReason: renderBridge?.readbackSmokeValidationReason ?? null,
-        renderBridgeReadbackSmokeValidationSample: Array.isArray(renderBridge?.readbackSmokeValidationSample)
-          ? [...renderBridge.readbackSmokeValidationSample]
-          : null,
-        renderBridgeReadbackSmokeValidationAttemptCount:
-          renderBridge?.readbackSmokeValidationAttemptCount ?? null,
-        renderBridgeOffscreenValidationStatus: renderBridge?.offscreenValidationStatus ?? null,
-        renderBridgeOffscreenValidationReason: renderBridge?.offscreenValidationReason ?? null,
-        renderBridgeOffscreenValidationSample: Array.isArray(renderBridge?.offscreenValidationSample)
-          ? [...renderBridge.offscreenValidationSample]
-          : null,
-        renderBridgeOffscreenValidationNonzeroPixelCount:
-          renderBridge?.offscreenValidationNonzeroPixelCount ?? null,
-        renderBridgeOffscreenValidationPixelCount: renderBridge?.offscreenValidationPixelCount ?? null,
-        renderBridgeOffscreenValidationWidth: renderBridge?.offscreenValidationWidth ?? null,
-        renderBridgeOffscreenValidationHeight: renderBridge?.offscreenValidationHeight ?? null,
-        renderBridgeOffscreenValidationAttemptCount: renderBridge?.offscreenValidationAttemptCount ?? null,
-        renderBridgeDrawOrderingPolicy: renderBridge?.drawOrderingPolicy ?? null,
-        renderBridgeDrawOrderCount: renderBridge?.drawOrderCount ?? 0,
-        renderBridgeDrawOrderSurfaceIndices: [...(renderBridge?.drawOrderSurfaceIndices || [])],
-        renderBridgeDrawOrderIndirectOffsets: [...(renderBridge?.drawOrderIndirectOffsets || [])],
-        renderBridgeCanvasWidth: renderBridge?.lastCanvasWidth ?? null,
-        renderBridgeCanvasHeight: renderBridge?.lastCanvasHeight ?? null,
-        renderBridgeCanvasCssWidth: renderBridge?.lastCanvasCssWidth ?? null,
-        renderBridgeCanvasCssHeight: renderBridge?.lastCanvasCssHeight ?? null,
-        renderBridgeCanvasClientWidth: renderBridge?.lastCanvasClientWidth ?? null,
-        renderBridgeCanvasClientHeight: renderBridge?.lastCanvasClientHeight ?? null,
-        renderBridgeDevicePixelRatio: renderBridge?.lastDevicePixelRatio ?? null,
-        renderBridgeCanvasResizePixelRatio: renderBridge?.lastCanvasResizePixelRatio ?? null,
-        renderBridgeConfiguredCanvasWidth: renderBridge?.configuredCanvasWidth ?? null,
-        renderBridgeConfiguredCanvasHeight: renderBridge?.configuredCanvasHeight ?? null,
-        renderBridgeContextConfigureCount: renderBridge?.contextConfigureCount ?? null,
-        renderBridgeLastContextConfigureReason: renderBridge?.lastContextConfigureReason ?? null,
-        renderBridgeLastNativeContextReconfigured: renderBridge?.lastNativeContextReconfigured ?? null,
-        renderBridgeDeviceLost: Boolean(renderBridge?.deviceLost),
-        renderBridgeDeviceLostReason: renderBridge?.deviceLostReason ?? null,
-        renderBridgeDeviceLostInfo: renderBridge?.deviceLostInfo ?? null,
-        renderBridgeLastDrawOrderCount: renderBridge?.lastDrawOrderCount ?? null,
-        renderBridgePrimarySurfaceIndex: renderBridge?.primarySurfaceIndex ?? null,
-        renderBridgePrimaryBoundsCenterM: renderBridge?.primarySurfaceBoundsCenterM ?? null,
-        renderBridgePrimaryBoundsRadiusM: renderBridge?.primarySurfaceBoundsRadiusM ?? null,
-        renderBridgePrimaryBoundsClipCenter: renderBridge?.primarySurfaceBoundsClipCenter ?? null,
-        renderBridgePrimaryBoundsClipW: renderBridge?.primarySurfaceBoundsClipW ?? null,
-        renderBridgePrimaryBoundsNdcCenter: renderBridge?.primarySurfaceBoundsNdcCenter ?? null,
-        renderBridgePrimaryBoundsInFront: renderBridge?.primarySurfaceBoundsInFront ?? null,
-        renderBridgePrimaryBoundsCenterInsideClip: renderBridge?.primarySurfaceBoundsCenterInsideClip ?? null,
-        renderBridgePrimaryBoundsMaybeVisible: renderBridge?.primarySurfaceBoundsMaybeVisible ?? null,
-        renderBridgeDepthPolicy: renderBridge?.depthPolicy ?? null,
-        renderBridgeDepthAttachmentFormat: renderBridge?.depthAttachmentFormat ?? null,
-        renderBridgeDepthAttachmentReady: Boolean(renderBridge?.depthAttachmentReady),
-          renderBridgeTransparencyCompositeMode: renderBridge?.lastTransparentCompositeMode
-            || renderBridge?.transparencyCompositeMode
-            || null,
-        renderBridgeOitAccumFormat: renderBridge?.oitAccumFormat ?? null,
-        renderBridgeOitRevealFormat: renderBridge?.oitRevealFormat ?? null,
-        renderBridgeOitTargetsReady: Boolean(renderBridge?.oitTargetsReady),
-          renderBridgeLastOpaqueDrawCount: renderBridge?.lastOpaqueDrawCount ?? 0,
-          renderBridgeLastTransparentDrawCount: renderBridge?.lastTransparentDrawCount ?? 0,
-          renderBridgeNativeSurfaceDebugMode: renderBridge?.lastNativeSurfaceDebugMode
-            || renderBridge?.nativeSurfaceDebugMode
-            || 'none',
-          renderBridgeNativeSurfaceDebugStatus: renderBridge?.lastNativeSurfaceDebugStatus ?? null,
-            renderBridgeNativeSurfaceDebugSkippedDrawCount:
-              renderBridge?.lastNativeSurfaceDebugSkippedDrawCount ?? null,
-            renderBridgeNativeSurfaceDebugClearValue: renderBridge?.lastNativeSurfaceDebugClearValue ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleaseStatus:
-              renderBridge?.nativeSurfaceDeferredResourceReleaseStatus ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleaseReason:
-              renderBridge?.nativeSurfaceDeferredResourceReleaseReason ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleasePending:
-              renderBridge?.nativeSurfaceDeferredResourceReleasePending ?? 0,
-            renderBridgeOpticalRenderSource: renderBridge?.opticalRenderSource ?? null,
-        renderBridgeOpticalRecordCount: renderBridge?.opticalRecordCount ?? 0,
-        renderBridgeOpticalRecordStrideFloats: renderBridge?.opticalRecordStrideFloats ?? 0,
-        renderBridgeOpticalSpectralSampleCount: renderBridge?.opticalSpectralSampleCount ?? 0,
-        renderBridgeOpticalSpectralSampleStrideFloats: renderBridge?.opticalSpectralSampleStrideFloats ?? 0,
-        renderBridgeParticleRenderMode: renderBridge?.particleRenderMode ?? null,
-        renderBridgeSphereMaterialKeys: [...(renderBridge?.sphereBridgeMaterialKeys || [])],
-        renderBridgeSphereMaterialSummaries: Array.isArray(renderBridge?.sphereBridgeMaterialSummaries)
-          ? renderBridge.sphereBridgeMaterialSummaries.map((summary) => ({ ...summary }))
-          : [],
-        renderBridgeSphereSizingMode: renderBridge?.sphereBridgeSizingMode ?? null,
-        renderBridgeSphereVariableSize: Boolean(renderBridge?.sphereBridgeVariableSize),
-        renderBridgeSpherePbrMaterialSource: renderBridge?.sphereBridgePbrMaterialSource ?? null,
-        renderBridgeSphereClosurePbr: Boolean(renderBridge?.sphereBridgeClosurePbr),
-        renderBridgeSphereTransmissionProxyCount: renderBridge?.sphereBridgeTransmissionProxyCount ?? 0,
-        renderBridgeSphereFallbackColorCount: renderBridge?.sphereBridgeFallbackColorCount ?? 0,
-        renderBridgeSphereMetallicVisibilityProxyCount:
-          renderBridge?.sphereBridgeMetallicVisibilityProxyCount ?? 0,
-        renderBridgeSphereMaterialRendererProxyCount: renderBridge?.sphereBridgeMaterialRendererProxyCount ?? 0,
-        renderBridgeSphereGeometryProxyCount: renderBridge?.sphereBridgeGeometryProxyCount ?? 0,
-        renderBridgeSphereReusedMeshCount: renderBridge?.sphereBridgeReusedMeshCount ?? 0,
-        renderBridgeSphereCreatedMeshCount: renderBridge?.sphereBridgeCreatedMeshCount ?? 0,
-        renderBridgeSphereDisposedMeshCount: renderBridge?.sphereBridgeDisposedMeshCount ?? 0,
-        renderBridgeMinParticleRadiusM: renderBridge?.minParticleRadiusM ?? null,
-        renderBridgeMaxParticleRadiusM: renderBridge?.maxParticleRadiusM ?? null,
-        renderBridgeTemporalSwapPolicy: renderBridge?.temporalSwapPolicy ?? null,
-        renderBridgeRetainedPreviousOverlay: Boolean(renderBridge?.retainedPreviousOverlay),
-        surfaceDraw: surfaceDrawExecution,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      const surfaceDrawRendererCapability = rendererCapability || {
-        status: residentDraw.renderBridgeCapabilityStatus,
-        reason: residentDraw.renderBridgeCapabilityReason,
-        rendererBackend: residentDraw.renderBridgeRendererBackend,
-        visibleNoReadbackSupported: Boolean(residentDraw.renderBridgeVisibleNoReadbackSupported)
-      };
-      const visibleConsumerRendererCapability =
-        renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-          ? resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-            bridge: renderBridge,
-            surfaceDraw: residentDraw,
-            rendererCapability: surfaceDrawRendererCapability
-          })
-          : surfaceDrawRendererCapability;
-      const visibleGpuConsumer = resolveResidentSurfaceVisibleGpuConsumer({
-        handoff: gpuBufferHandoff,
-        rendererCapability: visibleConsumerRendererCapability,
-        renderBridgeMode: residentDraw.visibleRendererBridge,
-        renderBridgeStatus: residentDraw.renderBridgeStatus,
-        pixelValidationStatus: renderBridge?.pixelValidationStatus ?? 'not-run'
-      });
-      assignResidentSurfaceVisibleGpuConsumer(residentDraw, visibleGpuConsumer);
-      // The SS render-proxy backend selection is computed during the render
-      // source metadata step, BEFORE this bridge binds - so its renderer
-      // capability input was null and native selection stayed blocked
-      // forever. Re-resolve with the real bridge capability now that it
-      // exists and republish, so the native proxy backend can go
-      // submit/visible ready.
-      const proxyDrawSourceForReselect = scene.userData.schroederRenderProxyDrawSource || null;
-      if (proxyDrawSourceForReselect) {
-        const reselectedProxyBackend = resolveSchroederRenderProxyBackendSelection({
-          drawSource: proxyDrawSourceForReselect,
-          rendererCapability: visibleConsumerRendererCapability,
-          renderBridgeMode: residentDraw.visibleRendererBridge,
-          renderBridgeStatus: residentDraw.renderBridgeStatus,
-          pixelValidationStatus: renderBridge?.pixelValidationStatus ?? 'not-run',
-          backendPreference: scene.userData.sphSchroederRenderProxyOverlayEnabled === true
-            ? 'auto'
-            : 'disabled',
-          source: 'resident-surface-draw-bridge-refresh'
-        });
-        scene.userData.schroederRenderProxyBackendSelection = reselectedProxyBackend;
-        if (typeof renderer !== 'undefined' && renderer?.userData) {
-          renderer.userData.schroederRenderProxyBackendSelection = reselectedProxyBackend;
-        }
-      }
-      if (
-        renderBridgeReady
-        && renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-      ) {
-        renderBridge = commitSphNativeSurfaceRenderBridgeCandidate(renderBridge);
-        renderBridgeCandidate = null;
-        installSphNativeWebGpuSurfaceResourceOwner(renderBridge, {
-          surfaceDraw: residentDraw,
-          surfaceDrawExecution,
-          surfaceVerticesExecution
-        });
-      } else if (renderBridgeReady) {
-        renderBridge = commitSphNativeSurfaceRenderBridgeCandidate(renderBridge);
-        renderBridgeCandidate = null;
-      } else {
-        discardSphNativeSurfaceRenderBridgeCandidate(
-          renderBridgeCandidate,
-          'surface-draw-render-bridge-candidate-not-ready'
-        );
-        renderBridgeCandidate = null;
-      }
-      return residentDraw;
-    } catch (error) {
-      discardSphNativeSurfaceRenderBridgeCandidate(
-        renderBridgeCandidate,
-        'surface-draw-render-bridge-build-error'
-      );
-      const stale = error?.code === 'ERR_RESIDENT_RENDER_REFRESH_STALE'
-        || !surfaceDrawBridgePublicationIsCurrent();
-      if (!stale) {
-        markSphResidentRenderProgress('surface-draw-bridge-error', {
-          stage: 'surface-draw-bridge',
-          reason: error instanceof Error ? error.message : String(error),
-          surfaceCount: renderFieldExecution?.surfaceCount ?? 0,
-          totalFieldCells: renderFieldExecution?.totalFieldCells ?? 0
-        });
-      }
-      surfaceDrawExecution?.releaseSurfaceDrawBufferLeases?.();
-      surfaceDrawExecution?.destroySurfaceDrawBuffers?.({
-        releaseLeases: true,
-        reason: 'surface-draw-bridge-build-error'
-      });
-      const unavailable = residentSurfaceDrawUnavailable(error instanceof Error ? error.message : String(error), {
-        renderFieldExecution,
-        surfaceVerticesExecution,
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy()
-      });
-      if (stale) {
-        unavailable.status = 'resident-surface-draw-refresh-stale';
-        unavailable.stale = true;
-      }
-      return unavailable;
-      } finally {
-        if (!retainSurfaceVerticesExecution) {
-          surfaceVerticesExecution?.releaseSurfaceVertexBufferLeases?.({
-            status: 'released-after-surface-draw-metadata'
-          });
-          surfaceVerticesExecution?.destroySurfaceVertexBuffers?.({
-            releaseLeases: true,
-            reason: 'surface-draw-bridge-input-cleanup'
-          });
-        }
-        renderFieldExecution?.releaseRenderFieldBufferLeases?.({
-          status: 'released-after-surface-draw-bridge'
-      });
-      renderFieldExecution?.destroyRenderFieldBuffers?.({
-        releaseLeases: true,
-        reason: 'surface-draw-bridge-input-cleanup'
-      });
-      if (surfaceDrawBridgePublicationIsCurrent()) {
-        markSphResidentRenderProgress('surface-draw-bridge-cleanup-complete', {
-          stage: 'surface-draw-bridge-cleanup',
-          surfaceCount: renderFieldExecution?.surfaceCount ?? 0,
-          totalFieldCells: renderFieldExecution?.totalFieldCells ?? 0
-        });
-      }
-    }
+  async function buildSphResidentSurfaceDrawBridge(options = {}) {
+    return buildSphResidentSurfaceDrawBridgeRecord(
+      options,
+      surfaceBridgeExtensionRunnerCtx
+    );
   }
 
-  async function refreshSphResidentSurfaceDrawFromExtension({
-    extensionExecution,
-    schroederSpatialSourceFamily = null,
-    device = null,
-    deviceResult = null,
-    surfaceIndex = 0,
-    materialId = 0,
-    phaseId = 0,
-    opticalStateId = 0,
-    material = null,
-    phase = null,
-    renderKey = null,
-    surfaceKey = null,
-    density = 0,
-    isolation = null,
-    sourceVoxelLinearIndex = 0,
-    fallbackNormal = [0, 1, 0],
-    transparencyClassId = 0,
-    depthWriteFlag = 1,
-    renderOrder = null,
-    positionTransform = null,
-    positionTransformResolution = null,
-    fieldPadding = null,
-    refEdgeM = null,
-    positionGridBias = -0.5,
-    positionClampMinM = null,
-    positionClampMaxM = null,
-    readbackMode = SPH_PHASE_RESIDENT_READBACK_MODE_DEFAULT,
-    renderBridgeMode = null,
-    materialProperties = currentMaterialProperties,
-    waitForQueueCompletion = true,
-    rendererOwnedDevice = false,
-    emissiveTemperatureK = 0,
-    nativeSurfaceTemperatureRows = null,
-    nativeSurfaceTemperatureCommandBufferBatch = null,
-    schroederSpatialSourceDescriptor = null,
-    deferSceneCommit = false,
-    publicationGuard = null
-  } = {}) {
-    const extensionSurfacePublicationIsCurrent = () => {
-      if (typeof publicationGuard !== 'function') return true;
-      try {
-        return publicationGuard() === true;
-      } catch {
-        return false;
-      }
-    };
-    const throwIfExtensionSurfaceRefreshStale = () => {
-      if (extensionSurfacePublicationIsCurrent()) return;
-      const error = new Error('resident extension surface publication guard rejected stale work');
-      error.code = 'ERR_RESIDENT_RENDER_REFRESH_STALE';
-      throw error;
-    };
-    const suppliedRawExtensionExecution = extensionExecution?.extensionExecution || extensionExecution;
-    let extensionSurfaceResult = suppliedRawExtensionExecution?.result ?? null;
-    const resolvedDeviceResult = device
-      ? {
-        status: 'webgpu-device-ready',
-        reason: 'provided device',
-        device,
-        rendererOwnedDevice: Boolean(rendererOwnedDevice)
-      }
-      : (deviceResult || null);
-    const nativeBridgeAdmission = resolveNativeSurfaceBridgeDeviceAdmission({
-      renderBridge: sphResidentSurfaceDrawRenderBridge,
-      device: resolvedDeviceResult?.device || null,
-      deviceKnownLost: Boolean(
-        resolvedDeviceResult?.device
-        && nativeWebGpuKnownLostDeviceSet?.has(resolvedDeviceResult.device)
-      )
-    });
-    scene.userData.sphNativeSurfaceBridgeDeviceAdmission = nativeBridgeAdmission;
-    if (!nativeBridgeAdmission.admitted) {
-      releaseExtensionSurfaceResultOnce(extensionSurfaceResult);
-      throw new Error(
-        `resident extension surface refresh blocked: ${nativeBridgeAdmission.failureReason}`
-      );
-    }
-    if (nativeBridgeAdmission.replacementDevice) {
-      clearSphResidentSurfaceDrawArtifacts({ clearOverlay: true });
-    }
-    const previousResidentSurfaceDraw = sphResidentSurfaceDraw;
-    const previousResidentRenderBridge = sphResidentSurfaceDrawRenderBridge;
-    if (!resolvedDeviceResult?.device) {
-      releaseExtensionSurfaceResultOnce(extensionSurfaceResult);
-      const unavailable = residentSurfaceDrawUnavailable(
-        resolvedDeviceResult?.reason || 'caller-owned GPUDevice required for extension surface translation',
-        { overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy() }
-      );
-      unavailable.status = 'resident-extension-surface-draw-unavailable';
-      unavailable.candidateStatus =
-        'resident-extension-surface-draw-candidate-device-unavailable';
-      unavailable.visibleRendererBridge = SPH_EXTENSION_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE;
-      unavailable.visibleRenderSource = 'webgpu-marching-cubes-extension-unavailable';
-      unavailable.retainedPreviousResidentSurfaceDraw = Boolean(
-        previousResidentSurfaceDraw || previousResidentRenderBridge
-      );
-      unavailable.temporalSwapPolicy =
-        SPH_RESIDENT_SURFACE_DRAW_TEMPORAL_SWAP_POLICY;
-      markSphResidentRenderProgress(
-        'extension-surface-draw-candidate-device-unavailable',
-        {
-          stage: 'extension-surface-draw',
-          reason: unavailable.reason,
-          retainedPreviousResidentSurfaceDraw:
-            unavailable.retainedPreviousResidentSurfaceDraw
-        }
-      );
-      return unavailable;
-    }
-    let translation = null;
-    let renderBridgeCandidate = null;
-    try {
-      throwIfExtensionSurfaceRefreshStale();
-      const surfaceDrawRefreshStartedMs = nowMs();
-      const wrappedExtensionExecution = extensionExecution?.extensionExecution
-        ? extensionExecution
-        : null;
-      const rawExtensionExecution = wrappedExtensionExecution?.extensionExecution || extensionExecution;
-      extensionSurfaceResult = rawExtensionExecution?.result ?? extensionSurfaceResult;
-      markSphResidentRenderProgress('extension-surface-draw-translation-started', {
-        stage: 'extension-surface-draw',
-        extensionStatus: rawExtensionExecution?.status ?? null,
-        extensionWrapperStatus: wrappedExtensionExecution?.status ?? null,
-        extensionVertexCount: rawExtensionExecution?.result?.vertexCount ?? 0
-      });
-      const requestedThreeCompactBridge = renderBridgeMode === SPH_THREE_COMPACT_VERTEX_BRIDGE_MODE;
-      const requestedReadbackMode = normalizeResidentReadbackMode(readbackMode);
-      const capabilityReadbackMode = requestedThreeCompactBridge
-        ? RESIDENT_FULL_READBACK_MODE
-        : requestedReadbackMode;
-      const nativeSurfaceConsumer = renderBridgeMode === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-        ? ensureSphNativeWebGpuSurfaceConsumer({ device: resolvedDeviceResult.device })
-        : null;
-      const rendererCapability = resolveResidentExtensionSurfaceRendererCapability({
-        renderer,
-        renderBridgeMode,
-        readbackMode: capabilityReadbackMode,
-        device: resolvedDeviceResult.device,
-        nativeWebGpuSurfaceConsumer: nativeSurfaceConsumer
-      });
-      const renderBridgePlan = resolveExtensionSurfaceRenderBridgePlan({
-        renderBridgeMode,
-        readbackMode: requestedReadbackMode,
-        rendererCapability
-      });
-      const translationReadbackMode = renderBridgePlan.translationReadbackMode;
-      scene.userData.sphResidentExtensionSurfaceRendererCapability = rendererCapability;
-      scene.userData.sphResidentExtensionSurfaceRenderBridgePlan = renderBridgePlan;
-      const translationStartedMs = nowMs();
-      translation = await buildWebGpuMarchingCubesExtensionSurfaceRowsWebGpu({
-        device: resolvedDeviceResult.device,
-        extensionExecution: rawExtensionExecution,
-        schroederSpatialSourceFamily,
-        surfaceIndex,
-        materialId,
-        phaseId,
-        opticalStateId,
-        material,
-        phase,
-        renderKey,
-        surfaceKey,
-        density,
-        isolation,
-        sourceVoxelLinearIndex,
-        fallbackNormal,
-        transparencyClassId,
-        depthWriteFlag,
-        renderOrder,
-        positionTransform,
-        positionTransformResolution,
-        fieldPadding,
-        refEdgeM,
-        positionGridBias,
-        positionClampMinM: schroederSpatialSourceFamily
-          ? null
-          : positionClampMinM,
-        positionClampMaxM: schroederSpatialSourceFamily
-          ? null
-          : positionClampMaxM,
-        fieldGradient: extensionExecution?.fieldVolume?.scalarBuffer
-          ? {
-              buffer: extensionExecution.fieldVolume.scalarBuffer,
-              scalarOffsetFloats: extensionExecution.fieldVolume.scalarOffsetFloats,
-              rowStrideFloats: extensionExecution.fieldVolume.rowStrideFloats,
-              resolution: extensionExecution.fieldVolume.resolution
-            }
-          : null,
-        readbackMode: translationReadbackMode,
-        compactSummaryReadback: false,
-        translateVertexRows: !renderBridgePlan.useNativeWebGpuSurfaceConsumerBridge,
-        allowExtensionDrawIndirectBuffer: renderBridgePlan.useNativeWebGpuSurfaceConsumerBridge,
-        retainVertexRowsBuffer: true,
-        retainDrawRowsBuffer: true,
-        retainDrawIndirectRowsBuffer: true,
-        waitForQueueCompletion: Boolean(waitForQueueCompletion && !resolvedDeviceResult.rendererOwnedDevice),
-        onProgress(progress = {}) {
-          if (!extensionSurfacePublicationIsCurrent()) return;
-          markSphResidentRenderProgress(progress.status || 'extension-surface-draw-progress', {
-            ...progress,
-            currentStage: progress.stage || 'extension-surface-draw'
-          });
-        }
-      });
-      throwIfExtensionSurfaceRefreshStale();
-      if (schroederSpatialSourceFamily) {
-        admitSchroederNativeSurfaceTranslation({
-          device: resolvedDeviceResult.device,
-          translation,
-          sourceFamily: schroederSpatialSourceFamily,
-          descriptor: schroederSpatialSourceDescriptor,
-          rawExecution: rawExtensionExecution
-        });
-      }
-      if (!nativeSurfaceTemperatureRows && schroederSpatialSourceDescriptor) {
-        nativeSurfaceTemperatureRows =
-          encodeAndSubmitNativeSurfaceTemperatureRows({
-            device: resolvedDeviceResult.device,
-            extensionExecution: rawExtensionExecution,
-            descriptor: schroederSpatialSourceDescriptor,
-            translation,
-            commandBufferBatch: nativeSurfaceTemperatureCommandBufferBatch,
-            label:
-              `ulg-native-surface-temperature-${schroederSpatialSourceDescriptor.surfaceIndex}`
-          });
-      }
-      if (nativeSurfaceTemperatureRows) {
-        attachNativeSurfaceTemperatureRowsToTranslation(
-          translation,
-          nativeSurfaceTemperatureRows,
-          {
-            additionalSubmitCount:
-              nativeSurfaceTemperatureRows.integrationSubmitCount ?? 1
-          }
-        );
-      }
-      const extensionSurfaceTranslationElapsedMs = Math.max(0, nowMs() - translationStartedMs);
-      const surfaceVerticesExecution = translation.surfaceVertices;
-      const surfaceDrawExecution = translation.surfaceDraw;
-      surfaceDrawExecution.emissiveTemperatureK = Math.max(0, Number(emissiveTemperatureK) || 0);
-      const renderBridgeBuildStartedMs = nowMs();
-      let renderBridge = renderBridgePlan.useThreeCompactBridge
-        ? createSphResidentSurfaceDrawThreeCompactBridge({
-          surfaceDrawExecution,
-          materialProperties
-        })
-        : (renderBridgePlan.useThreeWebGpuSurfaceBufferBridge
-          ? createSphResidentSurfaceDrawThreeWebGpuBufferBridge({
-            surfaceDrawExecution,
-            materialProperties,
-            rendererCapability
-          })
-          : (renderBridgePlan.useNativeWebGpuSurfaceConsumerBridge
-            ? createSphResidentSurfaceDrawNativeWebGpuConsumerBridge({
-              surfaceDrawExecution,
-              rendererCapability
-            })
-          : null));
-      renderBridgeCandidate = renderBridge;
-      const extensionSurfaceRenderBridgeBuildElapsedMs = Math.max(0, nowMs() - renderBridgeBuildStartedMs);
-      const extensionSurfaceRefreshElapsedMs = Math.max(0, nowMs() - surfaceDrawRefreshStartedMs);
-      const renderBridgeReady = renderBridge?.status === SPH_THREE_COMPACT_VERTEX_BRIDGE_STATUS
-        || renderBridge?.status === SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_STATUS
-        || renderBridge?.status === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_STATUS;
-      const gpuBufferHandoff = resolveResidentSurfaceBufferHandoff({
-        surfaceDraw: surfaceDrawExecution
-      });
-      const overlayPolicy = renderBridge?.overlayPolicy
-        || resolveSceneResidentSurfaceDrawOverlayPolicy();
-      const residentDrawSurfaceSummaries = Array.isArray(
-        renderBridge?.drawState?.surfaces
-      )
-        ? renderBridge.drawState.surfaces
-        : compactResidentSurfaceDrawSurfaces(
-          surfaceDrawExecution.surfaces || [],
-          8,
-          opticalGpuTable
-        );
-      const residentDraw = {
-        schema: 'peercompute.ulg.sph-resident-surface-draw.v0',
-        status: 'resident-extension-surface-draw-buffers-retained',
-        source: 'webgpu-marching-cubes-extension',
-        schroederSpatialSourceFamily:
-          surfaceDrawExecution.schroederSpatialSourceFamily ?? null,
-        schroederSpatialSourceFamilyStatus:
-          surfaceDrawExecution.schroederSpatialSourceFamilyStatus ?? null,
-        schroederSpatialSourceFamilyRole:
-          surfaceDrawExecution.schroederSpatialSourceFamilyRole ?? null,
-        schroederSpatialSourceGenerationId:
-          surfaceDrawExecution.schroederSpatialSourceGenerationId ?? null,
-        schroederSpatialSuccessorEpochIdentity:
-          surfaceDrawExecution.schroederSpatialSuccessorEpochIdentity ?? null,
-        reason: null,
-        overlayPolicy,
-        overlayPolicyStatus: overlayPolicy?.status ?? null,
-        overlayPolicyMode: overlayPolicy?.mode ?? null,
-        sourceRenderFieldSchema: null,
-        sourceSurfaceVertexSchema: surfaceVerticesExecution.schema,
-        surfaceDrawSchema: surfaceDrawExecution.schema,
-        sourceRenderFieldBackend: null,
-        sourceSurfaceVertexBackend: surfaceVerticesExecution.backend,
-        surfaceDrawBackend: surfaceDrawExecution.backend,
-        surfaceCount: surfaceDrawExecution.surfaceCount,
-        surfaceDrawSurfaces: residentDrawSurfaceSummaries,
-        activeSurfaceCount: surfaceDrawExecution.activeSurfaceCount ?? null,
-        vertexCount: surfaceDrawExecution.vertexCount ?? null,
-        triangleCount: surfaceDrawExecution.triangleCount ?? null,
-        sourceVertexRowCount: surfaceDrawExecution.sourceVertexRowCount,
-        sourceVertexCounterMode: surfaceDrawExecution.sourceVertexCounterMode ?? null,
-        sourceVertexCounterBufferBound: Boolean(surfaceDrawExecution.sourceVertexCounterBufferBound),
-        sourceVertexCounterBufferByteLength: surfaceDrawExecution.sourceVertexCounterBufferByteLength ?? 0,
-        surfaceVertexRowsBufferRetained: Boolean(surfaceVerticesExecution.vertexRowsBufferRetained),
-        surfaceVertexRowsBufferByteLength: surfaceVerticesExecution.vertexRowsBufferByteLength ?? 0,
-        drawRowsBufferRetained: Boolean(surfaceDrawExecution.drawRowsBufferRetained),
-        drawRowsBufferByteLength: surfaceDrawExecution.drawRowsBufferByteLength ?? 0,
-        drawIndirectSchema: surfaceDrawExecution.drawIndirectSchema ?? null,
-        drawIndirectRowStrideUints: surfaceDrawExecution.drawIndirectRowStrideUints ?? 0,
-        drawIndirectRowsBufferRetained: Boolean(surfaceDrawExecution.drawIndirectRowsBufferRetained),
-        drawIndirectRowsBufferByteLength: surfaceDrawExecution.drawIndirectRowsBufferByteLength ?? 0,
-        drawAggregateIndirectRowsBufferRetained: Boolean(surfaceDrawExecution.drawAggregateIndirectRowsBufferRetained),
-        drawAggregateIndirectRowsBufferByteLength: surfaceDrawExecution.drawAggregateIndirectRowsBufferByteLength ?? 0,
-        compactedVertexRowsBufferRetained: Boolean(surfaceDrawExecution.compactedVertexRowsBufferRetained),
-        compactedVertexRowsBufferByteLength: surfaceDrawExecution.compactedVertexRowsBufferByteLength ?? 0,
-        compactPositionRowsBufferRetained: Boolean(surfaceDrawExecution.compactPositionRowsBufferRetained),
-        compactPositionRowsBufferByteLength: surfaceDrawExecution.compactPositionRowsBufferByteLength ?? 0,
-        compactPositionRowsBufferRowCount: surfaceDrawExecution.compactPositionRowsBufferRowCount ?? 0,
-        compactPositionRowsVertexCount: surfaceDrawExecution.compactPositionRowsVertexCount ?? 0,
-        compactPositionRowsStrideFloats: surfaceDrawExecution.compactPositionRowsStrideFloats ?? 0,
-        compactPositionRowsStrideBytes: surfaceDrawExecution.compactPositionRowsStrideBytes ?? 0,
-        compactPositionRowsFormat: surfaceDrawExecution.compactPositionRowsFormat ?? null,
-        directCompactPositionDraw: Boolean(surfaceDrawExecution.directCompactPositionDraw),
-        compactTemperatureRowsBufferRetained:
-          Boolean(surfaceDrawExecution.compactTemperatureRowsBufferRetained),
-        compactTemperatureRowsBufferByteLength:
-          surfaceDrawExecution.compactTemperatureRowsBufferByteLength ?? 0,
-        compactTemperatureRowsBufferRowCount:
-          surfaceDrawExecution.compactTemperatureRowsBufferRowCount ?? 0,
-        compactTemperatureRowsEncoding:
-          surfaceDrawExecution.compactTemperatureRowsEncoding ?? null,
-        compactTemperatureRowsSurfaceGenerationId:
-          surfaceDrawExecution.compactTemperatureRowsSurfaceGenerationId ?? null,
-        compactTemperatureRowsVolumeGenerationId:
-          surfaceDrawExecution.compactTemperatureRowsVolumeGenerationId ?? null,
-        compactTemperatureRowsAdditionalSubmitCount:
-          surfaceDrawExecution.compactTemperatureRowsAdditionalSubmitCount ?? null,
-        residentBufferLeaseLedgerStatus: translation.residentBufferLeaseLedgerStatus ?? null,
-        residentBufferLeaseResourceCount: translation.residentBufferLeaseResourceCount ?? 0,
-        residentBufferLeaseActiveLeaseCount: translation.residentBufferLeaseActiveLeaseCount ?? 0,
-        residentBufferLeaseSummary: translation.residentBufferLeaseSummary ?? null,
-        readbackMode: translation.readbackMode,
-        surfaceDrawReadback: Boolean(surfaceDrawExecution.surfaceDrawReadback),
-        surfaceDrawSummaryReadback: Boolean(surfaceDrawExecution.surfaceDrawSummaryReadback),
-        surfaceDrawSummaryReadbackByteLength: surfaceDrawExecution.surfaceDrawSummaryReadbackByteLength ?? 0,
-        surfaceDrawGpuOnlyHandoff: Boolean(surfaceDrawExecution.surfaceDrawGpuOnlyHandoff),
-        surfaceDrawGpuOnlyHandoffStatus: surfaceDrawExecution.surfaceDrawGpuOnlyHandoffStatus ?? null,
-        surfaceDrawGpuOnlyHandoffReason: surfaceDrawExecution.surfaceDrawGpuOnlyHandoffReason ?? null,
-        surfaceDrawGpuOnlyUpperBoundVertexCount: surfaceDrawExecution.surfaceDrawGpuOnlyUpperBoundVertexCount ?? null,
-        surfaceDrawGpuOnlyUpperBoundTriangleCount: surfaceDrawExecution.surfaceDrawGpuOnlyUpperBoundTriangleCount ?? null,
-        surfaceDrawGpuOnlyAggregateIndirectReady: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyAggregateIndirectReady
-        ),
-        surfaceDrawGpuOnlyAggregateDrawRangeExact: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyAggregateDrawRangeExact
-        ),
-        surfaceDrawGpuOnlyDrawRangeConservative: Boolean(
-          surfaceDrawExecution.surfaceDrawGpuOnlyDrawRangeConservative
-        ),
-        surfaceDrawGpuBufferHandoffSchema: gpuBufferHandoff.schema,
-        surfaceDrawGpuBufferHandoffReady: gpuBufferHandoff.ready,
-        surfaceDrawGpuBufferHandoffStatus: gpuBufferHandoff.status,
-        surfaceDrawGpuBufferHandoffReason: gpuBufferHandoff.reason,
-        surfaceDrawGpuBufferHandoffKind: gpuBufferHandoff.handoffKind,
-        surfaceDrawGpuBufferHandoffInputSchema:
-          gpuBufferHandoff.directConsumerInputSchema,
-        surfaceDrawGpuBufferHandoffRequiresSurfaceExtraction:
-          gpuBufferHandoff.requiresSurfaceExtraction,
-        surfaceDrawGpuBufferHandoffReadbackMode: gpuBufferHandoff.readbackMode,
-        surfaceDrawGpuBufferHandoffNoFullReadback: gpuBufferHandoff.noFullReadback,
-        surfaceDrawGpuBufferHandoffNoSummaryReadback: gpuBufferHandoff.noSummaryReadback,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionInputKind: gpuBufferHandoff.surfaceExtractionInputKind,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionInputLayout: gpuBufferHandoff.surfaceExtractionInputLayout,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionConsumerKind: gpuBufferHandoff.surfaceExtractionConsumerKind,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionRequiredAdapter:
-          gpuBufferHandoff.surfaceExtractionRequiredAdapter,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionBridgeStatus:
-          gpuBufferHandoff.surfaceExtractionBridgeStatus,
-        surfaceDrawGpuBufferHandoffSurfaceExtractionBridgeReason:
-          gpuBufferHandoff.surfaceExtractionBridgeReason,
-        surfaceDrawGpuBufferHandoffUpperBoundVertexCount: gpuBufferHandoff.upperBoundVertexCount,
-        surfaceDrawGpuBufferHandoffUpperBoundTriangleCount: gpuBufferHandoff.upperBoundTriangleCount,
-        surfaceDrawGpuBufferHandoffConservativeDrawRange: gpuBufferHandoff.conservativeDrawRange,
-        fullSurfaceDrawReadback: Boolean(surfaceDrawExecution.fullSurfaceDrawReadback),
-        compactionMode: surfaceDrawExecution.compactionMode,
-        requestedVisibleRendererBridge: renderBridgeMode,
-        effectiveVisibleRendererBridge: renderBridgePlan.effectiveRenderBridgeMode,
-        visibleRendererBridgeFallbackReason: renderBridgePlan.fallbackReason,
-        renderFieldBufferMode: 'not-used-extension-surface',
-        surfaceVertexBufferMode: 'retained-extension-surface-vertex-buffer',
-        surfaceDrawBufferMode: renderBridgePlan.useThreeCompactBridge
-          ? 'three-compact-extension-surface-geometry-readback'
-          : 'retained-extension-surface-draw-buffers',
-        surfaceDrawInputBuffersReleased: true,
-        renderBridgePlanSchema: renderBridgePlan.schema,
-        renderBridgePlanStatus: renderBridgePlan.status,
-        renderBridgePlanRequestedReadbackMode: renderBridgePlan.requestedReadbackMode,
-        renderBridgePlanTranslationReadbackMode: renderBridgePlan.translationReadbackMode,
-        renderBridgePlanEffectiveMode: renderBridgePlan.effectiveRenderBridgeMode,
-        renderBridgePlanRetainResidentSurfaceBufferHandoff: renderBridgePlan.retainResidentSurfaceBufferHandoff,
-        renderBridgePlanUseNativeWebGpuSurfaceConsumer:
-          Boolean(renderBridgePlan.useNativeWebGpuSurfaceConsumerBridge),
-        renderBridgePlanHandoffReason: renderBridgePlan.handoffReason,
-        renderBridgePlanFallbackThreeCompact: renderBridgePlan.fallbackThreeCompactBridge,
-        renderBridgePlanFallbackReason: renderBridgePlan.fallbackReason,
-        renderBridgeCapabilitySchema: rendererCapability.schema,
-        renderBridgeCapabilityStatus: rendererCapability.status,
-        renderBridgeCapabilityReason: rendererCapability.reason,
-        renderBridgeRendererBackend: rendererCapability.rendererBackend,
-        renderBridgeBackendBufferBindingAvailable: rendererCapability.backendBufferBindingAvailable,
-        renderBridgeSameDeviceGpuBufferGeometrySupported: rendererCapability.sameDeviceGpuBufferGeometrySupported,
-        renderBridgeVisibleNoReadbackSupported: rendererCapability.visibleNoReadbackSupported,
-        renderBridgeRequestedThreeCompactReadbackBridge: rendererCapability.requestedThreeCompactReadbackBridge,
-        visibleRendererBridge: renderBridgeReady
-          ? renderBridge.rendererBridge
-          : SPH_EXTENSION_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE,
-        visibleRenderSource: renderBridgeReady
-          ? renderBridge.visibleRenderSource
-          : 'webgpu-marching-cubes-extension-same-device-surface',
-        renderBridgeSchema: 'peercompute.ulg.sph-resident-surface-draw-render-bridge.v0',
-        renderBridgeStatus: renderBridgeReady
-          ? renderBridge.status
-          : 'extension-surface-buffers-retained-no-overlay',
-        renderBridgeReason: renderBridgeReady
-          ? renderBridge.reason
-          : (renderBridgePlan.useThreeCompactBridge
-            ? (renderBridge?.reason || 'extension surface rows were not available for the Three compact bridge')
-            : (rendererCapability.reason || 'extension surface buffers are resident; renderer bridge not bound in this no-overlay path')),
-        renderBridgeFrameCount: renderBridge?.frameCount ?? 0,
-        renderBridgeLastRenderStatus: renderBridge?.lastRenderStatus ?? null,
-        renderBridgeReused: Boolean(renderBridge?.threeRenderBridgeReused),
-        renderBridgeUpdateCount: renderBridge?.updateCount ?? 0,
-        renderBridgeNativeSurfaceReuseStatus:
-          renderBridge?.nativeSurfaceRenderBridgeReuseStatus ?? null,
-        renderBridgeEngineIntegration: renderBridgeReady
-          ? (renderBridge.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-            ? 'native-webgpu-engine-main-canvas-no-overlay'
-            : (renderBridge.rendererBridge === SPH_THREE_WEBGPU_SURFACE_BUFFER_BRIDGE_MODE
-            ? 'three-webgpu-renderer-owned-scene-object-external-buffer'
-            : 'three-renderer-owned-scene-object-no-overlay'))
-          : 'three-renderer-owned-scene-state-no-overlay',
-        renderBridgeExternalGpuBufferGeometry: Boolean(renderBridge?.externalGpuBufferGeometry),
-        renderBridgeExternalGpuBufferByteLength: renderBridge?.externalGpuBufferByteLength ?? 0,
-        renderBridgeExternalGpuBufferInputLayout: renderBridge?.externalGpuBufferInputLayout ?? null,
-        renderBridgeExternalGpuBufferVertexRowStrideFloats:
-          renderBridge?.externalGpuBufferVertexRowStrideFloats ?? 0,
-        renderBridgeCompactPositionDirectInput: Boolean(renderBridge?.compactPositionDirectInput),
-        renderBridgeCompactPositionDirectInputByteLength:
-          renderBridge?.compactPositionDirectInputByteLength ?? 0,
-        renderBridgeCompactPositionDirectInputVertexCount:
-          renderBridge?.compactPositionDirectInputVertexCount ?? 0,
-        renderBridgeNativeWebGpuSurfaceConsumer: Boolean(renderBridge?.nativeWebGpuSurfaceConsumer),
-        renderBridgeNativeWebGpuSurfaceConsumerEngineIntegration:
-          renderBridge?.nativeWebGpuSurfaceConsumerEngineIntegration ?? null,
-        renderBridgeNativeWebGpuSurfaceConsumerRuntimeValidated:
-          Boolean(renderBridge?.nativeWebGpuSurfaceConsumerRuntimeValidated),
-        renderBridgeNativeWebGpuSurfaceConsumerPixelValidationStatus:
-          renderBridge?.nativeWebGpuSurfaceConsumerPixelValidationStatus ?? null,
-        renderBridgeNativeWebGpuSurfaceConsumerOffscreenValidationStatus:
-          renderBridge?.nativeWebGpuSurfaceConsumerOffscreenValidationStatus ?? null,
-        renderBridgeReadbackSmokeValidationStatus: renderBridge?.readbackSmokeValidationStatus ?? null,
-        renderBridgeReadbackSmokeValidationReason: renderBridge?.readbackSmokeValidationReason ?? null,
-        renderBridgeReadbackSmokeValidationSample: Array.isArray(renderBridge?.readbackSmokeValidationSample)
-          ? [...renderBridge.readbackSmokeValidationSample]
-          : null,
-        renderBridgeReadbackSmokeValidationAttemptCount:
-          renderBridge?.readbackSmokeValidationAttemptCount ?? null,
-        renderBridgeOffscreenValidationStatus: renderBridge?.offscreenValidationStatus ?? null,
-        renderBridgeOffscreenValidationReason: renderBridge?.offscreenValidationReason ?? null,
-        renderBridgeOffscreenValidationSample: Array.isArray(renderBridge?.offscreenValidationSample)
-          ? [...renderBridge.offscreenValidationSample]
-          : null,
-        renderBridgeOffscreenValidationNonzeroPixelCount:
-          renderBridge?.offscreenValidationNonzeroPixelCount ?? null,
-        renderBridgeOffscreenValidationPixelCount: renderBridge?.offscreenValidationPixelCount ?? null,
-        renderBridgeOffscreenValidationWidth: renderBridge?.offscreenValidationWidth ?? null,
-        renderBridgeOffscreenValidationHeight: renderBridge?.offscreenValidationHeight ?? null,
-        renderBridgeOffscreenValidationAttemptCount: renderBridge?.offscreenValidationAttemptCount ?? null,
-        renderBridgeThreeMeshCount: renderBridge?.threeMeshCount ?? 0,
-        renderBridgeThreeGeometryByteLength: renderBridge?.threeGeometryByteLength ?? 0,
-        renderBridgeDrawOrderingPolicy: renderBridge?.drawOrderingPolicy ?? null,
-        renderBridgeDrawOrderCount: renderBridge?.drawOrderCount ?? 0,
-        renderBridgeDrawOrderSurfaceIndices: [...(renderBridge?.drawOrderSurfaceIndices || [])],
-        renderBridgeDrawOrderIndirectOffsets: [...(renderBridge?.drawOrderIndirectOffsets || [])],
-        renderBridgeCanvasWidth: renderBridge?.lastCanvasWidth ?? null,
-        renderBridgeCanvasHeight: renderBridge?.lastCanvasHeight ?? null,
-        renderBridgeCanvasCssWidth: renderBridge?.lastCanvasCssWidth ?? null,
-        renderBridgeCanvasCssHeight: renderBridge?.lastCanvasCssHeight ?? null,
-        renderBridgeCanvasClientWidth: renderBridge?.lastCanvasClientWidth ?? null,
-        renderBridgeCanvasClientHeight: renderBridge?.lastCanvasClientHeight ?? null,
-        renderBridgeDevicePixelRatio: renderBridge?.lastDevicePixelRatio ?? null,
-        renderBridgeCanvasResizePixelRatio: renderBridge?.lastCanvasResizePixelRatio ?? null,
-        renderBridgeConfiguredCanvasWidth: renderBridge?.configuredCanvasWidth ?? null,
-        renderBridgeConfiguredCanvasHeight: renderBridge?.configuredCanvasHeight ?? null,
-        renderBridgeContextConfigureCount: renderBridge?.contextConfigureCount ?? null,
-        renderBridgeLastContextConfigureReason: renderBridge?.lastContextConfigureReason ?? null,
-        renderBridgeLastNativeContextReconfigured: renderBridge?.lastNativeContextReconfigured ?? null,
-        renderBridgeDeviceLost: Boolean(renderBridge?.deviceLost),
-        renderBridgeDeviceLostReason: renderBridge?.deviceLostReason ?? null,
-        renderBridgeDeviceLostInfo: renderBridge?.deviceLostInfo ?? null,
-        renderBridgeLastDrawOrderCount: renderBridge?.lastDrawOrderCount ?? null,
-        renderBridgePrimarySurfaceIndex: renderBridge?.primarySurfaceIndex ?? null,
-        renderBridgePrimaryBoundsCenterM: renderBridge?.primarySurfaceBoundsCenterM ?? null,
-        renderBridgePrimaryBoundsRadiusM: renderBridge?.primarySurfaceBoundsRadiusM ?? null,
-        renderBridgePrimaryBoundsClipCenter: renderBridge?.primarySurfaceBoundsClipCenter ?? null,
-        renderBridgePrimaryBoundsClipW: renderBridge?.primarySurfaceBoundsClipW ?? null,
-        renderBridgePrimaryBoundsNdcCenter: renderBridge?.primarySurfaceBoundsNdcCenter ?? null,
-        renderBridgePrimaryBoundsInFront: renderBridge?.primarySurfaceBoundsInFront ?? null,
-        renderBridgePrimaryBoundsCenterInsideClip: renderBridge?.primarySurfaceBoundsCenterInsideClip ?? null,
-        renderBridgePrimaryBoundsMaybeVisible: renderBridge?.primarySurfaceBoundsMaybeVisible ?? null,
-        renderBridgeDepthPolicy: renderBridge?.depthPolicy ?? null,
-        renderBridgeDepthAttachmentFormat: renderBridge?.depthAttachmentFormat ?? null,
-        renderBridgeDepthAttachmentReady: Boolean(renderBridge?.depthAttachmentReady),
-          renderBridgeTransparencyCompositeMode: renderBridge?.lastTransparentCompositeMode
-            || renderBridge?.transparencyCompositeMode
-            || null,
-        renderBridgeOitAccumFormat: renderBridge?.oitAccumFormat ?? null,
-        renderBridgeOitRevealFormat: renderBridge?.oitRevealFormat ?? null,
-        renderBridgeOitTargetsReady: Boolean(renderBridge?.oitTargetsReady),
-          renderBridgeLastOpaqueDrawCount: renderBridge?.lastOpaqueDrawCount ?? 0,
-          renderBridgeLastTransparentDrawCount: renderBridge?.lastTransparentDrawCount ?? 0,
-          renderBridgeNativeSurfaceDebugMode: renderBridge?.lastNativeSurfaceDebugMode
-            || renderBridge?.nativeSurfaceDebugMode
-            || 'none',
-          renderBridgeNativeSurfaceDebugStatus: renderBridge?.lastNativeSurfaceDebugStatus ?? null,
-            renderBridgeNativeSurfaceDebugSkippedDrawCount:
-              renderBridge?.lastNativeSurfaceDebugSkippedDrawCount ?? null,
-            renderBridgeNativeSurfaceDebugClearValue: renderBridge?.lastNativeSurfaceDebugClearValue ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleaseStatus:
-              renderBridge?.nativeSurfaceDeferredResourceReleaseStatus ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleaseReason:
-              renderBridge?.nativeSurfaceDeferredResourceReleaseReason ?? null,
-            renderBridgeNativeSurfaceDeferredResourceReleasePending:
-              renderBridge?.nativeSurfaceDeferredResourceReleasePending ?? 0,
-            renderBridgeOpticalRenderSource: renderBridge?.opticalRenderSource ?? null,
-        renderBridgeOpticalRecordCount: renderBridge?.opticalRecordCount ?? 0,
-        renderBridgeOpticalRecordStrideFloats: renderBridge?.opticalRecordStrideFloats ?? 0,
-        renderBridgeOpticalSpectralSampleCount: renderBridge?.opticalSpectralSampleCount ?? 0,
-        renderBridgeOpticalSpectralSampleStrideFloats: renderBridge?.opticalSpectralSampleStrideFloats ?? 0,
-        renderBridgeTemporalSwapPolicy: renderBridge?.temporalSwapPolicy ?? null,
-        renderBridgeRetainedPreviousOverlay: Boolean(renderBridge?.retainedPreviousOverlay),
-        extensionSurfaceAdapterExecutionStatus: wrappedExtensionExecution?.status ?? null,
-        extensionSurfaceRawExecutionStatus: rawExtensionExecution?.status ?? null,
-        extensionSurfaceRawVertexCount: rawExtensionExecution?.result?.vertexCount ?? null,
-        extensionSurfacePositionTransformStatus: translation.positionTransformStatus ?? null,
-        extensionSurfacePositionTransform: translation.positionTransform ?? null,
-        extensionSurfaceTranslationPipelineCacheStatus:
-          translation.translationPipelineCacheStatus
-          ?? surfaceDrawExecution.translationPipelineCacheStatus
-          ?? surfaceVerticesExecution.translationPipelineCacheStatus
-          ?? null,
-        extensionSurfaceTranslationPipelineCreated:
-          translation.translationPipelineCreated
-          ?? surfaceDrawExecution.translationPipelineCreated
-          ?? surfaceVerticesExecution.translationPipelineCreated
-          ?? null,
-        extensionSurfaceTranslationBindGroupCreated:
-          translation.translationBindGroupCreated
-          ?? surfaceDrawExecution.translationBindGroupCreated
-          ?? surfaceVerticesExecution.translationBindGroupCreated
-          ?? null,
-        extensionSurfaceTranslationCommandEncoderCreated:
-          translation.translationCommandEncoderCreated
-          ?? surfaceDrawExecution.translationCommandEncoderCreated
-          ?? surfaceVerticesExecution.translationCommandEncoderCreated
-          ?? null,
-        extensionSurfaceTranslationWorkgroupCountX:
-          translation.translationWorkgroupCountX
-          ?? surfaceDrawExecution.translationWorkgroupCountX
-          ?? surfaceVerticesExecution.translationWorkgroupCountX
-          ?? null,
-        extensionSurfaceTranslationSubmissionObserved:
-          translation.translationSubmissionObserved
-          ?? surfaceDrawExecution.translationSubmissionObserved
-          ?? surfaceVerticesExecution.translationSubmissionObserved
-          ?? null,
-        extensionSurfaceDirectCompactPositionDrawIndirectSource:
-          translation.directCompactPositionDrawIndirectSource
-          ?? surfaceDrawExecution.directCompactPositionDrawIndirectSource
-          ?? surfaceVerticesExecution.directCompactPositionDrawIndirectSource
-          ?? null,
-        extensionSurfaceDrawIndirectRowsOwnership:
-          translation.drawIndirectRowsOwnership
-          ?? surfaceDrawExecution.drawIndirectRowsOwnership
-          ?? surfaceVerticesExecution.drawIndirectRowsOwnership
-          ?? null,
-        extensionSurfaceDrawIndirectBufferRetained:
-          translation.extensionDrawIndirectBufferRetained
-          ?? surfaceDrawExecution.extensionDrawIndirectBufferRetained
-          ?? surfaceVerticesExecution.extensionDrawIndirectBufferRetained
-          ?? null,
-        extensionSurfaceDrawIndirectBufferByteLength:
-          translation.extensionDrawIndirectBufferByteLength
-          ?? surfaceDrawExecution.extensionDrawIndirectBufferByteLength
-          ?? surfaceVerticesExecution.extensionDrawIndirectBufferByteLength
-          ?? null,
-        extensionSurfaceQueueCompletionStatus:
-          translation.queueCompletionStatus
-          ?? surfaceDrawExecution.queueCompletionStatus
-          ?? surfaceVerticesExecution.queueCompletionStatus
-          ?? null,
-        extensionSurfaceQueueCompletionMethod:
-          translation.queueCompletionMethod
-          ?? surfaceDrawExecution.queueCompletionMethod
-          ?? surfaceVerticesExecution.queueCompletionMethod
-          ?? null,
-        extensionSurfaceHotLoopGpuTranslationRequired:
-          translation.hotLoopGpuTranslationRequired
-          ?? surfaceDrawExecution.hotLoopGpuTranslationRequired
-          ?? surfaceVerticesExecution.hotLoopGpuTranslationRequired
-          ?? null,
-        extensionSurfaceVertexRowsBufferClearStatus:
-          translation.vertexRowsBufferClearStatus
-          ?? surfaceDrawExecution.vertexRowsBufferClearStatus
-          ?? surfaceVerticesExecution.vertexRowsBufferClearStatus
-          ?? null,
-        extensionSurfaceTranslationElapsedMs,
-        extensionSurfaceRenderBridgeBuildElapsedMs,
-        extensionSurfaceRefreshElapsedMs,
-        extensionSurfaceTranslation: translation,
-        extensionSurfaceResult,
-        surfaceVertices: surfaceVerticesExecution,
-        surfaceDraw: surfaceDrawExecution,
-        scientificValidation: false,
-        sphValidation: false,
-        surfaceExtractionValidation: false,
-        fullPhysicsValidation: false
-      };
-      const visibleConsumerRendererCapability =
-        renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-          ? resolveSphNativeWebGpuSurfaceVisibleConsumerCapability({
-            bridge: renderBridge,
-            surfaceDraw: residentDraw,
-            rendererCapability
-          })
-          : rendererCapability;
-      const visibleGpuConsumer = resolveResidentSurfaceVisibleGpuConsumer({
-        handoff: gpuBufferHandoff,
-        rendererCapability: visibleConsumerRendererCapability,
-        renderBridgeMode: residentDraw.visibleRendererBridge,
-        renderBridgeStatus: residentDraw.renderBridgeStatus,
-        pixelValidationStatus: renderBridge?.pixelValidationStatus ?? 'not-run'
-      });
-      assignResidentSurfaceVisibleGpuConsumer(residentDraw, visibleGpuConsumer);
-      if (deferSceneCommit) {
-        if (
-          !renderBridgeReady
-          || renderBridge?.rendererBridge
-            !== SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-        ) {
-          throw new TypeError(
-            'deferred native surface commit requires a ready native WebGPU bridge candidate'
-          );
-        }
-        stageSphResidentSurfaceDrawCandidate(residentDraw, {
-          device: resolvedDeviceResult.device,
-          renderBridgeCandidate,
-          previousResidentSurfaceDraw,
-          previousResidentRenderBridge,
-          surfaceDrawExecution,
-          surfaceVerticesExecution,
-          translation,
-          nativeSurfaceTemperatureRows,
-          extensionSurfaceResult,
-          visibleConsumerRendererCapability,
-          visibleGpuConsumer
-        });
-        markSphResidentRenderProgress(
-          'extension-surface-draw-composite-staged',
-          {
-            stage: 'extension-surface-draw',
-            surfaceCount: residentDraw.surfaceCount,
-            sourceVertexRowCount: residentDraw.sourceVertexRowCount
-          }
-        );
-        return residentDraw;
-      }
-      // Re-resolve the SS render-proxy backend selection with the real
-      // bridge capability (the metadata-step selection ran before the
-      // bridge bound, with a null capability - see the sibling reselect in
-      // the surface-draw bridge path).
-      const proxyDrawSourceForReselect = scene.userData.schroederRenderProxyDrawSource || null;
-      if (proxyDrawSourceForReselect) {
-        const reselectedProxyBackend = resolveSchroederRenderProxyBackendSelection({
-          drawSource: proxyDrawSourceForReselect,
-          rendererCapability: visibleConsumerRendererCapability,
-          renderBridgeMode: residentDraw.visibleRendererBridge,
-          renderBridgeStatus: residentDraw.renderBridgeStatus,
-          pixelValidationStatus: renderBridge?.pixelValidationStatus ?? 'not-run',
-          backendPreference: scene.userData.sphSchroederRenderProxyOverlayEnabled === true
-            ? 'auto'
-            : 'disabled',
-          source: 'resident-extension-surface-draw-refresh'
-        });
-        scene.userData.schroederRenderProxyBackendSelection = reselectedProxyBackend;
-        if (typeof renderer !== 'undefined' && renderer?.userData) {
-          renderer.userData.schroederRenderProxyBackendSelection = reselectedProxyBackend;
-        }
-      }
-      if (
-        renderBridgeReady
-        && renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-      ) {
-        renderBridge = commitSphNativeSurfaceRenderBridgeCandidate(renderBridge);
-        renderBridgeCandidate = null;
-        installSphNativeWebGpuSurfaceResourceOwner(renderBridge, {
-          surfaceDraw: residentDraw,
-          surfaceDrawExecution,
-          surfaceVerticesExecution,
-          translation,
-          extensionSurfaceResult
-        });
-      } else if (renderBridgeReady) {
-        renderBridge = commitSphNativeSurfaceRenderBridgeCandidate(renderBridge);
-        renderBridgeCandidate = null;
-      } else {
-        discardSphNativeSurfaceRenderBridgeCandidate(
-          renderBridgeCandidate,
-          'extension-surface-render-bridge-candidate-not-ready'
-        );
-        renderBridgeCandidate = null;
-      }
-      sphResidentSurfaceDraw = residentDraw;
-      scene.userData.sphResidentSurfaceDraw = residentDraw;
-      if (!renderBridgeReady) {
-        sphResidentSurfaceDrawRenderBridge = null;
-        scene.userData.sphResidentSurfaceDrawRenderBridge = null;
-      } else if (renderBridge?.rendererBridge === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE) {
-        renderSphResidentSurfaceDrawOverlay({
-          reason: 'native-webgpu-surface-consumer-resident-draw-ready'
-        });
-        refreshSphNativeWebGpuSurfaceVisibleConsumerFromBridge(renderBridge);
-      }
-      releasePreviousSphResidentSurfaceDrawResources(previousResidentSurfaceDraw, previousResidentRenderBridge);
-      markSphResidentRenderProgress('extension-surface-draw-translation-complete', {
-        stage: 'extension-surface-draw',
-        surfaceCount: residentDraw.surfaceCount,
-        sourceVertexRowCount: residentDraw.sourceVertexRowCount,
-        drawRowsBufferRetained: residentDraw.drawRowsBufferRetained,
-        drawIndirectRowsBufferRetained: residentDraw.drawIndirectRowsBufferRetained,
-        compactedVertexRowsBufferRetained: residentDraw.compactedVertexRowsBufferRetained,
-        compactPositionRowsBufferRetained: residentDraw.compactPositionRowsBufferRetained,
-        directCompactPositionDraw: residentDraw.directCompactPositionDraw,
-        renderBridgePlanStatus: residentDraw.renderBridgePlanStatus,
-        renderBridgePlanEffectiveMode: residentDraw.renderBridgePlanEffectiveMode,
-        renderBridgePlanFallbackThreeCompact: residentDraw.renderBridgePlanFallbackThreeCompact,
-        renderBridgePlanFallbackReason: residentDraw.renderBridgePlanFallbackReason,
-        translationElapsedMs: residentDraw.extensionSurfaceTranslationElapsedMs,
-        renderBridgeBuildElapsedMs: residentDraw.extensionSurfaceRenderBridgeBuildElapsedMs,
-        refreshElapsedMs: residentDraw.extensionSurfaceRefreshElapsedMs,
-        translationReadbackMode: residentDraw.readbackMode
-      });
-      return residentDraw;
-    } catch (error) {
-      discardSphNativeSurfaceRenderBridgeCandidate(
-        renderBridgeCandidate,
-        'extension-surface-draw-error-cleanup'
-      );
-      releaseUncommittedNativeSurfaceResources({
-        device: resolvedDeviceResult.device,
-        translation,
-        nativeSurfaceTemperatureRows,
-        extensionSurfaceResult,
-        reason: 'extension-surface-draw-error-cleanup'
-      });
-      const unavailable = residentSurfaceDrawUnavailable(error instanceof Error ? error.message : String(error), {
-        overlayPolicy: resolveSceneResidentSurfaceDrawOverlayPolicy()
-      });
-      const stale = error?.code === 'ERR_RESIDENT_RENDER_REFRESH_STALE'
-        || !extensionSurfacePublicationIsCurrent();
-      unavailable.status = stale
-        ? 'resident-surface-draw-refresh-stale'
-        : 'resident-surface-draw-unavailable';
-      unavailable.stale = stale;
-      unavailable.candidateStatus = stale
-        ? 'resident-extension-surface-draw-stale'
-        : 'resident-extension-surface-draw-error';
-      unavailable.visibleRendererBridge = SPH_EXTENSION_RESIDENT_SURFACE_BUFFER_HANDOFF_MODE;
-      unavailable.visibleRenderSource = 'webgpu-marching-cubes-extension-error';
-      if (!stale) {
-        markSphResidentRenderProgress('extension-surface-draw-translation-error', {
-          stage: 'extension-surface-draw',
-          reason: unavailable.reason
-        });
-      }
-      return unavailable;
-    }
+  async function refreshSphResidentSurfaceDrawFromExtension(options = {}) {
+    return refreshSphResidentSurfaceDrawFromExtensionRecord(
+      options,
+      surfaceBridgeExtensionRunnerCtx
+    );
   }
 
   // Render-field production uses a reusable GPU buffer. Keep one active build
@@ -22956,42 +15445,8 @@ export function createSphPhaseScene(container, {
     request.waiters.length = 0;
   }
 
-  function startSphResidentRenderRefreshRequest(request) {
-    sphResidentRenderRefreshActive = request;
-    request.status = 'active';
-    if (request.publicationGuard?.() === true) {
-      publishSphResidentRenderRefreshSchedulerState(
-        'resident-render-refresh-active',
-        request
-      );
-    }
-    void Promise.resolve().then(async () => {
-      try {
-        const value = await refreshSphResidentRenderStateUnserialized(
-          request.options
-        );
-        settleSphResidentRenderRefreshWaiters(request, 'resolve', value);
-      } catch (error) {
-        settleSphResidentRenderRefreshWaiters(request, 'reject', error);
-      } finally {
-        request.options = null;
-        request.releaseQueuedResidentArtifactLease?.();
-        request.releaseQueuedResidentArtifactLease = null;
-        if (sphResidentRenderRefreshActive === request) {
-          sphResidentRenderRefreshActive = null;
-        }
-        if (sphResidentRenderRefreshQueuedLatest) {
-          const next = sphResidentRenderRefreshQueuedLatest;
-          sphResidentRenderRefreshQueuedLatest = null;
-          startSphResidentRenderRefreshRequest(next);
-        } else if (request.publicationGuard?.() === true) {
-          publishSphResidentRenderRefreshSchedulerState(
-            'resident-render-refresh-idle',
-            request
-          );
-        }
-      }
-    });
+  function startSphResidentRenderRefreshRequest(...args) {
+    return startSphResidentRenderRefreshRequestRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function cancelQueuedSphResidentRenderRefresh(
@@ -23014,100 +15469,8 @@ export function createSphPhaseScene(container, {
     );
   }
 
-  async function refreshSphResidentRenderState(options = {}) {
-    const residentExecutionGeneration = mlsMpmResidentExecutionGeneration;
-    const callerPublicationGuard = typeof options?.publicationGuard === 'function'
-      ? options.publicationGuard
-      : null;
-    let callerPublicationCurrent = true;
-    if (callerPublicationGuard) {
-      try {
-        callerPublicationCurrent = callerPublicationGuard() === true;
-      } catch {
-        callerPublicationCurrent = false;
-      }
-    }
-    if (!sphResidentRenderRefreshPublicationIsCurrent({
-      running,
-      residentExecutionGeneration,
-      currentResidentExecutionGeneration: mlsMpmResidentExecutionGeneration,
-      callerPublicationCurrent
-    })) {
-      return {
-        schema: 'peercompute.ulg.sph-resident-render-state.v0',
-        status: 'resident-render-refresh-stale',
-        source: 'resident-render-refresh-scheduler',
-        reason: 'resident render request was stale before scheduler admission',
-        stale: true,
-        gpuAuthoritativeState: false,
-        scientificValidation: false,
-        sphValidation: false,
-        phaseChangeValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
-    const releaseQueuedResidentArtifactLease = residentGpuArtifactRetirementBarrier.acquire();
-    const serial = sphResidentRenderRefreshSerial + 1;
-    sphResidentRenderRefreshSerial = serial;
-    const publicationGuard = () => {
-      let currentCallerPublication = true;
-      if (callerPublicationGuard) {
-        try {
-          currentCallerPublication = callerPublicationGuard() === true;
-        } catch {
-          currentCallerPublication = false;
-        }
-      }
-      return sphResidentRenderRefreshPublicationIsCurrent({
-        running,
-        residentExecutionGeneration,
-        currentResidentExecutionGeneration: mlsMpmResidentExecutionGeneration,
-        requestSerial: serial,
-        currentRequestSerial: sphResidentRenderRefreshSerial,
-        callerPublicationCurrent: currentCallerPublication
-      });
-    };
-    let resolve = null;
-    let reject = null;
-    const completion = new Promise((settle, fail) => {
-      resolve = settle;
-      reject = fail;
-    });
-    const request = {
-      serial,
-      status: 'queued-latest',
-      options: {
-        ...options,
-        publicationGuard
-      },
-      publicationGuard,
-      residentExecutionGeneration,
-      releaseQueuedResidentArtifactLease,
-      waiters: [{ resolve, reject }]
-    };
-    if (!sphResidentRenderRefreshActive) {
-      startSphResidentRenderRefreshRequest(request);
-      return completion;
-    }
-    if (sphResidentRenderRefreshQueuedLatest) {
-      const replaced = sphResidentRenderRefreshQueuedLatest;
-      sphResidentRenderRefreshQueuedLatest = null;
-      sphResidentRenderRefreshReplacedCount += 1;
-      request.waiters.unshift(...replaced.waiters);
-      replaced.waiters.length = 0;
-      replaced.options = null;
-      replaced.releaseQueuedResidentArtifactLease?.();
-      replaced.releaseQueuedResidentArtifactLease = null;
-    }
-    sphResidentRenderRefreshQueuedLatest = request;
-    if (request.publicationGuard?.() === true) {
-      publishSphResidentRenderRefreshSchedulerState(
-        'resident-render-refresh-active-with-latest-queued',
-        request,
-        'latest render refresh replaced any stale queued request'
-      );
-    }
-    return completion;
+  async function refreshSphResidentRenderState(...args) {
+    return refreshSphResidentRenderStateRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   async function refreshSphResidentRenderStateUnserialized({
@@ -28180,57 +20543,8 @@ export function createSphPhaseScene(container, {
     }
   }
 
-  async function debugSphResidentParticleUpload({
-    preferWebGpu = true,
-    navigatorRef: overrideNavigatorRef = navigatorRef,
-    device = null,
-    deviceResult = null,
-    residentSteps = mlsMpmResidentSteps,
-    includeRenderRows = true
-  } = {}) {
-    const finalStep = residentSteps?.finalStep || mlsMpmResidentStep || null;
-    const nextSphParticleState = residentSteps?.nextSphParticleState || sphGpuParticleState;
-    const nextSphUpload = residentSteps?.nextParticleUploads?.sphParticleUpload
-      || finalStep?.nextParticleUploads?.sphParticleUpload
-      || null;
-    if (!nextSphParticleState?.schema || nextSphUpload?.status !== 'webgpu-uploaded') {
-      return {
-        schema: 'peercompute.ulg.sph-resident-particle-upload-debug.v0',
-        status: 'resident-particle-upload-debug-source-unavailable',
-        reason: 'retained resident SPH buffers are not available',
-        particleCount: nextSphParticleState?.particleCount ?? 0,
-        uploadStatus: nextSphUpload?.status ?? null,
-        scientificValidation: false,
-        sphValidation: false,
-        phaseChangeValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
-    const resolvedDeviceResult = device
-      ? { status: 'webgpu-device-ready', reason: 'provided device', device }
-      : (deviceResult || (preferWebGpu ? await requestCachedOpticalGpuDevice(overrideNavigatorRef) : null));
-    if (!resolvedDeviceResult?.device) {
-      return {
-        schema: 'peercompute.ulg.sph-resident-particle-upload-debug.v0',
-        status: 'resident-particle-upload-debug-webgpu-unavailable',
-        reason: resolvedDeviceResult?.reason || 'WebGPU debug readback not available',
-        particleCount: nextSphParticleState.particleCount,
-        uploadStatus: nextSphUpload.status,
-        scientificValidation: false,
-        sphValidation: false,
-        phaseChangeValidation: false,
-        fullPhysicsValidation: false
-      };
-    }
-    return summarizeSphResidentParticleUploadWebGpu({
-      device: resolvedDeviceResult.device,
-      sphParticleState: nextSphParticleState,
-      sphParticleUpload: nextSphUpload,
-      sourceStateBuffer: nextSphUpload.stateBuffer,
-      sourceThermoBuffer: nextSphUpload.thermoBuffer,
-      includeRenderRows,
-      ...renderDomainExtractionOptions(currentRenderDomainCounts)
-    });
+  async function debugSphResidentParticleUpload(...args) {
+    return debugSphResidentParticleUploadRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   let running = true;
@@ -28255,32 +20569,8 @@ export function createSphPhaseScene(container, {
     return scene.userData.sphResidentGpuWorkInFlight;
   }
 
-  function beginResidentGpuWork({
-    reason = 'resident-gpu-work',
-    stage = 'resident-compute'
-  } = {}) {
-    residentGpuWorkInFlightCount += 1;
-    const releaseResidentArtifactLease = residentGpuArtifactRetirementBarrier.acquire();
-    let released = false;
-    publishResidentGpuWorkInFlight('resident-gpu-work-in-flight', {
-      reason,
-      stage
-    });
-    return () => {
-      if (released) return;
-      released = true;
-      residentGpuWorkInFlightCount = Math.max(0, residentGpuWorkInFlightCount - 1);
-      releaseResidentArtifactLease();
-      publishResidentGpuWorkInFlight(
-        residentGpuWorkInFlightCount > 0
-          ? 'resident-gpu-work-in-flight'
-          : 'resident-gpu-work-idle',
-        {
-          reason: null,
-          stage
-        }
-      );
-    };
+  function beginResidentGpuWork(...args) {
+    return beginResidentGpuWorkRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function residentGpuSubmissionPaused() {
@@ -28304,340 +20594,24 @@ export function createSphPhaseScene(container, {
     return scene.userData.sphResidentSurfaceDrawSubmitFence;
   }
 
-  function trackResidentSurfaceDrawSubmitFence(bridge, {
-    reason = 'resident-surface-draw-submit',
-    renderStatus = bridge?.lastRenderStatus ?? null
-  } = {}) {
-    const submitSynchronization = resolveNativeSurfaceSubmitSynchronization({
-      rendererBridge: bridge?.rendererBridge ?? null
-    });
-    if (!submitSynchronization.requiresCpuQueueFence) {
-      bridge.lastSubmitFenceStatus = 'same-queue-submission-boundary';
-      bridge.lastSubmitFenceReason = reason;
-      bridge.nativeSurfaceConsumerSubmitFencePending = false;
-      bridge.nativeSurfaceConsumerSubmitFenceTimedOut = false;
-      bridge.nativeSurfaceConsumerSubmitFenceFailed = false;
-      bridge.nativeSurfaceConsumerSubmitFenceExceededBudget = false;
-      bridge.nativeSurfaceConsumerSubmitFenceReason = submitSynchronization.reason;
-      bridge.nativeSurfaceConsumerRafBlockedReason = null;
-      bridge.nativeSurfaceConsumerInFlightSubmitCount = 0;
-      const telemetry = publishResidentSurfaceDrawSubmitFence(
-        'resident-surface-draw-submit-same-queue-submission-boundary',
-        {
-          reason,
-          renderStatus,
-          requiresCpuQueueFence: false,
-          sameQueueSubmissionBoundary: true,
-          resourceRetirementSafeAfterSubmit: true
-        }
-      );
-      flushSphNativeWebGpuSurfaceDeferredResourceReleases(bridge, {
-        reason: 'native-webgpu-surface-submit-boundary'
-      });
-      return null;
-    }
-    if (typeof bridge?.device?.queue?.onSubmittedWorkDone !== 'function') {
-      bridge.lastSubmitFenceStatus = 'unsupported';
-      publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-unsupported', {
-        reason,
-        renderStatus
-      });
-      return null;
-    }
-    const serial = residentSurfaceDrawSubmitFenceSerial + 1;
-    residentSurfaceDrawSubmitFenceSerial = serial;
-    const startedAtMs = nowMs();
-    bridge.lastSubmitFenceSerial = serial;
-    bridge.lastSubmitFenceStatus = 'pending';
-    publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-pending', {
-      reason,
-      renderStatus,
-      startedAtMs
-    });
-    const queueFence = bridge.device.queue.onSubmittedWorkDone()
-      .then(
-        () => ({ status: 'resolved' }),
-        (error) => ({ status: 'error', error })
-      );
-    let fence = null;
-    const publishFenceSettlement = (status, extra = {}) => {
-      if (
-        residentSurfaceDrawSubmitFence === fence
-        && residentSurfaceDrawSubmitFenceSerial === serial
-      ) {
-        return publishResidentSurfaceDrawSubmitFence(status, { serial, ...extra });
-      }
-      return {
-        schema: 'peercompute.ulg.sph-resident-surface-draw-submit-fence.v0',
-        status,
-        serial,
-        residentGpuRefreshInFlightCount,
-        residentGpuWorkInFlightCount,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false,
-        ...extra
-      };
-    };
-    fence = queueFence
-      .then((result = { status: 'resolved' }) => {
-        const elapsedMs = Math.max(0, nowMs() - startedAtMs);
-        if (result.status === 'error') {
-          const error = result.error;
-          const message = error instanceof Error ? error.message : String(error);
-          bridge.lastSubmitFenceStatus = 'error';
-          bridge.lastSubmitFenceReason = message;
-          const errorTelemetry = publishFenceSettlement(
-            'resident-surface-draw-submit-fence-error',
-            {
-            reason,
-            renderStatus,
-            elapsedMs,
-            error: message
-            }
-          );
-          if (residentSurfaceDrawSubmitFence === fence) residentSurfaceDrawSubmitFence = null;
-          return errorTelemetry;
-        }
-        bridge.lastSubmitFenceStatus = 'resolved';
-        bridge.lastSubmitFenceElapsedMs = elapsedMs;
-        const resolvedTelemetry = publishFenceSettlement(
-          'resident-surface-draw-submit-fence-resolved', {
-          reason,
-          renderStatus,
-          elapsedMs
-        });
-        if (residentSurfaceDrawSubmitFence === fence) residentSurfaceDrawSubmitFence = null;
-        return resolvedTelemetry;
-      });
-    residentSurfaceDrawSubmitFence = fence;
-    bridge.lastSubmitFence = fence;
-    return fence;
+  function trackResidentSurfaceDrawSubmitFence(...args) {
+    return trackResidentSurfaceDrawSubmitFenceRecord(candidateCommitSchedulerCtx, ...args);
   }
 
-  async function awaitResidentSurfaceDrawSubmitFence({
-    reason = 'resident-gpu-work-before-compute',
-    stage = 'resident-compute'
-  } = {}) {
-    const fence = residentSurfaceDrawSubmitFence;
-    if (!fence) {
-      return publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-skip-no-pending-submit', {
-        reason,
-        stage
-      });
-    }
-    const serial = residentSurfaceDrawSubmitFenceSerial;
-    const startedAtMs = nowMs();
-    publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-waiting', {
-      reason,
-      stage,
-      serial,
-      startedAtMs
-    });
-    try {
-      const result = await fence;
-      if (result?.status === 'resident-surface-draw-submit-fence-error') {
-        throw new Error(result.error || 'resident surface draw submit fence failed');
-      }
-      return publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-awaited', {
-        reason,
-        stage,
-        serial,
-        elapsedMs: Math.max(0, nowMs() - startedAtMs)
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      publishResidentSurfaceDrawSubmitFence('resident-surface-draw-submit-fence-await-error', {
-        reason,
-        stage,
-        serial,
-        error: message
-      });
-      throw error;
-    }
+  async function awaitResidentSurfaceDrawSubmitFence(...args) {
+    return awaitResidentSurfaceDrawSubmitFenceRecord(candidateCommitSchedulerCtx, ...args);
   }
 
-  function renderSceneFrame({ reason = 'animation-frame' } = {}) {
-    if (!rendererReady) {
-      const presentationDisabled = renderer.isWebGPURenderer
-        && renderer.userData?.sphWebGpuPresentationEnabled === false;
-      scene.userData.sphRendererFrame = {
-        schema: 'peercompute.ulg.sph-three-renderer-frame.v0',
-        status: presentationDisabled
-          ? 'renderer-frame-skipped-presentation-disabled'
-          : 'renderer-frame-skipped-not-ready',
-        reason,
-        rendererInitStatus,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        error: rendererInitError,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      return false;
-    }
-    if (
-      sphResidentSurfaceDrawRenderBridge?.rendererBridge
-        === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE
-    ) {
-      scene.userData.sphRendererFrame = {
-        schema: 'peercompute.ulg.sph-three-renderer-frame.v0',
-        status: 'renderer-frame-delegated-native-webgpu-surface-consumer',
-        reason,
-        rendererInitStatus,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        nativeSurfaceResourceGeneration:
-          sphResidentSurfaceDrawRenderBridge.activeSurfaceResourceOwner?.generation ?? null,
-        nativeSubmitFencePending: Boolean(
-          sphResidentSurfaceDrawRenderBridge.nativeSurfaceConsumerSubmitFencePending
-        ),
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      return true;
-    }
-    if (renderer.isWebGPURenderer && residentGpuSubmissionPaused()) {
-      scene.userData.sphRendererFrame = {
-        schema: 'peercompute.ulg.sph-three-renderer-frame.v0',
-        status: 'renderer-frame-skipped-resident-gpu-work-in-flight',
-        reason,
-        rendererInitStatus,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        residentGpuRefreshInFlightCount,
-        residentGpuWorkInFlightCount,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      return false;
-    }
-    try {
-      renderer.render(scene, camera);
-      scene.userData.sphRendererFrame = {
-        schema: 'peercompute.ulg.sph-three-renderer-frame.v0',
-        status: 'renderer-frame-rendered',
-        reason,
-        rendererInitStatus,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      scene.userData.sphRendererFrame = {
-        schema: 'peercompute.ulg.sph-three-renderer-frame.v0',
-        status: 'renderer-frame-error',
-        reason,
-        rendererInitStatus,
-        rendererBackend: scene.userData.sphRendererBackend ?? rendererBackendName(),
-        error: message,
-        updatedAtMs: nowMs(),
-        scientificValidation: false,
-        sphValidation: false,
-        fullPhysicsValidation: false
-      };
-      if (renderer.isWebGPURenderer) {
-        rendererReady = false;
-        rendererInitError = message;
-        publishRendererInitStatus('three-webgpu-renderer-render-error', message);
-      }
-      return false;
-    }
+  function renderSceneFrame(...args) {
+    return renderSceneFrameRecord(surfaceBatchStateRunnerCtx, ...args);
   }
   let lastPostedPreviewViewProjection = null;
   let lastPostedPreviewAppearanceSignature = null;
   function streamPreviewCameraIfLivePreviewOwnsDisplay() {
-    const bridge = workerOffscreenPresentationBridge;
-    if (
-      workerSchroederLaneState?.seeded !== true
-      || bridge?.displayOwner !== 'worker'
-      || typeof bridge.updatePreviewViewProjection !== 'function'
-    ) {
-      return;
-    }
-    const matrix = workerOffscreenViewProjectionMatrix();
-    // Lighting profiles are immutable and selected by mode. Compare their
-    // input keys so stationary geometry still receives appearance controls,
-    // without cloning optical records or rebuilding an appearance every RAF.
-    const appearanceSignature = JSON.stringify([
-      sceneLightingMode, sceneBackgroundImageUrl, sceneBackgroundColorHex
-    ]);
-    if (
-      lastPostedPreviewViewProjection
-      && appearanceSignature === lastPostedPreviewAppearanceSignature
-    ) {
-      let changed = false;
-      for (let i = 0; i < 16; i += 1) {
-        if (matrix[i] !== lastPostedPreviewViewProjection[i]) {
-          changed = true;
-          break;
-        }
-      }
-      if (!changed) return;
-    }
-    lastPostedPreviewViewProjection = matrix;
-    lastPostedPreviewAppearanceSignature = appearanceSignature;
-    bridge.updatePreviewViewProjection(matrix, {
-      reason: 'worker-owned-presentation-camera-update',
-      cameraPositionM: camera.position.toArray(),
-      nativeSurfaceAppearance: workerOffscreenNativeSurfaceAppearance()
-    });
+    return streamPreviewCameraIfLivePreviewOwnsDisplayRecord(surfaceBatchStateRunnerCtx);
   }
   function animate() {
-    if (!running) return;
-    const controlsChanged = controls.update() === true;
-    // Worker-owned geometry draws with the schedule-time matrix otherwise;
-    // without this stream a camera drag lags presentation by up to a schedule.
-    streamPreviewCameraIfLivePreviewOwnsDisplay();
-    const nativeBridge = sphResidentSurfaceDrawRenderBridge?.rendererBridge
-      === SPH_NATIVE_WEBGPU_SURFACE_CONSUMER_BRIDGE_MODE;
-    const nativeContinuousRedraw = Boolean(
-      nativeBridge
-      && sphResidentSurfaceDrawRenderBridge?.nativeSurfaceConsumerContinuousRaf === true
-    );
-    const nativeAnimationFramePolicy = resolveNativeSurfaceAnimationFramePolicy({
-      nativeBridge,
-      cameraDirty: nativeSurfaceCameraDirty,
-      stateDirty: nativeSurfaceStateDirty,
-      controlsChanged,
-      continuousRedraw: nativeContinuousRedraw
-    });
-    const nativeAnimationFrameDrawRequired = nativeAnimationFramePolicy.drawRequired;
-    const rendered = renderSceneFrame({ reason: 'animation-frame' });
-    if (rendered && nativeAnimationFrameDrawRequired) {
-      const overlayRendered = renderSphResidentSurfaceDrawOverlay({
-        reason: 'animation-frame'
-      });
-      if (nativeBridge && overlayRendered) {
-        nativeSurfaceCameraDirty = false;
-        nativeSurfaceStateDirty = false;
-        sphResidentSurfaceDrawRenderBridge.nativeSurfaceAnimationFrameRedrawPolicy =
-          nativeAnimationFramePolicy.mode;
-      } else if (nativeBridge) {
-        sphResidentSurfaceDrawRenderBridge.nativeSurfaceAnimationFrameRedrawPolicy =
-          `${nativeAnimationFramePolicy.mode}-retry-pending`;
-      }
-    } else if (rendered && nativeBridge) {
-      sphResidentSurfaceDrawRenderBridge.nativeSurfaceAnimationFrameRenderSkippedCount =
-        Math.max(
-          0,
-          Math.round(Number(
-            sphResidentSurfaceDrawRenderBridge.nativeSurfaceAnimationFrameRenderSkippedCount
-          ) || 0)
-        ) + 1;
-      sphResidentSurfaceDrawRenderBridge.nativeSurfaceAnimationFrameRedrawPolicy =
-        nativeAnimationFramePolicy.mode;
-    }
-    requestAnimationFrame(animate);
+    return animateRecord(surfaceBatchStateRunnerCtx);
   }
   animate();
 
@@ -28768,56 +20742,8 @@ export function createSphPhaseScene(container, {
     }
   }
 
-  function forceViewportRefreshBurst({ reason = 'manual-refresh-burst', frameCount = 2 } = {}) {
-    const requestedFrames = Math.max(0, Math.round(Number(frameCount) || 0));
-    const baseStatus = {
-      schema: 'peercompute.ulg.sph-scene-viewport-refresh-burst.v0',
-      status: 'viewport-refresh-burst-scheduled',
-      reason,
-      requestedFrameCount: requestedFrames,
-      completedFrameCount: 0,
-      immediateRefresh: null,
-      lastRefresh: null,
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    scene.userData.sphViewportRefreshBurst = baseStatus;
-    if (!running) {
-      scene.userData.sphViewportRefreshBurst = {
-        ...baseStatus,
-        status: 'viewport-refresh-burst-skipped-not-running',
-        updatedAtMs: nowMs()
-      };
-      return scene.userData.sphViewportRefreshBurst;
-    }
-    const immediateRefresh = refreshViewportAndOverlay({ reason: `${reason}:immediate` });
-    scene.userData.sphViewportRefreshBurst = {
-      ...baseStatus,
-      status: requestedFrames > 0 ? 'viewport-refresh-burst-running' : 'viewport-refresh-burst-complete',
-      immediateRefresh,
-      lastRefresh: immediateRefresh,
-      updatedAtMs: nowMs()
-    };
-    const runFrame = (index) => {
-      if (index > requestedFrames) return;
-      requestAnimationFrame(() => {
-        if (!running) return;
-        const refresh = refreshViewportAndOverlay({ reason: `${reason}:raf-${index}` });
-        scene.userData.sphViewportRefreshBurst = {
-          ...baseStatus,
-          status: index >= requestedFrames ? 'viewport-refresh-burst-complete' : 'viewport-refresh-burst-running',
-          immediateRefresh,
-          lastRefresh: refresh,
-          completedFrameCount: index,
-          updatedAtMs: nowMs()
-        };
-        runFrame(index + 1);
-      });
-    };
-    runFrame(1);
-    return scene.userData.sphViewportRefreshBurst;
+  function forceViewportRefreshBurst(...args) {
+    return forceViewportRefreshBurstRecord(surfaceBatchStateRunnerCtx, ...args);
   }
 
   function scheduleVisibilityResumeRefresh(reason, frameCount = 2) {
@@ -29013,202 +20939,8 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  function maybeRunWorkerOffscreenResidentStageChainAuto({
-    reason = 'policy-auto-presentation-worker-resident-stage-chain',
-    sourceExecution = null,
-    force = false,
-    retryIndex = 0,
-    retryLimit = 0,
-    retryDelayMs = 100
-  } = {}) {
-    const policy = scene.userData.sphPeerComputeRenderOwnershipPolicy
-      || sceneRenderOwnershipPolicy
-      || null;
-    if (policy?.presentationWorkerResidentStagesRequested !== true) return null;
-    const source = workerOffscreenResidentStageChainAutoSource({ sourceExecution });
-    const presentationStatus = currentWorkerOffscreenPresentationStatus();
-    const signature = source.sourceSignature
-      ? [
-          source.sourceSignature,
-          policy.presentationWorkerResidentStageTransport || 'transport-pending'
-        ].join('|')
-      : null;
-    const base = (status, extra = {}) => workerOffscreenResidentStageChainAutoBaseStatus({
-      status,
-      reason,
-      policy,
-      presentationStatus,
-      source,
-      sequence: extra.sequence ?? (workerOffscreenResidentStageChainAutoSequence || null),
-      retryIndex,
-      extra
-    });
-    const mainThreadSurfaceDrawRouteSelected = Boolean(
-      isMainThreadResidentSurfaceDrawBridgeMode(
-        residentSurfaceDrawDiagnosticModeDefault
-      )
-      || scene.userData.sphMainThreadSurfaceDrawDisplayOwnership?.requested
-        === true
-    );
-    if (mainThreadSurfaceDrawRouteSelected) {
-      return publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-suppressed-main-thread-display-owner',
-        {
-          blocker: 'main-thread-surface-draw-display-owns-visible-output',
-          mainThreadSurfaceDrawRouteSelected: true,
-          configuredSurfaceDrawDiagnosticMode:
-            residentSurfaceDrawDiagnosticModeDefault || null
-        }
-      ));
-    }
-    if (policy.presentationWorkerResidentStagesReady !== true) {
-      return publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-blocked-policy-not-ready',
-        { blocker: 'presentation-worker-resident-stage-policy-not-ready' }
-      ));
-    }
-    if (
-      !source.sphParticleState?.state
-      || !source.sphParticleState?.thermo
-      || !source.mlsMpmParticleState?.mechanics
-      || !signature
-    ) {
-      return publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-blocked-state-unavailable',
-        { blocker: 'cloneable-sph-and-mls-mpm-particle-state-required' }
-      ));
-    }
-    const presentationReady = Boolean(
-      workerOffscreenPresentationBridge?.runResidentStageOnPresentationDevice
-      && presentationStatus?.canvasTransferred
-      && presentationStatus?.workerReady
-      && presentationStatus?.status !== 'worker-offscreen-presentation-disposed'
-    );
-    if (!presentationReady) {
-      const pending = publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-pending-presentation-worker',
-        { blocker: 'worker-offscreen-presentation-ready-required' }
-      ));
-      if (retryIndex < retryLimit && running) {
-        setTimeout(() => {
-          if (!running) return;
-          maybeRunWorkerOffscreenResidentStageChainAuto({
-            reason,
-            sourceExecution,
-            force,
-            retryIndex: retryIndex + 1,
-            retryLimit,
-            retryDelayMs
-          });
-        }, Math.max(25, Number(retryDelayMs) || 100));
-      }
-      return pending;
-    }
-    if (
-      !force
-      && workerOffscreenResidentStageChainAutoPromise
-      && workerOffscreenResidentStageChainAutoSignature === signature
-    ) {
-      return publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-joining-in-flight',
-        { inFlight: true }
-      ));
-    }
-    if (!force && workerOffscreenResidentStageChainAutoPromise) {
-      const deferred = publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        'presentation-worker-mechanics-stage-chain-auto-deferred-in-flight',
-        {
-          inFlight: true,
-          pendingSourceSignature: signature,
-          activeSourceSignature: workerOffscreenResidentStageChainAutoSignature
-        }
-      ));
-      if (retryIndex < retryLimit && running) {
-        setTimeout(() => {
-          if (!running) return;
-          maybeRunWorkerOffscreenResidentStageChainAuto({
-            reason,
-            sourceExecution,
-            force,
-            retryIndex: retryIndex + 1,
-            retryLimit,
-            retryDelayMs
-          });
-        }, Math.max(25, Number(retryDelayMs) || 100));
-      }
-      return deferred;
-    }
-    if (
-      !force
-      && workerOffscreenResidentStageChainAutoCompletedSignature === signature
-    ) {
-      return scene.userData.sphWorkerOffscreenResidentStageChainAuto || base(
-        'presentation-worker-mechanics-stage-chain-auto-cache-hit'
-      );
-    }
-    const sequence = workerOffscreenResidentStageChainAutoSequence + 1;
-    workerOffscreenResidentStageChainAutoSequence = sequence;
-    const runGeneration = mlsMpmResidentExecutionGeneration;
-    workerOffscreenResidentStageChainAutoSignature = signature;
-    const runningStatus = publishWorkerOffscreenResidentStageChainAutoStatus(base(
-      'presentation-worker-mechanics-stage-chain-auto-running',
-      {
-        sequence,
-        inFlight: true,
-        residentExecutionGeneration: runGeneration
-      }
-    ));
-    workerOffscreenResidentStageChainAutoPromise = runWorkerOffscreenMechanicsStageChainOnPresentationDevice({
-      reason,
-      timeoutMs: 7000,
-      laneId: 'ulg:scene:presentation-worker-auto-mechanics-chain',
-      stateKey: `ulg:scene:presentation-worker-auto-mechanics-chain:${sequence}`,
-      sourceSphParticleState: source.sphParticleState,
-      sourceMlsMpmParticleState: source.mlsMpmParticleState,
-      sourceSignature: source.sourceSignature,
-      sourceMode: source.sourceMode,
-      sourceCpuStateStale: source.sourceCpuStateStale,
-      latestResidentOutputCpuStateStale: source.latestResidentOutputCpuStateStale,
-      autoRun: true
-    }).then((chainStatus) => {
-      const stale = runGeneration !== mlsMpmResidentExecutionGeneration;
-      const completed = chainStatus?.status === 'worker-offscreen-mechanics-stage-chain-completed';
-      if (!stale && completed) {
-        workerOffscreenResidentStageChainAutoCompletedSignature = signature;
-      }
-      return publishWorkerOffscreenResidentStageChainAutoStatus(base(
-        stale
-          ? 'presentation-worker-mechanics-stage-chain-auto-stale-discarded'
-          : (completed
-            ? 'presentation-worker-mechanics-stage-chain-auto-completed'
-            : 'presentation-worker-mechanics-stage-chain-auto-blocked'),
-        {
-          sequence,
-          inFlight: false,
-          residentExecutionGeneration: runGeneration,
-          currentResidentExecutionGeneration: mlsMpmResidentExecutionGeneration,
-          stale,
-          chainStatus: chainStatus?.status ?? null,
-          chain: chainStatus || null,
-          sameWorkerGpuHandoff: chainStatus?.sameWorkerGpuHandoff ?? null,
-          blocker: chainStatus?.blocker ?? null
-        }
-      ));
-    }).catch((error) => publishWorkerOffscreenResidentStageChainAutoStatus(base(
-      'presentation-worker-mechanics-stage-chain-auto-failed',
-      {
-        sequence,
-        inFlight: false,
-        residentExecutionGeneration: runGeneration,
-        errorName: error instanceof Error ? error.name : null,
-        errorMessage: error instanceof Error ? error.message : String(error)
-      }
-    ))).finally(() => {
-      if (workerOffscreenResidentStageChainAutoSignature === signature) {
-        workerOffscreenResidentStageChainAutoPromise = null;
-      }
-    });
-    return runningStatus;
+  function maybeRunWorkerOffscreenResidentStageChainAuto(...args) {
+    return maybeRunWorkerOffscreenResidentStageChainAutoRecord(workerOffscreenContinuationCtx, ...args);
   }
 
   function submitWorkerOffscreenResidentStageOnPresentationDevice({
@@ -29472,50 +21204,8 @@ export function createSphPhaseScene(container, {
     };
   }
 
-  function workerOffscreenMechanicsStagePayload({
-    stageId,
-    laneId,
-    stateKey,
-    timeoutMs,
-    taskIdPrefix,
-    sourceSphParticleState = null,
-    sourceMlsMpmParticleState = null,
-    useWorkerRetainedG2pInput = false,
-    workerRetainedContinuationAdmission = null,
-    workerRetainedContinuationPlan = null
-  }) {
-    const currentSphState = sourceSphParticleState
-      || sphGpuParticleState
-      || scene.userData.sphGpuParticleState
-      || null;
-    const currentMlsState = sourceMlsMpmParticleState
-      || mlsMpmGpuParticleState
-      || scene.userData.mlsMpmGpuParticleState
-      || null;
-    return buildWorkerOffscreenMechanicsStagePayload({
-      stageId,
-      laneId,
-      stateKey,
-      timeoutMs,
-      taskIdPrefix,
-      currentSphState,
-      currentMlsState,
-      dims,
-      retainedCompactSnapshotExportRequested:
-        scene.userData.sphPeerComputeRenderOwnershipPolicy?.retainedCompactSnapshotExportRequested === true,
-      presentationWorkerRenderRetainedStageOutput:
-        workerOffscreenRetainedStageOutputRenderRequest({
-          stageId,
-          laneId,
-          stateKey,
-          sphParticleState: currentSphState,
-          mlsMpmParticleState: currentMlsState,
-          reason: `presentation-worker-retained-stage-output:${stageId}`
-        }),
-      useWorkerRetainedG2pInput,
-      workerRetainedContinuationAdmission,
-      workerRetainedContinuationPlan
-    });
+  function workerOffscreenMechanicsStagePayload(...args) {
+    return workerOffscreenMechanicsStagePayloadRecord(workerOffscreenContinuationCtx, ...args);
   }
 
   // --- W4b: SS worker-owned resident lane (scene-side driver) ---
@@ -29578,1986 +21268,8 @@ export function createSphPhaseScene(container, {
     });
   }
 
-  async function runWorkerLaneSchroederResidentSchedule({
-    configurationSignature = null,
-    stepCount,
-    progressEverySteps = 1,
-    workerLiveParticlePreview = false,
-    sphParticleState,
-    mlsMpmParticleState,
-    sphParticleUpload,
-    gridSpacingM,
-    boxDimsM,
-    dt,
-    gravityMPerS2,
-    cflFactor,
-    selectedLevel = 0,
-    baseGridSpacingM = null,
-    minLevel = null,
-    maxLevel = null,
-    tileCellCount = null,
-    spatialArenaCount = null,
-    enableMechanicsFieldPairV2 = false,
-    enableTwoLevelMechanics = false,
-    enableLevelChainMechanics = false,
-    twoLevelMechanicsAuthority = 'observation',
-    twoLevelFineSubstepCount = 1,
-    spatialKeyChurnProfileRequested = false,
-    hierarchyConfig = null,
-    residentStepOptions = null,
-    dynamicReactionRoutingAllowed = false,
-    requestedReadbackMode = 'no-full-readback',
-    markResidentStepsProgress = () => {},
-    computeManager = null,
-    residentStateManager = null,
-    computeTaskDomainKey = 'sph-phase-scene'
-  } = {}) {
-    const workerLaneScheduleEnteredAtMs = nowMs();
-    const workerLanePageTiming = {
-      scheduleFunctionEnteredAtMs: workerLaneScheduleEnteredAtMs,
-      hierarchyConfigurationReadyAtMs: null,
-      targetProviderAuthorityReadyAtMs: null,
-      residentStepOptionVariantsReadyAtMs: null,
-      staticTargetConfigurationReadyAtMs: null,
-      prospectiveTargetConfigurationReadyAtMs: null,
-      targetScheduleAuthorityReadyAtMs: null,
-      renderRequestReadyAtMs: null,
-      scheduleDispatchPostedAtMs: null,
-      scheduleTerminalReceivedAtMs: null,
-      authorityCommitCompletedAtMs: null,
-      presentationAdmissionPostedAtMs: null,
-      presentationTerminalReceivedAtMs: null,
-      laneExecutionReturnedAtMs: null
-    };
-    const bridge = workerOffscreenPresentationBridge;
-    const bridgeFailure = terminalWorkerOffscreenBridgeFailure(bridge);
-    if (!bridge || bridge.disposed || !bridge.worker || bridgeFailure) {
-      throw workerLaneFallbackError(
-        'worker-lane-bridge-unavailable',
-        bridgeFailure
-          ? (String(bridgeFailure.reason || '').startsWith(bridgeFailure.status)
-            ? bridgeFailure.reason
-            : `${bridgeFailure.status}: ${bridgeFailure.reason}`)
-          : (bridge?.status?.status ?? 'worker offscreen presentation bridge was not created')
-      );
-    }
-    const workerHierarchyConfig = createSchroederWorkerHierarchyConfig(
-      hierarchyConfig || {
-        selectedLevel,
-        baseGridSpacingM,
-        minLevel,
-        maxLevel,
-        tileCellCount,
-        spatialArenaCount,
-        enableMechanicsFieldPairV2,
-        enableTwoLevelMechanics,
-        ...(enableLevelChainMechanics ? { enableLevelChainMechanics: true } : {}),
-        twoLevelMechanicsAuthority,
-        twoLevelFineSubstepCount
-      }
-    );
-    workerLanePageTiming.hierarchyConfigurationReadyAtMs = nowMs();
-    const requestedStepCount = Math.max(1, Math.round(Number(stepCount) || 1));
-    const requestedProgressEverySteps = Math.max(
-      1,
-      Math.round(Number(progressEverySteps) || 1)
-    );
-    const requestedDynamicReactionRoutingAllowed =
-      dynamicReactionRoutingAllowed === true;
-    // Lane admission: one seed per lane; a poisoned or bridge-recycled lane
-    // is abandoned and a FRESH lane id is seeded (the worker refuses reseeds
-    // and re-entry on retained lanes by contract).
-    if (
-      !workerSchroederLaneState
-      || workerSchroederLaneState.poisoned
-      || workerSchroederLaneBridgeReference !== bridge
-      || workerSchroederLaneState.bridgeLifecycleGeneration !== bridge.lifecycleGeneration
-      || workerSchroederLaneState.configurationSignature !== configurationSignature
-    ) {
-      if (workerSchroederLaneState?.a6Bridge) {
-        try { workerSchroederLaneState.a6Bridge.destroy(); } catch { /* Already closed. */ }
-      }
-      if (workerSchroederLaneState?.a6PeerMesh) {
-        try { workerSchroederLaneState.a6PeerMesh.stop(); } catch { /* Already closed. */ }
-      }
-      const supersededLane = (
-        workerSchroederLaneState
-        && workerSchroederLaneBridgeReference === bridge
-        && workerSchroederLaneState.bridgeLifecycleGeneration
-          === bridge.lifecycleGeneration
-      )
-        ? {
-            laneId: workerSchroederLaneState.laneId,
-            stateKey: workerSchroederLaneState.stateKey
-          }
-        : null;
-      workerSchroederLaneSequence += 1;
-      const laneId =
-        `ulg:scene:ss-worker-lane:${workerSchroederSceneIncarnation}`
-        + `:${workerSchroederLaneSequence}`;
-      workerSchroederLaneState = {
-        schema: 'peercompute.ulg.sph-scene-worker-schroeder-lane-state.v1',
-        laneId,
-        stateKey: `${laneId}:state`,
-        seeded: false,
-        poisoned: false,
-        seedLineage: null,
-        terminalLineage: null,
-        terminalParticleCount: null,
-        terminalPhaseLaneCount: null,
-        pendingTargetScheduleAuthority: null,
-        pendingDynamicLawObservation: null,
-        inFlightDynamicLawTargetScheduleRequestId: null,
-        lastConsumedDynamicLawTargetScheduleRequestId: null,
-        dynamicReactionRoutingAllowed:
-          requestedDynamicReactionRoutingAllowed,
-        dynamicReactionActivation:
-          Object.freeze({
-            state: 'dormant',
-            transitionFingerprint: null,
-            committedScheduleId: null
-          }),
-        dynamicReactionActivationReceipt: null,
-        retainedProductGasTransitionReceipt: null,
-        // Once seed evidence or an executing phase/reaction writer can put
-        // gas in this retained family, never de-assert from stale CPU rows.
-        // A future exact terminal-zero watcher may safely clear this latch.
-        particleGasLedgerActionableLatch:
-          residentStepOptions?.particleGasLedgerActionable === true,
-        simTimeS: 0,
-        completedStepTotal: 0,
-        spatialKeyChurnCumulativeTotals:
-          spatialKeyChurnProfileRequested === true
-            ? createWorkerLaneSpatialKeyChurnCumulativeTotals()
-            : null,
-        supersededLane,
-        sceneIncarnation: workerSchroederSceneIncarnation,
-        bridgeLifecycleGeneration: bridge.lifecycleGeneration,
-        configurationSignature
-      };
-      workerSchroederLaneBridgeReference = bridge;
-    }
-    const laneState = workerSchroederLaneState;
-    const { laneId, stateKey } = laneState;
-    let laneSeededThisSchedule = false;
-    if (!laneState.seeded) {
-      // THE SCENE HAND-OFF CONTRACT (W4a): lineage words come from the
-      // scene's LIVE uploads — sphParticleUpload.storageGeneration is the
-      // shared buffer-family generation word, the seven epoch identity words
-      // ride the same upload. Every word REQUIRED; nothing invented.
-      const lineage = workerLaneSeedLineageFromUpload(sphParticleUpload);
-      if (lineage.missing.length > 0) {
-        throw workerLaneFallbackError(
-          'seed-lineage-missing',
-          `live upload lacks finite non-negative safe-integer words: ${lineage.missing.join(', ')}`
-        );
-      }
-      const particleCount = Math.max(
-        0,
-        Math.floor(Number(sphParticleState?.particleCount) || 0)
-      );
-      const packedRowsReady = Boolean(
-        particleCount > 0
-        && ArrayBuffer.isView(sphParticleState?.state)
-        && ArrayBuffer.isView(sphParticleState?.thermo)
-        && ArrayBuffer.isView(mlsMpmParticleState?.mechanics)
-      );
-      if (!packedRowsReady) {
-        throw workerLaneFallbackError(
-          'seed-particle-storage-rematerialization-blocked',
-          'packed sphParticleState/mlsMpmParticleState rows are unavailable for the portable materialization seed'
-        );
-      }
-      // A state that requires explicit particle identity must ship the
-      // authoritative four-buffer snapshot (identity rows included) through
-      // the W1 identity contract; without it the lane's post-step
-      // continuation family would truthfully fail to assemble on step 1.
-      const identityRequired = sphParticleStateRequiresExplicitIdentity(
-        sphParticleState
-      );
-      if (
-        identityRequired
-        && !(sphParticleState?.identity instanceof Uint32Array
-          && sphParticleState.identity.length
-            >= particleCount * SPH_GPU_PARTICLE_IDENTITY_UINTS)
-      ) {
-        throw workerLaneFallbackError(
-          'seed-particle-storage-rematerialization-blocked',
-          'the source state requires explicit particle identity but carries no complete identity rows'
-        );
-      }
-      const seedTimeoutMs = 120000;
-      const classifierOptions = {
-        ...(workerHierarchyConfig.baseGridSpacingM != null
-          ? { baseGridSpacingM: workerHierarchyConfig.baseGridSpacingM }
-          : {}),
-        ...(workerHierarchyConfig.minLevel != null
-          ? { minLevel: workerHierarchyConfig.minLevel }
-          : {}),
-        ...(workerHierarchyConfig.maxLevel != null
-          ? { maxLevel: workerHierarchyConfig.maxLevel }
-          : {}),
-        chartId: 0
-      };
-      const seedCleanupPassBudget = Number(
-        residentStepOptions?.schroederSpatialMechanical?.cleanupPassBudget
-        ?? residentStepOptions?.contactCleanupPassBudget
-      );
-      const seedSolverBudgetProfile = Number.isFinite(seedCleanupPassBudget) && seedCleanupPassBudget > 0
-        ? (seedCleanupPassBudget <= 16 ? 'studio' : (seedCleanupPassBudget <= 512 ? 'interactive' : 'batch'))
-        : 'studio';
-      const seedIncludeReactions = Boolean(
-        requestedDynamicReactionRoutingAllowed
-        || residentStepOptions?.enableChemicalReactions === true
-        || residentStepOptions?.reactions?.enabled === true
-        || (Array.isArray(residentStepOptions?.reactionRules) && residentStepOptions.reactionRules.length > 0)
-        || (Array.isArray(residentStepOptions?.reactions?.rules) && residentStepOptions.reactions.rules.length > 0)
-      );
-      const seedIncludeCoarseLevels = Boolean(
-        workerHierarchyConfig.enableTwoLevelMechanics === true
-        || workerHierarchyConfig.enableLevelChainMechanics === true
-        || (
-          Number.isFinite(workerHierarchyConfig.minLevel)
-          && Number.isFinite(workerHierarchyConfig.maxLevel)
-          && workerHierarchyConfig.maxLevel > workerHierarchyConfig.minLevel
-        )
-      );
-      const seedPrewarmScope = {
-        solverBudgetProfile: seedSolverBudgetProfile,
-        includeReactions: seedIncludeReactions,
-        includeCoarseLevels: seedIncludeCoarseLevels,
-        directoryAbiVersions: [1, 2]
-      };
-      markResidentStepsProgress('resident-steps-worker-lane-seed-submitted', {
-        laneId,
-        stateKey,
-        particleCount,
-        lineage: lineage.words
-      });
-      bridge.runResidentStageOnPresentationDevice({
-        reason: 'schroeder-worker-lane-seed',
-        payload: {
-          timeoutMs: seedTimeoutMs,
-          stage: {
-            id: 'schroederLaneSeed',
-            lawNodeId: 'ulg-mls-mpm-mechanics-schroederLaneSeed-stage',
-            runtimeTarget: 'gpu-hub-resident-stage-worker',
-            reads: ['sph-particle-state', 'mls-mpm-mechanics'],
-            writes: ['schroeder-level-assignment']
-          },
-          input: null,
-          lease: {
-            laneId,
-            stateKey,
-            queueFencePolicy: 'queue.onSubmittedWorkDone-before-admission'
-          },
-          context: {
-            ulgMechanicsResidentStageWorker: {
-              schema: 'peercompute.ulg.mechanics-resident-stage-worker-context.v0',
-              taskIdPrefix: laneId,
-              preferWebGpu: true,
-              readbackMode: 'no-full-readback',
-              common: {
-                // A structured clone drops the private cold seed binding;
-                // the worker re-binds an exact seed from these inputs.
-                sphParticleState: exportSphExactParticleMassColdInput(sphParticleState)
-                  ? { ...sphParticleState,
-                    coldExactMassInput: exportSphExactParticleMassColdInput(sphParticleState) }
-                  : sphParticleState,
-                mlsMpmParticleState
-              },
-              stageOptions: {
-                schroederLaneSeed: {
-                  useSchroederAdoptedParticleStorageWorkerRematerialization: true,
-                  schroederAdoptedParticleStorageWorkerRematerializationSeed: {
-                    schema:
-                      'peercompute.ulg.schroeder-adopted-particle-storage-portable-materialization-seed.v0',
-                    status:
-                      'schroeder-adopted-particle-storage-portable-materialization-seed-ready',
-                    ready: true,
-                    hotBufferKey: `${laneId}:adopted-storage`,
-                    authoritativeParticleCount: particleCount,
-                    materializationMode:
-                      'peer-local-gpu-rematerialization-from-descriptor-seed',
-                    ...(identityRequired
-                      ? {
-                          // W1 identity contract: the packed rows ARE the
-                          // authoritative four-buffer snapshot, identity
-                          // included, and the worker may mutate its
-                          // rematerialized identity sidecar.
-                          identityRequired: true,
-                          identityRevision:
-                            sphParticleState?.identityRevision
-                            || 'sph-particle-identity',
-                          particleIdentityMutationApproved: true,
-                          requiresAuthoritativeFourBufferRows: true,
-                          identitySchema:
-                            ULG_SPH_GPU_PARTICLE_IDENTITY_BUFFER_SCHEMA,
-                          identityStrideBytes:
-                            SPH_GPU_PARTICLE_IDENTITY_UINTS
-                            * Uint32Array.BYTES_PER_ELEMENT
-                        }
-                      : {})
-                  },
-                  schroederLaneSeed: {
-                    lineage: { ...lineage.words },
-                    prewarmScope: seedPrewarmScope,
-                    ...(laneState.supersededLane
-                      ? { retireLane: { ...laneState.supersededLane } }
-                      : {}),
-                    ...(currentNuclearCherenkovSources
-                      ? { nuclearCherenkovSources: currentNuclearCherenkovSources }
-                      : {}),
-                    ...classifierOptions
-                  }
-                }
-              }
-            }
-          }
-        }
-      });
-      const seedTerminal = await waitForWorkerLaneSeedTerminal({
-        laneId,
-        timeoutMs: seedTimeoutMs + 5000
-      });
-      if (
-        seedTerminal?.status
-          !== 'worker-offscreen-resident-stage-on-presentation-device-completed'
-      ) {
-        laneState.poisoned = true;
-        throw workerLaneFallbackError(
-          workerLaneFailClosedReasonFromStatus(seedTerminal),
-          seedTerminal?.errorMessage
-            ?? seedTerminal?.reason
-            ?? 'worker lane seed did not reach a completed terminal status'
-        );
-      }
-      laneState.seeded = true;
-      laneState.supersededLane = null;
-      laneState.seedLineage = { ...lineage.words };
-      laneState.terminalLineage = { ...lineage.words };
-      laneState.terminalParticleCount = particleCount;
-      laneState.terminalPhaseLaneCount = Number(
-        sphParticleUpload?.phaseCarrierPlan?.phaseLaneCount
-        ?? sphParticleState?.phaseCarrierPlan?.phaseLaneCount
-      );
-      laneState.simTimeS = Number(sphParticleState?.time) || 0;
-      markResidentStepsProgress('resident-steps-worker-lane-seeded', {
-        laneId,
-        stateKey,
-        seedLineage: laneState.seedLineage
-      });
-      laneSeededThisSchedule = true;
-    }
-    workerSchroederLaneScheduleSequence += 1;
-    const scheduleId = `${laneId}:schedule:${workerSchroederLaneScheduleSequence}`;
-    const nextScheduleRequestId =
-      `${laneId}:schedule:${workerSchroederLaneScheduleSequence + 1}`;
-    const predecessorDynamicLawObservation =
-      laneState.pendingDynamicLawObservation ?? null;
-    const predecessorTargetScheduleAuthority =
-      predecessorDynamicLawObservation == null
-        ? null
-        : laneState.pendingTargetScheduleAuthority ?? null;
-    const predecessorTargetScheduleRequestId =
-      predecessorDynamicLawObservation?.targetScheduleRequestId ?? null;
-    if (
-      predecessorDynamicLawObservation != null
-      && predecessorTargetScheduleAuthority == null
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'predecessor-target-token-state-unavailable',
-        'the committed predecessor observation has no retained main authority'
-      );
-    }
-    if (laneState.inFlightDynamicLawTargetScheduleRequestId != null) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'predecessor-target-token-already-in-flight',
-        `target request ${laneState.inFlightDynamicLawTargetScheduleRequestId} is already being consumed`
-      );
-    }
-    if (
-      predecessorTargetScheduleRequestId != null
-      && predecessorTargetScheduleRequestId
-        === laneState.lastConsumedDynamicLawTargetScheduleRequestId
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'predecessor-target-token-replayed',
-        `target request ${predecessorTargetScheduleRequestId} was already consumed`
-      );
-    }
-    // The first exact inventory schedule compiles its integer arithmetic on
-    // this worker's device. Native traces show a single cold pipeline taking
-    // 33 s; the former 60 s whole-schedule deadline killed valid compilation.
-    // Only a newly seeded exact lane gets the cold-start allowance. Continuing
-    // physics keeps its existing deadline and must still publish a real result.
-    const coldExactCompilation = laneSeededThisSchedule && Boolean(sphParticleState?.exactMass);
-    const scheduleTimeoutMs = Math.max(coldExactCompilation ? 600000 : 60000, requestedStepCount * 4000);
-    if (coldExactCompilation) markResidentStepsProgress('resident-steps-cold-exact-pipelines', {
-      laneId, stateKey, timeoutMs: scheduleTimeoutMs
-    });
-    const laneContinuationClassifierOptions = {
-      ...(workerHierarchyConfig.baseGridSpacingM != null
-        ? { baseGridSpacingM: workerHierarchyConfig.baseGridSpacingM }
-        : {}),
-      ...(workerHierarchyConfig.minLevel != null
-        ? { minLevel: workerHierarchyConfig.minLevel }
-        : {}),
-      ...(workerHierarchyConfig.maxLevel != null
-        ? { maxLevel: workerHierarchyConfig.maxLevel }
-        : {}),
-      chartId: 0
-    };
-    const laneContinuationClassifierKey = [
-      workerHierarchyConfig.baseGridSpacingM ?? '',
-      workerHierarchyConfig.minLevel ?? '',
-      workerHierarchyConfig.maxLevel ?? '',
-      0
-    ].join('|');
-    const targetScheduleProviderAuthority = (
-      laneState.cachedTargetScheduleProviderAuthority?.key === laneContinuationClassifierKey
-    )
-      ? laneState.cachedTargetScheduleProviderAuthority.value
-      : (() => {
-          const built = createSchroederTargetScheduleProviderAuthority({
-            kind: 'worker-lane-assignment-only',
-            classifierOptions: laneContinuationClassifierOptions
-          });
-          laneState.cachedTargetScheduleProviderAuthority = {
-            key: laneContinuationClassifierKey,
-            value: built
-          };
-          return built;
-        })();
-    workerLanePageTiming.targetProviderAuthorityReadyAtMs = nowMs();
-    const targetScheduleEpochOptions = {
-      hierarchyConfig: workerHierarchyConfig,
-      enableMechanicsFieldPairV2:
-        workerHierarchyConfig.enableMechanicsFieldPairV2,
-      enableTwoLevelMechanics:
-        workerHierarchyConfig.enableTwoLevelMechanics,
-      ...(workerHierarchyConfig.enableLevelChainMechanics === true
-        ? { enableLevelChainMechanics: true }
-        : {}),
-      enablePhaseVolumeMigration:
-        workerHierarchyConfig.enablePhaseVolumeMigration
-    };
-    const targetScheduleMechanicsOptions = {
-      hierarchyConfig: workerHierarchyConfig,
-      enableMechanicsFieldPairV2:
-        workerHierarchyConfig.enableMechanicsFieldPairV2,
-      enableTwoLevelMechanics:
-        workerHierarchyConfig.enableTwoLevelMechanics,
-      ...(workerHierarchyConfig.enableLevelChainMechanics === true
-        ? { enableLevelChainMechanics: true }
-        : {}),
-      enableLawQueue: workerHierarchyConfig.enableLawQueue,
-      enableLawNeighborCandidates:
-        workerHierarchyConfig.enableLawNeighborCandidates,
-      enableCrossLevelCoupling:
-        workerHierarchyConfig.enableCrossLevelCoupling,
-      enablePhaseVolumeMigration:
-        workerHierarchyConfig.enablePhaseVolumeMigration
-    };
-    if (
-      laneState.dynamicReactionRoutingAllowed
-        !== requestedDynamicReactionRoutingAllowed
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'dynamic-reaction-routing-policy-drift',
-        'the retained lane dynamic-reaction policy differs from the current schedule request'
-      );
-    }
-    const dormantReactionCatalog = requestedDynamicReactionRoutingAllowed
-      ? residentStepOptions?.reactionActivationWatchTable ?? null
-      : null;
-    const dormantReactionCount = Number(
-      dormantReactionCatalog?.reactionCount
-    );
-    if (
-      requestedDynamicReactionRoutingAllowed
-      && (
-        !dormantReactionCatalog
-        || !Number.isSafeInteger(dormantReactionCount)
-        || Object.is(dormantReactionCount, -0)
-        || dormantReactionCount < 1
-        || dormantReactionCount
-          > SPH_REACTION_MOTION_ENVELOPE_MAX_EXACT_COUNT
-        || (
-          residentStepOptions?.reactionTable != null
-          && !isExactQuiescentSphReactionTable(
-            residentStepOptions.reactionTable
-          )
-        )
-      )
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'dynamic-reaction-dormant-catalog-unavailable',
-        'authoritative routing requires one exact positive dormant reaction table and no executing reaction table at lane admission'
-      );
-    }
-    laneState.particleGasLedgerActionableLatch = Boolean(
-      laneState.particleGasLedgerActionableLatch
-      || residentStepOptions?.particleGasLedgerActionable === true
-    );
-    const createParticleGasSealedResidentStepOptions = (options) =>
-      createSchroederWorkerResidentStepOptions({
-        ...options,
-        particleGasLedgerActionable:
-          schroederParticleGasLedgerActionableForResidentStepOptions({
-            priorActionable:
-              laneState.particleGasLedgerActionableLatch,
-            residentStepOptions: options
-          })
-      });
-    const optionVariantCacheHit = Boolean(
-      laneState.cachedResidentStepOptionVariants
-      && laneState.cachedResidentStepOptionVariants.residentStepOptions === residentStepOptions
-      && laneState.cachedResidentStepOptionVariants.requestedDynamicReactionRoutingAllowed
-        === requestedDynamicReactionRoutingAllowed
-      && laneState.cachedResidentStepOptionVariants.particleGasLedgerActionableLatch
-        === laneState.particleGasLedgerActionableLatch
-    );
-    const dormantResidentStepOptions = optionVariantCacheHit
-      ? laneState.cachedResidentStepOptionVariants.dormantResidentStepOptions
-      : (requestedDynamicReactionRoutingAllowed
-          ? createParticleGasSealedResidentStepOptions({
-              ...residentStepOptions,
-              reactionTable: null,
-              reactionActivationWatchTable: dormantReactionCatalog
-            })
-          : residentStepOptions);
-    const activeResidentStepOptions = optionVariantCacheHit
-      ? laneState.cachedResidentStepOptionVariants.activeResidentStepOptions
-      : (requestedDynamicReactionRoutingAllowed
-          ? createParticleGasSealedResidentStepOptions({
-              ...residentStepOptions,
-              reactionTable: dormantReactionCatalog,
-              reactionActivationWatchTable: null
-            })
-          : residentStepOptions);
-    if (!optionVariantCacheHit) {
-      laneState.cachedResidentStepOptionVariants = {
-        residentStepOptions,
-        requestedDynamicReactionRoutingAllowed,
-        particleGasLedgerActionableLatch: laneState.particleGasLedgerActionableLatch,
-        dormantResidentStepOptions,
-        activeResidentStepOptions
-      };
-    }
-    workerLanePageTiming.residentStepOptionVariantsReadyAtMs = nowMs();
-    const predecessorReactionExecutionRequired = Boolean(
-      requestedDynamicReactionRoutingAllowed
-      && schroederTargetScheduleSuccessorReactionExecutionRequired({
-        predecessorTargetScheduleAuthority,
-        predecessorDynamicLawObservation
-      })
-    );
-    const committedReactionExecution = Boolean(
-      requestedDynamicReactionRoutingAllowed
-      && laneState.dynamicReactionActivation?.state === 'active'
-    );
-    const dynamicReactionTransitionScheduled = Boolean(
-      predecessorReactionExecutionRequired
-      && !committedReactionExecution
-    );
-    const scheduleReactionExecutionRequired = Boolean(
-      committedReactionExecution
-      || dynamicReactionTransitionScheduled
-    );
-    if (
-      committedReactionExecution
-      && laneState.terminalPhaseLaneCount !== 4
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'dynamic-reaction-active-topology-unavailable',
-        'a committed dynamic reaction lane must retain the canonical four-carrier topology'
-      );
-    }
-    if (
-      dynamicReactionTransitionScheduled
-      && ![1, 4].includes(laneState.terminalPhaseLaneCount)
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'dynamic-reaction-transition-source-topology-invalid',
-        'the dormant-to-executing transition requires an exact single-carrier Tier0 source or an already provisioned four-carrier source'
-      );
-    }
-    const scheduleResidentStepOptions = scheduleReactionExecutionRequired
-      ? activeResidentStepOptions
-      : dormantResidentStepOptions;
-    // Commit writer potential to the lane only when that option variant is
-    // selected for execution. Merely presealing a prospective active reaction
-    // must leave the current dormant watcher on the Tier-0 route.
-    laneState.particleGasLedgerActionableLatch = Boolean(
-      laneState.particleGasLedgerActionableLatch
-      || scheduleResidentStepOptions?.particleGasLedgerActionable === true
-    );
-    const scheduleResidentStepOptionsRefreshRequired = Boolean(
-      laneSeededThisSchedule
-      || dynamicReactionTransitionScheduled
-    );
-    const authoritativeTwoLevelMechanics = Boolean(
-      workerHierarchyConfig.enableTwoLevelMechanics === true
-      && String(workerHierarchyConfig.twoLevelMechanicsAuthority)
-        .trim()
-        .toLowerCase() === 'authoritative'
-    );
-    let targetScheduleAuthority;
-    try {
-      // Exact particle and retained-product gas sources now feed the shared
-      // same-level/coarse-terminal pressure transaction and the fine parent
-      // adjoint. Seal the same state/law predicate for one- and two-level
-      // schedules; mechanics topology must not change writer authority.
-      const predecessorRetainedProductGasActionable = Boolean(
-        schroederTargetScheduleSuccessorGasBoundaryActionable({
-          predecessorTargetScheduleAuthority,
-          predecessorDynamicLawObservation
-        })
-      );
-      const particleGasLedgerActionableForOptions = (options) => Boolean(
-        options?.gasPressureMechanicsBoundaryEnabled === true
-        && options?.particleGasLedgerActionable === true
-      );
-      const particleGasLedgerActionable =
-        particleGasLedgerActionableForOptions(
-          scheduleResidentStepOptions
-        );
-      const targetConfigCacheKey = [
-        requestedStepCount,
-        dt,
-        gridSpacingM,
-        cflFactor,
-        Array.isArray(boxDimsM) ? boxDimsM.join(',') : String(boxDimsM),
-        targetScheduleProviderAuthority.descriptorFingerprint ?? '',
-        particleGasLedgerActionable ? 1 : 0,
-        predecessorRetainedProductGasActionable ? 1 : 0,
-        requestedDynamicReactionRoutingAllowed ? 1 : 0,
-        scheduleReactionExecutionRequired ? 1 : 0,
-        JSON.stringify(workerHierarchyConfig)
-      ].join('|');
-      const targetConfigShallowEqual = (left, right, depth = 0) => {
-        if (Object.is(left, right)) return true;
-        if (left == null || right == null) return false;
-        if (typeof left !== 'object' || typeof right !== 'object') return false;
-        if (ArrayBuffer.isView(left) || ArrayBuffer.isView(right)) return false;
-        if (depth >= 8) return false;
-        if (Array.isArray(left) || Array.isArray(right)) {
-          if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
-            return false;
-          }
-          for (let i = 0; i < left.length; i += 1) {
-            if (!targetConfigShallowEqual(left[i], right[i], depth + 1)) return false;
-          }
-          return true;
-        }
-        const leftKeys = Object.keys(left);
-        const rightKeys = Object.keys(right);
-        if (leftKeys.length !== rightKeys.length) return false;
-        for (let i = 0; i < leftKeys.length; i += 1) {
-          const key = leftKeys[i];
-          if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
-          if (!targetConfigShallowEqual(left[key], right[key], depth + 1)) return false;
-        }
-        return true;
-      };
-      const targetConfigRelevantOptions = (options) => ({
-        contactSolverEnabled: options?.contactSolverEnabled,
-        gasPressureMechanicsBoundaryEnabled: options?.gasPressureMechanicsBoundaryEnabled,
-        particleGasLedgerActionable: options?.particleGasLedgerActionable,
-        thermalMaterialTable: options?.thermalMaterialTable ?? null,
-        mechanicsMaterialTable: options?.mechanicsMaterialTable ?? null,
-        dispersedMediumOpticalClosureTable: options?.dispersedMediumOpticalClosureTable ?? null,
-        dispersedMediumOpticsSeedRows: options?.dispersedMediumOpticsSeedRows ?? null,
-        reactionTable: options?.reactionTable ?? null,
-        reactionActivationWatchTable: options?.reactionActivationWatchTable ?? null,
-        thermalStepOptions: options?.thermalStepOptions ?? null,
-        reactionStepOptions: options?.reactionStepOptions ?? null,
-        mechanicsRefreshOptions: options?.mechanicsRefreshOptions ?? null
-      });
-      const currentRelevantScheduleOptions = targetConfigRelevantOptions(scheduleResidentStepOptions);
-      const currentRelevantActiveOptions = targetConfigRelevantOptions(activeResidentStepOptions);
-      const targetConfigCacheHit = Boolean(
-        laneState.cachedTargetScheduleConfigurations
-        && laneState.cachedTargetScheduleConfigurations.key === targetConfigCacheKey
-        && (
-          laneState.cachedTargetScheduleConfigurations.scheduleResidentStepOptions
-            === scheduleResidentStepOptions
-          || targetConfigShallowEqual(
-            laneState.cachedTargetScheduleConfigurations.relevantScheduleOptions,
-            currentRelevantScheduleOptions
-          )
-        )
-        && (
-          laneState.cachedTargetScheduleConfigurations.activeResidentStepOptions
-            === activeResidentStepOptions
-          || targetConfigShallowEqual(
-            laneState.cachedTargetScheduleConfigurations.relevantActiveOptions,
-            currentRelevantActiveOptions
-          )
-        )
-      );
-      let staticTargetConfiguration;
-      let prospectiveTargetConfiguration = null;
-      if (targetConfigCacheHit) {
-        staticTargetConfiguration =
-          laneState.cachedTargetScheduleConfigurations.staticTargetConfiguration;
-        prospectiveTargetConfiguration =
-          laneState.cachedTargetScheduleConfigurations.prospectiveTargetConfiguration;
-        workerLanePageTiming.staticTargetConfigurationReadyAtMs = nowMs();
-        workerLanePageTiming.prospectiveTargetConfigurationReadyAtMs = nowMs();
-      } else {
-        const targetConfigurationOptions = {
-          maxFutureSubsteps: requestedStepCount,
-          dtS: dt,
-          gridSpacingM,
-          cflFactor,
-          boxDimsM,
-          residentStepOptions: scheduleResidentStepOptions,
-          epochOptions: targetScheduleEpochOptions,
-          mechanicsOptions: targetScheduleMechanicsOptions,
-          hierarchyConfig: workerHierarchyConfig,
-          scheduleStepOptionsProvider: targetScheduleProviderAuthority,
-          particleGasLedgerActionable
-        };
-        staticTargetConfiguration =
-          createSchroederTargetScheduleConfiguration({
-            ...targetConfigurationOptions,
-            retainedProductGasBoundaryActionable:
-              predecessorRetainedProductGasActionable
-          });
-        workerLanePageTiming.staticTargetConfigurationReadyAtMs = nowMs();
-        if (
-          requestedDynamicReactionRoutingAllowed
-          && !scheduleReactionExecutionRequired
-          && staticTargetConfiguration.writerSet.reaction === false
-          && staticTargetConfiguration.tableFingerprints
-            .watchReactionTableSource
-              === 'reaction-activation-watch-table'
-        ) {
-          prospectiveTargetConfiguration =
-            createSchroederTargetScheduleConfiguration({
-              ...targetConfigurationOptions,
-              residentStepOptions: activeResidentStepOptions,
-              particleGasLedgerActionable:
-                particleGasLedgerActionableForOptions(
-                  activeResidentStepOptions
-                )
-            });
-        } else if (
-          !predecessorRetainedProductGasActionable
-          && staticTargetConfiguration.writerSet.reaction === true
-          && staticTargetConfiguration.writerSet
-            .retainedProductGasBoundaryActionable === false
-        ) {
-          prospectiveTargetConfiguration =
-            createSchroederTargetScheduleConfiguration({
-              ...targetConfigurationOptions,
-              retainedProductGasBoundaryActionable: true
-            });
-        }
-        workerLanePageTiming.prospectiveTargetConfigurationReadyAtMs = nowMs();
-        laneState.cachedTargetScheduleConfigurations = {
-          key: targetConfigCacheKey,
-          scheduleResidentStepOptions,
-          activeResidentStepOptions,
-          relevantScheduleOptions: currentRelevantScheduleOptions,
-          relevantActiveOptions: currentRelevantActiveOptions,
-          staticTargetConfiguration,
-          prospectiveTargetConfiguration
-        };
-      }
-      targetScheduleAuthority = createSchroederTargetScheduleAuthority({
-        sourceScheduleId: scheduleId,
-        targetScheduleRequestId: nextScheduleRequestId,
-        laneId,
-        stateKey,
-        sourceLineage: laneState.terminalLineage,
-        sourceParticleCount: laneState.terminalParticleCount,
-        sourcePhaseLaneCount: laneState.terminalPhaseLaneCount,
-        predecessorDynamicLawObservation,
-        predecessorTargetScheduleAuthority,
-        prospectiveTargetConfiguration,
-        currentTargetConfiguration: staticTargetConfiguration
-      });
-      workerLanePageTiming.targetScheduleAuthorityReadyAtMs = nowMs();
-    } catch (error) {
-      if (predecessorTargetScheduleRequestId != null) {
-        laneState.pendingDynamicLawObservation = null;
-        laneState.pendingTargetScheduleAuthority = null;
-        laneState.lastConsumedDynamicLawTargetScheduleRequestId =
-          predecessorTargetScheduleRequestId;
-        laneState.poisoned = true;
-      }
-      throw error;
-    }
-    const twoLevelTerminalRefluxReceiptRequired =
-      authoritativeTwoLevelMechanics;
-    const workerLivePreviewRequested = workerLiveParticlePreview === true;
-    const workerTemporalPresentationTargetHz = 60;
-    const workerTemporalPresentationQosPlan =
-      createWorkerTier0PresentationQosPlan({
-        requestedStepCount,
-        presentationRequested: workerLivePreviewRequested,
-        targetHz: workerTemporalPresentationTargetHz,
-        dtS: dt
-      });
-    const workerTemporalExpectedWallHorizonS =
-      workerTemporalPresentationQosPlan.expectedWallHorizonS;
-    const workerTemporalSimulationHorizonS =
-      workerTemporalPresentationQosPlan.simulationHorizonS;
-    const renderRequestBase = workerOffscreenRetainedStageOutputRenderRequest({
-      stageId: 'schroederSameLevelMechanics',
-      laneId,
-      stateKey,
-      sphParticleState,
-      mlsMpmParticleState,
-      reason: 'worker-lane-resident-schedule-candidate-render'
-    });
-    const renderRequest = renderRequestBase
-      ? {
-          ...renderRequestBase,
-          // Mid-schedule uncommitted preview draws on the worker canvas.
-          // The presentation worker throttles them and every preview
-          // publishes stateManagerCommittedPresentation: false.
-          residentScheduleLivePreview: workerLivePreviewRequested,
-          livePreviewMinIntervalMs: 1000 / 60,
-          temporalMotion: workerLivePreviewRequested
-            ? {
-                schema:
-                  'peercompute.ulg.worker-offscreen-particle-temporal-motion.v0',
-                enabled: true,
-                targetHz: workerTemporalPresentationTargetHz,
-                presentationSlotCount:
-                  workerTemporalPresentationQosPlan.presentationSlotCount,
-                // Presentation-only characteristic motion from the exact
-                // retained position/velocity keyframe. Freeze at a bounded
-                // horizon rather than inventing an authoritative SPH state
-                // when a newer worker result is late.
-                maxHorizonS: Math.max(
-                  0.25,
-                  workerTemporalExpectedWallHorizonS * 1.5
-                ),
-                // The logical physics transaction advances K*dt while its
-                // queue-QoS presentation slots advance in wall time. Pace
-                // characteristic motion across those slots so a slower-than-
-                // realtime simulation does not overshoot and snap backward
-                // at the next exact terminal keyframe.
-                simulationTimeScale:
-                  workerTemporalSimulationHorizonS
-                    / workerTemporalExpectedWallHorizonS,
-                maxSimulationAgeS: workerTemporalSimulationHorizonS,
-                maxDisplacementM: Math.max(
-                  0.04,
-                  0.75 * (
-                    Number(sphParticleState?.smoothingLengthM) || 0.02
-                  )
-                )
-              }
-            : null,
-          // Explicit particle live preview and true-isosurface extraction are
-          // different geometry modes. Never let an uncommitted particle frame
-          // promote over a queued committed surface generation.
-          workerOwnedIsosurface: workerLivePreviewRequested
-            ? null
-            : (renderRequestBase.workerOwnedIsosurface ?? null)
-        }
-      : null;
-    workerLanePageTiming.renderRequestReadyAtMs = nowMs();
-    if (predecessorTargetScheduleRequestId != null) {
-      // Burn the main-held token at dispatch. If anything after this point
-      // fails, the lane is poisoned rather than retrying an authority token
-      // whose worker-side consumption may already have occurred.
-      laneState.pendingDynamicLawObservation = null;
-      laneState.pendingTargetScheduleAuthority = null;
-      laneState.inFlightDynamicLawTargetScheduleRequestId =
-        predecessorTargetScheduleRequestId;
-      laneState.lastConsumedDynamicLawTargetScheduleRequestId =
-        predecessorTargetScheduleRequestId;
-    }
-    let workerLaneAuthority;
-    let workerScheduleDispatched = false;
-    try {
-      workerLaneAuthority =
-        await runSchroederWorkerLaneScheduleWithAuthority({
-        computeManager,
-        stateManager: residentStateManager,
-        laneId,
-        stateKey,
-        domainKey: computeTaskDomainKey,
-        scheduleId,
-        stepCount: requestedStepCount,
-        targetScheduleAuthority,
-        predecessorTargetScheduleAuthority,
-        predecessorDynamicLawObservation,
-        thermalPotentialEnabled: scheduleResidentStepOptions?.thermalStepOptions?.thermalPotentialEnabled === true,
-        predecessorThermalPotential: laneState.pendingThermalPotential ?? null,
-        twoLevelTerminalRefluxReceiptRequired,
-        seedRequired: laneSeededThisSchedule,
-        seedUploadBytes: estimateSchroederWorkerLaneSeedUploadBytes({
-          sphParticleState,
-          mlsMpmParticleState
-        }),
-        executeSchedule: async ({
-          lease,
-          thermalPotentialAcknowledgement,
-          residentSequenceLaneContract,
-          twoLevelTerminalRefluxReceiptRequired:
-            authorityTerminalRefluxReceiptRequired
-        }) => {
-          // Worker-owned surface presets keep the last admitted frame visible
-          // while the same worker captures/builds their next true-isosurface.
-          // Legacy surface fallback still uses a page-native snapshot; particle
-          // and debug modes retain their existing worker canvas route.
-          // The explicit live-preview request also hands the worker canvas
-          // the display: mid-schedule preview draws are its whole point,
-          // and they are invisible under main-native ownership.
-          const workerOwnedIsosurfaceRequested = Boolean(
-            renderRequest?.workerOwnedIsosurface?.enabled === true
-          );
-          const explicitMainThreadPresentationRequested = Boolean(
-            scene.userData.sphMainThreadSurfaceDrawDisplayOwnership?.requested
-              === true
-            && scene.userData.sphMainThreadSurfaceDrawDisplayOwnership?.explicit
-              === true
-          );
-          const mainNativeDisplayOwnershipDeferred = Boolean(
-            scene.userData.sphMainThreadSurfaceDrawDisplayOwnership
-              ?.mainNativeDisplayOwnershipDeferred === true
-          );
-          const requestedScheduleDisplayOwner =
-            resolveWorkerSchedulePresentationDisplayOwner({
-              explicitMainThreadPresentationRequested,
-              mainNativeDisplayOwnershipDeferred,
-              workerLaneNativeSurfacePresentationRequested,
-              workerLivePreviewRequested,
-              workerOwnedIsosurfaceRequested
-            });
-          const workerDisplayOwnerAdmission = bridge.setDisplayOwner?.({
-            owner: requestedScheduleDisplayOwner,
-            reason: requestedScheduleDisplayOwner === 'main-native'
-              ? (explicitMainThreadPresentationRequested
-                ? 'explicit-main-thread-surface-presentation-admission'
-                : 'worker-lane-native-surface-snapshot-presentation-admission')
-              : (explicitMainThreadPresentationRequested
-                && mainNativeDisplayOwnershipDeferred
-                ? 'explicit-main-thread-surface-presentation-deferred-until-native-frame'
-              : (workerOwnedIsosurfaceRequested
-                ? 'worker-lane-true-isosurface-presentation-admission'
-                : (workerLivePreviewRequested
-                ? 'worker-lane-live-preview-admission'
-                : 'worker-lane-resident-schedule-admission'))),
-            revealWhenContentReady: requestedScheduleDisplayOwner === 'worker'
-          }) || null;
-          if (bridge.displayOwner !== requestedScheduleDisplayOwner) {
-            throw workerLaneFallbackError(
-              'worker-lane-display-owner-admission-failed',
-              workerDisplayOwnerAdmission?.status
-                ?? `worker presentation bridge did not admit ${requestedScheduleDisplayOwner} display ownership`
-            );
-          }
-          markResidentStepsProgress(
-            'resident-steps-worker-lane-schedule-submitted',
-            {
-              laneId,
-              stateKey,
-              scheduleId,
-              stepCount: requestedStepCount,
-              candidateRenderRequested: Boolean(renderRequest),
-              computeManagerLeaseId: lease.leaseId
-            }
-          );
-          // Treat the bridge call as a one-way dispatch boundary. If it throws,
-          // delivery is ambiguous; if any later outer admission fails, the
-          // worker may already own a newer retained GPU family. Either case
-          // must abandon this lane instead of attempting a delayed retry.
-          workerScheduleDispatched = true;
-          workerLanePageTiming.scheduleDispatchPostedAtMs = nowMs();
-          const pendingTriadAdoptions = Array.isArray(laneState.pendingTriadClosureAdoptions)
-            && laneState.pendingTriadClosureAdoptions.length > 0
-            ? laneState.pendingTriadClosureAdoptions.splice(0, laneState.pendingTriadClosureAdoptions.length)
-            : null;
-          const pendingEosStiffnessAdoptions = Array.isArray(laneState.pendingEosStiffnessAdoptions)
-            && laneState.pendingEosStiffnessAdoptions.length > 0
-            ? laneState.pendingEosStiffnessAdoptions.splice(0, laneState.pendingEosStiffnessAdoptions.length)
-            : null;
-          bridge.runResidentScheduleOnPresentationDevice({
-            id: scheduleId,
-            reason: 'schroeder-worker-lane-schedule',
-            payload: {
-              timeoutMs: scheduleTimeoutMs,
-              schedule: {
-                scheduleId,
-                thermalPotentialAcknowledgement,
-                ...(pendingTriadAdoptions ? { triadClosureAdoptions: pendingTriadAdoptions } : {}),
-                ...(pendingEosStiffnessAdoptions ? { eosStiffnessAdoptions: pendingEosStiffnessAdoptions } : {}),
-                ...(currentNuclearCherenkovSources ? { nuclearCherenkovSources: currentNuclearCherenkovSources } : {}),
-                stepCount: requestedStepCount,
-                progressEverySteps: requestedProgressEverySteps,
-                targetScheduleAuthority,
-                authority: 'NodeKernel/ComputeManager/StateManager',
-                twoLevelTerminalRefluxReceiptRequired:
-                  authorityTerminalRefluxReceiptRequired === true,
-                residentSequenceLaneContract
-              },
-              lease: {
-                laneId,
-                stateKey,
-                queueFencePolicy: 'queue.onSubmittedWorkDone-before-admission',
-                computeManagerLease: {
-                  schema: lease.schema ?? null,
-                  leaseId: lease.leaseId,
-                  taskId: lease.taskId ?? null,
-                  authoritative: true
-                }
-              },
-              context: {
-                ulgMechanicsResidentStageWorker: {
-                  schema: 'peercompute.ulg.mechanics-resident-stage-worker-context.v0',
-                  taskIdPrefix: laneId,
-                  preferWebGpu: true,
-                  readbackMode: 'no-full-readback',
-                  common: {
-                    // Particle rows crossed the boundary exactly once in the
-                    // seed. Every schedule consumes worker-retained state;
-                    // repeating the packed rows here was a redundant full
-                    // structured clone on every batch.
-                    gridSpacingM,
-                    boxDimsM: Array.isArray(boxDimsM) ? [...boxDimsM] : boxDimsM,
-                    dt,
-                    gravityMPerS2: Array.isArray(gravityMPerS2)
-                      ? [...gravityMPerS2]
-                      : gravityMPerS2,
-                    cflFactor,
-                    ...(renderRequest
-                      ? {
-                          presentationWorkerRenderRetainedStageOutput: {
-                            ...renderRequest,
-                            displayOwnerEpoch: bridge.displayOwnerEpoch
-                          }
-                        }
-                      : {})
-                  },
-                  stageOptions: {
-                    schroederSpatialEpoch: {
-                      hierarchyConfig: workerHierarchyConfig,
-                      selectedLevel: workerHierarchyConfig.selectedLevel,
-                      // The epoch directory and the mechanics controller must
-                      // derive their two-level field hierarchy from the exact
-                      // same canonical spacing contract. gridSpacingM in the
-                      // common payload is the SPH support spacing and is not a
-                      // valid fallback for Schroeder mechanics geometry.
-                      ...(workerHierarchyConfig.baseGridSpacingM != null
-                        ? {
-                            baseGridSpacingM:
-                              workerHierarchyConfig.baseGridSpacingM
-                          }
-                        : {}),
-                      ...(workerHierarchyConfig.minLevel != null
-                        ? { minLevel: workerHierarchyConfig.minLevel }
-                        : {}),
-                      ...(workerHierarchyConfig.maxLevel != null
-                        ? { maxLevel: workerHierarchyConfig.maxLevel }
-                        : {}),
-                      ...(Number.isInteger(workerHierarchyConfig.spatialArenaCount)
-                        ? {
-                            spatialEpochArenaCount:
-                              workerHierarchyConfig.spatialArenaCount
-                          }
-                        : {}),
-                      enableMechanicsFieldPairV2:
-                        workerHierarchyConfig.enableMechanicsFieldPairV2,
-                      enableTwoLevelMechanics:
-                        workerHierarchyConfig.enableTwoLevelMechanics,
-                      ...(workerHierarchyConfig.enableLevelChainMechanics === true
-                        ? { enableLevelChainMechanics: true }
-                        : {}),
-                      twoLevelMechanicsAuthority:
-                        workerHierarchyConfig.twoLevelMechanicsAuthority,
-                      twoLevelFineSubstepCount:
-                        workerHierarchyConfig.twoLevelFineSubstepCount,
-                      exactNearCellTreeEnabled: true,
-                      // Cloneable classifier geometry for the worker-injected
-                      // continuation provider. Later steps rebuild from the
-                      // lane's retained post-step buffers.
-                      laneContinuationClassifierOptions: {
-                        ...laneContinuationClassifierOptions
-                      }
-                    },
-                    schroederSameLevelMechanics: {
-                      hierarchyConfig: workerHierarchyConfig,
-                      selectedLevel: workerHierarchyConfig.selectedLevel,
-                      // Diagnostic intent is schedule-scoped, not seed state.
-                      // Carry it on every mechanics stage so a retained lane
-                      // can enable tracing after its one-time static options
-                      // snapshot has already crossed the worker boundary.
-                      stageMechanicsTraceEnabled:
-                        stageMechanicsTraceEnabled === true,
-                      spatialKeyChurnProfileRequested:
-                        spatialKeyChurnProfileRequested === true,
-                      ...(workerHierarchyConfig.baseGridSpacingM != null
-                        ? {
-                            baseGridSpacingM:
-                              workerHierarchyConfig.baseGridSpacingM
-                          }
-                        : {}),
-                      ...(workerHierarchyConfig.minLevel != null
-                        ? { minLevel: workerHierarchyConfig.minLevel }
-                        : {}),
-                      ...(workerHierarchyConfig.maxLevel != null
-                        ? { maxLevel: workerHierarchyConfig.maxLevel }
-                        : {}),
-                      ...(workerHierarchyConfig.tileCellCount != null
-                        ? { tileCellCount: workerHierarchyConfig.tileCellCount }
-                        : {}),
-                      enableMechanicsFieldPairV2:
-                        workerHierarchyConfig.enableMechanicsFieldPairV2,
-                      enableTwoLevelMechanics:
-                        workerHierarchyConfig.enableTwoLevelMechanics,
-                      ...(workerHierarchyConfig.enableLevelChainMechanics === true
-                        ? { enableLevelChainMechanics: true }
-                        : {}),
-                      twoLevelMechanicsAuthority:
-                        workerHierarchyConfig.twoLevelMechanicsAuthority,
-                      twoLevelFineSubstepCount:
-                        workerHierarchyConfig.twoLevelFineSubstepCount,
-                      enablePortableSummary:
-                        workerHierarchyConfig.enablePortableSummary,
-                      enableActiveNodeIndex:
-                        workerHierarchyConfig.enableActiveNodeIndex,
-                      enableActiveNodeSortedIndex:
-                        workerHierarchyConfig.enableActiveNodeSortedIndex,
-                      activeNodeSortedIndexPolicyMode:
-                        workerHierarchyConfig.activeNodeSortedIndexPolicyMode,
-                      lawNeighborTraversalPolicyMode:
-                        workerHierarchyConfig.lawNeighborTraversalPolicyMode,
-                      lawNeighborCandidateReadbackMode:
-                        workerHierarchyConfig.lawNeighborCandidateReadbackMode,
-                      enableLawQueue: workerHierarchyConfig.enableLawQueue,
-                      enableLawNeighborCandidates:
-                        workerHierarchyConfig.enableLawNeighborCandidates,
-                      enableCrossLevelCoupling:
-                        workerHierarchyConfig.enableCrossLevelCoupling,
-                      enablePhaseVolumeMigration:
-                        workerHierarchyConfig.enablePhaseVolumeMigration,
-                      boxDimsM: Array.isArray(boxDimsM) ? [...boxDimsM] : boxDimsM,
-                      dt,
-                      gravityMPerS2: Array.isArray(gravityMPerS2)
-                        ? [...gravityMPerS2]
-                        : gravityMPerS2,
-                      cflFactor,
-                      ...(scheduleResidentStepOptionsRefreshRequired
-                        && scheduleResidentStepOptions
-                        ? {
-                            residentStepOptions:
-                              scheduleResidentStepOptions
-                          }
-                        : {})
-                    }
-                  }
-                }
-              }
-            }
-          });
-          const scheduleTerminal = await waitForWorkerLaneScheduleTerminal({
-            scheduleId,
-            laneId,
-            timeoutMs: scheduleTimeoutMs + 5000
-          });
-          workerLanePageTiming.scheduleTerminalReceivedAtMs = nowMs();
-          const scheduleResult =
-            scheduleTerminal?.residentScheduleResult ?? null;
-          if (
-            scheduleTerminal?.status
-              !== 'worker-offscreen-resident-schedule-on-presentation-device-completed'
-            || scheduleResult?.scheduleId !== scheduleId
-          ) {
-            // The lane may still be mid-schedule (timeout) or in an unknown
-            // retained state. Poison it so the next attempt seeds a fresh lane.
-            laneState.poisoned = true;
-            throw workerLaneFallbackError(
-              workerLaneFailClosedReasonFromStatus(scheduleTerminal),
-              scheduleTerminal?.errorMessage
-                ?? scheduleTerminal?.residentScheduleError?.message
-                ?? scheduleTerminal?.reason
-                ?? 'worker lane schedule did not reach a completed terminal envelope'
-            );
-          }
-          return scheduleResult;
-        }
-        });
-      workerLanePageTiming.authorityCommitCompletedAtMs = nowMs();
-      const committedThermalPotential =
-        workerLaneAuthority.scheduleResult?.thermalPotential ?? null;
-      laneState.pendingThermalPotential =
-        committedThermalPotential?.candidate ?? null;
-      if (committedThermalPotential) {
-        const observedHits = Number(committedThermalPotential.cumulativeConsumerHits);
-        if (
-          committedThermalPotential.cumulativeConsumerHits != null
-          && Number.isFinite(observedHits)
-          && observedHits >= 0
-        ) {
-          laneState.lastThermalPotentialCumulativeConsumerHits = Math.max(
-            Number(laneState.lastThermalPotentialCumulativeConsumerHits) || 0,
-            observedHits
-          );
-        }
-        const g6Status = Object.freeze({
-          enabled: true,
-          scheduleId,
-          ordinal: committedThermalPotential.ordinal ?? 0,
-          adopted: committedThermalPotential.adopted === true,
-          status: committedThermalPotential.status ?? null,
-          cumulativeConsumerHits:
-            committedThermalPotential.cumulativeConsumerHits
-            ?? laneState.lastThermalPotentialCumulativeConsumerHits
-            ?? 0,
-          hasCandidate: Boolean(committedThermalPotential.candidate)
-        });
-        scene.userData.sphThermalPotentialStatus = g6Status;
-        globalThis.__ulgThermalPotentialStatus = g6Status;
-      }
-      const workerArchStatus = workerLaneAuthority.scheduleResult?.architectureStatus ?? null;
-      if (workerArchStatus) {
-        scene.userData.sphArchitectureStatus = workerArchStatus;
-        scene.userData.sphA2IncrementalSpatialStatus = workerArchStatus.a2IncrementalSpatial ?? null;
-        scene.userData.sphA3RegionalClosureStatus = workerArchStatus.a3RegionalClosure ?? null;
-        scene.userData.sphA4GasResponseStatus = workerArchStatus.a4GasResponse ?? null;
-        scene.userData.sphA5SolidStatus = workerArchStatus.a5Solid ?? null;
-        globalThis.__ulgArchitectureStatus = workerArchStatus;
-        if (workerArchStatus.a2IncrementalSpatial) {
-          globalThis.__ulgA2IncrementalSpatialStatus = workerArchStatus.a2IncrementalSpatial;
-        }
-        if (workerArchStatus.a3RegionalClosure) {
-          globalThis.__ulgA3RegionalClosureStatus = workerArchStatus.a3RegionalClosure;
-        }
-        if (workerArchStatus.a3ThermalRegionalClosure) {
-          globalThis.__ulgA3ThermalRegionalClosureStatus = workerArchStatus.a3ThermalRegionalClosure;
-        }
-        if (workerArchStatus.a4GasResponse) {
-          globalThis.__ulgA4GasResponseStatus = workerArchStatus.a4GasResponse;
-        }
-        if (workerArchStatus.a5Solid) {
-          globalThis.__ulgA5SolidStatus = workerArchStatus.a5Solid;
-        }
-        if (workerArchStatus.triadA4) {
-          scene.userData.sphTriadA4ClosureStatus = workerArchStatus.triadA4;
-          globalThis.__ulgTriadA4ClosureStatus = workerArchStatus.triadA4;
-        }
-        if (workerArchStatus.dynamicHierarchyLod) {
-          scene.userData.sphDynamicHierarchyLodStatus = workerArchStatus.dynamicHierarchyLod;
-          globalThis.__ulgDynamicHierarchyLodStatus = workerArchStatus.dynamicHierarchyLod;
-        }
-        if (workerArchStatus.scaleAtlas) {
-          scene.userData.sphScaleAtlasStatus = workerArchStatus.scaleAtlas;
-          globalThis.__ulgScaleAtlasStatus = workerArchStatus.scaleAtlas;
-        }
-        if (workerArchStatus.implicitThermal) {
-          scene.userData.sphImplicitThermalStatus = workerArchStatus.implicitThermal;
-          globalThis.__ulgImplicitThermalStatus = workerArchStatus.implicitThermal;
-        }
-        if (workerArchStatus.lawDagEpoch) {
-          scene.userData.sphLawDagEpochStatus = workerArchStatus.lawDagEpoch;
-          globalThis.__ulgLawDagEpochStatus = workerArchStatus.lawDagEpoch;
-        }
-        if (workerArchStatus.lawEnvelopeWatch) {
-          scene.userData.sphLawEnvelopeWatchStatus = workerArchStatus.lawEnvelopeWatch;
-          globalThis.__ulgLawEnvelopeWatchStatus = workerArchStatus.lawEnvelopeWatch;
-        }
-        if (workerArchStatus.representativeParticles) {
-          scene.userData.sphRepresentativeParticlesStatus = workerArchStatus.representativeParticles;
-          globalThis.__ulgRepresentativeParticlesStatus = workerArchStatus.representativeParticles;
-        }
-        if (workerArchStatus.chainDeepening) {
-          scene.userData.sphChainDeepeningStatus = workerArchStatus.chainDeepening;
-          globalThis.__ulgChainDeepeningStatus = workerArchStatus.chainDeepening;
-        }
-        if (workerArchStatus.nuclearCherenkov) {
-          scene.userData.sphNuclearCherenkovStatus = workerArchStatus.nuclearCherenkov;
-          globalThis.__ulgNuclearCherenkovStatus = workerArchStatus.nuclearCherenkov;
-        }
-      }
-      // A6 warm browser WASM/WebGPU closure bridge: adopt any finished
-      // background Eshkol/MoonLab derivations at this schedule boundary and
-      // dispatch deduplicated non-blocking EOS stiffness misses over G5
-      // reservations without ever stalling the physics cadence.
-      if (typeof Worker === 'function' && globalThis.__ulgDisableA6Bridge !== true) {
-        const resolvedA6RelayUrl = String(a6PeerRelayUrl || '').trim();
-        const resolvedA6RoomId = String(a6PeerRoomId || '').trim() || undefined;
-        const peerComputeNetMgr = residentAuthorityHost?.networkManager ?? null;
-        if (
-          globalThis.__ulgDisableA6PeerMesh !== true
-          && (typeof BroadcastChannel === 'function' || resolvedA6RelayUrl || peerComputeNetMgr)
-        ) {
-          laneState.a6PeerMesh ??= startLiveClientDerivationPeerMesh({
-            peerId: `${laneId}`,
-            nodeId: `client-${laneId}`,
-            ...(resolvedA6RelayUrl ? { relayUrl: resolvedA6RelayUrl } : {}),
-            ...(resolvedA6RoomId ? { roomId: resolvedA6RoomId } : {}),
-            ...(Array.isArray(a6PeerIceServers) && a6PeerIceServers.length > 0 ? { rtcIceServers: a6PeerIceServers } : {}),
-            ...(a6PeerIceTransportPolicy ? { iceTransportPolicy: a6PeerIceTransportPolicy } : {}),
-            ...(peerComputeNetMgr ? { networkManager: peerComputeNetMgr } : {})
-          });
-        }
-        const activePeerRequester = globalThis.__ulgA6PeerRequester
-          ?? laneState.a6PeerMesh?.getActiveRequester?.()
-          ?? null;
-        laneState.a6Bridge ??= createWarmClosureMissBridge({
-          maxInFlight: 4,
-          peerRequester: activePeerRequester,
-          requireRemotePeer: Boolean(resolvedA6RelayUrl),
-          onPeerExhaustion: resolvedA6RelayUrl ? 'debt' : 'local-warm-worker',
-          scope: `${laneId}:a6-closure`,
-          onStateCommit: (delta) => {
-            laneState.lastA6CommitDelta = delta;
-          }
-        });
-        laneState.a6Bridge.setPeerRequester?.(activePeerRequester);
-        if (activePeerRequester && laneState.a6Bridge.getStatus().remoteDebtCount > 0) {
-          laneState.a6Bridge.retryRemoteDebt?.({ scheduleId });
-        }
-        const a6Adoption = laneState.a6Bridge.adoptPendingAtScheduleBoundary({ scheduleId });
-        if (a6Adoption?.adoptedTriadBundles?.length > 0) {
-          laneState.pendingTriadClosureAdoptions ??= [];
-          for (const bundle of a6Adoption.adoptedTriadBundles) {
-            if (bundle?.materialKey && bundle?.packedData) {
-              laneState.pendingTriadClosureAdoptions.push(bundle);
-            }
-          }
-        }
-        if (a6Adoption?.adoptedEosStiffnessBundles?.length > 0) {
-          laneState.pendingEosStiffnessAdoptions ??= [];
-          for (const bundle of a6Adoption.adoptedEosStiffnessBundles) {
-            if (bundle?.packedData) {
-              laneState.pendingEosStiffnessAdoptions.push(bundle);
-            }
-          }
-        }
-        const missNeeded = committedThermalPotential?.status === 'no-valid-fit'
-          || (committedThermalPotential && !committedThermalPotential.adopted)
-          || (laneState.a6Bridge.getStatus().stats.dispatched === 0
-            && Boolean(scheduleResidentStepOptions?.implicitPressure));
-        if (missNeeded && currentMaterialProperties && typeof currentMaterialProperties === 'object') {
-          for (const [matKey, props] of Object.entries(currentMaterialProperties)) {
-            const liq = props?.phases?.find((phase) => phase?.name === 'liquid' && Number(phase?.densityKgPerM3) > 0);
-            if (!liq) continue;
-            const rho0 = Number(liq.densityKgPerM3);
-            const cSound = Number(liq.soundSpeedMPerS) > 0 ? Number(liq.soundSpeedMPerS) : 1480;
-            laneState.a6Bridge.requestEosStiffnessClosureMiss({
-              missKey: `scene-eos:${matKey}:${rho0}:${cSound}`,
-              restDensityKgPerM3: rho0,
-              soundSpeedMPerS: cSound,
-              scheduleId
-            });
-            break;
-          }
-        }
-        // Dispatch non-blocking MoonLab + Eshkol Triad 5-slot closure synthesis
-        // (Helmholtz a(T,v), Solid Psi(J,T), Transport k/mu/D) for active scene
-        // materials not yet adopted on this lane (bounded to 2 dispatches per
-        // schedule so cold synthesis never bursts or stalls physics).
-        if (currentMaterialProperties && typeof currentMaterialProperties === 'object') {
-          laneState.triadRequestedMaterials ??= new Set();
-          let dispatchedTriadThisSchedule = 0;
-          for (const [matKey, props] of Object.entries(currentMaterialProperties)) {
-            if (dispatchedTriadThisSchedule >= 2) break;
-            if (laneState.triadRequestedMaterials.has(matKey)) continue;
-            const molarMassKgPerMol = Number(props?.molarMassKgPerMol);
-            const phases = Array.isArray(props?.phases) ? props.phases : [];
-            const refPhase = phases.find((p) => p?.name === 'solid' && Number(p?.densityKgPerM3) > 0)
-              ?? phases.find((p) => p?.name === 'liquid' && Number(p?.densityKgPerM3) > 0)
-              ?? phases.find((p) => Number(p?.densityKgPerM3) > 0);
-            const refDensityKgPerM3 = Number(refPhase?.densityKgPerM3);
-            if (!(molarMassKgPerMol > 0) || !(refDensityKgPerM3 > 0)) continue;
-            const atomsPerFormula = Math.max(1, Number(props?.atomsPerFormula) || 1);
-            const meltTemperatureK = Number(props?.meltingPointK ?? props?.meltTemperatureK) > 20
-              ? Number(props.meltingPointK ?? props.meltTemperatureK)
-              : 1000;
-            const debyeTemperatureK = Number(props?.debyeTemperatureK) > 20
-              ? Number(props.debyeTemperatureK)
-              : Math.max(80, Math.min(1200, meltTemperatureK * 0.35));
-            const cohesiveEnergyEvPerAtom = Number(props?.cohesiveEnergyEvPerAtom) > 0.05
-              ? Number(props.cohesiveEnergyEvPerAtom)
-              : Math.max(0.25, Math.min(12, meltTemperatureK * 0.0028));
-            const molecularDiameterM = Number(props?.molecularDiameterM) > 1e-11
-              ? Number(props.molecularDiameterM)
-              : Math.max(2.0e-10, Math.min(8.0e-10, Math.cbrt(molarMassKgPerMol / (6.02214076e23 * refDensityKgPerM3))));
-            laneState.triadRequestedMaterials.add(matKey);
-            laneState.a6Bridge.requestTriadClosureSynthesisMiss({
-              missKey: `scene-triad:${matKey}`,
-              material: matKey,
-              molarMassKgPerMol,
-              atomsPerFormula,
-              cohesiveEnergyEvPerAtom,
-              debyeTemperatureK,
-              molecularDiameterM,
-              refDensityKgPerM3,
-              meltTemperatureK,
-              temperatureRangeK: [200, Math.max(1200, Math.min(3500, meltTemperatureK * 1.8))],
-              qubits: 4,
-              runQuantumProbe: true,
-              scheduleId
-            });
-            dispatchedTriadThisSchedule += 1;
-          }
-        }
-        const a6Status = laneState.a6Bridge.getStatus();
-        const a6PeerMeshStatus = laneState.a6PeerMesh?.getStatus?.() ?? null;
-        scene.userData.sphA6ClosureBridgeStatus = a6Status;
-        scene.userData.sphA6PeerMeshStatus = a6PeerMeshStatus;
-        globalThis.__ulgA6ClosureBridgeStatus = a6Status;
-        globalThis.__ulgA6PeerMeshStatus = a6PeerMeshStatus;
-      }
-    } catch (error) {
-      if (
-        predecessorTargetScheduleRequestId != null
-        || workerScheduleDispatched
-      ) {
-        laneState.inFlightDynamicLawTargetScheduleRequestId = null;
-        laneState.poisoned = true;
-      }
-      laneState.pendingThermalPotential = null;
-      throw error;
-    }
-    // Presentation is a consumer of committed state, never an admission
-    // mechanism. The schedule result above has already crossed the worker
-    // terminal queue fence, ComputeManager lease completion, and StateManager
-    // commit. Release the exact terminal candidate only now. Particle mode
-    // waits for its already-cheap draw; true-isosurface mode waits only until
-    // the worker has captured/enqueued the immutable source. Field/MC/draw are
-    // an asynchronous consumer and never serialize the next physics schedule.
-    let committedPresentation = null;
-    if (renderRequest) {
-      try {
-        const presentationAdmission =
-          bridge.presentCommittedResidentScheduleCandidate?.({
-            workerLaneAuthority,
-            reason: 'worker-lane-state-manager-committed-presentation'
-          }) || null;
-        workerLanePageTiming.presentationAdmissionPostedAtMs = nowMs();
-        if (
-          presentationAdmission?.status
-            === 'state-manager-committed-resident-schedule-presentation-admission-posted'
-        ) {
-          const terminal = workerLaneAuthority.scheduleResult;
-          committedPresentation = await waitForWorkerLaneCommittedPresentation({
-            scheduleId,
-            laneId,
-            stateKey,
-            storageGeneration:
-              terminal?.finalEpochIdentity?.storageGeneration ?? null,
-            physicsTick: terminal?.finalEpochIdentity?.physicsTick ?? null,
-            completedStepCount: terminal?.completedStepCount ?? null
-          });
-          workerLanePageTiming.presentationTerminalReceivedAtMs = nowMs();
-          if (!committedPresentation) {
-            committedPresentation = {
-              schema:
-                'peercompute.ulg.presentation-worker-committed-resident-schedule-presentation.v0',
-              status:
-                'state-manager-committed-resident-schedule-presentation-timeout',
-              scheduleId,
-              laneId,
-              stateKey,
-              stateManagerCommittedPresentation: false
-            };
-          }
-        } else {
-          committedPresentation = presentationAdmission || {
-            schema:
-              'peercompute.ulg.presentation-worker-committed-resident-schedule-presentation.v0',
-            status:
-              'state-manager-committed-resident-schedule-presentation-blocked-unavailable',
-            scheduleId,
-            laneId,
-            stateKey,
-            stateManagerCommittedPresentation: false
-          };
-        }
-      } catch (presentationError) {
-        // Physics authority is already committed and cannot be rolled back.
-        // Seal the presentation failure on the execution so mounted autoplay
-        // stops chaining, but NEVER enter the worker-lane/direct fallback path
-        // from this post-commit consumer failure.
-        committedPresentation = {
-          schema:
-            'peercompute.ulg.presentation-worker-committed-resident-schedule-presentation.v0',
-          status:
-            'state-manager-committed-resident-schedule-presentation-failed-after-commit',
-          scheduleId,
-          laneId,
-          stateKey,
-          stateManagerCommittedPresentation: false,
-          errorName: presentationError instanceof Error
-            ? presentationError.name
-            : null,
-          errorMessage: presentationError instanceof Error
-            ? presentationError.message
-            : String(presentationError)
-        };
-      }
-      markResidentStepsProgress(
-        committedPresentation?.stateManagerCommittedPresentation === true
-          ? (
-              committedPresentation?.status
-                === ULG_WORKER_OFFSCREEN_RESIDENT_ISOSURFACE_PRESENTATION_ENQUEUED_STATUS
-                ? 'resident-steps-worker-lane-committed-isosurface-enqueued'
-                : 'resident-steps-worker-lane-committed-presentation-complete'
-            )
-          : 'resident-steps-worker-lane-committed-presentation-blocked',
-        {
-          laneId,
-          stateKey,
-          scheduleId,
-          presentationStatus: committedPresentation?.status ?? null,
-          presentationSphStep: committedPresentation?.sphStep ?? null
-        }
-      );
-    }
-    const scheduleResult = workerLaneAuthority.scheduleResult;
-    const executionRouteAdmission =
-      workerLaneAuthority.executionRouteAdmission ?? null;
-    const admittedPredecessorConsumption =
-      executionRouteAdmission?.predecessorTargetTokenConsumption ?? null;
-    const dynamicReactionTransitionAdmitted =
-      admittedPredecessorConsumption?.configurationContinuityMode
-        === 'prospective-reaction-dormant-to-executing';
-    if (
-      dynamicReactionTransitionAdmitted
-        !== dynamicReactionTransitionScheduled
-    ) {
-      laneState.poisoned = true;
-      throw workerLaneFallbackError(
-        'dynamic-reaction-transition-admission-mismatch',
-        dynamicReactionTransitionScheduled
-          ? 'the scheduled dormant-to-executing successor was not admitted by the serialized worker route'
-          : 'the worker admitted an unrequested dormant-to-executing successor'
-      );
-    }
-    if (dynamicReactionTransitionAdmitted) {
-      const outerConsumption =
-        workerLaneAuthority.predecessorTargetTokenConsumption ?? null;
-      const stateManagerConsumption =
-        workerLaneAuthority.predecessorTargetTokenStateManagerConsumption
-          ?.warmEntry?.payload
-        ?? null;
-      const admittedTargetAuthority =
-        executionRouteAdmission?.targetScheduleAuthority ?? null;
-      const admittedReactionTransition =
-        admittedTargetAuthority?.predecessorDynamicLawTransition ?? null;
-      const phaseCarrierTransition =
-        executionRouteAdmission?.receipt
-          ?.phaseCarrierOneToFourTransition
-        ?? null;
-      const transitionFingerprint =
-        admittedPredecessorConsumption
-          .prospectiveDynamicLawTransitionFingerprint
-        ?? null;
-      const sourcePhaseLaneCount =
-        admittedPredecessorConsumption.sourcePhaseLaneCount;
-      const oneToFourCarrierTransitionRequired =
-        sourcePhaseLaneCount === 1;
-      const admittedParticleCardinality =
-        executionRouteAdmission?.particleCardinality ?? null;
-      const transitionAdmissionFailures = [];
-      if (
-        workerLaneAuthority.status
-          !== 'state-manager-committed-worker-schedule'
-      ) {
-        transitionAdmissionFailures.push('state-manager-commit');
-      }
-      if (executionRouteAdmission.route !== 'canonical-schroeder') {
-        transitionAdmissionFailures.push('canonical-route');
-      }
-      if (
-        admittedTargetAuthority?.writerSet?.reaction !== true
-        || executionRouteAdmission?.activationReceipt?.reaction !== true
-        || scheduleResult.lawActivationReceipt?.reaction !== true
-      ) {
-        transitionAdmissionFailures.push('reaction-execution');
-      }
-      if (
-        admittedReactionTransition?.kind
-          !== SCHROEDER_PROSPECTIVE_DYNAMIC_LAW_TRANSITION_KIND
-        || admittedReactionTransition?.sourceConfiguration?.writerSet
-          ?.reaction !== false
-        || admittedReactionTransition?.targetConfiguration?.writerSet
-          ?.reaction !== true
-        || admittedReactionTransition?.transitionFingerprint
-          !== transitionFingerprint
-        || admittedReactionTransition?.shadowOnly
-          !== SCHROEDER_DYNAMIC_LAW_ROUTING_SHADOW_ONLY
-        || admittedReactionTransition?.routingAuthority
-          !== SCHROEDER_DYNAMIC_LAW_ROUTING_AUTHORITY
-        || admittedReactionTransition?.executionGating
-          !== SCHROEDER_DYNAMIC_LAW_ROUTING_EXECUTION_GATE
-      ) {
-        transitionAdmissionFailures.push('presealed-transition');
-      }
-      for (const [label, consumption] of [
-        ['worker-consumption', admittedPredecessorConsumption],
-        ['outer-consumption', outerConsumption],
-        ['state-manager-consumption', stateManagerConsumption]
-      ]) {
-        if (
-          consumption?.configurationContinuityMode
-            !== 'prospective-reaction-dormant-to-executing'
-          || consumption?.prospectiveDynamicLawTransitionFingerprint
-            !== transitionFingerprint
-          || consumption?.shadowOnly
-            !== SCHROEDER_DYNAMIC_LAW_ROUTING_SHADOW_ONLY
-          || consumption?.routingAuthority
-            !== SCHROEDER_DYNAMIC_LAW_ROUTING_AUTHORITY
-          || consumption?.executionGating
-            !== SCHROEDER_DYNAMIC_LAW_ROUTING_EXECUTION_GATE
-        ) {
-          transitionAdmissionFailures.push(label);
-        }
-      }
-      if (
-        stateManagerConsumption?.consumedBeforeLeaseAcquisition !== true
-        || stateManagerConsumption?.consumedBeforeGpuWork !== true
-        || admittedPredecessorConsumption.consumedBeforeRouteSelection
-          !== true
-        || admittedPredecessorConsumption.consumedBeforeGpuWork !== true
-      ) {
-        transitionAdmissionFailures.push('one-use-token-ordering');
-      }
-      if (oneToFourCarrierTransitionRequired) {
-        if (
-          phaseCarrierTransition?.status
-            !== 'phase-carrier-one-to-four-adopted-terminal-fence-satisfied'
-          || phaseCarrierTransition?.trigger
-            !== 'authenticated-dynamic-reaction-successor'
-          || phaseCarrierTransition?.routingAuthority !== true
-          || phaseCarrierTransition?.dynamicLawRoutingAuthority !== true
-          || phaseCarrierTransition?.sourcePhaseCarrierPlan?.phaseLaneCount
-            !== 1
-          || phaseCarrierTransition?.terminalPhaseCarrierPlan?.phaseLaneCount
-            !== 4
-          || phaseCarrierTransition?.terminalParticleCount
-            !== phaseCarrierTransition?.sourceParticleCount * 4
-          || phaseCarrierTransition?.fullParticleReadbackPerformed !== false
-          || phaseCarrierTransition?.mapAsyncCount !== 0
-          || phaseCarrierTransition?.readbackBytes !== 0
-          || phaseCarrierTransition?.terminalFenceSatisfied !== true
-          || phaseCarrierTransition?.supersededSourceRetired !== true
-        ) {
-          transitionAdmissionFailures.push(
-            'one-to-four-carrier-transition'
-          );
-        }
-      } else if (
-        sourcePhaseLaneCount !== 4
-        || phaseCarrierTransition != null
-        || admittedParticleCardinality?.sourceParticleCount
-          !== admittedParticleCardinality?.targetParticleCount
-        || laneState.terminalPhaseLaneCount !== 4
-      ) {
-        transitionAdmissionFailures.push(
-          'preexisting-four-carrier-topology'
-        );
-      }
-      if (transitionAdmissionFailures.length > 0) {
-        laneState.poisoned = true;
-        throw workerLaneFallbackError(
-          'dynamic-reaction-transition-incomplete-after-commit',
-          `the committed successor omitted exact authority: ${[
-            ...new Set(transitionAdmissionFailures)
-          ].join(', ')}`
-        );
-      }
-      laneState.dynamicReactionActivation = Object.freeze({
-        state: 'active',
-        transitionFingerprint,
-        committedScheduleId: scheduleId
-      });
-      laneState.dynamicReactionActivationReceipt = Object.freeze({
-        schema:
-          'peercompute.ulg.sph-scene-dynamic-reaction-activation.v0',
-        status:
-          'dynamic-reaction-activation-consumed-and-admitted',
-        predecessorScheduleId:
-          admittedPredecessorConsumption.predecessorScheduleId ?? null,
-        consumerScheduleId: scheduleId,
-        targetScheduleRequestId:
-          admittedPredecessorConsumption.targetScheduleRequestId ?? null,
-        configurationContinuityMode:
-          admittedPredecessorConsumption.configurationContinuityMode,
-        transitionKind: admittedReactionTransition.kind,
-        transitionFingerprint,
-        route: executionRouteAdmission.route,
-        routeTransition:
-          executionRouteAdmission.receipt?.transition ?? null,
-        reactionExecution: true,
-        sourceParticleCount:
-          phaseCarrierTransition?.sourceParticleCount
-          ?? admittedParticleCardinality?.sourceParticleCount
-          ?? null,
-        terminalParticleCount:
-          phaseCarrierTransition?.terminalParticleCount
-          ?? admittedParticleCardinality?.targetParticleCount
-          ?? null,
-        sourcePhaseLaneCount,
-        terminalPhaseLaneCount: 4,
-        phaseCarrierTopologyAuthority: oneToFourCarrierTransitionRequired
-          ? 'authenticated-one-to-four-materialization'
-          : 'preexisting-four-carrier-plan',
-        phaseCarrierTrigger: phaseCarrierTransition?.trigger ?? null,
-        phaseCarrierMapAsyncCount:
-          phaseCarrierTransition?.mapAsyncCount ?? 0,
-        phaseCarrierReadbackBytes:
-          phaseCarrierTransition?.readbackBytes ?? 0,
-        terminalGpuFenceSatisfied:
-          scheduleResult.gpuFence?.fenceSatisfied === true,
-        stateManagerCommitted: true,
-        consumedBeforeLeaseAcquisition: true,
-        consumedBeforeRouteSelection: true,
-        consumedBeforeGpuWork: true,
-        shadowOnly: SCHROEDER_DYNAMIC_LAW_ROUTING_SHADOW_ONLY,
-        routingAuthority: SCHROEDER_DYNAMIC_LAW_ROUTING_AUTHORITY,
-        executionGating: SCHROEDER_DYNAMIC_LAW_ROUTING_EXECUTION_GATE
-      });
-    }
-    if (
-      admittedPredecessorConsumption?.configurationContinuityMode
-        === 'prospective-retained-product-gas-boundary-actionable'
-    ) {
-      const outerConsumption =
-        workerLaneAuthority.predecessorTargetTokenConsumption ?? null;
-      const stateManagerConsumption =
-        workerLaneAuthority.predecessorTargetTokenStateManagerConsumption
-          ?.warmEntry?.payload
-        ?? null;
-      const admittedProductTransition =
-        executionRouteAdmission?.targetScheduleAuthority
-          ?.predecessorDynamicLawTransition
-        ?? null;
-      const predecessorWriterEvidence =
-        executionRouteAdmission?.targetScheduleAuthority
-          ?.predecessorDynamicLawObservation?.prospectiveWriterEvidence
-        ?? null;
-      laneState.retainedProductGasTransitionReceipt = Object.freeze({
-        schema:
-          'peercompute.ulg.sph-scene-retained-product-gas-transition.v0',
-        status:
-          'retained-product-gas-transition-consumed-and-admitted',
-        predecessorScheduleId:
-          admittedPredecessorConsumption.predecessorScheduleId ?? null,
-        consumerScheduleId:
-          admittedPredecessorConsumption.consumerScheduleId ?? null,
-        targetScheduleRequestId:
-          admittedPredecessorConsumption.targetScheduleRequestId ?? null,
-        configurationContinuityMode:
-          admittedPredecessorConsumption.configurationContinuityMode,
-        prospectiveDynamicLawTransitionFingerprint:
-          admittedPredecessorConsumption
-            .prospectiveDynamicLawTransitionFingerprint ?? null,
-        transitionKind: admittedProductTransition?.kind ?? null,
-        transitionLawFamily: admittedProductTransition?.lawFamily ?? null,
-        transitionActivationPolicy:
-          admittedProductTransition?.activationPolicy ?? null,
-        transitionFingerprint:
-          admittedProductTransition?.transitionFingerprint ?? null,
-        transitionSourceReaction:
-          admittedProductTransition?.sourceConfiguration?.writerSet?.reaction
-            === true,
-        transitionTargetReaction:
-          admittedProductTransition?.targetConfiguration?.writerSet?.reaction
-            === true,
-        transitionSourceGasBoundaryActionable:
-          admittedProductTransition?.sourceConfiguration?.writerSet
-            ?.gasBoundaryActionable === true,
-        transitionTargetGasBoundaryActionable:
-          admittedProductTransition?.targetConfiguration?.writerSet
-            ?.gasBoundaryActionable === true,
-        transitionSourceMechanicsFieldViews:
-          admittedProductTransition?.sourceConfiguration?.writerSet
-            ?.mechanicsFieldViews === true,
-        transitionTargetMechanicsFieldViews:
-          admittedProductTransition?.targetConfiguration?.writerSet
-            ?.mechanicsFieldViews === true,
-        transitionSourceMaxFutureSubsteps:
-          admittedProductTransition?.sourceConfiguration?.motionEnvelope
-            ?.maxFutureSubsteps ?? null,
-        transitionTargetMaxFutureSubsteps:
-          admittedProductTransition?.targetConfiguration?.motionEnvelope
-            ?.maxFutureSubsteps ?? null,
-        transitionShadowOnly: admittedProductTransition?.shadowOnly === true,
-        transitionRoutingAuthority:
-          admittedProductTransition?.routingAuthority === true,
-        transitionExecutionGating:
-          admittedProductTransition?.executionGating ?? null,
-        predecessorWriterEvidenceStatus:
-          predecessorWriterEvidence?.status ?? null,
-        predecessorWriterGasBoundaryActionable:
-          predecessorWriterEvidence?.gasBoundaryActionable === true,
-        predecessorProductEventBufferRetained:
-          predecessorWriterEvidence?.productEventBufferRetained === true,
-        predecessorProductEventRowCount:
-          predecessorWriterEvidence?.productEventRowCount ?? null,
-        predecessorArenaIdentity:
-          predecessorWriterEvidence?.productHistoryArenaIdentity == null
-            ? null
-            : { ...predecessorWriterEvidence.productHistoryArenaIdentity },
-        predecessorTerminalGpuFenceSatisfied:
-          predecessorWriterEvidence?.terminalGpuFenceSatisfied === true,
-        predecessorScheduleCancelled:
-          predecessorWriterEvidence?.scheduleCancelled === true,
-        conservativeActivationRequired:
-          admittedPredecessorConsumption.conservativeActivationRequired
-            === true,
-        gasBoundaryActionable:
-          scheduleResult.lawActivationReceipt?.gasBoundaryActionable === true,
-        mechanicsFieldViews:
-          scheduleResult.lawActivationReceipt?.mechanicsFieldViews === true,
-        terminalGpuFenceSatisfied:
-          scheduleResult.gpuFence?.fenceSatisfied === true,
-        stateManagerConsumptionStatus:
-          stateManagerConsumption?.status ?? null,
-        outerConsumptionStatus: outerConsumption?.status ?? null,
-        consumedBeforeLeaseAcquisition:
-          stateManagerConsumption?.consumedBeforeLeaseAcquisition === true,
-        consumedBeforeRouteSelection:
-          admittedPredecessorConsumption.consumedBeforeRouteSelection === true,
-        consumedBeforeGpuWork: Boolean(
-          stateManagerConsumption?.consumedBeforeGpuWork === true
-          && admittedPredecessorConsumption.consumedBeforeGpuWork === true
-        ),
-        shadowOnly: admittedPredecessorConsumption.shadowOnly === true,
-        routingAuthority:
-          admittedPredecessorConsumption.routingAuthority === true,
-        executionGating:
-          admittedPredecessorConsumption.executionGating ?? null
-      });
-    }
-    laneState.inFlightDynamicLawTargetScheduleRequestId = null;
-    laneState.pendingTargetScheduleAuthority =
-      executionRouteAdmission?.targetScheduleAuthority ?? null;
-    laneState.pendingDynamicLawObservation =
-      executionRouteAdmission?.nextScheduleLawActivationObservation ?? null;
-    if (executionRouteAdmission?.targetLineage) {
-      laneState.terminalLineage = {
-        ...executionRouteAdmission.targetLineage
-      };
-    }
-    const admittedTargetParticleCount = Number(
-      executionRouteAdmission?.particleCardinality?.targetParticleCount
-    );
-    if (
-      Number.isSafeInteger(admittedTargetParticleCount)
-      && admittedTargetParticleCount > 0
-    ) {
-      laneState.terminalParticleCount = admittedTargetParticleCount;
-    }
-    const terminalPhaseLaneCount = Number(
-      executionRouteAdmission?.receipt?.phaseCarrierOneToFourTransition
-        ?.terminalPhaseCarrierPlan?.phaseLaneCount
-      ?? laneState.terminalPhaseLaneCount
-    );
-    if ([1, 4].includes(terminalPhaseLaneCount)) {
-      laneState.terminalPhaseLaneCount = terminalPhaseLaneCount;
-    }
-    scene.userData.sphDynamicReactionActivation = Object.freeze({
-      schema:
-        'peercompute.ulg.sph-scene-dynamic-reaction-activation-state.v0',
-      status: !laneState.dynamicReactionRoutingAllowed
-        ? 'dynamic-reaction-routing-not-requested'
-        : laneState.dynamicReactionActivation.state === 'active'
-          ? 'dynamic-reaction-execution-active-and-retained'
-          : 'dynamic-reaction-dormant-awaiting-authenticated-observation',
-      laneId,
-      stateKey,
-      scheduleId,
-      active: laneState.dynamicReactionActivation.state === 'active',
-      transitionFingerprint:
-        laneState.dynamicReactionActivation.transitionFingerprint,
-      committedScheduleId:
-        laneState.dynamicReactionActivation.committedScheduleId,
-      terminalParticleCount: laneState.terminalParticleCount,
-      terminalPhaseLaneCount: laneState.terminalPhaseLaneCount,
-      currentRoute: executionRouteAdmission?.route ?? null,
-      activationReceipt:
-        laneState.dynamicReactionActivationReceipt == null
-          ? null
-          : { ...laneState.dynamicReactionActivationReceipt }
-    });
-    const completedStepCount = Math.max(
-      0,
-      Math.floor(Number(scheduleResult.completedStepCount) || 0)
-    );
-    const dtS = Number(dt) || 0;
-    // This point is strictly after the schedule's terminal GPU fence,
-    // ComputeManager lease completion, StateManager commit, and the exact
-    // dynamic-law successor checks above. Diagnostic counters therefore
-    // describe committed lane history and can never admit physics authority.
-    commitWorkerLaneSpatialKeyChurnCumulativeTotals({
-      totals: laneState.spatialKeyChurnCumulativeTotals,
-      observation: scheduleResult.spatialKeyChurnObservation ?? null,
-      requested: spatialKeyChurnProfileRequested === true,
-      scheduleId,
-      laneId,
-      stateKey,
-      authorityStatus: workerLaneAuthority?.status ?? null,
-      terminalFenceSatisfied:
-        scheduleResult.gpuFence?.fenceSatisfied === true,
-      terminalFenceAuthorityAdmissionReady:
-        scheduleResult.gpuFence?.authorityAdmissionReady === true
-    });
-    laneState.completedStepTotal += completedStepCount;
-    laneState.simTimeS += completedStepCount * dtS;
-    workerLanePageTiming.laneExecutionReturnedAtMs = nowMs();
-    markResidentStepsProgress('resident-steps-worker-lane-schedule-complete', {
-      laneId,
-      scheduleId,
-      completedStepCount,
-      requestedStepCount: scheduleResult.requestedStepCount ?? requestedStepCount,
-      cancelled: scheduleResult.cancelled === true,
-      finalEpochIdentity: scheduleResult.finalEpochIdentity ?? null
-    });
-    return {
-      scheduleResult,
-      // executeSchedule returns only after checking this exact worker terminal
-      // state. Keep the public receipt independent of the callback-local
-      // scheduleTerminal envelope.
-      terminalStatus:
-        'worker-offscreen-resident-schedule-on-presentation-device-completed',
-      laneId,
-      stateKey,
-      scheduleId,
-      laneSeededThisSchedule,
-      seedLineage: laneState.seedLineage,
-      laneSimTimeS: laneState.simTimeS,
-      laneCompletedStepTotal: laneState.completedStepTotal,
-      particleGasLedgerActionableLatch:
-        laneState.particleGasLedgerActionableLatch === true,
-      spatialKeyChurnCumulativeTotals:
-        workerLaneSpatialKeyChurnCumulativeSnapshot(
-          laneState.spatialKeyChurnCumulativeTotals
-        ),
-      dtS,
-      retainedProductGasTransitionReceipt:
-        laneState.retainedProductGasTransitionReceipt == null
-          ? null
-          : { ...laneState.retainedProductGasTransitionReceipt },
-      dynamicReactionActivation:
-        { ...laneState.dynamicReactionActivation },
-      dynamicReactionActivationReceipt:
-        laneState.dynamicReactionActivationReceipt == null
-          ? null
-          : { ...laneState.dynamicReactionActivationReceipt },
-      workerLanePageTiming: { ...workerLanePageTiming },
-      committedPresentation,
-      workerLaneAuthority
-    };
+  async function runWorkerLaneSchroederResidentSchedule(...args) {
+    return runWorkerLaneSchroederResidentScheduleRecord(workerLaneScheduleRunnerCtx, ...args);
   }
   // Adopt the worker lane's truthful terminal envelope into the published
   // execution shape. Everything page-device or scene-publication-only is
@@ -31598,135 +21310,8 @@ export function createSphPhaseScene(container, {
     return currentWorkerOffscreenResidentStageStatus();
   }
 
-  async function runWorkerOffscreenMechanicsStageChainOnPresentationDevice({
-    reason = 'scene-api-run-mechanics-stage-chain-on-presentation-device',
-    timeoutMs = 7000,
-    laneId = 'ulg:scene:presentation-worker-mechanics-chain',
-    stateKey = 'ulg:scene:presentation-worker-mechanics-chain-state',
-    sourceSphParticleState = null,
-    sourceMlsMpmParticleState = null,
-    sourceSignature = null,
-    sourceMode = null,
-    sourceCpuStateStale = null,
-    latestResidentOutputCpuStateStale = null,
-    autoRun = false,
-    useWorkerRetainedG2pInput = false,
-    workerRetainedContinuationAdmission = null,
-    workerRetainedContinuationPlan = null
-  } = {}) {
-    const currentSphState = sourceSphParticleState
-      || sphGpuParticleState
-      || scene.userData.sphGpuParticleState
-      || null;
-    const currentMlsState = sourceMlsMpmParticleState
-      || mlsMpmGpuParticleState
-      || scene.userData.mlsMpmGpuParticleState
-      || null;
-    const chainStatus = {
-      schema: 'peercompute.ulg.presentation-worker-mechanics-stage-chain.v0',
-      status: 'worker-offscreen-mechanics-stage-chain-running',
-      reason,
-      laneId,
-      stateKey,
-      stageIds: ['p2g', 'gridUpdate', 'g2p'],
-      stages: [],
-      autoRun: Boolean(autoRun),
-      sourceSignature: sourceSignature || (
-        sphGpuParticleSignature(currentSphState) && mlsMpmGpuParticleSignature(currentMlsState)
-          ? `${sphGpuParticleSignature(currentSphState)}|${mlsMpmGpuParticleSignature(currentMlsState)}`
-          : null
-      ),
-      sourceMode: sourceMode || 'scene-cpu-state',
-      sourceStep: currentSphState?.step ?? currentMlsState?.step ?? null,
-      sourceTime: currentSphState?.time ?? currentMlsState?.time ?? null,
-      sourceCpuStateStale: sourceCpuStateStale ?? Boolean(
-        currentSphState?.cpuStateStale || currentMlsState?.cpuStateStale
-      ),
-      latestResidentOutputCpuStateStale:
-        latestResidentOutputCpuStateStale ?? null,
-      workerRetainedContinuationRequested: useWorkerRetainedG2pInput === true,
-      workerRetainedContinuationAdmissionStatus:
-        workerRetainedContinuationAdmission?.status || null,
-      workerRetainedContinuationAdmissionCommitted:
-        workerRetainedContinuationAdmission?.committed === true,
-      workerRetainedContinuationSourceHotBufferKey:
-        workerRetainedContinuationAdmission?.hotBufferKey
-        || workerRetainedContinuationPlan?.sourceHotBufferKey
-        || null,
-      workerRetainedContinuationPlanStatus:
-        workerRetainedContinuationPlan?.status || null,
-      workerRetainedContinuationUseWorkerRetainedInput:
-        workerRetainedContinuationPlan?.useWorkerRetainedInput === true
-        || useWorkerRetainedG2pInput === true,
-      authoritativeStateMutation: false,
-      statePromotionStatus: 'not-promoted-worker-local-output-awaiting-state-manager-admission',
-      statePromotionReason:
-        'presentation-worker retained output can render locally; authoritative state mutation waits for StateManager admission of worker-local retained refs',
-      updatedAtMs: nowMs(),
-      scientificValidation: false,
-      sphValidation: false,
-      fullPhysicsValidation: false
-    };
-    scene.userData.sphWorkerOffscreenResidentStageChain = chainStatus;
-    renderer.userData.sphWorkerOffscreenResidentStageChain = chainStatus;
-    if (
-      !currentSphState?.state
-      || !currentSphState?.thermo
-      || !currentMlsState?.mechanics
-    ) {
-      chainStatus.status = 'worker-offscreen-mechanics-stage-chain-blocked-state-unavailable';
-      chainStatus.reason = 'resident SPH and MLS-MPM particle state buffers are required';
-      chainStatus.updatedAtMs = nowMs();
-      return chainStatus;
-    }
-    for (const stageId of chainStatus.stageIds) {
-      const payload = workerOffscreenMechanicsStagePayload({
-        stageId,
-        laneId,
-        stateKey,
-        timeoutMs,
-        taskIdPrefix: `${laneId}:${stateKey}`,
-        sourceSphParticleState: currentSphState,
-        sourceMlsMpmParticleState: currentMlsState,
-        useWorkerRetainedG2pInput,
-        workerRetainedContinuationAdmission,
-        workerRetainedContinuationPlan
-      });
-      const submitted = submitWorkerOffscreenResidentStageOnPresentationDevice({
-        payload,
-        reason: `${reason}:${stageId}`
-      });
-      if (!/submit-posted|started|completed/.test(String(submitted?.status || ''))) {
-        const compact = compactWorkerOffscreenResidentStageStatus(submitted);
-        chainStatus.stages.push(compact);
-        chainStatus.status = 'worker-offscreen-mechanics-stage-chain-blocked';
-        chainStatus.blocker = submitted?.status || 'resident-stage-submit-blocked';
-        chainStatus.updatedAtMs = nowMs();
-        return chainStatus;
-      }
-      const completed = await waitForWorkerOffscreenResidentStageTerminal(stageId, timeoutMs);
-      const compact = compactWorkerOffscreenResidentStageStatus(completed);
-      chainStatus.stages.push(compact);
-      chainStatus.updatedAtMs = nowMs();
-      if (
-        compact.status !== 'worker-offscreen-resident-stage-on-presentation-device-completed'
-        || compact.gpuFenceSatisfied !== true
-      ) {
-        chainStatus.status = 'worker-offscreen-mechanics-stage-chain-blocked';
-        chainStatus.blocker = compact.status || 'resident-stage-not-completed';
-        return chainStatus;
-      }
-    }
-    chainStatus.status = 'worker-offscreen-mechanics-stage-chain-completed';
-    chainStatus.workerDeviceSource = 'offscreen-presentation-worker-device';
-    chainStatus.sameWorkerGpuHandoff = chainStatus.stages.every((stage) => stage.sameWorkerGpuHandoff === true);
-    const p2gStage = chainStatus.stages.find((stage) => stage.stageId === 'p2g') || null;
-    chainStatus.workerRetainedContinuationInputStatus =
-      p2gStage?.workerRetainedContinuationInputStatus || null;
-    chainStatus.workerRetainedContinuationApplied =
-      p2gStage?.workerRetainedContinuationInputStatus === 'applied-worker-retained-g2p-input';
-    chainStatus.updatedAtMs = nowMs();
-    return chainStatus;
+  async function runWorkerOffscreenMechanicsStageChainOnPresentationDevice(...args) {
+    return runWorkerOffscreenMechanicsStageChainOnPresentationDeviceRecord(workerOffscreenContinuationCtx, ...args);
   }
 
   function setSurfaceRadiusScale(scale) {

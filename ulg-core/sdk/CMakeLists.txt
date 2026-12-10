@@ -109,6 +109,7 @@ set(ULG_GPU_SOURCES
     "${ULG_SDK_DIR}/ulg_world_gpu_dispatch.c"
     "${ULG_SDK_DIR}/ulg_world_cuda.c"
     "${ULG_SDK_DIR}/ulg_world_vulkan.c"
+    "${ULG_SDK_DIR}/ulg_world_multiphysics_gpu.c"
 )
 
 set(ULG_CORE_SOURCES ${ULG_GPU_SOURCES})
@@ -123,7 +124,10 @@ if(ULG_FULL_STACK)
 endif()
 
 if(APPLE)
-    list(APPEND ULG_CORE_SOURCES "${ULG_SDK_DIR}/ulg_world_metal.m")
+    list(APPEND ULG_CORE_SOURCES
+        "${ULG_SDK_DIR}/ulg_world_metal.m"
+        "${ULG_SDK_DIR}/ulg_world_multiphysics_metal.m"
+    )
 endif()
 
 add_library(ulg_core SHARED ${ULG_CORE_SOURCES})
@@ -158,6 +162,7 @@ set_source_files_properties(
     "${ULG_SDK_DIR}/ulg_world_gpu_dispatch.c"
     "${ULG_SDK_DIR}/ulg_world_cuda.c"
     "${ULG_SDK_DIR}/ulg_world_vulkan.c"
+    "${ULG_SDK_DIR}/ulg_world_multiphysics_gpu.c"
     PROPERTIES COMPILE_OPTIONS "-O2;-Wall;-Wextra;-Werror"
 )
 
@@ -185,6 +190,7 @@ endif()
 if(APPLE)
     set_source_files_properties(
         "${ULG_SDK_DIR}/ulg_world_metal.m"
+        "${ULG_SDK_DIR}/ulg_world_multiphysics_metal.m"
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O2;-Wall;-Wextra;-Werror"
     )
     find_library(METAL_FRAMEWORK Metal REQUIRED)
@@ -256,6 +262,7 @@ if(ULG_FULL_STACK)
     install(FILES
         "${ULG_SDK_DIR}/ulg_world_abi.h"
         "${ULG_SDK_DIR}/ulg_world_gpu_backend.h"
+        "${ULG_SDK_DIR}/ulg_world_multiphysics_gpu.h"
         "${ULG_SDK_DIR}/ulg_world_protobuf.h"
         "${ULG_BRIDGES_DIR}/ulg_material_abi.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/ulg"
@@ -281,6 +288,8 @@ extern "C" {
 #define ULG_MAX_MATERIALS 16u
 #endif
 
+#ifndef ULG_STATUS_T_DEFINED
+#define ULG_STATUS_T_DEFINED 1
 typedef enum ulg_status_t {
     ULG_OK                     = 0,
     ULG_ERR_INVALID_ARG        = -1,
@@ -292,6 +301,7 @@ typedef enum ulg_status_t {
     ULG_ERR_IO                 = -7,
     ULG_ERR_UNAVAILABLE        = -8
 } ulg_status_t;
+#endif
 
 typedef enum ulg_gpu_backend_kind_t {
     ULG_BACKEND_CPU_F64    = 0,
@@ -330,6 +340,7 @@ int         ulg_gpu_backend_available(
 
     install(FILES
         "${_ULG_STANDALONE_GPU_HDR}"
+        "${ULG_SDK_DIR}/ulg_world_multiphysics_gpu.h"
         "${ULG_BRIDGES_DIR}/ulg_material_abi.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/ulg"
     )

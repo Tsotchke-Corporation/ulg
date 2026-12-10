@@ -51,6 +51,23 @@ import {
   runQuantumChipCoDesignPipeline,
 } from '../ulg-apps/quantum-chip-lab/quantumChipWorkbench.js';
 
+import {
+  ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  DEFAULT_LIVE_ESK_PRESETS,
+  DEFAULT_VM_MATH_PRESETS,
+  stripEshkolComments,
+  extractEskLawCoupling,
+  resolveSameOriginUrl,
+  mountEshkolLiveLawPanel,
+} from './eshkolLiveLawPanel.js';
+
+import {
+  validateEshkolLawSource,
+  createEshkolBrowserCompiler,
+} from '../ulg-core/runtime/eshkolBrowserVmBridge.js';
+
+import createEmitterModule from '../ulg-core/generated/ulg_mpm_emitter.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
@@ -85,7 +102,7 @@ function stripStringsForDomCheck(src) {
     .replace(/`(?:\\.|[^`\\])*`/g, '``');
 }
 
-function runAllTests() {
+async function runAllTests() {
   const receipts = {};
 
   /* =========================================================================
@@ -597,8 +614,356 @@ function runAllTests() {
     astro1Au1MmSf64ErrM: Number(astroScene.orbitalMetrics.sf64PrecisionErrorM.toExponential(2)),
   };
 
+  /* =========================================================================
+   * 6. ESHKOL LIVE LAW PANEL BOUNDARY, XSS-SAFETY & PRESET COMPILATION AUDIT
+   * ========================================================================= */
+  const panelPath = path.join(__dirname, 'eshkolLiveLawPanel.js');
+  const panelCode = stripCommentsForJs(fs.readFileSync(panelPath, 'utf8'));
+  const panelForbidden = [
+    { name: 'src-import', re: /\b(?:import|from|require)\b[^\n;]*src\// },
+    { name: 'ulg-apps-import', re: /\b(?:import|from|require)\b[^\n;]*ulg-apps\// },
+    { name: 'three-import', re: /\b(?:import|from|require)\b[^\n;]*['"]three(?:\/[^'"]*)?['"]/ },
+    { name: 'innerHTML', re: /\.innerHTML\b/ },
+    { name: 'outerHTML', re: /\.outerHTML\b/ },
+    { name: 'insertAdjacentHTML', re: /\.insertAdjacentHTML\b/ },
+    { name: 'inline-onclick', re: /\bonclick\s*=/i },
+  ];
+  const panelViolations = [];
+  for (const pat of panelForbidden) {
+    if (pat.re.test(panelCode)) panelViolations.push(pat.name);
+  }
+  assert.equal(
+    panelViolations.length,
+    0,
+    `eshkolLiveLawPanel.js boundary/XSS audit failed: ${panelViolations.join(', ')}`
+  );
+
+  assert.equal(ESHKOL_LIVE_LAW_PANEL_SCHEMA, 'ulg2.view.eshkol-live-law-panel.v1');
+  assert.ok(DEFAULT_LIVE_ESK_PRESETS.length >= 3, 'Expected at least 3 live .esk presets');
+  assert.ok(DEFAULT_VM_MATH_PRESETS.length >= 3, 'Expected at least 3 VM pure-math presets');
+  assert.throws(() => mountEshkolLiveLawPanel(null), TypeError);
+
+  const emitterMod = await createEmitterModule();
+  const compiler = createEshkolBrowserCompiler({ emitterMod });
+  const presetWgslHashes = new Set();
+  const compiledPresets = {};
+  for (const preset of DEFAULT_LIVE_ESK_PRESETS) {
+    const srcVal = validateEshkolLawSource(preset.source);
+    assert.equal(srcVal.ok, true, `Preset '${preset.id}' failed sandbox validation: ${srcVal.error}`);
+    const vmVal = validateEshkolLawSource(preset.vmExpression);
+    assert.equal(vmVal.ok, true, `Preset '${preset.id}' vmExpression failed validation: ${vmVal.error}`);
+    const compiled = await compiler.compileLawToWgsl(preset.source, { precision: 'f32', sse1: true });
+    assert.ok(compiled.wgslBytes > 1000, `Preset '${preset.id}' emitted unexpectedly small WGSL`);
+    presetWgslHashes.add(compiled.wgslHashSha256);
+    const coupling = extractEskLawCoupling(preset.source, preset);
+    assert.ok(
+      Math.abs(coupling.bulkModulusFactor - preset.defaultBulkModulusFactor) < 1e-6,
+      `Preset '${preset.id}' bulkModulusFactor mismatch: ${coupling.bulkModulusFactor}`
+    );
+    compiledPresets[preset.id] = {
+      lawHash: compiled.lawHashSha256.slice(0, 12),
+      wgslHash: compiled.wgslHashSha256.slice(0, 12),
+      wgslBytes: compiled.wgslBytes,
+      bulkModulusFactor: coupling.bulkModulusFactor,
+      thermalAlphaFactor: coupling.thermalAlphaFactor,
+    };
+  }
+  assert.equal(
+    presetWgslHashes.size,
+    DEFAULT_LIVE_ESK_PRESETS.length,
+    'Every live .esk preset must compile to a distinct WGSL SHA-256 digest'
+  );
+  for (const vp of DEFAULT_VM_MATH_PRESETS) {
+    const v = validateEshkolLawSource(vp.expression);
+    assert.equal(v.ok, true, `VM math preset '${vp.id}' failed validation: ${v.error}`);
+  }
+
+  /* Verify Quantum Chip Lab live stiffness coupling changes RTL thermoelastic stress */
+  const rtlBase = runRtlPhysicsCosimStage(defaultWorkbenchConfig({ compiledStiffnessScale: 1.0 }));
+  const rtlStiff = runRtlPhysicsCosimStage(defaultWorkbenchConfig({ compiledStiffnessScale: 1.65 }));
+  assert.ok(
+    rtlStiff.peakStressPa > rtlBase.peakStressPa * 1.5,
+    `Expected stiffened .esk coupling to raise RTL peakStressPa (${rtlBase.peakStressPa} -> ${rtlStiff.peakStressPa})`
+  );
+
+  /* =========================================================================
+   * 6b. PRO AUDITOR 7B REMEDIATION UNIT TESTS (Comments, N-Ary, Origin, Reset, GPU Fail-Closed)
+   * ========================================================================= */
+  /* 1. stripEshkolComments preserves string literals with ';' and escaped '\"' / '\\\\' + newlines */
+  const strippedSample = stripEshkolComments(
+    ';; commented header\n(define x "semi;inside \\"quote\\" \\\\") ; trailing comment\n(+ 1 2)\n'
+  );
+  assert.ok(!strippedSample.includes('commented header'));
+  assert.ok(!strippedSample.includes('trailing comment'));
+  assert.ok(strippedSample.includes('"semi;inside \\"quote\\" \\\\"'));
+  assert.equal(strippedSample.split('\n').length, 4, 'stripEshkolComments must preserve newline count');
+
+  /* 2. Commented-out (define (neohookean-iso-pressure ...)) above real definition */
+  const tiPreset = DEFAULT_LIVE_ESK_PRESETS.find((p) => p.id === 'high-stiffness-titanium-quench');
+  assert.ok(tiPreset && Math.abs(tiPreset.defaultBulkModulusFactor - 1.65) < 1e-6);
+  const commentedAboveReal = [
+    ';; (define (neohookean-iso-pressure J k_vol)',
+    ';;   (* (* 9.5 k_vol) (- J 1.0) J))',
+    '(define (neohookean-iso-pressure J k_vol)',
+    '  (* (* 1.55 k_vol) (- J 1.0) J))',
+  ].join('\n');
+  const commentedCoupling = extractEskLawCoupling(commentedAboveReal, tiPreset);
+  assert.ok(
+    Math.abs(commentedCoupling.bulkModulusFactor - 1.55) < 1e-6,
+    `Expected 1.55 from real define (ignoring commented 9.5), got ${commentedCoupling.bulkModulusFactor}`
+  );
+
+  /* 3. Flat n-ary multiplication & reversed order for k_vol and alpha_th / fourier-cond-alpha */
+  const flatNarySrc = [
+    '(define (neohookean-iso-pressure J k_vol)',
+    '  (* 1.55 k_vol (- J 1.0) J))',
+    '(define (fourier-cond-alpha alpha_th dt dx_min)',
+    '  (min 0.20 (max 0.0 (* 1.45 alpha_th (/ dt (* dx_min dx_min))))))',
+  ].join('\n');
+  const flatNaryCoupling = extractEskLawCoupling(flatNarySrc, tiPreset);
+  assert.ok(
+    Math.abs(flatNaryCoupling.bulkModulusFactor - 1.55) < 1e-6,
+    `Expected flat n-ary bulkModulusFactor=1.55 (NOT fallback 1.65), got ${flatNaryCoupling.bulkModulusFactor}`
+  );
+  assert.ok(
+    Math.abs(flatNaryCoupling.thermalAlphaFactor - 1.45) < 1e-6,
+    `Expected flat n-ary alpha_th thermalAlphaFactor=1.45, got ${flatNaryCoupling.thermalAlphaFactor}`
+  );
+
+  const reversedFlatAndNested = [
+    '(define (neohookean-iso-pressure J k_vol)',
+    '  (* k_vol 1.55 (- J 1.0) J))',
+    '(define (fourier-cond-alpha k_th rho0 cp_mat dt dx_min)',
+    '  (min 0.20 (max 0.0 (* 1.45 2.0 (/ (* (/ k_th (* rho0 cp_mat)) dt) (* dx_min dx_min))))))',
+  ].join('\n');
+  const revCoupling = extractEskLawCoupling(reversedFlatAndNested, tiPreset);
+  assert.ok(Math.abs(revCoupling.bulkModulusFactor - 1.55) < 1e-6);
+  assert.ok(Math.abs(revCoupling.thermalAlphaFactor - 1.45) < 1e-6);
+
+  const nestedAlphaRev = [
+    '(define (neohookean-iso-pressure J k_vol) (* (* k_vol 50.0) (- J 1.0) J))',
+    '(define (fourier-cond-alpha alpha_th dt dx_min) (* (* alpha_th 0.02) dt))',
+  ].join('\n');
+  const clampedCoupling = extractEskLawCoupling(nestedAlphaRev, tiPreset);
+  assert.equal(clampedCoupling.bulkModulusFactor, 10.0, 'Upper clamp to 10.0');
+  assert.equal(clampedCoupling.thermalAlphaFactor, 0.1, 'Lower clamp to 0.1');
+
+  const nonPositiveFallback = extractEskLawCoupling(
+    '(define (neohookean-iso-pressure J k_vol) (* 0.0 k_vol (- J 1.0) J))',
+    tiPreset
+  );
+  assert.ok(
+    Math.abs(nonPositiveFallback.bulkModulusFactor - 1.65) < 1e-6,
+    'Non-positive numeric multiplier must fall back cleanly to preset default'
+  );
+
+  /* 4. resolveSameOriginUrl rejects javascript:/data:/vbscript:/cross-origin EVEN under opaque 'null' origin */
+  const prevWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: { location: { origin: 'null', href: 'about:srcdoc' } },
+    });
+    assert.throws(() => resolveSameOriginUrl('javascript:alert(1)', './fallback.js'), /disallowed|scheme|protocol/i);
+    assert.throws(() => resolveSameOriginUrl('data:text/javascript,alert(1)', './fallback.js'), /disallowed|scheme|protocol/i);
+    assert.throws(() => resolveSameOriginUrl('vbscript:msgbox(1)', './fallback.js'), /disallowed|scheme|protocol/i);
+    assert.throws(() => resolveSameOriginUrl('https://evil.example/x.wasm', './fallback.js'), /scheme|protocol|cross-origin|mismatch/i);
+    assert.throws(() => resolveSameOriginUrl('//evil.example/x.wasm', './fallback.js'), /host|cross-origin|mismatch/i);
+    assert.throws(() => resolveSameOriginUrl('file:///etc/passwd', './fallback.js'), /outside trusted base/i);
+    const localFileHref = resolveSameOriginUrl('./eshkolLiveLawPanel.js', './eshkolLiveLawPanel.js');
+    assert.ok(localFileHref.endsWith('/ulg-view/eshkolLiveLawPanel.js'));
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: { location: { origin: 'http://127.0.0.1:8080', href: 'http://127.0.0.1:8080/index.html' } },
+    });
+    assert.throws(() => resolveSameOriginUrl('javascript:alert(1)', '/eshkol-vm/'), /disallowed|scheme|protocol/i);
+    assert.throws(() => resolveSameOriginUrl('https://evil.example/x.wasm', '/eshkol-vm/'), /cross-origin/i);
+    assert.equal(
+      resolveSameOriginUrl('/eshkol-vm/eshkol-vm.js', '/eshkol-vm/eshkol-vm.js'),
+      'http://127.0.0.1:8080/eshkol-vm/eshkol-vm.js'
+    );
+  } finally {
+    if (prevWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', prevWindowDescriptor);
+    } else {
+      delete globalThis.window;
+    }
+  }
+
+  /* 5. Minimal DOM harness: selectPreset clears lastReceipt, shared getGpuDevice not destroyed on dispose, GPU error fail-closed */
+  function createMockDom() {
+    const byId = new Map();
+    function makeEl(tagName) {
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      let _id = '';
+      const el = {
+        tagName: String(tagName).toUpperCase(),
+        ownerDocument: null,
+        parentNode: null,
+        className: '',
+        textContent: '',
+        title: '',
+        value: '',
+        checked: false,
+        type: '',
+        spellcheck: false,
+        rows: 0,
+        selected: false,
+        children,
+        get id() { return _id; },
+        set id(v) {
+          if (_id) byId.delete(_id);
+          _id = String(v);
+          if (_id) byId.set(_id, el);
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        appendChild(child) {
+          child.parentNode = el;
+          children.push(child);
+          return child;
+        },
+        append(...nodes) {
+          for (const n of nodes) el.appendChild(n);
+        },
+        remove() {
+          if (el.parentNode) {
+            const idx = el.parentNode.children.indexOf(el);
+            if (idx >= 0) el.parentNode.children.splice(idx, 1);
+            el.parentNode = null;
+          }
+        },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, new Set());
+          listeners.get(ev).add(fn);
+        },
+        removeEventListener(ev, fn) {
+          listeners.get(ev)?.delete(fn);
+        },
+        findByAttr(attrName) {
+          if (attrs.has(attrName)) return el;
+          for (const c of children) {
+            const hit = c.findByAttr(attrName);
+            if (hit) return hit;
+          }
+          return null;
+        },
+      };
+      return el;
+    }
+    const doc = {
+      head: null,
+      documentElement: null,
+      createElement(tag) {
+        const el = makeEl(tag);
+        el.ownerDocument = doc;
+        return el;
+      },
+      getElementById(id) {
+        return byId.get(id) || null;
+      },
+    };
+    doc.head = doc.createElement('head');
+    doc.documentElement = doc.createElement('html');
+    const host = doc.createElement('div');
+    return { doc, host };
+  }
+
+  let sharedDevDestroyCalls = 0;
+  let sharedDevListeners = new Set();
+  let triggerUncapturedGpuError = false;
+  const mockSharedGpuDevice = {
+    addEventListener(ev, fn) {
+      if (ev === 'uncapturederror') sharedDevListeners.add(fn);
+    },
+    removeEventListener(ev, fn) {
+      if (ev === 'uncapturederror') sharedDevListeners.delete(fn);
+    },
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+    createShaderModule() {
+      return {
+        async getCompilationInfo() { return { messages: [] }; },
+      };
+    },
+    async createComputePipelineAsync() {
+      if (triggerUncapturedGpuError) {
+        for (const fn of sharedDevListeners) {
+          fn({ error: { message: 'simulated uncaptured pipeline error' } });
+        }
+      }
+      return { label: 'mock-pipeline' };
+    },
+    destroy() {
+      sharedDevDestroyCalls += 1;
+    },
+  };
+
+  const { host: mockHost } = createMockDom();
+  let onCompiledCount = 0;
+  let getGpuDeviceCalls = 0;
+  const panelHandle = mountEshkolLiveLawPanel(mockHost, {
+    emitterMod,
+    getGpuDevice: async () => {
+      getGpuDeviceCalls += 1;
+      return mockSharedGpuDevice;
+    },
+    onCompiled() {
+      onCompiledCount += 1;
+    },
+  });
+
+  const firstCompile = await panelHandle.compileCurrent();
+  assert.equal(firstCompile.ok, true);
+  assert.equal(firstCompile.status, 'COMPILED');
+  assert.equal(onCompiledCount, 1);
+  assert.ok(panelHandle.getLastReceipt() !== null);
+
+  panelHandle.selectPreset('high-stiffness-titanium-quench');
+  assert.equal(panelHandle.getLastReceipt(), null, 'selectPreset must clear stale lastReceipt');
+  const badgeNode = panelHandle.root.findByAttr('data-ulg-esk-status');
+  const lawHashNode = panelHandle.root.findByAttr('data-ulg-esk-law-hash');
+  assert.equal(badgeNode.textContent, 'PRESET LOADED (UNCOMPILED)');
+  assert.equal(lawHashNode.textContent, '—');
+
+  /* GPU uncaptured error during compileAndCreatePipeline must fail closed (ok:false, status:'GPU_ERROR', no onCompiled) */
+  triggerUncapturedGpuError = true;
+  const gpuErrReceipt = await panelHandle.compileCurrent();
+  assert.equal(gpuErrReceipt.ok, false, 'GPU uncaptured error must mark receipt ok=false');
+  assert.equal(gpuErrReceipt.status, 'GPU_ERROR', 'GPU uncaptured error must set status=GPU_ERROR');
+  assert.equal(gpuErrReceipt.wgsl, null, 'GPU_ERROR receipt must not expose wgsl');
+  assert.equal(onCompiledCount, 1, 'onCompiled must NOT be invoked on GPU_ERROR');
+
+  /* Disposing panel must NOT destroy externally shared GPUDevice from getGpuDevice */
+  panelHandle.dispose();
+  assert.equal(sharedDevDestroyCalls, 0, 'Panel must NEVER destroy externally owned GPUDevice');
+  assert.equal(sharedDevListeners.size, 0, 'Panel dispose must detach uncapturederror listener');
+  assert.ok(getGpuDeviceCalls >= 2);
+
+  receipts.eshkolLiveLawPanel = {
+    schema: ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+    boundaryAndXssViolations: panelViolations.length,
+    presetsVerified: compiledPresets,
+    vmMathPresetsVerified: DEFAULT_VM_MATH_PRESETS.length,
+    qclCoupledStressRatio: Number((rtlStiff.peakStressPa / rtlBase.peakStressPa).toFixed(3)),
+    proAudit7bRemediationTests: {
+      commentStrippedRealFactor: commentedCoupling.bulkModulusFactor,
+      flatNaryBulkFactor: flatNaryCoupling.bulkModulusFactor,
+      flatNaryThermalFactor: flatNaryCoupling.thermalAlphaFactor,
+      opaqueOriginValidationPassed: true,
+      selectPresetClearedLastReceipt: true,
+      gpuErrorFailClosedPassed: true,
+      sharedGpuDeviceNotDestroyedOnDispose: sharedDevDestroyCalls === 0,
+    },
+  };
+
   console.log('PASS test_phase4a_view_and_apps');
   console.log(JSON.stringify(receipts, null, 2));
 }
 
-runAllTests();
+await runAllTests();

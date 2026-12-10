@@ -80,17 +80,20 @@ test('40-OOM Dynamic Scale Atlas runtime spawns multi-chart hierarchies spanning
 });
 
 test('worker and hierarchy wire dynamicHierarchyLod and scaleAtlas at schedule boundaries and support 2..6 chain levels', async () => {
-  const [workerSrc, hierSrc, sceneSrc] = await Promise.all([
+  const [workerSrc, hierSrc, sceneMainSrc, sceneScheduleSrc] = await Promise.all([
     fs.readFile(path.resolve(process.cwd(), 'src/services/ulgMechanicsResidentStage.worker.js'), 'utf8'),
     fs.readFile(path.resolve(process.cwd(), 'src/runtime/sph/schroederHierarchyGpu.js'), 'utf8'),
-    fs.readFile(path.resolve(process.cwd(), 'src/visualization/sphPhaseScene.js'), 'utf8')
+    fs.readFile(path.resolve(process.cwd(), 'src/visualization/sphPhaseScene.js'), 'utf8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/visualization/sphSceneWorkerLaneScheduleRunner.js'), 'utf8')
   ]);
+  const sceneSrc = `${sceneMainSrc}\n${sceneScheduleSrc}`;
   assert.match(workerSrc, /createDynamicHierarchyLodController\(/);
   assert.match(workerSrc, /createDynamicSchroederScaleAtlasRuntime\(/);
   assert.match(workerSrc, /runSchroederScaleAtlasMultipoleWebGpu\(/);
   assert.match(workerSrc, /dynamicHierarchyLod:\s*dynamicHierarchyLodStatus/);
   assert.match(workerSrc, /scaleAtlas:\s*scaleAtlasStatus/);
   assert.match(hierSrc, /enableLevelChainMechanics requires 2\.\./);
+  assert.match(sceneMainSrc, /sphSceneWorkerLaneScheduleRunner\.js/);
   assert.match(sceneSrc, /__ulgDynamicHierarchyLodStatus/);
   assert.match(sceneSrc, /__ulgScaleAtlasStatus/);
 });

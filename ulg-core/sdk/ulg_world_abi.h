@@ -46,6 +46,8 @@ extern "C" {
 #define ULG_MAX_MATERIALS 16u
 
 /** Fail-closed status codes returned across the C11 ABI. */
+#ifndef ULG_STATUS_T_DEFINED
+#define ULG_STATUS_T_DEFINED 1
 typedef enum ulg_status_t {
     ULG_OK                     = 0,
     ULG_ERR_INVALID_ARG        = -1,
@@ -57,6 +59,7 @@ typedef enum ulg_status_t {
     ULG_ERR_IO                 = -7,
     ULG_ERR_UNAVAILABLE        = -8
 } ulg_status_t;
+#endif
 
 /** Compute execution backend selector for `ulg_world_step_gpu*`. */
 typedef enum ulg_gpu_backend_kind_t {
@@ -348,5 +351,8 @@ int32_t ulg_eshkol_world_checkpoint_roundtrip_ok(void* w, const char* path);
 #ifdef __cplusplus
 }
 #endif
+
+/* ---- Additive v2.1 Multiphysics & Reverse-Mode Adjoint C11 ABI ---- */
+#include "ulg_world_multiphysics_gpu.h"
 
 #endif /* ULG_CORE_SDK_ULG_WORLD_ABI_H */

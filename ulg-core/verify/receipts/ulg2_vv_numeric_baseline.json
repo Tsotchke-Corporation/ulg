@@ -52,8 +52,8 @@
       "bash",
       "ulg-core/verify/run_4tier_vv.sh"
     ],
-    "binary_sha256": "ca90a72ca012acedc614a6feb24c39421864f38f80e1905b6ba0baa6b73140a0",
-    "code_sha": "f509f3d5267433c6441245868824bc98b21d97ef",
+    "binary_sha256": "8a936b18e86a70b3d800ad8ca31e57b07cbf9c9974d8cf0467d199aaf300f379",
+    "code_sha": "b54ce2c819ab38c630c195566c08185d2950bfb9",
     "corpus_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
     "dataset": "iron_ice_quench.esk+mpm_full_sf64_laws.esk+facilities_laws.esk+law_dag_dbsp.esk+helmholtz_polytope_atlas.esk+si_cu_dft",
     "dataset_sha256": "c74d3bf7c2e71f2bb807b01ecef6bb42b05ad6cb3f6dd8dca69b2b315f654397",
@@ -65,8 +65,8 @@
     "node": "Atlas",
     "platform": "Darwin arm64",
     "probe_instrument": "Darwin arm64 / Chrome WebGPU Metal-3 + C99/C11 + TensorCore 0.2.0 + MoonLab 1.4.0 + libirrep 1.4.0 + Eshkol 1.1",
-    "stack_sha256": "a61a886db90d49bb1b423d9876aea4c18faa4b060bb40fef1005041ef2d67184",
-    "timestamp_utc": "2026-12-09T23:27:56Z"
+    "stack_sha256": "1f2184514fc90c55748ecb95098a83e77a719953cac7e957429ff6c55b229249",
+    "timestamp_utc": "2026-12-10T01:40:11Z"
   },
   "schema": "ulg2.icc.numeric_baseline.v1"
 }

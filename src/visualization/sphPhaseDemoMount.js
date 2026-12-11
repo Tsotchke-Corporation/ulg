@@ -7543,6 +7543,10 @@ export async function mountSphPhaseDemoOverlay({
       const twoLevelReactingCadence = Boolean(
         architectureInputs.schroederTwoLevel?.checked && lawInputs.reactions?.checked
       );
+      const authoritativeDynamicReactionLane = Boolean(
+        lawInputs.reactions?.checked
+        && String(reactionActivationPolicySelect.value || '').trim().toLowerCase() === 'authoritative'
+      );
       const adaptiveFloorSteps = Math.min(
         evidence.effectiveStepCount,
         twoLevelReactingCadence ? 8 : (lawInputs.reactions?.checked ? 16 : 8)
@@ -7562,13 +7566,20 @@ export async function mountSphPhaseDemoOverlay({
             && evidence.workerLaneActive
             && evidence.effectiveStepCount > adaptiveFloorSteps
           )
-            ? resolveSphAdaptiveSyncScheduleStepCount({
-                baseEffectiveStepCount: evidence.effectiveStepCount,
-                throughputStepsPerS: frameCounters.residentCompletionThroughputEwmaFps,
-                targetScheduleWallS: 0.22,
-                minSteps: adaptiveFloorSteps,
-                warmupMaxSteps: adaptiveFloorSteps
-              })
+            ? (
+                authoritativeDynamicReactionLane
+                  // Authoritative dynamic-reaction lanes seal motionEnvelope.maxFutureSubsteps
+                  // inside predecessorTargetScheduleAuthority across consecutive schedules;
+                  // varying stepCount mid-lane would fail prospective transition equality.
+                  ? adaptiveFloorSteps
+                  : resolveSphAdaptiveSyncScheduleStepCount({
+                      baseEffectiveStepCount: evidence.effectiveStepCount,
+                      throughputStepsPerS: frameCounters.residentCompletionThroughputEwmaFps,
+                      targetScheduleWallS: 0.22,
+                      minSteps: adaptiveFloorSteps,
+                      warmupMaxSteps: adaptiveFloorSteps
+                    })
+              )
             : evidence.effectiveStepCount;
       overlay.__sphResidentScheduleControlEvidence = evidence;
       residentScheduleEffectiveEl.textContent = evidence.workerLaneActive

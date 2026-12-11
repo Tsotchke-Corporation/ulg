@@ -583,3 +583,100 @@ test('worker lane prewarm hits live Studio j16.p16 / j4.p16.pj2 budgets and all 
     }
   }
 });
+
+test('worker lane prewarm supports fine-grained includeChainLevels scoping, bounded concurrency, and cancellation', async () => {
+  const withChain = enumerateWorkerSchroederLanePrewarmPipelineDescriptors({
+    solverBudgetProfile: 'studio',
+    includeReactions: false,
+    includeCoarseLevels: true,
+    includeChainLevels: true,
+    directoryAbiVersions: [1, 2]
+  });
+  const withoutChain = enumerateWorkerSchroederLanePrewarmPipelineDescriptors({
+    solverBudgetProfile: 'studio',
+    includeReactions: false,
+    includeCoarseLevels: true,
+    includeChainLevels: false,
+    directoryAbiVersions: [1, 2]
+  });
+  assert.ok(withoutChain.length < withChain.length, 'omitting 3-level chain shaders must shrink 2-level blocking prewarm');
+  assert.ok(
+    withoutChain.every((d) => !String(d.cacheKey).startsWith('ulg-chain-')),
+    'includeChainLevels=false must exclude ulg-chain-* pipelines'
+  );
+  const rxnWithoutChain = enumerateWorkerSchroederLanePrewarmPipelineDescriptors({
+    solverBudgetProfile: 'studio',
+    includeReactions: true,
+    reactionsOnly: true,
+    includeCoarseLevels: true,
+    includeChainLevels: false,
+    directoryAbiVersions: [2]
+  });
+  assert.ok(
+    rxnWithoutChain.every((d) => !String(d.cacheKey).startsWith('ulg-chain-history-')),
+    'reactionsOnly with includeChainLevels=false must exclude chain-history pipelines'
+  );
+  assert.ok(
+    rxnWithoutChain.every((d) => !String(d.cacheKey).includes('directory-v1')),
+    'reactionsOnly with directoryAbiVersions=[2] must exclude directory-v1 reaction discovery pipelines'
+  );
+
+  // Bounded concurrency: verify peak in-flight async compiles never exceed maxConcurrency.
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const descriptors = Array.from({ length: 7 }, (_, i) => ({
+    cacheKey: `test-bounded-prewarm-${i}`,
+    label: `test-bounded-prewarm-${i}`,
+    code: `@compute @workgroup_size(1) fn main_${i}() {}`,
+    entryPoint: `main_${i}`,
+    bindings: []
+  }));
+  const throttledDevice = {
+    createShaderModule({ code, label }) { return { code, label }; },
+    createBindGroupLayout(desc) { return desc; },
+    createPipelineLayout(desc) { return desc; },
+    createComputePipeline(desc) { return { desc, getBindGroupLayout() { return {}; } }; },
+    async createComputePipelineAsync(desc) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 4));
+      inFlight -= 1;
+      return { desc, getBindGroupLayout() { return {}; } };
+    }
+  };
+  const boundedSummary = await prewarmWorkerSchroederLaneComputePipelines(throttledDevice, {
+    enumeratePipelines: () => descriptors,
+    maxConcurrency: 2,
+    yieldBetweenBatchesMs: 2
+  });
+  assert.equal(boundedSummary.status, 'worker-lane-pipeline-prewarm-completed');
+  assert.equal(boundedSummary.cancelled, false);
+  assert.equal(boundedSummary.settledCount, 7);
+  assert.equal(boundedSummary.failedCount, 0);
+  assert.ok(maxInFlight <= 2, `expected bounded concurrency <= 2, saw peak ${maxInFlight}`);
+
+  // Cancellation via shouldContinue aborts remaining chunks cleanly.
+  let chunksAllowed = 2;
+  const cancelDevice = {
+    createShaderModule({ code, label }) { return { code, label }; },
+    createBindGroupLayout(desc) { return desc; },
+    createPipelineLayout(desc) { return desc; },
+    createComputePipeline(desc) { return { desc, getBindGroupLayout() { return {}; } }; },
+    async createComputePipelineAsync(desc) {
+      return { desc, getBindGroupLayout() { return {}; } };
+    }
+  };
+  const cancelSummary = await prewarmWorkerSchroederLaneComputePipelines(cancelDevice, {
+    enumeratePipelines: () => descriptors,
+    maxConcurrency: 2,
+    shouldContinue: () => {
+      if (chunksAllowed <= 0) return false;
+      chunksAllowed -= 1;
+      return true;
+    }
+  });
+  assert.equal(cancelSummary.status, 'worker-lane-pipeline-prewarm-cancelled');
+  assert.equal(cancelSummary.cancelled, true);
+  assert.equal(cancelSummary.firedCount, 4);
+  assert.equal(cancelSummary.requestedCount, 7);
+});

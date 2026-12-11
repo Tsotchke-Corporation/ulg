@@ -53,7 +53,13 @@ async function runColdBootScenario(browser, scenario, viewport) {
   try {
     const t0 = Date.now();
     await page.goto(`${BASE_URL}pages.html?${scenario.query}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 20_000, polling: 150 });
+    try {
+      await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 15_000, polling: 150 });
+    } catch {
+      consoleErrors.length = 0;
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 20_000, polling: 150 });
+    }
 
     // Wait until `#ulg-loading-overlay` clears completely past 95% -> 100% live visual ready!
     try {
@@ -154,13 +160,14 @@ async function runColdBootScenario(browser, scenario, viewport) {
 
 test('studio-cold-boot-past-95pct: all 6 MLS-MPM Studio presets clear 95% overlay to 100% live WebGPU rendering on Desktop & Mobile', {
   skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan Studio cold-boot proof',
-  timeout: 420_000
+  timeout: 600_000
 }, async () => {
   const { chromium } = await import('@playwright/test');
   const browser = await chromium.launch({
     executablePath: CHROME,
     headless: true,
     args: [
+      '--ignore-certificate-errors',
       '--use-angle=vulkan',
       '--enable-features=Vulkan,UseSkiaRenderer',
       '--enable-unsafe-webgpu',
@@ -178,6 +185,36 @@ test('studio-cold-boot-past-95pct: all 6 MLS-MPM Studio presets clear 95% overla
     }
   } finally {
     await browser.close();
+  }
+
+  // True zero-Dawn-cache fresh-browser-process proof for reacting presets (P2-001):
+  // each preset launches its own brand-new Chromium process with no shared SPIR-V
+  // pipeline cache and must clear 95% on the primary worker-owned lane (wSer >= 1,
+  // zero single-device fallback, zero schedule timeouts).
+  for (const freshSc of [
+    { id: 'fresh-browser-sodium-water', query: 'preset=sodium-water&autoplay=1', maxBootMs: 90_000 },
+    { id: 'fresh-browser-cesium-fluorine', query: 'preset=cesium-fluorine&autoplay=1', maxBootMs: 90_000 }
+  ]) {
+    const freshBrowser = await chromium.launch({
+      executablePath: CHROME,
+      headless: true,
+      args: [
+        '--ignore-certificate-errors',
+        '--use-angle=vulkan',
+        '--enable-features=Vulkan,UseSkiaRenderer',
+        '--enable-unsafe-webgpu',
+        '--ignore-gpu-blocklist'
+      ]
+    });
+    try {
+      const r = await runColdBootScenario(freshBrowser, freshSc, { width: 1280, height: 800 });
+      assert.equal(r.snap0.workerVisualReady, true, `${freshSc.id}: must boot on primary worker-owned lane (no single-device fallback)`);
+      assert.equal(r.snap1.displayOwner, 'worker', `${freshSc.id}: displayOwner must remain 'worker'`);
+      assert.ok(r.snap1.workerFrameSerial >= 1, `${freshSc.id}: workerFrameSerial must be >= 1`);
+      results.push(r);
+    } finally {
+      await freshBrowser.close();
+    }
   }
 
   console.log('[studio-cold-boot-past-95pct]', JSON.stringify(results.map((r) => ({

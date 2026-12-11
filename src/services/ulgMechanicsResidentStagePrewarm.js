@@ -112,8 +112,14 @@ export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors(prewarmSc
   // pipeline cache (cache key + label + entry point + bindings).
   const reactionsOnly = prewarmScope?.reactionsOnly === true;
   const includeReactions = reactionsOnly || prewarmScope?.includeReactions !== false;
-  const includeChainLevels = prewarmScope?.includeCoarseLevels !== false;
+  const includeChainLevels = prewarmScope?.includeChainLevels !== undefined
+    ? prewarmScope.includeChainLevels !== false
+    : prewarmScope?.includeCoarseLevels !== false;
   const mechOptions = resolveScopedMechanicalPrewarmOptions(prewarmScope);
+  const rxnDiscoveryOptions = Array.isArray(prewarmScope?.directoryAbiVersions)
+    && prewarmScope.directoryAbiVersions.length > 0
+    ? { directoryAbiVersions: prewarmScope.directoryAbiVersions }
+    : {};
   const descriptors = reactionsOnly ? [] : [
     ...enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors(mechOptions),
     ...enumerateWebGpuStableRadixPrewarmPipelineDescriptors(),
@@ -129,23 +135,30 @@ export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors(prewarmSc
   }
   if (includeReactions) {
     descriptors.push(
-      ...enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors(),
+      ...enumerateSchroederSpatialReactionDiscoveryPrewarmPipelineDescriptors(rxnDiscoveryOptions),
       ...enumerateSphReactionStepPrewarmPipelineDescriptors(),
-      ...enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors(),
+      ...enumerateSphReactionCanonicalSummaryPrewarmPipelineDescriptors(rxnDiscoveryOptions),
       ...enumerateSphReactionProductPlacementSegmentedPrewarmPipelineDescriptors(),
       ...enumerateSphExactReactionLedgerReconcilePrewarmPipelineDescriptors(),
       ...enumerateSphReactionResidualLedgerPrewarmPipelineDescriptors(),
       ...enumerateSphReactionResidualHistoryPrewarmPipelineDescriptors(),
-      ...enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors(),
-      ...enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors()
+      ...enumerateSphReactionResidualInventoryPrewarmPipelineDescriptors()
     );
+    if (includeChainLevels) {
+      descriptors.push(
+        ...enumerateSphLedgerReactionHistoryPrewarmPipelineDescriptors()
+      );
+    }
   }
   return descriptors;
 }
 
 export async function prewarmWorkerSchroederLaneComputePipelines(device, {
   enumeratePipelines = enumerateWorkerSchroederLanePrewarmPipelineDescriptors,
-  prewarmScope = null
+  prewarmScope = null,
+  maxConcurrency = Infinity,
+  yieldBetweenBatchesMs = 0,
+  shouldContinue = null
 } = {}) {
   let descriptors;
   try {
@@ -172,7 +185,7 @@ export async function prewarmWorkerSchroederLaneComputePipelines(device, {
       firedCount: 0
     };
   }
-  const results = await Promise.all(descriptors.map(async (descriptor) => {
+  const compileOne = async (descriptor) => {
     try {
       return await prewarmCachedExplicitComputePipeline(device, descriptor);
     } catch (error) {
@@ -182,17 +195,52 @@ export async function prewarmWorkerSchroederLaneComputePipelines(device, {
         error: error instanceof Error ? error.message : String(error)
       };
     }
-  }));
+  };
+  const boundedBatchSize = Number.isFinite(maxConcurrency) && maxConcurrency > 0
+    ? Math.max(1, Math.floor(maxConcurrency))
+    : descriptors.length;
+  const yieldMs = Number.isFinite(yieldBetweenBatchesMs) && yieldBetweenBatchesMs > 0
+    ? Math.floor(yieldBetweenBatchesMs)
+    : 0;
+  let results;
+  let cancelled = false;
+  if (boundedBatchSize >= descriptors.length && typeof shouldContinue !== 'function') {
+    results = await Promise.all(descriptors.map(compileOne));
+  } else {
+    results = [];
+    for (let offset = 0; offset < descriptors.length; offset += boundedBatchSize) {
+      if (typeof shouldContinue === 'function' && shouldContinue() === false) {
+        cancelled = true;
+        break;
+      }
+      const chunk = descriptors.slice(offset, offset + boundedBatchSize);
+      const chunkResults = await Promise.all(chunk.map(compileOne));
+      results.push(...chunkResults);
+      if (yieldMs > 0 && offset + boundedBatchSize < descriptors.length) {
+        if (typeof shouldContinue === 'function' && shouldContinue() === false) {
+          cancelled = true;
+          break;
+        }
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, yieldMs);
+          if (typeof timer?.unref === 'function') timer.unref();
+        });
+      }
+    }
+  }
   const failed = results.filter(
     (result) => result?.cacheStatus === 'pipeline-prewarm-failed'
   );
   return {
     schema: 'peercompute.ulg.worker-schroeder-lane-pipeline-prewarm.v0',
-    status: 'worker-lane-pipeline-prewarm-completed',
-    reason: null,
+    status: cancelled
+      ? 'worker-lane-pipeline-prewarm-cancelled'
+      : 'worker-lane-pipeline-prewarm-completed',
+    reason: cancelled ? 'deferred-prewarm-cancelled' : null,
+    cancelled,
     prewarmScope: prewarmScope ? { ...prewarmScope } : null,
     requestedCount: descriptors.length,
-    firedCount: descriptors.length,
+    firedCount: results.length,
     settledCount: results.length,
     prewarmedCount: results.filter(
       (result) => result?.cacheStatus === 'pipeline-prewarmed'

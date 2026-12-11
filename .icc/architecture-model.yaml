@@ -732,6 +732,24 @@ invariants:
     decision:
       path: "src/services/ulgMechanicsResidentStagePrewarm.js"
 
+  - id: studio-deferred-reaction-prewarm-bounded
+    kind: authority
+    severity: high
+    incident: "Dec 11 Pass 2 P2-001 incident: firing an unbounded Promise.all of 93 reaction WGSL pipelines inside schroederLaneSeed simultaneously with Schedule #1 starved Dawn compilation past 60s on fresh visitors (blocking cesium-fluorine at 95% and forcing sodium-water into single-device fallback). Deferred reaction prewarming must arm after Schedule #1 completes and run with bounded maxConcurrency."
+    config:
+      name: "deferredReactionPrewarm"
+    decision:
+      path: "src/services/ulgMechanicsResidentStage.worker.js"
+
+  - id: studio-authoritative-dynamic-reaction-cadence-invariance
+    kind: authority
+    severity: high
+    incident: "Dec 11 Pass 2 P2-001 incident: allowing adaptive sync cadence to vary stepCount mid-lane on an authoritative dynamic-reaction lane drifts motionEnvelope.maxFutureSubsteps against predecessorTargetScheduleAuthority and poisons the worker lane."
+    config:
+      name: "authoritativeDynamicReactionLane"
+    decision:
+      path: "src/visualization/sphPhaseDemoMount.js"
+
   - id: workshop-ppf-analytic-smooth-wheel-floor
     kind: authority
     severity: critical

@@ -233,6 +233,7 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
       includeReactions: seedIncludeReactions,
       deferReactions: Boolean(seedIncludeReactions && requestedDynamicReactionRoutingAllowed),
       includeCoarseLevels: seedIncludeCoarseLevels,
+      includeChainLevels: workerHierarchyConfig.enableLevelChainMechanics === true,
       directoryAbiVersions: [1, 2]
     };
     markResidentStepsProgress('resident-steps-worker-lane-seed-submitted', {
@@ -396,16 +397,6 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
       `target request ${predecessorTargetScheduleRequestId} was already consumed`
     );
   }
-  // The first exact inventory schedule compiles its integer arithmetic on
-  // this worker's device. Native traces show a single cold pipeline taking
-  // 33 s; the former 60 s whole-schedule deadline killed valid compilation.
-  // Only a newly seeded exact lane gets the cold-start allowance. Continuing
-  // physics keeps its existing deadline and must still publish a real result.
-  const coldExactCompilation = laneSeededThisSchedule && Boolean(sphParticleState?.exactMass);
-  const scheduleTimeoutMs = Math.max(coldExactCompilation ? 600000 : 60000, requestedStepCount * 4000);
-  if (coldExactCompilation) markResidentStepsProgress('resident-steps-cold-exact-pipelines', {
-    laneId, stateKey, timeoutMs: scheduleTimeoutMs
-  });
   const laneContinuationClassifierOptions = {
     ...(workerHierarchyConfig.baseGridSpacingM != null
       ? { baseGridSpacingM: workerHierarchyConfig.baseGridSpacingM }
@@ -577,6 +568,30 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
     committedReactionExecution
     || dynamicReactionTransitionScheduled
   );
+  // Cold Dawn/Vulkan WGSL compilation happens on two one-time boundaries per
+  // lane: (1) Schedule #1 on a newly seeded lane (when no browser shader cache
+  // exists yet), and (2) the single dormant->executing reaction transition
+  // schedule (when 9-limb exact reaction/residual/placement pipelines first run
+  // if throttled background prewarm is still finishing). Steady-state warm
+  // schedules retain the strict 60 s whole-schedule deadline.
+  const coldExactCompilation = Boolean(
+    (laneSeededThisSchedule && sphParticleState?.exactMass)
+    || dynamicReactionTransitionScheduled
+  );
+  const coldInitialScheduleCompilation = laneSeededThisSchedule;
+  const scheduleTimeoutMs = Math.max(
+    coldExactCompilation ? 600000 : (coldInitialScheduleCompilation ? 180000 : 60000),
+    requestedStepCount * 4000
+  );
+  if (coldExactCompilation || coldInitialScheduleCompilation) {
+    markResidentStepsProgress('resident-steps-cold-exact-pipelines', {
+      laneId,
+      stateKey,
+      timeoutMs: scheduleTimeoutMs,
+      coldExactCompilation,
+      coldInitialScheduleCompilation
+    });
+  }
   if (
     committedReactionExecution
     && laneState.terminalPhaseLaneCount !== 4

@@ -681,6 +681,13 @@ export function releaseUlgMechanicsResidentStageWorkerLane({
   }
   for (const buffer of runtimeOwnedBuffers) progress.protectedBuffers.add(buffer);
   const lane = record.schroederLane;
+  if (lane?.deferredReactionPrewarm) {
+    lane.deferredReactionPrewarm.cancelled = true;
+    if (lane.deferredReactionPrewarm.timerId != null) {
+      clearTimeout(lane.deferredReactionPrewarm.timerId);
+      lane.deferredReactionPrewarm.timerId = null;
+    }
+  }
   if (lane?.epochGeneration && lane.epochConsumed !== true) {
     if (!progress.epochRetirement) {
       const retirement = {
@@ -2549,12 +2556,24 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
     prewarmScope: blockingPrewarmScope
   });
   if (deferReactions) {
-    // Reactions are dynamically activated on contact (dormant at t = 0); compile
-    // reaction pipeline bundles asynchronously in the background so Frame #1 clears
-    // without blocking while keeping pipelines warm before first chemical contact.
-    void prewarmWorkerSchroederLaneComputePipelines(device, {
-      prewarmScope: { ...prewarmScope, includeReactions: true, reactionsOnly: true, deferReactions: false }
-    }).catch(() => {});
+    // Reactions are dynamically activated on contact (dormant at t = 0).
+    // Do NOT launch an unbounded Promise.all of 80-93 reaction WGSL compiles
+    // during seed before Schedule #1 runs: that saturates Dawn's Vulkan shader
+    // compiler and starves Schedule #1 + Frame #1 past the 60s deadline on
+    // cold visitors. Instead, arm a throttled background prewarm that begins
+    // ONLY after Schedule #1 completes and yields for Frame #1 presentation.
+    record.schroederLane.deferredReactionPrewarm = {
+      scope: {
+        ...prewarmScope,
+        includeReactions: true,
+        reactionsOnly: true,
+        deferReactions: false
+      },
+      started: false,
+      cancelled: false,
+      timerId: null,
+      promise: null
+    };
   }
   return {
     schema: ULG_WORKER_SCHROEDER_LANE_SEED_STAGE_SCHEMA,
@@ -10885,6 +10904,48 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       && actualSimTimeDeltaS > 0
       ? (actualSimTimeDeltaS / completedStepCount)
       : null;
+    const deferredReactionPrewarm = record.schroederLane?.deferredReactionPrewarm ?? null;
+    if (
+      !cancelled
+      && completedStepCount > 0
+      && deferredReactionPrewarm
+      && !deferredReactionPrewarm.started
+      && !deferredReactionPrewarm.cancelled
+      && record.workerDevice
+    ) {
+      deferredReactionPrewarm.started = true;
+      const prewarmLane = record.schroederLane;
+      const prewarmDevice = record.workerDevice;
+      const timerId = setTimeout(() => {
+        deferredReactionPrewarm.timerId = null;
+        if (
+          deferredReactionPrewarm.cancelled
+          || record.residentSchedulePoison
+          || retainedLanes.get(laneKey) !== record
+          || record.schroederLane !== prewarmLane
+          || record.workerDevice !== prewarmDevice
+        ) {
+          return;
+        }
+        deferredReactionPrewarm.promise = prewarmWorkerSchroederLaneComputePipelines(
+          prewarmDevice,
+          {
+            prewarmScope: deferredReactionPrewarm.scope,
+            maxConcurrency: 2,
+            yieldBetweenBatchesMs: 16,
+            shouldContinue: () => (
+              !deferredReactionPrewarm.cancelled
+              && !record.residentSchedulePoison
+              && retainedLanes.get(laneKey) === record
+              && record.schroederLane === prewarmLane
+              && record.workerDevice === prewarmDevice
+            )
+          }
+        ).catch(() => {});
+      }, 250);
+      if (typeof timerId?.unref === 'function') timerId.unref();
+      deferredReactionPrewarm.timerId = timerId;
+    }
     return {
       schema: ULG_WORKER_RESIDENT_SCHEDULE_RESULT_SCHEMA,
       actualSimTimeS,

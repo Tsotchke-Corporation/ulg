@@ -7545,11 +7545,10 @@ export async function mountSphPhaseDemoOverlay({
       );
       const adaptiveFloorSteps = Math.min(
         evidence.effectiveStepCount,
-        twoLevelReactingCadence ? 4 : (lawInputs.reactions?.checked ? 16 : 8)
+        twoLevelReactingCadence ? 8 : (lawInputs.reactions?.checked ? 16 : 8)
       );
       const bootstrapFirstWorkerFrame = Boolean(
         adaptiveSyncCadenceEnabled
-        && !initialTier0RealtimePacing
         && !lawInputs.reactions?.checked
         && evidence.workerLaneActive
         && !isWorkerOffscreenFirstFramePresented()
@@ -10482,7 +10481,6 @@ export async function mountSphPhaseDemoOverlay({
       );
       const shouldYieldForInitialWorkerVisualFrame = Boolean(
         workerLaneScheduleCompletionContinuation
-        && !initialTier0RealtimePacing
         && !isWorkerOffscreenFirstFramePresented()
       );
       const runAfterWorkerFirstFramePresented = (launchNext) => {

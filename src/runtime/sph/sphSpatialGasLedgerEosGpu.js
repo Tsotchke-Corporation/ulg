@@ -1890,6 +1890,7 @@ function eosParams({
   gasConstantJPerMolK,
   cellSizeM,
   fallbackTemperatureK,
+  ambientPressurePa = 0,
   chartId,
   level,
   gasControlVolumeDescriptor
@@ -1937,6 +1938,7 @@ function eosParams({
     view.setUint32(176, gasFreeVolume.aerosol.capacity, true);
     view.setUint32(180, gasFreeVolume.aerosol.version, true);
   }
+  view.setFloat32(184, Number.isFinite(ambientPressurePa) && ambientPressurePa > 0 ? ambientPressurePa : 0, true);
   return new Uint8Array(data);
 }
 
@@ -2490,6 +2492,7 @@ struct SpatialGasEosParams {
   aerosol_generation: u32,
   aerosol_capacity: u32,
   aerosol_version: u32,
+  ambient_pressure_pa: f32,
 };
 
 @group(0) @binding(0) var<storage, read> compact_rows: array<f32>;
@@ -2780,9 +2783,23 @@ fn aggregate_cells(
     return;
   }
 
+  let free_volume_row = cell_index * FREE_VOLUME_ROW_STRIDE;
+  let geometric_volume_m3 = bitcast<f32>(
+    gas_free_volume[free_volume_row + 0u]
+  );
+  let condensed_volume_m3 = bitcast<f32>(
+    gas_free_volume[free_volume_row + 1u]
+  );
+  let free_volume_m3 = bitcast<f32>(
+    gas_free_volume[free_volume_row + 2u]
+  );
+  let free_volume_status = gas_free_volume[free_volume_row + 3u];
+
   var total_moles = 0.0;
   var total_mass_kg = 0.0;
   var mole_temperature_k = 0.0;
+  var in_cell_mole_temperature_k = 0.0;
+  var total_in_cell_support_volume_m3 = 0.0;
   var dominant_moles = 0.0;
   var dominant_material_id = 0.0;
   var mixture = gas_mixture_empty();
@@ -2827,23 +2844,34 @@ fn aggregate_cells(
       dominant_moles = moles;
       dominant_material_id = compact_rows[row + 3u];
     }
+    let member_support_volume_m3 = compact_rows[row + 7u];
+    // Point-binned coarse gas parcels whose physical support volume spans multiple
+    // SS cells (support_volume_m3 > geometric_volume_m3) occupy only the fraction
+    // (free_volume_m3 / support_volume_m3) inside this single cell's available gas
+    // void (displaced gas expands into neighboring free cells rather than compressing
+    // into one partially occupied cell corner); fine parcels (support_volume_m3 <=
+    // geometric_volume_m3) keep fraction = 1.0 identically (exact trapped Boyle's law).
+    let in_cell_fraction = select(
+      1.0,
+      clamp(free_volume_m3 / member_support_volume_m3, 0.0, 1.0),
+      finite_f32(member_support_volume_m3)
+        && finite_f32(geometric_volume_m3)
+        && finite_f32(free_volume_m3)
+        && geometric_volume_m3 > 0.0
+        && free_volume_m3 > 0.0
+        && member_support_volume_m3 > geometric_volume_m3
+    );
     total_moles = total_moles + moles;
     total_mass_kg = total_mass_kg + source_mass_kg;
     mole_temperature_k = mole_temperature_k + moles * temperature_k;
+    in_cell_mole_temperature_k = in_cell_mole_temperature_k + (moles * in_cell_fraction) * temperature_k;
+    if (finite_f32(member_support_volume_m3) && member_support_volume_m3 > 0.0) {
+      total_in_cell_support_volume_m3 =
+        total_in_cell_support_volume_m3 + member_support_volume_m3 * in_cell_fraction;
+    }
     mixture = gas_mixture_add(mixture, row);
     ${caloricModule ? 'caloric = gas_caloric_add(caloric, row);' : ''}
   }
-  let free_volume_row = cell_index * FREE_VOLUME_ROW_STRIDE;
-  let geometric_volume_m3 = bitcast<f32>(
-    gas_free_volume[free_volume_row + 0u]
-  );
-  let condensed_volume_m3 = bitcast<f32>(
-    gas_free_volume[free_volume_row + 1u]
-  );
-  let free_volume_m3 = bitcast<f32>(
-    gas_free_volume[free_volume_row + 2u]
-  );
-  let free_volume_status = gas_free_volume[free_volume_row + 3u];
   let free_volume_ready =
     (free_volume_status & (
       FREE_VOLUME_STATUS_READY | FREE_VOLUME_STATUS_ADMITTED
@@ -2867,31 +2895,52 @@ fn aggregate_cells(
     record_eos_error(CONTROL_ERROR_EOS_INVALID);
     return;
   }
-  var pressure_pa = mole_temperature_k
+  // Volume-weighted open-atmosphere closure for partially-filled coarse cells:
+  // when ambient_pressure_pa > 0 and binned gas parcels occupy less than the
+  // cell's available free_volume_m3 (e.g. a newly nucleated sub-cell vapor bubble
+  // or a body-carved air parcel), the remaining unbinned void is at ambient
+  // pressure rather than 0 Pa hard vacuum (which otherwise creates a discontinuous
+  // -P_amb suction cliff upon the first 10^-6 kg vapor nucleation). Trapped/compressed
+  // gas (total_in_cell_support_volume_m3 >= free_volume_m3) and vacuum runs
+  // (ambient_pressure_pa == 0) yield unbinned_void_m3 = 0 identically (exact Boyle's law).
+  let unbinned_void_m3 = select(
+    0.0,
+    max(free_volume_m3 - total_in_cell_support_volume_m3, 0.0),
+    params.ambient_pressure_pa > 0.0
+      && finite_f32(params.ambient_pressure_pa)
+      && finite_f32(total_in_cell_support_volume_m3)
+      && total_in_cell_support_volume_m3 > 0.0
+  );
+  var gas_pressure_pa = in_cell_mole_temperature_k
     * params.gas_constant_j_per_mol_k / free_volume_m3;
+  let ambient_void_pressure_pa =
+    params.ambient_pressure_pa * (unbinned_void_m3 / free_volume_m3);
+  var pressure_pa = gas_pressure_pa + ambient_void_pressure_pa;
   ${usePolytopeAtlas ? `let cell_mean_t = mole_temperature_k / max(total_moles, 1.0e-30);
   let p_eval = max(pressure_pa, 1.0);
-  let r_times_t = max(params.gas_constant_j_per_mol_k * cell_mean_t, 1.0e-30);
-  // Continuous Dalton-Amagat mole-weighted mixture compressibility Z_mix = sum_i (n_i * Z_i(T, P)) / n_tot
-  // using each species' true molar mass M_i = source_mass_kg / moles (reduces identically to rho_cell / rho_poly
-  // for pure gas, and eliminates the 3.6x dominant-species swap cliff on multi-species mixtures like H2 + H2O!).
+  // Continuous Dalton-Amagat mole-weighted mixture compressibility Z_mix = sum_i (n_i * Z_i(T, P)) / n_tot.
+  // Compute each species' dimensionless real-gas compressibility factor directly from the atlas's own
+  // ideal-gas limit P_ref = 1 kPa: Z_i(T, P) = ((P / P_ref) * rho_poly(T, P_ref)) / rho_poly(T, P).
+  // The atlas molar mass cancels identically, preserving exact high-pressure virial/covolume Z(T, P)
+  // while eliminating the spurious 2.0x atomic-vs-diatomic pressure jump on F2/H2/O2/N2/Cl2/Br2/I2.
   var z_weighted_sum = 0.0;
   var z_weighted_moles = 0.0;
   var cell_hit = false;
+  let p_ideal_ref = min(p_eval, 1000.0);
   for (var m_z = member_begin; m_z < member_end; m_z = m_z + 1u) {
     let s_idx_z = directory[params.cell_members_offset_words + m_z];
     let row_z = s_idx_z * params.compact_stride;
     let mat_id_z = compact_rows[row_z + 3u];
-    let mass_z = compact_rows[row_z + 4u];
     let moles_z = compact_rows[row_z + 5u];
     let pa_z = eval_polytope_atlas_bank_2d(&polytope_atlas, mat_id_z, cell_mean_t, p_eval);
     if (pa_z.w >= 0.5 && pa_z.x > 0.0 && finite_f32(pa_z.x)) {
       cell_hit = true;
       var z_i = 1.0;
-      if (pa_z.z >= 1.5) {
-        let molar_mass_i = mass_z / max(moles_z, 1.0e-30);
-        let rho_ideal_i = (pressure_pa * molar_mass_i) / r_times_t;
-        z_i = clamp(rho_ideal_i / pa_z.x, 0.5, 2.0);
+      if (pa_z.z >= 1.5 && p_eval > p_ideal_ref) {
+        let pa_ref = eval_polytope_atlas_bank_2d(&polytope_atlas, mat_id_z, cell_mean_t, p_ideal_ref);
+        if (pa_ref.w >= 0.5 && pa_ref.z >= 1.5 && pa_ref.x > 0.0 && finite_f32(pa_ref.x)) {
+          z_i = clamp(((p_eval / p_ideal_ref) * pa_ref.x) / pa_z.x, 0.5, 2.0);
+        }
       }
       if (finite_f32(z_i)) {
         z_weighted_sum = z_weighted_sum + moles_z * z_i;
@@ -2908,7 +2957,8 @@ fn aggregate_cells(
         2.0
       );
       if (finite_f32(z_mix)) {
-        pressure_pa = pressure_pa * z_mix;
+        gas_pressure_pa = gas_pressure_pa * z_mix;
+        pressure_pa = gas_pressure_pa + ambient_void_pressure_pa;
       }
     }
   } else {
@@ -4957,6 +5007,7 @@ export async function runSphSpatialGasLedgerEosRetainedWebGpu({
   spatialGasCellSizeM = null,
   spatialGasSupportVolumeFallbackM3 = 0,
   fallbackTemperatureK = DEFAULT_GAS_TEMPERATURE_K,
+  ambientPressurePa = 0,
   gasConstantJPerMolK = DEFAULT_GAS_CONSTANT_J_PER_MOL_K,
   chartId = 0,
   level = 0,
@@ -5766,6 +5817,9 @@ export async function runSphSpatialGasLedgerEosRetainedWebGpu({
       gasConstantJPerMolK: resolvedGasConstant,
       cellSizeM,
       fallbackTemperatureK: resolvedFallbackTemperatureK,
+      ambientPressurePa: Number.isFinite(Number(ambientPressurePa)) && Number(ambientPressurePa) > 0
+        ? Number(ambientPressurePa)
+        : 0,
       chartId: resolvedChartId,
       level: resolvedLevel,
       gasControlVolumeDescriptor

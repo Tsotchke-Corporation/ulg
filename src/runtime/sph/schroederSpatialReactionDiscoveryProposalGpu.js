@@ -2608,6 +2608,39 @@ fn seal(@builtin(global_invocation_id) global_id: vec3<u32>) {
   reaction_discovery_increment_counter(7u);
 }
 
+// G4 zero-work indirect seal: pairs with propose_active when
+// schroederReactionDormancyGpu.js pre-wrote REACTION_INVALID_PROPOSAL to every
+// absent and dormant slot and compacted the active sources into
+// reaction_active_indices[0..active_count-1]. Fails closed whenever the
+// active invocation count disagrees with the dormancy count header or any
+// rejection/overflow bit is raised.
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn seal_active(@builtin(global_invocation_id) global_id: vec3<u32>) {
+  let particle_index = global_id.x;
+  if (particle_index >= params.particle_count) {
+    return;
+  }
+  let expected_active = reaction_active_counts[0u];
+  let expected_dormant = reaction_active_counts[1u];
+  let expected_present = reaction_active_counts[2u];
+  let expected_copy = reaction_active_counts[7u];
+  let counts_consistent = expected_active <= params.particle_count
+    && expected_active == expected_copy
+    && expected_present <= params.particle_count
+    && expected_active + expected_dormant == expected_present;
+  let fail_closed = !counts_consistent
+    || atomicLoad(&traversal_evidence[2u]) != 0u
+    || atomicLoad(&traversal_evidence[5u]) != 0u
+    || atomicLoad(&traversal_evidence[8u]) != 0u
+    || atomicLoad(&traversal_evidence[REACTION_DISCOVERY_EVIDENCE_OVERFLOW]) != 0u
+    || atomicLoad(&traversal_evidence[0u]) != expected_active
+    || atomicLoad(&traversal_evidence[1u]) != expected_active;
+  if (fail_closed) {
+    reaction_proposals[particle_index] = reaction_discovery_invalid_proposal();
+  }
+  reaction_discovery_increment_counter(7u);
+}
+
 fn reaction_activation_fail_closed() {
   atomicOr(
     &reaction_activation_observation[REACTION_ACTIVATION_FAILURE_WORD],
@@ -3279,6 +3312,17 @@ function reactionDiscoveryPipelineDescriptorsForTraversalProgram(
         computeBufferBinding(9, 'uniform')
       ]
     }),
+    sealActiveIndirect: descriptor({
+      cacheFamily: 'ulg-schroeder-spatial-reaction-discovery-seal-active',
+      label: 'ulg-schroeder-spatial-reaction-discovery-seal-active',
+      entryPoint: 'seal_active',
+      bindings: [
+        computeBufferBinding(6, 'storage'),
+        computeBufferBinding(7, 'storage'),
+        computeBufferBinding(9, 'uniform'),
+        computeBufferBinding(12, 'read-only-storage')
+      ]
+    }),
     activationMotionBounds: descriptor({
       cacheFamily:
         'ulg-schroeder-spatial-reaction-discovery-activation-bounds',
@@ -3813,6 +3857,7 @@ export async function runSchroederSpatialReactionDiscoveryProposalWebGpu({
   const useIndirectActiveProposal = Boolean(
     reactionDormancyStage
     && observeGpuEvidence !== true
+    && captureActivationObservation !== true
     && Number(device?.limits?.maxStorageBuffersPerShaderStage ?? 0) >= 10
     && reactionDormancyStage.indirectDispatchBuffer
     && reactionDormancyStage.activeIndicesBuffer
@@ -3825,7 +3870,9 @@ export async function runSchroederSpatialReactionDiscoveryProposalWebGpu({
   );
   const sealPipeline = createCachedExplicitComputePipeline(
     device,
-    pipelineDescriptors.seal
+    useIndirectActiveProposal
+      ? pipelineDescriptors.sealActiveIndirect
+      : pipelineDescriptors.seal
   );
   const activationMotionBoundsPipeline = reactionMotionEnvelope
     ? createCachedExplicitComputePipeline(
@@ -3922,7 +3969,9 @@ export async function runSchroederSpatialReactionDiscoveryProposalWebGpu({
     ]
   });
   const sealBindGroup = createCachedExplicitBindGroup(device, {
-    label: 'ulg-schroeder-spatial-reaction-discovery-seal-bindings',
+    label: useIndirectActiveProposal
+      ? 'ulg-schroeder-spatial-reaction-discovery-seal-active-bindings'
+      : 'ulg-schroeder-spatial-reaction-discovery-seal-bindings',
     layout: sealPipeline.bindGroupLayout,
     entries: [
       { binding: 6, resource: exactBufferBindingResource(
@@ -3936,7 +3985,10 @@ export async function runSchroederSpatialReactionDiscoveryProposalWebGpu({
       { binding: 9, resource: exactBufferBindingResource(
         paramsBuffer,
         PARAMS_BYTES
-      ) }
+      ) },
+      ...(useIndirectActiveProposal
+        ? [{ binding: 12, resource: { buffer: reactionDormancyStage.countBuffer } }]
+        : [])
     ]
   });
   const activationMotionBoundsBindGroup = activationMotionBoundsPipeline

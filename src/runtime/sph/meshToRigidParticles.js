@@ -487,6 +487,70 @@ export function createBeamMesh({ halfExtents = [1.1, 0.24, 0.26] } = {}) {
 }
 
 /**
+ * Procedural 4-Sided Shallow Rimmed Tilting-Plate Goniometer Tray (watertight rectangular crucible:
+ * flat floor + low perimeter curbs on all 4 sides +/-X and +/-Z so rolling beads stay cleanly inside!).
+ */
+export function createTrayMesh({
+  halfExtents = [1.85, 0.24, 1.80],
+  lipHeight = 0.48,
+  lipThickness = 0.28
+} = {}) {
+  const [hx, hy, hz] = halfExtents;
+  const wallT = Math.max(0.12, lipThickness);
+  const inX = Math.max(0.25, hx - wallT);
+  const inZ = Math.max(0.25, hz - wallT);
+  const yBot = -hy;
+  const yFloor = hy;
+  const yTop = hy + Math.max(0.14, lipHeight);
+
+  // CCW order looking down +Y (consistent with createCrucibleMesh outward normals)
+  const outXZ = [
+    [-hx, hz],
+    [hx, hz],
+    [hx, -hz],
+    [-hx, -hz]
+  ];
+  const inXZ = [
+    [-inX, inZ],
+    [inX, inZ],
+    [inX, -inZ],
+    [-inX, -inZ]
+  ];
+  const pos = [];
+  const tris = [];
+  const addV = (x, y, z) => {
+    const id = pos.length / 3;
+    pos.push(x, y, z);
+    return id;
+  };
+  const rOutBot = outXZ.map(([x, z]) => addV(x, yBot, z));
+  const rOutTop = outXZ.map(([x, z]) => addV(x, yTop, z));
+  const rInTop = inXZ.map(([x, z]) => addV(x, yTop, z));
+  const rInBot = inXZ.map(([x, z]) => addV(x, yFloor, z));
+
+  for (let i = 0; i < 4; i += 1) {
+    const ni = (i + 1) % 4;
+    // Outer perimeter wall (outward normal)
+    tris.push(rOutBot[i], rOutBot[ni], rOutTop[ni]);
+    tris.push(rOutBot[i], rOutTop[ni], rOutTop[i]);
+    // Top rim (+Y normal)
+    tris.push(rOutTop[i], rOutTop[ni], rInTop[ni]);
+    tris.push(rOutTop[i], rInTop[ni], rInTop[i]);
+    // Inner perimeter wall (inward toward tray cavity)
+    tris.push(rInTop[i], rInTop[ni], rInBot[ni]);
+    tris.push(rInTop[i], rInBot[ni], rInBot[i]);
+  }
+  // Inner floor (+Y normal)
+  tris.push(rInBot[0], rInBot[1], rInBot[2]);
+  tris.push(rInBot[0], rInBot[2], rInBot[3]);
+  // Outer underside (-Y normal)
+  tris.push(rOutBot[0], rOutBot[2], rOutBot[1]);
+  tris.push(rOutBot[0], rOutBot[3], rOutBot[2]);
+
+  return buildInterleavedMesh(new Float32Array(pos), new Uint32Array(tris), { smoothNormals: false });
+}
+
+/**
  * Procedural Concave Masonry / Ceramic Arch (semi-circular span in XY plane).
  */
 export function createArchMesh({

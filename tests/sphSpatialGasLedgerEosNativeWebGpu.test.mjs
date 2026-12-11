@@ -3702,6 +3702,18 @@ test('shader contract unions phase-pure particles with residual products before 
     sphSpatialGasLedgerEosWgsl,
     /gas_constant_j_per_mol_k \/ free_volume_m3/
   );
+  assert.match(
+    sphSpatialGasLedgerEosWgsl,
+    /ambient_pressure_pa: f32/
+  );
+  assert.match(
+    sphSpatialGasLedgerEosWgsl,
+    /let unbinned_void_m3 = select\(\s*0\.0,\s*max\(free_volume_m3 - total_in_cell_support_volume_m3, 0\.0\)/
+  );
+  assert.match(
+    sphSpatialGasLedgerEosWgsl,
+    /let ambient_void_pressure_pa =\s*params\.ambient_pressure_pa \* \(unbinned_void_m3 \/ free_volume_m3\);/
+  );
   assert.doesNotMatch(
     sphSpatialGasLedgerEosWgsl,
     /gas_constant_j_per_mol_k \/ (?:total_volume|represented_volume)/
@@ -3752,9 +3764,13 @@ test('native Vulkan WebGPU computes multi-species EOS/gradients and remains vali
       timeout: 60_000
     });
     const native = await page.evaluate(async () => {
-      const adapter = await navigator.gpu?.requestAdapter({
-        powerPreference: 'high-performance'
-      });
+      let adapter = null;
+      for (let i = 0; i < 10 && !adapter; i += 1) {
+        adapter = await navigator.gpu?.requestAdapter({
+          powerPreference: 'high-performance'
+        });
+        if (!adapter) await new Promise((r) => setTimeout(r, 200));
+      }
       if (!adapter) {
         return { status: 'unsupported', reason: 'WebGPU adapter unavailable' };
       }

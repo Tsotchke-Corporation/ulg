@@ -39,10 +39,10 @@ export const LOCOMOTIVE_PRESETS = Object.freeze([
     name: 'Blaisy-Bas 8‰ Climb (1,000 t · 5,500 ihp)',
     tag: 'MAX POWER · 8‰',
     summary: 'The historic Dijon–Blaisy-Bas 8‰ mountain trial! Mechanical stoker roaring, Kylchap triple blastpipe pulling fierce O₂ draft through the 5.0 m² coal bed, pushing the 3-cylinder compound past 5,000+ ihp up the grade!',
-    regulatorFrac: 1.0, hpCutoffFrac: 0.58, lpCutoffFrac: 0.64, coalStokerFrac: 1.25,
-    damperFrac: 1.0, injectorFrac: 0.68, brakeFrac: 0.0, trackGradePermille: 8.0,
+    regulatorFrac: 1.0, hpCutoffFrac: 0.58, lpCutoffFrac: 0.64, coalStokerFrac: 1.35,
+    damperFrac: 1.0, injectorFrac: 0.88, brakeFrac: 0.0, trackGradePermille: 8.0,
     trainConsistTonnes: 1000.0, wetRails: false, sandingEnabled: true, startingValveOpen: false,
-    initialBoilerBar: 20.0, initialFireboxTempK: 1740.0, initialSpeedKmh: 96.0, initialWaterLevelFrac: 0.70,
+    initialBoilerBar: 20.0, initialFireboxTempK: 1740.0, initialSpeedKmh: 96.0, initialWaterLevelFrac: 0.80,
     cutawayFrac: 0.72
   },
   {
@@ -61,10 +61,10 @@ export const LOCOMOTIVE_PRESETS = Object.freeze([
     name: 'Wet-Rail Adhesion Limit & 158 km/h Sprint',
     tag: 'SLIP · SPARKS',
     summary: 'Slick rainy French rails (μ = 0.115) under full Regulator & 70% cut-off: tractive effort exceeds 84 t adhesive limit, making the 1.95 m driving wheels slip with bright orange rail sparks! Enable Sanding or ease Regulator to grip.',
-    regulatorFrac: 1.0, hpCutoffFrac: 0.70, lpCutoffFrac: 0.72, coalStokerFrac: 0.95,
-    damperFrac: 0.92, injectorFrac: 0.45, brakeFrac: 0.0, trackGradePermille: 2.0,
+    regulatorFrac: 1.0, hpCutoffFrac: 0.70, lpCutoffFrac: 0.72, coalStokerFrac: 1.15,
+    damperFrac: 0.92, injectorFrac: 0.82, brakeFrac: 0.0, trackGradePermille: 2.0,
     trainConsistTonnes: 750.0, wetRails: true, sandingEnabled: false, startingValveOpen: true,
-    initialBoilerBar: 19.9, initialFireboxTempK: 1620.0, initialSpeedKmh: 28.0, initialWaterLevelFrac: 0.72,
+    initialBoilerBar: 19.9, initialFireboxTempK: 1620.0, initialSpeedKmh: 28.0, initialWaterLevelFrac: 0.80,
     cutawayFrac: 0.65
   }
 ]);

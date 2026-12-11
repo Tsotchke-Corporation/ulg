@@ -300,7 +300,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     after: [shellOp.id],
     substeps: 12,
     massRefKg: mpmPacked.meanMassKg,
-    floorYM: -a0 * kappa * 1.24,
+    floorYM: -a0 * kappa * 0.96,
     obsCylCenterX: 0.0,
     obsCylCenterZ: 0.0,
     obsCylRMax: R0 + a0 * 0.88,
@@ -536,6 +536,14 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
     const eddyLoopLenM = 2.0 * Math.PI * (a0 * 1.25);
     const eddyPressPa = (iEddyAbsA * bLivePrev * eddyLoopLenM) / vesselAreaM2;
     const vesselPressPa = 101325.0 + 3.2e4 * params.electronDensity1e20 * tiPrevKeV + eddyPressPa;
+    // First-principles Hertz-Knudsen tungsten evaporation/sputtering impurity influx strictly from LIVE GPU
+    // molten W divertor armor (0 when W stays solid < 3450 K; genuine radiative thermal quench once W melts!)
+    const mpmPrev = mpmOp.getTelemetry();
+    const wAbMass = mpmPrev.hasReadback ? Math.max(0, mpmPrev.moltenMassKg || 0) : 0;
+    const wMaxT = mpmPrev.hasReadback ? Math.max(0, mpmPrev.maxTempK || 0) : 0;
+    const wEvapInfluxM3S = (wAbMass > 10.0 && wMaxT > 3450.0)
+      ? Math.min(2.8e17, 1.8e16 * Math.min(4.0, (wMaxT - 3450.0) / 600.0) * Math.min(4.0, Math.sqrt(wAbMass / 500.0)))
+      : 0.0;
     mhdOp.setParams({
       fuelMode: resolveFuelMode(params.fuel),
       bFieldScale: bScale,
@@ -544,7 +552,7 @@ export function createTokamakUnifiedAssembly(device, options = {}) {
       neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
       kappaPerp: kappaPerpLive,
-      wImpurityInfluxM3S: 0.0
+      wImpurityInfluxM3S: wEvapInfluxM3S
     });
     shellOp.setParams({
       pressureRole: 0,

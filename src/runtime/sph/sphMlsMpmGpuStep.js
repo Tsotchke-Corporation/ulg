@@ -8650,6 +8650,7 @@ export async function runSphSpatialGasLedgerProducerStageComputeTask(data = {}) 
         spatialGasCellSizeM: spatialGasGrid.gridSpacingM,
         spatialGasSupportVolumeFallbackM3: 0,
         fallbackTemperatureK: finiteNumber(stageOptions.fallbackTemperatureK, 293.15),
+        ambientPressurePa: Math.max(0, finiteNumber(stageOptions.ambientPressurePa, 0)),
         chartId: Math.max(0, Math.floor(finiteNumber(stageOptions.spatialGasChartId, 0))),
         level: spatialGasGrid.selectedLevel,
         laneId: stageOptions.laneId || 'sph-spatial-gas-ledger-eos',
@@ -15090,6 +15091,10 @@ export async function runMlsMpmResidentStepWithOptionalWebGpu({
               thermalStepOptions.smoothingLengthM
               ?? sphParticleState.smoothingLengthM,
             conductionRate: thermalStepOptions.conductionRate,
+            boxDimsM: dims,
+            wallTemperaturesK: thermalStepOptions.wallTemperaturesK ?? null,
+            wallReservoirAuthority: thermalStepOptions.wallReservoirAuthority ?? null,
+            wallRate: thermalStepOptions.wallRate ?? null,
             // Carriers with a live integer energy record get exact pair
             // packets; the exact thermal apply then continues that record.
             exactEnergyLedger:

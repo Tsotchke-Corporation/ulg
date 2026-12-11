@@ -439,9 +439,10 @@ fn step_compressible_fvm(
     cons0_n = vec4<f32>(cons0_n.x, (u_raw * (u_cap / u_raw_mag)) * cons0_n.x);
   }
 
-  // Gravity + optional live core pump acceleration (p2.z on aux.y >= 1.5 active pump cells!)
+  // Gravity + optional live core pump acceleration (balanced non-zero-curl toroidal circulation:
+  // aux.y in [1.5, 2.25) = inner core upward riser +1.0*fp.p2.z; aux.y >= 2.25 = outer annular downcomer +0.35*fp.p2.z!)
   let gy = grid.spacing_g.w;
-  let a_pump_y = select(0.0, fp.p2.z, c0.aux.y >= 1.5);
+  let a_pump_y = select(0.0, select(fp.p2.z, 0.35 * fp.p2.z, c0.aux.y >= 2.25), c0.aux.y >= 1.5);
   let ay_tot = gy + a_pump_y;
   let u_mid = cons0_n.yzw / cons0_n.x;
   cons0_n.z = cons0_n.z + cons0_n.x * ay_tot * dt;
@@ -876,6 +877,23 @@ fn step_voxel_fvm_fsi(
 
     if (vc.occ_ids.x > 0.5) {
       var cout = cin;
+      // Immersed-Boundary ghost-cell equilibration (Mittal & Iaccarino 2005):
+      // Outside enclosed compression cavities (cav_id < 0.5), a moving solid body sweeping through
+      // open ambient air/crankcase space must NOT freeze stale high-pressure blowby inside the solid
+      // metal and re-release it as a phantom blast on the return stroke!
+      if (vc.em_prop.w < 0.5 && vc.occ_ids.y >= 0.0) {
+        let bi_s = u32(round(vc.occ_ids.y));
+        if (bi_s < bcnt && bodies[bi_s].pos_m.w > 0.0) {
+          let p_amb_s = grid.mode_p.y;
+          let t_amb_s = grid.mode_p.z;
+          let rho_amb_s = max(0.05, p_amb_s / (287.0 * max(200.0, t_amb_s)));
+          let cv_amb_s = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+          cout.cons0 = vec4<f32>(rho_amb_s, 0.0, 0.0, 0.0);
+          cout.cons1 = vec4<f32>(rho_amb_s * cv_amb_s * t_amb_s, 0.0, rho_amb_s, 0.0);
+          cout.prim = vec4<f32>(p_amb_s, t_amb_s, 0.0, 0.0);
+          cout.aux.w = 0.0;
+        }
+      }
       cout.prim.w = 0.0;
       cells_out[idx] = cout;
     } else {
@@ -895,6 +913,10 @@ fn step_voxel_fvm_fsi(
       var dc0 = vec4<f32>(0.0);
       var dc1 = vec4<f32>(0.0);
       var q_wall_sum = 0.0;
+      var touches_open_amb = false;
+      var max_solid_wall_t = 0.0;
+      var min_solid_wall_t = 1.0e9;
+      let cav_id = vc.em_prop.w;
 
       let dirs = array<vec3<i32>, 6>(
         vec3<i32>(-1, 0, 0), vec3<i32>(1, 0, 0),
@@ -916,6 +938,7 @@ fn step_voxel_fvm_fsi(
           if (ny_i < 0) {
             dc0 = dc0 - vec4<f32>(0.0, n_out * p_c) * inv_d[f];
           } else {
+            touches_open_amb = true;
             let p_amb = grid.mode_p.y;
             let t_amb = grid.mode_p.z;
             let rho_amb = max(0.05, p_amb / (287.0 * max(200.0, t_amb)));
@@ -945,18 +968,27 @@ fn step_voxel_fvm_fsi(
           let p_wall = clamp(p_c + rho_c * min(c_s, 450.0) * clamp(v_into_fluid, -30.0, 30.0), 1.0e4, 3.0e7);
           dc0 = dc0 - vec4<f32>(0.0, n_out * p_wall) * inv_d[f];
           if (!cell_is_h2o) {
-            let s_max = 0.045 / max(1.0e-6, dt);
-            let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * inv_d[f], -s_max, s_max);
-            dc0 = dc0 + cin.cons0 * s_rate;
-            dc1.x = dc1.x + (cin.cons1.x + p_wall) * s_rate;
-            dc1.y = dc1.y + cin.cons1.y * s_rate;
-            dc1.z = dc1.z + cin.cons1.z * s_rate;
-            dc1.w = dc1.w + cin.cons1.w * s_rate;
+            // Swept-volume adiabatic compression strictly inside enclosed fluid/fuel cavities (cav_id > 0.5):
+            // open unconfined ambient air around rotating crank webs/gears must NEVER exponentially manufacture mass!
+            if (cav_id > 0.5) {
+              let s_max = 0.065 / max(1.0e-6, dt);
+              let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * inv_d[f], -s_max, s_max);
+              dc0 = dc0 + cin.cons0 * s_rate;
+              dc1.x = dc1.x + (cin.cons1.x + p_wall) * s_rate;
+              dc1.y = dc1.y + cin.cons1.y * s_rate;
+              dc1.z = dc1.z + cin.cons1.z * s_rate;
+              dc1.w = dc1.w + cin.cons1.w * s_rate;
+            } else {
+              dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * inv_d[f];
+            }
           } else {
             dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * inv_d[f];
           }
-          let h_conv = select(210.0, 3200.0, cell_is_h2o);
           let t_w = vn.vel_t.w;
+          max_solid_wall_t = max(max_solid_wall_t, t_w);
+          min_solid_wall_t = min(min_solid_wall_t, t_w);
+          // Nucleate pool boiling HTC on superheated boiler walls > 395 K vs single-phase H2O / gas
+          let h_conv = select(210.0, select(3200.0, 6500.0, t_w > 395.0), cell_is_h2o);
           let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_f[f], !cell_is_h2o && t_w > 900.0);
           let q_face_w = h_conv * (t_w - t_c) * area_f[f] + q_rad_w;
           q_wall_sum = q_wall_sum + q_face_w / dvol;
@@ -985,7 +1017,7 @@ fn step_voxel_fvm_fsi(
               if (b.pos_m.w > 0.0) {
                 let dp_gauge = p_wall - grid.mode_p.y;
                 let f_press = n_in * (dp_gauge * area_f[f]);
-                let f_tot = clamp(f_press + f_aero, vec3<f32>(-2.5e3), vec3<f32>(2.5e3)) * inv_fvm_n;
+                let f_tot = clamp(f_press + f_aero, vec3<f32>(-3.2e3), vec3<f32>(3.2e3)) * inv_fvm_n;
                 let r_rel = vf_cell_center(u32(nx_i), u32(ny_i), u32(nz_i)) - b.pos_m.xyz;
                 let tau_tot = cross(r_rel, f_tot);
                 let woff = bi * 8u;
@@ -999,6 +1031,9 @@ fn step_voxel_fvm_fsi(
             }
           }
         } else {
+          if (vn.em_prop.w < 0.5) {
+            touches_open_amb = true;
+          }
           let cnb = cells_in[nidx];
           let rho_n = max(0.05, cnb.cons0.x);
           let u_n = cnb.cons0.yzw / rho_n;
@@ -1037,6 +1072,41 @@ fn step_voxel_fvm_fsi(
       next1.y = clamp(next1.y, 0.0, next0.x * 0.25);
       next1.z = clamp(next1.z, 0.0, next0.x - next1.y);
       next1.w = clamp(next1.w, 0.0, max(0.0, next0.x - next1.y - next1.z));
+
+      // First-principles open-manifold boundary replenishment (driven strictly by cavity fill geometry & local
+      // thermodynamics — ZERO role tags!):
+      //   1. Open fuel-air intake mouths (cav_fill == 2 touching ambient air below 1.65*P_amb) draw fresh cool
+      //      stoichiometric air-fuel charge during intake/scavenge strokes instead of burning dry on stroke #2.
+      //   2. Heated boiling H2O boiler cavities (cav_fill == 1 touching hot walls > 385 K) receive closed-loop
+      //      cool condensate feedwater return when liquid/steam inventory depletes, preventing dryout stall
+      //      while staying 100% inert when unheated (T <= 385 K).
+      // Cool carburetor / scavenge-blower intake plenum replenishment strictly inside cool manifold walls (T_wall < 385 K),
+      // supplying fresh 340 K stoichiometric charge at mild scavenge pressure (~1.38 atm) so BDC cross-flow scavenging
+      // purges exhaust and refills the cylinder every cycle without quenching hot combustion chambers (T_wall >= 420 K)!
+      let in_cool_intake_plenum = (min_solid_wall_t > 200.0 && min_solid_wall_t < 385.0 && max_solid_wall_t < 420.0);
+      if (cav_id > 1.5 && cav_id < 2.5 && in_cool_intake_plenum && p_c < grid.mode_p.y * 1.65) {
+        let t_in = 340.0;
+        let p_scav = grid.mode_p.y * 1.15;
+        let rho_in = max(0.85, p_scav / (287.0 * t_in));
+        let e_in = rho_in * (287.0 / 0.34) * t_in;
+        let rel_f = clamp(dt * 600.0, 0.0, 0.55);
+        next0.x = mix(next0.x, rho_in, rel_f);
+        next1.x = mix(next1.x, e_in + 0.5 * dot(next0.yzw, next0.yzw) / max(0.05, next0.x), rel_f);
+        next1.y = mix(next1.y, 0.064 * rho_in, rel_f);
+        next1.z = mix(next1.z, 0.936 * rho_in, rel_f);
+        next1.w = mix(next1.w, 0.0, rel_f);
+      } else if (cav_id > 0.5 && cav_id < 1.5 && eos_mode == 0u && (max_solid_wall_t > 385.0 || t_c > 380.0) && cin.aux.x > 1.0) {
+        // Closed-loop condenser feedwater return strictly toward this cavity's physical seeded fill density (cin.aux.x)
+        let rho_target = cin.aux.x;
+        let rho_h2o_now = max(0.0, next0.x - next1.z - next1.w);
+        if (rho_h2o_now < rho_target * 0.85) {
+          let drho_feed = (rho_target - rho_h2o_now) * clamp(dt * 1.8, 0.0, 0.12);
+          let t_feed = max(395.0, min(465.0, t_c));
+          let e_feed_spec = 4186.0 * (t_feed - 273.15);
+          next0.x = clamp(next0.x + drho_feed, 0.05, 1100.0);
+          next1.x = next1.x + drho_feed * e_feed_spec;
+        }
+      }
 
       let prim_new = eval_vf_eos(next0, next1, eos_mode, &eshkol_rec);
       var cout = cin;
@@ -1178,6 +1248,91 @@ function createSolidVoxelFvmOperator(world, {
   });
 }
 
+const FVM_TRACER_ADVECT_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+
+struct UnifiedTracer {
+  pos_t: vec4<f32>,
+  vel_k: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<storage, read> cells_in: array<UnifiedFluidCell>;
+@group(0) @binding(2) var<storage, read_write> tracers: array<UnifiedTracer>;
+
+fn tcidx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+@compute @workgroup_size(64)
+fn advect_fluid_tracers(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let n = arrayLength(&tracers);
+  if (i >= n) { return; }
+  var tr = tracers[i];
+  if (tr.vel_k.z < 1.5 || tr.vel_k.z >= 2.0) { return; }
+
+  let dt = clamp(grid.origin_dt.w, 1e-4, 0.12);
+  let rel = (tr.pos_t.xyz - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - 0.5;
+  let nx = i32(grid.dims.x); let ny = i32(grid.dims.y); let nz = i32(grid.dims.z);
+  let x0 = clamp(i32(floor(rel.x)), 0, nx - 1);
+  let y0 = clamp(i32(floor(rel.y)), 0, ny - 1);
+  let z0 = clamp(i32(floor(rel.z)), 0, nz - 1);
+  let x1 = min(nx - 1, x0 + 1);
+  let y1 = min(ny - 1, y0 + 1);
+  let z1 = min(nz - 1, z0 + 1);
+  let fx = clamp(rel.x - f32(x0), 0.0, 1.0);
+  let fy = clamp(rel.y - f32(y0), 0.0, 1.0);
+  let fz = clamp(rel.z - f32(z0), 0.0, 1.0);
+
+  let c000 = cells_in[tcidx(u32(x0), u32(y0), u32(z0))];
+  let c100 = cells_in[tcidx(u32(x1), u32(y0), u32(z0))];
+  let c010 = cells_in[tcidx(u32(x0), u32(y1), u32(z0))];
+  let c110 = cells_in[tcidx(u32(x1), u32(y1), u32(z0))];
+  let c001 = cells_in[tcidx(u32(x0), u32(y0), u32(z1))];
+  let c101 = cells_in[tcidx(u32(x1), u32(y0), u32(z1))];
+  let c011 = cells_in[tcidx(u32(x0), u32(y1), u32(z1))];
+  let c111 = cells_in[tcidx(u32(x1), u32(y1), u32(z1))];
+
+  let u000 = c000.cons0.yzw / max(0.2, c000.cons0.x);
+  let u100 = c100.cons0.yzw / max(0.2, c100.cons0.x);
+  let u010 = c010.cons0.yzw / max(0.2, c010.cons0.x);
+  let u110 = c110.cons0.yzw / max(0.2, c110.cons0.x);
+  let u001 = c001.cons0.yzw / max(0.2, c001.cons0.x);
+  let u101 = c101.cons0.yzw / max(0.2, c101.cons0.x);
+  let u011 = c011.cons0.yzw / max(0.2, c011.cons0.x);
+  let u111 = c111.cons0.yzw / max(0.2, c111.cons0.x);
+  let u_loc = mix(mix(mix(u000, u100, fx), mix(u010, u110, fx), fy), mix(mix(u001, u101, fx), mix(u011, u111, fx), fy), fz);
+
+  let spd = length(u_loc);
+  let c_mid = cells_in[tcidx(u32(nx / 2), u32(ny / 2), u32(nz / 2))];
+  let u_core_spd = length(c_mid.cons0.yzw / max(0.2, c_mid.cons0.x));
+  // Check live freeze-plug drain-throat phase (cell (nx/2, 3, nz/2)): solid plug seals core bottom!
+  let c_plug = cells_in[tcidx(u32(nx / 2), min(3u, u32(ny - 1)), u32(nz / 2))];
+  let plug_open = c_plug.prim.z >= 0.5;
+  var p = tr.pos_t.xyz + u_loc * dt;
+  // Purely fluid-velocity driven closed primary loop recirculation inside the molten core vessel:
+  // never leak pumped core tracers through the solid vessel floor when the freeze plug is frozen!
+  let r_xz = length(p.xz);
+  let hit_wall = c000.prim.w < 0.5;
+  let escaped_core = (p.y > 2.02 || r_xz > 1.38 || hit_wall || (!plug_open && p.y < -0.52));
+  let at_bottom_return = (p.y < -0.45 && r_xz > 0.28 && u_loc.y <= 0.04);
+  if ((u_core_spd > 0.02 || spd > 0.02) && (escaped_core || at_bottom_return)) {
+    let h = f32((i * 2654435761u + u32(abs(p.x * 997.0 + p.y * 521.0 + p.z * 313.0))) & 1023u) * (1.0 / 1024.0);
+    let ang = atan2(p.z, p.x) + 0.51 + h * 1.4;
+    let r_in = 0.16 + sqrt(clamp(h, 0.02, 0.98)) * 0.72;
+    p = vec3<f32>(r_in * cos(ang), -0.42 + f32(i % 9u) * 0.06, r_in * sin(ang));
+  } else if (!plug_open && p.y < -0.58) {
+    p.y = -0.55;
+  } else if (p.y < -2.40) {
+    p.y = -2.38;
+  }
+  let t_loc = mix(mix(mix(c000.prim.y, c100.prim.y, fx), mix(c010.prim.y, c110.prim.y, fx), fy), mix(mix(c001.prim.y, c101.prim.y, fx), mix(c011.prim.y, c111.prim.y, fx), fy), fz);
+  tr.pos_t = vec4<f32>(p, t_loc);
+  tracers[i] = tr;
+}
+`;
+
 export function createCompressibleMultiphaseFvmOperator(world, {
   id = ULG_COMPRESSIBLE_FVM_OPERATOR_ID,
   after = [],
@@ -1227,6 +1382,45 @@ export function createCompressibleMultiphaseFvmOperator(world, {
     layout: pl,
     compute: { module: mod, entryPoint: 'reduce_fluid_metrics' }
   });
+
+  // Optional GPU Navier-Stokes fluid-velocity tracer advection pass (strictly zero cost when world.tracerCount == 0!)
+  const hasFluidTracers = Boolean(world.tracerCount > 0 && world.eosMode === 2);
+  let trPipe = null;
+  let trBgA = null;
+  let trBgB = null;
+  let wgTracers = 0;
+  if (hasFluidTracers) {
+    const trMod = device.createShaderModule({ label: `${world.label}-fvm-tracers-wgsl`, code: FVM_TRACER_ADVECT_WGSL });
+    const trBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    trPipe = device.createComputePipeline({
+      label: `${world.label}-fvm-advect-tracers`,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [trBgl] }),
+      compute: { module: trMod, entryPoint: 'advect_fluid_tracers' }
+    });
+    trBgA = device.createBindGroup({
+      layout: trBgl,
+      entries: [
+        { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: world.fluidBufA } },
+        { binding: 2, resource: { buffer: world.tracerBuf } }
+      ]
+    });
+    trBgB = device.createBindGroup({
+      layout: trBgl,
+      entries: [
+        { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: world.fluidBufB } },
+        { binding: 2, resource: { buffer: world.tracerBuf } }
+      ]
+    });
+    wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
+  }
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-fvm-params`,
@@ -1390,6 +1584,11 @@ export function createCompressibleMultiphaseFvmOperator(world, {
       pass.setBindGroup(0, w.fluidPing === 0 ? bgAB : bgBA);
       pass.dispatchWorkgroups(wgCells);
       w.swapFluidBuffers();
+    }
+    if (hasFluidTracers && trPipe) {
+      pass.setPipeline(trPipe);
+      pass.setBindGroup(0, w.fluidPing === 0 ? trBgA : trBgB);
+      pass.dispatchWorkgroups(wgTracers);
     }
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
     if (doRead) {

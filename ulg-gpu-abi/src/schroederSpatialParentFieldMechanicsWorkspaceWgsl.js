@@ -5106,7 +5106,7 @@ fn apply_fine_velocity_correction(
 // fold the projected scalar channels. Every lane still visits rows in the
 // original 0..N-1 order; this is channel parallelism, not a reassociating
 // tree reduction.
-var<workgroup> prepare_channel_f32: array<f32, 38>;
+var<workgroup> prepare_channel_f32: array<f32, 50>;
 var<workgroup> prepare_channel_u32: array<u32, 9>;
 
 fn prepare_fine_transaction_preflight() -> bool {
@@ -5331,6 +5331,7 @@ fn prepare_fine_validation_and_local_fold() -> u32 {
 
 fn prepare_fine_projection_channel(channel: u32) -> vec2<u32> {
   var folded = 0.0;
+  var folded_abs = 0.0;
   var last_recipient = INVALID_INDEX;
   let fine_count = ws_load(21u);
   var source_word = 3u + channel;
@@ -5345,11 +5346,17 @@ fn prepare_fine_projection_channel(channel: u32) -> vec2<u32> {
     let raw = bitcast<f32>(ws_load(impulse_row + source_word));
     let value = select(raw, abs(raw), channel >= 11u);
     folded = select(folded + value, max(folded, value), channel == 10u);
+    if (channel < 6u) {
+      folded_abs = folded_abs + abs(raw);
+    }
     if (channel >= 11u && value > 0.0) {
       last_recipient = fine_field;
     }
   }
-  return vec2<u32>(bitcast<u32>(folded), last_recipient);
+  return vec2<u32>(
+    bitcast<u32>(folded),
+    select(last_recipient, bitcast<u32>(folded_abs), channel < 6u)
+  );
 }
 
 fn prepare_coarse_validation() -> u32 {
@@ -5386,6 +5393,7 @@ fn prepare_coarse_validation() -> u32 {
 
 fn prepare_coarse_projection_channel(channel: u32) -> vec2<u32> {
   var folded = 0.0;
+  var folded_abs = 0.0;
   var last_recipient = INVALID_INDEX;
   let coarse_count = ws_load(22u);
   var source_word = channel;
@@ -5398,11 +5406,17 @@ fn prepare_coarse_projection_channel(channel: u32) -> vec2<u32> {
     let raw = bitcast<f32>(ws_load(proposal_base + source_word));
     let value = select(raw, abs(raw), channel >= 10u);
     folded = folded + value;
+    if (channel < 6u) {
+      folded_abs = folded_abs + abs(raw);
+    }
     if ((channel == 10u || channel == 11u) && value > 0.0) {
       last_recipient = coarse_field;
     }
   }
-  return vec2<u32>(bitcast<u32>(folded), last_recipient);
+  return vec2<u32>(
+    bitcast<u32>(folded),
+    select(last_recipient, bitcast<u32>(folded_abs), channel < 6u)
+  );
 }
 
 fn publish_prepare_channel_failure(fine_failure: u32, coarse_failure: u32) -> bool {
@@ -5468,6 +5482,7 @@ fn prepare_fine_transaction(
     let channel = lane - 1u;
     let result = prepare_fine_projection_channel(channel);
     prepare_channel_f32[11u + channel] = bitcast<f32>(result.x);
+    if (channel < 6u) { prepare_channel_f32[38u + channel] = bitcast<f32>(result.y); }
     if (channel == 11u) { prepare_channel_u32[4u] = result.y; }
     if (channel == 12u) { prepare_channel_u32[5u] = result.y; }
     if (channel == 13u) { prepare_channel_u32[6u] = result.y; }
@@ -5477,6 +5492,7 @@ fn prepare_fine_transaction(
     let channel = lane - 33u;
     let result = prepare_coarse_projection_channel(channel);
     prepare_channel_f32[25u + channel] = bitcast<f32>(result.x);
+    if (channel < 6u) { prepare_channel_f32[44u + channel] = bitcast<f32>(result.y); }
     if (channel == 10u) { prepare_channel_u32[7u] = result.y; }
     if (channel == 11u) { prepare_channel_u32[8u] = result.y; }
   }
@@ -5692,17 +5708,26 @@ fn prepare_fine_transaction(
     applied_fine_impulse + applied_coarse_impulse;
   let applied_angular_residual =
     applied_fine_angular + applied_coarse_angular;
+  // Condition linear & angular impulse cancellation tolerances on pre-cancellation
+  // per-node L1 sums (matching finalize_coarse_terminal_validation) so symmetric
+  // radial expansions whose vector sums cancel near zero are not false-rejected.
+  let applied_momentum_sum_abs = max(
+    length(applied_fine_impulse) + length(applied_coarse_impulse),
+    prepare_channel_f32[38u] + prepare_channel_f32[39u] + prepare_channel_f32[40u]
+      + prepare_channel_f32[44u] + prepare_channel_f32[45u] + prepare_channel_f32[46u]
+  );
+  let applied_angular_sum_abs = max(
+    length(applied_fine_angular) + length(applied_coarse_angular),
+    prepare_channel_f32[41u] + prepare_channel_f32[42u] + prepare_channel_f32[43u]
+      + prepare_channel_f32[47u] + prepare_channel_f32[48u] + prepare_channel_f32[49u]
+  );
   let applied_momentum_tolerance = max(
     8.0 * 1.175494351e-38,
-    1024.0 * 5.960464477539063e-8 * (
-      length(applied_fine_impulse) + length(applied_coarse_impulse)
-    )
+    1024.0 * 5.960464477539063e-8 * applied_momentum_sum_abs
   );
   let applied_angular_tolerance = max(
     8.0 * 1.175494351e-38,
-    1024.0 * 5.960464477539063e-8 * (
-      length(applied_fine_angular) + length(applied_coarse_angular)
-    )
+    1024.0 * 5.960464477539063e-8 * applied_angular_sum_abs
   );
   if (max(abs(applied_momentum_residual.x), max(
         abs(applied_momentum_residual.y),

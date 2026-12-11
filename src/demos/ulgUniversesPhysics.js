@@ -2709,8 +2709,9 @@ export function createUlgUniversesPhysics(device, {
     if (meta.keepSolReference) {
       useSolReference = true;
       const catSol = REAL_SOLAR_SYSTEM_CATALOG;
-      focusedSolarBodyIndex = Math.max(1, catSol.findIndex((b) => b.id === 'earth'));
-      planetaryBodyIndex = focusedSolarBodyIndex;
+      const keepStarFocusSol = focusedSolarBodyIndex === 0;
+      focusedSolarBodyIndex = keepStarFocusSol ? 0 : Math.max(1, catSol.findIndex((b) => b.id === 'earth'));
+      planetaryBodyIndex = Math.max(1, catSol.findIndex((b) => b.id === 'earth'));
       if (solarEngine) { solarEngine.dispose(); solarEngine = null; }
       solarEngine = createSolarSystemNBodyEngineWebGpu(device, {
         catalog: catSol,
@@ -2742,8 +2743,9 @@ export function createUlgUniversesPhysics(device, {
       gpuCoalescedDisk: fullDisk
     });
     const cat = getActiveSystemCatalog();
-    focusedSolarBodyIndex = getDefaultPlanetIndex(cat);
-    planetaryBodyIndex = focusedSolarBodyIndex;
+    const keepStarFocus = focusedSolarBodyIndex === 0;
+    focusedSolarBodyIndex = keepStarFocus ? 0 : getDefaultPlanetIndex(cat);
+    planetaryBodyIndex = getDefaultPlanetIndex(cat);
     if (solarEngine) { solarEngine.dispose(); solarEngine = null; }
     solarEngine = createSolarSystemNBodyEngineWebGpu(device, {
       catalog: cat,
@@ -5151,7 +5153,7 @@ export function createUlgUniversesPhysics(device, {
       });
       activeCausalSystem = synthesizeNebularPlanetarySystem(nextStarSys, {
         seedOverride: (universeSeed + 409) >>> 0,
-        gpuCoalescedDisk: nebularAnnuliSnapshot || null
+        gpuCoalescedDisk: null
       });
     }
     // Dynamically align the active scale's physical regime to the chosen cosmic epoch (when requested)!

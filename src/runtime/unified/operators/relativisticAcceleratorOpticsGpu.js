@@ -18,6 +18,7 @@
 
 import {
   UNIFIED_BEAM_ABI_WGSL,
+  UNIFIED_TRACER_ABI_WGSL,
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
@@ -168,6 +169,7 @@ export function computeFodoTuneQ(nCells, lCell, lQuad, kEff) {
 
 const ACCELERATOR_OPTICS_WGSL = /* wgsl */ `
 ${UNIFIED_BEAM_ABI_WGSL}
+${UNIFIED_TRACER_ABI_WGSL}
 
 const C_LIGHT: f32 = 299792458.0;
 const PI_2: f32 = 6.28318530718;
@@ -185,13 +187,18 @@ struct AccelParams {
   beam1: vec4<f32>,
   // x = n_bunch_particles, y = n_bunches, z = enable_aperture_loss (1/0), w = enable_rad_damping (1/0)
   beam2: vec4<f32>,
-  // x = ds_ring_step_m ((beta*c*dt) % C_ring for live ring azimuth), y = macro_weight (N_tot / N_macro), z = sc_soft2 (2*sigma_x*sigma_y), w = dispersion_x_m (exact periodic FODO D_x!)
+  // x = ds_ring_step_m, y = macro_weight (N_tot / N_macro), z = sc_soft2 (2*sigma_x*sigma_y), w = dispersion_x_m (exact periodic FODO D_x!)
   ring2: vec4<f32>,
+  // x = visual_ring_r_m, y = colliding_mode (1/0), z = coil_temp_k, w = collimator_temp_k
+  vis0: vec4<f32>,
+  // x = dt_vis_s, y = tracer_count_f, z = 0.0, w = 0.0
+  vis1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> ap: AccelParams;
 @group(0) @binding(1) var<storage, read_write> beam: array<UnifiedBeamParticle>;
 @group(0) @binding(2) var<storage, read_write> metrics_out: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> tracers: array<UnifiedTracer>;
 
 fn hash_u32(v_in: u32) -> u32 {
   var v = v_in;
@@ -490,6 +497,148 @@ fn reduce_beam_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[2] = vec4<f32>(sqrt(sh_b2[0].y / na), sh_b2[0].z, sh_b0[0].w, f32(n_p)); // y = cumulativeCollimatorEnergyJ
   }
 }
+
+// 100% Physics-Gated GPU Collider Secondary Radiation, IP Collision / QGP Showers,
+// Point-7 Tungsten Collimator Impact Spall & Superfluid He-II Magnet Quench Boil-Off!
+// ZERO species-ID checks: every emission channel is gated strictly on live GPU Sands/Larmor rad_ev,
+// live counter-rotating Beam 1 & Beam 2 crossing survival, live beam0.y collision energy,
+// live scraped collimator temperature, and live superconducting coil T > T_c (9.2 K)!
+@compute @workgroup_size(64)
+fn step_beam_secondaries(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tid = gid.x;
+  let n_tr = u32(ap.vis1.y);
+  if (tid >= n_tr || tid >= arrayLength(&tracers)) { return; }
+
+  let dt_v = clamp(ap.vis1.x, 0.005, 0.12);
+  let r_vis = max(1.0, ap.vis0.x);
+  let C_ring = max(1.0, ap.ring0.x);
+  let n_beam = max(2u, ap.counts.x);
+  var tr = tracers[tid];
+
+  if (tr.pos_t.w > 0.0 && tr.vel_k.z >= 3.0) {
+    let mode = tr.vel_k.z;
+    var vel = vec3<f32>(tr.vel_k.x, tr.vel_k.y, tr.vel_k.w);
+    var pos = tr.pos_t.xyz + vel * dt_v;
+    var decay = 1.65;
+    if (mode < 4.0) {
+      decay = 1.85;
+    } else if (mode < 5.0) {
+      decay = 1.45;
+    } else if (mode < 5.5) {
+      vel.y = min(3.4, vel.y + 1.2 * dt_v);
+      vel.x *= exp(-0.9 * dt_v);
+      vel.z *= exp(-0.9 * dt_v);
+      decay = 0.55;
+    } else {
+      vel.y -= 9.81 * dt_v;
+      if (pos.y < -1.0) { pos.y = -1.0; vel.y = abs(vel.y) * 0.25; }
+      decay = 1.15;
+    }
+    let next_life = tr.pos_t.w - decay * dt_v;
+    if (next_life > 0.0) {
+      tr.pos_t = vec4<f32>(pos, next_life);
+      tr.vel_k = vec4<f32>(vel.x, vel.y, mode, vel.z);
+      tracers[tid] = tr;
+      return;
+    }
+    tr.pos_t.w = 0.0;
+  }
+
+  let seed = hash_u32(tid * 747796405u + ap.counts.w * 2891336453u + 1337u);
+  let u0 = f32(hash_u32(seed)) * (1.0 / 4294967296.0);
+  let u1 = f32(hash_u32(seed + 17u)) * (1.0 / 4294967296.0);
+  let u2 = f32(hash_u32(seed + 31u)) * (1.0 / 4294967296.0);
+  let u3 = f32(hash_u32(seed + 47u)) * (1.0 / 4294967296.0);
+
+  let half_tr = n_tr / 2u;
+  let three_q = (n_tr * 7u) / 8u;
+
+  if (tid < half_tr) {
+    // Channel 1: Live Sands/Larmor Tangential Synchrotron Radiation Fan (strictly gated on alive & rad_ev > 2 MeV/turn!)
+    let bid = hash_u32(seed + 53u) % n_beam;
+    let bp = beam[bid];
+    if (bp.long6d.w > 0.5 && bp.stats.z > 2.0e6) {
+      let is_b2 = (bid & 1u) == 1u;
+      let bunch_phase = f32((bid / 2u) % 6u) * 1.04719755;
+      let theta = (bp.long6d.z / C_ring) * PI_2 + bunch_phase;
+      let dir_sgn = select(1.0, -1.0, is_b2);
+      let rad_out = vec3<f32>(cos(theta), 0.0, sin(theta));
+      let tang = vec3<f32>(-sin(theta) * dir_sgn, 0.0, cos(theta) * dir_sgn);
+      let r_b = r_vis + clamp(bp.pos6d.x * 22.0, -0.35, 0.35);
+      let y_b = clamp(bp.pos6d.z * 22.0, -0.35, 0.35);
+      let wp = rad_out * r_b + vec3<f32>(0.0, y_b, 0.0);
+      let spread = normalize(tang + rad_out * (0.14 + 0.22 * u0) + vec3<f32>(0.0, (u1 - 0.5) * 0.16, 0.0));
+      let spd = 5.2 + 3.6 * u2;
+      let inten = clamp(log(1.0 + bp.stats.z * 1.0e-6) * 0.115, 0.25, 0.98);
+      tr.pos_t = vec4<f32>(wp, 0.25 + 0.75 * u3);
+      tr.vel_k = vec4<f32>(spread.x * spd, spread.y * spd, 3.0 + inten, spread.z * spd);
+      tracers[tid] = tr;
+      return;
+    }
+  } else if (tid < three_q) {
+    // Channel 2: Live Head-On IP Collision Showers & Heavy-Ion QGP Radial Fireball (Point 1 ATLAS & Point 5 CMS)
+    if (ap.vis0.y > 0.5) {
+      let pair_idx = hash_u32(seed + 71u) % max(1u, n_beam / 2u);
+      let bid = pair_idx * 2u;
+      let bp1 = beam[bid];
+      let bp2 = beam[min(bid + 1u, n_beam - 1u)];
+      if (bp1.long6d.w > 0.5 && bp2.long6d.w > 0.5) {
+        let bunch_phase = f32(pair_idx % 6u) * 1.04719755;
+        let theta1 = (bp1.long6d.z / C_ring) * PI_2 + bunch_phase;
+        let c_th = cos(theta1);
+        if (abs(c_th) > 0.72) {
+          let ip_sgn = select(-1.0, 1.0, c_th >= 0.0);
+          let ip_pos = vec3<f32>(ip_sgn * r_vis, 0.0, 0.0);
+          // Smooth continuous physics scale from actual CoM collision energy beam0.y (GeV):
+          //   LEP 104.5 GeV -> 0.10, LHC 7,000 GeV -> 0.49, Pb-208 557,600 GeV -> 0.93!
+          let e_scale = clamp(log(1.0 + ap.beam0.y / 60.0) / 9.8, 0.08, 0.98);
+          let jet_phi = f32(hash_u32(ap.counts.w / 4u + pair_idx % 6u) & 255u) * (PI_2 / 256.0);
+          let cone_spread = mix(0.28, 1.0, smoothstep(0.60, 0.88, e_scale));
+          let az = select(jet_phi + (u0 - 0.5) * 1.3 * cone_spread + select(0.0, 3.14159265, u3 > 0.5), u0 * PI_2, e_scale > 0.78);
+          let elev = (u1 - 0.5) * (1.2 + 1.4 * cone_spread);
+          let dir = normalize(vec3<f32>(cos(az) * cos(elev), sin(elev), sin(az) * cos(elev)));
+          let spd = (2.1 + 2.6 * e_scale) * (0.45 + 0.95 * u2);
+          tr.pos_t = vec4<f32>(ip_pos + dir * 0.12, 0.30 + 0.70 * u3);
+          tr.vel_k = vec4<f32>(dir.x * spd, dir.y * spd, 4.0 + e_scale, dir.z * spd);
+          tracers[tid] = tr;
+          return;
+        }
+      }
+    }
+  } else {
+    // Channel 3: Point-7 Tungsten Collimator Impact Spall & Superfluid He-II Magnet Quench Boil-Off
+    let coil_t = ap.vis0.z;
+    let coll_t = ap.vis0.w;
+    if ((tid & 1u) == 0u) {
+      let bid = hash_u32(seed + 89u) % n_beam;
+      let scraped_now = beam[bid].stats.y > 0.0;
+      if (scraped_now || coll_t > 950.0) {
+        let hot_f = clamp((coll_t - 950.0) / 3000.0, 0.15, 1.0);
+        let orig = vec3<f32>((u0 - 0.5) * 0.75, (u1 - 0.5) * 0.38, -r_vis + (u2 - 0.5) * 0.45);
+        let dir = normalize(vec3<f32>((u0 - 0.5) * 1.8, 0.55 + 1.15 * u1, (u2 - 0.5) * 1.4));
+        let spd = (1.6 + 2.8 * hot_f) * (0.5 + 0.8 * u3);
+        tr.pos_t = vec4<f32>(orig, 0.35 + 0.65 * u3);
+        tr.vel_k = vec4<f32>(dir.x * spd, dir.y * spd, 5.55 + 0.40 * hot_f, dir.z * spd);
+        tracers[tid] = tr;
+        return;
+      }
+    } else if (coil_t > 10.0) {
+      // Quenched superconducting dipole sector venting superfluid He-II boil-off vapor!
+      let q_phi = -1.5707963 + (u0 - 0.5) * 2.1;
+      let orig = vec3<f32>(r_vis * cos(q_phi) + (u1 - 0.5) * 0.35, 0.35, r_vis * sin(q_phi) + (u2 - 0.5) * 0.35);
+      let q_int = clamp((coil_t - 10.0) / 220.0, 0.12, 0.48);
+      let vel = vec3<f32>((u1 - 0.5) * 0.65, 1.2 + 1.4 * u2, (u3 - 0.5) * 0.65);
+      tr.pos_t = vec4<f32>(orig, 0.45 + 0.55 * u3);
+      tr.vel_k = vec4<f32>(vel.x, vel.y, 5.0 + q_int, vel.z);
+      tracers[tid] = tr;
+      return;
+    }
+  }
+
+  tr.pos_t = vec4<f32>(0.0, -99.0, 0.0, 0.0);
+  tr.vel_k = vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  tracers[tid] = tr;
+}
 `;
 
 /**
@@ -565,7 +714,8 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -580,10 +730,15 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     layout: pl,
     compute: { module: mod, entryPoint: 'reduce_beam_metrics' }
   });
+  const secPipe = device.createComputePipeline({
+    label: `${world.label}-accel-secondaries`,
+    layout: pl,
+    compute: { module: mod, entryPoint: 'step_beam_secondaries' }
+  });
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-accel-params`,
-    size: 112,
+    size: 144,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const metricsBuf = device.createBuffer({
@@ -602,11 +757,13 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: world.beamBuf } },
-      { binding: 2, resource: { buffer: metricsBuf } }
+      { binding: 2, resource: { buffer: metricsBuf } },
+      { binding: 3, resource: { buffer: world.tracerBuf } }
     ]
   });
 
   const wgBeam = Math.max(1, Math.ceil(Math.max(1, world.beamParticleCount) / 64));
+  const wgTracers = world.tracerCount > 0 ? Math.max(1, Math.ceil(world.tracerCount / 64)) : 0;
   const state = {
     species,
     nFodoCells: Math.max(4, Math.trunc(nFodoCells)),
@@ -619,6 +776,10 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     enableApertureLoss,
     enableRadDamping,
     enableSpaceCharge,
+    visualRingRadiusM: 6.0,
+    collidingMode: true,
+    coilTempK: 1.9,
+    collimatorTempK: 310.0,
     stepSeed: 1,
     lastFodo: computeFodoTuneQ(nFodoCells, CERN_RING_CONSTANTS.circumferenceM / nFodoCells, quadLengthM, Math.max(0.0, quadStrengthM2 * (1.0 + (Number(bRelErr) || 0.0)))),
     lastPhysicalTurnsPerDt: 1,
@@ -645,7 +806,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     subsampledTracking: false
   };
   let readInFlight = false;
-  const paramAb = new ArrayBuffer(112);
+  const paramAb = new ArrayBuffer(144);
 
   function prepareStep(w, dtS, opts = {}) {
     const sp = opts.species || state.species;
@@ -679,11 +840,9 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     const trackedTurns = Math.max(1, Math.trunc(opts.turnsPerStep ?? state.turnsPerStep));
     const physDistM = beta * CERN_RING_CONSTANTS.cLightMs * Math.max(1e-9, Number(dtS) || 8.892e-5);
     const physTurns = physDistM / C;
-    // Live azimuthal advance modulo C_ring (if dt matches exact integer turns, step by a visible 1/17 turn fractional phase!)
-    let dsRingStepM = physDistM % C;
-    if (dsRingStepM < 1.0 || (C - dsRingStepM) < 1.0) {
-      dsRingStepM = (C / 17.0) * (trackedTurns % 17 || 1);
-    }
+    // Smooth stroboscopic ring-phase advance modulo C_ring (~1/280 turn per frame) so 6 distinct
+    // counter-rotating macro-bunch trains visibly stream around the cutaway ring without aliasing!
+    const dsRingStepM = (C / 280.0) * Math.min(3.0, Math.max(0.4, (Number(dtS) || 0.04) / 0.04));
     const macroWeight = (sp.nBunchParticles * sp.nBunches) / Math.max(1, w.beamParticleCount);
 
     state.lastFodo = computeFodoTuneQ(nCells, lCell, lQuad, Math.max(0.0, kNom * (1.0 + bErr)));
@@ -692,7 +851,7 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
     state.stepSeed = (state.stepSeed + 1) >>> 0;
 
     const u32 = new Uint32Array(paramAb, 0, 4);
-    const f32 = new Float32Array(paramAb, 16, 24);
+    const f32 = new Float32Array(paramAb, 16, 32);
     u32[0] = w.beamParticleCount >>> 0;
     u32[1] = trackedTurns >>> 0;
     u32[2] = nCells >>> 0;
@@ -713,7 +872,15 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
       gamma, sp.beamEnergyGeV, qVrfGeV, u0GeV,
       kRf, phiS, scCoeff, qSig,
       sp.nBunchParticles, sp.nBunches, (opts.enableApertureLoss ?? state.enableApertureLoss) ? 1.0 : 0.0, (opts.enableRadDamping ?? state.enableRadDamping) ? 1.0 : 0.0,
-      dsRingStepM, macroWeight, scSoft2, dispX
+      dsRingStepM, macroWeight, scSoft2, dispX,
+      Number(opts.visualRingRadiusM ?? state.visualRingRadiusM) || 6.0,
+      (opts.collidingMode ?? state.collidingMode) ? 1.0 : 0.0,
+      Number(opts.coilTempK ?? state.coilTempK) || 1.9,
+      Number(opts.collimatorTempK ?? state.collimatorTempK) || 310.0,
+      Math.max(0.005, Math.min(0.12, Number(dtS) || 0.04)),
+      Number(w.tracerCount || 0),
+      0.0,
+      0.0
     ]);
     device.queue.writeBuffer(paramsBuf, 0, paramAb);
   }
@@ -721,11 +888,16 @@ export function createRelativisticAcceleratorOpticsOperator(world, {
   function encodeStep(encoder, w, dtS, opts = {}) {
     const doRead = Boolean(opts.readTelemetry) && !readInFlight && metricsReadBuf.mapState === 'unmapped';
 
-    // Fuse 6D symplectic tracking + beam metric reduction into ONE single ComputePassEncoder (1 pass/step)!
+    // Fuse 6D symplectic tracking + beam secondaries + metric reduction into ONE single ComputePassEncoder (1 pass/step)!
     const pass = encoder.beginComputePass({ label: `${w.label}-accel-fused` });
     pass.setPipeline(trackPipe);
     pass.setBindGroup(0, bg);
     pass.dispatchWorkgroups(wgBeam);
+    if (wgTracers > 0) {
+      pass.setPipeline(secPipe);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(wgTracers);
+    }
     if (doRead) {
       pass.setPipeline(redPipe);
       pass.setBindGroup(0, bg);

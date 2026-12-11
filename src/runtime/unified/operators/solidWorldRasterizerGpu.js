@@ -213,35 +213,46 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   var best_mat = 0u;
   var best_shape = 0u;
   var cav_fill = 0.0;
+  var in_hollow_bore = false;
   var carved_by_port = false;
   var port_body_idx = -1;
   var mag_sum = vec3<f32>(0.0);
   var coil_j_sum = vec3<f32>(0.0);
 
   let scnt = ru.counts.y;
-  // Pass A: Small-bore hollow pipe/nozzle Tubes (r_out <= 0.22 m) carve open fluid passages through
-  // intersecting outer vessel walls on the SAME welded static body (never erasing independent bodies!).
+  let max_ds = max(ru.spacing.x, max(ru.spacing.y, ru.spacing.z));
+  // Pass A: Order-independent cavity & hollow-bore channel detection + small-bore pipe/nozzle port carving
+  // through intersecting outer vessel walls on the SAME welded static body (never erasing independent bodies!).
   for (var si = 0u; si < scnt; si = si + 1u) {
     let s = subs[si];
     let sid = u32(round(s.lpos_shape.w));
-    if (sid != 3u) { continue; }
+    if (sid != 3u && sid != 5u) { continue; }
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    if (b.pos_m.w > 0.0 || b.thermo.y < 0.05) { continue; }
+    if (b.thermo.y < 0.05) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
-    let r_bound = length(s.scale_inner.xyz) + half_cell + 0.08;
+    let r_bound = length(s.scale_inner.xyz) + max_ds + 0.08;
     if (dot(dp, dp) > r_bound * r_bound) { continue; }
     let wq = q_norm(q_mul(b.quat, s.lquat));
     let lp = q_rot_inv(wq, dp);
-    let r_out = 0.5 * (s.scale_inner.x + s.scale_inner.z);
-    let r_in = r_out * clamp(s.scale_inner.w, 0.15, 0.92);
-    if (r_out <= 0.22 && length(lp.xz) < r_in + half_cell * 0.25 && abs(lp.y) <= s.scale_inner.y + half_cell) {
-      carved_by_port = true;
-      port_body_idx = i32(bi);
+    if (s.sub_meta.w > 0.5 && sub_inside_cavity_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w)) {
+      cav_fill = max(cav_fill, s.sub_meta.w);
+    }
+    if (sid == 3u && b.pos_m.w <= 0.0) {
+      let r_out = 0.5 * (s.scale_inner.x + s.scale_inner.z);
+      let r_in = r_out * clamp(s.scale_inner.w, 0.15, 0.92);
+      if (r_in >= 0.045 && length(lp.xz) < r_in + 0.005 && abs(lp.y) <= s.scale_inner.y + 0.55 * max_ds) {
+        in_hollow_bore = true;
+      }
+      if (r_out <= 0.22 && length(lp.xz) < r_in + half_cell * 0.25 && abs(lp.y) <= s.scale_inner.y + half_cell) {
+        carved_by_port = true;
+        port_body_idx = i32(bi);
+      }
     }
   }
+  let in_fluid_channel = (cav_fill > 0.5) || in_hollow_bore;
 
   for (var si = 0u; si < scnt; si = si + 1u) {
     let s = subs[si];
@@ -252,7 +263,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (b.thermo.y < 0.05) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
-    let r_bound = length(s.scale_inner.xyz) + half_cell + 0.08;
+    let r_bound = length(s.scale_inner.xyz) + max_ds + 0.06;
     if (dot(dp, dp) > r_bound * r_bound) { continue; }
 
     let wq = q_norm(q_mul(b.quat, s.lquat));
@@ -261,9 +272,6 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d = sub_solid_sdf_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
 
     let in_cav_here = s.sub_meta.w > 0.5 && sub_inside_cavity_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
-    if (in_cav_here) {
-      cav_fill = max(cav_fill, s.sub_meta.w);
-    }
 
     // Never inflate hollow Tube inner bore walls inward with +half_cell (keeps bores open while walls stay watertight!),
     // and keep hollow non-plasma Torus interior cavities open for compressible FVM evolution!
@@ -274,40 +282,68 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_own_pipe_wall = (sid == 3u) && (r_out_s <= 0.22) && !in_tube_bore;
     let carved_out = in_tube_bore || in_torus_fluid_bore || (carved_by_port && i32(bi) == port_body_idx && b.pos_m.w <= 0.0 && !is_own_pipe_wall);
 
-    // Exact anisotropic conservative rasterization: project voxel (dx, dy, dz) onto the local outward surface normal
-    // so walls stay 100% watertight on ALL 3 axes regardless of grid aspect ratio without over-inflating fine axes!
-    let max_half = 0.50 * max(ru.spacing.x, max(ru.spacing.y, ru.spacing.z));
-    var wall_pad = half_cell;
-    if (!carved_out && d > half_cell && d <= max_half) {
-      let n_w = abs(q_rot(wq, sub_solid_normal_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w)));
-      wall_pad = 0.48 * dot(n_w, ru.spacing.xyz);
+    // Exact anisotropic conservative rasterization:
+    //   1. Hollow fluid-bearing Tubes (r_in >= 8 cm) leave their inner bore strictly un-padded (in_tube_bore),
+    //      so their outer radial shell covers ds - (r_out - r_in) to stay 100% watertight on ANY grid spacing!
+    //   2. Inside enclosed fluid cavities & hollow flow bores (in_fluid_channel), solids (heads, pistons, valve spools)
+    //      use exact thickness-deficit padding max(0.008, 0.52 * ds - half_thick) so they never crush clearances!
+    //   3. Outside flow channels (EM circuits, brushes, rotors, magnets), preserve full 0.48 * ds conservative contact!
+    let is_hollow_vessel_wall = (sid == 3u) && !in_tube_bore && (r_in_s >= 0.08) && (abs(lp.y) <= s.scale_inner.y + 0.01);
+    let cand_max_d = select(0.50 * max_ds, max_ds + 0.005, is_hollow_vessel_wall);
+    var wall_pad = select(half_cell, 0.008, in_fluid_channel);
+    if (!carved_out && d <= cand_max_d) {
+      let n_loc = sub_solid_normal_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
+      let n_w = abs(q_rot(wq, n_loc));
+      let ds = max(1.0e-4, dot(n_w, ru.spacing.xyz));
+      if (is_hollow_vessel_wall) {
+        let t_rad = max(0.004, r_out_s - r_in_s);
+        wall_pad = clamp(ds - t_rad + 0.005, 0.48 * ds, ds);
+      } else if (in_fluid_channel) {
+        var h_loc = length(n_loc * s.scale_inner.xyz);
+        if (sid == 4u) {
+          h_loc = 0.5 * h_loc;
+        } else if (sid == 5u) {
+          h_loc = max(0.012, min(s.scale_inner.y, r_out_s * 0.28));
+        } else if (sid == 3u) {
+          h_loc = min(0.5 * max(0.004, r_out_s - r_in_s), s.scale_inner.y);
+        }
+        wall_pad = clamp(0.52 * ds - h_loc, 0.008, 0.48 * ds);
+      } else {
+        wall_pad = 0.48 * ds;
+      }
     }
     if (!carved_out && d <= wall_pad) {
       let mid = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
-      let mrow = mats[mid];
-      let t_loc = max(1.8, s.state.x + (b.thermo.x - s.state.y));
-      let tc_mag = mrow.em1.y;
-      if (mrow.em1.x > 1.0e-4 && tc_mag > 1.0 && t_loc < tc_mag) {
-        let curie_fac = sqrt(max(0.0, 1.0 - (t_loc / tc_mag) * (t_loc / tc_mag)));
-        mag_sum = mag_sum + q_rot(wq, s.mag_curr.xyz) * curie_fac;
-      }
-      if (abs(s.mag_curr.w) > 1.0 && mrow.em0.x > 1.0) {
-        let tc_sc = mrow.em0.w;
-        let coil_alive = select(1.0, select(0.02, 1.0, t_loc < tc_sc), tc_sc > 1.0);
-        let r_xz = length(lp.xz);
-        if (r_xz > 1.0e-4) {
-          let tan_local = vec3<f32>(-lp.z / r_xz, 0.0, lp.x / r_xz);
-          let area_eff = max(0.004, 2.0 * s.scale_inner.y * s.scale_inner.x * 0.25);
-          let j_amp = (s.mag_curr.w * coil_alive * clamp(b.thermo.y, 0.0, 1.0)) / area_eff;
-          coil_j_sum = coil_j_sum + q_rot(wq, tan_local) * j_amp;
-        }
-      }
       if (d < best_d) {
+        let mrow = mats[mid];
+        let t_loc = max(1.8, s.state.x + (b.thermo.x - s.state.y));
+        let tc_mag = mrow.em1.y;
+        var m_loc = vec3<f32>(0.0);
+        if (mrow.em1.x > 1.0e-4 && tc_mag > 1.0 && t_loc < tc_mag) {
+          let curie_fac = sqrt(max(0.0, 1.0 - (t_loc / tc_mag) * (t_loc / tc_mag)));
+          m_loc = q_rot(wq, s.mag_curr.xyz) * curie_fac;
+        }
+        var cj_loc = vec3<f32>(0.0);
+        if (abs(s.mag_curr.w) > 1.0 && mrow.em0.x > 1.0) {
+          let tc_sc = mrow.em0.w;
+          let coil_alive = select(1.0, select(0.02, 1.0, t_loc < tc_sc), tc_sc > 1.0);
+          let r_xz = length(lp.xz);
+          if (r_xz > 1.0e-4) {
+            let tan_local = vec3<f32>(-lp.z / r_xz, 0.0, lp.x / r_xz);
+            let area_eff = max(0.004, 2.0 * s.scale_inner.y * s.scale_inner.x * 0.25);
+            let j_amp = (s.mag_curr.w * coil_alive * clamp(b.thermo.y, 0.0, 1.0)) / area_eff;
+            cj_loc = q_rot(wq, tan_local) * j_amp;
+          }
+        }
         best_d = d;
         best_body = i32(bi);
         best_sub = i32(si);
         best_mat = mid;
         best_shape = sid;
+        // Bind magnetization & coil current strictly to the owning sub-primitive so cryogenic SC coils
+        // never bleed MA/m^2 Ohmic Joule current across a sub-voxel vacuum gap into adjacent hot vessels!
+        mag_sum = m_loc;
+        coil_j_sum = cj_loc;
       }
     }
   }
@@ -439,6 +475,19 @@ export function createSolidWorldRasterizerOperator(world, {
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     isActive: (w) => Boolean(w.hasSolidVoxels && bodyCount > 0 && subCount > 0),
+    prepareStep() {
+      if (disposed) return;
+      if (
+        pF32[0] !== grid.domainMinM[0]
+        || pF32[1] !== grid.domainMinM[1]
+        || pF32[2] !== grid.domainMinM[2]
+      ) {
+        pF32[0] = grid.domainMinM[0];
+        pF32[1] = grid.domainMinM[1];
+        pF32[2] = grid.domainMinM[2];
+        device.queue.writeBuffer(paramsBuf, 0, pAb);
+      }
+    },
     encodeStep(encoder) {
       if (disposed || bodyCount <= 0 || subCount <= 0) return null;
       const pass = encoder.beginComputePass({ label: `${world.label}-solid-raster` });

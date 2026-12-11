@@ -231,6 +231,7 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
     const seedPrewarmScope = {
       solverBudgetProfile: seedSolverBudgetProfile,
       includeReactions: seedIncludeReactions,
+      deferReactions: Boolean(seedIncludeReactions && requestedDynamicReactionRoutingAllowed),
       includeCoarseLevels: seedIncludeCoarseLevels,
       directoryAbiVersions: [1, 2]
     };

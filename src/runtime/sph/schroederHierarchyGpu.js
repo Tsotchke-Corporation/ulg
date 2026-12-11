@@ -8776,6 +8776,10 @@ async function runSchroederSameLevelMechanicsWebGpuImpl({
             thermalStepOptions.smoothingLengthM
             ?? proposalSphParticleState?.smoothingLengthM,
           conductionRate: thermalStepOptions.conductionRate,
+          boxDimsM: thermalStepOptions.boxDimsM ?? boxDimsM ?? null,
+          wallTemperaturesK: thermalStepOptions.wallTemperaturesK ?? null,
+          wallReservoirAuthority: thermalStepOptions.wallReservoirAuthority ?? null,
+          wallRate: thermalStepOptions.wallRate ?? null,
           exactEnergyLedger: Boolean(exactMassSourceRead?.energy)
         })
       );

@@ -842,7 +842,8 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
   const premeltFilm = clamp((homologousRef - 0.78) / 0.22, 0.0, 1.0);
   let frictionMu = dyn.frictionMu;
   if (isGraphite) {
-    frictionMu = 0.065;
+    // Basal-plane sp2 graphitic tribofilm superlubricity in sliding metal/graphite journal bushings (mu ~ 0.015)
+    frictionMu = 0.015;
   } else if (!isMetal && !electrolyte.isElectrolyte && bulkModulusPa >= 1.5e11 && shearModulusPa >= 1.0e11) {
     frictionMu = 0.11;
   } else if (isMetal) {

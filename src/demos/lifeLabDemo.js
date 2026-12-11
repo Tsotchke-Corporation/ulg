@@ -1144,6 +1144,7 @@ export async function mountLifeLabDemo() {
         width: 128,
         height: 128,
         initSpiral: modeId !== 'excitable-pulse',
+        pacemakerMode: modeId === 'excitable-pulse',
         gNa: params.hhGNa,
         gK: params.hhGK,
         deltaPsiMv: params.hhDeltaPsi,
@@ -1161,13 +1162,17 @@ export async function mountLifeLabDemo() {
       await activeSession.step({ dt: 0.025, substeps: 16, readTelemetry: true });
     } else {
       const regKey = TURING_MORPHOGEN_REGIMES[modeId] ? modeId : 'turing-spots';
+      const canonReg = TURING_MORPHOGEN_REGIMES[regKey];
+      // Honor each explicit morphogen mode's canonical Gray-Scott regime (spots vs labyrinth vs mitosis)
+      // while applying organism biochemistry only as a subtle physiological perturbation when matching default!
+      const useOrgOverride = Boolean(dOrg?.turingFeedF && dOrg?.turingKillK && dOrg?.recommendedMorphMode === regKey);
       activeSession = createMorphogenesisActiveSessionWebGpu(device, {
         width: 128,
         height: 128,
         agentCount: 2048,
         regimeId: regKey,
-        feedF: dOrg?.turingFeedF ?? null,
-        killK: dOrg?.turingKillK ?? null,
+        feedF: useOrgOverride ? dOrg.turingFeedF : canonReg.F,
+        killK: useOrgOverride ? dOrg.turingKillK : canonReg.k,
         v0Propel: params.morphV0,
         chemoGain: params.morphChemo,
         seed: organismSeed

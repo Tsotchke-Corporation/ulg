@@ -28,6 +28,7 @@ export async function prepareSchroederSpatialChainGasPressure({device,source,gen
     schroederLevelAssignment:assignment,schroederSpatialEpochGeneration:generation,
     epochIdentity,spatialGasGrid:grid,boxMinM:[0,0,0],boxMaxM:boxDimsM,
     spatialGasCellSizeM:grid.gridSpacingM,spatialGasSupportVolumeFallbackM3:0,
+    ambientPressurePa:Math.max(0,Number(ambientPressurePa)||0),
     chartId,level:grid.selectedLevel,diagnosticsMode:'none'});
   const retire=async(confirmedFence = null)=>{
     if(execution.released) return true;

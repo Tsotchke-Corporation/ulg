@@ -2541,9 +2541,21 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
   const prewarmScope = seedOptions.prewarmScope && typeof seedOptions.prewarmScope === 'object'
     ? seedOptions.prewarmScope
     : null;
+  const deferReactions = Boolean(prewarmScope?.deferReactions === true && prewarmScope?.includeReactions !== false);
+  const blockingPrewarmScope = deferReactions
+    ? { ...prewarmScope, includeReactions: false, deferReactions: false }
+    : prewarmScope;
   const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device, {
-    prewarmScope
+    prewarmScope: blockingPrewarmScope
   });
+  if (deferReactions) {
+    // Reactions are dynamically activated on contact (dormant at t = 0); compile
+    // reaction pipeline bundles asynchronously in the background so Frame #1 clears
+    // without blocking while keeping pipelines warm before first chemical contact.
+    void prewarmWorkerSchroederLaneComputePipelines(device, {
+      prewarmScope: { ...prewarmScope, includeReactions: true, reactionsOnly: true, deferReactions: false }
+    }).catch(() => {});
+  }
   return {
     schema: ULG_WORKER_SCHROEDER_LANE_SEED_STAGE_SCHEMA,
     status: 'worker-schroeder-lane-seeded',

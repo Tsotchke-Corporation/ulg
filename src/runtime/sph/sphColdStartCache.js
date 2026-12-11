@@ -40,7 +40,9 @@ export const SPH_STATIC_TABLE_CACHE_BUNDLE_SCHEMA = 'peercompute.ulg.sph-static-
 // v1: the thermal table carries explicitVaporizationRecords (explicit-branch
 // boiling); v0 entries lack them and must not be restored.
 // v2: reaction tables carry the spectator term section (first-class air).
-export const SPH_TABLE_CACHE_RECORD_SCHEMA = 'peercompute.ulg.sph-static-table-cache.v2';
+// v3: thermalPhaseResponseTable.responseThermalConductivities appends
+// explicit-caloric saturation fronts [materialId, T_boil, u_l, u_g] after responseCount.
+export const SPH_TABLE_CACHE_RECORD_SCHEMA = 'peercompute.ulg.sph-static-table-cache.v3';
 export const SPH_GPU_WARMUP_CACHE_SCHEMA = 'peercompute.ulg.sph-gpu-warmup-cache.v0';
 export const SPH_COLLECTIVE_OPTICAL_ROUTE_SET_AUTHORITY_SCHEMA =
   'peercompute.ulg.sph-collective-optical-route-set-authority.v0';

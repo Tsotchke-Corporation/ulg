@@ -97,6 +97,95 @@ import {
   inspectSphReactionStoichiometryContract
 } from '../../src/runtime/sph/sphReactionGpuKernel.js';
 
+function resolveThermalBoilingFrontFromTable(thermalMaterialTable, materialId) {
+  if (!thermalMaterialTable) return null;
+  const vapRecords = thermalMaterialTable.explicitVaporizationRecords;
+  const segments = thermalMaterialTable.segments;
+  const segCount = thermalMaterialTable.segmentCount || 0;
+  const SEG_FLOATS = 12;
+  const VAP_FLOATS = 8;
+  if (vapRecords instanceof Float32Array && vapRecords.length >= VAP_FLOATS && segments instanceof Float32Array) {
+    const vapCount = Math.floor(vapRecords.length / VAP_FLOATS);
+    const branchEnergyAt = (phaseId, tempK) => {
+      for (let s = 0; s < segCount; s += 1) {
+        const o = s * SEG_FLOATS;
+        if (
+          segments[o] === materialId
+          && segments[o + 1] > 2.5
+          && Math.round(segments[o + 2]) === phaseId
+          && Math.round(segments[o + 3]) === phaseId
+          && segments[o + 6] < segments[o + 7]
+          && tempK >= segments[o + 6]
+          && tempK <= segments[o + 7]
+        ) {
+          return segments[o + 4] + (tempK - segments[o + 6]) * (segments[o + 5] - segments[o + 4]) / (segments[o + 7] - segments[o + 6]);
+        }
+      }
+      return Number.NaN;
+    };
+    for (let v = 0; v < vapCount; v += 1) {
+      const b = v * VAP_FLOATS;
+      if (vapRecords[b] !== materialId) continue;
+      const tRef = vapRecords[b + 1];
+      const pRef = vapRecords[b + 2];
+      const hFg = vapRecords[b + 3];
+      const dcp = vapRecords[b + 4];
+      const rGas = vapRecords[b + 5];
+      const vLiq = vapRecords[b + 6];
+      const ladderP = vapRecords[b + 7];
+      let liqLo = Number.NaN;
+      let liqHi = Number.NaN;
+      for (let s = 0; s < segCount; s += 1) {
+        const o = s * SEG_FLOATS;
+        if (segments[o] === materialId && segments[o + 1] > 2.5 && Math.round(segments[o + 2]) === 2 && Math.round(segments[o + 3]) === 2) {
+          liqLo = segments[o + 6];
+          liqHi = segments[o + 7];
+          break;
+        }
+      }
+      if (!(liqLo > 0 && liqHi > liqLo)) break;
+      const excess = (tempK) => {
+        const dt = tempK - tRef;
+        return Math.log(pRef)
+          + (hFg / rGas) * (dt / tRef) / tempK
+          + (dcp / rGas) * (Math.log(1 + dt / tRef) - dt / tempK)
+          + vLiq * (ladderP - pRef) / (rGas * tempK)
+          - Math.log(ladderP);
+      };
+      if (!(excess(liqLo) < 0 && excess(liqHi) > 0)) break;
+      let lo = liqLo;
+      let hi = liqHi;
+      for (let iter = 0; iter < 48; iter += 1) {
+        const mid = 0.5 * (lo + hi);
+        if (excess(mid) > 0) hi = mid; else lo = mid;
+      }
+      const tBoilK = Math.fround(hi);
+      const uLSat = Math.fround(branchEnergyAt(2, tBoilK));
+      const uGSat = Math.fround(branchEnergyAt(3, tBoilK));
+      if (Number.isFinite(tBoilK) && tBoilK > 0 && Number.isFinite(uLSat) && Number.isFinite(uGSat) && uGSat > uLSat) {
+        return { tBoilK, uLSat, uGSat };
+      }
+      break;
+    }
+  }
+  if (segments instanceof Float32Array) {
+    for (let s = 0; s < segCount; s += 1) {
+      const o = s * SEG_FLOATS;
+      if (
+        segments[o] === materialId
+        && Math.abs(segments[o + 1] - 2) < 0.5
+        && Math.round(segments[o + 2]) === 2
+        && Math.round(segments[o + 3]) === 3
+        && segments[o + 5] > segments[o + 4]
+        && segments[o + 6] > 0
+      ) {
+        return { tBoilK: segments[o + 6], uLSat: segments[o + 4], uGSat: segments[o + 5] };
+      }
+    }
+  }
+  return null;
+}
+
 function predictMlsMpmMechanicsCpuTestImpl(
   {
     sphParticleState,
@@ -1454,8 +1543,6 @@ export function runSphThermalStepCpu({
       const wallConductivity = finiteNumber(carrier.thermalConductivityWPerMK, 0);
       if (!(effectiveWallRate > 0) || !(wallConductivity > 0)
         || !(wallParcelEdgeM > 0) || distance >= wallParcelEdgeM) continue;
-      const wallPathM = Math.max(distance, 0.5 * wallParcelEdgeM);
-      const wallConductanceWPerK = wallConductivity * wallParcelEdgeM * wallParcelEdgeM / wallPathM;
       const faceWallTempK = wallTemp(resolvedWallTemperaturesK, FACE_IDS[faceIndex]);
       const currentSpecificEnergyJPerKg = carrier.specificEnergyJPerKg + du[i];
       const currentThermalState = resolveThermalStateFromTable(
@@ -1478,6 +1565,43 @@ export function runSphThermalStepCpu({
           currentThermalState.phaseFractions.plasma
         ]
       );
+      let wallPathM = Math.max(distance, 0.5 * wallParcelEdgeM);
+      const unstableFluidWall = carrier.phaseId >= 2
+        && faceWallTempK > 0
+        && (
+          (faceIndex === 2 && faceWallTempK > currentTemperatureK)
+          || (faceIndex === 3 && faceWallTempK < currentTemperatureK)
+        );
+      if (unstableFluidWall && carrier.restDensityKgPerM3 > 0 && currentTemperatureSlope > 0) {
+        const deltaTK = Math.abs(faceWallTempK - currentTemperatureK);
+        const thermalDiffusivity = wallConductivity * currentTemperatureSlope / Math.max(carrier.restDensityKgPerM3, 1e-6);
+        const thermalExpansion = carrier.phaseId >= 3 ? 1 / Math.max(currentTemperatureK, 50) : 4e-4;
+        const raPerM3 = 9.81 * thermalExpansion * deltaTK / Math.max(4 * thermalDiffusivity * thermalDiffusivity, 1e-18);
+        const rbBlM = 1 / Math.max(0.15 * Math.cbrt(Math.max(raPerM3, 1)), 1e-6);
+        wallPathM = Math.min(wallPathM, Math.max(rbBlM, 1e-4));
+      }
+      let wallConductanceWPerK = wallConductivity * wallParcelEdgeM * wallParcelEdgeM / wallPathM;
+      if (
+        faceIndex === 2
+        && carrier.phaseId === 2
+        && faceWallTempK > 0
+        && carrier.restDensityKgPerM3 > 10
+        && currentTemperatureSlope > 0
+      ) {
+        const boilFront = resolveThermalBoilingFrontFromTable(thermalMaterialTable, carrier.materialId);
+        if (boilFront && boilFront.tBoilK > 0 && faceWallTempK > boilFront.tBoilK) {
+          const latentV = Math.max(boilFront.uGSat - boilFront.uLSat, 0);
+          if (Number.isFinite(latentV) && latentV > 1e4) {
+            const rhoVEst = Math.max(0.05, 6e-4 * carrier.restDensityKgPerM3);
+            const qChf = 0.131 * latentV * Math.sqrt(rhoVEst)
+              * Math.pow(Math.max(0.06 * 9.81 * Math.max(carrier.restDensityKgPerM3 - rhoVEst, 1), 1), 0.25);
+            const superheatRatio = Math.min(1, Math.max(0, (faceWallTempK - boilFront.tBoilK) / Math.max(0.08 * boilFront.tBoilK, 10)));
+            const qBoil = 0.15 * qChf * superheatRatio * superheatRatio * superheatRatio;
+            const hBoil = qBoil / Math.max(faceWallTempK - currentTemperatureK, 1);
+            wallConductanceWPerK = Math.max(wallConductanceWPerK, hBoil * wallParcelEdgeM * wallParcelEdgeM);
+          }
+        }
+      }
       const rawDUSpecific =
         wallConductanceWPerK * (faceWallTempK - currentTemperatureK) * dt / mass;
       const equilibriumLimitedDUSpecific = clampWallSpecificEnergyDelta({
@@ -1502,7 +1626,10 @@ export function runSphThermalStepCpu({
       && carrier.radiusM > 0
       && resolvedAmbientTemperatureK > 0
     ) {
-      const surfaceAreaM2 = 4 * Math.PI * carrier.radiusM * carrier.radiusM;
+      const gasOpticalThicknessScale = carrier.phaseId >= 3
+        ? Math.min(1, Math.max(0.001, (carrier.restDensityKgPerM3 || 0) / 1000))
+        : 1;
+      const surfaceAreaM2 = 4 * Math.PI * carrier.radiusM * carrier.radiusM * gasOpticalThicknessScale;
       const currentSpecificEnergyJPerKg = carrier.specificEnergyJPerKg + du[i];
       const currentThermalState = resolveThermalStateFromTable(
         thermalMaterialTable,

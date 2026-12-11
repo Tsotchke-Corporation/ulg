@@ -137,8 +137,11 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
         fluidInit[o + 9] = T;
         fluidInit[o + 10] = fLiq;
         fluidInit[o + 11] = openCell;
-        // aux.y = 1.0 -> Freeze Plug air blower HX; aux.y = 2.0 -> Core primary HX & salt pump; aux.y = 0.35 -> Passive dump-tank bayonet air cooling!
-        fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? 2.0 : (inDump ? 0.35 : 0.0));
+        // aux.y = 1.0 -> Freeze Plug air blower HX;
+        // aux.y = 2.0 -> Inner core riser (r < 0.90 m, upward pump head) + Core HX;
+        // aux.y = 2.5 -> Outer annular downcomer (r >= 0.90 m, downward cold-leg return) + Core HX (non-zero curl toroidal circulation!);
+        // aux.y = 0.35 -> Passive dump-tank bayonet air cooling!
+        fluidInit[o + 13] = inPlug ? 1.0 : (inCore ? (r < 0.90 ? 2.0 : 2.5) : (inDump ? 0.35 : 0.0));
         // ZERO hardcoded external blowtorch heater or synthetic conductivity override inside Freeze Plug!
         fluidInit[o + 14] = 0.0;
         fluidInit[o + 15] = 0.0;
@@ -174,16 +177,16 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   //     Station Blackout, and pour under -9.81 m/s^2 gravity onto dump tank floor!) + Hastelloy-N Drain Collar (body 1)
   const plugMpmPts = seedMpmDiskBody({
     centerM: [0, -1.08, 0],
-    radiusM: 0.23,
-    heightM: 0.34,
-    spacingM: 0.11,
+    radiusM: 0.24,
+    heightM: 0.36,
+    spacingM: 0.078,
     matId: 'FLiBe',
     bodyId: 0,
     tempK: 715.0,
-    flagsFn: (_x, _y, _z, r) => (
-      r > 0.16 ? MPM_FLAGS.PINNED : MPM_FLAGS.NONE
-    ),
-    radiusScale: 0.68
+    // Seated mechanically frozen inside the chilled Hastelloy-N freeze-valve bore while crystalline solid (melt_f < 0.55);
+    // GPU unifiedMlsMpmContinuumGpu automatically releases PINNED constraint the instant Stefan melt_f >= 0.55!
+    flagsFn: () => MPM_FLAGS.PINNED,
+    radiusScale: 0.72
   });
   const neckCollarPts = seedMpmRingBody({
     centerM: [0, -1.08, 0],
@@ -199,6 +202,24 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
   });
   const mpmPacked = packMpmBodies([...plugMpmPts, ...neckCollarPts], { spareCapacity: 256 });
 
+  // Seed passive convective fluid tracers inside the molten FLiBe core loop, advected strictly by GPU Navier-Stokes u = cons0.yzw / rho!
+  const msrTracerCount = 384;
+  const msrTracersInit = new Float32Array(msrTracerCount * 8);
+  for (let i = 0; i < msrTracerCount; i += 1) {
+    const phi = ((i * 2.3999632) % (Math.PI * 2));
+    const rr = 0.18 + 1.15 * Math.sqrt(((i + 0.5) / msrTracerCount));
+    const cy = -0.55 + ((i * 0.6180339887) % 1.0) * 2.65;
+    const to = i * 8;
+    msrTracersInit[to + 0] = rr * Math.cos(phi);
+    msrTracersInit[to + 1] = cy;
+    msrTracersInit[to + 2] = rr * Math.sin(phi);
+    msrTracersInit[to + 3] = params.initialSaltTempK;
+    msrTracersInit[to + 4] = 0.0;
+    msrTracersInit[to + 5] = 0.0;
+    msrTracersInit[to + 6] = 1.75; // fluid-advected tracer marker
+    msrTracersInit[to + 7] = 1.0;
+  }
+
   const world = createSpatialWorldGpu(device, {
     label: 'thorium-msr-unified',
     gridDims: [nx, ny, nz],
@@ -212,6 +233,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     enableSolid: true,
     enableNeutrons: true,
     enableMpm: true,
+    tracerCount: msrTracerCount,
     fluidCellsInit: fluidInit,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
@@ -226,6 +248,7 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     mpmDomainMinM: [-2.2, -2.85, -2.2],
     mpmDomainMaxM: [2.2, 2.85, 2.2]
   });
+  device.queue.writeBuffer(world.tracerBuf, 0, msrTracersInit);
 
   const lawGraph = createUnifiedLawGraph(world, { label: 'msr-dag' });
   const nucOp = createMultigroupNeutronicsOperator(world, {
@@ -269,6 +292,10 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     substeps: 32,
     massRefKg: mpmPacked.meanMassKg,
     floorYM: -2.42, // Subcritical dump tank floor
+    obsCylCenterX: 0.0,
+    obsCylCenterZ: 0.0,
+    obsCylRMax: 1.05, // Inner catch-basin wall collecting drained molten FLiBe into a cohesive pool!
+    obsCylYMax: -1.65,
     muFriction: 0.40,
     velDragS1: 0.25,
     ambientTempK: 580.0,
@@ -410,9 +437,9 @@ export function createThoriumMsrUnifiedAssembly(device, options = {}) {
     // Explicit physical boundary conditions only (cooling blower ON/OFF, primary HX, salt pump);
     // ZERO host-side MPM temperature injection — MPM couples directly to live GPU fluid_cells!
     fvmOp.setParams({
-      hxSinkTempK: 580.0,
+      hxSinkTempK: 572.0,
       hxHWM3K: params.freezePlugCoolingOn ? 2.4e5 : 0.0,
-      hxCoreHWM3K: Math.max(0.0, params.saltPumpFlowFrac) * Math.max(0.0, params.hxRemovalMW) * 140.0,
+      hxCoreHWM3K: Math.max(0.0, params.saltPumpFlowFrac) * Math.max(0.0, params.hxRemovalMW) * 222.0,
       pumpAccelYMs2: Math.max(0.0, params.saltPumpFlowFrac) * 14.0,
       qVolScale: 1.0
     });

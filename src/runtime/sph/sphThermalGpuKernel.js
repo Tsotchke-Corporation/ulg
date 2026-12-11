@@ -1787,6 +1787,84 @@ export function buildSphThermalPhaseResponseTable(materialPropertiesOrTable = {}
       clausiusInvTemperatureLogSlopePerK
     });
   }
+  // Append reference-pressure boiling saturation quadruples
+  // [materialId, T_boil_K, u_l(T_boil), u_g(T_boil)] strictly after the
+  // responseCount conductivity slots for explicit-branch condensables so
+  // thermal prepass & wall boiling share the exact same saturation curve as
+  // sphPhaseCarrierTransferGpu without adding a new GPU binding or changing
+  // non-condensable table lengths.
+  const vapRecords = table.explicitVaporizationRecords;
+  if (vapRecords instanceof Float32Array && vapRecords.length >= SPH_THERMAL_EXPLICIT_VAPORIZATION_RECORD_FLOATS) {
+    const vapCount = Math.floor(vapRecords.length / SPH_THERMAL_EXPLICIT_VAPORIZATION_RECORD_FLOATS);
+    const branchEnergyAt = (matId, phaseId, tempK) => {
+      for (let sIdx = 0; sIdx < table.segmentCount; sIdx += 1) {
+        const seg = segmentRows(table, sIdx);
+        if (
+          seg.materialId === matId
+          && seg.segmentType > 2.5
+          && Math.round(seg.phaseFromId) === phaseId
+          && Math.round(seg.phaseToId) === phaseId
+          && seg.temperatureStartK < seg.temperatureEndK
+          && tempK >= seg.temperatureStartK
+          && tempK <= seg.temperatureEndK
+        ) {
+          return seg.energyStartJPerKg
+            + (tempK - seg.temperatureStartK) * (seg.energyEndJPerKg - seg.energyStartJPerKg)
+            / (seg.temperatureEndK - seg.temperatureStartK);
+        }
+      }
+      return Number.NaN;
+    };
+    for (let vIdx = 0; vIdx < vapCount; vIdx += 1) {
+      const base = vIdx * SPH_THERMAL_EXPLICIT_VAPORIZATION_RECORD_FLOATS;
+      const matId = vapRecords[base];
+      const tRef = vapRecords[base + 1];
+      const pRef = vapRecords[base + 2];
+      const hFg = vapRecords[base + 3];
+      const dcp = vapRecords[base + 4];
+      const rGas = vapRecords[base + 5];
+      const vLiq = vapRecords[base + 6];
+      const ladderP = vapRecords[base + 7];
+      if (!(matId > 0) || !(tRef > 0) || !(pRef > 0) || !(hFg > 0) || !(rGas > 0) || !(ladderP > 0)) continue;
+      let liqLo = Number.NaN;
+      let liqHi = Number.NaN;
+      for (let sIdx = 0; sIdx < table.segmentCount; sIdx += 1) {
+        const seg = segmentRows(table, sIdx);
+        if (
+          seg.materialId === matId
+          && seg.segmentType > 2.5
+          && Math.round(seg.phaseFromId) === 2
+          && Math.round(seg.phaseToId) === 2
+        ) {
+          liqLo = seg.temperatureStartK;
+          liqHi = seg.temperatureEndK;
+          break;
+        }
+      }
+      if (!(liqLo > 0 && liqHi > liqLo)) continue;
+      const excess = (tempK) => {
+        const dt = tempK - tRef;
+        return Math.log(pRef)
+          + (hFg / rGas) * (dt / tRef) / tempK
+          + (dcp / rGas) * (Math.log(1 + dt / tRef) - dt / tempK)
+          + vLiq * (ladderP - pRef) / (rGas * tempK)
+          - Math.log(ladderP);
+      };
+      if (!(excess(liqLo) < 0 && excess(liqHi) > 0)) continue;
+      let lo = liqLo;
+      let hi = liqHi;
+      for (let iter = 0; iter < 48; iter += 1) {
+        const mid = 0.5 * (lo + hi);
+        if (excess(mid) > 0) hi = mid; else lo = mid;
+      }
+      const tBoil = Math.fround(hi);
+      const uL = Math.fround(branchEnergyAt(matId, 2, tBoil));
+      const uG = Math.fround(branchEnergyAt(matId, 3, tBoil));
+      if (Number.isFinite(tBoil) && tBoil > 0 && Number.isFinite(uL) && Number.isFinite(uG) && uG > uL) {
+        responseThermalConductivities.push(matId, tBoil, uL, uG);
+      }
+    }
+  }
   return {
     schema: ULG_SPH_GPU_THERMAL_PHASE_RESPONSE_TABLE_SCHEMA,
     status: 'closure-derived-phase-response-table-ready',

@@ -2126,13 +2126,16 @@ fn ppf_recover_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let do_frac = (frac_stress > sigma_frac) && (ppf.fracture_gain > 0.001);
   let d_dmg = select(0.0, (frac_stress - sigma_frac) * 0.85, do_frac);
-  // Gate ductile & shock heating on true contact closing velocity st1.z so heavy struck targets still heat!
-  let imp_v = max(st1.z, dv_len);
+  // Gate ductile & Rankine-Hugoniot shock heating strictly on true contact normal closing speed st1.z
+  // (never motor/PPF position-projection dv_len!) and localize contact energy over body particle count!
+  let imp_v = st1.z;
+  let p_cnt_body = max(1.0, b.info.w);
+  let body_vol_share = 1.0 / max(1.0, p_cnt_body * 0.25);
   var dT_impact = 0.0;
-  if (!do_frac && is_ductile && raw_stress > yield_norm && ppf.thermal_gain > 0.001 && imp_v > 0.5) {
-    dT_impact = dT_impact + clamp(0.90 * (raw_stress - yield_norm) * imp_v * 28.0 * ppf.thermal_gain * dt / cp, 0.0, 22.0);
+  if (!do_frac && is_ductile && raw_stress > yield_norm && ppf.thermal_gain > 0.001 && imp_v > 2.2) {
+    dT_impact = dT_impact + clamp(0.90 * (raw_stress - yield_norm) * imp_v * 28.0 * ppf.thermal_gain * dt * body_vol_share / cp, 0.0, 22.0);
   }
-  if (ppf.shock_eos_gain > 0.001 && ppf.thermal_gain > 0.001 && imp_v > 3.5) {
+  if (ppf.shock_eos_gain > 0.001 && ppf.thermal_gain > 0.001 && imp_v > 8.5) {
     let rho0 = max(100.0, mat.mech.x);
     let c0 = max(400.0, mat.plast_eos.z);
     let s_hug = max(0.8, mat.plast_eos.y);
@@ -2140,7 +2143,7 @@ fn ppf_recover_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
     let eta_shock = clamp(imp_v * 0.0045, 0.0, 0.38);
     // Rankine-Hugoniot specific shock internal energy dE_RH = 0.5 * P_H * eta / rho0 [J/kg] -> dT = dE_RH / cp [K]
     let p_mg = eval_mie_gruneisen_shock_pressure(eta_shock, rho0, c0, s_hug, gamma_mg, 0.0, 0.0).x;
-    dT_impact = dT_impact + clamp((0.5 * p_mg * eta_shock / rho0) * 0.025 * ppf.shock_eos_gain * ppf.thermal_gain / cp, 0.0, 85.0);
+    dT_impact = dT_impact + clamp((0.5 * p_mg * eta_shock / rho0) * 0.025 * ppf.shock_eos_gain * ppf.thermal_gain * body_vol_share / cp, 0.0, 85.0);
   }
 
   if (do_frac || dT_impact > 0.001) {

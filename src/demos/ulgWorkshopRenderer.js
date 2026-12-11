@@ -937,6 +937,61 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 }
 `;
 
+// Live GPU-Advected Guiding-Center Plasma Tracer Filaments (reads `world.tracerBuf` directly — zero fake sin(t)!)
+const WORKSHOP_TRACER_WGSL = /* wgsl */ `
+${WORKSHOP_RENDER_UNIFORMS_WGSL}
+
+struct UnifiedTracer {
+  pos_t: vec4<f32>,
+  vel_k: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fr: FrameUniforms;
+@group(0) @binding(1) var<storage, read> tracers: array<UnifiedTracer>;
+
+struct TrOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) col: vec4<f32>,
+};
+
+@vertex
+fn vs_tracer(@builtin(vertex_index) vid: u32) -> TrOut {
+  var out: TrOut;
+  let pid = vid / 6u;
+  let corner = vid % 6u;
+  let tr = tracers[min(pid, max(1u, arrayLength(&tracers)) - 1u)];
+  if (tr.pos_t.w < 500.0 || tr.vel_k.z < 0.0) {
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.col = vec4<f32>(0.0);
+    return out;
+  }
+  var q = vec2<f32>(0.0);
+  if (corner == 0u) { q = vec2<f32>(-1.0, -1.0); }
+  else if (corner == 1u) { q = vec2<f32>(1.0, -1.0); }
+  else if (corner == 2u) { q = vec2<f32>(1.0, 1.0); }
+  else if (corner == 3u) { q = vec2<f32>(-1.0, -1.0); }
+  else if (corner == 4u) { q = vec2<f32>(1.0, 1.0); }
+  else { q = vec2<f32>(-1.0, 1.0); }
+  let clip = fr.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
+  let sz = 0.022 * clip.w;
+  out.clip = vec4<f32>(clip.x + q.x * sz, clip.y + q.y * sz, clip.z, clip.w);
+  out.uv = q;
+  let hot = clamp(tr.pos_t.w / 14000.0, 0.0, 1.0);
+  out.col = vec4<f32>(mix(vec3<f32>(0.55, 0.88, 1.0), vec3<f32>(1.0, 0.96, 0.72), hot), 0.92);
+  return out;
+}
+
+@fragment
+fn fs_tracer(in: TrOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let a = exp(-r2 * 3.0) * in.col.a;
+  return vec4<f32>(in.col.rgb * a, a);
+}
+`;
+
 // Build-mode 3D Solid X/Y/Z Axis Arrow Gizmo + Simulate-mode 3D World-Space Tool Reticle
 const WORKSHOP_GIZMO_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
@@ -1215,6 +1270,27 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
   });
+  const tracerMod = device.createShaderModule({ label: 'workshop-tracer-wgsl', code: WORKSHOP_TRACER_WGSL });
+  const tracerPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: tracerMod, entryPoint: 'vs_tracer' },
+    fragment: {
+      module: tracerMod,
+      entryPoint: 'fs_tracer',
+      targets: [{
+        format,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    // Diagnostic X-ray plasma filament overlay matching Pass 2 volumetric plasma inside opaque vessel walls
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
+  });
+  let cachedTracerBg = null;
+  let cachedTracerBuf = null;
 
   const frameUniformBuf = device.createBuffer({
     size: 256,
@@ -1517,8 +1593,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids (tested against opaque depth, depthWrite=false) + Solid 3D Axis Gizmo / Tool Reticle
-    if (transDraws.length > 0 || (!session && gizmoPos) || showTool) {
+    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle
+    const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
+    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -1527,6 +1604,21 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           depthStoreOp: 'store'
         }
       });
+      if (hasLiveTracers) {
+        if (cachedTracerBuf !== session.tracerBuf) {
+          cachedTracerBuf = session.tracerBuf;
+          cachedTracerBg = device.createBindGroup({
+            layout: tracerPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: frameUniformBuf } },
+              { binding: 1, resource: { buffer: session.tracerBuf } }
+            ]
+          });
+        }
+        pass3.setPipeline(tracerPipe);
+        pass3.setBindGroup(0, cachedTracerBg);
+        pass3.draw(session.tracerCount * 6);
+      }
       if (transDraws.length > 0) {
         pass3.setPipeline(solidTransPipe);
         pass3.setBindGroup(0, cachedSolidBg);

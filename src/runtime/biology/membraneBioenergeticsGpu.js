@@ -203,12 +203,21 @@ fn step_hodgkin_huxley_membrane(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i_l  = params.g_leak * (V - e_l);
 
   var i_stim = 0.0;
-  if (params.stim_active != 0u) {
-    let fx = f32(gid.x) / f32(params.width);
-    let fy = f32(gid.y) / f32(params.height);
+  let fx = f32(gid.x) / f32(params.width);
+  let fy = f32(gid.y) / f32(params.height);
+  // Bit 0: manual/initial focal current pulse; Bit 1: intrinsic biophysical SA-node pacemaker leak bias
+  // pushing the central nodal patch past the Hodgkin-Huxley supercritical Hopf bifurcation (requires g_na > 0!)
+  if ((params.stim_active & 1u) != 0u) {
     let d_stim = length(vec2<f32>(fx - params.stim_x, fy - params.stim_y));
     if (d_stim < 0.06) {
       i_stim = params.stim_amp;
+    }
+  }
+  if ((params.stim_active & 2u) != 0u) {
+    let d_sa = length(vec2<f32>(fx - 0.5, fy - 0.5));
+    if (d_sa < 0.055) {
+      // Steady supercritical Hopf pacemaker bias (scaled with Nernst span; stays subthreshold when g_na == 0!)
+      i_stim = max(i_stim, params.stim_amp * 0.56);
     }
   }
 
@@ -279,6 +288,7 @@ export function createExcitableMembraneSessionWebGpu(device, {
   vRestMv = -65.0,
   q10Rate = 1.0,
   initSpiral = true,
+  pacemakerMode = false,
   label = 'ulg-bio-excitable'
 } = {}) {
   if (!device || typeof device.createBuffer !== 'function') {
@@ -408,7 +418,7 @@ export function createExcitableMembraneSessionWebGpu(device, {
     if (disposed) return lastTelemetry;
     const sub = Math.max(1, Math.min(24, Math.trunc(substeps)));
     const dtSafe = Math.max(0.01, Math.min(0.045, Number(dtMs) || 0.035));
-    const stimOn = stimPulsesLeft > 0 ? 1 : 0;
+    const stimOn = (stimPulsesLeft > 0 ? 1 : 0) | (pacemakerMode ? 2 : 0);
     if (stimPulsesLeft > 0) stimPulsesLeft -= 1;
 
     const ab = new ArrayBuffer(64);

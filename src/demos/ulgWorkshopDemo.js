@@ -44,6 +44,7 @@ import {
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
   createWorkshopMultiphysicsSessionWebGpu,
+  prewarmWorkshopPpfPipelines,
   registerWorkshopMultiphysicsModule
 } from '../runtime/unified/workshopMultiphysicsGpu.js';
 import {
@@ -1002,7 +1003,7 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     session = createWorkshopMultiphysicsSessionWebGpu(device, assembly, {
-      gridDims: [24, 18, 24],
+      gridDims: [24, 22, 24],
       substepsPerFrame: 3,
       ppfIterations: 12
     });
@@ -1711,6 +1712,11 @@ export async function mountUlgWorkshopDemo() {
   syncInspectorFromSelection();
   renderTemplateList();
   frameCameraToAssembly();
+  setTimeout(() => {
+    if (!disposed && !deviceLost) {
+      try { prewarmWorkshopPpfPipelines(device); } catch {}
+    }
+  }, 80);
 
   function renderCurrentFrame() {
     if (disposed || deviceLost) return;
@@ -1724,6 +1730,31 @@ export async function mountUlgWorkshopDemo() {
     const toolIndicator = mode === 'simulate' && dragState?.kind === 'interact' && Array.isArray(dragState.pos)
       ? { pos: dragState.pos, code: dragState.toolCode }
       : null;
+    if (mode === 'simulate' && !dragState && session) {
+      const telNow = session.getTelemetry?.();
+      const hasStatic = compiledPreview?.bodies?.some((b) => b.isStatic || b.mass <= 0);
+      if (!hasStatic && telNow?.bodies?.length > 0) {
+        let mSum = 0;
+        let cx = 0;
+        let cz = 0;
+        for (let bi = 0; bi < telNow.bodies.length; bi += 1) {
+          const bSt = telNow.bodies[bi];
+          const bDesc = compiledPreview.bodies[bi];
+          const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
+          if (m > 0 && bSt.intactFrac >= 0.05) {
+            mSum += m;
+            cx += bSt.pos[0] * m;
+            cz += bSt.pos[2] * m;
+          }
+        }
+        if (mSum > 0) {
+          cx /= mSum;
+          cz /= mSum;
+          camera.target[0] += (cx - camera.target[0]) * 0.14;
+          camera.target[2] += (cz - camera.target[2]) * 0.14;
+        }
+      }
+    }
     renderer.render({
       camera,
       compiled: compiledPreview,
@@ -1758,6 +1789,9 @@ export async function mountUlgWorkshopDemo() {
       enqueueGpuOp(async () => {
         if (disposed || deviceLost || distillInFlight || session !== activeSess) return;
         const tel = await activeSess.step(1 / 60, { readTelemetry: doRead });
+        // Single-flight GPU backpressure so rAF never piles up multi-second unrendered frame backlogs
+        // behind interactive Step/Pause/Tool actions on throttled or mobile GPUs.
+        if (!doRead && !disposed && !deviceLost) await device.queue.onSubmittedWorkDone();
         if (!disposed && !deviceLost && session === activeSess && doRead) updateTelemetryDom(tel);
       }).catch((err) => {
         console.error('[ulg-workshop-step-error]', err);

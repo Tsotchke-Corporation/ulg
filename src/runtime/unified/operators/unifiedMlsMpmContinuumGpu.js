@@ -1531,8 +1531,14 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     let q_in = max(max(0.0, mp.heat0.x), q_plasma_wm2);
     dh_total += (q_in / (rho0 * thick)) * dt;
     if (mp.heat1.w > 0.5 && mp.counts.z > 0u) {
-      let sample_pos = p.pos_m.xyz + vec3<f32>(0.0, fgrid.spacing_g.y, 0.0);
-      let fc = fluid_cells[fluid_cell_index(sample_pos)];
+      var sample_pos = p.pos_m.xyz + vec3<f32>(0.0, fgrid.spacing_g.y, 0.0);
+      var fc = fluid_cells[fluid_cell_index(sample_pos)];
+      // If +1*dy lands inside a 1-cell-thick solid shell barrier (e.g. fire-side lining beneath a boiler crown sheet),
+      // step cleanly across the barrier to the open cooling fluid cell directly on its water side.
+      if (fc.aux.x < 0.05) {
+        sample_pos = p.pos_m.xyz + vec3<f32>(0.0, 2.0 * fgrid.spacing_g.y, 0.0);
+        fc = fluid_cells[fluid_cell_index(sample_pos)];
+      }
       let t_fl = clamp(fc.prim.y, 1.9, 2500.0);
       let eos_mode = u32(round(fgrid.mode_p.x));
       let liq_f = select(
@@ -1540,7 +1546,8 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
         1.0 - clamp(fc.prim.z, 0.0, 1.0),
         eos_mode == 0u
       );
-      let h_conv = max(0.0, mp.heat0.z) * max(0.02, 0.03 + 0.97 * liq_f);
+      // Match unifiedStructuralFsiGpu pressurized nucleate-boiling vs dry-steam natural-convection ratio (0.006)
+      let h_conv = max(0.0, mp.heat0.z) * (0.006 + 0.994 * liq_f);
       let h_sink = cp_mat * t_fl + select(0.0, dh_fus, t_fl > t_melt);
       let raw_dh = (h_conv * (t_fl - t_p) / (rho0 * thick)) * dt;
       let lim_dh = h_sink - (h_cur + dh_total);

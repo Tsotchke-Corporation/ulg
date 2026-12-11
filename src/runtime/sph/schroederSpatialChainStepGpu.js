@@ -297,6 +297,7 @@ export async function runSchroederSpatialChainStepWebGpu({ device,
     }
     thermalProposal=runSchroederSpatialThermalProposalWebGpu({...closureOptions.thermalStepOptions,
       device,generation,schroederSpatialEpochTransaction:transaction,...source,
+      boxDimsM:forceInputs.boxDimsM,
       thermalResponseGraphUpload,dtS:forceInputs.dt,
       smoothingLengthM:sphParticleState.smoothingLengthM,exactEnergyLedger:true});
     thermalProposal.authorizeQueueOrderedCanonicalApplyRetirement({generation,execution:generation.execution});

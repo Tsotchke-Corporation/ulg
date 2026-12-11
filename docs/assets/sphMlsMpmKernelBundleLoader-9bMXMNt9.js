@@ -1,1 +1,0 @@
-function e(e){if(typeof e!=`function`)throw TypeError(`mechanics kernel bundle loader requires an importer`);let t=null;return function(){if(!t){let n=Promise.resolve().then(e).catch(e=>{throw t===n&&(t=null),e});t=n}return t}}const t=e(()=>import(`./sphMlsMpmGpuStep-CfLc18ac.js`).then(e=>e.b));export{t as n,e as t};
